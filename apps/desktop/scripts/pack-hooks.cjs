@@ -22,6 +22,8 @@
  *      的 .appex 落在 Contents/PlugIns/ 下，Info.plist 可解析、扩展点正确、
  *      App Group 与主应用一致；Windows / Linux 产物里不得出现 .appex。
  *      （扩展没构建时只警告——本机没装 Xcode 的本地构建不该因此失败。）
+ *   6. D152 纯 JS SSH：运行期包 ssh2 必须随 asar；其 optional native binding
+ *      cpu-features 不得进包（已从依赖图排除，进包会让 npmRebuild 重建失败）。
  */
 
 const { spawnSync } = require('node:child_process');
@@ -92,6 +94,20 @@ const CODEMODE_RUNTIME_FILES = [
 ];
 const FORBIDDEN_WORKSPACE_PACKAGES = ['@kepcup/core', '@kepcup/testkit'];
 
+/**
+ * D152 Phase 2C：SSH 运维走 ssh2 的纯 JS 实现，运行期包必须随 asar
+ * （Electron main 进程内建连，core 以 external 依赖从 asar 的 node_modules 解析）。
+ * 判 `node_modules/<pkg>/package.json` 在清单里——丢了它运行时直接 MODULE_NOT_FOUND。
+ */
+const REQUIRED_RUNTIME_PACKAGES = ['ssh2'];
+/**
+ * 纯 JS 承诺：ssh2 的 optional native binding cpu-features 已从依赖图排除
+ * （pnpm-workspace.yaml 的 ignoredOptionalDependencies）。它一旦进 asar，
+ * electron-builder 的 npmRebuild 就会尝试 node-gyp 重建并因缺 buildcheck.gypi
+ * 让所有平台 dist 失败（Phase 2C P0）；进包也说明依赖排除失效，硬失败。
+ */
+const FORBIDDEN_PACKAGES = ['cpu-features'];
+
 /** electron-builder 依赖树里的 @electron/asar（本包不直接依赖，按链解析）。 */
 function requireElectronBuilderAsar() {
   const { createRequire } = require('node:module');
@@ -111,7 +127,8 @@ function asarEntryMatches(entry, segments, sep = path.sep) {
 
 /**
  * asar 头部清单的内容校验（导出供单测）：工作区包不得进包、codemode 运行时
- * 两件必须随包。`entries` 是 `asar.listPackage()` 的原始清单（平台原生分隔符）。
+ * 两件必须随包、ssh2 必须随包且 cpu-features 不得随包（D152 纯 JS 承诺）。
+ * `entries` 是 `asar.listPackage()` 的原始清单（平台原生分隔符）。
  */
 function assertAsarContents(entries) {
   for (const pkg of FORBIDDEN_WORKSPACE_PACKAGES) {
@@ -120,6 +137,25 @@ function assertAsarContents(entries) {
     if (hit !== undefined) {
       throw new Error(
         `[pack] 打包产物包含禁止打包的工作区包 "node_modules/${pkg}"（清单条目 ${hit}，P13 产物剔除校验失败）`,
+      );
+    }
+  }
+  for (const pkg of REQUIRED_RUNTIME_PACKAGES) {
+    const segments = ['node_modules', pkg, 'package.json'];
+    if (!entries.some((entry) => asarEntryMatches(entry, segments))) {
+      throw new Error(
+        `[pack] 打包产物缺少必需的运行期包 "node_modules/${pkg}"（D152：core 以 external 依赖从 asar 的 ` +
+          'node_modules 解析，缺失时 SSH 运维运行时直接 MODULE_NOT_FOUND；检查 electron-builder 的依赖收集）',
+      );
+    }
+  }
+  for (const pkg of FORBIDDEN_PACKAGES) {
+    const segments = ['node_modules', pkg];
+    const hit = entries.find((entry) => asarEntryMatches(entry, segments));
+    if (hit !== undefined) {
+      throw new Error(
+        `[pack] 打包产物包含禁止打包的包 "node_modules/${pkg}"（清单条目 ${hit}，D152 纯 JS 承诺：` +
+          '它已从依赖图排除，进包会让 electron-builder 的 npmRebuild 因缺 buildcheck.gypi 重建失败）',
       );
     }
   }
@@ -757,7 +793,10 @@ function afterPack(context) {
     // 里搜不到拼接路径，字节流子串会把必在文件误报缺失、被文件内容里的引用
     // 字符串假命中（2026-11 发版实测：真实 asar 上必然误报，dist 全流程 EXIT=1）。
     assertAsarContents(requireElectronBuilderAsar().listPackage(asarPath));
-    console.log('[pack] codemode 运行时文件随包校验通过（worker 入口 + quickjs.wasm）。');
+    console.log(
+      '[pack] codemode 运行时文件随包校验通过（worker 入口 + quickjs.wasm），' +
+        'ssh2 随包且 cpu-features 未进包（D152 纯 JS）。',
+    );
   }
 
   // 平台二进制布局（core-host.bundledBinEnv 按 process.resourcesPath/bin/{os}-{arch} 注入）。
@@ -884,6 +923,8 @@ module.exports = {
   requireElectronBuilderAsar,
   CODEMODE_RUNTIME_FILES,
   FORBIDDEN_WORKSPACE_PACKAGES,
+  REQUIRED_RUNTIME_PACKAGES,
+  FORBIDDEN_PACKAGES,
   assertQueryDriverUnpacked,
   smokeQueryDriver,
   platformDirName,

@@ -23,6 +23,7 @@ interface RunRow {
   loop_type: LoopType;
   status: RunStatus;
   trigger_reason: TriggerReason | null;
+  background: number;
   trigger_message_ids_json: string;
   episode_id: string | null;
   episode_hop: number | null;
@@ -166,6 +167,7 @@ function rowToRun(row: RunRow): Run {
     loopType: row.loop_type,
     status: row.status,
     triggerReason: row.trigger_reason,
+    background: row.background === 1,
     triggerMessageIds: JSON.parse(row.trigger_message_ids_json) as string[],
     episodeId: row.episode_id,
     episodeHop: row.episode_hop,
@@ -240,6 +242,8 @@ export class RunsService {
     loopType: LoopType;
     triggerReason: TriggerReason | null;
     triggerMessageIds: string[];
+    /** D153: run-level background transaction (silent towards the user; default false). */
+    background?: boolean;
     episodeId?: string | null;
     episodeHop?: number | null;
     /** SubAgent ownership (D66/D67): the delegating parent run, sub runs only. */
@@ -297,7 +301,7 @@ export class RunsService {
           : null;
     await this.db
       .prepare(
-        'insert into runs (id, bot_id, conversation_id, loop_type, status, trigger_reason, trigger_message_ids_json, episode_id, episode_hop, parent_run_id, provider, model, engine, task_title, task_writes, task_cwd, task_write_domains, task_capabilities, task_isolation, task_worktree_path, task_worktree_base, origin_run_id, continued_from_run_ids_json, trigger_parts_json, retry_of_run_id, principal_id, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'insert into runs (id, bot_id, conversation_id, loop_type, status, trigger_reason, background, trigger_message_ids_json, episode_id, episode_hop, parent_run_id, provider, model, engine, task_title, task_writes, task_cwd, task_write_domains, task_capabilities, task_isolation, task_worktree_path, task_worktree_base, origin_run_id, continued_from_run_ids_json, trigger_parts_json, retry_of_run_id, principal_id, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
       .run(
         id,
@@ -306,6 +310,7 @@ export class RunsService {
         input.loopType,
         'queued',
         input.triggerReason,
+        input.background === true ? 1 : 0,
         JSON.stringify(input.triggerMessageIds),
         input.episodeId ?? null,
         input.episodeHop ?? null,
@@ -445,6 +450,7 @@ export class RunsService {
       Pick<
         Run,
         | 'status'
+        | 'background'
         | 'provider'
         | 'model'
         | 'summary'
@@ -483,10 +489,11 @@ export class RunsService {
       patch.taskRetryAt !== undefined ? patch.taskRetryAt : (existing.taskRetryAt ?? null);
     await this.db
       .prepare(
-        "update runs set status = ?, provider = ?, model = ?, engine = ?, agent_session_id = ?, summary = ?, last_progress = ?, continued_from_run_ids_json = ?, error_json = ?, output_message_ids_json = ?, episode_id = ?, episode_hop = ?, result_consumed_at = ?, awaiting_input = ?, task_retry_attempts = ?, task_retry_at = ?, started_at = coalesce(started_at, ?), ended_at = case when ? in ('completed','failed','cancelled','interrupted') then ? else ended_at end where id = ?",
+        "update runs set status = ?, background = ?, provider = ?, model = ?, engine = ?, agent_session_id = ?, summary = ?, last_progress = ?, continued_from_run_ids_json = ?, error_json = ?, output_message_ids_json = ?, episode_id = ?, episode_hop = ?, result_consumed_at = ?, awaiting_input = ?, task_retry_attempts = ?, task_retry_at = ?, started_at = coalesce(started_at, ?), ended_at = case when ? in ('completed','failed','cancelled','interrupted') then ? else ended_at end where id = ?",
       )
       .run(
         status,
+        (patch.background ?? existing.background) ? 1 : 0,
         patch.provider ?? existing.provider,
         patch.model ?? existing.model,
         patch.engine ?? existing.engine,
@@ -737,12 +744,12 @@ export class RunsService {
    * 进行中任务的 bot 归属（左栏 Bot 条目「进行中任务数」徽标，
    * `tasks.activeByBot`）：跨对话聚合，只查 id / bot_id——徽标只需要计数，
    * 渲染层再用 `task.updated` 增量维护。口径与 `listNonTerminalTasks` 一致
-   * （submitted / running / 等待审批 / 等待租约）。
+   * （submitted / running / 等待审批 / 等待租约）；D153：后台任务不进徽标。
    */
   async listActiveTaskBots(): Promise<Array<{ taskId: string; botId: string }>> {
     const rows = (await this.db
       .prepare(
-        `select id, bot_id from runs where loop_type = 'task' and bot_id is not null and status in ${ACTIVE_STATUSES_SQL} order by created_at asc, id asc`,
+        `select id, bot_id from runs where loop_type = 'task' and bot_id is not null and background = 0 and status in ${ACTIVE_STATUSES_SQL} order by created_at asc, id asc`,
       )
       .all()) as Array<{ id: string; bot_id: string }>;
     return rows.map((row) => ({ taskId: row.id, botId: row.bot_id }));
@@ -917,6 +924,56 @@ export class RunsService {
         `select 1 from run_steps where run_id in (${runIds.map(() => '?').join(', ')}) and type = 'tool_call' and ${sqlLikeInsensitive(this.db.dialect, toolName)} ? escape '\\' limit 1`,
       )
       .get(...runIds, `${escaped}%`);
+    return row !== undefined;
+  }
+
+  /**
+   * D152 (SSH revocation): whether any of these runs recorded an `ssh_exec`
+   * tool call on `hostId` (`payload_json.args.host_id`; the remote command /
+   * reason are redacted in the step, the host id is not). tool_call steps are
+   * written before the tool executes, so a call waiting on its approval counts.
+   */
+  async hasSshExecOnHost(runIds: readonly string[], hostId: string): Promise<boolean> {
+    if (runIds.length === 0) return false;
+    const toolName = sqlJsonText(this.db.dialect, 'payload_json', '$.toolName');
+    const hostIdExpr = sqlJsonText(this.db.dialect, 'payload_json', '$.args.host_id');
+    const row = await this.db
+      .prepare(
+        `select 1 from run_steps
+          where run_id in (${runIds.map(() => '?').join(', ')})
+            and type = 'tool_call'
+            and lower(${toolName}) = 'ssh_exec'
+            and ${hostIdExpr} = ?
+          limit 1`,
+      )
+      .get(...runIds, hostId);
+    return row !== undefined;
+  }
+
+  /**
+   * D152 (conversation-scoped SSH revocation): whether any of these runs recorded
+   * an SSH tool call (`ssh_exec` or a P1 `ssh_sftp_*`) in that conversation. Used
+   * when a project overlay drops ssh-ops: only tasks that actually used SSH in
+   * the project conversation are interrupted.
+   */
+  async hasSshExecInConversation(
+    runIds: readonly string[],
+    conversationId: string,
+  ): Promise<boolean> {
+    if (runIds.length === 0) return false;
+    const toolName = sqlJsonText(this.db.dialect, 'payload_json', '$.toolName');
+    const name = `lower(${toolName})`;
+    const row = await this.db
+      .prepare(
+        `select 1 from run_steps s
+           join runs r on r.id = s.run_id
+          where s.run_id in (${runIds.map(() => '?').join(', ')})
+            and s.type = 'tool_call'
+            and r.conversation_id = ?
+            and (${name} = 'ssh_exec' or ${sqlLikeInsensitive(this.db.dialect, name)} ? escape '\\')
+          limit 1`,
+      )
+      .get(...runIds, conversationId, 'ssh\\_sftp%');
     return row !== undefined;
   }
 

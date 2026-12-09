@@ -177,6 +177,8 @@ describe('D75 shared 枚举与默认值', () => {
       originRunId: null,
       resultConsumedAt: null,
       awaitingInput: false,
+      // D153: an old run payload without the flag is a foreground run.
+      background: false,
     });
   });
 });

@@ -805,7 +805,7 @@ describe('settings catalog host: settings_change and cards', () => {
       instanceFields: [
         { key: 'token', title: 'Token', type: 'string', required: true, sensitive: true },
       ],
-      instanceCounts: { mail: 0, mcp: 1, im: 0 },
+      instanceCounts: { mail: 0, mcp: 1, im: 0, ssh: 0 },
       providesInstances: ['mcp'],
     } as PluginSummary;
     const instance = {
@@ -1706,9 +1706,15 @@ describe('settings catalog host: review fixes', () => {
   it('#11 the write lock fails a waiter after the bounded wait instead of stalling forever', async () => {
     const lock = new SettingsWriteLock({ waitMs: 50 });
     let release!: () => void;
-    const hung = lock.run(
-      () => new Promise<string>((resolve) => (release = () => resolve('first'))),
-    );
+    let markStarted!: () => void;
+    const holderStarted = new Promise<void>((resolve) => (markStarted = resolve));
+    const hung = lock.run(() => {
+      markStarted();
+      return new Promise<string>((resolve) => (release = () => resolve('first')));
+    });
+    // 先确认持锁任务已经开始执行（它自己的等锁计时已清掉），再排队等待者：
+    // 否则若事件循环在两者之间停顿超过 waitMs，持锁任务会先被判超时跳过，等待者反而拿到锁。
+    await holderStarted;
     await expect(lock.run(() => 'second')).rejects.toMatchObject({ code: 'TIMEOUT' });
     let ran = false;
     const third = lock.run(() => {

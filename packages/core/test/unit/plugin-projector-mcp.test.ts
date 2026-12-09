@@ -564,6 +564,10 @@ describe('McpProjector.update / beginUpdate / commitUpdate / rollbackUpdate', ()
       connector: new Set(),
       mcp: new Set(refs),
       mail: new Set(),
+      im: new Set(),
+      'capability-model': new Set(),
+      // D152：ssh-host 无 plugin_items 账本行（ledgerKindOf 返回 null）。
+      'ssh-host': new Set(),
     };
   }
 

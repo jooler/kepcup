@@ -48,6 +48,7 @@ import {
   pluginsMarketplaceUpdatedPayloadSchema,
   pluginsPackageProgressPayloadSchema,
 } from '../domain/plugins.js';
+import { sshHostStatusSchema } from '../domain/ssh.js';
 
 export const coreStatusSchema = z.enum(['starting', 'ready', 'locked', 'error']);
 export type CoreStatus = z.infer<typeof coreStatusSchema>;
@@ -399,9 +400,14 @@ export const taskUpdatedPayloadSchema = z.object({ task: taskViewSchema });
  */
 export const tasksInterruptedPayloadSchema = z.object({
   count: z.number().int().positive(),
-  /** W8: `browser_profile_changed` — a bot's browser profile was switched. */
-  reason: z.enum(['permission_revoked', 'browser_profile_changed']),
-  scope: z.enum(['path', 'mcp', 'browser_profile']),
+  /**
+   * W8: `browser_profile_changed` — a bot's browser profile was switched.
+   * D152: `ssh_revoked` — an SSH capability was revoked (binding, grant, host,
+   * plugin or handover).
+   */
+  reason: z.enum(['permission_revoked', 'browser_profile_changed', 'ssh_revoked']),
+  /** D152 adds `ssh` (SSH capability revoked). */
+  scope: z.enum(['path', 'mcp', 'browser_profile', 'ssh']),
 });
 
 /** W7 确定性监看：监看行任何可见变化（创建、检查结果、提醒、暂停 / 恢复 / 停止、删除）。 */
@@ -502,6 +508,20 @@ export const pluginRuntimeStatePayloadSchema = z.object({
 });
 export type PluginRuntimeStatePayload = z.infer<typeof pluginRuntimeStatePayloadSchema>;
 
+/**
+ * SSH 主机连接状态变化（D152，docs/design/65-ssh-ops.md §7.4，对标 `mcp.server_status`）。
+ * `botId: null` = 设置页的测试连接（不绑定 Bot）；`detail` 只放脱敏文案，**不含密钥或
+ * 命令原文**。`ssh.hosts.list` 的初始快照带同一 `status`，事件只负责变化。
+ */
+export const sshHostStatusPayloadSchema = z.object({
+  botId: z.string().nullable(),
+  hostId: z.string().min(1),
+  status: sshHostStatusSchema,
+  detail: z.string().max(500).optional(),
+  at: z.number(),
+});
+export type SshHostStatusPayload = z.infer<typeof sshHostStatusPayloadSchema>;
+
 export const rpcEventSchemas = {
   'core.status': coreStatusPayloadSchema,
   'message.created': messageCreatedPayloadSchema,
@@ -576,6 +596,8 @@ export const rpcEventSchemas = {
   'plugins.package.progress': pluginsPackageProgressPayloadSchema,
   /** 插件运行时（D125 P2）：执行型插件进程状态迁移（stopped/starting/ready/busy/error）。 */
   'plugin.runtime': pluginRuntimeStatePayloadSchema,
+  /** SSH 运维（D152）：主机连接状态迁移；`ssh.hosts.list` 给初始快照。 */
+  'ssh.host_status': sshHostStatusPayloadSchema,
 } as const;
 
 export type RpcEventName = keyof typeof rpcEventSchemas;

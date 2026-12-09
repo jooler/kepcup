@@ -127,7 +127,12 @@ import {
 } from './sandbox/index.js';
 import { WslSandboxBackend } from './sandbox/backend-wsl.js';
 import type { MountRegistration } from './sandbox/wsl/mounts.js';
-import { WslSetup, createWslRunner, resolveRootfsTarPath, type WslRunner } from './sandbox/wsl/setup.js';
+import {
+  WslSetup,
+  createWslRunner,
+  resolveRootfsTarPath,
+  type WslRunner,
+} from './sandbox/wsl/setup.js';
 import { spawnCliRunner } from './sandbox/backend-container.js';
 import { ensurePodmanSandboxImage } from './sandbox/podman-image.js';
 import { LimaSetup } from './sandbox/lima/setup.js';
@@ -193,6 +198,7 @@ import { ModelAdapter, type HandoverAgentPolicy } from './handover/adapters/mode
 import { AppAdapter } from './handover/adapters/app.js';
 import { McpAdapter } from './handover/adapters/mcp.js';
 import { MailAdapter } from './handover/adapters/mail.js';
+import { SshAdapter } from './handover/adapters/ssh.js';
 import { ScheduleAdapter } from './handover/adapters/schedule.js';
 import { TriggerAdapter } from './handover/adapters/trigger.js';
 import { WatchAdapter } from './handover/adapters/watch.js';
@@ -244,6 +250,18 @@ import { CapabilityBridge } from './plugins/runtime/bridge.js';
 import { PluginStorageStore } from './plugins/runtime/storage.js';
 import { createMcpMaterializer, reconcileMcpInstanceRows } from './plugins/materializers/mcp.js';
 import { createImMaterializer, reconcileImInstanceRows } from './plugins/materializers/im.js';
+import {
+  createDisabledSshMaterializer,
+  createSshMaterializer,
+} from './plugins/materializers/ssh.js';
+import { SshHostsService } from './domain/ssh-hosts.js';
+import { SshBroker } from './ssh/broker.js';
+import { SshExecService } from './ssh/exec-service.js';
+import { isSshFenceActive, SSH_OPS_PLUGIN_ID } from './ssh/fence.js';
+import { SshSftpService } from './ssh/sftp-service.js';
+import { SshHostGrants } from './ssh/grants.js';
+import { SshKnownHostsService } from './ssh/known-hosts.js';
+import { sshRoutineGate } from './ssh/routine-gate.js';
 import { PluginStore } from './plugins/store.js';
 import { AppToolGrants } from './apps/grants.js';
 import { GitRemoteGrants } from './permissions/git-remote-grants.js';
@@ -597,6 +615,14 @@ export interface CoreServicesOptions {
   hostPromptSection?: HostPromptSectionProvider;
   workdirRoots?: string[];
   permissionCeiling?: PermissionMode;
+  /**
+   * D152 SSH 运维（桌面 only）：装配 `SshHostsService` / `SshKnownHostsService` /
+   * `SshBroker` 与 `ssh-host` 实例 materializer，开放主机列表、测试连接与 host key
+   * 信任 RPC。缺省 false = fail closed：headless server / team server / 测试宿主不启用
+   * （实例 create / update 与 `ssh.hosts.*` 均报 SSH_UNSUPPORTED_HOST）。
+   * `process-entry.ts`（Electron 桌面 core）显式传 true。
+   */
+  sshOps?: boolean | undefined;
 }
 
 export interface CoreDomainServices {
@@ -766,6 +792,35 @@ export interface CoreServices {
   mail: MailService | null;
   /** D107 IM 通道（54 号文档）(null while locked / errored). */
   im: ImService | null;
+  /**
+   * D152 SSH 运维主机库存（桌面装配，`sshOps: true`）。headless / team / 测试宿主
+   * 恒 null：`ssh.hosts.*` 与实例创建 / 编辑报 SSH_UNSUPPORTED_HOST（fail closed）。
+   */
+  sshHosts: SshHostsService | null;
+  /**
+   * D152 SSH 连接 broker（桌面装配，`sshOps: true`）：探测 / 建连 / 复用 / 执行。
+   * headless / team / 测试宿主恒 null（RPC 报 SSH_UNSUPPORTED_HOST）。
+   */
+  sshBroker: SshBroker | null;
+  /** D152 host key 信任（pin / 校验 / 替换）；与 `sshBroker` 同生命周期。 */
+  sshKnownHosts: SshKnownHostsService | null;
+  /**
+   * D152 命令级持续授权（`ssh_host_grants`）：创建 / 命中 / 使用记录 / 撤销。桌面装配
+   * （`sshOps: true`）才非 null；headless / team 恒 null（SSH 工具不装配）。
+   */
+  sshHostGrants: SshHostGrants | null;
+  /**
+   * D152 远程执行服务（Phase 3B）：主机授权 → 例行门 / 污点 → 命令级 grant / 审批 →
+   * 决策后复检 → broker.exec → 脱敏 / 截断 / 审计。与 `sshHosts` / `sshBroker` 同
+   * 生命周期；headless / team / 未启用 sshOps 恒 null（`ssh_*` 工具不注册）。
+   */
+  sshExec: SshExecService | null;
+  /**
+   * D152 SFTP 服务（Phase 5B）：`ssh_sftp_list`（只读免审批）/ `ssh_sftp_read` /
+   * `ssh_sftp_write`（审批 + `sftp_read` / `sftp_write` grant）。与 `sshExec` 同
+   * 生命周期；headless / team / 未启用 sshOps 恒 null（SFTP 工具不注册）。
+   */
+  sshSftp: SshSftpService | null;
   /** D88 Bot 资产移交 (null while locked / errored). */
   handover: HandoverHost | null;
   /**
@@ -1169,6 +1224,12 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     watches: null,
     mail: null,
     im: null,
+    sshHosts: null,
+    sshBroker: null,
+    sshKnownHosts: null,
+    sshHostGrants: null,
+    sshExec: null,
+    sshSftp: null,
     handover: null,
     settingsCatalog: null,
     scheduler: null,
@@ -1253,6 +1314,12 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         services.im?.stop();
       } catch {
         // Session already gone.
+      }
+      // D152：应用退出销毁所有 SSH client / channel（在 DB 关闭之前）。
+      try {
+        await services.sshBroker?.disconnectAll();
+      } catch {
+        // Connections may already be gone.
       }
       envDoctorTimerRef.timer?.unref?.();
       if (envDoctorTimerRef.timer) clearInterval(envDoctorTimerRef.timer);
@@ -2145,6 +2212,13 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         readableDirs: async (botId, conversationId) =>
           skills.readableDirs(botId, await effectivePluginSetFor(botId, conversationId)),
       },
+      // D152 SSH 围栏：只看 effective 插件集（`plugin_ids ∪ 项目叠加`），与宿主是否
+      // 装配了 SSH 服务无关——`sshOps: false`（headless / team / 测试宿主）时围栏
+      // 仍然生效（安全侧：Bot 启用了插件就按围栏处理，不因宿主没装配而放开直连）。
+      sshFence: {
+        activeFor: async (identity) =>
+          isSshFenceActive(await effectivePluginSetFor(identity.botId, identity.conversationId)),
+      },
       // W5: risk re-resolved at call time from the server's current tool
       // annotations; policy / autoApprove re-read from settings. A server the
       // user switched off, or the bot no longer selects, is refused (enabled
@@ -2670,6 +2744,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       listBots: async () => bots.listActive(),
       mcpRiskOf: (serverId, toolName) => mcp.riskOf(serverId, toolName).risk,
       mcpKnownTools: (serverId) => mcp.knownToolNames(serverId),
+      // D152 4B 审查 P1：ssh-ops 从某个 Bot 的启用集移除时撤销它的 SSH 能力。晚绑定：
+      // SSH 服务在本函数后段才构造；撤销事件与 tasks.interrupted 由服务内部的
+      // emitRevocation 包装发布。
+      revokeSsh: async (botId) => (await services.sshHosts?.revokeForBotCapability(botId)) ?? 0,
     });
     // 定时 / 监看服务同样在下面才构造；这里先占位，构造完再换上只回条数的读法。
     const linkCounts = {
@@ -2802,13 +2880,15 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       },
       taint,
       publish: (event, payload) => events.emit(event as never, payload as never),
+      // D153 (设计 66 §7.5): a resolved setting card wakes a background turn —
+      // the user only sees what the bot sends via `send_message`, if anything.
       wake: async (input) =>
         orchestrator.deliverEventToBot(
           input.botId,
           input.conversationId,
           SETTING_CARD_RESOLVED_EVENT,
           input.text,
-          { internal: true, settingResolved: input.resolved },
+          { internal: true, background: true, settingResolved: input.resolved },
         ),
     });
     services.settingsCatalog = settingsCatalog;
@@ -2968,6 +3048,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         names: async () => secrets.names(),
       },
       instanceStore: pluginInstanceStore,
+      // MCPB 实例登录动作声明在包内 manifest 里：summary 投影读一次 zip（有缓存）。
+      mcpb,
       // P3：instanceCounts.mail 的口径是 mail_accounts 里的活跃账号（软删 / 无主不算）。
       mailInstanceCount: async (pluginId) =>
         (await mailService?.store.countActiveForPlugin(pluginId)) ?? 0,
@@ -3102,6 +3184,20 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       appVersion: options.appVersion ?? '0.0.0',
       ...(options.platform !== undefined ? { platform: options.platform as NodeJS.Platform } : {}),
     });
+
+    // D152：SSH 插件「生效」判定——effective 插件集（`plugin_ids ∪ 项目叠加`）含
+    // ssh-ops **且** 插件行 `installed + enabled`。全局停用（扩展中心开关）必须同时
+    // 拦住工具注册与执行（store 行是权威，不依赖投影是否已回滚完）。
+    const sshPluginActiveFor = async (
+      botId: string,
+      conversationId: string | null,
+    ): Promise<boolean> => {
+      if (!(await effectivePluginSetFor(botId, conversationId)).has(SSH_OPS_PLUGIN_ID)) {
+        return false;
+      }
+      const row = await pluginStore.get(SSH_OPS_PLUGIN_ID);
+      return row !== null && row.state === 'installed' && row.enabled;
+    };
 
     const orchestrator = new Orchestrator({
       engine,
@@ -3257,6 +3353,18 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       get mail() {
         return mailService ?? undefined;
       },
+      // D152 SSH 运维：服务在插件装配段（本对象之后）才构造，因此用晚绑定访问器。
+      // pluginActive = effective 集 + installed/enabled（全局停用不注册工具 / 不注入段）；
+      // sshOps: false / headless / team / 精简装配 → undefined（围栏仍由 gateway 的
+      // sshFence 生效，与是否装配服务无关）。
+      ssh: () => {
+        const hosts = services.sshHosts;
+        const exec = services.sshExec;
+        const sftp = services.sshSftp;
+        return hosts !== null && exec !== null && sftp !== null
+          ? { hosts, exec, sftp, pluginActive: sshPluginActiveFor }
+          : undefined;
+      },
       handover: handoverFacade,
       todos: todoFacade,
       workbench: workbenchFacade,
@@ -3339,6 +3447,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
             status: view.status,
             queueReason: view.queueReason,
             awaitingInput: view.awaitingInput,
+            // D153: the board is a user-facing surface — a background task must
+            // not count as running / queued there (board-service filters it).
+            background: view.background,
           })),
       },
       timeZone: workbenchTimeZone,
@@ -3561,9 +3672,181 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // IM materializer 落地（实例 = IM 账号）+ 启动对账（同 mail 的 DEV-065 纪律）。
     pluginInstances.registerMaterializer('im', createImMaterializer(im));
     await reconcileImInstanceRows(pluginInstances, im, logger);
+    // D152 SSH 运维（Phase 2：库存 + materializer + broker / known hosts；审批 / 工具 /
+    // 围栏在 Phase 3）。桌面装配显式传 `sshOps: true`；headless / team 不传 →
+    // fail-closed stub，避免静默落实例（创建 / 编辑与 `ssh.hosts.*` 均报
+    // SSH_UNSUPPORTED_HOST）。
+    if (options.sshOps === true) {
+      // Broker 与 known hosts 互相引用：known hosts 的 trust 要重新探测（broker），
+      // broker 的 hostVerifier / 断会话要 known hosts / hosts 的 store。用 `let` +
+      // 闭包断开构造环（两者都只在真正调用时解引用）。
+      let sshBrokerRef: SshBroker | null = null;
+      // D152 Phase 4A：SshHostsService 的撤销路径要撤 grants，而 grants 在 hosts 之后
+      // 构造（它只需要 db / clock / audit）。同样用晚绑定闭包断开构造顺序。
+      let sshHostGrantsRef: SshHostGrants | null = null;
+      const sshHosts = new SshHostsService({
+        db: mainDb,
+        clock,
+        dropSessions: async (hostId) => {
+          await sshBrokerRef?.disconnectHost(hostId);
+        },
+        // Phase 3C：取消某个 (Bot, 主机) 绑定时只断这条会话；其它 Bot 的同主机会话
+        // 不受影响（会话键含 botId）。绑定变更的审计在 setBindings 内写。
+        dropBotHostSession: async (botId, hostId) => {
+          await sshBrokerRef?.disconnect(botId, hostId);
+        },
+        audit,
+        statusOf: (hostId) => sshBrokerRef?.statusOf(hostId) ?? 'disconnected',
+        // Phase 4A：绑定移除 / 主机删除 / 身份变更 / Bot 删除 / 插件停用 / 移交共用
+        // 同一条撤销链——撤 grants（带 `ssh_grant_revoked` 审计）、取消待决 ssh 审批、
+        // 发 `scope:'ssh'` 撤销事件（TaskHost 中断在途任务）。
+        revokeGrantsForHost: async (hostId) => (await sshHostGrantsRef?.revokeForHost(hostId)) ?? 0,
+        revokeGrantsForBotHost: async (botId, hostId) =>
+          (await sshHostGrantsRef?.revokeForBotAndHost(botId, hostId)) ?? 0,
+        revokeGrantsForBot: async (botId) => (await sshHostGrantsRef?.revokeForBot(botId)) ?? 0,
+        cancelPendingSshForHost: async (hostId, botId) => {
+          await approvals.cancelPendingForSshHost(hostId, botId);
+        },
+        cancelPendingSshForBot: async (botId) => {
+          await approvals.cancelPendingForSshBot(botId);
+        },
+        // D152 4B 审查：所有 SSH 撤销路径都经这里——事件送达后，中断了几个任务就推一条
+        // `tasks.interrupted`（reason `ssh_revoked`、scope `ssh`；0 不推），与 W3 的
+        // MCP / 路径撤销提示同一契约。
+        emitRevocation: async (event) => {
+          const count = await revocations.emit(event);
+          if (count > 0) {
+            events.emit('tasks.interrupted', {
+              count,
+              reason: 'ssh_revoked',
+              scope: 'ssh',
+            });
+          }
+          return count;
+        },
+        logger,
+      });
+      const sshKnownHosts = new SshKnownHostsService({
+        db: mainDb,
+        clock,
+        hosts: sshHosts,
+        audit,
+        probePresentedKey: async (hostId) => {
+          if (sshBrokerRef === null) {
+            throw new AppError('SSH_CONNECT_FAILED', 'SSH 运维尚未就绪');
+          }
+          return await sshBrokerRef.probePresentedKey(hostId);
+        },
+        // 信任 / 替换后旧会话不再可信（同 host key 的信任根变了）。
+        dropSessions: async (hostId) => {
+          await sshBrokerRef?.disconnectHost(hostId);
+        },
+      });
+      const sshBroker = new SshBroker({
+        hosts: sshHosts,
+        knownHosts: sshKnownHosts,
+        secrets,
+        instances: pluginInstances,
+        clock,
+        logger,
+        timers: options.timers ?? realTimerScheduler,
+        events: {
+          emit: (name, payload) => events.emit(name, payload),
+        },
+        audit,
+      });
+      sshBrokerRef = sshBroker;
+      pluginInstances.registerMaterializer('ssh-host', createSshMaterializer(sshHosts));
+      // D152 命令级持续授权：`(bot, host, verb, command hash, conversation)`，7 天过期；
+      // 创建 / 使用 / 撤销写 `ssh_grant_*` 审计（只带 actionPreview / hash 前缀）。
+      // `redact` 让 action_preview 在落库 / 审计前先过已知 secret 脱敏（纵深防御）。
+      const sshHostGrants = new SshHostGrants({
+        db: mainDb,
+        clock,
+        audit,
+        redact: (text) => secrets.redact(text),
+      });
+      sshHostGrantsRef = sshHostGrants;
+      // D152 Phase 4A：过期授权在启动时补写 `revoked_at = expires_at`（lazy 过期本来
+      // 就满足语义；sweep 只是让过期行不再参与扫描 / UI 展示。行保留作审计）。
+      try {
+        const swept = await sshHostGrants.sweepExpired();
+        if (swept > 0) logger.info({ count: swept }, 'expired ssh grants marked revoked');
+      } catch (error) {
+        logger.warn(
+          { error: error instanceof Error ? error.message : String(error) },
+          'ssh grant expiry sweep failed',
+        );
+      }
+      // D152 Phase 4A：ssh-ops 停用 / 卸载 → 撤销全部 SSH 能力（断会话、撤 grants、
+      // 取消待决审批、发 plugin_disabled 撤销事件）。卸载时钩子在实例 teardown 之前
+      // 运行（主机 / 绑定行还在），teardown 随后软删主机。
+      // D152 5A 复审 P1：同一插件的 A 被 B 当跳板时，teardown 的删除拦截会让**卸载**
+      // 半途失败、留下 live 主机 / secrets。只在卸载时清掉本插件主机涉及的跳板边；
+      // 停用保留链（主机 / 绑定本就保留，重新启用后链仍可用）。卸载时主机随后全部
+      // 软删，链也不会以孤儿形式留存。
+      plugins.attachPluginRemovalHook(async (pluginId, change) => {
+        if (pluginId !== SSH_OPS_PLUGIN_ID) return;
+        if (change !== 'disabled' && change !== 'uninstalled') return;
+        await sshHosts.revokeAllForPluginDisabled();
+        if (change === 'uninstalled') await sshHosts.clearJumpEdgesForPlugin(pluginId);
+      });
+      // D152 Phase 3B：远程执行的唯一入口（网关 → 工具层 → 本服务 → broker）。校验 /
+      // 污点 / 例行门 / grant / 审批 / 决策后复检 / 脱敏 / 审计都收在这里；插件生效
+      // 与围栏 / 工具注册同源（effective 集 + installed/enabled），网络策略读 Bot
+      // 自己的 profile，Bot 软删行直接拒绝。
+      const sshExec = new SshExecService({
+        hosts: sshHosts,
+        grants: sshHostGrants,
+        approvals,
+        broker: sshBroker,
+        routineGate: sshRoutineGate,
+        secrets,
+        audit,
+        clock,
+        logger,
+        bots,
+        sshPluginActive: sshPluginActiveFor,
+        // 未知 Bot / 读失败一律 none（fail closed，不绕过用户的断网选择）。
+        networkPolicyOf: async (botId) => {
+          const bot = await bots.get(botId);
+          return bot?.profile.runtime.network_policy ?? 'none';
+        },
+        taint,
+      });
+      // D152 Phase 5B：SFTP。与 exec 同一授权门 / 污点 / grant / 决策后复检；区别是
+      // 下载只写 workspace 的 `.ssh-transfers`、上传只接受 workspace 内的普通文件。
+      const sshSftp = new SshSftpService({
+        hosts: sshHosts,
+        grants: sshHostGrants,
+        approvals,
+        broker: sshBroker,
+        secrets,
+        audit,
+        clock,
+        logger,
+        bots,
+        sshPluginActive: sshPluginActiveFor,
+        networkPolicyOf: async (botId) => {
+          const bot = await bots.get(botId);
+          return bot?.profile.runtime.network_policy ?? 'none';
+        },
+        taint,
+        workspacePath: (identity) => gateway.workspacePath(identity),
+      });
+      services.sshHosts = sshHosts;
+      services.sshKnownHosts = sshKnownHosts;
+      services.sshBroker = sshBroker;
+      services.sshHostGrants = sshHostGrants;
+      services.sshExec = sshExec;
+      services.sshSftp = sshSftp;
+    } else {
+      pluginInstances.registerMaterializer('ssh-host', createDisabledSshMaterializer());
+    }
     // 2026-11-03（51 号文档 §15.8）：插件启用说明 + 激活变化通报。用户停手 30 秒后把
-    // 「启用集 + 每个插件的 usage + 就绪状态」合并成一条内部事件发给 Bot：全部就绪时
-    // Bot 静默，有遗漏（没连账号 / 添加了账号没勾选绑定）时 Bot 主动提醒用户。
+    // 「启用集 + 每个插件的 usage + 就绪状态」合并成一条内部事件发给 Bot。D153：这一轮
+    // 是后台事务（background）——全部就绪时直接结束，有遗漏（没连账号 / 添加了账号没勾选
+    // 绑定）时由 Bot 用 send_message 主动提醒用户。
     const pluginBotNotice = new PluginBotNotice({
       timers: options.timers ?? realTimerScheduler,
       logger,
@@ -3685,10 +3968,13 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           return null;
         }
       },
+      // D153: the notice starts a background transaction — the bot only speaks
+      // when a prerequisite is missing (`send_message`), never to report state.
       deliver: async ({ botId, conversationId, event, text }) => {
         if (servicesClosed.closed) return;
         await orchestrator.deliverEventToBot(botId, conversationId, event, text, {
           internal: true,
+          background: true,
         });
       },
     });
@@ -3913,6 +4199,27 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
               widgetService.copyForHandover(widgetId, toBotId, toName),
           },
         }),
+        // D152 §9.6：SSH 主机绑定作为移交项（grant 不随行；两边会话断开）。
+        // `sshOps: false`（headless / team / 精简装配）不注册，盘点里不出现。
+        ...(services.sshHosts !== null
+          ? [
+              new SshAdapter({
+                hosts: {
+                  list: async (botId) => services.sshHosts!.listBoundHostSummaries(botId),
+                  get: async (hostId) => {
+                    const host = await services.sshHosts!.get(hostId);
+                    return host === null ? null : { id: host.id };
+                  },
+                  bind: async (botId, hostId) => services.sshHosts!.bindBot(botId, hostId),
+                  unbind: async (botId, hostId) =>
+                    services.sshHosts!.unbindBot(botId, hostId, 'handover'),
+                  isBound: async (botId, hostId) => services.sshHosts!.isBound(botId, hostId),
+                  prepareTarget: async (botId, hostId) =>
+                    services.sshHosts!.prepareHandoverTarget(botId, hostId),
+                },
+              }),
+            ]
+          : []),
       ]),
       modelOptions: handoverModelOptions,
       agents: handoverAgents,
@@ -4058,6 +4365,16 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       im: {
         prepareBotDeletion: async (botId) => im.prepareBotDeletion(botId),
       },
+      // D152：删除 Bot 时撤销 SSH 能力（绑定 / grants / 会话 / 待决 ssh 审批 /
+      // 在途任务）；主机保留。sshOps 未装配时 services.sshHosts 为 null。
+      ...(services.sshHosts !== null
+        ? {
+            ssh: {
+              prepareBotDeletion: async (botId) =>
+                await services.sshHosts!.prepareBotDeletion(botId),
+            },
+          }
+        : {}),
       // D81: a deleted bot's widgets (conversation deletion cascades through the FK).
       widgets: {
         prepareBotDeletion: async (botId) => widgetService.deleteForBot(botId),
@@ -4186,7 +4503,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       });
     });
     // 安装通报是 Bot 内部事务（事件自带 internal 标记）：照常触发 Bot 续任务，
-    // 但不进用户可见对话。
+    // 但不进用户可见对话。D153：这一轮是后台事务（background）——需要用户操作时
+    // 由 Bot 用 send_message 主动说明。
     environment.setNotifier((botId, conversationId, event, text, opts) => {
       // System-approval / install callbacks can race stack.cleanup() (CI macOS
       // saw "database connection is not open" as an unhandled rejection after
@@ -4194,7 +4512,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // keep the delivery off the environment manager's own flow.
       if (servicesClosed.closed) return;
       void orchestrator
-        .deliverEventToBot(botId, conversationId, event, text, opts)
+        .deliverEventToBot(botId, conversationId, event, text, {
+          ...opts,
+          background: true,
+        })
         .catch((error) => {
           warnQuietly('environment notify failed', error);
         });

@@ -21,11 +21,8 @@ import {
 } from '@kepcup/shared';
 import { MEDIA_ENGINES } from '../media/engines.js';
 import type { ConsentItems } from './permissions.js';
-import type {
-  PluginProjector,
-  PluginProjectorsDeps,
-  ProjectedKind,
-} from './projectors/index.js';
+import type { PluginProjector, PluginProjectorsDeps, ProjectedKind } from './projectors/index.js';
+import { NoopProjector } from './projectors/noop.js';
 import { CapabilityModelsProjector } from './projectors/capability-models.js';
 import { ConnectorsProjector } from './projectors/connectors.js';
 import { ImProjector } from './projectors/im.js';
@@ -33,7 +30,7 @@ import { MailProjector } from './projectors/mail.js';
 import { McpProjector } from './projectors/mcp.js';
 import { SkillsProjector } from './projectors/skills.js';
 
-import type { ZodType } from 'zod';
+import { z, type ZodType } from 'zod';
 
 /**
  * Capability kind registry (D105, todo/plugin-platform README §2.1): the single place a
@@ -62,7 +59,8 @@ export type ConsentItem =
  * keeps its five fixed keys (D124 entries surface via `plugins.listCapabilityEntries`,
  * not the plugin-card count badges).
  */
-export type CapabilityConsentKey = 'skills' | 'connectors' | 'mcp' | 'mail' | 'im' | 'capabilityModels';
+export type CapabilityConsentKey =
+  'skills' | 'connectors' | 'mcp' | 'mail' | 'im' | 'capabilityModels' | 'sshHosts';
 
 export interface CapabilityKindAdapter {
   readonly kind: ProjectedKind;
@@ -109,6 +107,23 @@ export const capabilityModelKind: CapabilityKindAdapter = defineCapabilityKind({
   hasContribution: (manifest) => (manifest.contributions.capabilityModels ?? []).length > 0,
   consentItems: (inspection) => inspection.items as ConsentItem[],
   createProjector: () => new CapabilityModelsProjector(),
+});
+
+/**
+ * D152：SSH 主机实例 kind 适配器（65 号文档 §5.2）——官方插件 `io.kepcup/ssh-ops`
+ * 只声明 `instances: ['ssh-host']`，表单字段与落库全部在 core：非密连接字段进
+ * `ssh_hosts`（`config_json` 恒 `{}`），密钥只进 `SecretsService`。主机不是贡献，
+ * 不进 `plugin_items` 账本，所以投影器是空实现（NoopProjector）。
+ */
+export const sshHostKind: CapabilityKindAdapter = defineCapabilityKind({
+  kind: 'ssh-host',
+  contributionSchema: z.never(),
+  consentKey: 'sshHosts',
+  hasInstances: true,
+  instanceFields: sshHostInstanceFields,
+  hasContribution: () => false,
+  consentItems: () => [],
+  createProjector: () => new NoopProjector('ssh-host'),
 });
 
 /**
@@ -167,6 +182,7 @@ export const CAPABILITY_KINDS: readonly CapabilityKindAdapter[] = [
     createProjector: () => new ImProjector(),
   }),
   capabilityModelKind,
+  sshHostKind,
 ] satisfies readonly CapabilityKindAdapter[];
 
 /**
@@ -418,11 +434,153 @@ function capabilityModelInstanceFields(manifest: PluginManifest): PluginField[] 
 }
 
 /**
+ * SSH host instance form fields (D152, 65 号文档 §5.3): the kind's built-ins, in form
+ * order. The manifest never declares these — the plugin ships no instanceFields — so a
+ * manifest cannot rewrite the credential surface. Sensitive fields land only in
+ * `SecretsService`; every other value is written by the ssh-host materializer into
+ * `ssh_hosts` (`plugin_instances.config_json` stays `{}`). Conditional requirements
+ * (private_key for `private_key` auth, password for `password` auth) are NOT expressible
+ * in the generic schema — the materializer validates them.
+ */
+function sshHostInstanceFields(): PluginField[] {
+  return [
+    {
+      key: 'label',
+      type: 'string',
+      title: '主机名称',
+      description: '便于识别的展示名',
+      required: true,
+      sensitive: false,
+      masked: false,
+      multiple: false,
+      maxLength: 100,
+    },
+    {
+      key: 'host',
+      type: 'string',
+      title: '主机地址',
+      description: '主机名或 IP，不含 user@ 前缀',
+      required: true,
+      sensitive: false,
+      masked: false,
+      multiple: false,
+      maxLength: 255,
+    },
+    {
+      key: 'port',
+      type: 'number',
+      title: '端口',
+      description: '默认 22',
+      required: false,
+      sensitive: false,
+      masked: false,
+      multiple: false,
+      default: 22,
+      min: 1,
+      max: 65_535,
+    },
+    {
+      key: 'username',
+      type: 'string',
+      title: '用户名',
+      description: '远程登录用户',
+      required: true,
+      sensitive: false,
+      masked: false,
+      multiple: false,
+      maxLength: 64,
+    },
+    {
+      key: 'auth_method',
+      type: 'string',
+      title: '认证方式',
+      description: '私钥或密码',
+      required: true,
+      sensitive: false,
+      masked: false,
+      multiple: false,
+      options: ['private_key', 'password'],
+      default: 'private_key',
+    },
+    {
+      key: 'private_key',
+      type: 'string',
+      title: '私钥',
+      description: 'OpenSSH / PEM 私钥全文，只保存在本机钥匙串',
+      required: false,
+      sensitive: true,
+      masked: false,
+      multiple: false,
+      multiline: true,
+      maxLength: 32_768,
+    },
+    {
+      key: 'passphrase',
+      type: 'string',
+      title: '私钥口令',
+      description: '私钥带口令时填写，只保存在本机钥匙串',
+      required: false,
+      sensitive: true,
+      masked: false,
+      multiple: false,
+      multiline: true,
+      maxLength: 4096,
+    },
+    {
+      key: 'password',
+      type: 'string',
+      title: '密码',
+      description: '密码认证时填写，只保存在本机钥匙串',
+      required: false,
+      sensitive: true,
+      masked: false,
+      multiple: false,
+      maxLength: 4096,
+    },
+    {
+      key: 'default_shell',
+      type: 'string',
+      title: '默认 shell',
+      description: '例如 /bin/bash；留空使用远程用户默认 shell',
+      required: false,
+      sensitive: false,
+      masked: false,
+      multiple: false,
+      maxLength: 256,
+    },
+    {
+      key: 'tags',
+      type: 'string',
+      title: '标签',
+      description: '逗号分隔，仅用于展示与筛选',
+      required: false,
+      sensitive: false,
+      masked: false,
+      multiple: false,
+      maxLength: 200,
+    },
+    {
+      key: 'notes',
+      type: 'string',
+      title: '备注',
+      description: '非密备注',
+      required: false,
+      sensitive: false,
+      masked: false,
+      multiple: false,
+      maxLength: 2000,
+    },
+  ];
+}
+
+/**
  * Kind id → adapter. Accepts both the contribution kinds and the instance kinds
  * (D124: `'capability-model'` is an instance kind that is not a contribution kind of
  * the fixed five-kind union, yet carries a full adapter).
  */
-export function capabilityKindOf(kind: PluginContributionKind | PluginInstanceKind): CapabilityKindAdapter {
+export function capabilityKindOf(
+  kind: PluginContributionKind | PluginInstanceKind,
+): CapabilityKindAdapter {
   const adapter = CAPABILITY_KINDS.find((candidate) => candidate.kind === kind);
   if (adapter === undefined) {
     throw new Error(`capability kind not registered: ${kind}`);
@@ -454,6 +612,9 @@ export function mergeConsentItems(
       break;
     case 'capabilityModels':
       items.capabilityModels.push(...(values as CapabilityModelEntry[]));
+      break;
+    case 'sshHosts':
+      // D152：SSH 主机是实例（`ssh_hosts`），不是清单贡献——没有同意条目可合并。
       break;
   }
 }

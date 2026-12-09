@@ -34,7 +34,7 @@
 | 所在项目组的项目 Wiki（D92 T1b） | 只读（项目 wiki 的维护 loop 为读写） |
 | 系统目录、工具链目录（nvm、pyenv、brew 等） | 只读 |
 | 本机其他位置 | **默认可读**（D140-2 起，含用户主目录其余部分与其他检出）；写入仍需授权 |
-| `~/.ssh`、系统钥匙串、`~/.aws`、`~/.config/gh`、其他应用的数据目录 | 禁止读取（敏感清单，`sandbox/sensitive-paths.ts`，是主目录读保护的唯一防线）；可授权，但授权卡片醒目警告 |
+| `~/.ssh`、系统钥匙串、`~/.aws`、`~/.config/gh`、其他应用的数据目录 | 禁止读取（敏感清单，`sandbox/sensitive-paths.ts`，是主目录读保护的唯一防线）；可授权，但授权卡片醒目警告；对 ssh-ops 生效的 Bot 由网关硬拒绝（`SSH_FENCE`，不可授权，见 [65](65-ssh-ops.md) §10） |
 | `~/.kepcup` 中未列出的部分 | 永远禁止 |
 | `.git/config`、`.git/hooks`、shell 配置文件 | 不可写（`srt` 内置规则） |
 
@@ -104,3 +104,9 @@
 
 - workdir 中的本地 git 操作（status、diff、commit 等）在沙箱内执行；git 命令行作为宿主层环境按申请流程安装。
 - 远程操作（push / pull / fetch）以及改写 git 配置的操作（`git init`、`git remote add` 等），由核心服务在沙箱外代为执行（`git_remote` 工具），使用用户本机已有的 git 凭据配置，凭据不进入沙箱——沙箱内没有远端网络与凭据，push / pull / fetch 必然失败，Bot 也不应为绕过它走代理 / SOCKS 或读取凭据来源，而是改用 `git_remote`。每次需用户确认；push / pull / fetch（后续参数不带选项）的审批卡可选「本对话内一直允许 / 对该 Bot 总是允许」，选了即落持续授权（`git_remote_grants`，键为 Bot + 操作 + 远端），命中后免卡（撤销随对话删除 / Bot 删除、移出群级联）；`clone` / `remote_add` / `init` 与带选项（`--force` / `--delete` 等）的调用始终逐次确认。无人值守模式下 git 远程操作按 [13 §无人值守](13-permissions.md) 自动批准（数据目录底线同样适用），但自动批准不落持续授权。
+
+## SSH（D152）
+
+- 对 effective 插件集含 `io.kepcup/ssh-ops` 的 Bot，网关文件工具读写 `~/.ssh` 直接 `SSH_FENCE`（不可授权、不进审批卡）；`bash` 内直连 `ssh` / `scp` / `sftp`、带远端 `host:path` 或 `-e ssh` / `--rsh=ssh` 的 `rsync` 在沙箱 / 免沙箱判决**之前**硬拒绝，`bypass` 与无人值守下同样生效。受支持的远程执行走 core broker（`ssh_exec`，审批 / 命令级 grant / 审计），不依赖沙箱里的 OpenSSH 或用户 `~/.ssh/known_hosts`（见 [65](65-ssh-ops.md) §10）。
+- 沙箱继续保留 `~/.ssh` 敏感清单与 `NETWORK_PROGRAMS`（`ssh/scp/sftp/rsync`）；围栏是产品级拒绝，不是完整网络隔离。
+- **残余风险**：沙箱外任意代码（`python -c` / `node -e` / 编译产物）、`docker` / `podman` / `kubectl` / 云 CLI、ACP 外部智能体自带 shell 仍可自行触达远端；围栏不拦，也不能宣称「Bot 绝对无法绕过 broker」（见 [65](65-ssh-ops.md) §2.3 / §10.4）。

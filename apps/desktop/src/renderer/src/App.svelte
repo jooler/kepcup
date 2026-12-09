@@ -134,7 +134,11 @@
     if (previous === null || previous === narrow) return;
     untrack(() => {
       shell.resetForLayoutChange();
-      if (previous && !narrow && coreReady && chat.currentId === null) void chat.restoreLast();
+      // 主区被新建项目组 / 多服务器 Bot 选择页占用时不恢复上次会话：会把用户
+      // 正在操作的主区静默替换掉（选择页在窄屏由 detail 层承载，拉宽时仍应保留）。
+      if (previous && !narrow && coreReady && chat.currentId === null && !chat.mainAreaOccupied) {
+        void chat.restoreLast();
+      }
     });
   });
 

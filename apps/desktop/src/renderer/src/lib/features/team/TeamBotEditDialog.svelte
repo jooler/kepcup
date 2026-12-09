@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { t, errorText } from '$lib/i18n';
   import type { SourceId } from '$lib/rpc/connections.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -27,7 +28,9 @@
    */
   let { source, botId, onClose }: { source: SourceId; botId: string; onClose: () => void } = $props();
 
-  const state = new TeamBotEditState(source, botId);
+  // 对话框由宿主在 {#if target} 内按目标挂载，source / botId 在实例生命周期内
+  // 不变；untrack 明确这是有意的首值捕获（换目标即换实例）。
+  const state = untrack(() => new TeamBotEditState(source, botId));
 
   $effect(() => {
     void state.init();

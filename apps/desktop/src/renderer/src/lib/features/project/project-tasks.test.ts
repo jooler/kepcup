@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { TaskView } from '@kepcup/shared';
 import { groupProjectTasks, taskAge } from './project-tasks';
@@ -15,6 +16,7 @@ function taskView(taskId: string, overrides: Partial<TaskView> = {}): TaskView {
     title: `任务 ${taskId}`,
     state: 'running',
     status: 'running',
+    background: false,
     writes: false,
     writeDomains: null,
     claims: [],
@@ -114,6 +116,33 @@ describe('groupProjectTasks', () => {
     expect(groups).toHaveLength(1);
     expect(groups[0]!.tasks.map((task) => task.taskId)).toEqual(['done', 'live']);
     expect(groups[0]!.activeCount).toBe(1);
+  });
+});
+
+describe('ProjectTasksView 后台标记', () => {
+  const SOURCE = readFileSync(new URL('./ProjectTasksView.svelte', import.meta.url), 'utf8');
+
+  it('复用 isBackgroundTask，并用既有 i18n 文案标记后台任务', () => {
+    expect(SOURCE).toContain("import { isBackgroundTask } from '../tasks/task-view';");
+    const start = SOURCE.indexOf('{#if isBackgroundTask(task)}');
+    expect(start).toBeGreaterThan(-1);
+    // 标记必须在该条件块内部：只检查字符串存在会漏掉「标记实际无条件渲染」的回归。
+    const block = SOURCE.slice(start, SOURCE.indexOf('{/if}', start));
+    expect(block).toContain('data-testid="project-task-background"');
+    expect(block).toContain('task.backgroundBadge');
+    // 悬停解释复用既有说明文案。
+    expect(block).toContain("title={t('task.backgroundHint')}");
+  });
+
+  it('标记紧跟标题、位于 writes 标记之前（前台行不加额外结构）', () => {
+    const title = SOURCE.indexOf('{task.title.length > 0');
+    const background = SOURCE.indexOf('data-testid="project-task-background"');
+    const writes = SOURCE.indexOf("{t('task.run.writes')}");
+    expect(title).toBeGreaterThan(-1);
+    expect(background).toBeGreaterThan(title);
+    expect(writes).toBeGreaterThan(background);
+    // 行内结构只在 background 为真时多一个 span，其余标记保持原样。
+    expect(SOURCE).toContain('{#if task.writes}');
   });
 });
 

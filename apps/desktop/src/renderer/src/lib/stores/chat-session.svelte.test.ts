@@ -630,6 +630,7 @@ describe('ChatSession', () => {
       title: 'done',
       state: 'completed' as const,
       status: 'completed' as const,
+      background: false,
       writes: false,
       writeDomains: null,
       claims: [],

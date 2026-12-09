@@ -99,6 +99,8 @@ describe('steerAttachmentSchema / 任务视图注入条目', () => {
       continuedByTaskId: null,
     });
     expect(view.model).toBeUndefined();
+    // D153: an omitted background flag parses as a foreground task.
+    expect(view.background).toBe(false);
     expect(taskViewSchema.parse({ ...view, model: 'custom:mock/mock-main' }).model).toBe(
       'custom:mock/mock-main',
     );

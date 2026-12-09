@@ -11,6 +11,7 @@ import {
   pluginsInstancesCreateOutputSchema,
   pluginsInstancesDeleteInputSchema,
   pluginsInstancesListInputSchema,
+  pluginsInstancesLoginInputSchema,
   pluginsInstancesListOutputSchema,
   pluginsInstancesUpdateInputSchema,
   pluginsInstancesUpdateOutputSchema,
@@ -36,8 +37,10 @@ import {
   type PluginSource,
 } from '@kepcup/shared';
 import { MEDIA_ENGINES } from '../media/engines.js';
+import { runInstanceLoginAction } from '../plugins/instance-login.js';
 import type { CoreServices } from '../start.js';
 import { currentRemoteSource } from '../remote/audit.js';
+import { SSH_OPS_PLUGIN_ID } from '../ssh/fence.js';
 import type { RpcMethodSpec } from './server.js';
 
 function method<I extends z.ZodType, O extends z.ZodType>(
@@ -100,6 +103,15 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
           (await domain.bots.get(input.botId))?.profile.runtime.plugin_ids ?? [],
         );
         const bot = await domain.bots.setPluginIds(input.botId, input.pluginIds);
+        // D152 4B 审查 P1：把 ssh-ops 从这个 Bot 的启用集移除也是撤销入口——撤销它的
+        // grants、取消待决 ssh 卡、断会话并中断用过主机的任务（ssh 服务内部的
+        // emitRevocation 包装顺带发 `tasks.interrupted`）。绑定保留。
+        if (
+          before.has(SSH_OPS_PLUGIN_ID) &&
+          !(bot.profile.runtime.plugin_ids ?? []).includes(SSH_OPS_PLUGIN_ID)
+        ) {
+          await services.sshHosts?.revokeForBotCapability(bot.id);
+        }
         services.events.emit('bot.updated', { bot });
         services.events.emit('plugins.changed', {
           ids: [...new Set([...before, ...input.pluginIds])],
@@ -238,7 +250,52 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
     'plugins.instances.update': method(
       pluginsInstancesUpdateInputSchema,
       pluginsInstancesUpdateOutputSchema,
-      async (input) => ({ instance: await instances().update(input.id, input.values) }),
+      async (input) => ({
+        instance: await instances().update(input.id, input.values, {
+          ...(input.clearSecrets !== undefined ? { clearSecrets: input.clearSecrets } : {}),
+        }),
+      }),
+    ),
+    // MCPB 实例登录动作：用表单里未保存的值临时拉起该 MCPB，调插件自己的发码 /
+    // 登录工具。凭据由插件保存，这里不接触 token；编辑场景的敏感字段从已存 secret 补齐。
+    'plugins.instances.login': method(
+      pluginsInstancesLoginInputSchema,
+      okOutputSchema,
+      async (input) => {
+        const pluginRegistry = registry();
+        const mcpb = services.mcpb;
+        if (mcpb === null) throw new AppError('NOT_IMPLEMENTED', '插件模块未就绪');
+        const instanceId = input.instanceId;
+        if (instanceId !== undefined) {
+          const owner = await instances().ownerOf(instanceId);
+          if (owner === null || owner.pluginId !== input.pluginId) {
+            throw new AppError('NOT_FOUND', '条目不存在或不属于该插件');
+          }
+        }
+        await runInstanceLoginAction(
+          {
+            manifestOf: (id) => pluginRegistry.manifestOf(id),
+            pluginDirOf: (id) => pluginRegistry.pluginDirOf(id),
+            isConsumable: (id) => pluginRegistry.isConsumable(id),
+            inspect: (filePath) => mcpb.inspect(filePath),
+            prepareInstanceLaunch: (launchInput) => mcpb.prepareInstanceLaunch(launchInput),
+            ...(instanceId !== undefined
+              ? {
+                  resolveStoredSecret: (key: string) =>
+                    instances().readStoredSecret(input.pluginId, instanceId, key),
+                }
+              : {}),
+          },
+          {
+            pluginId: input.pluginId,
+            ...(instanceId !== undefined ? { instanceId } : {}),
+            values: input.values,
+            action: input.action,
+            ...(input.code !== undefined ? { code: input.code } : {}),
+          },
+        );
+        return { ok: true as const };
+      },
     ),
     'plugins.instances.delete': method(
       pluginsInstancesDeleteInputSchema,

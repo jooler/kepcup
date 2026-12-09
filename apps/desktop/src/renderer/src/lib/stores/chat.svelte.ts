@@ -31,6 +31,7 @@ import { contacts } from '$lib/stores/contacts.svelte';
 import { delegations } from '$lib/stores/delegations.svelte';
 import { teamCacheSync } from '../features/team/cache-sync.svelte';
 import { teamContext } from '../features/team/team-context.svelte';
+import type { TeamBotCreateMode } from '../features/team/team-create-sources.svelte';
 import { notifyTeamMessage } from '../features/team/team-notify';
 import { TeamChatsState, type TeamConversationRow } from './chat-team.svelte';
 import { resolveConversationBot } from '../features/chats/conversation-bot';
@@ -150,6 +151,12 @@ class ChatState {
   composePhase = $state<ComposeState['phase']>('lead');
   composeLeadId = $state<string | null>(null);
   composeMemberIds = $state<string[]>([]);
+  /**
+   * 「新建服务端 Bot」的服务器选择态（多团队服务器）：+ 菜单入口在连接了
+   * 一台以上团队服务器时置起，ChatView 用选择页接管主区；选定服务器后才
+   * 真正创建并跳进访谈会话。与 composingProject 互斥。
+   */
+  teamBotCreate = $state<{ mode: TeamBotCreateMode } | null>(null);
   /** Ids of bots that currently have a running loop, per conversation. */
   runningByConversation = $state<Record<string, string[]>>({});
   /**
@@ -196,9 +203,9 @@ class ChatState {
     return id === null ? null : { source: this.main.source, id };
   }
 
-  /** 团队会话此刻是否在用户眼前（工作台盖住时不算，同 isViewing）。 */
+  /** 团队会话此刻是否在用户眼前（工作台 / 非会话主区盖住时不算，同 isViewing）。 */
   isViewingRef(ref: ConversationRef): boolean {
-    if (shell.workbenchShown) return false;
+    if (shell.workbenchShown || this.mainAreaOccupied) return false;
     return this.main.source === ref.source && this.currentId === ref.id;
   }
 
@@ -219,12 +226,22 @@ class ChatState {
   }
 
   /**
-   * Conversation highlighted in the sidebar: while the project compose is open
-   * the main area no longer shows the currentId conversation, so do not
-   * highlight it (currentId itself is kept; cancelling returns to it).
+   * 主区被非会话流程占用（新建项目组草稿 / 多服务器新建 Bot 选择页）：当前
+   * 会话保留，但屏幕上不是它。未读判定、侧栏高亮、窄屏详情层与宽窄切换恢复
+   * 都按这一条统一收口。
+   */
+  get mainAreaOccupied(): boolean {
+    return this.composingProject || this.teamBotCreate !== null;
+  }
+
+  /**
+   * Conversation highlighted in the sidebar: while the project compose or the
+   * team-server picker is open the main area no longer shows the currentId
+   * conversation, so do not highlight it (currentId itself is kept; cancelling
+   * returns to it).
    */
   get activeId(): string | null {
-    return this.composingProject ? null : this.currentId;
+    return this.mainAreaOccupied ? null : this.currentId;
   }
 
   /**
@@ -381,45 +398,53 @@ class ChatState {
     // A box, not a `let`: the assignment sits in a callback, and control-flow
     // analysis would otherwise keep the local as `null`.
     const cardRedirect: { conversation: ConversationView | null } = { conversation: null };
-    const opened = await this.main.open(ref, {
-      afterResolved: (conversation) => {
-        if (conversation.type === 'card') {
-          cardRedirect.conversation = conversation;
-          return 'stop';
-        }
-        this.cancelProjectCompose();
-        if (ref.source === 'local') this.#upsertConversation(conversation);
-        else this.team.upsertConversation(ref.source, conversation);
-      },
-      onReady: async (conversation) => {
-        // 工作台视图（D90 §5.1）的唯一退出点。慢 select 期间用户主动打开了工作台：
-        // 尊重它，只更新当前会话。启动恢复要落在工作台时同样不动主区（keepMainView）。
-        // Mark-read runs after this, so a covered conversation stays unread.
-        if (!options.keepMainView && shell.workbenchIntent === workbenchIntent) shell.showChats();
-        // 项目组视图（WP6 §4.11）的收口不变式：进入会话自然回到沟通 tab、详情分区回概览。
-        shell.projectView = 'chat';
-        shell.projectSettingsSection = 'overview';
-        board.closeCard();
-        // 任务执行过程页按会话记忆：这里只切到（或退出）目标会话的任务页，
-        // 别的会话留下的页面不丢，切回来原地恢复。团队来源的任务页是重型
-        // 面板（DEV-142），不进本机任务 store。
-        if (ref.source === 'local') tasks.enterConversation(conversation.id);
-        // 宽屏设置页（整页视图）开着时选会话即退出设置：通知 / 通讯录 / 搜索深链的
-        // 落点要可见，不能被盖在设置页后面。
-        shell.closeSettings();
-        // 启动恢复记忆只记本机会话（团队会话的恢复由融合切片自身承担）。
-        if (ref.source === 'local') {
-          saveLastConversationId(globalThis.localStorage ?? null, conversationId);
-        }
-        const messages = this.main.messages;
-        for (let i = messages.length - 1; i >= 0; i -= 1) {
-          if (ref.source === 'local' && this.#noteLastMessage(conversationId, messages[i]!)) break;
-        }
-        if (conversation.type !== 'project') {
-          await this.#startSparseInterview(ref.source, conversation);
-        }
-      },
-    });
+    let opened: boolean;
+    try {
+      opened = await this.main.open(ref, {
+        afterResolved: (conversation) => {
+          if (conversation.type === 'card') {
+            cardRedirect.conversation = conversation;
+            return 'stop';
+          }
+          this.cancelProjectCompose();
+          if (ref.source === 'local') this.#upsertConversation(conversation);
+          else this.team.upsertConversation(ref.source, conversation);
+        },
+        onReady: async (conversation) => {
+          // 工作台视图（D90 §5.1）的唯一退出点。慢 select 期间用户主动打开了工作台：
+          // 尊重它，只更新当前会话。启动恢复要落在工作台时同样不动主区（keepMainView）。
+          // Mark-read runs after this, so a covered conversation stays unread.
+          if (!options.keepMainView && shell.workbenchIntent === workbenchIntent) shell.showChats();
+          // 项目组视图（WP6 §4.11）的收口不变式：进入会话自然回到沟通 tab、详情分区回概览。
+          shell.projectView = 'chat';
+          shell.projectSettingsSection = 'overview';
+          board.closeCard();
+          // 任务执行过程页按会话记忆：这里只切到（或退出）目标会话的任务页，
+          // 别的会话留下的页面不丢，切回来原地恢复。团队来源的任务页是重型
+          // 面板（DEV-142），不进本机任务 store。
+          if (ref.source === 'local') tasks.enterConversation(conversation.id);
+          // 宽屏设置页（整页视图）开着时选会话即退出设置：通知 / 通讯录 / 搜索深链的
+          // 落点要可见，不能被盖在设置页后面。
+          shell.closeSettings();
+          // 启动恢复记忆只记本机会话（团队会话的恢复由融合切片自身承担）。
+          if (ref.source === 'local') {
+            saveLastConversationId(globalThis.localStorage ?? null, conversationId);
+          }
+          const messages = this.main.messages;
+          for (let i = messages.length - 1; i >= 0; i -= 1) {
+            if (ref.source === 'local' && this.#noteLastMessage(conversationId, messages[i]!))
+              break;
+          }
+          if (conversation.type !== 'project') {
+            await this.#startSparseInterview(ref.source, conversation);
+          }
+        },
+      });
+    } finally {
+      // 任何显式切会话（含卡片跳转 / 打开失败）都退出服务器选择页：选择页只是
+      // 临时主区，不跟随会话切换；慢加载期间保持可见，打开结束才收口。
+      this.cancelTeamBotCreate();
+    }
     const redirected = cardRedirect.conversation;
     if (redirected !== null) {
       const projectId = redirected.parentProjectId;
@@ -487,6 +512,7 @@ class ChatState {
     // The compose view lives in the chats area: leave the workbench first,
     // otherwise clicking "new project" would show no reaction at all.
     shell.showChats();
+    this.cancelTeamBotCreate();
     this.composingProject = true;
     this.#setComposeState({ phase: 'lead', leadId: null, memberIds: [] });
   }
@@ -494,6 +520,25 @@ class ChatState {
   cancelProjectCompose(): void {
     this.composingProject = false;
     this.#setComposeState({ phase: 'lead', leadId: null, memberIds: [] });
+  }
+
+  /**
+   * 多团队服务器（>1 台已连接）下的「新建服务端 Bot」：先把主区切到对话区的
+   * 服务器选择页，不打开任何会话；用户选定服务器后才真正创建。工作台 /
+   * 项目组草稿先收口（选择页与它们互斥，且都要占用主区）。
+   */
+  beginTeamBotCreate(mode: TeamBotCreateMode): void {
+    shell.showChats();
+    this.cancelProjectCompose();
+    // 任务执行过程页 / 委派详情会盖住对话区，选择页必须可见：先退出这两层
+    // （任务页记忆按会话保留，下次进入该会话仍可恢复）。
+    tasks.enterConversation(null);
+    delegations.closeDetail();
+    this.teamBotCreate = { mode };
+  }
+
+  cancelTeamBotCreate(): void {
+    this.teamBotCreate = null;
   }
 
   /** Round-1 pick: enter the members round (a bot picked from the members leaves them). */
@@ -631,6 +676,7 @@ class ChatState {
   close(): void {
     const conversationId = this.main.conversationId;
     this.main.clear();
+    this.cancelTeamBotCreate();
     // 会话消失：它的任务页记忆一并丢弃（切会话不丢，见 tasks.enterConversation）。
     if (conversationId !== null) tasks.forgetConversation(conversationId);
     tasks.enterConversation(null);
@@ -647,6 +693,7 @@ class ChatState {
    */
   leaveCurrent(): void {
     this.main.clear();
+    this.cancelTeamBotCreate();
     tasks.enterConversation(null);
     // 项目组视图同样收口（WP6 §4.11）：回到列表层后重新进入任何会话都从沟通开始。
     shell.projectView = 'chat';
@@ -924,12 +971,16 @@ class ChatState {
   }
 
   /**
-   * 会话此刻是否真的在用户眼前：对话视图里的当前会话。工作台（D90）盖住对话区时它仍是
-   * `currentId`，但用户看不到——期间到达的回复要算未读，回到对话（`select`）时再补标已读。
+   * 会话此刻是否真的在用户眼前：对话视图里的当前会话。工作台（D90）或
+   * 新建项目组 / 多服务器选择页盖住对话区时它仍是 `currentId`，但用户看不到
+   * ——期间到达的回复要算未读，回到对话（`select`）时再补标已读。
    */
   isViewing(conversationId: string): boolean {
     return (
-      !shell.workbenchShown && this.currentSource === 'local' && this.currentId === conversationId
+      !shell.workbenchShown &&
+      !this.mainAreaOccupied &&
+      this.currentSource === 'local' &&
+      this.currentId === conversationId
     );
   }
 
@@ -1108,6 +1159,9 @@ class ChatState {
   /** Sidebar running markers. The open session owns activeRuns and failedRun. */
   #applyRunning(run: Run): void {
     if (run.conversationId === null) return;
+    // D153: a background transaction is silent — it must neither light the
+    // sidebar dot nor (on its terminal event) clear a foreground bot's marker.
+    if (run.background === true) return;
     const current = this.runningByConversation[run.conversationId] ?? [];
     let running = [...current];
     if (isActive(run.status) && run.botId && !running.includes(run.botId)) {

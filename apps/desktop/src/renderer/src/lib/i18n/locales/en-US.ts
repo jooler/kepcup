@@ -1871,6 +1871,9 @@ export const enUS = {
   'task.loading': 'Loading task history…',
   'task.title': 'Task “{title}”',
   'task.titleWithOwner': "{name}'s task “{title}”",
+  'task.backgroundBadge': 'Background',
+  'task.backgroundHint':
+    'This is a background task started by the bot; it does not affect the conversation.',
   'task.state.submitted': 'Queued',
   'task.state.running': 'In progress',
   'task.state.completed': 'Completed',
@@ -1896,6 +1899,8 @@ export const enUS = {
     'Authorization was revoked and the task was interrupted. Review completed actions before retrying.',
   'task.interruptedBrowserProfile':
     'Browser profile changed and the task was interrupted. Review completed actions before retrying.',
+  'task.interruptedSshRevoked':
+    'SSH authorization was revoked and the task was interrupted. Review completed actions before retrying.',
   'task.review.title': 'External actions started before the interruption',
   'task.review.hint':
     '“Completed” actions will not run again on retry. “Unknown result” actions may have taken effect; verify them in the relevant page or system first.',
@@ -4005,6 +4010,13 @@ export const enUS = {
   'mcp.ownerOf': 'From plugin: {plugin}',
   'mcp.instanceFormNote':
     'A tool service of "{plugin}". Fields are declared by the plugin; credentials stay on this device.',
+  'mcp.loginSendCode': 'Send code',
+  'mcp.loginSending': 'Sending…',
+  'mcp.loginCodeLabel': 'Verification code',
+  'mcp.loginCodePlaceholder': 'SMS verification code',
+  'mcp.loginSubmit': 'Log in',
+  'mcp.loginVerifying': 'Signing in…',
+  'mcp.loginSuccess': 'Signed in. Click Save below to finish adding.',
   'mcp.pluginMissing':
     'The plugin does not exist or has been uninstalled — go back to the list and refresh.',
   'mcp.pluginDisabled':
@@ -5026,6 +5038,16 @@ export const enUS = {
   'teamBot.createPrivateAction': 'New server Bot – private',
   'teamBot.createPublicAction': 'New server Bot – public',
   'teamBot.createProjectAction': 'New server project group',
+  // Server picker for "new server Bot" when multiple team servers are connected
+  'teamBot.chooseServerTitle': 'Choose a server',
+  'teamBot.chooseServerPrivateHint':
+    'Which team server should host the new private Bot? The interview starts right after creation.',
+  'teamBot.chooseServerPublicHint':
+    'Which team server should host the new public Bot? The interview starts right after creation.',
+  'teamBot.chooseServerEmpty': 'No team server is connected right now.',
+  'teamBot.chooseServerCreating': 'Creating…',
+  'teamBot.createdOpenFailed':
+    'The Bot was created, but its conversation could not be opened. Open it from Contacts.',
   // Create-bot mode cards (reused by the template import dialog step 1)
   'teamBot.modePrivate': 'Private Bot',
   'teamBot.modePrivateHint':
@@ -5094,6 +5116,248 @@ export const enUS = {
   'teamBot.projectCreateFailed': 'Project group creation failed — try again later',
   'teamBot.projectCreating': 'Creating…',
   'teamBot.projectCreateAction': 'Create group',
+  // --- D152: SSH ops (extension center installed filter / host management, Phase 1B) ---
+  'plugins.filter.ssh': 'SSH hosts',
+  'plugins.kind.ssh': 'SSH hosts',
+  'ssh.list.title': 'SSH hosts',
+  'ssh.list.intro':
+    'Manage the SSH hosts Bots can use. After installing the plugin, add hosts here and store credentials; connection tests and fingerprint confirmation are coming in a later version.',
+  'ssh.list.add': 'Add host',
+  'ssh.list.edit': 'Edit host',
+  'ssh.list.delete': 'Delete host',
+  'ssh.list.deleteConfirmTitle': 'Delete host',
+  'ssh.list.deleteConfirmBody':
+    'This deletes host "{name}", its stored credentials, and Bot bindings. It cannot be undone.',
+  'ssh.list.deleteConfirmYes': 'Delete',
+  'ssh.list.back': 'Back to hosts',
+  'ssh.list.save': 'Save',
+  'ssh.list.saving': 'Saving…',
+  'ssh.list.added': 'Host added',
+  'ssh.list.updated': 'Host updated',
+  'ssh.list.empty': 'No SSH hosts yet. Add one first.',
+  'ssh.list.noPlugin':
+    'No SSH host management plugin is available. Install and enable "SSH Ops" first.',
+  'ssh.list.loadFailed': 'Failed to load hosts: {reason}',
+  'ssh.list.forbidden': 'This account is not allowed to manage SSH hosts.',
+  'ssh.list.retry': 'Retry',
+  'ssh.list.via': 'Via: {chain}',
+  'ssh.import.button': 'Import from ssh config',
+  'ssh.import.reading': 'Reading…',
+  'ssh.import.pickTitle': 'Import hosts',
+  'ssh.import.intro':
+    'Only the host address, port, username and the IdentityFile hint are read. Keys, ProxyCommand, ProxyJump, StrictHostKeyChecking and UserKnownHostsFile are never imported. You still paste the private key and test the connection yourself.',
+  'ssh.import.empty':
+    'This ssh_config has no concrete Host blocks to import (wildcard / Match blocks and blocks with ProxyCommand etc. are skipped).',
+  'ssh.import.loadFailed': 'Failed to parse ssh_config: {reason}',
+  'ssh.import.applied': 'Filled the form from "{alias}". Add the private key, then save and test the connection.',
+  'ssh.import.identityHint':
+    'The config points IdentityFile at {path} (hint only; the file was not read).',
+  'ssh.import.select': 'Fill form',
+  'ssh.jumps.title': 'Jump chain',
+  'ssh.jumps.intro':
+    'Pick jump hosts in connection order (up to {max}; the final host is not counted). Every hop must be verified first.',
+  'ssh.jumps.empty':
+    'No other host can act as a jump host yet. Add and verify a second host first.',
+  'ssh.jumps.unverified': 'Unverified',
+  'ssh.jumps.unverifiedHint':
+    'Unverified hosts cannot be jump hosts. Open the host, test the connection and trust its fingerprint first.',
+  'ssh.jumps.loadFailed': 'Failed to load the jump chain: {reason}',
+  'ssh.jumps.partialLoadFailed':
+    'Failed to load the jump chain for {count} host(s); refresh to retry.',
+  'ssh.jumps.clear': 'Clear jump chain',
+  'ssh.jumps.unknownHost': 'Host no longer exists',
+  'ssh.jumps.remove': 'Remove',
+  'ssh.status.unverified': 'Unverified',
+  'ssh.status.verified': 'Verified',
+  'ssh.status.connecting': 'Connecting',
+  'ssh.status.verifyingHostKey': 'Verifying host key',
+  'ssh.status.authenticating': 'Authenticating',
+  'ssh.status.hostKeyMismatch': 'Host key mismatch',
+  'ssh.status.authFailed': 'Authentication failed',
+  'ssh.status.forbidden': 'Not authorized',
+  'ssh.status.error': 'Connection error',
+  'ssh.status.hint.hostKeyMismatch':
+    'The host key does not match the trusted fingerprint. Test the connection again and explicitly replace the key; no command runs until you do.',
+  'ssh.status.hint.authFailed':
+    'Authentication failed. Check the username and credentials, then test the connection again.',
+  'ssh.status.hint.forbidden':
+    'This Bot is not bound to the host, the plugin is not active, or the network policy blocks the connection. Check the Bot host selection and plugin state.',
+  'ssh.auth.privateKey': 'Private key',
+  'ssh.auth.password': 'Password',
+  'ssh.form.storedPlaceholder': 'Set. Leave blank to keep it.',
+  'ssh.form.label.title': 'Host name',
+  'ssh.form.label.description': 'A display name to recognize the host.',
+  'ssh.form.host.title': 'Host address',
+  'ssh.form.host.description': 'Hostname or IP, without a user@ prefix.',
+  'ssh.form.port.title': 'Port',
+  'ssh.form.port.description': 'SSH port, 22 by default.',
+  'ssh.form.username.title': 'Username',
+  'ssh.form.username.description': 'Remote login user.',
+  'ssh.form.authMethod.title': 'Authentication',
+  'ssh.form.authMethod.description': 'Private key or password; credentials stay on this device.',
+  'ssh.form.privateKey.title': 'Private key',
+  'ssh.form.privateKey.description':
+    'Full OpenSSH / PEM private key. It stays on this device and is never echoed back.',
+  'ssh.form.passphrase.title': 'Key passphrase',
+  'ssh.form.passphrase.description':
+    'Fill this when the private key is encrypted; it stays on this device.',
+  'ssh.form.password.title': 'Password',
+  'ssh.form.password.description':
+    'Fill this for password authentication; it stays on this device.',
+  'ssh.form.defaultShell.title': 'Default shell',
+  'ssh.form.defaultShell.description':
+    'For example /bin/bash. Leave blank to use the remote user default.',
+  'ssh.form.tags.title': 'Tags',
+  'ssh.form.tags.description': 'Comma-separated; display and filtering only.',
+  'ssh.form.notes.title': 'Notes',
+  'ssh.form.notes.description': 'Non-secret notes.',
+  'ssh.form.error.labelRequired': 'Enter a host name',
+  'ssh.form.error.hostRequired': 'Enter a host address',
+  'ssh.form.error.hostWhitespace': 'The host address cannot contain whitespace or line breaks',
+  'ssh.form.error.usernameRequired': 'Enter a username',
+  'ssh.form.error.usernameAt': 'The username cannot contain @',
+  'ssh.form.error.portInvalid': 'The port must be an integer from 1 to 65535',
+  'ssh.form.error.shellAbsolute': 'The default shell must be an absolute path starting with /',
+  'ssh.form.error.privateKeyRequired':
+    'Private key authentication needs a key: enter a new one or keep the stored one',
+  'ssh.form.error.passwordRequired':
+    'Password authentication needs a password: enter a new one or keep the stored one',
+  'ssh.form.error.clearConflict': 'A credential cannot be replaced and cleared at the same time',
+  'ssh.form.error.jumpDepth':
+    'A jump chain allows at most {max} jump hosts (the final host is not counted)',
+  'ssh.form.error.jumpSelf': 'The jump chain cannot contain the current host',
+  'ssh.form.error.jumpUnknown': 'A selected jump host no longer exists; pick again',
+  'ssh.form.error.jumpUnverified':
+    'A selected jump host is not verified yet: test the connection and trust its fingerprint first',
+  'plugins.fieldForm.storedMultiline': 'Set. Leave blank to keep it.',
+  'plugins.fieldForm.clear': 'Clear',
+  'plugins.fieldForm.clearing': 'Will be cleared',
+  'plugins.fieldForm.undoClear': 'Undo',
+  'ssh.list.pluginDisabled':
+    'Plugin "{plugin}" is disabled. Enable it before adding or saving SSH hosts.',
+  'ssh.test.button': 'Test connection',
+  'ssh.test.testing': 'Testing connection…',
+  'ssh.test.title': 'Connection test',
+  'ssh.test.ready': 'Connected: the host key is verified and authentication succeeded.',
+  'ssh.test.unverifiedTitle': 'Host key not trusted yet',
+  'ssh.test.unverifiedHint':
+    'This is the first connection to this host. Check the fingerprint below through a trusted channel and trust it only when it matches. No credentials are sent before you trust it.',
+  'ssh.test.trust': 'Trust and save',
+  'ssh.test.trusting': 'Trusting…',
+  'ssh.test.mismatchTitle': 'Host key does not match the trusted fingerprint',
+  'ssh.test.mismatchHint':
+    'This may be a man-in-the-middle attack, or the host was reinstalled or its key changed. Confirm the new fingerprint through a trusted channel; do not replace it if you cannot confirm it.',
+  'ssh.test.replace': 'Replace and trust',
+  'ssh.test.replacing': 'Replacing…',
+  'ssh.test.trusted': 'Host key trusted and saved',
+  'ssh.test.replaced': 'Host key replaced and trusted',
+  'ssh.test.authFailed':
+    'The host key is verified, but authentication failed. Check the username and credentials.',
+  'ssh.test.authFailedNoKey':
+    'Authentication failed before the host key was verified; retry the test.',
+  'ssh.test.error': 'Connection test failed',
+  'ssh.test.errorWithCode': 'Error code: {code}',
+  'ssh.test.retest': 'Test again',
+  'ssh.test.presented': 'Keys presented now',
+  'ssh.test.expected': 'Trusted keys (old)',
+  'ssh.test.pinnedTitle': 'Trusted host keys',
+  'ssh.test.pinnedEmpty': 'No host key is trusted yet',
+  'ssh.test.pinnedLoadFailed': 'Failed to load trusted keys: {reason}',
+  'ssh.test.usesSaved':
+    'The test uses the saved host configuration. Save changes before testing them.',
+  'ssh.test.source.userPin': 'First trust',
+  'ssh.test.source.userReplaced': 'Replaced by user',
+  'ssh.test.keyType': 'Key type',
+  'ssh.test.fingerprint': 'SHA256 fingerprint',
+  'ssh.error.unsupportedHost': 'SSH operations are not available in this deployment',
+  'ssh.error.hostUnknown': 'The host does not exist or was deleted',
+  'ssh.error.hostForbidden': 'This host is not authorized',
+  'ssh.error.hostUnverified':
+    'The host key is not verified yet. Test the connection and trust the fingerprint first.',
+  'ssh.error.hostKeyMismatch': 'The host key does not match the trusted fingerprint',
+  'ssh.error.authFailed': 'SSH authentication failed',
+  'ssh.error.connectFailed': 'Could not connect to the SSH host',
+  'ssh.error.networkDisabled': 'Network access is disabled; the SSH host cannot be reached',
+  'ssh.error.timeout': 'The SSH connection or command timed out',
+  'ssh.error.outputLimit': 'Remote output exceeded the limit and was interrupted',
+  'ssh.error.commandTooLong': 'The remote command is too long',
+  'ssh.error.secretInCommand':
+    'The command or reason contains a known local credential and was rejected',
+  'ssh.error.fence':
+    'Direct ssh / scp / sftp and ~/.ssh access are blocked while SSH operations are enabled',
+  'ssh.error.approvalTimeout': 'Approval timed out; the remote command was not executed',
+  'ssh.error.grantInvalid':
+    'The grant is no longer valid or the host changed; request approval again',
+  'ssh.error.jumpInvalid': 'The jump host chain is invalid',
+  'ssh.error.jumpNotSupported': 'Jump host chains are not supported in this version',
+  'ssh.error.hostInUseAsJump': 'This host is used as a jump host and cannot be deleted',
+  'ssh.error.keyInvalid': 'The SSH private key could not be parsed',
+  'ssh.status.ready': 'Connected',
+  'ssh.status.disconnected': 'Not connected',
+  'ssh.botHosts.title': 'Hosts available to this Bot',
+  'ssh.botHosts.intro':
+    'Only checked hosts can be used by this Bot through SSH tools; every remote command still needs approval or an existing command grant.',
+  'ssh.botHosts.unverifiedHint':
+    'Not verified: execution will fail. Test the connection in Extension Center and trust its fingerprint first.',
+  'ssh.botHosts.risk':
+    "Checking a host is roughly granting this Bot the ability to run commands on that machine as this user. The blast radius of a remote command equals that user's permissions. Every execution still needs approval or a command grant.",
+  'ssh.botHosts.empty': 'No SSH hosts to bind yet. Add one in Extension Center first.',
+  'ssh.botHosts.loadFailed': 'Failed to load host bindings: {reason}',
+  'ssh.botHosts.saving': 'Saving…',
+  'ssh.botHosts.saved': 'Host bindings updated',
+  'ssh.botHosts.afterCreate': 'Save this Bot first, then you can check the SSH hosts it may use.',
+  'ssh.botHosts.manage': 'Open Extension Center',
+  'ssh.botHosts.stale':
+    '{count} deleted host(s) are still bound; they are cleaned up the next time bindings are saved.',
+  'ssh.approval.title': 'Remote SSH command',
+  'ssh.approval.sftpTitle': 'SSH file transfer',
+  'ssh.approval.host': 'Host',
+  'ssh.approval.chain': 'Jump chain',
+  'ssh.approval.command': 'Command (sent as-is)',
+  'ssh.approval.operation': 'Operation',
+  'ssh.approval.operation.read': 'Download (host → workspace)',
+  'ssh.approval.operation.write': 'Upload (workspace → host)',
+  'ssh.approval.operationShort.read': 'Download',
+  'ssh.approval.operationShort.write': 'Upload',
+  'ssh.approval.remotePath': 'Remote path',
+  'ssh.approval.localPath': 'Local path',
+  'ssh.approval.size': 'Size',
+  'ssh.approval.overwrite': 'Overwrite',
+  'ssh.approval.overwrite.create': 'Create only (reject if it already exists)',
+  'ssh.approval.overwrite.replace': 'Overwrite the existing file (replace the same remote path)',
+  'ssh.approval.sftpRisk':
+    'After approval this Bot transfers this file on the remote host as this user. Downloads only go into the current task workspace under .ssh-transfers (never overwriting an existing file); uploads only accept a regular file inside the workspace. Remote content is untrusted data.',
+  'ssh.approval.sftpOverwriteRisk':
+    'High risk: this upload replaces the existing remote file and its current contents are lost. Confirm the path and source file first.',
+  'ssh.approval.reason': 'Reason',
+  'ssh.approval.tainted':
+    'This chat is tainted: only a one-time approval applies and existing grants are ignored.',
+  'ssh.approval.risk':
+    'After approval this Bot runs the exact command above on the remote host as this user. The blast radius equals what that user may do on the target machine.',
+  'ssh.approval.commandTruncated':
+    'The command is long; the card shows the first {shown} of {total} characters.',
+  'ssh.approval.sftpPending':
+    'This file-transfer approval payload is incomplete (possibly from an incompatible version); deny it and retry.',
+  'ssh.approval.durations.once': 'Just this once',
+  'ssh.approval.durations.conversation': 'In this chat (for this command only)',
+  'ssh.approval.durations.bot': 'Always for this Bot (for this command only)',
+  'ssh.approval.durations.botRisk':
+    'High risk: this Bot will never ask again for this exact command in any chat. The grant expires after 7 days and can be revoked at any time. Use it only if you fully trust this Bot and this command.',
+  'ssh.grants.title': 'Standing grants',
+  'ssh.grants.empty': 'This host has no standing grants yet.',
+  'ssh.grants.loadFailed': 'Failed to load grants: {reason}',
+  'ssh.grants.created': 'Created',
+  'ssh.grants.expires': 'Expires',
+  'ssh.grants.lastUsed': 'Last used',
+  'ssh.grants.revoke': 'Revoke',
+  'ssh.grants.revoked': 'Grant revoked',
+  'ssh.grants.verb.exec': 'Run command',
+  'ssh.grants.verb.sftpRead': 'Read file',
+  'ssh.grants.verb.sftpWrite': 'Write file',
+  'ssh.audit.title': 'Audit',
+  'ssh.audit.hint':
+    'Every remote execution, host key trust, binding, and grant change is written to the local audit log (actions start with {prefix}).',
+  'handover.group.ssh': 'SSH hosts',
 } as const;
 
 export type MessageKey = keyof typeof enUS;

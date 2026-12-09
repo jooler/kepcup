@@ -29,6 +29,8 @@ const hooks = require('../../scripts/pack-hooks.cjs') as {
   };
   CODEMODE_RUNTIME_FILES: string[];
   FORBIDDEN_WORKSPACE_PACKAGES: string[];
+  REQUIRED_RUNTIME_PACKAGES: string[];
+  FORBIDDEN_PACKAGES: string[];
   assertQueryDriverUnpacked(resourcesPath: string, platform: string, arch: string): string;
   smokeQueryDriver(execPath: string, driverEntry: string): unknown;
   platformDirName(context: {
@@ -102,17 +104,27 @@ describe('afterPack asar header-list checks', () => {
    * 造真实 asar：`files` 是归档内相对路径 → 内容；额外 `contentDecoy` 把
    * 运行时路径字符串塞进某个文件的内容（模拟 pi 产物里的引用字符串——旧
    * 字节流子串校验会被它假命中）。
+   *
+   * 默认先铺一条 `node_modules/ssh2/package.json`（D152 必需运行期包，所有
+   * 正常产物都在）；测「缺 ssh2」时传 `withSsh2: false`，`files` 仍可覆盖同名条目。
    */
   async function packedAsar(
     files: Record<string, string>,
     contentDecoy = false,
+    options: { withSsh2?: boolean } = {},
   ): Promise<Fixture> {
     const dir = mkdtempSync(path.join(tmpdir(), 'kepcup-pack-asar-'));
     // Pack a src subdir and write the archive beside it — creating app.asar
     // inside the packed tree can hang or lock files on Windows.
     const src = path.join(dir, 'src');
     mkdirSync(src);
-    for (const [rel, content] of Object.entries(files)) {
+    const allFiles = {
+      ...(options.withSsh2 === false
+        ? {}
+        : { 'node_modules/ssh2/package.json': '{"name":"ssh2","version":"1.17.0"}\n' }),
+      ...files,
+    };
+    for (const [rel, content] of Object.entries(allFiles)) {
       const target = path.join(src, rel);
       mkdirSync(path.dirname(target), { recursive: true });
       writeFileSync(target, content);
@@ -195,6 +207,57 @@ describe('afterPack asar header-list checks', () => {
       rmTemp(fixture.dir);
     }
   }, 30_000);
+
+  // D152 Phase 2C：SSH 运维走 ssh2 的纯 JS 实现——ssh2 必须随包（core 以
+  // external 依赖从 asar 的 node_modules 解析），optional native binding
+  // cpu-features 不得进包（已从依赖图排除，进包会让 npmRebuild 因缺
+  // buildcheck.gypi 重建失败，阻断所有平台 dist）。
+  test('ssh2 必须随包、cpu-features 不得随包（存在/缺失两个方向）', async () => {
+    const baseline = {
+      'node_modules/@earendil-works/pi-coding-agent/dist/codemode-worker.js': 'worker-entry\n',
+      'node_modules/quickjs-wasi/quickjs.wasm': 'wasm-bytes\n',
+    };
+    // 正常包：ssh2 在、cpu-features 不在 → 通过。
+    const ok = await packedAsar(baseline);
+    try {
+      const entries = asar.listPackage(ok.asarPath);
+      expect(
+        entries.some((entry) => hooks.asarEntryMatches(entry, ['node_modules', 'ssh2', 'package.json'])),
+      ).toBe(true);
+      expect(() => hooks.assertAsarContents(entries)).not.toThrow();
+    } finally {
+      rmTemp(ok.dir);
+    }
+    // 缺 ssh2/package.json：运行时解析不到，硬失败。
+    const missing = await packedAsar(baseline, false, { withSsh2: false });
+    try {
+      expect(() => hooks.assertAsarContents(asar.listPackage(missing.asarPath))).toThrow(
+        /缺少必需的运行期包 "node_modules\/ssh2"/,
+      );
+    } finally {
+      rmTemp(missing.dir);
+    }
+    // cpu-features 进包：纯 JS 承诺被打破（依赖排除失效），硬失败。
+    const withCpuFeatures = await packedAsar({
+      ...baseline,
+      'node_modules/cpu-features/package.json': '{"name":"cpu-features"}\n',
+      'node_modules/cpu-features/buildcheck.gypi': '<project/>\n',
+    });
+    try {
+      expect(() => hooks.assertAsarContents(asar.listPackage(withCpuFeatures.asarPath))).toThrow(
+        /禁止打包的包 "node_modules\/cpu-features"/,
+      );
+    } finally {
+      rmTemp(withCpuFeatures.dir);
+    }
+  }, 30_000);
+
+  test('ssh2 / cpu-features 的校验清单与依赖图约定一致', () => {
+    expect(hooks.REQUIRED_RUNTIME_PACKAGES).toContain('ssh2');
+    expect(hooks.FORBIDDEN_PACKAGES).toContain('cpu-features');
+    // 两者不重叠：同一个包不可能既必需又禁止。
+    expect(hooks.REQUIRED_RUNTIME_PACKAGES).not.toContain('cpu-features');
+  });
 });
 
 // D81 §6.1：组件查询子进程（ELECTRON_RUN_AS_NODE）加载的 SQLite 驱动必须整包解出 asar，

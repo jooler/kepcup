@@ -1,0 +1,46 @@
+{
+  "format_version": 1,
+  "id": "io.kepcup/shiyanpai-post",
+  "name": "实研派投稿",
+  "icon": "icon.svg",
+  "version": "0.2.2",
+  "description": "让 Bot 以当前登录用户的身份把帖子投稿到实研派（app.shiypai.com）：图文 / 视频、首页 / 市集、完整投稿参数与平台标签。条目只需备注与登录手机号，凭据由插件用短信验证码换取并自己保存在本机。",
+  "usage": "安装后在「扩展中心 → 已安装 → 实研派投稿 → 管理」添加条目：填写备注与登录手机号，点「发送验证码」并用短信验证码登录（出现绿色提示后保存条目）。也可以让 Bot 在对话里发码登录。到 Bot 详情展开插件卡片勾选该条目；之后 Bot 会按你的要求填写标题、正文、封面、标签等全部投稿参数，以该登录用户的身份发布。",
+  "author": {
+    "name": "KepCup",
+    "url": "https://kepcup.com"
+  },
+  "homepage": "https://shiypai.com",
+  "engines": {
+    "kepcup": ">=0.6.14"
+  },
+  "platforms": ["darwin", "win32", "linux"],
+  "instances": ["mcp"],
+  "contributions": {
+    "mcp": [
+      {
+        "kind": "mcpb",
+        "id": "shiyanpai",
+        "name": "实研派投稿",
+        "description": "以当前登录用户身份投稿到实研派：手机号验证码登录，完整投稿参数（图文 / 视频、站点、正文、封面、标签、市集需求）。",
+        "file": "mcp/shiyanpai-post.mcpb",
+        "instanceFields": [
+          {
+            "key": "note",
+            "type": "string",
+            "title": "备注",
+            "description": "给这个条目起一个便于识别的备注，Bot 会在工具描述里看到它；例如「主账号 · 首页」。",
+            "required": false
+          },
+          {
+            "key": "mobile",
+            "type": "string",
+            "title": "登录手机号",
+            "description": "实研派账号的手机号（11 位）。保存条目后让 Bot 发送验证码登录；插件自己保存换到的凭据，不需要手填 API token。",
+            "required": true
+          }
+        ]
+      }
+    ]
+  }
+}

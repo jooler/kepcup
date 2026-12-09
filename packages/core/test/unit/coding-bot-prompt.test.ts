@@ -164,7 +164,10 @@ describe('<coding_rules> 注入（对话轮版）', () => {
   it('编程 Bot 的对话轮要求复杂请求派任务，且不指挥它调用本轮的 delegate_task', () => {
     const text = prompt(CODING_BOT, 'turn');
     expect(text).toContain('<coding_rules>');
-    expect(text).toContain('用 start_task 派成后台任务');
+    // D153 术语：异步任务不再叫「后台任务」（「后台任务」只表示 background:true，
+    // 见执行方案 §1 / §4.7），避免模型把它和 start_task.background 混为一谈。
+    expect(text).toContain('用 start_task 派成任务（异步执行）');
+    expect(text).not.toContain('派成后台任务');
     expect(text).toContain('验收标准');
     // 派单质量：写域边界与按风险配核验（design 30 §4.4）。
     expect(text).toContain('边界不清就用 writes=true 串行');

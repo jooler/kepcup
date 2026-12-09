@@ -160,7 +160,7 @@ PostgreSQL/team 目录。
 
 没有私有 clone 时 PostgreSQL 输出自动跳过（`skip ...: postgres target is not mounted`），`--check` 不因此失败。
 
-当前 `migrations-src` 没有真实 spec（启动版本：SQLite main 0091 / runs 0019 / memory 0007；PG main 0003 / runs 0002 / memory 0004）；team 也没有真实 spec（下一条 SQLite 0016、PostgreSQL 0003）。空输入时 `--check` 仍然校验公开 114 个冻结哈希（`--team` 时 137 个）并扫描孤儿。
+当前 `migrations-src` 有一条真实 spec：`core/runs/0019_background.ts`（D153 的 `runs.background`，SQLite runs 19 / PostgreSQL runs 2）；下一次 runs 迁移是 SQLite 0020、PostgreSQL 3。main / memory 仍无真实 spec（下一条 SQLite main 0091 / memory 0007；PG main 0003 / memory 0004）；team 也没有真实 spec（下一条 SQLite 0016、PostgreSQL 0003）。`--check` 仍校验公开 114 个冻结哈希（`--team` 时 137 个）并扫描孤儿。
 
 ## 5. parity
 
@@ -265,7 +265,7 @@ pnpm schema:parity --manifest packages/core/schema/frozen-migrations.json \
 - team schema、team 生成/冻结/parity 全部在私有仓（`apps/team-server/schema/` 与
   `apps/team-server/migrations-src/`）；公开仓只保留 `scripts/lib/targets.mjs` 的路径扩展点、
   `--team` / `--src` 接线与“目录不存在则跳过”的规则。公开 CI 不跑 team parity。
-- `migrations-src` 当前无真实 spec；历史版本由 frozen manifest 保护。首个真实迁移从 SQLite 0091 / 0019 / 0007、PG 0003 / 0002 / 0004 起；team 从 SQLite 0016 / PG 0003 起。
+- `migrations-src` 已有第一条真实 spec：`core/runs/0019_background.ts`（SQLite runs 19 / PG runs 2，D153）；历史版本仍由 frozen manifest 保护。main / memory 的首个真实迁移仍从 SQLite 0091 / 0007、PG 0003 / 0004 起，team 从 SQLite 0016 / PG 0003 起；runs 的下一条是 SQLite 0020 / PG 3。
 - team 的结构取证在私有仓测试 `apps/team-server/server/test/schema-model.test.ts`
   （SQLite 回放 0001..0015 + 模型 DDL 双 introspect；PG 0001..0002 同法；0 差异）。
 - `memory_search` 的 FK 是唯一的 raw 降级点（scope + FK 未支持）；未来扩展 emitter 后可收回。

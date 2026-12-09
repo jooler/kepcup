@@ -1,3 +1,5 @@
+import type { PluginSummary } from '@kepcup/shared';
+
 /**
  * 扩展中心（原技能市场）的分组：市场 / 已安装（插件）/ 本机技能 / 设置。
  * 纯函数，便于单测；shell store、各入口（`openExtensionCenter(tab)`）与设置页共用。
@@ -16,23 +18,78 @@ export type ExtensionCenterTab = 'market' | 'installed' | 'local' | 'settings';
 // settings-ui-scan.ts parses the array below with a regex; keep it a single-line literal.
 export const EXTENSION_CENTER_TABS: readonly ExtensionCenterTab[] = ['market', 'installed', 'local', 'settings'];
 
-/** 「已安装」列表的内容筛选：全部 + 插件贡献的五类内容（含即时通讯）。 */
+/**
+ * 插件贡献的五个内容 kind（市场类别 / 贡献计数以此为准）。`PluginMarketEntry.categories`
+ * 的类型就是贡献 kind 联合，所以市场类别不能混入实例 kind（如 `ssh-host`）。
+ */
 export const EXTENSION_CENTER_KIND_FILTERS = ['skill', 'connector', 'mcp', 'mail', 'im'] as const;
 
-export type ExtensionCenterKindFilter = (typeof EXTENSION_CENTER_KIND_FILTERS)[number];
+/**
+ * 「已安装」列表的筛选：贡献五类 + D152 的「SSH 主机」。SSH 是纯实例能力
+ * （`instanceCounts.ssh` / `providesInstances: ['ssh-host']`），没有贡献计数，
+ * 因此只进已安装筛选与深链锚点（`plugins-filter-ssh`），不进市场类别。
+ */
+export const EXTENSION_CENTER_INSTALLED_FILTERS = [
+  ...EXTENSION_CENTER_KIND_FILTERS,
+  'ssh',
+] as const;
+
+export type ExtensionCenterKindFilter = (typeof EXTENSION_CENTER_INSTALLED_FILTERS)[number];
 
 export type ExtensionCenterFilter = 'all' | ExtensionCenterKindFilter;
 
-/** 筛选 id → `PluginSummary.counts` 的键（安装后由贡献自动推导）。 */
+/**
+ * 筛选 id → `PluginSummary.counts` 的键（安装后由贡献自动推导）。`null` = 该筛选没有
+ * 贡献计数（SSH 只按实例数 / 实例供给判定，见 `pluginMatchesExtensionFilter`）。
+ */
 export const FILTER_COUNT_KEYS: Readonly<
-  Record<ExtensionCenterKindFilter, 'skills' | 'connectors' | 'mcp' | 'mail' | 'im'>
+  Record<ExtensionCenterKindFilter, 'skills' | 'connectors' | 'mcp' | 'mail' | 'im' | null>
 > = {
   skill: 'skills',
   connector: 'connectors',
   mcp: 'mcp',
   mail: 'mail',
   im: 'im',
+  ssh: null,
 } as const;
+
+/** 判定筛选命中需要的插件摘要字段（组件与单测共用；不依赖整份 PluginSummary）。 */
+export type PluginFilterFacts = Pick<
+  PluginSummary,
+  'counts' | 'instanceCounts' | 'providesInstances'
+>;
+
+/**
+ * 「插件是否命中某个已安装筛选」的唯一口径（纯函数，组件里不再散落分支）：
+ *
+ * 1. 贡献计数 > 0 命中（技能 / 连接 / 工具 / 邮件 / 即时通讯）；
+ * 2. 实例型能力（邮件 / 工具 / 即时通讯 / SSH 主机）再加两条：已有实例
+ *    （`instanceCounts`）或声明了实例供给（`providesInstances`，0 实例也命中——
+ *    否则模板插件装完在类别筛选下不可见，无法进入「管理」添加第一个实例）。
+ *
+ * `connector` 只认贡献计数（与 D105 P4 一致）；`all` 恒命中。
+ */
+export function pluginMatchesExtensionFilter(
+  plugin: PluginFilterFacts,
+  filter: ExtensionCenterFilter,
+): boolean {
+  if (filter === 'all') return true;
+  const countKey = FILTER_COUNT_KEYS[filter];
+  if (countKey !== null && plugin.counts[countKey] > 0) return true;
+  switch (filter) {
+    case 'mail':
+      return plugin.instanceCounts.mail > 0 || plugin.providesInstances.includes('mail');
+    case 'mcp':
+      return plugin.instanceCounts.mcp > 0 || plugin.providesInstances.includes('mcp');
+    case 'im':
+      return plugin.instanceCounts.im > 0 || plugin.providesInstances.includes('im');
+    case 'ssh':
+      // SSH 是 `ssh-host` instance kind：没有贡献计数，只看实例数 / 实例供给。
+      return plugin.instanceCounts.ssh > 0 || plugin.providesInstances.includes('ssh-host');
+    default:
+      return false;
+  }
+}
 
 /**
  * 旧分组页名（tab 收缩前的独立页签）→ 已安装筛选。`localCollab` 同法登记：

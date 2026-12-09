@@ -64,8 +64,13 @@ export type PluginContributionKind = z.infer<typeof pluginContributionKindSchema
  */
 export const PLUGIN_FIELD_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
-/** Instantiable capability kinds a pure-instance manifest may declare. */
-export const PLUGIN_INSTANCE_KINDS = ['mail', 'mcp', 'im', 'capability-model'] as const;
+/**
+ * Instantiable capability kinds a pure-instance manifest may declare.
+ *
+ * D152（docs/design/65-ssh-ops.md §5.2）追加 `'ssh-host'`：SSH 主机是插件实例，字段由
+ * core 的 `ssh-host` kind 适配器内置（清单不声明实例字段），执行留在宿主内核。
+ */
+export const PLUGIN_INSTANCE_KINDS = ['mail', 'mcp', 'im', 'capability-model', 'ssh-host'] as const;
 export const pluginInstanceKindSchema = z.enum(PLUGIN_INSTANCE_KINDS);
 export type PluginInstanceKind = z.infer<typeof pluginInstanceKindSchema>;
 export const PLUGIN_MAX_INSTANCES = 4;
@@ -151,9 +156,13 @@ export function isPluginIconDataUri(value: unknown): value is string {
 
 /** One form value: MCPB user_config, plugin config and instance fields all use this union. */
 export const pluginFieldValueSchema = z.union([
-  z.string().max(10_000),
+  // D152：标量字符串上限提到 64 KiB——实例字段新增的 `maxLength` 上限同值，SSH 私钥
+  // （32768 字符）这类长文本要能通过 `plugins.instances.*` 的 RPC 输入校验。字段级有效
+  // 上限仍是 `field.maxLength ?? 10000`，由 core 的 checkScalar 执行；这里只放宽传输层。
+  z.string().max(65_536),
   z.number(),
   z.boolean(),
+  // 数组元素保持 10 KiB（本次没有多值长字段；放宽会扩大所有数组值的输入面）。
   z.array(z.string().max(10_000)).max(100),
 ]);
 export type PluginFieldValue = z.infer<typeof pluginFieldValueSchema>;
@@ -174,6 +183,22 @@ export const pluginFieldSchema = z.strictObject({
    *  + 末 4 位」，眼睛按钮切换明文；`sensitive: true` 时忽略（密码框永不回显值）。
    *  仅 `type: 'string'` 且 `multiple: false` 有效（其余组合 schema 直接拒绝）。 */
   masked: z.boolean().default(false),
+  /**
+   * 字符串字段的固定取值集合（D152，65 号 §5.3）：表单渲染为下拉，core 的
+   * `checkScalar` 校验成员资格。非空、≤32 项、每项 1..100 字符；仅 `type: 'string'`
+   * 有效（其余组合 schema 直接拒绝）。
+   */
+  options: z.array(z.string().min(1).max(100)).min(1).max(32).optional(),
+  /**
+   * 字符串字段的字符上限（D152，65 号 §5.3）：整数 1..65536，缺省 10000。
+   * 仅 `type: 'string'` 有效；core 的 `checkScalar` 按 `maxLength ?? 10000` 执行。
+   */
+  maxLength: z.number().int().min(1).max(65_536).optional(),
+  /**
+   * 字符串字段多行输入（D152）：表单渲染为 textarea（敏感私钥 / passphrase 用）。
+   * 仅 `type: 'string'` 且 `multiple: false` 有效（与 `masked` 同一条组合规则）。
+   */
+  multiline: z.boolean().optional(),
   /** 命令环境注入（v1 仅 `config.fields` 语义有效）：声明后该字段的值在 Bot 任务命令
    *  里以同名环境变量出现——非敏感取 config_json，`sensitive: true` 从 secrets 解密；
    *  值同时登记进 secrets redact 名单（模型上下文只有 `$VAR` 字面量，回显被打码）。
@@ -198,6 +223,47 @@ export const pluginFieldSchema = z.strictObject({
       code: z.ZodIssueCode.custom,
       path: ['masked'],
       message: 'masked requires type "string" and multiple: false',
+    });
+  }
+  // D152：表单约束只对字符串字段有意义——其它类型上的声明是清单笔误，整份拒绝
+  // （fail closed；不静默忽略，避免作者以为约束生效）。
+  if (field.options !== undefined && field.type !== 'string') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['options'],
+      message: 'options requires type "string"',
+    });
+  }
+  // 实例值传输层对 multiple 字段要求数组，而 options 下拉是单值——两者组合必然
+  // 语义矛盾（保存永远失败），清单层直接拒绝。
+  if (field.options !== undefined && field.multiple) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['options'],
+      message: 'options requires multiple: false',
+    });
+  }
+  if (field.maxLength !== undefined && field.type !== 'string') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['maxLength'],
+      message: 'maxLength requires type "string"',
+    });
+  }
+  if (field.multiline !== undefined && (field.type !== 'string' || field.multiple)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['multiline'],
+      message: 'multiline requires type "string" and multiple: false',
+    });
+  }
+  // 数组元素传输上限是 10 KiB（pluginFieldValueSchema），多值字段声明更大的 maxLength
+  // 只会产生永远收不到合法值的字段——在清单层直接拒绝（fail closed）。
+  if (field.multiple && field.maxLength !== undefined && field.maxLength > 10_000) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['maxLength'],
+      message: 'maxLength above 10000 requires multiple: false (array element cap is 10000)',
     });
   }
 });
@@ -235,6 +301,12 @@ export const pluginFieldSummarySchema = z.strictObject({
   description: z.string().optional(),
   sensitive: z.boolean().optional(),
   masked: z.boolean().optional(),
+  /** D152：string 字段的下拉选项（表单渲染 + 成员校验）。 */
+  options: z.array(z.string().min(1).max(100)).min(1).max(32).optional(),
+  /** D152：string 字段的字符上限（缺省 = 10000，由 core checkScalar 执行）。 */
+  maxLength: z.number().int().min(1).max(65_536).optional(),
+  /** D152：string 字段多行输入（textarea）。 */
+  multiline: z.boolean().optional(),
   env: z.string().optional(),
   multiple: z.boolean().optional(),
   /** number 字段的表单预约束（D105 P4）：数值本身无文案面，随安全投影携带。 */
@@ -252,6 +324,9 @@ export function pluginFieldSummaryOf(field: PluginField): PluginFieldSummary {
     ...(field.description !== '' ? { description: field.description } : {}),
     ...(field.sensitive ? { sensitive: true } : {}),
     ...(field.masked ? { masked: true } : {}),
+    ...(field.options !== undefined ? { options: field.options } : {}),
+    ...(field.maxLength !== undefined ? { maxLength: field.maxLength } : {}),
+    ...(field.multiline ? { multiline: true } : {}),
     ...(field.env !== undefined ? { env: field.env } : {}),
     ...(field.multiple ? { multiple: true } : {}),
     ...(field.min !== undefined ? { min: field.min } : {}),
@@ -396,6 +471,8 @@ export function pluginCapabilitySummary(facts: PluginCapabilityFacts): string {
   if (facts.instances.includes('mcp')) tail.push('可添加自定义工具');
   if (facts.instances.includes('im')) tail.push('可添加 IM 账号（如微信），收发消息');
   if (facts.instances.includes('capability-model')) tail.push('可添加多个厂商账号');
+  // D152：SSH 主机库存（官方 ssh-ops 插件；主机是实例，凭据入 secrets）。
+  if (facts.instances.includes('ssh-host')) tail.push('可添加多个 SSH 主机');
   const head =
     parts.length > 0
       ? `提供 ${parts.slice(0, -1).join('、')}${parts.length > 1 ? ' 与 ' : ''}${parts[parts.length - 1]!}`
@@ -509,6 +586,33 @@ export function mcpHeaderTemplateOf(
 export function mcpHeaderFieldKey(header: PluginMcpHeaderTemplate): string {
   return header.key ?? header.name.toLowerCase();
 }
+
+/** MCP tool names a manifest may reference (MCP allows letters/digits/_/-/. after the first char). */
+export const PLUGIN_MCP_TOOL_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+
+/**
+ * 实例登录动作（MCPB 实例模版）：账号表单在保存前先登录时，宿主按这里的两个工具名
+ * **临时拉起该 MCPB** 并调用插件自己的发码 / 登录工具——凭据仍由插件保存，宿主不
+ * 接触 token。`field` 是触发登录的字段（必须是 bundle `user_config` 的键，如手机号），
+ * `codeField` 是登录工具的验证码参数名。
+ *
+ * 声明位置是 **MCPB 包内 `manifest.json` 的 `kepcup.instanceLogin`**（不是 plugin.json）：
+ * MCPB 清单解析是 looseObject，旧宿主会忽略这个块、照常安装（只是不渲染登录区），
+ * 新宿主读取它并渲染「发送验证码 → 验证码 → 登录」。
+ */
+export const pluginMcpInstanceLoginSchema = z.strictObject({
+  /** 触发登录的实例字段键（必须是该贡献 instanceFields 之一，如 `mobile`）。 */
+  field: z.string().regex(PLUGIN_FIELD_KEY_PATTERN),
+  /** 发送验证码的工具：无参数调用。 */
+  sendCodeTool: z.string().regex(PLUGIN_MCP_TOOL_NAME_PATTERN),
+  /** 登录工具：以 `{ [codeField]: code }` 调用。 */
+  submitTool: z.string().regex(PLUGIN_MCP_TOOL_NAME_PATTERN),
+  /** 登录工具的验证码参数名（缺省 `verification_code`）。 */
+  codeField: z.string().regex(PLUGIN_FIELD_KEY_PATTERN).default('verification_code'),
+  /** 登录成功提示（缺省用宿主文案；≤200 字，符合用户可见文案禁词）。 */
+  successText: z.string().min(1).max(200).optional(),
+});
+export type PluginMcpInstanceLogin = z.infer<typeof pluginMcpInstanceLoginSchema>;
 
 export const pluginMcpContributionSchema = z.discriminatedUnion('kind', [
   z.strictObject({

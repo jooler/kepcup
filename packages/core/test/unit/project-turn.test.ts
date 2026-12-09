@@ -586,4 +586,31 @@ describe('ProjectTurnCoordinator (D92 T1a routing)', () => {
     expect(h2.roundEnds).toEqual([expect.objectContaining({ outcome: 'silent' })]);
     expect(h2.deliveries).toHaveLength(0);
   });
+
+  it('p. a background run never advances the round (D153 I1: no public relay / no false "replied")', async () => {
+    const h = makeHarness();
+    // The delivery was buffered (deliver → null) while the mailbox looked idle:
+    // the turn sits in the defensive-fallback window (awaitingRunId null), where
+    // advancement matches by bot id. A host-triggered background turn of the
+    // very target bot settling now must not be mistaken for the target's run.
+    h.deps.deliver = async (batch: TriggerBatch) => {
+      h.deliveries.push(batch);
+      return null;
+    };
+    h.deps.startedAsyncWork = async () => true;
+    await h.coordinator.onUserBatch(CONV, 'batch_p', [message('帮我看下', { mentions: [X] })]);
+    expect(h.coordinator.stateOf(CONV).phase).toBe('running');
+
+    const background = { ...turnRun(h, X, 'completed', []), background: true } as Run;
+    await h.coordinator.onRunSettled(background);
+    // Neither counted as replied nor advanced (the batch is still buffered).
+    expect(h.roundEnds).toEqual([]);
+    expect(h.coordinator.stateOf(CONV)).toMatchObject({ phase: 'running', currentBotId: X });
+
+    // The foreground run the round actually waits for still advances via the
+    // same fallback — the guard only covers background runs.
+    await h.coordinator.onRunSettled(turnRun(h, X, 'completed', ['msg_reply']));
+    expect(h.roundEnds).toEqual([expect.objectContaining({ outcome: 'replied' })]);
+    expect(h.coordinator.stateOf(CONV).phase).toBe('idle');
+  });
 });

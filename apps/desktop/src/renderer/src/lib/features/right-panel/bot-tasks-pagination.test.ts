@@ -16,6 +16,7 @@ function taskView(taskId: string, createdAt: number, overrides: Partial<TaskView
     title: taskId,
     state: 'running',
     status: 'running',
+    background: false,
     writes: false,
     writeDomains: null,
     claims: [],

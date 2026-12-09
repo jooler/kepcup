@@ -83,6 +83,13 @@ const BUILTIN_EFFECTS: Readonly<Record<string, Rule>> = {
   request_unsandboxed: 'external',
   /** git push / pull / fetch / clone…：沙箱外、用用户凭据访问远端。 */
   git_remote: 'external',
+  /** D152 SSH 运维：列已绑定主机是只读查询；远程执行在用户的目标主机上运行 → external。 */
+  ssh_hosts: 'none',
+  ssh_exec: 'external',
+  /** D152 Phase 5B SFTP：列远端目录只读；下载 / 上传跨主机边界 → external。 */
+  ssh_sftp_list: 'none',
+  ssh_sftp_read: 'external',
+  ssh_sftp_write: 'external',
   request_access: 'local',
   /** D140-3：`request_network` 只提交网络授权卡（回执），无外部副作用——与 request_access 同类。 */
   request_network: 'local',

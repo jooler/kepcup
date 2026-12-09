@@ -1,4 +1,5 @@
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -157,6 +158,100 @@ async function mcpbTemplateFixture(): Promise<{ path: string; sha256: string }> 
   return { path: built.path, sha256: built.sha256 };
 }
 
+const requireFromTest = createRequire(import.meta.url);
+
+/** 一个真的能「发码 / 登录」的临时 MCPB server（把环境里的手机号回显，便于断言）。 */
+function loginServerSource(): string {
+  const serverModule = JSON.stringify(
+    requireFromTest.resolve('@modelcontextprotocol/sdk/server/index.js'),
+  );
+  const stdioModule = JSON.stringify(
+    requireFromTest.resolve('@modelcontextprotocol/sdk/server/stdio.js'),
+  );
+  const typesModule = JSON.stringify(requireFromTest.resolve('@modelcontextprotocol/sdk/types.js'));
+  return `'use strict';
+const { Server } = require(${serverModule});
+const { StdioServerTransport } = require(${stdioModule});
+const { ListToolsRequestSchema, CallToolRequestSchema } = require(${typesModule});
+const server = new Server({ name: 'login-bundle', version: '1.0.0' }, { capabilities: { tools: {} } });
+const text = (value) => ({ content: [{ type: 'text', text: value }] });
+server.setRequestHandler(ListToolsRequestSchema, async () => ({
+  tools: [
+    { name: 'send_code', description: 'send', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+    { name: 'login_with_code', description: 'login', inputSchema: { type: 'object', properties: { verification_code: { type: 'string' } }, required: ['verification_code'] } },
+  ],
+}));
+server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  const name = request.params.name;
+  const args = request.params.arguments ?? {};
+  if (name === 'send_code') return text('sent:' + String(process.env.MOBILE ?? 'MISSING'));
+  if (name === 'login_with_code') {
+    if (args.verification_code === '246810') return text('ok:' + String(process.env.MOBILE ?? 'MISSING'));
+    return { content: [{ type: 'text', text: '验证码输入有误' }], isError: true };
+  }
+  return { content: [{ type: 'text', text: 'unknown' }], isError: true };
+});
+server.connect(new StdioServerTransport());
+`;
+}
+
+async function loginTemplateFixture(): Promise<{ path: string; sha256: string }> {
+  const built = await buildPluginFixture({
+    dir: path.join(root, `fx-login-${(fixtureCounter += 1)}`),
+    mcpb: [
+      {
+        id: 'login',
+        mcpb: {
+          serverSource: loginServerSource(),
+          manifest: {
+            user_config: {
+              mobile: { type: 'string', title: '登录手机号', required: true },
+            },
+            server: {
+              type: 'node',
+              entry_point: 'server/index.cjs',
+              mcp_config: {
+                command: 'node',
+                args: ['${__dirname}/server/index.cjs'],
+                env: { MOBILE: '${user_config.mobile}' },
+              },
+            },
+            kepcup: {
+              instanceLogin: {
+                field: 'mobile',
+                sendCodeTool: 'send_code',
+                submitTool: 'login_with_code',
+                codeField: 'verification_code',
+                successText: '登录成功，请点击下方保存按钮，完成账号添加',
+              },
+            },
+          },
+        },
+      },
+    ],
+    manifest: {
+      id: 'io.github.tester/login-x',
+      instances: ['mcp'],
+      contributions: {
+        skills: [],
+        connectors: [],
+        mail: [],
+        mcp: [
+          {
+            kind: 'mcpb',
+            id: 'login',
+            file: 'mcp/login.mcpb',
+            instanceFields: [
+              { key: 'mobile', type: 'string', title: '登录手机号', required: true },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  return { path: built.path, sha256: built.sha256 };
+}
+
 // P3：mail 内置实例字段（address / username / password）已生效——实例机制的通用用例
 // 也按真实字段提交（address / password 必填）。
 const MAIL_VALUES = { address: 'bot@example.com', password: 'authcode' };
@@ -191,13 +286,13 @@ describe('plugin config & instances (D105 P1)', () => {
       plugins: Array<{
         id: string;
         providesInstances: string[];
-        instanceCounts: { mail: number; mcp: number };
+        instanceCounts: { mail: number; mcp: number; im: number; ssh: number };
         configFields: Array<{ key: string }>;
       }>;
     };
     const summary = list.plugins.find((entry) => entry.id === PLUGIN_ID)!;
     expect(summary.providesInstances).toEqual(['mcp']);
-    expect(summary.instanceCounts).toEqual({ mail: 0, mcp: 0, im: 0 });
+    expect(summary.instanceCounts).toEqual({ mail: 0, mcp: 0, im: 0, ssh: 0 });
     expect(summary.configFields).toHaveLength(2);
 
     // P4-M2：mcp 实例化落地——通用模版（无贡献）表单 = label + url；create 写出
@@ -300,7 +395,11 @@ describe('plugin config & instances (D105 P1)', () => {
     const b = (await servers())[1]!;
     expect(a.transport).toBe('stdio');
     expect(a.command).toBe(process.execPath);
-    expect(a.env).toEqual({ TOKEN: 'secret:env:token' });
+    // 普通实例进程带「宿主支持管理界面登录」标记：插件据此隐藏发码 / 登录工具。
+    expect(a.env).toEqual({
+      TOKEN: 'secret:env:token',
+      KEPCUP_INSTANCE_LOGIN_UI: '1',
+    });
     expect(a.source).toMatchObject({
       kind: 'instance',
       pluginId: PLUGIN_ID,
@@ -719,5 +818,44 @@ describe('plugin config & instances (D105 P1)', () => {
     expect(names.filter((name) => name.startsWith(scope))).toEqual([
       pluginConfigSecretName('io.github.tester/mail-y', 'apiKey'),
     ]);
+  });
+});
+
+describe('MCPB 实例登录动作（plugins.instances.login）', () => {
+  it('用未保存的表单值临时拉起 MCPB：发码 / 登录 / 验证码错误 / 停用拒绝', async () => {
+    const { core } = await setup();
+    const fixture = await loginTemplateFixture();
+    await install(core, fixture);
+    const call = (input: Record<string, unknown>) =>
+      core.rpc.call('plugins.instances.login', {
+        pluginId: 'io.github.tester/login-x',
+        ...input,
+      });
+
+    // 必填的手机号没填：在拉起进程前就失败。
+    await expect(call({ values: {}, action: 'send-code' })).rejects.toMatchObject({
+      code: 'MCPB_INVALID',
+    });
+
+    await expect(call({ values: { mobile: '13800000000' }, action: 'send-code' })).resolves.toEqual(
+      { ok: true },
+    );
+
+    await expect(
+      call({ values: { mobile: '13800000000' }, action: 'submit', code: '111111' }),
+    ).rejects.toMatchObject({ code: 'PLUGIN_LOGIN_FAILED', message: '验证码输入有误' });
+
+    await expect(
+      call({ values: { mobile: '13800000000' }, action: 'submit', code: '246810' }),
+    ).resolves.toEqual({ ok: true });
+
+    // 停用插件后不再能登录（不启动临时进程）。
+    await core.rpc.call('plugins.setEnabled', {
+      id: 'io.github.tester/login-x',
+      enabled: false,
+    });
+    await expect(
+      call({ values: { mobile: '13800000000' }, action: 'send-code' }),
+    ).rejects.toMatchObject({ code: 'PLUGIN_DISABLED' });
   });
 });

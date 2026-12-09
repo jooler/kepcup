@@ -19,9 +19,12 @@ import {
 
 /**
  * 投影器覆盖率（照 settings-adapters-coverage.test.ts），D105 起从能力类型注册表
- * （`CAPABILITY_KINDS`）派生：注册表恰好覆盖 `pluginContributionKindSchema` 的全部
- * kind、顺序即投影顺序、每个适配器都能造出投影器并引用 shared 的条目 schema——
+ * （`CAPABILITY_KINDS`）派生：贡献适配器恰好覆盖 `pluginContributionKindSchema` 的
+ * 全部 kind、顺序即投影顺序、每个适配器都能造出投影器并引用 shared 的条目 schema——
  * 新增贡献类别漏注册适配器时这里失败。
+ *
+ * D152：`ssh-host` 是**纯实例** kind（主机在 `ssh_hosts`，不进 `plugin_items` 账本，
+ * 也没有清单贡献）：它不参与贡献 schema 覆盖，只追加在投影顺序末尾。
  */
 
 const noopLogger = { info() {}, warn() {}, error() {} };
@@ -68,22 +71,32 @@ const emptyMailManifest = pluginManifestSchema.parse({
   instances: ['mcp'],
 });
 
-describe('capability kind registry (D105 + D124)', () => {
+describe('capability kind registry (D105 + D124 + D152)', () => {
   it('covers every contribution kind exactly once, and PLUGIN_PROJECTOR_ORDER derives from it', () => {
     expect(CAPABILITY_KINDS.map((adapter) => adapter.kind)).toEqual([...PLUGIN_PROJECTOR_ORDER]);
+    // D152：ssh-host 是纯实例 kind，不是清单贡献类别——贡献覆盖只看其余适配器。
+    const contributionKinds = CAPABILITY_KINDS.map((adapter) => adapter.kind).filter(
+      (kind) => kind !== 'ssh-host',
+    );
     // D124 起注册表含 'capability-model'（实例 kind，投影末位）；P4 起该值也收编进
     // pluginContributionKindSchema（市场索引 categories 需要）——两集合恒相等。
-    expect([...CAPABILITY_KINDS.map((adapter) => adapter.kind)].sort()).toEqual(
-      [...pluginContributionKindSchema.options].sort(),
-    );
-    expect(CAPABILITY_KINDS[CAPABILITY_KINDS.length - 1]?.kind).toBe('capability-model');
+    expect([...contributionKinds].sort()).toEqual([...pluginContributionKindSchema.options].sort());
+    // D152：capability-model 之后只有 ssh-host（投影顺序末位）。
+    expect(CAPABILITY_KINDS[CAPABILITY_KINDS.length - 1]?.kind).toBe('ssh-host');
+    expect(CAPABILITY_KINDS[CAPABILITY_KINDS.length - 2]?.kind).toBe('capability-model');
     expect(new Set(CAPABILITY_KINDS.map((adapter) => adapter.kind)).size).toBe(
-      pluginContributionKindSchema.options.length,
+      CAPABILITY_KINDS.length,
     );
+    expect(new Set(contributionKinds).size).toBe(pluginContributionKindSchema.options.length);
   });
 
   it('every adapter references the shared entry schema of its kind', () => {
     for (const adapter of CAPABILITY_KINDS) {
+      if (adapter.kind === 'ssh-host') {
+        // D152：纯实例 kind 不接受任何贡献条目（z.never）。
+        expect(adapter.contributionSchema.safeParse({}).success).toBe(false);
+        continue;
+      }
       expect(adapter.contributionSchema).toBe(CONTRIBUTION_SCHEMAS[adapter.kind]);
     }
   });
@@ -160,11 +173,18 @@ describe('capability kind registry (D105 + D124)', () => {
         },
       }),
     } as const;
+    // D152：ssh-host 是纯实例 kind，`byKind` 不含它的条目形态。
     for (const adapter of CAPABILITY_KINDS) {
+      if (adapter.kind === 'ssh-host') continue;
       expect(adapter.hasContribution(byKind[adapter.kind])).toBe(true);
       for (const other of CAPABILITY_KINDS) {
         if (other !== adapter) expect(other.hasContribution(byKind[adapter.kind])).toBe(false);
       }
+    }
+    // ssh-host 对任意贡献 manifest 恒 false（主机不是清单贡献）。
+    const sshHostAdapter = CAPABILITY_KINDS.find((adapter) => adapter.kind === 'ssh-host')!;
+    for (const manifest of [empty, ...Object.values(byKind)]) {
+      expect(sshHostAdapter.hasContribution(manifest)).toBe(false);
     }
   });
 
@@ -175,13 +195,14 @@ describe('capability kind registry (D105 + D124)', () => {
     }
   });
 
-  it('instance kinds are exactly mail + im + mcp + capability-model (all materializers landed)', () => {
+  it('instance kinds are exactly mail + im + mcp + capability-model + ssh-host (all materializers landed)', () => {
     for (const adapter of CAPABILITY_KINDS) {
       expect(adapter.hasInstances).toBe(
         adapter.kind === 'mail' ||
           adapter.kind === 'im' ||
           adapter.kind === 'mcp' ||
-          adapter.kind === 'capability-model',
+          adapter.kind === 'capability-model' ||
+          adapter.kind === 'ssh-host',
       );
     }
   });

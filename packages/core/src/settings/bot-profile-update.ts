@@ -13,6 +13,7 @@ import {
   serversRemovedFromBot,
   type PermissionRevokedEvent,
 } from '../permissions/revocations.js';
+import { SSH_OPS_PLUGIN_ID } from '../ssh/fence.js';
 import type { ToolRisk } from '../mcp/risk.js';
 
 /**
@@ -43,11 +44,16 @@ export interface PermissionEffectsDeps {
   mcpRiskOf?(serverId: string, toolName: string): ToolRisk;
   /** 已知的工具名（autoApprove 开 → 关时按工具撤销）；缺省 = 不知道，撤销整个服务。 */
   mcpKnownTools?(serverId: string): readonly string[] | null;
+  /**
+   * D152 4B 审查 P1：ssh-ops 从这个 Bot 的启用集移除时撤销它的 SSH 能力
+   * （grants / 待决 ssh 卡 / 会话；绑定保留）。返回中断的任务数。未装配 SSH = 0。
+   */
+  revokeSsh?: ((botId: string) => Promise<number>) | undefined;
 }
 
 export interface PermissionEffects {
   /** W3：中断了几个任务就推一条 `tasks.interrupted`（0 不推）。 */
-  publishInterrupted(count: number, scope: 'path' | 'mcp' | 'browser_profile'): void;
+  publishInterrupted(count: number, scope: 'path' | 'mcp' | 'browser_profile' | 'ssh'): void;
   /**
    * 收回 MCP 服务 / 工具的授权：中断受影响 Bot 的运行中任务。调用方 `await`：返回时中断
    * 已经完成（不是排上队）。
@@ -57,6 +63,12 @@ export interface PermissionEffects {
   ): Promise<void>;
   /** `mcpServers` 旧 → 新：停用 / 删掉 / 免审批关掉 / 逐工具收紧 → 中断用到它的 Bot 的任务。 */
   revokeMcpServerChanges(previous: readonly McpServer[], next: readonly McpServer[]): Promise<void>;
+  /**
+   * D152 4B 审查 P1：ssh-ops 从这个 Bot 的启用集移除时撤销 SSH 能力（grants / 待决
+   * ssh 卡 / 会话；绑定保留）。返回中断的任务数；撤销事件与 `tasks.interrupted` 由装配
+   * 侧（start.ts 的 emitRevocation 包装）发布。灰盒测试缺省 = 无 SSH。
+   */
+  revokeSsh?(botId: string): Promise<number>;
 }
 
 export function createPermissionEffects(deps: PermissionEffectsDeps): PermissionEffects {
@@ -64,7 +76,12 @@ export function createPermissionEffects(deps: PermissionEffectsDeps): Permission
     if (count <= 0) return;
     deps.publish('tasks.interrupted', {
       count,
-      reason: scope === 'browser_profile' ? 'browser_profile_changed' : 'permission_revoked',
+      reason:
+        scope === 'browser_profile'
+          ? 'browser_profile_changed'
+          : scope === 'ssh'
+            ? 'ssh_revoked'
+            : 'permission_revoked',
       scope,
     });
   };
@@ -83,6 +100,7 @@ export function createPermissionEffects(deps: PermissionEffectsDeps): Permission
   return {
     publishInterrupted,
     revokeMcp,
+    revokeSsh: async (botId) => (await deps.revokeSsh?.(botId)) ?? 0,
     revokeMcpServerChanges: async (previous, next) => {
       const bots = await deps.listBots();
       await revokeMcp(
@@ -195,6 +213,14 @@ export async function applyBotProfileUpdate(
         }
       };
       // 收回授权排在最前、各自独立：后面关浏览器页面失败也不会让 MCP / 连接的授权留在 Bot 手里。
+      // D152 4B 审查 P1：ssh-ops 从启用集移除也是撤销入口（grant / 待决卡 / 会话；
+      // 绑定保留，重新启用不复活旧命令授权）。
+      await step('revoke ssh', async () => {
+        const before = previousRuntime.plugin_ids ?? [];
+        const after = runtime.plugin_ids ?? [];
+        if (!before.includes(SSH_OPS_PLUGIN_ID) || after.includes(SSH_OPS_PLUGIN_ID)) return;
+        await deps.effects.revokeSsh?.(bot.id);
+      });
       // W3（D78）: servers taken out of the bot's tool surface interrupt its running tasks.
       await step('revoke mcp servers', async () =>
         deps.effects.revokeMcp(

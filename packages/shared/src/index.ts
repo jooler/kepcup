@@ -50,6 +50,9 @@ export * from './media/schema.js';
 export * from './plugin-runtime/protocol.js';
 export * from './domain/mcp-header.js';
 export * from './domain/plugins.js';
+// SSH 运维展示 / RPC 契约（D152，docs/design/65-ssh-ops.md §5.2 / §9）；审批 payload 在
+// types.ts（`sshExecApprovalPayloadSchema`），事件在 rpc/events.ts（`ssh.host_status`）。
+export * from './domain/ssh.js';
 export * from './domain/plugin-index.js';
 export * from './domain/handover.js';
 export * from './domain/stickies.js';

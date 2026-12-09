@@ -55,8 +55,12 @@ export function buildSpeechTools(input: {
   delivery?: GeneratedMediaDelivery | undefined;
   /** 记录落盘产物（对话里的文件卡片）；测试装配可缺省。 */
   recordFile?: ((target: string) => void) | undefined;
-  /** D123: front gate before saving a generated artifact (throws WRITE_OUT_OF_DOMAIN). */
-  checkWritable?: ((target: string) => void) | undefined;
+  /**
+   * D123: front gate before saving a generated artifact (throws WRITE_OUT_OF_DOMAIN).
+   * The production gate reads the database, so it is async: every call site awaits
+   * it before creating a directory / writing a file.
+   */
+  checkWritable?: ((target: string) => void | Promise<void>) | undefined;
   /**
    * D125 补丁：执行型插件 id → 该插件的产物目录（私有数据目录下的
    * `artifacts/`）。提供且本次解析命中插件条目时，未显式指定 `output_dir` 的
@@ -183,7 +187,7 @@ export function buildSpeechTools(input: {
         input.pluginArtifactDir,
         workspacePath,
       );
-      const saved = saveGenerated(
+      const saved = await saveGenerated(
         dir,
         params.file_name ?? null,
         ext,
@@ -409,7 +413,7 @@ export function buildSpeechTools(input: {
             input.pluginArtifactDir,
             workspacePath,
           );
-          const saved = saveGenerated(dir, params.file_name ?? null, 'mp4', bytes, {
+          const saved = await saveGenerated(dir, params.file_name ?? null, 'mp4', bytes, {
             ...(usePluginDir ? {} : { checkWritable: input.checkWritable }),
             ...(usePluginDir ? { privateDir: true } : {}),
           });
@@ -607,26 +611,27 @@ function saveDirFor(
 /**
  * 落盘 `{dir}/{安全名}.{ext}`，返回绝对路径；空内容返回 null。`privateDir` =
  * 插件私有目录（0700，写权限预检已在生成前完成，不再走 checkWritable）。
+ * 写权限门在创建目录 / 写文件之前 await（生产实现读数据库，异步拒绝必须在落盘前生效）。
  */
-function saveGenerated(
+async function saveGenerated(
   dir: string,
   fileName: string | null,
   ext: string,
   bytes: Buffer,
   options: {
-    checkWritable?: ((target: string) => void) | undefined;
+    checkWritable?: ((target: string) => void | Promise<void>) | undefined;
     privateDir?: boolean | undefined;
   } = {},
-): string | null {
+): Promise<string | null> {
   if (bytes.length === 0) return null;
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const base = sanitizeFileName(fileName?.trim() || stamp);
   const target = path.join(dir, `${base}.${ext}`);
   // Gate before creating the directory / writing the file.
-  options.checkWritable?.(dir);
+  await options.checkWritable?.(dir);
   if (options.privateDir === true) mkdirSync(dir, { recursive: true, mode: 0o700 });
   else mkdirSync(dir, { recursive: true });
-  options.checkWritable?.(target);
+  await options.checkWritable?.(target);
   writeFileSync(target, bytes);
   return target;
 }

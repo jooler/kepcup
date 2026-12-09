@@ -11,14 +11,22 @@ import type { ToolRisk } from '../mcp/risk.js';
  *
  * TaskHost 订阅后中断受影响的进行中任务（对话轮不中断）；监听器返回中断的
  * 任务数，`emit` 汇总给调用方（RPC 据此推 `tasks.interrupted` 提示）。
+ *
+ * D152（65 号文档 §2.4-6 / §9.6）: `scope: 'ssh'` — the user (or the host on the
+ * user's behalf) took an SSH capability away. Every path ends here: binding
+ * removal, grant revoke, host delete / identity change, plugin disable /
+ * uninstall, bot soft-delete and handover. The event carries the reason so
+ * callers can audit / debug; TaskHost only needs `hostId` (narrow the
+ * interruption to tasks that called `ssh_exec` on that host) and `botIds`.
  */
 export interface PermissionRevokedEvent {
   /**
    * W8: `browser_profile` — the bot's browser profile was switched (bots.update
    * or its shared profile deleted); only its running tasks that used the
    * browser are interrupted (reason `browser_profile_changed`).
+   * D152: `ssh` — an SSH capability was revoked (see {@link SshRevocationReason}).
    */
-  scope: 'path' | 'mcp' | 'browser_profile';
+  scope: 'path' | 'mcp' | 'browser_profile' | 'ssh';
   /** path：授权所属对话；mcp：缺省（跨对话）。 */
   conversationId?: string;
   /** 受影响的 Bot（路径授权按 Bot + 对话；MCP 为工具面含该 server 的 Bot）。 */
@@ -31,7 +39,30 @@ export interface PermissionRevokedEvent {
    * SubAgent 子 run 的父任务）；该 run 是对话轮则不中断任何任务。
    */
   runId?: string;
+  /**
+   * ssh：被撤销能力的主机。缺省 = 该 Bot 的全部 SSH 能力都被收回（如 Bot
+   * 软删），TaskHost 保守地中断该 Bot 全部进行中的任务。
+   */
+  hostId?: string;
+  /** ssh：撤销性质（审计 / 调用方上报用；TaskHost 不区分）。 */
+  reason?: SshRevocationReason;
+  /** ssh：`grant_revoked` 时被撤销的授权行。 */
+  grantId?: string;
 }
+
+/**
+ * D152：触发 SSH 撤销的来源（65 号文档 §2.4-6 / §9.2 / §9.6）。全部路径都会
+ * 断会话、取消待决 `ssh_exec` 审批并中断依赖该能力的在途任务；区别只用于审计
+ * 与调用方文案。
+ */
+export type SshRevocationReason =
+  | 'binding_removed'
+  | 'grant_revoked'
+  | 'host_deleted'
+  | 'host_identity_changed'
+  | 'plugin_disabled'
+  | 'bot_deleted'
+  | 'handover';
 
 /**
  * A listener interrupts the tasks a revocation affects and reports how many it

@@ -45,11 +45,15 @@
   import MemberAvatar from '$lib/features/team/MemberAvatar.svelte';
   import AddFriendDialog from '$lib/features/team/AddFriendDialog.svelte';
   // 团队 Bot 面（B4 子域 B）：store 与对话框组件是子域 A 的契约交付物——
-  // loadTeamBots / teamBotsOf / botCapabilitiesOf 见 team-bots.svelte.ts；
+  // loadTeamBots / teamBotsOf 见 team-bots.svelte.ts；
   // 对话框 props 契约 { source, onClose }（Edit 另带 botId）；项目组流
   // openTeamProjectCreate + 挂 TeamProjectCreateDialog（宿主状态在
   // team-project-create.svelte）。
-  import { loadTeamBots, teamBotsOf, botCapabilitiesOf } from '$lib/features/team/team-bots.svelte';
+  import { loadTeamBots, teamBotsOf } from '$lib/features/team/team-bots.svelte';
+  import {
+    teamBotCreateSources,
+    resolveTeamBotCreateRoute,
+  } from '$lib/features/team/team-create-sources.svelte';
   import TeamBotTemplateImportDialog from '$lib/features/team/TeamBotTemplateImportDialog.svelte';
   import TeamBotEditDialog from '$lib/features/team/TeamBotEditDialog.svelte';
   import TeamProjectCreateDialog from '$lib/features/team/TeamProjectCreateDialog.svelte';
@@ -490,8 +494,13 @@
    */
   const teamPlus = $derived(teamPlusSource());
 
-  /** 团队来源的成员面能力（2026-11「+」菜单重构）：公开建 Bot 条目的显隐依据。 */
-  const teamPlusCaps = $derived(teamPlus === null ? null : botCapabilitiesOf(teamPlus));
+  /**
+   * 公开档新建入口的显隐依据：任一已连接团队来源允许创建公共 Bot（多服务器
+   * 取并集；只有一台服务器时等价于原 teamPlus 能力判定）。
+   */
+  const teamPublicBotCreatable = $derived(
+    teamBotCreateSources('public').some((source) => source.allowed),
+  );
 
   /**
    * 团队模板导入弹框（2026-11「+」菜单重构）：打开时定格来源，选中态变化不
@@ -530,17 +539,35 @@
    * 公开档——服务端 `team.bots.create { interview: true }` 建 Bot、开本人直聊
    * 会话并启动访谈（B-11），跳转后参数在访谈对话里逐步完善（名称 / 工作目录
    * 由访谈与目录卡确定，SetupPathCard 团队分支提供选项集 + 新建文件夹）。
-   * 失败 toast（BOT_LIMIT_REACHED / FORBIDDEN 等错误码 → errorText）。
+   *
+   * 多团队服务器（>1 台已连接）：不直接创建，先把主区切到对话区的服务器选择页
+   * （chat.beginTeamBotCreate），用户选定后才由选择页真正创建；只有一台可建
+   * 服务器时维持原直建流程。失败 toast（BOT_LIMIT_REACHED / FORBIDDEN 等错误码
+   * → errorText）。
    */
-  async function createTeamBotFromMenu(
-    source: SourceId,
-    mode: 'private' | 'public',
-  ): Promise<void> {
+  async function createTeamBotFromMenu(mode: 'private' | 'public'): Promise<void> {
     plusOpen = false;
     plusQuery = '';
-    const result = await createTeamBotConversational(source, { mode });
+    const route = resolveTeamBotCreateRoute(teamBotCreateSources(mode));
+    if (route.kind === 'empty') {
+      toast.error(t('teamBot.chooseServerEmpty'));
+      return;
+    }
+    if (route.kind === 'picker') {
+      chat.beginTeamBotCreate(mode);
+      return;
+    }
+    if (route.kind === 'denied') {
+      // 公开档在服务端没有权限（菜单项按并集能力出现，但唯一可建服务器不支持）。
+      toast.error(t('teamBot.publicUnavailable'));
+      return;
+    }
+    const result = await createTeamBotConversational(route.source, { mode });
     if (!result.ok) {
       toast.error(errorText(result.code, t('teamBot.createFailed')));
+    } else if (!result.opened) {
+      // Bot 已在服务端建好，只是会话没打开：不要报「创建失败」诱导重试。
+      toast.info(t('teamBot.createdOpenFailed'));
     }
   }
 
@@ -1170,9 +1197,11 @@
       : (conversation.bot?.id ?? conversation.directBotId ?? null)}
   {@const activeTaskCount = taskBotId === null ? 0 : botActiveTasks.countFor(taskBotId)}
   <Sidebar.MenuItem>
-    <!-- relative：任务徽标在 MenuButton 之外绝对定位（<button> 不能嵌 <button>）。 -->
+    <!-- relative：任务徽标在 MenuButton 之外绝对定位（<button> 不能嵌 <button>）。
+         app-no-drag：整栏是窗口拖拽区（见 Sidebar.Root），这层带 oncontextmenu，
+         不让它落在 drag 矩形里；按钮本身由 app.css 的 drag 区交互元素规则兜底。 -->
     <div
-      class="group/conversation relative flex w-full items-center"
+      class="app-no-drag group/conversation relative flex w-full items-center"
       role="presentation"
       oncontextmenu={(event) => openContextMenu(event, conversation.id)}
       data-testid={`conversation-row-${conversation.id}`}
@@ -1368,10 +1397,14 @@
 {/snippet}
 
 <!-- relative：右缘调宽手柄的定位基准；拖拽中不加 width 过渡（跟手），
-     松手吸附/复位时恢复平滑动画。 -->
+     松手吸附/复位时恢复平滑动画。
+     app-drag：整栏都是窗口拖拽面（列表下方留白、分组间隙、footer 背景都能
+     拖窗口；列表滚动条槽与调宽手柄除外，见下方 Sidebar.Content / wrapper）。
+     栏内交互元素由 app.css 的「drag 区交互元素」规则统一 no-drag，自定义可点
+     容器自己挂 app-no-drag。 -->
 <Sidebar.Root
   collapsible="none"
-  class="relative border-r {sidebarLayout.transitionClass}"
+  class="app-drag relative border-r {sidebarLayout.transitionClass}"
   data-testid="sidebar"
 >
   <!-- 头部：拖拽区 + 搜索/新增。macOS 红绿灯让出左侧空间；win/linux 左上放
@@ -1447,238 +1480,254 @@
     <div class="app-drag relative z-50 h-5 shrink-0"></div>
   {/if}
 
-  <Sidebar.Content class="px-2">
-    <Sidebar.Group>
-      <Sidebar.GroupContent>
-        {#if settingsPage}
-          <!-- 设置页接管左栏：分类列表替换对话列表（工作台入口一并隐藏）。 -->
-          {@render settingsNav(collapsed)}
-        {:else}
-          {#if !narrow && workbenchNavVisible}
-            <!-- 工作台入口（D90）：管家之上，不参与分组；图标模式只剩图标。关闭时入口与分隔线一并隐藏。 -->
-            {#if collapsed}
-              <Sidebar.Menu class="items-center">
-                <Sidebar.MenuItem class="w-auto">
-                  <Tooltip.Root>
-                    <Tooltip.Trigger
-                      class="relative flex size-[52px] cursor-pointer items-center justify-center rounded-xl
-                      transition-colors hover:bg-sidebar-accent {SIDEBAR_ICON_ACTIVE_CLASS}"
-                      data-active={workbenchActive ? 'true' : undefined}
-                      aria-label={t('sidebar.workbench')}
-                      onclick={() => shell.openWorkbench()}
-                      data-testid="workbench-nav"
-                    >
-                      {@render workbenchIcon()}
-                    </Tooltip.Trigger>
-                    <Tooltip.Content side="right">{t('sidebar.workbench')}</Tooltip.Content>
-                  </Tooltip.Root>
-                </Sidebar.MenuItem>
-              </Sidebar.Menu>
-            {:else}
-              <Sidebar.Menu>
-                <Sidebar.MenuItem>
-                  <Sidebar.MenuButton
-                    class="h-auto min-w-0 flex-1 cursor-pointer gap-2 rounded-lg px-2 py-1 {SIDEBAR_ROW_ACTIVE_CLASS}
-                    [&_svg]:size-auto"
-                    isActive={workbenchActive}
-                    onclick={() => shell.openWorkbench()}
-                    data-testid="workbench-nav"
-                  >
-                    {@render workbenchIcon()}
-                    <span class="min-w-0 flex-1 truncate text-left text-sm">
-                      {t('sidebar.workbench')}
-                    </span>
-                  </Sidebar.MenuButton>
-                </Sidebar.MenuItem>
-              </Sidebar.Menu>
-            {/if}
-            <!-- 不用 Sidebar.Separator：其 data-horizontal 样式对不上 bits-ui 的
-               data-orientation，h-px 不生效会塌成 0 高；sidebar-border 在亮色侧栏也几乎看不出。 -->
-            <div
-              role="separator"
-              class="mx-1 my-2 h-px shrink-0 bg-foreground/10"
-              data-testid="workbench-nav-separator"
-            ></div>
-          {/if}
-          {#if chat.conversations.length === 0}
-            {#if !collapsed}
-              <p class="px-3 py-2 text-xs text-muted-foreground">{t('sidebar.chatsEmpty')}</p>
-            {/if}
-          {:else if collapsed}
-            <!-- 图标模式：只剩头像，名称/预览走 hover 提示；未读/待确认/执行中
-               叠在头像角上（待确认优先于未读，都是必须看见的信号）。 -->
-            {#each iconGroups as group, groupIndex (group.id)}
-              <!-- 组名在图标模式隐藏，分组之间用分隔线区分（同工作台下方的分隔线）。 -->
-              {#if groupIndex > 0}
-                <div
-                  role="separator"
-                  class="mx-3 my-2 h-px shrink-0 bg-foreground/10"
-                  data-testid="sidebar-group-separator"
-                ></div>
-              {/if}
-              <Sidebar.Menu class="items-center">
-                {#each group.conversations as conversation (conversation.id)}
+  <!-- app-no-drag：滚动容器本身不拖窗口——右侧滚动条槽（thin 滚动条约 11px）
+       不能被 drag 矩形盖住，否则拖滚动条会变成拖窗口。内容区在下层再挂回
+       app-drag（见内层 wrapper），滚动条槽仍归容器 no-drag。原来容器上的 px-2
+       移到 wrapper 的 pl-2：wrapper 的 drag 矩形因此覆盖左内边距，右缘止于
+       滚动条槽（内容盒宽度已扣除滚动条）。 -->
+  <Sidebar.Content class="app-no-drag">
+    <!-- 内容区拖拽面：列表不在视口内时 min-h-full 撑满滚动视口，列表下方留白
+         也能拖窗口；滚动条槽在内容盒之外，保持 no-drag。交互元素由 app.css 的
+         「drag 区交互元素」规则统一 no-drag；带事件的自定义容器自己挂 app-no-drag。
+         shrink-0：列表超长时保持内容高度（不能被 flex 压回视口高），否则滚动后
+         底部行的间隙会掉出 drag 矩形。 -->
+    <div class="app-drag flex min-h-full w-full shrink-0 flex-col pl-2">
+      <Sidebar.Group>
+        <Sidebar.GroupContent>
+          {#if settingsPage}
+            <!-- 设置页接管左栏：分类列表替换对话列表（工作台入口一并隐藏）。 -->
+            {@render settingsNav(collapsed)}
+          {:else}
+            {#if !narrow && workbenchNavVisible}
+              <!-- 工作台入口（D90）：管家之上，不参与分组；图标模式只剩图标。关闭时入口与分隔线一并隐藏。 -->
+              {#if collapsed}
+                <Sidebar.Menu class="items-center">
                   <Sidebar.MenuItem class="w-auto">
                     <Tooltip.Root>
                       <Tooltip.Trigger
                         class="relative flex size-[52px] cursor-pointer items-center justify-center rounded-xl
-                        transition-colors hover:bg-sidebar-accent {SIDEBAR_ICON_ACTIVE_CLASS}"
-                        data-active={activeConversationId === conversation.id ? 'true' : undefined}
-                        onclick={() => void selectConversation(conversation.id)}
-                        oncontextmenu={(event) => openContextMenu(event, conversation.id)}
-                        data-testid={`conversation-item-${conversation.id}`}
+                      transition-colors hover:bg-sidebar-accent {SIDEBAR_ICON_ACTIVE_CLASS}"
+                        data-active={workbenchActive ? 'true' : undefined}
+                        aria-label={t('sidebar.workbench')}
+                        onclick={() => shell.openWorkbench()}
+                        data-testid="workbench-nav"
                       >
-                        {@render conversationAvatar(conversation)}
-                        {#if (conversation.runningBotIds?.length ?? 0) > 0}
-                          <span
-                            class="absolute right-0.5 bottom-0.5 size-2.5 animate-pulse rounded-full bg-emerald-500 ring-2 ring-sidebar"
-                            title={t('sidebar.runningSuffix')}
-                            data-testid="running-dot"
-                          ></span>
-                        {/if}
-                        {#if permissions.pendingCountOf(conversation.id) > 0}
-                          <span
-                            class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] text-white"
-                            title={t('sidebar.pendingSuffix')}
-                            data-testid="pending-badge"
-                          >
-                            {permissions.pendingCountOf(conversation.id)}
-                          </span>
-                          <!-- @ 提及角标（DEV-146）：优先于未读数，与团队切片窄行同款。 -->
-                        {:else if (chat.mentionCounts[conversation.id] ?? 0) > 0 && !chat.isViewing(conversation.id)}
-                          <span
-                            class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground"
-                            title={t('team.mentionBadge')}
-                            data-testid="mention-badge"
-                          >
-                            @{chat.mentionCounts[conversation.id]}
-                          </span>
-                        {:else if (conversation.unreadCount ?? 0) > 0 && !chat.isViewing(conversation.id)}
-                          <span
-                            class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground"
-                            data-testid="unread-badge"
-                          >
-                            {conversation.unreadCount}
-                          </span>
-                        {/if}
+                        {@render workbenchIcon()}
                       </Tooltip.Trigger>
-                      <!-- 套件浮层基类是 inline-flex（横排）：这里改列方向，
-                         名称一行、单行预览一行，超宽各自截断（上限 16rem）。 -->
-                      <Tooltip.Content
-                        side="right"
-                        class="flex max-w-64 flex-col items-stretch gap-0.5"
-                      >
-                        <span class="truncate text-sm">
-                          {isNamePending(conversation) ? '' : nameOf(conversation)}
-                        </span>
-                        {#if previewOf(conversation).length > 0}
-                          <span class="truncate text-xs opacity-80">{previewOf(conversation)}</span>
-                        {/if}
-                      </Tooltip.Content>
+                      <Tooltip.Content side="right">{t('sidebar.workbench')}</Tooltip.Content>
                     </Tooltip.Root>
                   </Sidebar.MenuItem>
-                {/each}
-              </Sidebar.Menu>
-            {/each}
-          {:else}
-            {#if sectionLayout.showHeaders && butlerConversations.length > 0}
-              <!-- 管家不归属任何分组，固定在分组标题之上。 -->
-              <Sidebar.Menu>
-                {#each butlerConversations as conversation (conversation.id)}
-                  {@render conversationRow(conversation)}
-                {/each}
-              </Sidebar.Menu>
+                </Sidebar.Menu>
+              {:else}
+                <Sidebar.Menu>
+                  <Sidebar.MenuItem>
+                    <Sidebar.MenuButton
+                      class="h-auto min-w-0 flex-1 cursor-pointer gap-2 rounded-lg px-2 py-1 {SIDEBAR_ROW_ACTIVE_CLASS}
+                    [&_svg]:size-auto"
+                      isActive={workbenchActive}
+                      onclick={() => shell.openWorkbench()}
+                      data-testid="workbench-nav"
+                    >
+                      {@render workbenchIcon()}
+                      <span class="min-w-0 flex-1 truncate text-left text-sm">
+                        {t('sidebar.workbench')}
+                      </span>
+                    </Sidebar.MenuButton>
+                  </Sidebar.MenuItem>
+                </Sidebar.Menu>
+              {/if}
+              <!-- 不用 Sidebar.Separator：其 data-horizontal 样式对不上 bits-ui 的
+               data-orientation，h-px 不生效会塌成 0 高；sidebar-border 在亮色侧栏也几乎看不出。 -->
+              <div
+                role="separator"
+                class="mx-1 my-2 h-px shrink-0 bg-foreground/10"
+                data-testid="workbench-nav-separator"
+              ></div>
             {/if}
-            <!-- 分组拖拽区（type 'sidebar-section'，独立于工作台的 'group'，两个视图
-                 同时挂载不能互通）。delayTouchStart 换掉了旧把手上的 touch-none：
-                 触摸等一拍再拖，期间照常滚动列表。 -->
-            <div
-              use:dragHandleZone={{
-                items: sectionItems,
-                type: 'sidebar-section',
-                flipDurationMs: sectionFlipDurationMs,
-                delayTouchStart: true,
-                morphDisabled: true,
-                dropTargetStyle: {},
-              }}
-              onconsider={onSectionConsider}
-              onfinalize={onSectionFinalize}
-            >
-              {#each sectionItems as group, _groupIndex (group.id)}
-                {#if isShadow(group)}
-                  <!-- 原位占位插槽：高度钉住拖拽浮动副本的实测高度（同备忘分组区）。 -->
+            {#if chat.conversations.length === 0}
+              {#if !collapsed}
+                <p class="px-3 py-2 text-xs text-muted-foreground">{t('sidebar.chatsEmpty')}</p>
+              {/if}
+            {:else if collapsed}
+              <!-- 图标模式：只剩头像，名称/预览走 hover 提示；未读/待确认/执行中
+               叠在头像角上（待确认优先于未读，都是必须看见的信号）。 -->
+              {#each iconGroups as group, groupIndex (group.id)}
+                <!-- 组名在图标模式隐藏，分组之间用分隔线区分（同工作台下方的分隔线）。 -->
+                {#if groupIndex > 0}
                   <div
-                    class="min-h-10 rounded-lg"
-                    style:height={sectionShadowHeight === null
-                      ? undefined
-                      : `${sectionShadowHeight}px`}
-                    aria-hidden="true"
+                    role="separator"
+                    class="mx-3 my-2 h-px shrink-0 bg-foreground/10"
+                    data-testid="sidebar-group-separator"
                   ></div>
-                {:else}
-                  {@const rows = conversationsInGroup(group.id, group.conversations)}
-                  <!-- data-sidebar-section 随克隆带到 body 上的浮动副本，用于克隆样式定界。 -->
-                  <div data-sidebar-section class="relative mt-2 rounded-md">
-                    {#if sectionLayout.showHeaders}
-                      {#if renamingSectionId === group.id}
-                        <form
-                          onsubmit={(event) => {
-                            event.preventDefault();
-                            commitRename(group.id);
-                          }}
+                {/if}
+                <Sidebar.Menu class="items-center">
+                  {#each group.conversations as conversation (conversation.id)}
+                    <Sidebar.MenuItem class="w-auto">
+                      <Tooltip.Root>
+                        <Tooltip.Trigger
+                          class="relative flex size-[52px] cursor-pointer items-center justify-center rounded-xl
+                        transition-colors hover:bg-sidebar-accent {SIDEBAR_ICON_ACTIVE_CLASS}"
+                          data-active={activeConversationId === conversation.id
+                            ? 'true'
+                            : undefined}
+                          onclick={() => void selectConversation(conversation.id)}
+                          oncontextmenu={(event) => openContextMenu(event, conversation.id)}
+                          data-testid={`conversation-item-${conversation.id}`}
                         >
-                          <Input
-                            bind:value={renameDraft}
-                            bind:ref={renameInput}
-                            maxlength={SECTION_NAME_MAX}
-                            class="h-8 text-sm"
-                            data-testid={`section-rename-input-${group.id}`}
-                            onkeydown={cancelRename}
-                            onblur={() => commitRename(group.id)}
-                          />
-                        </form>
-                      {:else}
-                        <!-- 同一按钮既是折叠开关又是拖拽把手：未过拖拽阈值时 click
-                             正常触发；真实拖拽后的合成 click 由 sectionClickGuard 吞掉。 -->
-                        <button
-                          type="button"
-                          class="flex w-full cursor-grab items-center gap-2 rounded-md px-2 pb-1 text-left text-xs text-muted-foreground select-none"
-                          aria-expanded={!group.collapsed}
-                          data-section-header
-                          data-section-id={group.id}
-                          data-testid={`section-header-${group.id}`}
-                          use:dragHandle
-                          onclick={() => onSectionClick(group.id)}
-                          oncontextmenu={(event) => openSectionMenu(event, group.id)}
-                        >
-                          <span class="min-w-0 flex-1 truncate">{sectionLabel(group.id)}</span>
-                          {#if group.collapsed}
+                          {@render conversationAvatar(conversation)}
+                          {#if (conversation.runningBotIds?.length ?? 0) > 0}
                             <span
-                              class="shrink-0 tabular-nums"
-                              data-testid={`section-count-${group.id}`}
+                              class="absolute right-0.5 bottom-0.5 size-2.5 animate-pulse rounded-full bg-emerald-500 ring-2 ring-sidebar"
+                              title={t('sidebar.runningSuffix')}
+                              data-testid="running-dot"
+                            ></span>
+                          {/if}
+                          {#if permissions.pendingCountOf(conversation.id) > 0}
+                            <span
+                              class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] text-white"
+                              title={t('sidebar.pendingSuffix')}
+                              data-testid="pending-badge"
                             >
-                              {group.count}
+                              {permissions.pendingCountOf(conversation.id)}
+                            </span>
+                            <!-- @ 提及角标（DEV-146）：优先于未读数，与团队切片窄行同款。 -->
+                          {:else if (chat.mentionCounts[conversation.id] ?? 0) > 0 && !chat.isViewing(conversation.id)}
+                            <span
+                              class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground"
+                              title={t('team.mentionBadge')}
+                              data-testid="mention-badge"
+                            >
+                              @{chat.mentionCounts[conversation.id]}
+                            </span>
+                          {:else if (conversation.unreadCount ?? 0) > 0 && !chat.isViewing(conversation.id)}
+                            <span
+                              class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground"
+                              data-testid="unread-badge"
+                            >
+                              {conversation.unreadCount}
                             </span>
                           {/if}
-                        </button>
-                      {/if}
-                    {/if}
-                    {#if !group.collapsed && rows.length > 0}
-                      <Sidebar.Menu class={sectionLayout.showHeaders ? 'mt-1' : ''}>
-                        {#each rows as conversation (conversation.id)}
-                          {@render conversationRow(conversation)}
-                        {/each}
-                      </Sidebar.Menu>
-                    {/if}
-                  </div>
-                {/if}
+                        </Tooltip.Trigger>
+                        <!-- 套件浮层基类是 inline-flex（横排）：这里改列方向，
+                         名称一行、单行预览一行，超宽各自截断（上限 16rem）。 -->
+                        <Tooltip.Content
+                          side="right"
+                          class="flex max-w-64 flex-col items-stretch gap-0.5"
+                        >
+                          <span class="truncate text-sm">
+                            {isNamePending(conversation) ? '' : nameOf(conversation)}
+                          </span>
+                          {#if previewOf(conversation).length > 0}
+                            <span class="truncate text-xs opacity-80"
+                              >{previewOf(conversation)}</span
+                            >
+                          {/if}
+                        </Tooltip.Content>
+                      </Tooltip.Root>
+                    </Sidebar.MenuItem>
+                  {/each}
+                </Sidebar.Menu>
               {/each}
-            </div>
+            {:else}
+              {#if sectionLayout.showHeaders && butlerConversations.length > 0}
+                <!-- 管家不归属任何分组，固定在分组标题之上。 -->
+                <Sidebar.Menu>
+                  {#each butlerConversations as conversation (conversation.id)}
+                    {@render conversationRow(conversation)}
+                  {/each}
+                </Sidebar.Menu>
+              {/if}
+              <!-- 分组拖拽区（type 'sidebar-section'，独立于工作台的 'group'，两个视图
+                 同时挂载不能互通）。delayTouchStart 换掉了旧把手上的 touch-none：
+                 触摸等一拍再拖，期间照常滚动列表。 -->
+              <div
+                use:dragHandleZone={{
+                  items: sectionItems,
+                  type: 'sidebar-section',
+                  flipDurationMs: sectionFlipDurationMs,
+                  delayTouchStart: true,
+                  morphDisabled: true,
+                  dropTargetStyle: {},
+                }}
+                onconsider={onSectionConsider}
+                onfinalize={onSectionFinalize}
+              >
+                {#each sectionItems as group, _groupIndex (group.id)}
+                  {#if isShadow(group)}
+                    <!-- 原位占位插槽：高度钉住拖拽浮动副本的实测高度（同备忘分组区）。 -->
+                    <div
+                      class="min-h-10 rounded-lg"
+                      style:height={sectionShadowHeight === null
+                        ? undefined
+                        : `${sectionShadowHeight}px`}
+                      aria-hidden="true"
+                    ></div>
+                  {:else}
+                    {@const rows = conversationsInGroup(group.id, group.conversations)}
+                    <!-- data-sidebar-section 随克隆带到 body 上的浮动副本，用于克隆样式定界。 -->
+                    <div data-sidebar-section class="relative mt-2 rounded-md">
+                      {#if sectionLayout.showHeaders}
+                        {#if renamingSectionId === group.id}
+                          <form
+                            onsubmit={(event) => {
+                              event.preventDefault();
+                              commitRename(group.id);
+                            }}
+                          >
+                            <Input
+                              bind:value={renameDraft}
+                              bind:ref={renameInput}
+                              maxlength={SECTION_NAME_MAX}
+                              class="h-8 text-sm"
+                              data-testid={`section-rename-input-${group.id}`}
+                              onkeydown={cancelRename}
+                              onblur={() => commitRename(group.id)}
+                            />
+                          </form>
+                        {:else}
+                          <!-- 同一按钮既是折叠开关又是拖拽把手：未过拖拽阈值时 click
+                             正常触发；真实拖拽后的合成 click 由 sectionClickGuard 吞掉。 -->
+                          <button
+                            type="button"
+                            class="flex w-full cursor-grab items-center gap-2 rounded-md px-2 pb-1 text-left text-xs text-muted-foreground select-none"
+                            aria-expanded={!group.collapsed}
+                            data-section-header
+                            data-section-id={group.id}
+                            data-testid={`section-header-${group.id}`}
+                            use:dragHandle
+                            onclick={() => onSectionClick(group.id)}
+                            oncontextmenu={(event) => openSectionMenu(event, group.id)}
+                          >
+                            <span class="min-w-0 flex-1 truncate">{sectionLabel(group.id)}</span>
+                            {#if group.collapsed}
+                              <span
+                                class="shrink-0 tabular-nums"
+                                data-testid={`section-count-${group.id}`}
+                              >
+                                {group.count}
+                              </span>
+                            {/if}
+                          </button>
+                        {/if}
+                      {/if}
+                      {#if !group.collapsed && rows.length > 0}
+                        <Sidebar.Menu class={sectionLayout.showHeaders ? 'mt-1' : ''}>
+                          {#each rows as conversation (conversation.id)}
+                            {@render conversationRow(conversation)}
+                          {/each}
+                        </Sidebar.Menu>
+                      {/if}
+                    </div>
+                  {/if}
+                {/each}
+              </div>
+            {/if}
+            <!-- T7 融合视图：团队会话分组（本机分组之下；未融合时不渲染）。 -->
+            <TeamConversationsGroup {collapsed} />
           {/if}
-          <!-- T7 融合视图：团队会话分组（本机分组之下；未融合时不渲染）。 -->
-          <TeamConversationsGroup {collapsed} />
-        {/if}
-      </Sidebar.GroupContent>
-    </Sidebar.Group>
+        </Sidebar.GroupContent>
+      </Sidebar.Group>
+    </div>
   </Sidebar.Content>
 
   <!-- 底部 footer 窄屏隐藏：扩展中心（底部 tab「扩展」）与用户菜单（「我」页）
@@ -1887,7 +1936,9 @@
   <!-- 团队分组（2026-11「+」菜单重构）：连接团队服务器时出现四个条目——新建
        服务端 Bot（私有 / 公开两档直建，无对话框，参数在访谈里完善）、新建服务端
        项目组、从模板导入；非团队上下文（teamPlus 为 null）整体不渲染，上方本地
-       条目与顺序零变化。公开档按成员面 botCapabilities.canCreatePublicBot 显隐
+       条目与顺序零变化。连接了多台团队服务器时，两个新建 Bot 条目先进入对话区的
+       服务器选择页，选定后才真正创建；只有一台可建服务器时维持直建。公开档按
+       已连接服务器的成员面 botCapabilities.canCreatePublicBot 并集显隐
        （B-1 分组权限）；「我的私有 Bot」条目移除——通讯录列出全部可见 Bot。 -->
   {#if teamPlus !== null}
     <p
@@ -1900,7 +1951,7 @@
       <button
         type="button"
         class="flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left text-sm hover:bg-accent"
-        onclick={() => void createTeamBotFromMenu(teamPlus, 'private')}
+        onclick={() => void createTeamBotFromMenu('private')}
         data-testid="start-chat-team-create-bot-private"
       >
         <span class="flex size-7 items-center justify-center rounded-full bg-muted">
@@ -1908,11 +1959,11 @@
         </span>
         {t('teamBot.createPrivateAction')}
       </button>
-      {#if teamPlusCaps?.canCreatePublicBot === true}
+      {#if teamPublicBotCreatable}
         <button
           type="button"
           class="flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left text-sm hover:bg-accent"
-          onclick={() => void createTeamBotFromMenu(teamPlus, 'public')}
+          onclick={() => void createTeamBotFromMenu('public')}
           data-testid="start-chat-team-create-bot-public"
         >
           <span class="flex size-7 items-center justify-center rounded-full bg-muted">

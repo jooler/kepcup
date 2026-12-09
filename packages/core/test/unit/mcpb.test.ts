@@ -10,6 +10,7 @@ import {
   envManagerRuntimeResolver,
   formatLaunch,
   manifestFields,
+  manifestInstanceLogin,
   McpbInstaller,
   parseMcpbManifest,
   renderLaunch,
@@ -120,6 +121,65 @@ describe('mcpb manifest', () => {
       ['api_key', true, true],
       ['port', false, false],
     ]);
+  });
+
+  it('kepcup.instanceLogin：包内登录动作解析、field 必须是 user_config 键、未知扩展键被忽略', () => {
+    const base = {
+      ...defaultMcpbManifest(),
+      user_config: {
+        mobile: { type: 'string', title: '登录手机号', required: true },
+      },
+    };
+    const login = {
+      field: 'mobile',
+      sendCodeTool: 'send_login_code',
+      submitTool: 'login_with_code',
+      successText: '登录成功，请点击下方保存按钮，完成账号添加',
+    };
+    const parsed = parseMcpbManifest({ ...base, kepcup: { instanceLogin: login } });
+    expect(manifestInstanceLogin(parsed)).toEqual({ ...login, codeField: 'verification_code' });
+    // 没有该块：旧包 / 不登录的包。
+    expect(manifestInstanceLogin(parseMcpbManifest(base))).toBeUndefined();
+    // 未声明的 user_config 键：拒绝（宿主按它注入环境，写错就拉不起进程）。
+    expect(() =>
+      parseMcpbManifest({
+        ...base,
+        kepcup: { instanceLogin: { ...login, field: 'phone' } },
+      }),
+    ).toThrow(/kepcup\.instanceLogin\.field 必须是 user_config 的键/);
+    // looseObject：未来 / 旧宿主不认识的 kepcup 子键不影响解析。
+    expect(
+      manifestInstanceLogin(parseMcpbManifest({ ...base, kepcup: { future: true } })),
+    ).toBeUndefined();
+  });
+
+  it('readManifest 只读包内 manifest，不解包 / 不需要运行时', async () => {
+    const dir = await tmp();
+    const fixture = await buildMcpbFixture({
+      dir,
+      manifest: {
+        user_config: { mobile: { type: 'string', title: '登录手机号', required: true } },
+        kepcup: {
+          instanceLogin: {
+            field: 'mobile',
+            sendCodeTool: 'send_code',
+            submitTool: 'login',
+          },
+        },
+      },
+    });
+    const { installer, home } = await harness();
+    const manifest = await installer.readManifest(fixture.path);
+    expect(manifestInstanceLogin(manifest!)).toEqual({
+      field: 'mobile',
+      sendCodeTool: 'send_code',
+      submitTool: 'login',
+      codeField: 'verification_code',
+    });
+    // 不产生 toolchains 解包目录。
+    expect(existsSync(path.join(home, 'toolchains'))).toBe(false);
+    // 坏包 = null，不抛。
+    expect(await installer.readManifest(path.join(dir, 'missing.mcpb'))).toBeNull();
   });
 
   it('reports readable errors', () => {

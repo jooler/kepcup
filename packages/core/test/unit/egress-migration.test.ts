@@ -92,7 +92,7 @@ describe('0027 egress_approval 迁移', () => {
     const index = db
       .prepare("select sql from sqlite_master where type = 'index' and name = 'approvals_pending'")
       .get() as { sql: string } | undefined;
-    expect(index?.sql).toMatch(/approvals\(status, conversation_id\)/);
+    expect(index?.sql).toMatch(/approvals"?\s*\(\s*"status"\s*,\s*"conversation_id"\s*\)/);
     closeDatabase(db);
   });
 

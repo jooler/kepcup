@@ -4,6 +4,8 @@ import type {
   PluginCapabilityEntryGroup,
   PluginContributionKind,
   PluginSummary,
+  SshHostStatus,
+  SshHostStatusPayload,
 } from '@kepcup/shared';
 import type { MessageKey } from '$lib/i18n';
 
@@ -282,3 +284,318 @@ export function entryDetailText(
 
 /** `capability_entries` 上限（shared 契约 ≤16）：超出时勾选不再追加。 */
 export const CAPABILITY_ENTRIES_MAX = 16;
+
+// --- D152：SSH 运维（Bot ↔ 主机绑定勾选） --------------------------------------
+//
+// 数据面：`ssh.hosts.list`（主机库存展示行）+ `ssh.botHosts.list/set`（`ssh_host_bots`
+// 整集写入）。这里只做纯计算——勾选态、整集写入的载荷、展示投影；不缓存任何凭据 /
+// 主机密钥（`SshHostSummary` 本身只有 key type + 指纹，`sshHostBindingRow` 连指纹也
+// 不往外带）。
+
+/** 绑定集去重（保序）：`ssh.botHosts.set` 整集写入前的出口。 */
+export function dedupeHostIds(ids: readonly string[]): string[] {
+  return ids.filter((id, index) => ids.indexOf(id) === index);
+}
+
+/**
+ * 勾选 / 取消一台主机后的绑定集：保持其余 id 顺序、去重（`ssh.botHosts.set`
+ * 整体替换）。缺失（= 未绑定任何主机）视作空集。
+ */
+export function toggleHostId(
+  current: readonly string[] | undefined,
+  hostId: string,
+  checked: boolean,
+): string[] {
+  const kept = dedupeHostIds(current ?? []).filter((id) => id !== hostId);
+  return checked ? [...kept, hostId] : kept;
+}
+
+export interface SshHostBindingState {
+  /** 勾选态：绑定且主机仍 live 的 id（按绑定顺序）。 */
+  selected: string[];
+  /** 绑定指向、但当前主机清单里已不存在的 id（已删除主机；下次整集写入清掉）。 */
+  stale: string[];
+}
+
+/**
+ * 勾选态的权威口径：只有「绑定 ∩ 当前 live 主机」可显示为勾选；绑定里的残留 id
+ * 单独列出（回显「已删除」而不是静默消失）。绑定行与主机清单都可能来自不同快照，
+ * 所以两边都要收口。`liveHostIds` 必须是**全部** live 主机（不只本插件），否则其它
+ * 插件的主机会被误判成已删除。
+ */
+export function sshHostBindingState(
+  boundHostIds: readonly string[],
+  liveHostIds: readonly string[],
+): SshHostBindingState {
+  const live = new Set(liveHostIds);
+  const selected: string[] = [];
+  const stale: string[] = [];
+  for (const id of dedupeHostIds(boundHostIds)) {
+    if (live.has(id)) selected.push(id);
+    else stale.push(id);
+  }
+  return { selected, stale };
+}
+
+/**
+ * 保存前的合并：以**刚拉到的**完整绑定集为准，只替换本插件的主机，其余插件 /
+ * 其他卡片的绑定原样保留。多张插件卡各自持有旧快照时，不能把打开时的
+ * `boundHostIds` 当成权威整集写回（会把别的卡刚勾上的主机悄悄解绑）。
+ *
+ * `pluginSelected` 是本卡此刻要保留 / 新勾的本插件 host id（已 toggle 过），会被
+ * 限制在 `pluginHostIds` 内；结果顺序 = 其它绑定在前、本插件勾选在后，去重。
+ */
+export function mergePluginHostBindings(
+  latestBoundHostIds: readonly string[],
+  pluginHostIds: readonly string[],
+  pluginSelected: readonly string[],
+): string[] {
+  const pluginIds = new Set(pluginHostIds);
+  const selected = dedupeHostIds(pluginSelected).filter((id) => pluginIds.has(id));
+  return dedupeHostIds([
+    ...dedupeHostIds(latestBoundHostIds).filter((id) => !pluginIds.has(id)),
+    ...selected,
+  ]);
+}
+
+/**
+ * `username@host:port`（主机字段本身不含 `user@`）。IPv6 字面量加方括号——`::1` 与
+ * 端口拼起来会有歧义；入口校验已剥掉成对方括号，这里只负责展示。
+ */
+export function sshHostAddress(host: { username: string; host: string; port: number }): string {
+  const value = host.host;
+  const bracketHost =
+    value.startsWith('[') && value.endsWith(']')
+      ? value
+      : value.includes(':')
+        ? `[${value}]`
+        : null;
+  return `${host.username}@${bracketHost ?? value}:${host.port}`;
+}
+
+// --- D152：SSH 主机状态（`ssh.host_status` 事件 + 列表徽标） ---------------------
+//
+// 设计 65 §7.4 的 10 个状态全部有独立文案与视觉档（颜色区分，不只换字）。事件按
+// (hostId, botId) 合并：`botId:null` 是设置页的一次性测试连接，Bot 会话按 botId
+// 分开保存——某个 Bot 断开不能把另一个 Bot 的 `ready` 覆盖掉（core 的
+// `SshBroker.statusOf` 同样是「任一 ready 会话即 ready」）。
+
+/** 状态 → 文案 key（10 个枚举值一一对应；未知值由 badge / label helper 回退）。 */
+export const SSH_HOST_STATUS_LABEL_KEYS: Readonly<Record<SshHostStatus, MessageKey>> = {
+  disconnected: 'ssh.status.disconnected',
+  connecting: 'ssh.status.connecting',
+  verifying_host_key: 'ssh.status.verifyingHostKey',
+  authenticating: 'ssh.status.authenticating',
+  ready: 'ssh.status.ready',
+  unverified: 'ssh.status.unverified',
+  host_key_mismatch: 'ssh.status.hostKeyMismatch',
+  auth_failed: 'ssh.status.authFailed',
+  forbidden: 'ssh.status.forbidden',
+  error: 'ssh.status.error',
+};
+
+/** 视觉档：success 绿 / active 蓝（脉冲）/ warning 琥珀 / danger 红 / muted 灰。 */
+export type SshHostStatusTone = 'success' | 'active' | 'warning' | 'danger' | 'muted';
+
+export interface SshHostStatusBadgeView {
+  status: SshHostStatus;
+  labelKey: MessageKey;
+  tone: SshHostStatusTone;
+  dotClass: string;
+  textClass: string;
+  /** 连接中的状态脉冲；稳定态不闪。 */
+  pulse: boolean;
+  /**
+   * 行内可操作提示（回设置页 / 检查凭据）。只给真正需要用户处理的失败态；
+   * `disconnected` / 进行中 / `ready` 为 null。
+   */
+  hintKey: MessageKey | null;
+}
+
+const SSH_HOST_STATUS_STYLES: Readonly<
+  Record<
+    SshHostStatus,
+    {
+      tone: SshHostStatusTone;
+      dotClass: string;
+      textClass: string;
+      pulse: boolean;
+      hintKey: MessageKey | null;
+    }
+  >
+> = {
+  disconnected: {
+    tone: 'muted',
+    dotClass: 'bg-muted-foreground/60',
+    textClass: 'text-muted-foreground',
+    pulse: false,
+    hintKey: null,
+  },
+  connecting: {
+    tone: 'active',
+    dotClass: 'bg-sky-500',
+    textClass: 'text-sky-700 dark:text-sky-400',
+    pulse: true,
+    hintKey: null,
+  },
+  verifying_host_key: {
+    tone: 'active',
+    dotClass: 'bg-sky-500',
+    textClass: 'text-sky-700 dark:text-sky-400',
+    pulse: true,
+    hintKey: null,
+  },
+  authenticating: {
+    tone: 'active',
+    dotClass: 'bg-sky-500',
+    textClass: 'text-sky-700 dark:text-sky-400',
+    pulse: true,
+    hintKey: null,
+  },
+  ready: {
+    tone: 'success',
+    dotClass: 'bg-emerald-500',
+    textClass: 'text-emerald-700 dark:text-emerald-400',
+    pulse: false,
+    hintKey: null,
+  },
+  unverified: {
+    tone: 'warning',
+    dotClass: 'bg-amber-500',
+    textClass: 'text-amber-700 dark:text-amber-400',
+    pulse: false,
+    hintKey: null,
+  },
+  host_key_mismatch: {
+    tone: 'danger',
+    dotClass: 'bg-destructive',
+    textClass: 'text-destructive',
+    pulse: false,
+    hintKey: 'ssh.status.hint.hostKeyMismatch',
+  },
+  auth_failed: {
+    tone: 'danger',
+    dotClass: 'bg-destructive',
+    textClass: 'text-destructive',
+    pulse: false,
+    hintKey: 'ssh.status.hint.authFailed',
+  },
+  forbidden: {
+    tone: 'danger',
+    dotClass: 'bg-destructive',
+    textClass: 'text-destructive',
+    pulse: false,
+    hintKey: 'ssh.status.hint.forbidden',
+  },
+  error: {
+    tone: 'danger',
+    dotClass: 'bg-destructive',
+    textClass: 'text-destructive',
+    pulse: false,
+    hintKey: null,
+  },
+};
+
+function isSshHostStatus(status: string): status is SshHostStatus {
+  return Object.hasOwn(SSH_HOST_STATUS_LABEL_KEYS, status);
+}
+
+/** 状态文案 key；未知 / 空值按「未连接」兜底（契约外的值不编造新语义）。 */
+export function sshHostStatusLabelKey(status: string): MessageKey {
+  return isSshHostStatus(status)
+    ? SSH_HOST_STATUS_LABEL_KEYS[status]
+    : SSH_HOST_STATUS_LABEL_KEYS.disconnected;
+}
+
+/** 状态徽标视图（含提示 key）；未知值按 `disconnected` 兜底。 */
+export function sshHostStatusBadge(status: string): SshHostStatusBadgeView {
+  const normalized = isSshHostStatus(status) ? status : 'disconnected';
+  const style = SSH_HOST_STATUS_STYLES[normalized];
+  return {
+    status: normalized,
+    labelKey: SSH_HOST_STATUS_LABEL_KEYS[normalized],
+    tone: style.tone,
+    dotClass: style.dotClass,
+    textClass: style.textClass,
+    pulse: style.pulse,
+    hintKey: style.hintKey,
+  };
+}
+
+/**
+ * 按主机聚合的会话状态：`hostId → botId → status`。只收 Bot 会话事件；
+ * 设置页测试连接（`botId:null`）是探针，不进库存状态（见
+ * {@link mergeSshHostStatusEvent}）。
+ */
+export type SshHostStatusSessions = Readonly<
+  Record<string, Readonly<Record<string, SshHostStatus>>>
+>;
+
+/**
+ * 合并一条 `ssh.host_status` 事件（只替换该主机该 Bot 会话的状态，不改其它主机 /
+ * Bot）。`botId:null` 是设置页的一次性测试连接（probe）：**忽略**，否则测试成功
+ * 留下一条永久的 `ready`，徽标会一直显示「已连接」而实际没有任何 Bot 会话——core
+ * 的 `SshBroker.statusOf` 同样不让 probe 污染库存状态。测试结果由测试面板自己展示。
+ */
+export function mergeSshHostStatusEvent(
+  previous: SshHostStatusSessions,
+  event: Pick<SshHostStatusPayload, 'botId' | 'hostId' | 'status'>,
+): SshHostStatusSessions {
+  if (event.botId === null) return previous;
+  const sessions = previous[event.hostId] ?? {};
+  return {
+    ...previous,
+    [event.hostId]: { ...sessions, [event.botId]: event.status },
+  };
+}
+
+/**
+ * 状态优先级：ready 最高（与 core `statusOf` 一致），其次进行中的最靠后阶段，
+ * 再次失败态（最需要用户注意的在前），全部 disconnected 才算未连接。
+ */
+const SSH_HOST_STATUS_PRIORITY: readonly SshHostStatus[] = [
+  'ready',
+  'authenticating',
+  'verifying_host_key',
+  'connecting',
+  'host_key_mismatch',
+  'auth_failed',
+  'forbidden',
+  'unverified',
+  'error',
+];
+
+/** 一个主机所有已知会话状态的聚合；没有会话状态时返回 null（调用方回退快照）。 */
+export function aggregateSshHostStatus(statuses: readonly SshHostStatus[]): SshHostStatus | null {
+  if (statuses.length === 0) return null;
+  const present = new Set(statuses);
+  for (const status of SSH_HOST_STATUS_PRIORITY) {
+    if (present.has(status)) return status;
+  }
+  return 'disconnected';
+}
+
+/**
+ * 展示状态：有实时事件时按会话聚合，否则用 `ssh.hosts.list` 快照（快照只区分
+ * ready / disconnected）。`sessions` 为空对象 / undefined 都回退快照。
+ */
+export function sshHostDisplayStatus(
+  snapshot: SshHostStatus,
+  sessions: Readonly<Record<string, SshHostStatus>> | undefined,
+): SshHostStatus {
+  return aggregateSshHostStatus(Object.values(sessions ?? {})) ?? snapshot;
+}
+
+// --- D152：审计入口 ------------------------------------------------------------
+//
+// 桌面当前没有独立的审计查看页（audit_log 只由 core 持久化）；SSH 主机的授权
+// 列表在编辑页逐条展示 / 撤销，审计说明给出筛选前缀，便于用户 / 诊断时定位。
+// 这里只提供纯判定，不新造审计列表页面。
+
+/** SSH 审计 action 前缀（`ssh_host_*` / `ssh_exec` / `ssh_grant_*` / `ssh_fence_denied` …）。 */
+export const SSH_AUDIT_ACTION_PREFIX = 'ssh_';
+
+/** 该审计 action 是否属于 SSH 运维（设计 65 §11.1）。 */
+export function isSshAuditAction(action: string): boolean {
+  return action.startsWith(SSH_AUDIT_ACTION_PREFIX);
+}

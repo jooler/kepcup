@@ -109,6 +109,34 @@ describe('step persistence: per-tool param redaction (W1 sensitive input)', () =
     await vi.waitFor(() => expect(steps[0]?.payload).toMatchObject({ args: { text: '北京天气' } }));
   });
 
+  it('ssh_exec redacts the command and reason in persisted tool_call args', async () => {
+    const { steps, emit } = harness();
+    const args = { host_id: 'ssh_h1', command: 'cat /etc/passwd', reason: '检查账号' };
+    emit({ type: 'tool_call', payload: { toolCallId: 'c3', toolName: 'ssh_exec', args } });
+    // The tool execution itself still sees the original values.
+    expect(args.command).toBe('cat /etc/passwd');
+    expect(args.reason).toBe('检查账号');
+    await vi.waitFor(() =>
+      expect(steps[0]?.payload).toMatchObject({
+        args: {
+          host_id: 'ssh_h1',
+          command: '«redacted:15 chars»',
+          reason: '«redacted:4 chars»',
+        },
+      }),
+    );
+    expect(JSON.stringify(steps)).not.toContain('/etc/passwd');
+    expect(JSON.stringify(steps)).not.toContain('检查账号');
+    // The table is surfaced through redactToolArgs too (no sensitive flag needed).
+    expect(
+      redactToolArgs('ssh_exec', { host_id: 'ssh_h1', command: 'uptime', reason: 'r' }).args,
+    ).toEqual({
+      host_id: 'ssh_h1',
+      command: '«redacted:6 chars»',
+      reason: '«redacted:1 chars»',
+    });
+  });
+
   it('a password field reported at execution time rewrites the already-persisted tool_call step', async () => {
     const { steps, emit } = harness();
     emit({

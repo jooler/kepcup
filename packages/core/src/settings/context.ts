@@ -134,6 +134,12 @@ export const UNTRUSTED_TOOLS: ReadonlySet<string> = new Set([
   'mail_delete',
   'mail_draft',
   'mail_folders',
+  // D152：SSH 主机清单（用户 / 远端文本）、远程命令输出与 SFTP 远端目录 / 路径都是外部内容。
+  'ssh_hosts',
+  'ssh_exec',
+  'ssh_sftp_list',
+  'ssh_sftp_read',
+  'ssh_sftp_write',
   'get_attachment',
   'understand_image',
   'transcribe_audio',

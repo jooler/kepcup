@@ -5,6 +5,7 @@ import {
   pluginFieldValueSchema,
   pluginIdSchema,
   pluginInstanceKindSchema,
+  pluginMcpInstanceLoginSchema,
   pluginVersionSchema,
 } from './plugin-manifest.js';
 import { imTransportSchema } from './im.js';
@@ -114,11 +115,21 @@ export const pluginSummarySchema = z.object({
    */
   instanceFields: z.array(pluginFieldSummarySchema),
   /**
+   * MCPB 实例模版声明的登录动作（发码 / 登录工具名 + 成功文案）：实例表单据此渲染
+   * 「发送验证码 → 验证码 → 登录」。缺省 = 该插件没有登录动作。
+   */
+  instanceLogin: pluginMcpInstanceLoginSchema.optional(),
+  /**
    * D105 P1: created instances per instantiable kind. P3 口径：mail 按
    * `mail_accounts` 的活跃账号统计（软删 / 无主不计）；mcp 仍按实例行数
-   * （P4-M2 custom-mcp 落地时对齐「活跃」口径）。
+   * （P4-M2 custom-mcp 落地时对齐「活跃」口径）。D152：ssh 按 live `ssh_hosts` 行数。
    */
-  instanceCounts: z.object({ mail: z.number().int(), mcp: z.number().int(), im: z.number().int() }),
+  instanceCounts: z.object({
+    mail: z.number().int(),
+    mcp: z.number().int(),
+    im: z.number().int(),
+    ssh: z.number().int(),
+  }),
   /** D105 P1: instantiable capability kinds the manifest declares. */
   providesInstances: z.array(pluginInstanceKindSchema),
 });
@@ -373,11 +384,49 @@ export const pluginsInstancesCreateOutputSchema = z.object({
 });
 export type PluginsInstancesCreateOutput = z.infer<typeof pluginsInstancesCreateOutputSchema>;
 
-/** `plugins.instances.update`: non-sensitive values MERGE over stored ones (unlike config.set's full replace); sensitive keep-stored when absent. */
-export const pluginsInstancesUpdateInputSchema = z.object({
-  id: pluginInstanceIdSchema,
-  values: z.record(z.string(), pluginFieldValueSchema),
-});
+/**
+ * `plugins.instances.login`（MCPB 实例登录动作）：宿主用表单里的**未保存**值
+ * 临时拉起该实例的 MCPB，调用清单声明的发码 / 登录工具。凭据由插件自己保存，
+ * 本 RPC 只回 `{ ok: true }`（错误走 AppError，文案来自插件工具）。
+ */
+export const pluginsInstancesLoginInputSchema = z
+  .object({
+    pluginId: pluginIdSchema,
+    /** 编辑已有条目时传：缺失的敏感字段从该实例的已存 secret 取。 */
+    instanceId: pluginInstanceIdSchema.optional(),
+    values: z.record(z.string(), pluginFieldValueSchema).default({}),
+    action: z.enum(['send-code', 'submit']),
+    /** `action: 'submit'` 必填：用户收到的短信验证码。 */
+    code: z.string().min(1).max(64).optional(),
+  })
+  .refine((input) => input.action !== 'submit' || (input.code ?? '').trim() !== '', {
+    message: '登录需要验证码',
+    path: ['code'],
+  });
+export type PluginsInstancesLoginInput = z.infer<typeof pluginsInstancesLoginInputSchema>;
+
+/**
+ * `plugins.instances.update`: non-sensitive values MERGE over stored ones (unlike
+ * config.set's full replace); sensitive keep-stored when absent.
+ *
+ * D152：`clearSecrets` 显式列出要清除的敏感字段键。`values` 里的空串仍是「未提交」
+ * （敏感字段缺省 = 保留），这样普通编辑表单不会在用户没打算删除时把已存私钥 / 密码
+ * 清掉；清除必须由用户显式触发。core 只接受已声明且 `sensitive: true` 的字段，且
+ * 同一字段不能既提交新值又要求清除。只清除凭据时 `values` 可以省略（= 本次不提交
+ * 任何字段），解析后恒为对象。
+ */
+export const pluginsInstancesUpdateInputSchema = z
+  .object({
+    id: pluginInstanceIdSchema,
+    values: z.record(z.string(), pluginFieldValueSchema).default({}),
+    clearSecrets: z.array(z.string().min(1)).max(16).optional(),
+  })
+  .refine(
+    (input) =>
+      input.clearSecrets === undefined ||
+      new Set(input.clearSecrets).size === input.clearSecrets.length,
+    { message: 'clearSecrets 不能包含重复字段', path: ['clearSecrets'] },
+  );
 export type PluginsInstancesUpdateInput = z.infer<typeof pluginsInstancesUpdateInputSchema>;
 
 export const pluginsInstancesUpdateOutputSchema = z.object({

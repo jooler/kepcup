@@ -95,6 +95,45 @@ describe('projectWakeHint / buildTriggerSegment (D92 T1a 触发段宿主说明)'
     expect(projectWakeHint('routing_gate' as never)).toBeNull();
   });
 
+  it('D153: a background batch carries background="true" and the escalation note; foreground stays unchanged', () => {
+    const foreground = segmentOf('event');
+    expect(foreground.startsWith('<trigger reason="event">\n')).toBe(true);
+    expect(foreground).not.toContain('background="true"');
+    expect(foreground).not.toContain('本轮是后台事务');
+
+    const message = userMessage('插件配置变了');
+    const background = buildTriggerSegment({
+      reason: 'event',
+      messages: [message],
+      options: OPTIONS,
+      background: true,
+    });
+    expect(background).toContain('<trigger reason="event" background="true">');
+    expect(background).toContain(
+      '（宿主说明：本轮是后台事务——用户看不到你的过程与最终回复。需要用户知道或决定时才用 send_message / ask_user 主动说一句；其余直接完成并结束。）',
+    );
+    // The note is the last line of the body.
+    expect(background.endsWith('其余直接完成并结束。）\n</trigger>')).toBe(true);
+    // The background attribute comes before extra attributes.
+    const combined = buildTriggerSegment({
+      reason: 'event',
+      messages: [message],
+      options: OPTIONS,
+      background: true,
+      extraAttributes: { source: 'plugins' },
+    });
+    expect(combined).toContain('<trigger reason="event" background="true" source="plugins">');
+    // Explicit false adds nothing (byte-identical to the plain segment).
+    expect(
+      buildTriggerSegment({
+        reason: 'event',
+        messages: [message],
+        options: OPTIONS,
+        background: false,
+      }),
+    ).toBe(buildTriggerSegment({ reason: 'event', messages: [message], options: OPTIONS }));
+  });
+
   it('projectWakeHint returns the note text verbatim per reason', () => {
     expect(projectWakeHint('continuation')).toBe(
       '（宿主说明：用户这条消息没有 @ 任何人。你是最近与用户交流的成员，宿主判断它是在延续你们的对话。如果你认为与你无关，可以调用 skip_reply。）',

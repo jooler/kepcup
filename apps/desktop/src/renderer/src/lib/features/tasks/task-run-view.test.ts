@@ -1159,6 +1159,19 @@ describe('D123 peer messages (task-to-task)', () => {
     });
   });
 
+  it('D153：background 字段不改变详情页既有模型（前台渲染逐行为不变）', () => {
+    const task = {
+      createdAt: 100,
+      startedAt: 200,
+      endedAt: null,
+      writeDomains: ['apps/**'],
+      claims: [{ paths: ['a.ts'] }],
+      background: true,
+    };
+    expect(taskElapsedMs(task, 1_200)).toBe(1_000);
+    expect(taskMetaChips(task, '、')).toEqual({ writeDomains: 'apps/**', claims: 'a.ts' });
+  });
+
   it('does not turn a quoted peer tag inside an inject into a peer row', () => {
     const quoted = [
       '请照着这个格式回复：',

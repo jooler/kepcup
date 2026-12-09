@@ -61,13 +61,72 @@ async function checked(
   toolName: string,
   options: { signal?: AbortSignal; preauthorize?: boolean } = {},
 ): Promise<string> {
+  // `~/.ssh` for an ssh-ops bot comes back as SSH_FENCE from the gateway's batch
+  // path check (hard denial, never a card — D152); no local mapping needed here.
   return gateway.ensurePathAccess(identity, p, mode, `执行 ${toolName} 需要访问该路径`, options);
+}
+
+/**
+ * D152: a recursive search / traversal root must not contain `~/.ssh`. The
+ * exact-path check passes for `~` / `/`, but ripgrep / glob then walk into the
+ * keys — this tree check closes that ancestor bypass. Optional call: the unit
+ * harnesses' partial gateway doubles predate the method.
+ */
+async function assertNoSshFenceTree(
+  identity: ToolContext['identity'],
+  gateway: ToolGateway,
+  p: string,
+): Promise<void> {
+  const verdict = await gateway.sshFenceTreeVerdict?.(identity, p);
+  if (verdict !== undefined && verdict.blocked) {
+    throw new AppError('SSH_FENCE', verdict.reason);
+  }
+}
+
+/** A `find` glob that explicitly names the `.ssh` directory. */
+const SSH_SEGMENT_IN_GLOB = /(^|[\\/])\.ssh([\\/]|$|\*)/;
+
+function findPatternNamesSshDir(pattern: string): boolean {
+  return SSH_SEGMENT_IN_GLOB.test(pattern);
+}
+
+/**
+ * Tool-level front gate for grep / find. pi's grep swallows operation errors
+ * (`Path not found`), so the tree fence is also enforced here from the tool
+ * parameters, before the engine runs rg / the glob walker.
+ */
+async function assertNoSshFenceSearchParams(
+  identity: ToolContext['identity'],
+  gateway: ToolGateway,
+  tool: 'grep' | 'find',
+  params: unknown,
+): Promise<void> {
+  const pathParam = (params as { path?: unknown }).path;
+  const root =
+    typeof pathParam === 'string' && pathParam.trim().length > 0 ? pathParam.trim() : '.';
+  // Exact-path check too: pi's grep swallows the isDirectory rejection, and a
+  // root that *is* a file inside ~/.ssh must still surface SSH_FENCE.
+  const decision = await gateway.checkPath?.(identity, root, 'read');
+  if (decision?.kind === 'forbidden' && decision.sshFence === true) {
+    throw new AppError('SSH_FENCE', decision.reason);
+  }
+  await assertNoSshFenceTree(identity, gateway, root);
+  if (tool !== 'find') return;
+  const pattern = (params as { pattern?: unknown }).pattern;
+  if (typeof pattern === 'string' && findPatternNamesSshDir(pattern)) {
+    // Only for an ssh-ops bot: the glob itself is harmless otherwise.
+    const fenced = (await gateway.sshFenceActiveFor?.(identity)) === true;
+    if (fenced) {
+      throw new AppError('SSH_FENCE', 'SSH 运维围栏：不能显式查找 ~/.ssh（SSH 密钥目录）');
+    }
+  }
 }
 
 /**
  * ls / find existence probe. A grantable path requests access (in a turn the
  * gateway still fails fast with the start_task explanation, 审查 M4); only a
- * hard `forbidden` path reads as missing.
+ * hard `forbidden` path reads as missing — except the SSH fence, which is an
+ * explicit SSH_FENCE error.
  */
 async function existsChecked(
   identity: ToolContext['identity'],
@@ -76,6 +135,9 @@ async function existsChecked(
   toolName: string,
 ): Promise<boolean> {
   const decision = await gateway.checkPath(identity, p, 'read');
+  if (decision.kind === 'forbidden' && decision.sshFence === true) {
+    throw new AppError('SSH_FENCE', decision.reason);
+  }
   if (decision.kind === 'needs_grant') {
     const resolved = await checked(identity, gateway, p, 'read', toolName);
     return existsSync(resolved);
@@ -97,6 +159,10 @@ async function assertMayWrite(
 ): Promise<void> {
   if (target !== undefined) {
     const decision = await gateway.checkPath(identity, target, 'write');
+    // D152: the SSH fence refuses `~/.ssh` writes outright (never a card).
+    if (decision.kind === 'forbidden' && decision.sshFence === true) {
+      throw new AppError('SSH_FENCE', decision.reason);
+    }
     if (decision.kind === 'forbidden' && decision.claimed === true) {
       throw new AppError('WRITE_CLAIMED', decision.reason);
     }
@@ -348,7 +414,7 @@ export function extractViolationPaths(violations: Array<{ line: string }>): stri
  * (a plain access denial) can be lifted by request_access; the step-0 refusals
  * of `gateway.checkPath` need ask_user / waiting instead.
  */
-type BlockedWriteClass = 'domain' | 'claim' | 'readOnly' | 'grantable';
+type BlockedWriteClass = 'domain' | 'claim' | 'readOnly' | 'sshFence' | 'grantable';
 
 function classifyBlockedWrite(
   verdict: Awaited<ReturnType<ToolGateway['checkPath']>> | null,
@@ -357,6 +423,7 @@ function classifyBlockedWrite(
   if (verdict.outOfDomain === true) return 'domain';
   if (verdict.claimed === true) return 'claim';
   if (verdict.readOnlyRun === true) return 'readOnly';
+  if (verdict.sshFence === true) return 'sshFence';
   return 'grantable';
 }
 
@@ -464,8 +531,15 @@ export function buildCodingTools(
 
   const find = createFindToolDefinition(baseDir, {
     operations: {
-      exists: async (p: string) => existsChecked(identity, gateway, p, 'find'),
+      exists: async (p: string) => {
+        await assertNoSshFenceTree(identity, gateway, p);
+        return existsChecked(identity, gateway, p, 'find');
+      },
       glob: async (pattern: string, cwd: string, options: { ignore: string[]; limit: number }) => {
+        // D152: a root above ~/.ssh (`~`, `/`) would walk the keys even though
+        // checkPath(cwd) allowed the root. An explicit `.ssh` glob is rejected
+        // by the tool's `before` gate (fence-active bots only).
+        await assertNoSshFenceTree(identity, gateway, cwd);
         const resolved = await checked(identity, gateway, cwd, 'read', 'find');
         const entries = globSync(pattern, {
           cwd: resolved,
@@ -484,6 +558,9 @@ export function buildCodingTools(
       // pi 1.5 起上下文行由 ripgrep 直读，readFile 回调已废弃不再触发；
       // 搜索根的网关读检查保留在 isDirectory，匹配文件都在已检查的根内。
       isDirectory: async (p: string) => {
+        // D152: ripgrep walks the whole root — reject an ancestor of ~/.ssh
+        // before it runs (grep `~` / `grep /`).
+        await assertNoSshFenceTree(identity, gateway, p);
         const resolved = await checked(identity, gateway, p, 'read', 'grep');
         return statSync(resolved).isDirectory();
       },
@@ -552,16 +629,17 @@ export function buildCodingTools(
               domain: [],
               claim: [],
               readOnly: [],
+              sshFence: [],
               grantable: [],
             };
             for (const item of blocked) {
-              const verdict =
-                item.mode === 'write'
-                  ? await gateway.checkPath(identity, item.path, 'write')
-                  : null;
+              // D152: check the actual mode too — a sandbox-blocked `~/.ssh`
+              // read classifies as the fence (its hint must say ssh_exec, not
+              // request_access); other refusals keep their historical buckets.
+              const verdict = await gateway.checkPath(identity, item.path, item.mode);
               buckets[classifyBlockedWrite(verdict)].push(item.path);
             }
-            const { domain, claim, readOnly, grantable } = buckets;
+            const { domain, claim, readOnly, sshFence, grantable } = buckets;
             if (grantable.length > 0) {
               notes.push(
                 `[提示] 以下路径在可访问范围之外：${grantable.join('、')}。` +
@@ -585,6 +663,12 @@ export function buildCodingTools(
               notes.push(
                 `[提示] 本次是只读任务，以下路径不能写入：${readOnly.join('、')}。` +
                   'request_access 不能让只读任务写入：需要写入请用 ask_user 说明缘由，由对话轮派一个写任务。',
+              );
+            }
+            if (sshFence.length > 0) {
+              notes.push(
+                `[提示] 以下路径属于 SSH 密钥目录（~/.ssh），SSH 运维生效时不能访问：${sshFence.join('、')}。` +
+                  'request_access 不能解除 SSH 围栏；连接主机请使用 ssh_exec 工具。',
               );
             }
             // A task/subagent may ask the user right here: a sandbox denial is
@@ -678,8 +762,18 @@ export function buildCodingTools(
       ...(deps.toolOutputSpill !== undefined ? { spill: deps.toolOutputSpill } : {}),
     }),
     wrapPiTool(ls, baseDir, secrets, spillOption(deps.toolOutputSpill)),
-    wrapPiTool(find, baseDir, secrets, spillOption(deps.toolOutputSpill)),
-    wrapPiTool(grep, baseDir, secrets, spillOption(deps.toolOutputSpill)),
+    wrapPiTool(find, baseDir, secrets, {
+      before: async (params) => {
+        await assertNoSshFenceSearchParams(identity, gateway, 'find', params);
+      },
+      ...(deps.toolOutputSpill !== undefined ? { spill: deps.toolOutputSpill } : {}),
+    }),
+    wrapPiTool(grep, baseDir, secrets, {
+      before: async (params) => {
+        await assertNoSshFenceSearchParams(identity, gateway, 'grep', params);
+      },
+      ...(deps.toolOutputSpill !== undefined ? { spill: deps.toolOutputSpill } : {}),
+    }),
     wrapPiTool(bash, baseDir, secrets, {
       before: (params, ctx) => {
         const command = (params as { command?: string }).command;

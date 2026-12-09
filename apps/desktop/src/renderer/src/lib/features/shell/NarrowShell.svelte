@@ -28,10 +28,11 @@
    * 窄屏不渲染它——消息行等处的 Tooltip.Root 需要这里补一个，否则取上下文
    * 直接抛错（Context "Tooltip.Provider" not found）。
    */
-  // The project compose (chat.composingProject) occupies the detail layer like
-  // an open conversation: on the list page currentId is null, so looking at
-  // currentId alone would make the "new project" click do nothing.
-  const showDetail = $derived(chat.currentId !== null || chat.composingProject);
+  // The project compose (chat.composingProject) and the team-server picker
+  // (chat.teamBotCreate) occupy the detail layer like an open conversation: on
+  // the list page currentId is null, so looking at currentId alone would make
+  // the "new project" / "new server Bot" click do nothing.
+  const showDetail = $derived(chat.currentId !== null || chat.mainAreaOccupied);
   const showTabBar = $derived(
     showNarrowTabBar(narrowLayout.tab, showDetail, narrowLayout.botDetailOpen),
   );

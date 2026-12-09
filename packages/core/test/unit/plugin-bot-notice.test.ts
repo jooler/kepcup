@@ -58,7 +58,10 @@ describe('composePluginActivationNotice', () => {
     expect(text).toContain('尚未添加任何即时通讯账号');
     expect(text).toContain('<untrusted>');
     expect(text).toContain('</untrusted>');
-    expect(text).toContain('skip_reply');
+    // D153：后台事务只在有遗漏时 send_message 提醒；不再要求「全部就绪 → skip_reply」。
+    expect(text).toContain('后台事务');
+    expect(text).toContain('send_message');
+    expect(text).not.toContain('skip_reply');
   });
 
   it('reports removed plugins inside the same untrusted boundary', async () => {

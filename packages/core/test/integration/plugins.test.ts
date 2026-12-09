@@ -747,7 +747,7 @@ describe('plugins integration (P0a-2)', () => {
         { key: 'username', required: false },
         { key: 'password', required: true, sensitive: true },
       ]);
-      expect(plugin.instanceCounts).toEqual({ mail: 0, mcp: 0, im: 0 });
+      expect(plugin.instanceCounts).toEqual({ mail: 0, mcp: 0, im: 0, ssh: 0 });
 
       // 厂商贡献锁定端点：实例值里根本不收端点字段（未声明即拒绝）；30 秒意图无从
       // 传入，轮询取贡献缺省 120（贡献下限 90 / 全局 60 秒夹取）。
@@ -795,7 +795,7 @@ describe('plugins integration (P0a-2)', () => {
       };
       expect(
         afterCreate.plugins.find((row) => row.id === 'io.github.tester/mailplug')!.instanceCounts,
-      ).toEqual({ mail: 1, mcp: 0, im: 0 });
+      ).toEqual({ mail: 1, mcp: 0, im: 0, ssh: 0 });
 
       // 实例账号不能从全局视图直删（防悬空实例行），只能走实例路径级联。
       const accountId = (accounts.accounts[0] as { id: string }).id;

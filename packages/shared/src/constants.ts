@@ -188,6 +188,20 @@ export const OAUTH_METADATA_MAX_BYTES = 64 * 1024;
 
 // --- MCP (D65, docs/design/23-mcp-and-subagent.md) -------------------------------
 
+/**
+ * 宿主「实例登录」临时进程标记（MCPB 包内 `kepcup.instanceLogin` 的配合约定）：
+ * 插件管理界面的登录动作拉起临时进程时由宿主注入 `=1`；普通实例进程不带它，
+ * 插件应据此只暴露内容工具、不暴露发码 / 登录工具（Bot 的工具面看不到登录）。
+ */
+export const PLUGIN_INSTANCE_LOGIN_ENV = 'KEPCUP_INSTANCE_LOGIN';
+
+/**
+ * 宿主支持「管理界面实例登录」的标记：实例的普通 MCPB 进程也会带 `=1`。插件据此
+ * 在普通进程里隐藏发码 / 登录工具（登录只能走管理界面）；没有这个标记的旧宿主上，
+ * 插件应继续暴露登录工具，让 Bot 仍能代登录。
+ */
+export const PLUGIN_INSTANCE_LOGIN_UI_ENV = 'KEPCUP_INSTANCE_LOGIN_UI';
+
 /** Single MCP tool call timeout (callTool). */
 export const MCP_CALL_TIMEOUT_MS = 60_000;
 /** MCP connect + tools/list budget for one (re)connect attempt. */
@@ -247,6 +261,48 @@ export const MCP_TOOL_LIST_CACHE_MS = 5 * 60_000;
  * 对话轮不再内联外部工具（D91），所以只有任务内的子代理用到它。
  */
 export const SUBAGENT_MCP_READ_TOOLS_MAX = 20;
+
+// --- SSH 运维（D152，docs/design/65-ssh-ops.md §7.1–§7.2 / §9.2 / §4.2）--------
+
+/** 单次建连（含勾手 / 认证）预算；超时按 `SSH_CONNECT_FAILED` / `SSH_TIMEOUT` 失败。 */
+export const SSH_CONNECT_TIMEOUT_MS = 15_000;
+/** keepalive 间隔：每条连接每 30s 发一次，连续失败 {@link SSH_KEEPALIVE_COUNT_MAX} 次断开。 */
+export const SSH_KEEPALIVE_INTERVAL_MS = 30_000;
+/** keepalive 连续未响应上限（ssh2 `keepaliveCountMax`）。 */
+export const SSH_KEEPALIVE_COUNT_MAX = 3;
+/** 空闲会话回收：15 分钟无执行即断开，下次调用重连（重连前复检绑定 / verified_at）。 */
+export const SSH_IDLE_TIMEOUT_MS = 15 * 60_000;
+/** `ssh_exec` 默认超时（工具参数可调，宿主按 {@link SSH_EXEC_MAX_TIMEOUT_MS} 钳制）。 */
+export const SSH_EXEC_DEFAULT_TIMEOUT_MS = 120_000;
+/** `ssh_exec` 最大超时：工具参数超过即钳到这个值，不报错。 */
+export const SSH_EXEC_MAX_TIMEOUT_MS = 600_000;
+/** 原始输出上限（字节）：达到即销毁 channel 并标记 truncated；不是截断后继续收。 */
+export const SSH_OUTPUT_MAX_BYTES = 256 * 1024;
+/** 命令最大字符数（16 KiB）；超过 `SSH_COMMAND_TOO_LONG`，不建卡、不执行。 */
+export const SSH_COMMAND_MAX_CHARS = 16 * 1024;
+/** 命令级持续授权有效期（固定 7 天；到期视为无效，行保留到清理）。 */
+export const SSH_GRANT_TTL_MS = 7 * 24 * 60 * 60_000;
+/** ProxyJump 链最大深度（P1；含最终主机之外的跳板数上限）。 */
+export const SSH_MAX_JUMP_DEPTH = 4;
+/** 宿主同时保活的 SSH 会话上限（会话键 (botId, hostId)；每会话并发 1）。 */
+export const SSH_MAX_SESSIONS = 16;
+/**
+ * SFTP 单文件传输上限（32 MiB）。下载时远端 `stat` 超限即拒绝；流式读取期间
+ * 超过上限会中止并删除部分文件（`SSH_OUTPUT_LIMIT`）。上传的本地文件同样受此限制。
+ */
+export const SSH_SFTP_MAX_FILE_BYTES = 32 * 1024 * 1024;
+/**
+ * SFTP 单次操作超时（打开子系统 / stat / readdir / rename / unlink）：超时销毁
+ * 该 SFTP channel 并释放会话队列，工具返回 `SSH_TIMEOUT`；不自动重试。
+ */
+export const SSH_SFTP_OP_TIMEOUT_MS = 120_000;
+/** SFTP 目录列表最多返回的条目数；超出截断并在结果 / 审计标记 `truncated`。 */
+export const SSH_SFTP_LIST_MAX_ENTRIES = 5_000;
+/**
+ * SFTP 下载目录（任务工作区下的隐藏目录）：每次下载落到
+ * `<workspace>/.ssh-transfers/<runId>/<safe basename>`，目录 0700、文件 0600。
+ */
+export const SSH_SFTP_TRANSFER_DIR = '.ssh-transfers';
 
 // --- Status overlay (D148, todo/bot-speech-model.md §10) -----------------------
 

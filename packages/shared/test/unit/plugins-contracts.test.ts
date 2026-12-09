@@ -10,6 +10,8 @@ import {
   pluginInspectOutputSchema,
   pluginSummarySchema,
   pluginsInstallInputSchema,
+  pluginsInstancesLoginInputSchema,
+  pluginsInstancesUpdateInputSchema,
   rpcEventSchemas,
   rpcMethodSchemas,
 } from '../../src/index.js';
@@ -34,6 +36,7 @@ const PLUGIN_METHODS = [
   'plugins.instances.list',
   'plugins.instances.create',
   'plugins.instances.update',
+  'plugins.instances.login',
   'plugins.instances.delete',
 ];
 
@@ -63,7 +66,14 @@ const summary = {
   revoked: null,
   configFields: [{ key: 'defaultRepo', title: '默认仓库', type: 'string', required: false }],
   instanceFields: [],
-  instanceCounts: { mail: 0, mcp: 0, im: 0 },
+  instanceLogin: {
+    field: 'mobile',
+    sendCodeTool: 'send_login_code',
+    submitTool: 'login_with_code',
+    codeField: 'verification_code',
+    successText: '登录成功，请点击下方保存按钮，完成账号添加',
+  },
+  instanceCounts: { mail: 0, mcp: 0, im: 0, ssh: 0 },
   providesInstances: [],
 };
 
@@ -109,6 +119,38 @@ describe('plugins RPC / event / error-code contracts', () => {
   it('adds plugin to connectorOriginSchema', () => {
     expect(connectorOriginSchema.options).toContain('plugin');
     expect(connectorOriginSchema.safeParse('plugin').success).toBe(true);
+  });
+});
+
+describe('plugins.instances.update clearSecrets (D152)', () => {
+  const base = { id: 'pli_00000000000000000000000000', values: {} };
+
+  it('accepts a legal explicit clear list, and empty values still mean "not submitted"', () => {
+    expect(
+      pluginsInstancesUpdateInputSchema.safeParse({
+        ...base,
+        values: { password: '' },
+        clearSecrets: ['private_key', 'passphrase'],
+      }).success,
+    ).toBe(true);
+  });
+
+  it('rejects empty keys, duplicates and more than 16 entries', () => {
+    expect(
+      pluginsInstancesUpdateInputSchema.safeParse({ ...base, clearSecrets: [''] }).success,
+    ).toBe(false);
+    expect(
+      pluginsInstancesUpdateInputSchema.safeParse({
+        ...base,
+        clearSecrets: ['password', 'password'],
+      }).success,
+    ).toBe(false);
+    expect(
+      pluginsInstancesUpdateInputSchema.safeParse({
+        ...base,
+        clearSecrets: Array.from({ length: 17 }, (_, index) => `field_${index}`),
+      }).success,
+    ).toBe(false);
   });
 });
 
@@ -170,6 +212,49 @@ describe('mcpServerSourceSchema union', () => {
 describe('payload round-trips', () => {
   it('pluginSummarySchema round-trips', () => {
     expect(pluginSummarySchema.parse(summary)).toEqual(summary);
+    // 实例登录动作是可选块：缺省 = 该插件不提供登录。
+    const { instanceLogin: _instanceLogin, ...withoutLogin } = summary;
+    expect(pluginSummarySchema.parse(withoutLogin)).toEqual(withoutLogin);
+  });
+
+  it('pluginsInstancesLoginInputSchema：submit 必须带验证码，send-code 不需要', () => {
+    expect(
+      pluginsInstancesLoginInputSchema.safeParse({
+        pluginId: 'io.github.alice/doc-tools',
+        values: { mobile: '13800000000' },
+        action: 'send-code',
+      }).success,
+    ).toBe(true);
+    expect(
+      pluginsInstancesLoginInputSchema.safeParse({
+        pluginId: 'io.github.alice/doc-tools',
+        values: { mobile: '13800000000' },
+        action: 'submit',
+      }).success,
+    ).toBe(false);
+    expect(
+      pluginsInstancesLoginInputSchema.safeParse({
+        pluginId: 'io.github.alice/doc-tools',
+        instanceId: `pli_${'a'.repeat(26)}`,
+        values: { mobile: '13800000000' },
+        action: 'submit',
+        code: '246810',
+      }).success,
+    ).toBe(true);
+  });
+
+  it('pluginSummarySchema requires the ssh instance count (D152)', () => {
+    // 旧 4 键夹具（mail/mcp/im）缺 ssh：契约是必填，不做默认值兜底。
+    const legacyCounts = { mail: 0, mcp: 0, im: 0 };
+    expect(
+      pluginSummarySchema.safeParse({ ...summary, instanceCounts: legacyCounts }).success,
+    ).toBe(false);
+    expect(
+      pluginSummarySchema.safeParse({
+        ...summary,
+        instanceCounts: { ...legacyCounts, ssh: 1 },
+      }).success,
+    ).toBe(true);
   });
 
   it('pluginInspectOutputSchema round-trips', () => {

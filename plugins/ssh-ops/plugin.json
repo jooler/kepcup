@@ -1,0 +1,14 @@
+{
+  "format_version": 1,
+  "id": "io.kepcup/ssh-ops",
+  "name": "SSH 运维",
+  "icon": "icon.svg",
+  "version": "0.1.0",
+  "description": "让 Bot 经宿主连接你已有的 SSH 主机，在审批后执行远程命令；私钥与密码只保存在本机。",
+  "usage": "安装后到扩展中心 → 已安装 → SSH 运维 →「管理」添加主机并测试连接、确认指纹；再到 Bot 详情的插件卡片勾选该 Bot 可用的主机。",
+  "author": { "name": "KepCup", "url": "https://kepcup.com" },
+  "homepage": "https://kepcup.com",
+  "engines": { "kepcup": ">=0.6.15" },
+  "platforms": ["darwin", "win32", "linux"],
+  "instances": ["ssh-host"]
+}

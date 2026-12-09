@@ -6,10 +6,12 @@ import {
   clipLine,
   effectBadge,
   isActiveTask,
+  isBackgroundTask,
   pruneTaskViews,
   taskCardModel,
   taskStatusLineVisible,
   taskStatusSummary,
+  visibleActiveRunsOf,
 } from './task-view';
 
 /** 任务卡 / 状态行的展示逻辑（D75 W3，design 30 §4.3 / §6.3）。 */
@@ -22,6 +24,7 @@ function view(overrides: Partial<TaskView> = {}): TaskView {
     title: '补全测试',
     state: 'running',
     status: 'running',
+    background: false,
     writes: true,
     writeDomains: null,
     claims: [],
@@ -240,6 +243,22 @@ describe('taskCardModel', () => {
     expect(model.canRetry).toBe(true);
   });
 
+  it('D152: a task interrupted by an SSH revocation shows its own fixed reason', () => {
+    const model = taskCardModel(
+      view({
+        state: 'interrupted',
+        status: 'interrupted',
+        error: 'SSH 授权已撤销，任务已中断。请检查已完成的操作后再重试',
+        errorReason: 'ssh_revoked',
+      }),
+    );
+    expect(model.revoked).toBe(true);
+    expect(model.interruptReason).toBe('ssh_revoked');
+    // 卡片必须走本地化固定文案，不能回退显示 core 的中文 error（英文界面会漏中文）。
+    expect(model.errorLine).toBeNull();
+    expect(model.canRetry).toBe(true);
+  });
+
   it('W3 / W4: ledger statuses map to the review badges', () => {
     expect(effectBadge('completed')).toBe('completed');
     expect(effectBadge('uncertain')).toBe('uncertain');
@@ -298,6 +317,46 @@ describe('status line helpers', () => {
   it('clips long inject / progress lines to one line', () => {
     expect(clipLine('  a\n b  ')).toBe('a b');
     expect(clipLine('x'.repeat(200), 10)).toBe(`${'x'.repeat(10)}…`);
+  });
+});
+
+describe('background transactions (D153)', () => {
+  it('isBackgroundTask only matches an explicit true; missing / false stays foreground', () => {
+    expect(isBackgroundTask({ background: true })).toBe(true);
+    expect(isBackgroundTask({ background: false })).toBe(false);
+    expect(isBackgroundTask({})).toBe(false);
+  });
+
+  it('the card model is unchanged by the new background field', () => {
+    // taskCardModel never reads background: a foreground card renders exactly
+    // the same when the field is present (byte-for-byte behavior guard).
+    const base = taskCardModel(view());
+    const withBackground = taskCardModel(view({ background: true }));
+    expect({ ...withBackground, clip: undefined }).toEqual({ ...base, clip: undefined });
+  });
+
+  it('visibleActiveRunsOf keeps every foreground entry in order', () => {
+    const entries = [
+      { run: { id: 'turn', background: false } },
+      { run: { id: 'task', background: undefined } },
+    ];
+    expect(visibleActiveRunsOf(entries)).toEqual(entries);
+  });
+
+  it('visibleActiveRunsOf drops background entries and keeps the foreground order', () => {
+    const foregroundTurn = { run: { id: 'turn', background: false } };
+    const foregroundTask = { run: { id: 'task', background: undefined } };
+    const entries = [
+      { run: { id: 'bg-turn', background: true } },
+      foregroundTurn,
+      { run: { id: 'bg-task', background: true } },
+      foregroundTask,
+    ];
+    expect(visibleActiveRunsOf(entries)).toEqual([foregroundTurn, foregroundTask]);
+  });
+
+  it('visibleActiveRunsOf returns an empty list when only background runs are active', () => {
+    expect(visibleActiveRunsOf([{ run: { id: 'bg', background: true } }])).toEqual([]);
   });
 });
 

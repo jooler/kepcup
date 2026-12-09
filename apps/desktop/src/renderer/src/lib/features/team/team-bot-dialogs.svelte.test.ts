@@ -14,14 +14,19 @@ import type * as dialogsModule from './team-bot-dialogs.svelte';
 
 const h = vi.hoisted(() => {
   return {
-    caps: null as { canCreatePublicBot: boolean; privateBotsUsed: number; privateBotsLimit: number } | null,
+    caps: null as {
+      canCreatePublicBot: boolean;
+      privateBotsUsed: number;
+      privateBotsLimit: number;
+    } | null,
     memberId: 'mbr_me' as string | null,
     bots: [] as Array<Record<string, unknown>>,
-    profile: { } as Record<string, unknown>,
+    profile: {} as Record<string, unknown>,
     models: [] as Array<{ id: string; label: string }>,
     members: [] as Array<{ id: string; displayName: string; state: string }>,
     calls: [] as Array<{ method: string; input: unknown }>,
     failWith: null as { code: string } | null,
+    failOpenDirect: false,
   };
 });
 
@@ -40,7 +45,10 @@ vi.mock('$lib/rpc/connections.svelte', () => ({
         h.calls.push({ method, input });
         if (h.failWith !== null) throw h.failWith;
         if (method === 'bots.get') return { bot: { profile: h.profile } };
-        if (method === 'conversations.openDirect') return { conversation: { id: 'conv_direct_1' } };
+        if (method === 'conversations.openDirect') {
+          if (h.failOpenDirect) throw { code: 'INTERNAL' };
+          return { conversation: { id: 'conv_direct_1' } };
+        }
         throw new Error(`unexpected core call ${method}`);
       },
       callTeam: async (method: string, input?: unknown) => {
@@ -49,7 +57,10 @@ vi.mock('$lib/rpc/connections.svelte', () => ({
         if (method === 'team.bots.list') return { bots: h.bots };
         if (method === 'team.bots.modelOptions') return { models: h.models };
         if (method === 'team.members.list') return { members: h.members };
-        if (method === 'team.bots.create') return { bot: { id: 'bot_new', name: 'n', mode: 'private', canEdit: true, canDelete: true } };
+        if (method === 'team.bots.create')
+          return {
+            bot: { id: 'bot_new', name: 'n', mode: 'private', canEdit: true, canDelete: true },
+          };
         if (method === 'team.bots.update') return { bot: h.bots[0] ?? { id: 'bot_1' } };
         if (method === 'team.bots.delete') return { deleted: true };
         if (method === 'team.bots.transfer') return { bot: { id: 'bot_1' } };
@@ -82,7 +93,10 @@ beforeEach(() => {
   h.memberId = 'mbr_me';
   h.bots = [];
   h.profile = profileFixture();
-  h.models = [{ id: 'gpt-x', label: 'GPT X' }, { id: 'claude-y', label: 'Claude Y' }];
+  h.models = [
+    { id: 'gpt-x', label: 'GPT X' },
+    { id: 'claude-y', label: 'Claude Y' },
+  ];
   h.members = [
     { id: 'mbr_me', displayName: '我自己', state: 'online' },
     { id: 'mbr_alice', displayName: 'Alice', state: 'online' },
@@ -90,6 +104,7 @@ beforeEach(() => {
   ];
   h.calls = [];
   h.failWith = null;
+  h.failOpenDirect = false;
 });
 
 describe('TeamBotEditState（编辑对话框）', () => {
@@ -133,10 +148,20 @@ describe('TeamBotEditState（编辑对话框）', () => {
     state.proactive = true;
     const patch = state.buildPatch();
     expect(patch.identity).toEqual({ name: '新名字', bio: '旧的简介', avatar: 'preset:1' });
-    expect(patch.persona).toEqual({ personality: '活泼', tone: '', style: '', values: '', sample_dialogues: '' });
+    expect(patch.persona).toEqual({
+      personality: '活泼',
+      tone: '',
+      style: '',
+      values: '',
+      sample_dialogues: '',
+    });
     expect(patch.role).toEqual({ expertise: '文献综述', responsibilities: '' });
     expect(patch.boundaries).toEqual(['第一条', '第二条']);
-    expect(patch.behavior).toEqual({ proactive: true, quiet_hours: null, max_proactive_per_day: null });
+    expect(patch.behavior).toEqual({
+      proactive: true,
+      quiet_hours: null,
+      max_proactive_per_day: null,
+    });
     // runtime 整体回发（model 为表单当前值，其余字段基线保留）。
     expect(patch.runtime).toMatchObject({ model: 'gpt-x', network_policy: 'open' });
     expect('workdirKey' in patch).toBe(false);
@@ -179,7 +204,11 @@ describe('TeamBotEditState（编辑对话框）', () => {
   });
 
   it('公共 Bot：isPrivate=false（无转交分区）；删除确认后调 team.bots.delete', async () => {
-    const state = await loadedState({ mode: 'public', workdirKey: 'admin:wrt_1', workdirName: 'projects' });
+    const state = await loadedState({
+      mode: 'public',
+      workdirKey: 'admin:wrt_1',
+      workdirName: 'projects',
+    });
     expect(state.isPrivate).toBe(false);
     state.confirmingDelete = true;
     h.failWith = null;
@@ -199,18 +228,33 @@ describe('TeamBotEditState（编辑对话框）', () => {
 });
 
 describe('团队版创建入口（bot-setup.createTeamBotConversational）', () => {
-  it('创建 → 同来源 openDirect → chat.select({source,id})；错误码原样返回', async () => {
+  async function withChatStubs<T>(
+    body: (stubs: { select: ReturnType<typeof vi.fn> }) => Promise<T>,
+  ): Promise<T> {
     const select = vi.fn();
-    vi.doMock('$lib/stores/chat.svelte', () => ({ chat: { select } }));
+    vi.doMock('$lib/stores/chat.svelte', () => ({ chat: { select, currentRef: null } }));
     vi.doMock('$lib/stores/shell.svelte', () => ({ shell: {} }));
     vi.doMock('$lib/stores/contacts.svelte', () => ({ contacts: {} }));
     try {
+      return await body({ select });
+    } finally {
+      vi.doUnmock('$lib/stores/chat.svelte');
+      vi.doUnmock('$lib/stores/shell.svelte');
+      vi.doUnmock('$lib/stores/contacts.svelte');
+      vi.resetModules();
+    }
+  }
+
+  it('创建 → 同来源 openDirect → chat.select({source,id})；错误码原样返回', async () => {
+    await withChatStubs(async ({ select }) => {
       const { createTeamBotConversational } = await import('$lib/features/bot-setup');
       const ok = await createTeamBotConversational('team:h1', { mode: 'private', name: '甲' });
-      expect(ok).toMatchObject({ ok: true });
+      expect(ok).toMatchObject({ ok: true, opened: true });
       expect(select).toHaveBeenCalledWith({ source: 'team:h1', id: 'conv_direct_1' });
       expect(h.calls.map((c) => c.method)).toContain('team.bots.create');
-      expect(h.calls.find((c) => c.method === 'conversations.openDirect')?.input).toEqual({ botId: 'bot_new' });
+      expect(h.calls.find((c) => c.method === 'conversations.openDirect')?.input).toEqual({
+        botId: 'bot_new',
+      });
 
       h.failWith = { code: 'WORKDIR_NOT_ALLOWED' };
       const failed = await createTeamBotConversational('team:h1', {
@@ -218,12 +262,32 @@ describe('团队版创建入口（bot-setup.createTeamBotConversational）', () 
         workdirKey: 'admin:missing',
       });
       expect(failed).toEqual({ ok: false, code: 'WORKDIR_NOT_ALLOWED' });
-    } finally {
-      vi.doUnmock('$lib/stores/chat.svelte');
-      vi.doUnmock('$lib/stores/shell.svelte');
-      vi.doUnmock('$lib/stores/contacts.svelte');
-      vi.resetModules();
-    }
+    });
+  });
+
+  it('创建成功但 openDirect 失败：ok:true + opened:false，不调 select（不诱导重复创建）', async () => {
+    h.failOpenDirect = true;
+    await withChatStubs(async ({ select }) => {
+      const { createTeamBotConversational } = await import('$lib/features/bot-setup');
+      const result = await createTeamBotConversational('team:h1', { mode: 'private' });
+      expect(result).toMatchObject({ ok: true, opened: false });
+      expect(select).not.toHaveBeenCalled();
+      expect(h.calls.map((c) => c.method)).toContain('team.bots.create');
+    });
+  });
+
+  it('isCancelled：建好后取消不再 openDirect / select（服务端创建不可撤销）', async () => {
+    await withChatStubs(async ({ select }) => {
+      const { createTeamBotConversational } = await import('$lib/features/bot-setup');
+      const result = await createTeamBotConversational(
+        'team:h1',
+        { mode: 'private' },
+        { isCancelled: () => true },
+      );
+      expect(result).toMatchObject({ ok: true, opened: false });
+      expect(select).not.toHaveBeenCalled();
+      expect(h.calls.map((c) => c.method)).not.toContain('conversations.openDirect');
+    });
   });
 });
 
@@ -263,9 +327,9 @@ describe('botPanelRemoveAction（Bot 详情面板「移除 Bot」成员面判定
 
   it('非团队上下文：恒走本地链路（slice 内容不参与判定）', () => {
     const resolveSlice = sliceOf({ local: { loaded: true, bots: [OWNER_BOT] } });
-    expect(
-      dialogs.botPanelRemoveAction({ ...base, teamActive: false, resolveSlice }),
-    ).toEqual({ kind: 'local' });
+    expect(dialogs.botPanelRemoveAction({ ...base, teamActive: false, resolveSlice })).toEqual({
+      kind: 'local',
+    });
   });
 
   it('团队端点 + 所有者 Bot：team 动作，来源锁定 local', () => {
@@ -283,9 +347,9 @@ describe('botPanelRemoveAction（Bot 详情面板「移除 Bot」成员面判定
     const resolveSlice = sliceOf({
       local: { loaded: true, bots: [OTHER_PUBLIC] },
     });
-    expect(
-      dialogs.botPanelRemoveAction({ ...base, botId: 'bot_pub', resolveSlice }),
-    ).toEqual({ kind: 'hidden' });
+    expect(dialogs.botPanelRemoveAction({ ...base, botId: 'bot_pub', resolveSlice })).toEqual({
+      kind: 'hidden',
+    });
     expect(
       dialogs.botPanelRemoveAction({ ...base, botId: 'bot_admin_restricted', resolveSlice }),
     ).toEqual({ kind: 'hidden' });
@@ -384,16 +448,20 @@ describe('botPanelEditAction（Bot 详情面板参数编辑的成员面判定）
 
   it('非所有者（canEdit=false）回退本地链路——服务端 bot-edit 拒绝面兜底', () => {
     const resolveSlice = sliceOf({ local: { loaded: true, bots: [OTHER_PUBLIC] } });
-    expect(
-      dialogs.botPanelEditAction({ ...base, botId: 'bot_pub', resolveSlice }),
-    ).toEqual({ kind: 'local' });
+    expect(dialogs.botPanelEditAction({ ...base, botId: 'bot_pub', resolveSlice })).toEqual({
+      kind: 'local',
+    });
   });
 
   it('清单未解析 / 非团队成员面 Bot / 无 botId：回退本地链路（面板行为不变）', () => {
     const resolveSlice = sliceOf({});
     expect(dialogs.botPanelEditAction({ ...base, resolveSlice })).toEqual({ kind: 'local' });
     expect(
-      dialogs.botPanelEditAction({ ...base, botId: 'bot_local_only', resolveSlice: sliceOf({ local: { loaded: true, bots: [OWNER_BOT] } }) }),
+      dialogs.botPanelEditAction({
+        ...base,
+        botId: 'bot_local_only',
+        resolveSlice: sliceOf({ local: { loaded: true, bots: [OWNER_BOT] } }),
+      }),
     ).toEqual({ kind: 'local' });
     expect(dialogs.botPanelEditAction({ ...base, botId: null, resolveSlice })).toEqual({
       kind: 'local',
@@ -402,9 +470,9 @@ describe('botPanelEditAction（Bot 详情面板参数编辑的成员面判定）
 
   it('非团队上下文与桌面融合：来源判定与 removeAction 同口径', () => {
     const resolveSlice = sliceOf({ 'team:h1': { loaded: true, bots: [OWNER_BOT] } });
-    expect(
-      dialogs.botPanelEditAction({ ...base, teamActive: false, resolveSlice }),
-    ).toEqual({ kind: 'local' });
+    expect(dialogs.botPanelEditAction({ ...base, teamActive: false, resolveSlice })).toEqual({
+      kind: 'local',
+    });
     expect(
       dialogs.botPanelEditAction({
         ...base,

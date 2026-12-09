@@ -65,6 +65,9 @@ export function startCoreProcess(options: StartCoreProcessOptions = {}): void {
     env: options.env ?? process.env,
     appVersion: options.appVersion,
     dev: options.dev ?? process.env.NODE_ENV !== 'production',
+    // D152：Electron 桌面 core = SSH 运维唯一启用点。headless server / team server 走
+    // 各自的装配入口，不传此项 → fail closed（P2 主体模型完成前不开放）。
+    sshOps: true,
   });
 
   let appPorts: AppPortRegistry | null = null;

@@ -140,6 +140,11 @@ export interface CreateTestCoreOptions {
    * so integration tests can inject update failures (rollback coverage).
    */
   projectorWrap?: unknown;
+  /**
+   * D152 SSH 运维装配开关（见 CoreServicesOptions.sshOps）。缺省不传 = fail closed；
+   * 需要主机实例 / `ssh.hosts.list` 的用例显式传 true。
+   */
+  sshOps?: boolean;
   pluginMarketplace?: {
     keys?: Array<{
       keyId: string;
@@ -247,6 +252,7 @@ export async function createTestCore(options: CreateTestCoreOptions = {}): Promi
     ...(options.permissionCeiling !== undefined
       ? { permissionCeiling: options.permissionCeiling }
       : {}),
+    ...(options.sshOps !== undefined ? { sshOps: options.sshOps } : {}),
     toolLockTrustFirstList: options.toolLockTrustFirstList ?? true,
     // 任务失败自动重试：测试宿主默认关闭（见 CreateTestCoreOptions 注释）。
     taskAutoRetryDelaysMs: options.taskAutoRetryDelaysMs ?? [],

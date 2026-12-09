@@ -406,6 +406,10 @@ P0 拆成两步：先用「第三方式」的插件把管线跑通，再动已�
   `pluginCapabilitySummary` / `…FromCategories` 文案、`kinds.ts#mergeConsentItems` 收口 switch。
 - 实例落地不进适配器：`PluginInstanceService.registerMaterializer(kind, impl)` 按核心装配注册
   （mail 已落地；`mcp` 适配器 `hasInstances` 已声明但 materializer 未注册 → 创建报「尚未开放」）。
+- **`ssh-host`（D152，[65](65-ssh-ops.md)）是纯实例 kind**：清单只声明 `instances: ['ssh-host']`，
+  不声明贡献或 `runtime`；字段由 core 的 `sshHostInstanceFields()` 内置，materializer 落
+  `ssh_hosts`（敏感字段仍走实例 secret）。主机库存 / 建连 / 会话 / 审批 / 审计全部在 core
+  的 SSH broker，插件不接触 Host API，也不构成新的贡献类别。
 
 ### 15.2 贡献 / 实例 / 配置模型
 
@@ -558,13 +562,15 @@ schema 对缺失值回落空串（保守读取），**必填由边界强制**：
   额外步骤（只有 usage 文案本身）。本批被移除的插件列在启用列表之后（最多 10 条，卸载后
   仍按最近一次已知名称显示）。
 - 投递：`orchestrator.deliverEventToBot(botId, conversationId, PLUGIN_ACTIVATION_EVENT,
-  text, { internal: true })`——落一条 `internal` 系统消息并唤醒一轮，但不展示在用户对话
-  里（用户看到的只是 Bot 主动发出的提醒）。事件名登记进 `INTERNAL_SYSTEM_EVENTS`（常量与
-  集合同源）。落点 = 该 Bot 的开放的直聊（没有则用 `conversations.openDirect` 创建，保证
-  提醒有落点）；创建失败只记日志，不推进基线，下一次操作重试。
-- Bot 侧规则（写进通报正文）：启用说明要求的前置步骤若还没完成 → 主动发一条简短消息提醒
-  用户具体做什么、在哪里操作；全部就绪或此前已提醒过 → `skip_reply` 静默。同一遗漏不会
-  因为用户没再操作而反复唤醒（只在真实状态变化时发）。
+  text, { internal: true, background: true })`——落一条 `internal` 系统消息并唤醒一轮，但不展示在用户对话
+  里，且按 D153 是**后台事务**（无状态句、无进度、无最终回复；用户看到的只有 Bot 主动发出的
+  提醒）。事件名登记进 `INTERNAL_SYSTEM_EVENTS`（常量与集合同源）。落点 = 该 Bot 的开放的直聊
+  （没有则用 `conversations.openDirect` 创建，保证提醒有落点）；创建失败只记日志，不推进基线，
+  下一次操作重试。
+- Bot 侧规则（写进通报正文）：启用说明要求的前置步骤若还没完成 → 用 `send_message` 主动发一条
+  简短消息提醒用户具体做什么、在哪里操作；全部就绪或此前已提醒过同样的遗漏 → 直接结束本轮，
+  不发消息（[66](66-bot-background-transactions.md) D153）。同一遗漏不会因为用户没再操作而反复
+  唤醒（只在真实状态变化时发）。
 - 边界：项目组的 `project_plugins` 叠加不触发本通报（没有单一 Bot 落点，项目会话按有效
   启用集装配即可）；插件 `plugins.update` 带来的 `usage` 变化经 `plugins.changed` 覆盖。
 

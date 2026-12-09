@@ -79,6 +79,8 @@ export async function createTestStack(
     hostPromptSection?: CreateTestCoreOptions['hostPromptSection'];
     workdirRoots?: CreateTestCoreOptions['workdirRoots'];
     permissionCeiling?: CreateTestCoreOptions['permissionCeiling'];
+    /** D152：SSH 运维装配开关（缺省不传 = fail closed）。 */
+    sshOps?: CreateTestCoreOptions['sshOps'];
   } = {},
 ): Promise<TestStack> {
   const llm = await startMockLlm();
@@ -142,6 +144,7 @@ export async function createTestStack(
     ...(options.permissionCeiling !== undefined
       ? { permissionCeiling: options.permissionCeiling }
       : {}),
+    ...(options.sshOps !== undefined ? { sshOps: options.sshOps } : {}),
   });
   return {
     core,

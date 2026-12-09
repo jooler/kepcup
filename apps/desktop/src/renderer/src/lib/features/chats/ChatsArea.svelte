@@ -38,13 +38,14 @@
    * - 窄屏：单栏，右栏不常驻——Bot 详情经顶部药丸以全屏覆盖层呈现
    *   （NarrowShell 渲染，不走这里的 Resizable 分栏）。
    * 右栏的开合由聊天区顶部的 Bot 药丸接管（收起时药丸内出现「>」提示）。
-   * While the project compose is open the main area is not any conversation:
-   * do not mount the previous conversation's right panel (collapse pref unchanged).
+   * While the project compose or the team-server picker is open the main area
+   * is not any conversation: do not mount the previous conversation's right
+   * panel (collapse pref unchanged).
    * 项目组不渲染右栏（WP6 §4 步骤 5）：详情与成员都在项目外壳里，右栏只服务单聊。
    */
   const rightCollapsed = $derived(
     shell.rightPanelCollapsed ||
-      chat.composingProject ||
+      chat.mainAreaOccupied ||
       chat.current?.conversation.type === 'project',
   );
   const narrow = $derived(narrowLayout.narrow);

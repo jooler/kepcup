@@ -21,10 +21,11 @@ import {
   type PluginMarketEntry,
   type PluginSource,
   type PluginSummary,
+  type PluginMcpInstanceLogin,
   type PluginTier,
 } from '@kepcup/shared';
 import { compareConnectorVersions } from '../apps/connector-utils.js';
-import { validateUserConfig } from '../apps/mcpb/manifest.js';
+import { validateUserConfig, type McpbManifest } from '../apps/mcpb/manifest.js';
 import { MEDIA_ENGINES } from '../media/engines.js';
 import { ensurePluginDataDir, pluginDataDirFor } from '../infra/paths.js';
 import { assertRuntimeInstallable, runtimeDisclosureOf } from './runtime/install.js';
@@ -61,6 +62,7 @@ import type { PluginPackager, StagedPlugin } from './package.js';
 import {
   PLUGIN_PROJECTOR_ORDER,
   emptyOwned,
+  ledgerKindOf,
   type PluginIdentity,
   type PluginLedger,
   type PluginProjector,
@@ -122,6 +124,11 @@ export interface PluginRegistryDeps {
    * count). Wired from the mail store in start.ts; absent in tests without mail.
    */
   mailInstanceCount?: ((pluginId: string) => Promise<number>) | undefined;
+  /**
+   * MCPB 包内 manifest 的廉价读取（MCPB 实例登录动作声明在包内 `kepcup` 块里）：
+   * summary 投影用。Absent = 没有包读取能力（纯数据型测试夹具），登录动作不投影。
+   */
+  mcpb?: { readManifest(filePath: string): Promise<McpbManifest | null> } | undefined;
   pluginsDir: string;
   /**
    * Private writable data root of execution-type plugins (D125 补丁):
@@ -208,6 +215,11 @@ export class PluginRegistry {
   #tail: Promise<void> = Promise.resolve();
   /** Manifest cache keyed by `{id}@{version}`; invalidated when the plugin goes away. */
   readonly #manifests = new Map<string, PluginManifest>();
+  /**
+   * MCPB 实例登录动作缓存（key 同 `#manifests`）：声明住在包内 manifest 里，summary
+   * 投影读一次 zip 即可；随清单缓存一起失效。null = 该包没有登录动作。
+   */
+  readonly #instanceLogins = new Map<string, PluginMcpInstanceLogin | null>();
   /** Instance teardown (D105), wired by start.ts: `PluginInstanceService.deleteAllOf`. */
   #instanceTeardown: ((pluginId: string) => Promise<void>) | null = null;
   /**
@@ -221,6 +233,13 @@ export class PluginRegistry {
    */
   #runtimeStop: ((pluginId: string) => void | Promise<void>) | null = null;
   #runtimeTeardown: ((pluginId: string) => Promise<void>) | null = null;
+  /**
+   * D152：插件停用 / 卸载时的领域清理钩子（ssh-ops 用它撤销 SSH 能力：断会话、
+   * 撤 grants、取消待决审批、中断在途任务）。卸载在实例 teardown **之前**调用，
+   * 让清理仍能枚举绑定 / 主机；钩子失败只记日志，不改变停用 / 卸载结果。
+   */
+  #pluginRemovalHook:
+    ((pluginId: string, change: 'disabled' | 'uninstalled') => Promise<void>) | null = null;
   /**
    * D125：停用 / 卸载进行中立即从「可消费」集合摘掉——`setEnabled(false)` 的投影
    * 回滚是异步的，若只依赖 store 行的 enabled 翻转，窗口内排队中的执行型调用会
@@ -299,6 +318,30 @@ export class PluginRegistry {
    */
   attachRuntimeTeardown(fn: (pluginId: string) => Promise<void>): void {
     this.#runtimeTeardown = fn;
+  }
+
+  /**
+   * D152：停用 / 卸载后的领域清理（ssh-ops 撤销 SSH 能力）。`disabled` 在
+   * `setEnabled(false)` 提交之后调用；`uninstalled` 在 `#teardown` 最早阶段调用
+   * （实例 teardown 删除主机 / 绑定之前），因此清理仍能枚举它们。await 调用；
+   * 失败只记日志——停用 / 卸载已经生效，清理是 best effort。
+   */
+  attachPluginRemovalHook(
+    fn: (pluginId: string, change: 'disabled' | 'uninstalled') => Promise<void>,
+  ): void {
+    this.#pluginRemovalHook = fn;
+  }
+
+  async #runPluginRemovalHook(pluginId: string, change: 'disabled' | 'uninstalled'): Promise<void> {
+    if (this.#pluginRemovalHook === null) return;
+    try {
+      await this.#pluginRemovalHook(pluginId, change);
+    } catch (error) {
+      this.#deps.logger.warn(
+        { plugin: pluginId, change, error: error instanceof Error ? error.message : String(error) },
+        'plugin removal hook failed (continuing)',
+      );
+    }
   }
 
   // --- lifecycle ----------------------------------------------------------------
@@ -1264,7 +1307,9 @@ export class PluginRegistry {
       updatedAt: this.#deps.clock.now(),
     });
     this.#manifests.delete(`${row.id}@${row.version}`);
+    this.#instanceLogins.delete(`${row.id}@${row.version}`);
     this.#manifests.set(`${row.id}@${manifest.version}`, manifest);
+    this.#instanceLogins.delete(`${row.id}@${manifest.version}`);
     if (manifest.runtime !== undefined) this.#runtimeManifestIds.add(row.id);
     else this.#runtimeManifestIds.delete(row.id);
     for (const kind of PLUGIN_PROJECTOR_ORDER) {
@@ -1569,7 +1614,10 @@ export class PluginRegistry {
     if (row === null || row.enabled) return;
     const ctx = await this.#contextFor(row, manifest, {});
     for (const kind of [...PLUGIN_PROJECTOR_ORDER].reverse()) {
-      const refs = await this.#deps.store.refs(pluginId, kind);
+      // D152: `ssh-host` has no plugin_items ledger rows — nothing to re-enable.
+      const ledgerKind = ledgerKindOf(kind);
+      if (ledgerKind === null) continue;
+      const refs = await this.#deps.store.refs(pluginId, ledgerKind);
       if (refs.length === 0) continue;
       const projector = this.#projectorOf(kind);
       if (projector === undefined) continue;
@@ -1697,11 +1745,13 @@ export class PluginRegistry {
     owned: Readonly<Record<ProjectedKind, ReadonlySet<string>>>,
   ): Promise<void> {
     for (const kind of PLUGIN_PROJECTOR_ORDER) {
+      const ledgerKind = ledgerKindOf(kind);
+      if (ledgerKind === null) continue;
       const desired = owned[kind];
-      for (const ref of await this.#deps.store.refs(pluginId, kind)) {
-        if (!desired.has(ref)) await this.#deps.store.removeItem(pluginId, kind, ref);
+      for (const ref of await this.#deps.store.refs(pluginId, ledgerKind)) {
+        if (!desired.has(ref)) await this.#deps.store.removeItem(pluginId, ledgerKind, ref);
       }
-      for (const ref of desired) await this.#deps.store.addItem(pluginId, kind, ref);
+      for (const ref of desired) await this.#deps.store.addItem(pluginId, ledgerKind, ref);
     }
   }
 
@@ -1754,7 +1804,9 @@ export class PluginRegistry {
       // Disable unwinds in reverse projection order, enable re-projects forward.
       const order = enabled ? [...PLUGIN_PROJECTOR_ORDER] : [...PLUGIN_PROJECTOR_ORDER].reverse();
       for (const kind of order) {
-        const refs = await this.#deps.store.refs(id, kind);
+        const ledgerKind = ledgerKindOf(kind);
+        if (ledgerKind === null) continue;
+        const refs = await this.#deps.store.refs(id, ledgerKind);
         if (refs.length === 0) continue;
         const projector = this.#projectorOf(kind);
         if (projector === undefined) continue;
@@ -1768,6 +1820,9 @@ export class PluginRegistry {
         tier: row.tier,
         ...(options.auditReason !== undefined ? { reason: options.auditReason } : {}),
       });
+      // D152：停用已提交——撤销该插件的领域能力（ssh-ops：断会话 / 撤 grants /
+      // 取消待决审批 / 中断任务）。钩子失败只记日志，停用本身已经生效。
+      if (!enabled) await this.#runPluginRemovalHook(id, 'disabled');
       this.#deps.events.emit('plugins.changed', { ids: [id] });
       return this.#summaryOf((await this.#deps.store.get(id))!);
     } finally {
@@ -1821,6 +1876,9 @@ export class PluginRegistry {
   ): Promise<void> {
     // 卸载 / 回滚期间视为不可消费：目录删除与行删除之间的窗口内不允许再拉起进程。
     this.#runtimeHalted.add(id);
+    // D152：先撤销插件的领域能力，再走实例 teardown——清理需要看到仍然存在的
+    // 主机 / 绑定行（实例 teardown 会把它们软删）。幂等；失败只记日志。
+    await this.#runPluginRemovalHook(id, 'uninstalled');
     // D125：执行型进程必须先终止（目录即将被删；Windows 上打开的文件句柄会阻塞 rm）。
     try {
       await this.#runtimeTeardown?.(id);
@@ -1868,7 +1926,9 @@ export class PluginRegistry {
     const ledger = this.#ledgerFor(id);
     const errors: unknown[] = [];
     for (const kind of [...PLUGIN_PROJECTOR_ORDER].reverse()) {
-      const refs = await this.#deps.store.refs(id, kind);
+      const ledgerKind = ledgerKindOf(kind);
+      if (ledgerKind === null) continue;
+      const refs = await this.#deps.store.refs(id, ledgerKind);
       if (refs.length === 0) continue;
       const projector = this.#projectorOf(kind);
       if (projector === undefined) continue;
@@ -1903,6 +1963,7 @@ export class PluginRegistry {
     }
     await this.#deps.store.delete(id);
     this.#manifests.delete(`${id}@${identity.version}`);
+    this.#instanceLogins.delete(`${id}@${identity.version}`);
     this.#runtimeHalted.delete(id);
     this.#runtimeManifestIds.delete(id);
     if (options.throwOnError && errors.length > 0) {
@@ -1963,6 +2024,8 @@ export class PluginRegistry {
       mail: new Set(),
       im: new Set(),
       'capability-model': new Set(),
+      // D152：主机是实例，不进 plugin_items 账本——集合恒空（materializer 管生命周期）。
+      'ssh-host': new Set(),
     };
     for (const item of await this.#deps.store.items(pluginId)) {
       if (item.kind === 'disabled_connection') continue;
@@ -2000,6 +2063,8 @@ export class PluginRegistry {
       mail: [],
       im: [],
       capabilityModels: [],
+      // D152：SSH 主机是实例，没有清单贡献可同意（字段校验由 materializer 负责）。
+      sshHosts: [],
     };
     const conflicts: PluginInspectOutput['conflicts'] = [];
     const blockers: string[] = [];
@@ -2173,6 +2238,39 @@ export class PluginRegistry {
     };
   }
 
+  /**
+   * MCPB 包内声明的实例登录动作（`kepcup.instanceLogin`）。读一次 zip 后按
+   * `{id}@{version}` 缓存——包文件随版本槽不可变，缓存随清单缓存一起清除。
+   * 没有 mcpb 能力 / 不是实例模版 / 读取失败都返回 undefined（不阻断 summary）。
+   */
+  async #instanceLoginOf(
+    row: PluginRow,
+    manifest: PluginManifest | null,
+  ): Promise<PluginMcpInstanceLogin | undefined> {
+    if (manifest?.instances?.includes('mcp') !== true || this.#deps.mcpb === undefined) {
+      return undefined;
+    }
+    const contribution = manifest.contributions.mcp.find((entry) => entry.kind === 'mcpb');
+    if (contribution === undefined || contribution.kind !== 'mcpb') return undefined;
+    const cacheKey = `${row.id}@${row.version}`;
+    const cached = this.#instanceLogins.get(cacheKey);
+    if (cached !== undefined) return cached ?? undefined;
+    let login: PluginMcpInstanceLogin | null = null;
+    try {
+      const dir = this.#dirOf(row.id, row.version);
+      const file = path.join(dir, ...contribution.file.split('/'));
+      const mcpbManifest = await this.#deps.mcpb.readManifest(file);
+      login = mcpbManifest?.kepcup?.instanceLogin ?? null;
+    } catch (error) {
+      this.#deps.logger.warn(
+        { plugin: row.id, error: error instanceof Error ? error.message : String(error) },
+        'plugin summary: MCPB manifest read failed (instance login unavailable)',
+      );
+    }
+    this.#instanceLogins.set(cacheKey, login);
+    return login ?? undefined;
+  }
+
   async #summaryOf(row: PluginRow): Promise<PluginSummary> {
     const identity = this.#identityOf(row);
     const items: PluginItemRef[] = [];
@@ -2183,7 +2281,9 @@ export class PluginRegistry {
       const kind = adapter.kind;
       // D124：capability-model 条目不进插件卡的 counts / items（共享契约的固定五键），
       // 条目清单走 `plugins.listCapabilityEntries`；账本行仍由投影器维护。
-      if (kind === 'capability-model') continue;
+      // D152：ssh-host 同理——主机是实例（`ssh_hosts`），不进 plugin_items 账本，
+      // 计数走 `instanceCounts.ssh`。
+      if (kind === 'capability-model' || kind === 'ssh-host') continue;
       const refs = await this.#deps.store.refs(row.id, kind);
       // kind 排除 capability-model 后 consentKey 必在固定五键内（跨属性关系 TS 不可推断）。
       counts[adapter.consentKey as keyof typeof counts] = refs.length;
@@ -2213,19 +2313,26 @@ export class PluginRegistry {
         : (manifest.instances ?? []).flatMap((kind) =>
             capabilityKindOf(kind).instanceFields(manifest).map(pluginFieldSummaryOf),
           );
+    // MCPB 实例登录动作（包内 manifest 的 kepcup 块）：表单渲染「发码 → 验证码 → 登录」用。
+    const instanceLogin = await this.#instanceLoginOf(row, manifest);
     const instanceRowCounts = (await this.#deps.instanceStore?.countsOf(row.id)) ?? {
       mail: 0,
       mcp: 0,
       im: 0,
+      ssh: 0,
     };
     return {
       configFields: (manifest?.config?.fields ?? []).map(pluginFieldSummaryOf),
       instanceFields,
+      ...(instanceLogin !== undefined ? { instanceLogin } : {}),
       instanceCounts: {
         mail: (await this.#deps.mailInstanceCount?.(row.id)) ?? instanceRowCounts.mail,
         mcp: instanceRowCounts.mcp,
         // D107：im 账号全部挂实例，行数即活跃账号数（无遗留账号口径要处理）。
         im: instanceRowCounts.im,
+        // D152：ssh 的口径是 live `ssh_hosts` 行数（实例行的 config_json 恒 `{}`，
+        // 主机库存才是事实源；软删主机不算）。
+        ssh: instanceRowCounts.ssh,
       },
       providesInstances: manifest?.instances ?? [],
       id: row.id,

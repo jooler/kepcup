@@ -188,6 +188,10 @@ import {
 import { TOOL_SETUP_REQUIRED, type MediaToolFacade } from '../tools/image-tools.js';
 import type { MediaEntrySummariesFn } from '../tools/media-entry-hints.js';
 import { decideMailSetupRequest, mailBoundFor, type MailSetupFacade } from '../tools/mail-tools.js';
+import { formatSshHostsSection } from '../tools/ssh-tools.js';
+import type { SshExecService } from '../ssh/exec-service.js';
+import type { SshSftpService } from '../ssh/sftp-service.js';
+import type { SshHostsService } from '../domain/ssh-hosts.js';
 import { visibleMailAccounts } from '../mail/service.js';
 import type { AppToolFacade, LocalConnectorToolFacade } from '../tools/app-tools.js';
 import type { PluginToolFacade } from '../tools/plugin-tools.js';
@@ -535,6 +539,23 @@ export interface OrchestratorDeps {
   /** D84 邮件通道：mail_* 工具、`<mail_accounts>` 与邮件卡的上下文行。 */
   mail?: MailService | undefined;
   /**
+   * D152 SSH 运维（桌面装配）：绑定主机清单（`ssh_hosts` / `<ssh_hosts>`）与执行
+   * 服务（`ssh_exec`）。start.ts 的 SSH 装配晚于本对象构造，因此用晚绑定访问器；
+   * `pluginActive` 是「effective 插件集含 ssh-ops **且** 插件行 installed + enabled」
+   * 的判定（全局停用同样不注册工具 / 不注入提示词段），与执行服务同一口径。
+   * `sshOps: false` / headless / 精简装配恒返回 undefined。
+   */
+  ssh?:
+    | (() =>
+        | {
+            hosts: SshHostsService;
+            exec: SshExecService;
+            sftp: SshSftpService;
+            pluginActive(botId: string, conversationId: string | null): Promise<boolean>;
+          }
+        | undefined)
+    | undefined;
+  /**
    * D88 Bot 资产移交（lazy facade from start.ts：宿主在 mail / schedule 之后构造）：
    * 管家的 inspect_bot_assets / propose_handover，以及 propose_bot 的可用模型列表。
    */
@@ -817,6 +838,8 @@ interface ActiveRunEntry {
   botId: string;
   /** Highest message seq the turn has seen (its context and trigger). */
   cutoffSeq: number;
+  /** D153: background transactions never drive the sidebar's running indicator. */
+  background: boolean;
 }
 
 /** 触发批里是否含用户语音消息（53 号修订 v3：显式 RPC 丢失时的本轮兜底）。 */
@@ -2354,6 +2377,8 @@ export class Orchestrator {
         botId: original.botId,
         messages: parts.flatMap((part) => part.messages),
         reason: (original.triggerReason ?? 'direct') as TriggerBatch['reason'],
+        // D153: a retried background turn stays background (I7).
+        background: original.background === true,
         parts,
         // 审查 L6: tasks the failed turn already started are not started again.
         retryOf: original.id,
@@ -2390,6 +2415,9 @@ export class Orchestrator {
   runningBotIds(conversationId: string): string[] {
     const ids = new Set<string>();
     for (const entry of this.#activeRuns.values()) {
+      // D153: a background transaction is silent — the user is not waiting on it,
+      // so it must not light the sidebar's running dot.
+      if (entry.background === true) continue;
       if (entry.conversationId === conversationId) ids.add(entry.botId);
     }
     return [...ids];
@@ -2422,11 +2450,17 @@ export class Orchestrator {
   ): Promise<void> {
     if (entries.length === 0) return;
     let episode: { id: string; hop: number } | null = null;
+    // D153: wake in the background only when every settling task is background
+    // (a mixed batch stays foreground — the user-facing result must not be swallowed).
+    let background = true;
     for (const entry of entries) {
       const task = entry.taskId !== null ? await this.#deps.runs.get(entry.taskId) : null;
-      const origin = task?.originRunId != null ? await this.#deps.runs.get(task.originRunId) : null;
-      episode = origin !== null ? await this.#episodes.bindingOfRun(origin.id) : null;
-      if (episode !== null) break;
+      if (task?.background !== true) background = false;
+      if (episode === null) {
+        const origin =
+          task?.originRunId != null ? await this.#deps.runs.get(task.originRunId) : null;
+        episode = origin !== null ? await this.#episodes.bindingOfRun(origin.id) : null;
+      }
     }
     await this.#mailboxes.for(botId, conversationId).deliver({
       conversationId,
@@ -2434,6 +2468,7 @@ export class Orchestrator {
       messages: [...entries],
       reason: 'task',
       ...(episode !== null ? { episode } : {}),
+      ...(background ? { background: true } : {}),
     });
   }
 
@@ -2544,29 +2579,32 @@ export class Orchestrator {
       settingResolved?: SettingCardResolved;
       /** 62.11 C13：触发归属主体（监看提醒 = 监看归属）；缺省 = 现状（无显式归属）。 */
       ownerPrincipalId?: string | null;
+      /** D153: the event starts a background transaction (silent towards the user). */
+      background?: boolean;
     } = {},
   ): Promise<void> {
     const conversation = await this.#deps.conversations.get(conversationId);
     const bot = await this.#deps.bots.get(botId);
+    const background = options.background === true;
     // 拒投不留痕会让「结算了但用户永远看不到」这类断链无从排查（委派结果
     // follow-up 走的就是这条管道），所以每个拒投分支都留 warn。
     if (!conversation || conversation.readOnly) {
       this.#deps.logger.warn(
-        { botId, conversationId, event, readOnly: conversation?.readOnly ?? null },
+        { botId, conversationId, event, background, readOnly: conversation?.readOnly ?? null },
         'event delivery refused: conversation missing or read-only',
       );
       return;
     }
     if (!bot || bot.status !== 'active') {
       this.#deps.logger.warn(
-        { botId, conversationId, event, botStatus: bot?.status ?? null },
+        { botId, conversationId, event, background, botStatus: bot?.status ?? null },
         'event delivery refused: bot missing or inactive',
       );
       return;
     }
     if (!(await this.#deps.conversations.memberBotIds(conversationId)).includes(botId)) {
       this.#deps.logger.warn(
-        { botId, conversationId, event },
+        { botId, conversationId, event, background },
         'event delivery refused: bot is not a member',
       );
       return;
@@ -2595,6 +2633,8 @@ export class Orchestrator {
           ...(options.ownerPrincipalId != null
             ? { ownerPrincipalId: options.ownerPrincipalId }
             : {}),
+          // D153: only a background event writes the flag (old payloads stay foreground).
+          ...(background ? { background: true } : {}),
         },
         runAfter: endAt,
       });
@@ -2604,7 +2644,9 @@ export class Orchestrator {
       );
       return;
     }
-    await this.#deliverEventMessage(botId, conversationId, event, message);
+    await this.#deliverEventMessage(botId, conversationId, event, message, {
+      ...(background ? { background: true } : {}),
+    });
   }
 
   /**
@@ -2618,6 +2660,7 @@ export class Orchestrator {
       messageId?: unknown;
       event?: unknown;
       ownerPrincipalId?: unknown;
+      background?: unknown;
     };
     if (typeof payload.messageId !== 'string' || typeof payload.event !== 'string') {
       this.#deps.logger.warn({ jobId: job.id }, 'event_delivery job with malformed payload');
@@ -2640,7 +2683,10 @@ export class Orchestrator {
       );
       return;
     }
-    await this.#deliverEventMessage(bot.id, conversation.id, payload.event, message);
+    await this.#deliverEventMessage(bot.id, conversation.id, payload.event, message, {
+      // D153: a flag parked with the job survives the quiet-hours detour.
+      ...(payload.background === true ? { background: true } : {}),
+    });
   }
 
   async #deliverEventMessage(
@@ -2648,7 +2694,7 @@ export class Orchestrator {
     conversationId: string,
     event: string,
     message: Message,
-    attribution: { ownerPrincipalId?: string | null } = {},
+    attribution: { ownerPrincipalId?: string | null; background?: boolean } = {},
   ): Promise<void> {
     // W7: a watch alert is its own trigger reason (the bot created the watch).
     const isWatch = event === WATCH_ALERT_EVENT;
@@ -2665,6 +2711,8 @@ export class Orchestrator {
       ...(attribution.ownerPrincipalId != null
         ? { principalId: attribution.ownerPrincipalId }
         : {}),
+      // D153: a host-initiated background transaction rides the batch as a run property.
+      ...(attribution.background === true ? { background: true } : {}),
     });
   }
 
@@ -3772,6 +3820,7 @@ export class Orchestrator {
       conversationId: batch.conversationId,
       loopType: 'turn',
       triggerReason: batch.reason,
+      background: batch.background === true,
       triggerMessageIds: batch.messages.map((m) => m.id),
       // Each source part keeps its reason / attributes for a retry (审查 L3).
       triggerParts: storedTriggerParts(batch),
@@ -3847,7 +3896,14 @@ export class Orchestrator {
       // (docs/dev/04-agent-runtime.md "各类 loop 的配置") — D71 delegations
       // (the user waits in A's conversation) and task results (the user asked
       // for them) included. A merged batch counts as user-facing if any part is.
-      priority: triggerParts(batch).some((part) => isUserFacingReason(part.reason)) ? 0 : 1,
+      // D153: a background batch is priority 1 — it must not compete with a
+      // user-facing reply for slot 0.
+      priority:
+        batch.background === true
+          ? 1
+          : triggerParts(batch).some((part) => isUserFacingReason(part.reason))
+            ? 0
+            : 1,
       provider: this.#providerForRef(await this.#turnModelRef(batch.botId)),
       key: this.#mailboxKey(batch.botId, batch.conversationId),
       // Lease waits of this run give the slot back (D75 审查 H2).
@@ -5185,6 +5241,11 @@ export class Orchestrator {
   async #executeRun(runId: string, exec: RunExecution): Promise<void> {
     let { batch } = exec;
     const isTask = exec.kind === 'task';
+    // D153: the run is a background transaction (runs.background). It is read
+    // once here from what the run was started with — no extra database read —
+    // and drives the prompt, trigger, tool surface and every user-facing side
+    // effect below (final reply, narration, tool progress).
+    const backgroundRun = isTask ? exec.task.background === true : batch.background === true;
     // D140-4: the task's isolated tree (null for turns / plain tasks). It is
     // the execution root: relative tool paths, command cwd and the context
     // section all resolve against it instead of the workdir.
@@ -5507,6 +5568,8 @@ export class Orchestrator {
               messages: part.messages,
               options: absorbedOptions,
               extraAttributes: part.extraAttributes,
+              // D153: the rewritten trigger keeps the background marker.
+              background: backgroundRun,
             }),
           )
           .join('\n');
@@ -5575,6 +5638,9 @@ export class Orchestrator {
                   messages: part.messages,
                   options: renderOptions,
                   extraAttributes: part.extraAttributes,
+                  // D153: background="true" + the host note telling the model the
+                  // user cannot see this run (tasks get it from the brief).
+                  background: backgroundRun,
                 }),
               )
               .join('\n');
@@ -5618,6 +5684,16 @@ export class Orchestrator {
       // 的、连不上的声明能力，以及未声明的 ready 能力，都走任务面两件套）。
       // P2 注入模型：本次 run 的有效启用集（项目会话一次读 project_plugins 叠加），五处装配同源。
       const extraPluginIds = await this.#effectivePlugins(bot, batch.conversationId);
+      // D152 SSH 运维：插件「生效」= effective 集含 ssh-ops **且** 插件行 installed +
+      // enabled（全局停用也不注册工具 / 不注入提示词段），宿主晚绑定访问器缺省
+      // （headless / sshOps: false / 精简装配）= 无 ssh 工具与 `<ssh_hosts>` 段。
+      // 绑定主机读一次，工具（ssh_hosts / ssh_exec）与提示词段共用同一快照。
+      const sshRuntime = this.#deps.ssh?.() ?? null;
+      const sshBoundHosts =
+        sshRuntime !== null && (await sshRuntime.pluginActive(batch.botId, batch.conversationId))
+          ? await sshRuntime.hosts.listBoundHostSummaries(batch.botId)
+          : [];
+      const sshSection = formatSshHostsSection(sshBoundHosts);
       // P2 扩展：本次 run 的项目级连接授权（非项目会话 = 空集），与启用集同一处读一次。
       const projectConnections = await this.#projectConnections(batch.conversationId);
       const catalog = await this.#capabilityCatalog(bot, extraPluginIds, projectConnections);
@@ -5948,6 +6024,18 @@ export class Orchestrator {
           : {}),
         // P2 注入模型：本次 run 的有效启用集，邮件工具内清单与注册门控同源。
         extraPluginIds,
+        // D152 SSH 运维：只有插件生效 + 至少一个 live 绑定才注册 ssh_* 工具。
+        ...(sshRuntime !== null && sshBoundHosts.length > 0
+          ? {
+              ssh: {
+                hosts: sshRuntime.hosts,
+                exec: sshRuntime.exec,
+                sftp: sshRuntime.sftp,
+                hasBindings: true,
+                pluginActive: sshRuntime.pluginActive,
+              },
+            }
+          : {}),
         ...(settingsFacade !== undefined ? { settings: settingsFacade } : {}),
         // 对话轮提问卡：普通对话 / 项目组 / 看板卡片对话都能发；bot_direct 交换
         // 会话里用户不能发言，不提供（执行中的提问走任务，按归属映射落用户对话）。
@@ -6379,6 +6467,10 @@ export class Orchestrator {
       }
       const responseTools = await buildResponseTools({
         identity,
+        // D153: a background run's tool surface is trimmed (no cards /
+        // schedules / delegation / handovers / settings changes, and no
+        // send_message in a task).
+        background: backgroundRun,
         deps: (responseDeps = {
           ...toolDeps,
           // 53 号修订 v3：语音对话轮的主动 send_message 也记 origin:'voice'。
@@ -6771,6 +6863,8 @@ export class Orchestrator {
             loop: isTask ? 'task' : 'turn',
             // 语音对话模式（53 号修订 v3）：对话轮注入 <voice_conversation>。
             ...(voiceTurn ? { voiceMode: true } : {}),
+            // D153: the <background_context> section (silent towards the user).
+            ...(backgroundRun ? { background: true } : {}),
             language: (await this.#deps.settings.get()).appLanguage,
             bot,
             conversation: conv,
@@ -6836,6 +6930,14 @@ export class Orchestrator {
             // 旧「按 facade 是否存在」的判定逐一等价（工具注册与 facade 同源）。
             // D91：mail_request_setup 有 mail 就注册（有无绑定都一样，与工具注册同源）；其余读写工具另按绑定门控（D144 起含邮箱内部写操作）。
             ...(finalToolNames.has('mail_request_setup') ? { hasMailSetup: true } : {}),
+            // D152：`<ssh_hosts>` 与 SSH 规则只在 ssh_hosts 确实注册、清单非空时注入
+            // （插件全局停用 / 宿主策略拒绝工具时都不出现）；任务面另确认 ssh_exec。
+            ...(sshSection.length > 0 && finalToolNames.has('ssh_hosts')
+              ? { sshHosts: sshSection }
+              : {}),
+            ...(sshSection.length > 0 && finalToolNames.has('ssh_exec')
+              ? { hasSshExecTool: true }
+              : {}),
             // D91: the app_request_connection rule only with the tool (appFacade is what registers it).
             ...(finalToolNames.has('app_request_connection') ? { hasAppRequestTool: true } : {}),
             // D104 P1-3: the plugin-marketplace rule and the D63 ladder only with the tools.
@@ -6937,10 +7039,11 @@ export class Orchestrator {
           conversationId: batch.conversationId,
           botId: batch.botId,
           cutoffSeq: maxMessageSeq([recent, batch.messages]),
+          background: backgroundRun,
         });
       }
 
-      const unsubscribe = this.#persistSteps(runId, batch.conversationId, handle);
+      const unsubscribe = this.#persistSteps(runId, batch.conversationId, handle, backgroundRun);
       const unsubscribeUntrusted = handle.onEvent((event) => {
         if (event.type === 'tool_call' && isUntrustedReadTool(event.payload.toolName)) {
           untrusted.touched = true;
@@ -6984,6 +7087,9 @@ export class Orchestrator {
         batch,
         handle,
         isTask ? runId : null,
+        // D153: a background run never surfaces narration (the task keeps its
+        // detail-page status, but no `run.progress`).
+        backgroundRun,
       );
       // 按工具的内置任务上下文消耗（内容估算）：定位哪个工具把上下文顶到
       // 压缩阈值。外部 Agent 的工具内容只是宿主侧渲染，数值会偏低，不记录；
@@ -7068,8 +7174,28 @@ export class Orchestrator {
       const pendingArtifacts = artifacts.filter((artifact) => !shownPaths.has(artifact.path));
       // 最终回复在 run 结算时一次性落库。带工具调用的文字是状态行，不在这里去重。
       const visibleText = outcome.finalText;
+      // D153: a background turn's final text is never sent — send_message /
+      // ask_user are its only ways to reach the user. Record only the fact that
+      // text was suppressed (lengths, never the text itself).
       if (
         !isTask &&
+        backgroundRun &&
+        outcome.status === 'completed' &&
+        !outcome.skipReply &&
+        visibleText.trim().length > 0
+      ) {
+        this.#deps.logger.info(
+          {
+            event: 'background_suppressed_final_text',
+            runId,
+            chars: visibleText.trim().length,
+          },
+          'background turn final reply suppressed',
+        );
+      }
+      if (
+        !isTask &&
+        !backgroundRun &&
         outcome.status === 'completed' &&
         !outcome.skipReply &&
         (visibleText.trim().length > 0 || pendingArtifacts.length > 0)
@@ -8190,6 +8316,8 @@ export class Orchestrator {
    * - 对话轮：`run.progress.narration` + `runs.last_progress`（重开会话恢复）。
    *   不走任务卡。相同文字不重复发；空文字不覆盖上一条。
    * - 任务轮：仍走 `recordStatus`（任务卡）+ `run.progress.text`。
+   * - D153 后台 run：整轮静默（后台轮连 `last_progress` 都不写；后台任务只写
+   *   `recordStatus`，不推 `run.progress`）。
    * 两轮的正文口径一致（`formatNarrationText`：去 Markdown 记号、折叠空白、脱敏、
    * 截到 `NARRATION_MAX_CHARS`）——卡片上不再露出反引号 / `**`。
    * 开场白先出，消息结束用全文覆盖；出错 / 中止 / 最终回复不刷新。
@@ -8200,6 +8328,12 @@ export class Orchestrator {
     handle: RunHandle,
     /** 非空 = 任务轮：状态走任务卡，不写对话轮 narration。 */
     taskId: string | null = null,
+    /**
+     * D153: a background run is silent — a background turn publishes nothing
+     * (and keeps no last_progress); a background task still records its status
+     * on the task detail page but never publishes `run.progress`.
+     */
+    background = false,
   ): Promise<() => void> {
     const texts = createInterimTexts();
     const format = (raw: string): string =>
@@ -8207,7 +8341,10 @@ export class Orchestrator {
     const deliverStatus = async (raw: string): Promise<void> => {
       const text = format(raw);
       if (text.length === 0) return;
+      // A background task's status stays visible on its detail page (D153-10,
+      // transparency), but it never reaches the conversation's status line.
       await this.#taskHost.recordStatus(taskId!, text);
+      if (background) return;
       this.#deps.publish('run.progress', {
         runId,
         conversationId: batch.conversationId,
@@ -8232,6 +8369,10 @@ export class Orchestrator {
       }
     };
     const show = async (raw: string): Promise<void> => {
+      // D153: a background turn has no status line at all — the event
+      // subscription stays (the D147 speech counters below keep counting), it
+      // just never shows anything.
+      if (background && taskId === null) return;
       if (taskId !== null) await deliverStatus(raw);
       else await deliverTurnNarration(raw);
     };
@@ -8265,13 +8406,20 @@ export class Orchestrator {
     });
   }
   /** Persists engine events as (redacted) run steps. */
-  #persistSteps(runId: string, conversationId: string, handle: RunHandle): () => void {
+  #persistSteps(
+    runId: string,
+    conversationId: string,
+    handle: RunHandle,
+    /** D153: a background run persists its steps but publishes no progress. */
+    background = false,
+  ): () => void {
     return persistEngineSteps({
       runs: this.#deps.runs,
       secrets: this.#deps.secrets,
       runId,
       handle,
       onProgress: (progress) => {
+        if (background) return;
         // Status line: the loop's current tool / progress text.
         this.#deps.publish('run.progress', { runId, conversationId, ...progress });
       },

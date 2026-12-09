@@ -9,7 +9,7 @@
   } from '@lucide/svelte';
   import type { TaskView } from '@kepcup/shared';
   import { t } from '$lib/i18n';
-  import { isActiveTask } from '$lib/features/tasks/task-view';
+  import { isActiveTask, isBackgroundTask } from '$lib/features/tasks/task-view';
   import { tasks } from '$lib/stores/tasks.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
   import { sidebarLayout } from '$lib/features/sidebar/sidebar-layout.svelte';
@@ -176,6 +176,13 @@
               <span class="min-w-0 flex-1 truncate text-sm" data-testid="bot-task-title">
                 {task.title.length > 0 ? task.title : t('task.run.taskId', { id: task.taskId })}
               </span>
+              {#if isBackgroundTask(task)}
+                <!-- D153：后台事务照常列在任务 tab（过程不进对话），行内标明来源。 -->
+                <span
+                  class="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                  data-testid="bot-task-background">{t('task.backgroundBadge')}</span
+                >
+              {/if}
               {#if task.writes}
                 <span
                   class="shrink-0 rounded-md bg-sky-500/10 px-1.5 py-0.5 text-[11px] text-sky-700 dark:text-sky-400"
@@ -218,6 +225,13 @@
               <span class="min-w-0 flex-1 truncate text-sm" data-testid="bot-task-title">
                 {task.title.length > 0 ? task.title : t('task.run.taskId', { id: task.taskId })}
               </span>
+              {#if isBackgroundTask(task)}
+                <!-- D153：后台事务照常列在任务 tab（过程不进对话），行内标明来源。 -->
+                <span
+                  class="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                  data-testid="bot-task-background">{t('task.backgroundBadge')}</span
+                >
+              {/if}
               {#if task.writes}
                 <span
                   class="shrink-0 rounded-md bg-sky-500/10 px-1.5 py-0.5 text-[11px] text-sky-700 dark:text-sky-400"

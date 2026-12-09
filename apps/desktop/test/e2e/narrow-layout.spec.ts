@@ -137,6 +137,35 @@ async function dragRegionViolations(page: Page): Promise<string[]> {
   });
 }
 
+/**
+ * 指定坐标上按 Electron 规则生效的 app-region（与 dragRegionViolations 同一模拟：
+ * 所有声明了 drag / no-drag 的矩形按 DOM 顺序收集，点上最后一个包含它的矩形胜出）。
+ * 用来断言「这块空白确实能拖窗口」。
+ */
+async function effectiveRegionAt(page: Page, x: number, y: number): Promise<string> {
+  return page.evaluate(
+    ({ pointX, pointY }) => {
+      let drag = false;
+      for (const el of Array.from(document.querySelectorAll('*'))) {
+        const value = getComputedStyle(el).getPropertyValue('-webkit-app-region').trim();
+        if (value !== 'drag' && value !== 'no-drag') continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        if (
+          pointX >= rect.left &&
+          pointX <= rect.right &&
+          pointY >= rect.top &&
+          pointY <= rect.bottom
+        ) {
+          drag = value === 'drag';
+        }
+      }
+      return drag ? 'drag' : 'none';
+    },
+    { pointX: x, pointY: y },
+  );
+}
+
 /** 焦点是否在指定容器内。 */
 async function focusInside(page: Page, testid: string): Promise<boolean> {
   return page.evaluate(
@@ -161,6 +190,40 @@ test('narrow layout: single column, bottom tabs, detail layers, fullscreen overl
     await expect(page.locator('[data-testid="narrow-shell"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="narrow-tab-bar"]')).toHaveCount(0);
 
+    // 宽屏左栏整栏是窗口拖拽面：列表下方留白等非交互区能拖窗口；栏内可见控件
+    // 一律不得落在 drag 区（有效 app-region 结构断言，见 dragRegionViolations）。
+    const sidebarBox = (await page.locator('[data-testid="sidebar"]').boundingBox())!;
+    expect(
+      await effectiveRegionAt(
+        page,
+        sidebarBox.x + sidebarBox.width / 2,
+        sidebarBox.y + sidebarBox.height / 2,
+      ),
+    ).toBe('drag');
+    expect(await dragRegionViolations(page)).toEqual([]);
+    // 滚动条槽同样排除在拖拽面之外：槽宽用 offsetWidth - clientWidth 实测
+    // （thin 滚动条宽度平台相关；overlay 滚动条没有槽时跳过）。取样点取槽内侧
+    // 2px——右缘调宽手柄（app-no-drag）会盖住槽的外侧几像素，取中间测不出槽本体的区域。
+    const scrollBox = await page.locator('[data-slot="sidebar-content"]').evaluate((node) => {
+      const el = node as HTMLElement;
+      const rect = el.getBoundingClientRect();
+      return {
+        right: rect.right,
+        y: rect.y,
+        height: rect.height,
+        gutter: el.offsetWidth - el.clientWidth,
+      };
+    });
+    if (scrollBox.gutter > 2) {
+      expect(
+        await effectiveRegionAt(
+          page,
+          scrollBox.right - scrollBox.gutter + 2,
+          scrollBox.y + scrollBox.height / 2,
+        ),
+      ).not.toBe('drag');
+    }
+
     // 拉窄到手机宽：单栏外壳 + 底部全局 tab（四个都在）。
     await resizeWindow(app, 375, 812);
     await expect(page.locator('[data-testid="narrow-shell"]')).toBeVisible();
@@ -169,9 +232,11 @@ test('narrow layout: single column, bottom tabs, detail layers, fullscreen overl
     await expect(page.locator('[data-testid="narrow-tab-contacts"]')).toBeVisible();
     await expect(page.locator('[data-testid="narrow-tab-extensions"]')).toBeVisible();
     await expect(page.locator('[data-testid="narrow-tab-me"]')).toBeVisible();
-    // 列表层：无返回按钮、无调宽手柄（宽度跟窗口）。
+    // 列表层：无返回按钮、无调宽手柄（宽度跟窗口）。整页也是窗口拖拽面，
+    // 列表里的搜索 / 「+」/ 会话行等控件同样不得落在 drag 区。
     await expect(page.locator('[data-testid="narrow-back-button"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="sidebar-resize-handle"]')).toHaveCount(0);
+    expect(await dragRegionViolations(page)).toEqual([]);
 
     // 搜索：全屏浮层（不是弹框），返回关闭。
     await page.locator('[data-testid="sidebar-search-button"]').click();
@@ -406,15 +471,19 @@ test('narrow layout: deep links in detail, Esc layering, focus containment, layo
       expect(await focusInside(page, 'global-search-layer')).toBe(true);
     }
     // 审查 #3：搜索输入框不在 drag 区内（结构性断言，含检查器自检）。
+    // 自检用内联 style 强制标成 drag：全局规则已让 drag 区内的 input 自动
+    // no-drag，单纯删 class 不再能造出违规样本。
     expect(await dragRegionViolations(page)).toEqual([]);
     await page.evaluate(() => {
       document
-        .querySelector('[data-testid="global-search-input"]')
-        ?.classList.remove('app-no-drag');
+        .querySelector<HTMLElement>('[data-testid="global-search-input"]')
+        ?.style.setProperty('-webkit-app-region', 'drag');
     });
     expect(await dragRegionViolations(page)).toContain('global-search-input');
     await page.evaluate(() => {
-      document.querySelector('[data-testid="global-search-input"]')?.classList.add('app-no-drag');
+      document
+        .querySelector<HTMLElement>('[data-testid="global-search-input"]')
+        ?.style.removeProperty('-webkit-app-region');
     });
     expect(await dragRegionViolations(page)).toEqual([]);
     await page.keyboard.press('Escape');

@@ -21,7 +21,7 @@ import {
 } from '../features/chats/setup-continue';
 import { settingCardOf } from '../features/settings-card/setting-card-model';
 import { tasks } from '$lib/stores/tasks.svelte';
-import { activeRunsOf } from '../features/tasks/task-view';
+import { activeRunsOf, visibleActiveRunsOf } from '../features/tasks/task-view';
 import { botMessageMutesRun, isInterimMessage } from '../features/chats/run-status-mute';
 import {
   chatDisplayCategory,
@@ -376,6 +376,15 @@ export class ChatSession {
 
   get activeRuns(): ActiveRunView[] {
     return this.view?.activeRuns ?? [];
+  }
+
+  /**
+   * 对话流可见的 run（D153 §4.10）：后台事务不进对话流，状态行 / 语音模式
+   * 「正在思考」都从这里取。`activeRuns` 保持完整——工作目录选择、Bot 菜单
+   * 等安全控制仍看全部进行中的 run（后台 run 也可能锁着目录）。
+   */
+  get visibleActiveRuns(): ActiveRunView[] {
+    return visibleActiveRunsOf(this.activeRuns);
   }
 
   get failedRun(): Run | null {

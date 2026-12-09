@@ -1,0 +1,51 @@
+{
+  "manifest_version": "0.3",
+  "name": "shiyanpai-post",
+  "display_name": "实研派投稿",
+  "version": "0.2.2",
+  "description": "实研派投稿：手机号验证码登录，Bot 填写完整投稿参数（图文 / 视频、站点、正文、封面、标签、市集需求）并发布。",
+  "author": {
+    "name": "KepCup"
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "server.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server.mjs"],
+      "env": {
+        "SHIYANPAI_NOTE": "${user_config.note}",
+        "SHIYANPAI_MOBILE": "${user_config.mobile}"
+      }
+    }
+  },
+  "user_config": {
+    "note": {
+      "type": "string",
+      "title": "备注",
+      "description": "给这个条目起一个便于识别的备注，Bot 会在工具描述里看到它。",
+      "required": false
+    },
+    "mobile": {
+      "type": "string",
+      "title": "登录手机号",
+      "description": "实研派账号的手机号（11 位）。插件用短信验证码登录并自己保存凭据。",
+      "required": true
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": {
+      "node": ">=20.0.0"
+    }
+  },
+  "kepcup": {
+    "instanceLogin": {
+      "field": "mobile",
+      "sendCodeTool": "send_login_code",
+      "submitTool": "login_with_code",
+      "codeField": "verification_code",
+      "successText": "登录成功，请点击下方保存按钮，完成账号添加"
+    }
+  }
+}

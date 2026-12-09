@@ -1,0 +1,11 @@
+# 开发期文件：不随 .kepcup 发布（运行时只需要 mcp/shiyanpai-post.mcpb）。
+build.mjs
+src/
+test/
+.gitignore
+dist/
+package.json
+# MCPB 的源清单；打包后已内嵌进 .mcpb，无需再进插件包。
+mcp/manifest.json
+# 面向开发者的 API 实测文档：仓库内参考，不随市场包发布（保持 0.2.0 包字节不变）。
+API.md
