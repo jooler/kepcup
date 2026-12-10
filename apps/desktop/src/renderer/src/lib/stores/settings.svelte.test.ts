@@ -52,6 +52,14 @@ describe('settingsStore.test（能力探测）', () => {
     const call = calls.find((entry) => entry.method === 'providers.test');
     expect(call?.params).toEqual({ provider: 'dashscope', model: 'qwen-image', capability: 'image' });
   });
+
+  it('单条已存 Key 测试只传 keyIndex（不传明文、不落库）', async () => {
+    await settingsStore.testKey('dashscope', 1);
+    const call = calls.find((entry) => entry.method === 'providers.test');
+    expect(call?.params).toEqual({ provider: 'dashscope', keyIndex: 1 });
+    expect(calls.some((entry) => entry.method === 'settings.update')).toBe(false);
+    expect(calls.some((entry) => entry.method === 'providers.setKey')).toBe(false);
+  });
 });
 
 describe('settingsStore.update 带出发快照（D89 审查修复）', () => {

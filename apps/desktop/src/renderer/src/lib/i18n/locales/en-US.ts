@@ -391,6 +391,9 @@ export const enUS = {
   'settings.providerKeyEnabled': 'Enabled',
   'settings.providerKeyToggle': 'Enable or disable this key; disabled keys are skipped',
   'settings.providerKeyDisabledCount': '{count} more key(s) disabled and skipped',
+  'settings.providerKeyTest': 'Test',
+  'settings.providerKeyTestOk': 'Key test passed',
+  'settings.providerKeyTestFailed': 'Key test failed: {reason}',
   'settings.save': 'Save',
   'settings.remove': 'Remove',
   // --- Models section two-pane rework (v0.5.6: "Model config" + provider instances)

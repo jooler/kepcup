@@ -173,6 +173,53 @@ describe('settings and provider key persistence', () => {
     );
   });
 
+  it('providers.test 指定 keyIndex：只探测该条已存 Key（停用条目也可显式测试）', async () => {
+    const stack = await createTestStack();
+    stacks.push(stack);
+    const { core, llm } = stack;
+
+    await core.rpc.call('providers.setKey', { provider: 'custom:mock', key: 'sk-first-1111' });
+    await core.rpc.call('providers.addKey', { provider: 'custom:mock', key: 'sk-second-2222' });
+    // 第二条停用：普通调用会跳过，但用户显式「测试」仍用这一条探测。
+    await core.rpc.call('providers.setKeyMeta', {
+      provider: 'custom:mock',
+      index: 1,
+      enabled: false,
+    });
+
+    llm.script('mock-main', [step().replyText('pong')]);
+    await expect(
+      core.rpc.call('providers.test', { provider: 'custom:mock', keyIndex: 1 }),
+    ).resolves.toEqual({ ok: true });
+    expect(llm.requestsFor('mock-main').at(-1)?.authorization).toBe('Bearer sk-second-2222');
+
+    // 全部停用时普通调用会失败，但显式测试某一条仍应成功（不读轮换凭据）。
+    await core.rpc.call('providers.setKeyMeta', {
+      provider: 'custom:mock',
+      index: 0,
+      enabled: false,
+    });
+    llm.script('mock-main', [step().replyText('pong')]);
+    await expect(
+      core.rpc.call('providers.test', { provider: 'custom:mock', keyIndex: 0 }),
+    ).resolves.toEqual({ ok: true });
+    expect(llm.requestsFor('mock-main').at(-1)?.authorization).toBe('Bearer sk-first-1111');
+
+    // 下标越界 / 与未保存 keyOverride 同时指定 → INVALID_INPUT，不发请求。
+    const before = llm.requests().length;
+    await expect(
+      core.rpc.call('providers.test', { provider: 'custom:mock', keyIndex: 9 }),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(
+      core.rpc.call('providers.test', {
+        provider: 'custom:mock',
+        keyIndex: 0,
+        keyOverride: 'sk-unsaved-3333',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    expect(llm.requests()).toHaveLength(before);
+  });
+
   it('全部 Key 停用时调用失败，且请求不会带着占位 / 环境变量凭据发出', async () => {
     const stack = await createTestStack();
     stacks.push(stack);

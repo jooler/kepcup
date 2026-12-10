@@ -223,6 +223,15 @@ class SettingsState {
   }
 
   /**
+   * 只测某一条已存 Key（`providers.list` 的 `keyPreviews` 下标）：core 从密钥
+   * 表解析该条明文作为本次探测的覆盖值，不轮换、不落库；停用的 Key 也可显式
+   * 测试。探测路由与 `test` 相同（对话或按能力配置）。
+   */
+  async testKey(provider: string, index: number): Promise<void> {
+    await core.call('providers.test', { provider, keyIndex: index });
+  }
+
+  /**
    * 拉取供应商可用模型列表（设置页「获取模型」）：详情页传 provider（core 从
    * secrets 解析已存 Key），新增表单传 keyOverride（未保存的 Key 直接探测，
    * 与 test 同一取向）；keyOverride 为空串时省略（本地服务匿名拉取）。

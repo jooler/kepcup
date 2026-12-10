@@ -366,6 +366,9 @@ export const zhCN = {
   'settings.providerKeyEnabled': '启用',
   'settings.providerKeyToggle': '启用或停用该 Key，停用后调用时跳过',
   'settings.providerKeyDisabledCount': '另有 {count} 个 Key 已停用，调用时跳过',
+  'settings.providerKeyTest': '测试',
+  'settings.providerKeyTestOk': 'Key 测试通过',
+  'settings.providerKeyTestFailed': 'Key 测试失败：{reason}',
   'settings.save': '保存',
   'settings.remove': '移除',
   // --- 模型分区两栏重构（v0.5.6：左栏「模型配置」+ 供应商实例）--------------

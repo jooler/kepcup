@@ -109,13 +109,19 @@ export class ProvidersService {
    * 供应商实例的缺省测试按配置路由：实例登记了对话模型 → 对话探测；未登记
    * 但能力配置（capabilityModels）引用了它 → 按该能力探测（校验 key）。这样
    * 「更换 Key」弹框的不带 capability 测试不会误报 Unknown provider。
+   *
+   * keyIndex = 只测该下标的已存 Key（详情页每条 Key 的「测试」）：core 从密钥
+   * 表解析明文作为本次覆盖值，不走轮换；停用的 Key 也允许显式测试。与
+   * keyOverride 互斥。
    */
   async test(
     provider: string,
     modelId?: string,
     capability?: ModelCapability,
     keyOverride?: string,
+    keyIndex?: number,
   ): Promise<void> {
+    const override = await this.#resolveTestKey(provider, keyOverride, keyIndex);
     const settings = await this.#settings.get();
     const instance = findProviderInstance(settings, provider);
     const chatModels = instance?.models.filter((m) => m.capabilities.includes('chat'));
@@ -153,7 +159,7 @@ export class ProvidersService {
       if (model === null) {
         throw new AppError('NOT_FOUND', `未指定模型，且未配置「${capability}」能力模型`);
       }
-      await this.#media.testCapability(capability, { provider, model }, { keyOverride });
+      await this.#media.testCapability(capability, { provider, model }, { keyOverride: override });
       return;
     }
     const models = buildModelRegistry({
@@ -182,7 +188,7 @@ export class ProvidersService {
       models,
       model,
       sessionId: providerTestSessionId(() => this.#secrets.modelSessionKey(), provider),
-      ...(keyOverride !== undefined && keyOverride.length > 0 ? { apiKey: keyOverride } : {}),
+      ...(override !== undefined && override.length > 0 ? { apiKey: override } : {}),
     });
   }
 
@@ -303,6 +309,27 @@ export class ProvidersService {
       .join('')
       .trim();
     return { ok: true, text, latencyMs: Date.now() - startedAt };
+  }
+
+  /**
+   * 本次探测用的 Key：keyIndex 从密钥表取对应条目（含停用条目，用户显式选择
+   * 即测）；否则沿用未保存先测的 keyOverride。两者同时给出属于调用方错误。
+   */
+  async #resolveTestKey(
+    provider: string,
+    keyOverride?: string,
+    keyIndex?: number,
+  ): Promise<string | undefined> {
+    if (keyIndex === undefined) return keyOverride;
+    if (keyOverride !== undefined && keyOverride.length > 0) {
+      throw new AppError('INVALID_INPUT', 'keyOverride 与 keyIndex 不能同时指定');
+    }
+    const entries = await readProviderEntries(this.#secrets, provider);
+    const entry = entries[keyIndex];
+    if (entry === undefined) {
+      throw new AppError('INVALID_INPUT', `API Key #${keyIndex} 不存在`);
+    }
+    return entry.key;
   }
 
   async #assertProviderExists(provider: string): Promise<void> {
