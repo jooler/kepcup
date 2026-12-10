@@ -668,8 +668,11 @@ export class McpService {
   ): Promise<ToolRiskDetail> {
     if (this.#connections.get(server.id)?.status === 'connected') {
       try {
+        // 调用时强制重新 tools/list。list_changed 通知是异步失效缓存的，紧跟着
+        // 定义变化发出的调用仍可能命中变化前的缓存，从而绕过工具锁定。
         await this.listTools(server, {
           countFailure: false,
+          refresh: true,
           timeoutMs: MCP_RISK_REFRESH_TIMEOUT_MS,
           ...(options.signal !== undefined ? { signal: options.signal } : {}),
         });
