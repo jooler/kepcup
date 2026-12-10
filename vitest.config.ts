@@ -57,7 +57,14 @@ export default defineConfig({
       // D125 P1: @kepcup/plugin-sdk 插件侧运行时客户端（帧 dispatch / cancel / 限速）。
       { test: { name: 'plugin-sdk', include: ['packages/plugin-sdk/test/**/*.test.ts'] } },
       // Plan A S0a: @kepcup/schema 双方言 schema 模型与 DDL emitter（纯 TS）。
-      { test: { name: 'schema', include: ['packages/schema/test/**/*.test.ts'] } },
+      {
+        test: {
+          name: 'schema',
+          include: ['packages/schema/test/**/*.test.ts'],
+          // Same as core: Windows runners are several times slower to spawn / hit the disk.
+          ...(process.platform === 'win32' ? { testTimeout: 30_000, hookTimeout: 60_000 } : {}),
+        },
+      },
       {
         test: {
           name: 'core',
