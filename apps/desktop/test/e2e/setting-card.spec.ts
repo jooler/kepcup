@@ -118,9 +118,10 @@ async function giveMockProviderAKey(page: Page): Promise<void> {
   await mockKeyInput.fill('sk-setting-card-e2e');
   await mockKeyInput.press('Enter');
   // 保存后输入框清空，已存 Key 以掩码列表回显（明文永不出 core）。
-  await expect(
-    page.locator('[data-testid="provider-key-item-custom:mock-0"]'),
-  ).toContainText('sk-.......-e2e', { timeout: 15_000 });
+  await expect(page.locator('[data-testid="provider-key-item-custom:mock-0"]')).toContainText(
+    'sk-.......-e2e',
+    { timeout: 15_000 },
+  );
   // 保存先刷新厂商卡片，弹层可能还在收起：bits-ui 会吃掉这一下 Esc。
   // 等弹层真正消失后再退出设置页（输入控件里第一次 Esc 只失焦，所以重试）。
   await expect(page.locator('[data-testid="provider-add-dialog"]')).toBeHidden();
@@ -195,9 +196,13 @@ test('setting card: direct receipt can be undone; a project confirm card is appl
       step()
         .expect((req) => !isReflection(req) && !JSON.stringify(req.body).includes('用户已应用'))
         .replyText('项目组里只能出卡，请在卡片上确认。'),
+      // D153：设置卡落定唤醒的是后台轮——要告诉用户结论时用 send_message。
       step()
         .expect((req) => !isReflection(req) && JSON.stringify(req.body).includes('用户已应用'))
-        .replyText('好了，轻量模型已经换成主模型。'),
+        .replyToolCall('send_message', { text: '好了，轻量模型已经换成主模型。' }),
+      step()
+        .expect((req) => !isReflection(req) && JSON.stringify(req.body).includes('用户已应用'))
+        .replyToolCall('skip_reply', { reason: '已告知用户' }),
       ...reflections(4),
     ]);
     llm.script('mock-light', reflections(4));

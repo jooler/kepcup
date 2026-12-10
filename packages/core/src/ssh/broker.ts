@@ -115,8 +115,7 @@ function clampSftpTimeout(value: number | undefined): number {
  * "the connection died" (drop it).
  */
 function clientConnectionUsable(client: Client): boolean {
-  const sock = (client as unknown as { _sock?: { writable?: boolean; destroyed?: boolean } })
-    ._sock;
+  const sock = (client as unknown as { _sock?: { writable?: boolean; destroyed?: boolean } })._sock;
   return sock !== undefined && sock.writable === true && sock.destroyed !== true;
 }
 
@@ -560,7 +559,6 @@ export class SshBroker {
     const hold = new Promise<void>((resolve) => {
       releaseHold = resolve;
     });
-    let deadlineWon = false;
     const opening = this.#enqueue(session, async () => {
       // Same fail-closed rule as exec: a queued call never reconnects behind a
       // disconnect / revocation that happened while it waited.
@@ -568,63 +566,26 @@ export class SshBroker {
         throw new AppError('SSH_TIMEOUT', '文件传输已取消', { cancelled: true });
       }
       this.#assertSessionLive(session);
-      let openedClient: Client | null = null;
-      const attempt = (async () => {
-        const client = await this.#readyClient(session, options.expectedChain);
-        openedClient = client;
-        // A transfer may legitimately run longer than the idle window: keep the
-        // session alive until the lease is released.
-        this.#cancelIdle(session);
-        return await this.#openSftpChannel(session, client, {
-          timeoutMs,
-          ...(options.signal !== undefined ? { signal: options.signal } : {}),
-        });
-      })();
-      // The loser of the race may settle later; never leave an unhandled
-      // rejection or a leaked channel behind.
-      attempt.catch(() => undefined);
-      attempt.then(
-        (sftp) => {
-          if (!deadlineWon) return;
-          try {
-            sftp.end();
-          } catch {
-            // Already gone.
-          }
-        },
-        () => undefined,
-      );
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      let abortListener: (() => void) | null = null;
-      const deadline = new Promise<never>((_resolve, reject) => {
-        const fail = (cancelled: boolean): void => {
-          if (deadlineWon) return;
-          deadlineWon = true;
-          // A hung handshake / subsystem must not keep the session (or its queue)
-          // alive: drop the whole connection as errored and release the waiter.
-          if (openedClient !== null) this.#dropIfCurrent(session, openedClient, 'error');
-          else void this.#closeSession(session).catch(() => undefined);
-          reject(
-            cancelled
-              ? new AppError('SSH_TIMEOUT', '文件传输已取消', { cancelled: true })
-              : new AppError('SSH_TIMEOUT', '打开 SSH 文件传输通道超时'),
-          );
-        };
-        timer = setTimeout(() => fail(false), timeoutMs);
-        if (options.signal !== undefined) {
-          abortListener = () => fail(true);
-          if (options.signal.aborted) abortListener();
-          else options.signal.addEventListener('abort', abortListener, { once: true });
-        }
-      });
-      try {
-        return await Promise.race([attempt, deadline]);
-      } finally {
-        if (timer !== null) clearTimeout(timer);
-        if (abortListener !== null && options.signal !== undefined) {
-          options.signal.removeEventListener('abort', abortListener);
-        }
+      // Connect already budgets SSH_CONNECT_TIMEOUT_MS via readyTimeout. Do not
+      // fold handshake latency into the SFTP channel timeout: a short test
+      // timeout must measure a hung subsystem, and a late outer timer must not
+      // drop a healthy session after open succeeds (Promise.race loser).
+      const client = await this.#readyClient(session, options.expectedChain);
+      // Re-read through a fresh binding: TypeScript narrows `options.signal?.aborted`
+      // to `false | undefined` from the check above the await, but the signal can be
+      // aborted while connecting (TS2367 otherwise).
+      const signal = options.signal;
+      if (signal?.aborted === true) {
+        throw new AppError('SSH_TIMEOUT', '文件传输已取消', { cancelled: true });
       }
+      this.#assertSessionLive(session, client);
+      // A transfer may legitimately run longer than the idle window: keep the
+      // session alive until the lease is released.
+      this.#cancelIdle(session);
+      return await this.#openSftpChannel(session, client, {
+        timeoutMs,
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
+      });
     });
     // Append the hold AFTER the opening task: every later exec / openSftp on this
     // session waits for `close()`.
@@ -637,10 +598,10 @@ export class SshBroker {
       sftp = await opening;
     } catch (error) {
       releaseHold();
-      const timedOut =
-        deadlineWon || (error instanceof AppError && error.code === 'SSH_TIMEOUT');
+      const timedOut = error instanceof AppError && error.code === 'SSH_TIMEOUT';
       // A broken / hung subsystem drops the session; other failures keep a usable
-      // session and restore the idle timer.
+      // session and restore the idle timer. #openSftpChannel already drops on its
+      // own timeout; closeSession here is idempotent for the queue / map cleanup.
       if (timedOut) await this.#closeSession(session).catch(() => undefined);
       else if (this.#sessions.get(sessionKeyOf(botId, hostId)) === session) {
         this.#resetIdle(session);

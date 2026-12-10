@@ -22,6 +22,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   utimesSync,
@@ -136,6 +137,27 @@ console.log(
   `清单一致性检查通过（${instanceFields.length} 个实例字段，${declaredEnv.size} 个 env）`,
 );
 
+// Windows 上 PATH 里的 npm 是 npm.cmd，execFileSync 不经 shell 无法直接启动
+// （spawnSync npm ENOENT）。改为用 npm 自带的 npm-cli.js 经 process.execPath 执行，
+// 三端通用且不需要 shell。npm 不一定紧挨着 Node 可执行文件，因此依次检查 Node
+// 可执行文件所在目录及其上两级目录下的两种标准布局。
+const resolveNpmCli = () => {
+  const nodeDir = path.dirname(realpathSync(process.execPath));
+  const bases = [nodeDir, path.dirname(nodeDir), path.dirname(path.dirname(nodeDir))];
+  const candidates = [];
+  for (const base of bases) {
+    // Windows 官方安装包 / GitHub hosted toolcache：npm 与 node.exe 同目录。
+    candidates.push(path.join(base, 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+    // Unix：<prefix>/bin/node → <prefix>/lib/node_modules/npm/bin/npm-cli.js。
+    candidates.push(path.join(base, 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+  }
+  const found = candidates.find((candidate) => existsSync(candidate));
+  if (found === undefined) {
+    throw new Error(`找不到 npm-cli.js（相对 ${process.execPath}）：${candidates.join('，')}`);
+  }
+  return found;
+};
+
 // --- 2. marked + sanitize-html + esbuild -------------------------------------------
 mkdirSync(buildDir, { recursive: true });
 const packageVersion = (name) => {
@@ -153,8 +175,9 @@ if (!dependenciesReady) {
     JSON.stringify({ name: 'shiyanpai-post-build', private: true, version: '1.0.0' }, null, 2),
   );
   execFileSync(
-    'npm',
+    process.execPath,
     [
+      resolveNpmCli(),
       'install',
       '--omit=dev',
       '--no-audit',

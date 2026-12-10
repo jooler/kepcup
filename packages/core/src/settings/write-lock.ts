@@ -65,7 +65,8 @@ export class SettingsWriteLock {
         timedOut = true;
         reject(new AppError('TIMEOUT', '设置正在被其他操作写入，暂时无法保存，请稍后再试'));
       }, this.#waitMs);
-      timer.unref?.();
+      // 保持 ref：调用方在 await 这个超时。unref 的定时器在进程没有其它 ref 句柄时不会触发，
+      // 进程先退出，等锁上限失效。拿到锁（previous 落定）时即清掉，最多存活 waitMs。
       void previous.then(async () => {
         clearTimeout(timer);
         if (timedOut) {

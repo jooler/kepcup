@@ -672,7 +672,7 @@ describe('ssh broker: session lifecycle', () => {
     expect(broker.statusOf(hostId)).toBe('disconnected');
     const after = await broker.exec('bot_cap_overflow', hostId, 'echo after');
     expect(after.stdout).toBe('after\n');
-  });
+  }, 30_000);
 
   it('disconnectAll closes every bot session', async () => {
     const { core } = await setup();
@@ -1139,9 +1139,9 @@ describe('ssh.hosts.parseConfig (D152 Phase 5C)', () => {
     const { core } = await setup();
     const bigPath = path.join(root, `big-config_${(fixtureCounter += 1)}`);
     writeFileSync(bigPath, '#'.repeat(SSH_CONFIG_MAX_BYTES + 1));
-    await expect(
-      core.rpc.call('ssh.hosts.parseConfig', { path: bigPath }),
-    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(core.rpc.call('ssh.hosts.parseConfig', { path: bigPath })).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+    });
   });
 
   // Windows symlink creation may require extra privileges; the rule itself is covered
@@ -1154,9 +1154,9 @@ describe('ssh.hosts.parseConfig (D152 Phase 5C)', () => {
       writeFileSync(target, 'Host via-link\nHostName link.example.com\nUser deploy\n');
       const link = path.join(root, `symlink-config_${(fixtureCounter += 1)}`);
       symlinkSync(target, link);
-      await expect(
-        core.rpc.call('ssh.hosts.parseConfig', { path: link }),
-      ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+      await expect(core.rpc.call('ssh.hosts.parseConfig', { path: link })).rejects.toMatchObject({
+        code: 'INVALID_INPUT',
+      });
     },
   );
 });

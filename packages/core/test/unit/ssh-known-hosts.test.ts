@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import ssh2 from 'ssh2';
 import { createTestStack, type TestStack } from '@kepcup/testkit';
@@ -29,9 +29,24 @@ import { rawMain } from '../support/raw-db.js';
 
 const NOW = 1_700_000_000_000;
 
-function testKeyPair(): { privateKey: string; publicKey: string } {
-  const pair = ssh2.utils.generateKeyPairSync('ed25519');
-  return { privateKey: pair.private, publicKey: pair.public };
+/**
+ * 测试用 `ssh-ed25519` 公钥 blob（SSH wire format）。
+ *
+ * 不用 `ssh2.utils.generateKeyPairSync('ed25519')`：ssh2 1.17.0 生成 OpenSSH
+ * 私钥时会把公钥开头的 0x00 字节剥掉，公钥以 0x00 开头（约 1/256）时产出的
+ * 私钥会被 `parseKey` 判为 “Malformed OpenSSH private key”，测试随之偶发
+ * 失败（macOS CI）。这里用 node:crypto 生成密钥，并按固定 32 字节长度拼出
+ * wire format：`string "ssh-ed25519"` + `string <32-byte key>`。
+ */
+function testEd25519Blob(): Buffer {
+  const { publicKey } = generateKeyPairSync('ed25519');
+  const raw = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32);
+  const name = Buffer.from('ssh-ed25519', 'ascii');
+  const nameLen = Buffer.alloc(4);
+  nameLen.writeUInt32BE(name.length);
+  const keyLen = Buffer.alloc(4);
+  keyLen.writeUInt32BE(raw.length);
+  return Buffer.concat([nameLen, name, keyLen, raw]);
 }
 
 function keyBlobOf(privateKey: string): Buffer {
@@ -83,10 +98,7 @@ describe('host address normalization', () => {
 
 describe('host key fingerprint', () => {
   it('computes the OpenSSH SHA256 fingerprint from the public key blob', () => {
-    const pair = testKeyPair();
-    const parsed = ssh2.utils.parseKey(pair.privateKey);
-    if (parsed instanceof Error || Array.isArray(parsed)) throw new Error('test key unparsable');
-    const blob = parsed.getPublicSSH();
+    const blob = testEd25519Blob();
     const presented = describePresentedHostKey(blob);
     const expected = `SHA256:${createHash('sha256').update(blob).digest('base64').replace(/=+$/, '')}`;
     expect(presented.fingerprintSha256).toBe(expected);
@@ -187,9 +199,9 @@ describe('SshKnownHostsService', () => {
 
   it('verify: no pinned key → unverified with the presented key and no expectations', async () => {
     const host = seedHost();
-    const presented = describePresentedHostKey(keyBlobOf(testKeyPair().privateKey));
+    const presented = describePresentedHostKey(testEd25519Blob());
     const service = serviceFor(host, async () => presented);
-    const result = await service.verify(host.id, keyBlobOf(testKeyPair().privateKey));
+    const result = await service.verify(host.id, testEd25519Blob());
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.reason).toBe('unverified');
@@ -199,8 +211,8 @@ describe('SshKnownHostsService', () => {
 
   it('verify: matching pin → ok; different key of the same type → mismatch', async () => {
     const host = seedHost();
-    const pair = testKeyPair();
-    const presented = describePresentedHostKey(keyBlobOf(pair.privateKey));
+    const blob = testEd25519Blob();
+    const presented = describePresentedHostKey(blob);
     const service = serviceFor(host, async () => presented);
     await service.trust(
       host.id,
@@ -208,15 +220,15 @@ describe('SshKnownHostsService', () => {
       'user_pin',
     );
 
-    const matched = await service.verify(host.id, keyBlobOf(pair.privateKey));
+    const matched = await service.verify(host.id, blob);
     expect(matched).toEqual({
       ok: true,
       keyType: presented.keyType,
       fingerprintSha256: presented.fingerprintSha256,
     });
 
-    const other = describePresentedHostKey(keyBlobOf(testKeyPair().privateKey));
-    const mismatch = await service.verify(host.id, keyBlobOf(testKeyPair().privateKey));
+    const other = describePresentedHostKey(testEd25519Blob());
+    const mismatch = await service.verify(host.id, testEd25519Blob());
     expect(mismatch.ok).toBe(false);
     if (mismatch.ok) return;
     expect(mismatch.reason).toBe('mismatch');
@@ -232,8 +244,8 @@ describe('SshKnownHostsService', () => {
 
   it('trust: re-probes and refuses a fingerprint the host does not present', async () => {
     const host = seedHost();
-    const real = describePresentedHostKey(keyBlobOf(testKeyPair().privateKey));
-    const userSaw = describePresentedHostKey(keyBlobOf(testKeyPair().privateKey));
+    const real = describePresentedHostKey(testEd25519Blob());
+    const userSaw = describePresentedHostKey(testEd25519Blob());
     let probes = 0;
     const service = serviceFor(host, async () => {
       probes += 1;
@@ -254,8 +266,7 @@ describe('SshKnownHostsService', () => {
 
   it('trust user_pin writes the row, sets verified_at and lists without publicKey', async () => {
     const host = seedHost();
-    const pair = testKeyPair();
-    const blob = keyBlobOf(pair.privateKey);
+    const blob = testEd25519Blob();
     const presented = describePresentedHostKey(blob);
     const service = serviceFor(host, async () => presented);
     await service.trust(
@@ -285,7 +296,7 @@ describe('SshKnownHostsService', () => {
 
   it('trust user_pin refuses to overwrite a different key of the same type', async () => {
     const host = seedHost();
-    const first = describePresentedHostKey(keyBlobOf(testKeyPair().privateKey));
+    const first = describePresentedHostKey(testEd25519Blob());
     let probe = first;
     const service = serviceFor(host, async () => probe);
     await service.trust(
@@ -296,7 +307,7 @@ describe('SshKnownHostsService', () => {
 
     // Same algorithm, different key (server re-keyed): user_pin must not silently
     // replace it — that is the explicit replaceKey flow.
-    probe = describePresentedHostKey(keyBlobOf(testKeyPair().privateKey));
+    probe = describePresentedHostKey(testEd25519Blob());
     await expect(
       service.trust(
         host.id,
@@ -321,7 +332,7 @@ describe('SshKnownHostsService', () => {
 
   it('trust user_replaced deletes every old key type of the same host:port', async () => {
     const host = seedHost();
-    const oldBlob = keyBlobOf(testKeyPair().privateKey);
+    const oldBlob = testEd25519Blob();
     const oldPresented = describePresentedHostKey(oldBlob);
     const store = new SshHostsStore(stack.core.services.mainDb!);
     await store.upsertKey({
@@ -344,7 +355,7 @@ describe('SshKnownHostsService', () => {
       now: NOW,
     });
 
-    const newBlob = keyBlobOf(testKeyPair().privateKey);
+    const newBlob = testEd25519Blob();
     const newPresented = describePresentedHostKey(newBlob);
     const service = serviceFor(host, async () => newPresented);
     await service.trust(
@@ -364,7 +375,7 @@ describe('SshKnownHostsService', () => {
 
   it('keeps multiple key types at the same host:port (user_pin upserts only its own row)', async () => {
     const host = seedHost();
-    const firstBlob = keyBlobOf(testKeyPair().privateKey);
+    const firstBlob = testEd25519Blob();
     const first = describePresentedHostKey(firstBlob);
     const service = serviceFor(host, async () => first);
     await service.trust(
@@ -396,7 +407,7 @@ describe('SshKnownHostsService', () => {
 
   it('deleteForHost drops every pin', async () => {
     const host = seedHost();
-    const presented = describePresentedHostKey(keyBlobOf(testKeyPair().privateKey));
+    const presented = describePresentedHostKey(testEd25519Blob());
     const service = serviceFor(host, async () => presented);
     await service.trust(
       host.id,
@@ -408,11 +419,11 @@ describe('SshKnownHostsService', () => {
   });
 
   it('unknown / soft-deleted host → SSH_HOST_UNKNOWN', async () => {
-    const presented = describePresentedHostKey(keyBlobOf(testKeyPair().privateKey));
+    const presented = describePresentedHostKey(testEd25519Blob());
     const missing = seedHost();
     const service = serviceFor({ ...missing, id: 'ssh_other' }, async () => presented);
-    await expect(
-      service.verify(missing.id, keyBlobOf(testKeyPair().privateKey)),
-    ).rejects.toMatchObject({ code: 'SSH_HOST_UNKNOWN' });
+    await expect(service.verify(missing.id, testEd25519Blob())).rejects.toMatchObject({
+      code: 'SSH_HOST_UNKNOWN',
+    });
   });
 });

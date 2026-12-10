@@ -290,6 +290,14 @@ describe('sshFenceContainsSshDir (tree fence)', () => {
     expect(sshFenceContainsSshDir(path.join(home, '.ssh', 'id_rsa'), home)).toBe(false);
   });
 
+  it('refuses bare volume roots even when home is on another drive spelling', () => {
+    // Windows CI often puts TEMP on C: while the repo cwd is on D:; a bare `\`
+    // resolves to the cwd drive and would miss isInsidePath against home.
+    expect(sshFenceContainsSshDir('\\', home)).toBe(true);
+    expect(sshFenceContainsSshDir('C:\\', home)).toBe(true);
+    expect(sshFenceContainsSshDir('D:', home)).toBe(true);
+  });
+
   it('does not match siblings or unrelated narrow roots', () => {
     expect(sshFenceContainsSshDir(path.join(home, 'projects'), home)).toBe(false);
     expect(sshFenceContainsSshDir(path.join(home, '.ssh2'), home)).toBe(false);

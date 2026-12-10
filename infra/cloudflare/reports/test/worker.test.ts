@@ -5,6 +5,7 @@
  * logs, and the cron cleanup.
  */
 
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCleanup, bumpDailyCount } from '../src/db';
 import { utcDayOf } from '../src/dedupe';
@@ -37,6 +38,7 @@ import {
   seedReport,
   send,
   solvePow,
+  leadingZeroBitsOf,
   solvePowExactBits,
   type Res,
   type TestRig,
@@ -819,7 +821,14 @@ describe('proof-of-work enforcement (step 6.5, task 5A)', () => {
 
   it('a solution below the difficulty -> proof_invalid', async () => {
     const rig = powRig();
-    const built = makeProof(rig, { solution: 'not-a-real-solution' });
+    // 固定 nonce：sha256(`${n}:not-a-real-solution`) 只有 3 个前导零比特。
+    // 随机 nonce 约 1/256 会让这个弱解恰好满足难度 8，服务端返回 201（Windows CI 偶发）。
+    const weakSolution = 'not-a-real-solution';
+    const built = makeProof(rig, { n: '0'.repeat(32), solution: weakSolution });
+    const bits = leadingZeroBitsOf(
+      createHash('sha256').update(`${built.payload.n}:${weakSolution}`, 'utf8').digest(),
+    );
+    expect(bits).toBeLessThan(built.payload.d);
     const { res, body } = await postWithProof(rig.deps, cloneFixture(), built.proof);
     expect(res.status).toBe(400);
     expect(body).toEqual({ error: 'proof_invalid' });
