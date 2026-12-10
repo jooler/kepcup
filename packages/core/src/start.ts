@@ -105,6 +105,7 @@ import { ProjectsService } from './domain/projects.js';
 import { DelegationsService } from './domain/delegations.js';
 import { ProvidersService } from './domain/providers.js';
 import { AuditService } from './domain/audit.js';
+import { BotHomeService } from './domain/bot-home.js';
 import { GrantsService } from './permissions/grants.js';
 import { PermissionRevocations } from './permissions/revocations.js';
 import { BrowserProfilesService } from './browser/profiles.js';
@@ -740,6 +741,8 @@ export interface CoreServices {
   share: ShareIntakeService | null;
   /** Workdir runtime (P04): binding, leases, checkpoints, git remote. */
   workdirRuntime: WorkdirRuntime | null;
+  /** D154 Bot Home: path guard, lazy creation, info scan and clear. */
+  botHome: BotHomeService | null;
   /** D140-4: worktree isolation (create / apply / reap task trees). */
   worktrees: WorktreeService | null;
   /** P06 environment manager (null while locked / errored). */
@@ -1202,6 +1205,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     principalOps: null,
     share: null,
     workdirRuntime: null,
+    botHome: null,
     worktrees: null,
     environment: null,
     memory: null,
@@ -1635,6 +1639,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     });
     const providers = new ProvidersService({ settings, secrets, logger, media });
     const audit = new AuditService({ db: mainDb, clock });
+    // D154 Bot Home: filesystem owner of `bots/{botId}/home/`. Constructed as
+    // soon as runs / audit exist (gateway + approvals + Phase-4 RPC consume it).
+    const botHome = new BotHomeService({ paths, runs, audit, clock });
     // D73 runtime auth: McpService ← registry (OAuth server tokens), interactive flows → registry.
     const appRuntime = createAppRuntime({ apps, mcp, secrets, audit, logger, clock, events });
     // D73 P1: tool-definition lock for every MCP server + persistent app-tool grants. The lock
@@ -1864,6 +1871,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       conversations,
       bots,
       runs,
+      // D154: the Bot Home exemption of the unattended / bypass data-directory
+      // floor resolves the run's owning task through workdirRuntime, which is
+      // constructed below — the closure binds lazily.
+      owningTask: (identity) => workdirRuntime.owningTask(identity),
       secrets,
       permissionMode,
       publish: (event, payload) => events.emit(event as never, payload as never),
@@ -2195,6 +2206,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       unattended,
       permissionMode,
       workdirs: workdirRuntime,
+      // D154: Bot Home path guard (structurally typed; the gateway does not
+      // import the domain service).
+      botHome,
       environment: {
         toolchainPathPrefix: async (platform) => environment.toolchainPathPrefix(platform),
         toolchainsRoot: () => paths.toolchainsDir,
@@ -4852,6 +4866,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       events.emit('share.targets.changed', { reason: 'project' }),
     );
     services.workdirRuntime = workdirRuntime;
+    services.botHome = botHome;
     services.worktrees = worktrees;
     services.environment = environment;
     services.memory = memory;

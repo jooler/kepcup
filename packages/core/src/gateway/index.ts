@@ -8,6 +8,7 @@ import {
   BASH_TIMEOUT_DEFAULT_MS,
   EGRESS_TARGET_MAX_CHARS,
   TASK_AUTO_CLAIM_MAX,
+  WORKDIR_DEFAULT_PROTECT_RULES,
   type ApprovalDuration,
   type EgressChannel,
   type GrantDuration,
@@ -21,7 +22,13 @@ import { confinedCommandVerdict } from '../permissions/confined-command.js';
 import { childEnvFor } from '../sandbox/backend-srt.js';
 import { gitExemptionRisk } from '../permissions/git-config-risk.js';
 import type { SandboxBackend, SandboxExecResult, SandboxNetworkPolicy } from '../sandbox/types.js';
-import { expandTilde, workspacePathFor, type AppPaths } from '../infra/paths.js';
+import {
+  botHomePath,
+  canonicalPath,
+  expandTilde,
+  workspacePathFor,
+  type AppPaths,
+} from '../infra/paths.js';
 import type { AuditService } from '../domain/audit.js';
 import type { SecretsService } from '../domain/secrets.js';
 import type { RunIdentity } from '../agent/types.js';
@@ -31,7 +38,7 @@ import type { GrantsService } from '../permissions/grants.js';
 import type { AllowlistService } from '../permissions/allowlist.js';
 import type { UnattendedService } from '../permissions/unattended.js';
 import { gitRemoteGrantTarget, type GitRemoteGrants } from '../permissions/git-remote-grants.js';
-import type { WorkdirRuntime } from '../workdir/service.js';
+import { matchProtectRule, type WorkdirRuntime } from '../workdir/service.js';
 import { worktreeDirFor } from '../workdir/worktree.js';
 import type { TaskClaimRegistry } from '../workdir/claims.js';
 import type { McpToolDecision } from '../mcp/policy.js';
@@ -81,6 +88,13 @@ export interface GatewayDeps {
   permissionMode?: { isBypass(conversationId: string | null): Promise<boolean> };
   /** Workdir runtime (P04): binding lookups, write leases, policy input. */
   workdirs: WorkdirRuntime;
+  /**
+   * D154 Bot Home: path guard / lazy creation. Structurally typed (not the
+   * domain class) so the gateway never imports the domain layer; absent means
+   * every Bot Home path is refused fail-closed (unit harnesses predate it).
+   */
+  botHome?:
+    { assertPath(botId: string): { exists: boolean }; ensure(botId: string): string } | undefined;
   /** D123 §5: task runtime claims (shared registry; absent = no claim checks). */
   claims?: TaskClaimRegistry | undefined;
   /**
@@ -189,6 +203,18 @@ export type PathDecision =
        * never grantable, never raised as a card (`SSH_FENCE`).
        */
       sshFence?: true;
+      /**
+       * D154: the target lies in this bot's home and the home failed its path
+       * guard (symlink / realpath mismatch) — `BOT_HOME_INVALID`, never
+       * grantable, never falls through to the data-directory exception.
+       */
+      botHomeInvalid?: true;
+      /**
+       * D154: only a `cwd:'home'` write task may modify the Bot Home; this
+       * run (turn / read-only task / other cwd / its subagent) may not —
+       * `BOT_HOME_READ_ONLY`.
+       */
+      botHomeReadOnly?: true;
     };
 
 /**
@@ -223,6 +249,32 @@ export function isGitControlPath(p: string): boolean {
 
 /** Upper bound for the workspace link scan in `hasExternalHardlink`. */
 const HARDLINK_SCAN_ENTRY_CAP = 20_000;
+
+/**
+ * D154 §5.3: the Bot Home applies the workdir's default deny-read globs to
+ * reads **and** writes (a home must not hold credentials in either direction),
+ * and unlike a workdir it grants no template allowance: `.env.example` is
+ * denied too (the bot configures through non-sensitive names or the keystore).
+ */
+const BOT_HOME_PROTECT_RULES = {
+  denyRead: [...WORKDIR_DEFAULT_PROTECT_RULES.denyRead],
+  denyWrite: [...WORKDIR_DEFAULT_PROTECT_RULES.denyRead],
+};
+
+/** D154 §3.5: a non-home run may never write the Bot Home. */
+const BOT_HOME_READ_ONLY_TEXT =
+  "Bot 文件夹只允许在 cwd:'home' 的写任务里修改；要写请另派一个 home 任务";
+
+/** D154 §3.5: every unsafe path shape (guard failure) uses this text. */
+const BOT_HOME_INVALID_TEXT = 'Bot 文件夹路径不安全，拒绝操作';
+
+/** Run statuses after which an owning task no longer authorizes home writes. */
+const TERMINAL_TASK_STATUSES: ReadonlySet<string> = new Set([
+  'completed',
+  'failed',
+  'cancelled',
+  'interrupted',
+]);
 
 /**
  * True when `resolved` is a file with more directory entries referencing its
@@ -481,6 +533,57 @@ export class ToolGateway {
   }
 
   /**
+   * D154: creates this bot's home (0700) for a run that resolved `cwd = home`
+   * (read or write task — the sandbox needs a cwd). Phase-2 TaskHost calls it;
+   * `checkPath` / `resolveCwd` / turn runs never do, so a turn reading the home
+   * or `bots.home.info` does not create it. Guard failures keep their code.
+   */
+  ensureBotHome(identity: RunIdentity): string {
+    const botId = identity.botId;
+    if (botId === null) {
+      throw new AppError('PATH_OUT_OF_SCOPE', '当前执行没有 Bot 文件夹');
+    }
+    const botHome = this.#deps.botHome;
+    if (botHome === undefined) {
+      throw new AppError('BOT_HOME_INVALID', BOT_HOME_INVALID_TEXT);
+    }
+    return botHome.ensure(botId);
+  }
+
+  /**
+   * D154 §5.3: path-aware home write rule. Only the owning task may write its
+   * home, and only when it is a non-terminal `task` with `taskWrites === true`
+   * and `task_cwd` exactly the home (subagents resolve to their owning task).
+   * Every other run — turn, read-only task, a workdir / workspace task, any
+   * subagent of those — gets the refusal text (`BOT_HOME_READ_ONLY`).
+   *
+   * This is deliberately not part of `writeDenial`: that check is run-level
+   * (no path) and runs before every path branch; adding a cwd comparison there
+   * would refuse every workdir / workspace write.
+   */
+  async homeWriteDenial(identity: RunIdentity, resolvedPath: string): Promise<string | null> {
+    const botId = identity.botId;
+    if (botId === null) return BOT_HOME_READ_ONLY_TEXT;
+    const norm = (p: string) => normalizeForCompare(canonicalPath(p), this.#platform);
+    const home = norm(botHomePath(this.#deps.paths, botId));
+    if (!isInsidePath(norm(resolvedPath), home)) return BOT_HOME_READ_ONLY_TEXT;
+    const task =
+      typeof this.#deps.workdirs.owningTask === 'function'
+        ? await this.#deps.workdirs.owningTask(identity)
+        : null;
+    if (
+      task === null ||
+      task.loopType !== 'task' ||
+      task.taskWrites !== true ||
+      task.taskCwd === null ||
+      TERMINAL_TASK_STATUSES.has(task.status)
+    ) {
+      return BOT_HOME_READ_ONLY_TEXT;
+    }
+    return norm(task.taskCwd) === home ? null : BOT_HOME_READ_ONLY_TEXT;
+  }
+
+  /**
    * D75 §2.1 / §5.1: null when the identity may write, else the readable
    * reason. Only turns, tasks and the sub runs they own (`subagent`, resolved
    * to the owning run) can be read-only; the run lookup lives with the
@@ -649,19 +752,55 @@ export class ToolGateway {
     }
     const paths = this.#deps.paths;
     const expanded = expandTilde(inputPath);
-    // Relative paths resolve against the workdir when one is bound
-    // (docs/dev/04-agent-runtime.md "工具目录": 相对路径以 workdir 为基准);
-    // D140-4: a worktree task resolves them against its own tree.
+    // D154 §6.1: relative paths and command cwd follow the task's cwd. Order:
+    // a worktree task's own tree (D140-4) → the task's resolved `task_cwd`
+    // (workdir / home / workspace) → the bound workdir → the workspace (turn).
+    // `owningTask` is absent on older harness stubs; guard at runtime.
+    const taskWorktreePath = (await this.#deps.workdirs.taskWorktreePath?.(identity)) ?? null;
+    const owningTaskCwd =
+      taskWorktreePath === null && typeof this.#deps.workdirs.owningTask === 'function'
+        ? ((await this.#deps.workdirs.owningTask(identity))?.taskCwd ?? null)
+        : null;
     const base =
-      (await this.#deps.workdirs.taskWorktreePath?.(identity)) ??
+      taskWorktreePath ??
+      owningTaskCwd ??
       (await this.#deps.workdirs.boundWorkdir(identity.conversationId))?.path ??
       workspace;
     const absolute = path.isAbsolute(expanded)
       ? path.resolve(expanded)
       : path.resolve(base, expanded);
-    const resolved = resolveStandingPath(absolute);
 
     const norm = (p: string) => normalizeForCompare(p, this.#platform);
+    // D154 §5.3: lexical Bot Home guard BEFORE realpath. When the home itself
+    // is a symlink to wiki/ / another bot's home / outside the data home, the
+    // lexical path still names the home, so the guard fires instead of letting
+    // the resolved target take another branch. Only paths lexically inside
+    // this identity's home run the guard — never unrelated paths.
+    const botId = identity.botId;
+    const homePath = botId === null ? null : botHomePath(paths, botId);
+    if (botId !== null && homePath !== null && isInsidePath(norm(absolute), norm(homePath))) {
+      const botHome = this.#deps.botHome;
+      if (botHome === undefined) {
+        return {
+          kind: 'forbidden',
+          resolvedPath: absolute,
+          reason: BOT_HOME_INVALID_TEXT,
+          botHomeInvalid: true,
+        };
+      }
+      try {
+        botHome.assertPath(botId);
+      } catch (error) {
+        return {
+          kind: 'forbidden',
+          resolvedPath: absolute,
+          reason: error instanceof AppError ? error.message : BOT_HOME_INVALID_TEXT,
+          botHomeInvalid: true,
+        };
+      }
+    }
+    const resolved = resolveStandingPath(absolute);
+
     const resolvedNorm = norm(resolved);
     const workspaceNorm = norm(workspace);
 
@@ -695,7 +834,18 @@ export class ToolGateway {
     if (mode === 'write') {
       const denial = await this.writeDenial(identity);
       if (denial !== null) {
-        return { kind: 'forbidden', resolvedPath: resolved, reason: denial, readOnlyRun: true };
+        // D154 §12-3: a turn / read-only task writing the Bot Home surfaces
+        // BOT_HOME_READ_ONLY (the home semantics must not be swallowed by the
+        // generic RUN_READ_ONLY flag); the reason keeps the read-only text.
+        return {
+          kind: 'forbidden',
+          resolvedPath: resolved,
+          reason: denial,
+          readOnlyRun: true,
+          ...(homePath !== null && isInsidePath(resolvedNorm, norm(homePath))
+            ? { botHomeReadOnly: true as const }
+            : {}),
+        };
       }
       const outOfDomain =
         (await this.#deps.workdirs.writeOutOfDomain?.(identity, resolved)) ?? null;
@@ -725,6 +875,59 @@ export class ToolGateway {
         };
       }
       if (mode === 'write' && isGitControlPath(resolvedNorm)) {
+        return await this.#gitControlDecision(identity, resolved);
+      }
+      return { kind: 'allowed', resolvedPath: resolved };
+    }
+
+    // 1a. D154: this bot's home. Reads are open (the protect rules still
+    //     apply); writes only for a cwd:'home' write task and its subagents
+    //     (homeWriteDenial). Other bots' homes never reach this branch — the
+    //     path is not this identity's home, so it falls into the data-directory
+    //     red line below.
+    if (botId !== null && homePath !== null && isInsidePath(resolvedNorm, norm(homePath))) {
+      // The workdir template allowance does not apply to a home: re-testing in
+      // write mode catches `.env.example` & co. (the read pass re-opens them).
+      if (
+        matchProtectRule(BOT_HOME_PROTECT_RULES, homePath, resolved, mode) ||
+        matchProtectRule(BOT_HOME_PROTECT_RULES, homePath, resolved, 'write')
+      ) {
+        return {
+          kind: 'forbidden',
+          resolvedPath: resolved,
+          reason:
+            mode === 'read'
+              ? 'Bot 文件夹的敏感文件名保护禁止读取（凭据只放设置与 keystore）'
+              : 'Bot 文件夹的敏感文件名保护禁止写入（凭据只放设置与 keystore）',
+        };
+      }
+      if (mode === 'read') {
+        if (hasExternalHardlink(resolved, homePath)) {
+          return {
+            kind: 'forbidden',
+            resolvedPath: resolved,
+            reason: '目标文件存在 Bot 文件夹之外的硬链接',
+          };
+        }
+        return { kind: 'allowed', resolvedPath: resolved };
+      }
+      const homeDenial = await this.homeWriteDenial(identity, resolved);
+      if (homeDenial !== null) {
+        return {
+          kind: 'forbidden',
+          resolvedPath: resolved,
+          reason: homeDenial,
+          botHomeReadOnly: true,
+        };
+      }
+      if (hasExternalHardlink(resolved, homePath)) {
+        return {
+          kind: 'forbidden',
+          resolvedPath: resolved,
+          reason: '目标文件存在 Bot 文件夹之外的硬链接',
+        };
+      }
+      if (isGitControlPath(resolvedNorm)) {
         return await this.#gitControlDecision(identity, resolved);
       }
       return { kind: 'allowed', resolvedPath: resolved };
@@ -1063,6 +1266,14 @@ export class ToolGateway {
         // D152: the SSH fence is a hard, non-grantable denial with its own code
         // (never PATH_OUT_OF_SCOPE, so the model does not try request_access).
         if (decision.sshFence === true) throw new AppError('SSH_FENCE', decision.reason);
+        // D154: the home verdicts keep their own codes (never grantable); they
+        // win over the generic run-level / domain / claim flags.
+        if (decision.botHomeInvalid === true) {
+          throw new AppError('BOT_HOME_INVALID', `${decision.reason}：${item.path}`);
+        }
+        if (decision.botHomeReadOnly === true) {
+          throw new AppError('BOT_HOME_READ_ONLY', `${decision.reason}：${item.path}`);
+        }
         throw new AppError(
           decision.claimed === true
             ? 'WRITE_CLAIMED'
@@ -1378,6 +1589,13 @@ export class ToolGateway {
     // D75: a read-only run's commands get a read-only policy (sandbox) or are
     // limited to the read-only allowlist (confirm mode).
     const readOnlyReason = await this.writeDenial(identity);
+    // D154 §6.1: the writing task behind this run (a task, or the task a
+    // subagent belongs to). One read drives both the command cwd below and the
+    // Bot Home's sandbox writability (no second lookup).
+    const task =
+      typeof this.#deps.workdirs.owningTask === 'function'
+        ? await this.#deps.workdirs.owningTask(identity)
+        : null;
     // P12 routing: a bot with an active enhanced-sandbox skill runs through
     // the enhanced backend; its probe decides availability (the default
     // backend takes over when the enhanced one reports unavailable — the
@@ -1401,10 +1619,47 @@ export class ToolGateway {
     const workdir = await this.#deps.workdirs.policyInfo(identity);
     // D123: declared write domain (null when undeclared / whole cwd).
     const writeDomain = (await this.#deps.workdirs.writeDomain?.(identity)) ?? null;
-    // Bound conversation: commands default to the workdir directory and the
-    // sandbox permits listening on / reaching localhost (dev servers).
-    // D140-4: a worktree task runs its commands in its own tree.
-    const cwd = workdir !== null ? (workdir.cwd ?? workdir.path) : workspace;
+    // D154 §6.1: commands run in the task's resolved cwd (workdir / home /
+    // workspace; a worktree task's `task_cwd` is already its tree root). Turns
+    // and task rows without a cwd keep the historical workdir / workspace base.
+    const cwd = task?.taskCwd ?? (workdir !== null ? (workdir.cwd ?? workdir.path) : workspace);
+    // D154 §5.3: the policy's Bot Home is read-write only for a non-read-only
+    // write task whose cwd is the home (subagents resolve to their task); every
+    // other run sees it read-only. The policy itself skips a missing directory.
+    const botId = identity.botId;
+    const homePath = botId !== null ? botHomePath(this.#deps.paths, botId) : null;
+    const taskCwdIsHome =
+      homePath !== null &&
+      task !== null &&
+      typeof task.taskCwd === 'string' &&
+      normalizeForCompare(canonicalPath(task.taskCwd), this.#platform) ===
+        normalizeForCompare(canonicalPath(homePath), this.#platform);
+    const homeWritable = taskCwdIsHome && readOnlyReason === null && task?.taskWrites === true;
+    // Every run that puts the home into the sandbox policy must pass the path
+    // guard first: a home replaced by a symlink (to wiki/ / another bot's home /
+    // outside the data home) would otherwise be mounted as its target. A home
+    // task gets BOT_HOME_INVALID; any other run (turn / workdir / workspace
+    // task) keeps running with the home left under the data-directory deny —
+    // fail closed, never mount the link target — and records a warning. Without
+    // a BotHomeService (older harness stubs) the home is never mounted.
+    let policyBotHome: { path: string; writable: boolean } | undefined =
+      homePath !== null ? { path: homePath, writable: homeWritable } : undefined;
+    if (policyBotHome !== undefined && botId !== null) {
+      if (this.#deps.botHome === undefined) {
+        policyBotHome = undefined;
+      } else {
+        try {
+          this.#deps.botHome.assertPath(botId);
+        } catch (error) {
+          if (taskCwdIsHome) throw error;
+          this.#deps.logger.warn(
+            { botId },
+            'Bot home path guard failed; command policy runs without the home',
+          );
+          policyBotHome = undefined;
+        }
+      }
+    }
     // P06: installed toolchains join every command — sandbox policy env and
     // confirm-mode overlay use the same childEnvFor allowlist + overlay.
     const toolchainPrefix =
@@ -1510,6 +1765,9 @@ export class ToolGateway {
         paths: this.#deps.paths,
         workspacePath: workspace,
         network: effectiveNetwork,
+        // D154 §5.3: the Bot Home joins the policy as read-only or read-write
+        // depending on the run (the policy skips it when the directory is absent).
+        ...(policyBotHome !== undefined ? { botHome: policyBotHome } : {}),
         grants,
         workdir:
           workdir !== null
@@ -1756,13 +2014,20 @@ export class ToolGateway {
     // D140-4: the task's isolated tree is Bot-writable too.
     const worktree = (await this.#deps.workdirs.taskWorktreePath?.(identity)) ?? null;
     if (worktree !== null) roots.push(worktree, resolveStandingPath(worktree));
+    // D154: the Bot Home is writable by a `cwd:'home'` write task, so its
+    // PATH entries must never serve an exempt (confirm-mode) command either.
+    if (identity.botId !== null) {
+      const home = botHomePath(this.#deps.paths, identity.botId);
+      roots.push(home, resolveStandingPath(home));
+    }
     return [...new Set(roots)];
   }
 
   /**
    * `request_unsandboxed`: runs one command outside the sandbox after an
    * explicit per-command approval (never "always allow"). `cwd` must already
-   * be validated inside the workspace by the caller.
+   * be validated inside the run's working directory (workdir / home /
+   * workspace) by the caller.
    */
   async requestUnsandboxed(
     identity: RunIdentity,

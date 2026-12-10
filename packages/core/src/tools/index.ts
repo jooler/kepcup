@@ -9,8 +9,9 @@ import {
 } from '@kepcup/shared';
 import type { HostToolsProvider, ToolPolicy } from '../principal/types.js';
 import { detectSilenceControlTag } from '../agent/silence-control-tag.js';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync, existsSync } from 'node:fs';
 import path from 'node:path';
+import { canonicalPath } from '../infra/paths.js';
 import { truncateToBudget } from '../agent/tokens.js';
 import type { ToolOutputSpill } from '../agent/tool-output-spill.js';
 import {
@@ -25,6 +26,7 @@ import type { RunsService } from '../domain/runs.js';
 import type { SecretsService } from '../domain/secrets.js';
 import type { ToolGateway } from '../gateway/index.js';
 import type { SandboxNetworkPolicy } from '../sandbox/types.js';
+import { isInsidePath } from '../sandbox/sensitive-paths.js';
 import type { WorkdirRuntime } from '../workdir/service.js';
 import type { GitRemoteOperation } from '../workdir/git-remote.js';
 import { buildCodingTools } from './coding-tools.js';
@@ -97,6 +99,12 @@ export interface ResponseToolDeps {
   workspacePath: string;
   /** Bound workdir directory (null = none); base for relative paths + bash. */
   workdirPath: string | null;
+  /**
+   * D154: this run's resolved task cwd (workdir / home / workspace). When
+   * present it is the relative-path and command base; absent (turns) falls
+   * back to `workdirPath`, then `workspacePath`.
+   */
+  taskCwdPath?: string | null;
   /** Workdir runtime for lease / git remote tools (P04). */
   workdirs: WorkdirRuntime;
   network: SandboxNetworkPolicy;
@@ -1132,7 +1140,10 @@ export async function buildResponseTools(input: {
     parameters: Type.Object({
       command: Type.String({ description: '要在沙箱外执行的完整命令' }),
       cwd: Type.Optional(
-        Type.String({ description: '工作目录（必须在 workspace 内，默认 workspace）' }),
+        Type.String({
+          description:
+            '工作目录（必须位于本次任务的工作目录内：workdir / home / workspace；缺省为同一工作目录）',
+        }),
       ),
       reason: Type.String({ description: '执行原因，会展示给用户' }),
     }),
@@ -1144,19 +1155,33 @@ export async function buildResponseTools(input: {
           errorCode: 'INVALID_INPUT',
         };
       }
-      let cwd: string | undefined;
-      if (params.cwd !== undefined) {
-        const decision = await gateway.checkPath(identity, params.cwd, 'read');
-        const base = deps.workdirPath ?? deps.workspacePath;
-        if (decision.kind !== 'allowed' || !decision.resolvedPath.startsWith(base)) {
-          return {
-            ok: false,
-            content: 'cwd 必须位于当前 workdir 或 workspace 内',
-            errorCode: 'INVALID_INPUT',
-          };
-        }
-        cwd = decision.resolvedPath;
+      const base = canonicalPath(deps.taskCwdPath ?? deps.workdirPath ?? deps.workspacePath);
+      // D154 §6.1: the default cwd is the run's working root (a task's cwd,
+      // else the workdir / workspace) — not always the conversation workspace.
+      const target = params.cwd ?? base;
+      const decision = await gateway.checkPath(identity, target, 'read');
+      // D154: an unsafe Bot Home keeps its own code (same as the file tools /
+      // exec); every other forbidden shape keeps the generic INVALID_INPUT.
+      if (decision.kind === 'forbidden' && decision.botHomeInvalid === true) {
+        return { ok: false, content: decision.reason, errorCode: 'BOT_HOME_INVALID' };
       }
+      // Path containment, not a string prefix: `/x/home2` is not inside
+      // `/x/home`. The default cwd is validated the same way and must exist.
+      if (decision.kind !== 'allowed' || !isInsidePath(decision.resolvedPath, base)) {
+        return {
+          ok: false,
+          content: 'cwd 必须位于本次任务的工作目录（workdir / home / workspace）内',
+          errorCode: 'INVALID_INPUT',
+        };
+      }
+      if (!existsSync(decision.resolvedPath)) {
+        return {
+          ok: false,
+          content: `cwd 不存在：${decision.resolvedPath}`,
+          errorCode: 'INVALID_INPUT',
+        };
+      }
+      const cwd = decision.resolvedPath;
       try {
         const result = await gateway.requestUnsandboxed(identity, params.command, params.reason, {
           signal: ctx.signal,
@@ -1352,6 +1377,7 @@ export async function buildResponseTools(input: {
       gateway,
       workspacePath: deps.workspacePath,
       workdirPath: deps.workdirPath,
+      ...(deps.taskCwdPath !== undefined ? { taskCwdPath: deps.taskCwdPath } : {}),
       network: deps.network,
       secrets: deps.secrets,
       fsState: deps.fsState,
@@ -2055,6 +2081,7 @@ export function buildSubagentResearchTools(input: {
     | 'gateway'
     | 'workspacePath'
     | 'workdirPath'
+    | 'taskCwdPath'
     | 'network'
     | 'secrets'
     | 'fsState'
@@ -2076,6 +2103,7 @@ export function buildSubagentResearchTools(input: {
       gateway: input.deps.gateway,
       workspacePath: input.deps.workspacePath,
       workdirPath: input.deps.workdirPath,
+      ...(input.deps.taskCwdPath !== undefined ? { taskCwdPath: input.deps.taskCwdPath } : {}),
       network: input.deps.network,
       secrets: input.deps.secrets,
       fsState: input.deps.fsState,

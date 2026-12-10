@@ -53,6 +53,17 @@ export function expandTilde(p: string): string {
 }
 
 /**
+ * True when `candidate` equals `root` or lives underneath it (segment-wise:
+ * `/a/bc` is never inside `/a/b`). Pure string comparison — callers that need
+ * symlink safety canonicalize first.
+ */
+export function isInsidePath(candidate: string, root: string): boolean {
+  if (candidate === root) return true;
+  const rel = path.relative(root, candidate);
+  return rel.length > 0 && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+/**
  * Realpath of `target`, resolving the deepest existing ancestor when the
  * target itself does not exist yet. Canonicalizes away /var → /private/var
  * style symlinks so path comparisons are stable.

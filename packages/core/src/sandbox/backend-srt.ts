@@ -66,8 +66,17 @@ export function srtFilesystemFor(policy: SandboxPolicy): SandboxRuntimeConfig['f
     allowRead: [...policy.readOnly, ...policy.readWrite],
     allowWrite: policy.readWrite,
     // Read-wide counterweight (see the D140-2 note above): pin srt's home
-    // convenience write paths closed.
-    denyWrite: [path.join(home, '.npm', '_logs'), path.join(home, '.claude', 'debug')],
+    // convenience write paths closed. D154 policy-level write denies (the
+    // Bot Home protect names) ride on top. Only macOS srt enforces these
+    // glob entries: srt 0.0.78's `stripWriteGlobs` silently drops
+    // glob-containing denyWrite paths on Linux, so the Linux host srt,
+    // Lima/WSL/Podman guests keep the whole-directory ro/rw mode as their
+    // only guarantee (same residual risk as mount-style workdirs).
+    denyWrite: [
+      path.join(home, '.npm', '_logs'),
+      path.join(home, '.claude', 'debug'),
+      ...(policy.denyWrite ?? []),
+    ],
   };
 }
 

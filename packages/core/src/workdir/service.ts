@@ -37,7 +37,7 @@ import type { GrantsService } from '../permissions/grants.js';
 import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
-import { canonicalPath, workspacePathFor, type AppPaths } from '../infra/paths.js';
+import { canonicalPath, botHomePath, workspacePathFor, type AppPaths } from '../infra/paths.js';
 import type { CoreEventsMap } from '../start-types.js';
 
 export interface WorkdirRuntimeDeps {
@@ -322,8 +322,20 @@ export class WorkdirRuntime {
     return null;
   }
 
-  /** True when the run currently holds the given workdir's write lease. */
+  /**
+   * True when the run currently holds the given root's write lease. D154: a
+   * Bot Home is leased under the key `home:{botId}` (not the path), so the
+   * exact home path maps to that key; every other root keeps the path key.
+   */
   holdsLease(identity: RunIdentity, workdirPath: string): boolean {
+    if (identity.botId !== null) {
+      const home = canonicalPath(botHomePath(this.#deps.paths, identity.botId));
+      if (canonicalPath(workdirPath) === home) {
+        return (
+          this.#deps.leases.heldKey(identity.runId, [botHomeLeaseKey(identity.botId)]) !== null
+        );
+      }
+    }
     return this.#deps.leases.heldKey(identity.runId, [workdirPath]) !== null;
   }
 
@@ -1393,6 +1405,16 @@ export class WorkdirRuntime {
         );
       }
       return { key: keyOf(workdir.path), workdir };
+    }
+    // D154 §6.3: this bot's home (`home:{botId}`). Shared vs exclusive is the
+    // caller's decision (built-in engine = shared, external agent = exclusive);
+    // this only maps the path to its key. The key is not a path, so it never
+    // collides with workdir / grant keys in leaseKeysConflict.
+    if (identity.botId !== null) {
+      const home = canonicalPath(botHomePath(this.#deps.paths, identity.botId));
+      if (isInsidePath(canonicalPath(resolvedPath), home)) {
+        return { key: keyOf(botHomeLeaseKey(identity.botId)), workdir: null };
+      }
     }
     // D75 §5.2: the identity's own workspace (realpath-normalized on both
     // sides; the data home is canonical already, the workspace may not exist).

@@ -5,7 +5,7 @@ import type { AppPaths } from '../infra/paths.js';
 import { sensitivePaths, readOnlyRoots } from './sensitive-paths.js';
 import type { SandboxNetworkPolicy, SandboxPolicy } from './types.js';
 import { expressibleDomainDirs } from '../workdir/domains.js';
-import { WORKTREE_DIR_NAME, type Grant } from '@kepcup/shared';
+import { WORKDIR_DEFAULT_PROTECT_RULES, WORKTREE_DIR_NAME, type Grant } from '@kepcup/shared';
 
 export interface PolicyWorkdir {
   /** Canonical workdir directory. */
@@ -39,6 +39,14 @@ export interface PolicyInput {
   /** The executing bot's workspace; created before the policy is built. */
   workspacePath: string;
   network: SandboxNetworkPolicy;
+  /**
+   * D154: the executing bot's Bot Home (`bots/{id}/home`). The caller passes
+   * the canonical path — the policy never derives it. `writable` is true only
+   * for a write task whose cwd is the home (and a run that is not read-only);
+   * every other run sees the home read-only. The home is added to the policy
+   * only when the directory already exists (the caller creates it lazily).
+   */
+  botHome?: { path: string; writable: boolean };
   /** Active grants of the executing bot in the current conversation (P03). */
   grants?: Grant[];
   /** The conversation's bound workdir (P04). */
@@ -98,6 +106,11 @@ export interface PolicyInput {
  * removed from `denyRead`. The bound workdir is read-only without the write
  * lease and read-write with it; its protect-rule globs stay denied inside
  * (srt resolves leaf-shaped globs against directory allows, last match wins).
+ * D154: the Bot Home follows the same shape — read-write only for a
+ * `cwd:'home'` write task, read-only for every other run — and re-applies
+ * the default protect-name globs to reads and to writes where the backend
+ * can express them (macOS srt; see the Bot Home block below for the Linux /
+ * mount-backend limits).
  */
 export function buildSandboxPolicy(input: PolicyInput): SandboxPolicy {
   const { platform, paths, workspacePath, network } = input;
@@ -120,6 +133,13 @@ export function buildSandboxPolicy(input: PolicyInput): SandboxPolicy {
   const readOnlyRun = input.readOnlyRun === true;
   const readWrite = readOnlyRun ? [...cacheDirs] : [workspacePath, ...cacheDirs];
   const readOnly = readOnlyRoots(platform);
+  // D154: the Bot Home joins the policy only once it exists. Naming a path
+  // the caller has not created yet would make the backend deny/mount rules
+  // point at nothing (and the caller deliberately creates it late: turns and
+  // `info` must not create it). The caller passes the canonical path.
+  const botHome =
+    input.botHome !== undefined && existsSync(input.botHome.path) ? input.botHome : null;
+  const botHomePath = botHome?.path ?? null;
   if (readOnlyRun) readOnly.push(workspacePath);
   // D123: a declared write domain narrows what commands may write. Only the
   // expressible forms are applied; the rest keeps the whole root (DEV noted).
@@ -238,13 +258,55 @@ export function buildSandboxPolicy(input: PolicyInput): SandboxPolicy {
   }
 
   for (const grant of input.grants ?? []) {
-    if (grant.access === 'write' && !readOnlyRun) readWrite.push(grant.path);
+    // D154: a grant inside the Bot Home must never upgrade the home to
+    // writable — home write access is decided by `botHome.writable` alone.
+    // Such a grant is demoted to read-only, and it does not strip the home's
+    // protect globs below (a grant at the home root would otherwise cover
+    // every denied name inside it).
+    const insideBotHome = botHomePath !== null && rootContains(botHomePath, grant.path);
+    if (grant.access === 'write' && !readOnlyRun && !insideBotHome) readWrite.push(grant.path);
     else readOnly.push(grant.path);
+    if (insideBotHome) continue;
     // A granted sensitive location is no longer wholesale denied; srt's
     // read model is deny-then-allow, so the allow entry above re-exposes it.
     denyRead = denyRead.filter(
       (denied) => !(denied === grant.path || isAncestor(grant.path, denied)),
     );
+  }
+
+  // D154: the Bot Home. A `cwd:'home'` write task (and only such a task) gets
+  // the home read-write; conversation turns, workdir / workspace tasks and
+  // read-only runs get it read-only. The home lives under the denied data
+  // home; the allow entry above re-opens exactly this subtree (srt's read
+  // model is deny-then-allow, last match wins) while every other bot's home
+  // stays behind the `paths.home` red line below.
+  let botHomeDenyWrite: string[] = [];
+  if (botHome !== null) {
+    const writableHome = !readOnlyRun && botHome.writable;
+    pushUnique(writableHome ? readWrite : readOnly, botHome.path);
+    // Defensive: a deny entry equal to or below the home would cancel the
+    // allow above. `paths.home` is an ANCESTOR (kept — it is the data-home
+    // red line) and nothing in this builder produces a nested entry today.
+    denyRead = denyRead.filter((denied) => !rootContains(botHome.path, denied));
+    // Sensitive names inside the home are denied for reads AND (where the
+    // backend can express it) writes. The built-in workdir protect list is
+    // the source for both sides; write protection needs the separate
+    // `denyWrite` list because srt judges reads and writes independently.
+    // Enforcement reality (srt 0.0.78): READ globs are expanded at command
+    // build and work on macOS and Linux. WRITE globs work ONLY on the macOS
+    // host srt — on Linux srt's `stripWriteGlobs` silently drops every
+    // denyWrite entry that still contains glob characters, so the Linux host
+    // srt, Lima's Linux VM, WSL and Podman guarantee only the home
+    // directory's whole ro/rw mode. That is the same mount-style residual
+    // risk documented for workdirs (docs/design/67-bot-home.md §5.3); the
+    // gateway's file-tool denial of sensitive names is independent and still
+    // applies. The list is emitted regardless because macOS consumes it.
+    // Unlike the workdir there is NO `.env.example` template re-open — an
+    // explicit D154 decision: templates are not a credential exception
+    // inside the Bot Home (bots use non-sensitive names or the keystore).
+    const protectGlobs = botHomeProtectGlobs(botHome.path);
+    for (const glob of protectGlobs) pushUnique(denyRead, glob);
+    botHomeDenyWrite = protectGlobs;
   }
 
   const env: Record<string, string> = {
@@ -274,13 +336,40 @@ export function buildSandboxPolicy(input: PolicyInput): SandboxPolicy {
     // never-grantable red line), the sensitive credential locations and the
     // workdir protect globs pushed above. srt's read model is allow-by-
     // default with deny-then-allow carve-outs (last match wins), so entries
-    // re-exposed via readWrite/readOnly (grants, the workdir) are removed
-    // from this list above. The write side is byte-for-byte unchanged — see
-    // srtFilesystemFor (backend-srt.ts) for the pinned default write paths.
+    // re-exposed via readWrite/readOnly (grants, the workdir, the Bot Home)
+    // are removed from this list above. The write side is unchanged except
+    // for the D154 Bot Home protect names; those entries take effect only on
+    // the macOS host srt (Linux `stripWriteGlobs` drops the glob entries).
+    // See srtFilesystemFor (backend-srt.ts) for the pinned default write
+    // paths.
     denyRead,
+    // D154: only the Bot Home contributes per-file write denies. The list is
+    // kept for the macOS host srt, which enforces denyWrite globs; Linux srt
+    // strips glob entries (see the Bot Home block above), so there the home's
+    // directory mode remains the guarantee.
+    ...(botHomeDenyWrite.length > 0 ? { denyWrite: botHomeDenyWrite } : {}),
     network,
     env,
   };
+}
+
+/**
+ * D154: the built-in sensitive-name globs of the Bot Home, anchored at the
+ * home root exactly like the workdir protect rules (workdir/service.ts
+ * `denyReadGlobs`): a pattern without a slash also gets the `**` spelling so
+ * it matches at any depth. The same list feeds both denyRead and denyWrite
+ * (write enforcement is macOS-only; see the Bot Home block for the Linux /
+ * mount-backend limits and the template decision).
+ */
+function botHomeProtectGlobs(root: string): string[] {
+  const globs: string[] = [];
+  for (const pattern of WORKDIR_DEFAULT_PROTECT_RULES.denyRead) {
+    globs.push(`${root}/${pattern}`);
+    // Slash-less patterns match the file name at any depth; the literal
+    // first entry above already covers the top level.
+    if (!pattern.includes('/')) globs.push(`${root}/**/${pattern}`);
+  }
+  return globs;
 }
 
 /** True when `root` equals or contains `candidate` (both canonical). */

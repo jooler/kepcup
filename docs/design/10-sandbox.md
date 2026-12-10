@@ -40,9 +40,9 @@
 | `.git/config`、`.git/hooks`、shell 配置文件 | 不可写（`srt` 内置规则） |
 
 - 读侧 = 整机减清单：`denyRead` 只含应用数据目录（红线）、敏感凭证清单、workdir 保护规则 globs 与 `.worktree/` 内部目录（D140-4，worktree 任务自己的树精确重开）；不再整目录禁读用户主目录。
-- **Bot Home（D154）**：位于应用数据目录内，按 deny-then-allow 精确重开本 Bot 的 `bots/{id}/home/`；其他 Bot 的 home 仍被数据目录红线拒绝。`cwd:'home'` 的写任务加入 `readWrite`，其余 run 加入 `readOnly`；srt 与 Lima 内 srt 可对 home 内的敏感文件名 glob 重新 deny，**WSL / Podman 是整目录挂载，逐文件 glob 不适用**（只保证 home 整体只读 / 读写）。Lima 是 `~` 同径挂载 + VM 内 srt，WSL / Podman 的挂载计划从策略推导；必须逐一验证，不允许只支持 srt 的隐性降级。
-- 写侧逐字节不变：读宽后 `srt` 会自动放开其默认便利写路径（`~/.npm/_logs`、`~/.claude/debug`，见 `srtFilesystemFor` 的显式 `denyWrite`），已全部锁死；「本机其他位置写入需授权」不变。
-- 增强后端：Lima 在 VM 内跑同一套 srt 规则（home 同径挂载，读宽同样生效）；**Podman / WSL 是挂载式，宿主 home 不进 guest，读宽不适用**，行为不变。
+- **Bot Home（D154）**：位于应用数据目录内，按 deny-then-allow 精确重开本 Bot 的 `bots/{id}/home/`；其他 Bot 的 home 仍被数据目录红线拒绝。`cwd:'home'` 的写任务加入 `readWrite`，其余 run 加入 `readOnly`。home 内的敏感文件名 glob：**读侧在 srt（macOS / Linux）生效；写侧逐文件 glob 只有 macOS 宿主 srt 生效**（srt 0.0.78 在 Linux 上丢弃 glob 形式的 `denyWrite`）。**WSL / Podman 是整目录挂载，Lima 是 `~` 同径挂载 + Linux VM 内 srt**——这三类后端只保证 home 整体只读 / 读写，逐文件敏感名保护不适用。Lima 的挂载计划与 WSL / Podman 的策略推导必须逐一验证，不允许只支持 srt 的隐性降级。
+- 写侧：除 D154 Bot Home 的 protect names（仅 macOS 宿主 srt 生效）外逐字节不变。读宽后 `srt` 会自动放开其默认便利写路径（`~/.npm/_logs`、`~/.claude/debug`，见 `srtFilesystemFor` 的显式 `denyWrite`），已全部锁死；「本机其他位置写入需授权」不变。
+- 增强后端：Lima 在 VM 内跑同一套 srt 规则（home 同径挂载，读宽同样生效；写侧逐文件 glob 在 Linux VM 内不生效，见上）；**Podman / WSL 是挂载式，宿主 home 不进 guest，读宽不适用**，行为不变。
 
 ### worktree 双根（D140-4 修订）
 

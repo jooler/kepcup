@@ -121,7 +121,7 @@ Bot Home 是 **Bot 级**目录，不是“按用户 / 按项目”的目录。�
   - `cwd: 'home'` 的写任务：home 加入 `readWrite`；
   - 其他任务 / 只读任务 / 对话轮：home 加入 `readOnly`；
   - `denyRead` 里的数据目录条目按 home 重开（deny-then-allow），与 workspace / toolchains / skills 同款；
-  - home 内重新 deny 默认敏感文件名 glob（`.env*`、`*.pem`、`*.key` 等），srt / Lima 内 srt 生效；**WSL / Podman 是整目录挂载，逐文件 glob 不适用**——只能保证 home 整体只读 / 读写，敏感文件名保护与 workdir 的既有挂载式残余风险一致，文档与验收按实际能力写，不要承诺“挂载后端也读不到”。
+  - home 内重新 deny 默认敏感文件名 glob（`.env*`、`*.pem`、`*.key` 等）。**读侧逐文件 glob 在 srt（macOS / Linux）生效；写侧逐文件 glob 只有 macOS 宿主 srt 生效**（srt 0.0.78 在 Linux 上丢弃 glob 形式的 `denyWrite`）。**WSL / Podman 是整目录挂载，Lima 是 `~` 同径挂载 + Linux VM 内 srt**——这三类后端只能保证 home 整体只读 / 读写，逐文件敏感名保护不适用；与 workdir 的既有挂载式残余风险一致，文档与验收按实际能力写，不要承诺“挂载后端也读不到”。
 - 后端覆盖：srt、WSL2、Lima、Podman 都要验证 home 的可读 / 可写语义。Lima 是 `~` 同径挂载 + VM 内 srt（不是从策略推导挂载）；WSL / Podman 的挂载计划从策略推导。不允许“只支持 srt”的隐性降级。
 - 外部智能体（ACP）：
   - `isolationFor` 的 `allowRead` 恒包含本 Bot Home；`AgentIsolation` **没有 `allowWrite` 字段**，写语义靠 `denyWrite` 与 cwd：
@@ -304,7 +304,7 @@ Bot 的全局提示词必须按 D154 整体适配，不能只在工具描述里�
 1. **创建时机**：新建 Bot 的对话轮 / `bots.home.info` 不创建 home；首个解析出 `cwd = Bot Home` 的任务（读或写）或首个 home 写入创建 `{dataHome}/bots/{id}/home/`，权限 0700，任务 cwd = home。
 2. 对话绑定 workdir 后，普通任务省略 `cwd` 默认 workdir；**后台写任务省略 `cwd` 仍默认 home**；`cwd: 'home'` 的任务在 home 执行并可写；`cwd: 'workspace'` 的任务在对话 workspace 执行，且相对路径基准是 workspace 而不是 workdir。
 3. 对话轮 / 只读任务读 home 成功、写 home 被拒并返回 `BOT_HOME_READ_ONLY`；workdir / workspace 任务写 home 同样被拒；其他 Bot 读写均被拒。
-4. 沙箱内 `cwd: 'home'` 的写任务可以创建 / 修改文件；其他任务对 home 只读；srt / WSL / Lima / Podman 至少各有一个策略测试；WSL / Podman 的逐文件敏感名 glob 限制如实记录。
+4. 沙箱内 `cwd: 'home'` 的写任务可以创建 / 修改文件；其他任务对 home 只读；srt / WSL / Lima / Podman 至少各有一个策略测试；WSL / Podman / Lima（Linux VM 内 srt）的逐文件敏感名 glob 限制如实记录（读侧 srt 生效；写侧逐文件仅 macOS 宿主 srt 生效）。
 5. 外部智能体任务 `cwd: 'home'` 可写 home；`cwd: 'workdir'` / `'workspace'` 时写 home 被拒 / 走确认卡，不静默放行；`isolationFor` 的 `allowRead` 含 home、`denyWrite` 按 cwd 正确覆盖。
 6. 后台写任务默认 home（**即使绑定 workdir**）；显式 workspace 允许；workdir / worktree / glob 写域被拒；重试按 §6.2（home / workspace 沿用，workdir 旧行 `INVALID_INPUT`）。
 7. 两个**内置** home 写任务写不同文件可并行；写同一文件第二个得到 `WRITE_CLAIMED`；**外部智能体** home 任务与其他 home 任务串行（独占 `home:{botId}`）。

@@ -31,7 +31,13 @@ import {
 } from '@kepcup/shared';
 import path from 'node:path';
 import { AppError, newId } from '@kepcup/shared';
-import { canonicalPath, expandTilde, workspacePathFor, type AppPaths } from '../infra/paths.js';
+import {
+  canonicalPath,
+  botHomePath,
+  expandTilde,
+  workspacePathFor,
+  type AppPaths,
+} from '../infra/paths.js';
 import { neutralizeUntrusted } from '../infra/data-boundary.js';
 import { sshHostAddress } from '../tools/ssh-tools.js';
 import { literalCommandSegments, optionValuePath } from './allowlist-match.js';
@@ -121,6 +127,13 @@ export interface ApprovalsDeps {
   conversations: ConversationsService;
   bots: BotsService;
   runs: RunsService;
+  /**
+   * D154: the non-terminal writing task behind a run (a task, or the task a
+   * subagent belongs to). Drives the Bot Home exemption of the unattended
+   * data-directory floor: only a task whose `task_cwd` IS the home may touch
+   * it with an unsandboxed command. Absent = no home exemption (fail-closed).
+   */
+  owningTask?(identity: RunIdentity): Promise<Run | null>;
   secrets: SecretsService;
   /**
    * 对话级权限级别（manual / auto / bypass）。`bypass` 自动决定无人值守决定
@@ -638,6 +651,18 @@ export class ApprovalsService {
       typeof payload['cwd'] === 'string' && payload['cwd'].length > 0
         ? payload['cwd']
         : (workspace ?? this.#deps.homeDir);
+    // D154 §5.3: the Bot Home joins the floor exemption only when the owning
+    // task writes it (`task_cwd` IS the home, canonical comparison). Workdir /
+    // workspace tasks and turns keep the data-directory floor for home paths.
+    const homeExempt: string[] = [];
+    if (identity.botId !== null && this.#deps.owningTask !== undefined) {
+      const task = await this.#deps.owningTask(identity);
+      if (task !== null && task.taskCwd !== null) {
+        const home = botHomePath(this.#deps.paths, identity.botId);
+        if (canonicalPath(task.taskCwd) === canonicalPath(home)) homeExempt.push(home);
+      }
+    }
+    const exemptDirs: string[] = [...(workspace !== null ? [workspace] : []), ...homeExempt];
     // The app-data-directory floor, judged by the same token analysis the
     // execution guard uses（cwd 相对路径、`~` / `$HOME` / `%USERPROFILE%` 展开）。
     const touchesDataDir =
@@ -646,7 +671,7 @@ export class ApprovalsService {
         cwd: commandCwd,
         homeDir: this.#deps.homeDir,
         dataHome: this.#deps.paths.home,
-        exemptDirs: workspace !== null ? [workspace] : [],
+        exemptDirs,
       });
     // git_remote (P04): the command text and the cwd (the workdir path) both
     // go through the same floor — a data-directory reference in a remote URL
@@ -683,7 +708,8 @@ export class ApprovalsService {
           this.#deps.paths.home,
           this.#deps.homeDir,
           process.platform,
-          workspace !== null ? [workspace] : [],
+          exemptDirs,
+          homeExempt,
         ));
     // mcp_tool（W5，D65 修订；todo/borrowings-from-personal-agents.md W5
     // 设计 4，已定「自动豁免」）：无人值守下 MCP 工具调用**所有风险档**
@@ -2190,6 +2216,14 @@ export function agentToolTouchesDataDir(
    * not become deletable through a command). Defaults to `exemptDirs`.
    */
   commandExemptDirs?: readonly string[],
+  /**
+   * D154: extra directories whose *locations* stay allowed on top of the
+   * payload's own `exemptDirs` (the permission bridge fills those). Only the
+   * Bot Home of a `cwd:'home'` task is passed here. It also exempts the
+   * payload's `cwd` — intentional for a home task, whose command runs in the
+   * home it is allowed to write.
+   */
+  locationExemptDirs?: readonly string[],
 ): boolean {
   const strings = (value: unknown): string[] =>
     Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
@@ -2198,7 +2232,7 @@ export function agentToolTouchesDataDir(
     const posix = path.posix.normalize(p.replaceAll('\\', '/'));
     return fold ? posix.toLowerCase() : posix;
   };
-  const exempt = strings(payload['exemptDirs']).map(norm);
+  const exempt = [...strings(payload['exemptDirs']), ...(locationExemptDirs ?? [])].map(norm);
   const home = norm(dataHome);
   const outsideExempt = (candidate: string) =>
     isInsidePath(candidate, home) && !exempt.some((dir) => isInsidePath(candidate, dir));

@@ -479,10 +479,18 @@ export function botHomePath(paths: AppPaths, botId: string): string {
 
 ### Phase 1
 
-- 状态：待开始
-- Commit：
+- 状态：完成（2026-12-11）
+- Commit：`feat(core): D154 Bot Home 访问控制与沙箱策略`
 - 测试：
+  - 定向 16 文件 / 308 例通过（bot-home-service / gateway-bot-home / workdir-home-lease / approvals-bot-home / sandbox-policy-bot-home / paths / workdir-lease / gateway-check-path / gateway-read-only / coding-tools-wrap / permission-bridge / policy / wsl-mounts / lima-setup / workspace-lease / approvals）
+  - `pnpm --filter @kepcup/core typecheck`（通过）
 - 决策 / 偏差：
+  - 相对路径基准（coding-tools / bash / `request_unsandboxed` / `gateway.exec` 的 task cwd）并入本阶段，避免「网关用了 task cwd、工具仍用 workdir」的半套语义；Phase 2 只补 `start_task` / TaskHost / 默认 / retry / cwdKind / ACP。
+  - Bot Home 的 `.env.example` 与其它 `.env*` 一样读写拒绝（不用 workdir 的模板放行）；凭据只走设置 / keystore。
+  - 沙箱敏感名能力如实：读侧 glob 在 srt（macOS / Linux）生效；写侧逐文件 glob 仅 macOS 宿主 srt 生效（srt 0.0.78 在 Linux 丢弃 glob 形式的 `denyWrite`）；Lima / WSL / Podman 只有整目录 ro/rw。设计 67 §5.3 / §12-4 与设计 10 已同步。
+  - `ensureBotHome` 仅由任务启动路径调用（Phase 2 接 orchestrator `#startTask`），`checkPath` / `resolveCwd` / 对话轮不创建。
+  - `holdsLease` 增加 home 分支；`isInsidePath` 下沉到 `infra/paths.ts`，消除 domain → sandbox 反向依赖。
+- 遗留：无（team-server method-policy 见 Phase 0 遗留）。
 
 ### Phase 2
 

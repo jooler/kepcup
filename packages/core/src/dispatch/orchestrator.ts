@@ -5996,6 +5996,10 @@ export class Orchestrator {
             : workdir !== null && workdir.status === 'available'
               ? workdir.path
               : null,
+        // D154: a task's relative paths / command base follow its resolved
+        // task_cwd (workdir / home / workspace); a turn has none (workdir,
+        // then workspace).
+        taskCwdPath: exec.kind === 'task' ? exec.task.taskCwd : null,
         workdirs: this.#deps.workdirs,
         network,
         fsState: this.#fsState,
@@ -6210,6 +6214,8 @@ export class Orchestrator {
                         : workdir !== null && workdir.status === 'available'
                           ? workdir.path
                           : null,
+                    // D154: the sub run inherits the parent run's task cwd.
+                    taskCwdPath: exec.kind === 'task' ? exec.task.taskCwd : null,
                     network,
                     secrets: this.#deps.secrets,
                     fsState: this.#fsState,
