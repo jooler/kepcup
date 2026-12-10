@@ -298,6 +298,7 @@ import { EpisodesService } from './episodes.js';
 import { createInterimTexts, formatNarrationText } from './interim-texts.js';
 import { computeSpeechRunMetrics } from './speech-metrics.js';
 import { artifactNameKey, needsFinalReply } from './final-reply.js';
+import { detectSilenceControlTag } from './silence-control-tag.js';
 import { ensureShareAttachmentCopy } from '../share/materialize.js';
 import { ProjectTurnCoordinator, type ProjectRoundEnd } from './project-turn.js';
 import { judgeContinuation, prefetchReplyTargets } from './dispatcher.js';
@@ -7183,10 +7184,34 @@ export class Orchestrator {
       const pendingArtifacts = artifacts.filter((artifact) => !shownPaths.has(artifact.path));
       // 最终回复在 run 结算时一次性落库。带工具调用的文字是状态行，不在这里去重。
       const visibleText = outcome.finalText;
+      // 模型偶尔不调用 skip_reply，而是把「保持静默」写成整段正文控制标记
+      // （`<skip_reply>…</skip_reply>`）。整段只是一个标记时按 skip_reply 处理：
+      // 不落可见消息、不产文本结果，run 仍结算为 completed。正文里合法引用
+      // 该标记的（讨论、示例、混写）原样保留，见 detectSilenceControlTag。
+      // 必答回合（routed / lead_fallback）没有 skip_reply 工具，但它的最终文本
+      // 为空时同样不落消息（needsFinalReply）：标签整段按静默处理与空文本同义，
+      // 不发标签本身。
+      const silenceTag =
+        outcome.skipReply || visibleText.trim().length === 0
+          ? null
+          : detectSilenceControlTag(visibleText);
+      if (silenceTag !== null) {
+        this.#deps.logger.info(
+          {
+            event: 'final_text_control_tag',
+            runId,
+            loopType,
+            tag: silenceTag.tag,
+            chars: silenceTag.chars,
+          },
+          'final text is only a control tag; treated as skip_reply',
+        );
+      }
+      const skipReply = outcome.skipReply || silenceTag !== null;
       // skip_reply 时只有在还存在「消息里没露过面」的文件时才补一条纯文件卡
       // 消息；只发了附件的情况附件气泡已可见，不再多一条空气泡。
       const finalReplyNeeded = needsFinalReply({
-        skipReply: outcome.skipReply,
+        skipReply,
         text: visibleText,
         pendingArtifacts,
         outputAttachmentNames,
@@ -7198,7 +7223,7 @@ export class Orchestrator {
         !isTask &&
         backgroundRun &&
         outcome.status === 'completed' &&
-        !outcome.skipReply &&
+        !skipReply &&
         visibleText.trim().length > 0
       ) {
         this.#deps.logger.info(
@@ -7217,7 +7242,7 @@ export class Orchestrator {
         // 文件卡不能随 skip_reply 一起丢；附件气泡已露过面的文件不再重复补空气泡。
         finalReplyNeeded
       ) {
-        const replyText = outcome.skipReply ? '' : visibleText;
+        const replyText = skipReply ? '' : visibleText;
         // 没有正文（纯附件）时不解析 @：否则会为一条没有正文的消息多投递一次。
         const resolvedMentions =
           isTask || replyText.trim().length === 0
@@ -7298,7 +7323,7 @@ export class Orchestrator {
       let settleSetup: SetupRequirement | undefined;
       // skip_reply → an empty result (no wake, §3.3).
       let settleResult: string | undefined =
-        outcome.status === 'completed' && !outcome.skipReply ? outcome.finalText.trim() : undefined;
+        outcome.status === 'completed' && !skipReply ? outcome.finalText.trim() : undefined;
       let failedSetup = false;
       if (setupHit.requirement !== null && outcome.status !== 'completed') {
         this.#commitStepUp(batch.conversationId, setupHit.requirement);

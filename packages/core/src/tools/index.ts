@@ -8,6 +8,7 @@ import {
   type Message,
 } from '@kepcup/shared';
 import type { HostToolsProvider, ToolPolicy } from '../principal/types.js';
+import { detectSilenceControlTag } from '../dispatch/silence-control-tag.js';
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { truncateToBudget } from '../agent/tokens.js';
@@ -284,7 +285,12 @@ export interface ResponseToolDeps {
    */
   pluginInstall?: PluginToolFacade | undefined;
   /** Warnings for dropped MCP / app tools whose names collide with built-in ones (D73 §5.7). */
-  logger?: { warn(fields: Record<string, unknown>, msg: string): void } | undefined;
+  logger?:
+    | {
+        warn(fields: Record<string, unknown>, msg: string): void;
+        info?(fields: Record<string, unknown>, msg: string): void;
+      }
+    | undefined;
   /**
    * 管家宿主（D70，docs/design/27-butler-and-delegation.md）：present 时所有
    * Bot 注册只读 list_bots；`isButler` 为真时再注册 propose_bots /
@@ -572,6 +578,31 @@ export async function buildResponseTools(input: {
           ok: false,
           content: '当前上下文没有对话，无法发送消息',
           errorCode: 'INVALID_INPUT',
+        };
+      }
+      // 模型偶尔把「保持静默」写成整段正文控制标记（`<skip_reply>…</skip_reply>`）
+      // 并要求发送：那等于调用 skip_reply——不落消息、结束本轮。带附件 / @ 的
+      // 正文不在此列（不能替模型丢内容）；正文里的合法引用原样保留。
+      const controlTag =
+        (params.attachment_paths ?? []).length === 0 &&
+        (params.mention_bot_ids ?? []).length === 0
+          ? detectSilenceControlTag(params.text)
+          : null;
+      if (controlTag !== null) {
+        deps.logger?.info?.(
+          {
+            event: 'send_message_control_tag',
+            runId: identity.runId,
+            loopType: identity.loopType,
+            tag: controlTag.tag,
+            chars: controlTag.chars,
+          },
+          'send_message text is only a control tag; treated as skip_reply',
+        );
+        return {
+          ok: true,
+          content: '已按静默处理，本次未发送任何消息。',
+          terminate: true,
         };
       }
       if (!isTask && deps.beforeSendMessage !== undefined) {
