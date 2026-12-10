@@ -461,7 +461,7 @@ CREATE INDEX approvals_pending ON approvals(status, conversation_id);
 
 `butler_proposal`（D70，迁移 0016 重建表加入 CHECK）：payload 以 `proposalType: 'bots' | 'bot' | 'project'` 区分（见 `butlerProposalPayloadSchema`；D92 T1a WP4 起取值改名，`project` 分支字段 `{ title, goal, leadBotId, memberBotIds, reason }`——`propose_project` 的载荷带负责人）；非阻塞提交、管家 run 结束不取消、**无人值守不自动批准**；`decision_json` 可带 `selection`（用户保留的条目下标）与 `leadBotId`（审批卡上改过的负责人，改过才写）。
 
-`agent_tool`（D72 P3，迁移 `0017_external_agents.sql` 重建表加入 CHECK）：外部智能体原生工具的权限请求（ACP `session/request_permission` 经权限桥分级后需要用户确认的部分）。payload 见 `agentToolApprovalPayloadSchema`：`{agentId, agentName, title, kind: 'read'|'write'|'execute'|'other'|'config', toolKind, access?, locations[]（已解析绝对路径）, command?, cwd, options[]（Agent 提供的选项，仅展示 / 审计）, durations, reason, sensitive, exemptDirs, workdirPath?, configHash}`。路径类（read / write）`durations` 含 `conversation`，批准后按 `decision_json.duration` 记 grants（与 access 同语义）；命令 / 其他只有「仅这一次」（`approvals.decide` 把越权的 conversation 降为 once）。子类型 `kind: 'config'`：workdir 内 Agent 侧配置文件（Provider 的 `agentSideConfigFiles`）首次运行前的确认，批准后按（对话、Bot、Agent、workdir 路径、配置内容哈希 `configHash`）记住，无人值守的自动批准不算（`approvedAgentConfigs` 以 `json_extract(payload_json,'$.kind')='config'` 定向查询）。无人值守：自动批准并审计，但并入数据目录底线——`command` 文本或 `locations` 触及数据目录（`exemptDirs`＝本 run 的 workspace 与技能目录除外）则自动拒绝（`agentToolTouchesDataDir`：相对 token 按 `cwd` 解析，cwd 本身也检查）；`kind:'other'` 与无 locations 的 write 一律自动拒绝（`agentToolUnattendedRefusal`）。
+`agent_tool`（D72 P3，迁移 `0017_external_agents.sql` 重建表加入 CHECK）：外部智能体原生工具的权限请求（ACP `session/request_permission` 经权限桥分级后需要用户确认的部分）。payload 见 `agentToolApprovalPayloadSchema`：`{agentId, agentName, title, kind: 'read'|'write'|'execute'|'other'|'config', toolKind, access?, locations[]（已解析绝对路径）, command?, cwd, options[]（Agent 提供的选项，仅展示 / 审计）, durations, reason, sensitive, exemptDirs, workdirPath?, configHash}`。路径类（read / write）`durations` 含 `conversation`，批准后按 `decision_json.duration` 记 grants（与 access 同语义）；命令 / 其他只有「仅这一次」（`approvals.decide` 把越权的 conversation 降为 once）。子类型 `kind: 'config'`：workdir 内 Agent 侧配置文件（Provider 的 `agentSideConfigFiles`）首次运行前的确认，批准后按（对话、Bot、Agent、workdir 路径、配置内容哈希 `configHash`）记住，无人值守的自动批准不算（`approvedAgentConfigs` 以 `json_extract(payload_json,'$.kind')='config'` 定向查询）。无人值守：自动批准并审计，但并入数据目录底线——`command` 文本或 `locations` 触及数据目录（`exemptDirs`＝本 run 的 workspace、本 Bot 的 Bot Home〔D154 目标态，仅当 cwd 为 home〕与技能目录除外）则自动拒绝（`agentToolTouchesDataDir`：相对 token 按 `cwd` 解析，cwd 本身也检查）；`kind:'other'` 与无 locations 的 write 一律自动拒绝（`agentToolUnattendedRefusal`）。
 
 `egress`（D73 P2，迁移 `0027_egress_approval.sql` 重建表加入 CHECK）：污点期间（见 `app_taint`）外发通道的逐次确认，payload `{channel: 'web_fetch'|'web_search'|'browser'|'app_tool'|'mcp_tool'|'bash'|'git_remote'|'watch', target, summary, taintedSince?, durations?}`——`target` 是外发内容全文（URL / 查询词 / 命令 / 工具名 + 参数 JSON，脱敏后最多 `EGRESS_TARGET_MAX_CHARS`），卡片完整展示；时长缺省只有 `once`，payload 可带 `durations`（网关写入）：`['once','conversation']` 或 bash 通道的 `['once','command','conversation']`（D73 P2 后续，见 `egress_allows`）。选 `conversation` = 本对话的污点窗口内所有外发不再确认；选 `command` = 本对话内**完全相同**的 bash 命令不再确认；`decide()` 仍把未提供的时长（含 `bot`）降为 once。放行的有效期不超过批准时刻的污点窗口：污点被新的读取续期（`mark`）即清空该对话的放行并重新出卡。网关 `egressCheck` 发起：应用 / 自定义 MCP 非只读且 `openWorldHint !== false` 的工具（持续授权与 `auto` 策略在污点期间不起作用：本会免卡的调用改弹 `egress` 卡；本来就要弹 `mcp_tool` 卡的调用不叠第二张——该卡 payload 带 `tainted: true` / `taintedSince` 并展示完整参数 `argsFull`）、`web_fetch` / `web_search`、浏览器 `browser_open` 与点击按钮 / 链接 / 按 Enter、沙箱 `bash`（Bot `network_policy === 'open'`）、`watch_create`（网页监看，创建时与之后每个间隔都会用 Bot 的浏览器资料访问该 URL）；ACP 权限桥对 fetch 类与 agent 沙箱内自动放行的命令也发该卡。`git_remote`、确认模式的 `command` 卡与上述 `mcp_tool` 卡不新增 kind，payload 带 `tainted: true`（`git_remote` / `mcp_tool` 另带 `taintedSince`），卡片附加提示（这几类不受对话级放行影响，仍按各自的卡语义）。对话轮 / 子代理不等待审批（D75）：非无人值守时直接失败并引导 `start_task`（已有对话级放行时直接放行，不受此限）。无人值守按 D41 自动批准，另写审计 `egress_tainted`（`{approvalId, kind, channel, target(≤1000), approved, via}`），Bot 详情经 RPC `apps.egressSummary` 汇总（被对话级放行免卡的调用不再产生该审批与审计）。
 
@@ -1455,6 +1455,7 @@ projects/{projectId}/            # 项目数据根（projectId = 根会话 id）
 | agent_sessions 中该对话的任务会话行（一对话可有多行） | 同下行，逐行处理 | D75 |
 | 该对话的 jobs | 取消 | P01 |
 | 所有 Bot 在该对话的 workspace 目录 | 删除 | P02 |
+| 各 Bot 的 Bot Home（D154） | **保留**（Bot 级资产，不随对话删除；`clear` 只由用户显式触发） | D154 |
 | 该对话的 approvals（待确认的先取消）、grants | 删除 | P03 |
 | app_tool_grants 中该对话的行 | 随外键 `ON DELETE CASCADE` 删除 | D73 P1 |
 | agent_sessions（外部智能体会话行；尽力 `session/delete`，Agent 自己目录里的 transcript 不清理） | 删除 | D72 P5（`Orchestrator.agentSessionsOnConversationDeleted`） |
@@ -1489,7 +1490,7 @@ projects/{projectId}/            # 项目数据根（projectId = 根会话 id）
 | 单聊对话 | `read_only = 1` | P01 |
 | 项目组成员关系 | 删除成员行（历史消息保留，发送者显示为 id；其项目 wiki 来源保留，见下） | P05 / D92 |
 | 该 Bot 的执行记录 | 删除 | P01 |
-| `bots/{id}/` 整个目录（workspace、maintenance、memory.db、wiki、skills） | 删除 | P01 起，随各阶段补充 |
+| `bots/{id}/` 整个目录（home、workspace、maintenance、memory.db、wiki、skills） | 删除 | P01 起，随各阶段补充（home 为 D154） |
 | 该 Bot 的浏览器会话分区 `$KEPCUP_HOME/browser/Partitions/bot-{id}`（Cookie/localStorage/缓存等全部会话数据） | 删除（`browser.clearBotData`：关闭页面 → 清分区存储 → 删分区目录，并 tombstone 该 Bot） | P11 |
 | 该 Bot 的 approvals（待确认的先取消）、grants | 删除 | P03 |
 | 该 Bot 的 agent_sessions（尽力 `session/delete`） | 删除 | D72 P5（`agentSessionsOnBotDeleted`；移出项目组同理 `agentSessionsOnProjectMemberRemoved`） |
@@ -1508,7 +1509,7 @@ projects/{projectId}/            # 项目数据根（projectId = 根会话 id）
 | tool_usage_ledger | **保留**（按工具的用量统计） | — |
 | plugins / plugin_items | 保留（全局数据，不随对话 / Bot 删除） | D104 |
 
-删除前的弹框需要列出：记忆条数、Wiki 页面数、Skills 数、workspace 数量与占用空间。
+删除前的弹框需要列出：记忆条数、Wiki 页面数、Skills 数、Bot Home 占用空间（D154）；workspace 数量与占用统计目前尚未实现。
 
 > **浏览器分区落点（P11 审查修复 BR-P11-005 时核实）**：浏览器会话数据实际落在
 > `$KEPCUP_HOME/browser/Partitions/bot-{id}`（Electron 分区 `persist:bot-{id}`
@@ -1528,7 +1529,7 @@ projects/{projectId}/            # 项目数据根（projectId = 根会话 id）
 | 该 Bot 在此项目组正在执行、排队的执行 | 取消（任务经 `TaskHost.abortForBotInConversation` 结算为 `cancelled`，不唤醒） | P05 / D75 |
 | 该 Bot 在此项目组的 agent_sessions 行（含各任务的行） | 尽力 `session/delete` 并删除 | D72 P5 / D75 |
 | 成员行 | 删除 | P05 |
-| 该 Bot 在此项目组的 workspace | 删除 | P05 |
+| 该 Bot 在此项目组的 workspace | 删除（Bot Home 不删，D154） | P05 |
 | 该 Bot 在此项目组的 grants、待确认 approvals | 撤销 / 取消 | P05 |
 | 该 Bot 在此项目组的 app_tool_grants（Bot 级授权不受影响） | 撤销（`AppToolGrants.revokeForBotInConversation`） | D73 P1 |
 | 该 Bot 在此项目组做出的承诺 | 置为 `void` | P07 |

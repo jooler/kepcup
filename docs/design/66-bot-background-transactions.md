@@ -1,6 +1,8 @@
 # 66 Bot 独立个体与后台事务（Background Transactions）
 
 > 状态：**P0–P3、P5 与 P6 遗留修复已实施；P4（后台定时 / 触发器）延后（2026-12-08）** · 决策：**D153** · 设计依据：[02 执行模型](02-execution.md)、[03 Bot](03-bot.md)、[30 对话轮与任务](30-supervisor-and-tasks.md)（§3.3 / §6.1）、[38 对话内设置](38-conversational-settings.md)（§5.1）、[51 插件系统](51-plugin-system.md)（§15.8）、[dev/04 Agent 运行时](../dev/04-agent-runtime.md) · 执行方案：[todo/bot-independence-and-background-transactions.md](../../todo/bot-independence-and-background-transactions.md)
+>
+> **D154 修订（2026-12-11）**：Bot 有了跨对话持久的 Bot Home（[67](67-bot-home.md)）。D153-11 的后台写任务规则改为默认 `cwd: 'home'`、允许显式 `cwd: 'workspace'`，仍禁 workdir / worktree / glob 写域；§7.3 / §8 的 workspace-only 措辞按此理解。
 
 **定位**：把「Bot 是独立个体」从提示词里的态度落成运行时语义——`runs.background = 1` 的事务照常执行、照常占并发与预算、照常受审批 / 沙箱 / 写租约约束，但对用户**在对话里完全静默**；只有 Bot 显式升级（`send_message` / `ask_user` / 审批卡）才会出现在对话里。默认前台：未显式标记的 run / 批次 / 任务运行时行为不变（提示词中 `SELF_MANAGEMENT_RULES` 与派单术语按要求改写，见 §7.1）。
 
@@ -68,7 +70,7 @@
 | **D153-8** | 后台属性不改变免打扰语义：事件仍按现状在 `quiet_hours` 内停放（恢复后保留 `background`），任务结算仍不停放；后台任务本身照常启动 | 免打扰针对「主动打扰」，不是「后台算力」；不引入第二套调度规则。 |
 | **D153-9** | 后台任务允许 `ask_user`；后台轮允许 `ask_user` / `propose_profile_change` | 这两类本质是「需要用户决策」，符合用户要求。 |
 | **D153-10** | 后台任务的「后台」属性在任务详情 / 任务 tab 可见（带标记），只是不进对话 | 保留透明性与可取消能力，不违背「不反馈」。 |
-| **D153-11** | 后台任务**不得写用户工作目录**：`writes` 非 false 时只允许 `cwd: 'workspace'`（Bot 自己的草稿区）；`cwd: 'workdir'` 或默认落到 workdir 的写任务直接拒绝 | 自我维护不应悄悄改用户代码；需要改代码时后台事务用 `send_message` 告知，由用户在对话里派前台任务。 |
+| **D153-11** | 后台任务**不得写用户工作目录**：`writes` 非 false 时默认 `cwd: 'home'`（Bot 自己的文件夹，D154），允许显式 `cwd: 'workspace'`；`cwd: 'workdir'`、worktree 与 glob 写域直接拒绝 | 自我维护不应悄悄改用户代码；需要的脚本 / 缓存留在 Bot Home，需要改代码时后台事务用 `send_message` 告知，由用户在对话里派前台任务。 |
 | **D153-12** | 后台轮只能 `inject_task` / `cancel_task` **后台任务**；对前台任务操作返回 `INVALID_INPUT` | 否则后台事务会悄悄改用户看得见的任务卡，违背静默与预期。 |
 
 ## 6 模型
@@ -127,7 +129,7 @@ ACP 外部智能体走自己的 `buildAgentSessionPrompt` / `buildAgentRunContex
 
 - 提示词同步：`<background_context>` 的 turn / task 两版显式列出上表工具，并声明平台规则里点名它们的地方按「不可用」处理；静态平台规则不裁剪，由该段覆盖（见 §7.1）。
 - `send_message`（后台轮）：描述改为「后台事务中这是唯一能主动告知用户的通道：只有需要用户知道结论、协助或决定时才用；只写结论和需要他做什么，不要写过程。」不提供 `mention_bot_ids`，正文里的 `@` 按普通文本处理、不触发其他 Bot（避免后台事务悄悄拉起跨 Bot 链）。
-- `start_task` 增 `background?: boolean`。描述：「你自己发起的维护 / 检查 / 整理，用户不需要看到过程与结果时填 true……用户交代的事不要填 true。需要用户知道时在后台轮用 send_message 主动说。」后台轮里强制 `true`；显式传 `false` 被忽略并在工具结果里说明。`writes` 的描述注明后台任务不支持 glob 写域，只能 `writes: true` + `cwd: 'workspace'`（见 §7.3）。
+- `start_task` 增 `background?: boolean`。描述：「你自己发起的维护 / 检查 / 整理，用户不需要看到过程与结果时填 true……用户交代的事不要填 true。需要用户知道时在后台轮用 send_message 主动说。」后台轮里强制 `true`；显式传 `false` 被忽略并在工具结果里说明。`writes` 的描述注明后台任务不支持 glob 写域，只能 `writes: true` + `cwd: 'home'`（默认，D154）或 `'workspace'`（见 §7.3）。
 - `inject_task` / `cancel_task` 在后台轮里只接受 `background === true` 的目标任务；前台任务返回 `INVALID_INPUT`（D153-12）。`list_tasks` 仍可列出全部（只读）。
 - 后台任务的生成媒体（`generate_*`）：`media-delivery` 返回 `suppressed: true`，不落消息、不登记可见文件卡，工具结果告诉模型「文件在 `<path>`，需要用户看到时在结果里写明路径」。
 - 术语清理：`start_task` 描述与派单相关的平台规则里把「异步执行、不阻塞本轮」说成「后台任务」的措辞改为「任务 / 异步执行」；`delegation-tools`（`delegate_to_bot` / `cancel_delegation`）与 `dispatch/delegation.ts` 的委派文案、`dispatch/project-turn.ts` 的注释也已按同一口径清理；「后台任务」只表示 `background: true`。
@@ -135,7 +137,7 @@ ACP 外部智能体走自己的 `buildAgentSessionPrompt` / `buildAgentRunContex
 ### 7.3 任务
 
 - `TaskHost.start` 持久化 `background`；后台任务**不追加任务卡**（`#appendCard` 入口再有防御 `if (task.background) return;`）。
-- 后台**写任务**：只允许 `cwd: 'workspace'`；显式 `cwd: 'workdir'`、或默认解析落到 workdir 的写任务直接拒绝，错误文案说明「后台任务不能写用户工作目录；需要改文件请先告知用户，由对话轮派前台任务」（D153-11；写任务按 `declaration.writes === true` 判定，glob 写域在后台单独拒绝）。写域（glob）任务在后台不可用：D123 的写域要求任务 cwd 为绑定工作目录，与后台只允许 workspace 冲突；`start` / `retry` 对后台 + glob 写域直接返回 `INVALID_INPUT`，文案明确「后台任务不支持写域（writes 传 glob 数组）……请改用 writes: true + cwd: "workspace"，或由对话轮派前台任务」，`start_task` 的 `writes` 描述也注明该限制（见 [dev/DEVIATIONS.md](../dev/DEVIATIONS.md) DEV-160）。
+- 后台**写任务**：默认 `cwd: 'home'`（D154），允许显式 `cwd: 'workspace'`；显式 `cwd: 'workdir'`、worktree、或默认解析落到 workdir 的写任务直接拒绝，错误文案说明「后台任务不能写用户工作目录；需要改文件请先告知用户，由对话轮派前台任务」（D153-11；写任务按 `declaration.writes === true` 判定，glob 写域在后台单独拒绝）。写域（glob）任务在后台不可用：D123 的写域要求任务 cwd 为绑定工作目录，与后台只允许 home / workspace 冲突；`start` / `retry` 对后台 + glob 写域直接返回 `INVALID_INPUT`，文案明确「后台任务不支持写域（writes 传 glob 数组）……请改用 writes: true + cwd: "home" / "workspace"，或由对话轮派前台任务」，`start_task` 的 `writes` 描述也注明该限制（见 [dev/DEVIATIONS.md](../dev/DEVIATIONS.md) DEV-160）。
 - 后台任务**禁止 `isolation: 'worktree'`**：worktree 结算的「应用到工作目录」卡是用户可见旁路。
 - `TaskHost.retry` 继承 `background` 并重新校验上面的写目录 / worktree / 写域规则；新规则下不再合法时直接返回 `INVALID_INPUT`（不创建新任务），由调用方在前台重新派单。这是对执行方案「按普通失败结算并说明」的有意偏差（让调用方拿到明确错误、不制造一个必然失败的任务），记在 [dev/DEVIATIONS.md](../dev/DEVIATIONS.md) DEV-160。
 - 终态条目、消费标记、对账、`deliveries` 计数、`task_result_undelivered` 最后告警全部不变。后台任务的状态仍写 `runs.last_progress`（任务详情页可查），只是不推 `run.progress`、不进对话。
@@ -227,7 +229,7 @@ ACP 外部智能体走自己的 `buildAgentSessionPrompt` / `buildAgentRunContex
 
 **已知遗留**（不改变本决策的结论）
 
-- **后台写域（glob）仍不可用**：D123 的写域要求任务 cwd 为绑定工作目录，与 D153-11「后台写任务只能写 workspace」冲突。`start` / `retry` 已对后台 + glob 写域返回带处置建议的 `INVALID_INPUT`，`start_task` 的 `writes` 描述也写明限制；后台写任务只能 `writes: true` + `cwd: 'workspace'`。这是有意保留的边界，记在 [dev/DEVIATIONS.md](../dev/DEVIATIONS.md) DEV-160。
+- **后台写域（glob）仍不可用**：D123 的写域要求任务 cwd 为绑定工作目录，与 D153-11「后台写任务只写 Bot 自己的 home / workspace」冲突。`start` / `retry` 已对后台 + glob 写域返回带处置建议的 `INVALID_INPUT`，`start_task` 的 `writes` 描述也写明限制；后台写任务只能 `writes: true` + `cwd: 'home'`（默认）或 `'workspace'`。这是有意保留的边界，记在 [dev/DEVIATIONS.md](../dev/DEVIATIONS.md) DEV-160。
 - **retry 的拒绝语义与执行方案不同**：执行方案写「按普通失败结算并说明」，实现改为新规则下不再合法时直接返回 `INVALID_INPUT`、不创建新任务（由调用方在前台重新派单）。有意偏差，理由见 [dev/DEVIATIONS.md](../dev/DEVIATIONS.md) DEV-160。
 - **跨仓字面量**：闭源团队服务器 / 远程客户端若手工构造 `Run` / `TaskView` 字面量，仍需补 `background: false`；这些仓不在公开 checkout，公开仓无法验证或修改（shared 的 `z.boolean().default(false)` 只覆盖解析输入可省略的情形）。
 

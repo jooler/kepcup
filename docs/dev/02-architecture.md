@@ -87,7 +87,7 @@ interface RunSpec {
   limits: { maxTurns: number };
   // 取消走 RunHandle.abort()（无 signal 字段）
   // —— D72 外部智能体的可选字段，PiEngine 一律忽略 ——
-  cwd?: string;                          // Agent 会话根目录：绑定的 workdir，否则 workspace
+  cwd?: string;                          // Agent 会话根目录：本次任务 cwd（workdir / home / workspace；无 workdir 时默认 Bot Home）
   promptParts?: { session: string; run: string; conversation: string }; // 会话级 / run 级 / 对话（增量）
   external?: {
     agentId: string;                     // 目录 id
@@ -345,7 +345,7 @@ class TaskHost implements TaskToolFacade {           // tools/task-tools.ts 的�
 - **结算次序**：终态条目（`appendTaskEvent`，唯一索引幂等；写失败而对话仍在 → 留在 `#unsettled`，由 sweep 重试，任务保持非终态）→ runs 终态 → `onSettled`（once 授权、挂起审批、未在执行时释放租约）→ 唤醒判定 → `wake(botId, conversationId, entry)`（orchestrator：`mailbox.deliver({ reason: 'task', messages: [entry] })`）或直接 `markConsumed`。宿主主动停下的任务当场结算，其执行在 `finish()` 前仍占名额与写入目标。
 - **sweep**（start.ts 每 `TASK_SETTLE_SWEEP_MS`）：重试 `#unsettled`；驱逐结算后超过 `TASK_SETTLE_SWEEP_MS` 仍未退场的执行（`releaseExecution`）；超过 `TASK_QUESTION_TTL_MS` 的未答问题按「用户未回答」解除；`TASK_MAX_WALL_MS`（扣除等问题回答的时间）超限强制 `failed`；`#pump`；对账（未消费终态任务重投，已投递未消费超过 `TASK_REDELIVER_AFTER_MS` 才重投；被 Bot 持有的不投——进行中或已创建仍在调度器排队的对话轮的触发（`#startTurn` 起记入 `#turnTaskHolds`）、或该 mailbox 的缓冲（`heldByTurn`）；每次成功的投递（`wake` 未抛错）在终态条目的 `deliveries` 上计数，达到 `TASK_REDELIVER_MAX_ATTEMPTS` 标记消费并发可见的 `task_result_undelivered` 提示）；`onSweep`（orchestrator 关闭超过 `CONTINUATION_WINDOW_MS` 的任务外部智能体会话）。
 - **界面**：`start` / `retry` 写一张共享任务卡（`kind='card'`，`cardType='task'`，`TASK_CARD`）；`ask` 先写 `question` 条目再推送问题卡（`system_event`，`TASK_QUESTION_EVENT='task_question'`，`taskBotId` = 提问的 Bot；条目写失败则卡片作废），等待期间经 `yieldSlotWhile`（`Scheduler.yieldSlotWhile`，按任务 run id，带任务的中止信号）让出 provider 名额、写租约保留，墙钟在拿回名额后才恢复，被取消时不拿回名额直接收尾；每次可见变化（`run.status`、注入、注入降级、排队原因变化、回答）推送 `task.updated`（`TaskView`）。
-- **后台任务（D153）**：`runs.background = 1` 的任务不写任务卡（`#appendCard` 入口防御），状态仍写 `runs.last_progress` 供任务详情页但不推 `run.progress`；后台写任务只允许 `cwd: 'workspace'`，显式 / 默认 workdir 与 `isolation: 'worktree'` 直接拒绝；`retry` 继承 `background` 并重新校验。终态条目、消费标记、对账、投递计数不变；`TaskView.background` 随 `tasks.get` / `tasks.listByBot` / `tasks.listByProject` / `task.updated` 返回。结算唤醒时**所有**结算任务都是后台才算后台批，混合批按前台（`#wakeWithTaskEntries`，design/66 D153-7）。
+- **后台任务（D153）**：`runs.background = 1` 的任务不写任务卡（`#appendCard` 入口防御），状态仍写 `runs.last_progress` 供任务详情页但不推 `run.progress`；后台写任务默认 `cwd: 'home'`（D154），允许显式 `cwd: 'workspace'`，显式 / 默认 workdir、`isolation: 'worktree'` 与 glob 写域直接拒绝；`retry` 继承 `background` 并重新校验。终态条目、消费标记、对账、投递计数不变；`TaskView.background` 随 `tasks.get` / `tasks.listByBot` / `tasks.listByProject` / `task.updated` 返回。结算唤醒时**所有**结算任务都是后台才算后台批，混合批按前台（`#wakeWithTaskEntries`，design/66 D153-7）。
 - 启动恢复（§7.4）：台账 `markExecutingUncertain()`（D78 第 0 步）→ `recover()` → `markAllActiveInterrupted({ exceptLoopTypes: ['task'] })` 与审批取消、委派恢复 → `resume()`（orchestrator `recoverInterrupted`）。
 
 ### 分发器

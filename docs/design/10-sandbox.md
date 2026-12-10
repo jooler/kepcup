@@ -26,7 +26,8 @@
 
 | 路径 | 权限 |
 |---|---|
-| 当前 workspace | 读写 |
+| 当前 workspace | 读写（对话轮 / 只读任务只读） |
+| 本 Bot 的 Bot Home（D154） | 任务 `cwd:'home'` 时读写；其他 run（对话轮、workdir / workspace 任务、只读任务）只读；保护规则中的敏感文件名禁止读写 |
 | workdir 目录 | 持有写入租约时读写，否则只读；保护规则中的文件禁止读取 |
 | 应用缓存目录、临时目录 | 读写 |
 | 本 Bot 的 Skills | 只读 |
@@ -39,6 +40,7 @@
 | `.git/config`、`.git/hooks`、shell 配置文件 | 不可写（`srt` 内置规则） |
 
 - 读侧 = 整机减清单：`denyRead` 只含应用数据目录（红线）、敏感凭证清单、workdir 保护规则 globs 与 `.worktree/` 内部目录（D140-4，worktree 任务自己的树精确重开）；不再整目录禁读用户主目录。
+- **Bot Home（D154）**：位于应用数据目录内，按 deny-then-allow 精确重开本 Bot 的 `bots/{id}/home/`；其他 Bot 的 home 仍被数据目录红线拒绝。`cwd:'home'` 的写任务加入 `readWrite`，其余 run 加入 `readOnly`；srt 与 Lima 内 srt 可对 home 内的敏感文件名 glob 重新 deny，**WSL / Podman 是整目录挂载，逐文件 glob 不适用**（只保证 home 整体只读 / 读写）。Lima 是 `~` 同径挂载 + VM 内 srt，WSL / Podman 的挂载计划从策略推导；必须逐一验证，不允许只支持 srt 的隐性降级。
 - 写侧逐字节不变：读宽后 `srt` 会自动放开其默认便利写路径（`~/.npm/_logs`、`~/.claude/debug`，见 `srtFilesystemFor` 的显式 `denyWrite`），已全部锁死；「本机其他位置写入需授权」不变。
 - 增强后端：Lima 在 VM 内跑同一套 srt 规则（home 同径挂载，读宽同样生效）；**Podman / WSL 是挂载式，宿主 home 不进 guest，读宽不适用**，行为不变。
 

@@ -11,13 +11,14 @@
 
 | 位置 | 默认 |
 |---|---|
-| 当前 workspace | 读写（仓库控制文件除外，见下） |
+| 当前 workspace | 读写（对话轮 / 只读任务只读；仓库控制文件除外，见下） |
+| 本 Bot 的 Bot Home（D154） | 读：直接放行；写：仅 `cwd:'home'` 的写任务（共享写租约 + 文件级认领）；敏感文件名拒绝 |
 | 当前对话的 workdir | 读写（写入需持有写入租约，D140-1 起可多个共享写任务并存，见 [08-workdir.md](08-workdir.md#并发写入租约)；仓库控制文件除外） |
 | worktree 任务的隔离目录（D140-4） | 读写（不经授权卡；主工作目录对该任务只读）。位置与双根规则见 [10-sandbox.md](10-sandbox.md#worktree-双根d140-4-修订) |
 | 系统目录、工具链目录 | 只读 |
 | 本机其他位置 | 读：直接放行；写：需授权 |
 | `~/.ssh`、系统钥匙串、`~/.aws`、`~/.config/gh` 等敏感位置 | 需授权，授权卡片醒目警告；对 ssh-ops 生效的 Bot 是硬拒绝（不可授权，见 [65](65-ssh-ops.md) §10） |
-| `~/.kepcup`（应用数据目录） | 永远不可授权 |
+| `~/.kepcup`（应用数据目录） | 永远不可授权（本 run 的 workspace 与本 Bot 的 Bot Home 是精确例外，见 [10-sandbox.md](10-sandbox.md#文件系统规则)） |
 
 - **D140-2 修订（沙箱读侧对齐）**：沙箱内命令同样**可读整机**（用户主目录其余部分、其他检出直接可读），只禁读应用数据目录、敏感凭证清单、workdir 保护规则与 `.worktree/` 内部目录（其他任务的树）；写入范围不变（越界写入与敏感读取仍按授权处理）。见 [10-sandbox.md](10-sandbox.md#文件系统规则)。
 
@@ -123,8 +124,8 @@ Grant
 Bot 使用外部智能体引擎（Claude Agent / Codex 等，见 [28-external-agents-acp.md](28-external-agents-acp.md)）时，智能体自带的文件与命令工具在其**自身进程与自身沙箱**中运行，不经工具网关的路径检查，也不在 KepCup 沙箱中执行——这是对 D35 / D27 的明确让渡。规则：
 
 - 同样不成立的还有：workdir `protectRules` 的禁读 / 禁写、Bot 的 `network_policy`，以及「workdir 以外的普通读取」——内置网关与智能体沙箱一样允许整机只读（敏感位置与应用数据目录除外）。只有智能体主动请求权限时才能拦截。
-- 智能体的工作目录限定为 workdir（未绑定则 workspace）；智能体自身沙箱必须开启（Claude 原生沙箱、Codex `workspace-write`），**永不**使用其 bypass / auto / full-access 模式；智能体侧的仓库配置（Claude `.claude/settings.json` 的 hooks 与 allow 规则）不加载。
-- 智能体发起的权限请求（ACP `session/request_permission`）由宿主分级：KepCup 自身工具（经宿主 MCP 桥）直接放行、在桥内另走本文的审批；路径先判「工作目录与技能目录」→「应用数据目录其余部分：一律拒绝」→ 常规访问范围；普通读取直接放行，越界写入与敏感读取走「授权」卡片（审批类型 `agent_tool`，有效期为“仅这一次 / 本任务内 / 本对话内”，`task` = 到该 run 结束，D140 §1.2；目标可能与展示路径不同的 `targetUncertain` 请求只有「仅这一次」）。三个权限档位实际做的事（f2b9627 起；`ask` 档界面名「编辑前确认（沙箱内命令自动）」，键名不变）：
+- 智能体的工作目录限定为本次任务 cwd（workdir / home / workspace）；智能体自身沙箱必须开启（Claude 原生沙箱、Codex `workspace-write`），**永不**使用其 bypass / auto / full-access 模式；智能体侧的仓库配置（Claude `.claude/settings.json` 的 hooks 与 allow 规则）不加载。
+- 智能体发起的权限请求（ACP `session/request_permission`）由宿主分级：KepCup 自身工具（经宿主 MCP 桥）直接放行、在桥内另走本文的审批；路径先判「本次任务 cwd、本 Bot 的 Bot Home 与技能目录」→「应用数据目录其余部分：一律拒绝」→ 常规访问范围；普通读取直接放行，越界写入与敏感读取走「授权」卡片（审批类型 `agent_tool`，有效期为“仅这一次 / 本任务内 / 本对话内”，`task` = 到该 run 结束，D140 §1.2；目标可能与展示路径不同的 `targetUncertain` 请求只有「仅这一次」）。三个权限档位实际做的事（f2b9627 起；`ask` 档界面名「编辑前确认（沙箱内命令自动）」，键名不变）：
 
   | | 只读 `read_only` | 工作区 `workspace`（默认） | 编辑前确认 `ask` |
   |---|---|---|---|
@@ -139,11 +140,11 @@ Bot 使用外部智能体引擎（Claude Agent / Codex 等，见 [28-external-ag
   命令命中**内置**只读白名单且在智能体沙箱内可直接放行；用户自定义条目在只读档与污点期间不算。
 - **沙箱内命令的自动放行由谁执行（D73 × f2b9627，DEV-028）**：Claude 的 `autoAllowBashIfSandboxed` 让 Claude Code 自己放行沙箱内 Bash，宿主看不到这些命令，污点外发闸门就无从生效；而 SDK 只在建会话时读沙箱设置（ACP 没有中途修改的入口），污点又可能在会话中途出现。因此**污点外发控制开着时（默认）**宿主关掉 SDK 的自动放行，每条 Bash 经权限请求由宿主裁决：未污点时照样自动放行（用户感受不变，并留下审计），污点期间逐条弹外发卡；该开关关闭时交给 Claude Code 自动放行。开关进会话指纹，切换后会话不再复用。
   - **残留风险**：沙箱代理对**本会话里已批准过的主机**不再询问（Claude Code 按会话记住），所以污点出现前已在运行、且连接的是此前批准过的主机的命令，其流量不会再弹卡；「加载我的个人配置」开启时，用户 Claude 配置里的 `sandbox.network.allowedDomains` / `WebFetch(domain:…)` 放行规则同样不经宿主。污点出现**之后**发起的每条命令都会先弹外发卡。
-- 无人值守模式对 `agent_tool` 自动批准并审计，但与沙箱外执行相同受数据目录底线约束：命令或路径触及应用数据目录（workspace 与技能目录除外）时拒绝。
+- 无人值守模式对 `agent_tool` 自动批准并审计，但与沙箱外执行相同受数据目录底线约束：**路径读取** workspace / 本 Bot 的 Bot Home / 技能目录放行；**路径写入** workspace（按档位）、Bot Home 仅当会话 cwd 为 home、技能目录只读；**沙箱外命令**的自动豁免只覆盖 workspace 与技能目录，Bot Home 仅当 cwd=home；其余数据目录拒绝。
 - 写入租约在 run 开工前显式取得、整个 run 持有，检查点按租约起止前后快照，回退照常可用。（D75：外部智能体只跑任务；只读任务强制 `read_only` 档、不取租约，写任务的租约由任务层在启动前取得。）
 - 没有 OS 沙箱的智能体（如 OpenCode）在「工作区」档下工作目录内编辑可放行，但每条命令都弹卡；沙箱不可用的平台（如 Windows 上的 Claude Agent）强制「每次确认」档，等同逐条确认模式。
 - Bot 详情持续标示「隔离由外部智能体自身沙箱提供」，并披露读取让渡：智能体自带的联网读取在只读 / 工作区档不逐次确认；部分智能体（如 Codex）的沙箱可不经请求读取整台电脑，包括应用数据目录。
-- 只读命令白名单只对智能体能确认「在其自身沙箱内运行」的命令生效；其余命令（包括 Codex 发来的全部命令请求——它只为越出沙箱的命令发请求）一律弹卡，只读档直接拒绝。命令的工作目录位于应用数据目录（workspace 与技能目录除外）时直接拒绝。
+- 只读命令白名单只对智能体能确认「在其自身沙箱内运行」的命令生效；其余命令（包括 Codex 发来的全部命令请求——它只为越出沙箱的命令发请求）一律弹卡，只读档直接拒绝。命令的工作目录位于应用数据目录（workspace、技能目录、或会话 cwd 为 home 时的 Bot Home 除外）时直接拒绝。
 
 ## 只读命令白名单
 
@@ -197,7 +198,7 @@ Bot 使用外部智能体引擎（Claude Agent / Codex 等，见 [28-external-ag
   - 写裸设备 / 格式化磁盘（`dd of=/dev/sda`、`mkfs.*`、`wipefs`、`diskutil eraseDisk`、`format`、`diskpart`）；
   - 递归改权限 / 属主、移动受保护目录（`chmod -R 777 /`、`chown -R … /`、`mv / …`）；
   - 关机 / 重启、向所有进程发 SIGKILL、fork bomb；
-  - 访问应用数据目录 `~/.kepcup`（该 run 的 workspace 除外）。
+  - 访问应用数据目录 `~/.kepcup`（该 run 的 workspace 与本 Bot 的 Bot Home 除外，见 D154）。
 - **外部智能体工具请求的 fail-closed 底线**（无人值守 / 完全控制同一规则，安全复核 M1）：`agent_tool` 的数据目录底线只能按请求**展示的** locations 判断，因此无法判断的请求自动拒绝而非自动批准——未识别的 `kind`、没有任何 location 的写入、以及真实目标可能与展示路径不同的 `targetUncertain` 请求（如 Codex 的 move）。Bot 可补全信息后重试，或等用户在卡上决定。
 - **限制**：守卫是文本级尽力而为——`eval`、解释器内脚本、未知变量拼接可以绕过，吞掉命令的 wrapper 选项值（如 `sudo -u user …`）也不跟进。它不能替代沙箱，只是显式选择「完全控制」之后的最后一道底线；因此完全控制仍建议配合检查点 / 回退使用。守卫的命中与拒绝写入审计（`exec_blocked`），工具得到 `CATASTROPHIC_COMMAND` 并说明原因，Bot 可改写命令重试。
 

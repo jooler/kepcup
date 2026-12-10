@@ -58,7 +58,7 @@ D75 把「只读无限并行 + 写串行」做了扎实：同一 cwd 同时最�
   - `false` / 省略：只读，不变。
 - **存储**：runs 迁移 `0015_task_write_domains.sql` 增列 `task_write_domains TEXT`（JSON 数组；`NULL` = 未声明，按 `writes` 解释）。shared `runSchema` 增 `taskWriteDomains: z.array(z.string()).nullable().default(null)`。声明原样存相对模式（展示友好），比较时经 `task_cwd` 解析为绝对模式。
 - **`continues_task_id` 接续**：写域随简报继承来源任务的声明，接续任务可用自己的 `writes` 覆盖（校验规则相同）；`runs.retry` 沿用行上声明。
-- **解析**：`TaskHost.start` 解析 `cwd`（workspace / workdir → 绝对路径，现有逻辑）后一并落库；声明在启动前校验，校验失败不落行、直接返回错误（先落盘再启动的不变量不覆盖校验失败）。
+- **解析**：`TaskHost.start` 解析 `cwd`（workspace / home / workdir → 绝对路径）后一并落库；声明在启动前校验，校验失败不落行、直接返回错误（先落盘再启动的不变量不覆盖校验失败）。**D154**：`cwd:'home'` 的任务不支持 glob 写域（`writes` 只支持 `true` / `false`），避免把写域语义与 home 共享租约混在一起。
 
 ## 3 写域互斥
 

@@ -307,7 +307,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 
 成本：每个产出结果的任务多一次对话轮（「对话轮 + 任务 + 转述轮」三次调用），这是「正式交付统一出口」的代价，已接受。缓解：同一时刻结算的多个任务合并成一轮；长报告留在任务卡里由用户点开查看，对话轮按结论口径只写一句结论（成功时；§6.1），不占对话上下文。
 
-**D153 补充（后台任务）**：标记为 `background` 的任务（`start_task.background: true`，或由后台轮强制）**无任务卡、无状态行、无结算转述**——它照常执行并受写域 / 并发 / 审批约束，但结果只交回唤醒的后台轮，由后台轮决定是否 `send_message`；后台任务结算唤醒后台轮；对账按 (botId, conversationId, 后台位) 分组，**前台组先唤醒**、后台组随后，只有调用方直接传入混合批时才按**前台**处理（D153-7 防御语义，不能吞掉用户期待的报告）；后台写任务只能写 `cwd: 'workspace'`，禁 `workdir` 与 `isolation: 'worktree'`；后台轮不推进项目组轮次。细节见 [66](66-bot-background-transactions.md)（D153）。
+**D153 补充（后台任务）**：标记为 `background` 的任务（`start_task.background: true`，或由后台轮强制）**无任务卡、无状态行、无结算转述**——它照常执行并受写域 / 并发 / 审批约束，但结果只交回唤醒的后台轮，由后台轮决定是否 `send_message`；后台任务结算唤醒后台轮；对账按 (botId, conversationId, 后台位) 分组，**前台组先唤醒**、后台组随后，只有调用方直接传入混合批时才按**前台**处理（D153-7 防御语义，不能吞掉用户期待的报告）；后台写任务默认 `cwd:'home'`（D154，即使绑定 workdir 也不落到 workdir），允许显式 `cwd:'workspace'`，禁 `workdir`、`isolation:'worktree'` 与 glob 写域；后台轮不推进项目组轮次。细节见 [66](66-bot-background-transactions.md)（D153 / D154）。
 
 ### 3.4 落盘
 
@@ -318,7 +318,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 | --------------------- | -------------------------------------------- |
 | `task_title`          | 卡片与 `<tasks>` 段的标题（由 `start_task` 给出）        |
 | `task_writes`         | 是否写任务（决定租约与网关裁决）                             |
-| `task_cwd`            | 执行根目录（`workspace` / `workdir` / 任务私有子目录的解析结果） |
+| `task_cwd`            | 执行根目录（`workspace` / `home` / `workdir` / 任务私有子目录的解析结果） |
 | `origin_run_id`       | 派出它的对话轮                                      |
 | `result_consumed_at` | §3.2 的消费标记：触发批含其结果条目、且处理了这次触发的对话轮到达 `completed` / `failed` 时写入 |
 | `awaiting_input`     | 任务在 `running` 下等用户回答问题卡（§2.4.6） |

@@ -23,7 +23,7 @@ metadata 行按可用字段展示：
 - 所属 Bot 名称（项目组内为任务归属的 Bot）。
 - 开始时间（未启动时用创建时间）。
 - 用时：进行中每秒刷新，结束后固定为 `endedAt - startedAt`（未启动时从 `createdAt` 算起）。
-- 执行根：工作目录（`cwdKind='workdir'`）或工作区（`cwdKind='workspace'`）。
+- 执行根：工作目录（`cwdKind='workdir'`）、Bot 文件夹（`cwdKind='home'`，D154）或对话临时区（`cwdKind='workspace'`）。
 - 写任务 / 只读任务（`TaskView.writes`）。
 - 任务 id。
 - 声明的外部能力 id（`TaskView.capabilities`，非空时）。

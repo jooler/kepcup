@@ -27,6 +27,7 @@
     memory.db                              -- 该 Bot 的记忆库
     wiki/                                  -- git
     skills/                                -- git，自建技能
+    home/                                  -- D154：Bot 文件夹（跨对话持久，0700）
     workspaces/{conversation_id}/
     maintenance/{loop_type}/
     browser/                               -- 该 Bot 的浏览器会话数据
@@ -67,7 +68,8 @@
 - **所有数据库连接只由核心服务持有**，界面通过 IPC 访问；加密密钥不进入界面进程。
 - 跨库事务不是原子的，写入设计上避免依赖跨库原子性。
 - Bot 记忆库按需打开，不同时挂载全部。
-- **运行时元数据统一存放在数据库中**（Bot Profile、技能安装记录、环境安装记录）；文件系统只存放文件类内容（Wiki、Skills 内容、workspace、附件、检查点）。
+- **运行时元数据统一存放在数据库中**（Bot Profile、技能安装记录、环境安装记录）；文件系统只存放文件类内容（Wiki、Skills 内容、Bot Home、workspace、附件、检查点）。
+- **Bot Home（D154）是文件类数据**：不加数据库表 / 列，路径由 `bots/{id}/home/` 推导；不做应用层加密，与 workspace / Wiki / Skills 一样依赖操作系统磁盘加密；不在数据库备份内，桌面用户可通过「文件夹」tab 打开目录自行备份。
 
 ## 加密
 
