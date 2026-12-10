@@ -489,6 +489,16 @@ export const MEMORY_CONSOLIDATION_BATCH = 50;
 export const WORKDIR_CONTEXT_MAX_ENTRIES = 200;
 /** Max recent workdirs shown in the selector. */
 export const WORKDIRS_RECENT_LIMIT = 10;
+
+// --- Bot Home (D154, docs/design/67-bot-home.md) ---------------------------------
+
+/** Max files visited by one Bot Home scan before it reports `truncated`. */
+export const BOT_HOME_SCAN_MAX_FILES = 50_000;
+/** Max wall-clock time of one Bot Home scan before it reports `truncated`. */
+export const BOT_HOME_SCAN_MAX_MS = 2_000;
+/** Max top-level entries returned by `bots.home.info`. */
+export const BOT_HOME_ENTRY_LIST_MAX = 100;
+
 /** Max proactive messages per bot per day (Profile may override). */
 export const MAX_PROACTIVE_PER_DAY = 5;
 /**

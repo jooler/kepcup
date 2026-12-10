@@ -114,6 +114,17 @@ export function workspaceLeaseKey(botId: string, conversationId: string): string
   return `ws:${botId}:${conversationId}`;
 }
 
+/**
+ * D154 §6.3: lease key of a bot's home (`bots/{botId}/home/`). Not a path, so
+ * it never collides with workdir / grant keys in leaseKeysConflict. Built-in
+ * engine home tasks share the key (D140-1: concurrent tasks + file-level
+ * claims); external-agent home tasks take it exclusively, because their writes
+ * bypass claims and would race with the shared holders.
+ */
+export function botHomeLeaseKey(botId: string): string {
+  return `home:${botId}`;
+}
+
 /** D75 §2.1: why a supervisor turn may not write (tool error text). */
 export const TURN_READ_ONLY_REASON =
   '对话轮是只读的：不能写文件、执行会改动文件的命令或申请写入。需要改动时请用 start_task 派出写任务（writes: true）';

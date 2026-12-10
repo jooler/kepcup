@@ -195,6 +195,7 @@ import {
   attachmentSchema,
   botProfileSchema,
   botSchema,
+  botHomeInfoSchema,
   botAvatarMaskSchema,
   botAvatarPaddingSchema,
   botAccentColorSchema,
@@ -1388,6 +1389,25 @@ export const botsDeletionPreviewOutputSchema = z.object({
   skills: z.number().int(),
   /** Projects this bot leads (D92 T1a): the lead must be replaced first. */
   ledProjects: z.array(z.object({ id: z.string(), title: z.string().nullable() })),
+});
+
+/**
+ * D154: read the Bot Home summary (`bots.home.info`). The `{ id }` input is
+ * shared with the other `bots.*` methods; reading never creates the folder.
+ */
+export const botsHomeInfoInputSchema = botIdInputSchema;
+export const botsHomeInfoOutputSchema = botHomeInfoSchema;
+/**
+ * D154: clear the Bot Home (`bots.home.clear`). Destructive, so the caller
+ * must pass an explicit `confirm: true`; the output reports what was removed.
+ */
+export const botsHomeClearInputSchema = botIdInputSchema.extend({
+  confirm: z.literal(true),
+});
+export const botsHomeClearOutputSchema = z.object({
+  ok: z.literal(true),
+  bytes: z.number().int().nonnegative(),
+  files: z.number().int().nonnegative(),
 });
 
 /**
@@ -3322,6 +3342,10 @@ export const rpcMethodSchemas = {
   'user.avatar.data': { input: userAvatarDataInputSchema, output: userAvatarDataOutputSchema },
   'bots.delete': { input: botIdInputSchema, output: okOutput },
   'bots.deletionPreview': { input: botIdInputSchema, output: botsDeletionPreviewOutputSchema },
+  /** D154：Bot 文件夹摘要（不存在时 exists:false，读取不创建目录）。 */
+  'bots.home.info': { input: botsHomeInfoInputSchema, output: botsHomeInfoOutputSchema },
+  /** D154：清空 Bot 文件夹（需 confirm:true；有活动 home 任务时 BOT_HOME_BUSY）。 */
+  'bots.home.clear': { input: botsHomeClearInputSchema, output: botsHomeClearOutputSchema },
   /** 代答场景的一次性无工具轻量生成（T10；模型链与记账同 light-judgement 先例）。 */
   'bots.composeReply': {
     input: botsComposeReplyInputSchema,
@@ -4304,6 +4328,8 @@ export const APP_METHODS = [
   'bots.accent.color',
   'bots.delete',
   'bots.deletionPreview',
+  'bots.home.info',
+  'bots.home.clear',
   'bots.composeReply',
   'bots.templatePreview',
   'bots.templateExport',

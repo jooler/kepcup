@@ -2,10 +2,38 @@ import { describe, expect, it } from 'vitest';
 
 import { LeaseService, leaseKeysConflict } from '../../src/workdir/lease.js';
 import { encodeWriteDomainKey, writeDomainKeysConflict } from '../../src/workdir/domains.js';
+import { botHomeLeaseKey, workspaceLeaseKey } from '../../src/workdir/service.js';
 import type { RunIdentity } from '../../src/agent/types.js';
 
 const idA: RunIdentity = { runId: 'run_a', botId: 'bot_a', conversationId: 'conv_a', loopType: 'turn' };
 const idB: RunIdentity = { runId: 'run_b', botId: 'bot_b', conversationId: 'conv_b', loopType: 'turn' };
+
+describe('botHomeLeaseKey (D154)', () => {
+  it('uses the home:{botId} namespace', () => {
+    expect(botHomeLeaseKey('bot_a')).toBe('home:bot_a');
+  });
+
+  it('gives every bot its own key', () => {
+    expect(botHomeLeaseKey('bot_a')).not.toBe(botHomeLeaseKey('bot_b'));
+  });
+
+  it('never collides with a workspace key', () => {
+    const home = botHomeLeaseKey('bot_a');
+    const workspace = workspaceLeaseKey('bot_a', 'conv_a');
+    expect(home).not.toBe(workspace);
+    expect(leaseKeysConflict(home, workspace)).toBe(false);
+    // The production wiring uses the domain-aware predicate (start.ts).
+    expect(writeDomainKeysConflict(home, workspace)).toBe(false);
+  });
+
+  it('keeps different bots’ home keys apart under the production conflict rule', () => {
+    expect(writeDomainKeysConflict(botHomeLeaseKey('bot_a'), botHomeLeaseKey('bot_b'))).toBe(false);
+  });
+
+  it('is a key, not a path: no path separators', () => {
+    expect(botHomeLeaseKey('bot_a')).not.toMatch(/[\\/]/);
+  });
+});
 
 describe('lease conflict rule (相同 / 祖先 / 兄弟)', () => {
   it('treats identical keys as conflicting', () => {

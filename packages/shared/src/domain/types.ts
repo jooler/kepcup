@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  BOT_HOME_ENTRY_LIST_MAX,
   SSH_COMMAND_MAX_CHARS,
   SSH_EXEC_MAX_TIMEOUT_MS,
   SSH_MAX_JUMP_DEPTH,
@@ -372,6 +373,42 @@ export const botSchema = z.object({
   systemRole: botSystemRoleSchema.nullable().optional(),
 });
 export type Bot = z.infer<typeof botSchema>;
+
+// ---------------------------------------------------------------------------
+// Bot Home (D154, docs/design/67-bot-home.md)
+// ---------------------------------------------------------------------------
+
+/**
+ * One top-level entry of a Bot Home folder, as reported by `bots.home.info`.
+ * Symbolic links are never followed: `kind` stays `'link'` and `bytes` is the
+ * link's own lstat size, not the target's.
+ */
+export const botHomeEntrySchema = z.object({
+  name: z.string().min(1).max(255),
+  kind: z.enum(['file', 'dir', 'link', 'other']),
+  bytes: z.number().int().nonnegative(),
+  /** Last modification time in UTC milliseconds. */
+  modifiedAt: z.number().int().nonnegative(),
+});
+export type BotHomeEntry = z.infer<typeof botHomeEntrySchema>;
+
+/**
+ * Scanned summary of a Bot's home folder (`bots.home.info`). `exists: false`
+ * means the folder was never created; reading it does not create it (D154 §4).
+ * `truncated` is true when the scan stopped at `BOT_HOME_SCAN_MAX_FILES` /
+ * `BOT_HOME_SCAN_MAX_MS`, or when the top-level entry list was capped.
+ */
+export const botHomeInfoSchema = z.object({
+  path: z.string().min(1),
+  exists: z.boolean(),
+  bytes: z.number().int().nonnegative(),
+  files: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+  entries: z.array(botHomeEntrySchema).max(BOT_HOME_ENTRY_LIST_MAX),
+  /** Last modification time of the folder in UTC milliseconds (0 when absent). */
+  updatedAt: z.number().int().nonnegative(),
+});
+export type BotHomeInfo = z.infer<typeof botHomeInfoSchema>;
 
 /** Public shape other bots may see (design/03-bot.md "名片"). */
 export interface BotCard {
@@ -4519,8 +4556,12 @@ export const taskViewSchema = z.object({
       }),
     )
     .default([]),
-  /** Where it works: the bound workdir, the bot's workspace, or a D140 worktree. */
-  cwdKind: z.enum(['workdir', 'workspace', 'worktree']).nullable(),
+  /**
+   * Where it works: the user's bound workdir, the bot's persistent home
+   * (`bots/{id}/home`, D154), the conversation workspace, or a D140 worktree
+   * (an isolation form of workdir).
+   */
+  cwdKind: z.enum(['workdir', 'workspace', 'worktree', 'home']).nullable(),
   /**
    * D140-4：worktree 任务的执行根（Run.worktreePath 的投影）。Optional：填充点在
    * dispatch/tasks.ts 的 view()（W4/W5 接线），缺省 = 非 worktree 任务。

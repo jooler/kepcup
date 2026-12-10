@@ -153,6 +153,20 @@ export function workspacePathFor(paths: AppPaths, botId: string, conversationId:
 }
 
 /**
+ * Bot Home of one bot (D154): `bots/{botId}/home/`. The bot's own persistent
+ * working directory, distinct from the per-conversation workspace and from a
+ * user-bound workdir.
+ *
+ * This is the single source of truth for the Bot Home path: no other module
+ * may join it on its own. The helper only resolves the path — it neither
+ * creates the directory nor touches the filesystem (creation and the symlink /
+ * realpath guard belong to `BotHomeService`).
+ */
+export function botHomePath(paths: AppPaths, botId: string): string {
+  return path.join(paths.home, 'bots', botId, 'home');
+}
+
+/**
  * 分享中转目录（D94 §7.1）：`{home}/inbox/share/`。主进程把 App Group inbox
  * 里的批次目录移到这里，core 再消费。批次目录 `{intakeId}/` 里带
  * `manifest.json` 与 `files/`。
