@@ -10,6 +10,11 @@
   import { chatDisplay } from './chat-display.svelte';
   import { permissions } from '$lib/stores/permissions.svelte';
   import TaskStatusLine from '$lib/features/tasks/TaskStatusLine.svelte';
+  import {
+    collectTaskArtifactCoverage,
+    isTaskAttachmentOnlyMessage,
+    taskProgressIdOf,
+  } from './task-attachments';
   import { messageVisibility, type DisplayMessage } from '$lib/stores/message-visibility.svelte';
 
   /**
@@ -22,6 +27,23 @@
   }: { topInset?: number; bottomInset?: number } = $props();
 
   const session = getChatSession();
+
+  /**
+   * 任务 → 已进入文件卡的产物（只有同一任务、更晚且可见的回答才参与）。
+   * 只用于隐藏「纯附件、无正文」的任务进度消息；附件行本身在
+   * ChatMessageRow 里按同一份覆盖关系过滤，两处口径一致。
+   */
+  const taskArtifactCoverage = $derived.by(() =>
+    collectTaskArtifactCoverage(
+      session.view?.messages ?? [],
+      (candidate) =>
+        candidate.status !== 'recalled' &&
+        !(
+          candidate.senderType === 'bot' &&
+          messageVisibility.isHidden(session.source, candidate.conversationId, candidate.id)
+        ),
+    ),
+  );
 
   let scrollContainer: HTMLElement | undefined = $state();
   let pinnedToBottom = $state(true);
@@ -44,9 +66,18 @@
     };
   });
   const messages = $derived(
-    (session.view?.messages ?? []).filter((m) =>
-      isVisibleInTranscript(m, permissions.approvals, display),
-    ),
+    (session.view?.messages ?? [])
+      // 任务只发附件、没有正文的进度消息：同一任务的文件卡已经落在更晚的
+      // 回答里时整条隐藏（ChatMessageRow 用同一份覆盖关系过滤附件行）。
+      // 媒体消息、旧会话里没有来源标记的附件、被用户藏掉的回答都不隐藏。
+      .filter((m) => {
+        const taskId = taskProgressIdOf(m);
+        return (
+          taskId === null ||
+          !isTaskAttachmentOnlyMessage(m, taskArtifactCoverage.get(taskId))
+        );
+      })
+      .filter((m) => isVisibleInTranscript(m, permissions.approvals, display)),
   );
   // 状态行签名：出现/让位/工具名切换都会改变列表末尾的排版。只用前台 run
   // （D153）：后台事务不渲染状态行，它的进度变化也不该触发贴底滚动。

@@ -4268,7 +4268,14 @@ export class TaskHost implements TaskToolFacade {
   #shouldWake(run: Run, entry: Message): boolean {
     if (run.status === 'completed') {
       const content = taskEventOf(entry);
-      return content !== null && content.text.trim().length > 0;
+      if (content === null) return false;
+      // 纯文件产出也要唤醒前台任务：任务交付的文件必须在对话末尾的文件清单
+      // 里露面（报告文本为空时由消费轮补一条只带文件卡的消息）。后台事务
+      // （D153）不进对话、也不渲染文件卡，唤醒了也放不出文件，徒增模型轮次。
+      return (
+        content.text.trim().length > 0 ||
+        (run.background !== true && (content.artifacts?.length ?? 0) > 0)
+      );
     }
     // Cancelled by the bot itself: it already knows, no relay turn. Cancelled
     // by the user from the task card (D93 feedback loop): wake with the reason

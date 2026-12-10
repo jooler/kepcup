@@ -297,6 +297,7 @@ import {
 import { EpisodesService } from './episodes.js';
 import { createInterimTexts, formatNarrationText } from './interim-texts.js';
 import { computeSpeechRunMetrics } from './speech-metrics.js';
+import { artifactNameKey, needsFinalReply } from './final-reply.js';
 import { ensureShareAttachmentCopy } from '../share/materialize.js';
 import { ProjectTurnCoordinator, type ProjectRoundEnd } from './project-turn.js';
 import { judgeContinuation, prefetchReplyTargets } from './dispatcher.js';
@@ -1151,11 +1152,12 @@ export class Orchestrator {
       },
       describeCwd: async (task, withChanges) => this.#describeTaskCwd(task, withChanges),
       artifactsOf: (taskId) =>
-        this.#fsState.changesOf(taskId).map((change) => ({
+        this.#fsState.artifactsOf(taskId).map((change) => ({
           path: change.path,
           name: nodePath.basename(change.path),
           change: change.change,
           ...(change.size !== undefined ? { size: change.size } : {}),
+          ...(change.durablePath !== undefined ? { durablePath: change.durablePath } : {}),
         })),
       // 审查 M3: an ask_user wait gives the task job's provider slot back (the
       // tool runs inside that job, so the scheduler finds it by run id).
@@ -7164,16 +7166,31 @@ export class Orchestrator {
       // only did file work and returned no prose).
       const artifacts = isTask ? [] : this.#collectRunArtifacts(runId, batch);
       // An earlier message of this run (send_message) may already have carried
-      // some files: merge by path instead of dropping the whole set.
+      // some files: merge by path instead of dropping the whole set. Its
+      // attachments also stay visible on that message, so a skip_reply turn
+      // does not need an extra empty file-card-only message for them.
       const shownPaths = new Set<string>();
+      const outputAttachmentNames = new Set<string>();
       for (const id of (await runs.get(runId))?.outputMessageIds ?? []) {
         const output = await messages.getById(id);
-        if (output === null || !('artifacts' in output.content)) continue;
+        if (output === null) continue;
+        for (const attachment of output.attachments) {
+          outputAttachmentNames.add(artifactNameKey(attachment.fileName));
+        }
+        if (!('artifacts' in output.content)) continue;
         for (const artifact of output.content.artifacts ?? []) shownPaths.add(artifact.path);
       }
       const pendingArtifacts = artifacts.filter((artifact) => !shownPaths.has(artifact.path));
       // 最终回复在 run 结算时一次性落库。带工具调用的文字是状态行，不在这里去重。
       const visibleText = outcome.finalText;
+      // skip_reply 时只有在还存在「消息里没露过面」的文件时才补一条纯文件卡
+      // 消息；只发了附件的情况附件气泡已可见，不再多一条空气泡。
+      const finalReplyNeeded = needsFinalReply({
+        skipReply: outcome.skipReply,
+        text: visibleText,
+        pendingArtifacts,
+        outputAttachmentNames,
+      });
       // D153: a background turn's final text is never sent — send_message /
       // ask_user are its only ways to reach the user. Record only the fact that
       // text was suppressed (lengths, never the text itself).
@@ -7197,20 +7214,21 @@ export class Orchestrator {
         !isTask &&
         !backgroundRun &&
         outcome.status === 'completed' &&
-        !outcome.skipReply &&
-        (visibleText.trim().length > 0 || pendingArtifacts.length > 0)
+        // 文件卡不能随 skip_reply 一起丢；附件气泡已露过面的文件不再重复补空气泡。
+        finalReplyNeeded
       ) {
+        const replyText = outcome.skipReply ? '' : visibleText;
         // 没有正文（纯附件）时不解析 @：否则会为一条没有正文的消息多投递一次。
         const resolvedMentions =
-          isTask || visibleText.trim().length === 0
+          isTask || replyText.trim().length === 0
             ? []
-            : await this.#textMentionIds(batch.conversationId, visibleText, batch.botId);
+            : await this.#textMentionIds(batch.conversationId, replyText, batch.botId);
         const message = await messages.append({
           conversationId: batch.conversationId,
           senderType: 'bot',
           senderBotId: batch.botId,
           kind: 'text',
-          text: visibleText,
+          text: replyText,
           runId,
           // 正文里的 `@成员名` 与 send_message 的 mention_bot_ids 同一口径：
           // 落库后面气泡能着色，下面的 episode 投递也靠它。
@@ -7218,7 +7236,7 @@ export class Orchestrator {
           // 53 号修订 v3：语音对话轮的可见回复记 origin:'voice'——UI 据此持久
           // 渲染语音气泡（退出模式后历史消息仍是语音形态）。无正文（纯附件）
           // 不标：没有可朗读 / 可作 caption 的内容。
-          ...(voiceTurn && visibleText.trim().length > 0 ? { voiceMode: true } : {}),
+          ...(voiceTurn && replyText.trim().length > 0 ? { voiceMode: true } : {}),
           ...(scheduleSource !== null ? { scheduleSource } : {}),
           ...(todoSource !== null ? { todoSource } : {}),
           ...(pendingArtifacts.length > 0 ? { artifacts: pendingArtifacts } : {}),
@@ -8559,27 +8577,47 @@ export class Orchestrator {
   }
 
   /**
-   * Files the turn's own tools wrote plus every file carried by the task
-   * terminal entries in its trigger (deduped by path, first occurrence wins).
+   * Files the turn's own tools wrote / sent as attachments, plus every file
+   * carried by the task terminal entries in its trigger (deduped by path, first
+   * occurrence wins).
    */
   #collectRunArtifacts(runId: string, batch: TriggerBatch): MessageArtifact[] {
     const byPath = new Map<string, MessageArtifact>();
     const add = (artifact: MessageArtifact): void => {
+      const existing = byPath.get(artifact.path);
+      if (existing !== undefined) {
+        // 同一路径先由回合自己的产出登记（无来源标记）时，任务产出的合并
+        // 只补来源 / 持久副本，让进度附件仍能按来源去重。
+        if (artifact.sourceTaskId !== undefined && existing.sourceTaskId === undefined) {
+          existing.sourceTaskId = artifact.sourceTaskId;
+        }
+        if (existing.durablePath === undefined && artifact.durablePath !== undefined) {
+          existing.durablePath = artifact.durablePath;
+        }
+        return;
+      }
       if (byPath.size >= RUN_FILE_CHANGES_MAX) return;
-      if (!byPath.has(artifact.path)) byPath.set(artifact.path, artifact);
+      byPath.set(artifact.path, artifact);
     };
-    for (const change of this.#fsState.changesOf(runId)) {
+    for (const change of this.#fsState.artifactsOf(runId)) {
       add({
         path: change.path,
         name: nodePath.basename(change.path),
         change: change.change,
         ...(change.size !== undefined ? { size: change.size } : {}),
+        ...(change.durablePath !== undefined ? { durablePath: change.durablePath } : {}),
       });
     }
     for (const message of batch.messages) {
       if (message.kind !== 'task_event') continue;
+      const taskId = message.taskId;
       const files = (message.content as TaskEventContent).artifacts ?? [];
-      for (const file of files) add(file);
+      for (const file of files) {
+        add({
+          ...file,
+          ...(taskId !== null ? { sourceTaskId: taskId } : {}),
+        });
+      }
     }
     return [...byPath.values()];
   }

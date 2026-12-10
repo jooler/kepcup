@@ -598,6 +598,8 @@ export async function buildResponseTools(input: {
         };
       }
       const uploaded = [];
+      /** 附件成功上传后先暂存的本地文件卡（消息落库后再登记）。 */
+      const pendingArtifacts: Array<{ path: string; durablePath?: string; size: number }> = [];
       for (const filePath of params.attachment_paths ?? []) {
         // Only a path this run may read right now: a grantable one (outside the
         // workspace / workdir, sensitive locations) asks the user first
@@ -648,14 +650,24 @@ export async function buildResponseTools(input: {
         }
         try {
           const bytes = readFileSync(decision.resolvedPath);
-          uploaded.push(
-            await deps.attachments.upload({
-              conversationId: identity.conversationId,
-              fileName: path.basename(filePath),
-              mime: guessMime(filePath),
-              bytes,
-            }),
-          );
+          const attachment = await deps.attachments.upload({
+            conversationId: identity.conversationId,
+            fileName: path.basename(filePath),
+            mime: guessMime(filePath),
+            bytes,
+          });
+          uploaded.push(attachment);
+          // 先暂存，等消息落库成功再登记：后面任一附件失败 / append 失败时
+          // 不能把没发出去的文件留在本轮文件清单里（含预览读取授权）。
+          // durablePath：附件库里的持久副本，源文件被清理 / workdir 回退后
+          // 预览仍能读到；源路径保留给「打开文件位置」。精简测试装配没有
+          // absolutePath 时省略。
+          const durablePath = deps.attachments.absolutePath?.(attachment);
+          pendingArtifacts.push({
+            path: decision.resolvedPath,
+            ...(durablePath !== undefined ? { durablePath } : {}),
+            size: bytes.length,
+          });
         } catch (error) {
           return {
             ok: false,
@@ -702,6 +714,17 @@ export async function buildResponseTools(input: {
         // 附件在 append 的同一事务里绑定：绑定失败整笔回滚，不留下无附件的空消息。
         ...(uploaded.length > 0 ? { attachmentIds: uploaded.map((a) => a.id) } : {}),
       });
+      // 消息已落库：附件同样是本 run 产出的本地文件，登记为文件卡（D95）。
+      // 任务里由任务自己的 run 记账，终态条目带到消费结果的对话轮；只记
+      // 文件卡、不记写归因——附件不一定是本 run 写的。
+      for (const artifact of pendingArtifacts) {
+        deps.fsState.recordArtifact(identity.runId, {
+          path: artifact.path,
+          ...(artifact.durablePath !== undefined ? { durablePath: artifact.durablePath } : {}),
+          change: 'created',
+          size: artifact.size,
+        });
+      }
       await deps.onBotMessage(message);
       if (!isTask) sentInTurnCount += 1;
       const note = uploaded.length > 0 ? `，附件 ${uploaded.length} 个` : '';
@@ -1520,7 +1543,7 @@ export async function buildResponseTools(input: {
   // 20-conversation-media.md、25-capability-tools.md）：媒体网关就绪才注册；
   // 未配置能力时工具返回 SETUP_REQUIRED，由 orchestrator 中断 run 并引导设置。
   /** File cards: generated media is also a created local file. */
-  const recordGenerated = async (target: string): Promise<void> => {
+  const recordGenerated = (target: string): void => {
     try {
       deps.fsState.recordChange(identity.runId, {
         path: target,
@@ -1530,8 +1553,10 @@ export async function buildResponseTools(input: {
     } catch {
       // Best effort: no card when the file vanished or stats failed.
     }
-    // D140-1: the generated artifact is a write — auto-claim its path.
-    await gateway.noteFileWritten(identity, target);
+    // D140-1: the generated artifact is a write — auto-claim its path. 调用点
+    // 是同步的 `recordFile` 回调，绝不能把 rejection 丢给进程级兜底；失败只
+    // 影响自动认领（权限 / 关闭中的库），文件卡仍已登记。
+    void gateway.noteFileWritten(identity, target).catch(() => {});
   };
   const imageTools =
     deps.media !== undefined

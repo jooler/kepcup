@@ -201,6 +201,12 @@ declare global {
       /** Bot 文件卡片：用系统默认程序打开 / 在文件管理器中显示。 */
       openPath(target: string): Promise<void>;
       showItemInFolder(target: string): Promise<void>;
+      /** 文件卡「打开方式」：本机可打开该文件的应用（macOS 枚举；其他平台空列表）。 */
+      listFileApps(
+        target: string,
+      ): Promise<Array<{ path: string; name: string; icon: string | null }>>;
+      /** 文件卡「打开方式」：用指定应用打开文件。 */
+      openWithApp(target: string, appPath: string): Promise<void>;
       /** FileViewer HTML 预览（47 号设计）：预览页外链转交系统浏览器（主进程校验 scheme）。 */
       openExternal(url: string): Promise<void>;
       /** P13 任务 4 引导: posts a test notification (macOS permission prompt). */

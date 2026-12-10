@@ -41,6 +41,11 @@
   import MessageAttachments from './MessageAttachments.svelte';
   import QuotedMedia from './QuotedMedia.svelte';
   import FileArtifacts from '$lib/features/files/FileArtifacts.svelte';
+  import {
+    collectTaskArtifactCoverage,
+    taskProgressIdOf,
+    visibleTaskAttachments,
+  } from './task-attachments';
   import { workbench } from '$lib/features/workbench/workbench.svelte';
   import { stickies } from './stickies.svelte';
   import { appendConversationNote, notesAppendTarget } from '$lib/features/right-panel/note-append';
@@ -380,11 +385,33 @@
    * 数据）照常显示。Bot 语音消息没有附件。
    */
   const voiceAttachment = $derived(voiceRecordingOf(message));
-  const shownAttachments = $derived(
-    voiceAttachment === null
-      ? message.attachments
-      : message.attachments.filter((attachment) => attachment.id !== voiceAttachment.id),
-  );
+  /**
+   * 任务进度消息（origin='task'）的附件只是投递副本。任务产出的文件统一进
+   * 回答末尾的文件清单（核心把附件路径记为任务文件并打 `sourceTaskId`），
+   * 只有**同一任务、更晚且可见**的文件卡才算替代；同名文件来自别的任务 /
+   * 更早轮次、或回答被用户隐藏时，附件行保留（历史数据也没有来源标记）。
+   * 内联媒体（图片 / 视频 / 音频）不折叠，避免播放器随消息消失。
+   */
+  function artifactMessageVisible(candidate: DisplayMessage): boolean {
+    if (candidate.status === 'recalled') return false;
+    return !(
+      candidate.senderType === 'bot' &&
+      messageVisibility.isHidden(session.source, candidate.conversationId, candidate.id)
+    );
+  }
+  const taskArtifactCoverage = $derived.by(() => {
+    const taskId = taskProgressIdOf(message);
+    if (taskId === null || message.attachments.length === 0) return undefined;
+    return collectTaskArtifactCoverage(
+      session.view?.messages ?? [],
+      artifactMessageVisible,
+    ).get(taskId);
+  });
+  const shownAttachments = $derived.by(() => {
+    const attachments = visibleTaskAttachments(message, taskArtifactCoverage);
+    if (voiceAttachment === null) return attachments;
+    return attachments.filter((attachment) => attachment.id !== voiceAttachment.id);
+  });
   /**
    * 气泡下方提示行是否有内容。整行按需挂载：提示行会为带头像的消息留一个
    * 同尺寸占位（交换会话 size-10），无条件挂载会在无任何提示时留下一条

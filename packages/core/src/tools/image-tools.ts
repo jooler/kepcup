@@ -13,7 +13,7 @@ import type { AttachmentsService } from '../domain/attachments.js';
 import type { ToolGateway } from '../gateway/index.js';
 import {
   mediaDeliveryResult,
-  recordUndeliveredFiles,
+  recordGeneratedFiles,
   type GeneratedMediaDelivery,
 } from './media-delivery.js';
 import { resolveMediaSource } from './media-source.js';
@@ -342,10 +342,9 @@ export function buildImageTools(input: {
         // 绝对路径）；有失败则把未送达的路径与原因交还模型补救。插件目录对网关
         // 不可读，用 hostOwned 显式放行该数据根。
         const outcome = await input.delivery.send(saved, '', { hostOwned: usePluginDir });
-        // 已贴进对话的不登记文件卡（附件是持久副本，workspace 源文件是临时产物）。
-        // 插件私有目录的文件同样不登记：任务的文件卡打不开应用数据目录，投递失败
-        // 也不是任务能用 send_message 补救的（见 mediaDeliveryResult 的私有产物文案）。
-        if (!usePluginDir) recordUndeliveredFiles(saved, outcome, input.recordFile);
+        // 投递成功也登记文件卡（对话末尾文件清单）；插件私有目录的文件跳过
+        // ——任务的文件卡打不开应用数据目录。
+        if (!usePluginDir) recordGeneratedFiles(saved, outcome, input.recordFile);
         return mediaDeliveryResult({
           generated: `${saved.length} 张图片`,
           saved,
@@ -354,7 +353,7 @@ export function buildImageTools(input: {
           successHint: '只需用一句话向用户确认生成结果。',
         });
       }
-      if (!usePluginDir) recordUndeliveredFiles(saved, null, input.recordFile);
+      if (!usePluginDir) recordGeneratedFiles(saved, null, input.recordFile);
       if (usePluginDir) {
         return {
           ok: true,

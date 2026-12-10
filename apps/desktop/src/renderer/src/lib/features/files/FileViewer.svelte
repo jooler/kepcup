@@ -23,14 +23,16 @@
     artifactKindOf,
     extensionOf,
     formatFileSize,
+    isPreviewableArtifact,
     isTextualKind,
   } from './artifact-kind';
+  import FileOpenActions from './FileOpenActions.svelte';
   import {
     base64ObjectUrl,
     base64ToArrayBuffer,
     base64ToBytes,
     decodeBase64Text,
-    loadFilePreview,
+    loadArtifactPreview,
     type FilePreviewPayload,
   } from './file-preview';
 
@@ -88,8 +90,14 @@
     loading = true;
     void (async () => {
       try {
+        // 没有内置渲染器的格式（PPTX / DOC / ODT / 未知二进制 / 音频）不拉
+        // 字节：直接落到操作面板（打开文件位置 / 打开方式），大文件不会先读
+        // 进内存再报「暂不支持预览」。
+        if (!isPreviewableArtifact(file.path)) return;
         if (kind === 'html') {
           // 完整 WebApp 档：不把字节拉进渲染层，页面与相对资源由 kepcup-file 协议按需服务。
+          // 不在这里回退到 durablePath：附件库副本没有相对资源，且目录会话的读取范围
+          // 会扩到该对话的全部附件；源文件不在时走错误面板（可下载 / 打开位置）。
           const session = filePreviewSessionOutputSchema.parse(
             await core.call('files.previewSession', {
               conversationId: request.conversationId,
@@ -99,7 +107,7 @@
           if (!cancelled) htmlSession = session;
           return;
         }
-        const data = await loadFilePreview(request.conversationId, file.path);
+        const data = await loadArtifactPreview(request.conversationId, file);
         if (cancelled) return;
         payload = data;
         if (kind === 'image' || kind === 'video' || kind === 'pdf') {
@@ -220,6 +228,38 @@
     if (objectUrl === null) setTimeout(() => URL.revokeObjectURL(url), 1_000);
   }
 
+  let downloading = $state(false);
+
+  /**
+   * 下载兜底：不可预览格式（本次不再预读字节）与读取失败的格式也能拿到
+   * 文件；远程端点没有系统「打开 / 显示位置」时，这是唯一出口。只在点击
+   * 时经 files.preview 读一次，读完立刻释放 objectURL。
+   */
+  async function downloadLazy(): Promise<void> {
+    if (payload !== null) {
+      download();
+      return;
+    }
+    const request = current;
+    if (request === null || downloading) return;
+    downloading = true;
+    try {
+      const data = await loadArtifactPreview(request.conversationId, request.artifact);
+      const url = base64ObjectUrl(data.dataBase64, data.mime);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = request.artifact.name;
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1_000);
+    } catch {
+      toast.error(t('files.loadFailed'));
+    } finally {
+      downloading = false;
+    }
+  }
+
   // D96 远程端点（web 构建）置灰桌面专属动作（capabilities 裁剪，不隐藏入口）：
   // 按钮仍可悬停看提示（title 换成「仅桌面」），handler 里兜底拦下。
   const canOpenExternal = $derived(endpointSupports('open-external'));
@@ -248,46 +288,24 @@
   <div class="flex h-full flex-col items-center justify-center gap-3 px-8 text-center">
     <p class="text-sm text-muted-foreground">{message}</p>
     <p class="max-w-xl text-xs break-all text-muted-foreground">{artifact?.path}</p>
-    {#if payload !== null}
-      <p class="text-xs text-muted-foreground">{formatFileSize(payload.size)}</p>
+    <p class="text-xs text-muted-foreground">
+      {formatFileSize(payload?.size ?? artifact?.size)}
+    </p>
+    {#if artifact !== null}
+      <div class="mt-1 flex flex-wrap items-center justify-center gap-2">
+        <FileOpenActions path={artifact.path} variant="panel" testId="file-viewer-actions" />
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors hover:bg-accent disabled:opacity-50"
+          disabled={downloading}
+          onclick={() => void downloadLazy()}
+          data-testid="file-viewer-download-panel"
+        >
+          <Download class="size-3.5" aria-hidden="true" />
+          {t('files.download')}
+        </button>
+      </div>
     {/if}
-    <div class="mt-1 flex flex-wrap justify-center gap-2">
-      <button
-        type="button"
-        class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors hover:bg-accent {canOpenExternal
-          ? ''
-          : 'opacity-50'}"
-        aria-disabled={!canOpenExternal}
-        title={canOpenExternal ? undefined : t('settings.desktopOnly')}
-        onclick={() => void openWithSystem()}
-        data-testid="file-viewer-open-system"
-      >
-        <ExternalLink class="size-3.5" aria-hidden="true" />
-        {t('files.openExternal')}
-      </button>
-      <button
-        type="button"
-        class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors hover:bg-accent"
-        onclick={download}
-        data-testid="file-viewer-download-panel"
-      >
-        <Download class="size-3.5" aria-hidden="true" />
-        {t('files.download')}
-      </button>
-      <button
-        type="button"
-        class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors hover:bg-accent {canReveal
-          ? ''
-          : 'opacity-50'}"
-        aria-disabled={!canReveal}
-        title={canReveal ? undefined : t('settings.desktopOnly')}
-        onclick={() => void revealInFolder()}
-        data-testid="file-viewer-reveal-panel"
-      >
-        <FolderOpen class="size-3.5" aria-hidden="true" />
-        {t('files.reveal')}
-      </button>
-    </div>
   </div>
 {/snippet}
 
@@ -387,6 +405,23 @@
           <div class="flex h-full flex-col items-center justify-center gap-2 px-8 text-center">
             <p class="text-sm text-destructive">{t('files.loadFailed')}</p>
             <p class="max-w-lg text-xs break-all text-muted-foreground">{error}</p>
+            <div class="mt-2 flex flex-wrap items-center justify-center gap-2">
+              <FileOpenActions
+                path={artifact.path}
+                variant="panel"
+                testId="file-viewer-actions"
+              />
+              <button
+                type="button"
+                class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors hover:bg-accent disabled:opacity-50"
+                disabled={downloading}
+                onclick={() => void downloadLazy()}
+                data-testid="file-viewer-download-panel"
+              >
+                <Download class="size-3.5" aria-hidden="true" />
+                {t('files.download')}
+              </button>
+            </div>
           </div>
         {:else if kind === 'image' && objectUrl !== null}
           <div class="flex h-full items-center justify-center bg-muted/30 p-6">

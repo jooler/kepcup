@@ -1084,17 +1084,21 @@ export class MessagesService {
     path: string,
     db: Database = this.db,
   ): Promise<boolean> {
+    // `durablePath` 是附件库副本（源文件被清理后 FileViewer 的回退读取）。
+    // 两者都算「本对话文件卡登记过的路径」，否则回退副本无法预览。
     const sql =
       db.dialect === 'postgres'
         ? `select 1 as hit from messages
              where conversation_id = ?
                and exists (
                  select 1 from jsonb_array_elements(content_json::jsonb -> 'artifacts') artifact
-                  where artifact ->> 'path' = ?
+                  where artifact ->> 'path' = ? or artifact ->> 'durablePath' = ?
                ) limit 1`
         : "select 1 as hit from messages, json_each(json_extract(content_json, '$.artifacts')) " +
-          "where conversation_id = ? and json_extract(value, '$.path') = ? limit 1";
-    const row = (await db.prepare(sql).get(conversationId, path)) as { hit: number } | undefined;
+          "where conversation_id = ? and (json_extract(value, '$.path') = ? or json_extract(value, '$.durablePath') = ?) limit 1";
+    const row = (await db.prepare(sql).get(conversationId, path, path)) as
+      | { hit: number }
+      | undefined;
     return row !== undefined;
   }
 

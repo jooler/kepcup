@@ -1,3 +1,4 @@
+import type { MessageArtifact } from '@kepcup/shared';
 import { core } from '$lib/rpc/client.svelte';
 
 /** `files.preview` payload (read-only bytes of one Bot-written local file). */
@@ -14,6 +15,23 @@ export async function loadFilePreview(
   path: string,
 ): Promise<FilePreviewPayload> {
   return (await core.call('files.preview', { conversationId, path })) as FilePreviewPayload;
+}
+
+/**
+ * 读取文件卡的字节：先读源路径；源文件被清理 / workdir 回退后，回退到
+ * `durablePath`（send_message 上传时留下的附件库副本）。两条路径都在
+ * `hasArtifactPath` 的授权范围内。
+ */
+export async function loadArtifactPreview(
+  conversationId: string,
+  artifact: MessageArtifact,
+): Promise<FilePreviewPayload> {
+  try {
+    return await loadFilePreview(conversationId, artifact.path);
+  } catch (error) {
+    if (artifact.durablePath === undefined) throw error;
+    return await loadFilePreview(conversationId, artifact.durablePath);
+  }
 }
 
 export function base64ToBytes(dataBase64: string): Uint8Array {

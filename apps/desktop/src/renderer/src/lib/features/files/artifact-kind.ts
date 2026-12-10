@@ -128,6 +128,44 @@ export function artifactKindOf(filePath: string): ArtifactKind {
   return KIND_BY_EXTENSION[extensionOf(filePath)] ?? 'other';
 }
 
+/**
+ * 文件名的比较键：附件上传时 `AttachmentsService.upload` 会把空格等字符
+ * 替换成 `_`，文件卡的 name 保留原名；任务进度附件与文件清单去重时两边都
+ * 先归一化，否则「我的 报告.docx」会永远匹配不上。
+ */
+export function artifactNameKey(name: string): string {
+  return name.replace(/[^\p{L}\p{N}._-]+/gu, '_');
+}
+
+/**
+ * FileViewer 是否有真正的应用内渲染器（D95）：图片 / 视频 / HTML / Markdown /
+ * PDF / 文本 / 代码 / DOCX / 表格有；PPTX、DOC、ODT 与未知二进制没有。文件卡
+ * 点击时只有可预览的才打开预览，其余直接显示「打开文件位置 / 打开方式」面板，
+ * 不把大文件拉进渲染层再报「无法预览」。
+ */
+export function isPreviewableArtifact(filePath: string): boolean {
+  const kind = artifactKindOf(filePath);
+  const extension = extensionOf(filePath);
+  // Chromium 不能解码的图片 / 视频：卡片照常列出，但点击走打开方式面板，
+  // 不进入会静默失败的 <img>/<video> 分支。
+  if (extension === '.heic' || extension === '.heif') return false;
+  if (kind === 'video' && extension === '.mkv') return false;
+  if (
+    kind === 'image' ||
+    kind === 'video' ||
+    kind === 'html' ||
+    kind === 'markdown' ||
+    kind === 'pdf' ||
+    kind === 'text' ||
+    kind === 'code'
+  ) {
+    return true;
+  }
+  if (kind === 'document') return extension === '.docx';
+  // .csv / .xlsx / .xls / .ods 都走 SheetJS；presentation 与未知格式没有渲染器。
+  return kind === 'spreadsheet';
+}
+
 export function isTextualKind(kind: ArtifactKind): boolean {
   return kind === 'html' || kind === 'markdown' || kind === 'text' || kind === 'code';
 }

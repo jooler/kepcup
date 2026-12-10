@@ -41,6 +41,13 @@ import {
 } from './apps-ui';
 import { installFileAppProtocol, watchFileAppFrameScripts } from './file-apps';
 import { isOpenablePreviewLinkUrl } from './apps-ui-policy';
+import {
+  isAbsoluteFilePath,
+  isAppBundlePath,
+  listFileApps,
+  openFileWithApp,
+  OpenWithAllowlist,
+} from './open-with';
 import { CoreHost, type CoreProcessState } from './core-host';
 import { createMainWindow } from './window';
 import { resolveRemoteMode, type RemoteModeTarget } from './remote-mode';
@@ -389,6 +396,26 @@ function startShareScanTimer(): void {
   shareScanTimer.unref?.();
 }
 
+/** 文件卡「打开方式」下拉的图标缓存（应用路径 → data URL / null）。 */
+const fileAppIconCache = new Map<string, string | null>();
+
+/** 只能打开刚刚为该文件枚举出来的应用（见 OpenWithAllowlist）。 */
+const openWithAllowlist = new OpenWithAllowlist({ now: Date.now });
+
+async function fileAppIconDataUrl(appPath: string): Promise<string | null> {
+  const cached = fileAppIconCache.get(appPath);
+  if (cached !== undefined) return cached;
+  try {
+    const icon = await app.getFileIcon(appPath, { size: 'small' });
+    const url = icon.isEmpty() ? null : icon.toDataURL();
+    fileAppIconCache.set(appPath, url);
+    return url;
+  } catch {
+    fileAppIconCache.set(appPath, null);
+    return null;
+  }
+}
+
 /** 主窗口 default session 的权限白名单（D76-7，docs/design/31-sensors.md）。 */
 function installWindowPermissionPolicy(appUrl: () => string): void {
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
@@ -621,6 +648,26 @@ function bootstrap(): void {
       throw new Error('invalid path');
     }
     shell.showItemInFolder(target);
+  });
+  // 文件卡右侧「打开」下拉（D95 扩展）：列出本机已安装、能打开该文件的应用。
+  // 只读枚举，失败降级为空列表；图标随列表一起带回（渲染层不碰系统路径）。
+  ipcMain.handle('shell:listFileApps', async (_event, target: unknown) => {
+    if (!isAbsoluteFilePath(target)) throw new Error('invalid path');
+    const apps = await listFileApps(target);
+    openWithAllowlist.remember(target, apps);
+    return await Promise.all(
+      apps.map(async (entry) => ({ ...entry, icon: await fileAppIconDataUrl(entry.path) })),
+    );
+  });
+  // 用户从下拉里选定的应用打开文件：应用路径来自上面的枚举，但 IPC 参数仍按
+  // 不信任输入校验（绝对路径 + 平台可执行档 + 真实存在 + 刚刚枚举过的白名单），
+  // 启动不经 shell。
+  ipcMain.handle('shell:openWithApp', async (_event, target: unknown, appPath: unknown) => {
+    if (!isAbsoluteFilePath(target) || !isAppBundlePath(appPath)) {
+      throw new Error('invalid path');
+    }
+    if (!openWithAllowlist.allows(target, appPath)) throw new Error('invalid app');
+    await openFileWithApp(target, appPath);
   });
   // FileViewer HTML 预览的外链（docs/design/47）：预览页点击 / 页内跳转的外站链接转交
   // 系统浏览器。主进程按 scheme 白名单兜底（渲染层消息不可信，与 shell-methods 的

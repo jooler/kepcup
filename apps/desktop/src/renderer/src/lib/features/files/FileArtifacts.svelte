@@ -24,16 +24,19 @@
     isAudioArtifact,
     type ArtifactKind,
   } from './artifact-kind';
-  import { base64ObjectUrl, loadFilePreview } from './file-preview';
+  import { base64ObjectUrl, loadArtifactPreview } from './file-preview';
   import AudioPlayer from '$lib/features/chats/AudioPlayer.svelte';
+  import FileOpenActions from './FileOpenActions.svelte';
 
   /**
    * The single card under a Bot reply for the local files it created /
    * modified / deleted: a collapsed header sums up the changes ("新增了 2 个
    * 文件、修改了 6 个文件"); expanding it lists one compact row per file —
-   * icon + name on the left, kind / change / size on the right; click opens
-   * the overlay. Audio artifacts stay outside the fold: their player row is
-   * the reply itself, not a change summary.
+   * icon + name on the left, kind / change / size on the right, and (D95
+   * 扩展) reveal / open-with actions on the far right. Clicking a previewable
+   * row opens the overlay; a file with no in-app renderer opens the overlay's
+   * actions panel instead of failing to preview. Audio artifacts stay outside
+   * the fold: their player row is the reply itself, not a change summary.
    */
 
   let { artifacts, conversationId }: { artifacts: MessageArtifact[]; conversationId: string } =
@@ -95,21 +98,27 @@
   type AudioLoad = { url: string | null; failed: boolean };
   const audioLoads = $state<Record<string, AudioLoad>>({});
 
-  function ensureArtifactAudio(path: string): void {
-    if (audioLoads[path] !== undefined) return;
-    audioLoads[path] = { url: null, failed: false };
-    void loadFilePreview(conversationId, path)
+  function ensureArtifactAudio(artifact: MessageArtifact): void {
+    if (audioLoads[artifact.path] !== undefined) return;
+    audioLoads[artifact.path] = { url: null, failed: false };
+    void loadArtifactPreview(conversationId, artifact)
       .then((data) => {
-        audioLoads[path] = { url: base64ObjectUrl(data.dataBase64, data.mime), failed: false };
+        audioLoads[artifact.path] = { url: base64ObjectUrl(data.dataBase64, data.mime), failed: false };
       })
       .catch(() => {
-        audioLoads[path] = { url: null, failed: true };
+        audioLoads[artifact.path] = { url: null, failed: true };
       });
   }
 
   $effect(() => {
-    for (const artifact of audioArtifacts) ensureArtifactAudio(artifact.path);
+    for (const artifact of audioArtifacts) ensureArtifactAudio(artifact);
   });
+
+  function openArtifact(artifact: MessageArtifact): void {
+    // FileViewer 对可预览格式出预览，对 PPTX / DOC / 未知二进制出
+    // 「打开文件位置 / 打开方式」面板（不先拉字节再报不支持）。
+    fileViewer.show(artifact, conversationId);
+  }
 </script>
 
 {#snippet meta(artifact: MessageArtifact, kind: ArtifactKind)}
@@ -144,13 +153,43 @@
   {@render meta(artifact, kind)}
 {/snippet}
 
+{#snippet artifactRow(
+  artifact: MessageArtifact,
+  kind: ArtifactKind,
+  Icon: Component<{ class?: string }>,
+  actionsTestId: string,
+)}
+  <div
+    class="group flex w-full items-center gap-1 px-3 py-1.5 transition-colors hover:bg-accent/40"
+    title={artifact.path}
+    data-change={artifact.change}
+    data-kind={kind}
+  >
+    {#if artifact.change === 'deleted'}
+      <div class="flex min-w-0 flex-1 items-center gap-2.5" data-testid="message-artifact-card">
+        {@render fileRow(artifact, kind, Icon)}
+      </div>
+    {:else}
+      <button
+        type="button"
+        class="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+        onclick={() => openArtifact(artifact)}
+        data-testid="message-artifact-card"
+      >
+        {@render fileRow(artifact, kind, Icon)}
+      </button>
+      <FileOpenActions path={artifact.path} testId={actionsTestId} />
+    {/if}
+  </div>
+{/snippet}
+
 {#if artifacts.length > 0}
   <div class="mt-2 flex w-full flex-col gap-1" data-testid="message-artifacts">
     {#if audioArtifacts.length > 0}
       <div
         class="w-full overflow-hidden rounded-[14px] border bg-background/70 [&>*+*]:border-t [&>*+*]:border-border/60"
       >
-        {#each audioArtifacts as artifact (artifact.path)}
+        {#each audioArtifacts as artifact, index (artifact.path)}
           {@const kind = artifactKindOf(artifact.path)}
           {@const audioUrl = audioLoads[artifact.path]?.url ?? null}
           {#if audioUrl !== null}
@@ -177,30 +216,27 @@
               <button
                 type="button"
                 class="flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                onclick={() => fileViewer.show(artifact, conversationId)}
+                onclick={() => openArtifact(artifact)}
                 aria-label={t('attachments.openPreview', { name: artifact.name })}
                 title={t('attachments.openPreview', { name: artifact.name })}
                 data-testid="message-artifact-audio-viewer"
               >
                 <Expand class="size-3.5" aria-hidden="true" />
               </button>
+              {#if artifact.change !== 'deleted'}
+                <FileOpenActions
+                  path={artifact.path}
+                  testId={`message-artifact-audio-actions-${index}`}
+                />
+              {/if}
             </div>
           {:else}
-            <button
-              type="button"
-              class="group flex w-full items-center gap-2.5 px-3 py-1.5 text-left transition-colors hover:bg-accent/40"
-              title={artifact.path}
-              onclick={() => fileViewer.show(artifact, conversationId)}
-              data-testid="message-artifact-card"
-              data-change={artifact.change}
-              data-kind={kind}
-            >
-              {@render fileRow(
-                artifact,
-                kind,
-                KIND_ICONS[kind] as unknown as Component<{ class?: string }>,
-              )}
-            </button>
+            {@render artifactRow(
+              artifact,
+              kind,
+              KIND_ICONS[kind] as unknown as Component<{ class?: string }>,
+              `message-artifact-actions-${index}`,
+            )}
           {/if}
         {/each}
       </div>
@@ -230,32 +266,10 @@
             class="border-t border-border/60 [&>*+*]:border-t [&>*+*]:border-border/60"
             data-testid="message-artifacts-list"
           >
-            {#each fileArtifacts as artifact (artifact.path)}
+            {#each fileArtifacts as artifact, index (artifact.path)}
               {@const kind = artifactKindOf(artifact.path)}
               {@const Icon = KIND_ICONS[kind] as unknown as Component<{ class?: string }>}
-              {#if artifact.change === 'deleted'}
-                <div
-                  class="flex w-full items-center gap-2.5 px-3 py-1.5"
-                  title={artifact.path}
-                  data-testid="message-artifact-card"
-                  data-change={artifact.change}
-                  data-kind={kind}
-                >
-                  {@render fileRow(artifact, kind, Icon)}
-                </div>
-              {:else}
-                <button
-                  type="button"
-                  class="group flex w-full items-center gap-2.5 px-3 py-1.5 text-left transition-colors hover:bg-accent/40"
-                  title={artifact.path}
-                  onclick={() => fileViewer.show(artifact, conversationId)}
-                  data-testid="message-artifact-card"
-                  data-change={artifact.change}
-                  data-kind={kind}
-                >
-                  {@render fileRow(artifact, kind, Icon)}
-                </button>
-              {/if}
+              {@render artifactRow(artifact, kind, Icon, `message-artifact-actions-${index}`)}
             {/each}
           </div>
         {/if}

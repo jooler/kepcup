@@ -21,7 +21,7 @@ import { MessagesService, type AppendMessageInput } from '../../src/domain/messa
 import {
   createGeneratedMediaDelivery,
   mediaDeliveryResult,
-  recordUndeliveredFiles,
+  recordGeneratedFiles,
 } from '../../src/tools/media-delivery.js';
 import type { AppPaths } from '../../src/infra/paths.js';
 import type { ToolGateway } from '../../src/gateway/index.js';
@@ -415,13 +415,17 @@ describe('D153 background media (suppressed)', () => {
     expect(result.content).not.toContain('/home/plugin-data');
   });
 
-  it('recordUndeliveredFiles：suppressed 时不登记文件卡，其余行为不变', () => {
+  it('recordGeneratedFiles：投递成功也登记；suppressed 时不登记', () => {
     const recorded: string[] = [];
-    recordUndeliveredFiles(['/ws/a.png'], { delivered: [], failed: [], suppressed: true }, (file) =>
+    recordGeneratedFiles(['/ws/a.png'], { delivered: [], failed: [], suppressed: true }, (file) =>
       recorded.push(file),
     );
     expect(recorded).toEqual([]);
-    recordUndeliveredFiles(['/ws/a.png'], null, (file) => recorded.push(file));
+    recordGeneratedFiles(['/ws/a.png'], { delivered: ['/ws/a.png'], failed: [] }, (file) =>
+      recorded.push(file),
+    );
     expect(recorded).toEqual(['/ws/a.png']);
+    recordGeneratedFiles(['/ws/a.png'], null, (file) => recorded.push(file));
+    expect(recorded).toEqual(['/ws/a.png', '/ws/a.png']);
   });
 });

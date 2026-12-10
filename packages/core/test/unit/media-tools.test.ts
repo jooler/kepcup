@@ -635,8 +635,8 @@ describe('understand_image', () => {
   });
 });
 
-describe('文件卡登记：已投递的生成媒体不再列出（recordUndeliveredFiles）', () => {
-  it('generate_image 全部投递成功 → 不登记文件卡（附件是持久副本，源文件是临时产物）', async () => {
+describe('文件卡登记：生成媒体无论是否投递都列入文件清单（recordGeneratedFiles）', () => {
+  it('generate_image 全部投递成功 → 照常登记文件卡（对话末尾的文件清单）', async () => {
     const workspace = path.join(root, 'ws-record-delivered');
     const recorded: string[] = [];
     const tools = buildImageTools({
@@ -656,10 +656,10 @@ describe('文件卡登记：已投递的生成媒体不再列出（recordUndeliv
     });
     const image = tools.find((tool) => tool.name === 'generate_image')!;
     await image.execute({ prompt: '一只猫', file_name: 'cat' }, ctx());
-    expect(recorded).toEqual([]);
+    expect(recorded).toEqual([path.join(workspace, '.generated', 'cat.png')]);
   });
 
-  it('generate_image 部分投递失败 → 只登记未投递的文件', async () => {
+  it('generate_image 部分投递失败 → 投递成功与失败的文件都登记', async () => {
     const workspace = path.join(root, 'ws-record-partial');
     const recorded: string[] = [];
     const tools = buildImageTools({
@@ -685,7 +685,10 @@ describe('文件卡登记：已投递的生成媒体不再列出（recordUndeliv
     });
     const image = tools.find((tool) => tool.name === 'generate_image')!;
     await image.execute({ prompt: 'x', file_name: 'p', n: 2 }, ctx());
-    expect(recorded).toEqual([path.join(workspace, '.generated', 'p-2.png')]);
+    expect(recorded).toEqual([
+      path.join(workspace, '.generated', 'p-1.png'),
+      path.join(workspace, '.generated', 'p-2.png'),
+    ]);
   });
 
   it('generate_speech 投递全部失败 → 照常登记（用户还需要从文件卡找到它）', async () => {

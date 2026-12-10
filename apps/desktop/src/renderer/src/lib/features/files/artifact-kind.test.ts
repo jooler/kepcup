@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   artifactKindOf,
+  artifactNameKey,
   extensionOf,
   formatFileSize,
   isAudioArtifact,
+  isPreviewableArtifact,
   isTextualKind,
 } from './artifact-kind';
 
@@ -29,6 +31,13 @@ describe('artifact kinds', () => {
     expect(extensionOf('no-extension')).toBe('');
   });
 
+  it('normalizes attachment / artifact names the same way', () => {
+    // AttachmentsService.upload 把空格等替换成 `_`；文件卡保留原名。
+    expect(artifactNameKey('我的 报告.docx')).toBe('我的_报告.docx');
+    expect(artifactNameKey('我的_报告.docx')).toBe('我的_报告.docx');
+    expect(artifactNameKey('report (1).pdf')).toBe('report_1_.pdf');
+  });
+
   it('keeps plain prose and logs out of the code renderer', () => {
     expect(artifactKindOf('/a/b/CHANGELOG.txt')).toBe('text');
     expect(artifactKindOf('/a/b/build.log')).toBe('text');
@@ -48,6 +57,45 @@ describe('artifact kinds', () => {
     expect(formatFileSize(2048)).toBe('2 KB');
     expect(formatFileSize(2 * 1024 * 1024)).toBe('2 MB');
     expect(formatFileSize(undefined)).toBe('');
+  });
+});
+
+describe('isPreviewableArtifact（文件卡点击：可预览才进预览器）', () => {
+  it('有内置渲染器的格式可预览', () => {
+    for (const file of [
+      '/a/screen.png',
+      '/a/clip.mp4',
+      '/a/page.html',
+      '/a/notes.md',
+      '/a/report.pdf',
+      '/a/report.docx',
+      '/a/sheet.xlsx',
+      '/a/sheet.csv',
+      '/a/main.ts',
+      '/a/notes.txt',
+    ]) {
+      expect(isPreviewableArtifact(file), file).toBe(true);
+    }
+  });
+
+  it('没有渲染器的格式走打开方式面板', () => {
+    for (const file of [
+      '/a/deck.pptx',
+      '/a/old.doc',
+      '/a/letter.odt',
+      '/a/archive.zip',
+      '/a/voice.mp3',
+      '/a/no-extension',
+    ]) {
+      expect(isPreviewableArtifact(file), file).toBe(false);
+    }
+  });
+
+  it('Chromium 不能解码的图片 / 视频不冒充可预览', () => {
+    expect(isPreviewableArtifact('/a/photo.HEIC')).toBe(false);
+    expect(isPreviewableArtifact('/a/photo.heif')).toBe(false);
+    expect(isPreviewableArtifact('/a/clip.mkv')).toBe(false);
+    expect(isPreviewableArtifact('/a/clip.mp4')).toBe(true);
   });
 });
 
