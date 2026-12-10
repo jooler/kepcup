@@ -10,6 +10,7 @@ import type { MessagesService } from './messages.js';
 import type { AttachmentsService } from './attachments.js';
 import type { JobsService } from './jobs.js';
 import type { BotsService } from './bots.js';
+import type { BotHomeService } from './bot-home.js';
 import type { ProjectsService } from './projects.js';
 import type { GrantsService } from '../permissions/grants.js';
 import type { Database } from '../data/types.js';
@@ -23,6 +24,12 @@ export interface LifecycleDeps {
   conversations: ConversationsService;
   /** Project membership lookups for the lead guard (D92 T1a). */
   projects: ProjectsService;
+  /**
+   * D154: occupancy scan for the deletion preview. Optional so minimal test
+   * harnesses keep working; absent / failing info degrades to 0 / 0 / true
+   * (the preview must never block deleting a bot).
+   */
+  botHome?: Pick<BotHomeService, 'info'>;
 
   messages: MessagesService;
   attachments: AttachmentsService;
@@ -720,6 +727,9 @@ export class LifecycleService {
     wikiPages: number;
     skills: number;
     ledProjects: Array<{ id: string; title: string | null }>;
+    homeBytes: number;
+    homeFiles: number;
+    homeTruncated: boolean;
   }> {
     const { mainDb } = this.deps;
     // Open direct chats only. A card conversation also has direct_bot_id, and
@@ -733,6 +743,7 @@ export class LifecycleService {
     const messages = (await mainDb
       .prepare('select count(*) as n from messages where sender_bot_id = ?')
       .get(botId)) as { n: number };
+    const home = this.#homeOccupancy(botId);
     return {
       conversations: conversations.n,
       messages: messages.n,
@@ -740,7 +751,36 @@ export class LifecycleService {
       wikiPages: (await this.deps.wiki?.wikiPageCount(botId)) ?? 0,
       skills: (await this.deps.skills?.skillCount(botId)) ?? 0,
       ledProjects: await this.deps.projects.ledProjectsOf(botId),
+      homeBytes: home.bytes,
+      homeFiles: home.files,
+      homeTruncated: home.truncated,
     };
+  }
+
+  /**
+   * D154 §9: best-effort Bot Home occupancy for the delete confirmation.
+   * Absent home, unsafe path (`BOT_HOME_INVALID`) and any other failure all
+   * degrade to `0 / 0 / truncated` ("no confirmed occupancy"): the preview is
+   * informational and must never block deleting the bot. Only unexpected
+   * failures are logged; the invalid-path case is an expected degraded state.
+   */
+  #homeOccupancy(botId: string): { bytes: number; files: number; truncated: boolean } {
+    const degraded = { bytes: 0, files: 0, truncated: true };
+    if (this.deps.botHome === undefined) return degraded;
+    try {
+      const info = this.deps.botHome.info(botId);
+      // An absent home has no confirmed occupancy either (design 67 §9).
+      if (!info.exists) return degraded;
+      return { bytes: info.bytes, files: info.files, truncated: info.truncated };
+    } catch (error) {
+      if (!(error instanceof AppError && error.code === 'BOT_HOME_INVALID')) {
+        this.deps.logger.warn(
+          { botId, error: error instanceof Error ? error.message : String(error) },
+          'bot home deletion preview degraded',
+        );
+      }
+      return degraded;
+    }
   }
 
   #leadBlockMessage(led: Array<{ id: string; title: string | null }>): string {

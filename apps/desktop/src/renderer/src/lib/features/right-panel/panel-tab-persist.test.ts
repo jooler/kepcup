@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   loadPanelTab,
   PANEL_TAB_MAX_CONVERSATIONS,
+  PANEL_TAB_ORDER,
   PANEL_TAB_STORAGE_KEY,
+  panelTabAvailable,
   savePanelTab,
+  visiblePanelTabs,
   type PanelTabStorage,
 } from './panel-tab-persist';
 
@@ -20,6 +23,18 @@ function fakeStorage(initial: Record<string, string> = {}): PanelTabStorage & {
 }
 
 describe('right panel tab persistence', () => {
+  it('pins the tab order and filters notes outside direct chats', () => {
+    expect(PANEL_TAB_ORDER).toEqual(['detail', 'widgets', 'tasks', 'notes', 'files']);
+    expect(visiblePanelTabs('direct')).toEqual(['detail', 'widgets', 'tasks', 'notes', 'files']);
+    // 非私聊：便签不显示，文件夹成为第 4 项（Bot Home 是 Bot 级资产）。
+    for (const type of ['project', 'card', 'bot_direct', 'dm', null]) {
+      expect(visiblePanelTabs(type)).toEqual(['detail', 'widgets', 'tasks', 'files']);
+      expect(panelTabAvailable('notes', type)).toBe(false);
+      expect(panelTabAvailable('files', type)).toBe(true);
+    }
+    expect(panelTabAvailable('notes', 'direct')).toBe(true);
+  });
+
   it('records one tab per conversation', () => {
     const storage = fakeStorage();
     savePanelTab(storage, 'c1', 'tasks');
@@ -27,6 +42,19 @@ describe('right panel tab persistence', () => {
     expect(loadPanelTab(storage, 'c1')).toBe('tasks');
     expect(loadPanelTab(storage, 'c2')).toBe('widgets');
     expect(loadPanelTab(storage, 'missing')).toBeNull();
+  });
+
+  it('supports the files tab and drops unknown tab ids', () => {
+    const storage = fakeStorage();
+    savePanelTab(storage, 'c1', 'files');
+    expect(loadPanelTab(storage, 'c1')).toBe('files');
+    storage.setItem(
+      PANEL_TAB_STORAGE_KEY,
+      JSON.stringify({ c1: 'files', c2: 'folders', c3: 'notes' }),
+    );
+    expect(loadPanelTab(storage, 'c1')).toBe('files');
+    expect(loadPanelTab(storage, 'c2')).toBeNull();
+    expect(loadPanelTab(storage, 'c3')).toBe('notes');
   });
 
   it('overwrites the same conversation without touching the others', () => {

@@ -1389,6 +1389,16 @@ export const botsDeletionPreviewOutputSchema = z.object({
   skills: z.number().int(),
   /** Projects this bot leads (D92 T1a): the lead must be replaced first. */
   ledProjects: z.array(z.object({ id: z.string(), title: z.string().nullable() })),
+  /**
+   * D154: files / bytes held by the Bot Home (`bots/{id}/home/`). When the
+   * folder does not exist, or its path is unsafe (`BOT_HOME_INVALID`), the
+   * preview degrades to `0` with `homeTruncated: true` — "no confirmed
+   * occupancy" — and never blocks deleting the bot (design 67 §9). A scan
+   * that hit the file / time cap also reports `homeTruncated: true`.
+   */
+  homeBytes: z.number().int().nonnegative(),
+  homeFiles: z.number().int().nonnegative(),
+  homeTruncated: z.boolean(),
 });
 
 /**

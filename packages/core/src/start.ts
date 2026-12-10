@@ -4276,6 +4276,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       bots,
       conversations,
       projects,
+      // D154: deletionPreview reports the Bot Home occupancy (best effort).
+      botHome,
       messages,
       attachments,
       jobs,

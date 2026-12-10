@@ -40,6 +40,7 @@
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import ProjectAvatarStack from '$lib/avatars/ProjectAvatarStack.svelte';
   import { Button } from '$lib/components/ui/button';
+  import { deletePreviewHomeLabel } from './delete-preview-home';
 
   /** 卡片按钮里的图标组件（只用到 class 与 aria-hidden）。 */
   type CardIcon = Component<{ class?: string; 'aria-hidden'?: 'true' | 'false' }>;
@@ -63,6 +64,9 @@
     conversations: 0,
     messages: 0,
     ledProjects: [] as Array<{ id: string; title: string | null }>,
+    homeBytes: 0,
+    homeFiles: 0,
+    homeTruncated: false,
   });
   let deleting = $state(false);
 
@@ -989,6 +993,7 @@
     onOpenChange={(open) => (deleteTarget = open ? deleteTarget : null)}
   >
     <DialogContent class="max-w-md" data-testid="bot-delete-dialog">
+      {@const homeLabel = deletePreviewHomeLabel(deletePreview, t('botHome.approx'))}
       <DialogHeader>
         <DialogTitle>{t('contacts.deleteTitle', { name: deleteTarget?.name ?? '' })}</DialogTitle>
       </DialogHeader>
@@ -998,6 +1003,12 @@
           messages: deletePreview.messages,
         })}
       </p>
+      {#if homeLabel !== null}
+        <!-- D154: the Bot Home is deleted with the bot; show its occupancy. -->
+        <p class="text-xs text-muted-foreground" data-testid="bot-delete-home">
+          {t('contacts.deleteHome', { size: homeLabel.size, files: homeLabel.files })}
+        </p>
+      {/if}
       {#if (deleteTarget?.profile.runtime.agent.id ?? '').length > 0}
         <p class="text-xs text-muted-foreground" data-testid="bot-delete-body-agent-note">
           {t('contacts.deleteAgentNote')}

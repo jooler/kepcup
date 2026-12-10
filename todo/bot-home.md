@@ -528,10 +528,20 @@ export function botHomePath(paths: AppPaths, botId: string): string {
 
 ### Phase 4
 
-- 状态：待开始
-- Commit：
+- 状态：完成（2026-12-11）
+- Commit：`feat(core,desktop): D154 Bot 文件夹 RPC、文件夹 tab 与删除预览`
 - 测试：
+  - shared/core 4 文件 / 77 例通过（bot-home-contracts / settings-catalog / lifecycle-deletion-preview / bot-home-rpc）
+  - desktop 4 文件 / 19 例通过（bot-home / panel-tab-persist / delete-preview-home / locales）
+  - e2e `bot-home.spec.ts` + `right-panel-tabs.spec.ts` 3 passed
+  - shared / core / desktop typecheck 通过（svelte-check 0 error / 0 warning）
 - 决策 / 偏差：
+  - `bots.deletionPreview` 的 home 字段与 `bot-panel-tab: files` 排除条目在本阶段落地（与真实 tab 同次提交），补齐 Phase 0 的推迟项。
+  - 删除预览：home 不存在也标 `homeTruncated=true`（设计 §9 的“没有可确认占用”口径）；`BOT_HOME_INVALID` / 其他异常降级 0/0/true 并 warn，绝不阻塞删除。
+  - `bots.home.info` 读不创建目录；未知 Bot NOT_FOUND；clear 的 `confirm:true` 由 zod 保证，`BOT_HOME_BUSY` 原样冒泡。
+  - UI：tab 顺序详情 / 组件 / 任务 / 便签 / 文件夹（便签仅私聊）；非私聊顺序由 `visiblePanelTabs` 纯函数钉住；“打开目录”仅桌面（`window.kepcup.openPath`），web 隐藏。
+  - e2e 预置 home 文件验证摘要 / 条目 / 清空成功（不只空态）。
+- 遗留：私有仓 team-server method-policy 跟进（`bots.home.info` 可见性只读、`bots.home.clear` 归 `bot-edit`）；公开仓不引用私有路径。
 
 ### Phase 5
 

@@ -13,6 +13,7 @@
     DialogHeader,
     DialogTitle,
   } from '$lib/components/ui/dialog';
+  import { deletePreviewHomeLabel } from '$lib/features/contacts/delete-preview-home';
 
   /**
    * 移交「退役」（D88 P2，设计 37 §6）：这次移交的条目都已完成时，结果卡上的「删除 {A}」。
@@ -54,6 +55,9 @@
     conversations: 0,
     messages: 0,
     ledProjects: [] as Array<{ id: string; title: string | null }>,
+    homeBytes: 0,
+    homeFiles: 0,
+    homeTruncated: false,
   });
   let deleting = $state(false);
 
@@ -116,6 +120,7 @@
 
   <Dialog bind:open>
     <DialogContent class="max-w-md" data-testid="handover-retire-dialog">
+      {@const homeLabel = deletePreviewHomeLabel(preview, t('botHome.approx'))}
       <DialogHeader>
         <DialogTitle>{t('contacts.deleteTitle', { name: bot.name })}</DialogTitle>
       </DialogHeader>
@@ -125,6 +130,12 @@
           messages: preview.messages,
         })}
       </p>
+      {#if homeLabel !== null}
+        <!-- D154: the Bot Home is deleted with the bot; show its occupancy. -->
+        <p class="text-xs text-muted-foreground" data-testid="handover-retire-home">
+          {t('contacts.deleteHome', { size: homeLabel.size, files: homeLabel.files })}
+        </p>
+      {/if}
       {#if bot.profile.runtime.agent.id.length > 0}
         <p class="text-xs text-muted-foreground">{t('contacts.deleteAgentNote')}</p>
       {/if}

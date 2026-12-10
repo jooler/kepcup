@@ -69,6 +69,10 @@ import {
   userAvatarDataOutputSchema,
   botIdInputSchema,
   botsDeletionPreviewOutputSchema,
+  botsHomeInfoInputSchema,
+  botsHomeInfoOutputSchema,
+  botsHomeClearInputSchema,
+  botsHomeClearOutputSchema,
   botsComposeReplyInputSchema,
   botsComposeReplyOutputSchema,
   botsTemplatePreviewInputSchema,
@@ -1263,6 +1267,34 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       botIdInputSchema,
       botsDeletionPreviewOutputSchema,
       async (input) => domain.lifecycle.deletionPreview(input.id),
+    ),
+    // D154 Bot Home (docs/design/67-bot-home.md §5.2): the user-facing folder
+    // summary. Reading never creates the folder; `info` itself refuses an
+    // unsafe path (BOT_HOME_INVALID). An unknown bot is NOT_FOUND.
+    'bots.home.info': method(botsHomeInfoInputSchema, botsHomeInfoOutputSchema, async (input) => {
+      if ((await domain.bots.get(input.id)) === null) {
+        throw new AppError('NOT_FOUND', `Bot ${input.id} 不存在`);
+      }
+      if (services.botHome === null) {
+        throw new AppError('INTERNAL', 'Bot 文件夹服务不可用');
+      }
+      return services.botHome.info(input.id);
+    }),
+    // Destructive (design 67 §5.2): `botsHomeClearInputSchema` already pins
+    // `confirm: true`, so the handler never re-asks. A running home task is
+    // BOT_HOME_BUSY and propagates unchanged (the RPC layer serializes code).
+    'bots.home.clear': method(
+      botsHomeClearInputSchema,
+      botsHomeClearOutputSchema,
+      async (input) => {
+        if ((await domain.bots.get(input.id)) === null) {
+          throw new AppError('NOT_FOUND', `Bot ${input.id} 不存在`);
+        }
+        if (services.botHome === null) {
+          throw new AppError('INTERNAL', 'Bot 文件夹服务不可用');
+        }
+        return services.botHome.clear(input.id);
+      },
     ),
     // T10 bots.composeReply（代答场景的一次性无工具轻量生成）：run + 记账同
     // light-judgement 先例（usage_ledger.run_id 非空、conversation_id NULL）；

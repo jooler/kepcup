@@ -5,6 +5,7 @@ import {
   ERROR_CODES,
   botHomeEntrySchema,
   botHomeInfoSchema,
+  botsDeletionPreviewOutputSchema,
   botsHomeClearInputSchema,
   botsHomeClearOutputSchema,
   botsHomeInfoInputSchema,
@@ -184,6 +185,56 @@ describe('bots.home RPC contracts', () => {
     expect(rpcMethodSchemas['bots.home.clear'].input.safeParse({ id: 'bot_1' }).success).toBe(
       false,
     );
+  });
+});
+
+describe('bots.deletionPreview home occupancy (D154 §9)', () => {
+  const preview = {
+    conversations: 1,
+    messages: 2,
+    memoryItems: 3,
+    wikiPages: 4,
+    skills: 5,
+    ledProjects: [],
+    homeBytes: 6,
+    homeFiles: 7,
+    homeTruncated: false,
+  };
+
+  it('parses the preview with the home occupancy fields', () => {
+    expect(botsDeletionPreviewOutputSchema.parse(preview)).toEqual(preview);
+    // Absent / unsafe home: zeroed counters with truncated = true.
+    expect(
+      botsDeletionPreviewOutputSchema.safeParse({
+        ...preview,
+        homeBytes: 0,
+        homeFiles: 0,
+        homeTruncated: true,
+      }).success,
+    ).toBe(true);
+  });
+
+  it('rejects a preview missing any home field', () => {
+    for (const field of ['homeBytes', 'homeFiles', 'homeTruncated'] as const) {
+      const missing = { ...preview } as Record<string, unknown>;
+      delete missing[field];
+      expect(botsDeletionPreviewOutputSchema.safeParse(missing).success, field).toBe(false);
+    }
+  });
+
+  it('rejects negative / non-integer counters and a non-boolean flag', () => {
+    expect(botsDeletionPreviewOutputSchema.safeParse({ ...preview, homeBytes: -1 }).success).toBe(
+      false,
+    );
+    expect(botsDeletionPreviewOutputSchema.safeParse({ ...preview, homeBytes: 1.5 }).success).toBe(
+      false,
+    );
+    expect(botsDeletionPreviewOutputSchema.safeParse({ ...preview, homeFiles: -1 }).success).toBe(
+      false,
+    );
+    expect(
+      botsDeletionPreviewOutputSchema.safeParse({ ...preview, homeTruncated: 'no' }).success,
+    ).toBe(false);
   });
 });
 

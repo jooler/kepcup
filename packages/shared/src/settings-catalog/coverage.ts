@@ -72,6 +72,11 @@ export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
   },
   {
     kind: 'bot-panel-tab',
+    id: 'files',
+    reason: 'Bot 文件夹是 Bot 的工作数据，不是设置',
+  },
+  {
+    kind: 'bot-panel-tab',
     id: 'wiki',
     reason: '知识库内容是 Bot 的数据，不是设置；收录走 wiki_enqueue',
   },
