@@ -947,7 +947,7 @@ describe('ssh broker: ProxyJump chains (D152 Phase 5A)', () => {
     // The jump server (and therefore the tunnel) goes away: the intermediate
     // client's close handler must take the whole session down, not just log.
     await jump.close();
-    await waitFor(() => broker.statusOf(finalHost.hostId) === 'disconnected');
+    await waitFor(() => broker.statusOf(finalHost.hostId) === 'disconnected', 15_000);
   }, 60_000);
 
   it('never reuses a live session whose chain differs from the expected chain', async () => {

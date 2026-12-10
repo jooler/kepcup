@@ -881,7 +881,13 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       return { ok: true as const };
     }),
     'providers.test': method(providersTestInputSchema, okOutputSchema, async (input) => {
-      await domain.providers.test(input.provider, input.model, input.capability, input.keyOverride);
+      await domain.providers.test(
+        input.provider,
+        input.model,
+        input.capability,
+        input.keyOverride,
+        input.keyIndex,
+      );
       return { ok: true as const };
     }),
     'providers.fetchModels': method(

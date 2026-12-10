@@ -131,6 +131,10 @@ export function installWebShim(version: string): void {
     openLogsDir: noop,
     openPath: noop,
     showItemInFolder: noop,
+    // 文件卡「打开方式」：桌面上才有的本机应用枚举 / 启动（web 端点 UI 按
+    // capabilities 置灰，这里返回空列表 / no-op 保证调用点不抛错）。
+    listFileApps: () => Promise.resolve([]),
+    openWithApp: noop,
     // 桌面 HTML 预览的外链桥接（v0.2.1 FileViewer WebApp 档）：web 端点 no-op——
     // FileViewer 的 HTML 档只在桌面宿主存在，web 里不会走到。
     openExternal: noop,

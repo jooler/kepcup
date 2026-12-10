@@ -9,6 +9,8 @@ export interface RunFileChange {
   path: string;
   change: 'created' | 'modified';
   size?: number;
+  /** 附件库里的持久副本（send_message 上传时记，预览读取失败的回退路径）。 */
+  durablePath?: string;
 }
 
 /**
@@ -24,6 +26,12 @@ export interface RunFileChange {
 export class FileReadState {
   readonly #byRun = new Map<string, Map<string, string>>();
   readonly #changes = new Map<string, Map<string, RunFileChange>>();
+  /**
+   * 只进文件卡、不进写归因的产物（例如 send_message 发出去的附件）：它们可能
+   * 不是本 run 写的，不能算进 write attribution（影子窗口的 own / interleaved
+   * 判定），但必须在回答末尾的文件清单里出现。
+   */
+  readonly #artifacts = new Map<string, Map<string, RunFileChange>>();
 
   /** Records the hash of a file the run has just read. */
   record(runId: string, resolvedPath: string, content: Buffer): void {
@@ -85,9 +93,65 @@ export class FileReadState {
     return [...(this.#changes.get(runId)?.values() ?? [])];
   }
 
+  /**
+   * Remembers a file that must appear in the run's file cards without counting
+   * as a write of this run (attachments the run sent). Same dedupe rules as
+   * `recordChange`; a real write for the same path wins in `artifactsOf`.
+   */
+  recordArtifact(runId: string, artifact: RunFileChange): void {
+    let map = this.#artifacts.get(runId);
+    if (map === undefined) {
+      map = new Map();
+      this.#artifacts.set(runId, map);
+    }
+    const existing = map.get(artifact.path);
+    if (existing === undefined && map.size >= RUN_FILE_CHANGES_MAX) return;
+    map.set(
+      artifact.path,
+      existing === undefined
+        ? artifact
+        : {
+            ...existing,
+            size: artifact.size ?? existing.size,
+            ...(artifact.durablePath !== undefined ? { durablePath: artifact.durablePath } : {}),
+          },
+    );
+  }
+
+  /** Every file the run reported: real writes first, then artifact-only entries. */
+  artifactsOf(runId: string): RunFileChange[] {
+    // 写工具记录的条目优先：它的 change 与 size 都来自真实写入。附件账本
+    // 只用来补「只发过、没写过」的路径，以及写条目缺少 size 的情况——不能
+    // 用更早的附件 size 覆盖后续编辑后的大小。
+    const artifacts = [...(this.#changes.get(runId)?.values() ?? [])].map((change) => ({
+      ...change,
+    }));
+    const byPath = new Map(artifacts.map((change) => [change.path, change]));
+    const extra = this.#artifacts.get(runId);
+    if (extra !== undefined) {
+      for (const artifact of extra.values()) {
+        const existing = byPath.get(artifact.path);
+        if (existing !== undefined) {
+          if (existing.size === undefined && artifact.size !== undefined) {
+            existing.size = artifact.size;
+          }
+          if (existing.durablePath === undefined && artifact.durablePath !== undefined) {
+            existing.durablePath = artifact.durablePath;
+          }
+          continue;
+        }
+        const entry = { ...artifact };
+        byPath.set(entry.path, entry);
+        artifacts.push(entry);
+      }
+    }
+    return artifacts.slice(0, RUN_FILE_CHANGES_MAX);
+  }
+
   release(runId: string): void {
     this.#byRun.delete(runId);
     this.#changes.delete(runId);
+    this.#artifacts.delete(runId);
   }
 }
 

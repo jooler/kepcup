@@ -79,8 +79,3 @@ release-server/
 # README.md 是先于私有仓 clone 提交的已跟踪文件（gitignore 不影响已跟踪文件），
 # 这是公开仓在该路径保留的唯一文件；勿对宿主仓跑 git clean -x（会删嵌套仓）。
 apps/team-server/
-
-# 闭源组件：apps/public-server 是另一个嵌套私有仓
-# （jooler/kepcup-public-server）的挂载根——Go 公共服务端 + Core Worker +
-# 管理台。整体不入公开仓；README.md 同样是先于 clone 提交的已跟踪说明文件。
-apps/public-server/

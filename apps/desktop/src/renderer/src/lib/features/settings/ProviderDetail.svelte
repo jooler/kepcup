@@ -33,7 +33,8 @@
    * 编辑/删除，「添加模型」出弹框，「获取模型」按线协议拉取远端清单）。
    * baseUrl / 名称 / 启停 / 数据风格（仅自定义实例）即改即存；Key 失焦或回车提交，
    * 已存 Key 行可标注别名（列表态以文字 + 笔图标展示，点击进入编辑，失焦 / 回车
-   * 提交、Esc 放弃）与启停（toggle，停用的 Key 调用时跳过）。
+   * 提交、Esc 放弃）、启停（toggle，停用的 Key 调用时跳过）与单独测试（只探测
+   * 该条 Key）。
    */
   let {
     instanceId,
@@ -65,6 +66,8 @@
   let key = $state('');
   let busy = $state(false);
   let testing = $state(false);
+  /** 正在测试的已存 Key 下标（null = 没有进行中的单 Key 测试）。 */
+  let testingKeyIndex = $state<number | null>(null);
   let removingKeyIndex = $state<number | null>(null);
   /** 别名输入草稿（键 = `${instanceId}:${index}`）：编辑中不被刷新回写覆盖，失焦 / 回车提交。 */
   let aliasDrafts = $state<Record<string, string>>({});
@@ -269,11 +272,28 @@
       await settingsStore.test(instance.id);
       toast.success(t('settings.testOk'));
     } catch (error) {
-      toast.error(
-        t('settings.testFailed', { reason: String((error as Error).message ?? '') }),
-      );
+      toast.error(t('settings.testFailed', { reason: String((error as Error).message ?? '') }));
     } finally {
       testing = false;
+    }
+  }
+
+  /**
+   * 只测这一条已存 Key：core 按下标解析该条密钥作为本次覆盖值（明文不出
+   * core），停用的 Key 也可显式测试；探测路由与上面的整体测试相同。
+   */
+  async function testKeyAt(index: number): Promise<void> {
+    if (instance === null || testingKeyIndex !== null) return;
+    testingKeyIndex = index;
+    try {
+      await settingsStore.testKey(instance.id, index);
+      toast.success(t('settings.providerKeyTestOk'));
+    } catch (error) {
+      toast.error(
+        t('settings.providerKeyTestFailed', { reason: String((error as Error).message ?? '') }),
+      );
+    } finally {
+      testingKeyIndex = null;
     }
   }
 
@@ -569,6 +589,18 @@
                     {t('settings.providerKeyEnabled')}
                   </button>
                 </span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  class="h-6 shrink-0 px-2 text-xs"
+                  disabled={testingKeyIndex !== null}
+                  onclick={() => void testKeyAt(index)}
+                  data-testid={`provider-key-test-${instance.id}-${index}`}
+                >
+                  {testingKeyIndex === index
+                    ? t('settings.testing')
+                    : t('settings.providerKeyTest')}
+                </Button>
                 <Button
                   size="icon"
                   variant="ghost"

@@ -8,7 +8,7 @@ import { truncateToBudget } from '../agent/tokens.js';
 import { TOOL_SETUP_REQUIRED, mediaCallControls, type MediaToolFacade } from './image-tools.js';
 import {
   mediaDeliveryResult,
-  recordUndeliveredFiles,
+  recordGeneratedFiles,
   type GeneratedMediaDelivery,
 } from './media-delivery.js';
 import { resolveMediaSource } from './media-source.js';
@@ -205,8 +205,8 @@ export function buildSpeechTools(input: {
         // 全部送达才不回路径；失败则交还路径与原因供模型补救。插件目录对网关
         // 不可读，用 hostOwned 显式放行该数据根。
         const outcome = await input.delivery.send([saved], '', { hostOwned: usePluginDir });
-        // 已贴进对话的不登记文件卡；插件私有目录的文件也跳过（任务打不开该目录）。
-        if (!usePluginDir) recordUndeliveredFiles([saved], outcome, input.recordFile);
+        // 投递成功也登记文件卡；插件私有目录的文件跳过（任务打不开该目录）。
+        if (!usePluginDir) recordGeneratedFiles([saved], outcome, input.recordFile);
         return mediaDeliveryResult({
           generated: '语音',
           saved: [saved],
@@ -214,7 +214,7 @@ export function buildSpeechTools(input: {
           privateArtifacts: usePluginDir,
         });
       }
-      if (!usePluginDir) recordUndeliveredFiles([saved], null, input.recordFile);
+      if (!usePluginDir) recordGeneratedFiles([saved], null, input.recordFile);
       if (usePluginDir) {
         return {
           ok: true,
@@ -424,8 +424,8 @@ export function buildSpeechTools(input: {
             // 确定性投递：视频立即作为消息附件发进对话（任务内为进度消息）。
             // 全部送达才不回路径；失败（如超过附件上限）则交还路径与原因供模型补救。
             const outcome = await input.delivery.send([saved], '', { hostOwned: usePluginDir });
-            // 已贴进对话的不登记文件卡；插件私有目录的文件也跳过（任务打不开该目录）。
-            if (!usePluginDir) recordUndeliveredFiles([saved], outcome, input.recordFile);
+            // 投递成功也登记文件卡；插件私有目录的文件跳过（任务打不开该目录）。
+            if (!usePluginDir) recordGeneratedFiles([saved], outcome, input.recordFile);
             return mediaDeliveryResult({
               generated: '视频',
               saved: [saved],
@@ -433,7 +433,7 @@ export function buildSpeechTools(input: {
               privateArtifacts: usePluginDir,
             });
           }
-          if (!usePluginDir) recordUndeliveredFiles([saved], null, input.recordFile);
+          if (!usePluginDir) recordGeneratedFiles([saved], null, input.recordFile);
           if (usePluginDir) {
             return {
               ok: true,

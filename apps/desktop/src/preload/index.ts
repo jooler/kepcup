@@ -230,6 +230,14 @@ const api = {
   openPath: (target: string): Promise<void> => ipcRenderer.invoke('shell:openPath', target),
   showItemInFolder: (target: string): Promise<void> =>
     ipcRenderer.invoke('shell:showItemInFolder', target),
+  /** 文件卡「打开方式」：本机可打开该文件的应用（macOS 枚举；其他平台空列表）。 */
+  listFileApps: (
+    target: string,
+  ): Promise<Array<{ path: string; name: string; icon: string | null }>> =>
+    ipcRenderer.invoke('shell:listFileApps', target),
+  /** 文件卡「打开方式」：用指定应用打开文件。 */
+  openWithApp: (target: string, appPath: string): Promise<void> =>
+    ipcRenderer.invoke('shell:openWithApp', target, appPath),
   /** FileViewer HTML 预览（docs/design/47）：预览页外链转交系统浏览器；scheme 白名单在主进程兜底。 */
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke('shell:openExternal', url),
   /** P13 任务 4 引导步骤 3: posts a test notification (macOS permission prompt). */

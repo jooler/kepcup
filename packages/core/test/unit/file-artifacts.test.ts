@@ -52,6 +52,34 @@ describe('run file artifacts', () => {
     ]);
     state.release('run_1');
     expect(state.changesOf('run_1')).toEqual([]);
+    expect(state.artifactsOf('run_1')).toEqual([]);
+  });
+
+  it('artifactsOf merges artifact-only entries after real writes without duplicating', () => {
+    const state = new FileReadState();
+    state.recordChange('run_2', { path: '/tmp/written.md', change: 'modified', size: 10 });
+    state.recordArtifact('run_2', { path: '/tmp/sent.docx', change: 'created', size: 20 });
+    state.recordArtifact('run_2', {
+      path: '/tmp/written.md',
+      change: 'created',
+      size: 99,
+      durablePath: '/store/written-copy.md',
+    });
+    expect(state.artifactsOf('run_2')).toEqual([
+      {
+        path: '/tmp/written.md',
+        change: 'modified',
+        size: 10,
+        durablePath: '/store/written-copy.md',
+      },
+      { path: '/tmp/sent.docx', change: 'created', size: 20 },
+    ]);
+    // 附件不进写归因：只发过、没写过的文件不在 changesOf 里。
+    expect(state.changesOf('run_2')).toEqual([
+      { path: '/tmp/written.md', change: 'modified', size: 10 },
+    ]);
+    state.release('run_2');
+    expect(state.artifactsOf('run_2')).toEqual([]);
   });
 
   it('persists artifacts on the message and exposes the preview path scope', async () => {
@@ -63,13 +91,25 @@ describe('run file artifacts', () => {
         senderBotId: 'bot_lead',
         kind: 'text',
         text: '改好了',
-        artifacts: [{ path: '/tmp/report.md', name: 'report.md', change: 'created', size: 12 }],
+        artifacts: [
+          {
+            path: '/tmp/report.md',
+            name: 'report.md',
+            change: 'created',
+            size: 12,
+            durablePath: '/store/att_report.md',
+          },
+        ],
       });
       expect(message.content).toMatchObject({
         text: '改好了',
         artifacts: [{ path: '/tmp/report.md', name: 'report.md', change: 'created' }],
       });
       expect(await rig.messages.hasArtifactPath(rig.conversationId, '/tmp/report.md')).toBe(true);
+      // 附件库副本同样在文件卡的读取范围内（源文件被清理时的预览回退）。
+      expect(await rig.messages.hasArtifactPath(rig.conversationId, '/store/att_report.md')).toBe(
+        true,
+      );
       expect(await rig.messages.hasArtifactPath(rig.conversationId, '/tmp/other.md')).toBe(false);
     } finally {
       closeDatabase(rig.db);

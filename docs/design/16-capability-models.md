@@ -214,6 +214,11 @@ core 侧 `media/` 每家厂商一个适配器，实现厂商无关的 `VendorAda
 （如「更换 Key」）按对话探测；厂商未登记对话模型但能力配置引用了它时，按其能力配置
 探测（校验 Key 有效性）。
 
+供应商详情页的多 Key 列表每条 Key 带独立「测试」：`providers.test` 传 `keyIndex`
+（`providers.list` 的 `keyPreviews` 下标）时，core 从密钥表解析该条 Key 作为本次探测
+的覆盖值（停用的 Key 也允许显式测试，明文不出 core），探测路由与整体「测试连接」
+相同；桌面端与 team-server 管理台共用这一语义。
+
 ## 记忆检索的重排接入
 
 [04-memory.md](04-memory.md) 的混合检索在 RRF 融合后增加可选重排：融合 top-20 的条目以 `content` 为文档、检索问句为 query 调用 `media.rerank`，按重排结果取最终条数；未配置或调用失败时保持 RRF 顺序（重排永远不阻断检索）。更换重排模型不影响向量索引——重排不产生向量。

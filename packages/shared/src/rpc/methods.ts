@@ -1170,9 +1170,15 @@ export const providersTestInputSchema = providerNameInputSchema.extend({
   capability: modelCapabilitySchema.optional(),
   /**
    * 未保存先测（与 websearch.test 同一取向）：填写了 Key 就用入参直接探测、
-   * 不落库；缺省用已存 key。只对能力探测生效（对话探测仍用已存配置）。
+   * 不落库；缺省用已存 key。
    */
   keyOverride: z.string().min(1).max(4096).optional(),
+  /**
+   * 只测某一条已存 Key（`providers.list` 的 `keyPreviews` 下标，0-based）：
+   * core 从密钥表解析该条 Key 作为本次探测的覆盖值（明文不出 core）；缺省 =
+   * 按轮换取启用中的 Key。与 `keyOverride` 互斥。
+   */
+  keyIndex: z.number().int().min(0).optional(),
 });
 /**
  * 拉取供应商可用模型列表（设置页「获取模型」）：按线协议适配列表端点与认证头

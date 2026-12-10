@@ -229,12 +229,12 @@ export function createGeneratedMediaDelivery(
 }
 
 /**
- * 生成产物的文件卡登记：**只登记未投递的文件**。已作为附件贴进对话的文件
- * 有持久副本（attachments 存储，随消息走），workspace 里的源文件只是临时
- * 产物——任务里常被模型自己清掉，登记了也只会留下「文件不存在或已被移动」
- * 的死条目（点开即报错）。投递没有发生（outcomes 为 null）时全部登记。
+ * 生成产物的文件卡登记：**投递成功与否都登记**。文件卡是本轮对话末尾的文件
+ * 清单（D95），附件只是投递时的内联副本——任务里的附件行不再单独渲染，文档
+ * 与媒体都应在回答下方有入口；只登记投递失败的文件会让「任务生成的文件」在
+ * 对话文件列表里整批消失。suppressed（后台任务）仍不登记：它没有可见文件卡。
  */
-export function recordUndeliveredFiles(
+export function recordGeneratedFiles(
   saved: readonly string[],
   outcome: MediaDeliveryOutcome | null,
   recordFile: ((path: string) => void) | undefined,
@@ -242,10 +242,7 @@ export function recordUndeliveredFiles(
   if (recordFile === undefined) return;
   // D153: a background task has no visible file card — nothing to record.
   if (outcome?.suppressed === true) return;
-  const delivered = outcome?.delivered ?? [];
-  for (const file of saved) {
-    if (!delivered.includes(file)) recordFile(file);
-  }
+  for (const file of saved) recordFile(file);
 }
 
 /**

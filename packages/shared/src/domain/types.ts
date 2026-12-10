@@ -1649,6 +1649,18 @@ export const messageArtifactSchema = z.object({
   change: z.enum(['created', 'modified', 'deleted']),
   /** Bytes on disk when the file was recorded (absent when unknown). */
   size: z.number().int().nonnegative().optional(),
+  /**
+   * 持久副本路径（D95）：`send_message` 发出的文件在附件库有一份副本。源路径
+   * 可能随任务 workdir 回退 / `.generated` 清理而消失；预览读取失败时渲染层
+   * 回退到这份副本。缺省 = 没有副本（普通写文件卡）。
+   */
+  durablePath: z.string().min(1).optional(),
+  /**
+   * 任务产物来源（D95）：从该任务的终态条目合并到本轮回答时标记。渲染层据此
+   * 只隐藏**同一个任务**已进入文件卡的进度附件（同名文件分属不同任务 / 轮次
+   * 时不误伤）；历史条目没有该字段 = 不参与去重。
+   */
+  sourceTaskId: z.string().min(1).optional(),
 });
 export type MessageArtifact = z.infer<typeof messageArtifactSchema>;
 

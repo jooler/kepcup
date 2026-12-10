@@ -521,12 +521,17 @@ export class ConversationsService {
     db: Database = this.db,
   ): Promise<void> {
     if (principalId != null && principalId.length > 0) {
+      // PostgreSQL treats the unqualified `last_read_seq` in ON CONFLICT DO
+      // UPDATE as ambiguous with `excluded.last_read_seq`; qualify the target
+      // column there (SQLite keeps the shorter form).
+      const currentReadSeq =
+        db.dialect === 'postgres' ? 'conversation_reads.last_read_seq' : 'last_read_seq';
       await db
         .prepare(
           `insert into conversation_reads (conversation_id, principal_id, last_read_seq)
            values (?, ?, ?)
            on conflict(conversation_id, principal_id) do update set
-             last_read_seq = ${sqlMax(db.dialect, 'last_read_seq', 'excluded.last_read_seq')}`,
+             last_read_seq = ${sqlMax(db.dialect, currentReadSeq, 'excluded.last_read_seq')}`,
         )
         .run(conversationId, principalId, seq);
       return;

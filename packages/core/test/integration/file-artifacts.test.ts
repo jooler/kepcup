@@ -1,9 +1,10 @@
 import { Buffer } from 'node:buffer';
-import { mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Message } from '@kepcup/shared';
+import { workspacePathFor } from '../../src/infra/paths.js';
 import {
   createTestStack,
   isTaskRequest,
@@ -73,6 +74,7 @@ describe('Bot file artifacts', () => {
     const artifacts = 'artifacts' in reply.content ? (reply.content.artifacts ?? []) : [];
     expect(artifacts).toHaveLength(1);
     expect(artifacts[0]).toMatchObject({ name: 'hello.md', change: 'created', size: 8 });
+    expect(artifacts[0]!.sourceTaskId).toEqual(expect.stringMatching(/^run_/));
     expect(artifacts[0]!.path.endsWith(path.join('notes', 'hello.md'))).toBe(true);
 
     const preview = (await core.rpc.call('files.preview', {
@@ -106,5 +108,116 @@ describe('Bot file artifacts', () => {
     await expect(
       core.rpc.call('files.preview', { conversationId: conv.id, path: link }),
     ).rejects.toMatchObject({ code: 'PATH_OUT_OF_SCOPE' });
+  });
+
+  it('wakes the bot for a file-only task and lands an artifacts-only reply', async () => {
+    const stack = await createTestStack();
+    stacks.push(stack);
+    const { core, llm } = stack;
+    const bot = await makeBot(core, '写手');
+    const conv = await openDirect(core, bot.id);
+
+    llm.script('mock-main', [
+      step().inTurn().replyToolCall('start_task', {
+        title: '只写文件',
+        instruction: '只写文件，不要报告',
+        source_message_ids: [],
+        writes: true,
+      }),
+      step().inTurn().replyText('ACK 我去写'),
+      step().inTask().replyTextAndToolCall('PROGRESS 开始写入', 'write', {
+        path: 'notes/quiet.md',
+        content: '# quiet\n',
+      }),
+      step().inTask().replyText(''),
+      step().inTurn().expect(isWake).replyText(''),
+    ]);
+
+    await sendBatch(core, conv.id, ['只写一个文件']);
+    const reply = await waitFor(
+      async () =>
+        (await listMessages(core, conv.id)).find(
+          (m) =>
+            m.senderType === 'bot' &&
+            textOf(m) === '' &&
+            'artifacts' in m.content &&
+            (m.content.artifacts ?? []).some((artifact) => artifact.name === 'quiet.md'),
+        ) ?? null,
+      { label: 'artifacts-only reply for a quiet task', timeoutMs: 20_000 },
+    );
+    expect(textOf(reply)).toBe('');
+    const artifacts = 'artifacts' in reply.content ? (reply.content.artifacts ?? []) : [];
+    expect(artifacts[0]).toMatchObject({ name: 'quiet.md', change: 'created', size: 8 });
+  });
+
+  it('task send_message attachment lands in the reply file list (even without a write tool)', async () => {
+    const stack = await createTestStack();
+    stacks.push(stack);
+    const { core, llm } = stack;
+    const bot = await makeBot(core, '写手');
+    const conv = await openDirect(core, bot.id);
+    // 模拟任务用脚本生成的文件：不在文件工具账上，只能靠 send_message 登记。
+    const workspace = workspacePathFor(core.services.paths, bot.id, conv.id);
+    mkdirSync(path.join(workspace, 'notes'), { recursive: true });
+    const doc = path.join(workspace, 'notes', 'script-made.md');
+    writeFileSync(doc, '# from script\n');
+
+    llm.script('mock-main', [
+      step().inTurn().replyToolCall('start_task', {
+        title: '交付文档',
+        instruction: '把脚本生成的文档发给我',
+        source_message_ids: [],
+        writes: true,
+      }),
+      step().inTurn().replyText('ACK 我去发'),
+      step().inTask().replyTextAndToolCall('已发送', 'send_message', {
+        text: '文档在这里',
+        attachment_paths: [doc],
+      }),
+      step().inTask().replyText('DONE 已交付'),
+      step().inTurn().expect(isWake).replyText('文档在文件列表里。'),
+    ]);
+
+    await sendBatch(core, conv.id, ['把文档发我']);
+    const reply = await waitFor(
+      async () =>
+        (await listMessages(core, conv.id)).find(
+          (m) =>
+            m.senderType === 'bot' &&
+            textOf(m) === '文档在文件列表里。' &&
+            'artifacts' in m.content &&
+            (m.content.artifacts ?? []).some((artifact) => artifact.name === 'script-made.md'),
+        ) ?? null,
+      { label: 'task send_message attachment in reply artifacts', timeoutMs: 20_000 },
+    );
+    const artifacts = 'artifacts' in reply.content ? (reply.content.artifacts ?? []) : [];
+    expect(artifacts).toHaveLength(1);
+    expect(artifacts[0]).toMatchObject({
+      name: 'script-made.md',
+      change: 'created',
+      size: Buffer.byteLength('# from script\n'),
+    });
+    expect(artifacts[0]!.sourceTaskId).toEqual(expect.stringMatching(/^run_/));
+    // 附件库持久副本：源文件被清理后仍能预览（文件卡不会变成死条目）。
+    const durablePath = artifacts[0]!.durablePath!;
+    expect(typeof durablePath).toBe('string');
+    rmSync(doc, { force: true });
+    await expect(
+      core.rpc.call('files.preview', { conversationId: conv.id, path: doc }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    const durable = (await core.rpc.call('files.preview', {
+      conversationId: conv.id,
+      path: durablePath,
+    })) as { dataBase64: string };
+    expect(Buffer.from(durable.dataBase64, 'base64').toString('utf8')).toBe('# from script\n');
+    // 任务进度消息本身仍带着投递副本（渲染层按 sourceTaskId 去重）。
+    const progress = (await listMessages(core, conv.id)).find(
+      (m) =>
+        m.senderType === 'bot' &&
+        'origin' in m.content &&
+        m.content.origin === 'task' &&
+        m.attachments.length > 0,
+    );
+    expect(progress?.attachments[0]).toMatchObject({ fileName: 'script-made.md' });
   });
 });

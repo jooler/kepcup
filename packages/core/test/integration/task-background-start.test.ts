@@ -113,6 +113,41 @@ describe('D153 background task start', () => {
     expect(result.task?.background).toBe(true);
   }, 60_000);
 
+  it('后台任务只写文件、报告为空：不唤醒额外的对话轮', async () => {
+    const stack = await start();
+    const { core, llm } = stack;
+    const bot = await makeBot(core, '小静');
+    const conv = await openDirect(core, bot.id);
+    llm.script('mock-main', [
+      step().inTurn().expect(hasText('后台写文件')).replyToolCall('start_task', {
+        title: '后台写文件',
+        instruction: '只写文件，不要报告',
+        source_message_ids: [],
+        background: true,
+        writes: true,
+      }),
+      step().inTurn().replyText('ACK 已安排'),
+      step().inTask().replyTextAndToolCall('', 'write', {
+        path: 'notes/bg.md',
+        content: '# bg\n',
+      }),
+      step().inTask().replyText(''),
+    ]);
+
+    await sendBatch(core, conv.id, ['后台写文件']);
+    const task = await waitFor(async () => (await tasksOf(stack, conv.id))[0] ?? null, {
+      label: 'background file task created',
+    });
+    const settled = await waitTerminal(stack, task.id);
+    expect(settled.status).toBe('completed');
+    // 后台任务没有文件卡，纯文件产出不能换来一轮模型调用。
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const wake = llm
+      .requestsFor('mock-main')
+      .find((req) => !isTaskRequest(req) && req.lastUserText().includes('<trigger reason="task"'));
+    expect(wake).toBeUndefined();
+  }, 60_000);
+
   it('后台写任务不能写用户工作目录；后台任务不能用 worktree 隔离', async () => {
     const stack = await start();
     const { core } = stack;
