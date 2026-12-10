@@ -266,7 +266,7 @@ import type { WidgetToolFacade } from '../tools/widget-tools.js';
 import { FileReadState, RUN_FILE_CHANGES_MAX } from '../tools/fs-state.js';
 import type { ToolGateway } from '../gateway/index.js';
 import type { AppPaths } from '../infra/paths.js';
-import { pluginArtifactDirFor } from '../infra/paths.js';
+import { botHomePath, canonicalPath, pluginArtifactDirFor } from '../infra/paths.js';
 import { workspacePathFor } from '../infra/paths.js';
 import { neutralizeUntrusted } from '../infra/data-boundary.js';
 import {
@@ -1056,16 +1056,22 @@ export class Orchestrator {
         await this.#wakeWithTaskEntries(botId, conversationId, entries);
       },
       resolveCwd: async (botId, conversationId, requested) => {
+        // D154: the bot's own persistent folder — resolved only, never created
+        // here (`#startTask` calls `ensureBotHome` once the task is launched).
+        if (requested === 'home') return botHomePath(deps.paths, botId);
+        if (requested === 'workspace') {
+          return workspacePathFor(deps.paths, botId, conversationId);
+        }
         const workdir = await deps.workdirs.boundWorkdir(conversationId);
         const available = workdir !== null && workdir.status === 'available';
         if (requested === 'workdir') {
           if (!available) throw new AppError('INVALID_INPUT', '本对话没有可用的 workdir');
           return workdir.path;
         }
-        if (requested === 'workspace' || !available) {
-          return workspacePathFor(deps.paths, botId, conversationId);
-        }
-        return workdir.path;
+        // Omitted: the bound workdir when available, else the bot's home
+        // (D154 — no longer the conversation workspace). A background write
+        // task's default home is decided by TaskHost before it gets here.
+        return available ? workdir.path : botHomePath(deps.paths, botId);
       },
       // v2.3 §3.7: a delegated task's ask_user card goes to the issuer's chat
       // (the closure is safe — #delegationHost exists by the time a run starts).
@@ -5031,6 +5037,30 @@ export class Orchestrator {
       }
       const botId = task.botId;
       const conversationId = task.conversationId;
+      // D154: a task whose cwd is the bot's home needs the folder to exist
+      // before the lease / engine start — read-only home tasks too (the sandbox
+      // cwd must have a target). This is the ONLY creation point: resolveCwd,
+      // checkPath and turn runs never create it. A guard failure (e.g.
+      // BOT_HOME_INVALID) settles the task with a readable reason.
+      if (
+        task.taskCwd !== null &&
+        canonicalPath(task.taskCwd) === canonicalPath(botHomePath(this.#deps.paths, botId))
+      ) {
+        try {
+          this.#deps.gateway.ensureBotHome({
+            runId: task.id,
+            botId,
+            conversationId,
+            loopType: 'task',
+          });
+        } catch (error) {
+          await this.#taskHost.settle(task.id, {
+            status: 'failed',
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return;
+        }
+      }
       // D140-4: the isolated tree is created before the task takes its lease
       // (the tree root is the lease target) and before any scheduler slot.
       // A failure settles the task with WORKTREE_CREATE_FAILED and leaves the
@@ -8685,17 +8715,27 @@ export class Orchestrator {
    * `withChanges` false = the kind only, no lookup). D140-1: a settled write
    * task's shadow window wrote its run_changes row — the file list (with
    * `interleaved` marks for files a parallel task also changed) is back on
-   * the task detail page.
+   * the task detail page. D154: the kind distinguishes the bot's home from the
+   * conversation workspace and the workdir; only a workdir has changes.
    */
   async #describeTaskCwd(
     task: Run,
     withChanges: boolean,
-  ): Promise<{ kind: 'workdir' | 'workspace'; changes: TaskChanges | null }> {
+  ): Promise<{ kind: 'home' | 'workdir' | 'workspace'; changes: TaskChanges | null }> {
     const workspace =
       task.botId !== null && task.conversationId !== null
         ? workspacePathFor(this.#deps.paths, task.botId, task.conversationId)
         : null;
-    const kind = task.taskCwd !== null && task.taskCwd !== workspace ? 'workdir' : 'workspace';
+    const home = task.botId !== null ? botHomePath(this.#deps.paths, task.botId) : null;
+    const target = task.taskCwd === null ? null : canonicalPath(task.taskCwd);
+    const kind =
+      target === null
+        ? 'workspace'
+        : home !== null && target === canonicalPath(home)
+          ? 'home'
+          : workspace !== null && target === canonicalPath(workspace)
+            ? 'workspace'
+            : 'workdir';
     if (!withChanges || kind !== 'workdir') return { kind, changes: null };
     const change = await this.#deps.workdirs.changesOf(task.id);
     if (change === null) return { kind, changes: null };

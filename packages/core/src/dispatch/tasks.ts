@@ -51,6 +51,7 @@ import { buildRunDigest, type DigestEffect } from '../agent/context/continuation
 import { shownAttachmentsNote } from '../agent/context/conversation.js';
 import type { ToolEffectsStore } from '../agent/effects/store.js';
 import { neutralizeUntrusted } from '../infra/data-boundary.js';
+import { canonicalPath } from '../infra/paths.js';
 import type { PermissionRevokedEvent } from '../permissions/revocations.js';
 import {
   renderMessageLine,
@@ -349,11 +350,15 @@ export interface TaskHostDeps {
    * ONE turn (one trigger batch), not one per entry. Absent = fall back to `wake` per entry.
    */
   wakeBatch?(botId: string, conversationId: string, entries: readonly Message[]): Promise<void>;
-  /** Resolves the task's cwd root (bound workdir or the workspace). */
+  /**
+   * Resolves the task's cwd root. Omitted: the bound workdir when available,
+   * else the bot's home (D154). `'home'` only resolves the path — creation is
+   * the orchestrator's `#startTask` (`ensureBotHome`).
+   */
   resolveCwd(
     botId: string,
     conversationId: string,
-    requested?: 'workspace' | 'workdir',
+    requested?: 'workspace' | 'workdir' | 'home',
   ): Promise<string>;
   /**
    * v2.3 (D71 v2) §3.7 执行归属映射：委派执行中需要用户操作的产物（ask_user
@@ -418,13 +423,14 @@ export interface TaskHostDeps {
   publishMessage?(message: Message, change: 'created' | 'updated'): void | Promise<void>;
   /**
    * Where the task works and what it left behind (cancel card, §4.3 / §5.2):
-   * workdir tasks have a checkpoint summary, workspace tasks only the files
-   * their file tools wrote. `changes` null = nothing recorded.
+   * workdir tasks have a checkpoint summary; home / workspace tasks only the
+   * kind (D154: no shadow window outside a workdir). `changes` null = nothing
+   * recorded.
    */
   describeCwd?(
     task: Run,
     withChanges: boolean,
-  ): Promise<{ kind: 'workdir' | 'workspace'; changes: TaskChanges | null }>;
+  ): Promise<{ kind: 'home' | 'workdir' | 'workspace'; changes: TaskChanges | null }>;
   /**
    * Files this task's file tools created / modified. Read once at settlement and
    * stored on the terminal entry; absent = no tracking (unit tests).
@@ -1117,15 +1123,16 @@ export class TaskHost implements TaskToolFacade {
     // `false` / omitted (read-only). A continuation without `writes` inherits
     // the source declaration verbatim; an explicit value overrides it.
     const declaration = this.#writeDeclaration(input.writes, continues);
-    // D153-11 + D123: a background task can only write its own workspace, while
-    // a glob write domain is resolved against the bound workdir — the two rules
-    // cannot both hold, whatever `cwd` asks for (design 66 记录了这一冲突).
-    // Reject up front with a diagnosable reason instead of letting the generic
-    // cwd errors below suggest that another cwd would work.
+    // D153-11 revised by D154: a background write task defaults to the bot's
+    // own home — self-maintenance must not silently change the user's workdir.
+    // An explicit `workspace` is still allowed (the conversation's scratch
+    // area); `workdir` / worktree and glob write domains are refused. A glob
+    // write domain is resolved against the bound workdir, which a background
+    // write task never gets.
     if (background && declaration.domains !== null) {
       throw new AppError(
         'INVALID_INPUT',
-        '后台任务不支持写域（writes 传 glob 数组）：写域要求任务 cwd 为绑定的工作目录，与后台任务只能写自己的 workspace 冲突；请改用 writes: true + cwd: "workspace"，或由对话轮派前台任务',
+        '后台任务不支持写域（writes 传 glob 数组）：写域要求任务 cwd 为绑定的工作目录，与后台任务只能写 Bot 文件夹或 workspace 冲突；请改用 writes: true + cwd: "home"（缺省）或 "workspace"，或由对话轮派前台任务',
       );
     }
     if (declaration.domains !== null && input.cwd === 'workspace') {
@@ -1135,6 +1142,15 @@ export class TaskHost implements TaskToolFacade {
       throw new AppError(
         'INVALID_INPUT',
         '写域任务不能使用 cwd: "workspace"：写域按任务 cwd 解析，需与工具的相对路径基准（绑定工作目录）一致',
+      );
+    }
+    if (declaration.domains !== null && input.cwd === 'home') {
+      // D154: the bot's home has no glob write domains — the only supported
+      // declarations are `true` / `false`; narrow the scope in the
+      // instruction instead.
+      throw new AppError(
+        'INVALID_INPUT',
+        'Bot 文件夹不支持写域（writes 传 glob 数组）：writes 只能 true / false；需要收窄范围请在任务说明里写清',
       );
     }
     // D140-4: worktree isolation is opt-in, write tasks of the built-in engine
@@ -1152,10 +1168,10 @@ export class TaskHost implements TaskToolFacade {
       if (declaration.writes !== true) {
         throw new AppError('INVALID_INPUT', 'worktree 隔离只用于写任务（writes: true 或写域）');
       }
-      if (input.cwd === 'workspace') {
+      if (input.cwd === 'workspace' || input.cwd === 'home') {
         throw new AppError(
           'INVALID_INPUT',
-          'worktree 隔离需要 cwd 为绑定的工作目录（不能用 workspace）',
+          'worktree 隔离需要 cwd 为绑定的工作目录（不能用 workspace 或 home）',
         );
       }
       if ((await this.#deps.taskEngine?.(botId)) != null) {
@@ -1168,7 +1184,36 @@ export class TaskHost implements TaskToolFacade {
         throw new AppError('INVALID_INPUT', '当前环境不支持 worktree 隔离');
       }
     }
-    const cwd = await this.#deps.resolveCwd(botId, conversationId, input.cwd);
+    // D154 §6.1: the background-write default to `home` is decided HERE, before
+    // `resolveCwd` — its generic default still prefers a bound workdir. A
+    // background READ-ONLY task keeps the ordinary default (workdir, else home).
+    const requestedCwd =
+      background && declaration.writes === true && input.cwd === undefined ? 'home' : input.cwd;
+    if (background && declaration.writes === true && requestedCwd === 'workdir') {
+      throw new AppError(
+        'INVALID_INPUT',
+        '后台写任务只能写 Bot 文件夹或 workspace，不能写用户工作目录；需要改用户文件请先告知用户，由对话轮派前台任务',
+      );
+    }
+    const cwd = await this.#deps.resolveCwd(botId, conversationId, requestedCwd);
+    if (declaration.domains !== null) {
+      // D154: the explicit-cwd check above only sees `home` when it was asked
+      // for. With no usable workdir the ordinary default ALSO resolves to the
+      // bot's home — glob write domains are not supported there, so the
+      // resolved root is checked as well (fail closed before the row exists).
+      let homePath: string | null;
+      try {
+        homePath = await this.#deps.resolveCwd(botId, conversationId, 'home');
+      } catch {
+        homePath = null;
+      }
+      if (homePath !== null && canonicalPath(cwd) === canonicalPath(homePath)) {
+        throw new AppError(
+          'INVALID_INPUT',
+          'Bot 文件夹不支持写域（writes 传 glob 数组）：writes 只能 true / false；需要收窄范围请在任务说明里写清',
+        );
+      }
+    }
     if (isolation !== null) {
       let workdirPath: string | null;
       try {
@@ -1180,21 +1225,28 @@ export class TaskHost implements TaskToolFacade {
         throw new AppError('INVALID_INPUT', 'worktree 隔离需要对话绑定可用的工作目录');
       }
     }
-    // D153-11: a background write task may only write the bot's own workspace
-    // — self-maintenance must not silently change the user's workdir. Whether
-    // the cwd fell back to the workdir (omitted) or was asked for explicitly,
-    // only `resolveCwd(..., 'workspace')` is accepted.
+    // D154 §6.2: a background write task may only write the bot's home or the
+    // conversation workspace. The row's cwd must be one of the two roots —
+    // never a workdir, whether it was asked for explicitly or inherited.
     if (background && declaration.writes === true) {
+      let homePath: string | null;
       let workspacePath: string | null;
       try {
+        homePath = await this.#deps.resolveCwd(botId, conversationId, 'home');
         workspacePath = await this.#deps.resolveCwd(botId, conversationId, 'workspace');
       } catch {
+        homePath = null;
         workspacePath = null;
       }
-      if (workspacePath === null || cwd !== workspacePath) {
+      const target = canonicalPath(cwd);
+      if (
+        homePath === null ||
+        workspacePath === null ||
+        (target !== canonicalPath(homePath) && target !== canonicalPath(workspacePath))
+      ) {
         throw new AppError(
           'INVALID_INPUT',
-          '后台任务不能写用户工作目录；需要改文件请先告知用户，由对话轮派前台任务',
+          '后台写任务只能写 Bot 文件夹或 workspace，不能写用户工作目录；需要改用户文件请先告知用户，由对话轮派前台任务',
         );
       }
     }
@@ -2317,7 +2369,7 @@ export class TaskHost implements TaskToolFacade {
         result = { text: content.text, status: content.status ?? task.status };
       }
     }
-    let cwd: { kind: 'workdir' | 'workspace'; changes: TaskChanges | null } | null = null;
+    let cwd: { kind: 'home' | 'workdir' | 'workspace'; changes: TaskChanges | null } | null = null;
     try {
       // The change summary is shown on terminal write tasks only (审查 L5:
       // views are rebuilt on every publish — no change lookup while running).
@@ -2913,20 +2965,20 @@ export class TaskHost implements TaskToolFacade {
         retryCwd = null;
       }
     }
-    // D153: retry re-checks the background rules — a row created before they
-    // existed (or after the workdir binding changed) must not become a silent
-    // workdir writer. A plain INVALID_INPUT is returned instead of creating a
-    // task that would fail at launch; the caller can re-dispatch in the
-    // foreground once the user knows.
+    // D153 / D154: retry re-checks the background rules — a row created before
+    // they existed (or after the workdir binding changed) must not become a
+    // silent workdir writer. A plain INVALID_INPUT is returned instead of
+    // creating a task that would fail at launch; the caller can re-dispatch in
+    // the foreground once the user knows.
     if (background) {
-      // D153-11: a glob write domain cannot coexist with "background tasks may
-      // only write their workspace" — the same rejection as `start`, so a row
-      // created before this rule (or by an anomalous path) cannot slip through
-      // a retry.
+      // D154 §6.2: a glob write domain cannot coexist with "background tasks
+      // may only write home or the workspace" — the same rejection as `start`,
+      // so a row created before this rule (or by an anomalous path) cannot slip
+      // through a retry.
       if (task.taskWriteDomains !== null) {
         throw new AppError(
           'INVALID_INPUT',
-          '后台任务不支持写域（writes 传 glob 数组）：写域要求任务 cwd 为绑定的工作目录，与后台任务只能写自己的 workspace 冲突；请改用 writes: true + cwd: "workspace"，或由对话轮派前台任务',
+          '后台任务不支持写域（writes 传 glob 数组）：写域要求任务 cwd 为绑定的工作目录，与后台任务只能写 Bot 文件夹或 workspace 冲突；请改用 writes: true + cwd: "home"（缺省）或 "workspace"，或由对话轮派前台任务',
         );
       }
       if (task.isolation === 'worktree') {
@@ -2936,16 +2988,29 @@ export class TaskHost implements TaskToolFacade {
         );
       }
       if (writes) {
+        // D154 §6.2: a background write task keeps its original cwd when that
+        // is the bot's home or the conversation workspace. A row pointing at a
+        // workdir (or null / anything else) is refused — never silently moved
+        // to home, never reused as a workdir writer.
+        let homePath: string | null;
         let workspacePath: string | null;
         try {
+          homePath = await this.#deps.resolveCwd(botId, conversationId, 'home');
           workspacePath = await this.#deps.resolveCwd(botId, conversationId, 'workspace');
         } catch {
+          homePath = null;
           workspacePath = null;
         }
-        if (workspacePath === null || retryCwd !== workspacePath) {
+        const target = retryCwd === null ? null : canonicalPath(retryCwd);
+        if (
+          target === null ||
+          homePath === null ||
+          workspacePath === null ||
+          (target !== canonicalPath(homePath) && target !== canonicalPath(workspacePath))
+        ) {
           throw new AppError(
             'INVALID_INPUT',
-            '后台任务不能写用户工作目录；需要改文件请先告知用户，由对话轮派前台任务',
+            '后台任务原有的工作目录不是 Bot 文件夹或 workspace，无法重试；请由对话轮重新派一个任务',
           );
         }
       }

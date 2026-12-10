@@ -9,7 +9,13 @@ import type {
   AgentToolKind,
   GrantDuration,
 } from '@kepcup/shared';
-import { canonicalPath, expandTilde, skillsLibraryDir, type AppPaths } from '../../infra/paths.js';
+import {
+  botHomePath,
+  canonicalPath,
+  expandTilde,
+  skillsLibraryDir,
+  type AppPaths,
+} from '../../infra/paths.js';
 import type { CoreLogger } from '../../infra/logger.js';
 import { isInsidePath } from '../../sandbox/sensitive-paths.js';
 import type { ToolGateway } from '../../gateway/index.js';
@@ -41,9 +47,10 @@ import type { AgentIsolation, AgentProvider } from './types.js';
  * 2. 按 `toolCall.kind` 分级：read / search → 读；edit / delete / move → 写；
  *    execute → 执行；fetch → 联网读取；think → 放行；switch_mode → 拒绝；
  *    其余 / 看不懂 → 弹卡；
- * 3. 路径优先级：工作目录（cwd 与本 run 的 workspace）与技能目录（只读）→
- *    应用数据目录其余部分（拒绝）→ 网关 `checkPath`（已授权放行，其余弹卡）；
- *    工作目录内按档位：read_only 拒写、workspace 放行、ask 弹卡；
+ * 3. 路径优先级：工作目录（cwd 与本 run 的 workspace）、技能目录（只读）与
+ *    本 Bot 的 Bot Home（D154：先过网关守卫，读恒放行，写只在 cwd = home 时
+ *    按档位放行）→ 应用数据目录其余部分（拒绝）→ 网关 `checkPath`（已授权放行，
+ *    其余弹卡）；工作目录内按档位：read_only 拒写、workspace 放行、ask 弹卡；
  * 4. 执行：内置只读白名单（D40）放行（自定义条目在 read_only 档与污点期间不算）；
  *    read_only 其余拒绝；workspace / ask 档且 Agent 有 OS 沙箱、Provider 确认该
  *    命令在沙箱内 → 放行（污点期间弹 egress 卡）；否则弹卡（只有「仅这一次」）；
@@ -352,7 +359,7 @@ export interface PermissionRequestContext {
   entry: AgentCatalogEntry;
   provider: AgentProvider;
   tier: AgentPermissionTier;
-  /** 会话 cwd（workdir 或 workspace）。 */
+  /** 会话 cwd（本次任务 cwd：workdir / home / workspace）。 */
   cwd: string;
   /** run 的取消信号：挂起的审批随之 cancelled。 */
   signal: AbortSignal;
@@ -383,8 +390,17 @@ interface Roots {
   dataHome: string;
   cwdRoots: string[];
   skillDirs: string[];
-  /** 数据目录里可以触及的目录（无人值守底线的例外）。 */
+  /**
+   * Directories inside the data dir whose *paths* stay allowed for the read
+   * floor (the unattended `agent_tool` exception): cwd roots, skill dirs and
+   * this bot's Bot Home (D154 — home is readable from every cwd). Writes are
+   * judged by `cwdRoots` / `cwdIsHome`, never by this list.
+   */
   exempt: string[];
+  /** This bot's Bot Home (`null` without a bot identity). Always readable. */
+  botHome: string | null;
+  /** The run's cwd IS the Bot Home: home writes follow the tier. */
+  cwdIsHome: boolean;
 }
 
 export class AgentPermissionBridge implements AgentPermissionHandler {
@@ -398,30 +414,38 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
 
   /**
    * 数据目录在 Agent 自身沙箱里的隔离（Claude `sandbox.filesystem`）：整个
-   * 数据目录不可读，除本 run 的 workspace（cwd 在其中时含 cwd）与技能目录；
-   * 不可写：cwd 在数据目录外时是整个数据目录，否则（cwd = workspace）是其中
-   * 的数据库、日志、备份、toolchains/ 与技能目录——沙箱缺省只允许写 cwd。
+   * 数据目录不可读，除本 run 的 workspace（cwd 在其中时含 cwd）、技能目录与
+   * 本 Bot 的 Bot Home（D154：home 对任何 cwd 都可读）；不可写：cwd 在数据目录
+   * 外时是整个数据目录，否则是其中的数据库、日志、备份、toolchains/、技能目录
+   * 与（cwd 不是 home 时的）Bot Home——沙箱缺省只允许写 cwd。`cwd = home` 的
+   * run 不 denyWrite home，写权限因此只由 cwd 与档位决定；`AgentIsolation` 没有
+   * `allowWrite`（D154 §5.3）。
    */
   async isolationFor(identity: RunIdentity, cwd: string): Promise<AgentIsolation> {
     const roots = await this.#roots(identity, cwd);
     const paths = this.#deps.paths;
     const normalizedCwd = canonicalPath(cwd);
     const cwdInside = isInsidePath(normalizedCwd, roots.dataHome);
+    const dataSubset = [
+      paths.mainDbPath,
+      paths.runsDbPath,
+      paths.logsDir,
+      paths.backupsDir,
+      paths.toolchainsDir,
+      skillsLibraryDir(paths),
+      ...roots.skillDirs,
+    ];
     return {
       dataHome: roots.dataHome,
       denyRead: [roots.dataHome],
       allowRead: roots.exempt,
-      denyWrite: cwdInside
-        ? [
-            paths.mainDbPath,
-            paths.runsDbPath,
-            paths.logsDir,
-            paths.backupsDir,
-            paths.toolchainsDir,
-            skillsLibraryDir(paths),
-            ...roots.skillDirs,
-          ]
-        : [roots.dataHome],
+      // cwd = home keeps the workspace (and the home itself) writable; from any
+      // other data-dir cwd the Bot Home must stay read-only.
+      denyWrite: !cwdInside
+        ? [roots.dataHome]
+        : roots.cwdIsHome || roots.botHome === null
+          ? dataSubset
+          : [...dataSubset, roots.botHome],
     };
   }
 
@@ -644,6 +668,30 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
   ): Promise<PathVerdict> {
     const norm = (p: string) => this.#norm(p);
     const candidate = norm(target);
+    // 0. This bot's Bot Home (D154): always ask the gateway, never allow
+    //    locally. Its pre-realpath home guard refuses a home replaced by a
+    //    symlink (`BOT_HOME_INVALID`), the protect rules refuse sensitive
+    //    names (read and write), and `homeWriteDenial` lets only a cwd:'home'
+    //    write task write. Another bot's home never matches (built from this
+    //    identity only) and falls through to the data-directory rejection.
+    if (roots.botHome !== null && isInsidePath(candidate, norm(roots.botHome))) {
+      const decision = await this.#deps.gateway.checkPath(
+        ctx.identity,
+        this.#homeLexicalTarget(ctx.identity, roots, target),
+        mode,
+      );
+      if (decision.kind === 'forbidden') return { kind: 'reject', reason: decision.reason };
+      if (decision.kind === 'needs_grant') {
+        return { kind: 'ask', reason: decision.reason, sensitive: decision.sensitive };
+      }
+      if (decision.kind === 'needs_lease') {
+        // A home never takes a workdir lease; fail closed with a card.
+        return { kind: 'ask', reason: decision.reason, sensitive: false };
+      }
+      // Allowed: reads are open from every cwd; a write is allowed at all only
+      // for the owning cwd:'home' task and still follows the cwd / tier rules.
+      if (mode === 'read') return { kind: 'allow' };
+    }
     // 1. Working directories (cwd + this run's workspace).
     const cwdRoot = roots.cwdRoots.find((dir) => isInsidePath(candidate, norm(dir)));
     if (cwdRoot !== undefined) {
@@ -710,6 +758,32 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
     );
   }
 
+  /**
+   * D154: the Bot Home joins a command's exemption only for a cwd:'home' run
+   * (the command's cwd and the home are the same root). Workdir / workspace
+   * runs keep the data-directory floor for home paths.
+   */
+  #homeCommandExempt(roots: Roots): string[] {
+    return roots.cwdIsHome && roots.botHome !== null ? [roots.botHome] : [];
+  }
+
+  /**
+   * The gateway's Bot Home guard runs on the lexical path before realpath (so a
+   * home replaced by a symlink is `BOT_HOME_INVALID` instead of being followed).
+   * `target` is canonicalized here: for a replaced home it names the link
+   * target and would skip that guard. Rebase it onto `botHomePath` so the
+   * gateway sees the home spelling; for an intact home this is a no-op.
+   */
+  #homeLexicalTarget(identity: RunIdentity, roots: Roots, target: string): string {
+    if (identity.botId === null || roots.botHome === null) return target;
+    const relative = path.relative(roots.botHome, target);
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+      return target;
+    }
+    const lexicalHome = botHomePath(this.#deps.paths, identity.botId);
+    return relative.length === 0 ? lexicalHome : path.join(lexicalHome, relative);
+  }
+
   async #decideExec(
     request: AcpRequestPermissionRequest,
     ctx: PermissionRequestContext,
@@ -732,9 +806,15 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
     const norm = (p: string) => this.#norm(p);
     // Review H3: a command working directory inside the data directory (other
     // than this run's workspace / skill dirs) is the same hard floor as paths.
+    // D154: the Bot Home is such a root only for a cwd:'home' run — a workdir /
+    // workspace task keeps the pre-D154 rejection for a command started in home.
+    const commandCwdExempt =
+      roots.botHome !== null && !roots.cwdIsHome
+        ? roots.exempt.filter((dir) => dir !== roots.botHome)
+        : roots.exempt;
     if (
       isInsidePath(norm(commandCwd), norm(roots.dataHome)) &&
-      !roots.exempt.some((dir) => isInsidePath(norm(commandCwd), norm(dir)))
+      !commandCwdExempt.some((dir) => isInsidePath(norm(commandCwd), norm(dir)))
     ) {
       return reject('auto', '命令工作目录位于应用数据目录内', { command, cwd: commandCwd });
     }
@@ -820,7 +900,7 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
         dataHome: unleased,
         homeDir: this.#deps.homeDir ?? os.homedir(),
         cwd: commandCwd,
-        exemptDirs: [],
+        exemptDirs: this.#homeCommandExempt(roots),
         platform: this.#platform,
       });
       if (!touches.safe) {
@@ -844,7 +924,7 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
       dataHome: roots.dataHome,
       homeDir: this.#deps.homeDir ?? os.homedir(),
       cwd: commandCwd,
-      exemptDirs: workspace !== null ? [workspace] : [],
+      exemptDirs: [...(workspace !== null ? [workspace] : []), ...this.#homeCommandExempt(roots)],
       platform: this.#platform,
     });
     return this.#ask(request, ctx, classified, roots, {
@@ -1078,18 +1158,29 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
   async #roots(identity: RunIdentity, cwd: string): Promise<Roots> {
     const dataHome = canonicalPath(this.#deps.paths.home);
     const workspace = this.#deps.gateway.workspacePath(identity);
-    const cwdRoots = [
-      canonicalPath(cwd),
-      ...(workspace !== null ? [canonicalPath(workspace)] : []),
-    ];
+    const canonicalCwd = canonicalPath(cwd);
+    // D154: this bot's Bot Home only — another bot's home never matches and
+    // falls through to the data-directory rejection.
+    const botHome =
+      identity.botId !== null ? canonicalPath(botHomePath(this.#deps.paths, identity.botId)) : null;
+    const cwdRoots = [canonicalCwd, ...(workspace !== null ? [canonicalPath(workspace)] : [])];
     const skillDirs =
       identity.botId !== null
         ? (await this.#deps.skillDirs(identity.botId, identity.conversationId)).map(canonicalPath)
         : [];
-    const exempt = [...new Set([...cwdRoots, ...skillDirs])].filter((dir) =>
-      isInsidePath(this.#norm(dir), this.#norm(dataHome)),
-    );
-    return { dataHome, cwdRoots: [...new Set(cwdRoots)], skillDirs, exempt };
+    // The Bot Home joins the read exemptions (D154); a missing home is harmless
+    // here because every check is a path comparison, not a filesystem lookup.
+    const exempt = [
+      ...new Set([...cwdRoots, ...skillDirs, ...(botHome !== null ? [botHome] : [])]),
+    ].filter((dir) => isInsidePath(this.#norm(dir), this.#norm(dataHome)));
+    return {
+      dataHome,
+      cwdRoots: [...new Set(cwdRoots)],
+      skillDirs,
+      exempt,
+      botHome,
+      cwdIsHome: botHome !== null && canonicalCwd === botHome,
+    };
   }
 
   /** Resolved + deduplicated (review M5: one card row per real path). */

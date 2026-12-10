@@ -1,9 +1,18 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { AGENT_CATALOG, type Approval } from '@kepcup/shared';
-import { canonicalPath, resolvePaths } from '../../src/infra/paths.js';
+import { botHomePath, canonicalPath, isInsidePath, resolvePaths } from '../../src/infra/paths.js';
 import {
   AgentPermissionBridge,
   classifyPermissionRequest,
@@ -1053,5 +1062,346 @@ describe('unsandboxed commands without the bound workdir lease (D75 审查 M2)',
     };
     expect((await exec('touch result.md')).decision).toBe('rejected');
     expect(requested).toHaveLength(1);
+  });
+});
+
+describe('Bot Home access (D154 §5.3, Phase 2B)', () => {
+  const paths = resolvePaths(path.join(root, 'home-bot'));
+  const botId = 'bot_home';
+  const home = botHomePath(paths, botId);
+  const workspace = path.join(paths.home, 'bots', botId, 'workspaces', 'conv_home');
+  const skillDir = path.join(paths.home, 'skills-library', 'demo@1');
+  const workdir = path.join(root, 'workdir-bot');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(skillDir, { recursive: true });
+  mkdirSync(workdir, { recursive: true });
+  const identity = {
+    runId: 'run_home',
+    botId,
+    conversationId: 'conv_home',
+    loopType: 'task' as const,
+  };
+  const requested: Array<Record<string, unknown>> = [];
+  const audits: Array<{ action: string; detail: Record<string, unknown> }> = [];
+  let answer: 'approved' | 'denied' = 'denied';
+  /** The session cwd of the request in flight (feeds the fake gateway's home rule). */
+  let requestCwd = workdir;
+  const lexicalHome = botHomePath(paths, botId);
+  const homeDenial = "Bot 文件夹只允许在 cwd:'home' 的写任务里修改；要写请另派一个 home 任务";
+  const homeInvalid = 'Bot 文件夹路径不安全，拒绝操作';
+  const bridge = new AgentPermissionBridge({
+    paths,
+    // Mirrors the real gateway's Bot Home contract (the guard itself is covered
+    // by gateway-bot-home.test.ts): a lexically-home path is refused when the
+    // home is a symlink, sensitive names are not modelled here, and only a
+    // cwd:'home' run may write.
+    gateway: {
+      checkPath: async (_identity, input, mode) => {
+        if (!isInsidePath(input, lexicalHome)) {
+          return {
+            kind: 'needs_grant',
+            resolvedPath: input,
+            reason: '位于当前 workspace 与系统目录之外',
+            sensitive: false,
+          };
+        }
+        let symlinked = false;
+        try {
+          symlinked =
+            lstatSync(lexicalHome).isSymbolicLink() || realpathSync(lexicalHome) !== lexicalHome;
+        } catch {
+          // Missing home: absent is a valid shape for the real guard.
+        }
+        if (symlinked) {
+          return {
+            kind: 'forbidden',
+            resolvedPath: input,
+            reason: homeInvalid,
+            botHomeInvalid: true,
+          };
+        }
+        if (mode === 'read') return { kind: 'allowed', resolvedPath: input };
+        if (canonicalPath(requestCwd) !== canonicalPath(home)) {
+          return {
+            kind: 'forbidden',
+            resolvedPath: input,
+            reason: homeDenial,
+            botHomeReadOnly: true,
+          };
+        }
+        return { kind: 'allowed', resolvedPath: input };
+      },
+      audit: async (_identity, action, detail) => {
+        audits.push({ action, detail });
+      },
+      workspacePath: () => workspace,
+      writeDomainDenial: async () => null,
+    },
+    approvals: {
+      request: async (_identity, _kind, payload) => {
+        requested.push(payload);
+        return {
+          decision: answer,
+          approval: { id: 'apr_home', autoApproved: false, decision: null } as unknown as Approval,
+        };
+      },
+      publishEvent: () => undefined,
+    },
+    grants: {
+      create: async () => ({}) as never,
+      listActive: async () => [],
+      hasEffectiveGrant: async () => null,
+    },
+    allowlist: { match: () => ({ exempt: false }) as never },
+    skillDirs: async () => [skillDir],
+    logger: { debug() {}, info() {}, warn() {}, error() {} } as never,
+    platform: 'linux',
+  });
+  const entry = AGENT_CATALOG.find((e) => e.id === 'fake')!;
+  const decide = (
+    toolCall: AcpRequestPermissionRequest['toolCall'],
+    cwd: string,
+    tier: 'read_only' | 'workspace' | 'ask' = 'workspace',
+    provider: typeof genericAcpProvider = genericAcpProvider,
+  ) => {
+    requestCwd = cwd;
+    return bridge.decide(
+      {
+        sessionId: 's',
+        toolCall,
+        options:
+          provider === claudeProvider
+            ? CLAUDE_OPTIONS
+            : provider === codexProvider
+              ? CODEX_OPTIONS
+              : [
+                  { optionId: 'allow_once', name: 'y', kind: 'allow_once' },
+                  { optionId: 'reject_once', name: 'n', kind: 'reject_once' },
+                ],
+      },
+      {
+        identity,
+        entry,
+        provider,
+        tier,
+        cwd,
+        signal: new AbortController().signal,
+        bridge: null,
+      },
+    );
+  };
+
+  it('isolationFor: home is readable from every cwd; denyWrite covers it unless cwd IS home', async () => {
+    const inHome = await bridge.isolationFor(identity, home);
+    expect(inHome.allowRead).toContain(home);
+    expect(inHome.denyWrite).not.toContain(home);
+    expect(inHome.denyWrite).toEqual(
+      expect.arrayContaining([paths.mainDbPath, paths.toolchainsDir, skillDir]),
+    );
+
+    const inWorkspace = await bridge.isolationFor(identity, workspace);
+    expect(inWorkspace.allowRead).toContain(home);
+    expect(inWorkspace.denyWrite).toContain(home);
+    expect(inWorkspace.denyWrite).not.toContain(paths.home);
+
+    const inWorkdir = await bridge.isolationFor(identity, workdir);
+    expect(inWorkdir.allowRead).toContain(home);
+    expect(inWorkdir.denyWrite).toEqual([paths.home]);
+  });
+
+  it('home reads are allowed from workdir / workspace / home without a card', async () => {
+    requested.length = 0;
+    const target = path.join(home, 'notes.md');
+    for (const cwd of [workdir, workspace, home]) {
+      expect(
+        (
+          await decide(
+            { toolCallId: `read-${cwd}`, kind: 'read', locations: [{ path: target }] },
+            cwd,
+            'read_only',
+          )
+        ).decision,
+        cwd,
+      ).toBe('allowed');
+    }
+    expect(requested).toEqual([]);
+  });
+
+  it('home writes: rejected from workdir / workspace; tiered when cwd IS home', async () => {
+    requested.length = 0;
+    const target = path.join(home, 'notes.md');
+    const write = (toolCallId: string, cwd: string, tier: 'read_only' | 'workspace' | 'ask') =>
+      decide({ toolCallId, kind: 'edit', locations: [{ path: target }] }, cwd, tier);
+    expect((await write('w-workdir', workdir, 'workspace')).decision).toBe('rejected');
+    expect((await write('w-workspace', workspace, 'workspace')).decision).toBe('rejected');
+    expect(requested).toEqual([]);
+    expect((await write('w-home-ro', home, 'read_only')).decision).toBe('rejected');
+    expect((await write('w-home-ws', home, 'workspace')).decision).toBe('allowed');
+    expect(requested).toEqual([]);
+    // ask tier: a card, and the approval decides.
+    expect((await write('w-home-ask', home, 'ask')).decision).toBe('rejected');
+    expect(requested).toHaveLength(1);
+    expect(requested[0]).toMatchObject({ reason: expect.stringContaining('每次确认') });
+    answer = 'approved';
+    expect((await write('w-home-ask-ok', home, 'ask')).decision).toBe('allowed');
+    answer = 'denied';
+  });
+
+  it("another bot's home still falls through to the data-directory rejection", async () => {
+    requested.length = 0;
+    const other = path.join(paths.home, 'bots', 'bot_other', 'home', 'x.md');
+    expect(
+      (
+        await decide(
+          { toolCallId: 'other-read', kind: 'read', locations: [{ path: other }] },
+          workdir,
+        )
+      ).decision,
+    ).toBe('rejected');
+    expect(
+      (
+        await decide(
+          { toolCallId: 'other-write', kind: 'edit', locations: [{ path: other }] },
+          home,
+        )
+      ).decision,
+    ).toBe('rejected');
+    expect(requested).toEqual([]);
+  });
+
+  it('commands: exempt in home only for a cwd=home run; home-task commands auto-run in the sandbox', async () => {
+    requested.length = 0;
+    // cwd = home: the command's cwd and arguments in home pass the floor, so
+    // the card carries no data-directory warning (unattended can approve it).
+    await decide(
+      {
+        toolCallId: 'cmd-home',
+        kind: 'execute',
+        rawInput: { command: `ls ${path.join(home, 'notes.md')}` },
+      },
+      home,
+      'workspace',
+      codexProvider,
+    );
+    expect(requested).toHaveLength(1);
+    expect(String(requested[0]!['reason'])).not.toContain('应用数据目录');
+    // A provider that confirms its own OS sandbox: the home-task command is
+    // auto-allowed (the sandbox's denyWrite keeps home writable only there).
+    expect(
+      (
+        await decide(
+          { toolCallId: 'cmd-home-sandboxed', kind: 'execute', rawInput: { command: 'touch k' } },
+          home,
+          'workspace',
+          claudeProvider,
+        )
+      ).decision,
+    ).toBe('allowed');
+
+    // cwd = workspace: a command started in home is still the hard floor (no card).
+    requested.length = 0;
+    expect(
+      (
+        await decide(
+          {
+            toolCallId: 'cmd-ws',
+            kind: 'execute',
+            rawInput: { command: 'ls notes.md', cwd: home },
+          },
+          workspace,
+          'workspace',
+          codexProvider,
+        )
+      ).decision,
+    ).toBe('rejected');
+    expect(requested).toEqual([]);
+    // cwd = workspace: a command whose arguments reach home is flagged, so
+    // unattended mode refuses it (no silent write / delete through the shell).
+    await decide(
+      {
+        toolCallId: 'cmd-ws-home',
+        kind: 'execute',
+        rawInput: { command: `cat ${path.join(home, 'notes.md')}` },
+      },
+      workspace,
+      'workspace',
+      codexProvider,
+    );
+    expect(requested).toHaveLength(1);
+    expect(String(requested[0]!['reason'])).toContain('可能触及应用数据目录');
+
+    // cwd = workdir: same branch as the workspace run, asserted on its own.
+    requested.length = 0;
+    expect(
+      (
+        await decide(
+          {
+            toolCallId: 'cmd-workdir',
+            kind: 'execute',
+            rawInput: { command: 'ls notes.md', cwd: home },
+          },
+          workdir,
+          'workspace',
+          codexProvider,
+        )
+      ).decision,
+    ).toBe('rejected');
+    expect(requested).toEqual([]);
+    await decide(
+      {
+        toolCallId: 'cmd-workdir-home',
+        kind: 'execute',
+        rawInput: { command: `cat ${path.join(home, 'notes.md')}` },
+      },
+      workdir,
+      'workspace',
+      codexProvider,
+    );
+    expect(requested).toHaveLength(1);
+    expect(String(requested[0]!['reason'])).toContain('可能触及应用数据目录');
+  });
+
+  it('a home replaced by a symlink is rejected for reads and writes (gateway guard, no silent allow)', async () => {
+    requested.length = 0;
+    audits.length = 0;
+    const wiki = path.join(paths.home, 'bots', botId, 'wiki');
+    mkdirSync(wiki, { recursive: true });
+    const target = path.join(home, 'notes.md');
+    try {
+      rmSync(home, { recursive: true, force: true });
+      symlinkSync(wiki, home);
+      for (const cwd of [workdir, workspace, home]) {
+        for (const kind of ['read', 'edit'] as const) {
+          const verdict = await decide(
+            { toolCallId: `link-${kind}-${cwd}`, kind, locations: [{ path: target }] },
+            cwd,
+            'workspace',
+          );
+          expect(verdict.decision, `${kind} from ${cwd}`).toBe('rejected');
+        }
+      }
+      expect(requested).toEqual([]);
+      const reasons = audits.map((entry) => String(entry.detail['reason']));
+      expect(reasons.length).toBeGreaterThan(0);
+      for (const reason of reasons) expect(reason).toContain('路径不安全');
+    } finally {
+      rmSync(home, { force: true });
+      mkdirSync(home, { recursive: true });
+    }
+    // Restored home: a read is allowed again (the guard is the only difference).
+    expect(
+      (
+        await decide(
+          {
+            toolCallId: 'link-restored',
+            kind: 'read',
+            locations: [{ path: path.join(home, 'notes.md') }],
+          },
+          workdir,
+          'read_only',
+        )
+      ).decision,
+    ).toBe('allowed');
   });
 });

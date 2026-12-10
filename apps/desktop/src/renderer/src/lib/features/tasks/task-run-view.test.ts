@@ -4,6 +4,7 @@ import type { Message, RunStep } from '@kepcup/shared';
 import {
   approvalConversationIdOf,
   buildTaskRunTimeline,
+  cwdKindLabelKey,
   filterTaskRunEntries,
   formatCompactTokens,
   formatElapsed,
@@ -26,6 +27,8 @@ import {
   toolCommandText,
   toolRowDisplay,
 } from './task-run-view';
+import { enUS } from '../../i18n/locales/en-US';
+import { zhCN } from '../../i18n/locales/zh-CN';
 
 /** 任务执行过程页的 run_steps 展示逻辑（docs/design/42-task-run-view.md）。 */
 
@@ -1170,6 +1173,16 @@ describe('D123 peer messages (task-to-task)', () => {
     };
     expect(taskElapsedMs(task, 1_200)).toBe(1_000);
     expect(taskMetaChips(task, '、')).toEqual({ writeDomains: 'apps/**', claims: 'a.ts' });
+  });
+
+  it('D154：cwdKind 映射到详情页标签 key（含 home），两种语言都有该 key', () => {
+    expect(cwdKindLabelKey('home')).toBe('task.run.home');
+    expect(cwdKindLabelKey('workdir')).toBe('task.run.workdir');
+    expect(cwdKindLabelKey('workspace')).toBe('task.run.workspace');
+    expect(cwdKindLabelKey('worktree')).toBe('task.run.worktree');
+    expect(cwdKindLabelKey(null)).toBeNull();
+    expect(zhCN['task.run.home']).toBe('Bot 文件夹');
+    expect(enUS['task.run.home']).toBe('Bot folder');
   });
 
   it('does not turn a quoted peer tag inside an inject into a peer row', () => {

@@ -575,7 +575,7 @@ export class ToolGateway {
       task === null ||
       task.loopType !== 'task' ||
       task.taskWrites !== true ||
-      task.taskCwd === null ||
+      typeof task.taskCwd !== 'string' ||
       TERMINAL_TASK_STATUSES.has(task.status)
     ) {
       return BOT_HOME_READ_ONLY_TEXT;
@@ -702,7 +702,7 @@ export class ToolGateway {
     const claims = this.#deps.claims;
     if (claims === undefined) return;
     const task = (await this.#deps.workdirs.owningTask?.(identity)) ?? null;
-    if (task === null || task.taskWrites !== true || task.taskCwd === null) return;
+    if (task === null || task.taskWrites !== true || typeof task.taskCwd !== 'string') return;
     const relative = path.relative(task.taskCwd, resolvedPath).replaceAll('\\', '/');
     if (relative.length === 0 || relative.startsWith('../')) return;
     const outcome = claims.autoClaim({
@@ -1857,9 +1857,15 @@ export class ToolGateway {
     // become an exfiltration path), and read-only runs never take this route.
     if (readOnlyReason === null && taintNow === null && verdict.withdrawn !== true) {
       const worktreeRoot = (await this.#deps.workdirs.taskWorktreePath?.(identity)) ?? null;
-      const roots = [workspace, workdir?.path ?? null, worktreeRoot].filter(
-        (root): root is string => root !== null,
-      );
+      // D154: a `cwd:'home'` task may run confined commands in its home. The
+      // home is only added for that task shape; every other run keeps the
+      // data-home floor.
+      const roots = [
+        workspace,
+        workdir?.path ?? null,
+        worktreeRoot,
+        ...(taskCwdIsHome && homePath !== null ? [homePath] : []),
+      ].filter((root): root is string => root !== null);
       const confined = await this.#confinedVerdict(identity, req.command, cwd, roots, policyEnv);
       if (confined !== null) {
         const result = await this.#executeUnsandboxedApproved(
@@ -2194,6 +2200,25 @@ export class ToolGateway {
     return (await this.taintOf(identity)) !== null ? { tainted: true } : {};
   }
 
+  /**
+   * D154: the Bot Home is exempt from the unsandboxed data-home floor only
+   * when the owning task's cwd IS the home (and the command cwd is inside it).
+   */
+  async #homeExemptFor(identity: RunIdentity, commandCwd: string): Promise<string | null> {
+    if (identity.botId === null) return null;
+    const home = botHomePath(this.#deps.paths, identity.botId);
+    // `taskWrites` is the conservative half: only a home write task needs its
+    // commands to read/write the home; a read-only task never takes these paths.
+    const task =
+      typeof this.#deps.workdirs.owningTask === 'function'
+        ? await this.#deps.workdirs.owningTask(identity)
+        : null;
+    if (task === null || typeof task.taskCwd !== 'string' || task.taskWrites !== true) return null;
+    const norm = (p: string) => normalizeForCompare(canonicalPath(p), this.#platform);
+    if (norm(task.taskCwd) !== norm(home)) return null;
+    return isInsidePath(norm(commandCwd), norm(home)) ? home : null;
+  }
+
   async #executeUnsandboxedApproved(
     identity: RunIdentity,
     req: {
@@ -2212,13 +2237,19 @@ export class ToolGateway {
     await this.#enforceSshCommandFence(identity, req.command);
     // Hard floor for every unsandboxed path (confirm mode, request_unsandboxed,
     // bypass level): disastrous commands and the app data directory are refused
-    // regardless of who approved them.
+    // regardless of who approved them. D154: a home write task's command in its
+    // home is exempt exactly like the run's workspace (the owning-task check
+    // above keeps workdir / workspace tasks under the floor).
+    const homeExempt = await this.#homeExemptFor(identity, workspace);
     const guard = catastrophicCommandVerdict(req.command, {
       cwd: workspace,
       homeDir: this.homeDir(),
       dataHome: this.#deps.paths.home,
       // The run's workspace lives inside the data home and stays usable.
-      exemptDirs: [this.workspacePath(identity) ?? workspace],
+      exemptDirs: [
+        this.workspacePath(identity) ?? workspace,
+        ...(homeExempt !== null ? [homeExempt] : []),
+      ],
       platform: this.#platform,
     });
     if (guard.blocked) {

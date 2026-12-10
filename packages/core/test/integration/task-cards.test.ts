@@ -97,7 +97,7 @@ function contextText(req: MockChatRequest): string {
 }
 
 describe('D75 task cards (W3)', () => {
-  it('start → card + task.updated; inject line; user cancel from the card → cancelled view with the workspace "no revert" summary', async () => {
+  it('start → card + task.updated; inject line; user cancel from the card → cancelled view with the home "no revert" summary', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const views = recordTaskViews(stack);
@@ -156,7 +156,8 @@ describe('D75 task cards (W3)', () => {
         ) ?? null,
       { label: 'running view with status' },
     );
-    expect(running).toMatchObject({ title: '写文件', writes: true, cwdKind: 'workspace' });
+    // D154: no bound workdir → the task defaults to the bot's home.
+    expect(running).toMatchObject({ title: '写文件', writes: true, cwdKind: 'home' });
     const active = (await core.rpc.call('tasks.active', { conversationId: conv.id })) as {
       tasks: TaskView[];
     };

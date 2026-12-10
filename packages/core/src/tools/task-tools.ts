@@ -45,8 +45,12 @@ export interface StartTaskInput {
    * task's declaration.
    */
   writes?: boolean | string[];
-  /** Cwd root; default = the bound workdir when available, else the workspace. */
-  cwd?: 'workspace' | 'workdir' | undefined;
+  /**
+   * Cwd root. Omitted: a background write task defaults to `home`; otherwise
+   * the bound workdir when available, else `home`. `home` is the bot's own
+   * persistent folder (D154) and supports no glob write domains.
+   */
+  cwd?: 'workspace' | 'workdir' | 'home' | undefined;
   /**
    * D140-4: run the task in an isolated `git worktree` next to the workdir
    * (`<workdir parent>/.worktree/`). Write tasks only, built-in engine only;
@@ -56,9 +60,10 @@ export interface StartTaskInput {
   /** Replay this settled task's process into the new one (D56 budget, §7.1). */
   continuesTaskId?: string | undefined;
   /**
-   * D153: a background task — no card, no status line, no user-facing
+   * D153 / D154: a background task — no card, no status line, no user-facing
    * settlement; its result only goes back to the background turn. A background
-   * write task may only write the bot's own workspace, and a background turn
+   * write task defaults to the bot's own home (even when a workdir is bound)
+   * and may write only home or the conversation workspace; a background turn
    * can only dispatch background tasks. Default false.
    */
   background?: boolean | undefined;
@@ -526,7 +531,7 @@ export function buildTaskTools(input: {
     instruction: string;
     source_message_ids: string[];
     writes?: boolean | string[];
-    cwd?: 'workspace' | 'workdir';
+    cwd?: 'workspace' | 'workdir' | 'home';
     isolation?: 'worktree';
     continues_task_id?: string;
     capabilities?: string[];
@@ -541,6 +546,7 @@ export function buildTaskTools(input: {
       'instruction 写清要做什么、要什么结果、约束；source_message_ids 填用户的原消息 id（任务会看到原文与附件）。' +
       'writes=true 表示要改文件——写任务默认并行（多个写任务可同时改同一目录，互斥是文件级认领、先到先得：任务首次写入某路径即认领，后来者收到 WRITE_CLAIMED，由任务间 send_to_task / wait_for_task 协调；因此交代各任务写不同的文件 / 区域）。' +
       '要收紧边界时可用 writes 传相对 cwd 的 glob 数组（如 ["apps/renderer/**","docs/**"]）声明写域，域外写入会被硬拒。只读调研用 writes=false。' +
+      '任务的工作目录（cwd）有三种：workdir（对话绑定的用户目录）、workspace（本对话临时区）、home（你的 Bot 文件夹，跨对话持久，不支持 glob 写域）。省略 cwd 时：后台写任务默认 home（即使绑定了 workdir）；否则有可用 workdir 用 workdir，没有则 home。' +
       '任务要用 <capabilities> 里的外部能力（连接应用 / 自定义 MCP）时，在 capabilities 里列出它们的 id（如 ["app:github"]）：任务只会挂上你列出的能力，其余能力任务里也能用，但要先查一步，更慢。' +
       '要接着一条已结束的任务重做，用 continues_task_id（先 cancel_task 进行中的那条）。' +
       '调用前先写一句状态（单行、简短）：它会临时显示给用户，下一条会覆盖，不会留在对话里。' +
@@ -569,13 +575,14 @@ export function buildTaskTools(input: {
             ],
             {
               description:
-                'true = 写任务（默认与其他写任务并行，文件级先到先得认领）；glob 数组 = 声明写域（如 ["apps/renderer/**"]），域外写入会被拒绝；false / 省略 = 只读。接续任务省略时继承来源任务。后台任务不支持 glob 写域，只能 writes: true + cwd: "workspace"',
+                'true = 写任务（默认与其他写任务并行，文件级先到先得认领）；glob 数组 = 声明写域（如 ["apps/renderer/**"]），域外写入会被拒绝；false / 省略 = 只读。接续任务省略时继承来源任务。Bot 文件夹（cwd: "home"）不支持写域，只支持 true / false；后台任务同样不支持 glob 写域，只能 writes: true + cwd: "home"（缺省）或 "workspace"',
             },
           ),
         ),
         cwd: Type.Optional(
-          Type.Union([Type.Literal('workspace'), Type.Literal('workdir')], {
-            description: '工作目录：workdir（对话绑定的工作目录，缺省时有绑定即用）或 workspace',
+          Type.Union([Type.Literal('workspace'), Type.Literal('workdir'), Type.Literal('home')], {
+            description:
+              '工作目录：workdir（对话绑定的工作目录）、workspace（本对话的临时区）或 home（Bot 自己的持久文件夹，跨对话存在）。省略：后台写任务默认 home；否则有可用 workdir 用 workdir，没有则 home',
           }),
         ),
         isolation: Type.Optional(
@@ -625,8 +632,13 @@ export function buildTaskTools(input: {
         ) {
           return fail('INVALID_INPUT', 'writes 必须是布尔值或相对 cwd 的 glob 字符串数组');
         }
-        if (params.cwd !== undefined && params.cwd !== 'workspace' && params.cwd !== 'workdir') {
-          return fail('INVALID_INPUT', 'cwd 只能是 workspace 或 workdir');
+        if (
+          params.cwd !== undefined &&
+          params.cwd !== 'workspace' &&
+          params.cwd !== 'workdir' &&
+          params.cwd !== 'home'
+        ) {
+          return fail('INVALID_INPUT', 'cwd 只能是 workspace、workdir 或 home');
         }
         if (params.isolation !== undefined && params.isolation !== 'worktree') {
           return fail('INVALID_INPUT', 'isolation 目前只支持 worktree');

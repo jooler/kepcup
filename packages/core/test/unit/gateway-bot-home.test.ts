@@ -1,8 +1,10 @@
 import {
   copyFileSync,
+  existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -52,6 +54,8 @@ let subParents: Map<string, string>;
 let boundWorkdirPath: string | null;
 let grantId: string | null;
 let approvalsRequests: Array<{ kind: string; payload: Record<string, unknown> }>;
+/** Approval kinds auto-approved by the stub (everything else is denied). */
+let autoApprovedKinds: Set<string>;
 
 function workdirRow(pathname: string) {
   return {
@@ -119,7 +123,7 @@ function makeGateway(
         approvalsRequests.push({ kind, payload });
         return {
           approval: { id: 'apr', decision: { duration: 'once' } },
-          decision: 'denied',
+          decision: autoApprovedKinds.has(kind) ? 'approved' : 'denied',
         };
       },
     } as unknown as GatewayDeps['approvals'],
@@ -212,6 +216,7 @@ beforeEach(() => {
   boundWorkdirPath = null;
   grantId = null;
   approvalsRequests = [];
+  autoApprovedKinds = new Set();
   botHome = new BotHomeService({
     paths,
     runs: { listActiveByBot: async () => [] },
@@ -757,5 +762,59 @@ describe('request_unsandboxed cwd containment (D154 §6.1)', () => {
     expect(denied).toMatchObject({ ok: false, errorCode: 'INVALID_INPUT' });
     expect(denied.content).toContain('不存在');
     expect(missingRecorded).toEqual([]);
+  });
+});
+
+describe('confirm mode / unsandboxed floor and the Bot Home (D154 §5.3)', () => {
+  it('runs a home write task’s confined command without a card, in the home', async () => {
+    botHome.ensure(botId);
+    const gw = makeGateway(true); // sandbox unavailable -> confirm mode
+    const identity = addTask('run_confirm_home', { taskCwd: home() });
+    const result = await gw.exec(identity, {
+      command: `pwd > ${path.join(home(), 'cwd.txt')}`,
+      network: { mode: 'none', allowDomains: [] },
+    });
+    expect(result.policyApplied).toBe(false);
+    // No command card: the home joined the confined roots.
+    expect(approvalsRequests).toEqual([]);
+    expect(readFileSync(path.join(home(), 'cwd.txt'), 'utf8').trim()).toBe(home());
+  });
+
+  it('lets an approved request_unsandboxed read the home (no CATASTROPHIC_COMMAND)', async () => {
+    botHome.ensure(botId);
+    writeFileSync(path.join(home(), 'a.txt'), 'hi');
+    autoApprovedKinds.add('unsandboxed');
+    const gw = makeGateway(true);
+    const identity = addTask('run_unsandboxed_home', { taskCwd: home() });
+    const result = await gw.requestUnsandboxed(
+      identity,
+      `cat ${path.join(home(), 'a.txt')}`,
+      '测试',
+      { cwd: home() },
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim()).toBe('hi');
+  });
+
+  it('keeps the data-home floor for workdir / workspace tasks touching the home', async () => {
+    botHome.ensure(botId);
+    autoApprovedKinds.add('command');
+    const gw = makeGateway(true);
+    const workdir = canonicalPath(path.join(base, 'user-workdir'));
+    mkdirSync(workdir, { recursive: true });
+    boundWorkdirPath = workdir;
+    for (const identity of [
+      addTask('run_confirm_wd', { taskCwd: workdir }),
+      addTask('run_confirm_ws', { taskCwd: workspace() }),
+    ]) {
+      const target = path.join(home(), `${identity.runId}.txt`);
+      await expect(
+        gw.exec(identity, {
+          command: `echo x > ${target}`,
+          network: { mode: 'none', allowDomains: [] },
+        }),
+      ).rejects.toMatchObject({ code: 'CATASTROPHIC_COMMAND' });
+      expect(existsSync(target)).toBe(false);
+    }
   });
 });

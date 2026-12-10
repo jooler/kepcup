@@ -20,7 +20,7 @@ import {
   type MockChatRequest,
   type TestStack,
 } from '@kepcup/testkit';
-import { resolvePaths, workspacePathFor } from '../../src/infra/paths.js';
+import { botHomePath, resolvePaths, workspacePathFor } from '../../src/infra/paths.js';
 
 import { rawMain, rawRuns } from '../support/raw-db.js';
 
@@ -237,8 +237,9 @@ describe('D75 supervisor turns (W2)', () => {
 
     taskFinal.release();
     await waitRun(stack, taskId, ['completed'], 'task completed');
+    // D154: no bound workdir → the ordinary task default is the bot's home.
     const file = path.join(
-      workspacePathFor(resolvePaths(core.services.paths.home), bot.id, conv.id),
+      botHomePath(resolvePaths(core.services.paths.home), bot.id),
       'report.md',
     );
     expect(existsSync(file) ? readFileSync(file, 'utf8') : null).toBe('REPORT-BODY');

@@ -3227,8 +3227,9 @@ export const agentToolApprovalPayloadSchema = z.object({
   /** 涉及敏感位置（卡片醒目警示）。 */
   sensitive: z.boolean().default(false),
   /**
-   * 数据目录中允许触及的目录（当前 workspace、技能目录）：无人值守底线据此
-   * 排除，其余数据目录路径 / 命令一律拒绝。
+   * 数据目录中允许触及的目录（当前 workspace、技能目录、本 Bot 的 Bot Home——
+   * home 仅在任务 cwd = home 时豁免）：无人值守底线据此排除，其余数据目录路径 /
+   * 命令一律拒绝。
    */
   exemptDirs: z.array(z.string()).default([]),
   /** 子类型 config：workdir 路径（记住到对话时按它匹配）。 */

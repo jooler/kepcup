@@ -146,8 +146,14 @@ describe('prompt cache: one run sends a byte-stable prefix', () => {
       viaTask({
         writes: true,
         taskSteps: [
-          step().replyToolCall('write', { path: 'after.txt', content: 'after' }),
-          step().replyToolCall('read', { path: 'after.txt' }),
+          // D154: the task's default cwd is the bot's home now; this test's
+          // counter-proof is that the workspace top-level listing changes, so
+          // write there by absolute path (a task may still write its workspace).
+          step().replyToolCall('write', {
+            path: path.join(workspace, 'after.txt'),
+            content: 'after',
+          }),
+          step().replyToolCall('read', { path: path.join(workspace, 'after.txt') }),
           step().replyText('完成'),
         ],
       }),

@@ -494,10 +494,21 @@ export function botHomePath(paths: AppPaths, botId: string): string {
 
 ### Phase 2
 
-- 状态：待开始
-- Commit：
+- 状态：完成（2026-12-11）
+- Commit：`feat(core): D154 任务 cwd 语义与 ACP home 访问`
 - 测试：
+  - 全量 core：653 files passed / 2 skipped；7272 tests passed / 44 skipped / 0 failed
+  - desktop：task-view / task-run-view / locales 共 105 例通过；desktop 全量 2143 例通过
+  - `pnpm --filter @kepcup/core typecheck`、`pnpm --filter @kepcup/desktop typecheck`（0 errors / 0 warnings）
 - 决策 / 偏差：
+  - 后台写任务默认 home 的特判在 `TaskHost.start` 调 `resolveCwd` 之前完成；后台只读任务走普通默认。
+  - home 不支持 glob 写域：除显式 `cwd:'home'` 的早退检查外，`resolveCwd` 之后再按解析出的 cwd 拒一次（覆盖省略 cwd + 无 workdir）。
+  - retry 只认原 cwd 为 home / workspace 的后台写任务；workdir / null / 其他一律 `INVALID_INPUT`，不静默改 home。
+  - `ensureBotHome` 唯一调用点在 orchestrator `#startTask`（任务启动路径），失败 settle failed。
+  - 无沙箱模式：confined 命令与已批准 `request_unsandboxed` 仅在 owning home 写任务且命令 cwd 在 home 内时豁免数据目录底线；workdir / workspace 任务仍拒绝。
+  - ACP：home 目标先走网关 `checkPath`（把 canonical 目标重挂回词法 home 路径以命中 realpath 前守卫），读恒允许、写只在 cwd=home 按档位；workspace cwd 的 `denyWrite` 覆盖 home。
+  - UI：`cwdKindLabelKey` 纯函数映射四值；`task.run.home` 双语。
+- 遗留：无。
 
 ### Phase 3
 

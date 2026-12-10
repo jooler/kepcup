@@ -169,6 +169,7 @@ describe('M-1: a write task cancelled while waiting on the user unwinds without 
       instruction: 'TASK-A',
       sourceMessageIds: [],
       writes: true,
+      cwd: 'workspace',
     });
     await waitFor(
       async () => ((await domain(stack).runs.get(a.taskId))?.awaitingInput ? true : null),
@@ -199,6 +200,7 @@ describe('M-1: a write task cancelled while waiting on the user unwinds without 
       instruction: 'TASK-C',
       sourceMessageIds: [],
       writes: true,
+      cwd: 'workspace',
     });
     const reasonOf = async (taskId: string) =>
       (await tasksOf(stack).list(turnIdentity(bot.id, conv.id))).find(

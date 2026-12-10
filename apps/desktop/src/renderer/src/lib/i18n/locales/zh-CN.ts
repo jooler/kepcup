@@ -1878,6 +1878,7 @@ export const zhCN = {
   'task.run.writes': '写任务',
   'task.run.readOnly': '只读任务',
   'task.run.workdir': '工作目录',
+  'task.run.home': 'Bot 文件夹',
   'task.run.workspace': '工作区',
   'task.run.taskId': '任务 {id}',
   'task.run.args': '参数',

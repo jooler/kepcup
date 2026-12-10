@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -82,12 +82,25 @@ function waitStatus(stack: TestStack, taskId: string, status: Run['status'], lab
   );
 }
 
+/**
+ * D154: glob write domains require a bound workdir (the home has none, and the
+ * default cwd without a workdir is the home). Bind one for the scheduling tests.
+ */
+async function bindWorkdir(stack: TestStack, conversationId: string): Promise<string> {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'kepcup-domains-')));
+  dirs.push(dir);
+  const workdir = await domain(stack).workdirs.ensureByPath(dir, stack.core.services.paths.home);
+  domain(stack).conversations.setWorkdir(conversationId, workdir.id);
+  return dir;
+}
+
 describe('D123 write-domain scheduling', () => {
   it('disjoint domains run in parallel on the same cwd', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const bot = await makeBot(core, '并行');
     const conv = await openDirect(core, bot.id);
+    await bindWorkdir(stack, conv.id);
     const heldA = step().expect(isTaskRequest('TASK-A')).hold().replyText('A 完成');
     const heldB = step().expect(isTaskRequest('TASK-B')).hold().replyText('B 完成');
     llm.script('mock-main', [heldA, heldB]);
@@ -125,6 +138,7 @@ describe('D123 write-domain scheduling', () => {
     const { core, llm } = stack;
     const bot = await makeBot(core, '共享区');
     const conv = await openDirect(core, bot.id);
+    await bindWorkdir(stack, conv.id);
     const heldA = step().expect(isTaskRequest('TASK-C')).hold().replyText('C 完成');
     const heldB = step().expect(isTaskRequest('TASK-D')).hold().replyText('D 完成');
     llm.script('mock-main', [heldA, heldB]);
@@ -159,6 +173,7 @@ describe('D123 write-domain scheduling', () => {
     const { core, llm } = stack;
     const bot = await makeBot(core, '并行消息');
     const conv = await openDirect(core, bot.id);
+    await bindWorkdir(stack, conv.id);
     const heldA = step().expect(isTaskRequest('TASK-QA')).hold().replyText('A 完成');
     const heldB = step().expect(isTaskRequest('TASK-QB')).hold().replyText('B 完成');
     llm.script('mock-main', [heldA, heldB]);
@@ -228,6 +243,7 @@ describe('D123 write-domain scheduling', () => {
     const { core, llm } = stack;
     const bot = await makeBot(core, '全域');
     const conv = await openDirect(core, bot.id);
+    await bindWorkdir(stack, conv.id);
     const heldWhole = step().expect(isTaskRequest('TASK-WHOLE')).hold().replyText('全域完成');
     const heldScoped = step().expect(isTaskRequest('TASK-SCOPED')).hold().replyText('分域完成');
     llm.script('mock-main', [heldWhole, heldScoped]);

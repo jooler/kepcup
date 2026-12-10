@@ -1945,6 +1945,7 @@ export const enUS = {
   'task.run.writes': 'Write task',
   'task.run.readOnly': 'Read-only task',
   'task.run.workdir': 'Working directory',
+  'task.run.home': 'Bot folder',
   'task.run.workspace': 'Workspace',
   'task.run.taskId': 'Task {id}',
   'task.run.args': 'Arguments',
