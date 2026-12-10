@@ -192,7 +192,7 @@ export function buildImageTools(input: {
     name: 'generate_image',
     // D124 P3：Bot 绑定了模型条目时在描述尾部追加条目清单（appendEntryHint 空清单原样返回）。
     description: appendEntryHint(
-      '生成图片（文生图，由能力模型插件条目提供，应用内置引擎已移除）。用户要图片、图标、插画、海报等真实图片文件时必须调用本工具产出，不要用文字描述或字符画代替；图片保存后会自动作为消息附件发给用户，无需再调 send_message。可用 output_dir 指定保存目录（相对 workspace 或工作目录）；不指定时，执行型插件生成的图片保存到该插件的私有产物目录，数据型条目保存到 workspace 的 .generated/。当前 Bot 未绑定图像生成条目（或条目缺凭据）时本工具会返回「需要设置」，由系统引导用户完成配置并自动继续，不要因此改用文字方案或推荐外部工具。',
+      '生成图片（文生图，由能力模型插件条目提供，应用内置引擎已移除）。用户要图片、图标、插画、海报等真实图片文件时必须调用本工具产出，不要用文字描述或字符画代替；图片保存后会自动作为消息附件发给用户，无需再调 send_message。可用 output_dir 指定保存目录（相对本次任务 cwd：workdir / home / workspace）；不指定时，执行型插件生成的图片保存到该插件的私有产物目录，数据型条目保存到 workspace（对话临时区）的 .generated/。当前 Bot 未绑定图像生成条目（或条目缺凭据）时本工具会返回「需要设置」，由系统引导用户完成配置并自动继续，不要因此改用文字方案或推荐外部工具。',
       ENTRY_CAPABILITY_LABELS.image,
       input.entryHints?.image,
     ),
@@ -204,7 +204,7 @@ export function buildImageTools(input: {
       output_dir: Type.Optional(
         Type.String({
           description:
-            '保存目录（相对 workspace 或工作目录；绝对路径需在可写范围内），可留空用默认落点',
+            '保存目录（相对本次任务 cwd（workdir / home / workspace）；绝对路径需在可写范围内），可留空用默认落点',
           maxLength: 1000,
         }),
       ),
@@ -233,7 +233,7 @@ export function buildImageTools(input: {
       if (readOnly !== null) return readOnly;
       // D125 补丁：显式 output_dir 在**付费生成之前**解析并预检写权限——否则要等
       // 厂商出图后才发现目录不可写，图片字节只能丢弃。相对路径按网关规则解析
-      // （绑定的工作目录 / workspace 为基准）。
+      // （以本次任务的 cwd 为基准：workdir / home / workspace）。
       const outputDir = params.output_dir?.trim();
       let explicitDir: string | undefined;
       if (outputDir !== undefined && outputDir.length > 0) {
@@ -362,7 +362,7 @@ export function buildImageTools(input: {
       }
       return {
         ok: true,
-        content: `已生成 ${saved.length} 张图片并保存到 workspace：\n${paths}\n请用 send_message 的 attachment_paths 把这些文件发给用户。`,
+        content: `已生成 ${saved.length} 张图片并保存到：\n${paths}\n请用 send_message 的 attachment_paths 把这些文件发给用户。`,
       };
     },
   };

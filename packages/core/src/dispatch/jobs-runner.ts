@@ -277,6 +277,7 @@ export class JobsRunner {
           sourceType?: string;
           ref?: string;
           note?: string;
+          responseRunId?: string | null;
         };
         const rawType = payload.sourceType;
         const sourceType = rawType === 'workspace_file' ? 'file' : rawType;
@@ -287,6 +288,14 @@ export class JobsRunner {
           );
           return;
         }
+        // The queued ingest job must not receive a relative file ref: its
+        // `wiki_maintenance` identity has no task cwd and would resolve it
+        // against the workdir / workspace (wrong for a home or explicit
+        // workspace task). Resolve here with the originating run's identity
+        // (`responseRunId` is the run the reflection summarized) and store the
+        // absolute path. A turn run has no `task_cwd`, so the gateway falls
+        // back to the workdir / workspace exactly as before.
+        let sourceRef = payload.ref ?? '';
         // file 来源登记前预检（2026-12）：反思 loop 会对同一个目录反复提建议，
         // 不预检就登记一个必定失败的任务——三次重试后弹一条 app.notice，
         // 用户看到的便是「Wiki 入库失败：… (EISDIR)」。目录 / 不存在 / 越界
@@ -304,10 +313,16 @@ export class JobsRunner {
             const verdict = await checkEnqueueFileSource({
               gateway: this.#deps.gateway,
               identity: {
-                runId: `wiki_${this.#deps.clock.now()}`,
+                runId:
+                  typeof payload.responseRunId === 'string' &&
+                  payload.responseRunId.length > 0
+                    ? payload.responseRunId
+                    : `wiki_${this.#deps.clock.now()}`,
                 botId: job.bot_id,
                 conversationId: job.conversation_id,
-                loopType: 'wiki_maintenance',
+                // Read-only check; the loop type lets the gateway resolve the
+                // originating task's cwd (a turn row has task_cwd = null).
+                loopType: 'task',
               },
               ref: payload.ref ?? '',
             });
@@ -318,6 +333,7 @@ export class JobsRunner {
               );
               return;
             }
+            sourceRef = verdict.resolvedPath;
           }
         }
         const outcome = await wiki.enqueueIngest({
@@ -326,7 +342,7 @@ export class JobsRunner {
           conversationId: job.conversation_id,
           source: {
             sourceType,
-            ref: payload.ref ?? '',
+            ref: sourceRef,
             note: payload.note ?? '',
           },
           createdBy: { kind: 'bot', id: job.bot_id },

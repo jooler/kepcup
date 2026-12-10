@@ -559,7 +559,7 @@ export async function buildResponseTools(input: {
       ? // D153 (设计 66 §4.7): the only channel a background turn has to reach
         // the user; it must be a purposeful escalation, not a status line.
         '后台事务中这是唯一能主动告知用户的通道：只有需要用户知道结论、协助或决定时才用；只写结论和需要他做什么，不要写过程。'
-      : '在回合中途再对用户说一句话，或发附件 / @成员。回合的最终回复直接写成文字，不要用本工具；不要用它汇报进度。可通过 attachment_paths 附带 workspace 中的文件。',
+      : '在回合中途再对用户说一句话，或发附件 / @成员。回合的最终回复直接写成文字，不要用本工具；不要用它汇报进度。可通过 attachment_paths 附带 workspace / workdir / home 中可读的文件（home 附件只读，不写）。',
     // A task cannot @ group members (D75 §6.2): the parameter is not offered.
     // D153: a background turn has no mention parameter either — its text never
     // resolves `@` into a cross-bot chain (a host-triggered run must not wake
@@ -577,7 +577,9 @@ export async function buildResponseTools(input: {
           }),
       reply_to: Type.Optional(Type.String({ description: '引用回复的消息 id' })),
       attachment_paths: Type.Optional(
-        Type.Array(Type.String(), { description: '附件路径（workspace 内的文件）' }),
+        Type.Array(Type.String(), {
+          description: '附件路径（workspace / workdir / home 内可读的文件；home 附件只读）',
+        }),
       ),
     }),
     execute: async (params, ctx) => {
@@ -987,9 +989,9 @@ export async function buildResponseTools(input: {
   }> = {
     name: 'request_access',
     description:
-      '申请读取敏感位置（如 ~/.ssh、~/.aws），或写入 workspace 以外的文件 / 目录。普通读取无需申请；越界写入时文件工具也会自动发起授权，需要在批量操作前一次性申请时使用本工具。用户批准后授权立即生效；拒绝时你会收到拒绝结果，请调整做法。',
+      '申请读取敏感位置（如 ~/.ssh、~/.aws），或写入本次任务 cwd 与对话 workspace 以外的文件 / 目录。普通读取无需申请；越界写入时文件工具也会自动发起授权，需要在批量操作前一次性申请时使用本工具。相对路径以本次任务的 cwd（workdir / home / workspace）为基准。用户批准后授权立即生效；拒绝时你会收到拒绝结果，请调整做法。Bot 文件夹（home）只有 cwd: "home" 的写任务可写，其他任务对 home 只读，request_access 不能改变这一点。',
     parameters: Type.Object({
-      path: Type.String({ description: '要访问的文件或目录（绝对路径或相对 workspace 的路径）' }),
+      path: Type.String({ description: '要访问的文件或目录（绝对路径或相对本次任务 cwd 的路径）' }),
       access: Type.Union([Type.Literal('read'), Type.Literal('write')], {
         description: '访问类型：read 只读，write 读写（包含读）',
       }),
@@ -1027,7 +1029,7 @@ export async function buildResponseTools(input: {
             content:
               expired === true
                 ? '等待用户授权超时，审批已取消。请改用其他做法，或稍后再试。'
-                : '用户拒绝或取消了该授权请求。请调整做法，例如改用 workspace 内的路径。',
+                : '用户拒绝或取消了该授权请求。请调整做法，例如改用本次任务 cwd 或对话 workspace 内的路径。',
             errorCode: 'APPROVAL_DENIED',
           };
         }
@@ -1142,7 +1144,7 @@ export async function buildResponseTools(input: {
       cwd: Type.Optional(
         Type.String({
           description:
-            '工作目录（必须位于本次任务的工作目录内：workdir / home / workspace；缺省为同一工作目录）',
+            '工作目录（必须位于本次任务 cwd 内：workdir / home / workspace；cwd 可以是 home；缺省为任务 cwd）',
         }),
       ),
       reason: Type.String({ description: '执行原因，会展示给用户' }),
@@ -1170,7 +1172,7 @@ export async function buildResponseTools(input: {
       if (decision.kind !== 'allowed' || !isInsidePath(decision.resolvedPath, base)) {
         return {
           ok: false,
-          content: 'cwd 必须位于本次任务的工作目录（workdir / home / workspace）内',
+          content: 'cwd 必须位于本次任务 cwd（workdir / home / workspace）内',
           errorCode: 'INVALID_INPUT',
         };
       }
@@ -1215,7 +1217,7 @@ export async function buildResponseTools(input: {
   const acquireWorkdirWrite: ToolDefinition<{ reason?: string }> = {
     name: 'acquire_workdir_write',
     description:
-      '申请 workdir 写入租约。执行会改动 workdir 文件的命令（安装依赖、格式化等）前必须先调用；使用 write / edit 工具时会自动申请，无需重复调用。租约被其他执行持有时会排队等待。',
+      '申请 workdir 写入租约。执行会改动 workdir 文件的命令（安装依赖、格式化等）前必须先调用；使用 write / edit 工具时会自动申请，无需重复调用。租约被其他执行持有时会排队等待。home（Bot 文件夹）不需要这个工具：写 home 用 cwd: "home" 的任务，任务启动即持 home 写租约；对话轮与非 home 任务写 home 会被拒绝。',
     parameters: Type.Object({
       reason: Type.Optional(Type.String({ description: '申请原因，会展示给用户' })),
     }),
@@ -1456,15 +1458,13 @@ export async function buildResponseTools(input: {
       ? await buildWikiTools({
           identity,
           wiki: deps.wiki,
-          // file 来源登记前的同步校验：先走与入库 job 相同口径的网关读判定
-          //（相对路径以 workdir 为基准，未绑定时为 workspace），再查存在性与
-          //「是单个文件」——ref 错就在本轮报给模型修正，不排队、不烧后台重试，
-          // 也不产生事后失败通知。
-          // 已知口径差（可接受，注释言明）：isolation=worktree 的任务里相对路径
-          // 以隔离树为基准，而入库 job 恒按主工作目录解析（job 的合成身份不命中
-          // 任务分支）——隔离树内的文件请传主工作目录侧可访问的路径。另外预检
-          // 命中路径授权时可能把一次性授权提前消费（job 的合成身份本就匹配不了
-          // once 授权，入库结果不受影响，只是使用统计提前）。
+          // file 来源登记前的同步校验：先走与入库 job 相同口径的网关读判定；
+          // 相对 ref 在登记时按发起 run 的 cwd 解析为绝对路径（对话轮 = 绑定
+          // workdir，未绑定 workspace；任务 = 各自 cwd），job 按绝对路径读取；
+          // worktree 内文件可直接登记。再查存在性与「是单个文件」——ref 错就在
+          // 本轮报给模型修正，不排队、不烧后台重试，也不产生事后失败通知。
+          // 另外预检命中路径授权时可能把一次性授权提前消费（入库 job 的身份
+          // 本就匹配不了 once 授权，入库结果不受影响，只是使用统计提前）。
           fileSourceCheck: async (ref) =>
             checkEnqueueFileSource({ gateway: deps.gateway, identity, ref }),
         })

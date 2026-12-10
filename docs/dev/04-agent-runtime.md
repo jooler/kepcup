@@ -262,7 +262,7 @@ D75（[design/02](../design/02-execution.md#bot-如何发消息)）：正式交�
 | 7.5 | `<project_lead_rules>` / `<project_member_rules>`（紧跟 `<conversation_info>`、在 `<workdir>` 之前） | D92：项目组的对话轮按身份注入——负责人 `PROJECT_LEAD_RULES`（未 @ 的消息由你兜底接收；先理解目标再决定自己答还是 `@` 合适的成员并写清交付物；成员能独立完成的不要自己做；收到成员汇报后向用户汇总；权力限于本项目组）/ 成员 `projectMemberRules(leadName)`（`agent/context/system-prompt.ts` 的函数，代入负责人名字：负责人是谁；被用户 / 负责人 `@`、被续接、被路由时响应；完成后 `@` 负责人汇报；共享结论用 `wiki_enqueue`（项目组对话里默认就写进共享的项目 wiki，纯个人经验才显式传 `scope=mine`），只能删自己添加的来源） | — | D92（WP4 / WP10） |
 | 8 | `<workdir>` | 路径、顶层结构、git 状态、`AGENTS.md` / `CLAUDE.md` | `WORKDIR_CONTEXT_TOKEN_BUDGET` | P04 |
 | 8.5 | `<bot_home>` | Bot 文件夹路径与规则（D154）：跨对话持久、不是记忆 / 知识 / 凭据库；不列顶层条目，避免破坏 prompt cache | — | D154 |
-| 9 | `<workspace>` | 对话临时区路径与顶层文件列表（对话轮注明「这一轮只读，任务可读写」；D154 起文案明确它是宿主临时区，不是 Bot 的默认目录） | — | P02 |
+| 9 | `<workspace>` | 对话临时区路径与顶层文件列表（对话轮注明「这一轮只读；任务按各自 cwd 读写」；D154 起文案明确它是宿主临时区，不是 Bot 的默认目录；相对路径：对话轮以绑定的 workdir 为基准、未绑定则本对话 workspace，任务以各自 cwd〔workdir / home / workspace〕为基准） | — | P02 |
 | 10 | `<access>` | 有效授权；沙箱状态（正常 / 降级执行策略）只在任务版出现 | — | P03 |
 | 11 | `<wiki_topics>` | Wiki 主题目录（Bot 个人） | `WIKI_TOPICS_TOKEN_BUDGET` | P09 |
 | 11.5 | `<project_wiki_topics>` | D92：项目 wiki 的主题目录（项目 `index.md`，首行注明「以下是项目 wiki（团队共享）」），**无预算**（`topicsSection(owner, { budget: null })`）；项目 wiki 未初始化时不出现；任务面与外部智能体会话同样注入 | — | D92（WP10） |
@@ -499,6 +499,7 @@ D56 的自动续接（L1 窗口 + L2 轻量模型仲裁）已随 D75 移除：�
 <instruction>
 为 src/parser 补单测，覆盖率到 80%…
 </instruction>
+本次任务执行根：用户工作目录（workdir）：/path/to/workdir；相对路径与命令工作目录以它为准。
 <source_messages>
 [msg_01J... | 2026-09-29 16:13 | 用户] 把这个工作目录的测试补全
 </source_messages>
@@ -508,6 +509,8 @@ D56 的自动续接（L1 窗口 + L2 轻量模型仲裁）已随 D75 移除：�
 </task_brief>
 你正在执行自己在这个对话中派出的一项任务（上面是交代）。source_messages 是用户的原话：交代与原话不一致时以原话为准，并在结果里说明。…（只读任务另加「这是只读任务：不要修改任何文件。」）
 ```
+
+`cwd_kind`（`workdir` / `home` / `workspace`）与紧跟 `<instruction>` 的执行根说明只在 orchestrator 传入时出现（省略时输出逐字节不变）；`home` 的说明写「你的 Bot 文件夹（见 `<bot_home>`）」。
 
 接续一个未完成（失败 / 取消 / 中断）的任务且其续接链有 completed / uncertain 的外部副作用台账行时，orchestrator 在 `<task_brief>` 之前加 `<effects_before_interrupt>`（`buildEffectsBeforeInterruptSegment`：说明 completed 的不要重做、uncertain 的先核实、沙箱内命令不在清单中，逐行 `- [completed|uncertain] 工具名: <untrusted>摘要</untrusted>`）；它在触发段里，复用会话的外部智能体也能收到。
 

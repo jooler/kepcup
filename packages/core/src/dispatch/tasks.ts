@@ -777,6 +777,30 @@ function writesAttribute(writes: boolean, scoped: string[] | null): string {
   return scoped === null ? 'true' : attributeSafe(scoped.join(', '));
 }
 
+/** D154: which root a task's cwd is — stated in the brief so the task knows where it works. */
+export type TaskBriefCwdKind = 'workdir' | 'home' | 'workspace';
+
+/**
+ * D154: one line naming the execution root. `home` points at `<bot_home>`; the
+ * other kinds use their prompt names. Kept separate so the omitted-cwdKind
+ * output stays byte-identical (the line is not rendered at all).
+ */
+function cwdKindLine(
+  cwd: string,
+  cwdKind: TaskBriefCwdKind,
+  worktreeRoot: boolean,
+): string {
+  const label =
+    cwdKind === 'home'
+      ? '你的 Bot 文件夹（见 <bot_home>）'
+      : cwdKind === 'workdir'
+        ? worktreeRoot
+          ? '隔离工作树（worktree）'
+          : '用户工作目录（workdir）'
+        : '对话临时区（workspace）';
+  return `本次任务执行根：${label}：${cwd}；相对路径与命令工作目录以它为准。`;
+}
+
 /**
  * The task's trigger segment (§2.4.5): the instruction plus the verbatim
  * source messages (attachment lines included; images go to the vision channel
@@ -786,15 +810,25 @@ export function buildTaskBriefSegment(
   brief: TaskBrief,
   options: RenderMessageOptions,
   cwd: string | null,
+  cwdKind?: TaskBriefCwdKind,
+  /**
+   * D154 / D140-4: the cwd is a worktree root. It keeps `cwd_kind="workdir"`
+   * (the three-value contract), but the body labels it as an isolated tree.
+   * Omitted = the old output byte-identical.
+   */
+  worktreeRoot?: boolean,
 ): string {
   const scoped = scopedWriteDomains(brief);
   const title = attributeSafe(brief.title);
   const lines: string[] = [
-    `<task_brief task_id="${brief.task.id}" title="${title}" writes="${writesAttribute(brief.writes, scoped)}"${cwd !== null ? ` cwd="${attributeSafe(cwd)}"` : ''}>`,
+    `<task_brief task_id="${brief.task.id}" title="${title}" writes="${writesAttribute(brief.writes, scoped)}"${cwd !== null ? ` cwd="${attributeSafe(cwd)}"` : ''}${cwdKind !== undefined ? ` cwd_kind="${cwdKind}"` : ''}>`,
     '<instruction>',
     brief.instruction,
     '</instruction>',
   ];
+  if (cwdKind !== undefined && cwd !== null) {
+    lines.push(cwdKindLine(cwd, cwdKind, worktreeRoot === true));
+  }
   const sources = sourceLines(brief.sourceMessages, options);
   if (sources.length > 0) lines.push('<source_messages>', ...sources, '</source_messages>');
   if (brief.injects.length > 0) {

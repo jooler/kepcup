@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createTestStack, makeBot, openDirect, waitFor } from '@kepcup/testkit';
 
-import { resolvePaths, workspacePathFor } from '../../src/infra/paths.js';
+import { resolvePaths, botHomePath, workspacePathFor } from '../../src/infra/paths.js';
 
 import { rawMain } from '../support/raw-db.js';
 
@@ -116,6 +116,46 @@ describe('P09 Wiki：file 来源的登记前预检与入库兜底', () => {
         return rows.length > before ? rows : null;
       },
       { label: 'wiki_ingest registered from the suggestion', timeoutMs: 30_000 },
+    );
+    const registered = fresh.find((row) => {
+      const payload = JSON.parse(row.payload_json) as { ref?: string; sourceType?: string };
+      return payload.ref === file && payload.sourceType === 'file';
+    });
+    expect(registered).toBeDefined();
+  }, 60_000);
+
+  it('相对 file ref：按发起反思的任务 cwd 解析成绝对路径（home 任务）', async () => {
+    const home = botHomePath(resolvePaths(stack.core.services.paths.home), botId);
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    const file = path.join(home, 'suggest-home.md');
+    writeFileSync(file, '# 资料\n\nhome 里的文件。\n', 'utf8');
+    // The reflection suggestion comes from a home task: the runner must resolve
+    // the relative ref against that task's cwd, not the conversation workspace.
+    const task = await stack.core.services.domain!.runs.create({
+      botId,
+      conversationId,
+      loopType: 'task',
+      triggerReason: null,
+      triggerMessageIds: [],
+      taskTitle: 'home 任务',
+      taskWrites: true,
+      taskCwd: home,
+    });
+    const before = ingestJobs().length;
+    await waitSuggestionDone(
+      await enqueueSuggestion({
+        sourceType: 'workspace_file',
+        ref: 'suggest-home.md',
+        note: 'home 相对路径',
+        responseRunId: task.id,
+      }),
+    );
+    const fresh = await waitFor(
+      () => {
+        const rows = ingestJobs();
+        return rows.length > before ? rows : null;
+      },
+      { label: 'home-relative wiki_ingest registered', timeoutMs: 30_000 },
     );
     const registered = fresh.find((row) => {
       const payload = JSON.parse(row.payload_json) as { ref?: string; sourceType?: string };

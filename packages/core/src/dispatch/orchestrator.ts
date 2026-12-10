@@ -285,6 +285,7 @@ import {
   isTerminalStatus as isTerminalTaskStatus,
   TaskHost,
   type TaskBrief,
+  type TaskBriefCwdKind,
   type TaskOutcome,
   type TaskRunControl,
 } from './tasks.js';
@@ -4387,6 +4388,11 @@ export class Orchestrator {
           now: new Date(this.#deps.clock.now()),
           permission,
           ...(workdir !== null ? { workdir } : {}),
+          // D154: the bot's own folder and this run's execution root — stable
+          // paths only (no entries); read-only, never created here.
+          botHome: { path: botHomePath(this.#deps.paths, bot.id) },
+          taskCwd: input.cwd,
+          cwdKind: this.#cwdKindOf(bot.id, conversation.id, input.cwd),
           workspace: {
             path: input.workspacePath,
             entries: this.#deps.gateway.workspaceTopLevel(input.workspacePath),
@@ -5266,6 +5272,21 @@ export class Orchestrator {
   }
 
   /**
+   * D154: which root an execution cwd belongs to. A task's `task_cwd` resolves
+   * to one of the three roots (workdir / home / workspace); a worktree task's
+   * tree root (setWorktree rewrites `task_cwd` to it) is still classified as
+   * 'workdir' — the brief labels it as an isolated worktree separately.
+   */
+  #cwdKindOf(botId: string, conversationId: string, cwd: string): TaskBriefCwdKind {
+    const target = canonicalPath(cwd);
+    if (target === canonicalPath(botHomePath(this.#deps.paths, botId))) return 'home';
+    if (target === canonicalPath(workspacePathFor(this.#deps.paths, botId, conversationId))) {
+      return 'workspace';
+    }
+    return 'workdir';
+  }
+
+  /**
    * The shared run skeleton (D75 supervisor turns and tasks, see
    * RunExecution): gates → context / trigger → tools → engine run → interim
    * texts → outcome → usage → lease release → settle. The variants differ
@@ -5660,7 +5681,15 @@ export class Orchestrator {
         exec.kind === 'task'
           ? [
               await this.#effectsBeforeInterrupt(exec.brief),
-              buildTaskBriefSegment(exec.brief, renderOptions, exec.task.taskCwd),
+              buildTaskBriefSegment(
+                exec.brief,
+                renderOptions,
+                exec.task.taskCwd,
+                exec.task.taskCwd === null
+                  ? undefined
+                  : this.#cwdKindOf(batch.botId, batch.conversationId, exec.task.taskCwd),
+                exec.task.isolation === 'worktree',
+              ),
             ]
               .filter((part) => part.length > 0)
               .join('\n\n')
@@ -6283,21 +6312,34 @@ export class Orchestrator {
                     })(),
                   },
                 }),
-              buildSystemPrompt: () =>
-                Promise.resolve(
+              buildSystemPrompt: () => {
+                // D154: the sub run researches in the parent run's execution
+                // root (a task's cwd; a turn's workdir, else the workspace).
+                const researchRoot =
+                  exec.kind === 'task'
+                    ? taskWorktree !== null
+                      ? taskWorktree.path
+                      : (exec.task.taskCwd ?? workspacePath)
+                    : workdir !== null && workdir.status === 'available'
+                      ? workdir.path
+                      : workspacePath;
+                const researchKind: TaskBriefCwdKind =
+                  exec.kind === 'task'
+                    ? this.#cwdKindOf(batch.botId, batch.conversationId, researchRoot)
+                    : workdir !== null && workdir.status === 'available'
+                      ? 'workdir'
+                      : 'workspace';
+                return Promise.resolve(
                   buildSubagentSystemPrompt({
                     botName: bot.profile.identity.name || bot.name,
                     workspacePath,
-                    workdirPath:
-                      taskWorktree !== null
-                        ? taskWorktree.path
-                        : workdir !== null && workdir.status === 'available'
-                          ? workdir.path
-                          : null,
+                    taskCwd: researchRoot,
+                    cwdKind: researchKind,
                     timeZone: this.#deps.timeZone,
                     now: new Date(this.#deps.clock.now()),
                   }),
-                ),
+                );
+              },
               onSubRunSettled: (subRunId) => this.#fsState.release(subRunId),
             },
           ),
@@ -6909,6 +6951,12 @@ export class Orchestrator {
             conversation: conv,
             timeZone: this.#deps.timeZone,
             now: new Date(this.#deps.clock.now()),
+            // D154: the bot's own persistent folder — a stable path only (no
+            // entries, no filesystem access); omitted when there is no bot.
+            botHome:
+              identity.botId !== null
+                ? { path: botHomePath(this.#deps.paths, identity.botId) }
+                : undefined,
             ...(conv.type === 'project' ? { members: await this.#memberCards(conv.id) } : {}),
             // 62.11 C2：人类主体行（项目组渲染；直聊行渲染层不显示，身份走
             // <user_identity>）与恒小的 <user_identity>（缺目录 = 输入缺省，

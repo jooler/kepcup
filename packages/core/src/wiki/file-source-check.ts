@@ -17,7 +17,7 @@ import type { ToolGateway } from '../gateway/index.js';
  * 网关读判定 → 存在性 → 「是单个常规文件」。
  */
 
-export type FileSourceVerdict = { ok: true } | { ok: false; message: string };
+export type FileSourceVerdict = { ok: true; resolvedPath: string } | { ok: false; message: string };
 
 /** 需要读字节的一侧（ingest job）能用的网关切片。 */
 type PathChecker = Pick<ToolGateway, 'checkPath'>;
@@ -73,7 +73,9 @@ async function resolveFileSource(input: {
 
 /**
  * 登记前预检：不读字节，返回判定给调用方当日志 / 工具结果用。
- * 工具侧把 message 原样回给模型，口径不可改。
+ * 工具侧把 message 原样回给模型，口径不可改。`resolvedPath` 是相对 ref 按
+ * 本次任务身份（task cwd）解析后的绝对路径——登记时用它，避免入库 job 用
+ * `wiki_maintenance` 身份再次解析相对路径时回退到 workdir / workspace。
  */
 export async function checkEnqueueFileSource(input: {
   gateway: PathChecker;
@@ -81,7 +83,9 @@ export async function checkEnqueueFileSource(input: {
   ref: string;
 }): Promise<FileSourceVerdict> {
   const resolved = await resolveFileSource(input);
-  return resolved.ok ? { ok: true } : { ok: false, message: resolved.message };
+  return resolved.ok
+    ? { ok: true, resolvedPath: resolved.resolvedPath }
+    : { ok: false, message: resolved.message };
 }
 
 /**

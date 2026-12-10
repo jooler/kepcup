@@ -512,10 +512,19 @@ export function botHomePath(paths: AppPaths, botId: string): string {
 
 ### Phase 3
 
-- 状态：待开始
-- Commit：
+- 状态：完成（2026-12-11）
+- Commit：`feat(core): D154 全局提示词与任务简报适配`
 - 测试：
+  - 定向 16 文件 / 217 例通过（含 `bot-home-prompt` 25 例、`prompt-cache` 5 例）
+  - 回归 4 文件 / 53 例、提示词相关 11 文件 / 171 例、wiki 文件来源预检 7 例通过
+  - `pnpm --filter @kepcup/core typecheck` 通过
 - 决策 / 偏差：
+  - `<bot_home>` 放在 `<workdir>` 后、`<workspace>` 前，只放稳定路径与边界，**不列顶层条目**、不进 `<run_context>`，prompt cache 前缀稳定。
+  - 对话轮与任务分别表述相对路径基准：对话轮 = 绑定 workdir（未绑定 workspace）；任务 = 各自 cwd（workdir / home / workspace）。workspace 读写不需要授权（只在 cwd 与 workspace 之外才请求授权）。
+  - “后台默认 home”一律限定为“后台写任务”；后台只读任务按普通默认。
+  - 任务简报 `cwd_kind` 保持三值；worktree 树根归为 workdir，正文另标“隔离工作树（worktree）”。
+  - wiki 相对 file ref 在登记时解析为绝对路径（工具入口与反思建议入口一致），避免入库 job 按错误根解析。
+- 遗留：`docs/design/08-workdir.md:51` 等处旧口径留待 Phase 5 文档同步；子代理 worktree 标签与任务简报的“隔离工作树”措辞可在 Phase 5 统一。
 
 ### Phase 4
 

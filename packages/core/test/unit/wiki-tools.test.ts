@@ -74,6 +74,9 @@ interface FacadeOptions {
   sources?: WikiSourceStub[];
   removeError?: (call: RemoveCall) => string | null;
   botNames?: Record<string, string>;
+  fileSourceCheck?: (
+    ref: string,
+  ) => Promise<{ ok: true; resolvedPath: string } | { ok: false; message: string }>;
 }
 
 async function fresh(
@@ -111,7 +114,13 @@ async function fresh(
         ? options.project
         : null,
   };
-  local.tools = await buildWikiTools({ identity: identity(botId, conversationId), wiki: facade });
+  local.tools = await buildWikiTools({
+    identity: identity(botId, conversationId),
+    wiki: facade,
+    ...(options.fileSourceCheck !== undefined
+      ? { fileSourceCheck: options.fileSourceCheck }
+      : {}),
+  });
   harness.tools = local.tools;
   harness.wiki = local.wiki;
 }
@@ -328,6 +337,34 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
       owner: { kind: 'bot', id: BOT },
       botId: BOT,
       conversationId: DIRECT,
+    });
+  });
+
+  it('wiki_enqueue：file 相对 ref 在登记时解析为任务身份下的绝对路径（home 任务可用）', async () => {
+    const absolute = '/data/bots/bot_a/home/notes.md';
+    const seen: string[] = [];
+    await fresh(
+      {
+        project: null,
+        fileSourceCheck: async (ref) => {
+          seen.push(ref);
+          return { ok: true, resolvedPath: absolute };
+        },
+      },
+      BOT,
+      DIRECT,
+    );
+    await toolOf('wiki_enqueue').execute({
+      source_type: 'file',
+      ref: 'notes.md',
+      note: 'home 里的资料',
+    });
+    // The checker still sees the model's relative ref...
+    expect(seen).toEqual(['notes.md']);
+    // ...but the queued job gets the absolute path resolved under the task.
+    expect(harness.wiki.enqueued[0]?.source).toMatchObject({
+      sourceType: 'file',
+      ref: absolute,
     });
   });
 

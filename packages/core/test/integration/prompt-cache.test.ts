@@ -172,6 +172,13 @@ describe('prompt cache: one run sends a byte-stable prefix', () => {
     expect(new Set(systems).size).toBe(1);
     expect(systems[0]).toContain('<workspace>');
     expect(systems[0]).not.toContain('after.txt');
+    // D154: the bot folder is a stable path in the system prompt — no entries,
+    // so it cannot break the prefix within a run.
+    expect(systems[0]).toContain('<bot_home>');
+    expect(systems[0]).toContain('/home');
+    const homeStart = systems[0]!.indexOf('<bot_home>\n');
+    const homeEnd = systems[0]!.indexOf('</bot_home>', homeStart);
+    expect(systems[0]!.slice(homeStart, homeEnd)).not.toContain('顶层内容');
 
     // 断点之间的 tools 段同样稳定（最后一个工具之后就是 tools 的缓存断点）。
     const toolNames = taskRequests.map((request) =>
@@ -270,6 +277,9 @@ describe('D151 P0.5: volatile sections live after the conversation segment', () 
 
     // 验收：两次运行的 system 逐字节相等（只改了时间）；易变段不在 system 里。
     expect(systemText(first)).toBe(systemText(second));
+    // D154: the stable bot-home path sits in the system prefix across runs.
+    expect(systemText(first)).toContain('<bot_home>\n');
+    expect(systemText(first).match(/<bot_home>\n/g)).toHaveLength(1);
     expect(systemText(first)).not.toContain('当前时间：');
     expect(systemText(first)).not.toContain('<my_state>');
     expect(systemText(first)).not.toContain('<relevant_memories>');

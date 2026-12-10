@@ -12,6 +12,9 @@ import {
 } from '../../src/scheduler/mailbox.js';
 import { buildTasksSegment } from '../../src/agent/context/tasks-segment.js';
 import { buildSystemPrompt } from '../../src/agent/context/system-prompt.js';
+import { buildResponseTools } from '../../src/tools/index.js';
+import type { RunIdentity } from '../../src/agent/types.js';
+import type { ToolGateway } from '../../src/gateway/index.js';
 import type { TaskSummary } from '../../src/tools/task-tools.js';
 
 /** D75 W2：mailbox 缓冲与合并、<tasks> 段、对话轮版提示词。 */
@@ -649,9 +652,28 @@ describe('turn version of <platform_rules>', () => {
     expect(prompt).toContain('剩余风险与未做项');
     expect(prompt).not.toContain('步上限');
     expect(prompt).not.toContain('步工具调用');
-    expect(prompt).toContain('这一轮只读，任务可读写');
+    expect(prompt).toContain('这一轮只读；任务按各自 cwd 读写');
     expect(prompt).not.toContain('沙箱状态');
-    expect(prompt).not.toContain('acquire_workdir_write');
+    // D154: the turn has no acquire_workdir_write tool; the rule only says home
+    // does not need it (writing home is a cwd:'home' task's job).
+    expect(prompt).toContain('home 不需要 acquire_workdir_write');
+  });
+
+  it('turn tool surface does not register acquire_workdir_write', async () => {
+    const identity: RunIdentity = {
+      runId: 'run_turn_surface',
+      botId: 'bot_1',
+      conversationId: 'conv_1',
+      loopType: 'turn',
+    };
+    const tools = await buildResponseTools({
+      identity,
+      deps: { gateway: {} as unknown as ToolGateway } as never,
+    });
+    const names = tools.map((tool) => tool.name);
+    expect(names).not.toContain('acquire_workdir_write');
+    // Sanity: the read-only turn surface still has its file tools.
+    expect(names).toContain('read');
   });
 
   it('turn: 带工具调用的回复先写一句临时状态，最终回复不重复它', () => {
