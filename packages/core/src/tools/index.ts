@@ -8,7 +8,7 @@ import {
   type Message,
 } from '@kepcup/shared';
 import type { HostToolsProvider, ToolPolicy } from '../principal/types.js';
-import { detectSilenceControlTag } from '../dispatch/silence-control-tag.js';
+import { detectSilenceControlTag } from '../agent/silence-control-tag.js';
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { truncateToBudget } from '../agent/tokens.js';
@@ -581,13 +581,11 @@ export async function buildResponseTools(input: {
         };
       }
       // 模型偶尔把「保持静默」写成整段正文控制标记（`<skip_reply>…</skip_reply>`）
-      // 并要求发送：那等于调用 skip_reply——不落消息、结束本轮。带附件 / @ 的
-      // 正文不在此列（不能替模型丢内容）；正文里的合法引用原样保留。
-      const controlTag =
-        (params.attachment_paths ?? []).length === 0 &&
-        (params.mention_bot_ids ?? []).length === 0
-          ? detectSilenceControlTag(params.text)
-          : null;
+      // 并要求发送。标记不是正文：无附件时等于调用 skip_reply（不落消息、结束
+      // 本轮）；带附件时只去掉标记正文、附件照发——不能把标签当 caption 发给
+      // 用户。正文里的合法引用原样保留。
+      const controlTag = detectSilenceControlTag(params.text);
+      const hasAttachments = (params.attachment_paths ?? []).length > 0;
       if (controlTag !== null) {
         deps.logger?.info?.(
           {
@@ -596,15 +594,22 @@ export async function buildResponseTools(input: {
             loopType: identity.loopType,
             tag: controlTag.tag,
             chars: controlTag.chars,
+            attachments: hasAttachments,
           },
-          'send_message text is only a control tag; treated as skip_reply',
+          hasAttachments
+            ? 'send_message text is only a control tag; caption dropped, attachments kept'
+            : 'send_message text is only a control tag; treated as skip_reply',
         );
-        return {
-          ok: true,
-          content: '已按静默处理，本次未发送任何消息。',
-          terminate: true,
-        };
+        if (!hasAttachments) {
+          return {
+            ok: true,
+            content: '已按静默处理，本次未发送任何消息。',
+            terminate: true,
+          };
+        }
       }
+      // 标记只表达「不要发出这段文字」：带附件时正文置空、附件照发。
+      const outgoingText = controlTag === null ? params.text : '';
       if (!isTask && deps.beforeSendMessage !== undefined) {
         const absorbed = await deps.beforeSendMessage();
         if (absorbed !== null) {
@@ -719,7 +724,7 @@ export async function buildResponseTools(input: {
           : [
               ...new Set([
                 ...(params.mention_bot_ids ?? []),
-                ...((await deps.resolveTextMentions?.(params.text)) ?? []),
+                ...((await deps.resolveTextMentions?.(outgoingText)) ?? []),
               ]),
             ];
       const message = await deps.messages.append({
@@ -727,7 +732,7 @@ export async function buildResponseTools(input: {
         senderType: 'bot',
         senderBotId: identity.botId,
         kind: 'text',
-        text: params.text,
+        text: outgoingText,
         replyTo: params.reply_to ?? null,
         mentions: mentionIds,
         runId: identity.runId,
@@ -735,7 +740,7 @@ export async function buildResponseTools(input: {
         ...(isTask ? { taskOrigin: { taskId: identity.runId } } : {}),
         // 53 号修订 v3：语音对话轮的主动消息同样记 origin:'voice'（语音气泡 +
         // 自动播报）；任务轮不标（taskOrigin 优先且不外播）。
-        ...(!isTask && deps.voiceMode === true && params.text.trim().length > 0
+        ...(!isTask && deps.voiceMode === true && outgoingText.trim().length > 0
           ? { voiceMode: true }
           : {}),
         ...(!isTask && deps.scheduleSource !== undefined
@@ -768,8 +773,8 @@ export async function buildResponseTools(input: {
   const skipReply: ToolDefinition<{ reason: string }> = {
     name: 'skip_reply',
     description: background
-      ? '结束本次执行且不发送最终回复（例如已经有人回答、已经回应过且没有新情况、无需回应）。后台事务结束用本工具。'
-      : '结束本次执行且不发送最终回复（例如已经有人回答、已经回应过且没有新情况、无需回应）。',
+      ? '结束本次执行且不发送最终回复（例如已经有人回答、已经回应过且没有新情况、无需回应）。后台事务结束用本工具。不要把 `<skip_reply>` 之类的控制标记写进正文——要静默必须调用本工具。'
+      : '结束本次执行且不发送最终回复（例如已经有人回答、已经回应过且没有新情况、无需回应）。不要把 `<skip_reply>` 之类的控制标记写进正文——要静默必须调用本工具。',
     parameters: Type.Object({
       reason: Type.String({ description: '不回复的原因' }),
     }),

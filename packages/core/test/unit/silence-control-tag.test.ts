@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { detectSilenceControlTag } from '../../src/dispatch/silence-control-tag.js';
+import { detectSilenceControlTag } from '../../src/agent/silence-control-tag.js';
 
 /**
  * 2026-12-10：模型把「保持静默」写成整段正文控制标记（而不是调用
@@ -22,9 +22,7 @@ describe('detectSilenceControlTag', () => {
   });
 
   it('跨行正文 → 静默', () => {
-    expect(
-      detectSilenceControlTag('<skip_reply>\n第一行\n第二行\n</skip_reply>'),
-    ).not.toBeNull();
+    expect(detectSilenceControlTag('<skip_reply>\n第一行\n第二行\n</skip_reply>')).not.toBeNull();
   });
 
   it('大小写不敏感 → 静默', () => {
@@ -53,6 +51,13 @@ describe('detectSilenceControlTag', () => {
   it('连续两个标记 → 静默', () => {
     expect(
       detectSilenceControlTag('<skip_reply>a</skip_reply><skip_reply>b</skip_reply>'),
+    ).not.toBeNull();
+  });
+
+  it('连续标记末尾被截断只剩开标签 → 静默', () => {
+    expect(detectSilenceControlTag('<skip_reply>a</skip_reply><skip_reply>')).not.toBeNull();
+    expect(
+      detectSilenceControlTag('<skip_reply>a</skip_reply> <skip_reply reason="x">'),
     ).not.toBeNull();
   });
 

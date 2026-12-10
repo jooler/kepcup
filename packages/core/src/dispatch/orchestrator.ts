@@ -298,7 +298,7 @@ import { EpisodesService } from './episodes.js';
 import { createInterimTexts, formatNarrationText } from './interim-texts.js';
 import { computeSpeechRunMetrics } from './speech-metrics.js';
 import { artifactNameKey, needsFinalReply } from './final-reply.js';
-import { detectSilenceControlTag } from './silence-control-tag.js';
+import { detectSilenceControlTag } from '../agent/silence-control-tag.js';
 import { ensureShareAttachmentCopy } from '../share/materialize.js';
 import { ProjectTurnCoordinator, type ProjectRoundEnd } from './project-turn.js';
 import { judgeContinuation, prefetchReplyTargets } from './dispatcher.js';
@@ -7186,7 +7186,7 @@ export class Orchestrator {
       const visibleText = outcome.finalText;
       // 模型偶尔不调用 skip_reply，而是把「保持静默」写成整段正文控制标记
       // （`<skip_reply>…</skip_reply>`）。整段只是一个标记时按 skip_reply 处理：
-      // 不落可见消息、不产文本结果，run 仍结算为 completed。正文里合法引用
+      // 不落可见消息、任务 result 为空，run 仍结算为 completed。正文里合法引用
       // 该标记的（讨论、示例、混写）原样保留，见 detectSilenceControlTag。
       // 必答回合（routed / lead_fallback）没有 skip_reply 工具，但它的最终文本
       // 为空时同样不落消息（needsFinalReply）：标签整段按静默处理与空文本同义，

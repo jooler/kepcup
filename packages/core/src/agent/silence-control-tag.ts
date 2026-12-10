@@ -24,11 +24,14 @@ export interface SilenceControlTag {
 }
 
 /** 一个位于文本开头的完整标记：`<skip_reply …>…</skip_reply>` 或 `<skip_reply … />`。 */
-const LEADING_TAG =
-  /^<\s*(skip[_-]?reply)(?:\s[^<>]*?)?\s*(?:\/>|>[\s\S]*?<\s*\/\s*\1\s*>)/i;
+const LEADING_TAG = /^<\s*(skip[_-]?reply)(?:\s[^<>]*?)?\s*(?:\/>|>[\s\S]*?<\s*\/\s*\1\s*>)/i;
 
-/** 整段只剩一个开标签（模型输出被截断）：没有任何正文可发，同样按静默。 */
+/** 只剩一个开标签（模型输出被截断）：没有任何正文可发，同样按静默。 */
 const LONE_OPENING_TAG = /^<\s*skip[_-]?reply(?:\s[^<>]*?)?\s*>$/i;
+
+function silenceTag(chars: number): SilenceControlTag {
+  return { tag: 'skip_reply', chars };
+}
 
 export function detectSilenceControlTag(text: string): SilenceControlTag | null {
   const trimmed = text.trim();
@@ -42,11 +45,10 @@ export function detectSilenceControlTag(text: string): SilenceControlTag | null 
     rest = rest.slice(match[0].length).trim();
   }
   if (tags === 0) {
-    return LONE_OPENING_TAG.test(trimmed)
-      ? { tag: 'skip_reply', chars: trimmed.length }
-      : null;
+    return LONE_OPENING_TAG.test(trimmed) ? silenceTag(trimmed.length) : null;
   }
-  // 标记后面还有正文：这是「正文 + 标记」混写，保留正文（不动它）。
-  if (rest.length > 0) return null;
-  return { tag: 'skip_reply', chars: trimmed.length };
+  // 还有剩余：末尾被截断只剩开标签时仍是纯标记链；否则是「正文 + 标记」
+  // 混写，保留正文（不动它）。
+  if (rest.length > 0 && !LONE_OPENING_TAG.test(rest)) return null;
+  return silenceTag(trimmed.length);
 }
