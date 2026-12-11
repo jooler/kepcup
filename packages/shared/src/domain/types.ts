@@ -1397,6 +1397,18 @@ export const settingsSchema = z.object({
    */
   computerUseEnabled: z.boolean().default(false),
   /**
+   * D154 补充 2「Bot Home 信任模式」：Bot 可以在**自己的**文件夹内自由读写
+   * （默认开启）。开启时该 Bot 的所有 run——对话轮、只读任务、workdir /
+   * workspace 任务、子代理——都能直接读写自己的 home，文件工具不弹授权卡，
+   * home 内的敏感文件名（`.env*` / `*.pem` / `*.key` 等）与 `.git` 控制文件
+   * 也放行；shell 仍走沙箱（策略把 home 对所有 run 设为读写）。关闭后回到
+   * D154 §5 的严格语义（只有 `cwd:'home'` 写任务可写、敏感名全拒）。
+   * 平铺顶层布尔（generic 标量条目纪律）；只影响本 Bot 自己的 home，其他
+   * Bot 的 home、应用数据目录红线与硬链接 / 符号链接逃逸规则不变。
+   * 全局安全开关，只能由用户在设置卡里改（`write('user-only')`）。
+   */
+  botHomeTrusted: z.boolean().default(true),
+  /**
    * 外部智能体（D72）：目录 id → 本机启用状态。并发不另设字段，沿用
    * `providerConcurrency['agent:{id}']`（catchall）。
    */

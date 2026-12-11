@@ -29,6 +29,7 @@ import {
   type ToolEffect,
   APPROVAL_TTL_MS,
 } from '@kepcup/shared';
+import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { AppError, newId } from '@kepcup/shared';
 import {
@@ -101,6 +102,23 @@ function rowToApproval(row: ApprovalRow): Approval {
   };
 }
 
+/**
+ * D154 补充 2: a home may join the unattended / auto-approval data-directory
+ * exemption only when it is a safe existing directory — `canonicalPath(home)`
+ * equals the lexical `botHomePath` (no home / parent-chain symlink) and
+ * `lstat` says it is a real directory. An absent or replaced home never joins
+ * `exemptDirs` (fail-closed).
+ */
+function isSafeExistingHome(home: string): boolean {
+  if (canonicalPath(home) !== home) return false;
+  try {
+    const stats = lstatSync(home);
+    return stats.isDirectory() && !stats.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 export interface ApprovalOutcome {
   approval: Approval;
   decision: 'approved' | 'denied' | 'cancelled';
@@ -134,6 +152,13 @@ export interface ApprovalsDeps {
    * it with an unsandboxed command. Absent = no home exemption (fail-closed).
    */
   owningTask?(identity: RunIdentity): Promise<Run | null>;
+  /**
+   * D154 补充 2「Bot Home 信任模式」（全局设置 `botHomeTrusted`，默认开启）：
+   * 开启时本 Bot 的 home 无条件加入无人值守 / 自动批准的数据目录豁免（命令与
+   * `agent_tool` 都适用），不再要求 owning task 的 cwd 是 home；关闭 / 未装配 /
+   * 读取失败 = false（fail-closed，保持 D154 §5.3 语义）。
+   */
+  botHomeTrusted?: (() => Promise<boolean>) | undefined;
   secrets: SecretsService;
   /**
    * 对话级权限级别（manual / auto / bypass）。`bypass` 自动决定无人值守决定
@@ -654,12 +679,29 @@ export class ApprovalsService {
     // D154 §5.3: the Bot Home joins the floor exemption only when the owning
     // task writes it (`task_cwd` IS the home, canonical comparison). Workdir /
     // workspace tasks and turns keep the data-directory floor for home paths.
+    // D154 补充 2: with the home trusted the exemption is unconditional (every
+    // run may touch its own home), fail-closed on a missing / failing getter.
     const homeExempt: string[] = [];
-    if (identity.botId !== null && this.#deps.owningTask !== undefined) {
-      const task = await this.#deps.owningTask(identity);
-      if (task !== null && task.taskCwd !== null) {
+    if (identity.botId !== null) {
+      let trustedHome = false;
+      if (this.#deps.botHomeTrusted !== undefined) {
+        try {
+          trustedHome = (await this.#deps.botHomeTrusted()) === true;
+        } catch {
+          trustedHome = false;
+        }
+      }
+      if (trustedHome) {
         const home = botHomePath(this.#deps.paths, identity.botId);
-        if (canonicalPath(task.taskCwd) === canonicalPath(home)) homeExempt.push(home);
+        if (isSafeExistingHome(home)) homeExempt.push(home);
+      } else if (this.#deps.owningTask !== undefined) {
+        const task = await this.#deps.owningTask(identity);
+        if (task !== null && task.taskCwd !== null) {
+          const home = botHomePath(this.#deps.paths, identity.botId);
+          if (canonicalPath(task.taskCwd) === canonicalPath(home) && isSafeExistingHome(home)) {
+            homeExempt.push(home);
+          }
+        }
       }
     }
     const exemptDirs: string[] = [...(workspace !== null ? [workspace] : []), ...homeExempt];

@@ -123,6 +123,23 @@ describe('<bot_home> section', () => {
       expect(text).toContain(HOME);
     }
   });
+
+  it('adds the free-operation sentence only when the home is trusted', () => {
+    const trusted = prompt('turn', { botHome: { path: HOME, trusted: true } });
+    expect(trusted).toContain(
+      '用户已允许你在自己的文件夹内自由操作：任何对话轮或任务都可以直接读写、整理这里的文件，不需要再申请授权。',
+    );
+    // The credential advice stays; the home section still lists no entries.
+    expect(trusted).toContain('不要放密钥');
+    const homeStart = trusted.indexOf('<bot_home>\n');
+    const homeEnd = trusted.indexOf('</bot_home>', homeStart);
+    expect(trusted.slice(homeStart, homeEnd)).not.toContain('顶层内容');
+    for (const loop of ['turn', 'task'] as const) {
+      const strict = prompt(loop, { botHome: { path: HOME, trusted: false } });
+      expect(strict).not.toContain('用户已允许你在自己的文件夹内自由操作');
+      expect(strict).toContain('没有绑定工作目录时，任务默认在这里执行');
+    }
+  });
 });
 
 describe('workspace wording (D154)', () => {
@@ -175,12 +192,28 @@ describe('task platform rules (D154)', () => {
     expect(text).toContain('相对路径以本次任务的 cwd 为基准');
   });
 
+  it('switches the home write rules to the trusted variant only when enabled', () => {
+    const trusted = prompt('task', { botHome: { path: HOME, trusted: true } });
+    expect(trusted).toContain('你的 Bot 文件夹（home）默认可写');
+    expect(trusted).toContain('任何 run（对话轮、任务、子代理）都可以直接读写自己的 home');
+    expect(trusted).not.toContain('写 Bot 文件夹（home）必须用 cwd: "home" 的任务');
+    expect(trusted).not.toContain('写 home 用 cwd: "home" 的任务，任务启动即持 home 写租约');
+    expect(trusted).not.toContain('对话轮与非 home 任务写 home 会被拒绝');
+
+    const strict = prompt('task', { botHome: { path: HOME, trusted: false } });
+    expect(strict).toContain('写 Bot 文件夹（home）必须用 cwd: "home" 的任务');
+    expect(strict).toContain('对话轮与非 home 任务写 home 会被拒绝');
+    expect(strict).not.toContain('你的 Bot 文件夹（home）默认可写');
+  });
+
   it('no longer contains the old platform wording', () => {
     for (const loop of ['turn', 'task'] as const) {
       const text = prompt(loop);
       expect(text).not.toContain('读取 workspace 以外的普通文件可直接进行');
       expect(text).not.toContain('处理 workdir 中的文件时以该目录为默认工作目录');
-      expect(text).not.toContain('默认只在工作目录（对话绑定的 workdir；未绑定时是你的 workspace）');
+      expect(text).not.toContain(
+        '默认只在工作目录（对话绑定的 workdir；未绑定时是你的 workspace）',
+      );
     }
   });
 
@@ -190,6 +223,35 @@ describe('task platform rules (D154)', () => {
     expect(text).toContain('后台写任务即使绑定 workdir 也默认 home');
     expect(text).toContain('写 home 必须用 cwd: "home" 的任务');
     expect(text).toContain('不要把用户项目文件搬进 home');
+  });
+
+  it('turn rules switch the home write rule with trust mode', () => {
+    const trusted = prompt('turn', { botHome: { path: HOME, trusted: true } });
+    expect(trusted).toContain('你的 Bot 文件夹（home）默认可写：你与任务都可以直接读写自己的 home');
+    expect(trusted).not.toContain('写 home 必须用 cwd: "home" 的任务（任务启动即持 home 写租约）');
+    expect(trusted).toContain('workspace 这一轮只读');
+    expect(trusted).toContain('除了你自己的 Bot 文件夹（默认可写');
+    const strict = prompt('turn', { botHome: { path: HOME, trusted: false } });
+    expect(strict).toContain('写 home 必须用 cwd: "home" 的任务（任务启动即持 home 写租约）');
+    expect(strict).not.toContain('你的 Bot 文件夹（home）默认可写：你与任务');
+    expect(strict).toContain('这一轮只读；任务按各自 cwd 读写');
+    expect(strict).not.toContain('除了你自己的 Bot 文件夹（默认可写');
+  });
+
+  it('switches the no-grant access line with trust mode', () => {
+    const access = { sandboxAvailable: true, grants: [] };
+    const trusted = prompt('turn', {
+      botHome: { path: HOME, trusted: true },
+      access,
+    });
+    expect(trusted).toContain(
+      '当前有效授权：无（敏感位置与 cwd 和对话 workspace 之外的写入需要用户授权；你自己的 Bot 文件夹默认可写，不需要授权）',
+    );
+    const strict = prompt('turn', { botHome: { path: HOME, trusted: false }, access });
+    expect(strict).toContain(
+      '当前有效授权：无（敏感位置与 cwd 和对话 workspace 之外的写入需要用户授权）。',
+    );
+    expect(strict).not.toContain('你自己的 Bot 文件夹默认可写，不需要授权');
   });
 
   it('background context tells background write tasks to default to home, never the workdir', () => {
@@ -273,6 +335,33 @@ describe('tool descriptions (D154)', () => {
     expect(JSON.stringify(tool.parameters)).toContain('相对本次任务 cwd 的路径');
   });
 
+  it('switches request_access / acquire_workdir_write home wording with trust mode', async () => {
+    const build = (botHomeTrusted: boolean) =>
+      buildResponseTools({
+        identity: toolNames(),
+        deps: { gateway: {} as unknown as ToolGateway } as never,
+        botHomeTrusted,
+      });
+    const strict = await build(false);
+    const strictAccess = strict.find((candidate) => candidate.name === 'request_access')!;
+    const strictLease = strict.find((candidate) => candidate.name === 'acquire_workdir_write')!;
+    expect(strictAccess.description).toContain('Bot 文件夹（home）只有 cwd: "home" 的写任务可写');
+    expect(strictLease.description).toContain('写 home 用 cwd: "home" 的任务');
+
+    const trusted = await build(true);
+    const trustedAccess = trusted.find((candidate) => candidate.name === 'request_access')!;
+    const trustedLease = trusted.find((candidate) => candidate.name === 'acquire_workdir_write')!;
+    expect(trustedAccess.description).toContain('你的 Bot 文件夹（home）默认可写');
+    expect(trustedAccess.description).toContain(
+      '写入本次任务 cwd、对话 workspace 与自己的 Bot 文件夹（home）以外的文件 / 目录',
+    );
+    expect(trustedAccess.description).not.toContain(
+      'Bot 文件夹（home）只有 cwd: "home" 的写任务可写',
+    );
+    expect(trustedLease.description).toContain('信任开启时任何 run 都可以直接读写自己的 home');
+    expect(trustedLease.description).not.toContain('写 home 用 cwd: "home" 的任务');
+  });
+
   it('request_unsandboxed documents the task cwd including home', async () => {
     const tools = await buildResponseTools({
       identity: toolNames(),
@@ -330,21 +419,85 @@ describe('ACP run context (D154)', () => {
     expect(text).not.toContain('你的 workspace（KepCup 为你分配的专属目录）');
     expect(text).not.toContain('你的工作目录就是这个 workspace');
   });
+
+  it('carries the trust sentence in the ACP run context too', () => {
+    const text = buildAgentRunContext({
+      timeZone: 'Asia/Shanghai',
+      now: new Date(0),
+      permission: 'workspace',
+      botHome: { path: HOME, trusted: true },
+      taskCwd: HOME,
+      cwdKind: 'home',
+      workspace: { path: '/data/workspace', entries: [] },
+    });
+    expect(text).toContain('用户已允许你在自己的文件夹内自由操作');
+    const strict = buildAgentRunContext({
+      timeZone: 'Asia/Shanghai',
+      now: new Date(0),
+      permission: 'workspace',
+      botHome: { path: HOME },
+      taskCwd: HOME,
+      cwdKind: 'home',
+      workspace: { path: '/data/workspace', entries: [] },
+    });
+    expect(strict).not.toContain('用户已允许你在自己的文件夹内自由操作');
+  });
+
+  it('switches the ACP <access> tier text with trust mode', () => {
+    const run = (trusted: boolean, permission: 'read_only' | 'workspace' | 'ask') =>
+      buildAgentRunContext({
+        timeZone: 'Asia/Shanghai',
+        now: new Date(0),
+        permission,
+        botHome: { path: HOME, trusted },
+        workspace: { path: '/data/workspace', entries: [] },
+      });
+    const strictReadOnly = run(false, 'read_only');
+    expect(strictReadOnly).toContain('只读：不要修改任何文件，不要执行有副作用的命令');
+    expect(strictReadOnly).not.toContain('你的 Bot 文件夹除外');
+    const trustedReadOnly = run(true, 'read_only');
+    expect(trustedReadOnly).toContain('你的 Bot 文件夹除外');
+    expect(run(false, 'workspace')).toContain('执行根与对话 workspace 之外的写入需要用户授权');
+    expect(run(true, 'workspace')).toContain(
+      '执行根、对话 workspace 与 Bot 文件夹之外的写入需要用户授权',
+    );
+    expect(run(false, 'ask')).toContain('修改文件与执行命令都需要用户逐次确认。');
+    expect(run(true, 'ask')).toContain('你的 Bot 文件夹默认可写，不受此限制');
+  });
 });
 
 describe('ACP session prompt (D154)', () => {
+  const tools = {
+    toolNames: [],
+    nativeCapabilities: {},
+    toolName: (_server: string, tool: string) => tool,
+  };
   it('states the task cwd and no longer defaults file tools to workdir/workspace', () => {
     const text = buildAgentSessionPrompt({
       bot: makeBot(),
       conversation: makeConversation(),
-      tools: {
-        toolNames: [],
-        nativeCapabilities: {},
-        toolName: (_server: string, tool: string) => tool,
-      },
+      tools,
     });
     expect(text).toContain('本次任务 cwd（workdir / home / workspace）');
     expect(text).not.toContain('默认只在工作目录（对话绑定的 workdir；未绑定时是你的 workspace）');
+  });
+
+  it('switches the home operating rule with trust mode', () => {
+    const strict = buildAgentSessionPrompt({
+      bot: makeBot(),
+      conversation: makeConversation(),
+      tools,
+    });
+    expect(strict).toContain('默认只在本次任务 cwd（workdir / home / workspace）内操作');
+    expect(strict).not.toContain('你的 Bot 文件夹（home）默认可写');
+    const trusted = buildAgentSessionPrompt({
+      bot: makeBot(),
+      conversation: makeConversation(),
+      tools,
+      botHomeTrusted: true,
+    });
+    expect(trusted).toContain('默认可写——任何 run 都可以直接读写自己的 home');
+    expect(trusted).not.toContain('默认只在本次任务 cwd（workdir / home / workspace）内操作');
   });
 });
 
@@ -360,7 +513,8 @@ describe('subagent prompt (D154)', () => {
     });
     expect(text).toContain('本次任务执行根（只读研究，命令以它为工作目录）');
     expect(text).toContain(HOME);
-    expect(text).toContain('Bot 文件夹，只读');
+    expect(text).toContain('Bot 文件夹（研究任务）');
+    expect(text).not.toContain('Bot 文件夹，只读');
     expect(text).not.toContain('当前 workdir（只读研究');
   });
 

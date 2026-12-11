@@ -4275,6 +4275,10 @@ export class Orchestrator {
           )
         : null;
     const delta = continued?.text ?? null;
+    // D154 补充 2: one settings snapshot per ACP run setup feeds the session
+    // prompt and the run context (home trust wording). Existing language /
+    // taintGuard reads elsewhere keep their own calls.
+    const settingsNow = await this.#deps.settings.get();
     const sessionFor = async (rowId: string) => {
       // Per-session bridge server name (no user MCP server can pose as it);
       // the prompt's tool names are spelled with it.
@@ -4307,6 +4311,7 @@ export class Orchestrator {
         ...(input.speaker !== undefined ? { speaker: input.speaker } : {}),
         ...(cardPrompt !== undefined ? { card: cardPrompt } : {}),
         ...(hostRules !== null && hostRules.trim().length > 0 ? { hostRules } : {}),
+        botHomeTrusted: settingsNow.botHomeTrusted === true,
         tools: {
           toolNames: tools.map((tool) => tool.name),
           nativeCapabilities: entry.nativeCapabilities,
@@ -4390,7 +4395,10 @@ export class Orchestrator {
           ...(workdir !== null ? { workdir } : {}),
           // D154: the bot's own folder and this run's execution root — stable
           // paths only (no entries); read-only, never created here.
-          botHome: { path: botHomePath(this.#deps.paths, bot.id) },
+          botHome: {
+            path: botHomePath(this.#deps.paths, bot.id),
+            trusted: settingsNow.botHomeTrusted === true,
+          },
           taskCwd: input.cwd,
           cwdKind: this.#cwdKindOf(bot.id, conversation.id, input.cwd),
           workspace: {
@@ -6546,12 +6554,17 @@ export class Orchestrator {
           }
         }
       }
+      // D154 补充 2: one settings snapshot per run setup feeds the tool
+      // descriptions and the system prompt (same trust value within a run).
+      const runSettings = await this.#deps.settings.get();
       const responseTools = await buildResponseTools({
         identity,
         // D153: a background run's tool surface is trimmed (no cards /
         // schedules / delegation / handovers / settings changes, and no
         // send_message in a task).
         background: backgroundRun,
+        // D154 补充 2: home-related tool descriptions follow the setting.
+        botHomeTrusted: runSettings.botHomeTrusted === true,
         deps: (responseDeps = {
           ...toolDeps,
           // 53 号修订 v3：语音对话轮的主动 send_message 也记 origin:'voice'。
@@ -6940,22 +6953,28 @@ export class Orchestrator {
           : {}),
         buildSystemPrompt: async () => {
           const cardPrompt = await this.#cardPrompt(conv, projectWikiTopicsSection);
+          // D151 / D154 补充 2: language + home trust from the run's settings
+          // snapshot (shared with the tool descriptions above).
           return buildSystemPrompt({
             loop: isTask ? 'task' : 'turn',
             // 语音对话模式（53 号修订 v3）：对话轮注入 <voice_conversation>。
             ...(voiceTurn ? { voiceMode: true } : {}),
             // D153: the <background_context> section (silent towards the user).
             ...(backgroundRun ? { background: true } : {}),
-            language: (await this.#deps.settings.get()).appLanguage,
+            language: runSettings.appLanguage,
             bot,
             conversation: conv,
             timeZone: this.#deps.timeZone,
             now: new Date(this.#deps.clock.now()),
             // D154: the bot's own persistent folder — a stable path only (no
             // entries, no filesystem access); omitted when there is no bot.
+            // D154 补充 2: `trusted` adds the free-operation sentence.
             botHome:
               identity.botId !== null
-                ? { path: botHomePath(this.#deps.paths, identity.botId) }
+                ? {
+                    path: botHomePath(this.#deps.paths, identity.botId),
+                    trusted: runSettings.botHomeTrusted === true,
+                  }
                 : undefined,
             ...(conv.type === 'project' ? { members: await this.#memberCards(conv.id) } : {}),
             // 62.11 C2：人类主体行（项目组渲染；直聊行渲染层不显示，身份走

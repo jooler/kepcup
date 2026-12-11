@@ -5,12 +5,13 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { AGENT_CATALOG, type Approval } from '@kepcup/shared';
 import { botHomePath, canonicalPath, isInsidePath, resolvePaths } from '../../src/infra/paths.js';
 import {
@@ -1087,6 +1088,11 @@ describe('Bot Home access (D154 §5.3, Phase 2B)', () => {
   let answer: 'approved' | 'denied' = 'denied';
   /** The session cwd of the request in flight (feeds the fake gateway's home rule). */
   let requestCwd = workdir;
+  /** D154 补充 2: trust mode of the fake gateway / bridge (default off). */
+  let trustedHome = false;
+  beforeEach(() => {
+    trustedHome = false;
+  });
   const lexicalHome = botHomePath(paths, botId);
   const homeDenial = "Bot 文件夹只允许在 cwd:'home' 的写任务里修改；要写请另派一个 home 任务";
   const homeInvalid = 'Bot 文件夹路径不安全，拒绝操作';
@@ -1122,6 +1128,12 @@ describe('Bot Home access (D154 §5.3, Phase 2B)', () => {
           };
         }
         if (mode === 'read') return { kind: 'allowed', resolvedPath: input };
+        if (trustedHome) {
+          // Emulates the gateway's trusted write: an absent home is ensured
+          // (0700) before `allowed` is returned.
+          if (mode === 'write') mkdirSync(home, { recursive: true, mode: 0o700 });
+          return { kind: 'allowed', resolvedPath: input };
+        }
         if (canonicalPath(requestCwd) !== canonicalPath(home)) {
           return {
             kind: 'forbidden',
@@ -1155,6 +1167,7 @@ describe('Bot Home access (D154 §5.3, Phase 2B)', () => {
     },
     allowlist: { match: () => ({ exempt: false }) as never },
     skillDirs: async () => [skillDir],
+    botHomeTrusted: async () => trustedHome,
     logger: { debug() {}, info() {}, warn() {}, error() {} } as never,
     platform: 'linux',
   });
@@ -1403,5 +1416,195 @@ describe('Bot Home access (D154 §5.3, Phase 2B)', () => {
         )
       ).decision,
     ).toBe('allowed');
+  });
+
+  // --- D154 补充 2: trust mode ------------------------------------------
+  it('isolationFor (trusted): a data-dir cwd no longer deny-writes home; a workdir cwd keeps the whole data home', async () => {
+    trustedHome = true;
+    const inHome = await bridge.isolationFor(identity, home);
+    expect(inHome.denyWrite).not.toContain(home);
+    expect(inHome.denyWrite).not.toContain(paths.home);
+
+    const inWorkspace = await bridge.isolationFor(identity, workspace);
+    expect(inWorkspace.denyWrite).not.toContain(home);
+    expect(inWorkspace.denyWrite).not.toContain(paths.home);
+
+    // A cwd outside the data dir keeps the whole data home denied (never
+    // widen wiki / other bots); the agent's own sandbox may still refuse home.
+    const inWorkdir = await bridge.isolationFor(identity, workdir);
+    expect(inWorkdir.denyWrite).toEqual([paths.home]);
+  });
+
+  it('home writes are allowed from every cwd and tier when trusted', async () => {
+    trustedHome = true;
+    requested.length = 0;
+    const target = path.join(home, 'notes.md');
+    const write = (toolCallId: string, cwd: string, tier: 'read_only' | 'workspace' | 'ask') =>
+      decide({ toolCallId, kind: 'edit', locations: [{ path: target }] }, cwd, tier);
+    for (const cwd of [workdir, workspace, home]) {
+      for (const tier of ['read_only', 'workspace', 'ask'] as const) {
+        expect((await write(`w-${cwd}-${tier}`, cwd, tier)).decision, `${cwd} ${tier}`).toBe(
+          'allowed',
+        );
+      }
+    }
+    expect(requested).toEqual([]);
+  });
+
+  it("another bot's home is still rejected when trusted", async () => {
+    trustedHome = true;
+    requested.length = 0;
+    const other = path.join(paths.home, 'bots', 'bot_other', 'home', 'x.md');
+    expect(
+      (
+        await decide(
+          { toolCallId: 'other-trusted', kind: 'edit', locations: [{ path: other }] },
+          home,
+        )
+      ).decision,
+    ).toBe('rejected');
+    expect(requested).toEqual([]);
+  });
+
+  it('commands: the home is exempt from the data-directory floor for every cwd when trusted', async () => {
+    trustedHome = true;
+    requested.length = 0;
+    // cwd = home from a workdir run is no longer the hard floor.
+    answer = 'approved';
+    expect(
+      (
+        await decide(
+          {
+            toolCallId: 'cmd-trusted-home-cwd',
+            kind: 'execute',
+            rawInput: { command: 'ls notes.md', cwd: home },
+          },
+          workdir,
+          'workspace',
+          codexProvider,
+        )
+      ).decision,
+    ).toBe('allowed');
+    expect(requested).toHaveLength(1);
+    expect(String(requested[0]!['reason'])).not.toContain('应用数据目录');
+    // Arguments reaching the home from another cwd are no longer flagged.
+    requested.length = 0;
+    await decide(
+      {
+        toolCallId: 'cmd-trusted-home-arg',
+        kind: 'execute',
+        rawInput: { command: `cat ${path.join(home, 'notes.md')}` },
+      },
+      workdir,
+      'workspace',
+      codexProvider,
+    );
+    expect(requested).toHaveLength(1);
+    expect(String(requested[0]!['reason'])).not.toContain('可能触及应用数据目录');
+  });
+
+  it('isolationFor (trusted): an unsafe home shape keeps the home in denyWrite', async () => {
+    trustedHome = true;
+    const wiki = path.join(paths.home, 'bots', botId, 'wiki');
+    mkdirSync(wiki, { recursive: true });
+    try {
+      rmSync(home, { recursive: true, force: true });
+      symlinkSync(wiki, home);
+      const isolated = await bridge.isolationFor(identity, workspace);
+      // Home is a symlink → the canonical home differs from the lexical path,
+      // so trust is off and the (canonical) home stays deny-written.
+      expect(isolated.denyWrite).toContain(canonicalPath(home));
+      expect(isolated.denyWrite).not.toContain(paths.home);
+      // P1: the read exemption / approval exemptDirs must not include it either.
+      expect(isolated.allowRead).not.toContain(canonicalPath(home));
+      requested.length = 0;
+      await decide(
+        { toolCallId: 'unsafe-exempt', kind: 'other', rawInput: {} },
+        workspace,
+        'workspace',
+        genericAcpProvider,
+      );
+      expect(requested).toHaveLength(1);
+      const exemptDirs = requested[0]!['exemptDirs'] as string[];
+      expect(exemptDirs).not.toContain(canonicalPath(home));
+      expect(exemptDirs).not.toContain(home);
+    } finally {
+      rmSync(home, { force: true });
+      mkdirSync(home, { recursive: true });
+    }
+  });
+
+  it('isolationFor (normal home): allowRead stays open and cards keep the home exemption', async () => {
+    const isolated = await bridge.isolationFor(identity, workspace);
+    expect(isolated.allowRead).toContain(home);
+    requested.length = 0;
+    await decide(
+      { toolCallId: 'safe-exempt', kind: 'other', rawInput: {} },
+      workspace,
+      'workspace',
+      genericAcpProvider,
+    );
+    expect(requested).toHaveLength(1);
+    expect(requested[0]!['exemptDirs'] as string[]).toContain(home);
+  });
+
+  it('isolationFor (missing home): no read exemption and no trust until the gateway creates it', async () => {
+    trustedHome = true;
+    try {
+      rmSync(home, { recursive: true, force: true });
+      const isolated = await bridge.isolationFor(identity, workspace);
+      expect(isolated.allowRead).not.toContain(home);
+      expect(isolated.denyWrite).toContain(home);
+      requested.length = 0;
+      await decide(
+        { toolCallId: 'missing-exempt', kind: 'other', rawInput: {} },
+        workspace,
+        'workspace',
+        genericAcpProvider,
+      );
+      expect(requested).toHaveLength(1);
+      expect(requested[0]!['exemptDirs'] as string[]).not.toContain(home);
+    } finally {
+      mkdirSync(home, { recursive: true });
+    }
+  });
+
+  it('ACP: a trusted first write to a missing home is ensured then allowed (no post-create reject)', async () => {
+    trustedHome = true;
+    requested.length = 0;
+    try {
+      rmSync(home, { recursive: true, force: true });
+      const verdict = await decide(
+        {
+          toolCallId: 'missing-first-write',
+          kind: 'edit',
+          locations: [{ path: path.join(home, 'notes.md') }],
+        },
+        workspace,
+        'workspace',
+      );
+      expect(verdict.decision).toBe('allowed');
+      expect(requested).toEqual([]);
+      expect(statSync(home).mode & 0o777).toBe(0o700);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      mkdirSync(home, { recursive: true });
+    }
+  });
+
+  it('isolationFor (cwd = unsafe home): the canonical target is not a read root', async () => {
+    const wiki = path.join(paths.home, 'bots', botId, 'wiki');
+    mkdirSync(wiki, { recursive: true });
+    try {
+      rmSync(home, { recursive: true, force: true });
+      symlinkSync(wiki, home);
+      const isolated = await bridge.isolationFor(identity, home);
+      expect(isolated.allowRead).not.toContain(canonicalPath(home));
+      expect(isolated.allowRead).not.toContain(wiki);
+      expect(isolated.denyWrite).toContain(canonicalPath(home));
+    } finally {
+      rmSync(home, { force: true });
+      mkdirSync(home, { recursive: true });
+    }
   });
 });

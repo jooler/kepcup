@@ -70,6 +70,15 @@ function writeGrant(grantPath: string) {
   };
 }
 
+/** A bound workdir outside the data home (no lease). */
+function workdirInput() {
+  return {
+    path: path.join(path.dirname(paths.home), 'kepcup-workdir'),
+    hasLease: false,
+    denyReadGlobs: [`${path.dirname(paths.home)}/kepcup-workdir/.env`],
+  };
+}
+
 /**
  * `WORKDIR_DEFAULT_PROTECT_RULES.denyRead` anchored at the home root, exactly
  * like the workdir construction: literal spelling plus the `**` spelling for
@@ -192,6 +201,48 @@ describe('srt backend — Bot Home policy output', () => {
       path.join(srtHome, '.npm', '_logs'),
       path.join(srtHome, '.claude', 'debug'),
     ]);
+  });
+
+  // --- D154 补充 2: trust mode (default on) -------------------------------
+  it('trusted: every run gets the home read-write and no protect globs', () => {
+    for (const overrides of [
+      { botHome: { path: botHome, writable: false, trusted: true } },
+      // A conversation turn / read-only task is read-only everywhere else,
+      // but a trusted home is writable for it too.
+      { botHome: { path: botHome, writable: false, trusted: true }, readOnlyRun: true },
+      { botHome: { path: botHome, writable: false, trusted: true }, workdir: workdirInput() },
+    ] satisfies Array<Partial<PolicyInput>>) {
+      const policy = buildSandboxPolicy(input(overrides));
+      expect(policy.readWrite).toContain(botHome);
+      expect(policy.readOnly).not.toContain(botHome);
+      expect(policy.denyRead).toContain(paths.home);
+      for (const glob of PROTECT_GLOBS) expect(policy.denyRead).not.toContain(glob);
+      expect(policy.denyWrite ?? []).not.toContain(`${botHome}/.env`);
+
+      const filesystem = srtFilesystemFor(policy);
+      expect(filesystem.allowWrite).toContain(botHome);
+      expect(filesystem.allowRead).toContain(botHome);
+      for (const glob of PROTECT_GLOBS) expect(filesystem.denyWrite).not.toContain(glob);
+    }
+  });
+
+  it('trusted: WSL / Podman plan the home rw for a non-home run', async () => {
+    const policy = buildSandboxPolicy(
+      input({ botHome: { path: botHome, writable: false, trusted: true } }),
+    );
+    const wsl = await planMounts(policy, {
+      cwd: workspace,
+      registration: { registeredWindowsPaths: async () => [paths.home] },
+      homeDir: path.dirname(paths.home),
+    });
+    expect(wsl.mounts.find((entry) => entry.source === botHome)?.mode).toBe('rw');
+    const podman = await resolvePolicyMounts(policy, {
+      cwd: workspace,
+      registration: { registeredWindowsPaths: async () => [paths.home] },
+      homeDir: path.dirname(paths.home),
+      trustedReadOnlyRoots: readOnlyRoots(process.platform),
+    });
+    expect(podman.entries.find((entry) => entry.source === botHome)?.mode).toBe('rw');
   });
 });
 

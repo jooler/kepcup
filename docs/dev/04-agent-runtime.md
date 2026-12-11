@@ -262,7 +262,7 @@ D75（[design/02](../design/02-execution.md#bot-如何发消息)）：正式交�
 | 7 | `<conversation_info>` | 对话类型（项目组带项目目标 `goal`）、成员名片（名字、简介、职责、bot id、负责人标记）、当前时间与时区 | — | P01（成员 P05；D92 项目分支） |
 | 7.5 | `<project_lead_rules>` / `<project_member_rules>`（紧跟 `<conversation_info>`、在 `<workdir>` 之前） | D92：项目组的对话轮按身份注入——负责人 `PROJECT_LEAD_RULES`（未 @ 的消息由你兜底接收；先理解目标再决定自己答还是 `@` 合适的成员并写清交付物；成员能独立完成的不要自己做；收到成员汇报后向用户汇总；权力限于本项目组）/ 成员 `projectMemberRules(leadName)`（`agent/context/system-prompt.ts` 的函数，代入负责人名字：负责人是谁；被用户 / 负责人 `@`、被续接、被路由时响应；完成后 `@` 负责人汇报；共享结论用 `wiki_enqueue`（项目组对话里默认就写进共享的项目 wiki，纯个人经验才显式传 `scope=mine`），只能删自己添加的来源） | — | D92（WP4 / WP10） |
 | 8 | `<workdir>` | 路径、顶层结构、git 状态、`AGENTS.md` / `CLAUDE.md` | `WORKDIR_CONTEXT_TOKEN_BUDGET` | P04 |
-| 8.5 | `<bot_home>` | Bot 文件夹路径与规则（D154）：跨对话持久、不是记忆 / 知识 / 凭据库；不列顶层条目，避免破坏 prompt cache | — | D154 |
+| 8.5 | `<bot_home>` | Bot 文件夹路径与规则（D154）：跨对话持久、不是记忆 / 知识 / 凭据库；不列顶层条目，避免破坏 prompt cache。信任模式（`botHomeTrusted`，默认开启）下多一句「用户已允许你在自己的文件夹内自由操作：任何对话轮或任务都可以直接读写、整理这里的文件，不需要再申请授权。」；关闭时文案逐字节不变。ACP run context 同源 | — | D154 / 补充 2 |
 | 9 | `<workspace>` | 对话临时区路径与顶层文件列表（对话轮注明「这一轮只读；任务按各自 cwd 读写」；D154 起文案明确它是宿主临时区，不是 Bot 的默认目录；相对路径：对话轮以绑定的 workdir 为基准、未绑定则本对话 workspace，任务以各自 cwd〔workdir / home / workspace〕为基准） | — | P02 |
 | 10 | `<access>` | 有效授权；沙箱状态（正常 / 降级执行策略）只在任务版出现 | — | P03 |
 | 11 | `<wiki_topics>` | Wiki 主题目录（Bot 个人） | `WIKI_TOPICS_TOKEN_BUDGET` | P09 |

@@ -541,9 +541,16 @@ export async function buildResponseTools(input: {
   deps: ResponseToolDeps;
   /** D153: the run is a background transaction (`runs.background = true`). */
   background?: boolean;
+  /**
+   * D154 补充 2: the home trust setting (`botHomeTrusted`, default on). Only
+   * changes the home-related tool descriptions; omitted / false keeps the
+   * strict D154 wording byte-identical.
+   */
+  botHomeTrusted?: boolean;
 }): Promise<ToolDefinition[]> {
   const { identity, deps } = input;
   const { gateway } = deps;
+  const homeTrusted = input.botHomeTrusted === true;
 
   const isTask = identity.loopType === 'task';
   const background = input.background === true;
@@ -989,7 +996,13 @@ export async function buildResponseTools(input: {
   }> = {
     name: 'request_access',
     description:
-      '申请读取敏感位置（如 ~/.ssh、~/.aws），或写入本次任务 cwd 与对话 workspace 以外的文件 / 目录。普通读取无需申请；越界写入时文件工具也会自动发起授权，需要在批量操作前一次性申请时使用本工具。相对路径以本次任务的 cwd（workdir / home / workspace）为基准。用户批准后授权立即生效；拒绝时你会收到拒绝结果，请调整做法。Bot 文件夹（home）只有 cwd: "home" 的写任务可写，其他任务对 home 只读，request_access 不能改变这一点。',
+      (homeTrusted
+        ? '申请读取敏感位置（如 ~/.ssh、~/.aws），或写入本次任务 cwd、对话 workspace 与自己的 Bot 文件夹（home）以外的文件 / 目录。普通读取无需申请；越界写入时文件工具也会自动发起授权，需要在批量操作前一次性申请时使用本工具。'
+        : '申请读取敏感位置（如 ~/.ssh、~/.aws），或写入本次任务 cwd 与对话 workspace 以外的文件 / 目录。普通读取无需申请；越界写入时文件工具也会自动发起授权，需要在批量操作前一次性申请时使用本工具。') +
+      '相对路径以本次任务的 cwd（workdir / home / workspace）为基准。用户批准后授权立即生效；拒绝时你会收到拒绝结果，请调整做法。' +
+      (homeTrusted
+        ? '你的 Bot 文件夹（home）默认可写：任何 run 都可以直接读写自己的 home，request_access 不能改变这一点；用户关闭信任后只有 cwd: "home" 的写任务可写，其他 run 对 home 只读。'
+        : 'Bot 文件夹（home）只有 cwd: "home" 的写任务可写，其他任务对 home 只读，request_access 不能改变这一点。'),
     parameters: Type.Object({
       path: Type.String({ description: '要访问的文件或目录（绝对路径或相对本次任务 cwd 的路径）' }),
       access: Type.Union([Type.Literal('read'), Type.Literal('write')], {
@@ -1217,7 +1230,10 @@ export async function buildResponseTools(input: {
   const acquireWorkdirWrite: ToolDefinition<{ reason?: string }> = {
     name: 'acquire_workdir_write',
     description:
-      '申请 workdir 写入租约。执行会改动 workdir 文件的命令（安装依赖、格式化等）前必须先调用；使用 write / edit 工具时会自动申请，无需重复调用。租约被其他执行持有时会排队等待。home（Bot 文件夹）不需要这个工具：写 home 用 cwd: "home" 的任务，任务启动即持 home 写租约；对话轮与非 home 任务写 home 会被拒绝。',
+      '申请 workdir 写入租约。执行会改动 workdir 文件的命令（安装依赖、格式化等）前必须先调用；使用 write / edit 工具时会自动申请，无需重复调用。租约被其他执行持有时会排队等待。home（Bot 文件夹）不需要这个工具：' +
+      (homeTrusted
+        ? '信任开启时任何 run 都可以直接读写自己的 home；用户关闭信任后只有 cwd: "home" 的写任务可写。'
+        : '写 home 用 cwd: "home" 的任务，任务启动即持 home 写租约；对话轮与非 home 任务写 home 会被拒绝。'),
     parameters: Type.Object({
       reason: Type.Optional(Type.String({ description: '申请原因，会展示给用户' })),
     }),

@@ -230,6 +230,11 @@
         <span class="text-xs text-muted-foreground">{t('settings.workbenchEnabledHint')}</span>
       </span>
     </label>
+    <!-- Bot 文件夹信任模式（D154 补充 2）：全局安全开关，默认开启；卡片标题 /
+         摘要由设置目录条目渲染（摘要写明默认开启、关闭后恢复严格权限）。 -->
+    <div data-settings-anchor="general-bot-home-trust">
+      <SettingsCatalogFields itemIds={['general.bot-home-trust']} />
+    </div>
     <!-- 收敛条目：点击整区切换内容，通用列表只留一行。
          锚点由页面静态写（覆盖率扫描只认字面量）。任务 Loop / 对话信息展示的深链
          落在这一行；对话压缩的锚点在子视图里（深链会先切入），这里再留一份，

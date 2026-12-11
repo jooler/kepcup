@@ -349,6 +349,12 @@ export interface AgentPermissionBridgeDeps {
   taintGuardEnabled?: () => Promise<boolean>;
   /** 用户主目录（`~` 展开；缺省 os.homedir()）。 */
   homeDir?: string;
+  /**
+   * D154 补充 2「Bot Home 信任模式」（全局设置 `botHomeTrusted`，默认开启）：
+   * 本 Bot 的 home 对任何 cwd 都允许写入，命令的 home 豁免不再要求 cwd=home。
+   * 缺省 / 未装配 / 读取失败 = false（fail-closed，保持 D154 §5.3 语义）。
+   */
+  botHomeTrusted?: (() => Promise<boolean>) | undefined;
   logger: CoreLogger;
   platform?: string;
 }
@@ -401,6 +407,20 @@ interface Roots {
   botHome: string | null;
   /** The run's cwd IS the Bot Home: home writes follow the tier. */
   cwdIsHome: boolean;
+  /**
+   * D154 补充 2: the home is an existing real directory and its canonical
+   * path equals the lexical `botHomePath` (no home / parent-chain symlink).
+   * Every home exemption (allowRead, denyWrite relief, trust, command
+   * exemption) requires this; an unsafe shape stays behind the data-home
+   * deny and is rejected by the gateway.
+   */
+  homeShapeSafe: boolean;
+  /**
+   * D154 补充 2: the user trusts this bot inside its own home (global
+   * `botHomeTrusted`, default on). Home writes are allowed from every cwd and
+   * home joins the command exemption regardless of cwd.
+   */
+  trusted: boolean;
 }
 
 export class AgentPermissionBridge implements AgentPermissionHandler {
@@ -419,7 +439,10 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
    * 外时是整个数据目录，否则是其中的数据库、日志、备份、toolchains/、技能目录
    * 与（cwd 不是 home 时的）Bot Home——沙箱缺省只允许写 cwd。`cwd = home` 的
    * run 不 denyWrite home，写权限因此只由 cwd 与档位决定；`AgentIsolation` 没有
-   * `allowWrite`（D154 §5.3）。
+   * `allowWrite`（D154 §5.3）。D154 补充 2：信任开启时，cwd 在数据目录内
+   * （home / workspace）的 run 也不 denyWrite home；cwd 在数据目录外仍整个
+   * 数据目录不可写（不能把 wiki / 其他 Bot 目录变成可写），home 是否可写由
+   * 智能体自身沙箱决定。
    */
   async isolationFor(identity: RunIdentity, cwd: string): Promise<AgentIsolation> {
     const roots = await this.#roots(identity, cwd);
@@ -440,10 +463,14 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
       denyRead: [roots.dataHome],
       allowRead: roots.exempt,
       // cwd = home keeps the workspace (and the home itself) writable; from any
-      // other data-dir cwd the Bot Home must stay read-only.
+      // other data-dir cwd the Bot Home must stay read-only. D154 补充 2: a
+      // trusted home is not deny-written from a data-dir cwd either. A cwd
+      // OUTSIDE the data dir keeps the whole data home denied (wiki / other
+      // bots must not become writable); the agent's own sandbox may still
+      // refuse home writes there — an honest limitation.
       denyWrite: !cwdInside
         ? [roots.dataHome]
-        : roots.cwdIsHome || roots.botHome === null
+        : roots.botHome === null || (roots.homeShapeSafe && (roots.cwdIsHome || roots.trusted))
           ? dataSubset
           : [...dataSubset, roots.botHome],
     };
@@ -690,7 +717,15 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
       }
       // Allowed: reads are open from every cwd; a write is allowed at all only
       // for the owning cwd:'home' task and still follows the cwd / tier rules.
+      // D154 补充 2: with the home trusted every run may write it (the gateway
+      // already skipped the run-level / protect checks). A trusted FIRST write
+      // may have just created the home via `ensure`: `roots.trusted` was false
+      // at session setup (absent home), so re-read the setting + shape before
+      // falling into the data-directory rejection.
       if (mode === 'read') return { kind: 'allow' };
+      if (roots.trusted || (await this.#trustedHomeNow(ctx.identity))) {
+        return { kind: 'allow' };
+      }
     }
     // 1. Working directories (cwd + this run's workspace).
     const cwdRoot = roots.cwdRoots.find((dir) => isInsidePath(candidate, norm(dir)));
@@ -703,7 +738,7 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
       if (relative.includes('.git')) {
         return { kind: 'ask', reason: '写入仓库的 .git 目录（含 hooks）需确认', sensitive: true };
       }
-      if (this.#isAgentConfig(ctx, roots, candidate)) {
+      if (this.#isAgentConfig(ctx, candidate)) {
         return { kind: 'ask', reason: '写入智能体自身的配置文件需确认', sensitive: true };
       }
       if (escapes) {
@@ -751,8 +786,8 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
   }
 
   /** `candidate` is (inside) one of the provider's agent-side config files of the cwd. */
-  #isAgentConfig(ctx: PermissionRequestContext, roots: Roots, candidate: string): boolean {
-    const sessionCwd = this.#norm(roots.cwdRoots[0] ?? canonicalPath(ctx.cwd));
+  #isAgentConfig(ctx: PermissionRequestContext, candidate: string): boolean {
+    const sessionCwd = this.#norm(canonicalPath(ctx.cwd));
     return ctx.provider.agentSideConfigFiles.some((name) =>
       isInsidePath(candidate, this.#norm(path.join(sessionCwd, name.replace(/[\\/]+$/, '')))),
     );
@@ -761,10 +796,13 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
   /**
    * D154: the Bot Home joins a command's exemption only for a cwd:'home' run
    * (the command's cwd and the home are the same root). Workdir / workspace
-   * runs keep the data-directory floor for home paths.
+   * runs keep the data-directory floor for home paths. D154 补充 2: with the
+   * home trusted the home is exempt for every cwd.
    */
   #homeCommandExempt(roots: Roots): string[] {
-    return roots.cwdIsHome && roots.botHome !== null ? [roots.botHome] : [];
+    return roots.botHome !== null && roots.homeShapeSafe && (roots.cwdIsHome || roots.trusted)
+      ? [roots.botHome]
+      : [];
   }
 
   /**
@@ -807,9 +845,10 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
     // Review H3: a command working directory inside the data directory (other
     // than this run's workspace / skill dirs) is the same hard floor as paths.
     // D154: the Bot Home is such a root only for a cwd:'home' run — a workdir /
-    // workspace task keeps the pre-D154 rejection for a command started in home.
+    // workspace task keeps the pre-D154 rejection for a command started in
+    // home. D154 补充 2: a trusted home is exempt for every cwd.
     const commandCwdExempt =
-      roots.botHome !== null && !roots.cwdIsHome
+      roots.botHome !== null && !roots.cwdIsHome && !roots.trusted
         ? roots.exempt.filter((dir) => dir !== roots.botHome)
         : roots.exempt;
     if (
@@ -818,6 +857,9 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
     ) {
       return reject('auto', '命令工作目录位于应用数据目录内', { command, cwd: commandCwd });
     }
+    // Note: `cwdInScope` only gates the sandboxed allowlist branch below. An
+    // unsafe home cwd never reaches it — the data-directory floor above has
+    // already rejected it (the unsafe home is not in `cwdRoots` / `exempt`).
     const cwdInScope = roots.cwdRoots.some((dir) => isInsidePath(norm(commandCwd), norm(dir)));
     // Only a command the provider confirms inside its own OS sandbox is ever
     // exempt (review H2): the read-only allowlist would otherwise run it
@@ -1160,27 +1202,87 @@ export class AgentPermissionBridge implements AgentPermissionHandler {
     const workspace = this.#deps.gateway.workspacePath(identity);
     const canonicalCwd = canonicalPath(cwd);
     // D154: this bot's Bot Home only — another bot's home never matches and
-    // falls through to the data-directory rejection.
-    const botHome =
-      identity.botId !== null ? canonicalPath(botHomePath(this.#deps.paths, identity.botId)) : null;
-    const cwdRoots = [canonicalCwd, ...(workspace !== null ? [canonicalPath(workspace)] : [])];
+    // falls through to the data-directory rejection. Every home exemption
+    // requires a SAFE shape: the canonical path equals the lexical one (no
+    // home / parent-chain symlink) and the home is an existing real directory
+    // (an absent home must not be opened for ACP — the native agent sandbox
+    // does not guarantee the 0700 create the gateway performs).
+    const lexicalHome =
+      identity.botId !== null ? botHomePath(this.#deps.paths, identity.botId) : null;
+    const botHome = lexicalHome !== null ? canonicalPath(lexicalHome) : null;
+    const homeShapeSafe = botHome !== null && this.#homeShapeSafeFor(identity);
+    // P2: an unsafe home cwd (symlink / missing) must not leak its canonical
+    // target into `cwdRoots` (and therefore allowRead / exemptions): drop it.
+    const cwdIsHome = botHome !== null && canonicalCwd === botHome;
+    const cwdRoots = [
+      ...(cwdIsHome && !homeShapeSafe ? [] : [canonicalCwd]),
+      ...(workspace !== null ? [canonicalPath(workspace)] : []),
+    ];
     const skillDirs =
       identity.botId !== null
         ? (await this.#deps.skillDirs(identity.botId, identity.conversationId)).map(canonicalPath)
         : [];
-    // The Bot Home joins the read exemptions (D154); a missing home is harmless
-    // here because every check is a path comparison, not a filesystem lookup.
+    // The Bot Home joins the read exemptions (D154) only with a safe shape.
     const exempt = [
-      ...new Set([...cwdRoots, ...skillDirs, ...(botHome !== null ? [botHome] : [])]),
+      ...new Set([
+        ...cwdRoots,
+        ...skillDirs,
+        ...(botHome !== null && homeShapeSafe ? [botHome] : []),
+      ]),
     ].filter((dir) => isInsidePath(this.#norm(dir), this.#norm(dataHome)));
+    // D154 补充 2: fail-closed on an unsafe home shape / missing / failing getter.
+    let trusted = false;
+    if (botHome !== null && homeShapeSafe && this.#deps.botHomeTrusted !== undefined) {
+      try {
+        trusted = (await this.#deps.botHomeTrusted()) === true;
+      } catch {
+        trusted = false;
+      }
+    }
     return {
       dataHome,
       cwdRoots: [...new Set(cwdRoots)],
       skillDirs,
       exempt,
       botHome,
-      cwdIsHome: botHome !== null && canonicalCwd === botHome,
+      cwdIsHome,
+      homeShapeSafe,
+      trusted,
     };
+  }
+
+  /**
+   * D154 补充 2: the home is a safe existing real directory and its canonical
+   * path equals the lexical `botHomePath`. Re-evaluated when needed because a
+   * trusted gateway write creates an absent home.
+   */
+  #homeShapeSafeFor(identity: RunIdentity): boolean {
+    if (identity.botId === null) return false;
+    const lexical = botHomePath(this.#deps.paths, identity.botId);
+    const canonical = canonicalPath(lexical);
+    if (canonical !== lexical) return false;
+    try {
+      const stats = lstatSync(canonical);
+      return stats.isDirectory() && !stats.isSymbolicLink();
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * P2: after the gateway returned `allowed` for a home write, the home may
+   * have just been created by `ensure` (a trusted first write). Re-read the
+   * setting and the (now existing) home shape; `false` keeps the strict
+   * cwd / tier logic. Fail-closed on a missing / failing getter.
+   */
+  async #trustedHomeNow(identity: RunIdentity): Promise<boolean> {
+    if (this.#deps.botHomeTrusted === undefined) return false;
+    try {
+      if ((await this.#deps.botHomeTrusted()) !== true) return false;
+    } catch {
+      return false;
+    }
+    return this.#homeShapeSafeFor(identity);
   }
 
   /** Resolved + deduplicated (review M5: one card row per real path). */

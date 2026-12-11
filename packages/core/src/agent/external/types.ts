@@ -105,7 +105,8 @@ export interface AgentIsolation {
   denyRead: string[];
   /**
    * 数据目录中重新允许读的：本 run 的 workspace（与 cwd）、技能目录与本 Bot 的
-   * Bot Home（D154 §5.3：home 对任何任务 cwd 都可读）。
+   * Bot Home（D154 §5.3：home 对任何任务 cwd 都可读；但仅在 home 形状安全——
+   * `canonicalPath(botHomePath)` 等于词法路径且是已存在的真实目录——时加入）。
    */
   allowRead: string[];
   /**

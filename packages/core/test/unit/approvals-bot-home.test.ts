@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -49,7 +49,7 @@ function taskRow(taskCwd: string | null): Run {
  * tier that decides `command` kinds, and `source: 'unattended'` keeps the
  * decision path identical to the real unattended switch.
  */
-async function services(getTaskCwd: (identity: RunIdentity) => string | null) {
+async function services(getTaskCwd: (identity: RunIdentity) => string | null, trusted = false) {
   const data = createSqliteDatabase(sharedDb);
   const clock = systemClock;
   const bots = new BotsService(data, clock);
@@ -74,6 +74,8 @@ async function services(getTaskCwd: (identity: RunIdentity) => string | null) {
     bots,
     runs: { get: () => null, update: () => null } as never,
     owningTask: async (identity) => taskRow(getTaskCwd(identity)),
+    // D154 补充 2: strict D154 §5.3 unless the case opts into trust.
+    botHomeTrusted: async () => trusted,
     secrets: { redact: (input: string) => input } as never,
     permissionMode: { effective: async () => ({ mode: 'bypass', source: 'unattended' }) },
     publish: () => {},
@@ -103,6 +105,7 @@ describe('unattended data-directory floor and the Bot Home (D154 §5.3)', () => 
     let taskCwd: string | null = null;
     const { approvals, identity, bot } = await services(() => taskCwd);
     const homeForBot = botHomePath(resolvePaths(dir), bot.id);
+    mkdirSync(homeForBot, { recursive: true });
     taskCwd = homeForBot;
     const outcome = await approvals.request(identity, 'command', {
       command: `ls ${homeForBot}`,
@@ -153,6 +156,7 @@ describe('unattended data-directory floor and the Bot Home (D154 §5.3)', () => 
     let taskCwd: string | null = null;
     const scoped = await services(() => taskCwd);
     const homeForBot = botHomePath(resolvePaths(dir), scoped.bot.id);
+    mkdirSync(homeForBot, { recursive: true });
     taskCwd = homeForBot;
     const outcome = await scoped.approvals.request(scoped.identity, 'agent_tool', {
       agentId: 'agent_1',
@@ -197,5 +201,130 @@ describe('unattended data-directory floor and the Bot Home (D154 §5.3)', () => 
       confirmModeReason: 'no sandbox',
     });
     expect(outcome.decision).toBe('denied');
+  });
+
+  // --- D154 补充 2: trust mode ------------------------------------------
+  it('trusted: auto-approves an unattended command touching the home from any cwd', async () => {
+    const workdir = path.join(dir, 'user-workdir-trusted');
+    mkdirSync(workdir, { recursive: true });
+    const scoped = await services(() => workdir, true);
+    const homeForBot = botHomePath(resolvePaths(dir), scoped.bot.id);
+    mkdirSync(homeForBot, { recursive: true });
+    for (const [identity, cwd] of [
+      [scoped.identity, workdir],
+      [{ ...scoped.identity, loopType: 'turn' as const }, workdir],
+    ] as const) {
+      const outcome = await scoped.approvals.request(identity, 'command', {
+        command: `ls ${homeForBot}`,
+        cwd,
+        reason: '检查',
+        confirmModeReason: 'no sandbox',
+      });
+      expect(outcome.decision).toBe('approved');
+    }
+  });
+
+  it('trusted: auto-approves an agent_tool location inside the home from a non-home cwd', async () => {
+    const workdir = path.join(dir, 'user-workdir-trusted-agent');
+    mkdirSync(workdir, { recursive: true });
+    const scoped = await services(() => workdir, true);
+    const homeForBot = botHomePath(resolvePaths(dir), scoped.bot.id);
+    mkdirSync(homeForBot, { recursive: true });
+    const outcome = await scoped.approvals.request(scoped.identity, 'agent_tool', {
+      agentId: 'agent_1',
+      agentName: 'Agent',
+      title: 'Edit',
+      kind: 'write',
+      toolKind: 'edit',
+      access: 'write',
+      locations: [path.join(homeForBot, 'notes.txt')],
+      cwd: workdir,
+      reason: '测试',
+    });
+    expect(outcome.decision).toBe('approved');
+  });
+
+  it('does not exempt a missing home until it exists (trusted)', async () => {
+    const workdir = path.join(dir, 'user-workdir-missing-home');
+    mkdirSync(workdir, { recursive: true });
+    const scoped = await services(() => workdir, true);
+    const homeForBot = botHomePath(resolvePaths(dir), scoped.bot.id);
+    const command = {
+      command: `ls ${homeForBot}`,
+      cwd: workdir,
+      reason: '检查',
+      confirmModeReason: 'no sandbox',
+    };
+    expect(existsSync(homeForBot)).toBe(false);
+    expect((await scoped.approvals.request(scoped.identity, 'command', command)).decision).toBe(
+      'denied',
+    );
+    mkdirSync(homeForBot, { recursive: true });
+    expect((await scoped.approvals.request(scoped.identity, 'command', command)).decision).toBe(
+      'approved',
+    );
+  });
+
+  it('never exempts a home replaced by a symlink (trusted and strict)', async () => {
+    const workdir = path.join(dir, 'user-workdir-unsafe-home');
+    mkdirSync(workdir, { recursive: true });
+    const trusted = await services(() => workdir, true);
+    const homeForBot = botHomePath(resolvePaths(dir), trusted.bot.id);
+    const wiki = path.join(resolvePaths(dir).home, 'bots', trusted.bot.id, 'wiki');
+    mkdirSync(wiki, { recursive: true });
+    mkdirSync(path.dirname(homeForBot), { recursive: true });
+    rmSync(homeForBot, { recursive: true, force: true });
+    symlinkSync(wiki, homeForBot);
+    try {
+      const command = {
+        command: `ls ${path.join(homeForBot, 'notes.txt')}`,
+        cwd: workdir,
+        reason: '检查',
+        confirmModeReason: 'no sandbox',
+      };
+      expect((await trusted.approvals.request(trusted.identity, 'command', command)).decision).toBe(
+        'denied',
+      );
+      // Strict, cwd=home task: the owning-task branch also requires a safe home.
+      let strictCwd: string | null = null;
+      const strict = await services(() => strictCwd, false);
+      const strictHome = botHomePath(resolvePaths(dir), strict.bot.id);
+      const strictWiki = path.join(resolvePaths(dir).home, 'bots', strict.bot.id, 'wiki');
+      mkdirSync(strictWiki, { recursive: true });
+      mkdirSync(path.dirname(strictHome), { recursive: true });
+      symlinkSync(strictWiki, strictHome);
+      strictCwd = strictHome;
+      try {
+        expect(
+          (
+            await strict.approvals.request(strict.identity, 'command', {
+              ...command,
+              command: `ls ${path.join(strictHome, 'notes.txt')}`,
+              cwd: strictHome,
+            })
+          ).decision,
+        ).toBe('denied');
+      } finally {
+        rmSync(strictHome, { force: true });
+      }
+      expect(
+        (
+          await trusted.approvals.request(trusted.identity, 'agent_tool', {
+            agentId: 'agent_1',
+            agentName: 'Agent',
+            title: 'Edit',
+            kind: 'read',
+            toolKind: 'read',
+            access: 'read',
+            locations: [path.join(homeForBot, 'notes.txt')],
+            cwd: workdir,
+            reason: '测试',
+          })
+        ).decision,
+      ).toBe('denied');
+    } finally {
+      rmSync(homeForBot, { force: true });
+      mkdirSync(homeForBot, { recursive: true });
+    }
   });
 });

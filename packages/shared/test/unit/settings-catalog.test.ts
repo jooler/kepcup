@@ -133,6 +133,7 @@ describe('settings catalog integrity', () => {
         'environment.allowlist',
         'environment.sandbox',
         'environment.toolchains',
+        'general.bot-home-trust',
         'plugins.marketplace',
         'remote.devices',
         'workdir.ports',
@@ -145,8 +146,13 @@ describe('settings catalog integrity', () => {
       expect(getSettingItem(id)?.write.wideningMode, id).toBe('user-only');
     }
     for (const entry of items) {
-      // 供应链信任根 / 计算机操控开关：user-only 但 generic——不出权限（§4.2.4）。
-      if (entry.id === 'plugins.marketplace' || entry.id === 'computer.control') continue;
+      // 供应链信任根 / 计算机操控 / Bot 文件夹信任开关：user-only 但 generic——不出权限（§4.2.4）。
+      if (
+        entry.id === 'plugins.marketplace' ||
+        entry.id === 'computer.control' ||
+        entry.id === 'general.bot-home-trust'
+      )
+        continue;
       if (entry.write.maxMode === 'user-only' || entry.write.wideningMode !== undefined) {
         expect(entry.write.widensPermission, entry.id).toBe(true);
       }
@@ -423,6 +429,7 @@ describe('store.generic discipline (todo/settings-catalog-registry.md §4.2.4)',
       'profile.user-name',
       'computer.control',
       'general.workbench',
+      'general.bot-home-trust',
       'general.conversation-compaction',
       'general.task-view-mode',
       'remote.enabled',

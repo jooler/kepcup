@@ -152,7 +152,7 @@ export function buildSubagentSystemPrompt(input: {
   workspacePath: string | null;
   /** D154: the parent run's execution root (task cwd; turns: workdir, else workspace). */
   taskCwd: string | null;
-  /** D154: what `taskCwd` is — home research is explicitly read-only on the bot's folder. */
+  /** D154: what `taskCwd` is — the home label no longer claims read-only (trust mode). */
   cwdKind: 'workdir' | 'home' | 'workspace';
   timeZone: string;
   now: Date;
@@ -167,7 +167,7 @@ export function buildSubagentSystemPrompt(input: {
   if (input.taskCwd !== null) {
     const label =
       input.cwdKind === 'home'
-        ? 'Bot 文件夹，只读'
+        ? 'Bot 文件夹（研究任务）'
         : input.cwdKind === 'workdir'
           ? '用户工作目录'
           : '对话临时区';

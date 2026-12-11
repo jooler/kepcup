@@ -57,6 +57,9 @@ async function start(
   stacks.push(stack);
   await stack.core.rpc.call('settings.update', {
     agents: Object.fromEntries(Object.keys(scripts).map((id) => [id, { enabled: true }])),
+    // D154 补充 2 的 home 信任缺省开；这些用例断言只读任务的既有严格语义，
+    // 显式关闭后逐字节恢复。
+    botHomeTrusted: false,
   });
   return { stack, started };
 }

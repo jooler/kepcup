@@ -293,18 +293,18 @@ export function botHomePath(paths: AppPaths, botId: string): string {
   - `packages/core/test/integration/workspace-tools.test.ts`（更新路径基准）。
   - `packages/core/test/integration/task-plan.test.ts` / `task-token-budget.test.ts` 的 `cwdKind` fixture 更新。
 
-**2B ACP / 外部智能体**
+**2B ACP / 外部智能体**（以下为 D154 严格语义；信任模式默认开启，变体见 §6「补充 2」）
 
 - `packages/core/src/agent/external/permission-bridge.ts`
-  - `#roots`：`exempt` 加入本 Bot home（读）；`cwdRoots` 只在 cwd = home 时包含 home（写）。
-  - `isolationFor`：`allowRead` 恒加 home；**`AgentIsolation` 没有 `allowWrite` 字段**，写语义靠 `denyWrite` 与 cwd：
+  - `#roots`：`exempt` 加入本 Bot home（读；信任模式还要求 home 为已存在的真实目录）；`cwdRoots` 只在 cwd = home 时包含 home（写；home 形状不安全时不放入）。
+  - `isolationFor`：`allowRead` 在 home 形状安全时加 home；**`AgentIsolation` 没有 `allowWrite` 字段**，写语义靠 `denyWrite` 与 cwd：
     - cwd = home：`denyWrite` 不包含 home，包含数据库 / 日志 / 备份 / toolchains / 技能目录；
-    - cwd = workspace（数据目录内）：`denyWrite` 必须包含 home，防止 workspace 任务写 home；
+    - cwd = workspace（数据目录内）：`denyWrite` 必须包含 home，防止 workspace 任务写 home（信任开启且形状安全时不包含）；
     - cwd = workdir（数据目录外）：`denyWrite` 已覆盖整个数据目录，home 自然只读。
-  - `#pathVerdict`：home 读允许；home 写只在 cwd = home 时允许，其他 cwd 返回 reject / ask（按档位）。
-  - `unattendedCommandVerdict` 的 `exemptDirs` 加 home（读）。
-- `packages/core/src/agent/external/types.ts:101-110` 注释同步（`allowRead` 含 home；home 的写靠 cwd + denyWrite）。
-- 测试：`packages/core/test/unit/permission-bridge.test.ts`（补 home）；新增 `isolationFor` 三种 cwd 的 `denyWrite` 断言。
+  - `#pathVerdict`：home 读允许；home 写只在 cwd = home 时允许，其他 cwd 返回 reject / ask（按档位）。信任开启且网关 `allowed` 时任何 cwd / 档位允许；home 缺失的首个 trusted 写在网关 `ensure` 后重新确认信任再放行。
+  - `unattendedCommandVerdict` 的 `exemptDirs` 加 home（读；信任模式要求形状安全）。
+- `packages/core/src/agent/external/types.ts:101-110` 注释同步（`allowRead` / `exemptDirs` 仅在 home 形状安全——canonical == 词法且已存在真实目录——时包含 home；home 的写靠 cwd + denyWrite）。
+- 测试：`packages/core/test/unit/permission-bridge.test.ts`（补 home）；新增 `isolationFor` 三种 cwd 的 `denyWrite` 断言；信任模式补 home 缺失首写 ensure 后放行、符号链接 / 缺失时 `allowRead` 不含 home。
 
 **并行**：2A 与 2B 文件不相交（task/orchestrator vs external），可并行；2A 内部 task-tools / tasks / orchestrator / coding-tools 有调用关系，同一子代理做或按文件顺序。
 
@@ -576,6 +576,37 @@ export function botHomePath(paths: AppPaths, botId: string): string {
   - `packages/core/test/unit/bot-home-service.test.ts`：缺失创建 0700、已存在内容 / 权限不变、符号链接与普通文件 failed 且目标未动、`bots/` / `bots/{botId}/` 父目录符号链接与普通文件父目录在创建前被拒（`ensure` 抛错、`backfill` 记 failed；符号链接用例断言外部目标无新目录，普通文件用例断言文件保留）、第二次 created=0、空数组 no-op。
   - `packages/core/test/integration/bot-home-startup.test.ts`：同一 home / keystore 重启后 bot1 的 home 内容不变、bot2 的 home 已创建且 0700 且为空目录（不搬迁 workspace）、`bots.home.info` 两者 exists=true；deleted 占位 Bot 重启后仍不创建 home。
   - `node scripts/run-tests.mjs run packages/core/test/unit/bot-home-service.test.ts packages/core/test/integration/bot-home-startup.test.ts packages/core/test/integration/bot-home-rpc.test.ts packages/core/test/integration/task-bot-home.test.ts packages/core/test/integration/bot-home-lifecycle.test.ts`（5 文件 / 65 例通过）；`pnpm --filter @kepcup/core typecheck`、改动文件的 eslint / prettier 通过。
+
+### 补充 2：信任模式（2026-12-11）
+
+- 状态：完成（2026-12-11）
+- 需求（产品负责人确认）：新增全局安全设置 `botHomeTrusted`，含义「Bot 文件夹内自由操作」，**默认开启**；用户可关闭。开启时该 Bot 的**所有 run**（对话轮、只读任务、workdir / workspace 任务、子代理）都可直接读写**自己的** home，文件工具不弹授权卡，home 内的敏感文件名（`.env*`、`*.pem`、`*.key`、`id_rsa*` 等）与 `.git` 控制文件也放行。关闭时回到 D154 的严格语义（只有 `cwd:'home'` 写任务可写；对话轮 / 只读任务 / 其他 cwd 任务写 home 返回 `BOT_HOME_READ_ONLY`；敏感文件名读写拒绝；`.git` 控制文件走授权）。
+- 决策：
+  - 边界不变：home 的 `assertPath` 词法 + realpath 守卫、启动补齐的父链守卫、其他 Bot 的 home 永远拒绝、应用数据目录红线（数据库 / 日志 / 备份 / toolchains / skills）、外部硬链接拒绝、SSH 围栏、密钥不进数据库 / 日志 / 审计。`cwd:'home'` 的**写任务**之间写 claims / `WRITE_CLAIMED` 照常；信任新增的写入者（对话轮 / 只读任务 / 其他 cwd 任务，含 `writes:false` 的 home 任务）不持租约、不参与 claims，是 **last-writer-wins**（与 shell 写入同级，Bot 自行协调）。
+  - home 内的符号链接解析到 home 之外时**不享受信任**：`trustedHome` 要求词法路径在 home 内且 resolved 也在 home 内，按解析后的真实路径走原规则；非 Windows 用 resolved 与 home 的**精确大小写**比较，大小写不同的 sibling 不继承信任。home 缺失时没有内部链接：trusted 写进入 home 分支并调用 `ensure`（父链守卫 + 0700），只对写生效、读不创建，失败仍 `BOT_HOME_INVALID`。
+  - shell 仍走沙箱，不做免沙箱执行。信任时内置引擎的沙箱策略把 home 对所有 run 设为 `readWrite`，并跳过 home 的 protect globs（读和写）；关闭时维持原策略。srt 内置的 `.git/config` / hooks 强制 deny 不要求绕过（文件工具在宿主侧放行）。
+  - ACP / 审批：信任时 `isolationFor` 只在 cwd 位于数据目录内（home / workspace）时不把 home 放进 `denyWrite`；cwd 在数据目录外（workdir）仍保留整个数据目录的 `denyWrite`（不能把 wiki / 其他 Bot 目录变成可写）。**所有 home 豁免（ACP `allowRead` / `exemptDirs` / `denyWrite` 放宽 / 命令豁免、审批 `exemptDirs`）都要求 home 形状安全**：`canonicalPath(botHomePath) === botHomePath` 且 `lstat` 是已存在的真实目录（home 缺失 / home 或父链符号链接即不豁免）。权限桥在**网关返回 `allowed` 且 home 形状安全**时放行 home 写（任何 cwd / 档位；缺失 home 的首个 trusted 写在网关 `ensure` 后重新确认），命令工作目录与参数豁免含 home。外部智能体自身原生沙箱可能仍拒绝 home 写——如实记录，不承诺“一定可写”。
+  - 审批：无人值守 / 自动批准的数据目录底线把本 Bot 的 home 视为豁免目录（命令与 `agent_tool` 都适用，不再要求 `owningTask.cwd = home`）；不改变“沙箱外执行仍需确认 / 灾难命令守卫”。
+  - 提示词与工具描述：`<bot_home>` 信任时多一句「用户已允许你在自己的文件夹内自由操作：任何对话轮或任务都可以直接读写、整理这里的文件，不需要再申请授权。」；内置平台规则（对话轮 / 任务）、ACP `AGENT_PLATFORM_RULES` / `<access>` 档位文案、`request_access` / `acquire_workdir_write` 描述同步切成信任口径，关闭时全部逐字节不变。ACP session prompt 的信任值由 orchestrator 从 settings 传入。子代理提示词不渲染 `<bot_home>`，但其执行根标签改为「Bot 文件夹（研究任务）」，不再宣称只读。
+- 实现位置：
+  - `packages/shared/src/domain/types.ts`（`settingsSchema.botHomeTrusted`，默认 `true`）、`packages/shared/src/rpc/methods.ts`（`settingsUpdateInputSchema.botHomeTrusted`）。
+  - `packages/shared/src/settings-catalog/items.ts`：`general.bot-home-trust`（global、`write('user-only')`、`card: 'field-editor'`、`store.generic` paths `['botHomeTrusted']`、锚点 `general-bot-home-trust`）。
+  - `apps/desktop/src/renderer/src/lib/features/settings/GeneralSection.svelte`：root 列表新增带 `data-settings-anchor="general-bot-home-trust"` 的区块，渲染 `SettingsCatalogFields itemIds={['general.bot-home-trust']}`。
+  - `packages/core/src/gateway/index.ts`：`GatewayDeps.botHomeTrusted`、公开 `botHomeTrusted()`、`checkPath` 的 `trustedHome`（词法在 home 内 + resolved 在 home 内或 home 缺失才读设置；非 win32 精确大小写）、写分支跳过 `writeDenial` / `writeOutOfDomain` 但保留 claims、home 分支跳过 protect / `homeWriteDenial` / `.git` 控制文件但保留硬链接拒绝、trusted 写到缺失 home 时调用 `ensure`、exec 策略传 `trusted`、confined / unsandboxed 数据目录豁免。
+  - `packages/core/src/sandbox/policy.ts`：`PolicyInput.botHome.trusted`；trusted 时 home 对所有 run 进 `readWrite` 且不产生 protect globs。
+  - `packages/core/src/agent/external/permission-bridge.ts`：`AgentPermissionBridgeDeps.botHomeTrusted`、`Roots.trusted` / `Roots.homeShapeSafe`（`canonicalPath(botHomePath)` 与词法 home 精确相等且 `lstat` 为已存在真实目录；符号链接 / 父链符号链接 / 缺失即关闭信任与所有 home 豁免）、`isolationFor` / `#pathVerdict` / `#decideExec` / `#homeCommandExempt`；home 缺失的首个 trusted 写在网关 `ensure` 后由 `#pathVerdict` 重新确认信任。
+  - `packages/core/src/permissions/approvals.ts`：`ApprovalsDeps.botHomeTrusted`；`#autoDecideSync` 的 `homeExempt` 在 trusted 且 home 形状安全时含本 Bot home；trusted 与 strict owning-task 两个分支都要求 home 形状安全（`canonicalPath === botHomePath` 且 `lstat` 为已存在真实目录），缺失 / 符号链接不加入。
+  - `packages/core/src/start.ts`：`const botHomeTrusted = async () => (await settings.get()).botHomeTrusted === true;` 传给 gateway / approvals / ACP bridge。
+  - `packages/core/src/agent/context/system-prompt.ts`（`botHomeBody` / `botHomeSection` / `SystemPromptInput.botHome` / `AgentRunContextInput.botHome`）与 `packages/core/src/dispatch/orchestrator.ts`（turn / task / ACP 三处传当前设置值；同一 run 只读一次 settings）。
+- 测试：
+  - 既有 D154 用例显式关闭信任：`approvals-bot-home` / `permission-bridge` 的 fixture 传 `botHomeTrusted: async () => false`，`task-bot-home` 在 `createTestStack` 后 `settings.update({ botHomeTrusted: false })`，`bot-home-claims` 的网关显式 false。
+  - 新增 trusted 用例：gateway（turn / 只读任务 / workdir 任务 / 子代理写 home、敏感名读写、`.git` 控制文件、其他 Bot 仍拒、home 外仍只读、符号链接逃逸、外部硬链接、home 写任务之间 `WRITE_CLAIMED` 而 trusted turn / `writes:false` home 任务同路径 last-writer-wins、缺失 home 写触发 ensure 0700 / 读不创建、父链符号链接 `BOT_HOME_INVALID` 且外部无新目录、darwin 大小写 sibling 不信任、wiki / DB / logs / skills 与 SSH 围栏仍拒、沙箱策略全 run 读写且无 protect globs、真实 `write` 工具在 workdir 任务里创建运行时新建 Bot 的 home）；sandbox policy（trusted 全 run `readWrite` / 无 globs，WSL / Podman rw）；ACP（数据目录内 cwd 的 `denyWrite` 不含 home、workdir cwd 仍整个数据目录、home 写任何 cwd / 档位放行、命令豁免；home 符号链接或缺失时 `allowRead` / `exemptDirs` 不含 home、`denyWrite` 覆盖、信任关闭；home 缺失时首个 trusted 写由网关 `ensure` 0700 后权限桥重新确认信任并放行；不安全 home 作为 cwd 时 canonical target 不进入 `cwdRoots` / `allowRead`）；approvals（非 home cwd 的 unattended command / `agent_tool` 豁免 home，关闭时拒绝；home 缺失 / 符号链接时不豁免，创建后恢复）；prompt（trusted / strict 两套平台规则（含对话轮只读句、workspace 只读句、无授权 `<access>` 行）/ 工具描述 / 子代理标签；真实 orchestrator 下 `settings.update` 切 true/false 的 turn 提示词立即变化）。
+  - 定向：`node scripts/run-tests.mjs run packages/core/test/unit/gateway-bot-home.test.ts packages/core/test/unit/sandbox-policy-bot-home.test.ts packages/core/test/unit/approvals-bot-home.test.ts packages/core/test/unit/bot-home-prompt.test.ts packages/core/test/unit/permission-bridge.test.ts packages/core/test/integration/task-bot-home.test.ts packages/core/test/integration/bot-home-claims.test.ts packages/core/test/integration/bot-home-lifecycle.test.ts packages/core/test/integration/bot-home-startup.test.ts packages/core/test/integration/bot-home-rpc.test.ts packages/shared/test/unit/settings-catalog.test.ts packages/core/test/unit/settings-adapters-coverage.test.ts packages/core/test/unit/settings-item-writes.test.ts apps/desktop/src/renderer/src/lib/features/settings-card/card-components.test.ts`（通过）。
+  - `pnpm --filter @kepcup/shared build`、`pnpm --filter @kepcup/core typecheck`、`pnpm --filter @kepcup/desktop typecheck`（svelte-check 0 errors / 0 warnings）。
+- 全量：`pnpm test` 1147 文件 / 13167 例，13012 passed / 154 skipped / 1 failed——唯一失败为闭源 `team-server` 的 `policy.test.ts`（缺 `bots.home.info` / `bots.home.clear` 归类，用户接受的私有仓遗留）；公开包 1140 文件全绿。
+- 遗留：见下「后续小项」。零迁移、无新 RPC。
+
+**后续小项（未完，不阻塞）**：1) 跨 run 的 trust 缓存（目前同一 run 已用一份 settings 快照，跨 run 仍每次现读；home 路径外不读设置）；2) strict 黄金文案快照（现有断言覆盖关键句与逐字节关键段，但未做整段 golden）；3) 真实 `start.ts` 装配下的 gateway–approvals–ACP 端到端（当前 gateway 用真实 services + 生产 `ToolGateway`、审批 / ACP 用各自单测与真实 settings getter；`createCoreServices` 未公开 gateway 实例）。
 
 ## 7. 已知风险与实施注意
 

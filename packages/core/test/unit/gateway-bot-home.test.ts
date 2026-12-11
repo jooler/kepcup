@@ -5,7 +5,9 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -56,6 +58,10 @@ let grantId: string | null;
 let approvalsRequests: Array<{ kind: string; payload: Record<string, unknown> }>;
 /** Approval kinds auto-approved by the stub (everything else is denied). */
 let autoApprovedKinds: Set<string>;
+/** D154 补充 2: the gateway's `botHomeTrusted` getter (default off in fixtures). */
+let botHomeTrust: boolean;
+/** A resolved path the claim registry refuses (null = no claim). */
+let claimedPath: string | null;
 
 function workdirRow(pathname: string) {
   return {
@@ -109,6 +115,8 @@ class RecordingSandbox implements SandboxBackend {
 function makeGateway(
   withBotHome: boolean,
   sandbox: SandboxBackend = new UnavailableSandboxBackend('unused'),
+  platform = 'linux',
+  sshFenceActive = false,
 ): ToolGateway {
   const deps: GatewayDeps = {
     paths,
@@ -173,9 +181,17 @@ function makeGateway(
         throw new Error('no lease in this fixture');
       },
     } as unknown as GatewayDeps['workdirs'],
-    platform: 'linux',
+    platform,
+    homeDir: path.join(base, 'user-home'),
+    sshFence: { activeFor: async () => sshFenceActive },
     readOnlyRootsOverride: [],
     sensitiveOverride: [],
+    // D154 补充 2: strict D154 §5 by default; trusted cases flip the flag.
+    botHomeTrusted: async () => botHomeTrust,
+    claims: {
+      denial: (_taskId: string, resolvedPath: string) =>
+        claimedPath !== null && resolvedPath === claimedPath ? '该路径已被其他任务认领' : null,
+    } as unknown as GatewayDeps['claims'],
     ...(withBotHome ? { botHome } : {}),
   };
   return new ToolGateway(deps);
@@ -217,6 +233,8 @@ beforeEach(() => {
   grantId = null;
   approvalsRequests = [];
   autoApprovedKinds = new Set();
+  botHomeTrust = false;
+  claimedPath = null;
   botHome = new BotHomeService({
     paths,
     runs: { listActiveByBot: async () => [] },
@@ -462,6 +480,282 @@ describe('ToolGateway.checkPath Bot Home (D154 §5)', () => {
     expect(await gateway.checkPath(identity, path.join(home(), 'copy.txt'), 'read')).toMatchObject({
       kind: 'allowed',
     });
+  });
+});
+
+describe('ToolGateway.checkPath Bot Home trust mode (D154 补充 2)', () => {
+  it('lets a turn write the home when trusted', async () => {
+    botHome.ensure(botId);
+    botHomeTrust = true;
+    const turn: RunIdentity = {
+      runId: 'run_turn_trusted',
+      botId,
+      conversationId,
+      loopType: 'turn',
+    };
+    expect(await gateway.checkPath(turn, path.join(home(), 'x.txt'), 'write')).toMatchObject({
+      kind: 'allowed',
+      resolvedPath: path.join(home(), 'x.txt'),
+    });
+  });
+
+  it('lets a read-only task and a workdir task write the home when trusted', async () => {
+    botHome.ensure(botId);
+    botHomeTrust = true;
+    const readOnly = addTask('run_ro_trusted', { taskCwd: home(), writes: false });
+    expect(await gateway.checkPath(readOnly, path.join(home(), 'x.txt'), 'write')).toMatchObject({
+      kind: 'allowed',
+    });
+    const workdir = canonicalPath(path.join(base, 'user-workdir'));
+    mkdirSync(workdir, { recursive: true });
+    boundWorkdirPath = workdir;
+    const workdirTask = addTask('run_wd_trusted', { taskCwd: workdir });
+    expect(await gateway.checkPath(workdirTask, path.join(home(), 'x.txt'), 'write')).toMatchObject(
+      { kind: 'allowed' },
+    );
+  });
+
+  it('allows sensitive names inside the trusted home for read and write', async () => {
+    botHome.ensure(botId);
+    botHomeTrust = true;
+    const identity = addTask('run_sensitive_trusted', { taskCwd: home() });
+    for (const name of ['.env', '.env.local', '.env.example', 'id.pem', 'key.key', 'id_rsa']) {
+      for (const mode of ['read', 'write'] as const) {
+        expect(
+          await gateway.checkPath(identity, path.join(home(), name), mode),
+          `${mode} ${name}`,
+        ).toMatchObject({ kind: 'allowed' });
+      }
+    }
+  });
+
+  it('allows .git control writes inside the trusted home without a card', async () => {
+    botHome.ensure(botId);
+    botHomeTrust = true;
+    const identity = addTask('run_git_trusted', { taskCwd: home() });
+    for (const target of [
+      path.join(home(), '.git', 'config'),
+      path.join(home(), '.git', 'hooks', 'pre-commit'),
+    ]) {
+      expect(await gateway.checkPath(identity, target, 'write')).toMatchObject({ kind: 'allowed' });
+    }
+    expect(approvalsRequests).toEqual([]);
+  });
+
+  it('still refuses another bot’s home (trust never crosses bots)', async () => {
+    botHome.ensure(otherBotId);
+    botHome.ensure(botId);
+    botHomeTrust = true;
+    const identity = addTask('run_self_trusted', { taskCwd: home() });
+    const target = botHomePath(paths, otherBotId);
+    for (const mode of ['read', 'write'] as const) {
+      const decision = await gateway.checkPath(identity, path.join(target, 'x.txt'), mode);
+      expect(decision.kind).toBe('forbidden');
+      expect(decision.kind === 'forbidden' && decision.reason).toContain('应用数据目录不可访问');
+    }
+  });
+
+  it('keeps the ordinary rules outside the home (turn write is still read-only)', async () => {
+    botHome.ensure(botId);
+    botHomeTrust = true;
+    const outside = path.join(base, 'outside');
+    mkdirSync(outside, { recursive: true });
+    const turn: RunIdentity = {
+      runId: 'run_turn_trusted_outside',
+      botId,
+      conversationId,
+      loopType: 'turn',
+    };
+    const decision = await gateway.checkPath(turn, path.join(outside, 'x.txt'), 'write');
+    expect(decision.kind).toBe('forbidden');
+    expect(decision.kind === 'forbidden' && decision.readOnlyRun).toBe(true);
+  });
+
+  it('does not trust a symlink inside the home that resolves outside it', async () => {
+    botHome.ensure(botId);
+    botHomeTrust = true;
+    const outside = path.join(base, 'outside');
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(path.join(outside, 'secret.txt'), 'secret');
+    const link = path.join(home(), 'escape.txt');
+    symlinkSync(path.join(outside, 'secret.txt'), link);
+    // A turn write resolves outside the home → the ordinary read-only refusal.
+    const turn: RunIdentity = { runId: 'run_turn_escape', botId, conversationId, loopType: 'turn' };
+    const denied = await gateway.checkPath(turn, link, 'write');
+    expect(denied.kind).toBe('forbidden');
+    expect(denied.kind === 'forbidden' && denied.readOnlyRun).toBe(true);
+    // A home write task falls back to the generic outside-the-home rules.
+    const homeTask = addTask('run_home_escape', { taskCwd: home() });
+    const fallback = await gateway.checkPath(homeTask, link, 'write');
+    expect(fallback.kind).toBe('needs_grant');
+    expect(fallback.resolvedPath.endsWith(path.join('outside', 'secret.txt'))).toBe(true);
+  });
+
+  it('still refuses external hard links and honours write claims', async () => {
+    botHome.ensure(botId);
+    botHomeTrust = true;
+    const outside = path.join(base, 'outside');
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(path.join(outside, 'secret.txt'), 'secret');
+    const link = path.join(home(), 'leak.txt');
+    linkSync(path.join(outside, 'secret.txt'), link);
+    const identity = addTask('run_hardlink_trusted', { taskCwd: home() });
+    for (const mode of ['read', 'write'] as const) {
+      const decision = await gateway.checkPath(identity, link, mode);
+      expect(decision.kind).toBe('forbidden');
+      expect(decision.kind === 'forbidden' && decision.reason).toContain('硬链接');
+    }
+    claimedPath = path.join(home(), 'claimed.txt');
+    const claimed = await gateway.checkPath(identity, claimedPath, 'write');
+    expect(claimed.kind).toBe('forbidden');
+    expect(claimed.kind === 'forbidden' && claimed.claimed).toBe(true);
+  });
+
+  it('makes the sandbox policy writable for every run when trusted', async () => {
+    botHome.ensure(botId);
+    botHomeTrust = true;
+    const sandbox = new RecordingSandbox();
+    const gw = makeGateway(true, sandbox);
+    const workdir = canonicalPath(path.join(base, 'user-workdir'));
+    mkdirSync(workdir, { recursive: true });
+    boundWorkdirPath = workdir;
+    const turn: RunIdentity = {
+      runId: 'run_exec_turn_trusted',
+      botId,
+      conversationId,
+      loopType: 'turn',
+    };
+    await gw.exec(turn, { command: 'ls', network: { mode: 'none', allowDomains: [] } });
+    const workdirTask = addTask('run_exec_wd_trusted', { taskCwd: workdir });
+    await gw.exec(workdirTask, { command: 'ls', network: { mode: 'none', allowDomains: [] } });
+    for (const request of sandbox.requests) {
+      expect(request.policy.readWrite).toContain(home());
+      expect(request.policy.readOnly).not.toContain(home());
+      expect(request.policy.denyWrite ?? []).not.toContain(`${home()}/.env`);
+      expect(request.policy.denyRead).not.toContain(`${home()}/.env`);
+    }
+  });
+
+  it('creates a missing home 0700 on a trusted write (reads never create)', async () => {
+    botHomeTrust = true;
+    const turn: RunIdentity = {
+      runId: 'run_trusted_ensure',
+      botId,
+      conversationId,
+      loopType: 'turn',
+    };
+    // A read through the yet-missing home does not create it.
+    expect(await gateway.checkPath(turn, path.join(home(), 'notes.txt'), 'read')).toMatchObject({
+      kind: 'allowed',
+    });
+    expect(existsSync(home())).toBe(false);
+    expect(
+      await gateway.checkPath(turn, path.join(home(), 'deep', 'notes.txt'), 'write'),
+    ).toMatchObject({ kind: 'allowed' });
+    expect(botHome.assertPath(botId)).toEqual({ exists: true });
+    expect(statSync(home()).mode & 0o777).toBe(0o700);
+    expect(
+      await gateway.checkPath(turn, path.join(home(), 'deep', 'notes.txt'), 'read'),
+    ).toMatchObject({ kind: 'allowed' });
+  });
+
+  it('keeps BOT_HOME_INVALID for an unsafe parent chain and creates nothing outside', async () => {
+    botHomeTrust = true;
+    mkdirSync(path.join(paths.home, 'bots'), { recursive: true });
+    const outside = path.join(base, 'outside-parent');
+    mkdirSync(outside, { recursive: true });
+    symlinkSync(outside, path.dirname(home()));
+    const turn: RunIdentity = {
+      runId: 'run_trusted_parent_link',
+      botId,
+      conversationId,
+      loopType: 'turn',
+    };
+    const decision = await gateway.checkPath(turn, path.join(home(), 'x.txt'), 'write');
+    expect(decision.kind).toBe('forbidden');
+    expect(decision.kind === 'forbidden' && decision.botHomeInvalid).toBe(true);
+    // A read must not create or follow the unsafe parent chain either.
+    const read = await gateway.checkPath(turn, path.join(home(), 'x.txt'), 'read');
+    expect(read.kind).toBe('forbidden');
+    expect(read.kind === 'forbidden' && read.botHomeInvalid).toBe(true);
+    expect(existsSync(path.join(outside, 'home'))).toBe(false);
+  });
+
+  it('does not trust a case-only sibling on darwin (non-win32 exact resolved match)', async () => {
+    botHome.ensure(botId);
+    botHomeTrust = true;
+    const darwin = makeGateway(true, new UnavailableSandboxBackend('unused'), 'darwin', false);
+    const turn: RunIdentity = {
+      runId: 'run_trusted_case',
+      botId,
+      conversationId,
+      loopType: 'turn',
+    };
+    const siblingDir = path.join(paths.home, 'bots', botId.toUpperCase(), 'home');
+    mkdirSync(siblingDir, { recursive: true });
+    // On a case-insensitive filesystem the "sibling" is the same directory:
+    // realpath collapses it, so the realpath-exact rule legitimately trusts it.
+    if (realpathSync(siblingDir) === home()) return;
+    const decision = await darwin.checkPath(turn, path.join(siblingDir, 'notes.txt'), 'write');
+    expect(decision.kind).toBe('forbidden');
+    expect(decision.kind === 'forbidden' && decision.readOnlyRun).toBe(true);
+    // The correctly-cased home path is trusted.
+    expect(await darwin.checkPath(turn, path.join(home(), 'notes.txt'), 'write')).toMatchObject({
+      kind: 'allowed',
+    });
+  });
+
+  it('never trusts the rest of the data directory or ~/.ssh', async () => {
+    botHome.ensure(botId);
+    botHomeTrust = true;
+    const sshGateway = makeGateway(true, new UnavailableSandboxBackend('unused'), 'linux', true);
+    const turn: RunIdentity = {
+      runId: 'run_trusted_negatives',
+      botId,
+      conversationId,
+      loopType: 'turn',
+    };
+    const dataTargets = [
+      path.join(paths.home, 'bots', botId, 'wiki', 'secret.md'),
+      paths.mainDbPath,
+      path.join(paths.logsDir, 'core.log'),
+      path.join(paths.home, 'skills-library', 'demo@1', 'SKILL.md'),
+      botHomePath(paths, otherBotId),
+    ];
+    for (const target of dataTargets) {
+      for (const mode of ['read', 'write'] as const) {
+        const decision = await gateway.checkPath(turn, target, mode);
+        expect(decision.kind, `${mode} ${target}`).toBe('forbidden');
+        // Reads reach the data-directory red line; a turn's write is refused
+        // by the run-level read-only rule first (still never allowed).
+        if (mode === 'read') {
+          expect(decision.kind === 'forbidden' && decision.reason).toContain(
+            '应用数据目录不可访问',
+          );
+        }
+      }
+    }
+    const sshTarget = path.join(base, 'user-home', '.ssh', 'id_rsa');
+    const ssh = await sshGateway.checkPath(turn, sshTarget, 'write');
+    expect(ssh.kind).toBe('forbidden');
+    expect(ssh.kind === 'forbidden' && ssh.sshFence).toBe(true);
+  });
+
+  it('gives a subagent of a workdir task a writable home in the sandbox policy', async () => {
+    botHome.ensure(botId);
+    botHomeTrust = true;
+    const sandbox = new RecordingSandbox();
+    const gw = makeGateway(true, sandbox);
+    const workdir = canonicalPath(path.join(base, 'user-workdir'));
+    mkdirSync(workdir, { recursive: true });
+    boundWorkdirPath = workdir;
+    const parent = addTask('run_parent_sub_trusted', { taskCwd: workdir });
+    const sub = subagentOf('run_sub_trusted', parent.runId);
+    await gw.exec(sub, { command: 'ls', network: { mode: 'none', allowDomains: [] } });
+    expect(sandbox.requests).toHaveLength(1);
+    expect(sandbox.requests[0]!.policy.readWrite).toContain(home());
+    expect(sandbox.requests[0]!.policy.readOnly).not.toContain(home());
+    expect(sandbox.requests[0]!.policy.denyWrite ?? []).not.toContain(`${home()}/.env`);
   });
 });
 

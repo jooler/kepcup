@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -10,8 +10,10 @@ import {
   openDirect,
   sendBatch,
   step,
+  viaTask,
   waitFor,
   type CoreHarness,
+  type MockChatRequest,
   type TestStack,
 } from '@kepcup/testkit';
 import { botHomePath, resolvePaths, workspacePathFor } from '../../src/infra/paths.js';
@@ -41,6 +43,9 @@ afterEach(async () => {
 async function start(): Promise<TestStack> {
   const stack = await createTestStack();
   stacks.push(stack);
+  // D154 补充 2: this file pins the strict D154 §5/§6 semantics; trust mode is
+  // covered by its own unit / integration cases.
+  await domain(stack).settings.update({ botHomeTrusted: false });
   return stack;
 }
 
@@ -510,5 +515,72 @@ describe('D154 task cwd semantics', () => {
     // No continuation row was created.
     expect((await tasksOf(stack, conv.id)).map((run) => run.id)).toEqual([legacy.id]);
     expect(existsSync(homeOf(stack, bot.id))).toBe(false);
+  }, 40_000);
+});
+
+describe('D154 补充 2: home trust reaches the real orchestrator prompt', () => {
+  /** OpenAI-compatible mock: the system message is the first system / developer row. */
+  function systemText(request: MockChatRequest): string {
+    const messages = (request.body.messages ?? []) as Array<{ role?: string; content?: unknown }>;
+    const system = messages.find(
+      (message) => message.role === 'system' || message.role === 'developer',
+    );
+    return typeof system?.content === 'string' ? system.content : JSON.stringify(system?.content);
+  }
+
+  it('switches the <bot_home> trust sentence with settings.update (no restart)', async () => {
+    const stack = await start(); // strict: botHomeTrusted=false
+    const bot = await makeBot(stack.core, '信任提示词');
+    const conversation = await openDirect(stack.core, bot.id);
+    stack.llm.script('mock-main', [
+      step().inTurn().replyText('第一轮'),
+      step().inTurn().replyText('第二轮'),
+    ]);
+    await sendBatch(stack.core, conversation.id, ['第一句']);
+    await waitFor(async () => (stack.llm.requests().length >= 1 ? true : null));
+
+    await domain(stack).settings.update({ botHomeTrusted: true });
+    await sendBatch(stack.core, conversation.id, ['第二句']);
+    await waitFor(async () => (stack.llm.requests().length >= 2 ? true : null));
+
+    const requests = stack.llm.requests();
+    expect(requests).toHaveLength(2);
+    const strict = systemText(requests[0]!);
+    const trusted = systemText(requests[1]!);
+    expect(strict).toContain('<bot_home>\n');
+    expect(strict).not.toContain('用户已允许你在自己的文件夹内自由操作');
+    // The strict turn / task rules are present before the switch.
+    expect(strict).toContain('写 home 必须用 cwd: "home" 的任务');
+    expect(trusted).toContain('用户已允许你在自己的文件夹内自由操作');
+    expect(trusted).toContain('你的 Bot 文件夹（home）默认可写');
+    expect(trusted).not.toContain('写 home 必须用 cwd: "home" 的任务（任务启动即持 home 写租约）');
+  }, 40_000);
+
+  it('a real write tool in a workdir task creates a runtime-new bot home 0700 when trusted', async () => {
+    const stack = await start(); // strict by default; this case opts into trust
+    const bot = await makeBot(stack.core, '信任真实写入');
+    const conversation = await openDirect(stack.core, bot.id);
+    const workdir = await bindWorkdir(stack, conversation.id);
+    await domain(stack).settings.update({ botHomeTrusted: true });
+    const home = homeOf(stack, bot.id);
+    const target = path.join(home, 'sub', 'note.txt');
+    expect(existsSync(home)).toBe(false);
+    stack.llm.script(
+      'mock-main',
+      viaTask({
+        writes: true,
+        taskSteps: [
+          step().inTask().replyToolCall('write', { path: target, content: 'trusted' }),
+          step().inTask().replyText('已完成'),
+        ],
+      }),
+    );
+    await sendBatch(stack.core, conversation.id, ['把结果写进你的文件夹']);
+    await waitFor(async () => (existsSync(target) ? true : null));
+    expect(readFileSync(target, 'utf8')).toBe('trusted');
+    expect(statSync(home).mode & 0o777).toBe(0o700);
+    // The task itself ran in the bound workdir, not home — the write created home.
+    const [task] = await tasksOf(stack, conversation.id);
+    expect(realpathSync(task!.taskCwd!)).toBe(realpathSync(workdir));
   }, 40_000);
 });

@@ -41,12 +41,15 @@ export interface PolicyInput {
   network: SandboxNetworkPolicy;
   /**
    * D154: the executing bot's Bot Home (`bots/{id}/home`). The caller passes
-   * the canonical path — the policy never derives it. `writable` is true only
-   * for a write task whose cwd is the home (and a run that is not read-only);
-   * every other run sees the home read-only. The home is added to the policy
+   * the canonical path — the policy never derives it. `writable` is true for
+   * a write task whose cwd is the home (and a run that is not read-only) or
+   * whenever `trusted` is set; every other run sees the home read-only.
+   * D154 补充 2: `trusted` (the global `botHomeTrusted` setting, default on)
+   * makes the home read-write for every run — turns and read-only tasks
+   * included — and skips its protect globs. The home is added to the policy
    * only when the directory already exists (the caller creates it lazily).
    */
-  botHome?: { path: string; writable: boolean };
+  botHome?: { path: string; writable: boolean; trusted?: boolean };
   /** Active grants of the executing bot in the current conversation (P03). */
   grants?: Grant[];
   /** The conversation's bound workdir (P04). */
@@ -110,7 +113,8 @@ export interface PolicyInput {
  * `cwd:'home'` write task, read-only for every other run — and re-applies
  * the default protect-name globs to reads and to writes where the backend
  * can express them (macOS srt; see the Bot Home block below for the Linux /
- * mount-backend limits).
+ * mount-backend limits). D154 补充 2: a trusted home is read-write for every
+ * run and carries no protect globs.
  */
 export function buildSandboxPolicy(input: PolicyInput): SandboxPolicy {
   const { platform, paths, workspacePath, network } = input;
@@ -276,13 +280,15 @@ export function buildSandboxPolicy(input: PolicyInput): SandboxPolicy {
 
   // D154: the Bot Home. A `cwd:'home'` write task (and only such a task) gets
   // the home read-write; conversation turns, workdir / workspace tasks and
-  // read-only runs get it read-only. The home lives under the denied data
-  // home; the allow entry above re-opens exactly this subtree (srt's read
-  // model is deny-then-allow, last match wins) while every other bot's home
-  // stays behind the `paths.home` red line below.
+  // read-only runs get it read-only. D154 补充 2 (trusted): every run gets it
+  // read-write and the protect globs are skipped. The home lives under the
+  // denied data home; the allow entry above re-opens exactly this subtree
+  // (srt's read model is deny-then-allow, last match wins) while every other
+  // bot's home stays behind the `paths.home` red line below.
   let botHomeDenyWrite: string[] = [];
   if (botHome !== null) {
-    const writableHome = !readOnlyRun && botHome.writable;
+    const trustedHome = botHome.trusted === true;
+    const writableHome = trustedHome || (!readOnlyRun && botHome.writable);
     pushUnique(writableHome ? readWrite : readOnly, botHome.path);
     // Defensive: a deny entry equal to or below the home would cancel the
     // allow above. `paths.home` is an ANCESTOR (kept — it is the data-home
@@ -304,9 +310,13 @@ export function buildSandboxPolicy(input: PolicyInput): SandboxPolicy {
     // Unlike the workdir there is NO `.env.example` template re-open — an
     // explicit D154 decision: templates are not a credential exception
     // inside the Bot Home (bots use non-sensitive names or the keystore).
-    const protectGlobs = botHomeProtectGlobs(botHome.path);
-    for (const glob of protectGlobs) pushUnique(denyRead, glob);
-    botHomeDenyWrite = protectGlobs;
+    // D154 补充 2: a trusted home skips these globs entirely (reads and
+    // writes) — the user opted into free operation inside the home.
+    if (!trustedHome) {
+      const protectGlobs = botHomeProtectGlobs(botHome.path);
+      for (const glob of protectGlobs) pushUnique(denyRead, glob);
+      botHomeDenyWrite = protectGlobs;
+    }
   }
 
   const env: Record<string, string> = {

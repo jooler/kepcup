@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -48,7 +48,11 @@ function homeOf(core: CoreHarness, botId: string): string {
  * test's `TaskClaimRegistry` (start.ts keeps the instance private; the class
  * and every code path through it are the same).
  */
-function gatewayOf(core: CoreHarness, claims: TaskClaimRegistry): ToolGateway {
+function gatewayOf(
+  core: CoreHarness,
+  claims: TaskClaimRegistry,
+  trusted: () => Promise<boolean> = async () => false,
+): ToolGateway {
   const services = core.services;
   const d = domain(core);
   return new ToolGateway({
@@ -63,6 +67,9 @@ function gatewayOf(core: CoreHarness, claims: TaskClaimRegistry): ToolGateway {
     unattended: d.unattended,
     workdirs: services.workdirRuntime!,
     botHome: services.botHome!,
+    // D154 补充 2: this file pins the strict D154 §5/§6.3 semantics by
+    // default; the trust case passes the live settings getter.
+    botHomeTrusted: trusted,
     claims,
   });
 }
@@ -272,7 +279,126 @@ describe('Bot Home claim scope', () => {
 
     // The other bot's home is a different claim root and a different identity:
     // its write is not refused by this bot's claim.
-    expect(await gateway.checkPath(otherTask.identity, path.join(otherHome, 'x.txt'), 'write'))
-      .toMatchObject({ kind: 'allowed' });
+    expect(
+      await gateway.checkPath(otherTask.identity, path.join(otherHome, 'x.txt'), 'write'),
+    ).toMatchObject({ kind: 'allowed' });
+  }, 30_000);
+});
+
+describe('Bot Home trust mode through the real settings (D154 补充 2)', () => {
+  it('a turn can write its home while the default setting is on and loses it when switched off', async () => {
+    const { core, bot, conversation, home } = await setup();
+    const claims = new TaskClaimRegistry();
+    const gateway = gatewayOf(core, claims, async () => {
+      return (await domain(core).settings.get()).botHomeTrusted === true;
+    });
+    const turn: RunIdentity = {
+      runId: 'run_trusted_turn',
+      botId: bot.id,
+      conversationId: conversation.id,
+      loopType: 'turn',
+    };
+    // Settings default is on (no explicit update in setup).
+    expect((await domain(core).settings.get()).botHomeTrusted).toBe(true);
+    expect(await gateway.checkPath(turn, path.join(home, 'notes.md'), 'write')).toMatchObject({
+      kind: 'allowed',
+    });
+    // Sensitive names are part of the trust.
+    expect(await gateway.checkPath(turn, path.join(home, '.env'), 'write')).toMatchObject({
+      kind: 'allowed',
+    });
+    // The switch takes effect on the next check (no restart).
+    await domain(core).settings.update({ botHomeTrusted: false });
+    const denied = await gateway.checkPath(turn, path.join(home, 'notes.md'), 'write');
+    expect(denied.kind).toBe('forbidden');
+    expect(denied.kind === 'forbidden' && denied.botHomeReadOnly).toBe(true);
+  }, 30_000);
+
+  it('a trusted turn write creates a runtime-new bot’s home 0700 (read never creates)', async () => {
+    const stack = await createTestStack();
+    stacks.push(stack);
+    const { core } = stack;
+    const bot = await makeBot(core, '运行时新建');
+    const conversation = await openDirect(core, bot.id);
+    const missingHome = homeOf(core, bot.id);
+    expect(existsSync(missingHome)).toBe(false);
+    const gateway = gatewayOf(core, new TaskClaimRegistry(), async () => {
+      return (await domain(core).settings.get()).botHomeTrusted === true;
+    });
+    const turn: RunIdentity = {
+      runId: 'run_trusted_new_bot',
+      botId: bot.id,
+      conversationId: conversation.id,
+      loopType: 'turn',
+    };
+    expect((await domain(core).settings.get()).botHomeTrusted).toBe(true);
+    // A read must not create the home.
+    expect(await gateway.checkPath(turn, path.join(missingHome, 'notes.md'), 'read')).toMatchObject(
+      {
+        kind: 'allowed',
+      },
+    );
+    expect(existsSync(missingHome)).toBe(false);
+    expect(
+      await gateway.checkPath(turn, path.join(missingHome, 'deep', 'notes.md'), 'write'),
+    ).toMatchObject({ kind: 'allowed' });
+    expect(existsSync(missingHome)).toBe(true);
+    expect(statSync(missingHome).mode & 0o777).toBe(0o700);
+  }, 30_000);
+
+  it('a trusted turn write is last-writer-wins; home tasks still honour claims', async () => {
+    const { core, bot, conversation, home } = await setup();
+    const claims = new TaskClaimRegistry();
+    const gateway = gatewayOf(core, claims, async () => {
+      return (await domain(core).settings.get()).botHomeTrusted === true;
+    });
+    const taskA = await createHomeTask(core, bot.id, conversation.id, home, '任务 A');
+    const taskB = await createHomeTask(core, bot.id, conversation.id, home, '任务 B');
+    const file = path.join(home, 'shared.txt');
+    await gateway.noteFileWritten(taskA.identity, file);
+    expect(claims.entryOf(taskA.run.id)?.paths).toEqual(['shared.txt']);
+
+    // D154 补充 2 (P1-3): a trusted turn holds no home lease / claim — its
+    // write is allowed even when a task claimed the same path (last writer
+    // wins, same level as shell writes).
+    const turn: RunIdentity = {
+      runId: 'run_trusted_claim_turn',
+      botId: bot.id,
+      conversationId: conversation.id,
+      loopType: 'turn',
+    };
+    expect(await gateway.checkPath(turn, file, 'write')).toMatchObject({ kind: 'allowed' });
+
+    // Tasks still enforce claims among themselves.
+    const denied = await gateway.checkPath(taskB.identity, file, 'write');
+    expect(denied.kind).toBe('forbidden');
+    expect(denied.kind === 'forbidden' && denied.claimed).toBe(true);
+    expect(await gateway.checkPath(taskA.identity, file, 'write')).toMatchObject({
+      kind: 'allowed',
+    });
+
+    // A read-only home task (`writes:false`, cwd=home) is a trust-added writer
+    // too: no home lease / claim, so last-writer-wins applies to it as well.
+    const runs = domain(core).runs;
+    const readOnlyRun = await runs.create({
+      botId: bot.id,
+      conversationId: conversation.id,
+      loopType: 'task',
+      triggerReason: null,
+      triggerMessageIds: [],
+      taskTitle: '只读 home 任务',
+      taskWrites: false,
+      taskCwd: home,
+    });
+    await runs.update(readOnlyRun.id, { status: 'running' });
+    const readOnlyIdentity: RunIdentity = {
+      runId: readOnlyRun.id,
+      botId: bot.id,
+      conversationId: conversation.id,
+      loopType: 'task',
+    };
+    expect(await gateway.checkPath(readOnlyIdentity, file, 'write')).toMatchObject({
+      kind: 'allowed',
+    });
   }, 30_000);
 });

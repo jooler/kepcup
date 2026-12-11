@@ -1493,6 +1493,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
 
     // --- domain services ---------------------------------------------------
     const settings = new SettingsService(mainDb, clock, logger);
+    // D154 补充 2「Bot Home 信任模式」：网关 / 审批 / ACP 权限桥共用同一个读取
+    // 口（全局设置，默认开启）；每次现读，用户在设置里改完即刻生效。
+    const botHomeTrusted = async () => (await settings.get()).botHomeTrusted === true;
     const secrets = new SecretsService({ db: mainDb, masterKey, clock, logger });
     // Warm the redaction cache so run-step payloads are scrubbed from boot.
     for (const name of await secrets.names()) await secrets.getValue(name);
@@ -1875,6 +1878,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // floor resolves the run's owning task through workdirRuntime, which is
       // constructed below — the closure binds lazily.
       owningTask: (identity) => workdirRuntime.owningTask(identity),
+      // D154 补充 2: trusted home exemption of the unattended / bypass floor.
+      botHomeTrusted,
       secrets,
       permissionMode,
       publish: (event, payload) => events.emit(event as never, payload as never),
@@ -2209,6 +2214,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // D154: Bot Home path guard (structurally typed; the gateway does not
       // import the domain service).
       botHome,
+      // D154 补充 2: home trust mode (read only for paths inside the home).
+      botHomeTrusted,
       environment: {
         toolchainPathPrefix: async (platform) => environment.toolchainPathPrefix(platform),
         toolchainsRoot: () => paths.toolchainsDir,
@@ -2416,6 +2423,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // P2 注入模型：外部 Agent 的技能目录同样按有效启用集过滤（与 <skills> 段同源）。
       skillDirs: async (botId, conversationId) =>
         skills.readableDirs(botId, await effectivePluginSetFor(botId, conversationId)),
+      // D154 补充 2: home trust mode (writes / command exemptions).
+      botHomeTrusted,
       redact: (text) => secrets.redact(text),
       // D75 审查 M2: the bound workdir when this run does not hold its lease.
       unleasedWorkdir: async (identity) => {
