@@ -209,6 +209,45 @@ export interface GitExemptionContext {
   timeoutMs?: number;
 }
 
+
+/**
+ * A `.git` file (`gitdir: <path>`) can point git at another repository.
+ * `git rev-parse` is the primary check, but a pointer written with Windows
+ * separators, or a rev-parse result that names the `.git` file itself, can
+ * hide that target. Read the pointer directly. `undefined` = no gitfile on
+ * the way up; `null` = a gitfile we cannot parse (fail closed).
+ */
+function gitfilePointerTarget(cwd: string, platform: string): string | null | undefined {
+  let current = path.resolve(cwd);
+  for (;;) {
+    const dotGit = path.join(current, '.git');
+    try {
+      const st = statSync(dotGit);
+      if (st.isFile()) {
+        let text: string;
+        try {
+          text = readFileSync(dotGit, 'utf8');
+        } catch {
+          return null;
+        }
+        const match = /^gitdir:\s*(.+)$/m.exec(text);
+        if (match === null) return null;
+        let target = (match[1] ?? '').trim();
+        if (target.length === 0) return null;
+        // Git for Windows accepts `\` in the pointer and normalizes it to `/`.
+        if (platform === 'win32') target = target.replaceAll('\\', '/');
+        return path.resolve(current, target);
+      }
+      if (st.isDirectory()) return undefined;
+    } catch {
+      // No `.git` here; keep walking toward the filesystem root.
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return undefined;
+    current = parent;
+  }
+}
+
 /**
  * Why an allowlisted git command may not run without a card in `cwd` (null =
  * fine). Resolves git from the cleaned PATH; asks git for the repository it
@@ -222,13 +261,27 @@ export async function gitExemptionRisk(ctx: GitExemptionContext): Promise<string
   if (git === null) return '在清理后的 PATH 上找不到 git，白名单 git 命令不豁免';
   const opts = { cwd: ctx.cwd, env: ctx.env, timeoutMs };
 
+  const pointer = gitfilePointerTarget(ctx.cwd, ctx.platform);
+  if (pointer === null) {
+    return '无法读取 .git 指针文件，白名单 git 命令不豁免';
+  }
+  if (pointer !== undefined && !(await ctx.isReadable(pointer))) {
+    return `git 会读取可访问范围之外的仓库（${pointer}），白名单 git 命令不豁免`;
+  }
+
   const dirs = await runBounded(git, ['rev-parse', '--absolute-git-dir', '--git-common-dir'], opts);
   if (dirs.error !== undefined)
     return `无法确认 git 仓库位置（${dirs.error}），白名单 git 命令不豁免`;
   if (dirs.status !== 0) {
     // Not inside a repository: git reads no repository (commands like
     // `git diff --no-index a b` only read their path arguments, checked already).
-    if (/not a git repository/i.test(dirs.stderr)) return null;
+    if (/not a git repository/i.test(dirs.stderr)) {
+      // A `.git` pointer file that git did not resolve is not "no repository".
+      if (pointer !== undefined) {
+        return '无法确认 .git 指针指向的仓库，白名单 git 命令不豁免';
+      }
+      return null;
+    }
     return `无法确认 git 仓库位置（rev-parse 退出码 ${String(dirs.status)}），白名单 git 命令不豁免`;
   }
   const [gitDirLine, commonLine] = dirs.stdout.split(/\r?\n/);

@@ -1072,8 +1072,11 @@ describe('confirm mode / unsandboxed floor and the Bot Home (D154 §5.3)', () =>
     botHome.ensure(botId);
     const gw = makeGateway(true, undefined, confirmPlatform); // sandbox unavailable -> confirm mode
     const identity = addTask('run_confirm_home', { taskCwd: home() });
+    // Windows confirm-mode analysis treats `>` as a structure it cannot check,
+    // so a redirect always asks. `pwd` itself stays confined; read its stdout.
+    const windows = process.platform === 'win32';
     const result = await gw.exec(identity, {
-      command: `pwd > ${path.join(home(), 'cwd.txt')}`,
+      command: windows ? 'pwd' : `pwd > ${path.join(home(), 'cwd.txt')}`,
       network: { mode: 'none', allowDomains: [] },
     });
     expect(result.policyApplied).toBe(false);
@@ -1081,7 +1084,7 @@ describe('confirm mode / unsandboxed floor and the Bot Home (D154 §5.3)', () =>
     expect(approvalsRequests).toEqual([]);
     // Windows PowerShell `pwd` prints a table (Path / ---- / path), and the
     // temp dir may be the 8.3 short name while `pwd` prints the long name.
-    const written = readFileSync(path.join(home(), 'cwd.txt'));
+    const written = windows ? Buffer.from(result.stdout, 'utf8') : readFileSync(path.join(home(), 'cwd.txt'));
     let text = written.toString('utf8');
     if (written.includes(0) || (written.length >= 2 && written[0] === 0xff && written[1] === 0xfe)) {
       text = written.toString('utf16le');
