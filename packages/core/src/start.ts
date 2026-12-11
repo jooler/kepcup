@@ -1504,7 +1504,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
 
     // 新建 Bot 恒内置任务引擎（跟随应用默认 settings.defaultTaskAgentId，2026-11
     // 修订）：没有「没有主模型时套用外部 Agent」的回退。
-    const bots = new BotsService(mainDb, clock);
+    const bots = new BotsService(mainDb, clock, logger);
     lookupDirectBot = async (botId) => bots.get(botId);
     const avatars = new BotAvatarService({ paths, clock, bots });
     const userProfileAvatars = new UserProfileAvatarService({ paths, clock, settings });
@@ -1645,6 +1645,19 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // D154 Bot Home: filesystem owner of `bots/{botId}/home/`. Constructed as
     // soon as runs / audit exist (gateway + approvals + Phase-4 RPC consume it).
     const botHome = new BotHomeService({ paths, runs, audit, clock });
+    // D154 补充 3: a newly created Bot owns its home immediately (0700 + parent
+    // guard). A hook failure must not fail `bots.create`; the startup backfill
+    // below still covers anything created before this hook was attached.
+    bots.attachBotCreatedHook((bot) => {
+      try {
+        botHome.ensure(bot.id);
+      } catch (error) {
+        logger.warn(
+          { botId: bot.id, error: error instanceof Error ? error.message : String(error) },
+          'bot home creation on bot create failed',
+        );
+      }
+    });
     // D73 runtime auth: McpService ← registry (OAuth server tokens), interactive flows → registry.
     const appRuntime = createAppRuntime({ apps, mcp, secrets, audit, logger, clock, events });
     // D73 P1: tool-definition lock for every MCP server + persistent app-tool grants. The lock

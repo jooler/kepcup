@@ -9,7 +9,7 @@ import { rmHomeTolerant } from './helpers/home-cleanup';
 
 /**
  * D154 Bot 详情「文件夹」tab：
- * - 新 Bot 的 home 不存在：路径 / 空状态 / 打开目录（桌面，不实际点击）；
+ * - 新 Bot 创建即有空 home：路径 / 空状态 / 打开目录（桌面，不实际点击）；
  * - 外部写入文件后刷新：摘要占用、文件数与顶层条目；
  * - 清空：二次确认（不影响工作目录 / 对话 / 记忆）→ RPC 清空 → 列表回到空态；
  * - 非私聊（项目组）：右栏不存在，便签 / 文件夹 tab 都不渲染。
@@ -122,7 +122,7 @@ test('bot folder tab shows path / empty state, entries after refresh, and clears
     await expect(filesTab).toHaveAttribute('aria-selected', 'true');
 
     await expect(page.locator('[data-testid="bot-home-tab"]')).toBeVisible();
-    // 读取不创建目录：新 Bot 的 home 不存在，tab 仍显示推导出的完整路径。
+    // D154 补充 3：新 Bot 创建即有空 home，tab 显示推导出的完整路径与空状态。
     await expect(page.locator('[data-testid="bot-home-path"]')).toContainText(`bots/${botId}/home`);
     await expect(page.locator('[data-testid="bot-home-empty"]')).toBeVisible();
     // 桌面端点提供「打开目录」；不实际点击（会拉起系统文件管理器）。

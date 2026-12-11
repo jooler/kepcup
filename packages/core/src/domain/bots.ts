@@ -23,6 +23,7 @@ import {
 import type { Database } from '../data/types.js';
 import { isUniqueViolation } from '../data/sql-errors.js';
 import type { Clock } from '../infra/clock.js';
+import type { CoreLogger } from '../infra/logger.js';
 import type { PluginDirectory } from './projects.js';
 
 /** 对话式新建（setup interview）期间 bots.setup_state 的唯一取值。 */
@@ -152,10 +153,21 @@ export class BotsService {
   #leadProjectGuard: LeadProjectGuard | null = null;
   /** P2 注入模型：start.ts 在插件账本构造后接入；未接入时 `setPluginIds` 只能清空。 */
   #pluginDirectory: PluginDirectory | null = null;
+  /**
+   * D154 补充 3: a create hook (start.ts attaches the Bot Home `ensure`). It
+   * runs after the row is committed and must not throw: `create` wraps it in
+   * try/catch and warns, so a hook failure never fails creation. The hook
+   * assumes the Bot row is COMMITTED — every current caller runs `create`
+   * outside a transaction. If a future caller wraps it in one, it must run
+   * the hook after commit (or remove the created home on rollback).
+   */
+  #botCreated: ((bot: Bot) => void) | null = null;
 
   constructor(
     private readonly db: Database,
     private readonly clock: Clock,
+    /** Optional warn sink for hook failures (start.ts passes the core logger). */
+    private readonly logger?: Pick<CoreLogger, 'warn'>,
   ) {}
 
   /** D73：接入连接目录，`create` / `update` / `grantConnection` 据此校验授权。 */
@@ -171,6 +183,16 @@ export class BotsService {
   /** P2 注入模型：接入插件目录（`PluginStore`），`setPluginIds` 校验 pluginIds 均已安装。 */
   attachPluginDirectory(directory: PluginDirectory): void {
     this.#pluginDirectory = directory;
+  }
+
+  /**
+   * D154 补充 3: attach the post-create hook (Bot Home `ensure`). Called once
+   * per created Bot after the row is read back. The hook assumes the row is
+   * committed (current callers do not wrap `create` in a transaction); a
+   * thrown error is caught and warned here, never failing creation.
+   */
+  attachBotCreatedHook(hook: (bot: Bot) => void): void {
+    this.#botCreated = hook;
   }
 
   /**
@@ -433,7 +455,19 @@ export class BotsService {
       }
       throw error;
     }
-    return await this.getOrThrow(id);
+    const bot = await this.getOrThrow(id);
+    // D154 补充 3: create the home immediately. The Bot row is committed here
+    // (no current caller wraps `create` in a transaction); a hook failure is
+    // warned and swallowed so it never fails creation.
+    try {
+      this.#botCreated?.(bot);
+    } catch (error) {
+      this.logger?.warn(
+        { botId: bot.id, error: error instanceof Error ? error.message : String(error) },
+        'bot created hook failed',
+      );
+    }
+    return bot;
   }
 
   /** The active butler (D70), or null before it has been ensured. */

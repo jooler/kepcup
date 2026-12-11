@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -321,6 +321,9 @@ describe('Bot Home trust mode through the real settings (D154 补充 2)', () => 
     const bot = await makeBot(core, '运行时新建');
     const conversation = await openDirect(core, bot.id);
     const missingHome = homeOf(core, bot.id);
+    // Bot creation ensures the home; remove it to exercise read-never-create
+    // and the trusted ensure-on-write fallback.
+    rmSync(missingHome, { recursive: true, force: true });
     expect(existsSync(missingHome)).toBe(false);
     const gateway = gatewayOf(core, new TaskClaimRegistry(), async () => {
       return (await domain(core).settings.get()).botHomeTrusted === true;

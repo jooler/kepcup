@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -68,14 +68,24 @@ async function callInfo(botId: string): Promise<BotHomeInfo> {
 }
 
 describe('bots.home.info (D154 §5.2)', () => {
-  it('reports an absent home as exists:false and never creates the directory', async () => {
+  it('reports the empty home created with the bot; info never creates an absent one', async () => {
     const bot = await makeBot(core(), '小文件夹');
     const home = homeOf(bot.id);
-
-    const info = await callInfo(bot.id);
+    // D154 补充 3: creating the Bot ensures the home immediately (0700, empty).
+    expect(existsSync(home)).toBe(true);
+    if (process.platform !== 'win32') expect(statSync(home).mode & 0o777).toBe(0o700);
+    expect(readdirSync(home)).toEqual([]);
+    let info = await callInfo(bot.id);
     expect(info.path).toBe(home);
-    expect(info.exists).toBe(false);
+    expect(info.exists).toBe(true);
     expect(info.bytes).toBe(0);
+    expect(info.files).toBe(0);
+    expect(info.entries).toEqual([]);
+
+    // `info` still never creates: an absent home (manual removal) stays absent.
+    rmSync(home, { recursive: true, force: true });
+    info = await callInfo(bot.id);
+    expect(info.exists).toBe(false);
     expect(info.files).toBe(0);
     expect(info.entries).toEqual([]);
     expect(existsSync(home)).toBe(false);
@@ -161,6 +171,8 @@ describe('bots.home.clear (D154 §5.2)', () => {
   it('is a no-op for an absent home and does not create it', async () => {
     const bot = await makeBot(core(), '小文件夹');
     const home = homeOf(bot.id);
+    // Creating the bot ensures the home; remove it to exercise "absent".
+    rmSync(home, { recursive: true, force: true });
 
     const cleared = (await core().rpc.call('bots.home.clear', {
       id: bot.id,
@@ -224,6 +236,8 @@ describe('bots.deletionPreview home occupancy (D154 §9)', () => {
 
   it('degrades an absent home to 0 / 0 / true', async () => {
     const bot = await makeBot(core(), '小文件夹');
+    // Creating the bot ensures the home; remove it to exercise "absent".
+    rmSync(homeOf(bot.id), { recursive: true, force: true });
     const preview = (await core().rpc.call('bots.deletionPreview', { id: bot.id })) as {
       homeBytes: number;
       homeFiles: number;

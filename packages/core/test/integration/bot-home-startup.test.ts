@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -14,8 +22,9 @@ import { botHomePath, resolvePaths } from '../../src/infra/paths.js';
  * (docs/design/67-bot-home.md §4 / §12-1).
  *
  * A restart ensures a home for every active bot: the existing one keeps its
- * contents, the missing one is created (0700). Runtime bots still get theirs
- * lazily from the first `cwd: 'home'` task.
+ * contents, the missing one is created (0700). Since D154 补充 3 a new Bot's
+ * home is created at `bots.create`; this test simulates legacy Bots without a
+ * home (the backfill path) by removing the directories before the restart.
  */
 
 const SENTINEL = 'bot-home-startup-sentinel';
@@ -61,6 +70,10 @@ describe('Bot Home startup backfill (D154 §4)', () => {
     const paths = resolvePaths(home);
     const bot1Home = botHomePath(paths, bot1.id);
     const bot2Home = botHomePath(paths, bot2.id);
+    // D154 补充 3 creates the home at bot creation; remove both to model
+    // pre-existing (legacy) Bots that never had one.
+    rmSync(bot1Home, { recursive: true, force: true });
+    rmSync(bot2Home, { recursive: true, force: true });
     expect(existsSync(bot1Home)).toBe(false);
     expect(existsSync(bot2Home)).toBe(false);
 
@@ -102,6 +115,8 @@ describe('Bot Home startup backfill (D154 §4)', () => {
     // directory lives in lifecycle and is covered elsewhere). `listActive`
     // excludes it, so the restart backfill must not create a home for it.
     await first.services.domain!.bots.markDeleted(bot.id);
+    // Model a legacy tombstone without a home (creation normally ensures one).
+    rmSync(botHomePath(resolvePaths(home), bot.id), { recursive: true, force: true });
     await close(first);
 
     const botHome = botHomePath(resolvePaths(home), bot.id);

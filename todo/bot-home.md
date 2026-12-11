@@ -606,6 +606,21 @@ export function botHomePath(paths: AppPaths, botId: string): string {
 - 全量：`pnpm test` 1147 文件 / 13167 例，13012 passed / 154 skipped / 1 failed——唯一失败为闭源 `team-server` 的 `policy.test.ts`（缺 `bots.home.info` / `bots.home.clear` 归类，用户接受的私有仓遗留）；公开包 1140 文件全绿。
 - 遗留：见下「后续小项」。零迁移、无新 RPC。
 
+**补充 3：新建 Bot 创建即有 home（2026-12-11）**
+
+- 状态：完成（2026-12-11）
+- 需求：新建的 Bot 应处于完整正确状态；home 不再等首次写入 / 任务或下次启动。
+- 实现：
+  - `packages/core/src/domain/bots.ts`：`BotsService` 新增 `#botCreated: ((bot: Bot) => void) | null` 与 `attachBotCreatedHook(hook)`；`create()` 在 `getOrThrow(id)` 后调用钩子，并在 `BotsService` 内 try/catch + 可选 logger warn（钩子异常不影响创建）。所有建 Bot 路径（RPC / 模板导入 / 管家提议 / 移交新建 / `ensureButler`）都经 `BotsService.create`，因此都覆盖。钩子假设 Bot 行已提交——当前调用方都不把 `create` 放进事务；未来若支持事务，须在提交后调用钩子或在回滚时清理 home。
+  - `packages/core/src/start.ts`：`botHome` 构造后 `bots.attachBotCreatedHook((bot) => { try { botHome.ensure(bot.id); } catch (error) { logger.warn(..., 'bot home creation on bot create failed'); } })`。启动 backfill 保留，覆盖钩子 attach 前创建的 Bot 与历史无 home 的旧 Bot；任务启动 / 信任写入 / 显式 `ensureBotHome` 仍是兜底。
+- 测试：
+  - `bot-home-rpc.test.ts`：新 Bot 创建后 home 立即存在、0700、空；`bots.home.info` 返回 `exists:true` / 0 文件；手工删除 home 后 `info` 仍不创建（保留 info 不创建语义）。`clear` 的 absent-home no-op 与删除预览的 absent 降级改为手工删除 home 后验证。
+  - `task-bot-home.test.ts`：首个用例改为「Bot 创建即有空 home；对话轮 / info 不写入；cwd=home 任务以它执行」；legacy retry 用例改断言 home 仍为空；trusted 首次写入用例先手工删除 home，继续覆盖网关 ensure 兜底。
+  - `bot-home-startup.test.ts`：重启前手工删除新建 Bot 的 home，继续验证「旧 Bot 无 home → 重启补齐」；已删除占位 Bot 同样先删除 home 再重启，验证不补齐。
+  - `bot-home-lifecycle.test.ts` 模板 / 移交断言按「空 home」语义仍通过；e2e `apps/desktop/test/e2e/bot-home.spec.ts` 注释更新为「创建即有空 home」，空状态断言保留。
+- 文档：design 67 §4 / §12-1 改为「Bot 创建时 ensure（0700）；启动补齐 / 任务启动 / 信任写入为兜底」；本小节；PROGRESS D154 段末一句。
+- 全量复核（本改动后）：`pnpm test` 1147 文件 / 13167 例，13012 passed / 154 skipped / 1 failed——仍仅闭源 `team-server` 的 `policy.test.ts`（既有遗留）；公开包 1140 文件全绿。
+
 **后续小项（未完，不阻塞）**：1) 跨 run 的 trust 缓存（目前同一 run 已用一份 settings 快照，跨 run 仍每次现读；home 路径外不读设置）；2) strict 黄金文案快照（现有断言覆盖关键句与逐字节关键段，但未做整段 golden）；3) 真实 `start.ts` 装配下的 gateway–approvals–ACP 端到端（当前 gateway 用真实 services + 生产 `ToolGateway`、审批 / ACP 用各自单测与真实 settings getter；`createCoreServices` 未公开 gateway 实例）。
 
 ## 7. 已知风险与实施注意

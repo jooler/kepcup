@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -114,20 +122,23 @@ function modeOf(target: string): number {
 }
 
 describe('D154 task cwd semantics', () => {
-  it('对话轮 / info 不创建 home；首个 cwd=home 的任务创建 0700，视图 cwdKind=home', async () => {
+  it('Bot 创建即有空 home；对话轮 / info 不写入；cwd=home 任务以它执行，视图 cwdKind=home', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const bot = await makeBot(core, '小文件夹');
     const conv = await openDirect(core, bot.id);
     const home = homeOf(stack, bot.id);
-    expect(existsSync(home)).toBe(false);
+    // D154 补充 3: creating the Bot ensures the home immediately (0700, empty).
+    expect(existsSync(home)).toBe(true);
+    if (process.platform !== 'win32') expect(modeOf(home)).toBe(0o700);
+    expect(readdirSync(home)).toEqual([]);
 
     llm.script('mock-main', [
       step().inTurn().replyText('TURN-OK'),
       step().inTask().replyText('RESULT 读 home'),
       step().inTurn().replyText('RELAY 读 home'),
     ]);
-    // A plain turn reads nothing in the home and must not create it.
+    // A plain turn reads nothing in the home and must not write it.
     await sendBatch(core, conv.id, ['只是聊聊']);
     await waitFor(
       async () =>
@@ -138,9 +149,10 @@ describe('D154 task cwd semantics', () => {
           : null,
       { label: 'turn reply' },
     );
-    expect(existsSync(home)).toBe(false);
-    expect(core.services.botHome!.info(bot.id).exists).toBe(false);
-    expect(existsSync(home)).toBe(false);
+    expect(existsSync(home)).toBe(true);
+    expect(readdirSync(home)).toEqual([]);
+    expect(core.services.botHome!.info(bot.id).exists).toBe(true);
+    expect(core.services.botHome!.info(bot.id).files).toBe(0);
 
     const started = await host(stack).start(turnIdentity(bot.id, conv.id, 'run_bh_read'), {
       title: '读 home',
@@ -512,9 +524,9 @@ describe('D154 task cwd semantics', () => {
         '后台任务原有的工作目录不是 Bot 文件夹或 workspace，无法重试',
       ),
     });
-    // No continuation row was created.
+    // No continuation row was created; the bot's (creation-time) home stays empty.
     expect((await tasksOf(stack, conv.id)).map((run) => run.id)).toEqual([legacy.id]);
-    expect(existsSync(homeOf(stack, bot.id))).toBe(false);
+    expect(readdirSync(homeOf(stack, bot.id))).toEqual([]);
   }, 40_000);
 });
 
@@ -564,6 +576,9 @@ describe('D154 补充 2: home trust reaches the real orchestrator prompt', () =>
     await domain(stack).settings.update({ botHomeTrusted: true });
     const home = homeOf(stack, bot.id);
     const target = path.join(home, 'sub', 'note.txt');
+    // Bot creation ensures the home; remove it so the trusted write exercises
+    // the gateway's ensure-on-write fallback.
+    rmSync(home, { recursive: true, force: true });
     expect(existsSync(home)).toBe(false);
     stack.llm.script(
       'mock-main',
