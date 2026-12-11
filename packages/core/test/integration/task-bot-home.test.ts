@@ -593,7 +593,7 @@ describe('D154 补充 2: home trust reaches the real orchestrator prompt', () =>
     await sendBatch(stack.core, conversation.id, ['把结果写进你的文件夹']);
     await waitFor(async () => (existsSync(target) ? true : null));
     expect(readFileSync(target, 'utf8')).toBe('trusted');
-    expect(statSync(home).mode & 0o777).toBe(0o700);
+    if (process.platform !== 'win32') expect(statSync(home).mode & 0o777).toBe(0o700);
     // The task itself ran in the bound workdir, not home — the write created home.
     const [task] = await tasksOf(stack, conversation.id);
     expect(realpathSync(task!.taskCwd!)).toBe(realpathSync(workdir));

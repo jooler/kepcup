@@ -1335,7 +1335,7 @@ describe('Bot Home access (D154 §5.3, Phase 2B)', () => {
       {
         toolCallId: 'cmd-ws-home',
         kind: 'execute',
-        rawInput: { command: `cat ${path.join(home, 'notes.md')}` },
+        rawInput: { command: `cat ${path.join(home, 'notes.md').replaceAll('\\', '/')}` },
       },
       workspace,
       'workspace',
@@ -1365,7 +1365,7 @@ describe('Bot Home access (D154 §5.3, Phase 2B)', () => {
       {
         toolCallId: 'cmd-workdir-home',
         kind: 'execute',
-        rawInput: { command: `cat ${path.join(home, 'notes.md')}` },
+        rawInput: { command: `cat ${path.join(home, 'notes.md').replaceAll('\\', '/')}` },
       },
       workdir,
       'workspace',
@@ -1493,7 +1493,7 @@ describe('Bot Home access (D154 §5.3, Phase 2B)', () => {
       {
         toolCallId: 'cmd-trusted-home-arg',
         kind: 'execute',
-        rawInput: { command: `cat ${path.join(home, 'notes.md')}` },
+        rawInput: { command: `cat ${path.join(home, 'notes.md').replaceAll('\\', '/')}` },
       },
       workdir,
       'workspace',
@@ -1585,7 +1585,7 @@ describe('Bot Home access (D154 §5.3, Phase 2B)', () => {
       );
       expect(verdict.decision).toBe('allowed');
       expect(requested).toEqual([]);
-      expect(statSync(home).mode & 0o777).toBe(0o700);
+      if (process.platform !== 'win32') expect(statSync(home).mode & 0o777).toBe(0o700);
     } finally {
       rmSync(home, { recursive: true, force: true });
       mkdirSync(home, { recursive: true });

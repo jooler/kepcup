@@ -175,7 +175,7 @@ describe('prompt cache: one run sends a byte-stable prefix', () => {
     // D154: the bot folder is a stable path in the system prompt — no entries,
     // so it cannot break the prefix within a run.
     expect(systems[0]).toContain('<bot_home>');
-    expect(systems[0]).toContain('/home');
+    expect(systems[0]!.replaceAll('\\', '/')).toContain('/home');
     const homeStart = systems[0]!.indexOf('<bot_home>\n');
     const homeEnd = systems[0]!.indexOf('</bot_home>', homeStart);
     expect(systems[0]!.slice(homeStart, homeEnd)).not.toContain('顶层内容');

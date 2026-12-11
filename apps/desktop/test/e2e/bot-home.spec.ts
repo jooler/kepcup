@@ -123,7 +123,9 @@ test('bot folder tab shows path / empty state, entries after refresh, and clears
 
     await expect(page.locator('[data-testid="bot-home-tab"]')).toBeVisible();
     // D154 补充 3：新 Bot 创建即有空 home，tab 显示推导出的完整路径与空状态。
-    await expect(page.locator('[data-testid="bot-home-path"]')).toContainText(`bots/${botId}/home`);
+    await expect(page.locator('[data-testid="bot-home-path"]')).toContainText(
+      new RegExp(`bots[/\\\\]${botId}[/\\\\]home`),
+    );
     await expect(page.locator('[data-testid="bot-home-empty"]')).toBeVisible();
     // 桌面端点提供「打开目录」；不实际点击（会拉起系统文件管理器）。
     await expect(page.locator('[data-testid="bot-home-open"]')).toBeVisible();

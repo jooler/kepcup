@@ -252,7 +252,12 @@ describe('WSL backend — mount plan', () => {
   const registration: MountRegistration = {
     registeredWindowsPaths: async () => [paths.home],
   };
-  const options = { cwd: workspace, registration, homeDir: path.dirname(paths.home) };
+  const options = {
+    cwd: workspace,
+    registration,
+    homeDir: path.dirname(paths.home),
+    skipReadOnlyRoots: readOnlyRoots(process.platform),
+  };
 
   it('WSL: plans the home bind rw for a writable home task', async () => {
     const policy = buildSandboxPolicy(input({ botHome: { path: botHome, writable: true } }));

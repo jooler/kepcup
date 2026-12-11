@@ -205,8 +205,9 @@ describe('unattended data-directory floor and the Bot Home (D154 §5.3)', () => 
 
   // --- D154 补充 2: trust mode ------------------------------------------
   it('trusted: auto-approves an unattended command touching the home from any cwd', async () => {
-    const workdir = path.join(dir, 'user-workdir-trusted');
-    mkdirSync(workdir, { recursive: true });
+    // Outside the app data directory: a bare command name resolves against cwd,
+    // and a cwd inside the data directory is itself a data-directory hit.
+    const workdir = mkdtempSync(path.join(tmpdir(), 'user-workdir-trusted-'));
     const scoped = await services(() => workdir, true);
     const homeForBot = botHomePath(resolvePaths(dir), scoped.bot.id);
     mkdirSync(homeForBot, { recursive: true });
@@ -245,8 +246,7 @@ describe('unattended data-directory floor and the Bot Home (D154 §5.3)', () => 
   });
 
   it('does not exempt a missing home until it exists (trusted)', async () => {
-    const workdir = path.join(dir, 'user-workdir-missing-home');
-    mkdirSync(workdir, { recursive: true });
+    const workdir = mkdtempSync(path.join(tmpdir(), 'user-workdir-missing-home-'));
     const scoped = await services(() => workdir, true);
     const homeForBot = botHomePath(resolvePaths(dir), scoped.bot.id);
     const command = {

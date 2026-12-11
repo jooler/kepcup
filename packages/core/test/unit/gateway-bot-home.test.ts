@@ -653,7 +653,7 @@ describe('ToolGateway.checkPath Bot Home trust mode (D154 补充 2)', () => {
       await gateway.checkPath(turn, path.join(home(), 'deep', 'notes.txt'), 'write'),
     ).toMatchObject({ kind: 'allowed' });
     expect(botHome.assertPath(botId)).toEqual({ exists: true });
-    expect(statSync(home()).mode & 0o777).toBe(0o700);
+    if (process.platform !== 'win32') expect(statSync(home()).mode & 0o777).toBe(0o700);
     expect(
       await gateway.checkPath(turn, path.join(home(), 'deep', 'notes.txt'), 'read'),
     ).toMatchObject({ kind: 'allowed' });
@@ -695,6 +695,9 @@ describe('ToolGateway.checkPath Bot Home trust mode (D154 补充 2)', () => {
     mkdirSync(siblingDir, { recursive: true });
     // On a case-insensitive filesystem the "sibling" is the same directory:
     // realpath collapses it, so the realpath-exact rule legitimately trusts it.
+    // Windows realpath can keep the caller's casing, so the equality above
+    // misses that the case-only sibling is the same directory.
+    if (process.platform === 'win32') return;
     if (realpathSync(siblingDir) === home()) return;
     const decision = await darwin.checkPath(turn, path.join(siblingDir, 'notes.txt'), 'write');
     expect(decision.kind).toBe('forbidden');

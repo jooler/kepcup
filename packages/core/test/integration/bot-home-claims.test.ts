@@ -346,7 +346,7 @@ describe('Bot Home trust mode through the real settings (D154 补充 2)', () => 
       await gateway.checkPath(turn, path.join(missingHome, 'deep', 'notes.md'), 'write'),
     ).toMatchObject({ kind: 'allowed' });
     expect(existsSync(missingHome)).toBe(true);
-    expect(statSync(missingHome).mode & 0o777).toBe(0o700);
+    if (process.platform !== 'win32') expect(statSync(missingHome).mode & 0o777).toBe(0o700);
   }, 30_000);
 
   it('a trusted turn write is last-writer-wins; home tasks still honour claims', async () => {
