@@ -2659,3 +2659,13 @@ T0–T10（P0 / P1 / P2）全部完成后的收口阶段：本文档代理负责
 **遗留**：闭源团队服务器的 method-policy 未改（用户明确不在公开仓处理）——`bots.home.info` 应按可见性只读放行、`bots.home.clear` 应归 `bot-edit`；其 policy 测试与 typecheck 均确定性失败（缺这两个方法的归类），按用户决定在私有仓跟进。公开 CI 不含 team，不影响公开验收；全量两次结果与 `ssh-broker` 偶发复核见上。
 
 **补充：启动补齐（2026-12-11）**：产品负责人要求所有 Bot 都要有自己的 home、缺少时启动自动补齐。`BotHomeService.backfill` 在 `createCoreServices` 的 `services.executorsArmed = true` 之前对 `bots.listActive()` 的每个 Bot 幂等补齐（缺少创建 0700，已存在保持内容与权限不变；单个 Bot 失败逐条 warn、不跟随符号链接、不阻塞启动；不写审计）。路径仍用 `botHomePath`，不搬迁旧 workspace 内容；运行时新建 Bot 仍按首个 home 任务懒创建，对话轮 / `bots.home.info` 不创建。路径守卫补充：`ensure` 在 `mkdir` 前逐级 `lstat` `bots/`、`bots/{botId}/`，任一级是符号链接或非目录即 `BOT_HOME_INVALID`，在创建任何东西之前拒绝；create 后的 `assertPath` 是 TOCTOU 兜底。定向测试 5 文件 / 65 例通过（unit 新增 backfill 6 例与父链守卫 3 例、integration 新增启动补齐 / deleted 占位 2 例），`pnpm --filter @kepcup/core typecheck`、改动文件 eslint / prettier 通过。
+
+## Pi 1.8.0 → 1.9.1 升级（2026-12-11，分支 feat/bot-home）
+
+- **依赖**：`packages/core` 四个 `@earendil-works/pi-*` 与 `packages/app-validator` 的 `pi-mcp` 统一 1.8.0 → 1.9.1；`pi-codemode` / `pi-telemetry` / `pi-tui` / `pi-schema` 随动 1.9.1，lock 无 1.8.0 残留，`pnpm why @earendil-works/pi-mcp` 单实例。undici override 8.12.4 继续收敛；lock 内 `minimatch` 顺带从 11.0.5 收敛到 11.0.9（glob 的依赖范围，含安全修复）。`pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude` 由 pnpm 安装时自动追加 `1.9.1`（保留 1.6.1 旧条目）。
+- **静态兼容**：1.8.0 / 1.9.1 tarball `.d.ts` 对照——`pi-agent-core` 公开声明逐字节未变；`pi-ai` / `pi-coding-agent` / `pi-mcp` 只有新增（模型 `rank` / `label`、`google-interactions` / `google-ai-ultra` API、`SystemPromptModel`、`isMcpInputSchemaDeclarable`、`getAllTools` 的 `outputSchema`、codemode `api()` 文案），无删除或签名变更；宿主类型无需适配。
+- **行为变化与适配（codemode 清单移位）**：1.9 把「脚本可调用的工具」从 codemode 工具描述移到系统提示的 `codemode` 段，`codemode.inlineBudget` 缺省 3000 → 0。KepCup 的 forced prompt 会整段替换 pi 的结构化提示并丢弃 sections，能力面工具名因此对模型不可见。适配：`run-context` 扩展移到 extensions 末尾（codemode 之后），把 `systemPromptOptions.sections` 按 pi 的包裹格式折进冻结提示；引擎显式传 `inlineBudget: 3000` 保留 1.8 的工具名内联口径。`capability-mounting-tasks` 的断言随之从工具声明改到系统提示。其余 1.9 行为对宿主无回归：forced prompt 不使用 pi 新增的 `model` 段，1.9.1 的 MCP 关闭超时 / stdio 进程树清理只作用于 pi 自己的 MCP 扩展（连接层仍是 `McpService`）。
+- **非升级相关的既有断言**：`external-agent-p3` / `external-agent-tasks` 的只读档断言受分支上未提交的 D154「home 信任模式」影响（信任缺省开，只读任务写 home 被放行）；按该补充的既定做法在 fixture 显式 `botHomeTrusted: false` 恢复严格语义，不是本次升级回归。
+- **验证**：core / app-validator typecheck 0 error；定向回归两轮（pi-engine / codemode / MCP loop / 能力挂载 / 外部智能体 / 系统提示 / 压缩 / 子代理）共 23 文件 / 199 例 + 修复后 7 文件 / 60 例全部通过；改动文件 eslint 通过。全量 `pnpm test` 见下。
+
+**全量**：`pnpm test` 1147 文件 / 13159 例：13004 passed / 154 skipped / 1 failed。唯一失败为闭源 `team-server` 的 `policy.test.ts`（缺 `bots.home.info` / `bots.home.clear` 归类，D154 起用户接受的私有仓遗留，非本次升级回归）；公开包 1140 文件全部通过。`@kepcup/core` / `@kepcup/app-validator` build 与 typecheck 通过。

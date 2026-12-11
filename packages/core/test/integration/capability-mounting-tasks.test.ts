@@ -206,13 +206,15 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
 
     const request = llm.requestsFor('mock-main').find(isTaskRequest('TASK-A'))!;
     const tools = toolsOf(request);
-    expect(tools).toContain('mcp_alpha_read_a');
-    expect(tools).toContain('mcp_alpha_write_a');
     expect(tools).not.toContain('mcp_beta_');
     // beta is ready but undeclared → reachable through the pair.
     expect(tools).toContain('capability_search');
     expect(tools).toContain('capability_call');
     const system = systemOf(request);
+    // 任务面的能力工具 exposure=codemode（D145 M3），不占工具声明；pi 1.9 起
+    // 脚本可调用清单在系统提示的 `codemode` 段（此前内联在工具描述里）。
+    expect(system).toContain('mcp_alpha_read_a');
+    expect(system).toContain('mcp_alpha_write_a');
     expect(system).toContain('mcp:alpha');
     expect(system).toContain('mcp:beta');
     expect(system).toContain('本任务已挂上：mcp:alpha（工具名以 mcp_alpha_ 开头）');
@@ -356,9 +358,9 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
       'mcp:alpha',
       'mcp:beta',
     ]);
-    const tools = toolsOf(llm.requestsFor('mock-main').find(isTaskRequest('TASK-C2'))!);
-    expect(tools).toContain('mcp_alpha_read_a');
-    expect(tools).toContain('mcp_beta_read_b');
+    const system = systemOf(llm.requestsFor('mock-main').find(isTaskRequest('TASK-C2'))!);
+    expect(system).toContain('mcp_alpha_read_a');
+    expect(system).toContain('mcp_beta_read_b');
   }, 40_000);
 
   it('a queued task no longer mounts a capability the bot dropped while it waited', async () => {
@@ -429,7 +431,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
     const request = llm.requestsFor('mock-main').find(isTaskRequest('TASK-Q2'))!;
     const tools = toolsOf(request);
     expect(tools).not.toContain('mcp_alpha_');
-    expect(tools).toContain('mcp_beta_read_b');
+    expect(systemOf(request)).toContain('mcp_beta_read_b');
     expect(systemOf(request)).not.toContain('mcp:alpha');
   }, 40_000);
 
@@ -458,7 +460,7 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
     expect((await runsOf(stack).getOrThrow(retried.id)).taskCapabilities).toEqual(['mcp:beta']);
     expect((await briefOf(stack, retried.id)).capabilities).toEqual(['mcp:beta']);
     const requests = llm.requestsFor('mock-main').filter(isTaskRequest('TASK-R'));
-    expect(toolsOf(requests.at(-1)!)).toContain('mcp_beta_read_b');
+    expect(systemOf(requests.at(-1)!)).toContain('mcp_beta_read_b');
   }, 40_000);
 
   describe('retry after connect-app (D91 follow-up): the newly connected capability is declared', () => {
@@ -501,8 +503,8 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
       ]);
       expect((await briefOf(stack, retried.id)).capabilities).toEqual(['mcp:alpha', 'mcp:beta']);
       const last = llm.requestsFor('mock-main').filter(isTaskRequest('TASK-C1')).at(-1)!;
-      expect(toolsOf(last)).toContain('mcp_alpha_read_a');
-      expect(toolsOf(last)).toContain('mcp_beta_read_b');
+      expect(systemOf(last)).toContain('mcp_alpha_read_a');
+      expect(systemOf(last)).toContain('mcp_beta_read_b');
     }, 40_000);
 
     it('a task that declared nothing gets just the connected one; a catalog target maps to app:{slug}', async () => {
@@ -653,8 +655,9 @@ describe('D91 P1: tasks mount only the capabilities they declare', () => {
       (s) => s.type === 'tool_result' && s.payload['toolName'] === 'capability_call',
     );
     expect(call?.payload['ok']).toBe(true);
-    // The task itself holds the declared write tool.
-    expect(toolsOf(llm.requestsFor('mock-main').find(isTaskRequest('TASK-S'))!)).toContain(
+    // The task itself holds the declared write tool (codemode exposure: named in
+    // the system prompt's `codemode` section, not in the tool declarations).
+    expect(systemOf(llm.requestsFor('mock-main').find(isTaskRequest('TASK-S'))!)).toContain(
       'mcp_alpha_write_a',
     );
   }, 60_000);
