@@ -10,7 +10,7 @@ import {
   waitForRun,
   type TestStack,
 } from '@kepcup/testkit';
-import { resolvePaths, workspacePathFor } from '../../src/infra/paths.js';
+import { botHomePath, resolvePaths, workspacePathFor } from '../../src/infra/paths.js';
 
 /**
  * D93 P3 集成：内置任务读到超长文件时，模型只收到落盘摘要；任务结算后
@@ -35,9 +35,12 @@ describe('task tool output spill (D93 P3)', () => {
     const bot = await makeBot(core, '落盘测试');
     const conv = await openDirect(core, bot.id);
     const workspace = workspacePathFor(resolvePaths(core.services.paths.home), bot.id, conv.id);
-    mkdirSync(workspace, { recursive: true });
+    // D154: no bound workdir → the task defaults to the bot's home. The spill
+    // directory itself stays under the conversation workspace.
+    const home = botHomePath(resolvePaths(core.services.paths.home), bot.id);
+    mkdirSync(home, { recursive: true });
     const big = `${'A'.repeat(20_000)}\nBIG-MIDDLE\n${'A'.repeat(20_000)}\nEND\n`;
-    writeFileSync(path.join(workspace, 'big.txt'), big);
+    writeFileSync(path.join(home, 'big.txt'), big);
 
     llm.script(
       'mock-main',
@@ -70,8 +73,10 @@ describe('task tool output spill (D93 P3)', () => {
     expect(content).toMatch(/共 \d{5} 字符/);
     expect(content).not.toContain('BIG-MIDDLE');
 
-    // The run settled: its spill directory is gone (the workspace itself stays).
+    // The run settled: its spill directory is gone; only the spill area lives
+    // in the workspace — the task's own file stays in the home.
     expect(existsSync(path.join(workspace, '.tool-output', run.id))).toBe(false);
-    expect(existsSync(path.join(workspace, 'big.txt'))).toBe(true);
+    expect(existsSync(path.join(home, 'big.txt'))).toBe(true);
+    expect(existsSync(path.join(workspace, 'big.txt'))).toBe(false);
   }, 180_000);
 });

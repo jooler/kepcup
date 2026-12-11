@@ -10,7 +10,7 @@ import {
   waitForRun,
   type TestStack,
 } from '@kepcup/testkit';
-import { resolvePaths, workspacePathFor } from '../../src/infra/paths.js';
+import { botHomePath, resolvePaths } from '../../src/infra/paths.js';
 
 const stacks: TestStack[] = [];
 
@@ -23,9 +23,10 @@ async function prepare(budget: number) {
   stacks.push(stack);
   const bot = await makeBot(stack.core, '预算测试');
   const conv = await openDirect(stack.core, bot.id);
-  const workspace = workspacePathFor(resolvePaths(stack.core.services.paths.home), bot.id, conv.id);
-  mkdirSync(workspace, { recursive: true });
-  writeFileSync(path.join(workspace, 'a.txt'), 'a\n');
+  // D154: no bound workdir → the task defaults to the bot's home.
+  const home = botHomePath(resolvePaths(stack.core.services.paths.home), bot.id);
+  mkdirSync(home, { recursive: true });
+  writeFileSync(path.join(home, 'a.txt'), 'a\n');
   const settings = stack.core.services.domain!.settings;
   await settings.update({
     taskLoop: { ...(await settings.get()).taskLoop, tokenSoftBudget: budget },

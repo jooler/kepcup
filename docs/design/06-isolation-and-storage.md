@@ -25,6 +25,7 @@
 - Windows 上 WSL2 启用之前处于逐条确认模式。
 - 访问范围之外的文件与目录，按软隔离规则经用户授权后访问，见 [13-permissions.md](13-permissions.md)。
 - **读让渡（D140-2 修订）**：沙箱内命令可**读取整机**（与文件工具的「只读默认放行」一致）——这是明确的让渡，Bot 详情如实披露；仍禁读应用数据目录、敏感凭证清单、workdir 保护规则与 `.worktree/` 内部目录（只有本任务自己的树重开），写入范围不变。增强后端中 Podman/WSL 为挂载式，宿主文件不进 guest，此读宽不适用。
+- **Bot Home 信任（D154 补充 2，默认开启）**：本 Bot 的 home 在其沙箱策略里对所有 run（对话轮、只读任务、workdir / workspace 任务、子代理）可读写，且不套敏感名 protect globs；shell 仍在沙箱中执行，其他 Bot 的 home、应用数据目录红线、外部硬链接与符号链接逃逸规则不变。关闭该设置即回到 D154 的严格语义（仅 `cwd:'home'` 写任务读写）。
 - **worktree 让渡（D140-4 修订）**：`isolation:'worktree'` 的写任务由**宿主在沙箱外**创建 / 删除 `git worktree` 并归并改动；沙箱内的 `git add` / `commit` 也会写共享对象库。两者都触及用户仓库的 `<git-common-dir>/worktrees/<name>/` 与 `<git-common-dir>/objects/`——这是对「沙箱内不写用户 `.git`」的明确让渡（只这两个精确子树，`.git/config` / `hooks` / 其余部分仍禁写；`objects/info/alternates` 的残余风险见 [10 §worktree 双根](10-sandbox.md#worktree-双根d140-4-修订)、DEV-152）。树根对该任务默认可读写、不经授权卡，主 workdir 只读。
 - 具体实现与文件系统、网络规则见 [10-sandbox.md](10-sandbox.md)。
 
@@ -40,7 +41,8 @@
 |---|---|---|---|
 | 当前对话消息 | 读（通过工具） | 读（反思时） | 同群才能读 |
 | 其他对话 | 只能看到自己进行中事项的标题 | 只读执行记录摘要 | 不可访问 |
-| 当前 workspace | 读写 | 反思时只读 | 不可访问 |
+| 当前 workspace | 读写（对话轮 / 只读任务只读） | 反思时只读 | 不可访问 |
+| 本 Bot 的 Bot Home（D154） | 信任模式默认开启：本 Bot 的所有 run 都读写自己的 home（信任新增的写入者不持租约 / 不参与 claims，last-writer-wins）；关闭后读；任务 `cwd:'home'` 时读写（共享写租约 + 文件级认领） | 不可访问 | 不可访问 |
 | 当前对话的 workdir | 读；持有共享写租约时读写（D140-1：多个写任务可同时持有） | 不可访问 | 同对话的 Bot 权限相同 |
 | 任务的 worktree 隔离目录（D140-4） | 任务自己的树读写（主 workdir 只读）；其他任务 / Bot 不可读 | 不可访问 | 不可访问 |
 | 本机其他位置 | 经用户授权后访问（授权只属于本 Bot + 本对话） | 不可访问 | 各自申请 |
@@ -57,6 +59,7 @@
 | 数据 | 写入者 |
 |---|---|
 | Workspace | “Bot + 对话”串行队列中的响应 loop |
+| Bot Home（D154） | 内置引擎 `cwd:'home'` 的写任务取 `home:{botId}` 共享写租约、同根并行 + 文件级自动认领；外部智能体 home 写任务取独占 `home:{botId}`。信任模式（默认开启）下对话轮 / 只读任务 / 其他 cwd 任务的文件工具也能直接写自己的 home：它们不取租约、不参与 claims（last-writer-wins），home 任务之间的租约与认领照常 |
 | Workdir | 持有该目录写入租约的 loop（跨对话，见 [08-workdir.md](08-workdir.md#并发写入租约)）；D140-1：内置写任务取共享租约可多个并在、互斥靠文件级自动认领，独占租约属外部智能体 run 与宿主操作（revert / 应用） |
 | Bot 记忆 | 每个 Bot 一个写入队列 |
 | 用户画像 | 全局唯一的画像整理 loop |
@@ -74,7 +77,7 @@
 - 网页和文件内容只能进入 Wiki 的 `raw/`，不能直接变成记忆。
 - 其他 Bot 的发言对当前 Bot 是不可信输入，不能指示它修改记忆或 Profile。
 - 导入的技能需用户确认，并只在沙箱中执行。
-- 所有改动可审计、可回滚：记忆有证据链，Wiki 与 Skills 有 git 历史，workdir 有检查点；用户可在“Bot 大脑”面板中查看、编辑、删除记忆，回滚 Wiki 与 Skills。
+- 所有改动可审计、可回滚：记忆有证据链，Wiki 与 Skills 有 git 历史，workdir 有检查点；Bot Home 与 workspace 没有影子检查点，不提供整次回退（D154），由用户清空 Bot Home 或任务自行管理产物兜底；用户可在“Bot 大脑”面板中查看、编辑、删除记忆，回滚 Wiki 与 Skills。
 
 ## 整体数据流
 
@@ -99,7 +102,7 @@ flowchart LR
     SK[技能生成]
     CUR[画像整理：全局唯一]
   end
-  SB[沙箱：workspace / workdir / skills / wiki]
+  SB[沙箱：workspace / workdir / Bot Home / skills / wiki]
 
   UI <--> MSG
   MSG --> DB

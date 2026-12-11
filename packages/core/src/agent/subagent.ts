@@ -150,15 +150,30 @@ const COMPRESSOR_SYSTEM_PROMPT = [
 export function buildSubagentSystemPrompt(input: {
   botName: string;
   workspacePath: string | null;
-  workdirPath: string | null;
+  /** D154: the parent run's execution root (task cwd; turns: workdir, else workspace). */
+  taskCwd: string | null;
+  /** D154: what `taskCwd` is — the home label no longer claims read-only (trust mode). */
+  cwdKind: 'workdir' | 'home' | 'workspace';
   timeZone: string;
   now: Date;
 }): string {
   const workspaceLines: string[] = [];
-  if (input.workspacePath !== null)
+  // A workspace-root sub run would otherwise name the same path twice (once
+  // as "workspace（可读写）" and once as the execution root); merge to one line.
+  const rootIsWorkspace = input.cwdKind === 'workspace' && input.taskCwd === input.workspacePath;
+  if (input.workspacePath !== null && !rootIsWorkspace) {
     workspaceLines.push(`workspace（可读写）：${input.workspacePath}`);
-  if (input.workdirPath !== null) {
-    workspaceLines.push(`当前 workdir（只读研究，命令以它为工作目录）：${input.workdirPath}`);
+  }
+  if (input.taskCwd !== null) {
+    const label =
+      input.cwdKind === 'home'
+        ? 'Bot 文件夹（研究任务）'
+        : input.cwdKind === 'workdir'
+          ? '用户工作目录'
+          : '对话临时区';
+    workspaceLines.push(
+      `本次任务执行根（只读研究，命令以它为工作目录）：${input.taskCwd}（${label}）`,
+    );
   }
   return [
     `你是 Bot「${input.botName}」的研究子代理，正在替它完成一次委派任务。你不与用户对话：不发送消息、不进入聊天记录，只有你的结论会被转达给主 Bot。当前时间 ${input.now.toISOString().replace('T', ' ').slice(0, 19)}（${input.timeZone}）。`,

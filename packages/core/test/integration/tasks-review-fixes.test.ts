@@ -266,6 +266,7 @@ describe('H2: write lease × scheduler slot never deadlock', () => {
       instruction: 'TASK-CQ',
       sourceMessageIds: [],
       writes: true,
+      cwd: 'workspace',
     });
     const workspaceKey = `ws:${bot.id}:${conv.id}`;
     const runtime = core.services.workdirRuntime!;

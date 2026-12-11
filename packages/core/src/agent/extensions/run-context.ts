@@ -47,10 +47,23 @@ export function runContextExtension(wiring: KepcupRunWiring): InlineExtension {
     factory: (pi) => {
       let frozenSystemPrompt: string | null = null;
 
-      pi.on('before_agent_start', async () => {
+      pi.on('before_agent_start', async (event) => {
         if (frozenSystemPrompt === null) {
           try {
             frozenSystemPrompt = await wiring.spec.buildSystemPrompt();
+            // pi 1.9 起扩展把「脚本可调用的工具」放进系统提示的 `codemode` 段
+            // （此前内联在 codemode 工具描述里）。本扩展返回整段 forced prompt，
+            // pi 会用它替换掉整个结构化提示、丢弃 sections，所以这里把扩展
+            // 贡献的段按 pi 的包裹格式补到冻结提示末尾。本扩展注册在 codemode
+            // 扩展之后（pi-engine 的 extensions 顺序），能读到它已写入的段；
+            // 每 run 只构建一次，段内容在 run 内稳定（按 exposure 生成）。
+            for (const [name, content] of Object.entries(
+              event.systemPromptOptions.sections ?? {},
+            )) {
+              if (name !== 'preamble' && content.trim().length > 0) {
+                frozenSystemPrompt += `\n\n<${name}>\n${content}\n</${name}>`;
+              }
+            }
           } catch (error) {
             // Never cache a failed build: the run cannot send a request now, and
             // settling failed here beats silently continuing on pi's own prompt

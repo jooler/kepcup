@@ -69,6 +69,9 @@ async function startWithFakeAgent(script: FakeAgentScript) {
   stacks.push(stack);
   await stack.core.rpc.call('settings.update', {
     agents: { fake: { enabled: true } },
+    // D154 补充 2 的 home 信任缺省开；这些用例断言的是各档位的既有严格语义
+    // （home 写仍按档位拒绝），显式关闭后逐字节恢复。
+    botHomeTrusted: false,
   });
   return { ...stack, dir, record: () => readFakeAgentRecord(recordFile) };
 }

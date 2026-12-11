@@ -99,6 +99,13 @@ export const ERROR_CODES = [
   'WORKTREE_APPLY_CONFLICT',
   /** 任务没有 worktree（isolation 非 worktree）或 worktree 已被回收。 */
   'WORKTREE_NOT_AVAILABLE',
+  // Bot Home (D154, docs/design/67-bot-home.md §3.5)
+  /** A run that is not a `cwd:'home'` write task tried to write the Bot Home. */
+  'BOT_HOME_READ_ONLY',
+  /** Clearing the Bot Home while a non-terminal `cwd:'home'` task still uses it. */
+  'BOT_HOME_BUSY',
+  /** The home path is a symlink or its realpath is not exactly `bots/{id}/home`. */
+  'BOT_HOME_INVALID',
   /**
    * 污点期外网被切断（D140-3）：工具结果用（对应 `request_network`），提示模型先申请
    * 网络授权再重试。

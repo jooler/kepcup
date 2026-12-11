@@ -8,6 +8,7 @@
 
 - 单聊：一个 Bot 的单聊只有一个对话，按对话绑路径天然与 Bot 一一对应。
 - 项目组：建项目组是为了一个共同的目标，一个项目组对应一个工作路径；组内**所有成员 Bot** 都能读到沟通消息列表、都以该目录为默认工作目录，授权随成员关系自动成立，无需逐个授权。
+- **D154 补充**：workdir 是**用户的事务目录**，绑定在对话上；Bot 自己还有一个跨对话持久的 **Bot Home**（`bots/{id}/home/`，见 [67](67-bot-home.md)）。没有 workdir 时任务默认在 Bot Home 执行；绑定 workdir 后用户任务默认 workdir，Bot Home 仍可读，任务可显式 `cwd:'home'`；后台写任务即使绑定 workdir 也默认 Bot Home。访谈里的目录问题问的是 workdir，不是 Bot Home。
 
 这一模型自 P04 起就是现状（`conversations.workdir_id`，0038 前为 `project_id`）。项目组创建时不收集工作目录（保持点选即建），建好后在项目详情页「概览」绑定；新成员加入已绑目录的项目组时，沟通里落系统消息告知获得读写权限（见 [08-workdir.md](08-workdir.md)）。
 

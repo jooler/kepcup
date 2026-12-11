@@ -2,12 +2,12 @@
 
 ## 概念
 
-- 工作目录（workdir）是用户选择的一个本地目录，是**用户的工作空间**。Bot 在其中拥有完整的代码编辑能力。它与任务的执行根目录（`cwd`，任务派出时确定，缺省即绑定的工作目录）是两个概念：workdir 是对话绑定的共享目录，cwd 是单次任务的执行根（D140-4：worktree 任务取隔离树为 cwd，见下文「worktree 隔离」）。
+- 工作目录（workdir）是用户选择的一个本地目录，是**用户的工作空间**。Bot 在其中拥有完整的代码编辑能力。它与任务的执行根目录（`cwd`，任务派出时确定：绑定且可用的 workdir → workdir；否则 → Bot Home；后台写任务 → Bot Home）是两个概念：workdir 是对话绑定的共享目录，cwd 是单次任务的执行根（D140-4：worktree 任务取隔离树为 cwd，见下文「worktree 隔离」）。
 - 工作目录绑定到对话：项目组在项目详情页「概览」的工作目录选择器（单聊在右栏「配置」tab）中选择一个本地目录。一个对话同一时间最多绑定一个工作目录。
 - 选定后，项目组的**所有成员**（或单聊的 Bot）都有该目录的读写权限；授权随成员关系自动成立，无需逐个授权。
 - 新成员加入已绑定工作目录的项目组时，沟通里落一条系统消息「{name} 已加入项目组，获得工作目录「{label}」的读写权限」（沿用「工作目录已切换」的先例）。
-- 用户要求 Bot 处理文件时，默认目录就是工作目录。
-- Bot 的 workspace 仍然存在，退回为 Bot 私人的草稿区（临时脚本、中间产物），与工作目录区分。
+- 用户要求 Bot 处理文件时，默认目录就是工作目录（有绑定且可用时）；没有绑定时，任务默认在 Bot Home（D154）；后台写任务即使绑定了 workdir 也默认 Bot Home（见 [67 §6.1](67-bot-home.md#61-start_taskcwd)）。
+- **D154 三层目录**：Bot 自己的文件在 **Bot Home**（`bots/{id}/home/`，跨对话持久，见 [67](67-bot-home.md)）；对话级临时产物在 **workspace**（`bots/{id}/workspaces/{conversationId}/`，随对话删除）；workdir 是用户的事务目录。绑定 workdir 后，用户任务默认在 workdir，Bot Home 仍可读，任务可显式 `cwd:'home'` 在自己的文件夹里写。三者互不替代。
 
 ## 实体
 
@@ -42,13 +42,13 @@ Conversation
 - git 状态（如果是 git 仓库）
 - 根目录的 `AGENTS.md` / `CLAUDE.md` 内容（与 Claude Code、Codex 的约定一致）
 
-Bot 的文件工具以该工作目录为默认工作目录。
+对话绑定且可用时，对话轮与按普通默认派出（非后台写）的任务以该工作目录为相对路径基准；任务显式指定 `cwd` 或后台写任务缺省 home 时，以任务 cwd（workdir / home / workspace）为准（D154）。
 
 ## 权限与保护
 
 - 沙箱中工作目录的挂载方式见 [10-sandbox.md](10-sandbox.md#文件系统规则)。
 - 默认保护规则：禁止读取 `.env*`、`*.pem`、`*.key` 等敏感文件；每个工作目录可以调整。
-- Bot 默认只在工作目录与自己的 workspace 中工作；用户要求处理工作目录以外的文件时，经授权后可以访问和修改，见 [13-permissions.md](13-permissions.md)。
+- 写入只发生在三层执行根内（workspace / Bot Home（仅 `cwd:'home'` 写任务，D154）/ 持写租约的 workdir）；读取按 [13-permissions.md](13-permissions.md) 的默认放行规则（敏感位置与应用数据目录除外）。
 - `.git/config`、`.git/hooks` 在沙箱内不可写，防止 Bot 植入 git 钩子或篡改远程配置。
 - **worktree 的精确例外（D140-4）**：隔离任务的 `git worktree add / remove` 由宿主在**沙箱外**执行，只写 `<git-common-dir>/worktrees/<name>/` 与 `<git-common-dir>/objects/`；`.git/config`、`.git/hooks` 与 `.git` 其余部分对沙箱仍不可写。`objects/info/alternates` 落在放行子树的残余风险见 [10 §worktree 双根](10-sandbox.md#worktree-双根d140-4-修订)（DEV-152）。
 - git 远程操作（push / pull / fetch）以及 `git init`、`git remote add` 这类需要改写 git 配置的操作，由核心服务在沙箱外代为执行，**每次都需用户确认**。
@@ -56,8 +56,8 @@ Bot 的文件工具以该工作目录为默认工作目录。
 ## 并发：写入租约
 
 > **D75 修订**：
-> - 租约的适用面从 workdir 扩到 **workspace**（租约键 `ws:{botId}:{conversationId}`）。原先同一对话内的 workspace 并发写由串行 mailbox 兜底，D75 拆分后该兜底消失，改由租约承担：同一 workdir 同时最多一个写任务，只读任务不限（**D140-1 起改为多个共享写任务并存，见下**）。workspace 没有影子仓库检查点，故其写任务被取消时只列出文件工具写过的文件、**不提供整次回退**。
-> - 写只发生在**写任务**里：对话轮与只读任务由网关硬拒一切写路径（`RUN_READ_ONLY`），不申请租约。写任务在启动前取执行根（workdir 或 workspace）的租约并**整个任务持有**（`pin`，与外部智能体的 run 同一语义），等租约期间不占调度名额。钉住的租约不能换成别的租约目标：cwd 是 workspace 的写任务去写 workdir（文件工具自动申请或 `acquire_workdir_write`），得到 `PATH_OUT_OF_SCOPE`（「本次执行整体持有 … 的写入租约，不能再写入其他租约目标」），需要改 workdir 应另派 cwd 为 workdir 的写任务；cwd 是 workdir 的写任务调 `acquire_workdir_write` 直接返回已持有。写任务写自己的 workspace 不需要租约，写授权范围内的外部路径按授权放行（`ensureWriteLease` 只在网关判定 `needs_lease`——即写 workdir——时才被调用）。下文「写入类工具自动申请」「`acquire_workdir_write`」的描述只对不钉住租约的执行（宿主伪身份等）原样成立。
+> - 租约的适用面从 workdir 扩到 **workspace**（租约键 `ws:{botId}:{conversationId}`）。原先同一对话内的 workspace 并发写由串行 mailbox 兜底，D75 拆分后该兜底消失，改由租约承担：同一 workdir 同时最多一个写任务，只读任务不限（**D140-1 起改为多个共享写任务并存，见下**）。workspace 与 Bot Home 没有影子仓库检查点；取消不提供改动摘要与整次回退。
+> - 写只发生在**写任务**里：对话轮与只读任务由网关硬拒一切写路径（`RUN_READ_ONLY`），不申请租约。写任务在启动前取执行根（workdir、workspace 或 Bot Home，D154）的租约并**整个任务持有**（`pin`，与外部智能体的 run 同一语义），等租约期间不占调度名额。钉住的租约不能换成别的租约目标：cwd 是 workspace 的写任务去写 workdir（文件工具自动申请或 `acquire_workdir_write`），得到 `PATH_OUT_OF_SCOPE`（「本次执行整体持有 … 的写入租约，不能再写入其他租约目标」），需要改 workdir 应另派 cwd 为 workdir 的写任务；cwd 是 workdir 的写任务调 `acquire_workdir_write` 直接返回已持有。写任务写自己的 workspace 不需要租约，写授权范围内的外部路径按授权放行（`ensureWriteLease` 只在网关判定 `needs_lease`——即写 workdir——时才被调用）。下文「写入类工具自动申请」「`acquire_workdir_write`」的描述只对不钉住租约的执行（宿主伪身份等）原样成立。
 > - **强制收回**让持有方写任务**失去写权限**（design 30 §5.1）：它的窗口当场收口（改动记录只含它自己的改动），之后它的一切写入（文件工具、命令的可写挂载、`acquire_workdir_write`、它的子代理）都以 `RUN_READ_ONLY`「写入租约已被用户收回」失败，不会再悄悄重新取得租约。一个 run 多次持有租约（非钉住的执行被收回后再写）时，改动记录跨窗口累积，整次回退撤销全部窗口；别人夹在两个窗口之间改过的文件按冲突处理（审查批 E，见 DEV-018）。
 > - 同一 workdir 的第二个写任务在**任务层**排队（停在 submitted，任务卡与状态行显示「等写入租约（任务 … 持有）」），不在租约上等（**D140-1 起内置写任务不再这样排队，见下**）；对它「强制收回」无效，放行方式是取消持有方任务。强制收回只对租约层的等待（被非任务持有者挡住）出现（见 DEV-015）。
 > - **D123 修订**：写任务的租约键升级为结构化写域键 `{root, patterns}`（`start_task.writes` 声明的 glob 集，`writes: true` = 整根即原语义）；冲突判定从「路径前缀重叠」细化为「根重叠 ∧ 写域（绝对化 glob 集）相交」，域不相交的写任务并行持有同一 workdir 的各自域租约。`LeaseService` 冲突谓词改为可注入（缺省仍为前缀规则，其余调用方零改动）；`waiting_lease` / FIFO / 让名额 / 强制收回语义不变。执行期按写域硬拒域外写入（`WRITE_OUT_OF_DOMAIN`）。详见 [59](59-parallel-tasks-and-coordination.md) §3。
@@ -113,9 +113,9 @@ Bot 修改的是用户的真实文件，必须可以撤销。
 - **per-run 窗口（D140-1 修订）**：写任务在取得写入租约后开自己的影子窗口（`beginTaskWindow`，先快照），结算时**先做 after 快照、再释放租约**（`endTaskWindow`）；两次快照之差 + 网关注册的写入归属就是这次执行的 `run_changes`（包括命令行造成的改动）。多个写任务并行时，同一 workdir 的窗口按 run 串行收口：交集文件标 `interleaved`，先结束的并行任务的文件不会被后来的任务冒领。同一 run 重试（同一 run id）时新窗口的文件合并进原行（保留首次尝试的起点）。
 - **同一 run 多次持有租约**（非钉住的执行被收回后再写）时，每个文件记自己的首改前 / 末改后快照，整次回退撤销全部窗口；别人夹在窗口之间改过的文件按冲突处理。
 - 快照遵循该目录的 `.gitignore`，跳过 `node_modules` 等目录。
-- workspace 没有影子仓库：workspace 写任务被取消时只列出它的文件工具写过的文件，不提供整次回退。
+- workspace 与 Bot Home（D154）没有影子仓库：home / workspace 无影子检查点，取消不提供改动摘要与整次回退。
 - worktree 任务**没有** `run_changes`（窗口要求 `task_cwd` 在主 workdir 内），改动以「应用到工作目录」卡为准，见上文「worktree 隔离」与 DEV-153。
-- 执行结束后，Bot 的消息附带**改动摘要卡片**：修改的文件列表、查看 diff、整次回退。
+- 任务卡不再附带改动摘要卡片；workdir 的 `run_changes`（修改文件列表 / diff）在任务详情页查看。
 - 回退前检查冲突：如果涉及的文件在之后又被修改，提示用户确认。
 - 检查点只保留最近一段时间（保留策略待定参数）。
 

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  BOT_HOME_ENTRY_LIST_MAX,
   SSH_COMMAND_MAX_CHARS,
   SSH_EXEC_MAX_TIMEOUT_MS,
   SSH_MAX_JUMP_DEPTH,
@@ -372,6 +373,42 @@ export const botSchema = z.object({
   systemRole: botSystemRoleSchema.nullable().optional(),
 });
 export type Bot = z.infer<typeof botSchema>;
+
+// ---------------------------------------------------------------------------
+// Bot Home (D154, docs/design/67-bot-home.md)
+// ---------------------------------------------------------------------------
+
+/**
+ * One top-level entry of a Bot Home folder, as reported by `bots.home.info`.
+ * Symbolic links are never followed: `kind` stays `'link'` and `bytes` is the
+ * link's own lstat size, not the target's.
+ */
+export const botHomeEntrySchema = z.object({
+  name: z.string().min(1).max(255),
+  kind: z.enum(['file', 'dir', 'link', 'other']),
+  bytes: z.number().int().nonnegative(),
+  /** Last modification time in UTC milliseconds. */
+  modifiedAt: z.number().int().nonnegative(),
+});
+export type BotHomeEntry = z.infer<typeof botHomeEntrySchema>;
+
+/**
+ * Scanned summary of a Bot's home folder (`bots.home.info`). `exists: false`
+ * means the folder was never created; reading it does not create it (D154 §4).
+ * `truncated` is true when the scan stopped at `BOT_HOME_SCAN_MAX_FILES` /
+ * `BOT_HOME_SCAN_MAX_MS`, or when the top-level entry list was capped.
+ */
+export const botHomeInfoSchema = z.object({
+  path: z.string().min(1),
+  exists: z.boolean(),
+  bytes: z.number().int().nonnegative(),
+  files: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+  entries: z.array(botHomeEntrySchema).max(BOT_HOME_ENTRY_LIST_MAX),
+  /** Last modification time of the folder in UTC milliseconds (0 when absent). */
+  updatedAt: z.number().int().nonnegative(),
+});
+export type BotHomeInfo = z.infer<typeof botHomeInfoSchema>;
 
 /** Public shape other bots may see (design/03-bot.md "名片"). */
 export interface BotCard {
@@ -1359,6 +1396,18 @@ export const settingsSchema = z.object({
    * 的 computer-use 锚点区块。
    */
   computerUseEnabled: z.boolean().default(false),
+  /**
+   * D154 补充 2「Bot Home 信任模式」：Bot 可以在**自己的**文件夹内自由读写
+   * （默认开启）。开启时该 Bot 的所有 run——对话轮、只读任务、workdir /
+   * workspace 任务、子代理——都能直接读写自己的 home，文件工具不弹授权卡，
+   * home 内的敏感文件名（`.env*` / `*.pem` / `*.key` 等）与 `.git` 控制文件
+   * 也放行；shell 仍走沙箱（策略把 home 对所有 run 设为读写）。关闭后回到
+   * D154 §5 的严格语义（只有 `cwd:'home'` 写任务可写、敏感名全拒）。
+   * 平铺顶层布尔（generic 标量条目纪律）；只影响本 Bot 自己的 home，其他
+   * Bot 的 home、应用数据目录红线与硬链接 / 符号链接逃逸规则不变。
+   * 全局安全开关，只能由用户在设置卡里改（`write('user-only')`）。
+   */
+  botHomeTrusted: z.boolean().default(true),
   /**
    * 外部智能体（D72）：目录 id → 本机启用状态。并发不另设字段，沿用
    * `providerConcurrency['agent:{id}']`（catchall）。
@@ -3190,8 +3239,9 @@ export const agentToolApprovalPayloadSchema = z.object({
   /** 涉及敏感位置（卡片醒目警示）。 */
   sensitive: z.boolean().default(false),
   /**
-   * 数据目录中允许触及的目录（当前 workspace、技能目录）：无人值守底线据此
-   * 排除，其余数据目录路径 / 命令一律拒绝。
+   * 数据目录中允许触及的目录（当前 workspace、技能目录、本 Bot 的 Bot Home——
+   * home 仅在任务 cwd = home 时豁免）：无人值守底线据此排除，其余数据目录路径 /
+   * 命令一律拒绝。
    */
   exemptDirs: z.array(z.string()).default([]),
   /** 子类型 config：workdir 路径（记住到对话时按它匹配）。 */
@@ -4519,8 +4569,12 @@ export const taskViewSchema = z.object({
       }),
     )
     .default([]),
-  /** Where it works: the bound workdir, the bot's workspace, or a D140 worktree. */
-  cwdKind: z.enum(['workdir', 'workspace', 'worktree']).nullable(),
+  /**
+   * Where it works: the user's bound workdir, the bot's persistent home
+   * (`bots/{id}/home`, D154), the conversation workspace, or a D140 worktree
+   * (an isolation form of workdir).
+   */
+  cwdKind: z.enum(['workdir', 'workspace', 'worktree', 'home']).nullable(),
   /**
    * D140-4：worktree 任务的执行根（Run.worktreePath 的投影）。Optional：填充点在
    * dispatch/tasks.ts 的 view()（W4/W5 接线），缺省 = 非 worktree 任务。

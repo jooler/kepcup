@@ -7,7 +7,7 @@
 - **两层 loop**：对话轮（`loop_type='turn'`）由消息 / 定时 / 事件 / 任务结算触发，秒级，发完回复即结算；任务（`loop_type='task'`）只由对话轮的 `start_task` 派出，分钟到小时级，多条可并行。**对话轮永不等待任务**——任务结算是一个事件，按宿主的确定性条件唤醒下一个对话轮。
 - **职责切分即权限切分**：写操作与长时工作只发生在任务里；对话轮只读，执行期由工具网关硬拒一切写路径（`RUN_READ_ONLY`），不只靠不注册工具。只读任务（`task_writes=false`）同样硬拒写。
 - 对话记录与执行过程分离：过程存入执行记录（Run / `run_steps`），只有 Bot 发出的消息进入对话；Bot 与自己任务之间的往返作为**私有条目**进对话消息表，只给该 Bot 看（见「上下文注入」）。
-- 工作目录：对话轮与任务都在该 Bot 专属于该对话的 workspace（`{bot_id}/workspaces/{conversation_id}/`）与绑定的工作目录（workdir）范围内工作；任务的工作目录（`task_cwd`）在派出时确定：缺省为绑定且可用的工作目录（workdir），否则 workspace，也可由 `start_task({cwd})` 指定；**D140-4 起 `isolation:'worktree'` 的任务以隔离树为 `task_cwd`**（命令 cwd 取 `policyInfo.cwd`，主 workdir 对它只读）。
+- 工作目录：对话轮与任务都在该 Bot 专属于该对话的 workspace（`{bot_id}/workspaces/{conversation_id}/`）、Bot Home（`{bot_id}/home/`，D154）与绑定的工作目录（workdir）范围内工作；任务的工作目录（`task_cwd`）在派出时确定：缺省为绑定且可用的 workdir，否则 Bot Home，也可由 `start_task({cwd})` 指定 `'workdir' | 'home' | 'workspace'`（**后台写任务缺省始终 Bot Home，即使绑定 workdir**）；**D140-4 起 `isolation:'worktree'` 的任务以隔离树为 `task_cwd`**（命令 cwd 取 `policyInfo.cwd`，主 workdir 对它只读）。
 - Loop 框架使用 pi（[09-tech-stack.md](09-tech-stack.md#agent-looppi)）。**对话轮固定走内置引擎**（Bot 的内置主模型）；任务走 Bot 配置的引擎——内置 pi，或外部智能体（D72，`runtime.agent` 即 Bot 的**任务引擎**，见 [28-external-agents-acp.md](28-external-agents-acp.md)）。
 
 ## 对话轮与任务
@@ -54,10 +54,10 @@
 ### 写互斥：租约，而不是物理隔离
 
 - 只读任务不取租约、不限 cwd 并发（仍受上述配额封顶）。
-- 写任务启动前取 cwd 根的写租约并**整个任务持有**（`ensureWriteLease(…, { pin: true })`）；租约键对 workdir 是目录根，对 workspace 是 `ws:{botId}:{conversationId}`（D29 扩到 workspace，[08-workdir.md](08-workdir.md#并发写入租约)）。**D140-1 修订**：内置引擎写任务取**共享**租约（同根可多个），外部智能体写任务取**独占**整根租约，worktree 任务在树根取**独占**租约（一树一任务）。
+- 写任务启动前取 cwd 根的写租约并**整个任务持有**（`ensureWriteLease(…, { pin: true })`）；租约键对 workdir 是目录根，对 workspace 是 `ws:{botId}:{conversationId}`，对 Bot Home 是 `home:{botId}`（D154；D29 扩到 workspace，[08-workdir.md](08-workdir.md#并发写入租约)）。**D140-1 修订**：内置引擎写任务取**共享**租约（同根可多个），外部智能体写任务取**独占**整根租约，worktree 任务在树根取**独占**租约（一树一任务）。
 - **D140-1 修订：写任务默认并行，互斥下沉到文件级自动认领**。同一 cwd 的多个内置写任务直接启动（任务层不再按写域 / 写租约排队）；任务经网关文件工具首次成功写入某路径即自动认领，同一根下其他任务（跨对话、跨 Bot）写同一路径得到 `WRITE_CLAIMED`，用 `send_to_task` / `wait_for_task` 协调。`bash` 等命令写入、浏览器下载、外部智能体写入不认领（靠 per-run 快照的改动交集在结算时标 `interleaved`）。排队只剩并发额度与「独占租约持有者（外部智能体 run / 宿主 revert 与应用）占用根时的等写入租约」。对一个共享写任务点强制收回 = **停止该任务的写入**（只它失去写权限），同目录其他写任务继续（[30 §5.1](30-supervisor-and-tasks.md#51-规则)）。
 - **D123 写域（在 D140-1 下保留为边界，不再是排队依据）**：`start_task.writes` 可声明相对 cwd 的 glob **写域**；内置引擎下文件写工具按写域硬拒域外写入（`WRITE_OUT_OF_DOMAIN`），沙箱命令按声明收紧可写挂载、覆盖不到的部分由 per-run 影子窗口的 `interleaved` 标记兜底；外部智能体仅调度与租约层面生效。任务面另有兄弟任务协调四件（`send_to_task` / `wait_for_task` / `claim` / `release` + `<peer_tasks>` 段）与跨对话生效的路径认领。详见 [59-parallel-tasks-and-coordination.md](59-parallel-tasks-and-coordination.md)。
-- workspace 没有影子仓库检查点：workspace 写任务被取消时只列出它的文件工具写过的文件，不提供整次回退；workdir 写任务照常有 per-run 改动摘要与整次回退（D30 / D140-1）。
+- workspace 与 Bot Home（D154）没有影子仓库检查点：取消不提供改动摘要与整次回退；workdir 写任务仍有 per-run `run_changes`（任务详情页查看），任务卡不提供改动摘要 / 整次回退（D30 / D140-1）。
 - **D140-4 worktree 隔离（opt-in）**：`start_task({ isolation: 'worktree' })` 的写任务在 `<workdir 父>/.worktree/<basename>-<短id>/` 的独立树中执行（起点含未提交改动），命令 cwd = `policyInfo.cwd`（树根），主 workdir 只读；任务结算出「应用到工作目录」卡，批准后三方合并回主工作区。只支持内置引擎 + srt；worktree 任务没有 `run_changes`（[30 §9.1](30-supervisor-and-tasks.md#91-d140-4-修订worktree-隔离作为-opt-in-实施)、DEV-153）。CoW 克隆仍不作为架构依赖。
 
 ### 调度器与名额
@@ -205,7 +205,7 @@ D56 的自动续接（30 分钟窗口直接回放 + 24 小时内轻量模型仲�
 
 | 层 | 对话轮 | 任务 |
 |---|---|---|
-| 系统层 | 对话轮版 `<platform_rules>` + 人设、画像、记忆、我的状态、对话类型 / 成员名片（项目组另注入负责人 / 成员规则与项目 wiki 主题）、workdir、workspace、Wiki 目录、Skills | 任务版 `<platform_rules>`，其余同源 |
+| 系统层 | 对话轮版 `<platform_rules>` + 人设、画像、记忆、我的状态、对话类型 / 成员名片（项目组另注入负责人 / 成员规则与项目 wiki 主题）、workdir、bot_home、workspace、Wiki 目录、Skills | 任务版 `<platform_rules>`，其余同源 |
 | 对话层 | 滚动摘要 + 最近消息，**含本 Bot 的私有任务条目**，按 `seq` 交错 | 滚动摘要 + 最近消息，**只含共享行**（不含任何任务的私有往返） |
 | 续接 / 任务段 | `<tasks>`：本对话进行中与排队中的任务（标题、状态、读写、派出时间、排队原因、等待用户输入、错误、可否注入；不含过程进度），确定性生成 | `continues_task_id` 时的 `<continuation>` |
 | 触发层 | 每个来源批一个 `<trigger reason="…">`；任务结果条目全文进触发段（硬顶 `TASK_TRIGGER_RESULT_MAX_CHARS`，超过给开头并说明报告全文在任务卡里）。D153：后台轮为 `<trigger reason="…" background="true">`，段末附宿主说明「用户看不到过程与最终回复，只有 `send_message` / `ask_user` 能让用户看到」 | `<task_brief>`：标题、`instruction`、`source_message_ids` 指向的**用户原消息原文**（附件与图片照触发批方式带入）、启动前收到的追加指令。D153：后台任务的简报换成后台版（不承诺进度可见、结果只交回后台轮、媒体不自动进对话，见 [66](66-bot-background-transactions.md)） |
@@ -345,7 +345,7 @@ buildConversationContext:
 
 - 易变块插入点 = **`<conversation_context>` 之后、`<tasks>` / trigger 之前**（同一条 user message；禁止放在 conversation 之前——否则对话段前缀每轮仍变）。
 - 验收口径 = 无压缩、仅时间 / 记忆 / workdir 变化时，`system + <conversation_context>` **对话前缀**稳定；**不是**整个 system 相邻两轮逐字节相同。
-- **本期不搬**：`skills` / `access` / `workspace` / `schedules` / `watches` / `wiki_topics` / `capabilities` 等慢变段仍留 system（偶发打断可接受）。
+- **本期不搬**：`skills` / `access` / `bot_home` / `workspace` / `schedules` / `watches` / `wiki_topics` / `capabilities` 等慢变段仍留 system（偶发打断可接受）。
 - **`micro_app_context`**：现状夹在 summary 与 recent 之间，应一并移到 conversation 之后，否则接受其打断 recent 前缀。
 
 **切换后（P0.5 易变段下沉已做）**：

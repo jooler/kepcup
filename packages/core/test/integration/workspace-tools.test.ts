@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { step, viaTask, waitForMessage } from '@kepcup/testkit';
+import { step, waitForMessage, type MockLlmStep } from '@kepcup/testkit';
 import {
   createTestStack,
   listMessages,
@@ -38,9 +38,23 @@ function workspaceOf(
 /**
  * D75 W2: writes and commands are a task's work (a turn is read-only): the
  * scripted steps run in a write task; its result wakes a turn that relays it.
+ * D154: these tests are about the conversation workspace, which is no longer
+ * the default cwd — pin `cwd: 'workspace'` explicitly.
  */
-function inWriteTask(taskSteps: ReturnType<typeof step>[], relay: string) {
-  return viaTask({ taskSteps, relay });
+function inWriteTask(taskSteps: ReturnType<typeof step>[], relay: string): MockLlmStep[] {
+  return [
+    step().inTurn().replyToolCall('start_task', {
+      title: '处理请求',
+      instruction: '按用户的消息完成这件事',
+      source_message_ids: [],
+      writes: true,
+      cwd: 'workspace',
+      continue_turn: true,
+    }),
+    step().inTurn().replyText('好的，我去处理。'),
+    ...taskSteps.map((taskStep) => taskStep.inTask()),
+    step().inTurn().replyText(relay),
+  ];
 }
 
 function waitForTask(core: TestStack['core'], conversationId: string) {

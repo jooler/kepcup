@@ -429,6 +429,10 @@ class ContactsState {
     wikiPages: number;
     skills: number;
     ledProjects: Array<{ id: string; title: string | null }>;
+    /** D154: Bot Home occupancy; `homeTruncated` marks an approximate scan. */
+    homeBytes: number;
+    homeFiles: number;
+    homeTruncated: boolean;
   }> {
     return (await core.call('bots.deletionPreview', { id })) as {
       conversations: number;
@@ -437,6 +441,9 @@ class ContactsState {
       wikiPages: number;
       skills: number;
       ledProjects: Array<{ id: string; title: string | null }>;
+      homeBytes: number;
+      homeFiles: number;
+      homeTruncated: boolean;
     };
   }
 

@@ -164,6 +164,17 @@ describe('taskCardModel', () => {
     ).toBeNull();
   });
 
+  it('D154：cwdKind home 是普通卡片（view 保留 cwdKind，不产生改动摘要）', () => {
+    const home = view({ cwdKind: 'home' });
+    expect(home.cwdKind).toBe('home');
+    expect(taskCardModel(home)).toMatchObject({
+      tone: 'normal',
+      changes: null,
+      canCancel: true,
+      canRetry: false,
+    });
+  });
+
   it('a failed task can be retried once; a setup failure defers to the setup card', () => {
     const failed = taskCardModel(
       view({ state: 'failed', status: 'failed', error: '模型认证失败' }),

@@ -30,6 +30,7 @@ import {
 } from '@kepcup/testkit';
 
 import { rawMain } from '../support/raw-db.js';
+import { botHomePath, resolvePaths } from '../../src/infra/paths.js';
 
 /**
  * 外部智能体引擎 P1 最小闭环与 P2 能力注入（todo/acp-external-agents.md §4.2，
@@ -265,7 +266,10 @@ describe('external agent engine (P1, fake agent)', () => {
 
     const record = stack.record();
     expect(record.initialize?.clientInfo?.name).toBe('KepCup');
-    expect(record.sessions[0]!.cwd).toContain(conv.id);
+    // D154: no bound workdir → the task cwd is the bot's home.
+    expect(record.sessions[0]!.cwd).toBe(
+      botHomePath(resolvePaths(stack.core.services.paths.home), bot.id),
+    );
     expect(record.prompts).toHaveLength(1);
     expect(record.prompts[0]!.text).toContain('<task_brief');
     expect(record.prompts[0]!.text).toContain('LOOKUP 查答案');

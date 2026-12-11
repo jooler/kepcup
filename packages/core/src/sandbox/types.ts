@@ -49,6 +49,11 @@ export interface SandboxPolicy {
   readOnly: string[];
   /** Never readable (data home, sensitive locations). */
   denyRead: string[];
+  /**
+   * Never writable even where an allowWrite directory covers the path
+   * (D154: the Bot Home's built-in protect names, `.env` / `*.pem` / …).
+   */
+  denyWrite?: string[];
   network: SandboxNetworkPolicy;
   /** Environment for the sandboxed command (cache dirs etc.). */
   env: Record<string, string>;

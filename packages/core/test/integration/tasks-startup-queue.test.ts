@@ -47,7 +47,10 @@ function handDrivenHost(stack: TestStack, limits?: { perConversation?: number })
       controls.set(task.id, control);
     },
     wake: async () => {},
-    resolveCwd: async () => '/repo/project',
+    // D154: distinguish the bot's home from the workdir root. These queue
+    // tests declare write domains, which require a workdir cwd.
+    resolveCwd: async (_botId, _conversationId, requested) =>
+      requested === 'home' ? '/home/bot' : '/repo/project',
     onSettled: async () => {},
     releaseExecution: () => {},
     recordVisibleMessage: () => {},

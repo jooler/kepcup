@@ -7,6 +7,7 @@ import {
   type Message,
   type RunStep,
   type SteerAttachment,
+  type TaskView,
   type TaskViewMode,
 } from '@kepcup/shared';
 import type { MessageKey } from '$lib/i18n';
@@ -341,6 +342,19 @@ export function taskMetaChips(
     writeDomains: domains === null ? null : domains.join(separator),
     claims: claimed.length > 0 ? claimed.join(separator) : null,
   };
+}
+
+/**
+ * D154: the task-detail cwd label key (`task.run.*`) for the view's `cwdKind`.
+ * `null` = the task has no resolved cwd (nothing to show). Pure so the all-kinds
+ * mapping (including `home`) is testable without rendering the Svelte view.
+ */
+export function cwdKindLabelKey(kind: TaskView['cwdKind']): MessageKey | null {
+  if (kind === null) return null;
+  if (kind === 'worktree') return 'task.run.worktree';
+  if (kind === 'workdir') return 'task.run.workdir';
+  if (kind === 'home') return 'task.run.home';
+  return 'task.run.workspace';
 }
 
 /**

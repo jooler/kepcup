@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
-  import { X, Monitor, Pencil, Info, Blocks, ListTodo, StickyNote } from '@lucide/svelte';
+  import { X, Monitor, Pencil, Info, Blocks, ListTodo, StickyNote, Folder } from '@lucide/svelte';
   import type { BotProfile } from '@kepcup/shared';
   import { t, errorText, type MessageKey } from '$lib/i18n';
   import { motionMs, MOTION } from '$lib/motion';
@@ -33,6 +33,7 @@
   import BotWidgetsTab from './BotWidgetsTab.svelte';
   import BotTasksPanel from './BotTasksPanel.svelte';
   import NotesTab from './NotesTab.svelte';
+  import BotHomeTab from './BotHomeTab.svelte';
   import MemberContactPanel from './MemberContactPanel.svelte';
   import DetailHeader from './DetailHeader.svelte';
   import { botTasks } from './bot-tasks.svelte';
@@ -66,8 +67,14 @@
   import { browserPages } from '$lib/stores/browser-pages.svelte';
   import { deepEqual, isEngineOnlyChange, reconcileBotDraft } from './bot-draft';
   import { nextFrame, revealSettingsAnchor } from '$lib/features/settings/anchor-scroll';
-  import { loadPanelTab, savePanelTab, type PanelTab } from './panel-tab-persist';
+  import {
+    loadPanelTab,
+    panelTabAvailable,
+    savePanelTab,
+    type PanelTab,
+  } from './panel-tab-persist';
   import { resolvePanelTabRequest } from './panel-tab-request';
+  import { deletePreviewHomeLabel } from '../contacts/delete-preview-home';
 
   const conversation = $derived(chat.current?.conversation ?? null);
   const bot = $derived(chat.current?.conversation.bot ?? null);
@@ -109,8 +116,9 @@
 
   let draft = $state<BotProfile | null>(null);
   /**
-   * D116 三 tab（docs/design/56 §2）+ 便签：头部资料卡下切换 详情（默认，原
-   * 二级菜单）/ 组件（卡片直运行）/ 任务（每 Bot 任务列表）/ 便签（仅私聊）。
+   * D116 三 tab（docs/design/56 §2）+ 便签 + 文件夹：头部资料卡下切换 详情（默认，
+   * 原二级菜单）/ 组件（卡片直运行）/ 任务（每 Bot 任务列表）/ 便签（仅私聊）/
+   * 文件夹（D154 Bot Home，Bot 级资产）。
    * tab 条手写（不用 components/ui/tabs——bits-ui 输出 data-state 而样式变体
    * 在 data-active 上）。
    *
@@ -149,12 +157,13 @@
     | { kind: 'watches' };
   let detail = $state<PanelDetail | null>(null);
   let workdirSelector = $state<WorkdirSelector | null>(null);
-  /** tab 条的固定顺序（详情 / 组件 / 任务 / 便签）与图标。 */
+  /** tab 条的固定顺序（详情 / 组件 / 任务 / 便签 / 文件夹）与图标。 */
   const PANEL_TABS: Array<{ id: PanelTab; icon: typeof Info }> = [
     { id: 'detail', icon: Info },
     { id: 'widgets', icon: Blocks },
     { id: 'tasks', icon: ListTodo },
     { id: 'notes', icon: StickyNote },
+    { id: 'files', icon: Folder },
   ];
 
   /** 详情标题的文案键（返回头 + 深链共用）。 */
@@ -174,11 +183,12 @@
     widgets: 'rightPanel.tabWidgets',
     tasks: 'rightPanel.tabTasks',
     notes: 'rightPanel.tabNotes',
+    files: 'rightPanel.tabFiles',
   };
 
   /** 便签目前只在 Bot 与用户的私聊里提供入口（项目组 / Bot 间对话不显示）。 */
   const panelTabs = $derived(
-    PANEL_TABS.filter((entry) => entry.id !== 'notes' || conversation?.type === 'direct'),
+    PANEL_TABS.filter((entry) => panelTabAvailable(entry.id, conversation?.type ?? null)),
   );
 
   // 切到不支持便签的对话时，正在看的便签 tab 退回详情。
@@ -281,6 +291,9 @@
     conversations: 0,
     messages: 0,
     ledProjects: [] as Array<{ id: string; title: string | null }>,
+    homeBytes: 0,
+    homeFiles: 0,
+    homeTruncated: false,
   });
   let removing = $state(false);
 
@@ -600,7 +613,14 @@
     // 走成员面文案（公开 Bot 在框内追加「其他成员将无法访问」警示）。本地链路
     // 照旧拉预览；预览失败显式 toast，不再静默无反应。
     if (removeAction.kind === 'team') {
-      removePreview = { conversations: 0, messages: 0, ledProjects: [] };
+      removePreview = {
+        conversations: 0,
+        messages: 0,
+        ledProjects: [],
+        homeBytes: 0,
+        homeFiles: 0,
+        homeTruncated: false,
+      };
       removeOpen = true;
       return;
     }
@@ -816,10 +836,10 @@
         <AvatarPicker bind:open={pickerOpen} {bot} updateProfile={persistProfile} />
       </div>
 
-      <!-- 详情 / 组件 / 任务（D116）+ 便签（仅私聊）。横向居中 + 图标；手写 pill 条
-           （components/ui/tabs 的 bits-ui data-state 与样式变体不匹配，见
-           ProjectTabs 注释）。外层横向滚动：右栏可窄到 20%，四个 tab 放不下时
-           不换行、不裁掉首尾（内层 w-max + mx-auto 让放得下时仍居中）。 -->
+      <!-- 详情 / 组件 / 任务（D116）+ 便签（仅私聊）+ 文件夹（D154）。横向居中 +
+           图标；手写 pill 条（components/ui/tabs 的 bits-ui data-state 与样式变体
+           不匹配，见 ProjectTabs 注释）。外层横向滚动：右栏可窄到 20%，五个 tab
+           放不下时不换行、不裁掉首尾（内层 w-max + mx-auto 让放得下时仍居中）。 -->
       <div class="shrink-0 overflow-x-auto px-4 pb-2">
         <div
           class="mx-auto flex w-max items-center gap-0.5"
@@ -881,6 +901,14 @@
         <!-- 组件 tab（D117）：卡片直运行 + 「…」菜单 + 详情下钻。 -->
         <div class="flex min-h-0 flex-1 flex-col p-4">
           <BotWidgetsTab botId={bot.id} conversationId={conversation?.id} />
+        </div>
+      {:else if tab === 'files'}
+        <!-- 文件夹 tab（D154）：Bot 级资产，不依赖对话类型。按 Bot id 重建：
+             切 Bot 时路径 / 摘要 / 条目从新 Bot 的 home 重新加载，不残留上一个。 -->
+        <div class="flex min-h-0 flex-1 flex-col p-4">
+          {#key bot.id}
+            <BotHomeTab botId={bot.id} />
+          {/key}
         </div>
       {:else}
         <!-- 详情 tab：统一二级菜单 / 下钻详情（默认）。 -->
@@ -1046,6 +1074,7 @@
 
 <Dialog bind:open={removeOpen}>
   <DialogContent class="max-w-md" data-testid="bot-remove-dialog">
+    {@const homeLabel = deletePreviewHomeLabel(removePreview, t('botHome.approx'))}
     <DialogHeader>
       <DialogTitle>{t('contacts.deleteTitle', { name: bot?.name ?? '' })}</DialogTitle>
     </DialogHeader>
@@ -1064,6 +1093,12 @@
     {#if (bot?.profile.runtime.agent.id ?? '').length > 0}
       <p class="text-xs text-muted-foreground" data-testid="bot-remove-body-agent-note">
         {t('contacts.deleteAgentNote')}
+      </p>
+    {/if}
+    {#if homeLabel !== null}
+      <!-- D154: the Bot Home is deleted with the bot; show its occupancy. -->
+      <p class="text-xs text-muted-foreground" data-testid="bot-remove-home">
+        {t('contacts.deleteHome', { size: homeLabel.size, files: homeLabel.files })}
       </p>
     {/if}
     {#if removePreview.ledProjects.length > 0}

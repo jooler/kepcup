@@ -353,7 +353,11 @@ describe('L6 / L10: an agent task works where it is leased, and is told so', () 
     expect(started[0]!.observed.sessions[0]!.cwd).toBe(workspaceOf(stack, bot.id, conv.id));
     expect(prompt).toContain('WS-TASK');
     expect(prompt).not.toContain('<workdir>');
-    expect(prompt).toContain('你的工作目录就是这个 workspace');
+    // D154: the run context names the execution root (a workspace task) and
+    // carries the bot's own folder instead of claiming the workspace is home.
+    expect(prompt).toContain('本次任务执行根：');
+    expect(prompt).toContain('（workspace）');
+    expect(prompt).toContain('<bot_home>');
   }, 60_000);
 });
 

@@ -10,7 +10,7 @@ import {
   waitForRun,
   type TestStack,
 } from '@kepcup/testkit';
-import { resolvePaths, workspacePathFor } from '../../src/infra/paths.js';
+import { botHomePath, resolvePaths } from '../../src/infra/paths.js';
 
 /**
  * D93 / D145 Phase D 集成：pi 内建 compaction（阈值 / 锚定摘要 / overflow 恢复）
@@ -57,8 +57,8 @@ async function shrinkMockContext(core: TestStack['core']): Promise<void> {
   });
 }
 
-function workspaceOf(core: TestStack['core'], botId: string, conversationId: string): string {
-  return workspacePathFor(resolvePaths(core.services.paths.home), botId, conversationId);
+function botHomeOf(core: TestStack['core'], botId: string): string {
+  return botHomePath(resolvePaths(core.services.paths.home), botId);
 }
 
 async function stepsOf(core: TestStack['core'], runId: string) {
@@ -79,10 +79,11 @@ describe('task context compaction (D145 Phase D)', () => {
 
     const bot = await makeBot(core, '压缩测试');
     const conv = await openDirect(core, bot.id);
-    const workspace = workspaceOf(core, bot.id, conv.id);
-    mkdirSync(workspace, { recursive: true });
-    writeFileSync(path.join(workspace, 'big-a.txt'), BIG_A);
-    writeFileSync(path.join(workspace, 'big-b.txt'), BIG_B);
+    // D154: no bound workdir → the task defaults to the bot's home.
+    const home = botHomeOf(core, bot.id);
+    mkdirSync(home, { recursive: true });
+    writeFileSync(path.join(home, 'big-a.txt'), BIG_A);
+    writeFileSync(path.join(home, 'big-b.txt'), BIG_B);
 
     llm.script(
       'mock-main',
@@ -156,11 +157,12 @@ describe('task context compaction (D145 Phase D)', () => {
 
     const bot = await makeBot(core, '阶段A测试');
     const conv = await openDirect(core, bot.id);
-    const workspace = workspaceOf(core, bot.id, conv.id);
-    mkdirSync(workspace, { recursive: true });
-    writeFileSync(path.join(workspace, 'big-a.txt'), BIG_A);
-    writeFileSync(path.join(workspace, 'big-b.txt'), BIG_B);
-    writeFileSync(path.join(workspace, 'big-c.txt'), BIG_A);
+    // D154: no bound workdir → the task defaults to the bot's home.
+    const home = botHomeOf(core, bot.id);
+    mkdirSync(home, { recursive: true });
+    writeFileSync(path.join(home, 'big-a.txt'), BIG_A);
+    writeFileSync(path.join(home, 'big-b.txt'), BIG_B);
+    writeFileSync(path.join(home, 'big-c.txt'), BIG_A);
 
     llm.script(
       'mock-main',

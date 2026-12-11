@@ -206,7 +206,10 @@ export interface RunSpec {
   //
   // —— 以下为外部智能体引擎（D72，docs/design/28-external-agents-acp.md）的
   // 可选字段；PiEngine 一律忽略。——
-  /** Agent 会话的工作目录（`session/new.cwd`）：绑定的 workdir，否则 workspace。 */
+  /**
+   * Agent 会话的工作目录（`session/new.cwd`）：本次任务 cwd（workdir / home /
+   * workspace）；对话轮回退为绑定的 workdir，否则 workspace。
+   */
   cwd?: string;
   /**
    * 分层提示词（§5）：会话级（相对静态，按 Provider 的 instructionMode 下发）、

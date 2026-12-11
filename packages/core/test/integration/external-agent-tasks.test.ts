@@ -1,3 +1,6 @@
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CONTINUATION_WINDOW_MS, type Bot, type Message, type Run } from '@kepcup/shared';
 import {
@@ -27,8 +30,10 @@ import { rawMain } from '../support/raw-db.js';
  */
 
 const stacks: TestStack[] = [];
+const dirs: string[] = [];
 afterEach(async () => {
   for (const stack of stacks.splice(0)) await stack.cleanup();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 const CLAUDE_MODES = {
@@ -52,6 +57,9 @@ async function start(
   stacks.push(stack);
   await stack.core.rpc.call('settings.update', {
     agents: Object.fromEntries(Object.keys(scripts).map((id) => [id, { enabled: true }])),
+    // D154 补充 2 的 home 信任缺省开；这些用例断言只读任务的既有严格语义，
+    // 显式关闭后逐字节恢复。
+    botHomeTrusted: false,
   });
   return { stack, started };
 }
@@ -75,6 +83,17 @@ function tasksOf(stack: TestStack) {
 
 function turnIdentity(botId: string, conversationId: string, runId: string): RunIdentity {
   return { runId, botId, conversationId, loopType: 'turn' };
+}
+
+/**
+ * D154: glob write domains require a bound workdir (the bot's home has none,
+ * and the default cwd without a workdir is the home).
+ */
+async function bindWorkdir(stack: TestStack, conversationId: string): Promise<void> {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'kepcup-agent-domains-')));
+  dirs.push(dir);
+  const workdir = await domain(stack).workdirs.ensureByPath(dir, stack.core.services.paths.home);
+  domain(stack).conversations.setWorkdir(conversationId, workdir.id);
 }
 
 async function userMessage(
@@ -151,6 +170,7 @@ describe('external agents as the task engine (D75 §8)', () => {
     const { stack, started } = await start({ fake: { turns: [agentTurn().sleep(100)] } });
     const bot = await agentBot(stack, 'fake');
     const conv = await openDirect(stack.core, bot.id);
+    await bindWorkdir(stack, conv.id);
     const task = await startTask(stack, bot, conv.id, {
       title: '分域写',
       instruction: 'TASK-DOMAIN 写 apps',

@@ -1,3 +1,6 @@
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Run } from '@kepcup/shared';
 import {
@@ -14,6 +17,7 @@ import type { RunIdentity } from '../../src/agent/types.js';
 /** D123 W5: runtime path claims (docs/design/59 §5). */
 
 const stacks: TestStack[] = [];
+const dirs: string[] = [];
 afterEach(async () => {
   for (const stack of stacks.splice(0)) {
     stack.llm.releaseAll();
@@ -25,6 +29,7 @@ afterEach(async () => {
     );
     await stack.cleanup();
   }
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 async function start(): Promise<TestStack> {
@@ -73,12 +78,24 @@ async function startTask(
   return taskIdentity(started.taskId, botId, conversationId);
 }
 
+/**
+ * D154: glob write domains require a bound workdir (the home has none, and the
+ * default cwd without a workdir is the home). Bind one for the claims tests.
+ */
+async function bindWorkdir(stack: TestStack, conversationId: string): Promise<void> {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'kepcup-claims-')));
+  dirs.push(dir);
+  const workdir = await domain(stack).workdirs.ensureByPath(dir, stack.core.services.paths.home);
+  domain(stack).conversations.setWorkdir(conversationId, workdir.id);
+}
+
 describe('D123 runtime claims', () => {
   it('claims inside the domain, is idempotent, and shows up on the TaskView', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const bot = await makeBot(core, '认领');
     const conv = await openDirect(core, bot.id);
+    await bindWorkdir(stack, conv.id);
     llm.script('mock-main', [step().expect(isTaskRequest('TASK-CLAIM')).hold().replyText('ok')]);
     const identity = await startTask(stack, bot.id, conv.id, 'TASK-CLAIM', ['apps/**']);
 
@@ -125,6 +142,7 @@ describe('D123 runtime claims', () => {
     const { core, llm } = stack;
     const bot = await makeBot(core, '越界');
     const conv = await openDirect(core, bot.id);
+    await bindWorkdir(stack, conv.id);
     llm.script('mock-main', [
       step().expect(isTaskRequest('TASK-A')).hold().replyText('A'),
       step().expect(isTaskRequest('TASK-R')).hold().replyText('R'),
@@ -153,6 +171,7 @@ describe('D123 runtime claims', () => {
     const { core, llm } = stack;
     const bot = await makeBot(core, '结算');
     const conv = await openDirect(core, bot.id);
+    await bindWorkdir(stack, conv.id);
     llm.script('mock-main', [step().expect(isTaskRequest('TASK-S')).hold().replyText('S')]);
     const identity = await startTask(stack, bot.id, conv.id, 'TASK-S', ['apps/**']);
     await host(stack).claim(identity, { paths: ['apps/shared/**'], reason: 'x' });

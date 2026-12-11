@@ -29,7 +29,7 @@
 > - `features.parallelSessions`（**D72 已实现**，2026-10-08）：指同一 Agent 进程里**多个会话**能否同时有 prompt 在途（AgentHost 让同一 Agent 的会话共用一个进程）；「每会话同一时刻一个 prompt」是所有 ACP Agent 的通用行为，与此无关。按锁定版本源码实证：Claude / Codex / OpenCode / DeepSeek Harness 为 true；Cursor（闭源，随包 JS 看似支持但从严）、Antigravity、Cline、Copilot、Qwen、Grok、Kimi Code、goose 与通用 ACP 为 false（新目标待真机双会话验证，见 §9.2）；false 的 Agent 并发恒为 1（用户覆盖也钳到 1）、不跑后台任务——D75 的任务并发同样以此为上限；
 > - steering 不支持时 `inject_task` 返回 `queued`；异步拒绝（`onSteerRejected`）同样把该条注入记为 `queued`（任务卡显示「未送达」），对话轮可改用 `cancel_task` + `start_task({continues_task_id})`；取消 = `session/cancel`、不杀进程，重启优先走会话继承（冷启动有实测代价）；
 > - **会话按任务分**（main 迁移 0019）：`agent_sessions` 唯一键加 `task_id`（`''` = 非任务 run 的行），每个任务独占会话行、桥 token 与已见记录；任务行的会话键 = `bot:conv:agent:task:{会话行 id}`——键随会话行而不是任务 id，继承只改行的 `task_id`、键与 token 随行沿用（见 DEV-010）。`continues_task_id` 在旧任务执行结束后单条 `UPDATE` 继承其行，指纹不符照旧新建；仍在执行（含被 reaper 驱逐、尚未退场）的旧任务的会话不被继承。结算后的任务会话保留 `CONTINUATION_WINDOW_MS`（30 分钟），之后由 reaper `session/close` 并删行。任务的对话增量只取共享行；被确认的注入记为该会话已见（2026-11 修订移除了 `forward_task_result` 原文转发：报告在任务卡里由用户自行查看）。
-> - 只读任务强制 `read_only` 档；任务 cwd = `task_cwd`，写任务的租约由任务层在启动前取得；cwd 为 workspace 的任务不注入 `<workdir>` 段，其沙箱外命令若触及未持租约的 workdir 一律拒绝（不弹卡）。
+> - 只读任务强制 `read_only` 档；任务 cwd = `task_cwd`（workdir / home / workspace），写任务的租约由任务层在启动前取得；cwd 为 workspace / home 的任务不注入 `<workdir>` 段，其沙箱外命令若触及未持租约的 workdir 一律拒绝（不弹卡）。
 > - 并发：`agent:{id}` 的名额全归任务——不为回复预留、回复也不借用；任务层另按 `agent:{id}` 封顶启动，超出的停在 submitted（「等智能体并发额度」）。
 > - 无内置模型的用户：只实现「关闭路由判断」一级——对话轮不调模型、宿主确定性路由：任务结算发一条指向任务卡的短提示（不再原文转发），新消息注入进行中的任务、注入没送达就另起任务，没有进行中的任务就派一个；经 `complete()` 跑对话轮未实现（见 DEV-011）。**明确是降级**。
 > - 外部智能体任务没有 `ask_user`（不在任何能力包内）；D56 回放随自动续接一并移除，任务之间只有 `continues_task_id` 的显式回放。
@@ -41,7 +41,7 @@
 
 | 能力                                                      | 外部 Agent 下        | 方式                                                                                                                              |
 | ------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| 人设、用户画像、记忆、Wiki 目录、Skills 列表、workdir / workspace / 授权信息 | 保留                | 会话级提示词 + 每个 run 的 prompt 动态段（§5）                                                                                                |
+| 人设、用户画像、记忆、Wiki 目录、Skills 列表、workdir / home / workspace / 授权信息 | 保留                | 会话级提示词 + 每个 run 的 prompt 动态段（§5）                                                                                                |
 | 对话上下文、触发段、续接（D56）                                       | 保留                | 首条 prompt；会话复用时只发增量（§7）                                                                                                         |
 | 执行中注入新消息（D2）                                            | 视 Agent 而定        | ACP `_session/steering` 扩展（Claude / Codex 支持，须带 `idleBehavior:'promptRequired'`）；不支持的 Agent 回落为 run 结束后再投递（现有 pending steer 机制） |
 | 中间说明投送（D54）、最终回复自动发送（D48）                               | 保留                | `agent_message_chunk` 按工具调用边界切分                                                                                                 |
@@ -185,7 +185,7 @@ interface AgentCatalogEntry {
 
 - 注入的工具集合决定 ACP 版 `<platform_rules>` 与 `<tool_policy>` 中出现哪些规则（如未注入 `memory`，则不出现「用户要求记住时调用 remember」；未注入 `collaboration` 则不提委派）。
 - **上下文段与工具解耦**：`<relevant_memories>`、`<user_profile>`、`<wiki_topics>`、`<skills>` 等只读上下文照常注入（即使未注入对应工具），后台反思 / 画像整理照常写入。用户若不希望 Bot 看到某类上下文，用既有的 Bot 级开关，而不是能力包。
-- 生成类工具的产物由宿主落盘并自动作为消息附件发出：执行型插件条目默认落插件私有目录 `plugin-data/{ns}/{name}/artifacts/`（DEV-131；外部 Agent 的本地工具读不到），内置引擎落 workspace `.generated/`。需要自己读取 / 再次发送时用 `output_dir` 指定 workspace / 工作目录内的目录，再用原生工具读取或经 `send_message(attachment_paths)` 发出。
+- 生成类工具的产物由宿主落盘并自动作为消息附件发出：执行型插件条目默认落插件私有目录 `plugin-data/{ns}/{name}/artifacts/`（DEV-131；外部 Agent 的本地工具读不到），内置引擎落 workspace `.generated/`。需要自己读取 / 再次发送时用 `output_dir` 指定本次任务 cwd（workdir / home / workspace）内的目录，再用原生工具读取或经 `send_message(attachment_paths)` 发出。
 
 
 
@@ -207,7 +207,7 @@ interface AgentCatalogEntry {
 | 层         | 注入方式（由 Provider 声明）                                                                          | 内容                                                                                                                                 |
 | --------- | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | 会话级（相对静态） | `meta-append`（Claude：`_meta.systemPrompt.append`）或 `prompt-prefix`（会话首个 prompt 前置段，复用会话时不重发） | ACP 版 `<platform_rules>` 与 `<tool_policy>`（随注入能力变化，§4.2）、`<identity>`、`<persona>`、`<conversation_info>`                            |
-| run 级（动态） | 每个 run 的 prompt 首个 text 块                                                                    | `<user_profile>`、`<my_state>`、`<relevant_memories>`、`<workdir>`、`<workspace>`、`<access>`、`<wiki_topics>`、`<skills>`、对话上下文段、续接段、触发段 |
+| run 级（动态） | 每个 run 的 prompt 首个 text 块                                                                    | `<user_profile>`、`<my_state>`、`<relevant_memories>`、`<workdir>`、`<bot_home>`、`<workspace>`、`<access>`、`<wiki_topics>`、`<skills>`、对话上下文段、续接段、触发段 |
 
 
 - 进程级配置（Codex `CODEX_CONFIG`、OpenCode `OPENCODE_CONFIG_CONTENT`）一个进程所有会话共用，**不能**承载 Bot 人设；只放全局覆盖项（审批 / 沙箱 / 关闭外部指令文件回退）。
@@ -225,19 +225,19 @@ interface AgentCatalogEntry {
 
 | 措施               | 规定                                                                                                                                                                             |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 工作目录             | `cwd` = 对话绑定的 workdir，未绑定则 workspace（位于 `~/.kepcup` 内）；不传 `additionalDirectories`                                                                                              |
+| 工作目录             | `cwd` = 本次任务 cwd（workdir / home / workspace；无 workdir 时默认 Bot Home，D154）；不传 `additionalDirectories`                                                                                              |
 | Agent 自身沙箱       | 有 OS 沙箱的 Agent 必须开启（Claude 原生沙箱 + `denyRead`/`denyWrite` 覆盖 `~/.kepcup` 其余部分；Codex `workspace-write`）；**永不**使用 bypass / auto / dontAsk / full-access 一类模式（Provider 层过滤，UI 不出现） |
 | 无 OS 沙箱的 Agent   | （如 OpenCode、DeepSeek Harness、Cursor、Antigravity）`workspace` 档下工作目录内编辑可放行，但**每条命令都弹卡**（等同 D39 逐条确认），经其权限配置（如 `OPENCODE_PERMISSION`）强制命令走询问                                         |
 | 权限档位             | `read_only` · `workspace`（默认）· `ask`（编辑前确认：文件工具写入与联网读取逐次确认；沙箱内命令及其写入自动放行，f2b9627）；`preview` 档 Agent 默认 `ask`；收到 `current_mode_update` 偏离档位时改回并审计；各档实际行为见 [13 档位表](13-permissions.md#外部智能体引擎d72) |
 | 沙箱内命令与污点（D73 × f2b9627，DEV-028；D140-3 修订） | 污点外发控制开着时（默认）Claude 会话关闭 `autoAllowBashIfSandboxed`，每条 Bash 经权限桥：未污点自动放行、污点期间弹 `egress` 卡；控制关闭时由 Claude Code 自动放行。原因：SDK 只在 `session/new` 读沙箱设置，ACP 无中途修改入口，污点却可能在会话中途出现。沙箱网络代理的逐主机询问（`SandboxNetworkAccess`）污点期间弹 `egress` 卡、否则弹卡。**D140-3 的「污点 = 断网 + `request_network`」只作用于内置引擎的沙箱命令：ACP 的网络由智能体自身沙箱控制，宿主切不断，因此仍逐请求卡，不改为断网。** 残留：本会话内已批准过的主机 Claude Code 不再询问（污点前已在跑的命令连向这些主机不再弹卡）；「加载我的个人配置」里的 `allowedDomains` 不经宿主 |
-| PermissionBridge | `mcp__kepcup__*` 直接放行（桥内另走网关审批）；路径优先级「cwd 与技能目录 → 应用数据目录其余部分（拒绝）→ 网关 `checkPath`」；工作目录内按档位；越界读写弹 `agent_tool` 卡（复用 D37 时长：仅这一次 / 本任务内 / 本对话内，D140 §1.2；`targetUncertain` 请求只有「仅这一次」）；命令命中内置白名单（D40）放行（自定义条目在只读档与污点期间不算），否则弹卡且只有「仅这一次」；看不懂的请求弹卡      |
+| PermissionBridge | `mcp__kepcup__*` 直接放行（桥内另走网关审批）；路径优先级「本次任务 cwd、本 Bot 的 Bot Home 与技能目录 → 应用数据目录其余部分（拒绝）→ 网关 `checkPath`」；工作目录内按档位；越界读写弹 `agent_tool` 卡（复用 D37 时长：仅这一次 / 本任务内 / 本对话内，D140 §1.2；`targetUncertain` 请求只有「仅这一次」）；命令命中内置白名单（D40）放行（自定义条目在只读档与污点期间不算），否则弹卡且只有「仅这一次」；看不懂的请求弹卡      |
 | 选项映射             | 只按 Provider 声明的 **optionId 白名单**选 `allow_once` / `reject_once`；不选 `allow_always`、不选任何会切换模式的选项                                                                                  |
-| 无人值守（D41）        | `agent_tool` 自动批准并审计，但并入数据目录底线：命令或路径触及应用数据目录（workspace / 技能目录除外）时拒绝                                                                                                            |
-| 写入租约 / 检查点       | workdir 绑定且档位可写时，run 开工前显式取租约（现有租约是首次写工具调用时懒取），整 run 持有，前后快照照常（**D140-1**：外部智能体 run 仍取**独占整根**租约，与内置写任务的共享租约串行）                                                                                                                 |
+| 无人值守（D41）        | `agent_tool` 自动批准并审计，但并入数据目录底线：**路径读取** workspace / Bot Home / 技能目录放行；**路径写入** workspace（按档位）、Bot Home 仅当 cwd=home、技能目录只读；**沙箱外命令**的自动豁免只覆盖 workspace 与技能目录，Bot Home 仅当 cwd=home；其余数据目录拒绝                                                                                                            |
+| 写入租约 / 检查点       | workdir 绑定且档位可写时，run 开工前显式取租约（现有租约是首次写工具调用时懒取），整 run 持有，前后快照照常（**D140-1**：外部智能体 run 仍取**独占整根**租约，与内置写任务的共享租约串行；外部智能体 home 任务取独占 `home:{botId}`，内置 home 任务取共享）                                                                                                                 |
 | Windows          | 无沙箱的 Agent 强制 `ask`；日后可选在 KepCup 的 WSL 发行版中运行 Agent                                                                                                                            |
 | 读取让渡（披露）    | Agent 沙箱的**读**多半不受限：Codex 的 read-only / workspace-write 沙箱可不经请求读取整台电脑（含应用数据目录里其他 Bot 的 workspace、技能、日志）；Claude 原生沙箱的 `denyRead` 只约束 Bash，Read 工具越界靠权限请求。联网读取（WebFetch / WebSearch，`kind: fetch`）在只读 / 工作区档自动放行（外泄通道）。两者在 Bot 首次切换弹框与 Bot 详情中明示；「加载我的个人配置」开启后个人配置中的放行规则与钩子绕过权限桥，设置页醒目警告 |
 | Agent 侧配置       | workdir 内 Agent 自读且无法关闭的配置（`agentSideConfigFiles`）首次运行前确认，按内容哈希记住到对话（内容变化重新确认，无人值守的自动批准不算记住）；Agent 对这些文件与仓库 `.git/` 的写入一律弹卡 |
-| 命令               | 只读白名单只对 Provider 确认「在其自身沙箱内运行」的命令生效（Codex 只为越出沙箱的命令发请求 → 恒弹卡）；命令工作目录位于数据目录（workspace / 技能目录除外）直接拒绝 |
+| 命令               | 只读白名单只对 Provider 确认「在其自身沙箱内运行」的命令生效（Codex 只为越出沙箱的命令发请求 → 恒弹卡）；命令工作目录位于数据目录（workspace、本 Bot 的 Bot Home〔仅当 cwd 为 home〕与技能目录除外）直接拒绝 |
 
 
 新审批类型 `agent_tool`（工具标题、类别、路径、命令原文、Agent 标识），需重建 `approvals` 表 CHECK。
@@ -434,7 +434,7 @@ interface AgentProvider {
 6. 执行中追加消息：支持 steering 的 Agent 当前 run 内生效；不支持的在 run 结束后续投；不产生脱离 run 的 Agent 输出。
 7. 未启用 / 未登录时发消息：对话内出现 Agent 设置卡，完成后原 run 自动续跑。
 8. 项目组中多种 Agent 与内置 Bot 混合：@、顺序响应、`skip_reply`、跨 Bot 委派正确。
-9. KepCup 数据目录与日志中不存在任何订阅凭据；Agent 对应用数据目录（其 workspace 与技能目录除外）的读写请求一律被拒绝（含无人值守）；Claude 不加载仓库内 `.claude/` 配置。
+9. KepCup 数据目录与日志中不存在任何订阅凭据；Agent 对应用数据目录的**写入请求**（其 workspace 按档位、本 Bot 的 Bot Home 仅当 cwd=home、技能目录只读除外）一律被拒绝（含无人值守）；Bot Home 的读取放行；Claude 不加载仓库内 `.claude/` 配置。
 10. 原生优先：为自带联网搜索的 Agent 勾选 `web` 包后，工具描述带「[补充能力]」前缀、`<tool_policy>` 点名其原生工具；默认情况下该包不勾选。宿主优先：要求「记住」时调用 `remember` 而不是写文件。
 11. 新增一个仅用通用 Provider 的测试 Agent（testkit fake agent 作为目录条目）不改 core 其他代码即可被启用、被 Bot 选用并通过契约测试。
 

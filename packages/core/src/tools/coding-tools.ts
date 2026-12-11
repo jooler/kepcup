@@ -35,6 +35,12 @@ export interface CodingToolDeps {
   workspacePath: string;
   /** Bound workdir directory; the base for relative paths and bash (P04). */
   workdirPath: string | null;
+  /**
+   * D154: this run's resolved task cwd (a task's `task_cwd`: workdir / home /
+   * workspace). It is the relative-path and bash base when present; absent
+   * (turns) falls back to the workdir, then the workspace.
+   */
+  taskCwdPath?: string | null;
   network: SandboxNetworkPolicy;
   /** Redacts stored secret values from every tool output (BR-P02-003). */
   secrets: SecretsService;
@@ -162,6 +168,13 @@ async function assertMayWrite(
     // D152: the SSH fence refuses `~/.ssh` writes outright (never a card).
     if (decision.kind === 'forbidden' && decision.sshFence === true) {
       throw new AppError('SSH_FENCE', decision.reason);
+    }
+    // D154: the Bot Home verdicts win over the generic step-0 flags.
+    if (decision.kind === 'forbidden' && decision.botHomeInvalid === true) {
+      throw new AppError('BOT_HOME_INVALID', decision.reason);
+    }
+    if (decision.kind === 'forbidden' && decision.botHomeReadOnly === true) {
+      throw new AppError('BOT_HOME_READ_ONLY', decision.reason);
     }
     if (decision.kind === 'forbidden' && decision.claimed === true) {
       throw new AppError('WRITE_CLAIMED', decision.reason);
@@ -414,16 +427,20 @@ export function extractViolationPaths(violations: Array<{ line: string }>): stri
  * (a plain access denial) can be lifted by request_access; the step-0 refusals
  * of `gateway.checkPath` need ask_user / waiting instead.
  */
-type BlockedWriteClass = 'domain' | 'claim' | 'readOnly' | 'sshFence' | 'grantable';
+type BlockedWriteClass =
+  'domain' | 'claim' | 'readOnly' | 'sshFence' | 'botHomeInvalid' | 'botHomeReadOnly' | 'grantable';
 
 function classifyBlockedWrite(
   verdict: Awaited<ReturnType<ToolGateway['checkPath']>> | null,
 ): BlockedWriteClass {
   if (verdict === null || verdict.kind !== 'forbidden') return 'grantable';
+  if (verdict.sshFence === true) return 'sshFence';
+  // D154: home verdicts must not be reported as grantable / generic read-only.
+  if (verdict.botHomeInvalid === true) return 'botHomeInvalid';
+  if (verdict.botHomeReadOnly === true) return 'botHomeReadOnly';
   if (verdict.outOfDomain === true) return 'domain';
   if (verdict.claimed === true) return 'claim';
   if (verdict.readOnlyRun === true) return 'readOnly';
-  if (verdict.sshFence === true) return 'sshFence';
   return 'grantable';
 }
 
@@ -447,10 +464,9 @@ export function buildCodingTools(
 ): ToolDefinition[] {
   const { gateway, workspacePath, network, secrets, fsState } = deps;
   const readOnlyBash = options?.readOnlyBash === true;
-  // Relative paths and bash default to the workdir when one is bound
-  // (docs/design/08-workdir.md "上下文注入"); the workspace remains the
-  // bot's private scratch area.
-  const baseDir = deps.workdirPath ?? workspacePath;
+  // D154: relative paths (and the bash tool's cwd) follow the task's cwd when
+  // it has one; turns fall back to the bound workdir, then the workspace.
+  const baseDir = deps.taskCwdPath ?? deps.workdirPath ?? workspacePath;
   const runId = identity.runId;
 
   const readOps = {
@@ -630,6 +646,8 @@ export function buildCodingTools(
               claim: [],
               readOnly: [],
               sshFence: [],
+              botHomeInvalid: [],
+              botHomeReadOnly: [],
               grantable: [],
             };
             for (const item of blocked) {
@@ -639,7 +657,15 @@ export function buildCodingTools(
               const verdict = await gateway.checkPath(identity, item.path, item.mode);
               buckets[classifyBlockedWrite(verdict)].push(item.path);
             }
-            const { domain, claim, readOnly, sshFence, grantable } = buckets;
+            const {
+              domain,
+              claim,
+              readOnly,
+              sshFence,
+              botHomeInvalid,
+              botHomeReadOnly,
+              grantable,
+            } = buckets;
             if (grantable.length > 0) {
               notes.push(
                 `[提示] 以下路径在可访问范围之外：${grantable.join('、')}。` +
@@ -669,6 +695,18 @@ export function buildCodingTools(
               notes.push(
                 `[提示] 以下路径属于 SSH 密钥目录（~/.ssh），SSH 运维生效时不能访问：${sshFence.join('、')}。` +
                   'request_access 不能解除 SSH 围栏；连接主机请使用 ssh_exec 工具。',
+              );
+            }
+            if (botHomeInvalid.length > 0) {
+              notes.push(
+                `[提示] 以下路径属于 Bot 文件夹，但路径校验失败（可能被替换为符号链接）：${botHomeInvalid.join('、')}。` +
+                  '不要重试；请把路径问题告知用户。',
+              );
+            }
+            if (botHomeReadOnly.length > 0) {
+              notes.push(
+                `[提示] 以下路径在 Bot 文件夹内，只有 cwd:'home' 的写任务可以修改：${botHomeReadOnly.join('、')}。` +
+                  "request_access 不能解除：要写请另派一个 cwd:'home' 的任务。",
               );
             }
             // A task/subagent may ask the user right here: a sandbox denial is

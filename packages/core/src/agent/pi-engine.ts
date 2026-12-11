@@ -494,10 +494,22 @@ class RunHandleImpl implements RunHandle {
         kepcupToolsExtension(this.#wiring),
         kepcupMcpExtension(this.#wiring),
         runGuardExtension(this.#wiring),
-        runContextExtension(this.#wiring),
         ...(spec.beforeSendCheck !== undefined ? [preSendCheckExtension(this.#wiring)] : []),
-        ...(codemodeActive ? [createCodemodeExtension({ mode: 'on', models: false })] : []),
+        ...(codemodeActive
+          ? [
+              // pi 1.9 把 codemode.inlineBudget 缺省从 3000 改为 0（清单只留
+              // namespace，工具名靠 api() 再查）。D145 M3 的能力面按「模型能
+              // 直接看到已挂工具名」设计，这里显式保留 1.8 的 3000，避免每轮
+              // 多一次 api() 往返；大 server 的 deferred 工具本就不进清单。
+              createCodemodeExtension({ mode: 'on', models: false, inlineBudget: 3000 }),
+            ]
+          : []),
         ...(hasDeferredTools ? [createToolSearchExtension()] : []),
+        // run-context 放在最后：它返回整段 forced prompt（pi 会丢弃结构化
+        // sections），需要先让 codemode 等扩展把系统提示段写进
+        // systemPromptOptions，再折进冻结提示（pi 1.9 起 codemode 的工具清单位于
+        // `codemode` 段，不再内联在工具描述里）。
+        runContextExtension(this.#wiring),
       ];
       const loader = new DefaultResourceLoader({
         cwd,

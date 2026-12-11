@@ -11,7 +11,7 @@ import {
   type TestStack,
 } from '@kepcup/testkit';
 import { buildRunDigest } from '../../src/agent/context/continuation.js';
-import { resolvePaths, workspacePathFor } from '../../src/infra/paths.js';
+import { botHomePath, resolvePaths } from '../../src/infra/paths.js';
 
 const stacks: TestStack[] = [];
 
@@ -25,8 +25,8 @@ async function start(): Promise<TestStack> {
   return stack;
 }
 
-function workspaceOf(core: TestStack['core'], botId: string, conversationId: string): string {
-  return workspacePathFor(resolvePaths(core.services.paths.home), botId, conversationId);
+function botHomeOf(core: TestStack['core'], botId: string): string {
+  return botHomePath(resolvePaths(core.services.paths.home), botId);
 }
 
 describe('update_plan in a built-in task (D93 P1)', () => {
@@ -34,9 +34,10 @@ describe('update_plan in a built-in task (D93 P1)', () => {
     const { core, llm } = await start();
     const bot = await makeBot(core, '计划测试');
     const conv = await openDirect(core, bot.id);
-    const workspace = workspaceOf(core, bot.id, conv.id);
-    mkdirSync(workspace, { recursive: true });
-    writeFileSync(path.join(workspace, 'plan.txt'), 'plan body\n');
+    // D154: no bound workdir → the task defaults to the bot's home.
+    const home = botHomeOf(core, bot.id);
+    mkdirSync(home, { recursive: true });
+    writeFileSync(path.join(home, 'plan.txt'), 'plan body\n');
 
     llm.script(
       'mock-main',

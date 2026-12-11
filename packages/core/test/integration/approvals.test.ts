@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { step, viaTask, type TestStack } from '@kepcup/testkit';
+import { step, viaTask, type MockLlmStep, type TestStack } from '@kepcup/testkit';
 import {
   createTestCore,
   createTestStack,
@@ -65,9 +65,35 @@ async function pendingApproval(core: TestStack, conversationId: string): Promise
  * D75 W2: access requests, commands and unsandboxed runs are a task's work (a
  * turn is read-only and has none of these tools): the steps run in a task the
  * turn starts; `relay` is the waking turn's reply to the task's result.
+ * D154: no workdir is bound here, and the default cwd is now the bot's home —
+ * these approval tests keep their historical conversation-workspace root.
  */
-function inTask(taskSteps: ReturnType<typeof step>[], relay = '好了'): ReturnType<typeof step>[] {
-  return viaTask({ taskSteps, relay });
+function workspaceTask(input: {
+  taskSteps: ReturnType<typeof step>[];
+  writes?: boolean;
+  capabilities?: string[];
+  relay?: string;
+}): MockLlmStep[] {
+  return [
+    step()
+      .inTurn()
+      .replyToolCall('start_task', {
+        title: '处理请求',
+        instruction: '按用户的消息完成这件事',
+        source_message_ids: [],
+        writes: input.writes ?? true,
+        cwd: 'workspace',
+        continue_turn: true,
+        ...(input.capabilities !== undefined ? { capabilities: input.capabilities } : {}),
+      }),
+    step().inTurn().replyText('好的，我去处理。'),
+    ...input.taskSteps.map((taskStep) => taskStep.inTask()),
+    ...(input.relay !== undefined ? [step().inTurn().replyText(input.relay)] : []),
+  ];
+}
+
+function inTask(taskSteps: ReturnType<typeof step>[], relay = '好了'): MockLlmStep[] {
+  return workspaceTask({ taskSteps, relay });
 }
 
 /** The latest settled task of the conversation (D75 W2 migration helper). */
@@ -1451,7 +1477,7 @@ describe('approval effect dedupe and receipts (W4)', () => {
     const { core, llm, conv } = await w4Stack();
     llm.script(
       'mock-main',
-      viaTask({
+      workspaceTask({
         capabilities: ['mcp:chat'],
         taskSteps: [
           step().replyToolCall('request_unsandboxed', {

@@ -186,8 +186,12 @@ export async function buildWikiTools(input: {
    * file 来源登记前的同步校验（网关读判定 + 存在性，装配于 tools/index）：
    * 路径写错当场报错，模型本轮就能 ls 核实后改对——不再走「异步 job 重试
    * 三次 → 终态失败才通知」的弯路（2026-11：入库失败也不再回对话交代）。
+   * 成功时返回按本次任务身份解析出的绝对路径，登记用它（job 的
+   * `wiki_maintenance` 身份没有 task cwd，相对路径会回退到 workdir / workspace）。
    */
-  fileSourceCheck?: (ref: string) => Promise<{ ok: true } | { ok: false; message: string }>;
+  fileSourceCheck?: (
+    ref: string,
+  ) => Promise<{ ok: true; resolvedPath: string } | { ok: false; message: string }>;
 }): Promise<ToolDefinition[]> {
   const { identity, wiki, fileSourceCheck } = input;
   const project =
@@ -342,8 +346,8 @@ export async function buildWikiTools(input: {
   }> = {
     name: 'wiki_enqueue',
     description:
-      '登记一个 Wiki 入库任务（用户说“学一下这份文档”或你认为某资料值得沉淀时使用）。来源：attachment（附件 id）、url（网页地址）、file（workspace 或 workdir 中的单个文件路径）。file / attachment 来源必须是单个文件，不能是目录：要入库一个目录，先用 ls 列出其中的文件，再逐文件登记。' +
-      'file 的 ref 必须是核实过的真实路径：登记前先用 ls 确认文件所在目录与完整文件名，再原样传入（绝对路径，或以 workdir 为基准的相对路径——未绑定工作目录的对话以 workspace 为基准）；不要凭记忆猜路径或目录，工具输出里被截断的显示名（含 … 的）不是真实文件名。路径不存在、是目录或不可访问会当场报错——按报错里的提示核实后再登记。' +
+      '登记一个 Wiki 入库任务（用户说“学一下这份文档”或你认为某资料值得沉淀时使用）。来源：attachment（附件 id）、url（网页地址）、file（workspace / workdir / home 中的单个文件路径）。file / attachment 来源必须是单个文件，不能是目录：要入库一个目录，先用 ls 列出其中的文件，再逐文件登记。' +
+      'file 的 ref 必须是核实过的真实路径：登记前先用 ls 确认文件所在目录与完整文件名，再原样传入（绝对路径，或相对路径——对话轮以绑定的 workdir 为基准（未绑定则本对话 workspace），任务以各自 cwd 为基准（workdir / home / workspace）；相对 ref 在登记时会解析成绝对路径）；home 里的文件同样可以登记（只读读取）；Wiki 写入是工具自身的入库权限，不因任务 cwd 改变，也不需要 home 写租约；不要凭记忆猜路径或目录，工具输出里被截断的显示名（含 … 的）不是真实文件名。路径不存在、是目录或不可访问会当场报错——按报错里的提示核实后再登记。' +
       '后台维护 loop 会阅读资料、更新页面并提交；完成后无需向用户播报，wiki_search 直接就能检索到新内容。scope 可选：mine（沉淀到你自己的 Wiki）、project（写入项目组共享的项目 wiki）。项目组对话里不传 scope 就默认写进共享的项目 wiki——群聊里沉淀的东西留在项目 wiki，只有纯个人经验才显式传 scope=mine；其它对话（单聊）默认写自己的 Wiki。',
     parameters: Type.Object({
       source_type: Type.Union(
@@ -352,7 +356,7 @@ export async function buildWikiTools(input: {
       ),
       ref: Type.String({
         description:
-          '来源引用：附件 id（att_...）/ 完整 URL / 单个文件的路径（file 先用 ls 核实，原样传完整路径与文件名；目录不能直接入库，先 ls 列出再逐文件登记）',
+          '来源引用：附件 id（att_...）/ 完整 URL / 单个文件的路径（绝对路径，或相对路径——对话轮以绑定的 workdir 为基准（未绑定则本对话 workspace），任务以各自 cwd 为基准；file 先用 ls 核实，原样传完整路径与文件名；目录不能直接入库，先 ls 列出再逐文件登记）',
       }),
       note: Type.String({ description: '一句话说明这份资料是什么、为什么要入库' }),
       scope: Type.Optional(
@@ -373,12 +377,16 @@ export async function buildWikiTools(input: {
       });
       if (!resolved.ok) return scopeFailure(resolved.message);
       // file 来源先同步校验（装配了 fileSourceCheck 才有）：路径错就在本轮
-      // 报给模型修正，不排队、不烧后台重试。
+      // 报给模型修正，不排队、不烧后台重试。通过时把相对 ref 换成按本次任务
+      // 身份解析出的绝对路径——job 用 wiki_maintenance 身份解析相对路径会回退
+      // 到 workdir / workspace，home / 显式 workspace 任务会读错。
+      let sourceRef = params.ref;
       if (params.source_type === 'file' && fileSourceCheck !== undefined) {
         const verdict = await fileSourceCheck(params.ref.trim());
         if (!verdict.ok) {
           return { ok: false, content: verdict.message, errorCode: 'INVALID_INPUT' };
         }
+        sourceRef = verdict.resolvedPath;
       }
       try {
         const owner: WikiOwner =
@@ -389,7 +397,7 @@ export async function buildWikiTools(input: {
           conversationId: identity.conversationId,
           source: {
             sourceType: params.source_type,
-            ref: params.ref,
+            ref: sourceRef,
             note: params.note,
           },
           createdBy: { kind: 'bot', id: botId },

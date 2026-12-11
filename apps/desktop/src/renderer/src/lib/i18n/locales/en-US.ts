@@ -95,6 +95,13 @@ export const enUS = {
   'chats.errorCode.STALE_FILE':
     'The file was changed outside the app. Ask the bot to read it again.',
   'chats.errorCode.LEASE_HELD': 'A bot is modifying this working directory. Try again later.',
+  // D154: Bot Home (docs/design/67-bot-home.md)
+  'chats.errorCode.BOT_HOME_READ_ONLY':
+    'The Bot folder is read-only for this run: writing requires a write task with cwd set to the Bot folder',
+  'chats.errorCode.BOT_HOME_BUSY':
+    'Tasks are still using the Bot folder. Stop them before clearing it.',
+  'chats.errorCode.BOT_HOME_INVALID':
+    'The Bot folder path is invalid (a symlink or replacement); access was refused',
   'chats.errorCode.PROJECT_LEAD_REQUIRED': 'Change the project lead first',
   'chats.errorCode.INTERNAL': 'Internal error',
   'chats.errorCode.RUN_READ_ONLY':
@@ -753,6 +760,7 @@ export const enUS = {
   'contacts.deleteBody':
     "This will remove {conversations} chats, {messages} messages, 0 memories, 0 Wiki pages, 0 skills, plus all run records and the bot's data directory. Past messages are kept read-only. This can't be undone.",
   'contacts.deleteConfirm': 'Delete',
+  'contacts.deleteHome': 'Bot folder: {size}, {files} file(s)',
   'contacts.deleteBlockedLead':
     'This bot leads {count} project groups. Change the lead before deleting:',
   'contacts.deleteGoReplace': 'Change lead',
@@ -775,6 +783,7 @@ export const enUS = {
   'rightPanel.tabDetail': 'Details',
   'rightPanel.tabTasks': 'Tasks',
   'rightPanel.tabNotes': 'Notes',
+  'rightPanel.tabFiles': 'Folder',
   'rightPanel.notesAdd': 'New note',
   'rightPanel.notesPlaceholder': 'Write down something worth keeping…',
   'rightPanel.notesDelete': 'Delete note',
@@ -783,6 +792,35 @@ export const enUS = {
   'rightPanel.notesLoadFailed': 'Failed to load notes',
   'rightPanel.notesSaveFailed': 'Failed to save note',
   'rightPanel.notesDeleteFailed': 'Failed to delete note',
+  // D154 Bot Home (docs/design/67-bot-home.md §8.1): path / actions / summary / empty.
+  'botHome.path': 'Folder path',
+  'botHome.copyPath': 'Copy path',
+  'botHome.copied': 'Path copied',
+  'botHome.copyFailed': 'Copy failed; select the path manually',
+  'botHome.openDirectory': 'Open folder',
+  'botHome.openFailed': "Couldn't open the folder",
+  'botHome.clear': 'Clear folder',
+  'botHome.clearTitle': 'Clear the Bot folder?',
+  'botHome.clearBody':
+    "Only the contents of the Bot folder are deleted; the working directory, conversations and memory are not affected. This can't be undone.",
+  'botHome.clearConfirm': 'Clear',
+  'botHome.clearCancel': 'Cancel',
+  'botHome.clearing': 'Clearing…',
+  'botHome.cleared': 'Cleared {files} files ({size})',
+  'botHome.clearEmpty': 'The folder is already empty',
+  'botHome.clearFailed': 'Failed to clear the folder',
+  'botHome.size': 'Size',
+  'botHome.files': 'Files',
+  'botHome.updated': 'Last modified',
+  'botHome.approx': '~',
+  'botHome.empty': 'This folder is created the first time the bot needs it.',
+  'botHome.folderEmpty': 'This folder is empty.',
+  'botHome.loading': 'Reading the Bot folder…',
+  'botHome.loadFailed': 'Failed to load the Bot folder',
+  'botHome.kindFile': 'File',
+  'botHome.kindDir': 'Folder',
+  'botHome.kindLink': 'Link',
+  'botHome.kindOther': 'Other',
   // 真人 dm 右栏的联系人资料 / 私有备注（2026-11）。
   'memberProfile.profile': 'Profile',
   'memberProfile.panelTitle': 'Contact details',
@@ -1945,6 +1983,7 @@ export const enUS = {
   'task.run.writes': 'Write task',
   'task.run.readOnly': 'Read-only task',
   'task.run.workdir': 'Working directory',
+  'task.run.home': 'Bot folder',
   'task.run.workspace': 'Workspace',
   'task.run.taskId': 'Task {id}',
   'task.run.args': 'Arguments',
@@ -5157,7 +5196,8 @@ export const enUS = {
   'ssh.import.empty':
     'This ssh_config has no concrete Host blocks to import (wildcard / Match blocks and blocks with ProxyCommand etc. are skipped).',
   'ssh.import.loadFailed': 'Failed to parse ssh_config: {reason}',
-  'ssh.import.applied': 'Filled the form from "{alias}". Add the private key, then save and test the connection.',
+  'ssh.import.applied':
+    'Filled the form from "{alias}". Add the private key, then save and test the connection.',
   'ssh.import.identityHint':
     'The config points IdentityFile at {path} (hint only; the file was not read).',
   'ssh.import.select': 'Fill form',

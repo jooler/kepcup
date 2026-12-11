@@ -53,6 +53,17 @@ export function expandTilde(p: string): string {
 }
 
 /**
+ * True when `candidate` equals `root` or lives underneath it (segment-wise:
+ * `/a/bc` is never inside `/a/b`). Pure string comparison — callers that need
+ * symlink safety canonicalize first.
+ */
+export function isInsidePath(candidate: string, root: string): boolean {
+  if (candidate === root) return true;
+  const rel = path.relative(root, candidate);
+  return rel.length > 0 && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+/**
  * Realpath of `target`, resolving the deepest existing ancestor when the
  * target itself does not exist yet. Canonicalizes away /var → /private/var
  * style symlinks so path comparisons are stable.
@@ -150,6 +161,20 @@ export function toolchainPathFor(paths: AppPaths, item: string, version: string)
 /** Workspace of one bot in one conversation: `bots/{botId}/workspaces/{conversationId}/`. */
 export function workspacePathFor(paths: AppPaths, botId: string, conversationId: string): string {
   return path.join(paths.home, 'bots', botId, 'workspaces', conversationId);
+}
+
+/**
+ * Bot Home of one bot (D154): `bots/{botId}/home/`. The bot's own persistent
+ * working directory, distinct from the per-conversation workspace and from a
+ * user-bound workdir.
+ *
+ * This is the single source of truth for the Bot Home path: no other module
+ * may join it on its own. The helper only resolves the path — it neither
+ * creates the directory nor touches the filesystem (creation and the symlink /
+ * realpath guard belong to `BotHomeService`).
+ */
+export function botHomePath(paths: AppPaths, botId: string): string {
+  return path.join(paths.home, 'bots', botId, 'home');
 }
 
 /**

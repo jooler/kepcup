@@ -1,7 +1,11 @@
 import { existsSync } from 'node:fs';
-import path from 'node:path';
 
 import { expandTilde } from '../infra/paths.js';
+
+// The path containment predicate lives in `infra/paths.ts` (the domain layer
+// must not depend on the sandbox layer). Re-exported so existing imports of
+// this module keep working.
+export { isInsidePath } from '../infra/paths.js';
 
 /**
  * Locations that stay denied even when a broader rule would allow them
@@ -94,11 +98,4 @@ export function readOnlyRoots(platform: string = process.platform): string[] {
   const system = platform === 'darwin' ? DARWIN_SYSTEM_READ : platform === 'linux' ? LINUX_SYSTEM_READ : [];
   const toolchains = TOOLCHAIN_DIRS.map((entry) => expandTilde(entry));
   return [...system, ...toolchains].filter((p) => existsSync(p));
-}
-
-/** True when `candidate` equals `root` or lives underneath it. */
-export function isInsidePath(candidate: string, root: string): boolean {
-  if (candidate === root) return true;
-  const rel = path.relative(root, candidate);
-  return rel.length > 0 && !rel.startsWith('..') && !path.isAbsolute(rel);
 }

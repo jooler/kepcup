@@ -2719,3 +2719,17 @@
 - 影响范围：`packages/core/src/dispatch/tasks.ts`（`start` / `retry` 的后台校验与拒绝文案）、`packages/core/src/tools/task-tools.ts`（`start_task.writes` 描述）、`docs/design/66-bot-background-transactions.md`（§7.3 / §11 已知遗留）。执行方案的结论不变：后台仍不能写用户工作目录，后台写任务仍只能用 `writes: true` + `cwd: 'workspace'`。
 - 决定：按实现记录，不回退到「创建任务后按普通失败结算」。retry 的拒绝是 API 语义（`INVALID_INPUT`，无副作用）；glob 写域冲突按 D153-11 优先，后台不支持写域，需要写域时由对话轮派前台任务。
 - 已更新的文档：本条、[design/66](../design/66-bot-background-transactions.md) §7.3 / §11（已知遗留指向本条）。
+
+### DEV-170 D154 Bot 文件夹的实现偏差
+
+- 状态：已落实
+- 阶段：D154（Phase 0–5，2026-12-11，分支 feat/bot-home）
+- 是否阻塞：否
+- 问题：D154 收口时确认四处与执行方案字面或初始设计不同的实现，均为有意选择：
+  1. **Phase 0 两项推迟到 Phase 4**：执行方案把 `bots.deletionPreview` 的 `homeBytes` / `homeFiles` / `homeTruncated` 与设置目录 `bot-panel-tab: files` 排除列在 Phase 0；实际与 `bots.home.*` RPC、「文件夹」tab 同一次提交落地（`18e9e1ca`），避免共享契约先落地导致 core 类型检查失败，也避免 Phase 0 引入测试侧的假扫描。最终行为与设计 §8.2 / §9 一致。
+  2. **沙箱敏感文件名的写侧能力受限**：初始设计要求 home 套用 workdir 的敏感文件名保护（`.env*`、`*.pem`、`*.key` 等）且读写都拒绝。实际上 srt 0.0.78 在 Linux 上丢弃 glob 形式的 `denyWrite`：写侧逐文件敏感名保护只在 **macOS 宿主 srt** 生效；**WSL / Podman 是整目录挂载，Lima 是 `~` 同径挂载 + Linux VM 内 srt**，这三类后端只能保证 home 整体只读 / 读写。读侧逐文件 glob 在 srt（macOS / Linux）仍生效。残余风险与 workdir 的既有挂载式语义同级；设计 67 §5.3 / §12-4 与设计 10 已按实际能力改写，不承诺「挂载后端也读不到」。**注意：以上 protect glob 口径只在信任模式关闭时成立**；信任模式（D154 补充 2，默认开启）按设计整体跳过 home 的 protect globs（读和写），敏感文件名放行——这是用户的显式选择，不是后端能力问题。ACP `allowRead` / `exemptDirs` / `denyWrite` 放宽与审批 `exemptDirs` 的所有 home 豁免还要求 `homeShapeSafe`：`canonicalPath(botHomePath)` 等于词法路径且 `lstat` 为已存在的真实目录（home 缺失 / home 或父链符号链接时不豁免）。
+  3. **wiki 相对 file ref 在登记时绝对化**：`wiki_enqueue` 的 `file` 来源允许相对路径（对话轮以绑定 workdir、未绑定则本对话 workspace，任务以各自 cwd 为基准），但登记时即解析为绝对路径存储；否则入库 job 用 `wiki_maintenance` 身份重解析会落到错误根。工具入口与反思建议入口同一口径，工具描述与预检测试已同步。
+  4. **闭源团队服务器 method-policy 未改**：公开仓新增 `bots.home.info` / `bots.home.clear` 并进入 `APP_METHODS`；目标口径是 `bots.home.info` 按「能看到该 Bot」的可见性只读放行、`bots.home.clear` 归 `bot-edit`。按用户明确要求，本次不在公开仓改闭源 method-policy，留作私有仓跟进。Phase 5 全量复核实证：闭源 `team-server` 的 **policy 测试 + typecheck 双失败**，原因正是缺少这两个方法的归类；失败是确定性的（不是负载偶发），按用户决定在私有仓处理。
+- 影响范围：`packages/shared/src/rpc/methods.ts` / `settings-catalog/coverage.ts`（Phase 0/4 落地顺序）、`packages/core/src/sandbox/policy.ts` 与 srt 后端（写侧 glob）、`packages/core/src/tools/wiki-tools.ts` / `wiki/file-source-check.ts`（相对 ref 绝对化）、闭源团队服务器 method-policy（未改；policy 测试 + typecheck 双失败）。D154 的主语义（三层目录、home 默认、只读/写权限、租约、提示词、文件夹 tab、零迁移）不受影响。
+- 决定：按实现记录，不回退。Phase 0 两项保持与真实实现同次提交；沙箱能力按实际后端如实记录，不扩大承诺；wiki ref 保持登记时绝对化；method-policy 在私有仓单独跟进，公开仓只保证 RPC 与 shared 契约。
+- 已更新的文档：本条、[design/67](../design/67-bot-home.md) 状态行与 §5.3 / §12-4 / §12-11、[design/10](../design/10-sandbox.md) §文件系统规则、[todo/bot-home.md](../../todo/bot-home.md) §6、[PROGRESS.md](PROGRESS.md) D154 小节。

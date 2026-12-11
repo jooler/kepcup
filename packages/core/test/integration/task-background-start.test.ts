@@ -148,7 +148,7 @@ describe('D153 background task start', () => {
     expect(wake).toBeUndefined();
   }, 60_000);
 
-  it('后台写任务不能写用户工作目录；后台任务不能用 worktree 隔离', async () => {
+  it('后台写任务不能写用户工作目录（显式 workdir 被拒）；后台任务不能用 worktree 隔离', async () => {
     const stack = await start();
     const { core } = stack;
     const bot = await makeBot(core, '小写');
@@ -159,22 +159,22 @@ describe('D153 background task start', () => {
     domain(stack).conversations.setWorkdir(conv.id, workdir.id);
     const identity = turnIdentity(bot.id, conv.id, 'run_bg_reject');
 
-    // Explicit cwd:'workdir' and the implicit default (bound workdir) are both refused.
-    for (const cwd of ['workdir', undefined] as const) {
-      await expect(
-        host(stack).start(identity, {
-          title: '改代码',
-          instruction: '改工作目录里的文件',
-          sourceMessageIds: [],
-          writes: true,
-          ...(cwd !== undefined ? { cwd } : {}),
-          background: true,
-        }),
-      ).rejects.toMatchObject({
-        code: 'INVALID_INPUT',
-        message: expect.stringContaining('后台任务不能写用户工作目录'),
-      });
-    }
+    // D154: an explicit cwd:'workdir' is refused; an omitted cwd now defaults
+    // to the bot's home (even with a usable workdir — covered end-to-end in
+    // task-bot-home.test.ts), so it is not a workdir writer either.
+    await expect(
+      host(stack).start(identity, {
+        title: '改代码',
+        instruction: '改工作目录里的文件',
+        sourceMessageIds: [],
+        writes: true,
+        cwd: 'workdir',
+        background: true,
+      }),
+    ).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      message: expect.stringContaining('后台写任务只能写 Bot 文件夹或 workspace'),
+    });
     await expect(
       host(stack).start(identity, {
         title: '隔离改代码',

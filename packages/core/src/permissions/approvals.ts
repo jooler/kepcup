@@ -29,9 +29,16 @@ import {
   type ToolEffect,
   APPROVAL_TTL_MS,
 } from '@kepcup/shared';
+import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { AppError, newId } from '@kepcup/shared';
-import { canonicalPath, expandTilde, workspacePathFor, type AppPaths } from '../infra/paths.js';
+import {
+  canonicalPath,
+  botHomePath,
+  expandTilde,
+  workspacePathFor,
+  type AppPaths,
+} from '../infra/paths.js';
 import { neutralizeUntrusted } from '../infra/data-boundary.js';
 import { sshHostAddress } from '../tools/ssh-tools.js';
 import { literalCommandSegments, optionValuePath } from './allowlist-match.js';
@@ -95,6 +102,23 @@ function rowToApproval(row: ApprovalRow): Approval {
   };
 }
 
+/**
+ * D154 补充 2: a home may join the unattended / auto-approval data-directory
+ * exemption only when it is a safe existing directory — `canonicalPath(home)`
+ * equals the lexical `botHomePath` (no home / parent-chain symlink) and
+ * `lstat` says it is a real directory. An absent or replaced home never joins
+ * `exemptDirs` (fail-closed).
+ */
+function isSafeExistingHome(home: string): boolean {
+  if (canonicalPath(home) !== home) return false;
+  try {
+    const stats = lstatSync(home);
+    return stats.isDirectory() && !stats.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 export interface ApprovalOutcome {
   approval: Approval;
   decision: 'approved' | 'denied' | 'cancelled';
@@ -121,6 +145,20 @@ export interface ApprovalsDeps {
   conversations: ConversationsService;
   bots: BotsService;
   runs: RunsService;
+  /**
+   * D154: the non-terminal writing task behind a run (a task, or the task a
+   * subagent belongs to). Drives the Bot Home exemption of the unattended
+   * data-directory floor: only a task whose `task_cwd` IS the home may touch
+   * it with an unsandboxed command. Absent = no home exemption (fail-closed).
+   */
+  owningTask?(identity: RunIdentity): Promise<Run | null>;
+  /**
+   * D154 补充 2「Bot Home 信任模式」（全局设置 `botHomeTrusted`，默认开启）：
+   * 开启时本 Bot 的 home 无条件加入无人值守 / 自动批准的数据目录豁免（命令与
+   * `agent_tool` 都适用），不再要求 owning task 的 cwd 是 home；关闭 / 未装配 /
+   * 读取失败 = false（fail-closed，保持 D154 §5.3 语义）。
+   */
+  botHomeTrusted?: (() => Promise<boolean>) | undefined;
   secrets: SecretsService;
   /**
    * 对话级权限级别（manual / auto / bypass）。`bypass` 自动决定无人值守决定
@@ -638,6 +676,35 @@ export class ApprovalsService {
       typeof payload['cwd'] === 'string' && payload['cwd'].length > 0
         ? payload['cwd']
         : (workspace ?? this.#deps.homeDir);
+    // D154 §5.3: the Bot Home joins the floor exemption only when the owning
+    // task writes it (`task_cwd` IS the home, canonical comparison). Workdir /
+    // workspace tasks and turns keep the data-directory floor for home paths.
+    // D154 补充 2: with the home trusted the exemption is unconditional (every
+    // run may touch its own home), fail-closed on a missing / failing getter.
+    const homeExempt: string[] = [];
+    if (identity.botId !== null) {
+      let trustedHome = false;
+      if (this.#deps.botHomeTrusted !== undefined) {
+        try {
+          trustedHome = (await this.#deps.botHomeTrusted()) === true;
+        } catch {
+          trustedHome = false;
+        }
+      }
+      if (trustedHome) {
+        const home = botHomePath(this.#deps.paths, identity.botId);
+        if (isSafeExistingHome(home)) homeExempt.push(home);
+      } else if (this.#deps.owningTask !== undefined) {
+        const task = await this.#deps.owningTask(identity);
+        if (task !== null && task.taskCwd !== null) {
+          const home = botHomePath(this.#deps.paths, identity.botId);
+          if (canonicalPath(task.taskCwd) === canonicalPath(home) && isSafeExistingHome(home)) {
+            homeExempt.push(home);
+          }
+        }
+      }
+    }
+    const exemptDirs: string[] = [...(workspace !== null ? [workspace] : []), ...homeExempt];
     // The app-data-directory floor, judged by the same token analysis the
     // execution guard uses（cwd 相对路径、`~` / `$HOME` / `%USERPROFILE%` 展开）。
     const touchesDataDir =
@@ -646,7 +713,7 @@ export class ApprovalsService {
         cwd: commandCwd,
         homeDir: this.#deps.homeDir,
         dataHome: this.#deps.paths.home,
-        exemptDirs: workspace !== null ? [workspace] : [],
+        exemptDirs,
       });
     // git_remote (P04): the command text and the cwd (the workdir path) both
     // go through the same floor — a data-directory reference in a remote URL
@@ -683,7 +750,8 @@ export class ApprovalsService {
           this.#deps.paths.home,
           this.#deps.homeDir,
           process.platform,
-          workspace !== null ? [workspace] : [],
+          exemptDirs,
+          homeExempt,
         ));
     // mcp_tool（W5，D65 修订；todo/borrowings-from-personal-agents.md W5
     // 设计 4，已定「自动豁免」）：无人值守下 MCP 工具调用**所有风险档**
@@ -2190,6 +2258,14 @@ export function agentToolTouchesDataDir(
    * not become deletable through a command). Defaults to `exemptDirs`.
    */
   commandExemptDirs?: readonly string[],
+  /**
+   * D154: extra directories whose *locations* stay allowed on top of the
+   * payload's own `exemptDirs` (the permission bridge fills those). Only the
+   * Bot Home of a `cwd:'home'` task is passed here. It also exempts the
+   * payload's `cwd` — intentional for a home task, whose command runs in the
+   * home it is allowed to write.
+   */
+  locationExemptDirs?: readonly string[],
 ): boolean {
   const strings = (value: unknown): string[] =>
     Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
@@ -2198,7 +2274,7 @@ export function agentToolTouchesDataDir(
     const posix = path.posix.normalize(p.replaceAll('\\', '/'));
     return fold ? posix.toLowerCase() : posix;
   };
-  const exempt = strings(payload['exemptDirs']).map(norm);
+  const exempt = [...strings(payload['exemptDirs']), ...(locationExemptDirs ?? [])].map(norm);
   const home = norm(dataHome);
   const outsideExempt = (candidate: string) =>
     isInsidePath(candidate, home) && !exempt.some((dir) => isInsidePath(candidate, dir));

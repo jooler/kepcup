@@ -2,7 +2,7 @@
 
 Bot 拉起的任务（D75）本质是一个 coding-agent session，但用户对它的掌控通道是间接的：自由文本只能发回对话、由 Bot 决定 `inject_task` 转交（不支持 steering 的外部 Agent 还会排队「未送达」），对任务列表也没有集中的视图。本篇补齐「掌控感」：用户在任务详情页直接插话；Bot 详情栏升级为三 tab（详情 / 组件 / 任务），任务 tab 集中列出该 Bot 拉起的所有任务并可直接打开；组件 tab 卡片化、点击直接运行组件本体。
 
-决策：D115（任务直注）、D116（Bot 详情三栏 + 任务列表）、D117（组件直接运行）。执行方案与实施记录见 [todo/task-steering-and-bot-tabs.md](../../todo/task-steering-and-bot-tabs.md)。**已实施**（2026-11-06）。**2026-11-12 修订**：Bot 详情新增第四个 tab「便签」（仅私聊），见 §2.1；tab 选择按对话记忆并跨重启恢复，见 §2.2。
+决策：D115（任务直注）、D116（Bot 详情三栏 + 任务列表）、D117（组件直接运行）。执行方案与实施记录见 [todo/task-steering-and-bot-tabs.md](../../todo/task-steering-and-bot-tabs.md)。**已实施**（2026-11-06）。**2026-11-12 修订**：Bot 详情新增第四个 tab「便签」（仅私聊），见 §2.1；tab 选择按对话记忆并跨重启恢复，见 §2.3。**2026-12-11 修订（D154）**：新增第五个 tab「文件夹」，展示 Bot Home（`bots/{id}/home/`，见 §2.2 与 [67](67-bot-home.md)）。
 
 相关：D75（任务机制，本文不改其任何语义，只加用户入口）、[30](30-supervisor-and-tasks.md) §4.1 / §6.3（用户直注入口修订；「Bot 详情栏进行中任务数」就此落实）、[42](42-task-run-view.md)（任务详情页新增注入坞）、[32](32-bot-widgets.md)（Bot 详情「组件」入口从菜单行升级为 tab 卡片直运行）、[12](12-ui-layout.md)（右栏结构）。
 
@@ -39,7 +39,7 @@ Bot 拉起的任务（D75）本质是一个 coding-agent session，但用户对�
 ## 2 Bot 详情三栏（D116）
 
 - tab 条在头部资料卡（头像 / 名称 / 简介，点按直编不变）之下，**横向居中**，每项带图标（详情 = Info、组件 = Blocks、任务 = ListTodo）；三个 tab 共用下钻状态机：**详情** tab 承载原 `PanelDetail`（去掉 `widget` kind，配置条目 / 记忆 / Skills / Wiki / 授权 / 定时 / 监看的下钻行为不变，含 `EgressSummary`）；**组件** tab 无下钻（2026-11-06 精简，见 §3.2）；**任务** tab 无下钻（点击任务开主区详情页，右栏不动）。
-- 深链兼容：`shell.rightPanelTabRequest`（'skills' / 'schedules'）与 `shell.botPanelAnchor`（设置卡锚点）一律归位**详情** tab 再下钻；换对话时按该对话上次停留的 tab 恢复（§2.2），没有记录回默认详情。
+- 深链兼容：`shell.rightPanelTabRequest`（'skills' / 'schedules'）与 `shell.botPanelAnchor`（设置卡锚点）一律归位**详情** tab 再下钻；换对话时按该对话上次停留的 tab 恢复（§2.3），没有记录回默认详情。
 - 任务列表行：状态徽标（复用 `task.state.*` 文案与配色）、标题（空标题回退任务 id）、创建时间、写 / 只读标记；进行中的行内联 `queueReason` / 等输入提示。`task.updated` 事件按 `botId` 过滤续期，tab 激活时重拉。
 - 任务详情页的占位（D116 修订）：任务详情与委派详情视图同属**中间对话区视图**——只替换对话区（中间 pane），**右栏保持可见**；窄屏仍是全屏详情层（42 号「布局」同步修订）。
 
@@ -53,7 +53,17 @@ Bot 拉起的任务（D75）本质是一个 coding-agent session，但用户对�
 - **契约**：`notes.list / create / update / delete`（core `ConversationNotesService`，schema 在 `packages/shared/src/rpc/methods.ts`）。
 - **设置目录**：便签是用户数据不是设置，登记在 `EXCLUDED_SETTING_LOCATIONS`（`bot-panel-tab: notes`）。
 
-### 2.2 tab 记忆（2026-11-12 修订）
+### 2.2 Bot 文件夹 tab（D154，2026-12-11 修订）
+
+第五个 tab「文件夹」（私聊里第五个；其他对话类型无便签，是第四个），展示该 Bot 跨对话持久的 Bot Home（`bots/{id}/home/`，见 [67](67-bot-home.md)）。它在所有对话类型都可用：Bot Home 是 Bot 级资产，不依赖当前对话。
+
+- **内容**：完整路径 + 复制；占用大小 / 文件数 / 最近修改（扫描截断时显示「约」）；顶层条目列表（名称、类型、大小、修改时间；符号链接不跟随）；空状态说明首次使用时创建。
+- **操作**：打开目录（桌面主进程 `shell.openPath`；web / 移动端只显示路径）；刷新；清空（二次确认，有非终态 `cwd:'home'` 任务时禁用）。清空只删 home 内容，不影响 workdir、对话与记忆，写 `bot_home_cleared` 审计。
+- **契约**：`bots.home.info` / `bots.home.clear`（schema 在 `packages/shared/src/rpc/methods.ts`）；团队版按 `bot-edit` 权限控制清空。
+- **设置目录**：Bot 文件夹是 Bot 的工作数据不是设置，登记在 `EXCLUDED_SETTING_LOCATIONS`（`bot-panel-tab: files`）。
+- **tab 记忆**：与便签一样按对话记忆；`PanelTab` 增加 `'files'`，`panel-tab-persist.ts` 的合法值同步。
+
+### 2.3 tab 记忆（2026-11-12 修订）
 
 右栏当前 tab 按**对话**记忆，每个对话记住自己上次打开的 tab：
 
@@ -80,5 +90,5 @@ Bot 拉起的任务（D75）本质是一个 coding-agent session，但用户对�
 
 - 契约：`packages/shared/src/rpc/methods.ts`（tasksInject / tasksListByBot / widgetsRunCard 三组 schema 与登记）+ `packages/shared/src/domain/conversation-notes.ts`（便签 schema 与正文上限）。
 - core：`packages/core/src/dispatch/tasks.ts`（injectById / listByBotViews）、`packages/core/src/domain/runs.ts`（listTasksByBotRecent）、`packages/core/src/widgets/service.ts`（runCard + 虚拟登记表）、`packages/core/src/domain/conversation-notes.ts`（便签读写）、`packages/core/migrations/main/0074_conversation_notes.sql`、`packages/core/src/rpc/bindings.ts` 与 `packages/core/src/rpc/widgets-ui-bindings.ts`。
-- 渲染层：`apps/desktop/src/renderer/src/lib/features/tasks/TaskRunView.svelte` + 新 `TaskInjectDock.svelte`、`lib/stores/tasks.svelte.ts`；`lib/features/right-panel/RightPanel.svelte`（tab 重构）、`BotMenu.svelte`（移除组件组）、新 `BotWidgetsTab.svelte`、新 `BotTasksPanel.svelte`、新 `NotesTab.svelte` / `NoteCard.svelte` / `note-model.ts`（便签 tab）、新 `panel-tab-persist.ts`（tab 按对话记忆，§2.2）。
+- 渲染层：`apps/desktop/src/renderer/src/lib/features/tasks/TaskRunView.svelte` + 新 `TaskInjectDock.svelte`、`lib/stores/tasks.svelte.ts`；`lib/features/right-panel/RightPanel.svelte`（tab 重构）、`BotMenu.svelte`（移除组件组）、新 `BotWidgetsTab.svelte`、新 `BotTasksPanel.svelte`、新 `NotesTab.svelte` / `NoteCard.svelte` / `note-model.ts`（便签 tab）、新 `panel-tab-persist.ts`（tab 按对话记忆，§2.3）。
 - 文案：`lib/i18n/locales/zh-CN.ts` 与 `en-US.ts`（`task.run.inject*`、`rightPanel.tab*` 与任务列表键、`widgetsTab` 卡片键、`rightPanel.notes*` 便签键）。

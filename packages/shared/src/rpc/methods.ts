@@ -195,6 +195,7 @@ import {
   attachmentSchema,
   botProfileSchema,
   botSchema,
+  botHomeInfoSchema,
   botAvatarMaskSchema,
   botAvatarPaddingSchema,
   botAccentColorSchema,
@@ -803,6 +804,8 @@ export const settingsUpdateInputSchema = z.object({
   agents: z.record(agentIdSchema, agentSettingInputSchema).optional(),
   /** 计算机操控（D105）：安全开关（平铺布尔，受 user-only 档位约束）。 */
   computerUseEnabled: z.boolean().optional(),
+  /** D154 补充 2：Bot 文件夹信任模式（平铺布尔，全局 user-only 安全开关）。 */
+  botHomeTrusted: z.boolean().optional(),
   /** 连接应用设置（D73 P2）：部分 patch；只开放 `developerMode`（其余字段 core 自有）。 */
   apps: z
     .object({
@@ -1388,6 +1391,35 @@ export const botsDeletionPreviewOutputSchema = z.object({
   skills: z.number().int(),
   /** Projects this bot leads (D92 T1a): the lead must be replaced first. */
   ledProjects: z.array(z.object({ id: z.string(), title: z.string().nullable() })),
+  /**
+   * D154: files / bytes held by the Bot Home (`bots/{id}/home/`). When the
+   * folder does not exist, or its path is unsafe (`BOT_HOME_INVALID`), the
+   * preview degrades to `0` with `homeTruncated: true` — "no confirmed
+   * occupancy" — and never blocks deleting the bot (design 67 §9). A scan
+   * that hit the file / time cap also reports `homeTruncated: true`.
+   */
+  homeBytes: z.number().int().nonnegative(),
+  homeFiles: z.number().int().nonnegative(),
+  homeTruncated: z.boolean(),
+});
+
+/**
+ * D154: read the Bot Home summary (`bots.home.info`). The `{ id }` input is
+ * shared with the other `bots.*` methods; reading never creates the folder.
+ */
+export const botsHomeInfoInputSchema = botIdInputSchema;
+export const botsHomeInfoOutputSchema = botHomeInfoSchema;
+/**
+ * D154: clear the Bot Home (`bots.home.clear`). Destructive, so the caller
+ * must pass an explicit `confirm: true`; the output reports what was removed.
+ */
+export const botsHomeClearInputSchema = botIdInputSchema.extend({
+  confirm: z.literal(true),
+});
+export const botsHomeClearOutputSchema = z.object({
+  ok: z.literal(true),
+  bytes: z.number().int().nonnegative(),
+  files: z.number().int().nonnegative(),
 });
 
 /**
@@ -3322,6 +3354,10 @@ export const rpcMethodSchemas = {
   'user.avatar.data': { input: userAvatarDataInputSchema, output: userAvatarDataOutputSchema },
   'bots.delete': { input: botIdInputSchema, output: okOutput },
   'bots.deletionPreview': { input: botIdInputSchema, output: botsDeletionPreviewOutputSchema },
+  /** D154：Bot 文件夹摘要（不存在时 exists:false，读取不创建目录）。 */
+  'bots.home.info': { input: botsHomeInfoInputSchema, output: botsHomeInfoOutputSchema },
+  /** D154：清空 Bot 文件夹（需 confirm:true；有活动 home 任务时 BOT_HOME_BUSY）。 */
+  'bots.home.clear': { input: botsHomeClearInputSchema, output: botsHomeClearOutputSchema },
   /** 代答场景的一次性无工具轻量生成（T10；模型链与记账同 light-judgement 先例）。 */
   'bots.composeReply': {
     input: botsComposeReplyInputSchema,
@@ -4304,6 +4340,8 @@ export const APP_METHODS = [
   'bots.accent.color',
   'bots.delete',
   'bots.deletionPreview',
+  'bots.home.info',
+  'bots.home.clear',
   'bots.composeReply',
   'bots.templatePreview',
   'bots.templateExport',

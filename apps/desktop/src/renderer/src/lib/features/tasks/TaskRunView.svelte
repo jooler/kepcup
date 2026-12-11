@@ -47,6 +47,7 @@
     latestPlan,
     pendingTaskQuestionOf,
     steerAttachmentViewOf,
+    cwdKindLabelKey,
     taskElapsedMs,
     taskMetaChips,
     taskRunUsageParts,
@@ -108,6 +109,7 @@
    */
   const taskSource = $derived(tasks.sourceOf(taskId));
   const task = $derived(tasks.viewOf(taskId, taskSource));
+  const cwdLabelKey = $derived(cwdKindLabelKey(task?.cwdKind ?? null));
   const metaChips = $derived(task === null ? null : taskMetaChips(task, listSeparator()));
   const usageParts = $derived(taskRunUsageParts(usage));
   const entries = $derived(buildTaskRunTimeline(steps));
@@ -530,15 +532,9 @@
           <span class:font-medium={active} data-testid="task-run-duration"
             >{t('task.run.duration', { time: elapsed })}</span
           >
-          {#if task.cwdKind !== null}
+          {#if cwdLabelKey !== null}
             <span aria-hidden="true">·</span>
-            <span
-              >{task.cwdKind === 'worktree'
-                ? t('task.run.worktree')
-                : task.cwdKind === 'workdir'
-                  ? t('task.run.workdir')
-                  : t('task.run.workspace')}</span
-            >
+            <span data-testid="task-run-cwd">{t(cwdLabelKey)}</span>
           {/if}
           {#if task.worktreePath != null}
             <!-- D140-4：隔离目录路径 + 应用到工作目录的状态 -->

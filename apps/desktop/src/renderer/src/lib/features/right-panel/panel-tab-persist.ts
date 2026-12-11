@@ -7,9 +7,26 @@
  * 不可用 / 配额满时尽力而为，恢复不到就退回「详情」。
  */
 
-/** 右栏 tab 的合法取值（与 RightPanel 的 PANEL_TABS 顺序一致）。 */
-const PANEL_TAB_IDS = ['detail', 'widgets', 'tasks', 'notes'] as const;
-export type PanelTab = (typeof PANEL_TAB_IDS)[number];
+/**
+ * 右栏 tab 的固定顺序（与 RightPanel 的 PANEL_TABS 一致）：详情 / 组件 / 任务 /
+ * 便签（仅私聊）/ 文件夹。
+ */
+export const PANEL_TAB_ORDER = ['detail', 'widgets', 'tasks', 'notes', 'files'] as const;
+const PANEL_TAB_IDS = PANEL_TAB_ORDER;
+export type PanelTab = (typeof PANEL_TAB_ORDER)[number];
+
+/**
+ * 该对话类型下是否显示这个 tab。便签只在 Bot 与用户的私聊里提供；文件夹是
+ * Bot 级资产（D154），不受对话类型限制。
+ */
+export function panelTabAvailable(id: PanelTab, type: string | null): boolean {
+  return id !== 'notes' || type === 'direct';
+}
+
+/** 该对话类型下可见的 tab，按 {@link PANEL_TAB_ORDER} 固定顺序。 */
+export function visiblePanelTabs(type: string | null): PanelTab[] {
+  return PANEL_TAB_ORDER.filter((id) => panelTabAvailable(id, type));
+}
 
 export const PANEL_TAB_STORAGE_KEY = 'kepcup.rightPanel.tabByConversation.v1';
 /**

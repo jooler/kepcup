@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { AppError } from '@kepcup/shared';
 import {
+  botHomePath,
   canonicalPath,
   defaultHome,
   ensurePluginDataDir,
@@ -11,6 +12,8 @@ import {
   pluginArtifactDirFor,
   pluginDataDirFor,
   resolvePaths,
+  workspacePathFor,
+  type AppPaths,
 } from '../../src/infra/paths.js';
 
 describe('resolvePaths', () => {
@@ -57,6 +60,51 @@ describe('defaultHome', () => {
   it('matches the documented data directory', () => {
     expect(defaultHome()).toBe(path.join(homedir(), '.kepcup'));
   });
+});
+
+describe('botHomePath (D154)', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'bot-home-paths-'));
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  const paths = resolvePaths(path.join(root, 'data'));
+
+  it('places the bot home at bots/{botId}/home', () => {
+    expect(botHomePath(paths, 'bot_abc')).toBe(path.join(paths.home, 'bots', 'bot_abc', 'home'));
+  });
+
+  it('derives the bots/{botId} directory consistently and keeps bots distinct', () => {
+    const first = botHomePath(paths, 'bot_a');
+    expect(path.dirname(first)).toBe(path.join(paths.home, 'bots', 'bot_a'));
+    expect(botHomePath(paths, 'bot_a')).toBe(first);
+    expect(botHomePath(paths, 'bot_b')).not.toBe(first);
+  });
+
+  it('shares the bots/{botId} root with workspacePathFor but nests in neither', () => {
+    const home = botHomePath(paths, 'bot_abc');
+    const workspace = workspacePathFor(paths, 'bot_abc', 'conv_1');
+    const botRoot = path.join(paths.home, 'bots', 'bot_abc');
+    expect(path.dirname(home)).toBe(botRoot);
+    expect(path.dirname(path.dirname(workspace))).toBe(botRoot);
+    expect(workspace.startsWith(`${home}${path.sep}`)).toBe(false);
+    expect(home.startsWith(`${workspace}${path.sep}`)).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'resolves the path only: no realpath and no directory creation',
+    () => {
+      const real = path.join(root, 'real-data');
+      mkdirSync(real, { recursive: true });
+      const alias = path.join(root, 'data-link');
+      symlinkSync(real, alias);
+      // A deliberately non-canonical home: the helper must return it verbatim
+      // instead of resolving the symlink.
+      const aliased: AppPaths = { ...resolvePaths(real), home: alias };
+      const home = botHomePath(aliased, 'bot_abc');
+      expect(home).toBe(path.join(alias, 'bots', 'bot_abc', 'home'));
+      expect(home).not.toBe(path.join(real, 'bots', 'bot_abc', 'home'));
+      expect(existsSync(home)).toBe(false);
+    },
+  );
 });
 
 describe('plugin data directories (D125 补丁)', () => {

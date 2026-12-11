@@ -103,9 +103,18 @@ export interface AgentIsolation {
   dataHome: string;
   /** 不可读：数据目录。 */
   denyRead: string[];
-  /** 数据目录中重新允许读的：本 run 的 workspace（与 cwd）、技能目录。 */
+  /**
+   * 数据目录中重新允许读的：本 run 的 workspace（与 cwd）、技能目录与本 Bot 的
+   * Bot Home（D154 §5.3：home 对任何任务 cwd 都可读；但仅在 home 形状安全——
+   * `canonicalPath(botHomePath)` 等于词法路径且是已存在的真实目录——时加入）。
+   */
   allowRead: string[];
-  /** 不可写：数据目录（cwd 在数据目录内时为其中的敏感子集，含 toolchains/）。 */
+  /**
+   * 不可写：数据目录（cwd 在数据目录内时为其中的敏感子集，含 toolchains/）。
+   * D154 §5.3：没有 `allowWrite`，home 的写语义只靠 cwd 与本列表——cwd 是 Bot
+   * Home 时不含 home，cwd 在数据目录内的其他位置（workspace 等）时包含本 Bot
+   * 的 home，cwd 在数据目录外时为整个数据目录（home 自然只读）。
+   */
   denyWrite: string[];
 }
 

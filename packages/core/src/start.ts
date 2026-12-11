@@ -105,6 +105,7 @@ import { ProjectsService } from './domain/projects.js';
 import { DelegationsService } from './domain/delegations.js';
 import { ProvidersService } from './domain/providers.js';
 import { AuditService } from './domain/audit.js';
+import { BotHomeService } from './domain/bot-home.js';
 import { GrantsService } from './permissions/grants.js';
 import { PermissionRevocations } from './permissions/revocations.js';
 import { BrowserProfilesService } from './browser/profiles.js';
@@ -740,6 +741,8 @@ export interface CoreServices {
   share: ShareIntakeService | null;
   /** Workdir runtime (P04): binding, leases, checkpoints, git remote. */
   workdirRuntime: WorkdirRuntime | null;
+  /** D154 Bot Home: path guard, lazy creation, info scan and clear. */
+  botHome: BotHomeService | null;
   /** D140-4: worktree isolation (create / apply / reap task trees). */
   worktrees: WorktreeService | null;
   /** P06 environment manager (null while locked / errored). */
@@ -1202,6 +1205,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     principalOps: null,
     share: null,
     workdirRuntime: null,
+    botHome: null,
     worktrees: null,
     environment: null,
     memory: null,
@@ -1489,6 +1493,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
 
     // --- domain services ---------------------------------------------------
     const settings = new SettingsService(mainDb, clock, logger);
+    // D154 补充 2「Bot Home 信任模式」：网关 / 审批 / ACP 权限桥共用同一个读取
+    // 口（全局设置，默认开启）；每次现读，用户在设置里改完即刻生效。
+    const botHomeTrusted = async () => (await settings.get()).botHomeTrusted === true;
     const secrets = new SecretsService({ db: mainDb, masterKey, clock, logger });
     // Warm the redaction cache so run-step payloads are scrubbed from boot.
     for (const name of await secrets.names()) await secrets.getValue(name);
@@ -1497,7 +1504,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
 
     // 新建 Bot 恒内置任务引擎（跟随应用默认 settings.defaultTaskAgentId，2026-11
     // 修订）：没有「没有主模型时套用外部 Agent」的回退。
-    const bots = new BotsService(mainDb, clock);
+    const bots = new BotsService(mainDb, clock, logger);
     lookupDirectBot = async (botId) => bots.get(botId);
     const avatars = new BotAvatarService({ paths, clock, bots });
     const userProfileAvatars = new UserProfileAvatarService({ paths, clock, settings });
@@ -1635,6 +1642,22 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     });
     const providers = new ProvidersService({ settings, secrets, logger, media });
     const audit = new AuditService({ db: mainDb, clock });
+    // D154 Bot Home: filesystem owner of `bots/{botId}/home/`. Constructed as
+    // soon as runs / audit exist (gateway + approvals + Phase-4 RPC consume it).
+    const botHome = new BotHomeService({ paths, runs, audit, clock });
+    // D154 补充 3: a newly created Bot owns its home immediately (0700 + parent
+    // guard). A hook failure must not fail `bots.create`; the startup backfill
+    // below still covers anything created before this hook was attached.
+    bots.attachBotCreatedHook((bot) => {
+      try {
+        botHome.ensure(bot.id);
+      } catch (error) {
+        logger.warn(
+          { botId: bot.id, error: error instanceof Error ? error.message : String(error) },
+          'bot home creation on bot create failed',
+        );
+      }
+    });
     // D73 runtime auth: McpService ← registry (OAuth server tokens), interactive flows → registry.
     const appRuntime = createAppRuntime({ apps, mcp, secrets, audit, logger, clock, events });
     // D73 P1: tool-definition lock for every MCP server + persistent app-tool grants. The lock
@@ -1864,6 +1887,12 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       conversations,
       bots,
       runs,
+      // D154: the Bot Home exemption of the unattended / bypass data-directory
+      // floor resolves the run's owning task through workdirRuntime, which is
+      // constructed below — the closure binds lazily.
+      owningTask: (identity) => workdirRuntime.owningTask(identity),
+      // D154 补充 2: trusted home exemption of the unattended / bypass floor.
+      botHomeTrusted,
       secrets,
       permissionMode,
       publish: (event, payload) => events.emit(event as never, payload as never),
@@ -2195,6 +2224,11 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       unattended,
       permissionMode,
       workdirs: workdirRuntime,
+      // D154: Bot Home path guard (structurally typed; the gateway does not
+      // import the domain service).
+      botHome,
+      // D154 补充 2: home trust mode (read only for paths inside the home).
+      botHomeTrusted,
       environment: {
         toolchainPathPrefix: async (platform) => environment.toolchainPathPrefix(platform),
         toolchainsRoot: () => paths.toolchainsDir,
@@ -2402,6 +2436,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // P2 注入模型：外部 Agent 的技能目录同样按有效启用集过滤（与 <skills> 段同源）。
       skillDirs: async (botId, conversationId) =>
         skills.readableDirs(botId, await effectivePluginSetFor(botId, conversationId)),
+      // D154 补充 2: home trust mode (writes / command exemptions).
+      botHomeTrusted,
       redact: (text) => secrets.redact(text),
       // D75 审查 M2: the bound workdir when this run does not hold its lease.
       unleasedWorkdir: async (identity) => {
@@ -4262,6 +4298,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       bots,
       conversations,
       projects,
+      // D154: deletionPreview reports the Bot Home occupancy (best effort).
+      botHome,
       messages,
       attachments,
       jobs,
@@ -4583,6 +4621,28 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     void environment.recheck().catch((error) => {
       warnQuietly('environment startup check failed', error);
     });
+    // D154 补充（2026-12-11）：启动时对已存在的 active Bot 幂等补齐 home。
+    // 运行时新建的 Bot 仍在首个 cwd=home 的任务启动时懒创建；这里只覆盖启动
+    // 那一刻已有的 Bot。单个 Bot 失败只记 warn，绝不阻塞启动。
+    try {
+      const activeBots = await bots.listActive();
+      const backfill = botHome.backfill(activeBots.map((bot) => bot.id));
+      for (const failure of backfill.failed) {
+        logger.warn(
+          { botId: failure.botId, code: failure.code, message: failure.message },
+          'bot home backfill failed',
+        );
+      }
+      logger.info(
+        { bots: activeBots.length, created: backfill.created, existing: backfill.existing },
+        'bot home backfill finished',
+      );
+    } catch (error) {
+      logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'bot home backfill failed',
+      );
+    }
     // 从这里起可能启动真实执行（见 CoreServices.executorsArmed 注释）——此后
     // 终局失败时 update.activeRuns 不再放行空集（fail-closed，红线「不得强制
     // 中断」）。
@@ -4852,6 +4912,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       events.emit('share.targets.changed', { reason: 'project' }),
     );
     services.workdirRuntime = workdirRuntime;
+    services.botHome = botHome;
     services.worktrees = worktrees;
     services.environment = environment;
     services.memory = memory;

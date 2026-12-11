@@ -14,7 +14,8 @@ Bot 就像一个真人：
 | 用户画像（共享记忆） | 用户是谁、有什么偏好 | 全局唯一的画像整理 loop | 所有 Bot 可读 |
 | Wiki | 领域知识 | 该 Bot 的 Wiki 维护 loop | 每个 Bot 私有；项目组另有一个项目共享的**项目 wiki**（D92 T1b，所有者是项目，项目内唯一被许可的共享通道） |
 | Skills | 做事的方法 | 扩展中心 Skills 分组（原技能市场；公共，所有 Bot 可用）、该 Bot 的技能生成 loop 或用户 git 导入（私有） | 公共 / 每个 Bot 私有 |
-| Workspace | 某个对话中的草稿区 | 该对话的响应 loop | 按“Bot + 对话” |
+| Bot Home（文件夹） | Bot 自己的工作文件：脚本、工具、缓存、数据集、长期草稿 | 该 Bot 的任务（`cwd:'home'`） | 每个 Bot 私有，跨对话持久（D154） |
+| Workspace | 某个对话中的临时区：附件副本、生成媒体、工具输出溢出、一次性产物 | 该对话的宿主 / 响应 loop / 任务 | 按“Bot + 对话” |
 
 核心原则：**每类数据只有一个写入者，响应 loop 基本只读，写入交给后台的独立 loop。**
 
@@ -82,6 +83,7 @@ runtime:     { model, light_model, network_policy, budget,
 - Wiki
 - Skills：自建技能全部删除；导入技能的引用移除，技能库中不再被任何 Bot 或公共技能（public_skills）引用的版本可被回收（公共技能不随单个 Bot 删除）
 - 所有 workspace 与后台 loop 工作目录
+- Bot Home（`bots/{id}/home/`，随 `bots/{id}` 整个目录删除；删除预览列出占用）
 - 浏览器会话数据
 - 该 Bot 的执行记录
 

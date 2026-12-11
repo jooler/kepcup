@@ -137,8 +137,12 @@ export function exemptCommandEnv(
 export function executeUnsandboxed(req: UnsandboxedExecRequest): Promise<SandboxExecResult> {
   const isWindows = process.platform === 'win32';
   // PowerShell single-quote escaping: the only special char inside '...' is '.
+  // Windows PowerShell 5.1 keeps single quotes as literal characters, so
+  // `-Command '...'` prints the command instead of running it. cmd.exe (the
+  // spawn shell) also treats `>` outside double quotes as its own redirect.
+  // -EncodedCommand carries the script as UTF-16LE base64 and avoids both.
   const command = isWindows
-    ? `${resolveWindowsShell()} -NoProfile -NonInteractive -Command '${req.command.replaceAll("'", "''")}'`
+    ? `${resolveWindowsShell()} -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(req.command, 'utf16le').toString('base64')}`
     : req.command;
 
   return new Promise((resolve) => {

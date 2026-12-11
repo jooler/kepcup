@@ -1086,6 +1086,29 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
   }),
 
   item({
+    id: 'general.bot-home-trust',
+    group: 'general',
+    title: 'Bot 文件夹内自由操作',
+    summary:
+      '默认开启：Bot 可以在自己的 Bot 文件夹里自由读写，敏感文件名也放行；关闭后恢复严格权限，只有 cwd: home 的写任务能写（只影响该 Bot 自己的 home）',
+    enables: ['Bot 直接整理自己的文件', '不再为 Bot 文件夹弹授权卡'],
+    keywords: ['Bot 文件夹', 'home', '信任', '授权', '敏感文件', '安全'],
+    scope: 'global',
+    // 安全开关：user-only——Bot 可出卡，但宿主不采用 values（D89 惯例，AGENTS.md）。
+    // 与 computer.control 同形态：user-only + generic 且不出权限（generic 纪律 pin）。
+    fields: [field('enabled', '允许自由操作', 'toggle', { path: 'botHomeTrusted' })],
+    write: write('user-only'),
+    // 简单顶层布尔：走通用标量适配器（generic-adapter.ts），不写自定义适配器。
+    card: 'field-editor',
+    deepLink: {
+      surface: 'settings',
+      section: 'general',
+      anchor: 'general-bot-home-trust',
+    },
+    store: { kind: 'settings', paths: ['botHomeTrusted'], generic: true },
+  }),
+
+  item({
     id: 'general.conversation-compaction',
     group: 'general',
     title: '对话上下文压缩',

@@ -37,8 +37,10 @@ export interface CreatedBotRecord {
 }
 
 /**
- * 只写库：建 Bot 行并打开私聊，不推送事件（调用方可以把它放进事务，提交后再
- * `announceCreatedBot`）。`runtime` 覆盖模型相关字段（D88；缺省 = 跟随设置默认）。
+ * 只写库：建 Bot 行并打开私聊，不推送事件（调用方提交后再 `announceCreatedBot`）。
+ * **当前调用方不要把它放进事务**：`BotsService.create` 的 home 创建钩子假设 Bot
+ * 行已提交；未来若支持事务，必须在提交后调用钩子（或在回滚时清理 home）。
+ * `runtime` 覆盖模型相关字段（D88；缺省 = 跟随设置默认）。
  * `ownerPrincipalId`（62.11 C3）：提议确认发生在某个会话里——新建 Bot 的私聊
  * 归该会话的 owner（缺省 / null = 单用户桶，行为不变）。
  */

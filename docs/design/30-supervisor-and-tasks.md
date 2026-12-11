@@ -96,7 +96,7 @@
 | 组        | 工具                                                                                                                                              |
 | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | 对话核心     | `send_message`、`skip_reply`（任务报告不在对话里转发，用户在任务卡查看，§6.1）                                                         |
-| 只读查询     | `search_messages`、`get_messages_around`、`get_attachment`、`list_my_runs`、`get_run`、workspace / workdir 只读读取（read / ls / grep / find）与**只读命令**（`bash` 经 `isReadOnlyCommand` 闸门，非只读命令直接拒绝并提示拉任务）；该 Bot 风险为只读且免审批的 MCP 工具（至多 `TURN_MCP_READ_TOOLS_MAX` 个，D65，见 [23](23-mcp-and-subagent.md)） **D91 修订**：这一项改为只读两件套 `capability_search` / `capability_call`（Bot 的外部能力清单在系统提示的 `<capabilities>` 段，对话轮不再逐个挂 MCP / 应用工具、run 开头不再连服务器），见 [40](40-capability-mounting.md) §3、§5。 |
+| 只读查询     | `search_messages`、`get_messages_around`、`get_attachment`、`list_my_runs`、`get_run`、workspace / workdir / Bot Home 只读读取（read / ls / grep / find）与**只读命令**（`bash` 经 `isReadOnlyCommand` 闸门，非只读命令直接拒绝并提示拉任务）；该 Bot 风险为只读且免审批的 MCP 工具（至多 `TURN_MCP_READ_TOOLS_MAX` 个，D65，见 [23](23-mcp-and-subagent.md)） **D91 修订**：这一项改为只读两件套 `capability_search` / `capability_call`（Bot 的外部能力清单在系统提示的 `<capabilities>` 段，对话轮不再逐个挂 MCP / 应用工具、run 开头不再连服务器），见 [40](40-capability-mounting.md) §3、§5。 |
 | 任务管理     | `start_task`、`inject_task`、`cancel_task`、`list_tasks`                                                                                           |
 | 异步托管动作   | `delegate_to_bot`、`cancel_delegation`、定时任务、网页监看（`watch_create` / `watch_list` / `watch_stop`，D79）、Wiki 入库请求、应用设置（`settings_search` / `settings_read` / `settings_change`，D89：档位由宿主裁定，写入与出设置卡均由宿主确定性执行，见 [38](38-conversational-settings.md)）、记忆候选（`propose_profile_change` 在对话轮里非阻塞提交）、技能生成请求（`create_skill`，只登记 `skill_authoring` 后台作业，生成、验证、启用都在后台 loop 里完成；见 DEV-013）；管家另有 `propose_bot` / `propose_bots` / `propose_project` / `suggest_route`；`list_bots` |
 | 轻量检索（可选） | `web_search` / `web_fetch`，按 Bot 配置开关；不设步数上限（见 DEV-017）                                                                                       |
@@ -184,7 +184,7 @@ UX / GX(X) = 对话中对用户可见的消息（用户发言、Bot 回复、任
 |---|---|---|---|
 | 交代（`brief`） | X → 任务 | `start_task` 写 `submitted` 行之后、返回 task_id 之前（两库各自写，见 §3.2） | 标题、`instruction`、`source_message_ids`、`writes`、`continues_task_id` |
 | 追加（`inject`） | X → 任务 | `inject_task` | 文本、`source_message_ids`、`delivered` / `queued` |
-| 取消（`cancel`） | X → 任务 | `cancel_task` | 理由、已产生改动的摘要 |
+| 取消（`cancel`） | X → 任务 | `cancel_task` | 理由；取消不提供改动摘要与整次回退 |
 | 提问（`question`） | 任务 → X | 任务需要用户输入（提问、凭据、setup） | 问题、对应可见问题卡的消息 id |
 | 结果（`result`） | 任务 → X | 任务 `completed`，**先于**终态写入（§3.2） | 最终结果全文（`skip_reply` 时为空） |
 | 失败（`failure`） | 任务 → X | 任务 `failed` / `cancelled` / `interrupted`，先于终态写入 | 状态、错误、最后几步的摘要（`buildRunDigest`） |
@@ -227,7 +227,7 @@ Bot X 的上下文里，三类与任务相关的行分别渲染为：
 
 任务不读 X 的完整时间线，只读与自己相关的部分：
 
-- **系统层**：人设、画像、记忆、Wiki 目录、Skills、workdir / workspace 信息——与对话轮同源；
+- **系统层**：人设、画像、记忆、Wiki 目录、Skills、workdir / bot_home / workspace 信息——与对话轮同源；
 - **对话层**：共享行（摘要 + 最近窗口），**不含**其他任务的私有往返（任务之间互不干扰；需要别的任务的结论，由对话轮写进交代。**D123 修订**：「互不干扰」在文件层面由写域与 claim 保证，兄弟任务另经 `send_to_task` / `wait_for_task` 显式协调——私有往返仍互不可见，协调一律经工具留痕，见 [59](59-parallel-tasks-and-coordination.md) §4）；
 - **简报**：本任务的交代条目——`instruction` 加上 `source_message_ids` 指向的**用户原消息原文**，附件与图片（D61）原样带入。`instruction` 是对话轮的转述，转述会丢细节，原文兜底；
 - 本任务后续的追加条目同样带原文；`continues_task_id` 时按 D56 预算回放来源任务的过程（§7.1）。
@@ -307,7 +307,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 
 成本：每个产出结果的任务多一次对话轮（「对话轮 + 任务 + 转述轮」三次调用），这是「正式交付统一出口」的代价，已接受。缓解：同一时刻结算的多个任务合并成一轮；长报告留在任务卡里由用户点开查看，对话轮按结论口径只写一句结论（成功时；§6.1），不占对话上下文。
 
-**D153 补充（后台任务）**：标记为 `background` 的任务（`start_task.background: true`，或由后台轮强制）**无任务卡、无状态行、无结算转述**——它照常执行并受写域 / 并发 / 审批约束，但结果只交回唤醒的后台轮，由后台轮决定是否 `send_message`；后台任务结算唤醒后台轮；对账按 (botId, conversationId, 后台位) 分组，**前台组先唤醒**、后台组随后，只有调用方直接传入混合批时才按**前台**处理（D153-7 防御语义，不能吞掉用户期待的报告）；后台写任务只能写 `cwd: 'workspace'`，禁 `workdir` 与 `isolation: 'worktree'`；后台轮不推进项目组轮次。细节见 [66](66-bot-background-transactions.md)（D153）。
+**D153 补充（后台任务）**：标记为 `background` 的任务（`start_task.background: true`，或由后台轮强制）**无任务卡、无状态行、无结算转述**——它照常执行并受写域 / 并发 / 审批约束，但结果只交回唤醒的后台轮，由后台轮决定是否 `send_message`；后台任务结算唤醒后台轮；对账按 (botId, conversationId, 后台位) 分组，**前台组先唤醒**、后台组随后，只有调用方直接传入混合批时才按**前台**处理（D153-7 防御语义，不能吞掉用户期待的报告）；后台写任务默认 `cwd:'home'`（D154，即使绑定 workdir 也不落到 workdir），允许显式 `cwd:'workspace'`，禁 `workdir`、`isolation:'worktree'` 与 glob 写域；后台轮不推进项目组轮次。细节见 [66](66-bot-background-transactions.md)（D153 / D154）。
 
 ### 3.4 落盘
 
@@ -318,7 +318,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 | --------------------- | -------------------------------------------- |
 | `task_title`          | 卡片与 `<tasks>` 段的标题（由 `start_task` 给出）        |
 | `task_writes`         | 是否写任务（决定租约与网关裁决）                             |
-| `task_cwd`            | 执行根目录（`workspace` / `workdir` / 任务私有子目录的解析结果） |
+| `task_cwd`            | 执行根目录（`workspace` / `home` / `workdir` / 任务私有子目录的解析结果） |
 | `origin_run_id`       | 派出它的对话轮                                      |
 | `result_consumed_at` | §3.2 的消费标记：触发批含其结果条目、且处理了这次触发的对话轮到达 `completed` / `failed` 时写入 |
 | `awaiting_input`     | 任务在 `running` 下等用户回答问题卡（§2.4.6） |
@@ -337,7 +337,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 | ------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------- | --------------------------------------------------------- |
 | `start_task`  | `title`、`instruction`、`source_message_ids`、`writes`、`cwd?`、`continues_task_id?`、`engine?`、`capabilities?`（D91） | 本轮起数未超 `TASK_START_MAX_PER_TURN`；对话级并发未满；`source_message_ids` 属于本对话；`loop_type='turn'`（任务内调用一律拒绝） | `task_id` + 初始状态（`running` 或 `submitted` 及排队原因） |
 | `inject_task` | `task_id`、`text`、`source_message_ids?` | task 属于本（Bot, 对话）且在 `running` | `delivered`（已注入当前轮）/ `queued`（Agent 不支持 steering，任务结束后生效） |
-| `cancel_task` | `task_id`、`reason`                                                       | 同上，允许 `submitted` / `running`                                          | 取消确认 + 已产生改动的摘要                                           |
+| `cancel_task` | `task_id`、`reason`                                                       | 同上，允许 `submitted` / `running`                                          | 取消确认；取消不提供改动摘要与整次回退                                           |
 | `list_tasks`  | —                                                                        | —                                                                      | 进行中 + 窗口内已结算的任务（id、标题、状态、启动时间、错误、是否可注入；进度不进模型）          |
 
 
@@ -368,7 +368,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 | ------------- | ------------------------------------------------------- |
 | `start_task`  | 任务卡（`kind='card'`）：标题、状态、进度行、取消按钮；随 `task.updated` 事件重绘 |
 | `inject_task` | 卡片上追加一行「已把新指令转给此任务」（含被转的指令摘要）                           |
-| `cancel_task` | 卡片转 `cancelled`，附改动摘要与回退入口（D30 检查点）                     |
+| `cancel_task` | 卡片转 `cancelled`；取消不提供改动摘要与整次回退（workdir 的 `run_changes` 在任务详情页查看） |
 | 任务结算          | 卡片转终态；执行报告写入任务详情页（用户自行查看），对话轮按结论口径转述（成功一句；失败 / 风险展开） |
 
 
@@ -416,7 +416,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 
 - 新增租约键 `ws:{botId}:{conversationId}`，对应 `bots/{botId}/workspaces/{conversationId}/`。
 - `waiting_lease` 状态、`lease.waiting` 事件、排队 UI 全部复用。
-- workspace 没有影子仓库检查点（那是 workdir 的能力），所以 workspace 写任务被取消时只能给出「改了哪些文件」，**不提供整次回退**——这一点要在取消卡上如实说明，不要假装有回退。
+- workspace 与 Bot Home（D154）没有影子仓库检查点（那是 workdir 的能力）；取消不提供改动摘要与整次回退，不要假装有回退。
 
 
 
@@ -478,7 +478,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 
 ### 6.3 界面
 
-- 对话内：任务卡（标题、状态、排队原因、等待用户输入、最近进度、注入行〔含「未送达」〕、取消按钮；取消后附改动摘要：workdir 写任务给计数与整次回退，workspace 写任务只列文件工具写过的文件并如实说明没有回退；失败或中断的任务可重试——中断且续接链有已完成 / 结果未知的外部副作用时为「检查后重试」，§7.4；缺设置的交给对话内设置卡）与任务问题卡（§2.4.6）。点击任务卡（或卡上的「查看执行过程」）打开任务执行过程页，原对话以 `display: none` 隐藏，改看该任务的 `run_steps` 消息列表、工具调用与 metadata，见 [42](42-task-run-view.md)。**已实现**。
+- 对话内：任务卡（标题、状态、排队原因、等待用户输入、最近进度、注入行〔含「未送达」〕、取消按钮；取消不提供改动摘要与整次回退（home / workspace 无影子检查点；workdir 的 `run_changes` 在任务详情页查看）；失败或中断的任务可重试——中断且续接链有已完成 / 结果未知的外部副作用时为「检查后重试」，§7.4；缺设置的交给对话内设置卡）与任务问题卡（§2.4.6）。点击任务卡（或卡上的「查看执行过程」）打开任务执行过程页，原对话以 `display: none` 隐藏，改看该任务的 `run_steps` 消息列表、工具调用与 metadata，见 [42](42-task-run-view.md)。**已实现**。
 - 状态行（D55）：对话轮保留自己的一行；进行中的任务合并为另一行——一个任务显示标题 + 当前活动，多个任务显示条数 + 最近活动、可展开；排队中的写任务在**租约层**等待时保留「强制收回」按钮（任务层排队不给，见 §5.1）。任务过程只保留**一条**状态通知（状态行 / 任务卡 `lastProgress`，覆盖写；成功清空、未完成保留）。**已实现**。
 - Bot 详情栏 / 对话头部：进行中任务数。**未实现**。（D116 部分落实：Bot 详情「任务」tab 触发器显示该 Bot 进行中任务数，见 [56](56-task-steering-and-bot-detail-tabs.md) §2；对话头部仍无。）
 - 执行记录页：任务与对话轮分列（`loop_type` 已有），任务详情显示 `origin_run_id` 与 `continues_task_id` 的链路。**未实现**（任务卡已显示接续关系；D116 落实其任务部分——Bot 详情「任务」tab 为每 Bot 任务的集中列表，跨对话全集、进行中 / 已完成分组，点击开任务详情页；对话轮分列仍无）。
@@ -630,7 +630,7 @@ D72 P5 的会话复用是为**串行 run** 设计的：`agent_sessions` 唯一�
 
 1. **它要写用户的 `.git`** → **部分推翻并接受**。`git worktree add / remove` 由宿主在**沙箱外**执行，只写 `<git-common-dir>/worktrees/<name>/` 与 `<git-common-dir>/objects/`（后者是 linked worktree 内 `git add` / `commit` 的必需项，DEV-152）；`.git/config`、`.git/hooks`、主仓库 `.git/index`、refs 在沙箱内仍不可写（真沙箱用例钉住），树是 detached HEAD、不建分支 / ref。原来的不变量「Nothing is ever written inside the workdir」对**沙箱内**仍然成立，对**宿主建 / 删树**改为「只允许精确的 worktree 元数据子目录与对象库」——这是一次明确的、记录在案的安全让渡。影子仓库仍不往工作目录写 gitlink。
 2. **整套路径门禁锚在单个 `workdir.path` 上** → **已改造**。栈从「workdir = 一个路径」改为「**一个 workdir + 可选 worktree 根**」：沙箱策略双根（树根与两个 `.git` 子树可写、主 workdir 只读）、网关 `checkPath` 先判树根再判主目录（worktree 任务写主目录被拒）、租约键 = 树根、`denyReadGlobs` 以树根为前缀重锚（`.env` 等保护规则在副本上仍生效）、命令 cwd = `policyInfo.cwd`、`.worktree/` home 对绑定该 workdir 的所有 run 读禁而本任务树精确重开。原担心的「漏一处是一个洞」由定向用例覆盖（含指针被篡改时失去挂载）。
-3. **检查点与回退 UX 对不上** → **已替换**。worktree 任务没有 `run_changes`（影子窗口要求 `task_cwd` 在主 workdir 内，DEV-153 ①），改动面用 `git diff <baseOid> --numstat` 得出（文件、增删行）；应用时在**私有索引副本**上做三方合并（用户未暂存改动被正常合并、真实 index 不改写；`--no-renames` 使冲突如实呈现），失败逐字节还原工作区、保留树。改动记录以「应用到工作目录」卡与 `task.applyState` 为准；主工作区任务仍走影子仓库与整次回退。
+3. **检查点与回退 UX 对不上** → **已替换**。worktree 任务没有 `run_changes`（影子窗口要求 `task_cwd` 在主 workdir 内，DEV-153 ①），改动面用 `git diff <baseOid> --numstat` 得出（文件、增删行）；应用时在**私有索引副本**上做三方合并（用户未暂存改动被正常合并、真实 index 不改写；`--no-renames` 使冲突如实呈现），失败逐字节还原工作区、保留树。改动记录以「应用到工作目录」卡与 `task.applyState` 为准；主工作区任务仍走影子仓库记录 `run_changes`（任务卡不再提供改动摘要 / 整次回退）。
 4. **新 worktree 开箱即废** → **以 `.worktreeinclude` + 如实告知应对**。`.worktreeinclude`（gitignore 语法）把列出的被忽略文件复制进树；起点用 `git stash create` 的 oid，**用户工作区里未提交的已跟踪改动会被带入**（原理由中「未提交改动不在里面」已被这一条解决）。`node_modules` 不自动复制、不做 setup 脚本——任务可能需要在树里自行安装依赖，这是接受的代价，在文档与任务面如实告知。
 
 次级问题：**残留 prune / reaper** → 已实现孤儿回收（启动时一次 + 每日）（无对应非终态任务、mtime 超过 7 天、非已注册挂载才删；`git worktree remove --force` + prune，写 `worktree_reaped` 审计）；**归并一等公民** → 已实现 `worktree_apply` 卡（无人值守 / 自动授权 / 完全控制都不自动批准；approve → 合并并删树、conflict → 工作区还原且保留树、拒绝 → `kept`；工作目录已换绑或正被任务写入时如实拒绝并保留树）。

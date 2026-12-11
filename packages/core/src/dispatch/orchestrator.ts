@@ -266,7 +266,7 @@ import type { WidgetToolFacade } from '../tools/widget-tools.js';
 import { FileReadState, RUN_FILE_CHANGES_MAX } from '../tools/fs-state.js';
 import type { ToolGateway } from '../gateway/index.js';
 import type { AppPaths } from '../infra/paths.js';
-import { pluginArtifactDirFor } from '../infra/paths.js';
+import { botHomePath, canonicalPath, pluginArtifactDirFor } from '../infra/paths.js';
 import { workspacePathFor } from '../infra/paths.js';
 import { neutralizeUntrusted } from '../infra/data-boundary.js';
 import {
@@ -285,6 +285,7 @@ import {
   isTerminalStatus as isTerminalTaskStatus,
   TaskHost,
   type TaskBrief,
+  type TaskBriefCwdKind,
   type TaskOutcome,
   type TaskRunControl,
 } from './tasks.js';
@@ -298,6 +299,7 @@ import { EpisodesService } from './episodes.js';
 import { createInterimTexts, formatNarrationText } from './interim-texts.js';
 import { computeSpeechRunMetrics } from './speech-metrics.js';
 import { artifactNameKey, needsFinalReply } from './final-reply.js';
+import { detectSilenceControlTag } from '../agent/silence-control-tag.js';
 import { ensureShareAttachmentCopy } from '../share/materialize.js';
 import { ProjectTurnCoordinator, type ProjectRoundEnd } from './project-turn.js';
 import { judgeContinuation, prefetchReplyTargets } from './dispatcher.js';
@@ -1055,16 +1057,22 @@ export class Orchestrator {
         await this.#wakeWithTaskEntries(botId, conversationId, entries);
       },
       resolveCwd: async (botId, conversationId, requested) => {
+        // D154: the bot's own persistent folder — resolved only, never created
+        // here (`#startTask` calls `ensureBotHome` once the task is launched).
+        if (requested === 'home') return botHomePath(deps.paths, botId);
+        if (requested === 'workspace') {
+          return workspacePathFor(deps.paths, botId, conversationId);
+        }
         const workdir = await deps.workdirs.boundWorkdir(conversationId);
         const available = workdir !== null && workdir.status === 'available';
         if (requested === 'workdir') {
           if (!available) throw new AppError('INVALID_INPUT', '本对话没有可用的 workdir');
           return workdir.path;
         }
-        if (requested === 'workspace' || !available) {
-          return workspacePathFor(deps.paths, botId, conversationId);
-        }
-        return workdir.path;
+        // Omitted: the bound workdir when available, else the bot's home
+        // (D154 — no longer the conversation workspace). A background write
+        // task's default home is decided by TaskHost before it gets here.
+        return available ? workdir.path : botHomePath(deps.paths, botId);
       },
       // v2.3 §3.7: a delegated task's ask_user card goes to the issuer's chat
       // (the closure is safe — #delegationHost exists by the time a run starts).
@@ -4267,6 +4275,10 @@ export class Orchestrator {
           )
         : null;
     const delta = continued?.text ?? null;
+    // D154 补充 2: one settings snapshot per ACP run setup feeds the session
+    // prompt and the run context (home trust wording). Existing language /
+    // taintGuard reads elsewhere keep their own calls.
+    const settingsNow = await this.#deps.settings.get();
     const sessionFor = async (rowId: string) => {
       // Per-session bridge server name (no user MCP server can pose as it);
       // the prompt's tool names are spelled with it.
@@ -4299,6 +4311,7 @@ export class Orchestrator {
         ...(input.speaker !== undefined ? { speaker: input.speaker } : {}),
         ...(cardPrompt !== undefined ? { card: cardPrompt } : {}),
         ...(hostRules !== null && hostRules.trim().length > 0 ? { hostRules } : {}),
+        botHomeTrusted: settingsNow.botHomeTrusted === true,
         tools: {
           toolNames: tools.map((tool) => tool.name),
           nativeCapabilities: entry.nativeCapabilities,
@@ -4380,6 +4393,14 @@ export class Orchestrator {
           now: new Date(this.#deps.clock.now()),
           permission,
           ...(workdir !== null ? { workdir } : {}),
+          // D154: the bot's own folder and this run's execution root — stable
+          // paths only (no entries); read-only, never created here.
+          botHome: {
+            path: botHomePath(this.#deps.paths, bot.id),
+            trusted: settingsNow.botHomeTrusted === true,
+          },
+          taskCwd: input.cwd,
+          cwdKind: this.#cwdKindOf(bot.id, conversation.id, input.cwd),
           workspace: {
             path: input.workspacePath,
             entries: this.#deps.gateway.workspaceTopLevel(input.workspacePath),
@@ -5030,6 +5051,30 @@ export class Orchestrator {
       }
       const botId = task.botId;
       const conversationId = task.conversationId;
+      // D154: a task whose cwd is the bot's home needs the folder to exist
+      // before the lease / engine start — read-only home tasks too (the sandbox
+      // cwd must have a target). This is the ONLY creation point: resolveCwd,
+      // checkPath and turn runs never create it. A guard failure (e.g.
+      // BOT_HOME_INVALID) settles the task with a readable reason.
+      if (
+        task.taskCwd !== null &&
+        canonicalPath(task.taskCwd) === canonicalPath(botHomePath(this.#deps.paths, botId))
+      ) {
+        try {
+          this.#deps.gateway.ensureBotHome({
+            runId: task.id,
+            botId,
+            conversationId,
+            loopType: 'task',
+          });
+        } catch (error) {
+          await this.#taskHost.settle(task.id, {
+            status: 'failed',
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return;
+        }
+      }
       // D140-4: the isolated tree is created before the task takes its lease
       // (the tree root is the lease target) and before any scheduler slot.
       // A failure settles the task with WORKTREE_CREATE_FAILED and leaves the
@@ -5232,6 +5277,21 @@ export class Orchestrator {
         approvals: this.#deps.approvals,
       },
     };
+  }
+
+  /**
+   * D154: which root an execution cwd belongs to. A task's `task_cwd` resolves
+   * to one of the three roots (workdir / home / workspace); a worktree task's
+   * tree root (setWorktree rewrites `task_cwd` to it) is still classified as
+   * 'workdir' — the brief labels it as an isolated worktree separately.
+   */
+  #cwdKindOf(botId: string, conversationId: string, cwd: string): TaskBriefCwdKind {
+    const target = canonicalPath(cwd);
+    if (target === canonicalPath(botHomePath(this.#deps.paths, botId))) return 'home';
+    if (target === canonicalPath(workspacePathFor(this.#deps.paths, botId, conversationId))) {
+      return 'workspace';
+    }
+    return 'workdir';
   }
 
   /**
@@ -5629,7 +5689,15 @@ export class Orchestrator {
         exec.kind === 'task'
           ? [
               await this.#effectsBeforeInterrupt(exec.brief),
-              buildTaskBriefSegment(exec.brief, renderOptions, exec.task.taskCwd),
+              buildTaskBriefSegment(
+                exec.brief,
+                renderOptions,
+                exec.task.taskCwd,
+                exec.task.taskCwd === null
+                  ? undefined
+                  : this.#cwdKindOf(batch.botId, batch.conversationId, exec.task.taskCwd),
+                exec.task.isolation === 'worktree',
+              ),
             ]
               .filter((part) => part.length > 0)
               .join('\n\n')
@@ -5995,6 +6063,10 @@ export class Orchestrator {
             : workdir !== null && workdir.status === 'available'
               ? workdir.path
               : null,
+        // D154: a task's relative paths / command base follow its resolved
+        // task_cwd (workdir / home / workspace); a turn has none (workdir,
+        // then workspace).
+        taskCwdPath: exec.kind === 'task' ? exec.task.taskCwd : null,
         workdirs: this.#deps.workdirs,
         network,
         fsState: this.#fsState,
@@ -6209,6 +6281,8 @@ export class Orchestrator {
                         : workdir !== null && workdir.status === 'available'
                           ? workdir.path
                           : null,
+                    // D154: the sub run inherits the parent run's task cwd.
+                    taskCwdPath: exec.kind === 'task' ? exec.task.taskCwd : null,
                     network,
                     secrets: this.#deps.secrets,
                     fsState: this.#fsState,
@@ -6246,21 +6320,34 @@ export class Orchestrator {
                     })(),
                   },
                 }),
-              buildSystemPrompt: () =>
-                Promise.resolve(
+              buildSystemPrompt: () => {
+                // D154: the sub run researches in the parent run's execution
+                // root (a task's cwd; a turn's workdir, else the workspace).
+                const researchRoot =
+                  exec.kind === 'task'
+                    ? taskWorktree !== null
+                      ? taskWorktree.path
+                      : (exec.task.taskCwd ?? workspacePath)
+                    : workdir !== null && workdir.status === 'available'
+                      ? workdir.path
+                      : workspacePath;
+                const researchKind: TaskBriefCwdKind =
+                  exec.kind === 'task'
+                    ? this.#cwdKindOf(batch.botId, batch.conversationId, researchRoot)
+                    : workdir !== null && workdir.status === 'available'
+                      ? 'workdir'
+                      : 'workspace';
+                return Promise.resolve(
                   buildSubagentSystemPrompt({
                     botName: bot.profile.identity.name || bot.name,
                     workspacePath,
-                    workdirPath:
-                      taskWorktree !== null
-                        ? taskWorktree.path
-                        : workdir !== null && workdir.status === 'available'
-                          ? workdir.path
-                          : null,
+                    taskCwd: researchRoot,
+                    cwdKind: researchKind,
                     timeZone: this.#deps.timeZone,
                     now: new Date(this.#deps.clock.now()),
                   }),
-                ),
+                );
+              },
               onSubRunSettled: (subRunId) => this.#fsState.release(subRunId),
             },
           ),
@@ -6467,12 +6554,17 @@ export class Orchestrator {
           }
         }
       }
+      // D154 补充 2: one settings snapshot per run setup feeds the tool
+      // descriptions and the system prompt (same trust value within a run).
+      const runSettings = await this.#deps.settings.get();
       const responseTools = await buildResponseTools({
         identity,
         // D153: a background run's tool surface is trimmed (no cards /
         // schedules / delegation / handovers / settings changes, and no
         // send_message in a task).
         background: backgroundRun,
+        // D154 补充 2: home-related tool descriptions follow the setting.
+        botHomeTrusted: runSettings.botHomeTrusted === true,
         deps: (responseDeps = {
           ...toolDeps,
           // 53 号修订 v3：语音对话轮的主动 send_message 也记 origin:'voice'。
@@ -6861,17 +6953,29 @@ export class Orchestrator {
           : {}),
         buildSystemPrompt: async () => {
           const cardPrompt = await this.#cardPrompt(conv, projectWikiTopicsSection);
+          // D151 / D154 补充 2: language + home trust from the run's settings
+          // snapshot (shared with the tool descriptions above).
           return buildSystemPrompt({
             loop: isTask ? 'task' : 'turn',
             // 语音对话模式（53 号修订 v3）：对话轮注入 <voice_conversation>。
             ...(voiceTurn ? { voiceMode: true } : {}),
             // D153: the <background_context> section (silent towards the user).
             ...(backgroundRun ? { background: true } : {}),
-            language: (await this.#deps.settings.get()).appLanguage,
+            language: runSettings.appLanguage,
             bot,
             conversation: conv,
             timeZone: this.#deps.timeZone,
             now: new Date(this.#deps.clock.now()),
+            // D154: the bot's own persistent folder — a stable path only (no
+            // entries, no filesystem access); omitted when there is no bot.
+            // D154 补充 2: `trusted` adds the free-operation sentence.
+            botHome:
+              identity.botId !== null
+                ? {
+                    path: botHomePath(this.#deps.paths, identity.botId),
+                    trusted: runSettings.botHomeTrusted === true,
+                  }
+                : undefined,
             ...(conv.type === 'project' ? { members: await this.#memberCards(conv.id) } : {}),
             // 62.11 C2：人类主体行（项目组渲染；直聊行渲染层不显示，身份走
             // <user_identity>）与恒小的 <user_identity>（缺目录 = 输入缺省，
@@ -7183,10 +7287,34 @@ export class Orchestrator {
       const pendingArtifacts = artifacts.filter((artifact) => !shownPaths.has(artifact.path));
       // 最终回复在 run 结算时一次性落库。带工具调用的文字是状态行，不在这里去重。
       const visibleText = outcome.finalText;
+      // 模型偶尔不调用 skip_reply，而是把「保持静默」写成整段正文控制标记
+      // （`<skip_reply>…</skip_reply>`）。整段只是一个标记时按 skip_reply 处理：
+      // 不落可见消息、任务 result 为空，run 仍结算为 completed。正文里合法引用
+      // 该标记的（讨论、示例、混写）原样保留，见 detectSilenceControlTag。
+      // 必答回合（routed / lead_fallback）没有 skip_reply 工具，但它的最终文本
+      // 为空时同样不落消息（needsFinalReply）：标签整段按静默处理与空文本同义，
+      // 不发标签本身。
+      const silenceTag =
+        outcome.skipReply || visibleText.trim().length === 0
+          ? null
+          : detectSilenceControlTag(visibleText);
+      if (silenceTag !== null) {
+        this.#deps.logger.info(
+          {
+            event: 'final_text_control_tag',
+            runId,
+            loopType,
+            tag: silenceTag.tag,
+            chars: silenceTag.chars,
+          },
+          'final text is only a control tag; treated as skip_reply',
+        );
+      }
+      const skipReply = outcome.skipReply || silenceTag !== null;
       // skip_reply 时只有在还存在「消息里没露过面」的文件时才补一条纯文件卡
       // 消息；只发了附件的情况附件气泡已可见，不再多一条空气泡。
       const finalReplyNeeded = needsFinalReply({
-        skipReply: outcome.skipReply,
+        skipReply,
         text: visibleText,
         pendingArtifacts,
         outputAttachmentNames,
@@ -7198,7 +7326,7 @@ export class Orchestrator {
         !isTask &&
         backgroundRun &&
         outcome.status === 'completed' &&
-        !outcome.skipReply &&
+        !skipReply &&
         visibleText.trim().length > 0
       ) {
         this.#deps.logger.info(
@@ -7217,7 +7345,7 @@ export class Orchestrator {
         // 文件卡不能随 skip_reply 一起丢；附件气泡已露过面的文件不再重复补空气泡。
         finalReplyNeeded
       ) {
-        const replyText = outcome.skipReply ? '' : visibleText;
+        const replyText = skipReply ? '' : visibleText;
         // 没有正文（纯附件）时不解析 @：否则会为一条没有正文的消息多投递一次。
         const resolvedMentions =
           isTask || replyText.trim().length === 0
@@ -7298,7 +7426,7 @@ export class Orchestrator {
       let settleSetup: SetupRequirement | undefined;
       // skip_reply → an empty result (no wake, §3.3).
       let settleResult: string | undefined =
-        outcome.status === 'completed' && !outcome.skipReply ? outcome.finalText.trim() : undefined;
+        outcome.status === 'completed' && !skipReply ? outcome.finalText.trim() : undefined;
       let failedSetup = false;
       if (setupHit.requirement !== null && outcome.status !== 'completed') {
         this.#commitStepUp(batch.conversationId, setupHit.requirement);
@@ -8654,17 +8782,27 @@ export class Orchestrator {
    * `withChanges` false = the kind only, no lookup). D140-1: a settled write
    * task's shadow window wrote its run_changes row — the file list (with
    * `interleaved` marks for files a parallel task also changed) is back on
-   * the task detail page.
+   * the task detail page. D154: the kind distinguishes the bot's home from the
+   * conversation workspace and the workdir; only a workdir has changes.
    */
   async #describeTaskCwd(
     task: Run,
     withChanges: boolean,
-  ): Promise<{ kind: 'workdir' | 'workspace'; changes: TaskChanges | null }> {
+  ): Promise<{ kind: 'home' | 'workdir' | 'workspace'; changes: TaskChanges | null }> {
     const workspace =
       task.botId !== null && task.conversationId !== null
         ? workspacePathFor(this.#deps.paths, task.botId, task.conversationId)
         : null;
-    const kind = task.taskCwd !== null && task.taskCwd !== workspace ? 'workdir' : 'workspace';
+    const home = task.botId !== null ? botHomePath(this.#deps.paths, task.botId) : null;
+    const target = task.taskCwd === null ? null : canonicalPath(task.taskCwd);
+    const kind =
+      target === null
+        ? 'workspace'
+        : home !== null && target === canonicalPath(home)
+          ? 'home'
+          : workspace !== null && target === canonicalPath(workspace)
+            ? 'workspace'
+            : 'workdir';
     if (!withChanges || kind !== 'workdir') return { kind, changes: null };
     const change = await this.#deps.workdirs.changesOf(task.id);
     if (change === null) return { kind, changes: null };
