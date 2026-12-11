@@ -108,7 +108,7 @@ D75 把「只读无限并行 + 写串行」做了扎实：同一 cwd 同时最�
 
 ### 3.8 检查点与回退（D140-1 修订）
 
-影子仓库改为 **per-run 窗口**：每个写任务取得租约后开自己的窗口（before 快照），结算时先做 after 快照再释放租约，写 `run_changes`。多个写任务共享同一根时，同一 workdir 的窗口按 run 串行收口：自己的文件工具写入精确归属；span-diff 里别的并行任务也写过的文件、或窗口交错期间产生的文件标 `interleaved`，先结束的任务的文件不会被后来者冒领。整次回退按各自 `run_changes` 恢复；**文件级冲突不再由域保证，而是由认领（事前）+ `interleaved` 标记（事后）呈现**——两个任务都经 bash 改同一文件仍可能互相覆盖，结算时如实标出（已知限制）。workspace（无影子仓库）上并行照常可用，事后防线只剩 `isStale` hash 检测，取消卡「无整次回退」的说明不变。worktree 任务没有 `run_changes`，改动以「应用到工作目录」卡为准（[30 §9.1](30-supervisor-and-tasks.md#91-d140-4-修订worktree-隔离作为-opt-in-实施)、DEV-153）。
+影子仓库改为 **per-run 窗口**：每个写任务取得租约后开自己的窗口（before 快照），结算时先做 after 快照再释放租约，写 `run_changes`。多个写任务共享同一根时，同一 workdir 的窗口按 run 串行收口：自己的文件工具写入精确归属；span-diff 里别的并行任务也写过的文件、或窗口交错期间产生的文件标 `interleaved`，先结束的任务的文件不会被后来者冒领。整次回退按各自 `run_changes` 恢复；**文件级冲突不再由域保证，而是由认领（事前）+ `interleaved` 标记（事后）呈现**——两个任务都经 bash 改同一文件仍可能互相覆盖，结算时如实标出（已知限制）。workspace / Bot Home（D154，均无影子仓库）上并行照常可用，事后防线只剩 `isStale` hash 检测；home / workspace 无影子检查点，取消不提供改动摘要与整次回退。worktree 任务没有 `run_changes`，改动以「应用到工作目录」卡为准（[30 §9.1](30-supervisor-and-tasks.md#91-d140-4-修订worktree-隔离作为-opt-in-实施)、DEV-153）。
 
 ## 4 任务间协调
 

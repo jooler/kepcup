@@ -2632,3 +2632,28 @@ T0–T10（P0 / P1 / P2）全部完成后的收口阶段：本文档代理负责
 - **契约核对**：上游 tag diff 只涉及 `libs/cua-driver/rust/crates/platform-macos/src/apps/`（新增 `launch_env.rs`，接线 `nsworkspace.rs` / `mod.rs`），无 MCP 工具 / schema 变更。14 个在用工具 `describe` 与 `list-tools` 输出与 0.73.0 逐字节一致（`diff -u` 无输出）。KepCup 不调用 `launch_app`，适配层零改动。
 - **验证**：desktop computer 定向 159 passed / 1 skipped；live 真机闭环（`KEPCUP_CUA_DRIVER_BIN` 指向 0.73.1）通过——listApps → listWindows → 快照（含截图）→ `typeText` → `setValue` → `click`（按索引）→ 再观测；lock 完整性 5 passed；desktop typecheck 0 error（svelte-check 仅既有 warning）。
 - **未做**：win / linux 真机（无环境）；打包产物的签名 / 公证链复核（release.yml 守卫未变，未本地跑 dist）。
+
+## D154 · Bot 文件夹（Bot Home）（2026-12-11，分支 feat/bot-home）
+
+每个 Bot 有跨对话持久的私有工作目录 `bots/{id}/home/`（`botHomePath`），与 conversation workspace（对话临时区）、workdir（用户事务目录）三层并存。设计 [67](../design/67-bot-home.md)，执行方案 [todo/bot-home.md](../../todo/bot-home.md)，实施偏差 [DEV-170](DEVIATIONS.md#dev-170-d154-bot-文件夹的实现偏差)。**零数据库迁移**。
+
+- **Phase 0（e8bd57d4）**：shared 契约（`TaskView.cwdKind='home'`、`bots.home.info` / `bots.home.clear` schema、Bot Home info / entry schema、`BOT_HOME_READ_ONLY` / `BOT_HOME_BUSY` / `BOT_HOME_INVALID`）与 `botHomePath` / `home:{botId}` 租约键。`bots.deletionPreview` 的 home 字段与设置目录 `bot-panel-tab: files` 排除推迟到 Phase 4，与真实实现同次落地。
+- **Phase 1（185239e7）**：`BotHomeService`（0700 创建、`assertPath` 的 lstat / realpath 守卫、有界扫描、clear 与活动 home 任务互斥、`bot_home_cleared` 只记数量）；网关词法 home 守卫与路径感知的 `homeWriteDenial`；`home:{botId}` 内置共享 / 外部智能体独占租约；沙箱 deny-then-allow 与 home 敏感名 glob；无人值守数据目录底线只在 owning task 的 cwd 为 home 时豁免 home。
+- **Phase 2（3a24f9ad）**：`start_task.cwd` 增加 `'home'`；后台写任务缺省 home（即使绑定 workdir），允许显式 workspace，禁 workdir / worktree / glob 写域；home 任务启动时 `ensureBotHome`；相对路径与命令 cwd 跟随任务 cwd；ACP `allowRead` 恒含 home、`denyWrite` 按 cwd 覆盖；任务详情 `cwdKind='home'` 显示「Bot 文件夹」。
+- **Phase 3（ac4a39ab）**：全局提示词适配——`<bot_home>` 在 `<workdir>` 后、`<workspace>` 前且不列顶层条目；`SELF_MANAGEMENT_RULES` / `NOTES_RULES` / `TURN_PLATFORM_RULES` / `PLATFORM_RULES` / `AGENT_PLATFORM_RULES` / 子代理 / `send_message` / `request_access` / `acquire_workdir_write` / `start_task` 描述改口径；ACP 上下文带 `<bot_home>` 与任务 cwd；任务简报带 `cwd_kind`（worktree 树根归 workdir，正文另标隔离工作树）。
+- **Phase 4（18e9e1ca）**：`bots.home.info` / `bots.home.clear` RPC、`bots.deletionPreview` 的 `homeBytes` / `homeFiles` / `homeTruncated`、Bot 详情「文件夹」tab（路径 / 占用 / 顶层条目 / 打开目录 / 清空）、i18n 与 e2e；设置目录排除 `bot-panel-tab: files`。
+- **Phase 5（2026-12-11）**：5A 生命周期边界测试 6 例（删除对话 / 移出项目组保留 home，删除 Bot 删除 home，模板导出不包含，归档 / 只读不触碰，移交不盘点不复制）；新增 home 并发 / 认领测试 3 例（共享 lease 并行、同文件 WRITE_CLAIMED、外部智能体独占串行）；5B 文档同步（设计 67 与 README 改为已实施；design 02 / 03 / 06 / 08 / 10 / 11 / 12 / 13 / 19 / 28 / 30 / 37 / 42 / 48 / 56 / 59 / 66 与 dev 02 / 03 / 04 的旧口径逐条核对并以代码为准修正；本小节与 DEV-170）；5C 全量验收见下。提交：`fix(core): 对话轮提示词不再点名 acquire_workdir_write`、`docs(test): D154 生命周期边界测试与文档收口`（见 `git log`）。
+
+**测试（Phase 5 收口）**：全量 `pnpm test` 共三次。第一次（1145 文件 / 13111 例）2 例失败：闭源 `team-server` method-policy（缺 `bots.home.info` / `bots.home.clear` 归类）与 `workdirs` 提示词回归（Phase 3 的对话轮规则点名 `acquire_workdir_write`）；修复后第二次仅剩 `team-server` 与 `ssh-broker` ProxyJump 一例超时（`ssh-broker` 单跑 32/32，判定为负载偶发）。最终 HEAD 第三次（1146 文件 / 13114 例）：公开包 13067 passed / 45 skipped，仍仅剩 `team-server`（用户接受的私有仓遗留）与同一 `ssh-broker` 偶发。e2e 10 例通过（`bot-home` 2、`right-panel-tabs` 1、`tasks` 5、`workdirs` 2）。`shared` / `core` / `desktop` typecheck 通过（svelte-check 0 error / 0 warning）；`pnpm schema:generate:check` 与 `pnpm schema:parity` 通过（零迁移）；生命周期 6 例、home 认领 3 例通过。
+
+**此前各阶段测试**：Phase 0 定向 4 文件 / 97 例；Phase 1 定向 16 文件 / 308 例；Phase 2 core 全量 653 文件 passed / 2 skipped、7272 例 passed / 44 skipped / 0 failed，desktop 定向 105 例与全量 2143 例；Phase 3 定向 16 文件 / 217 例、回归 4 文件 / 53 例、提示词相关 11 文件 / 171 例、wiki 文件来源预检 7 例；Phase 4 shared / core 4 文件 / 77 例、desktop 4 文件 / 19 例、e2e 3 passed。shared / core / desktop typecheck 均通过。
+
+**关键决策**：
+
+- home 写权限只属于 `cwd:'home'` 的写任务；对话轮、只读任务、workdir / workspace 任务对 home 只读（`BOT_HOME_READ_ONLY`）；home 自身是符号链接或 realpath 不安全时一律 `BOT_HOME_INVALID`，不 fallthrough 到 grants。
+- 内置 home 任务共享 `home:{botId}` 租约 + 文件级自动认领；外部智能体 home 任务独占；home 没有影子检查点 / 整次回退。
+- 零迁移；删除 Bot 随 `bots/{id}` 整目录删除，删除 / 归档对话与移出项目组保留；D88 移交与 D48 模板不包含；`bots.deletionPreview` 遇到不安全 home 降级为 0 / 0 / `homeTruncated=true`，不阻塞删除。
+- 团队版目标口径：`bots.home.info` 按「能看到该 Bot」的可见性只读放行，`bots.home.clear` 归 `bot-edit`；闭源 method-policy 跟进见遗留。
+- 偏差见 DEV-170：Phase 0 两项推迟到 Phase 4、srt 0.0.78 在 Linux 丢弃写侧 glob、wiki 相对 file ref 登记时绝对化、私有仓 method-policy 未改（policy 测试 + typecheck 双失败）。
+
+**遗留**：闭源团队服务器的 method-policy 未改（用户明确不在公开仓处理）——`bots.home.info` 应按可见性只读放行、`bots.home.clear` 应归 `bot-edit`；其 policy 测试与 typecheck 均确定性失败（缺这两个方法的归类），按用户决定在私有仓跟进。公开 CI 不含 team，不影响公开验收；全量两次结果与 `ssh-broker` 偶发复核见上。

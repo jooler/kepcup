@@ -2,7 +2,7 @@
 
 ## 原则
 
-- 与主流编程 Agent 一致：**只读默认放行，写入默认收窄**——普通文件可直接读取（便于跨仓库、查系统信息）；workspace / workdir 以外的**写入**、敏感位置与应用数据目录仍按授权处理。
+- 与主流编程 Agent 一致：**只读默认放行，写入默认收窄**——普通文件可直接读取（便于跨仓库、查系统信息）；workspace / workdir / 本 Bot 的 Bot Home（仅 `cwd:'home'` 写任务可写，D154）以外的**写入**、敏感位置与应用数据目录仍按授权处理。
 - 软硬结合：
   - **文件工具**（读、写、编辑、搜索、列目录）由工具网关按路径精确检查：普通读取放行，越界写入与敏感读取请求授权（软隔离）。
   - **命令行**在沙箱中执行，沙箱规则在每条命令执行前按当前授权实时生成（硬隔离）。命令可能间接访问任意路径，无法靠解析命令判断，因此不能只靠软隔离。
@@ -12,7 +12,7 @@
 | 位置 | 默认 |
 |---|---|
 | 当前 workspace | 读写（对话轮 / 只读任务只读；仓库控制文件除外，见下） |
-| 本 Bot 的 Bot Home（D154） | 读：直接放行；写：仅 `cwd:'home'` 的写任务（共享写租约 + 文件级认领）；敏感文件名拒绝 |
+| 本 Bot 的 Bot Home（D154） | 读：直接放行；写：仅 `cwd:'home'` 的写任务（内置引擎共享写租约 + 文件级认领，外部智能体独占 `home:{botId}`）；敏感文件名拒绝 |
 | 当前对话的 workdir | 读写（写入需持有写入租约，D140-1 起可多个共享写任务并存，见 [08-workdir.md](08-workdir.md#并发写入租约)；仓库控制文件除外） |
 | worktree 任务的隔离目录（D140-4） | 读写（不经授权卡；主工作目录对该任务只读）。位置与双根规则见 [10-sandbox.md](10-sandbox.md#worktree-双根d140-4-修订) |
 | 系统目录、工具链目录 | 只读 |
@@ -22,7 +22,7 @@
 
 - **D140-2 修订（沙箱读侧对齐）**：沙箱内命令同样**可读整机**（用户主目录其余部分、其他检出直接可读），只禁读应用数据目录、敏感凭证清单、workdir 保护规则与 `.worktree/` 内部目录（其他任务的树）；写入范围不变（越界写入与敏感读取仍按授权处理）。见 [10-sandbox.md](10-sandbox.md#文件系统规则)。
 
-- **仓库控制文件**（`.git/config`、`config.worktree`、`.git/modules/*/config`、任何 `hooks/` 下的文件、`info/attributes`（含子模块的），以及会把 git 指向别的仓库的文件：`.git` 指针文件本身、`commondir`、`worktrees/<名>/gitdir`、`objects/info/alternates`）：即使在 workspace / 持有租约的 workdir 内，文件工具写入也需授权（卡片按敏感位置醒目警告）。git 会按这些文件执行程序（fsmonitor、diff / filter 驱动、hooks）或改读别的仓库，而只读白名单里的 git 命令在逐条确认模式下不经确认、在沙箱外运行（审查修复，DEV-028）。读取不受影响。
+- **仓库控制文件**（`.git/config`、`config.worktree`、`.git/modules/*/config`、任何 `hooks/` 下的文件、`info/attributes`（含子模块的），以及会把 git 指向别的仓库的文件：`.git` 指针文件本身、`commondir`、`worktrees/<名>/gitdir`、`objects/info/alternates`）：即使在 workspace / 持有租约的 workdir / 本 Bot 的 Bot Home（`cwd:'home'` 任务）内，文件工具写入也需授权（卡片按敏感位置醒目警告）。git 会按这些文件执行程序（fsmonitor、diff / filter 驱动、hooks）或改读别的仓库，而只读白名单里的 git 命令在逐条确认模式下不经确认、在沙箱外运行（审查修复，DEV-028）。读取不受影响。
 - **宿主页面的例外**：宿主自己往 `<workspace>/.attachments/` 复制附件（`get_attachment` 的二进制分支、D94 分享附件的 workspace 副本）不经模型授权——字节与文件名都来自宿主，不是模型给的路径。例外只覆盖 `<workspace>/.attachments/` 目录本身（`checkHostCopyPath`）：`hostDir` 被符号链接指到别处、或文件有指向 workspace 外的硬链接时一律拒绝。D94 的分享副本物化在上下文组装时由宿主发起，同样走这个例外——只读 run（对话轮、只读任务）也能拿到副本路径。
 
 ## 授权
@@ -64,7 +64,7 @@ Grant
 
 ### 文件工具越界
 
-普通读取不受限：workspace 以外的文件可直接读取（敏感位置与应用数据目录除外）。**写入**越出 workspace / workdir，或读取敏感位置时，才走授权：
+普通读取不受限：workspace 以外的文件可直接读取（敏感位置与应用数据目录除外）。**写入**越出 workspace / workdir / 本 Bot 的 Bot Home（后者仅 `cwd:'home'` 写任务可写，D154），或读取敏感位置时，才走授权：
 
 1. 工具网关发现目标路径超出当前可访问范围，loop 暂停，对话中出现**授权卡片**：申请的 Bot、路径、读还是写、Bot 给出的原因。一条命令被沙箱拦下多个路径时，合并成**一张**卡（逐项列出路径与读 / 写）。
 2. 用户选择：仅这一次 / 本任务内 / 本对话内一直允许 / 拒绝。
@@ -76,7 +76,7 @@ Grant
 
 ### 命令行
 
-- 每条命令执行前，按 workspace、workdir（写入租约）与当前有效授权生成沙箱规则。
+- 每条命令执行前，按 workspace、workdir（写入租约）、本 Bot 的 Bot Home（D154）与当前有效授权生成沙箱规则。
 - 命令因沙箱限制失败时，沙箱会报告被拦截的路径；一次命令拦下多个路径时合并成**一张** `access` 卡（批准后逐路径建授权）。Bot 据此调用 `request_access` 申请授权，批准后重新执行（选「仅这一次」时，预授权由重跑的那条命令认领；中间若先跑了一条无关命令，预授权会被它用掉，需要重新申请）。
 - 命令的交互执行（交互模式、凭据注入）与各平台的降级规则见 [15-interactive-execution.md](15-interactive-execution.md)。
 
@@ -111,7 +111,7 @@ Grant
 
 - 当前机器上沙箱不可用时（例如 Windows 尚未启用 WSL2、Linux 尚未解除用户命名空间限制），代码执行按下面的顺序判定：
   1. **内置只读白名单**：命中内置条目且参数路径通过读取检查（敏感位置、应用数据目录仍按原规则）→ 不弹卡，直接在沙箱外执行。用户自定义条目不证明只读，只读 run 与污点期不豁免（不变）。
-  2. **工作路径内可静态证明的命令**：命令是可解析的字面量（无变量 / 命令替换 / 通配 / 子 shell / 赋值前缀 / 后台；含 `#` 的命令一律不进入此通道——解析器与 shell 的注释语义不一致），不改变目录或包装执行其他命令（`cd`、`env`、`sudo`、`xargs`、shell、`timeout`、`xcrun`、`git -C` 等一律不进入此通道），不使用内联代码（`node -e`、`python -c/-m`、`perl -e`、`sed` 内联脚本等；`sed` 只允许 `-f` 指向工作路径内的脚本文件且不带 `-e`）、网络 / 安装 / 远端操作（`curl`、`wget`、`ssh`、`docker`、`npm install`、`git push` 等）或会执行其他程序的选项（`find -exec`、`rg --pre` 等），也不递归删除工作路径根目录；并且命令里**所有**可见路径操作数（含 `--opt=value` 的值、`name=value` 的整词与值、重定向目标）按符号链接解析后都落在 workspace、绑定的 workdir 或任务隔离树内 → 不弹卡。每条路径同时过**读取与写入**检查：读取检查保证 workdir `denyRead` 与敏感路径仍生效，写入检查保证写域 / claims / git 控制文件；需要写入租约的路径回落到确认卡（不在判定阶段替用户取租约）。git 命令还会跑 `gitExemptionRisk`（仓库配置 / gitdir 间接），被撤销的命令不进入此通道。只读 run 不会走到这里。
+  2. **工作路径内可静态证明的命令**：命令是可解析的字面量（无变量 / 命令替换 / 通配 / 子 shell / 赋值前缀 / 后台；含 `#` 的命令一律不进入此通道——解析器与 shell 的注释语义不一致），不改变目录或包装执行其他命令（`cd`、`env`、`sudo`、`xargs`、shell、`timeout`、`xcrun`、`git -C` 等一律不进入此通道），不使用内联代码（`node -e`、`python -c/-m`、`perl -e`、`sed` 内联脚本等；`sed` 只允许 `-f` 指向工作路径内的脚本文件且不带 `-e`）、网络 / 安装 / 远端操作（`curl`、`wget`、`ssh`、`docker`、`npm install`、`git push` 等）或会执行其他程序的选项（`find -exec`、`rg --pre` 等），也不递归删除工作路径根目录；并且命令里**所有**可见路径操作数（含 `--opt=value` 的值、`name=value` 的整词与值、重定向目标）按符号链接解析后都落在 workspace、绑定的 workdir、任务隔离树或本 Bot 的 Bot Home（后者仅 `cwd:'home'` 任务，D154）内 → 不弹卡。每条路径同时过**读取与写入**检查：读取检查保证 workdir `denyRead` 与敏感路径仍生效，写入检查保证写域 / claims / git 控制文件；需要写入租约的路径回落到确认卡（不在判定阶段替用户取租约）。git 命令还会跑 `gitExemptionRisk`（仓库配置 / gitdir 间接），被撤销的命令不进入此通道。只读 run 不会走到这里。
   3. **其余命令**：逐条确认，批准后在沙箱外执行。
 - 污点期（D73）保持逐条确认（内置只读白名单除外）：自动执行不能成为读取过连接应用数据后的静默外发通道。只读 run（D75）仍只能执行内置只读白名单。
 - 每次沙箱外执行前仍过灾难命令守卫与应用数据目录底线（`permissions/command-guard.ts`），「完全控制」与无人值守只会放宽审批，不放宽这两道底线。
@@ -152,7 +152,7 @@ Bot 使用外部智能体引擎（Claude Agent / Codex 等，见 [28-external-ag
 
 - 内置默认白名单只包含只读 / 探测命令，例如 `ls`、`pwd`、`cat`、`head`、`tail`、`wc`、`file`、`stat`、`du`、`tree`、`which`、`grep`、`rg`、`find`、`echo`、`dirname`、`basename`、`realpath`，`git status` / `diff` / `log` / `show` / `branch`（只豁免列出）/ `rev-parse` / `blame` / `ls-files` 等，以及 `node` / `npm` / `python` / `pip` / `tsc` / `eslint` / `prettier` / `ruby` / `php` 的版本探测。**不**包含会加载项目控制的代码或联网下载工具链的探测：`pnpm` / `yarn`（corepack 按 `packageManager` 下载）、`cargo` / `rustc`（rustup 按 `rust-toolchain.toml`）、`go version`（`GOTOOLCHAIN`）；也不包含 `npm test`、`pnpm build`、`curl`、`rm` 等（用户可自定义添加并自担风险）。内置集合由单测按形状钉住，新增条目要显式决定；旧版本补种过的这些探测在升级后删除。
 - 新版本新增的内置条目在已有安装上默认启用（用户停用过的条目不会被重新启用）；界面暂无「新增」标记（DEV-028）。
-- 豁免执行的命令（沙箱外、无卡片）用加固的环境：`PATH` 只留绝对路径，且去掉位于 workspace / workdir 内的项（`.`、`node_modules/.bin`、direnv 加的 `bin`）；Windows 另设 `NoDefaultCurrentDirectoryInExePath=1`、PowerShell 用绝对路径（不从工作目录捡同名程序）；关闭 corepack / go / npm / pip 的下载与更新检查，Volta shim 绕过（`VOLTA_BYPASS=1`，探测可能报系统版本或失败；pyenv / rbenv / asdf 等 shim 仍可能按工作目录里的版本文件**选择**已安装的版本，不执行项目代码）；git 不用 pager、不取可选锁、`core.fsmonitor=false`、`diff.ignoreSubmodules=all`（不进子模块）。豁免的 git 命令执行前（异步、5 秒上限，git 从清理后的 PATH 解析为绝对路径）先问 git 两件事，任一不过或问不出来（含 git < 2.26）就改为弹卡：① 要读的仓库——git dir、common dir、`objects/info/alternates` 里的对象目录都必须在可读范围内（防 `.git` 指针文件把 `git show HEAD:secrets.env` 引到别的仓库）；② 仓库级配置（local / worktree）里有没有只读命令真会执行的项：`core.fsmonitor`、`diff.external`、`diff.*.textconv` / `command`、`filter.*`、`include.path` / `includeIf`、`core.worktree`、`gpg.program`。`core.hooksPath`（husky）、`core.editor`、`sequence.editor`、`core.sshCommand`、`merge.*.driver`、`core.pager` / `pager.*` 不算（只读命令不会运行它们；输出不是终端时 git 不分页）。**残留**：检查与执行之间仍有极短窗口，期间另一条并行的、已获批准的沙箱外命令若改了配置或加了 filter 驱动，git 会照新配置执行（文件工具写这些文件要授权，沙箱内命令写不了 `.git/config` / hooks）。
+- 豁免执行的命令（沙箱外、无卡片）用加固的环境：`PATH` 只留绝对路径，且去掉位于 workspace / workdir / Bot Home（D154）内的项（`.`、`node_modules/.bin`、direnv 加的 `bin`）；Windows 另设 `NoDefaultCurrentDirectoryInExePath=1`、PowerShell 用绝对路径（不从工作目录捡同名程序）；关闭 corepack / go / npm / pip 的下载与更新检查，Volta shim 绕过（`VOLTA_BYPASS=1`，探测可能报系统版本或失败；pyenv / rbenv / asdf 等 shim 仍可能按工作目录里的版本文件**选择**已安装的版本，不执行项目代码）；git 不用 pager、不取可选锁、`core.fsmonitor=false`、`diff.ignoreSubmodules=all`（不进子模块）。豁免的 git 命令执行前（异步、5 秒上限，git 从清理后的 PATH 解析为绝对路径）先问 git 两件事，任一不过或问不出来（含 git < 2.26）就改为弹卡：① 要读的仓库——git dir、common dir、`objects/info/alternates` 里的对象目录都必须在可读范围内（防 `.git` 指针文件把 `git show HEAD:secrets.env` 引到别的仓库）；② 仓库级配置（local / worktree）里有没有只读命令真会执行的项：`core.fsmonitor`、`diff.external`、`diff.*.textconv` / `command`、`filter.*`、`include.path` / `includeIf`、`core.worktree`、`gpg.program`。`core.hooksPath`（husky）、`core.editor`、`sequence.editor`、`core.sshCommand`、`merge.*.driver`、`core.pager` / `pager.*` 不算（只读命令不会运行它们；输出不是终端时 git 不分页）。**残留**：检查与执行之间仍有极短窗口，期间另一条并行的、已获批准的沙箱外命令若改了配置或加了 filter 驱动，git 会照新配置执行（文件工具写这些文件要授权，沙箱内命令写不了 `.git/config` / hooks）。
 - `git branch` 只豁免列出形式（`-a` / `-r` / `-v` / `-l` 及其组合、`--list`、`--show-current` 等），按 git 自己的参数规则解析：`--format` / `--sort` / `--points-at` 的取值是**下一个词**（`--format -l evil` 里 `-l` 是格式、`evil` 会新建分支），`--contains` / `--merged` 一类只在下一个词不以 `-` 开头时取值，`--abbrev` / `--color` / `--column` 只认 `=` 形式；取完值之后，剩下的位置参数只有在 `--list` / `-l` 下才是模式，否则就是新建分支、要确认。未知选项、缩写、`-d` / `-D` / `-m` / `-c` / `-f` / `-u` 等及其捆绑写法（如 `-qD`）都要确认。`--submodule` / `--recurse-submodules` / `-O` 在任何 git 命令里都不豁免。
 - 严格匹配，以下情况不豁免：
   - 整条命令中有任何一段不在白名单中（管道、`&&`、`;` 连接的每一段都要命中）

@@ -1,6 +1,6 @@
 # 67 Bot 文件夹（Bot Home）
 
-> 状态：**已定稿，待实施**（2026-12-11） · 决策：**D154** · 执行方案：[todo/bot-home.md](../../todo/bot-home.md)
+> 状态：**已实施（2026-12-11）** · 决策：**D154** · 执行方案：[todo/bot-home.md](../../todo/bot-home.md) · 实施记录与偏差见 [todo/bot-home.md §6](../../todo/bot-home.md#6-进度与决策) 与 [docs/dev/DEVIATIONS.md DEV-170](../dev/DEVIATIONS.md#dev-170-d154-bot-文件夹的实现偏差)
 > 相关：[03 Bot](03-bot.md)、[06 隔离](06-isolation-and-storage.md)、[08 Workdir](08-workdir.md)、[10 沙箱](10-sandbox.md)、[11 存储](11-storage.md)、[13 权限](13-permissions.md)、[56 Bot 详情](56-task-steering-and-bot-detail-tabs.md)、[66 后台事务](66-bot-background-transactions.md)
 
 ## 1 问题
@@ -173,7 +173,7 @@ cwd?: 'workdir' | 'workspace' | 'home'
 - 写模式：**内置引擎** home 写任务沿用 D140-1 的**共享写租约 + 文件级自动认领**；**外部智能体** home 写任务仍取**独占** `home:{botId}`（与 D140-1 对外部智能体 run 的整根独占一致），避免外部智能体写入不走认领、与内置任务互相覆盖。共享 × 共享 = 并行；共享 × 独占 / 独占 × 独占 = 串行。
 - 同一 Bot 的多个**内置** home 任务可以并行写不同文件；同一路径第二次写入得到 `WRITE_CLAIMED`。外部智能体 home 任务会与其他 home 任务串行。
 - 已知边界（与 workspace 相同）：`bash` 里的 `sed -i`、`npm install`、浏览器下载不自动认领；两个任务用 shell 写同一文件时平台不拦截，靠任务协调（`send_to_task` / `wait_for_task` / `claim`）或串行。
-- 没有影子仓库检查点：home 任务没有 `run_changes` / 整次回退；取消时只列出该任务文件工具写过的文件。用户清空是粗粒度兜底。
+- 没有影子仓库检查点：home 任务没有 `run_changes` / 整次回退；取消不提供改动摘要与整次回退。用户清空是粗粒度兜底。
 - 自管理 SQLite：平台不托管其事务；建议 Bot 使用单写者或 WAL。共享租约不替代 SQLite 自己的锁。
 
 ### 6.4 与 worktree 的关系
@@ -220,7 +220,7 @@ Bot 的全局提示词必须按 D154 整体适配，不能只在工具描述里�
 | `<bot_home>` 段（新增） | — | 路径 + 用途 + 三条边界（不是记忆 / 知识 / 凭据库）+ 默认 cwd 规则 + “需要时自己 `ls`” |
 | `<notes>` | 临时文件“不留在仓库或 workspace” | 加入“或你的文件夹” |
 | `start_task` 描述 | `cwd` 只有 workspace / workdir；后台只能 workspace | `cwd` 增加 `'home'`；缺省说明改为“后台写任务 → home；否则 workdir，否则 home”；后台默认 home、允许 workspace、禁 workdir / worktree / glob 写域 |
-| `acquire_workdir_write` 描述 | 只讲 workdir 租约 | 明确 home 不需要这个工具：写 home 用 `cwd:'home'` 的任务，任务启动即持 home 写租约；对话轮 / 非 home 任务写 home 会被拒 |
+| `acquire_workdir_write` 描述 | 只讲 workdir 租约 | 明确 home 不需要这个工具：写 home 用 `cwd:'home'` 的任务，任务启动即持 home 写租约；对话轮 / 非 home 任务写 home 会被拒。该说明仅在任务规则与工具描述保留，对话轮平台规则不点名此工具 |
 | `PLATFORM_RULES` 两条旧口径（`system-prompt.ts:579-580`） | “读取 workspace 以外…写入 workspace 以外需授权”“处理 workdir 中的文件时以该目录为默认工作目录” | 改写为“相对路径基准 = 本次任务 cwd（workdir / home / workspace）；home 附件可读；写 home 需 cwd:'home' 任务”；不能只追加一段，旧句必须替换 |
 | `AGENT_PLATFORM_RULES`（`system-prompt.ts:1529`） | “默认只在工作目录（对话绑定的 workdir；未绑定时是你的 workspace）内操作” | 改为“默认只在本次任务 cwd（workdir / home / workspace）内操作” |
 | `buildSubagentSystemPrompt`（`agent/subagent.ts:160-161`） | “当前 workdir……命令以它为工作目录” | 传入父任务的 cwd / cwdKind；home 任务的子代理以 home 为只读工作目录，不再固定 workdir |
@@ -245,7 +245,7 @@ Bot 的全局提示词必须按 D154 整体适配，不能只在工具描述里�
 
 [TURN_PLATFORM_RULES / PLATFORM_RULES 追加]
 - 任务 cwd 有三种：workdir（用户的事务目录，绑定且可用时默认）、home（你的文件夹，没有 workdir 时默认；后台写任务即使绑定 workdir 也默认 home）、workspace（本对话的临时区）。要长期保留的东西放 home；一次性的附件副本 / 生成媒体 / 中间产物放 workspace。
-- 写 home 必须用 cwd: "home" 的任务；对话轮和其他 cwd 的任务对 home 只读。home 不需要 acquire_workdir_write。
+- 写 home 必须用 cwd: "home" 的任务；对话轮和其他 cwd 的任务对 home 只读。
 - 相对路径与命令工作目录跟随本次任务的 cwd；不要假设一律以 workdir 为基准。
 
 [BACKGROUND_CONTEXT_TASK 追加]
@@ -311,7 +311,7 @@ Bot 的全局提示词必须按 D154 整体适配，不能只在工具描述里�
 8. Bot 详情「文件夹」tab 显示路径、占用、顶层条目；桌面可打开目录；清空有确认，运行中的 home 任务阻止清空；home 不存在时 clear 为 no-op；清空写 `bot_home_cleared` 审计（数量 / 字节，不含文件名）。
 9. 删除 Bot 后 home 消失；删除对话后 home 保留；删除预览显示 `homeBytes` / `homeFiles` / `homeTruncated`；`BOT_HOME_INVALID` 时预览降级为 0 且不阻塞删除。
 10. 移交 / 模板不包含 home；文档与代码一致。
-11. **路径安全**：home 自身是符号链接、realpath 不等于 `{dataHome}/bots/{id}/home`、或指向 `wiki/` / 其他 Bot home / 数据目录外时，`ensure` / `info` / `clear` / 网关一律 `BOT_HOME_INVALID`，不 fallthrough 到 grants；敏感文件名（`.env*`、`*.pem`、`*.key`）读写被拒。
+11. **路径安全**：home 自身是符号链接、realpath 不等于 `{dataHome}/bots/{id}/home`、或指向 `wiki/` / 其他 Bot home / 数据目录外时，`ensure` / `info` / `clear` / 网关一律 `BOT_HOME_INVALID`，不 fallthrough 到 grants；敏感文件名（`.env*`、`*.pem`、`*.key`）在网关 / 文件工具层读写均被拒；沙箱层的逐文件保护受后端限制（写侧逐文件仅 macOS 宿主 srt 生效），见 §5.3。
 12. 全局提示词：`<bot_home>` 在 `<workdir>` 后、`<workspace>` 前；不列顶层条目；`SELF_MANAGEMENT_RULES` 含“不是记忆库”；`NOTES_RULES` 含“Bot 文件夹”；`start_task` / `acquire_workdir_write` 描述含 home；后台事务提示写“默认 home / 禁 workdir”；`PLATFORM_RULES` / `AGENT_PLATFORM_RULES` / 子代理 / `send_message` / `request_access` 不再有旧的“否则 workspace / 相对路径以 workdir 为基准”口径；ACP 上下文含 `<bot_home>` 与任务 cwd。
 13. 全量 `pnpm test` 通过；`pnpm schema:generate:check` / `pnpm schema:parity` 不因本改动失败（零迁移）。
 

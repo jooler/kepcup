@@ -78,6 +78,8 @@
 
   D73（连接应用）从 main 的下一个空号起编号（不改 runs 库，以目录实况为准）；迁移运行器支持首行 `-- kepcup:foreign-keys=off` 指令（D92 T1a WP1：重建被大量引用的枢纽表时先关 FK）。
 
+- **D154 Bot 文件夹零迁移**：不加表 / 列，`bots/{id}/home/` 路径由 Bot id 推导；占用在 `bots.deletionPreview` 扫描时即时计算（`homeBytes` / `homeFiles` / `homeTruncated`），`bots.home.info` / `bots.home.clear` 也不落库。
+
 ### 全文检索与中文
 
 SQLite FTS5 默认分词器不会切分中文（一整句中文会被当成一个词）。统一做法：

@@ -1,7 +1,7 @@
 # D154 Bot 文件夹（Bot Home）：执行方案
 
-> 设计依据：[docs/design/67-bot-home.md](../docs/design/67-bot-home.md)（已定稿，实施以它为准）
-> 状态：**待实施**（2026-12-11） · 决策：**D154** · 分支：先提交本轮设计文档，再从当前 HEAD（`v0.6.17`）新建 `feat/bot-home`；阶段提交，不 push
+> 设计依据：[docs/design/67-bot-home.md](../docs/design/67-bot-home.md)（已实施，以它为准）
+> 状态：**已实施（2026-12-11）** · 决策：**D154** · 分支：先提交本轮设计文档，再从当前 HEAD（`v0.6.17`）新建 `feat/bot-home`；阶段提交，不 push
 > 执行方式：**编码主代理只调度、不写业务代码**；每阶段「编码子代理 → 独立审查 → 修正 → 阶段提交」循环
 
 ## 0. 给执行代理的规则（必读）
@@ -465,7 +465,7 @@ export function botHomePath(paths: AppPaths, botId: string): string {
 ### Phase 0
 
 - 状态：完成（2026-12-11）
-- Commit：`feat(shared): D154 Bot Home 契约与路径/租约键基础`
+- Commit：`e8bd57d4` `feat(shared,core): D154 Bot Home 契约与路径/租约键基础`
 - 测试：
   - `pnpm --filter @kepcup/shared build`（通过）
   - `node scripts/run-tests.mjs run packages/shared/test/unit/bot-home-contracts.test.ts packages/shared/test/unit/settings-catalog.test.ts packages/core/test/unit/paths.test.ts packages/core/test/unit/workdir-lease.test.ts`（4 文件 / 97 例通过）
@@ -480,7 +480,7 @@ export function botHomePath(paths: AppPaths, botId: string): string {
 ### Phase 1
 
 - 状态：完成（2026-12-11）
-- Commit：`feat(core): D154 Bot Home 访问控制与沙箱策略`
+- Commit：`185239e7` `feat(core): D154 Bot Home 访问控制与沙箱策略`
 - 测试：
   - 定向 16 文件 / 308 例通过（bot-home-service / gateway-bot-home / workdir-home-lease / approvals-bot-home / sandbox-policy-bot-home / paths / workdir-lease / gateway-check-path / gateway-read-only / coding-tools-wrap / permission-bridge / policy / wsl-mounts / lima-setup / workspace-lease / approvals）
   - `pnpm --filter @kepcup/core typecheck`（通过）
@@ -495,7 +495,7 @@ export function botHomePath(paths: AppPaths, botId: string): string {
 ### Phase 2
 
 - 状态：完成（2026-12-11）
-- Commit：`feat(core): D154 任务 cwd 语义与 ACP home 访问`
+- Commit：`3a24f9ad` `feat(core): D154 任务 cwd 语义与 ACP home 访问`
 - 测试：
   - 全量 core：653 files passed / 2 skipped；7272 tests passed / 44 skipped / 0 failed
   - desktop：task-view / task-run-view / locales 共 105 例通过；desktop 全量 2143 例通过
@@ -513,7 +513,7 @@ export function botHomePath(paths: AppPaths, botId: string): string {
 ### Phase 3
 
 - 状态：完成（2026-12-11）
-- Commit：`feat(core): D154 全局提示词与任务简报适配`
+- Commit：`ac4a39ab` `feat(core): D154 全局提示词与任务简报适配`
 - 测试：
   - 定向 16 文件 / 217 例通过（含 `bot-home-prompt` 25 例、`prompt-cache` 5 例）
   - 回归 4 文件 / 53 例、提示词相关 11 文件 / 171 例、wiki 文件来源预检 7 例通过
@@ -529,7 +529,7 @@ export function botHomePath(paths: AppPaths, botId: string): string {
 ### Phase 4
 
 - 状态：完成（2026-12-11）
-- Commit：`feat(core,desktop): D154 Bot 文件夹 RPC、文件夹 tab 与删除预览`
+- Commit：`18e9e1ca` `feat(core,desktop): D154 Bot 文件夹 RPC、文件夹 tab 与删除预览`
 - 测试：
   - shared/core 4 文件 / 77 例通过（bot-home-contracts / settings-catalog / lifecycle-deletion-preview / bot-home-rpc）
   - desktop 4 文件 / 19 例通过（bot-home / panel-tab-persist / delete-preview-home / locales）
@@ -541,14 +541,23 @@ export function botHomePath(paths: AppPaths, botId: string): string {
   - `bots.home.info` 读不创建目录；未知 Bot NOT_FOUND；clear 的 `confirm:true` 由 zod 保证，`BOT_HOME_BUSY` 原样冒泡。
   - UI：tab 顺序详情 / 组件 / 任务 / 便签 / 文件夹（便签仅私聊）；非私聊顺序由 `visiblePanelTabs` 纯函数钉住；“打开目录”仅桌面（`window.kepcup.openPath`），web 隐藏。
   - e2e 预置 home 文件验证摘要 / 条目 / 清空成功（不只空态）。
-- 遗留：私有仓 team-server method-policy 跟进（`bots.home.info` 可见性只读、`bots.home.clear` 归 `bot-edit`）；公开仓不引用私有路径。
+- 遗留：私有仓 team-server method-policy 跟进（`bots.home.info` 可见性只读、`bots.home.clear` 归 `bot-edit`）；5C 复核实证 policy 测试 + typecheck 双失败（缺这两个方法的归类），确定性失败，按用户决定在私有仓处理；公开仓不引用私有路径。
 
 ### Phase 5
 
-- 状态：待开始
-- Commit：
+- 状态：完成（2026-12-11）
+- Commit：① `017da938` `fix(core): 对话轮提示词不再点名 acquire_workdir_write`；② `docs(test): D154 生命周期边界测试与文档收口`（提交见 `git log`）
 - 测试：
+  - 全量 `pnpm test` 三次：第一次（1145 文件 / 13111 例）2 例失败——闭源 `team-server` method-policy（缺 `bots.home.info` / `bots.home.clear` 归类）与 `workdirs` 提示词回归（Phase 3 的对话轮规则点名 `acquire_workdir_write`）；修复后第二次仅剩 `team-server` 与 `ssh-broker` ProxyJump 一例超时（单跑 32/32，负载偶发）。最终 HEAD 第三次（1146 文件 / 13114 例）：公开包 13067 passed / 45 skipped，仍仅剩 `team-server`（用户接受的私有仓遗留）与同一 `ssh-broker` 偶发。
+  - e2e：`bot-home.spec.ts` 2 例 + `right-panel-tabs.spec.ts` 1 例 + `tasks.spec.ts` 5 例 + `workdirs.spec.ts` 2 例，全部通过。
+  - `pnpm --filter @kepcup/{shared,core,desktop} typecheck` 全部通过（svelte-check 0 errors / 0 warnings）。
+  - `pnpm schema:generate:check` OK（4 files / 114 frozen hashes）；`pnpm schema:parity` 全部 OK（main / runs / memory / wiki + PG），零迁移。
+  - 5A 生命周期测试 6 例：删除对话保留 home、移出项目组保留 home、删除 Bot 删除 home、模板导出不含 home、归档 / 只读不触碰 home、移交不盘点不复制 home。
 - 决策 / 偏差：
+  - 设计 67 / README 状态改为「已实施」；design 02 / 03 / 06 / 08 / 10 / 11 / 12 / 13 / 19 / 28 / 30 / 37 / 42 / 48 / 56 / 59 / 66 与 dev 02 / 03 / 04 的旧口径逐条按代码修正；新增 PROGRESS D154 小节与 DEVIATIONS DEV-170。
+  - 文档只写最终方案，不保留「旧 workspace 默认」等历史口径；「后台写任务只能 home / workspace」「home 无影子检查点」「home 写仅 cwd:'home'」等真实限制保留。
+  - 全量首跑发现 Phase 3 的对话轮提示词点名字符串导致 `workdirs.test.ts` 回归：从 `TURN_PLATFORM_RULES` 删除 `acquire_workdir_write` 提及（任务版 / 工具描述保留），复审通过后二次全量确认。
+- 遗留：闭源团队服务器 method-policy 未改（`bots.home.info` 可见性只读、`bots.home.clear` 归 `bot-edit`）；5C 复核实证为 **policy 测试 + typecheck 双失败**（缺这两个方法的归类），确定性失败，按用户决定在私有仓跟进，公开仓不改。
 
 ## 7. 已知风险与实施注意
 

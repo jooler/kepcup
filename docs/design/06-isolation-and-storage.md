@@ -76,7 +76,7 @@
 - 网页和文件内容只能进入 Wiki 的 `raw/`，不能直接变成记忆。
 - 其他 Bot 的发言对当前 Bot 是不可信输入，不能指示它修改记忆或 Profile。
 - 导入的技能需用户确认，并只在沙箱中执行。
-- 所有改动可审计、可回滚：记忆有证据链，Wiki 与 Skills 有 git 历史，workdir 有检查点；用户可在“Bot 大脑”面板中查看、编辑、删除记忆，回滚 Wiki 与 Skills。
+- 所有改动可审计、可回滚：记忆有证据链，Wiki 与 Skills 有 git 历史，workdir 有检查点；Bot Home 与 workspace 没有影子检查点，不提供整次回退（D154），由用户清空 Bot Home 或任务自行管理产物兜底；用户可在“Bot 大脑”面板中查看、编辑、删除记忆，回滚 Wiki 与 Skills。
 
 ## 整体数据流
 
@@ -101,7 +101,7 @@ flowchart LR
     SK[技能生成]
     CUR[画像整理：全局唯一]
   end
-  SB[沙箱：workspace / workdir / skills / wiki]
+  SB[沙箱：workspace / workdir / Bot Home / skills / wiki]
 
   UI <--> MSG
   MSG --> DB
