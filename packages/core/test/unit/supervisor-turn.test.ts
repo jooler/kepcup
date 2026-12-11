@@ -654,9 +654,10 @@ describe('turn version of <platform_rules>', () => {
     expect(prompt).not.toContain('步工具调用');
     expect(prompt).toContain('这一轮只读；任务按各自 cwd 读写');
     expect(prompt).not.toContain('沙箱状态');
-    // D154: the turn has no acquire_workdir_write tool; the rule only says home
-    // does not need it (writing home is a cwd:'home' task's job).
-    expect(prompt).toContain('home 不需要 acquire_workdir_write');
+    // D154: the turn has no acquire_workdir_write tool, so its prompt must not
+    // name it either (the task version and the tool description carry the
+    // "home needs no lease" rule).
+    expect(prompt).not.toContain('acquire_workdir_write');
   });
 
   it('turn tool surface does not register acquire_workdir_write', async () => {
