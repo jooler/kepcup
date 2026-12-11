@@ -1063,9 +1063,14 @@ describe('request_unsandboxed cwd containment (D154 §6.1)', () => {
 });
 
 describe('confirm mode / unsandboxed floor and the Bot Home (D154 §5.3)', () => {
+  // The fixture defaults to POSIX parsing, where `\` is an escape only for a
+  // small set of characters but a Windows path is still not a win32 absolute
+  // path. Pin the host platform so the data-home floor sees `C:\...` targets.
+  const confirmPlatform = process.platform === 'win32' ? 'win32' : 'linux';
+
   it('runs a home write task’s confined command without a card, in the home', async () => {
     botHome.ensure(botId);
-    const gw = makeGateway(true); // sandbox unavailable -> confirm mode
+    const gw = makeGateway(true, undefined, confirmPlatform); // sandbox unavailable -> confirm mode
     const identity = addTask('run_confirm_home', { taskCwd: home() });
     const result = await gw.exec(identity, {
       command: `pwd > ${path.join(home(), 'cwd.txt')}`,
@@ -1074,14 +1079,27 @@ describe('confirm mode / unsandboxed floor and the Bot Home (D154 §5.3)', () =>
     expect(result.policyApplied).toBe(false);
     // No command card: the home joined the confined roots.
     expect(approvalsRequests).toEqual([]);
-    expect(readFileSync(path.join(home(), 'cwd.txt'), 'utf8').trim()).toBe(home());
+    // Windows PowerShell `pwd` prints a table (Path / ---- / path), and the
+    // temp dir may be the 8.3 short name while `pwd` prints the long name.
+    const written = readFileSync(path.join(home(), 'cwd.txt'));
+    let text = written.toString('utf8');
+    if (written.includes(0) || (written.length >= 2 && written[0] === 0xff && written[1] === 0xfe)) {
+      text = written.toString('utf16le');
+    }
+    const reported =
+      text
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0 && line !== 'Path' && !/^-+$/.test(line))
+        .at(-1) ?? '';
+    expect(realpathSync(reported)).toBe(realpathSync(home()));
   });
 
   it('lets an approved request_unsandboxed read the home (no CATASTROPHIC_COMMAND)', async () => {
     botHome.ensure(botId);
     writeFileSync(path.join(home(), 'a.txt'), 'hi');
     autoApprovedKinds.add('unsandboxed');
-    const gw = makeGateway(true);
+    const gw = makeGateway(true, undefined, confirmPlatform);
     const identity = addTask('run_unsandboxed_home', { taskCwd: home() });
     const result = await gw.requestUnsandboxed(
       identity,
@@ -1096,7 +1114,7 @@ describe('confirm mode / unsandboxed floor and the Bot Home (D154 §5.3)', () =>
   it('keeps the data-home floor for workdir / workspace tasks touching the home', async () => {
     botHome.ensure(botId);
     autoApprovedKinds.add('command');
-    const gw = makeGateway(true);
+    const gw = makeGateway(true, undefined, confirmPlatform);
     const workdir = canonicalPath(path.join(base, 'user-workdir'));
     mkdirSync(workdir, { recursive: true });
     boundWorkdirPath = workdir;

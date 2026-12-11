@@ -572,7 +572,9 @@ export class SrtSandboxBackend implements SandboxBackend {
         });
       });
 
-      child.on('exit', (code) => {
+      // 'exit' can fire before stdout is fully read, which drops output
+      // (exit 0 with empty stdout). 'close' waits until stdio is drained.
+      child.on('close', (code) => {
         if (settled) return;
         settled = true;
         clearTimeout(timeoutHandle);

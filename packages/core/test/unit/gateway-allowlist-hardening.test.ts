@@ -128,7 +128,10 @@ function makeGateway(
       egressAllowed: async () => false,
       allowEgress: async () => {},
     },
-    platform: 'linux',
+    // Keep POSIX fixtures on linux, but Windows PATH uses ';' and drive
+    // letters contain ':'. A linux platform strips every PATH entry, so an
+    // external command such as touch cannot be found.
+    platform: process.platform === 'win32' ? 'win32' : 'linux',
     readOnlyRootsOverride: [],
     sensitiveOverride: options.sensitive ?? [],
   };
