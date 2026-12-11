@@ -1095,7 +1095,13 @@ describe('confirm mode / unsandboxed floor and the Bot Home (D154 §5.3)', () =>
         .map((line) => line.trim())
         .filter((line) => line.length > 0 && line !== 'Path' && !/^-+$/.test(line))
         .at(-1) ?? '';
-    expect(realpathSync(reported)).toBe(realpathSync(home()));
+    // Node's JavaScript realpath keeps an 8.3 short name (RUNNER~1) and the
+    // caller's casing. The native resolver expands the short name on Windows.
+    const canonical = (value: string) => {
+      const resolved = realpathSync.native(value);
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    };
+    expect(canonical(reported)).toBe(canonical(home()));
   });
 
   it('lets an approved request_unsandboxed read the home (no CATASTROPHIC_COMMAND)', async () => {
