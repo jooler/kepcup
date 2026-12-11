@@ -35,6 +35,20 @@ export const BOT_HOME_INVALID_REASON = 'Bot 文件夹路径不安全，拒绝操
 /** D154 §3.5: clear is refused while a home task is still running. */
 export const BOT_HOME_BUSY_REASON = '有任务正在使用这个文件夹，先停止后再清空';
 
+/** One bot the startup backfill could not ensure (`BOT_HOME_INVALID` etc.). */
+export interface BotHomeBackfillFailure {
+  botId: string;
+  code: string;
+  message: string;
+}
+
+/** Outcome of {@link BotHomeService.backfill}: counts plus per-bot failures. */
+export interface BotHomeBackfillResult {
+  created: number;
+  existing: number;
+  failed: BotHomeBackfillFailure[];
+}
+
 export interface BotHomeServiceDeps {
   paths: AppPaths;
   runs: Pick<RunsService, 'listActiveByBot'>;
@@ -101,13 +115,57 @@ export class BotHomeService {
   }
 
   /**
+   * Rejects a home whose existing parent chain below `paths.home` is not a
+   * real directory chain: a symlinked (or non-directory) `bots/` or
+   * `bots/{botId}/` would make `mkdirSync(home)` create a directory outside
+   * the data home. Checked before anything is created; missing components are
+   * fine (the mkdir creates real ones). `paths.home` itself is trusted —
+   * `resolvePaths` canonicalizes it — and is not re-checked. The window
+   * between this check and the mkdir is a known TOCTOU residual risk.
+   */
+  #assertParentChain(botId: string): void {
+    const root = this.#deps.paths.home;
+    const home = this.pathFor(botId);
+    const relative = path.relative(root, path.dirname(home));
+    if (
+      relative.length === 0 ||
+      relative === '..' ||
+      relative.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relative)
+    ) {
+      throw new AppError('BOT_HOME_INVALID', BOT_HOME_INVALID_REASON);
+    }
+    let current = root;
+    for (const component of relative.split(path.sep)) {
+      if (component.length === 0) continue;
+      current = path.join(current, component);
+      let stats;
+      try {
+        stats = lstatSync(current);
+      } catch (error) {
+        // Missing (or blocked by a missing parent): mkdir will create a real
+        // directory; deeper components cannot exist before their parent does.
+        if (isMissingPathError(error)) continue;
+        throw new AppError('BOT_HOME_INVALID', BOT_HOME_INVALID_REASON);
+      }
+      // A link could redirect the create outside the data home, and a regular
+      // file cannot hold it; both are refused before mkdir runs.
+      if (stats.isSymbolicLink() || !stats.isDirectory()) {
+        throw new AppError('BOT_HOME_INVALID', BOT_HOME_INVALID_REASON);
+      }
+    }
+  }
+
+  /**
    * Creates the home (0700) on first use. An existing home keeps its
-   * permissions. The create is followed by another {@link assertPath}, so a
-   * parent directory that is a symlink is caught after the fact.
+   * permissions. The create is preceded by {@link #assertParentChain} (so a
+   * symlinked parent is refused before anything is created) and followed by
+   * another {@link assertPath} as the final guard.
    */
   ensure(botId: string): string {
     const home = this.pathFor(botId);
     if (this.assertPath(botId).exists) return home;
+    this.#assertParentChain(botId);
     try {
       mkdirSync(home, { recursive: true, mode: BOT_HOME_MODE });
       if (process.platform !== 'win32') chmodSync(home, BOT_HOME_MODE);
@@ -116,10 +174,40 @@ export class BotHomeService {
       const message = error instanceof Error ? error.message : String(error);
       throw new AppError('INTERNAL', `创建 Bot 文件夹失败：${message}`);
     }
-    // Re-run the guard: a parent directory that is a symlink is only visible
-    // after the create (the home itself resolved elsewhere).
+    // The parent chain was checked before the create; this re-run is the
+    // TOCTOU backstop: a component swapped for a symlink after that check
+    // makes the home resolve elsewhere and is caught here.
     this.assertPath(botId);
     return home;
+  }
+
+  /**
+   * Best-effort startup backfill (2026-12-11 supplement to D154 §4): ensures
+   * every given bot has its home, creating the missing ones (0700) and leaving
+   * existing homes untouched. A bot that fails (a symlinked home, a regular
+   * file at the path, a symlinked parent) is reported instead of thrown, so a
+   * broken bot never blocks startup or the other bots. No audit entry: this is
+   * startup maintenance, not a user action.
+   */
+  backfill(botIds: readonly string[]): BotHomeBackfillResult {
+    const result: BotHomeBackfillResult = { created: 0, existing: 0, failed: [] };
+    for (const botId of botIds) {
+      try {
+        if (this.assertPath(botId).exists) {
+          result.existing += 1;
+          continue;
+        }
+        this.ensure(botId);
+        result.created += 1;
+      } catch (error) {
+        result.failed.push({
+          botId,
+          code: error instanceof AppError ? error.code : 'INTERNAL',
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return result;
   }
 
   /**

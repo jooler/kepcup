@@ -4599,6 +4599,28 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     void environment.recheck().catch((error) => {
       warnQuietly('environment startup check failed', error);
     });
+    // D154 补充（2026-12-11）：启动时对已存在的 active Bot 幂等补齐 home。
+    // 运行时新建的 Bot 仍在首个 cwd=home 的任务启动时懒创建；这里只覆盖启动
+    // 那一刻已有的 Bot。单个 Bot 失败只记 warn，绝不阻塞启动。
+    try {
+      const activeBots = await bots.listActive();
+      const backfill = botHome.backfill(activeBots.map((bot) => bot.id));
+      for (const failure of backfill.failed) {
+        logger.warn(
+          { botId: failure.botId, code: failure.code, message: failure.message },
+          'bot home backfill failed',
+        );
+      }
+      logger.info(
+        { bots: activeBots.length, created: backfill.created, existing: backfill.existing },
+        'bot home backfill finished',
+      );
+    } catch (error) {
+      logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'bot home backfill failed',
+      );
+    }
     // 从这里起可能启动真实执行（见 CoreServices.executorsArmed 注释）——此后
     // 终局失败时 update.activeRuns 不再放行空集（fail-closed，红线「不得强制
     // 中断」）。

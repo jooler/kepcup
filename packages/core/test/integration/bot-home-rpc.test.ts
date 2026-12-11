@@ -139,7 +139,9 @@ describe('bots.home.clear (D154 §5.2)', () => {
     expect(cleared).toEqual({ ok: true, bytes: 9, files: 2 });
 
     expect(readdirSync(home)).toEqual([]);
-    expect(statSync(home).mode & 0o777).toBe(0o700);
+    if (process.platform !== 'win32') {
+      expect(statSync(home).mode & 0o777).toBe(0o700);
+    }
 
     const refreshed = await callInfo(bot.id);
     expect(refreshed.exists).toBe(true);

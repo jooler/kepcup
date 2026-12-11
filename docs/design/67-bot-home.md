@@ -76,14 +76,14 @@ Bot Home 是 **Bot 级**目录，不是“按用户 / 按项目”的目录。�
 ```
 
 - `botHomePath(paths, botId)` 是唯一路径事实来源，放在 `infra/paths.ts`；其他模块不得自行拼接。
-- **创建时机**：只在真正需要时创建——首个解析出 `cwd = Bot Home` 的**任务**（读或写）、首个 home 写入、`ensureBotHome` 被显式调用时。对话轮、`bots.home.info` 不创建；`clear` 后重建空目录。`resolveCwd` 只解析路径，不负责创建；`TaskHost` 在任务启动时若 `cwd === botHomePath` 则 ensure（只读任务也需要目录存在，沙箱 cwd 才有落点）。首次创建权限 `0700`；不在 Bot 创建时预建（避免空目录噪声）。
-- **路径守卫**：`BotHomeService.assertPath`（或同等的 `assertBotHomePath`）在所有入口（`ensure` / `info` / `clear` / 网关 home 分支）执行：home 已存在时 `lstat` 必须是目录且不是符号链接，`realpath(home)` 必须精确等于预期的 `{dataHome}/bots/{botId}/home`；否则 `BOT_HOME_INVALID`，**硬拒且不 fallthrough 到 grants / 数据目录例外**。防止 home 被替换为指向 `wiki/`、其他 Bot home 或数据目录外的符号链接。
+- **创建时机**：只在真正需要时创建——首个解析出 `cwd = Bot Home` 的**任务**（读或写）、首个 home 写入、`ensureBotHome` 被显式调用时。对话轮、`bots.home.info` 不创建；`clear` 后重建空目录。`resolveCwd` 只解析路径，不负责创建；`TaskHost` 在任务启动时若 `cwd === botHomePath` 则 ensure（只读任务也需要目录存在，沙箱 cwd 才有落点）。首次创建权限 `0700`；不在 Bot 创建时预建（避免空目录噪声）。**2026-12-11 补充**：启动时对所有 active Bot 幂等补齐（缺少则创建 `0700`，已存在则保持原样）；这只覆盖启动那一刻已存在的 Bot，运行时新建的 Bot 仍按上述任务启动路径懒创建。
+- **路径守卫**：`BotHomeService.assertPath`（或同等的 `assertBotHomePath`）在所有入口（`ensure` / `info` / `clear` / 网关 home 分支）执行：home 已存在时 `lstat` 必须是目录且不是符号链接，`realpath(home)` 必须精确等于预期的 `{dataHome}/bots/{botId}/home`；否则 `BOT_HOME_INVALID`，**硬拒且不 fallthrough 到 grants / 数据目录例外**。防止 home 被替换为指向 `wiki/`、其他 Bot home 或数据目录外的符号链接。**2026-12-11 补充**：`ensure` 在 `mkdir` 之前逐级 `lstat` 已存在的父链组件（`bots/`、`bots/{botId}/`；`paths.home` 本身由 `resolvePaths` 规范化，不重复检查）：任一级是符号链接或非目录即 `BOT_HOME_INVALID`，在创建任何东西之前拒绝；缺失组件由随后的 `mkdir` 建成真实目录。检查与 `mkdir` 之间的 TOCTOU 残余风险不在本期解决。
 - 删除 Bot：现有 `deleteBot` 已删除整个 `bots/{id}`，Bot Home 自动消失；删除预览新增占用大小 / 文件数。
 - 删除 / 归档对话：不触碰 Bot Home。
 - 移出项目组：不触碰 Bot Home。
 - Bot 移交（D88）：**不移交** Bot Home（与 workspace 同源：新 Bot 是新的个体）。未来如需要“把工具箱交给新 Bot”，另立可选资产类型。
 - Bot 模板导出（D48）：**不包含** Bot Home。
-- 不做旧数据迁移：现有 workspace 原样保留，Bot Home 从空开始。没有“旧 workspace 自动搬进 home”的兼容逻辑。
+- 不做旧数据迁移：现有 workspace 原样保留，Bot Home 从空开始。没有“旧 workspace 自动搬进 home”的兼容逻辑。**2026-12-11 补充**：启动补齐只补缺失的空目录（`0700`），不搬迁任何旧 workspace 内容。
 
 ## 5 访问与权限
 
@@ -301,7 +301,7 @@ Bot 的全局提示词必须按 D154 整体适配，不能只在工具描述里�
 
 ## 12 验收标准
 
-1. **创建时机**：新建 Bot 的对话轮 / `bots.home.info` 不创建 home；首个解析出 `cwd = Bot Home` 的任务（读或写）或首个 home 写入创建 `{dataHome}/bots/{id}/home/`，权限 0700，任务 cwd = home。
+1. **创建时机**：新建 Bot 的对话轮 / `bots.home.info` 不创建 home；首个解析出 `cwd = Bot Home` 的任务（读或写）或首个 home 写入创建 `{dataHome}/bots/{id}/home/`，权限 0700，任务 cwd = home。启动时对所有 active Bot 幂等补齐 0700（已存在保持内容与权限不变）；运行时新建的 Bot 仍按任务启动懒创建；对话轮 / `bots.home.info` 仍不创建。
 2. 对话绑定 workdir 后，普通任务省略 `cwd` 默认 workdir；**后台写任务省略 `cwd` 仍默认 home**；`cwd: 'home'` 的任务在 home 执行并可写；`cwd: 'workspace'` 的任务在对话 workspace 执行，且相对路径基准是 workspace 而不是 workdir。
 3. 对话轮 / 只读任务读 home 成功、写 home 被拒并返回 `BOT_HOME_READ_ONLY`；workdir / workspace 任务写 home 同样被拒；其他 Bot 读写均被拒。
 4. 沙箱内 `cwd: 'home'` 的写任务可以创建 / 修改文件；其他任务对 home 只读；srt / WSL / Lima / Podman 至少各有一个策略测试；WSL / Podman / Lima（Linux VM 内 srt）的逐文件敏感名 glob 限制如实记录（读侧 srt 生效；写侧逐文件仅 macOS 宿主 srt 生效）。
@@ -322,4 +322,4 @@ Bot 的全局提示词必须按 D154 整体适配，不能只在工具描述里�
 - 不做内置文件浏览器（只做顶层摘要 + 系统文件管理器）。
 - 不做 home 的 git 版本管理 / 检查点 / 整次回退。
 - 不做配额硬限制（先展示占用；配额另立决策）。
-- 不做旧 workspace 到 home 的迁移。
+- 不做旧 workspace 到 home 的迁移：home 内容不搬迁，启动补齐只建空目录。

@@ -4,6 +4,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   rmSync,
   statSync,
@@ -138,7 +139,9 @@ describe('BotHomeService.ensure (D154 §4 lazy creation)', () => {
   it('creates the home with 0700 and is idempotent', () => {
     expect(service.ensure(botId)).toBe(home());
     expect(statSync(home()).isDirectory()).toBe(true);
-    expect(statSync(home()).mode & 0o777).toBe(BOT_HOME_MODE);
+    if (process.platform !== 'win32') {
+      expect(statSync(home()).mode & 0o777).toBe(BOT_HOME_MODE);
+    }
     // Idempotent: writing a file then ensuring again keeps it.
     writeFileSync(path.join(home(), 'keep.txt'), 'keep');
     expect(service.ensure(botId)).toBe(home());
@@ -149,7 +152,9 @@ describe('BotHomeService.ensure (D154 §4 lazy creation)', () => {
     mkdirSync(home(), { recursive: true });
     chmodSync(home(), 0o755);
     service.ensure(botId);
-    expect(statSync(home()).mode & 0o777).toBe(0o755);
+    if (process.platform !== 'win32') {
+      expect(statSync(home()).mode & 0o777).toBe(0o755);
+    }
   });
 
   it('does not follow a symlinked home (refuses instead of writing into the target)', () => {
@@ -161,10 +166,133 @@ describe('BotHomeService.ensure (D154 §4 lazy creation)', () => {
     expect(readdirSync(outside)).toEqual([]);
   });
 
+  it('refuses a symlinked bots/ parent before creating anything (ensure + backfill)', () => {
+    const outside = path.join(base, 'outside');
+    mkdirSync(outside, { recursive: true });
+    symlinkSync(outside, path.join(paths.home, 'bots'));
+
+    expect(() => service.ensure(botId)).toThrow(/路径不安全/);
+    const backfill = service.backfill([botId]);
+    expect(backfill).toEqual({
+      created: 0,
+      existing: 0,
+      failed: [expect.objectContaining({ botId, code: 'BOT_HOME_INVALID' })],
+    });
+    // The create never ran through the link.
+    expect(readdirSync(outside)).toEqual([]);
+    expect(existsSync(path.join(outside, botId))).toBe(false);
+  });
+
+  it('refuses a symlinked bots/{id}/ parent before creating anything (ensure + backfill)', () => {
+    const outside = path.join(base, 'outside');
+    mkdirSync(outside, { recursive: true });
+    mkdirSync(path.join(paths.home, 'bots'), { recursive: true });
+    symlinkSync(outside, botDir());
+
+    expect(() => service.ensure(botId)).toThrow(/路径不安全/);
+    const backfill = service.backfill([botId]);
+    expect(backfill).toEqual({
+      created: 0,
+      existing: 0,
+      failed: [expect.objectContaining({ botId, code: 'BOT_HOME_INVALID' })],
+    });
+    expect(readdirSync(outside)).toEqual([]);
+    expect(existsSync(path.join(outside, 'home'))).toBe(false);
+  });
+
+  it('refuses a regular file as the bot directory before creating anything', () => {
+    mkdirSync(path.join(paths.home, 'bots'), { recursive: true });
+    writeFileSync(botDir(), 'not a directory');
+
+    expect(() => service.ensure(botId)).toThrow(/路径不安全/);
+    const backfill = service.backfill([botId]);
+    expect(backfill).toEqual({
+      created: 0,
+      existing: 0,
+      failed: [expect.objectContaining({ botId, code: 'BOT_HOME_INVALID' })],
+    });
+    expect(readFileSync(botDir(), 'utf8')).toBe('not a directory');
+  });
+
   it('creates only the bots/{id}/home tree', () => {
     service.ensure(botId);
     expect(readdirSync(path.join(paths.home, 'bots'))).toEqual([botId]);
     expect(readdirSync(botDir())).toEqual(['home']);
+  });
+});
+
+describe('BotHomeService.backfill (D154 启动补齐)', () => {
+  it('creates a missing home with 0700, counts it and writes no audit', () => {
+    const result = service.backfill([botId]);
+    expect(result).toEqual({ created: 1, existing: 0, failed: [] });
+    expect(statSync(home()).isDirectory()).toBe(true);
+    if (process.platform !== 'win32') {
+      expect(statSync(home()).mode & 0o777).toBe(BOT_HOME_MODE);
+    }
+    expect(audits).toEqual([]);
+  });
+
+  it('leaves an existing home, its contents and its permissions alone', () => {
+    mkdirSync(path.join(home(), 'sub'), { recursive: true });
+    writeFileSync(path.join(home(), 'keep.txt'), 'keep');
+    writeFileSync(path.join(home(), 'sub', 'inner.txt'), 'inner');
+    chmodSync(home(), 0o755);
+
+    const result = service.backfill([botId]);
+
+    expect(result).toEqual({ created: 0, existing: 1, failed: [] });
+    if (process.platform !== 'win32') {
+      expect(statSync(home()).mode & 0o777).toBe(0o755);
+    }
+    expect(readFileSync(path.join(home(), 'keep.txt'), 'utf8')).toBe('keep');
+    expect(readFileSync(path.join(home(), 'sub', 'inner.txt'), 'utf8')).toBe('inner');
+  });
+
+  it('reports a symlinked home as failed and never follows it', () => {
+    const outside = path.join(base, 'outside');
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(path.join(outside, 'precious.txt'), 'precious');
+    mkdirSync(botDir(), { recursive: true });
+    symlinkSync(outside, home());
+
+    const result = service.backfill([botId]);
+
+    expect(result.created).toBe(0);
+    expect(result.existing).toBe(0);
+    expect(result.failed).toEqual([expect.objectContaining({ botId, code: 'BOT_HOME_INVALID' })]);
+    expect(lstatSync(home()).isSymbolicLink()).toBe(true);
+    expect(readdirSync(outside)).toEqual(['precious.txt']);
+  });
+
+  it('reports a regular file at the home path as failed and keeps the file', () => {
+    mkdirSync(botDir(), { recursive: true });
+    writeFileSync(home(), 'not a directory');
+
+    const result = service.backfill([botId]);
+
+    expect(result.failed).toEqual([expect.objectContaining({ botId, code: 'BOT_HOME_INVALID' })]);
+    expect(readFileSync(home(), 'utf8')).toBe('not a directory');
+  });
+
+  it('is idempotent across runs and isolates per-bot failures', () => {
+    mkdirSync(botDir(otherBotId), { recursive: true });
+    writeFileSync(home(otherBotId), 'broken');
+
+    const first = service.backfill([botId, otherBotId]);
+    expect(first.created).toBe(1);
+    expect(first.existing).toBe(0);
+    expect(first.failed.map((failure) => failure.botId)).toEqual([otherBotId]);
+
+    expect(service.backfill([botId, otherBotId])).toMatchObject({
+      created: 0,
+      existing: 1,
+      failed: [expect.objectContaining({ botId: otherBotId })],
+    });
+  });
+
+  it('is a no-op for an empty list', () => {
+    expect(service.backfill([])).toEqual({ created: 0, existing: 0, failed: [] });
+    expect(existsSync(path.join(paths.home, 'bots'))).toBe(false);
   });
 });
 
@@ -294,7 +422,9 @@ describe('BotHomeService.clear (D154 §5.2)', () => {
     const result = await service.clear(botId);
     expect(result).toEqual({ ok: true, bytes: 8, files: 2 });
     expect(statSync(home()).isDirectory()).toBe(true);
-    expect(statSync(home()).mode & 0o777).toBe(BOT_HOME_MODE);
+    if (process.platform !== 'win32') {
+      expect(statSync(home()).mode & 0o777).toBe(BOT_HOME_MODE);
+    }
     expect(readdirSync(home())).toEqual([]);
     expect(audits).toHaveLength(1);
     expect(audits[0]!.detail).toEqual({ files: 2, bytes: 8 });

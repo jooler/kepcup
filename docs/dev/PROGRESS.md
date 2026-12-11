@@ -2657,3 +2657,5 @@ T0–T10（P0 / P1 / P2）全部完成后的收口阶段：本文档代理负责
 - 偏差见 DEV-170：Phase 0 两项推迟到 Phase 4、srt 0.0.78 在 Linux 丢弃写侧 glob、wiki 相对 file ref 登记时绝对化、私有仓 method-policy 未改（policy 测试 + typecheck 双失败）。
 
 **遗留**：闭源团队服务器的 method-policy 未改（用户明确不在公开仓处理）——`bots.home.info` 应按可见性只读放行、`bots.home.clear` 应归 `bot-edit`；其 policy 测试与 typecheck 均确定性失败（缺这两个方法的归类），按用户决定在私有仓跟进。公开 CI 不含 team，不影响公开验收；全量两次结果与 `ssh-broker` 偶发复核见上。
+
+**补充：启动补齐（2026-12-11）**：产品负责人要求所有 Bot 都要有自己的 home、缺少时启动自动补齐。`BotHomeService.backfill` 在 `createCoreServices` 的 `services.executorsArmed = true` 之前对 `bots.listActive()` 的每个 Bot 幂等补齐（缺少创建 0700，已存在保持内容与权限不变；单个 Bot 失败逐条 warn、不跟随符号链接、不阻塞启动；不写审计）。路径仍用 `botHomePath`，不搬迁旧 workspace 内容；运行时新建 Bot 仍按首个 home 任务懒创建，对话轮 / `bots.home.info` 不创建。路径守卫补充：`ensure` 在 `mkdir` 前逐级 `lstat` `bots/`、`bots/{botId}/`，任一级是符号链接或非目录即 `BOT_HOME_INVALID`，在创建任何东西之前拒绝；create 后的 `assertPath` 是 TOCTOU 兜底。定向测试 5 文件 / 65 例通过（unit 新增 backfill 6 例与父链守卫 3 例、integration 新增启动补齐 / deleted 占位 2 例），`pnpm --filter @kepcup/core typecheck`、改动文件 eslint / prettier 通过。

@@ -559,6 +559,24 @@ export function botHomePath(paths: AppPaths, botId: string): string {
   - 全量首跑发现 Phase 3 的对话轮提示词点名字符串导致 `workdirs.test.ts` 回归：从 `TURN_PLATFORM_RULES` 删除 `acquire_workdir_write` 提及（任务版 / 工具描述保留），复审通过后二次全量确认。
 - 遗留：闭源团队服务器 method-policy 未改（`bots.home.info` 可见性只读、`bots.home.clear` 归 `bot-edit`）；5C 复核实证为 **policy 测试 + typecheck 双失败**（缺这两个方法的归类），确定性失败，按用户决定在私有仓跟进，公开仓不改。
 
+### 补充：启动补齐（2026-12-11）
+
+- 状态：完成（2026-12-11）
+- 需求：产品负责人要求“所有 bot 都要有自己的 home，就用原来的默认工作路径，如果缺少，启动时就自动补充”。
+- 决策：
+  - 路径不变（`botHomePath` = `{dataHome}/bots/{botId}/home/`）；不搬迁旧 workspace 内容，home 从空目录开始。
+  - 启动时对 `bots.listActive()` 的每个 Bot 幂等补齐：缺少则创建（0700），已存在保持内容与权限不变；单个 Bot 失败（home 被替换成符号链接、父目录是符号链接、路径是普通文件等）只记录失败，不跟随符号链接、不删除 / 覆盖任何东西，不阻塞启动。
+  - `ensure` 在 `mkdir` 前增加父链守卫：逐级 `lstat` `paths.home` 之下的已存在组件（`bots/`、`bots/{botId}/`），任一级是符号链接或非目录即 `BOT_HOME_INVALID`，在创建任何东西之前拒绝（`paths.home` 自身由 `resolvePaths` 规范化，不检查）；缺失组件允许，由 `mkdir` 建成真实目录。检查与 `mkdir` 之间的 TOCTOU 残余风险不在本期解决。`assertPath` 的最终守卫保持不变。
+  - 运行时新建的 Bot 仍只在首个 `cwd = home` 任务启动时懒创建；对话轮 / `bots.home.info` 不创建。这是对 Phase 2「任务启动时创建」的补充，不扩散创建入口；无 RPC / UI / 数据库迁移。
+  - 不写审计：启动维护不是用户操作。
+- 实现位置：
+  - `packages/core/src/domain/bot-home.ts`：`BotHomeService.backfill(botIds)`，返回 `{ created, existing, failed: Array<{ botId, code, message }> }`。
+  - `packages/core/src/start.ts`：`createCoreServices` 在 `services.executorsArmed = true` 之前调用；成功 info（Bot 数 / created / existing）、失败逐条 warn，整段 try/catch 不阻塞启动。
+- 测试：
+  - `packages/core/test/unit/bot-home-service.test.ts`：缺失创建 0700、已存在内容 / 权限不变、符号链接与普通文件 failed 且目标未动、`bots/` / `bots/{botId}/` 父目录符号链接与普通文件父目录在创建前被拒（`ensure` 抛错、`backfill` 记 failed；符号链接用例断言外部目标无新目录，普通文件用例断言文件保留）、第二次 created=0、空数组 no-op。
+  - `packages/core/test/integration/bot-home-startup.test.ts`：同一 home / keystore 重启后 bot1 的 home 内容不变、bot2 的 home 已创建且 0700 且为空目录（不搬迁 workspace）、`bots.home.info` 两者 exists=true；deleted 占位 Bot 重启后仍不创建 home。
+  - `node scripts/run-tests.mjs run packages/core/test/unit/bot-home-service.test.ts packages/core/test/integration/bot-home-startup.test.ts packages/core/test/integration/bot-home-rpc.test.ts packages/core/test/integration/task-bot-home.test.ts packages/core/test/integration/bot-home-lifecycle.test.ts`（5 文件 / 65 例通过）；`pnpm --filter @kepcup/core typecheck`、改动文件的 eslint / prettier 通过。
+
 ## 7. 已知风险与实施注意
 
 1. **相对路径基准是本期最容易出错的地方**：现有 `coding-tools` 的 `baseDir = workdirPath ?? workspacePath`，`checkPath` 的 `base = taskWorktree ?? boundWorkdir ?? workspace`。home 任务在绑定了 workdir 的对话里必须仍然以 home 为基准；否则会把文件写进用户目录。Phase 1 / 2 必须用测试钉住“绑定 workdir 时 `cwd:'home'` 的相对路径写 home，不写 workdir”。
