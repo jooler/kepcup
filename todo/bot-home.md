@@ -623,6 +623,16 @@ export function botHomePath(paths: AppPaths, botId: string): string {
 
 **后续小项（未完，不阻塞）**：1) 跨 run 的 trust 缓存（目前同一 run 已用一份 settings 快照，跨 run 仍每次现读；home 路径外不读设置）；2) strict 黄金文案快照（现有断言覆盖关键句与逐字节关键段，但未做整段 golden）；3) 真实 `start.ts` 装配下的 gateway–approvals–ACP 端到端（当前 gateway 用真实 services + 生产 `ToolGateway`、审批 / ACP 用各自单测与真实 settings getter；`createCoreServices` 未公开 gateway 实例）。
 
+### 补充 4：闭源 team-server method-policy 跟进（2026-12-12）
+
+- 背景：D154 新增 `bots.home.info` / `bots.home.clear` 进入 `APP_METHODS`；闭源团队服务器的方法策略表按 `satisfies Record<AppMethodName, MethodRule>` 全量归类，未归类即 typecheck 失败 + `policy.test.ts` 确定性失败（Phase 0 / Phase 5 遗留）。
+- 适配（私有仓内改动，公开仓无代码改动）：
+  - `bots.home.info` → `guarded('botVisibility')`：能看到该 Bot 的成员只读查看（私聊可见性 / 项目名册同口径），看不到 `BOT_NOT_VISIBLE`。
+  - `bots.home.clear` → `guarded('botOwner')`：bot-edit 面，与 `team.bots.update` 的 `requireOwnedBot` 同一归属口径；可见性行 owner 才可清空，只读成员可看不可清空，他人 Bot / 管理员共享 Bot 一律 `NOT_FOUND`（不泄露存在性）。
+  - resolver 注释同步：`botOwner` 的职责从「外观写」扩为「Bot 写（外观 + 文件夹清空）」。
+- 测试：`policy.test.ts` 新增「可见性只读概览 + owner-only 清空」用例（restricted / all 可见放行、不可见 `BOT_NOT_VISIBLE`、owner 放行、非 owner / 管理员共享 Bot `NOT_FOUND`）。
+- 验证：`pnpm --filter @kepcup/team-server typecheck` 通过；`pnpm --filter @kepcup/team-server test` 51 文件 / 633 通过（23 skipped）。
+
 ## 7. 已知风险与实施注意
 
 1. **相对路径基准是本期最容易出错的地方**：现有 `coding-tools` 的 `baseDir = workdirPath ?? workspacePath`，`checkPath` 的 `base = taskWorktree ?? boundWorkdir ?? workspace`。home 任务在绑定了 workdir 的对话里必须仍然以 home 为基准；否则会把文件写进用户目录。Phase 1 / 2 必须用测试钉住“绑定 workdir 时 `cwd:'home'` 的相对路径写 home，不写 workdir”。
