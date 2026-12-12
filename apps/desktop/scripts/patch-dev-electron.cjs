@@ -31,6 +31,9 @@ const plist = path.join(appBundle, 'Contents', 'Info.plist');
 
 const APP_NAME = 'KepCup';
 const ICON_NAME = `${APP_NAME}.icns`;
+// macOS 15+ 访问局域网需声明该键并获用户授权，否则连接被系统静默拒绝
+// （表现为 EHOSTUNREACH）。dev 壳与打包版（electron-builder extendInfo）保持一致。
+const LOCAL_NETWORK_USAGE = '需要连接局域网内的设备与服务，例如同一网络下的 InkCop 本地桥接。';
 const iconSource = path.resolve(__dirname, '..', 'resources', 'icon.icns');
 const iconTarget = path.join(bundleResources, ICON_NAME);
 
@@ -59,8 +62,10 @@ const iconFileUpToDate =
   existsSync(iconTarget) &&
   existsSync(iconSource) &&
   readFileSync(iconTarget).equals(readFileSync(iconSource));
+const localNetworkUsageUpToDate =
+  plistPrint('NSLocalNetworkUsageDescription') === LOCAL_NETWORK_USAGE;
 
-if (nameUpToDate && iconNameUpToDate && iconFileUpToDate) {
+if (nameUpToDate && iconNameUpToDate && iconFileUpToDate && localNetworkUsageUpToDate) {
   process.exit(0);
 }
 
@@ -72,7 +77,8 @@ if (existsSync(iconTarget)) {
 }
 plistWrite('CFBundleName', APP_NAME);
 plistWrite('CFBundleDisplayName', APP_NAME);
+plistWrite('NSLocalNetworkUsageDescription', LOCAL_NETWORK_USAGE);
 execFileSync('codesign', ['--force', '--deep', '--sign', '-', appBundle], { stdio: 'inherit' });
 console.log(
-  `[dev-brand] dev 壳已更名为 ${APP_NAME}（名称/图标 + adhoc 重签，通知与 Dock 使用品牌图标）`,
+  `[dev-brand] dev 壳已更名为 ${APP_NAME}（名称/图标/本地网络权限 + adhoc 重签，通知与 Dock 使用品牌图标）`,
 );
