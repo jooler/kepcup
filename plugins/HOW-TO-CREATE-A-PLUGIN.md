@@ -462,13 +462,61 @@ schema 写全**（`kepcup-app validate` 用同一 schema 检查，缺字段报 `
     `verification_code`）。
   - **工具可见性约定**（建议照做）：宿主在普通实例进程里注入 `KEPCUP_INSTANCE_LOGIN_UI=1`
     （表示「登录可以在管理界面完成」），在登录临时进程里额外注入 `KEPCUP_INSTANCE_LOGIN=1`。
-    插件在带 UI 标记时只暴露内容工具（Bot 看不到发码 / 登录工具）；只有登录临时进程暴露
-    登录工具。两个标记都没有的是旧宿主——此时应继续暴露登录工具，让 Bot 仍能代登录。
+    宿主支持账号密码登录时，普通进程还会带 `KEPCUP_INSTANCE_PASSWORD_LOGIN_UI=1`。插件在带
+    UI 标记时只暴露内容工具（Bot 看不到发码 / 登录工具）；只有登录临时进程暴露登录工具。
+    两个标记都没有的是旧宿主——此时应继续暴露登录工具，让 Bot 仍能代登录；只有
+    `LOGIN_UI`、没有 `PASSWORD_LOGIN_UI` 的旧宿主上，密码登录插件也应把 `loginTool` 暴露给
+    Bot（管理界面没有密码登录按钮）。
   - 登录成功后由 `successText`（缺省用宿主文案）提示用户点保存；任一字段改动都会重置登录态。
   - 编辑已有实例时，表单里没回填的敏感字段由宿主用该实例已存 secret 补齐；非敏感必填项
     仍需在表单里填好才能发码。登录区只出现在桌面 / 本机端（团队控制台不渲染）。
   - `kepcup` 块里的未知子键会被忽略（向前兼容）；工具名 / 字段名的长度与字符集在 schema
     层校验。
+
+  **账号密码登录（可选，`kepcup.passwordLogin`，2026-12）**：上游只有邮箱 / 用户名 + 密码、
+  没有验证码时使用。宿主在实例表单里渲染**一个「登录」按钮**，用尚未保存的表单值临时拉起
+  MCPB，调用 `loginTool`（无参数）；账号 / 密码字段从 `user_config` 注入环境变量，密码字段
+  声明 `sensitive: true`，宿主不接触插件保存的 session。
+
+  ```json
+  // mcp/manifest.json（包内）
+  {
+    "manifest_version": "0.3",
+    "server": {
+      "type": "node",
+      "entry_point": "server.mjs",
+      "mcp_config": {
+        "command": "node",
+        "args": ["${__dirname}/server.mjs"],
+        "env": {
+          "APP_EMAIL": "${user_config.email}",
+          "APP_PASSWORD": "${user_config.password}"
+        }
+      }
+    },
+    "user_config": {
+      "email": { "type": "string", "title": "登录邮箱", "required": true },
+      "password": { "type": "string", "title": "登录密码", "required": true, "sensitive": true }
+    },
+    "kepcup": {
+      "passwordLogin": {
+        "loginTool": "login_with_password",
+        "successText": "登录成功，请点击下方保存按钮，完成账号添加"
+      }
+    }
+  }
+  ```
+
+  - 与 `instanceLogin` 并列，互不冲突；一个插件可以只声明其中一种，也可以两种都声明。
+  - 宿主的 `plugins.instances.login` RPC 新增 `action: "login"`：用表单值临时拉起 MCPB，
+    调用 `loginTool`，成功后由表单提示用户保存。
+  - 普通实例进程会带 `KEPCUP_INSTANCE_PASSWORD_LOGIN_UI=1`；插件据此在普通进程里隐藏
+    `loginTool`。旧宿主没有该标记时，插件应继续把 `loginTool` 暴露给 Bot（账号 / 密码
+    仍来自条目，不让用户粘贴）。升级宿主前已创建的实例在下次保存 / 重建前可能仍缺该标记，
+    插件会继续暴露登录工具，功能不受影响。
+  - 登录工具只从环境变量读账号 / 密码（上面的 `server.mcp_config.env` 是必需的映射），
+    **不接受工具参数**，避免密码进入对话记录。声明 `passwordLogin` 时，`user_config` 里
+    必须至少有一个 `sensitive: true` 的字符串字段，否则宿主拒绝安装（密码不能明文落库）。
 
   | 声明 | 形态 | 用户表单 |
   |---|---|---|

@@ -71,6 +71,10 @@ mac:
     NSMicrophoneUsageDescription: 语音输入需要使用麦克风，用于把语音转为文字或发送语音消息。
     # 摄像头用途声明（传感器 D76，docs/design/31-sensors.md）：设置页预览摄像头及将来的监看。
     NSCameraUsageDescription: 需要使用摄像头，用于在设置中预览画面，以及将来让 Bot 协助监看。
+    # 本地网络用途声明（macOS 15+）：连接局域网上的 InkCop 本地桥接 / 局域网直连
+    # （示例 endpoint http://192.168.1.10:54321）。缺声明时系统静默拒绝连接，
+    # 表现为 connect EHOSTUNREACH（终端 curl 同地址正常）。
+    NSLocalNetworkUsageDescription: 需要连接局域网内的设备与服务，例如同一网络下的 InkCop 本地桥接。
     # D94（docs/design/44-macos-share-extension.md §7.2）：Share Extension 写完
     # App Group inbox 后用 kepcup://share-intake?id=… 唤起主应用。
     CFBundleURLTypes:

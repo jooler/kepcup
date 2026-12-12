@@ -179,6 +179,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: [
     { name: 'send_code', description: 'send', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
     { name: 'login_with_code', description: 'login', inputSchema: { type: 'object', properties: { verification_code: { type: 'string' } }, required: ['verification_code'] } },
+    { name: 'login_with_password', description: 'password login', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
   ],
 }));
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
@@ -189,10 +190,87 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (args.verification_code === '246810') return text('ok:' + String(process.env.MOBILE ?? 'MISSING'));
     return { content: [{ type: 'text', text: '验证码输入有误' }], isError: true };
   }
+  if (name === 'login_with_password') {
+    // 成功只在拿到真实 env 时返回，用来证明宿主把未保存的密码注入了临时进程。
+    if (process.env.EMAIL === 'user@example.com' && process.env.PASSWORD === 'secret-pass') {
+      return text('pw-ok');
+    }
+    return { content: [{ type: 'text', text: 'missing password env' }], isError: true };
+  }
   return { content: [{ type: 'text', text: 'unknown' }], isError: true };
 });
 server.connect(new StdioServerTransport());
 `;
+}
+
+async function passwordLoginTemplateFixture(): Promise<{ path: string; sha256: string }> {
+  const built = await buildPluginFixture({
+    dir: path.join(root, `fx-pw-login-${(fixtureCounter += 1)}`),
+    mcpb: [
+      {
+        id: 'poster',
+        mcpb: {
+          serverSource: loginServerSource(),
+          manifest: {
+            user_config: {
+              email: { type: 'string', title: '登录邮箱', required: true },
+              password: {
+                type: 'string',
+                title: '登录密码',
+                required: true,
+                sensitive: true,
+              },
+            },
+            server: {
+              type: 'node',
+              entry_point: 'server/index.cjs',
+              mcp_config: {
+                command: 'node',
+                args: ['${__dirname}/server/index.cjs'],
+                env: {
+                  EMAIL: '${user_config.email}',
+                  PASSWORD: '${user_config.password}',
+                },
+              },
+            },
+            kepcup: {
+              passwordLogin: {
+                loginTool: 'login_with_password',
+                successText: '登录成功，请点击下方保存按钮，完成账号添加',
+              },
+            },
+          },
+        },
+      },
+    ],
+    manifest: {
+      id: 'io.github.tester/password-login',
+      instances: ['mcp'],
+      contributions: {
+        skills: [],
+        connectors: [],
+        mail: [],
+        mcp: [
+          {
+            kind: 'mcpb',
+            id: 'poster',
+            file: 'mcp/poster.mcpb',
+            instanceFields: [
+              { key: 'email', type: 'string', title: '登录邮箱', required: true },
+              {
+                key: 'password',
+                type: 'string',
+                title: '登录密码',
+                required: true,
+                sensitive: true,
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  return { path: built.path, sha256: built.sha256 };
 }
 
 async function loginTemplateFixture(): Promise<{ path: string; sha256: string }> {
@@ -399,6 +477,7 @@ describe('plugin config & instances (D105 P1)', () => {
     expect(a.env).toEqual({
       TOKEN: 'secret:env:token',
       KEPCUP_INSTANCE_LOGIN_UI: '1',
+      KEPCUP_INSTANCE_PASSWORD_LOGIN_UI: '1',
     });
     expect(a.source).toMatchObject({
       kind: 'instance',
@@ -857,5 +936,26 @@ describe('MCPB 实例登录动作（plugins.instances.login）', () => {
     await expect(
       call({ values: { mobile: '13800000000' }, action: 'send-code' }),
     ).rejects.toMatchObject({ code: 'PLUGIN_DISABLED' });
+  });
+
+  it('密码登录：未保存的邮箱 / 密码注入临时进程，成功后不写实例行', async () => {
+    const { core } = await setup();
+    const fixture = await passwordLoginTemplateFixture();
+    await install(core, fixture);
+    const call = (input: Record<string, unknown>) =>
+      core.rpc.call('plugins.instances.login', {
+        pluginId: 'io.github.tester/password-login',
+        ...input,
+      });
+
+    await expect(
+      call({
+        values: { email: 'user@example.com', password: 'secret-pass' },
+        action: 'login',
+      }),
+    ).resolves.toEqual({ ok: true });
+    // 临时进程只用于登录：不产生实例行 / MCP server。
+    expect(instanceRows(core)).toHaveLength(0);
+    expect((await core.services.domain!.settings.get()).mcpServers).toHaveLength(0);
   });
 });

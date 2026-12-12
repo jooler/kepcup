@@ -6,13 +6,16 @@ import {
   MCP_CONNECT_TIMEOUT_MS,
   PLUGIN_INSTANCE_LOGIN_ENV,
   PLUGIN_INSTANCE_LOGIN_UI_ENV,
+  PLUGIN_INSTANCE_PASSWORD_LOGIN_UI_ENV,
   type PluginFieldValue,
   type PluginManifest,
   type PluginMcpInstanceLogin,
+  type PluginMcpPasswordLogin,
 } from '@kepcup/shared';
 
 /**
- * MCPB 实例登录动作（清单 `contributions.mcp[].instanceLogin`）。
+ * MCPB 实例登录动作（包内 manifest 的 `kepcup.instanceLogin` /
+ * `kepcup.passwordLogin`）。
  *
  * 实例表单在保存前先登录时，宿主用**表单里尚未落库的值**临时拉起该 MCPB，调用
  * 插件自己声明的发码 / 登录工具：凭据仍由插件保存在它自己的位置，宿主既不读也
@@ -20,7 +23,7 @@ import {
  * 都是针对已登记 server 的），而是起一个一次性 `McpClient`，用完即关。
  *
  * 约束：
- * - 只支持 mcpb 模版（`instances: ['mcp']` + `instanceLogin`），且插件必须处于可消费
+ * - 只支持 mcpb 模版（`instances: ['mcp']` + 登录块），且插件必须处于可消费
  *   状态（已安装、全局启用、不在更新事务里）。
  * - 表单值过滤到 bundle 的 `user_config` 声明（`label` 等表单专用键不进进程环境）；
  *   编辑场景下缺失的敏感字段由调用方从已存 secret 补齐。
@@ -56,7 +59,12 @@ export interface InstanceLoginDeps {
   inspect(filePath: string): Promise<{
     userConfigFields: readonly InstanceLoginBundleField[];
     /** 包内 manifest 的 `kepcup` 扩展（登录动作声明在这里，旧宿主会忽略）。 */
-    manifest: { kepcup?: { instanceLogin?: PluginMcpInstanceLogin } };
+    manifest: {
+      kepcup?: {
+        instanceLogin?: PluginMcpInstanceLogin;
+        passwordLogin?: PluginMcpPasswordLogin;
+      };
+    };
   }>;
   prepareInstanceLaunch(input: {
     filePath: string;
@@ -76,12 +84,20 @@ export interface InstanceLoginActionInput {
   pluginId: string;
   instanceId?: string | undefined;
   values: Record<string, PluginFieldValue>;
-  action: 'send-code' | 'submit';
+  action: 'send-code' | 'submit' | 'login';
   code?: string | undefined;
 }
 
 /** 临时进程 + 单次工具调用的总预算（连接 15s、调用 60s 是 core 的既有 MCP 口径）。 */
 const LOGIN_CALL_TIMEOUT_MS = MCP_CALL_TIMEOUT_MS;
+
+/** 表单值是否「没填」：空串 / 纯空白 / 空数组与 undefined 一样按缺省处理。 */
+function isEmptyFieldValue(value: PluginFieldValue | undefined): boolean {
+  if (value === undefined) return true;
+  if (typeof value === 'string') return value.trim() === '';
+  if (Array.isArray(value)) return value.length === 0;
+  return false;
+}
 
 /** `CallToolResult` → 纯文本（表单只展示文本；非文本块忽略）。 */
 function resultText(result: { content?: readonly unknown[] }): string {
@@ -159,9 +175,15 @@ export async function runInstanceLoginAction(
   const filePath = path.join(dir, ...contribution.file.split('/'));
 
   const inspection = await deps.inspect(filePath);
-  const login = inspection.manifest.kepcup?.instanceLogin;
-  if (login === undefined) {
-    throw new AppError('PLUGIN_LOGIN_UNAVAILABLE', '该插件没有声明实例登录动作。');
+  const instanceLogin = inspection.manifest.kepcup?.instanceLogin;
+  const passwordLogin = inspection.manifest.kepcup?.passwordLogin;
+  if (input.action === 'login' ? passwordLogin === undefined : instanceLogin === undefined) {
+    throw new AppError(
+      'PLUGIN_LOGIN_UNAVAILABLE',
+      input.action === 'login'
+        ? '该插件没有声明账号密码登录动作。'
+        : '该插件没有声明实例登录动作。',
+    );
   }
   const declared = new Set(inspection.userConfigFields.map((field) => field.key));
   const values: Record<string, PluginFieldValue> = {};
@@ -170,9 +192,10 @@ export async function runInstanceLoginAction(
     if (declared.has(key)) values[key] = value;
   }
   // 编辑场景：敏感字段留空 = 沿用该实例已存的 secret（与实例更新「缺省 = 保留」一致）。
+  // 表单清空输入框会提交空串，不能把 `''` 当成「用户改了密码」。
   if (deps.resolveStoredSecret !== undefined) {
     for (const field of inspection.userConfigFields) {
-      if (!field.sensitive || values[field.key] !== undefined) continue;
+      if (!field.sensitive || !isEmptyFieldValue(values[field.key])) continue;
       const stored = await deps.resolveStoredSecret(field.key);
       if (stored !== null) values[field.key] = stored;
     }
@@ -180,13 +203,10 @@ export async function runInstanceLoginAction(
 
   const launch = await deps.prepareInstanceLaunch({ filePath, values });
   // 临时进程不写 secrets：把 `secret:env:{key}` 占位换成表单 / 已存值。
-  const env: Record<string, string> = {};
-  for (const [name, value] of Object.entries(launch.env)) {
+  // 敏感 user_config 也可能整体作为启动参数出现（renderLaunch 支持），需要同样替换。
+  const resolvePlaceholder = (value: string): string => {
     const match = /^secret:env:(.+)$/.exec(value);
-    if (match === null) {
-      env[name] = value;
-      continue;
-    }
+    if (match === null) return value;
     const fieldValue = values[match[1]!];
     if (fieldValue === undefined) {
       throw new AppError(
@@ -194,19 +214,34 @@ export async function runInstanceLoginAction(
         `缺少登录所需的凭据：${match[1]}。请先在表单里填写该字段。`,
       );
     }
-    env[name] = Array.isArray(fieldValue) ? fieldValue.join(',') : String(fieldValue);
+    return Array.isArray(fieldValue) ? fieldValue.join(',') : String(fieldValue);
+  };
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(launch.env)) {
+    env[name] = resolvePlaceholder(value);
   }
+  const launchArgs = launch.args.map(resolvePlaceholder);
 
   // 标记这次是宿主发起的登录动作：插件据此在临时进程里暴露登录工具。普通实例
   // 进程带 LOGIN_UI 标记（没有 LOGIN），插件因此只暴露内容工具。
   env[PLUGIN_INSTANCE_LOGIN_ENV] = '1';
   env[PLUGIN_INSTANCE_LOGIN_UI_ENV] = '1';
+  env[PLUGIN_INSTANCE_PASSWORD_LOGIN_UI_ENV] = '1';
 
-  const toolName = input.action === 'send-code' ? login.sendCodeTool : login.submitTool;
-  const args: Record<string, unknown> =
-    input.action === 'send-code' ? {} : { [login.codeField]: (input.code ?? '').trim() };
+  const toolName =
+    input.action === 'login'
+      ? passwordLogin!.loginTool
+      : input.action === 'send-code'
+        ? instanceLogin!.sendCodeTool
+        : instanceLogin!.submitTool;
+  const toolArgs: Record<string, unknown> =
+    input.action === 'login'
+      ? {}
+      : input.action === 'send-code'
+        ? {}
+        : { [instanceLogin!.codeField]: (input.code ?? '').trim() };
   const call = deps.callTool ?? callTransientTool;
-  const result = await call({ command: launch.command, args: launch.args, env }, toolName, args);
+  const result = await call({ command: launch.command, args: launchArgs, env }, toolName, toolArgs);
   if (result.isError) {
     throw new AppError(
       'PLUGIN_LOGIN_FAILED',

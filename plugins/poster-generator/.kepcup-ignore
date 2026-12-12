@@ -1,0 +1,9 @@
+# 开发期文件：不随 .kepcup 发布（运行时只需要 mcp/poster-generator.mcpb）。
+build.mjs
+src/
+test/
+.gitignore
+dist/
+package.json
+# MCPB 的源清单；打包后已内嵌进 .mcpb，无需再进插件包。
+mcp/manifest.json

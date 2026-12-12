@@ -647,6 +647,7 @@ describe('mcp materializer: bundled MCPB template (one account per instance)', (
       TOKEN: 'secret:env:token',
       SITE: 'CN',
       KEPCUP_INSTANCE_LOGIN_UI: '1',
+      KEPCUP_INSTANCE_PASSWORD_LOGIN_UI: '1',
     });
     expect(secretStore.get(`mcp:${serverId}:env:token`)).toBe('ak-secret');
     expect(autoEnabled).toEqual([{ serverId, trigger: 'instance-create' }]);

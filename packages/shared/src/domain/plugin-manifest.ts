@@ -614,6 +614,23 @@ export const pluginMcpInstanceLoginSchema = z.strictObject({
 });
 export type PluginMcpInstanceLogin = z.infer<typeof pluginMcpInstanceLoginSchema>;
 
+/**
+ * 账号密码登录动作（MCPB 实例模版，2026-12）：与验证码登录并列，适用于上游只有
+ * 邮箱 / 用户名 + 密码的服务。宿主在实例表单里渲染一个「登录」按钮，用**尚未保存**
+ * 的表单值临时拉起该 MCPB，调用插件自己的 `loginTool`；账号 / 密码字段来自
+ * user_config（密码字段 `sensitive`），凭据仍由插件保存，宿主不接触 session。
+ *
+ * 声明位置同样是包内 `manifest.json` 的 `kepcup` 块：旧宿主会忽略未知子键，
+ * 插件在这些版本上应继续把登录工具暴露给 Bot。
+ */
+export const pluginMcpPasswordLoginSchema = z.strictObject({
+  /** 登录工具：无参数调用；账号 / 密码由插件从 user_config 注入的环境变量读取。 */
+  loginTool: z.string().regex(PLUGIN_MCP_TOOL_NAME_PATTERN),
+  /** 登录成功提示（缺省用宿主文案；≤200 字，符合用户可见文案禁词）。 */
+  successText: z.string().min(1).max(200).optional(),
+});
+export type PluginMcpPasswordLogin = z.infer<typeof pluginMcpPasswordLoginSchema>;
+
 export const pluginMcpContributionSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('mcpb'),

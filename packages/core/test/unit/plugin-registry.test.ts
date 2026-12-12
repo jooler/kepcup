@@ -619,6 +619,10 @@ describe('PluginRegistry', () => {
             codeField: 'verification_code',
             successText: '登录成功，请点击下方保存按钮，完成账号添加',
           },
+          passwordLogin: {
+            loginTool: 'login_with_password',
+            successText: '登录成功，请点击下方保存按钮，完成账号添加',
+          },
         },
       },
     });
@@ -655,6 +659,10 @@ describe('PluginRegistry', () => {
       sendCodeTool: 'send_login_code',
       submitTool: 'login_with_code',
       codeField: 'verification_code',
+      successText: '登录成功，请点击下方保存按钮，完成账号添加',
+    });
+    expect(summary.passwordLogin).toEqual({
+      loginTool: 'login_with_password',
       successText: '登录成功，请点击下方保存按钮，完成账号添加',
     });
     await rig.registry.uninstall('io.github.tester/mcp-login');

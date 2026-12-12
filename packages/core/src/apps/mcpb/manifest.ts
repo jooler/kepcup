@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   AppError,
   pluginMcpInstanceLoginSchema,
+  pluginMcpPasswordLoginSchema,
   type McpbUserConfigField,
   type McpbUserConfigValue,
   type PluginMcpInstanceLogin,
@@ -74,6 +75,7 @@ const manifestSchema = z.looseObject({
   kepcup: z
     .looseObject({
       instanceLogin: pluginMcpInstanceLoginSchema.optional(),
+      passwordLogin: pluginMcpPasswordLoginSchema.optional(),
     })
     .optional(),
   compatibility: z
@@ -128,6 +130,19 @@ export function parseMcpbManifest(input: unknown): McpbManifest {
     throw invalid(
       `kepcup.instanceLogin.field 必须是 user_config 的键：${login.field}（未在 user_config 声明）`,
     );
+  }
+  // 账号密码登录必须至少有一个 sensitive 字符串字段：密码不能落进 config_json /
+  // settings.mcpServers 明文。宿主不假设字段名叫 password，只要求存在敏感凭据字段。
+  const passwordLogin = manifest.kepcup?.passwordLogin;
+  if (passwordLogin !== undefined) {
+    const hasSensitiveCredential = Object.values(manifest.user_config ?? {}).some(
+      (field) => field.sensitive === true && field.type === 'string',
+    );
+    if (!hasSensitiveCredential) {
+      throw invalid(
+        'kepcup.passwordLogin 需要至少一个 sensitive:true 的字符串 user_config 字段（密码不能明文保存）',
+      );
+    }
   }
   const type = manifest.server.type;
   if (

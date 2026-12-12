@@ -21,6 +21,8 @@ plugins/
   dashscope-t2i/       Qwen-Image 3.0 文生图（D125 执行型，1.2.1 起去试点命名）：runtime 段 + 自带代码 + 1 条 image 条目
   mcp-aliyun-ops/      阿里云运维（mcpb 实例模版 + 技能）：多账号 AK、只读 OpenAPI 查询
   mcp-nocobase/        NocoBase（http 实例模版 + 技能）：数据 CRUD/聚合，可选数据表、工作流与权限管理
+  poster-generator/    海报生成（mcpb 实例模版）：poster_generator 邮箱密码登录，AI 生成封面 / 海报并保存到本机
+  shiyanpai-post/      实研派投稿（mcpb 实例模版）：手机号验证码登录，以当前用户身份投稿
   reference-media/     执行型参考插件（D125）：media 契约假实现，开发者调试用
   README.md
 ```

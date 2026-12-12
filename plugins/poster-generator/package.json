@@ -1,0 +1,11 @@
+{
+  "name": "kepcup-plugin-poster-generator",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "海报生成插件的开发脚本（不发布到插件包）。",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/lib.test.mjs test/api.test.mjs test/session.test.mjs test/poster-store.test.mjs test/integration.test.mjs"
+  }
+}
