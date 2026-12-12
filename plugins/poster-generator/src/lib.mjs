@@ -333,7 +333,7 @@ const AUTH_ERROR_TEXT = {
   invalid_credentials: '邮箱或密码不正确，请到插件管理界面更新密码后重新登录。',
   rate_limited: '登录失败次数过多，请等待几分钟后重试。',
   account_disabled: '该海报账号已被停用，请联系海报服务管理员。',
-  unauthorized: '登录已失效，请到插件管理界面重新登录后再试。',
+  unauthorized: '登录已失效，请重新登录后再试。',
 };
 
 const AI_ERROR_TEXT = {
