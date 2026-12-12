@@ -202,6 +202,13 @@ export const PLUGIN_INSTANCE_LOGIN_ENV = 'KEPCUP_INSTANCE_LOGIN';
  */
 export const PLUGIN_INSTANCE_LOGIN_UI_ENV = 'KEPCUP_INSTANCE_LOGIN_UI';
 
+/**
+ * 宿主支持「账号 + 密码」实例登录的标记：普通 MCPB 实例进程与登录临时进程都带 `=1`。
+ * 插件据此判断管理界面能否完成密码登录；旧宿主（只有 `LOGIN_UI` 标记）没有它时，
+ * 插件应继续把 `login_with_password` 暴露给 Bot，保证仍能在对话里登录。
+ */
+export const PLUGIN_INSTANCE_PASSWORD_LOGIN_UI_ENV = 'KEPCUP_INSTANCE_PASSWORD_LOGIN_UI';
+
 /** Single MCP tool call timeout (callTool). */
 export const MCP_CALL_TIMEOUT_MS = 60_000;
 /** MCP connect + tools/list budget for one (re)connect attempt. */

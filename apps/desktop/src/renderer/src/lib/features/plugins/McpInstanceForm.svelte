@@ -17,9 +17,10 @@
    * 预填、敏感字段只给「已设置」占位（缺省 = 保留存值，core 的 merge 语义）。
    * 扩展中心「已安装 → 工具插件 → 管理」与对话内设置卡共用。
    *
-   * 清单声明 `instanceLogin` 时，字段下方再渲染「发送验证码 → 验证码 → 登录」：
-   * 用**尚未保存**的表单值临时拉起该 MCPB、调插件自己的发码 / 登录工具，凭据仍由
-   * 插件保存；登录成功后提示用户点保存完成添加。任一字段改动都会重置登录状态。
+   * 清单声明 `instanceLogin` 时，字段下方渲染「发送验证码 → 验证码 → 登录」；声明
+   * `passwordLogin` 时渲染单个「登录」按钮。两者都用**尚未保存**的表单值临时拉起该
+   * MCPB、调插件自己的登录工具，凭据仍由插件保存；登录成功后提示用户点保存完成添加。
+   * 两种方式同时声明时都渲染，由用户选择。任一字段改动都会重置登录状态。
    */
 
   let {
@@ -42,8 +43,10 @@
   const fields = $derived(plugin?.instanceFields ?? []);
   /** 编辑时有存值 secret 的敏感字段键（占位「已设置」；core 永不回传敏感明文）。 */
   const storedKeys = $derived(instance?.storedSensitiveKeys ?? []);
-  /** MCPB 实例登录动作（清单声明；null = 该插件不需要/未声明登录）。 */
+  /** MCPB 验证码登录动作（清单声明；null = 该插件不需要/未声明验证码登录）。 */
   const login = $derived(plugin?.instanceLogin ?? null);
+  /** MCPB 账号密码登录动作（清单声明；null = 该插件不需要/未声明密码登录）。 */
+  const passwordLogin = $derived(plugin?.passwordLogin ?? null);
 
   let values = $state<Record<string, unknown>>({});
   let busy = $state(false);
@@ -52,6 +55,9 @@
   /** 登录区状态：idle → sending → code → verifying → done / error。 */
   type LoginPhase = 'idle' | 'sending' | 'code' | 'verifying' | 'done' | 'error';
   let loginPhase = $state<LoginPhase>('idle');
+  /** 本次登录使用的方式；插件同时声明两种时用户可切换。 */
+  type LoginMethod = 'code' | 'password';
+  let loginMethod = $state<LoginMethod | null>(null);
   let loginCode = $state('');
   let loginError = $state('');
   const loginBusy = $derived(loginPhase === 'sending' || loginPhase === 'verifying');
@@ -86,6 +92,7 @@
     valuesFingerprint = next;
     loginGeneration += 1;
     loginPhase = 'idle';
+    loginMethod = null;
     loginCode = '';
     loginError = '';
   });
@@ -109,7 +116,7 @@
   }
 
   /** 登录 RPC 的公共入参：插件 + （编辑时）实例 + 当前表单值。 */
-  function loginInput(action: 'send-code' | 'submit'): Record<string, unknown> {
+  function loginInput(action: 'send-code' | 'submit' | 'login'): Record<string, unknown> {
     return {
       pluginId,
       ...(instance !== null ? { instanceId: instance.id } : {}),
@@ -123,11 +130,30 @@
     if (login === null || loginBusy) return;
     const generation = loginGeneration;
     loginError = '';
+    loginMethod = 'code';
     loginPhase = 'sending';
     try {
       await core.call('plugins.instances.login', loginInput('send-code'));
       if (generation !== loginGeneration) return;
       loginPhase = 'code';
+    } catch (error) {
+      if (generation !== loginGeneration) return;
+      loginPhase = 'error';
+      loginError = explain(error);
+    }
+  }
+
+  /** 账号密码登录：表单里的账号 / 密码经 env 注入临时进程，插件自己换凭据。 */
+  async function submitPasswordLogin(): Promise<void> {
+    if (passwordLogin === null || loginBusy) return;
+    const generation = loginGeneration;
+    loginError = '';
+    loginMethod = 'password';
+    loginPhase = 'sending';
+    try {
+      await core.call('plugins.instances.login', loginInput('login'));
+      if (generation !== loginGeneration) return;
+      loginPhase = 'done';
     } catch (error) {
       if (generation !== loginGeneration) return;
       loginPhase = 'error';
@@ -209,55 +235,83 @@
       storedSensitiveKeys={storedKeys}
     />
   {/if}
-  {#if login !== null && fields.length > 0 && plugin !== null}
+  {#if (login !== null || passwordLogin !== null) && fields.length > 0 && plugin !== null}
     <div class="grid gap-2" data-testid={`${testidPrefix}-login`}>
-      <div>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onclick={() => void sendLoginCode()}
-          disabled={busy || loginBusy || !plugin.enabled || !ready() || loginPhase === 'done'}
-          data-testid={`${testidPrefix}-login-send`}
-        >
-          {loginPhase === 'sending' ? t('mcp.loginSending') : t('mcp.loginSendCode')}
-        </Button>
-      </div>
-      {#if loginPhase === 'code' || loginPhase === 'verifying' || loginPhase === 'done'}
-        <div class="flex items-end gap-2">
-          <div class="grid flex-1 gap-1">
-            <Label for={`${testidPrefix}-login-code`} class="text-xs">
-              {t('mcp.loginCodeLabel')}
-            </Label>
-            <Input
-              id={`${testidPrefix}-login-code`}
-              class="h-8"
-              type="text"
-              inputmode="numeric"
-              autocomplete="one-time-code"
-              placeholder={t('mcp.loginCodePlaceholder')}
-              value={loginCode}
-              oninput={(event) => {
-                loginCode = event.currentTarget.value;
-              }}
-              disabled={loginPhase === 'done'}
-              data-testid={`${testidPrefix}-login-code`}
-            />
-          </div>
-          {#if loginCode.trim() !== '' && loginPhase !== 'done'}
-            <Button
-              type="button"
-              size="sm"
-              onclick={() => void submitLoginCode()}
-              disabled={loginBusy}
-              data-testid={`${testidPrefix}-login-submit`}
-            >
-              {loginPhase === 'verifying' ? t('mcp.loginVerifying') : t('mcp.loginSubmit')}
-            </Button>
-          {/if}
+      {#if passwordLogin !== null}
+        <div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onclick={() => void submitPasswordLogin()}
+            disabled={busy || loginBusy || !plugin.enabled || !ready() || loginPhase === 'done'}
+            data-testid={`${testidPrefix}-login-password`}
+          >
+            {loginMethod === 'password' && loginPhase === 'sending'
+              ? t('mcp.loginVerifying')
+              : t('mcp.loginSubmit')}
+          </Button>
         </div>
       {/if}
-      {#if loginPhase === 'done'}
+      {#if login !== null}
+        <div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onclick={() => void sendLoginCode()}
+            disabled={busy || loginBusy || !plugin.enabled || !ready() || loginPhase === 'done'}
+            data-testid={`${testidPrefix}-login-send`}
+          >
+            {loginMethod === 'code' && loginPhase === 'sending'
+              ? t('mcp.loginSending')
+              : t('mcp.loginSendCode')}
+          </Button>
+        </div>
+        {#if loginMethod === 'code' && (loginPhase === 'code' || loginPhase === 'verifying' || loginPhase === 'done')}
+          <div class="flex items-end gap-2">
+            <div class="grid flex-1 gap-1">
+              <Label for={`${testidPrefix}-login-code`} class="text-xs">
+                {t('mcp.loginCodeLabel')}
+              </Label>
+              <Input
+                id={`${testidPrefix}-login-code`}
+                class="h-8"
+                type="text"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                placeholder={t('mcp.loginCodePlaceholder')}
+                value={loginCode}
+                oninput={(event) => {
+                  loginCode = event.currentTarget.value;
+                }}
+                disabled={loginPhase === 'done'}
+                data-testid={`${testidPrefix}-login-code`}
+              />
+            </div>
+            {#if loginCode.trim() !== '' && loginPhase !== 'done'}
+              <Button
+                type="button"
+                size="sm"
+                onclick={() => void submitLoginCode()}
+                disabled={loginBusy}
+                data-testid={`${testidPrefix}-login-submit`}
+              >
+                {loginPhase === 'verifying' ? t('mcp.loginVerifying') : t('mcp.loginSubmit')}
+              </Button>
+            {/if}
+          </div>
+        {/if}
+      {/if}
+      {#if loginPhase === 'done' && loginMethod === 'password' && passwordLogin !== null}
+        <p
+          class="text-xs text-emerald-700 dark:text-emerald-400"
+          data-testid={`${testidPrefix}-login-ok`}
+        >
+          {passwordLogin.successText ?? t('mcp.loginSuccess')}
+        </p>
+      {/if}
+      {#if loginPhase === 'done' && loginMethod === 'code' && login !== null}
         <p
           class="text-xs text-emerald-700 dark:text-emerald-400"
           data-testid={`${testidPrefix}-login-ok`}

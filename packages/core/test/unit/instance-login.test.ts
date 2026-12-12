@@ -32,6 +32,24 @@ const TOKEN_FIELD: InstanceLoginBundleField = {
   multiple: false,
 };
 
+const EMAIL_FIELD: InstanceLoginBundleField = {
+  key: 'email',
+  title: '登录邮箱',
+  type: 'string',
+  required: true,
+  sensitive: false,
+  multiple: false,
+};
+
+const PASSWORD_FIELD: InstanceLoginBundleField = {
+  key: 'password',
+  title: '登录密码',
+  type: 'string',
+  required: true,
+  sensitive: true,
+  multiple: false,
+};
+
 function manifest(overrides: Record<string, unknown> = {}): PluginManifest {
   return pluginManifestSchema.parse({
     format_version: 1,
@@ -81,6 +99,10 @@ function setup(
     callToolOverride?: InstanceLoginDeps['callTool'];
     /** false = 包内 manifest 没有 kepcup 登录块。 */
     kepcup?: boolean;
+    /** true = 包内 manifest 同时声明账号密码登录块。 */
+    passwordLogin?: boolean;
+    /** 追加一个启动参数（用于验证 secret:env: 占位也会在 args 里替换）。 */
+    secretArg?: string;
   } = {},
 ) {
   const calls: Call[] = [];
@@ -103,18 +125,32 @@ function setup(
                   codeField: 'verification_code',
                   successText: '登录成功，请点击下方保存按钮，完成账号添加',
                 },
+                ...(options.passwordLogin === true
+                  ? {
+                      passwordLogin: {
+                        loginTool: 'login_with_password',
+                        successText: '登录成功，请点击下方保存按钮，完成账号添加',
+                      },
+                    }
+                  : {}),
               },
             },
     }),
     prepareInstanceLaunch: async ({ values }) => {
       launched.push(values);
+      const declared = new Set((options.fields ?? [MOBILE_FIELD, TOKEN_FIELD]).map((f) => f.key));
       return {
         command: 'node',
-        args: ['/home/.kepcup/toolchains/mcpb/shiyanpai-post@0.2.1/server.mjs'],
+        args: [
+          '/home/.kepcup/toolchains/mcpb/shiyanpai-post@0.2.1/server.mjs',
+          ...(options.secretArg !== undefined ? [options.secretArg] : []),
+        ],
         env: {
-          SHIYANPAI_MOBILE: String(values.mobile ?? ''),
+          ...(values.mobile !== undefined ? { SHIYANPAI_MOBILE: String(values.mobile) } : {}),
+          ...(values.email !== undefined ? { SHIYANPAI_EMAIL: String(values.email) } : {}),
           // 与 renderLaunch 一致：敏感字段渲染成 secret:env: 占位。
-          SHIYANPAI_TOKEN: 'secret:env:token',
+          ...(declared.has('password') ? { SHIYANPAI_PASSWORD: 'secret:env:password' } : {}),
+          ...(declared.has('token') ? { SHIYANPAI_TOKEN: 'secret:env:token' } : {}),
         },
       };
     },
@@ -155,7 +191,55 @@ describe('runInstanceLoginAction（MCPB 实例登录动作）', () => {
       KEPCUP_INSTANCE_LOGIN: '1',
       // 同时带上「宿主支持管理界面登录」标记（与普通实例进程一致）。
       KEPCUP_INSTANCE_LOGIN_UI: '1',
+      // 以及「宿主支持账号密码登录」标记；旧宿主没有它时插件会把登录工具暴露给 Bot。
+      KEPCUP_INSTANCE_PASSWORD_LOGIN_UI: '1',
     });
+  });
+
+  it('login 调用声明的密码登录工具，参数为空，账号 / 密码经 env 注入', async () => {
+    const { deps, calls, launched } = setup({
+      passwordLogin: true,
+      fields: [EMAIL_FIELD, PASSWORD_FIELD],
+    });
+    await runInstanceLoginAction(deps, {
+      pluginId: PLUGIN_ID,
+      values: { email: 'user@example.com', password: 'secret-pass' },
+      action: 'login',
+    });
+    expect(launched).toEqual([{ email: 'user@example.com', password: 'secret-pass' }]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.tool).toBe('login_with_password');
+    expect(calls[0]!.args).toEqual({});
+    expect(calls[0]!.launch.env.SHIYANPAI_PASSWORD).toBe('secret-pass');
+    expect(calls[0]!.launch.env.KEPCUP_INSTANCE_LOGIN).toBe('1');
+    expect(calls[0]!.launch.env.KEPCUP_INSTANCE_PASSWORD_LOGIN_UI).toBe('1');
+  });
+
+  it('secret:env: 占位在启动参数里也会替换成真实值', async () => {
+    const { deps, calls } = setup({
+      passwordLogin: true,
+      fields: [EMAIL_FIELD, PASSWORD_FIELD],
+      secretArg: 'secret:env:password',
+    });
+    await runInstanceLoginAction(deps, {
+      pluginId: PLUGIN_ID,
+      values: { email: 'user@example.com', password: 'secret-pass' },
+      action: 'login',
+    });
+    expect(calls[0]!.launch.args.at(-1)).toBe('secret-pass');
+    expect(calls[0]!.launch.args.some((arg) => arg.startsWith('secret:env:'))).toBe(false);
+  });
+
+  it('包内没有 passwordLogin 块时拒绝密码登录', async () => {
+    const { deps, calls } = setup();
+    await expect(
+      runInstanceLoginAction(deps, {
+        pluginId: PLUGIN_ID,
+        values: { email: 'user@example.com', password: 'secret-pass' },
+        action: 'login',
+      }),
+    ).rejects.toMatchObject({ code: 'PLUGIN_LOGIN_UNAVAILABLE' });
+    expect(calls).toEqual([]);
   });
 
   it('submit 用清单声明的验证码参数名调用登录工具', async () => {
@@ -176,6 +260,18 @@ describe('runInstanceLoginAction（MCPB 实例登录动作）', () => {
       pluginId: PLUGIN_ID,
       instanceId: 'pli_1',
       values: { mobile: '13800000000' },
+      action: 'send-code',
+    });
+    expect(launched[0]).toEqual({ mobile: '13800000000', token: 'stored-token' });
+    expect(calls[0]!.launch.env.SHIYANPAI_TOKEN).toBe('stored-token');
+  });
+
+  it('编辑场景：清空敏感输入（空串）仍沿用已存 secret', async () => {
+    const { deps, calls, launched } = setup({ stored: { token: 'stored-token' } });
+    await runInstanceLoginAction(deps, {
+      pluginId: PLUGIN_ID,
+      instanceId: 'pli_1',
+      values: { mobile: '13800000000', token: '' },
       action: 'send-code',
     });
     expect(launched[0]).toEqual({ mobile: '13800000000', token: 'stored-token' });

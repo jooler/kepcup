@@ -73,6 +73,10 @@ const summary = {
     codeField: 'verification_code',
     successText: '登录成功，请点击下方保存按钮，完成账号添加',
   },
+  passwordLogin: {
+    loginTool: 'login_with_password',
+    successText: '登录成功，请点击下方保存按钮，完成账号添加',
+  },
   instanceCounts: { mail: 0, mcp: 0, im: 0, ssh: 0 },
   providesInstances: [],
 };
@@ -213,11 +217,15 @@ describe('payload round-trips', () => {
   it('pluginSummarySchema round-trips', () => {
     expect(pluginSummarySchema.parse(summary)).toEqual(summary);
     // 实例登录动作是可选块：缺省 = 该插件不提供登录。
-    const { instanceLogin: _instanceLogin, ...withoutLogin } = summary;
+    const {
+      instanceLogin: _instanceLogin,
+      passwordLogin: _passwordLogin,
+      ...withoutLogin
+    } = summary;
     expect(pluginSummarySchema.parse(withoutLogin)).toEqual(withoutLogin);
   });
 
-  it('pluginsInstancesLoginInputSchema：submit 必须带验证码，send-code 不需要', () => {
+  it('pluginsInstancesLoginInputSchema：submit 必须带验证码，send-code / login 不需要', () => {
     expect(
       pluginsInstancesLoginInputSchema.safeParse({
         pluginId: 'io.github.alice/doc-tools',
@@ -239,6 +247,13 @@ describe('payload round-trips', () => {
         values: { mobile: '13800000000' },
         action: 'submit',
         code: '246810',
+      }).success,
+    ).toBe(true);
+    expect(
+      pluginsInstancesLoginInputSchema.safeParse({
+        pluginId: 'io.github.alice/doc-tools',
+        values: { email: 'user@example.com', password: 'secret-pass' },
+        action: 'login',
       }).success,
     ).toBe(true);
   });

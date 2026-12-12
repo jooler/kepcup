@@ -22,6 +22,7 @@ import {
   type PluginSource,
   type PluginSummary,
   type PluginMcpInstanceLogin,
+  type PluginMcpPasswordLogin,
   type PluginTier,
 } from '@kepcup/shared';
 import { compareConnectorVersions } from '../apps/connector-utils.js';
@@ -217,9 +218,15 @@ export class PluginRegistry {
   readonly #manifests = new Map<string, PluginManifest>();
   /**
    * MCPB 实例登录动作缓存（key 同 `#manifests`）：声明住在包内 manifest 里，summary
-   * 投影读一次 zip 即可；随清单缓存一起失效。null = 该包没有登录动作。
+   * 投影读一次 zip 即可；随清单缓存一起失效。null = 该包没有任何登录动作。
    */
-  readonly #instanceLogins = new Map<string, PluginMcpInstanceLogin | null>();
+  readonly #loginActions = new Map<
+    string,
+    {
+      instanceLogin?: PluginMcpInstanceLogin;
+      passwordLogin?: PluginMcpPasswordLogin;
+    } | null
+  >();
   /** Instance teardown (D105), wired by start.ts: `PluginInstanceService.deleteAllOf`. */
   #instanceTeardown: ((pluginId: string) => Promise<void>) | null = null;
   /**
@@ -1307,9 +1314,9 @@ export class PluginRegistry {
       updatedAt: this.#deps.clock.now(),
     });
     this.#manifests.delete(`${row.id}@${row.version}`);
-    this.#instanceLogins.delete(`${row.id}@${row.version}`);
+    this.#loginActions.delete(`${row.id}@${row.version}`);
     this.#manifests.set(`${row.id}@${manifest.version}`, manifest);
-    this.#instanceLogins.delete(`${row.id}@${manifest.version}`);
+    this.#loginActions.delete(`${row.id}@${manifest.version}`);
     if (manifest.runtime !== undefined) this.#runtimeManifestIds.add(row.id);
     else this.#runtimeManifestIds.delete(row.id);
     for (const kind of PLUGIN_PROJECTOR_ORDER) {
@@ -1963,7 +1970,7 @@ export class PluginRegistry {
     }
     await this.#deps.store.delete(id);
     this.#manifests.delete(`${id}@${identity.version}`);
-    this.#instanceLogins.delete(`${id}@${identity.version}`);
+    this.#loginActions.delete(`${id}@${identity.version}`);
     this.#runtimeHalted.delete(id);
     this.#runtimeManifestIds.delete(id);
     if (options.throwOnError && errors.length > 0) {
@@ -2239,36 +2246,49 @@ export class PluginRegistry {
   }
 
   /**
-   * MCPB 包内声明的实例登录动作（`kepcup.instanceLogin`）。读一次 zip 后按
-   * `{id}@{version}` 缓存——包文件随版本槽不可变，缓存随清单缓存一起清除。
-   * 没有 mcpb 能力 / 不是实例模版 / 读取失败都返回 undefined（不阻断 summary）。
+   * MCPB 包内声明的实例登录动作（`kepcup.instanceLogin` / `kepcup.passwordLogin`）。
+   * 读一次 zip 后按 `{id}@{version}` 缓存——包文件随版本槽不可变，缓存随清单缓存一起
+   * 清除。没有 mcpb 能力 / 不是实例模版 / 读取失败都返回 undefined（不阻断 summary）。
    */
-  async #instanceLoginOf(
+  async #loginActionsOf(
     row: PluginRow,
     manifest: PluginManifest | null,
-  ): Promise<PluginMcpInstanceLogin | undefined> {
+  ): Promise<{
+    instanceLogin?: PluginMcpInstanceLogin;
+    passwordLogin?: PluginMcpPasswordLogin;
+  } | null> {
     if (manifest?.instances?.includes('mcp') !== true || this.#deps.mcpb === undefined) {
-      return undefined;
+      return null;
     }
     const contribution = manifest.contributions.mcp.find((entry) => entry.kind === 'mcpb');
-    if (contribution === undefined || contribution.kind !== 'mcpb') return undefined;
+    if (contribution === undefined || contribution.kind !== 'mcpb') return null;
     const cacheKey = `${row.id}@${row.version}`;
-    const cached = this.#instanceLogins.get(cacheKey);
-    if (cached !== undefined) return cached ?? undefined;
-    let login: PluginMcpInstanceLogin | null = null;
+    const cached = this.#loginActions.get(cacheKey);
+    if (cached !== undefined) return cached;
+    let actions: {
+      instanceLogin?: PluginMcpInstanceLogin;
+      passwordLogin?: PluginMcpPasswordLogin;
+    } | null = null;
     try {
       const dir = this.#dirOf(row.id, row.version);
       const file = path.join(dir, ...contribution.file.split('/'));
       const mcpbManifest = await this.#deps.mcpb.readManifest(file);
-      login = mcpbManifest?.kepcup?.instanceLogin ?? null;
+      const instanceLogin = mcpbManifest?.kepcup?.instanceLogin;
+      const passwordLogin = mcpbManifest?.kepcup?.passwordLogin;
+      if (instanceLogin !== undefined || passwordLogin !== undefined) {
+        actions = {
+          ...(instanceLogin !== undefined ? { instanceLogin } : {}),
+          ...(passwordLogin !== undefined ? { passwordLogin } : {}),
+        };
+      }
     } catch (error) {
       this.#deps.logger.warn(
         { plugin: row.id, error: error instanceof Error ? error.message : String(error) },
         'plugin summary: MCPB manifest read failed (instance login unavailable)',
       );
     }
-    this.#instanceLogins.set(cacheKey, login);
-    return login ?? undefined;
+    this.#loginActions.set(cacheKey, actions);
+    return actions;
   }
 
   async #summaryOf(row: PluginRow): Promise<PluginSummary> {
@@ -2313,8 +2333,8 @@ export class PluginRegistry {
         : (manifest.instances ?? []).flatMap((kind) =>
             capabilityKindOf(kind).instanceFields(manifest).map(pluginFieldSummaryOf),
           );
-    // MCPB 实例登录动作（包内 manifest 的 kepcup 块）：表单渲染「发码 → 验证码 → 登录」用。
-    const instanceLogin = await this.#instanceLoginOf(row, manifest);
+    // MCPB 实例登录动作（包内 manifest 的 kepcup 块）：表单渲染验证码 / 密码登录用。
+    const loginActions = await this.#loginActionsOf(row, manifest);
     const instanceRowCounts = (await this.#deps.instanceStore?.countsOf(row.id)) ?? {
       mail: 0,
       mcp: 0,
@@ -2324,7 +2344,12 @@ export class PluginRegistry {
     return {
       configFields: (manifest?.config?.fields ?? []).map(pluginFieldSummaryOf),
       instanceFields,
-      ...(instanceLogin !== undefined ? { instanceLogin } : {}),
+      ...(loginActions?.instanceLogin !== undefined
+        ? { instanceLogin: loginActions.instanceLogin }
+        : {}),
+      ...(loginActions?.passwordLogin !== undefined
+        ? { passwordLogin: loginActions.passwordLogin }
+        : {}),
       instanceCounts: {
         mail: (await this.#deps.mailInstanceCount?.(row.id)) ?? instanceRowCounts.mail,
         mcp: instanceRowCounts.mcp,

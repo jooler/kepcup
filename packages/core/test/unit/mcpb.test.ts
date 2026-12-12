@@ -151,6 +151,32 @@ describe('mcpb manifest', () => {
     expect(
       manifestInstanceLogin(parseMcpbManifest({ ...base, kepcup: { future: true } })),
     ).toBeUndefined();
+    // 账号密码登录块：与验证码登录并列，旧宿主忽略、新宿主渲染单个「登录」按钮。
+    const passwordBase = {
+      ...base,
+      user_config: {
+        ...base.user_config,
+        password: { type: 'string', title: '登录密码', required: true, sensitive: true },
+      },
+    };
+    const withPassword = parseMcpbManifest({
+      ...passwordBase,
+      kepcup: { passwordLogin: { loginTool: 'login_with_password' } },
+    });
+    expect(withPassword.kepcup?.passwordLogin).toEqual({ loginTool: 'login_with_password' });
+    expect(() =>
+      parseMcpbManifest({
+        ...passwordBase,
+        kepcup: { passwordLogin: { loginTool: 'bad tool name' } },
+      }),
+    ).toThrow(/kepcup\.passwordLogin\.loginTool/);
+    // 没有 sensitive 字符串字段：拒绝，避免密码落进 config_json 明文。
+    expect(() =>
+      parseMcpbManifest({
+        ...base,
+        kepcup: { passwordLogin: { loginTool: 'login_with_password' } },
+      }),
+    ).toThrow(/sensitive:true/);
   });
 
   it('readManifest 只读包内 manifest，不解包 / 不需要运行时', async () => {

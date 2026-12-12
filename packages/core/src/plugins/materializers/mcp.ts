@@ -1,6 +1,7 @@
 import {
   AppError,
   PLUGIN_INSTANCE_LOGIN_UI_ENV,
+  PLUGIN_INSTANCE_PASSWORD_LOGIN_UI_ENV,
   isSafeDirectoryRemoteUrl,
   mcpHeaderFieldKey,
   mcpServerSchema,
@@ -369,8 +370,12 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
       transport: 'stdio',
       command: launch.command,
       args: launch.args,
-      // 宿主支持管理界面实例登录：插件据此在普通进程里隐藏发码 / 登录工具。
-      env: { ...launch.env, [PLUGIN_INSTANCE_LOGIN_UI_ENV]: '1' },
+      // 宿主支持管理界面实例登录：插件据此在普通进程里隐藏发码 / 密码登录工具。
+      env: {
+        ...launch.env,
+        [PLUGIN_INSTANCE_LOGIN_UI_ENV]: '1',
+        [PLUGIN_INSTANCE_PASSWORD_LOGIN_UI_ENV]: '1',
+      },
       enabled: keep?.enabled ?? true,
       autoApprove: false,
       auth: 'none',
