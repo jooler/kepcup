@@ -1,0 +1,54 @@
+{
+  "format_version": 1,
+  "id": "io.kepcup/poster-generator",
+  "name": "海报生成",
+  "icon": "icon.svg",
+  "version": "0.2.0",
+  "description": "用 poster_generator 的 AI 生成封面、海报与社交媒体配图：插件管理界面用 poster_generator 自己的邮箱 + 密码登录，Bot 按主题、文案、风格与尺寸生成，图片自动下载保存到本机，可直接用于投稿或后续复用。",
+  "usage": "安装后在「扩展中心 → 已安装 → 海报生成 → 管理」添加条目：填写 poster_generator 的登录邮箱与密码，点「登录」（旧版宿主没有登录按钮时，保存条目后直接让 Bot 登录）。出现绿色提示后保存，再到 Bot 详情展开插件卡片勾选该条目。之后让 Bot 生成封面 / 海报时，它会先确认主题、文案、补充要求、风格与尺寸；生成成功的图片自动保存在本机，可继续用于投稿或后续对话。",
+  "author": {
+    "name": "KepCup",
+    "url": "https://kepcup.com"
+  },
+  "homepage": "https://poster.kepcup.app",
+  "engines": {
+    "kepcup": ">=0.6.14"
+  },
+  "platforms": ["darwin", "win32", "linux"],
+  "instances": ["mcp"],
+  "contributions": {
+    "mcp": [
+      {
+        "kind": "mcpb",
+        "id": "poster",
+        "name": "海报生成",
+        "description": "用 AI 生成封面 / 海报：poster_generator 邮箱 + 密码登录，按主题、文案、补充要求、风格与尺寸出图，结果自动保存到本机。",
+        "file": "mcp/poster-generator.mcpb",
+        "instanceFields": [
+          {
+            "key": "note",
+            "type": "string",
+            "title": "备注",
+            "description": "给这个条目起一个便于识别的备注，Bot 会在工具描述里看到它；例如「主账号 · 小红书」。",
+            "required": false
+          },
+          {
+            "key": "email",
+            "type": "string",
+            "title": "登录邮箱",
+            "description": "poster_generator 账号的登录邮箱。填好后点「登录」，浏览器里用的同一套账号密码即可；插件自己保存换到的会话，不需要手填 API token。",
+            "required": true
+          },
+          {
+            "key": "password",
+            "type": "string",
+            "title": "登录密码",
+            "description": "poster_generator 账号的密码。保存在宿主 secrets（仅本机），登录时注入；插件另存会话 token，密码不会进入对话、日志或工具输出。修改密码后需要重新登录。",
+            "required": true,
+            "sensitive": true
+          }
+        ]
+      }
+    ]
+  }
+}

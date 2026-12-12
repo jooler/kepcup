@@ -1,0 +1,56 @@
+{
+  "manifest_version": "0.3",
+  "name": "poster-generator",
+  "display_name": "海报生成",
+  "version": "0.2.0",
+  "description": "用 AI 生成封面 / 海报：poster_generator 邮箱 + 密码登录，按主题、文案、补充要求、风格与尺寸出图，结果自动保存到本机。",
+  "author": {
+    "name": "KepCup"
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "server.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server.mjs"],
+      "env": {
+        "POSTER_GENERATOR_NOTE": "${user_config.note}",
+        "POSTER_GENERATOR_EMAIL": "${user_config.email}",
+        "POSTER_GENERATOR_PASSWORD": "${user_config.password}"
+      }
+    }
+  },
+  "user_config": {
+    "note": {
+      "type": "string",
+      "title": "备注",
+      "description": "给这个条目起一个便于识别的备注，Bot 会在工具描述里看到它。",
+      "required": false
+    },
+    "email": {
+      "type": "string",
+      "title": "登录邮箱",
+      "description": "poster_generator 账号的登录邮箱。",
+      "required": true
+    },
+    "password": {
+      "type": "string",
+      "title": "登录密码",
+      "description": "poster_generator 账号的密码。保存在宿主 secrets（仅本机），登录时注入；插件另存会话 token。",
+      "required": true,
+      "sensitive": true
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": {
+      "node": ">=20.0.0"
+    }
+  },
+  "kepcup": {
+    "passwordLogin": {
+      "loginTool": "login_with_password",
+      "successText": "登录成功，请点击下方保存按钮，完成账号添加"
+    }
+  }
+}
