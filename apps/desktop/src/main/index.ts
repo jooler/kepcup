@@ -26,6 +26,7 @@ import {
 } from '@kepcup/shared';
 import { APP_ID, APP_NAME, appIconPath } from './app-brand';
 import { BrowserHost, sessionDataRoot } from './browser-host';
+import { RenderBridge } from './render-bridge';
 import { browserMethodSpecs } from './browser-methods';
 import { shellMethodSpecs } from './shell-methods';
 import { WidgetPreviewHost } from './widget-preview';
@@ -93,6 +94,8 @@ let window: BrowserWindow | null = null;
 let quitting = false;
 let coreHost: CoreHost | null = null;
 let browserHost: BrowserHost | null = null;
+/** Local plugin render bridge: hidden BrowserWindow + loopback PNG endpoint. */
+let renderBridge: RenderBridge | null = null;
 /** D87 P3b: hidden S2 preview window for widget drafts (never the app's main window). */
 let widgetPreviewHost: WidgetPreviewHost | null = null;
 /** 组件「在新窗口打开」（widget-window.md）：独立 Electron 窗口注册表。 */
@@ -178,6 +181,8 @@ function beginQuit(): void {
   // the tray's: a viewer closing mid-quit must not re-adopt its page into a
   // freshly created hidden host window (that window would keep the app alive).
   browserHost?.closeAll();
+  void renderBridge?.close().catch(() => {});
+  renderBridge = null;
   widgetPreviewHost?.dispose();
   // 组件窗口（widget-window.md §4.2）：退出即全部关闭（Runtime 卸载即停，无后台遗留）。
   widgetWindows?.closeAll();
@@ -475,6 +480,20 @@ function bootstrap(): void {
   // Bot browser partitions live inside the data home (P11), not userData —
   // must be set before any session is created.
   app.setPath('sessionData', sessionDataRoot(process.env));
+
+  // Local plugins (poster generator) render through the app's own Chromium.
+  // Start after sessionData is redirected: the bridge creates a session.
+  const bridge = new RenderBridge({ env: process.env });
+  renderBridge = bridge;
+  void bridge.start().catch((error) => {
+    console.warn(
+      '[render-bridge] start failed:',
+      error instanceof Error ? error.message : String(error),
+    );
+    if (renderBridge === bridge) renderBridge = null;
+    void bridge.close().catch(() => {});
+  });
+
   browserHost = new BrowserHost(process.env, {
     // W8 自动接管 · 交还: the core tells the page's running tasks to snapshot
     // before going on. Best effort — a core restart window just drops it.

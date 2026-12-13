@@ -3,51 +3,37 @@
   "id": "io.kepcup/poster-generator",
   "name": "海报生成",
   "icon": "icon.svg",
-  "version": "0.2.0",
-  "description": "用 poster_generator 的 AI 生成封面、海报与社交媒体配图：插件管理界面用 poster_generator 自己的邮箱 + 密码登录，Bot 按主题、文案、风格与尺寸生成，图片自动下载保存到本机，可直接用于投稿或后续复用。",
-  "usage": "安装后在「扩展中心 → 已安装 → 海报生成 → 管理」添加条目：填写 poster_generator 的登录邮箱与密码，点「登录」（旧版宿主没有登录按钮时，保存条目后直接让 Bot 登录）。出现绿色提示后保存，再到 Bot 详情展开插件卡片勾选该条目。之后让 Bot 生成封面 / 海报时，它会先确认主题、文案、补充要求、风格与尺寸；生成成功的图片自动保存在本机，可继续用于投稿或后续对话。",
+  "version": "0.4.0",
+  "description": "让 Bot 直接设计封面、海报与社交媒体配图：内置 poster_generator 多轮迭代的完整设计指导（判断优先级、10 个风格方向、中文排版、色板、图形语言、文案纪律、反套路、自检、HTML 规范与确定性检查），Bot 在任务 Loop 内写出 HTML，插件用 KepCup 应用自带的 Electron 浏览器渲染成 PNG，并把图片与自带字体的 HTML 保存到 Bot 的 Home 目录。不需要登录、账号、密钥或浏览器配置，字体随插件内置，不访问 CDN。",
+  "usage": "启用后把插件添加到 Bot 即可使用，不需要添加账号或填写任何配置。之后让 Bot 生成封面 / 海报：它会先确认主题、文案、风格与尺寸；用户没说尺寸时按用途判断，判断不了会询问用户。渲染使用应用内置的 Electron 浏览器，图片与自带字体的 HTML 保存在 Bot Home 的 generator/plugins/poster-generator 目录。渲染依赖桌面端内置的渲染桥（KepCup ≥0.6.18）；升级应用后重启一次即可。",
   "author": {
     "name": "KepCup",
     "url": "https://kepcup.com"
   },
-  "homepage": "https://poster.kepcup.app",
+  "homepage": "https://kepcup.com",
   "engines": {
-    "kepcup": ">=0.6.14"
+    "kepcup": ">=0.6.18"
   },
-  "platforms": ["darwin", "win32", "linux"],
-  "instances": ["mcp"],
+  "platforms": [
+    "darwin",
+    "win32",
+    "linux"
+  ],
   "contributions": {
+    "skills": [
+      {
+        "dir": "skills/poster-design",
+        "displayName": "海报设计",
+        "summary": "设计封面 / 海报 / 配图的完整指导与工作流：判断优先级、方向库、中文排版、色板、图形、文案、反套路、自检与 HTML 规范。"
+      }
+    ],
     "mcp": [
       {
         "kind": "mcpb",
         "id": "poster",
         "name": "海报生成",
-        "description": "用 AI 生成封面 / 海报：poster_generator 邮箱 + 密码登录，按主题、文案、补充要求、风格与尺寸出图，结果自动保存到本机。",
-        "file": "mcp/poster-generator.mcpb",
-        "instanceFields": [
-          {
-            "key": "note",
-            "type": "string",
-            "title": "备注",
-            "description": "给这个条目起一个便于识别的备注，Bot 会在工具描述里看到它；例如「主账号 · 小红书」。",
-            "required": false
-          },
-          {
-            "key": "email",
-            "type": "string",
-            "title": "登录邮箱",
-            "description": "poster_generator 账号的登录邮箱。填好后点「登录」，浏览器里用的同一套账号密码即可；插件自己保存换到的会话，不需要手填 API token。",
-            "required": true
-          },
-          {
-            "key": "password",
-            "type": "string",
-            "title": "登录密码",
-            "description": "poster_generator 账号的密码。保存在宿主 secrets（仅本机），登录时注入；插件另存会话 token，密码不会进入对话、日志或工具输出。修改密码后需要重新登录。",
-            "required": true,
-            "sensitive": true
-          }
-        ]
+        "description": "校验、渲染并保存 Bot 写的 HTML 海报：方向与尺寸简报、按需读取的设计指导、HTML 规范校验、应用内置浏览器出图、自带字体的 HTML 存档。",
+        "file": "mcp/poster-generator.mcpb"
       }
     ]
   }
