@@ -20,7 +20,7 @@ plugins/
   volcengine-ark/      火山方舟（D124）：instances: ['capability-model'] + 3 条模型条目
   dashscope-t2i/       Qwen-Image 3.0 文生图（D125 执行型，1.2.1 起去试点命名）：runtime 段 + 自带代码 + 1 条 image 条目
   mcp-aliyun-ops/      阿里云运维（mcpb 实例模版 + 技能）：多账号 AK、只读 OpenAPI 查询
-  mcp-nocobase/        NocoBase（http 实例模版 + 技能）：数据 CRUD/聚合，可选数据表、工作流与权限管理
+  mcp-nocobase/        NocoBase（http 实例模版 + 技能）：数据 CRUD/聚合 + 核心与已启用插件接口
   poster-generator/    海报生成（技能 + 固定 mcpb）：Bot 按内置设计指导写 HTML，应用内置 Electron 浏览器渲染并保存到 Bot Home（无需账号 / 配置）
   shiyanpai-post/      实研派投稿（mcpb 实例模版）：手机号验证码登录，以当前用户身份投稿
   reference-media/     执行型参考插件（D125）：media 契约假实现，开发者调试用
@@ -362,6 +362,21 @@ cd infra/cloudflare/directory && npx wrangler deploy
   仍为开发者调试包，未纳入。
 - 可见性说明：0.6.10 尚未公开发布，本条目在 0.6.9 客户端不可见（索引层按 engines 过滤，
   设计行为）；0.6.10 发布后自动可见。
+
+### NocoBase 1.1.0 迭代（未发布，2026-12-13）
+
+- `mcp-nocobase` 1.0.0 → **1.1.0**：移除实例表单里的「系统管理能力（可选）」字段。插件清单
+  改为固定值 header `x-mcp-packages: @*`，每个实例恒定请求 NocoBase 核心接口与**所有带作用域
+  且提供 swagger 的已启用插件**（NocoBase 的包匹配按 `startsWith('@')`，未加 scope 的第三方
+  包不匹配）；权限边界仍由接口密钥绑定角色在 NocoBase「角色与权限」中的授权决定，不再提供
+  逐能力开关。
+- **宿主增强**：`contributions.mcp[].headers[].value`（固定值 header，无表单字段、值不落
+  secrets、拒绝凭据类 header 名，与 `key` / `scheme` / `required:false` / `title` /
+  `description` 互斥）与 `contributions.mcp[].maxTools`（每服务器工具数上限覆盖，硬顶
+  1024；NocoBase 接口远超默认 64，本插件声明 1024），落点 0.6.19；校验器新增
+  `plugin.mcp-header-fixed` / `plugin.mcp-max-tools` info。`engines.kepcup` 抬到
+  `>=0.6.19`（v0.6.17 / v0.6.18 已发布且不含新字段；发布顺序必须是先发宿主，再发插件），
+  `RELEASE-GUIDE.md` §1 门槛表已补对应行。
 
 ### 实研派投稿上架（1 个，2026-12-08 发布）
 
