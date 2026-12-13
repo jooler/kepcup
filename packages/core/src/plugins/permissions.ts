@@ -1,3 +1,4 @@
+import { MCP_TOOLS_PER_SERVER_MAX } from '@kepcup/shared';
 import type {
   CapabilityModelEntry,
   PluginConsentConnector,
@@ -53,6 +54,13 @@ export function permissionTokens(items: ConsentItems): Set<string> {
     } else {
       tokens.add(`mcp-http:${item.id}`);
       tokens.add(`host:${item.host.toLowerCase()}`);
+      // 工具上限覆盖与固定 header 也属于插件声明的能力面：变更 / 扩大需要重新同意。
+      if (item.maxTools !== undefined && item.maxTools !== MCP_TOOLS_PER_SERVER_MAX) {
+        tokens.add(`mcp-http-cap:${item.id}:${item.maxTools}`);
+      }
+      for (const name of item.fixedHeaders ?? []) {
+        tokens.add(`mcp-http-header:${item.id}:${name.toLowerCase()}`);
+      }
     }
   }
   for (const template of items.mail) tokens.add(`mail:${template.id}`);
@@ -130,6 +138,18 @@ export function describePermission(token: string): string {
       return `新增本地 MCP 服务器 ${rest}`;
     case 'mcp-http':
       return `新增远端 MCP 服务器 ${rest}`;
+    case 'mcp-http-cap': {
+      const sep = rest.indexOf(':');
+      return sep > 0
+        ? `远端 MCP 服务器 ${rest.slice(0, sep)} 的工具上限变为 ${rest.slice(sep + 1)}`
+        : `远端 MCP 服务器的工具上限变为 ${rest}`;
+    }
+    case 'mcp-http-header': {
+      const sep = rest.indexOf(':');
+      return sep > 0
+        ? `远端 MCP 服务器 ${rest.slice(0, sep)} 新增固定请求头 ${rest.slice(sep + 1)}`
+        : `新增固定请求头 ${rest}`;
+    }
     case 'runtime':
       return `需要 ${runtimeLabel(rest)} 运行时`;
     case 'config': {

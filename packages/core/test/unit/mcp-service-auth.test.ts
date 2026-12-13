@@ -149,6 +149,26 @@ describe('with a connection', () => {
     expect(server.toolCalls[0]).toMatchObject({ name: 'echo', token: issued.accessToken });
   });
 
+  it('honours server.maxTools when truncating tools/list (plugin override)', async () => {
+    await start({ tools: [{ name: 'a' }, { name: 'b' }, { name: 'c' }] });
+    await seedConnection(app, server, 'srv');
+    const tools = await service.listTools(oauthServer({ maxTools: 2 }));
+    expect(tools.map((tool) => tool.name)).toEqual(['a', 'b']);
+  });
+
+  it('missingSecrets only recognises the placeholder prefix valid for the field kind', async () => {
+    service = makeService(undefined);
+    const target = oauthServer({
+      // header 里的 secret:env: 是普通字面量；env 里的 secret:header: 同理。
+      env: { MISSING: 'secret:env:MISSING', LITERAL: 'secret:header:not-an-env' },
+      headers: { 'x-literal': 'secret:env:not-a-header', 'x-real': 'secret:header:REAL' },
+    });
+    expect(await service.missingSecrets(target)).toEqual([
+      'secret:env:MISSING',
+      'secret:header:REAL',
+    ]);
+  });
+
   it('refreshes transparently: inside the skew before connecting, and after a server-side 401', async () => {
     await start();
     const { issued } = await seedConnection(app, server, 'srv', { expiresInSec: 20 });

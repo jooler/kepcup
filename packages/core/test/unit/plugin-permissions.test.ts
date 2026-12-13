@@ -107,6 +107,35 @@ describe('permissionTokens', () => {
     });
     expect([...tokens]).toEqual(['mcpb:db']);
   });
+
+  it('adds cap / fixed-header tokens only when the manifest overrides them', () => {
+    const tokens = permissionTokens({
+      skills: [],
+      connectors: [],
+      mcp: [
+        {
+          kind: 'http',
+          id: 'noco',
+          displayName: 'NocoBase',
+          url: '',
+          host: '',
+          maxTools: 1024,
+          fixedHeaders: ['x-mcp-packages'],
+        },
+        { kind: 'http', id: 'plain', displayName: 'Plain', url: '', host: '', maxTools: 64 },
+      ],
+      mail: [],
+      im: [],
+      capabilityModels: [],
+      sshHosts: [],
+    });
+    expect([...tokens].filter((token) => token.startsWith('mcp-http')).sort()).toEqual([
+      'mcp-http-cap:noco:1024',
+      'mcp-http-header:noco:x-mcp-packages',
+      'mcp-http:noco',
+      'mcp-http:plain',
+    ]);
+  });
 });
 
 describe('diffPermissions', () => {

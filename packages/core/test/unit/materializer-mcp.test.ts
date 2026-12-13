@@ -606,6 +606,132 @@ describe('mcp instance form fields (optional header overrides)', () => {
       multiple: false,
     });
   });
+
+  it('固定值 header 不生成实例表单字段（只有备注名）', () => {
+    const manifest = manifestOf({
+      kind: 'http',
+      id: 'docs',
+      url: 'https://docs.example.com/openapi/mcp',
+      auth: 'headers',
+      headers: [
+        { name: 'Authorization', key: 'token', scheme: 'bearer' },
+        { name: 'x-mcp-packages', value: '@*' },
+      ],
+    });
+    const keys = capabilityKindOf('mcp')
+      .instanceFields(manifest)
+      .map((field) => field.key);
+    expect(keys).toEqual(['label', 'token']);
+  });
+});
+
+/**
+ * 固定值 header（清单 `value`，2026-12）：无实例表单字段，请求恒定携带清单里的值，
+ * 值不落 secrets；从「可填 header」升级为固定值时清掉旧的 mcp 侧镜像。
+ */
+describe('mcp materializer fixed-value headers', () => {
+  const FIXED_TEMPLATE = {
+    kind: 'http' as const,
+    id: 'docs',
+    name: '文档服务',
+    url: 'https://docs.example.com/openapi/mcp',
+    auth: 'headers' as const,
+    maxTools: 512,
+    headers: [
+      { name: 'Authorization', key: 'token', scheme: 'bearer' as const, required: true },
+      { name: 'x-mcp-packages', value: '@*' },
+    ],
+  };
+
+  it('create：固定值原样进 headers、不写 secret；可填 header 照常写 secret', async () => {
+    const { deps, servers } = makeDeps();
+    const materializer = createMcpMaterializer(deps);
+    const instanceId = 'pli_fixed_create';
+    const serverId = serverIdOf(instanceId);
+    await materializer.create(ctxOf(manifestOf(FIXED_TEMPLATE), instanceId, { token: 'abc' }));
+    const server = servers()[0]!;
+    expect(server.auth).toBe('headers');
+    expect(server.maxTools).toBe(512);
+    expect(server.headers).toEqual({
+      Authorization: 'secret:header:Authorization',
+      'x-mcp-packages': '@*',
+    });
+    expect(await deps.secrets.getValue(`mcp:${serverId}:header:x-mcp-packages`)).toBeNull();
+  });
+
+  it('固定值 header 是唯一 header 时 auth = headers，且不产生 secret', async () => {
+    const { deps, servers } = makeDeps();
+    const materializer = createMcpMaterializer(deps);
+    const instanceId = 'pli_fixed_only';
+    const serverId = serverIdOf(instanceId);
+    await materializer.create(
+      ctxOf(
+        manifestOf({
+          kind: 'http',
+          id: 'docs',
+          url: 'https://docs.example.com/openapi/mcp',
+          auth: 'headers',
+          headers: [{ name: 'x-flag', value: 'on' }],
+        }),
+        instanceId,
+        {},
+      ),
+    );
+    const server = servers()[0]!;
+    expect(server.auth).toBe('headers');
+    expect(server.maxTools).toBeUndefined();
+    expect(server.headers).toEqual({ 'x-flag': 'on' });
+    expect(await deps.secrets.getValue(`mcp:${serverId}:header:x-flag`)).toBeNull();
+  });
+
+  it('update：可填 header 改为固定值后清掉旧 secret，请求改用清单值', async () => {
+    const { deps, servers, secretStore } = makeDeps();
+    const materializer = createMcpMaterializer(deps);
+    const instanceId = 'pli_fixed_migrate';
+    const serverId = serverIdOf(instanceId);
+    const fillable = manifestOf({
+      kind: 'http',
+      id: 'docs',
+      name: '文档服务',
+      url: 'https://docs.example.com/openapi/mcp',
+      auth: 'headers',
+      headers: [
+        { name: 'Authorization', key: 'token', scheme: 'bearer' },
+        { name: 'x-mcp-packages', key: 'packages' },
+      ],
+    });
+    await materializer.create(
+      ctxOf(fillable, instanceId, { token: 'abc', packages: 'plugin-acl' }),
+    );
+    expect(secretStore.get(`mcp:${serverId}:header:x-mcp-packages`)).toBe('plugin-acl');
+
+    await materializer.update(ctxOf(manifestOf(FIXED_TEMPLATE), instanceId, { token: 'abc' }));
+    expect(servers()[0]!.headers).toEqual({
+      Authorization: 'secret:header:Authorization',
+      'x-mcp-packages': '@*',
+    });
+    expect(secretStore.get(`mcp:${serverId}:header:x-mcp-packages`)).toBeUndefined();
+  });
+
+  it('update：settings 已提交后 revoke 失败不回滚新 secret', async () => {
+    const { deps, servers } = makeDeps();
+    const materializer = createMcpMaterializer(deps);
+    const instanceId = 'pli_fixed_revoke_fail';
+    const serverId = serverIdOf(instanceId);
+    await materializer.create(ctxOf(manifestOf(FIXED_TEMPLATE), instanceId, { token: 'old' }));
+    deps.revokeMcpServerChanges = async () => {
+      throw new Error('revoke failed');
+    };
+    await expect(
+      materializer.update(ctxOf(manifestOf(FIXED_TEMPLATE), instanceId, { token: 'new' })),
+    ).rejects.toThrow('revoke failed');
+    // settings 已经指向新 server，secret 必须保留新值（回滚会制造 settings ↔ secret 不一致）。
+    expect(await deps.secrets.getValue(`mcp:${serverId}:header:Authorization`)).toBe('new');
+    expect(servers()[0]!.headers).toEqual({
+      Authorization: 'secret:header:Authorization',
+      'x-mcp-packages': '@*',
+    });
+  });
 });
 
 describe('mcp materializer: bundled MCPB template (one account per instance)', () => {

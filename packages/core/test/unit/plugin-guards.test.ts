@@ -78,6 +78,7 @@ describe('assertPluginServersIntact', () => {
       [{ args: ['../evil'] }, /\bargs\b/],
       [{ env: { X: 'y' } }, /\benv\b/],
       [{ headers: { A: 'b' } }, /\bheaders\b/],
+      [{ maxTools: 128 }, /\bmaxTools\b/],
       [{ auth: 'oauth' }, /\bauth\b/],
       [
         {
@@ -192,7 +193,9 @@ describe('assertPluginServersIntact', () => {
       () =>
         assertPluginServersIntact(withInstance, [
           pluginServer(),
-          instanceServer({ source: { kind: 'instance', pluginId: 'io.github.tester/other', instanceId: 'pli_9' } }),
+          instanceServer({
+            source: { kind: 'instance', pluginId: 'io.github.tester/other', instanceId: 'pli_9' },
+          }),
           plainServer(),
         ]),
       /不能修改插件实例的 MCP 服务器的 source（「实例服务器」请在插件卡里更新实例）/,
@@ -210,7 +213,11 @@ describe('assertPluginServersIntact', () => {
     expect(() =>
       assertPluginServersIntact(withInstance, [
         pluginServer(),
-        instanceServer({ name: '改名', enabled: false, headers: { Authorization: 'secret:header:Authorization' } }),
+        instanceServer({
+          name: '改名',
+          enabled: false,
+          headers: { Authorization: 'secret:header:Authorization' },
+        }),
         plainServer(),
       ]),
     ).not.toThrow();

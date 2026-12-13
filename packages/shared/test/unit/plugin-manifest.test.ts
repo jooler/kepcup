@@ -760,6 +760,187 @@ describe('mcp http template (P4-M2)', () => {
     }
   });
 
+  it('fixed-value header: parses without a field key', () => {
+    const manifest = parse({
+      ...base,
+      contributions: {
+        skills: [],
+        connectors: [],
+        mcp: [
+          {
+            kind: 'http',
+            id: 'docs',
+            url: 'https://docs.example.com/openapi/mcp',
+            auth: 'headers',
+            headers: [
+              { name: 'Authorization', key: 'token', scheme: 'bearer' },
+              { name: 'x-mcp-packages', value: '@*' },
+            ],
+          },
+        ],
+      },
+    });
+    const entry = manifest.contributions.mcp[0];
+    if (entry.kind !== 'http') throw new Error('expected http');
+    expect(entry.headers?.[1]).toMatchObject({
+      name: 'x-mcp-packages',
+      value: '@*',
+      required: true,
+    });
+    // 固定值 header 不生成实例字段：字段键只看可填 header。
+    expect(mcpHeaderFieldKey(entry.headers![0])).toBe('token');
+
+    // 固定值 header 不参与实例字段键去重（它没有字段）。
+    expect(
+      pluginManifestSchema.safeParse({
+        ...base,
+        contributions: {
+          skills: [],
+          connectors: [],
+          mcp: [
+            {
+              kind: 'http',
+              id: 'docs',
+              url: 'https://docs.example.com/openapi/mcp',
+              auth: 'headers',
+              headers: [
+                { name: 'X-Flag', value: 'on' },
+                { name: 'X-Flag-2', key: 'x-flag' },
+              ],
+            },
+          ],
+        },
+      }).success,
+    ).toBe(true);
+  });
+
+  it('fixed-value header: conflicting fields, credential names and malformed values are rejected', () => {
+    const withHeaders = (headers: Array<Record<string, unknown>>) =>
+      pluginManifestSchema.safeParse({
+        ...base,
+        contributions: {
+          skills: [],
+          connectors: [],
+          mcp: [
+            {
+              kind: 'http',
+              id: 'docs',
+              url: 'https://docs.example.com/openapi/mcp',
+              auth: 'headers',
+              headers,
+            },
+          ],
+        },
+      });
+    const expectIssueAt = (headers: Array<Record<string, unknown>>, field: string) => {
+      const result = withHeaders(headers);
+      expect(result.success).toBe(false);
+      if (result.success) return;
+      expect(result.error.issues.some((issue) => issue.path.at(-1) === field)).toBe(true);
+    };
+
+    expectIssueAt([{ name: 'X-Flag', value: 'on', key: 'flag' }], 'key');
+    expectIssueAt([{ name: 'X-Flag', value: 'on', scheme: 'bearer' }], 'scheme');
+    expectIssueAt([{ name: 'X-Flag', value: 'on', required: false }], 'required');
+    expectIssueAt([{ name: 'X-Flag', value: 'on', title: 'Flag' }], 'title');
+    expectIssueAt([{ name: 'X-Flag', value: 'on', description: 'always on' }], 'description');
+    // 空值 / 前后空白 / 换行都不是可发送的固定 header 值。
+    expect(withHeaders([{ name: 'X-Flag', value: '' }]).success).toBe(false);
+    expect(withHeaders([{ name: 'X-Flag', value: ' on' }]).success).toBe(false);
+    expect(withHeaders([{ name: 'X-Flag', value: 'a\r\nb' }]).success).toBe(false);
+    // 固定值不能被发送侧误当成 secrets 占位符（env / header 两种前缀都不行）。
+    expect(withHeaders([{ name: 'X-Flag', value: 'secret:header:token' }]).success).toBe(false);
+    expect(withHeaders([{ name: 'X-Flag', value: 'secret:env:token' }]).success).toBe(false);
+    // 值会进入 HTTP header：只允许可打印 ASCII + TAB。
+    expect(withHeaders([{ name: 'X-Flag', value: '中文' }]).success).toBe(false);
+    expect(withHeaders([{ name: 'X-Flag', value: 'a\u0000b' }]).success).toBe(false);
+    // 固定值不能用于凭据类 header（必须走 key + secrets）。
+    expect(withHeaders([{ name: 'Authorization', value: 'Bearer x' }]).success).toBe(false);
+    expect(withHeaders([{ name: 'Cookie', value: 'a=b' }]).success).toBe(false);
+  });
+
+  it('fixed-projection http contributions reject headers (the projector never sends them)', () => {
+    const result = pluginManifestSchema.safeParse({
+      ...minimalManifest,
+      contributions: {
+        skills: [],
+        connectors: [],
+        mcp: [
+          {
+            kind: 'http',
+            id: 'fixed',
+            url: 'https://mcp.example.com/mcp',
+            auth: 'headers',
+            headers: [{ name: 'X-Flag', value: 'on' }],
+          },
+        ],
+      },
+    });
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(
+      result.error.issues.some(
+        (issue) =>
+          issue.path.join('.') === 'contributions.mcp' && issue.message.includes('headers'),
+      ),
+    ).toBe(true);
+  });
+
+  it('maxTools: http 模版可放宽工具数上限；越界被拒', () => {
+    const manifest = parse({
+      ...base,
+      contributions: {
+        skills: [],
+        connectors: [],
+        mcp: [
+          {
+            kind: 'http',
+            id: 'docs',
+            url: 'https://docs.example.com/openapi/mcp',
+            maxTools: 512,
+          },
+        ],
+      },
+    });
+    const entry = manifest.contributions.mcp[0];
+    if (entry.kind !== 'http') throw new Error('expected http');
+    expect(entry.maxTools).toBe(512);
+
+    const withMax = (maxTools: number) =>
+      pluginManifestSchema.safeParse({
+        ...base,
+        contributions: {
+          skills: [],
+          connectors: [],
+          mcp: [
+            { kind: 'http', id: 'docs', url: 'https://docs.example.com/openapi/mcp', maxTools },
+          ],
+        },
+      });
+    expect(withMax(0).success).toBe(false);
+    expect(withMax(1025).success).toBe(false);
+    expect(withMax(1.5).success).toBe(false);
+    // mcpb 模版没有 maxTools 字段（strictObject），只能由 http 贡献声明。
+    expect(
+      pluginManifestSchema.safeParse({
+        ...base,
+        contributions: {
+          skills: [],
+          connectors: [],
+          mcp: [
+            {
+              kind: 'mcpb',
+              id: 'bundle',
+              file: 'mcp/bundle.mcpb',
+              instanceFields: [{ key: 'token', type: 'string', title: 'Token' }],
+              maxTools: 128,
+            },
+          ],
+        },
+      }).success,
+    ).toBe(false);
+  });
+
   it('generic template: empty url + urlSensitive parses; header key defaults to lower-cased name', () => {
     const manifest = parse({
       ...base,

@@ -206,10 +206,12 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
   }
 
   /**
-   * Resolves the EFFECTIVE headers of one http template: declared required headers must
-   * resolve a value, optional ones may stay blank (request omits them); only effective
-   * names land in `headers` for `buildServer`. `writes` carries the secret mutations
-   * (including stale optional-header removals and dropped declarations) for rollback.
+   * Resolves the EFFECTIVE headers of one http template: fixed-value headers (`value`)
+   * are sent verbatim, declared required headers must resolve a value, optional ones may
+   * stay blank (request omits them); only effective names land in `headers` for
+   * `buildServer`. `writes` carries the secret mutations (including stale optional-header
+   * removals, dropped declarations and fixed headers that used to be form fields) for
+   * rollback.
    */
   const headerPlanOf = async (
     ctx: InstanceMaterializerContext,
@@ -222,6 +224,18 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
     // never resolve through Object.prototype).
     const effective = Object.create(null) as Record<string, string>;
     for (const header of headers) {
+      const secretName = headerSecretName(spec.serverId, header.name);
+      // 固定值 header（清单 `value`）：无实例字段、恒定发送。值是公开的，不落 secrets；
+      // 若同一实例此前的版本把它当作可填 header 保存过镜像 secret，升级时顺手清掉
+      // （回滚靠 previousValue 还原）。
+      if (header.value !== undefined) {
+        effective[header.name] = header.value;
+        const previousValue = await deps.secrets.getValue(secretName);
+        if (previousValue !== null) {
+          writes.push({ secretName, value: '', previousValue });
+        }
+        continue;
+      }
       const key = mcpHeaderFieldKey(header);
       // Update flows: a new input wins; an absent value keeps the stored secret
       // (`validatePluginFieldValues` already exempts required sensitive fields with
@@ -231,7 +245,6 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
       // Whitespace-only (including a stored empty string) counts as absent: it must not
       // produce a header whose secret is immediately removed.
       const present = input !== undefined && input.trim() !== '';
-      const secretName = headerSecretName(spec.serverId, header.name);
       if (!present) {
         if (header.required !== false) {
           throw new AppError('INVALID_INPUT', `缺少 ${header.name} 的值`);
@@ -310,6 +323,9 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
       autoApprove: false,
       auth: hasHeaders ? 'headers' : 'none',
       ...(hasHeaders ? { headers: effectiveHeaders } : {}),
+      ...(spec.contribution?.kind === 'http' && spec.contribution.maxTools !== undefined
+        ? { maxTools: spec.contribution.maxTools }
+        : {}),
       source: { kind: 'instance', pluginId: ctx.pluginId, instanceId: ctx.instanceId },
       ...(tier !== undefined ? { tier } : {}),
       ...(description !== undefined ? { description } : {}),
@@ -453,14 +469,17 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
         const { launch, fields } = await mcpbLaunchFor(ctx, spec);
         const writes = await mcpbWritesOf(ctx, spec, fields);
         const server = await buildMcpbServer(ctx, spec, launch, current);
+        let settingsCommitted = false;
         try {
           await applySecretWrites(writes);
           const { previous, next } = await mutateServers((servers) =>
             servers.map((existing) => (existing.id === spec.serverId ? server : existing)),
           );
+          settingsCommitted = true;
           await deps.revokeMcpServerChanges(previous.mcpServers, next.mcpServers);
         } catch (error) {
-          await revertSecretWrites(writes);
+          // settings 已落盘时 revoke 失败不能再回滚 secrets（否则新 settings 引用旧值）。
+          if (!settingsCommitted) await revertSecretWrites(writes);
           throw error;
         }
         await deps.mcp.closeServer(spec.serverId);
@@ -475,6 +494,7 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
       const url = resolveUrl(spec, ctx, current.url ?? '');
       const plan = await headerPlanOf(ctx, spec, current);
       const server = await buildServer(ctx, spec, url, current, plan.headers);
+      let settingsCommitted = false;
       try {
         // Secrets land before the settings flip; any failure inside this block
         // restores every header secret to its previous value (create has the same
@@ -484,9 +504,11 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
         const { previous, next } = await mutateServers((servers) =>
           servers.map((existing) => (existing.id === spec.serverId ? server : existing)),
         );
+        settingsCommitted = true;
         await deps.revokeMcpServerChanges(previous.mcpServers, next.mcpServers);
       } catch (error) {
-        await revertSecretWrites(plan.writes);
+        // settings 已落盘时 revoke 失败不能再回滚 secrets（否则新 settings 引用旧值）。
+        if (!settingsCommitted) await revertSecretWrites(plan.writes);
         throw error;
       }
       // Network side effect outside the section: drop the cached connection so the

@@ -327,7 +327,8 @@ function imInstanceFields(manifest: PluginManifest): PluginField[] {
  * name) plus the generic-template `url` (required, only when the http template declares
  * `url: ''`); each locked header template contributes a sensitive value field (required
  * unless the template declares `required: false`; the header value never lives in the
- * manifest); the manifest's `instanceFields` append
+ * manifest) — EXCEPT fixed-value headers (`value`), which have no field and are always
+ * sent; the manifest's `instanceFields` append
  * last (dup / builtin-key clashes are rejected by the schema). A manifest without
  * `instances: ['mcp']` has no instance form (fixed-projection contributions only).
  * Titles are core-derived zh text — the same posture as every other core-derived
@@ -381,6 +382,8 @@ function mcpInstanceFields(manifest: PluginManifest): PluginField[] {
     });
   }
   for (const header of contribution.headers ?? []) {
+    // 固定值 header（`value`）由清单给出、恒定发送：不生成实例表单字段。
+    if (header.value !== undefined) continue;
     fields.push({
       key: mcpHeaderFieldKey(header),
       type: 'string',

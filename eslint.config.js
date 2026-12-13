@@ -51,6 +51,8 @@ export default tseslint.config(
       // D87 P3-0 spike: a standalone Electron main-process script (CommonJS, run by the electron
       // binary directly) kept for re-running the sandbox measurements on macOS / Windows.
       'apps/desktop/scripts/spikes/**',
+      // poster-generator：随仓库打包的 parse5 7.3.0 产物（文件头注明 Do not edit by hand），第三方生成代码，不进 lint。
+      'plugins/poster-generator/src/vendor/parse5.mjs',
     ],
   },
   js.configs.recommended,
@@ -103,6 +105,7 @@ export default tseslint.config(
       'apps/desktop/scripts/**',
       'apps/mobile/scripts/**',
       'plugins/**/build.mjs',
+      'plugins/**/scripts/**',
       '**/*.config.*',
       'packages/*/test/**',
     ],

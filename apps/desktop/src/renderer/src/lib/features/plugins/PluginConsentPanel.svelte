@@ -279,6 +279,18 @@
             <div class="flex flex-wrap items-center gap-2">
               <span class="text-sm">{item.displayName}</span>
               <Badge variant="outline">{t('plugins.consent.mcpHttp', { host: item.host })}</Badge>
+              {#if item.maxTools !== undefined && item.maxTools > 64}
+                <Badge variant="outline">
+                  {t('plugins.consent.mcpHttpToolCap', { cap: item.maxTools })}
+                </Badge>
+              {/if}
+              {#if (item.fixedHeaders ?? []).length > 0}
+                <Badge variant="outline">
+                  {t('plugins.consent.mcpHttpFixedHeaders', {
+                    headers: (item.fixedHeaders ?? []).join(', '),
+                  })}
+                </Badge>
+              {/if}
             </div>
             <code class="text-xs break-all text-muted-foreground">{item.url}</code>
           {/if}

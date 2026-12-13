@@ -101,11 +101,17 @@ describe('validatePlugin: a complete legal plugin', () => {
     const dir = await legalDir();
     const manifestPath = path.join(dir, 'plugin.json');
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
+      instances: string[];
       contributions: { mcp: Array<Record<string, unknown>> };
     };
     const http = manifest.contributions.mcp.find((entry) => entry.kind === 'http');
     expect(http).toBeDefined();
     if (http === undefined) return;
+    // headers 只在实例模版（instances: ['mcp'] + 通用 url）下生效；固定 http 贡献声明
+    // headers 会被 schema 拒绝。
+    manifest.instances = ['mcp', 'mail'];
+    manifest.contributions.mcp = [http];
+    http.url = '';
     http.auth = 'headers';
     http.headers = [{ name: 'Authorization', key: 'token', scheme: 'bearer' }];
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2));
@@ -187,6 +193,65 @@ describe('validatePlugin: a complete legal plugin', () => {
     ];
     await writeFile(manifestPath, JSON.stringify(mcpbOnly, null, 2));
     expect(optionalHeaderChecks(await validatePlugin(dir))).toEqual([]);
+  });
+
+  it('reports fixed-value headers only for instance-template http contributions', async () => {
+    const dir = await legalDir();
+    const manifestPath = path.join(dir, 'plugin.json');
+    const readManifest = async () =>
+      JSON.parse(await readFile(manifestPath, 'utf8')) as {
+        instances: string[];
+        contributions: { mcp: Array<Record<string, unknown>> };
+      };
+    const fixedChecks = (report: {
+      checks: Array<{ id: string; message: string; details?: unknown }>;
+    }) => report.checks.filter((check) => check.id === 'plugin.mcp-header-fixed');
+    const httpOf = (manifest: Awaited<ReturnType<typeof readManifest>>) =>
+      manifest.contributions.mcp.find((entry) => entry.kind === 'http')!;
+
+    // 实例模版：固定值 header 会真正生效（无表单字段、恒定发送），给一条提示。
+    const template = await readManifest();
+    template.instances = ['mcp', 'mail'];
+    const templateHttp = httpOf(template);
+    templateHttp.url = '';
+    templateHttp.auth = 'headers';
+    templateHttp.headers = [{ name: 'x-mcp-packages', value: '@*' }];
+    template.contributions.mcp = [templateHttp];
+    await writeFile(manifestPath, JSON.stringify(template, null, 2));
+    const templateReport = await validatePlugin(dir);
+    expect(ids(templateReport, 'error')).toEqual([]);
+    const fixed = fixedChecks(templateReport);
+    expect(fixed).toHaveLength(1);
+    expect(fixed[0]?.details).toMatchObject({ header: 'x-mcp-packages', valueLength: 2 });
+    expect(fixed[0]?.message).toContain('never put credentials');
+
+    // 固定 http 贡献：宿主不发送 headers，schema 直接拒绝（fail closed），不产生 info。
+    const fixedProjection = await readManifest();
+    fixedProjection.instances = ['mail'];
+    const fixedHttp = httpOf(fixedProjection);
+    fixedHttp.url = 'https://mcp.example.com/mcp';
+    fixedHttp.auth = 'headers';
+    fixedHttp.headers = [{ name: 'x-mcp-packages', value: '@*' }];
+    await writeFile(manifestPath, JSON.stringify(fixedProjection, null, 2));
+    const fixedReport = await validatePlugin(dir);
+    expect(ids(fixedReport, 'error')).toContain('plugin.manifest-schema');
+    expect(fixedChecks(fixedReport)).toEqual([]);
+  });
+
+  it('reports per-server tool cap overrides', async () => {
+    const dir = await legalDir();
+    const manifestPath = path.join(dir, 'plugin.json');
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
+      contributions: { mcp: Array<Record<string, unknown>> };
+    };
+    const http = manifest.contributions.mcp.find((entry) => entry.kind === 'http')!;
+    http.maxTools = 512;
+    await writeFile(manifestPath, JSON.stringify(manifest, null, 2));
+    const report = await validatePlugin(dir);
+    expect(ids(report, 'error')).toEqual([]);
+    const check = report.checks.find((entry) => entry.id === 'plugin.mcp-max-tools');
+    expect(check?.severity).toBe('info');
+    expect(check?.details).toMatchObject({ maxTools: 512 });
   });
 
   it('requires the activation instructions (usage) for new plugins', async () => {

@@ -1113,6 +1113,17 @@ export async function validatePlugin(
             ),
           );
         }
+        // 工具数上限覆盖（官方大型集成）：放宽只影响 tools/list 截断，审批 / 权限不变。
+        if (contribution.maxTools !== undefined) {
+          checks.push(
+            makeCheck(
+              'plugin.mcp-max-tools',
+              'info',
+              `http contribution sets/overrides the per-server tool cap to ${contribution.maxTools} (host default 64, hard ceiling 1024). The visible and auto-approved tool set can grow up to that cap; per-tool policies are unchanged. Keep codemode on for very large tool surfaces so tasks use deferred / tool_search.`,
+              { subject: contribution.id, details: { maxTools: contribution.maxTools } },
+            ),
+          );
+        }
         // 凭据方案（scheme）：宿主按声明做保存 strip / 发送补前缀，插件文档要写「粘裸值」。
         // 未知值在 schema 解析阶段就被拒（plugin.manifest-schema），这里只提示已声明的方案。
         for (const header of contribution.headers ?? []) {
@@ -1134,6 +1145,21 @@ export async function validatePlugin(
         // 不发送；编辑时留空沿用已存值——两段行为都要写进插件文档。
         if (template) {
           for (const header of contribution.headers ?? []) {
+            // 固定值 header：清单即值、无表单字段、恒定发送；值公开，不能放凭据。
+            if (header.value !== undefined) {
+              checks.push(
+                makeCheck(
+                  'plugin.mcp-header-fixed',
+                  'info',
+                  `header ${header.name} is fixed in the manifest: every instance sends it verbatim and no form field is generated. The value is public — never put credentials there; document which capability it switches on.`,
+                  {
+                    subject: contribution.id,
+                    details: { header: header.name, valueLength: header.value.length },
+                  },
+                ),
+              );
+              continue;
+            }
             if (header.required !== false) continue;
             checks.push(
               makeCheck(

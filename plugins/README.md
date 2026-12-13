@@ -20,8 +20,8 @@ plugins/
   volcengine-ark/      火山方舟（D124）：instances: ['capability-model'] + 3 条模型条目
   dashscope-t2i/       Qwen-Image 3.0 文生图（D125 执行型，1.2.1 起去试点命名）：runtime 段 + 自带代码 + 1 条 image 条目
   mcp-aliyun-ops/      阿里云运维（mcpb 实例模版 + 技能）：多账号 AK、只读 OpenAPI 查询
-  mcp-nocobase/        NocoBase（http 实例模版 + 技能）：数据 CRUD/聚合，可选数据表、工作流与权限管理
-  poster-generator/    海报生成（mcpb 实例模版）：poster_generator 邮箱密码登录，AI 生成封面 / 海报并保存到本机
+  mcp-nocobase/        NocoBase（http 实例模版 + 技能）：数据 CRUD/聚合 + 核心与已启用插件接口
+  poster-generator/    海报生成（技能 + 固定 mcpb）：Bot 按内置设计指导写 HTML，应用内置 Electron 浏览器渲染并保存到 Bot Home（无需账号 / 配置）
   shiyanpai-post/      实研派投稿（mcpb 实例模版）：手机号验证码登录，以当前用户身份投稿
   reference-media/     执行型参考插件（D125）：media 契约假实现，开发者调试用
   README.md
@@ -363,6 +363,30 @@ cd infra/cloudflare/directory && npx wrangler deploy
 - 可见性说明：0.6.10 尚未公开发布，本条目在 0.6.9 客户端不可见（索引层按 engines 过滤，
   设计行为）；0.6.10 发布后自动可见。
 
+### NocoBase 1.1.0 迭代（1 个，2026-12-13 发布）
+
+- `mcp-nocobase` 1.0.0 → **1.1.0**：移除实例表单里的「系统管理能力（可选）」字段。插件清单
+  改为固定值 header `x-mcp-packages: @*`，每个实例恒定请求 NocoBase 核心接口与**所有带作用域
+  且提供 swagger 的已启用插件**（NocoBase 的包匹配按 `startsWith('@')`，未加 scope 的第三方
+  包不匹配）；权限边界仍由接口密钥绑定角色在 NocoBase「角色与权限」中的授权决定，不再提供
+  逐能力开关。
+- **宿主增强**：`contributions.mcp[].headers[].value`（固定值 header，无表单字段、值不落
+  secrets、拒绝凭据类 header 名，与 `key` / `scheme` / `required:false` / `title` /
+  `description` 互斥）与 `contributions.mcp[].maxTools`（每服务器工具数上限覆盖，硬顶
+  1024；NocoBase 接口远超默认 64，本插件声明 1024），落点 0.6.19；校验器新增
+  `plugin.mcp-header-fixed` / `plugin.mcp-max-tools` info。`engines.kepcup` 抬到
+  `>=0.6.19`（v0.6.17 / v0.6.18 已发布且不含新字段；发布顺序必须是先发宿主，再发插件），
+  `RELEASE-GUIDE.md` §1 门槛表已补对应行。
+- **发布取证**：发布集仍为 33 条——线上 33 条中仅 `mcp-nocobase` 替换为 1.1.0，其余 32 包
+  直接收录线上字节（零重传）；新对象 `30ab07ee…`（9,793 B）。签名索引
+  `generatedAt=2026-12-13T17:56:50.795Z`（严格递增、33 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 1 包后
+  `wrangler deploy`（`kepcup-directory` / `dl.kepcup.com` / 2 of 2 assets），Worker version
+  `7521e635-84f7-440e-9e2b-304d1190271e`。线上索引与 `.sig` 拉回逐字节一致、`--verify`
+  通过；**33 个包从 `pkg.kepcup.com` 全量拉回逐一 sha256 / 大小复核通过**。
+- **可见性说明**：`engines.kepcup >=0.6.19`，已发布的 ≤0.6.18 客户端在索引层过滤本条目
+  （设计行为）；0.6.19 发布后自动可见。
+
 ### 实研派投稿上架（1 个，2026-12-08 发布）
 
 - 新增 `shiyanpai-post`（**实研派投稿**）0.1.3、`io.kepcup` 命名空间、tier `verified`：
@@ -433,3 +457,28 @@ cd infra/cloudflare/directory && npx wrangler deploy
 - 可见性：0.6.14 客户端可在市场看到 0.2.2 并正常安装；管理界面登录区在包含该宿主能力的
   版本上线后自动出现。待发布批次（dashscope / volcengine-ark / mcp-feishu /
   reference-media / ssh-ops）未纳入。
+
+### 海报生成上架（1 个，2026-12-14 发布）
+
+- 新增 `poster-generator`（**海报生成**）0.4.1、`io.kepcup` 命名空间、tier `verified`：
+  固定 MCPB（无账号 / 无实例字段 / 无 user_config / 无 env）+ `poster-design` 技能。Bot
+  按内置设计指导写 HTML，桌面端内置 Electron 渲染桥用隐藏 `BrowserWindow` + CDP 出图；
+  PNG 与自带字体的 HTML 保存到 `{Bot Home}/generator/plugins/poster-generator`。23 款
+  OFL 字体随 MCPB 打包，渲染与保存均不访问 CDN；尺寸无固定默认、倍率默认 1x、严格模式
+  关闭（对比度 / 安全区只报 warning）。
+- **发布门槛**：渲染桥是 0.6.19 宿主能力（v0.6.17 / v0.6.18 已发布且不含桥），且插件
+  依赖应用内置浏览器而非系统 Chrome；`engines.kepcup` 设为 **`>=0.6.19`**。发布顺序
+  必须是先发宿主 0.6.19，再发插件；更早宿主在索引层过滤本条目（设计行为）。
+- 上架前对拍：线上 32 个既有包**直接从线上 R2 按索引 sha256 拉回**（不重打包，规避
+  工作树产物漂移与漏条目），sha256 / 大小 32/32 逐字节一致，R2 零重传；发布集 =
+  线上 32 + 新包 1 = 33。新对象仅 `poster-generator`（`06ce713c…`，78,802,740 B）。
+- 签名索引 `generatedAt=2026-12-13T17:43:51.178Z`（严格递增、33 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 1 包后
+  `wrangler deploy`（`infra/cloudflare/directory`）上线：`Uploaded kepcup-directory`、
+  `dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker version
+  `0d765500-a368-4506-a5c1-85ca71befc29`。线上索引与 `.sig` 拉回与签名产物逐字节
+  一致、`--verify` 通过；**33 个包从 `pkg.kepcup.com` 全量拉回逐一 sha256 / 大小复核
+  通过**。
+- 可见性：0.6.19 客户端可在市场看到并安装 0.4.1；0.6.18 及更早客户端在索引层过滤
+  本条目。待发布批次（dashscope / volcengine-ark / mcp-feishu / reference-media /
+  ssh-ops）未纳入。

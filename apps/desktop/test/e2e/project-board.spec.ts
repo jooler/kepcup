@@ -329,6 +329,8 @@ test('project board: columns, cards, dialog, drag, layout, draft, narrow width',
     await page.reload();
     await waitReady(page);
     await openBoard(page);
+    // 看板分栏在 attach 后异步加载；视图可见时分栏可能还没渲染，先等数量到位再比较顺序。
+    await expect(columns(page)).toHaveCount(columnOrder.length, { timeout: 15_000 });
     expect(await columnIds(page)).toEqual(columnOrder);
     expect(await cardIds(columnTitled(page, '已完成'))).toEqual(cardOrder);
 

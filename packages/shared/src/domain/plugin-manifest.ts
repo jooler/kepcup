@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MCP_TOOLS_PER_SERVER_OVERRIDE_MAX } from '../constants.js';
 import { connectorNameSchema } from './connector-catalog.js';
 import { imMediaKindSchema, imSetupSchema, imTransportSchema } from './im.js';
 import { MCP_HEADER_SCHEMES } from './mcp-header.js';
@@ -546,31 +547,99 @@ const pluginMcpNameSchema = z.string().max(100);
 const PLUGIN_MCP_HEADER_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
 
 /**
+ * 固定值 header 不得用于凭据（值在公开清单里）。凭据类 header 必须走 `key` + secrets。
+ */
+const PLUGIN_MCP_FIXED_HEADER_CREDENTIAL_NAMES = new Set([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'set-cookie',
+  'x-api-key',
+  'api-key',
+  'x-auth-token',
+  'x-access-token',
+]);
+
+/**
  * One locked header of an http MCP template (P4-M2): `name` is the wire header, `key`
  * is the instance field supplying its value (defaults to the lower-cased header name).
  * The value itself never lives in the manifest — the materializer writes it to secrets.
+ *
+ * `value` (2026-12) is the exception: a FIXED header. It declares the wire value in the
+ * manifest, generates no instance field, and is sent on every request. It is public, so
+ * it must never carry a credential — it exists for capability switches (for example a
+ * server-side "expose all package APIs" header). Mutually exclusive with `key` (a form
+ * field), `scheme` (credential normalisation) and the field-only `title` / `description`
+ * overrides; `required: false` is rejected because a fixed header cannot be blank.
  */
-export const pluginMcpHeaderTemplateSchema = z.strictObject({
-  name: z.string().regex(PLUGIN_MCP_HEADER_NAME_PATTERN, {
-    message: 'invalid HTTP header name',
-  }),
-  key: z.string().regex(PLUGIN_FIELD_KEY_PATTERN).optional(),
-  /**
-   * 凭据方案（可选）：声明后该 header 的值按方案归一化——保存时 strip 前缀只存裸凭据，
-   * 发送时按需补前缀（见 `mcp-header.ts`）。未声明的 header 值原样透传，所以这条规则
-   * 不会波及通用 MCP / 其他 header / API key 类 secret。
-   */
-  scheme: z.enum(MCP_HEADER_SCHEMES).optional(),
-  /**
-   * 默认 true。false = 实例表单非必填：首次保存留空时不写 secret、请求不发送该 header；
-   * 编辑时留空沿用已存值（实例更新「缺省 = 保留」的通用语义）。
-   */
-  required: z.boolean().default(true),
-  /** 表单标题覆盖（缺省用 header 名）。用户可见文案，遵守 §8 禁词。 */
-  title: z.string().min(1).max(200).optional(),
-  /** 表单说明覆盖（缺省按 scheme 生成）。用户可见文案。 */
-  description: z.string().max(2000).optional(),
-});
+export const pluginMcpHeaderTemplateSchema = z
+  .strictObject({
+    name: z.string().regex(PLUGIN_MCP_HEADER_NAME_PATTERN, {
+      message: 'invalid HTTP header name',
+    }),
+    key: z.string().regex(PLUGIN_FIELD_KEY_PATTERN).optional(),
+    /**
+     * 凭据方案（可选）：声明后该 header 的值按方案归一化——保存时 strip 前缀只存裸凭据，
+     * 发送时按需补前缀（见 `mcp-header.ts`）。未声明的 header 值原样透传，所以这条规则
+     * 不会波及通用 MCP / 其他 header / API key 类 secret。
+     */
+    scheme: z.enum(MCP_HEADER_SCHEMES).optional(),
+    /**
+     * 固定值 header（可选，2026-12）：声明后**不生成实例表单字段**，实例请求恒定携带该值。
+     * 值写在公开清单里，只能放非敏感的能力开关，绝不能放凭据。
+     */
+    value: z
+      .string()
+      .min(1)
+      .max(2000)
+      .refine((value) => value.trim() === value, {
+        message: 'value must not have leading/trailing whitespace',
+      })
+      .refine((value) => !/[\r\n]/.test(value), {
+        message: 'value must not contain line breaks',
+      })
+      .refine((value) => !value.startsWith('secret:'), {
+        message: 'value must not look like a secret placeholder',
+      })
+      .refine((value) => /^[\t\x20-\x7e]+$/.test(value), {
+        message: 'value must be printable ASCII (TAB allowed)',
+      })
+      .optional(),
+    /**
+     * 默认 true。false = 实例表单非必填：首次保存留空时不写 secret、请求不发送该 header；
+     * 编辑时留空沿用已存值（实例更新「缺省 = 保留」的通用语义）。
+     */
+    required: z.boolean().default(true),
+    /** 表单标题覆盖（缺省用 header 名）。用户可见文案，遵守 §8 禁词。 */
+    title: z.string().min(1).max(200).optional(),
+    /** 表单说明覆盖（缺省按 scheme 生成）。用户可见文案。 */
+    description: z.string().max(2000).optional(),
+  })
+  .superRefine((header, ctx) => {
+    if (header.value === undefined) return;
+    const fail = (
+      field: 'value' | 'key' | 'scheme' | 'required' | 'title' | 'description',
+      message: string,
+    ) => ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message });
+    if (PLUGIN_MCP_FIXED_HEADER_CREDENTIAL_NAMES.has(header.name.toLowerCase())) {
+      fail('value', '固定值 header 不能用于凭据类 header（请改用 key + secrets）');
+    }
+    if (header.key !== undefined) {
+      fail('key', '固定值 header 不能同时声明 key（不会生成实例表单字段）');
+    }
+    if (header.scheme !== undefined) {
+      fail('scheme', '固定值 header 不能声明凭据方案（值不是用户凭据）');
+    }
+    if (header.required === false) {
+      fail('required', '固定值 header 恒定发送，不能设为非必填');
+    }
+    if (header.title !== undefined) {
+      fail('title', '固定值 header 不生成实例表单字段，title 无意义');
+    }
+    if (header.description !== undefined) {
+      fail('description', '固定值 header 不生成实例表单字段，description 无意义');
+    }
+  });
 export type PluginMcpHeaderTemplate = z.infer<typeof pluginMcpHeaderTemplateSchema>;
 
 /** 清单里某个 http 模板声明的 header（按名字，大小写不敏感）；未声明时 undefined。 */
@@ -582,7 +651,11 @@ export function mcpHeaderTemplateOf(
   return contribution?.headers?.find((header) => header.name.toLowerCase() === wanted);
 }
 
-/** The instance field key a header template feeds when the manifest omits an explicit one. */
+/**
+ * The instance field key a header template feeds when the manifest omits an explicit one.
+ * Fixed-value headers ({@link pluginMcpHeaderTemplateSchema} `value`) have no form field;
+ * callers skip them before asking (the fallback name is only kept for tolerant callers).
+ */
 export function mcpHeaderFieldKey(header: PluginMcpHeaderTemplate): string {
   return header.key ?? header.name.toLowerCase();
 }
@@ -673,6 +746,12 @@ export const pluginMcpContributionSchema = z.discriminatedUnion('kind', [
     auth: z.enum(['none', 'headers']).default('none'),
     headers: z.array(pluginMcpHeaderTemplateSchema).max(8).optional(),
     /**
+     * 该模版落地的服务器工具数上限覆盖（2026-12）：缺省沿用宿主 64；官方大型集成可放宽到
+     * 硬顶 {@link MCP_TOOLS_PER_SERVER_OVERRIDE_MAX}。只影响 `tools/list` 截断，不改权限。
+     * 落在 `McpServer.maxTools`（受管字段，用户不可编辑）。
+     */
+    maxTools: z.number().int().min(1).max(MCP_TOOLS_PER_SERVER_OVERRIDE_MAX).optional(),
+    /**
      * Generic-template only: when the URL itself carries the credential (e.g. a
      * per-user key embedded in the endpoint), mark the built-in `url` instance field
      * sensitive so it lands in secrets instead of `config_json`.
@@ -700,6 +779,7 @@ type PluginMcpHttpTemplateShape = {
   url: string;
   auth: 'none' | 'headers';
   headers?: PluginMcpHeaderTemplate[];
+  maxTools?: number;
   urlSensitive?: boolean;
   instanceFields?: PluginField[];
 };
@@ -749,15 +829,18 @@ function refineMcpHttpTemplate(
   // so a duplicate declaration is a manifest bug even with distinct field keys.
   const seenNames = new Set<string>();
   headers.forEach((header, index) => {
-    const key = mcpHeaderFieldKey(header);
-    if (seen.has(key)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['headers', index],
-        message: `header 字段键与内置字段或其它 header 冲突：${key}`,
-      });
+    // Fixed-value headers generate no instance field, so they take no field key.
+    if (header.value === undefined) {
+      const key = mcpHeaderFieldKey(header);
+      if (seen.has(key)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['headers', index],
+          message: `header 字段键与内置字段或其它 header 冲突：${key}`,
+        });
+      }
+      seen.add(key);
     }
-    seen.add(key);
     const name = header.name.toLowerCase();
     if (seenNames.has(name)) {
       ctx.addIssue({
@@ -1339,6 +1422,17 @@ export const pluginManifestSchema = z
           code: 'custom',
           path: ['contributions', 'mcp'],
           message: "url 留空表示通用模版，必须同时声明 instances: ['mcp']",
+        });
+      }
+      if (
+        manifest.contributions.mcp.some(
+          (entry) => entry.kind === 'http' && (entry.headers ?? []).length > 0,
+        )
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['contributions', 'mcp'],
+          message: "headers 只能与 instances: ['mcp'] 的实例模版一起声明（固定 http 贡献不发送 headers）",
         });
       }
       if (

@@ -186,6 +186,13 @@ export const pluginConsentMcpSchema = z.discriminatedUnion('kind', [
     displayName: z.string(),
     url: z.string(),
     host: z.string(),
+    /**
+     * 插件清单声明的每服务器工具数上限覆盖（缺省不写 = 宿主默认 64）。同意卡据此
+     * 展示工具面大小，权限 diff 用 `mcp-http-cap:` 令牌触发重新同意。
+     */
+    maxTools: z.number().int().min(1).optional(),
+    /** 固定值 header 的名字（值不展示；用 `mcp-http-header:` 令牌参与权限 diff）。 */
+    fixedHeaders: z.array(z.string()).optional(),
   }),
 ]);
 export type PluginConsentMcp = z.infer<typeof pluginConsentMcpSchema>;

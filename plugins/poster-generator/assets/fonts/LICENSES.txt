@@ -1,0 +1,120 @@
+内置字体授权与归属
+==================
+
+本项目内置字体均为 SIL Open Font License 1.1（OFL-1.1），允许商用、嵌入与再分发。
+完整许可文本见同目录 OFL.txt；在线版本：https://openfontlicense.org/open-font-license-official-text/
+
+- Noto Sans SC（思源黑体） id=noto-sans-sc
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name Source Han Sans
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/noto-sans-sc@5.3.1/400.css , https://fastly.jsdelivr.net/npm/@fontsource/noto-sans-sc@5.3.1/500.css , https://fastly.jsdelivr.net/npm/@fontsource/noto-sans-sc@5.3.1/700.css , https://fastly.jsdelivr.net/npm/@fontsource/noto-sans-sc@5.3.1/900.css
+
+- Noto Serif SC（思源宋体） id=noto-serif-sc
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2017 Adobe (http://www.adobe.com/), with Reserved Font Name Source Han Serif
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/noto-serif-sc@5.2.8/400.css , https://fastly.jsdelivr.net/npm/@fontsource/noto-serif-sc@5.2.8/700.css
+
+- LXGW WenKai（霞鹜文楷） id=lxgw-wenkai
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2020-2024 LXGW (https://github.com/lxgw/LxgwWenKai)
+  Source: https://fastly.jsdelivr.net/npm/@chinese-fonts/lxgwwenkai@3.0.0/dist/LXGWWenKai-Regular/result.css
+
+- Smiley Sans（得意黑） id=smiley-sans
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright © 2022–2024 atelierAnchor. All rights reserved.
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/smiley-sans@5.2.2/index.css
+
+- ZCOOL KuaiLe（站酷快乐体） id=zcool-kuaile
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2018 The ZCOOL KuaiLe Project Authors (https://github.com/googlefonts/zcool-kuaile)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/zcool-kuaile@5.2.8/400.css
+
+- ZCOOL QingKe HuangYou（站酷庆科黄油体） id=zcool-qingke-huangyou
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2018 The ZCOOL QingKe HuangYou Project Authors (https://github.com/googlefonts/zcool-qingke-huangyou)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/zcool-qingke-huangyou@5.2.8/400.css
+
+- ZCOOL XiaoWei（站酷小薇体） id=zcool-xiaowei
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2018 The ZCOOL XiaoWei Project Authors (https://github.com/googlefonts/xiaowei)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/zcool-xiaowei@5.2.8/400.css
+
+- Ma Shan Zheng（马善政毛笔楷书） id=ma-shan-zheng
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2018 The MaShanZheng Project Authors (https://github.com/googlefonts/mashanzheng)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/ma-shan-zheng@5.2.8/400.css
+
+- Liu Jian Mao Cao（柳建毛草） id=liu-jian-mao-cao
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2018 The Liu Jian Mao Cao Project Authors (https://github.com/googlefonts/liujianmaocao)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/liu-jian-mao-cao@5.2.8/400.css
+
+- Long Cang（龙藏体） id=long-cang
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2018 The LongCang Project Authors (https://github.com/googlefonts/longcang)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/long-cang@5.2.8/400.css
+
+- Zhi Mang Xing（志莽行书） id=zhi-mang-xing
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2018 The ZhiMangXing Project Authors (https://github.com/googlefonts/zhimangxing)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/zhi-mang-xing@5.2.8/400.css
+
+- Chiron Hei HK（昭源黑体） id=chiron-hei-hk
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2025 The Chiron Hei HK Project Authors (https://github.com/chiron-fonts/chiron-hei-hk)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/chiron-hei-hk@5.3.3/400.css , https://fastly.jsdelivr.net/npm/@fontsource/chiron-hei-hk@5.3.3/700.css , https://fastly.jsdelivr.net/npm/@fontsource/chiron-hei-hk@5.3.3/900.css
+
+- Huninn（粉圆体） id=huninn
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2025 The Huninn Project Authors (https://github.com/justfont/Huninn)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/huninn@5.3.2/400.css
+
+- Iansui（芫荽体） id=iansui
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2025 The Iansui Project Authors (https://github.com/ButTaiwan/iansui)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/iansui@5.3.2/400.css
+
+- Noto Serif TC（思源宋体（繁体）） id=noto-serif-tc
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2017 Adobe (http://www.adobe.com/), with Reserved Font Name Source Han Serif
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/noto-serif-tc@5.3.2/400.css , https://fastly.jsdelivr.net/npm/@fontsource/noto-serif-tc@5.3.2/700.css
+
+- Bebas Neue（Bebas Neue 窄体大写） id=bebas-neue
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2019 The Bebas Neue Project Authors (https://github.com/dharmatype/Bebas-Neue)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/bebas-neue@5.3.1/400.css
+
+- Anton（Anton 超粗窄体） id=anton
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2020 The Anton Project Authors (https://github.com/googlefonts/AntonFont.git)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/anton@5.3.1/400.css
+
+- Archivo Black（Archivo Black 粗黑） id=archivo-black
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2017 The Archivo Black Project Authors (https://github.com/Omnibus-Type/ArchivoBlack)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/archivo-black@5.3.1/400.css
+
+- Oswald（Oswald 窄体） id=oswald
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2016 The Oswald Project Authors (https://github.com/googlefonts/OswaldFont)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/oswald@5.3.1/400.css , https://fastly.jsdelivr.net/npm/@fontsource/oswald@5.3.1/600.css
+
+- Playfair Display（Playfair 高对比衬线） id=playfair-display
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2017 The Playfair Display Project Authors (https://github.com/clauseggers/Playfair-Display)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/playfair-display@5.3.1/400.css , https://fastly.jsdelivr.net/npm/@fontsource/playfair-display@5.3.1/700.css
+
+- Space Grotesk（Space Grotesk 几何黑） id=space-grotesk
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/space-grotesk@5.3.1/400.css , https://fastly.jsdelivr.net/npm/@fontsource/space-grotesk@5.3.1/500.css , https://fastly.jsdelivr.net/npm/@fontsource/space-grotesk@5.3.1/700.css
+
+- Inter（Inter 现代无衬线） id=inter
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/inter@5.3.1/400.css , https://fastly.jsdelivr.net/npm/@fontsource/inter@5.3.1/600.css , https://fastly.jsdelivr.net/npm/@fontsource/inter@5.3.1/800.css
+
+- Caveat（Caveat 手写） id=caveat
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/caveat@5.3.1/400.css , https://fastly.jsdelivr.net/npm/@fontsource/caveat@5.3.1/700.css
