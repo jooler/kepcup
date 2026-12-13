@@ -363,7 +363,7 @@ cd infra/cloudflare/directory && npx wrangler deploy
 - 可见性说明：0.6.10 尚未公开发布，本条目在 0.6.9 客户端不可见（索引层按 engines 过滤，
   设计行为）；0.6.10 发布后自动可见。
 
-### NocoBase 1.1.0 迭代（未发布，2026-12-13）
+### NocoBase 1.1.0 迭代（1 个，2026-12-13 发布）
 
 - `mcp-nocobase` 1.0.0 → **1.1.0**：移除实例表单里的「系统管理能力（可选）」字段。插件清单
   改为固定值 header `x-mcp-packages: @*`，每个实例恒定请求 NocoBase 核心接口与**所有带作用域
@@ -377,6 +377,15 @@ cd infra/cloudflare/directory && npx wrangler deploy
   `plugin.mcp-header-fixed` / `plugin.mcp-max-tools` info。`engines.kepcup` 抬到
   `>=0.6.19`（v0.6.17 / v0.6.18 已发布且不含新字段；发布顺序必须是先发宿主，再发插件），
   `RELEASE-GUIDE.md` §1 门槛表已补对应行。
+- **发布取证**：发布集仍为 33 条——线上 33 条中仅 `mcp-nocobase` 替换为 1.1.0，其余 32 包
+  直接收录线上字节（零重传）；新对象 `30ab07ee…`（9,793 B）。签名索引
+  `generatedAt=2026-12-13T17:56:50.795Z`（严格递增、33 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 1 包后
+  `wrangler deploy`（`kepcup-directory` / `dl.kepcup.com` / 2 of 2 assets），Worker version
+  `7521e635-84f7-440e-9e2b-304d1190271e`。线上索引与 `.sig` 拉回逐字节一致、`--verify`
+  通过；**33 个包从 `pkg.kepcup.com` 全量拉回逐一 sha256 / 大小复核通过**。
+- **可见性说明**：`engines.kepcup >=0.6.19`，已发布的 ≤0.6.18 客户端在索引层过滤本条目
+  （设计行为）；0.6.19 发布后自动可见。
 
 ### 实研派投稿上架（1 个，2026-12-08 发布）
 
