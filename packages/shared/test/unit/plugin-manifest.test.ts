@@ -788,7 +788,7 @@ describe('mcp http template (P4-M2)', () => {
       required: true,
     });
     // 固定值 header 不生成实例字段：字段键只看可填 header。
-    expect(mcpHeaderFieldKey(entry.headers?.[0]!)).toBe('token');
+    expect(mcpHeaderFieldKey(entry.headers![0])).toBe('token');
 
     // 固定值 header 不参与实例字段键去重（它没有字段）。
     expect(

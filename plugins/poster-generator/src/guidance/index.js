@@ -8,7 +8,7 @@ import {
   directionMarkdown,
 } from './directions.js';
 import { SIZE_PRESETS, sizeBrief, sizeIndexMarkdown } from './sizes.js';
-import { fontCatalogCompact, fontCatalogText, fontIndexMarkdown } from './fonts.js';
+import { fontCatalogCompact, fontIndexMarkdown } from './fonts.js';
 import { dslGuide, SYSTEM_SPEC } from './dsl.js';
 import { REVIEW_GUIDE } from './review.js';
 

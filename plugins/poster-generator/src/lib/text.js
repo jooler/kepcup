@@ -12,7 +12,10 @@ export function clampText(value, max) {
 export function slugify(value, fallback = 'poster') {
   const raw = text(value).trim();
   const cleaned = raw
-    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/./gsu, (ch) => {
+      const code = ch.codePointAt(0);
+      return code <= 0x1f || code === 0x7f ? '' : ch;
+    })
     .replace(/[\\/:*?"<>|]+/g, '')
     .replace(/\s+/g, '-')
     .replace(/-+/g, '-')

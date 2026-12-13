@@ -102,7 +102,7 @@ for (const font of BUILTIN_FONTS) {
   try {
     ok = statSync(index).isFile();
   } catch {
-    ok = false;
+    // 缺少 index.css：保持初始的 ok = false
   }
   if (!ok) {
     missing.push(`${font.id}/${font.version}/index.css`);

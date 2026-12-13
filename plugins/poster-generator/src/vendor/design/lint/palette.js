@@ -47,7 +47,7 @@ function gradientStops(value) {
   const out = [];
   const re = /(repeating-)?(linear|radial|conic)-gradient\(/gi;
   let m;
-  while (m = re.exec(value)) {
+  while ((m = re.exec(value))) {
     const kind = m[2].toLowerCase();
     let depth = 0;
     let end = -1;
@@ -100,7 +100,7 @@ function rgbToHsl({ r, g, b }) {
   if (max === min) return { h: 0, s: 0, l };
   const d = max - min;
   const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-  let h = 0;
+  let h;
   if (max === rn) h = (gn - bn) / d * 60;
   else if (max === gn) h = (2 + (bn - rn) / d) * 60;
   else h = (4 + (rn - gn) / d) * 60;
