@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   BOT_HOME_ENTRY_LIST_MAX,
+  MCP_TOOLS_PER_SERVER_OVERRIDE_MAX,
   SSH_COMMAND_MAX_CHARS,
   SSH_EXEC_MAX_TIMEOUT_MS,
   SSH_MAX_JUMP_DEPTH,
@@ -934,6 +935,13 @@ const mcpServerObjectSchema = z.object({
    * 配置保留（设置页标灰）。
    */
   toolPolicies: z.record(z.string(), mcpToolPolicySchema).optional(),
+  /**
+   * 每服务器工具数上限覆盖（2026-12）：缺省 `MCP_TOOLS_PER_SERVER_MAX`(64)。插件来源的
+   * server 由清单 `contributions.mcp[].maxTools` 写入（`PLUGIN_SERVER_PROTECTED_FIELDS`）；
+   * 用户手建 server 没有 UI 入口，但 RPC 写入同一 schema。硬顶
+   * `MCP_TOOLS_PER_SERVER_OVERRIDE_MAX`。只影响列表截断，不影响权限 / 审批。
+   */
+  maxTools: z.number().int().min(1).max(MCP_TOOLS_PER_SERVER_OVERRIDE_MAX).optional(),
   /**
    * 认证方式（D73）。缺省 / 非法值按同级 `headers` 推断（有 headers → `headers`，
    * 否则 `none`），所以存量数据无需迁移；`oauth` 仅允许 `transport === 'http'`。

@@ -205,12 +205,17 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
         } catch {
           // '' (generic template) or a schema-invalid URL: keep the raw string.
         }
+        const fixedHeaders = (contribution.headers ?? [])
+          .filter((header) => header.value !== undefined)
+          .map((header) => header.name);
         items.push({
           kind: 'http',
           id: contribution.id,
           displayName,
           url: contribution.url,
           host,
+          ...(contribution.maxTools !== undefined ? { maxTools: contribution.maxTools } : {}),
+          ...(fixedHeaders.length > 0 ? { fixedHeaders } : {}),
         });
       }
     }
@@ -555,6 +560,7 @@ export class McpProjector implements PluginProjector<PluginConsentMcp> {
       enabled: keep?.enabled ?? true,
       autoApprove: false,
       auth: 'none',
+      ...(contribution.maxTools !== undefined ? { maxTools: contribution.maxTools } : {}),
       source: {
         kind: 'plugin',
         pluginId: ctx.plugin.id,

@@ -524,7 +524,7 @@ schema 写全**（`kepcup-app validate` 用同一 schema 检查，缺字段报 `
   | `url` **留空 `""`** | 通用模版（自填端点） | 上述 + `url` 必填实例字段（`urlSensitive: true` 时 URL 本身按敏感处理） |
 
   - `auth: 'headers'` 必须至少声明一个
-    `headers: [{ name, key?, scheme?, required?, title?, description? }]`（≤8 个；`key`
+    `headers: [{ name, key?, scheme?, value?, required?, title?, description? }]`（≤8 个；`key`
     是提供该 header 值的实例字段键，缺省 = header 名小写）；`auth: 'none'` 不得声明 headers。
     header **名称大小写不敏感唯一**：`Authorization` 与 `authorization` 同时声明会被 schema
     拒绝（同一根 wire header 只允许一个来源；旧清单若有这种写法，升级后需先合并）。
@@ -569,7 +569,26 @@ schema 写全**（`kepcup-app validate` 用同一 schema 检查，缺字段报 `
     - **更新限制**：可选 header 一旦保存过值，编辑实例时留空表示「保留已存值」（缺省 =
       保留存值是实例更新的通用语义）；要移除该值只能删除实例后重新添加。插件 README
       需要写明这一点。
-  - **内置实例字段键**（`instanceFields` 不得重名）：`label` / `url` / 各 header 的
+  - **固定值 header（2026-12）**：
+    - 声明 `value` 时该 header **不生成实例表单字段**，清单里的值在每次请求中恒定携带；
+      与 `key` / `scheme` / `required: false` / `title` / `description` 互斥（schema 拒绝）。
+    - 值写在**公开清单**里，只能用于能力开关（例如让服务端暴露全部插件接口的
+      `x-mcp-packages: "@*"`），**绝不能放凭据**：schema 拒绝已知凭据 header 名
+      （`Authorization` / `Cookie` / `X-Api-Key` 等），值只允许可打印 ASCII + TAB，且不得以
+      `secret:` 开头。凭据类 header 继续用 `key` + secrets。
+    - 只对实例模版（`instances: ['mcp']`）生效；非模版的固定 http 贡献声明 `headers` 会被
+      schema **直接拒绝**（宿主不发送它们）。
+    - 校验器对声明给一条 `plugin.mcp-header-fixed` 提示；报告只含 header 名与值长度，不回显值。
+  - **工具数上限覆盖 `maxTools`（2026-12）**：宿主默认每个 server 只注册前
+    `MCP_TOOLS_PER_SERVER_MAX`（64）个工具；官方大型集成可在 http 贡献声明
+    `maxTools`（1..`MCP_TOOLS_PER_SERVER_OVERRIDE_MAX`=1024）放宽，值落在受管的
+    `McpServer.maxTools`（用户不可编辑，随同意卡展示并参与权限 diff）。**超过上限的工具会被
+    `tools.slice(0, cap)` 直接丢弃、不可用**，不是 deferred；已注册的大工具面在任务面由
+    codemode 的 deferred / tool_search 按需检索（建议保持 codemode 开启），对话轮由
+    capability_search 检索。仅 http 贡献可声明（mcpb 模板没有该字段）；硬顶限制滥用，
+    非 verified 插件也会在同意卡展示上限并触发权限 diff。校验器对声明给一条
+    `plugin.mcp-max-tools` 提示。
+  - **内置实例字段键**（`instanceFields` 不得重名）：`label` / `url` / 各可填 header 的
     `key`。
   - 实例 server id = `plg_` + sha256(`{pluginId}#{instanceId}`) 前 12 位；实例删除 =
     server、header secrets 一起清场。**用户看到**：插件卡「管理」= 实例列表 +
@@ -580,15 +599,15 @@ schema 写全**（`kepcup-app validate` 用同一 schema 检查，缺字段报 `
 契约**：更新时改 `mcp[].id` 等于换了一个 server。
 
 **受管字段（`PLUGIN_MANAGED`）**：插件 server（含实例来源）的 `transport` / `command` /
-`args` / `env` / `url` / `headers` / `auth` / `source` / `tier` 只能由插件生命周期改写；
-用户在 MCP 设置里直改这些字段会被拒绝（`name` / `enabled` / `autoApprove` / `toolPolicies` /
+`args` / `env` / `url` / `headers` / `auth` / `maxTools` / `source` / `tier` 只能由插件生命周期
+改写；用户在 MCP 设置里直改这些字段会被拒绝（`name` / `enabled` / `autoApprove` / `toolPolicies` /
 `description` 可自由改）。退出方式：贡献 server = 卸载 / 停用插件；实例 server =
 在插件卡更新 / 删除实例。
 
 **用户看到**：同意卡展示启动命令、运行时可用性、sha256、必填 `user_config`（mcpb）、
-远端主机（固定 http）或供给规范（模版）；扩展中心插件卡「管理 · 工具」只列**该插件**的
-server / 实例；工具的审批 / 风险 / 锁定语义与手装 server 完全一致（插件化只影响可见性与
-生命周期）。
+远端主机（固定 http）或供给规范（模版），以及 http 贡献的 `maxTools` 覆盖与固定 header 名；
+扩展中心插件卡「管理 · 工具」只列**该插件**的 server / 实例；工具的审批 / 风险 / 锁定语义与
+手装 server 完全一致（插件化只影响可见性与生命周期）。
 
 ### 4.4 邮件（mail）
 
@@ -1051,7 +1070,9 @@ homepage / engines）、`plugin.readme`（缺包根 README.md）、`plugin.icon`
 （公网 https 确认）、`plugin.im-transport`（transport / 建号方式确认）、
 `plugin.mcp-header-scheme`（header 凭据方案声明提示，§4.3）、
 `plugin.mcp-header-optional`（实例模版可选 header 行为提示：首次保存留空不发、编辑留空
-保留已存值，§4.3）。
+保留已存值，§4.3）、`plugin.mcp-header-fixed`（实例模版固定值 header 提示：无表单字段、
+恒定发送、值公开不放凭据，§4.3）、`plugin.mcp-max-tools`（http 贡献放宽每服务器工具数
+上限的提示，§4.3）。
 
 `--json` 校验报告（`mode: "plugin"`、`schemaVersion: 1`）适合 CI；同一实现也是安装管线的
 校验层。宿主侧开发的检查项锚点见

@@ -216,6 +216,12 @@ export const MCP_CONNECT_TIMEOUT_MS = 15_000;
 /** Per-server tool cap (防失控工具面；与模型侧 64 字符工具名上限对齐的整数). */
 export const MCP_TOOLS_PER_SERVER_MAX = 64;
 /**
+ * 插件清单 `contributions.mcp[].maxTools` 的硬顶：官方大型集成（如 NocoBase 全量插件
+ * 接口）可在插件来源的 server 上放宽每服务器工具数上限，但不得无限放大工具面。
+ * `McpServer.maxTools` 只在缺省 64 之外做覆盖，不影响任何权限判断。
+ */
+export const MCP_TOOLS_PER_SERVER_OVERRIDE_MAX = 1024;
+/**
  * 连接应用工具名（`app_{slug}_{tool}`）长度上限（D73，design 29 §7）：外部智能体经宿主桥看到
  * `mcp__kepcup__{name}`（再留 13 字符），部分厂商工具名上限 64。
  */

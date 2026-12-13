@@ -45,6 +45,8 @@ ls packages/app-validator/dist/cli.js
 | `instances: ['mcp']` + `mcpb` 实例模版（`instanceFields` 镜像 `user_config`，按账号本地 stdio） | `>=0.6.8` | mcp-aliyun-ops 0.2.0 |
 | `pluginFieldSchema` 的 `options` / `maxLength` / `multiline` 表单约束（D152） | `>=0.7.0` | ssh-ops |
 | `contributions.mcp[].headers[].required` / `title` / `description`（可选 header + 表单文案覆盖） | `>=0.6.10` | mcp-nocobase 1.0.0 |
+| `contributions.mcp[].headers[].value`（固定值 header：无表单字段、恒定发送） | `>=0.6.19` | mcp-nocobase 1.1.0 |
+| `contributions.mcp[].maxTools`（每服务器工具数上限覆盖，硬顶 1024） | `>=0.6.19` | mcp-nocobase 1.1.0 |
 | 邮件 D144 描述能力（已读 / 标签 / 移动 / 草稿 / 文件夹） | `>=0.5.12` | mail-* 1.2.0 |
 | `contributions.capabilityModels` / `runtime` 段 | `>=0.5.14` | dashscope、dashscope-t2i |
 | `config.fields[].masked` / `env`（凭据注入 + 掩码回显） | `>=0.6.5` | skill-mineru-api 1.0.9 |

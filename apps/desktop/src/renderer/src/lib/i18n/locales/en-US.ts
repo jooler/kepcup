@@ -2359,6 +2359,8 @@ export const enUS = {
   'plugins.consent.mcpbTemplateHint':
     'Credentials are added after install: open the plugin’s Manage page and add one account per credential set. Each account can be assigned to different Bots.',
   'plugins.consent.mcpHttp': 'Remote service · {host}',
+  'plugins.consent.mcpHttpToolCap': 'Tool cap {cap}',
+  'plugins.consent.mcpHttpFixedHeaders': 'Fixed headers: {headers}',
   'plugins.consent.runtimeMissing': 'No {runtime} runtime detected — install it to continue',
   'plugins.consent.runtimeDownload': 'Download {runtime}',
   'plugins.consent.configTitle': 'Configuration',

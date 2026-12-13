@@ -229,6 +229,18 @@ export class ToolLockService {
         } else if (approved === hash && approvedDefinition === null) {
           approvedDefinition = definition;
         }
+        // 大工具面（maxTools 覆盖）在每次 refresh 都会走到这里；内容完全未变时跳过
+        // upsert，避免每次调用工具都产生 N 次无意义写入。
+        if (
+          previous !== undefined &&
+          previous.current_hash === hash &&
+          previous.approved_hash === approved &&
+          previous.risk === risk &&
+          previous.definition_json === definition &&
+          previous.approved_definition_json === approvedDefinition
+        ) {
+          continue;
+        }
         if (previous === undefined || previous.current_hash !== hash) result.changed = true;
         await upsert.run(connectionId, name, approved, hash, risk, definition, approvedDefinition);
       }

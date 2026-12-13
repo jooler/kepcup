@@ -275,6 +275,14 @@ export function mcpToolName(serverId: string, toolName: string): string {
   return sanitized.slice(0, 64);
 }
 
+/**
+ * 每 server 的 `tools/list` 截断上限：插件清单可覆盖（`McpServer.maxTools`，schema
+ * 保证 1..1024），缺省仍是 64。所有列工具路径（含 `mcp.test` 草稿）共用这一个口径。
+ */
+function toolCapOf(server: McpServer): number {
+  return server.maxTools ?? MCP_TOOLS_PER_SERVER_MAX;
+}
+
 export class McpService {
   readonly #deps: McpServiceDeps;
   readonly #connections = new Map<string, ConnectionState>();
@@ -494,7 +502,11 @@ export class McpService {
     const client = new McpClient({ name: 'kepcup', version: '0.0.0' });
     try {
       await this.#connectClient(client, server, secretValues);
-      const tools = await client.listTools({ timeoutMs: MCP_CONNECT_TIMEOUT_MS });
+      // 与 listTools 同一截断口径：测试 / 批准看到的工具面 = 实例最终注册的工具面。
+      const tools = (await client.listTools({ timeoutMs: MCP_CONNECT_TIMEOUT_MS })).slice(
+        0,
+        toolCapOf(server),
+      );
       // 配置修好后解除 failed 停用：下次 loop 内调用按新配置重新计数。
       this.#failures.delete(server.id);
       return {
@@ -560,24 +572,24 @@ export class McpService {
     secretValues?: McpSecretOverrides | undefined,
   ): Promise<string[]> {
     const missing: string[] = [];
-    const check = async (value: string) => {
-      for (const kind of ['env', 'header'] as const) {
-        const prefix = `secret:${kind}:`;
-        if (value.startsWith(prefix)) {
-          const name = value.slice(prefix.length);
-          if (
-            secretValues?.[kind]?.[name] !== undefined ||
-            (await this.#deps.secrets.hasValue(`mcp:${server.id}:${kind}:${name}`))
-          ) {
-            continue;
-          }
-          missing.push(value);
-        }
+    // 按值所在位置只认对应前缀：header 只解析 `secret:header:`，env / args 只解析
+    // `secret:env:`；另一种前缀在这里是普通字面量，不能被误报成缺凭据（否则实例
+    // 表单没有对应字段，用户无法修复）。
+    const check = async (value: string, kind: 'env' | 'header') => {
+      const prefix = `secret:${kind}:`;
+      if (!value.startsWith(prefix)) return;
+      const name = value.slice(prefix.length);
+      if (
+        secretValues?.[kind]?.[name] !== undefined ||
+        (await this.#deps.secrets.hasValue(`mcp:${server.id}:${kind}:${name}`))
+      ) {
+        return;
       }
+      missing.push(value);
     };
-    for (const arg of server.args ?? []) await check(arg);
-    for (const value of Object.values(server.env ?? {})) await check(value);
-    for (const value of Object.values(server.headers ?? {})) await check(value);
+    for (const arg of server.args ?? []) await check(arg, 'env');
+    for (const value of Object.values(server.env ?? {})) await check(value, 'env');
+    for (const value of Object.values(server.headers ?? {})) await check(value, 'header');
     return missing;
   }
 
@@ -618,15 +630,17 @@ export class McpService {
       }
       throw error;
     }
-    state.tools = tools.slice(0, MCP_TOOLS_PER_SERVER_MAX);
+    // 插件模版可声明 `maxTools`（官方大型集成，硬顶见 shared constants）；缺省 64。
+    const cap = toolCapOf(server);
+    state.tools = tools.slice(0, cap);
     state.toolsCachedAt = this.#deps.clock.now();
     this.#rememberAnnotations(server.id, state.tools);
     // Awaited: a resolver that returns before the lock knows the new list
     // would expose tools the user has not reviewed (fail-closed below).
     await this.#registerWithToolLock(server, state.tools);
-    if (tools.length > MCP_TOOLS_PER_SERVER_MAX) {
+    if (tools.length > cap) {
       this.#deps.logger.warn(
-        { serverId: server.id, total: tools.length, cap: MCP_TOOLS_PER_SERVER_MAX },
+        { serverId: server.id, total: tools.length, cap },
         'mcp server tool list truncated',
       );
     }
@@ -700,7 +714,7 @@ export class McpService {
         await this.#connectClient(client, server);
         tools = (await client.listTools({ timeoutMs: MCP_CONNECT_TIMEOUT_MS })).slice(
           0,
-          MCP_TOOLS_PER_SERVER_MAX,
+          toolCapOf(server),
         );
       } finally {
         await client.close().catch(() => {});
@@ -857,7 +871,7 @@ export class McpService {
         await this.#connectClient(client, server);
         tools = (await client.listTools({ timeoutMs: MCP_CONNECT_TIMEOUT_MS })).slice(
           0,
-          MCP_TOOLS_PER_SERVER_MAX,
+          toolCapOf(server),
         );
       } finally {
         await client.close().catch(() => {});

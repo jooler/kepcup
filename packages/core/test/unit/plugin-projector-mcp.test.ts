@@ -379,7 +379,16 @@ describe('McpProjector.project', () => {
       [{ id: 'dbtools' }],
       [{ id: 'docs', url: 'https://mcp.example.com/mcp' }],
     );
-    const ctx = ctxOf(rig, identity('developer'), dir, manifestFile);
+    const manifest = pluginManifestSchema.parse({
+      ...manifestFile,
+      contributions: {
+        ...manifestFile.contributions,
+        mcp: manifestFile.contributions.mcp.map((entry) =>
+          entry.kind === 'http' ? { ...entry, maxTools: 128 } : entry,
+        ),
+      },
+    });
+    const ctx = ctxOf(rig, identity('developer'), dir, manifest);
     ctx.userConfig = { dbtools: { api_key: 'sk-project' } };
     await rig.projector.project(ctx);
 
@@ -405,6 +414,7 @@ describe('McpProjector.project', () => {
       url: 'https://mcp.example.com/mcp',
       auth: 'none',
       enabled: true,
+      maxTools: 128,
       tier: 'developer',
       source: { kind: 'plugin', pluginId: 'io.github.tester/mcp', key: 'docs' },
     });

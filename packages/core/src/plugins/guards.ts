@@ -19,6 +19,7 @@ export const PLUGIN_SERVER_PROTECTED_FIELDS = [
   'url',
   'headers',
   'auth',
+  'maxTools',
   'source',
   'tier',
 ] as const;
@@ -67,6 +68,12 @@ export function assertPluginServersIntact(
     }
     for (const field of PLUGIN_SERVER_PROTECTED_FIELDS) {
       if (!isDeepStrictEqual(before[field], after[field])) {
+        if (field === 'maxTools') {
+          throw new AppError(
+            'PLUGIN_MANAGED',
+            `不能修改插件管理的 MCP 服务器的 maxTools（该字段由插件清单管理）`,
+          );
+        }
         throw new AppError(
           'PLUGIN_MANAGED',
           managedByInstance(before)

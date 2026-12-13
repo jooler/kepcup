@@ -2269,6 +2269,8 @@ export const zhCN = {
   'plugins.consent.mcpbTemplateHint':
     '安装时不填写凭据；保存后在插件「管理」里逐个添加账号，每个账号可单独分配给不同 Bot。',
   'plugins.consent.mcpHttp': '远端服务 · {host}',
+  'plugins.consent.mcpHttpToolCap': '工具上限 {cap}',
+  'plugins.consent.mcpHttpFixedHeaders': '固定请求头：{headers}',
   'plugins.consent.runtimeMissing': '未检测到 {runtime} 运行时，安装后即可继续',
   'plugins.consent.runtimeDownload': '下载 {runtime}',
   'plugins.consent.configTitle': '配置',
