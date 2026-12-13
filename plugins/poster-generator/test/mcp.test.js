@@ -149,7 +149,11 @@ test('MCP tools work with Bot Home and the desktop render bridge', { timeout: 60
     const context = await server.waitFor((m) => m.id === 3);
     assert.equal(context.result.isError, undefined);
     assert.match(context.result.content[0].text, /Electron/);
-    assert.match(context.result.content[0].text, new RegExp(outputDir.replaceAll('/', '\\/')));
+    // 直接比较路径字符串：Windows 路径里的反斜杠放进正则会被当成转义（\U、\A 等）。
+    assert.ok(
+      context.result.content[0].text.includes(outputDir),
+      `poster_context 应包含保存位置 ${outputDir}`,
+    );
 
     server.send({
       jsonrpc: '2.0',
