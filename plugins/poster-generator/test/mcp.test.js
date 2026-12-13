@@ -124,7 +124,7 @@ test('MCP tools work with Bot Home and the desktop render bridge', { timeout: 60
     });
     const init = await server.waitFor((m) => m.id === 1);
     assert.equal(init.result.serverInfo.name, 'poster-generator');
-    assert.equal(init.result.serverInfo.version, '0.4.0');
+    assert.equal(init.result.serverInfo.version, '0.4.1');
     assert.match(init.result.instructions, /bot_home/);
 
     server.send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });

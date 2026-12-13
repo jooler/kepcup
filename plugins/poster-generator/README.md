@@ -39,7 +39,7 @@
 {bot_home}/generator/plugins/poster-generator/
 ```
 
-> 运行环境要求 Node ≥ 22.19；渲染需要 **KepCup 0.6.18+** 的 **render bridge**（见
+> 运行环境要求 Node ≥ 22.19；渲染需要 **KepCup 0.6.19+** 的 **render bridge**（见
 > `apps/desktop/src/main/render-bridge.ts`）。应用与插件都不使用系统浏览器。
 
 ## Bot 怎么用
@@ -166,7 +166,7 @@ class、`<img>`、非白名单字体、字重不支持、仅拉丁字体用于�
 ## 常见问题
 
 **渲染失败：渲染桥不可用**
-确认使用的是 **KepCup 0.6.18+**（包含 render bridge）的桌面端，并且应用正在运行；插件不使用系统 Chrome，所以
+确认使用的是 **KepCup 0.6.19+**（包含 render bridge）的桌面端，并且应用正在运行；插件不使用系统 Chrome，所以
 安装 Chrome / Edge 不会解决问题。刚升级应用时重启一次。
 
 **保存提示无法确定 Bot Home**

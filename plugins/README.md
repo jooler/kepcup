@@ -433,3 +433,28 @@ cd infra/cloudflare/directory && npx wrangler deploy
 - 可见性：0.6.14 客户端可在市场看到 0.2.2 并正常安装；管理界面登录区在包含该宿主能力的
   版本上线后自动出现。待发布批次（dashscope / volcengine-ark / mcp-feishu /
   reference-media / ssh-ops）未纳入。
+
+### 海报生成上架（1 个，2026-12-14 发布）
+
+- 新增 `poster-generator`（**海报生成**）0.4.1、`io.kepcup` 命名空间、tier `verified`：
+  固定 MCPB（无账号 / 无实例字段 / 无 user_config / 无 env）+ `poster-design` 技能。Bot
+  按内置设计指导写 HTML，桌面端内置 Electron 渲染桥用隐藏 `BrowserWindow` + CDP 出图；
+  PNG 与自带字体的 HTML 保存到 `{Bot Home}/generator/plugins/poster-generator`。23 款
+  OFL 字体随 MCPB 打包，渲染与保存均不访问 CDN；尺寸无固定默认、倍率默认 1x、严格模式
+  关闭（对比度 / 安全区只报 warning）。
+- **发布门槛**：渲染桥是 0.6.19 宿主能力（v0.6.17 / v0.6.18 已发布且不含桥），且插件
+  依赖应用内置浏览器而非系统 Chrome；`engines.kepcup` 设为 **`>=0.6.19`**。发布顺序
+  必须是先发宿主 0.6.19，再发插件；更早宿主在索引层过滤本条目（设计行为）。
+- 上架前对拍：线上 32 个既有包**直接从线上 R2 按索引 sha256 拉回**（不重打包，规避
+  工作树产物漂移与漏条目），sha256 / 大小 32/32 逐字节一致，R2 零重传；发布集 =
+  线上 32 + 新包 1 = 33。新对象仅 `poster-generator`（`06ce713c…`，78,802,740 B）。
+- 签名索引 `generatedAt=2026-12-13T17:43:51.178Z`（严格递增、33 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 1 包后
+  `wrangler deploy`（`infra/cloudflare/directory`）上线：`Uploaded kepcup-directory`、
+  `dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker version
+  `0d765500-a368-4506-a5c1-85ca71befc29`。线上索引与 `.sig` 拉回与签名产物逐字节
+  一致、`--verify` 通过；**33 个包从 `pkg.kepcup.com` 全量拉回逐一 sha256 / 大小复核
+  通过**。
+- 可见性：0.6.19 客户端可在市场看到并安装 0.4.1；0.6.18 及更早客户端在索引层过滤
+  本条目。待发布批次（dashscope / volcengine-ark / mcp-feishu / reference-media /
+  ssh-ops）未纳入。
