@@ -14,7 +14,7 @@ import { directionById, directionCandidates, resolveDirection } from './guidance
 import { SIZE_PRESET_IDS, SIZE_PRESETS, sizeFor } from './guidance/sizes.js';
 import { validatePoster } from './lib/poster.js';
 import { buildSavedHtml, fontPackStatus } from './lib/fonts.js';
-import { discoverRenderBridge, renderPoster } from './lib/render.mjs';
+import { RENDER_TIMEOUT_MS, discoverRenderBridge, renderPoster } from './lib/render.mjs';
 import { findPoster, listPosters, readPng, savePoster } from './lib/store.js';
 import { byteLength, clampText, expandHome, text } from './lib/text.js';
 
@@ -416,7 +416,8 @@ async function renderPosterTool(args) {
       width: size.width,
       height: size.height,
       scale,
-      timeoutMs: 50_000,
+      // 与 render.mjs 的默认/上限同一口径（5 分钟）：宁可慢也不要中途判失败。
+      timeoutMs: RENDER_TIMEOUT_MS,
     });
     if (!rendered.ok) {
       return textResult(

@@ -52,6 +52,14 @@ import { toolLockKey } from '../apps/tool-lock.js';
 const MCP_RISK_REFRESH_TIMEOUT_MS = 5_000;
 
 /**
+ * 本机 MCPB 包（独立安装 / 插件内嵌 / 实例模版）的 `callTool` 上限：本机包会做长任务
+ * （如海报渲染要等自带字体加载），60s 会中途判失败。比渲染桥与插件自己的 300s 时限多
+ * 留 30s，让桥能先回「渲染超时」而不是在调用层被掐断。远端 server 仍用
+ * {@link MCP_CALL_TIMEOUT_MS}，避免一个挂住的远端把对话拖到 5 分钟。
+ */
+export const MCP_LOCAL_CALL_TIMEOUT_MS = 330_000;
+
+/**
  * MCP Apps（D73 P3 §7.5）：客户端在 `initialize` 里声明支持 `text/html;profile=mcp-app` 的 UI 资源，
  * 服务端据此才会给工具带上 `_meta.ui.resourceUri`。pi-mcp 的 `ClientCapabilities` 类型还没有
  * `extensions` 字段，但会原样发送。
@@ -281,6 +289,23 @@ export function mcpToolName(serverId: string, toolName: string): string {
  */
 function toolCapOf(server: McpServer): number {
   return server.maxTools ?? MCP_TOOLS_PER_SERVER_MAX;
+}
+
+/**
+ * 单次工具调用的时限：本机 MCPB 包（独立安装 / 插件内嵌 / 实例模版）允许长任务，远端
+ * http / sse 保持 {@link MCP_CALL_TIMEOUT_MS}。判断只看 source：`kind:'mcpb'` 是独立包，
+ * `plugin` / `instance` 带内嵌 `mcpb` 引用的是插件生命周期管理的本机包。
+ */
+export function mcpCallTimeoutMs(server: Pick<McpServer, 'source'>): number {
+  const source = server.source;
+  if (
+    source?.kind === 'mcpb' ||
+    (source?.kind === 'plugin' && source.mcpb !== undefined) ||
+    (source?.kind === 'instance' && source.mcpb !== undefined)
+  ) {
+    return MCP_LOCAL_CALL_TIMEOUT_MS;
+  }
+  return MCP_CALL_TIMEOUT_MS;
 }
 
 export class McpService {
@@ -784,7 +809,7 @@ export class McpService {
     try {
       return await state.client.callTool(toolName, args, {
         signal: options.signal,
-        timeoutMs: MCP_CALL_TIMEOUT_MS,
+        timeoutMs: mcpCallTimeoutMs(server),
       });
     } catch (error) {
       // D73：授权失效 / 需追加权限不是连接故障——不丢连接、不计失败，原样上抛给

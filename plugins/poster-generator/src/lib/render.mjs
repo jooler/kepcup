@@ -19,6 +19,23 @@ export { buildRenderHtml };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Per-render wall clock budget (font wait + screenshot). Five minutes: a large
+ * page with many bundled fonts can be slow on a cold cache, and the caller
+ * (tools.js) prefers waiting over failing the poster mid-generation.
+ *
+ * It is deliberately both the default when the caller omits a timeout and the
+ * cap for a larger request; `tools.js` imports this same value so the plugin
+ * and its tool definition cannot drift.
+ */
+export const RENDER_TIMEOUT_MS = 300_000;
+/**
+ * A deadline below this can only cut a real render mid-flight; finite requests
+ * are clamped up instead of failing. Values that are not finite numbers fall
+ * back to {@link RENDER_TIMEOUT_MS}.
+ */
+const RENDER_TIMEOUT_MIN_MS = 10_000;
+
 function pngSize(buffer) {
   if (
     buffer.length < 24 ||
@@ -225,13 +242,17 @@ async function postRender(bridge, payload, timeoutMs) {
  * @param {number} input.width
  * @param {number} input.height
  * @param {number} [input.scale]
- * @param {number} [input.timeoutMs]
+ * @param {number} [input.timeoutMs] 渲染时限（毫秒），默认 300 秒（5 分钟）；有限数字夹取到 10–300 秒，非数字按默认
  */
 export async function renderPoster(input) {
   const width = input.width;
   const height = input.height;
   const scale = Math.min(3, Math.max(1, Math.round(Number(input.scale) || 1)));
-  const timeoutMs = Math.min(50_000, Math.max(10_000, Number(input.timeoutMs) || 45_000));
+  const requestedTimeout = input.timeoutMs;
+  const timeoutMs =
+    typeof requestedTimeout === 'number' && Number.isFinite(requestedTimeout)
+      ? Math.min(RENDER_TIMEOUT_MS, Math.max(RENDER_TIMEOUT_MIN_MS, Math.round(requestedTimeout)))
+      : RENDER_TIMEOUT_MS;
   const warnings = [];
 
   const bridge = await discoverRenderBridge();
