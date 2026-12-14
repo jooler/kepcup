@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { botOutput, resolveBotHome } from './lib/bot-home.js';
 import {
-  GUIDE_SECTIONS,
   GUIDE_META,
   buildBrief,
   guideIndexMarkdown,
@@ -12,6 +11,7 @@ import {
 } from './guidance/index.js';
 import { directionById, directionCandidates, resolveDirection } from './guidance/directions.js';
 import { SIZE_PRESET_IDS, SIZE_PRESETS, sizeFor } from './guidance/sizes.js';
+import { fontCatalogText } from './guidance/fonts.js';
 import { validatePoster } from './lib/poster.js';
 import { buildSavedHtml, fontPackStatus } from './lib/fonts.js';
 import { RENDER_TIMEOUT_MS, discoverRenderBridge, renderPoster } from './lib/render.mjs';
@@ -157,7 +157,7 @@ export const TOOLS = [
   tool(
     'poster_context',
     '海报生成环境与用法',
-    '读取海报生成环境：Bot Home 输出目录、应用内置 Electron 渲染桥、内置字体包、已保存海报与指导索引。第一次生成前调用一次；不需要登录、API Key 或浏览器配置。' +
+    '读取海报生成环境：Bot Home 输出目录、应用内置 Electron 渲染桥、内置字体包、已保存海报与风格方向文档索引。第一次生成前调用一次；不需要登录、API Key 或浏览器配置。' +
       '调用时传 bot_home（系统提示 <bot_home> 的 path），插件会在其中创建 generator/plugins/poster-generator。',
     {
       bot_home: { type: 'string', description: BOT_HOME_DESCRIPTION },
@@ -167,7 +167,7 @@ export const TOOLS = [
   tool(
     'poster_brief',
     '组装海报生成简报',
-    '根据主题、文案、风格、用途与尺寸，确定性地选一个风格方向，并返回本次生成简报：决策优先级、用户意图、方向卡（色板/字体/构图/材质/签名）、尺寸预算、字体目录、输出规范与渐进式指导索引。生成前先调用它；随后按需用 poster_guide 读详情。' +
+    '根据主题、文案、风格、用途与尺寸，确定性地选一个风格方向，并返回本次生成简报：决策优先级、用户意图、建议方向（名称 + 摘要 + 方向卡读法）、尺寸预算、完整字体目录、输出规范与 10 个风格方向文档索引。生成前先调用它；通用指导与字体已在技能提示词与简报中，决定采用或改用某个风格方向时，再用 poster_guide 读对应的一张方向卡。' +
       '用户没说尺寸时按 purpose 推断；仍无法判断就请先询问用户，不要随便选一个默认值。',
     {
       theme: { type: 'string', description: '海报主题 / 主标题（必填）。' },
@@ -182,17 +182,16 @@ export const TOOLS = [
   ),
   tool(
     'poster_guide',
-    '读取海报设计指导',
-    '按需读取海报设计指导的详情。无参数时返回标题 + 摘要索引；sections 读指定章节（judgment / layout / typography / color / graphics / copy / anti-patterns / self-check / size / fonts / dsl / review / directions）；direction 读一张方向卡；full 读完整指南。不要一次全读。',
+    '读取风格方向卡',
+    '读取单张风格方向卡。无参数时返回 10 个风格方向文档的标题 + 摘要索引；direction 传方向 id（editorial / swiss / dark-signal / literary / pop / festive / fresh / mono / data / zine）读对应的一张方向卡；sections 也可传方向 id。通用设计指导、尺寸预算、DSL、渲染前检查与 23 款字体已全部内联在技能提示词与海报简报中，不需要按需读；一次只读一张方向卡。',
     {
       sections: {
         type: 'array',
         items: { type: 'string' },
-        maxItems: 13,
-        description: '要读的章节 id；省略时返回索引。',
+        maxItems: 10,
+        description: '方向 id（如 editorial）；通常直接用 direction 参数即可。',
       },
       direction: { type: 'string', description: '方向 id（editorial / swiss / dark-signal / literary / pop / festive / fresh / mono / data / zine）。' },
-      full: { type: 'boolean', description: '读完整设计指南（约 15KB）；通常不需要。' },
     },
     [],
   ),
@@ -261,14 +260,15 @@ async function posterContext(args) {
     '## 生成流程',
     '1. 确认主题、文案、风格、用途与尺寸；用户没说尺寸就按用途判断，判断不了就问用户。',
     '2. 调 `poster_brief` 组装简报（含确定性方向与尺寸预算）。',
-    '3. 用 `poster_guide` 只读需要的章节（写 HTML 前至少读 dsl；建议读 layout / typography / color / review）。',
+    '3. 通用指导、DSL、渲染前检查与字体目录已内联在技能提示词与下面；只有换风格方向时用 `poster_guide({direction:"<id>"})` 只读对应的一张方向卡。',
     '4. 写完整 HTML；调 `render_poster`，并传 bot_home（系统提示 <bot_home> 的 path）。',
     '5. 有阻塞错误时按清单逐条修正再渲染；成功后把图片与路径告诉用户。',
   ];
   if (posters.length > 0) {
     lines.push('', '## 最近保存', ...posters.map((p) => `- ${p.id}：${p.title}（${p.width}×${p.height}）${p.png}`));
   }
-  lines.push('', '## 指导索引', guideIndexMarkdown());
+  lines.push('', fontCatalogText());
+  lines.push('', guideIndexMarkdown());
   return textResult(lines.join('\n'));
 }
 
@@ -324,7 +324,6 @@ async function posterGuide(args) {
   const out = readGuide({
     sections,
     direction: text(args.direction),
-    full: args.full === true,
   });
   if (out.length > 120_000) return textResult(out.slice(0, 120_000) + '\n\n（输出已截断）');
   return textResult(out);
@@ -554,4 +553,3 @@ export async function callTool(name, args) {
   }
 }
 
-export { GUIDE_SECTIONS };

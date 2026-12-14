@@ -124,7 +124,7 @@ test('MCP tools work with Bot Home and the desktop render bridge', { timeout: 60
     });
     const init = await server.waitFor((m) => m.id === 1);
     assert.equal(init.result.serverInfo.name, 'poster-generator');
-    assert.equal(init.result.serverInfo.version, '0.4.1');
+    assert.equal(init.result.serverInfo.version, '0.4.2');
     assert.match(init.result.instructions, /bot_home/);
 
     server.send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
@@ -149,6 +149,10 @@ test('MCP tools work with Bot Home and the desktop render bridge', { timeout: 60
     const context = await server.waitFor((m) => m.id === 3);
     assert.equal(context.result.isError, undefined);
     assert.match(context.result.content[0].text, /Electron/);
+    assert.match(context.result.content[0].text, /字体白名单/);
+    assert.match(context.result.content[0].text, /noto-sans-sc/);
+    assert.match(context.result.content[0].text, /气质/);
+    assert.match(context.result.content[0].text, /references\/directions\/festive\.md/);
     // 直接比较路径字符串：Windows 路径里的反斜杠放进正则会被当成转义（\U、\A 等）。
     assert.ok(
       context.result.content[0].text.includes(outputDir),
@@ -168,6 +172,10 @@ test('MCP tools work with Bot Home and the desktop render bridge', { timeout: 60
     assert.equal(brief.result.isError, undefined);
     assert.match(brief.result.content[0].text, /direction=festive/);
     assert.match(brief.result.content[0].text, /用户明确要求/);
+    assert.match(brief.result.content[0].text, /字体白名单/);
+    assert.match(brief.result.content[0].text, /气质/);
+    assert.match(brief.result.content[0].text, /Ma Shan Zheng/);
+    assert.match(brief.result.content[0].text, /references\/directions\/festive\.md/);
 
     server.send({
       jsonrpc: '2.0',
@@ -292,10 +300,21 @@ test('MCP tools work with Bot Home and the desktop render bridge', { timeout: 60
       jsonrpc: '2.0',
       id: 6,
       method: 'tools/call',
-      params: { name: 'poster_guide', arguments: { sections: ['typography'] } },
+      params: { name: 'poster_guide', arguments: { direction: 'editorial' } },
     });
     const guide = await server.waitFor((m) => m.id === 6);
-    assert.match(guide.result.content[0].text, /中文排版/);
+    assert.match(guide.result.content[0].text, /报刊编辑/);
+    assert.ok(!guide.result.content[0].text.includes('节庆红金'));
+
+    server.send({
+      jsonrpc: '2.0',
+      id: 61,
+      method: 'tools/call',
+      params: { name: 'poster_guide', arguments: { direction: 'festive' } },
+    });
+    const card = await server.waitFor((m) => m.id === 61);
+    assert.match(card.result.content[0].text, /节庆红金/);
+    assert.ok(!card.result.content[0].text.includes('报刊编辑'));
 
     server.send({
       jsonrpc: '2.0',

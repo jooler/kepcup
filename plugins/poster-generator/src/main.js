@@ -10,7 +10,7 @@ import { config, debug } from './config.js';
 import { callTool, TOOLS } from './tools.js';
 
 const SERVER_NAME = 'poster-generator';
-const SERVER_VERSION = '0.4.1';
+const SERVER_VERSION = '0.4.2';
 const LATEST_PROTOCOL = '2025-06-18';
 const SUPPORTED_PROTOCOLS = new Set(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05', '2024-10-07']);
 
@@ -54,7 +54,7 @@ async function handleRequest(request) {
           version: SERVER_VERSION,
         },
         instructions:
-          '用 poster_brief 组装简报，用 poster_guide 按需读指导，用 render_poster 校验并渲染 PNG。设计由当前 Bot 的模型完成，不需要登录或 API Key。调用保存/读取工具时传 bot_home（系统提示 <bot_home> 的 path），插件会在其中 generator/plugins/poster-generator 保存 PNG 与自带字体的 HTML；渲染使用 KepCup 应用内置的 Electron 浏览器。',
+          '用 poster_brief 组装简报，通用指导与字体已内联在技能提示词与简报中，换风格时用 poster_guide 按需读一张风格方向卡，用 render_poster 校验并渲染 PNG。设计由当前 Bot 的模型完成，不需要登录或 API Key。调用保存/读取工具时传 bot_home（系统提示 <bot_home> 的 path），插件会在其中 generator/plugins/poster-generator 保存 PNG 与自带字体的 HTML；渲染使用 KepCup 应用内置的 Electron 浏览器。',
       });
       return;
     }

@@ -12,6 +12,7 @@ import {
   BUILTIN_FONT_BY_FAMILY,
   BUILTIN_FONT_BY_ID,
 } from '../guidance/fonts.js';
+import { getAttr, parseDeclarations, parseDocument } from '../vendor/html-doc/index.js';
 
 const FONT_URL_PREFIX = '/fonts/file/fonts/';
 const EMBED_BUDGET_BYTES = 24 * 1024 * 1024;
@@ -118,9 +119,29 @@ async function blocksFor(font) {
   return blocks;
 }
 
+function normalizeWeight(raw) {
+  const value = String(raw).trim().toLowerCase();
+  if (value === 'bold') return 700;
+  if (value === '' || value === 'normal') return 400;
+  const weight = Number.parseInt(value, 10);
+  return Number.isFinite(weight) && weight > 0 ? weight : 400;
+}
+
+function familiesIn(raw) {
+  return raw
+    .split(',')
+    .map((part) => part.trim().replace(/^['"]|['"]$/g, ''))
+    .filter((family) => family !== '');
+}
+
 /**
- * Determine the fonts and weights the document asks for from inline styles.
- * A `/fonts/css?ids=` link names the same families; either source counts.
+ * Determine the fonts and weights the document actually renders. CSS inherits
+ * both font-family and font-weight, so the walk tracks the effective
+ * declarations down the tree instead of only looking at the element that
+ * spells out font-family (a 700 child under a 400 parent would otherwise be
+ * synthesized instead of loading the bundled bold face). A `/fonts/css?ids=`
+ * link names fonts too; any linked font not reached by the walk keeps all of
+ * its weights so a stylesheet reference alone still works.
  */
 export function usedFontWeights(html) {
   const map = new Map();
@@ -128,23 +149,56 @@ export function usedFontWeights(html) {
     if (!map.has(font.id)) map.set(font.id, new Set());
     map.get(font.id).add(font.weights.includes(weight) ? weight : 400);
   };
-  for (const tag of html.matchAll(/<[^>]+\bstyle\s*=\s*("([^"]*)"|'([^']*)')[^>]*>/gi)) {
-    const style = tag[2] ?? tag[3] ?? '';
-    const familyRaw = /font-family\s*:\s*([^;}]+)/i.exec(style)?.[1] ?? '';
-    if (familyRaw.trim() === '') continue;
-    const weightRaw = (/font-weight\s*:\s*([^;}]+)/i.exec(style)?.[1] ?? '400').trim().toLowerCase();
-    const weight =
-      weightRaw === 'bold'
-        ? 700
-        : weightRaw === 'normal' || weightRaw === ''
-          ? 400
-          : Number.parseInt(weightRaw, 10) || 400;
-    for (const raw of familyRaw.split(',')) {
-      const family = raw.trim().replace(/^['"]|['"]$/g, '');
-      const font = BUILTIN_FONT_BY_FAMILY.get(family.toLowerCase());
-      if (font !== undefined) add(font, weight);
+
+  let root = null;
+  try {
+    root = parseDocument(html);
+  } catch {
+    root = null;
+  }
+
+  if (root !== null) {
+    const visit = (el, inherited) => {
+      let familyRaw = inherited.family;
+      let weightRaw = inherited.weight;
+      for (const decl of parseDeclarations(getAttr(el, 'style') ?? '')) {
+        const prop = decl.prop.toLowerCase();
+        if (prop === 'font-family') familyRaw = decl.value;
+        else if (prop === 'font-weight') weightRaw = decl.value;
+      }
+      const hasText = el.children.some(
+        (child) => child.type === 'text' && child.value.trim() !== '',
+      );
+      if (hasText && familyRaw.trim() !== '') {
+        const weight = normalizeWeight(weightRaw);
+        for (const family of familiesIn(familyRaw)) {
+          const font = BUILTIN_FONT_BY_FAMILY.get(family.toLowerCase());
+          if (font !== undefined) add(font, weight);
+        }
+      }
+      for (const child of el.children) {
+        if (child.type === 'element') {
+          visit(child, { family: familyRaw, weight: weightRaw });
+        }
+      }
+    };
+    for (const child of root.children) {
+      if (child.type === 'element') visit(child, { family: '', weight: '' });
+    }
+  } else {
+    // Defensive fallback for input the parser cannot read: inline declarations only.
+    for (const tag of html.matchAll(/<[^>]+\bstyle\s*=\s*("([^"]*)"|'([^']*)')[^>]*>/gi)) {
+      const style = tag[2] ?? tag[3] ?? '';
+      const familyRaw = /font-family\s*:\s*([^;}]+)/i.exec(style)?.[1] ?? '';
+      if (familyRaw.trim() === '') continue;
+      const weight = normalizeWeight(/font-weight\s*:\s*([^;}]+)/i.exec(style)?.[1] ?? '400');
+      for (const family of familiesIn(familyRaw)) {
+        const font = BUILTIN_FONT_BY_FAMILY.get(family.toLowerCase());
+        if (font !== undefined) add(font, weight);
+      }
     }
   }
+
   for (const tag of html.matchAll(/<link\b[^>]*>/gi)) {
     if (!/rel\s*=\s*["']?stylesheet/i.test(tag[0])) continue;
     const href = /href\s*=\s*["']([^"']+)["']/i.exec(tag[0])?.[1] ?? '';
@@ -220,8 +274,8 @@ function fontCssFromBlocks(blocks, urlPrefix = '') {
   const css = blocks.map((block) => block.raw).join('\n');
   if (urlPrefix === '') return css;
   return css.replace(
-    /url\(\s*\/fonts\/file\/fonts\//g,
-    `url(${urlPrefix}fonts/file/fonts/`,
+    /url\(\s*(['"]?)\/fonts\/file\/fonts\//g,
+    (_match, quote) => `url(${quote}${urlPrefix}fonts/file/fonts/`,
   );
 }
 

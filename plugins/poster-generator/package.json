@@ -1,6 +1,6 @@
 {
   "name": "kepcup-plugin-poster-generator",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "type": "module",
   "description": "海报生成插件的开发脚本（不发布到插件包）。",

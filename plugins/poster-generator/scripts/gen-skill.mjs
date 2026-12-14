@@ -4,17 +4,26 @@
  *
  *   node scripts/gen-skill.mjs          # write
  *   node scripts/gen-skill.mjs --check  # verify tracked files are current
+ *
+ * Progressive disclosure only applies to the 10 style direction cards. Every
+ * mandatory piece (design guide, size budgets, DSL, review checks, fonts) is
+ * inlined into SKILL.md so the Bot reads it as the task prompt and only fetches
+ * the one direction card it decided to use.
  */
-import { mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CORE_SECTIONS, GUIDE_META } from '../src/guidance/sections.js';
-import { GUIDE_SECTIONS } from '../src/guidance/index.js';
-import { sizeIndexMarkdown } from '../src/guidance/sizes.js';
-import { fontIndexMarkdown } from '../src/guidance/fonts.js';
-import { dslGuide } from '../src/guidance/dsl.js';
-import { REVIEW_GUIDE } from '../src/guidance/review.js';
-import { DIRECTIONS, directionIndexMarkdown, directionMarkdown } from '../src/guidance/directions.js';
+import { GUIDE_META } from '../src/guidance/sections.js';
+import { DIRECTION_GUIDES, universalGuidanceMarkdown } from '../src/guidance/index.js';
+import { BUILTIN_FONTS, fontTableMarkdown } from '../src/guidance/fonts.js';
+import { DIRECTIONS, directionMarkdown } from '../src/guidance/directions.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
@@ -22,50 +31,28 @@ const skillDir = path.join(root, 'skills', 'poster-design');
 const refsDir = path.join(skillDir, 'references');
 const check = process.argv.includes('--check');
 
-const coreFiles = {
-  judgment: '00-judgment.md',
-  layout: '01-layout.md',
-  typography: '02-typography.md',
-  color: '03-color.md',
-  graphics: '04-graphics.md',
-  copy: '05-copy.md',
-  'anti-patterns': '06-anti-patterns.md',
-  'self-check': '07-self-check.md',
-};
-
 const files = new Map();
-for (const section of CORE_SECTIONS) {
-  const body = section.body.replace(/^###\s+\d+\.\s+.*\n/, '');
-  files.set(
-    `references/${coreFiles[section.id]}`,
-    `# ${section.title}\n\n> 摘要：${section.summary}\n\n${body}\n`,
-  );
-}
-files.set('references/08-size.md', `${sizeIndexMarkdown()}\n`);
-files.set('references/09-fonts.md', `${fontIndexMarkdown()}\n`);
-files.set('references/10-dsl.md', `${dslGuide()}\n`);
-files.set('references/11-review.md', `${REVIEW_GUIDE}\n`);
-files.set('references/directions.md', `${directionIndexMarkdown()}\n`);
 for (const direction of DIRECTIONS) {
-  files.set(`references/directions/${direction.id}.md`, `${directionMarkdown(direction.id)}\n`);
+  const doc = DIRECTION_GUIDES.find((entry) => entry.id === direction.id);
+  if (doc === undefined) throw new Error(`缺少方向文档定义：${direction.id}`);
+  files.set(doc.file, `${directionMarkdown(direction.id)}\n`);
 }
 
-const indexRows = GUIDE_SECTIONS.map((s) => {
-  const file =
-    coreFiles[s.id] ??
-    ({ size: '08-size.md', fonts: '09-fonts.md', dsl: '10-dsl.md', review: '11-review.md', directions: 'directions.md' })[s.id] ??
-    '';
-  return `| \`${s.id}\` | ${s.title} | ${s.summary} | ${s.readWhen} | \`references/${file}\` |`;
-}).join('\n');
+const directionRows = DIRECTION_GUIDES.map(
+  (d) =>
+    `| \`${d.id}\` | ${d.title} | ${d.summary} | ${d.readWhen} | \`${d.file}\` |`,
+).join('\n');
 
 files.set(
   'SKILL.md',
   `---
 name: poster-design
-description: 生成封面 / 海报 / 社交媒体配图（公众号头图、视频封面、小红书配图、活动海报、文章封面等）。当用户要求做封面/海报/配图，或任务、文章、视频、活动需要一张封面图时使用；按主题、文案、风格与尺寸写 HTML，用应用内置浏览器渲染成 PNG，保存到 Bot Home。
+description: 生成封面 / 海报 / 社交媒体配图（公众号头图、视频封面、小红书配图、活动海报、文章封面等）。当用户要求做封面/海报/配图，或任务、文章、视频、活动需要一张封面图时使用；内置 10 个风格方向与 23 款字体，按主题、文案、风格与尺寸写 HTML，用应用内置浏览器渲染成 PNG，保存到 Bot Home。
 ---
 
 # 海报设计（封面 / 海报 / 配图）
+
+> 本提示词已内联执行任务必读的全部通用指导（设计判断、版式、排版、颜色、图形、文案、反套路、自检、尺寸预算、DSL、渲染前检查）与 23 款字体目录。**只有风格方向卡按需读**：决定用哪个方向后，只读对应的一张方向卡。
 
 ## 优先级（先读，冲突时按这个顺序）
 
@@ -97,27 +84,33 @@ description: 生成封面 / 海报 / 社交媒体配图（公众号头图、视�
    - 方形 / 朋友圈 1080×1080（\`square-1080\`）
    - 视频封面 / B 站 1920×1080（\`video-cover\`）
    - 文章封面 / 横版 4:3 1200×900（\`classic-4-3\`）
-2. **调 \`poster_brief\`**：它按主题 / 风格 / 用途确定性地发一个方向卡，并返回尺寸预算、字体目录、输出规范与指导索引。不要跳过它自己猜方向。
-3. **按需读指导**（渐进披露，不要一次全读）：写 HTML 前至少读 \`dsl\`；建议读 \`layout\`、\`typography\`、\`color\`、\`review\`；换方向时读 \`directions\` 或 \`poster_guide({direction:"<id>"})\`。可以用 \`poster_guide({sections:[...]})\`，也可以直接读本技能目录下的 references 文件（见下表）。
+2. **调 \`poster_brief\`**：它按主题 / 风格 / 用途确定性地给出一个建议方向（名称 + 摘要），并返回尺寸预算、完整字体目录、输出规范与方向文档索引。不要跳过它自己猜方向。
+3. **按需读风格方向卡**：通用指导、DSL、检查与字体已全部内联在本提示词与简报里，不需要另读；只有决定采用或改用某个风格方向时，才读对应的一张方向卡：\`poster_guide({direction:"<id>"})\` 或直接读 \`references/directions/<id>.md\`。一次只读一张，不要一次把 10 张全读。
 4. **写完整 HTML**：\`<html data-doc-version="1">\` + 恰好一个 \`.pg-stage\`；元素 ≤30、文档 ≤64KB、无图片、只用白名单字体、样式全部内联。
 5. **调 \`render_poster\`**（传完整 HTML，或先写到 Bot Home 再传 \`html_path\`），并传 \`bot_home\`（系统提示 \`<bot_home>\` 里的 path）。插件用**应用内置 Electron 浏览器**出图，保存 PNG 与自带字体的 HTML；对比度 / 安全区 warning 由用户视觉验收，结构错误按清单修正。
 6. **交付**：成功后把图片与保存路径告诉用户。后续可用 \`list_posters\` / \`get_poster\` 取回；保存的 HTML 可以继续改文案再渲染。
 
-## 指导索引（标题 + 摘要；详情按需读）
+${universalGuidanceMarkdown()}
 
-| id | 标题 | 摘要 | 何时读 | 文件 |
+## 内置字体白名单（${BUILTIN_FONTS.length} 款，不需要按需读；只能逐字使用下列族名与字重）
+
+${fontTableMarkdown()}
+
+## 风格方向文档（${DIRECTION_GUIDES.length} 个方向，每个方向一份独立文档；决定方向后只读对应 1 份）
+
+| id | 风格 | 摘要 | 何时读 | 文件 |
 |---|---|---|---|---|
-${indexRows}
+${directionRows}
 
-方向卡：\`references/directions/<id>.md\`（editorial / swiss / dark-signal / literary / pop / festive / fresh / mono / data / zine）。
+读法：\`poster_guide({direction:"festive"})\` 一次只读一张方向卡；\`poster_guide({sections:["editorial"]})\` 等价；也可以直接读 references 里对应文件。不要一次把 10 张方向卡都读进上下文。
 
 ## 工具（随插件提供）
 
 | 工具 | 作用 |
 |---|---|
-| \`poster_context\` | Bot Home 输出目录、应用内置渲染桥、内置字体包、最近海报与指导索引 |
-| \`poster_brief\` | 本次生成简报：优先级、意图、方向卡、尺寸预算、字体目录、输出规范、指导索引 |
-| \`poster_guide\` | 按需读指导章节 / 方向卡 / 完整指南 |
+| \`poster_context\` | Bot Home 输出目录、应用内置渲染桥、内置字体包、最近海报与方向文档索引 |
+| \`poster_brief\` | 本次生成简报：优先级、意图、方向卡、尺寸预算、完整字体目录、输出规范、方向文档索引 |
+| \`poster_guide\` | 读单张风格方向卡；无参数返回 10 个方向的标题 + 摘要索引 |
 | \`render_poster\` | 校验 + 应用内置浏览器渲染 PNG + 保存自带字体的 HTML（返回图片与路径） |
 | \`list_posters\` / \`get_poster\` | 列出 / 取回已保存海报 |
 
@@ -144,6 +137,21 @@ for (const [rel, content] of files) {
 
 if (check) {
   let failed = 0;
+  const expectedFiles = new Set(files.keys());
+  if (existsSync(refsDir)) {
+    const walk = (relativeDir) => {
+      for (const entry of readdirSync(path.join(skillDir, relativeDir), { withFileTypes: true })) {
+        const rel = relativeDir === '' ? entry.name : `${relativeDir}/${entry.name}`;
+        if (entry.isDirectory()) {
+          walk(rel);
+        } else if (!expectedFiles.has(rel)) {
+          console.error(`unexpected ${path.join('skills/poster-design', rel)}`);
+          failed++;
+        }
+      }
+    };
+    walk('references');
+  }
   for (const [rel, expected] of files) {
     const absolute = path.join(skillDir, rel);
     if (!existsSync(absolute)) {

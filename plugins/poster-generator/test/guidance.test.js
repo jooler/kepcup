@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CORE_SECTIONS, GUIDE_META } from '../src/guidance/sections.js';
-import { GUIDE_SECTIONS, buildBrief, guideIndexMarkdown, readGuide } from '../src/guidance/index.js';
+import {
+  DIRECTION_GUIDES,
+  GUIDANCE_DOCS,
+  buildBrief,
+  guideIndexMarkdown,
+  readGuide,
+  universalGuidanceMarkdown,
+} from '../src/guidance/index.js';
 import { DIRECTIONS, directionById, resolveDirection } from '../src/guidance/directions.js';
 import { SIZE_BUDGETS, SIZE_PRESETS, sizeBrief, sizeFor } from '../src/guidance/sizes.js';
-import { BUILTIN_FONTS, fontCatalogCompact, fontCatalogText } from '../src/guidance/fonts.js';
+import { BUILTIN_FONTS, fontCatalogText, fontTableMarkdown } from '../src/guidance/fonts.js';
 import { REVIEW_GUIDE } from '../src/guidance/review.js';
 
 test('guide keeps all eight core sections and the priority statement', () => {
@@ -23,26 +30,54 @@ test('guide keeps all eight core sections and the priority statement', () => {
   }
 });
 
-test('guide index lists every section with title, summary and read hint', () => {
-  const index = guideIndexMarkdown();
-  assert.match(index, /指导只是参考，不是决议/);
-  assert.match(index, /用户明确要求是第一权重/);
-  for (const section of GUIDE_SECTIONS) {
-    assert.match(index, new RegExp(`\\b${section.id}\\b`));
-    assert.ok(index.includes(section.title));
+test('universal guidance is a single inline prompt body, not split into progressive docs', () => {
+  const mandatory = universalGuidanceMarkdown();
+  for (const phrase of [
+    '版式骨架',
+    '中文排版',
+    '颜色',
+    '图形语言',
+    '文案',
+    '反套路清单',
+    '输出前自检',
+    '尺寸预算',
+    '文档骨架',
+    '权威白名单',
+    '渲染前确定性检查',
+  ]) {
+    assert.ok(mandatory.includes(phrase), `universal guidance missing ${phrase}`);
   }
-  assert.equal(GUIDE_SECTIONS.length, 13);
+  assert.equal(DIRECTION_GUIDES.length, 10);
+  assert.equal(GUIDANCE_DOCS.length, 10);
+  assert.ok(!GUIDANCE_DOCS.some((doc) => ['judgment', 'layout', 'fonts', 'dsl', 'review'].includes(doc.id)));
 });
 
-test('readGuide reads one section without dumping the whole guide', () => {
-  const one = readGuide({ sections: ['typography'] });
-  assert.match(one, /中文排版/);
-  assert.ok(!one.includes('反套路清单'), 'should not include unrelated sections');
-  const dsl = readGuide({ sections: ['dsl'] });
-  assert.match(dsl, /文档骨架/);
-  assert.match(dsl, /权威白名单/);
-  const full = readGuide({ full: true });
-  assert.ok(full.includes(GUIDE_META.full));
+test('direction index lists all ten docs with title, summary and read instructions', () => {
+  const index = guideIndexMarkdown();
+  assert.match(index, /风格方向文档索引/);
+  assert.match(index, /不需要按需读/);
+  for (const direction of DIRECTION_GUIDES) {
+    assert.match(index, new RegExp(`\\b${direction.id}\\b`));
+    assert.ok(index.includes(direction.title));
+    assert.ok(index.includes(direction.summary));
+    assert.ok(index.includes(direction.file));
+    assert.ok(index.includes(`poster_guide({direction:"${direction.id}"})`));
+  }
+  assert.equal((index.match(/^- \*\*/gm) ?? []).length, 10);
+});
+
+test('readGuide reads one direction card at a time and defaults to the index', () => {
+  assert.match(readGuide({}), /风格方向文档索引/);
+  for (const direction of DIRECTIONS) {
+    const card = readGuide({ direction: direction.id });
+    assert.ok(card.includes(`（\`${direction.id}\`）`), `card for ${direction.id} missing id`);
+    assert.ok(card.includes(direction.name));
+  }
+  const festive = readGuide({ sections: ['festive'] });
+  assert.match(festive, /节庆红金/);
+  assert.ok(!festive.includes('报刊编辑'), 'single direction read must not merge other direction cards');
+  const missing = readGuide({ direction: 'nope' });
+  assert.match(missing, /没有方向/);
 });
 
 test('ten directions are deterministic and respect explicit style', () => {
@@ -78,20 +113,22 @@ test('size presets and budgets match the upstream table', () => {
   assert.equal(SIZE_PRESETS['video-cover'].width, 1920);
 });
 
-test('font catalog keeps all 23 families and weight metadata', () => {
+test('font catalog lists all 23 families with weights, mood and usage', () => {
   assert.equal(BUILTIN_FONTS.length, 23);
   const catalog = fontCatalogText();
+  const table = fontTableMarkdown();
   assert.match(catalog, /id:noto-sans-sc 族名:"Noto Sans SC"/);
   assert.match(catalog, /id:inter 族名:"Inter".*范围:仅拉丁/);
   assert.match(catalog, /字体选择方法/);
-});
-
-test('compact font catalog stays smaller than the detailed guide', () => {
-  const compact = fontCatalogCompact();
-  const full = fontCatalogText();
-  assert.ok(compact.length < full.length / 2);
-  assert.equal((compact.match(/^- `/gm) ?? []).length, 23);
-  assert.match(full, /字体选择方法/);
+  assert.match(table, /气质/);
+  for (const font of BUILTIN_FONTS) {
+    assert.ok(catalog.includes(`id:${font.id}`), `catalog missing ${font.id}`);
+    assert.ok(catalog.includes(font.mood), `catalog missing mood for ${font.id}`);
+    assert.ok(catalog.includes(font.usage), `catalog missing usage for ${font.id}`);
+    assert.ok(table.includes(`\`${font.id}\``), `table missing ${font.id}`);
+    assert.ok(table.includes(font.mood), `table missing mood for ${font.id}`);
+    assert.ok(table.includes(font.usage), `table missing usage for ${font.id}`);
+  }
 });
 
 test('review guide documents the actual MCP text+image result', () => {
@@ -100,7 +137,7 @@ test('review guide documents the actual MCP text+image result', () => {
   assert.ok(!REVIEW_GUIDE.includes('pngPath'), 'no fake JSON contract');
 });
 
-test('brief carries the priority order, direction card, size budget and DSL', () => {
+test('brief carries the priority order, direction card, size budget, full fonts and direction docs', () => {
   const direction = resolveDirection({ theme: '春节团圆家宴', style: '喜庆红金' });
   const brief = buildBrief(
     {
@@ -120,7 +157,12 @@ test('brief carries the priority order, direction card, size budget and DSL', ()
   assert.match(brief, /尺寸预算/);
   assert.match(brief, /文档骨架/);
   assert.match(brief, /必须出现「年夜饭」/);
-  assert.match(brief, /何时读/);
-  assert.ok(brief.length < 10_000, 'brief should stay small enough for the loop');
-  assert.match(brief, /poster_guide\(\{sections:\["fonts"\]\}\)/);
+  assert.ok(brief.length < 12_000, 'brief should stay small enough for the loop');
+  assert.ok(brief.includes(fontCatalogText()), 'brief must carry the full font catalog with characteristics');
+  for (const doc of DIRECTION_GUIDES) {
+    assert.ok(brief.includes(doc.title), `brief missing direction ${doc.title}`);
+    assert.ok(brief.includes(doc.summary), `brief missing summary for ${doc.id}`);
+    assert.ok(brief.includes(`poster_guide({direction:"${doc.id}"})`));
+  }
+  assert.ok(!brief.includes('poster_brief({sections'), 'universal docs should not be read through poster_guide');
 });
