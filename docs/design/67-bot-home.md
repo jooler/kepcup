@@ -135,7 +135,7 @@ Bot Home 是 **Bot 级**目录，不是“按用户 / 按项目”的目录。�
   - 权限桥的命令豁免：**信任开启且 home 形状安全时** home 加入任何 cwd 的命令工作目录与参数豁免（数据目录底线不再拦 home）；关闭时只有 `cwd = home` 的 run 豁免。
   - `<bot_home>` 段注入 ACP 的 run context，并带上本次任务的 cwd / cwdKind（见 §7.3）；信任开启时多一句“用户已允许你在自己的文件夹内自由操作”。
   - 外部智能体的原生沙箱若无法表达“读 home、写 cwd”，按现有 fail-closed 原则降级为逐请求确认，不静默放行；信任模式不承诺“外部智能体一定可写 home”。
-- **无人值守 / 自动批准的数据目录底线**：`approvals.ts` 的 `commandReachesDataHome` 把 workspace 作为 `exemptDirs`。home 只能在 `owningTask.taskCwd === botHomePath` 时加入该豁免；workdir / workspace 任务的沙箱外命令触及 home 仍按数据目录底线拒绝。**信任开启且 home 形状安全时 home 加入豁免**（命令与 `agent_tool` 都适用，不再要求 cwd=home；home 缺失或符号链接时不加入）；`agentToolTouchesDataDir` 的 `locationExemptDirs` 同步。关闭时维持上述 cwd 条件。沙箱外执行本身仍逐条确认 / 受灾难命令守卫约束——信任模式不把命令变成免沙箱执行。
+- **无人值守 / 自动批准的数据目录底线**：`approvals.ts` 只保留 `agent_tool`（以及 `git_remote`）的数据目录底线，命令类底线已删除（D155）。沙箱外命令由网关的静态守卫在每次执行前判断：home 在 `owningTask.taskCwd === botHomePath` 且命令 cwd 在 home 内时豁免；**信任开启且 home 形状安全（已存在、非符号链接、realpath 等于词法路径）时任何 cwd 都豁免**；home 缺失 / 符号链接时不豁免，写入按关键应用数据拒绝。`agentToolTouchesDataDir` 的 `locationExemptDirs` 仍按“安全且已存在”的 home 同步。信任模式不把命令变成免沙箱执行。
 
 ### 5.4 信任模式（D154 补充 2，默认开启）
 

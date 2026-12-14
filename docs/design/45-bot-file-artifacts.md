@@ -37,11 +37,17 @@ Bot 在任务里写完文件后，用户不必去 Finder 找：回答下方直�
 - 任务终态条目带文件但报告正文为空时也唤醒对话轮，由消费轮落一条只带文件卡的消息（`pendingArtifacts` 分支）；`skip_reply` 不会丢掉文件卡，但文件已经在 `send_message` 附件气泡里露过面时不再补一条空消息。后台事务（D153）不因纯文件产出唤醒。
 - 暂不采集：`bash` 里间接写出的文件、外部 Agent 原生工具写入（无可靠路径信息）。这是第一期的明确边界，不静默伪装成「全部文件」。
 - 同一文件在同一个 run 内多次写入去重，保留首次的 `created` / `modified`；写工具记录的 size 优先，附件账本只在没有写记录时补充。
+- worktree 隔离任务（D140-4）的文件卡先记隔离树内路径；「应用到工作目录」成功后树被删除，宿主把该对话里指向树的文件卡路径改写到工作目录的同一相对路径（`messages.remapArtifactPaths`），并逐条推 `message.updated`，打开 / 显示位置 / 下载继续可用。工作目录里不存在的产物（被 `.gitignore` 过滤、应用未携带）保留原路径，不指向错误文件。
 
 ## 界面
 
-- 回答下方卡片列表：图标按扩展名分类，显示文件名、类型、新建 / 修改、大小；超过 6 个折叠。
-- 每行右侧（D95 扩展，2026-12）：文件夹按钮（`showItemInFolder`）+ 带下拉的打开按钮——主按钮用系统默认程序打开（`shell.openPath`），下拉列出本机已安装、能打开该文件的应用（macOS 走 LaunchServices，`NSWorkspace.URLsForApplicationsToOpenURL`；Windows / Linux 暂为空列表，只保留默认打开）。主进程对「打开方式」启动做白名单校验：只接受刚刚为该文件枚举出的应用（5 分钟 TTL），Linux 不开放任意可执行文件启动。
+- 回答下方卡片列表：默认收成一行变更摘要（「新增了 N 个文件、修改了 M 个文件」），点开展开为一行一个文件的列表——图标按扩展名分类，显示文件名、类型、新建 / 修改、大小与右侧动作。任务卡只承载状态与控制，不渲染任何文件 / 附件内容（2026-12 定稿：D115 注入附件 chip 已移除，注入文本行保留）。对话里的文件卡入口只在这份列表里（任务详情页的 `run_changes` 改动清单、消息内联媒体与 `send_message` 附件气泡不受影响）。
+- 每行右侧（D95 扩展，2026-12）：文件夹按钮（`showItemInFolder`）+ 带下拉的打开按钮——主按钮用系统默认程序打开（`shell.openPath`），下拉列出本机已安装、能打开该文件的应用：
+  - **macOS**：LaunchServices（`NSWorkspace.URLsForApplicationsToOpenURL`），启动 `open -a <bundle> -- <file>`；
+  - **Linux**：MIME 由 `gio info -a standard::content-type` 查询，候选应用由 `gio mime <type>` 给出（默认应用在前，含注册 / 推荐应用）；显示名与 Hidden / NoDisplay / Terminal / 无 `%f/%F/%u/%U` 字段码 / TryExec 缺失的过滤来自扫描 `$XDG_DATA_HOME`、`$XDG_DATA_DIRS` 的 `applications/`（外加 Flatpak / Snap 导出目录）里的 `.desktop`。启动走 `gio launch <desktop|id> <file>`（GIO 自己展开 Exec 字段码，文件作为独立参数、不经 shell）。Flatpak 构建里宿主应用不可见：经 `flatpak-spawn --host` 用宿主 GIO 查询与启动，拿不到桌面文件的宿主应用按 desktop id 显示并启动；`gio`（glib2）缺失时降级为空列表。
+  - **Windows**：不做注册表枚举（扩展名关联枚举容易误报），下拉给一条「选择其他应用…」：主进程 `rundll32.exe shell32.dll,OpenAs_RunDLL <文件>` 打开系统「打开方式」对话框（与资源管理器右键同一张），应用由用户在系统对话框里选，渲染层永远不传可执行文件路径。
+  - 主进程对枚举出的应用启动做白名单校验：只接受刚刚为该文件枚举出的应用（5 分钟 TTL）；应用类型只认 `.app` / `.exe` / `.desktop`，Linux 从不按可执行文件路径启动。
+- Windows 上默认程序打开失败且目标仍是常规文件时（没有注册默认应用的扩展名，例如未装 Office 的 `.pptx`），`shell:openPath` 转交系统「打开方式」对话框而不是只回一条无法处理的错误——与资源管理器双击这类文件的行为一致；文件已不存在时保留原错误。
 - 可预览格式点击打开覆盖层预览；PPTX / DOC / ODT / 未知二进制 / 音频 / Chromium 不能解码的 HEIC / MKV 点击打开覆盖层的操作面板（打开文件位置 / 打开 + 打开方式 / 下载），不再先拉取字节再报「暂不支持预览」。读取失败（过大、已移动、解析失败）的面板同样保留打开位置 / 打开方式 / 下载，下载按需经 `files.preview` 取一次字节。
 - 覆盖层：占满中部 + 右栏（左栏保持可交互），左上角圆形关闭按钮与左栏顶部按钮同一样式；Esc 关闭，打开时聚焦关闭按钮，切换会话时自动关闭。
 - 类型：图片 / 视频；HTML（完整 WebApp 档：在 `kepcup-file://` 独占源的沙箱 iframe 里运行，脚本、网络、相对路径多文件、localStorage 全可用，外链转交系统浏览器，见 [47](47-file-webapp-viewer.md)；2026-10 前为静态渲染）；Markdown；DOCX（mammoth）；XLSX / XLS / ODS / CSV（SheetJS 0.20.3）；代码（按扩展名语法高亮，见下节）；纯文本。

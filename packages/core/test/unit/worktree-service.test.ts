@@ -20,6 +20,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   isWorktreePathOf,
   readWorktreeMeta,
+  remapWorktreePath,
   WorktreeService,
   worktreeDirFor,
   worktreePathFor,
@@ -130,6 +131,66 @@ function rewriteGitPointer(worktreePath: string, content: string): void {
   }
   throw lastError;
 }
+
+describe('remapWorktreePath', () => {
+  it('maps a file inside the tree to the same relative path in the workdir', () => {
+    expect(
+      remapWorktreePath(
+        '/repo/.worktree/app-1234abcd/src/a.ts',
+        '/repo/.worktree/app-1234abcd',
+        '/repo/app',
+        'linux',
+      ),
+    ).toBe('/repo/app/src/a.ts');
+  });
+
+  it('leaves paths outside the tree, the tree root and sibling prefixes alone', () => {
+    expect(remapWorktreePath('/repo/app/a.ts', '/repo/.worktree/app-1234abcd', '/repo/app')).toBe(
+      null,
+    );
+    expect(
+      remapWorktreePath(
+        '/repo/.worktree/app-1234abcd',
+        '/repo/.worktree/app-1234abcd',
+        '/repo/app',
+      ),
+    ).toBe(null);
+    // A sibling whose name merely shares the prefix is not under this tree.
+    expect(
+      remapWorktreePath(
+        '/repo/.worktree/app-1234abcd-extra/a.ts',
+        '/repo/.worktree/app-1234abcd',
+        '/repo/app',
+      ),
+    ).toBe(null);
+  });
+
+  it('accepts a root with a trailing separator', () => {
+    expect(
+      remapWorktreePath(
+        '/repo/.worktree/t-1/src/a.ts',
+        '/repo/.worktree/t-1/',
+        '/repo/app',
+        'linux',
+      ),
+    ).toBe('/repo/app/src/a.ts');
+  });
+
+  it('compares case-insensitively on Windows (and keeps the caller spelling for the prefix)', () => {
+    expect(
+      remapWorktreePath(
+        'c:\\Repo\\.WORKTREE\\App-1234abcd\\src\\A.ts',
+        'C:\\Repo\\.worktree\\app-1234abcd',
+        'C:\\Repo\\App',
+        'win32',
+      ),
+    ).toBe('C:\\Repo\\App\\src\\A.ts');
+    // Linux is byte-exact: a different case is a different directory.
+    expect(
+      remapWorktreePath('/repo/.WORKTREE/x/src/a.ts', '/repo/.worktree/x', '/repo/app', 'linux'),
+    ).toBe(null);
+  });
+});
 
 describe('D140-4 WorktreeService', () => {
   it('creates <parent>/.worktree/<name>-<run tail> from the current working state (uncommitted changes included)', async () => {

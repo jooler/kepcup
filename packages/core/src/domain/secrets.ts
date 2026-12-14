@@ -186,13 +186,23 @@ export class SecretsService {
    */
   redact(text: string): string {
     let result = text;
-    for (const value of this.#knownValues.values()) {
-      if (value.length === 0) continue;
+    const mask = (value: string): void => {
+      if (value.length === 0) return;
       result = result.split(value).join('[REDACTED]');
-    }
-    for (const value of this.#redactOnly.keys()) {
-      result = result.split(value).join('[REDACTED]');
-    }
+      // Run-step payloads are JSON strings: a secret containing a quote,
+      // backslash or control character appears escaped there. Match that form
+      // too (only compute it when escaping can change the value).
+      const needsEscape =
+        value.includes('"') ||
+        value.includes('\\') ||
+        [...value].some((char) => char.charCodeAt(0) < 0x20);
+      if (needsEscape) {
+        const escaped = JSON.stringify(value).slice(1, -1);
+        if (escaped !== value) result = result.split(escaped).join('[REDACTED]');
+      }
+    };
+    for (const value of this.#knownValues.values()) mask(value);
+    for (const value of this.#redactOnly.keys()) mask(value);
     return result;
   }
 

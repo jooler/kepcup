@@ -115,7 +115,9 @@ export const enUS = {
   'chats.errorCode.TASK_PEER_FINISHED': 'The target task has already finished',
   'chats.errorCode.TASK_WAIT_CYCLE': 'Task waits form a cycle; the request was refused',
   'chats.errorCode.CATASTROPHIC_COMMAND':
-    'This command would destroy the system, your home directory or the app data directory and was blocked by the safety policy',
+    'This command would destroy the system or your home directory and was blocked by the safety policy',
+  'chats.errorCode.COMMAND_GUARD_BLOCKED':
+    "This command would destroy KepCup's critical data (database / config / logs / backups), or its delete target cannot be determined, and was blocked by the safety policy",
   'chats.errorCode.TASK_LIMIT_REACHED':
     'The task limit has been reached. Wait for running tasks to finish and try again.',
   'chats.errorCode.RUN_ALREADY_FINISHED': 'This run has already finished',
@@ -295,6 +297,7 @@ export const enUS = {
   'files.openLocation': 'Open file location',
   'files.openWithLoading': 'Finding apps…',
   'files.noOpenWithApp': 'No installed app can open this file',
+  'files.chooseApp': 'Choose another app…',
   'files.openExternal': 'Open with system app',
   'files.openLinkFailed': 'Could not open the link in the system browser',
   'files.openFailed': 'Could not open the file with the system app',
@@ -2156,6 +2159,7 @@ export const enUS = {
   'chats.errorCode.BOT_UNDELETABLE': 'The manager cannot be deleted',
   'sidebar.extensionCenter': 'Extension Center',
   'extensionCenter.tabs.market': 'Market',
+  'extensionCenter.tabs.pending': 'Pending',
   'extensionCenter.tabs.installed': 'Installed',
   'extensionCenter.tabs.settings': 'Settings',
   'extensionCenter.tabs.local': 'Local skills',
@@ -2331,6 +2335,20 @@ export const enUS = {
   'plugins.inspectingLocal': 'Inspecting the plugin package contents…',
   'plugins.downloadProgress':
     'Downloading plugin package {received} / {total} ({percent}%), {speed}/s',
+  'plugins.pending.title': 'Plugins ready to install',
+  'plugins.pending.hint': 'Downloaded plugins wait here until you confirm the install.',
+  'plugins.pending.empty':
+    'No pending plugins. You can close the install dialog while a plugin downloads; it will show up here once the download finishes.',
+  'plugins.pending.downloading': 'Downloading',
+  'plugins.pending.downloadingProgress': 'Downloading {received} / {total} ({percent}%)',
+  'plugins.pending.ready': 'Downloaded, waiting for your confirmation',
+  'plugins.pending.updateReady': 'Update downloaded, waiting for your confirmation',
+  'plugins.pending.install': 'Install',
+  'plugins.pending.update': 'Update',
+  'plugins.pending.remove': 'Remove',
+  'plugins.pending.sidebarBadge': 'Extension Center ({count} pending)',
+  'plugins.pending.closeHint':
+    "Closing this dialog won't cancel the download; it will appear under Pending in the Extension Center when finished.",
   'plugins.inspectFailed': 'Inspection failed: {reason}',
   'plugins.confirm': 'Confirm and install',
   'plugins.installing': 'Installing…',

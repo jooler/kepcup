@@ -142,6 +142,7 @@ const BUILTIN_EFFECTS: Readonly<Record<string, Rule>> = {
   list_my_runs: 'none',
   get_run: 'none',
   get_run_steps: 'none',
+  inspect_task_process: 'none',
   ask_user: 'none',
   ask_question: 'none',
 

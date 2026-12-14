@@ -9,7 +9,6 @@
     ListChecks,
     Loader2,
     MessageCircleQuestion,
-    Paperclip,
   } from '@lucide/svelte';
   import { toast } from 'svelte-sonner';
   import { t, errorText, listSeparator } from '$lib/i18n';
@@ -25,7 +24,8 @@
   /**
    * 任务卡（D75，docs/design/30-supervisor-and-tasks.md §4.3）：对话轮
    * start_task 时出现，随 `task.updated` 重绘——标题、状态、排队原因、最近
-   * 进度、追加的指令（含之后降级为未送达）、取消按钮；结算后转终态，
+   * 进度、追加的指令（含之后降级为未送达；注入附件不在卡上渲染，纯附件
+   * 注入无行）、取消按钮；结算后转终态，
    * 失败卡可重试（新任务接续它）。结果本身由对话轮转述，不在卡上。
    * 改动摘要 / diff / 整次回退已退役（磁盘上的代码改动保留）。
    * 列表形态与消息气泡同宽同圆角：宽屏 chat-flow-width（窄屏 calc(100%-32px)），
@@ -227,28 +227,6 @@
             {/if}
           </span>
         </p>
-      {/if}
-      {#if (inject.attachments ?? []).length > 0}
-        <!-- D115 附件直注：注入直带的附件（轻量 chip，字节在详情页 / 灯箱按 id 取）。
-             纯附件注入（无文本）只渲染 chip 行，不出悬空的「已把新指令转给此任务：」。 -->
-        <div
-          class="ml-4 mt-1 flex flex-wrap items-center gap-1"
-          data-testid="task-inject-attachments"
-        >
-          {#each inject.attachments ?? [] as attachment (attachment.id)}
-            <span
-              class="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-muted/50 px-2 py-0.5 text-[11px] text-muted-foreground"
-            >
-              <Paperclip class="size-3 shrink-0" aria-hidden="true" />
-              <span class="truncate">{attachment.fileName}</span>
-            </span>
-          {/each}
-          {#if inject.text.length === 0 && inject.delivery === 'queued'}
-            <span class="text-[11px] text-amber-700 dark:text-amber-400">
-              {t('task.injectNotDelivered')}
-            </span>
-          {/if}
-        </div>
       {/if}
     {/each}
 

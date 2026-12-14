@@ -98,6 +98,7 @@
 | 对话核心     | `send_message`、`skip_reply`（任务报告不在对话里转发，用户在任务卡查看，§6.1）                                                         |
 | 只读查询     | `search_messages`、`get_messages_around`、`get_attachment`、`list_my_runs`、`get_run`、workspace / workdir / Bot Home 只读读取（read / ls / grep / find）与**只读命令**（`bash` 经 `isReadOnlyCommand` 闸门，非只读命令直接拒绝并提示拉任务）；该 Bot 风险为只读且免审批的 MCP 工具（至多 `TURN_MCP_READ_TOOLS_MAX` 个，D65，见 [23](23-mcp-and-subagent.md)） **D91 修订**：这一项改为只读两件套 `capability_search` / `capability_call`（Bot 的外部能力清单在系统提示的 `<capabilities>` 段，对话轮不再逐个挂 MCP / 应用工具、run 开头不再连服务器），见 [40](40-capability-mounting.md) §3、§5。 |
 | 任务管理     | `start_task`、`inject_task`、`cancel_task`、`list_tasks`                                                                                           |
+| 辅助开发（只读） | `inspect_task_process`：仅在用户明确要求检查任务执行过程 / Harness 反馈 / 优化应用时，读取本对话中本 Bot 拉起的任务的完整 `run_steps`（含工具参数 / 结果、assistant 文本与 thinking、progress / steer / system、请求摘要）；普通对话与后台轮不调用，见 §2.4.1 的 2026-12 增补。 |
 | 异步托管动作   | `delegate_to_bot`、`cancel_delegation`、定时任务、网页监看（`watch_create` / `watch_list` / `watch_stop`，D79）、Wiki 入库请求、应用设置（`settings_search` / `settings_read` / `settings_change`，D89：档位由宿主裁定，写入与出设置卡均由宿主确定性执行，见 [38](38-conversational-settings.md)）、记忆候选（`propose_profile_change` 在对话轮里非阻塞提交）、技能生成请求（`create_skill`，只登记 `skill_authoring` 后台作业，生成、验证、启用都在后台 loop 里完成；见 DEV-013）；管家另有 `propose_bot` / `propose_bots` / `propose_project` / `suggest_route`；`list_bots` |
 | 轻量检索（可选） | `web_search` / `web_fetch`，按 Bot 配置开关；不设步数上限（见 DEV-017）                                                                                       |
 
@@ -190,6 +191,8 @@ UX / GX(X) = 对话中对用户可见的消息（用户发言、Bot 回复、任
 | 失败（`failure`） | 任务 → X | 任务 `failed` / `cancelled` / `interrupted`，先于终态写入 | 状态、错误、最后几步的摘要（`buildRunDigest`） |
 
 **不写入**：任务内部的工具调用与模型往返——那是过程，留在 `run_steps`，需要时经 `get_run` 查；任务的中间说明——它在状态行 / 任务卡上覆盖更新（§6.1），不进消息表。
+
+> **2026-12 增补**：对话轮新增辅助开发工具 `inspect_task_process`（仅在用户明确要求检查任务执行过程 / Harness 反馈 / 优化应用时使用），可按任务 id 读取本对话中本 Bot 拉起的任务的完整 `run_steps`（团队对话按 principal 隔离）；普通对话与后台轮不调用，日常仍用 `get_run` 的步骤概要。
 
 #### 2.4.2 数据模型
 
@@ -345,7 +348,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 
 路由决策集合就是这四个（2026-11 修订移除了原文转发动作：报告在任务卡里看）。「重新执行」= `cancel_task` 然后 `start_task({continues_task_id})`：宿主按 D56 预算把被取消任务的 `run_steps` 回放进新任务上下文（读过哪些文件、试过什么、为什么停），避免重新踩坑。不设 `restart` 原语——它会要求「取消与启动原子化」，而取消在外部 Agent 上有不可忽略的时延（§8.3）。
 
-> **D115 修订（用户直注入口）**：用户在任务详情页（[42](42-task-run-view.md) 注入坞）对**非终态**任务的自由文本经新 RPC `tasks.inject` 直达 `TaskHost.injectById`（从 run 行组装 identity 复用 `inject()`），语义与 `inject_task` 完全一致（等问即回答、运行中 steer、未启动并入简报、外部 Agent 不支持 `queued`），注入条目照旧写本节私有 `task_event`——Bot 在时间线与 `<tasks>` 段感知用户插话。用户直注与 `runs.cancel`（`cancelById`）同为绕过对话轮的用户任务入口，不产生对话消息；任务卡注入行（§4.3）对用户直注同样生效。见 [56](56-task-steering-and-bot-detail-tabs.md) §1。
+> **D115 修订（用户直注入口）**：用户在任务详情页（[42](42-task-run-view.md) 注入坞）对**非终态**任务的自由文本经新 RPC `tasks.inject` 直达 `TaskHost.injectById`（从 run 行组装 identity 复用 `inject()`），语义与 `inject_task` 完全一致（等问即回答、运行中 steer、未启动并入简报、外部 Agent 不支持 `queued`），注入条目照旧写本节私有 `task_event`——Bot 在时间线与 `<tasks>` 段感知用户插话。用户直注与 `runs.cancel`（`cancelById`）同为绕过对话轮的用户任务入口，不产生对话消息；任务卡注入行（§4.3）对用户直注同样生效；纯附件注入不出注入行（卡上不展示附件，见 [56](56-task-steering-and-bot-detail-tabs.md) §1.2）。见 [56](56-task-steering-and-bot-detail-tabs.md) §1。
 
 ### 4.2 `<tasks>` 上下文段
 

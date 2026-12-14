@@ -1857,8 +1857,8 @@ export class ToolGateway {
     // 三条不变量不受影响：只读 run 仍只读；Bot 的网络策略不是 open 时保留沙箱
     // （否则 allowlist / none 会失效）；污点期不得脱离沙箱联网（D140-3：断网只能由
     // `request_network` 的放行解开，沙箱外执行绕不开它）——污点期一律不进 bypass，
-    // 沙箱可用走沙箱断网，沙箱不可用降级到逐条确认（每条命令仍有确认卡）。灾难命令
-    // 与数据目录由下面的执行入口硬拒。
+    // 沙箱可用走沙箱断网，沙箱不可用降级到逐条确认（每条命令仍有确认卡）。硬灾难性
+    // 命令与关键应用数据破坏由下面的执行入口守卫硬拒（D155：读取与普通数据写入放行）。
     if (
       (await this.#deps.permissionMode?.isBypass(identity.conversationId)) === true &&
       readOnlyReason === null &&
@@ -1954,6 +1954,9 @@ export class ToolGateway {
     const taintNow = await this.taintOf(identity);
     const customBlocked = verdict.custom && (readOnlyReason !== null || taintNow !== null);
     if (verdict.exempt && !customBlocked) {
+      // The allowlist only vouches for read-only intent; it is still an
+      // unsandboxed execution and must pass the same static floor (D155).
+      await this.#assertStaticCommandGuard(identity, req.command, cwd, 'allowlist');
       const result = await executeUnsandboxed({
         command: req.command,
         cwd,
@@ -2326,17 +2329,28 @@ export class ToolGateway {
   }
 
   /**
-   * D154: the Bot Home is exempt from the unsandboxed data-home floor only
-   * when the owning task's cwd IS the home (and the command cwd is inside it).
-   * D154 补充 2: with the home trusted, any run's command cwd in the home is
-   * exempt (the home is a legitimate write area for every run).
+   * D154: the Bot Home is exempt from the static command guard only when it is
+   * an existing, shape-safe directory and either the home is trusted (D154
+   * 补充 2: every run, any cwd) or the owning task's cwd IS the home (and the
+   * command cwd is inside it). D155: this is now the only home exemption on
+   * the command path, so the shape check is mandatory (a symlinked / missing
+   * home must not exempt the wiki it points at).
    */
   async #homeExemptFor(identity: RunIdentity, commandCwd: string): Promise<string | null> {
     if (identity.botId === null) return null;
+    const botHome = this.#deps.botHome;
+    if (botHome === undefined) return null;
+    let exists = false;
+    try {
+      exists = botHome.assertPath(identity.botId).exists;
+    } catch {
+      // A missing / symlinked / otherwise unsafe home is never exempt.
+    }
+    if (!exists) return null;
     const home = botHomePath(this.#deps.paths, identity.botId);
+    if (await this.botHomeTrusted()) return home;
     const norm = (p: string) => normalizeForCompare(canonicalPath(p), this.#platform);
     if (!isInsidePath(norm(commandCwd), norm(home))) return null;
-    if (await this.botHomeTrusted()) return home;
     // `taskWrites` is the conservative half: only a home write task needs its
     // commands to read/write the home; a read-only task never takes these paths.
     const task =
@@ -2346,6 +2360,46 @@ export class ToolGateway {
     if (task === null || typeof task.taskCwd !== 'string' || task.taskWrites !== true) return null;
     if (norm(task.taskCwd) !== norm(home)) return null;
     return home;
+  }
+
+  /**
+   * The static command floor shared by every unsandboxed entry (bypass,
+   * confirm-mode approval, request_unsandboxed, the allowlist fast path).
+   * D155: hard catastrophes keep CATASTROPHIC_COMMAND; critical app-state
+   * destruction and ambiguous targets get COMMAND_GUARD_BLOCKED.
+   */
+  async #assertStaticCommandGuard(
+    identity: RunIdentity,
+    command: string,
+    cwd: string,
+    via: string,
+  ): Promise<void> {
+    const homeExempt = await this.#homeExemptFor(identity, cwd);
+    const guard = catastrophicCommandVerdict(command, {
+      cwd,
+      homeDir: this.homeDir(),
+      dataHome: this.#deps.paths.home,
+      // The run's workspace lives inside the data home and stays usable.
+      exemptDirs: [
+        this.workspacePath(identity) ?? cwd,
+        ...(homeExempt !== null ? [homeExempt] : []),
+      ],
+      platform: this.#platform,
+    });
+    if (!guard.blocked) return;
+    const category = guard.category ?? 'catastrophic';
+    await this.audit(identity, 'exec_blocked', {
+      command,
+      cwd,
+      via,
+      reason: guard.reason ?? 'catastrophic command',
+      category,
+      hard: guard.hard ?? true,
+      guard: 'static',
+    });
+    throw category === 'catastrophic'
+      ? new AppError('CATASTROPHIC_COMMAND', guard.reason ?? '该命令已被安全策略拒绝')
+      : new AppError('COMMAND_GUARD_BLOCKED', guard.reason ?? '该命令已被安全策略拒绝');
   }
 
   async #executeUnsandboxedApproved(
@@ -2365,31 +2419,11 @@ export class ToolGateway {
     // future caller that forgets the entry check still cannot run `ssh`.
     await this.#enforceSshCommandFence(identity, req.command);
     // Hard floor for every unsandboxed path (confirm mode, request_unsandboxed,
-    // bypass level): disastrous commands and the app data directory are refused
-    // regardless of who approved them. D154: a home write task's command in its
-    // home is exempt exactly like the run's workspace (the owning-task check
-    // above keeps workdir / workspace tasks under the floor).
-    const homeExempt = await this.#homeExemptFor(identity, workspace);
-    const guard = catastrophicCommandVerdict(req.command, {
-      cwd: workspace,
-      homeDir: this.homeDir(),
-      dataHome: this.#deps.paths.home,
-      // The run's workspace lives inside the data home and stays usable.
-      exemptDirs: [
-        this.workspacePath(identity) ?? workspace,
-        ...(homeExempt !== null ? [homeExempt] : []),
-      ],
-      platform: this.#platform,
-    });
-    if (guard.blocked) {
-      await this.audit(identity, 'exec_blocked', {
-        command: req.command,
-        cwd: workspace,
-        via,
-        reason: guard.reason ?? 'catastrophic command',
-      });
-      throw new AppError('CATASTROPHIC_COMMAND', guard.reason ?? '该命令已被安全策略拒绝');
-    }
+    // bypass level, allowlist fast path): disastrous commands and destructive
+    // writes to critical app state are refused regardless of who approved them
+    // (D155: reads and ordinary data-home writes pass). D154: a home write
+    // task's command in its home is exempt exactly like the run's workspace.
+    await this.#assertStaticCommandGuard(identity, req.command, workspace, via);
     // W2: an approved command leaves the sandbox — the calling tool (bash in
     // confirm mode) now has an external effect; the ledger records it from here.
     activeEffectHooks()?.escalate('unsandboxed', identity.runId);

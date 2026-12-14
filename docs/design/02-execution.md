@@ -440,6 +440,7 @@ buildConversationContext:
 | `get_messages_around` | 获取某条消息前后的上下文（同上） |
 | `get_attachment` | 获取附件：文本返回内容；其他类型复制到 workspace `.attachments/`（只读 run 也可，宿主代为复制且限定在该目录） |
 | `list_my_runs` / `get_run` | 查询自己的对话轮与任务记录 |
+| `inspect_task_process` | **辅助开发（仅对话轮）**：用户明确要求检查任务执行过程 / Harness 反馈 / 优化应用时，读取本对话中本 Bot 拉起的任务的完整 `run_steps`（工具参数 / 结果、assistant 文本与 thinking、progress / steer / system、请求摘要）；分页默认 30 / 最多 80，单次 20k 字符上限；后台轮不注册 |
 
 ## 项目组沟通的响应
 

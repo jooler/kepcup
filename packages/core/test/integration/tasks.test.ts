@@ -1029,7 +1029,8 @@ describe('D115/D116 用户直注与每 Bot 任务列表（docs/design/56）', ()
       },
     ]);
 
-    // 附件已 claim 到注入条目（status 'sent'），任务卡 injects 带附件元数据与模型 ref。
+    // 附件已 claim 到注入条目（status 'sent'）；TaskView.injects 带附件元数据
+    // 与模型 ref（任务卡不渲染附件）。
     const status = (await core.rpc.call('attachments.status', {
       conversationId: conv.id,
       ids: [att.attachment.id],

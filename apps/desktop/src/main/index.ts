@@ -1,5 +1,5 @@
 import { isAbsolute, join, resolve } from 'node:path';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, statSync } from 'node:fs';
 import { readFile as fsReadFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import {
@@ -47,6 +47,7 @@ import {
   isAppBundlePath,
   listFileApps,
   openFileWithApp,
+  openWithPicker,
   OpenWithAllowlist,
 } from './open-with';
 import { CoreHost, type CoreProcessState } from './core-host';
@@ -660,7 +661,31 @@ function bootstrap(): void {
       throw new Error('invalid path');
     }
     const error = await shell.openPath(target);
-    if (error.length > 0) throw new Error(error);
+    if (error.length === 0) return;
+    // Windows: a type without a registered default app is the ordinary
+    // failure (an Office-less machine opening .pptx, an unknown extension).
+    // Show the system「打开方式」picker — what the shell itself does when such
+    // a file is double-clicked — instead of only reporting an error the user
+    // cannot act on. Directories keep the original error.
+    if (process.platform === 'win32') {
+      let regularFile = false;
+      try {
+        regularFile = statSync(target).isFile();
+      } catch {
+        // Missing by now: report the shell's own error below.
+      }
+      if (regularFile) {
+        await openWithPicker(target);
+        return;
+      }
+    }
+    throw new Error(error);
+  });
+  // 「打开方式」下拉里的显式系统选择器（Windows）。目标只做绝对路径 + 常规
+  // 文件校验；应用由用户在系统对话框里挑，渲染层不能传可执行文件路径。
+  ipcMain.handle('shell:openWithPicker', async (_event, target: unknown) => {
+    if (!isAbsoluteFilePath(target)) throw new Error('invalid path');
+    await openWithPicker(target);
   });
   ipcMain.handle('shell:showItemInFolder', (_event, target: unknown) => {
     if (typeof target !== 'string' || !isAbsolute(target)) {
@@ -668,14 +693,19 @@ function bootstrap(): void {
     }
     shell.showItemInFolder(target);
   });
-  // 文件卡右侧「打开」下拉（D95 扩展）：列出本机已安装、能打开该文件的应用。
-  // 只读枚举，失败降级为空列表；图标随列表一起带回（渲染层不碰系统路径）。
+  // 文件卡右侧「打开」下拉（D95 扩展）：列出本机已安装、能打开该文件的应用
+  // （macOS LaunchServices / Linux XDG .desktop；Windows 走系统选择器）。
+  // 只读枚举，失败降级为空列表。图标只在 macOS 随列表带回（Linux 的条目是
+  // .desktop 文件，getFileIcon 只会给通用文档图标；渲染层用通用应用图标）。
   ipcMain.handle('shell:listFileApps', async (_event, target: unknown) => {
     if (!isAbsoluteFilePath(target)) throw new Error('invalid path');
     const apps = await listFileApps(target);
     openWithAllowlist.remember(target, apps);
     return await Promise.all(
-      apps.map(async (entry) => ({ ...entry, icon: await fileAppIconDataUrl(entry.path) })),
+      apps.map(async (entry) => ({
+        ...entry,
+        icon: process.platform === 'darwin' ? await fileAppIconDataUrl(entry.path) : null,
+      })),
     );
   });
   // 用户从下拉里选定的应用打开文件：应用路径来自上面的枚举，但 IPC 参数仍按

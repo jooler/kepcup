@@ -129,7 +129,7 @@ test('extension center: groups, no free-form URL in 连接, full MCP management 
     await expect(dialog.locator('[data-testid="mcp-new-kind"]')).toHaveCount(0);
     await expect(dialog.locator('[data-testid^="mcp-server-plg_"]')).toBeVisible();
 
-    // 键盘：方向键在四页签间循环（market → installed → local → settings → market）。
+    // 键盘：方向键在五页签间循环（market → pending → installed → local → settings → market）。
     await dialog.locator('[data-testid="extension-center-tab-installed"]').press('ArrowRight');
     await expect(dialog.locator('[data-testid="extension-center-tab-local"]')).toHaveAttribute(
       'aria-selected',

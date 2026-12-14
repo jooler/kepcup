@@ -141,6 +141,63 @@ test('missing render bridge yields a clear error (no system Chrome fallback)', a
   assert.match(result.error, /渲染桥|桌面端/);
 });
 
+test('render timeout defaults to five minutes and clamps to 10–300s', { timeout: 30_000 }, async () => {
+  const payloads = [];
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      const parsed = JSON.parse(body);
+      payloads.push(parsed);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          data: pngOfSize(parsed.width * parsed.scale, parsed.height * parsed.scale).toString('base64'),
+          width: parsed.width * parsed.scale,
+          height: parsed.height * parsed.scale,
+          warnings: [],
+        }),
+      );
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await writeFile(
+    bridgeFile,
+    JSON.stringify({ version: 1, url: `http://127.0.0.1:${port}/render`, token: 'a'.repeat(64) }),
+  );
+  try {
+    // [requested, expected]: finite values are clamped to 10–300s; anything
+    // that is not a finite number falls back to the 300s default.
+    const cases = [
+      [300_000, 300_000],
+      [undefined, 300_000],
+      [900_000, 300_000],
+      [5_000, 10_000],
+      [0, 10_000],
+      [-1, 10_000],
+      [Number.NaN, 300_000],
+      ['120000', 300_000],
+    ];
+    for (const [timeoutMs, expected] of cases) {
+      const result = await renderPoster({ html: base, width: 600, height: 600, scale: 1, timeoutMs });
+      assert.equal(result.ok, true, `${String(timeoutMs)}: ${result.error}`);
+      assert.equal(payloads.at(-1)?.timeoutMs, expected, `timeoutMs ${String(timeoutMs)}`);
+    }
+    assert.equal(
+      payloads.some((payload) => payload.timeoutMs === 50_000),
+      false,
+      'no residual 50s clamp may reach the bridge',
+    );
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await rm(bridgeFile, { force: true });
+  }
+});
+
 test('saved HTML file is readable and self-contained', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'pg-html-'));
   try {

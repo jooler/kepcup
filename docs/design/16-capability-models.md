@@ -1,5 +1,7 @@
 # 16 能力模型（非对话模型）与厂商适配
 
+> **D155（2026-12-14）**：`decision` 能力模型（命令安全判断）与 `systemone` 决策协议是**可选后续**；P0 的误杀修复不依赖它。它不属于媒体能力，运行时由 core 决策服务消费，`media` 网关显式排除。设计见 [68-command-guard-and-decision-model.md](68-command-guard-and-decision-model.md)。
+
 对话（推理）模型走 pi 的厂商注册表（见 [14-models-and-browser.md](14-models-and-browser.md)），本篇定义其余模型能力——向量、重排、多模态（图片理解）、语音识别、语音生成——的**配置方式**与**逐厂商 API 适配**。联网检索供应商（web_search 工具的配置）见 [21-web-search.md](21-web-search.md)；语音/视频的 Bot 工具消费见 [20-conversation-media.md](20-conversation-media.md)。
 
 **DEV-133（2026-11-17）**：图片生成与视频生成的应用内实现（内置厂商引擎方法 + `settings.capabilityModels.image/video` 全局槽位 + `media.generateImage / generateVideo / videoStatus` RPC）已**全部删除**——这两类能力统一由能力模型插件条目提供（唯一通道），见文末「插件条目」与 [60 号](60-capability-model-plugins.md) / [61 号](61-plugin-runtime-platform.md)。`ModelCapability` 枚举保留 `image / video`（插件清单条目仍以这两种能力声明）。ASR / TTS 保留全局槽位：语音输入 / 语音回复（`media.transcribeSpeech` / `media.synthesizeSpeech`）是**无 Bot 上下文的前台功能**，插件条目是 Bot 绑定域、无法接管。

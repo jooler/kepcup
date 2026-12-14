@@ -8,6 +8,7 @@ import {
   type RunIsolation,
   type RunStatus,
   type RunStep,
+  type RunStepType,
   type SetupRequirement,
   type TriggerReason,
 } from '@kepcup/shared';
@@ -66,6 +67,18 @@ interface StepRow {
   type: RunStep['type'];
   payload_json: string;
   created_at: number;
+}
+
+/** One `run_steps` row → domain step (payload parsed once). */
+function stepRowToRunStep(row: StepRow): RunStep {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    seq: row.seq,
+    type: row.type,
+    payload: JSON.parse(row.payload_json) as unknown,
+    createdAt: row.created_at,
+  };
 }
 
 /** error_json 落盘形态：错误文案 + 结构化的设置前置需求（docs/design/18-inline-setup.md）。 */
@@ -981,13 +994,66 @@ export class RunsService {
     const rows = (await this.db
       .prepare('select * from run_steps where run_id = ? order by seq')
       .all(runId)) as StepRow[];
-    return rows.map((row) => ({
-      id: row.id,
-      runId: row.run_id,
-      seq: row.seq,
-      type: row.type,
-      payload: JSON.parse(row.payload_json) as unknown,
-      createdAt: row.created_at,
-    }));
+    return rows.map(stepRowToRunStep);
+  }
+
+  /**
+   * Steps of the given types, in seq order. Request steps are the expensive
+   * ones to parse, so callers that only need text steps exclude them.
+   */
+  async stepsForTypes(runId: string, types: readonly RunStepType[]): Promise<RunStep[]> {
+    if (types.length === 0) return [];
+    const placeholders = types.map(() => '?').join(', ');
+    const rows = (await this.db
+      .prepare(
+        `select * from run_steps where run_id = ? and type in (${placeholders}) order by seq`,
+      )
+      .all(runId, ...types)) as StepRow[];
+    return rows.map(stepRowToRunStep);
+  }
+
+  /**
+   * One page of a run's steps plus the totals an inspection view needs. The
+   * page itself is read in SQL (`seq >= fromSeq`, `limit`), so a task with
+   * thousands of large request steps is not parsed in full on every call.
+   *
+   * `nextSeq` is the first step after the page (null = no more); `remaining`
+   * excludes the returned page and counts every step from `fromSeq` onward.
+   */
+  async stepsPage(
+    runId: string,
+    fromSeq: number,
+    limit: number,
+  ): Promise<{
+    steps: RunStep[];
+    total: number;
+    counts: Array<{ type: RunStepType; count: number }>;
+    nextSeq: number | null;
+    remaining: number;
+  }> {
+    const stats = (await this.db
+      .prepare(
+        'select type, count(*) as n from run_steps where run_id = ? group by type order by min(seq)',
+      )
+      .all(runId)) as Array<{ type: RunStepType; n: number }>;
+    const counts = stats.map((row) => ({ type: row.type, count: Number(row.n) }));
+    const total = counts.reduce((sum, entry) => sum + entry.count, 0);
+    const remainingRow = (await this.db
+      .prepare('select count(*) as n from run_steps where run_id = ? and seq >= ?')
+      .get(runId, fromSeq)) as { n: number } | undefined;
+    // limit + 1 tells us whether a next page exists without another query.
+    const rows = (await this.db
+      .prepare('select * from run_steps where run_id = ? and seq >= ? order by seq limit ?')
+      .all(runId, fromSeq, limit + 1)) as StepRow[];
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const steps = pageRows.map(stepRowToRunStep);
+    return {
+      steps,
+      total,
+      counts,
+      nextSeq: hasMore ? (rows[limit]?.seq ?? null) : null,
+      remaining: Math.max(0, Number(remainingRow?.n ?? 0) - steps.length),
+    };
   }
 }

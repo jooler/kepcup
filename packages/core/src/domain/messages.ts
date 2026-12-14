@@ -1103,6 +1103,79 @@ export class MessagesService {
   }
 
   /**
+   * Rewrites file-card paths in place (D95 / D140-4): after a task's isolated
+   * worktree is applied it is removed, so cards that still point into the tree
+   * would open / reveal / download a path that no longer exists — they follow
+   * the files into the workdir instead.
+   *
+   * `remap` receives the whole artifact and returns the new absolute path, or
+   * null to leave it alone (outside the tree, not carried by the apply, target
+   * missing); a `deleted` card can be remapped without an existence check. Only
+   * `path` moves: `durablePath` is the attachment-library copy, and `name`
+   * (the basename) does not change with a prefix rewrite.
+   *
+   * The read-modify-write runs in one transaction (row-locked on PostgreSQL).
+   * Returns the messages whose content changed — re-read with attachments
+   * inside the transaction — so the caller can publish `message.updated`.
+   */
+  async remapArtifactPaths(
+    conversationId: string,
+    remap: (artifact: MessageArtifact) => string | null,
+    db: Database = this.db,
+  ): Promise<Message[]> {
+    // The SELECT runs inside the write transaction (with a row lock on
+    // PostgreSQL): the whole content document is rewritten, so a concurrent
+    // json_set on the same row (task delivery state, a question answer) or
+    // another apply's remap must not be clobbered by a stale snapshot.
+    return await db.transaction(async (tx): Promise<Message[]> => {
+      const select =
+        db.dialect === 'postgres'
+          ? "select * from messages where conversation_id = ? and jsonb_typeof(content_json::jsonb -> 'artifacts') = 'array' for update"
+          : "select * from messages where conversation_id = ? and json_type(content_json, '$.artifacts') = 'array'";
+      const rows = (await tx.prepare(select).all(conversationId)) as MessageRow[];
+      const rewritten: string[] = [];
+      for (const row of rows) {
+        const content = JSON.parse(row.content_json) as Message['content'];
+        if (!('artifacts' in content) || !Array.isArray(content.artifacts)) continue;
+        let changed = false;
+        const artifacts = content.artifacts.map((artifact) => {
+          // Rows are app-written and schema-checked; a malformed element still
+          // must not abort the remap of every other message.
+          if (
+            artifact === null ||
+            typeof artifact !== 'object' ||
+            typeof artifact.path !== 'string'
+          ) {
+            return artifact;
+          }
+          const mapped = remap(artifact);
+          if (mapped === null || mapped === artifact.path) return artifact;
+          changed = true;
+          return { ...artifact, path: mapped };
+        });
+        if (!changed) continue;
+        await tx
+          .prepare('update messages set content_json = ? where id = ?')
+          .run(JSON.stringify({ ...content, artifacts }), row.id);
+        rewritten.push(row.id);
+      }
+      const updated: Message[] = [];
+      for (const id of rewritten) {
+        // Re-read inside the transaction: the payload carries the
+        // trigger-maintained `updated_at` and the attachments the renderer
+        // replaces the whole message with (`message.updated`).
+        const row = (await tx.prepare('select * from messages where id = ?').get(id)) as
+          MessageRow | undefined;
+        if (row === undefined) continue;
+        const message = messageRowToMessage(row);
+        message.attachments = await this.attachmentsFor(row.id, tx);
+        updated.push(message);
+      }
+      return updated;
+    });
+  }
+
+  /**
    * Latest visible (shared, non-recalled) bot-side message: routing's
    * "last replier" (D92 T1a). Private task_event-style rows are excluded by the
    * shared filter; a task's interim progress text (`origin:'task'`) counts —

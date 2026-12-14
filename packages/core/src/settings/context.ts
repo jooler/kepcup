@@ -155,6 +155,8 @@ export const UNTRUSTED_TOOLS: ReadonlySet<string> = new Set([
   'list_my_runs',
   'get_run',
   'get_run_steps',
+  // 任务完整轨迹（工具参数 / 输出 / 模型文本），按不可信数据处理。
+  'inspect_task_process',
   'list_tasks',
   // D114：委派台账带对方 Bot 的任务 / 结果摘要（外部内容）
   'list_delegations',

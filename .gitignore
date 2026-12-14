@@ -79,3 +79,8 @@ release-server/
 # README.md 是先于私有仓 clone 提交的已跟踪文件（gitignore 不影响已跟踪文件），
 # 这是公开仓在该路径保留的唯一文件；勿对宿主仓跑 git clean -x（会删嵌套仓）。
 apps/team-server/
+
+# KepCup Cloud（闭源云门户）：apps/cloud 是嵌套私有仓的挂载根；公开仓只保留
+# README 占位。spec-kit 规格、阿里云/Jeepay 配置、资费与运营台代码不得进公开仓。
+apps/cloud/*
+!apps/cloud/README.md

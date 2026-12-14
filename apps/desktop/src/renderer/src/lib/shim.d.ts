@@ -36,6 +36,11 @@ declare global {
       /** 窗口衬底材质（sync，来自 preload 的 argv 标记）：'acrylic' 仅 Win11 22H2+。 */
       windowMaterial: 'acrylic' | 'opaque';
       /**
+       * 宿主操作系统（sync 常量，preload 的 process.platform；web 端点为
+       * 'web'）。文件卡的「选择其他应用…」只在 Windows 出现。
+       */
+      osPlatform: string;
+      /**
        * e2e 运行标记（sync，来自 preload 的 argv 标记）：仅 Playwright 启动的
        * Electron（NODE_ENV=test）为 true；主窗口与组件窗口一致，打包产物恒 false。
        * 渲染层把它用于只该在真 e2e 生效的界面覆盖（如对话信息展示强制全开）——
@@ -201,12 +206,14 @@ declare global {
       /** Bot 文件卡片：用系统默认程序打开 / 在文件管理器中显示。 */
       openPath(target: string): Promise<void>;
       showItemInFolder(target: string): Promise<void>;
-      /** 文件卡「打开方式」：本机可打开该文件的应用（macOS 枚举；其他平台空列表）。 */
+      /** 文件卡「打开方式」：本机可打开该文件的应用（macOS LaunchServices / Linux XDG；Windows 走系统选择器）。 */
       listFileApps(
         target: string,
       ): Promise<Array<{ path: string; name: string; icon: string | null }>>;
       /** 文件卡「打开方式」：用指定应用打开文件。 */
       openWithApp(target: string, appPath: string): Promise<void>;
+      /** 文件卡「打开方式」：系统自带的应用选择器（Windows；应用由用户选）。 */
+      openWithPicker(target: string): Promise<void>;
       /** FileViewer HTML 预览（47 号设计）：预览页外链转交系统浏览器（主进程校验 scheme）。 */
       openExternal(url: string): Promise<void>;
       /** P13 任务 4 引导: posts a test notification (macOS permission prompt). */

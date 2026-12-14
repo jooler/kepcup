@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick, type Component } from 'svelte';
+  import { onDestroy, tick, untrack, type Component } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { dragHandle, dragHandleZone, type DndEvent } from 'svelte-dnd-action';
   import {
@@ -120,6 +120,7 @@
   import { ESCAPE_PRIORITY, registerEscapeLayer } from '$lib/features/shell/escape-layers';
   import { sidebarLayout } from './sidebar-layout.svelte';
   import { botRowMenuAction, teamPlusSource } from './sidebar-team-group.svelte';
+  import { plugins } from '$lib/features/plugins/plugins.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
   import * as Tooltip from '$lib/components/ui/tooltip';
 
@@ -238,6 +239,23 @@
   $effect(() => {
     botActiveTasks.start();
   });
+
+  // 扩展中心「待安装」角标：待安装记录从 localStorage 读入；启动时拉一次已安装
+  // 清单对账（已装 / 已更新的记录自动消失），并订阅后台下载完成事件。
+  $effect(() => {
+    untrack(() => {
+      plugins.start();
+      void plugins.load();
+    });
+  });
+
+  /**
+   * 扩展中心入口：有待安装的插件时直达「待安装」页签（用户装完 / 移除后角标归零，
+   * 恢复落到「已安装」）。宽窄屏都由 openExtensionCenter 处理落点。
+   */
+  function openExtensionCenter(): void {
+    shell.openExtensionCenter(plugins.pendingCount > 0 ? 'pending' : 'installed');
+  }
 
   /**
    * Electron 按 DOM 顺序合并 app-region，后出现的矩形胜出。开始对话面板和
@@ -1756,14 +1774,27 @@
           {#if !teamContext.isTeamHidden('extension-center')}
             <button
               type="button"
-              class="app-no-drag z-10 flex size-10 shrink-0 cursor-pointer items-center justify-center
+              class="app-no-drag relative z-10 flex size-10 shrink-0 cursor-pointer items-center justify-center
                 rounded-full text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
-              onclick={() => shell.openExtensionCenter()}
-              aria-label={t('sidebar.extensionCenter')}
-              title={t('sidebar.extensionCenter')}
+              onclick={openExtensionCenter}
+              aria-label={plugins.pendingCount > 0
+                ? t('plugins.pending.sidebarBadge', { count: plugins.pendingCount })
+                : t('sidebar.extensionCenter')}
+              title={plugins.pendingCount > 0
+                ? t('plugins.pending.sidebarBadge', { count: plugins.pendingCount })
+                : t('sidebar.extensionCenter')}
               data-testid="extension-center-button"
             >
               <Blocks class="size-5" aria-hidden="true" />
+              {#if plugins.pendingCount > 0}
+                <span
+                  class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center
+                    rounded-full bg-primary px-1 text-[10px] leading-none font-medium text-primary-foreground"
+                  data-testid="extension-center-pending-badge"
+                >
+                  {plugins.pendingCount}
+                </span>
+              {/if}
             </button>
           {/if}
           <!-- 更新圆钮（ready 普通态 / awaiting-user destructive 确认态，组件内自管）。 -->
@@ -1787,13 +1818,26 @@
               class="app-no-drag z-10 flex h-10 min-w-0 flex-1 cursor-pointer items-center gap-2
                 rounded-full border border-border bg-white px-3 text-sm text-muted-foreground
                 shadow-none transition-colors hover:text-foreground dark:bg-accent"
-              onclick={() => shell.openExtensionCenter()}
-              aria-label={t('sidebar.extensionCenter')}
-              title={t('sidebar.extensionCenter')}
+              onclick={openExtensionCenter}
+              aria-label={plugins.pendingCount > 0
+                ? t('plugins.pending.sidebarBadge', { count: plugins.pendingCount })
+                : t('sidebar.extensionCenter')}
+              title={plugins.pendingCount > 0
+                ? t('plugins.pending.sidebarBadge', { count: plugins.pendingCount })
+                : t('sidebar.extensionCenter')}
               data-testid="extension-center-button"
             >
               <Blocks class="size-4 shrink-0" aria-hidden="true" />
               <span class="truncate">{t('sidebar.extensionCenter')}</span>
+              {#if plugins.pendingCount > 0}
+                <span
+                  class="ml-auto flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full
+                    bg-primary px-1 text-[10px] leading-none font-medium text-primary-foreground"
+                  data-testid="extension-center-pending-badge"
+                >
+                  {plugins.pendingCount}
+                </span>
+              {/if}
             </button>
           {/if}
           <!-- 更新圆钮（同图标模式的复用组件，语义见组件头注释）。 -->

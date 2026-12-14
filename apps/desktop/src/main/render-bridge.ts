@@ -30,8 +30,13 @@ import {
  */
 
 const MAX_BODY_BYTES = 64 * 1024;
-const DEFAULT_TIMEOUT_MS = 45_000;
-const MAX_TIMEOUT_MS = 55_000;
+/**
+ * Hard render deadline, and the fallback when a request omits a usable
+ * timeout. The poster plugin asks for 5 minutes so a slow page with many
+ * bundled fonts is not cut off mid-render; the deadline still bounds how long
+ * a hung hidden window may live.
+ */
+const MAX_TIMEOUT_MS = 300_000;
 const MAX_SIDE = 8192;
 const MAX_OUTPUT_SIDE = 8_192;
 const MAX_OUTPUT_PIXELS = 32_000_000;
@@ -175,7 +180,7 @@ function parseRenderRequest(raw: unknown): RenderRequest {
   const rawTimeout = body['timeoutMs'];
   const timeoutMs = Number.isFinite(rawTimeout)
     ? Math.min(MAX_TIMEOUT_MS, Math.max(5_000, Math.round(rawTimeout as number)))
-    : DEFAULT_TIMEOUT_MS;
+    : MAX_TIMEOUT_MS;
   if (
     (width as number) * scale > MAX_OUTPUT_SIDE ||
     (height as number) * scale > MAX_OUTPUT_SIDE ||

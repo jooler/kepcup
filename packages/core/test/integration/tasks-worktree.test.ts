@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { Approval, Bot, Run, TaskView } from '@kepcup/shared';
+import type { Approval, Bot, Message, Run, TaskView } from '@kepcup/shared';
 import {
   createTestHome,
   createTestStack,
@@ -348,6 +348,24 @@ describeIsolation('D140-4 worktree isolation', () => {
       },
     );
 
+    // The visible reply's file list points into the tree before the apply (the
+    // private terminal entry is not what the user sees).
+    const cardPath = (messages: Message[]) =>
+      messages
+        .filter((message) => message.senderType === 'bot' && message.kind === 'text')
+        .flatMap((message) =>
+          'artifacts' in message.content ? (message.content.artifacts ?? []) : [],
+        )
+        .map((artifact) => artifact.path)
+        .find((artifactPath) => artifactPath.endsWith('applied.ts')) ?? null;
+    await waitFor(
+      async () => {
+        const messagePath = cardPath(await domain(stack).messages.list(conv.id));
+        return messagePath !== null && messagePath.startsWith(payload.worktreePath) ? true : null;
+      },
+      { label: 'file card recorded in the tree', timeoutMs: 30_000 },
+    );
+
     await core.rpc.call('approvals.decide', { id: card.id, approve: true });
     await waitFor(
       async () => ((await viewOf(stack, started.taskId))?.applyState === 'applied' ? true : null),
@@ -356,6 +374,85 @@ describeIsolation('D140-4 worktree isolation', () => {
     expect(readFileSync(path.join(workdir, 'applied.ts'), 'utf8')).toContain('applied');
     expect(existsSync(payload.worktreePath)).toBe(false);
     expect(git(workdir, ['worktree', 'list'])).not.toContain(payload.worktreePath);
+    // D95 / D140-4: the card follows the file into the workdir (the tree is
+    // gone), so open / reveal / download from the reply keep working.
+    await waitFor(
+      async () => {
+        const messagePath = cardPath(await domain(stack).messages.list(conv.id));
+        return messagePath === path.join(workdir, 'applied.ts') ? true : null;
+      },
+      { label: 'file card remapped to the workdir', timeoutMs: 30_000 },
+    );
+  }, 90_000);
+
+  it('keeps the tree path for an ignored output the apply does not carry', async () => {
+    const stack = await start();
+    const { core, llm } = stack;
+    const bot = await makeBot(core, '忽略产物');
+    const conv = await openDirect(core, bot.id);
+    const workdir = await bindWorkdir(
+      stack,
+      conv.id,
+      makeRepo({ 'README.md': '# base\n', '.gitignore': 'dist/\n' }),
+    );
+    llm.script('mock-main', [
+      step().expect(isTaskRequest('TASK-IGNORE')).replyToolCall('write', {
+        path: 'applied.ts',
+        content: 'export const applied = 1;\n',
+      }),
+      step().expect(isTaskRequest('TASK-IGNORE')).replyToolCall('write', {
+        path: 'dist/out.txt',
+        content: 'build output\n',
+      }),
+      step().expect(isTaskRequest('TASK-IGNORE')).replyText('完成'),
+      step().inTurn().replyText('收到'),
+    ]);
+    const started = await host(stack).start(turnIdentity(bot.id, conv.id), {
+      title: '忽略产物',
+      instruction: 'TASK-IGNORE',
+      sourceMessageIds: [],
+      writes: true,
+      isolation: 'worktree',
+    });
+    await waitStatus(stack, started.taskId, 'completed', 'task completed');
+    const card = await waitWorktreeApply(stack, conv.id, started.taskId);
+    const payload = card.payload as { worktreePath: string; workdirPath: string };
+    const cardPathOf = (messages: Message[], name: string) =>
+      messages
+        .filter((message) => message.senderType === 'bot' && message.kind === 'text')
+        .flatMap((message) =>
+          'artifacts' in message.content ? (message.content.artifacts ?? []) : [],
+        )
+        .map((artifact) => artifact.path)
+        .find((artifactPath) => artifactPath.endsWith(name)) ?? null;
+    await waitFor(
+      async () => {
+        const messages = await domain(stack).messages.list(conv.id);
+        return cardPathOf(messages, 'applied.ts') !== null &&
+          cardPathOf(messages, 'out.txt') !== null
+          ? true
+          : null;
+      },
+      { label: 'both file cards recorded in the tree', timeoutMs: 30_000 },
+    );
+    await core.rpc.call('approvals.decide', { id: card.id, approve: true });
+    await waitFor(
+      async () => ((await viewOf(stack, started.taskId))?.applyState === 'applied' ? true : null),
+      { label: 'apply state applied', timeoutMs: 30_000 },
+    );
+    await waitFor(
+      async () => {
+        const messages = await domain(stack).messages.list(conv.id);
+        return cardPathOf(messages, 'applied.ts') === path.join(workdir, 'applied.ts') &&
+          cardPathOf(messages, 'out.txt')?.startsWith(payload.worktreePath) === true
+          ? true
+          : null;
+      },
+      {
+        label: 'tracked card follows the workdir; ignored output keeps its tree path',
+        timeoutMs: 30_000,
+      },
+    );
   }, 90_000);
 
   it('keeps the workdir untouched on a conflict, names the files and keeps the tree', async () => {

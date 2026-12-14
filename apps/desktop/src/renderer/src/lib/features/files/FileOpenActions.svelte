@@ -6,8 +6,10 @@
   import { endpointSupports } from '$lib/features/web-shell/endpoint';
   import {
     fileOpenApps,
+    fileOpenHasPicker,
     openFileDefault,
     openFileWith,
+    openFileWithPicker,
     revealFile,
     type FileOpenApp,
   } from './file-open';
@@ -15,8 +17,10 @@
   /**
    * 文件卡的行动作（D95 扩展）：文件夹按钮（在文件管理器中显示）+ 带下拉的
    * 打开按钮。主按钮用系统默认程序打开；下拉列出本机已安装、能打开该文件的
-   * 应用（macOS LaunchServices；其他平台为空，只保留默认打开）。两种用途共用：
-   * 文件列表行里的紧凑图标组，与 FileViewer 的说明面板 / 顶部工具栏。
+   * 应用（macOS LaunchServices；Linux 走 GIO 的 MIME 关联；Windows 没有枚举，
+   * 改为系统「打开方式」选择器——注册表关联枚举会误报，选择器就是资源管理器
+   * 右键的同一张对话框）。两种用途共用：文件列表行里的紧凑图标组，与
+   * FileViewer 的说明面板 / 顶部工具栏。
    */
   let {
     path,
@@ -30,6 +34,8 @@
 
   const canOpen = $derived(endpointSupports('open-external'));
   const canReveal = $derived(endpointSupports('reveal-in-file-manager'));
+  /** Windows 的系统「打开方式」选择器（枚举在此平台故意为空）。 */
+  const hasPicker = fileOpenHasPicker();
   let apps = $state<FileOpenApp[]>([]);
   let appsLoading = $state(false);
   let appsLoaded = $state(false);
@@ -58,6 +64,15 @@
     if (!canOpen) return;
     try {
       await openFileWith(path, app.path);
+    } catch {
+      toast.error(t('files.openFailed'));
+    }
+  }
+
+  async function openPicker(): Promise<void> {
+    if (!canOpen || !hasPicker) return;
+    try {
+      await openFileWithPicker(path);
     } catch {
       toast.error(t('files.openFailed'));
     }
@@ -105,10 +120,23 @@
           <span class="min-w-0 flex-1 truncate">{app.name}</span>
         </DropdownMenu.Item>
       {/each}
-    {:else}
+    {:else if !hasPicker}
       <div class="px-2 py-1.5 text-xs text-muted-foreground" data-testid={`${testId}-open-none`}>
         {t('files.noOpenWithApp')}
       </div>
+    {/if}
+    {#if hasPicker}
+      {#if apps.length > 0}<DropdownMenu.Separator />{/if}
+      <!-- Windows: no enumeration, the OS「打开方式」dialog itself picks the app
+           (and doubles as the recovery path for a type with no default app). -->
+      <DropdownMenu.Item
+        class="gap-2 px-2 py-1.5"
+        onSelect={() => void openPicker()}
+        data-testid={`${testId}-open-picker`}
+      >
+        <AppWindow class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <span class="min-w-0 flex-1 truncate">{t('files.chooseApp')}</span>
+      </DropdownMenu.Item>
     {/if}
   </DropdownMenu.Content>
 {/snippet}

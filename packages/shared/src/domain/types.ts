@@ -4503,8 +4503,8 @@ export type TaskChanges = z.infer<typeof taskChangesSchema>;
 
 /**
  * 注入直带附件的元数据（D115 附件直注）：随引擎 steer payload 与 TaskView
- * 注入条目走的最小形状——渲染 chip 与预览（attachments.get 按 id 取字节）
- * 够用，不携带路径等存储细节。
+ * 注入条目走的最小形状——任务详情页的 steer 行与预览（attachments.get 按 id
+ * 取字节）够用；任务卡不展示附件。不携带路径等存储细节。
  */
 export const steerAttachmentSchema = z.object({
   id: z.string(),
@@ -4520,7 +4520,10 @@ export const taskInjectViewSchema = z.object({
   text: z.string(),
   delivery: z.enum(['delivered', 'queued']),
   at: z.number(),
-  /** 注入直带的附件（任务卡 chip 展示）；缺省 = 无。 */
+  /**
+   * 注入直带的附件（随注入条目投递给任务；任务卡不展示任何文件 / 附件，
+   * 缺省 = 无）。
+   */
   attachments: z.array(steerAttachmentSchema).optional(),
 });
 

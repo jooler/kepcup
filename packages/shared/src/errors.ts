@@ -57,6 +57,13 @@ export const ERROR_CODES = [
    */
   'CATASTROPHIC_COMMAND',
   /**
+   * D155：命令守卫拦下的非硬灾难性命令——破坏关键应用数据（数据库 / 配置 /
+   * 日志 / 备份 / Bot Home 写入）或目标无法确认（`killall -9 -r`、裸
+   * `xargs rm -rf`）。与 CATASTROPHIC_COMMAND 分开，便于界面区分配置 / 数据
+   * 破坏与系统破坏。
+   */
+  'COMMAND_GUARD_BLOCKED',
+  /**
    * W4（D78）：`approvals.decide` 带的 payloadHash 与服务端审批内容不符（界面
    * 显示的是过期的卡片），决定不生效。
    */

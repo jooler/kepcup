@@ -136,6 +136,40 @@ export function isWorktreePathOf(root: string, candidate: string): boolean {
 }
 
 /**
+ * Maps a path recorded inside a task's isolated tree to the same file under
+ * the workdir after a successful apply (D140-4 / D95). The apply removes the
+ * tree, so a file card that still points into it would open / reveal /
+ * download a path that no longer exists; the caller rewrites the card's path
+ * to the workdir location instead.
+ *
+ * Segment-wise containment; an exact match wins, and Windows / macOS fall back
+ * to a case-insensitive comparison (the filesystems' default). Linux is
+ * byte-exact. Returns null for paths outside the tree and for the tree root
+ * itself. The caller still has to check that the mapped file exists (ignored
+ * outputs are not carried by the apply).
+ */
+export function remapWorktreePath(
+  filePath: string,
+  worktreePath: string,
+  workdirPath: string,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const fold = platform === 'win32' || platform === 'darwin';
+  const strip = (value: string): string => value.replace(/[\\/]+$/, '');
+  const root = strip(p.resolve(worktreePath));
+  const target = p.resolve(filePath);
+  const under = (rootValue: string, targetValue: string): boolean =>
+    targetValue !== rootValue && targetValue.startsWith(`${rootValue}${p.sep}`);
+  const matched = under(root, target) || (fold && under(root.toLowerCase(), target.toLowerCase()));
+  if (!matched) return null;
+  // Slice by the original spelling's length: both strings resolve to the same
+  // absolute form, so only the case may differ in the already-matched prefix.
+  const relative = target.slice(root.length);
+  return p.join(p.resolve(workdirPath), relative);
+}
+
+/**
  * Reads a linked worktree's metadata from its `.git` pointer file (cheap,
  * synchronous — used on every gateway write check). Null when `worktreePath`
  * is not a linked worktree of a repository.

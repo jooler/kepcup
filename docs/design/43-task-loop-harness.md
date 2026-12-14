@@ -312,7 +312,7 @@ update_plan({
 
 - 内置 pi 任务的单条工具输出超过 `TOOL_OUTPUT_MAX_CHARS` 时，宿主把完整文本写到 workspace 的 `.tool-output/<runId>/<seq>.txt`，模型只收到「开头 + 结尾 + 文件路径 + 字符数」摘要；摘要仍由工具层包在 `<untrusted>` 里。写失败、路径不安全（`.tool-output` 是符号链接等）时退回原有截断，任务不因此失败。
 - 落盘只对内置 pi 任务启用；对话轮、子代理与外部智能体保持原有输出处理。文件随 run 结算删除，workspace 删除时一并清理；模型按需读取时走现有路径检查（workspace 内可读）。
-- 任务与子代理新增 `get_run_steps({ run_id, from_seq?, limit? })`：读取自己或当前对话里本 Bot 的 run 步骤，返回步骤类型、工具名、结果文本；结果文本仍按 `TOOL_OUTPUT_MAX_CHARS` 截断并包 `<untrusted>`。对话轮不注册该工具（工具面不变），外部智能体经能力包过滤也不会注入。
+- 任务与子代理新增 `get_run_steps({ run_id, from_seq?, limit? })`：读取自己或当前对话里本 Bot 的 run 步骤，返回步骤类型、工具名、结果文本；结果文本仍按 `TOOL_OUTPUT_MAX_CHARS` 截断并包 `<untrusted>`。对话轮仍不注册 `get_run_steps`，外部智能体经能力包过滤也不会注入。**2026-12 增补**：对话轮另注册专用工具 `inspect_task_process`（辅助开发；仅在用户明确要求检查任务执行过程 / Harness 反馈 / 优化应用时读取完整轨迹），与任务面的 `get_run_steps` 用途不同。
 - 用途：上下文压缩后模型需要旧工具输出细节时按需取回，而不是重新扫仓库。
 
 ## 7 验收规则（提示词，非宿主强制执行）

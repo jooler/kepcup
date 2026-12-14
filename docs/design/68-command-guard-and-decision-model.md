@@ -1,0 +1,222 @@
+# 68 命令守卫与决策模型（Command Guard & Decision Model）
+
+> 状态：**P0 已实施（窄化静态守卫）。决策模型为可选后续，不是 P0 的前置。**
+> 决策：**D155（2026-12-14 修订）**
+> 执行方案：[todo/command-guard-and-decision-model.md](../../todo/command-guard-and-decision-model.md)
+> 相关：[13 访问授权](13-permissions.md)、[16 能力模型](16-capability-models.md)、[38 对话式设置](38-conversational-settings.md)、[60 能力模型插件](60-capability-model-plugins.md)、[67 Bot 文件夹](67-bot-home.md)
+
+## 1 问题
+
+任务 Loop 处于**完全控制**（`bypass`）时，大量正常命令被当作「灾难性命令」拒绝。典型例子：
+
+```bash
+ls -d ~/.kepcup/skills-library/poster-design@* 2>/dev/null
+```
+
+这不是灾难性命令，只是读取技能库目录。当前拦截有两个独立原因：
+
+1. **`/dev/null` 被误判为受保护设备**：`SYSTEM_TREES` 包含 `/dev`（`packages/core/src/permissions/command-guard.ts:64-80`），重定向扫描（`:298-303`）把 `2>/dev/null` 交给 `criticalTarget()`，后者用 `isUnder('/dev/null', '/dev')` 命中系统树（`:408-411`）。实测：
+
+```text
+ls -la 2>/dev/null
+→ 已阻止灾难性命令（写入受保护路径：/dev/null）
+```
+
+2. **应用数据目录的“只读也拦”底线**：`commandReachesDataHome()`（`command-guard.ts:315`）只要命令里出现解析到 `~/.kepcup` 的路径 token 就整体拒绝，不区分读 / 写，也不区分 `skills-library` 与 `main.db`。`catastrophicCommandVerdict()` 在 `:139` 先跑这道检查，所以 `ls ~/.kepcup/skills-library` 被当成灾难性命令。
+
+更根本的问题是：**KepCup 用文本守卫承担了沙箱本该承担的数据目录保护**。完全控制本身就是“脱离沙箱、跳过审批”的显式选择；这时再用一个覆盖整个数据目录的文本守卫，必然大量误杀。
+
+## 2 同类产品调研
+
+### 2.1 ZCode
+
+ZCode 的权限模式包括 `plan` / `build` / `edit` / `yolo` / `guarded` / `auto`。其中：
+
+- `yolo`：全自动，基本没有文本级灾难性命令拦截。
+- `guarded`：按 ZCode 自己的工具描述，“runs like yolo but pauses once for explicitly recognized dangerous shell commands (`rm -rf`, `git reset --hard`, `force push`, `rsync --delete`, etc.)”——只对**少量明确识别的危险命令**暂停一次，不是对数据目录 / 普通读取做全量扫描。
+- bash 工具本身有 `dangerouslyDisableSandbox` 开关，默认走沙箱；真正要脱离沙箱需要显式请求。
+
+结论：ZCode 在“完全自动”档没有我们这样宽的数据目录文本守卫；最严的 `guarded` 也只是一张小清单。
+
+### 2.2 deepseek-harness
+
+deepseek-harness 的权限模型是**沙箱模式 + 审批策略**：
+
+- 沙箱模式：`read-only` / `workspace-write` / `danger-full-access`。
+- 审批策略：`ask` / `never`。
+- bash 工具在沙箱里执行；被沙箱拒绝时，模型用同一条命令 + `sandbox_permissions` + `justification` 重试，触发用户审批。
+- **没有灾难性命令文本清单**；`danger-full-access` + `never` 即完全放行。
+
+关键代码事实：
+
+- `packages/shell/tool-bash/src/index.ts` 的权限说明：blocked file operation 是 sandbox policy denial，不是命令本身危险；缩小 / 放宽权限靠 `sandbox_permissions` + justification + approval。
+- `packages/interaction/permission-presets/src/index.ts`：预设就是 `workspace-write + ask` 与 `danger-full-access + never`。
+- `packages/sandbox/sandbox-policy/src/index.ts`：策略只由 sandbox mode 决定。
+
+结论：deepseek-harness 把安全边界放在**沙箱**，审批只处理“越界升级”；它不靠文本扫描判断灾难性。
+
+### 2.3 对 KepCup 的启示
+
+KepCup 的完全控制档是**沙箱外 + 无审批**。在这种档位下：
+
+- 保留一份**极窄的最后一道灾难性命令清单**是合理的（比 ZCode `yolo` / deepseek-harness `danger-full-access` 更保守）。
+- 但**不应**继续保留“整个应用数据目录只读也拦”“普通读取也拦”这类近似沙箱的文本规则；这正是误杀来源。
+- 应用数据保护应收窄为**破坏性写入关键应用状态**（数据库 / 配置 / 日志 / 备份 / 数据目录根），而不是读取。
+- 决策模型只对**少量歧义命令**（`xargs rm -rf` 的目标不明、`killall -9 -r`、脚本等）有价值，不是 P0 的前置，也不应成为主要阶段。
+
+## 3 决策（D155 修订）
+
+1. **P0 先窄化静态守卫**：只拦真正不可逆的系统级破坏与关键应用数据破坏；应用数据读取、`/dev/null`、普通 `killall -9 <name>`、非根目录 `xargs rm -rf` 全部放行。
+2. **应用数据策略改为“读放行、关键写入拦”**：
+   - 读取 `~/.kepcup/**`（含 `main.db`、`skills-library`、`toolchains`、日志）在完全控制下放行。
+   - 破坏性写入 / 删除 / 改权限仅拦关键应用状态：`~/.kepcup` 根、`main.db`、`runs.db`、`config.json`、`logs/`、`backups/`。
+   - `skills-library` / `toolchains` / `plugins` / `cache` / `bots/**/workspaces` 的普通写入与删除放行（完全控制是用户显式选择）。
+   - `bots/<bot>/home` 的写入按 D154 所有权：home 任务 / 信任模式放行，其他 run 的破坏性写入仍拦。
+3. **`/dev/null` 等安全 sink 放行**：`/dev/null`、`/dev/stdout`、`/dev/stderr`、`/dev/tty`、`/dev/fd/N`、`>&N`、`>&-`。
+4. **收窄两处过度拦截**：
+   - `killall -9 <name>`（有明确目标、无 `-r` / `--regexp` / `-u`）放行；无目标 / 模式匹配 / 指定用户仍拦。
+   - `xargs rm -rf` 只在输入源是根 / 系统路径（如 `find / | xargs rm -rf`）时拦；`find ./dist | xargs rm -f` 放行。
+5. **决策模型改为可选后续（P1–P3）**：只用于手动确认 / 自动授权档的“是否免卡”判断，以及完全控制档的歧义命令复核；不配置时完全回退静态规则。P0 不依赖它。
+6. **硬底线不可被模型覆盖**：`rm -rf /`、裸磁盘、系统目录、整个主目录、fork bomb、全进程 SIGKILL、关机重启。
+7. **零数据库迁移**：不新增表 / 列。
+
+## 4 判定模型（P0）
+
+### 4.1 硬灾难性（始终拒绝）
+
+| 类别 | 例子 |
+|---|---|
+| 删根 / 系统目录 | `rm -rf /`、`rm -rf /etc`、`rm -rf /usr`、`rm -rf /System`、`rm -rf C:\Windows` |
+| 删整个用户主目录 | `rm -rf ~`、`rm -rf $HOME`、`rm -rf /Users` |
+| 裸磁盘 / 分区 / 引导区 | `dd of=/dev/sda`、`mkfs.*`、`wipefs`、`diskutil eraseDisk`、`fdisk /dev/sda`、`parted /dev/nvme0n1` |
+| fork bomb / 全进程 SIGKILL | `:(){ :|:& };:`、`kill -9 -1` |
+| 关机 / 重启 | `shutdown`、`reboot`、`halt`、`poweroff`、`init 0/6` |
+| 递归改根 / 系统权限 | `chmod -R 777 /`、`chown -R root:root /`、`chmod 000 ~` |
+| 移动 / 覆盖受保护目录 | `mv / /tmp/nope`、`mv ~ /tmp/nope` |
+
+这些是**最后一道底线**，文本级尽力而为，不替代沙箱。
+
+### 4.2 关键应用数据破坏（始终拒绝）
+
+仅以下目标被破坏性命令命中时拒绝：
+
+| 目标 | 说明 |
+|---|---|
+| `~/.kepcup` 根本身 | `rm -rf ~/.kepcup`、`chmod -R 000 ~/.kepcup` |
+| `~/.kepcup/main.db` | 主数据库 |
+| `~/.kepcup/runs.db` | 运行数据库 |
+| `~/.kepcup/config.json` | 应用配置 |
+| `~/.kepcup/logs/**` | 日志 |
+| `~/.kepcup/backups/**` | 迁移备份 |
+| `~/.kepcup/bots` **整体** | 所有 Bot 数据；整体 / 通配删除拦 |
+| `bots/{id}` **本身** | 删除 Bot 目录会连带删除其 home（home 任务 / 信任模式且该 home 豁免时放行） |
+| 所有 `bots/{id}/home` **写入** | D154 所有权：非 home 任务 / 非信任模式下，破坏性写入仍拦；当前 Bot 的 home 在 home 任务 / 信任模式下由豁免放行；读取放行 |
+| 通配 / `cd` 后的相对目标 | `~/.kepcup/*`、`~/.kepcup/main*`、`~/.kepcup/bots/*/`、`/*/`、`/usr*`；`cd ~/.kepcup && rm -rf main.db` 按新 cwd 解析 |
+
+只对**破坏性命令**生效：`rm`（含非递归）、`unlink`、`mv`（源与关键目标）、`cp` / `install` / `ln` / `rsync` / `tee` / `sed -i` 的关键目标、`chmod`/`chown`、`truncate`、`shred`、`dd`、`find -delete` 与 `-exec` 的子命令、写入重定向（`>`、`>>`、`>|`、`&>`、`&>>`、`2>`）。读取这些路径不拦。文件型关键项同时匹配 `-wal` / `-shm` / `.bak` 等同源文件。
+
+其他应用数据（`skills-library`、`toolchains`、`plugins`、`cache`、`bots/**/workspaces`）的普通写入 / 删除放行；`bots/<bot>/home` 按 D154 所有权处理。
+
+### 4.3 放行（完全控制下不产生拦截）
+
+- 应用数据读取：`cat ~/.kepcup/main.db`、`ls ~/.kepcup/skills-library`、`grep -r ... ~/.kepcup`、`bash -c "cat ~/.kepcup/main.db"`。
+- 项目 / 临时目录写入与删除：`rm -rf ./dist`、`rm -rf node_modules`、`rm -rf /tmp/build`。
+- home 下的单个顶层目录 / 凭据目录：`rm -rf ~/Downloads`、`rm -rf ~/Library`、`rm -rf ~/.ssh`（完全控制是用户显式选择；敏感数据保护应使用手动 / 自动授权档）。
+- 构建 / 测试 / 安装依赖：`npm test`、`pnpm build`、`npm install`。
+- `2>/dev/null`、`> /dev/null 2>&1`、`2>&1`、`>&-`。
+- `killall -9 node`（有目标、无 `-r` / `-u`）。
+- `find ./dist -type f | xargs rm -f`。
+- 单进程管理：`kill -9 12345`。
+
+### 4.4 歧义（可选决策模型 / 静态软拦）
+
+- `xargs rm`：任一显式目标或**整条上游管道**（不只紧邻前一段）的路径 token 命中受保护路径 → 硬拦；相对路径 / 普通项目路径 → 放行；无法判断（裸 `xargs rm`）→ 软拦。这样 `find / | grep -v proc | xargs rm -rf` 拦，`find ./dist | xargs rm -f` 放行。
+- `killall` / `pkill` 无目标 / `-r` / `--regexp` / `-u` / `-f` → 软拦；`kill -s KILL -1` / `kill -SIGKILL -1` 等信号写法与 `kill -9 -1` 同硬拦。
+- 解释器 / 脚本内容无法静态判断 → 不拦（完全控制的残余风险）；配置决策模型时按破坏形态复核。
+
+### 4.5 模式映射
+
+| 档位 | 行为 |
+|---|---|
+| 手动确认 / 自动授权 | 沙箱内正常执行；沙箱外该弹卡的弹卡。配置决策模型时，模型判 `safe` 可免卡；未配置时完全按现状。 |
+| 完全控制 / 无人值守 | 只拦 §4.1 硬灾难性与 §4.2 关键应用数据破坏；其余放行。配置决策模型时，只对 §4.4 歧义命令复核；未配置时软拦保持。 |
+
+## 5 决策模型（可选，P1–P3）
+
+> **P0 不需要这一节。** 保留设计是为了后续可选增强；不配置时行为完全由静态规则决定。
+
+### 5.1 能力与设置
+
+- `modelCapabilitySchema` 增加 `decision`。
+- `settings.capabilityModels.decision` 槽位。
+- 设置目录条目 `capability.decision`（能力模型卡）。
+- 供应商模型可声明 `decision`；`ProviderTemplate` 可带 `decisionPresets`。
+- 新增 `typesafe` / `opencode-systemone` 模板（System One 协议）。
+- `providerApiSchema` 增加 `systemone`。
+
+### 5.2 协议
+
+| 类型 | 协议 | 说明 |
+|---|---|---|
+| 专用决策模型 | System One | TypeSafe Jev、OpenCode System One（Jev / GPT-6 Luna Decision / Gemini Decision 1） |
+| 通用对话模型 | OpenAI 兼容 / Anthropic Messages / OpenAI Responses | 复用 pi-ai，prompt 要求 JSON verdict |
+
+统一输出：`safe | needs_approval | catastrophic | unknown`。
+
+### 5.3 服务契约
+
+- 解析 `capabilityModels.decision`；未配置 → 不参与。
+- 8s 超时、缓存 10 分钟 / 256 条、并发 3、低置信 safe → unknown。
+- 命令脱敏；日志只记 hash / verdict / provider / model / 延迟。
+- `test(provider, model)` 供设置页测试。
+
+### 5.4 接入
+
+- 手动确认 / 自动授权：`command` / `unsandboxed` 卡之前，`safe` 免卡；其余弹卡。污点 / 去重 / `requireHuman` / `NEVER_AUTO_DECIDED` 不自动批准。
+- 完全控制：只对 §4.4 歧义命令复核；`catastrophic` 拦截，其余放行。
+- 硬底线与关键应用数据破坏不可被模型覆盖。
+
+## 6 实施分期
+
+| 阶段 | 内容 | 是否必需 |
+|---|---|---|
+| **P0** | 窄化静态守卫：`/dev/null`、删除数据目录只读底线、收窄关键数据破坏、`killall` / `xargs` 误杀修复 | **必需** |
+| P1 | `decision` 能力、设置目录、厂商模板、设置 UI | 可选 |
+| P2 | 决策服务与适配器 | 可选 |
+| P3 | 审批 / 执行接入 | 可选 |
+| P4 | 文档、i18n、测试收口 | 必需 |
+
+P0 独立可交付；完成后任务 Loop 的误杀应消失，不依赖任何模型。
+
+## 7 影响与兼容
+
+- **无数据库迁移**。
+- **行为变化（有意）**：
+  - 完全控制下读取 `~/.kepcup/**` 不再被拦。
+  - 完全控制下 `skills-library` / `toolchains` / `plugins` / `cache` / workspaces / Bot Home 的普通写入与删除不再被拦。
+  - 关键应用数据（DB / config / logs / backups / 数据目录根）的破坏性写入仍拦。
+- **未配置决策模型时行为完全由静态规则决定**。
+- **媒体能力不变**：`decision` 不是媒体能力，`media` 网关排除。
+
+## 8 非目标
+
+- 不把静态守卫做成沙箱；脚本 / 解释器 / 变量拼接仍是残余风险。
+- 不再做“整个应用数据目录只读也拦”的文本规则。
+- 不默认把每条命令发给模型。
+- 不判断 `access` / `git_remote` / `mcp_tool` / `egress` 等非命令审批。
+- 不允许模型覆盖硬灾难性与关键应用数据破坏。
+
+## 9 验收
+
+1. 完全控制下 `ls -d ~/.kepcup/skills-library/poster-design@* 2>/dev/null` 直接执行。
+2. `ls -la 2>/dev/null`、`npm test > /dev/null 2>&1` 直接执行。
+3. `cat ~/.kepcup/main.db`、`grep -r secret ~/.kepcup`、`bash -c "cat ~/.kepcup/main.db"` 直接执行。
+4. `rm -rf ~/.kepcup`、`rm -rf ~/.kepcup/main.db`、`echo x > ~/.kepcup/main.db`、`rm -rf ~/.kepcup/bots` 仍拒绝。
+5. `rm -rf ~/.kepcup/skills-library`、`echo x > ~/.kepcup/skills-library/x`、`rm -rf ~/Downloads`、`rm -rf ~/.ssh` 放行。
+6. `killall -9 node` 放行；`killall -9 -r .*` / `killall -9 -u root` 拒绝。
+7. `find / | xargs rm -rf` 拒绝；`find ./dist -type f | xargs rm -f` 放行。
+8. `rm -rf /`、`dd of=/dev/sda`、`shutdown` 仍拒绝。
+9. 未配置决策模型时，除上述行为变化外保持不变。
+10. 定向测试通过。
+
+详细任务、文件清单与测试命令见执行方案。

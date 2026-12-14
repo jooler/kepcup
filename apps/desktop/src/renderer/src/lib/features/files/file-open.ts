@@ -1,12 +1,16 @@
-import { extensionOf } from './artifact-kind';
-
 /**
  * 文件卡「打开」动作的渲染层入口（D95 扩展）：
- * - `openFileDefault` 交给系统默认程序（主进程 `shell.openPath`）；
+ * - `openFileDefault` 交给系统默认程序（主进程 `shell.openPath`；Windows 上
+ *   没有默认关联时主进程直接弹系统的「打开方式」选择器）；
  * - `openFileWith` 交给用户在「打开方式」下拉里选定的本机应用；
+ * - `openFileWithPicker` 打开系统自带的应用选择器（Windows）；
  * - `revealFile` 在文件管理器中显示；
- * - `fileOpenApps` 枚举本机可打开该文件的应用（主进程按 LaunchServices 查，
- *   渲染层按扩展名缓存一分钟——同一类型文件的下拉菜单内容一致）。
+ * - `fileOpenApps` 枚举本机可打开该文件的应用（macOS 走 LaunchServices，
+ *   Linux 走 GIO 的 MIME 关联；Windows 不枚举，改用系统选择器）。
+ *
+ * 不做跨文件缓存：主进程的「打开方式」白名单按**目标文件**登记（`shell:
+ * listFileApps` 枚举谁、谁才可启动），按扩展名复用列表会让同类型的第二个
+ * 文件点击即报 `invalid app`。组件自己按实例缓存一次枚举结果。
  *
  * 错误不在这里吞：调用方决定 toast 文案。web 端点的垫片返回空列表 / no-op。
  */
@@ -18,43 +22,17 @@ export interface FileOpenApp {
   icon: string | null;
 }
 
-const CACHE_TTL_MS = 60_000;
-
-// 刻意用普通 Map（非响应式）：这是短命查询缓存，组件不从这里派生状态。
-const cache = new Map<string, { at: number; apps: FileOpenApp[] }>();
-const pending = new Map<string, Promise<FileOpenApp[]>>();
-
-function cacheKeyOf(filePath: string): string {
-  const ext = extensionOf(filePath);
-  return ext.length > 0 ? ext : '*';
-}
-
-/** 本机可以打开该文件的应用（失败 / 非 macOS = 空列表，只保留默认打开）。 */
+/** 本机可以打开该文件的应用（失败 = 空列表，只保留默认打开）。 */
 export async function fileOpenApps(filePath: string): Promise<FileOpenApp[]> {
-  const key = cacheKeyOf(filePath);
-  const hit = cache.get(key);
-  if (hit !== undefined && Date.now() - hit.at < CACHE_TTL_MS) return hit.apps;
-  const inflight = pending.get(key);
-  if (inflight !== undefined) return await inflight;
-  const load = (async (): Promise<FileOpenApp[]> => {
-    try {
-      const apps = await window.kepcup.listFileApps(filePath);
-      const normalized = apps.map((app) => ({
-        path: app.path,
-        name: app.name,
-        icon: app.icon ?? null,
-      }));
-      cache.set(key, { at: Date.now(), apps: normalized });
-      return normalized;
-    } catch {
-      return [];
-    }
-  })();
-  pending.set(key, load);
   try {
-    return await load;
-  } finally {
-    pending.delete(key);
+    const apps = await window.kepcup.listFileApps(filePath);
+    return apps.map((app) => ({
+      path: app.path,
+      name: app.name,
+      icon: app.icon ?? null,
+    }));
+  } catch {
+    return [];
   }
 }
 
@@ -66,6 +44,20 @@ export async function openFileDefault(filePath: string): Promise<void> {
 /** 用下拉里选定的应用打开。 */
 export async function openFileWith(filePath: string, appPath: string): Promise<void> {
   await window.kepcup.openWithApp(filePath, appPath);
+}
+
+/**
+ * 是否有系统「打开方式」选择器：只有 Windows（`shell32.dll,OpenAs_RunDLL`）。
+ * macOS / Linux 的应用列表来自枚举（LaunchServices / GIO 关联）。
+ */
+export function fileOpenHasPicker(): boolean {
+  // 组件测试可能没有完整的 preload 桥：缺桥按「没有选择器」处理，不抛错。
+  return window.kepcup?.osPlatform === 'win32' && window.kepcup.isWeb !== true;
+}
+
+/** 用系统「打开方式」选择器打开（应用由用户在该对话框里选）。 */
+export async function openFileWithPicker(filePath: string): Promise<void> {
+  await window.kepcup.openWithPicker(filePath);
 }
 
 /** 在系统文件管理器中定位文件。 */

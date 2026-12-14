@@ -56,12 +56,16 @@ let subParents: Map<string, string>;
 let boundWorkdirPath: string | null;
 let grantId: string | null;
 let approvalsRequests: Array<{ kind: string; payload: Record<string, unknown> }>;
+/** Audit records written by the gateway stub (action + detail). */
+let auditRecords: Array<{ action: string; detail: Record<string, unknown> }>;
 /** Approval kinds auto-approved by the stub (everything else is denied). */
 let autoApprovedKinds: Set<string>;
 /** D154 补充 2: the gateway's `botHomeTrusted` getter (default off in fixtures). */
 let botHomeTrust: boolean;
 /** A resolved path the claim registry refuses (null = no claim). */
 let claimedPath: string | null;
+/** Whether the confirm-mode allowlist exempts the command. */
+let allowlisted: boolean;
 
 function workdirRow(pathname: string) {
   return {
@@ -121,7 +125,12 @@ function makeGateway(
   const deps: GatewayDeps = {
     paths,
     sandbox,
-    audit: { record: async () => ({}) } as unknown as GatewayDeps['audit'],
+    audit: {
+      record: async (_identity: unknown, action: string, detail: Record<string, unknown>) => {
+        auditRecords.push({ action, detail });
+        return {};
+      },
+    } as unknown as GatewayDeps['audit'],
     secrets: { redact: (text: string) => text } as unknown as GatewayDeps['secrets'],
     logger: { info() {}, warn() {}, error() {} } as unknown as GatewayDeps['logger'],
     approvals: {
@@ -144,7 +153,7 @@ function makeGateway(
       listEffective: async () => [],
     } as unknown as GatewayDeps['grants'],
     allowlist: {
-      match: () => ({ exempt: false, reason: 'stub' }),
+      match: () => ({ exempt: allowlisted, reason: 'stub' }),
     } as unknown as GatewayDeps['allowlist'],
     unattended: {
       effective: () => ({ enabled: false, until: null, enabledAt: null }),
@@ -232,9 +241,11 @@ beforeEach(() => {
   boundWorkdirPath = null;
   grantId = null;
   approvalsRequests = [];
+  auditRecords = [];
   autoApprovedKinds = new Set();
   botHomeTrust = false;
   claimedPath = null;
+  allowlisted = false;
   botHome = new BotHomeService({
     paths,
     runs: { listActiveByBot: async () => [] },
@@ -1066,7 +1077,7 @@ describe('confirm mode / unsandboxed floor and the Bot Home (D154 §5.3)', () =>
   // The fixture defaults to POSIX parsing, where `\` is an escape only for a
   // small set of characters but a Windows path is still not a win32 absolute
   // path. Pin the host platform so the data-home floor sees `C:\...` targets.
-  const confirmPlatform = process.platform === 'win32' ? 'win32' : 'linux';
+  const confirmPlatform = process.platform === 'win32' ? 'win32' : process.platform;
 
   it('runs a home write task’s confined command without a card, in the home', async () => {
     botHome.ensure(botId);
@@ -1084,9 +1095,14 @@ describe('confirm mode / unsandboxed floor and the Bot Home (D154 §5.3)', () =>
     expect(approvalsRequests).toEqual([]);
     // Windows PowerShell `pwd` prints a table (Path / ---- / path), and the
     // temp dir may be the 8.3 short name while `pwd` prints the long name.
-    const written = windows ? Buffer.from(result.stdout, 'utf8') : readFileSync(path.join(home(), 'cwd.txt'));
+    const written = windows
+      ? Buffer.from(result.stdout, 'utf8')
+      : readFileSync(path.join(home(), 'cwd.txt'));
     let text = written.toString('utf8');
-    if (written.includes(0) || (written.length >= 2 && written[0] === 0xff && written[1] === 0xfe)) {
+    if (
+      written.includes(0) ||
+      (written.length >= 2 && written[0] === 0xff && written[1] === 0xfe)
+    ) {
       text = written.toString('utf16le');
     }
     const reported =
@@ -1120,7 +1136,24 @@ describe('confirm mode / unsandboxed floor and the Bot Home (D154 §5.3)', () =>
     expect(result.stdout.trim()).toBe('hi');
   });
 
-  it('keeps the data-home floor for workdir / workspace tasks touching the home', async () => {
+  it.skipIf(process.platform === 'win32')(
+    'lets a home write task delete inside its home (D155 critical-data exemption)',
+    async () => {
+      botHome.ensure(botId);
+      const doomed = path.join(home(), 'old');
+      mkdirSync(doomed, { recursive: true });
+      autoApprovedKinds.add('unsandboxed');
+      const gw = makeGateway(true, undefined, confirmPlatform);
+      const identity = addTask('run_unsandboxed_home_rm', { taskCwd: home() });
+      const result = await gw.requestUnsandboxed(identity, `rm -rf ${doomed}`, '测试', {
+        cwd: home(),
+      });
+      expect(result.exitCode).toBe(0);
+      expect(existsSync(doomed)).toBe(false);
+    },
+  );
+
+  it('keeps the critical-data floor for workdir / workspace tasks writing the home', async () => {
     botHome.ensure(botId);
     autoApprovedKinds.add('command');
     const gw = makeGateway(true, undefined, confirmPlatform);
@@ -1132,13 +1165,137 @@ describe('confirm mode / unsandboxed floor and the Bot Home (D154 §5.3)', () =>
       addTask('run_confirm_ws', { taskCwd: workspace() }),
     ]) {
       const target = path.join(home(), `${identity.runId}.txt`);
+      // D155: a destructive write to any Bot Home is critical-data, not a
+      // system catastrophe — hence COMMAND_GUARD_BLOCKED.
       await expect(
         gw.exec(identity, {
           command: `echo x > ${target}`,
           network: { mode: 'none', allowDomains: [] },
         }),
-      ).rejects.toMatchObject({ code: 'CATASTROPHIC_COMMAND' });
+      ).rejects.toMatchObject({ code: 'COMMAND_GUARD_BLOCKED' });
       expect(existsSync(target)).toBe(false);
     }
+    expect(auditRecords.find((record) => record.action === 'exec_blocked')?.detail).toMatchObject({
+      category: 'critical-data',
+      hard: true,
+      guard: 'static',
+    });
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'maps a hard catastrophe to CATASTROPHIC_COMMAND with category / hard audit',
+    async () => {
+      botHome.ensure(botId);
+      autoApprovedKinds.add('unsandboxed');
+      const gw = makeGateway(true, undefined, confirmPlatform);
+      const identity = addTask('run_guard_catastrophic', { taskCwd: home() });
+      // `/dev/full` fails harmlessly if the guard ever regressed (and is absent
+      // on macOS), so this never damages the machine.
+      await expect(
+        gw.requestUnsandboxed(identity, 'dd if=/dev/zero of=/dev/full bs=1 count=1', '测试', {
+          cwd: home(),
+        }),
+      ).rejects.toMatchObject({ code: 'CATASTROPHIC_COMMAND' });
+      expect(auditRecords.find((record) => record.action === 'exec_blocked')?.detail).toMatchObject(
+        {
+          category: 'catastrophic',
+          hard: true,
+          guard: 'static',
+        },
+      );
+      expect(auditRecords.some((record) => record.action === 'exec_unsandboxed')).toBe(false);
+    },
+  );
+
+  it('maps an ambiguous target to COMMAND_GUARD_BLOCKED with hard:false', async () => {
+    botHome.ensure(botId);
+    autoApprovedKinds.add('unsandboxed');
+    const gw = makeGateway(true, undefined, confirmPlatform);
+    const identity = addTask('run_guard_ambiguous', { taskCwd: home() });
+    // A bare `xargs rm -rf` is harmless if it ever escaped (rm with no operands).
+    await expect(
+      gw.requestUnsandboxed(identity, 'xargs rm -rf', '测试', { cwd: home() }),
+    ).rejects.toMatchObject({ code: 'COMMAND_GUARD_BLOCKED' });
+    expect(auditRecords.find((record) => record.action === 'exec_blocked')?.detail).toMatchObject({
+      category: 'ambiguous',
+      hard: false,
+      guard: 'static',
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'exempts the trusted home for a command from a workdir, never another bot home',
+    async () => {
+      botHome.ensure(botId);
+      botHomeTrust = true;
+      const workdir = canonicalPath(path.join(base, 'user-workdir-trusted-cmd'));
+      mkdirSync(workdir, { recursive: true });
+      boundWorkdirPath = workdir;
+      const doomed = path.join(home(), 'trusted-old');
+      mkdirSync(doomed, { recursive: true });
+      autoApprovedKinds.add('unsandboxed');
+      const gw = makeGateway(true, undefined, confirmPlatform);
+      const identity = addTask('run_trusted_rm', { taskCwd: workdir });
+      const result = await gw.requestUnsandboxed(identity, `rm -rf ${doomed}`, '测试', {
+        cwd: workdir,
+      });
+      expect(result.exitCode).toBe(0);
+      expect(existsSync(doomed)).toBe(false);
+
+      botHome.ensure(otherBotId);
+      const otherHome = botHomePath(paths, otherBotId);
+      const keep = path.join(otherHome, 'keep');
+      mkdirSync(keep, { recursive: true });
+      await expect(
+        gw.requestUnsandboxed(identity, `rm -rf ${keep}`, '测试', { cwd: workdir }),
+      ).rejects.toMatchObject({ code: 'COMMAND_GUARD_BLOCKED' });
+      expect(existsSync(keep)).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'does not exempt a home replaced by a symlink (D155 shape check)',
+    async () => {
+      botHome.ensure(botId);
+      const wiki = path.join(paths.home, 'bots', botId, 'wiki');
+      mkdirSync(wiki, { recursive: true });
+      writeFileSync(path.join(wiki, 'x'), 'keep');
+      rmSync(home(), { recursive: true, force: true });
+      symlinkSync(wiki, home());
+      botHomeTrust = true;
+      autoApprovedKinds.add('unsandboxed');
+      const gw = makeGateway(true, undefined, confirmPlatform);
+      const identity = addTask('run_symlink_guard', { taskCwd: home() });
+      await expect(
+        gw.requestUnsandboxed(identity, `rm -rf ${path.join(home(), 'x')}`, '测试', {
+          cwd: home(),
+        }),
+      ).rejects.toMatchObject({ code: 'COMMAND_GUARD_BLOCKED' });
+      expect(existsSync(path.join(wiki, 'x'))).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'runs the static guard on the allowlist fast path (D155)',
+    async () => {
+      botHome.ensure(botId);
+      allowlisted = true;
+      const gw = makeGateway(true, undefined, confirmPlatform);
+      const identity = addTask('run_allowlist_guard', { taskCwd: home() });
+      await expect(
+        gw.exec(identity, {
+          command: 'dd if=/dev/zero of=/dev/full bs=1 count=1',
+          network: { mode: 'none', allowDomains: [] },
+        }),
+      ).rejects.toMatchObject({ code: 'CATASTROPHIC_COMMAND' });
+      expect(auditRecords.find((record) => record.action === 'exec_blocked')?.detail).toMatchObject(
+        {
+          via: 'allowlist',
+          category: 'catastrophic',
+          guard: 'static',
+        },
+      );
+      expect(auditRecords.some((record) => record.action === 'exec_confirm_allowlist')).toBe(false);
+    },
+  );
 });
