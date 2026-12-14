@@ -115,7 +115,9 @@ export const enUS = {
   'chats.errorCode.TASK_PEER_FINISHED': 'The target task has already finished',
   'chats.errorCode.TASK_WAIT_CYCLE': 'Task waits form a cycle; the request was refused',
   'chats.errorCode.CATASTROPHIC_COMMAND':
-    'This command would destroy the system, your home directory or the app data directory and was blocked by the safety policy',
+    'This command would destroy the system or your home directory and was blocked by the safety policy',
+  'chats.errorCode.COMMAND_GUARD_BLOCKED':
+    "This command would destroy KepCup's critical data (database / config / logs / backups), or its delete target cannot be determined, and was blocked by the safety policy",
   'chats.errorCode.TASK_LIMIT_REACHED':
     'The task limit has been reached. Wait for running tasks to finish and try again.',
   'chats.errorCode.RUN_ALREADY_FINISHED': 'This run has already finished',

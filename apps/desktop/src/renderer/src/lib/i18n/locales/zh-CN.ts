@@ -103,8 +103,9 @@ export const zhCN = {
   'chats.errorCode.TASK_PEER_NOT_FOUND': '同一对话里没有这个任务',
   'chats.errorCode.TASK_PEER_FINISHED': '目标任务已经结束',
   'chats.errorCode.TASK_WAIT_CYCLE': '任务之间的等待形成了环，已拒绝',
-  'chats.errorCode.CATASTROPHIC_COMMAND':
-    '该命令会破坏系统、用户目录或应用数据目录，已被安全策略直接拒绝',
+  'chats.errorCode.CATASTROPHIC_COMMAND': '该命令会破坏系统或用户目录，已被安全策略直接拒绝',
+  'chats.errorCode.COMMAND_GUARD_BLOCKED':
+    '该命令会破坏 KepCup 的关键数据（数据库 / 配置 / 日志 / 备份），或删除目标无法确认，已被安全策略拒绝',
   'chats.errorCode.TASK_LIMIT_REACHED': '任务数已达上限，请等进行中的任务结束后再试',
   'chats.errorCode.RUN_ALREADY_FINISHED': '这次执行已经结束',
   'chats.errorCode.RUN_NOT_FOUND': '执行记录不存在或已被清理',

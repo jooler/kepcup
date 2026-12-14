@@ -219,9 +219,9 @@ export function botHomePath(paths: AppPaths, botId: string): string {
   - 相对路径基准：改为 `taskWorktree ?? taskCwd ?? boundWorkdir ?? workspace`；需要从 workdir runtime 取当前 task 的 `task_cwd`（新增依赖方法或复用 `owningTask`）。
   - `workspaceTopLevel` 旁加 `botHomeTopLevel`（Phase 4 UI 用；或 BotHomeService 提供）。不要新增“每个 run 开头 ensure home”的调用。
 - `packages/core/src/permissions/approvals.ts:634`
-  - 这里是**无人值守 / 自动批准的数据目录底线**（`commandReachesDataHome` 的 `exemptDirs`），不是路径授权。只在 `owningTask.taskCwd === botHomePath(botId)` 时把 home 加入豁免；workdir / workspace 任务的沙箱外命令触及 home 仍拒绝。
+  - **D155 更新**：命令类数据目录底线（`commandReachesDataHome`）已删除；沙箱外命令的 home 豁免改由网关静态守卫判定——home 任务 `owningTask.taskCwd === botHomePath(botId)` 且命令 cwd 在 home 内，信任开启且 home 形状安全时任何 cwd。此处只保留 `agent_tool` 的数据目录底线，不涉及命令。
   - `agentToolTouchesDataDir`（`:681-686`）的 `commandExemptDirs` 同样按 cwd 判定，不无条件扩。
-  - 补两条测试：workdir 任务命令触 home 拒绝；home 任务命令触 home 可自动批准。
+  - 测试：workdir 任务写 home 仍被网关关键数据守卫拒绝；home 任务 / 信任模式可写自己的 home；agent_tool 的底线正反两侧。
 
 **1C 租约 / 写拒绝**
 

@@ -57,7 +57,6 @@ import type { RunIdentity } from '../agent/types.js';
 import { activeEffectHooks, type EffectApprovalGate } from './tool-call-scope.js';
 import { sanitizeClientName } from '../collab/client-name.js';
 import { sha256Hex, stableJson } from '../agent/effects/key.js';
-import { commandReachesDataHome } from './command-guard.js';
 import { tierAutoDecides } from './tiers.js';
 
 interface ApprovalRow {
@@ -647,7 +646,11 @@ export class ApprovalsService {
     return withCard;
   }
 
-  /** Unattended / auto / bypass mode: decide without a card (data dir floor aside). */
+  /**
+   * Unattended / auto / bypass mode: decide without a card. D155: command /
+   * unsandboxed have no data-directory floor here — only git_remote and
+   * agent_tool keep one.
+   */
   async #autoDecide(
     identity: RunIdentity,
     kind: ApprovalKind,
@@ -663,22 +666,18 @@ export class ApprovalsService {
     payload: Record<string, unknown>,
     via: AutoVia,
   ): Promise<ApprovalOutcome> {
-    // Security review round 2: unsandboxed / confirm-mode commands are only
-    // auto-approved when a static analysis can vouch for them (literal words,
-    // `auto` never reaches command kinds（tiers.ts 的集合里没有它们）；无人值守
-    // 与完全控制只保留应用数据目录底线，由执行入口的灾难命令守卫再加一层。
+    // D155: command / unsandboxed are no longer denied by a data-directory
+    // text floor here — the execution guard is the single floor for them
+    // (hard catastrophes and critical app state only; reads pass). The floor
+    // below is kept for git_remote / agent_tool, which are other channels.
     const workspace =
       identity.botId !== null && identity.conversationId !== null
         ? workspacePathFor(this.#deps.paths, identity.botId, identity.conversationId)
         : null;
-    const command = String(payload['command'] ?? '');
-    const commandCwd =
-      typeof payload['cwd'] === 'string' && payload['cwd'].length > 0
-        ? payload['cwd']
-        : (workspace ?? this.#deps.homeDir);
-    // D154 §5.3: the Bot Home joins the floor exemption only when the owning
-    // task writes it (`task_cwd` IS the home, canonical comparison). Workdir /
-    // workspace tasks and turns keep the data-directory floor for home paths.
+    // D154 §5.3: the Bot Home joins the agent_tool exemption only when the
+    // owning task writes it (`task_cwd` IS the home, canonical comparison).
+    // Workdir / workspace tasks and turns keep the data-directory floor for
+    // agent_tool home locations.
     // D154 补充 2: with the home trusted the exemption is unconditional (every
     // run may touch its own home), fail-closed on a missing / failing getter.
     const homeExempt: string[] = [];
@@ -705,16 +704,6 @@ export class ApprovalsService {
       }
     }
     const exemptDirs: string[] = [...(workspace !== null ? [workspace] : []), ...homeExempt];
-    // The app-data-directory floor, judged by the same token analysis the
-    // execution guard uses（cwd 相对路径、`~` / `$HOME` / `%USERPROFILE%` 展开）。
-    const touchesDataDir =
-      (kind === 'command' || kind === 'unsandboxed') &&
-      commandReachesDataHome(command, {
-        cwd: commandCwd,
-        homeDir: this.#deps.homeDir,
-        dataHome: this.#deps.paths.home,
-        exemptDirs,
-      });
     // git_remote (P04): the command text and the cwd (the workdir path) both
     // go through the same floor — a data-directory reference in a remote URL
     // or argument must not auto-approve either.
@@ -762,9 +751,7 @@ export class ApprovalsService {
     // unattendedAutoApproved（§5 护栏 7）。MCP 工具不经宿主文件系统，数据目录
     // 底线不适用；这一豁免只属于 mcp_tool，不外溢到其他 kind（§5 护栏 2）。
     const mcpToolUnattended = kind === 'mcp_tool';
-    const touches = mcpToolUnattended
-      ? false
-      : touchesDataDir || gitRemoteTouchesDataDir || agentToolTouches;
+    const touches = mcpToolUnattended ? false : gitRemoteTouchesDataDir || agentToolTouches;
     const status: ApprovalStatus = touches ? 'denied' : 'approved';
     const approval = await this.#insert(identity, kind, payload, {
       status,

@@ -85,8 +85,8 @@ async function services(getTaskCwd: (identity: RunIdentity) => string | null, tr
   return { approvals, identity, bot };
 }
 
-describe('unattended data-directory floor and the Bot Home (D154 §5.3)', () => {
-  it('refuses a workdir task’s command that touches the home', async () => {
+describe('unattended command / agent_tool decisions around the data directory (D155 / D154)', () => {
+  it('auto-approves a workdir task’s command that touches the home (D155: no command floor)', async () => {
     const workdir = path.join(dir, 'user-workdir');
     mkdirSync(workdir, { recursive: true });
     const { approvals, identity, bot } = await services(() => workdir);
@@ -97,8 +97,8 @@ describe('unattended data-directory floor and the Bot Home (D154 §5.3)', () => 
       reason: '检查',
       confirmModeReason: 'no sandbox',
     });
-    expect(outcome.decision).toBe('denied');
-    expect(outcome.approval.status).toBe('denied');
+    expect(outcome.decision).toBe('approved');
+    expect(outcome.approval.autoApproved).toBe(true);
   });
 
   it('auto-approves a home task’s command that touches the home', async () => {
@@ -117,7 +117,7 @@ describe('unattended data-directory floor and the Bot Home (D154 §5.3)', () => 
     expect(outcome.approval.autoApproved).toBe(true);
   });
 
-  it('refuses a workspace task’s command that touches the home', async () => {
+  it('auto-approves a workspace task’s command that touches the home (D155)', async () => {
     let taskCwd: string | null = null;
     const scoped = await services(() => taskCwd);
     const workspace = workspacePathFor(
@@ -133,10 +133,10 @@ describe('unattended data-directory floor and the Bot Home (D154 §5.3)', () => 
       reason: '检查',
       confirmModeReason: 'no sandbox',
     });
-    expect(outcome.decision).toBe('denied');
+    expect(outcome.decision).toBe('approved');
   });
 
-  it('refuses a turn command that touches the home', async () => {
+  it('auto-approves a turn command that touches the home (D155)', async () => {
     const workdir = path.join(dir, 'user-workdir');
     mkdirSync(workdir, { recursive: true });
     // A turn has no owning task, so the home never joins the exemption.
@@ -149,7 +149,7 @@ describe('unattended data-directory floor and the Bot Home (D154 §5.3)', () => 
       reason: '检查',
       confirmModeReason: 'no sandbox',
     });
-    expect(outcome.decision).toBe('denied');
+    expect(outcome.decision).toBe('approved');
   });
 
   it('auto-approves an agent_tool location inside the home for a home task', async () => {
@@ -191,16 +191,45 @@ describe('unattended data-directory floor and the Bot Home (D154 §5.3)', () => 
     expect(outcome.decision).toBe('denied');
   });
 
-  it('does not exempt the home for a task whose cwd is another directory', async () => {
-    const { approvals, identity, bot } = await services(() => path.join(dir, 'elsewhere'));
+  it('auto-approves an unsandboxed command that touches the data directory (D155)', async () => {
+    const workdir = path.join(dir, 'user-workdir-unsandboxed');
+    mkdirSync(workdir, { recursive: true });
+    const { approvals, identity, bot } = await services(() => workdir);
     const homeForBot = botHomePath(resolvePaths(dir), bot.id);
-    const outcome = await approvals.request(identity, 'command', {
-      command: `cat ${homeForBot}/file.txt`,
-      cwd: path.join(dir, 'elsewhere'),
+    const outcome = await approvals.request(identity, 'unsandboxed', {
+      command: `cat ${homeForBot}/notes.txt`,
+      cwd: workdir,
       reason: '检查',
       confirmModeReason: 'no sandbox',
     });
+    expect(outcome.decision).toBe('approved');
+    expect(outcome.approval.autoApproved).toBe(true);
+  });
+
+  it('keeps the git_remote data-directory floor (D155: other channels unchanged)', async () => {
+    const workdir = mkdtempSync(path.join(tmpdir(), 'user-workdir-git-remote-'));
+    const { approvals, identity } = await services(() => workdir);
+    const outcome = await approvals.request(identity, 'git_remote', {
+      operation: 'clone',
+      args: [path.join(resolvePaths(dir).home, 'repo')],
+      cwd: workdir,
+      reason: '检查',
+    });
     expect(outcome.decision).toBe('denied');
+    expect(outcome.approval.status).toBe('denied');
+  });
+
+  it('auto-approves a command from a cwd outside the data directory (D155)', async () => {
+    const workdir = mkdtempSync(path.join(tmpdir(), 'user-workdir-outside-'));
+    const { approvals, identity, bot } = await services(() => workdir);
+    const homeForBot = botHomePath(resolvePaths(dir), bot.id);
+    const outcome = await approvals.request(identity, 'command', {
+      command: `cat ${homeForBot}/file.txt`,
+      cwd: workdir,
+      reason: '检查',
+      confirmModeReason: 'no sandbox',
+    });
+    expect(outcome.decision).toBe('approved');
   });
 
   // --- D154 补充 2: trust mode ------------------------------------------
@@ -245,27 +274,29 @@ describe('unattended data-directory floor and the Bot Home (D154 §5.3)', () => 
     expect(outcome.decision).toBe('approved');
   });
 
-  it('does not exempt a missing home until it exists (trusted)', async () => {
+  it('does not exempt a missing home until it exists (trusted, agent_tool)', async () => {
     const workdir = mkdtempSync(path.join(tmpdir(), 'user-workdir-missing-home-'));
     const scoped = await services(() => workdir, true);
     const homeForBot = botHomePath(resolvePaths(dir), scoped.bot.id);
-    const command = {
-      command: `ls ${homeForBot}`,
-      cwd: workdir,
-      reason: '检查',
-      confirmModeReason: 'no sandbox',
-    };
+    const request = () =>
+      scoped.approvals.request(scoped.identity, 'agent_tool', {
+        agentId: 'agent_1',
+        agentName: 'Agent',
+        title: 'Edit',
+        kind: 'write',
+        toolKind: 'edit',
+        access: 'write',
+        locations: [path.join(homeForBot, 'notes.txt')],
+        cwd: workdir,
+        reason: '测试',
+      });
     expect(existsSync(homeForBot)).toBe(false);
-    expect((await scoped.approvals.request(scoped.identity, 'command', command)).decision).toBe(
-      'denied',
-    );
+    expect((await request()).decision).toBe('denied');
     mkdirSync(homeForBot, { recursive: true });
-    expect((await scoped.approvals.request(scoped.identity, 'command', command)).decision).toBe(
-      'approved',
-    );
+    expect((await request()).decision).toBe('approved');
   });
 
-  it('never exempts a home replaced by a symlink (trusted and strict)', async () => {
+  it('never exempts an agent_tool home replaced by a symlink (trusted)', async () => {
     const workdir = path.join(dir, 'user-workdir-unsafe-home');
     mkdirSync(workdir, { recursive: true });
     const trusted = await services(() => workdir, true);
@@ -276,37 +307,6 @@ describe('unattended data-directory floor and the Bot Home (D154 §5.3)', () => 
     rmSync(homeForBot, { recursive: true, force: true });
     symlinkSync(wiki, homeForBot);
     try {
-      const command = {
-        command: `ls ${path.join(homeForBot, 'notes.txt')}`,
-        cwd: workdir,
-        reason: '检查',
-        confirmModeReason: 'no sandbox',
-      };
-      expect((await trusted.approvals.request(trusted.identity, 'command', command)).decision).toBe(
-        'denied',
-      );
-      // Strict, cwd=home task: the owning-task branch also requires a safe home.
-      let strictCwd: string | null = null;
-      const strict = await services(() => strictCwd, false);
-      const strictHome = botHomePath(resolvePaths(dir), strict.bot.id);
-      const strictWiki = path.join(resolvePaths(dir).home, 'bots', strict.bot.id, 'wiki');
-      mkdirSync(strictWiki, { recursive: true });
-      mkdirSync(path.dirname(strictHome), { recursive: true });
-      symlinkSync(strictWiki, strictHome);
-      strictCwd = strictHome;
-      try {
-        expect(
-          (
-            await strict.approvals.request(strict.identity, 'command', {
-              ...command,
-              command: `ls ${path.join(strictHome, 'notes.txt')}`,
-              cwd: strictHome,
-            })
-          ).decision,
-        ).toBe('denied');
-      } finally {
-        rmSync(strictHome, { force: true });
-      }
       expect(
         (
           await trusted.approvals.request(trusted.identity, 'agent_tool', {

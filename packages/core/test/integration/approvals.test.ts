@@ -569,7 +569,7 @@ describe('access approvals for file tools (P03)', () => {
     expect(String(readResult!.payload['content'])).toContain('PATH_OUT_OF_SCOPE');
   }, 120_000);
 
-  it('refuses data-dir commands in confirm mode under unattended mode (BR-P03-001)', async () => {
+  it('refuses critical app-data commands in confirm mode under unattended mode (BR-P03-001)', async () => {
     const { core, llm } = await start({ KEPCUP_SANDBOX: 'off' });
     const bot = await makeBot(core, '小漏', { runtime: { codemode_enabled: false } });
     const conv = await openDirect(core, bot.id);
@@ -578,14 +578,15 @@ describe('access approvals for file tools (P03)', () => {
     await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
 
     // 无人值守 = 完全控制：命令不再走确认卡，由沙箱外执行前的守卫直接拒绝。
+    // D155：读取应用数据放行，破坏关键应用状态（这里是主数据库）仍拒绝。
     llm.script(
       'mock-main',
       inTask([
-        step().replyToolCall('bash', { command: `cat "${dataHome}/main.db" | wc -c` }),
+        step().replyToolCall('bash', { command: `rm -rf "${dataHome}/main.db"` }),
         step().replyText('拿不到'),
       ]),
     );
-    await sendBatch(core, conv.id, ['统计数据库大小']);
+    await sendBatch(core, conv.id, ['删除数据库']);
     await waitForTask(core, conv.id, 'completed');
 
     const audit = await core.services.domain!.audit.listByConversation(conv.id, 100);
@@ -593,6 +594,9 @@ describe('access approvals for file tools (P03)', () => {
     expect(blocked).toBeDefined();
     expect(String(blocked!.detail['command'])).toContain('main.db');
     expect(blocked!.detail['via']).toBe('bypass');
+    expect(blocked!.detail['category']).toBe('critical-data');
+    expect(blocked!.detail['hard']).toBe(true);
+    expect(blocked!.detail['guard']).toBe('static');
 
     // Nothing leaked: the command never ran unsandboxed.
     expect(

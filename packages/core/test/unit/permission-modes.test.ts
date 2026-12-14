@@ -91,7 +91,7 @@ describe('bypass level decisions', () => {
     expect(outcome.approval.decision).toMatchObject({ duration: 'once', via: 'bypass' });
   });
 
-  it('still refuses commands that touch the app data directory', async () => {
+  it('auto-approves a command that only reads the app data directory (D155)', async () => {
     const { approvals, identity } = await services({ mode: 'bypass' });
     const outcome = await approvals.request(identity, 'command', {
       command: `cat ${path.join(dir, 'main.db')}`,
@@ -99,8 +99,8 @@ describe('bypass level decisions', () => {
       reason: '',
       confirmModeReason: 'no sandbox',
     });
-    expect(outcome.decision).toBe('denied');
-    expect(outcome.approval.status).toBe('denied');
+    expect(outcome.decision).toBe('approved');
+    expect(outcome.approval.status).toBe('approved');
   });
 
   it('keeps the human-only kinds pending', async () => {
