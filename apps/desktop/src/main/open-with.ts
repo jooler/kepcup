@@ -54,7 +54,13 @@ export function isAppBundlePath(
   // Linux：只认 .desktop 启动器的绝对路径（由 GIO 按启动器自己的 Exec 启动，
   // `gio launch` 只接受文件名，不接受 desktop id），不开放任意可执行文件路径。
   if (platform === 'linux') {
-    return value.toLowerCase().endsWith('.desktop') && path.posix.isAbsolute(value);
+    // Exercising the Linux branch on Windows only happens in tests, where the
+    // temp dir is C:\...: accept the host's absolute-path rule too (on Linux
+    // the host rule is posix, so behaviour is unchanged).
+    const absolute =
+      path.posix.isAbsolute(value) ||
+      (process.platform === 'win32' && path.win32.isAbsolute(value));
+    return value.toLowerCase().endsWith('.desktop') && absolute;
   }
   if (!isAbsoluteFilePath(value, platform)) return false;
   if (platform === 'darwin') return value.toLowerCase().endsWith('.app');
