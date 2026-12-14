@@ -1,14 +1,16 @@
 <script lang="ts">
   import { t } from '$lib/i18n';
   import { shell } from '$lib/stores/shell.svelte';
+  import { plugins } from '../plugins/plugins.svelte';
   import ExtensionInstalled from './ExtensionInstalled.svelte';
   import ExtensionLocalSkills from './ExtensionLocalSkills.svelte';
   import ExtensionMarket from './ExtensionMarket.svelte';
+  import ExtensionPending from './ExtensionPending.svelte';
   import PluginsSection from '../settings/PluginsSection.svelte';
   import { EXTENSION_CENTER_TABS, extensionTabForKey, type ExtensionCenterTab } from './tabs';
 
   /**
-   * 扩展中心的分组 tab 条 + 内容（市场 / 已安装 / 本机技能 / 设置）：
+   * 扩展中心的分组 tab 条 + 内容（市场 / 待安装 / 已安装 / 本机技能 / 设置）：
    * 宽屏设置页（设置 → 扩展中心分类）与窄屏「扩展」tab 页共用，当前分组都在
    * shell store 里，两边切换状态互通。
    *
@@ -16,6 +18,10 @@
    * 「已安装」列表顶部的筛选条件呈现；本机应用协作收编为已安装页的系统卡，旧
    * `localCollab` 深链由 shell 落到已安装页并滚动到该卡。旧技能目录死代码
    * （ExtensionSkills / skillMarket / skills.presets）已随本阶段删除。
+   *
+   * 「待安装」页签（2026-12）：市场插件下载完成后、用户确认安装前的暂存区。
+   * 页签上的数字是待安装数量（侧栏扩展中心按钮同口径）；下载中的条目也在这里
+   * 显示进度，但只在下载完成后才计入数量。
    *
    * 「设置」页签：原设置「插件」分区（插件供应链与更新设置）并入扩展中心后的落点，
    * 渲染与设置分区同一份 PluginsSection。
@@ -29,6 +35,7 @@
 
   const TAB_LABEL_KEYS = {
     market: 'extensionCenter.tabs.market',
+    pending: 'extensionCenter.tabs.pending',
     installed: 'extensionCenter.tabs.installed',
     local: 'extensionCenter.tabs.local',
     settings: 'extensionCenter.tabs.settings',
@@ -74,7 +81,7 @@
 >
   {#each EXTENSION_CENTER_TABS as item (item)}
     <!-- 「设置」是管理动作、不是内容分组：ml-auto 推到行右端，与市场 / 已安装隔开
-         （DOM 顺序不变，方向键按 market → installed → local → settings 循环）。 -->
+         （DOM 顺序不变，方向键按 market → pending → installed → local → settings 循环）。 -->
     <button
       type="button"
       role="tab"
@@ -92,6 +99,15 @@
       data-testid={`extension-center-tab-${item}`}
     >
       {t(TAB_LABEL_KEYS[item])}
+      {#if item === 'pending' && plugins.pendingCount > 0}
+        <span
+          class="ml-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1
+            text-[10px] leading-none font-medium text-primary-foreground"
+          data-testid="extension-center-pending-count"
+        >
+          {plugins.pendingCount}
+        </span>
+      {/if}
     </button>
   {/each}
 </div>
@@ -104,6 +120,8 @@
 >
   {#if tab === 'market'}
     <ExtensionMarket {bleed} />
+  {:else if tab === 'pending'}
+    <ExtensionPending {bleed} />
   {:else if tab === 'local'}
     <!-- 本机技能：~/.agents/skills 等的静态扫描结果（启用后才物化进技能库）。 -->
     <ExtensionLocalSkills {bleed} />

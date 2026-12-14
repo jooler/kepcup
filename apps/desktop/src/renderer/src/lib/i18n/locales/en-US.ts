@@ -2156,6 +2156,7 @@ export const enUS = {
   'chats.errorCode.BOT_UNDELETABLE': 'The manager cannot be deleted',
   'sidebar.extensionCenter': 'Extension Center',
   'extensionCenter.tabs.market': 'Market',
+  'extensionCenter.tabs.pending': 'Pending',
   'extensionCenter.tabs.installed': 'Installed',
   'extensionCenter.tabs.settings': 'Settings',
   'extensionCenter.tabs.local': 'Local skills',
@@ -2331,6 +2332,20 @@ export const enUS = {
   'plugins.inspectingLocal': 'Inspecting the plugin package contents…',
   'plugins.downloadProgress':
     'Downloading plugin package {received} / {total} ({percent}%), {speed}/s',
+  'plugins.pending.title': 'Plugins ready to install',
+  'plugins.pending.hint': 'Downloaded plugins wait here until you confirm the install.',
+  'plugins.pending.empty':
+    'No pending plugins. You can close the install dialog while a plugin downloads; it will show up here once the download finishes.',
+  'plugins.pending.downloading': 'Downloading',
+  'plugins.pending.downloadingProgress': 'Downloading {received} / {total} ({percent}%)',
+  'plugins.pending.ready': 'Downloaded, waiting for your confirmation',
+  'plugins.pending.updateReady': 'Update downloaded, waiting for your confirmation',
+  'plugins.pending.install': 'Install',
+  'plugins.pending.update': 'Update',
+  'plugins.pending.remove': 'Remove',
+  'plugins.pending.sidebarBadge': 'Extension Center ({count} pending)',
+  'plugins.pending.closeHint':
+    "Closing this dialog won't cancel the download; it will appear under Pending in the Extension Center when finished.",
   'plugins.inspectFailed': 'Inspection failed: {reason}',
   'plugins.confirm': 'Confirm and install',
   'plugins.installing': 'Installing…',

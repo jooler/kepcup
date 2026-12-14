@@ -1,6 +1,5 @@
 <script lang="ts">
   import type { PluginInspectOutput } from '@kepcup/shared';
-  import { pluginsPackageProgressPayloadSchema } from '@kepcup/shared';
   import { Loader2 } from '@lucide/svelte';
   import { t, errorText } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
@@ -15,7 +14,7 @@
     DialogHeader,
     DialogTitle,
   } from '$lib/components/ui/dialog';
-  import { plugins } from './plugins.svelte';
+  import { plugins, type MarketplacePluginSource } from './plugins.svelte';
   import {
     buildPluginUserConfig,
     canInstallPlugin,
@@ -75,38 +74,16 @@
   const installable = $derived(info !== null && canInstallPlugin(info, missing, ackDiff));
 
   /**
-   * 市场包下载进度（`plugins.package.progress`）：received / total 来自 core 节流推送，
-   * 速度在渲染端按相邻事件差值算即时速率再 EMA 平滑。只在市场模式跟踪当前目标，
-   * 关闭 / 重新检视时清零。
+   * 市场包下载进度：由 `plugins` store 统一订阅 `plugins.package.progress`（弹框关闭 /
+   * 组件卸载后下载继续、进度也不丢）；这里只读当前目标的那条准备记录。
    */
-  let progress = $state<{ received: number; total: number; bps: number } | null>(null);
-  let lastSample: { received: number; at: number } | null = null;
-  let speed = 0;
-
-  function handlePackageProgress(raw: unknown): void {
-    // onEvent 边界是 unknown：先按契约解析，坏载荷直接丢弃（事件是尽力而为的进度流）。
-    const parsed = pluginsPackageProgressPayloadSchema.safeParse(raw);
-    if (!parsed.success) return;
-    const payload = parsed.data;
-    if (mode !== 'marketplace') return;
-    const targetId = marketplace?.id ?? info?.id;
-    if (targetId !== undefined && payload.id !== targetId) return;
-    const now = performance.now();
-    if (lastSample !== null && payload.received > lastSample.received) {
-      const dt = (now - lastSample.at) / 1000;
-      if (dt > 0) {
-        const instant = (payload.received - lastSample.received) / dt;
-        speed = speed === 0 ? instant : speed * 0.6 + instant * 0.4;
-      }
-    }
-    lastSample = { received: payload.received, at: now };
-    progress = { received: payload.received, total: payload.total, bps: speed };
-  }
-
-  // 订阅只随 open 建撤；handler 在事件到达时才读 mode / marketplace / info。
-  $effect(() => {
-    if (!open) return;
-    return core.onEvent('plugins.package.progress', handlePackageProgress);
+  const progress = $derived.by(() => {
+    if (mode !== 'marketplace') return null;
+    const target = marketplace?.id ?? info?.id;
+    if (target === undefined) return null;
+    const prep = plugins.preparationOf(target, marketplace?.version ?? info?.version);
+    if (prep === null || prep.total === null || prep.received <= 0) return null;
+    return { received: prep.received, total: prep.total, bps: prep.bps };
   });
 
   function codeOf(caught: unknown): string | undefined {
@@ -126,9 +103,6 @@
     error = null;
     form = {};
     ackDiff = false;
-    progress = null;
-    lastSample = null;
-    speed = 0;
   }
 
   /**
@@ -137,12 +111,41 @@
    */
   let inspectSeq = 0;
 
+  /**
+   * 2026-12「待安装」：关闭对话框不再丢掉下载结果——
+   * - 还在下载 / 检视：`plugins.keepPreparing()` 转后台，完成后自动落待安装；
+   * - 已经下载完成但没点确认：直接落待安装（重复关闭只留一条）；
+   * - 正在安装：不记（core 会继续完成，失败仍会 toast）。
+   */
   function close(): void {
+    const currentInfo = info;
+    const wasInspecting = inspecting;
     open = false;
     path = '';
     inspectSeq += 1;
+    inspecting = false;
+    if (mode === 'marketplace' && !installing) {
+      if (wasInspecting) {
+        plugins.keepPreparing(source as MarketplacePluginSource);
+      } else if (currentInfo !== null) {
+        plugins.rememberPending(currentInfo);
+      }
+    }
     reset();
   }
+
+  // 组件被卸载（切页签 / 关闭扩展中心）不会走 close()：在途准备转后台；已经下载完成
+  // 但还没确认安装的同样落待安装（安装中的不记，core 会继续完成）。
+  $effect(() => {
+    return () => {
+      if (mode !== 'marketplace' || installing) return;
+      if (inspecting) {
+        plugins.keepPreparing(source as MarketplacePluginSource);
+      } else if (info !== null) {
+        plugins.rememberPending(info);
+      }
+    };
+  });
 
   // 市场模式：对话框打开即检视一次（没有路径可填，也没有选择按钮）。失败不自动重试。
   let autoInspected = $state(false);
@@ -175,7 +178,11 @@
     inspecting = true;
     reset();
     try {
-      const result = (await core.call('plugins.inspect', { source })) as PluginInspectOutput;
+      // 市场来源的下载 / 检视由 store 持有：关闭弹框后仍继续，完成后落待安装。
+      const result =
+        mode === 'marketplace'
+          ? await plugins.prepareMarketplace(source as MarketplacePluginSource)
+          : ((await core.call('plugins.inspect', { source })) as PluginInspectOutput);
       if (seq !== inspectSeq) return;
       info = result;
       form = initialPluginForm(result);
@@ -219,6 +226,8 @@
         toast.success(t('plugins.toast.installed', { name: current.name }));
         maybeShowInstallHint({ id: current.id, name: current.name });
       }
+      // 安装 / 更新成功：该插件的待安装记录不再需要（对账也会在刷新后清掉）。
+      plugins.removePending(current.id);
       await plugins.afterMutation();
       close();
     } catch (caught) {
@@ -345,6 +354,13 @@
           </span>
         </div>
       {/if}
+    {/if}
+
+    <!-- 市场下载可以关闭弹框转后台：提前说明，避免用户把「取消」当成中断下载。 -->
+    {#if mode === 'marketplace' && (inspecting || progress !== null)}
+      <p class="text-xs text-muted-foreground" data-testid="plugins-install-background-hint">
+        {t('plugins.pending.closeHint')}
+      </p>
     {/if}
 
     <div class="flex items-center gap-2">

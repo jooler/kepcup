@@ -139,7 +139,10 @@ class ShellState {
    * AppSidebar 消费后即复位。
    */
   autoOpenStartPanel = $state(false);
-  /** 扩展中心当前分组（市场 / 已安装 / 设置）；`openExtensionCenter(tab)` 指定，用户可再切换。 */
+  /**
+   * 扩展中心当前分组（市场 / 待安装 / 已安装 / 本机技能 / 设置）；`openExtensionCenter(tab)`
+   * 指定，用户可再切换。侧栏扩展中心按钮在有「待安装」插件时直达 pending。
+   */
   extensionCenterTab = $state<ExtensionCenterTab>('installed');
   /**
    * 「已安装」列表的内容筛选（D104：技能 / 连接 / MCP / 邮件由插件贡献自动归类，

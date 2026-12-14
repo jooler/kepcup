@@ -159,6 +159,12 @@ export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
     reason:
       '插件市场的浏览与安装是对象管理，不是设置；市场地址与公钥、自动检查更新在设置「插件」分区',
   },
+  {
+    kind: 'extension-tab',
+    id: 'pending',
+    reason:
+      '下载完成待确认安装的插件列表：安装 / 移除是对象管理动作，不是设置；入口在侧栏扩展中心角标',
+  },
 ];
 
 /**

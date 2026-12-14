@@ -187,9 +187,9 @@ test('plugins: tab order, default tab and keyboard cycle land on settings', asyn
     const page = launched.page;
     const dialog = await openExtensionCenter(page);
 
-    // 四个页签（D105 P4 收敛 + 「本机技能」+ 「设置」页签：原设置「插件」分区并入；
-    // market 在最前、settings 推到行右端）；默认选中「已安装」。
-    await expect(dialog.locator('[data-testid^="extension-center-tab-"]')).toHaveCount(4);
+    // 五个页签（D105 P4 收敛 + 「待安装」+ 「本机技能」+ 「设置」页签：原设置「插件」
+    // 分区并入；market 在最前、settings 推到行右端）；默认选中「已安装」。
+    await expect(dialog.locator('[data-testid^="extension-center-tab-"]')).toHaveCount(5);
     await expect(dialog.locator('[data-testid="extension-center-tab-installed"]')).toHaveAttribute(
       'aria-selected',
       'true',
@@ -205,12 +205,17 @@ test('plugins: tab order, default tab and keyboard cycle land on settings', asyn
       'aria-selected',
       'true',
     );
-    // market 仍可点进市场主体；installed + ArrowLeft → market。
+    // market 仍可点进市场主体；installed + ArrowLeft → pending（市场与已安装之间）→ market。
     await dialog.locator('[data-testid="extension-center-tab-market"]').click();
     await expect(dialog.locator('[data-testid="extension-market"]')).toBeVisible();
     await dialog.locator('[data-testid="extension-center-tab-installed"]').click();
     await expect(dialog.locator('[data-testid="extension-installed"]')).toBeVisible();
     await dialog.locator('[data-testid="extension-center-tab-installed"]').press('ArrowLeft');
+    await expect(dialog.locator('[data-testid="extension-center-tab-pending"]')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await dialog.locator('[data-testid="extension-center-tab-pending"]').press('ArrowLeft');
     await expect(dialog.locator('[data-testid="extension-center-tab-market"]')).toHaveAttribute(
       'aria-selected',
       'true',

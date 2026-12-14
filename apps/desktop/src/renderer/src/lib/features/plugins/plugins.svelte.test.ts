@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import type { PluginInspectOutput } from '@kepcup/shared';
 
 /**
  * `plugins` store（D104 P0a-3）在真实 Svelte 响应式运行时下的行为：`start()` 幂等且
@@ -19,6 +20,11 @@ const marketStatus: Record<string, unknown> = {
 };
 let marketEntries: Array<Record<string, unknown>> = [];
 let inspections: Record<string, Record<string, unknown>> = {};
+/** `plugins.inspect` 返回前的闸门（测试在途下载 / 后台准备）。 */
+let inspectGate: Promise<void> | null = null;
+/** 多条准备并发时逐个放行的闸门队列（每个 inspect 取一个）。 */
+let inspectGates: Promise<void>[] = [];
+let inspectError: unknown = null;
 const PLAIN_SHA256 = 'a'.repeat(64);
 /** `plugins.marketplace.refresh` 返回前的钩子（模拟 core 在采纳新索引时同步广播事件）。 */
 let onRefresh: (() => void) | null = null;
@@ -44,8 +50,12 @@ vi.mock('$lib/rpc/client.svelte', () => ({
         case 'plugins.marketplace.refresh':
           onRefresh?.();
           return { status: marketStatus };
-        case 'plugins.inspect':
+        case 'plugins.inspect': {
+          const gate = inspectGate ?? inspectGates.shift() ?? null;
+          if (gate !== null) await gate;
+          if (inspectError !== null) throw inspectError;
           return inspections[(params as { source: { id: string } }).source.id] ?? {};
+        }
         default:
           return {};
       }
@@ -92,6 +102,33 @@ const summary = (id: string, name: string) => ({
 
 const count = (method: string): number => calls.filter((entry) => entry.method === method).length;
 
+/** 检视结果的最小形状（待安装只读 id / version / name / sizeBytes / existing / installable）。 */
+function inspectInfo(
+  id: string,
+  version: string,
+  overrides: Record<string, unknown> = {},
+): PluginInspectOutput {
+  return {
+    id,
+    version,
+    name: `Plugin ${id}`,
+    sizeBytes: 1024,
+    existing: null,
+    installable: true,
+    mcp: [],
+    ...overrides,
+  } as unknown as PluginInspectOutput;
+}
+
+/** 手动放行的闸门：并发准备的测试可以按调用顺序逐个完成。 */
+function deferred(): { promise: Promise<void>; release: () => void } {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
 beforeEach(() => {
   calls.length = 0;
   refreshCalls.length = 0;
@@ -100,6 +137,9 @@ beforeEach(() => {
   callError = null;
   marketEntries = [];
   inspections = {};
+  inspectGate = null;
+  inspectGates = [];
+  inspectError = null;
   onRefresh = null;
   plugins.reset();
 });
@@ -292,5 +332,191 @@ describe('plugins store', () => {
         },
       },
     ]);
+  });
+
+  it('prepareMarketplace 复用同一在途 Promise；转后台后完成自动进待安装并清掉在途', async () => {
+    let release!: () => void;
+    inspectGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    inspections['io.github.a/big'] = inspectInfo('io.github.a/big', '2.0.0', {
+      name: 'Big Plugin',
+      sizeBytes: 5000,
+    });
+    const source = { kind: 'marketplace' as const, id: 'io.github.a/big', version: '2.0.0' };
+    const first = plugins.prepareMarketplace(source);
+    const second = plugins.prepareMarketplace(source);
+    expect(second).toBe(first);
+    expect(count('plugins.inspect')).toBe(1);
+    expect(plugins.preparing).toHaveLength(1);
+    expect(plugins.preparationOf('io.github.a/big', '2.0.0')).toMatchObject({
+      name: 'io.github.a/big',
+      version: '2.0.0',
+      received: 0,
+    });
+
+    // 坏载荷 / 其它版本的进度事件丢弃，只有当前目标的事件生效。
+    const onProgress = handlers.get('plugins.package.progress')!;
+    onProgress({ id: 'io.github.a/big', version: '2.0.0', received: 1 });
+    onProgress({
+      id: 'io.github.a/big',
+      version: '9.9.9',
+      sha256: PLAIN_SHA256,
+      received: 400,
+      total: 5000,
+    });
+    expect(plugins.preparationOf('io.github.a/big', '2.0.0')?.received).toBe(0);
+
+    // 进度事件 → 在途准备记录（弹框 / 待安装页都读它）。
+    onProgress({
+      id: 'io.github.a/big',
+      version: '2.0.0',
+      sha256: PLAIN_SHA256,
+      received: 500,
+      total: 5000,
+    });
+    expect(plugins.preparationOf('io.github.a/big', '2.0.0')?.received).toBe(500);
+
+    // 关闭弹框 → 转后台；下载完成后落待安装。
+    plugins.keepPreparing(source);
+    release();
+    await first;
+    expect(plugins.preparing).toHaveLength(0);
+    expect(plugins.pendingCount).toBe(1);
+    expect(plugins.pending[0]).toMatchObject({
+      id: 'io.github.a/big',
+      version: '2.0.0',
+      name: 'Big Plugin',
+      sizeBytes: 5000,
+      updating: false,
+    });
+
+    // 重复记住同一条不累积；移除后归零。
+    plugins.rememberPending(inspectInfo('io.github.a/big', '2.0.0', { name: 'Big Plugin' }));
+    expect(plugins.pendingCount).toBe(1);
+    plugins.removePending('io.github.a/big', '2.0.0');
+    expect(plugins.pendingCount).toBe(0);
+  });
+
+  it('重新打开弹框接管在途准备：完成时不落待安装；失败也不留下半成品', async () => {
+    let release!: () => void;
+    inspectGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    inspections['io.github.a/takeover'] = inspectInfo('io.github.a/takeover', '1.0.0');
+    const source = { kind: 'marketplace' as const, id: 'io.github.a/takeover', version: '1.0.0' };
+    const first = plugins.prepareMarketplace(source);
+    plugins.keepPreparing(source);
+    // 用户又打开了同一个插件的弹框：重新接管，完成时不再自动转后台。
+    expect(plugins.prepareMarketplace(source)).toBe(first);
+    release();
+    await first;
+    expect(plugins.pendingCount).toBe(0);
+
+    inspectError = new Error('HTTP 500');
+    await expect(plugins.prepareMarketplace(source)).rejects.toThrow('HTTP 500');
+    expect(plugins.preparing).toHaveLength(0);
+    expect(plugins.pendingCount).toBe(0);
+  });
+
+  it('待安装记录与已安装清单对账：同版本 / 更高版本移除，更低版本保留', async () => {
+    const id = 'io.github.alice/doc-tools';
+    const info = inspectInfo(id, '1.2.0', { name: 'Doc Tools', sizeBytes: 2048 });
+    plugins.rememberPending(info);
+    expect(plugins.pendingCount).toBe(1);
+
+    // 已装同版本 → 移除。
+    list = [{ ...summary(id, 'Doc Tools'), version: '1.2.0' }];
+    await plugins.load(true);
+    expect(plugins.pendingCount).toBe(0);
+
+    // 已装更低版本 → 作为更新保留；再装到更高版本 → 移除。
+    list = [{ ...summary(id, 'Doc Tools'), version: '1.1.0' }];
+    plugins.rememberPending(info);
+    await plugins.load(true);
+    expect(plugins.pendingCount).toBe(1);
+    list = [{ ...summary(id, 'Doc Tools'), version: '1.3.0' }];
+    await plugins.load(true);
+    expect(plugins.pendingCount).toBe(0);
+  });
+
+  it('不可安装的检视结果不落待安装；removePending 不带版本清除该插件全部版本', () => {
+    const id = 'io.github.a/blocked';
+    plugins.rememberPending(inspectInfo(id, '1.0.0', { installable: false }));
+    expect(plugins.pendingCount).toBe(0);
+
+    plugins.rememberPending(inspectInfo(id, '1.0.0'));
+    plugins.rememberPending(inspectInfo(id, '1.1.0'));
+    expect(plugins.pending.map((item) => item.version)).toEqual(['1.1.0']);
+
+    plugins.removePending('io.github.a/other');
+    expect(plugins.pendingCount).toBe(1);
+    plugins.removePending(id);
+    expect(plugins.pendingCount).toBe(0);
+  });
+
+  it('preparationOf 优先返回精确版本的准备，而不是同 id 的「跟随最新」那条', async () => {
+    const gate = deferred();
+    inspectGate = gate.promise;
+    inspections['io.github.a/multi'] = inspectInfo('io.github.a/multi', '1.0.0');
+    const latest = plugins.prepareMarketplace({ kind: 'marketplace', id: 'io.github.a/multi' });
+    const pinned = plugins.prepareMarketplace({
+      kind: 'marketplace',
+      id: 'io.github.a/multi',
+      version: '1.0.0',
+    });
+    expect(plugins.preparing).toHaveLength(2);
+    expect(plugins.preparationOf('io.github.a/multi', '1.0.0')?.version).toBe('1.0.0');
+    expect(plugins.preparationOf('io.github.a/multi')?.version).toBeNull();
+
+    gate.release();
+    await Promise.all([latest, pinned]);
+    expect(plugins.preparing).toHaveLength(0);
+  });
+
+  it('reset() 后旧准备完成不污染同 key 的新准备（不得误清标记 / 误记待安装）', async () => {
+    const oldGate = deferred();
+    const newGate = deferred();
+    inspectGates = [oldGate.promise, newGate.promise];
+    inspections['io.github.a/restart'] = inspectInfo('io.github.a/restart', '1.0.0');
+    const source = { kind: 'marketplace' as const, id: 'io.github.a/restart', version: '1.0.0' };
+
+    const oldPrep = plugins.prepareMarketplace(source);
+    plugins.keepPreparing(source); // 旧会话里已转后台
+    plugins.reset(); // 登出 / 端点切换
+    const newPrep = plugins.prepareMarketplace(source);
+    plugins.keepPreparing(source); // 新会话里再次关闭弹框
+    expect(plugins.preparing).toHaveLength(1);
+
+    oldGate.release();
+    await oldPrep;
+    // 旧准备既不落待安装，也不能把新准备的记录 / 标记清掉。
+    expect(plugins.pendingCount).toBe(0);
+    expect(plugins.preparing).toHaveLength(1);
+
+    newGate.release();
+    await newPrep;
+    expect(plugins.pendingCount).toBe(1);
+    expect(plugins.preparing).toHaveLength(0);
+  });
+
+  it('reset() 从 localStorage 重新读回待安装记录（同一会话内保留本机记录）', () => {
+    const values = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        values.set(key, value);
+      },
+    });
+    try {
+      plugins.rememberPending(inspectInfo('io.github.a/keep', '1.0.0'));
+      expect(plugins.pendingCount).toBe(1);
+      plugins.reset();
+      expect(plugins.pending.map((item) => item.id)).toEqual(['io.github.a/keep']);
+    } finally {
+      vi.unstubAllGlobals();
+      plugins.reset();
+    }
+    expect(plugins.pendingCount).toBe(0);
   });
 });
