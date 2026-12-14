@@ -88,6 +88,7 @@ describe('D153 background tool surface', () => {
     expect([...BACKGROUND_DENIED_TURN_TOOLS].sort()).toEqual(
       [
         'delegate_to_bot',
+        'inspect_task_process',
         'offer_schedule',
         'present',
         'propose_handover',

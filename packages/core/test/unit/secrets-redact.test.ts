@@ -41,6 +41,14 @@ describe('SecretsService 脱敏（D73 §4.4）', () => {
     expect(secrets.redact('x same-value-1 y')).toBe('x [REDACTED] y');
   });
 
+  it('JSON 转义形式（引号 / 反斜杠）也掩码', async () => {
+    const { secrets } = open();
+    await secrets.setValue('conn:abc:access', 'p"w\\x');
+    const json = JSON.stringify({ text: 'p"w\\x' });
+    expect(secrets.redact(json)).not.toContain('p\\"w');
+    expect(secrets.redact(json)).toContain('[REDACTED]');
+  });
+
   it('removeValue 后该值仍被掩码（含重启后未缓存的值）', async () => {
     const e = open();
     await e.secrets.setValue('conn:abc:refresh', 'refresh-aaaa');

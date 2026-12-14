@@ -169,10 +169,6 @@ export function scrubSensitiveValues(
   return walk(payload);
 }
 
-/** tool_call steps kept in memory for re-scrubbing (bounded). */
-const RESCRUB_STEPS_MAX = 50;
-const RESCRUB_PAYLOAD_MAX_CHARS = 64 * 1024;
-
 /**
  * 引擎事件 → run_steps 落库（「模型看到的一切都在日志里」，
  * docs/dev/03-data-model.md）。response loop（orchestrator）与 subagent 子
@@ -193,35 +189,64 @@ export function persistEngineSteps(input: {
   onError?: (error: unknown) => void;
 }): () => void {
   const { runs, secrets, runId, handle, onProgress } = input;
-  // W1: this run's sensitive values, the tool_call steps still waiting for
-  // their result (late redaction), and recently written steps that a newly
-  // registered value must be scrubbed from (the assistant message that issued
-  // the call is written before the call itself).
+  // W1: this run's sensitive values and the tool_call steps still waiting for
+  // their result (late redaction). Newly registered values rewrite every
+  // already-written text step (assistant / steer / tool_result / progress /
+  // system / tool_call) of this run.
   const sensitive = new Map<string, SensitiveEntry>();
   const pendingCalls = new Map<string, { stepId: string; event: Record<string, unknown> }>();
-  const rescrubbable = new Map<string, Record<string, unknown>>();
-  let lastAssistant: { id: string; payload: unknown } | null = null;
 
   const scrub = <T>(payload: T): T =>
     sensitive.size === 0 ? payload : (scrubSensitiveValues(payload, sensitive.values()) as T);
   const redactText = (text: string): string => scrub(secrets.redact(text));
   const redactJson = <T>(payload: T): T =>
     redactStepPayload((text) => secrets.redact(text), payload) as T;
+  /** Assistant text fields can quote credentials the model just saw / typed. */
+  const redactAssistant = (payload: unknown): unknown => {
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+    const record = payload as Record<string, unknown>;
+    return {
+      ...record,
+      ...(typeof record['text'] === 'string' ? { text: redactText(record['text']) } : {}),
+      ...(typeof record['thinking'] === 'string'
+        ? { thinking: redactText(record['thinking']) }
+        : {}),
+      ...(typeof record['errorMessage'] === 'string'
+        ? { errorMessage: redactText(record['errorMessage']) }
+        : {}),
+    };
+  };
+  /** A steer can carry a user's credential (or an attachment name that quotes one). */
+  const redactSteer = (payload: unknown): unknown => {
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+    const record = payload as Record<string, unknown>;
+    const attachments = Array.isArray(record['attachments'])
+      ? record['attachments'].map((entry) =>
+          entry !== null && typeof entry === 'object' && !Array.isArray(entry)
+            ? {
+                ...(entry as Record<string, unknown>),
+                ...(typeof (entry as Record<string, unknown>)['fileName'] === 'string'
+                  ? {
+                      fileName: redactText(String((entry as Record<string, unknown>)['fileName'])),
+                    }
+                  : {}),
+              }
+            : entry,
+        )
+      : record['attachments'];
+    return {
+      ...record,
+      ...(typeof record['text'] === 'string' ? { text: redactText(record['text']) } : {}),
+      ...(attachments !== undefined ? { attachments } : {}),
+    };
+  };
   /** tool_call payload: only args / title are scrubbed, never identifiers. */
   const scrubCall = (payload: Record<string, unknown>): Record<string, unknown> => ({
     ...payload,
     args: scrub(payload['args']),
     ...(typeof payload['title'] === 'string' ? { title: scrub(payload['title']) } : {}),
   });
-  const keepCall = (stepId: string, payload: Record<string, unknown>): void => {
-    if (JSON.stringify(payload).length > RESCRUB_PAYLOAD_MAX_CHARS) return;
-    rescrubbable.set(stepId, payload);
-    if (rescrubbable.size > RESCRUB_STEPS_MAX) {
-      const oldest = rescrubbable.keys().next().value;
-      if (oldest !== undefined) rescrubbable.delete(oldest);
-    }
-  };
-  /** Registers values; when new ones arrive, rewrites already-written steps. */
+  /** Registers values; when new ones arrive, rewrites every already-written step. */
   const register = async (entries: readonly SensitiveEntry[]): Promise<void> => {
     let added = false;
     for (const entry of entries) {
@@ -231,18 +256,24 @@ export function persistEngineSteps(input: {
       added = true;
     }
     if (!added) return;
-    for (const [stepId, payload] of rescrubbable) {
-      const next = scrubCall(payload);
-      if (JSON.stringify(next) === JSON.stringify(payload)) continue;
-      await runs.replaceStepPayload(stepId, next);
-      rescrubbable.set(stepId, next);
-    }
-    if (lastAssistant !== null) {
-      const next = scrub(lastAssistant.payload);
-      if (JSON.stringify(next) !== JSON.stringify(lastAssistant.payload)) {
-        await runs.replaceStepPayload(lastAssistant.id, next);
-        lastAssistant = { id: lastAssistant.id, payload: next };
-      }
+    // Request steps are intentionally excluded: they are the largest payloads
+    // and are never returned verbatim by the read tools (inspect_task_process
+    // only shows their summary; get_run_steps omits the request body).
+    const steps = await runs.stepsForTypes(runId, [
+      'assistant',
+      'steer',
+      'tool_call',
+      'tool_result',
+      'progress',
+      'system',
+    ]);
+    for (const step of steps) {
+      const next =
+        step.type === 'tool_call' && step.payload !== null && typeof step.payload === 'object'
+          ? scrubCall(step.payload as Record<string, unknown>)
+          : scrub(step.payload);
+      if (JSON.stringify(next) === JSON.stringify(step.payload)) continue;
+      await runs.replaceStepPayload(step.id, next);
     }
   };
 
@@ -256,9 +287,8 @@ export function persistEngineSteps(input: {
         });
         return;
       case 'assistant': {
-        const payload = scrub(event.payload);
-        const step = await runs.appendStep({ runId, type: 'assistant', payload });
-        lastAssistant = { id: step.id, payload };
+        const payload = scrub(redactAssistant(event.payload));
+        await runs.appendStep({ runId, type: 'assistant', payload });
         return;
       }
       case 'tool_call': {
@@ -268,7 +298,6 @@ export function persistEngineSteps(input: {
           redactJson({ ...event.payload, args: redacted.args }) as Record<string, unknown>,
         );
         const step = await runs.appendStep({ runId, type: 'tool_call', payload });
-        keepCall(step.id, payload);
         pendingCalls.set(event.payload.toolCallId, {
           stepId: step.id,
           event: event.payload as unknown as Record<string, unknown>,
@@ -298,7 +327,6 @@ export function persistEngineSteps(input: {
             redactJson({ ...call.event, args: redacted.args }) as Record<string, unknown>,
           );
           await runs.replaceStepPayload(call.stepId, payload);
-          if (rescrubbable.has(call.stepId)) rescrubbable.set(call.stepId, payload);
         }
         await runs.appendStep({
           runId,
@@ -322,7 +350,7 @@ export function persistEngineSteps(input: {
         return;
       }
       case 'steer':
-        await runs.appendStep({ runId, type: 'steer', payload: event.payload });
+        await runs.appendStep({ runId, type: 'steer', payload: scrub(redactSteer(event.payload)) });
         return;
     }
   };

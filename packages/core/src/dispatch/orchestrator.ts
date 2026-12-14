@@ -7053,6 +7053,10 @@ export class Orchestrator {
             ...(finalToolNames.has('call_inkcop_agent') ? { hasInkcopAgentTool: true } : {}),
             // 对话轮提问卡规则只随工具出现（任务面由任务平台规则覆盖）。
             ...(!isTask && finalToolNames.has('ask_user') ? { hasAskUserTool: true } : {}),
+            // 辅助开发轨迹工具：只在工具实际注册（且未被策略拒绝）时点名。
+            ...(!isTask && finalToolNames.has('inspect_task_process')
+              ? { hasInspectTaskProcessTool: true }
+              : {}),
             // C8：get_user_profile 被拒时静态规则不再点名它（system-prompt 侧
             // 省略整句 + <user_profile> 引导退无工具名版本）；缺省 = 不传（现状）。
             ...(finalToolNames.has('get_user_profile') ? {} : { hasProfileLookupTool: false }),

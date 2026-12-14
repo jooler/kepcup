@@ -7,7 +7,7 @@ import {
 } from '../../src/agent/step-persistence.js';
 
 /** In-memory runs double: appendStep + replaceStepPayload over a step list. */
-function harness() {
+function harness(options: { redact?: (text: string) => string } = {}) {
   const steps: Array<{ id: string; type: string; payload: unknown }> = [];
   const progress: Array<{ toolName?: string; text?: string }> = [];
   let listener: ((event: EngineEvent) => void) | null = null;
@@ -28,8 +28,10 @@ function harness() {
         const row = steps.find((s) => s.id === id);
         if (row) row.payload = payload;
       },
+      stepsForTypes: (_runId: string, types: readonly string[]) =>
+        steps.filter((step) => types.includes(step.type)),
     } as never,
-    secrets: { redact: (text: string) => text } as never,
+    secrets: { redact: options.redact ?? ((text: string) => text) } as never,
     runId: 'run_r',
     handle,
     onProgress: (update) => progress.push(update),
@@ -312,5 +314,42 @@ describe('step persistence: per-tool param redaction (W1 sensitive input)', () =
     await vi.waitFor(() => expect(steps).toHaveLength(4));
     expect(JSON.stringify(steps)).not.toContain('Secr3t!pw');
     expect(steps[0]?.payload).toMatchObject({ toolCallId: 'a1' });
+  });
+
+  it('a newly registered value rewrites historical assistant / steer steps too', async () => {
+    const { steps, emit } = harness();
+    emit({ type: 'assistant', payload: { text: '早期思考里有 Secr3t!pw' } });
+    await vi.waitFor(() => expect(steps).toHaveLength(1));
+    emit({ type: 'steer', payload: { text: '用户注入里有 Secr3t!pw' } });
+    await vi.waitFor(() => expect(steps).toHaveLength(2));
+    emit({ type: 'assistant', payload: { text: '现在要输入了' } });
+    await vi.waitFor(() => expect(steps).toHaveLength(3));
+    emit({
+      type: 'tool_call',
+      payload: {
+        toolCallId: 'late',
+        toolName: 'browser_type',
+        args: { ref: 'e9', text: 'Secr3t!pw', sensitive: true },
+      },
+    });
+    await vi.waitFor(() => expect(steps).toHaveLength(4));
+    // The tool_call itself is masked, and the earlier assistant / steer steps
+    // are rewritten by the full-history scrub.
+    expect(JSON.stringify(steps)).not.toContain('Secr3t!pw');
+  });
+
+  it('SecretsService redaction covers assistant text / thinking and steer text', async () => {
+    const { steps, emit } = harness({
+      redact: (text) => text.split('sk-SECRET').join('[REDACTED]'),
+    });
+    emit({
+      type: 'assistant',
+      payload: { text: 'key sk-SECRET', thinking: 'thinking sk-SECRET', stopReason: 'toolUse' },
+    });
+    await vi.waitFor(() => expect(steps).toHaveLength(1));
+    emit({ type: 'steer', payload: { text: '注入 sk-SECRET' } });
+    await vi.waitFor(() => expect(steps).toHaveLength(2));
+    expect(JSON.stringify(steps)).not.toContain('sk-SECRET');
+    expect(JSON.stringify(steps)).toContain('[REDACTED]');
   });
 });

@@ -520,3 +520,29 @@ describe('runs 0016 任务失败自动重试列', () => {
     });
   });
 });
+
+describe('run_steps 分页与类型过滤', () => {
+  it('stepsPage 返回页、类型计数、nextSeq 与 remaining；stepsForTypes 跳过 request', () => {
+    withRuns(async (runs) => {
+      const task = await createTask(runs);
+      const types = ['assistant', 'progress', 'tool_call', 'tool_result', 'assistant'] as const;
+      for (const type of types) {
+        await runs.appendStep({ runId: task.id, type, payload: { type } });
+      }
+      const page = await runs.stepsPage(task.id, 1, 2);
+      expect(page.total).toBe(5);
+      expect(page.steps.map((step) => step.seq)).toEqual([1, 2]);
+      expect(page.nextSeq).toBe(3);
+      expect(page.remaining).toBe(2);
+      expect(page.counts).toEqual([
+        { type: 'assistant', count: 2 },
+        { type: 'progress', count: 1 },
+        { type: 'tool_call', count: 1 },
+        { type: 'tool_result', count: 1 },
+      ]);
+
+      const textSteps = await runs.stepsForTypes(task.id, ['assistant', 'progress']);
+      expect(textSteps.map((step) => step.type)).toEqual(['assistant', 'progress', 'assistant']);
+    });
+  });
+});
