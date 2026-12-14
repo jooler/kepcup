@@ -19,12 +19,16 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+let rigCount = 0;
+
 function makeRig(): {
   db: SqliteDatabase;
   messages: MessagesService;
   conversationId: string;
+  botId: string;
 } {
-  const home = path.join(dir, 'home');
+  const suffix = rigCount++;
+  const home = path.join(dir, `home-${suffix}`);
   mkdirSync(home, { recursive: true });
   const db = openDatabase({
     path: path.join(home, 'main.db'),
@@ -32,12 +36,18 @@ function makeRig(): {
   });
   runMigrations(db, migrationsUrl('main'));
   const clock: Clock = { now: () => 1_000_000 };
-  const conversationId = 'conv_files';
+  const conversationId = `conv_files_${suffix}`;
+  const botId = `bot_lead_${suffix}`;
   db.prepare(
-    "insert into bots (id, name, profile_json, status, created_at, updated_at) values ('bot_lead', 'lead', '{}', 'active', 0, 0)",
-  ).run();
-  insertProjectConversation(db, { id: conversationId, leadBotId: 'bot_lead' });
-  return { db, messages: new MessagesService(createSqliteDatabase(db), clock), conversationId };
+    "insert into bots (id, name, profile_json, status, created_at, updated_at) values (?, 'lead', '{}', 'active', 0, 0)",
+  ).run(botId);
+  insertProjectConversation(db, { id: conversationId, leadBotId: botId });
+  return {
+    db,
+    messages: new MessagesService(createSqliteDatabase(db), clock),
+    conversationId,
+    botId,
+  };
 }
 
 describe('run file artifacts', () => {
@@ -88,7 +98,7 @@ describe('run file artifacts', () => {
       const message = await rig.messages.append({
         conversationId: rig.conversationId,
         senderType: 'bot',
-        senderBotId: 'bot_lead',
+        senderBotId: rig.botId,
         kind: 'text',
         text: '改好了',
         artifacts: [
@@ -111,6 +121,114 @@ describe('run file artifacts', () => {
         true,
       );
       expect(await rig.messages.hasArtifactPath(rig.conversationId, '/tmp/other.md')).toBe(false);
+    } finally {
+      closeDatabase(rig.db);
+    }
+  });
+
+  it('remaps file-card paths in place (worktree apply) and reports the changed messages', async () => {
+    const rig = makeRig();
+    try {
+      const answer = await rig.messages.append({
+        conversationId: rig.conversationId,
+        senderType: 'bot',
+        senderBotId: rig.botId,
+        kind: 'text',
+        text: '改好了',
+        artifacts: [
+          {
+            path: '/repo/.worktree/t-1/src/a.ts',
+            name: 'a.ts',
+            change: 'modified',
+            durablePath: '/store/att_a.ts',
+          },
+          { path: '/repo/.worktree/t-1/notes.md', name: 'notes.md', change: 'created' },
+          { path: '/elsewhere/keep.txt', name: 'keep.txt', change: 'created' },
+        ],
+      });
+      rig.db
+        .prepare(
+          "insert into attachments (id, conversation_id, message_id, file_name, mime, size, sha256, rel_path, created_at) values ('att_1', ?, ?, 'a.ts', 'text/plain', 1, 'x', 'attachments/att_1', 1)",
+        )
+        .run(rig.conversationId, answer.id);
+      // A card without artifacts is not touched by the rewrite.
+      const other = await rig.messages.append({
+        conversationId: rig.conversationId,
+        senderType: 'bot',
+        senderBotId: rig.botId,
+        kind: 'text',
+        text: '没有文件',
+      });
+
+      // Another conversation's card is out of scope and stays untouched.
+      insertProjectConversation(rig.db, { id: 'conv_other', leadBotId: rig.botId });
+      rig.db
+        .prepare(
+          "insert into messages (id, conversation_id, seq, sender_type, kind, content_json, created_at) values ('m_other', 'conv_other', 1, 'bot', 'text', ?, 1)",
+        )
+        .run(
+          JSON.stringify({
+            text: 'other',
+            artifacts: [{ path: '/repo/.worktree/t-1/src/a.ts', name: 'a.ts', change: 'modified' }],
+          }),
+        );
+      // A malformed artifact element is preserved and does not abort the remap.
+      const nextSeq = (
+        rig.db
+          .prepare(
+            'select coalesce(max(seq), 0) + 1 as seq from messages where conversation_id = ?',
+          )
+          .get(rig.conversationId) as { seq: number }
+      ).seq;
+      rig.db
+        .prepare(
+          "insert into messages (id, conversation_id, seq, sender_type, kind, content_json, created_at) values ('m_bad', ?, ?, 'bot', 'text', ?, 1)",
+        )
+        .run(
+          rig.conversationId,
+          nextSeq,
+          JSON.stringify({
+            text: 'bad',
+            artifacts: [
+              null,
+              42,
+              { path: '/repo/.worktree/t-1/ok.md', name: 'ok.md', change: 'created' },
+            ],
+          }),
+        );
+
+      const updated = await rig.messages.remapArtifactPaths(rig.conversationId, (artifact) =>
+        artifact.path.startsWith('/repo/.worktree/t-1/')
+          ? artifact.path.replace('/repo/.worktree/t-1/', '/repo/app/')
+          : null,
+      );
+      expect(new Set(updated.map((message) => message.id))).toEqual(new Set([answer.id, 'm_bad']));
+      const artifacts = (updated[0]!.content as { artifacts: Array<{ path: string }> }).artifacts;
+      expect(artifacts.map((artifact) => artifact.path)).toEqual([
+        '/repo/app/src/a.ts',
+        '/repo/app/notes.md',
+        '/elsewhere/keep.txt',
+      ]);
+      // Attachments ride along so `message.updated` does not blank them.
+      expect(updated[0]!.attachments.map((attachment) => attachment.id)).toEqual(['att_1']);
+      // Preview scope follows the new path; durablePath stays the library copy.
+      expect(await rig.messages.hasArtifactPath(rig.conversationId, '/repo/app/src/a.ts')).toBe(
+        true,
+      );
+      expect(
+        await rig.messages.hasArtifactPath(rig.conversationId, '/repo/.worktree/t-1/src/a.ts'),
+      ).toBe(false);
+      expect(await rig.messages.hasArtifactPath(rig.conversationId, '/store/att_a.ts')).toBe(true);
+      // Nothing to change → no messages, unrelated cards untouched.
+      expect(await rig.messages.remapArtifactPaths(rig.conversationId, () => null)).toEqual([]);
+      expect((await rig.messages.getById(other.id))?.content).toMatchObject({ text: '没有文件' });
+      // Malformed elements survive; the valid one follows the file.
+      expect((await rig.messages.getById('m_bad'))?.content).toMatchObject({
+        artifacts: [null, 42, { path: '/repo/app/ok.md', name: 'ok.md', change: 'created' }],
+      });
+      expect((await rig.messages.getById('m_other'))?.content).toMatchObject({
+        artifacts: [{ path: '/repo/.worktree/t-1/src/a.ts' }],
+      });
     } finally {
       closeDatabase(rig.db);
     }

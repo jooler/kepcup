@@ -348,7 +348,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 
 路由决策集合就是这四个（2026-11 修订移除了原文转发动作：报告在任务卡里看）。「重新执行」= `cancel_task` 然后 `start_task({continues_task_id})`：宿主按 D56 预算把被取消任务的 `run_steps` 回放进新任务上下文（读过哪些文件、试过什么、为什么停），避免重新踩坑。不设 `restart` 原语——它会要求「取消与启动原子化」，而取消在外部 Agent 上有不可忽略的时延（§8.3）。
 
-> **D115 修订（用户直注入口）**：用户在任务详情页（[42](42-task-run-view.md) 注入坞）对**非终态**任务的自由文本经新 RPC `tasks.inject` 直达 `TaskHost.injectById`（从 run 行组装 identity 复用 `inject()`），语义与 `inject_task` 完全一致（等问即回答、运行中 steer、未启动并入简报、外部 Agent 不支持 `queued`），注入条目照旧写本节私有 `task_event`——Bot 在时间线与 `<tasks>` 段感知用户插话。用户直注与 `runs.cancel`（`cancelById`）同为绕过对话轮的用户任务入口，不产生对话消息；任务卡注入行（§4.3）对用户直注同样生效。见 [56](56-task-steering-and-bot-detail-tabs.md) §1。
+> **D115 修订（用户直注入口）**：用户在任务详情页（[42](42-task-run-view.md) 注入坞）对**非终态**任务的自由文本经新 RPC `tasks.inject` 直达 `TaskHost.injectById`（从 run 行组装 identity 复用 `inject()`），语义与 `inject_task` 完全一致（等问即回答、运行中 steer、未启动并入简报、外部 Agent 不支持 `queued`），注入条目照旧写本节私有 `task_event`——Bot 在时间线与 `<tasks>` 段感知用户插话。用户直注与 `runs.cancel`（`cancelById`）同为绕过对话轮的用户任务入口，不产生对话消息；任务卡注入行（§4.3）对用户直注同样生效；纯附件注入不出注入行（卡上不展示附件，见 [56](56-task-steering-and-bot-detail-tabs.md) §1.2）。见 [56](56-task-steering-and-bot-detail-tabs.md) §1。
 
 ### 4.2 `<tasks>` 上下文段
 

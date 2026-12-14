@@ -8,7 +8,7 @@ Bot 拉起的任务（D75）本质是一个 coding-agent session，但用户对�
 
 ## 决策
 
-- **D115 任务直注**：任务详情页对**非终态**任务提供注入坞（输入框 + 发送），经新 RPC `tasks.inject`（`{taskId, text ≤ TASK_INSTRUCTION_MAX_CHARS}` → `{delivery}`）直达 `TaskHost`。core 新增 `injectById(taskId, text)`：从 run 行取 `botId / conversationId` 组装 identity 后复用既有 `inject()`——等问即回答、运行中即 steer、未启动并入简报、外部 Agent 不支持返回 `queued`，全部语义零改动；注入条目照旧写 Bot 私有 `task_event`（Bot 因此感知用户插话）。终态任务抛 `RUN_ALREADY_FINISHED`（UI 隐藏注入坞）。用户直接注入是 `runs.cancel`（`cancelById`，userInitiated）之外第二个绕过对话轮的用户任务入口，不产生对话消息。
+- **D115 任务直注**：任务详情页对**非终态**任务提供注入坞（输入框 + 发送），经新 RPC `tasks.inject`（`{taskId, text ≤ TASK_INSTRUCTION_MAX_CHARS, attachmentIds? ≤ 8}`；text 与附件至少一项 → `{delivery}`）直达 `TaskHost`。core 新增 `injectById(taskId, text, attachmentIds?)`：从 run 行取 `botId / conversationId` 组装 identity 后复用既有 `inject()`——等问即回答、运行中即 steer、未启动并入简报、外部 Agent 不支持返回 `queued`，全部语义零改动；注入条目照旧写 Bot 私有 `task_event`（Bot 因此感知用户插话）。终态任务抛 `RUN_ALREADY_FINISHED`（UI 隐藏注入坞）。用户直接注入是 `runs.cancel`（`cancelById`，userInitiated）之外第二个绕过对话轮的用户任务入口，不产生对话消息。
 - **D116 Bot 详情三栏**：右栏 Bot 详情在头部资料卡下设三个 tab——**详情**（默认；原二级菜单，组件条目移出）、**组件**（D117）、**任务**；tab 条手写（`components/ui/tabs` 的 bits-ui `data-state` 与样式变体不匹配，沿用 ProjectTabs 的取向）。任务 tab 经新 RPC `tasks.listByBot`（`{botId, limit ≤ 200}` → `TaskView[]`，created_at 倒序，跨对话全集）列出该 Bot 拉起的所有任务，分「进行中 / 已完成」两组；行点击经既有 `tasks.openDetail` 打开任务详情页（归属其它对话的任务同样可开，详情页已有 homeSession 归属映射）；tab 触发器显示进行中数量。这落实 30 §6.3 的「Bot 详情栏进行中任务数」与「执行记录页」的任务部分（对话轮分列不在本期）。用户手动创建任务（在 Bot 名下新建 session）本期不做，待需求验证后再议。
 - **D117 组件直接运行**：组件 tab 的条目是**组件卡片**（无分组标题；底部说明 section 展示 `description`；右上「…」下拉：发到当前对话 / 详情与管理 / 删除）。点击卡片**直接运行组件本体**——新 RPC `widgets.runCard`（`{botId, widgetId, conversationId?}` → `{messageId, card}`）：core 以 publish 同款列投影构建卡片描述符（**不落消息行**），存入内存**虚拟卡片登记表**（合成 id `bot-widget:{widgetId}:{conversationId|none}`），`cardOf()` 先查登记表。于是既有链路全部在无消息卡场景下自然工作：`open`（挂载 / 审查门 / 生效版本）、`source`（查看源码审查）、`poster`、`storage`（命名空间 = widgetId）、`query`（版本模板）、`reply`（落 anchor 对话）与新窗口打开（载荷 `{messageId, card}`，窗口内再解析走登记表）。iframe 运行时（WidgetRuntime / WidgetViewer）零改动——不做双运行时。scope='bot' 的组件 anchor 到当前对话（回复落进去）；scope='conversation' 的组件 anchor 到它自己的对话。
 
@@ -22,18 +22,19 @@ Bot 拉起的任务（D75）本质是一个 coding-agent session，但用户对�
 - **输入组件直接复用对话的 `Composer`**（用户要求「直接复用 Bot 对话组件中的输入组件」，不再自带 Textarea）：`<Composer injectTaskId={taskId}>` 的注入模式，上下文隔离判定收敛在 `features/chats/composer-inject.ts` 的纯函数里。
   - 不进会话：不读 `chatSession` 的 replyTo / 协作 presence / 共享草稿 / 撤回回填 / `composerInsertion`，不注册 `@` 提及与「选择文件」动作项；草稿用独立键 `task:<taskId>`（与 `conversationId` 同库不同键，互不串台），任务切换靠 `{#key taskId}` 重挂载（编辑器扩展集在挂载时确定）。
   - 右侧按钮位：录音胶囊 > 空输入的语音键 > 发送键。输入为空显示语音键（点击采集→转写填入）；有内容显示发送键；`asr` 能力未就绪时不显示语音键，直接给发送键且空输入时禁用。**不提供语音对话模式**（Speech 入口 / 播报 / barge-in 在注入模式下不渲染）。
-  - `+` 附件键保留但禁用：`tasks.inject` 只收文本，附件无处可放，悬停说明「追加指令暂不支持附件」（要支持需先扩 RPC 与 TaskHost）。
+  - `+` 附件键可用（D115 附件直注）：附件先上传到任务所在会话，`tasks.inject` 收 `attachmentIds`（≤8）挂到注入条目；任务卡不展示附件 chip（见 §1.2 2026-12 定稿），详情页的 steer 行仍带附件元数据。
   - 文本上限仍为 `TASK_INSTRUCTION_MAX_CHARS`，由编辑器层 `CharacterCount({ limit })` 拦截（等价旧 Textarea 的 `maxlength`）；Enter 发送、Shift+Enter 换行、IME 组字不抢 Enter、发送中防重入、失败回填均沿用 Composer 既有实现。
 
 ### 1.2 结果反馈
 
 - `delivery='delivered'`：toast「已追加到任务」；运行中任务的时间线随即出现右对齐「追加指令」气泡（既有 steer 行），未启动的任务并入简报（启动后可见）。
 - `delivery='queued'`：toast 警示「未送达：这条指令将在任务结束后生效」。queued 有两种成因（外部 Agent 拒绝 steer / 任务已在收尾），`task_event` 条目只存二值 delivery、渲染端无法区分，故用中性文案（两种成因下「任务结束后生效」都成立；任务卡注入行的「未送达」是既有口径，不动）。
+- **2026-12 定稿**：任务卡只承载状态与控制，不再渲染任何文件 / 附件内容——注入直带的附件仍照常投递给任务（wire 能力不变），但卡上不再显示附件 chip；注入文本行保留。
 - 失败（任务刚好结算等）toast 错误原文。
 
 ### 1.3 RPC
 
-- `tasks.inject`：input `{ taskId, text (1..8000) }`，output `{ delivery: 'delivered' | 'queued' }`。binding 调 `orchestrator.tasks.injectById(taskId, text)`。任务不存在 / 非 task loop / 无 Bot 上下文 → `NOT_FOUND`；终态 → `RUN_ALREADY_FINISHED`。
+- `tasks.inject`：input `{ taskId, text (0..8000), attachmentIds? (1..8 个已上传附件 id) }`（text 与 attachmentIds 至少一项非空），output `{ delivery: 'delivered' | 'queued' }`。binding 调 `orchestrator.tasks.injectById(taskId, text, attachmentIds)`。任务不存在 / 非 task loop / 无 Bot 上下文 → `NOT_FOUND`；终态 → `RUN_ALREADY_FINISHED`。
 - `tasks.listByBot`（D116）：input `{ botId, limit? (默认 100，≤200) }`，output `{ tasks: TaskView[] }`。domain 新增 `listTasksByBotRecent(botId, limit)`（`loop_type='task' and bot_id=?`，created_at desc）；`TaskHost.listByBotViews` 逐行 `view()`。
 
 ## 2 Bot 详情三栏（D116）

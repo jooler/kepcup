@@ -271,6 +271,7 @@ export const zhCN = {
   'files.openLocation': '打开文件位置',
   'files.openWithLoading': '正在查找可用应用…',
   'files.noOpenWithApp': '没有找到可以打开该文件的应用',
+  'files.chooseApp': '选择其他应用…',
   'files.openExternal': '用系统程序打开',
   'files.openLinkFailed': '无法在系统浏览器中打开该链接',
   'files.openFailed': '无法用系统程序打开该文件',

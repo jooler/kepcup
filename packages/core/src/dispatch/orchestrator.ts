@@ -176,7 +176,7 @@ import type { GrantsService } from '../permissions/grants.js';
 import type { TaintService } from '../apps/taint.js';
 import type { WorkdirRuntime } from '../workdir/service.js';
 import type { TaskClaimRegistry } from '../workdir/claims.js';
-import { readWorktreeMeta, type WorktreeService } from '../workdir/worktree.js';
+import { readWorktreeMeta, remapWorktreePath, type WorktreeService } from '../workdir/worktree.js';
 import type { SandboxBackend } from '../sandbox/types.js';
 import type { CoreEventsMap } from '../start-types.js';
 import {
@@ -4986,6 +4986,10 @@ export class Orchestrator {
           'applied worktree could not be removed; the reaper will collect it',
         );
       }
+      // The changes now live in the workdir and the tree is gone: file cards
+      // recorded inside the tree must follow the files, or every open /
+      // reveal / download from the reply's file list fails (D95 / D140-4).
+      await this.#remapWorktreeArtifacts(run, input);
       worktrees.setApplyState(run.id, 'applied');
       this.#taskHost.publishUpdate(run.id);
     } catch (error) {
@@ -4995,6 +4999,51 @@ export class Orchestrator {
       );
     } finally {
       await this.#deps.workdirs.releaseRun(hostIdentity.runId).catch(() => {});
+    }
+  }
+
+  /**
+   * D95 / D140-4: rewrites file-card paths that point into the applied tree to
+   * the workdir copies, then publishes `message.updated` so the open
+   * conversation patches its list immediately. Best-effort: an artifact whose
+   * workdir copy is missing (an ignored output the apply did not carry) keeps
+   * its old path instead of pointing at a wrong file.
+   */
+  async #remapWorktreeArtifacts(
+    run: Run,
+    input: { workdirPath: string; worktreePath: string },
+  ): Promise<void> {
+    if (run.conversationId === null) return;
+    try {
+      const updated = await this.#deps.messages.remapArtifactPaths(
+        run.conversationId,
+        (artifact) => {
+          const mapped = remapWorktreePath(artifact.path, input.worktreePath, input.workdirPath);
+          if (mapped === null) return null;
+          // A deleted file has no workdir copy: the card is informational, so
+          // it follows the file to the workdir path anyway. Created / modified
+          // cards keep their old path when the apply did not carry the file
+          // (an ignored output) instead of pointing at a missing file. Publish
+          // the workdir path — not the canonical symlink target.
+          if (artifact.change === 'deleted') return mapped;
+          return existsSync(canonicalPath(mapped)) ? mapped : null;
+        },
+      );
+      for (const message of updated) {
+        this.#deps.publish('message.updated', {
+          conversationId: message.conversationId,
+          message,
+        });
+      }
+    } catch (error) {
+      this.#deps.logger.warn(
+        {
+          runId: run.id,
+          worktreePath: input.worktreePath,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'worktree file cards could not be remapped to the workdir',
+      );
     }
   }
 
@@ -7272,7 +7321,7 @@ export class Orchestrator {
       // below), never a visible message. A turn's reply carries the files its
       // tasks wrote as cards under the bubble (or stands alone when the bot
       // only did file work and returned no prose).
-      const artifacts = isTask ? [] : this.#collectRunArtifacts(runId, batch);
+      const artifacts = isTask ? [] : await this.#collectRunArtifacts(runId, batch);
       // An earlier message of this run (send_message) may already have carried
       // some files: merge by path instead of dropping the whole set. Its
       // attachments also stay visible on that message, so a skip_reply turn
@@ -8713,7 +8762,7 @@ export class Orchestrator {
    * carried by the task terminal entries in its trigger (deduped by path, first
    * occurrence wins).
    */
-  #collectRunArtifacts(runId: string, batch: TriggerBatch): MessageArtifact[] {
+  async #collectRunArtifacts(runId: string, batch: TriggerBatch): Promise<MessageArtifact[]> {
     const byPath = new Map<string, MessageArtifact>();
     const add = (artifact: MessageArtifact): void => {
       const existing = byPath.get(artifact.path);
@@ -8743,7 +8792,15 @@ export class Orchestrator {
     for (const message of batch.messages) {
       if (message.kind !== 'task_event') continue;
       const taskId = message.taskId;
-      const files = (message.content as TaskEventContent).artifacts ?? [];
+      // The mailbox snapshot may predate a worktree apply that rewrote the
+      // card paths: read the current row so the reply never resurrects a
+      // removed tree path (D95 / D140-4). Fall back to the snapshot only when
+      // the row is gone.
+      const current = await this.#deps.messages.getById(message.id);
+      const files =
+        current !== null && current.kind === 'task_event'
+          ? ((current.content as TaskEventContent).artifacts ?? [])
+          : ((message.content as TaskEventContent).artifacts ?? []);
       for (const file of files) {
         add({
           ...file,

@@ -297,6 +297,7 @@ export const enUS = {
   'files.openLocation': 'Open file location',
   'files.openWithLoading': 'Finding apps…',
   'files.noOpenWithApp': 'No installed app can open this file',
+  'files.chooseApp': 'Choose another app…',
   'files.openExternal': 'Open with system app',
   'files.openLinkFailed': 'Could not open the link in the system browser',
   'files.openFailed': 'Could not open the file with the system app',

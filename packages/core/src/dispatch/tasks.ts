@@ -2577,8 +2577,9 @@ export class TaskHost implements TaskToolFacade {
   }
 
   /**
-   * D115 附件直注：注入条目 claim 过的附件元数据（任务卡 / 详情页 chip）。
-   * 无附件返回空对象（TaskView.injects[].attachments 缺省）。
+   * D115 附件直注：注入条目 claim 过的附件元数据（随注入投递给任务；任务卡
+   * 不再渲染附件，TaskView.injects[].attachments 只作 wire 数据 / 详情页 steer
+   * 行使用）。无附件返回空对象（缺省）。
    */
   async #injectAttachmentMeta(
     messageId: string,
@@ -4198,7 +4199,8 @@ export class TaskHost implements TaskToolFacade {
       const fallback = item.onNotDelivered;
       if (fallback !== undefined) this.#safely(fallback);
     }
-    // The card's inject line turns into 「未送达」 (§4.3).
+    // A text inject line turns into 「未送达」 (§4.3); attachment-only injects
+    // have no card line (the card renders no file content).
     this.publishUpdate(taskId);
   }
 
