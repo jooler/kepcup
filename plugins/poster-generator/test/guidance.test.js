@@ -90,7 +90,7 @@ test('compact font catalog stays smaller than the detailed guide', () => {
   const compact = fontCatalogCompact();
   const full = fontCatalogText();
   assert.ok(compact.length < full.length / 2);
-  assert.equal((compact.match(/^- \`/gm) ?? []).length, 23);
+  assert.equal((compact.match(/^- `/gm) ?? []).length, 23);
   assert.match(full, /字体选择方法/);
 });
 
