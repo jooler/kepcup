@@ -214,7 +214,9 @@ describe('collectDesktopEntries', () => {
     );
     const entries = collectDesktopEntries([dir]);
     expect(entries.get('vendor-tool.desktop')).toMatchObject({
-      path: path.posix.join(nested, 'tool.desktop'),
+      // collectDesktopEntries builds paths with path.posix.join from the root dir,
+      // so on Windows the subdir separator is '/' (nested itself uses '\\').
+      path: path.posix.join(dir, 'vendor', 'tool.desktop'),
       name: 'Tool',
     });
   });
