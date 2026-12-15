@@ -7,8 +7,10 @@
   import RightPanel from '$lib/features/right-panel/RightPanel.svelte';
   import TaskRunView from '$lib/features/tasks/TaskRunView.svelte';
   import DelegationDetailView from '$lib/features/delegations/DelegationDetailView.svelte';
+  import GitDiffView from '$lib/features/git/GitDiffView.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
   import { delegations } from '$lib/stores/delegations.svelte';
+  import { gitDiff } from '$lib/stores/git-diff.svelte';
   import { shell } from '$lib/stores/shell.svelte';
   import { chat } from '$lib/stores/chat.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
@@ -154,14 +156,18 @@
 {#snippet mainViews()}
   <div
     class="relative flex min-h-0 min-w-0 flex-1"
-    style:display={tasks.openTaskId !== null || delegations.openDetailId !== null ? 'none' : 'flex'}
+    style:display={tasks.openTaskId !== null ||
+    delegations.openDetailId !== null ||
+    gitDiff.target !== null
+      ? 'none'
+      : 'flex'}
   >
     <ChatView />
   </div>
   {#if delegations.openDetailId !== null}
     <div
       class="relative flex min-h-0 min-w-0 flex-1"
-      style:display={tasks.openTaskId !== null ? 'none' : 'flex'}
+      style:display={tasks.openTaskId !== null || gitDiff.target !== null ? 'none' : 'flex'}
     >
       {#key delegations.openDetailId}
         <DelegationDetailView delegationId={delegations.openDetailId} />
@@ -169,8 +175,18 @@
     </div>
   {/if}
   {#if tasks.openTaskId !== null}
-    {#key tasks.openTaskId}
-      <TaskRunView taskId={tasks.openTaskId} />
+    <div
+      class="relative flex min-h-0 min-w-0 flex-1"
+      style:display={gitDiff.target !== null ? 'none' : 'flex'}
+    >
+      {#key tasks.openTaskId}
+        <TaskRunView taskId={tasks.openTaskId} />
+      {/key}
+    </div>
+  {/if}
+  {#if gitDiff.target !== null}
+    {#key `${gitDiff.target.conversationId}:${gitDiff.target.path}:${gitDiff.target.staged ? 'staged' : 'unstaged'}`}
+      <GitDiffView target={gitDiff.target} />
     {/key}
   {/if}
 {/snippet}

@@ -1,9 +1,20 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
-  import { X, Monitor, Pencil, Info, Blocks, ListTodo, StickyNote, Folder } from '@lucide/svelte';
-  import type { BotProfile } from '@kepcup/shared';
+  import {
+    X,
+    Monitor,
+    Pencil,
+    Info,
+    Blocks,
+    ListTodo,
+    StickyNote,
+    Folder,
+    GitBranch,
+  } from '@lucide/svelte';
+  import type { BotProfile, GitStatusResult } from '@kepcup/shared';
   import { t, errorText, type MessageKey } from '$lib/i18n';
+  import { core } from '$lib/rpc/client.svelte';
   import { motionMs, MOTION } from '$lib/motion';
   import { toast } from 'svelte-sonner';
   import { shell } from '$lib/stores/shell.svelte';
@@ -32,6 +43,7 @@
   import BotMenu from './BotMenu.svelte';
   import BotWidgetsTab from './BotWidgetsTab.svelte';
   import BotTasksPanel from './BotTasksPanel.svelte';
+  import BotGitTab from './BotGitTab.svelte';
   import NotesTab from './NotesTab.svelte';
   import BotHomeTab from './BotHomeTab.svelte';
   import MemberContactPanel from './MemberContactPanel.svelte';
@@ -126,6 +138,38 @@
    * panel-tab-persist.ts）；应用重启 / 面板重新挂载 / 切回对话都走同一条恢复。
    */
   const conversationId = $derived(conversation?.id ?? null);
+  const workdirId = $derived(conversation?.workdirId ?? null);
+  /**
+   * Git tab 是否可用：工作目录绑定存在且是 git 仓库时动态加入 tabs（见下方
+   * probe）。探测未完成 / 非仓库都不显示；探测到非仓库后若当前停在 git 则
+   * 退回详情。
+   */
+  let gitRepoAvailable = $state(false);
+  let gitRepoChecked = $state(false);
+  let gitProbeSeq = 0;
+  $effect(() => {
+    const id = conversationId;
+    const dirId = workdirId;
+    const seq = ++gitProbeSeq;
+    gitRepoAvailable = false;
+    gitRepoChecked = false;
+    if (id === null || dirId === null) {
+      gitRepoChecked = true;
+      return;
+    }
+    void core
+      .call('git.status', { conversationId: id })
+      .then((result) => {
+        if (seq !== gitProbeSeq) return;
+        gitRepoAvailable = (result as GitStatusResult).isRepo === true;
+        gitRepoChecked = true;
+      })
+      .catch(() => {
+        if (seq !== gitProbeSeq) return;
+        gitRepoAvailable = false;
+        gitRepoChecked = true;
+      });
+  });
   /** 该对话上次停留的 tab；没有记录或便签已不适用时回退详情。 */
   function storedTab(id: string | null, type: string | null): PanelTab {
     if (id === null) return 'detail';
@@ -157,11 +201,12 @@
     | { kind: 'watches' };
   let detail = $state<PanelDetail | null>(null);
   let workdirSelector = $state<WorkdirSelector | null>(null);
-  /** tab 条的固定顺序（详情 / 组件 / 任务 / 便签 / 文件夹）与图标。 */
+  /** tab 条的固定顺序（详情 / 组件 / 任务 / Git / 便签 / 文件夹）与图标。 */
   const PANEL_TABS: Array<{ id: PanelTab; icon: typeof Info }> = [
     { id: 'detail', icon: Info },
     { id: 'widgets', icon: Blocks },
     { id: 'tasks', icon: ListTodo },
+    { id: 'git', icon: GitBranch },
     { id: 'notes', icon: StickyNote },
     { id: 'files', icon: Folder },
   ];
@@ -182,18 +227,31 @@
     detail: 'rightPanel.tabDetail',
     widgets: 'rightPanel.tabWidgets',
     tasks: 'rightPanel.tabTasks',
+    git: 'rightPanel.tabGit',
     notes: 'rightPanel.tabNotes',
     files: 'rightPanel.tabFiles',
   };
 
-  /** 便签目前只在 Bot 与用户的私聊里提供入口（项目组 / Bot 间对话不显示）。 */
+  /**
+   * 便签目前只在 Bot 与用户的私聊里提供入口（项目组 / Bot 间对话不显示）；
+   * Git tab 只在工作目录是 git 仓库时加入。
+   */
   const panelTabs = $derived(
-    PANEL_TABS.filter((entry) => panelTabAvailable(entry.id, conversation?.type ?? null)),
+    PANEL_TABS.filter(
+      (entry) =>
+        panelTabAvailable(entry.id, conversation?.type ?? null) &&
+        (entry.id !== 'git' || gitRepoAvailable),
+    ),
   );
 
   // 切到不支持便签的对话时，正在看的便签 tab 退回详情。
   $effect(() => {
     if (tab === 'notes' && conversation?.type !== 'direct') tab = 'detail';
+  });
+
+  // 工作目录不是 git 仓库（或探测失败 / 绑定被移除）时，正在看的 git tab 退回详情。
+  $effect(() => {
+    if (tab === 'git' && gitRepoChecked && !gitRepoAvailable) tab = 'detail';
   });
 
   // 每个对话记住自己上次打开的 tab：切对话先按新对话的记录恢复（应用重启 /
@@ -886,6 +944,20 @@
         <!-- 任务 tab（D116）：该 Bot 拉起的全部任务，行点击进主区任务详情页。 -->
         <div class="flex min-h-0 flex-1 flex-col p-4">
           <BotTasksPanel botId={bot.id} />
+        </div>
+      {:else if tab === 'git' && gitRepoAvailable && conversation}
+        <!-- Git tab：工作目录是 git 仓库时动态出现；VS Code 源代码管理风格，
+             点文件条目在主区打开全屏 diff 详情页。 -->
+        <div class="flex min-h-0 flex-1 flex-col p-4">
+          {#key `${conversation.id}:${conversation.workdirId ?? ''}`}
+            <BotGitTab
+              conversationId={conversation.id}
+              onAvailabilityChange={(available) => {
+                gitRepoAvailable = available;
+                gitRepoChecked = true;
+              }}
+            />
+          {/key}
         </div>
       {:else if tab === 'notes' && conversation?.type === 'direct'}
         <!-- 便签 tab：仅私聊提供；纯用户数据，不进入 Bot 上下文。按对话重建：切对话

@@ -223,6 +223,10 @@ import {
   workdirsRevertOutputSchema,
   workdirsRevokeLeaseInputSchema,
   workdirsRevokeLeaseOutputSchema,
+  gitStatusInputSchema,
+  gitStatusOutputSchema,
+  gitDiffInputSchema,
+  gitDiffOutputSchema,
   environmentListOutputSchema,
   environmentInstallIdInputSchema,
   environmentReinstallOutputSchema,
@@ -2188,6 +2192,16 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       workdirsRevokeLeaseOutputSchema,
       async (input) => ({
         revoked: await services.workdirRuntime!.revokeLease(input.conversationId),
+      }),
+    ),
+    'git.status': method(gitStatusInputSchema, gitStatusOutputSchema, async (input) =>
+      services.workdirRuntime!.gitStatus(input.conversationId),
+    ),
+    'git.diff': method(gitDiffInputSchema, gitDiffOutputSchema, async (input) =>
+      services.workdirRuntime!.gitDiff(input.conversationId, {
+        path: input.path,
+        staged: input.staged,
+        ...(input.originalPath !== undefined ? { originalPath: input.originalPath } : {}),
       }),
     ),
 

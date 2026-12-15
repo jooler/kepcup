@@ -24,13 +24,21 @@ function fakeStorage(initial: Record<string, string> = {}): PanelTabStorage & {
 
 describe('right panel tab persistence', () => {
   it('pins the tab order and filters notes outside direct chats', () => {
-    expect(PANEL_TAB_ORDER).toEqual(['detail', 'widgets', 'tasks', 'notes', 'files']);
-    expect(visiblePanelTabs('direct')).toEqual(['detail', 'widgets', 'tasks', 'notes', 'files']);
-    // 非私聊：便签不显示，文件夹成为第 4 项（Bot Home 是 Bot 级资产）。
+    expect(PANEL_TAB_ORDER).toEqual(['detail', 'widgets', 'tasks', 'git', 'notes', 'files']);
+    expect(visiblePanelTabs('direct')).toEqual([
+      'detail',
+      'widgets',
+      'tasks',
+      'git',
+      'notes',
+      'files',
+    ]);
+    // 非私聊：便签不显示，Git 由 RightPanel 按仓库可用性动态过滤；文件夹仍在末位。
     for (const type of ['project', 'card', 'bot_direct', 'dm', null]) {
-      expect(visiblePanelTabs(type)).toEqual(['detail', 'widgets', 'tasks', 'files']);
+      expect(visiblePanelTabs(type)).toEqual(['detail', 'widgets', 'tasks', 'git', 'files']);
       expect(panelTabAvailable('notes', type)).toBe(false);
       expect(panelTabAvailable('files', type)).toBe(true);
+      expect(panelTabAvailable('git', type)).toBe(true);
     }
     expect(panelTabAvailable('notes', 'direct')).toBe(true);
   });
@@ -44,8 +52,10 @@ describe('right panel tab persistence', () => {
     expect(loadPanelTab(storage, 'missing')).toBeNull();
   });
 
-  it('supports the files tab and drops unknown tab ids', () => {
+  it('supports the git and files tabs and drops unknown tab ids', () => {
     const storage = fakeStorage();
+    savePanelTab(storage, 'c1', 'git');
+    expect(loadPanelTab(storage, 'c1')).toBe('git');
     savePanelTab(storage, 'c1', 'files');
     expect(loadPanelTab(storage, 'c1')).toBe('files');
     storage.setItem(

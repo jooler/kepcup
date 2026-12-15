@@ -9,9 +9,9 @@
 
 /**
  * 右栏 tab 的固定顺序（与 RightPanel 的 PANEL_TABS 一致）：详情 / 组件 / 任务 /
- * 便签（仅私聊）/ 文件夹。
+ * Git（仅工作目录是 git 仓库时由 RightPanel 动态加入）/ 便签（仅私聊）/ 文件夹。
  */
-export const PANEL_TAB_ORDER = ['detail', 'widgets', 'tasks', 'notes', 'files'] as const;
+export const PANEL_TAB_ORDER = ['detail', 'widgets', 'tasks', 'git', 'notes', 'files'] as const;
 const PANEL_TAB_IDS = PANEL_TAB_ORDER;
 export type PanelTab = (typeof PANEL_TAB_ORDER)[number];
 
