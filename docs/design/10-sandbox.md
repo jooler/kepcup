@@ -81,7 +81,7 @@
 
 ### 平台注意事项
 
-- **macOS**：`sandbox-exec` 已被标记为废弃，但仍可用，Chrome、Claude Code、Codex 都依赖它。沙箱内禁止 `open` / `osascript`。
+- **macOS**：`sandbox-exec` 已被标记为废弃，但仍可用，Chrome、Claude Code、Codex 都依赖它。沙箱内禁止 `open` / `osascript`。srt 0.0.78 生成的 Seatbelt profile 由 `allowMacosStartupSysctls` 补上两条只读系统查询：`kern.iossupportversion`（macOS 26 进程启动读取）与 `system-info` 的 `vfs.disk-space`（`statfs` / `df` / `node` / `git` 查询磁盘空间），避免每条命令都记录无害的「被沙箱拦截」日志。
 - **Linux**：启动时检测用户命名空间是否可用。Ubuntu 24.04 等发行版受 AppArmor 限制时，引导用户执行一次 sudo 命令解除；解除前处于降级执行策略（白名单/工作路径内自动，其余逐条确认）。
 
 ## Windows：私有 WSL2 发行版

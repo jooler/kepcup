@@ -227,6 +227,12 @@ describe('catastrophicCommandVerdict', () => {
     'cat ~/.kepcup/main.db',
     'grep -r secret ~/.kepcup',
     'bash -c "cat ~/.kepcup/main.db"',
+    // 2026-12-10 skip_reply 任务里被 CATASTROPHIC_COMMAND 拒绝的真实命令（D155 回归）。
+    'ls ~/Library/Application\\ Support/kepcup-audit-app 2>/dev/null | head; echo ---; find /Users/tester -maxdepth 3 -name "main.db" 2>/dev/null | head -10',
+    'grep -rn "replyText" packages/testkit/*.ts packages/core/test/**/*.ts 2>/dev/null | head -20',
+    'ls packages/core/test; ls packages/testkit/src 2>/dev/null | head',
+    'ls ~/.kepcup > /dev/null 2>&1',
+    `sqlite3 ${DATA_HOME}/main.db '.tables'`,
     `ls ${DATA_HOME}/skills-library`,
     `cat ${DATA_HOME}/bots/bot_1/home/x`,
     // 非关键应用数据的删除 / 写入（完全控制是用户显式选择）。

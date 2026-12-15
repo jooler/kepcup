@@ -392,16 +392,52 @@ describe('D140-4 worktree (two-root) policy', () => {
   });
 });
 
-describe('macOS startup sysctls', () => {
-  it('inserts kern.iosupportversion into a seatbelt sysctl allow list once', () => {
-    const profile = `(allow sysctl-read\n  (sysctl-name "kern.osproductversion")\n)`;
-    const wrapped = `sandbox-exec -p '${profile}' /bin/bash -c true`;
+describe('macOS startup sandbox allowances', () => {
+  it('inserts kern.iossupportversion and vfs.disk-space info into a seatbelt profile once', () => {
+    const profile = [
+      '(version 1)',
+      '(deny default)',
+      '(allow sysctl-read',
+      '  (sysctl-name "kern.osproductversion")',
+      ')',
+      '(allow distributed-notification-post)',
+    ].join('\n');
+    const wrapped = `/usr/bin/sandbox-exec -p '${profile}' /bin/bash -c true`;
     const once = allowMacosStartupSysctls(wrapped);
-    expect(once).toContain('(sysctl-name "kern.iosupportversion")');
-    expect(once.split('kern.iosupportversion').length - 1).toBe(1);
-    expect(once.indexOf('kern.iosupportversion')).toBeGreaterThan(once.indexOf('kern.osproductversion'));
+    expect(once).toContain('(sysctl-name "kern.iossupportversion")');
+    // macOS 的真实 OID 是 iossupportversion（两个 s）；拼错的旧名字不得出现。
+    expect(once).not.toContain('(sysctl-name "kern.iosupportversion")');
+    expect(once.split('kern.iossupportversion').length - 1).toBe(1);
+    expect(once.indexOf('kern.iossupportversion')).toBeGreaterThan(
+      once.indexOf('kern.osproductversion'),
+    );
+    expect(once).toContain('(allow system-info (info-type "vfs.disk-space"))');
+    expect(once.split('(info-type "vfs.disk-space")').length - 1).toBe(1);
+    expect(once.indexOf('(info-type "vfs.disk-space")')).toBeLessThan(
+      once.indexOf('(allow distributed-notification-post)'),
+    );
     expect(allowMacosStartupSysctls(once)).toBe(once);
     expect(allowMacosStartupSysctls('bwrap --ro-bind / / true')).toBe('bwrap --ro-bind / / true');
+  });
+
+  it('ignores profile-like text in the user command instead of patching the command', () => {
+    const profile = [
+      '(version 1)',
+      '(deny default)',
+      '(allow sysctl-read',
+      '  (sysctl-name "kern.osproductversion")',
+      ')',
+      '(allow distributed-notification-post)',
+    ].join('\n');
+    const command = `echo '(info-type "vfs.disk-space") kern.iossupportversion'`;
+    const wrapped = `/usr/bin/sandbox-exec -p '${profile}' /bin/bash -c '${command.replace(/'/g, `'"'"'`)}'`;
+    const patched = allowMacosStartupSysctls(wrapped);
+    expect(patched).toContain('(sysctl-name "kern.iossupportversion")');
+    expect(patched).toContain('(allow system-info (info-type "vfs.disk-space"))');
+    expect(patched.endsWith(`-c '${command.replace(/'/g, `'"'"'`)}'`)).toBe(true);
+    // bwrap looks nothing like sandbox-exec; leave it byte-for-byte unchanged.
+    const bwrap = `bwrap --ro-bind / / -- /bin/bash -c 'echo /usr/bin/sandbox-exec -p'`;
+    expect(allowMacosStartupSysctls(bwrap)).toBe(bwrap);
   });
 });
 
