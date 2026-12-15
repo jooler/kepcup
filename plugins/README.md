@@ -482,3 +482,30 @@ cd infra/cloudflare/directory && npx wrangler deploy
 - 可见性：0.6.19 客户端可在市场看到并安装 0.4.1；0.6.18 及更早客户端在索引层过滤
   本条目。待发布批次（dashscope / volcengine-ark / mcp-feishu / reference-media /
   ssh-ops）未纳入。
+
+### 海报生成 0.4.3（1 个，2026-12-15 发布）
+
+- `poster-generator` **0.4.3**（`afb82ffa…`，78,782,650 B）：修正渐进披露与上下文重复灌入。
+  `poster_brief` 只保留本次任务增量（用户意图、建议方向与方向卡读法、环境状态、当前时间），
+  不再重复通用指导、完整字体目录、DSL、方向索引与流程；删除 `poster_context`（工具 6→5），
+  必读环境规则并入 SKILL.md（渲染模型 / 内置 Electron 渲染桥 / 倍率默认 1x / 字体内置本地化 /
+  保存路径 / 严格模式），动态环境状态（保存位置、渲染桥、字体包、最近保存）并入 `poster_brief`；
+  SKILL.md 删除旧版回滚规则、重复 CSS 白名单摘要与过时输出约定，保留唯一权威样式白名单；
+  10 份风格方向文档保持彼此独立、不整合，支持用 `poster_guide({sections:[...]})` 一次读一个
+  或多个方向卡。
+- **engines 保持 `>=0.6.19`**：清单未新增宿主不认识的 strict 字段（版本号变更不影响解析），
+  仍依赖 0.6.19 的桌面内置渲染桥；更早宿主在索引层过滤本条目（设计行为）。
+- 上架前对拍：线上 32 个其它包**直接从线上 R2 按索引 sha256 拉回**并逐字节校验通过
+  （sha256 / 大小 32/32 一致，R2 零重传），不重打包；发布集 = 线上 33 条中仅替换
+  `poster-generator` 0.4.2 → 0.4.3，仍为 33 条。新对象仅 `poster-generator`（`afb82ffa…`，
+  78,782,650 B）；0.4.2 的旧 R2 对象保留但不再入索引。其余条目的 `updatedAt` 随签名集合
+  文件 mtime 变化。
+- 签名索引 `generatedAt=2026-12-15T08:11:37.959Z`（严格递增、33 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 1 包后
+  `wrangler deploy`（`infra/cloudflare/directory`）上线：`Uploaded kepcup-directory`、
+  `dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker version
+  `283412f1-4b81-4ea1-a170-e59d7f45615e`。线上索引与 `.sig` 拉回与签名产物逐字节一致、
+  `--verify` 通过；**33 个包从 `pkg.kepcup.com` 全量拉回逐一 sha256 / 大小复核通过**。
+- 可见性：`engines.kepcup >=0.6.19`，0.6.19 及以上客户端可在市场看到并安装 0.4.3；
+  0.6.18 及更早客户端在索引层过滤本条目。待发布批次（dashscope / volcengine-ark /
+  mcp-feishu / reference-media / ssh-ops）未纳入。
