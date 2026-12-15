@@ -128,6 +128,45 @@ export function gitCommitTargetLabel(
   return null;
 }
 
+/** Graph pane geometry: compact 32px title bar + 22px commit rows. */
+export const GIT_GRAPH_HEADER_HEIGHT = 32;
+export const GIT_GRAPH_DEFAULT_RATIO = 0.46;
+export const GIT_GRAPH_MIN_HEIGHT = 96;
+export const GIT_CHANGES_MIN_HEIGHT = 128;
+
+export interface GitGraphHeightBounds {
+  min: number;
+  max: number;
+}
+
+/**
+ * Allowed Graph pane height for the current Git tab height. Keeps enough room
+ * for the Changes view (title bar + commit box) above it; when the whole tab is
+ * shorter than both minimums, lets the Graph pane shrink to the remaining space.
+ */
+export function gitGraphHeightBounds(containerHeight: number): GitGraphHeightBounds {
+  if (!Number.isFinite(containerHeight) || containerHeight <= 0) {
+    return { min: GIT_GRAPH_MIN_HEIGHT, max: Number.POSITIVE_INFINITY };
+  }
+  const availableMax = Math.max(
+    GIT_GRAPH_HEADER_HEIGHT,
+    Math.floor(containerHeight - GIT_CHANGES_MIN_HEIGHT),
+  );
+  const min = Math.min(GIT_GRAPH_MIN_HEIGHT, availableMax);
+  return { min, max: Math.max(min, availableMax) };
+}
+
+export function clampGitGraphHeight(height: number, containerHeight: number): number {
+  const { min, max } = gitGraphHeightBounds(containerHeight);
+  if (!Number.isFinite(height)) return min;
+  return Math.round(Math.min(max, Math.max(min, height)));
+}
+
+export function defaultGitGraphHeight(containerHeight: number): number {
+  if (!Number.isFinite(containerHeight) || containerHeight <= 0) return GIT_GRAPH_MIN_HEIGHT;
+  return clampGitGraphHeight(containerHeight * GIT_GRAPH_DEFAULT_RATIO, containerHeight);
+}
+
 export type GitFileIconKind =
   | 'markdown'
   | 'svelte'

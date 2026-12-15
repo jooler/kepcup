@@ -36,7 +36,16 @@
   import GitGraphView from './GitGraphView.svelte';
   import type { GitFileRowAction } from './git-row-types';
   import { gitTabStateFor, gitTabStateKey } from './git-tab-state.svelte';
-  import { gitCommitTargetLabel, groupGitChanges, uniqueChangedCount } from './git-tab';
+  import {
+    clampGitGraphHeight,
+    defaultGitGraphHeight,
+    GIT_GRAPH_DEFAULT_RATIO,
+    GIT_GRAPH_HEADER_HEIGHT,
+    gitCommitTargetLabel,
+    gitGraphHeightBounds,
+    groupGitChanges,
+    uniqueChangedCount,
+  } from './git-tab';
 
   /**
    * Bot 详情「Git」tab（仅当对话绑定的工作目录是 git 仓库时显示，由 RightPanel
@@ -97,6 +106,10 @@
   const tabState = untrack(() => gitTabStateFor(gitTabStateKey(conversationId, workdirId)));
   const message = $derived(tabState.draft);
   const committing = $derived(tabState.committing);
+  let containerHeight = $state(0);
+  let graphHeight = $state<number | null>(untrack(() => tabState.graphHeight));
+  let graphCollapsed = $state(untrack(() => tabState.graphCollapsed));
+  let resizingGraph = $state(false);
   let textareaEl = $state<HTMLTextAreaElement | null>(null);
   let composing = $state(false);
   let busyAction = $state<string | null>(null);
@@ -155,6 +168,23 @@
       !hasConflicts,
   );
   const actionsDisabled = $derived(busyAction !== null || committing);
+  const graphHeightBounds = $derived(gitGraphHeightBounds(containerHeight));
+  const effectiveGraphHeight = $derived.by((): number | null => {
+    if (graphCollapsed) return GIT_GRAPH_HEADER_HEIGHT;
+    if (graphHeight !== null) return clampGitGraphHeight(graphHeight, containerHeight);
+    if (containerHeight <= 0) return null;
+    return defaultGitGraphHeight(containerHeight);
+  });
+  const graphContainerStyle = $derived(
+    effectiveGraphHeight === null
+      ? `height: ${String(Math.round(GIT_GRAPH_DEFAULT_RATIO * 100))}%;`
+      : `height: ${String(effectiveGraphHeight)}px;`,
+  );
+
+  $effect(() => {
+    tabState.graphCollapsed = graphCollapsed;
+    tabState.graphHeight = graphHeight;
+  });
 
   $effect(() => {
     const id = conversationId;
@@ -401,6 +431,46 @@
     collapsed = { ...collapsed, [kind]: !collapsed[kind] };
   }
 
+  function startGraphResize(event: PointerEvent): void {
+    if (event.button !== 0 || graphCollapsed) return;
+    const handle = event.currentTarget;
+    if (!(handle instanceof HTMLElement)) return;
+    event.preventDefault();
+    handle.setPointerCapture(event.pointerId);
+    resizingGraph = true;
+    const startY = event.clientY;
+    const startHeight = effectiveGraphHeight ?? defaultGitGraphHeight(containerHeight);
+    const body = document.body;
+    const prevCursor = body.style.cursor;
+    const prevUserSelect = body.style.userSelect;
+    body.style.cursor = 'row-resize';
+    body.style.userSelect = 'none';
+    const onMove = (move: PointerEvent): void => {
+      // Dragging the separator up grows the Graph pane; dragging down shrinks it.
+      graphHeight = clampGitGraphHeight(startHeight + (startY - move.clientY), containerHeight);
+    };
+    const onUp = (): void => {
+      handle.removeEventListener('pointermove', onMove);
+      handle.removeEventListener('pointerup', onUp);
+      handle.removeEventListener('pointercancel', onUp);
+      resizingGraph = false;
+      body.style.cursor = prevCursor;
+      body.style.userSelect = prevUserSelect;
+    };
+    handle.addEventListener('pointermove', onMove);
+    handle.addEventListener('pointerup', onUp);
+    handle.addEventListener('pointercancel', onUp);
+  }
+
+  function onGraphResizeKeydown(event: KeyboardEvent): void {
+    if (graphCollapsed) return;
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    const current = effectiveGraphHeight ?? defaultGitGraphHeight(containerHeight);
+    const delta = event.key === 'ArrowUp' ? 16 : -16;
+    graphHeight = clampGitGraphHeight(current + delta, containerHeight);
+  }
+
   function prepareDetailLayer(): void {
     // Same layer handoff as the tasks tab: a narrow full-screen overlay / wide
     // drawer would otherwise hide the main-area detail view behind it.
@@ -522,13 +592,15 @@
   }
 </script>
 
-<div class="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid={testid}>
+<div
+  class="flex min-h-0 flex-1 flex-col overflow-hidden"
+  bind:clientHeight={containerHeight}
+  data-testid={testid}
+>
   <!-- Changes view (VS Code Source Control main view): compact title bar,
-       commit input + button, resource groups. Polling only refreshes status. -->
-  <section
-    class="flex max-h-[54%] min-h-0 shrink-0 flex-col"
-    data-testid={`${testid}-changes-view`}
-  >
+       commit input + button, resource groups. Takes the space left above Graph;
+       collapsing its groups only hides their own rows and never resizes Graph. -->
+  <section class="flex min-h-0 flex-1 flex-col" data-testid={`${testid}-changes-view`}>
     <div
       class="flex h-8 shrink-0 items-center gap-0.5 border-b bg-background px-1.5"
       data-testid={`${testid}-header`}
@@ -760,16 +832,20 @@
               <div class="flex h-[22px] items-center pr-2 pl-1 text-xs">
                 <button
                   type="button"
-                  class="flex min-w-0 flex-1 cursor-pointer items-center gap-0.5 text-left font-semibold text-foreground/90 hover:text-foreground"
+                  class="group/git-collapse flex min-w-0 flex-1 cursor-pointer items-center gap-0.5 text-left text-xs font-semibold text-foreground/90 hover:text-foreground"
                   aria-expanded={!collapsed[section.kind]}
                   onclick={() => toggleSection(section.kind)}
                   data-testid={`${testid}-toggle-${section.kind}`}
                 >
-                  {#if collapsed[section.kind]}
-                    <ChevronRight class="size-3.5 shrink-0" aria-hidden="true" />
-                  {:else}
-                    <ChevronDown class="size-3.5 shrink-0" aria-hidden="true" />
-                  {/if}
+                  <span
+                    class="flex size-5 shrink-0 items-center justify-center rounded-[3px] text-muted-foreground group-hover/git-collapse:bg-accent group-hover/git-collapse:text-foreground"
+                  >
+                    {#if collapsed[section.kind]}
+                      <ChevronRight class="size-3.5" aria-hidden="true" />
+                    {:else}
+                      <ChevronDown class="size-3.5" aria-hidden="true" />
+                    {/if}
+                  </span>
                   <span class="truncate">{t(section.labelKey)}</span>
                 </button>
 
@@ -870,15 +946,57 @@
     {/if}
   </section>
 
-  <div class="flex min-h-0 flex-1 flex-col border-t" data-testid={`${testid}-graph-container`}>
+  <!-- Graph pane: fixed/resizable height anchored at the bottom. Collapsing the
+       graph shrinks it to its title bar at the very bottom and returns all
+       remaining space to Changes. -->
+  <div
+    class="relative flex min-h-0 shrink-0 flex-col"
+    style={graphContainerStyle}
+    data-testid={`${testid}-graph-container`}
+  >
     <GitGraphView
       {conversationId}
       {source}
       head={repoStatus?.head ?? null}
       reloadKey={tabState.graphReloadKey}
       testid="bot-git-graph"
+      bind:collapsed={graphCollapsed}
       onOpenCommitFile={openCommitFile}
     />
+    <!-- 图谱高度拖拽手柄：覆盖在 Changes/Graph 分界线上；图谱折叠时禁用。 -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+    <div
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label={t('gitTab.graphResize')}
+      aria-valuemin={graphHeightBounds.min}
+      aria-valuemax={Number.isFinite(graphHeightBounds.max) ? graphHeightBounds.max : undefined}
+      aria-valuenow={effectiveGraphHeight ?? undefined}
+      aria-disabled={graphCollapsed}
+      tabindex={graphCollapsed ? -1 : 0}
+      title={graphCollapsed ? undefined : t('gitTab.graphResize')}
+      class="group/graph-resize absolute inset-x-0 -top-1 z-10 h-2 outline-none {graphCollapsed
+        ? 'pointer-events-none'
+        : 'cursor-row-resize touch-none focus-visible:bg-accent/30'}"
+      onpointerdown={startGraphResize}
+      onkeydown={onGraphResizeKeydown}
+      data-testid={`${testid}-graph-resize-handle`}
+    >
+      <div
+        class="pointer-events-none absolute inset-x-0 top-1 h-px transition-colors {resizingGraph
+          ? 'bg-foreground/35'
+          : 'bg-border group-hover/graph-resize:bg-foreground/25'}"
+        aria-hidden="true"
+      ></div>
+      {#if !graphCollapsed}
+        <div
+          class="pointer-events-none absolute top-1 left-1/2 h-1 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground/30 transition-opacity {resizingGraph
+            ? 'opacity-100'
+            : 'opacity-0 group-hover/graph-resize:opacity-100'}"
+          aria-hidden="true"
+        ></div>
+      {/if}
+    </div>
   </div>
 </div>
 

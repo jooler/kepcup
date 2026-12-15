@@ -13,6 +13,9 @@ export class GitTabState {
   commitError = $state<string | null>(null);
   graphReloadKey = $state(0);
   statusReloadKey = $state(0);
+  /** User-dragged Graph pane height in px; null = default split ratio. */
+  graphHeight = $state<number | null>(null);
+  graphCollapsed = $state(false);
 }
 
 const states = new SvelteMap<string, GitTabState>();

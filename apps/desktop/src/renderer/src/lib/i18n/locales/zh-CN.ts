@@ -818,6 +818,7 @@ export const zhCN = {
   'gitTab.readOnlyConversation': '当前对话为只读',
   'gitTab.changesAria': '源代码管理更改列表',
   'gitTab.graph': '图谱',
+  'gitTab.graphResize': '拖拽调整图谱高度',
   'gitTab.graphAria': '源代码管理提交历史',
   'gitTab.graphFilter': '分支过滤',
   'gitTab.graphAuto': '自动',

@@ -858,6 +858,7 @@ export const enUS = {
   'gitTab.readOnlyConversation': 'This conversation is read-only',
   'gitTab.changesAria': 'Source control changes',
   'gitTab.graph': 'Graph',
+  'gitTab.graphResize': 'Drag to resize the Graph height',
   'gitTab.graphAria': 'Source control history',
   'gitTab.graphFilter': 'Branch filter',
   'gitTab.graphAuto': 'Auto',

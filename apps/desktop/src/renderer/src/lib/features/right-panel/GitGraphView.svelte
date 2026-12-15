@@ -37,6 +37,7 @@
     head = null,
     reloadKey = 0,
     testid = 'bot-git-graph',
+    collapsed = $bindable(false),
     onOpenCommitFile,
   }: {
     conversationId: string;
@@ -45,6 +46,8 @@
     /** Bumped by the parent after a local commit so the first page reloads. */
     reloadKey?: number;
     testid?: string;
+    /** Bound by BotGitTab so the graph container can shrink to its title bar. */
+    collapsed?: boolean;
     onOpenCommitFile: (payload: {
       commit: GitCommit;
       file: GitCommitFile;
@@ -52,7 +55,6 @@
     }) => void;
   } = $props();
 
-  let collapsed = $state(false);
   let filter = $state<GitLogFilter>('auto');
   let commits = $state<GitCommit[]>([]);
   let hasMore = $state(false);
@@ -310,24 +312,29 @@
   <!-- Graph view title bar (VS Code Source Control Graph): branch filter,
        locate current commit, refresh, overflow menu. -->
   <div
-    class="flex h-8 shrink-0 items-center gap-0.5 border-b bg-background px-1.5"
+    class="flex h-8 shrink-0 items-center gap-0.5 border-b bg-background pr-1.5 pl-1"
     data-testid={`${testid}-header`}
   >
+    <!-- Collapse title matches the Changes resource-group headers: same 20px
+         chevron slot, colour, typography, left inset and hover treatment. -->
     <button
       type="button"
-      class="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-[3px] text-muted-foreground hover:bg-accent hover:text-foreground"
+      class="group/git-collapse flex min-w-0 cursor-pointer items-center gap-0.5 text-left text-xs font-semibold text-foreground/90 hover:text-foreground"
       aria-expanded={!collapsed}
-      aria-label={t('gitTab.graph')}
       onclick={toggleCollapsed}
       data-testid={`${testid}-toggle`}
     >
-      {#if collapsed}
-        <ChevronRight class="size-3.5" aria-hidden="true" />
-      {:else}
-        <ChevronDown class="size-3.5" aria-hidden="true" />
-      {/if}
+      <span
+        class="flex size-5 shrink-0 items-center justify-center rounded-[3px] text-muted-foreground group-hover/git-collapse:bg-accent group-hover/git-collapse:text-foreground"
+      >
+        {#if collapsed}
+          <ChevronRight class="size-3.5" aria-hidden="true" />
+        {:else}
+          <ChevronDown class="size-3.5" aria-hidden="true" />
+        {/if}
+      </span>
+      <span class="truncate">{t('gitTab.graph')}</span>
     </button>
-    <span class="text-xs font-medium text-foreground/90">{t('gitTab.graph')}</span>
 
     <div class="ml-auto flex items-center gap-0.5">
       <DropdownMenu.Root>

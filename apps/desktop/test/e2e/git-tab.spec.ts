@@ -142,6 +142,61 @@ test('git tab lists changes, commits, shows graph and opens diffs', async () => 
     );
     await expect(graph.locator('[data-testid="bot-git-graph-ref-tag"]')).toContainText('v0.1');
 
+    const graphContainer = page.locator('[data-testid="bot-git-tab-graph-container"]');
+    const changesView = page.locator('[data-testid="bot-git-tab-changes-view"]');
+    const gitTabRoot = page.locator('[data-testid="bot-git-tab"]');
+
+    // Dragging the separator above the Graph resizes the Graph pane height.
+    const initialGraphBox = await graphContainer.boundingBox();
+    const resizeHandle = page.locator('[data-testid="bot-git-tab-graph-resize-handle"]');
+    const handleBox = await resizeHandle.boundingBox();
+    expect(initialGraphBox).not.toBeNull();
+    expect(handleBox).not.toBeNull();
+    const handleX = handleBox!.x + handleBox!.width / 2;
+    const handleY = handleBox!.y + handleBox!.height / 2;
+    await page.mouse.move(handleX, handleY);
+    await page.mouse.down();
+    await page.mouse.move(handleX, handleY - 60, { steps: 4 });
+    await page.mouse.up();
+    const resizedGraphBox = await graphContainer.boundingBox();
+    expect(resizedGraphBox).not.toBeNull();
+    expect(resizedGraphBox!.height).toBeGreaterThan(initialGraphBox!.height + 48);
+
+    // Collapsing a Changes group only hides its own rows: the Graph pane keeps
+    // its exact height and remains mounted with its state.
+    const changesGroupToggle = page.locator('[data-testid="bot-git-tab-toggle-changes"]');
+    await changesGroupToggle.click();
+    await expect(page.locator('[data-testid^="bot-git-tab-file-changes-"]')).toHaveCount(0);
+    const graphBoxWhileGroupCollapsed = await graphContainer.boundingBox();
+    expect(graphBoxWhileGroupCollapsed!.height).toBeCloseTo(resizedGraphBox!.height, 0);
+    await changesGroupToggle.click();
+    await expect(page.locator('[data-testid^="bot-git-tab-file-changes-"]').first()).toBeVisible();
+
+    // Collapsing Graph shrinks it to its title bar pinned to the bottom and gives
+    // the remaining space to Changes; expanding restores the dragged height.
+    const graphToggle = graph.locator('[data-testid="bot-git-graph-toggle"]');
+    await graphToggle.click();
+    await expect(page.locator('[data-testid="bot-git-graph-body"]')).toHaveCount(0);
+    const rootBox = await gitTabRoot.boundingBox();
+    const collapsedGraphBox = await graphContainer.boundingBox();
+    const changesBox = await changesView.boundingBox();
+    expect(rootBox).not.toBeNull();
+    expect(collapsedGraphBox).not.toBeNull();
+    expect(changesBox).not.toBeNull();
+    expect(collapsedGraphBox!.height).toBeLessThanOrEqual(34);
+    expect(collapsedGraphBox!.height).toBeGreaterThanOrEqual(30);
+    expect(
+      Math.abs(collapsedGraphBox!.y + collapsedGraphBox!.height - (rootBox!.y + rootBox!.height)),
+    ).toBeLessThanOrEqual(1);
+    expect(Math.abs(changesBox!.y + changesBox!.height - collapsedGraphBox!.y)).toBeLessThanOrEqual(
+      1,
+    );
+    await graphToggle.click();
+    const restoredGraphBox = await graphContainer.boundingBox();
+    expect(restoredGraphBox).not.toBeNull();
+    expect(restoredGraphBox!.height).toBeCloseTo(resizedGraphBox!.height, 0);
+    await expect(graph.locator('[data-testid="bot-git-graph-list"]')).toBeVisible();
+
     // Commit draft survives switching away and back (shared per conversation + workdir state).
     await commitInput.fill('draft survives tab switch');
     await page.locator('[data-testid="right-panel-tab-detail"]').click();

@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { GitChangedFile } from '@kepcup/shared';
 import {
+  clampGitGraphHeight,
+  defaultGitGraphHeight,
+  GIT_CHANGES_MIN_HEIGHT,
+  GIT_GRAPH_DEFAULT_RATIO,
+  GIT_GRAPH_HEADER_HEIGHT,
+  GIT_GRAPH_MIN_HEIGHT,
   gitCommitTargetLabel,
   gitDiffScopeLabelKey,
   gitFileIconKind,
+  gitGraphHeightBounds,
   gitStatusBadge,
   groupGitChanges,
   splitGitPath,
@@ -93,6 +100,34 @@ describe('Bot detail Git tab helpers', () => {
       }),
     ).toBe('12345678');
     expect(gitCommitTargetLabel({ branch: null, detached: false, head: null })).toBeNull();
+  });
+
+  it('clamps resized graph height while keeping room for the Changes view', () => {
+    const container = 600;
+    const bounds = gitGraphHeightBounds(container);
+    expect(bounds).toEqual({
+      min: GIT_GRAPH_MIN_HEIGHT,
+      max: container - GIT_CHANGES_MIN_HEIGHT,
+    });
+    expect(clampGitGraphHeight(10, container)).toBe(GIT_GRAPH_MIN_HEIGHT);
+    expect(clampGitGraphHeight(200.4, container)).toBe(200);
+    expect(clampGitGraphHeight(10_000, container)).toBe(container - GIT_CHANGES_MIN_HEIGHT);
+    expect(clampGitGraphHeight(Number.NaN, container)).toBe(GIT_GRAPH_MIN_HEIGHT);
+    expect(defaultGitGraphHeight(container)).toBe(Math.round(container * GIT_GRAPH_DEFAULT_RATIO));
+  });
+
+  it('lets the graph shrink below its preferred minimum in a very short tab', () => {
+    const container = GIT_CHANGES_MIN_HEIGHT + GIT_GRAPH_HEADER_HEIGHT + 20;
+    const bounds = gitGraphHeightBounds(container);
+    expect(bounds.max).toBe(container - GIT_CHANGES_MIN_HEIGHT);
+    expect(bounds.min).toBe(bounds.max);
+    expect(clampGitGraphHeight(500, container)).toBe(bounds.max);
+    // Barely mounted / measured yet: keep the default ratio as a sane fallback.
+    expect(defaultGitGraphHeight(0)).toBe(GIT_GRAPH_MIN_HEIGHT);
+    expect(gitGraphHeightBounds(0)).toEqual({
+      min: GIT_GRAPH_MIN_HEIGHT,
+      max: Number.POSITIVE_INFINITY,
+    });
   });
 
   it('maps common file extensions to icon families (README/Svelte/code/json/etc.)', () => {
