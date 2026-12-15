@@ -46,6 +46,7 @@ import {
   isAbsoluteFilePath,
   isAppBundlePath,
   listFileApps,
+  MacAppIconCache,
   openFileWithApp,
   openWithPicker,
   OpenWithAllowlist,
@@ -402,24 +403,23 @@ function startShareScanTimer(): void {
   shareScanTimer.unref?.();
 }
 
-/** 文件卡「打开方式」下拉的图标缓存（应用路径 → data URL / null）。 */
-const fileAppIconCache = new Map<string, string | null>();
+/** 文件卡「打开方式」下拉的图标缓存（应用路径 → PNG data URL）。取图走
+ * NSWorkspace（MacAppIconCache / listMacAppIcons），不用 app.getFileIcon——
+ * 后者对 macOS 的 .app 只会返回同一张通用空白文档图标。
+ */
+const fileAppIconCache = new MacAppIconCache();
 
 /** 只能打开刚刚为该文件枚举出来的应用（见 OpenWithAllowlist）。 */
 const openWithAllowlist = new OpenWithAllowlist({ now: Date.now });
 
-async function fileAppIconDataUrl(appPath: string): Promise<string | null> {
-  const cached = fileAppIconCache.get(appPath);
-  if (cached !== undefined) return cached;
-  try {
-    const icon = await app.getFileIcon(appPath, { size: 'small' });
-    const url = icon.isEmpty() ? null : icon.toDataURL();
-    fileAppIconCache.set(appPath, url);
-    return url;
-  } catch {
-    fileAppIconCache.set(appPath, null);
-    return null;
+/** 图标只在 macOS 随列表带回；其他平台返回 null（渲染层用通用应用图标）。 */
+async function attachFileAppIcons<T extends { path: string }>(
+  apps: readonly T[],
+): Promise<Array<T & { icon: string | null }>> {
+  if (process.platform !== 'darwin') {
+    return apps.map((entry) => ({ ...entry, icon: null }));
   }
+  return fileAppIconCache.attach(apps);
 }
 
 /** 主窗口 default session 的权限白名单（D76-7，docs/design/31-sensors.md）。 */
@@ -695,18 +695,13 @@ function bootstrap(): void {
   });
   // 文件卡右侧「打开」下拉（D95 扩展）：列出本机已安装、能打开该文件的应用
   // （macOS LaunchServices / Linux XDG .desktop；Windows 走系统选择器）。
-  // 只读枚举，失败降级为空列表。图标只在 macOS 随列表带回（Linux 的条目是
-  // .desktop 文件，getFileIcon 只会给通用文档图标；渲染层用通用应用图标）。
+  // 只读枚举，失败降级为空列表。图标只在 macOS 随列表带回：由 NSWorkspace
+  // 取真实应用图标（Linux 的条目是 .desktop 文件，渲染层用通用应用图标）。
   ipcMain.handle('shell:listFileApps', async (_event, target: unknown) => {
     if (!isAbsoluteFilePath(target)) throw new Error('invalid path');
     const apps = await listFileApps(target);
     openWithAllowlist.remember(target, apps);
-    return await Promise.all(
-      apps.map(async (entry) => ({
-        ...entry,
-        icon: process.platform === 'darwin' ? await fileAppIconDataUrl(entry.path) : null,
-      })),
-    );
+    return await attachFileAppIcons(apps);
   });
   // 用户从下拉里选定的应用打开文件：应用路径来自上面的枚举，但 IPC 参数仍按
   // 不信任输入校验（绝对路径 + 平台可执行档 + 真实存在 + 刚刚枚举过的白名单），

@@ -22,6 +22,45 @@ export interface FileOpenApp {
   icon: string | null;
 }
 
+const APP_ICON_DATA_URL_PREFIX = 'data:image/png;base64,';
+const APP_ICON_BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+const APP_ICON_BASE64_MAX = 256 * 1024;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const PNG_IEND_CHUNK = [0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
+
+function hasPngFraming(payload: string): boolean {
+  if (payload.length === 0 || payload.length > APP_ICON_BASE64_MAX) return false;
+  if (payload.length % 4 !== 0 || !APP_ICON_BASE64_PATTERN.test(payload)) return false;
+  let bytes: Uint8Array;
+  try {
+    const binary = atob(payload);
+    bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  } catch {
+    return false;
+  }
+  if (bytes.length < PNG_SIGNATURE.length + PNG_IEND_CHUNK.length) return false;
+  for (let i = 0; i < PNG_SIGNATURE.length; i += 1) {
+    if (bytes[i] !== PNG_SIGNATURE[i]) return false;
+  }
+  const iendOffset = bytes.length - PNG_IEND_CHUNK.length;
+  for (let i = 0; i < PNG_IEND_CHUNK.length; i += 1) {
+    if (bytes[iendOffset + i] !== PNG_IEND_CHUNK[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * 只接受完整的 PNG data URL（主进程保证是 32px PNG）：空串、其他 scheme、
+ * 非法 base64 或缺少 PNG 签名/IEND 的截断数据一律按「没有图标」处理，交给
+ * UI 的通用应用图标兜底。
+ */
+export function normalizeFileOpenIcon(icon: unknown): string | null {
+  if (typeof icon !== 'string' || !icon.startsWith(APP_ICON_DATA_URL_PREFIX)) return null;
+  const payload = icon.slice(APP_ICON_DATA_URL_PREFIX.length);
+  return hasPngFraming(payload) ? icon : null;
+}
+
 /** 本机可以打开该文件的应用（失败 = 空列表，只保留默认打开）。 */
 export async function fileOpenApps(filePath: string): Promise<FileOpenApp[]> {
   try {
@@ -29,7 +68,7 @@ export async function fileOpenApps(filePath: string): Promise<FileOpenApp[]> {
     return apps.map((app) => ({
       path: app.path,
       name: app.name,
-      icon: app.icon ?? null,
+      icon: normalizeFileOpenIcon(app.icon),
     }));
   } catch {
     return [];

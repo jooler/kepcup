@@ -39,6 +39,8 @@
   let apps = $state<FileOpenApp[]>([]);
   let appsLoading = $state(false);
   let appsLoaded = $state(false);
+  /** 图标 data URL 解码失败的应用（path → true）：回退通用应用图标，不留破图。 */
+  let failedIcons = $state<Record<string, boolean>>({});
 
   async function loadApps(): Promise<void> {
     if (appsLoading || appsLoaded || !canOpen) return;
@@ -112,8 +114,17 @@
           onSelect={() => void openWith(app)}
           data-testid={`${testId}-open-app`}
         >
-          {#if app.icon !== null}
-            <img src={app.icon} alt="" class="size-4 shrink-0" aria-hidden="true" />
+          {#if app.icon !== null && failedIcons[app.path] !== true}
+            <img
+              src={app.icon}
+              alt=""
+              class="size-4 shrink-0"
+              aria-hidden="true"
+              draggable="false"
+              onerror={() => {
+                failedIcons = { ...failedIcons, [app.path]: true };
+              }}
+            />
           {:else}
             <AppWindow class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           {/if}

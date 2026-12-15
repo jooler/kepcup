@@ -132,7 +132,12 @@ if (urls && !urls.isNil()) {
 JSON.stringify(out);`;
 }
 
-/** Parses the JXA stdout; malformed / duplicate entries are dropped. */
+/**
+ * Parses the JXA stdout; malformed / duplicate entries are dropped. Duplicate
+ * paths are collapsed first, then duplicate display names keep the first entry
+ * (LaunchServices lists every installed copy, e.g. two Qt versions both ship
+ * `Linguist.app`; the menu cannot tell them apart).
+ */
 export function parseMacAppList(stdout: string): FileOpenApp[] {
   let parsed: unknown;
   try {
@@ -141,35 +146,313 @@ export function parseMacAppList(stdout: string): FileOpenApp[] {
     return [];
   }
   if (!Array.isArray(parsed)) return [];
-  const seen = new Set<string>();
+  const seenPaths = new Set<string>();
+  const seenNames = new Set<string>();
   const apps: FileOpenApp[] = [];
   for (const item of parsed) {
     if (item === null || typeof item !== 'object') continue;
     const record = item as { path?: unknown; name?: unknown };
     if (!isAppBundlePath(record.path, 'darwin')) continue;
-    if (seen.has(record.path)) continue;
-    seen.add(record.path);
+    if (seenPaths.has(record.path)) continue;
     const rawName = record.name;
     const name =
       typeof rawName === 'string' && rawName.trim().length > 0
         ? rawName.trim()
         : path.basename(record.path, '.app');
+    const nameKey = name.normalize('NFC').toLowerCase();
+    if (seenNames.has(nameKey)) continue;
+    seenPaths.add(record.path);
+    seenNames.add(nameKey);
     apps.push({ path: record.path, name });
   }
   return apps;
 }
 
-function runOsaScript(script: string): Promise<string> {
+function runOsaScript(script: string, timeoutMs: number = OSA_TIMEOUT_MS): Promise<string> {
   return new Promise((resolve) => {
     execFile(
       '/usr/bin/osascript',
       ['-l', 'JavaScript', '-e', script],
-      { timeout: OSA_TIMEOUT_MS, maxBuffer: OSA_MAX_BUFFER },
-      (error, stdout) => {
-        resolve(error === null ? String(stdout) : '');
+      { timeout: timeoutMs, maxBuffer: OSA_MAX_BUFFER },
+      (error, stdout, stderr) => {
+        if (error === null) {
+          resolve(String(stdout));
+          return;
+        }
+        const detail = String(stderr).trim() || error.message;
+        console.warn(`[open-with] osascript failed: ${detail}`);
+        resolve('');
       },
     );
   });
+}
+
+// --- macOS app icons -----------------------------------------------------------
+
+/**
+ * 下拉菜单图标边长（像素）。菜单里按 16px 展示，32px 在 2x 屏上仍然清晰。
+ * 不用 Electron 的 `app.getFileIcon`：在 macOS 上它对 `.app` bundle 返回的是
+ * 同一张通用空白文档图标（所有应用字节完全相同），菜单里看起来就是一排白块。
+ * 直接问 `NSWorkspace.iconForFile` 才能拿到 LaunchServices / Dock 用的真实应用图标。
+ */
+const MAC_APP_ICON_SIZE = 32;
+/** 32px PNG 的 base64 约 2–4KB；超过 64KB 视为异常输出直接丢弃。 */
+const MAC_APP_ICON_BASE64_MAX = 64 * 1024;
+/** 单次 JXA 调用的路径上限（分批取图，避免超长脚本与超大 stdout）。 */
+const MAC_APP_ICON_BATCH_MAX = 64;
+/** 取图超时短于应用枚举：下拉菜单不能为了图标把界面卡住 5 秒。 */
+const MAC_APP_ICON_TIMEOUT_MS = 2_000;
+/** 取图失败后的冷却时间：期间不再重复拉起 osascript。 */
+const MAC_APP_ICON_FAILURE_TTL_MS = 60_000;
+const MAC_APP_ICON_CACHE_MAX = 128;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_IEND_CHUNK = Buffer.from([
+  0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+]);
+const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+
+/**
+ * JXA 脚本：批量取应用图标并缩放成 32px PNG（base64）。路径用 JSON 编码进
+ * 脚本文本；单个应用取图失败只记入 errors，不影响其他条目。
+ */
+export function macAppIconsScript(paths: readonly string[]): string {
+  return `ObjC.import('AppKit');
+const paths = ${JSON.stringify(paths)};
+const size = ${MAC_APP_ICON_SIZE};
+const icons = {};
+const errors = {};
+for (let i = 0; i < paths.length; i += 1) {
+  const p = paths[i];
+  try {
+    const image = $.NSWorkspace.sharedWorkspace.iconForFile(p);
+    if (!image || image.isNil()) { errors[p] = 'iconForFile returned nil'; continue; }
+    const rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(null, size, size, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0);
+    if (!rep || rep.isNil()) { errors[p] = 'bitmap rep allocation failed'; continue; }
+    const ctx = $.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep);
+    if (!ctx || ctx.isNil()) { errors[p] = 'graphics context unavailable'; continue; }
+    $.NSGraphicsContext.saveGraphicsState;
+    try {
+      $.NSGraphicsContext.setCurrentContext(ctx);
+      image.drawInRectFromRectOperationFraction($.NSMakeRect(0, 0, size, size), $.NSZeroRect, $.NSCompositingOperationCopy, 1.0);
+    } finally {
+      $.NSGraphicsContext.restoreGraphicsState;
+    }
+    const png = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $());
+    if (!png || png.isNil()) { errors[p] = 'PNG encoding failed'; continue; }
+    icons[p] = ObjC.unwrap(png.base64EncodedStringWithOptions(0));
+  } catch (e) {
+    errors[p] = String(e);
+  }
+}
+JSON.stringify({ icons: icons, errors: errors });`;
+}
+
+/** Validates a complete, canonical PNG base64 payload (signature + IEND + cap). */
+function isPngBase64(raw: string): boolean {
+  if (raw.length === 0 || raw.length > MAC_APP_ICON_BASE64_MAX) return false;
+  if (raw.length % 4 !== 0 || !BASE64_PATTERN.test(raw)) return false;
+  const bytes = Buffer.from(raw, 'base64');
+  if (bytes.length < PNG_SIGNATURE.length + PNG_IEND_CHUNK.length) return false;
+  if (!bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return false;
+  if (!bytes.subarray(bytes.length - PNG_IEND_CHUNK.length).equals(PNG_IEND_CHUNK)) return false;
+  return bytes.toString('base64') === raw;
+}
+
+export interface MacAppIconLookup {
+  /** app path → PNG data URL. */
+  icons: Map<string, string>;
+  /** app path → failure message reported by the JXA script (truncated). */
+  errors: Map<string, string>;
+}
+
+/**
+ * Parses the JXA lookup output (`{ icons, errors }`). Only absolute `.app` bundle
+ * keys with a complete PNG payload are kept; `icons` and `errors` are parsed
+ * independently so diagnostics survive a malformed icon entry; malformed output
+ * yields empty maps.
+ */
+export function parseMacAppIconLookup(stdout: string): MacAppIconLookup {
+  const result: MacAppIconLookup = { icons: new Map(), errors: new Map() };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return result;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return result;
+  const record = parsed as { icons?: unknown; errors?: unknown };
+  const rawIcons = record.icons;
+  if (rawIcons !== null && typeof rawIcons === 'object' && !Array.isArray(rawIcons)) {
+    for (const [appPath, raw] of Object.entries(rawIcons as Record<string, unknown>)) {
+      if (!isAppBundlePath(appPath, 'darwin')) continue;
+      if (typeof raw !== 'string' || !isPngBase64(raw)) continue;
+      result.icons.set(appPath, `data:image/png;base64,${raw}`);
+    }
+  }
+  const rawErrors = record.errors;
+  if (rawErrors !== null && typeof rawErrors === 'object' && !Array.isArray(rawErrors)) {
+    for (const [appPath, raw] of Object.entries(rawErrors as Record<string, unknown>)) {
+      if (!isAppBundlePath(appPath, 'darwin') || typeof raw !== 'string') continue;
+      result.errors.set(appPath, raw.slice(0, 200));
+    }
+  }
+  return result;
+}
+
+/** Convenience wrapper returning only the validated icon data URLs. */
+export function parseMacAppIcons(stdout: string): Map<string, string> {
+  return parseMacAppIconLookup(stdout).icons;
+}
+
+export interface ListMacAppIconsOptions {
+  /** Test seam: replaces the osascript runner. */
+  runMac?: (script: string) => Promise<string>;
+}
+
+/**
+ * 批量取本机 macOS 应用的图标（`app path → PNG data URL`）。非 `.app` 的路径
+ * 会被过滤，重复路径去重，按批上限分段执行；脚本失败降级为空 Map（调用方
+ * 回退通用应用图标），失败原因写日志便于排查。
+ */
+export async function listMacAppIcons(
+  appPaths: readonly string[],
+  options: ListMacAppIconsOptions = {},
+): Promise<Map<string, string>> {
+  const icons = new Map<string, string>();
+  const paths = [
+    ...new Set(appPaths.filter((value): value is string => isAppBundlePath(value, 'darwin'))),
+  ];
+  if (paths.length === 0) return icons;
+  const run = options.runMac ?? ((script: string) => runOsaScript(script, MAC_APP_ICON_TIMEOUT_MS));
+  for (let start = 0; start < paths.length; start += MAC_APP_ICON_BATCH_MAX) {
+    const batch = paths.slice(start, start + MAC_APP_ICON_BATCH_MAX);
+    try {
+      const stdout = await run(macAppIconsScript(batch));
+      const lookup = parseMacAppIconLookup(stdout);
+      for (const [appPath, dataUrl] of lookup.icons) icons.set(appPath, dataUrl);
+      for (const [appPath, message] of lookup.errors) {
+        console.warn(`[open-with] app icon lookup failed for ${appPath}: ${message}`);
+      }
+    } catch (error) {
+      console.warn(
+        `[open-with] app icon lookup failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  return icons;
+}
+
+/**
+ * 下拉图标缓存：只缓存成功取到的 data URL。失败路径进入短冷却（默认 60 秒），
+ * 冷却期间不重复拉起 osascript；冷却结束后重试。相同路径的并发取图按路径合并
+ * 为同一次 JXA 调用，互不相关的调用不互相排队。返回值用取图前的缓存快照 +
+ * 本轮结果拼装，不因缓存淘汰丢掉已命中的图标（即使同批新图标把旧项挤出缓存）。
+ */
+export class MacAppIconCache {
+  readonly #icons = new Map<string, string>();
+  readonly #failedAt = new Map<string, number>();
+  readonly #inflight = new Map<string, Promise<Map<string, string>>>();
+  readonly #max: number;
+  readonly #now: () => number;
+  readonly #failureTtlMs: number;
+
+  constructor(options: { max?: number; now?: () => number; failureTtlMs?: number } = {}) {
+    this.#max = Math.max(1, options.max ?? MAC_APP_ICON_CACHE_MAX);
+    this.#now = options.now ?? Date.now;
+    this.#failureTtlMs = Math.max(0, options.failureTtlMs ?? MAC_APP_ICON_FAILURE_TTL_MS);
+  }
+
+  async attach<T extends { path: string }>(
+    apps: readonly T[],
+    options: ListMacAppIconsOptions = {},
+  ): Promise<Array<T & { icon: string | null }>> {
+    const snapshot = new Map(this.#icons);
+    const now = this.#now();
+    const missing = [
+      ...new Set(
+        apps
+          .map((entry) => entry.path)
+          .filter((appPath) => {
+            if (this.#icons.has(appPath)) return false;
+            const failedAt = this.#failedAt.get(appPath);
+            return failedAt === undefined || now - failedAt >= this.#failureTtlMs;
+          }),
+      ),
+    ];
+
+    const toStart = missing.filter((appPath) => !this.#inflight.has(appPath));
+    if (toStart.length > 0) {
+      const promise = listMacAppIcons(toStart, options)
+        .then((fetched) => {
+          this.#storeFetched(toStart, fetched);
+          return fetched;
+        })
+        .catch((error: unknown) => {
+          console.warn(
+            `[open-with] app icon lookup failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          const fetched = new Map<string, string>();
+          this.#storeFetched(toStart, fetched);
+          return fetched;
+        });
+      for (const appPath of toStart) this.#inflight.set(appPath, promise);
+      void promise.finally(() => {
+        for (const appPath of toStart) {
+          if (this.#inflight.get(appPath) === promise) this.#inflight.delete(appPath);
+        }
+      });
+    }
+
+    const waiting = new Map<string, Promise<Map<string, string>>>();
+    for (const appPath of missing) {
+      const pending = this.#inflight.get(appPath);
+      if (pending !== undefined) waiting.set(appPath, pending);
+    }
+    const results = await Promise.all([...new Set(waiting.values())]);
+    const merged = new Map<string, string>();
+    for (const map of results) {
+      for (const [appPath, dataUrl] of map) merged.set(appPath, dataUrl);
+    }
+
+    return apps.map((entry) => ({
+      ...entry,
+      icon:
+        merged.get(entry.path) ?? snapshot.get(entry.path) ?? this.#icons.get(entry.path) ?? null,
+    }));
+  }
+
+  #storeFetched(requested: readonly string[], fetched: Map<string, string>): void {
+    const finishedAt = this.#now();
+    for (const [appPath, dataUrl] of fetched) {
+      this.#failedAt.delete(appPath);
+      this.#icons.delete(appPath);
+      while (this.#icons.size >= this.#max) {
+        const oldest = this.#icons.keys().next();
+        if (oldest.done === true) break;
+        this.#icons.delete(oldest.value);
+      }
+      this.#icons.set(appPath, dataUrl);
+    }
+    for (const appPath of requested) {
+      if (fetched.has(appPath)) continue;
+      // Re-insert at the tail so the failure map's order matches the latest failure.
+      this.#failedAt.delete(appPath);
+      this.#failedAt.set(appPath, finishedAt);
+    }
+    this.#pruneFailures();
+  }
+
+  #pruneFailures(): void {
+    const now = this.#now();
+    for (const [appPath, failedAt] of this.#failedAt) {
+      if (now - failedAt >= this.#failureTtlMs) this.#failedAt.delete(appPath);
+    }
+    while (this.#failedAt.size > this.#max * 2) {
+      const oldest = this.#failedAt.keys().next();
+      if (oldest.done === true) break;
+      this.#failedAt.delete(oldest.value);
+    }
+  }
 }
 
 // --- Linux: XDG desktop entries ------------------------------------------------

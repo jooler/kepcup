@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, test } from 'vitest';
+import { inflateSync } from 'node:zlib';
+import { describe, expect, test, vi } from 'vitest';
 import {
   collectDesktopEntries,
   execAcceptsFile,
@@ -9,12 +10,17 @@ import {
   isAppBundlePath,
   linuxAppsForMimeIds,
   listFileApps,
+  listMacAppIcons,
+  macAppIconsScript,
   macAppListScript,
+  MacAppIconCache,
   openFileWithApp,
   openWithPicker,
   OpenWithAllowlist,
   parseDesktopEntry,
   parseGioMimeApps,
+  parseMacAppIconLookup,
+  parseMacAppIcons,
   parseMacAppList,
   prettifyDesktopId,
   xdgApplicationDirs,
@@ -55,6 +61,20 @@ describe('parseMacAppList', () => {
     expect(parseMacAppList('{}')).toEqual([]);
   });
 
+  test('keeps the first app when two bundles share a display name', () => {
+    const apps = parseMacAppList(
+      JSON.stringify([
+        { path: '/Users/me/Qt/6.10.1/macos/bin/Linguist.app', name: 'Linguist' },
+        { path: '/Users/me/Qt/6.11.1/macos/bin/Linguist.app', name: 'Linguist' },
+        { path: '/Applications/Zed.app', name: 'Zed' },
+      ]),
+    );
+    expect(apps).toEqual([
+      { path: '/Users/me/Qt/6.10.1/macos/bin/Linguist.app', name: 'Linguist' },
+      { path: '/Applications/Zed.app', name: 'Zed' },
+    ]);
+  });
+
   test('falls back to the bundle basename when the name is missing or blank', () => {
     expect(parseMacAppList(JSON.stringify([{ path: '/Applications/Preview.app' }]))).toEqual([
       { path: '/Applications/Preview.app', name: 'Preview' },
@@ -70,6 +90,401 @@ describe('macAppListScript', () => {
     const script = macAppListScript('/tmp/a"b\\c.app');
     expect(script).toContain('"/tmp/a\\"b\\\\c.app"');
     expect(script).toContain('URLsForApplicationsToOpenURL');
+  });
+});
+
+const VALID_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGM4ISf3HwAEugIEPlcfxwAAAABJRU5ErkJggg==';
+
+/** Extracts the JSON path array embedded in macAppIconsScript output. */
+function scriptPaths(script: string): string[] {
+  const match = /const paths = (\[.*?\]);/.exec(script);
+  return JSON.parse(match?.[1] ?? '[]') as string[];
+}
+
+interface DecodedPng {
+  width: number;
+  height: number;
+  bpp: number;
+  pixels: Buffer;
+}
+
+/** Minimal 8-bit PNG decoder (filters 0-4) used by the macOS smoke test. */
+function decodePng(png: Buffer): DecodedPng {
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let colorType = 0;
+  const idat: Buffer[] = [];
+  while (offset < png.length) {
+    const length = png.readUInt32BE(offset);
+    const type = png.toString('ascii', offset + 4, offset + 8);
+    const data = png.subarray(offset + 8, offset + 8 + length);
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      colorType = data[9] ?? 0;
+    } else if (type === 'IDAT') {
+      idat.push(data);
+    }
+    offset += 12 + length;
+  }
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : 1;
+  const stride = width * bpp;
+  const raw = inflateSync(Buffer.concat(idat));
+  const pixels = Buffer.alloc(stride * height);
+  const paeth = (a: number, b: number, c: number): number => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    if (pa <= pb && pa <= pc) return a;
+    return pb <= pc ? b : c;
+  };
+  for (let y = 0; y < height; y += 1) {
+    const filter = raw[y * (stride + 1)] ?? 0;
+    const row = raw.subarray(y * (stride + 1) + 1, y * (stride + 1) + 1 + stride);
+    for (let x = 0; x < stride; x += 1) {
+      const a = x >= bpp ? (pixels[y * stride + x - bpp] ?? 0) : 0;
+      const b = y > 0 ? (pixels[(y - 1) * stride + x] ?? 0) : 0;
+      const c = x >= bpp && y > 0 ? (pixels[(y - 1) * stride + x - bpp] ?? 0) : 0;
+      let value = row[x] ?? 0;
+      if (filter === 1) value += a;
+      else if (filter === 2) value += b;
+      else if (filter === 3) value += Math.floor((a + b) / 2);
+      else if (filter === 4) value += paeth(a, b, c);
+      pixels[y * stride + x] = value & 255;
+    }
+  }
+  return { width, height, bpp, pixels };
+}
+
+describe('macAppIconsScript', () => {
+  test('embeds paths as JSON and asks NSWorkspace for the real app icon', () => {
+    const script = macAppIconsScript(['/Applications/a"b.app']);
+    expect(script).toContain('"/Applications/a\\"b.app"');
+    expect(script).toContain('iconForFile');
+    expect(script).toContain('NSBitmapImageFileTypePNG');
+  });
+});
+
+describe('parseMacAppIcons', () => {
+  test('keeps .app keys with valid PNG payloads and wraps them as data URLs', () => {
+    const icons = parseMacAppIcons(
+      JSON.stringify({
+        icons: {
+          '/Applications/Zed.app': VALID_PNG_BASE64,
+          '/Applications/Cursor.app': VALID_PNG_BASE64,
+        },
+        errors: {},
+      }),
+    );
+    expect(icons.get('/Applications/Zed.app')).toBe(`data:image/png;base64,${VALID_PNG_BASE64}`);
+    expect(icons.size).toBe(2);
+  });
+
+  test('drops non-bundle keys, bad payloads and oversized or malformed output', () => {
+    const signatureOnly = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString(
+      'base64',
+    );
+    const truncated = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]),
+    ]).toString('base64');
+    const icons = parseMacAppIcons(
+      JSON.stringify({
+        icons: {
+          '/Applications/Zed.app/Contents/MacOS/Zed': VALID_PNG_BASE64,
+          '/Applications/Note.app': 'not-base64!',
+          '/Applications/Text.app': Buffer.from('hello world!').toString('base64'),
+          '/Applications/Sig.app': signatureOnly,
+          '/Applications/Trunc.app': truncated,
+          '/Applications/Huge.app': 'A'.repeat(300_000),
+          '/Applications/Empty.app': '',
+          '/Applications/Number.app': 123,
+        },
+        errors: {},
+      }),
+    );
+    expect(icons.size).toBe(0);
+    expect(parseMacAppIcons('not json').size).toBe(0);
+    expect(parseMacAppIcons('[]').size).toBe(0);
+    expect(parseMacAppIcons('null').size).toBe(0);
+    // Legacy flat map (without { icons }) is not accepted.
+    expect(
+      parseMacAppIcons(JSON.stringify({ '/Applications/Zed.app': VALID_PNG_BASE64 })).size,
+    ).toBe(0);
+  });
+
+  test('exposes per-app failure messages for valid bundle paths', () => {
+    const lookup = parseMacAppIconLookup(
+      JSON.stringify({
+        icons: {},
+        errors: {
+          '/Applications/Bad.app': 'boom',
+          '/tmp/not-an-app': 'ignored',
+          '/Applications/Num.app': 42,
+        },
+      }),
+    );
+    expect([...lookup.errors.entries()]).toEqual([['/Applications/Bad.app', 'boom']]);
+    // Diagnostics still parse when the icons field is malformed.
+    const malformedIcons = parseMacAppIconLookup(
+      JSON.stringify({
+        icons: 'broken',
+        errors: { '/Applications/Bad.app': 'still here' },
+      }),
+    );
+    expect(malformedIcons.icons.size).toBe(0);
+    expect(malformedIcons.errors.get('/Applications/Bad.app')).toBe('still here');
+  });
+});
+
+describe('listMacAppIcons', () => {
+  test('filters non-app paths, dedupes and returns parsed icons', async () => {
+    const scripts: string[] = [];
+    const icons = await listMacAppIcons(
+      ['/Applications/Zed.app', '/Applications/Zed.app', '/tmp/not-an-app', 'relative.app'],
+      {
+        runMac: async (script) => {
+          scripts.push(script);
+          return JSON.stringify({
+            icons: { '/Applications/Zed.app': VALID_PNG_BASE64 },
+            errors: {},
+          });
+        },
+      },
+    );
+    expect(icons.size).toBe(1);
+    expect(icons.get('/Applications/Zed.app')).toBe(`data:image/png;base64,${VALID_PNG_BASE64}`);
+    expect(scripts).toHaveLength(1);
+    expect(scriptPaths(scripts[0] ?? '')).toEqual(['/Applications/Zed.app']);
+  });
+
+  test('splits large batches so one script call never embeds unbounded paths', async () => {
+    const batches: string[][] = [];
+    const apps = Array.from({ length: 70 }, (_, i) => `/Applications/App ${i}.app`);
+    const icons = await listMacAppIcons(apps, {
+      runMac: async (script) => {
+        const paths = scriptPaths(script);
+        batches.push(paths);
+        return JSON.stringify({
+          icons: Object.fromEntries(paths.map((p) => [p, VALID_PNG_BASE64])),
+          errors: {},
+        });
+      },
+    });
+    expect(batches.map((batch) => batch.length)).toEqual([64, 6]);
+    expect(icons.size).toBe(70);
+  });
+
+  test('preserves unusual paths (quotes, backslash, newline, spaces, CJK)', async () => {
+    const weird = '/Applications/My "App" \\ Test\n中文.app';
+    const icons = await listMacAppIcons([weird], {
+      runMac: async (script) => {
+        expect(scriptPaths(script)).toEqual([weird]);
+        return JSON.stringify({
+          icons: { [weird]: VALID_PNG_BASE64 },
+          errors: {},
+        });
+      },
+    });
+    expect(icons.get(weird)).toBe(`data:image/png;base64,${VALID_PNG_BASE64}`);
+  });
+
+  test('skips the runner when there is nothing to fetch and degrades on failure', async () => {
+    let called = false;
+    const empty = await listMacAppIcons(['/tmp/not-an-app'], {
+      runMac: async () => {
+        called = true;
+        return '{}';
+      },
+    });
+    expect(empty.size).toBe(0);
+    expect(called).toBe(false);
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const failed = await listMacAppIcons(['/Applications/Zed.app'], {
+        runMac: async () => {
+          throw new Error('osascript missing');
+        },
+      });
+      expect(failed.size).toBe(0);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('osascript missing'));
+      expect(
+        (await listMacAppIcons(['/Applications/Zed.app'], { runMac: async () => 'not json' })).size,
+      ).toBe(0);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('logs per-app JXA errors and still returns the successful icons', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const icons = await listMacAppIcons(['/Applications/Good.app', '/Applications/Bad.app'], {
+        runMac: async () =>
+          JSON.stringify({
+            icons: { '/Applications/Good.app': VALID_PNG_BASE64 },
+            errors: { '/Applications/Bad.app': 'iconForFile returned nil' },
+          }),
+      });
+      expect(icons.size).toBe(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('/Applications/Bad.app'));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test.skipIf(process.platform !== 'darwin')(
+    'returns a real 32x32 non-uniform PNG icon via NSWorkspace on macOS',
+    async () => {
+      const preview = '/System/Applications/Preview.app';
+      expect(existsSync(preview)).toBe(true);
+      const icons = await listMacAppIcons([preview]);
+      const dataUrl = icons.get(preview);
+      expect(dataUrl).toMatch(/^data:image\/png;base64,/);
+      const bytes = Buffer.from(dataUrl!.slice('data:image/png;base64,'.length), 'base64');
+      const decoded = decodePng(bytes);
+      expect(decoded.width).toBe(32);
+      expect(decoded.height).toBe(32);
+      const colors = new Set<string>();
+      let opaque = 0;
+      for (let i = 0; i < decoded.pixels.length; i += decoded.bpp) {
+        const pixel = decoded.pixels.subarray(i, i + decoded.bpp);
+        colors.add(pixel.toString('hex'));
+        if (decoded.bpp < 4 || (pixel[3] ?? 0) > 0) opaque += 1;
+      }
+      expect(opaque).toBeGreaterThan(0);
+      expect(colors.size).toBeGreaterThan(1);
+    },
+  );
+});
+
+describe('MacAppIconCache', () => {
+  const fetchAll =
+    (calls: string[][]) =>
+    async (script: string): Promise<string> => {
+      const paths = scriptPaths(script);
+      calls.push(paths);
+      return JSON.stringify({
+        icons: Object.fromEntries(paths.map((p) => [p, VALID_PNG_BASE64])),
+        errors: {},
+      });
+    };
+
+  test('caches successful icons and only asks for missing paths', async () => {
+    const calls: string[][] = [];
+    const cache = new MacAppIconCache();
+    const apps = [
+      { path: '/Applications/Zed.app', name: 'Zed' },
+      { path: '/Applications/Cursor.app', name: 'Cursor' },
+    ];
+    const first = await cache.attach(apps, { runMac: fetchAll(calls) });
+    expect(first.map((app) => app.icon)).toEqual([
+      `data:image/png;base64,${VALID_PNG_BASE64}`,
+      `data:image/png;base64,${VALID_PNG_BASE64}`,
+    ]);
+    expect(calls).toEqual([['/Applications/Zed.app', '/Applications/Cursor.app']]);
+
+    calls.length = 0;
+    const second = await cache.attach(
+      [
+        { path: '/Applications/Zed.app', name: 'Zed' },
+        { path: '/Applications/Warp.app', name: 'Warp' },
+      ],
+      { runMac: fetchAll(calls) },
+    );
+    expect(calls).toEqual([['/Applications/Warp.app']]);
+    expect(second[1]?.icon).toBe(`data:image/png;base64,${VALID_PNG_BASE64}`);
+  });
+
+  test('keeps just-fetched icons in the returned batch even when cache max is exceeded', async () => {
+    const calls: string[][] = [];
+    const cache = new MacAppIconCache({ max: 1 });
+    const result = await cache.attach(
+      [{ path: '/Applications/Zed.app' }, { path: '/Applications/Cursor.app' }],
+      { runMac: fetchAll(calls) },
+    );
+    expect(result.map((app) => app.icon)).toEqual([
+      `data:image/png;base64,${VALID_PNG_BASE64}`,
+      `data:image/png;base64,${VALID_PNG_BASE64}`,
+    ]);
+    // max=1 keeps only the most recently inserted entry (Cursor), so Zed is refetched.
+    calls.length = 0;
+    await cache.attach([{ path: '/Applications/Cursor.app' }], { runMac: fetchAll(calls) });
+    expect(calls).toEqual([]);
+    await cache.attach([{ path: '/Applications/Zed.app' }], { runMac: fetchAll(calls) });
+    expect(calls).toEqual([['/Applications/Zed.app']]);
+  });
+
+  test('keeps a cache-hit icon when the same batch evicts it from the cache', async () => {
+    const calls: string[][] = [];
+    const cache = new MacAppIconCache({ max: 1 });
+    await cache.attach([{ path: '/Applications/Zed.app' }], { runMac: fetchAll(calls) });
+    calls.length = 0;
+    const result = await cache.attach(
+      [{ path: '/Applications/Zed.app' }, { path: '/Applications/Cursor.app' }],
+      { runMac: fetchAll(calls) },
+    );
+    expect(calls).toEqual([['/Applications/Cursor.app']]);
+    expect(result.map((app) => app.icon)).toEqual([
+      `data:image/png;base64,${VALID_PNG_BASE64}`,
+      `data:image/png;base64,${VALID_PNG_BASE64}`,
+    ]);
+  });
+
+  test('cools down failed lookups, then retries after the TTL', async () => {
+    let now = 1_000;
+    const calls: string[][] = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const cache = new MacAppIconCache({ now: () => now, failureTtlMs: 60_000 });
+      const failing = async (script: string): Promise<string> => {
+        calls.push(scriptPaths(script));
+        return JSON.stringify({ icons: {}, errors: {} });
+      };
+      expect(
+        (await cache.attach([{ path: '/Applications/Zed.app' }], { runMac: failing }))[0]?.icon,
+      ).toBeNull();
+      expect(calls).toEqual([['/Applications/Zed.app']]);
+
+      now += 30_000;
+      expect(
+        (await cache.attach([{ path: '/Applications/Zed.app' }], { runMac: failing }))[0]?.icon,
+      ).toBeNull();
+      expect(calls).toHaveLength(1);
+
+      now += 30_000;
+      const success = await cache.attach([{ path: '/Applications/Zed.app' }], {
+        runMac: fetchAll(calls),
+      });
+      expect(calls).toHaveLength(2);
+      expect(success[0]?.icon).toBe(`data:image/png;base64,${VALID_PNG_BASE64}`);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('serializes concurrent lookups for the same app path', async () => {
+    const calls: string[][] = [];
+    const cache = new MacAppIconCache();
+    const slowFetch = async (script: string): Promise<string> => {
+      const paths = scriptPaths(script);
+      calls.push(paths);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return JSON.stringify({
+        icons: Object.fromEntries(paths.map((p) => [p, VALID_PNG_BASE64])),
+        errors: {},
+      });
+    };
+    const [a, b] = await Promise.all([
+      cache.attach([{ path: '/Applications/Zed.app' }], { runMac: slowFetch }),
+      cache.attach([{ path: '/Applications/Zed.app' }], { runMac: slowFetch }),
+    ]);
+    expect(calls).toEqual([['/Applications/Zed.app']]);
+    expect(a[0]?.icon).not.toBeNull();
+    expect(b[0]?.icon).not.toBeNull();
   });
 });
 
