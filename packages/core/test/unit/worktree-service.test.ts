@@ -139,6 +139,7 @@ describe('remapWorktreePath', () => {
         '/repo/.worktree/app-1234abcd/src/a.ts',
         '/repo/.worktree/app-1234abcd',
         '/repo/app',
+        'linux',
       ),
     ).toBe('/repo/app/src/a.ts');
   });
@@ -166,7 +167,12 @@ describe('remapWorktreePath', () => {
 
   it('accepts a root with a trailing separator', () => {
     expect(
-      remapWorktreePath('/repo/.worktree/t-1/src/a.ts', '/repo/.worktree/t-1/', '/repo/app'),
+      remapWorktreePath(
+        '/repo/.worktree/t-1/src/a.ts',
+        '/repo/.worktree/t-1/',
+        '/repo/app',
+        'linux',
+      ),
     ).toBe('/repo/app/src/a.ts');
   });
 

@@ -592,7 +592,7 @@ describe('collectDesktopEntries', () => {
   test('keys entries by desktop id; earlier directories shadow later ones', () => {
     const user = tempDir();
     const system = tempDir();
-    const zed = writeDesktop(user, 'org.example.Zed', [
+    writeDesktop(user, 'org.example.Zed', [
       'Type=Application',
       'Name=Zed',
       'Exec=zed %F',
@@ -610,7 +610,10 @@ describe('collectDesktopEntries', () => {
       'org.example.Dup.desktop',
       'org.example.Zed.desktop',
     ]);
-    expect(entries.get('org.example.Zed.desktop')).toMatchObject({ path: zed, name: 'Zed' });
+    expect(entries.get('org.example.Zed.desktop')).toMatchObject({
+      path: path.posix.join(user, 'org.example.Zed.desktop'),
+      name: 'Zed',
+    });
     // The hidden user entry wins over the system duplicate.
     expect(entries.get('org.example.Dup.desktop')?.name).toBe('Hidden User');
   });
@@ -625,7 +628,12 @@ describe('collectDesktopEntries', () => {
       '[Desktop Entry]\nType=Application\nName=Tool\nExec=tool %f\nMimeType=text/plain;',
     );
     const entries = collectDesktopEntries([dir]);
-    expect(entries.get('vendor-tool.desktop')).toMatchObject({ path: file, name: 'Tool' });
+    expect(entries.get('vendor-tool.desktop')).toMatchObject({
+      // collectDesktopEntries builds paths with path.posix.join from the root dir,
+      // so on Windows the subdir separator is '/' (nested itself uses '\\').
+      path: path.posix.join(dir, 'vendor', 'tool.desktop'),
+      name: 'Tool',
+    });
   });
 });
 
@@ -664,7 +672,7 @@ describe('linuxAppsForMimeIds', () => {
 
   test('checks visible entries, drops unresolved ids and uses host paths for host-only ids', () => {
     const dir = tempDir();
-    const zed = writeDesktop(dir, 'org.example.Zed', [
+    writeDesktop(dir, 'org.example.Zed', [
       'Type=Application',
       'Name=Zed',
       'Exec=zed %F',
@@ -693,7 +701,7 @@ describe('linuxAppsForMimeIds', () => {
       'Exec=f --open',
       'MimeType=text/plain;',
     ]);
-    const missingTryExec = writeDesktop(dir, 'org.example.MissingTryExec', [
+    writeDesktop(dir, 'org.example.MissingTryExec', [
       'Name=M',
       'Exec=m %f',
       'MimeType=text/plain;',
@@ -710,7 +718,10 @@ describe('linuxAppsForMimeIds', () => {
       'org.example.MissingTryExec.desktop',
     ];
     // An id whose file is not visible is dropped: gio launch takes a filename.
-    expect(linuxAppsForMimeIds(ids, entries, { PATH: '' })).toEqual([{ path: zed, name: 'Zed' }]);
+    const zedStored = path.posix.join(dir, 'org.example.Zed.desktop');
+    expect(linuxAppsForMimeIds(ids, entries, { PATH: '' })).toEqual([
+      { path: zedStored, name: 'Zed' },
+    ]);
     // Flatpak: the host-resolved absolute .desktop path fills the host-only id,
     // and TryExec is left to the host GIO's association result.
     const hostPath = '/usr/share/applications/org.gnome.TextEditor.desktop';
@@ -720,9 +731,9 @@ describe('linuxAppsForMimeIds', () => {
         hostPaths: new Map([['org.gnome.TextEditor.desktop', hostPath]]),
       }),
     ).toEqual([
-      { path: zed, name: 'Zed' },
+      { path: zedStored, name: 'Zed' },
       { path: hostPath, name: 'TextEditor' },
-      { path: missingTryExec, name: 'M' },
+      { path: path.posix.join(dir, 'org.example.MissingTryExec.desktop'), name: 'M' },
     ]);
   });
 
@@ -736,7 +747,7 @@ describe('linuxAppsForMimeIds', () => {
       entries,
       { PATH: '' },
     );
-    expect(apps).toEqual([{ path: second, name: 'Foo' }]);
+    expect(apps).toEqual([{ path: path.posix.join(dir, 'com.example.Foo.desktop'), name: 'Foo' }]);
     expect(first).not.toBe(second);
   });
 });
@@ -812,7 +823,9 @@ describe('listFileApps (linux)', () => {
       { program: '/usr/bin/gio', args: ['info', '-a', 'standard::content-type', file] },
       { program: '/usr/bin/gio', args: ['mime', 'text/plain'] },
     ]);
-    expect(apps).toEqual([{ path: launcher, name: 'Zed' }]);
+    expect(apps).toEqual([
+      { path: path.posix.join(appsDir, 'org.example.Zed.desktop'), name: 'Zed' },
+    ]);
   });
 
   test('resolves host apps to absolute .desktop paths through flatpak-spawn --host', async () => {
