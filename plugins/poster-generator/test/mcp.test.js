@@ -124,40 +124,22 @@ test('MCP tools work with Bot Home and the desktop render bridge', { timeout: 60
     });
     const init = await server.waitFor((m) => m.id === 1);
     assert.equal(init.result.serverInfo.name, 'poster-generator');
-    assert.equal(init.result.serverInfo.version, '0.4.2');
+    assert.equal(init.result.serverInfo.version, '0.4.3');
     assert.match(init.result.instructions, /bot_home/);
+    assert.match(init.result.instructions, /可一次读一个或多个/);
 
     server.send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
     const tools = await server.waitFor((m) => m.id === 2);
     assert.deepEqual(
       tools.result.tools.map((t) => t.name),
-      ['poster_context', 'poster_brief', 'poster_guide', 'render_poster', 'list_posters', 'get_poster'],
+      ['poster_brief', 'poster_guide', 'render_poster', 'list_posters', 'get_poster'],
     );
     const renderSchema = tools.result.tools.find((t) => t.name === 'render_poster').inputSchema;
     assert.ok(renderSchema.properties.bot_home);
     assert.equal(renderSchema.properties.strict, undefined);
-
-    server.send({
-      jsonrpc: '2.0',
-      id: 3,
-      method: 'tools/call',
-      params: {
-        name: 'poster_context',
-        arguments: { bot_home: botHome },
-      },
-    });
-    const context = await server.waitFor((m) => m.id === 3);
-    assert.equal(context.result.isError, undefined);
-    assert.match(context.result.content[0].text, /Electron/);
-    assert.match(context.result.content[0].text, /字体白名单/);
-    assert.match(context.result.content[0].text, /noto-sans-sc/);
-    assert.match(context.result.content[0].text, /气质/);
-    assert.match(context.result.content[0].text, /references\/directions\/festive\.md/);
-    // 直接比较路径字符串：Windows 路径里的反斜杠放进正则会被当成转义（\U、\A 等）。
-    assert.ok(
-      context.result.content[0].text.includes(outputDir),
-      `poster_context 应包含保存位置 ${outputDir}`,
-    );
+    const guideSchema = tools.result.tools.find((t) => t.name === 'poster_guide').inputSchema;
+    assert.ok(guideSchema.properties.sections, 'poster_guide must allow reading multiple direction cards');
+    assert.equal(guideSchema.properties.sections.type, 'array');
 
     server.send({
       jsonrpc: '2.0',
@@ -165,17 +147,34 @@ test('MCP tools work with Bot Home and the desktop render bridge', { timeout: 60
       method: 'tools/call',
       params: {
         name: 'poster_brief',
-        arguments: { theme: '春节团圆家宴', style: '喜庆红金', purpose: '活动海报', size_preset: 'xhs-vertical' },
+        arguments: {
+          theme: '春节团圆家宴',
+          style: '喜庆红金',
+          purpose: '活动海报',
+          size_preset: 'xhs-vertical',
+          bot_home: botHome,
+        },
       },
     });
     const brief = await server.waitFor((m) => m.id === 4);
     assert.equal(brief.result.isError, undefined);
     assert.match(brief.result.content[0].text, /direction=festive/);
-    assert.match(brief.result.content[0].text, /用户明确要求/);
-    assert.match(brief.result.content[0].text, /字体白名单/);
-    assert.match(brief.result.content[0].text, /气质/);
-    assert.match(brief.result.content[0].text, /Ma Shan Zheng/);
+    assert.match(brief.result.content[0].text, /本次建议方向：节庆红金（festive）/);
     assert.match(brief.result.content[0].text, /references\/directions\/festive\.md/);
+    // 直接比较路径字符串：Windows 路径里的反斜杠放进正则会被当成转义（\U、\A 等）。
+    assert.ok(
+      brief.result.content[0].text.includes(outputDir),
+      `poster_brief 应包含保存位置 ${outputDir}`,
+    );
+    assert.match(brief.result.content[0].text, /渲染桥：可用/);
+    assert.match(brief.result.content[0].text, /字体包：内置 23 款 OFL 字体/);
+    assert.match(brief.result.content[0].text, /最近保存：无/);
+    // Duplicated universal guidance / font catalog / index must not be poured into the brief.
+    assert.ok(!brief.result.content[0].text.includes('字体白名单'));
+    assert.ok(!brief.result.content[0].text.includes('气质'));
+    assert.ok(!brief.result.content[0].text.includes('Ma Shan Zheng'));
+    assert.ok(!brief.result.content[0].text.includes('文档骨架'));
+    assert.ok(!brief.result.content[0].text.includes('用户明确要求'));
 
     server.send({
       jsonrpc: '2.0',
@@ -315,6 +314,17 @@ test('MCP tools work with Bot Home and the desktop render bridge', { timeout: 60
     const card = await server.waitFor((m) => m.id === 61);
     assert.match(card.result.content[0].text, /节庆红金/);
     assert.ok(!card.result.content[0].text.includes('报刊编辑'));
+
+    server.send({
+      jsonrpc: '2.0',
+      id: 62,
+      method: 'tools/call',
+      params: { name: 'poster_guide', arguments: { sections: ['editorial', 'festive'] } },
+    });
+    const cards = await server.waitFor((m) => m.id === 62);
+    assert.match(cards.result.content[0].text, /报刊编辑/);
+    assert.match(cards.result.content[0].text, /节庆红金/);
+    assert.match(cards.result.content[0].text, /\n\n---\n\n/, 'multiple docs are returned independently, not merged');
 
     server.send({
       jsonrpc: '2.0',

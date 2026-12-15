@@ -3,8 +3,8 @@
   "id": "io.kepcup/poster-generator",
   "name": "海报生成",
   "icon": "icon.svg",
-  "version": "0.4.2",
-  "description": "让 Bot 直接设计封面、海报与社交媒体配图：内置 poster_generator 多轮迭代的完整设计指导（判断优先级、10 个风格方向、中文排版、色板、图形语言、文案纪律、反套路、自检、HTML 规范与确定性检查），Bot 在任务 Loop 内写出 HTML，插件用 KepCup 应用自带的 Electron 浏览器渲染成 PNG，并把图片与自带字体的 HTML 保存到 Bot 的 Home 目录。不需要登录、账号、密钥或浏览器配置，字体随插件内置，不访问 CDN。",
+  "version": "0.4.3",
+  "description": "让 Bot 直接设计封面、海报与社交媒体配图：内置 poster_generator 多轮迭代的完整设计指导（判断优先级、10 个风格方向索引、中文排版、色板、图形语言、文案纪律、反套路、自检、HTML 规范与确定性检查），Bot 在任务 Loop 内写出 HTML，插件用 KepCup 应用自带的 Electron 浏览器渲染成 PNG，并把图片与自带字体的 HTML 保存到 Bot 的 Home 目录。不需要登录、账号、密钥或浏览器配置，字体随插件内置，不访问 CDN。",
   "usage": "启用后把插件添加到 Bot 即可使用，不需要添加账号或填写任何配置。之后让 Bot 生成封面 / 海报：它会先确认主题、文案、风格与尺寸；用户没说尺寸时按用途判断，判断不了会询问用户。渲染使用应用内置的 Electron 浏览器，图片与自带字体的 HTML 保存在 Bot Home 的 generator/plugins/poster-generator 目录。渲染依赖桌面端内置的渲染桥（KepCup ≥0.6.19）；升级应用后重启一次即可。",
   "author": {
     "name": "KepCup",
@@ -24,7 +24,7 @@
       {
         "dir": "skills/poster-design",
         "displayName": "海报设计",
-        "summary": "设计封面 / 海报 / 配图的完整指导与工作流：判断优先级、方向库、中文排版、色板、图形、文案、反套路、自检与 HTML 规范。"
+        "summary": "设计封面 / 海报 / 配图的完整指导与工作流：判断优先级、方向索引与按需方向卡、中文排版、色板、图形、文案、反套路、自检与 HTML 规范。"
       }
     ],
     "mcp": [
@@ -32,7 +32,7 @@
         "kind": "mcpb",
         "id": "poster",
         "name": "海报生成",
-        "description": "校验、渲染并保存 Bot 写的 HTML 海报：方向与尺寸简报、按需读取的设计指导、HTML 规范校验、应用内置浏览器出图、自带字体的 HTML 存档。",
+        "description": "校验、渲染并保存 Bot 写的 HTML 海报：方向与尺寸简报、按需读取的风格方向卡、HTML 规范校验、应用内置浏览器出图、自带字体的 HTML 存档。",
         "file": "mcp/poster-generator.mcpb"
       }
     ]

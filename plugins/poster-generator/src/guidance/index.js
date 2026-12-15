@@ -7,15 +7,14 @@ import {
   directionIndexMarkdown,
   directionMarkdown,
 } from './directions.js';
-import { SIZE_PRESETS, sizeBrief, sizeIndexMarkdown } from './sizes.js';
-import { fontCatalogText } from './fonts.js';
-import { dslGuide, SYSTEM_SPEC } from './dsl.js';
+import { SIZE_PRESETS, sizeIndexMarkdown } from './sizes.js';
+import { dslGuide } from './dsl.js';
 import { REVIEW_GUIDE } from './review.js';
 
 /**
  * 渐进披露的唯一层级：10 个风格方向，每个方向一份独立方向卡。
  * 通用设计指导、尺寸、DSL、渲染前检查与字体都是「执行任务必读」，全部内联在
- * SKILL.md 提示词 / poster_brief / poster_context 中，不再拆成按需读的章节文档。
+ * SKILL.md 提示词中，不再拆成按需读的章节文档。
  */
 export const DIRECTION_GUIDES = DIRECTIONS.map((direction) => ({
   id: direction.id,
@@ -35,14 +34,14 @@ export function guideIndexMarkdown() {
   return `# 风格方向文档索引（${DIRECTION_GUIDES.length} 个方向，每个方向一份独立文档）
 
 通用设计指导（判断、版式、中文排版、颜色、图形、文案、反套路、自检）、尺寸预算、输出规范（DSL）、
-渲染前确定性检查与 23 款内置字体都是执行任务必读内容，已全部内联在技能提示词（SKILL.md）与
-海报生成简报里，不需要按需读。
+渲染前确定性检查与 23 款内置字体都是执行任务必读内容，已全部内联在技能提示词（SKILL.md）里，
+不需要按需读。
 
-只有风格方向按需读：决定方向后只读对应的一张方向卡，不要一次把 10 张全读进上下文。
+只有风格方向按需读：可按需读一张或多张方向卡，只读当前任务需要的，不要无目的把 10 张全读进上下文。
 
 ${rows.join('\n')}
 
-> 读法：\`poster_guide({direction:"festive"})\` 一次只读一张方向卡；\`poster_guide({sections:["editorial"]})\` 等价。
+> 读法：\`poster_guide({direction:"festive"})\` 读一张；\`poster_guide({sections:["editorial","festive"]})\` 一次读多张；也可以直接读 references 里对应文件。方向文档彼此独立，不会合并成一份。
 `;
 }
 
@@ -90,7 +89,7 @@ export function readGuide(input = {}) {
       continue;
     }
     parts.push(
-      `（没有风格方向「${id}」。可用方向：${DIRECTION_GUIDES.map((d) => d.id).join('、')}；用 poster_guide({direction:"<id>"}) 一次只读一张方向卡）`,
+      `（没有风格方向「${id}」。可用方向：${DIRECTION_GUIDES.map((d) => d.id).join('、')}；用 poster_guide({direction:"<id>"}) 或 poster_guide({sections:[...]}) 读取）`,
     );
   }
   const directionId = typeof input.direction === 'string' ? input.direction.trim() : '';
@@ -110,77 +109,65 @@ function beijingTime(now = Date.now()) {
 }
 
 /**
- * Assemble the generation brief: user intent + dealt direction + size budget
- * + full font catalog + output spec + direction-doc index. Universal guidance
- * lives inline in SKILL.md; only style direction cards are read on demand.
+ * Assemble the per-task brief: user intent, deterministic direction
+ * suggestion, environment status and current time. Universal guidance, fonts,
+ * size table, DSL, review checks and the direction index live inline in
+ * SKILL.md and are intentionally NOT repeated here.
  */
-export function buildBrief(input, direction, alternatives) {
+export function buildBrief(input, direction, alternatives, env = {}) {
   const size = input.size;
   const preset = SIZE_PRESETS[size.id];
+  const requirements = typeof input.requirements === 'string' ? input.requirements.trim() : '';
   const userLines = [
     `- 主题：${input.theme}`,
     `- 文案：${input.copy.trim() === '' ? '（未提供，按主题代拟）' : input.copy}`,
     `- 风格：${input.style.trim() === '' ? '（未指定：按主题、受众与用途选择；不要默认沿用上一张的套路）' : input.style}`,
     `- 用途：${input.purpose.trim() === '' ? '通用封面' : input.purpose}`,
     `- 画布：${size.id}${preset === undefined ? '' : `（预设）`} = ${size.width}×${size.height}px（stage 的 data-width="${size.width}" data-height="${size.height}" 与 style 的 width:${size.width}px;height:${size.height}px 必须逐字使用这对数值）`,
-    ...(input.requirements.trim() === '' ? [] : [`- 补充要求（最高优先级）：${input.requirements}`]),
-    ...(typeof input.outputDir === 'string' && input.outputDir !== ''
-      ? [`- 保存位置：${input.outputDir}（PNG + 自带字体的 HTML）`]
-      : []),
+    ...(requirements === '' ? [] : [`- 补充要求（最高优先级）：${requirements}`]),
   ];
   const alt = alternatives.filter((d) => d.id !== direction.id).map((d) => d.name).join(' / ');
-  const directionIndexList = DIRECTION_GUIDES.map(
-    (d) =>
-      `- ${d.title}（\`${d.id}\`）：${d.summary}\n  - 何时读：${d.readWhen}；读法：\`poster_guide({direction:"${d.id}"})\` 或 \`${d.file}\``,
-  ).join('\n');
+  const outputLine =
+    typeof input.outputDir === 'string' && input.outputDir !== ''
+      ? `- 保存位置：${input.outputDir}（PNG + 自带字体的 HTML）`
+      : typeof env.outputNote === 'string' && env.outputNote !== ''
+        ? `- 保存位置：${env.outputNote}`
+        : '- 保存位置：未确定（调用 poster_brief 时传 bot_home 可解析输出目录）';
+  const envLines = [
+    outputLine,
+    ...(typeof env.renderer === 'string' && env.renderer !== ''
+      ? [`- 渲染桥：${env.renderer}`]
+      : []),
+    ...(typeof env.fonts === 'string' && env.fonts !== '' ? [`- 字体包：${env.fonts}`] : []),
+    ...(Array.isArray(env.recent) && env.recent.length > 0
+      ? [
+          `- 最近保存：${env.recent
+            .slice(0, 5)
+            .map((p) => `${p.id}（${p.title}，${p.width}×${p.height}）`)
+            .join('；')}`,
+        ]
+      : ['- 最近保存：无']),
+  ];
   return `# 本次海报生成简报
-
-## 决策优先级（冲突时从高到低）
-1. **用户明确要求**：文案、事实、风格、品牌色、参考图、禁用项、必须出现的文字。用户说“就要紫蓝渐变”“就要喜庆红金”，照做，即使与默认审美相反。
-2. **用户内容的适用性**：主题、受众、用途、媒介、必须传达的信息。内容明显更适合另一个方向时，换方向并执行到底。
-3. **本次建议方向与下面的指导**：起点和兜底，不是天花板。
-4. **你自己的设计判断**：在不违反前三条时，鼓励做出更大胆、更具体、更像“人做的”选择。
-
-指导只是参考，不是决议。宁可把一个方向执行到 80%，也不要把五个方向各试 30%。如果你要偏离默认审美，理由必须是内容或用户要求，而不是“这样更安全/更省事”。
 
 ## 用户意图
 ${userLines.join('\n')}
-
-## 外部事实与参考图
-- 主题涉及实时或外部事实（节日日期、品牌活动、时事、行业数据、地域信息）时，先核实；当前环境有 web_search 时同一任务最多检索 3 次。检索结果的 URL、来源与检索过程不得出现在海报画面中。
-- 用户提供参考图时：只借鉴其配色、构图、材质、图形语言与氛围，不照抄其中的文字、品牌、logo，也不要把参考图本身作为画面元素。
 
 ## 本次建议方向：${direction.name}（${direction.id}）
 
 - 意图：${direction.intent}
 - 适合：${direction.bestFor}
+- 采用或改用时读方向卡：\`poster_guide({direction:"${direction.id}"})\` 或直接读 \`references/directions/${direction.id}.md\`；可按需一次读一张或多张方向卡，只读当前任务需要的，不要无目的把 10 张全读。
+- 其他候选方向：${alt || '无'}（完整方向索引与摘要见技能提示词）
 
-这只是建议，不是决议。决定采用这个方向后，再读它的方向卡：\`poster_guide({direction:"${direction.id}"})\` 或 \`references/directions/${direction.id}.md\`。如果内容或用户要求更适合别的方向，改用那个方向，并且只读那一张方向卡。
-- 其他可选方向：${alt || '无'}
-
-${sizeBrief(size.width, size.height)}
-
-${fontCatalogText()}
-
-## 输出规范
-${SYSTEM_SPEC}
-
-## 风格方向文档（10 个方向，各 1 份独立文档；决定方向后只读对应 1 份）
-${directionIndexList}
-
-> 通用设计指导（判断、版式、排版、颜色、图形、文案、反套路、自检）、尺寸预算、完整 DSL 与渲染前检查已全部内联在技能提示词（SKILL.md）里；字体目录已在上方给出。只有风格方向卡按需读，一次只读一张。
-
-## 生成流程
-1. 先定一句话主张、受众、语气、签名（不要输出解释）。
-2. 决定方向后，只读对应的一张方向卡，再建立视觉系统；内容明显更适合另一个方向时改到「${alt || '其他方向'}」，并只读那一张。
-3. 按技能提示词里的通用设计指导执行；换方向时只用 \`poster_guide({direction:"<id>"})\` 读那一张方向卡，一次只读一张。字体目录已在上方给出，不需要另读。
-4. 写完整 HTML（≤30 元素、≤64KB、无图片、只用白名单字体；尺寸用 stage 的 data-width/data-height 写死）。
-5. 调 \`render_poster\`，并传 \`bot_home\`（系统提示 \`<bot_home>\` 的 path）。插件用应用内置 Electron 浏览器出图，保存 PNG 与自带字体的 HTML；对比度 / 安全区 warning 由用户视觉验收。
-6. 成功后在回复里给出图片与保存路径；需要复用 HTML 时用 \`list_posters\` / \`get_poster\`。
+## 环境
+${envLines.join('\n')}
 
 ## 当前时间
 ${beijingTime()}
-（仅用于判断时效性与节日/档期；除非主题需要，不要在画面中展示日期或星期。）`;
+（仅用于判断时效性与节日/档期；除非主题需要，不要在画面中展示日期或星期。）
+
+> 通用设计指导、字体目录、尺寸预算表、DSL、渲染前检查与风格方向索引已内联在技能提示词（SKILL.md），本简报不再重复。`;
 }
 
 export { directionIndex, directionIndexMarkdown, directionMarkdown };

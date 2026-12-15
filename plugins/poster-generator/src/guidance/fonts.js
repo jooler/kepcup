@@ -26,21 +26,9 @@ export const FONT_SELECTION_METHOD = `### 字体选择方法（必须执行）
 - 繁体字体（Chiron Hei HK/Huninn/Iansui/Noto Serif TC）只用于港台/古风/风格化主题，普通简体文案不要用。
 - 若主题与字体气质都不匹配，宁可只用 "Noto Sans SC"，不要硬凑多种字体。`;
 
-/** 与远端 prompt 同格式的字体目录。 */
-export function fontCatalogText() {
-  const lines = BUILTIN_FONTS.map((f) => {
-    const scope = f.latinOnly ? ' 范围:仅拉丁' : '';
-    return `- id:${f.id} 族名:"${f.family}"（${f.name}） 字重:[${f.weights.join('/')}]${scope} 气质:${f.mood}；适合:${f.usage}`;
-  });
-  return `## 字体白名单（font-family 只能用下列族名，逐字照抄；link 的 ids 只能用下列 id）
-${lines.join('\n')}
-
-${FONT_SELECTION_METHOD}`;
-}
-
 /**
  * 23 款字体的完整特征表（id / 族名 / 字重 / 范围 / 气质 / 适合）+ 选型方法。
- * 字体不做渐进披露：SKILL.md 与 poster_brief / poster_context 直接内联它。
+ * 字体不做渐进披露：SKILL.md 直接内联它；工具简报不重复返回。
  */
 export function fontTableMarkdown() {
   const rows = BUILTIN_FONTS.map(

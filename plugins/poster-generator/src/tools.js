@@ -3,15 +3,9 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { botOutput, resolveBotHome } from './lib/bot-home.js';
-import {
-  GUIDE_META,
-  buildBrief,
-  guideIndexMarkdown,
-  readGuide,
-} from './guidance/index.js';
+import { buildBrief, readGuide } from './guidance/index.js';
 import { directionById, directionCandidates, resolveDirection } from './guidance/directions.js';
 import { SIZE_PRESET_IDS, SIZE_PRESETS, sizeFor } from './guidance/sizes.js';
-import { fontCatalogText } from './guidance/fonts.js';
 import { validatePoster } from './lib/poster.js';
 import { buildSavedHtml, fontPackStatus } from './lib/fonts.js';
 import { RENDER_TIMEOUT_MS, discoverRenderBridge, renderPoster } from './lib/render.mjs';
@@ -155,20 +149,9 @@ function sizeHelp() {
 
 export const TOOLS = [
   tool(
-    'poster_context',
-    '海报生成环境与用法',
-    '读取海报生成环境：Bot Home 输出目录、应用内置 Electron 渲染桥、内置字体包、已保存海报与风格方向文档索引。第一次生成前调用一次；不需要登录、API Key 或浏览器配置。' +
-      '调用时传 bot_home（系统提示 <bot_home> 的 path），插件会在其中创建 generator/plugins/poster-generator。',
-    {
-      bot_home: { type: 'string', description: BOT_HOME_DESCRIPTION },
-      include_posters: { type: 'boolean', description: '是否附带最近保存的海报（默认 true）。' },
-    },
-  ),
-  tool(
     'poster_brief',
     '组装海报生成简报',
-    '根据主题、文案、风格、用途与尺寸，确定性地选一个风格方向，并返回本次生成简报：决策优先级、用户意图、建议方向（名称 + 摘要 + 方向卡读法）、尺寸预算、完整字体目录、输出规范与 10 个风格方向文档索引。生成前先调用它；通用指导与字体已在技能提示词与简报中，决定采用或改用某个风格方向时，再用 poster_guide 读对应的一张方向卡。' +
-      '用户没说尺寸时按 purpose 推断；仍无法判断就请先询问用户，不要随便选一个默认值。',
+    '根据主题、文案、风格、用途与尺寸，确定性地选一个风格方向，并返回本次任务简报：用户意图、建议方向（名称 + 摘要 + 方向卡读法）、环境信息（保存位置、渲染桥、字体包、最近保存）与当前时间；不重复通用指导、字体目录、尺寸预算表、DSL、检查与方向索引（这些已内联在技能提示词 SKILL.md）。生成前先调用它；用户没说尺寸时按 purpose 推断；仍无法判断就请先询问用户，不要随便选一个默认值。',
     {
       theme: { type: 'string', description: '海报主题 / 主标题（必填）。' },
       content: { type: 'string', description: '用户给的文案 / 正文 / 要点；逐字使用，可空（由你代拟表达，但不编事实）。' },
@@ -183,13 +166,13 @@ export const TOOLS = [
   tool(
     'poster_guide',
     '读取风格方向卡',
-    '读取单张风格方向卡。无参数时返回 10 个风格方向文档的标题 + 摘要索引；direction 传方向 id（editorial / swiss / dark-signal / literary / pop / festive / fresh / mono / data / zine）读对应的一张方向卡；sections 也可传方向 id。通用设计指导、尺寸预算、DSL、渲染前检查与 23 款字体已全部内联在技能提示词与海报简报中，不需要按需读；一次只读一张方向卡。',
+    '读取风格方向卡（各方向文档彼此独立，不整合）。无参数时返回 10 个风格方向文档的标题 + 摘要索引；direction 传方向 id（editorial / swiss / dark-signal / literary / pop / festive / fresh / mono / data / zine）读一张；sections 可传一个或多个方向 id 一次读多张方向卡。通用设计指导、尺寸预算、DSL、渲染前检查、字体目录与方向索引已内联在技能提示词中，不需要按需读。只读当前任务需要的方向卡，不要无目的把 10 张全读。',
     {
       sections: {
         type: 'array',
         items: { type: 'string' },
         maxItems: 10,
-        description: '方向 id（如 editorial）；通常直接用 direction 参数即可。',
+        description: '方向 id 数组（如 ["editorial","festive"]），可传一个或多个；通常一个方向时用 direction 即可。',
       },
       direction: { type: 'string', description: '方向 id（editorial / swiss / dark-signal / literary / pop / festive / fresh / mono / data / zine）。' },
     },
@@ -238,40 +221,6 @@ export const TOOLS = [
   ),
 ];
 
-async function posterContext(args) {
-  const target = await botOutput(args.bot_home);
-  const includePosters = args.include_posters !== false;
-  const posters = includePosters && target.error === undefined ? await listPosters(target.outputDir, 5) : [];
-  const bridge = await discoverRenderBridge(1_500);
-  const fonts = await fontPackStatus();
-  const lines = [
-    '# 海报生成环境',
-    '- 生成方式：由当前 Bot 的模型设计并写出 HTML，插件负责校验、渲染、保存；不需要登录，也不需要 API Key。',
-    '- 生成模型：当前 Bot 的模型（插件不直接调用模型；换模型请在 Bot 设置里切换）。',
-    `- 渲染：${bridge.ok ? '应用内置 Electron 浏览器（已发现渲染桥描述文件；首次出图时验证连接）' : `不可用（${bridge.error}）`}`,
-    `- 保存位置：${target.error ?? target.outputDir}`,
-    ...(target.home === undefined ? [] : [`- Bot Home：${target.home}`]),
-    `- 输出倍率：1x（默认；只有用户明确要求时才用 2x/3x）`,
-    '- 严格模式：关闭（对比度 / 安全区等 lint 只返回 warning，用户视觉验收）',
-    `- 字体：内置 ${fonts.total} 款 OFL 字体，随插件打包、本地加载，不访问 CDN${fonts.ok ? '' : `（缺少 ${fonts.missing.length} 个文件）`}`,
-    `- 指导版本：v${GUIDE_META.version}（${GUIDE_META.chars} 字符）；方向库：10 个`,
-    `- 可用尺寸：${SIZE_PRESET_IDS.map((id) => `${id} ${SIZE_PRESETS[id].width}×${SIZE_PRESETS[id].height}`).join(' / ')}`,
-    '',
-    '## 生成流程',
-    '1. 确认主题、文案、风格、用途与尺寸；用户没说尺寸就按用途判断，判断不了就问用户。',
-    '2. 调 `poster_brief` 组装简报（含确定性方向与尺寸预算）。',
-    '3. 通用指导、DSL、渲染前检查与字体目录已内联在技能提示词与下面；只有换风格方向时用 `poster_guide({direction:"<id>"})` 只读对应的一张方向卡。',
-    '4. 写完整 HTML；调 `render_poster`，并传 bot_home（系统提示 <bot_home> 的 path）。',
-    '5. 有阻塞错误时按清单逐条修正再渲染；成功后把图片与路径告诉用户。',
-  ];
-  if (posters.length > 0) {
-    lines.push('', '## 最近保存', ...posters.map((p) => `- ${p.id}：${p.title}（${p.width}×${p.height}）${p.png}`));
-  }
-  lines.push('', fontCatalogText());
-  lines.push('', guideIndexMarkdown());
-  return textResult(lines.join('\n'));
-}
-
 async function posterBrief(args) {
   const theme = text(args.theme).trim();
   if (theme === '') return textResult('theme（主题）不能为空。', true);
@@ -301,10 +250,22 @@ async function posterBrief(args) {
   const direction = resolveDirection({ theme, style, purpose, sizePreset: size.id });
   const alternatives = directionCandidates({ theme, style, purpose, sizePreset: size.id });
   const target = args.bot_home === undefined ? null : await resolveBotHome(args.bot_home);
+  const outputDir = target?.outputDir;
+  const recent = outputDir === undefined ? [] : await listPosters(outputDir, 5);
+  const [bridge, fonts] = await Promise.all([discoverRenderBridge(1_500), fontPackStatus()]);
+  const env = {
+    ...(target?.error === undefined ? {} : { outputNote: target.error }),
+    renderer: bridge.ok ? '可用（应用内置 Electron 浏览器）' : `不可用（${bridge.error}）`,
+    fonts: fonts.ok
+      ? `内置 ${fonts.total} 款 OFL 字体，本地就绪`
+      : `内置 ${fonts.total} 款，缺少 ${fonts.missing.length} 个文件`,
+    recent,
+  };
   const brief = buildBrief(
-    { ...input, ...(target?.outputDir === undefined ? {} : { outputDir: target.outputDir }) },
+    { ...input, ...(outputDir === undefined ? {} : { outputDir }) },
     direction,
     alternatives,
+    env,
   );
   const header = [
     `direction=${direction.id}`,
@@ -532,7 +493,6 @@ async function getPosterTool(args) {
 }
 
 const HANDLERS = {
-  poster_context: posterContext,
   poster_brief: posterBrief,
   poster_guide: posterGuide,
   render_poster: renderPosterTool,

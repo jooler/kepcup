@@ -26,6 +26,7 @@ test('SKILL.md inlines every mandatory guidance and the full font catalog', () =
   const description = /description: (.+)/.exec(skill)?.[1] ?? '';
   assert.ok(description.length > 40 && description.length <= 200, 'description must fit the host system-prompt cap');
   assert.match(description, /10 个风格方向/);
+  assert.match(description, /按需读对应方向卡/);
   assert.match(description, /23 款字体/);
   assert.match(skill, /指导只是参考，不是决议/);
   assert.match(skill, /用户明确要求是第一权重/);
@@ -35,6 +36,8 @@ test('SKILL.md inlines every mandatory guidance and the full font catalog', () =
   assert.match(skill, /render_poster/);
   assert.match(skill, /bot_home/);
   assert.match(skill, /Electron/);
+  assert.match(skill, /scale` 默认 1x/);
+  assert.match(skill, /一次读一个或多个|一次读一张或多张/);
   for (const phrase of [
     '先定一件事',
     '版式骨架',
@@ -46,12 +49,18 @@ test('SKILL.md inlines every mandatory guidance and the full font catalog', () =
     '输出前自检',
     '尺寸预算',
     '文档骨架',
-    '权威白名单',
+    '样式白名单（消毒器实际执行',
     '渲染前确定性检查',
     '字体选择方法',
   ]) {
     assert.ok(skill.includes(phrase), `SKILL.md missing mandatory guidance: ${phrase}`);
   }
+  // Stale rollback rules, the removed tool and the old output contract must
+  // not leak back into the prompt.
+  for (const forbidden of ['旧版', '回滚', 'poster_context', '一次只读一张', '禁止任何解释文字']) {
+    assert.ok(!skill.includes(forbidden), `SKILL.md contains stale/conflicting content: ${forbidden}`);
+  }
+  assert.equal((skill.match(/^## 样式白名单/gm) ?? []).length, 1, 'one canonical whitelist expected');
   // Fonts are not progressive disclosure: all 23 families with their traits live in the prompt.
   assert.match(skill, /不需要按需读/);
   for (const font of BUILTIN_FONTS) {
@@ -64,6 +73,8 @@ test('SKILL.md inlines every mandatory guidance and the full font catalog', () =
 
 test('only the ten style direction docs are separate and indexed with name and summary', () => {
   const skill = readFileSync(skillPath, 'utf8');
+  assert.match(skill, /可一次读一个或多个/);
+  assert.match(skill, /不要无目的把 10 张全读/);
   const refsDir = path.join(skillDir, 'references');
   const directionsDir = path.join(refsDir, 'directions');
   const topLevel = readdirSync(refsDir, { withFileTypes: true });
@@ -93,6 +104,13 @@ test('only the ten style direction docs are separate and indexed with name and s
   assert.equal(existsSync(path.join(refsDir, 'directions.md')), false);
   assert.equal(existsSync(path.join(refsDir, '09-fonts.md')), false);
   assert.equal(existsSync(path.join(refsDir, '00-judgment.md')), false);
+  for (const direction of DIRECTIONS) {
+    const content = readFileSync(path.join(directionsDir, `${direction.id}.md`), 'utf8');
+    for (const other of DIRECTIONS) {
+      if (other.id === direction.id) continue;
+      assert.ok(!content.includes(other.id), `${direction.id}.md must stay independent of ${other.id}`);
+    }
+  }
 });
 
 test('plugin.json and mcp manifest describe one fixed MCPB (no account)', () => {

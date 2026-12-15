@@ -1,11 +1,11 @@
 ---
 name: poster-design
-description: 生成封面 / 海报 / 社交媒体配图（公众号头图、视频封面、小红书配图、活动海报、文章封面等）。当用户要求做封面/海报/配图，或任务、文章、视频、活动需要一张封面图时使用；内置 10 个风格方向与 23 款字体，按主题、文案、风格与尺寸写 HTML，用应用内置浏览器渲染成 PNG，保存到 Bot Home。
+description: 生成封面 / 海报 / 社交媒体配图（公众号头图、视频封面、小红书配图、活动海报、文章封面等）。当用户要求做封面/海报/配图，或任务、文章、视频、活动需要一张封面图时使用；内置 23 款字体与 10 个风格方向索引（决定方向后按需读对应方向卡），按主题、文案、风格与尺寸写 HTML，用应用内置浏览器渲染成 PNG，保存到 Bot Home。
 ---
 
 # 海报设计（封面 / 海报 / 配图）
 
-> 本提示词已内联执行任务必读的全部通用指导（设计判断、版式、排版、颜色、图形、文案、反套路、自检、尺寸预算、DSL、渲染前检查）与 23 款字体目录。**只有风格方向卡按需读**：决定用哪个方向后，只读对应的一张方向卡。
+> 本提示词已内联任务必读的全部通用指导（设计判断、版式、排版、颜色、图形、文案、反套路、自检、尺寸预算、DSL、渲染前检查）与 23 款字体目录。**只有风格方向卡按需读**：需要时读对应的一张或多张方向卡；方向卡彼此独立，不整合。
 
 ## 优先级（先读，冲突时按这个顺序）
 
@@ -37,10 +37,10 @@ description: 生成封面 / 海报 / 社交媒体配图（公众号头图、视�
    - 方形 / 朋友圈 1080×1080（`square-1080`）
    - 视频封面 / B 站 1920×1080（`video-cover`）
    - 文章封面 / 横版 4:3 1200×900（`classic-4-3`）
-2. **调 `poster_brief`**：它按主题 / 风格 / 用途确定性地给出一个建议方向（名称 + 摘要），并返回尺寸预算、完整字体目录、输出规范与方向文档索引。不要跳过它自己猜方向。
-3. **按需读风格方向卡**：通用指导、DSL、检查与字体已全部内联在本提示词与简报里，不需要另读；只有决定采用或改用某个风格方向时，才读对应的一张方向卡：`poster_guide({direction:"<id>"})` 或直接读 `references/directions/<id>.md`。一次只读一张，不要一次把 10 张全读。
+2. **调 `poster_brief`（传 `bot_home`）**：它按主题 / 风格 / 用途确定性地给出一个建议方向（名称 + 摘要 + 方向卡读法），并返回本次用户意图、环境信息（保存位置、渲染桥、字体包、最近保存）与当前时间；不重复通用指导、字体目录、DSL、检查与方向索引（这些已在本提示词中）。不要跳过它自己猜方向。
+3. **按需读风格方向卡**：通用指导、DSL、检查、字体与方向索引已全部内联在本提示词，不需要另读；需要某个方向时读对应方向卡（可按需一次读一张或多张）：`poster_guide({direction:"<id>"})`、`poster_guide({sections:["id1","id2"]})` 或直接读 `references/directions/<id>.md`。只读当前需要的方向卡，不要无目的把 10 张全读。
 4. **写完整 HTML**：`<html data-doc-version="1">` + 恰好一个 `.pg-stage`；元素 ≤30、文档 ≤64KB、无图片、只用白名单字体、样式全部内联。
-5. **调 `render_poster`**（传完整 HTML，或先写到 Bot Home 再传 `html_path`），并传 `bot_home`（系统提示 `<bot_home>` 里的 path）。插件用**应用内置 Electron 浏览器**出图，保存 PNG 与自带字体的 HTML；对比度 / 安全区 warning 由用户视觉验收，结构错误按清单修正。
+5. **调 `render_poster`**（传完整 HTML，或先写到 Bot Home 再传 `html_path`），并传 `bot_home`（系统提示 `<bot_home>` 里的 path）。插件用**应用内置 Electron 浏览器**出图，保存 PNG 与自带字体的 HTML（`<bot_home>/generator/plugins/poster-generator`）；`scale` 默认 1x，只有用户明确要求高清 / 2x 时才传 2 或 3；对比度 / 安全区 warning 由用户视觉验收，结构错误按清单修正。
 6. **交付**：成功后把图片与保存路径告诉用户。后续可用 `list_posters` / `get_poster` 取回；保存的 HTML 可以继续改文案再渲染。
 
 ## 设计判断与审美起点（通用指导，必读）
@@ -198,50 +198,30 @@ F. 列表/信息图：标题带 + 3–7 条信息，编号/图形/图表；条�
 4. decor：装饰逃生舱，整体一个容器（多层渐变/网格/光斑等纯 CSS 效果），默认 pointer-events:none，内部不拆解编辑
 5. group：不使用（AI 产物不需要打组）
 
-## 样式白名单（只可用以下 CSS 属性，其他会被消毒剥除）
-定位布局：position/left/top/right/bottom/display/overflow
-盒模型：width/height/min-*/max-*/padding/margin
-背景：background/background-color/background-image/background-size/background-position/background-repeat/background-clip(-webkit-)
-边框：border/border-radius/box-shadow
-文本：color/font-family/font-size/font-weight/font-style/line-height/letter-spacing/text-align/text-decoration/text-shadow/white-space/word-break/writing-mode
-视觉：opacity/transform/transform-origin/filter/backdrop-filter/mix-blend-mode/pointer-events
-描边字：-webkit-text-stroke/paint-order
-函数：linear-gradient/radial-gradient/conic-gradient/repeating-*/rgb/rgba/hsl/blur/drop-shadow/calc 等
-- 长度单位只许 px/%（deg 仅限渐变角与 transform）；颜色用 hex/rgb(a)/rgba
-- 禁止：class 承载样式（class 只许 pg-*）、!important、position:fixed/sticky、visibility、负 z-index、@import、<script>、事件属性、远程图片直链
-
 ## 文案
 - 若用户给了文案，逐字使用（可按语义分段）；没给的部分由你按主题代拟（中文，简洁有力）
 - 文本量与画布尺寸匹配：小尺寸（公众号头图 900×383）字少而大，长图文（小红书）可分多段
 
 ## 输出要求
-- 只输出 <html>…</html> 全文，禁止 markdown 代码块包裹、禁止任何解释文字
-- 元素总数 ≤30，文档 ≤64KB
+- 完整文档只包含 <html>…</html>：调用 `render_poster` 时传入 `html` 参数（或先写入 Bot Home 再传 `html_path`），不要用 markdown 代码块包裹 HTML
 
-
-## 权威白名单（消毒器实际执行；比上面的摘要更完整）
+## 样式白名单（消毒器实际执行；只可用以下 HTML 标签、SVG 标签、CSS 属性与 CSS 函数）
 - HTML 标签：html / head / body / title / meta / link / div / span / p / br / img / b / i / u / s
 - SVG 标签：svg / defs / g / circle / ellipse / line / path / polygon / polyline / rect / linearGradient / radialGradient / stop
 - CSS 属性：position / left / top / right / bottom / z-index / display / flex-direction / justify-content / align-items / gap / overflow / width / min-width / max-width / height / min-height / max-height / padding / margin / background / background-color / background-image / background-size / background-position / background-repeat / background-clip / -webkit-background-clip / border / border-radius / border-color / border-width / border-style / box-shadow / color / font-family / font-size / font-weight / font-style / line-height / letter-spacing / text-align / text-align-last / text-decoration / text-transform / text-indent / text-shadow / white-space / word-break / writing-mode / object-fit / object-position / opacity / transform / transform-origin / filter / backdrop-filter / mix-blend-mode / clip-path / pointer-events / -webkit-text-stroke / paint-order
+- CSS 函数：linear-gradient / radial-gradient / conic-gradient / repeating-linear-gradient / repeating-radial-gradient / repeating-conic-gradient / rgb / rgba / hsl / hsla / url / calc / blur / brightness / contrast / grayscale / sepia / saturate / drop-shadow / invert / hue-rotate / opacity / rotate / rotateX / rotateY / rotateZ / scale / scaleX / scaleY / translate / translateX / translateY / matrix / skew / skewX / skewY / perspective
 - 单位：px / % / deg；颜色：hex / rgb() / rgba() / hsl()
 - data-el-id：/^[a-z0-9_]{2,24}$/；data-slot：/^[a-z][a-z0-9_-]{0,31}$/
 - 元素数 ≤30；HTML ≤64KB
-- 不在白名单的标签会被 unwrap 或删除，不在白名单的 CSS 属性会被剥除，非白名单字体会被钳制为 sans-serif。
+- 写法：样式全部写在 style 属性里；class 只允许 pg-* 内部标记，不能承载样式
+- 禁止：<style> 块、<script>、事件属性、position:fixed / sticky、class 承载样式、远程图片 / 外链资源；!important 会被剥离，url() 只允许 # 引用（SVG 渐变等）
+- 不在白名单的 HTML 标签会被 unwrap 或删除，不在白名单的 CSS 属性 / 函数会被剥除，非白名单字体会被钳制为 sans-serif。
 
 ## 渲染约定
 - 插件会用 KepCup 应用内置的 Electron 浏览器（Chromium）以 stage 尺寸截图；body 外边距、滚动条已归零。
 - 文档里的 `<link rel="stylesheet" href="/fonts/css?ids=...">` 会被替换为插件内置字体包生成的本地 CSS；不要写 Google Fonts / fontsource 等外链，插件不访问 CDN。
 - 保存的 HTML 会经过规范化（消毒 + 注解修复 + CSS 钳制），并把实际用到的字体以 data URL 内嵌，离线打开也能保持字形，可直接复用/再编辑。
 
-## 旧版硬规则（回滚口径，仅供参考）
-## 旧版版式规则（回滚参考，不参与当前严格模式判定）
-1. 安全区：所有正文元素距画布边缘 ≥4%（如 900×383 画布即 ≥36px/15px）；装饰可出血
-2. 字号层级 ≤3 级（如 64/28/18 或 72/32/20），同级元素字号一致
-3. 文字与背景对比度足够（深底浅字或浅底深字，避免低灰压深色）
-4. 对齐方式明确：相关元素左对齐或居中对齐，间距成组（相关近、无关远）
-5. 装饰不压正文：decor 层在文字下层或避开文字区域
-6. 留白充足：元素不挤满画布，主视觉聚焦
-7. 风格一致性：配色（主色 + 辅助色 ≤3 个）、圆角、阴影风格全文档统一
 
 ## 渲染前确定性检查
 
@@ -305,7 +285,7 @@ F. 列表/信息图：标题带 + 3–7 条信息，编号/图形/图表；条�
 - 繁体字体（Chiron Hei HK/Huninn/Iansui/Noto Serif TC）只用于港台/古风/风格化主题，普通简体文案不要用。
 - 若主题与字体气质都不匹配，宁可只用 "Noto Sans SC"，不要硬凑多种字体。
 
-## 风格方向文档（10 个方向，每个方向一份独立文档；决定方向后只读对应 1 份）
+## 风格方向文档（10 个方向，每个方向一份独立文档；需要时读对应方向卡，可一次读一个或多个）
 
 | id | 风格 | 摘要 | 何时读 | 文件 |
 |---|---|---|---|---|
@@ -320,27 +300,15 @@ F. 列表/信息图：标题带 + 3–7 条信息，编号/图形/图表；条�
 | `data` | 数据图谱 | 把真实数据/流程/结构变成主视觉：图表、坐标、标注、等宽数字，像一页研究报告。适合：科研、数据报告、方法笔记、分析复盘、工程/算法、学术海报。 | 决定采用或改用这个风格方向时，读它的方向卡（色板 / 字体 / 构图 / 材质 / 签名动作）。 | `references/directions/data.md` |
 | `zine` | 孔版拼贴 | 双色套印、错位、手作感：像独立杂志/演出海报，允许不完美。适合：独立音乐、乐队、戏剧、青年文化、市集、手作、复古印刷。 | 决定采用或改用这个风格方向时，读它的方向卡（色板 / 字体 / 构图 / 材质 / 签名动作）。 | `references/directions/zine.md` |
 
-读法：`poster_guide({direction:"festive"})` 一次只读一张方向卡；`poster_guide({sections:["editorial"]})` 等价；也可以直接读 references 里对应文件。不要一次把 10 张方向卡都读进上下文。
+读法：`poster_guide({direction:"festive"})` 读一张；`poster_guide({sections:["editorial","festive"]})` 一次读多张方向卡；也可以直接读 references 里对应文件。只读当前任务需要的方向卡，不要无目的把 10 张全读。
 
 ## 工具（随插件提供）
 
 | 工具 | 作用 |
 |---|---|
-| `poster_context` | Bot Home 输出目录、应用内置渲染桥、内置字体包、最近海报与方向文档索引 |
-| `poster_brief` | 本次生成简报：优先级、意图、方向卡、尺寸预算、完整字体目录、输出规范、方向文档索引 |
-| `poster_guide` | 读单张风格方向卡；无参数返回 10 个方向的标题 + 摘要索引 |
+| `poster_brief` | 本次简报：用户意图、建议方向（名称+摘要+方向卡读法）、环境信息（保存位置/渲染桥/字体包/最近保存）与当前时间；不重复提示词里的通用指导/字体/DSL/索引 |
+| `poster_guide` | 读风格方向卡：`direction` 读一张，`sections` 可传一个或多个方向 id 一次读多张；无参数返回 10 个方向的标题 + 摘要索引 |
 | `render_poster` | 校验 + 应用内置浏览器渲染 PNG + 保存自带字体的 HTML（返回图片与路径） |
 | `list_posters` / `get_poster` | 列出 / 取回已保存海报 |
 
-不需要登录、账号、API Key 或浏览器配置：设计由**当前 Bot 的模型**完成；渲染用应用内置 Electron 浏览器，字体随插件内置，不访问 CDN。
-
-## 硬规则（设计目标；渲染时结构错误阻塞，对比度/安全区为 warning）
-
-- 不编造价格、日期、销量、奖项、评价、品牌 logo、门店地址；用户没给的事实不写。
-- 正文对比度 ≥4.5:1；大字（≥24px 或 ≥18.66px 且 ≥700）≥3:1。
-- 文字在安全区内（左右 / 上边距 ≥画布 4%），不被不透明元素遮挡。
-- 无图片素材：不要 `<img>`、外链图、data 图；视觉用字体、几何、真实数据、材质表达。
-- 元素 ≤30、文档 ≤64KB、字体只用白名单、单个文件完整 HTML。
-- 保存到 Bot Home：`<bot_home>/generator/plugins/poster-generator`；调用工具时传 `bot_home`。
-
-> 指导版本 v2（FULL 5430 字符）。这套指导移植自 poster_generator 的生成管线，见 NOTICE。
+不需要登录、账号、API Key 或浏览器配置：设计由**当前 Bot 的模型**完成（插件不直接调用模型；换模型请在 Bot 设置切换）；渲染用应用内置 Electron 浏览器（需要 KepCup ≥0.6.19 的桌面渲染桥，不依赖系统 Chrome；渲染桥不可用时确认桌面端正在运行并在升级后重启）；字体随插件内置（23 款 OFL），本地加载，不访问 CDN。

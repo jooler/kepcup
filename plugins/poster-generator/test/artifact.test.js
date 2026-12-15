@@ -28,8 +28,11 @@ test(
     const server = unzipText('server.mjs');
     assert.match(server, /data-kepcup-render/);
     assert.match(server, /字体体积较大|RENDER_RESET_CSS|htmlSelfContained/);
-    assert.match(server, /fontCatalogText/);
+    assert.match(server, /poster_brief/);
+    assert.match(server, /poster_guide/);
     assert.match(server, /DIRECTION_GUIDES/);
+    assert.ok(!server.includes('poster_context'), 'removed poster_context must not ship in MCPB');
+    assert.ok(!server.includes('旧版硬规则'), 'stale rollback guidance must not ship in MCPB');
     assert.ok(!server.includes('jsdelivr'), 'stale font CDN in MCPB');
     assert.ok(!server.includes('fastly.jsdelivr.net'), 'stale font CDN in MCPB');
     assert.ok(!server.includes('FONTSOURCE'), 'stale FONTSOURCE in MCPB');
