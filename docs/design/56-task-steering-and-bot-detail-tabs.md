@@ -2,7 +2,7 @@
 
 Bot 拉起的任务（D75）本质是一个 coding-agent session，但用户对它的掌控通道是间接的：自由文本只能发回对话、由 Bot 决定 `inject_task` 转交（不支持 steering 的外部 Agent 还会排队「未送达」），对任务列表也没有集中的视图。本篇补齐「掌控感」：用户在任务详情页直接插话；Bot 详情栏升级为三 tab（详情 / 组件 / 任务），任务 tab 集中列出该 Bot 拉起的所有任务并可直接打开；组件 tab 卡片化、点击直接运行组件本体。
 
-决策：D115（任务直注）、D116（Bot 详情三栏 + 任务列表）、D117（组件直接运行）。执行方案与实施记录见 [todo/task-steering-and-bot-tabs.md](../../todo/task-steering-and-bot-tabs.md)。**已实施**（2026-11-06）。**2026-11-12 修订**：Bot 详情新增第四个 tab「便签」（仅私聊），见 §2.1；tab 选择按对话记忆并跨重启恢复，见 §2.3。**2026-12-11 修订（D154）**：新增第五个 tab「文件夹」，展示 Bot Home（`bots/{id}/home/`，见 §2.2 与 [67](67-bot-home.md)）。
+决策：D115（任务直注）、D116（Bot 详情三栏 + 任务列表）、D117（组件直接运行）。执行方案与实施记录见 [todo/task-steering-and-bot-tabs.md](../../todo/task-steering-and-bot-tabs.md)。**已实施**（2026-11-06）。**2026-11-12 修订**：Bot 详情新增第四个 tab「便签」（仅私聊），见 §2.1；tab 选择按对话记忆并跨重启恢复，见 §2.3。**2026-12-11 修订（D154）**：新增第五个 tab「文件夹」，展示 Bot Home（`bots/{id}/home/`，见 §2.2 与 [67](67-bot-home.md)）。**2026-12-15 修订**：工作目录是 git 仓库时动态增加「Git」tab，见 §2.4。
 
 相关：D75（任务机制，本文不改其任何语义，只加用户入口）、[30](30-supervisor-and-tasks.md) §4.1 / §6.3（用户直注入口修订；「Bot 详情栏进行中任务数」就此落实）、[42](42-task-run-view.md)（任务详情页新增注入坞）、[32](32-bot-widgets.md)（Bot 详情「组件」入口从菜单行升级为 tab 卡片直运行）、[12](12-ui-layout.md)（右栏结构）。
 
@@ -73,6 +73,32 @@ Bot 拉起的任务（D75）本质是一个 coding-agent session，但用户对�
 - **有效性**：便签只在私聊提供，非私聊对话即使记住过便签也退回**详情**。
 - **覆盖**：深链（§2 上一节）显式归位详情并写入该对话的记录；用户点亮任一 tab 即写入当前对话。
 
+### 2.4 Git tab（2026-12-15 修订；高保真 VS Code 源代码管理面板）
+
+当对话绑定的工作目录是一个 git 仓库（含父仓库内的子目录，状态、历史与差异限定在该工作目录子树内）时，Bot 详情 tabs 中动态增加「Git」（位于「任务」与「便签」之间；不是仓库 / 无工作目录 / 探测失败时不显示，正在看的 Git tab 退回详情）。调研依据见 [docs/reports/2026-12-15-vscode-git-panel-research.md](../reports/2026-12-15-vscode-git-panel-research.md)。
+
+**布局**：右栏内贴边渲染，上下两段可独立滚动的 VS Code 风格视图——**Changes 视图**（占上方剩余高度，提交区 + 资源分组，超出组列表内部滚动）与 **Graph 视图**（底部定高，默认占容器高度 46%，分隔线可拖拽调整高度并记住上次高度/折叠状态，提交列表内部滚动）。Graph 折叠时收缩为底部标题栏、把剩余空间全部留给 Changes，再次展开恢复上次高度；Changes 资源分组折叠只隐藏自身行内容，不改变 Graph 的高度、挂载状态与滚动/展开状态。Changes 资源分组头与 Graph 标题栏使用统一的折叠控件样式（20px 折叠槽、相同左缩进、箭头颜色与字重，仅 pointer 光标，无 hover 背景/文字变化）。
+
+- **Changes 视图**：
+  - 紧凑标题栏：`更改` + 当前分支/短 SHA 与更改摘要（悬停显示领先/落后）+ 提交（✓）、刷新、更多菜单（暂存全部 / 取消暂存全部 / 放弃全部）。
+  - **Commit 输入框**：1~10 行自适应高度（超出内部滚动），placeholder 按 VS Code 规则生成 `提交信息 (⌘Enter 提交到 "branch")`（Windows/Linux 为 `Ctrl+Enter`；游离 HEAD 用 8 位短 SHA；无分支时去掉 on 部分），`⌘/Ctrl+Enter` 提交、`Esc` 清空（两者均做 IME 组字保护，组合输入中不触发）。草稿、提交中状态与刷新计数按 conversationId + workdirId 存在跨挂载共享的进程内存状态中：切换 tab / 重挂载恢复草稿，提交在切走后完成也会清空草稿并通知新实例刷新 status 与 Graph；4s status 轮询绝不覆盖草稿。
+  - **Commit 按钮**：蓝色主按钮 + 下拉箭头（提交 / 提交全部更改）；空消息、无更改、存在未解决冲突或提交中时禁用。主按钮在有暂存更改时提交暂存区；无暂存但有未暂存/未跟踪更改时弹出「没有已暂存的更改，是否暂存全部更改并直接提交？」确认（对应 VS Code suggestSmartCommit），确认后 `stageAll`。提交成功清空输入、恢复焦点、刷新 status 并重载 Graph 第一页；失败保留输入并在按钮下方展示 git stderr 摘要。
+  - **资源分组**：合并更改 / 已暂存的更改 / 更改（未跟踪并入更改，`U`）；空组默认隐藏，存在其他更改时保留「更改 0」。分组头显示折叠箭头、名称、右侧蓝色圆形计数，hover/focus 出现行内动作（已暂存：取消暂存全部；更改：放弃全部已跟踪更改 / 暂存全部）。文件行 22px 紧凑高度、无圆角/行间距，文件类型图标（README/Svelte/TS/JSON/图片等）、文件名 + 灰色目录尾部省略、右侧状态字母（M/A/D/R/C/T/U/!，语义 token 上色，删除加删除线）；hover/focus 出现动作（已暂存：取消暂存；更改：放弃已跟踪文件 / 暂存；未跟踪只可暂存）。取消暂存带走条目的 `originalPath`，staged rename/copy 会把新旧两侧一并从 index 还原。放弃更改必须模态确认，只还原 tracked 文件的工作区到 index 版本（保留 staged 更改），未跟踪文件不删除。
+  - 干净仓库不渲染自创空态卡片：保留输入框 + 禁用的 Commit 按钮，下方直接显示 Graph。超过 `GIT_STATUS_MAX_FILES` 时截断提示。
+  - **点击文件行**在主区打开全屏 diff 详情页（同任务详情页范式：宽屏右栏保持可见，窄屏/抽屉先收起覆盖层；返回 / Esc 回焦；切换/关闭会话即关闭），按 staged 取 index↔HEAD 或工作区↔index diff。
+- **Graph 视图**：
+  - 标题栏：折叠、分支过滤（自动 = HEAD + upstream；全部 = 显式 `--branches --remotes --tags`，不包含 stash/notes 引用）、定位当前提交、刷新、更多菜单（复制 HEAD 哈希 / 当前分支名）。仓库根 workdir 不加 pathspec（避免 history simplification 隐藏 merge/空提交或改写父关系）；子目录 workdir 才用 `-- .` 限定子树。
+  - **提交图**：纯函数 `buildGitGraphRows` 移植 VS Code `scmHistory` 泳道模型（行高 22、泳道宽 11、5 色循环 palette `--git-graph-1..5`）；第一父继承泳道颜色，其余父/新分支 tip 分配新泳道；多 lane 汇聚到同一提交时曲线并入；HEAD 双环、merge 环形节点；refs 胶囊随节点泳道色着色（当前本地分支 Target 图标、本地分支 GitBranch、远程 Cloud、tag Tag，当前行加粗，>2 个折叠 +N）。
+  - 提交行显示完整单行 subject（尾部省略）+ 右侧 refs 胶囊，hover 显示复制哈希按钮，title 含完整消息、作者、时间。单击提交行原地展开/折叠文件列表（懒加载 `git.commitFiles`，带状态字母），点击展开后的文件在主区打开该提交版本的 diff 详情页（`GitDiffView` 支持 `kind: 'commit'`，scope 显示 `提交 {shortHash}`）。列表每页 50 条，独立维护服务端 skip 并按 commit hash 去重续页（避免历史增长时重复 key），滚动到底或点击「加载更多」续页；到达 `GIT_LOG_MAX_SKIP` 或输出截断时显示提示并停止加载；空仓库/无提交显示空态文案。
+- **只读降级**：团队会话（`teamConversation`）、`conversation.readOnly` 或非桌面端点（web/PWA，`ENDPOINT_KIND !== 'desktop'`）时隐藏提交输入框/按钮与全部写操作，在 Changes 顶部显示一行低调的只读提示（团队会话 / 非桌面端 / 只读会话）；Changes 文件浏览与 Graph 仍可用，且各来源经 `connections.get(source)` 访问对应连接。写操作 RPC 仅本机桌面可用：团队端 method-policy 显式 `denyWorkdirPick` 拒绝；remote hub 的 `LOCAL_ONLY_METHODS` 不暴露这些方法；core 在远程调用上下文（`currentRemoteSource()`）与 `conversation.readOnly` 下同样拒绝（最终防线，不依赖 UI 隐藏）；读 RPC 继续 `guarded('conversation')`。
+- **刷新**：tab 挂载即读 status；每 4s 轮询（页面隐藏跳过）与窗口聚焦只刷新 status，与 in-flight 请求合并（慢仓库不堆积 git 进程），不重置输入草稿、分组折叠与 Graph 状态；Graph 只在挂载、过滤切换、手动刷新、提交成功与窗口刷新按钮时重拉第一页。仓库探测随 `workdir.updated` 事件与窗口聚焦重新判定；workdir 消失/非仓库时 bot tab 回退详情。
+- **契约**：
+  - 读：`git.status`、`git.diff`、`git.log`（`{conversationId, limit=50, skip=0, filter:'auto'|'all'}` → `{commits, hasMore, truncated, head, currentRef, upstream, detached}`，提交含 hash/shortHash/parents/authorName/authorEmail/authoredAt/subject/message/refs）、`git.commitFiles`（`{conversationId, commit, parent?}` → `{files, truncated}`）、`git.commitDiff`（`{conversationId, commit, parent?, path, originalPath?}` → `GitDiffResult`）。
+  - 写（仅本地桌面）：`git.stage` / `git.discard`（`{conversationId, paths[]}`）、`git.unstage`（`{conversationId, files: [{path, originalPath?}][]}`）、`git.commit`（`{conversationId, message, stageAll}` → `{hash, subject}`）；core 按 workdir 串行化写操作并在持写租约期间执行（有 Bot/任务占用时返回 `LEASE_HELD`）；子目录 workdir 发现 index 中存在工作目录外 staged 路径时拒绝提交；路径校验复用 `normalizeRepoPath`；未跟踪文件不支持面板内放弃删除（不静默永久删除）。
+  - 所有 git 命令直接 argv 调用系统 git、禁用 external diff / textconv（含未跟踪文件的 `--no-index` diff）、`-c core.fsmonitor=false` 禁用仓库 fsmonitor 钩子、清理环境 Git 变量（含 `GIT_CONFIG_*` / `GIT_EXTERNAL_DIFF` 等）、`GIT_TERMINAL_PROMPT=0`、`GIT_LITERAL_PATHSPECS=1`；读命令 `GIT_OPTIONAL_LOCKS=0`；写命令子进程独立进程组、超时/截断时杀进程树并立即结算，commit 消息走 stdin（不进 argv）。常量 `GIT_STATUS_MAX_FILES` / `GIT_DIFF_MAX_BYTES` / `GIT_LOG_DEFAULT_LIMIT` / `GIT_LOG_MAX_LIMIT` / `GIT_LOG_MAX_SKIP` / `GIT_COMMIT_FILES_MAX` / `GIT_MUTATION_MAX_PATHS` / `GIT_COMMIT_MESSAGE_MAX_CHARS` 在 `packages/shared/src/constants.ts`。
+- **设置目录**：Git tab 是工作数据视图不是设置，登记在 `EXCLUDED_SETTING_LOCATIONS`（`bot-panel-tab: git`）。
+- **tab 记忆**：`PanelTab` 增加 `'git'`，`panel-tab-persist.ts` 的合法值同步；仓库探测完成前保留恢复的 git 选择，探测为非仓库后回退详情。
+
 ## 3 组件直接运行（D117）
 
 ### 3.1 core：虚拟卡片登记表
@@ -89,7 +115,7 @@ Bot 拉起的任务（D75）本质是一个 coding-agent session，但用户对�
 
 ## 4 实现位置
 
-- 契约：`packages/shared/src/rpc/methods.ts`（tasksInject / tasksListByBot / widgetsRunCard 三组 schema 与登记）+ `packages/shared/src/domain/conversation-notes.ts`（便签 schema 与正文上限）。
-- core：`packages/core/src/dispatch/tasks.ts`（injectById / listByBotViews）、`packages/core/src/domain/runs.ts`（listTasksByBotRecent）、`packages/core/src/widgets/service.ts`（runCard + 虚拟登记表）、`packages/core/src/domain/conversation-notes.ts`（便签读写）、`packages/core/migrations/main/0074_conversation_notes.sql`、`packages/core/src/rpc/bindings.ts` 与 `packages/core/src/rpc/widgets-ui-bindings.ts`。
-- 渲染层：`apps/desktop/src/renderer/src/lib/features/tasks/TaskRunView.svelte` + 新 `TaskInjectDock.svelte`、`lib/stores/tasks.svelte.ts`；`lib/features/right-panel/RightPanel.svelte`（tab 重构）、`BotMenu.svelte`（移除组件组）、新 `BotWidgetsTab.svelte`、新 `BotTasksPanel.svelte`、新 `NotesTab.svelte` / `NoteCard.svelte` / `note-model.ts`（便签 tab）、新 `panel-tab-persist.ts`（tab 按对话记忆，§2.3）。
+- 契约：`packages/shared/src/rpc/methods.ts`（tasksInject / tasksListByBot / widgetsRunCard 与 git.* schema 与登记）、`packages/shared/src/domain/git.ts`（Git 状态 / 提交图 / 写操作 schema）、`packages/shared/src/domain/conversation-notes.ts`（便签 schema 与正文上限）。
+- core：`packages/core/src/dispatch/tasks.ts`（injectById / listByBotViews）、`packages/core/src/domain/runs.ts`（listTasksByBotRecent）、`packages/core/src/widgets/service.ts`（runCard + 虚拟登记表）、`packages/core/src/domain/conversation-notes.ts`（便签读写）、`packages/core/src/workdir/git-workspace.ts`（git status / diff / log / commitFiles / commitDiff 与本地 stage / unstage / discard / commit）、`packages/core/src/workdir/service.ts`（写操作按 workdir 串行队列）、`packages/core/migrations/main/0074_conversation_notes.sql`、`packages/core/src/rpc/bindings.ts` 与 `packages/core/src/rpc/widgets-ui-bindings.ts`。
+- 渲染层：`apps/desktop/src/renderer/src/lib/features/tasks/TaskRunView.svelte` + 新 `TaskInjectDock.svelte`、`lib/stores/tasks.svelte.ts`；`lib/features/right-panel/RightPanel.svelte`（tab 重构 / Git tab 探测）、`BotMenu.svelte`（移除组件组）、新 `BotWidgetsTab.svelte`、新 `BotTasksPanel.svelte`、新 `BotGitTab.svelte` / `GitGraphView.svelte` / `GitFileRow.svelte` / `GitFileIcon.svelte` / `git-tab.ts` / `git-graph.ts`（Git tab 高保真面板）、新 `NotesTab.svelte` / `NoteCard.svelte` / `note-model.ts`（便签 tab）、新 `panel-tab-persist.ts`（tab 按对话记忆，§2.3）、新 `lib/features/git/GitDiffView.svelte` / `GitDiffContent.svelte` 与 `lib/stores/git-diff.svelte.ts`（全屏 diff 详情，支持工作区与提交两种目标）。
 - 文案：`lib/i18n/locales/zh-CN.ts` 与 `en-US.ts`（`task.run.inject*`、`rightPanel.tab*` 与任务列表键、`widgetsTab` 卡片键、`rightPanel.notes*` 便签键）。

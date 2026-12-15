@@ -26,6 +26,12 @@ export interface SshTestMismatchLike {
   presented?: readonly SshTestProbeKeyView[];
 }
 
+/** 失败发生在跳板链上时，标明是哪一跳（不是最终主机自己的 key / pin 失败）。 */
+export interface SshTestFailedHopView {
+  hostId: string;
+  label: string;
+}
+
 /**
  * `SshHostTestOutput` 的结构化子集：字段都可缺省，未知 / 未来状态按错误处理。真实
  * RPC 输出可以直接传入（结构兼容）。
@@ -35,6 +41,7 @@ export interface SshTestResultLike {
   presentedKeys?: readonly SshTestProbeKeyView[];
   needsHostKey?: boolean;
   mismatch?: SshTestMismatchLike;
+  failedHop?: SshTestFailedHopView;
   errorCode?: string;
 }
 
@@ -48,6 +55,8 @@ export interface SshTestView {
   presentedKeys: readonly SshTestProbeKeyView[];
   /** 已 pin 的旧 key（只有 mismatch 才有；其它状态为空）。 */
   expectedKeys: readonly SshTestProbeKeyView[];
+  /** 跳板链失败时的失败跳点；存在时状态固定为 error，不可信任 / 替换最终主机。 */
+  failedHop?: SshTestFailedHopView;
   /** 设计 §7.4 的稳定错误码；没有时省略。 */
   errorCode?: string;
 }
@@ -78,6 +87,23 @@ export function sshTestView(result: SshTestResultLike): SshTestView {
       : presentedKeys;
   const expectedKeys = mismatch?.expected ?? [];
   const errorCode = result.errorCode;
+
+  // 跳板失败不是最终主机的 key / pin 失败：core 只回失败跳点，不把跳板 key 放进
+  // presentedKeys / mismatch；这里也必须先于 unverified / mismatch 分支返回，
+  // 绝不向最终主机面板提供信任 / 替换按钮。
+  if (result.failedHop !== undefined) {
+    return withErrorCode(
+      {
+        state: 'error',
+        canTrust: false,
+        canReplace: false,
+        presentedKeys: [],
+        expectedKeys: [],
+        failedHop: result.failedHop,
+      },
+      errorCode,
+    );
+  }
 
   if (result.status === 'host_key_mismatch' || mismatch !== undefined) {
     return withErrorCode(
@@ -182,9 +208,7 @@ export function sshTestErrorTextKey(code: string | null | undefined): MessageKey
 }
 
 /** 已 pin key 的来源（`user_pin` / `user_replaced`）→ 文案 key；未知值返回 null。 */
-export function sshKeySourceLabelKey(
-  source: string | null | undefined,
-): MessageKey | null {
+export function sshKeySourceLabelKey(source: string | null | undefined): MessageKey | null {
   switch (source) {
     case 'user_pin':
       return 'ssh.test.source.userPin';

@@ -20,6 +20,7 @@ import {
   step,
   viaTask,
   waitFor,
+  waitForRun,
   type CoreHarness,
   type MockChatRequest,
   type TestStack,
@@ -550,6 +551,9 @@ describe('D154 补充 2: home trust reaches the real orchestrator prompt', () =>
     ]);
     await sendBatch(stack.core, conversation.id, ['第一句']);
     await waitFor(async () => (stack.llm.requests().length >= 1 ? true : null));
+    // 首个请求落库时这一轮可能还没结束。若第二句在这一轮结束前到达，会被
+    // 发送前吸收并沿用开轮时的设置快照，第二轮提示词仍是严格模式。
+    await waitForRun(stack.core, conversation.id, 'completed');
 
     await domain(stack).settings.update({ botHomeTrusted: true });
     await sendBatch(stack.core, conversation.id, ['第二句']);

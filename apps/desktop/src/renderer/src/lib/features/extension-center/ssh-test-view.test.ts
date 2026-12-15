@@ -162,6 +162,34 @@ describe('sshTestView', () => {
     expect(view.errorCode).toBe('SSH_AUTH_FAILED');
   });
 
+  it('跳板失败：即使 status 是 unverified 或带 mismatch，也只能按 error 展示，不可信任 / 替换最终主机', () => {
+    for (const result of [
+      {
+        status: 'unverified',
+        presentedKeys: [ED25519],
+        needsHostKey: true,
+        failedHop: { hostId: 'ssh_jump', label: '跳板机' },
+        errorCode: 'SSH_HOST_UNVERIFIED',
+      },
+      {
+        status: 'host_key_mismatch',
+        presentedKeys: [ED25519],
+        mismatch: { expected: [RSA], presented: [ED25519] },
+        failedHop: { hostId: 'ssh_jump', label: '跳板机' },
+        errorCode: 'SSH_HOST_KEY_MISMATCH',
+      },
+    ]) {
+      const view = sshTestView(result);
+      expect(view.state).toBe('error');
+      expect(view.canTrust).toBe(false);
+      expect(view.canReplace).toBe(false);
+      expect(view.presentedKeys).toEqual([]);
+      expect(view.expectedKeys).toEqual([]);
+      expect(view.failedHop).toEqual({ hostId: 'ssh_jump', label: '跳板机' });
+      expect(view.errorCode).toBe(result.errorCode);
+    }
+  });
+
   it('其它状态（forbidden / connecting / error）统一按 error 处理', () => {
     for (const status of ['forbidden', 'connecting', 'verifying_host_key', 'error']) {
       const view = sshTestView({ status, errorCode: 'SSH_CONNECT_FAILED' });

@@ -257,14 +257,14 @@
   "usage": "安装后到扩展中心 → 已安装 → SSH 运维 →「管理」添加主机并测试连接、确认指纹；再到 Bot 详情的插件卡片勾选该 Bot 可用的主机。",
   "author": { "name": "KepCup", "url": "https://kepcup.com" },
   "homepage": "https://kepcup.com",
-  "engines": { "kepcup": ">=0.7.0" },
+  "engines": { "kepcup": ">=0.6.15" },
   "platforms": ["darwin", "win32", "linux"],
   "instances": ["ssh-host"]
 }
 ```
 
 - **不声明** `contributions`，也不在清单里声明实例字段。`ssh-host` 的字段由 core 的 `sshHostInstanceFields()` 内置，避免清单改写凭据字段 / 新增顶层 `instanceFields` 契约。
-- `engines.kepcup` 是安装门槛；`>=0.7.0` 是目标版本，发版时以实际首个包含 `ssh-host` 的版本替换。市场索引按应用版本过滤，老版本应用读到未知 `instances` 值会拒绝清单，这是预期行为。
+- `engines.kepcup` 是安装门槛；`>=0.6.15` 是实际首个包含 `ssh-host` 的宿主版本（D152 并入 v0.6.15）。市场索引按应用版本过滤，老版本应用读到未知 `instances` 值会拒绝清单，这是预期行为。
 - 插件不携带代码、不声明 `runtime`；Host API 不变。
 
 ### 5.2 `ssh-host` instance kind 注册
@@ -474,7 +474,7 @@
 - 工具注册条件：桌面宿主 + effective 插件启用 + 至少一个 live `ssh_host_bots` 绑定。任一不满足不注册；绑定全部移除后工具消失。
 - P0/P1 只注入内置引擎；外部智能体（ACP）不获得 SSH 工具（P2 才评估能力包）。
 - 系统提示新增 `<ssh_hosts>` 段：绑定主机清单（id / label / user@host:port / verified / status / tags），无密钥；仅在有工具时注入。标签经 `sanitizeDisplayText`。
-- 只读：`ssh_hosts` 可用；`ssh_exec` / P1 `ssh_sftp_*` 全部任务专用（`readOnlyRefusal`）。
+- 只读：`ssh_hosts` 与只读列目录的 `ssh_sftp_list` 可用（对话轮 / 只读任务 / 任务）；`ssh_exec`、`ssh_sftp_read`、`ssh_sftp_write` 任务专用（`readOnlyRefusal`）。
 - 审批去重：`ssh_exec` / `ssh_sftp` **不参与 D78 的「已完成 / 已拒绝」去重**（`approvals.request` 里与 `egress` 一样跳过 effect gate）。远程命令不幂等，被去重直接返回会跳过执行。每次调用都必须重新审批或命中命令级 grant。
 - 只读子代理的工具集不包含写工具；`ssh_exec` 必须在排除名单里。
 
@@ -570,7 +570,7 @@ Host key 的首次信任 / 替换全部在扩展中心设置页完成，使用 `
 | 强制点 | 行为 |
 |---|---|
 | 网关文件工具 `checkPath` | 对围栏 Bot 的 `~/.ssh` 读 / 写直接 `forbidden`（`SSH_FENCE`），不可授权、不进审批卡；`read` / `ls` / `find` / `grep` / 附件 / 写入都覆盖 |
-| `bash` 命令围栏 | 在 sandbox / unsandboxed 判决之前：程序 family 为 `ssh` / `scp` / `sftp` → `SSH_FENCE`；`rsync` 带远端 `host:path` 或 `-e ssh` / `--rsh=ssh` → `SSH_FENCE`；命令文本命中 `~/.ssh` / `$HOME/.ssh` / `%USERPROFILE%\.ssh` → 尽力拒绝 |
+| `bash` 命令围栏 | 在 sandbox / unsandboxed 判决之前：程序 family 为 `ssh` / `scp` / `sftp` / `ssh-copy-id` / `ssh-keyscan` → `SSH_FENCE`；`rsync` 带远端 `host:path` 或 `-e ssh` / `--rsh=ssh` → `SSH_FENCE`；`git` 的 SSH / ext 远端、SSH 配置覆盖或未显式给出 HTTPS / 本地路径的远端子命令 → `SSH_FENCE`；`flock -c` 等携带命令串的 wrapper 递归检查；命令文本命中 `~/.ssh` / `$HOME/.ssh` / `%USERPROFILE%\.ssh` → 尽力拒绝。`git_remote` 工具在围栏生效时同样拒绝 SSH 传输 / 配置覆盖，并对子进程禁用 SSH / ext 协议 |
 | 沙箱 | 继续保留 `~/.ssh` 敏感路径与 `NETWORK_PROGRAMS`；沙箱内本来就读不到 key |
 | 提示词 | 系统提示明确：远程执行用 `ssh_exec`；直连会被拒绝 |
 | 审计 | `ssh_fence_denied`：botId、conversationId、程序、拒绝原因；命令文本脱敏 / 截断 |

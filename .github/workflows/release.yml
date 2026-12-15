@@ -147,6 +147,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r build
+        env:
+          # 与 distributable 步骤相同：macOS runner 默认堆约 2GB，桌面端渲染进程构建会 OOM。
+          NODE_OPTIONS: --max-old-space-size=8192
       # Windows 私有发行版的 WSL rootfs（Linux 发行包不再内置）。
       - uses: actions/download-artifact@v7
         if: matrix.platform == 'win'

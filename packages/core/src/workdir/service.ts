@@ -26,7 +26,19 @@ import {
 import type { CheckpointService } from './checkpoints.js';
 import { buildWorkdirSection, WORKDIR_SECTION_BUDGET } from './context.js';
 import { gitCliAvailable, runGitRemote, type GitRemoteOperation } from './git-remote.js';
+import {
+  commitGitChanges,
+  discardGitPaths,
+  readGitCommitDiff,
+  readGitCommitFiles,
+  readGitDiff,
+  readGitLog,
+  readGitStatus,
+  stageGitPaths,
+  unstageGitPaths,
+} from './git-workspace.js';
 import { readWorktreeMeta, isWorktreePathOf, type WorktreeService } from './worktree.js';
+import { currentRemoteSource } from '../remote/audit.js';
 import type { WorkdirsService } from '../domain/workdirs.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import { projectScopeOf } from '../domain/project-scope.js';
@@ -240,6 +252,8 @@ export class WorkdirRuntime {
   readonly #closingWindows = new Map<string, Promise<void>>();
   /** Releases in flight per run (a re-acquire waits for the old release). */
   readonly #releasing = new Map<string, Promise<void>>();
+  /** Per-workdir git write chains (stage / unstage / discard / commit serialise). */
+  readonly #gitWrites = new Map<string, Promise<void>>();
   /** C9: canonicalized root paths (empty = unrestricted). */
   #roots: readonly string[];
 
@@ -278,6 +292,146 @@ export class WorkdirRuntime {
       this.#deps.publish('workdir.updated', { workdir: refreshed });
     }
     return refreshed;
+  }
+
+  /**
+   * Read-only git status of the conversation's bound workdir (Bot detail Git
+   * tab). No workdir / missing directory / non-repository returns `{isRepo:false}`
+   * so the renderer only shows the tab when the workdir is actually tracked.
+   */
+  async gitStatus(conversationId: string) {
+    const workdir = await this.boundWorkdir(conversationId);
+    if (workdir === null || workdir.status !== 'available') return { isRepo: false as const };
+    return await readGitStatus(workdir.path);
+  }
+
+  /** Unified diff of one changed path (staged or working tree) in the bound workdir. */
+  async gitDiff(
+    conversationId: string,
+    input: { path: string; staged: boolean; originalPath?: string | null },
+  ) {
+    const workdir = await this.boundWorkdir(conversationId);
+    if (workdir === null || workdir.status !== 'available') {
+      throw new AppError('WORKDIR_MISSING', '工作目录不存在或不可访问');
+    }
+    return await readGitDiff(workdir.path, input);
+  }
+
+  async #requireGitWorkdir(conversationId: string) {
+    if (currentRemoteSource() !== null) {
+      throw new AppError('FORBIDDEN', 'Git 写操作仅支持本机桌面端');
+    }
+    const conversation = await this.#deps.conversations.get(conversationId);
+    if (conversation?.readOnly === true) {
+      throw new AppError('CONVERSATION_READ_ONLY', '当前对话为只读，不能修改工作目录');
+    }
+    const workdir = await this.boundWorkdir(conversationId);
+    if (workdir === null || workdir.status !== 'available') {
+      throw new AppError('WORKDIR_MISSING', '工作目录不存在或不可访问');
+    }
+    return workdir;
+  }
+
+  async #serializeGitWrite<T>(workdir: Workdir, task: () => Promise<T>): Promise<T> {
+    const workdirPath = workdir.path;
+    const previous = this.#gitWrites.get(workdirPath) ?? Promise.resolve();
+    const next = previous
+      .catch(() => undefined)
+      .then(async () => {
+        // Git writes mutate the host workdir and must not race Bot/task writes or
+        // workdirs.revert. Mirror revert's host-lease acquisition: reject with
+        // LEASE_HELD while a holder exists, otherwise hold the exclusive lease
+        // for the full write and release it afterwards.
+        const holder = this.#deps.leases.conflictingHolder(workdirPath);
+        if (holder !== null) {
+          throw new AppError('LEASE_HELD', 'Bot 正在修改该工作目录，请先取消或等待其完成');
+        }
+        const identity: RunIdentity = {
+          runId: `git_${newId('run').slice(4)}`,
+          botId: null,
+          conversationId: null,
+          loopType: 'host',
+        };
+        await this.#deps.leases.acquire(identity, workdirPath);
+        try {
+          return await task();
+        } finally {
+          this.#deps.leases.release(identity.runId);
+        }
+      });
+    const tail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#gitWrites.set(workdirPath, tail);
+    try {
+      return await next;
+    } finally {
+      if (this.#gitWrites.get(workdirPath) === tail) this.#gitWrites.delete(workdirPath);
+    }
+  }
+
+  /** Read-only commit history for the Graph view (scoped to the workdir subtree). */
+  async gitLog(
+    conversationId: string,
+    input: { limit: number; skip: number; filter: 'auto' | 'all' },
+  ) {
+    const workdir = await this.boundWorkdir(conversationId);
+    if (workdir === null || workdir.status !== 'available') {
+      throw new AppError('WORKDIR_MISSING', '工作目录不存在或不可访问');
+    }
+    return await readGitLog(workdir.path, input);
+  }
+
+  /** Files changed by one commit relative to its first parent (or root). */
+  async gitCommitFiles(conversationId: string, input: { commit: string; parent?: string | null }) {
+    const workdir = await this.boundWorkdir(conversationId);
+    if (workdir === null || workdir.status !== 'available') {
+      throw new AppError('WORKDIR_MISSING', '工作目录不存在或不可访问');
+    }
+    return await readGitCommitFiles(workdir.path, input);
+  }
+
+  /** Unified diff of one file in a commit relative to its first parent (or root). */
+  async gitCommitDiff(
+    conversationId: string,
+    input: { commit: string; parent?: string | null; path: string; originalPath?: string | null },
+  ) {
+    const workdir = await this.boundWorkdir(conversationId);
+    if (workdir === null || workdir.status !== 'available') {
+      throw new AppError('WORKDIR_MISSING', '工作目录不存在或不可访问');
+    }
+    return await readGitCommitDiff(workdir.path, input);
+  }
+
+  /** Local write: stage paths (including untracked additions and deletions). */
+  async gitStage(conversationId: string, paths: readonly string[]) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => stageGitPaths(workdir.path, paths));
+    return { ok: true as const };
+  }
+
+  /** Local write: remove staged changes from the index (supports unborn HEAD). */
+  async gitUnstage(
+    conversationId: string,
+    files: readonly { path: string; originalPath?: string | null }[],
+  ) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => unstageGitPaths(workdir.path, files));
+    return { ok: true as const };
+  }
+
+  /** Local write: restore tracked working-tree changes from the index (staged stays). */
+  async gitDiscard(conversationId: string, paths: readonly string[]) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => discardGitPaths(workdir.path, paths));
+    return { ok: true as const };
+  }
+
+  /** Local write: commit the index (or stage everything in the workdir subtree first). */
+  async gitCommit(conversationId: string, input: { message: string; stageAll: boolean }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    return await this.#serializeGitWrite(workdir, () => commitGitChanges(workdir.path, input));
   }
 
   /**
@@ -1290,6 +1444,8 @@ export class WorkdirRuntime {
     input: { operation: GitRemoteOperation; args: string[]; reason: string },
     options: {
       signal?: AbortSignal;
+      /** D152 SSH fence: disable SSH / ext transports for configured git remotes. */
+      sshFenceActive?: boolean;
       requestApproval: (
         payload: Record<string, unknown>,
       ) => Promise<'approved' | 'denied' | 'cancelled'>;
@@ -1328,6 +1484,7 @@ export class WorkdirRuntime {
       operation: input.operation,
       args: input.args,
       signal: options.signal,
+      ...(options.sshFenceActive === true ? { blockSshTransport: true } : {}),
     });
     return { exitCode: result.exitCode, output: `${result.stdout}\n${result.stderr}`.trim() };
   }

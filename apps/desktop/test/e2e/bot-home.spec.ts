@@ -8,13 +8,12 @@ import { createProjectViaUi } from './helpers/create-project';
 import { rmHomeTolerant } from './helpers/home-cleanup';
 
 /**
- * D154 Bot 详情「文件夹」tab：
- * - 新 Bot 创建即有空 home：路径 / 空状态 / 打开目录（桌面，不实际点击）；
- * - 外部写入文件后刷新：摘要占用、文件数与顶层条目；
- * - 清空：二次确认（不影响工作目录 / 对话 / 记忆）→ RPC 清空 → 列表回到空态；
- * - 非私聊（项目组）：右栏不存在，便签 / 文件夹 tab 都不渲染。
- * 非私聊时「便签隐藏、文件夹第 4 项」的顺序由 panel-tab-persist.test.ts 的
- * visiblePanelTabs 用例钉住（项目外壳不渲染 RightPanel）。
+ * Bot Home 底层能力与右栏已移除的「文件夹」tab：
+ * - 私聊右栏 tab 列表不含文件夹 tab，DOM 里也没有 bot-home-tab；
+ * - 底层 Bot Home RPC 仍可用：写入后 bots.home.info 返回摘要，bots.home.clear 后回到空态；
+ * - 非私聊（项目组）：右栏不存在，便签 tab 也不渲染（文件夹 tab 全局不再出现）。
+ * 非私聊时「便签隐藏」的顺序由 panel-tab-persist.test.ts 的 visiblePanelTabs 用例钉住
+ * （项目外壳不渲染 RightPanel）。
  */
 
 interface Session {
@@ -100,7 +99,7 @@ async function botHomeInfo(
   };
 }
 
-test('bot folder tab shows path / empty state, entries after refresh, and clears after confirmation', async () => {
+test('bot detail hides removed files tab while bot home RPC still works', async () => {
   test.setTimeout(120_000);
   const session = await startSession('kepcup-e2e-bot-home-');
   try {
@@ -109,60 +108,30 @@ test('bot folder tab shows path / empty state, entries after refresh, and clears
     const { botId } = await createBotAndOpenChat(page, '文件夹甲');
 
     await openRightPanel(page);
-    // 私聊 tab 顺序：详情 / 组件 / 任务 / 便签 / 文件夹。
+    // 私聊 tab 顺序：详情 / 组件 / 任务 / 便签（文件夹 tab 已移除）。
     expect(await panelTabIds(page)).toEqual([
       'right-panel-tab-detail',
       'right-panel-tab-widgets',
       'right-panel-tab-tasks',
       'right-panel-tab-notes',
-      'right-panel-tab-files',
     ]);
-    const filesTab = page.locator('[data-testid="right-panel-tab-files"]');
-    await filesTab.click();
-    await expect(filesTab).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('[data-testid="right-panel-tab-files"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="bot-home-tab"]')).toHaveCount(0);
 
-    await expect(page.locator('[data-testid="bot-home-tab"]')).toBeVisible();
-    // D154 补充 3：新 Bot 创建即有空 home，tab 显示推导出的完整路径与空状态。
-    await expect(page.locator('[data-testid="bot-home-path"]')).toContainText(
-      new RegExp(`bots[/\\\\]${botId}[/\\\\]home`),
-    );
-    await expect(page.locator('[data-testid="bot-home-empty"]')).toBeVisible();
-    // 桌面端点提供「打开目录」；不实际点击（会拉起系统文件管理器）。
-    await expect(page.locator('[data-testid="bot-home-open"]')).toBeVisible();
-    await expect(page.locator('[data-testid="bot-home-refresh"]')).toBeVisible();
-
-    // 像 Bot 任务那样在 home 里写文件（20 B / 2 个文件 / 2 个顶层条目）。
+    // 底层能力仍在：像 Bot 任务那样在 home 里写文件后，RPC 能读到摘要（20 B / 2 文件 / 2 条目）。
     await seedBotHome(session.home, botId);
-    await page.locator('[data-testid="bot-home-refresh"]').click();
-    await expect(page.locator('[data-testid="bot-home-files"]')).toHaveText('2', {
-      timeout: 15_000,
-    });
-    await expect(page.locator('[data-testid="bot-home-size"]')).toHaveText('20 B');
-    await expect(page.locator('[data-testid="bot-home-entry"]')).toHaveCount(2);
-    const notesRow = page
-      .locator('[data-testid="bot-home-entry"]')
-      .filter({ hasText: 'notes.txt' });
-    // 条目大小是文件自身的字节数（14 B），摘要 20 B 含子目录里的 inner.txt。
-    await expect(notesRow).toContainText('14 B');
-    const subRow = page.locator('[data-testid="bot-home-entry"]').filter({ hasText: 'sub' });
-    // 目录大小显示 —，不递归展示内部文件。
-    await expect(subRow).toContainText('—');
+    const info = await botHomeInfo(page, botId);
+    expect(info.exists).toBe(true);
+    expect(info.files).toBe(2);
+    expect(info.bytes).toBe(20);
+    expect(info.entries).toHaveLength(2);
 
-    // 清空先弹二次确认，文案明确不影响工作目录 / 对话 / 记忆。
-    await page.locator('[data-testid="bot-home-clear"]').click();
-    const dialog = page.locator('[data-testid="bot-home-clear-dialog"]');
-    await expect(dialog).toBeVisible({ timeout: 10_000 });
-    await expect(page.locator('[data-testid="bot-home-clear-body"]')).toContainText(
-      '不影响工作目录、对话与记忆',
-    );
-    await page.locator('[data-testid="bot-home-clear-confirm"]').click();
-    await expect(dialog).toBeHidden({ timeout: 15_000 });
-
-    // RPC 清空成功：home 被重建为空目录，列表回到空态。
-    await expect(page.locator('[data-testid="bot-home-entry"]')).toHaveCount(0, {
-      timeout: 15_000,
-    });
-    await expect(page.locator('[data-testid="bot-home-empty"]')).toBeVisible();
+    // RPC 清空：home 被重建为空目录。
+    const cleared = (await rpc(page, 'bots.home.clear', {
+      id: botId,
+      confirm: true,
+    })) as { ok: boolean; bytes: number; files: number };
+    expect(cleared.ok).toBe(true);
     const after = await botHomeInfo(page, botId);
     expect(after.exists).toBe(true);
     expect(after.files).toBe(0);
@@ -173,7 +142,7 @@ test('bot folder tab shows path / empty state, entries after refresh, and clears
   }
 });
 
-test('project conversations render no bot detail right panel or notes / files tabs', async () => {
+test('project conversations render no bot detail right panel or notes tab', async () => {
   test.setTimeout(120_000);
   const session = await startSession('kepcup-e2e-bot-home-project-');
   try {
@@ -183,7 +152,7 @@ test('project conversations render no bot detail right panel or notes / files ta
     await createBotAndOpenChat(page, '项目乙');
     await createProjectViaUi(page, '文件夹项目', ['项目甲', '项目乙']);
 
-    // 项目组外壳接管详情与成员；右栏只服务单聊，因此便签 / 文件夹 tab 不渲染。
+    // 项目组外壳接管详情与成员；右栏只服务单聊，因此便签 tab 不渲染（文件夹 tab 已移除）。
     await expect(page.locator('[data-testid="project-header"]')).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('[data-testid="right-panel-toggle"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="right-panel"]')).toHaveCount(0);

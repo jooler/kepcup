@@ -376,6 +376,7 @@ export class SshBroker {
       | {
           presented?: { keyType: string; fingerprintSha256: string };
           expected?: Array<{ keyType: string; fingerprintSha256: string }>;
+          verifiedKey?: { keyType: string; fingerprintSha256: string };
           jumpHostId?: string;
           jumpLabel?: string;
         }
@@ -384,6 +385,12 @@ export class SshBroker {
     const isJump = details?.jumpHostId !== undefined;
     const code = failure.code;
     const status = failure.status;
+    // 跳板失败只报跳点，不能把跳板的 key / mismatch 当成最终主机的展示与信任材料。
+    const failedHop =
+      isJump && details?.jumpHostId !== undefined
+        ? { hostId: details.jumpHostId, label: details.jumpLabel ?? details.jumpHostId }
+        : undefined;
+    const shownKey = isJump ? undefined : (presented ?? details?.verifiedKey);
     this.#setStatus(null, host.id, status, failureDetailOf(code, details));
     if (code === 'SSH_HOST_KEY_MISMATCH') {
       await this.#audit('ssh_host_key_mismatch', {
@@ -406,9 +413,9 @@ export class SshBroker {
     return {
       hostId: host.id,
       status,
-      presentedKeys: presented !== undefined ? [presented] : [],
+      presentedKeys: shownKey !== undefined ? [shownKey] : [],
       needsHostKey: code === 'SSH_HOST_UNVERIFIED' && !isJump && presented !== undefined,
-      ...(code === 'SSH_HOST_KEY_MISMATCH' && presented !== undefined
+      ...(!isJump && code === 'SSH_HOST_KEY_MISMATCH' && presented !== undefined
         ? {
             mismatch: {
               expected: details?.expected ?? [],
@@ -416,6 +423,7 @@ export class SshBroker {
             },
           }
         : {}),
+      ...(failedHop !== undefined ? { failedHop } : {}),
       errorCode: code,
     };
   }
@@ -905,7 +913,16 @@ export class SshBroker {
         status,
         code,
         safeMessageFor(code),
-        isFinal ? undefined : { jumpHostId: hop.id, jumpLabel: hop.label },
+        isFinal
+          ? verify !== null && verify.ok
+            ? {
+                verifiedKey: {
+                  keyType: verify.keyType,
+                  fingerprintSha256: verify.fingerprintSha256,
+                },
+              }
+            : undefined
+          : { jumpHostId: hop.id, jumpLabel: hop.label },
       );
     }
   }

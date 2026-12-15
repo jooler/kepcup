@@ -1,12 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fileOpenApps, fileOpenHasPicker, openFileWithPicker } from './file-open';
+const VALID_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGM4ISf3HwAEugIEPlcfxwAAAABJRU5ErkJggg==';
+
+import {
+  fileOpenApps,
+  fileOpenHasPicker,
+  normalizeFileOpenIcon,
+  openFileWithPicker,
+} from './file-open';
 
 interface BridgeStub {
   osPlatform?: string;
   isWeb?: boolean;
   listFileApps?: (
     target: string,
-  ) => Promise<Array<{ path: string; name: string; icon: string | null }>>;
+  ) => Promise<Array<{ path: string; name: string; icon?: string | null }>>;
   openWithPicker?: (target: string) => Promise<void>;
 }
 
@@ -39,6 +47,19 @@ describe('fileOpenApps', () => {
     expect(calls).toEqual(['/w/a.md', '/w/b.md']);
   });
 
+  it('passes app icon data URLs through and normalizes a missing icon to null', async () => {
+    installBridge({
+      listFileApps: async () => [
+        { path: '/Applications/Zed.app', name: 'Zed', icon: VALID_PNG_DATA_URL },
+        { path: '/Applications/Other.app', name: 'Other' },
+      ],
+    });
+    await expect(fileOpenApps('/w/a.md')).resolves.toEqual([
+      { path: '/Applications/Zed.app', name: 'Zed', icon: VALID_PNG_DATA_URL },
+      { path: '/Applications/Other.app', name: 'Other', icon: null },
+    ]);
+  });
+
   it('degrades to an empty list when the bridge rejects', async () => {
     installBridge({
       listFileApps: async () => {
@@ -46,6 +67,39 @@ describe('fileOpenApps', () => {
       },
     });
     await expect(fileOpenApps('/w/a.md')).resolves.toEqual([]);
+  });
+});
+
+describe('normalizeFileOpenIcon', () => {
+  it('keeps only complete PNG base64 data URLs', () => {
+    const icon = VALID_PNG_DATA_URL;
+    expect(normalizeFileOpenIcon(icon)).toBe(icon);
+    expect(normalizeFileOpenIcon('')).toBeNull();
+    expect(normalizeFileOpenIcon(null)).toBeNull();
+    expect(normalizeFileOpenIcon(undefined)).toBeNull();
+    expect(normalizeFileOpenIcon('https://example.com/icon.png')).toBeNull();
+    expect(normalizeFileOpenIcon('data:text/plain;base64,AAAA')).toBeNull();
+    expect(normalizeFileOpenIcon('data:image/svg+xml;base64,AAAA')).toBeNull();
+    expect(normalizeFileOpenIcon('data:image/png;base64,')).toBeNull();
+    expect(normalizeFileOpenIcon('data:image/png;base64,not-valid!')).toBeNull();
+    expect(normalizeFileOpenIcon('data:image/png;base64,AAA')).toBeNull();
+  });
+});
+
+describe('fileOpenApps icon normalization', () => {
+  it('drops empty / non-PNG icons instead of passing them to <img>', async () => {
+    installBridge({
+      listFileApps: async () => [
+        { path: '/Applications/A.app', name: 'A', icon: '' },
+        { path: '/Applications/B.app', name: 'B', icon: 'data:text/plain;base64,AAAA' },
+        { path: '/Applications/C.app', name: 'C', icon: VALID_PNG_DATA_URL },
+      ],
+    });
+    await expect(fileOpenApps('/w/a.md')).resolves.toEqual([
+      { path: '/Applications/A.app', name: 'A', icon: null },
+      { path: '/Applications/B.app', name: 'B', icon: null },
+      { path: '/Applications/C.app', name: 'C', icon: VALID_PNG_DATA_URL },
+    ]);
   });
 });
 

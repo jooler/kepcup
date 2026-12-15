@@ -170,13 +170,7 @@ describe('SSH SFTP approval contract (D152 §9.1 / §15 P1)', () => {
   });
 
   it('requires chain / durations / operation and an absolute POSIX remotePath', () => {
-    for (const key of [
-      'chain',
-      'durations',
-      'operation',
-      'remotePath',
-      'overwrite',
-    ] as const) {
+    for (const key of ['chain', 'durations', 'operation', 'remotePath', 'overwrite'] as const) {
       const copy: Record<string, unknown> = { ...sftpPayload };
       delete copy[key];
       expect(sshSftpApprovalPayloadSchema.safeParse(copy).success, key).toBe(false);
@@ -187,9 +181,9 @@ describe('SSH SFTP approval contract (D152 §9.1 / §15 P1)', () => {
     expect(
       sshSftpApprovalPayloadSchema.safeParse({ ...sftpPayload, remotePath: 'srv/app.log' }).success,
     ).toBe(false);
-    expect(
-      sshSftpApprovalPayloadSchema.safeParse({ ...sftpPayload, remotePath: '' }).success,
-    ).toBe(false);
+    expect(sshSftpApprovalPayloadSchema.safeParse({ ...sftpPayload, remotePath: '' }).success).toBe(
+      false,
+    );
     expect(
       sshSftpApprovalPayloadSchema.safeParse({
         ...sftpPayload,
@@ -212,9 +206,9 @@ describe('SSH SFTP approval contract (D152 §9.1 / §15 P1)', () => {
     expect(
       sshSftpApprovalPayloadSchema.safeParse({ ...sftpPayload, privateKey: '-----BEGIN' }).success,
     ).toBe(false);
-    expect(
-      sshSftpApprovalPayloadSchema.safeParse({ ...sftpPayload, sizeBytes: -1 }).success,
-    ).toBe(false);
+    expect(sshSftpApprovalPayloadSchema.safeParse({ ...sftpPayload, sizeBytes: -1 }).success).toBe(
+      false,
+    );
   });
 });
 
@@ -288,6 +282,25 @@ describe('SSH host snapshots (D152 §6.3 / §7.4)', () => {
         needsHostKey: true,
       }).success,
     ).toBe(true);
+    // D152 审查修正：跳板失败只回失败跳点；strictObject 不接受夹带别的东西。
+    const withFailedHop = sshHostTestOutputSchema.parse({
+      hostId: host.id,
+      status: 'unverified',
+      presentedKeys: [],
+      needsHostKey: false,
+      failedHop: { hostId: 'ssh_jump', label: '跳板机' },
+      errorCode: 'SSH_HOST_UNVERIFIED',
+    });
+    expect(withFailedHop.failedHop).toEqual({ hostId: 'ssh_jump', label: '跳板机' });
+    expect(
+      sshHostTestOutputSchema.safeParse({
+        hostId: host.id,
+        status: 'unverified',
+        presentedKeys: [],
+        needsHostKey: false,
+        failedHop: { hostId: 'ssh_jump', label: '跳板机', fingerprintSha256: 'SHA256:x' },
+      }).success,
+    ).toBe(false);
     // errorCode 是稳定枚举，不允许自由字符串漂移。
     expect(
       sshHostTestOutputSchema.safeParse({

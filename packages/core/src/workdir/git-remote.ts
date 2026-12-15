@@ -40,17 +40,30 @@ export function runGitRemote(input: {
   signal?: AbortSignal;
   onOutput?: (chunk: string) => void;
   timeoutMs?: number;
+  /**
+   * D152 SSH fence: a bot with ssh-ops enabled must not reach SSH through git's
+   * configured remotes / branch upstreams / environment. Restrict git's protocol
+   * allowlist to HTTPS/HTTP/file and neutralize SSH / proxy command hooks.
+   */
+  blockSshTransport?: boolean;
 }): Promise<GitRemoteResult> {
   const argv = ['git', ...GIT_ARGV[input.operation], ...input.args];
   const command = argv[0];
   if (command === undefined) throw new Error('git command is empty');
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  if (input.blockSshTransport === true) {
+    env.GIT_ALLOW_PROTOCOL = 'http:https:file';
+    env.GIT_SSH_COMMAND = 'false';
+    delete env.GIT_SSH;
+    delete env.GIT_PROXY_COMMAND;
+  }
   return new Promise((resolve) => {
     const child = spawn(command, argv.slice(1), {
       cwd: input.cwd,
       // Full user environment on purpose: git credential helpers and the ssh
       // agent live there. Output is redacted by the caller before it reaches
       // the model or the audit log.
-      env: process.env,
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
     });
@@ -70,13 +83,10 @@ export function runGitRemote(input: {
       }
     };
 
-    const timeoutHandle = setTimeout(
-      () => {
-        timedOut = true;
-        killTree();
-      },
-      input.timeoutMs ?? GIT_REMOTE_TIMEOUT_MS,
-    );
+    const timeoutHandle = setTimeout(() => {
+      timedOut = true;
+      killTree();
+    }, input.timeoutMs ?? GIT_REMOTE_TIMEOUT_MS);
     timeoutHandle.unref?.();
 
     const onAbort = () => killTree();

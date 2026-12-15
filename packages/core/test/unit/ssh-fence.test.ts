@@ -10,6 +10,7 @@ import { resolvePaths } from '../../src/infra/paths.js';
 import type { RunIdentity, ToolContext } from '../../src/agent/types.js';
 import { ToolGateway, type GatewayDeps } from '../../src/gateway/index.js';
 import { buildCodingTools } from '../../src/tools/coding-tools.js';
+import { runGitRemote } from '../../src/workdir/git-remote.js';
 import {
   isSshFenceActive,
   SSH_OPS_PLUGIN_ID,
@@ -136,6 +137,31 @@ describe('sshCommandFence: direct SSH programs', () => {
     expect(sshCommandFence('pkexec ssh host').blocked).toBe(true);
     expect(sshCommandFence('sshpass -p pw ssh host').blocked).toBe(true);
     expect(sshCommandFence('autossh -M 0 host').blocked).toBe(true);
+    expect(sshCommandFence('ssh-copy-id user@host').blocked).toBe(true);
+    expect(sshCommandFence('ssh-keyscan host').blocked).toBe(true);
+  });
+
+  it('blocks indirect SSH transports: git over SSH, assignment hooks and flock -c payloads', () => {
+    for (const command of [
+      'git clone git@host:repo.git',
+      'git clone ssh://host/repo.git',
+      'git -c core.sshCommand=ssh clone https://host/repo.git',
+      'GIT_SSH_COMMAND=ssh git clone https://host/repo.git',
+      'GIT_SSH_COMMAND="ssh -i key" git clone https://host/repo.git',
+      'git push origin main',
+      'git clone --recurse-submodules https://host/repo.git',
+      'flock -c "ssh host" /tmp/lock',
+      "flock --command='ssh host' /tmp/lock",
+      'flock /tmp/lock -c "ssh host"',
+    ]) {
+      const verdict = sshCommandFence(command);
+      expect(verdict.blocked, command).toBe(true);
+    }
+    // 显式 HTTPS / 本地路径的 git 传输仍允许；普通本地 git 命令不受影响。
+    expect(sshCommandFence('git clone https://example.com/repo.git').blocked).toBe(false);
+    expect(sshCommandFence('git clone ./local-repo').blocked).toBe(false);
+    expect(sshCommandFence('git commit -m "document ssh"').blocked).toBe(false);
+    expect(sshCommandFence('git show HEAD:file.txt').blocked).toBe(false);
   });
 
   it('finds SSH inside quoted wrapper programs and script positionals', () => {
@@ -337,6 +363,7 @@ interface Harness {
   audits: Array<{ identity: RunIdentity; action: string; detail: Record<string, unknown> }>;
   requests: Array<{ kind: string; payload: Record<string, unknown> }>;
   sandboxExecs: string[];
+  gitRemoteCalls: Array<{ operation: string; args: string[]; sshFenceActive?: boolean }>;
 }
 
 async function harness(options: { fenced: boolean; bypass?: boolean }): Promise<Harness> {
@@ -351,6 +378,7 @@ async function harness(options: { fenced: boolean; bypass?: boolean }): Promise<
   const audits: Harness['audits'] = [];
   const requests: Harness['requests'] = [];
   const sandboxExecs: string[] = [];
+  const gitRemoteCalls: Harness['gitRemoteCalls'] = [];
   const deps = {
     paths: resolvePaths(dataHome),
     sandbox: {
@@ -408,6 +436,30 @@ async function harness(options: { fenced: boolean; bypass?: boolean }): Promise<
       isWorktreeTask: () => false,
       matchesProtectRule: () => false,
       ensureWriteLease: async () => {},
+      gitRemote: async (
+        _identity: unknown,
+        input: { operation: string; args: string[] },
+        gitOptions: {
+          sshFenceActive?: boolean;
+          requestApproval(payload: Record<string, unknown>): Promise<'approved' | 'denied'>;
+        },
+      ) => {
+        gitRemoteCalls.push({
+          operation: input.operation,
+          args: [...input.args],
+          ...(gitOptions.sshFenceActive === true ? { sshFenceActive: true } : {}),
+        });
+        const decision = await gitOptions.requestApproval({
+          operation: input.operation,
+          args: input.args,
+          cwd: '/work',
+          reason: '',
+        });
+        if (decision !== 'approved') {
+          throw Object.assign(new Error('denied'), { code: 'APPROVAL_DENIED' });
+        }
+        return { exitCode: 0, output: '' };
+      },
     },
     platform: 'linux',
     homeDir: userHome,
@@ -421,6 +473,7 @@ async function harness(options: { fenced: boolean; bypass?: boolean }): Promise<
     audits,
     requests,
     sandboxExecs,
+    gitRemoteCalls,
   };
 }
 
@@ -485,6 +538,62 @@ describe('gateway SSH fence', () => {
     expect(result.exitCode).toBe(0);
     expect(sandboxExecs).toEqual(['ssh deploy@example.com']);
     expect(audits.some((entry) => entry.action === 'ssh_fence_denied')).toBe(false);
+  });
+
+  it('fences git_remote SSH transports before any card and passes the block to git transport', async () => {
+    const { gateway, audits, requests, gitRemoteCalls } = await harness({
+      fenced: true,
+      bypass: true,
+    });
+    for (const args of [
+      ['git@host:repo.git'],
+      ['ssh://host/repo.git'],
+      ['-c', 'core.sshCommand=ssh', 'https://host/repo.git'],
+      ['ext::sh -c ssh'],
+    ]) {
+      await expect(
+        gateway.gitRemote(identity, { operation: 'clone', args, reason: 'clone' }),
+      ).rejects.toMatchObject({ code: 'SSH_FENCE' });
+    }
+    expect(requests).toEqual([]);
+    expect(gitRemoteCalls).toEqual([]);
+    const denied = audits.filter((entry) => entry.action === 'ssh_fence_denied');
+    expect(denied).toHaveLength(4);
+    expect(denied[0]?.detail['program']).toBe('git_remote');
+
+    const result = await gateway.gitRemote(identity, {
+      operation: 'push',
+      args: ['https://example.com/repo.git', 'main'],
+      reason: 'push over https',
+    });
+    expect(result.exitCode).toBe(0);
+    expect(gitRemoteCalls).toEqual([
+      {
+        operation: 'push',
+        args: ['https://example.com/repo.git', 'main'],
+        sshFenceActive: true,
+      },
+    ]);
+  });
+
+  it('runGitRemote with blockSshTransport rejects a configured SSH remote before any SSH spawn', async () => {
+    if (spawnSync('git', ['--version'], { stdio: 'ignore' }).error !== undefined) return;
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ssh-git-fence-'));
+    tempDirs.push(dir);
+    spawnSync('git', ['init', '-q'], { cwd: dir, stdio: 'ignore' });
+    spawnSync('git', ['remote', 'add', 'origin', 'ssh://127.0.0.1:1/repo'], {
+      cwd: dir,
+      stdio: 'ignore',
+    });
+    const result = await runGitRemote({
+      cwd: dir,
+      operation: 'fetch',
+      args: ['origin'],
+      blockSshTransport: true,
+      timeoutMs: 5_000,
+    });
+    expect(result.exitCode).not.toBe(0);
+    expect(`${result.stdout}\n${result.stderr}`).toContain("transport 'ssh' not allowed");
   });
 
   it('audits the redacted, truncated command', async () => {

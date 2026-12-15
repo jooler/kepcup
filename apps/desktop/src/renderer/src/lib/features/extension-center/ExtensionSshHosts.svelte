@@ -866,6 +866,11 @@
             {t(sshAuthFailedTextKey(testView.presentedKeys.length))}
           </p>
         {:else}
+          {#if testView.failedHop !== undefined}
+            <p class="text-xs text-destructive" role="alert" data-testid="ssh-test-failed-hop">
+              {t('ssh.test.failedHop', { label: testView.failedHop.label })}
+            </p>
+          {/if}
           <p class="text-xs text-destructive" role="alert" data-testid="ssh-test-error-code">
             {describeTestError(testView)}
           </p>
@@ -1146,15 +1151,16 @@
                     data-testid={`ssh-import-candidate-${index}`}
                   >
                     <span class="min-w-0">
-                      <span class="block font-medium">{display.label.length > 0 ? display.label : '—'}</span>
+                      <span class="block font-medium"
+                        >{display.label.length > 0 ? display.label : '—'}</span
+                      >
                       <span class="block font-mono text-[11px] text-muted-foreground"
                         >{display.endpoint}</span
                       >
                       {#if display.identityFileHint !== null}
                         <span
                           class="block font-mono text-[11px] break-all text-muted-foreground"
-                          data-testid={`ssh-import-hint-${index}`}
-                          >{display.identityFileHint}</span
+                          data-testid={`ssh-import-hint-${index}`}>{display.identityFileHint}</span
                         >
                       {/if}
                     </span>

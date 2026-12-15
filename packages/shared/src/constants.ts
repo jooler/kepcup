@@ -502,6 +502,22 @@ export const MEMORY_CONSOLIDATION_BATCH = 50;
 export const WORKDIR_CONTEXT_MAX_ENTRIES = 200;
 /** Max recent workdirs shown in the selector. */
 export const WORKDIRS_RECENT_LIMIT = 10;
+/** Max changed-file entries returned by `git.status` (Bot detail Git tab). */
+export const GIT_STATUS_MAX_FILES = 500;
+/** Max unified-diff bytes returned by `git.diff` / `git.commitDiff` (Bot detail Git diff view). */
+export const GIT_DIFF_MAX_BYTES = 512 * 1024;
+/** Graph page size range for `git.log` (VS Code Source Control Graph parity). */
+export const GIT_LOG_DEFAULT_LIMIT = 50;
+export const GIT_LOG_MAX_LIMIT = 200;
+export const GIT_LOG_MAX_SKIP = 10_000;
+/** Max commit file entries returned by `git.commitFiles`. */
+export const GIT_COMMIT_FILES_MAX = 500;
+/** Max paths accepted by one git stage/unstage/discard call. */
+export const GIT_MUTATION_MAX_PATHS = 500;
+/** Max commit message length (chars) accepted by `git.commit`. */
+export const GIT_COMMIT_MESSAGE_MAX_CHARS = 10_000;
+/** Max commit message bytes kept on one graph item. */
+export const GIT_COMMIT_MESSAGE_MAX_BYTES = 8 * 1024;
 
 // --- Bot Home (D154, docs/design/67-bot-home.md) ---------------------------------
 

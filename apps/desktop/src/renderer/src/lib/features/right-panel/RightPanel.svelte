@@ -1,9 +1,19 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
-  import { X, Monitor, Pencil, Info, Blocks, ListTodo, StickyNote, Folder } from '@lucide/svelte';
-  import type { BotProfile } from '@kepcup/shared';
+  import {
+    X,
+    Monitor,
+    Pencil,
+    Info,
+    Blocks,
+    ListTodo,
+    StickyNote,
+    GitBranch,
+  } from '@lucide/svelte';
+  import type { BotProfile, GitStatusResult } from '@kepcup/shared';
   import { t, errorText, type MessageKey } from '$lib/i18n';
+  import { connections } from '$lib/rpc/connections.svelte';
   import { motionMs, MOTION } from '$lib/motion';
   import { toast } from 'svelte-sonner';
   import { shell } from '$lib/stores/shell.svelte';
@@ -32,8 +42,8 @@
   import BotMenu from './BotMenu.svelte';
   import BotWidgetsTab from './BotWidgetsTab.svelte';
   import BotTasksPanel from './BotTasksPanel.svelte';
+  import BotGitTab from './BotGitTab.svelte';
   import NotesTab from './NotesTab.svelte';
-  import BotHomeTab from './BotHomeTab.svelte';
   import MemberContactPanel from './MemberContactPanel.svelte';
   import DetailHeader from './DetailHeader.svelte';
   import { botTasks } from './bot-tasks.svelte';
@@ -68,8 +78,8 @@
   import { deepEqual, isEngineOnlyChange, reconcileBotDraft } from './bot-draft';
   import { nextFrame, revealSettingsAnchor } from '$lib/features/settings/anchor-scroll';
   import {
-    loadPanelTab,
     panelTabAvailable,
+    restorePanelTab,
     savePanelTab,
     type PanelTab,
   } from './panel-tab-persist';
@@ -113,12 +123,11 @@
     void botTasks.load(current.id);
   });
 
-
   let draft = $state<BotProfile | null>(null);
   /**
-   * D116 三 tab（docs/design/56 §2）+ 便签 + 文件夹：头部资料卡下切换 详情（默认，
-   * 原二级菜单）/ 组件（卡片直运行）/ 任务（每 Bot 任务列表）/ 便签（仅私聊）/
-   * 文件夹（D154 Bot Home，Bot 级资产）。
+   * D116 三 tab（docs/design/56 §2）+ 便签：头部资料卡下切换 详情（默认，
+   * 原二级菜单）/ 组件（卡片直运行）/ 任务（每 Bot 任务列表）/ Git（工作目录是
+   * git 仓库时）/ 便签（仅私聊）。
    * tab 条手写（不用 components/ui/tabs——bits-ui 输出 data-state 而样式变体
    * 在 data-active 上）。
    *
@@ -126,13 +135,63 @@
    * panel-tab-persist.ts）；应用重启 / 面板重新挂载 / 切回对话都走同一条恢复。
    */
   const conversationId = $derived(conversation?.id ?? null);
-  /** 该对话上次停留的 tab；没有记录或便签已不适用时回退详情。 */
+  const workdirId = $derived(conversation?.workdirId ?? null);
+  /**
+   * Git tab 是否可用：工作目录绑定存在且是 git 仓库时动态加入 tabs（见下方
+   * probe）。探测未完成 / 非仓库都不显示；探测到非仓库后若当前停在 git 则
+   * 退回详情。
+   */
+  let gitRepoAvailable = $state(false);
+  let gitRepoChecked = $state(false);
+  let gitProbeSeq = 0;
+  $effect(() => {
+    const id = conversationId;
+    const dirId = workdirId;
+    const source = chat.currentSource;
+    gitRepoAvailable = false;
+    gitRepoChecked = false;
+    if (id === null || dirId === null) {
+      gitProbeSeq += 1;
+      gitRepoChecked = true;
+      return;
+    }
+    const connection = connections.get(source);
+    let disposed = false;
+    const probe = (): void => {
+      const seq = ++gitProbeSeq;
+      void connection
+        .call('git.status', { conversationId: id })
+        .then((result) => {
+          if (disposed || seq !== gitProbeSeq) return;
+          gitRepoAvailable = (result as GitStatusResult).isRepo === true;
+          gitRepoChecked = true;
+        })
+        .catch(() => {
+          if (disposed || seq !== gitProbeSeq) return;
+          gitRepoAvailable = false;
+          gitRepoChecked = true;
+        });
+    };
+    probe();
+    // Re-probe when the bound workdir changes on disk (e.g. `git init` /
+    // directory refresh) or when the window regains focus; background probes
+    // update availability without resetting the current tab first.
+    const offWorkdir = connection.onEvent('workdir.updated', (payload) => {
+      const changed = (payload as { workdir?: { id?: string } }).workdir;
+      if (changed?.id === dirId) probe();
+    });
+    const onFocus = (): void => probe();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      disposed = true;
+      gitProbeSeq += 1;
+      offWorkdir();
+      window.removeEventListener('focus', onFocus);
+    };
+  });
+  /** 该对话上次停留的 tab；没有记录、已不适用或为已移除的旧 tab 时为详情。 */
   function storedTab(id: string | null, type: string | null): PanelTab {
-    if (id === null) return 'detail';
-    const stored = loadPanelTab(globalThis.localStorage ?? null, id);
-    // 便签只在私聊提供：其它对话即使记住过便签也退回详情。
-    if (stored === 'notes' && type !== 'direct') return 'detail';
-    return stored ?? 'detail';
+    return restorePanelTab(globalThis.localStorage ?? null, id, type);
   }
   // 初始值只取一次（untrack）：挂载时的对话决定第一眼的 tab，之后的对话
   // 切换由下面的 effect 接续。
@@ -157,13 +216,13 @@
     | { kind: 'watches' };
   let detail = $state<PanelDetail | null>(null);
   let workdirSelector = $state<WorkdirSelector | null>(null);
-  /** tab 条的固定顺序（详情 / 组件 / 任务 / 便签 / 文件夹）与图标。 */
+  /** tab 条的固定顺序（详情 / 组件 / 任务 / Git / 便签）与图标。 */
   const PANEL_TABS: Array<{ id: PanelTab; icon: typeof Info }> = [
     { id: 'detail', icon: Info },
     { id: 'widgets', icon: Blocks },
     { id: 'tasks', icon: ListTodo },
+    { id: 'git', icon: GitBranch },
     { id: 'notes', icon: StickyNote },
-    { id: 'files', icon: Folder },
   ];
 
   /** 详情标题的文案键（返回头 + 深链共用）。 */
@@ -177,23 +236,35 @@
     watches: 'watches.title',
   };
 
-  /** 详情 tab 的三个文案键（tab 条）。 */
+  /** 各 tab 的文案键（tab 条）。 */
   const TAB_LABEL_KEYS: Record<PanelTab, MessageKey> = {
     detail: 'rightPanel.tabDetail',
     widgets: 'rightPanel.tabWidgets',
     tasks: 'rightPanel.tabTasks',
+    git: 'rightPanel.tabGit',
     notes: 'rightPanel.tabNotes',
-    files: 'rightPanel.tabFiles',
   };
 
-  /** 便签目前只在 Bot 与用户的私聊里提供入口（项目组 / Bot 间对话不显示）。 */
+  /**
+   * 便签目前只在 Bot 与用户的私聊里提供入口（项目组 / Bot 间对话不显示）；
+   * Git tab 只在工作目录是 git 仓库时加入。
+   */
   const panelTabs = $derived(
-    PANEL_TABS.filter((entry) => panelTabAvailable(entry.id, conversation?.type ?? null)),
+    PANEL_TABS.filter(
+      (entry) =>
+        panelTabAvailable(entry.id, conversation?.type ?? null) &&
+        (entry.id !== 'git' || gitRepoAvailable),
+    ),
   );
 
   // 切到不支持便签的对话时，正在看的便签 tab 退回详情。
   $effect(() => {
     if (tab === 'notes' && conversation?.type !== 'direct') tab = 'detail';
+  });
+
+  // 工作目录不是 git 仓库（或探测失败 / 绑定被移除）时，正在看的 git tab 退回详情。
+  $effect(() => {
+    if (tab === 'git' && gitRepoChecked && !gitRepoAvailable) tab = 'detail';
   });
 
   // 每个对话记住自己上次打开的 tab：切对话先按新对话的记录恢复（应用重启 /
@@ -339,7 +410,9 @@
   $effect(() => {
     const teamSource = teamContext.active
       ? 'local'
-      : (chat.currentSource !== 'local' ? chat.currentSource : null);
+      : chat.currentSource !== 'local'
+        ? chat.currentSource
+        : null;
     const botId = bot?.id ?? null;
     if (teamSource !== null && botId !== null) void loadTeamBots(teamSource);
   });
@@ -473,10 +546,7 @@
         savedProfile = $state.snapshot(profile) as BotProfile;
       } catch (error) {
         toast.error(
-          errorText(
-            (error as { code?: string } | undefined)?.code,
-            t('teamBot.editSaveFailed'),
-          ),
+          errorText((error as { code?: string } | undefined)?.code, t('teamBot.editSaveFailed')),
         );
       }
       return;
@@ -650,7 +720,9 @@
       chat.close();
     } catch (error) {
       // 服务端拒绝（PROJECT_LEAD_REQUIRED / FORBIDDEN / 断线）显式呈现。
-      toast.error(errorText((error as { code?: string } | undefined)?.code, t('teamBot.deleteFailed')));
+      toast.error(
+        errorText((error as { code?: string } | undefined)?.code, t('teamBot.deleteFailed')),
+      );
     } finally {
       removing = false;
     }
@@ -836,9 +908,9 @@
         <AvatarPicker bind:open={pickerOpen} {bot} updateProfile={persistProfile} />
       </div>
 
-      <!-- 详情 / 组件 / 任务（D116）+ 便签（仅私聊）+ 文件夹（D154）。横向居中 +
+      <!-- 详情 / 组件 / 任务（D116）+ 便签（仅私聊）+ Git。横向居中 +
            图标；手写 pill 条（components/ui/tabs 的 bits-ui data-state 与样式变体
-           不匹配，见 ProjectTabs 注释）。外层横向滚动：右栏可窄到 20%，五个 tab
+           不匹配，见 ProjectTabs 注释）。外层横向滚动：右栏可窄到 20%，tab
            放不下时不换行、不裁掉首尾（内层 w-max + mx-auto 让放得下时仍居中）。 -->
       <div class="shrink-0 overflow-x-auto px-4 pb-2">
         <div
@@ -887,6 +959,25 @@
         <div class="flex min-h-0 flex-1 flex-col p-4">
           <BotTasksPanel botId={bot.id} />
         </div>
+      {:else if tab === 'git' && gitRepoAvailable && conversation}
+        <!-- Git tab：工作目录是 git 仓库时动态出现；高保真 VS Code 源代码管理
+             面板（Changes + Graph），点文件条目在主区打开全屏 diff 详情页。
+             面板贴边渲染（无 p-4）：22px 紧凑行高与 VS Code 列表观感一致。 -->
+        <div class="flex min-h-0 flex-1 flex-col">
+          {#key `${chat.currentSource}:${conversation.id}:${conversation.workdirId ?? ''}`}
+            <BotGitTab
+              conversationId={conversation.id}
+              workdirId={conversation.workdirId ?? null}
+              source={chat.currentSource}
+              readOnly={teamConversation || conversation.readOnly}
+              {teamConversation}
+              onAvailabilityChange={(available) => {
+                gitRepoAvailable = available;
+                gitRepoChecked = true;
+              }}
+            />
+          {/key}
+        </div>
       {:else if tab === 'notes' && conversation?.type === 'direct'}
         <!-- 便签 tab：仅私聊提供；纯用户数据，不进入 Bot 上下文。按对话重建：切对话
              时旧实例先 flush 未落库的编辑，新对话从空列表加载（不残留上一对话的条目）。 -->
@@ -901,14 +992,6 @@
         <!-- 组件 tab（D117）：卡片直运行 + 「…」菜单 + 详情下钻。 -->
         <div class="flex min-h-0 flex-1 flex-col p-4">
           <BotWidgetsTab botId={bot.id} conversationId={conversation?.id} />
-        </div>
-      {:else if tab === 'files'}
-        <!-- 文件夹 tab（D154）：Bot 级资产，不依赖对话类型。按 Bot id 重建：
-             切 Bot 时路径 / 摘要 / 条目从新 Bot 的 home 重新加载，不残留上一个。 -->
-        <div class="flex min-h-0 flex-1 flex-col p-4">
-          {#key bot.id}
-            <BotHomeTab botId={bot.id} />
-          {/key}
         </div>
       {:else}
         <!-- 详情 tab：统一二级菜单 / 下钻详情（默认）。 -->
@@ -934,7 +1017,7 @@
                 conversationId={conversation?.id}
                 workdirId={conversation?.workdirId ?? null}
                 workdirDisabled={conversation?.readOnly}
-                teamConversation={teamConversation}
+                {teamConversation}
                 teamWorkdir={teamWorkdirRow}
                 onOpenTeamWorkdir={openTeamWorkdir}
                 deletable={removeAction.kind !== 'hidden'}

@@ -102,6 +102,9 @@ jobs:
         run: node scripts/prune-lockfile-importers.mjs
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+        env:
+          # macOS runner 上 electron-vite 渲染进程构建会在约 2GB 堆上限 OOM。
+          NODE_OPTIONS: --max-old-space-size=8192
       # End-to-end tests from P01 (docs/dev/05-testing.md, CI matrix).
       # Headless Electron on Linux runs inside xvfb; sandbox-dependent specs
       # (mcp-apps cards, sandbox, wiki 抓取) additionally need bwrap/socat + the

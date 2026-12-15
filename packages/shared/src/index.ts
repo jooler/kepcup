@@ -57,6 +57,7 @@ export * from './domain/plugin-index.js';
 export * from './domain/handover.js';
 export * from './domain/stickies.js';
 export * from './domain/conversation-notes.js';
+export * from './domain/git.js';
 export * from './domain/sidebar.js';
 export * from './domain/agent-status.js';
 export * from './domain/share.js';

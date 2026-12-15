@@ -143,6 +143,17 @@ export const sshHostProbeKeySchema = z.strictObject({
 });
 export type SshHostProbeKey = z.infer<typeof sshHostProbeKeySchema>;
 
+/**
+ * 失败发生在跳板链上的哪一跳（D152 审查修正）。最终主机的测试面板不能把
+ * 跳板的 presented key 当作最终主机的密钥展示，也不能提供最终主机的信任 / 替换
+ * 入口——用户必须回到该跳板主机自己的行上重新测试并确认。
+ */
+export const sshHostTestFailedHopSchema = z.strictObject({
+  hostId: sshHostIdSchema,
+  label: z.string().max(100),
+});
+export type SshHostTestFailedHop = z.infer<typeof sshHostTestFailedHopSchema>;
+
 // --- host RPC ----------------------------------------------------------------
 
 export const sshHostsListOutputSchema = z.strictObject({
@@ -169,6 +180,8 @@ export const sshHostTestOutputSchema = z.strictObject({
       presented: z.array(sshHostProbeKeySchema),
     })
     .optional(),
+  /** 失败源是跳板链上的某一跳时出现；此时不得为最终主机提供信任 / 替换。 */
+  failedHop: sshHostTestFailedHopSchema.optional(),
   errorCode: sshErrorCodeSchema.optional(),
 });
 export type SshHostTestOutput = z.infer<typeof sshHostTestOutputSchema>;

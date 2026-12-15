@@ -191,6 +191,11 @@ export interface LifecycleDeps {
   ssh?:
     | {
         prepareBotDeletion(botId: string): Promise<void>;
+        /**
+         * D152 审查修正：Bot 被移出项目会话时，撤销该 (Bot, 会话) 的 SSH 会话级
+         * 授权、取消待决 ssh 卡并发撤销事件（与 projects.plugins.set 移除叠加一致）。
+         */
+        removeProjectMember?(botId: string, conversationId: string): Promise<void>;
       }
     | undefined;
   /**
@@ -684,6 +689,11 @@ export class LifecycleService {
       'git remote grant project-removal cascade failed',
       { botId, conversationId },
       async () => this.deps.gitRemoteGrants?.revokeForBotInConversation(botId, conversationId),
+    );
+    // D152：SSH 会话级 grant / 待决卡 / 在途任务同样随成员移除撤销（在 approvals 的
+    // bot_id 置空之前调用，才能按 (bot, conversation) 匹配到待决 ssh 卡）。
+    await this.#cascade('ssh project-removal cascade failed', { botId, conversationId }, async () =>
+      this.deps.ssh?.removeProjectMember?.(botId, conversationId),
     );
     await this.deps.mainDb
       .prepare('update approvals set bot_id = null where bot_id = ? and conversation_id = ?')

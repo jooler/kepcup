@@ -54,8 +54,14 @@ const VIEWER_LEFT_GRACE_MS = 5_000;
  * 在窗口内，不用回桌面重新准备。窗口结束仍无人用即断开，不空转。导出供测试钉策略。
  */
 export const RELAY_IDLE_LINGER_MS = 2 * 60 * 1000;
-/** 仅本机可调的方法（测试缝）：不暴露给任何远程端点（hub 端点与会话端点共用）。 */
-export const LOCAL_ONLY_METHODS = new Set(['remote.testInjectPairing']);
+/** 仅本机可调的方法（测试缝 + 宿主仓库写操作）：不暴露给任何远程端点（hub 端点与会话端点共用）。 */
+export const LOCAL_ONLY_METHODS = new Set([
+  'remote.testInjectPairing',
+  'git.stage',
+  'git.unstage',
+  'git.discard',
+  'git.commit',
+]);
 
 interface Endpoint {
   deviceId: string;

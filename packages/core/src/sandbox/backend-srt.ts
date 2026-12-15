@@ -130,19 +130,63 @@ const CHILD_ENV_ALLOWLIST = [
 
 /**
  * srt 0.0.78's seatbelt profile allows a fixed `sysctl-read` list and has no
- * hook to extend it. macOS 26 libsystem reads `kern.iosupportversion` during
+ * hook to extend it. macOS 26 libsystem reads `kern.iossupportversion` during
  * process start (bash, sleep, python); the denial is the same class as the
  * `kern.osproductversion` entry already on that list — a read-only OS
- * compatibility string, not a secret. Insert it into the generated profile.
- * Linux bwrap commands do not contain the anchor and are returned unchanged.
- * A future srt that already lists the name is left alone.
+ * compatibility string, not a secret. macOS also queries `system-info
+ * vfs.disk-space` (statfs / df / node / git) and the profile allows no
+ * `system-info` operation at all, so every command logs a harmless denial.
+ * Insert both read-only rules into the generated profile. Linux bwrap
+ * commands do not contain the anchors and are returned unchanged. A future
+ * srt that already lists them is left alone.
  */
 export function allowMacosStartupSysctls(wrapped: string): string {
-  const extra = '(sysctl-name "kern.iosupportversion")';
-  if (wrapped.includes(extra)) return wrapped;
-  const anchor = '(sysctl-name "kern.osproductversion")';
-  if (!wrapped.includes(anchor)) return wrapped;
-  return wrapped.replace(anchor, `${anchor}\n  ${extra}`);
+  // Patch only the profile argument between `sandbox-exec -p` and the shell
+  // invocation; the wrapped string also contains the user's command, whose
+  // text must never be mistaken for the profile or modified.
+  const marker = '/usr/bin/sandbox-exec -p ';
+  const markerAt = wrapped.indexOf(marker);
+  if (markerAt < 0) return wrapped;
+  const quoteStart = markerAt + marker.length;
+  if (wrapped[quoteStart] !== "'") return wrapped;
+  let cursor = quoteStart + 1;
+  let profile = '';
+  while (cursor < wrapped.length) {
+    if (wrapped[cursor] === "'") {
+      if (wrapped.startsWith(`'"'"'`, cursor)) {
+        profile += "'";
+        cursor += 5;
+        continue;
+      }
+      break;
+    }
+    profile += wrapped[cursor]!;
+    cursor += 1;
+  }
+  if (cursor >= wrapped.length) return wrapped;
+  const after = wrapped.slice(cursor + 1);
+  // A real srt wrapper continues with `<shell> -c <command>` and carries the
+  // srt profile header; Linux bwrap wrappers do not contain this marker.
+  if (!/^ \S+ -c /.test(after) || !profile.startsWith('(version 1)')) return wrapped;
+  let patched = profile;
+  const sysctlRule = '(sysctl-name "kern.iossupportversion")';
+  if (!patched.includes(sysctlRule)) {
+    const anchor = '(sysctl-name "kern.osproductversion")';
+    if (patched.includes(anchor)) {
+      patched = patched.replace(anchor, `${anchor}\n  ${sysctlRule}`);
+    }
+  }
+  if (!patched.includes('(info-type "vfs.disk-space")')) {
+    const anchor = '(allow distributed-notification-post)';
+    if (patched.includes(anchor)) {
+      patched = patched.replace(
+        anchor,
+        `(allow system-info (info-type "vfs.disk-space"))\n${anchor}`,
+      );
+    }
+  }
+  if (patched === profile) return wrapped;
+  return `${wrapped.slice(0, quoteStart)}'${patched.replace(/'/g, `'"'"'`)}'${after}`;
 }
 
 /** Builds the child process environment from the allowlist plus `policy` env. */

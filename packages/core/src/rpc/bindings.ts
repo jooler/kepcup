@@ -223,6 +223,24 @@ import {
   workdirsRevertOutputSchema,
   workdirsRevokeLeaseInputSchema,
   workdirsRevokeLeaseOutputSchema,
+  gitStatusInputSchema,
+  gitStatusOutputSchema,
+  gitDiffInputSchema,
+  gitDiffOutputSchema,
+  gitLogInputSchema,
+  gitLogOutputSchema,
+  gitCommitFilesInputSchema,
+  gitCommitFilesOutputSchema,
+  gitCommitDiffInputSchema,
+  gitCommitDiffOutputSchema,
+  gitStageInputSchema,
+  gitStageOutputSchema,
+  gitUnstageInputSchema,
+  gitUnstageOutputSchema,
+  gitDiscardInputSchema,
+  gitDiscardOutputSchema,
+  gitCommitInputSchema,
+  gitCommitOutputSchema,
   environmentListOutputSchema,
   environmentInstallIdInputSchema,
   environmentReinstallOutputSchema,
@@ -2188,6 +2206,55 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       workdirsRevokeLeaseOutputSchema,
       async (input) => ({
         revoked: await services.workdirRuntime!.revokeLease(input.conversationId),
+      }),
+    ),
+    'git.status': method(gitStatusInputSchema, gitStatusOutputSchema, async (input) =>
+      services.workdirRuntime!.gitStatus(input.conversationId),
+    ),
+    'git.diff': method(gitDiffInputSchema, gitDiffOutputSchema, async (input) =>
+      services.workdirRuntime!.gitDiff(input.conversationId, {
+        path: input.path,
+        staged: input.staged,
+        ...(input.originalPath !== undefined ? { originalPath: input.originalPath } : {}),
+      }),
+    ),
+    'git.log': method(gitLogInputSchema, gitLogOutputSchema, async (input) =>
+      services.workdirRuntime!.gitLog(input.conversationId, {
+        limit: input.limit,
+        skip: input.skip,
+        filter: input.filter,
+      }),
+    ),
+    'git.commitFiles': method(
+      gitCommitFilesInputSchema,
+      gitCommitFilesOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitCommitFiles(input.conversationId, {
+          commit: input.commit,
+          ...(input.parent !== undefined ? { parent: input.parent } : {}),
+        }),
+    ),
+    'git.commitDiff': method(gitCommitDiffInputSchema, gitCommitDiffOutputSchema, async (input) =>
+      services.workdirRuntime!.gitCommitDiff(input.conversationId, {
+        commit: input.commit,
+        ...(input.parent !== undefined ? { parent: input.parent } : {}),
+        path: input.path,
+        ...(input.originalPath !== undefined ? { originalPath: input.originalPath } : {}),
+      }),
+    ),
+    'git.stage': method(gitStageInputSchema, gitStageOutputSchema, async (input) =>
+      services.workdirRuntime!.gitStage(input.conversationId, input.paths),
+    ),
+    'git.unstage': method(gitUnstageInputSchema, gitUnstageOutputSchema, async (input) =>
+      services.workdirRuntime!.gitUnstage(input.conversationId, input.files),
+    ),
+    'git.discard': method(gitDiscardInputSchema, gitDiscardOutputSchema, async (input) =>
+      services.workdirRuntime!.gitDiscard(input.conversationId, input.paths),
+    ),
+    'git.commit': method(gitCommitInputSchema, gitCommitOutputSchema, async (input) =>
+      services.workdirRuntime!.gitCommit(input.conversationId, {
+        message: input.message,
+        stageAll: input.stageAll,
       }),
     ),
 

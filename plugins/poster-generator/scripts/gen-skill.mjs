@@ -4,17 +4,26 @@
  *
  *   node scripts/gen-skill.mjs          # write
  *   node scripts/gen-skill.mjs --check  # verify tracked files are current
+ *
+ * Progressive disclosure only applies to the 10 style direction cards. Every
+ * mandatory piece (design guide, size budgets, DSL, review checks, fonts) is
+ * inlined into SKILL.md so the Bot reads it as the task prompt and only fetches
+ * the direction card(s) it needs. Direction docs stay independent and may be
+ * read one or several at a time.
  */
-import { mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CORE_SECTIONS, GUIDE_META } from '../src/guidance/sections.js';
-import { GUIDE_SECTIONS } from '../src/guidance/index.js';
-import { sizeIndexMarkdown } from '../src/guidance/sizes.js';
-import { fontIndexMarkdown } from '../src/guidance/fonts.js';
-import { dslGuide } from '../src/guidance/dsl.js';
-import { REVIEW_GUIDE } from '../src/guidance/review.js';
-import { DIRECTIONS, directionIndexMarkdown, directionMarkdown } from '../src/guidance/directions.js';
+import { DIRECTION_GUIDES, universalGuidanceMarkdown } from '../src/guidance/index.js';
+import { BUILTIN_FONTS, fontTableMarkdown } from '../src/guidance/fonts.js';
+import { DIRECTIONS, directionMarkdown } from '../src/guidance/directions.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
@@ -22,50 +31,28 @@ const skillDir = path.join(root, 'skills', 'poster-design');
 const refsDir = path.join(skillDir, 'references');
 const check = process.argv.includes('--check');
 
-const coreFiles = {
-  judgment: '00-judgment.md',
-  layout: '01-layout.md',
-  typography: '02-typography.md',
-  color: '03-color.md',
-  graphics: '04-graphics.md',
-  copy: '05-copy.md',
-  'anti-patterns': '06-anti-patterns.md',
-  'self-check': '07-self-check.md',
-};
-
 const files = new Map();
-for (const section of CORE_SECTIONS) {
-  const body = section.body.replace(/^###\s+\d+\.\s+.*\n/, '');
-  files.set(
-    `references/${coreFiles[section.id]}`,
-    `# ${section.title}\n\n> 摘要：${section.summary}\n\n${body}\n`,
-  );
-}
-files.set('references/08-size.md', `${sizeIndexMarkdown()}\n`);
-files.set('references/09-fonts.md', `${fontIndexMarkdown()}\n`);
-files.set('references/10-dsl.md', `${dslGuide()}\n`);
-files.set('references/11-review.md', `${REVIEW_GUIDE}\n`);
-files.set('references/directions.md', `${directionIndexMarkdown()}\n`);
 for (const direction of DIRECTIONS) {
-  files.set(`references/directions/${direction.id}.md`, `${directionMarkdown(direction.id)}\n`);
+  const doc = DIRECTION_GUIDES.find((entry) => entry.id === direction.id);
+  if (doc === undefined) throw new Error(`缺少方向文档定义：${direction.id}`);
+  files.set(doc.file, `${directionMarkdown(direction.id)}\n`);
 }
 
-const indexRows = GUIDE_SECTIONS.map((s) => {
-  const file =
-    coreFiles[s.id] ??
-    ({ size: '08-size.md', fonts: '09-fonts.md', dsl: '10-dsl.md', review: '11-review.md', directions: 'directions.md' })[s.id] ??
-    '';
-  return `| \`${s.id}\` | ${s.title} | ${s.summary} | ${s.readWhen} | \`references/${file}\` |`;
-}).join('\n');
+const directionRows = DIRECTION_GUIDES.map(
+  (d) =>
+    `| \`${d.id}\` | ${d.title} | ${d.summary} | ${d.readWhen} | \`${d.file}\` |`,
+).join('\n');
 
 files.set(
   'SKILL.md',
   `---
 name: poster-design
-description: 生成封面 / 海报 / 社交媒体配图（公众号头图、视频封面、小红书配图、活动海报、文章封面等）。当用户要求做封面/海报/配图，或任务、文章、视频、活动需要一张封面图时使用；按主题、文案、风格与尺寸写 HTML，用应用内置浏览器渲染成 PNG，保存到 Bot Home。
+description: 生成封面 / 海报 / 社交媒体配图（公众号头图、视频封面、小红书配图、活动海报、文章封面等）。当用户要求做封面/海报/配图，或任务、文章、视频、活动需要一张封面图时使用；内置 23 款字体与 10 个风格方向索引（决定方向后按需读对应方向卡），按主题、文案、风格与尺寸写 HTML，用应用内置浏览器渲染成 PNG，保存到 Bot Home。
 ---
 
 # 海报设计（封面 / 海报 / 配图）
+
+> 本提示词已内联任务必读的全部通用指导（设计判断、版式、排版、颜色、图形、文案、反套路、自检、尺寸预算、DSL、渲染前检查）与 23 款字体目录。**只有风格方向卡按需读**：需要时读对应的一张或多张方向卡；方向卡彼此独立，不整合。
 
 ## 优先级（先读，冲突时按这个顺序）
 
@@ -97,42 +84,36 @@ description: 生成封面 / 海报 / 社交媒体配图（公众号头图、视�
    - 方形 / 朋友圈 1080×1080（\`square-1080\`）
    - 视频封面 / B 站 1920×1080（\`video-cover\`）
    - 文章封面 / 横版 4:3 1200×900（\`classic-4-3\`）
-2. **调 \`poster_brief\`**：它按主题 / 风格 / 用途确定性地发一个方向卡，并返回尺寸预算、字体目录、输出规范与指导索引。不要跳过它自己猜方向。
-3. **按需读指导**（渐进披露，不要一次全读）：写 HTML 前至少读 \`dsl\`；建议读 \`layout\`、\`typography\`、\`color\`、\`review\`；换方向时读 \`directions\` 或 \`poster_guide({direction:"<id>"})\`。可以用 \`poster_guide({sections:[...]})\`，也可以直接读本技能目录下的 references 文件（见下表）。
+2. **调 \`poster_brief\`（传 \`bot_home\`）**：它按主题 / 风格 / 用途确定性地给出一个建议方向（名称 + 摘要 + 方向卡读法），并返回本次用户意图、环境信息（保存位置、渲染桥、字体包、最近保存）与当前时间；不重复通用指导、字体目录、DSL、检查与方向索引（这些已在本提示词中）。不要跳过它自己猜方向。
+3. **按需读风格方向卡**：通用指导、DSL、检查、字体与方向索引已全部内联在本提示词，不需要另读；需要某个方向时读对应方向卡（可按需一次读一张或多张）：\`poster_guide({direction:"<id>"})\`、\`poster_guide({sections:["id1","id2"]})\` 或直接读 \`references/directions/<id>.md\`。只读当前需要的方向卡，不要无目的把 10 张全读。
 4. **写完整 HTML**：\`<html data-doc-version="1">\` + 恰好一个 \`.pg-stage\`；元素 ≤30、文档 ≤64KB、无图片、只用白名单字体、样式全部内联。
-5. **调 \`render_poster\`**（传完整 HTML，或先写到 Bot Home 再传 \`html_path\`），并传 \`bot_home\`（系统提示 \`<bot_home>\` 里的 path）。插件用**应用内置 Electron 浏览器**出图，保存 PNG 与自带字体的 HTML；对比度 / 安全区 warning 由用户视觉验收，结构错误按清单修正。
+5. **调 \`render_poster\`**（传完整 HTML，或先写到 Bot Home 再传 \`html_path\`），并传 \`bot_home\`（系统提示 \`<bot_home>\` 里的 path）。插件用**应用内置 Electron 浏览器**出图，保存 PNG 与自带字体的 HTML（\`<bot_home>/generator/plugins/poster-generator\`）；\`scale\` 默认 1x，只有用户明确要求高清 / 2x 时才传 2 或 3；对比度 / 安全区 warning 由用户视觉验收，结构错误按清单修正。
 6. **交付**：成功后把图片与保存路径告诉用户。后续可用 \`list_posters\` / \`get_poster\` 取回；保存的 HTML 可以继续改文案再渲染。
 
-## 指导索引（标题 + 摘要；详情按需读）
+${universalGuidanceMarkdown()}
 
-| id | 标题 | 摘要 | 何时读 | 文件 |
+## 内置字体白名单（${BUILTIN_FONTS.length} 款，不需要按需读；只能逐字使用下列族名与字重）
+
+${fontTableMarkdown()}
+
+## 风格方向文档（${DIRECTION_GUIDES.length} 个方向，每个方向一份独立文档；需要时读对应方向卡，可一次读一个或多个）
+
+| id | 风格 | 摘要 | 何时读 | 文件 |
 |---|---|---|---|---|
-${indexRows}
+${directionRows}
 
-方向卡：\`references/directions/<id>.md\`（editorial / swiss / dark-signal / literary / pop / festive / fresh / mono / data / zine）。
+读法：\`poster_guide({direction:"festive"})\` 读一张；\`poster_guide({sections:["editorial","festive"]})\` 一次读多张方向卡；也可以直接读 references 里对应文件。只读当前任务需要的方向卡，不要无目的把 10 张全读。
 
 ## 工具（随插件提供）
 
 | 工具 | 作用 |
 |---|---|
-| \`poster_context\` | Bot Home 输出目录、应用内置渲染桥、内置字体包、最近海报与指导索引 |
-| \`poster_brief\` | 本次生成简报：优先级、意图、方向卡、尺寸预算、字体目录、输出规范、指导索引 |
-| \`poster_guide\` | 按需读指导章节 / 方向卡 / 完整指南 |
+| \`poster_brief\` | 本次简报：用户意图、建议方向（名称+摘要+方向卡读法）、环境信息（保存位置/渲染桥/字体包/最近保存）与当前时间；不重复提示词里的通用指导/字体/DSL/索引 |
+| \`poster_guide\` | 读风格方向卡：\`direction\` 读一张，\`sections\` 可传一个或多个方向 id 一次读多张；无参数返回 10 个方向的标题 + 摘要索引 |
 | \`render_poster\` | 校验 + 应用内置浏览器渲染 PNG + 保存自带字体的 HTML（返回图片与路径） |
 | \`list_posters\` / \`get_poster\` | 列出 / 取回已保存海报 |
 
-不需要登录、账号、API Key 或浏览器配置：设计由**当前 Bot 的模型**完成；渲染用应用内置 Electron 浏览器，字体随插件内置，不访问 CDN。
-
-## 硬规则（设计目标；渲染时结构错误阻塞，对比度/安全区为 warning）
-
-- 不编造价格、日期、销量、奖项、评价、品牌 logo、门店地址；用户没给的事实不写。
-- 正文对比度 ≥4.5:1；大字（≥24px 或 ≥18.66px 且 ≥700）≥3:1。
-- 文字在安全区内（左右 / 上边距 ≥画布 4%），不被不透明元素遮挡。
-- 无图片素材：不要 \`<img>\`、外链图、data 图；视觉用字体、几何、真实数据、材质表达。
-- 元素 ≤30、文档 ≤64KB、字体只用白名单、单个文件完整 HTML。
-- 保存到 Bot Home：\`<bot_home>/generator/plugins/poster-generator\`；调用工具时传 \`bot_home\`。
-
-> 指导版本 v${GUIDE_META.version}（FULL ${GUIDE_META.chars} 字符）。这套指导移植自 poster_generator 的生成管线，见 NOTICE。
+不需要登录、账号、API Key 或浏览器配置：设计由**当前 Bot 的模型**完成（插件不直接调用模型；换模型请在 Bot 设置切换）；渲染用应用内置 Electron 浏览器（需要 KepCup ≥0.6.19 的桌面渲染桥，不依赖系统 Chrome；渲染桥不可用时确认桌面端正在运行并在升级后重启）；字体随插件内置（23 款 OFL），本地加载，不访问 CDN。
 `,
 );
 
@@ -144,6 +125,21 @@ for (const [rel, content] of files) {
 
 if (check) {
   let failed = 0;
+  const expectedFiles = new Set(files.keys());
+  if (existsSync(refsDir)) {
+    const walk = (relativeDir) => {
+      for (const entry of readdirSync(path.join(skillDir, relativeDir), { withFileTypes: true })) {
+        const rel = relativeDir === '' ? entry.name : `${relativeDir}/${entry.name}`;
+        if (entry.isDirectory()) {
+          walk(rel);
+        } else if (!expectedFiles.has(rel)) {
+          console.error(`unexpected ${path.join('skills/poster-design', rel)}`);
+          failed++;
+        }
+      }
+    };
+    walk('references');
+  }
   for (const [rel, expected] of files) {
     const absolute = path.join(skillDir, rel);
     if (!existsSync(absolute)) {

@@ -27,7 +27,7 @@
     "@napi-rs/keyring": "2.1.0",
     "acorn": "8.18.0",
     "bash-parser": "0.5.0",
-    "better-sqlite3-multiple-ciphers": "13.0.3",
+    "better-sqlite3-multiple-ciphers": "13.2.0",
     "birpc": "4.2.0",
     "cron-parser": "5.4.0",
     "es-git": "0.6.0",

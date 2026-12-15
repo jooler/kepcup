@@ -40,6 +40,21 @@ test('buildRenderHtml uses bundled local fonts and no CDN', async () => {
   assert.match(html, /html,body\{margin:0/);
 });
 
+test('inherited font-family loads the child font-weight face', async () => {
+  const inherited = `<!doctype html><html data-doc-version="1"><head><meta charset="utf-8"><title>t</title>
+<link rel="stylesheet" href="/fonts/css?ids=noto-sans-sc"></head><body>
+<div class="pg-stage" data-stage data-width="1080" data-height="1440" style="position:relative;width:1080px;height:1440px;overflow:hidden;background:#222222;font-family:'Noto Sans SC';font-weight:400">
+<div data-el-id="t1" data-el-type="text" data-name="标题" style="position:absolute;left:100px;top:200px;width:800px;color:#ffffff;font-weight:700;font-size:80px">标题</div>
+</div></body></html>`;
+  const { html, fontIds } = await buildRenderHtml(inherited);
+  assert.deepEqual(fontIds, ['noto-sans-sc']);
+  assert.match(html, /font-weight:\s*700;/);
+  assert.match(html, /noto-sans-sc\/[^)]*-700-normal\.woff2/);
+  const saved = await buildSavedHtml(inherited);
+  assert.match(saved.html, /font-weight:\s*700;/);
+  assert.ok(saved.embeddedBytes > 0);
+});
+
 test('saved HTML embeds the used font faces as data URLs', async () => {
   const saved = await buildSavedHtml(base);
   assert.deepEqual(saved.fontIds.sort(), ['noto-sans-sc', 'space-grotesk']);

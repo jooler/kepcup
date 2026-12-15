@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import ssh2 from 'ssh2';
 import type { PluginFieldValue } from '@kepcup/shared';
 
 import {
   assertSshHostCredential,
+  assertSshHostPrivateKeyUsable,
   normalizeSshHostInput,
   sshHostCleanupForChange,
   sshHostCredentialFieldOf,
   sshHostSecretSubmitted,
   sshHostSubmittedSecretsOf,
+  validateSshHostPrivateKeySubmission,
   type SshHostInput,
 } from '../../src/domain/ssh-hosts.js';
 
@@ -155,6 +158,76 @@ describe('ssh-host domain: conditional credentials', () => {
       assertSshHostCredential('password', values({ password: 'new' }), async () => null, [
         'password',
       ]),
+    ).resolves.toBeUndefined();
+  });
+
+  it('validates private key format and passphrase (SSH_KEY_INVALID, no key material in error)', async () => {
+    const unencrypted = ssh2.utils.generateKeyPairSync('ed25519').private;
+    const encrypted = ssh2.utils.generateKeyPairSync('ed25519', {
+      passphrase: 'right-passphrase',
+      cipher: 'aes256-gcm@openssh.com',
+      rounds: 16,
+    }).private;
+    expect(() => assertSshHostPrivateKeyUsable(unencrypted, null)).not.toThrow();
+    expect(() => assertSshHostPrivateKeyUsable(encrypted, 'right-passphrase')).not.toThrow();
+    for (const [key, passphrase] of [
+      ['not a key', null],
+      [encrypted, null],
+      [encrypted, 'wrong-passphrase'],
+    ] as const) {
+      let thrown: unknown;
+      try {
+        assertSshHostPrivateKeyUsable(key, passphrase);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toMatchObject({ code: 'SSH_KEY_INVALID' });
+      expect(String((thrown as Error).message)).not.toContain(key.slice(0, 24));
+    }
+
+    // 只校验本轮真的动过私钥材料的提交；证书编辑（只改 label）不读取旧 key。
+    let reads = 0;
+    const readUnencrypted = async (key: string) => {
+      reads += 1;
+      return key === 'private_key' ? unencrypted : null;
+    };
+    await validateSshHostPrivateKeySubmission(
+      'private_key',
+      { label: '改名' },
+      readUnencrypted,
+      [],
+    );
+    expect(reads).toBe(0);
+    await validateSshHostPrivateKeySubmission(
+      'private_key',
+      { private_key: unencrypted },
+      readUnencrypted,
+      [],
+    );
+    await expect(
+      validateSshHostPrivateKeySubmission(
+        'private_key',
+        { private_key: 'bad' },
+        readUnencrypted,
+        [],
+      ),
+    ).rejects.toMatchObject({ code: 'SSH_KEY_INVALID' });
+    const readEncrypted = async (key: string) => (key === 'private_key' ? encrypted : null);
+    await expect(
+      validateSshHostPrivateKeySubmission(
+        'private_key',
+        { passphrase: 'wrong' },
+        readEncrypted,
+        [],
+      ),
+    ).rejects.toMatchObject({ code: 'SSH_KEY_INVALID' });
+    await expect(
+      validateSshHostPrivateKeySubmission(
+        'private_key',
+        { passphrase: 'right-passphrase' },
+        readEncrypted,
+        [],
+      ),
     ).resolves.toBeUndefined();
   });
 

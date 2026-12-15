@@ -47,9 +47,17 @@ export type SshCommandFenceVerdict =
 
 /**
  * SSH 客户端 family：`ssh` / `scp` / `sftp`，以及包着 ssh 的 `sshpass` /
- * `autossh`（它们最终都会打开 SSH 连接）。直接运行即拒绝。
+ * `autossh` / `ssh-copy-id` / `ssh-keyscan`（它们最终都会打开 SSH 连接）。直接运行即拒绝。
  */
-const SSH_PROGRAMS: ReadonlySet<string> = new Set(['ssh', 'scp', 'sftp', 'sshpass', 'autossh']);
+const SSH_PROGRAMS: ReadonlySet<string> = new Set([
+  'ssh',
+  'scp',
+  'sftp',
+  'sshpass',
+  'autossh',
+  'ssh-copy-id',
+  'ssh-keyscan',
+]);
 const SHELLS: ReadonlySet<string> = new Set([
   'sh',
   'bash',
@@ -348,6 +356,9 @@ export function sshFenceDeniedMessage(verdict: { program: string; reason: string
   if (verdict.program === 'path') {
     return 'SSH 运维围栏：Bot 不能通过命令访问 ~/.ssh（SSH 密钥目录）。连接主机请使用 ssh_exec 工具（经宿主连接已授权主机）。';
   }
+  if (verdict.program === 'git') {
+    return `SSH 运维围栏：Bot 不能通过 git 使用 SSH 传输（${verdict.reason}）。远程执行请使用 ssh_exec 工具（经宿主连接已授权主机）。`;
+  }
   return `SSH 运维围栏：Bot 不能直接运行 ${verdict.program}（${verdict.reason}）。远程执行请使用 ssh_exec 工具（经宿主连接已授权主机）。`;
 }
 
@@ -447,6 +458,10 @@ function fenceWords(
     if (reason !== null) return blocked('rsync', reason);
     return null;
   }
+  if (name === 'git') {
+    const verdict = gitCommandFenceVerdict(args);
+    if (verdict !== null) return verdict;
+  }
   if (name === 'eval') {
     const payload = args.join(' ');
     if (payload.length === 0) return null;
@@ -515,6 +530,13 @@ function payloadOptionOf(name: string, args: string[], isWindows: boolean): stri
       if (name === 'su' && !isWindows && /^-[a-zA-Z]+$/.test(word) && word.includes('c')) {
         return args.slice(i + 1).join(' ');
       }
+    }
+  }
+  if (name === 'flock') {
+    for (let i = 0; i < args.length; i += 1) {
+      const word = args[i]!;
+      if (word.startsWith('--command=')) return word.slice('--command='.length);
+      if (word === '-c' || word === '--command') return args.slice(i + 1).join(' ');
     }
   }
   return null;
@@ -778,12 +800,180 @@ function looksLikeRemoteRsyncTarget(word: string): boolean {
   return /^[A-Za-z0-9._~@-]+$/.test(host);
 }
 
+/** One argument that names an SSH / scp-like / ext transport or overrides git config. */
+function gitSshTransportReason(args: readonly string[], includeScp = true): string | null {
+  for (const raw of args) {
+    const lower = raw.toLowerCase();
+    if (
+      lower.startsWith('ssh://') ||
+      lower.startsWith('git+ssh://') ||
+      lower.startsWith('ssh+git://')
+    ) {
+      return 'ssh remote';
+    }
+    if (lower.startsWith('ext::')) return 'ext remote helper';
+    if (
+      raw === '-c' ||
+      (raw.startsWith('-c') && !raw.startsWith('--')) ||
+      raw === '--config' ||
+      raw.startsWith('--config=') ||
+      raw.startsWith('--config-env')
+    ) {
+      return 'git config override';
+    }
+    if (includeScp && looksLikeScpRemoteTarget(raw)) return 'scp-style ssh remote';
+  }
+  return null;
+}
+
+/** `[user@]host:path` / `host:/path` (not a local path / Windows drive / URL scheme). */
+function looksLikeScpRemoteTarget(word: string): boolean {
+  if (word.length === 0 || word.startsWith('-')) return false;
+  if (
+    word.startsWith('/') ||
+    word.startsWith('./') ||
+    word.startsWith('../') ||
+    word.startsWith('~/') ||
+    word.startsWith('.\\') ||
+    word.startsWith('..\\') ||
+    word.startsWith('~\\')
+  ) {
+    return false;
+  }
+  if (/^[A-Za-z]:[\\/]/.test(word)) return false;
+  const colon = word.indexOf(':');
+  if (colon <= 0) return false;
+  if (word[colon + 1] === '/' && word[colon + 2] === '/') return false;
+  const host = word.slice(0, colon);
+  return /^[A-Za-z0-9._~@-]+$/.test(host);
+}
+
+const GIT_GLOBAL_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+  '-C',
+  '--git-dir',
+  '--work-tree',
+  '--namespace',
+  '--super-prefix',
+  '--config-env',
+]);
+
+/** First non-option token after `git` (best effort; malformed options are ignored). */
+function gitSubcommandOf(args: readonly string[]): string | null {
+  let i = 0;
+  while (i < args.length) {
+    const word = args[i]!;
+    if (word === '--') {
+      i += 1;
+      break;
+    }
+    if (!word.startsWith('-') || word === '-') return word;
+    i += GIT_GLOBAL_VALUE_OPTIONS.has(word) ? 2 : 1;
+  }
+  return i < args.length ? args[i]! : null;
+}
+
+/** Git subcommands that can contact a configured remote (which may be SSH). */
+function gitRemoteContactSubcommand(args: readonly string[]): string | null {
+  const sub = gitSubcommandOf(args);
+  if (sub === null) return null;
+  if (
+    sub === 'clone' ||
+    sub === 'fetch' ||
+    sub === 'pull' ||
+    sub === 'push' ||
+    sub === 'ls-remote' ||
+    sub === 'send-pack' ||
+    sub === 'fetch-pack'
+  ) {
+    return sub;
+  }
+  if (
+    sub === 'remote' &&
+    args.some(
+      (arg) =>
+        arg === 'add' ||
+        arg === 'set-url' ||
+        arg === 'update' ||
+        arg === 'set-head' ||
+        arg === 'prune',
+    )
+  ) {
+    return sub;
+  }
+  if (
+    sub === 'submodule' &&
+    args.some((arg) => arg === 'add' || arg === 'update' || arg === 'sync')
+  ) {
+    return sub;
+  }
+  if (sub === 'archive' && args.includes('--remote')) return sub;
+  return null;
+}
+
+/** A remote argument explicitly known not to use SSH (HTTPS / local path). */
+function isExplicitSafeGitRemote(value: string): boolean {
+  const lower = value.toLowerCase();
+  if (lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('file://')) {
+    return true;
+  }
+  return (
+    value.startsWith('/') ||
+    value.startsWith('./') ||
+    value.startsWith('../') ||
+    value.startsWith('~/') ||
+    value.startsWith('.\\') ||
+    value.startsWith('..\\') ||
+    value.startsWith('~\\') ||
+    /^[A-Za-z]:[\\/]/.test(value)
+  );
+}
+
+/**
+ * Explicit SSH-like git transport / config override (shared by the bash fence and the
+ * gateway's `git_remote` host tool). Pure; no filesystem / git config access.
+ */
+export function gitSshTransportVerdict(args: readonly string[]): SshCommandFenceVerdict {
+  const reason = gitSshTransportReason(args);
+  return reason === null ? { blocked: false } : blocked('git', reason);
+}
+
+/**
+ * Bash git fence: also fail closed for remote-contacting subcommands whose remote is
+ * an opaque configured name / upstream (could be an SSH URL in `.git/config`), unless
+ * the command explicitly names an HTTPS / local remote. Recursive submodules are
+ * rejected because `.gitmodules` can name SSH URLs not visible in the command line.
+ */
+function gitCommandFenceVerdict(args: readonly string[]): SshCommandFenceVerdict | null {
+  // Schemes / ext / config overrides are suspicious anywhere; scp-like `a:b` is only
+  // checked for remote-contacting subcommands so local `git show HEAD:file` still works.
+  const direct = gitSshTransportReason(args, false);
+  if (direct !== null) return blocked('git', direct);
+  const remote = gitRemoteContactSubcommand(args);
+  if (remote === null) return null;
+  const scp = gitSshTransportReason(args, true);
+  if (scp !== null) return blocked('git', scp);
+  if (
+    args.some(
+      (arg) =>
+        arg === '--recurse-submodules' ||
+        arg.startsWith('--recurse-submodules=') ||
+        arg === '--recurse_submodules',
+    )
+  ) {
+    return blocked('git', 'recursive submodules can use SSH transports');
+  }
+  if (!args.some(isExplicitSafeGitRemote)) {
+    return blocked('git', `git ${remote} may use a configured SSH remote`);
+  }
+  return null;
+}
+
 /**
  * Conservative fallback for unparsable command lines: any token whose basename is
- * `ssh` / `scp` / `sftp` is refused, and a crude rsync scan catches a remote
- * target / rsh even when globs / substitutions defeated the literal parser.
- * Called only when `literalCommandSegments` failed, so `echo ssh` (parsable) is
- * not affected.
+ * `ssh` / `scp` / `sftp` is refused, and a crude rsync / git scan catches a remote
+ * target / rsh / SSH assignment even when globs / substitutions defeated the literal
+ * parser. Called only when `literalCommandSegments` failed, so `echo ssh` (parsable)
+ * is not affected.
  */
 function unparsableCommandVerdict(
   command: string,
@@ -793,11 +983,27 @@ function unparsableCommandVerdict(
     .split(isWindows ? /[\s;&|()<>]+/ : /[\s;&|()<>'"`]+/)
     .filter((word) => word.length > 0);
   for (let i = 0; i < words.length; i += 1) {
-    const name = basenameOf(words[i]!);
+    const word = words[i]!;
+    if (ASSIGNMENT.test(word)) {
+      const value = word.slice(word.indexOf('=') + 1);
+      const valueName = basenameOf(value);
+      if (
+        SSH_PROGRAMS.has(valueName) ||
+        looksLikeSshCommand(value) ||
+        /(^|[\\/\s])ssh(?:\.exe)?(\s|$)/i.test(value)
+      ) {
+        return blocked('ssh', 'ssh program in assignment');
+      }
+    }
+    const name = basenameOf(word);
     if (SSH_PROGRAMS.has(name)) return blocked(name, 'ssh token in unparsable command');
     if (name === 'rsync') {
       const reason = rsyncFenceReason(words.slice(i + 1));
       if (reason !== null) return blocked('rsync', `${reason} in unparsable command`);
+    }
+    if (name === 'git') {
+      const verdict = gitCommandFenceVerdict(words.slice(i + 1));
+      if (verdict !== null) return verdict;
     }
   }
   return null;

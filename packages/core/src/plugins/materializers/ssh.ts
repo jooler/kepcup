@@ -13,8 +13,8 @@ import type { InstanceMaterializer } from '../instances.js';
  * live ONLY in `ssh_hosts` (design §5.5 dual-source ban); secrets stay in
  * `SecretsService` (written by the generic instance service).
  *
- * TODO(Phase 2): validate the private key format with `ssh2.utils.parseKey` and fail
- * with `SSH_KEY_INVALID` (this phase only checks presence).
+ * Private key format / passphrase validation (`ssh2.utils.parseKey` → `SSH_KEY_INVALID`)
+ * lives in the domain service's create/update path (`validateSshHostPrivateKeySubmission`).
  */
 export function createSshMaterializer(hosts: SshHostsService): InstanceMaterializer {
   return {
