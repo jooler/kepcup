@@ -29,6 +29,7 @@ import {
 } from '$lib/rpc/connections.svelte';
 import { contacts } from '$lib/stores/contacts.svelte';
 import { delegations } from '$lib/stores/delegations.svelte';
+import { gitDiff } from '$lib/stores/git-diff.svelte';
 import { teamCacheSync } from '../features/team/cache-sync.svelte';
 import { teamContext } from '../features/team/team-context.svelte';
 import type { TeamBotCreateMode } from '../features/team/team-create-sources.svelte';
@@ -390,8 +391,9 @@ class ChatState {
     const ref = conversationRefOf(target);
     const conversationId = ref.id;
     const workbenchIntent = shell.workbenchIntent;
-    // 委派详情视图是打开时的临时层：显式切换会话即退出（无按会话记忆）。
+    // 委派详情视图 / Git diff 详情是打开时的临时层：显式切换会话即退出。
     delegations.closeDetail();
+    gitDiff.close();
     // Filled when `conversations.get` (inside `open`) returns a card row.
     // Card rows are not in `this.conversations`, so the type check has to
     // happen on that fetched object. A thrown get does not fall through.
@@ -534,6 +536,7 @@ class ChatState {
     // （任务页记忆按会话保留，下次进入该会话仍可恢复）。
     tasks.enterConversation(null);
     delegations.closeDetail();
+    gitDiff.close();
     this.teamBotCreate = { mode };
   }
 
@@ -677,6 +680,7 @@ class ChatState {
     const conversationId = this.main.conversationId;
     this.main.clear();
     this.cancelTeamBotCreate();
+    gitDiff.close();
     // 会话消失：它的任务页记忆一并丢弃（切会话不丢，见 tasks.enterConversation）。
     if (conversationId !== null) tasks.forgetConversation(conversationId);
     tasks.enterConversation(null);
@@ -694,6 +698,7 @@ class ChatState {
   leaveCurrent(): void {
     this.main.clear();
     this.cancelTeamBotCreate();
+    gitDiff.close();
     tasks.enterConversation(null);
     // 项目组视图同样收口（WP6 §4.11）：回到列表层后重新进入任何会话都从沟通开始。
     shell.projectView = 'chat';

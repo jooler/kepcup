@@ -502,6 +502,10 @@ export const MEMORY_CONSOLIDATION_BATCH = 50;
 export const WORKDIR_CONTEXT_MAX_ENTRIES = 200;
 /** Max recent workdirs shown in the selector. */
 export const WORKDIRS_RECENT_LIMIT = 10;
+/** Max changed-file entries returned by `git.status` (Bot detail Git tab). */
+export const GIT_STATUS_MAX_FILES = 500;
+/** Max unified-diff bytes returned by `git.diff` (Bot detail Git diff view). */
+export const GIT_DIFF_MAX_BYTES = 512 * 1024;
 
 // --- Bot Home (D154, docs/design/67-bot-home.md) ---------------------------------
 

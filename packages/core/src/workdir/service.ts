@@ -26,6 +26,7 @@ import {
 import type { CheckpointService } from './checkpoints.js';
 import { buildWorkdirSection, WORKDIR_SECTION_BUDGET } from './context.js';
 import { gitCliAvailable, runGitRemote, type GitRemoteOperation } from './git-remote.js';
+import { readGitDiff, readGitStatus } from './git-workspace.js';
 import { readWorktreeMeta, isWorktreePathOf, type WorktreeService } from './worktree.js';
 import type { WorkdirsService } from '../domain/workdirs.js';
 import type { ConversationsService } from '../domain/conversations.js';
@@ -278,6 +279,29 @@ export class WorkdirRuntime {
       this.#deps.publish('workdir.updated', { workdir: refreshed });
     }
     return refreshed;
+  }
+
+  /**
+   * Read-only git status of the conversation's bound workdir (Bot detail Git
+   * tab). No workdir / missing directory / non-repository returns `{isRepo:false}`
+   * so the renderer only shows the tab when the workdir is actually tracked.
+   */
+  async gitStatus(conversationId: string) {
+    const workdir = await this.boundWorkdir(conversationId);
+    if (workdir === null || workdir.status !== 'available') return { isRepo: false as const };
+    return await readGitStatus(workdir.path);
+  }
+
+  /** Unified diff of one changed path (staged or working tree) in the bound workdir. */
+  async gitDiff(
+    conversationId: string,
+    input: { path: string; staged: boolean; originalPath?: string | null },
+  ) {
+    const workdir = await this.boundWorkdir(conversationId);
+    if (workdir === null || workdir.status !== 'available') {
+      throw new AppError('WORKDIR_MISSING', '工作目录不存在或不可访问');
+    }
+    return await readGitDiff(workdir.path, input);
   }
 
   /**

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { agentCatalogEntrySchema } from '../domain/agent-catalog.js';
+import { gitDiffResultSchema, gitStatusResultSchema } from '../domain/git.js';
 import { askUserValuesSchema } from '../domain/ask-user.js';
 import { COMPUTER_INVOKE_METHODS, computerProviderCapabilitiesSchema } from '../domain/computer.js';
 import { PROJECT_TITLE_MAX } from '../domain/project-title.js';
@@ -2228,6 +2229,20 @@ export const workdirsRevertOutputSchema = z.object({
 export const workdirsRevokeLeaseInputSchema = z.object({ conversationId: z.string().min(1) });
 export const workdirsRevokeLeaseOutputSchema = z.object({ revoked: z.boolean() });
 
+// --- read-only git workspace view (Bot detail Git tab) -----------------------
+
+export const gitStatusInputSchema = z.object({ conversationId: z.string().min(1) });
+export const gitStatusOutputSchema = gitStatusResultSchema;
+export const gitDiffInputSchema = z.object({
+  conversationId: z.string().min(1),
+  /** Path relative to the bound workdir root, `/` separators. */
+  path: z.string().min(1).max(4096),
+  staged: z.boolean(),
+  /** Previous path of a staged rename/copy, so git can render the rename. */
+  originalPath: z.string().min(1).max(4096).nullable().optional(),
+});
+export const gitDiffOutputSchema = gitDiffResultSchema;
+
 // --- environment (P06) -------------------------------------------------------
 
 export const environmentListOutputSchema = z.object({
@@ -3564,6 +3579,9 @@ export const rpcMethodSchemas = {
     output: workdirsRevokeLeaseOutputSchema,
   },
 
+  'git.status': { input: gitStatusInputSchema, output: gitStatusOutputSchema },
+  'git.diff': { input: gitDiffInputSchema, output: gitDiffOutputSchema },
+
   'environment.list': { input: voidInput, output: environmentListOutputSchema },
   'environment.remove': { input: environmentInstallIdInputSchema, output: okOutput },
   /** Re-runs the health check and returns the refreshed list. */
@@ -4431,6 +4449,8 @@ export const APP_METHODS = [
   'workdirs.diff',
   'workdirs.revert',
   'workdirs.revokeLease',
+  'git.status',
+  'git.diff',
   'environment.list',
   'environment.remove',
   'environment.recheck',

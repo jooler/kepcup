@@ -77,6 +77,11 @@ export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
   },
   {
     kind: 'bot-panel-tab',
+    id: 'git',
+    reason: 'Git tab 展示工作目录的版本控制状态与差异，是工作数据视图，不是设置',
+  },
+  {
+    kind: 'bot-panel-tab',
     id: 'wiki',
     reason: '知识库内容是 Bot 的数据，不是设置；收录走 wiki_enqueue',
   },
