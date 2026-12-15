@@ -259,14 +259,17 @@ async function setup(): Promise<Harness> {
       });
       return await runs.update(task.id, { status });
     },
-    async useHost(taskId: string, hostId: string): Promise<void> {
+    async useHost(taskId: string, hostId: string, toolName = 'ssh_exec'): Promise<void> {
       await domain(core).runs.appendStep({
         runId: taskId,
         type: 'tool_call',
         payload: {
           toolCallId: `call_${taskId}`,
-          toolName: 'ssh_exec',
-          args: { host_id: hostId, command: 'echo hi', reason: '测试' },
+          toolName,
+          args:
+            toolName === 'ssh_exec'
+              ? { host_id: hostId, command: 'echo hi', reason: '测试' }
+              : { host_id: hostId, path: '/pub' },
         },
       });
     },
@@ -357,6 +360,28 @@ describe('D152 Phase 4A: binding removal', () => {
     await harness.bind(harness.botId, [hostA, hostB]);
     expect(harness.revoked.filter((event) => event.reason === 'binding_removed')).toHaveLength(1);
     expect(harness.interrupted).toHaveLength(1);
+  }, 60_000);
+
+  it('host-scoped revocation also interrupts tasks that only used SFTP tools on that host', async () => {
+    const harness = await setup();
+    const { core } = harness;
+    const host = await harness.createHost('SFTP 主机');
+    await harness.bind(harness.botId, [host]);
+    const sftpReadTask = await harness.seedTask(harness.botId, '只读 SFTP 的任务');
+    await harness.useHost(sftpReadTask.id, host, 'ssh_sftp_read');
+    const sftpListTask = await harness.seedTask(harness.botId, '只列目录的任务');
+    await harness.useHost(sftpListTask.id, host, 'ssh_sftp_list');
+    const unrelated = await harness.seedTask(harness.botId, '没用 SSH 的任务');
+
+    await harness.bind(harness.botId, []);
+
+    const readAfter = await domain(core).runs.getOrThrow(sftpReadTask.id);
+    const listAfter = await domain(core).runs.getOrThrow(sftpListTask.id);
+    expect(readAfter.status).toBe('interrupted');
+    expect(taskErrorReason(readAfter)).toBe('ssh_revoked');
+    expect(listAfter.status).toBe('interrupted');
+    expect(taskErrorReason(listAfter)).toBe('ssh_revoked');
+    expect((await domain(core).runs.getOrThrow(unrelated.id)).status).toBe('running');
   }, 60_000);
 });
 
@@ -814,6 +839,49 @@ describe('D152 4B review: project overlay removal', () => {
       reason: 'ssh_revoked',
       scope: 'ssh',
     });
+  }, 60_000);
+
+  it('projects.removeMember revokes that conversation’s SSH grants and pending cards too', async () => {
+    const harness = await setup();
+    const { core } = harness;
+    const lead = await makeBot(core, '项目负责人');
+    const project = await makeProject(core, '运维项目', [harness.botId, lead.id], {
+      leadBotId: lead.id,
+    });
+    await core.rpc.call('projects.plugins.set', {
+      conversationId: project.id,
+      pluginIds: [SSH_OPS_PLUGIN_ID],
+    });
+    const host = await harness.createHost('主机 A');
+    await harness.bind(harness.botId, [host]);
+    const conversationGrant = await core.services.sshHostGrants!.create({
+      botId: harness.botId,
+      hostId: host,
+      conversationId: project.id,
+      verb: 'exec',
+      actionHash: sha256Hex('echo project\u0000'),
+      actionPreview: 'echo project',
+      approvalId: null,
+    });
+    const botGrant = await harness.grant(harness.botId, host, 'bot-level');
+    const card = await harness.pendingApproval(host, project.id);
+
+    await core.rpc.call('projects.removeMember', {
+      conversationId: project.id,
+      botId: harness.botId,
+    });
+
+    expect((await harness.grantRow(conversationGrant.id))!.revokedAt).not.toBeNull();
+    expect((await harness.grantRow(botGrant!.id))!.revokedAt).toBeNull();
+    expect((await domain(core).approvals.get(card.id))!.status).toBe('cancelled');
+    expect(harness.revoked).toContainEqual(
+      expect.objectContaining({
+        scope: 'ssh',
+        reason: 'plugin_disabled',
+        botIds: [harness.botId],
+        conversationId: project.id,
+      }),
+    );
   }, 60_000);
 });
 

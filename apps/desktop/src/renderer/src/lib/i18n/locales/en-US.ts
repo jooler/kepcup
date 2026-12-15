@@ -5324,6 +5324,8 @@ export const enUS = {
   'ssh.test.authFailedNoKey':
     'Authentication failed before the host key was verified; retry the test.',
   'ssh.test.error': 'Connection test failed',
+  'ssh.test.failedHop':
+    'Failed jump host: {label} (test and trust its fingerprint on that jump host’s own row)',
   'ssh.test.errorWithCode': 'Error code: {code}',
   'ssh.test.retest': 'Test again',
   'ssh.test.presented': 'Keys presented now',

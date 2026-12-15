@@ -54,6 +54,7 @@ import { recipientFields } from '../mcp/recipients.js';
 import { activeEffectHooks } from '../permissions/tool-call-scope.js';
 import {
   expandPathForFence,
+  gitSshTransportVerdict,
   sshCommandFence,
   sshFenceContainsSshDir,
   sshFenceDeniedMessage,
@@ -2249,6 +2250,27 @@ export class ToolGateway {
     if (readOnlyReason !== null) {
       throw new AppError('RUN_READ_ONLY', `${readOnlyReason}（不能执行 git 远程操作）`);
     }
+    // D152 SSH fence: git_remote runs the system git outside the sandbox with the
+    // user's full environment (ssh agent / ~/.ssh). A bot with ssh-ops must not use
+    // that as a direct SSH channel — reject explicit SSH transports / config overrides
+    // here and tell workdirs to disable SSH/ext transport for configured remotes too.
+    const sshFenced = (await this.#sshFenceActive(identity)) === true;
+    if (sshFenced) {
+      const verdict = gitSshTransportVerdict(input.args);
+      if (verdict.blocked) {
+        await this.audit(identity, 'ssh_fence_denied', {
+          program: 'git_remote',
+          reason: verdict.reason,
+          command: truncateFencedCommand(
+            this.#deps.secrets.redact(`git ${input.operation} ${input.args.join(' ')}`),
+          ),
+        });
+        throw new AppError(
+          'SSH_FENCE',
+          `SSH 运维围栏：git 远程操作不能使用 SSH 传输或覆盖 git 配置（${verdict.reason}）。远程执行请使用 ssh_exec 工具（经宿主连接已授权主机）。`,
+        );
+      }
+    }
     const target = gitRemoteGrantTarget(input.operation, input.args);
     const standingGrant =
       target !== null && identity.botId !== null
@@ -2263,6 +2285,7 @@ export class ToolGateway {
     const decided: ApprovalOutcome[] = [];
     const result = await this.#deps.workdirs.gitRemote(identity, input, {
       signal: options.signal,
+      ...(sshFenced ? { sshFenceActive: true } : {}),
       requestApproval: async (payload) => {
         if (standingGrant !== null) return 'approved';
         // D73 P2: git_remote asks every time unless a standing grant covers it —

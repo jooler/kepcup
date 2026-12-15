@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import ssh2 from 'ssh2';
 import type { PluginInstanceSummary } from '@kepcup/shared';
 import { buildPluginFixture, createTestStack, type TestStack } from '@kepcup/testkit';
 
@@ -19,8 +20,8 @@ import { rawMain } from '../support/raw-db.js';
 
 const PLUGIN_ID = 'io.test/ssh-ops';
 
-const PRIVATE_KEY =
-  '-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAB3NzaC1yc2EAAAADAQABAAABAQC\n-----END OPENSSH PRIVATE KEY-----';
+const PRIVATE_KEY = ssh2.utils.generateKeyPairSync('ed25519').private;
+const ROTATED_PRIVATE_KEY = ssh2.utils.generateKeyPairSync('ed25519').private;
 
 const HOST_VALUES = {
   label: '生产服务器',
@@ -532,7 +533,7 @@ describe('ssh-host instances (D152 Phase 1A)', () => {
     seedHostState(core, hostId, { grantId: 'sshg_secret' });
     await core.rpc.call('plugins.instances.update', {
       id: instance.id,
-      values: { private_key: `${PRIVATE_KEY}\nrotated` },
+      values: { private_key: ROTATED_PRIVATE_KEY },
     });
     expect(hostRows(core)[0]!.verified_at).toBe(1_700_000_000_000);
     expect(
@@ -543,7 +544,77 @@ describe('ssh-host instances (D152 Phase 1A)', () => {
       await core.services.domain!.secrets.getValue(
         pluginInstanceSecretName(PLUGIN_ID, instance.id, 'private_key'),
       ),
-    ).toBe(`${PRIVATE_KEY}\nrotated`);
+    ).toBe(ROTATED_PRIVATE_KEY);
+  });
+
+  it('private_key 校验：无效私钥 / 错误口令在保存前被拒为 SSH_KEY_INVALID，不留实例行也不动旧 secret', async () => {
+    const { core } = await setup();
+    await install(core, await sshFixture());
+    const invalid = {
+      label: '坏密钥',
+      host: 'bad.example.com',
+      username: 'u',
+      auth_method: 'private_key',
+      private_key: 'not a private key',
+    };
+    await expect(createHost(core, invalid)).rejects.toMatchObject({
+      code: 'SSH_KEY_INVALID',
+    });
+    expect(hostRows(core)).toHaveLength(0);
+    expect(
+      (await core.rpc.call('plugins.instances.list', { pluginId: PLUGIN_ID })) as {
+        instances: unknown[];
+      },
+    ).toMatchObject({ instances: [] });
+
+    const encrypted = ssh2.utils.generateKeyPairSync('ed25519', {
+      passphrase: 'correct-passphrase',
+      cipher: 'aes256-gcm@openssh.com',
+      rounds: 16,
+    }).private;
+    await expect(
+      createHost(core, {
+        label: '带口令密钥',
+        host: 'enc.example.com',
+        username: 'u',
+        auth_method: 'private_key',
+        private_key: encrypted,
+        passphrase: 'wrong-passphrase',
+      }),
+    ).rejects.toMatchObject({ code: 'SSH_KEY_INVALID' });
+    expect(hostRows(core)).toHaveLength(0);
+
+    const instance = await createHost(core, {
+      label: '好密钥',
+      host: 'good.example.com',
+      username: 'u',
+      auth_method: 'private_key',
+      private_key: PRIVATE_KEY,
+    });
+    const secretName = (key: string) => pluginInstanceSecretName(PLUGIN_ID, instance.id, key);
+    await expect(
+      core.rpc.call('plugins.instances.update', {
+        id: instance.id,
+        values: { private_key: 'garbage-key' },
+      }),
+    ).rejects.toMatchObject({ code: 'SSH_KEY_INVALID' });
+    expect(await core.services.domain!.secrets.getValue(secretName('private_key'))).toBe(
+      PRIVATE_KEY,
+    );
+    // 给加密私钥配错口令同样拒绝；配对口令通过。
+    await expect(
+      core.rpc.call('plugins.instances.update', {
+        id: instance.id,
+        values: { private_key: encrypted, passphrase: 'wrong-passphrase' },
+      }),
+    ).rejects.toMatchObject({ code: 'SSH_KEY_INVALID' });
+    await expect(
+      core.rpc.call('plugins.instances.update', {
+        id: instance.id,
+        values: { private_key: encrypted, passphrase: 'correct-passphrase' },
+      }),
+    ).resolves.toMatchObject({ instance: { id: instance.id } });
+    expect(await core.services.domain!.secrets.getValue(secretName('private_key'))).toBe(encrypted);
   });
 
   it('删除实例：软删主机、清绑定 / grant / known_hosts / secrets，重复删除幂等', async () => {

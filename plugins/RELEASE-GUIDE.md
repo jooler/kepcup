@@ -43,7 +43,7 @@ ls packages/app-validator/dist/cli.js
 | 基线（无新字段；`usage` 必填是签名硬门槛） | `>=0.5.7` | 首批 18 包 |
 | `contributions.mcp`（MCP 实例化，P4-M2） | `>=0.5.11` | mcp-tencent-docs 1.0.3 |
 | `instances: ['mcp']` + `mcpb` 实例模版（`instanceFields` 镜像 `user_config`，按账号本地 stdio） | `>=0.6.8` | mcp-aliyun-ops 0.2.0 |
-| `pluginFieldSchema` 的 `options` / `maxLength` / `multiline` 表单约束（D152） | `>=0.7.0` | ssh-ops |
+| `pluginFieldSchema` 的 `options` / `maxLength` / `multiline` 表单约束与 `instances: ['ssh-host']`（D152，并入 v0.6.15） | `>=0.6.15` | ssh-ops |
 | `contributions.mcp[].headers[].required` / `title` / `description`（可选 header + 表单文案覆盖） | `>=0.6.10` | mcp-nocobase 1.0.0 |
 | `contributions.mcp[].headers[].value`（固定值 header：无表单字段、恒定发送） | `>=0.6.19` | mcp-nocobase 1.1.0 |
 | `contributions.mcp[].maxTools`（每服务器工具数上限覆盖，硬顶 1024） | `>=0.6.19` | mcp-nocobase 1.1.0 |

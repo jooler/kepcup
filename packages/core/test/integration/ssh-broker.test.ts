@@ -260,6 +260,7 @@ describe('ssh broker: settings-page host key trust', () => {
     expect(output.status).toBe('auth_failed');
     expect(output.errorCode).toBe('SSH_AUTH_FAILED');
     expect(output.needsHostKey).toBe(false);
+    expect(output.presentedKeys).toHaveLength(1);
     expect(server.credentialAttempts).toBeGreaterThan(0);
     const listed = (await core.rpc.call('ssh.hosts.list', undefined)) as {
       hosts: Array<{ id: string; verifiedAt: number | null }>;
@@ -836,6 +837,10 @@ describe('ssh broker: ProxyJump chains (D152 Phase 5A)', () => {
     expect(tested.status).toBe('unverified');
     expect(tested.errorCode).toBe('SSH_HOST_UNVERIFIED');
     expect(tested.needsHostKey).toBe(false);
+    // 跳板失败只标失败跳点，不把跳板的 presented key 当成最终主机的可信任材料。
+    expect(tested.failedHop).toEqual({ hostId: jumpHost.hostId, label: '未信任跳板' });
+    expect(tested.presentedKeys).toEqual([]);
+    expect(tested.mismatch).toBeUndefined();
   });
 
   it('fails with SSH_HOST_KEY_MISMATCH on a re-keyed jump host and never touches the final host', async () => {
@@ -865,6 +870,13 @@ describe('ssh broker: ProxyJump chains (D152 Phase 5A)', () => {
     expect(final.credentialAttempts).toBe(0);
     const failed = auditSpy.mock.calls.find((call) => call[0] === 'ssh_connect_failed');
     expect(failed?.[1]).toMatchObject({ jumpHostId: jumpHost.hostId });
+
+    const tested = await probe(core, finalHost.hostId);
+    expect(tested.errorCode).toBe('SSH_HOST_KEY_MISMATCH');
+    expect(tested.failedHop).toEqual({ hostId: jumpHost.hostId, label: '跳板机' });
+    expect(tested.presentedKeys).toEqual([]);
+    expect(tested.mismatch).toBeUndefined();
+    expect(tested.needsHostKey).toBe(false);
   });
 
   it('maps a vanished jump host to SSH_JUMP_INVALID', async () => {

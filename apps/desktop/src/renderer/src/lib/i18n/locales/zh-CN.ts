@@ -5003,6 +5003,7 @@ export const zhCN = {
   'ssh.test.authFailed': '主机密钥已验证，但认证失败：请检查用户名与凭据。',
   'ssh.test.authFailedNoKey': '认证失败：未能完成主机密钥校验，请重试测试连接。',
   'ssh.test.error': '测试连接失败',
+  'ssh.test.failedHop': '失败跳板主机：{label}（请到该跳板主机自己的行上重新测试并信任指纹）',
   'ssh.test.errorWithCode': '错误码：{code}',
   'ssh.test.retest': '重新测试',
   'ssh.test.presented': '本次探测到的密钥',

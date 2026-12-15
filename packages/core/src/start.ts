@@ -4410,6 +4410,23 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
             ssh: {
               prepareBotDeletion: async (botId) =>
                 await services.sshHosts!.prepareBotDeletion(botId),
+              removeProjectMember: async (botId, conversationId) => {
+                await services.sshHostGrants?.revokeForBotAndConversation(botId, conversationId);
+                await approvals.cancelPendingForSshConversation(conversationId, botId);
+                const count = await revocations.emit({
+                  scope: 'ssh',
+                  reason: 'plugin_disabled',
+                  botIds: [botId],
+                  conversationId,
+                });
+                if (count > 0) {
+                  events.emit('tasks.interrupted', {
+                    count,
+                    reason: 'ssh_revoked',
+                    scope: 'ssh',
+                  });
+                }
+              },
             },
           }
         : {}),

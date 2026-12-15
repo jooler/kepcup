@@ -1290,6 +1290,8 @@ export class WorkdirRuntime {
     input: { operation: GitRemoteOperation; args: string[]; reason: string },
     options: {
       signal?: AbortSignal;
+      /** D152 SSH fence: disable SSH / ext transports for configured git remotes. */
+      sshFenceActive?: boolean;
       requestApproval: (
         payload: Record<string, unknown>,
       ) => Promise<'approved' | 'denied' | 'cancelled'>;
@@ -1328,6 +1330,7 @@ export class WorkdirRuntime {
       operation: input.operation,
       args: input.args,
       signal: options.signal,
+      ...(options.sshFenceActive === true ? { blockSshTransport: true } : {}),
     });
     return { exitCode: result.exitCode, output: `${result.stdout}\n${result.stderr}`.trim() };
   }

@@ -1,3 +1,4 @@
+import ssh2 from 'ssh2';
 import {
   AppError,
   newId,
@@ -612,9 +613,6 @@ export function sshHostSubmittedSecretsOf(
  *
  * Switching auth methods never auto-deletes the old secret; removing it is the explicit
  * `clearSecrets` update option (D152 审查 P1).
- *
- * TODO(Phase 2): ssh2.utils.parseKey on the submitted private key → SSH_KEY_INVALID
- * (this phase only checks presence).
  */
 export async function assertSshHostCredential(
   authMethod: SshAuthMethod,
@@ -629,6 +627,63 @@ export async function assertSshHostCredential(
     if (stored !== null && stored.trim() !== '') return;
   }
   throw new AppError('INVALID_INPUT', field === 'private_key' ? '请填写私钥' : '请填写密码');
+}
+
+/**
+ * D152 Phase 2 / 审查修正：私钥格式与口令由 `ssh2.utils.parseKey` 在保存前校验，
+ * 失败返回 `SSH_KEY_INVALID`（不建主机、不动已存 secret、错误里不携带密钥内容）。
+ * 支持 OpenSSH 新格式、PEM PKCS#1 / PKCS#8；不支持 PuTTY PPK（解析失败）。
+ */
+export function assertSshHostPrivateKeyUsable(
+  privateKey: string,
+  passphrase: string | null = null,
+): void {
+  let parsed: ReturnType<typeof ssh2.utils.parseKey>;
+  try {
+    parsed =
+      passphrase !== null && passphrase.length > 0
+        ? ssh2.utils.parseKey(privateKey, passphrase)
+        : ssh2.utils.parseKey(privateKey);
+  } catch {
+    throw new AppError('SSH_KEY_INVALID', '私钥格式无法解析，请检查私钥与口令');
+  }
+  if (parsed instanceof Error || Array.isArray(parsed)) {
+    throw new AppError('SSH_KEY_INVALID', '私钥格式无法解析，请检查私钥与口令');
+  }
+}
+
+/**
+ * Validate only when this round touches private-key material (new key, new passphrase,
+ * or clearing a passphrase). A label / host edit never decrypts or re-validates an
+ * untouched stored key.
+ */
+export async function validateSshHostPrivateKeySubmission(
+  authMethod: SshAuthMethod,
+  values: Readonly<Record<string, PluginFieldValue>>,
+  readStoredSecret: (key: string) => Promise<string | null>,
+  clearedSecrets: readonly string[] = [],
+): Promise<void> {
+  if (authMethod !== 'private_key') return;
+  const submittedKey = sshHostSecretSubmitted(values, 'private_key')
+    ? String(values['private_key'])
+    : null;
+  const submittedPassphrase = sshHostSecretSubmitted(values, 'passphrase')
+    ? String(values['passphrase'])
+    : null;
+  const passphraseCleared = clearedSecrets.includes('passphrase');
+  if (submittedKey === null && submittedPassphrase === null && !passphraseCleared) return;
+  const key = submittedKey ?? (await readStoredSecret('private_key'));
+  if (key === null || key.trim() === '') {
+    throw new AppError('SSH_KEY_INVALID', '没有可校验的私钥，请填写私钥');
+  }
+  let passphrase: string | null;
+  if (submittedPassphrase !== null) passphrase = submittedPassphrase;
+  else if (passphraseCleared) passphrase = null;
+  else {
+    const stored = await readStoredSecret('passphrase');
+    passphrase = stored !== null && stored.length > 0 ? stored : null;
+  }
+  assertSshHostPrivateKeyUsable(key, passphrase);
 }
 
 function rawString(
@@ -1069,6 +1124,12 @@ export class SshHostsService {
       ctx.readStoredSecret,
       ctx.clearedSecrets ?? [],
     );
+    await validateSshHostPrivateKeySubmission(
+      input.authMethod,
+      ctx.values,
+      ctx.readStoredSecret,
+      ctx.clearedSecrets ?? [],
+    );
     const now = this.#deps.clock.now();
     const id = newId('ssh');
     await this.#store.insert({
@@ -1097,6 +1158,12 @@ export class SshHostsService {
     const next = normalizeSshHostInput(ctx.values, prev);
     const clearedSecrets = ctx.clearedSecrets ?? [];
     await assertSshHostCredential(
+      next.authMethod,
+      ctx.values,
+      ctx.readStoredSecret,
+      clearedSecrets,
+    );
+    await validateSshHostPrivateKeySubmission(
       next.authMethod,
       ctx.values,
       ctx.readStoredSecret,
