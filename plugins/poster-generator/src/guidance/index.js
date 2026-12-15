@@ -1,4 +1,4 @@
-import { CORE_SECTIONS, GUIDE_META } from './sections.js';
+import { GUIDE_META } from './sections.js';
 export { GUIDE_META };
 import {
   DIRECTIONS,

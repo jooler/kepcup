@@ -150,7 +150,7 @@ export function usedFontWeights(html) {
     map.get(font.id).add(font.weights.includes(weight) ? weight : 400);
   };
 
-  let root = null;
+  let root;
   try {
     root = parseDocument(html);
   } catch {
