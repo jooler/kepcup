@@ -319,7 +319,7 @@
          chevron slot, colour, typography and left inset. -->
     <button
       type="button"
-      class="flex min-w-0 cursor-pointer items-center gap-0.5 text-left text-xs font-semibold text-foreground/90"
+      class="flex min-w-0 flex-1 cursor-pointer items-center gap-0.5 text-left text-xs font-semibold text-foreground/90"
       aria-expanded={!collapsed}
       onclick={toggleCollapsed}
       data-testid={`${testid}-toggle`}
@@ -334,7 +334,7 @@
       <span class="truncate">{t('gitTab.graph')}</span>
     </button>
 
-    <div class="ml-auto flex items-center gap-0.5">
+    <div class="flex shrink-0 items-center gap-0.5">
       <DropdownMenu.Root>
         <DropdownMenu.Trigger
           class="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[4px] px-1.5 text-[11px] text-foreground/80 hover:bg-accent"

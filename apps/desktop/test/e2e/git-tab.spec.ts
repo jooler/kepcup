@@ -197,6 +197,26 @@ test('git tab lists changes, commits, shows graph and opens diffs', async () => 
     expect(restoredGraphBox!.height).toBeCloseTo(resizedGraphBox!.height, 0);
     await expect(graph.locator('[data-testid="bot-git-graph-list"]')).toBeVisible();
 
+    // Clicking the empty space in the Graph title row toggles collapse just like
+    // the Changes group headers (icon + text + remaining row space).
+    const graphLabelBox = await graphToggle.locator('span').last().boundingBox();
+    const graphFilterBox = await graph
+      .locator('[data-testid="bot-git-graph-filter"]')
+      .boundingBox();
+    expect(graphLabelBox).not.toBeNull();
+    expect(graphFilterBox).not.toBeNull();
+    const graphBlankX = (graphLabelBox!.x + graphLabelBox!.width + graphFilterBox!.x) / 2;
+    const graphHeaderCenterY = async (): Promise<number> => {
+      const box = await graph.locator('[data-testid="bot-git-graph-header"]').boundingBox();
+      expect(box).not.toBeNull();
+      return box!.y + box!.height / 2;
+    };
+    await page.mouse.click(graphBlankX, await graphHeaderCenterY());
+    await expect(page.locator('[data-testid="bot-git-graph-body"]')).toHaveCount(0);
+    // Collapsing moves the title bar to the bottom of the tab; re-read its position.
+    await page.mouse.click(graphBlankX, await graphHeaderCenterY());
+    await expect(graph.locator('[data-testid="bot-git-graph-list"]')).toBeVisible();
+
     // Commit draft survives switching away and back (shared per conversation + workdir state).
     await commitInput.fill('draft survives tab switch');
     await page.locator('[data-testid="right-panel-tab-detail"]').click();
