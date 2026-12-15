@@ -9,15 +9,14 @@
 
 /**
  * 右栏 tab 的固定顺序（与 RightPanel 的 PANEL_TABS 一致）：详情 / 组件 / 任务 /
- * Git（仅工作目录是 git 仓库时由 RightPanel 动态加入）/ 便签（仅私聊）/ 文件夹。
+ * Git（仅工作目录是 git 仓库时由 RightPanel 动态加入）/ 便签（仅私聊）。
  */
-export const PANEL_TAB_ORDER = ['detail', 'widgets', 'tasks', 'git', 'notes', 'files'] as const;
+export const PANEL_TAB_ORDER = ['detail', 'widgets', 'tasks', 'git', 'notes'] as const;
 const PANEL_TAB_IDS = PANEL_TAB_ORDER;
 export type PanelTab = (typeof PANEL_TAB_ORDER)[number];
 
 /**
- * 该对话类型下是否显示这个 tab。便签只在 Bot 与用户的私聊里提供；文件夹是
- * Bot 级资产（D154），不受对话类型限制。
+ * 该对话类型下是否显示这个 tab。便签只在 Bot 与用户的私聊里提供。
  */
 export function panelTabAvailable(id: PanelTab, type: string | null): boolean {
   return id !== 'notes' || type === 'direct';
@@ -65,6 +64,21 @@ export function loadPanelTab(
 ): PanelTab | null {
   if (storage === null) return null;
   return readTabs(storage).get(conversationId) ?? null;
+}
+
+/**
+ * 恢复某个对话上次停留的 tab；没有记录、记录值已失效（例如已移除的旧 tab）
+ * 或当前对话类型下不可用时回退「详情」。
+ */
+export function restorePanelTab(
+  storage: PanelTabStorage | null,
+  conversationId: string | null,
+  type: string | null,
+): PanelTab {
+  if (conversationId === null) return 'detail';
+  const stored = loadPanelTab(storage, conversationId);
+  if (stored === null || !panelTabAvailable(stored, type)) return 'detail';
+  return stored;
 }
 
 export function savePanelTab(

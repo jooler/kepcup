@@ -9,7 +9,6 @@
     Blocks,
     ListTodo,
     StickyNote,
-    Folder,
     GitBranch,
   } from '@lucide/svelte';
   import type { BotProfile, GitStatusResult } from '@kepcup/shared';
@@ -45,7 +44,6 @@
   import BotTasksPanel from './BotTasksPanel.svelte';
   import BotGitTab from './BotGitTab.svelte';
   import NotesTab from './NotesTab.svelte';
-  import BotHomeTab from './BotHomeTab.svelte';
   import MemberContactPanel from './MemberContactPanel.svelte';
   import DetailHeader from './DetailHeader.svelte';
   import { botTasks } from './bot-tasks.svelte';
@@ -80,8 +78,8 @@
   import { deepEqual, isEngineOnlyChange, reconcileBotDraft } from './bot-draft';
   import { nextFrame, revealSettingsAnchor } from '$lib/features/settings/anchor-scroll';
   import {
-    loadPanelTab,
     panelTabAvailable,
+    restorePanelTab,
     savePanelTab,
     type PanelTab,
   } from './panel-tab-persist';
@@ -125,12 +123,11 @@
     void botTasks.load(current.id);
   });
 
-
   let draft = $state<BotProfile | null>(null);
   /**
-   * D116 三 tab（docs/design/56 §2）+ 便签 + 文件夹：头部资料卡下切换 详情（默认，
-   * 原二级菜单）/ 组件（卡片直运行）/ 任务（每 Bot 任务列表）/ 便签（仅私聊）/
-   * 文件夹（D154 Bot Home，Bot 级资产）。
+   * D116 三 tab（docs/design/56 §2）+ 便签：头部资料卡下切换 详情（默认，
+   * 原二级菜单）/ 组件（卡片直运行）/ 任务（每 Bot 任务列表）/ Git（工作目录是
+   * git 仓库时）/ 便签（仅私聊）。
    * tab 条手写（不用 components/ui/tabs——bits-ui 输出 data-state 而样式变体
    * 在 data-active 上）。
    *
@@ -170,13 +167,9 @@
         gitRepoChecked = true;
       });
   });
-  /** 该对话上次停留的 tab；没有记录或便签已不适用时回退详情。 */
+  /** 该对话上次停留的 tab；没有记录、已不适用或为已移除的旧 tab 时为详情。 */
   function storedTab(id: string | null, type: string | null): PanelTab {
-    if (id === null) return 'detail';
-    const stored = loadPanelTab(globalThis.localStorage ?? null, id);
-    // 便签只在私聊提供：其它对话即使记住过便签也退回详情。
-    if (stored === 'notes' && type !== 'direct') return 'detail';
-    return stored ?? 'detail';
+    return restorePanelTab(globalThis.localStorage ?? null, id, type);
   }
   // 初始值只取一次（untrack）：挂载时的对话决定第一眼的 tab，之后的对话
   // 切换由下面的 effect 接续。
@@ -201,14 +194,13 @@
     | { kind: 'watches' };
   let detail = $state<PanelDetail | null>(null);
   let workdirSelector = $state<WorkdirSelector | null>(null);
-  /** tab 条的固定顺序（详情 / 组件 / 任务 / Git / 便签 / 文件夹）与图标。 */
+  /** tab 条的固定顺序（详情 / 组件 / 任务 / Git / 便签）与图标。 */
   const PANEL_TABS: Array<{ id: PanelTab; icon: typeof Info }> = [
     { id: 'detail', icon: Info },
     { id: 'widgets', icon: Blocks },
     { id: 'tasks', icon: ListTodo },
     { id: 'git', icon: GitBranch },
     { id: 'notes', icon: StickyNote },
-    { id: 'files', icon: Folder },
   ];
 
   /** 详情标题的文案键（返回头 + 深链共用）。 */
@@ -222,14 +214,13 @@
     watches: 'watches.title',
   };
 
-  /** 详情 tab 的三个文案键（tab 条）。 */
+  /** 各 tab 的文案键（tab 条）。 */
   const TAB_LABEL_KEYS: Record<PanelTab, MessageKey> = {
     detail: 'rightPanel.tabDetail',
     widgets: 'rightPanel.tabWidgets',
     tasks: 'rightPanel.tabTasks',
     git: 'rightPanel.tabGit',
     notes: 'rightPanel.tabNotes',
-    files: 'rightPanel.tabFiles',
   };
 
   /**
@@ -397,7 +388,9 @@
   $effect(() => {
     const teamSource = teamContext.active
       ? 'local'
-      : (chat.currentSource !== 'local' ? chat.currentSource : null);
+      : chat.currentSource !== 'local'
+        ? chat.currentSource
+        : null;
     const botId = bot?.id ?? null;
     if (teamSource !== null && botId !== null) void loadTeamBots(teamSource);
   });
@@ -531,10 +524,7 @@
         savedProfile = $state.snapshot(profile) as BotProfile;
       } catch (error) {
         toast.error(
-          errorText(
-            (error as { code?: string } | undefined)?.code,
-            t('teamBot.editSaveFailed'),
-          ),
+          errorText((error as { code?: string } | undefined)?.code, t('teamBot.editSaveFailed')),
         );
       }
       return;
@@ -708,7 +698,9 @@
       chat.close();
     } catch (error) {
       // 服务端拒绝（PROJECT_LEAD_REQUIRED / FORBIDDEN / 断线）显式呈现。
-      toast.error(errorText((error as { code?: string } | undefined)?.code, t('teamBot.deleteFailed')));
+      toast.error(
+        errorText((error as { code?: string } | undefined)?.code, t('teamBot.deleteFailed')),
+      );
     } finally {
       removing = false;
     }
@@ -894,9 +886,9 @@
         <AvatarPicker bind:open={pickerOpen} {bot} updateProfile={persistProfile} />
       </div>
 
-      <!-- 详情 / 组件 / 任务（D116）+ 便签（仅私聊）+ 文件夹（D154）。横向居中 +
+      <!-- 详情 / 组件 / 任务（D116）+ 便签（仅私聊）+ Git。横向居中 +
            图标；手写 pill 条（components/ui/tabs 的 bits-ui data-state 与样式变体
-           不匹配，见 ProjectTabs 注释）。外层横向滚动：右栏可窄到 20%，五个 tab
+           不匹配，见 ProjectTabs 注释）。外层横向滚动：右栏可窄到 20%，tab
            放不下时不换行、不裁掉首尾（内层 w-max + mx-auto 让放得下时仍居中）。 -->
       <div class="shrink-0 overflow-x-auto px-4 pb-2">
         <div
@@ -974,14 +966,6 @@
         <div class="flex min-h-0 flex-1 flex-col p-4">
           <BotWidgetsTab botId={bot.id} conversationId={conversation?.id} />
         </div>
-      {:else if tab === 'files'}
-        <!-- 文件夹 tab（D154）：Bot 级资产，不依赖对话类型。按 Bot id 重建：
-             切 Bot 时路径 / 摘要 / 条目从新 Bot 的 home 重新加载，不残留上一个。 -->
-        <div class="flex min-h-0 flex-1 flex-col p-4">
-          {#key bot.id}
-            <BotHomeTab botId={bot.id} />
-          {/key}
-        </div>
       {:else}
         <!-- 详情 tab：统一二级菜单 / 下钻详情（默认）。 -->
         <div class="min-h-0 flex-1 overflow-y-auto p-4" data-testid="bot-panel-content">
@@ -1006,7 +990,7 @@
                 conversationId={conversation?.id}
                 workdirId={conversation?.workdirId ?? null}
                 workdirDisabled={conversation?.readOnly}
-                teamConversation={teamConversation}
+                {teamConversation}
                 teamWorkdir={teamWorkdirRow}
                 onOpenTeamWorkdir={openTeamWorkdir}
                 deletable={removeAction.kind !== 'hidden'}

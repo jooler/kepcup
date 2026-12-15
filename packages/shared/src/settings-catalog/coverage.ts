@@ -72,11 +72,6 @@ export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
   },
   {
     kind: 'bot-panel-tab',
-    id: 'files',
-    reason: 'Bot 文件夹是 Bot 的工作数据，不是设置',
-  },
-  {
-    kind: 'bot-panel-tab',
     id: 'git',
     reason: 'Git tab 展示工作目录的版本控制状态与差异，是工作数据视图，不是设置',
   },
