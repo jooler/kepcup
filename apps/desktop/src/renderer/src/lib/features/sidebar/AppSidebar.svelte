@@ -59,6 +59,7 @@
   import TeamProjectCreateDialog from '$lib/features/team/TeamProjectCreateDialog.svelte';
   import { openTeamProjectCreate } from '$lib/features/team/team-project-create.svelte';
   import type { SourceId } from '$lib/rpc/connections.svelte';
+  import { core } from '$lib/rpc/client.svelte';
   import { shell } from '$lib/stores/shell.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { chat, type ConversationView } from '$lib/stores/chat.svelte';
@@ -242,7 +243,10 @@
 
   // 扩展中心「待安装」角标：待安装记录从 localStorage 读入；启动时拉一次已安装
   // 清单对账（已装 / 已更新的记录自动消失），并订阅后台下载完成事件。
+  // 侧栏在 core 就绪前就会挂载，必须等 core ready 再调 RPC，否则启动阶段会报
+  // 「not connected」。
   $effect(() => {
+    if (core.coreStatus?.status !== 'ready') return;
     untrack(() => {
       plugins.start();
       void plugins.load();
