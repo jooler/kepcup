@@ -1,17 +1,37 @@
 import type { GitFileStatus } from '@kepcup/shared';
+import type { SourceId } from '$lib/rpc/connections.svelte';
 
 /**
  * Full-screen git diff detail target (main-area view, same pattern as the task
- * run view): opened from a Git tab row, closed by its back button / Esc /
+ * run view): opened from a Git tab row (working tree / index) or from a
+ * commit's expanded file list in the Graph, closed by its back button / Esc /
  * conversation switch. The previous main view is restored on close.
  */
-export interface GitDiffTarget {
+export interface GitStatusDiffTarget {
+  kind: 'status';
+  source: SourceId;
   conversationId: string;
   path: string;
   originalPath: string | null;
   status: GitFileStatus;
   staged: boolean;
 }
+
+export interface GitCommitDiffTarget {
+  kind: 'commit';
+  source: SourceId;
+  conversationId: string;
+  path: string;
+  originalPath: string | null;
+  status: GitFileStatus;
+  commit: string;
+  /** First parent oid, or null for a root commit. */
+  parent: string | null;
+  shortHash: string;
+  subject: string;
+}
+
+export type GitDiffTarget = GitStatusDiffTarget | GitCommitDiffTarget;
 
 class GitDiffState {
   target = $state<GitDiffTarget | null>(null);

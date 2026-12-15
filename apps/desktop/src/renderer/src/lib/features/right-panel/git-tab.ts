@@ -1,10 +1,11 @@
-import type { GitChangedFile, GitFileStatus } from '@kepcup/shared';
+import type { GitChangedFile, GitFileStatus, GitStatusResult } from '@kepcup/shared';
 import type { MessageKey } from '$lib/i18n';
 
 /**
- * Pure presentation helpers for the Bot detail Git tab (VS Code-like source
- * control): path split, status badge letter/colour/label, and grouping into
- * merge changes / staged changes / working-tree changes.
+ * Pure presentation helpers for the Bot detail Git tab (VS Code source control
+ * look): path split, status badge letter/semantic colour/label, grouping into
+ * merge changes / staged changes / working-tree changes, file icon kind and
+ * the commit-input target label.
  */
 
 export interface GitPathParts {
@@ -24,6 +25,7 @@ export function splitGitPath(rawPath: string): GitPathParts {
 
 export interface GitStatusBadge {
   letter: string;
+  /** Tailwind arbitrary utility pointing at a --git-status-* semantic token. */
   className: string;
   labelKey: MessageKey;
 }
@@ -33,43 +35,49 @@ export function gitStatusBadge(status: GitFileStatus): GitStatusBadge {
     case 'added':
       return {
         letter: 'A',
-        className: 'text-emerald-600 dark:text-emerald-400',
+        className: 'text-[var(--git-status-added)]',
         labelKey: 'gitTab.status.added',
       };
     case 'deleted':
       return {
         letter: 'D',
-        className: 'text-red-600 dark:text-red-400',
+        className: 'text-[var(--git-status-deleted)]',
         labelKey: 'gitTab.status.deleted',
       };
     case 'renamed':
       return {
         letter: 'R',
-        className: 'text-sky-600 dark:text-sky-400',
+        className: 'text-[var(--git-status-renamed)]',
         labelKey: 'gitTab.status.renamed',
       };
     case 'copied':
       return {
         letter: 'C',
-        className: 'text-sky-600 dark:text-sky-400',
+        className: 'text-[var(--git-status-renamed)]',
         labelKey: 'gitTab.status.copied',
+      };
+    case 'typeChanged':
+      return {
+        letter: 'T',
+        className: 'text-[var(--git-status-modified)]',
+        labelKey: 'gitTab.status.typeChanged',
       };
     case 'untracked':
       return {
         letter: 'U',
-        className: 'text-emerald-600 dark:text-emerald-400',
+        className: 'text-[var(--git-status-untracked)]',
         labelKey: 'gitTab.status.untracked',
       };
     case 'conflicted':
       return {
         letter: '!',
-        className: 'text-red-600 dark:text-red-400',
+        className: 'text-[var(--git-status-conflict)]',
         labelKey: 'gitTab.status.conflicted',
       };
     default:
       return {
         letter: 'M',
-        className: 'text-amber-600 dark:text-amber-400',
+        className: 'text-[var(--git-status-modified)]',
         labelKey: 'gitTab.status.modified',
       };
   }
@@ -106,4 +114,109 @@ export function uniqueChangedCount(files: readonly GitChangedFile[]): number {
 export function gitDiffScopeLabelKey(file: Pick<GitChangedFile, 'status' | 'staged'>): MessageKey {
   if (file.status === 'conflicted') return 'gitTab.conflictedLabel';
   return file.staged ? 'gitTab.stagedLabel' : 'gitTab.unstagedLabel';
+}
+
+/**
+ * VS Code placeholder target: current branch, detached short SHA (8 chars), or
+ * null when there is no branch (unborn / detached without a commit).
+ */
+export function gitCommitTargetLabel(
+  status: Pick<GitStatusResult & { isRepo: true }, 'branch' | 'detached' | 'head'>,
+): string | null {
+  if (status.branch !== null && status.branch.length > 0) return status.branch;
+  if (status.detached && status.head !== null) return status.head.slice(0, 8);
+  return null;
+}
+
+export type GitFileIconKind =
+  | 'markdown'
+  | 'svelte'
+  | 'code'
+  | 'json'
+  | 'image'
+  | 'style'
+  | 'shell'
+  | 'config'
+  | 'text'
+  | 'file';
+
+/** Small file-type icon family for the resource row (maps to lucide glyphs). */
+export function gitFileIconKind(rawPath: string): GitFileIconKind {
+  const normalized = rawPath.replaceAll('\\', '/');
+  const base = (normalized.slice(normalized.lastIndexOf('/') + 1) || normalized).toLowerCase();
+  if (base === 'readme' || base.startsWith('readme.')) return 'markdown';
+  const dot = base.lastIndexOf('.');
+  const ext = dot >= 0 ? base.slice(dot + 1) : '';
+  switch (ext) {
+    case 'md':
+    case 'mdx':
+    case 'markdown':
+      return 'markdown';
+    case 'svelte':
+    case 'vue':
+      return 'svelte';
+    case 'ts':
+    case 'tsx':
+    case 'mts':
+    case 'cts':
+    case 'js':
+    case 'jsx':
+    case 'mjs':
+    case 'cjs':
+    case 'py':
+    case 'go':
+    case 'rs':
+    case 'java':
+    case 'c':
+    case 'cc':
+    case 'cpp':
+    case 'h':
+    case 'hpp':
+    case 'rb':
+    case 'php':
+      return 'code';
+    case 'json':
+    case 'jsonc':
+    case 'json5':
+      return 'json';
+    case 'png':
+    case 'jpg':
+    case 'jpeg':
+    case 'gif':
+    case 'webp':
+    case 'svg':
+    case 'ico':
+    case 'bmp':
+      return 'image';
+    case 'css':
+    case 'scss':
+    case 'sass':
+    case 'less':
+    case 'styl':
+      return 'style';
+    case 'sh':
+    case 'bash':
+    case 'zsh':
+    case 'fish':
+    case 'ps1':
+      return 'shell';
+    case 'yml':
+    case 'yaml':
+    case 'toml':
+    case 'ini':
+    case 'conf':
+    case 'cfg':
+    case 'env':
+    case 'lock':
+      return 'config';
+    case 'txt':
+    case 'log':
+    case 'csv':
+    case 'xml':
+    case 'html':
+    case 'htm':
+      return 'text';
+    default:
+      return 'file';
+  }
 }

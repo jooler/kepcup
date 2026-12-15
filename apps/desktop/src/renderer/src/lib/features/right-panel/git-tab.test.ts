@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { GitChangedFile } from '@kepcup/shared';
 import {
+  gitCommitTargetLabel,
   gitDiffScopeLabelKey,
+  gitFileIconKind,
   gitStatusBadge,
   groupGitChanges,
   splitGitPath,
@@ -24,17 +26,29 @@ describe('Bot detail Git tab helpers', () => {
     expect(splitGitPath('src\\win.ts')).toEqual({ name: 'win.ts', dir: 'src' });
   });
 
-  it('maps every status to its VS Code-like letter, colour and label', () => {
-    expect(gitStatusBadge('modified').letter).toBe('M');
+  it('maps every status to its VS Code-like letter, semantic colour token and label', () => {
+    expect(gitStatusBadge('modified')).toMatchObject({
+      letter: 'M',
+      className: 'text-[var(--git-status-modified)]',
+      labelKey: 'gitTab.status.modified',
+    });
+    expect(gitStatusBadge('typeChanged')).toMatchObject({
+      letter: 'T',
+      className: 'text-[var(--git-status-modified)]',
+      labelKey: 'gitTab.status.typeChanged',
+    });
     expect(gitStatusBadge('added').letter).toBe('A');
-    expect(gitStatusBadge('deleted').letter).toBe('D');
-    expect(gitStatusBadge('renamed').letter).toBe('R');
+    expect(gitStatusBadge('deleted')).toMatchObject({
+      letter: 'D',
+      className: 'text-[var(--git-status-deleted)]',
+    });
+    expect(gitStatusBadge('renamed').className).toContain('--git-status-renamed');
     expect(gitStatusBadge('copied').letter).toBe('C');
-    expect(gitStatusBadge('untracked').letter).toBe('U');
-    expect(gitStatusBadge('conflicted').letter).toBe('!');
-    expect(gitStatusBadge('modified').labelKey).toBe('gitTab.status.modified');
-    expect(gitStatusBadge('added').className).toContain('emerald');
-    expect(gitStatusBadge('deleted').className).toContain('red');
+    expect(gitStatusBadge('untracked').className).toContain('--git-status-untracked');
+    expect(gitStatusBadge('conflicted')).toMatchObject({
+      letter: '!',
+      className: 'text-[var(--git-status-conflict)]',
+    });
   });
 
   it('groups conflicts / staged / working-tree changes and sorts by path', () => {
@@ -61,5 +75,37 @@ describe('Bot detail Git tab helpers', () => {
     expect(gitDiffScopeLabelKey(files[0]!)).toBe('gitTab.stagedLabel');
     expect(gitDiffScopeLabelKey(files[1]!)).toBe('gitTab.unstagedLabel');
     expect(gitDiffScopeLabelKey(file('c.ts', 'conflicted', false))).toBe('gitTab.conflictedLabel');
+  });
+
+  it('builds the commit placeholder target (branch, detached short sha, null)', () => {
+    expect(
+      gitCommitTargetLabel({
+        branch: 'v0.6.21',
+        detached: false,
+        head: 'a'.repeat(40),
+      }),
+    ).toBe('v0.6.21');
+    expect(
+      gitCommitTargetLabel({
+        branch: null,
+        detached: true,
+        head: '1234567890abcdef1234567890abcdef12345678',
+      }),
+    ).toBe('12345678');
+    expect(gitCommitTargetLabel({ branch: null, detached: false, head: null })).toBeNull();
+  });
+
+  it('maps common file extensions to icon families (README/Svelte/code/json/etc.)', () => {
+    expect(gitFileIconKind('README.md')).toBe('markdown');
+    expect(gitFileIconKind('docs/readme')).toBe('markdown');
+    expect(gitFileIconKind('apps/BotHomeTab.svelte')).toBe('svelte');
+    expect(gitFileIconKind('src/index.ts')).toBe('code');
+    expect(gitFileIconKind('package.json')).toBe('json');
+    expect(gitFileIconKind('assets/logo.png')).toBe('image');
+    expect(gitFileIconKind('app.css')).toBe('style');
+    expect(gitFileIconKind('scripts/run.sh')).toBe('shell');
+    expect(gitFileIconKind('.github/workflows/ci.yml')).toBe('config');
+    expect(gitFileIconKind('notes.txt')).toBe('text');
+    expect(gitFileIconKind('LICENSE')).toBe('file');
   });
 });

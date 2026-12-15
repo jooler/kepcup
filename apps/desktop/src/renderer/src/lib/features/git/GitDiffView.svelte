@@ -2,7 +2,7 @@
   import { ArrowLeft, Loader2, RefreshCw } from '@lucide/svelte';
   import type { GitDiffResult } from '@kepcup/shared';
   import { errorText, t } from '$lib/i18n';
-  import { core } from '$lib/rpc/client.svelte';
+  import { connections } from '$lib/rpc/connections.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
   import { registerEscapeLayer, ESCAPE_PRIORITY } from '$lib/features/shell/escape-layers';
   import { Button } from '$lib/components/ui/button';
@@ -32,7 +32,11 @@
   const isMac = /Mac/i.test(navigator.platform);
   const parts = $derived(splitGitPath(target.path));
   const badge = $derived(gitStatusBadge(target.status));
-  const scopeLabel = $derived(t(gitDiffScopeLabelKey(target)));
+  const scopeLabel = $derived(
+    target.kind === 'commit'
+      ? t('gitTab.commitScope', { hash: target.shortHash })
+      : t(gitDiffScopeLabelKey(target)),
+  );
 
   $effect(() => {
     const current = target;
@@ -62,12 +66,23 @@
     loading = true;
     loadError = null;
     try {
-      const data = (await core.call('git.diff', {
-        conversationId: current.conversationId,
-        path: current.path,
-        staged: current.staged,
-        ...(current.originalPath !== null ? { originalPath: current.originalPath } : {}),
-      })) as GitDiffResult;
+      const data = (await connections.get(current.source).call(
+        current.kind === 'commit' ? 'git.commitDiff' : 'git.diff',
+        current.kind === 'commit'
+          ? {
+              conversationId: current.conversationId,
+              commit: current.commit,
+              parent: current.parent,
+              path: current.path,
+              ...(current.originalPath !== null ? { originalPath: current.originalPath } : {}),
+            }
+          : {
+              conversationId: current.conversationId,
+              path: current.path,
+              staged: current.staged,
+              ...(current.originalPath !== null ? { originalPath: current.originalPath } : {}),
+            },
+      )) as GitDiffResult;
       if (seq !== loadSeq) return;
       result = data;
     } catch (error) {
@@ -84,7 +99,8 @@
   class="relative flex min-h-0 flex-1 flex-col bg-background"
   data-testid="git-diff-view"
   data-path={target.path}
-  data-staged={target.staged ? 'true' : 'false'}
+  data-kind={target.kind}
+  data-staged={target.kind === 'status' ? (target.staged ? 'true' : 'false') : undefined}
 >
   <header
     class="app-drag flex shrink-0 items-start gap-2 border-b px-3 py-2.5 {narrow && isMac

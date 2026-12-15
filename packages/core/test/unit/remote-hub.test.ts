@@ -22,7 +22,12 @@ import { createEventBus } from '../../src/infra/events.js';
 import { SettingsService } from '../../src/domain/settings.js';
 import { SecretsService } from '../../src/domain/secrets.js';
 import { AuditService } from '../../src/domain/audit.js';
-import { RemoteHub, RELAY_IDLE_LINGER_MS, type RelayClientLike } from '../../src/remote/hub.js';
+import {
+  LOCAL_ONLY_METHODS,
+  RemoteHub,
+  RELAY_IDLE_LINGER_MS,
+  type RelayClientLike,
+} from '../../src/remote/hub.js';
 import type { RelayClientOptions } from '../../src/remote/relay-client.js';
 import {
   FrameCodec,
@@ -826,5 +831,13 @@ describe('remote hub: reconnect & routing', () => {
       expect(row).toBeDefined();
       expect(JSON.parse(row!.detail_json)).toMatchObject({ source: `remote:${viewer.did}` });
     });
+  });
+});
+
+describe('remote hub local-only git methods', () => {
+  it('keeps destructive git workspace writes off every remote endpoint', () => {
+    for (const method of ['git.stage', 'git.unstage', 'git.discard', 'git.commit']) {
+      expect(LOCAL_ONLY_METHODS.has(method)).toBe(true);
+    }
   });
 });

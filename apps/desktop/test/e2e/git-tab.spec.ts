@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -9,11 +9,14 @@ import { createBotAndOpenChat, rpc } from './helpers/create-bot';
 import { rmHomeTolerant } from './helpers/home-cleanup';
 
 /**
- * Bot detail Git tab:
+ * Bot detail Git tab (VS Code Source Control look):
  * - shown only when the conversation's bound workdir is a git repository;
- * - VS Code-like staged/changes groups with status letters;
- * - clicking a changed file opens the full-area diff detail page, back returns to
- *   the chat while the right panel stays on the Git tab.
+ * - Changes view: commit input + Commit button, groups and hover actions;
+ * - clicking a changed file opens the full-area diff detail page, back returns
+ *   to the chat while the right panel stays on the Git tab;
+ * - local stage / unstage / commit flows (staged commit and smart-commit dialog);
+ * - Graph view: lanes + refs, click commit expands changed files, clicking a
+ *   commit file opens that commit's diff in the main area.
  */
 
 interface Session {
@@ -71,15 +74,15 @@ async function openRightPanel(page: Page): Promise<void> {
   await expect(page.locator('[data-testid="right-panel"]')).toBeVisible({ timeout: 15_000 });
 }
 
-function git(cwd: string, args: string[]): void {
-  execFileSync(
+function git(cwd: string, args: string[]): string {
+  return execFileSync(
     'git',
     ['-C', cwd, '-c', 'user.name=fixture', '-c', 'user.email=fixture@localhost', ...args],
     { encoding: 'utf8' },
   );
 }
 
-test('git tab lists changes and opens a full diff detail view from a file row', async () => {
+test('git tab lists changes, commits, shows graph and opens diffs', async () => {
   test.setTimeout(180_000);
   const session = await startSession('kepcup-e2e-git-tab-');
   const repo = mkdtempSync(path.join(tmpdir(), 'kepcup-e2e-git-repo-'));
@@ -89,9 +92,15 @@ test('git tab lists changes and opens a full diff detail view from a file row', 
     const { conversationId } = await createBotAndOpenChat(page, 'Git 甲');
 
     git(repo, ['init', '-q', '-b', 'main']);
+    git(repo, ['config', 'user.name', 'fixture']);
+    git(repo, ['config', 'user.email', 'fixture@localhost']);
     writeFileSync(path.join(repo, 'a.txt'), 'one\n');
     git(repo, ['add', '-A']);
-    git(repo, ['commit', '-q', '-m', 'init']);
+    git(repo, ['commit', '-q', '-m', 'init commit']);
+    writeFileSync(path.join(repo, 'b.txt'), 'base\n');
+    git(repo, ['add', '-A']);
+    git(repo, ['commit', '-q', '-m', 'feat: graph fixture']);
+    git(repo, ['tag', 'v0.1']);
 
     await rpc(page, 'workdirs.select', { conversationId, path: repo });
     writeFileSync(path.join(repo, 'a.txt'), 'one\ntwo\n');
@@ -108,45 +117,164 @@ test('git tab lists changes and opens a full diff detail view from a file row', 
       '任务',
       'Git',
       '便签',
-      '文件夹',
     ]);
     await gitTab.click();
     await expect(gitTab).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator('[data-testid="bot-git-tab"]')).toBeVisible({ timeout: 15_000 });
-    await expect(page.locator('[data-testid="bot-git-tab-branch"]')).toHaveText('main');
+
+    // Commit input placeholder follows VS Code rules (branch name + Cmd/Ctrl hint).
+    const commitInput = page.locator('[data-testid="bot-git-tab-commit-input"]');
+    await expect(commitInput).toHaveAttribute('placeholder', /提交到 "main"/);
+    await expect(page.locator('[data-testid="bot-git-tab-summary"]')).toContainText('main');
     await expect(page.locator('[data-testid="bot-git-tab-count-staged"]')).toHaveText('1');
     await expect(page.locator('[data-testid="bot-git-tab-count-changes"]')).toHaveText('2');
-    await expect(page.locator('[data-testid="bot-git-tab-summary"]')).toContainText('3');
 
+    // Graph view loads with commit history and refs (current branch + tag).
+    const graph = page.locator('[data-testid="bot-git-graph"]');
+    await expect(graph.locator('[data-testid="bot-git-graph-list"]')).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(graph.locator('[data-testid="bot-git-graph-list"]')).toContainText(
+      'feat: graph fixture',
+    );
+    await expect(graph.locator('[data-testid="bot-git-graph-ref-local-current"]')).toHaveText(
+      /main/,
+    );
+    await expect(graph.locator('[data-testid="bot-git-graph-ref-tag"]')).toContainText('v0.1');
+
+    // Commit draft survives switching away and back (shared per conversation + workdir state).
+    await commitInput.fill('draft survives tab switch');
+    await page.locator('[data-testid="right-panel-tab-detail"]').click();
+    await expect(commitInput).toHaveCount(0);
+    await gitTab.click();
+    const restoredInput = page.locator('[data-testid="bot-git-tab-commit-input"]');
+    await expect(restoredInput).toHaveValue('draft survives tab switch');
+    await restoredInput.fill('');
+
+    // Clicking a changed file opens the full-area diff detail view; the wide
+    // layout keeps the right panel visible next to it.
     const row = page
       .locator('[data-testid^="bot-git-tab-file-changes-"]')
       .filter({ hasText: 'a.txt' });
     await expect(row).toBeVisible();
-    await expect(row.locator('[data-testid^="bot-git-tab-status-"]')).toHaveText('M');
+    await expect(row.locator('[data-testid$="-status"]')).toHaveText('M');
     await row.click();
-
     await expect(page.locator('[data-testid="git-diff-view"]')).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('[data-testid="git-diff-title"]')).toHaveText('a.txt');
     await expect(page.locator('[data-testid="git-diff-scope"]')).toHaveText('未暂存');
     await expect(page.locator('[data-testid="git-diff-loading"]')).toHaveCount(0, {
       timeout: 15_000,
     });
-    await expect(page.locator('[data-testid="git-diff-content"] diffs-container')).toHaveCount(1);
-    // Wide layout keeps the right panel visible next to the diff detail view.
+    await expect(
+      page.locator('[data-testid="git-diff-content"] diffs-container').first(),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('[data-testid="git-diff-content"]')).toContainText('two', {
+      timeout: 15_000,
+    });
     await expect(page.locator('[data-testid="right-panel"]')).toBeVisible();
-
     await page.locator('[data-testid="git-diff-back"]').click();
     await expect(page.locator('[data-testid="git-diff-view"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="chat-view"]')).toBeVisible();
     await expect(gitTab).toHaveAttribute('aria-selected', 'true');
 
-    // A staged row opens the staged scope.
     const stagedRow = page
       .locator('[data-testid^="bot-git-tab-file-staged-"]')
       .filter({ hasText: 'staged.txt' });
     await stagedRow.click();
     await expect(page.locator('[data-testid="git-diff-view"]')).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('[data-testid="git-diff-scope"]')).toHaveText('已暂存');
+    await expect(page.locator('[data-testid="git-diff-content"]')).toContainText('staged', {
+      timeout: 15_000,
+    });
+    await page.locator('[data-testid="git-diff-back"]').click();
+    await expect(page.locator('[data-testid="git-diff-view"]')).toHaveCount(0);
+
+    // Hover actions: stage an untracked file, then unstage it again.
+    const untrackedRow = page
+      .locator('[data-testid^="bot-git-tab-file-changes-"]')
+      .filter({ hasText: 'new file.txt' });
+    await untrackedRow.hover();
+    await untrackedRow.locator('[data-testid="bot-git-tab-action-stage"]').click();
+    await expect(page.locator('[data-testid="bot-git-tab-count-staged"]')).toHaveText('2');
+    await expect(page.locator('[data-testid="bot-git-tab-count-changes"]')).toHaveText('1');
+
+    const stagedNewRow = page
+      .locator('[data-testid^="bot-git-tab-file-staged-"]')
+      .filter({ hasText: 'new file.txt' });
+    await stagedNewRow.hover();
+    await stagedNewRow.locator('[data-testid="bot-git-tab-action-unstage"]').click();
+    await expect(page.locator('[data-testid="bot-git-tab-count-staged"]')).toHaveText('1');
+    await expect(page.locator('[data-testid="bot-git-tab-count-changes"]')).toHaveText('2');
+
+    // Commit staged changes: input clears, new commit appears in Graph.
+    await commitInput.fill('feat: commit staged');
+    const commitButton = page.locator('[data-testid="bot-git-tab-commit"]');
+    await expect(commitButton).toBeEnabled();
+    await commitButton.click();
+    await expect(commitInput).toHaveValue('');
+    await expect(page.locator('[data-testid="bot-git-tab-section-staged"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="bot-git-tab-count-changes"]')).toHaveText('2');
+    expect(git(repo, ['log', '-1', '--pretty=%s']).trim()).toBe('feat: commit staged');
+    await expect(graph.locator('[data-testid="bot-git-graph-list"]')).toContainText(
+      'feat: commit staged',
+    );
+
+    // No staged changes → smart commit confirmation dialog (VS Code behavior).
+    await commitInput.fill('chore: commit all');
+    await commitButton.click();
+    const dialog = page.locator('[data-testid="bot-git-tab-no-staged-dialog"]');
+    await expect(dialog).toBeVisible();
+    await page.locator('[data-testid="bot-git-tab-no-staged-confirm"]').click();
+    await expect(dialog).toHaveCount(0);
+    await expect(commitInput).toHaveValue('');
+    await expect(page.locator('[data-testid="bot-git-tab-section-changes"]')).toHaveCount(0);
+    expect(git(repo, ['log', '-1', '--pretty=%s']).trim()).toBe('chore: commit all');
+    await expect(graph.locator('[data-testid="bot-git-graph-list"]')).toContainText(
+      'chore: commit all',
+    );
+
+    // Discard requires a confirmation dialog and restores the tracked file.
+    writeFileSync(path.join(repo, 'a.txt'), 'one\ntwo\nthree\n');
+    await page.locator('[data-testid="bot-git-tab-refresh"]').click();
+    const discardRow = page
+      .locator('[data-testid^="bot-git-tab-file-changes-"]')
+      .filter({ hasText: 'a.txt' });
+    await expect(discardRow).toBeVisible({ timeout: 15_000 });
+    await discardRow.hover();
+    await discardRow.locator('[data-testid="bot-git-tab-action-discard"]').click();
+    const discardDialog = page.locator('[data-testid="bot-git-tab-discard-dialog"]');
+    await expect(discardDialog).toBeVisible();
+    await expect(page.locator('[data-testid="bot-git-tab-discard-body"]')).toContainText('a.txt');
+    await page.locator('[data-testid="bot-git-tab-discard-confirm"]').click();
+    await expect(discardDialog).toHaveCount(0);
+    await expect(page.locator('[data-testid="bot-git-tab-section-changes"]')).toHaveCount(0);
+    expect(readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('one\ntwo\n');
+
+    // Expand the newest commit in Graph and open one changed file's commit diff.
+    const commitRow = graph
+      .locator('[data-testid^="bot-git-graph-commit-"]')
+      .filter({ hasText: 'chore: commit all' })
+      .first();
+    await commitRow.click();
+    const commitFiles = commitRow.locator('[data-testid^="bot-git-graph-files-"]');
+    await expect(commitFiles).toBeVisible({ timeout: 15_000 });
+    const commitFileRow = commitFiles
+      .locator('[data-testid^="bot-git-graph-file-"]')
+      .filter({ hasText: 'a.txt' });
+    await expect(commitFileRow).toBeVisible();
+    await commitFileRow.click();
+    await expect(page.locator('[data-testid="git-diff-view"]')).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('[data-testid="git-diff-view"]')).toHaveAttribute(
+      'data-kind',
+      'commit',
+    );
+    await expect(page.locator('[data-testid="git-diff-scope"]')).toContainText('提交');
+    await expect(page.locator('[data-testid="git-diff-loading"]')).toHaveCount(0, {
+      timeout: 15_000,
+    });
+    await expect(page.locator('[data-testid="git-diff-content"]')).toContainText('two', {
+      timeout: 15_000,
+    });
     await page.locator('[data-testid="git-diff-back"]').click();
     await expect(page.locator('[data-testid="git-diff-view"]')).toHaveCount(0);
   } finally {

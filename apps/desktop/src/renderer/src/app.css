@@ -47,6 +47,21 @@
      同步反转保证可见。 */
   --avatar-mono: oklch(0.35 0 0);
   --avatar-mono-contrast: oklch(0.945 0 0);
+  /* Git tab（VS Code 源代码管理风格）语义色：状态字母 / 提交图泳道 / Commit 主按钮。 */
+  --git-status-modified: #895503;
+  --git-status-added: #587c0c;
+  --git-status-deleted: #ad0707;
+  --git-status-renamed: #007100;
+  --git-status-untracked: #007100;
+  --git-status-conflict: #ad0707;
+  --git-graph-1: #c47f00;
+  --git-graph-2: #c2185b;
+  --git-graph-3: #8b4513;
+  --git-graph-4: #00897b;
+  --git-graph-5: #7c4dff;
+  --git-commit-button: #007acc;
+  --git-commit-button-hover: #006bb3;
+  --git-commit-button-foreground: #ffffff;
   /* 全局弹层拖拽带高度（window-drag-band.ts）：全屏浮层内容按它下移。 */
   --window-drag-band-height: 40px;
 }
@@ -83,6 +98,20 @@
   --avatar-mono: oklch(0.945 0 0);
   --avatar-mono-contrast: oklch(0.35 0 0);
   --divider-hover: oklch(1 0 0);
+  --git-status-modified: #e2c08d;
+  --git-status-added: #81b88b;
+  --git-status-deleted: #c74e39;
+  --git-status-renamed: #73c991;
+  --git-status-untracked: #73c991;
+  --git-status-conflict: #e4676b;
+  --git-graph-1: #ffb000;
+  --git-graph-2: #dc267f;
+  --git-graph-3: #994f00;
+  --git-graph-4: #40b0a6;
+  --git-graph-5: #b66dff;
+  --git-commit-button: #0e639c;
+  --git-commit-button-hover: #1177bb;
+  --git-commit-button-foreground: #ffffff;
 }
 
 /*
@@ -131,6 +160,26 @@ html.platform-mac main {
   html.platform-win-acrylic main {
     background-color: var(--background);
   }
+}
+
+/* Git Graph refs 胶囊（VS Code Source Control Graph 风格）：颜色随泳道色变化。 */
+.git-ref-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 110px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 10px;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--ref-color);
+  background: color-mix(in srgb, var(--ref-color) 22%, transparent);
+}
+.dark .git-ref-pill {
+  background: color-mix(in srgb, var(--ref-color) 26%, transparent);
 }
 
 @theme inline {

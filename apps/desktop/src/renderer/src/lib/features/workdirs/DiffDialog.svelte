@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { mode } from 'mode-watcher';
   import { t } from '$lib/i18n';
   import { core } from '$lib/rpc/client.svelte';
   import * as Dialog from '$lib/components/ui/dialog';
@@ -15,14 +16,23 @@
   let cleanup: (() => void) | null = null;
   /** Diff text that arrived before its host element existed. */
   let pendingText = $state<string | null>(null);
+  let loadSeq = 0;
+  let renderSeq = 0;
 
   $effect(() => {
-    if (open && runId !== null) {
-      void load(runId);
-    } else if (!open) {
+    const isOpen = open;
+    const id = runId;
+    if (isOpen && id !== null) {
+      void load(id);
+    }
+    return () => {
+      // Cancel in-flight loads/renders and tear down the mounted viewer when
+      // the dialog closes, the run changes or the component unmounts.
+      loadSeq += 1;
+      renderSeq += 1;
       cleanup?.();
       cleanup = null;
-    }
+    };
   });
 
   // The host div only exists after `loading` turned false, so mounting waits
@@ -35,6 +45,7 @@
   });
 
   async function load(id: string): Promise<void> {
+    const seq = ++loadSeq;
     loading = true;
     unavailable = false;
     errorMessage = '';
@@ -45,6 +56,7 @@
         change: RunChange | null;
         diffText: string;
       };
+      if (seq !== loadSeq) return;
       change = result.change;
       if (result.diffText.trim().length === 0) {
         unavailable = true;
@@ -52,10 +64,11 @@
       }
       pendingText = result.diffText;
     } catch (error) {
+      if (seq !== loadSeq) return;
       errorMessage = error instanceof Error ? error.message : String(error);
       unavailable = true;
     } finally {
-      loading = false;
+      if (seq === loadSeq) loading = false;
     }
   }
 
@@ -64,26 +77,27 @@
    * parsePatchFiles → CodeView (virtualized diff items) → render.
    */
   async function renderDiff(diffText: string): Promise<void> {
+    const seq = ++renderSeq;
     try {
       const diffs = await import('@pierre/diffs');
       const patches = diffs.parsePatchFiles(diffText);
       const files = patches.flatMap((patch) => patch.files);
+      if (seq !== renderSeq) return;
       if (hostEl === undefined || files.length === 0) {
         errorMessage = files.length === 0 ? 'no files parsed from patch' : 'host missing';
         unavailable = true;
         return;
       }
       cleanup?.();
+      cleanup = null;
       // @pierre/diffs is an imperative web-component library; the mount target
       // is a plain non-Svelte host div, so direct DOM work here cannot desync
-      // the Svelte runtime.
-      // eslint-disable-next-line svelte/no-dom-manipulating
-      hostEl.innerHTML = '';
-      const container = document.createElement('diffs-container');
-      container.style.display = 'block';
-      container.style.height = '100%';
-      // eslint-disable-next-line svelte/no-dom-manipulating
-      hostEl.appendChild(container);
+      // the Svelte runtime. CodeView.setup(root) expects a plain scrollable
+      // root (it creates <diffs-container> items inside it) — passing a
+      // <diffs-container> custom element here attaches its shadow root and
+      // hides CodeView's light-DOM children (blank diff).
+      const host = hostEl;
+      host.replaceChildren();
       // getSharedHighlighter 的 langs 为预载语言列表（空 = 不预载、按需解析）；
       // 不传 preferredHighlighter = 库默认 'shiki-js' 引擎。此前的写法把
       // highlighter 实例传给了字符串枚举参数（运行时恒按默认引擎处理，
@@ -92,18 +106,23 @@
         themes: ['pierre-light', 'pierre-dark'],
         langs: [],
       });
+      if (seq !== renderSeq || hostEl !== host) return;
       const view = new diffs.CodeView({
         theme: { light: 'pierre-light', dark: 'pierre-dark' },
+        themeType: mode.current === 'dark' ? 'dark' : 'light',
         diffStyle: 'unified',
       });
-      view.setup(container);
-      view.setItems(files.map((fileDiff, index) => ({ id: `f${index}`, type: 'diff' as const, fileDiff })));
+      view.setup(host);
+      view.setItems(
+        files.map((fileDiff, index) => ({ id: `f${index}`, type: 'diff' as const, fileDiff })),
+      );
       view.render();
       cleanup = () => {
         view.cleanUp();
-        container.remove();
+        host.replaceChildren();
       };
     } catch (error) {
+      if (seq !== renderSeq) return;
       errorMessage = error instanceof Error ? error.message : String(error);
       unavailable = true;
     }
@@ -118,7 +137,10 @@
         <Dialog.Description>{t('changes.reverted')}</Dialog.Description>
       {/if}
     </Dialog.Header>
-    <div class="min-h-0 flex-1 overflow-auto rounded-md border bg-background" data-testid="diff-body">
+    <div
+      class="min-h-0 flex-1 overflow-hidden rounded-md border bg-background"
+      data-testid="diff-body"
+    >
       {#if loading}
         <p class="p-4 text-sm text-muted-foreground">…</p>
       {:else if unavailable}
@@ -129,7 +151,7 @@
           {/if}
         </p>
       {:else}
-        <div bind:this={hostEl} class="min-h-40 text-xs"></div>
+        <div bind:this={hostEl} class="h-full min-h-40 overflow-auto text-xs"></div>
       {/if}
     </div>
   </Dialog.Content>

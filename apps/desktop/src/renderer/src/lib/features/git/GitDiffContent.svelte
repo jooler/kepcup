@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { mode } from 'mode-watcher';
+
   /**
    * Unified diff renderer for the git diff detail page, using the whitelisted
    * `@pierre/diffs` CodeView (same renderer as the workdir run-changes dialog).
@@ -12,6 +14,9 @@
   $effect(() => {
     const text = diffText;
     const host = hostEl;
+    // Follow KepCup's theme toggle (mode-watcher) instead of relying only on the
+    // OS color-scheme preference (CodeView's default themeType = 'system').
+    const themeType = mode.current === 'dark' ? 'dark' : 'light';
     if (host === undefined) return;
     let cancelled = false;
     let dispose: (() => void) | null = null;
@@ -26,27 +31,26 @@
           renderError = 'no files parsed from patch';
           return;
         }
-        // @pierre/diffs is an imperative web-component library; the mount target
-        // is a plain non-Svelte host div, so direct DOM work here cannot desync
-        // the Svelte runtime.
-        host.innerHTML = '';
-        const container = document.createElement('diffs-container');
-        container.style.display = 'block';
-        container.style.height = '100%';
-        host.appendChild(container);
         await diffs.getSharedHighlighter({
           themes: ['pierre-light', 'pierre-dark'],
           langs: [],
         });
-        if (cancelled) {
-          container.remove();
-          return;
-        }
+        if (cancelled) return;
+        // CodeView's setup(root) expects a plain scrollable host element (it
+        // creates its own <diffs-container> items inside root). Mounting the
+        // view onto a <diffs-container> custom element attaches the root's
+        // shadow root, hiding CodeView's light-DOM children and leaving the
+        // diff area blank.
+        // @pierre/diffs is an imperative web-component library; the mount target
+        // is a plain non-Svelte host div, so direct DOM work here cannot desync
+        // the Svelte runtime.
+        host.replaceChildren();
         const view = new diffs.CodeView({
           theme: { light: 'pierre-light', dark: 'pierre-dark' },
+          themeType,
           diffStyle: 'unified',
         });
-        view.setup(container);
+        view.setup(host);
         view.setItems(
           files.map((fileDiff, index) => ({
             id: `f${index}`,
@@ -57,7 +61,7 @@
         view.render();
         dispose = () => {
           view.cleanUp();
-          container.remove();
+          host.replaceChildren();
         };
         if (cancelled) {
           dispose();
@@ -81,5 +85,9 @@
       {diffText}
     </pre>
   {/if}
-  <div bind:this={hostEl} class="h-full min-h-0 text-xs" class:hidden={renderError !== null}></div>
+  <div
+    bind:this={hostEl}
+    class="h-full min-h-0 overflow-auto text-xs"
+    class:hidden={renderError !== null}
+  ></div>
 </div>

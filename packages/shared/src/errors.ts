@@ -99,6 +99,8 @@ export const ERROR_CODES = [
   'WORKDIR_MISSING',
   'WORKDIR_SWITCH_BLOCKED',
   'GIT_CLI_MISSING',
+  /** A local git write (stage / unstage / discard / commit) failed; message carries git's stderr summary. */
+  'GIT_WRITE_FAILED',
   // worktree 隔离（D140，todo/agent-autonomy-and-parallel-tasks.md §3.6）
   /** worktree 创建失败：git 不可用 / workdir 不是 git 仓库 / 目标路径冲突等原因在 message。 */
   'WORKTREE_CREATE_FAILED',

@@ -8,6 +8,8 @@ describe('gitDiff store', () => {
 
   it('opens a target and closes it without restoring focus by default', () => {
     const target = {
+      kind: 'status' as const,
+      source: 'local' as const,
       conversationId: 'conv_1',
       path: 'src/a.ts',
       originalPath: null,
@@ -22,6 +24,8 @@ describe('gitDiff store', () => {
 
   it('replaces the target when another file is opened', () => {
     gitDiff.open({
+      kind: 'status',
+      source: 'local',
       conversationId: 'conv_1',
       path: 'a.ts',
       originalPath: null,
@@ -29,6 +33,8 @@ describe('gitDiff store', () => {
       staged: false,
     });
     gitDiff.open({
+      kind: 'status',
+      source: 'local',
       conversationId: 'conv_1',
       path: 'b.ts',
       originalPath: 'a.ts',
@@ -37,6 +43,27 @@ describe('gitDiff store', () => {
     });
     expect(gitDiff.target?.path).toBe('b.ts');
     expect(gitDiff.target?.originalPath).toBe('a.ts');
-    expect(gitDiff.target?.staged).toBe(true);
+    expect(gitDiff.target?.kind === 'status' && gitDiff.target.staged).toBe(true);
+  });
+
+  it('supports opening a file from a commit in the Graph', () => {
+    gitDiff.open({
+      kind: 'commit',
+      source: 'local',
+      conversationId: 'conv_1',
+      path: 'src/a.ts',
+      originalPath: null,
+      status: 'modified',
+      commit: 'a'.repeat(40),
+      parent: 'b'.repeat(40),
+      shortHash: 'aaaaaaa',
+      subject: 'feat: example',
+    });
+    expect(gitDiff.target).toMatchObject({
+      kind: 'commit',
+      commit: 'a'.repeat(40),
+      parent: 'b'.repeat(40),
+      shortHash: 'aaaaaaa',
+    });
   });
 });

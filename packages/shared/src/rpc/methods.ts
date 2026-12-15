@@ -1,6 +1,14 @@
 import { z } from 'zod';
 import { agentCatalogEntrySchema } from '../domain/agent-catalog.js';
-import { gitDiffResultSchema, gitStatusResultSchema } from '../domain/git.js';
+import {
+  gitCommitFilesResultSchema,
+  gitCommitResultSchema,
+  gitDiffResultSchema,
+  gitLogFilterSchema,
+  gitLogResultSchema,
+  gitMutationResultSchema,
+  gitStatusResultSchema,
+} from '../domain/git.js';
 import { askUserValuesSchema } from '../domain/ask-user.js';
 import { COMPUTER_INVOKE_METHODS, computerProviderCapabilitiesSchema } from '../domain/computer.js';
 import { PROJECT_TITLE_MAX } from '../domain/project-title.js';
@@ -335,6 +343,11 @@ import { agentIdSchema } from '../domain/agent-catalog.js';
 import type { BrowserNetworkContext } from '../browser/net-rules.js';
 import {
   BROWSER_PROFILE_NAME_MAX_CHARS,
+  GIT_COMMIT_MESSAGE_MAX_CHARS,
+  GIT_LOG_DEFAULT_LIMIT,
+  GIT_LOG_MAX_LIMIT,
+  GIT_LOG_MAX_SKIP,
+  GIT_MUTATION_MAX_PATHS,
   MEMO_BODY_MAX_CHARS,
   MEMO_GROUP_TITLE_MAX_CHARS,
   PROJECT_GOAL_MAX_CHARS,
@@ -2243,6 +2256,72 @@ export const gitDiffInputSchema = z.object({
 });
 export const gitDiffOutputSchema = gitDiffResultSchema;
 
+// --- git history (read-only) + local write operations (Bot detail Git tab) ----
+
+export const gitLogInputSchema = z.object({
+  conversationId: z.string().min(1),
+  limit: z.number().int().min(1).max(GIT_LOG_MAX_LIMIT).default(GIT_LOG_DEFAULT_LIMIT),
+  skip: z.number().int().min(0).max(GIT_LOG_MAX_SKIP).default(0),
+  /** `auto` = HEAD + upstream; `all` = every local/remote/tag ref. */
+  filter: gitLogFilterSchema.default('auto'),
+});
+export const gitLogOutputSchema = gitLogResultSchema;
+export const gitCommitFilesInputSchema = z.object({
+  conversationId: z.string().min(1),
+  commit: z.string().regex(/^[0-9a-f]{4,64}$/i),
+  parent: z
+    .string()
+    .regex(/^[0-9a-f]{4,64}$/i)
+    .nullable()
+    .optional(),
+});
+export const gitCommitFilesOutputSchema = gitCommitFilesResultSchema;
+export const gitCommitDiffInputSchema = z.object({
+  conversationId: z.string().min(1),
+  commit: z.string().regex(/^[0-9a-f]{4,64}$/i),
+  parent: z
+    .string()
+    .regex(/^[0-9a-f]{4,64}$/i)
+    .nullable()
+    .optional(),
+  path: z.string().min(1).max(4096),
+  originalPath: z.string().min(1).max(4096).nullable().optional(),
+});
+export const gitCommitDiffOutputSchema = gitDiffResultSchema;
+
+const gitMutationPathsSchema = z
+  .array(z.string().min(1).max(4096))
+  .min(1)
+  .max(GIT_MUTATION_MAX_PATHS);
+export const gitStageInputSchema = z.object({
+  conversationId: z.string().min(1),
+  paths: gitMutationPathsSchema,
+});
+export const gitUnstageFileSchema = z.object({
+  path: z.string().min(1).max(4096),
+  /** Staged rename/copy source path; unstage must reset both sides of the rename. */
+  originalPath: z.string().min(1).max(4096).nullable().optional(),
+});
+export const gitUnstageInputSchema = z.object({
+  conversationId: z.string().min(1),
+  files: z.array(gitUnstageFileSchema).min(1).max(GIT_MUTATION_MAX_PATHS),
+});
+export const gitDiscardInputSchema = z.object({
+  conversationId: z.string().min(1),
+  /** Tracked working-tree paths only; untracked removal is intentionally unsupported. */
+  paths: gitMutationPathsSchema,
+});
+export const gitCommitInputSchema = z.object({
+  conversationId: z.string().min(1),
+  message: z.string().max(GIT_COMMIT_MESSAGE_MAX_CHARS),
+  /** Stage all working-tree changes in the workdir subtree before committing. */
+  stageAll: z.boolean().default(false),
+});
+export const gitStageOutputSchema = gitMutationResultSchema;
+export const gitUnstageOutputSchema = gitMutationResultSchema;
+export const gitDiscardOutputSchema = gitMutationResultSchema;
+export const gitCommitOutputSchema = gitCommitResultSchema;
+
 // --- environment (P06) -------------------------------------------------------
 
 export const environmentListOutputSchema = z.object({
@@ -3581,6 +3660,13 @@ export const rpcMethodSchemas = {
 
   'git.status': { input: gitStatusInputSchema, output: gitStatusOutputSchema },
   'git.diff': { input: gitDiffInputSchema, output: gitDiffOutputSchema },
+  'git.log': { input: gitLogInputSchema, output: gitLogOutputSchema },
+  'git.commitFiles': { input: gitCommitFilesInputSchema, output: gitCommitFilesOutputSchema },
+  'git.commitDiff': { input: gitCommitDiffInputSchema, output: gitCommitDiffOutputSchema },
+  'git.stage': { input: gitStageInputSchema, output: gitStageOutputSchema },
+  'git.unstage': { input: gitUnstageInputSchema, output: gitUnstageOutputSchema },
+  'git.discard': { input: gitDiscardInputSchema, output: gitDiscardOutputSchema },
+  'git.commit': { input: gitCommitInputSchema, output: gitCommitOutputSchema },
 
   'environment.list': { input: voidInput, output: environmentListOutputSchema },
   'environment.remove': { input: environmentInstallIdInputSchema, output: okOutput },
@@ -4451,6 +4537,13 @@ export const APP_METHODS = [
   'workdirs.revokeLease',
   'git.status',
   'git.diff',
+  'git.log',
+  'git.commitFiles',
+  'git.commitDiff',
+  'git.stage',
+  'git.unstage',
+  'git.discard',
+  'git.commit',
   'environment.list',
   'environment.remove',
   'environment.recheck',

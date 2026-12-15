@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { GIT_STATUS_MAX_FILES } from '@kepcup/shared';
-import { parsePorcelainV2Status } from '../../src/workdir/git-workspace.js';
+import {
+  parseCommitFilesOutput,
+  parseGitLogOutput,
+  parsePorcelainV2Status,
+} from '../../src/workdir/git-workspace.js';
 
 function record(line: string): string {
   return `${line}\0`;
@@ -82,14 +86,94 @@ describe('parsePorcelainV2Status', () => {
     expect(parsed.truncated).toBe(true);
   });
 
-  it('maps type changes to modified and ignores malformed records', () => {
+  it('maps type changes to typeChanged and ignores malformed records', () => {
     const parsed = parsePorcelainV2Status(
       record('1 .T N... 100644 100644 100644 aaaa bbbb type.ts') +
         record('1 .M N... truncated-record') +
         record('! ignored.ts'),
     );
     expect(parsed.files).toEqual([
-      { path: 'type.ts', originalPath: null, status: 'modified', staged: false },
+      { path: 'type.ts', originalPath: null, status: 'typeChanged', staged: false },
+    ]);
+  });
+});
+
+describe('parseGitLogOutput', () => {
+  it('parses commit fields, parents, messages and sorted decorations', () => {
+    const sep = '\x1f';
+    const raw =
+      [
+        'a'.repeat(40),
+        'aaaaaaa',
+        `${'b'.repeat(40)} ${'c'.repeat(40)}`,
+        'Alice',
+        'alice@example.com',
+        '1700000000',
+        'HEAD -> refs/heads/main, refs/remotes/origin/main, refs/remotes/origin/HEAD -> refs/remotes/origin/main, tag: refs/tags/v1.0',
+        'Merge feature\n\nBody line',
+      ].join(sep) + '\0';
+    const parsed = parseGitLogOutput(raw, 50, 'main');
+    expect(parsed.hasMore).toBe(false);
+    expect(parsed.commits).toEqual([
+      {
+        hash: 'a'.repeat(40),
+        shortHash: 'aaaaaaa',
+        parents: ['b'.repeat(40), 'c'.repeat(40)],
+        authorName: 'Alice',
+        authorEmail: 'alice@example.com',
+        authoredAt: 1_700_000_000_000,
+        subject: 'Merge feature',
+        message: 'Merge feature\n\nBody line',
+        refs: [
+          { name: 'main', kind: 'local', isCurrent: true },
+          { name: 'origin/main', kind: 'remote', isCurrent: false },
+          { name: 'v1.0', kind: 'tag', isCurrent: false },
+        ],
+      },
+    ]);
+  });
+
+  it('reports hasMore when more records than limit were returned', () => {
+    const sep = '\x1f';
+    const make = (hash: string): string =>
+      [hash, hash.slice(0, 7), '', 'A', 'a@b', '1700000000', '', 'msg'].join(sep) + '\0';
+    const parsed = parseGitLogOutput(make('a'.repeat(40)) + make('b'.repeat(40)), 1);
+    expect(parsed.commits).toHaveLength(1);
+    expect(parsed.hasMore).toBe(true);
+  });
+});
+
+describe('parseCommitFilesOutput', () => {
+  it('parses A/M/D/R/C/T statuses, filters prefix scope and sorts by path', () => {
+    const raw = [
+      'M',
+      'sub/a.txt',
+      'A',
+      'sub/new.txt',
+      'D',
+      'sub/gone.txt',
+      'R100',
+      'sub/old.txt',
+      'sub/renamed.txt',
+      'C90',
+      'sub/copy-from.txt',
+      'sub/copy-to.txt',
+      'T',
+      'sub/type.txt',
+      'M',
+      'outside.txt',
+    ]
+      .map((token) => `${token}\0`)
+      .join('');
+    const parsed = parseCommitFilesOutput(raw, 'sub/');
+    expect(parsed.truncated).toBe(false);
+    expect(parsed.files).toEqual([
+      { path: 'a.txt', originalPath: null, status: 'modified' },
+      { path: 'copy-to.txt', originalPath: 'copy-from.txt', status: 'copied' },
+      { path: 'gone.txt', originalPath: null, status: 'deleted' },
+      { path: 'new.txt', originalPath: null, status: 'added' },
+      { path: 'renamed.txt', originalPath: 'old.txt', status: 'renamed' },
+      { path: 'type.txt', originalPath: null, status: 'typeChanged' },
     ]);
   });
 });

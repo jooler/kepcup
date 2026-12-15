@@ -3,30 +3,41 @@ import { existsSync } from 'node:fs';
 
 import {
   AppError,
+  GIT_COMMIT_FILES_MAX,
+  GIT_COMMIT_MESSAGE_MAX_BYTES,
   GIT_DIFF_MAX_BYTES,
   GIT_STATUS_MAX_FILES,
   type GitChangedFile,
+  type GitCommit,
+  type GitCommitFile,
+  type GitCommitRef,
+  type GitCommitResult,
   type GitDiffResult,
   type GitFileStatus,
+  type GitLogFilter,
+  type GitLogResult,
   type GitStatusResult,
 } from '@kepcup/shared';
 
 /**
- * Read-only git workspace view for the Bot detail Git tab.
+ * Git workspace view for the Bot detail Git tab (VS Code-like source control).
  *
  * Every command runs the system git CLI directly against the conversation's
- * bound workdir (argv array, no shell). Status uses `--porcelain=v2 -z
- * --branch` so staged/index and working-tree changes, renames, untracked files
- * and conflicts come from one authoritative read. Diff disables external diff
- * helpers and textconv (`--no-ext-diff --no-textconv`) so user-configured
- * commands never execute in the host process, and optional locks are disabled
- * (`GIT_OPTIONAL_LOCKS=0`) so viewing status never writes the workdir's index.
+ * bound workdir (argv array, no shell). Read commands use `--no-ext-diff
+ * --no-textconv`, `GIT_TERMINAL_PROMPT=0`, `GIT_LITERAL_PATHSPECS=1` and
+ * `GIT_OPTIONAL_LOCKS=0` so viewing status never writes the index. Local
+ * write operations (stage / unstage / discard / commit) are called only from
+ * the local desktop binding (the team server denies them) and run through
+ * `WorkdirRuntime`'s per-workdir serialisation queue.
  */
 
 const GIT_PROBE_TIMEOUT_MS = 10_000;
 const GIT_STATUS_TIMEOUT_MS = 20_000;
 const GIT_DIFF_TIMEOUT_MS = 20_000;
+const GIT_LOG_TIMEOUT_MS = 20_000;
+const GIT_WRITE_TIMEOUT_MS = 120_000;
 const GIT_STATUS_MAX_BUFFER = 4 * 1024 * 1024;
+const GIT_LOG_MAX_BUFFER = 8 * 1024 * 1024;
 const GIT_STDERR_MAX_BYTES = 64 * 1024;
 
 interface GitRunResult {
@@ -38,8 +49,13 @@ interface GitRunResult {
   spawnError: string | null;
 }
 
-function gitProcessEnv(): NodeJS.ProcessEnv {
+function gitProcessEnv(options: { allowLocks?: boolean } = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('GIT_CONFIG_KEY_') || key.startsWith('GIT_CONFIG_VALUE_')) {
+      delete env[key];
+    }
+  }
   for (const key of [
     'GIT_DIR',
     'GIT_WORK_TREE',
@@ -49,27 +65,50 @@ function gitProcessEnv(): NodeJS.ProcessEnv {
     'GIT_ALTERNATE_OBJECT_DIRECTORIES',
     'GIT_PREFIX',
     'GIT_NAMESPACE',
+    'GIT_CONFIG_COUNT',
+    'GIT_CONFIG_PARAMETERS',
+    'GIT_EXTERNAL_DIFF',
+    'GIT_DIFF_OPTS',
+    'GIT_PAGER',
+    'PAGER',
   ]) {
     delete env[key];
   }
   env.GIT_TERMINAL_PROMPT = '0';
-  env.GIT_OPTIONAL_LOCKS = '0';
+  if (options.allowLocks === true) delete env.GIT_OPTIONAL_LOCKS;
+  else env.GIT_OPTIONAL_LOCKS = '0';
   env.GIT_LITERAL_PATHSPECS = '1';
   return env;
 }
 
 function runGit(
   args: string[],
-  options: { cwd?: string; maxBytes?: number; timeoutMs?: number } = {},
+  options: {
+    cwd?: string;
+    maxBytes?: number;
+    timeoutMs?: number;
+    input?: string;
+    allowLocks?: boolean;
+  } = {},
 ): Promise<GitRunResult> {
   const maxBytes = options.maxBytes ?? GIT_STATUS_MAX_BUFFER;
   const timeoutMs = options.timeoutMs ?? GIT_STATUS_TIMEOUT_MS;
   return new Promise((resolve) => {
-    const child = spawn('git', args, {
+    // Disable repository-local fsmonitor hooks for every command: they can run
+    // arbitrary host commands on plain `git status`, including readonly polling
+    // and team-side reads. -c overrides repo/global config for this invocation.
+    const child = spawn('git', ['-c', 'core.fsmonitor=false', ...args], {
       ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-      env: gitProcessEnv(),
-      stdio: ['ignore', 'pipe', 'pipe'],
+      env: gitProcessEnv({ allowLocks: options.allowLocks === true }),
+      stdio: [options.input !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
     });
+    if (options.input !== undefined) {
+      child.stdin?.on('error', () => {
+        // The child may close stdin early (e.g. commit rejected before reading).
+      });
+      child.stdin?.end(options.input);
+    }
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
     let outBytes = 0;
@@ -83,6 +122,12 @@ function runGit(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (timedOut || truncated) {
+        // A hook/grandchild may hold inherited stdio pipes open after git dies.
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        child.stdin?.destroy();
+      }
       resolve({
         code,
         stdout: Buffer.concat(outChunks).toString('utf8'),
@@ -92,16 +137,29 @@ function runGit(
         spawnError,
       });
     };
-    const kill = (): void => {
+    const killTree = (): void => {
+      if (child.pid === undefined) {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // already gone
+        }
+        return;
+      }
       try {
-        child.kill('SIGKILL');
+        if (process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL');
+        else child.kill('SIGKILL');
       } catch {
-        // already gone
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // already gone
+        }
       }
     };
     const timer = setTimeout(() => {
       timedOut = true;
-      kill();
+      killTree();
     }, timeoutMs);
     timer.unref?.();
 
@@ -114,7 +172,7 @@ function runGit(
           outBytes += remain;
         }
         truncated = true;
-        kill();
+        killTree();
         return;
       }
       outChunks.push(chunk);
@@ -129,6 +187,11 @@ function runGit(
     child.on('error', (error: Error) => {
       spawnError = String(error);
       finish(127);
+    });
+    // On timeout / truncation, resolve as soon as git itself exits instead of
+    // waiting for inherited pipes from hooks or filters to close.
+    child.on('exit', (code) => {
+      if (timedOut || truncated) finish(code);
     });
     child.on('close', (code) => finish(code ?? 1));
   });
@@ -168,8 +231,9 @@ function splitHead(record: string, tokenCount: number): { tokens: string[]; rest
 function statusFromCode(code: string): GitFileStatus | null {
   switch (code) {
     case 'M':
-    case 'T':
       return 'modified';
+    case 'T':
+      return 'typeChanged';
     case 'A':
       return 'added';
     case 'D':
@@ -458,6 +522,7 @@ export async function readGitDiff(
           'diff',
           '--no-index',
           '--no-ext-diff',
+          '--no-textconv',
           '--no-color',
           '--unified=3',
           '--',
@@ -485,4 +550,596 @@ export async function readGitDiff(
     binary,
     truncated,
   };
+}
+
+// --- Graph / commit history (read-only) ----------------------------------------
+
+interface GitHeadContext {
+  head: string | null;
+  currentRef: string | null;
+  upstream: string | null;
+  detached: boolean;
+}
+
+async function readHeadContext(workdirPath: string): Promise<GitHeadContext> {
+  const headResult = await runGit(['-C', workdirPath, 'rev-parse', '--verify', '--quiet', 'HEAD'], {
+    timeoutMs: GIT_PROBE_TIMEOUT_MS,
+  });
+  if (headResult.spawnError !== null) throw gitMissing();
+  const head = headResult.code === 0 ? headResult.stdout.trim() || null : null;
+
+  const branchResult = await runGit(
+    ['-C', workdirPath, 'symbolic-ref', '--quiet', '--short', 'HEAD'],
+    { timeoutMs: GIT_PROBE_TIMEOUT_MS },
+  );
+  if (branchResult.spawnError !== null) throw gitMissing();
+  const currentRef = branchResult.code === 0 ? branchResult.stdout.trim() || null : null;
+
+  const upstreamResult = await runGit(
+    ['-C', workdirPath, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'],
+    { timeoutMs: GIT_PROBE_TIMEOUT_MS },
+  );
+  if (upstreamResult.spawnError !== null) throw gitMissing();
+  const upstream =
+    upstreamResult.code === 0 && !upstreamResult.stdout.trim().startsWith('-')
+      ? upstreamResult.stdout.trim() || null
+      : null;
+  return { head, currentRef, upstream, detached: head !== null && currentRef === null };
+}
+
+async function resolveUpstreamOid(workdirPath: string, upstream: string): Promise<string | null> {
+  if (upstream.startsWith('-')) return null;
+  const result = await runGit(
+    ['-C', workdirPath, 'rev-parse', '--verify', '--quiet', `${upstream}^{commit}`],
+    { timeoutMs: GIT_PROBE_TIMEOUT_MS },
+  );
+  if (result.spawnError !== null) throw gitMissing();
+  return result.code === 0 ? result.stdout.trim() || null : null;
+}
+
+function parseCommitDecorations(raw: string, currentRef: string | null): GitCommitRef[] {
+  const refs: GitCommitRef[] = [];
+  const seen = new Set<string>();
+  const add = (kind: GitCommitRef['kind'], name: string, isCurrent: boolean): void => {
+    if (name.length === 0) return;
+    const key = `${kind}:${name}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    refs.push({ name, kind, isCurrent });
+  };
+  for (const rawToken of raw.split(',')) {
+    let token = rawToken.trim();
+    if (token.length === 0) continue;
+    let explicitHead = false;
+    if (token.includes(' -> ')) {
+      const [left, right] = token.split(' -> ');
+      token = (right ?? '').trim();
+      if ((left ?? '').trim() === 'HEAD') explicitHead = true;
+      // Symbolic remote HEAD (e.g. origin/HEAD -> origin/main) should not be shown.
+      if (!explicitHead && left?.trim().startsWith('refs/remotes/')) continue;
+    }
+    if (token === 'HEAD' || token.length === 0) continue;
+    let kind: GitCommitRef['kind'];
+    if (token.startsWith('tag: ')) {
+      token = token.slice('tag: '.length).trim();
+      kind = 'tag';
+      if (token.startsWith('refs/tags/')) token = token.slice('refs/tags/'.length);
+    } else if (token.startsWith('refs/heads/')) {
+      kind = 'local';
+      token = token.slice('refs/heads/'.length);
+    } else if (token.startsWith('refs/remotes/')) {
+      kind = 'remote';
+      token = token.slice('refs/remotes/'.length);
+    } else if (token.startsWith('refs/tags/')) {
+      kind = 'tag';
+      token = token.slice('refs/tags/'.length);
+    } else {
+      continue;
+    }
+    if (token.length === 0) continue;
+    if (kind === 'remote' && token.endsWith('/HEAD')) continue;
+    const isCurrent =
+      kind === 'local' && (explicitHead || (currentRef !== null && token === currentRef));
+    add(kind, token, isCurrent);
+  }
+  const kindRank: Record<GitCommitRef['kind'], number> = { local: 0, remote: 1, tag: 2 };
+  refs.sort((left, right) => {
+    if (left.isCurrent !== right.isCurrent) return left.isCurrent ? -1 : 1;
+    if (left.kind !== right.kind) return kindRank[left.kind] - kindRank[right.kind];
+    return left.name.localeCompare(right.name);
+  });
+  return refs;
+}
+
+function truncateUtf8Bytes(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  // Decoding a byte slice that cuts a multi-byte sequence yields trailing
+  // replacement characters; strip those so no broken glyph is returned.
+  return Buffer.from(text, 'utf8')
+    .subarray(0, maxBytes)
+    .toString('utf8')
+    .replace(/\uFFFD+$/u, '');
+}
+
+export function parseGitLogOutput(
+  output: string,
+  limit: number,
+  currentRef: string | null = null,
+): { commits: GitCommit[]; hasMore: boolean } {
+  const commits: GitCommit[] = [];
+  let recordCount = 0;
+  for (const record of output.split('\0')) {
+    if (record.length === 0) continue;
+    const fields = record.split('\x1f');
+    if (fields.length < 8) continue;
+    recordCount += 1;
+    if (commits.length >= limit) continue;
+    const hash = fields[0] ?? '';
+    const shortHash = fields[1] ?? hash.slice(0, 7);
+    const parents = (fields[2] ?? '')
+      .split(' ')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+    const authorName = fields[3] ?? '';
+    const authorEmail = fields[4] ?? '';
+    const timestamp = Number(fields[5] ?? '0');
+    const message = truncateUtf8Bytes(
+      (fields.slice(7).join('\x1f') ?? '').replace(/\r?\n$/, ''),
+      GIT_COMMIT_MESSAGE_MAX_BYTES,
+    );
+    const subject = message.split(/\r?\n/, 1)[0] ?? '';
+    commits.push({
+      hash,
+      shortHash,
+      parents,
+      authorName,
+      authorEmail,
+      authoredAt: Number.isFinite(timestamp) ? Math.max(0, timestamp) * 1000 : 0,
+      subject,
+      message,
+      refs: parseCommitDecorations(fields[6] ?? '', currentRef),
+    });
+  }
+  return { commits, hasMore: recordCount > limit };
+}
+
+async function requireRepoPath(workdirPath: string): Promise<{ prefix: string }> {
+  const probe = await probeRepo(workdirPath);
+  if (probe === 'missing') {
+    throw new AppError('WORKDIR_MISSING', '工作目录不存在或不可访问');
+  }
+  if (probe === 'none') {
+    throw new AppError('INVALID_INPUT', '工作目录不是 git 仓库');
+  }
+  const prefixResult = await runGit(['-C', workdirPath, 'rev-parse', '--show-prefix'], {
+    timeoutMs: GIT_PROBE_TIMEOUT_MS,
+  });
+  if (prefixResult.spawnError !== null) throw gitMissing();
+  return { prefix: prefixResult.code === 0 ? prefixResult.stdout.trim() : '' };
+}
+
+export async function readGitLog(
+  workdirPath: string,
+  input: { limit: number; skip: number; filter: GitLogFilter },
+): Promise<GitLogResult> {
+  const { prefix } = await requireRepoPath(workdirPath);
+  const context = await readHeadContext(workdirPath);
+  const empty: GitLogResult = {
+    commits: [],
+    hasMore: false,
+    truncated: false,
+    head: context.head,
+    currentRef: context.currentRef,
+    upstream: context.upstream,
+    detached: context.detached,
+  };
+  if (context.head === null && input.filter === 'auto') return empty;
+
+  const format = '%H%x1f%h%x1f%P%x1f%aN%x1f%aE%x1f%at%x1f%D%x1f%B';
+  const args = [
+    '-C',
+    workdirPath,
+    '-c',
+    'i18n.logOutputEncoding=UTF-8',
+    'log',
+    '--topo-order',
+    '--decorate=full',
+    `--format=${format}`,
+    '-z',
+    `-n${input.limit + 1}`,
+    `--skip=${input.skip}`,
+  ];
+  if (input.filter === 'all') {
+    // Explicit ref namespaces only: --all would also include refs/stash and
+    // refs/notes commits, which are not part of the Graph's ref model.
+    args.push('--branches', '--remotes', '--tags');
+    if (context.head !== null) args.push(context.head);
+  } else {
+    args.push(context.head!);
+    if (context.upstream !== null) {
+      const upstreamOid = await resolveUpstreamOid(workdirPath, context.upstream);
+      if (upstreamOid !== null && upstreamOid !== context.head) args.push(upstreamOid);
+    }
+  }
+  // At the repository root the whole history belongs to the workdir: adding a
+  // `.` pathspec would enable history simplification, hiding merge/empty
+  // commits and rewriting parent relationships. Only scope subdirectory
+  // workdirs with a pathspec.
+  if (prefix.length > 0) args.push('--', '.');
+  const result = await runGit(args, {
+    maxBytes: GIT_LOG_MAX_BUFFER,
+    timeoutMs: GIT_LOG_TIMEOUT_MS,
+  });
+  if (result.spawnError !== null) throw gitMissing();
+  if (result.timedOut) throw new AppError('TIMEOUT', '读取 git 提交历史超时');
+  if (result.code !== 0 && !result.truncated) {
+    throw new AppError('INTERNAL', `读取 git 提交历史失败：${gitFailure(result)}`);
+  }
+  let output = result.stdout;
+  if (result.truncated) {
+    // Drop an incomplete trailing record cut off by the output cap.
+    const lastNul = output.lastIndexOf('\0');
+    output = lastNul >= 0 ? output.slice(0, lastNul + 1) : '';
+  }
+  const parsed = parseGitLogOutput(output, input.limit, context.currentRef);
+  return {
+    commits: parsed.commits,
+    hasMore: parsed.hasMore && !result.truncated,
+    truncated: result.truncated,
+    head: context.head,
+    currentRef: context.currentRef,
+    upstream: context.upstream,
+    detached: context.detached,
+  };
+}
+
+function requireGitOid(value: string, label: string): string {
+  const normalized = value.trim().toLowerCase();
+  if (!/^[0-9a-f]{4,64}$/.test(normalized)) {
+    throw new AppError('INVALID_INPUT', `${label} 不是有效的提交哈希`);
+  }
+  return normalized;
+}
+
+async function resolveFirstParent(workdirPath: string, commit: string): Promise<string | null> {
+  const result = await runGit(
+    ['-C', workdirPath, 'rev-list', '--parents', '-n', '1', commit, '--'],
+    { timeoutMs: GIT_PROBE_TIMEOUT_MS },
+  );
+  if (result.spawnError !== null) throw gitMissing();
+  if (result.code !== 0) {
+    throw new AppError('INVALID_INPUT', `找不到提交 ${commit}`);
+  }
+  const tokens = result.stdout
+    .trim()
+    .split(/\s+/)
+    .filter((token) => token.length > 0);
+  return tokens.length > 1 ? (tokens[1] ?? null) : null;
+}
+
+async function emptyTreeHash(workdirPath: string): Promise<string> {
+  const result = await runGit(['-C', workdirPath, 'hash-object', '-t', 'tree', '/dev/null'], {
+    timeoutMs: GIT_PROBE_TIMEOUT_MS,
+  });
+  if (result.spawnError !== null) throw gitMissing();
+  return result.code === 0 && result.stdout.trim().length > 0
+    ? result.stdout.trim()
+    : '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+}
+
+function commitStatusFromCode(code: string): GitFileStatus | null {
+  switch (code.charAt(0)) {
+    case 'A':
+      return 'added';
+    case 'M':
+      return 'modified';
+    case 'D':
+      return 'deleted';
+    case 'R':
+      return 'renamed';
+    case 'C':
+      return 'copied';
+    case 'T':
+      return 'typeChanged';
+    default:
+      return null;
+  }
+}
+
+export function parseCommitFilesOutput(
+  output: string,
+  prefix = '',
+): { files: GitCommitFile[]; truncated: boolean } {
+  const tokens = splitNul(output);
+  const files: GitCommitFile[] = [];
+  let truncated = false;
+  let index = 0;
+  while (index < tokens.length) {
+    const rawStatus = tokens[index++] ?? '';
+    if (rawStatus.length === 0) continue;
+    const statusCode = rawStatus.charAt(0);
+    let oldRaw: string | null = null;
+    let newRaw: string | null;
+    if (statusCode === 'R' || statusCode === 'C') {
+      oldRaw = tokens[index++] ?? null;
+      newRaw = tokens[index++] ?? null;
+    } else {
+      newRaw = tokens[index++] ?? null;
+    }
+    if (newRaw === null) break;
+    const path = stripStatusPrefix(newRaw, prefix);
+    if (path === null) continue;
+    const status = commitStatusFromCode(rawStatus);
+    if (status === null) continue;
+    let originalPath = oldRaw !== null ? stripStatusPrefix(oldRaw, prefix) : null;
+    if (originalPath === path) originalPath = null;
+    if (files.length >= GIT_COMMIT_FILES_MAX) {
+      truncated = true;
+      continue;
+    }
+    files.push({
+      path,
+      originalPath,
+      status,
+    });
+  }
+  files.sort((left, right) => left.path.localeCompare(right.path));
+  return { files, truncated };
+}
+
+export async function readGitCommitFiles(
+  workdirPath: string,
+  input: { commit: string; parent?: string | null },
+): Promise<{ files: GitCommitFile[]; truncated: boolean }> {
+  const { prefix } = await requireRepoPath(workdirPath);
+  const commit = requireGitOid(input.commit, 'commit');
+  const parent =
+    input.parent === undefined
+      ? await resolveFirstParent(workdirPath, commit)
+      : input.parent === null
+        ? null
+        : requireGitOid(input.parent, 'parent');
+  const args = ['-C', workdirPath];
+  if (parent === null) {
+    args.push(
+      'diff-tree',
+      '--root',
+      '--no-commit-id',
+      '-r',
+      '--name-status',
+      '-z',
+      '--find-renames=50%',
+      commit,
+    );
+  } else {
+    args.push('diff', '--name-status', '-z', '--find-renames=50%', '--no-ext-diff', parent, commit);
+  }
+  args.push('--', '.');
+  const result = await runGit(args, {
+    maxBytes: GIT_LOG_MAX_BUFFER,
+    timeoutMs: GIT_LOG_TIMEOUT_MS,
+  });
+  if (result.spawnError !== null) throw gitMissing();
+  if (result.timedOut) throw new AppError('TIMEOUT', '读取提交文件列表超时');
+  if (result.code !== 0 && !result.truncated) {
+    throw new AppError('INTERNAL', `读取提交文件列表失败：${gitFailure(result)}`);
+  }
+  return parseCommitFilesOutput(result.stdout, prefix);
+}
+
+export async function readGitCommitDiff(
+  workdirPath: string,
+  input: { commit: string; parent?: string | null; path: string; originalPath?: string | null },
+): Promise<GitDiffResult> {
+  const probe = await probeRepo(workdirPath);
+  if (probe === 'missing') {
+    throw new AppError('WORKDIR_MISSING', '工作目录不存在或不可访问');
+  }
+  if (probe === 'none') {
+    throw new AppError('INVALID_INPUT', '工作目录不是 git 仓库');
+  }
+  const commit = requireGitOid(input.commit, 'commit');
+  const parent =
+    input.parent === undefined
+      ? await resolveFirstParent(workdirPath, commit)
+      : input.parent === null
+        ? null
+        : requireGitOid(input.parent, 'parent');
+  const path = normalizeRepoPath(input.path);
+  if (path === null) {
+    throw new AppError('PATH_OUT_OF_SCOPE', '文件路径不在工作目录内');
+  }
+  const originalPath =
+    input.originalPath !== undefined && input.originalPath !== null
+      ? normalizeRepoPath(input.originalPath)
+      : null;
+  if (input.originalPath !== undefined && input.originalPath !== null && originalPath === null) {
+    throw new AppError('PATH_OUT_OF_SCOPE', '原文件路径不在工作目录内');
+  }
+  const paths = originalPath !== null && originalPath !== path ? [path, originalPath] : [path];
+  const base = parent ?? (await emptyTreeHash(workdirPath));
+  const result = await runGit(
+    [
+      '-C',
+      workdirPath,
+      'diff',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--no-color',
+      '--unified=3',
+      base,
+      commit,
+      '--',
+      ...paths,
+    ],
+    { maxBytes: GIT_DIFF_MAX_BYTES, timeoutMs: GIT_DIFF_TIMEOUT_MS },
+  );
+  if (result.spawnError !== null) throw gitMissing();
+  if (result.timedOut) throw new AppError('TIMEOUT', '读取 git 差异超时');
+  if (result.code !== 0 && !result.truncated) {
+    throw new AppError('INTERNAL', `读取 git 差异失败：${gitFailure(result)}`);
+  }
+  const raw = result.stdout;
+  const binary = isBinaryDiff(raw);
+  return {
+    path,
+    originalPath: originalPath !== null && originalPath !== path ? originalPath : null,
+    diffText: binary ? '' : raw,
+    binary,
+    truncated: result.truncated,
+  };
+}
+
+// --- local write operations (desktop-local Git tab; team server denies) --------
+
+function normalizeGitPaths(paths: readonly string[]): string[] {
+  if (paths.length === 0) {
+    throw new AppError('INVALID_INPUT', '至少需要一个文件路径');
+  }
+  const normalized: string[] = [];
+  for (const raw of paths) {
+    const path = normalizeRepoPath(raw);
+    if (path === null) {
+      throw new AppError('PATH_OUT_OF_SCOPE', '文件路径不在工作目录内');
+    }
+    if (!normalized.includes(path)) normalized.push(path);
+  }
+  return normalized;
+}
+
+async function requireWriteRepo(workdirPath: string): Promise<void> {
+  const probe = await probeRepo(workdirPath);
+  if (probe === 'missing') {
+    throw new AppError('WORKDIR_MISSING', '工作目录不存在或不可访问');
+  }
+  if (probe === 'none') {
+    throw new AppError('INVALID_INPUT', '工作目录不是 git 仓库');
+  }
+}
+
+function writeFailure(prefix: string, result: GitRunResult): AppError {
+  if (result.spawnError !== null) return gitMissing();
+  if (result.timedOut) return new AppError('TIMEOUT', `${prefix}超时`);
+  return new AppError('GIT_WRITE_FAILED', `${prefix}失败：${gitFailure(result)}`);
+}
+
+export async function stageGitPaths(workdirPath: string, paths: readonly string[]): Promise<void> {
+  const normalized = normalizeGitPaths(paths);
+  await requireWriteRepo(workdirPath);
+  const result = await runGit(['-C', workdirPath, 'add', '-A', '--', ...normalized], {
+    allowLocks: true,
+    timeoutMs: GIT_STATUS_TIMEOUT_MS,
+  });
+  if (result.spawnError !== null) throw gitMissing();
+  if (result.timedOut || result.code !== 0) throw writeFailure('暂存更改', result);
+}
+
+export async function unstageGitPaths(
+  workdirPath: string,
+  files: readonly { path: string; originalPath?: string | null }[],
+): Promise<void> {
+  if (files.length === 0) {
+    throw new AppError('INVALID_INPUT', '至少需要一个文件路径');
+  }
+  const normalized: string[] = [];
+  for (const file of files) {
+    for (const raw of [file.path, ...(file.originalPath ? [file.originalPath] : [])]) {
+      const path = normalizeRepoPath(raw);
+      if (path === null) {
+        throw new AppError('PATH_OUT_OF_SCOPE', '文件路径不在工作目录内');
+      }
+      if (!normalized.includes(path)) normalized.push(path);
+    }
+  }
+  await requireWriteRepo(workdirPath);
+  const headCheck = await runGit(['-C', workdirPath, 'rev-parse', '--verify', '--quiet', 'HEAD'], {
+    timeoutMs: GIT_PROBE_TIMEOUT_MS,
+  });
+  if (headCheck.spawnError !== null) throw gitMissing();
+  const args =
+    headCheck.code === 0
+      ? ['-C', workdirPath, 'restore', '--staged', '--', ...normalized]
+      : ['-C', workdirPath, 'rm', '--cached', '-r', '-f', '-q', '--', ...normalized];
+  const result = await runGit(args, {
+    allowLocks: true,
+    timeoutMs: GIT_STATUS_TIMEOUT_MS,
+  });
+  if (result.spawnError !== null) throw gitMissing();
+  if (result.timedOut || result.code !== 0) throw writeFailure('取消暂存', result);
+}
+
+export async function discardGitPaths(
+  workdirPath: string,
+  paths: readonly string[],
+): Promise<void> {
+  const normalized = normalizeGitPaths(paths);
+  await requireWriteRepo(workdirPath);
+  // `restore --worktree` restores tracked files from the index (staged changes
+  // stay intact) and refuses untracked paths instead of deleting them.
+  const result = await runGit(['-C', workdirPath, 'restore', '--worktree', '--', ...normalized], {
+    allowLocks: true,
+    timeoutMs: GIT_STATUS_TIMEOUT_MS,
+  });
+  if (result.spawnError !== null) throw gitMissing();
+  if (result.timedOut || result.code !== 0) throw writeFailure('放弃更改', result);
+}
+
+export async function commitGitChanges(
+  workdirPath: string,
+  input: { message: string; stageAll?: boolean },
+): Promise<GitCommitResult> {
+  if (input.message.trim().length === 0) {
+    throw new AppError('INVALID_INPUT', '提交信息不能为空');
+  }
+  const { prefix } = await requireRepoPath(workdirPath);
+  if (prefix.length > 0) {
+    // The Git tab shows only the workdir subtree, but git commits the whole
+    // shared index. Refuse rather than silently committing staged changes
+    // outside the visible workdir. stageAll only stages the subtree itself, so
+    // checking before staging avoids leaving partial index changes on reject.
+    const staged = await runGit(
+      ['-C', workdirPath, 'diff', '--cached', '--name-only', '-z', '--no-renames'],
+      { maxBytes: GIT_LOG_MAX_BUFFER, timeoutMs: GIT_STATUS_TIMEOUT_MS },
+    );
+    if (staged.spawnError !== null) throw gitMissing();
+    if (staged.timedOut || staged.code !== 0) throw writeFailure('检查暂存区', staged);
+    const outside = splitNul(staged.stdout).filter(
+      (repoPath) => !repoPath.replaceAll('\\', '/').startsWith(prefix),
+    );
+    if (outside.length > 0) {
+      throw new AppError(
+        'GIT_WRITE_FAILED',
+        `暂存区包含工作目录之外的改动（如 ${outside[0] ?? ''}），已拒绝提交；请先取消暂存这些文件`,
+      );
+    }
+  }
+  if (input.stageAll === true) {
+    const stageResult = await runGit(['-C', workdirPath, 'add', '--all', '--', '.'], {
+      allowLocks: true,
+      timeoutMs: GIT_STATUS_TIMEOUT_MS,
+    });
+    if (stageResult.spawnError !== null) throw gitMissing();
+    if (stageResult.timedOut || stageResult.code !== 0) {
+      throw writeFailure('暂存更改', stageResult);
+    }
+  }
+  const message = input.message.endsWith('\n') ? input.message : `${input.message}\n`;
+  const commitResult = await runGit(['-C', workdirPath, 'commit', '--quiet', '--file', '-'], {
+    allowLocks: true,
+    input: message,
+    timeoutMs: GIT_WRITE_TIMEOUT_MS,
+  });
+  if (commitResult.spawnError !== null) throw gitMissing();
+  if (commitResult.timedOut || commitResult.code !== 0) {
+    throw writeFailure('提交', commitResult);
+  }
+  const headResult = await runGit(['-C', workdirPath, 'log', '-1', '--format=%H%x1f%s', 'HEAD'], {
+    timeoutMs: GIT_PROBE_TIMEOUT_MS,
+  });
+  if (headResult.spawnError !== null) throw gitMissing();
+  if (headResult.code !== 0) {
+    throw new AppError('GIT_WRITE_FAILED', `提交成功但读取新提交失败：${gitFailure(headResult)}`);
+  }
+  const [hash = '', subject = ''] = headResult.stdout.trim().split('\x1f');
+  return { hash, subject };
 }

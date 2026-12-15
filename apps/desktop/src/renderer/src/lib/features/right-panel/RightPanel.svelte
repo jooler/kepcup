@@ -13,7 +13,7 @@
   } from '@lucide/svelte';
   import type { BotProfile, GitStatusResult } from '@kepcup/shared';
   import { t, errorText, type MessageKey } from '$lib/i18n';
-  import { core } from '$lib/rpc/client.svelte';
+  import { connections } from '$lib/rpc/connections.svelte';
   import { motionMs, MOTION } from '$lib/motion';
   import { toast } from 'svelte-sonner';
   import { shell } from '$lib/stores/shell.svelte';
@@ -147,25 +147,47 @@
   $effect(() => {
     const id = conversationId;
     const dirId = workdirId;
-    const seq = ++gitProbeSeq;
+    const source = chat.currentSource;
     gitRepoAvailable = false;
     gitRepoChecked = false;
     if (id === null || dirId === null) {
+      gitProbeSeq += 1;
       gitRepoChecked = true;
       return;
     }
-    void core
-      .call('git.status', { conversationId: id })
-      .then((result) => {
-        if (seq !== gitProbeSeq) return;
-        gitRepoAvailable = (result as GitStatusResult).isRepo === true;
-        gitRepoChecked = true;
-      })
-      .catch(() => {
-        if (seq !== gitProbeSeq) return;
-        gitRepoAvailable = false;
-        gitRepoChecked = true;
-      });
+    const connection = connections.get(source);
+    let disposed = false;
+    const probe = (): void => {
+      const seq = ++gitProbeSeq;
+      void connection
+        .call('git.status', { conversationId: id })
+        .then((result) => {
+          if (disposed || seq !== gitProbeSeq) return;
+          gitRepoAvailable = (result as GitStatusResult).isRepo === true;
+          gitRepoChecked = true;
+        })
+        .catch(() => {
+          if (disposed || seq !== gitProbeSeq) return;
+          gitRepoAvailable = false;
+          gitRepoChecked = true;
+        });
+    };
+    probe();
+    // Re-probe when the bound workdir changes on disk (e.g. `git init` /
+    // directory refresh) or when the window regains focus; background probes
+    // update availability without resetting the current tab first.
+    const offWorkdir = connection.onEvent('workdir.updated', (payload) => {
+      const changed = (payload as { workdir?: { id?: string } }).workdir;
+      if (changed?.id === dirId) probe();
+    });
+    const onFocus = (): void => probe();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      disposed = true;
+      gitProbeSeq += 1;
+      offWorkdir();
+      window.removeEventListener('focus', onFocus);
+    };
   });
   /** 该对话上次停留的 tab；没有记录、已不适用或为已移除的旧 tab 时为详情。 */
   function storedTab(id: string | null, type: string | null): PanelTab {
@@ -938,12 +960,17 @@
           <BotTasksPanel botId={bot.id} />
         </div>
       {:else if tab === 'git' && gitRepoAvailable && conversation}
-        <!-- Git tab：工作目录是 git 仓库时动态出现；VS Code 源代码管理风格，
-             点文件条目在主区打开全屏 diff 详情页。 -->
-        <div class="flex min-h-0 flex-1 flex-col p-4">
-          {#key `${conversation.id}:${conversation.workdirId ?? ''}`}
+        <!-- Git tab：工作目录是 git 仓库时动态出现；高保真 VS Code 源代码管理
+             面板（Changes + Graph），点文件条目在主区打开全屏 diff 详情页。
+             面板贴边渲染（无 p-4）：22px 紧凑行高与 VS Code 列表观感一致。 -->
+        <div class="flex min-h-0 flex-1 flex-col">
+          {#key `${chat.currentSource}:${conversation.id}:${conversation.workdirId ?? ''}`}
             <BotGitTab
               conversationId={conversation.id}
+              workdirId={conversation.workdirId ?? null}
+              source={chat.currentSource}
+              readOnly={teamConversation || conversation.readOnly}
+              {teamConversation}
               onAvailabilityChange={(available) => {
                 gitRepoAvailable = available;
                 gitRepoChecked = true;

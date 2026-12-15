@@ -185,7 +185,7 @@
     </div>
   {/if}
   {#if gitDiff.target !== null}
-    {#key `${gitDiff.target.conversationId}:${gitDiff.target.path}:${gitDiff.target.staged ? 'staged' : 'unstaged'}`}
+    {#key gitDiff.target.kind === 'commit' ? `${gitDiff.target.source}:${gitDiff.target.conversationId}:commit:${gitDiff.target.commit}:${gitDiff.target.path}` : `${gitDiff.target.source}:${gitDiff.target.conversationId}:status:${gitDiff.target.path}:${gitDiff.target.staged ? 'staged' : 'unstaged'}`}
       <GitDiffView target={gitDiff.target} />
     {/key}
   {/if}
