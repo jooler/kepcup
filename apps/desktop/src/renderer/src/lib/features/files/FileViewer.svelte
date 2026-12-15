@@ -27,14 +27,17 @@
     isTextualKind,
   } from './artifact-kind';
   import FileOpenActions from './FileOpenActions.svelte';
+  import PptxViewer from './PptxViewer.svelte';
   import {
     base64ObjectUrl,
-    base64ToArrayBuffer,
     base64ToBytes,
     decodeBase64Text,
     loadArtifactPreview,
     type FilePreviewPayload,
   } from './file-preview';
+  import { checkZipSafety, OfficeLimitError } from './zip-safety';
+  import type { SpreadsheetWorkbookView } from './spreadsheet-preview';
+  import type { PptxSlideOutline } from './pptx-preview';
 
   /**
    * Bot file artifact overlay: fills the middle + right columns (the left
@@ -43,8 +46,9 @@
    * full WebApp (directory preview protocol, scripts and network enabled,
    * isolated by the sandboxed iframe on its own kepcup-file origin, external
    * links handed to the system browser),
-   * Markdown, DOCX, XLSX, code files (syntax highlighted by extension) and
-   * plain text. PDF and other formats without a
+   * Markdown, DOCX (docx-preview / mammoth fallback), XLSX / CSV / ODS (SheetJS
+   * table view), PPTX (pptx-preview / text outline fallback), code files (syntax
+   * highlighted by extension) and plain text. PDF and other formats without a
    * suitable in-app renderer show an actions panel (open with the system app /
    * download) instead of a blank frame.
    */
@@ -58,9 +62,28 @@
   let payload = $state<FilePreviewPayload | null>(null);
   let text = $state('');
   let objectUrl = $state<string | null>(null);
-  let docxHtml = $state<string | null>(null);
-  let sheets = $state<Array<{ name: string; rows: unknown[][] }>>([]);
+  let docxResult = $state.raw<{
+    html: string;
+    css: string;
+    renderer: 'docx-preview' | 'mammoth';
+  } | null>(null);
+  let docxCssHost = $state<HTMLDivElement | null>(null);
+  let sheetBook = $state.raw<SpreadsheetWorkbookView | null>(null);
   let activeSheet = $state(0);
+  let pptxBytes = $state.raw<Uint8Array | null>(null);
+  let pptxFailed = $state(false);
+  let pptxOutline = $state.raw<PptxSlideOutline[] | null>(null);
+  let limitReason = $state<OfficeLimitError['reason'] | null>(null);
+  const limitMessage = $derived(
+    limitReason === 'malformed_zip' || limitReason === 'unsafe_path'
+      ? t('files.invalidFile')
+      : t('files.limit'),
+  );
+  const currentSheet = $derived(
+    sheetBook === null || sheetBook.sheets.length === 0
+      ? null
+      : (sheetBook.sheets[Math.min(activeSheet, sheetBook.sheets.length - 1)] ?? null),
+  );
   let closeButton = $state<HTMLButtonElement | null>(null);
   /** HTML 的目录预览会话（kepcup-file 源）；其余类型不走这条通道。 */
   let htmlSession = $state<{ token: string; size: number } | null>(null);
@@ -79,9 +102,13 @@
     error = null;
     text = '';
     objectUrl = null;
-    docxHtml = null;
-    sheets = [];
+    docxResult = null;
+    sheetBook = null;
     activeSheet = 0;
+    pptxBytes = null;
+    pptxFailed = false;
+    pptxOutline = null;
+    limitReason = null;
     htmlSession = null;
     if (request === null || file === null) return;
 
@@ -90,7 +117,7 @@
     loading = true;
     void (async () => {
       try {
-        // 没有内置渲染器的格式（PPTX / DOC / ODT / 未知二进制 / 音频）不拉
+        // 没有内置渲染器的格式（PPT / DOC / ODT / ODP / 未知二进制 / 音频）不拉
         // 字节：直接落到操作面板（打开文件位置 / 打开方式），大文件不会先读
         // 进内存再报「暂不支持预览」。
         if (!isPreviewableArtifact(file.path)) return;
@@ -116,35 +143,30 @@
         } else if (isTextualKind(kind)) {
           text = decodeBase64Text(data.dataBase64);
         } else if (kind === 'document' && extension === '.docx') {
-          const mammoth = await import('mammoth');
-          const result = await mammoth.convertToHtml({
-            arrayBuffer: base64ToArrayBuffer(data.dataBase64),
-          });
-          if (!cancelled) docxHtml = result.value;
-        } else if (kind === 'spreadsheet' && extension !== '.csv') {
-          const XLSX = await import('xlsx');
-          const workbook = XLSX.read(base64ToBytes(data.dataBase64), {
-            type: 'array',
-          });
-          const parsed = workbook.SheetNames.slice(0, 20).map((name) => {
-            const sheet = workbook.Sheets[name];
-            const rows =
-              sheet === undefined
-                ? []
-                : XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-                    header: 1,
-                    raw: false,
-                    defval: '',
-                  });
-            return { name, rows: rows.slice(0, 500) };
-          });
-          if (!cancelled) sheets = parsed;
+          const { renderDocxPreview } = await import('./docx-preview');
+          const result = await renderDocxPreview(base64ToBytes(data.dataBase64));
+          if (!cancelled) docxResult = result;
         } else if (kind === 'spreadsheet' && extension === '.csv') {
-          text = decodeBase64Text(data.dataBase64);
+          const { buildCsvWorkbookView } = await import('./spreadsheet-preview');
+          const book = buildCsvWorkbookView(decodeBase64Text(data.dataBase64));
+          if (!cancelled) sheetBook = book;
+        } else if (kind === 'spreadsheet') {
+          const { buildSpreadsheetWorkbookView } = await import('./spreadsheet-preview');
+          const book = buildSpreadsheetWorkbookView(base64ToBytes(data.dataBase64));
+          if (!cancelled) sheetBook = book;
+        } else if (kind === 'presentation' && extension === '.pptx') {
+          const bytes = base64ToBytes(data.dataBase64);
+          const safety = checkZipSafety(bytes);
+          if (!safety.ok) throw new OfficeLimitError(safety.reason);
+          if (!cancelled) pptxBytes = bytes;
         }
       } catch (cause) {
         if (!cancelled) {
-          error = cause instanceof Error ? cause.message : String(cause);
+          if (cause instanceof OfficeLimitError) {
+            limitReason = cause.reason;
+          } else {
+            error = cause instanceof Error ? cause.message : String(cause);
+          }
         }
       } finally {
         if (!cancelled) loading = false;
@@ -156,6 +178,34 @@
       if (createdUrl !== null) URL.revokeObjectURL(createdUrl);
     };
   });
+
+  // docx-preview 的页面样式（生成的 CSS 已消毒）：单独挂 <style>，随预览结果切换重建。
+  $effect(() => {
+    const host = docxCssHost;
+    if (host === null) return;
+    const css = docxResult?.css ?? '';
+    host.innerHTML = '';
+    if (css === '') return;
+    const style = document.createElement('style');
+    style.textContent = css;
+    host.append(style);
+    return () => {
+      style.remove();
+    };
+  });
+
+  async function handlePptxFallback(): Promise<void> {
+    const bytes = pptxBytes;
+    if (bytes === null || pptxFailed) return;
+    pptxFailed = true;
+    try {
+      const { extractPptxOutline } = await import('./pptx-preview');
+      const outline = await extractPptxOutline(bytes);
+      if (pptxBytes === bytes) pptxOutline = outline;
+    } catch {
+      if (pptxBytes === bytes) pptxOutline = [];
+    }
+  }
 
   const session = getChatSession();
 
@@ -284,6 +334,24 @@
   }
 </script>
 
+{#snippet actionButtons()}
+  {#if artifact !== null}
+    <div class="flex flex-wrap items-center justify-center gap-2">
+      <FileOpenActions path={artifact.path} variant="panel" testId="file-viewer-actions" />
+      <button
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors hover:bg-accent disabled:opacity-50"
+        disabled={downloading}
+        onclick={() => void downloadLazy()}
+        data-testid="file-viewer-download-panel"
+      >
+        <Download class="size-3.5" aria-hidden="true" />
+        {t('files.download')}
+      </button>
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet actionsPanel(message: string)}
   <div class="flex h-full flex-col items-center justify-center gap-3 px-8 text-center">
     <p class="text-sm text-muted-foreground">{message}</p>
@@ -291,21 +359,9 @@
     <p class="text-xs text-muted-foreground">
       {formatFileSize(payload?.size ?? artifact?.size)}
     </p>
-    {#if artifact !== null}
-      <div class="mt-1 flex flex-wrap items-center justify-center gap-2">
-        <FileOpenActions path={artifact.path} variant="panel" testId="file-viewer-actions" />
-        <button
-          type="button"
-          class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors hover:bg-accent disabled:opacity-50"
-          disabled={downloading}
-          onclick={() => void downloadLazy()}
-          data-testid="file-viewer-download-panel"
-        >
-          <Download class="size-3.5" aria-hidden="true" />
-          {t('files.download')}
-        </button>
-      </div>
-    {/if}
+    <div class="mt-1">
+      {@render actionButtons()}
+    </div>
   </div>
 {/snippet}
 
@@ -401,16 +457,14 @@
           <div class="flex h-full items-center justify-center text-sm text-muted-foreground">
             {t('files.loading')}
           </div>
+        {:else if limitReason !== null}
+          {@render actionsPanel(limitMessage)}
         {:else if error !== null}
           <div class="flex h-full flex-col items-center justify-center gap-2 px-8 text-center">
             <p class="text-sm text-destructive">{t('files.loadFailed')}</p>
             <p class="max-w-lg text-xs break-all text-muted-foreground">{error}</p>
             <div class="mt-2 flex flex-wrap items-center justify-center gap-2">
-              <FileOpenActions
-                path={artifact.path}
-                variant="panel"
-                testId="file-viewer-actions"
-              />
+              <FileOpenActions path={artifact.path} variant="panel" testId="file-viewer-actions" />
               <button
                 type="button"
                 class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors hover:bg-accent disabled:opacity-50"
@@ -472,18 +526,19 @@
             class="h-full w-full border-0"
             data-testid="file-viewer-pdf"
           />
-        {:else if kind === 'document' && docxHtml !== null}
-          <div class="h-full overflow-auto bg-white text-black">
-            <div class="docx-preview mx-auto max-w-4xl px-8 py-8 text-sm">
-              <!-- eslint-disable-next-line svelte/no-at-html-tags -- mammoth output is a local document body -->
-              {@html docxHtml}
+        {:else if kind === 'document' && docxResult !== null}
+          <div class="h-full overflow-auto bg-muted/30" data-testid="file-viewer-docx">
+            <div bind:this={docxCssHost}></div>
+            <div class="docx-preview-body min-h-full text-sm">
+              <!-- eslint-disable-next-line svelte/no-at-html-tags -- docx-preview / mammoth output is sanitized by DOMPurify + DOM cleaner -->
+              {@html docxResult.html}
             </div>
           </div>
-        {:else if kind === 'spreadsheet' && sheets.length > 0}
-          <div class="flex h-full min-h-0 flex-col">
-            {#if sheets.length > 1}
+        {:else if kind === 'spreadsheet' && sheetBook !== null}
+          <div class="flex h-full min-h-0 flex-col" data-testid="file-viewer-sheet-view">
+            {#if sheetBook.sheets.length > 1}
               <div class="flex shrink-0 gap-1 overflow-x-auto border-b px-3 py-2">
-                {#each sheets as sheet, index (sheet.name)}
+                {#each sheetBook.sheets as sheet, index (sheet.name)}
                   <button
                     type="button"
                     class="rounded-full px-3 py-1 text-xs transition-colors {index === activeSheet
@@ -494,25 +549,124 @@
                 {/each}
               </div>
             {/if}
-            <div class="min-h-0 flex-1 overflow-auto">
-              <table class="w-full border-collapse text-xs">
-                <tbody>
-                  {#each sheets[activeSheet]?.rows ?? [] as row, r (r)}
-                    <tr class="even:bg-muted/40">
-                      {#each row as cell, c (c)}
-                        <td class="border-r border-b px-2 py-1 whitespace-nowrap"
-                          >{String(cell ?? '')}</td
-                        >
-                      {/each}
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            </div>
+            {#if sheetBook.truncatedSheets}
+              <div
+                class="shrink-0 border-b bg-muted/50 px-3 py-1.5 text-[11px] text-muted-foreground"
+                data-testid="file-viewer-sheet-truncated-sheets"
+              >
+                {t('files.sheet.truncatedSheets', {
+                  shown: sheetBook.sheets.length,
+                  total: sheetBook.totalSheets,
+                })}
+              </div>
+            {/if}
+            {#if currentSheet === null || currentSheet.empty || currentSheet.rows.length === 0}
+              <div
+                class="flex min-h-0 flex-1 items-center justify-center text-sm text-muted-foreground"
+                data-testid="file-viewer-sheet-empty"
+              >
+                {t('files.sheet.empty')}
+              </div>
+            {:else}
+              {#if currentSheet.truncatedRows || currentSheet.truncatedColumns}
+                <div
+                  class="shrink-0 border-b bg-muted/50 px-3 py-1.5 text-[11px] text-muted-foreground"
+                  data-testid="file-viewer-sheet-truncated"
+                >
+                  {#if currentSheet.truncatedRows}
+                    {t('files.sheet.truncatedRows', {
+                      shown: currentSheet.displayedRows,
+                      total: currentSheet.totalRows,
+                    })}
+                  {/if}
+                  {#if currentSheet.truncatedRows && currentSheet.truncatedColumns}
+                    <span class="mx-1 opacity-50">·</span>
+                  {/if}
+                  {#if currentSheet.truncatedColumns}
+                    {t('files.sheet.truncatedColumns', {
+                      shown: currentSheet.displayedColumns,
+                      total: currentSheet.totalColumns,
+                    })}
+                  {/if}
+                </div>
+              {/if}
+              <div class="min-h-0 flex-1 overflow-auto">
+                <table class="border-separate border-spacing-0 text-xs">
+                  <colgroup>
+                    {#each currentSheet.columnWidthsPx as width, c (c)}
+                      <col style:width={`${width}px`} />
+                    {/each}
+                  </colgroup>
+                  <tbody>
+                    {#each currentSheet.rows as row, r (r)}
+                      <tr>
+                        {#each row as cell, c (c)}
+                          {#if !cell.covered}
+                            {#if cell.isHeader}
+                              <th
+                                scope="col"
+                                class="sticky top-0 z-10 border-r border-b bg-muted px-2 py-1 text-left font-medium whitespace-nowrap"
+                                rowspan={cell.rowSpan > 1 ? cell.rowSpan : undefined}
+                                colspan={cell.colSpan > 1 ? cell.colSpan : undefined}
+                              >
+                                {cell.text}
+                              </th>
+                            {:else}
+                              <td
+                                class="border-r border-b px-2 py-1 whitespace-nowrap"
+                                rowspan={cell.rowSpan > 1 ? cell.rowSpan : undefined}
+                                colspan={cell.colSpan > 1 ? cell.colSpan : undefined}
+                              >
+                                {cell.text}
+                              </td>
+                            {/if}
+                          {/if}
+                        {/each}
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {/if}
           </div>
-        {:else if kind === 'spreadsheet' && text.length > 0}
+        {:else if kind === 'presentation' && extension === '.pptx' && pptxBytes !== null && !pptxFailed}
+          <PptxViewer bytes={pptxBytes} onfallback={() => void handlePptxFallback()} />
+        {:else if kind === 'presentation' && extension === '.pptx' && pptxFailed}
           <div class="h-full overflow-auto p-6">
-            <pre class="text-xs whitespace-pre-wrap">{text}</pre>
+            <div class="mx-auto max-w-3xl space-y-4">
+              <div class="rounded-lg border bg-muted/30 px-4 py-3 text-center">
+                <p class="text-xs text-muted-foreground">{t('files.pptx.fallback')}</p>
+                <div class="mt-2">{@render actionButtons()}</div>
+              </div>
+              {#if pptxOutline === null}
+                <div class="py-6 text-center text-sm text-muted-foreground">
+                  {t('files.loading')}
+                </div>
+              {:else if pptxOutline.length === 0}
+                <p class="text-sm text-muted-foreground" data-testid="file-viewer-pptx-empty">
+                  {t('files.pptx.noText')}
+                </p>
+              {:else}
+                <div class="space-y-3" data-testid="file-viewer-pptx-outline">
+                  {#each pptxOutline as slide (slide.index)}
+                    <section class="rounded-lg border p-4">
+                      <h3 class="mb-1 text-xs font-medium text-muted-foreground">
+                        {t('files.pptx.slide', { index: slide.index })}
+                      </h3>
+                      {#if slide.lines.length === 0}
+                        <p class="text-xs text-muted-foreground">—</p>
+                      {:else}
+                        <ul class="list-disc space-y-1 pl-5 text-sm">
+                          {#each slide.lines as line, i (i)}
+                            <li class="break-words whitespace-pre-wrap">{line}</li>
+                          {/each}
+                        </ul>
+                      {/if}
+                    </section>
+                  {/each}
+                </div>
+              {/if}
+            </div>
           </div>
         {:else if kind === 'code'}
           <CodeViewer

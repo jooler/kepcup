@@ -139,9 +139,9 @@ export function artifactNameKey(name: string): string {
 
 /**
  * FileViewer 是否有真正的应用内渲染器（D95）：图片 / 视频 / HTML / Markdown /
- * PDF / 文本 / 代码 / DOCX / 表格有；PPTX、DOC、ODT 与未知二进制没有。文件卡
- * 点击时只有可预览的才打开预览，其余直接显示「打开文件位置 / 打开方式」面板，
- * 不把大文件拉进渲染层再报「无法预览」。
+ * PDF / 文本 / 代码 / DOCX / 表格 / PPTX 有；DOC、ODT、ODP、PPT 与未知二进制
+ * 没有。文件卡点击时只有可预览的才打开预览，其余直接显示「打开文件位置 /
+ * 打开方式」面板，不把大文件拉进渲染层再报「无法预览」。
  */
 export function isPreviewableArtifact(filePath: string): boolean {
   const kind = artifactKindOf(filePath);
@@ -162,7 +162,8 @@ export function isPreviewableArtifact(filePath: string): boolean {
     return true;
   }
   if (kind === 'document') return extension === '.docx';
-  // .csv / .xlsx / .xls / .ods 都走 SheetJS；presentation 与未知格式没有渲染器。
+  // .csv / .xlsx / .xls / .ods 都走 SheetJS；pptx 走 pptx-preview；.ppt / .odp 暂不内置。
+  if (kind === 'presentation') return extension === '.pptx';
   return kind === 'spreadsheet';
 }
 

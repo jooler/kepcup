@@ -70,7 +70,10 @@ describe('isPreviewableArtifact（文件卡点击：可预览才进预览器）'
       '/a/report.pdf',
       '/a/report.docx',
       '/a/sheet.xlsx',
+      '/a/sheet.ods',
       '/a/sheet.csv',
+      '/a/deck.pptx',
+      '/a/DECK.PPTX',
       '/a/main.ts',
       '/a/notes.txt',
     ]) {
@@ -80,7 +83,8 @@ describe('isPreviewableArtifact（文件卡点击：可预览才进预览器）'
 
   it('没有渲染器的格式走打开方式面板', () => {
     for (const file of [
-      '/a/deck.pptx',
+      '/a/deck.ppt',
+      '/a/deck.odp',
       '/a/old.doc',
       '/a/letter.odt',
       '/a/archive.zip',
