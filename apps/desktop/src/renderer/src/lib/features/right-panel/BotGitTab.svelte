@@ -832,13 +832,13 @@
               <div class="flex h-[22px] items-center pr-2 pl-1 text-xs">
                 <button
                   type="button"
-                  class="group/git-collapse flex min-w-0 flex-1 cursor-pointer items-center gap-0.5 text-left text-xs font-semibold text-foreground/90 hover:text-foreground"
+                  class="flex min-w-0 flex-1 cursor-pointer items-center gap-0.5 text-left text-xs font-semibold text-foreground/90"
                   aria-expanded={!collapsed[section.kind]}
                   onclick={() => toggleSection(section.kind)}
                   data-testid={`${testid}-toggle-${section.kind}`}
                 >
                   <span
-                    class="flex size-5 shrink-0 items-center justify-center rounded-[3px] text-muted-foreground group-hover/git-collapse:bg-accent group-hover/git-collapse:text-foreground"
+                    class="flex size-5 shrink-0 items-center justify-center text-muted-foreground"
                   >
                     {#if collapsed[section.kind]}
                       <ChevronRight class="size-3.5" aria-hidden="true" />

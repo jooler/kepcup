@@ -316,17 +316,15 @@
     data-testid={`${testid}-header`}
   >
     <!-- Collapse title matches the Changes resource-group headers: same 20px
-         chevron slot, colour, typography, left inset and hover treatment. -->
+         chevron slot, colour, typography and left inset. -->
     <button
       type="button"
-      class="group/git-collapse flex min-w-0 cursor-pointer items-center gap-0.5 text-left text-xs font-semibold text-foreground/90 hover:text-foreground"
+      class="flex min-w-0 cursor-pointer items-center gap-0.5 text-left text-xs font-semibold text-foreground/90"
       aria-expanded={!collapsed}
       onclick={toggleCollapsed}
       data-testid={`${testid}-toggle`}
     >
-      <span
-        class="flex size-5 shrink-0 items-center justify-center rounded-[3px] text-muted-foreground group-hover/git-collapse:bg-accent group-hover/git-collapse:text-foreground"
-      >
+      <span class="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
         {#if collapsed}
           <ChevronRight class="size-3.5" aria-hidden="true" />
         {:else}
