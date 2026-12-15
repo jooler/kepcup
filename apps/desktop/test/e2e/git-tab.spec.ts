@@ -323,7 +323,9 @@ test('git tab lists changes, commits, shows graph and opens diffs', async () => 
     await page.locator('[data-testid="bot-git-tab-discard-confirm"]').click();
     await expect(discardDialog).toHaveCount(0);
     await expect(page.locator('[data-testid="bot-git-tab-section-changes"]')).toHaveCount(0);
-    expect(readFileSync(path.join(repo, 'a.txt'), 'utf8')).toBe('one\ntwo\n');
+    expect(readFileSync(path.join(repo, 'a.txt'), 'utf8').replaceAll('\r\n', '\n')).toBe(
+      'one\ntwo\n',
+    );
 
     // Expand the newest commit in Graph and open one changed file's commit diff.
     const commitRow = graph

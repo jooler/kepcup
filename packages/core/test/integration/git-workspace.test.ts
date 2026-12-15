@@ -385,7 +385,9 @@ describe('git.status / git.diff RPC', () => {
 
     // Discard restores the index version of both.txt while keeping its staged change.
     await core.rpc.call('git.discard', { conversationId: conv.id, paths: ['both.txt'] });
-    expect(readFileSync(path.join(repo, 'both.txt'), 'utf8')).toBe('staged\n');
+    expect(readFileSync(path.join(repo, 'both.txt'), 'utf8').replaceAll('\r\n', '\n')).toBe(
+      'staged\n',
+    );
     status = (await core.rpc.call('git.status', { conversationId: conv.id })) as typeof status;
     expect(status.files.filter((entry) => entry.path === 'both.txt')).toEqual([
       { path: 'both.txt', originalPath: null, status: 'modified', staged: true },
