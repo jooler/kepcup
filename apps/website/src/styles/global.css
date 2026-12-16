@@ -1116,3 +1116,266 @@ a {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------- Consultation dialog ---------- */
+
+.consult-dialog {
+  width: min(32rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--bg);
+  color: var(--ink);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 0.18);
+}
+
+.consult-dialog::backdrop {
+  background: rgb(0 0 0 / 0.45);
+  backdrop-filter: blur(2px);
+}
+
+.consult-panel {
+  position: relative;
+  padding: clamp(1.5rem, 4vw, 2.25rem);
+  overflow-y: auto;
+  max-height: calc(100dvh - 2rem);
+}
+
+.consult-close {
+  position: absolute;
+  top: 0.9rem;
+  right: 0.9rem;
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.consult-close:hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+
+.consult-title {
+  margin: 0 0 0.5rem;
+  font-size: 1.5rem;
+  line-height: 1.25;
+  padding-right: 2.5rem;
+}
+
+.consult-lede {
+  margin: 0 0 1.5rem;
+  color: var(--muted);
+  font-size: 0.98rem;
+}
+
+.consult-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.consult-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.consult-fieldset {
+  min-width: 0;
+}
+
+.consult-label {
+  padding: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.consult-req {
+  color: #c0392b;
+}
+
+.consult-opt {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 0.85rem;
+  margin-left: 0.25rem;
+}
+
+.consult-radios {
+  display: flex;
+  gap: 0.75rem;
+}
+
+.consult-radio {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 46px;
+  padding: 0.5rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+  cursor: pointer;
+  font-size: 0.95rem;
+}
+
+.consult-radio:has(input:checked) {
+  border-color: var(--ink);
+  background: var(--soft);
+  font-weight: 600;
+}
+
+.consult-radio input {
+  accent-color: var(--ink);
+  width: 1.05rem;
+  height: 1.05rem;
+  margin: 0;
+}
+
+.consult-contact-row {
+  display: flex;
+  gap: 0.6rem;
+}
+
+.consult-input {
+  width: 100%;
+  min-height: 46px;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.95rem;
+}
+
+.consult-input::placeholder {
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+.consult-input:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+  border-radius: 14px;
+}
+
+.consult-input[aria-invalid='true'] {
+  border-color: #c0392b;
+}
+
+.consult-select {
+  flex: 0 0 7.5rem;
+}
+
+.consult-textarea {
+  resize: vertical;
+  min-height: 104px;
+  line-height: 1.5;
+}
+
+.consult-hp {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+.consult-error {
+  margin: 0;
+  padding: 0.65rem 0.85rem;
+  border-radius: 12px;
+  background: color-mix(in srgb, #c0392b 12%, transparent);
+  color: #c0392b;
+  font-size: 0.9rem;
+  font-weight: 500;
+}
+
+.consult-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.consult-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  margin-top: 0.25rem;
+}
+
+.consult-actions--center {
+  justify-content: center;
+}
+
+.consult-actions .btn {
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.consult-actions .btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.consult-success {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+  padding-top: 0.5rem;
+}
+
+.consult-success[hidden],
+.consult-form [hidden] {
+  display: none;
+}
+
+.consult-success .consult-title {
+  padding-right: 2.5rem;
+}
+
+.consult-success .consult-lede {
+  margin-bottom: 1.25rem;
+}
+
+.consult-success-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  margin-bottom: 0.75rem;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--ink);
+}
+
+@media (max-width: 560px) {
+  .consult-radios,
+  .consult-contact-row {
+    flex-direction: column;
+  }
+
+  .consult-select {
+    flex: initial;
+    width: 100%;
+  }
+
+  .consult-actions .btn {
+    flex: 1;
+  }
+}

@@ -1,7 +1,7 @@
 ---
 import Base from '../layouts/Base.astro';
 import type { Copy } from '../i18n/types';
-import { links } from '../i18n/links';
+import ConsultModal from './ConsultModal.astro';
 
 interface Props {
   copy: Copy;
@@ -35,7 +35,7 @@ const downloadHref = `${homePath}#download`;
         <h1 id="ent-title" class="hero-title">{ent.hero.title}</h1>
         <p class="hero-lede">{ent.hero.lede}</p>
         <div class="hero-actions">
-          <a class="btn btn-dark btn-lg" href={links.email}>{ent.hero.primary}</a>
+          <button type="button" class="btn btn-dark btn-lg" data-consult-open>{ent.hero.primary}</button>
           <a class="btn btn-soft btn-lg" href={downloadHref}>{ent.hero.secondary}</a>
         </div>
         <p class="hero-note">{ent.hero.note}</p>
@@ -136,10 +136,11 @@ const downloadHref = `${homePath}#download`;
         <h2 id="ent-cta-title">{ent.cta.title}</h2>
         <p class="cta-lede">{ent.cta.lede}</p>
         <div class="hero-actions">
-          <a class="btn btn-dark btn-lg" href={links.email}>{ent.cta.primary}</a>
+          <button type="button" class="btn btn-dark btn-lg" data-consult-open>{ent.cta.primary}</button>
           <a class="btn btn-soft btn-lg" href={homePath}>{ent.cta.secondary}</a>
         </div>
       </section>
     </div>
+    <ConsultModal copy={copy} />
   </main>
 </Base>

@@ -176,6 +176,48 @@ export interface Copy {
     body: string;
     home: string;
   };
+  consult: {
+    title: string;
+    lede: string;
+    salutationLabel: string;
+    salutationMr: string;
+    salutationMs: string;
+    contactLabel: string;
+    contactTypeLabel: string;
+    contactTypes: {
+      phone: string;
+      email: string;
+      wechat: string;
+      qq: string;
+    };
+    contactPlaceholder: {
+      phone: string;
+      email: string;
+      wechat: string;
+      qq: string;
+    };
+    messageLabel: string;
+    messageOptional: string;
+    messagePlaceholder: string;
+    submit: string;
+    submitting: string;
+    cancel: string;
+    close: string;
+    successTitle: string;
+    successBody: string;
+    successClose: string;
+    privacyNote: string;
+    errors: {
+      salutation: string;
+      contactType: string;
+      contactValueRequired: string;
+      contactValueInvalid: string;
+      messageTooLong: string;
+      network: string;
+      generic: string;
+      rateLimited: string;
+    };
+  };
   enterprise: {
     metaTitle: string;
     metaDescription: string;
