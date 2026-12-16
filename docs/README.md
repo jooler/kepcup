@@ -11,14 +11,14 @@
 
 ## 仓库结构
 
-KepCup 是一个本地优先的 Bot 运行时桌面应用（Electron + Svelte 5 + TypeScript），以 pnpm monorepo 组织。当前实际结构如下（结构意图与模块规则见 [dev/01-conventions.md](dev/01-conventions.md#仓库结构)）：
+KepCup 是一个本地优先的数字员工运行时桌面应用（Electron + Svelte 5 + TypeScript），以 pnpm monorepo 组织。当前实际结构如下（结构意图与模块规则见 [dev/01-conventions.md](dev/01-conventions.md#仓库结构)）：
 
 ```text
 kepcup/
 ├── apps/
 │   └── desktop/                  # @kepcup/desktop — Electron 桌面应用（产品唯一入口）
 │       ├── src/main/             # 主进程：窗口、托盘、更新器与更新门控、登录启动项、DNS 解析、
-│       │                         #   下载命名、Bot 浏览器页面托管、看护核心服务（core-host）
+│       │                         #   下载命名、员工浏览器页面托管、看护核心服务（core-host）
 │       ├── src/core-entry/       # 核心服务进程入口（主进程经 utilityProcess.fork 启动，只负责启动 @kepcup/core）
 │       ├── src/preload/          # contextBridge：向界面暴露 RPC 端口与少量平台调用
 │       ├── src/renderer/         # Svelte 5 界面（Tailwind 4）
@@ -47,7 +47,7 @@ kepcup/
 │   │   │   ├── infra/            # paths、logger、crypto、keystore、db、migrate、events、clock
 │   │   │   ├── rpc/              # 把契约方法绑定到服务
 │   │   │   ├── domain/           # bots、conversations、messages、drafts、attachments、projects、settings 等领域服务
-│   │   │   ├── dispatch/         # 分发器：@ 解析、群聊判断、顺序执行、Bot 间 @ 连锁
+│   │   │   ├── dispatch/         # 分发器：@ 解析、群聊判断、顺序执行、员工间 @ 连锁
 │   │   │   ├── scheduler/        # 优先级调度、mailbox、厂商并发限制
 │   │   │   ├── schedule/         # 定时任务：cron 解析、守护、持久化
 │   │   │   ├── agent/            # AgentEngine（pi 系列库封装）、上下文组装、提示词模板

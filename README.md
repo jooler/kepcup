@@ -8,16 +8,16 @@ An intelligent assistant whose thinking and action logic match how real people w
 
 ## Core design architecture
 
-A Bot is a person—built along three dimensions: persona, cognition, and capability.
+A digital employee is a person—built along three dimensions: persona, cognition, and capability.
 
-- Persona, role, and boundaries define the Bot as a character
-- Memory, skills, wiki, timers, and triggers are the Bot's cognitive assets; the Bot accumulates and manages cognition by collaborating with people
-- Plugins extend what the Bot can do
+- Persona, role, and boundaries define the digital employee as a character
+- Memory, skills, wiki, timers, and triggers are the digital employee's cognitive assets; the employee accumulates and manages cognition by collaborating with people
+- Plugins extend what the digital employee can do
 
 ## Core ideas
 
-- Conversation is a communication record. The assistant's execution trail is its own working data and need not live in the user chat by default—same as collaborating with a person: you assign the work, they deliver the outcome; you can ask about the process, but they do not need to dump every step on you, and you do not need to read it all.
-- Dual loops separate reply from execution, matching how people work: after an instruction, the assistant replies first; if work is needed, it starts an independent task and returns to standby. When the task finishes, the result comes back to the assistant, which summarizes and replies. Throughout, the assistant stays responsive; tasks run independently without blocking the conversation and report progress by status.
+- Conversation is a communication record. The digital employee's execution trail is its own working data and need not live in the user chat by default—same as collaborating with a person: you assign the work, they deliver the outcome; you can ask about the process, but they do not need to dump every step on you, and you do not need to read it all.
+- Dual loops separate reply from execution, matching how people work: after an instruction, the digital employee replies first; if work is needed, it starts an independent task and returns to standby. When the task finishes, the result comes back to the employee, which summarizes and replies. Throughout, the employee stays responsive; tasks run independently without blocking the conversation and report progress by status.
 
 ![KepCup](apps/website/public/images/Meet_KepCup.png)
 
@@ -41,18 +41,18 @@ This repository only carries a stub README at that path; the real code lives in 
 
 ## What is KepCup
 
-KepCup is an open-source **Personal Agent** in multi-Bot team form. You create Bots, give them permissions and a working directory, and they collaborate with you—and with each other—**without handing your data to a host you do not control**. As a multi-Bot assistant you own end to end, it can stand in for hosted teammate products such as Grok Bot, Muse, or Dot.
+KepCup is an open-source **digital employee** app in multi-employee team form. You create digital employees, give them permissions and a working directory, and they collaborate with you—and with each other—**without handing your data to a host you do not control**. As a team of digital employees you own end to end, it can stand in for hosted teammate products such as Grok Bot, Muse, or Dot.
 
 You choose how it runs—**local run** or **private / self-hosted deploy**:
 
 | When… | Choose… | What that looks like |
 | --- | --- | --- |
-| You mainly use it on one computer, offline-friendly, and are fine opening the app when you need it | **Local run** | Install the desktop app (or `pnpm dev` while developing). Bots, memory, mail, and schedules live on that machine. |
+| You mainly use it on one computer, offline-friendly, and are fine opening the app when you need it | **Local run** | Install the desktop app (or `pnpm dev` while developing). Digital employees, memory, mail, and schedules live on that machine. |
 | You want the team **always online**—schedules, mail, and replies while the laptop is closed or you're on the phone | **Private deploy** | Run the headless server on your NAS or cloud VPS. Any browser / PWA signs in to that same instance. Data stays on infrastructure **you** control; the desktop does not need to stay awake. |
 
 These are two run modes of the same product and the same core—not a separate “cloud KepCup.” Details for the always-on path: [Headless server](#headless-server) below, plus [apps/server/README.md](apps/server/README.md).
 
-Bots are designed to be like real people. Collaboration should feel human: shared context, clear roles, and work that actually gets done—not endless Bot small talk.
+Digital employees are designed to be like real people. Collaboration should feel human: shared context, clear roles, and work that actually gets done—not endless employee small talk.
 
 - Product & architecture decisions: [docs/design/](docs/design/README.md)
 - Engineering guidance: [docs/dev/](docs/dev/README.md)
@@ -62,7 +62,7 @@ Bots are designed to be like real people. Collaboration should feel human: share
 
 ## Dual loop design
 
-A Bot's behavior follows how real people work. Think about how you collaborate with a real person: if I were the one receiving your instructions, here is how I would behave:
+A digital employee's behavior follows how real people work. Think about how you collaborate with a real person: if I were the one receiving your instructions, here is how I would behave:
 
 1. First I think through what you have asked. If the instruction is clear, I reply to you right away, then get to work. If it is unclear or needs other resources, I still reply first and work out the coordination with you.
 2. Only after that first round of communication do I start working. On a team I can call on unlimited resources: I just need to provide the right plan and standards, and the executors actually carry out the task.
@@ -87,9 +87,9 @@ sequenceDiagram
   Board-->>U: Visible update
 ```
 
-## How conversations with a Bot achieve "infinite history"
+## How conversations with a digital employee achieve "infinite history"
 
-A conversation with a Bot is just a message list for communication: what the user asked, what the key information was, what the final result was—the content itself is lightweight. And when the reply loop starts, the messages it injects are only a few of the most recent messages plus a few of the most relevant messages from history; the full message history is never injected.
+A conversation with a digital employee is just a message list for communication: what the user asked, what the key information was, what the final result was—the content itself is lightweight. And when the reply loop starts, the messages it injects are only a few of the most recent messages plus a few of the most relevant messages from history; the full message history is never injected.
 
 ```mermaid
 flowchart TB
@@ -123,7 +123,7 @@ flowchart TB
   Newest --> Recent
   Scattered --> Context
   Recent --> Context
-  Context -->|Injected into the Bot| Dual
+  Context -->|Injected into the digital employee| Dual
 
   classDef idle fill:#f4f4f5,stroke:#d4d4d8,color:#71717a
   classDef related fill:#eff6ff,stroke:#2563eb,color:#1e3a8a
@@ -135,22 +135,22 @@ flowchart TB
 
 ## Why a project team, not a group chat
 
-**Group chat is a human social need; Bots do not have that need. The real scenario is gathering several Bots with different responsibilities to achieve a set goal or maintain some state.** It has three cores:
+**Group chat is a human social need; digital employees do not have that need. The real scenario is gathering several digital employees with different responsibilities to achieve a set goal or maintain some state.** It has three cores:
 
-1. **Centralized communication** — the user and multiple Bots share one message list
+1. **Centralized communication** — the user and multiple digital employees share one message list
 2. **Planning and collaboration** — take in inbound information, whether from user input or automation triggers such as a new email: who executes it, and who needs to pick it up next
 3. **Shared knowledge and delivery** — shared wiki / knowledge
 
-The shared message board, project wiki, and the first version of the board are ready; OKR / schedule planning are still on the roadmap. The product cares about **orchestrating multiple Bots to collaborate at high quality**, not Bot small talk. See [docs/design/41-project-team.md](docs/design/41-project-team.md).
+The shared message board, project wiki, and the first version of the board are ready; OKR / schedule planning are still on the roadmap. The product cares about **orchestrating multiple digital employees to collaborate at high quality**, not employee small talk. See [docs/design/41-project-team.md](docs/design/41-project-team.md).
 
 ## Development roadmap
 
 ### Done
 
 - [x] Dual-loop core
-- [x] Bot conversation logic
-- [x] Bots' internal communications
-- [x] Bot details (config, memory, skills, wiki, schedules)
+- [x] Digital employee conversation logic
+- [x] Digital employees' internal communications
+- [x] Employee details (config, memory, skills, wiki, schedules)
 - [x] LLM provider configuration
 - [x] Multimodal I/O capability configuration
 - [x] Web
@@ -162,17 +162,17 @@ The shared message board, project wiki, and the first version of the board are r
 - [x] Extension Center — connections (Notion, Linear, Cloudflare, and more)
 - [x] Extension Center — MCP
 - [x] Extension Center — mail
-- [x] Bot on-demand use of Extension Center capabilities
-- [x] Bot authorization, sandbox, unattended mode, command allowlist
+- [x] Employee on-demand use of Extension Center capabilities
+- [x] Employee authorization, sandbox, unattended mode, command allowlist
 - [x] Schedules — one-shot & recurring
-- [x] Bot micro-app widgets
-- [x] Special Bot — Butler (environment setup, create initial Bots)
-- [x] Workbench — Items (tasks assigned to Bots) & Memos (fleeting thoughts)
+- [x] Employee micro-app widgets
+- [x] Special employee — Butler (environment setup, create initial employees)
+- [x] Workbench — Items (tasks assigned to employees) & Memos (fleeting thoughts)
 - [x] Project teams — basics & communication
 - [x] Project teams — wiki
 - [x] Project teams — board (first version)
-- [x] Bot message protocol (Bot-to-Bot delegation)
-- [x] Plugin system (signed marketplace index, plugin package install, per-Bot / per-project enablement)
+- [x] Employee message protocol (employee-to-employee delegation)
+- [x] Plugin system (signed marketplace index, plugin package install, per-employee / per-project enablement)
 
 ### Todo
 
@@ -186,7 +186,7 @@ Issues, discussions, and PRs are welcome—especially around:
 1. **Better authorization** — mid-execution confirmation interruptions happen too often; we want fewer interruptions while still blocking dangerous commands by default.
 2. **Multimodal vendor APIs** — every vendor does it differently; we want a unified abstraction layer.
 3. **Project teams** — beyond board / OKR / planning, what else should there be?
-4. **Workbench** — it should bring work together in one interface and reduce the mental load of "remembering which Bot / which team." What's missing, and what ideas do you have?
+4. **Workbench** — it should bring work together in one interface and reduce the mental load of "remembering which employee / which team." What's missing, and what ideas do you have?
 
 ## Thanks
 
@@ -194,7 +194,7 @@ KepCup stands on many open-source projects and product inspirations. The acknowl
 
 ### Product inspiration
 
-Thanks to **Grok Bot** (xAI / Cursor product line) for the product inspiration—conversational Bots, the three-column layout, and a flat UI (see design decisions [D46](docs/design/README.md) and [12-ui-layout.md](docs/design/12-ui-layout.md)). KepCup is an independent implementation and is not an official derivative or affiliate of Grok Bot.
+Thanks to **Grok Bot** (xAI / Cursor product line) for the product inspiration—conversational digital employees, the three-column layout, and a flat UI (see design decisions [D46](docs/design/README.md) and [12-ui-layout.md](docs/design/12-ui-layout.md)). KepCup is an independent implementation and is not an official derivative or affiliate of Grok Bot.
 
 ![Meet Grok Bot](apps/website/public/images/grok_bot.png)
 
@@ -228,7 +228,7 @@ Thanks to **Grok Bot** (xAI / Cursor product line) for the product inspiration�
 
 | Project | Purpose |
 | --- | --- |
-| [Electron](https://github.com/electron/electron) | Desktop shell; Bot browser via `webContents` + CDP |
+| [Electron](https://github.com/electron/electron) | Desktop shell; employee browser via `webContents` + CDP |
 | [Node.js](https://nodejs.org) | Runtime (`engines.node` ≥ 22.19) |
 | [TypeScript](https://www.typescriptlang.org) | Language across the repo |
 | [Vite](https://vite.dev) + [electron-vite](https://electron-vite.org) | Desktop build & HMR |
@@ -350,7 +350,7 @@ node apps/server/dist/cli.js
 node apps/server/dist/cli.js --host 0.0.0.0 --public-url ws://<your-ip>:8642
 ```
 
-Then open `http://<host>:8642` in any browser, sign in, and finish the first-run wizard (model provider, butler Bot). Useful sub-commands: `password` (rotate — signs out all sessions), `version`. Common flags: `--data-dir` (default `~/.kepcup-server`), `--keystore file` (for hosts without a system keychain), `--auth pairing` (device pairing instead of passwords), `--relay <url>` (outbound relay mode, no inbound port).
+Then open `http://<host>:8642` in any browser, sign in, and finish the first-run wizard (model provider, butler employee). Useful sub-commands: `password` (rotate — signs out all sessions), `version`. Common flags: `--data-dir` (default `~/.kepcup-server`), `--keystore file` (for hosts without a system keychain), `--auth pairing` (device pairing instead of passwords), `--relay <url>` (outbound relay mode, no inbound port).
 
 For deployment (systemd, TLS reverse proxy) and packaged installs — a single self-contained tarball from `node scripts/pack-server.mjs`, attached to GitHub Releases with every desktop release and usable both as `npm i -g <tarball-url>` and extract-and-run — see [apps/server/README.md](apps/server/README.md) and the design doc [docs/design/49-headless-server.md](docs/design/49-headless-server.md).
 
