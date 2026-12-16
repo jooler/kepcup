@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp } from 'node:fs/promises';
 import { rmHomeTolerant } from './helpers/home-cleanup';
+import { openBotConfigDetails } from './helpers/bot-config-menu';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test, type ElectronApplication, type Page, _electron } from '@playwright/test';
@@ -434,7 +435,8 @@ test('narrow layout: deep links in detail, Esc layering, focus containment, layo
     // --- 审查 #1：会话详情里的 openExtensionCenter 深链不再被弹回对话 tab ----------
     await page.locator('[data-testid="right-panel-toggle"]').click();
     await expect(overlay).toBeVisible();
-    // tabs 已移除：直接点统一二级菜单的 Skills 行进详情。
+    // 配置 tab 的「详情」二级页面：先进入详情页再点 Skills 行进详情。
+    await openBotConfigDetails(overlay);
     await overlay.locator('[data-testid="bot-menu-row-skills"]').click();
     await overlay.locator('[data-testid="skills-open-market"]').click();
     await expect(page.locator('[data-testid="narrow-extensions-page"]')).toBeVisible();
@@ -522,7 +524,8 @@ test('narrow layout: deep links in detail, Esc layering, focus containment, layo
     await expect(settingsPage).toHaveCount(0);
     await expect(overlay).toBeVisible();
     // 嵌套 bits-ui 弹层（移除 Bot 确认框）开着时 Esc 先归弹层，覆盖层不动。
-    // tabs 已移除：统一二级菜单默认可见，直接点「移除 Bot」行。
+    // 「移除员工」行在配置页的「详情」二级页面里。
+    await openBotConfigDetails(overlay);
     await overlay.locator('[data-testid="bot-remove"]').click();
     const removeDialog = page.locator('[data-testid="bot-remove-dialog"]');
     await expect(removeDialog).toBeVisible();
@@ -604,7 +607,8 @@ test('narrow layout: deep links in detail, Esc layering, focus containment, layo
     await expect(page.locator('[data-testid="chat-view"]')).toBeVisible();
     await page.locator('[data-testid="right-panel-toggle"]').click();
     await expect(overlay).toBeVisible();
-    // tabs 已移除：统一二级菜单默认可见，直接点「移除 Bot」行。
+    // 「移除员工」行在配置页的「详情」二级页面里。
+    await openBotConfigDetails(overlay);
     await overlay.locator('[data-testid="bot-remove"]').click();
     await page.locator('[data-testid="bot-remove-confirm"]').click();
     // 移除是重 RPC 链（删对话/工作区目录 + 资料分区清场），windows 上

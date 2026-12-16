@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  defaultPanelTab,
   loadPanelTab,
   PANEL_TAB_MAX_CONVERSATIONS,
   PANEL_TAB_ORDER,
@@ -24,19 +25,23 @@ function fakeStorage(initial: Record<string, string> = {}): PanelTabStorage & {
 }
 
 describe('right panel tab persistence', () => {
-  it('pins the tab order, excludes the removed folder tab, and filters notes outside direct chats', () => {
-    expect(PANEL_TAB_ORDER).toEqual(['detail', 'widgets', 'tasks', 'git', 'notes']);
+  it('pins the tab order with tasks first, configuration last, excludes the removed folder tab, and filters notes outside direct chats', () => {
+    expect(PANEL_TAB_ORDER).toEqual(['tasks', 'widgets', 'git', 'notes', 'detail']);
     // Bot 详情的 tab 列表不含「文件夹」tab（已移除，仅保留底层能力）。
     expect(PANEL_TAB_ORDER as readonly string[]).not.toContain('files');
-    expect(visiblePanelTabs('direct')).toEqual(['detail', 'widgets', 'tasks', 'git', 'notes']);
+    expect(visiblePanelTabs('direct')).toEqual(['tasks', 'widgets', 'git', 'notes', 'detail']);
     expect(visiblePanelTabs('direct') as string[]).not.toContain('files');
     // 非私聊：便签不显示，Git 由 RightPanel 按仓库可用性动态过滤。
     for (const type of ['project', 'card', 'bot_direct', 'dm', null]) {
-      expect(visiblePanelTabs(type)).toEqual(['detail', 'widgets', 'tasks', 'git']);
+      expect(visiblePanelTabs(type)).toEqual(['tasks', 'widgets', 'git', 'detail']);
       expect(panelTabAvailable('notes', type)).toBe(false);
       expect(panelTabAvailable('git', type)).toBe(true);
     }
     expect(panelTabAvailable('notes', 'direct')).toBe(true);
+    // 默认落点：第一个可用 tab（「任务」），不再落已移至末位的配置（detail）。
+    expect(defaultPanelTab('direct')).toBe('tasks');
+    expect(defaultPanelTab('project')).toBe('tasks');
+    expect(defaultPanelTab(null)).toBe('tasks');
   });
 
   it('records one tab per conversation', () => {
@@ -61,23 +66,27 @@ describe('right panel tab persistence', () => {
     expect(loadPanelTab(storage, 'c3')).toBe('notes');
   });
 
-  it('falls back to detail when the remembered tab is no longer valid', () => {
+  it('falls back to the first available tab when the remembered tab is no longer valid', () => {
     const storage = fakeStorage();
-    // 旧版本记住的「文件夹」tab（files）已移除：读出来是 null，恢复时回退详情。
+    // 旧版本记住的「文件夹」tab（files）已移除：读出来是 null，恢复时回退第一个可用 tab。
     storage.setItem(
       PANEL_TAB_STORAGE_KEY,
       JSON.stringify({ legacy: 'files', notes: 'notes', tasks: 'tasks' }),
     );
     expect(loadPanelTab(storage, 'legacy')).toBeNull();
-    expect(restorePanelTab(storage, 'legacy', 'direct')).toBe('detail');
-    // 便签在非私聊不适用，也回退详情。
-    expect(restorePanelTab(storage, 'notes', 'project')).toBe('detail');
+    expect(restorePanelTab(storage, 'legacy', 'direct')).toBe('tasks');
+    // 便签在非私聊不适用，也回退第一个可用 tab。
+    expect(restorePanelTab(storage, 'notes', 'project')).toBe('tasks');
     expect(restorePanelTab(storage, 'notes', 'direct')).toBe('notes');
     expect(restorePanelTab(storage, 'tasks', 'project')).toBe('tasks');
-    // 没有记录 / 没有对话 / 存储不可用都回退详情。
-    expect(restorePanelTab(storage, 'missing', 'direct')).toBe('detail');
-    expect(restorePanelTab(storage, null, 'direct')).toBe('detail');
-    expect(restorePanelTab(null, 'tasks', 'direct')).toBe('detail');
+    // 原来在首位的「详情」tab 改名配置并移到末位：已持久化的旧选择仍正常恢复。
+    savePanelTab(storage, 'config', 'detail');
+    expect(restorePanelTab(storage, 'config', 'direct')).toBe('detail');
+    expect(restorePanelTab(storage, 'config', 'project')).toBe('detail');
+    // 没有记录 / 没有对话 / 存储不可用都回退第一个可用 tab。
+    expect(restorePanelTab(storage, 'missing', 'direct')).toBe('tasks');
+    expect(restorePanelTab(storage, null, 'direct')).toBe('tasks');
+    expect(restorePanelTab(null, 'tasks', 'direct')).toBe('tasks');
   });
 
   it('overwrites the same conversation without touching the others', () => {

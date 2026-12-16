@@ -108,12 +108,12 @@ test('bot detail hides removed files tab while bot home RPC still works', async 
     const { botId } = await createBotAndOpenChat(page, '文件夹甲');
 
     await openRightPanel(page);
-    // 私聊 tab 顺序：详情 / 组件 / 任务 / 便签（文件夹 tab 已移除）。
+    // 私聊 tab 顺序：任务 / 组件 / 便签 / 配置（文件夹 tab 已移除；配置从原首位改名并移到末位）。
     expect(await panelTabIds(page)).toEqual([
-      'right-panel-tab-detail',
-      'right-panel-tab-widgets',
       'right-panel-tab-tasks',
+      'right-panel-tab-widgets',
       'right-panel-tab-notes',
+      'right-panel-tab-detail',
     ]);
     await expect(page.locator('[data-testid="right-panel-tab-files"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="bot-home-tab"]')).toHaveCount(0);

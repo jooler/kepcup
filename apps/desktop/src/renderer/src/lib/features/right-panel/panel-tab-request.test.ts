@@ -54,7 +54,7 @@ describe('右栏页签请求解析（panel-tab-request）', () => {
     ).toEqual({ kind: 'wait' });
   });
 
-  it("'notes'：私聊进便签、不动下钻；非私聊归位详情", () => {
+  it("'notes'：私聊进便签、不动下钻；非私聊回退第一个可用 tab（任务）", () => {
     expect(resolvePanelTabRequest({ ...base, requested: 'notes' })).toEqual({
       kind: 'apply',
       tab: 'notes',
@@ -62,7 +62,7 @@ describe('右栏页签请求解析（panel-tab-request）', () => {
     });
     expect(
       resolvePanelTabRequest({ ...base, requested: 'notes', conversationType: 'project' }),
-    ).toEqual({ kind: 'apply', tab: 'detail', detail: undefined });
+    ).toEqual({ kind: 'apply', tab: 'tasks', detail: undefined });
   });
 
   it('设置卡深链：skills / schedules / triggers 下钻详情，其余归位首页', () => {

@@ -4,14 +4,15 @@
  * 切回对话时恢复该对话上次停留的 tab。
  *
  * 渲染层本机偏好（与上次会话、侧栏宽度同层）：不进 core 用户数据，localStorage
- * 不可用 / 配额满时尽力而为，恢复不到就退回「详情」。
+ * 不可用 / 配额满时尽力而为，恢复不到就退回第一个可用 tab（「任务」）。
  */
 
 /**
- * 右栏 tab 的固定顺序（与 RightPanel 的 PANEL_TABS 一致）：详情 / 组件 / 任务 /
- * Git（仅工作目录是 git 仓库时由 RightPanel 动态加入）/ 便签（仅私聊）。
+ * 右栏 tab 的固定顺序（与 RightPanel 的 PANEL_TABS 一致）：任务 / 组件 /
+ * Git（仅工作目录是 git 仓库时由 RightPanel 动态加入）/ 便签（仅私聊）/
+ * 配置（原「详情」，tab id 保持 detail 以兼容已持久化的记录）。
  */
-export const PANEL_TAB_ORDER = ['detail', 'widgets', 'tasks', 'git', 'notes'] as const;
+export const PANEL_TAB_ORDER = ['tasks', 'widgets', 'git', 'notes', 'detail'] as const;
 const PANEL_TAB_IDS = PANEL_TAB_ORDER;
 export type PanelTab = (typeof PANEL_TAB_ORDER)[number];
 
@@ -25,6 +26,11 @@ export function panelTabAvailable(id: PanelTab, type: string | null): boolean {
 /** 该对话类型下可见的 tab，按 {@link PANEL_TAB_ORDER} 固定顺序。 */
 export function visiblePanelTabs(type: string | null): PanelTab[] {
   return PANEL_TAB_ORDER.filter((id) => panelTabAvailable(id, type));
+}
+
+/** 没有记录 / 记录失效时的默认落点：第一个可用 tab（所有对话类型都是「任务」）。 */
+export function defaultPanelTab(type: string | null): PanelTab {
+  return visiblePanelTabs(type)[0] ?? 'tasks';
 }
 
 export const PANEL_TAB_STORAGE_KEY = 'kepcup.rightPanel.tabByConversation.v1';
@@ -57,7 +63,7 @@ function readTabs(storage: PanelTabStorage): Map<string, PanelTab> {
   return tabs;
 }
 
-/** 该对话上次打开的 tab；没有记录 / 存储不可用时返回 null，由调用方回退详情。 */
+/** 该对话上次打开的 tab；没有记录 / 存储不可用时返回 null，由调用方回退默认 tab。 */
 export function loadPanelTab(
   storage: PanelTabStorage | null,
   conversationId: string,
@@ -68,16 +74,18 @@ export function loadPanelTab(
 
 /**
  * 恢复某个对话上次停留的 tab；没有记录、记录值已失效（例如已移除的旧 tab）
- * 或当前对话类型下不可用时回退「详情」。
+ * 或当前对话类型下不可用时回退第一个可用 tab（「任务」）。已持久化的旧选择
+ * （包括原首位的 detail）仍然正常恢复。
  */
 export function restorePanelTab(
   storage: PanelTabStorage | null,
   conversationId: string | null,
   type: string | null,
 ): PanelTab {
-  if (conversationId === null) return 'detail';
+  const fallback = defaultPanelTab(type);
+  if (conversationId === null) return fallback;
   const stored = loadPanelTab(storage, conversationId);
-  if (stored === null || !panelTabAvailable(stored, type)) return 'detail';
+  if (stored === null || !panelTabAvailable(stored, type)) return fallback;
   return stored;
 }
 
