@@ -416,7 +416,7 @@ test('mail plugin: bot panel plugin cards scope mail bindings to the owning plug
       await dialog.locator('[data-testid="bot-plugins-add-search"]').fill(id);
       const addButton = dialog.locator(`[data-testid="bot-plugins-add-to-bot-${id}"]`);
       await addButton.click();
-      await expect(addButton).toContainText('已添加给该 Bot', { timeout: 15_000 });
+      await expect(addButton).toContainText('已添加给该员工', { timeout: 15_000 });
     }
     await dialog.locator('[data-testid="bot-plugins-add-done"]').click();
 

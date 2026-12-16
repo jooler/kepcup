@@ -494,7 +494,7 @@ describe('D75 task cards (W3)', () => {
       step().inTurn().replyText('ACK 去查'),
       step().inTask().failWith(400, 'bad request'),
       step().inTurn().expect(isWake).replyText('WAKE 任务失败了'),
-      step().inTask().replyText(''),
+      step().inTask().replyText('完成'),
     ]);
 
     await sendBatch(core, conv.id, ['帮我查一下']);

@@ -301,7 +301,7 @@ async function userMessage(
 
 describe('L6 / L10: an agent task works where it is leased, and is told so', () => {
   it('a write task without a recorded cwd runs in the workspace, not the unleased workdir', async () => {
-    const { stack, started } = await agentStack({ fake: { turns: [agentTurn().sleep(20)] } });
+    const { stack, started } = await agentStack({ fake: { turns: [agentTurn().text('完成').sleep(20)] } });
     const bot = await agentBot(stack, 'fake');
     const conv = await openDirect(stack.core, bot.id);
     const workdirPath = await bindWorkdir(stack, conv.id);
@@ -336,7 +336,7 @@ describe('L6 / L10: an agent task works where it is leased, and is told so', () 
   }, 60_000);
 
   it('a workspace-cwd task in a workdir conversation gets no <workdir> section', async () => {
-    const { stack, started } = await agentStack({ fake: { turns: [agentTurn().sleep(20)] } });
+    const { stack, started } = await agentStack({ fake: { turns: [agentTurn().text('完成').sleep(20)] } });
     const bot = await agentBot(stack, 'fake');
     const conv = await openDirect(stack.core, bot.id);
     await bindWorkdir(stack, conv.id);
@@ -363,7 +363,7 @@ describe('L6 / L10: an agent task works where it is leased, and is told so', () 
 
 describe('L8: a crash after the engine run started aborts it first', () => {
   it('the engine handle is aborted before the task settles failed', async () => {
-    const { stack } = await agentStack({ fake: { turns: [agentTurn().sleep(3_000)] } });
+    const { stack } = await agentStack({ fake: { turns: [agentTurn().text('完成').sleep(3_000)] } });
     const bot = await agentBot(stack, 'fake');
     const conv = await openDirect(stack.core, bot.id);
     const aborted: string[] = [];

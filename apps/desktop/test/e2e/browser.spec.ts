@@ -1358,7 +1358,7 @@ test('W8 共享浏览器资料：同一共享资料的两个 Bot 共用 cookie�
         await expect(profileSelect).toHaveValue('');
         await openBrowserProfilesSettings(page);
         await expect(item.locator('[data-testid="browser-profile-bots"]')).toHaveText(
-          '还没有 Bot 使用它',
+          '还没有数字员工使用它',
         );
         await closeSettings(page);
         await openProfileTab(page);

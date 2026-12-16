@@ -308,7 +308,7 @@ describe('D153 background runs (P1)', () => {
         background: false,
         continue_turn: false,
       }),
-      step().inTask().replyText(''),
+      step().inTask().replyText('完成'),
     ]);
 
     await orchestrator(stack).deliverEventToBot(bot.id, conv.id, 'test_event', '自我维护一次', {
@@ -334,7 +334,7 @@ describe('D153 background runs (P1)', () => {
     const bot = await makeBot(core, '越界');
     const conv = await openDirect(core, bot.id);
     let foregroundId = '';
-    const held = step().inTask().hold().replyText('');
+    const held = step().inTask().hold().replyText('完成');
     llm.script('mock-main', [
       held,
       // Function args: the ids are evaluated when the response is written.

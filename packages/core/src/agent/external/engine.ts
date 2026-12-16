@@ -840,6 +840,8 @@ class ExternalRunHandle implements RunHandle {
   #stallMessage: string | null = null;
   /** The agent produced output in this run (message / thought / tool events). */
   #agentProduced = false;
+  /** The run made at least one tool call (agent-side or host bridge). */
+  #sawToolCall = false;
   /** The run's one transparent retry (host-less crash / lost session) is used. */
   #recovered = false;
   /** Steers consumed into the current attempt's prompt (restored on retry). */
@@ -1429,6 +1431,7 @@ class ExternalRunHandle implements RunHandle {
       detachAfterMs: detachMs,
       meta: (toolName) => bridgeToolMeta(toolName, entry),
       onToolCall: (call) => {
+        this.#sawToolCall = true;
         for (const event of this.#mapper.hostToolCall(call)) this.emit(event);
       },
       onToolResult: (result) => {
@@ -1901,6 +1904,7 @@ class ExternalRunHandle implements RunHandle {
         }
         this.#noteAgentActivity();
         if (kind === 'tool_call' || kind === 'tool_call_update') {
+          this.#sawToolCall = true;
           this.#noteToolCall(update);
         }
         if (kind === 'current_mode_update') {
@@ -2371,7 +2375,11 @@ class ExternalRunHandle implements RunHandle {
       // 任务侧：智能体正常 end_turn 但最终没有任何文本（例如只给出思考后停止）——
       // 否则会静默结算成 completed + 空结果，派单方收不到汇报。skip_reply 等终止
       // 在上方 #terminated 分支已返回；对话轮保持原语义。
-      if (this.#spec.identity.loopType === 'task' && finalText.trim().length === 0) {
+      if (
+        this.#spec.identity.loopType === 'task' &&
+        finalText.trim().length === 0 &&
+        !this.#sawToolCall
+      ) {
         return {
           ...base,
           status: 'failed',

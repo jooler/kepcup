@@ -1308,6 +1308,7 @@ class RunHandleImpl implements RunHandle {
       this.#spec.identity.loopType === 'task' &&
       !terminated &&
       finalText.length === 0 &&
+      this.#toolCalls === 0 &&
       (last === null || (last.stopReason === 'stop' && !last.hasToolCall))
     ) {
       const stopReason = last?.stopReason || 'none';
