@@ -6,7 +6,7 @@ Bot 通过**无障碍树优先、截屏与键鼠兜底**读取并操作本机原
 
 > ## 实现修订（2026-11-10）：只保留 CuaDriver
 >
-> 用户确认：计算机操控**只使用 CuaDriver**（trycua/cua，pin 0.73.1），不再自行实现；
+> 用户确认：计算机操控**只使用 CuaDriver**（trycua/cua，pin 0.76.2），不再自行实现；
 > 后续跟随上游版本更新适配。自研 macOS Swift helper、vendored orca 原生层、
 > native / desktop-script provider 及其构建/打包链路已删除。CuaDriver 不能满足的
 > 原设计要求按下表妥协（本表与 [docs/dev/DEVIATIONS.md](../dev/DEVIATIONS.md)
@@ -194,7 +194,7 @@ sidecar 方法面（`computer-sidecar.ts` dispatch，树 diff 基线在 sidecar 
 
 用户确认启用 CuaDriver 的全平台能力，驱动产物随发行版安装包分发。上游同一 tag
 （`cua-driver-rs-v0.46.1`，2026-12-04 起为 `cua-driver-rs-v0.73.0`，2026-12-06 起为
-`cua-driver-rs-v0.73.1`）分发三端资产；
+`cua-driver-rs-v0.73.1`，2026-12-16 起为 `cua-driver-rs-v0.76.2`）分发三端资产；
 KepCup 侧改动集中在 provider 门控、分发链路与权限面板状态源，core / preload /
 host-capabilities 本就平台盲，零改动。
 
@@ -215,7 +215,7 @@ host-capabilities 本就平台盲，零改动。
   字节语义）；能力合成传真实 `process.platform`；`pasteText` 弦按平台（darwin
   `cmd+v`，其余 `ctrl+v`）。
 - **分发**：lock 新增 `win-x64|arm64` / `linux-x64|arm64` 四条目（同版本 0.46.1；
-  2026-12-04 升版 0.73.0、2026-12-06 升版 0.73.1，六个资产同批更新，资产名与目录形态未变）；
+  2026-12-04 升版 0.73.0、2026-12-06 升版 0.73.1、2026-12-16 升版 0.76.2，六个资产同批更新，资产名与目录形态未变）；
   `fetch-cua-driver.mjs` 支持 `--os` + zip 解包（win 用 PowerShell
   Expand-Archive；MSYS tar 需 `--force-local`、用 cwd 替代 `-C`）；`dist.mjs` 按
   `--win/--linux` 目标 fetch；`electron-builder.yml` win/linux 平台块加
@@ -322,3 +322,41 @@ host-capabilities 本就平台盲，零改动。
   → 再观测；desktop typecheck 0 error（svelte-check 仅既有 warning）。
 - **未做**：win / linux 真机（无环境）；打包产物签名 / 公证链复核（release.yml 守卫未变，
   未本地跑 dist）。
+
+### 9.6 升版 0.76.2（2026-12-16）
+
+0.73.1 → 0.76.2（跨 3 个 minor）；中间还有 0.73.2–0.73.7 与 0.76.1 的修复版本。
+结论：**纯版本升级，适配层零改动**，只回填 lock 与文档。
+
+- **上游版本**：npm `@trycua/cua-driver` 的 dist-tag `latest` = 0.76.2；GitHub release
+  `cua-driver-rs-v0.76.2`（2026-12-15T01:58Z）。0.76.3 的 GitHub release（04:37Z，修
+  macOS Open panel 字段按键归属）已发布但 npm 未发布，0.76.4 只有 tag 没有 release，
+  因此按跨通道确认的 0.76.2 升级。变更均为平台修复 / 弹窗安全行为：capture approval
+  读 account home（#9238）、限时 macOS 采集同意读取（#9143）、CDP 帧消息预算（#9252）、
+  私有 worker 关闭兜底（#9268）、`get_guide` 结构化结果（#9269）、弹窗所属窗口命名
+  （#9271）、owned dialog 的 window_id（#9277）、KWin keep-groups 只传 Podman（#9626）、
+  SDK 宿主 `launch_app`（#9623）、Linux 无 ScreenReaderEnabled 时仍设 IsEnabled（#9624）、
+  macOS Open/Save sheet 按键发往绘制服务（#9631）。
+- **资产与 lock**：六个平台资产名与 sha256 与官方 `SHA256SUMS` 一致（darwin-arm64
+  `0537e6…`、darwin-x64 `743033…`、win-x64 `cbc89f…`、win-arm64 `c9cc5e…`、linux-x64
+  `9f65db…`、linux-arm64 `142642…`）；`--record` 回填 files（darwin 主二进制 `788323…`，
+  两架构同 universal 哈希；win 8 / linux 7 个运行时根顶层普通文件，集合与 0.73.1 相同）。
+  LICENSE.md 未变（`c07792…`），`licenseSha256` 不动。darwin 仍是 `CuaDriver.app`
+  （两架构 TeamIdentifier `YCK386LBJ7`、CFBundleShortVersionString 0.76.2、`codesign --verify --strict`
+  通过）。
+- **契约**：工具清单与 0.73.1 逐行一致（仅 `list-tools` / `describe` 输出开头多一行
+  telemetry 默认开启提示横幅）；14 个在用工具 `describe` 的 input_schema 逐字段一致（仅
+  `get_window_state.timeout_ms` 描述文本变化）。描述 / 行为变化：`click` / `right_click` /
+  `press_key` / `set_value` 在后台遇到被其他应用窗口遮挡的弹窗 / 菜单时，以
+  `background_unavailable`（`popup_menu_would_raise_window` / `context_menu_would_raise_window`）
+  拒绝，不再打开会抬升窗口的菜单；SwiftUI 菜单按钮仅在用户输入空闲后发送，8s 仍忙返回
+  `user_busy`；`get_window_state` 的 `window_id_not_found` 附带 `stale_pid_alive`，新增
+  `ax_host_window_id` / `app_unresponsive` 降级线索；`set_value` 新增 `popup_route:"type_select"`
+  / `user_disturbance`（纯加法）。`background_unavailable` 已有映射；`user_busy` 走未知码兜底
+  `accessibility_error` 并把原始码写入 message，不误报为 INTERNAL；适配层零改动。宿主
+  spawn 的 daemon 环境本就设置 `CUA_DRIVER_RS_TELEMETRY_ENABLED=0` / `CUA_DRIVER_RS_UPDATE_CHECK=0`。
+- **验证**：lock 完整性测试 5 passed；computer 定向 159 passed / 1 skipped；live 真机闭环
+  （`KEPCUP_CUA_DRIVER_BIN` 指向 0.76.2）通过——listApps → listWindows → 快照（含截图）→
+  `typeText` → `setValue` → `click`（按索引）→ 再观测；desktop typecheck 0 error。
+- **未做**：win / linux 真机（无环境）；打包产物签名 / 公证链复核（未本地跑 dist）；
+  0.76.3（npm 未发布）与 0.76.4（tag 无 release）未纳入。
