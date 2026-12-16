@@ -10,6 +10,7 @@ import {
 import { SIZE_PRESETS, sizeIndexMarkdown } from './sizes.js';
 import { dslGuide } from './dsl.js';
 import { REVIEW_GUIDE } from './review.js';
+import { BUILTIN_FONTS } from './fonts.js';
 
 /**
  * 渐进披露的唯一层级：10 个风格方向，每个方向一份独立方向卡。
@@ -34,7 +35,7 @@ export function guideIndexMarkdown() {
   return `# 风格方向文档索引（${DIRECTION_GUIDES.length} 个方向，每个方向一份独立文档）
 
 通用设计指导（判断、版式、中文排版、颜色、图形、文案、反套路、自检）、尺寸预算、输出规范（DSL）、
-渲染前确定性检查与 23 款内置字体都是执行任务必读内容，已全部内联在技能提示词（SKILL.md）里，
+渲染前确定性检查与 ${BUILTIN_FONTS.length} 款内置字体都是执行任务必读内容，已全部内联在技能提示词（SKILL.md）里，
 不需要按需读。
 
 只有风格方向按需读：可按需读一张或多张方向卡，只读当前任务需要的，不要无目的把 10 张全读进上下文。

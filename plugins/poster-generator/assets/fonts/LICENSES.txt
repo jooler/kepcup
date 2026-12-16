@@ -118,3 +118,33 @@
   License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
   Copyright: Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat)
   Source: https://fastly.jsdelivr.net/npm/@fontsource/caveat@5.3.1/400.css , https://fastly.jsdelivr.net/npm/@fontsource/caveat@5.3.1/700.css
+
+- LXGW Marker Gothic（霞鹜漫黑） id=lxgw-marker-gothic
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2024 The LXGW Marker Gothic Project Authors (https://github.com/lxgw/LxgwMarkerGothic)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/lxgw-marker-gothic@5.3.2/400.css
+
+- BaoCanMou HuiTing（包参谋慧庭手写体） id=baocanmou-huiting
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2025 Nanchang BaoCanMou Brand Planning Co., Ltd. (https://www.bcmsj.com)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/baocanmou-huiting@5.2.2/400.css
+
+- Xiaolai（小赖字体） id=xiaolai
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2020-2024 LXGW (https://github.com/lxgw/kose-font); Copyright 2014 Nozomi Seto (https://ja.osdn.net/projects/setofont/)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/xiaolai@5.2.1/400.css
+
+- LXGW 975 Yuan SC（霞鹜975圆体） id=lxgw-975-yuan
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2020-2026 LXGW (https://github.com/lxgw/975Yuan), with Reserved Font Names 霞鹜 / 落霞孤鹜 / LXGW
+  Source: https://fastly.jsdelivr.net/npm/@free-fonts/lxgw-975-yuan@1.0.0/lxgw-975-yuan.css
+
+- Bungee（Bungee 街头积木体） id=bungee
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2023 The Bungee Project Authors (https://github.com/djrrb/Bungee)
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/bungee@5.3.1/400.css
+
+- Alfa Slab One（Alfa Slab One 复古粗衬线） id=alfa-slab-one
+  License: SIL OFL 1.1  https://openfontlicense.org/open-font-license-official-text/
+  Copyright: Copyright 2016 The Alfa Slab One Project Authors (http://www.jmsole.cl | info@jmsole.cl), with Reserved Font Name "Alfa Slab".
+  Source: https://fastly.jsdelivr.net/npm/@fontsource/alfa-slab-one@5.3.1/400.css

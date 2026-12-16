@@ -1,6 +1,7 @@
 /**
- * Bundled font assets (23 OFL families, copied from poster_generator's
- * static font build). Rendering never touches a CDN: the plugin serves these
+ * Bundled OFL font assets (families registered in src/vendor/design/fonts.js,
+ * copied from poster_generator's static font build and fontsource). Rendering
+ * never touches a CDN: the plugin serves these
  * files from its local static server, and saved HTML embeds the used faces as
  * base64 data URLs so it stays self-contained in an editor.
  */

@@ -124,7 +124,7 @@ test('MCP tools work with Bot Home and the desktop render bridge', { timeout: 60
     });
     const init = await server.waitFor((m) => m.id === 1);
     assert.equal(init.result.serverInfo.name, 'poster-generator');
-    assert.equal(init.result.serverInfo.version, '0.4.3');
+    assert.equal(init.result.serverInfo.version, '0.4.4');
     assert.match(init.result.instructions, /bot_home/);
     assert.match(init.result.instructions, /可一次读一个或多个/);
 
@@ -167,7 +167,7 @@ test('MCP tools work with Bot Home and the desktop render bridge', { timeout: 60
       `poster_brief 应包含保存位置 ${outputDir}`,
     );
     assert.match(brief.result.content[0].text, /渲染桥：可用/);
-    assert.match(brief.result.content[0].text, /字体包：内置 23 款 OFL 字体/);
+    assert.match(brief.result.content[0].text, /字体包：内置 29 款 OFL 字体/);
     assert.match(brief.result.content[0].text, /最近保存：无/);
     // Duplicated universal guidance / font catalog / index must not be poured into the brief.
     assert.ok(!brief.result.content[0].text.includes('字体白名单'));

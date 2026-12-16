@@ -1,3 +1,5 @@
+import { BUILTIN_FONTS } from '../vendor/design/fonts.js';
+
 export const REVIEW_GUIDE = `# 渲染前确定性检查（插件会执行，不是建议）
 
 \`render_poster\` 在截图前会跑与远端生成管线同源的消毒 / 校验 / lint。**严格模式固定关闭**：对比度、安全区等设计 lint 只作为 warning 返回，由用户做视觉验收；结构、字体、元素数等 DSL 硬错误仍会阻塞。
@@ -5,7 +7,7 @@ export const REVIEW_GUIDE = `# 渲染前确定性检查（插件会执行，不�
 ## 阻塞项（error）
 1. **文档结构**：必须是完整 \`<html>…</html>\`；恰好一个 \`[data-stage]\`；stage 尺寸必须与本次画布一致；元素数 ≤30；HTML ≤64KB。
 2. **图片**：本场景禁止 \`<img>\` / 外链图片 / data 图片；视觉用 shape/decor 的 CSS/SVG 表达。
-3. **字体**：\`font-family\` 首选族必须在 23 款白名单内；字重必须是该族声明过的字重；仅拉丁字体用于中文时必须追加中文字体 fallback。
+3. **字体**：\`font-family\` 首选族必须在 ${BUILTIN_FONTS.length} 款白名单内；字重必须是该族声明过的字重；仅拉丁字体用于中文时必须追加中文字体 fallback。
 4. **stage 边界**：DOM 元素必须放在 stage 容器内（跑到 stage 外的授权外元素是结构错误）；坐标越界 / 安全区不足（左右或上边距 <4%、右缘越过安全区）按 safe-area warning 处理，装饰可出血。
 
 ## 警告项（warning，返回给你参考；用户视觉验收）
