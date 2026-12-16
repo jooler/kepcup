@@ -273,6 +273,11 @@ a {
 
 /* ---------- Cream bands ---------- */
 
+.hero-title--ent {
+  text-align: center;
+  white-space: pre-line;
+}
+
 .band {
   margin-top: clamp(5rem, 10vw, 8rem);
   background: var(--card);
@@ -1249,6 +1254,35 @@ a {
   margin: 0;
 }
 
+.consult-name-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0.6rem;
+}
+
+.consult-name-row .consult-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.consult-gender {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 0.5rem;
+}
+
+.consult-radio--compact {
+  flex: none;
+  padding: 0.5rem 0.85rem;
+  white-space: nowrap;
+}
+
+.consult-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
 .consult-contact-row {
   display: flex;
   gap: 0.6rem;
@@ -1371,8 +1405,14 @@ a {
 
 @media (max-width: 560px) {
   .consult-radios,
+  .consult-name-row,
   .consult-contact-row {
     flex-direction: column;
+  }
+
+  .consult-gender .consult-radio--compact {
+    flex: 1;
+    justify-content: center;
   }
 
   .consult-select {

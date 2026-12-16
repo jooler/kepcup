@@ -179,6 +179,9 @@ export interface Copy {
   consult: {
     title: string;
     lede: string;
+    nameLabel: string;
+    namePlaceholder: string;
+    nameHint: string;
     salutationLabel: string;
     salutationMr: string;
     salutationMs: string;
@@ -208,7 +211,8 @@ export interface Copy {
     successClose: string;
     privacyNote: string;
     errors: {
-      salutation: string;
+      nameRequired: string;
+      nameTooLong: string;
       contactType: string;
       contactValueRequired: string;
       contactValueInvalid: string;
