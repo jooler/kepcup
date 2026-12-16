@@ -45,6 +45,7 @@ import { ImSessionHub } from './session.js';
  * 出站（§6，D110）：转发器订阅 message.created（forwarder.ts）→ 对开启了同步的
  * 账号入队 im_forward → runForwardJob 发送 + D78 台账。Bot 全程无感、无工具面。
  * 绑定即入站，勾选才出站；开关关闭时收到入站自动补勾 + 一次性提示（D111）。
+ * 绑定独占：一个微信账号最多归属一个 Bot，改绑到新 Bot 时旧归属自动移除。
  *
  * bot_token 只进实例 secrets（`plugin:{pluginId}:instance:{id}:bot_token`），
  * 只在 core 发请求那一刻取用；扫码登录的确认载荷只存在于本服务的内存 pending
@@ -643,7 +644,7 @@ export class ImService {
 
   /**
    * 按绑定扇出一条入站：启用集过滤 → 风暴限流 → im_alert 作业 → D111 自动补勾。
-   * 同一账号的入站消息可唤醒多个 Bot，幂等键含 botId。
+   * 账号独占绑定，入站只唤醒归属 Bot（幂等键仍含 botId 以兼容历史作业）。
    */
   async #fanOutBinding(
     account: ImAccountRecord,
@@ -694,21 +695,25 @@ export class ImService {
       dedupeKey: key,
     });
     // D111 自动补勾：开关关闭时收到该账号的入站 → 同事务置 1 + 一次性提示。永不自动取消。
+    // 只有真正写入成功（归属仍在当前 Bot 且开关确由关闭变开启）才发提示：
+    // 并发改绑 / 并发补勾时避免给已转走的旧 Bot 发错误通知或重复系统事件。
     if (!binding.forwardEnabled) {
-      await this.store.setForward(binding.accountId, binding.botId, true, now);
-      notices.push({
-        key: `im-sync:${binding.accountId}:${binding.botId}`,
-        level: 'info',
-        text: '检测到你从微信发来消息，已开启同步',
-      });
-      const systemEvent = await this.#deps.messages.append({
-        conversationId: conversation.id,
-        senderType: 'system',
-        kind: 'system_event',
-        event: 'im_sync_enabled',
-        text: '检测到你从微信发来消息，已开启同步：Bot 的回复将自动转发到微信',
-      });
-      this.#deps.publishMessage(systemEvent);
+      const enabled = await this.store.setForward(binding.accountId, binding.botId, true, now);
+      if (enabled) {
+        notices.push({
+          key: `im-sync:${binding.accountId}:${binding.botId}`,
+          level: 'info',
+          text: '检测到你从微信发来消息，已开启同步',
+        });
+        const systemEvent = await this.#deps.messages.append({
+          conversationId: conversation.id,
+          senderType: 'system',
+          kind: 'system_event',
+          event: 'im_sync_enabled',
+          text: '检测到你从微信发来消息，已开启同步：Bot 的回复将自动转发到微信',
+        });
+        this.#deps.publishMessage(systemEvent);
+      }
     }
     return { notices };
   }
@@ -1130,8 +1135,12 @@ export class ImService {
   async setBots(accountId: string, botIds: readonly string[]): Promise<void> {
     const account = await this.store.get(accountId);
     if (account === null) throw new AppError('NOT_FOUND', '账号不存在');
-    await this.store.replaceBots(accountId, botIds, this.#deps.clock.now());
-    this.#deps.publishAccount(accountId);
+    const unique = [...new Set(botIds)];
+    if (unique.length > 1) {
+      throw new AppError('INVALID_INPUT', '一个微信账号只能绑定一个 Bot');
+    }
+    const changed = await this.store.replaceBots(accountId, unique, this.#deps.clock.now());
+    if (changed) this.#deps.publishAccount(accountId);
   }
 
   async setForward(accountId: string, botId: string, enabled: boolean): Promise<void> {

@@ -4091,7 +4091,7 @@ export const enUS = {
   'im.lastOutbound': 'Last forward',
   'im.bots': 'Bound bots',
   'im.botsHint':
-    'Bindings and the "sync replies" toggle live in Bot details → Plugins. Binding enables inbound; the toggle forwards replies.',
+    'Bindings and the "sync replies" toggle live in Bot details → Plugins. Each WeChat account can bind to only one bot; binding enables inbound and the toggle forwards replies.',
   'im.bindingOn': 'Bound',
   'im.bindingForward': 'Bound (sync on)',
   'im.bindingOff': 'Not bound',
@@ -4099,7 +4099,7 @@ export const enUS = {
   'im.delete': 'Delete account',
   'im.botSection': 'IM accounts (WeChat)',
   'im.botSectionHint':
-    'Bind to chat from WeChat; the inline toggle syncs Bot replies back to WeChat.',
+    'Each WeChat account can bind to only one bot: bind here to chat from WeChat, and binding the same account on another bot moves it automatically. The inline toggle syncs bot replies back to WeChat.',
   'im.botSectionAfterCreate': 'IM accounts can be bound after the bot is created.',
   'im.botSectionEmpty':
     'No IM accounts yet — add one from the plugin card in the extension center.',
@@ -4110,6 +4110,7 @@ export const enUS = {
   'im.forwardToggle': 'Sync replies to this WeChat',
   'im.forwardHint':
     'When on, Bot replies are mirrored to this WeChat account; sending from WeChat turns it back on',
+  'im.boundElsewhere': 'Bound to another bot (checking moves it)',
   'im.card.from': 'From {channel}',
   'im.card.fromIm': 'From IM',
   'mail.card.collapse': 'Hide',

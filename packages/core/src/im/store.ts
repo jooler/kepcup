@@ -3,8 +3,9 @@ import type { Database } from '../data/types.js';
 
 /**
  * IM 账号与绑定（D107，54 号文档 §3）。一个插件实例 = 一个 IM 账号（卸载级联：
- * instance_id FK ON DELETE CASCADE）；绑定多对多，`forward_enabled` 是 D111 的
- * 「同步消息到此微信」开关（绑定即入站，勾选才出站，永不自动取消）。
+ * instance_id FK ON DELETE CASCADE）；绑定独占——一个微信账号最多归属一个 Bot
+ * （主键 `account_id`），`forward_enabled` 是 D111 的「同步消息到此微信」开关
+ * （绑定即入站，勾选才出站，永不自动取消）。
  * bot_token 不在这里——单一事实来源是实例 secrets。
  */
 
@@ -227,49 +228,66 @@ export class ImStore {
     return rows.map(bindingFromRow);
   }
 
-  /** 整集替换某账号的绑定（保留既有行的开关 / 暂停状态，同 mail replaceBots）。 */
-  async replaceBots(accountId: string, botIds: readonly string[], now: number): Promise<void> {
-    const existing = new Map(
-      (await this.bindings(accountId)).map((binding) => [binding.botId, binding]),
-    );
+  /**
+   * 独占设定某账号的归属 Bot（`botIds` 长度 0 = 解除绑定，1 = 归属该 Bot）。
+   *
+   * 单条写入语句原子完成「移除旧归属 + 写入新归属」（主键 `account_id` 从
+   * 结构上保证一个账号最多一行）：
+   * - 归属为空：`DELETE`；
+   * - 首次绑定：`INSERT`；
+   * - 改绑到另一个 Bot：`ON CONFLICT(account_id) DO UPDATE` 覆盖 bot_id，并
+   *   把同步开关 / 告警状态重置为默认态；
+   * - 重复指定同一 Bot：`WHERE bot_id <> excluded.bot_id` 跳过更新，保持幂等
+   *   并保留原开关状态。
+   * 返回是否真的改了归属（幂等调用不写库）。
+   */
+  async replaceBots(accountId: string, botIds: readonly string[], now: number): Promise<boolean> {
     const next = [...new Set(botIds)];
-    await this.db.transaction(async (tx) => {
-      await tx.prepare('delete from im_account_bots where account_id = ?').run(accountId);
-      const insert = tx.prepare(
+    if (next.length > 1) {
+      throw new Error('im_account_bots is exclusive: at most one bot per account');
+    }
+    const nextBotId = next[0] ?? null;
+    if (nextBotId === null) {
+      const result = await this.db
+        .prepare('delete from im_account_bots where account_id = ?')
+        .run(accountId);
+      return result.changes > 0;
+    }
+    const result = await this.db
+      .prepare(
         `insert into im_account_bots (account_id, bot_id, forward_enabled, forward_updated_at, alerts_paused, alert_times_json, created_at)
-         values (?, ?, ?, ?, ?, ?, ?)`,
-      );
-      for (const botId of next) {
-        const previous = existing.get(botId);
-        await insert.run(
-          accountId,
-          botId,
-          previous?.forwardEnabled === true ? 1 : 0,
-          previous?.forwardUpdatedAt ?? null,
-          previous?.alertsPaused === true ? 1 : 0,
-          JSON.stringify(previous?.alertTimes ?? []),
-          previous?.createdAt ?? now,
-        );
-      }
-    });
+         values (?, ?, 0, null, 0, '[]', ?)
+         on conflict(account_id) do update set
+           bot_id = excluded.bot_id,
+           forward_enabled = 0,
+           forward_updated_at = null,
+           alerts_paused = 0,
+           alert_times_json = '[]',
+           created_at = excluded.created_at
+         where im_account_bots.bot_id <> excluded.bot_id`,
+      )
+      .run(accountId, nextBotId, now);
+    return result.changes > 0;
   }
 
-  /** D111 开关写入。返回是否真的改了值（幂等调用不更新 forward_updated_at）。 */
+  /**
+   * D111 开关写入。返回是否真的改了值（幂等调用不更新 forward_updated_at）。
+   * 条件更新以 `bot_id` 为守卫：归属已转走（并发切换）时影响 0 行、返回 false。
+   */
   async setForward(
     accountId: string,
     botId: string,
     enabled: boolean,
     now: number,
   ): Promise<boolean> {
-    const binding = (await this.bindings(accountId)).find((row) => row.botId === botId);
-    if (binding === undefined) return false;
-    if (binding.forwardEnabled === enabled) return false;
-    await this.db
+    const value = enabled ? 1 : 0;
+    const result = await this.db
       .prepare(
-        'update im_account_bots set forward_enabled = ?, forward_updated_at = ? where account_id = ? and bot_id = ?',
+        `update im_account_bots set forward_enabled = ?, forward_updated_at = ?
+         where account_id = ? and bot_id = ? and forward_enabled <> ?`,
       )
-      .run(enabled ? 1 : 0, now, accountId, botId);
-    return true;
+      .run(value, now, accountId, botId, value);
+    return result.changes > 0;
   }
 
   async setAlertState(
