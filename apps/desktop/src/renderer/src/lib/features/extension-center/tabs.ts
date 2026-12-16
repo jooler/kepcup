@@ -1,7 +1,7 @@
 import type { PluginSummary } from '@kepcup/shared';
 
 /**
- * 扩展中心（原技能市场）的分组：市场 / 待安装 / 已安装（插件）/ 本机技能 / 设置。
+ * 扩展中心（原技能市场）的分组：市场 / 待安装 / 已安装（插件）/ 更新 / 本机技能 / 设置。
  * 纯函数，便于单测；shell store、各入口（`openExtensionCenter(tab)`）与设置页共用。
  *
  * D105 P4 收敛：技能 / 连接 / MCP / 邮件由插件贡献、安装后自动确认类别
@@ -12,14 +12,19 @@ import type { PluginSummary } from '@kepcup/shared';
  * 「待安装」页签（2026-12）：市场包下载完成、用户确认安装前的暂存区；侧栏扩展中心
  * 按钮的角标与页签计数同口径（`plugins.pendingCount`），点击入口直达本页签。
  *
+ * 「更新」页签（2026-12）：已安装且有 `updateAvailable` 的插件聚合页；顶部右侧提供
+ * 全部更新 / 检查更新，有更新数量角标。页签紧跟「已安装」——从已安装（看全部）进到
+ * 更新（看可更新项）最顺，也不打断市场 / 待安装的既有顺序。
+ *
  * 「设置」页签（设置并页后新增）：原设置「插件」分区（供应链与更新设置）并入
  * 扩展中心，作为最右侧的页签；旧设置深链 `plugins` 由 shell 改开本页签。
  */
-export type ExtensionCenterTab = 'market' | 'pending' | 'installed' | 'local' | 'settings';
+export type ExtensionCenterTab =
+  'market' | 'pending' | 'installed' | 'updates' | 'local' | 'settings';
 
 // prettier-ignore
 // settings-ui-scan.ts parses the array below with a regex; keep it a single-line literal.
-export const EXTENSION_CENTER_TABS: readonly ExtensionCenterTab[] = ['market', 'pending', 'installed', 'local', 'settings'];
+export const EXTENSION_CENTER_TABS: readonly ExtensionCenterTab[] = ['market', 'pending', 'installed', 'updates', 'local', 'settings'];
 
 /**
  * 插件贡献的五个内容 kind（市场类别 / 贡献计数以此为准）。`PluginMarketEntry.categories`

@@ -26,8 +26,12 @@ let inspectGate: Promise<void> | null = null;
 let inspectGates: Promise<void>[] = [];
 let inspectError: unknown = null;
 const PLAIN_SHA256 = 'a'.repeat(64);
-/** `plugins.marketplace.refresh` 返回前的钩子（模拟 core 在采纳新索引时同步广播事件）。 */
+/**
+ * `plugins.marketplace.refresh` 返回前的钩子（模拟 core 在采纳新索引时同步广播事件）。
+ * `refreshGate` 用来让刷新请求停在返回前（模拟在途网络请求）。
+ */
 let onRefresh: (() => void) | null = null;
+let refreshGate: Promise<void> | null = null;
 
 vi.mock('$lib/rpc/client.svelte', () => ({
   core: {
@@ -47,9 +51,11 @@ vi.mock('$lib/rpc/client.svelte', () => ({
           return { ok: true };
         case 'plugins.marketplace.list':
           return { status: marketStatus, entries: marketEntries };
-        case 'plugins.marketplace.refresh':
+        case 'plugins.marketplace.refresh': {
+          if (refreshGate !== null) await refreshGate;
           onRefresh?.();
           return { status: marketStatus };
+        }
         case 'plugins.inspect': {
           const gate = inspectGate ?? inspectGates.shift() ?? null;
           if (gate !== null) await gate;
@@ -141,6 +147,7 @@ beforeEach(() => {
   inspectGates = [];
   inspectError = null;
   onRefresh = null;
+  refreshGate = null;
   plugins.reset();
 });
 
@@ -248,6 +255,44 @@ describe('plugins store', () => {
       expect(count('plugins.marketplace.list')).toBe(2);
       expect(count('plugins.list')).toBe(2);
     });
+  });
+
+  it('refreshMarket 并发调用共享在途 Promise，只发一次刷新请求；完成后可再次刷新', async () => {
+    const gate = deferred();
+    refreshGate = gate.promise;
+    const first = plugins.refreshMarket();
+    const second = plugins.refreshMarket();
+    expect(second).toBe(first);
+    await vi.waitFor(() => {
+      expect(count('plugins.marketplace.refresh')).toBe(1);
+    });
+    expect(plugins.marketLoading).toBe(true);
+    gate.release();
+    await Promise.all([first, second]);
+    expect(count('plugins.marketplace.refresh')).toBe(1);
+    expect(count('plugins.marketplace.list')).toBe(1);
+    expect(count('plugins.list')).toBe(1);
+    expect(plugins.marketLoading).toBe(false);
+
+    // 在途 Promise 已清理：后续刷新重新发请求。
+    refreshGate = null;
+    await plugins.refreshMarket();
+    expect(count('plugins.marketplace.refresh')).toBe(2);
+  });
+
+  it('refreshMarket 失败后清理在途 Promise：并发调用方都收到同一拒绝，之后可重试', async () => {
+    callError = new Error('offline');
+    const first = plugins.refreshMarket();
+    const second = plugins.refreshMarket();
+    expect(second).toBe(first);
+    await expect(first).rejects.toThrow('offline');
+    await expect(second).rejects.toThrow('offline');
+    expect(count('plugins.marketplace.refresh')).toBe(1);
+    expect(plugins.marketLoading).toBe(false);
+
+    callError = null;
+    await plugins.refreshMarket();
+    expect(count('plugins.marketplace.refresh')).toBe(2);
   });
 
   it('updateAll 只直接更新无需确认的插件，其余计入 skipped', async () => {

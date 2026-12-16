@@ -2239,6 +2239,7 @@ export const enUS = {
   'extensionCenter.tabs.market': 'Market',
   'extensionCenter.tabs.pending': 'Pending',
   'extensionCenter.tabs.installed': 'Installed',
+  'extensionCenter.tabs.updates': 'Updates',
   'extensionCenter.tabs.settings': 'Settings',
   'extensionCenter.tabs.local': 'Local skills',
   'extensionCenter.local.intro':
@@ -2520,11 +2521,20 @@ export const enUS = {
   'plugins.update.check': 'Check for updates',
   'plugins.update.checking': 'Checking for updates…',
   'plugins.update.all': 'Update all',
+  'plugins.update.updatingAll': 'Updating…',
   'plugins.update.allResult':
     'Updated {done}; {skipped} need your confirmation one by one (permissions changed or configuration needed).',
+  'plugins.update.allDone': 'Updated {done} plugin(s)',
+  'plugins.update.allSkipped':
+    '{skipped} update(s) need your confirmation one by one (permissions changed or configuration required).',
   'plugins.update.title': 'Update plugin',
   'plugins.update.failed': 'Update failed: {reason}',
   'plugins.update.done': 'Updated "{name}" to v{version}',
+  'plugins.updates.title': 'Plugin updates',
+  'plugins.updates.hint': 'Installed plugins with a newer version available.',
+  'plugins.updates.empty': 'All installed plugins are up to date.',
+  'plugins.updates.loading': 'Loading installed plugins…',
+  'plugins.updates.versionTo': 'v{from} → v{to}',
   'plugins.reinstall': 'Reinstall…',
   'plugins.revoked.warn': 'This plugin version has been revoked; consider uninstalling it.',
   'plugins.revoked.disable': 'This plugin was revoked and has been disabled automatically.',

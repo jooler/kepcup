@@ -81,6 +81,8 @@ class PluginsState {
   #started = false;
   /** `refreshMarket()` 进行中：core 采纳新索引时广播的事件由刷新尾部的显式重载覆盖，不重复拉。 */
   #refreshing = false;
+  /** 在途 `refreshMarket()`：启动后台刷新与手动「检查更新」并发时共享同一个请求。 */
+  #marketRefresh: Promise<void> | null = null;
   /** 在途准备（key = id@目标版本，'' = 最新）→ 可复用的检视 Promise。 */
   readonly #preparations = new Map<string, Promise<PluginInspectOutput>>();
   /**
@@ -300,8 +302,21 @@ class PluginsState {
     savePendingInstalls(pendingStorage(), next);
   }
 
-  /** 手动同步索引（「刷新」/「检查更新」）：拉取后重载市场与已安装列表。 */
-  async refreshMarket(): Promise<void> {
+  /**
+   * 手动同步索引（「刷新」/「检查更新」/ 启动后台任务）：拉取后重载市场与已安装列表。
+   * 并发调用（启动后台刷新 vs 用户点「检查更新」）共享同一个在途 Promise，只发一次
+   * 刷新请求；失败时所有调用方都收到同一个 rejection（调用方各自决定是否 toast）。
+   */
+  refreshMarket(): Promise<void> {
+    if (this.#marketRefresh !== null) return this.#marketRefresh;
+    const pending = this.#runMarketRefresh().finally(() => {
+      if (this.#marketRefresh === pending) this.#marketRefresh = null;
+    });
+    this.#marketRefresh = pending;
+    return pending;
+  }
+
+  async #runMarketRefresh(): Promise<void> {
     this.marketLoading = true;
     this.#refreshing = true;
     try {
@@ -434,6 +449,7 @@ class PluginsState {
     this.#progressSamples.clear();
     this.#loaded = false;
     this.#marketLoaded = false;
+    this.#marketRefresh = null;
   }
 }
 
