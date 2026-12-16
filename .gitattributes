@@ -1,1 +1,2 @@
 * text=auto eol=lf
+plugins/poster-generator/mcp/poster-generator.mcpb filter=lfs diff=lfs merge=lfs -text

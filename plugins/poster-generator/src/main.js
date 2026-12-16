@@ -10,7 +10,7 @@ import { config, debug } from './config.js';
 import { callTool, TOOLS } from './tools.js';
 
 const SERVER_NAME = 'poster-generator';
-const SERVER_VERSION = '0.4.3';
+const SERVER_VERSION = '0.4.4';
 const LATEST_PROTOCOL = '2025-06-18';
 const SUPPORTED_PROTOCOLS = new Set(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05', '2024-10-07']);
 
