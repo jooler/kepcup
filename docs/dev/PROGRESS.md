@@ -2633,6 +2633,17 @@ T0–T10（P0 / P1 / P2）全部完成后的收口阶段：本文档代理负责
 - **验证**：desktop computer 定向 159 passed / 1 skipped；live 真机闭环（`KEPCUP_CUA_DRIVER_BIN` 指向 0.73.1）通过——listApps → listWindows → 快照（含截图）→ `typeText` → `setValue` → `click`（按索引）→ 再观测；lock 完整性 5 passed；desktop typecheck 0 error（svelte-check 仅既有 warning）。
 - **未做**：win / linux 真机（无环境）；打包产物的签名 / 公证链复核（release.yml 守卫未变，未本地跑 dist）。
 
+## 计算机操控：CuaDriver 升版 0.73.1 → 0.76.2（2026-12-16，分支 v0.6.22）
+
+跨 3 个 minor（中间有 0.73.2–0.73.7、0.76.1 修复版本）。结论：**纯版本升级，适配层零改动**——只回填 lock 与文档。
+
+- **上游 stable 判定**：npm `@trycua/cua-driver` 的 dist-tag `latest` = 0.76.2；GitHub release `cua-driver-rs-v0.76.2` 发布于 2026-12-15T01:58Z，仍标 `prerelease: true` 是上游 monorepo 惯例。0.76.3 的 GitHub release（04:37Z）已发布但 npm 未发布（registry 无 0.76.3），0.76.4 只有 tag 没有 release；按两通道交叉确认的 0.76.2 升级。变更为平台修复 / 弹窗安全行为：capture approval 读 account home（#9238）、限时 macOS 采集同意读取（#9143）、CDP 帧消息预算（#9252）、私有 worker 关闭兜底（#9268）、`get_guide` 结构化结果（#9269）、弹窗所属窗口命名（#9271）、owned dialog window_id（#9277）、KWin keep-groups 只传 Podman（#9626）、非 cua-driver SDK 宿主 `launch_app`（#9623）、Linux 无 ScreenReaderEnabled 仍设 IsEnabled（#9624）、macOS Open/Save sheet 按键发往绘制服务（#9631）。
+- **资产核对**：六个平台资产名与 sha256 与官方 `SHA256SUMS` 一致（darwin-arm64 `0537e6…`、darwin-x64 `743033…`、win-x64 `cbc89f…`、win-arm64 `c9cc5e…`、linux-x64 `9f65db…`、linux-arm64 `142642…`）。darwin 仍是 universal `CuaDriver.app`（TeamIdentifier `YCK386LBJ7`、CFBundleShortVersionString 0.76.2、`codesign --verify --strict` 通过）；win / linux 运行时根文件集合与 0.73.1 相同。
+- **lock 回填**：version/tag + 6 个 assetSha256 + files（`--record` 生成；darwin 两架构同一 universal 可执行文件哈希 `788323…`，win 8 / linux 7 个顶层普通文件）。LICENSE.md 未变（`c07792…`），`licenseSha256` 不动。六平台 `fetch-cua-driver.mjs --offline` 复跑均 already up to date；darwin 两架构 Info.plist 均为 0.76.2、`codesign --verify --strict` 通过。
+- **契约核对**：`list-tools` 工具清单与 0.73.1 逐行一致（仅输出开头多一行 telemetry 默认开启提示横幅）；14 个在用工具 `describe` 的 input_schema 逐字段一致（仅 `get_window_state.timeout_ms` 描述文本变化）。描述与行为变化：`click`/`right_click`/`press_key`/`set_value` 在后台遇被其他应用窗口遮挡的弹窗 / 菜单时以 `background_unavailable`（`popup_menu_would_raise_window` / `context_menu_would_raise_window`）拒绝；SwiftUI 菜单按钮在用户输入空闲后才发送，8s 仍忙返回 `user_busy`；`get_window_state` 的 `window_id_not_found` 附带 `stale_pid_alive`，新增 `ax_host_window_id` / `app_unresponsive`；`set_value` 新增 `popup_route:"type_select"` / `user_disturbance`（加法）。`background_unavailable` 已有映射；`user_busy` 走未知码兜底 `accessibility_error` + 原始码进 message，不伪装成已知码；适配层零改动。宿主 spawn 的 daemon 环境原本就设置 `CUA_DRIVER_RS_TELEMETRY_ENABLED=0` / `CUA_DRIVER_RS_UPDATE_CHECK=0`。
+- **验证**：lock 完整性测试 5 passed；computer 定向 159 passed / 1 skipped；live 真机闭环（`KEPCUP_CUA_DRIVER_BIN` 指向 0.76.2）通过——listApps → listWindows → 快照（含截图）→ `typeText` → `setValue` → `click`（按索引）→ 再观测；desktop typecheck 0 error。
+- **未做**：win / linux 真机（无环境）；打包产物的签名 / 公证链复核（release.yml 守卫未变，未本地跑 dist）；0.76.3 / 0.76.4 未纳入。
+
 ## D154 · Bot 文件夹（Bot Home）（2026-12-11，分支 feat/bot-home）
 
 每个 Bot 有跨对话持久的私有工作目录 `bots/{id}/home/`（`botHomePath`），与 conversation workspace（对话临时区）、workdir（用户事务目录）三层并存。设计 [67](../design/67-bot-home.md)，执行方案 [todo/bot-home.md](../../todo/bot-home.md)，实施偏差 [DEV-170](DEVIATIONS.md#dev-170-d154-bot-文件夹的实现偏差)。**零数据库迁移**。
