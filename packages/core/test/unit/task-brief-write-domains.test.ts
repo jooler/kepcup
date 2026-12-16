@@ -42,6 +42,19 @@ describe('task brief background (D153)', () => {
     expect(foreground).toContain('已由系统自动作为消息附件发进对话的生成媒体');
     expect(foreground).not.toContain('这是后台任务：');
   });
+
+  it('both framings clarify skip_reply yields an empty result (final reply is the result)', () => {
+    for (const background of [false, true]) {
+      const text = buildTaskBriefSegment(
+        withBackground(brief(null, true), background),
+        options,
+        '/ws',
+      );
+      expect(text).toContain('最终回复本身就是交回给派单方的结果');
+      expect(text).toContain('调用后任务会以空结果结束、派单方收不到任何报告');
+      expect(text).toContain('有产出或结论时调用会导致结果被丢弃');
+    }
+  });
 });
 
 describe('task brief write domains (D123)', () => {

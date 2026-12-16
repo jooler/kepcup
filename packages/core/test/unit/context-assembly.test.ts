@@ -296,7 +296,8 @@ describe('system prompt assembly', () => {
     expect(task).toContain('<background_context>\n宿主上下文：这是一项后台任务。');
     expect(task).toContain('用户看不到任务卡、过程状态与结果');
     expect(task).toContain('需要用户协助或决定时用 ask_user');
-    expect(task).toContain('没有需要交回的内容时用 skip_reply');
+    expect(task).toContain('最终回复本身就是交回给派单方的结果');
+    expect(task).toContain('调用后任务以空结果结束、派单方收不到任何报告');
     const taskBackground = task.slice(
       task.indexOf('<background_context>'),
       task.indexOf('</background_context>'),

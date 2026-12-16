@@ -49,4 +49,19 @@ describe('buildResponseTools mustReply (D92 T1a 必答回合)', () => {
     const tools = toolNames(await buildResponseTools({ identity: IDENTITY, deps: deps(false) }));
     expect(tools).toContain('skip_reply');
   });
+
+  it('a task keeps skip_reply with task-framed description (final reply is the result)', async () => {
+    for (const background of [false, true]) {
+      const tools = await buildResponseTools({
+        identity: { ...IDENTITY, loopType: 'task' },
+        deps: { ...deps(false), background } as ResponseToolDeps,
+      });
+      const skipReply = tools.find((tool) => tool.name === 'skip_reply');
+      expect(skipReply).toBeDefined();
+      expect(skipReply?.description).toContain('任务的最终回复本身就是交回给派单方的结果');
+      expect(skipReply?.description).toContain('空结果');
+      expect(skipReply?.description).toContain('派单方收不到任何报告');
+      expect(skipReply?.description).toContain('结果被丢弃');
+    }
+  });
 });
