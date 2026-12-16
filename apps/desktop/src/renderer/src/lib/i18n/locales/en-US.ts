@@ -59,6 +59,13 @@ export const enUS = {
   'chats.questionFromUnknown': 'A digital employee has a question',
   'chats.questionAnswerFailed': 'Failed to submit answer. Try again.',
   'chats.questionExpired': 'This conversation has ended; the question no longer needs an answer.',
+  // 对话正文 Markdown 外链确认弹框（streamdown linkSafety）
+  'chats.externalLinkTitle': 'Open external link?',
+  'chats.externalLinkWarning': "You're about to visit an external website.",
+  'chats.externalLinkCopy': 'Copy link',
+  'chats.externalLinkCopied': 'Copied',
+  'chats.externalLinkOpen': 'Open link',
+  'chats.externalLinkOpenFailed': 'Could not open the link in the system browser',
   'chats.pinToConversation': 'Pin to this conversation',
   'chats.pinToAllConversations': 'Pin to all conversations',
   'chats.stickieHandle': 'Drag to move note',

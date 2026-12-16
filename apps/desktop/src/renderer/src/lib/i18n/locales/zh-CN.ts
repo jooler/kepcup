@@ -57,6 +57,13 @@ export const zhCN = {
   'chats.questionFromUnknown': '有数字员工向你提问',
   'chats.questionAnswerFailed': '回答提交失败，请重试',
   'chats.questionExpired': '这个对话已结束，问题不再需要回答。',
+  // 对话正文 Markdown 外链确认弹框（streamdown linkSafety）
+  'chats.externalLinkTitle': '打开外部链接？',
+  'chats.externalLinkWarning': '你即将访问外部网站。',
+  'chats.externalLinkCopy': '复制链接',
+  'chats.externalLinkCopied': '已复制',
+  'chats.externalLinkOpen': '打开链接',
+  'chats.externalLinkOpenFailed': '无法在系统浏览器中打开该链接',
   // 选中文本钉便签（辅助阅读）
   'chats.pinToConversation': '固定到当前对话',
   'chats.pinToAllConversations': '固定到所有对话',
