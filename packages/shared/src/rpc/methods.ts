@@ -1069,9 +1069,16 @@ export const appsConnectionsGrantsOutputSchema = z.object({
   grants: z.array(appToolGrantViewSchema),
 });
 export const appsGrantsRevokeInputSchema = z.object({ grantId: z.string().min(1) });
-/** D73 P2：Bot 详情的污点外发汇总——无人值守下自动批准的外发（审计 `egress_tainted`）。 */
+/**
+ * D73 P2：Bot 详情的污点外发汇总——仅统计由无人值守设置触发的自动批准外发
+ * （审计 `egress_tainted` 中 `via === 'unattended'` 或无 `via` 的旧行；`auto` / `bypass`
+ * 权限级别的自动批准保留在审计中但不计入）。
+ */
 export const appsEgressSummaryInputSchema = z.object({ botId: z.string().min(1) });
-/** 关闭「污点外发」汇总 = 删除该 Bot 的 `egress_tainted` 审计记录；返回删除条数。 */
+/**
+ * 关闭「污点外发」汇总 = 删除该 Bot 计入汇总的 `egress_tainted` 记录（与汇总同一口径）；
+ * `auto` / `bypass` 审计行保留。返回删除条数。
+ */
 export const appsEgressClearInputSchema = z.object({ botId: z.string().min(1) });
 export const appsEgressClearOutputSchema = z.object({ deleted: z.number().int().min(0) });
 export const appsEgressSummaryOutputSchema = z.object({

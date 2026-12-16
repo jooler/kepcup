@@ -787,9 +787,12 @@ export class ApprovalsService {
           }
         : {}),
     });
-    // D73 P2 (design 29 §8.3): an unattended approval of an egress raised while the
+    // D73 P2 (design 29 §8.3): an automatic approval of an egress raised while the
     // (bot, conversation) is tainted by connected-app data — approved per D41, but marked
     // so the Bot detail can summarise it. `command` / `git_remote` carry the flag too.
+    // `via` is recorded for every source: the Bot-detail summary / clear count only
+    // `unattended` rows (plus legacy rows without `via`); `auto` / `bypass` rows stay
+    // in the audit trail for auditability but are excluded from that summary.
     if (kind === 'egress' || payload['tainted'] === true) {
       this.#deps.audit(identity, 'egress_tainted', {
         approvalId: approval.id,
