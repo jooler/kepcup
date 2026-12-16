@@ -168,7 +168,12 @@ a {
   font-size: 0.95rem;
   text-decoration: none;
   border: 0;
+  cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
+}
+
+.btn:disabled {
+  cursor: default;
 }
 
 @media (prefers-reduced-motion: reduce) {

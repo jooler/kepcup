@@ -11,6 +11,13 @@ export default defineConfig({
     format: 'directory',
     inlineStylesheets: 'never',
   },
+  vite: {
+    build: {
+      // Keep client scripts as external files so the strict CSP (script-src 'self')
+      // can allow them without 'unsafe-inline'.
+      assetsInlineLimit: 0,
+    },
+  },
   i18n: {
     defaultLocale: 'en',
     locales: ['en', 'zh'],
