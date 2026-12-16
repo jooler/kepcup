@@ -15,6 +15,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+        with:
+          lfs: true
       - uses: pnpm/action-setup@v5
       - uses: actions/setup-node@v5
         with:
@@ -45,6 +47,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          lfs: true
       - uses: pnpm/action-setup@v5
       - uses: actions/setup-node@v5
         with:
@@ -93,6 +97,8 @@ jobs:
       TZ: Asia/Shanghai
     steps:
       - uses: actions/checkout@v5
+        with:
+          lfs: true
       - uses: pnpm/action-setup@v5
       - uses: actions/setup-node@v5
         with:
