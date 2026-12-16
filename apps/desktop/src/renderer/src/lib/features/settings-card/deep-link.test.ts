@@ -35,6 +35,14 @@ describe('settingDeepLinkAction（设置卡「在设置中打开」）', () => {
       tab: 'installed',
       anchor: null,
     });
+    // 「更新」页签是已知 section：深链不再退回「已安装」。
+    expect(
+      settingDeepLinkAction({ surface: 'extension-center', section: 'updates' }, {}, null),
+    ).toEqual({
+      kind: 'extension-center',
+      tab: 'updates',
+      anchor: null,
+    });
   });
 
   it('Bot 面板带作用 Bot；项目设置缺省用卡片所在会话；工作目录设置带锚点', () => {

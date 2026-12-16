@@ -355,12 +355,14 @@ describe('UI coverage (§4.3 测试一 / 测试二 shared 部分)', () => {
     // D104 UI 修正：技能 / 连接 / MCP / 邮件不再是页签，是「已安装」的内容筛选。
     // D105 P4：两页签收敛（本机应用协作收编为已安装页的系统卡）。
     // 「待安装」页签：下载完成、等待确认安装的市场插件（对象管理，不是设置）。
+    // 「更新」页签：有更新的已安装插件聚合页（对象管理，不是设置）。
     // 「设置」页签：原设置「插件」分区并入扩展中心后的落点。
     // 「本机技能」页签：~/.agents/skills 等本机已装技能的静态扫描结果。
     expect(scan.extensionCenterTabs).toEqual([
       'market',
       'pending',
       'installed',
+      'updates',
       'local',
       'settings',
     ]);

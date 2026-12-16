@@ -34,6 +34,7 @@
   import ExtensionPluginConfig from './ExtensionPluginConfig.svelte';
   import PluginRuntimeStatus from '../plugins/PluginRuntimeStatus.svelte';
   import { pluginRuntime } from '../plugins/plugin-runtime.svelte';
+  import { pluginUpdateActions } from './update-actions.svelte';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
@@ -77,8 +78,6 @@
   let installMode = $state<'file' | 'folder' | 'marketplace'>('file');
   /** market 模式的目标插件（更新 / 重新安装）；file / folder 模式为 undefined。 */
   let installTarget = $state<{ id: string; version?: string } | undefined>(undefined);
-  let checking = $state(false);
-  let updatingAll = $state(false);
   let uninstallTarget = $state<string | null>(null);
   /** 插件卡片「管理」进入的内容管理视图；null = 插件网格。 */
   let contentView = $state<{
@@ -92,8 +91,6 @@
   let managingConnectorId = $state<string | null>(null);
   /** 账号管理流里点开的账号详情；null = 未点开（单账号由流自动直进详情）。 */
   let detailConnectionId = $state<string | null>(null);
-
-  const hasUpdates = $derived(plugins.plugins.some((plugin) => plugin.updateAvailable !== null));
 
   /** 内容管理视图对应的插件摘要（mcp 分流实例视图 / McpSection 用）。 */
   const contentPlugin = $derived.by(() => {
@@ -385,29 +382,6 @@
     installOpen = true;
   }
 
-  async function checkUpdates(): Promise<void> {
-    checking = true;
-    try {
-      await plugins.refreshMarket();
-    } catch (caught) {
-      toast.error(t('plugins.toast.failed', { reason: reasonOf(caught) }));
-    } finally {
-      checking = false;
-    }
-  }
-
-  async function updateAll(): Promise<void> {
-    updatingAll = true;
-    try {
-      const result = await plugins.updateAll();
-      toast.success(t('plugins.update.allResult', { done: result.done, skipped: result.skipped }));
-    } catch (caught) {
-      toast.error(t('plugins.toast.failed', { reason: reasonOf(caught) }));
-    } finally {
-      updatingAll = false;
-    }
-  }
-
   function reveal(plugin: PluginSummary): void {
     if (plugin.dirPath !== null) void window.kepcup.showItemInFolder(plugin.dirPath);
   }
@@ -682,23 +656,14 @@
         <Button
           size="sm"
           variant="ghost"
-          disabled={checking || updatingAll || plugins.marketLoading}
-          onclick={() => void checkUpdates()}
+          disabled={pluginUpdateActions.busy}
+          onclick={() => void pluginUpdateActions.check()}
           data-testid="plugins-check-updates"
         >
-          {checking ? t('plugins.update.checking') : t('plugins.update.check')}
+          {pluginUpdateActions.checkingLabel
+            ? t('plugins.update.checking')
+            : t('plugins.update.check')}
         </Button>
-        {#if hasUpdates}
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={updatingAll}
-            onclick={() => void updateAll()}
-            data-testid="plugins-update-all"
-          >
-            {t('plugins.update.all')}
-          </Button>
-        {/if}
         {#if endpointSupports('local-file-dialog')}
           <Button
             size="sm"

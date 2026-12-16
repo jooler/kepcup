@@ -20,6 +20,7 @@
   import { updateStore } from '$lib/stores/update.svelte';
   import { appNotices } from '$lib/stores/app-notices.svelte';
   import { onboarding } from '$lib/stores/onboarding.svelte';
+  import { runStartupPluginRefresh } from '$lib/features/plugins/plugins-startup';
   import { teamContext } from '$lib/features/team/team-context.svelte';
   import { i18n, t } from '$lib/i18n';
   import { shell } from '$lib/stores/shell.svelte';
@@ -257,6 +258,9 @@
         shell.autoOpenStartPanel = true;
       }
     }
+    // 启动完成（会话恢复 / 首启向导判定）后，在后台刷新插件目录并检查更新：每次
+    // 启动只执行一次，不阻塞首屏；离线 / 服务端不支持等失败静默记日志，不弹 toast。
+    runStartupPluginRefresh();
   }
 
   // P13 任务 4: the first-run wizard opens once, when the persisted onboarding

@@ -6,11 +6,13 @@
   import ExtensionLocalSkills from './ExtensionLocalSkills.svelte';
   import ExtensionMarket from './ExtensionMarket.svelte';
   import ExtensionPending from './ExtensionPending.svelte';
+  import ExtensionUpdates from './ExtensionUpdates.svelte';
   import PluginsSection from '../settings/PluginsSection.svelte';
   import { EXTENSION_CENTER_TABS, extensionTabForKey, type ExtensionCenterTab } from './tabs';
+  import { updatablePlugins } from './updates-view';
 
   /**
-   * 扩展中心的分组 tab 条 + 内容（市场 / 待安装 / 已安装 / 本机技能 / 设置）：
+   * 扩展中心的分组 tab 条 + 内容（市场 / 待安装 / 已安装 / 更新 / 本机技能 / 设置）：
    * 宽屏设置页（设置 → 扩展中心分类）与窄屏「扩展」tab 页共用，当前分组都在
    * shell store 里，两边切换状态互通。
    *
@@ -22,6 +24,10 @@
    * 「待安装」页签（2026-12）：市场插件下载完成后、用户确认安装前的暂存区。
    * 页签上的数字是待安装数量（侧栏扩展中心按钮同口径）；下载中的条目也在这里
    * 显示进度，但只在下载完成后才计入数量。
+   *
+   * 「更新」页签（2026-12）：有更新的已安装插件聚合页——页签角标是有更新插件数
+   * （与已安装页的更新徽标同口径 `updateAvailable !== null`），页内顶部右侧提供
+   * 检查更新 / 全部更新。
    *
    * 「设置」页签：原设置「插件」分区（插件供应链与更新设置）并入扩展中心后的落点，
    * 渲染与设置分区同一份 PluginsSection。
@@ -37,11 +43,14 @@
     market: 'extensionCenter.tabs.market',
     pending: 'extensionCenter.tabs.pending',
     installed: 'extensionCenter.tabs.installed',
+    updates: 'extensionCenter.tabs.updates',
     local: 'extensionCenter.tabs.local',
     settings: 'extensionCenter.tabs.settings',
   } as const;
 
   const tab = $derived(shell.extensionCenterTab);
+  /** 「更新」页签角标：已安装且有新版本的插件数（> 0 才显示）。 */
+  const updateCount = $derived(updatablePlugins(plugins.plugins).length);
 
   let tablist = $state<HTMLDivElement | null>(null);
 
@@ -81,7 +90,7 @@
 >
   {#each EXTENSION_CENTER_TABS as item (item)}
     <!-- 「设置」是管理动作、不是内容分组：ml-auto 推到行右端，与市场 / 已安装隔开
-         （DOM 顺序不变，方向键按 market → pending → installed → local → settings 循环）。 -->
+         （DOM 顺序不变，方向键按 market → pending → installed → updates → local → settings 循环）。 -->
     <button
       type="button"
       role="tab"
@@ -107,6 +116,14 @@
         >
           {plugins.pendingCount}
         </span>
+      {:else if item === 'updates' && updateCount > 0}
+        <span
+          class="ml-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1
+            text-[10px] leading-none font-medium text-primary-foreground"
+          data-testid="extension-center-updates-count"
+        >
+          {updateCount}
+        </span>
       {/if}
     </button>
   {/each}
@@ -122,6 +139,8 @@
     <ExtensionMarket {bleed} />
   {:else if tab === 'pending'}
     <ExtensionPending {bleed} />
+  {:else if tab === 'updates'}
+    <ExtensionUpdates {bleed} />
   {:else if tab === 'local'}
     <!-- 本机技能：~/.agents/skills 等的静态扫描结果（启用后才物化进技能库）。 -->
     <ExtensionLocalSkills {bleed} />

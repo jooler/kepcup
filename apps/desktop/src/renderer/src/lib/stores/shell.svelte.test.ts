@@ -132,6 +132,13 @@ describe('旧深链改开扩展中心（设置页里的扩展中心分类）', (
     shell.openExtensionCenter('settings');
     expect(shell.settingsOpen).toBe(true);
     expect(shell.extensionCenterTab).toBe('settings');
+
+    // 「更新」是独立内容页签：深链过去后筛选复位为全部。
+    shell.extensionCenterFilter = 'mcp';
+    shell.openExtensionCenter('updates');
+    expect(shell.settingsOpen).toBe(true);
+    expect(shell.extensionCenterTab).toBe('updates');
+    expect(shell.extensionCenterFilter).toBe('all');
   });
 
   it('openExtensionCenter 在窄屏直达底部「扩展」tab，不打开宽屏设置页', () => {

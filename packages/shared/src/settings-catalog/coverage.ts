@@ -165,6 +165,12 @@ export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
     reason:
       '下载完成待确认安装的插件列表：安装 / 移除是对象管理动作，不是设置；入口在侧栏扩展中心角标',
   },
+  {
+    kind: 'extension-tab',
+    id: 'updates',
+    reason:
+      '有更新的已安装插件列表与全部更新：更新是对象管理动作，不是设置；入口在扩展中心「更新」页签',
+  },
 ];
 
 /**

@@ -129,8 +129,13 @@ test('extension center: groups, no free-form URL in 连接, full MCP management 
     await expect(dialog.locator('[data-testid="mcp-new-kind"]')).toHaveCount(0);
     await expect(dialog.locator('[data-testid^="mcp-server-plg_"]')).toBeVisible();
 
-    // 键盘：方向键在五页签间循环（market → pending → installed → local → settings → market）。
+    // 键盘：方向键在六页签间循环（market → pending → installed → updates → local → settings → market）。
     await dialog.locator('[data-testid="extension-center-tab-installed"]').press('ArrowRight');
+    await expect(dialog.locator('[data-testid="extension-center-tab-updates"]')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await dialog.locator('[data-testid="extension-center-tab-updates"]').press('ArrowRight');
     await expect(dialog.locator('[data-testid="extension-center-tab-local"]')).toHaveAttribute(
       'aria-selected',
       'true',
@@ -258,9 +263,9 @@ test('extension center: non-empty catalog renders cards in 连接; existing MCP 
     // 「工具」筛选视图下方的全局管理区（DEV-075：M2 顺延期间的保留入口）。
     await mcpCard.locator('[data-testid="plugins-manage-mcp-io.github.tester/mcp-only"]').click();
     await expect(dialog.locator('[data-testid="plugins-content-mcp"]')).toBeVisible();
-    await expect(
-      dialog.locator('[data-testid^="mcp-server-plg_"]'),
-    ).toBeVisible({ timeout: 30_000 });
+    await expect(dialog.locator('[data-testid^="mcp-server-plg_"]')).toBeVisible({
+      timeout: 30_000,
+    });
     await expect(dialog.locator('[data-testid="mcp-server-ro"]')).toHaveCount(0);
     await expect(dialog.locator('[data-testid="mcp-add"]')).toHaveCount(0);
     await dialog.locator('[data-testid="plugins-content-back"]').click();
