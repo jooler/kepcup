@@ -2367,7 +2367,22 @@ class ExternalRunHandle implements RunHandle {
     // skip_reply's session/cancel is not a cancellation (todo §13).
     if (this.#terminated !== null) return this.#terminatedOutcome();
     if (stopReason === 'cancelled') return { ...base, status: 'cancelled' };
-    if (stopReason === 'end_turn') return { ...base, status: 'completed', finalText };
+    if (stopReason === 'end_turn') {
+      // 任务侧：智能体正常 end_turn 但最终没有任何文本（例如只给出思考后停止）——
+      // 否则会静默结算成 completed + 空结果，派单方收不到汇报。skip_reply 等终止
+      // 在上方 #terminated 分支已返回；对话轮保持原语义。
+      if (this.#spec.identity.loopType === 'task' && finalText.trim().length === 0) {
+        return {
+          ...base,
+          status: 'failed',
+          error: {
+            code: 'AGENT_FAILED',
+            message: `智能体「${this.#agentName}」停止输出但未给出任何结果（stopReason=end_turn），任务没有完成；请重试`,
+          },
+        };
+      }
+      return { ...base, status: 'completed', finalText };
+    }
     const message =
       stopReason === 'refusal'
         ? `智能体「${this.#agentName}」拒绝了本次请求`
