@@ -128,6 +128,10 @@ export class CuaDriverObserver {
     const result = await this.client.call('get_window_state', {
       pid: app.pid,
       window_id: windowId,
+      // 原生分辨率：driver 默认把截图长边压到 1366px（真机模糊的根因）；
+      // 传 0 才放开上限（实测 max_dimension: 8192 被忽略仍回 1366×998）。
+      // 坐标换算按 screenshot_width / window_bounds.width 自适应（ratio = 2x）。
+      max_image_dimension: 0,
       // 0.40 契约：默认只回 markdown；元素索引表需要 structured elements（WP3）。
       ...(includeTree ? { tree_format: 'both' } : { include_accessibility_tree: false }),
       ...(options.includeScreenshot
