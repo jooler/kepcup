@@ -33,8 +33,8 @@ import { parseSkillDir } from '../../src/skills/parse.js';
 import { rawMain } from '../support/raw-db.js';
 
 /**
- * D88 P1（docs/design/37，todo/bot-handover.md §4）：普通 Bot 自己发起移交（只能交出自己的、
- * 目标只能是已有 Bot，宿主校验）；网页监看移交（保留检查状态）；技能复制（外部导入同版本）；
+ * D88 P1（docs/design/37，todo/bot-handover.md §4）：普通员工自己发起移交（只能交出自己的、
+ * 目标只能是已有员工，宿主校验）；网页监看移交（保留检查状态）；技能复制（外部导入同版本）；
  * 记忆按条复制（自我笔记永不出现、敏感默认不勾、副本 B 能检索到）；承诺随定时任务
  * 迁移（A 的承诺作废、不再提醒）；崩溃恢复不重复。全程 mock LLM。
  */
@@ -227,7 +227,7 @@ async function world(stack: TestStack): Promise<World> {
 }
 
 describe('bot asset handover P1 (D88)', () => {
-  it('普通 Bot 自己发起：只能交自己的；监看 / 技能 / 记忆 / 承诺随定时任务一张卡完成；自我笔记永不出现；敏感默认不勾；B 能检索到副本；A 不再提醒', async () => {
+  it('普通员工自己发起：只能交自己的；监看 / 技能 / 记忆 / 承诺随定时任务一张卡完成；自我笔记永不出现；敏感默认不勾；B 能检索到副本；A 不再提醒', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const w = await world(stack);
@@ -235,7 +235,7 @@ describe('bot asset handover P1 (D88)', () => {
     const schedules = core.services.schedules!;
 
     llm.script('mock-main', [
-      // 盘点别的 Bot → 拒绝。
+      // 盘点别的员工 → 拒绝。
       step().replyToolCall('inspect_bot_assets', { bot_id: w.beta.id }),
       step()
         .expect((request) => toolResults(request).includes('你只能盘点自己名下的资产'))
@@ -254,7 +254,7 @@ describe('bot asset handover P1 (D88)', () => {
             text.includes(`schedule:${w.commitmentScheduleId}`)
           );
         })
-        // 以别的 Bot 为来源 → 拒绝。
+        // 以别的员工为来源 → 拒绝。
         .replyToolCall('propose_handover', {
           from_bot_id: w.beta.id,
           to: { bot_id: w.alpha.id },
@@ -397,7 +397,7 @@ describe('bot asset handover P1 (D88)', () => {
     expect(followText).not.toContain(w.pref.content);
   }, 60_000);
 
-  it('宿主侧校验不只靠工具注册：普通 Bot 直接调宿主也不能新建目标、不能以别人为来源、不能盘点别人', async () => {
+  it('宿主侧校验不只靠工具注册：普通员工直接调宿主也不能新建目标、不能以别人为来源、不能盘点别人', async () => {
     const stack = await start();
     const { core } = stack;
     const alpha = await makeBot(core, '阿尔法');
@@ -431,7 +431,7 @@ describe('bot asset handover P1 (D88)', () => {
         handoverNote: '交给你。',
         note: '',
       }),
-    ).toMatchObject({ ok: false, message: expect.stringContaining('只有管家可以新建 Bot') });
+    ).toMatchObject({ ok: false, message: expect.stringContaining('只有管家可以新建员工') });
     expect(
       await host.propose(identity, {
         fromBotId: beta.id,
@@ -441,7 +441,7 @@ describe('bot asset handover P1 (D88)', () => {
         note: '',
       }),
     ).toMatchObject({ ok: false, message: expect.stringContaining('你只能交出自己名下的资产') });
-    // 审查 #9 / DEV-020：普通 Bot 不能改接手方的模型——盘点里没有模型条目与可用模型，
+    // 审查 #9 / DEV-020：普通员工不能改接手方的模型——盘点里没有模型条目与可用模型，
     // 提议里出现 model:* 退回。
     const own = await host.inspect(identity, { botId: '' });
     expect(own.ok).toBe(true);
@@ -660,7 +660,7 @@ describe('bot asset handover P1 (D88)', () => {
     await watches.transferTo(watch.id, { botId: beta.id, conversationId: betaDirect });
     expect((await watches.get(changed.id))!.lastQuietHash).not.toBeNull();
     await watches.transferTo(changed.id, { botId: beta.id, conversationId: betaDirect });
-    // 测试栈里每个 Bot 的浏览器资料不同（bot:{id}）：哈希清空，提醒序号与条件状态保留。
+    // 测试栈里每个员工的浏览器资料不同（bot:{id}）：哈希清空，提醒序号与条件状态保留。
     expect(await watches.get(changed.id)).toMatchObject({ lastHash: null, lastQuietHash: null });
     expect(await watches.get(watch.id)).toMatchObject({ lastMatched: true, alertSeq: 1 });
     // B 的资料看到的页面不同（例如没登录）：只建基线，不误报「页面变化」。

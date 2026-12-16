@@ -420,7 +420,7 @@ describe('plugins update integration (P1-2)', () => {
       source: { kind: 'marketplace', id: PLUGIN_ID },
     })) as PluginInspectOutput;
     expect(inspect.update).toMatchObject({ from: '1.0.0', permissionsExpanded: true });
-    expect(inspect.update!.added).toContain('新增技能 plg-beta（对所有 Bot 可见）');
+    expect(inspect.update!.added).toContain('新增技能 plg-beta（对所有员工可见）');
 
     await expect(
       core.rpc.call('plugins.update', { id: PLUGIN_ID, sha256: v2.sha256, userConfig: {} }),

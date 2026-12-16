@@ -132,7 +132,7 @@ describe('deleteBot lead guard (D92 T1a)', () => {
     } catch (e) {
       error = e as { message: string };
     }
-    expect(error?.message).toBe('该 Bot 是 2 个项目组的负责人，请先更换：一、二');
+    expect(error?.message).toBe('该员工是 2 个项目组的负责人，请先更换：一、二');
     expect(error?.details).toEqual({
       projects: [
         { id: one.id, title: '一' },

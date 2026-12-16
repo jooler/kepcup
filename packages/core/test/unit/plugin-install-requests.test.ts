@@ -14,7 +14,7 @@ import {
 } from '@kepcup/testkit';
 
 /**
- * PluginInstallRequests（D104 P1-3 步骤 2）：Bot 只能提议官方市场里 verified 级、
+ * PluginInstallRequests（D104 P1-3 步骤 2）：员工只能提议官方市场里 verified 级、
  * 兼容、未撤销、未安装的插件；限频先于任何校验（失败也计数）。
  */
 
@@ -257,7 +257,7 @@ describe('PluginInstallRequests.request', () => {
     const h = await setup({ tier: 'community' });
     expect(
       await h.requests.request({ pluginId: 'io.github.tester/fixture', reason: 'x' }, context),
-    ).toEqual({ ok: false, message: '只有官方认证的插件可以由 Bot 提议安装。' });
+    ).toEqual({ ok: false, message: '只有官方认证的插件可以由员工提议安装。' });
   });
 
   it('不存在 / 已撤销 / 已安装被拒', async () => {

@@ -18,7 +18,7 @@ import {
 } from '@kepcup/testkit';
 
 /**
- * Bot 发起插件安装（D104 P1-3，设计 51 §6.3），真实 core + 脚本化假模型 + 内存市场：
+ * 员工发起插件安装（D104 P1-3，设计 51 §6.3），真实 core + 脚本化假模型 + 内存市场：
  *
  * - `plugin_search` 只返回官方认证插件，结果整段是不可信内容；
  * - `plugin_request_install` 通过后 run 以 `setup.kind === 'confirm-plugin-install'` 结束；
@@ -166,7 +166,7 @@ describe('Bot plugin install flow', () => {
       .flatMap((request) => request.body.messages ?? [])
       .map((message) => JSON.stringify(message))
       .join('\n');
-    expect(toolResults).toContain('只有官方认证的插件可以由 Bot 提议安装。');
+    expect(toolResults).toContain('只有官方认证的插件可以由员工提议安装。');
   }, 120_000);
 
   it('official key list empty (injected) → the search returns nothing and the request is refused', async () => {

@@ -228,7 +228,7 @@ export function composePluginActivationNotice(snapshot: PluginActivationSnapshot
     lines.push(`本批已移除：${removed.join('、')}${more}。`);
   }
   return [
-    '用户刚刚调整了你可以使用的插件（可能在 Bot 详情、扩展中心或账号绑定里操作）。30 秒内没有后续操作，已按最终状态整理如下。',
+    '用户刚刚调整了你可以使用的插件（可能在员工详情、扩展中心或账号绑定里操作）。30 秒内没有后续操作，已按最终状态整理如下。',
     untrustedBlock(lines.join('\n')),
     '处理规则：本轮是后台事务，用户看不到你在这里的过程与最终回复。只有存在未完成的前置步骤（连接账号 / 添加账号 / 勾选绑定等）时，才用 send_message 主动提醒用户具体要做什么、在哪里操作；全部就绪，或此前已提醒过同样的遗漏时，直接结束本轮，不要发消息，也不要在对话里复述这些说明。',
   ].join('\n');

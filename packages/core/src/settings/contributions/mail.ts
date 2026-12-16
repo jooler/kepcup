@@ -64,8 +64,8 @@ export const mailPluginAdapter = (deps: AdapterDeps): ItemAdapter => ({
     const summary = !selected.enabled
       ? `「${clean(selected.name, 30)}」已停用；${count} 个邮箱`
       : forBot
-        ? `「${clean(selected.name, 30)}」已交给这个 Bot；${count} 个邮箱`
-        : `「${clean(selected.name, 30)}」还没有交给这个 Bot；${count} 个邮箱`;
+        ? `「${clean(selected.name, 30)}」已交给这个员工；${count} 个邮箱`
+        : `「${clean(selected.name, 30)}」还没有交给这个员工；${count} 个邮箱`;
     return snapshot(
       selected.enabled ? 'configured' : 'partial',
       { plugin: selected.id, enabled: forBot },
@@ -105,7 +105,7 @@ export const mailMailboxAdapter = (deps: AdapterDeps): ItemAdapter => ({
     const paused = selected.status === 'paused';
     const bots = selected.botIds.length;
     const summary = `${clean(selected.label || selected.address, 40)}：${
-      bots === 0 ? '没有交给任何 Bot' : `交给 ${bots} 个 Bot`
+      bots === 0 ? '没有交给任何员工' : `交给 ${bots} 个员工`
     }${paused ? '；已暂停收信' : ''}`;
     return snapshot(
       'configured',
@@ -145,11 +145,11 @@ export const mailMailboxAdapter = (deps: AdapterDeps): ItemAdapter => ({
     }
     if ('bots' in next) {
       const botIds = asStringList(next.bots);
-      if (botIds === undefined) return { ok: false, message: 'bots 应为 Bot id 列表' };
+      if (botIds === undefined) return { ok: false, message: 'bots 应为员工 id 列表' };
       for (const id of botIds) {
         const bot = await deps.bots.get(id);
         if (bot === null || bot.status !== 'active') {
-          return { ok: false, message: `没有这个 Bot：${id}` };
+          return { ok: false, message: `没有这个员工：${id}` };
         }
       }
       next.bots = botIds;

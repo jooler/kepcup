@@ -67,17 +67,29 @@ export const MICRO_APP_CAPABILITIES: readonly MicroAppCapabilitySpec[] = [
     grant: 'free',
     phase: 'P2',
     limits: '总量 5MB / 10 个集合',
-    api: ['collections.put', 'collections.get', 'collections.delete', 'collections.list', 'collections.query'],
+    api: [
+      'collections.put',
+      'collections.get',
+      'collections.delete',
+      'collections.list',
+      'collections.query',
+    ],
   },
   {
     id: 'ai.chat',
     title: '模型调用',
-    userLine: '调用模型生成对话（计入编写此微应用的 Bot 的模型额度）',
+    userLine: '调用模型生成对话（计入编写此微应用的员工的模型额度）',
     summary: '微应用私有的多轮模型会话；上下文不进主对话，无工具面，模型由宿主策略决定。',
     grant: 'open-confirm',
     phase: 'P1',
-    limits: '每会话 / 每微应用每日 / 每 Bot 每日三级 token 预算；并发 1',
-    api: ['ai.chat', 'ai.session.create', 'ai.session.send', 'ai.session.history', 'ai.session.reset'],
+    limits: '每会话 / 每微应用每日 / 每位员工每日三级 token 预算；并发 1',
+    api: [
+      'ai.chat',
+      'ai.session.create',
+      'ai.session.send',
+      'ai.session.history',
+      'ai.session.reset',
+    ],
   },
   {
     id: 'media.listen',
@@ -201,13 +213,14 @@ export const MICRO_APP_API_METHODS: readonly MicroAppApiMethodSpec[] = [
     capability: 'platform',
     signature: 'kepcup.app.ready(): Promise<ReadyInfo>',
     params: '无',
-    returns: '{ capabilities: string[]; grants: { mic: granted|denied|unavailable; net: { mode; domains } }; theme; displayMode; viewport; instanceId }',
+    returns:
+      '{ capabilities: string[]; grants: { mic: granted|denied|unavailable; net: { mode; domains } }; theme; displayMode; viewport; instanceId }',
     since: 'P0',
   },
   {
     method: 'app.on',
     capability: 'platform',
-    signature: "kepcup.app.on(event, cb): () => void",
+    signature: 'kepcup.app.on(event, cb): () => void',
     params: "event: 'theme' | 'pause' | 'resume' | 'capability.revoked' | 'display-mode'",
     returns: '取消订阅函数',
     since: 'P0',
@@ -312,7 +325,8 @@ export const MICRO_APP_API_METHODS: readonly MicroAppApiMethodSpec[] = [
     method: 'ai.chat',
     capability: 'ai.chat',
     signature: 'kepcup.ai.chat(input): Promise<{ text }> | AsyncIterable<{ delta }>',
-    params: "input: { messages: {role,content}[]; stream?: boolean }（system 会包 <untrusted> 边界）",
+    params:
+      'input: { messages: {role,content}[]; stream?: boolean }（system 会包 <untrusted> 边界）',
     returns: 'stream 时为 AsyncIterable<{ delta }>，否则 { text }',
     since: 'P1',
   },
@@ -367,9 +381,10 @@ export const MICRO_APP_API_METHODS: readonly MicroAppApiMethodSpec[] = [
   {
     method: 'media.listen',
     capability: 'media.listen',
-    signature: "kepcup.media.listen(input?): Promise<Listener>",
+    signature: 'kepcup.media.listen(input?): Promise<Listener>',
     params: "input: { lang?; mode: 'push-to-talk'|'vad'; silenceMs? }",
-    returns: "{ start(); stop(); on(event, cb) }，事件：level / speech-start / partial / final / error / end",
+    returns:
+      '{ start(); stop(); on(event, cb) }，事件：level / speech-start / partial / final / error / end',
     since: 'P1',
   },
   {
@@ -456,7 +471,7 @@ export const MICRO_APP_API_METHODS: readonly MicroAppApiMethodSpec[] = [
     method: 'collections.query',
     capability: 'storage.collection',
     signature: 'kepcup.collections.query(name, filter): Promise<unknown[]>',
-    params: "name; filter: { where?: { field, op, value }[]; limit? }",
+    params: 'name; filter: { where?: { field, op, value }[]; limit? }',
     returns: '匹配的文档',
     since: 'P2',
   },
@@ -496,7 +511,7 @@ export const MICRO_APP_API_METHODS: readonly MicroAppApiMethodSpec[] = [
     method: 'collections.query',
     capability: 'storage.collection',
     signature: 'kepcup.collections.query(name, filter): Promise<unknown[]>',
-    params: "name; filter: { where?: { field, op, value }[]; limit? }",
+    params: 'name; filter: { where?: { field, op, value }[]; limit? }',
     returns: '匹配的文档',
     since: 'P2',
   },
@@ -553,7 +568,7 @@ export const MICRO_APP_ERROR_HINTS: readonly MicroAppErrorHintSpec[] = [
   },
   {
     code: 'MICRO_APP_AI_QUOTA',
-    hint: '模型用量超出预算（会话 / 每日 / Bot 三级之一）：提示用户本次进度已保存，减少轮次或等预算恢复；不要自动重试。',
+    hint: '模型用量超出预算（会话 / 每日 / 员工三级之一）：提示用户本次进度已保存，减少轮次或等预算恢复；不要自动重试。',
   },
   {
     code: 'MICRO_APP_AI_BUSY',
@@ -565,7 +580,7 @@ export const MICRO_APP_ERROR_HINTS: readonly MicroAppErrorHintSpec[] = [
   },
   {
     code: 'MICRO_APP_BRIDGE_CLOSED',
-    hint: '宿主断开了能力桥（背压超窗 / 卡片卸载 / 桥重置）：在 app.on(\'bridge-reset\') 里重读 app.ready() 状态并恢复界面，不要自动重试在途调用。',
+    hint: "宿主断开了能力桥（背压超窗 / 卡片卸载 / 桥重置）：在 app.on('bridge-reset') 里重读 app.ready() 状态并恢复界面，不要自动重试在途调用。",
   },
 ];
 

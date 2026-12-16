@@ -25,10 +25,9 @@ import { PROFILE_CHANGE_FIELDS } from './memory-tools.js';
  */
 
 /** Opening bot bubble, inserted verbatim by bots.interview.start. */
-export const SETUP_GREETING =
-  '你好，很高兴认识你！我是你的新助手。先花一分钟了解你，我就能知道该怎么帮你了。';
+export const SETUP_GREETING = '你好，很高兴认识你！我是你新建的数字员工，我们来做一些工作对接吧。';
 /** Fixed first question (deterministic, no LLM) — shown as a question card. */
-export const SETUP_FIRST_QUESTION = '您希望我协助您处理哪些事务？';
+export const SETUP_FIRST_QUESTION = '你希望我负责什么工作任务？';
 /** Candidate answers of the fixed first question; the UI appends a custom input. */
 export const SETUP_FIRST_OPTIONS = [
   '写作与文档',
@@ -43,22 +42,21 @@ export const SETUP_FIRST_OPTIONS = [
  * native directory picker and a skip exit; the answer (or skip note) travels
  * to the model with the buffered first answer.
  */
-export const SETUP_PATH_QUESTION =
-  '为了让后续的文件处理有个固定的地方，请为这次对话选择一个工作目录。';
+export const SETUP_PATH_QUESTION = '为了方便我之后处理文件，请为这次对话选择一个工作目录。';
 /** setupAnswer text recorded when the user skips the directory question. */
 export const SETUP_PATH_SKIP_TEXT = '暂不设置工作目录';
 
 const SETUP_GREETING_EN =
-  "Hi, nice to meet you! I'm your new assistant. Give me a minute to learn about you, and I'll know how to help.";
-const SETUP_FIRST_QUESTION_EN = 'What would you like me to help you with?';
+  "Hi, nice to meet you! I'm the digital employee you just created — let's get aligned on your work.";
+const SETUP_FIRST_QUESTION_EN = 'What work would you like me to take charge of?';
 const SETUP_FIRST_OPTIONS_EN = [
-  'Writing and documents',
-  'Programming and development',
-  'Data analysis and reports',
-  'Marketing and growth',
+  'Writing & documents',
+  'Programming & development',
+  'Data analysis & reporting',
+  'Marketing & growth',
 ] as const;
 const SETUP_PATH_QUESTION_EN =
-  'So file work has a consistent home, choose a working directory for this conversation.';
+  'So I have a consistent place to handle files, please choose a working directory for this conversation.';
 const SETUP_PATH_SKIP_TEXT_EN = 'No working directory for now';
 
 export function setupGreeting(language: AppLanguage = 'zh-CN'): string {
@@ -112,7 +110,7 @@ const BOT_KIND_CHOICES = BOT_KIND_PRESETS.map((preset) => `${preset.id}（${pres
 );
 
 const SAVE_PROFILE_KIND_HINT =
-  `kind（可选）：给这个 Bot 定分类。优先用内置分类 ${BOT_KIND_CHOICES} 之一；` +
+  `kind（可选）：给这位员工定分类。优先用内置分类 ${BOT_KIND_CHOICES} 之一；` +
   `都不合适时给一个简短的自定义分类（≤ ${BOT_KIND_MAX_CHARS} 个字符，如「法务」「招聘」）。` +
   '在访谈前两问内根据用户回答设置一次即可，之后除非用户明显改变定位不要反复改。';
 
@@ -153,7 +151,7 @@ export function buildSetupTools(input: {
       if (identity.botId === null) {
         return {
           ok: false,
-          content: '当前执行没有 Bot 上下文，无法保存 profile',
+          content: '当前执行缺少员工身份上下文，无法保存 profile',
           errorCode: 'INVALID_INPUT',
         };
       }
@@ -202,7 +200,7 @@ export function buildSetupTools(input: {
   }> = {
     name: 'ask_question',
     description:
-      '向用户提出下一个初始化问题（访谈中提问只能用这个工具）。会以卡片形式展示问题与候选答案，用户点选或自行输入后回答你。acknowledgement 是对上一条回答的简短确认（可选）。options 给 2~4 个贴合用户情况的候选答案——不必放「其他」之类兜底项，界面会自动提供自定义输入（多选下用户输入的自定义内容也会成为选中的条目）。mode：single（缺省，单选，适合只有一个答案的决定）/ multi（多选，适合「有哪些/要哪些」这类可多项并存的列举问题，如要处理的事务、要建的 Bot 职责）。调用后本轮立即结束，所以它必须是本轮最后一个动作。',
+      '向用户提出下一个初始化问题（访谈中提问只能用这个工具）。会以卡片形式展示问题与候选答案，用户点选或自行输入后回答你。acknowledgement 是对上一条回答的简短确认（可选）。options 给 2~4 个贴合用户情况的候选答案——不必放「其他」之类兜底项，界面会自动提供自定义输入（多选下用户输入的自定义内容也会成为选中的条目）。mode：single（缺省，单选，适合只有一个答案的决定）/ multi（多选，适合「有哪些/要哪些」这类可多项并存的列举问题，如要处理的事务、要建的员工职责）。调用后本轮立即结束，所以它必须是本轮最后一个动作。',
     parameters: Type.Object({
       acknowledgement: Type.Optional(
         Type.String({ description: '对用户上一条回答的简短确认，可为空' }),
@@ -219,7 +217,7 @@ export function buildSetupTools(input: {
     }),
     execute: async (params) => {
       if (identity.botId === null) {
-        return { ok: false, content: '当前执行没有 Bot 上下文', errorCode: 'INVALID_INPUT' };
+        return { ok: false, content: '当前执行缺少员工身份上下文', errorCode: 'INVALID_INPUT' };
       }
       const question = params.question.trim();
       const acknowledgement = params.acknowledgement?.trim() || undefined;
@@ -255,12 +253,12 @@ export function buildSetupTools(input: {
   const finishSetup: ToolDefinition<Record<string, never>> = {
     name: 'finish_setup',
     description: butler
-      ? '结束管家访谈但不提议组队：仅在用户明确表示现在不需要组建 Bot 团队时使用（正常情况下用 propose_bots 提交提议，访谈会自动结束）。'
+      ? '结束管家访谈但不提议组队：仅在用户明确表示现在不需要组建数字员工团队时使用（正常情况下用 propose_bots 提交提议，访谈会自动结束）。'
       : '结束你的初始化访谈：调用后你进入正常运行状态（访谈指引与 setup 工具随即失效）。请在向用户确认信息已保存后再调用。',
     parameters: Type.Object({}),
     execute: async () => {
       if (identity.botId === null) {
-        return { ok: false, content: '当前执行没有 Bot 上下文', errorCode: 'INVALID_INPUT' };
+        return { ok: false, content: '当前执行缺少员工身份上下文', errorCode: 'INVALID_INPUT' };
       }
       const result = await setup.finishSetup(identity.botId);
       return result.ok

@@ -644,7 +644,7 @@ export class MailService {
   }
 
   async setAccountsForBot(botId: string, accountIds: readonly string[]): Promise<void> {
-    if ((await this.#deps.bots.get(botId)) === null) throw new AppError('NOT_FOUND', 'Bot 不存在');
+    if ((await this.#deps.bots.get(botId)) === null) throw new AppError('NOT_FOUND', '员工不存在');
     for (const accountId of accountIds) await this.#require(accountId);
     await this.store.replaceAccountsForBot(botId, accountIds, this.#deps.clock.now());
     for (const accountId of new Set([
@@ -699,7 +699,7 @@ export class MailService {
   ): Promise<number> {
     await this.#require(accountId);
     if (!(await this.store.bindings(accountId)).some((binding) => binding.botId === toBotId)) {
-      throw new AppError('MAIL_NOT_BOUND', '接手的 Bot 还没有绑定该邮箱');
+      throw new AppError('MAIL_NOT_BOUND', '接手的员工还没有绑定该邮箱');
     }
     const prefix = `mail:${accountId}:`;
     const suffix = `:${fromBotId}`;
@@ -771,7 +771,7 @@ export class MailService {
   async resumeAlerts(accountId: string, botId: string): Promise<MailAccount> {
     await this.#require(accountId);
     const binding = (await this.store.bindings(accountId)).find((item) => item.botId === botId);
-    if (binding === undefined) throw new AppError('MAIL_NOT_BOUND', '这个 Bot 没有接管该邮箱');
+    if (binding === undefined) throw new AppError('MAIL_NOT_BOUND', '这个员工没有接管该邮箱');
     await this.store.setAlertState(accountId, botId, false, []);
     this.#deps.notice({
       key: pausedNoticeKey(accountId, botId),
@@ -904,7 +904,7 @@ export class MailService {
             const recent = recentMailAlerts(fresh.alertTimes, now);
             if (mailAlertsExceeded(recent.length)) {
               await this.store.setAlertState(accountId, fresh.botId, true, recent, tx);
-              const botName = (await this.#deps.bots.get(fresh.botId, tx))?.name ?? 'Bot';
+              const botName = (await this.#deps.bots.get(fresh.botId, tx))?.name ?? '员工';
               notices.push({
                 key: pausedNoticeKey(accountId, fresh.botId),
                 level: 'warning',
@@ -1848,7 +1848,7 @@ export class MailService {
   async #assertBots(botIds: readonly string[]): Promise<void> {
     for (const botId of botIds) {
       const bot = await this.#deps.bots.get(botId);
-      if (bot === null || bot.status !== 'active') throw new AppError('NOT_FOUND', 'Bot 不存在');
+      if (bot === null || bot.status !== 'active') throw new AppError('NOT_FOUND', '员工不存在');
     }
   }
 

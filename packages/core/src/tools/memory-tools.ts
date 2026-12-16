@@ -211,7 +211,7 @@ export function buildMemoryTools(input: {
     name: 'get_user_profile',
     description: principalAware
       ? '查询当前发言成员的画像完整条目；项目组内可用 member_id 查询在场其他成员（只返回其编译卡摘要，不含原始条目）。系统提示词里的 <user_profile> 只是约 400 token 的摘要，可能被截断；需要沟通偏好、工作、兴趣、边界、近况等具体细节时按分类查询，不要凭摘要猜测。'
-      : '查询共享用户画像的完整条目（所有 Bot 共享）。系统提示词里的 <user_profile> 只是约 400 token 的摘要，可能被截断；需要沟通偏好、工作、兴趣、边界、近况等具体细节时按分类查询，不要凭摘要猜测。',
+      : '查询共享用户画像的完整条目（所有员工共享）。系统提示词里的 <user_profile> 只是约 400 token 的摘要，可能被截断；需要沟通偏好、工作、兴趣、边界、近况等具体细节时按分类查询，不要凭摘要猜测。',
     parameters: Type.Object({
       category: Type.Optional(
         Type.Union(

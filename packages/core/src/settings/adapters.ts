@@ -387,7 +387,7 @@ const PERMISSION_RANK: Readonly<Record<string, number>> = { read_only: 0, ask: 1
 
 async function requireBot(deps: AdapterDeps, target: SettingTargetRef): Promise<Bot> {
   const bot = target.botId !== null ? await deps.bots.get(target.botId) : null;
-  if (bot === null) throw new AppError('NOT_FOUND', 'Bot 不存在');
+  if (bot === null) throw new AppError('NOT_FOUND', '员工不存在');
   return bot;
 }
 
@@ -553,7 +553,7 @@ export function botModelAdapter(
   return {
     read: async (_item, target) => {
       const bot = target.botId !== null ? await deps.bots.get(target.botId) : null;
-      if (bot === null) return snapshot('unknown', null, 'Bot 不存在');
+      if (bot === null) return snapshot('unknown', null, '员工不存在');
       const ref = bot.profile.runtime[key];
       const providers = await deps.providers.list();
       if (ref.length === 0) {
@@ -1231,7 +1231,7 @@ export function browserProfileAdapter(deps: AdapterDeps): ItemAdapter {
   return {
     read: async (_item, target) => {
       const profileId = await botField(deps, target, (bot) => bot.profile.runtime.browser_profile);
-      if (profileId === null) return snapshot('unknown', null, 'Bot 不存在');
+      if (profileId === null) return snapshot('unknown', null, '员工不存在');
       if (profileId.length === 0) return snapshot('configured', { profile: '' }, '私有资料');
       const shared = (await deps.settings.get()).browserProfiles.find(
         (profile) => profile.id === profileId,
@@ -1297,7 +1297,7 @@ export function networkAdapter(deps: AdapterDeps): ItemAdapter {
   return {
     read: async (_item, target) => {
       const runtime = await botField(deps, target, (bot) => bot.profile.runtime);
-      if (runtime === null) return snapshot('unknown', null, 'Bot 不存在');
+      if (runtime === null) return snapshot('unknown', null, '员工不存在');
       const label =
         { none: '不联网', allowlist: '白名单', open: '开放' }[runtime.network_policy] ??
         runtime.network_policy;
@@ -1359,7 +1359,7 @@ export function botMcpAdapter(deps: AdapterDeps): ItemAdapter {
   return {
     read: async (_item, target) => {
       const ids = await botField(deps, target, (bot) => bot.profile.runtime.mcp_server_ids);
-      if (ids === null) return snapshot('unknown', null, 'Bot 不存在');
+      if (ids === null) return snapshot('unknown', null, '员工不存在');
       return snapshot(
         ids.length > 0 ? 'configured' : 'unconfigured',
         { servers: [...ids] },
@@ -1403,7 +1403,7 @@ export function botAppsAdapter(deps: AdapterDeps): ItemAdapter {
   return {
     read: async (_item, target) => {
       const ids = await botField(deps, target, (bot) => bot.profile.runtime.app_connection_ids);
-      if (ids === null) return snapshot('unknown', null, 'Bot 不存在');
+      if (ids === null) return snapshot('unknown', null, '员工不存在');
       return snapshot(
         ids.length > 0 ? 'configured' : 'unconfigured',
         { connections: [...ids] },
@@ -1466,7 +1466,7 @@ export function botCodemodeAdapter(deps: AdapterDeps): ItemAdapter {
   return {
     read: async (_item, target) => {
       const enabled = await botField(deps, target, (bot) => bot.profile.runtime.codemode_enabled);
-      if (enabled === null) return snapshot('unknown', null, 'Bot 不存在');
+      if (enabled === null) return snapshot('unknown', null, '员工不存在');
       return snapshot(
         'configured',
         { enabled },
@@ -1498,7 +1498,7 @@ export function botAgentAdapter(deps: AdapterDeps): ItemAdapter {
   return {
     read: async (_item, target) => {
       const agent = await botField(deps, target, (bot) => bot.profile.runtime.agent);
-      if (agent === null) return snapshot('unknown', null, 'Bot 不存在');
+      if (agent === null) return snapshot('unknown', null, '员工不存在');
       const engine = engineOf(agent.id);
       const values = {
         engine,
@@ -1623,7 +1623,7 @@ export function botSkillsAdapter(deps: AdapterDeps): ItemAdapter {
     (await deps.skills?.list(botId)) ?? [];
   const isPublic = (skill: { scope?: string } | undefined): boolean => skill?.scope === 'public';
   const publicRefusal = (name: string): string =>
-    `「${clean(name, 40)}」是公共技能，启停会影响所有 Bot，不能在这个 Bot 的设置卡上改；请在技能页（扩展中心「Skills」）管理公共技能`;
+    `「${clean(name, 40)}」是公共技能，启停会影响所有员工，不能在这个员工的设置卡上改；请在技能页（扩展中心「Skills」）管理公共技能`;
   return {
     read: async (_item, target, focus) => {
       if (deps.skills === undefined || target.botId === null) {
@@ -1650,7 +1650,7 @@ export function botSkillsAdapter(deps: AdapterDeps): ItemAdapter {
           on ? 'configured' : 'unconfigured',
           { skill: focused, enabled: on, scope },
           scope === 'public'
-            ? `「${clean(focused, 40)}」是公共技能（${on ? '已启用' : '已停用'}，所有 Bot 共用）`
+            ? `「${clean(focused, 40)}」是公共技能（${on ? '已启用' : '已停用'}，所有员工共用）`
             : summary,
         );
       }
@@ -1673,7 +1673,7 @@ export function botSkillsAdapter(deps: AdapterDeps): ItemAdapter {
       if (name !== undefined && name.length > 0 && target.botId !== null) {
         const skill = (await listed(target.botId)).find((entry) => entry.name === name);
         if (skill === undefined) {
-          return { ok: false, message: `这个 Bot 没有技能「${clean(name, 40)}」` };
+          return { ok: false, message: `这个员工没有技能「${clean(name, 40)}」` };
         }
         if (isPublic(skill)) return { ok: false, message: publicRefusal(name) };
       }
@@ -1690,7 +1690,7 @@ export function botSkillsAdapter(deps: AdapterDeps): ItemAdapter {
       // 写锁里再查一次：读快照之后才变成公共技能（或私有行被删）时同样拒绝，不碰公共行。
       const row = (await listed(target.botId)).find((entry) => entry.name === skill);
       if (row === undefined) {
-        throw new AppError('INVALID_INPUT', `这个 Bot 没有技能「${clean(skill, 40)}」`);
+        throw new AppError('INVALID_INPUT', `这个员工没有技能「${clean(skill, 40)}」`);
       }
       if (isPublic(row)) throw new AppError('INVALID_INPUT', publicRefusal(skill));
       if (bool(next.enabled) === false) await deps.skills.disable(target.botId, skill);
@@ -1937,7 +1937,7 @@ export function projectLeadAdapter(deps: AdapterDeps): ItemAdapter {
       const botId = str(values.botId);
       if (botId === undefined) return { ok: false, message: '缺少负责人 botId' };
       const bot = await deps.bots.get(botId);
-      if (bot === null) return { ok: false, message: '负责人 Bot 不存在' };
+      if (bot === null) return { ok: false, message: '负责的员工不存在' };
       if (bot.systemRole === 'butler') {
         return { ok: false, message: '管家不能当项目负责人' };
       }
@@ -2250,7 +2250,7 @@ export function botIdentityAdapter(deps: AdapterDeps): ItemAdapter {
   return {
     read: async (_item, target) => {
       const profile = await botField(deps, target, (bot) => bot.profile);
-      if (profile === null) return snapshot('unknown', null, 'Bot 不存在');
+      if (profile === null) return snapshot('unknown', null, '员工不存在');
       return snapshot(
         'configured',
         { digest: identityDigest(profile) },
@@ -2328,7 +2328,7 @@ export function botInkcopAgentsAdapter(deps: AdapterDeps): ItemAdapter {
   return {
     read: async (_item, target) => {
       const keys = await botField(deps, target, (bot) => bot.profile.runtime.inkcop_agent_keys);
-      if (keys === null) return snapshot('unknown', null, 'Bot 不存在');
+      if (keys === null) return snapshot('unknown', null, '员工不存在');
       return keys.length === 0
         ? snapshot('unconfigured', { agents: [] }, '未关联 InkCop 智能体')
         : snapshot('configured', { agents: keys }, `已关联 ${keys.length} 个 InkCop 智能体`);
@@ -2495,7 +2495,7 @@ export function localSkillsAdapter(deps: AdapterDeps): ItemAdapter {
         const active = new Set(((await deps.bots.listActive?.()) ?? []).map((bot) => bot.id));
         const unknown = ids.find((id) => !active.has(id));
         if (unknown !== undefined) {
-          return { ok: false, message: 'Bot 列表里有不存在或已停用的 Bot' };
+          return { ok: false, message: '员工列表里有不存在或已停用的员工' };
         }
       }
       return { ok: true, values };

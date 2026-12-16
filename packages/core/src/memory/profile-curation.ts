@@ -56,7 +56,7 @@ export async function runProfileCurationJob(deps: CurationJobDeps): Promise<void
   }
 
   const run = await deps.runs.create({
-    botId: null, // 全局唯一写入者（画像整理 loop 无所属 Bot）
+    botId: null, // 全局唯一写入者（画像整理 loop 无所属员工）
     conversationId: null,
     loopType: 'profile_curation',
     triggerReason: 'background',
@@ -367,7 +367,7 @@ const CURATION_PROMPT = [
   'You are the single curator of the shared user profile.',
   'Input: the existing profile entries and pending proposals (add / retract).',
   'Conflict priority: explicitly said by the user > inferred; newer > older.',
-  'When a conflict cannot be resolved use keep_both and write a short note for the proposing bot to confirm with the user later.',
+  'When a conflict cannot be resolved use keep_both and write a short note for the proposing employee to confirm with the user later.',
   'Reject proposals that are not durable facts about the user, duplicates of existing entries, or sourced from anything but the user.',
   'Then recompile the profile card: a compact third-person summary of the user in the SAME LANGUAGE as the entries, under 400 tokens.',
   'The card MUST keep the user boundaries and hard constraints (allergies, forbidden foods, explicit prohibitions). When space is tight, drop examples and stories first.',

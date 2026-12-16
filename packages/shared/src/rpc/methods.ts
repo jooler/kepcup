@@ -1313,7 +1313,7 @@ export const botIdInputSchema = z.object({ id: z.string().min(1) });
 export const botGetOutputSchema = z.object({ bot: botSchema.nullable() });
 const namedProfile = botProfileSchema.refine((profile) => profile.identity.name.trim().length > 0, {
   path: ['identity', 'name'],
-  message: 'Bot name must not be empty',
+  message: '员工名称不能为空',
 });
 export const botsCreateInputSchema = z
   .object({
@@ -1327,7 +1327,7 @@ export const botsCreateInputSchema = z
   })
   .refine((input) => input.interview || input.profile.identity.name.trim().length > 0, {
     path: ['profile', 'identity', 'name'],
-    message: 'Bot name must not be empty',
+    message: '员工名称不能为空',
   });
 export const botsUpdateInputSchema = z.object({
   id: z.string().min(1),
@@ -1560,7 +1560,7 @@ export const projectsCreateInputSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['memberBotIds'],
-        message: '项目组成员 Bot 数量不足',
+        message: '项目组成员数量不足',
       });
     }
     if (!input.memberBotIds.includes(input.leadBotId)) {

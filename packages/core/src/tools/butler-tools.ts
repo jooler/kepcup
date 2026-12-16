@@ -76,14 +76,14 @@ const proposedRoutineSchema = Type.Object(
       description: 'cron 表达式（周期，如 "0 9 * * 1-5"）或 ISO 8601 时间（一次性）',
     }),
     timezone: Type.Optional(Type.String({ description: 'IANA 时区；默认用户本地时区' })),
-    note: Type.String({ description: '到点时这个 Bot 要做什么（它到时会看到这段话）' }),
+    note: Type.String({ description: '到点时这个员工要做什么（它到时会看到这段话）' }),
   },
   { additionalProperties: false },
 );
 
 export const proposedBotSchema = Type.Object(
   {
-    name: Type.String({ description: 'Bot 的名字（简短，2~8 个字为宜）' }),
+    name: Type.String({ description: '员工的名字（简短，2~8 个字为宜）' }),
     bio: Type.String({ description: '一句话简介：它是谁、帮用户做什么' }),
     expertise: Type.String({ description: '擅长的领域' }),
     responsibilities: Type.String({
@@ -92,7 +92,7 @@ export const proposedBotSchema = Type.Object(
     reason: Type.String({ description: '为什么用户需要它（基于用户说过的情况，展示在提议卡上）' }),
     routines: Type.Optional(
       Type.Array(proposedRoutineSchema, {
-        description: `例行事项（≤ ${BUTLER_ROUTINES_PER_BOT_MAX} 条）：用户说过的、有固定周期或时间点的事，确认后建到该 Bot 的私聊里由它到点去做；没有就不填`,
+        description: `例行事项（≤ ${BUTLER_ROUTINES_PER_BOT_MAX} 条）：用户说过的、有固定周期或时间点的事，确认后建到该员工的私聊里由它到点去做；没有就不填`,
       }),
     ),
     model: Type.Optional(
@@ -161,10 +161,10 @@ export async function cleanProposedBots(
   const seen = new Set<string>();
   for (const [index, item] of raw.entries()) {
     const name = item.name.trim();
-    if (name.length === 0) return `第 ${index + 1} 个 Bot 缺少名字`;
+    if (name.length === 0) return `第 ${index + 1} 个员工缺少名字`;
     if (name.length > NAME_MAX_CHARS)
-      return `第 ${index + 1} 个 Bot 的名字太长（≤ ${NAME_MAX_CHARS} 字）`;
-    if (seen.has(name)) return `Bot 名字「${name}」重复了`;
+      return `第 ${index + 1} 个员工的名字太长（≤ ${NAME_MAX_CHARS} 字）`;
+    if (seen.has(name)) return `员工名字「${name}」重复了`;
     seen.add(name);
     const responsibilities = item.responsibilities.trim();
     if (responsibilities.length === 0) return `「${name}」缺少职责说明`;
@@ -205,16 +205,16 @@ export function buildListBotsTool(input: {
   const listBots: ToolDefinition<Record<string, never>> = {
     name: 'list_bots',
     description:
-      '列出用户通讯录里的其他 Bot 名片（id、名字、简介、擅长、职责），只读。需要知道某个 Bot 的 bot_id、或判断某件事该交给谁时使用；不要凭记忆编造 bot_id。',
+      '列出用户通讯录里的其他员工名片（id、名字、简介、擅长、职责），只读。需要知道某个员工的 bot_id、或判断某件事该交给谁时使用；不要凭记忆编造 bot_id。',
     parameters: Type.Object({}, { additionalProperties: false }),
     execute: async () => {
       const cards = await butler.listBots(identity.botId ?? '');
-      if (cards.length === 0) return { ok: true, content: '通讯录里还没有其他 Bot。' };
+      if (cards.length === 0) return { ok: true, content: '通讯录里还没有其他员工。' };
       const lines = cards.map(
         (card) =>
           `- ${card.id} | ${card.name}${card.butler ? '（管家）' : ''} | ${card.bio || '（无简介）'} | 擅长：${card.expertise || '（未填写）'} | 职责：${card.responsibilities || '（未填写）'}`,
       );
-      return { ok: true, content: `通讯录（${cards.length} 个 Bot）：\n${lines.join('\n')}` };
+      return { ok: true, content: `通讯录（${cards.length} 个员工）：\n${lines.join('\n')}` };
     },
   };
   return listBots as ToolDefinition;
@@ -231,7 +231,7 @@ function buildSuggestRouteTool(identity: RunIdentity, butler: ButlerToolFacade):
   }> = {
     name: 'suggest_route',
     description:
-      '给用户一张路由建议卡，说明这件事建议交给谁、为什么：route="bot" 建议直接去和某个 Bot 聊（给 bot_id）；route="project" 建议去某个已有的项目组（给 conversation_id）；route="delegate" 建议由你把任务转交给某个 Bot、结果贴回这里（给 bot_id 和 task）——用户点「交给它处理」确认后，你会收到用户的确认消息，那时再调用 delegate_to_bot。' +
+      '给用户一张路由建议卡，说明这件事建议交给谁、为什么：route="bot" 建议直接去和某个员工聊（给 bot_id）；route="project" 建议去某个已有的项目组（给 conversation_id）；route="delegate" 建议由你把任务转交给某个员工、结果贴回这里（给 bot_id 和 task）——用户点「交给它处理」确认后，你会收到用户的确认消息，那时再调用 delegate_to_bot。' +
       '卡片本身就是这一轮的答复：调用后本轮立即结束，所以它必须是本轮最后一个动作。',
     parameters: Type.Object(
       {
@@ -239,7 +239,7 @@ function buildSuggestRouteTool(identity: RunIdentity, butler: ButlerToolFacade):
           [Type.Literal('bot'), Type.Literal('project'), Type.Literal('delegate')],
           {
             description:
-              'bot=直聊某个 Bot；project=去已有的项目组；delegate=由你转交并把结果贴回这里',
+              'bot=直聊某个员工；project=去已有的项目组；delegate=由你转交并把结果贴回这里',
           },
         ),
         bot_id: Type.Optional(
@@ -295,12 +295,12 @@ export function buildButlerTools(input: {
   const proposeBots: ToolDefinition<{ bots: ProposedBotParams[]; note?: string }> = {
     name: 'propose_bots',
     description:
-      `向用户提议一组（${PROPOSE_BOTS_MIN}~${PROPOSE_BOTS_MAX} 个）领域 Bot，以审批卡展示（名字、职责、理由），用户可勾掉不要的再确认；确认后系统自动创建，你会收到结果通知。` +
-      '你不能直接创建 Bot，只能提议。每个 Bot 职责要分得清、不重叠，理由要基于用户说过的情况；用户说过的周期事项放进对应 Bot 的 routines。调用后本轮立即结束，所以它必须是本轮最后一个动作。',
+      `向用户提议一组（${PROPOSE_BOTS_MIN}~${PROPOSE_BOTS_MAX} 个）领域员工，以审批卡展示（名字、职责、理由），用户可勾掉不要的再确认；确认后系统自动创建，你会收到结果通知。` +
+      '你不能直接创建员工，只能提议。每个员工职责要分得清、不重叠，理由要基于用户说过的情况；用户说过的周期事项放进对应员工的 routines。调用后本轮立即结束，所以它必须是本轮最后一个动作。',
     parameters: Type.Object(
       {
         bots: Type.Array(proposedBotSchema, {
-          description: `建议的 Bot（${PROPOSE_BOTS_MIN}~${PROPOSE_BOTS_MAX} 个）`,
+          description: `建议的员工（${PROPOSE_BOTS_MIN}~${PROPOSE_BOTS_MAX} 个）`,
         }),
         note: Type.Optional(Type.String({ description: '给用户的一句总体说明（可选）' })),
       },
@@ -309,7 +309,7 @@ export function buildButlerTools(input: {
     execute: async (params) => {
       if (params.bots.length < PROPOSE_BOTS_MIN || params.bots.length > PROPOSE_BOTS_MAX) {
         return invalid(
-          `组队提议需要 ${PROPOSE_BOTS_MIN}~${PROPOSE_BOTS_MAX} 个 Bot；只需要一个时用 propose_bot。`,
+          `组队提议需要 ${PROPOSE_BOTS_MIN}~${PROPOSE_BOTS_MAX} 个员工；只需要一个时用 propose_bot。`,
         );
       }
       const bots = await cleanProposedBots(
@@ -331,7 +331,7 @@ export function buildButlerTools(input: {
   const proposeBot: ToolDefinition<{ bot: ProposedBotParams; note?: string }> = {
     name: 'propose_bot',
     description:
-      '向用户提议新建一个领域 Bot（审批卡），用户确认后系统自动创建，你会收到结果通知。你不能直接创建 Bot，只能提议。调用后本轮立即结束，所以它必须是本轮最后一个动作。',
+      '向用户提议新建一个领域员工（审批卡），用户确认后系统自动创建，你会收到结果通知。你不能直接创建员工，只能提议。调用后本轮立即结束，所以它必须是本轮最后一个动作。',
     parameters: Type.Object(
       {
         bot: proposedBotSchema,
@@ -365,7 +365,7 @@ export function buildButlerTools(input: {
   }> = {
     name: 'propose_project',
     description:
-      '向用户提议建一个项目组，让多个已有 Bot 围绕一个目标协作（审批卡），用户确认后系统自动创建，你会收到结果通知。成员用 list_bots 查到的 bot_id，至少 2 个且必须含负责人；管家自己不加入项目组，负责人与成员都从领域 Bot 里选。调用后本轮立即结束，所以它必须是本轮最后一个动作。',
+      '向用户提议建一个项目组，让多个已有员工围绕一个目标协作（审批卡），用户确认后系统自动创建，你会收到结果通知。成员用 list_bots 查到的 bot_id，至少 2 个且必须含负责人；管家自己不加入项目组，负责人与成员都从领域员工里选。调用后本轮立即结束，所以它必须是本轮最后一个动作。',
     parameters: Type.Object(
       {
         title: Type.String({ description: '项目组名称' }),

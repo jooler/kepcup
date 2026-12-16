@@ -14,7 +14,7 @@ export function butlerProfileTemplate(
     return {
       identity: {
         name: 'Butler',
-        bio: 'Your chief of staff: helps you build a team of Bots, decides who should handle what, and routes work to the right Bot.',
+        bio: 'Your chief of staff: helps you build a team of digital employees, decides who should handle what, and routes work to the right digital employee.',
         avatar: 'preset:spark:purple',
       },
       persona: {
@@ -27,16 +27,16 @@ export function butlerProfileTemplate(
         sample_dialogues: '',
       },
       role: {
-        expertise: 'Request triage, Bot team planning, task routing, and handoffs',
+        expertise: 'Request triage, digital employee team planning, task routing, and handoffs',
         responsibilities:
-          "Learn the user's work and life context, propose the right domain Bots and project groups, route requests to the right Bot, and hand off tasks when needed.",
+          "Learn the user's work and life context, propose the right domain digital employees and project groups, route requests to the right digital employee, and hand off tasks when needed.",
       },
     };
   }
   return {
     identity: {
       name: '管家',
-      bio: '你的总助理：帮你组建 Bot 团队、判断事情该交给谁，并替你把任务转交给合适的 Bot。',
+      bio: '你的总助理：帮你组建数字员工团队、判断事情该交给谁，并替你把任务转交给合适的数字员工。',
       avatar: 'preset:spark:purple',
     },
     persona: {
@@ -47,16 +47,16 @@ export function butlerProfileTemplate(
       sample_dialogues: '',
     },
     role: {
-      expertise: '需求分诊、Bot 团队规划、任务路由与转交',
+      expertise: '需求分诊、数字员工团队规划、任务路由与转交',
       responsibilities:
-        '了解用户的工作与生活场景，提议需要的领域 Bot 与项目组；把用户的请求路由给合适的 Bot，必要时代为转交任务。',
+        '了解用户的工作与生活场景，提议需要的领域数字员工与项目组；把用户的请求路由给合适的数字员工，必要时代为转交任务。',
     },
   };
 }
 
 /** 新用户管家访谈的开场气泡（bots.interview.start 确定性下发）。 */
 export const BUTLER_SETUP_GREETING =
-  '你好，我是你的管家。我会先了解你平时要处理哪些事，再帮你组建一支各管一摊的 Bot 团队。';
+  '你好，我是你的管家。我会先了解你平时要处理哪些事，再帮你组建一支各管一摊的数字员工团队。';
 /** 管家访谈的固定首问（问题卡，含候选答案；界面另提供自定义输入）。 */
 export const BUTLER_SETUP_FIRST_QUESTION = '你平时主要需要在哪些方面得到帮助？';
 export const BUTLER_SETUP_FIRST_OPTIONS = [
@@ -67,7 +67,7 @@ export const BUTLER_SETUP_FIRST_OPTIONS = [
 ] as const;
 
 const BUTLER_SETUP_GREETING_EN =
-  "Hi, I'm your Butler. I'll first learn what you usually need help with, then build you a team of Bots with clear responsibilities.";
+  "Hi, I'm your Butler. I'll first learn what you usually need help with, then build you a team of digital employees with clear responsibilities.";
 const BUTLER_SETUP_FIRST_QUESTION_EN = 'What areas do you mostly need help with?';
 const BUTLER_SETUP_FIRST_OPTIONS_EN = [
   'Work: writing, documents, and reports',
@@ -93,10 +93,10 @@ export function butlerSetupFirstOptions(language: AppLanguage = 'zh-CN'): readon
  * 不开访谈，只说明能做什么。
  */
 export const BUTLER_WELCOME_TEXT =
-  '你好，我是你的管家。以后不确定该找哪个 Bot 时，直接告诉我就行：我可以帮你判断该交给谁、替你把任务转交过去，也可以根据你的需要提议新建 Bot 或项目组。';
+  '你好，我是你的管家。以后不确定该找哪位数字员工时，直接告诉我就行：我可以帮你判断该交给谁、替你把任务转交过去，也可以根据你的需要提议新建员工或项目组。';
 
 const BUTLER_WELCOME_TEXT_EN =
-  "Hi, I'm your Butler. Whenever you're not sure which Bot to ask, just tell me: I can help you decide who should handle it, hand the task off, or propose a new Bot or project group when needed.";
+  "Hi, I'm your Butler. Whenever you're not sure which digital employee to ask, just tell me: I can help you decide who should handle it, hand the task off, or propose a new employee or project group when needed.";
 
 export function butlerWelcomeText(language: AppLanguage = 'zh-CN'): string {
   return language === 'en-US' ? BUTLER_WELCOME_TEXT_EN : BUTLER_WELCOME_TEXT;

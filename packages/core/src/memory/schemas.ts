@@ -193,7 +193,7 @@ export const curationParametersSchema = Type.Object({
         op: Type.Literal('keep_both'),
         itemId: Type.String(),
         proposalId: Type.String(),
-        note: Type.String({ description: '冲突说明，Bot 会找时机向用户确认' }),
+        note: Type.String({ description: '冲突说明，员工会找时机向用户确认' }),
       }),
       Type.Object({ op: Type.Literal('reject'), proposalId: Type.String(), reason: Type.String() }),
     ]),

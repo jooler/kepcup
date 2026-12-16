@@ -409,7 +409,7 @@ export class WikiService {
   ): Promise<{ repo: Repository; commit: Commit }> {
     const root = this.wikiRoot(owner);
     if (!existsSync(path.join(root, '.git'))) {
-      throw new AppError('NOT_FOUND', '该 Bot 还没有 Wiki');
+      throw new AppError('NOT_FOUND', '该员工还没有 Wiki');
     }
     const repo = await openRepository(root);
     let commit: Commit;
@@ -492,7 +492,7 @@ export class WikiService {
   async rollback(owner: WikiOwner, commitOid: string): Promise<void> {
     const root = this.wikiRoot(owner);
     if (!existsSync(path.join(root, '.git'))) {
-      throw new AppError('NOT_FOUND', '该 Bot 还没有 Wiki');
+      throw new AppError('NOT_FOUND', '该员工还没有 Wiki');
     }
     await this.#mutex.run(wikiOwnerKey(owner), async () => {
       const repo = await openRepository(root);
@@ -574,7 +574,7 @@ export class WikiService {
   async deletePage(owner: WikiOwner, pagePath: string): Promise<void> {
     const root = this.wikiRoot(owner);
     if (!existsSync(path.join(root, '.git'))) {
-      throw new AppError('NOT_FOUND', '该 Bot 还没有 Wiki');
+      throw new AppError('NOT_FOUND', '该员工还没有 Wiki');
     }
     await this.#mutex.run(wikiOwnerKey(owner), async () => {
       const canonicalRoot = canonicalPath(root);
@@ -643,7 +643,7 @@ export class WikiService {
   }): Promise<void> {
     const { owner, sourceId, actor } = input;
     if (owner.kind !== 'project') {
-      throw new AppError('NOT_SUPPORTED', 'Bot wiki 没有来源台账');
+      throw new AppError('NOT_SUPPORTED', '员工 Wiki 没有来源台账');
     }
     const root = this.wikiRoot(owner);
     if (!existsSync(path.join(root, '.git'))) {
@@ -710,7 +710,7 @@ export class WikiService {
   }): Promise<void> {
     const { owner, sourceId, actor } = input;
     if (owner.kind !== 'project') {
-      throw new AppError('NOT_SUPPORTED', 'Bot wiki 没有来源台账');
+      throw new AppError('NOT_SUPPORTED', '员工 Wiki 没有来源台账');
     }
     if (!(await this.#inProjectScope(input.conversationId, owner.id))) {
       throw new AppError('INVALID_INPUT', '来源删除必须登记在项目会话里');
@@ -1008,7 +1008,7 @@ export class WikiService {
         const assertTargetAlive = async (): Promise<void> => {
           const bot = await this.#deps.bots.get(toBotId);
           if (bot === null || bot.status !== 'active' || this.#deleting.has(`bot:${toBotId}`)) {
-            throw new AppError('NOT_FOUND', '接手方 Bot 已被删除');
+            throw new AppError('NOT_FOUND', '接手方员工已被删除');
           }
         };
         await assertTargetAlive();

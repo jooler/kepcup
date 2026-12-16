@@ -187,7 +187,7 @@ export class MemoryAdapter implements HandoverAdapter {
   async refusal(fromBotId: string, key: string): Promise<string | null> {
     const item = await this.#deps.memory.get(fromBotId, keyId(key, 'memory') ?? '');
     if (item === null) return null;
-    return memoryRefusal(item, this.#deps.clock(), '来源 Bot');
+    return memoryRefusal(item, this.#deps.clock(), '来源员工');
   }
 
   /** Any eligible item of the source is a valid key, listed by a query or not. */

@@ -84,7 +84,7 @@ const GROUP_LABELS: Record<string, string> = {
   skill: '技能',
   memory: '记忆',
   wiki: 'Wiki',
-  widget: '组件（Bot 级）',
+  widget: '组件（员工级）',
   ssh: 'SSH 主机',
 };
 
@@ -213,8 +213,8 @@ export function buildHandoverTools(input: {
     name: 'inspect_bot_assets',
     description:
       (butler
-        ? '盘点某个 Bot 名下的资产（只读）：模型、连接应用、MCP 服务、邮箱、定时任务、网页监看、技能、记忆（默认只给统计，用 memory_query 检索候选条目）、Wiki（默认给整本与各主题目录，用 wiki_query 列页）、Bot 级组件与 SSH 主机，以及可用模型列表。'
-        : '盘点你自己名下的资产（只读）：连接应用、MCP 服务、邮箱、定时任务、网页监看、技能、记忆（默认只给统计，用 memory_query 检索候选条目）、Wiki（默认给整本与各主题目录，用 wiki_query 列页）、Bot 级组件与 SSH 主机；改接手方的模型只能由管家提议，不在你的范围内。') +
+        ? '盘点某个员工名下的资产（只读）：模型、连接应用、MCP 服务、邮箱、定时任务、网页监看、技能、记忆（默认只给统计，用 memory_query 检索候选条目）、Wiki（默认给整本与各主题目录，用 wiki_query 列页）、员工级组件与 SSH 主机，以及可用模型列表。'
+        : '盘点你自己名下的资产（只读）：连接应用、MCP 服务、邮箱、定时任务、网页监看、技能、记忆（默认只给统计，用 memory_query 检索候选条目）、Wiki（默认给整本与各主题目录，用 wiki_query 列页）、员工级组件与 SSH 主机；改接手方的模型只能由管家提议，不在你的范围内。') +
       '每项带 key、可用动作与默认动作、不可执行的原因。' +
       '用 propose_handover 移交之前必须先调用它，key 只能用这里返回的，不要凭记忆编造。',
     parameters: Type.Object(
@@ -222,7 +222,7 @@ export function buildHandoverTools(input: {
         bot_id: Type.Optional(
           Type.String({
             description: butler
-              ? '要盘点的 Bot 的 id（不填 = 你自己；用 list_bots 查其他 Bot）'
+              ? '要盘点的员工的 id（不填 = 你自己；用 list_bots 查其他员工）'
               : '只能是你自己（不填即可）',
           }),
         ),
@@ -257,7 +257,7 @@ export function buildHandoverTools(input: {
       model: Type.Optional(
         Type.String({
           description:
-            '新 Bot 的模型："inherit"（默认，与来源 Bot 相同）、"default"（跟随设置默认），或 inspect_bot_assets 列出的可用模型 ref',
+            '新员工的模型："inherit"（默认，与来源员工相同）、"default"（跟随设置默认），或 inspect_bot_assets 列出的可用模型 ref',
         }),
       ),
     },
@@ -267,11 +267,11 @@ export function buildHandoverTools(input: {
   const propose: ToolDefinition<ProposeHandoverParams> = {
     name: 'propose_handover',
     description:
-      `把${butler ? '一个 Bot 名下的资产（邮箱、连接应用、MCP、模型、定时任务、网页监看、技能、记忆、Wiki、组件、SSH 主机）' : '你自己名下的资产（邮箱、连接应用、MCP、定时任务、网页监看、技能、记忆、Wiki、组件、SSH 主机；不含模型）'}和对应的职责长期交给另一个 Bot 负责，以移交卡给用户确认；用户逐项勾选确认后由系统执行，你会收到结果通知。` +
-      '移交不是委派：委派（delegate_to_bot）是请对方办一件事，不改变谁负责什么；「交给它负责 / 让它接管 / 以后由它管」以及涉及邮箱、应用、定时任务归属的说法都用移交。技能、记忆、Wiki 页与 Bot 级组件是复制（原 Bot 保留；Wiki 与组件在后台复制，接手方已有同路径的页 / 同名组件不覆盖）；SSH 主机是移交（已有命令授权不随行，接手方执行需重新审批）；与承诺联动的定时任务连同承诺一起移交。' +
+      `把${butler ? '一个员工名下的资产（邮箱、连接应用、MCP、模型、定时任务、网页监看、技能、记忆、Wiki、组件、SSH 主机）' : '你自己名下的资产（邮箱、连接应用、MCP、定时任务、网页监看、技能、记忆、Wiki、组件、SSH 主机；不含模型）'}和对应的职责长期交给另一个员工负责，以移交卡给用户确认；用户逐项勾选确认后由系统执行，你会收到结果通知。` +
+      '移交不是委派：委派（delegate_to_bot）是请对方办一件事，不改变谁负责什么；「交给它负责 / 让它接管 / 以后由它管」以及涉及邮箱、应用、定时任务归属的说法都用移交。技能、记忆、Wiki 页与员工级组件是复制（原员工保留；Wiki 与组件在后台复制，接手方已有同路径的页 / 同名组件不覆盖）；SSH 主机是移交（已有命令授权不随行，接手方执行需重新审批）；与承诺联动的定时任务连同承诺一起移交。' +
       (butler
-        ? '目标可以是已有 Bot（to.bot_id），也可以是一个待新建的 Bot（to.new_bot，字段同 propose_bot）——「新建一个 Bot 并把 X 交给它」只提交这一张卡，不要先 propose_bot。'
-        : '你只能交出自己的资产（from_bot_id 是你自己或不填），目标必须是通讯录里已有的 Bot（to.bot_id，用 list_bots 查）；要新建 Bot 请用户去找管家。') +
+        ? '目标可以是已有员工（to.bot_id），也可以是一个待新建的员工（to.new_bot，字段同 propose_bot）——「新建一个员工并把 X 交给它」只提交这一张卡，不要先 propose_bot。'
+        : '你只能交出自己的资产（from_bot_id 是你自己或不填），目标必须是通讯录里已有的员工（to.bot_id，用 list_bots 查）；要新建员工请用户去找管家。') +
       `调用前先用 inspect_bot_assets 盘点，items 的 key 只能用盘点结果里的。移交邮箱等职责时，同时给出 responsibilities：to = 接手方改写后的职责全文${butler ? '（已有目标时）' : ''}，from = 移交方删去移交内容后的职责全文（来源是管家时不填）。` +
       `调用后本轮立即结束，所以它必须是本轮最后一个动作；收到结果通知前不要声称已经移交。条目 ≤ ${HANDOVER_ITEMS_MAX} 个（记忆另计，≤ ${HANDOVER_MEMORY_MAX_ITEMS} 条）。`,
     parameters: Type.Object(
@@ -279,7 +279,7 @@ export function buildHandoverTools(input: {
         from_bot_id: Type.Optional(
           Type.String({
             description: butler
-              ? '交出资产的 Bot 的 id（不填 = 你自己）'
+              ? '交出资产的员工的 id（不填 = 你自己）'
               : '只能是你自己（不填即可）',
           }),
         ),
@@ -287,18 +287,18 @@ export function buildHandoverTools(input: {
           butler
             ? {
                 bot_id: Type.Optional(
-                  Type.String({ description: '接手的已有 Bot 的 id（与 new_bot 二选一）' }),
+                  Type.String({ description: '接手的已有员工的 id（与 new_bot 二选一）' }),
                 ),
                 new_bot: Type.Optional(newBotSchema),
               }
             : {
-                bot_id: Type.String({ description: '接手的已有 Bot 的 id（用 list_bots 查）' }),
+                bot_id: Type.String({ description: '接手的已有员工的 id（用 list_bots 查）' }),
               },
           {
             additionalProperties: false,
             description: butler
-              ? '接手方：已有 Bot（bot_id）或新建（new_bot），二选一'
-              : '接手方：通讯录里已有的 Bot',
+              ? '接手方：已有员工（bot_id）或新建（new_bot），二选一'
+              : '接手方：通讯录里已有的员工',
           },
         ),
         items: Type.Array(
@@ -308,7 +308,7 @@ export function buildHandoverTools(input: {
               action: Type.Optional(
                 Type.Union([Type.Literal('move'), Type.Literal('share'), Type.Literal('copy')], {
                   description:
-                    'move=移交（对方得到、原 Bot 失去）；share=共享（两边都有）；copy=复制。不填用默认动作',
+                    'move=移交（对方得到、原员工失去）；share=共享（两边都有）；copy=复制。不填用默认动作',
                 }),
               ),
             },
@@ -321,7 +321,7 @@ export function buildHandoverTools(input: {
             {
               to: Type.Optional(
                 Type.String({
-                  description: '接手方（已有 Bot）改写后的职责全文：在原职责上追加接手的内容',
+                  description: '接手方（已有员工）改写后的职责全文：在原职责上追加接手的内容',
                 }),
               ),
               from: Type.Optional(

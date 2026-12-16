@@ -20,7 +20,7 @@ import {
 /**
  * D153 P1A：后台任务的签发契约。
  * - 后台任务不落任务卡，`runs.background` 持久化在 run 行上（视图可见）；
- * - 后台写任务只能写 Bot 自己的 workspace，不能写用户 workdir；
+ * - 后台写任务只能写员工自己的 workspace，不能写用户 workdir；
  * - 后台任务不能使用 worktree 隔离；
  * - retry 继承 background，且重试同样不落卡；
  * - 后台轮只能 inject / cancel 后台任务（D153-12）。
@@ -173,7 +173,7 @@ describe('D153 background task start', () => {
       }),
     ).rejects.toMatchObject({
       code: 'INVALID_INPUT',
-      message: expect.stringContaining('后台写任务只能写 Bot 文件夹或 workspace'),
+      message: expect.stringContaining('后台写任务只能写员工文件夹或 workspace'),
     });
     await expect(
       host(stack).start(identity, {
@@ -386,10 +386,12 @@ describe('D153 background task start', () => {
     const conv = await openDirect(core, bot.id);
     const identity = turnIdentity(bot.id, conv.id, 'run_bg_ask');
     llm.script('mock-main', [
-      step().inTask().replyToolCall('ask_user', {
-        question: '要现在重写吗？',
-        options: ['重写', '跳过'],
-      }),
+      step()
+        .inTask()
+        .replyToolCall('ask_user', {
+          question: '要现在重写吗？',
+          options: ['重写', '跳过'],
+        }),
       step().inTask().replyText('RESULT 已按重写处理'),
       // 结算唤醒的后台轮（回复被抑制，不落消息）。
       step().inTurn().replyText('WAKE 收到后台结果'),
@@ -418,16 +420,18 @@ describe('D153 background task start', () => {
     });
     expect((await domain(stack).runs.getOrThrow(started.taskId)).awaitingInput).toBe(true);
     // 背景静默不改变升级通道：提问卡在对话里，任务卡仍然不出现。
-    expect((await listMessages(core, conv.id)).filter((message) => message.kind === 'card')).toEqual(
-      [],
-    );
+    expect(
+      (await listMessages(core, conv.id)).filter((message) => message.kind === 'card'),
+    ).toEqual([]);
 
     // The turn relays the user's free-text answer; the task resumes and settles.
     await host(stack).inject(identity, { taskId: started.taskId, text: '重写' });
     await waitTerminal(stack, started.taskId);
     const messages = await listMessages(core, conv.id);
     expect(
-      messages.some((message) => 'text' in message.content && message.content.text.includes('WAKE')),
+      messages.some(
+        (message) => 'text' in message.content && message.content.text.includes('WAKE'),
+      ),
     ).toBe(false);
     expect(messages.filter((message) => message.kind === 'card')).toEqual([]);
   }, 60_000);

@@ -92,7 +92,7 @@ describe('system prompt assembly', () => {
       now: new Date('2026-09-29T08:00:00Z'),
     };
 
-    // 对话轮：完整规则 + 「建 Bot 直接提议、不派任务」。
+    // 对话轮：完整规则 + 「建员工直接提议、不派任务」。
     const turn = buildSystemPrompt({ ...base, loop: 'turn' });
     expect(turn).toContain('<butler_rules>');
     expect(turn).toContain('这一轮直接用 propose_* 提交提议卡');
@@ -104,7 +104,7 @@ describe('system prompt assembly', () => {
     const task = buildSystemPrompt(base);
     expect(task).toContain('<butler_rules>');
     expect(task).toContain('都在对话轮工具面');
-    expect(task).toContain('不要声称已经创建了任何 Bot 或项目组');
+    expect(task).toContain('不要声称已经创建了任何员工或项目组');
     expect(task).not.toContain('这一轮直接用 propose_* 提交提议卡');
     expect(task).not.toContain('用 suggest_route 出一张路由卡');
   });
@@ -120,11 +120,11 @@ describe('system prompt assembly', () => {
       hasMailSetup: true,
     };
     const forButler = buildSystemPrompt({ ...common, bot: butler });
-    expect(forButler).toContain('from_bot_id 填原来负责的 Bot');
+    expect(forButler).toContain('from_bot_id 填原来负责的员工');
     expect(forButler).not.toContain('你自己不能替对方提移交');
     const forBot = buildSystemPrompt({ ...common, bot: makeBot('bot_self', '小艾') });
     expect(forBot).toContain('你自己不能替对方提移交');
-    expect(forBot).not.toContain('from_bot_id 填原来负责的 Bot');
+    expect(forBot).not.toContain('from_bot_id 填原来负责的员工');
     // No mail surface → no rule at all.
     expect(buildSystemPrompt({ ...common, hasMailSetup: false, bot: butler })).not.toContain(
       'mail_request_setup',
@@ -224,7 +224,9 @@ describe('system prompt assembly', () => {
     for (const loop of ['turn', 'task'] as const) {
       const prompt = buildSystemPrompt({ ...common, loop });
       expect(prompt).toContain('<self_management>');
-      expect(prompt).toContain('你是独立的个体，与用户是合作关系，不是被动应答的工具');
+      expect(prompt).toContain(
+        '你是用户创建并配置的数字员工，有自己的环境、资产与长期工作空间，作为独立个体与用户合作共事，不是被动应答的工具',
+      );
       expect(prompt).toContain('你的记忆、Wiki、任务、技能、插件、定时任务、组件是你自己的资产');
       expect(prompt).toContain('汇报边界：需要用户知道、决定或协助的事');
       expect(prompt).toContain('不要把「我在检查 / 已更新记忆」当作对话内容');
@@ -588,7 +590,7 @@ describe('conversation context', () => {
   });
 
   // D150（2026-12-03）：工作目录绑定是给用户看的界面记录，不进模型上下文
-  // （Bot 的工作环境由 <workspace> 段给权威信息）。详见 context-admission.test.ts。
+  // （员工的工作环境由 <workspace> 段给权威信息）。详见 context-admission.test.ts。
   it('leaves workdir system events out of the recent window', () => {
     const context = buildConversationContext({
       summary: null,
@@ -683,7 +685,7 @@ describe('voice 消息标注（53 号修订 v2 V2-1）', () => {
       messages: [makeMessage({ id: 'msg_d', seq: 1, content: { text: '帮忙' } })],
       options: renderOptions,
     });
-    expect(delegation).toContain('宿主说明：这是另一个 Bot 代用户转交给你的请求');
+    expect(delegation).toContain('宿主说明：这是另一个员工代用户转交给你的请求');
     expect(delegation).toContain('派出成功后本轮自动结束');
     expect(delegation).not.toContain('只需简短说明去做了什么');
     expect(delegation).not.toContain('语音对话模式');

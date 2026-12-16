@@ -271,10 +271,10 @@ const BOT_HOME_PROTECT_RULES = {
 
 /** D154 §3.5: a non-home run may never write the Bot Home. */
 const BOT_HOME_READ_ONLY_TEXT =
-  "Bot 文件夹只允许在 cwd:'home' 的写任务里修改；要写请另派一个 home 任务";
+  "员工文件夹只允许在 cwd:'home' 的写任务里修改；要写请另派一个 home 任务";
 
 /** D154 §3.5: every unsafe path shape (guard failure) uses this text. */
-const BOT_HOME_INVALID_TEXT = 'Bot 文件夹路径不安全，拒绝操作';
+const BOT_HOME_INVALID_TEXT = '员工文件夹路径不安全，拒绝操作';
 
 /** Run statuses after which an owning task no longer authorizes home writes. */
 const TERMINAL_TASK_STATUSES: ReadonlySet<string> = new Set([
@@ -549,7 +549,7 @@ export class ToolGateway {
   ensureBotHome(identity: RunIdentity): string {
     const botId = identity.botId;
     if (botId === null) {
-      throw new AppError('PATH_OUT_OF_SCOPE', '当前执行没有 Bot 文件夹');
+      throw new AppError('PATH_OUT_OF_SCOPE', '当前执行没有员工文件夹');
     }
     const botHome = this.#deps.botHome;
     if (botHome === undefined) {
@@ -882,7 +882,7 @@ export class ToolGateway {
         kind: 'forbidden',
         resolvedPath: resolved,
         reason:
-          'SSH 运维围栏：Bot 不能访问 ~/.ssh（SSH 密钥目录；启用 SSH 运维时硬拒绝，不可授权）',
+          'SSH 运维围栏：员工不能访问 ~/.ssh（SSH 密钥目录；启用 SSH 运维时硬拒绝，不可授权）',
         sshFence: true,
       };
     }
@@ -1001,7 +1001,7 @@ export class ToolGateway {
           return {
             kind: 'forbidden',
             resolvedPath: resolved,
-            reason: '目标文件存在 Bot 文件夹之外的硬链接',
+            reason: '目标文件存在员工文件夹之外的硬链接',
           };
         }
         return { kind: 'allowed', resolvedPath: resolved };
@@ -1017,8 +1017,8 @@ export class ToolGateway {
           resolvedPath: resolved,
           reason:
             mode === 'read'
-              ? 'Bot 文件夹的敏感文件名保护禁止读取（凭据只放设置与 keystore）'
-              : 'Bot 文件夹的敏感文件名保护禁止写入（凭据只放设置与 keystore）',
+              ? '员工文件夹的敏感文件名保护禁止读取（凭据只放设置与 keystore）'
+              : '员工文件夹的敏感文件名保护禁止写入（凭据只放设置与 keystore）',
         };
       }
       if (mode === 'read') {
@@ -1026,7 +1026,7 @@ export class ToolGateway {
           return {
             kind: 'forbidden',
             resolvedPath: resolved,
-            reason: '目标文件存在 Bot 文件夹之外的硬链接',
+            reason: '目标文件存在员工文件夹之外的硬链接',
           };
         }
         return { kind: 'allowed', resolvedPath: resolved };
@@ -1044,7 +1044,7 @@ export class ToolGateway {
         return {
           kind: 'forbidden',
           resolvedPath: resolved,
-          reason: '目标文件存在 Bot 文件夹之外的硬链接',
+          reason: '目标文件存在员工文件夹之外的硬链接',
         };
       }
       if (isGitControlPath(resolvedNorm)) {
@@ -2525,7 +2525,7 @@ export class ToolGateway {
     if (!decision.enabled) {
       throw new AppError(
         'MCP_TOOL_NOT_FOUND',
-        `MCP 工具 ${toolName} 已被用户停用（或其服务器已停用 / 不再分配给该 Bot），不能调用`,
+        `MCP 工具 ${toolName} 已被用户停用（或其服务器已停用 / 不再分配给该员工），不能调用`,
       );
     }
     if (

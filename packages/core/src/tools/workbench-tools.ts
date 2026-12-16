@@ -165,14 +165,14 @@ const RUN_STATUS_LABEL = {
  */
 const assigneeSchema = Type.Object(
   {
-    bot_id: Type.Optional(Type.String({ description: '派给一个 Bot（先用 list_bots 查 id）' })),
+    bot_id: Type.Optional(Type.String({ description: '派给一个员工（先用 list_bots 查 id）' })),
     project_id: Type.Optional(
       Type.String({ description: '派给一个项目组（会话 id，形如 conv_...）' }),
     ),
     lead_bot_id: Type.Optional(
       Type.String({
         description:
-          '派给项目组时可指定负责 Bot（须是项目组成员）；不填 = @ 项目负责人（项目负责人也不在时项目内自行认领）',
+          '派给项目组时可指定负责员工（须是项目组成员）；不填 = @ 项目负责人（项目负责人也不在时项目内自行认领）',
       }),
     ),
   },
@@ -256,11 +256,11 @@ function clampLimit(limit: number | undefined): number {
 function describeAssignee(todo: TodoEntry): string {
   if (todo.assignee === null) return '无';
   if (todo.assignee.kind === 'bot') {
-    return `${todo.assigneeName ?? '（已删除的 Bot）'}（${todo.assignee.botId}）`;
+    return `${todo.assigneeName ?? '（已删除的员工）'}（${todo.assignee.botId}）`;
   }
   const project = `项目组「${todo.assigneeName ?? '（已删除）'}」（${todo.assignee.projectId}）`;
   if (todo.assignee.leadBotId === null) return project;
-  return `${project}，负责 Bot：${todo.leadBotName ?? '（已删除）'}（${todo.assignee.leadBotId}）`;
+  return `${project}，负责员工：${todo.leadBotName ?? '（已删除）'}（${todo.assignee.leadBotId}）`;
 }
 
 function describeTiming(todo: TodoEntry, facade: WorkbenchToolFacade): string {
@@ -406,7 +406,7 @@ export function buildWorkbenchTools(input: {
         }),
       ),
       assignee: Type.Optional(
-        Type.String({ description: '只看某个执行者：Bot id、项目组会话 id，或名字里的关键词' }),
+        Type.String({ description: '只看某个执行者：员工 id、项目组会话 id，或名字里的关键词' }),
       ),
       query: Type.Optional(Type.String({ description: '标题或说明里的关键词' })),
       limit: Type.Optional(
@@ -809,7 +809,7 @@ export function buildWorkbenchTools(input: {
   const createMemo: ToolDefinition<{ body: string }> = {
     name: 'create_memo',
     description:
-      '记一条备忘（闪念，纯文本）。用户说「记一下 / 帮我记着 / 别忘了」又没有明确的执行人和时间时用；记下后回复里一句话确认。备忘不进任何 Bot 的上下文，只有你能读写。任何一轮都可以记。',
+      '记一条备忘（闪念，纯文本）。用户说「记一下 / 帮我记着 / 别忘了」又没有明确的执行人和时间时用；记下后回复里一句话确认。备忘不进任何员工的上下文，只有你能读写。任何一轮都可以记。',
     parameters: Type.Object({
       body: Type.String({
         description: `备忘内容（最多 ${MEMO_BODY_MAX_CHARS} 字），照用户的意思原样记`,

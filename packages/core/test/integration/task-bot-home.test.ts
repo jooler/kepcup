@@ -32,7 +32,7 @@ import { botHomePath, resolvePaths, workspacePathFor } from '../../src/infra/pat
  *
  * - 省略 cwd：有可用 workdir → workdir；否则 → home。后台写任务即使绑定
  *   workdir 也默认 home。
- * - `cwd:'home'` 的任务在 Bot 文件夹里执行（相对路径基准 = home），home 只
+ * - `cwd:'home'` 的任务在员工文件夹里执行（相对路径基准 = home），home 只
  *   在首个 cwd=home 的任务启动时创建（0700）；对话轮 / `bots.home.info` 不创建。
  * - home 不支持 glob 写域，也不支持 worktree。
  * - retry：后台写任务在 home / workspace 时沿用；指向 workdir 的旧行直接拒绝。
@@ -123,13 +123,13 @@ function modeOf(target: string): number {
 }
 
 describe('D154 task cwd semantics', () => {
-  it('Bot 创建即有空 home；对话轮 / info 不写入；cwd=home 任务以它执行，视图 cwdKind=home', async () => {
+  it('员工创建即有空 home；对话轮 / info 不写入；cwd=home 任务以它执行，视图 cwdKind=home', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const bot = await makeBot(core, '小文件夹');
     const conv = await openDirect(core, bot.id);
     const home = homeOf(stack, bot.id);
-    // D154 补充 3: creating the Bot ensures the home immediately (0700, empty).
+    // D154 补充 3: creating the 员工 ensures the home immediately (0700, empty).
     expect(existsSync(home)).toBe(true);
     if (process.platform !== 'win32') expect(modeOf(home)).toBe(0o700);
     expect(readdirSync(home)).toEqual([]);
@@ -362,7 +362,7 @@ describe('D154 task cwd semantics', () => {
       }),
     ).rejects.toMatchObject({
       code: 'INVALID_INPUT',
-      message: expect.stringContaining('后台写任务只能写 Bot 文件夹或 workspace'),
+      message: expect.stringContaining('后台写任务只能写员工文件夹或 workspace'),
     });
     await expect(
       host(stack).start(identity, {
@@ -397,7 +397,7 @@ describe('D154 task cwd semantics', () => {
       }),
     ).rejects.toMatchObject({
       code: 'INVALID_INPUT',
-      message: expect.stringContaining('Bot 文件夹不支持写域'),
+      message: expect.stringContaining('员工文件夹不支持写域'),
     });
     await expect(
       host(stack).start(identity, {
@@ -409,7 +409,7 @@ describe('D154 task cwd semantics', () => {
       }),
     ).rejects.toMatchObject({
       code: 'INVALID_INPUT',
-      message: expect.stringContaining('Bot 文件夹不支持写域'),
+      message: expect.stringContaining('员工文件夹不支持写域'),
     });
     await expect(
       host(stack).start(identity, {
@@ -522,7 +522,7 @@ describe('D154 task cwd semantics', () => {
     await expect(host(stack).retry(legacy.id)).rejects.toMatchObject({
       code: 'INVALID_INPUT',
       message: expect.stringContaining(
-        '后台任务原有的工作目录不是 Bot 文件夹或 workspace，无法重试',
+        '后台任务原有的工作目录不是员工文件夹或 workspace，无法重试',
       ),
     });
     // No continuation row was created; the bot's (creation-time) home stays empty.
@@ -568,7 +568,7 @@ describe('D154 补充 2: home trust reaches the real orchestrator prompt', () =>
     // The strict turn / task rules are present before the switch.
     expect(strict).toContain('写 home 必须用 cwd: "home" 的任务');
     expect(trusted).toContain('用户已允许你在自己的文件夹内自由操作');
-    expect(trusted).toContain('你的 Bot 文件夹（home）默认可写');
+    expect(trusted).toContain('你的员工文件夹（home）默认可写');
     expect(trusted).not.toContain('写 home 必须用 cwd: "home" 的任务（任务启动即持 home 写租约）');
   }, 40_000);
 

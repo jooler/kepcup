@@ -145,7 +145,7 @@ describe('project.title / project.goal 适配器（WP4 §3.D.5）', () => {
 });
 
 describe('project.members 适配器（WP4 §3.D.5）', () => {
-  it('读：现有成员；提议 = 现有成员 ∪ 提议的 Bot（预填不删人）；选项不含管家', async () => {
+  it('读：现有成员；提议 = 现有成员 ∪ 提议的员工（预填不删人）；选项不含管家', async () => {
     const { adapters, projectTarget } = harness([project()], {
       conv_p: ['bot_lead', 'bot_member'],
     });
@@ -196,7 +196,7 @@ describe('project.lead 适配器（WP4 §3.D.5）', () => {
     expect(leads).toEqual([{ conversationId: 'conv_p', botId: 'bot_member' }]);
   });
 
-  it('normalize：非成员 / 管家 / 不存在的 Bot 拒绝', async () => {
+  it('normalize：非成员 / 管家 / 不存在的员工拒绝', async () => {
     const { adapters, projectTarget } = harness([project()], {
       conv_p: ['bot_lead', 'bot_member'],
     });
@@ -212,7 +212,7 @@ describe('project.lead 适配器（WP4 §3.D.5）', () => {
     ).toEqual({ ok: false, message: '管家不能当项目负责人' });
     expect(
       await adapter.normalize?.(item('project.lead'), { botId: 'bot_gone' }, projectTarget),
-    ).toEqual({ ok: false, message: '负责人 Bot 不存在' });
+    ).toEqual({ ok: false, message: '负责的员工不存在' });
   });
 });
 

@@ -1150,10 +1150,10 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'bots.interview.start': method(botIdInputSchema, interviewStartOutputSchema, async (input) => {
       const bot = await domain.bots.getOrThrow(input.id);
       if (bot.status !== 'active') {
-        throw new AppError('CONVERSATION_READ_ONLY', `Bot ${input.id} has been deleted`);
+        throw new AppError('CONVERSATION_READ_ONLY', `员工 ${input.id} 已删除`);
       }
       if (bot.setupState !== 'interviewing') {
-        throw new AppError('INVALID_INPUT', `Bot ${input.id} is not in setup interview`);
+        throw new AppError('INVALID_INPUT', `员工 ${input.id} 不在初始化访谈中`);
       }
       const { conversation, created } = await domain.conversations.openDirect(bot.id);
       if (created) publish('conversation.updated', { conversation });
@@ -1291,10 +1291,10 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // unsafe path (BOT_HOME_INVALID). An unknown bot is NOT_FOUND.
     'bots.home.info': method(botsHomeInfoInputSchema, botsHomeInfoOutputSchema, async (input) => {
       if ((await domain.bots.get(input.id)) === null) {
-        throw new AppError('NOT_FOUND', `Bot ${input.id} 不存在`);
+        throw new AppError('NOT_FOUND', `员工 ${input.id} 不存在`);
       }
       if (services.botHome === null) {
-        throw new AppError('INTERNAL', 'Bot 文件夹服务不可用');
+        throw new AppError('INTERNAL', '员工文件夹服务不可用');
       }
       return services.botHome.info(input.id);
     }),
@@ -1306,10 +1306,10 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       botsHomeClearOutputSchema,
       async (input) => {
         if ((await domain.bots.get(input.id)) === null) {
-          throw new AppError('NOT_FOUND', `Bot ${input.id} 不存在`);
+          throw new AppError('NOT_FOUND', `员工 ${input.id} 不存在`);
         }
         if (services.botHome === null) {
-          throw new AppError('INTERNAL', 'Bot 文件夹服务不可用');
+          throw new AppError('INTERNAL', '员工文件夹服务不可用');
         }
         return services.botHome.clear(input.id);
       },
@@ -1322,7 +1322,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       botsComposeReplyOutputSchema,
       async (input) => {
         const bot = await domain.bots.get(input.botId);
-        if (bot === null) throw new AppError('NOT_FOUND', `Bot ${input.botId} 不存在`);
+        if (bot === null) throw new AppError('NOT_FOUND', `员工 ${input.botId} 不存在`);
         const route = (await services.llmRouter?.resolveForBot(input.botId, 'triage')) ?? null;
         return composeBotReply(
           {
@@ -2580,7 +2580,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'wiki.sources': method(wikiOwnerInputSchema, wikiSourcesOutputSchema, async (input) => {
       const owner = await wikiOwnerOf(input.owner);
       if (owner.kind !== 'project') {
-        throw new AppError('NOT_SUPPORTED', 'Bot wiki 没有来源台账');
+        throw new AppError('NOT_SUPPORTED', '员工 Wiki 没有来源台账');
       }
       const entries = services.wiki!.listSources(owner);
       // Bot 名是异步读：先按 id 去重预取，再在同步 map 里查表。
@@ -2615,7 +2615,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'wiki.addSource': method(wikiAddSourceInputSchema, wikiAddSourceOutputSchema, async (input) => {
       const owner = await wikiOwnerOf(input.owner);
       if (owner.kind !== 'project') {
-        throw new AppError('NOT_SUPPORTED', 'Bot wiki 没有来源台账');
+        throw new AppError('NOT_SUPPORTED', '员工 Wiki 没有来源台账');
       }
       // 用户来源的执行者是项目负责人（执行者付费，D92 T1b WP9 同一口径）。
       const leadBotId = (await domain.conversations.get(owner.id))?.leadBotId ?? null;
@@ -2640,7 +2640,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       async (input) => {
         const owner = await wikiOwnerOf(input.owner);
         if (owner.kind !== 'project') {
-          throw new AppError('NOT_SUPPORTED', 'Bot wiki 没有来源台账');
+          throw new AppError('NOT_SUPPORTED', '员工 Wiki 没有来源台账');
         }
         const leadBotId = (await domain.conversations.get(owner.id))?.leadBotId ?? null;
         if (leadBotId === null) {

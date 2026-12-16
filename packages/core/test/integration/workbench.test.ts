@@ -31,8 +31,8 @@ import { rawMain } from '../support/raw-db.js';
 
 /**
  * D90 工作台（集成，真实 core + mock 模型）：事项派发（私聊 / 项目组）、不受主动消息护栏约束、
- * 交付追踪（直接回复 / 派生任务后再回复 / 项目组无人认领）、回执卡与改期、Bot 工具面不能动用户派的活、
- * 删 Bot / 删对话 / 移出项目组后的对账、D88 移交带走事项。
+ * 交付追踪（直接回复 / 派生任务后再回复 / 项目组无人认领）、回执卡与改期、员工工具面不能动用户派的活、
+ * 删员工 / 删对话 / 移出项目组后的对账、D88 移交带走事项。
  */
 
 const stacks: TestStack[] = [];
@@ -265,7 +265,7 @@ describe('工作台派发：私聊', () => {
     await waitForTodoStatus(stack, todo.id, 'delivered');
   }, 30_000);
 
-  it('定时 / 周期事项在 Bot 关闭主动消息且处于免打扰时段时仍按时派发；回执卡随改期回写；执行记录走 direct 而不是 scheduled', async () => {
+  it('定时 / 周期事项在员工关闭主动消息且处于免打扰时段时仍按时派发；回执卡随改期回写；执行记录走 direct 而不是 scheduled', async () => {
     const stack = await startClocked();
     const { core, llm, clock } = stack;
     const bot = await makeBot(core, '阿静');
@@ -424,7 +424,7 @@ describe('工作台派发：私聊', () => {
 });
 
 describe('工作台派发：项目组', () => {
-  it('指定负责 Bot：消息带结构化 @，走显式目标（不做 triage），只有负责 Bot 响应；交付后待验收', async () => {
+  it('指定负责员工：消息带结构化 @，走显式目标（不做 triage），只有负责员工响应；交付后待验收', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const { a, b, conv } = await threeBots(core);
@@ -459,7 +459,7 @@ describe('工作台派发：项目组', () => {
     expect(reply.content).toMatchObject({ todoId: todo.id, todoTitle: '评估方案' });
   }, 30_000);
 
-  it('未指定负责 Bot：默认 @ 项目负责人（D92 T1a WP4），不经路由（没有网关轮），交付后待验收', async () => {
+  it('未指定负责员工：默认 @ 项目负责人（D92 T1a WP4），不经路由（没有网关轮），交付后待验收', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const { a, conv } = await threeBots(core);
@@ -495,7 +495,7 @@ describe('工作台派发：项目组', () => {
     expect(reply).toMatchObject({ senderBotId: a.id });
   }, 30_000);
 
-  it('负责 Bot 空回复（整轮静默）：执行记录 unclaimed，事项退回草案', async () => {
+  it('负责员工空回复（整轮静默）：执行记录 unclaimed，事项退回草案', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const { a, conv } = await threeBots(core);
@@ -526,11 +526,11 @@ describe('工作台派发：项目组', () => {
         .filter((r) => r.loopType === 'turn')
         .every((r) => r.botId === a.id),
     ).toBe(true);
-    // 退回草案后可以再次开始（改派 / 指定负责 Bot 后重派）。
+    // 退回草案后可以再次开始（改派 / 指定负责员工后重派）。
     expect(draft.assignee).not.toBeNull();
   }, 30_000);
 
-  it('覆盖项生效：@ 覆盖的负责 Bot 而不是项目负责人；它回复交付', async () => {
+  it('覆盖项生效：@ 覆盖的负责员工而不是项目负责人；它回复交付', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const { a, b, conv } = await threeBots(core);
@@ -622,7 +622,7 @@ describe('工作台交付追踪：派生任务', () => {
   }, 40_000);
 });
 
-describe('工作台排期：Bot 自己的工具面不能动用户派的活', () => {
+describe('工作台排期：员工自己的工具面不能动用户派的活', () => {
   it('cancel_schedule 取消不了 workbench 行；list_schedules 与 <schedules> 标「工作台派给你的」', async () => {
     const stack = await start();
     const { core, llm } = stack;
@@ -657,8 +657,8 @@ describe('工作台排期：Bot 自己的工具面不能动用户派的活', () 
   }, 30_000);
 });
 
-describe('工作台对账：删 Bot / 删对话 / 移出项目组', () => {
-  it('删 Bot：其排期事项退回草案并写原因；待验收的保留', async () => {
+describe('工作台对账：删员工 / 删对话 / 移出项目组', () => {
+  it('删员工：其排期事项退回草案并写原因；待验收的保留', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const bot = await makeBot(core, '阿研');
@@ -692,16 +692,16 @@ describe('工作台对账：删 Bot / 删对话 / 移出项目组', () => {
         status: 'draft',
         assignee: null,
         schedule: null,
-        blockedReason: '执行者 Bot 已删除',
+        blockedReason: '执行者员工已删除',
       });
     }
     expect((await getTodo(stack, delivered.id)).todo.status).toBe('delivered');
     expect((await getTodo(stack, kept.id)).todo).toMatchObject({ status: 'scheduled' });
-    // 排期行随 Bot 删除，不会再触发。
+    // 排期行随员工删除，不会再触发。
     expect(await core.services.schedules!.store.listActiveForTodo(scheduled.id)).toHaveLength(0);
   }, 30_000);
 
-  it('删项目组：项目执行者的事项退回草案（原因「项目组已解散」）；移出负责 Bot：保留项目组、清负责人', async () => {
+  it('删项目组：项目执行者的事项退回草案（原因「项目组已解散」）；移出负责员工：保留项目组、清负责人', async () => {
     const stack = await start();
     const { core } = stack;
     const { a, b, conv } = await threeBots(core);
@@ -726,14 +726,14 @@ describe('工作台对账：删 Bot / 删对话 / 移出项目组', () => {
       conversationId: conv.id,
       origin: 'workbench',
     });
-    // D92 T1a WP4：派给项目组的排期行也带实际生效的负责 Bot（项目自己的负责人）。
+    // D92 T1a WP4：派给项目组的排期行也带实际生效的负责员工（项目自己的负责人）。
     expect((await core.services.schedules!.store.get(inProject.schedule!.id))!.botId).toBe(a.id);
 
     await core.rpc.call('projects.removeMember', { conversationId: conv.id, botId: b.id });
     const afterLeave = (await getTodo(stack, led.id)).todo;
     expect(afterLeave).toMatchObject({
       status: 'draft',
-      blockedReason: '负责 Bot 已移出项目组',
+      blockedReason: '负责员工已移出项目组',
       assignee: { kind: 'project', projectId: conv.id, leadBotId: null },
     });
     expect((await getTodo(stack, inProject.id)).todo.status).toBe('scheduled');
@@ -750,7 +750,7 @@ describe('工作台对账：删 Bot / 删对话 / 移出项目组', () => {
     expect(a.id).toBeTruthy();
   }, 30_000);
 
-  it('删 Bot 私聊：事项退回草案，Bot 仍是执行者', async () => {
+  it('删员工私聊：事项退回草案，员工仍是执行者', async () => {
     const stack = await start();
     const { core } = stack;
     const bot = await makeBot(core, '阿研');
@@ -957,7 +957,7 @@ describe('工作台 RPC：todos.* / memos.*', () => {
 });
 
 describe('工作台派发：审查修复', () => {
-  it('同一时刻给同一个 Bot 派两个事项：各占一轮、各自结算（不合批）', async () => {
+  it('同一时刻给同一个员工派两个事项：各占一轮、各自结算（不合批）', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const bot = await makeBot(core, '阿研');
@@ -999,7 +999,7 @@ describe('工作台派发：审查修复', () => {
     expect(doneB.lastRun!.resultMessageId).toBe(replyB.id);
   }, 40_000);
 
-  it('Bot 正忙时又来一个事项：排队后单独成轮，两个都能结算', async () => {
+  it('员工正忙时又来一个事项：排队后单独成轮，两个都能结算', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const bot = await makeBot(core, '阿研');
@@ -1036,7 +1036,7 @@ describe('工作台派发：审查修复', () => {
     await waitForTodoStatus(stack, b.id, 'delivered');
   }, 40_000);
 
-  it('空项目组（没有 active Bot 成员）：同步走到无人认领，事项退回草案而不是卡在进行中', async () => {
+  it('空项目组（没有 active 员工成员）：同步走到无人认领，事项退回草案而不是卡在进行中', async () => {
     const stack = await start();
     const { core } = stack;
     const { a, b, conv } = await threeBots(core);
@@ -1118,7 +1118,7 @@ describe('工作台派发：审查修复', () => {
     held.release();
   }, 40_000);
 
-  it('项目组里指定负责 Bot 且它的 run 失败：按执行失败结算，而不是误报「无人回应」', async () => {
+  it('项目组里指定负责员工且它的 run 失败：按执行失败结算，而不是误报「无人回应」', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const { b, conv } = await threeBots(core);

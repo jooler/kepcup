@@ -795,6 +795,6 @@ export class LifecycleService {
 
   #leadBlockMessage(led: Array<{ id: string; title: string | null }>): string {
     const names = led.map((project) => project.title ?? project.id).join('、');
-    return `该 Bot 是 ${led.length} 个项目组的负责人，请先更换：${names}`;
+    return `该员工是 ${led.length} 个项目组的负责人，请先更换：${names}`;
   }
 }

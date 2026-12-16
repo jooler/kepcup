@@ -30,9 +30,7 @@ export type MediaEntrySummariesFn = (
 export const MEDIA_ENTRY_HINT_MAX = 6;
 
 /** 能力 → 分组标题（工具描述与 UI 分组共用一套中文名）。 */
-export const ENTRY_CAPABILITY_LABELS: Readonly<
-  Record<'image' | 'tts' | 'video', string>
-> = {
+export const ENTRY_CAPABILITY_LABELS: Readonly<Record<'image' | 'tts' | 'video', string>> = {
   image: '图片生成',
   tts: '语音合成',
   video: '视频生成',
@@ -47,7 +45,7 @@ export function entryHintLine(label: string, names: readonly string[]): string {
     names.length > MEDIA_ENTRY_HINT_MAX
       ? `${names.slice(0, MEDIA_ENTRY_HINT_MAX).join('、')} 等 ${names.length} 个`
       : names.join('、');
-  return `本 Bot 可用的${label}模型条目：${list}；用 model 参数指定，留空用默认。`;
+  return `本员工可用的${label}模型条目：${list}；用 model 参数指定，留空用默认。`;
 }
 
 /**

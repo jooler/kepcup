@@ -1,4 +1,8 @@
-import { BOT_WIDGET_HTML_MAX_BYTES, MICRO_APP_CAPABILITY_IDS, type WidgetCheckIssue } from '@kepcup/shared';
+import {
+  BOT_WIDGET_HTML_MAX_BYTES,
+  MICRO_APP_CAPABILITY_IDS,
+  type WidgetCheckIssue,
+} from '@kepcup/shared';
 
 /**
  * 组件检查器的规则注册表（设计 32 §11.8；UX 改版修订：运行时为「完整 WebApp 档」）。
@@ -139,7 +143,7 @@ export const WIDGET_CHECK_RULES: readonly WidgetCheckRule[] = [
     blocking: false,
     title: '表单默认提交会尝试页面导航（被宿主拦下）',
     hint:
-      'submit 事件与 onsubmit / addEventListener(\'submit\') 处理函数照常触发——在里面 event.preventDefault() 后自行处理输入即可。' +
+      "submit 事件与 onsubmit / addEventListener('submit') 处理函数照常触发——在里面 event.preventDefault() 后自行处理输入即可。" +
       '没有 preventDefault 的默认提交、form.submit()、requestSubmit() 都会尝试把页面导航走，被宿主的导航守卫拦下（表现为点击后无反应）。',
     userText: '表单默认提交没有反应',
   },
@@ -518,7 +522,7 @@ export const WIDGET_CHECK_RULES: readonly WidgetCheckRule[] = [
     title: 'spec.md 没有写每轮对话成本估算',
     hint:
       '用了 ai.chat 就要在 spec.md 写一行「每轮约 N token」的量级估算（回复长度 × 轮数）：' +
-      '用量计入编写本微应用的 Bot，用户在确认卡与管理页都能看到；写了才好让人判断值不值。',
+      '用量计入编写本微应用的员工，用户在确认卡与管理页都能看到；写了才好让人判断值不值。',
     userText: '',
   },
   {
