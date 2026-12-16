@@ -8,14 +8,13 @@
     filePreviewSessionOutputSchema,
   } from '@kepcup/shared';
   import { t } from '$lib/i18n';
-  import { getChatSession } from '$lib/features/chats/chat-session-context';
   import { core } from '$lib/rpc/client.svelte';
   import { endpointSupports } from '$lib/features/web-shell/endpoint';
   import { sidebarLayout } from '$lib/features/sidebar/sidebar-layout.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
   import { ESCAPE_PRIORITY, registerEscapeLayer } from '$lib/features/shell/escape-layers';
   import Markdown from '$lib/features/chats/Markdown.svelte';
-  import { fileViewer } from './file-viewer.svelte';
+  import { fileViewer, fileViewerRequestStale } from './file-viewer.svelte';
   import CodeViewer from './CodeViewer.svelte';
   import { codeLanguageOf } from './code-language';
   import {
@@ -207,14 +206,11 @@
     }
   }
 
-  const session = getChatSession();
-
   // 切换会话时文件卡属于旧对话：直接关闭，避免把旧会话文件继续展示在新会话上。
+  // 必须按打开文件的归属会话判断：本组件挂在 App 根，取不到委派详情 / 卡片
+  // 对话的会话上下文，读 chat.main 会在 Bot 对 Bot 交换会话里一打开就误关。
   $effect(() => {
-    const conversationId = session.conversationId;
-    if (fileViewer.current !== null && fileViewer.current.conversationId !== conversationId) {
-      fileViewer.close();
-    }
+    if (fileViewerRequestStale(fileViewer.current)) fileViewer.close();
   });
 
   // 非模态覆盖层：打开时把焦点移到关闭按钮，关闭时还给原来的元素。
