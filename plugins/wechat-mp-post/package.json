@@ -1,0 +1,11 @@
+{
+  "name": "kepcup-plugin-wechat-mp-post",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "微信公众号投稿插件的开发脚本（不发布到插件包）。",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/html.test.js test/integration.test.js"
+  }
+}

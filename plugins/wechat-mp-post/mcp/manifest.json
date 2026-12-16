@@ -1,0 +1,57 @@
+{
+  "manifest_version": "0.3",
+  "name": "wechat-mp-post",
+  "display_name": "微信公众号投稿",
+  "version": "0.1.0",
+  "description": "把 HTML 文章保存为微信公众号草稿、上传正文图片与封面，并在确认后提交发布、查询发布状态。凭据只保存在本机。",
+  "author": {
+    "name": "KepCup"
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "server.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server.mjs"],
+      "env": {
+        "WECHAT_MP_NOTE": "${user_config.note}",
+        "WECHAT_MP_APP_ID": "${user_config.appId}",
+        "WECHAT_MP_APP_SECRET": "${user_config.appSecret}",
+        "WECHAT_MP_DEFAULT_AUTHOR": "${user_config.defaultAuthor}"
+      }
+    }
+  },
+  "user_config": {
+    "note": {
+      "type": "string",
+      "title": "备注",
+      "description": "选填。给这个公众号起一个便于识别的备注（如「主号 · 科技」），Bot 会在工具描述里看到它。",
+      "required": false
+    },
+    "appId": {
+      "type": "string",
+      "title": "AppID",
+      "description": "公众号的 AppID（以 wx 开头）。",
+      "required": true
+    },
+    "appSecret": {
+      "type": "string",
+      "title": "AppSecret",
+      "description": "公众号的 AppSecret（开发者密码）。只保存在本机密钥库，不写入设置或日志。",
+      "required": true,
+      "sensitive": true
+    },
+    "defaultAuthor": {
+      "type": "string",
+      "title": "默认作者",
+      "description": "选填。创建草稿时未指定作者则使用它（不超过 16 个字）。",
+      "required": false
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": {
+      "node": ">=20.0.0"
+    }
+  }
+}
