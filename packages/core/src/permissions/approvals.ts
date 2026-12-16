@@ -1676,7 +1676,7 @@ export class ApprovalsService {
               : approval.decision?.duration === 'conversation'
                 ? `（本对话内${scopeWord}一直允许）`
                 : approval.decision?.duration === 'bot'
-                  ? `（对该 Bot 总是允许${scopeWord}）`
+                  ? `（对该员工总是允许${scopeWord}）`
                   : '（仅这一次）';
           return `[系统] 用户允许${actor}${label}${suffix}`;
         }
@@ -1760,7 +1760,7 @@ export class ApprovalsService {
         approval.autoApproved !== true && approval.decision?.duration === 'conversation'
           ? '，本对话内一直允许'
           : approval.autoApproved !== true && approval.decision?.duration === 'bot'
-            ? '，对该 Bot 总是允许'
+            ? '，对该员工总是允许'
             : '';
       switch (approval.status) {
         case 'pending':
@@ -2177,7 +2177,7 @@ function describeButlerProposal(payload: Record<string, unknown>): string {
     return `提议建项目组「${data.title}」`;
   }
   const names = data.bots.map((bot) => bot.name).join('、');
-  return data.proposalType === 'bots' ? `提议组建团队：${names}` : `提议新建 Bot：${names}`;
+  return data.proposalType === 'bots' ? `提议组建团队：${names}` : `提议新建员工：${names}`;
 }
 
 /**

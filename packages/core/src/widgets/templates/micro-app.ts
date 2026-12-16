@@ -140,7 +140,7 @@ const FORM_HTML = `<!DOCTYPE html>
   <div class="kc-row"><label>姓名 <input type="text" id="name"></label></div>
   <div class="kc-row"><label>年级 <input type="text" id="grade"></label></div>
   <div class="kc-row"><button type="button" id="submit" class="primary">保存</button>
-  <button type="button" id="handin">交给 Bot</button></div>
+  <button type="button" id="handin">交给员工</button></div>
   <p id="status" class="kc-muted"></p>
 </main>
 <script>
@@ -185,7 +185,7 @@ const FORM_HTML = `<!DOCTYPE html>
     }
     try {
       const sent = await window.kepcup.reply('报名信息：' + JSON.stringify(form));
-      document.getElementById('status').textContent = sent ? '已交给 Bot' : '发送被取消';
+      document.getElementById('status').textContent = sent ? '已交给员工' : '发送被取消';
     } catch (error) {
       showError(error);
     }
@@ -249,24 +249,28 @@ const TUTOR_MANIFEST = {
 export const MICRO_APP_TEMPLATES: readonly WidgetTemplate[] = [
   {
     name: 'micro-voice-tutor',
-    summary: '微应用·语音陪练：说话转写 → 模型回复 → 播报，键盘回退 + 进度同步（带清单与 fixtures，S2 mock 可跑整轮）',
+    summary:
+      '微应用·语音陪练：说话转写 → 模型回复 → 播报，键盘回退 + 进度同步（带清单与 fixtures，S2 mock 可跑整轮）',
     html: TUTOR_HTML,
     manifestJson: `${JSON.stringify(TUTOR_MANIFEST, null, 2)}\n`,
     fixtures: {
-      ai: ["Great job! Let's practice: 'I went to the park yesterday.'", 'Nice! Try: "She has been studying for two hours."'],
+      ai: [
+        "Great job! Let's practice: 'I went to the park yesterday.'",
+        'Nice! Try: "She has been studying for two hours."',
+      ],
       transcripts: ['I went to the park yesterday', 'She has been studying for two hours'],
     },
   },
   {
     name: 'micro-form-intake',
-    summary: '微应用·信息收集：表单存 storage + 一键 reply 交给 Bot（带清单，网络收紧为 none）',
+    summary: '微应用·信息收集：表单存 storage + 一键 reply 交给员工（带清单，网络收紧为 none）',
     html: FORM_HTML,
     manifestJson: `${JSON.stringify(
       {
         spec: 'kepcup-micro-app/1',
         slug: 'form-intake',
         name: '信息收集',
-        description: '收集结构化信息并存本地，一键交给 Bot 处理',
+        description: '收集结构化信息并存本地，一键交给员工处理',
         entry: 'index.html',
         permissions: ['storage.kv', 'host.reply'],
         net: { mode: 'none' as const },

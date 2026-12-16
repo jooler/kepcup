@@ -41,13 +41,7 @@ export const imEventSchema = z.enum(['arrived']);
 export type ImEvent = z.infer<typeof imEventSchema>;
 
 /** 扫码登录轮询状态（iLink get_qrcode_status 的宿主侧投影，§4）。 */
-export const imQrcodeStatusSchema = z.enum([
-  'wait',
-  'scaned',
-  'confirmed',
-  'expired',
-  'failed',
-]);
+export const imQrcodeStatusSchema = z.enum(['wait', 'scaned', 'confirmed', 'expired', 'failed']);
 export type ImQrcodeStatus = z.infer<typeof imQrcodeStatusSchema>;
 
 /** 滚动 1 小时内的唤醒时间。超出上限的那一次不唤醒。 */
@@ -190,7 +184,7 @@ export const imAccountIdInputSchema = z.object({
 export const imAccountSetBotsInputSchema = z.object({
   id: z.string().min(1),
   botIds: z.array(z.string()).refine((ids) => new Set(ids).size <= 1, {
-    message: '一个微信账号只能绑定一个 Bot',
+    message: '一个微信账号只能绑定一个员工',
   }),
 });
 

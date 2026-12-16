@@ -1298,7 +1298,7 @@ describe('PluginRegistry updates (P1-2)', () => {
     expect(view.update).toEqual({
       from: '1.0.0',
       permissionsExpanded: true,
-      added: ['新增技能 beta（对所有 Bot 可见）'],
+      added: ['新增技能 beta（对所有员工可见）'],
     });
     expect(view.installable).toBe(true);
 

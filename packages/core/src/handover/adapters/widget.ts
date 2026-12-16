@@ -86,7 +86,7 @@ export class WidgetAdapter implements HandoverAdapter {
   async summary(botId: string): Promise<string | null> {
     const scoped = await this.#deps.widgets.conversationScopedCount(botId);
     return scoped > 0
-      ? `另有 ${scoped} 个会话级组件只属于所在对话，不移交（只有 Bot 级组件可以复制）`
+      ? `另有 ${scoped} 个会话级组件只属于所在对话，不移交（只有员工级组件可以复制）`
       : null;
   }
 
@@ -97,7 +97,7 @@ export class WidgetAdapter implements HandoverAdapter {
   ): Promise<string | null> {
     if (action !== 'copy') return '组件只能复制';
     const widget = await this.#candidate(ctx.fromBot.id, key);
-    if (widget === null) return `${ctx.fromBot.name} 已没有这个 Bot 级组件`;
+    if (widget === null) return `${ctx.fromBot.name} 已没有这个员工级组件`;
     if (ctx.toBot === null) return null;
     return await this.#deps.widgets.blocker(widget.widgetId, ctx.toBot.id, ctx.toName);
   }

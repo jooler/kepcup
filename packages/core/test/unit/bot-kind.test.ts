@@ -13,7 +13,7 @@ import type { Clock } from '../../src/infra/clock.js';
 
 /**
  * bot.kind（0059）：初始化访谈中由 LLM 设置的内置 / 自定义分类。
- * 迁移列默认为 NULL；只有访谈中的 Bot 能被写入；内置 id 归一大小写。
+ * 迁移列默认为 NULL；只有访谈中的员工能被写入；内置 id 归一大小写。
  */
 
 const dir = mkdtempSync(path.join(tmpdir(), 'bot-kind-'));
@@ -61,7 +61,7 @@ describe('0059 bot.kind migration', () => {
 
   it('读缺少 0059 的库（已跑到 0060 而跳过 0059）：缺列不报错，归为未分类', async () => {
     const { db, bots } = makeRig();
-    const bot = await bots.create({ identity: { name: '旧库里的 Bot' } });
+    const bot = await bots.create({ identity: { name: '旧库里的员工' } });
     db.exec('alter table bots drop column kind;');
     expect((await bots.get(bot.id))?.kind ?? null).toBeNull();
     expect((await bots.listActive()).map((entry) => entry.kind ?? null)).toEqual([null]);
@@ -101,9 +101,7 @@ describe('BotsService.setKindDuringSetup', () => {
   it('rejects bots that are not in the setup interview', async () => {
     const { db, bots } = makeRig();
     const bot = await bots.create({ identity: { name: '已成型的' } });
-    await expect(bots.setKindDuringSetup(bot.id, 'coding')).rejects.toThrow(
-      /not in setup interview/,
-    );
+    await expect(bots.setKindDuringSetup(bot.id, 'coding')).rejects.toThrow(/不在初始化访谈中/);
     closeDatabase(db);
   });
 

@@ -239,7 +239,7 @@ async function applyOperations(
 }
 
 const CONSOLIDATION_PROMPT = [
-  'You consolidate one kind of a bot\'s memories (the "sleep" pass).',
+  'You consolidate one kind of a digital employee\'s memories (the "sleep" pass).',
   'merge: several entries saying the same thing become one entry (keep the wording, not a list).',
   'expire: entries that are no longer true or useful.',
   'summarize_episodes: compress a series of related episodes into one milestone summary.',

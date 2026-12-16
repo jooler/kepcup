@@ -73,7 +73,7 @@ describe('decideMailSetupRequest', () => {
   it('no bot → refuse', () => {
     expect(decideMailSetupRequest({ botId: null, bound: [] })).toMatchObject({
       ok: false,
-      message: expect.stringContaining('没有 Bot'),
+      message: expect.stringContaining('没有员工'),
     });
   });
 });
@@ -154,7 +154,7 @@ describe('mail_request_setup', () => {
   it('facade refuse → no SETUP_REQUIRED (e.g. no bot context)', async () => {
     const requestSetup = vi
       .fn()
-      .mockResolvedValue({ ok: false, message: '当前执行没有 Bot 上下文' });
+      .mockResolvedValue({ ok: false, message: '当前执行没有员工上下文' });
     const tool = toolsWith({ requestSetup }, [], false).find(
       (entry) => entry.name === MAIL_REQUEST_SETUP_TOOL,
     )!;

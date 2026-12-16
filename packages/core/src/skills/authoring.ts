@@ -481,7 +481,7 @@ async function recordUsage(
 }
 
 const AUTHORING_PROMPT = [
-  'You are generating a reusable Agent Skill for a bot.',
+  'You are generating a reusable Agent Skill for a digital employee.',
   'Work inside the given draft directory only: write SKILL.md (frontmatter: name, description),',
   'optional scripts under scripts/, and optional tests under tests/ with a `test:` frontmatter command.',
   'Keep scripts self-contained, offline, and host-agnostic (no MCP tools, no subagents, no IDE commands).',

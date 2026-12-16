@@ -620,7 +620,7 @@ export class ImService {
         notices.push({
           key: unboundNoticeKey(accountId),
           level: 'warning',
-          text: `「${account.label}」收到了微信消息，但该账号尚未绑定任何 Bot——在 Bot 详情 → 插件里勾选绑定后即可用微信对话`,
+          text: `「${account.label}」收到了微信消息，但该账号尚未绑定任何员工——在员工详情 → 插件里勾选绑定后即可用微信对话`,
         });
         continue;
       }
@@ -666,7 +666,7 @@ export class ImService {
       notices.push({
         key: `im-paused:${binding.accountId}:${binding.botId}`,
         level: 'warning',
-        text: `「${account.label}」一小时内唤醒 ${bot.name} 的消息超过上限，该绑定已暂停提醒；可在 Bot 详情里恢复`,
+        text: `「${account.label}」一小时内唤醒 ${bot.name} 的消息超过上限，该绑定已暂停提醒；可在员工详情里恢复`,
       });
       return { notices };
     }
@@ -710,7 +710,7 @@ export class ImService {
           senderType: 'system',
           kind: 'system_event',
           event: 'im_sync_enabled',
-          text: '检测到你从微信发来消息，已开启同步：Bot 的回复将自动转发到微信',
+          text: '检测到你从微信发来消息，已开启同步：员工的回复将自动转发到微信',
         });
         this.#deps.publishMessage(systemEvent);
       }
@@ -1137,7 +1137,7 @@ export class ImService {
     if (account === null) throw new AppError('NOT_FOUND', '账号不存在');
     const unique = [...new Set(botIds)];
     if (unique.length > 1) {
-      throw new AppError('INVALID_INPUT', '一个微信账号只能绑定一个 Bot');
+      throw new AppError('INVALID_INPUT', '一个微信账号只能绑定一个员工');
     }
     const changed = await this.store.replaceBots(accountId, unique, this.#deps.clock.now());
     if (changed) this.#deps.publishAccount(accountId);

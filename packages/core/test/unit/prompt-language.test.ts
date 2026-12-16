@@ -72,7 +72,9 @@ describe('language-aware prompts and deterministic copy', () => {
       now: new Date('2026-01-01T00:00:00Z'),
       language: 'en-US',
     });
-    expect(genericPrompt).toContain('You have just been created and your profile is empty');
+    expect(genericPrompt).toContain(
+      "You have just been created as the user's new digital employee and your profile is empty",
+    );
     expect(genericPrompt).not.toContain('你刚刚被创建');
   });
 
@@ -95,9 +97,9 @@ describe('language-aware prompts and deterministic copy', () => {
     expect(butlerSetupFirstOptions('en-US')).toContain('Learning and research');
     expect(butlerWelcomeText('en-US')).toMatch(/^Hi,/);
 
-    expect(setupGreeting('en-US')).toMatch(/new assistant/);
-    expect(setupFirstQuestion('en-US')).toBe('What would you like me to help you with?');
-    expect(setupFirstOptions('en-US')).toContain('Programming and development');
+    expect(setupGreeting('en-US')).toMatch(/digital employee you just created/);
+    expect(setupFirstQuestion('en-US')).toBe('What work would you like me to take charge of?');
+    expect(setupFirstOptions('en-US')).toContain('Programming & development');
     expect(setupPathQuestion('en-US')).toMatch(/working directory/);
     expect(setupPathSkipText('en-US')).toBe('No working directory for now');
   });

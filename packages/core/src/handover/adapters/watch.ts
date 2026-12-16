@@ -121,7 +121,7 @@ export class WatchAdapter implements HandoverAdapter {
       ctx.toBot !== null &&
       (await this.#deps.watches.countLiveForBot(ctx.toBot.id)) >= WATCH_MAX_PER_BOT
     ) {
-      return `${ctx.toName} 的监看已达上限（每个 Bot 最多 ${WATCH_MAX_PER_BOT} 个）`;
+      return `${ctx.toName} 的监看已达上限（每个员工最多 ${WATCH_MAX_PER_BOT} 个）`;
     }
     if (await this.#isDirectOf(row.conversationId, row.botId)) {
       // 私聊的监看会改到 B 的私聊，能否访问本机地址随之改按 B 私聊的工作目录绑定。本机网址在

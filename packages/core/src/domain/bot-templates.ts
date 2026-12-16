@@ -142,7 +142,7 @@ export class BotTemplateService {
   async #requireActiveBot(botId: string): Promise<Bot> {
     const bot = await this.deps.bots.getOrThrow(botId);
     if (bot.status !== 'active') {
-      throw new AppError('CONVERSATION_READ_ONLY', `Bot ${botId} has been deleted`);
+      throw new AppError('CONVERSATION_READ_ONLY', `员工 ${botId} 已删除`);
     }
     return bot;
   }

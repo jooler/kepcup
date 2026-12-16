@@ -27,7 +27,7 @@ import {
 import { rawMain } from '../support/raw-db.js';
 
 /**
- * 跨 Bot 委派 A→B（D71 v2 / D113，docs/design/27 §3）：异步工具、免打扰排队、
+ * 跨员工委派 A→B（D71 v2 / D113，docs/design/27 §3）：异步工具、免打扰排队、
  * 交换会话（bot_direct）里 A 的任务消息与 B 的回复、双侧药丸卡（B 私聊没有任何
  * 代发用户消息、A 私聊没有结果卡）、执行归属映射（B 的任务落 B 私聊）、internal
  * follow-up（A 向用户转述）、取消、删除级联、重启恢复。全程 mock LLM。
@@ -343,7 +343,7 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     const cancelled = await waitDelegation(stack, (d) => d.status === 'cancelled');
     expect(cancelled.errorText).toBe('对话已删除');
 
-    // 再来一次，这次删 Bot。
+    // 再来一次，这次删员工。
     const c = await makeBot(core, '小丙');
     llm.script('mock-main', [
       step()
@@ -356,7 +356,7 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     const second = await waitDelegation(stack, (d) => d.toBotId === c.id && d.status === 'working');
     await core.rpc.call('bots.delete', { id: c.id });
     const gone = await waitDelegation(stack, (d) => d.id === second.id && d.status === 'cancelled');
-    expect(gone.errorText).toBe('Bot 已删除');
+    expect(gone.errorText).toBe('员工已删除');
   }, 40_000);
 
   it('B 在免打扰时段：委派排队并登记 delegation_delivery 任务，到点后投递（B 私聊落药丸）', async () => {

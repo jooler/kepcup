@@ -123,7 +123,7 @@ export function describePermission(token: string): string {
   const rest = token.slice(colon + 1);
   switch (prefix) {
     case 'skill':
-      return `新增技能 ${rest}（对所有 Bot 可见）`;
+      return `新增技能 ${rest}（对所有员工可见）`;
     case 'connector':
       return `新增连接应用 ${rest}`;
     case 'host':

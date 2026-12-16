@@ -1615,7 +1615,7 @@ function successText(input: {
   }
   if (result.cardMessageId === null) {
     lines.push(
-      '组件已保存，但卡片消息发送失败，用户暂时看不到它；请如实告诉用户，之后可用 widget_publish（Bot 级组件）或再次 widget_craft 发新卡。',
+      '组件已保存，但卡片消息发送失败，用户暂时看不到它；请如实告诉用户，之后可用 widget_publish（员工级组件）或再次 widget_craft 发新卡。',
     );
   } else {
     lines.push(

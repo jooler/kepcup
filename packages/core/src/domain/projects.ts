@@ -117,7 +117,7 @@ export class ProjectsService {
     for (const botId of unique) {
       const bot = await this.deps.bots.get(botId);
       if (!bot || bot.status !== 'active') {
-        throw new AppError('NOT_FOUND', `Bot ${botId} 不存在或已删除`);
+        throw new AppError('NOT_FOUND', `员工 ${botId} 不存在或已删除`);
       }
       if (bot.systemRole === 'butler') {
         throw new AppError('INVALID_INPUT', '管家不能加入项目组');
@@ -180,13 +180,13 @@ export class ProjectsService {
     const conversation = await this.#requireProject(conversationId);
     const bot = await this.deps.bots.get(botId);
     if (!bot || bot.status !== 'active') {
-      throw new AppError('NOT_FOUND', `Bot ${botId} 不存在或已删除`);
+      throw new AppError('NOT_FOUND', `员工 ${botId} 不存在或已删除`);
     }
     if (bot.systemRole === 'butler') {
       throw new AppError('INVALID_INPUT', '管家不能加入项目组');
     }
     if (!(await this.deps.conversations.memberBotIds(conversationId)).includes(botId)) {
-      throw new AppError('NOT_FOUND', '该 Bot 不是项目成员');
+      throw new AppError('NOT_FOUND', '该员工不是项目成员');
     }
     if (conversation.leadBotId === botId) return conversation;
 
@@ -240,7 +240,7 @@ export class ProjectsService {
           if (existing.has(botId)) continue;
           const bot = await this.deps.bots.get(botId, tx);
           if (!bot || bot.status !== 'active') {
-            throw new AppError('NOT_FOUND', `Bot ${botId} 不存在或已删除`);
+            throw new AppError('NOT_FOUND', `员工 ${botId} 不存在或已删除`);
           }
           if (bot.systemRole === 'butler') {
             throw new AppError('INVALID_INPUT', '管家不能加入项目组');
@@ -279,7 +279,7 @@ export class ProjectsService {
   async removeMember(conversationId: string, botId: string): Promise<void> {
     const conversation = await this.#requireProject(conversationId);
     if (!(await this.deps.conversations.memberBotIds(conversationId)).includes(botId)) {
-      throw new AppError('NOT_FOUND', '该 Bot 不是项目成员');
+      throw new AppError('NOT_FOUND', '该员工不是项目成员');
     }
     if (conversation.leadBotId === botId) {
       throw new AppError('PROJECT_LEAD_REQUIRED', '请先更换项目负责人');

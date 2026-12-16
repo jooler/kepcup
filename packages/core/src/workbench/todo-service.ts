@@ -55,9 +55,9 @@ const STATUS_LABEL: Record<TodoStatus, string> = {
 };
 
 /** Blocked reasons shown on a todo that fell back to draft (docs/design/39-workbench.md §2.1). */
-export const BLOCKED_BOT_DELETED = '执行者 Bot 已删除';
-export const BLOCKED_LEAD_DELETED = '负责 Bot 已删除';
-export const BLOCKED_LEAD_LEFT = '负责 Bot 已移出项目组';
+export const BLOCKED_BOT_DELETED = '执行者员工已删除';
+export const BLOCKED_LEAD_DELETED = '负责员工已删除';
+export const BLOCKED_LEAD_LEFT = '负责员工已移出项目组';
 export const BLOCKED_PROJECT_GONE = '项目组已解散';
 export const BLOCKED_SCHEDULE_CANCELLED = '排期已取消';
 export const BLOCKED_CONVERSATION_DELETED = '对话已删除，排期已取消';
@@ -67,7 +67,7 @@ export const BLOCKED_RUN_CANCELLED = '执行已被取消';
 export const BLOCKED_RUN_FAILED_PREFIX = '执行失败：';
 export const BLOCKED_DISPATCH_FAILED_PREFIX = '派发失败：';
 /** The executor is still in its setup interview: the dispatch waits behind the delivery gate. */
-export const BLOCKED_HELD = '该 Bot 正在设置中，完成设置后才会处理';
+export const BLOCKED_HELD = '该员工正在设置中，完成设置后才会处理';
 
 /** A todo run that did not deliver because its executor's turn failed / was cancelled. */
 export type TodoRunFailure = { kind: 'failed'; error: string | null } | { kind: 'cancelled' };
@@ -1634,7 +1634,7 @@ export class TodoService implements WorkbenchDispatchPort {
     if (assignee.kind === 'bot') {
       const bot = await this.#deps.bots.get(assignee.botId);
       if (bot === null || bot.status !== 'active') {
-        throw new AppError('NOT_FOUND', 'Bot 不存在或已删除');
+        throw new AppError('NOT_FOUND', '员工不存在或已删除');
       }
       return;
     }
@@ -1643,21 +1643,21 @@ export class TodoService implements WorkbenchDispatchPort {
     );
     if (conversation === null) throw new AppError('NOT_FOUND', '项目组不存在或已删除');
     if (conversation.type !== 'project')
-      throw new AppError('INVALID_INPUT', '只能派给项目组或 Bot');
+      throw new AppError('INVALID_INPUT', '只能派给项目组或员工');
     if (conversation.readOnly) {
       throw new AppError('CONVERSATION_READ_ONLY', '该项目组已只读，不能派发');
     }
     if (assignee.leadBotId !== null) {
       const lead = await this.#deps.bots.get(assignee.leadBotId);
       if (lead === null || lead.status !== 'active') {
-        throw new AppError('NOT_FOUND', '负责 Bot 不存在或已删除');
+        throw new AppError('NOT_FOUND', '负责员工不存在或已删除');
       }
       if (
         !(await this.#deps.conversations.memberBotIds(assignee.projectId)).includes(
           assignee.leadBotId,
         )
       ) {
-        throw new AppError('INVALID_INPUT', '负责 Bot 不在该项目组中');
+        throw new AppError('INVALID_INPUT', '负责员工不在该项目组中');
       }
       if (
         todoId !== undefined &&
@@ -1682,7 +1682,7 @@ export class TodoService implements WorkbenchDispatchPort {
           null);
     if (executorBotId !== null && !(await this.#deps.dispatcher.hasTurnModel(executorBotId))) {
       warnings.push(
-        '该 Bot 未配置模型，派发后无法执行：请先在设置里选择默认主模型或在 Bot 配置中指定。',
+        '该员工未配置模型，派发后无法执行：请先在设置里选择默认主模型或在员工配置中指定。',
       );
     }
     const schedule = await this.#activeSchedule(todo.id);

@@ -100,8 +100,7 @@ export function quietHoursEndAt(nowMs: number, window: QuietHoursWindow, timeZon
 export type GuardReason = 'proactive-disabled' | 'quiet-hours' | 'daily-cap';
 
 export type GuardVerdict =
-  | { kind: 'allow' }
-  | { kind: 'defer'; reason: GuardReason; retryAt: number };
+  { kind: 'allow' } | { kind: 'defer'; reason: GuardReason; retryAt: number };
 
 /**
  * Whether a proactive trigger may fire right now. Event triggers are exempt
@@ -136,7 +135,7 @@ export function evaluateGuard(input: {
 export function guardReasonText(reason: GuardReason): string {
   switch (reason) {
     case 'proactive-disabled':
-      return '该 Bot 已关闭主动消息';
+      return '该员工已关闭主动消息';
     case 'quiet-hours':
       return '免打扰时段';
     case 'daily-cap':

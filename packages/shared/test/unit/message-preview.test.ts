@@ -70,7 +70,7 @@ describe('cardPreviewText（左栏卡片预览）', () => {
 
   it('审批类卡片按 cardType 给标题；未知卡片也有兜底', () => {
     expect(cardPreviewText({ cardType: 'environment' })).toBe('📦 环境安装请求');
-    expect(cardPreviewText({ cardType: 'bot_handover' })).toBe('🤝 Bot 移交');
+    expect(cardPreviewText({ cardType: 'bot_handover' })).toBe('🤝 员工移交');
     expect(cardPreviewText({ cardType: 'something_new' })).toBe('🗂️ 卡片');
   });
 
@@ -87,9 +87,9 @@ describe('cardPreviewText（左栏卡片预览）', () => {
     // 缺 text / 缺 data / 空 title 时仍有兜底标题。
     expect(cardPreviewText({ cardType: 'resolution' })).toBe('📝 决议卡');
     expect(cardPreviewText({ cardType: 'resolution', hostCard: {} })).toBe('📝 决议卡');
-    expect(
-      cardPreviewText({ cardType: 'resolution', hostCard: { data: { title: '   ' } } }),
-    ).toBe('📝 决议卡');
+    expect(cardPreviewText({ cardType: 'resolution', hostCard: { data: { title: '   ' } } })).toBe(
+      '📝 决议卡',
+    );
   });
 });
 

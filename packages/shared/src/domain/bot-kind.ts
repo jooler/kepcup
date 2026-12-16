@@ -36,7 +36,7 @@ export const BOT_KIND_PRESETS = [
   { id: 'design', label: '设计与创意', labelEn: 'Design & creative' },
   { id: 'operations', label: '运营与行政', labelEn: 'Operations & admin' },
   { id: 'life', label: '生活与个人事务', labelEn: 'Life & personal' },
-  { id: 'general', label: '通用助手', labelEn: 'General assistant' },
+  { id: 'general', label: '通用员工', labelEn: 'General employee' },
 ] as const satisfies readonly BotKindPreset[];
 
 export type BotKindPresetId = (typeof BOT_KIND_PRESETS)[number]['id'];

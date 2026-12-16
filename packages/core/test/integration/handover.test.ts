@@ -30,7 +30,7 @@ import type { MailAccountRecord } from '../../src/mail/store.js';
 import { rawMain } from '../support/raw-db.js';
 
 /**
- * D88 Bot 资产移交 P0（docs/design/37，todo/bot-handover.md §3.7）：管家盘点 →
+ * D88 员工资产移交 P0（docs/design/37，todo/bot-handover.md §3.7）：管家盘点 →
  * propose_handover 出一张移交卡（非阻塞、无人值守不自动批、可勾选）→ 确认后宿主按清单
  * 确定性执行（新建目标、邮箱先绑 B 再解 A 并改投排队提醒、连接应用共享、定时任务重建
  * 与原卡标记、职责改写、两侧交接说明）→ internal follow-up 通知管家。全程 mock LLM。
@@ -158,12 +158,12 @@ function toolNames(request: { body: Record<string, unknown> }): string[] {
 }
 
 describe('bot asset handover (D88 P0)', () => {
-  it('触发事件：管家把邮箱交给新建的 Bot——一张卡确认后 M 只绑新 Bot，两侧留痕，管家收到结果，新信只提醒新 Bot', async () => {
+  it('触发事件：管家把邮箱交给新建的员工——一张卡确认后 M 只绑新员工，两侧留痕，管家收到结果，新信只提醒新员工', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const { butler, conversationId } = await ensureButler(stack);
     await seedMailAccount(stack, 'mal_work', 'work@example.com', [butler.id]);
-    // 管家名下一条还在排队的提醒（免打扰停放）：移交时要改投新 Bot。
+    // 管家名下一条还在排队的提醒（免打扰停放）：移交时要改投新员工。
     const domain = core.services.domain!;
     const butlerDirect = conversationId;
     await domain.jobs.enqueue({
@@ -198,7 +198,7 @@ describe('bot asset handover (D88 P0)', () => {
               bio: '专门处理邮件',
               expertise: '邮件',
               responsibilities: '负责 work@example.com 的收发与整理',
-              reason: '用户想要一个专门管邮件的 Bot',
+              reason: '用户想要一个专门管邮件的员工',
             },
           },
           items: [{ key: 'mail:mal_work' }],
@@ -206,7 +206,7 @@ describe('bot asset handover (D88 P0)', () => {
           note: '新建邮件助理并把邮箱交给它',
         }),
     ]);
-    await sendBatch(core, conversationId, ['新建一个 Bot 专门管邮件，把你负责的邮箱交给它']);
+    await sendBatch(core, conversationId, ['新建一个员工专门管邮件，把你负责的邮箱交给它']);
     const approval = await pendingHandover(stack, conversationId);
     await waitForRun(core, conversationId, 'completed');
 
@@ -240,14 +240,14 @@ describe('bot asset handover (D88 P0)', () => {
     expect(helper).toBeDefined();
     expect(view.toBotId).toBe(helper.id);
     expect(helper.profile.role.responsibilities).toBe('负责 work@example.com 的收发与整理');
-    // 新 Bot 继承管家当下的模型设置。
+    // 新员工继承管家当下的模型设置。
     expect(helper.profile.runtime.model).toBe(butler.profile.runtime.model);
-    // M 只绑新 Bot；管家的 <mail_accounts> 段消失。
+    // M 只绑新员工；管家的 <mail_accounts> 段消失。
     expect(await boundBots(stack, 'mal_work')).toEqual([helper.id]);
     expect(await mailOf(stack).contextSection(butler.id)).toBe('');
     expect(await mailOf(stack).contextSection(helper.id)).toContain('work@example.com');
 
-    // 排队中的提醒改投新 Bot，旧作业取消。
+    // 排队中的提醒改投新员工，旧作业取消。
     const jobs = rawMain(core.services)
       .prepare(
         "select bot_id, status, dedupe_key from jobs where type = 'mail_alert' order by created_at",
@@ -304,7 +304,7 @@ describe('bot asset handover (D88 P0)', () => {
     // 邮箱段的内容（而不是标签名：邮件提示词规则里的固定文字会提到 <mail_accounts>）。
     expect(lastButlerRequest).not.toContain('这些邮箱已交给你代为处理');
 
-    // 新信只给新 Bot 入队 mail_alert。
+    // 新信只给新员工入队 mail_alert。
     llm.script('mock-main', [step().replyText('收到新邮件。')]);
     await mailOf(stack).ingest('mal_work', [
       {
@@ -536,7 +536,7 @@ describe('bot asset handover (D88 P0)', () => {
         handover_note: '交给你。',
       }),
     ]);
-    await sendBatch(core, conversationId, ['新建一个 Bot 接手阿尔法的邮箱']);
+    await sendBatch(core, conversationId, ['新建一个员工接手阿尔法的邮箱']);
     const approval = await pendingHandover(stack, conversationId);
     await waitForRun(core, conversationId, 'completed');
     await core.rpc.call('bots.delete', { id: alpha.id });
@@ -550,7 +550,7 @@ describe('bot asset handover (D88 P0)', () => {
     );
   }, 40_000);
 
-  it('审查 #9a / #9d：新 Bot 建好后崩溃——恢复补建缺的例行事项（不重复），丢失的结果通知补发一次', async () => {
+  it('审查 #9a / #9d：新员工建好后崩溃——恢复补建缺的例行事项（不重复），丢失的结果通知补发一次', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const { butler, conversationId } = await ensureButler(stack);
@@ -581,7 +581,7 @@ describe('bot asset handover (D88 P0)', () => {
     await waitForRun(core, conversationId, 'completed');
     const handoverId = botHandoverPayloadSchema.parse(approval.payload).handoverId;
 
-    // 模拟「新 Bot 行已提交（含 to_bot_id 回填）、早报已建，然后崩溃」。
+    // 模拟「新员工行已提交（含 to_bot_id 回填）、早报已建，然后崩溃」。
     const db = rawMain(core.services);
     db.prepare("update approvals set status = 'approved', decided_at = ? where id = ?").run(
       Date.now(),
@@ -706,7 +706,7 @@ describe('bot asset handover (D88 P0)', () => {
     expect(empty.approval.status).toBe('denied');
   }, 40_000);
 
-  it('编造的 key 被退回；同一对话已有待定卡时不能叠加；普通 Bot 的对话轮也有移交工具（P1，没有 new_bot）', async () => {
+  it('编造的 key 被退回；同一对话已有待定卡时不能叠加；普通员工的对话轮也有移交工具（P1，没有 new_bot）', async () => {
     const stack = await start();
     const { core, llm } = stack;
     const { conversationId } = await ensureButler(stack);
@@ -762,7 +762,7 @@ describe('bot asset handover (D88 P0)', () => {
     expect(stacked).toContain('已有一张移交卡或提议卡在等用户确认');
     expect(stacked).toContain('已有一张提议卡在等用户确认');
 
-    // 普通 Bot（P1）：对话轮也有移交工具，但目标只能是已有 Bot（参数里没有 new_bot），
+    // 普通员工（P1）：对话轮也有移交工具，但目标只能是已有员工（参数里没有 new_bot），
     // 平台规则里有一句「交出自己的东西用 propose_handover」。
     const plain = await openDirect(core, alpha.id);
     llm.script('mock-main', [step().replyText('好的。')]);
@@ -784,7 +784,7 @@ describe('bot asset handover (D88 P0)', () => {
     };
     expect(Object.keys(toSchema.properties)).toEqual(['bot_id']);
     expect(JSON.stringify(plainRequest.body.messages)).toContain(
-      '你只能交出自己的东西、交给通讯录里已有的 Bot',
+      '你只能交出自己的东西、交给通讯录里已有的员工',
     );
   }, 40_000);
 
@@ -920,7 +920,7 @@ describe('bot asset handover (D88 P0)', () => {
     const stack = await start();
     const { core, llm } = stack;
     const { conversationId } = await ensureButler(stack);
-    // 与 Bot 详情模型下拉同源：只有存了 Key 的厂商的模型才可选。
+    // 与员工详情模型下拉同源：只有存了 Key 的厂商的模型才可选。
     expect(await core.services.handover!.modelOptions()).toEqual([]);
     await core.rpc.call('providers.setKey', { provider: 'custom:mock', key: 'sk-test' });
     const options = await core.services.handover!.modelOptions();
@@ -950,7 +950,7 @@ describe('bot asset handover (D88 P0)', () => {
           },
         }),
     ]);
-    await sendBatch(core, conversationId, ['建一个用某模型的 Bot']);
+    await sendBatch(core, conversationId, ['建一个用某模型的员工']);
     const approval = await waitFor(
       async () =>
         (await core.services.domain!.approvals.list(conversationId)).find(
@@ -985,7 +985,7 @@ describe('bot asset handover (D88 P0)', () => {
         },
       }),
     ]);
-    await sendBatch(core, conversationId, ['建一个用某模型的 Bot']);
+    await sendBatch(core, conversationId, ['建一个用某模型的员工']);
     const approval = await waitFor(
       async () =>
         (await core.services.domain!.approvals.list(conversationId)).find(

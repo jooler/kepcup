@@ -238,7 +238,7 @@ export function buildSpeechTools(input: {
     name: 'generate_video',
     // D124 P3：同 generate_speech——条目清单注入，空清单不追加。
     description: appendEntryHint(
-      '根据文字描述生成一段短视频（文生视频，异步任务，通常需要几十秒到几分钟；由能力模型插件条目提供，应用内置引擎已移除）。用户要真实视频文件时必须调用本工具产出，不要只给分镜脚本；视频保存后会自动作为消息附件发给用户，无需再调 send_message。可用 output_dir 指定保存目录（相对本次任务 cwd：workdir / home / workspace）；不指定时，执行型插件生成的视频保存到该插件的私有产物目录，数据型条目保存到 workspace（对话临时区）的 .generated/。当前 Bot 未绑定视频生成条目（或条目缺凭据）时本工具会返回「需要设置」，由系统引导用户完成配置并自动继续。',
+      '根据文字描述生成一段短视频（文生视频，异步任务，通常需要几十秒到几分钟；由能力模型插件条目提供，应用内置引擎已移除）。用户要真实视频文件时必须调用本工具产出，不要只给分镜脚本；视频保存后会自动作为消息附件发给用户，无需再调 send_message。可用 output_dir 指定保存目录（相对本次任务 cwd：workdir / home / workspace）；不指定时，执行型插件生成的视频保存到该插件的私有产物目录，数据型条目保存到 workspace（对话临时区）的 .generated/。当前员工未绑定视频生成条目（或条目缺凭据）时本工具会返回「需要设置」，由系统引导用户完成配置并自动继续。',
       ENTRY_CAPABILITY_LABELS.video,
       input.entryHints?.video,
     ),

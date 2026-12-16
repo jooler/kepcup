@@ -139,7 +139,7 @@ export class EpisodesService {
     if (identity.botId === null || identity.conversationId === null) return '';
     const conversation = await this.deps.conversations.get(identity.conversationId);
     if (!conversation || conversation.type !== 'project') {
-      return '（仅项目组中可以 @ 其他 Bot，本次 @ 未触发任何人）';
+      return '（仅项目组中可以 @ 其他员工，本次 @ 未触发任何人）';
     }
     const members = new Set(await this.deps.conversations.memberBotIds(conversation.id));
     const valid: string[] = [];
@@ -291,7 +291,7 @@ export class EpisodesService {
     const row = await this.#row(outcome.episodeId);
     if (row !== null) this.deps.publishEpisode(rowToEpisode(row));
     const note = skipped.length > 0 ? `（未触发：${skipped.join('、')} 不是项目成员）` : '';
-    return `（已通知 ${valid.length} 个 Bot，协作第 ${outcome.newHops} 次）${note}`;
+    return `（已通知 ${valid.length} 个员工，协作第 ${outcome.newHops} 次）${note}`;
   }
 
   async get(id: string): Promise<Episode | null> {
@@ -351,7 +351,7 @@ export class EpisodesService {
       await this.deps.appendSystemEvent({
         conversationId: row.conversation_id,
         event: 'episode_stopped',
-        text: '用户已停止本次协作（不再继续 Bot 之间的往返）',
+        text: '用户已停止本次协作（不再继续员工之间的往返）',
         internal: true,
       });
     }

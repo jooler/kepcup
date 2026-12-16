@@ -354,14 +354,14 @@ export class SettingsCatalogHost {
       if (!ctx.isButler) {
         return {
           ok: false,
-          content: '只能查看你自己的配置；别的 Bot 的配置请交给管家或用户。',
+          content: '只能查看你自己的配置；别的员工的配置请交给管家或用户。',
           errorCode: 'INVALID_INPUT',
         };
       }
       if (target.botId === null || (await this.#deps.bots.get(target.botId)) === null) {
         return {
           ok: false,
-          content: `没有 Bot「${clip(target.botId ?? '', 40)}」`,
+          content: `没有员工「${clip(target.botId ?? '', 40)}」`,
           errorCode: 'NOT_FOUND',
         };
       }
@@ -1121,7 +1121,7 @@ export class SettingsCatalogHost {
         ? await this.#deps.conversations.get((target.conversationId ?? conversationId)!)
         : null;
     if (item.scope === 'bot' && target.botId === undefined) {
-      throw new AppError('INVALID_INPUT', `「${item.title}」需要指定 Bot（target.botId）`);
+      throw new AppError('INVALID_INPUT', `「${item.title}」需要指定员工（target.botId）`);
     }
     return {
       botId: target.botId ?? null,

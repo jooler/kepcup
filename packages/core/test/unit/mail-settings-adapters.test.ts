@@ -11,8 +11,8 @@ import { buildItemAdapters } from '../../src/settings/contributions/index.js';
 import type { AdapterDeps } from '../../src/settings/adapters.js';
 
 /**
- * 邮件组的两个设置条目（`mail.plugin` / `mail.mailbox`）：Bot 用 settings_search 能找到，
- * settings_read 能看到插件 / 邮箱与可绑定的 Bot，settings_change 的 values 由适配器校验。
+ * 邮件组的两个设置条目（`mail.plugin` / `mail.mailbox`）：员工用 settings_search 能找到，
+ * settings_read 能看到插件 / 邮箱与可绑定的员工，settings_change 的 values 由适配器校验。
  */
 
 function item(id: string) {
@@ -41,7 +41,7 @@ function mailPlugin(overrides: Partial<PluginSummary> = {}): PluginSummary {
     iconDataUri: null,
     version: '1.0.0',
     description: '',
-    usage: '启用后添加邮箱账号并勾选绑定到 Bot。',
+    usage: '启用后添加邮箱账号并勾选绑定到员工。',
     author: null,
     origin: 'marketplace',
     tier: 'verified',
@@ -140,7 +140,7 @@ describe('mail.plugin adapter', () => {
     const snapshot = await adapter.read(item('mail.plugin'), target);
     expect(snapshot.status).toBe('configured');
     expect(snapshot.values).toEqual({ plugin: 'app.kepcup/mail-qq', enabled: false });
-    expect(snapshot.summary).toContain('还没有交给这个 Bot');
+    expect(snapshot.summary).toContain('还没有交给这个员工');
   });
 
   it('given to this Bot → enabled; a globally disabled plugin is partial', async () => {
@@ -231,7 +231,7 @@ describe('mail.mailbox adapter', () => {
         { account: 'mal_1', bots: ['ghost'] },
         target,
       ),
-    ).toEqual({ ok: false, message: '没有这个 Bot：ghost' });
+    ).toEqual({ ok: false, message: '没有这个员工：ghost' });
   });
 
   it('accepts a comma separated Bot list from the model', async () => {

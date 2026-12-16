@@ -390,7 +390,10 @@ function oneLine(text: string): string {
  * `preview: true` 保留 `__kepcupMockBridge` 缝（S2 预览专用，55 §11）；生产版剥掉——
  * 组件运行期不能改道桥调用（P3 审查修复：正式打开路径永不触发 mock）。
  */
-export function buildMicroAppShim(theme: 'light' | 'dark' = 'light', options: { preview?: boolean } = {}): string {
+export function buildMicroAppShim(
+  theme: 'light' | 'dark' = 'light',
+  options: { preview?: boolean } = {},
+): string {
   const literal = theme === 'dark' ? "'dark'" : "'light'";
   if (SHIM_TEMPLATE.includes('//')) {
     throw new Error('micro-app shim source must not contain // comments');
@@ -428,7 +431,9 @@ const SDK_MD_MAX_BYTES = 4 * 1024;
 const textEncoder = /* @__PURE__ */ new TextEncoder();
 
 /** 入口 sdk.md：能力清单 + 每条 API 一行签名 + 最常见 3 个错误 + references 指针。 */
-export function buildMicroAppSdkMd(phase: MicroAppCapabilityPhase = MICRO_APP_RUNTIME_PHASE): string {
+export function buildMicroAppSdkMd(
+  phase: MicroAppCapabilityPhase = MICRO_APP_RUNTIME_PHASE,
+): string {
   const lines: string[] = [];
   lines.push('# KepCup 微应用 SDK（入口）');
   lines.push('');
@@ -436,11 +441,17 @@ export function buildMicroAppSdkMd(phase: MicroAppCapabilityPhase = MICRO_APP_RU
     '**信任边界**：平台保证——沙箱 iframe（无 Node / 文件 / 宿主 API）、能力按版本校验、原始音频不出宿主。产品策略（非平台保证）：预算超限拒付、缺配置不可用、降级要自己写。别写「靠平台兜底」的代码。',
   );
   lines.push('');
-  lines.push(`\`micro-app.json\` 的 spec 取 \`${MICRO_APP_SPEC_VERSION}\`；能力是闭合枚举，未声明的调用被拒（\`MICRO_APP_CAPABILITY_NOT_DECLARED\`）。调用任何能力前先 \`await kepcup.app.ready()\` 看 capabilities / grants，按返回值降级，别靠错误码试探。`);
+  lines.push(
+    `\`micro-app.json\` 的 spec 取 \`${MICRO_APP_SPEC_VERSION}\`；能力是闭合枚举，未声明的调用被拒（\`MICRO_APP_CAPABILITY_NOT_DECLARED\`）。调用任何能力前先 \`await kepcup.app.ready()\` 看 capabilities / grants，按返回值降级，别靠错误码试探。`,
+  );
   lines.push('');
   lines.push('## 能力与 API（一行签名）');
   for (const cap of MICRO_APP_CAPABILITIES) {
-    if (!MICRO_APP_IMPLEMENTED_CAPABILITIES.includes(cap.id) && PHASE_ORDER[cap.phase] > PHASE_ORDER[phase]) continue;
+    if (
+      !MICRO_APP_IMPLEMENTED_CAPABILITIES.includes(cap.id) &&
+      PHASE_ORDER[cap.phase] > PHASE_ORDER[phase]
+    )
+      continue;
     lines.push(`- \`${cap.id}\`（${cap.title}）`);
     for (const method of MICRO_APP_API_METHODS) {
       if (method.capability !== cap.id) continue;
@@ -450,7 +461,8 @@ export function buildMicroAppSdkMd(phase: MicroAppCapabilityPhase = MICRO_APP_RU
   }
   lines.push('- 平台面（无需声明）');
   for (const method of MICRO_APP_API_METHODS) {
-    if (method.capability !== 'platform' || PHASE_ORDER[method.since] > PHASE_ORDER[phase]) continue;
+    if (method.capability !== 'platform' || PHASE_ORDER[method.since] > PHASE_ORDER[phase])
+      continue;
     lines.push(`  - \`${method.signature}\``);
   }
   lines.push('');
@@ -510,11 +522,15 @@ const TS_TYPE_OF = (method: string): string => {
 /** `kepcup-micro-app.d.ts`：从 API 索引生成（含 JSDoc：签名 / 参数 / 返回 / since）。 */
 export function buildMicroAppDts(phase: MicroAppCapabilityPhase = MICRO_APP_RUNTIME_PHASE): string {
   const lines: string[] = [];
-  lines.push(`/** KepCup 微应用 SDK 类型（由 micro-app-sdk/spec.ts 生成；spec ${MICRO_APP_SPEC_VERSION}）。 */`);
+  lines.push(
+    `/** KepCup 微应用 SDK 类型（由 micro-app-sdk/spec.ts 生成；spec ${MICRO_APP_SPEC_VERSION}）。 */`,
+  );
   lines.push('');
   lines.push('export interface AppReadyInfo {');
   lines.push('  capabilities: string[];');
-  lines.push("  grants: { mic: 'granted' | 'denied' | 'unavailable'; net: { mode: 'open' | 'allowlist' | 'none'; domains: string[] } };");
+  lines.push(
+    "  grants: { mic: 'granted' | 'denied' | 'unavailable'; net: { mode: 'open' | 'allowlist' | 'none'; domains: string[] } };",
+  );
   lines.push("  theme: 'light' | 'dark';");
   lines.push("  displayMode: 'inline' | 'immersive';");
   lines.push('  viewport: { width: number; height: number };');
@@ -526,7 +542,9 @@ export function buildMicroAppDts(phase: MicroAppCapabilityPhase = MICRO_APP_RUNT
   for (const method of MICRO_APP_API_METHODS) {
     if (PHASE_ORDER[method.since] > PHASE_ORDER[phase] || emitted.has(method.method)) continue;
     emitted.add(method.method);
-    lines.push(`  /** ${method.signature} — 参数：${method.params}；返回：${method.returns}（${method.since} 起${method.deprecated ? '，已废弃' : ''}）。 */`);
+    lines.push(
+      `  /** ${method.signature} — 参数：${method.params}；返回：${method.returns}（${method.since} 起${method.deprecated ? '，已废弃' : ''}）。 */`,
+    );
     lines.push(`  ${TS_TYPE_OF(method.method)}`);
   }
   lines.push('}');
@@ -544,7 +562,11 @@ export interface MicroAppPreviewMockSpec {
 
 export function microAppPreviewMockSpec(): readonly MicroAppPreviewMockSpec[] {
   return [
-    { method: 'app.ready', behavior: 'scripted', note: '返回清单声明的能力与 grants（mic=unavailable，net 按清单档位）' },
+    {
+      method: 'app.ready',
+      behavior: 'scripted',
+      note: '返回清单声明的能力与 grants（mic=unavailable，net 按清单档位）',
+    },
     { method: 'storage.get', behavior: 'in-memory-kv', note: '内存 KV（fixtures.storage 初值）' },
     { method: 'storage.set', behavior: 'in-memory-kv', note: '' },
     { method: 'storage.delete', behavior: 'in-memory-kv', note: '' },
@@ -604,7 +626,10 @@ export function buildMicroAppPreviewMock(input: MicroAppPreviewMockInput): strin
   };
   // 审查修复 P1-3：嵌入 <script> 的 JSON 必须转义 `<`（fixtures 里的 `</script>` 会截断
   // mock 桥并注入标签）；U+2028/2029 同理（JS 字符串字面量外的行终止符）。
-  const literal = JSON.stringify(payload).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  const literal = JSON.stringify(payload)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
   const hostSource = JSON.stringify(MOCK_HOST_SOURCE);
   const script = `<script>(function () {
   var cfg = ${literal};
@@ -808,7 +833,8 @@ export function buildMicroAppApiInspect(method: string): string {
       [...microAppImplementedApiMethods()].join('\n'),
     ].join('\n');
   }
-  const cap = entry.capability === 'platform' ? '（平台面，无需声明）' : `（能力 ${entry.capability}）`;
+  const cap =
+    entry.capability === 'platform' ? '（平台面，无需声明）' : `（能力 ${entry.capability}）`;
   const lines = [entry.signature, cap];
   if (entry.params !== '') lines.push(`参数：${entry.params}`);
   if (entry.returns !== '') lines.push(`返回：${entry.returns}`);
@@ -821,7 +847,9 @@ export function buildMicroAppApiInspect(method: string): string {
 
 /** 每篇 references 的正文（与 spec 同源组装：限额常量、错误 hint 直接引用）。 */
 export function buildMicroAppSdkReferenceBodies(): Readonly<Record<string, string>> {
-  const caps = MICRO_APP_CAPABILITIES.map((cap) => `- \`${cap.id}\`（${cap.title}）：${cap.limits}`).join('\n');
+  const caps = MICRO_APP_CAPABILITIES.map(
+    (cap) => `- \`${cap.id}\`（${cap.title}）：${cap.limits}`,
+  ).join('\n');
   const bodies: Record<string, string> = {
     'references/manifest.md': [
       '# micro-app.json 清单',
@@ -857,8 +885,8 @@ export function buildMicroAppSdkReferenceBodies(): Readonly<Record<string, strin
       '',
       '- `kepcup.ai.chat({ messages, stream?, signal? })`：一次性对话；返回 `{ text }`，`stream: true` 返回 AsyncIterable<{delta}>。',
       '- `kepcup.ai.session({ id?, system?, maxTurns? })`：多轮会话 → `{ send, history, reset }`；上下文不进主对话。',
-      '- 并发 1：同一实例已有调用在途得 `MICRO_APP_AI_BUSY`；预算（会话 / 每微应用每日 / 每 Bot 每日）超限得 `MICRO_APP_AI_QUOTA`。',
-      '- 你不能指定模型厂商或型号；用量计入编写本微应用的 Bot。失败时显示可读错误并保留进度（`MICRO_APP_AI_UNAVAILABLE`）。',
+      '- 并发 1：同一实例已有调用在途得 `MICRO_APP_AI_BUSY`；预算（会话 / 每微应用每日 / 每位员工每日）超限得 `MICRO_APP_AI_QUOTA`。',
+      '- 你不能指定模型厂商或型号；用量计入编写本微应用的员工。失败时显示可读错误并保留进度（`MICRO_APP_AI_UNAVAILABLE`）。',
     ].join('\n'),
     'references/media.md': [
       '# media.listen / media.speak（语音）',
@@ -871,7 +899,7 @@ export function buildMicroAppSdkReferenceBodies(): Readonly<Record<string, strin
     'references/lifecycle.md': [
       '# 生命周期',
       '',
-      '- `kepcup.app.on(\'pause\' | \'resume\' | \'capability.revoked\' | \'theme\' | \'display-mode\' | \'bridge-reset\', cb)`：窗口隐藏 / 恢复 / 能力撤销。',
+      "- `kepcup.app.on('pause' | 'resume' | 'capability.revoked' | 'theme' | 'display-mode' | 'bridge-reset', cb)`：窗口隐藏 / 恢复 / 能力撤销。",
       '- 会话恢复：pause 时把进度写到 `kepcup.storage`（键名建议 `session:` 前缀），重开时读回——宿主不代存 DOM。',
       '- 升级不热替换：运行中的实例钉住当前版本，`next_version` 下次打开生效。',
       '- 心跳无响应（`MICRO_APP_UNRESPONSIVE`）由宿主判定：不要写死循环阻塞主线程。',

@@ -354,12 +354,12 @@ export function sshCommandFence(
 /** 用户 / 模型可见的拒绝文案（不含密钥、不含完整命令）。 */
 export function sshFenceDeniedMessage(verdict: { program: string; reason: string }): string {
   if (verdict.program === 'path') {
-    return 'SSH 运维围栏：Bot 不能通过命令访问 ~/.ssh（SSH 密钥目录）。连接主机请使用 ssh_exec 工具（经宿主连接已授权主机）。';
+    return 'SSH 运维围栏：员工不能通过命令访问 ~/.ssh（SSH 密钥目录）。连接主机请使用 ssh_exec 工具（经宿主连接已授权主机）。';
   }
   if (verdict.program === 'git') {
-    return `SSH 运维围栏：Bot 不能通过 git 使用 SSH 传输（${verdict.reason}）。远程执行请使用 ssh_exec 工具（经宿主连接已授权主机）。`;
+    return `SSH 运维围栏：员工不能通过 git 使用 SSH 传输（${verdict.reason}）。远程执行请使用 ssh_exec 工具（经宿主连接已授权主机）。`;
   }
-  return `SSH 运维围栏：Bot 不能直接运行 ${verdict.program}（${verdict.reason}）。远程执行请使用 ssh_exec 工具（经宿主连接已授权主机）。`;
+  return `SSH 运维围栏：员工不能直接运行 ${verdict.program}（${verdict.reason}）。远程执行请使用 ssh_exec 工具（经宿主连接已授权主机）。`;
 }
 
 /** Recursion depth for nested `bash -c '…'` payloads. */

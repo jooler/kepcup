@@ -24,13 +24,17 @@ export function resolveBoundAccount<T extends MailAccountRef>(
     return {
       ok: false,
       code: 'MAIL_NOT_BOUND',
-      message: '当前没有交给你的邮箱。请在扩展中心「邮件」里把邮箱交给这个 Bot。',
+      message: '当前没有交给你的邮箱。请在扩展中心「邮件」里把邮箱交给这个员工。',
     };
   }
   const needle = (raw ?? '').trim();
   if (needle.length === 0) {
     if (bound.length === 1) return { ok: true, account: bound[0]! };
-    return { ok: false, code: 'INVALID_INPUT', message: `有多个邮箱，请指定 id 或地址：\n${describe(bound)}` };
+    return {
+      ok: false,
+      code: 'INVALID_INPUT',
+      message: `有多个邮箱，请指定 id 或地址：\n${describe(bound)}`,
+    };
   }
   const lower = needle.toLowerCase();
   const exact = bound.find(

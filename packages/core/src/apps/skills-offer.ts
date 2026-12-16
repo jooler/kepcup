@@ -200,16 +200,13 @@ export class AppSkillsOffers {
       throw new AppError('NOT_FOUND', '该应用已不在目录中，无法安装随附技能');
     }
     const bot = await bots.get(input.botId);
-    if (bot === null) throw new AppError('NOT_FOUND', `Bot ${input.botId} 不存在`);
+    if (bot === null) throw new AppError('NOT_FOUND', `员工 ${input.botId} 不存在`);
     if (
       !(await bots.listAppConnectionHolders(input.connectionId)).some(
         (holder) => holder.id === bot.id,
       )
     ) {
-      throw new AppError(
-        'INVALID_INPUT',
-        '该 Bot 没有被授权使用这个应用连接，不能为它安装随附技能',
-      );
+      throw new AppError('INVALID_INPUT', '该员工没有被授权使用这个应用连接，不能为它安装随附技能');
     }
     const declared = declaredSkills(entry);
     const declaredByName = new Map(declared.map((skill) => [skill.name, skill]));

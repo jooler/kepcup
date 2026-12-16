@@ -27,7 +27,7 @@ import { WidgetResourceStore, widgetUiHostFor } from '../../src/widgets/resource
 import { WIDGET_SDK_SHIM, injectWidgetSdk } from '../../src/widgets/sdk-injection.js';
 
 /**
- * Bot 自制交互组件（D81，docs/design/32-bot-widgets.md）：落库发卡、版本只增、
+ * 员工自制交互组件（D81，docs/design/32-bot-widgets.md）：落库发卡、版本只增、
  * 每 run 卡数上限、审查与资源登记（host 校验 / TTL）、删除级联。
  */
 
@@ -444,7 +444,7 @@ describe('WidgetService 审查与资源', () => {
           conversationId: 'conv_x',
         }))(),
     ).rejects.toThrow(/不存在，无法作为组件运行的落点/);
-    // 不是这个 Bot 的组件 → FORBIDDEN；不存在的 widgetId → NOT_FOUND（断言到错误码口径）。
+    // 不是这个员工的组件 → FORBIDDEN；不存在的 widgetId → NOT_FOUND（断言到错误码口径）。
     await expect(
       (async () =>
         h.service.runCard({
@@ -452,7 +452,7 @@ describe('WidgetService 审查与资源', () => {
           widgetId: botScoped.widgetId,
           conversationId: 'conv_1',
         }))(),
-    ).rejects.toThrow(/不是这个 Bot 的/);
+    ).rejects.toThrow(/不是这个员工的/);
     await expect(
       (async () =>
         h.service.runCard({ botId: 'bot_a', widgetId: 'w_missing', conversationId: 'conv_1' }))(),
@@ -751,7 +751,7 @@ describe('WidgetService 发卡失败与资源上限', () => {
 });
 
 describe('WidgetService 删除级联', () => {
-  it('删除会话 FK 级联清 conversation 作用域组件；deleteForBot 清该 Bot 全部', async () => {
+  it('删除会话 FK 级联清 conversation 作用域组件；deleteForBot 清该员工全部', async () => {
     const conv = await h.service.create({
       botId: 'bot_a',
       conversationId: 'conv_1',
@@ -781,7 +781,7 @@ describe('WidgetService 删除级联', () => {
       botLevel.widgetId,
     );
 
-    // Bot 删除：bots 行改占位、FK 不触发——lifecycle 走 deleteForBot 显式清理。
+    // 员工删除：bots 行改占位、FK 不触发——lifecycle 走 deleteForBot 显式清理。
     expect(await h.service.deleteForBot('bot_a')).toBe(1);
     expect(h.db.prepare('select count(*) as n from widgets').get() as { n: number }).toEqual({
       n: 0,
@@ -1037,7 +1037,7 @@ describe('WidgetService SDK 垫片注入（P1）', () => {
     expect(page.html).toContain("source: 'kepcup-widget'");
     expect(page.html).toContain('</script><title>t</title>');
     expect(page.html).toContain('<body><p>x</p></body>');
-    // 审查态看到的是 Bot 写的原文，不含垫片。
+    // 审查态看到的是员工写的原文，不含垫片。
     const source = await h.service.source(h.cards[h.cards.length - 1]!.id);
     expect(source.html).toBe(
       '<!DOCTYPE html><html><head><title>t</title></head><body><p>x</p></body></html>',
@@ -1676,11 +1676,11 @@ describe('WidgetService 管理入口（P2）：列表 / 删除 / 跨对话引用
       sha256: expect.any(String),
     });
     expect(list[1]!.conversationId).toBeNull();
-    // 别的 Bot 的组件不出现。
+    // 别的员工的组件不出现。
     expect(await h.service.listForBot('bot_b')).toEqual([]);
   });
 
-  it('publish：Bot 级组件发卡到指定对话（钉最新版、带查询摘要）；会话级 / 别人的 / 不存在的拒绝', async () => {
+  it('publish：员工级组件发卡到指定对话（钉最新版、带查询摘要）；会话级 / 别人的 / 不存在的拒绝', async () => {
     const { widgetId } = await createScoped('bot', '资产 A');
     const published = await h.service.publish({
       botId: 'bot_a',
@@ -1768,7 +1768,7 @@ describe('WidgetService 管理入口（P2）：列表 / 删除 / 跨对话引用
     });
     expect(updated.ok).toBe(true);
     if (!updated.ok) return;
-    // Bot 级组件在另一对话更新：新卡发到 conv_2（跨对话引用）。
+    // 员工级组件在另一对话更新：新卡发到 conv_2（跨对话引用）。
     expect(h.cards[h.cards.length - 1]!.conversationId).toBe('conv_2');
     expect(cardOfLast(h.cards)).toMatchObject({ version: 2, queriesCount: 1 });
 
@@ -1828,7 +1828,7 @@ describe('WidgetService 审查修复（资源存活 / 存量上限 / 体积列�
     expect(h.service.store.get(resourceId)).toBeUndefined();
   });
 
-  it('每 Bot 组件数上限：满了 widget_create 得 WIDGET_LIMIT（不发卡），给出可行动说明', async () => {
+  it('每员工组件数上限：满了 widget_create 得 WIDGET_LIMIT（不发卡），给出可行动说明', async () => {
     const base = {
       botId: 'bot_a',
       conversationId: 'conv_1',
@@ -1846,13 +1846,13 @@ describe('WidgetService 审查修复（资源存活 / 存量上限 / 体积列�
     expect(over).toMatchObject({ ok: false, code: 'WIDGET_LIMIT' });
     if (!over.ok) expect(over.message).toContain('widget_craft');
     expect(h.cards).toHaveLength(cardsBefore);
-    // 别的 Bot 不受影响。
+    // 别的员工不受影响。
     expect(
       (await h.service.create({ ...base, botId: 'bot_b', title: 'b', html: HTML, runId: '' })).ok,
     ).toBe(true);
   });
 
-  it('每 Bot 字节配额：超限 create / update 得 WIDGET_LIMIT，库里不落新版本', async () => {
+  it('每员工字节配额：超限 create / update 得 WIDGET_LIMIT，库里不落新版本', async () => {
     const created = await h.service.create({
       botId: 'bot_a',
       conversationId: 'conv_1',

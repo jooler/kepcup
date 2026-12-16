@@ -494,7 +494,7 @@ describe('ToolGateway.checkPath Bot Home (D154 §5)', () => {
   });
 });
 
-describe('ToolGateway.checkPath Bot Home trust mode (D154 补充 2)', () => {
+describe('ToolGateway.checkPath 员工 Home trust mode (D154 补充 2)', () => {
   it('lets a turn write the home when trusted', async () => {
     botHome.ensure(botId);
     botHomeTrust = true;
@@ -839,7 +839,7 @@ describe('ToolGateway.ensureBotHome (D154 §4 creation)', () => {
     expect(botHome.assertPath(botId)).toEqual({ exists: true });
     expect(() =>
       gateway.ensureBotHome({ runId: '', botId: null, conversationId: null, loopType: 'host' }),
-    ).toThrow(/BOT_HOME|PATH_OUT_OF_SCOPE|没有 Bot 文件夹/);
+    ).toThrow(/BOT_HOME|PATH_OUT_OF_SCOPE|没有员工文件夹/);
   });
 });
 
@@ -1032,7 +1032,7 @@ describe('request_unsandboxed cwd containment (D154 §6.1)', () => {
     (deps.gateway as unknown as Record<string, unknown>)['checkPath'] = async () => ({
       kind: 'forbidden',
       resolvedPath: home(),
-      reason: 'Bot 文件夹路径不安全，拒绝操作',
+      reason: '员工文件夹路径不安全，拒绝操作',
       botHomeInvalid: true,
     });
     const identity: RunIdentity = {
@@ -1045,7 +1045,7 @@ describe('request_unsandboxed cwd containment (D154 §6.1)', () => {
     expect(denied).toMatchObject({
       ok: false,
       errorCode: 'BOT_HOME_INVALID',
-      content: 'Bot 文件夹路径不安全，拒绝操作',
+      content: '员工文件夹路径不安全，拒绝操作',
     });
     expect(recorded).toEqual([]);
   });

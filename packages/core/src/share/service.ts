@@ -490,7 +490,7 @@ export class ShareIntakeService {
     if (target.kind === 'bot') {
       const bot = await this.#bots.get(target.id);
       if (bot === null || bot.status !== 'active') {
-        throw new AppError('SHARE_TARGET_NOT_FOUND', '目标 Bot 不存在或已删除');
+        throw new AppError('SHARE_TARGET_NOT_FOUND', '目标员工不存在或已删除');
       }
       const direct = await this.#conversations.listDirectByBot(bot.id);
       if (direct.length > 0 && direct.every((conversation) => conversation.readOnly)) {

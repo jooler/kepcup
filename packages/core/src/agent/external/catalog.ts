@@ -60,7 +60,7 @@ export function agentRunGate(
   const entry = findAgentEntry(catalog, agentId);
   if (entry === null) {
     return {
-      message: `智能体「${agentId}」不在目录中：请为该 Bot 重新选择模型或智能体`,
+      message: `智能体「${agentId}」不在目录中：请为该员工重新选择模型或智能体`,
       reason: null,
     };
   }

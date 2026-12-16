@@ -17,7 +17,7 @@ const GIT_SIGNATURE = { name: 'kepcup', email: 'wiki@localhost' } as const;
 export const WIKI_SCHEMA_TEMPLATE = [
   '# Wiki 维护规范',
   '',
-  '本目录是你（Bot）自己维护的知识库。每次维护前先读本文件。',
+  '本目录是你（数字员工）自己维护的知识库。每次维护前先读本文件。',
   '',
   '## 页面类型',
   '',

@@ -413,7 +413,7 @@ export class TriggerService {
     if ((await this.store.countLiveForBot(input.botId)) >= TRIGGER_MAX_PER_BOT) {
       throw new AppError(
         'INVALID_INPUT',
-        `这个 Bot 的触发器已达上限（最多 ${TRIGGER_MAX_PER_BOT} 个）`,
+        `这个员工的触发器已达上限（最多 ${TRIGGER_MAX_PER_BOT} 个）`,
       );
     }
     const row = await this.store.insert({
@@ -600,7 +600,7 @@ export class TriggerService {
     const warnings: string[] = [];
     if (!bot.profile.behavior.proactive) {
       warnings.push(
-        '该 Bot 已关闭主动消息：触发器到点不会唤醒，需要用户在 Bot 设置里打开「主动消息」。',
+        '该员工已关闭主动消息：触发器到点不会唤醒，需要用户在员工设置里打开「主动消息」。',
       );
     }
     const window = parseQuietHours(bot.profile.behavior.quiet_hours);
@@ -616,14 +616,14 @@ export class TriggerService {
   async #assertFireable(botId: string, conversationId: string): Promise<void> {
     const bot = await this.#deps.bots.get(botId);
     if (!bot || bot.status !== 'active') {
-      throw new AppError('NOT_FOUND', 'Bot 不存在或已删除');
+      throw new AppError('NOT_FOUND', '员工不存在或已删除');
     }
     const conversation = await this.#deps.conversations.get(conversationId);
     if (!conversation || conversation.readOnly) {
       throw new AppError('NOT_FOUND', '对话不存在或已删除');
     }
     if (!(await this.#deps.conversations.memberBotIds(conversationId)).includes(botId)) {
-      throw new AppError('INVALID_INPUT', 'Bot 不在该对话中');
+      throw new AppError('INVALID_INPUT', '员工不在该对话中');
     }
   }
 

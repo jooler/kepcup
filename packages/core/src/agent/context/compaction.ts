@@ -1,9 +1,4 @@
-import type {
-  ImageContent,
-  Message,
-  TextContent,
-  ToolResultMessage,
-} from '@earendil-works/pi-ai';
+import type { ImageContent, Message, TextContent, ToolResultMessage } from '@earendil-works/pi-ai';
 import { TASK_CONTEXT_COMPACT_RATIO, TASK_CONTEXT_KEEP_RECENT_RATIO } from '@kepcup/shared';
 import { estimateTokens } from '../tokens.js';
 
@@ -127,7 +122,9 @@ function messageText(message: Message): string {
   return blocksText(message.content);
 }
 
-function blocksText(content: string | readonly (TextContent | ImageContent | { type?: string; text?: string })[]): string {
+function blocksText(
+  content: string | readonly (TextContent | ImageContent | { type?: string; text?: string })[],
+): string {
   if (typeof content === 'string') return content;
   let text = '';
   for (const block of content) {
@@ -186,7 +183,7 @@ export function deterministicHistory(messages: readonly Message[]): string {
   for (const message of messages) {
     if (message.role === 'assistant') {
       const text = blocksText(message.content).trim();
-      if (text.length > 0) lines.push(`- 助手：${clip(text, 400)}`);
+      if (text.length > 0) lines.push(`- 员工：${clip(text, 400)}`);
       for (const block of message.content) {
         if (block.type === 'toolCall') {
           lines.push(`- 调用 ${block.name}：${clip(safeJson(block.arguments), 300)}`);

@@ -20,10 +20,10 @@ const PNG_1PX = Buffer.from(
 );
 
 /**
- * 对话式新建 Bot（UI 改版，参考 Grok Bot）：bots.create(interview) →
+ * 对话式新建员工（UI 改版，参考 Grok 员工）：bots.create(interview) →
  * bots.interview.start 确定性下发「问候 + 固定首问卡片（含预置候选）」→
  * 用户经 bots.interview.answer 作答（setupAnswer 标记消息，触发响应 run）→
- * Bot 用 ask_question 发后续问题卡片（terminate 结束本轮）→ save_profile
+ * 员工用 ask_question 发后续问题卡片（terminate 结束本轮）→ save_profile
  * 累计 profile（展示名保持占位，finish_setup 时一次性生效并结束访谈）。
  * 全程 mock LLM。
  */
@@ -88,7 +88,7 @@ describe('conversational bot setup (interview)', () => {
     const created = (await core.rpc.call('bots.create', { profile: {}, interview: true })) as {
       bot: Bot;
     };
-    expect(created.bot.name).toBe('新 Bot');
+    expect(created.bot.name).toBe('新员工');
     expect(created.bot.setupState).toBe('interviewing');
 
     // 普通创建路径仍然要求非空名字（refine 不受 interview 分支影响）。
@@ -242,7 +242,7 @@ describe('conversational bot setup (interview)', () => {
     await waitForRun(core, conversationId, 'completed');
 
     const mid = (await core.rpc.call('bots.get', { id: bot.id })) as { bot: Bot };
-    expect(mid.bot.name).toBe('新 Bot');
+    expect(mid.bot.name).toBe('新员工');
     expect(mid.bot.profile.identity.name).toBe('小助');
     expect(mid.bot.profile.role.responsibilities).toBe('整理每日资讯');
 
@@ -385,7 +385,7 @@ describe('conversational bot setup (interview)', () => {
     );
 
     const finished = (await core.rpc.call('bots.get', { id: bot.id })) as { bot: Bot };
-    expect(finished.bot.name).toBe('新 Bot');
+    expect(finished.bot.name).toBe('新员工');
     expect(finished.bot.setupState ?? null).toBeNull();
   }, 20_000);
 
@@ -413,7 +413,7 @@ describe('conversational bot setup (interview)', () => {
 
     const after = (await core.rpc.call('bots.get', { id: bot.id })) as { bot: Bot };
     expect(after.bot.profile.runtime.model).toBe('');
-    expect(after.bot.name).toBe('新 Bot');
+    expect(after.bot.name).toBe('新员工');
     expect(after.bot.setupState).toBe('interviewing');
   }, 20_000);
 
@@ -481,7 +481,7 @@ describe('conversational bot setup (interview)', () => {
       bytesBase64: PNG_1PX.toString('base64'),
     })) as { bot: Bot };
     expect(uploaded.bot.avatar).toMatch(/^upload:avatar-\d+\.png$/);
-    expect(uploaded.bot.name).toBe('新 Bot');
+    expect(uploaded.bot.name).toBe('新员工');
     expect(uploaded.bot.profile.identity.name).toBe('小助');
 
     // finish_setup 后名字一次性生效，头像不受影响。

@@ -200,7 +200,7 @@ export function resolveEffectiveCompatibility(
     requiresEnhanced: true,
     incompatible: true,
     installHint:
-      '该技能需要增强沙箱。当前机器尚未安装增强沙箱，可在设置页或让 Bot 通过环境管理器按需安装（macOS：Lima；Linux：Podman；Windows：WSL2 发行版）。',
+      '该技能需要增强沙箱。当前机器尚未安装增强沙箱，可在设置页或让员工通过环境管理器按需安装（macOS：Lima；Linux：Podman；Windows：WSL2 发行版）。',
   };
 }
 
@@ -385,7 +385,7 @@ export class SkillsService {
     replaceLocal?: boolean;
   }): Promise<void> {
     if ((await this.#deps.bots.get(input.botId)) === null) {
-      throw new AppError('NOT_FOUND', `Bot ${input.botId} 不存在`);
+      throw new AppError('NOT_FOUND', `员工 ${input.botId} 不存在`);
     }
     // Same-name conflict rule (任务 4): a different library version under a
     // name the bot already has is rejected; re-importing the identical
@@ -401,7 +401,7 @@ export class SkillsService {
           existingRow.kind === 'imported' &&
           (existingLibrary?.source_url.startsWith('local://') ?? false);
         if (!localReplaceAllowed) {
-          throw new AppError('ALREADY_EXISTS', `该 Bot 已拥有同名技能 ${input.name}，请先卸载`);
+          throw new AppError('ALREADY_EXISTS', `该员工已拥有同名技能 ${input.name}，请先卸载`);
         }
       }
     }
@@ -801,7 +801,7 @@ export class SkillsService {
   async #requireRow(botId: string, name: string): Promise<BotSkillRow> {
     const row = await this.botSkillRow(botId, name);
     if (row === null) {
-      throw new AppError('NOT_FOUND', `技能 ${name} 未安装在该 Bot 上`);
+      throw new AppError('NOT_FOUND', `技能 ${name} 未安装在该员工上`);
     }
     return row;
   }
@@ -1236,7 +1236,7 @@ export class SkillsService {
   async rollback(botId: string, name: string, commitOid: string): Promise<SkillEntry> {
     const root = botSkillsRoot(this.#paths, botId);
     if (!existsSync(path.join(root, '.git'))) {
-      throw new AppError('NOT_FOUND', '该 Bot 没有自建技能仓库');
+      throw new AppError('NOT_FOUND', '该员工没有自建技能仓库');
     }
     return this.#authoredRepos.run(botId, async () => {
       const repo = await openRepository(root);
@@ -1324,7 +1324,7 @@ export class SkillsService {
   }): Promise<void> {
     const source = await this.botSkillRow(input.fromBotId, input.name);
     if (source === null || source.status === 'draft') {
-      throw new AppError('NOT_FOUND', `技能 ${input.name} 已不在来源 Bot 上`);
+      throw new AppError('NOT_FOUND', `技能 ${input.name} 已不在来源员工上`);
     }
     const existing = await this.botSkillRow(input.toBotId, input.name);
     if (

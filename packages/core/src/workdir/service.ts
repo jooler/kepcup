@@ -344,7 +344,7 @@ export class WorkdirRuntime {
         // for the full write and release it afterwards.
         const holder = this.#deps.leases.conflictingHolder(workdirPath);
         if (holder !== null) {
-          throw new AppError('LEASE_HELD', 'Bot 正在修改该工作目录，请先取消或等待其完成');
+          throw new AppError('LEASE_HELD', '员工正在修改该工作目录，请先取消或等待其完成');
         }
         const identity: RunIdentity = {
           runId: `git_${newId('run').slice(4)}`,
@@ -1362,7 +1362,7 @@ export class WorkdirRuntime {
     };
     const holder = this.#deps.leases.conflictingHolder(workdir.path);
     if (holder !== null) {
-      throw new AppError('LEASE_HELD', 'Bot 正在修改该工作目录，请先取消或等待其完成');
+      throw new AppError('LEASE_HELD', '员工正在修改该工作目录，请先取消或等待其完成');
     }
     await this.#deps.leases.acquire(identity, workdir.path);
 
@@ -1604,7 +1604,7 @@ export class WorkdirRuntime {
     if (active.length > 0) {
       throw new AppError(
         'WORKDIR_SWITCH_BLOCKED',
-        '有 Bot 正在执行，无法切换 workdir；请等待执行结束或先取消',
+        '有员工正在执行，无法切换 workdir；请等待执行结束或先取消',
       );
     }
   }

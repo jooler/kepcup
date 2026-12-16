@@ -445,7 +445,7 @@ export class LocalSkillsService {
     // 首次启用：默认给当前全部 active Bot 建可见性（不自动扩展给以后新建的 Bot）。
     if (botIds.length === 0) botIds = await this.#activeBotIds();
     if (botIds.length === 0) {
-      throw new AppError('INVALID_INPUT', '没有可用的 Bot，无法启用本机技能');
+      throw new AppError('INVALID_INPUT', '没有可用的员工，无法启用本机技能');
     }
     for (const botId of botIds) await this.#assertInstallable(botId, row.name, fresh.hash);
     for (const botId of botIds) {
@@ -515,7 +515,7 @@ export class LocalSkillsService {
     if (!replaceable) {
       throw new AppError(
         'ALREADY_EXISTS',
-        `Bot ${botId} 已有同名技能 ${name}（来自其它来源），请先在技能面板卸载`,
+        `员工 ${botId} 已有同名技能 ${name}（来自其它来源），请先在技能面板卸载`,
       );
     }
   }

@@ -1,11 +1,4 @@
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { rmSync } from '../infra/fs-rm.js';
 import path from 'node:path';
 import { Type } from 'typebox';
@@ -46,7 +39,7 @@ export function buildMaintenanceTools(deps: MaintenanceToolDeps): ToolDefinition
     const resolved = canonicalPath(path.resolve(root, target));
     if (!isInsidePath(resolved, root)) {
       throw new Error(
-        `PATH_OUT_OF_SCOPE: Wiki 维护只能访问本 Bot 的 wiki 目录 ${root}，拒绝访问 ${target}`,
+        `PATH_OUT_OF_SCOPE: Wiki 维护只能访问本员工的 wiki 目录 ${root}，拒绝访问 ${target}`,
       );
     }
     return resolved;
@@ -64,7 +57,8 @@ export function buildMaintenanceTools(deps: MaintenanceToolDeps): ToolDefinition
     if (rel === 'SCHEMA.md') {
       throw new Error('PATH_OUT_OF_SCOPE: SCHEMA.md 是维护规范，不能修改');
     }
-    const insidePages = rel === 'pages' || rel.startsWith(`pages${path.sep}`) || rel.startsWith('pages/');
+    const insidePages =
+      rel === 'pages' || rel.startsWith(`pages${path.sep}`) || rel.startsWith('pages/');
     const topLevel = !rel.includes('/') && !rel.includes(path.sep);
     if (!insidePages && !(topLevel && WRITABLE_TOP_LEVEL.has(rel))) {
       throw new Error(
@@ -157,13 +151,18 @@ export function buildMaintenanceTools(deps: MaintenanceToolDeps): ToolDefinition
 }
 
 /** Shared wrapper: AppError-ish failures become tool results, not throws. */
-function wrap(def: { name: string; description: string; parameters: unknown; execute(
-  toolCallId: string,
-  params: unknown,
-  signal: AbortSignal | undefined,
-  onUpdate: undefined,
-  ctx: { cwd: string },
-): Promise<{ content: Array<{ type: string; text?: string }> }> }): ToolDefinition {
+function wrap(def: {
+  name: string;
+  description: string;
+  parameters: unknown;
+  execute(
+    toolCallId: string,
+    params: unknown,
+    signal: AbortSignal | undefined,
+    onUpdate: undefined,
+    ctx: { cwd: string },
+  ): Promise<{ content: Array<{ type: string; text?: string }> }>;
+}): ToolDefinition {
   return {
     name: def.name,
     description: def.description,
@@ -172,7 +171,9 @@ function wrap(def: { name: string; description: string; parameters: unknown; exe
       try {
         const result = await def.execute('call', params, ctx.signal, undefined, { cwd: '' });
         const text = (result.content ?? [])
-          .map((block) => (block.type === 'text' && typeof block.text === 'string' ? block.text : ''))
+          .map((block) =>
+            block.type === 'text' && typeof block.text === 'string' ? block.text : '',
+          )
           .join('\n')
           .trim();
         const truncated = truncateToBudget(text, TOOL_OUTPUT_MAX_CHARS);

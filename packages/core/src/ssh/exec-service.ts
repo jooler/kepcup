@@ -176,7 +176,7 @@ function safeMessageOf(code: string): string {
     case 'SSH_HOST_UNKNOWN':
       return 'SSH 主机不存在或已删除';
     case 'SSH_HOST_FORBIDDEN':
-      return '这个 Bot 未获授权使用该 SSH 主机（检查插件启用与主机绑定）';
+      return '这个员工未获授权使用该 SSH 主机（检查插件启用与主机绑定）';
     case 'SSH_HOST_UNVERIFIED':
       return '主机密钥尚未验证，请先在扩展中心测试连接并信任指纹';
     case 'SSH_HOST_KEY_MISMATCH':
@@ -184,7 +184,7 @@ function safeMessageOf(code: string): string {
     case 'SSH_JUMP_INVALID':
       return '跳板链无效：跳板主机不存在、未验证或链路已变更';
     case 'SSH_NETWORK_DISABLED':
-      return '该 Bot 的网络策略为「完全断网」，不能执行远程命令';
+      return '该员工的网络策略为「完全断网」，不能执行远程命令';
     case 'SSH_SECRET_IN_COMMAND':
       return '命令或原因里包含密钥材料，已拒绝（不要把私钥 / 密码 / 口令放进对话或命令）';
     case 'SSH_COMMAND_TOO_LONG':

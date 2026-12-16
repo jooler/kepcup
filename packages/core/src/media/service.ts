@@ -759,7 +759,7 @@ export class MediaService {
     }
     throw new AppError(
       'CAPABILITY_NOT_CONFIGURED',
-      `未绑定提供${capabilityLabel}的插件条目：请安装 / 启用相应能力模型插件，并在 Bot 的插件能力里勾选对应条目`,
+      `未绑定提供${capabilityLabel}的插件条目：请安装 / 启用相应能力模型插件，并在员工的插件能力里勾选对应条目`,
     );
   }
 

@@ -454,7 +454,7 @@ export class MicroAppAiGateway {
             )
             .get(ctx.botId, day)) as { tokens: number | bigint } | undefined);
     if (botRow != null && Number(botRow.tokens ?? 0) >= MICRO_APP_TOKENS_PER_BOT_PER_DAY) {
-      throw quotaError('编写这个微应用的 Bot 今日微应用模型用量已达上限（跨其全部微应用合计）');
+      throw quotaError('编写这个微应用的员工今日微应用模型用量已达上限（跨其全部微应用合计）');
     }
   }
 

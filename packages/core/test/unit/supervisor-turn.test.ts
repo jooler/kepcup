@@ -782,7 +782,7 @@ describe('turn version of <platform_rules>', () => {
     });
     expect(butler).toContain('routines');
     expect(butler).toContain('不要单独问「需不需要定时任务」');
-    expect(butler).toContain('才提议一个专门负责例行事项的 Bot');
+    expect(butler).toContain('才提议一个专门负责例行事项的员工');
   });
 
   it('task (default): the working rules stay', () => {

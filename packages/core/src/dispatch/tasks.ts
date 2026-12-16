@@ -785,14 +785,10 @@ export type TaskBriefCwdKind = 'workdir' | 'home' | 'workspace';
  * other kinds use their prompt names. Kept separate so the omitted-cwdKind
  * output stays byte-identical (the line is not rendered at all).
  */
-function cwdKindLine(
-  cwd: string,
-  cwdKind: TaskBriefCwdKind,
-  worktreeRoot: boolean,
-): string {
+function cwdKindLine(cwd: string, cwdKind: TaskBriefCwdKind, worktreeRoot: boolean): string {
   const label =
     cwdKind === 'home'
-      ? '你的 Bot 文件夹（见 <bot_home>）'
+      ? '你的员工文件夹（见 <bot_home>）'
       : cwdKind === 'workdir'
         ? worktreeRoot
           ? '隔离工作树（worktree）'
@@ -1145,7 +1141,7 @@ export class TaskHost implements TaskToolFacade {
         `capabilities 里有不存在的能力 id：${unknown.join('、')}。可用的 id：${
           catalog.length > 0
             ? catalog.map((entry) => entry.id).join('、')
-            : '（该 Bot 没有接入外部能力）'
+            : '（该员工没有接入外部能力）'
         }`,
       );
     }
@@ -1166,7 +1162,7 @@ export class TaskHost implements TaskToolFacade {
     if (background && declaration.domains !== null) {
       throw new AppError(
         'INVALID_INPUT',
-        '后台任务不支持写域（writes 传 glob 数组）：写域要求任务 cwd 为绑定的工作目录，与后台任务只能写 Bot 文件夹或 workspace 冲突；请改用 writes: true + cwd: "home"（缺省）或 "workspace"，或由对话轮派前台任务',
+        '后台任务不支持写域（writes 传 glob 数组）：写域要求任务 cwd 为绑定的工作目录，与后台任务只能写员工文件夹或 workspace 冲突；请改用 writes: true + cwd: "home"（缺省）或 "workspace"，或由对话轮派前台任务',
       );
     }
     if (declaration.domains !== null && input.cwd === 'workspace') {
@@ -1184,7 +1180,7 @@ export class TaskHost implements TaskToolFacade {
       // instruction instead.
       throw new AppError(
         'INVALID_INPUT',
-        'Bot 文件夹不支持写域（writes 传 glob 数组）：writes 只能 true / false；需要收窄范围请在任务说明里写清',
+        '员工文件夹不支持写域（writes 传 glob 数组）：writes 只能 true / false；需要收窄范围请在任务说明里写清',
       );
     }
     // D140-4: worktree isolation is opt-in, write tasks of the built-in engine
@@ -1226,7 +1222,7 @@ export class TaskHost implements TaskToolFacade {
     if (background && declaration.writes === true && requestedCwd === 'workdir') {
       throw new AppError(
         'INVALID_INPUT',
-        '后台写任务只能写 Bot 文件夹或 workspace，不能写用户工作目录；需要改用户文件请先告知用户，由对话轮派前台任务',
+        '后台写任务只能写员工文件夹或 workspace，不能写用户工作目录；需要改用户文件请先告知用户，由对话轮派前台任务',
       );
     }
     const cwd = await this.#deps.resolveCwd(botId, conversationId, requestedCwd);
@@ -1244,7 +1240,7 @@ export class TaskHost implements TaskToolFacade {
       if (homePath !== null && canonicalPath(cwd) === canonicalPath(homePath)) {
         throw new AppError(
           'INVALID_INPUT',
-          'Bot 文件夹不支持写域（writes 传 glob 数组）：writes 只能 true / false；需要收窄范围请在任务说明里写清',
+          '员工文件夹不支持写域（writes 传 glob 数组）：writes 只能 true / false；需要收窄范围请在任务说明里写清',
         );
       }
     }
@@ -1280,7 +1276,7 @@ export class TaskHost implements TaskToolFacade {
       ) {
         throw new AppError(
           'INVALID_INPUT',
-          '后台写任务只能写 Bot 文件夹或 workspace，不能写用户工作目录；需要改用户文件请先告知用户，由对话轮派前台任务',
+          '后台写任务只能写员工文件夹或 workspace，不能写用户工作目录；需要改用户文件请先告知用户，由对话轮派前台任务',
         );
       }
     }
@@ -2075,7 +2071,7 @@ export class TaskHost implements TaskToolFacade {
       throw new AppError('NOT_FOUND', `找不到任务 ${taskId}`);
     }
     if (task.botId === null || task.conversationId === null) {
-      throw new AppError('NOT_FOUND', `任务 ${taskId} 没有 Bot 与对话上下文，无法注入`);
+      throw new AppError('NOT_FOUND', `任务 ${taskId} 没有员工身份与对话上下文，无法注入`);
     }
     if (isTerminalStatus(task.status)) {
       throw new AppError('RUN_ALREADY_FINISHED', `任务 ${taskId} 已结束（${task.status}）`);
@@ -2954,7 +2950,7 @@ export class TaskHost implements TaskToolFacade {
       throw new AppError('INVALID_INPUT', `任务 ${task.id} 不是失败或中断状态（${task.status}）`);
     }
     if (task.botId === null || task.conversationId === null) {
-      throw new AppError('INVALID_INPUT', '任务缺少 Bot 或对话，无法重试');
+      throw new AppError('INVALID_INPUT', '任务缺少员工身份或对话，无法重试');
     }
     const { botId, conversationId } = task;
     const existing = (await this.#deps.runs.listTasks({ conversationId, botId })).find(
@@ -2968,14 +2964,14 @@ export class TaskHost implements TaskToolFacade {
       );
     }
     if (!(await this.#canWake(botId, conversationId))) {
-      throw new AppError('INVALID_INPUT', '对话不可用（只读、已删除，或 Bot 已不在其中）');
+      throw new AppError('INVALID_INPUT', '对话不可用（只读、已删除，或员工已不在其中）');
     }
     const events = (await this.#deps.messages.taskEvents(task.id))
       .map((event) => taskEventOf(event))
       .filter((content): content is TaskEventContent => content !== null);
     const brief = events.find((content) => content.phase === 'brief');
     if (brief === undefined) {
-      throw new AppError('INVALID_INPUT', '任务的交代条目缺失，无法重试：请让 Bot 重新派出');
+      throw new AppError('INVALID_INPUT', '任务的交代条目缺失，无法重试：请让员工重新派出');
     }
     // 来源消息重读（已撤回的丢掉）：逐条取，保留原顺序。
     const sourceIds: string[] = [];
@@ -3013,7 +3009,7 @@ export class TaskHost implements TaskToolFacade {
       if (task.taskWriteDomains !== null) {
         throw new AppError(
           'INVALID_INPUT',
-          '后台任务不支持写域（writes 传 glob 数组）：写域要求任务 cwd 为绑定的工作目录，与后台任务只能写 Bot 文件夹或 workspace 冲突；请改用 writes: true + cwd: "home"（缺省）或 "workspace"，或由对话轮派前台任务',
+          '后台任务不支持写域（writes 传 glob 数组）：写域要求任务 cwd 为绑定的工作目录，与后台任务只能写员工文件夹或 workspace 冲突；请改用 writes: true + cwd: "home"（缺省）或 "workspace"，或由对话轮派前台任务',
         );
       }
       if (task.isolation === 'worktree') {
@@ -3045,7 +3041,7 @@ export class TaskHost implements TaskToolFacade {
         ) {
           throw new AppError(
             'INVALID_INPUT',
-            '后台任务原有的工作目录不是 Bot 文件夹或 workspace，无法重试；请由对话轮重新派一个任务',
+            '后台任务原有的工作目录不是员工文件夹或 workspace，无法重试；请由对话轮重新派一个任务',
           );
         }
       }
@@ -3714,7 +3710,7 @@ export class TaskHost implements TaskToolFacade {
 
   #scope(identity: RunIdentity): { botId: string; conversationId: string } {
     if (identity.botId === null || identity.conversationId === null) {
-      throw new AppError('INVALID_INPUT', '任务需要 Bot 与对话上下文');
+      throw new AppError('INVALID_INPUT', '任务需要员工身份与对话上下文');
     }
     // v2.3: tasks of a delegated execution live where the run lives (the
     // exchange conversation) — task card, task_event roundtrips and the task
@@ -3921,7 +3917,7 @@ export class TaskHost implements TaskToolFacade {
 
   async #launch(task: Run): Promise<void> {
     if (task.botId === null || task.conversationId === null) {
-      await this.settle(task.id, { status: 'failed', error: '任务缺少 Bot 或对话' });
+      await this.settle(task.id, { status: 'failed', error: '任务缺少员工身份或对话' });
       return;
     }
     // 任务失败自动重试：真正启动即清退避计时（attempts 保留，供下一次失败
@@ -4518,7 +4514,7 @@ export class TaskHost implements TaskToolFacade {
         senderType: 'system',
         kind: 'system_event',
         event: TASK_UNDELIVERED_EVENT,
-        text: `任务「${title}」${what}没能交给 Bot 处理（已尝试 ${attempts} 次），已停止重试；可以在执行记录里查看这个任务。`,
+        text: `任务「${title}」${what}没能交给员工处理（已尝试 ${attempts} 次），已停止重试；可以在执行记录里查看这个任务。`,
         taskId: run.id,
         runId: run.id,
       });
@@ -4599,7 +4595,7 @@ export class TaskHost implements TaskToolFacade {
       reason === 'permission_revoked' && status === 'interrupted'
         ? '用户撤销了这项任务所用的授权：不要自行重新派出或接续它；告诉用户任务已中断，需要时由用户在任务卡上检查已完成的操作后重试。'
         : reason === 'ssh_revoked' && status === 'interrupted'
-          ? '这项任务所用的 SSH 能力已被撤销（绑定移除、授权撤销、主机或插件变更、Bot 删除或移交）：不要自行重新派出或接续它，也不要尝试用 bash 里的 ssh / scp / sftp 绕开；告诉用户任务已中断，需要时由用户在任务卡上检查已完成的操作后重试。'
+          ? '这项任务所用的 SSH 能力已被撤销（绑定移除、授权撤销、主机或插件变更、员工删除或移交）：不要自行重新派出或接续它，也不要尝试用 bash 里的 ssh / scp / sftp 绕开；告诉用户任务已中断，需要时由用户在任务卡上检查已完成的操作后重试。'
           : reason === 'browser_profile_changed' && status === 'interrupted'
             ? '用户切换了你的浏览器资料（登录身份可能已不同）：不要自行重新派出或接续它；告诉用户任务已中断，需要时由用户在任务卡上检查已完成的操作后重试。'
             : reason === 'user_cancelled' && status === 'cancelled'

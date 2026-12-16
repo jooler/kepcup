@@ -199,7 +199,7 @@ export async function buildWikiTools(input: {
 
   const requireBot = (): ToolResult | null => {
     if (identity.botId === null) {
-      return { ok: false, content: '当前执行没有所属 Bot', errorCode: 'INVALID_INPUT' };
+      return { ok: false, content: '当前执行没有所属员工', errorCode: 'INVALID_INPUT' };
     }
     return null;
   };

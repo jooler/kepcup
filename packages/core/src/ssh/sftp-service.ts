@@ -162,13 +162,13 @@ function safeMessageOf(code: string): string {
     case 'SSH_HOST_UNKNOWN':
       return 'SSH 主机不存在或已删除';
     case 'SSH_HOST_FORBIDDEN':
-      return '这个 Bot 未获授权使用该 SSH 主机（检查插件启用与主机绑定）';
+      return '这个员工未获授权使用该 SSH 主机（检查插件启用与主机绑定）';
     case 'SSH_HOST_UNVERIFIED':
       return '主机密钥尚未验证，请先在扩展中心测试连接并信任指纹';
     case 'SSH_HOST_KEY_MISMATCH':
       return '主机密钥与已信任的指纹不一致，请先在扩展中心重新确认';
     case 'SSH_NETWORK_DISABLED':
-      return '该 Bot 的网络策略为「完全断网」，不能传输文件';
+      return '该员工的网络策略为「完全断网」，不能传输文件';
     case 'SSH_SECRET_IN_COMMAND':
       return '路径或原因里包含密钥材料，已拒绝（不要把私钥 / 密码 / 口令放进对话或参数）';
     case 'SSH_APPROVAL_TIMEOUT':

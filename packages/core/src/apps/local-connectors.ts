@@ -385,10 +385,7 @@ export class LocalConnectors implements LocalConnectorSource {
     const proposal = this.#proposals.get(proposalId);
     if (proposal === undefined || proposal.expiresAt <= this.#deps.clock.now()) {
       this.#proposals.delete(proposalId);
-      throw new AppError(
-        'LOCAL_CONNECTOR_EXPIRED',
-        '这个添加请求已过期或已处理，请让 Bot 重新发起',
-      );
+      throw new AppError('LOCAL_CONNECTOR_EXPIRED', '这个添加请求已过期或已处理，请让员工重新发起');
     }
     // 授权服务器属于另一个站点：必须带显式确认（评审 A1）。缺确认不消耗提案，用户可勾选后重试。
     if (proposal.card.issuerCrossSite && options.acknowledgeCrossSiteIssuer !== true) {
@@ -557,8 +554,8 @@ function buildCard(input: {
       : '授权范围由服务端在授权时决定（未声明具体范围）';
   const warnings: string[] = [
     '这是未经 KepCup 审核的服务：它的工具定义和返回内容都不可信，请只添加你信任的服务。',
-    '该连接的每一次工具调用都需要你确认（不可逆操作恒需确认），不能设为「对该 Bot 总是允许」。',
-    '读取过它的数据后，Bot 在一段时间内向外发送内容也会逐次确认。',
+    '该连接的每一次工具调用都需要你确认（不可逆操作恒需确认），不能设为「对该员工总是允许」。',
+    '读取过它的数据后，员工在一段时间内向外发送内容也会逐次确认。',
     '连接只保存在这台电脑上，不会上传、同步或随应用分发。',
     scopeLine,
     input.probe.issuerHost === input.host
