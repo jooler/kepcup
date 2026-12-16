@@ -42,7 +42,7 @@ STAGING="$(mktemp -d)"
 trap 'rm -rf "${STAGING}"' EXIT
 
 # ---- pinned inputs（升级 = 改这里 + 重跑 + 提交新 manifest）-------------------
-readonly DEBIAN_IMAGE="debian:12-slim"          # 升级时同时把 digest 钉进 CI（docker pull + 每架构 docker image inspect）
+readonly DEBIAN_IMAGE="mirror.gcr.io/library/debian:12-slim"          # 升级时同时把 digest 钉进 CI（docker pull + 每架构 docker image inspect）
 readonly NODE_VERSION="24.21.0"                 # 与 packages/core/src/env/catalog.ts NODE_VERSION 一致
 readonly SRT_VERSION="0.0.78"                   # 与 packages/core 的 @anthropic-ai/sandbox-runtime 一致
 readonly UV_VERSION="0.12.21"                   # 发行版内 uv（uv python install 用，见 env/distro.ts）；Node/uv 校验在 install-inside-debian.sh 拉取官方 checksum

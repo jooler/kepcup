@@ -95,6 +95,8 @@ jobs:
       # NODE_ARCH 只挑 Node/uv 下载产物——见 build-rootfs.sh 头注释），amd64
       # runner 需要 binfmt/qemu 才能跑 arm64 容器。
       - uses: docker/setup-qemu-action@v3
+        with:
+          image: mirror.gcr.io/tonistiigi/binfmt:latest
       # 脚本把 rootfs.tar + rootfs-manifest.json 按架构写入
       # apps/desktop/resources/wsl/{x64,arm64}/（产物守卫内置：大小下限 +
       # 关键成员校验；镜像内另有 node --check / bash -n 的 shim 语法守卫）。
@@ -426,7 +428,7 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     container:
-      image: almalinux:9
+      image: mirror.gcr.io/library/almalinux:9
     defaults:
       run:
         shell: bash
@@ -518,26 +520,26 @@ jobs:
       matrix:
         include:
           - distro: RHEL 9
-            image: almalinux:9
+            image: mirror.gcr.io/library/almalinux:9
             arch: x64
             runner: ubuntu-24.04
           - distro: RHEL 10
-            image: almalinux:10
+            image: mirror.gcr.io/library/almalinux:10
             arch: x64
             runner: ubuntu-24.04
           - distro: RHEL 9
-            image: almalinux:9
+            image: mirror.gcr.io/library/almalinux:9
             arch: arm64
             runner: ubuntu-24.04-arm
           - distro: RHEL 10
-            image: almalinux:10
+            image: mirror.gcr.io/library/almalinux:10
             arch: arm64
             runner: ubuntu-24.04-arm
           # 用户实际跑的 Fedora：包名与 RHEL 同源，但仓库解析和默认沙箱依赖
           # 必须实装验证（v0.6.11 的 bwrap/socat 回归就是在 Fedora 上暴露的）。
           # 钉大版本，仓库/包名变化时显式升级。
           - distro: Fedora
-            image: fedora:45
+            image: mirror.gcr.io/library/fedora:45
             arch: x64
             runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
