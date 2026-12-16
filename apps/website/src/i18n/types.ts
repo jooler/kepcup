@@ -27,6 +27,35 @@ export interface OssLink {
   href: string;
 }
 
+export interface ScenarioItem {
+  title: string;
+  body: string;
+}
+
+export interface CompareRow {
+  dimension: string;
+  kepcup: string;
+  assistants: string;
+  cloudAgents: string;
+}
+
+export interface EnterpriseFeatureGroup {
+  title: string;
+  body: string;
+  points: readonly string[];
+}
+
+export interface EnterpriseStep {
+  title: string;
+  body: string;
+}
+
+export interface EnterpriseCompareCard {
+  name: string;
+  tag: string;
+  points: readonly string[];
+}
+
 export interface Copy {
   locale: 'en' | 'zh';
   htmlLang: 'en' | 'zh-CN';
@@ -36,6 +65,7 @@ export interface Copy {
   nav: {
     skip: string;
     docs: string;
+    enterprise: string;
     github: string;
     download: string;
     langName: string;
@@ -51,6 +81,24 @@ export interface Copy {
     secondary: string;
     note: string;
     imageAlt: string;
+  };
+  scenarios: {
+    eyebrow: string;
+    title: string;
+    lede: string;
+    items: readonly ScenarioItem[];
+  };
+  compare: {
+    title: string;
+    lede: string;
+    disclaimer: string;
+    headers: {
+      dimension: string;
+      kepcup: string;
+      assistants: string;
+      cloudAgents: string;
+    };
+    rows: readonly CompareRow[];
   };
   loopBand: {
     title: string;
@@ -101,6 +149,7 @@ export interface Copy {
     product: string;
     community: string;
     legal: string;
+    enterprise: string;
     docs: string;
     releases: string;
     source: string;
@@ -126,5 +175,44 @@ export interface Copy {
     title: string;
     body: string;
     home: string;
+  };
+  enterprise: {
+    metaTitle: string;
+    metaDescription: string;
+    hero: {
+      eyebrow: string;
+      title: string;
+      lede: string;
+      primary: string;
+      secondary: string;
+      note: string;
+    };
+    compare: {
+      title: string;
+      lede: string;
+      cards: readonly EnterpriseCompareCard[];
+    };
+    capabilities: {
+      title: string;
+      lede: string;
+      groups: readonly EnterpriseFeatureGroup[];
+    };
+    deploy: {
+      title: string;
+      lede: string;
+      steps: readonly EnterpriseStep[];
+      note: string;
+    };
+    scenarios: {
+      title: string;
+      lede: string;
+      items: readonly ScenarioItem[];
+    };
+    cta: {
+      title: string;
+      lede: string;
+      primary: string;
+      secondary: string;
+    };
   };
 }

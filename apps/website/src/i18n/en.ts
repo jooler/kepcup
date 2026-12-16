@@ -5,12 +5,13 @@ export const en = {
   locale: 'en',
   htmlLang: 'en',
   ogLocale: 'en_US',
-  metaTitle: 'KepCup — Digital employees that help your brain out',
+  metaTitle: 'KepCup — Digital employees, your digital subordinates',
   metaDescription:
-    'KepCup is an open-source team of Bots that runs on your machine: Bots behave like people, all data stays local, and every model provider is yours to choose. Open source, plus open thinking — OpenMind.',
+    'KepCup is an open-source desktop app for building your own digital employees — digital subordinates you can hand work to: busy? create one to share the load. Drowning in busywork? Let one take it over. Too much junk mail? Let one sort it first. Data stays local and every model provider is yours to choose. Open source, plus open thinking — OpenMind.',
   nav: {
     skip: 'Skip to content',
     docs: 'Docs',
+    enterprise: 'Enterprise',
     github: 'GitHub',
     download: 'Download',
     langName: '中文',
@@ -20,12 +21,107 @@ export const en = {
     eyebrow: 'Open source · OpenMind · Fully local',
     title: "Feeling like your brain isn't enough? KepCup digital employees can help.",
     titleLines: ["Feeling like your brain isn't enough?", 'KepCup digital employees can help.'],
-    lede: 'KepCup is an open-source desktop app: create a team of Bots on your own machine, and they communicate, work, and report like real teammates — your data never leaves it, and the models are yours to choose.',
+    lede: 'KepCup is an open-source desktop app that gives you a team of digital employees — digital subordinates that take work off your plate like real teammates: they reply, get it done, and report back. Overloaded? Hand some work to them. Buried in busywork? Delegate it. Too many junk emails? Let them sort it first. Your data stays on your machine, and the models are yours to choose.',
     primary: 'Download KepCup',
     secondary: 'View on GitHub',
     note: 'GPL-3.0 · macOS / Windows / Linux · No account',
     imageAlt:
       'The KepCup desktop app: a Bot list on the left, a conversation with the Steward and a running task in the middle, and a Bot profile on the right.',
+  },
+  scenarios: {
+    eyebrow: 'Use cases',
+    title: 'Things you can hand to a digital employee',
+    lede: 'From inbox triage to project delivery, delegate the repetitive, tedious, and watchful work to your digital subordinates — they follow your rules, and results come back to the conversation for you to decide.',
+    items: [
+      {
+        title: 'Inbox and junk mail triage',
+        body: 'It goes through your inbox first: sorts, summarizes, flags suspicious mail, and leaves the important decisions to you.',
+      },
+      {
+        title: 'Meeting notes',
+        body: 'Hand it a recording or rough notes; it turns them into decisions, action items, and owners.',
+      },
+      {
+        title: 'Schedules and follow-ups',
+        body: 'Give it something to watch; it reminds you on time and keeps following up on open items.',
+      },
+      {
+        title: 'Weekly reports and updates',
+        body: 'It gathers material from delivered items and project progress, and drafts the weekly update.',
+      },
+      {
+        title: 'Research and organizing',
+        body: 'It searches docs, wikis, and mail, then turns scattered information into a summary or checklist you can use.',
+      },
+      {
+        title: 'First-pass customer replies and leads',
+        body: 'It drafts replies and summarizes common questions and lead details for you to confirm before anything is sent.',
+      },
+      {
+        title: 'Code and document chores',
+        body: 'Scripts, config edits, doc cleanups, batch file work — hand the small stuff over.',
+      },
+      {
+        title: 'Project teams',
+        body: 'Set up a project around a goal and let digital employees take turns on it, with progress and handoffs tracked.',
+      },
+    ],
+  },
+  compare: {
+    title: 'How digital employees differ from mainstream Personal Agents',
+    lede: 'Everyone wants AI to “get things done”, but the category makes trade-offs in form, memory, data ownership, and extensibility. A neutral overview based on public information.',
+    disclaimer:
+      'Comparison is compiled from publicly available product information (as of December 2026) as a category overview only; features, platforms, and pricing are subject to each product’s official documentation. Products not listed are not being compared.',
+    headers: {
+      dimension: 'Dimension',
+      kepcup: 'KepCup digital employees',
+      assistants: 'Conversational AI assistants (ChatGPT / Claude / Gemini, etc.)',
+      cloudAgents: 'Cloud-hosted agents (Grok Bot, etc.)',
+    },
+    rows: [
+      {
+        dimension: 'Form',
+        kepcup: 'Digital employees you can trust with work: a multi-Bot team with separate reply and task loops — takes the job, does it, reports back.',
+        assistants: 'Primarily conversational Q&A, increasingly adding task execution and agent features; form varies by vendor.',
+        cloudAgents: 'Personal agents hosted in the vendor’s cloud, typically subscription-based.',
+      },
+      {
+        dimension: 'Long-term memory and personal context',
+        kepcup: 'Long-term Bot memory plus self-maintained wikis; context injected on demand, conversations can grow forever.',
+        assistants: 'Many now offer cross-session memory; scope and controls vary by product.',
+        cloudAgents: 'Memory and context live in the vendor’s cloud under your account.',
+      },
+      {
+        dimension: 'Local data, privacy, self-hosting',
+        kepcup: 'Data in an encrypted local database; models connect directly to providers you choose; self-hosted Enterprise edition for teams.',
+        assistants: 'Cloud services with vendor-hosted data; enterprise options vary by vendor.',
+        cloudAgents: 'Mostly run and stored on the vendor side; self-hosting generally not offered.',
+      },
+      {
+        dimension: 'Tool connections and execution',
+        kepcup: 'Connectors, MCP / ACP, mail and skills; workbench items dispatch on schedule with tracked delivery; sandbox and per-path approval.',
+        assistants: 'Connectors, plugins, and some code execution; availability varies by product and plan.',
+        cloudAgents: 'Connect common tools and run tasks in the cloud; scope depends on each product.',
+      },
+      {
+        dimension: 'Open source and extensibility',
+        kepcup: 'GPL-3.0 open source; design docs and 92 decision records published (OpenMind); bring your own model provider.',
+        assistants: 'Proprietary commercial products; extensions depend on official plugins or APIs.',
+        cloudAgents: 'Proprietary commercial products; extensions depend on official capabilities.',
+      },
+      {
+        dimension: 'Platforms / mobile',
+        kepcup: 'macOS / Windows / Linux desktop; Enterprise edition supports browser (PWA) and multi-device access.',
+        assistants: 'Web, desktop, and mobile coverage varies by product; generally broad.',
+        cloudAgents: 'Based on the clients each product officially supports.',
+      },
+      {
+        dimension: 'Positioning',
+        kepcup: 'Local-first for individuals; self-hosted Enterprise edition for teams.',
+        assistants: 'Mainly for individuals, with separate enterprise offerings.',
+        cloudAgents: 'Mainly for individuals on a subscription basis.',
+      },
+    ],
   },
   loopBand: {
     title: 'Bots behave like people',
@@ -145,13 +241,17 @@ export const en = {
         a: 'It is the local-first take on the same job: they host the team in their cloud, KepCup runs it on your machine. An independent implementation — inspiration credited in the footer.',
       },
       {
+        q: 'Is there a team or enterprise edition?',
+        a: 'Yes. KepCup Enterprise is a team server deployed on your own infrastructure, with shared digital employees and project collaboration. See the Enterprise page.',
+      },
+      {
         q: 'Can a Bot mess with my computer?',
         a: 'Not by default: commands run in a sandbox, file access is granted per path, dangerous commands are blocked, and approvals can be revoked anytime.',
       },
     ],
   },
   cta: {
-    title: 'Meet your first Bot',
+    title: 'Meet your first digital employee',
     lede: 'The Steward walks you through building the initial team.',
     primary: 'Download free',
     secondary: 'Read the docs',
@@ -165,6 +265,7 @@ export const en = {
     product: 'Resources',
     community: 'Community',
     legal: 'Legal',
+    enterprise: 'Enterprise',
     docs: 'Docs',
     releases: 'Releases',
     source: 'Source',
@@ -223,5 +324,143 @@ export const en = {
     title: 'Page not found',
     body: 'That address is not on kepcup.app.',
     home: 'Back to KepCup',
+  },
+  enterprise: {
+    metaTitle: 'KepCup Enterprise — Self-hosted digital employees for teams',
+    metaDescription:
+      'KepCup Enterprise (Team Server) runs on your own infrastructure: the same open-source engine, shared digital employees and collaborative projects for multiple members, with self-hosting, an independent admin console, and per-seat licensing.',
+    hero: {
+      eyebrow: 'KepCup Enterprise · Team Server',
+      title: 'Run your team of digital employees on your own server',
+      lede: 'KepCup Enterprise is a self-hosted collaboration platform for team digital employees: deploy it on your own infrastructure and multiple members share one server-side brain, digital employees, projects, wikis, and files. Members just open a browser, and your data stays in your hands.',
+      primary: 'Contact for a demo',
+      secondary: 'Explore the desktop edition',
+      note: 'Separate commercial component · Per-seat licensing · Self-hosted',
+    },
+    compare: {
+      title: 'Desktop edition vs. Enterprise',
+      lede: 'One core engine, two forms: a personal digital employee on your own computer, or a shared, self-hosted collaboration platform for a team.',
+      cards: [
+        {
+          name: 'Desktop edition',
+          tag: 'Open source · Local-first',
+          points: [
+            'Single-user desktop app; data lives in an encrypted local database.',
+            'Build a team of Bots on your own machine, running locally against models you choose.',
+            'For individuals handling daily work and personal workflows.',
+          ],
+        },
+        {
+          name: 'KepCup Enterprise',
+          tag: 'Self-hosted · Multi-member',
+          points: [
+            'A pure Node long-running service on your own server, no Electron required.',
+            'Shared digital employees for multiple members; collaborative projects (files / wiki / boards / tasks) stay on the server and sync directly.',
+            'An independent admin console for members, permissions, and usage.',
+            'Full functionality in a browser (PWA); the desktop client merges with local capabilities when connected.',
+          ],
+        },
+      ],
+    },
+    capabilities: {
+      title: 'Core capabilities',
+      lede: 'Enterprise reuses the same open-source @kepcup/core engine as desktop; the team layer handles members, permissions, collaboration, and governance.',
+      groups: [
+        {
+          title: 'Shared engine',
+          body: 'The same open-source engine as desktop: Bots, tools, memory, wikis, boards, tasks, channels, and approvals are all reused.',
+          points: [
+            'One server-side brain, many members; core capabilities evolve with the open-source edition',
+            'The personal edition path is unchanged; team semantics live in the team layer',
+          ],
+        },
+        {
+          title: 'Members and permissions',
+          body: 'Admins create member accounts with no self-registration; member and admin identities live in separate, isolated domains.',
+          points: [
+            'Forced password change on first login, immediate sign-out across devices when disabled, per-IP login rate limiting',
+            'Default-deny method policy and Bot visibility (all / restricted / private) bound access',
+            'Members can create private or public digital employees, controlled by admin groups and quotas',
+            'Profiles are scoped per member and memory retrieval is filtered by audience, so private chat memory stays private',
+          ],
+        },
+        {
+          title: 'Collaborative projects',
+          body: 'Project teams live on the server; members and digital employees push the same goal forward directly, with no clone-and-sync.',
+          points: [
+            'Each project has a human project owner and a Bot execution owner',
+            'Resolution cards are version-bound and trigger execution only after all in-scope members sign off',
+            'Members and Bots can direct-message; contacts and project teams share one directory',
+          ],
+        },
+        {
+          title: 'Deployment and data ownership',
+          body: 'Runs on your own server, with data and execution inside your own infrastructure.',
+          points: [
+            'Self-contained build / tar.gz / Docker Compose deployment',
+            'SQLite or PostgreSQL (with migrations, full-text search, and pgvector)',
+            'A first-run /init setup wizard; one port serves member web, admin console, and APIs',
+            'The desktop client merges with local capabilities when connected and stays personal when not',
+          ],
+        },
+        {
+          title: 'Admin console',
+          body: 'A standalone console with its own admin accounts, fully separate from member accounts and bindable to specific sources.',
+          points: [
+            'Manage members, Bots, work roots, groups, and quotas',
+            'Extension center: marketplace, installed, and settings, bound to digital employees',
+            'Usage reports: direct-chat usage per member, project usage split among in-scope members',
+            'No entry to read members’ private chats; Bots do not take part in administration',
+          ],
+        },
+      ],
+    },
+    deploy: {
+      title: 'Deployment',
+      lede: 'Choose what fits your infrastructure and operations.',
+      steps: [
+        {
+          title: 'Prepare the build',
+          body: 'Use the self-contained deployment directory or a release tar.gz, or start with Docker Compose.',
+        },
+        {
+          title: 'Run the service',
+          body: 'A pure Node long-running service on port 8643 by default; containers or hosts without a system keystore can use a file keystore.',
+        },
+        {
+          title: 'Initialize',
+          body: 'Open the /init setup wizard on first start, choose the data directory (SQLite or PostgreSQL), and create the admin.',
+        },
+        {
+          title: 'Connect members',
+          body: 'Members sign in from a browser (PWA) with full functionality; desktop clients can also connect to the same team server.',
+        },
+      ],
+      note: 'KepCup Cloud, our managed cloud offering, is still on the roadmap; Enterprise is currently self-hosted.',
+    },
+    scenarios: {
+      title: 'Where it fits',
+      lede: 'For teams that want digital employee capabilities inside their own infrastructure.',
+      items: [
+        {
+          title: 'Shared team digital employees',
+          body: 'Multiple members share Bots on the server, and can also create private or public digital employees shared by role and permission.',
+        },
+        {
+          title: 'Knowledge and file collaboration',
+          body: 'Project files, wikis, boards, and tasks live on the server; work happens around project teams with trackable history and handoffs.',
+        },
+        {
+          title: 'Central permissions and usage',
+          body: 'Admins manage member accounts, Bot visibility, tool policy, and usage allocation in one place.',
+        },
+      ],
+    },
+    cta: {
+      title: 'Talk to us about KepCup Enterprise',
+      lede: 'Contact us for a demo or to discuss the right deployment for your team.',
+      primary: 'Contact for a demo',
+      secondary: 'Explore the desktop edition',
+    },
   },
 } satisfies Copy;

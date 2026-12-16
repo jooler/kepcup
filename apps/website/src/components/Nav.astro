@@ -11,6 +11,7 @@ interface Props {
 
 const { copy, homePath, alternatePath } = Astro.props;
 const downloadHref = `${homePath}#download`;
+const enterpriseHref = copy.locale === 'zh' ? '/zh/enterprise/' : '/enterprise/';
 ---
 
 <a class="skip" href="#main">{copy.nav.skip}</a>
@@ -22,6 +23,7 @@ const downloadHref = `${homePath}#download`;
     </a>
     <nav class="nav-links" aria-label={copy.nav.primary}>
       <a href={links.docs} rel="noopener noreferrer">{copy.nav.docs}</a>
+      <a href={enterpriseHref}>{copy.nav.enterprise}</a>
       <a href={links.github} rel="noopener noreferrer">{copy.nav.github}</a>
       <a
         href={alternatePath}

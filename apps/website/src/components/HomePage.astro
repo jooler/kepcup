@@ -59,6 +59,25 @@ const shotImages = {
         />
       </section>
 
+      <!-- Scenarios: what digital employees take off your plate -->
+      <section class="section scenarios" id="scenarios" aria-labelledby="scenarios-title">
+        <div class="section-head">
+          <p class="eyebrow">{copy.scenarios.eyebrow}</p>
+          <h2 id="scenarios-title">{copy.scenarios.title}</h2>
+          <p class="section-lede">{copy.scenarios.lede}</p>
+        </div>
+        <div class="scenario-grid">
+          {
+            copy.scenarios.items.map((item) => (
+              <article class="scenario-card">
+                <h3>{item.title}</h3>
+                <p>{item.body}</p>
+              </article>
+            ))
+          }
+        </div>
+      </section>
+
       <!-- Band: the dual loop -->
       <section class="band" aria-labelledby="loop-title">
         <div class="band-grid">
@@ -142,6 +161,39 @@ const shotImages = {
             }
           </div>
         </div>
+      </section>
+
+      <!-- Category comparison -->
+      <section class="section compare" id="compare" aria-labelledby="compare-title">
+        <div class="section-head">
+          <h2 id="compare-title">{copy.compare.title}</h2>
+          <p class="section-lede">{copy.compare.lede}</p>
+        </div>
+        <div class="compare-scroll" role="region" aria-label={copy.compare.title} tabindex="0">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th scope="col">{copy.compare.headers.dimension}</th>
+                <th scope="col" class="col-kepcup">{copy.compare.headers.kepcup}</th>
+                <th scope="col">{copy.compare.headers.assistants}</th>
+                <th scope="col">{copy.compare.headers.cloudAgents}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {
+                copy.compare.rows.map((row) => (
+                  <tr>
+                    <th scope="row">{row.dimension}</th>
+                    <td class="col-kepcup">{row.kepcup}</td>
+                    <td>{row.assistants}</td>
+                    <td>{row.cloudAgents}</td>
+                  </tr>
+                ))
+              }
+            </tbody>
+          </table>
+        </div>
+        <p class="compare-note">{copy.compare.disclaimer}</p>
       </section>
 
       <!-- OpenMind -->
