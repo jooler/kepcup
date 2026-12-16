@@ -21,7 +21,6 @@ import {
   describePublishStatus,
   maskAppId,
   rawText,
-  redactSecrets,
   text,
 } from './lib.mjs';
 import {

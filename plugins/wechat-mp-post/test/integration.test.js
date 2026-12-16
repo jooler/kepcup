@@ -358,7 +358,7 @@ function firstText(result) {
 async function call(client, name, args = {}) {
   const result = await client.callTool({ name, arguments: args });
   const text = firstText(result);
-  let json = null;
+  let json;
   try {
     json = JSON.parse(text);
   } catch {
