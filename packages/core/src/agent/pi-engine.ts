@@ -319,9 +319,16 @@ class RunHandleImpl implements RunHandle {
   #routeRestarts = 0;
   #terminatedReason: string | null = null;
   /** D145 Phase D：最后一次 assistant 消息的停止面（事件时序，遗漏免疫）。 */
-  #lastAssistant: { stopReason: string; errorMessage: string | null } | null = null;
+  #lastAssistant: {
+    stopReason: string;
+    errorMessage: string | null;
+    hasThinking: boolean;
+    hasToolCall: boolean;
+  } | null = null;
   /** 当前流式 assistant 消息已经出现过工具调用（`assistant_preamble` 每条消息至多一次）。 */
   #toolCallStarted = false;
+  /** 本 run 顶层工具调用次数（任务零输出完成诊断日志用）。 */
+  #toolCalls = 0;
   #agentEnded = false;
   /** agent_start 之后为真：此前的 abort / fail 拿不到 agent_settled，需直接结算。 */
   #runStarted = false;
@@ -647,6 +654,8 @@ class RunHandleImpl implements RunHandle {
             typeof message.errorMessage === 'string' && message.errorMessage.length > 0
               ? message.errorMessage
               : null,
+          hasThinking: thinkingOf(message.content).trim().length > 0,
+          hasToolCall: hasToolCallOf(message.content),
         };
         this.emit({
           type: 'assistant',
@@ -662,6 +671,7 @@ class RunHandleImpl implements RunHandle {
       if (event.type === 'tool_execution_start') {
         // 嵌套调用（ctx.executeTool，callId `<parent>/<n>`）不进转录 / run_steps。
         if ((event as { parentToolCallId?: string }).parentToolCallId !== undefined) return;
+        this.#toolCalls += 1;
         this.emit({
           type: 'tool_call',
           payload: {
@@ -1287,9 +1297,50 @@ class RunHandleImpl implements RunHandle {
       return;
     }
 
+    const finalText = finalTextOf(assistants, terminated);
+    // 零输出空完成：任务以正常 stop 结束，但最后一条 assistant 既没有正文也没有
+    // 工具调用（常见于只输出 thinking 后停止），会被静默结算成 completed + 空结果，
+    // 派单方收不到任何汇报。任务侧必须显式失败并给出可观测原因，让派单方收到
+    // 失败并重试。skip_reply 等 terminate 工具结束在最后一条 assistant 上是
+    // stopReason='toolUse'（带工具调用）或走 #terminatedReason，不在此列；对话轮
+    // / 子代理等保持原语义。
+    if (
+      this.#spec.identity.loopType === 'task' &&
+      !terminated &&
+      finalText.length === 0 &&
+      (last === null || (last.stopReason === 'stop' && !last.hasToolCall))
+    ) {
+      const stopReason = last?.stopReason || 'none';
+      this.#deps.logger.warn(
+        {
+          event: 'task_empty_completion',
+          runId: this.#spec.identity.runId,
+          loopType: this.#spec.identity.loopType,
+          stopReason,
+          outputTokens: this.#usage.at(-1)?.output ?? 0,
+          lastHasThinking: last?.hasThinking ?? false,
+          toolCalls: this.#toolCalls,
+          turns: this.#turns,
+        },
+        'task ended with empty output after normal stop; marking failed',
+      );
+      this.#resolveDone({
+        status: 'failed',
+        finalText: '',
+        skipReply: false,
+        usage: this.#usage,
+        error: {
+          code: 'AGENT_FAILED',
+          message: `模型停止输出但未给出任何结果（stopReason=${stopReason}），任务没有完成；请重试`,
+        },
+      });
+      dispose();
+      return;
+    }
+
     this.#resolveDone({
       status: 'completed',
-      finalText: finalTextOf(assistants, terminated),
+      finalText,
       skipReply: terminated,
       usage: this.#usage,
     });
@@ -1312,6 +1363,11 @@ function textOf(content: unknown): string {
     }
   }
   return result;
+}
+
+function hasToolCallOf(content: unknown): boolean {
+  if (!Array.isArray(content)) return false;
+  return content.some((block) => (block as { type?: string }).type === 'toolCall');
 }
 
 /** Reasoning text of one assistant message (dropped when only an opaque/redacted signature exists). */
