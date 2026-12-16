@@ -536,3 +536,26 @@ cd infra/cloudflare/directory && npx wrangler deploy
   （34 ok / 0 fail）。
 - 可见性：`engines.kepcup >=0.6.15`，0.6.15 及以上客户端可在市场看到并安装 0.1.1；
   0.6.14 及更早客户端在索引层过滤本条目（设计行为）。
+
+### 海报生成 0.4.4（1 个，2026-12-16 发布）
+
+- `poster-generator` **0.4.4**（`79979c4a…`，124,354,925 B）：内置字体 23→29，新增 6 款
+  SIL OFL 1.1 可商用字体（中文 `lxgw-marker-gothic` / `baocanmou-huiting` / `xiaolai` /
+  `lxgw-975-yuan`，拉丁 `bungee` / `alfa-slab-one`），MCPB 重建收录全部字体。
+- **engines 保持 `>=0.6.19`**：清单未新增宿主不认识的 strict 字段（仅版本号与内置字体
+  资产变化），仍依赖 0.6.19 的桌面内置渲染桥；更早宿主在索引层过滤本条目（设计行为）。
+- 上架前对拍：线上 33 个其它包**直接从线上 R2 按索引 sha256 拉回**并逐字节校验通过
+  （sha256 / 大小 33/33 一致，R2 零重传），不重打包；发布集 = 线上 34 条中仅替换
+  `poster-generator` 0.4.3 → 0.4.4，仍为 34 条。新对象仅 `poster-generator`（`79979c4a…`，
+  124,354,925 B）；0.4.3 的旧 R2 对象保留但不再入索引。其余条目的 `updatedAt` 随签名集合
+  文件 mtime 变化。
+- 签名索引 `generatedAt=2026-12-16T06:57:29.337Z`（严格递增、34 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 1 包后
+  `wrangler deploy`（`infra/cloudflare/directory`）上线：`Uploaded kepcup-directory`、
+  `dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker version
+  `fb60a3bd-9242-461d-97df-54d40560981a`。线上索引与 `.sig` 拉回与签名产物逐字节一致、
+  `--verify` 通过；**34 个包从 `pkg.kepcup.com` 全量拉回逐一 sha256 / 大小复核通过**
+  （34 ok / 0 fail）。
+- 可见性：`engines.kepcup >=0.6.19`，0.6.19 及以上客户端可在市场看到并安装 0.4.4；
+  0.6.18 及更早客户端在索引层过滤本条目。待发布批次（dashscope / volcengine-ark /
+  mcp-feishu / reference-media）未纳入。
