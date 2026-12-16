@@ -1,0 +1,12 @@
+# 开发期文件：不随 .kepcup 发布（运行时只需要 mcp/wechat-mp-post.mcpb）。
+build.mjs
+src/
+test/
+.gitignore
+dist/
+package.json
+# 内嵌工具的源清单；打包后已进 .mcpb，无需再进插件包。
+mcp/manifest.json
+# 面向开发者的设计与接口调研文档：仓库内参考，不随市场包发布。
+DESIGN.md
+API.md
