@@ -101,7 +101,7 @@ export const botTemplateSchema = z
       .number()
       .int()
       .refine((value) => value === BOT_TEMPLATE_VERSION, {
-        message: `unsupported bot template version (expected ${BOT_TEMPLATE_VERSION})`,
+        message: `unsupported employee template version (expected ${BOT_TEMPLATE_VERSION})`,
       }),
     /** 导出时刻（epoch ms）。 */
     exportedAt: z.number().int().positive(),
@@ -138,7 +138,7 @@ export const botTemplateSchema = z
   })
   .refine((template) => template.profile.identity.name.trim().length > 0, {
     path: ['profile', 'identity', 'name'],
-    message: 'Bot name must not be empty',
+    message: '员工名称不能为空',
   });
 export type BotTemplate = z.infer<typeof botTemplateSchema>;
 

@@ -174,7 +174,7 @@ describe('mention：建回合与继承', () => {
 
     const note = await rig.episodes.mention(identityOf(run.id, a, conversationId), [b], message);
 
-    expect(note).toContain('已通知 1 个 Bot');
+    expect(note).toContain('已通知 1 个员工');
     expect(note).toContain('协作第 1 次');
     const bound = (await rig.runs.get(run.id))!;
     expect(bound.episodeHop).toBe(0);
@@ -239,7 +239,7 @@ describe('mention：过滤', () => {
         [outside],
         await botMessage('conv_d', directBot, '私聊提及'),
       ),
-    ).toBe('（仅项目组中可以 @ 其他 Bot，本次 @ 未触发任何人）');
+    ).toBe('（仅项目组中可以 @ 其他员工，本次 @ 未触发任何人）');
 
     // Non-member / self targets inside the project.
     const run = await turnRun(a, conversationId);
@@ -249,7 +249,7 @@ describe('mention：过滤', () => {
       await botMessage(conversationId, a, '混合提及'),
     );
     // B is a valid member: it triggers; the rest are noted as skipped.
-    expect(note).toContain('已通知 1 个 Bot');
+    expect(note).toContain('已通知 1 个员工');
     expect(note).toContain('未触发：外人、自己 不是项目成员');
     expect(rig.delivered.map((batch) => batch.botId)).toEqual([b]);
 
@@ -496,7 +496,7 @@ describe('resume / stop', () => {
     expect(rig.systemEvents).toContainEqual({
       conversationId,
       event: 'episode_stopped',
-      text: '用户已停止本次协作（不再继续 Bot 之间的往返）',
+      text: '用户已停止本次协作（不再继续员工之间的往返）',
       internal: true,
     });
     const eventsBefore = rig.systemEvents.length;

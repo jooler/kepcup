@@ -16,6 +16,7 @@ import {
   openConversationByName,
 } from './helpers/create-bot';
 import { rmHomeTolerant } from './helpers/home-cleanup';
+import { openBotConfigDetails } from './helpers/bot-config-menu';
 
 /**
  * 插件系统「已安装」页签 e2e（D104 P0a-3；197db376 起改为插件卡模型）：
@@ -158,9 +159,8 @@ async function openSkillsPanel(page: Page): Promise<Page> {
   if (!(await page.locator('[data-testid="right-panel"]').isVisible())) {
     await page.locator('[data-testid="right-panel-toggle"]').click();
   }
-  // 统一二级菜单：已在某个详情里先点返回回菜单（幂等，可重复调用）。
-  const back = page.locator('[data-testid="bot-detail-back"]');
-  if (await back.isVisible()) await back.click();
+  // Skills 行在配置页的「详情」二级页面里。
+  await openBotConfigDetails(page);
   await page.locator('[data-testid="bot-menu-row-skills"]').click();
   await expect(page.locator('[data-testid="skills-tab"]')).toBeVisible();
   return page;
@@ -187,15 +187,20 @@ test('plugins: tab order, default tab and keyboard cycle land on settings', asyn
     const page = launched.page;
     const dialog = await openExtensionCenter(page);
 
-    // 五个页签（D105 P4 收敛 + 「待安装」+ 「本机技能」+ 「设置」页签：原设置「插件」
+    // 六个页签（D105 P4 收敛 + 「待安装」+ 「更新」+ 「本机技能」+ 「设置」页签：原设置「插件」
     // 分区并入；market 在最前、settings 推到行右端）；默认选中「已安装」。
-    await expect(dialog.locator('[data-testid^="extension-center-tab-"]')).toHaveCount(5);
+    await expect(dialog.locator('[data-testid^="extension-center-tab-"]')).toHaveCount(6);
     await expect(dialog.locator('[data-testid="extension-center-tab-installed"]')).toHaveAttribute(
       'aria-selected',
       'true',
     );
-    // 键盘循环：installed → local → settings（settings 是最后一项）。
+    // 键盘循环：installed → updates → local → settings（settings 是最后一项）。
     await dialog.locator('[data-testid="extension-center-tab-installed"]').press('ArrowRight');
+    await expect(dialog.locator('[data-testid="extension-center-tab-updates"]')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await dialog.locator('[data-testid="extension-center-tab-updates"]').press('ArrowRight');
     await expect(dialog.locator('[data-testid="extension-center-tab-local"]')).toHaveAttribute(
       'aria-selected',
       'true',

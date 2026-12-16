@@ -168,7 +168,12 @@ a {
   font-size: 0.95rem;
   text-decoration: none;
   border: 0;
+  cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
+}
+
+.btn:disabled {
+  cursor: default;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -267,6 +272,11 @@ a {
 }
 
 /* ---------- Cream bands ---------- */
+
+.hero-title--ent {
+  text-align: center;
+  white-space: pre-line;
+}
 
 .band {
   margin-top: clamp(5rem, 10vw, 8rem);
@@ -788,6 +798,261 @@ a {
   margin-top: 1.25rem;
 }
 
+/* ---------- Scenarios ---------- */
+
+.section-head .eyebrow {
+  margin: 0 0 0.9rem;
+}
+
+.scenario-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1rem;
+  margin-top: clamp(2.5rem, 5vw, 3.5rem);
+}
+
+.scenario-grid--three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.scenario-card {
+  background: var(--card);
+  border-radius: 20px;
+  padding: clamp(1.3rem, 2.5vw, 1.75rem);
+}
+
+.scenario-card h3 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+}
+
+.scenario-card p {
+  margin: 0.5rem 0 0;
+  color: var(--muted);
+  font-size: 0.93rem;
+  line-height: 1.55;
+}
+
+/* ---------- Category comparison table ---------- */
+
+.compare-scroll {
+  margin-top: clamp(2.5rem, 5vw, 3.5rem);
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+}
+
+.compare-table {
+  width: 100%;
+  min-width: 860px;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 0.92rem;
+  line-height: 1.55;
+}
+
+.compare-table th,
+.compare-table td {
+  vertical-align: top;
+  padding: 1rem 1.1rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.compare-table tbody tr:last-child th,
+.compare-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.compare-table thead th {
+  background: var(--card-deep);
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.compare-table tbody th {
+  width: 13rem;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.compare-table td {
+  color: var(--muted);
+  width: auto;
+}
+
+.compare-table thead th.col-kepcup {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+.compare-table tbody .col-kepcup {
+  background: var(--bg);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.compare-note {
+  margin: 1rem 0 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+  max-width: 54rem;
+}
+
+/* ---------- Enterprise page ---------- */
+
+.ent-compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
+  margin-top: clamp(2.5rem, 5vw, 3.5rem);
+}
+
+.ent-compare-card {
+  background: var(--card);
+  border-radius: var(--radius-card);
+  padding: clamp(1.5rem, 3vw, 2.25rem);
+}
+
+.ent-compare-card h3 {
+  margin: 0;
+  font-size: 1.4rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.ent-compare-card--highlight {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+.ent-tag {
+  display: inline-block;
+  margin-bottom: 1rem;
+  padding: 0.25rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.ent-compare-card--highlight .ent-tag {
+  background: color-mix(in srgb, var(--bg) 14%, transparent);
+  border-color: color-mix(in srgb, var(--bg) 25%, transparent);
+  color: var(--bg);
+}
+
+.ent-points {
+  display: grid;
+  gap: 0.55rem;
+  margin: 1.1rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ent-points li {
+  position: relative;
+  padding-left: 1.05rem;
+  color: var(--muted);
+  font-size: 0.95rem;
+  line-height: 1.55;
+}
+
+.ent-points li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.58em;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.55;
+}
+
+.ent-compare-card--highlight .ent-points li {
+  color: color-mix(in srgb, var(--bg) 78%, transparent);
+}
+
+.ent-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
+  margin-top: clamp(2.5rem, 5vw, 3.5rem);
+}
+
+.ent-group {
+  background: var(--card);
+  border-radius: var(--radius-card);
+  padding: clamp(1.5rem, 3vw, 2rem);
+}
+
+.ent-group h3 {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.ent-group > p {
+  margin: 0.5rem 0 0;
+  color: var(--muted);
+  font-size: 0.97rem;
+}
+
+.ent-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1.25rem;
+  margin: 2.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ent-step {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 1.35rem;
+}
+
+.ent-step-num {
+  display: block;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+}
+
+.ent-step h3 {
+  margin: 0.45rem 0 0;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.ent-step p {
+  margin: 0.35rem 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.ent-note {
+  margin: 1.5rem 0 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
 /* ---------- Responsive ---------- */
 
 @media (max-width: 960px) {
@@ -803,6 +1068,23 @@ a {
 
   .cards {
     grid-template-columns: 1fr;
+  }
+
+  .scenario-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .scenario-grid--three {
+    grid-template-columns: 1fr;
+  }
+
+  .ent-compare,
+  .ent-groups {
+    grid-template-columns: 1fr;
+  }
+
+  .ent-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .footer-grid {
@@ -832,5 +1114,313 @@ a {
 
   .hero-actions .btn {
     width: 100%;
+  }
+
+  .nav-links {
+    gap: 0.1rem 0.75rem;
+  }
+
+  .scenario-grid,
+  .scenario-grid--three,
+  .ent-steps {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---------- Consultation dialog ---------- */
+
+.consult-dialog {
+  width: min(32rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--bg);
+  color: var(--ink);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 0.18);
+}
+
+.consult-dialog::backdrop {
+  background: rgb(0 0 0 / 0.45);
+  backdrop-filter: blur(2px);
+}
+
+.consult-panel {
+  position: relative;
+  padding: clamp(1.5rem, 4vw, 2.25rem);
+  overflow-y: auto;
+  max-height: calc(100dvh - 2rem);
+}
+
+.consult-close {
+  position: absolute;
+  top: 0.9rem;
+  right: 0.9rem;
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.consult-close:hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+
+.consult-title {
+  margin: 0 0 0.5rem;
+  font-size: 1.5rem;
+  line-height: 1.25;
+  padding-right: 2.5rem;
+}
+
+.consult-lede {
+  margin: 0 0 1.5rem;
+  color: var(--muted);
+  font-size: 0.98rem;
+}
+
+.consult-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.consult-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.consult-fieldset {
+  min-width: 0;
+}
+
+.consult-label {
+  padding: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.consult-req {
+  color: #c0392b;
+}
+
+.consult-opt {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 0.85rem;
+  margin-left: 0.25rem;
+}
+
+.consult-radios {
+  display: flex;
+  gap: 0.75rem;
+}
+
+.consult-radio {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 46px;
+  padding: 0.5rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+  cursor: pointer;
+  font-size: 0.95rem;
+}
+
+.consult-radio:has(input:checked) {
+  border-color: var(--ink);
+  background: var(--soft);
+  font-weight: 600;
+}
+
+.consult-radio input {
+  accent-color: var(--ink);
+  width: 1.05rem;
+  height: 1.05rem;
+  margin: 0;
+}
+
+.consult-name-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0.6rem;
+}
+
+.consult-name-row .consult-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.consult-gender {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 0.5rem;
+}
+
+.consult-radio--compact {
+  flex: none;
+  padding: 0.5rem 0.85rem;
+  white-space: nowrap;
+}
+
+.consult-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.consult-contact-row {
+  display: flex;
+  gap: 0.6rem;
+}
+
+.consult-input {
+  width: 100%;
+  min-height: 46px;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.95rem;
+}
+
+.consult-input::placeholder {
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+.consult-input:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+  border-radius: 14px;
+}
+
+.consult-input[aria-invalid='true'] {
+  border-color: #c0392b;
+}
+
+.consult-select {
+  flex: 0 0 7.5rem;
+}
+
+.consult-textarea {
+  resize: vertical;
+  min-height: 104px;
+  line-height: 1.5;
+}
+
+.consult-hp {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+.consult-error {
+  margin: 0;
+  padding: 0.65rem 0.85rem;
+  border-radius: 12px;
+  background: color-mix(in srgb, #c0392b 12%, transparent);
+  color: #c0392b;
+  font-size: 0.9rem;
+  font-weight: 500;
+}
+
+.consult-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.consult-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  margin-top: 0.25rem;
+}
+
+.consult-actions--center {
+  justify-content: center;
+}
+
+.consult-actions .btn {
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.consult-actions .btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.consult-success {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+  padding-top: 0.5rem;
+}
+
+.consult-success[hidden],
+.consult-form [hidden] {
+  display: none;
+}
+
+.consult-success .consult-title {
+  padding-right: 2.5rem;
+}
+
+.consult-success .consult-lede {
+  margin-bottom: 1.25rem;
+}
+
+.consult-success-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  margin-bottom: 0.75rem;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--ink);
+}
+
+@media (max-width: 560px) {
+  .consult-radios,
+  .consult-name-row,
+  .consult-contact-row {
+    flex-direction: column;
+  }
+
+  .consult-gender .consult-radio--compact {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .consult-select {
+    flex: initial;
+    width: 100%;
+  }
+
+  .consult-actions .btn {
+    flex: 1;
   }
 }

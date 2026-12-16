@@ -41,13 +41,7 @@ export const imEventSchema = z.enum(['arrived']);
 export type ImEvent = z.infer<typeof imEventSchema>;
 
 /** 扫码登录轮询状态（iLink get_qrcode_status 的宿主侧投影，§4）。 */
-export const imQrcodeStatusSchema = z.enum([
-  'wait',
-  'scaned',
-  'confirmed',
-  'expired',
-  'failed',
-]);
+export const imQrcodeStatusSchema = z.enum(['wait', 'scaned', 'confirmed', 'expired', 'failed']);
 export type ImQrcodeStatus = z.infer<typeof imQrcodeStatusSchema>;
 
 /** 滚动 1 小时内的唤醒时间。超出上限的那一次不唤醒。 */
@@ -137,6 +131,7 @@ export interface ImAccountRecord {
 
 export interface ImBindingRecord {
   accountId: string;
+  /** 账号唯一归属的 Bot（一个微信账号最多一个 Bot）。 */
   botId: string;
   /** D111「同步消息到此微信」：绑定即入站，勾选才出站；永不自动取消。 */
   forwardEnabled: boolean;
@@ -161,7 +156,7 @@ export const imAccountSchema = z.object({
   /** 非敏感元数据投影（ilink_bot_id、登录时间）。 */
   config: z.record(z.string(), z.unknown()),
   botIds: z.array(z.string()),
-  /** 开启了转发的 Bot（D111 渲染开关的初值来源）。 */
+  /** 开启了转发的 Bot（D111 渲染开关的初值来源；账号独占绑定，至多一个）。 */
   forwardBotIds: z.array(z.string()),
   /** 提醒风暴后暂停唤醒的 Bot。 */
   alertPausedBotIds: z.array(z.string()),
@@ -185,9 +180,12 @@ export const imAccountIdInputSchema = z.object({
   id: z.string().min(1),
 });
 
+/** 独占绑定：`botIds` 去重后只接受 0 或 1 个 Bot（归属；原归属 Bot 自动移除）。 */
 export const imAccountSetBotsInputSchema = z.object({
   id: z.string().min(1),
-  botIds: z.array(z.string()),
+  botIds: z.array(z.string()).refine((ids) => new Set(ids).size <= 1, {
+    message: '一个微信账号只能绑定一个员工',
+  }),
 });
 
 /** D111：绑定行内的「同步消息到此微信」开关。 */

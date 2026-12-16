@@ -345,7 +345,7 @@ describe('DelegationHost (D71 v2)', () => {
       task: '转回去',
     });
     expect(back.ok).toBe(false);
-    // B 在自己别的 run 里仍可以委派（不是按 Bot 粒度摘除）。
+    // B 在自己别的 run 里仍可以委派（不是按员工粒度摘除）。
     const own = await rig.host.delegate(rig.identity('run_b_other', rig.b.id, rig.bConv), {
       botId: c.id,
       task: '我自己的事',
@@ -1036,7 +1036,7 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
     });
   });
 
-  it('复查 1：免打扰排队的 fyi 不挡住之后发给同一个 Bot 的 request / question', async () => {
+  it('复查 1：免打扰排队的 fyi 不挡住之后发给同一个员工的 request / question', async () => {
     const rig = await makeRig();
     const bot = (await rig.bots.get(rig.b.id))!;
     await rig.bots.update(rig.b.id, {
@@ -1138,7 +1138,7 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
     expect((await rig5.delegations.getOrThrow(row5.id)).status).toBe('cancelled');
   });
 
-  it('复查 4：免打扰排队的 fyi——同样内容还在排队就拒绝；同一轮发给同一个 Bot 最多 3 条', async () => {
+  it('复查 4：免打扰排队的 fyi——同样内容还在排队就拒绝；同一轮发给同一个员工最多 3 条', async () => {
     const rig = await makeRig();
     const bot = (await rig.bots.get(rig.b.id))!;
     await rig.bots.update(rig.b.id, {
@@ -1250,13 +1250,13 @@ describe('DelegationHost 追加与检索（D114）', () => {
     expect(updates).toHaveLength(1);
     expect(updates[0]!.senderBotId).toBe(rig.a.id);
     expect((updates[0]!.content as { text: string }).text).toBe('再加上 Y 的对比');
-    // 每个存活任务收到注入文本（尾注说明来源是另一个 Bot）。
+    // 每个存活任务收到注入文本（尾注说明来源是另一个员工）。
     expect(rig.injected.map((entry) => entry.taskId).sort()).toEqual(['run_t1', 'run_t2']);
     expect(rig.injected[0]!.text).toContain('发起方 甲');
     expect(rig.injected[0]!.text).toContain('<untrusted>');
     expect(rig.injected[0]!.text).toContain('再加上 Y 的对比');
     expect(rig.injected[0]!.text).toContain('</untrusted>');
-    expect(rig.injected[0]!.note).toContain('另一个 Bot');
+    expect(rig.injected[0]!.note).toContain('另一个员工');
     // 注入即送达：锚点推进到补充消息，不再被更新轮重复投递。
     expect((await rig.delegations.getOrThrow(row.id)).toMessageId).toBe(updates[0]!.id);
     // 不走 mailbox 投递（任务级注入即时生效）。
@@ -1767,12 +1767,12 @@ describe('DelegationHost 追加与检索（D114）', () => {
     expect(rig.relayDelivered).toHaveLength(0);
   });
 
-  it('relay 限流：按目标 Bot 分别统计，同文去重与每轮 3 条互不串台', async () => {
+  it('relay 限流：按目标员工分别统计，同文去重与每轮 3 条互不串台', async () => {
     const rig = await makeRig();
     const id = rig.identity('run_a1');
     const c = await rig.bots.create({ identity: { name: '丙' } });
     expect((await rig.host.relay(id, { botId: rig.b.id, message: '第一条' })).ok).toBe(true);
-    // 同一句话发给另一个 Bot 不是重复；B 的配额也不该被 C 的计数影响。
+    // 同一句话发给另一个员工不是重复；B 的配额也不该被 C 的计数影响。
     expect((await rig.host.relay(id, { botId: c.id, message: '第一条' })).ok).toBe(true);
     const duplicate = await rig.host.relay(id, { botId: rig.b.id, message: '第一条' });
     expect(duplicate.ok).toBe(false);

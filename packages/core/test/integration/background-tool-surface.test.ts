@@ -166,11 +166,11 @@ describe('D153 background tool surface', () => {
       step()
         .inTask()
         .expect((req) => req.lastUserText().includes('TOOL-SURFACE-TASK'))
-        .replyText(''),
+        .replyText('完成'),
       step()
         .inTask()
         .expect((req) => req.lastUserText().includes('TOOL-SURFACE-FG'))
-        .replyText(''),
+        .replyText('完成'),
     ]);
 
     const started = await orchestrator(stack).tasks.start(turnIdentity(bot.id, conv.id), {

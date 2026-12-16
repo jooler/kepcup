@@ -9,7 +9,7 @@
  * 1. 校验 plugin.json / mcp/manifest.json / package.json / src/main.js 版本一致；
  * 2. 校验技能文件与 src/guidance 同源（scripts/gen-skill.mjs --check）；
  * 3. 校验固定 MCPB（无 instances / instanceFields / user_config / env）；
- * 4. 校验 23 款字体资产齐全；
+ * 4. 校验内置字体资产齐全；
  * 5. 用 apps/desktop 的 esbuild 把 src/main.js 打成单文件 ESM；
  * 6. 把 manifest.json + server.mjs + assets/fonts 打成确定性 MCPB。
  *

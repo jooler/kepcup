@@ -1181,8 +1181,8 @@ describe('D123 peer messages (task-to-task)', () => {
     expect(cwdKindLabelKey('workspace')).toBe('task.run.workspace');
     expect(cwdKindLabelKey('worktree')).toBe('task.run.worktree');
     expect(cwdKindLabelKey(null)).toBeNull();
-    expect(zhCN['task.run.home']).toBe('Bot 文件夹');
-    expect(enUS['task.run.home']).toBe('Bot folder');
+    expect(zhCN['task.run.home']).toBe('员工文件夹');
+    expect(enUS['task.run.home']).toBe('Employee folder');
   });
 
   it('does not turn a quoted peer tag inside an inject into a peer row', () => {

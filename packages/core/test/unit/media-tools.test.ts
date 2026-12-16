@@ -162,11 +162,11 @@ function speechTools(
  */
 describe('生成工具描述的条目清单注入（D124 P3）', () => {
   const BASE_IMAGE_DESCRIPTION =
-    '生成图片（文生图，由能力模型插件条目提供，应用内置引擎已移除）。用户要图片、图标、插画、海报等真实图片文件时必须调用本工具产出，不要用文字描述或字符画代替；图片保存后会自动作为消息附件发给用户，无需再调 send_message。可用 output_dir 指定保存目录（相对本次任务 cwd：workdir / home / workspace）；不指定时，执行型插件生成的图片保存到该插件的私有产物目录，数据型条目保存到 workspace（对话临时区）的 .generated/。当前 Bot 未绑定图像生成条目（或条目缺凭据）时本工具会返回「需要设置」，由系统引导用户完成配置并自动继续，不要因此改用文字方案或推荐外部工具。';
+    '生成图片（文生图，由能力模型插件条目提供，应用内置引擎已移除）。用户要图片、图标、插画、海报等真实图片文件时必须调用本工具产出，不要用文字描述或字符画代替；图片保存后会自动作为消息附件发给用户，无需再调 send_message。可用 output_dir 指定保存目录（相对本次任务 cwd：workdir / home / workspace）；不指定时，执行型插件生成的图片保存到该插件的私有产物目录，数据型条目保存到 workspace（对话临时区）的 .generated/。当前员工未绑定图像生成条目（或条目缺凭据）时本工具会返回「需要设置」，由系统引导用户完成配置并自动继续，不要因此改用文字方案或推荐外部工具。';
   const BASE_SPEECH_DESCRIPTION =
     '把文本合成为语音（TTS）。用户要配音、朗读、语音消息等真实音频文件时必须调用本工具产出，不要只给文字稿；音频保存后会自动作为消息附件发给用户，无需再调 send_message。可用 output_dir 指定保存目录（相对本次任务 cwd：workdir / home / workspace）；不指定时，执行型插件生成的音频保存到该插件的私有产物目录，内置引擎保存到 workspace（对话临时区）的 .generated/。未配置语音合成模型时本工具会返回「需要设置」，由系统引导用户完成配置并自动继续。';
   const BASE_VIDEO_DESCRIPTION =
-    '根据文字描述生成一段短视频（文生视频，异步任务，通常需要几十秒到几分钟；由能力模型插件条目提供，应用内置引擎已移除）。用户要真实视频文件时必须调用本工具产出，不要只给分镜脚本；视频保存后会自动作为消息附件发给用户，无需再调 send_message。可用 output_dir 指定保存目录（相对本次任务 cwd：workdir / home / workspace）；不指定时，执行型插件生成的视频保存到该插件的私有产物目录，数据型条目保存到 workspace（对话临时区）的 .generated/。当前 Bot 未绑定视频生成条目（或条目缺凭据）时本工具会返回「需要设置」，由系统引导用户完成配置并自动继续。';
+    '根据文字描述生成一段短视频（文生视频，异步任务，通常需要几十秒到几分钟；由能力模型插件条目提供，应用内置引擎已移除）。用户要真实视频文件时必须调用本工具产出，不要只给分镜脚本；视频保存后会自动作为消息附件发给用户，无需再调 send_message。可用 output_dir 指定保存目录（相对本次任务 cwd：workdir / home / workspace）；不指定时，执行型插件生成的视频保存到该插件的私有产物目录，数据型条目保存到 workspace（对话临时区）的 .generated/。当前员工未绑定视频生成条目（或条目缺凭据）时本工具会返回「需要设置」，由系统引导用户完成配置并自动继续。';
 
   function imageToolWithHints(hints?: { image?: string[] }): ToolDefinition {
     return buildImageTools({
@@ -196,14 +196,14 @@ describe('生成工具描述的条目清单注入（D124 P3）', () => {
     );
   });
 
-  it('清单为空数组（如 Bot 勾选集为空）：同样逐字节一致', () => {
+  it('清单为空数组（如员工勾选集为空）：同样逐字节一致', () => {
     expect(imageToolWithHints({ image: [] }).description).toBe(BASE_IMAGE_DESCRIPTION);
   });
 
   it('绑定了条目：描述尾部追加条目清单段', () => {
     const tool = imageToolWithHints({ image: ['水墨画（inkwash-xl）', 'qwen-image-2.0'] });
     expect(tool.description).toBe(
-      `${BASE_IMAGE_DESCRIPTION}本 Bot 可用的图片生成模型条目：水墨画（inkwash-xl）、qwen-image-2.0；用 model 参数指定，留空用默认。`,
+      `${BASE_IMAGE_DESCRIPTION}本员工可用的图片生成模型条目：水墨画（inkwash-xl）、qwen-image-2.0；用 model 参数指定，留空用默认。`,
     );
   });
 
@@ -221,11 +221,11 @@ describe('生成工具描述的条目清单注入（D124 P3）', () => {
     });
     const speech = tools.find((tool) => tool.name === 'generate_speech')!;
     expect(speech.description).toBe(
-      `${BASE_SPEECH_DESCRIPTION}本 Bot 可用的语音合成模型条目：音色甲（voice-a）；用 model 参数指定，留空用默认。`,
+      `${BASE_SPEECH_DESCRIPTION}本员工可用的语音合成模型条目：音色甲（voice-a）；用 model 参数指定，留空用默认。`,
     );
     const video = tools.find((tool) => tool.name === 'generate_video')!;
     expect(video.description).toBe(
-      `${BASE_VIDEO_DESCRIPTION}本 Bot 可用的视频生成模型条目：wan2.6-t2v；用 model 参数指定，留空用默认。`,
+      `${BASE_VIDEO_DESCRIPTION}本员工可用的视频生成模型条目：wan2.6-t2v；用 model 参数指定，留空用默认。`,
     );
   });
 
@@ -233,7 +233,7 @@ describe('生成工具描述的条目清单注入（D124 P3）', () => {
     const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
     const tool = imageToolWithHints({ image: names });
     expect(tool.description).toBe(
-      `${BASE_IMAGE_DESCRIPTION}本 Bot 可用的图片生成模型条目：${names
+      `${BASE_IMAGE_DESCRIPTION}本员工可用的图片生成模型条目：${names
         .slice(0, 6)
         .join('、')} 等 8 个；用 model 参数指定，留空用默认。`,
     );

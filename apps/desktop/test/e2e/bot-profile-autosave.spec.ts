@@ -4,6 +4,7 @@ import path from 'node:path';
 import { expect, test, type ElectronApplication, type Page, _electron } from '@playwright/test';
 import { startMockLlm, type MockLlmServer } from '@kepcup/testkit';
 import { createBotAndOpenChat } from './helpers/create-bot';
+import { openBotConfigDetails } from './helpers/bot-config-menu';
 import { rmHomeTolerant } from './helpers/home-cleanup';
 
 /**
@@ -81,9 +82,8 @@ async function openProfileTab(page: Page): Promise<void> {
   if (!(await page.locator('[data-testid="right-panel"]').isVisible())) {
     await page.locator('[data-testid="right-panel-toggle"]').click();
   }
-  // 统一二级菜单：已在某个详情里先点返回回菜单（幂等，可重复调用）。
-  const back = page.locator('[data-testid="bot-detail-back"]');
-  if (await back.isVisible()) await back.click();
+  // 人设行在配置页的「详情」二级页面里。
+  await openBotConfigDetails(page);
   await page.locator('[data-testid="bot-config-row-persona"]').click();
   await expect(
     page.locator('[data-testid="bot-detail-persona"] [data-testid="bot-personality-input"]'),

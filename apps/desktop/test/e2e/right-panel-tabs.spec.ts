@@ -8,7 +8,7 @@ import { rmHomeTolerant } from './helpers/home-cleanup';
 
 /**
  * 右栏 Bot 详情 tab 记忆：每个对话记住自己上次打开的 tab，切对话 / 面板重新
- * 挂载 / 应用重启后都恢复；没有记录的对话默认停在「详情」。
+ * 挂载 / 应用重启后都恢复；没有记录的对话默认停在第一个可用 tab（「任务」）。
  */
 
 async function launchApp(
@@ -79,30 +79,30 @@ test('bot detail remembers the active tab per conversation across switches, remo
 
     await createBotAndOpenChat(page, '标签甲');
     await openRightPanel(page);
-    await expectActiveTab(page, 'detail');
-    await panelTab(page, 'tasks').click();
     await expectActiveTab(page, 'tasks');
+    await panelTab(page, 'widgets').click();
+    await expectActiveTab(page, 'widgets');
 
-    // 面板重新挂载（收起 → 展开）：仍停在任务 tab。
+    // 面板重新挂载（收起 → 展开）：仍停在组件 tab。
     await page.locator('[data-testid="right-panel-hide"]').click();
     await expect(page.locator('[data-testid="right-panel"]')).toHaveCount(0, { timeout: 15_000 });
     await openRightPanel(page);
-    await expectActiveTab(page, 'tasks');
+    await expectActiveTab(page, 'widgets');
 
-    // 另一个对话没有记录：默认详情；在它上面打开便签。
+    // 另一个对话没有记录：默认任务；在它上面打开便签。
     await createBotAndOpenChat(page, '标签乙');
     await openRightPanel(page);
-    await expectActiveTab(page, 'detail');
+    await expectActiveTab(page, 'tasks');
     await panelTab(page, 'notes').click();
     await expectActiveTab(page, 'notes');
 
-    // 切回甲恢复任务，再切到乙恢复便签——各记各的。
+    // 切回甲恢复组件，再切到乙恢复便签——各记各的。
     await openConversationByName(page, '标签甲');
-    await expectActiveTab(page, 'tasks');
+    await expectActiveTab(page, 'widgets');
     await openConversationByName(page, '标签乙');
     await expectActiveTab(page, 'notes');
     await openConversationByName(page, '标签甲');
-    await expectActiveTab(page, 'tasks');
+    await expectActiveTab(page, 'widgets');
 
     // 重启后回到上次查看的对话（甲），tab 同样恢复。
     await app.close();
@@ -115,7 +115,7 @@ test('bot detail remembers the active tab per conversation across switches, remo
       timeout: 15_000,
     });
     await openRightPanel(page);
-    await expectActiveTab(page, 'tasks');
+    await expectActiveTab(page, 'widgets');
   } finally {
     if (app !== null) await app.close().catch(() => {});
     await llm.stop();

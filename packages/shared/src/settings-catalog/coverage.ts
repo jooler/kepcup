@@ -35,31 +35,38 @@ export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
     kind: 'anchor',
     id: 'bot-plugins',
     reason:
-      'D105 Bot「插件」区块的容器锚点；细选仍由 bot.mcp-servers / bot.apps 条目经别名锚点（bot-apps / bot-mcp）覆盖',
+      'D105 员工「插件」区块的容器锚点；细选仍由 bot.mcp-servers / bot.apps 条目经别名锚点（bot-apps / bot-mcp）覆盖',
   },
   {
     kind: 'anchor',
     id: 'project-plugins',
     reason:
-      'D105 项目组「插件」分区：项目内叠加授权，不改成员 Bot 个人配置，不经对话读写（无目录条目）',
+      'D105 项目组「插件」分区：项目内叠加授权，不改动项目成员的个人配置，不经对话读写（无目录条目）',
   },
   {
     kind: 'settings-section',
     id: 'contacts',
     reason:
-      '通讯录：Bot / 项目组的名册与移除、恢复都是对象管理而非设置（删除类不入目录）；单个 Bot 的配置由 bot.* 条目覆盖',
+      '通讯录：员工 / 项目组的名册与移除、恢复都是对象管理而非设置（删除类不入目录）；单个员工的配置由 bot.* 条目覆盖',
   },
   {
     kind: 'bot-panel-tab',
     id: 'memory',
-    reason: '记忆条目是 Bot 的数据，不是设置；改写走 remember / forget',
+    reason: '记忆条目是员工的数据，不是设置；改写走 remember / forget',
   },
   {
     kind: 'bot-panel-tab',
     id: 'detail',
-    reason: 'D116 详情 tab 是二级菜单容器；其设置位置由 profile 各 section 的锚点覆盖',
+    reason:
+      '配置 tab 是二级菜单容器（原「详情」，id 保留 detail 兼容持久化）；其设置位置由 profile 各 section 的锚点覆盖',
   },
-  { kind: 'bot-panel-tab', id: 'widgets', reason: 'Bot 自制组件是产出物，不是设置' },
+  {
+    kind: 'bot-panel-tab',
+    id: 'details',
+    reason:
+      '配置页的「详情」二级目录（低频配置项的入口页）本身不是设置页；具体配置项由 profile 各 section 的锚点覆盖',
+  },
+  { kind: 'bot-panel-tab', id: 'widgets', reason: '员工自制组件是产出物，不是设置' },
   {
     kind: 'bot-panel-tab',
     id: 'tasks',
@@ -68,7 +75,7 @@ export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
   {
     kind: 'bot-panel-tab',
     id: 'notes',
-    reason: '便签是用户手动记录的数据（仅自己可见），不是设置；不进入 Bot 上下文',
+    reason: '便签是用户手动记录的数据（仅自己可见），不是设置；不进入员工上下文',
   },
   {
     kind: 'bot-panel-tab',
@@ -78,14 +85,14 @@ export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
   {
     kind: 'bot-panel-tab',
     id: 'wiki',
-    reason: '知识库内容是 Bot 的数据，不是设置；收录走 wiki_enqueue',
+    reason: '知识库内容是员工的数据，不是设置；收录走 wiki_enqueue',
   },
   {
     kind: 'bot-panel-tab',
     id: 'watches',
-    reason: '网页监看是对话级自动化配置与数据，不是设置；入口在 Bot 详情的监看详情',
+    reason: '网页监看是对话级自动化配置与数据，不是设置；入口在员工详情的监看详情',
   },
-  { kind: 'action', id: 'bots.delete', reason: '删除 Bot：破坏性动作，沿用原入口与二次确认' },
+  { kind: 'action', id: 'bots.delete', reason: '删除员工：破坏性动作，沿用原入口与二次确认' },
   {
     kind: 'anchor',
     id: 'team-server-connection',
@@ -136,7 +143,7 @@ export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
   {
     kind: 'action',
     id: 'grants.revoke',
-    reason: '撤销目录授权：在 Bot「访问」页签逐条撤销，不经对话',
+    reason: '撤销目录授权：在员工「访问」页签逐条撤销，不经对话',
   },
   {
     kind: 'action',
@@ -164,6 +171,12 @@ export const EXCLUDED_SETTING_LOCATIONS: readonly ExcludedSettingLocation[] = [
     id: 'pending',
     reason:
       '下载完成待确认安装的插件列表：安装 / 移除是对象管理动作，不是设置；入口在侧栏扩展中心角标',
+  },
+  {
+    kind: 'extension-tab',
+    id: 'updates',
+    reason:
+      '有更新的已安装插件列表与全部更新：更新是对象管理动作，不是设置；入口在扩展中心「更新」页签',
   },
 ];
 
@@ -243,8 +256,7 @@ export function settingsCoverageProblems(
   // 模板串动态锚点被扫描成「静态前缀*」（如 `plugins-filter-*`、`agent-*`）：条目里的具体
   // 锚点（`plugins-filter-connector`）与之互相匹配——同排除表通配的判定法。
   const anchorMatches = (scanned: string, concrete: string): boolean =>
-    scanned === concrete ||
-    (scanned.endsWith('*') && concrete.startsWith(scanned.slice(0, -1)));
+    scanned === concrete || (scanned.endsWith('*') && concrete.startsWith(scanned.slice(0, -1)));
 
   const linked = (surface: string, section: string) =>
     items.some((entry) => entry.deepLink.surface === surface && entry.deepLink.section === section);
@@ -255,7 +267,8 @@ export function settingsCoverageProblems(
   }
   for (const anchor of scan.anchors) {
     const covered = items.some(
-      (entry) => entry.deepLink.anchor !== undefined && anchorMatches(anchor, entry.deepLink.anchor),
+      (entry) =>
+        entry.deepLink.anchor !== undefined && anchorMatches(anchor, entry.deepLink.anchor),
     );
     if (!covered && !excluded(exclusions, 'anchor', anchor)) {
       problems.push(`锚点 ${anchor} 没有目录条目，也不在排除表里`);
@@ -268,7 +281,7 @@ export function settingsCoverageProblems(
   }
   for (const tab of scan.botPanelTabs) {
     if (!linked('bot-panel', tab) && !excluded(exclusions, 'bot-panel-tab', tab)) {
-      problems.push(`Bot 面板页签 ${tab} 没有目录条目，也不在排除表里`);
+      problems.push(`员工面板页签 ${tab} 没有目录条目，也不在排除表里`);
     }
   }
 

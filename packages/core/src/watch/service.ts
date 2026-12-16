@@ -341,7 +341,7 @@ export class WatchService {
     if ((await this.store.countLive(input.botId)) >= WATCH_MAX_PER_BOT) {
       throw new AppError(
         'INVALID_INPUT',
-        `每个 Bot 最多 ${WATCH_MAX_PER_BOT} 个监看（含已暂停的），请先停止不再需要的监看`,
+        `每个员工最多 ${WATCH_MAX_PER_BOT} 个监看（含已暂停的），请先停止不再需要的监看`,
       );
     }
     if ((await this.store.countLive()) >= WATCH_MAX_GLOBAL) {
@@ -451,7 +451,7 @@ export class WatchService {
     ) {
       throw new AppError(
         'INVALID_INPUT',
-        `接手方的监看已达上限（每个 Bot 最多 ${WATCH_MAX_PER_BOT} 个）`,
+        `接手方的监看已达上限（每个员工最多 ${WATCH_MAX_PER_BOT} 个）`,
       );
     }
     for (let attempt = 0; attempt < 3 && current !== null; attempt += 1) {
@@ -577,7 +577,7 @@ export class WatchService {
 
   async #assertTarget(botId: string, conversationId: string): Promise<void> {
     if (!(await this.#targetAlive(botId, conversationId))) {
-      throw new AppError('NOT_FOUND', 'Bot 或对话不存在，或 Bot 已不在该对话中');
+      throw new AppError('NOT_FOUND', '员工或对话不存在，或员工已不在该对话中');
     }
   }
 
@@ -801,7 +801,7 @@ export class WatchService {
     const what =
       reason === 'too_frequent'
         ? WATCH_TOO_FREQUENT_TEXT
-        : `连续 ${failures ?? '多'} 次检查失败，已暂停。网页可能打不开、需要在 Bot 的浏览器里重新登录，或被网络规则拦截；处理后可在右栏恢复`;
+        : `连续 ${failures ?? '多'} 次检查失败，已暂停。网页可能打不开、需要在员工的浏览器里重新登录，或被网络规则拦截；处理后可在右栏恢复`;
     this.#deps.notice({
       key: watchPausedNoticeKey(row.id),
       level: 'warning',

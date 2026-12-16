@@ -5,6 +5,7 @@ import path from 'node:path';
 import { expect, test, type ElectronApplication, type Page, _electron } from '@playwright/test';
 import { FakeImapServer, FakeSmtpServer, buildPluginFixture, startMockLlm } from '@kepcup/testkit';
 import { createBotAndOpenChat, rpc } from './helpers/create-bot';
+import { openBotConfigMenu } from './helpers/bot-config-menu';
 
 /**
  * 邮件插件化 e2e（D105 P3，P3-mail.md §4.6）——覆盖卡片管理主旅程：
@@ -404,8 +405,7 @@ test('mail plugin: bot panel plugin cards scope mail bindings to the owning plug
     if (!(await page.locator('[data-testid="right-panel"]').isVisible())) {
       await page.locator('[data-testid="right-panel-toggle"]').click();
     }
-    const back = page.locator('[data-testid="bot-detail-back"]');
-    if (await back.isVisible()) await back.click();
+    await openBotConfigMenu(page);
     await page.locator('[data-testid="bot-config-row-plugins"]').click();
     const section = page.locator('[data-testid="bot-plugins"]');
     await expect(section).toBeVisible({ timeout: 15_000 });
@@ -416,7 +416,7 @@ test('mail plugin: bot panel plugin cards scope mail bindings to the owning plug
       await dialog.locator('[data-testid="bot-plugins-add-search"]').fill(id);
       const addButton = dialog.locator(`[data-testid="bot-plugins-add-to-bot-${id}"]`);
       await addButton.click();
-      await expect(addButton).toContainText('已添加给该 Bot', { timeout: 15_000 });
+      await expect(addButton).toContainText('已添加给该员工', { timeout: 15_000 });
     }
     await dialog.locator('[data-testid="bot-plugins-add-done"]').click();
 

@@ -1,4 +1,10 @@
-/* Vendored from poster_generator@3519ec1 packages/fonts/src/index.ts; TS stripped by esbuild. Do not edit by hand. */
+/*
+ * 内置字体注册表（白名单唯一来源）。
+ * 以上游 poster_generator@3519ec1 packages/fonts/src/index.ts 为基础（TS 擦除），
+ * 本仓库直接维护：新增字体时在此登记 id/family/weights/license/version/category 等字段，
+ * 并将字体资产放到 assets/fonts/<id>/<version>/，同步更新 assets/fonts/LICENSES.txt、
+ * NOTICE.md、README.md 与 src/guidance/fonts.js 的选型说明。
+ */
 const BUILTIN_FONTS = [
   {
     id: "noto-sans-sc",
@@ -142,6 +148,59 @@ const BUILTIN_FONTS = [
     category: "display",
     mood: "\u5FEB\u7B14\u884C\u4E66\uFF0C\u6D12\u8131\u3001\u9752\u6625\u3001\u968F\u6027",
     usage: "\u5E74\u8F7B/\u8857\u5934/\u968F\u6027\u4E3B\u9898\u6807\u9898\uFF1B\u4E0D\u8981\u7528\u4E8E\u5927\u6BB5\u6B63\u6587",
+  },
+  // ---- 简体艺术/展示字体（OFL；手写、马克笔与圆体，均为简体字库或简繁通用）----
+  {
+    id: "lxgw-marker-gothic",
+    family: "LXGW Marker Gothic",
+    name: "霞鹜漫黑",
+    weights: [400],
+    license: "SIL OFL 1.1",
+    licenseUrl: "https://openfontlicense.org/open-font-license-official-text/",
+    attribution: "Copyright 2024 The LXGW Marker Gothic Project Authors (https://github.com/lxgw/LxgwMarkerGothic)",
+    version: "5.3.2",
+    category: "display",
+    mood: "马克笔手写黑体，圆头笔触、轻松随性",
+    usage: "简繁通用的马克笔标题与贴纸字（活动/校园/漫画/社交）；不适合正式商务与长正文",
+  },
+  {
+    id: "baocanmou-huiting",
+    family: "BaoCanMou HuiTing",
+    name: "包参谋慧庭手写体",
+    weights: [400],
+    license: "SIL OFL 1.1",
+    licenseUrl: "https://openfontlicense.org/open-font-license-official-text/",
+    attribution: "Copyright 2025 Nanchang BaoCanMou Brand Planning Co., Ltd. (https://www.bcmsj.com)",
+    version: "5.2.2",
+    category: "display",
+    mood: "现代毛笔手写标题，干笔飞白、重心偏高",
+    usage: "国潮/品牌/包装/节庆主标题；仅作短标题（仅简体字库），避免长句正文",
+  },
+  {
+    id: "xiaolai",
+    family: "Xiaolai",
+    name: "小赖字体",
+    weights: [400],
+    license: "SIL OFL 1.1",
+    licenseUrl: "https://openfontlicense.org/open-font-license-official-text/",
+    attribution: "Copyright 2020-2024 LXGW (https://github.com/lxgw/kose-font); Copyright 2014 Nozomi Seto (https://ja.osdn.net/projects/setofont/)",
+    version: "5.2.1",
+    category: "hand",
+    mood: "圆润可爱的随性手写，亲切、日记感",
+    usage: "生活/小红书/手账/亲子轻松标题；仅简体字库，不适合正式商务与长正文",
+  },
+  {
+    id: "lxgw-975-yuan",
+    family: "LXGW 975 Yuan SC",
+    name: "霞鹜975圆体",
+    weights: [400, 500, 700],
+    license: "SIL OFL 1.1",
+    licenseUrl: "https://openfontlicense.org/open-font-license-official-text/",
+    attribution: "Copyright 2020-2026 LXGW (https://github.com/lxgw/975Yuan), with Reserved Font Names 霞鹜 / 落霞孤鹜 / LXGW",
+    version: "1.0.0",
+    category: "sans",
+    mood: "简体圆体，圆润清晰、亲和现代",
+    usage: "美食/亲子/生活方式标题与短正文；仅简体字库，正式商务慎用",
   },
   // ---- 繁体/港台风格中文字体（OFL；简体常用字可能呈现繁体字形，适合港台/古风/风格化场景）----
   {
@@ -307,6 +366,35 @@ const BUILTIN_FONTS = [
     category: "hand",
     mood: "\u968F\u6027\u624B\u5199\uFF0C\u8F7B\u677E\u3001\u4E2A\u4EBA\u5316",
     usage: "\u82F1\u6587\u6279\u6CE8\u3001\u7B7E\u540D\u3001\u4FBF\u7B7E\u611F\u6587\u5B57\uFF1B\u4E2D\u6587\u9700\u642D\u914D\u4E2D\u6587\u5B57\u4F53",
+    latinOnly: true,
+  },
+  // ---- 新增拉丁展示字体（OFL；仅英文/数字，中文必须搭配中文字体 fallback）----
+  {
+    id: "bungee",
+    family: "Bungee",
+    name: "Bungee 街头积木体",
+    weights: [400],
+    license: "SIL OFL 1.1",
+    licenseUrl: "https://openfontlicense.org/open-font-license-official-text/",
+    attribution: "Copyright 2023 The Bungee Project Authors (https://github.com/djrrb/Bungee)",
+    version: "5.3.1",
+    category: "display",
+    mood: "街头标识感积木体，厚重几何、潮流外向",
+    usage: "英文/数字主标题、潮流/活动/街区主题；中文需搭配中文字体",
+    latinOnly: true,
+  },
+  {
+    id: "alfa-slab-one",
+    family: "Alfa Slab One",
+    name: "Alfa Slab One 复古粗衬线",
+    weights: [400],
+    license: "SIL OFL 1.1",
+    licenseUrl: "https://openfontlicense.org/open-font-license-official-text/",
+    attribution: "Copyright 2016 The Alfa Slab One Project Authors (http://www.jmsole.cl | info@jmsole.cl), with Reserved Font Name \"Alfa Slab\".",
+    version: "5.3.1",
+    category: "display",
+    mood: "复古招牌粗衬线，厚实醒目、美式街店感",
+    usage: "英文/数字大标题、复古/餐饮/促销主题；中文需搭配中文字体",
     latinOnly: true,
   }
 ];

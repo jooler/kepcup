@@ -127,13 +127,16 @@ test('size presets and budgets match the upstream table', () => {
   assert.equal(SIZE_PRESETS['video-cover'].width, 1920);
 });
 
-test('font table lists all 23 families with weights, mood and usage', () => {
-  assert.equal(BUILTIN_FONTS.length, 23);
+test('font table lists all 29 families with weights, mood and usage', () => {
+  assert.equal(BUILTIN_FONTS.length, 29);
   const table = fontTableMarkdown();
   assert.match(table, /Noto Sans SC/);
   assert.match(table, /仅拉丁/);
   assert.match(table, /字体选择方法/);
   assert.match(table, /气质/);
+  for (const id of ['lxgw-marker-gothic', 'baocanmou-huiting', 'xiaolai', 'lxgw-975-yuan', 'bungee', 'alfa-slab-one']) {
+    assert.ok(table.includes(`\`${id}\``), `table missing new font ${id}`);
+  }
   for (const font of BUILTIN_FONTS) {
     assert.ok(table.includes(`\`${font.id}\``), `table missing ${font.id}`);
     assert.ok(table.includes(font.family), `table missing family ${font.family}`);
@@ -164,7 +167,7 @@ test('brief carries only task-specific deltas and environment info, not repeated
     DIRECTIONS,
     {
       renderer: '可用（应用内置 Electron 浏览器）',
-      fonts: '内置 23 款 OFL 字体，本地就绪',
+      fonts: '内置 29 款 OFL 字体，本地就绪',
       recent: [{ id: 'poster-1', title: '年夜饭', width: 1080, height: 1440 }],
     },
   );
@@ -175,7 +178,7 @@ test('brief carries only task-specific deltas and environment info, not repeated
   assert.match(brief, /一次读一张或多张方向卡/);
   assert.match(brief, /保存位置：\/tmp\/bot-home\/generator\/plugins\/poster-generator/);
   assert.match(brief, /渲染桥：可用/);
-  assert.match(brief, /字体包：内置 23 款 OFL 字体，本地就绪/);
+  assert.match(brief, /字体包：内置 29 款 OFL 字体，本地就绪/);
   assert.match(brief, /最近保存：poster-1（年夜饭，1080×1440）/);
   assert.match(brief, /当前时间/);
   assert.ok(brief.length < 3000, 'brief should stay a small task-specific delta');

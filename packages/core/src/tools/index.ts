@@ -583,7 +583,7 @@ export async function buildResponseTools(input: {
         : {
             mention_bot_ids: Type.Optional(
               Type.Array(Type.String(), {
-                description: '要 @ 的 Bot id（项目组）；正文里写 `@成员名` 同样算一次 @',
+                description: '要 @ 的员工 id（项目组）；正文里写 `@成员名` 同样算一次 @',
               }),
             ),
           }),
@@ -794,9 +794,11 @@ export async function buildResponseTools(input: {
 
   const skipReply: ToolDefinition<{ reason: string }> = {
     name: 'skip_reply',
-    description: background
-      ? '结束本次执行且不发送最终回复（例如已经有人回答、已经回应过且没有新情况、无需回应）。后台事务结束用本工具。不要把 `<skip_reply>` 之类的控制标记写进正文——要静默必须调用本工具。'
-      : '结束本次执行且不发送最终回复（例如已经有人回答、已经回应过且没有新情况、无需回应）。不要把 `<skip_reply>` 之类的控制标记写进正文——要静默必须调用本工具。',
+    description: isTask
+      ? '结束本次任务且不提交任何结果（仅在任务确实没有任何需要交回的内容时使用）。注意：任务的最终回复本身就是交回给派单方的结果，直接写在最终回复里即可，不需要任何「交回 / 发送」工具；调用本工具会让任务以空结果结束，派单方收不到任何报告，有产出或结论时调用会导致结果被丢弃。不要把 `<skip_reply>` 之类的控制标记写进正文。'
+      : background
+        ? '结束本次执行且不发送最终回复（例如已经有人回答、已经回应过且没有新情况、无需回应）。后台事务结束用本工具。不要把 `<skip_reply>` 之类的控制标记写进正文——要静默必须调用本工具。'
+        : '结束本次执行且不发送最终回复（例如已经有人回答、已经回应过且没有新情况、无需回应）。不要把 `<skip_reply>` 之类的控制标记写进正文——要静默必须调用本工具。',
     parameters: Type.Object({
       reason: Type.String({ description: '不回复的原因' }),
     }),
@@ -1002,12 +1004,12 @@ export async function buildResponseTools(input: {
     name: 'request_access',
     description:
       (homeTrusted
-        ? '申请读取敏感位置（如 ~/.ssh、~/.aws），或写入本次任务 cwd、对话 workspace 与自己的 Bot 文件夹（home）以外的文件 / 目录。普通读取无需申请；越界写入时文件工具也会自动发起授权，需要在批量操作前一次性申请时使用本工具。'
+        ? '申请读取敏感位置（如 ~/.ssh、~/.aws），或写入本次任务 cwd、对话 workspace 与自己的员工文件夹（home）以外的文件 / 目录。普通读取无需申请；越界写入时文件工具也会自动发起授权，需要在批量操作前一次性申请时使用本工具。'
         : '申请读取敏感位置（如 ~/.ssh、~/.aws），或写入本次任务 cwd 与对话 workspace 以外的文件 / 目录。普通读取无需申请；越界写入时文件工具也会自动发起授权，需要在批量操作前一次性申请时使用本工具。') +
       '相对路径以本次任务的 cwd（workdir / home / workspace）为基准。用户批准后授权立即生效；拒绝时你会收到拒绝结果，请调整做法。' +
       (homeTrusted
-        ? '你的 Bot 文件夹（home）默认可写：任何 run 都可以直接读写自己的 home，request_access 不能改变这一点；用户关闭信任后只有 cwd: "home" 的写任务可写，其他 run 对 home 只读。'
-        : 'Bot 文件夹（home）只有 cwd: "home" 的写任务可写，其他任务对 home 只读，request_access 不能改变这一点。'),
+        ? '你的员工文件夹（home）默认可写：任何 run 都可以直接读写自己的 home，request_access 不能改变这一点；用户关闭信任后只有 cwd: "home" 的写任务可写，其他 run 对 home 只读。'
+        : '员工文件夹（home）只有 cwd: "home" 的写任务可写，其他任务对 home 只读，request_access 不能改变这一点。'),
     parameters: Type.Object({
       path: Type.String({ description: '要访问的文件或目录（绝对路径或相对本次任务 cwd 的路径）' }),
       access: Type.Union([Type.Literal('read'), Type.Literal('write')], {
@@ -1235,7 +1237,7 @@ export async function buildResponseTools(input: {
   const acquireWorkdirWrite: ToolDefinition<{ reason?: string }> = {
     name: 'acquire_workdir_write',
     description:
-      '申请 workdir 写入租约。执行会改动 workdir 文件的命令（安装依赖、格式化等）前必须先调用；使用 write / edit 工具时会自动申请，无需重复调用。租约被其他执行持有时会排队等待。home（Bot 文件夹）不需要这个工具：' +
+      '申请 workdir 写入租约。执行会改动 workdir 文件的命令（安装依赖、格式化等）前必须先调用；使用 write / edit 工具时会自动申请，无需重复调用。租约被其他执行持有时会排队等待。home（员工文件夹）不需要这个工具：' +
       (homeTrusted
         ? '信任开启时任何 run 都可以直接读写自己的 home；用户关闭信任后只有 cwd: "home" 的写任务可写。'
         : '写 home 用 cwd: "home" 的任务，任务启动即持 home 写租约；对话轮与非 home 任务写 home 会被拒绝。'),
@@ -1336,7 +1338,7 @@ export async function buildResponseTools(input: {
   }> = {
     name: 'request_environment',
     description:
-      '申请安装宿主层环境（所有 Bot 共享），例如 python、node、uv 或 git 命令行。用户批准后自动下载安装（或打开系统安装器），完成后你会收到事件通知，无需等待或轮询。安装到应用私有目录，不改动系统环境。可先调用本工具查询：已安装会直接返回路径。',
+      '申请安装宿主层环境（所有员工共享），例如 python、node、uv 或 git 命令行。用户批准后自动下载安装（或打开系统安装器），完成后你会收到事件通知，无需等待或轮询。安装到应用私有目录，不改动系统环境。可先调用本工具查询：已安装会直接返回路径。',
     parameters: Type.Object({
       item: Type.String({ description: '环境项名称，例如 python、node、uv、git' }),
       version: Type.Optional(
@@ -2001,7 +2003,7 @@ export function buildGetRunStepsTool(input: {
   return {
     name: 'get_run_steps',
     description:
-      '读取一次执行的详细步骤（工具名与结果文本）。只能读取自己的执行或当前对话里本 Bot 的执行；用于上下文压缩后按需取回细节。',
+      '读取一次执行的详细步骤（工具名与结果文本）。只能读取自己的执行或当前对话里本员工的执行；用于上下文压缩后按需取回细节。',
     parameters: Type.Object({
       run_id: Type.String({ description: '执行 id（形如 run_...）' }),
       from_seq: Type.Optional(

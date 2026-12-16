@@ -48,7 +48,7 @@ const APPROVAL_CARD_TITLE: Record<string, { icon: string; title: string }> = {
   agent_tool: { icon: '🔐', title: '智能体工具权限请求' },
   egress: { icon: '🔐', title: '外发确认' },
   mail_send: { icon: '✉️', title: '发送邮件' },
-  bot_handover: { icon: '🤝', title: 'Bot 移交' },
+  bot_handover: { icon: '🤝', title: '员工移交' },
 };
 
 function textOf(value: unknown): string {

@@ -1,10 +1,11 @@
 <script lang="ts">
-  import type { StreamdownComponents } from 'streamdown-svelte';
+  import type { LinkSafetyModalProps, StreamdownComponents } from 'streamdown-svelte';
   import { lazyMarkdown, MARKDOWN_CONTROLS } from './markdown-lazy.svelte';
   import { setMentionSurface } from './mention-surface-context';
   import type { MentionChipSurface } from './mention-chip-pill';
   import MentionLink from './MentionLink.svelte';
   import PlainLink from './PlainLink.svelte';
+  import ExternalLinkModal from './ExternalLinkModal.svelte';
 
   /**
    * 消息正文的 Markdown 渲染入口（独立组件，Bot 与用户消息共用同一管线）：
@@ -70,6 +71,10 @@
   const INVERTED_THEME: [string, string] = ['github-dark', 'github-light'];
 </script>
 
+{#snippet externalLinkModal(props: LinkSafetyModalProps)}
+  <ExternalLinkModal {...props} />
+{/snippet}
+
 {#if lazyMarkdown.component}
   {@const Markdown = lazyMarkdown.component}
   {@const options = plainLinks ? PLAIN_LINK_OPTIONS : userMessage ? USER_OPTIONS : {}}
@@ -78,6 +83,9 @@
     controls={MARKDOWN_CONTROLS}
     plugins={lazyMarkdown.plugins}
     shikiTheme={invertTheme ? INVERTED_THEME : undefined}
+    linkSafety={plainLinks
+      ? PLAIN_LINK_OPTIONS.linkSafety
+      : { enabled: true, renderModal: externalLinkModal }}
     {...options}
   />
 {:else}

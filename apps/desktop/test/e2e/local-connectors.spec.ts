@@ -93,7 +93,7 @@ test('local connectors: section always visible; Bot proposal → card → add �
     const card = page.locator('[data-testid="local-connector-card"]');
     await expect(card).toBeVisible({ timeout: 60_000 });
     await expect(card.locator('[data-testid="setup-card-title"]')).toContainText(
-      'Bot 想添加一个本机连接',
+      '数字员工想添加一个本机连接',
     );
     // 域名（含端口）大字 + 完整地址：来自 core 的探测，与假服务器一致。
     await expect(card.locator('[data-testid="local-connector-host"]')).toHaveText(

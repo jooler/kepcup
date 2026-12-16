@@ -150,6 +150,49 @@ describe('Bot file artifacts', () => {
     expect(artifacts[0]).toMatchObject({ name: 'quiet.md', change: 'created', size: 8 });
   });
 
+  it('previews artifacts surfaced in a bot_direct exchange conversation without widening the delegating chat scope', async () => {
+    const stack = await createTestStack();
+    stacks.push(stack);
+    const { core } = stack;
+    const delegator = await makeBot(core, '发起方');
+    const executor = await makeBot(core, '执行方');
+    const direct = await openDirect(core, delegator.id);
+    const exchange = await core.services.domain!.conversations.openExchange(
+      delegator.id,
+      executor.id,
+    );
+    const workspace = workspacePathFor(core.services.paths, executor.id, exchange.id);
+    mkdirSync(path.join(workspace, 'notes'), { recursive: true });
+    const doc = path.join(workspace, 'notes', 'exchange.md');
+    writeFileSync(doc, '# exchange\n');
+
+    // The executor's reply lands in the exchange conversation with its artifacts.
+    await core.services.domain!.messages.append({
+      conversationId: exchange.id,
+      senderType: 'bot',
+      senderBotId: executor.id,
+      kind: 'text',
+      text: '在交换会话里交付',
+      artifacts: [{ path: doc, name: 'exchange.md', change: 'created' }],
+    });
+
+    const preview = (await core.rpc.call('files.preview', {
+      conversationId: exchange.id,
+      path: doc,
+    })) as { name: string; dataBase64: string };
+    expect(preview.name).toBe('exchange.md');
+    expect(Buffer.from(preview.dataBase64, 'base64').toString('utf8')).toBe('# exchange\n');
+
+    // Scope stays per conversation: the delegating chat (or any other
+    // conversation) cannot read a file surfaced only in the exchange.
+    await expect(
+      core.rpc.call('files.preview', { conversationId: direct.id, path: doc }),
+    ).rejects.toMatchObject({ code: 'PATH_OUT_OF_SCOPE' });
+    await expect(
+      core.rpc.call('files.preview', { conversationId: exchange.id, path: '/etc/hosts' }),
+    ).rejects.toMatchObject({ code: 'PATH_OUT_OF_SCOPE' });
+  });
+
   it('task send_message attachment lands in the reply file list (even without a write tool)', async () => {
     const stack = await createTestStack();
     stacks.push(stack);

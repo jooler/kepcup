@@ -1,8 +1,13 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
-import { IM_ALERT_EVENT, IM_FORWARD_TRUNCATED_SUFFIX, type ImAccount } from '@kepcup/shared';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import {
+  IM_ALERT_EVENT,
+  IM_FORWARD_TRUNCATED_SUFFIX,
+  imAccountSetBotsInputSchema,
+  type ImAccount,
+} from '@kepcup/shared';
 
 import { createSqliteDatabase } from '../../src/data/sqlite.js';
 import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
@@ -116,23 +121,49 @@ describe('ImStore', () => {
     expect(await store.countActiveForPlugin('io.a/other')).toBe(0);
 
     expect(await store.setForward('ima_test', 'bot_a', true, 10)).toBe(false); // 绑定不存在
-    await store.replaceBots('ima_test', ['bot_a', 'bot_b'], 1);
+    expect(await store.replaceBots('ima_test', ['bot_a'], 1)).toBe(true);
     await store.setForward('ima_test', 'bot_a', true, 2);
     expect(await store.setForward('ima_test', 'bot_a', true, 3)).toBe(false); // 幂等
     expect(await store.setForward('ima_test', 'bot_a', false, 4)).toBe(true);
     let bindings = await store.bindings('ima_test');
-    expect(bindings.find((row) => row.botId === 'bot_a')?.forwardEnabled).toBe(false);
-    expect(bindings.find((row) => row.botId === 'bot_a')?.forwardUpdatedAt).toBe(4);
-    expect(bindings.find((row) => row.botId === 'bot_b')?.forwardEnabled).toBe(false);
+    expect(bindings).toHaveLength(1);
+    expect(bindings[0]).toMatchObject({
+      botId: 'bot_a',
+      forwardEnabled: false,
+      forwardUpdatedAt: 4,
+    });
 
-    // 整集替换保留既有行的开关 / 时间；删 Bot 只清它的绑定。
+    // 重复指定同一 Bot 幂等：保留同步开关与时间，不写库。
     await store.setForward('ima_test', 'bot_a', true, 5);
-    await store.replaceBots('ima_test', ['bot_a', 'bot_c'], 6);
+    expect(await store.replaceBots('ima_test', ['bot_a'], 6)).toBe(false);
     bindings = await store.bindings('ima_test');
-    expect(bindings.map((row) => row.botId).sort()).toEqual(['bot_a', 'bot_c']);
-    expect(bindings.find((row) => row.botId === 'bot_a')?.forwardEnabled).toBe(true);
-    expect(await store.deleteBindingsForBot('bot_c')).toBe(1);
-    expect((await store.bindings('ima_test')).length).toBe(1);
+    expect(bindings[0]!.forwardEnabled).toBe(true);
+    expect(bindings[0]!.forwardUpdatedAt).toBe(5);
+    expect(bindings[0]!.createdAt).toBe(1);
+
+    // 切到另一个 Bot：旧归属移除，新归属从默认态开始，旧 Bot 开关写入被守卫拒绝。
+    expect(await store.replaceBots('ima_test', ['bot_b'], 7)).toBe(true);
+    bindings = await store.bindings('ima_test');
+    expect(bindings).toHaveLength(1);
+    expect(bindings[0]).toMatchObject({
+      botId: 'bot_b',
+      forwardEnabled: false,
+      forwardUpdatedAt: null,
+      createdAt: 7,
+    });
+    expect(await store.setForward('ima_test', 'bot_a', true, 8)).toBe(false);
+    expect(await store.bindingsForBot('bot_a')).toEqual([]);
+    expect((await store.bindingsForBot('bot_b')).map((row) => row.accountId)).toEqual(['ima_test']);
+    // 单次写入多个 Bot 违反独占不变量。
+    await expect(store.replaceBots('ima_test', ['bot_a', 'bot_b'], 9)).rejects.toThrow(/exclusive/);
+
+    // 解除归属；删 Bot 只清它的归属。
+    expect(await store.replaceBots('ima_test', [], 10)).toBe(true);
+    expect(await store.bindings('ima_test')).toEqual([]);
+    expect(await store.replaceBots('ima_test', [], 11)).toBe(false);
+    await store.replaceBots('ima_test', ['bot_b'], 12);
+    expect(await store.deleteBindingsForBot('bot_b')).toBe(1);
+    expect((await store.bindings('ima_test')).length).toBe(0);
     await store.delete('ima_test');
     expect(await store.get('ima_test')).toBeNull();
   });
@@ -335,7 +366,8 @@ describe('ILinkClient long-poll timeouts', () => {
 async function serviceRig(
   options: {
     pluginEnabled?: boolean;
-    boundBots?: string[];
+    /** 预置绑定的归属 Bot；null = 未绑定；缺省 'bot_a'。 */
+    boundBot?: string | null;
     /** 覆盖账号 config_json（回归 legacy camelCase 形态用）。 */
     configJson?: string;
     /** 注入 sendmessage 响应；默认成功。 */
@@ -384,20 +416,9 @@ async function serviceRig(
     return id;
   };
   const forwardToggles: Array<{ botId: string; enabled: boolean }> = [];
-  const forwardState = { enabled: options.boundBots === undefined ? false : false };
-  void forwardState;
-  const bindings: Array<{ botId: string; forwardEnabled: boolean }> = (
-    options.boundBots ?? ['bot_a']
-  ).map((botId) => ({ botId, forwardEnabled: false }));
-  // 预置绑定行（replaceBots 后再关掉开关，模拟 D111 初始态）。
-  await store.replaceBots(
-    'ima_test',
-    bindings.map((binding) => binding.botId),
-    0,
-  );
-  for (const binding of bindings) {
-    await store.setForward('ima_test', binding.botId, binding.forwardEnabled, 0);
-  }
+  const boundBot = options.boundBot === undefined ? 'bot_a' : options.boundBot;
+  // 预置独占归属（允许空 = 未绑定；forward_enabled 初始为 0，模拟 D111 初始态）。
+  if (boundBot !== null) await store.replaceBots('ima_test', [boundBot], 0);
   const service = new ImService({
     db: dataDb,
     clock: { now: () => 1000 },
@@ -476,23 +497,19 @@ async function serviceRig(
 }
 
 describe('ImService ingest', () => {
-  it('fans out to bound bots with botId-scoped dedupe keys and auto-enables the sync toggle (D111)', async () => {
-    const rig = await serviceRig({ boundBots: ['bot_a', 'bot_b'] });
+  it('独占绑定：入站只扇出到归属 Bot 并自动补勾（D111）', async () => {
+    const rig = await serviceRig({ boundBot: 'bot_a' });
     await rig.service.ingest('ima_test', [basicMessage('m1')]);
-    const types = rig.enqueued.map((job) => job.type);
-    expect(types).toEqual(['im_alert', 'im_alert']);
+    expect(rig.enqueued.map((job) => job.type)).toEqual(['im_alert']);
     expect(rig.enqueued[0]!.dedupeKey).toBe('im:ima_test:m1:bot_a');
-    expect(rig.enqueued[1]!.dedupeKey).toBe('im:ima_test:m1:bot_b');
-    // D111：两个绑定都自动补勾 + 一次性提示 + 对话内系统事件。
-    expect((await rig.store.bindings('ima_test')).every((binding) => binding.forwardEnabled)).toBe(
-      true,
-    );
-    expect(rig.notices.filter((notice) => notice.key.startsWith('im-sync:')).length).toBe(2);
-    expect(rig.systemEvents.filter((event) => event === 'im_sync_enabled').length).toBe(2);
+    // D111：归属绑定自动补勾 + 一次性提示 + 对话内系统事件。
+    expect((await rig.store.bindings('ima_test'))[0]!.forwardEnabled).toBe(true);
+    expect(rig.notices.filter((notice) => notice.key.startsWith('im-sync:')).length).toBe(1);
+    expect(rig.systemEvents.filter((event) => event === 'im_sync_enabled').length).toBe(1);
   });
 
   it('already-enabled bindings do not re-notify; unbound accounts get one notice', async () => {
-    const rig = await serviceRig({ boundBots: ['bot_a'] });
+    const rig = await serviceRig({ boundBot: 'bot_a' });
     await rig.service.ingest('ima_test', [basicMessage('m1')]);
     expect(rig.notices.length).toBe(1);
     // 第二条入站：开关已开，不再提示。
@@ -501,14 +518,14 @@ describe('ImService ingest', () => {
     expect(rig.enqueued.length).toBe(2);
     expect(rig.enqueued[1]!.dedupeKey).toBe('im:ima_test:m2:bot_a');
 
-    const unbound = await serviceRig({ boundBots: [] });
+    const unbound = await serviceRig({ boundBot: null });
     await unbound.service.ingest('ima_test', [basicMessage('m1')]);
     expect(unbound.enqueued.length).toBe(0);
     expect(unbound.notices.some((notice) => notice.key === 'im-unbound:ima_test')).toBe(true);
   });
 
   it('drops unauthorized sources and pauses bindings over the hourly alert cap', async () => {
-    const rig = await serviceRig({ boundBots: ['bot_a'] });
+    const rig = await serviceRig({ boundBot: 'bot_a' });
     // 陌生来源（ilinkUserId 已知）：丢弃。
     await rig.service.ingest('ima_test', [{ ...basicMessage('m1'), from_user_id: 'stranger' }]);
     expect(rig.enqueued.length).toBe(0);
@@ -523,7 +540,7 @@ describe('ImService ingest', () => {
   });
 
   it('bindings of bots without the owning plugin enabled are invisible (启用集过滤)', async () => {
-    const rig = await serviceRig({ boundBots: ['bot_a'], pluginEnabled: false });
+    const rig = await serviceRig({ boundBot: 'bot_a', pluginEnabled: false });
     await rig.service.ingest('ima_test', [basicMessage('m1')]);
     expect(rig.enqueued.length).toBe(0);
     expect((await rig.store.bindings('ima_test'))[0]!.forwardEnabled).toBe(false);
@@ -531,7 +548,7 @@ describe('ImService ingest', () => {
 
   it('config 缺 ilink_user_id 时用首条入站锁定授权用户，之后陌生来源被拒（自愈）', async () => {
     const rig = await serviceRig({
-      boundBots: ['bot_a'],
+      boundBot: 'bot_a',
       configJson: JSON.stringify({ cursor: 'c0' }),
     });
     await rig.service.ingest('ima_test', [basicMessage('m1')]);
@@ -547,9 +564,209 @@ describe('ImService ingest', () => {
   });
 });
 
+describe('ImService 独占绑定', () => {
+  async function addSecondAccount(
+    rig: Awaited<ReturnType<typeof serviceRig>>,
+    accountId: string,
+    instanceId: string,
+    label: string,
+  ): Promise<void> {
+    rig.db
+      .prepare(
+        "insert into plugin_instances (id, plugin_id, kind, title, config_json, created_at, updated_at) values (?, 'io.a/im', 'im', ?, '{}', 0, 0)",
+      )
+      .run(instanceId, label);
+    await rig.store.insert(accountRow({ id: accountId, instanceId, label }));
+  }
+
+  it('X 改绑到 B 时自动移除 A 的指定；Y 的归属与同步开关不受影响', async () => {
+    const rig = await serviceRig({ boundBot: 'bot_a' });
+    await addSecondAccount(rig, 'ima_y', 'pli_y', '微信Y');
+    await rig.store.replaceBots('ima_y', ['bot_a'], 1);
+    await rig.store.setForward('ima_y', 'bot_a', true, 2);
+    await rig.store.setForward('ima_test', 'bot_a', true, 3);
+
+    await rig.service.setBots('ima_test', ['bot_b']);
+
+    expect(await rig.store.bindings('ima_test')).toEqual([
+      expect.objectContaining({ accountId: 'ima_test', botId: 'bot_b', forwardEnabled: false }),
+    ]);
+    expect((await rig.store.bindings('ima_y'))[0]).toMatchObject({
+      accountId: 'ima_y',
+      botId: 'bot_a',
+      forwardEnabled: true,
+    });
+    expect(await rig.store.bindingsForBot('bot_a')).toEqual([
+      expect.objectContaining({ accountId: 'ima_y' }),
+    ]);
+    expect(await rig.store.bindingsForBot('bot_b')).toEqual([
+      expect.objectContaining({ accountId: 'ima_test' }),
+    ]);
+
+    // 列表投影：重开 A 的卡片时 X 显示为未绑定；B 的卡片显示已绑定（未开同步）；Y 仍在 A。
+    const views = await rig.service.listAccounts();
+    const xView = views.find((account) => account.id === 'ima_test')!;
+    const yView = views.find((account) => account.id === 'ima_y')!;
+    expect(xView.botIds).toEqual(['bot_b']);
+    expect(xView.forwardBotIds).toEqual([]);
+    expect(yView.botIds).toEqual(['bot_a']);
+    expect(yView.forwardBotIds).toEqual(['bot_a']);
+  });
+
+  it('重复指定同一 Bot 幂等（保留同步开关）；一次传入多个 Bot 报 INVALID_INPUT 且不改归属', async () => {
+    const rig = await serviceRig({ boundBot: 'bot_a' });
+    await rig.store.setForward('ima_test', 'bot_a', true, 2);
+    await rig.service.setBots('ima_test', ['bot_a']);
+    expect((await rig.store.bindings('ima_test'))[0]).toMatchObject({
+      botId: 'bot_a',
+      forwardEnabled: true,
+      forwardUpdatedAt: 2,
+    });
+
+    // 同一个 Bot 重复传入按去重后的 1 个处理（幂等）。
+    await rig.service.setBots('ima_test', ['bot_a', 'bot_a']);
+    expect((await rig.store.bindings('ima_test'))[0]).toMatchObject({
+      botId: 'bot_a',
+      forwardEnabled: true,
+      forwardUpdatedAt: 2,
+    });
+
+    await expect(rig.service.setBots('ima_test', ['bot_a', 'bot_b'])).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+    });
+    expect(await rig.store.bindings('ima_test')).toEqual([
+      expect.objectContaining({ botId: 'bot_a', forwardEnabled: true }),
+    ]);
+  });
+
+  it('改绑后读取路径：旧 Bot 不再入站唤醒/出站转发 X，Y 仍正常；入站只唤醒新 Bot', async () => {
+    const rig = await serviceRig({ boundBot: 'bot_a' });
+    await addSecondAccount(rig, 'ima_y', 'pli_y', '微信Y');
+    await rig.store.replaceBots('ima_y', ['bot_a'], 1);
+    await rig.store.setForward('ima_y', 'bot_a', true, 2);
+    await rig.store.setForward('ima_test', 'bot_a', true, 3);
+
+    await rig.service.setBots('ima_test', ['bot_b']);
+    // 旧的同步开关写入被条件守卫拒绝，不会在 A 上复活。
+    await rig.service.setForward('ima_test', 'bot_a', true);
+    expect((await rig.store.bindings('ima_test'))[0]).toMatchObject({
+      botId: 'bot_b',
+      forwardEnabled: false,
+    });
+
+    // 入站 X：只唤醒 B，并只给 B 自动补勾（A 不再受影响）。
+    await rig.service.ingest('ima_test', [basicMessage('m1')]);
+    expect(rig.enqueued.filter((job) => job.type === 'im_alert').map((job) => job.botId)).toEqual([
+      'bot_b',
+    ]);
+    expect((await rig.store.bindings('ima_test'))[0]!.forwardEnabled).toBe(true);
+
+    // 历史排队中的 A 告警作业：绑定校验不通过 → 不贴卡不唤醒。
+    const alertsBefore = rig.alerts.length;
+    await rig.service.runAlertJob({
+      id: 'job_im_old',
+      type: 'im_alert',
+      bot_id: 'bot_a',
+      conversation_id: 'conv_bot_a',
+      payload_json: JSON.stringify({
+        accountId: 'ima_test',
+        botId: 'bot_a',
+        msgId: 'm1',
+        key: 'im:ima_test:m1:bot_a',
+        channel: '微信',
+        summary: '早先的消息',
+      }),
+    } as never);
+    expect(rig.alerts.length).toBe(alertsBefore);
+
+    // 出站：A 的回复只转发到 Y，不含已转走的 X。
+    const beforeA = rig.enqueued.length;
+    await rig.service.enqueueForwards({
+      conversationId: 'conv_bot_a',
+      messageId: 'msg_a1',
+      botId: 'bot_a',
+      text: 'A 的回复',
+    });
+    expect(
+      rig.enqueued
+        .slice(beforeA)
+        .filter((job) => job.type === 'im_forward')
+        .map((job) => job.payload.accountId),
+    ).toEqual(['ima_y']);
+
+    // 历史排队中的 A→X 转发作业：绑定校验不通过 → 静默丢弃。
+    await rig.service.runForwardJob({
+      id: 'job_f_old',
+      type: 'im_forward',
+      bot_id: 'bot_a',
+      conversation_id: 'conv_bot_a',
+      payload_json: JSON.stringify({
+        accountId: 'ima_test',
+        botId: 'bot_a',
+        conversationId: 'conv_bot_a',
+        messageId: 'msg_old',
+        text: '旧回复',
+      }),
+    } as never);
+    expect(rig.sent).toEqual([]);
+
+    // B 的回复转发到 X。
+    const beforeB = rig.enqueued.length;
+    await rig.service.enqueueForwards({
+      conversationId: 'conv_bot_b',
+      messageId: 'msg_b1',
+      botId: 'bot_b',
+      text: 'B 的回复',
+    });
+    expect(
+      rig.enqueued
+        .slice(beforeB)
+        .filter((job) => job.type === 'im_forward')
+        .map((job) => job.payload.accountId),
+    ).toEqual(['ima_test']);
+  });
+
+  it('自动补勾写入未生效（归属已转走/并发失败）时不发提示与系统事件', async () => {
+    const rig = await serviceRig({ boundBot: 'bot_a' });
+    const spy = vi.spyOn(ImStore.prototype, 'setForward').mockResolvedValue(false);
+    try {
+      await rig.service.ingest('ima_test', [basicMessage('m1')]);
+      expect(rig.notices.filter((notice) => notice.key.startsWith('im-sync:'))).toEqual([]);
+      expect(rig.systemEvents.filter((event) => event === 'im_sync_enabled')).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('RPC 契约：重复同一 Bot 去重后允许，两个不同 Bot 拒绝', () => {
+    expect(
+      imAccountSetBotsInputSchema.safeParse({ id: 'ima_test', botIds: ['bot_a', 'bot_a'] }).success,
+    ).toBe(true);
+    expect(
+      imAccountSetBotsInputSchema.safeParse({ id: 'ima_test', botIds: ['bot_a', 'bot_b'] }).success,
+    ).toBe(false);
+  });
+
+  it('并发改绑同一账号最终只保留一行（唯一归属）', async () => {
+    const rig = await serviceRig({ boundBot: 'bot_a' });
+    const results = await Promise.allSettled([
+      rig.service.setBots('ima_test', ['bot_b']),
+      rig.service.setBots('ima_test', ['bot_c']),
+    ]);
+    for (const result of results) expect(result.status).toBe('fulfilled');
+    const bindings = await rig.store.bindings('ima_test');
+    expect(bindings).toHaveLength(1);
+    expect(['bot_b', 'bot_c']).toContain(bindings[0]!.botId);
+    const row = rig.db
+      .prepare('select count(*) as n from im_account_bots where account_id = ?')
+      .get('ima_test') as { n: number };
+    expect(row.n).toBe(1);
+  });
+});
+
 describe('ImService runAlertJob', () => {
   it('贴卡并唤醒一次；重跑幂等（幂等 SQL 在真实 messages 表 schema 上执行）', async () => {
-    const rig = await serviceRig({ boundBots: ['bot_a'] });
+    const rig = await serviceRig({ boundBot: 'bot_a' });
     const job = {
       id: 'job_im1',
       type: 'im_alert',
@@ -594,7 +811,7 @@ describe('ImService config_json 写入契约', () => {
   }
 
   it('入站写 context_token / cursor 时保留登录元数据（回归：写回解析视图把 ilink_user_id 冲掉）', async () => {
-    const rig = await serviceRig({ boundBots: ['bot_a'] });
+    const rig = await serviceRig({ boundBot: 'bot_a' });
     await rig.service.ingest('ima_test', [basicMessage('m1')]);
     const config = accountConfig(rig);
     expect(config.ilink_user_id).toBe('user_a');
@@ -606,7 +823,7 @@ describe('ImService config_json 写入契约', () => {
 
   it('legacy camelCase 配置自愈：转发用 ilinkUserId 恢复出的 to_user_id，写回后归一为 snake_case', async () => {
     const rig = await serviceRig({
-      boundBots: ['bot_a'],
+      boundBot: 'bot_a',
       configJson: JSON.stringify({ ilinkUserId: 'user_legacy', ilinkBotId: 'bot_x', cursor: '' }),
     });
     await rig.store.setForward('ima_test', 'bot_a', true, 0);
@@ -632,7 +849,7 @@ describe('ImService config_json 写入契约', () => {
 
   it('转发失败写回 forward_failures 时同样保留 ilink_user_id', async () => {
     const rig = await serviceRig({
-      boundBots: ['bot_a'],
+      boundBot: 'bot_a',
       configJson: JSON.stringify({ ilink_user_id: 'user_a', ilink_bot_id: 'bot_x' }),
       sendResult: { ok: false, code: -2, errmsg: 'invalid arguments' },
     });
@@ -663,7 +880,7 @@ describe('ImService config_json 写入契约', () => {
 
 describe('ImService publicAccount', () => {
   it('hides cursors / tokens and projects binding flags', async () => {
-    const rig = await serviceRig({ boundBots: ['bot_a'] });
+    const rig = await serviceRig({ boundBot: 'bot_a' });
     await rig.store.setForward('ima_test', 'bot_a', true, 5);
     const account = (await rig.service.listAccounts())[0] as ImAccount;
     expect(account.botIds).toEqual(['bot_a']);

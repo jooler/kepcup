@@ -235,7 +235,7 @@ describe('context line', () => {
     );
     const line = await approvals.renderContextLine(approval);
     expect(line).toContain('以 jyy@example.com 身份在 GitHub 执行 create_issue');
-    expect(line).toContain('对该 Bot 总是允许');
+    expect(line).toContain('对该员工总是允许');
     expect(await approvals.describe(approval)).toContain(
       '以 jyy@example.com 身份在 GitHub 执行 create_issue',
     );

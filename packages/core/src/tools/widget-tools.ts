@@ -110,7 +110,7 @@ export function buildWidgetTools(input: {
   const publish: ToolDefinition<{ widget_id?: string }> = {
     name: WIDGET_PUBLISH_TOOL,
     description:
-      '把你创建的 Bot 级组件（跨对话资产，widget_craft 时 scope="bot"）的最新版本发卡到当前对话，让本对话的用户加载使用；不产生新版本。组件已在本对话或有会话级组件时不需要用它。',
+      '把你创建的员工级组件（跨对话资产，widget_craft 时 scope="bot"）的最新版本发卡到当前对话，让本对话的用户加载使用；不产生新版本。组件已在本对话或有会话级组件时不需要用它。',
     parameters: Type.Object({
       widget_id: Type.String({ description: '组件 ID（交付回执里的 widgetId）' }),
     }),
@@ -166,7 +166,7 @@ export function buildWidgetTools(input: {
       if (botId === null) {
         return Promise.resolve({
           ok: false,
-          content: '当前没有 Bot 身份，不能读组件数据',
+          content: '当前没有员工身份，不能读组件数据',
           errorCode: 'INVALID_INPUT',
         });
       }
@@ -220,7 +220,7 @@ export function buildWidgetTools(input: {
       if (botId === null) {
         return Promise.resolve({
           ok: false,
-          content: '当前没有 Bot 身份，不能读微应用诊断',
+          content: '当前没有员工身份，不能读微应用诊断',
           errorCode: 'INVALID_INPUT',
         });
       }

@@ -1,0 +1,384 @@
+---
+import type { Copy } from '../i18n/types';
+
+interface Props {
+  copy: Copy;
+}
+
+const { copy } = Astro.props;
+const c = copy.consult;
+const i18n = JSON.stringify({
+  locale: copy.locale,
+  submitting: c.submitting,
+  submit: c.submit,
+  errors: c.errors,
+  placeholders: c.contactPlaceholder,
+}).replace(/</g, '\\u003c');
+---
+
+<dialog id="consult-dialog" class="consult-dialog" aria-labelledby="consult-title">
+  <div class="consult-panel">
+    <button type="button" class="consult-close" id="consult-close" aria-label={c.close}>
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">
+        <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+        ></path>
+      </svg>
+    </button>
+
+    <div id="consult-body">
+      <h2 id="consult-title" class="consult-title">{c.title}</h2>
+      <p class="consult-lede">{c.lede}</p>
+
+      <form id="consult-form" class="consult-form" novalidate>
+        <div class="consult-field">
+          <label class="consult-label" for="consult-name">
+            {c.nameLabel} <span class="consult-req" aria-hidden="true">*</span>
+          </label>
+          <div class="consult-name-row">
+            <input
+              id="consult-name"
+              name="name"
+              type="text"
+              class="consult-input"
+              placeholder={c.namePlaceholder}
+              maxlength="10"
+              autocomplete="name"
+              required
+            />
+            <div class="consult-gender" role="group" aria-label={c.salutationLabel}>
+              <label class="consult-radio consult-radio--compact">
+                <input type="radio" name="salutation" value="mr" />
+                <span>{c.salutationMr}</span>
+              </label>
+              <label class="consult-radio consult-radio--compact">
+                <input type="radio" name="salutation" value="ms" />
+                <span>{c.salutationMs}</span>
+              </label>
+            </div>
+          </div>
+          <p class="consult-hint">{c.nameHint}</p>
+        </div>
+
+        <div class="consult-field">
+          <label class="consult-label" for="consult-contact-type">{c.contactLabel}</label>
+          <div class="consult-contact-row">
+            <select
+              id="consult-contact-type"
+              name="contactType"
+              class="consult-input consult-select"
+              aria-label={c.contactTypeLabel}
+            >
+              <option value="phone">{c.contactTypes.phone}</option>
+              <option value="email">{c.contactTypes.email}</option>
+              <option value="wechat">{c.contactTypes.wechat}</option>
+              <option value="qq">{c.contactTypes.qq}</option>
+            </select>
+            <input
+              id="consult-contact-value"
+              name="contactValue"
+              type="text"
+              class="consult-input"
+              placeholder={c.contactPlaceholder.phone}
+              autocomplete="off"
+              required
+            />
+          </div>
+        </div>
+
+        <div class="consult-field">
+          <label class="consult-label" for="consult-message">
+            {c.messageLabel} <span class="consult-opt">{c.messageOptional}</span>
+          </label>
+          <textarea
+            id="consult-message"
+            name="message"
+            class="consult-input consult-textarea"
+            rows="4"
+            maxlength="2000"
+            placeholder={c.messagePlaceholder}></textarea>
+        </div>
+
+        <div class="consult-hp" aria-hidden="true">
+          <label for="consult-website">Website</label>
+          <input id="consult-website" name="website" type="text" tabindex="-1" autocomplete="off" />
+        </div>
+
+        <p class="consult-error" id="consult-error" role="alert" hidden></p>
+        <p class="consult-note">{c.privacyNote}</p>
+
+        <div class="consult-actions">
+          <button type="button" class="btn btn-soft" id="consult-cancel">{c.cancel}</button>
+          <button type="submit" class="btn btn-dark" id="consult-submit">{c.submit}</button>
+        </div>
+      </form>
+    </div>
+
+    <div id="consult-success" class="consult-success" hidden>
+      <div class="consult-success-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none">
+          <path d="M5 12.5l4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"
+            stroke-linejoin="round"></path>
+        </svg>
+      </div>
+      <h2 id="consult-success-title" class="consult-title" tabindex="-1">{c.successTitle}</h2>
+      <p class="consult-lede">{c.successBody}</p>
+      <div class="consult-actions consult-actions--center">
+        <button type="button" class="btn btn-dark" id="consult-done">{c.successClose}</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<script type="application/json" id="consult-i18n" set:html={i18n}></script>
+
+<script>
+  const dialog = document.getElementById('consult-dialog') as HTMLDialogElement | null;
+
+  if (dialog) {
+    const cfg = JSON.parse(document.getElementById('consult-i18n')?.textContent || '{}');
+    const body = document.getElementById('consult-body') as HTMLElement;
+    const success = document.getElementById('consult-success') as HTMLElement;
+    const successTitle = document.getElementById('consult-success-title') as HTMLElement;
+    const form = document.getElementById('consult-form') as HTMLFormElement;
+    const errorEl = document.getElementById('consult-error') as HTMLElement;
+    const submitBtn = document.getElementById('consult-submit') as HTMLButtonElement;
+    const closeBtn = document.getElementById('consult-close') as HTMLButtonElement;
+    const cancelBtn = document.getElementById('consult-cancel') as HTMLButtonElement;
+    const doneBtn = document.getElementById('consult-done') as HTMLButtonElement;
+    const nameInput = document.getElementById('consult-name') as HTMLInputElement;
+    const salutationRadios = Array.from(
+      document.querySelectorAll<HTMLInputElement>('input[name="salutation"]'),
+    );
+    const typeSelect = document.getElementById('consult-contact-type') as HTMLSelectElement;
+    const valueInput = document.getElementById('consult-contact-value') as HTMLInputElement;
+    const messageInput = document.getElementById('consult-message') as HTMLTextAreaElement;
+
+    const PLACEHOLDERS: Record<string, string> = cfg.placeholders || {};
+    const ERRORS: Record<string, string> = cfg.errors || {};
+
+    const updateContactInput = () => {
+      const type = typeSelect.value;
+      valueInput.placeholder = PLACEHOLDERS[type] || '';
+      valueInput.inputMode = type === 'phone' || type === 'qq' ? 'tel' : type === 'email' ? 'email' : 'text';
+      valueInput.autocomplete = type === 'email' ? 'email' : type === 'phone' ? 'tel' : 'off';
+    };
+
+    let lastSalutation: string | null = null;
+
+    const resetView = () => {
+      body.hidden = false;
+      success.hidden = true;
+      errorEl.hidden = true;
+      errorEl.textContent = '';
+      submitBtn.disabled = false;
+      submitBtn.textContent = cfg.submit || 'Submit';
+      nameInput.removeAttribute('aria-invalid');
+      valueInput.removeAttribute('aria-invalid');
+      form.reset();
+      lastSalutation = null;
+      updateContactInput();
+    };
+
+    const openDialog = () => {
+      resetView();
+      if (typeof dialog.showModal === 'function') {
+        dialog.showModal();
+      } else {
+        dialog.setAttribute('open', '');
+      }
+      nameInput.focus();
+    };
+
+    const closeDialog = () => {
+      if (typeof dialog.close === 'function') {
+        dialog.close();
+      } else {
+        dialog.removeAttribute('open');
+      }
+    };
+
+    const showError = (message: string) => {
+      errorEl.textContent = message;
+      errorEl.hidden = false;
+    };
+
+    const validateContact = (type: string, value: string): boolean => {
+      if (!value) return false;
+      if (value.length > 254) return false;
+      switch (type) {
+        case 'phone': {
+          const normalized = value.replace(/[\s-]/g, '');
+          return /^(?:\+?86)?1[3-9]\d{9}$/.test(normalized);
+        }
+        case 'email':
+          return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+        case 'wechat':
+          return /^[a-zA-Z0-9_-]{4,30}$/.test(value);
+        case 'qq':
+          return /^[1-9]\d{4,11}$/.test(value);
+        default:
+          return false;
+      }
+    };
+
+    const getFingerprint = (): string => {
+      const key = 'kepcup_consult_fp';
+      let fp: string | null = null;
+      try {
+        fp = localStorage.getItem(key);
+      } catch {
+        fp = null;
+      }
+      if (fp) return fp;
+      const base = [
+        navigator.userAgent,
+        navigator.language,
+        `${screen.width}x${screen.height}`,
+        Intl.DateTimeFormat().resolvedOptions().timeZone || '',
+        String(navigator.hardwareConcurrency || ''),
+      ].join('|');
+      let hash = 2166136261;
+      for (let i = 0; i < base.length; i++) {
+        hash ^= base.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+      }
+      const random =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
+      fp = `${(hash >>> 0).toString(16)}-${random}`;
+      try {
+        localStorage.setItem(key, fp);
+      } catch {
+        // localStorage may be unavailable (private mode); keep the in-memory value.
+      }
+      return fp;
+    };
+
+    // 称谓选填：再次点击已选中的先生/女士可取消选择。
+    salutationRadios.forEach((radio) => {
+      radio.addEventListener('click', () => {
+        if (lastSalutation === radio.value) {
+          radio.checked = false;
+          lastSalutation = null;
+        } else {
+          lastSalutation = radio.value;
+        }
+      });
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-consult-open]').forEach((trigger) => {
+      trigger.addEventListener('click', (event) => {
+        event.preventDefault();
+        openDialog();
+      });
+    });
+
+    closeBtn.addEventListener('click', closeDialog);
+    cancelBtn.addEventListener('click', closeDialog);
+    doneBtn.addEventListener('click', closeDialog);
+    typeSelect.addEventListener('change', updateContactInput);
+
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) closeDialog();
+    });
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      errorEl.hidden = true;
+      errorEl.textContent = '';
+
+      const name = nameInput.value.trim();
+      if (!name) {
+        showError(ERRORS.nameRequired);
+        nameInput.setAttribute('aria-invalid', 'true');
+        nameInput.focus();
+        return;
+      }
+      if (name.length > 10) {
+        showError(ERRORS.nameTooLong);
+        nameInput.setAttribute('aria-invalid', 'true');
+        nameInput.focus();
+        return;
+      }
+      nameInput.removeAttribute('aria-invalid');
+
+      const salutation =
+        (form.querySelector('input[name="salutation"]:checked') as HTMLInputElement | null)?.value ?? null;
+
+      const contactType = typeSelect.value;
+      const contactValue = valueInput.value.trim();
+      if (!contactValue) {
+        showError(ERRORS.contactValueRequired);
+        valueInput.setAttribute('aria-invalid', 'true');
+        valueInput.focus();
+        return;
+      }
+      if (!validateContact(contactType, contactValue)) {
+        showError(ERRORS.contactValueInvalid);
+        valueInput.setAttribute('aria-invalid', 'true');
+        valueInput.focus();
+        return;
+      }
+      valueInput.removeAttribute('aria-invalid');
+
+      const message = messageInput.value.trim();
+      if (message.length > 2000) {
+        showError(ERRORS.messageTooLong);
+        messageInput.focus();
+        return;
+      }
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = cfg.submitting || '…';
+
+      try {
+        const response = await fetch('https://console.kepcup.com/api/consultations', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name,
+            salutation,
+            contactType,
+            contactValue,
+            message,
+            website: (form.querySelector('input[name="website"]') as HTMLInputElement).value,
+            fingerprint: getFingerprint(),
+          }),
+        });
+
+        let data: { ok?: boolean; error?: string } | null = null;
+        try {
+          data = await response.json();
+        } catch {
+          data = null;
+        }
+
+        if (response.ok) {
+          body.hidden = true;
+          success.hidden = false;
+          form.reset();
+          lastSalutation = null;
+          updateContactInput();
+          successTitle.focus();
+          return;
+        }
+
+        if (response.status === 429) {
+          showError(cfg.locale === 'zh' && data?.error ? data.error : ERRORS.rateLimited);
+        } else if (response.status === 400 && cfg.locale === 'zh' && data?.error) {
+          showError(data.error);
+        } else {
+          showError(ERRORS.generic);
+        }
+      } catch {
+        showError(ERRORS.network);
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = cfg.submit || 'Submit';
+      }
+    });
+
+    updateContactInput();
+  }
+</script>

@@ -1069,9 +1069,16 @@ export const appsConnectionsGrantsOutputSchema = z.object({
   grants: z.array(appToolGrantViewSchema),
 });
 export const appsGrantsRevokeInputSchema = z.object({ grantId: z.string().min(1) });
-/** D73 P2：Bot 详情的污点外发汇总——无人值守下自动批准的外发（审计 `egress_tainted`）。 */
+/**
+ * D73 P2：Bot 详情的污点外发汇总——仅统计由无人值守设置触发的自动批准外发
+ * （审计 `egress_tainted` 中 `via === 'unattended'` 或无 `via` 的旧行；`auto` / `bypass`
+ * 权限级别的自动批准保留在审计中但不计入）。
+ */
 export const appsEgressSummaryInputSchema = z.object({ botId: z.string().min(1) });
-/** 关闭「污点外发」汇总 = 删除该 Bot 的 `egress_tainted` 审计记录；返回删除条数。 */
+/**
+ * 关闭「污点外发」汇总 = 删除该 Bot 计入汇总的 `egress_tainted` 记录（与汇总同一口径）；
+ * `auto` / `bypass` 审计行保留。返回删除条数。
+ */
 export const appsEgressClearInputSchema = z.object({ botId: z.string().min(1) });
 export const appsEgressClearOutputSchema = z.object({ deleted: z.number().int().min(0) });
 export const appsEgressSummaryOutputSchema = z.object({
@@ -1313,7 +1320,7 @@ export const botIdInputSchema = z.object({ id: z.string().min(1) });
 export const botGetOutputSchema = z.object({ bot: botSchema.nullable() });
 const namedProfile = botProfileSchema.refine((profile) => profile.identity.name.trim().length > 0, {
   path: ['identity', 'name'],
-  message: 'Bot name must not be empty',
+  message: '员工名称不能为空',
 });
 export const botsCreateInputSchema = z
   .object({
@@ -1327,7 +1334,7 @@ export const botsCreateInputSchema = z
   })
   .refine((input) => input.interview || input.profile.identity.name.trim().length > 0, {
     path: ['profile', 'identity', 'name'],
-    message: 'Bot name must not be empty',
+    message: '员工名称不能为空',
   });
 export const botsUpdateInputSchema = z.object({
   id: z.string().min(1),
@@ -1560,7 +1567,7 @@ export const projectsCreateInputSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['memberBotIds'],
-        message: '项目组成员 Bot 数量不足',
+        message: '项目组成员数量不足',
       });
     }
     if (!input.memberBotIds.includes(input.leadBotId)) {

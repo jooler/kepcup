@@ -96,7 +96,7 @@ export async function buildMyState(input: MyStateInput): Promise<string[]> {
         : conversation.type === 'card'
           ? '项目组卡片对话'
           : conversation.type === 'bot_direct'
-            ? '与其他 Bot 的委托对话'
+            ? '与其他员工的委托对话'
             : '与用户的单聊';
     // The first trigger message that still exists gives the preview.
     let trigger: { content: unknown } | null = null;

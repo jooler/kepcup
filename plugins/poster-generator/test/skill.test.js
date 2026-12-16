@@ -27,7 +27,7 @@ test('SKILL.md inlines every mandatory guidance and the full font catalog', () =
   assert.ok(description.length > 40 && description.length <= 200, 'description must fit the host system-prompt cap');
   assert.match(description, /10 个风格方向/);
   assert.match(description, /按需读对应方向卡/);
-  assert.match(description, /23 款字体/);
+  assert.match(description, /29 款字体/);
   assert.match(skill, /指导只是参考，不是决议/);
   assert.match(skill, /用户明确要求是第一权重/);
   assert.match(skill, /用户内容的适用性是第二权重/);
@@ -61,7 +61,7 @@ test('SKILL.md inlines every mandatory guidance and the full font catalog', () =
     assert.ok(!skill.includes(forbidden), `SKILL.md contains stale/conflicting content: ${forbidden}`);
   }
   assert.equal((skill.match(/^## 样式白名单/gm) ?? []).length, 1, 'one canonical whitelist expected');
-  // Fonts are not progressive disclosure: all 23 families with their traits live in the prompt.
+  // Fonts are not progressive disclosure: all 29 families with their traits live in the prompt.
   assert.match(skill, /不需要按需读/);
   for (const font of BUILTIN_FONTS) {
     assert.ok(skill.includes(`\`${font.id}\``), `SKILL.md missing font ${font.id}`);

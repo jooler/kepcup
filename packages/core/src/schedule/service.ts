@@ -497,9 +497,7 @@ export class ScheduleService {
     // quiet hours do not hold them back — quiet hours only get a heads-up.
     const workbench = row.origin === 'workbench';
     if (!behavior.proactive && !workbench) {
-      warnings.push(
-        '该 Bot 已关闭主动消息：到点不会发消息，需要用户在 Bot 设置里打开「主动消息」。',
-      );
+      warnings.push('该员工已关闭主动消息：到点不会发消息，需要用户在员工设置里打开「主动消息」。');
     }
     const window = parseQuietHours(behavior.quiet_hours);
     if (
@@ -510,7 +508,7 @@ export class ScheduleService {
       const [start, end] = behavior.quiet_hours ?? ['', ''];
       warnings.push(
         workbench
-          ? `触发时间落在该 Bot 的免打扰时段（${start}–${end}）：工作台派发不受免打扰限制，会照常在这个时间发出。`
+          ? `触发时间落在该员工的免打扰时段（${start}–${end}）：工作台派发不受免打扰限制，会照常在这个时间发出。`
           : `触发时间落在免打扰时段（${start}–${end}），会推迟到免打扰结束后再发。`,
       );
     }
@@ -520,14 +518,14 @@ export class ScheduleService {
   async #assertFireable(botId: string, conversationId: string): Promise<void> {
     const bot = await this.#deps.bots.get(botId);
     if (!bot || bot.status !== 'active') {
-      throw new AppError('NOT_FOUND', 'Bot 不存在或已删除');
+      throw new AppError('NOT_FOUND', '员工不存在或已删除');
     }
     const conversation = await this.#deps.conversations.get(conversationId);
     if (!conversation || conversation.readOnly) {
       throw new AppError('NOT_FOUND', '对话不存在或已删除');
     }
     if (!(await this.#deps.conversations.memberBotIds(conversationId)).includes(botId)) {
-      throw new AppError('INVALID_INPUT', 'Bot 不在该对话中');
+      throw new AppError('INVALID_INPUT', '员工不在该对话中');
     }
   }
 
@@ -1438,7 +1436,7 @@ export class ScheduleService {
     if (row.commitmentId === null && target.commitmentId !== undefined) {
       throw new AppError('INVALID_INPUT', '这条定时任务没有关联承诺');
     }
-    if (row.botId === target.botId) throw new AppError('INVALID_INPUT', '任务已经属于该 Bot');
+    if (row.botId === target.botId) throw new AppError('INVALID_INPUT', '任务已经属于该员工');
     await this.#assertFireable(target.botId, target.conversationId);
     const handedOverTo = { botId: target.botId, name: target.botName };
     // The handover keeps the owner only while the target chat still sees that principal.

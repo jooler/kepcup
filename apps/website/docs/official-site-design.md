@@ -60,6 +60,12 @@ Include: Grok Bot, Muse / Dot, Rakazo / OpenDots (personal/team Bot assistants).
 
 Also in v1: `/privacy` and `/terms` (and `/zh/privacy`, `/zh/terms`). A separate `/download` page is not required; Download jumps to the section and then to GitHub Releases.
 
+## 2026-12 revision
+
+- Positioning updated to **digital employees / digital subordinates** across hero, meta, FAQ and CTA copy (EN + zh), with a home **use-cases** grid.
+- Home adds a neutral **Personal Agent category comparison** table (EN + zh; horizontal scroll on mobile; public-information disclaimer).
+- New **KepCup Enterprise** page at `/enterprise/` and `/zh/enterprise/` (self-hosted team server: shared engine, members and permissions, collaborative projects, deployment, admin console), linked from nav and footer and included in the sitemap.
+
 ## Visual
 
 - Existing: bubble SVG (`#37005C`), sidebar light/dark icons, copied into `public/brand/`.

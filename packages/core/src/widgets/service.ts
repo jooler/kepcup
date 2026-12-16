@@ -349,7 +349,7 @@ export class WidgetService {
         return {
           ok: false,
           code: 'WIDGET_LIMIT',
-          message: `你已有 ${owned} 个组件（上限 ${BOT_WIDGET_PER_BOT_MAX}）：改已有组件请用 widget_craft 并传 widget_id；如需新组件，请用户在 Bot 详情「组件」里删除不再使用的组件后再试`,
+          message: `你已有 ${owned} 个组件（上限 ${BOT_WIDGET_PER_BOT_MAX}）：改已有组件请用 widget_craft 并传 widget_id；如需新组件，请用户在员工详情「组件」里删除不再使用的组件后再试`,
         };
       }
       const overQuota = await this.#bytesQuotaError(input.botId, sizeBytes, 0);
@@ -487,7 +487,7 @@ export class WidgetService {
         if (conversationId === null) {
           return {
             ok: false,
-            message: 'Bot 级组件的新版本卡片需要一个对话（当前没有对话上下文）',
+            message: '员工级组件的新版本卡片需要一个对话（当前没有对话上下文）',
             code: 'INVALID_INPUT',
           };
         }
@@ -955,7 +955,7 @@ export class WidgetService {
     if (widget.scope !== 'bot') {
       return {
         ok: false,
-        message: '只能引用 Bot 级组件（跨对话资产）；会话级组件留在它的对话里',
+        message: '只能引用员工级组件（跨对话资产）；会话级组件留在它的对话里',
         code: 'FORBIDDEN',
       };
     }
@@ -1034,7 +1034,7 @@ export class WidgetService {
     const widget = await this.#widgetOf(input.widgetId.trim());
     if (widget === null) throw new AppError('NOT_FOUND', '找不到这个组件（widgetId 不存在）');
     if (widget.bot_id !== input.botId) {
-      throw new AppError('FORBIDDEN', '这个组件不是这个 Bot 的');
+      throw new AppError('FORBIDDEN', '这个组件不是这个员工的');
     }
     const anchor =
       widget.scope === 'bot' ? (input.conversationId ?? null) : (widget.conversation_id ?? null);
@@ -1042,7 +1042,7 @@ export class WidgetService {
       throw new AppError(
         'INVALID_INPUT',
         widget.scope === 'bot'
-          ? '直接运行 Bot 级组件需要提供会话（回复与回传的落点）'
+          ? '直接运行员工级组件需要提供会话（回复与回传的落点）'
           : '这个会话级组件的归属会话已不存在，无法直接运行',
       );
     }
@@ -1249,7 +1249,7 @@ export class WidgetService {
         const row = (await tx.prepare('select status from bots where id = ?').get(botId)) as
           { status: string } | undefined;
         if (row?.status !== 'active' || this.#deletedBots.has(botId)) {
-          throw new AppError('NOT_FOUND', '来源或接手方 Bot 已被删除');
+          throw new AppError('NOT_FOUND', '来源或接手方员工已被删除');
         }
       }
       const blocked = await this.handoverCopyBlocker(widgetId, toBotId, toName, tx);
@@ -1535,7 +1535,7 @@ export class WidgetService {
       if (row === undefined) {
         throw new AppError(
           'WIDGET_QUERY_UNKNOWN',
-          `查询「${input.name}」没有在这个组件版本里登记（查询模板随版本声明；要新增或修改模板需让 Bot 发新版本并请用户重新确认）`,
+          `查询「${input.name}」没有在这个组件版本里登记（查询模板随版本声明；要新增或修改模板需让员工发新版本并请用户重新确认）`,
         );
       }
       // 运行时复核（防库行被外力改动 / schema 变化）：与交付时同一道名字闸。
@@ -1645,7 +1645,7 @@ export class WidgetService {
     return {
       ok: false,
       code: 'WIDGET_LIMIT',
-      message: `你的组件（含历史版本）已占用 ${mb(used)}MB，加上这次的 ${mb(addBytes)}MB 会超过上限 ${mb(BOT_WIDGET_BOT_BYTES_QUOTA)}MB：请精简 HTML，或请用户在 Bot 详情「组件」里删除不再使用的组件后再试`,
+      message: `你的组件（含历史版本）已占用 ${mb(used)}MB，加上这次的 ${mb(addBytes)}MB 会超过上限 ${mb(BOT_WIDGET_BOT_BYTES_QUOTA)}MB：请精简 HTML，或请用户在员工详情「组件」里删除不再使用的组件后再试`,
     };
   }
 
@@ -2054,7 +2054,7 @@ function sanitizeQueryParams(
       if (value > BigInt(Number.MAX_SAFE_INTEGER) || value < BigInt(-Number.MAX_SAFE_INTEGER)) {
         throw new AppError(
           'INVALID_INPUT',
-          `查询「${queryName}」的参数「${key}」超出安全整数范围（±2^53），会丢失精度；改用字符串传递或让 Bot 调整模板`,
+          `查询「${queryName}」的参数「${key}」超出安全整数范围（±2^53），会丢失精度；改用字符串传递或让员工调整模板`,
         );
       }
       out[key] = value;

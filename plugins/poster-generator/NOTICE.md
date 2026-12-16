@@ -15,10 +15,10 @@ poster_generator 的账号、接口或素材。
 | `src/vendor/design/directions.js` | `apps/server/src/ai/design/directions.ts` | 10 个风格方向库与确定性发牌 |
 | `src/vendor/design/size-guide.js` | `apps/server/src/ai/design/size-guide.ts` | 尺寸预算 |
 | `src/vendor/design/lint.js` + `lint/` | `apps/server/src/ai/design/lint.ts` + `lint/` | 确定性设计 lint |
-| `src/vendor/design/fonts.js` | `packages/fonts/src/index.ts` | 23 款内置字体注册表（移除运行时不再使用的 `cssSources` CDN 字段） |
+| `src/vendor/design/fonts.js` | `packages/fonts/src/index.ts` | 内置字体注册表（以上游 23 款为基础，本仓库补充 6 款 OFL 字体；移除运行时不再使用的 `cssSources` CDN 字段） |
 | `src/guidance/prompt-spec.js` | `apps/server/src/ai/prompt.ts` | `SYSTEM_SPEC` / `LAYOUT_RULES` 文本 |
 | `src/lib/poster.js` 中的 AI 规则 | `apps/server/src/ai/pipeline.ts` | 元素上限 / 无图片 / 字体硬校验 |
-| `assets/fonts/` | `apps/editor/public/fonts/file/fonts/` | 字体 CSS 与 woff2 分片（构建产物） |
+| `assets/fonts/` | `apps/editor/public/fonts/file/fonts/` | 上游 23 款字体的 CSS 与 woff2 分片（构建产物）；另补充 6 款来自 Fontsource / `@free-fonts` 的 OFL 字体资产 |
 
 `src/vendor/parse5.mjs` 是 parse5 7.3.0 的打包（MIT License，Copyright 2013-2019 Ivan Nikulin），
 随本仓库 workspace 依赖打包，用于 DSL 解析。
@@ -49,11 +49,12 @@ poster_generator 的设计指导文本与方向库综合参考了以下公开设
 
 ## 内置字体
 
-23 款字体均为 SIL Open Font License 1.1，允许商用、嵌入与再分发，须保留各字体版权声明：
+29 款字体均为 SIL Open Font License 1.1，允许商用、嵌入与再分发，须保留各字体版权声明：
 Noto Sans SC / Noto Serif SC / Noto Serif TC、LXGW WenKai、Smiley Sans、ZCOOL KuaiLe /
 ZCOOL QingKe HuangYou / ZCOOL XiaoWei、Ma Shan Zheng / Liu Jian Mao Cao / Long Cang /
 Zhi Mang Xing、Chiron Hei HK / Huninn / Iansui、Bebas Neue / Anton / Archivo Black / Oswald /
-Playfair Display / Space Grotesk / Inter / Caveat。
+Playfair Display / Space Grotesk / Inter / Caveat；新增 LXGW Marker Gothic / BaoCanMou HuiTing /
+Xiaolai / LXGW 975 Yuan SC（Fontsource / `@free-fonts`）与 Bungee / Alfa Slab One（Fontsource）。
 
 字体文件随插件分发（内嵌 MCPB）：每个 `assets/fonts/<id>/<version>/` 含 CSS 与 woff2；OFL 全文与汇总归属文件在 `assets/fonts/OFL.txt` 与 `assets/fonts/LICENSES.txt`，
 运行时只从插件本地静态服务器加载，不访问 CDN。逐字体版权与许可链接见

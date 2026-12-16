@@ -40,7 +40,7 @@ export class BotAvatarService {
     }
     const bot = await this.deps.bots.getOrThrow(botId);
     if (bot.status !== 'active') {
-      throw new AppError('CONVERSATION_READ_ONLY', `Bot ${botId} has been deleted`);
+      throw new AppError('CONVERSATION_READ_ONLY', `员工 ${botId} 已删除`);
     }
     const dir = this.#avatarDir(botId);
     mkdirSync(dir, { recursive: true });
@@ -69,7 +69,7 @@ export class BotAvatarService {
     }
     const previous = (await this.deps.bots.get(botId))?.avatar ?? null;
     if (previous !== `upload:${file}`) {
-      throw new AppError('NOT_FOUND', `Avatar ${file} is not current for bot ${botId}`);
+      throw new AppError('NOT_FOUND', `Avatar ${file} is not current for employee ${botId}`);
     }
     try {
       const bytes = readFileSync(path.join(this.#avatarDir(botId), file));
@@ -77,7 +77,7 @@ export class BotAvatarService {
       if (!mime) throw new Error('unknown extension');
       return { mime, base64: bytes.toString('base64') };
     } catch {
-      throw new AppError('NOT_FOUND', `Avatar ${file} does not exist for bot ${botId}`);
+      throw new AppError('NOT_FOUND', `Avatar ${file} does not exist for employee ${botId}`);
     }
   }
 }

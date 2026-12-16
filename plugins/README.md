@@ -536,3 +536,57 @@ cd infra/cloudflare/directory && npx wrangler deploy
   （34 ok / 0 fail）。
 - 可见性：`engines.kepcup >=0.6.15`，0.6.15 及以上客户端可在市场看到并安装 0.1.1；
   0.6.14 及更早客户端在索引层过滤本条目（设计行为）。
+
+### 海报生成 0.4.4（1 个，2026-12-16 发布）
+
+- `poster-generator` **0.4.4**（`79979c4a…`，124,354,925 B）：内置字体 23→29，新增 6 款
+  SIL OFL 1.1 可商用字体（中文 `lxgw-marker-gothic` / `baocanmou-huiting` / `xiaolai` /
+  `lxgw-975-yuan`，拉丁 `bungee` / `alfa-slab-one`），MCPB 重建收录全部字体。
+- **engines 保持 `>=0.6.19`**：清单未新增宿主不认识的 strict 字段（仅版本号与内置字体
+  资产变化），仍依赖 0.6.19 的桌面内置渲染桥；更早宿主在索引层过滤本条目（设计行为）。
+- 上架前对拍：线上 33 个其它包**直接从线上 R2 按索引 sha256 拉回**并逐字节校验通过
+  （sha256 / 大小 33/33 一致，R2 零重传），不重打包；发布集 = 线上 34 条中仅替换
+  `poster-generator` 0.4.3 → 0.4.4，仍为 34 条。新对象仅 `poster-generator`（`79979c4a…`，
+  124,354,925 B）；0.4.3 的旧 R2 对象保留但不再入索引。其余条目的 `updatedAt` 随签名集合
+  文件 mtime 变化。
+- 签名索引 `generatedAt=2026-12-16T06:57:29.337Z`（严格递增、34 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 1 包后
+  `wrangler deploy`（`infra/cloudflare/directory`）上线：`Uploaded kepcup-directory`、
+  `dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker version
+  `fb60a3bd-9242-461d-97df-54d40560981a`。线上索引与 `.sig` 拉回与签名产物逐字节一致、
+  `--verify` 通过；**34 个包从 `pkg.kepcup.com` 全量拉回逐一 sha256 / 大小复核通过**
+  （34 ok / 0 fail）。
+- 可见性：`engines.kepcup >=0.6.19`，0.6.19 及以上客户端可在市场看到并安装 0.4.4；
+  0.6.18 及更早客户端在索引层过滤本条目。待发布批次（dashscope / volcengine-ark /
+  mcp-feishu / reference-media）未纳入。
+
+### 微信公众号投稿上架（1 个，2026-12-16 发布）
+
+- 新增 `wechat-mp-post`（**微信公众号投稿**）0.1.0、`io.kepcup` 命名空间、tier `verified`：
+  固定 MCPB（本地 Node 子进程直连微信公众平台官方接口）+ skill，12 个工具（草稿增删改查、
+  发布与发布状态、已发布列表、正文图 / 封面上传、HTML 校验、账号上下文）。`instances: ['mcp']`，
+  一条实例 = 一个公众号（备注 / AppID / AppSecret `sensitive` / 默认作者，可添加多个条目分别绑定
+  给不同 Bot）；AppSecret 只进宿主密钥库经 env 注入，access_token 按 AppID 缓存（0600）。SKILL 硬规则：
+  正文必须 HTML、样式全内联、禁 class / `<style>`、主体文字不设色、局部设色按亮 / 暗双背景对比度检查、
+  必须做排版美化，排版指南只是建议可自定义。
+- 审查修正（上架前）：`get_publish_status` → **`get_freepublish_status`** —— 原名含独立写动词
+  `publish`，被宿主风险规则（`packages/shared/src/policy/risk.ts`）按名字一票否决为 destructive，
+  每次轮询发布状态都会弹破坏性确认；改后实测 12 个工具分类：读 7（read）/ 写 3（write）/
+  destructive 2（`delete_draft`、`publish_draft`），与设计一致。主体容器设 `color`、普通段落直接设
+  `color` 由 warning 提升为 **error**（`validate_content` 报错、`create_draft` 拒绝），对比度不足仍为
+  warning；README 补「已知限制」（本机图片路径无目录白名单、`validate_content` 只读可探测本机图片
+  元数据等）。测试 26 个全过（13 单元 + 13 端到端），`app-validator validate` 0 error / 0 warning，
+  两次 `pack` sha256 一致（`e8916102…`，43,971 B）。
+- **engines**：`>=0.6.14`（`instances: ['mcp']` + MCPB 实例模板需 ≥0.6.8，`sensitive` 实例字段需
+  ≥0.6.5；清单未用更新字段，取插件开发分支版本）。
+- 上架前对拍：线上 34 个既有包**直接从线上 R2 按索引 sha256 拉回**并逐字节校验通过
+  （sha256 / 大小 34/34 一致，R2 零重传），不重打包；发布集 = 线上 34 + 新包 1 = 35。新对象仅
+  `wechat-mp-post`（`e8916102a2070d0c8fc4ff9e258ca2c045f6b7d5c41d83abcb078161a7c68f9f`，43,971 B）。
+- 签名索引 `generatedAt=2026-12-16T13:15:54.697Z`（严格递增、35 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 1 包后
+  `wrangler deploy`（`infra/cloudflare/directory`）上线：`Uploaded kepcup-directory`、
+  `dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker version
+  `696dd8d4-02c4-44e0-aada-5fe79777ce45`。线上索引与 `.sig` 拉回与签名产物逐字节一致、
+  `--verify` 通过；**35 个包逐一 sha256 / 大小复核通过**（35 ok / 0 fail）。
+- 可见性：0.6.14 及以上客户端可在市场看到并安装 0.1.0。待发布批次（dashscope /
+  volcengine-ark / mcp-feishu / reference-media）未纳入。

@@ -1,0 +1,66 @@
+{
+  "format_version": 1,
+  "id": "io.kepcup/wechat-mp-post",
+  "name": "微信公众号投稿",
+  "icon": "icon.svg",
+  "version": "0.1.0",
+  "description": "让 Bot 把文章按公众号排版规范写成 HTML 投稿到指定微信公众号：支持添加多个公众号条目并分别绑定给不同 Bot；直接调用微信公众平台官方草稿与发布接口，先存草稿、向你确认后再发布。AppSecret 只保存在本机密钥库，正文主体不设颜色以适配微信亮色 / 暗色模式，并强制内联样式与排版美化。",
+  "usage": "启用后还需要添加公众号并勾选绑定：在「扩展中心 → 已安装 → 微信公众号投稿 → 管理」逐个添加公众号条目（备注、AppID、AppSecret，可选默认作者），再到 Bot 详情展开插件卡片勾选要给这个 Bot 使用的公众号条目。请先把本机出口 IP 加入公众号后台的 IP 白名单；发布文章还要求公众号已认证。之后让 Bot 写「公众号投稿」即可。",
+  "author": {
+    "name": "KepCup",
+    "url": "https://kepcup.com"
+  },
+  "homepage": "https://kepcup.com",
+  "engines": {
+    "kepcup": ">=0.6.14"
+  },
+  "platforms": ["darwin", "win32", "linux"],
+  "instances": ["mcp"],
+  "contributions": {
+    "mcp": [
+      {
+        "kind": "mcpb",
+        "id": "wechat-mp",
+        "name": "微信公众号投稿",
+        "description": "把 HTML 文章保存为指定微信公众号的草稿、上传正文图片与封面，并在确认后通过官方接口提交发布、查询发布状态。",
+        "file": "mcp/wechat-mp-post.mcpb",
+        "instanceFields": [
+          {
+            "key": "note",
+            "type": "string",
+            "title": "备注",
+            "description": "选填。给这个公众号起一个便于识别的备注（如「主号 · 科技」），Bot 会在工具描述里看到它，多公众号时用于确认目标。",
+            "required": false
+          },
+          {
+            "key": "appId",
+            "type": "string",
+            "title": "AppID",
+            "description": "公众号的 AppID（以 wx 开头）。在微信公众平台 → 设置与开发 → 基本配置（或「开发接口管理」）中查看。",
+            "required": true
+          },
+          {
+            "key": "appSecret",
+            "type": "string",
+            "title": "AppSecret",
+            "description": "公众号的 AppSecret（开发者密码）。只保存在本机密钥库，不写入设置或日志；需要管理员在公众号后台生成 / 重置，并把本机出口 IP 加入 IP 白名单。",
+            "required": true,
+            "sensitive": true
+          },
+          {
+            "key": "defaultAuthor",
+            "type": "string",
+            "title": "默认作者",
+            "description": "选填。创建草稿时未指定作者则使用它（不超过 16 个字）。",
+            "required": false
+          }
+        ]
+      }
+    ],
+    "skills": [
+      {
+        "dir": "skills/wechat-mp-post"
+      }
+    ]
+  }
+}

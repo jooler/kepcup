@@ -11,6 +11,7 @@ interface Props {
 }
 
 const { copy, privacyPath, termsPath, alternatePath } = Astro.props;
+const enterpriseHref = copy.locale === 'zh' ? '/zh/enterprise/' : '/enterprise/';
 ---
 
 <footer class="footer">
@@ -22,6 +23,7 @@ const { copy, privacyPath, termsPath, alternatePath } = Astro.props;
       </div>
       <nav class="footer-col" aria-label={copy.footer.product}>
         <h3>{copy.footer.product}</h3>
+        <a href={enterpriseHref}>{copy.footer.enterprise}</a>
         <a href={links.docs} rel="noopener noreferrer">{copy.footer.docs}</a>
         <a href={links.releases} rel="noopener noreferrer">{copy.footer.releases}</a>
         <a href={links.github} rel="noopener noreferrer">{copy.footer.source}</a>

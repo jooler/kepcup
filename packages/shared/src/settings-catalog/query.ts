@@ -20,7 +20,7 @@ export const SETTING_GROUP_TITLES: Readonly<Record<SettingGroup, string>> = {
   mcp: 'MCP',
   mail: '邮件',
   agents: '外部智能体',
-  bot: 'Bot 配置',
+  bot: '员工配置',
   skills: '技能',
   schedules: '定时与监看',
   browser: '浏览器',

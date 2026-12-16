@@ -312,8 +312,11 @@ describe('CuaDriverProviderClient（伪 daemon）', () => {
   })
 
   it('snapshot 过 zod：树整形为行首数字格式，截图从落盘文件读出', async () => {
-    const { provider } = await withProvider(standardHandlers())
+    const { provider, daemon } = await withProvider(standardHandlers())
     const result = await provider.snapshot({ app: 'Notes', noScreenshot: false })
+    // 回归：必须传 max_image_dimension: 0，否则 driver 默认把截图长边压到 1366px。
+    const call = daemon.calls.find((entry) => entry.name === 'get_window_state')
+    expect(call?.args.max_image_dimension).toBe(0)
     const parsed = computerSnapshotResultSchema.parse(result)
     expect(parsed.snapshot.id).toBe('s00000001')
     expect(parsed.snapshot.coordinateSpace).toBe('window')
@@ -1216,7 +1219,13 @@ describe('直采状态与截屏自检', () => {
       reason: null
     })
     const call = daemon.calls.find((entry) => entry.name === 'get_window_state')
-    expect(call?.args).toMatchObject({ pid: 100, window_id: 7, include_screenshot: true })
+    expect(call?.args).toMatchObject({
+      pid: 100,
+      window_id: 7,
+      include_screenshot: true,
+      // 自检与真实快照同一采集参数（原生分辨率）。
+      max_image_dimension: 0
+    })
     // 自检不取 AX 树（便宜路径）。
     expect(call?.args.include_accessibility_tree).toBe(false)
   })

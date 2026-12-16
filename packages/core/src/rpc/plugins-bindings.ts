@@ -136,7 +136,7 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
         for (const botId of input.botIds) {
           const bot = await domain.bots.getOrThrow(botId);
           if (bot.status !== 'active') {
-            throw new AppError('CONVERSATION_READ_ONLY', `Bot ${botId} has been deleted`);
+            throw new AppError('CONVERSATION_READ_ONLY', `员工 ${botId} 已删除`);
           }
         }
         let touched = 0;

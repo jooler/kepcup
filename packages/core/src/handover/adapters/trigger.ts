@@ -99,7 +99,7 @@ export class TriggerAdapter implements HandoverAdapter {
       ctx.toBot !== null &&
       (await this.#deps.triggers.countLiveForBot(ctx.toBot.id)) >= TRIGGER_MAX_PER_BOT
     ) {
-      return `${ctx.toName} 的触发器已达上限（每个 Bot 最多 ${TRIGGER_MAX_PER_BOT} 个）`;
+      return `${ctx.toName} 的触发器已达上限（每个员工最多 ${TRIGGER_MAX_PER_BOT} 个）`;
     }
     if (await this.#isDirectOf(row.conversationId, row.botId)) return null;
     const conversation = await this.#deps.conversations.get(row.conversationId);

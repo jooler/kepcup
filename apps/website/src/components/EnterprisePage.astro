@@ -1,0 +1,146 @@
+---
+import Base from '../layouts/Base.astro';
+import type { Copy } from '../i18n/types';
+import ConsultModal from './ConsultModal.astro';
+
+interface Props {
+  copy: Copy;
+  currentPath: string;
+  homePath: string;
+  alternatePath: string;
+  privacyPath: string;
+  termsPath: string;
+}
+
+const { copy, currentPath, homePath, alternatePath, privacyPath, termsPath } = Astro.props;
+const ent = copy.enterprise;
+const downloadHref = `${homePath}#download`;
+---
+
+<Base
+  copy={copy}
+  currentPath={currentPath}
+  alternatePath={alternatePath}
+  homePath={homePath}
+  privacyPath={privacyPath}
+  termsPath={termsPath}
+  pageTitle={ent.metaTitle}
+  pageDescription={ent.metaDescription}
+>
+  <main id="main">
+    <div class="wrap">
+      <!-- Hero -->
+      <section class="hero" aria-labelledby="ent-title">
+        <p class="eyebrow">{ent.hero.eyebrow}</p>
+        <h1 id="ent-title" class="hero-title hero-title--ent">{ent.hero.title}</h1>
+        <p class="hero-lede">{ent.hero.lede}</p>
+        <div class="hero-actions">
+          <button type="button" class="btn btn-dark btn-lg" data-consult-open>{ent.hero.primary}</button>
+          <a class="btn btn-soft btn-lg" href={downloadHref}>{ent.hero.secondary}</a>
+        </div>
+        <p class="hero-note">{ent.hero.note}</p>
+      </section>
+
+      <!-- Desktop vs Enterprise -->
+      <section class="section" aria-labelledby="ent-compare-title">
+        <div class="section-head">
+          <h2 id="ent-compare-title">{ent.compare.title}</h2>
+          <p class="section-lede">{ent.compare.lede}</p>
+        </div>
+        <div class="ent-compare">
+          {
+            ent.compare.cards.map((card, index) => (
+              <article class:list={['ent-compare-card', { 'ent-compare-card--highlight': index === 1 }]}>
+                <span class="ent-tag">{card.tag}</span>
+                <h3>{card.name}</h3>
+                <ul class="ent-points" role="list">
+                  {card.points.map((point) => (
+                    <li>{point}</li>
+                  ))}
+                </ul>
+              </article>
+            ))
+          }
+        </div>
+      </section>
+
+      <!-- Capabilities -->
+      <section class="section" aria-labelledby="ent-cap-title">
+        <div class="section-head">
+          <h2 id="ent-cap-title">{ent.capabilities.title}</h2>
+          <p class="section-lede">{ent.capabilities.lede}</p>
+        </div>
+        <div class="ent-groups">
+          {
+            ent.capabilities.groups.map((group) => (
+              <article class="ent-group">
+                <h3>{group.title}</h3>
+                <p>{group.body}</p>
+                <ul class="ent-points" role="list">
+                  {group.points.map((point) => (
+                    <li>{point}</li>
+                  ))}
+                </ul>
+              </article>
+            ))
+          }
+        </div>
+      </section>
+
+      <!-- Deployment -->
+      <section class="band" aria-labelledby="ent-deploy-title">
+        <h2 id="ent-deploy-title">{ent.deploy.title}</h2>
+        <p class="band-body">{ent.deploy.lede}</p>
+        <ol class="ent-steps">
+          {
+            ent.deploy.steps.map((step, index) => (
+              <li class="ent-step">
+                <span class="ent-step-num" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
+                <h3>{step.title}</h3>
+                <p>{step.body}</p>
+              </li>
+            ))
+          }
+        </ol>
+        <p class="ent-note">{ent.deploy.note}</p>
+      </section>
+
+      <!-- Scenarios -->
+      <section class="section" aria-labelledby="ent-scenarios-title">
+        <div class="section-head">
+          <h2 id="ent-scenarios-title">{ent.scenarios.title}</h2>
+          <p class="section-lede">{ent.scenarios.lede}</p>
+        </div>
+        <div class="scenario-grid scenario-grid--three">
+          {
+            ent.scenarios.items.map((item) => (
+              <article class="scenario-card">
+                <h3>{item.title}</h3>
+                <p>{item.body}</p>
+              </article>
+            ))
+          }
+        </div>
+      </section>
+
+      <!-- Final CTA -->
+      <section class="cta" aria-labelledby="ent-cta-title">
+        <div class="cta-mark" aria-hidden="true">
+          <svg viewBox="56 100 400 311" fill="none">
+            <path
+              d="M 149 111 H 362 A 37 37 0 0 1 399 148 V 300 A 37 37 0 0 1 362 337 H 286 L 192 400 L 214 337 H 149 A 37 37 0 0 1 112 300 V 148 A 37 37 0 0 1 149 111 Z"
+              stroke="currentColor"
+              stroke-width="6"></path>
+          </svg>
+        </div>
+        <h2 id="ent-cta-title">{ent.cta.title}</h2>
+        <p class="cta-lede">{ent.cta.lede}</p>
+        <div class="hero-actions">
+          <button type="button" class="btn btn-dark btn-lg" data-consult-open>{ent.cta.primary}</button>
+          <a class="btn btn-soft btn-lg" href={homePath}>{ent.cta.secondary}</a>
+        </div>
+      </section>
+    </div>
+    <ConsultModal copy={copy} />
+  </main>
+</Base>

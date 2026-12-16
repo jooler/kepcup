@@ -8,12 +8,12 @@
   模型完成；
 - **不依赖用户系统里的 Chrome / Edge**：渲染走桌面主进程的隐藏 `BrowserWindow`，插件只向本机
   回环渲染桥提交页面；
-- **字体随插件内置**：23 款 SIL OFL 字体全部打包，本地加载，不访问 CDN；
+- **字体随插件内置**：29 款 SIL OFL 字体全部打包（含霞鹜漫黑、包参谋慧庭手写体、小赖字体、霞鹜975圆体、Bungee、Alfa Slab One 6 款新增艺术/展示字体），本地加载，不访问 CDN；
 - 生成指导来自 poster_generator 的生成管线（判断优先级、10 个风格方向、中文排版、色板、
   图形语言、文案纪律、反套路、自检、DSL、确定性 lint），移植后按当前工具流程做了接线与
   输出约定适配；
 - 指导按**渐进披露**组织：任务必读的全部通用指导（判断、版式、中文排版、色板、图形、文案、
-  反套路、自检、尺寸预算、DSL、渲染前检查）与 23 款字体直接内联在 SKILL.md 提示词中；只有
+  反套路、自检、尺寸预算、DSL、渲染前检查）与 29 款字体直接内联在 SKILL.md 提示词中；只有
   10 个风格方向各 1 份独立文档按需读，索引里给出每个方向的名称 + 摘要，需要时用
   `poster_guide({direction:"<id>"})` 读一张，或用 `poster_guide({sections:["id1","id2"]})`
   一次读多张（文档彼此独立，不整合），也可以直接读技能目录对应文件；
@@ -36,7 +36,7 @@
 | 账号 / 配置 | 需要添加条目，配置目录、浏览器、尺寸、倍率、严格模式、字体源 | **没有账号与配置**；插件添加到 Bot 即全部可用 |
 | 保存位置 | `~/Pictures/KepCup/海报`（可配置） | `{Bot Home}/generator/plugins/poster-generator` |
 | 浏览器 | 用户系统 Chrome / Edge / Chromium | KepCup 应用自带的 Electron 浏览器 |
-| 字体 | fontsource CDN（可关） | 23 款 OFL 字体随插件打包，本地加载 |
+| 字体 | fontsource CDN（可关） | 29 款 OFL 字体随插件打包，本地加载 |
 | 字体源 | `jsdelivr` / `none` | 无选项；不再访问 CDN |
 | 严格模式 | 可开 / 可关 | 固定关闭；对比度 / 安全区只报 warning，用户视觉验收 |
 | 保存 HTML | 规范化 HTML + CDN 字体链接 | 规范化 HTML + 实际用到的字体 **data URL 内嵌** |
@@ -128,7 +128,7 @@
 
 - **任务必读 = 全部内联在 SKILL.md 提示词里**：设计判断、版式骨架、中文排版、颜色与对比度、
   图形语言、文案纪律、反套路清单、输出前自检、尺寸预算、输出规范（DSL）、渲染前确定性检查、
-  以及 23 款内置字体的完整目录（族名 / 字重 / 气质 / 适合）与选型规则。模型不需要为了这些
+  以及 29 款内置字体的完整目录（族名 / 字重 / 气质 / 适合）与选型规则。模型不需要为了这些
   再调用工具或读文档；`poster_brief` 也不再重复灌入这些内容与方向索引，只返回本次任务增量与
   运行环境状态（保存位置、渲染桥、字体包、最近保存）及当前时间。原 `poster_context` 已移除：
   必读环境规则（渲染器、倍率、字体本地化、输出位置等）并入 SKILL.md，非必读动态状态并入
@@ -221,6 +221,6 @@ node --test test/*.test.js
 
 - 生成指导、方向库、字体注册表、html-doc 消毒 / 校验与设计 lint 移植自 poster_generator
   （同一权利人），改动仅在接线与输出层；见 [NOTICE](./NOTICE.md)。
-- 23 款字体均为 SIL OFL 1.1，字体文件与许可见 `assets/fonts/`；第三方设计原则的归属
+- 29 款字体均为 SIL OFL 1.1，字体文件与许可见 `assets/fonts/`；新增 6 款（霞鹜漫黑、包参谋慧庭手写体、小赖字体、霞鹜975圆体、Bungee、Alfa Slab One）来自 Fontsource / `@free-fonts`，逐款来源与版权见 `assets/fonts/LICENSES.txt`；第三方设计原则的归属
   （Hallmark / Anthropic / Superdesign / claude-design / unslop）见 NOTICE。
 - 桌面端 render bridge 是 KepCup 自有代码（`apps/desktop/src/main/render-bridge.ts`）。

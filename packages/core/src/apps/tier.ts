@@ -72,7 +72,7 @@ export function assertGrantAllowedForTier(input: {
   if ((input.conversationId ?? null) === null && !tierAllowsBotLevelGrant(input.tier)) {
     throw new AppError(
       'APPROVAL_DENIED',
-      '社区应用的写入类工具不能设为「对该 Bot 总是允许」，请改用「本对话内允许」',
+      '社区应用的写入类工具不能设为「对该员工总是允许」，请改用「本对话内允许」',
     );
   }
 }

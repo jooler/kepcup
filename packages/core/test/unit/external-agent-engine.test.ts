@@ -585,6 +585,27 @@ describe('ExternalAgentEngine', () => {
     expect(outcome.error?.code).toBe('AGENT_FAILED');
   });
 
+  it('fails a task whose external agent ends the turn without any result text', async () => {
+    const { engine, spec } = setup({ turns: [agentTurn().end('end_turn')] });
+    const outcome = await engine.startRun(
+      spec({
+        identity: { runId: 'run_1', botId: 'bot_1', conversationId: 'conv_1', loopType: 'task' },
+      }),
+    ).done;
+    expect(outcome.status).toBe('failed');
+    expect(outcome.finalText).toBe('');
+    expect(outcome.error?.code).toBe('AGENT_FAILED');
+    expect(outcome.error?.message).toContain('未给出任何结果');
+    expect(outcome.error?.message).toContain('stopReason=end_turn');
+  });
+
+  it('keeps an empty end_turn on a conversation turn completed', async () => {
+    const { engine, spec } = setup({ turns: [agentTurn().end('end_turn')] });
+    const outcome = await engine.startRun(spec()).done;
+    expect(outcome.status).toBe('completed');
+    expect(outcome.finalText).toBe('');
+  });
+
   it('fails the active run when the agent process crashes, then restarts it', async () => {
     const { engine, host, spec } = setup([
       { turns: [agentTurn().text('做到一半').crash(3)] },

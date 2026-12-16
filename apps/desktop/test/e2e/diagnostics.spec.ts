@@ -97,7 +97,7 @@ test('diagnostics section renders every status row; opening the logs directory r
     // 数据库行：main/runs 打开且迁移版本 = 目标版本；memory 行存在。
     await expect(page.locator('[data-testid="diagnostics-db-main-db"]')).toContainText('版本');
     await expect(page.locator('[data-testid="diagnostics-db-runs-db"]')).toContainText('版本');
-    await expect(page.locator('[data-testid="diagnostics-db-memory-db"]')).toContainText('每 Bot');
+    await expect(page.locator('[data-testid="diagnostics-db-memory-db"]')).toContainText('每位员工');
 
     // 沙箱行（macOS/Linux = srt 后端；Windows = wsl，CI 的发行版未导入时如实
     // 显示不可用）与工具链行（system:git 实时探测）。

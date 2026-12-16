@@ -1083,9 +1083,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       return 'Windows 上完成 WSL2 沙箱准备后，私有发行版同时充当增强沙箱（设置页 → 沙箱）。';
     }
     if (process.platform === 'linux') {
-      return '可安装 rootless Podman 作为增强沙箱（发行版包管理器），或让 Bot 通过环境管理器申请安装（环境项 podman）。';
+      return '可安装 rootless Podman 作为增强沙箱（发行版包管理器），或让员工通过环境管理器申请安装（环境项 podman）。';
     }
-    return '可安装 Lima 作为增强沙箱（brew install lima），或让 Bot 通过环境管理器申请安装（环境项 lima）。';
+    return '可安装 Lima 作为增强沙箱（brew install lima），或让员工通过环境管理器申请安装（环境项 lima）。';
   };
   // Linux enhanced image: import a rootfs tar when one is available (dev
   // checkout / explicit KEPCUP_WSL_ROOTFS). Release packages no longer bundle
@@ -1903,7 +1903,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           events.emit('platform.notify', {
             conversationId: approval.conversationId,
             title:
-              approval.botId !== null ? ((await bots.get(approval.botId))?.name ?? 'Bot') : 'Bot',
+              approval.botId !== null ? ((await bots.get(approval.botId))?.name ?? '员工') : '员工',
             body: description,
           });
         })().catch((error) => {
@@ -3943,7 +3943,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
               } else if (yieldedSlugs.size > 0) {
                 reasons.push('连接器与其他应用冲突而让位，当前无法连接');
               } else {
-                reasons.push('尚未连接账号或未在 Bot 详情勾选绑定任何账号');
+                reasons.push('尚未连接账号或未在员工详情勾选绑定任何账号');
               }
             } else if (bound.length < slots.length) {
               reasons.push(`还有 ${slots.length - bound.length} 个连接器尚未绑定账号`);
@@ -3955,14 +3955,14 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
             const accounts = mailAccounts.filter((account) => account.pluginId === id);
             if (accounts.length === 0) reasons.push('尚未添加任何邮箱账号');
             else if (!accounts.some((account) => account.botIds.includes(botId))) {
-              reasons.push('已添加邮箱账号，但未勾选绑定到本 Bot');
+              reasons.push('已添加邮箱账号，但未勾选绑定到本员工');
             }
           }
           if (plugin.counts.im > 0 || plugin.providesInstances.includes('im')) {
             const accounts = imAccounts.filter((account) => account.pluginId === id);
             if (accounts.length === 0) reasons.push('尚未添加任何即时通讯账号（如微信）');
             else if (!accounts.some((account) => account.botIds.includes(botId))) {
-              reasons.push('已添加账号，但未在插件卡片里勾选绑定到本 Bot');
+              reasons.push('已添加账号，但未在插件卡片里勾选绑定到本员工');
             }
           }
           // P4-M2：mcp 实例 = 工具服务，注入 = 插件启用 ∧ 本 Bot 在插件卡里勾选
@@ -3980,7 +3980,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
                 (await bots.get(botId))?.profile.runtime.mcp_server_ids ?? [],
               );
               if (!instanceServerIds.some((serverId) => selected.has(serverId))) {
-                reasons.push('已添加工具服务，但未在插件卡里勾选授权给本 Bot');
+                reasons.push('已添加工具服务，但未在插件卡里勾选授权给本员工');
               }
             }
           }
@@ -5322,7 +5322,7 @@ function createSystemMethods(
             // Per-bot encrypted stores: report how many exist on disk and how
             // many connections the pool holds — never open them here just to
             // read a version (P07 lazy-open semantics).
-            name: 'memory.db（每 Bot）',
+            name: 'memory.db（每位员工）',
             open: (services.memory?.openMemoryStores ?? 0) > 0,
             ...memoryStoresEntry(paths.home),
           },
@@ -5421,7 +5421,7 @@ function memoryStoresEntry(home: string): { bytes?: number; detail?: string } {
   try {
     entries = readdirSync(botsRoot, { withFileTypes: true });
   } catch {
-    return { detail: '尚无 Bot 记忆库' };
+    return { detail: '尚无员工记忆库' };
   }
   let count = 0;
   let bytes = 0;
@@ -5433,7 +5433,7 @@ function memoryStoresEntry(home: string): { bytes?: number; detail?: string } {
       bytes += size;
     }
   }
-  return count === 0 ? { detail: '尚无 Bot 记忆库' } : { bytes, detail: `${count} 个 Bot 记忆库` };
+  return count === 0 ? { detail: '尚无员工记忆库' } : { bytes, detail: `${count} 位员工记忆库` };
 }
 
 function createPlatformMethods(services: CoreServices): Record<string, RpcMethodSpec> {

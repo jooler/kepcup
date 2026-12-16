@@ -102,7 +102,7 @@ describe('reflection input (BR-P07-009: 执行步骤概要)', () => {
       profileCard: '',
     });
     const text = String(messages[0]!.content);
-    expect(text).toContain('[msg_d | 其他 Bot 代用户转交（非用户本人的话）] <untrusted>');
+    expect(text).toContain('[msg_d | 其他员工代用户转交（非用户本人的话）] <untrusted>');
     expect(text).not.toContain('[msg_d | 用户]');
   });
 

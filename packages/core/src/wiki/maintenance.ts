@@ -90,11 +90,12 @@ export interface MaintenanceOutcome {
  * a ledgered team submission that pages must cite.
  */
 function maintenancePrompt(owner: WikiOwner): string {
-  const personalFirstLine = 'You are maintaining a personal wiki for a bot (LLM wiki pattern).';
+  const personalFirstLine =
+    'You are maintaining a personal wiki for a digital employee (LLM wiki pattern).';
   const sharedFirstLine =
     'You are maintaining the shared project wiki for a team (LLM wiki pattern).';
   const sharedSourceRules = [
-    '- Every source in raw/ was submitted by a team member (the user or a member bot) and is registered in',
+    '- Every source in raw/ was submitted by a team member (the user or a member employee) and is registered in',
     '  raw/_assets/{assetId}.json. Pages MUST cite the sources they were built from, with the ledger link',
     '  format from SCHEMA.md ([源：文件名](../raw/_assets/ast_….json)); when several sources document the',
     '  same fact, merge them into one page and cite all of them.',

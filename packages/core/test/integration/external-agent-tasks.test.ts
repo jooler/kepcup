@@ -167,7 +167,7 @@ function waitIdle(stack: TestStack, taskId: string) {
 
 describe('external agents as the task engine (D75 §8)', () => {
   it('a declared write domain is stated in the external agent task prompt', async () => {
-    const { stack, started } = await start({ fake: { turns: [agentTurn().sleep(100)] } });
+    const { stack, started } = await start({ fake: { turns: [agentTurn().text('完成').sleep(100)] } });
     const bot = await agentBot(stack, 'fake');
     const conv = await openDirect(stack.core, bot.id);
     await bindWorkdir(stack, conv.id);
@@ -191,8 +191,8 @@ describe('external agents as the task engine (D75 §8)', () => {
         // exist: with a shared key the later session's token / run binding
         // would replace the earlier one's.
         turns: [
-          agentTurn().sleep(700).mcpCall('m1', 'send_message', { text: '进度一' }),
-          agentTurn().sleep(700).mcpCall('m2', 'send_message', { text: '进度二' }),
+          agentTurn().text('完成').sleep(700).mcpCall('m1', 'send_message', { text: '进度一' }),
+          agentTurn().text('完成').sleep(700).mcpCall('m2', 'send_message', { text: '进度二' }),
         ],
       },
     });
@@ -268,7 +268,7 @@ describe('external agents as the task engine (D75 §8)', () => {
     const serial = fakeAgentEntry('serial', { releaseGate: 'serial-test' });
     const { stack, started } = await start(
       {
-        serial: { serialPrompts: true, turns: [agentTurn().sleep(500), agentTurn().sleep(500)] },
+        serial: { serialPrompts: true, turns: [agentTurn().text('完成').sleep(500), agentTurn().text('完成').sleep(500)] },
       },
       [serial],
     );
@@ -307,7 +307,7 @@ describe('external agents as the task engine (D75 §8)', () => {
     const { stack, started } = await start({
       fake: {
         sessionClose: true,
-        turns: [agentTurn().sleep(50), agentTurn().sleep(50), agentTurn().sleep(50)],
+        turns: [agentTurn().text('完成').sleep(50), agentTurn().text('完成').sleep(50), agentTurn().text('完成').sleep(50)],
       },
     });
     const bot = await agentBot(stack, 'fake');
@@ -373,11 +373,11 @@ describe('external agents as the task engine (D75 §8)', () => {
       const { stack, started } = await start({
         fake: {
           turns: [
-            agentTurn().permission('ro', 'Edit notes.md', {
+            agentTurn().text('完成').permission('ro', 'Edit notes.md', {
               kind: 'edit',
               locations: ['notes.md'],
             }),
-            agentTurn().permission('rw', 'Edit notes.md', {
+            agentTurn().text('完成').permission('rw', 'Edit notes.md', {
               kind: 'edit',
               locations: ['notes.md'],
             }),
@@ -425,14 +425,14 @@ describe('external agents as the task engine (D75 §8)', () => {
           steering: true,
           steeringOutcome: 'promptRequired',
           modes: CLAUDE_MODES,
-          turns: [agentTurn().sleep(800)],
+          turns: [agentTurn().text('完成').sleep(800)],
         },
         'fake-ok': {
           steering: true,
           modes: CLAUDE_MODES,
-          turns: [agentTurn().sleep(800)],
+          turns: [agentTurn().text('完成').sleep(800)],
         },
-        'fake-plain': { turns: [agentTurn().sleep(800)] },
+        'fake-plain': { turns: [agentTurn().text('完成').sleep(800)] },
       },
       [steerEntry, okEntry, plainEntry],
     );

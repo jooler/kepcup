@@ -162,7 +162,7 @@ export class PluginInstallRequests {
       return { ok: false, message: '官方市场里没有这个插件。' };
     }
     if (entry.tier !== 'verified') {
-      return { ok: false, message: '只有官方认证的插件可以由 Bot 提议安装。' };
+      return { ok: false, message: '只有官方认证的插件可以由员工提议安装。' };
     }
     if (sync.revocationOf(entry.id, entry.version) !== null) {
       return { ok: false, message: '该插件版本已被撤销，不能安装。' };

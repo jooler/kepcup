@@ -75,7 +75,12 @@ export function findRawByHash(rawDir: string, hash12: string): string | null {
 
 export function isLoopbackHost(host: string): boolean {
   const lowered = host.toLowerCase();
-  return lowered === 'localhost' || lowered.endsWith('.localhost') || lowered === '::1' || lowered.startsWith('127.');
+  return (
+    lowered === 'localhost' ||
+    lowered.endsWith('.localhost') ||
+    lowered === '::1' ||
+    lowered.startsWith('127.')
+  );
 }
 
 /**
@@ -100,7 +105,7 @@ export function fetchPolicyFor(
   }
   const host = parsed.hostname.toLowerCase();
   if (botNetwork.mode === 'none') {
-    return { ok: false, reason: '该 Bot 的网络策略为禁止联网，无法抓取网页' };
+    return { ok: false, reason: '该员工的网络策略为禁止联网，无法抓取网页' };
   }
   if (botNetwork.mode === 'allowlist') {
     const allowed = botNetwork.allowDomains.some(
@@ -109,7 +114,7 @@ export function fetchPolicyFor(
     if (!allowed) {
       return {
         ok: false,
-        reason: `目标主机 ${host} 不在该 Bot 的网络允许名单中，无法抓取`,
+        reason: `目标主机 ${host} 不在该员工的网络允许名单中，无法抓取`,
       };
     }
   }
@@ -145,27 +150,37 @@ async function fetchViaHostHttp(originalUrl: string): Promise<Buffer> {
     throw new AppError('INVALID_INPUT', 'URL 无法解析');
   }
   for (let redirects = 0; redirects <= HOST_HTTP_REDIRECTS; redirects += 1) {
-    const chunk = await new Promise<{ status: number; location: string | null; bytes: Buffer }>((resolve, reject) => {
-      const request = (target.protocol === 'https:' ? https : http).get(
-        target,
-        { headers: { 'User-Agent': 'curl/8' }, timeout: CURL_MAX_TIME_SECONDS },
-        (res) => {
-          const parts: Buffer[] = [];
-          let size = 0;
-          res.on('data', (piece: Buffer) => {
-            size += piece.length;
-            if (size <= WIKI_SOURCE_MAX_BYTES) {
-              parts.push(piece);
-              return;
-            }
-            res.destroy(new AppError('INVALID_INPUT', '网页内容超过大小上限，已放弃入库'));
-          });
-          res.on('end', () => resolve({ status: res.statusCode ?? 0, location: (res.headers.location as string | undefined) ?? null, bytes: Buffer.concat(parts) }));
-        },
-      );
-      request.on('timeout', () => request.destroy(new AppError('INVALID_INPUT', '网页抓取超时')));
-      request.on('error', (error) => reject(new AppError('INVALID_INPUT', `网页抓取失败：${error.message}`)));
-    });
+    const chunk = await new Promise<{ status: number; location: string | null; bytes: Buffer }>(
+      (resolve, reject) => {
+        const request = (target.protocol === 'https:' ? https : http).get(
+          target,
+          { headers: { 'User-Agent': 'curl/8' }, timeout: CURL_MAX_TIME_SECONDS },
+          (res) => {
+            const parts: Buffer[] = [];
+            let size = 0;
+            res.on('data', (piece: Buffer) => {
+              size += piece.length;
+              if (size <= WIKI_SOURCE_MAX_BYTES) {
+                parts.push(piece);
+                return;
+              }
+              res.destroy(new AppError('INVALID_INPUT', '网页内容超过大小上限，已放弃入库'));
+            });
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                location: (res.headers.location as string | undefined) ?? null,
+                bytes: Buffer.concat(parts),
+              }),
+            );
+          },
+        );
+        request.on('timeout', () => request.destroy(new AppError('INVALID_INPUT', '网页抓取超时')));
+        request.on('error', (error) =>
+          reject(new AppError('INVALID_INPUT', `网页抓取失败：${error.message}`)),
+        );
+      },
+    );
     if (chunk.status >= 300 && chunk.status < 400 && chunk.location) {
       target = new URL(chunk.location, target);
       if (target.protocol !== 'http:' && target.protocol !== 'https:') {
@@ -250,7 +265,10 @@ export async function fetchUrlInSandbox(input: {
     timeoutMs: FETCH_TIMEOUT_MS,
   });
   if (result.exitCode !== 0) {
-    const detail = [result.stderr, result.stdout].filter((s) => s.length > 0).join('\n').trim();
+    const detail = [result.stderr, result.stdout]
+      .filter((s) => s.length > 0)
+      .join('\n')
+      .trim();
     throw new AppError(
       'INVALID_INPUT',
       `网页抓取失败（curl 退出码 ${result.exitCode ?? 'unknown'}）：${detail.slice(0, 300) || '无输出'}`,
@@ -331,8 +349,10 @@ function extensionOf(fileName: string): string {
 
 /** Magic-number detection; null when no known signature matches. */
 function sniffMagic(bytes: Buffer, fileName: string): SniffedSource | null {
-  if (startsWith(bytes, [0x25, 0x50, 0x44, 0x46])) return { mime: 'application/pdf', kind: 'document' };
-  if (startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return { mime: 'image/png', kind: 'image' };
+  if (startsWith(bytes, [0x25, 0x50, 0x44, 0x46]))
+    return { mime: 'application/pdf', kind: 'document' };
+  if (startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    return { mime: 'image/png', kind: 'image' };
   if (startsWith(bytes, [0xff, 0xd8, 0xff])) return { mime: 'image/jpeg', kind: 'image' };
   if (ascii(bytes, 0, 4) === 'GIF8') return { mime: 'image/gif', kind: 'image' };
   if (ascii(bytes, 0, 4) === 'RIFF') {
@@ -349,7 +369,10 @@ function sniffMagic(bytes: Buffer, fileName: string): SniffedSource | null {
   }
   if (startsWith(bytes, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) {
     const known = OLE_EXTENSION_MIME[extensionOf(fileName)];
-    return { mime: known ?? 'application/x-ole-storage', kind: known !== undefined ? 'document' : 'binary' };
+    return {
+      mime: known ?? 'application/x-ole-storage',
+      kind: known !== undefined ? 'document' : 'binary',
+    };
   }
   if (ascii(bytes, 4, 8) === 'ftyp') {
     const brand = ascii(bytes, 8, 12);
@@ -359,9 +382,15 @@ function sniffMagic(bytes: Buffer, fileName: string): SniffedSource | null {
   if (startsWith(bytes, [0x1a, 0x45, 0xdf, 0xa3])) {
     return extensionOf(fileName) === 'mka'
       ? { mime: 'audio/x-matroska', kind: 'audio' }
-      : { mime: extensionOf(fileName) === 'webm' ? 'video/webm' : 'video/x-matroska', kind: 'video' };
+      : {
+          mime: extensionOf(fileName) === 'webm' ? 'video/webm' : 'video/x-matroska',
+          kind: 'video',
+        };
   }
-  if (ascii(bytes, 0, 3) === 'ID3' || (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1]! & 0xe0) === 0xe0)) {
+  if (
+    ascii(bytes, 0, 3) === 'ID3' ||
+    (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1]! & 0xe0) === 0xe0)
+  ) {
     return { mime: 'audio/mpeg', kind: 'audio' };
   }
   if (ascii(bytes, 0, 4) === 'OggS') return { mime: 'audio/ogg', kind: 'audio' };

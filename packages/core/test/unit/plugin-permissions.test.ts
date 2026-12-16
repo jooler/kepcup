@@ -179,7 +179,7 @@ describe('diffPermissions', () => {
 
 describe('describePermission', () => {
   it('renders the documented examples', () => {
-    expect(describePermission('skill:docx')).toBe('新增技能 docx（对所有 Bot 可见）');
+    expect(describePermission('skill:docx')).toBe('新增技能 docx（对所有员工可见）');
     expect(describePermission('host:api.x.com')).toBe('新增网络主机 api.x.com');
     expect(describePermission('scope:notion:write')).toBe('应用 notion 新增授权范围 write');
     expect(describePermission('mcpb:db')).toBe('新增本地 MCP 服务器 db');

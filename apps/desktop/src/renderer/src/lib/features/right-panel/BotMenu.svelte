@@ -1,8 +1,10 @@
 <script lang="ts">
   /**
-   * Bot 详情「详情」tab 的统一二级菜单（D116）：行尾展示当前值摘要，点行由
-   * RightPanel 下钻到对应详情，返回回菜单。组件条目已移入「组件」tab
-   * （BotWidgetsTab，卡片直运行），这里不再列组件。
+   * Bot 详情「配置」tab：首页只保留高频三项（工作目录行按来源渲染、模型与智能体、
+   * 插件）和一条「详情」入口行（右侧 > 图标）；点击进入同一容器的二级页面，
+   * 顶部有返回导航 + 标题「详情」，下方按原分组列出其余低频配置项。
+   * 行尾展示当前值摘要，点行由 RightPanel 下钻到对应详情，返回回本页；组件条目
+   * 在「组件」tab（BotWidgetsTab，卡片直运行），这里不再列组件。
    */
   import {
     AppWindow,
@@ -19,6 +21,7 @@
     Package,
     Puzzle,
     ShieldCheck,
+    SlidersHorizontal,
     Trash2,
     Zap,
   } from '@lucide/svelte';
@@ -35,7 +38,13 @@
   import { inkcopCollabEnabled } from '$lib/features/inkcop-collab';
   import { isTeamHidden } from '$lib/features/team/surface-gate';
   import type { BotConfigSection } from '$lib/features/bot-panel/bot-config-sections';
+  import {
+    BOT_CONFIG_DETAIL_GROUPS,
+    BOT_CONFIG_PRIMARY_ROWS,
+    visibleBotConfigDetailRows,
+  } from './bot-config-menu';
   import ConfigMenuGroup from './ConfigMenuGroup.svelte';
+  import DetailHeader from './DetailHeader.svelte';
   import MenuRow from './MenuRow.svelte';
 
   let {
@@ -59,6 +68,10 @@
     onOpenTeamWorkdir,
     /** 管家（D70）不可删除：不渲染「移除 Bot」行。 */
     deletable = true,
+    /** 当前页面：home = 配置首页（高频三项 + 详情入口）；details = 详情二级页面。 */
+    view = 'home',
+    onOpenDetails,
+    onBackHome,
     onOpenSection,
     onOpenWorkdir,
     onOpenMemory,
@@ -79,6 +92,9 @@
     teamWorkdir?: { summary: string };
     onOpenTeamWorkdir?: () => void;
     deletable?: boolean;
+    view?: 'home' | 'details';
+    onOpenDetails?: () => void;
+    onBackHome?: () => void;
     onOpenSection: (section: BotConfigSection) => void;
     onOpenWorkdir: () => void;
     onOpenMemory: () => void;
@@ -92,6 +108,7 @@
   } = $props();
 
   // 行摘要依赖的 store（与配置表单 / 各详情同一批；列表载入即可读计数）。
+  // 首页与详情二级页面共用同一实例：切页不丢摘要、不重复拉取。
   $effect(() => {
     plugins.start();
     void plugins.load().catch(() => undefined);
@@ -174,165 +191,202 @@
 </script>
 
 <div class="space-y-4" data-testid="bot-menu">
-  {#if conversationId !== undefined && teamWorkdir !== undefined}
-    <!-- 成员面工作路径行（团队上下文所有者 Bot，B-10）：Bot 级绑定（打开直聊时
-         服务端自动绑到会话），摘要 = 绑定目录名；点击进选项集改绑弹框。 -->
-    <ConfigMenuGroup>
-      <MenuRow
-        icon={FolderOpen}
-        title={t('teamBot.workdirLabel')}
-        summary={teamWorkdir.summary}
-        testid="bot-config-row-workdir-team"
-        onclick={() => onOpenTeamWorkdir?.()}
-      />
-    </ConfigMenuGroup>
-  {:else if conversationId !== undefined && !teamConversation && !isTeamHidden('workdir-pick')}
-    <!-- 本机会话工作目录行（P04）：团队对话不渲染（见 teamConversation 注释）；
-         'workdir-pick' 被拒 surfaces 时同样隐藏——选择入口不存在（工作目录由
-         服务端 workdirRoots 供给，62.08 §2）。 -->
-    <ConfigMenuGroup>
-      <MenuRow
-        icon={FolderOpen}
-        title={t('workdirs.selector')}
-        summary={workdir !== null ? workdir.name : t('workdirs.none')}
-        testid="bot-config-row-workdir"
-        onclick={onOpenWorkdir}
-        disabled={workdirBusy}
-        alert={workdirMissing}
-      />
-      {#if workdirRunning}
-        <p
-          class="px-3 pb-2 text-[11px] text-muted-foreground"
-          data-testid="workdir-switch-blocked-hint"
-        >
-          {t('workdirs.switchBlocked')}
-        </p>
-      {/if}
-    </ConfigMenuGroup>
-  {/if}
-
-  <ConfigMenuGroup label={t('rightPanel.configSectionPersona')}>
-    <MenuRow
-      icon={MessageSquareDot}
-      title={t('rightPanel.configRowPersona')}
-      summary={personaSummary}
-      testid="bot-config-row-persona"
-      onclick={() => onOpenSection('persona')}
-    />
-    <MenuRow
-      icon={ListChecks}
-      title={t('rightPanel.configRowRole')}
-      summary={roleSummary}
-      testid="bot-config-row-role"
-      onclick={() => onOpenSection('role')}
-    />
-    <MenuRow
-      icon={Cpu}
-      title={t('rightPanel.configRowModel')}
-      summary={modelSummary}
-      testid="bot-config-row-model"
-      onclick={() => onOpenSection('model')}
-    />
-  </ConfigMenuGroup>
-
-  <ConfigMenuGroup label={t('rightPanel.menuSectionKnowledge')}>
-    <MenuRow
-      icon={Brain}
-      title={t('rightPanel.tabMemory')}
-      summary={memoryCount === null
-        ? '—'
-        : t('rightPanel.memoryCountSummary', { count: memoryCount })}
-      testid="bot-menu-row-memory"
-      onclick={onOpenMemory}
-    />
-    <MenuRow
-      icon={Puzzle}
-      title={t('rightPanel.tabSkills')}
-      summary={skillsCount === null
-        ? '—'
-        : t('rightPanel.skillsCountSummary', { count: skillsCount })}
-      testid="bot-menu-row-skills"
-      onclick={onOpenSkills}
-    />
-    <MenuRow
-      icon={BookOpen}
-      title={t('rightPanel.tabWiki')}
-      testid="bot-menu-row-wiki"
-      onclick={onOpenWiki}
-    />
-    <MenuRow
-      icon={Package}
-      title={t('botPanel.sections.plugins')}
-      summary={pluginCount > 0
-        ? t('botPanel.plugins.summaryEnabled', { count: pluginCount })
-        : t('botPanel.plugins.summaryNone')}
-      testid="bot-config-row-plugins"
-      onclick={() => onOpenSection('plugins')}
-    />
-    {#if inkcopOn}
-      <MenuRow
-        icon={Bot}
-        title={t('rightPanel.configRowInkcop')}
-        summary={String(inkcopSummary)}
-        testid="bot-config-row-inkcop"
-        onclick={() => onOpenSection('inkcop')}
-      />
+  {#if view === 'details'}
+    <!-- 「详情」二级页面：顶部返回 + 标题，下方按原分组列出其余低频配置项。 -->
+    <div class="space-y-3" data-testid="bot-menu-details">
+      <DetailHeader title={t('rightPanel.configDetails')} onBack={() => onBackHome?.()} />
+      <div class="space-y-4">
+        {#each BOT_CONFIG_DETAIL_GROUPS as group (group.id)}
+          {@const rows = visibleBotConfigDetailRows(group, {
+            inkcopEnabled: inkcopOn,
+            deletable,
+          })}
+          {#if rows.length > 0}
+            <ConfigMenuGroup label={t(group.labelKey)}>
+              {#each rows as row (row)}
+                {#if row === 'persona'}
+                  <MenuRow
+                    icon={MessageSquareDot}
+                    title={t('rightPanel.configRowPersona')}
+                    summary={personaSummary}
+                    testid="bot-config-row-persona"
+                    onclick={() => onOpenSection('persona')}
+                  />
+                {:else if row === 'role'}
+                  <MenuRow
+                    icon={ListChecks}
+                    title={t('rightPanel.configRowRole')}
+                    summary={roleSummary}
+                    testid="bot-config-row-role"
+                    onclick={() => onOpenSection('role')}
+                  />
+                {:else if row === 'memory'}
+                  <MenuRow
+                    icon={Brain}
+                    title={t('rightPanel.tabMemory')}
+                    summary={memoryCount === null
+                      ? '—'
+                      : t('rightPanel.memoryCountSummary', { count: memoryCount })}
+                    testid="bot-menu-row-memory"
+                    onclick={onOpenMemory}
+                  />
+                {:else if row === 'skills'}
+                  <MenuRow
+                    icon={Puzzle}
+                    title={t('rightPanel.tabSkills')}
+                    summary={skillsCount === null
+                      ? '—'
+                      : t('rightPanel.skillsCountSummary', { count: skillsCount })}
+                    testid="bot-menu-row-skills"
+                    onclick={onOpenSkills}
+                  />
+                {:else if row === 'wiki'}
+                  <MenuRow
+                    icon={BookOpen}
+                    title={t('rightPanel.tabWiki')}
+                    testid="bot-menu-row-wiki"
+                    onclick={onOpenWiki}
+                  />
+                {:else if row === 'inkcop'}
+                  <MenuRow
+                    icon={Bot}
+                    title={t('rightPanel.configRowInkcop')}
+                    summary={String(inkcopSummary)}
+                    testid="bot-config-row-inkcop"
+                    onclick={() => onOpenSection('inkcop')}
+                  />
+                {:else if row === 'schedules'}
+                  <MenuRow
+                    icon={CalendarClock}
+                    title={t('rightPanel.tabSchedules')}
+                    testid="bot-menu-row-schedules"
+                    onclick={onOpenSchedules}
+                  />
+                {:else if row === 'triggers'}
+                  <MenuRow
+                    icon={Zap}
+                    title={t('triggers.title')}
+                    testid="bot-menu-row-triggers"
+                    onclick={onOpenTriggers}
+                  />
+                {:else if row === 'watches'}
+                  <MenuRow
+                    icon={Eye}
+                    title={t('watches.title')}
+                    testid="bot-menu-row-watches"
+                    onclick={onOpenWatches}
+                  />
+                {:else if row === 'network'}
+                  <MenuRow
+                    icon={Globe}
+                    title={t('rightPanel.configRowNetwork')}
+                    summary={networkSummary}
+                    testid="bot-config-row-network"
+                    onclick={() => onOpenSection('network')}
+                  />
+                {:else if row === 'browser'}
+                  <MenuRow
+                    icon={AppWindow}
+                    title={t('rightPanel.configRowBrowser')}
+                    summary={browserSummary}
+                    testid="bot-config-row-browser"
+                    onclick={() => onOpenSection('browser')}
+                  />
+                {:else if row === 'access'}
+                  <MenuRow
+                    icon={ShieldCheck}
+                    title={t('rightPanel.menuAccessRow')}
+                    summary={t('rightPanel.accessCountSummary', {
+                      count: permissions.grants.length,
+                    })}
+                    testid="bot-menu-row-access"
+                    onclick={onOpenAccess}
+                  />
+                {:else if row === 'remove'}
+                  <MenuRow
+                    icon={Trash2}
+                    danger
+                    title={t('rightPanel.removeBot')}
+                    testid="bot-remove"
+                    onclick={onRemoveBot}
+                  />
+                {/if}
+              {/each}
+            </ConfigMenuGroup>
+          {/if}
+        {/each}
+      </div>
+    </div>
+  {:else}
+    {#if conversationId !== undefined && teamWorkdir !== undefined}
+      <!-- 成员面工作路径行（团队上下文所有者 Bot，B-10）：Bot 级绑定（打开直聊时
+           服务端自动绑到会话），摘要 = 绑定目录名；点击进选项集改绑弹框。 -->
+      <ConfigMenuGroup>
+        <MenuRow
+          icon={FolderOpen}
+          title={t('teamBot.workdirLabel')}
+          summary={teamWorkdir.summary}
+          testid="bot-config-row-workdir-team"
+          onclick={() => onOpenTeamWorkdir?.()}
+        />
+      </ConfigMenuGroup>
+    {:else if conversationId !== undefined && !teamConversation && !isTeamHidden('workdir-pick')}
+      <!-- 本机会话工作目录行（P04）：团队对话不渲染（见 teamConversation 注释）；
+           'workdir-pick' 被拒 surfaces 时同样隐藏——选择入口不存在（工作目录由
+           服务端 workdirRoots 供给，62.08 §2）。 -->
+      <ConfigMenuGroup>
+        <MenuRow
+          icon={FolderOpen}
+          title={t('workdirs.selector')}
+          summary={workdir !== null ? workdir.name : t('workdirs.none')}
+          testid="bot-config-row-workdir"
+          onclick={onOpenWorkdir}
+          disabled={workdirBusy}
+          alert={workdirMissing}
+        />
+        {#if workdirRunning}
+          <p
+            class="px-3 pb-2 text-[11px] text-muted-foreground"
+            data-testid="workdir-switch-blocked-hint"
+          >
+            {t('workdirs.switchBlocked')}
+          </p>
+        {/if}
+      </ConfigMenuGroup>
     {/if}
-  </ConfigMenuGroup>
 
-  <ConfigMenuGroup label={t('rightPanel.menuSectionTasks')}>
-    <MenuRow
-      icon={CalendarClock}
-      title={t('rightPanel.tabSchedules')}
-      testid="bot-menu-row-schedules"
-      onclick={onOpenSchedules}
-    />
-    <MenuRow
-      icon={Zap}
-      title={t('triggers.title')}
-      testid="bot-menu-row-triggers"
-      onclick={onOpenTriggers}
-    />
-    <MenuRow
-      icon={Eye}
-      title={t('watches.title')}
-      testid="bot-menu-row-watches"
-      onclick={onOpenWatches}
-    />
-  </ConfigMenuGroup>
+    <!-- 高频项：模型与智能体、插件（工作目录行按来源单独渲染在上方）。 -->
+    <ConfigMenuGroup>
+      {#each BOT_CONFIG_PRIMARY_ROWS as row (row)}
+        {#if row === 'model'}
+          <MenuRow
+            icon={Cpu}
+            title={t('rightPanel.configRowModel')}
+            summary={modelSummary}
+            testid="bot-config-row-model"
+            onclick={() => onOpenSection('model')}
+          />
+        {:else if row === 'plugins'}
+          <MenuRow
+            icon={Package}
+            title={t('botPanel.sections.plugins')}
+            summary={pluginCount > 0
+              ? t('botPanel.plugins.summaryEnabled', { count: pluginCount })
+              : t('botPanel.plugins.summaryNone')}
+            testid="bot-config-row-plugins"
+            onclick={() => onOpenSection('plugins')}
+          />
+        {/if}
+      {/each}
+    </ConfigMenuGroup>
 
-  <ConfigMenuGroup label={t('rightPanel.configSectionSecurity')}>
-    <MenuRow
-      icon={Globe}
-      title={t('rightPanel.configRowNetwork')}
-      summary={networkSummary}
-      testid="bot-config-row-network"
-      onclick={() => onOpenSection('network')}
-    />
-    <MenuRow
-      icon={AppWindow}
-      title={t('rightPanel.configRowBrowser')}
-      summary={browserSummary}
-      testid="bot-config-row-browser"
-      onclick={() => onOpenSection('browser')}
-    />
-    <MenuRow
-      icon={ShieldCheck}
-      title={t('rightPanel.menuAccessRow')}
-      summary={t('rightPanel.accessCountSummary', { count: permissions.grants.length })}
-      testid="bot-menu-row-access"
-      onclick={onOpenAccess}
-    />
-  </ConfigMenuGroup>
-
-  {#if deletable}
-    <ConfigMenuGroup label={t('rightPanel.otherSection')}>
+    <!-- 其余低频配置项的入口行：右侧 chevron（MenuRow 自带），点击进「详情」二级页面。 -->
+    <ConfigMenuGroup>
       <MenuRow
-        icon={Trash2}
-        danger
-        title={t('rightPanel.removeBot')}
-        testid="bot-remove"
-        onclick={onRemoveBot}
+        icon={SlidersHorizontal}
+        title={t('rightPanel.configDetails')}
+        testid="bot-menu-row-details"
+        onclick={() => onOpenDetails?.()}
       />
     </ConfigMenuGroup>
   {/if}

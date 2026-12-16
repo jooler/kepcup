@@ -81,6 +81,8 @@ export async function probeCuaDriverDirectCapture(
     const result = await client.call('get_window_state', {
       pid: target.pid,
       window_id: target.window_id,
+      // 与 observeWindowState 同参数（原生分辨率）：自检走真实快照的同一采集路径。
+      max_image_dimension: 0,
       include_accessibility_tree: false,
       include_screenshot: true,
       screenshot_out_file: outFile

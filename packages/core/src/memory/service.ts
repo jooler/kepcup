@@ -1285,7 +1285,7 @@ export class MemoryService {
             if (bot !== null && botId !== null) {
               await this.#deps.bots.update(botId, applyProfileChanges(bot.profile, changes));
             } else {
-              note = 'Bot 已不存在，未写入';
+              note = '员工已不存在，未写入';
             }
           } catch (error) {
             note = `写入失败：${error instanceof Error ? error.message : String(error)}`;

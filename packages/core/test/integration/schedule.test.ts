@@ -449,8 +449,8 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
         },
       });
       const runs = rawRuns(stack.core.services);
-      // 种一条今天已完成且发出过消息的 scheduled 执行 → 该 Bot 计数 = 1。
-      // （runs.db 是全局的：按 bot 过滤，避免把上面静音 Bot 的 run 计进来。）
+      // 种一条今天已完成且发出过消息的 scheduled 执行 → 该员工计数 = 1。
+      // （runs.db 是全局的：按 bot 过滤，避免把上面静音员工的 run 计进来。）
       const seed = await stack.core.services.domain!.runs.create({
         botId: capBot.id,
         conversationId: capConv.id,
@@ -576,7 +576,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
         schedules: Array<{ deferredReason: string | null }>;
       };
       expect(listed.schedules.find((s) => s.id === row!.id)?.deferredReason).toBe(
-        '该 Bot 已关闭主动消息',
+        '该员工已关闭主动消息',
       );
 
       // 再过一个重试周期仍然不触发
@@ -588,7 +588,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
     }
   });
 
-  it('移出群、删除 Bot 后相关任务取消', async () => {
+  it('移出群、删除员工后相关任务取消', async () => {
     const clock = new TestClock();
     const stack = await createTestStack({ clock, timers: clock });
     try {
@@ -614,7 +614,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
         note: '每日晨报',
       });
 
-      // 移出群：该 Bot 在此群的任务取消（03-data-model 从群中移除 Bot）。
+      // 移出群：该员工在此群的任务取消（03-data-model 从群中移除员工）。
       await stack.core.rpc.call('projects.removeMember', {
         conversationId: group.id,
         botId: member.id,
@@ -631,12 +631,12 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
         .all(member.id, group.id) as Array<{ status: string }>;
       expect(allForGroup).toEqual([{ status: 'cancelled' }]);
 
-      // 删除 Bot：任务删除（03-data-model 删除 Bot）。
+      // 删除员工：任务删除（03-data-model 删除员工）。
       await service.createOnce({
         botId: victim.id,
         conversationId: victimConv.id,
         runAt: clock.now() + 30 * 60_000,
-        note: '即将随 Bot 删除',
+        note: '即将随员工删除',
       });
       expect((await service.listForBotInConversation(victim.id, victimConv.id)).length).toBe(2);
       await stack.core.rpc.call('bots.delete', { id: victim.id });
@@ -644,7 +644,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
         .prepare('select count(*) as n from schedules where bot_id = ?')
         .get(victim.id) as { n: number };
       expect(victimRows.n).toBe(0);
-      // 该 Bot 的 schedule_fire jobs 也被取消
+      // 该员工的 schedule_fire jobs 也被取消
       const victimJobs = rawMain(stack.core.services)
         .prepare(
           "select count(*) as n from jobs where bot_id = ? and type = 'schedule_fire' and status in ('pending','running')",
@@ -774,7 +774,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
         note: '甲的定时任务',
       });
 
-      // 非 owner（同对话的另一 Bot）取消：拒绝，行完全不变
+      // 非 owner（同对话的另一员工）取消：拒绝，行完全不变
       const stolen = await service.cancelOwn(outsider.id, created.id);
       expect(stolen.ok).toBe(false);
       expect(stolen.message).toBe('定时任务不存在，或不是你创建的任务');
@@ -802,7 +802,7 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
       const bot = await makeBot(stack.core, '阿额');
       const companion = await makeBot(stack.core, '阿群');
       const convA = await openDirect(stack.core, bot.id);
-      // 单 Bot 只有一个单聊：第二个任务放同 Bot 的群聊（上限按 Bot 计）
+      // 单员工只有一个单聊：第二个任务放同员工的群聊（上限按员工计）
       const convB = await makeProject(stack.core, '阿额的群', [bot.id, companion.id]);
       await stack.core.rpc.call('bots.update', {
         id: bot.id,

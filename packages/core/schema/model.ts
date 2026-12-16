@@ -1036,7 +1036,8 @@ CREATE TRIGGER messages_touch_updated_at
         },
         { name: 'created_at', type: 'timestampMs', notNull: true },
       ],
-      primaryKey: ['account_id', 'bot_id'],
+      // 独占归属：一个微信账号最多绑定一个 Bot（账号 → Bot 唯一持有）。
+      primaryKey: ['account_id'],
       indexes: [{ name: 'im_account_bots_bot', columns: ['bot_id'] }],
     },
     {

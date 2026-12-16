@@ -716,7 +716,7 @@ export class BoardService {
   async #assertExecutor(projectId: string, botId: string): Promise<void> {
     const bot = await this.#deps.bots.get(botId);
     if (bot === null || bot.status !== 'active' || bot.systemRole === 'butler') {
-      throw new AppError('BOARD_ASSIGNEE_INVALID', '执行成员必须是项目里的活跃 Bot，不能是管家');
+      throw new AppError('BOARD_ASSIGNEE_INVALID', '执行成员必须是项目里的活跃员工，不能是管家');
     }
     if (!(await this.#deps.conversations.memberBotIds(projectId)).includes(botId)) {
       throw new AppError('BOARD_ASSIGNEE_INVALID', '执行成员不在这个项目组里');

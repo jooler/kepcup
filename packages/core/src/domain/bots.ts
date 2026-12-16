@@ -30,7 +30,7 @@ import type { PluginDirectory } from './projects.js';
 export const BOT_SETUP_INTERVIEWING = 'interviewing';
 
 /** 对话式创建时的占位名：访谈第一件事就是让 Bot 问出真正的名字。 */
-export const BOT_SETUP_PLACEHOLDER_NAME = '新 Bot';
+export const BOT_SETUP_PLACEHOLDER_NAME = '新员工';
 
 interface BotRow {
   id: string;
@@ -232,7 +232,7 @@ export class BotsService {
   async grantConnection(botId: string, connectionId: string): Promise<{ replaced: string[] }> {
     const bot = await this.getOrThrow(botId);
     if (bot.status !== 'active') {
-      throw new AppError('CONVERSATION_READ_ONLY', `Bot ${botId} has been deleted`);
+      throw new AppError('CONVERSATION_READ_ONLY', `员工 ${botId} 已删除`);
     }
     const directory = this.#connections;
     const connection = (await directory?.get(connectionId)) ?? null;
@@ -315,7 +315,7 @@ export class BotsService {
   async setPluginIds(botId: string, pluginIds: string[]): Promise<Bot> {
     const bot = await this.getOrThrow(botId);
     if (bot.status !== 'active') {
-      throw new AppError('CONVERSATION_READ_ONLY', `Bot ${botId} has been deleted`);
+      throw new AppError('CONVERSATION_READ_ONLY', `员工 ${botId} 已删除`);
     }
     const unique = [...new Set(pluginIds)];
     for (const pluginId of unique) {
@@ -342,7 +342,7 @@ export class BotsService {
   async setCapabilityEntries(botId: string, entries: readonly CapabilityEntryRef[]): Promise<Bot> {
     const bot = await this.getOrThrow(botId);
     if (bot.status !== 'active') {
-      throw new AppError('CONVERSATION_READ_ONLY', `Bot ${botId} has been deleted`);
+      throw new AppError('CONVERSATION_READ_ONLY', `员工 ${botId} 已删除`);
     }
     const unique: CapabilityEntryRef[] = [];
     const seen = new Set<string>();
@@ -371,7 +371,7 @@ export class BotsService {
   async addPluginIds(botId: string, pluginIds: string[]): Promise<{ bot: Bot; added: boolean }> {
     const bot = await this.getOrThrow(botId);
     if (bot.status !== 'active') {
-      throw new AppError('CONVERSATION_READ_ONLY', `Bot ${botId} has been deleted`);
+      throw new AppError('CONVERSATION_READ_ONLY', `员工 ${botId} 已删除`);
     }
     const unique = [...new Set(pluginIds)];
     for (const pluginId of unique) {
@@ -523,7 +523,7 @@ export class BotsService {
 
   async getOrThrow(id: string, db: Database = this.db): Promise<Bot> {
     const bot = await this.get(id, db);
-    if (!bot) throw new AppError('NOT_FOUND', `Bot ${id} does not exist`);
+    if (!bot) throw new AppError('NOT_FOUND', `员工 ${id} 不存在`);
     return bot;
   }
 
@@ -541,7 +541,7 @@ export class BotsService {
   ): Promise<Bot> {
     const existing = await this.getOrThrow(id);
     if (existing.status !== 'active') {
-      throw new AppError('CONVERSATION_READ_ONLY', `Bot ${id} has been deleted`);
+      throw new AppError('CONVERSATION_READ_ONLY', `员工 ${id} 已删除`);
     }
     const profile = stripLegacyInkcopTransport(botProfileSchema.parse(profileInput));
     await this.#assertAppConnections(profile.runtime.app_connection_ids);
@@ -569,10 +569,10 @@ export class BotsService {
   async updateDuringSetup(id: string, profileInput: Partial<BotProfile>): Promise<Bot> {
     const existing = await this.getOrThrow(id);
     if (existing.status !== 'active') {
-      throw new AppError('CONVERSATION_READ_ONLY', `Bot ${id} has been deleted`);
+      throw new AppError('CONVERSATION_READ_ONLY', `员工 ${id} 已删除`);
     }
     if (existing.setupState !== BOT_SETUP_INTERVIEWING) {
-      throw new AppError('INVALID_INPUT', `Bot ${id} is not in setup interview`);
+      throw new AppError('INVALID_INPUT', `员工 ${id} 不在初始化访谈中`);
     }
     const merged = stripLegacyInkcopTransport(
       botProfileSchema.parse({
@@ -600,10 +600,10 @@ export class BotsService {
   async setKindDuringSetup(id: string, rawKind: string): Promise<Bot> {
     const existing = await this.getOrThrow(id);
     if (existing.status !== 'active') {
-      throw new AppError('CONVERSATION_READ_ONLY', `Bot ${id} has been deleted`);
+      throw new AppError('CONVERSATION_READ_ONLY', `员工 ${id} 已删除`);
     }
     if (existing.setupState !== BOT_SETUP_INTERVIEWING) {
-      throw new AppError('INVALID_INPUT', `Bot ${id} is not in setup interview`);
+      throw new AppError('INVALID_INPUT', `员工 ${id} 不在初始化访谈中`);
     }
     const parsed = botKindSchema.safeParse(normalizeBotKind(rawKind));
     if (!parsed.success) {
@@ -635,7 +635,7 @@ export class BotsService {
   async setAvatar(id: string, value: string | null): Promise<Bot> {
     const existing = await this.getOrThrow(id);
     if (existing.status !== 'active') {
-      throw new AppError('CONVERSATION_READ_ONLY', `Bot ${id} has been deleted`);
+      throw new AppError('CONVERSATION_READ_ONLY', `员工 ${id} 已删除`);
     }
     const profile = botProfileSchema.parse({
       ...existing.profile,
@@ -655,7 +655,7 @@ export class BotsService {
   async setAvatarMask(id: string, mask: BotAvatarMask): Promise<Bot> {
     const existing = await this.getOrThrow(id);
     if (existing.status !== 'active') {
-      throw new AppError('CONVERSATION_READ_ONLY', `Bot ${id} has been deleted`);
+      throw new AppError('CONVERSATION_READ_ONLY', `员工 ${id} 已删除`);
     }
     // RPC 边界已校验；这里兜住领域层直接调用，免得裸 ZodError 变成 INTERNAL。
     const parsed = botAvatarMaskSchema.safeParse(mask);
@@ -676,7 +676,7 @@ export class BotsService {
   async setAvatarPadding(id: string, padding: number): Promise<Bot> {
     const existing = await this.getOrThrow(id);
     if (existing.status !== 'active') {
-      throw new AppError('CONVERSATION_READ_ONLY', `Bot ${id} has been deleted`);
+      throw new AppError('CONVERSATION_READ_ONLY', `员工 ${id} 已删除`);
     }
     // RPC 边界已校验；这里兜住领域层直接调用，免得裸 ZodError 变成 INTERNAL。
     const parsed = botAvatarPaddingSchema.safeParse(padding);
@@ -698,7 +698,7 @@ export class BotsService {
   async setAccentColor(id: string, color: BotAccentColor): Promise<Bot> {
     const existing = await this.getOrThrow(id);
     if (existing.status !== 'active') {
-      throw new AppError('CONVERSATION_READ_ONLY', `Bot ${id} has been deleted`);
+      throw new AppError('CONVERSATION_READ_ONLY', `员工 ${id} 已删除`);
     }
     // RPC 边界已校验；这里兜住领域层直接调用，免得裸 ZodError 变成 INTERNAL。
     const parsed = botAccentColorSchema.safeParse(color);
@@ -728,7 +728,7 @@ export class BotsService {
       // Same backstop position as the butler guard (lifecycle rejects first).
       throw new AppError(
         'PROJECT_LEAD_REQUIRED',
-        `该 Bot 是 ${ledProjects.length} 个项目组的负责人，请先更换：${names}`,
+        `该员工是 ${ledProjects.length} 个项目组的负责人，请先更换：${names}`,
         { projects: ledProjects },
       );
     }

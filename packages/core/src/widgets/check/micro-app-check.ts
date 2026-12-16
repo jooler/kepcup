@@ -252,7 +252,7 @@ export async function microAppDraftIssues(
         message:
           input.spec === null
             ? '没有 spec.md：微应用的四要素（能力理由 / 联网用途 / 降级路径 / 成本估算）必须写在 spec.md 里，SPEC 阶段补上'
-            : 'spec.md 没有写每轮对话的成本估算：加一行「每轮约 N token（模型回复长度 × 轮数）」——用量计入编写本微应用的 Bot，用户在确认卡与管理页看得到',
+            : 'spec.md 没有写每轮对话的成本估算：加一行「每轮约 N token（模型回复长度 × 轮数）」——用量计入编写本微应用的员工，用户在确认卡与管理页看得到',
       }),
     );
   }

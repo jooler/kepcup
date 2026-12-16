@@ -2,14 +2,14 @@
 
 Bot 拉起的任务（D75）本质是一个 coding-agent session，但用户对它的掌控通道是间接的：自由文本只能发回对话、由 Bot 决定 `inject_task` 转交（不支持 steering 的外部 Agent 还会排队「未送达」），对任务列表也没有集中的视图。本篇补齐「掌控感」：用户在任务详情页直接插话；Bot 详情栏升级为三 tab（详情 / 组件 / 任务），任务 tab 集中列出该 Bot 拉起的所有任务并可直接打开；组件 tab 卡片化、点击直接运行组件本体。
 
-决策：D115（任务直注）、D116（Bot 详情三栏 + 任务列表）、D117（组件直接运行）。执行方案与实施记录见 [todo/task-steering-and-bot-tabs.md](../../todo/task-steering-and-bot-tabs.md)。**已实施**（2026-11-06）。**2026-11-12 修订**：Bot 详情新增第四个 tab「便签」（仅私聊），见 §2.1；tab 选择按对话记忆并跨重启恢复，见 §2.3。**2026-12-11 修订（D154）**：新增第五个 tab「文件夹」，展示 Bot Home（`bots/{id}/home/`，见 §2.2 与 [67](67-bot-home.md)）。**2026-12-15 修订**：工作目录是 git 仓库时动态增加「Git」tab，见 §2.4。
+决策：D115（任务直注）、D116（Bot 详情三栏 + 任务列表）、D117（组件直接运行）。执行方案与实施记录见 [todo/task-steering-and-bot-tabs.md](../../todo/task-steering-and-bot-tabs.md)。**已实施**（2026-11-06）。**2026-11-12 修订**：Bot 详情新增第四个 tab「便签」（仅私聊），见 §2.1；tab 选择按对话记忆并跨重启恢复，见 §2.3。**2026-12-11 修订（D154）**：新增第五个 tab「文件夹」，展示 Bot Home（`bots/{id}/home/`，见 §2.2 与 [67](67-bot-home.md)）。**2026-12-15 修订**：工作目录是 git 仓库时动态增加「Git」tab，见 §2.4。**2026-12-17 修订**：tab 顺序改为「任务 / 组件 / Git / 便签 / 配置」（任务第一位、组件第二位、配置仍在末位）；原首位的「详情」tab 改名「配置」；配置页只保留高频三项（工作目录 / 模型与智能体 / 插件），其余配置收进「详情」入口行点击进入的二级页面（§2.5）；没有记录时默认落在第一个可用 tab（任务）。
 
 相关：D75（任务机制，本文不改其任何语义，只加用户入口）、[30](30-supervisor-and-tasks.md) §4.1 / §6.3（用户直注入口修订；「Bot 详情栏进行中任务数」就此落实）、[42](42-task-run-view.md)（任务详情页新增注入坞）、[32](32-bot-widgets.md)（Bot 详情「组件」入口从菜单行升级为 tab 卡片直运行）、[12](12-ui-layout.md)（右栏结构）。
 
 ## 决策
 
 - **D115 任务直注**：任务详情页对**非终态**任务提供注入坞（输入框 + 发送），经新 RPC `tasks.inject`（`{taskId, text ≤ TASK_INSTRUCTION_MAX_CHARS, attachmentIds? ≤ 8}`；text 与附件至少一项 → `{delivery}`）直达 `TaskHost`。core 新增 `injectById(taskId, text, attachmentIds?)`：从 run 行取 `botId / conversationId` 组装 identity 后复用既有 `inject()`——等问即回答、运行中即 steer、未启动并入简报、外部 Agent 不支持返回 `queued`，全部语义零改动；注入条目照旧写 Bot 私有 `task_event`（Bot 因此感知用户插话）。终态任务抛 `RUN_ALREADY_FINISHED`（UI 隐藏注入坞）。用户直接注入是 `runs.cancel`（`cancelById`，userInitiated）之外第二个绕过对话轮的用户任务入口，不产生对话消息。
-- **D116 Bot 详情三栏**：右栏 Bot 详情在头部资料卡下设三个 tab——**详情**（默认；原二级菜单，组件条目移出）、**组件**（D117）、**任务**；tab 条手写（`components/ui/tabs` 的 bits-ui `data-state` 与样式变体不匹配，沿用 ProjectTabs 的取向）。任务 tab 经新 RPC `tasks.listByBot`（`{botId, limit ≤ 200}` → `TaskView[]`，created_at 倒序，跨对话全集）列出该 Bot 拉起的所有任务，分「进行中 / 已完成」两组；行点击经既有 `tasks.openDetail` 打开任务详情页（归属其它对话的任务同样可开，详情页已有 homeSession 归属映射）；tab 触发器显示进行中数量。这落实 30 §6.3 的「Bot 详情栏进行中任务数」与「执行记录页」的任务部分（对话轮分列不在本期）。用户手动创建任务（在 Bot 名下新建 session）本期不做，待需求验证后再议。
+- **D116 Bot 详情三栏**：右栏 Bot 详情在头部资料卡下设三个 tab——**任务**（默认首个 tab）、**组件**（D117）、**配置**（原「详情」二级菜单，组件条目移出；2026-12-17 起改名并移至末位）；tab 条手写（`components/ui/tabs` 的 bits-ui `data-state` 与样式变体不匹配，沿用 ProjectTabs 的取向）。任务 tab 经新 RPC `tasks.listByBot`（`{botId, limit ≤ 200}` → `TaskView[]`，created_at 倒序，跨对话全集）列出该 Bot 拉起的所有任务，分「进行中 / 已完成」两组；行点击经既有 `tasks.openDetail` 打开任务详情页（归属其它对话的任务同样可开，详情页已有 homeSession 归属映射）；tab 触发器显示进行中数量。这落实 30 §6.3 的「Bot 详情栏进行中任务数」与「执行记录页」的任务部分（对话轮分列不在本期）。用户手动创建任务（在 Bot 名下新建 session）本期不做，待需求验证后再议。
 - **D117 组件直接运行**：组件 tab 的条目是**组件卡片**（无分组标题；底部说明 section 展示 `description`；右上「…」下拉：发到当前对话 / 详情与管理 / 删除）。点击卡片**直接运行组件本体**——新 RPC `widgets.runCard`（`{botId, widgetId, conversationId?}` → `{messageId, card}`）：core 以 publish 同款列投影构建卡片描述符（**不落消息行**），存入内存**虚拟卡片登记表**（合成 id `bot-widget:{widgetId}:{conversationId|none}`），`cardOf()` 先查登记表。于是既有链路全部在无消息卡场景下自然工作：`open`（挂载 / 审查门 / 生效版本）、`source`（查看源码审查）、`poster`、`storage`（命名空间 = widgetId）、`query`（版本模板）、`reply`（落 anchor 对话）与新窗口打开（载荷 `{messageId, card}`，窗口内再解析走登记表）。iframe 运行时（WidgetRuntime / WidgetViewer）零改动——不做双运行时。scope='bot' 的组件 anchor 到当前对话（回复落进去）；scope='conversation' 的组件 anchor 到它自己的对话。
 
 ## 1 任务直注（D115）
@@ -39,14 +39,14 @@ Bot 拉起的任务（D75）本质是一个 coding-agent session，但用户对�
 
 ## 2 Bot 详情三栏（D116）
 
-- tab 条在头部资料卡（头像 / 名称 / 简介，点按直编不变）之下，**横向居中**，每项带图标（详情 = Info、组件 = Blocks、任务 = ListTodo）；三个 tab 共用下钻状态机：**详情** tab 承载原 `PanelDetail`（去掉 `widget` kind，配置条目 / 记忆 / Skills / Wiki / 授权 / 定时 / 监看的下钻行为不变，含 `EgressSummary`）；**组件** tab 无下钻（2026-11-06 精简，见 §3.2）；**任务** tab 无下钻（点击任务开主区详情页，右栏不动）。
-- 深链兼容：`shell.rightPanelTabRequest`（'skills' / 'schedules'）与 `shell.botPanelAnchor`（设置卡锚点）一律归位**详情** tab 再下钻；换对话时按该对话上次停留的 tab 恢复（§2.3），没有记录回默认详情。
+- tab 条在头部资料卡（头像 / 名称 / 简介，点按直编不变）之下，**横向居中**，每项带图标（任务 = ListTodo、组件 = Blocks、Git = GitBranch、便签 = StickyNote、配置 = Info，顺序固定为任务 / 组件 / Git〔动态〕/ 便签〔仅私聊〕/ 配置）；各 tab 共用下钻状态机：**配置** tab（原「详情」，内部 id 仍为 `detail` 以兼容已持久化记录）承载原 `PanelDetail`（配置条目 / 记忆 / Skills / Wiki / 授权 / 定时 / 监看的下钻行为不变，含 `EgressSummary`）；**组件** tab 无下钻（2026-11-06 精简，见 §3.2）；**任务** tab 无下钻（点击任务开主区详情页，右栏不动）。
+- 深链兼容：`shell.rightPanelTabRequest`（'skills' / 'schedules'）与 `shell.botPanelAnchor`（设置卡锚点）一律归位**配置** tab 再下钻；换对话时按该对话上次停留的 tab 恢复（§2.3），没有记录时回默认第一个可用 tab（任务）。
 - 任务列表行：状态徽标（复用 `task.state.*` 文案与配色）、标题（空标题回退任务 id）、创建时间、写 / 只读标记；进行中的行内联 `queueReason` / 等输入提示。`task.updated` 事件按 `botId` 过滤续期，tab 激活时重拉。
 - 任务详情页的占位（D116 修订）：任务详情与委派详情视图同属**中间对话区视图**——只替换对话区（中间 pane），**右栏保持可见**；窄屏仍是全屏详情层（42 号「布局」同步修订）。
 
 ### 2.1 便签 tab（2026-11-12 修订）
 
-第四个 tab「便签」，**只在 Bot 与用户的私聊里出现**（项目组 / Bot 间交换会话 / 卡片会话不显示；切到不支持的对话时正在看的便签 tab 退回详情）。它是用户自己的速记板，不是 Bot 的数据：
+第四个 tab「便签」，**只在 Bot 与用户的私聊里出现**（项目组 / Bot 间交换会话 / 卡片会话不显示；切到不支持的对话时正在看的便签 tab 退回第一个可用 tab）。它是用户自己的速记板，不是 Bot 的数据：
 
 - **语义**：纯用户数据（启动命令、测试账号等），**不进入任何 Bot 的上下文、没有对应工具**。行在 main.db `conversation_notes`（[03-data-model](../../dev/03-data-model.md) / 迁移 0074），随所属对话删除经 FK 级联清理；Bot 删除不影响（纯粹挂在对话上）。
 - **交互**：右上按钮或列表空白处双击新建，卡片即文本框（无输入框外观，点按直接编辑）。输入防抖 500ms 落库、失焦立即保存；清空正文后失焦即删除（关面板 / 换对话 / 关窗时同样按失焦规则收尾）。正文超过 4 行出现折叠行，收起后压到 4 行并渐隐，聚焦即展开；上限 `CONVERSATION_NOTE_TEXT_MAX_CHARS`（2 万）由契约校验。
@@ -69,13 +69,13 @@ Bot 拉起的任务（D75）本质是一个 coding-agent session，但用户对�
 右栏当前 tab 按**对话**记忆，每个对话记住自己上次打开的 tab：
 
 - **持久化**：渲染层本机偏好，localStorage 单键 `kepcup.rightPanel.tabByConversation.v1`（对话 id → tab 的映射，最多 100 个对话，超出按最近访问淘汰；损坏 / 非法值丢弃）。不进 core 用户数据，与上次会话、侧栏宽度同层。
-- **恢复时机**：应用重启、右栏收起后重新展开（组件重挂载）、切回该对话都恢复上次停留的 tab；没有记录时默认**详情**。
-- **有效性**：便签只在私聊提供，非私聊对话即使记住过便签也退回**详情**。
-- **覆盖**：深链（§2 上一节）显式归位详情并写入该对话的记录；用户点亮任一 tab 即写入当前对话。
+- **恢复时机**：应用重启、右栏收起后重新展开（组件重挂载）、切回该对话都恢复上次停留的 tab；没有记录时默认**第一个可用 tab（任务）**。
+- **有效性**：便签只在私聊提供，非私聊对话即使记住过便签也退回**第一个可用 tab（任务）**。
+- **覆盖**：深链（§2 上一节）显式归位配置 tab 并写入该对话的记录；用户点亮任一 tab 即写入当前对话。
 
 ### 2.4 Git tab（2026-12-15 修订；高保真 VS Code 源代码管理面板）
 
-当对话绑定的工作目录是一个 git 仓库（含父仓库内的子目录，状态、历史与差异限定在该工作目录子树内）时，Bot 详情 tabs 中动态增加「Git」（位于「任务」与「便签」之间；不是仓库 / 无工作目录 / 探测失败时不显示，正在看的 Git tab 退回详情）。调研依据见 [docs/reports/2026-12-15-vscode-git-panel-research.md](../reports/2026-12-15-vscode-git-panel-research.md)。
+当对话绑定的工作目录是一个 git 仓库（含父仓库内的子目录，状态、历史与差异限定在该工作目录子树内）时，Bot 详情 tabs 中动态增加「Git」（位于「任务」与「便签」之间；不是仓库 / 无工作目录 / 探测失败时不显示，正在看的 Git tab 退回第一个可用 tab）。调研依据见 [docs/reports/2026-12-15-vscode-git-panel-research.md](../reports/2026-12-15-vscode-git-panel-research.md)。
 
 **布局**：右栏内贴边渲染，上下两段可独立滚动的 VS Code 风格视图——**Changes 视图**（占上方剩余高度，提交区 + 资源分组，超出组列表内部滚动）与 **Graph 视图**（底部定高，默认占容器高度 46%，分隔线可拖拽调整高度并记住上次高度/折叠状态，提交列表内部滚动）。Graph 折叠时收缩为底部标题栏、把剩余空间全部留给 Changes，再次展开恢复上次高度；Changes 资源分组折叠只隐藏自身行内容，不改变 Graph 的高度、挂载状态与滚动/展开状态。Changes 资源分组头与 Graph 标题栏使用统一的折叠控件样式（20px 折叠槽、相同左缩进、箭头颜色与字重，仅 pointer 光标，无 hover 背景/文字变化）。
 
@@ -91,13 +91,20 @@ Bot 拉起的任务（D75）本质是一个 coding-agent session，但用户对�
   - **提交图**：纯函数 `buildGitGraphRows` 移植 VS Code `scmHistory` 泳道模型（行高 22、泳道宽 11、5 色循环 palette `--git-graph-1..5`）；第一父继承泳道颜色，其余父/新分支 tip 分配新泳道；多 lane 汇聚到同一提交时曲线并入；HEAD 双环、merge 环形节点；refs 胶囊随节点泳道色着色（当前本地分支 Target 图标、本地分支 GitBranch、远程 Cloud、tag Tag，当前行加粗，>2 个折叠 +N）。
   - 提交行显示完整单行 subject（尾部省略）+ 右侧 refs 胶囊，hover 显示复制哈希按钮，title 含完整消息、作者、时间。单击提交行原地展开/折叠文件列表（懒加载 `git.commitFiles`，带状态字母），点击展开后的文件在主区打开该提交版本的 diff 详情页（`GitDiffView` 支持 `kind: 'commit'`，scope 显示 `提交 {shortHash}`）。列表每页 50 条，独立维护服务端 skip 并按 commit hash 去重续页（避免历史增长时重复 key），滚动到底或点击「加载更多」续页；到达 `GIT_LOG_MAX_SKIP` 或输出截断时显示提示并停止加载；空仓库/无提交显示空态文案。
 - **只读降级**：团队会话（`teamConversation`）、`conversation.readOnly` 或非桌面端点（web/PWA，`ENDPOINT_KIND !== 'desktop'`）时隐藏提交输入框/按钮与全部写操作，在 Changes 顶部显示一行低调的只读提示（团队会话 / 非桌面端 / 只读会话）；Changes 文件浏览与 Graph 仍可用，且各来源经 `connections.get(source)` 访问对应连接。写操作 RPC 仅本机桌面可用：团队端 method-policy 显式 `denyWorkdirPick` 拒绝；remote hub 的 `LOCAL_ONLY_METHODS` 不暴露这些方法；core 在远程调用上下文（`currentRemoteSource()`）与 `conversation.readOnly` 下同样拒绝（最终防线，不依赖 UI 隐藏）；读 RPC 继续 `guarded('conversation')`。
-- **刷新**：tab 挂载即读 status；每 4s 轮询（页面隐藏跳过）与窗口聚焦只刷新 status，与 in-flight 请求合并（慢仓库不堆积 git 进程），不重置输入草稿、分组折叠与 Graph 状态；Graph 只在挂载、过滤切换、手动刷新、提交成功与窗口刷新按钮时重拉第一页。仓库探测随 `workdir.updated` 事件与窗口聚焦重新判定；workdir 消失/非仓库时 bot tab 回退详情。
+- **刷新**：tab 挂载即读 status；每 4s 轮询（页面隐藏跳过）与窗口聚焦只刷新 status，与 in-flight 请求合并（慢仓库不堆积 git 进程），不重置输入草稿、分组折叠与 Graph 状态；Graph 只在挂载、过滤切换、手动刷新、提交成功与窗口刷新按钮时重拉第一页。仓库探测随 `workdir.updated` 事件与窗口聚焦重新判定；workdir 消失/非仓库时 bot tab 回退第一个可用 tab（任务）。
 - **契约**：
   - 读：`git.status`、`git.diff`、`git.log`（`{conversationId, limit=50, skip=0, filter:'auto'|'all'}` → `{commits, hasMore, truncated, head, currentRef, upstream, detached}`，提交含 hash/shortHash/parents/authorName/authorEmail/authoredAt/subject/message/refs）、`git.commitFiles`（`{conversationId, commit, parent?}` → `{files, truncated}`）、`git.commitDiff`（`{conversationId, commit, parent?, path, originalPath?}` → `GitDiffResult`）。
   - 写（仅本地桌面）：`git.stage` / `git.discard`（`{conversationId, paths[]}`）、`git.unstage`（`{conversationId, files: [{path, originalPath?}][]}`）、`git.commit`（`{conversationId, message, stageAll}` → `{hash, subject}`）；core 按 workdir 串行化写操作并在持写租约期间执行（有 Bot/任务占用时返回 `LEASE_HELD`）；子目录 workdir 发现 index 中存在工作目录外 staged 路径时拒绝提交；路径校验复用 `normalizeRepoPath`；未跟踪文件不支持面板内放弃删除（不静默永久删除）。
   - 所有 git 命令直接 argv 调用系统 git、禁用 external diff / textconv（含未跟踪文件的 `--no-index` diff）、`-c core.fsmonitor=false` 禁用仓库 fsmonitor 钩子、清理环境 Git 变量（含 `GIT_CONFIG_*` / `GIT_EXTERNAL_DIFF` 等）、`GIT_TERMINAL_PROMPT=0`、`GIT_LITERAL_PATHSPECS=1`；读命令 `GIT_OPTIONAL_LOCKS=0`；写命令子进程独立进程组、超时/截断时杀进程树并立即结算，commit 消息走 stdin（不进 argv）。常量 `GIT_STATUS_MAX_FILES` / `GIT_DIFF_MAX_BYTES` / `GIT_LOG_DEFAULT_LIMIT` / `GIT_LOG_MAX_LIMIT` / `GIT_LOG_MAX_SKIP` / `GIT_COMMIT_FILES_MAX` / `GIT_MUTATION_MAX_PATHS` / `GIT_COMMIT_MESSAGE_MAX_CHARS` 在 `packages/shared/src/constants.ts`。
 - **设置目录**：Git tab 是工作数据视图不是设置，登记在 `EXCLUDED_SETTING_LOCATIONS`（`bot-panel-tab: git`）。
-- **tab 记忆**：`PanelTab` 增加 `'git'`，`panel-tab-persist.ts` 的合法值同步；仓库探测完成前保留恢复的 git 选择，探测为非仓库后回退详情。
+- **tab 记忆**：`PanelTab` 增加 `'git'`，`panel-tab-persist.ts` 的合法值同步；仓库探测完成前保留恢复的 git 选择，探测为非仓库后回退第一个可用 tab（任务）。
+
+### 2.5 配置 tab（2026-12-17 修订）
+
+- **改名与位置**：原首位的「详情」tab 改名「配置」（英文 Configuration），tab 顺序调整为「任务 / 组件 / Git / 便签 / 配置」（任务第一位、组件第二位，`PANEL_TAB_ORDER = ['tasks', 'widgets', 'git', 'notes', 'detail']`）；内部 id 保持 `detail`，已持久化的旧选择（包括 `detail`）继续正常恢复，设置目录排除表与深链锚点不断裂。
+- **默认落点**：没有记录 / 记录失效 / 便签非私聊 / Git 不可用都落到第一个可用 tab（「任务」），打开右栏不再默认停在配置页；`shell.openBotPanel` 的设置深链仍显式归位配置 tab 并下钻 / 滚到锚点。
+- **高频三项**：配置首页只保留工作目录（本机 / 团队成员面行不变）、模型与智能体、插件三行，摘要 / 图标 / 下钻行为不变；`EgressSummary` 条件告警仍在配置首页顶部。
+- **「详情」二级页面**：其余配置项（人设与语气、职责与边界、记忆、Skills、Wiki、InkCop〔启用时〕、定时任务、触发器、网页监看、网络访问、浏览器资料、有效授权、移除员工〔可移除时〕）按原分组收进配置首页的一条「详情」入口行（与设置条目同样式，右侧 chevron-right）；点击后整个容器切换为二级页面——顶部返回导航（返回按钮 + 标题「详情」）+ 下方全部剩余配置项（不再折叠），点返回回到配置首页（高频三项）。二级页面里每行仍下钻到原详情页并返回本页；行摘要依赖的 store 加载与页面切换共用同一实例，不丢摘要、不重复拉取。
 
 ## 3 组件直接运行（D117）
 

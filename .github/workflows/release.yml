@@ -55,6 +55,8 @@ jobs:
       version: ${{ steps.decide.outputs.version }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          lfs: true
       - id: decide
         run: |
           version=$(node -p "require('./apps/desktop/package.json').version")
@@ -87,6 +89,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+        with:
+          lfs: true
       # arm64 的 Debian apt 基座必须来自 arm64 容器（容器平台决定二进制架构，
       # NODE_ARCH 只挑 Node/uv 下载产物——见 build-rootfs.sh 头注释），amd64
       # runner 需要 binfmt/qemu 才能跑 arm64 容器。
@@ -140,6 +144,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+        with:
+          lfs: true
       - uses: pnpm/action-setup@v5
       - uses: actions/setup-node@v5
         with:
@@ -442,6 +448,8 @@ jobs:
             gtk3 libnotify nss libXtst xdg-utils at-spi2-core libuuid libsecret \
             mesa-libgbm libxkbcommon alsa-lib cups-libs dbus-libs systemd-libs
       - uses: actions/checkout@v5
+        with:
+          lfs: true
       - uses: pnpm/action-setup@v5
       - uses: actions/setup-node@v5
         with:
@@ -583,6 +591,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+        with:
+          lfs: true
       - uses: pnpm/action-setup@v5
       - uses: actions/setup-node@v5
         with:
@@ -644,6 +654,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+        with:
+          lfs: true
       - uses: pnpm/action-setup@v5
       - uses: actions/setup-node@v5
         with:
@@ -728,6 +740,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          lfs: true
       - uses: pnpm/action-setup@v5
       - uses: actions/setup-node@v5
         with:
@@ -763,6 +777,8 @@ jobs:
       TAG: v${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          lfs: true
       - uses: actions/download-artifact@v7
         with:
           pattern: dist-*
@@ -853,6 +869,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+        with:
+          lfs: true
       - uses: actions/download-artifact@v7
         with:
           name: store-msix

@@ -32,6 +32,7 @@
 - [x] 升版 0.46.1（2026-11-10）：`--record` 回填 lock（两个 darwin 架构同一 universal 可执行文件哈希）；契约复核结果——输入 schema 只有 `type_text.delay_ms` 默认 30→0，其余工具不变；`get_window_state` / `list_windows` / `check_permissions` 输出字段保持，新增 `capture_id`、`direct_capture_error` 为加法；`drag` 仍不返回 verification。定向 + pack-hooks 全绿。
 - [x] 升版 0.73.0（2026-12-04）：六个资产 assetSha256 与上游 digest 一致后 `--record` 回填（darwin 1 个 pin 文件；win 8 / linux 7 个顶层普通文件——比 0.46.1 多 `cua-cursor-theme.exe`、`cua_driver_node_runtime.node`、`cua_driver_abi.h`、`LICENSE`、`THIRD_PARTY_NOTICES.md`）；LICENSE 未变。契约复核：唯一 affecting breaking 是 0.48.0 删除 `escalate_session` / `get_session_state`（未使用）；14 个在用工具输入 schema 纯加法（`ui_tree_revision` / `locked_input` / `literal` / `delivery_mode`）；输出顶层字段一致，新增 `observations` / `ui_tree_revision` / `parent_pid` / `responsible_*` 为加法；动作 `summary` 文案变化不影响 verification 判定。适配层零改动。详见 [52 §9.4](../docs/design/52-computer-use.md) 与 PROGRESS 同名小节。
 - [x] 升版 0.73.1（2026-12-06）：补丁版本，唯一变更是 macOS `launch_app` 显式构造用户环境（PR #9196，KepCup 未调用）。六个资产 sha256 与官方 `SHA256SUMS` 一致后 `--record` 回填；14 个在用工具 `describe` 与 `list-tools` 与 0.73.0 逐字节一致；LICENSE 未变；适配层零改动。live 闭环通过。详见 [52 §9.5](../docs/design/52-computer-use.md) 与 PROGRESS 同名小节。
+- [x] 升版 0.76.2（2026-12-16）：npm latest 与 GitHub release 交叉确认 0.76.2（0.76.3 GitHub release 已出但 npm 未发布；0.76.4 只有 tag）。六个资产 sha256 与官方 `SHA256SUMS` 一致后 `--record` 回填；在用 14 个工具 input_schema 一致，仅描述 / 后台弹窗安全行为变化（`background_unavailable` 已映射、新增 `user_busy` 走未知码兜底）；LICENSE 未变；适配层零改动；live 闭环通过。详见 [52 §9.6](../docs/design/52-computer-use.md) 与 PROGRESS 同名小节。
 
 ## 0 一页结论
 

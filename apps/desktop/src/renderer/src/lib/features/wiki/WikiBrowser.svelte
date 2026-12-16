@@ -3,7 +3,8 @@
   import { BookOpen, ArrowLeft, History, Trash2, Folder, ChevronLeft } from '@lucide/svelte';
   import { errorText, t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
-  import { lazyMarkdown, MARKDOWN_CONTROLS } from '$lib/features/chats/markdown-lazy.svelte';
+  import { lazyMarkdown } from '$lib/features/chats/markdown-lazy.svelte';
+  import Markdown from '../chats/Markdown.svelte';
   import { wikiCrumbs, wikiStore, type WikiCrumb } from '$lib/stores/wiki.svelte';
   import { listWikiDir } from './wiki-browse';
   import WikiSourcesPanel from './WikiSourcesPanel.svelte';
@@ -604,15 +605,8 @@
           >
             {#if historyPageLoading}
               <p class="text-muted-foreground">…</p>
-            {:else if lazyMarkdown.component}
-              {@const Markdown = lazyMarkdown.component}
-              <Markdown
-                content={historyPage?.content ?? ''}
-                controls={MARKDOWN_CONTROLS}
-                plugins={lazyMarkdown.plugins}
-              />
             {:else}
-              <div class="whitespace-pre-wrap">{historyPage?.content ?? ''}</div>
+              <Markdown content={historyPage?.content ?? ''} />
             {/if}
           </div>
         {:else}
@@ -695,15 +689,8 @@
       >
         {#if pageLoading}
           <p class="text-muted-foreground">…</p>
-        {:else if lazyMarkdown.component}
-          {@const Markdown = lazyMarkdown.component}
-          <Markdown
-            content={page?.content ?? ''}
-            controls={MARKDOWN_CONTROLS}
-            plugins={lazyMarkdown.plugins}
-          />
         {:else}
-          <div class="whitespace-pre-wrap">{page?.content ?? ''}</div>
+          <Markdown content={page?.content ?? ''} />
         {/if}
       </div>
     </div>

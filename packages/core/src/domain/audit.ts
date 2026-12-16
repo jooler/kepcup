@@ -2,7 +2,7 @@ import { newId, type AuditEntry } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
 import type { Clock } from '../infra/clock.js';
 import type { RunIdentity } from '../agent/types.js';
-import { sqlJsonFlag } from './dialect.js';
+import { sqlJsonFlag, sqlJsonText } from './dialect.js';
 import { currentRemoteSource } from '../remote/audit.js';
 
 interface AuditRow {
@@ -98,8 +98,23 @@ export class AuditService {
   }
 
   /**
+   * Only the rows `egressTainted` owns are counted / listed / cleared: automatic decisions made
+   * by the unattended-mode setting (`detail.via === 'unattended'`), plus legacy rows written
+   * before permission-level `via` existed (no `via` member — only unattended could
+   * auto-approve outbound actions then). Rows auto-approved by the `auto` / `bypass`
+   * permission levels stay in `audit_log` as audit trail but never enter the Bot-detail summary;
+   * any other / unknown `via` value is excluded too (only an explicit `'unattended'` or a
+   * missing `via` member counts).
+   */
+  #unattendedEgressPredicate(): string {
+    const via = sqlJsonText(this.#db.dialect, 'detail_json', '$.via');
+    return `coalesce(${via}, 'unattended') = 'unattended'`;
+  }
+
+  /**
    * D73 P2: the `egress_tainted` audits of one Bot (unattended auto-approvals of outbound actions
-   * while tainted by connected-app data) — total count and the most recent entries.
+   * while tainted by connected-app data) — total count and the most recent entries. Counts and
+   * recent entries share one predicate (see `#unattendedEgressPredicate`).
    */
   async egressTainted(
     botId: string,
@@ -108,29 +123,34 @@ export class AuditService {
     // `total` counts what was let through; `refused` the unattended floor's refusals
     // (`approved: false`, e.g. a tainted command that touches the data directory).
     const approved = sqlJsonFlag(this.#db.dialect, 'detail_json', '$.approved');
+    const unattended = this.#unattendedEgressPredicate();
     const counts = (await this.#db
       .prepare(
         `select
            coalesce(sum(case when ${approved} = 0 then 0 else 1 end), 0) as total,
            coalesce(sum(case when ${approved} = 0 then 1 else 0 end), 0) as refused
-         from audit_log where bot_id = ? and action = 'egress_tainted'`,
+         from audit_log where bot_id = ? and action = 'egress_tainted' and ${unattended}`,
       )
       .get(botId)) as { total: number; refused: number };
     const rows = (await this.#db
       .prepare(
-        "select * from audit_log where bot_id = ? and action = 'egress_tainted' order by created_at desc limit ?",
+        `select * from audit_log where bot_id = ? and action = 'egress_tainted' and ${unattended} order by created_at desc limit ?`,
       )
       .all(botId, limit)) as AuditRow[];
     return { total: counts.total, refused: counts.refused, recent: rows.map(rowToEntry) };
   }
 
   /**
-   * 用户在 Bot 详情关闭「污点外发」汇总 = 删除该 Bot 的 `egress_tainted` 审计（唯一的
-   * 非追加写路径；这些行只被 `egressTainted` 汇总消费，删除即"标记已读"）。返回删除条数。
+   * 用户在 Bot 详情关闭「污点外发」汇总 = 删除该 Bot 计入汇总的 `egress_tainted` 审计行
+   * （与 `egressTainted` 同一口径：无人值守来源与无 `via` 的旧行；`auto` / `bypass` 行
+   * 保留用于审计。这是唯一的非追加写路径；删除即"标记已读"）。返回删除条数。
    */
   async clearEgressTainted(botId: string): Promise<number> {
+    const unattended = this.#unattendedEgressPredicate();
     const result = await this.#db
-      .prepare("delete from audit_log where bot_id = ? and action = 'egress_tainted'")
+      .prepare(
+        `delete from audit_log where bot_id = ? and action = 'egress_tainted' and ${unattended}`,
+      )
       .run(botId);
     return Number(result.changes);
   }

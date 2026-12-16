@@ -105,8 +105,8 @@ export function bindSshMethods(services: CoreServices): Record<string, RpcMethod
   const assertActiveBot = async (botId: string): Promise<void> => {
     const domain = services.domain;
     const bot = domain === null ? null : await domain.bots.get(botId);
-    if (bot === null) throw new AppError('NOT_FOUND', 'Bot 不存在');
-    if (bot.status !== 'active') throw new AppError('INVALID_INPUT', 'Bot 已删除');
+    if (bot === null) throw new AppError('NOT_FOUND', '员工不存在');
+    if (bot.status !== 'active') throw new AppError('INVALID_INPUT', '员工已删除');
   };
 
   return {

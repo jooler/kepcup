@@ -72,10 +72,10 @@ export function buildDelegationTools(input: {
   }> = {
     name: 'delegate_to_bot',
     description:
-      '把一件事转交给通讯录里更合适的另一个 Bot（用 list_bots 查 bot_id）：你们会在一个专属的委托对话里直接沟通（用户可点开查看往来），它用它自己的能力处理；用户留在当前对话。' +
+      '把一件事转交给通讯录里更合适的另一个员工（用 list_bots 查 bot_id）：你们会在一个专属的委托对话里直接沟通（用户可点开查看往来），它用它自己的能力处理；用户留在当前对话。' +
       'intent 说明你要什么：request（默认）——请它办事并要结果，它的回复、或它为此派出的任务（异步执行）完成后的结果，会以内部通知告诉你，由你转述给用户；question——向它提问，它的答复（或它为此派出的任务（异步执行）的结果）以内部通知告诉你，由你转述给用户；fyi——只是告知，不需要回复，送达即结束，不会有结果贴回。' +
       '需要对方动手、跑命令、查数据才有的结果一律用 request（哪怕表述成问题）；question 只用于对方看一眼就能直接回答的咨询。' +
-      '适合：事情明显属于另一个 Bot 的专长、用户希望留在当前对话看结果，或需要让它知道某件事。不适合：项目组里（直接 @ 成员）、你自己能做的事（用 start_task 派任务）。' +
+      '适合：事情明显属于另一个员工的专长、用户希望留在当前对话看结果，或需要让它知道某件事。不适合：项目组里（直接 @ 成员）、你自己能做的事（用 start_task 派任务）。' +
       '在回复里写「我已经告诉 B 了」不会发给 B；要发给 B 必须调用 delegate_to_bot。' +
       '委派不会改变谁负责什么：要把邮箱、连接应用、定时任务等长期交给对方负责，是移交（管家用 propose_handover），不是委派。' +
       `task 要写成可以直接交给对方的完整内容（背景、要什么结果、约束），≤ ${DELEGATION_TASK_MAX_CHARS} 字。` +
@@ -83,7 +83,7 @@ export function buildDelegationTools(input: {
       '收到结果通知后向用户转述时，只给最终结论与关键信息（一两句 + 必要的证据），不要叙述你们之间的委派往来、中间轮次、对方派了什么任务，也不要出现 delegation_id / run id 这类内部编号。',
     parameters: Type.Object(
       {
-        bot_id: Type.String({ description: '接手的 Bot 的 id（list_bots 查到的 bot_…）' }),
+        bot_id: Type.String({ description: '接手的员工的 id（list_bots 查到的 bot_…）' }),
         task: Type.String({ description: '交给对方的完整请求 / 问题 / 告知内容' }),
         intent: Type.Optional(
           Type.Union([Type.Literal('request'), Type.Literal('question'), Type.Literal('fyi')], {
@@ -117,16 +117,16 @@ export function buildDelegationTools(input: {
   const relayToBot: ToolDefinition<{ bot_id: string; message: string }> = {
     name: 'relay_to_bot',
     description:
-      '代用户把一条消息直接发给通讯录里另一个 Bot（用 list_bots 查 bot_id）：消息出现在它的私聊里，外观和用户自己发的一样（底部标「由你代发」，用户看到的是你的名字），它按正常用户指令处理；结果留在它的对话里，**不会回传给你**，用户自己去看。' +
+      '代用户把一条消息直接发给通讯录里另一个员工（用 list_bots 查 bot_id）：消息出现在它的私聊里，外观和用户自己发的一样（底部标「由你代发」，用户看到的是你的名字），它按正常用户指令处理；结果留在它的对话里，**不会回传给你**，用户自己去看。' +
       '适合：用户明确让你转告 / 让 B 去办，后续要在 B 的对话里继续；或要交代的内容本就是你与用户对话里的上下文，由你写清楚比用户自己重述更省事。' +
       '判断边界——执行结果要回到当前对话、成为后续对话的依据 → 用 delegate_to_bot；只是让 B 办、用户自己看结果 → 用 relay_to_bot。前提：用户明确要求你转告，或内容明确属于对方职责；不要自作主张替用户给别人派活。' +
       'message 写成可直接交给 B 的完整内容（背景、要做什么、约束），≤ ' +
       DELEGATION_TASK_MAX_CHARS +
-      ' 字。当前对话是项目组时直接用 @，不能代发。同一条消息这一轮对同一 Bot 最多 3 条、相同内容不会重复发送。' +
+      ' 字。当前对话是项目组时直接用 @，不能代发。同一条消息这一轮对同一员工最多 3 条、相同内容不会重复发送。' +
       '调用成功后不要再重复内容，最终回复一句「已代您转发给 B，请您在 B 的对话中继续处理」即可；不要等待、不要轮询。',
     parameters: Type.Object(
       {
-        bot_id: Type.String({ description: '收件 Bot 的 id（list_bots 查到的 bot_…）' }),
+        bot_id: Type.String({ description: '收件员工的 id（list_bots 查到的 bot_…）' }),
         message: Type.String({ description: '要代发的完整内容（背景 + 要做什么 + 约束）' }),
       },
       { additionalProperties: false },
@@ -186,7 +186,7 @@ export function buildDelegationTools(input: {
             description: 'active=进行中；done=已结束；all=全部（默认）',
           }),
         ),
-        bot_id: Type.Optional(Type.String({ description: '只看与这个 Bot 之间的委派（可选）' })),
+        bot_id: Type.Optional(Type.String({ description: '只看与这个员工之间的委派（可选）' })),
       },
       { additionalProperties: false },
     ),

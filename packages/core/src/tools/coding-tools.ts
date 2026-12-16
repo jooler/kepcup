@@ -699,13 +699,13 @@ export function buildCodingTools(
             }
             if (botHomeInvalid.length > 0) {
               notes.push(
-                `[提示] 以下路径属于 Bot 文件夹，但路径校验失败（可能被替换为符号链接）：${botHomeInvalid.join('、')}。` +
+                `[提示] 以下路径属于员工文件夹，但路径校验失败（可能被替换为符号链接）：${botHomeInvalid.join('、')}。` +
                   '不要重试；请把路径问题告知用户。',
               );
             }
             if (botHomeReadOnly.length > 0) {
               notes.push(
-                `[提示] 以下路径在 Bot 文件夹内，只有 cwd:'home' 的写任务可以修改：${botHomeReadOnly.join('、')}。` +
+                `[提示] 以下路径在员工文件夹内，只有 cwd:'home' 的写任务可以修改：${botHomeReadOnly.join('、')}。` +
                   "request_access 不能解除：要写请另派一个 cwd:'home' 的任务。",
               );
             }

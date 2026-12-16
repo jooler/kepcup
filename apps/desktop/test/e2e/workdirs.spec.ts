@@ -5,6 +5,7 @@ import path from 'node:path';
 import { expect, test, type ElectronApplication, type Page, _electron } from '@playwright/test';
 import { isTaskRequest, startMockLlm, step, viaTask, type MockLlmServer } from '@kepcup/testkit';
 import { createBotAndOpenChat } from './helpers/create-bot';
+import { openBotConfigMenu } from './helpers/bot-config-menu';
 import { rmHomeTolerant } from './helpers/home-cleanup';
 
 interface LaunchedApp {
@@ -95,9 +96,8 @@ async function openWorkdirSelector(page: Page): Promise<void> {
   if (!(await page.locator('[data-testid="right-panel"]').isVisible())) {
     await page.locator('[data-testid="right-panel-toggle"]').click();
   }
-  // 统一二级菜单：已在某个详情里先点返回回菜单（幂等，可重复调用）。
-  const back = page.locator('[data-testid="bot-detail-back"]');
-  if (await back.isVisible()) await back.click();
+  // 先切到配置 tab 并回到菜单首页（工作目录是高频项，在配置页顶部）。
+  await openBotConfigMenu(page);
   await page.locator('[data-testid="bot-config-row-workdir"]').click();
 }
 

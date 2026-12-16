@@ -33,57 +33,61 @@ async function freshCore(): Promise<{
 }
 
 describe('diagnostics.get (P13 任务 6)', () => {
-  it.skipIf(process.platform === 'win32')('aggregates core status, databases with migration versions, keystore, sandbox, disk and logs rows', async () => {
-    const { home, rpc } = await freshCore();
-    // system 工具链行来自启动时的 fire-and-forget recheck（start.ts 里
-    // `void environment.recheck()`）：满载下 git 探测慢于本调用，这里等它
-    // 就绪再取快照，避免断言与后台探测竞速。
-    const diag = await waitFor(
-      async () => {
-        const snapshot = (await rpc.call('diagnostics.get')) as DiagnosticsOutput;
-        return snapshot.toolchain.some((row) => row.id === 'system:git') ? snapshot : null;
-      },
-      { label: 'system:git toolchain row', timeoutMs: 60_000 },
-    );
+  it.skipIf(process.platform === 'win32')(
+    'aggregates core status, databases with migration versions, keystore, sandbox, disk and logs rows',
+    async () => {
+      const { home, rpc } = await freshCore();
+      // system 工具链行来自启动时的 fire-and-forget recheck（start.ts 里
+      // `void environment.recheck()`）：满载下 git 探测慢于本调用，这里等它
+      // 就绪再取快照，避免断言与后台探测竞速。
+      const diag = await waitFor(
+        async () => {
+          const snapshot = (await rpc.call('diagnostics.get')) as DiagnosticsOutput;
+          return snapshot.toolchain.some((row) => row.id === 'system:git') ? snapshot : null;
+        },
+        { label: 'system:git toolchain row', timeoutMs: 60_000 },
+      );
 
-    expect(diag.core.status).toBe('ready');
-    expect(diag.core.platform).toBe(process.platform);
-    expect(diag.core.uptimeSec).toBeGreaterThanOrEqual(0);
-    // paths.home 是 canonicalPath（/var → /private/var 符号链接已解析）。
-    expect(diag.dataDir).toBe(realpathSync(home));
+      expect(diag.core.status).toBe('ready');
+      expect(diag.core.platform).toBe(process.platform);
+      expect(diag.core.uptimeSec).toBeGreaterThanOrEqual(0);
+      // paths.home 是 canonicalPath（/var → /private/var 符号链接已解析）。
+      expect(diag.dataDir).toBe(realpathSync(home));
 
-    // 数据目录与日志目录的磁盘占用（就绪后日志已建立）；默认预算下无截断
-    // 标记（BR-P13-006：标记只在超预算时出现）。
-    expect(diag.dataDirBytes).toBeGreaterThan(0);
-    expect(diag.dataDirTruncated).toBeFalsy();
-    expect(diag.logsTruncated).toBeFalsy();
-    expect(diag.logsDir).toBe(path.join(realpathSync(home), 'logs'));
+      // 数据目录与日志目录的磁盘占用（就绪后日志已建立）；默认预算下无截断
+      // 标记（BR-P13-006：标记只在超预算时出现）。
+      expect(diag.dataDirBytes).toBeGreaterThan(0);
+      expect(diag.dataDirTruncated).toBeFalsy();
+      expect(diag.logsTruncated).toBeFalsy();
+      expect(diag.logsDir).toBe(path.join(realpathSync(home), 'logs'));
 
-    // 数据库行：main/runs 打开且迁移到当前目标版本；per-bot memory 库行存在。
-    const main = diag.databases.find((row) => row.name === 'main.db');
-    const runs = diag.databases.find((row) => row.name === 'runs.db');
-    expect(main?.open).toBe(true);
-    expect(runs?.open).toBe(true);
-    expect(main?.version).toBe(main?.targetVersion);
-    expect(runs?.version).toBe(runs?.targetVersion);
-    expect((main?.version ?? 0) >= 11).toBe(true);
-    const memoryRow = diag.databases.find((row) => row.name.startsWith('memory.db'));
-    // 惰性打开（P07）：启动后连接池为空，磁盘上也没有任何 per-bot 库。
-    expect(memoryRow?.open).toBe(false);
-    expect(memoryRow?.detail).toContain('尚无 Bot 记忆库');
+      // 数据库行：main/runs 打开且迁移到当前目标版本；per-bot memory 库行存在。
+      const main = diag.databases.find((row) => row.name === 'main.db');
+      const runs = diag.databases.find((row) => row.name === 'runs.db');
+      expect(main?.open).toBe(true);
+      expect(runs?.open).toBe(true);
+      expect(main?.version).toBe(main?.targetVersion);
+      expect(runs?.version).toBe(runs?.targetVersion);
+      expect((main?.version ?? 0) >= 11).toBe(true);
+      const memoryRow = diag.databases.find((row) => row.name.startsWith('memory.db'));
+      // 惰性打开（P07）：启动后连接池为空，磁盘上也没有任何 per-bot 库。
+      expect(memoryRow?.open).toBe(false);
+      expect(memoryRow?.detail).toContain('尚无员工记忆库');
 
-    // 钥匙串：测试注入 memory keystore，主密钥已建立 → ok。
-    expect(diag.keystore.kind).toBe('memory');
-    expect(diag.keystore.ok).toBe(true);
+      // 钥匙串：测试注入 memory keystore，主密钥已建立 → ok。
+      expect(diag.keystore.kind).toBe('memory');
+      expect(diag.keystore.ok).toBe(true);
 
-    // 沙箱行（srt 后端；enhanced 本机未装 → available false 或 null 均合法）。
-    expect(diag.sandbox.backend).toBe('srt');
-    expect(typeof diag.sandbox.available).toBe('boolean');
+      // 沙箱行（srt 后端；enhanced 本机未装 → available false 或 null 均合法）。
+      expect(diag.sandbox.backend).toBe('srt');
+      expect(typeof diag.sandbox.available).toBe('boolean');
 
-    // 工具链行（P06 doctor 数据源：system 探测 + 安装记录）。
-    expect(Array.isArray(diag.toolchain)).toBe(true);
-    expect(diag.toolchain.some((row) => row.id === 'system:git')).toBe(true);
-  }, 60_000);
+      // 工具链行（P06 doctor 数据源：system 探测 + 安装记录）。
+      expect(Array.isArray(diag.toolchain)).toBe(true);
+      expect(diag.toolchain.some((row) => row.id === 'system:git')).toBe(true);
+    },
+    60_000,
+  );
 
   it('reports the per-bot memory store state without opening stores (P07 lazy-open intact)', async () => {
     const { rpc } = await freshCore();

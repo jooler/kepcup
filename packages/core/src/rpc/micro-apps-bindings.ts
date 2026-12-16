@@ -368,7 +368,7 @@ export function bindMicroAppsMethods(services: CoreServices): {
           const owned = (await widget.listForBot(input.botId)).some(
             (item) => item.widgetId === input.widgetId,
           );
-          if (!owned) throw new AppError('FORBIDDEN', '这个微应用不属于该 Bot');
+          if (!owned) throw new AppError('FORBIDDEN', '这个微应用不属于该员工');
           await store().contextClear(input.widgetId);
           return { ok: true as const };
         },
@@ -480,7 +480,7 @@ async function rollbackMicroApp(
 ): Promise<{ ok: boolean; message?: string }> {
   const widget = servicesRef.widgets!;
   const owned = (await widget.listForBot(botId)).some((item) => item.widgetId === widgetId);
-  if (!owned) return { ok: false, message: '这个微应用不属于该 Bot' };
+  if (!owned) return { ok: false, message: '这个微应用不属于该员工' };
   const db = servicesRef.mainDb!;
   const row = (await db
     .prepare('select version from widget_versions where widget_id = ? and version = ?')

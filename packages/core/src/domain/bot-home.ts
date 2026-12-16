@@ -30,7 +30,7 @@ import type { RunsService } from './runs.js';
 export const BOT_HOME_MODE = 0o700;
 
 /** The refusal text of every unsafe path shape (`BOT_HOME_INVALID`). */
-export const BOT_HOME_INVALID_REASON = 'Bot 文件夹路径不安全，拒绝操作';
+export const BOT_HOME_INVALID_REASON = '员工文件夹路径不安全，拒绝操作';
 
 /** D154 §3.5: clear is refused while a home task is still running. */
 export const BOT_HOME_BUSY_REASON = '有任务正在使用这个文件夹，先停止后再清空';
@@ -172,7 +172,7 @@ export class BotHomeService {
     } catch (error) {
       if (error instanceof AppError) throw error;
       const message = error instanceof Error ? error.message : String(error);
-      throw new AppError('INTERNAL', `创建 Bot 文件夹失败：${message}`);
+      throw new AppError('INTERNAL', `创建员工文件夹失败：${message}`);
     }
     // The parent chain was checked before the create; this re-run is the
     // TOCTOU backstop: a component swapped for a symlink after that check
@@ -378,7 +378,7 @@ export class BotHomeService {
     } catch (error) {
       if (error instanceof AppError) throw error;
       const message = error instanceof Error ? error.message : String(error);
-      throw new AppError('INTERNAL', `清空 Bot 文件夹失败：${message}`);
+      throw new AppError('INTERNAL', `清空员工文件夹失败：${message}`);
     }
     await this.#recordCleared(botId, summary.files, summary.bytes);
     return { ok: true, bytes: summary.bytes, files: summary.files };

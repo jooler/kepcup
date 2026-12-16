@@ -108,7 +108,7 @@ export class ButlerHost implements ButlerToolFacade {
     }
     const butler = await this.#deps.bots.get(botId);
     if (butler?.systemRole !== 'butler') {
-      return { ok: false, message: '只有管家可以提议组队 / 建 Bot / 建项目组' };
+      return { ok: false, message: '只有管家可以提议组队 / 建员工 / 建项目组' };
     }
     // D88: a pending handover card blocks a proposal too (one pending proposal per chat).
     if (
@@ -145,7 +145,7 @@ export class ButlerHost implements ButlerToolFacade {
       if (butlerMembers.length > 0) {
         return {
           ok: false,
-          message: `管家不能加入项目组：${butlerMembers.join('、')} 是管家，负责人与成员都从领域 Bot 里选`,
+          message: `管家不能加入项目组：${butlerMembers.join('、')} 是管家，负责人与成员都从领域员工里选`,
         };
       }
       if (!payload.memberBotIds.includes(payload.leadBotId)) {
@@ -205,7 +205,7 @@ export class ButlerHost implements ButlerToolFacade {
       if (target === null || target.status !== 'active' || target.id === botId) {
         return {
           ok: false,
-          message: `Bot ${route.botId ?? ''} 不存在或不可用（先用 list_bots 查看通讯录）`,
+          message: `员工 ${route.botId ?? ''} 不存在或不可用（先用 list_bots 查看通讯录）`,
         };
       }
       if (target.systemRole === 'butler') return { ok: false, message: '不能把事情路由回管家自己' };
@@ -403,14 +403,14 @@ export class ButlerHost implements ButlerToolFacade {
       '提议处理结果（宿主系统注入，不是用户消息）：用户确认了提议。',
       created.length > 0
         ? `已创建：${created.map((bot) => `${bot.name}（${bot.id}）`).join('、')}。`
-        : '没有创建任何 Bot。',
+        : '没有创建任何员工。',
       ...(failed.length > 0 ? [`创建失败：${failed.join('、')}。`] : []),
       ...(routineLines.length > 0 ? [`已设置例行事项：${routineLines.join('；')}。`] : []),
       ...(routineFailures.length > 0
-        ? [`例行事项设置失败：${routineFailures.join('、')}（Bot 已建好，用户可以之后再让它设）。`]
+        ? [`例行事项设置失败：${routineFailures.join('、')}（员工已建好，用户可以之后再让它设）。`]
         : []),
       ...modelNotes.map((note) => `注意：${note}。`),
-      '请用一两句话告诉用户结果和接下来怎么用（例如直接去找对应的 Bot 聊，需要多角色协作时可以建项目组；设了例行事项的顺带说一句它会到点主动找用户）；不要再把完整清单复述一遍。',
+      '请用一两句话告诉用户结果和接下来怎么用（例如直接去找对应的员工聊，需要多角色协作时可以建项目组；设了例行事项的顺带说一句它会到点主动找用户）；不要再把完整清单复述一遍。',
     ];
   }
 
