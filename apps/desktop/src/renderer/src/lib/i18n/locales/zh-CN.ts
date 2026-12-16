@@ -762,8 +762,8 @@ export const zhCN = {
   'rightPanel.tabSkills': 'Skills',
   'rightPanel.tabWidgets': '组件',
   'rightPanel.tabWiki': 'Wiki',
-  // --- D116 tab（docs/design/56 §2）+ 便签：详情 / 组件 / 任务 / 便签 ----------
-  'rightPanel.tabDetail': '详情',
+  // --- D116 tab（docs/design/56 §2）：组件 / 任务 / Git / 便签 / 配置 ----------
+  'rightPanel.tabDetail': '配置',
   'rightPanel.tabTasks': '任务',
   'rightPanel.tabGit': 'Git',
   'rightPanel.tabNotes': '便签',
@@ -914,6 +914,7 @@ export const zhCN = {
   'rightPanel.configRowInkcop': 'InkCop 智能体',
   'rightPanel.configRowNetwork': '网络访问',
   'rightPanel.configRowBrowser': '浏览器资料',
+  'rightPanel.configDetails': '详情',
   'rightPanel.configNotSet': '未设置',
   'rightPanel.configFollowDefault': '使用默认设置',
   'rightPanel.configNetworkOpen': '开放',

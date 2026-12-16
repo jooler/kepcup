@@ -801,8 +801,8 @@ export const enUS = {
   'rightPanel.tabSkills': 'Skills',
   'rightPanel.tabWidgets': 'Widgets',
   'rightPanel.tabWiki': 'Wiki',
-  // --- D116 tabs (docs/design/56 §2) + notes: detail / widgets / tasks / notes ----
-  'rightPanel.tabDetail': 'Details',
+  // --- D116 tabs (docs/design/56 §2): widgets / tasks / git / notes / configuration ---
+  'rightPanel.tabDetail': 'Configuration',
   'rightPanel.tabTasks': 'Tasks',
   'rightPanel.tabGit': 'Git',
   'rightPanel.tabNotes': 'Notes',
@@ -958,6 +958,7 @@ export const enUS = {
   'rightPanel.configRowInkcop': 'InkCop agents',
   'rightPanel.configRowNetwork': 'Network access',
   'rightPanel.configRowBrowser': 'Browser profile',
+  'rightPanel.configDetails': 'Details',
   'rightPanel.configNotSet': 'Not set',
   'rightPanel.configFollowDefault': 'Uses default settings',
   'rightPanel.configNetworkOpen': 'Open',

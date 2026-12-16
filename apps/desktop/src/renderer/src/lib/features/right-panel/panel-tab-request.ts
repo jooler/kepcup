@@ -8,7 +8,7 @@
  * 写回该对话的记录，请求若先被消费就会被覆盖回详情——所以只有当前对话已经是
  * 目标对话时才消费。
  */
-import type { PanelTab } from './panel-tab-persist';
+import { defaultPanelTab, type PanelTab } from './panel-tab-persist';
 
 /** 详情 tab 的下钻目标（与 RightPanel 的 PanelDetail 子集一致）。 */
 export type PanelTabRequestDetail = 'skills' | 'schedules' | 'triggers';
@@ -43,10 +43,10 @@ export function resolvePanelTabRequest(input: PanelTabRequestInput): PanelTabReq
     return { kind: 'wait' };
   }
   if (requested === 'notes') {
-    // 便签只在私聊可用；不适用时归位详情，下钻状态保持原样（与改造前一致）。
+    // 便签只在私聊可用；不适用时回退第一个可用 tab（任务），下钻状态保持原样。
     return {
       kind: 'apply',
-      tab: conversationType === 'direct' ? 'notes' : 'detail',
+      tab: conversationType === 'direct' ? 'notes' : defaultPanelTab(conversationType),
       detail: undefined,
     };
   }

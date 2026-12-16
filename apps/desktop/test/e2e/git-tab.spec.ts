@@ -112,11 +112,11 @@ test('git tab lists changes, commits, shows graph and opens diffs', async () => 
     const gitTab = page.locator('[data-testid="right-panel-tab-git"]');
     await expect(gitTab).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('[data-testid="right-panel-tabs"] button')).toHaveText([
-      '详情',
-      '组件',
       '任务',
+      '组件',
       'Git',
       '便签',
+      '配置',
     ]);
     await gitTab.click();
     await expect(gitTab).toHaveAttribute('aria-selected', 'true');

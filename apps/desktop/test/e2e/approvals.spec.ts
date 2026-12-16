@@ -5,6 +5,7 @@ import path from 'node:path';
 import { expect, test, type ElectronApplication, type Page, _electron } from '@playwright/test';
 import { startMockLlm, step, viaTask, type MockLlmServer } from '@kepcup/testkit';
 import { createBotAndOpenChat } from './helpers/create-bot';
+import { openBotConfigDetails } from './helpers/bot-config-menu';
 import { rmHomeTolerant } from './helpers/home-cleanup';
 
 /**
@@ -140,10 +141,8 @@ test('access approval card appears above the composer and leaves the transcript'
     if (!(await page.locator('[data-testid="right-panel"]').isVisible())) {
       await page.locator('[data-testid="right-panel-toggle"]').click();
     }
-    // 授权详情在统一二级菜单的「有效授权」行里（已在详情则先返回菜单）。
-    // 统一二级菜单：已在某个详情里先点返回回菜单（幂等，可重复调用）。
-    const back = page.locator('[data-testid="bot-detail-back"]');
-    if (await back.isVisible()) await back.click();
+    // 授权详情在「配置」首页的「详情」二级页面里：先进入详情页再点「有效授权」行。
+    await openBotConfigDetails(page);
     await page.locator('[data-testid="bot-menu-row-access"]').click();
     const grantItem = page.locator('[data-testid^="grant-item-"]');
     await expect(grantItem).toBeVisible({ timeout: 15_000 });

@@ -16,6 +16,7 @@ import {
   type MockLlmStep,
 } from '@kepcup/testkit';
 import { createBotAndOpenChat } from './helpers/create-bot';
+import { openBotConfigMenu } from './helpers/bot-config-menu';
 
 /**
  * 外部智能体（D72，todo/acp-external-agents.md §9.1 e2e）：testkit 的剧本化假
@@ -146,10 +147,9 @@ async function openProfileTab(page: Page): Promise<void> {
   if (!(await page.locator('[data-testid="right-panel"]').isVisible())) {
     await page.locator('[data-testid="right-panel-toggle"]').click();
   }
-  // 统一二级菜单：已在某个详情里先点返回回菜单。
-  const back = page.locator('[data-testid="bot-detail-back"]');
-  if (await back.isVisible()) await back.click();
-  // 任务执行引擎下拉在菜单的「模型与智能体」行里：点行下钻。
+  // 统一二级菜单：先切到配置 tab 并回到菜单首页。
+  await openBotConfigMenu(page);
+  // 任务执行引擎下拉在菜单的「模型与智能体」行里（高频项，直接在配置页）：点行下钻。
   await page.locator('[data-testid="bot-config-row-model"]').click();
   await expect(
     page.locator('[data-testid="bot-detail-model"] [data-testid="bot-task-engine-select"]'),

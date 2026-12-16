@@ -78,6 +78,7 @@
   import { deepEqual, isEngineOnlyChange, reconcileBotDraft } from './bot-draft';
   import { nextFrame, revealSettingsAnchor } from '$lib/features/settings/anchor-scroll';
   import {
+    defaultPanelTab,
     panelTabAvailable,
     restorePanelTab,
     savePanelTab,
@@ -125,9 +126,8 @@
 
   let draft = $state<BotProfile | null>(null);
   /**
-   * D116 三 tab（docs/design/56 §2）+ 便签：头部资料卡下切换 详情（默认，
-   * 原二级菜单）/ 组件（卡片直运行）/ 任务（每 Bot 任务列表）/ Git（工作目录是
-   * git 仓库时）/ 便签（仅私聊）。
+   * D116 多 tab + 便签：头部资料卡下切换 任务（默认，第一位）/ 组件 / Git（工作
+   * 目录是 git 仓库时）/ 便签（仅私聊）/ 配置（原详情二级菜单，末位）。
    * tab 条手写（不用 components/ui/tabs——bits-ui 输出 data-state 而样式变体
    * 在 data-active 上）。
    *
@@ -139,7 +139,7 @@
   /**
    * Git tab 是否可用：工作目录绑定存在且是 git 仓库时动态加入 tabs（见下方
    * probe）。探测未完成 / 非仓库都不显示；探测到非仓库后若当前停在 git 则
-   * 退回详情。
+   * 退回第一个可用 tab（任务）。
    */
   let gitRepoAvailable = $state(false);
   let gitRepoChecked = $state(false);
@@ -189,7 +189,7 @@
       window.removeEventListener('focus', onFocus);
     };
   });
-  /** 该对话上次停留的 tab；没有记录、已不适用或为已移除的旧 tab 时为详情。 */
+  /** 该对话上次停留的 tab；没有记录、已不适用或为已移除的旧 tab 时取第一个可用 tab。 */
   function storedTab(id: string | null, type: string | null): PanelTab {
     return restorePanelTab(globalThis.localStorage ?? null, id, type);
   }
@@ -200,13 +200,14 @@
   /** 当前 tab 属于哪个对话；切对话时据此加载新对话的记录。 */
   let tabConversationId = $state<string | null>(untrack(() => conversationId));
   /**
-   * 详情 tab 的统一下钻状态：null = 菜单首页；否则为下钻的详情——配置条目
-   * （BotProfileForm section 模式）或原各 tab 的内容。深链锚点按
-   * BOT_CONFIG_ANCHOR_SECTIONS 直达对应配置条目。组件 tab 无下钻（2026-11-06
-   * 精简：metadata 上卡、菜单只留删除）。
+   * 配置 tab（原「详情」，内部 id 仍为 detail）的统一下钻状态：null = 菜单首页；
+   * 否则为下钻的详情——配置条目（BotProfileForm section 模式）或原各 tab 的内容。
+   * 深链锚点按 BOT_CONFIG_ANCHOR_SECTIONS 直达对应配置条目。组件 tab 无下钻
+   * （2026-11-06 精简：metadata 上卡、菜单只留删除）。
    */
   type PanelDetail =
     | { kind: 'profile'; section: BotConfigSection }
+    | { kind: 'details' }
     | { kind: 'memory' }
     | { kind: 'skills' }
     | { kind: 'wiki' }
@@ -216,17 +217,18 @@
     | { kind: 'watches' };
   let detail = $state<PanelDetail | null>(null);
   let workdirSelector = $state<WorkdirSelector | null>(null);
-  /** tab 条的固定顺序（详情 / 组件 / 任务 / Git / 便签）与图标。 */
+  /** tab 条的固定顺序（任务 / 组件 / Git / 便签 / 配置）与图标。 */
   const PANEL_TABS: Array<{ id: PanelTab; icon: typeof Info }> = [
-    { id: 'detail', icon: Info },
-    { id: 'widgets', icon: Blocks },
     { id: 'tasks', icon: ListTodo },
+    { id: 'widgets', icon: Blocks },
     { id: 'git', icon: GitBranch },
     { id: 'notes', icon: StickyNote },
+    { id: 'detail', icon: Info },
   ];
 
   /** 详情标题的文案键（返回头 + 深链共用）。 */
   const DETAIL_TITLE_KEYS: Record<Exclude<PanelDetail['kind'], 'profile'>, MessageKey> = {
+    details: 'rightPanel.configDetails',
     memory: 'rightPanel.tabMemory',
     skills: 'rightPanel.tabSkills',
     wiki: 'rightPanel.tabWiki',
@@ -257,19 +259,21 @@
     ),
   );
 
-  // 切到不支持便签的对话时，正在看的便签 tab 退回详情。
+  // 切到不支持便签的对话时，正在看的便签 tab 退回第一个可用 tab。
   $effect(() => {
-    if (tab === 'notes' && conversation?.type !== 'direct') tab = 'detail';
+    if (tab === 'notes' && conversation?.type !== 'direct')
+      tab = defaultPanelTab(conversation?.type ?? null);
   });
 
-  // 工作目录不是 git 仓库（或探测失败 / 绑定被移除）时，正在看的 git tab 退回详情。
+  // 工作目录不是 git 仓库（或探测失败 / 绑定被移除）时，正在看的 git tab 退回第一个可用 tab。
   $effect(() => {
-    if (tab === 'git' && gitRepoChecked && !gitRepoAvailable) tab = 'detail';
+    if (tab === 'git' && gitRepoChecked && !gitRepoAvailable)
+      tab = defaultPanelTab(conversation?.type ?? null);
   });
 
   // 每个对话记住自己上次打开的 tab：切对话先按新对话的记录恢复（应用重启 /
   // 面板重挂载由上面的初始化 + 本 effect 覆盖），随后 tab 的任何变化都写回
-  // 当前对话。便签的适用性由 storedTab 兜底（非法类型退回详情）。
+  // 当前对话。便签的适用性由 storedTab 兜底（非法类型退回默认 tab）。
   $effect(() => {
     const id = conversationId;
     const type = conversation?.type ?? null;
@@ -286,7 +290,7 @@
 
   // D80（回执卡 / 提议卡的「全部定时任务」）、设置卡深链（'profile' / 'skills'）
   // 与左栏任务徽标（'tasks'）：一律由 resolvePanelTabRequest 解释。「notes」来自
-  // 消息侧的「追加到便签」——直接切到便签 tab（仅私聊；不适用的对话仍归位详情）。
+  // 消息侧的「追加到便签」——直接切到便签 tab（仅私聊；不适用的对话回退第一个可用 tab）。
   //
   // 跨对话请求（任务徽标）带目标对话 id：当前对话还没切到它时先不消费（返回
   // wait 留在 store 里），切到后本 effect 因依赖 conversationId 再跑一次。消费时
@@ -305,8 +309,34 @@
     tabConversationId = conversationId;
     tab = outcome.tab;
     if (outcome.detail !== undefined) {
+      detailReturnToDetails = false;
       detail = outcome.detail === null ? null : { kind: outcome.detail };
     }
+  });
+
+  /** 从「详情」二级页面下钻的具体详情返回时回到二级页面（而非配置首页）。 */
+  let detailReturnToDetails = $state(false);
+
+  function openDetail(target: PanelDetail): void {
+    detailReturnToDetails = detail?.kind === 'details';
+    detail = target;
+  }
+
+  /** 具体详情的返回：回到来源页（从「详情」页下钻的回「详情」页，否则回配置首页）。 */
+  function backFromDetail(): void {
+    detail = detailReturnToDetails ? { kind: 'details' } : null;
+    detailReturnToDetails = false;
+  }
+
+  /**
+   * 实际渲染的 tab：探测中 / 不可用的 git、非私聊的 notes 在 effect 复位前先按
+   * 第一个可用 tab（任务）渲染，避免闪到配置页或空白。
+   */
+  const viewTab = $derived.by<PanelTab>(() => {
+    const fallback = defaultPanelTab(conversation?.type ?? null);
+    if (tab === 'git' && !(gitRepoAvailable && conversation !== null)) return fallback;
+    if (tab === 'notes' && conversation?.type !== 'direct') return fallback;
+    return tab;
   });
 
   /**
@@ -345,6 +375,7 @@
     if (anchor === null) return;
     const section = BOT_CONFIG_ANCHOR_SECTIONS[anchor];
     tab = 'detail';
+    detailReturnToDetails = false;
     detail = section !== undefined ? { kind: 'profile', section } : null;
     void revealSettingsAnchor({
       anchor,
@@ -514,7 +545,10 @@
       if (result.action === 'replace') {
         // 换 Bot 时下钻详情回到菜单首页；tab 归对话记忆，由上面的对话切换
         // effect 按新对话恢复。
-        if (draftBotId !== bot.id) detail = null;
+        if (draftBotId !== bot.id) {
+          detail = null;
+          detailReturnToDetails = false;
+        }
         draft = structuredClone(result.draft);
         savedProfile = bot.profile;
         draftBotId = bot.id;
@@ -524,7 +558,8 @@
       savedProfile = null;
       draftBotId = null;
       detail = null;
-      tab = 'detail';
+      detailReturnToDetails = false;
+      tab = defaultPanelTab(conversation?.type ?? null);
     }
   });
 
@@ -789,7 +824,7 @@
   </header>
 
   {#if conversation?.type === 'dm'}
-    <!-- 真人 dm：右栏是联系人资料 / 私有备注（2026-11）。没有 Bot 的详情 tab，
+    <!-- 真人 dm：右栏是联系人资料 / 私有备注（2026-11）。没有 Bot 详情的 tab，
          内容按对话重建，切到另一个人时编辑态不残留。 -->
     {#key `${chat.currentSource}::${conversation.id}`}
       <MemberContactPanel source={chat.currentSource} {conversation} />
@@ -908,7 +943,7 @@
         <AvatarPicker bind:open={pickerOpen} {bot} updateProfile={persistProfile} />
       </div>
 
-      <!-- 详情 / 组件 / 任务（D116）+ 便签（仅私聊）+ Git。横向居中 +
+      <!-- 任务 / 组件（D116）+ Git + 便签（仅私聊）+ 配置。横向居中 +
            图标；手写 pill 条（components/ui/tabs 的 bits-ui data-state 与样式变体
            不匹配，见 ProjectTabs 注释）。外层横向滚动：右栏可窄到 20%，tab
            放不下时不换行、不裁掉首尾（内层 w-max + mx-auto 让放得下时仍居中）。 -->
@@ -919,7 +954,7 @@
           data-testid="right-panel-tabs"
         >
           {#each panelTabs as entry (entry.id)}
-            {@const tabActive = tab === entry.id}
+            {@const tabActive = viewTab === entry.id}
             {@const TabIcon = entry.icon}
             <button
               type="button"
@@ -954,12 +989,12 @@
         </div>
       </div>
 
-      {#if tab === 'tasks'}
-        <!-- 任务 tab（D116）：该 Bot 拉起的全部任务，行点击进主区任务详情页。 -->
+      {#if viewTab === 'tasks'}
+        <!-- 任务 tab（D116，默认第一位）：该 Bot 拉起的全部任务，行点击进主区任务详情页。 -->
         <div class="flex min-h-0 flex-1 flex-col p-4">
           <BotTasksPanel botId={bot.id} />
         </div>
-      {:else if tab === 'git' && gitRepoAvailable && conversation}
+      {:else if viewTab === 'git' && conversation}
         <!-- Git tab：工作目录是 git 仓库时动态出现；高保真 VS Code 源代码管理
              面板（Changes + Graph），点文件条目在主区打开全屏 diff 详情页。
              面板贴边渲染（无 p-4）：22px 紧凑行高与 VS Code 列表观感一致。 -->
@@ -978,7 +1013,7 @@
             />
           {/key}
         </div>
-      {:else if tab === 'notes' && conversation?.type === 'direct'}
+      {:else if viewTab === 'notes' && conversation?.type === 'direct'}
         <!-- 便签 tab：仅私聊提供；纯用户数据，不进入 Bot 上下文。按对话重建：切对话
              时旧实例先 flush 未落库的编辑，新对话从空列表加载（不残留上一对话的条目）。 -->
         <div class="flex min-h-0 flex-1 flex-col p-4">
@@ -988,13 +1023,13 @@
             {/key}
           {/if}
         </div>
-      {:else if tab === 'widgets'}
+      {:else if viewTab === 'widgets'}
         <!-- 组件 tab（D117）：卡片直运行 + 「…」菜单 + 详情下钻。 -->
         <div class="flex min-h-0 flex-1 flex-col p-4">
           <BotWidgetsTab botId={bot.id} conversationId={conversation?.id} />
         </div>
       {:else}
-        <!-- 详情 tab：统一二级菜单 / 下钻详情（默认）。 -->
+        <!-- 配置 tab：统一二级菜单 / 下钻详情（位于末位；首次进入默认停在任务 tab）。 -->
         <div class="min-h-0 flex-1 overflow-y-auto p-4" data-testid="bot-panel-content">
           <!-- 工作目录（P04）：目录设置弹框挂在这里，菜单的工作目录行经 openWorkdir 打开。 -->
           {#if conversation}
@@ -1006,10 +1041,12 @@
               showBlock={false}
             />
           {/if}
-          {#if detail === null}
+          {#if detail === null || detail.kind === 'details'}
             <div class="space-y-4" in:fade={{ duration: motionMs(MOTION.content) }}>
-              <!-- D73 P2：污点外发汇总（有记录才占位），置于菜单之上。 -->
-              <EgressSummary botId={bot.id} />
+              {#if detail === null}
+                <!-- D73 P2：污点外发汇总（有记录才占位），置于配置首页菜单之上。 -->
+                <EgressSummary botId={bot.id} />
+              {/if}
               <!-- D48 导出为模板已上移到顶栏（关闭按钮左侧）。 -->
               <BotMenu
                 profile={draft}
@@ -1021,20 +1058,29 @@
                 teamWorkdir={teamWorkdirRow}
                 onOpenTeamWorkdir={openTeamWorkdir}
                 deletable={removeAction.kind !== 'hidden'}
-                onOpenSection={(section) => (detail = { kind: 'profile', section })}
+                view={detail === null ? 'home' : 'details'}
+                onOpenDetails={() => {
+                  detailReturnToDetails = false;
+                  detail = { kind: 'details' };
+                }}
+                onBackHome={() => {
+                  detail = null;
+                  detailReturnToDetails = false;
+                }}
+                onOpenSection={(section) => openDetail({ kind: 'profile', section })}
                 onOpenWorkdir={() => workdirSelector?.openWorkdir()}
-                onOpenMemory={() => (detail = { kind: 'memory' })}
-                onOpenSkills={() => (detail = { kind: 'skills' })}
-                onOpenWiki={() => (detail = { kind: 'wiki' })}
-                onOpenAccess={() => (detail = { kind: 'access' })}
-                onOpenSchedules={() => (detail = { kind: 'schedules' })}
-                onOpenTriggers={() => (detail = { kind: 'triggers' })}
-                onOpenWatches={() => (detail = { kind: 'watches' })}
+                onOpenMemory={() => openDetail({ kind: 'memory' })}
+                onOpenSkills={() => openDetail({ kind: 'skills' })}
+                onOpenWiki={() => openDetail({ kind: 'wiki' })}
+                onOpenAccess={() => openDetail({ kind: 'access' })}
+                onOpenSchedules={() => openDetail({ kind: 'schedules' })}
+                onOpenTriggers={() => openDetail({ kind: 'triggers' })}
+                onOpenWatches={() => openDetail({ kind: 'watches' })}
                 onRemoveBot={() => void askRemove()}
               />
             </div>
           {:else if detail.kind === 'profile'}
-            <!-- 配置条目详情：返回回菜单；字段变化仍走表单自动保存。 -->
+            <!-- 配置条目详情：返回回来源页（配置首页 / 详情二级页）；字段变化仍走表单自动保存。 -->
             <div
               class="space-y-3"
               data-testid={`bot-detail-${detail.section}`}
@@ -1042,7 +1088,7 @@
             >
               <DetailHeader
                 title={t(BOT_CONFIG_SECTION_LABEL_KEYS[detail.section])}
-                onBack={() => (detail = null)}
+                onBack={backFromDetail}
               />
               <!-- 名字/简介走上方头部资料卡的点按直编；表单值变化即自动保存，无需按钮。 -->
               <BotProfileForm
@@ -1068,7 +1114,7 @@
                    Wiki 详情的头行（返回 + 面包屑 + 页面删除）整个由 WikiBrowser 自绘。 -->
                 <DetailHeader
                   title={t(DETAIL_TITLE_KEYS[detail.kind])}
-                  onBack={() => (detail = null)}
+                  onBack={backFromDetail}
                   breadcrumb={detailBreadcrumb}
                   breadcrumbTestid={detail.kind === 'memory' ? 'memory-breadcrumb' : undefined}
                 />
@@ -1132,7 +1178,7 @@
                 <WikiBrowser
                   owner={{ kind: 'bot', id: bot.id }}
                   active={true}
-                  onBack={() => (detail = null)}
+                  onBack={backFromDetail}
                   headerTitle={t(DETAIL_TITLE_KEYS.wiki)}
                 />
               {:else if conversation}

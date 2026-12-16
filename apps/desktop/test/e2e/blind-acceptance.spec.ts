@@ -10,6 +10,7 @@ import {
 } from '@playwright/test';
 import { startMockLlm, step, type MockLlmServer } from '@kepcup/testkit';
 import { createBotAndOpenChat, dismissStartPanel, openConversationByName, rpc } from './helpers/create-bot';
+import { openBotConfigMenu } from './helpers/bot-config-menu';
 import { rmHomeTolerant } from './helpers/home-cleanup';
 
 /**
@@ -136,8 +137,7 @@ test('blind acceptance: artifact installs, consent shows config field, enables a
     if (!(await page.locator('[data-testid="right-panel"]').isVisible())) {
       await page.locator('[data-testid="right-panel-toggle"]').click();
     }
-    const back = page.locator('[data-testid="bot-detail-back"]');
-    if (await back.isVisible()) await back.click();
+    await openBotConfigMenu(page);
     await page.locator('[data-testid="bot-config-row-plugins"]').click();
     const section = page.locator('[data-testid="bot-plugins"]');
     await expect(section).toBeVisible({ timeout: 15_000 });

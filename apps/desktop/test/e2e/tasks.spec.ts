@@ -11,6 +11,7 @@ import {
   type MockLlmServer,
 } from '@kepcup/testkit';
 import { createBotAndOpenChat } from './helpers/create-bot';
+import { openBotConfigMenu } from './helpers/bot-config-menu';
 import { rmHomeTolerant } from './helpers/home-cleanup';
 
 interface LaunchedApp {
@@ -101,9 +102,8 @@ async function openWorkdirSelector(page: Page): Promise<void> {
   if (!(await page.locator('[data-testid="right-panel"]').isVisible())) {
     await page.locator('[data-testid="right-panel-toggle"]').click();
   }
-  // 统一二级菜单：已在某个详情里先点返回回菜单（幂等，可重复调用）。
-  const back = page.locator('[data-testid="bot-detail-back"]');
-  if (await back.isVisible()) await back.click();
+  // 先切到配置 tab 并回到菜单首页（工作目录是高频项，在配置页顶部）。
+  await openBotConfigMenu(page);
   await page.locator('[data-testid="bot-config-row-workdir"]').click();
 }
 
@@ -454,13 +454,13 @@ test('inject dock steers a running task; bot detail tabs list its tasks', async 
     });
     await expect(page.locator('[data-testid="task-run-inject"]')).toHaveCount(0);
 
-    // Back to the chat, open the bot detail: default tab is 详情.
+    // Back to the chat, open the bot detail: default tab is 任务 (first available).
     await page.locator('[data-testid="task-run-back"]').click();
     if (!(await page.locator('[data-testid="right-panel"]').isVisible())) {
       await page.locator('[data-testid="right-panel-toggle"]').click();
     }
     await expect(page.locator('[data-testid="right-panel-tabs"]')).toBeVisible();
-    await expect(page.locator('[data-testid="right-panel-tab-detail"]')).toHaveAttribute(
+    await expect(page.locator('[data-testid="right-panel-tab-tasks"]')).toHaveAttribute(
       'aria-selected',
       'true',
     );

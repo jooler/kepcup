@@ -10,6 +10,7 @@ import {
   type TestFileServer,
 } from '@kepcup/testkit';
 import { createBotAndOpenChat, rpc } from './helpers/create-bot';
+import { openBotConfigDetails, openBotConfigMenu } from './helpers/bot-config-menu';
 import { rmHomeTolerant } from './helpers/home-cleanup';
 
 /**
@@ -123,16 +124,14 @@ async function expandRightPanel(page: Page): Promise<void> {
   }
 }
 
-/** 从任意下钻详情回到统一二级菜单（已在菜单则不动）。 */
+/** 从任意下钻详情回到统一二级菜单（先在配置 tab 首页；已在那儿则不动）。 */
 async function openBotMenu(page: Page): Promise<void> {
   await expandRightPanel(page);
-  const back = page.locator('[data-testid="bot-detail-back"]');
-  if (await back.isVisible()) await back.click();
-  await expect(page.locator('[data-testid="bot-menu"]')).toBeVisible();
+  await openBotConfigMenu(page);
 }
 
 async function openWikiTab(page: Page): Promise<void> {
-  await openBotMenu(page);
+  await openBotConfigDetails(page);
   await page.locator('[data-testid="bot-menu-row-wiki"]').click();
   await expect(page.locator('[data-testid="wiki-tab"]')).toBeVisible();
 }

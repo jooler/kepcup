@@ -24,6 +24,7 @@ import {
   type TestWebServer,
 } from '@kepcup/testkit';
 import { createBotAndOpenChat } from './helpers/create-bot';
+import { openBotConfigDetails, openBotConfigMenu } from './helpers/bot-config-menu';
 import { createProjectViaUi } from './helpers/create-project';
 import { rmHomeTolerant } from './helpers/home-cleanup';
 
@@ -192,9 +193,8 @@ async function bindWorkdir(app: ElectronApplication, page: Page, dir: string): P
     if (!(await page.locator('[data-testid="right-panel"]').isVisible())) {
       await page.locator('[data-testid="right-panel-toggle"]').click();
     }
-    // 统一二级菜单：已在详情里先点返回回菜单。
-    const back = page.locator('[data-testid="bot-detail-back"]');
-    if (await back.isVisible()) await back.click();
+    // 先切到配置 tab 并回到菜单首页（工作目录是高频项，在配置页顶部）。
+    await openBotConfigMenu(page);
   }
   // 项目组设置页直接挂 WorkdirSelector；单聊仍走右栏配置行。
   if (inProjectSettings) {
@@ -1285,10 +1285,8 @@ async function openProfileTab(page: Page): Promise<void> {
   if (!(await page.locator('[data-testid="right-panel"]').isVisible())) {
     await page.locator('[data-testid="right-panel-toggle"]').click();
   }
-  // 统一二级菜单：已在某个详情里先点返回回菜单。
-  const back = page.locator('[data-testid="bot-detail-back"]');
-  if (await back.isVisible()) await back.click();
-  // 浏览器资料在菜单的「浏览器资料」行里：点行下钻。
+  // 浏览器资料行在配置页的「详情」二级页面里。
+  await openBotConfigDetails(page);
   await page.locator('[data-testid="bot-config-row-browser"]').click();
   await expect(
     page.locator('[data-testid="bot-detail-browser"] [data-testid="bot-browser-profile"]'),
@@ -1485,8 +1483,8 @@ test('W7 监看后台页：不显示窗口、取完即关；内网地址被拦�
     // 右栏菜单「网页监看」详情里的监看列表：第一次检查立即执行，被网络规则拦截 → 失败计数。
     if (!(await page.locator('[data-testid="right-panel"]').isVisible()))
       await page.locator('[data-testid="right-panel-toggle"]').click();
-    const back = page.locator('[data-testid="bot-detail-back"]');
-    if (await back.isVisible()) await back.click();
+    // 网页监看行在配置页的「详情」二级页面里。
+    await openBotConfigDetails(page);
     await page.locator('[data-testid="bot-menu-row-watches"]').click();
     const list = page.locator('[data-testid="watches-tab-list"]');
     await expect(list.locator('[data-testid="watch-failing"]')).toContainText('拦截', {
