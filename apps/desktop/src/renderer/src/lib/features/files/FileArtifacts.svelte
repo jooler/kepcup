@@ -16,6 +16,7 @@
     type LucideIcon,
   } from '@lucide/svelte';
   import { listSeparator, t, type MessageKey } from '$lib/i18n';
+  import { getChatSession } from '$lib/features/chats/chat-session-context';
   import { fileViewer } from './file-viewer.svelte';
   import {
     artifactKindLabelKey,
@@ -41,6 +42,10 @@
 
   let { artifacts, conversationId }: { artifacts: MessageArtifact[]; conversationId: string } =
     $props();
+
+  // 卡片可能出现在主对话、委派交换会话或卡片对话里：记住宿主会话，预览层
+  // 切会话守卫按它判断，而不是 App 根部的 chat.main。
+  const session = getChatSession();
 
   const KIND_ICONS: Record<ArtifactKind, LucideIcon> = {
     image: FileImage,
@@ -117,7 +122,7 @@
   function openArtifact(artifact: MessageArtifact): void {
     // FileViewer 对可预览格式出预览，对 PPTX / DOC / 未知二进制出
     // 「打开文件位置 / 打开方式」面板（不先拉字节再报不支持）。
-    fileViewer.show(artifact, conversationId);
+    fileViewer.show(artifact, conversationId, session);
   }
 </script>
 
