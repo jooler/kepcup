@@ -315,7 +315,7 @@ export const zh = {
       'KepCup 企业版（团队服务器）部署在企业自有服务器上：复用同一份开源引擎，多成员共享数字员工与协作项目，支持自托管、独立管理台与按席位授权。',
     hero: {
       eyebrow: 'KepCup 企业版 · 团队服务器',
-      title: '把数字员工团队，部署在你们自己的服务器上',
+      title: '把数字员工团队\n部署在你们自己的服务器上',
       lede: 'KepCup 企业版是一套自托管的团队数字员工协作平台：部署在企业自有服务器上，多位成员共用同一个服务端大脑，共享数字员工、项目、Wiki 与文件；浏览器打开即可使用，数据始终握在自己手里。',
       primary: '联系获取演示',
       secondary: '了解个人版',
@@ -450,7 +450,10 @@ export const zh = {
   consult: {
     title: '联系获取演示',
     lede: '留下联系方式，我们会尽快与你联系，聊聊 KepCup 企业版的演示与部署。',
-    salutationLabel: '怎么称呼？',
+    nameLabel: '怎么称呼',
+    namePlaceholder: '填写称呼或姓名，如：张三',
+    nameHint: '最多 10 个字。称谓选填，也可以不选。',
+    salutationLabel: '称谓（选填）',
     salutationMr: '先生',
     salutationMs: '女士',
     contactLabel: '联系方式',
@@ -479,7 +482,8 @@ export const zh = {
     successClose: '好的',
     privacyNote: '你填写的信息仅用于联系与演示沟通。',
     errors: {
-      salutation: '请选择称呼',
+      nameRequired: '请填写称呼',
+      nameTooLong: '称呼最多 10 个字',
       contactType: '请选择联系方式类型',
       contactValueRequired: '请填写联系方式',
       contactValueInvalid: '联系方式格式不正确，请检查后重试',

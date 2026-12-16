@@ -30,21 +30,34 @@ const i18n = JSON.stringify({
       <p class="consult-lede">{c.lede}</p>
 
       <form id="consult-form" class="consult-form" novalidate>
-        <fieldset class="consult-field consult-fieldset">
-          <legend class="consult-label">
-            {c.salutationLabel} <span class="consult-req" aria-hidden="true">*</span>
-          </legend>
-          <div class="consult-radios">
-            <label class="consult-radio">
-              <input type="radio" name="salutation" value="mr" required />
-              <span>{c.salutationMr}</span>
-            </label>
-            <label class="consult-radio">
-              <input type="radio" name="salutation" value="ms" required />
-              <span>{c.salutationMs}</span>
-            </label>
+        <div class="consult-field">
+          <label class="consult-label" for="consult-name">
+            {c.nameLabel} <span class="consult-req" aria-hidden="true">*</span>
+          </label>
+          <div class="consult-name-row">
+            <input
+              id="consult-name"
+              name="name"
+              type="text"
+              class="consult-input"
+              placeholder={c.namePlaceholder}
+              maxlength="10"
+              autocomplete="name"
+              required
+            />
+            <div class="consult-gender" role="group" aria-label={c.salutationLabel}>
+              <label class="consult-radio consult-radio--compact">
+                <input type="radio" name="salutation" value="mr" />
+                <span>{c.salutationMr}</span>
+              </label>
+              <label class="consult-radio consult-radio--compact">
+                <input type="radio" name="salutation" value="ms" />
+                <span>{c.salutationMs}</span>
+              </label>
+            </div>
           </div>
-        </fieldset>
+          <p class="consult-hint">{c.nameHint}</p>
+        </div>
 
         <div class="consult-field">
           <label class="consult-label" for="consult-contact-type">{c.contactLabel}</label>
@@ -132,6 +145,10 @@ const i18n = JSON.stringify({
     const closeBtn = document.getElementById('consult-close') as HTMLButtonElement;
     const cancelBtn = document.getElementById('consult-cancel') as HTMLButtonElement;
     const doneBtn = document.getElementById('consult-done') as HTMLButtonElement;
+    const nameInput = document.getElementById('consult-name') as HTMLInputElement;
+    const salutationRadios = Array.from(
+      document.querySelectorAll<HTMLInputElement>('input[name="salutation"]'),
+    );
     const typeSelect = document.getElementById('consult-contact-type') as HTMLSelectElement;
     const valueInput = document.getElementById('consult-contact-value') as HTMLInputElement;
     const messageInput = document.getElementById('consult-message') as HTMLTextAreaElement;
@@ -146,6 +163,8 @@ const i18n = JSON.stringify({
       valueInput.autocomplete = type === 'email' ? 'email' : type === 'phone' ? 'tel' : 'off';
     };
 
+    let lastSalutation: string | null = null;
+
     const resetView = () => {
       body.hidden = false;
       success.hidden = true;
@@ -153,8 +172,10 @@ const i18n = JSON.stringify({
       errorEl.textContent = '';
       submitBtn.disabled = false;
       submitBtn.textContent = cfg.submit || 'Submit';
+      nameInput.removeAttribute('aria-invalid');
       valueInput.removeAttribute('aria-invalid');
       form.reset();
+      lastSalutation = null;
       updateContactInput();
     };
 
@@ -165,8 +186,7 @@ const i18n = JSON.stringify({
       } else {
         dialog.setAttribute('open', '');
       }
-      const firstRadio = form.querySelector('input[name="salutation"]') as HTMLInputElement | null;
-      firstRadio?.focus();
+      nameInput.focus();
     };
 
     const closeDialog = () => {
@@ -235,6 +255,18 @@ const i18n = JSON.stringify({
       return fp;
     };
 
+    // 称谓选填：再次点击已选中的先生/女士可取消选择。
+    salutationRadios.forEach((radio) => {
+      radio.addEventListener('click', () => {
+        if (lastSalutation === radio.value) {
+          radio.checked = false;
+          lastSalutation = null;
+        } else {
+          lastSalutation = radio.value;
+        }
+      });
+    });
+
     document.querySelectorAll<HTMLElement>('[data-consult-open]').forEach((trigger) => {
       trigger.addEventListener('click', (event) => {
         event.preventDefault();
@@ -256,12 +288,23 @@ const i18n = JSON.stringify({
       errorEl.hidden = true;
       errorEl.textContent = '';
 
-      const salutation = (form.querySelector('input[name="salutation"]:checked') as HTMLInputElement | null)?.value;
-      if (!salutation) {
-        showError(ERRORS.salutation);
-        (form.querySelector('input[name="salutation"]') as HTMLInputElement | null)?.focus();
+      const name = nameInput.value.trim();
+      if (!name) {
+        showError(ERRORS.nameRequired);
+        nameInput.setAttribute('aria-invalid', 'true');
+        nameInput.focus();
         return;
       }
+      if (name.length > 10) {
+        showError(ERRORS.nameTooLong);
+        nameInput.setAttribute('aria-invalid', 'true');
+        nameInput.focus();
+        return;
+      }
+      nameInput.removeAttribute('aria-invalid');
+
+      const salutation =
+        (form.querySelector('input[name="salutation"]:checked') as HTMLInputElement | null)?.value ?? null;
 
       const contactType = typeSelect.value;
       const contactValue = valueInput.value.trim();
@@ -294,6 +337,7 @@ const i18n = JSON.stringify({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            name,
             salutation,
             contactType,
             contactValue,
@@ -314,6 +358,7 @@ const i18n = JSON.stringify({
           body.hidden = true;
           success.hidden = false;
           form.reset();
+          lastSalutation = null;
           updateContactInput();
           successTitle.focus();
           return;

@@ -331,7 +331,7 @@ export const en = {
       'KepCup Enterprise (Team Server) runs on your own infrastructure: the same open-source engine, shared digital employees and collaborative projects for multiple members, with self-hosting, an independent admin console, and per-seat licensing.',
     hero: {
       eyebrow: 'KepCup Enterprise · Team Server',
-      title: 'Run your team of digital employees on your own server',
+      title: 'Run your team of digital employees\non your own server',
       lede: 'KepCup Enterprise is a self-hosted collaboration platform for team digital employees: deploy it on your own infrastructure and multiple members share one server-side brain, digital employees, projects, wikis, and files. Members just open a browser, and your data stays in your hands.',
       primary: 'Contact for a demo',
       secondary: 'Explore the desktop edition',
@@ -466,7 +466,10 @@ export const en = {
   consult: {
     title: 'Contact for a demo',
     lede: 'Leave your contact details and we will get back to you to arrange a KepCup Enterprise demo and discuss deployment.',
-    salutationLabel: 'How should we address you?',
+    nameLabel: 'How should we address you',
+    namePlaceholder: 'Name or preferred form of address, e.g. Alex Chen',
+    nameHint: 'Up to 10 characters. Mr./Ms. is optional.',
+    salutationLabel: 'Title (optional)',
     salutationMr: 'Mr.',
     salutationMs: 'Ms.',
     contactLabel: 'Contact',
@@ -495,7 +498,8 @@ export const en = {
     successClose: 'Done',
     privacyNote: 'Your details are used only to contact you about a demo.',
     errors: {
-      salutation: 'Please choose how we should address you',
+      nameRequired: 'Please enter how we should address you',
+      nameTooLong: 'Name must be 10 characters or fewer',
       contactType: 'Please choose a contact method',
       contactValueRequired: 'Please enter your contact details',
       contactValueInvalid: 'That contact detail does not look right; please check and try again',
