@@ -1,9 +1,10 @@
 <script lang="ts">
   /**
-   * D73 P2（design 29 §8.3）Bot 详情里的「污点外发」汇总：读取过连接应用的数据后，无人值守下
-   * 自动放行的外发操作（审计 `egress_tainted`）的次数与最近几条。没有记录时不占位。
-   * 右上角关闭 = 调 `apps.egressClear` 把这些审计记录从数据库删除（持久生效），
-   * 新的外发记录会重新累计展示。
+   * D73 P2（design 29 §8.3）Bot 详情里的「污点外发」汇总：读取过连接应用的数据后，无人值守设置
+   * 下自动放行的外发操作（审计 `egress_tainted`）的次数与最近几条。没有记录时不占位。
+   * 只统计 `via === 'unattended'`（及无 `via` 的旧行）；「自动授权 / 完全控制」权限级别触发的
+   * 自动批准保留审计但不计入。右上角关闭 = 调 `apps.egressClear` 删除这些计入汇总的记录
+   * （持久生效），新的无人值守外发记录会重新累计展示。
    */
   import { X } from '@lucide/svelte';
   import { t, errorText } from '$lib/i18n';
@@ -79,7 +80,7 @@
   >
     <button
       type="button"
-      class="absolute right-1 top-1 rounded p-0.5 text-amber-800/60 hover:bg-amber-500/20 hover:text-amber-800 dark:text-amber-300/60 dark:hover:text-amber-300 disabled:opacity-50"
+      class="absolute top-1 right-1 rounded p-0.5 text-amber-800/60 hover:bg-amber-500/20 hover:text-amber-800 disabled:opacity-50 dark:text-amber-300/60 dark:hover:text-amber-300"
       onclick={() => void dismiss()}
       disabled={clearing}
       aria-label={t('common.close')}

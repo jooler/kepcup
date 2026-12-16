@@ -15,6 +15,7 @@ import { MessagesService } from '../../src/domain/messages.js';
 import { ApprovalsService } from '../../src/permissions/approvals.js';
 import { PermissionModeService } from '../../src/permissions/mode.js';
 import { PermissionModeStore } from '../../src/permissions/mode-store.js';
+import { AuditService } from '../../src/domain/audit.js';
 import type { RunIdentity } from '../../src/agent/types.js';
 import type { CoreLogger } from '../../src/infra/logger.js';
 import type { Paths } from '../../src/infra/paths.js';
@@ -49,6 +50,7 @@ async function services(
     loopType: 'task',
   };
   const mode = options.mode ?? 'manual';
+  const auditLog = new AuditService({ db: data, clock });
   const approvals = new ApprovalsService({
     db: data,
     clock,
@@ -65,9 +67,9 @@ async function services(
     },
     publish: () => {},
     notify: () => {},
-    audit: () => {},
+    audit: (actor, action, detail) => void auditLog.record(actor, action, detail),
   });
-  return { approvals, identity, messages, conversationId };
+  return { approvals, identity, messages, conversationId, auditLog };
 }
 
 async function pendingStatus(
@@ -183,6 +185,71 @@ describe('unattended forces bypass everywhere', () => {
     });
     expect(outcome.decision).toBe('approved');
     expect(outcome.approval.decision).toEqual({ duration: 'once' });
+  });
+});
+
+describe('egress_tainted audit source', () => {
+  const egress = { channel: 'web_fetch', target: 'https://example.com/out', summary: '外发' };
+
+  it('bypass auto-approval keeps the audit row but is excluded from summary and clear', async () => {
+    const { approvals, identity, conversationId, auditLog } = await services({ mode: 'bypass' });
+    const outcome = await approvals.request(identity, 'egress', egress);
+    expect(outcome.decision).toBe('approved');
+    expect(outcome.approval.decision).toMatchObject({ via: 'bypass' });
+    const botId = identity.botId!;
+    await vi.waitFor(async () => {
+      const rows = await auditLog.listByConversation(conversationId);
+      expect(rows.some((entry) => entry.action === 'egress_tainted')).toBe(true);
+    });
+    const row = (await auditLog.listByConversation(conversationId)).find(
+      (entry) => entry.action === 'egress_tainted',
+    );
+    expect(row!.detail).toMatchObject({
+      via: 'bypass',
+      approved: true,
+      channel: 'web_fetch',
+      target: egress.target,
+    });
+    expect(await auditLog.egressTainted(botId)).toMatchObject({
+      total: 0,
+      refused: 0,
+      recent: [],
+    });
+    expect(await auditLog.clearEgressTainted(botId)).toBe(0);
+    expect(
+      (await auditLog.listByConversation(conversationId)).filter(
+        (entry) => entry.action === 'egress_tainted',
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('unattended auto-approval is audited, counted and cleared', async () => {
+    const { approvals, identity, conversationId, auditLog } = await services({
+      mode: 'bypass',
+      source: 'unattended',
+    });
+    const outcome = await approvals.request(identity, 'egress', egress);
+    expect(outcome.decision).toBe('approved');
+    const botId = identity.botId!;
+    await vi.waitFor(async () => {
+      expect((await auditLog.egressTainted(botId)).total).toBe(1);
+    });
+    const summary = await auditLog.egressTainted(botId);
+    expect(summary).toMatchObject({ total: 1, refused: 0 });
+    expect(summary.recent).toHaveLength(1);
+    expect(summary.recent[0]!.detail).toMatchObject({
+      via: 'unattended',
+      approved: true,
+      channel: 'web_fetch',
+      target: egress.target,
+    });
+    expect(await auditLog.clearEgressTainted(botId)).toBe(1);
+    expect((await auditLog.egressTainted(botId)).total).toBe(0);
+    expect(
+      (await auditLog.listByConversation(conversationId)).filter(
+        (entry) => entry.action === 'egress_tainted',
+      ),
+    ).toHaveLength(0);
   });
 });
 
