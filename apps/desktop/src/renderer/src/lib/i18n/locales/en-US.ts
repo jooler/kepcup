@@ -46,7 +46,7 @@ export const enUS = {
   'chats.deleteConversationBody':
     "This conversation's messages, attachments, and run history will be deleted. This can't be undone.",
   'chats.deleteConversationKeepsBot':
-    'The bot will stay in your contacts and you can chat with it again later. To delete the bot, go to Settings > Contacts.',
+    'The digital employee will stay in your contacts and you can chat with it again later. To delete the digital employee, go to Settings > Contacts.',
   'chats.retry': 'Retry',
   'chats.runFailed': 'Run failed: {reason}',
   'chats.setupCustomPlaceholder': 'Or type your answer…',
@@ -56,7 +56,7 @@ export const enUS = {
   'chats.setupMultiSubmit': 'Submit selected',
   'chats.setupAnswerFailed': 'Failed to submit answer. Try again.',
   'chats.questionFromBot': 'Question from {name}',
-  'chats.questionFromUnknown': 'A bot has a question',
+  'chats.questionFromUnknown': 'A digital employee has a question',
   'chats.questionAnswerFailed': 'Failed to submit answer. Try again.',
   'chats.questionExpired': 'This conversation has ended; the question no longer needs an answer.',
   'chats.pinToConversation': 'Pin to this conversation',
@@ -72,7 +72,7 @@ export const enUS = {
     'Answer the working directory question above to continue the conversation',
   'chats.errorCode.CONVERSATION_READ_ONLY': 'This conversation is read-only',
   'chats.errorCode.EXCHANGE_READ_ONLY':
-    'This is a Bot-to-Bot delegation conversation; you cannot post here',
+    'This is a delegation conversation between digital employees; you cannot post here',
   'chats.errorCode.MESSAGE_NOT_RECALLABLE': "This message can't be recalled or edited",
   'chats.errorCode.NOT_FOUND': "The item doesn't exist or has been deleted",
   'chats.errorCode.INVALID_INPUT': 'Invalid input',
@@ -90,19 +90,20 @@ export const enUS = {
   'chats.errorCode.WORKDIR_MISSING':
     "The working directory doesn't exist (it may have been moved or deleted)",
   'chats.errorCode.WORKDIR_SWITCH_BLOCKED':
-    "A bot is running, so the working directory can't be changed",
+    "A digital employee is running, so the working directory can't be changed",
   'chats.errorCode.GIT_CLI_MISSING': "The git CLI isn't installed on this machine",
   'chats.errorCode.GIT_WRITE_FAILED': 'Git operation failed',
   'chats.errorCode.STALE_FILE':
-    'The file was changed outside the app. Ask the bot to read it again.',
-  'chats.errorCode.LEASE_HELD': 'A bot is modifying this working directory. Try again later.',
+    'The file was changed outside the app. Ask the digital employee to read it again.',
+  'chats.errorCode.LEASE_HELD':
+    'A digital employee is modifying this working directory. Try again later.',
   // D154: Bot Home (docs/design/67-bot-home.md)
   'chats.errorCode.BOT_HOME_READ_ONLY':
-    'The Bot folder is read-only for this run: writing requires a write task with cwd set to the Bot folder',
+    'The employee folder is read-only for this run: writing requires a write task with cwd set to the employee folder',
   'chats.errorCode.BOT_HOME_BUSY':
-    'Tasks are still using the Bot folder. Stop them before clearing it.',
+    'Tasks are still using the employee folder. Stop them before clearing it.',
   'chats.errorCode.BOT_HOME_INVALID':
-    'The Bot folder path is invalid (a symlink or replacement); access was refused',
+    'The employee folder path is invalid (a symlink or replacement); access was refused',
   'chats.errorCode.PROJECT_LEAD_REQUIRED': 'Change the project lead first',
   'chats.errorCode.INTERNAL': 'Internal error',
   'chats.errorCode.RUN_READ_ONLY':
@@ -162,11 +163,11 @@ export const enUS = {
   'runStatus.queued': 'Queued…',
   'composer.placeholder': 'Type a message, press Enter to send',
   'composer.send': 'Send',
-  'composer.readOnly': 'This bot has been deleted; the conversation is read-only',
+  'composer.readOnly': 'This digital employee has been deleted; the conversation is read-only',
   'settings.navWebSearch': 'Web search',
   'settings.webSearchTitle': 'Web search',
   'settings.webSearchHint':
-    "Search service used by the web_search tool: choose a provider and enter an API key. The bot can't search the web until this is configured.",
+    "Search service used by the web_search tool: choose a provider and enter an API key. The digital employee can't search the web until this is configured.",
   'settings.webSearchNotConfigured': 'Not configured',
   'settings.webSearchProviderLabel': 'Search provider',
   'settings.webSearchKeyHint': 'Create an API key at {url}, then paste it here.',
@@ -175,11 +176,11 @@ export const enUS = {
   'settings.webSearchTestFailed': 'Test failed',
   'settings.webSearchClear': 'Clear configuration',
   'setupCard.webSearchHint':
-    'The bot is trying to search the web, but no search service is configured. Choose a provider and enter an API key to continue automatically.',
+    'The digital employee is trying to search the web, but no search service is configured. Choose a provider and enter an API key to continue automatically.',
   'setupCard.mailAccountHint':
-    'Enter an app password or authorization code, then test and save. This bot can then send and receive mail for you, and the conversation will continue automatically.',
+    'Enter an app password or authorization code, then test and save. This digital employee can then send and receive mail for you, and the conversation will continue automatically.',
   'setupCard.mailAccountNoBot':
-    "Can't find the current bot, so email can't be linked. Close the card and try again, or add it from the Extensions Center.",
+    "Can't find the current digital employee, so email can't be linked. Close the card and try again, or add it from the Extensions Center.",
   'composer.attach': 'Add attachment',
   'composer.dropToAttach': 'Drop files to attach',
   'composer.attachmentRemove': 'Remove attachment',
@@ -245,7 +246,7 @@ export const enUS = {
   'sensors.microphone.test': 'Test microphone',
   'sensors.camera.name': 'Camera',
   'sensors.camera.description':
-    'Currently used only to preview the image here and confirm the camera works. Bot-assisted monitoring will be supported later.',
+    'Currently used only to preview the image here and confirm the camera works. Monitoring assisted by digital employees will be supported later.',
   'sensors.camera.empty': 'No camera detected. Make sure the device is connected.',
   'sensors.camera.preview': 'Preview',
   'sensors.camera.stopPreview': 'Close preview',
@@ -357,12 +358,12 @@ export const enUS = {
     'Fallback of the main model: triage (routing), context compaction, micro-app ai.chat and other lightweight jobs prefer it; empty follows the main model.',
   'settings.taskEngine': 'Default task engine',
   'settings.taskEngineHint':
-    "What runs a Bot's tasks when its task engine is not set explicitly: the built-in agent or an enabled external agent. Conversations and background tasks are unaffected.",
+    "What runs a digital employee's tasks when its task engine is not set explicitly: the built-in agent or an enabled external agent. Conversations and background tasks are unaffected.",
   'settings.taskEngineBuiltin': 'Built-in agent',
   'settings.taskEngineUnavailable': '(disabled; tasks fall back to the built-in agent)',
   'settings.taskAgentModel': 'Default task model',
   'settings.taskAgentModelHint':
-    'The model this agent uses for tasks by default; each Bot can also set its own.',
+    'The model this agent uses for tasks by default; each digital employee can also set its own.',
   'settings.taskAgentModelDefault': "Agent's own default",
   'settings.backgroundModel': 'Background task model',
   'settings.backgroundModelHint':
@@ -492,7 +493,7 @@ export const enUS = {
     'Pick local model or provider API under "Embedding source" below.',
   // D124: plugin-provided model entries entry row (deep link into the plugin detail).
   'settings.capabilityPluginProvided': 'From plugins · {count} models',
-  'settings.capabilityPluginProvidedHint': 'Enable them on the plugin card in Bot details.',
+  'settings.capabilityPluginProvidedHint': 'Enable them on the plugin card in employee details.',
   'settings.customIdDuplicate': 'Instance id {id} already exists',
   'settings.back': 'Back',
   'settings.templateGroupZhipu': 'Zhipu',
@@ -520,7 +521,7 @@ export const enUS = {
   'settings.mcpDescriptionPlaceholder':
     'One sentence on what it does, e.g. "Local Markdown note search"',
   'settings.mcpDescriptionHint':
-    "Written to the bot's capability catalog to help it decide when to use this tool (up to 200 characters; doesn't affect permissions).",
+    "Written to the digital employee's capability catalog to help it decide when to use this tool (up to 200 characters; doesn't affect permissions).",
   'settings.mcpTransportLabel': 'Type',
   'settings.mcpCommandLabel': 'Command',
   'settings.mcpArgsLabel': 'Arguments (space-separated)',
@@ -553,7 +554,7 @@ export const enUS = {
   'settings.mcpToolsApprove': 'Approve these tools',
   'settings.mcpToolsSaveApprove': 'Save and approve tools',
   'settings.mcpToolsApproveHint':
-    "Tools found by the test aren't exposed to the bot until you approve them. You approve the definitions seen during the test; if they change later, approval will be required again.",
+    "Tools found by the test aren't exposed to the digital employee until you approve them. You approve the definitions seen during the test; if they change later, approval will be required again.",
   'settings.mcpToolsApproved': 'Approved {count} tools',
   'settings.mcpToolsApproveNone':
     "No tools were approved: the definitions don't match the test. Run the test again.",
@@ -600,7 +601,7 @@ export const enUS = {
   'settings.devModeRefresh': 'Refresh tools',
   'settings.devModeRefreshing': 'Refreshing…',
   'settings.devModeRefreshed':
-    "Refreshed, {count} tools total. New or changed tools must be reviewed again before they're available to the bot.",
+    "Refreshed, {count} tools total. New or changed tools must be reviewed again before they're available to the digital employee.",
   'settings.devModeRefreshFailed': 'Refresh failed: {reason}',
   'settings.devModeLogTitle': 'Authorization flow event log',
   'settings.devModeLogReload': 'Refresh log',
@@ -658,11 +659,11 @@ export const enUS = {
     'Change chat models and the endpoint URL. To change the key, use "Change key" on the card.',
   'settings.deleteVendor': 'Delete provider',
   'contacts.title': 'Contacts',
-  'contacts.empty': 'No bots yet. Click "New bot" above to get started.',
+  'contacts.empty': 'No digital employees yet. Click "New employee" above to get started.',
   'contacts.openChat': 'Send message',
-  'contacts.delete': 'Delete bot',
-  'contacts.botsTitle': 'Bots',
-  'contacts.botsTitleTeam': 'Bots · {server}',
+  'contacts.delete': 'Delete employee',
+  'contacts.botsTitle': 'Employees',
+  'contacts.botsTitleTeam': 'Employees · {server}',
   'contacts.projectsTitle': 'Project groups',
   'contacts.projectsTitleTeam': 'Project groups · {server}',
   'contacts.projectsEmpty': 'No project groups yet',
@@ -707,7 +708,7 @@ export const enUS = {
   'contacts.restored': 'Restored to chat list',
   'contacts.archivedBadge': 'Removed from chat list',
   'contacts.name': 'Name',
-  'contacts.namePlaceholder': 'Name your bot',
+  'contacts.namePlaceholder': 'Name your employee',
   'contacts.bio': 'Bio',
   'contacts.bioPlaceholder': 'One-line intro (shown on the project group member card)',
   'contacts.personality': 'Personality',
@@ -727,13 +728,13 @@ export const enUS = {
   'contacts.browserProfilePrivate': 'Private (default)',
   'contacts.browserProfileShared': 'Shared: {name}',
   'contacts.browserProfileHint':
-    "Private profiles belong only to this bot. Shared profiles are created in Settings → Browser profiles. After switching, this bot's browser pages close and any in-progress tasks that used the browser are interrupted.",
+    "Private profiles belong only to this digital employee. Shared profiles are created in Settings → Browser profiles. After switching, this digital employee's browser pages close and any in-progress tasks that used the browser are interrupted.",
   'contacts.browserProfileSwitchConfirm':
-    "This bot's open pages will close and tasks using the browser will be interrupted. Switch anyway?",
+    "This digital employee's open pages will close and tasks using the browser will be interrupted. Switch anyway?",
   'contacts.browserProfileSwitchYes': 'Switch',
   'contacts.browserProfileSwitchNo': 'Cancel',
   'contacts.browserProfileSharedWarning':
-    'Bots that share a profile also share sign-in state for all sites, and any of them can act on those sites as you.',
+    'Digital employees that share a profile also share sign-in state for all sites, and any of them can act on those sites as you.',
   'contacts.mcpUnattendedNotice':
     'In unattended mode, MCP tool calls are approved automatically (including write and delete operations). Proceed with caution.',
   'contacts.appsUnattendedNotice': 'App tools run under the account you authorized.',
@@ -745,19 +746,19 @@ export const enUS = {
     "Unattended mode is on: tool risk can't be verified (the server is unreachable). Assume these may include write or delete tools.",
   'contacts.apps': 'Apps',
   'contacts.appsHint':
-    'Choose at most one account per app: this bot calls app tools as that account (read-only tools run directly; write or irreversible actions need approval). To connect a new app, go to Extension Center → Connections. Manage connected accounts in Settings → Apps.',
+    'Choose at most one account per app: this digital employee calls app tools as that account (read-only tools run directly; write or irreversible actions need approval). To connect a new app, go to Extension Center → Connections. Manage connected accounts in Settings → Apps.',
   'contacts.appsNone': 'None',
   'contacts.appsConnect': 'Connect',
   'contacts.appsNotConnected': 'No account connected',
   'contacts.appsUnavailable': "This app can't be connected in this version",
   'contacts.appsAccountExpired':
-    "This account's authorization has expired. Until you reconnect it, its tools aren't available to the bot.",
+    "This account's authorization has expired. Until you reconnect it, its tools aren't available to the digital employee.",
   'contacts.appsAccountNeedsScope':
-    "This account is missing required permissions. Until you reauthorize it, its tools aren't available to the bot.",
+    "This account is missing required permissions. Until you reauthorize it, its tools aren't available to the digital employee.",
   'contacts.appsAccountToolsChanged':
-    "This app's tools have changed. Tools pending review aren't available to the bot.",
+    "This app's tools have changed. Tools pending review aren't available to the digital employee.",
   'contacts.appsAccountDisabled':
-    "This account is disabled. Its tools aren't available to the bot.",
+    "This account is disabled. Its tools aren't available to the digital employee.",
   'contacts.appsAccountError': "This app's service is temporarily unreachable.",
   'contacts.appsToolCount': '{count} tools available from the selected apps',
   'contacts.appsToolCountUnknown':
@@ -771,22 +772,23 @@ export const enUS = {
   'contacts.cancel': 'Cancel',
   'contacts.deleteTitle': 'Delete {name}',
   'contacts.deleteBody':
-    "This will remove {conversations} chats, {messages} messages, 0 memories, 0 Wiki pages, 0 skills, plus all run records and the bot's data directory. Past messages are kept read-only. This can't be undone.",
+    "This will remove {conversations} chats, {messages} messages, 0 memories, 0 Wiki pages, 0 skills, plus all run records and the digital employee's data directory. Past messages are kept read-only. This can't be undone.",
   'contacts.deleteConfirm': 'Delete',
-  'contacts.deleteHome': 'Bot folder: {size}, {files} file(s)',
+  'contacts.deleteHome': 'Employee folder: {size}, {files} file(s)',
   'contacts.deleteBlockedLead':
-    'This bot leads {count} project groups. Change the lead before deleting:',
+    'This digital employee leads {count} project groups. Change the lead before deleting:',
   'contacts.deleteGoReplace': 'Change lead',
   'contacts.deleteAgentNote':
-    "This bot uses an external agent. KepCup will try to notify the agent to delete the corresponding sessions, but session records the agent stores locally are outside KepCup's control; clean them up in that agent if needed.",
+    "This digital employee uses an external agent. KepCup will try to notify the agent to delete the corresponding sessions, but session records the agent stores locally are outside KepCup's control; clean them up in that agent if needed.",
   'contacts.deleteBodyTeam':
-    "The Bot and all of its data (conversations, memory, skills, …) will be removed from the team server; conversation history stays read-only. This can't be undone.",
+    "The digital employee and all of its data (conversations, memory, skills, …) will be removed from the team server; conversation history stays read-only. This can't be undone.",
   'contacts.deleteBodyTeamPublic':
-    "This Bot is visible to all members: after deletion other members will no longer be able to access it. All of its data will be removed from the team server. This can't be undone.",
-  'rightPanel.title': 'Bot details',
-  'rightPanel.placeholder': 'This area shows information about the bot in the current chat.',
+    "This digital employee is visible to all members: after deletion other members will no longer be able to access it. All of its data will be removed from the team server. This can't be undone.",
+  'rightPanel.title': 'Employee details',
+  'rightPanel.placeholder':
+    'This area shows information about the digital employee in the current chat.',
   'rightPanel.otherSection': 'Other',
-  'rightPanel.removeBot': 'Remove bot',
+  'rightPanel.removeBot': 'Remove employee',
   'rightPanel.tabProfile': 'Profile',
   'rightPanel.tabMemory': 'Memory',
   'rightPanel.tabSkills': 'Skills',
@@ -932,8 +934,8 @@ export const enUS = {
   'memberProfile.tagsTooMany': 'Up to 20 tags',
   'memberProfile.tagsTooLong': 'Each tag can be at most 24 characters',
   'rightPanel.tasksHint':
-    'All tasks this bot has started (across conversations). Scroll to load more.',
-  'rightPanel.tasksEmpty': 'This bot has not started any task yet.',
+    'All tasks this digital employee has started (across conversations). Scroll to load more.',
+  'rightPanel.tasksEmpty': 'This digital employee has not started any task yet.',
   'rightPanel.tasksActiveGroup': 'In progress (loaded {count})',
   'rightPanel.tasksDoneGroup': 'Finished (loaded {count})',
   'rightPanel.tasksLoadingMore': 'Loading…',
@@ -964,20 +966,20 @@ export const enUS = {
   // --- P2 injection model: the bot-panel "Plugins" section (apps / mcp / mail merged)
   'botPanel.sections.plugins': 'Plugins',
   'botPanel.plugins.hint':
-    'Add plugins to this bot; skills, tools and accounts of plugins you have not added stay invisible to it.',
+    'Add plugins to this digital employee; skills, tools and accounts of plugins you have not added stay invisible to it.',
   'botPanel.plugins.empty': 'No plugins installed yet — take a look at the plugin store.',
-  'botPanel.plugins.noneAdded': 'No plugins added to this bot yet.',
+  'botPanel.plugins.noneAdded': 'No plugins added to this digital employee yet.',
   'botPanel.plugins.teamManagedHint':
     'On a team server, plugins, skills, tools and mailbox accounts are bound by an administrator in the console; this view is read-only for members.',
   'botPanel.plugins.teamManagedEmpty':
-    'An administrator has not bound any plugins to this bot yet.',
+    'An administrator has not bound any plugins to this digital employee yet.',
   'botPanel.plugins.openStore': 'Plugin store',
   'botPanel.plugins.add': 'Add plugin',
   'botPanel.plugins.addTitle': 'Add plugins',
-  'botPanel.plugins.addHint': 'Choose installed plugins to add to this bot.',
+  'botPanel.plugins.addHint': 'Choose installed plugins to add to this digital employee.',
   'botPanel.plugins.search': 'Search plugins',
-  'botPanel.plugins.addToBot': 'Add to bot',
-  'botPanel.plugins.addedToBot': 'Added to this bot',
+  'botPanel.plugins.addToBot': 'Add to this employee',
+  'botPanel.plugins.addedToBot': 'Added to this employee',
   'botPanel.plugins.remove': 'Remove',
   'botPanel.plugins.done': 'Done',
   'botPanel.plugins.noMatch': 'No matching plugins',
@@ -995,22 +997,22 @@ export const enUS = {
   'botPanel.plugins.instanceServersEmpty':
     'No tool services yet: add one under Extension Center → Installed → this plugin → Manage.',
   'botPanel.plugins.instanceServersHint':
-    'When checked, this bot can use the corresponding tool services: read-only tools run directly, while write/destructive tools require approval for each call (unless auto-approve or per-tool settings are enabled).',
+    'When checked, this digital employee can use the corresponding tool services: read-only tools run directly, while write/destructive tools require approval for each call (unless auto-approve or per-tool settings are enabled).',
   'botPanel.plugins.localAccounts': 'Local connections',
   'botPanel.plugins.pluginDisabled': 'Plugin disabled',
   'botPanel.plugins.manualServers': 'Manually added tool services',
   'botPanel.plugins.manualServersHint':
-    'When checked, this bot can use tools from the corresponding services: read-only tools run directly, while write/destructive tools require approval for each call (unless auto-approve or per-tool settings are enabled).',
+    'When checked, this digital employee can use tools from the corresponding services: read-only tools run directly, while write/destructive tools require approval for each call (unless auto-approve or per-tool settings are enabled).',
   'botPanel.plugins.otherAccounts': 'Selected accounts (source plugin uninstalled)',
   'botPanel.plugins.selectAccount': 'Choose account',
   'botPanel.plugins.changeAccount': 'Change account',
   'botPanel.plugins.staleAccounts': 'Invalid account grants',
   'botPanel.plugins.staleAccountsHint':
-    'These connections no longer exist (disconnected in the extension center, or the authorization flow did not finish). Remove them to save any other change to this bot.',
+    'These connections no longer exist (disconnected in the extension center, or the authorization flow did not finish). Remove them to save any other change to this digital employee.',
   // --- D124: model entry toggles (plugin card expanded area) ---------------------
   'botPanel.plugins.entries': 'Model entries',
   'botPanel.plugins.entriesHint':
-    "Checked entries take priority over the global default for this bot's image / video / speech generation tools.",
+    "Checked entries take priority over the global default for this digital employee's image / video / speech generation tools.",
   'botPanel.plugins.entryGroup.image': 'Image generation',
   'botPanel.plugins.entryGroup.video': 'Video generation',
   'botPanel.plugins.entryGroup.tts': 'Speech synthesis',
@@ -1033,7 +1035,7 @@ export const enUS = {
   'rightPanel.accessCountSummary': '{count} active',
   'rightPanel.memoryCountSummary': '{count} entries',
   'rightPanel.skillsCountSummary': '{count} skills',
-  'rightPanel.deletedBot': 'This bot has been deleted',
+  'rightPanel.deletedBot': 'This employee has been deleted',
   'rightPanel.clickToEdit': 'Click to edit',
   'rightPanel.bioPlaceholder': 'Add a bio',
   'rightPanel.avatarEditTitle': 'Edit avatar',
@@ -1043,7 +1045,7 @@ export const enUS = {
   'rightPanel.avatarReset': 'Reset',
   'rightPanel.avatarResetHint': 'Restore the default avatar shape (accent color is kept)',
   'rightPanel.avatarAccentHint':
-    "The accent color is this bot's tone across the app (preset avatar fill, name and @ mentions, composer buttons, names on the board and workbench). It is independent of whether you upload an avatar.",
+    "The accent color is this digital employee's tone across the app (preset avatar fill, name and @ mentions, composer buttons, names on the board and workbench). It is independent of whether you upload an avatar.",
   'rightPanel.avatarAccentCurrent': 'Current: {color}',
   'rightPanel.avatarAccentReset': 'Default color',
   'rightPanel.avatarAccentResetHint': 'Restore the default monochrome accent',
@@ -1063,7 +1065,7 @@ export const enUS = {
   'botTemplate.desktopOnly': 'Desktop only',
   'botTemplate.exportDialogTitle': 'Export "{name}" as template',
   'botTemplate.exportDialogHint':
-    'Templates let others quickly reuse this bot, or restore it on your other devices.',
+    'Templates let others quickly reuse this digital employee, or restore it on your other devices.',
   'botTemplate.loading': 'Loading…',
   'botTemplate.includeTitle': 'Includes',
   'botTemplate.includePersona': 'Persona (personality, tone, style, values, sample dialogues)',
@@ -1087,26 +1089,28 @@ export const enUS = {
   'botTemplate.exportDone': 'Template exported to {path}',
   'botTemplate.exportFailed': 'Export failed: {reason}',
   'botTemplate.importEntry': 'Import from template',
-  'botTemplate.importTitle': 'Import bot from template',
-  'botTemplate.importHint': 'Pick a .kepcup-bot.json template file to create a new bot.',
+  'botTemplate.importTitle': 'Import employee from template',
+  'botTemplate.importHint':
+    'Pick a .kepcup-bot.json template file to create a new digital employee.',
   'botTemplate.pickFile': 'Choose file',
   'botTemplate.noFilePicked': 'No file selected',
   'botTemplate.inspectFailed': 'Failed to read template: {reason}',
   'botTemplate.importedSkillsNote':
     '{count} library-imported skills in this template must be re-imported after install.',
   'botTemplate.importedSkillsSkipped':
-    "{count} library skills were not installed with this template: {names}. Re-import them from the new bot's skills panel",
-  'botTemplate.importConfirm': 'Import and create bot',
-  'botTemplate.importDone': 'Bot "{name}" created from template',
+    "{count} library skills were not installed with this template: {names}. Re-import them from the new digital employee's skills panel",
+  'botTemplate.importConfirm': 'Import and create employee',
+  'botTemplate.importDone': 'Digital employee "{name}" created from template',
   'botTemplate.importFailed': 'Import failed: {reason}',
   'botTemplate.importSkillFailures': '{count} skills were not installed: {names}',
   // Team template import dialog (2026-11 "+" menu rework: mode → file two steps;
   // the server creates the Bot directly)
-  'botTemplate.teamImportModeHint': 'Pick the new Bot’s type first, then choose the template file.',
+  'botTemplate.teamImportModeHint':
+    'Pick the new digital employee’s type first, then choose the template file.',
   'botTemplate.teamImportFileHint':
-    'Choose a .kepcup-bot.json template file; the Bot is created on the server right after upload.',
+    'Choose a .kepcup-bot.json template file; the digital employee is created on the server right after upload.',
   'botTemplate.teamFileTooLarge': 'The template file exceeds the 4MB limit',
-  'botTemplate.teamFileInvalid': 'The file is not a valid Bot template (.kepcup-bot.json)',
+  'botTemplate.teamFileInvalid': 'The file is not a valid employee template (.kepcup-bot.json)',
   'botTemplate.teamImporting': 'Importing…',
   'locked.title': "Can't access data",
   'locked.reason': 'Reason: {reason}',
@@ -1154,7 +1158,7 @@ export const enUS = {
   'rightPanel.tabAccess': 'Access',
   'rightPanel.grantsEmpty': 'This chat has no active access grants.',
   'rightPanel.grantsHint':
-    'Grants apply only to the requesting bot and the current chat. You can revoke them at any time; revocation takes effect immediately.',
+    'Grants apply only to the requesting digital employee and the current chat. You can revoke them at any time; revocation takes effect immediately.',
   'rightPanel.grantRead': 'Read-only',
   'rightPanel.grantWrite': 'Read/write',
   'rightPanel.grantOnce': 'Just this once',
@@ -1181,10 +1185,10 @@ export const enUS = {
     'Unattended mode is on: every conversation runs at full control.',
   'permissionMode.enableAutoTitle': 'Turn on auto approve',
   'permissionMode.enableAutoBody':
-    'File access in this chat (including writes outside the workspace), environment installs and skill imports are approved automatically. Commands still follow the sandbox rules; unsandboxed execution, git remote operations, MCP writes and external agents still ask. Applies to this chat only (a project chat applies it to every bot in it, and delegated chats inherit the level of the chat that delegated). The choice is saved per chat and restored after a restart; it returns to manual when it expires or you turn it off.',
+    'File access in this chat (including writes outside the workspace), environment installs and skill imports are approved automatically. Commands still follow the sandbox rules; unsandboxed execution, git remote operations, MCP writes and external agents still ask. Applies to this chat only (a project chat applies it to every digital employee in it, and delegated chats inherit the level of the chat that delegated). The choice is saved per chat and restored after a restart; it returns to manual when it expires or you turn it off.',
   'permissionMode.enableBypassTitle': 'Turn on full control',
   'permissionMode.enableBypassBody':
-    "Every permission prompt in this chat is skipped, and commands leave the sandbox while the bot's network policy is Open. Catastrophic commands (such as rm -rf /, writing raw disks, formatting drives, shutting down) are still refused outright, and the app data directory stays inaccessible. Applies to this chat only (a project chat applies it to every bot in it, and delegated chats inherit the level of the chat that delegated). The choice is saved per chat and restored after a restart; it returns to manual when it expires or you turn it off.",
+    "Every permission prompt in this chat is skipped, and commands leave the sandbox while the digital employee's network policy is Open. Catastrophic commands (such as rm -rf /, writing raw disks, formatting drives, shutting down) are still refused outright, and the app data directory stays inaccessible. Applies to this chat only (a project chat applies it to every digital employee in it, and delegated chats inherit the level of the chat that delegated). The choice is saved per chat and restored after a restart; it returns to manual when it expires or you turn it off.",
   'permissionMode.acknowledgeAuto':
     'I understand auto approve skips these prompts and accept the risk',
   'permissionMode.acknowledgeBypass':
@@ -1195,7 +1199,7 @@ export const enUS = {
   'unattended.settingsSection': 'Unattended mode',
   'settings.taintGuard': 'Taint egress protection (advanced)',
   'settings.taintGuardHint':
-    "For 24 hours after a bot reads data from a connected app, every outbound action requires approval: network access, the browser, write-type app tools, commands that can reach the network (except built-in read-only allowlist commands), and sandboxed commands and network requests from external agents. In unattended mode these are approved automatically and summarized in Bot details. On by default; turning it off weakens protection against prompt injection (commands inside an external agent's sandbox also stop being judged by KepCup).",
+    "For 24 hours after a digital employee reads data from a connected app, every outbound action requires approval: network access, the browser, write-type app tools, commands that can reach the network (except built-in read-only allowlist commands), and sandboxed commands and network requests from external agents. In unattended mode these are approved automatically and summarized in employee details. On by default; turning it off weakens protection against prompt injection (commands inside an external agent's sandbox also stop being judged by KepCup).",
   'bot.egressSummary':
     'After reading app data, {count} outbound actions were auto-allowed in unattended mode',
   'bot.egressSummaryRefused': '{count} more were denied',
@@ -1209,7 +1213,7 @@ export const enUS = {
   'unattended.enable': 'Turn on unattended mode',
   'unattended.enableTitle': 'Turn on unattended mode',
   'unattended.enableBody':
-    'When on, every conversation runs at the full-control level: all actions that need your approval are approved automatically (access grants, unsandboxed execution, commands in confirm-each-command mode, environment installs, and skill installs—including external skill repositories the bot finds and asks to import). Catastrophic commands are still refused outright, and the app data directory always stays inaccessible. Every automatic approval is logged for audit and summarized after the mode is turned off.',
+    'When on, every conversation runs at the full-control level: all actions that need your approval are approved automatically (access grants, unsandboxed execution, commands in confirm-each-command mode, environment installs, and skill installs—including external skill repositories the digital employee finds and asks to import). Catastrophic commands are still refused outright, and the app data directory always stays inaccessible. Every automatic approval is logged for audit and summarized after the mode is turned off.',
   'unattended.acknowledge': "I understand these risks while it's on",
   'unattended.manualOff': 'Turn off manually',
   'unattended.hoursOff': 'Turns off automatically after {hours} hours',
@@ -1245,7 +1249,8 @@ export const enUS = {
   'workdirs.none': 'Choose a working directory…',
   'workdirs.missingWarning': 'Directory unavailable (moved or deleted)',
   'workdirs.removeCurrent': 'Remove current directory',
-  'workdirs.switchBlocked': "A bot is running, so the working directory can't be changed",
+  'workdirs.switchBlocked':
+    "A digital employee is running, so the working directory can't be changed",
   'workdirs.settingsTitle': 'Directory settings',
   'workdirs.settingsDenyRead': 'Deny read (glob, one per line)',
   'workdirs.settingsDenyWrite': 'Deny write (glob, one per line)',
@@ -1405,8 +1410,8 @@ export const enUS = {
   'project.members.count': '{count} members',
   'project.members.add': 'Add members',
   'project.members.manage': 'Manage members…',
-  'project.members.search': 'Search bots',
-  'project.members.noAddable': 'No bots available to add',
+  'project.members.search': 'Search employees',
+  'project.members.noAddable': 'No digital employees available to add',
   'project.tab.badgeNew': '{count} new messages',
   'project.tab.badgePending': 'Actions need approval',
   'projectSettings.title': 'Project details',
@@ -1417,7 +1422,7 @@ export const enUS = {
   'projectSettings.nav.schedules': 'Schedules & monitoring',
   'projectSettings.nav.danger': 'Other',
   'projectSettings.plugins.hint':
-    "Available to every member bot in this project's conversations and tasks; member bots' own settings stay unchanged.",
+    "Available to every employee in this project's conversations and tasks; member settings stay unchanged.",
   'projectSettings.plugins.empty': 'No plugins installed yet — take a look at the plugin store.',
   'projectSettings.plugins.detail': 'Connections & config',
   'projectSettings.plugins.enableFirst':
@@ -1427,7 +1432,7 @@ export const enUS = {
     'Plugin config is global and applies to every conversation.',
   'projectSettings.plugins.connections': 'Connections authorized for this project',
   'projectSettings.plugins.connectionsHint':
-    "Selected connections are available to every member bot in this project's conversations and tasks without changing their own bindings; none selected = only the member bots' own bindings.",
+    "Selected connections are available to all employees in this project's conversations and tasks without changing their own bindings; none selected = only each employee's own bindings.",
   'projectSettings.plugins.kindMail': 'Mailboxes',
   'projectSettings.plugins.kindConnector': 'Connected apps',
   'projectSettings.plugins.kindIm': 'IM accounts',
@@ -1473,10 +1478,11 @@ export const enUS = {
   'projectCompose.leadPlaceholder': 'Type a name to filter, or create a lead',
   'projectCompose.leadPlaceholderNoCreate': 'Type a name to filter the lead',
   'projectCompose.membersPlaceholder': 'Add project members',
-  'projectCompose.emptyList': 'No Bots available. Type a name and press Enter to create one.',
-  'projectCompose.emptyListNoCreate': 'No Bots available.',
+  'projectCompose.emptyList':
+    'No digital employees available. Type a name and press Enter to create one.',
+  'projectCompose.emptyListNoCreate': 'No digital employees available.',
   'projectCompose.createUnavailable':
-    'On a team server you cannot quick-create “{name}” here — create the Bot from the “+” menu team group first, then pick it.',
+    'On a team server you cannot quick-create “{name}” here — create the digital employee from the “+” menu team group first, then pick it.',
   'projectCompose.needLead': 'Select a project lead first',
   'projectCompose.needMembers': 'Add at least 1 more member',
   'projectCompose.alreadyAdded': '{name} is already selected',
@@ -1485,7 +1491,7 @@ export const enUS = {
   'projectCompose.leadBadge': 'Lead',
   'projectCompose.cancel': 'Cancel',
   'projectCompose.inputLabel': "Choose the project group's lead and members",
-  'projectCompose.listLabel': 'Candidate Bots',
+  'projectCompose.listLabel': 'Candidate employees',
   'turn.routing': 'Deciding who will reply…',
   'turn.running': '{current} is replying, {queue} queued',
   'turn.single': '{current} is replying',
@@ -1493,7 +1499,7 @@ export const enUS = {
   'composer.replyCancel': 'Cancel quote',
   'composer.mentionPlaceholder': 'Type @ to choose members',
   'composer.mentionProject': 'Project group',
-  'composer.mentionKindBot': 'Bot',
+  'composer.mentionKindBot': 'Employee',
   'composer.mentionKindProject': 'Project',
   'composer.mentionKindMember': 'Member',
   'composer.mentionPickFile': 'Choose a file or folder',
@@ -1535,7 +1541,7 @@ export const enUS = {
   'approvals.computerControlApp': 'Target app',
   'approvals.computerControlAction': 'First action',
   'approvals.computerControlRisk':
-    'The bot will read and drive native desktop apps on this machine (clicks, typing). "This conversation" skips per-action prompts for the session; the on-screen "Stop control" button ends it any time. Sensitive text never appears on this card.',
+    'The digital employee will read and drive native desktop apps on this machine (clicks, typing). "This conversation" skips per-action prompts for the session; the on-screen "Stop control" button ends it any time. Sensitive text never appears on this card.',
   'approvals.gitRemoteOperation': 'Operation',
   'approvals.gitRemoteArgs': 'Arguments',
   'approvals.gitRemoteRisk':
@@ -1556,9 +1562,9 @@ export const enUS = {
   'approvals.egress.since': 'App data read since',
   'approvals.egress.allowOnce': 'Allow once',
   'approvals.egress.explain':
-    'In this conversation, this Bot has read data from connected apps. To prevent injected instructions from leaking that data, egress operations need your confirmation each time; the full content to be sent is shown above. You can also choose longer allowances (always allow in this conversation / stop confirming the same command). They apply only to this conversation and require confirmation again after app data is read once more.',
+    'In this conversation, this digital employee has read data from connected apps. To prevent injected instructions from leaking that data, egress operations need your confirmation each time; the full content to be sent is shown above. You can also choose longer allowances (always allow in this conversation / stop confirming the same command). They apply only to this conversation and require confirmation again after app data is read once more.',
   'approvals.egress.taintedHint':
-    'This Bot has read data from connected apps in this conversation—pay extra attention to whether this operation would send that data outside.',
+    'This digital employee has read data from connected apps in this conversation—pay extra attention to whether this operation would send that data outside.',
   'approvals.commandDuration': 'Same command in this conversation',
   'approvals.foldedApprovedCommand': 'Allowed (same command in this conversation)',
   'approvals.environmentTitle': 'Environment installation request',
@@ -1566,7 +1572,7 @@ export const enUS = {
   'approvals.environmentSize': 'Size',
   'approvals.environmentSource': 'Source',
   'approvals.environmentNote':
-    "Installed to the app's private directory (~/.kepcup/toolchains/), shared by all Bots, without modifying the system environment.",
+    "Installed to the app's private directory (~/.kepcup/toolchains/), shared by all digital employees, without modifying the system environment.",
   'approvals.environmentSystemHint':
     'This environment is installed by the system package manager. Run the following command in a terminal, then click "Recheck":',
   'approvals.environmentMacHint':
@@ -1580,10 +1586,11 @@ export const enUS = {
   'approvals.envStage.done': 'Installed',
   'approvals.envStage.failed': 'Installation failed',
   'approvals.environmentFailed': 'Installation failed. See "Environment" in settings for details.',
-  'approvals.environmentDone': 'Installation complete. The requesting Bot has been notified.',
+  'approvals.environmentDone':
+    'Installation complete. The requesting digital employee has been notified.',
   'settings.envSection': 'Environment',
   'settings.envNote':
-    "Host-level environments (shared by all Bots) are installed to the app's private directory; virtual environments and dependencies inside the workspace are managed by the Bot and are not listed here.",
+    "Host-level environments (shared by all digital employees) are installed to the app's private directory; virtual environments and dependencies inside the workspace are managed by the digital employee and are not listed here.",
   'settings.envEmpty': 'No environments installed yet.',
   'settings.envStatusInstalled': 'Installed',
   'settings.envStatusInstalling': 'Installing',
@@ -1598,7 +1605,7 @@ export const enUS = {
   'settings.envRemove': 'Delete',
   'settings.envRemoveTitle': 'Delete {item}',
   'settings.envRemoveBody':
-    'This will delete the files in the installation directory and remove the item from the list. All Bots share this environment, so Bots using it will stop working after deletion. You can request installation again at any time.',
+    'This will delete the files in the installation directory and remove the item from the list. All digital employees share this environment, so digital employees using it will stop working after deletion. You can request installation again at any time.',
   'settings.envRemoveCancel': 'Cancel',
   'settings.envRemoved': 'Deleted',
   'settings.envRecheck': 'Recheck',
@@ -1638,7 +1645,7 @@ export const enUS = {
   'avatars.crop.saving': 'Uploading…',
   'avatars.crop.loadFailed': 'Failed to read the image. Try another one.',
   'memory.searchPlaceholder': 'Search memories…',
-  'memory.empty': 'This Bot has no memories yet.',
+  'memory.empty': 'This digital employee has no memories yet.',
   'memory.searchEmpty': 'No matching memories.',
   'memory.kind.fact': 'Fact',
   'memory.kind.preference': 'Preference',
@@ -1660,7 +1667,7 @@ export const enUS = {
   'memory.evidenceDeleted': 'Source conversation deleted',
   'memory.deleteTitle': 'Delete this memory?',
   'memory.deleteBody':
-    'After deletion the Bot will no longer remember this (status becomes withdrawn). This cannot be undone.',
+    'After deletion the digital employee will no longer remember this (status becomes withdrawn). This cannot be undone.',
   'memory.saved': 'Saved',
   'memory.deleted': 'Deleted',
   'memory.contentRequired': 'Content cannot be empty',
@@ -1678,7 +1685,7 @@ export const enUS = {
   'settings.profilePersonaTitle': 'User persona',
   'settings.profileMenuCard': 'Persona card preview',
   'settings.profileNote':
-    'User persona shared by all Bots. The profile curation task and your edits here are the only two writers; edits take effect immediately, without proposals.',
+    'User persona shared by all digital employees. The profile curation task and your edits here are the only two writers; edits take effect immediately, without proposals.',
   'settings.profileCardTitle': 'Profile card preview',
   'settings.profileCardCompiled': 'Compiled at {time}',
   'settings.profileCardEmpty': 'The profile curation task has not compiled a card yet.',
@@ -1696,7 +1703,7 @@ export const enUS = {
   'settings.profileCategoryLabel': 'Category',
   'settings.profileDeleteTitle': 'Delete this profile entry?',
   'settings.profileDeleteBody':
-    'After deletion, no Bot will see this profile entry. This takes effect immediately and cannot be undone; related memories are unaffected.',
+    'After deletion, no digital employee will see this profile entry. This takes effect immediately and cannot be undone; related memories are unaffected.',
   'settings.profileSaved': 'Saved',
   'settings.profileDeleted': 'Deleted',
   'settings.usageSection': 'Usage',
@@ -1755,9 +1762,9 @@ export const enUS = {
   'settings.usageModelUsageHint': 'Token share within the selected range',
   'settings.usageComposition': 'Composition',
   'settings.usageByLoop': 'By task',
-  'settings.usageByBot': 'By Bot',
+  'settings.usageByBot': 'By employee',
   'settings.usageByLoopHint': 'Which loops consume tokens (input / output split)',
-  'settings.usageByBotHint': 'Which Bots consume tokens (input / output split)',
+  'settings.usageByBotHint': 'Which digital employees consume tokens (input / output split)',
   'settings.usageByTool': 'By tool',
   'settings.usageByToolHint':
     'Which tools fill the context (result / call args, estimated; built-in tasks only)',
@@ -1769,7 +1776,7 @@ export const enUS = {
   'settings.usageNoData': 'No data in this range',
   'settings.usageDetails': 'Daily details',
   'settings.usageDetailsHint':
-    'Aggregated by Bot, task type, and local date; expand to verify rows',
+    'Aggregated by digital employee, task type, and local date; expand to verify rows',
   'settings.usageDurationHM': '{hours}h {minutes}m',
   'settings.usageDurationH': '{hours}h',
   'settings.usageDurationM': '{minutes}m',
@@ -1784,7 +1791,7 @@ export const enUS = {
     'External agents are billed through their own subscriptions or accounts; KepCup does not calculate costs. Entries without reported tokens are recorded by model turns.',
   'settings.usageColumnAgent': 'Agent',
   'settings.usageColumnTurns': 'Turns',
-  'settings.usageGlobalBots': '(Global tasks, no Bot)',
+  'settings.usageGlobalBots': '(Global tasks, no employee)',
   'usage.loop.triage': 'Routing',
   'usage.loop.reflection': 'Reflection',
   'usage.loop.memory_consolidation': 'Memory consolidation',
@@ -1803,7 +1810,7 @@ export const enUS = {
   'usage.loop.micro_app': 'Micro-app',
   'settings.embeddingSection': 'Embedding source',
   'settings.embeddingNote':
-    'Embedding method for memory retrieval; falls back to full-text search when not ready. The "Local model" (jina-embeddings-v2-base-zh, 768 dimensions, Chinese-English bilingual) and the ONNX runtime (about 276MB combined) are installed to the app\'s private directory and shared by all Bots; if the model is not ready, you can download it below or install it automatically via an environment request. GPU acceleration is selected automatically by platform (macOS CoreML / Windows DirectML, falling back to CPU when unavailable). "Vendor API" uses the configuration in the "Embedding model" section above; changing the source rebuilds the vector index for all Bots.',
+    'Embedding method for memory retrieval; falls back to full-text search when not ready. The "Local model" (jina-embeddings-v2-base-zh, 768 dimensions, Chinese-English bilingual) and the ONNX runtime (about 276MB combined) are installed to the app\'s private directory and shared by all digital employees; if the model is not ready, you can download it below or install it automatically via an environment request. GPU acceleration is selected automatically by platform (macOS CoreML / Windows DirectML, falling back to CPU when unavailable). "Vendor API" uses the configuration in the "Embedding model" section above; changing the source rebuilds the vector index for all digital employees.',
   'settings.embeddingSourceNone': 'Not configured',
   'settings.embeddingSourceLocal': 'Local model',
   'settings.embeddingSourceProvider': 'Vendor API (uses "Embedding model" configuration above)',
@@ -1827,12 +1834,12 @@ export const enUS = {
   'approvals.skillImportDepsNone': 'None',
   'approvals.skillImportMissing': 'Missing dependencies',
   'approvals.skillImportMissingHint':
-    '(You can ask the Bot in the conversation to request installation via the environment manager)',
+    '(You can ask the digital employee in the conversation to request installation via the environment manager)',
   'approvals.skillImportPermissions': 'Permission declarations',
   'approvals.skillImportPermissionsNone': 'None declared',
   'approvals.skillImportRisks': 'Risk notes',
   'approvals.skillImportNote':
-    'Imported content is pinned to this commit, stored in the read-only skill library, and cannot be modified. It is shared by all Bots and installed independently by each.',
+    'Imported content is pinned to this commit, stored in the read-only skill library, and cannot be modified. It is shared by all digital employees and installed independently by each.',
   'approvals.skillPresetTitle': 'Install recommended skills',
   'approvals.mcpToolTitle': 'Call MCP tool',
   'approvals.mcpTool': 'Tool',
@@ -1845,8 +1852,8 @@ export const enUS = {
   'approvals.appFullArgs': 'Full arguments',
   'approvals.appIrreversible':
     'This action cannot be undone: once executed it cannot be reverted, and it can only be approved for "just this once". Check the full arguments below.',
-  'approvals.durationBot': 'Always allow for this Bot',
-  'approvals.foldedApprovedBot': 'Allowed (always allow for this Bot)',
+  'approvals.durationBot': 'Always allow for this employee',
+  'approvals.foldedApprovedBot': 'Allowed (always allow for this employee)',
   'approvals.mcpRecipient': 'Recipient',
   'approvals.priorUncertain':
     'The result of the same operation last time is unknown. Check whether it took effect first.',
@@ -1880,8 +1887,8 @@ export const enUS = {
     "This operation is executed by the external agent's own tools, bypassing the KepCup sandbox; changes are not guaranteed to be reversible.",
   'approvals.agentToolConfigNote':
     'These files are read by the agent itself (they may contain instructions, hooks, or permission rules); KepCup cannot disable this. After you confirm, you will not be asked again in this conversation.',
-  'approvals.butlerTeamTitle': 'Butler suggestion: create Bots in bulk',
-  'approvals.butlerBotTitle': 'Butler suggestion: create Bot',
+  'approvals.butlerTeamTitle': 'Butler suggestion: create employees in bulk',
+  'approvals.butlerBotTitle': 'Butler suggestion: create an employee',
   'approvals.butlerProjectTitle': 'Butler suggestion: create project group',
   'approvals.butlerProjectName': 'Project group name',
   'approvals.butlerProjectGoal': 'Project goal',
@@ -1896,7 +1903,7 @@ export const enUS = {
   'handover.title': 'Asset handover',
   'handover.direction': '{from} → {to}',
   'handover.directionNew': '{from} → new {to}',
-  'handover.newBotDetails': 'New Bot settings',
+  'handover.newBotDetails': 'New employee settings',
   'handover.bio': 'Bio',
   'handover.model': 'Model',
   'handover.routines': 'Routines',
@@ -1909,7 +1916,7 @@ export const enUS = {
   'handover.group.skill': 'Skills',
   'handover.group.memory': 'Memories',
   'handover.group.wiki': 'Wiki',
-  'handover.group.widget': 'Widgets (Bot level)',
+  'handover.group.widget': 'Widgets (employee level)',
   'handover.action.move': 'Hand over',
   'handover.action.share': 'Share',
   'handover.action.copy': 'Copy',
@@ -2000,7 +2007,7 @@ export const enUS = {
   'task.titleWithOwner': "{name}'s task “{title}”",
   'task.backgroundBadge': 'Background',
   'task.backgroundHint':
-    'This is a background task started by the bot; it does not affect the conversation.',
+    'This is a background task started by the digital employee; it does not affect the conversation.',
   'task.state.submitted': 'Queued',
   'task.state.running': 'In progress',
   'task.state.completed': 'Completed',
@@ -2014,7 +2021,7 @@ export const enUS = {
   'task.capabilities': 'Capabilities: {list}',
   'task.injected': 'Forwarded a new instruction to this task: {text}',
   'task.injectNotDelivered':
-    '(Not delivered: the task is wrapping up. Ask the Bot to redo it later if needed.)',
+    '(Not delivered: the task is wrapping up. Ask the digital employee to redo it later if needed.)',
   'task.cancelledBecause': 'Canceled: {reason}',
   'task.cancelledPlain': 'Canceled',
   'task.setupHint':
@@ -2064,7 +2071,7 @@ export const enUS = {
   'task.run.writes': 'Write task',
   'task.run.readOnly': 'Read-only task',
   'task.run.workdir': 'Working directory',
-  'task.run.home': 'Bot folder',
+  'task.run.home': 'Employee folder',
   'task.run.workspace': 'Workspace',
   'task.run.taskId': 'Task {id}',
   'task.run.args': 'Arguments',
@@ -2150,7 +2157,7 @@ export const enUS = {
   'task.questionFromUnknown': 'A task needs your decision',
   'task.questionExpired': 'The task has ended, so this question no longer needs an answer.',
   'task.questionFreeText':
-    'You can also answer in the input box and the Bot will pass it to this task.',
+    'You can also answer in the input box and the digital employee will pass it to this task.',
   'task.questionCustomTag': 'Custom',
   'task.questionCustomPlaceholder': 'Enter a custom option…',
   'task.questionCustomAdd': 'Add',
@@ -2169,7 +2176,7 @@ export const enUS = {
   'approvals.skillPresetSourceValue':
     'Built-in recommendation (shipped with the app, statically security-scanned before release)',
   'approvals.skillPresetNote':
-    'Once approved, it will be installed as a public skill (available to all Bots) and used for the current task immediately.',
+    'Once approved, it will be installed as a public skill (available to all digital employees) and used for the current task immediately.',
   'skills.tabHint':
     'Skills enter the prompt by name and description; scripts run only in the sandbox.',
   'skills.teamManagedHint':
@@ -2221,7 +2228,7 @@ export const enUS = {
   'skills.rollbackDone': 'Rolled back',
   'skills.uninstallTitle': 'Uninstall skill {name}',
   'skills.uninstallBody':
-    "This removes this Bot's reference to the skill. If no other Bot uses the same version, the version is also removed from the skill library. This cannot be undone.",
+    "This removes this digital employee's reference to the skill. If no other digital employee uses the same version, the version is also removed from the skill library. This cannot be undone.",
   'skills.uninstalled': 'Uninstalled',
   'skills.missingTitle': 'Skill files were deleted',
   'skills.missingBody':
@@ -2243,7 +2250,7 @@ export const enUS = {
   'extensionCenter.tabs.settings': 'Settings',
   'extensionCenter.tabs.local': 'Local skills',
   'extensionCenter.local.intro':
-    'Scans skills installed on this machine (npx skills add puts them under ~/.agents/skills). Scanning only reads files and never executes code; enabling materializes a read-only copy, scripts run only in the sandbox, and only the description reaches the Bot prompt.',
+    'Scans skills installed on this machine (npx skills add puts them under ~/.agents/skills). Scanning only reads files and never executes code; enabling materializes a read-only copy, scripts run only in the sandbox, and only the description reaches the digital employee prompt.',
   'extensionCenter.local.rootExists': 'Found',
   'extensionCenter.local.rootMissing': 'Missing',
   'extensionCenter.local.rescan': 'Rescan',
@@ -2260,8 +2267,8 @@ export const enUS = {
   'extensionCenter.local.update': 'Update to latest',
   'extensionCenter.local.forget': 'Remove record',
   'extensionCenter.local.bots': 'Visible to',
-  'extensionCenter.local.noBots': 'No bots yet',
-  'extensionCenter.local.removeBotTitle': 'Stop allowing this bot to use the skill',
+  'extensionCenter.local.noBots': 'No digital employees yet',
+  'extensionCenter.local.removeBotTitle': 'Stop allowing this employee to use the skill',
   'extensionCenter.local.risks': '{count} risk hints',
   'extensionCenter.local.compat.compatible': 'Compatible',
   'extensionCenter.local.compat.partial': 'Partially compatible',
@@ -2272,12 +2279,12 @@ export const enUS = {
   'extensionCenter.local.forgotToast': 'Removed the record of "{name}"',
   'extensionCenter.local.failed': 'Action failed: {error}',
   'extensionCenter.local.confirmForget':
-    'Remove the local skill record for "{name}"? The source directory stays; materialized copies are uninstalled from its bots.',
+    'Remove the local skill record for “{name}”? The source directory stays; materialized copies are uninstalled from the digital employees that use it.',
   'extensionCenter.localCollab.hint':
     'Collaborate directly with other apps on the same computer (no cloud involved).',
   'extensionCenter.localCollab.inkcop.enable': 'Enable InkCop collaboration',
   'extensionCenter.localCollab.inkcop.description':
-    'Once enabled, you can set up an InkCop agent connection in Bot details',
+    'Once enabled, you can set up an InkCop agent connection in employee details',
   'extensionCenter.localCollab.inkcop.online': 'Bridge connected',
   'extensionCenter.localCollab.inkcop.offline': 'Bridge not connected',
   'extensionCenter.localCollab.inkcop.enabledToast': 'InkCop local collaboration enabled',
@@ -2295,7 +2302,7 @@ export const enUS = {
     'The InkCop key is invalid or not configured. Enter the API key from your InkCop settings.',
   'contacts.inkcopAgents': 'Linked InkCop agents',
   'contacts.inkcopAgentsHint':
-    'When checked, this Bot communicates directly with the selected InkCop agents through the same-machine bridge (main agent plus items visible in the “Agents” mini app).',
+    'When checked, this digital employee communicates directly with the selected InkCop agents through the same-machine bridge (main agent plus items visible in the “Agents” mini app).',
   'contacts.inkcopAgentsOffline': 'InkCop bridge is not connected; cannot load agents',
   'contacts.inkcopAgentsEmpty':
     'No agents available (make sure InkCop has local connection enabled and version ≥ 2)',
@@ -2305,13 +2312,13 @@ export const enUS = {
   'contacts.inkcopAgentKindApp': 'Agent',
   'extensionCenter.connections.back': 'Back to app list',
   'extensionCenter.mcp.hint':
-    'Add and manage MCP tool servers (command, URL, or .mcpb local package) and configure manual OAuth clients. Once enabled, select it in Bot settings to let that Bot use its tools; each call requires approval by default. For everyday apps, add them in the Connections tab.',
+    'Add and manage MCP tool servers (command, URL, or .mcpb local package) and configure manual OAuth clients. Once enabled, select it in employee settings to let that digital employee use its tools; each call requires approval by default. For everyday apps, add them in the Connections tab.',
   'extensionCenter.mcp.empty':
     'No MCP servers installed yet. Create one below (stdio / HTTP / SSE) or install a .mcpb local package; for everyday apps, add them in the Connections tab.',
   'extensionCenter.mcp.hintScoped':
-    'Tool servers provided by this plugin: enable, test connections and tune per-tool policies here. Tools are connected and fully enabled automatically after install; only tools added or changed by the server later require review here. Enable the plugin in Bot settings and its tools become available; each call requires approval by default.',
+    'Tool servers provided by this plugin: enable, test connections and tune per-tool policies here. Tools are connected and fully enabled automatically after install; only tools added or changed by the server later require review here. Enable the plugin in employee settings and its tools become available; each call requires approval by default.',
   'extensionCenter.mcp.hintScopedInstances':
-    'Tool servers provided by this plugin: enable, test connections and tune per-tool policies here. Tools are connected and fully enabled automatically once credentials are saved; only tools added or changed by the server later require review here. Enable the plugin in Bot settings, then tick the tool services on its card to authorize them for a Bot; each call requires approval by default.',
+    'Tool servers provided by this plugin: enable, test connections and tune per-tool policies here. Tools are connected and fully enabled automatically once credentials are saved; only tools added or changed by the server later require review here. Enable the plugin in employee settings, then tick the tool services on its card to authorize them for a digital employee; each call requires approval by default.',
   'extensionCenter.mcp.emptyScoped': 'This plugin provides no tool servers yet.',
   'plugins.title': 'Installed plugins',
   'plugins.hint':
@@ -2345,15 +2352,16 @@ export const enUS = {
   'plugins.fieldForm.hide': 'Hide value',
   'plugins.installHint.title': '"{name}" installed',
   'plugins.installHint.body':
-    'A plugin\'s capabilities do not take effect automatically. Enable it under "Plugins" in the Bot details or project settings for the corresponding Bots to use it.',
-  'plugins.installHint.addToBots': 'Add to Bots now…',
+    'A plugin\'s capabilities do not take effect automatically. Enable it under "Plugins" in the employee details or project settings for the corresponding digital employees to use it.',
+  'plugins.installHint.addToBots': 'Add to employees now…',
   'plugins.installHint.done': 'Done',
   'plugins.installHint.dismiss': "Don't remind me again",
-  'plugins.installHint.pickTitle': 'Add to which Bots?',
-  'plugins.installHint.pickHint': 'Selected Bots will enable "{name}" and can use it right away.',
+  'plugins.installHint.pickTitle': 'Add to which employees?',
+  'plugins.installHint.pickHint':
+    'Selected digital employees will enable "{name}" and can use it right away.',
   'plugins.installHint.add': 'Add',
-  'plugins.installHint.added': 'Added to {count} Bot(s)',
-  'plugins.installHint.noBots': 'No Bots yet. Create one in the sidebar first.',
+  'plugins.installHint.added': 'Added to {count} digital employee(s)',
+  'plugins.installHint.noBots': 'No digital employees yet. Create one in the sidebar first.',
   'plugins.installHint.back': 'Back',
   'plugins.system.badge': 'System',
   'plugins.system.localCollab.title': 'Local app collaboration',
@@ -2448,13 +2456,13 @@ export const enUS = {
   'plugins.consent.runtimeCredentialsEmpty': 'No credentials required',
   'plugins.consent.runtimeStorage':
     'Local storage: up to {quota} (plugin key-value data, removed on uninstall)',
-  'plugins.consent.skills': 'Skills (visible to all Bots once installed)',
+  'plugins.consent.skills': 'Skills (visible to all digital employees once installed)',
   'plugins.consent.skillIncompatible': 'Incompatible with this environment: {reason}',
   'plugins.consent.skillDeps': 'Needs runtimes: {deps}',
   'plugins.consent.mcp': 'MCP servers',
   'plugins.consent.mcpb': 'Embedded local package · launch command',
   'plugins.consent.mcpbTemplateHint':
-    'Credentials are added after install: open the plugin’s Manage page and add one account per credential set. Each account can be assigned to different Bots.',
+    'Credentials are added after install: open the plugin’s Manage page and add one account per credential set. Each account can be assigned to different digital employees.',
   'plugins.consent.mcpHttp': 'Remote service · {host}',
   'plugins.consent.mcpHttpToolCap': 'Tool cap {cap}',
   'plugins.consent.mcpHttpFixedHeaders': 'Fixed headers: {headers}',
@@ -2470,7 +2478,7 @@ export const enUS = {
   'plugins.consent.connectorScopes': 'Scopes: {scopes}',
   'plugins.consent.mail': 'Mail templates',
   'plugins.consent.im':
-    'Instant messaging accounts (add an account after installing and bind it to the bot)',
+    'Instant messaging accounts (add an account after installing and bind it to the digital employee)',
   'plugins.consent.imEndpoint': 'Endpoint: {host}',
   'plugins.consent.imFeatures': 'Receive: {inbound} · Send: {outbound}',
   'plugins.consent.imYes': 'Yes',
@@ -2543,8 +2551,8 @@ export const enUS = {
     'Market and update settings live here; install, enable and uninstall plugins under Extension center → Installed.',
   'plugins.filter.all': 'All',
   'plugins.filter.empty': 'No plugins in this category.',
-  'plugins.bot.title': 'A Bot suggests installing a plugin',
-  'plugins.bot.reason': "The Bot's reason: {reason}",
+  'plugins.bot.title': 'An employee suggests installing a plugin',
+  'plugins.bot.reason': "The employee's reason: {reason}",
   'plugins.bot.notice': 'Nothing is installed until you confirm.',
   'plugins.bot.confirm': 'Confirm install',
   'plugins.bot.dismiss': 'Not now',
@@ -2552,7 +2560,7 @@ export const enUS = {
   'plugins.kind.capabilityModel': 'Models',
   'plugins.capabilityModels.title': 'Model entries',
   'plugins.capabilityModels.hint':
-    'One model per entry, declared by the plugin. Enable entries on the plugin card in the Bot details.',
+    'One model per entry, declared by the plugin. Enable entries on the plugin card in the employee details.',
   'plugins.capabilityModels.loadFailed': 'Failed to load model entries: {reason}',
   'plugins.capabilityModels.test': 'Test connection',
   'plugins.capabilityModels.testing': 'Testing…',
@@ -2573,8 +2581,9 @@ export const enUS = {
     'Fill in vendor credentials under "Account instances" below before this entry can run.',
   'plugins.capabilityModels.instanceFormNote':
     'Credentials are stored in the local key store and never appear in receipts or snapshots.',
-  'wiki.tabHint': "The Wiki is this Bot's own knowledge base.",
-  'wiki.empty': 'No Wiki pages yet. The Bot will create pages here after organizing information.',
+  'wiki.tabHint': "The Wiki is this digital employee's own knowledge base.",
+  'wiki.empty':
+    'No Wiki pages yet. The digital employee will create pages here after organizing information.',
   'wiki.searchPlaceholder': 'Search Wiki…',
   'wiki.searchEmpty': 'No matching pages.',
   'wiki.index': 'Contents',
@@ -2597,7 +2606,7 @@ export const enUS = {
   'wiki.actionFailed': 'Action failed',
   'wiki.sources.title': 'Sources',
   'wiki.sources.empty':
-    'No sources yet. Add a URL or paste text, or tell the Bot to “save to project wiki”.',
+    'No sources yet. Add a URL or paste text, or tell the digital employee to “save to project wiki”.',
   'wiki.sources.addUrl': 'Add URL',
   'wiki.sources.addUrlPlaceholder': 'https://',
   'wiki.sources.addText': 'Paste text',
@@ -2614,7 +2623,7 @@ export const enUS = {
   'rightPanel.tabSchedules': 'Scheduled tasks',
   'settings.schedulesSection': 'Scheduled tasks',
   'schedules.hint':
-    "Due scheduled tasks prompt the Bot to send a message; subject to each Bot's quiet hours and daily limit.",
+    "Due scheduled tasks prompt the digital employee to send a message; subject to each digital employee's quiet hours and daily limit.",
   'schedules.emptyConversation': 'This chat has no active scheduled tasks.',
   'schedules.emptyAll': 'There are no active scheduled tasks.',
   'schedules.nextFire': 'Next run: {time}',
@@ -2669,7 +2678,7 @@ export const enUS = {
     'This field needs its dedicated UI — change it on the settings page.',
   'settingCard.actionFailed': 'Action failed: {error}',
   'settingCard.userOnlyHint':
-    'This involves a security boundary and must be set up by you. The Bot cannot fill it in for you.',
+    'This involves a security boundary and must be set up by you. The digital employee cannot fill it in for you.',
   'settingCard.linkHint':
     "This needs to be completed on the settings page. The card will update automatically once done, or you can click “I've set it up”.",
   'settingCard.unknownItem': 'This setting no longer exists ({id})',
@@ -2685,15 +2694,15 @@ export const enUS = {
     "When on, tasks can batch and chain this task's tools (file reads, grep, MCP calls) in one JavaScript script; approvals and permission gates are unchanged. Conversation turns are unaffected.",
   'settingCard.botConfig.codemodeEngineNote':
     'The current task engine is not the built-in agent: codemode only applies to built-in-engine tasks; external-agent tasks are unaffected by this switch.',
-  'settingCard.skills.empty': 'This Bot has no skills that can be toggled.',
+  'settingCard.skills.empty': 'This digital employee has no skills that can be toggled.',
   'settingCard.skills.pick': 'Skills',
-  'settingCard.project.noBots': 'No Bots available',
+  'settingCard.project.noBots': 'No digital employees available',
   'settingCard.project.willAdd': 'Will add: {names}',
   'settingCard.project.willRemove': 'Will remove: {names}',
   'settingCard.project.leadHint':
     'After changing the lead, messages without @ will go to the new lead first for a decision',
   'settingCard.skills.publicHint':
-    '“{name}” is a public skill shared by all Bots. Enabling or disabling it affects every Bot; manage it on the Skills page.',
+    '“{name}” is a public skill shared by all digital employees. Enabling or disabling it affects every digital employee; manage it on the Skills page.',
   'settingCard.skills.openSkillsPage': 'Manage on Skills page',
   'settingCard.localSkills.loading': 'Loading local skills…',
   'settingCard.localSkills.empty':
@@ -2701,7 +2710,7 @@ export const enUS = {
   'settingCard.localSkills.pick': 'Local skill',
   'settingCard.localSkills.bots': 'Visible to',
   'settingCard.localSkills.botsHint':
-    'These bots can use the skill once enabled; unchecking uninstalls it from that bot.',
+    'These digital employees can use the skill once enabled; unchecking uninstalls it from that digital employee.',
   'settingCard.localSkills.updateAvailable':
     'This skill has an update; saving materializes the latest content.',
   'settingCard.workdir.protectAck':
@@ -2725,7 +2734,7 @@ export const enUS = {
   'settingCard.setupContinue': 'Done, continue',
   'watches.title': 'Web monitors',
   'watches.hint':
-    "Checks web pages on a schedule in the background and only wakes the Bot when the condition is met (checks themselves don't cost model calls). It pauses automatically after 5 consecutive failed checks or more than 24 alerts in 24 hours.",
+    "Checks web pages on a schedule in the background and only wakes the digital employee when the condition is met (checks themselves don't cost model calls). It pauses automatically after 5 consecutive failed checks or more than 24 alerts in 24 hours.",
   'watches.empty': 'This chat has no web monitors.',
   'watches.condition.changed': 'Page content changed',
   'watches.condition.contains': 'Page shows “{text}”',
@@ -2758,7 +2767,7 @@ export const enUS = {
   'watches.card.loading': 'Loading watch…',
   'triggers.title': 'Triggers',
   'triggers.hint':
-    'A trigger wakes the Bot for a check when its condition is met, without you sending a message. Only the app-start source exists today, and a one-shot trigger ends after it fires once.',
+    'A trigger wakes the digital employee for a check when its condition is met, without you sending a message. Only the app-start source exists today, and a one-shot trigger ends after it fires once.',
   'triggers.empty': 'This chat has no triggers.',
   'triggers.kind.appStart': 'App start',
   'triggers.kind.other': 'Other source',
@@ -2790,20 +2799,20 @@ export const enUS = {
   'triggers.card.loading': 'Loading trigger…',
   'rightPanel.browserShow': 'View browser',
   'rightPanel.browserShowHint':
-    "Open a window to view this Bot's page in the current conversation and sign in manually. After you close the window, the page continues in the background.",
+    "Open a window to view this digital employee's page in the current conversation and sign in manually. After you close the window, the page continues in the background.",
   'rightPanel.browserWindowTitle': "{name}'s browser",
   'rightPanel.browserShowFailed':
     "Couldn't open the browser window (page isn't open or was closed)",
   'rightPanel.browserClose': 'Release browser',
   'rightPanel.browserCloseHint':
-    "Force-close this Bot's browser page in the current conversation and free its resources; session data such as sign-ins is kept.",
+    "Force-close this digital employee's browser page in the current conversation and free its resources; session data such as sign-ins is kept.",
   'rightPanel.browserCloseFailed': "Couldn't release the browser page",
   'rightPanel.browserCloseUnavailable': "Release isn't active yet. Restart the app and try again.",
   'rightPanel.browserToolbarAgent':
     '{name} is using this page · Click or type in the page to take over',
   'rightPanel.browserToolbarUser':
     "You're in control · {name}'s browser actions are paused. Hand back when you're done.",
-  'rightPanel.browserToolbarHandback': 'Hand back to Bot',
+  'rightPanel.browserToolbarHandback': 'Hand back to the employee',
   'settings.sandboxBackend': 'Current backend: {backend}',
   'settings.sandboxBackendNone': "None (commands won't run)",
   'settings.sandboxEnhancedLabel': 'Enhanced ({backend})',
@@ -2855,7 +2864,7 @@ export const enUS = {
     'First-time setup downloads the Debian 12 image and installs the sandbox tools (about 1GB, several minutes).',
   'prompt.title': 'Finish sandbox setup',
   'prompt.body':
-    'After a one-time admin approval and restart, the Bot can run commands without per-command confirmation. You can set it up now or skip (keeping per-command confirmation mode).',
+    'After a one-time admin approval and restart, the digital employee can run commands without per-command confirmation. You can set it up now or skip (keeping per-command confirmation mode).',
   'prompt.prepare': 'Set up now',
   'prompt.later': 'Later',
   'prompt.skip': 'Skip',
@@ -2881,12 +2890,13 @@ export const enUS = {
   'settings.chatDisplay.userMessages': 'Your messages',
   'settings.chatDisplay.userMessagesHint':
     'Text, attachments, quotes you send, and items dispatched from the workbench',
-  'settings.chatDisplay.botMessages': 'Bot messages',
-  'settings.chatDisplay.botMessagesHint': 'Bot replies, voice, attachments and file artifacts',
+  'settings.chatDisplay.botMessages': 'Employee messages',
+  'settings.chatDisplay.botMessagesHint':
+    'Digital employee replies, voice, attachments and file artifacts',
   'settings.chatDisplay.delegation': 'Delegation & routing prompts',
   'settings.chatDisplay.delegationHint':
-    "Cross-Bot delegation sent / received / results, and the butler's routing suggestions",
-  'settings.chatDisplay.botOutputs': 'Bot outputs & reports',
+    "Delegation between digital employees — sent / received / results — and the butler's routing suggestions",
+  'settings.chatDisplay.botOutputs': 'Employee outputs & reports',
   'settings.chatDisplay.botOutputsHint':
     'Present cards (tables / charts / metrics), custom widgets and app UI cards',
   'settings.chatDisplay.setupInterview': 'Setup interview',
@@ -2911,9 +2921,11 @@ export const enUS = {
   'settings.chatDisplay.watchCards': 'Watch alerts',
   'settings.chatDisplay.watchCardsHint': 'Web watch creation and alert cards',
   'settings.chatDisplay.handoverNotes': 'Handover notes',
-  'settings.chatDisplay.handoverNotesHint': 'Handover / share / copy notes between Bots',
+  'settings.chatDisplay.handoverNotesHint':
+    'Handover / share / copy notes between digital employees',
   'settings.chatDisplay.settingCards': 'In-chat setting cards',
-  'settings.chatDisplay.settingCardsHint': 'Setting change cards a Bot posts in the chat',
+  'settings.chatDisplay.settingCardsHint':
+    'Setting change cards a digital employee posts in the chat',
   'settings.chatDisplay.episodePaused': 'Collab paused card',
   'settings.chatDisplay.episodePausedHint': 'Resume / stop card when a collab turn is paused',
   'settings.chatDisplay.resolutionCards': 'Resolution cards',
@@ -2923,7 +2935,7 @@ export const enUS = {
     'The "working" status line at the end of the list (tool name and progress)',
   'settings.launchAtLogin': 'Launch at login',
   'settings.launchAtLoginHint':
-    "After you sign in, KepCup runs in the background so Bot scheduled tasks and proactive messages aren't interrupted.",
+    "After you sign in, KepCup runs in the background so digital employee scheduled tasks and proactive messages aren't interrupted.",
   'settings.launchAtLoginFailed': "Launch at login setting didn't take effect: {reason}",
   'settings.workbenchEnabled': 'Show workbench',
   'settings.workbenchEnabledHint':
@@ -2932,7 +2944,7 @@ export const enUS = {
     "Couldn't save the workbench toggle. Restart the app and try again.",
   'workbench.nudge.title': 'Scheduled tasks are piling up',
   'workbench.nudge.body':
-    'The Bot now has more than 3 scheduled tasks. Open the workbench to see and arrange them all in one place, more efficiently. Enable the workbench?',
+    'The digital employee now has more than 3 scheduled tasks. Open the workbench to see and arrange them all in one place, more efficiently. Enable the workbench?',
   'workbench.nudge.enable': 'Enable',
   'workbench.nudge.later': 'Not now',
   'workbench.nudge.dismissTitle': 'You can open it anytime',
@@ -2975,16 +2987,16 @@ export const enUS = {
   'update.storeSnap': 'Snap',
   'onboarding.welcomeTitle': 'Welcome to KepCup',
   'onboarding.welcomeBody':
-    "KepCup helps you create, manage, and schedule your AI contacts. Each AI contact has its own personality, memory, and abilities. Your data and your AI contacts' data are stored locally at:",
+    "KepCup helps you create, manage, and schedule your digital employees. Each digital employee has its own personality, memory, and abilities. Your data and your digital employees' data are stored locally at:",
   'onboarding.dataDir': 'Data folder: {dataDir}',
   'onboarding.localBadges': 'Local storage · No account · No cloud',
   'onboarding.start': 'Start setup',
   'onboarding.skipAll': 'Skip onboarding',
   'onboarding.modelTitle': 'Configure a model provider',
   'onboarding.modelBody':
-    'Add at least one model provider and API key to chat with a Bot. When saving, choose a default main model and default lightweight model—new Bots will use them by default. You can skip for now; the main screen will keep reminding you and everything else still works.',
+    'Add at least one model provider and API key to chat with a digital employee. When saving, choose a default main model and default lightweight model—new digital employees will use them by default. You can skip for now; the main screen will keep reminding you and everything else still works.',
   'onboarding.modelDefaultHint':
-    'New Bots use the main model by default. Lightweight tasks (such as conversation summaries) prefer the lightweight model; leave it empty to use the main model instead. You can change this anytime in Settings.',
+    'New employees use the main model by default. Lightweight tasks (such as conversation summaries) prefer the lightweight model; leave it empty to use the main model instead. You can change this anytime in Settings.',
   'onboarding.modelLightPlaceholder': 'Leave empty (use main model)',
   'onboarding.modelProvider': 'Provider',
   'onboarding.modelKey': 'API key',
@@ -2997,20 +3009,20 @@ export const enUS = {
     'These two settings control how the app behaves in your system. You can change them anytime in Settings.',
   'onboarding.permissionsNotify': 'System notifications',
   'onboarding.permissionsAutostartHint':
-    "After you sign in, KepCup runs in the background so Bot scheduled tasks and proactive messages aren't interrupted.",
+    "After you sign in, KepCup runs in the background so digital employee scheduled tasks and proactive messages aren't interrupted.",
   'onboarding.permissionsNotifyHint':
-    'Send a system notification when a Bot needs your attention; the system may ask for permission the first time.',
+    'Send a system notification when a digital employee needs your attention; the system may ask for permission the first time.',
   'onboarding.notifyTest': 'Send test notification',
   'onboarding.notifyTestBody':
     'This is a test notification showing that system notifications work.',
   'onboarding.sandboxTitle': 'Sandbox',
   'onboarding.sandboxBody':
-    'The sandbox lets Bots run commands in an isolated environment. macOS detects it automatically with no extra steps; Windows needs a one-time setup (you can skip it, and commands will stay in per-command confirmation mode).',
+    'The sandbox lets digital employees run commands in an isolated environment. macOS detects it automatically with no extra steps; Windows needs a one-time setup (you can skip it, and commands will stay in per-command confirmation mode).',
   'onboarding.sandboxDetected': 'Detected: {backend} ({state})',
   'onboarding.sandboxWizard': 'Open sandbox setup wizard…',
   'onboarding.botTitle': 'Meet your butler',
   'onboarding.botBody':
-    'Your butler is your fixed entry point: chat a bit so it can learn what you need, then it helps you assemble a Bot team with each member covering its own area.',
+    'Your butler is your fixed entry point: chat a bit so it can learn what you need, then it helps you assemble a digital employee team with each member covering its own area.',
   // P2 injection model: the final-step "recommended plugins" multi-select.
   'onboarding.pluginsTitle': 'Recommended plugins',
   'onboarding.pluginsHint':
@@ -3018,10 +3030,11 @@ export const enUS = {
   'onboarding.pluginsEmpty': 'No plugins installed yet.',
   'onboarding.pluginsOpenStore': 'Open the plugin store',
   'onboarding.butlerPoint.team':
-    'Based on your work and life scenarios, suggest 3–5 domain Bots and create them automatically once you confirm',
+    'Based on your work and life scenarios, suggest 3–5 domain digital employees and create them automatically once you confirm',
   'onboarding.butlerPoint.route':
-    "When you're not sure who to ask later, just ask the butler—it'll help decide which Bot should handle it",
-  'onboarding.butlerPoint.quick': 'Want to create a Bot yourself? Use the + in the sidebar anytime',
+    "When you're not sure who to ask later, just ask the butler—it'll help decide which digital employee should handle it",
+  'onboarding.butlerPoint.quick':
+    'Want to create a digital employee yourself? Use the + in the sidebar anytime',
   'onboarding.botCreate': 'Start chatting with the butler',
   'onboarding.back': 'Back',
   'onboarding.next': 'Next',
@@ -3029,9 +3042,9 @@ export const enUS = {
   'onboarding.doneBody':
     'Onboarding is complete. You can adjust models, permissions, and the sandbox anytime in Settings.',
   'onboarding.finish': 'Finish',
-  'onboarding.createFailed': "Couldn't create Bot: {reason}",
+  'onboarding.createFailed': "Couldn't create the digital employee: {reason}",
   'onboarding.noModelBanner':
-    "No model provider configured yet: Bots can't reply for now. You can use other features in the meantime.",
+    "No model provider configured yet: digital employees can't reply for now. You can use other features in the meantime.",
   'onboarding.noModelGo': 'Go to Settings',
   'diagnostics.title': 'Diagnostics',
   'diagnostics.refresh': 'Refresh',
@@ -3057,11 +3070,11 @@ export const enUS = {
   'settings.version': 'Version',
   'settings.autostartApplied': 'Launch at login is {state}.',
   'sidebar.startChatTitle': 'Start a new conversation',
-  'sidebar.startChatPlaceholder': 'Search Bots…',
-  'sidebar.createBot': 'New Bot',
+  'sidebar.startChatPlaceholder': 'Search employees…',
+  'sidebar.createBot': 'New employee',
   'sidebar.createProject': 'New project group',
   'sidebar.projectDetail': 'Project details',
-  'sidebar.renameBot': 'Rename Bot',
+  'sidebar.renameBot': 'Rename employee',
   'sidebar.removeFromList': 'Remove from conversation list',
   'sidebar.removedFromList': 'Removed from conversation list',
   'sidebar.removedFromListHint': 'Content is kept and can be restored from Contacts',
@@ -3080,8 +3093,8 @@ export const enUS = {
   'sidebar.sectionMoveDown': 'Move down',
   'sidebar.sectionDeleted': 'Group deleted; its conversations moved back to Unassigned',
   'sidebar.sectionSaveFailed': 'Could not save the group; reloaded from the data directory',
-  'chatHeader.expandPanel': 'Expand Bot panel',
-  'chatHeader.collapsePanel': 'Collapse Bot panel',
+  'chatHeader.expandPanel': 'Expand employee panel',
+  'chatHeader.collapsePanel': 'Collapse employee panel',
   'settings.navGeneral': 'General',
   'settings.navModels': 'Models',
   'settings.backToChats': 'Back to chats',
@@ -3094,7 +3107,7 @@ export const enUS = {
   // --- D105 computer use ------------------------------------------------------
   'settings.computerUseSectionTitle': 'Computer use',
   'settings.computerUseSectionHint':
-    'Let bots read and drive native desktop apps in tasks: accessibility-tree first, screenshots and synthetic input as fallback, without stealing focus. Off by default; on macOS, first use needs Accessibility & Screen Recording granted to KepCup.',
+    'Let digital employees read and drive native desktop apps in tasks: accessibility-tree first, screenshots and synthetic input as fallback, without stealing focus. Off by default; on macOS, first use needs Accessibility & Screen Recording granted to KepCup.',
   // Web endpoint (remote): CuaDriver and the driven desktop both live on the local machine.
   'settings.computerUseWebOnlyHint': 'This feature requires the KepCup desktop client',
   'settings.computerUseGranted': 'Granted',
@@ -3151,7 +3164,7 @@ export const enUS = {
   'settings.navTeamServer': 'Team server',
   'settings.teamServerSectionTitle': 'Team server',
   'settings.teamServerSectionHint':
-    'Connecting a team server = connecting a remote KepCup: after the health check passes and you sign in, the server-side bots, project groups, and contacts appear in this window.',
+    'Connecting a team server = connecting a remote KepCup: after the health check passes and you sign in, the server-side digital employees, project groups, and contacts appear in this window.',
   'settings.teamServerPlaceholder': 'https://team.example.com',
   'settings.teamServerConnect': 'Connect',
   'settings.teamServerConnecting': 'Connecting…',
@@ -3173,7 +3186,7 @@ export const enUS = {
   'settings.teamServerAddFailed': 'The server is reachable, but saving the configuration failed.',
   'settings.teamServerProbePassed': 'Server available: {url}',
   'settings.teamServerLoginStepHint':
-    'Sign in with a member account on the team server. After signing in, the server-side bots, project groups, and contacts appear in this window.',
+    'Sign in with a member account on the team server. After signing in, the server-side digital employees, project groups, and contacts appear in this window.',
   'settings.teamServerLoginSuccess': 'Signed in to {url}',
   'settings.teamServerAlreadyConnected': 'This server is already connected',
   'settings.remoteRevoked': 'Revoked remote access for "{name}"',
@@ -3197,24 +3210,24 @@ export const enUS = {
   'settings.navComputerUse': 'Computer use',
   'settings.browserProfilesTitle': 'Shared browser profiles',
   'settings.browserProfilesHint':
-    "By default each Bot uses a private browser profile with separate sign-in state. Shared profiles let multiple Bots use the same cookies and site storage: attach them to the same profile in Bot details, then sign in in any Bot's browser window. Network rules are still evaluated per Bot.",
+    "By default each digital employee uses a private browser profile with separate sign-in state. Shared profiles let multiple digital employees use the same cookies and site storage: attach them to the same profile in employee details, then sign in in any digital employee's browser window. Network rules are still evaluated per digital employee.",
   'settings.browserProfilesWarning':
-    'Bots in the same shared profile share sign-in state for all sites, and any of them can act on those sites as you',
+    'Digital employees in the same shared profile share sign-in state for all sites, and any of them can act on those sites as you',
   'settings.browserProfilesEmpty': 'No shared browser profiles yet.',
   'settings.browserProfilesNamePlaceholder': 'Profile name, e.g. Work account',
   'settings.browserProfilesCreate': 'New shared profile',
   'settings.browserProfilesRename': 'Rename',
   'settings.browserProfilesRenameSave': 'Save',
   'settings.browserProfilesRenameCancel': 'Cancel',
-  'settings.browserProfilesBots': 'Bots using it: {names}',
-  'settings.browserProfilesNoBots': 'No Bots are using it yet',
+  'settings.browserProfilesBots': 'Employees using it: {names}',
+  'settings.browserProfilesNoBots': 'No digital employees are using it yet',
   'settings.browserProfilesClear': 'Clear data',
   'settings.browserProfilesClearConfirm':
-    'Clear all browsing data for "{name}" (sign-in state, cookies, site storage)? The profile itself stays, and Bots attached to it will need to sign in again.',
+    'Clear all browsing data for "{name}" (sign-in state, cookies, site storage)? The profile itself stays, and digital employees attached to it will need to sign in again.',
   'settings.browserProfilesCleared': 'Cleared browsing data for "{name}"',
   'settings.browserProfilesDelete': 'Delete',
   'settings.browserProfilesDeleteConfirm':
-    'Delete shared profile "{name}"? Bots using it will switch back to private profiles (their browser pages close, and in-progress tasks that used the browser are interrupted). Sign-in state and site data in the profile will also be cleared.',
+    'Delete shared profile "{name}"? Digital employees using it will switch back to private profiles (their browser pages close, and in-progress tasks that used the browser are interrupted). Sign-in state and site data in the profile will also be cleared.',
   'settings.browserProfilesDeleted': 'Deleted "{name}"',
   'settings.browserProfilesFailed': 'Operation failed: {message}',
   'settings.browserProfilesConfirm': 'Confirm',
@@ -3233,14 +3246,14 @@ export const enUS = {
     'This is the same data as Settings → Models, and you can change it anytime in Settings.',
   'setupCard.pluginCapabilityTitle': 'A capability-model plugin is required',
   'setupCard.pluginCapabilityHint':
-    'Image / video generation is provided by capability-model plugin entries: install and enable a matching plugin, fill in its instance credentials, and tick the entry in the Bot plugin capabilities.',
+    "Image / video generation is provided by capability-model plugin entries: install and enable a matching plugin, fill in its instance credentials, and tick the entry in this digital employee's plugin capabilities.",
   'setupCard.pluginCapabilityOpen': 'Open extension center',
   // D124: plugin model entry missing credentials (payload carries plugin / entry / instance).
   'setupCard.pluginCredentialTitle': 'Set up account credentials for "{plugin} · {entry}"',
   'setupCard.pluginCredentialReason':
     'This model entry is missing vendor account credentials. The request continues automatically once saved; credentials stay in the local key store.',
   'setupCard.pluginCredentialSaved': 'Configured {plugin} · {entry}, continuing',
-  'setupCard.botModelLabel': 'Model used by this Bot',
+  'setupCard.botModelLabel': 'Model used by this employee',
   'setupCard.botModelFollowDefault': 'Use default main model',
   'setupCard.confirm': 'Finish setup and continue',
   'setupCard.dismiss': 'Not now',
@@ -3263,9 +3276,9 @@ export const enUS = {
   'setupCard.agentSandboxInstall':
     'On Linux, install the sandbox dependencies first: sudo apt install bubblewrap socat (Debian / Ubuntu) or sudo dnf install bubblewrap socat (Fedora). Once installed, click Test connection, then Finish setup and continue.',
   'setupCard.agentSandboxAsk':
-    'Switching to the "ask" (confirm each step) permission level doesn\'t bypass this step: every level requires the sandbox to be active (confirming commands one by one still means running them inside the sandbox). If you can\'t install it right now, you can switch this Bot to another agent or the built-in model in the Bot configuration.',
+    'Switching to the "ask" (confirm each step) permission level doesn\'t bypass this step: every level requires the sandbox to be active (confirming commands one by one still means running them inside the sandbox). If you can\'t install it right now, you can switch this digital employee to another agent or the built-in model in the employee configuration.',
   'setupCard.agentMissing':
-    "This agent isn't in the catalog: reselect a model or agent in the Bot configuration.",
+    "This agent isn't in the catalog: reselect a model or agent in the employee configuration.",
   'setupCard.agentLoading': 'Reading agent status…',
   'apps.connect': 'Connect',
   'apps.reconnect': 'Reconnect',
@@ -3370,7 +3383,7 @@ export const enUS = {
   'apps.skills.failed': "Couldn't start installation: {error}",
   'apps.review.title': 'Review the tools provided by {name}',
   'apps.review.hint':
-    "This is the first tool list from this app. It will be made available to Bots only after you confirm; if tool definitions change later, you'll be asked to review again. Cancel = reject and revoke this authorization.",
+    "This is the first tool list from this app. It will be made available to digital employees only after you confirm; if tool definitions change later, you'll be asked to review again. Cancel = reject and revoke this authorization.",
   'apps.review.empty': "This app doesn't provide any tools yet.",
   'apps.review.summary':
     '{total} tools: {read} read-only, {write} write, {destructive} destructive.',
@@ -3379,13 +3392,13 @@ export const enUS = {
   'apps.card.grantFailed': "Connected, but couldn't authorize for {name}: {error}",
   'apps.acpNotice.title': 'Notes on external agents using connected apps',
   'apps.acpNotice.intro':
-    'This Bot\'s tasks run on an external agent with the "connected apps" capability injected. App tools still execute inside KepCup (tokens are never handed to the agent; approvals and risk policies still apply), but note the following:',
+    'This digital employee\'s tasks run on an external agent with the "connected apps" capability injected. App tools still execute inside KepCup (tokens are never handed to the agent; approvals and risk policies still apply), but note the following:',
   'apps.acpNotice.gateway':
     'Only app tools provided through KepCup are governed by the gateway: approvals, risk levels, and account auditing all happen at this layer.',
   'apps.acpNotice.bypass':
     "The external agent's own shell, web scraping, and its own MCP configuration don't go through the KepCup gateway: content read by app tools (email, documents, tickets) could be leaked through those channels, and KepCup can't intercept it.",
   'apps.acpNotice.mitigation':
-    'Authorize only the necessary apps for these Bots, or use the built-in model for tasks involving sensitive data.',
+    'Authorize only the necessary apps for these digital employees, or use the built-in model for tasks involving sensitive data.',
   'apps.acpNotice.decline': "Don't inject apps",
   'apps.acpNotice.confirm': 'I understand',
   'settings.mcpAuthLabel': 'Authentication',
@@ -3397,7 +3410,7 @@ export const enUS = {
   'settings.mcpAuthOauthSaveFirst': 'Save the server first; once saved, you can connect here.',
   'settings.mcpOauthSection': 'OAuth connection',
   'apps.catalog.hint':
-    "Once you connect common apps, Bots can use their tools. Each app can have multiple accounts; authorize the right Bots in each Bot's configuration.",
+    "Once you connect common apps, digital employees can use their tools. Each app can have multiple accounts; authorize the right digital employees in each digital employee's configuration.",
   'apps.catalog.search': 'Search apps…',
   'apps.catalog.all': 'All',
   'apps.catalog.loading': 'Reading catalog…',
@@ -3428,9 +3441,9 @@ export const enUS = {
   'apps.local.badge': 'Unreviewed',
   'apps.local.badgeHint':
     "Local: KepCup hasn't reviewed this service. Every tool call requires your confirmation.",
-  'apps.local.card.title': 'A Bot wants to add a local connection',
+  'apps.local.card.title': 'A digital employee wants to add a local connection',
   'apps.local.card.intro':
-    "This connection is stored only on this computer and was generated by a Bot from documentation. Verify the domain below—it's the service the Bot will access and ask you to authorize.",
+    "This connection is stored only on this computer and was generated by a digital employee from documentation. Verify the domain below—it's the service the digital employee will access and ask you to authorize.",
   'apps.local.card.host': 'MCP domain',
   'apps.local.card.url': 'Full URL',
   'apps.local.card.name': 'Name',
@@ -3449,11 +3462,11 @@ export const enUS = {
   'apps.local.card.cancel': 'Cancel',
   'apps.local.card.expiresIn': 'Valid for {minutes} minutes',
   'apps.local.card.expired':
-    'This add request has expired and can no longer be added. Ask the Bot to start over.',
+    'This add request has expired and can no longer be added. Ask the digital employee to start over.',
   'apps.local.card.added':
     'Added "{name}". Next, connect an account; the conversation will continue automatically when you\'re done.',
   'apps.local.error.expired':
-    'This add request has expired or was already handled (it also expires after a restart). Ask the Bot to start over.',
+    'This add request has expired or was already handled (it also expires after a restart). Ask the digital employee to start over.',
   'apps.local.error.ackRequired':
     'This service\'s authorization server is on a different site from its own domain. Check "I understand" before adding.',
   'apps.local.card.crossSiteTitle':
@@ -3465,9 +3478,9 @@ export const enUS = {
   'apps.local.error.rejected': 'Validation failed; not added',
   'apps.local.section.title': 'Local',
   'apps.local.section.hint':
-    'Connections generated by a Bot from vendor documentation and stored only on this computer. Not reviewed by KepCup: every tool call requires your confirmation.',
+    'Connections generated by a digital employee from vendor documentation and stored only on this computer. Not reviewed by KepCup: every tool call requires your confirmation.',
   'apps.local.section.empty':
-    'No local connections yet. Tell a Bot "help me connect to a service; the docs are at...", and it will ask you to confirm and add it.',
+    'No local connections yet. Tell a digital employee "help me connect to a service; the docs are at...", and it will ask you to confirm and add it.',
   'apps.local.section.count': '{count}',
   'apps.local.entry.accounts': '{count} accounts connected',
   'apps.local.entry.delete': 'Delete',
@@ -3475,7 +3488,7 @@ export const enUS = {
   'apps.local.entry.manage': 'Manage',
   'apps.local.remove.title': 'Delete local connection "{name}"?',
   'apps.local.remove.withAccounts':
-    "This will disconnect all {count} of its accounts (revoke authorization and clear tokens) and remove it from Bot authorizations. This can't be undone.",
+    "This will disconnect all {count} of its accounts (revoke authorization and clear tokens) and remove it from digital employee authorizations. This can't be undone.",
   'apps.local.remove.noAccounts':
     "This will remove the connection from this computer. This can't be undone.",
   'apps.local.remove.confirm': 'Delete',
@@ -3486,18 +3499,18 @@ export const enUS = {
     "Passed KepCup's automated checks, manual review, and namespace verification",
   'apps.tier.communityGroup': 'Community apps ({count})',
   'apps.tier.communityHint':
-    'Community apps pass automated checks only and aren\'t manually reviewed by KepCup; their write tools can\'t be set to "always allow for this Bot".',
+    'Community apps pass automated checks only and aren\'t manually reviewed by KepCup; their write tools can\'t be set to "always allow for this employee".',
   'apps.tier.communityWarning': "Community apps aren't manually reviewed by KepCup",
   'apps.tier.communityWarningHint':
-    'Its tools are provided by a third party and passed automated checks only. Write tools require your confirmation every time (you can allow them for this conversation at most) and can\'t be set to "always allow for this Bot".',
+    'Its tools are provided by a third party and passed automated checks only. Write tools require your confirmation every time (you can allow them for this conversation at most) and can\'t be set to "always allow for this employee".',
   'apps.tier.communityAck': 'I understand the risks and want to connect anyway',
   'apps.connected.hint':
-    'Click an account to view its tools, approval policies, and authorized Bots.',
+    'Click an account to view its tools, approval policies, and authorized digital employees.',
   'apps.connected.empty': 'No apps connected yet.',
   'apps.connected.goCatalog': 'Add in Extensions',
   'apps.connected.defaultLabel': 'Default account',
-  'apps.connected.bots': '{count} Bots authorized',
-  'apps.connected.noBots': 'No Bots authorized yet',
+  'apps.connected.bots': '{count} employees authorized',
+  'apps.connected.noBots': 'No employees authorized yet',
   'apps.connected.lastUsed': 'Last used: {when}',
   'apps.connected.attention': 'Needs attention',
   'apps.lastUsed.never': 'Never used',
@@ -3513,12 +3526,12 @@ export const enUS = {
   'apps.detail.labelSaved': 'Account name saved',
   'apps.detail.disable': 'Disable this connection',
   'apps.detail.disableHint':
-    'Authorization is kept after disabling, but Bots can no longer use its tools.',
+    'Authorization is kept after disabling, but digital employees can no longer use its tools.',
   'apps.detail.scopes': 'Granted permissions',
   'apps.detail.scopesEmpty': 'No specific permissions requested (using server defaults)',
   'apps.detail.tools': 'Tools',
   'apps.detail.toolsHint':
-    'Approval "Default" follows risk levels: read-only is auto-approved; write / destructive require confirmation each time; "Disabled" tools aren\'t exposed to Bots.',
+    'Approval "Default" follows risk levels: read-only is auto-approved; write / destructive require confirmation each time; "Disabled" tools aren\'t exposed to digital employees.',
   'apps.detail.toolsLoading': 'Reading tools…',
   'apps.detail.toolsEmpty': 'No tools read yet (service unreachable or not connected).',
   'apps.detail.toolState.approved': 'Approved',
@@ -3529,11 +3542,11 @@ export const enUS = {
   'apps.detail.policy.auto': 'Auto-approved',
   'apps.detail.policy.ask': 'Confirm each time',
   'apps.detail.policy.disabled': 'Disabled',
-  'apps.detail.exposed': 'Visible to Bots',
-  'apps.detail.hidden': 'Hidden from Bots',
+  'apps.detail.exposed': 'Visible to employees',
+  'apps.detail.hidden': 'Hidden from employees',
   'apps.detail.pendingTitle': '{count} tools pending review',
   'apps.detail.pendingHint':
-    "New or changed tools aren't exposed to Bots until you confirm. Review the changes below, then accept.",
+    "New or changed tools aren't exposed to digital employees until you confirm. Review the changes below, then accept.",
   'apps.detail.diffStats': '+{added} / -{removed} lines',
   'apps.detail.diffNew': 'New tool',
   'apps.detail.acceptSelected': 'Accept selected ({count})',
@@ -3541,25 +3554,25 @@ export const enUS = {
   'apps.detail.reviewed': 'Approved {count} tools',
   'apps.detail.grants': 'Persistent authorizations',
   'apps.detail.grantsHint':
-    'Authorizations left when a Bot chose "Always allow" during approval; revoking one means the next call asks again.',
+    'Authorizations left when a digital employee chose "Always allow" during approval; revoking one means the next call asks again.',
   'apps.detail.grantsEmpty': 'No persistent authorizations.',
-  'apps.detail.grantBotLevel': 'Bot-level (always allow)',
+  'apps.detail.grantBotLevel': 'Employee-level (always allow)',
   'apps.detail.grantConversation': 'This conversation only',
-  'apps.detail.grantUnknownBot': '(Bot deleted)',
+  'apps.detail.grantUnknownBot': '(Employee deleted)',
   'apps.detail.revoke': 'Revoke',
   'apps.detail.reconnect': 'Reconnect',
   'apps.detail.reconnectHint':
     'Reauthorize in the browser when authorization expires or extra permissions are needed; the token is moved to this account.',
   'apps.detail.connectAnother': 'Connect another account',
   'apps.detail.connectAnotherHint':
-    'An app can have several accounts. Adding one here leaves the current account untouched; a Bot still uses only one account per app.',
+    'An app can have several accounts. Adding one here leaves the current account untouched; a digital employee still uses only one account per app.',
   'apps.detail.disconnect': 'Disconnect',
   'apps.detail.disconnectTitle': 'Disconnect {name}?',
   'apps.detail.disconnectBody':
     'Revokes authorization and clears tokens stored on this computer; tool policies and review records are also cleared.',
   'apps.detail.disconnectAffected':
-    'The following Bots will no longer be able to use this app: {bots}',
-  'apps.detail.disconnectNoBots': 'No Bots are using this connection.',
+    'The following digital employees will no longer be able to use this app: {bots}',
+  'apps.detail.disconnectNoBots': 'No digital employees are using this connection.',
   'apps.detail.confirmDisconnect': 'Disconnect',
   'apps.detail.cancel': 'Cancel',
   'chats.errorCode.APP_AUTH_REQUIRED': 'This app needs to be connected or reauthorized first',
@@ -3575,7 +3588,7 @@ export const enUS = {
   'chats.errorCode.LOCAL_CONNECTOR_EXPIRED': 'This add request has expired or was already handled',
   'search.open': 'Search',
   'search.placeholder': 'Search',
-  'search.groupBots': 'Bots',
+  'search.groupBots': 'Employees',
   'search.quickSettings': 'Frequent settings',
   'search.settingsEntry': 'Settings',
   'search.noResults': 'No matching results',
@@ -3588,9 +3601,9 @@ export const enUS = {
   'approvals.environmentLicense': 'License',
   'agents.available': 'Available',
   'agents.defaultAgentAffected':
-    'It is the default task engine: once disabled or uninstalled, Bots that follow the app default run their tasks on the built-in agent again.',
+    'It is the default task engine: once disabled or uninstalled, digital employees that follow the app default run their tasks on the built-in agent again.',
   'agents.hint':
-    "Once enabled, you can pick an agent (such as Claude Agent or Codex) as a Bot's task engine in its run settings: it runs tasks dispatched by that Bot (conversations and background upkeep still use the built-in model). Sign-in goes through the vendor's official flow; KepCup never accesses or stores your subscription credentials.",
+    "Once enabled, you can pick an agent (such as Claude Agent or Codex) as this digital employee's task engine in its run settings: it runs tasks dispatched by the digital employee (conversations and background upkeep still use the built-in model). Sign-in goes through the vendor's official flow; KepCup never accesses or stores your subscription credentials.",
   'agents.empty': 'No agents are available in this version',
   'agents.tier.supported': 'Supported',
   'agents.tier.preview': 'Preview',
@@ -3655,11 +3668,11 @@ export const enUS = {
   'agents.efforts': 'Reasoning effort',
   'agents.optionsNone': 'No options provided (using agent defaults)',
   'agents.detectedOptionsHint':
-    'Each Bot chooses its model in its details or in the conversation; the options available to this agent are listed here.',
+    'Each digital employee chooses its model in its details or in the conversation; the options available to this agent are listed here.',
   'agents.defaultModel': 'Default model',
   'agents.defaultModelAgent': "Agent's own default",
   'agents.defaultModelHint':
-    "Bots use this model automatically when they select this agent; it's also the fallback when a Bot has no model of its own.",
+    "Digital employees use this model automatically when they select this agent; it's also the fallback when a digital employee has no model of its own.",
   'agents.actionFailed': 'Action failed: {error}',
   'agents.stage.preparing': 'Preparing',
   'agents.stage.downloading': 'Downloading',
@@ -3711,9 +3724,9 @@ export const enUS = {
   'agents.apiKeySaved': 'API key saved',
   'agents.anonymousHint':
     'Its built-in free models work without signing in; sign in to use subscription models.',
-  'agents.affectedTitle': 'Bots are still using {name}',
+  'agents.affectedTitle': 'Employees are still using {name}',
   'agents.affectedBody':
-    "These Bots are using it: {bots}. If you continue, when they receive messages they'll prompt you to re-enable it or choose another model or agent.",
+    "These digital employees are using it: {bots}. If you continue, when they receive messages they'll prompt you to re-enable it or choose another model or agent.",
   'agents.confirmDisable': 'Disable anyway',
   'agents.confirmUninstall': 'Uninstall anyway',
   'agents.uninstallTitle': 'Uninstall {name}',
@@ -3739,11 +3752,13 @@ export const enUS = {
   'agents.capabilities.memory.description':
     'Remember and recall user details, commitments, and profile suggestions',
   'agents.capabilities.wiki.name': 'Wiki',
-  'agents.capabilities.wiki.description': "Search, read, and add to the Bot's knowledge base",
+  'agents.capabilities.wiki.description':
+    "Search, read, and add to the digital employee's knowledge base",
   'agents.capabilities.schedule.name': 'Schedules',
   'agents.capabilities.schedule.description': 'Set reminders and recurring tasks',
   'agents.capabilities.collaboration.name': 'Collaboration',
-  'agents.capabilities.collaboration.description': 'Find other Bots and delegate tasks',
+  'agents.capabilities.collaboration.description':
+    'Find other digital employees and delegate tasks',
   'agents.capabilities.browser.name': 'Browser',
   'agents.capabilities.browser.description':
     "Open and interact with web pages in KepCup's built-in browser",
@@ -3770,10 +3785,11 @@ export const enUS = {
   'agents.capabilities.host_ops.description':
     'Request environment installs and Git remote operations in the working directory',
   'agents.capabilities.mcp.name': 'Tools',
-  'agents.capabilities.mcp.description': 'Tools from the tool services this bot has selected',
+  'agents.capabilities.mcp.description':
+    'Tools from the tool services this digital employee has selected',
   'agents.capabilities.apps.name': 'Connected apps',
   'agents.capabilities.apps.description':
-    'Tools from connected apps this Bot has authorized (GitHub, Notion, etc.)',
+    'Tools from connected apps this digital employee has authorized (GitHub, Notion, etc.)',
   'agents.capabilities.mail.name': 'Email',
   'agents.capabilities.mail.description':
     'Receive and send mail for linked mailboxes via IMAP/SMTP',
@@ -3786,12 +3802,12 @@ export const enUS = {
   'agents.capabilities.host.name': 'Host-contributed tools',
   'agents.capabilities.host.description':
     'Tools the host application injects at runtime (absent in local installs)',
-  'agents.suggestEnable': 'A Bot suggests enabling it',
+  'agents.suggestEnable': 'An employee suggests enabling it',
   'contacts.taskEngine': 'Task engine',
   'contacts.taskEngineFollowDefault': 'Follow app default ({engine})',
   'contacts.taskEngineBuiltin': 'Built-in agent',
   'contacts.taskEngineHint':
-    'Tasks dispatched by this Bot run on the selected engine; conversations and background upkeep are unaffected (always the built-in model).',
+    'Tasks dispatched by this digital employee run on the selected engine; conversations and background upkeep are unaffected (always the built-in model).',
   'contacts.taskModel': 'Task model (built-in agent)',
   'contacts.taskModelFollowMain': 'Follow the main model',
   'contacts.backgroundModel': 'Background task model',
@@ -3830,9 +3846,9 @@ export const enUS = {
   'contacts.agentCapabilitiesReset': 'Reset to defaults',
   'contacts.agentIsolationNote':
     "Isolation comes from the agent's own sandbox: network reads are not confirmed each time; some agents (such as Codex) can read files across the entire computer from their sandbox, including KepCup's app data directory.",
-  'contacts.agentSwitchTitle': "Run this Bot's tasks with {name} instead?",
+  'contacts.agentSwitchTitle': "Run this employee's tasks with {name} instead?",
   'contacts.agentSwitchIntro':
-    "You're changing the task engine, not the Bot: it will run tasks dispatched by this Bot (the conversation itself still uses the built-in model). Persona, memory, and approvals stay the same, but these aspects of tasks will change:",
+    "You're changing the task engine, not the digital employee: it will run tasks dispatched by this digital employee (the conversation itself still uses the built-in model). Persona, memory, and approvals stay the same, but these aspects of tasks will change:",
   'contacts.agentSwitchTools':
     "Files and commands are handled by the agent's own tools, running in its own sandbox; KepCup's sandbox, working directory protections, and network policies don't apply to them.",
   'contacts.agentSwitchPrompt':
@@ -3842,7 +3858,7 @@ export const enUS = {
   'contacts.agentSwitchHistory':
     "The agent saves conversation history in its own directory; deleting the conversation won't remove it.",
   'contacts.agentSwitchReads':
-    "Reads aren't restricted by KepCup: the agent's built-in network reads (web fetching, search) aren't confirmed each time; some agents (such as Codex) can read files across the entire computer from their sandbox without asking, including KepCup's app data directory (other Bots' workspaces, skills, and logs).",
+    "Reads aren't restricted by KepCup: the agent's built-in network reads (web fetching, search) aren't confirmed each time; some agents (such as Codex) can read files across the entire computer from their sandbox without asking, including KepCup's app data directory (other digital employees' workspaces, skills, and logs).",
   'contacts.agentSwitchConfirm': 'I understand, switch',
   'contacts.agentBadge': 'Tasks run by {name}',
   'contacts.agentBadgeOpen': 'View this agent in Settings',
@@ -3865,11 +3881,11 @@ export const enUS = {
   'chats.errorCode.APP_UI_INVALID': "The UI resources provided by the app aren't supported",
   'chats.errorCode.APP_UI_TOOL_NOT_ALLOWED': "This app's UI can't call that tool",
   'chats.errorCode.APP_UI_RATE_LIMITED': 'Too many calls from the app UI. Try again later.',
-  'botWidget.byBot': 'Made by Bot',
+  'botWidget.byBot': 'Made by employee',
   'botWidget.reviewNote':
-    "This is an interactive widget generated by a Bot. It runs in an isolated sandbox: it can access the network and can't read your other data. We recommend viewing the source before opening.",
+    "This is an interactive widget generated by a digital employee. It runs in an isolated sandbox: it can access the network and can't read your other data. We recommend viewing the source before opening.",
   'botWidget.reviewNoteQueries':
-    'This is an interactive widget generated by a Bot. It runs in an isolated sandbox: it can access the network; database queries are limited to the read-only templates listed below, and it can only read data stored by this widget and text messages in this conversation.',
+    'This is an interactive widget generated by a digital employee. It runs in an isolated sandbox: it can access the network; database queries are limited to the read-only templates listed below, and it can only read data stored by this widget and text messages in this conversation.',
   'botWidget.queriesNote':
     'This version declares {n} database queries (read-only templates). The full SQL is under "View source"; please review it too.',
   'botWidget.reviewQueriesFirst':
@@ -3919,7 +3935,7 @@ export const enUS = {
     'Code updated, permissions unchanged (your previous consent carries over)',
   'botWidget.microApp.canDo': 'What it can do:',
   'botWidget.microApp.cost':
-    'Up to {n} tokens per session, billed to the Bot that wrote it ({bot})',
+    'Up to {n} tokens per session, billed to the digital employee that wrote it ({bot})',
   'botWidget.microApp.unavailable': 'Currently unavailable: {capability} ({reason})',
   'botWidget.microApp.openSettings': 'Open settings',
   'botWidget.microApp.preflightLoading':
@@ -3940,15 +3956,15 @@ export const enUS = {
   'botWidget.microApp.clearContext': 'Clear',
   'botWidget.microApp.contextLine': 'Synced progress: {headline}',
   'settings.widgetReviewModel': 'Widget review model',
-  'settings.widgetReviewModelFollow': "Use Bot's main model",
+  'settings.widgetReviewModelFollow': "Use employee's main model",
   'settings.widgetReviewModelHint':
-    'When a Bot builds an interactive widget, this model independently reviews the code. Choosing a model different from the main model can catch more issues. If the Bot has pinned its own model, that model is still used.',
-  'settings.widgetReviewModelUnavailable': "(Unavailable; the Bot's main model will be used)",
+    'When a digital employee builds an interactive widget, this model independently reviews the code. Choosing a model different from the main model can catch more issues. If the digital employee has pinned its own model, that model is still used.',
+  'settings.widgetReviewModelUnavailable': "(Unavailable; the employee's main model will be used)",
   'settings.microAppModel': 'Micro-app model',
-  'settings.microAppModelFollow': "Use Bot's light model",
+  'settings.microAppModelFollow': "Use employee's light model",
   'settings.microAppModelHint':
-    'Which model micro-apps use for ai.chat. Usage is billed to the Bot that wrote the micro-app; micro-apps cannot pick a model themselves.',
-  'settings.microAppModelUnavailable': "(Unavailable; the Bot's light model will be used)",
+    'Which model micro-apps use for ai.chat. Usage is billed to the digital employee that wrote the micro-app; micro-apps cannot pick a model themselves.',
+  'settings.microAppModelUnavailable': "(Unavailable; the employee's light model will be used)",
   'botWidget.capabilities':
     'Runs in a sandbox · Network access enabled · Data stays on this device (per widget) · Queries limited to reviewed read-only templates',
   'botWidget.openLinkTitle': 'This widget wants to open a link in your browser',
@@ -3961,7 +3977,7 @@ export const enUS = {
   'botWidget.replyFailed': 'Failed to send',
   'botWidget.queriesTitle': 'Database query templates (reviewed by you per version)',
   'widgetsTab.empty':
-    'No widgets yet. Ask a Bot to build one for you (try "make a small expense tracker"); it will appear here when ready.',
+    'No widgets yet. Ask a digital employee to build one for you (try "make a small expense tracker"); it will appear here when ready.',
   'widgetsTab.assetBadge': 'Cross-conversation asset',
   'widgetsTab.conversationScopedBadge': 'This conversation only',
   'widgetsTab.versionCount': '{n} versions',
@@ -3984,14 +4000,15 @@ export const enUS = {
     'The widget is calling host capabilities too often. Try again later.',
   'chats.errorCode.WIDGET_STORAGE_QUOTA': 'This widget has used up its storage',
   'chats.errorCode.WIDGET_QUERY_UNKNOWN':
-    'The widget called an unregistered query template (the Bot needs to publish a new version)',
+    'The widget called an unregistered query template (the digital employee needs to publish a new version)',
   'chats.errorCode.WIDGET_QUERY_FAILED':
     'Widget query failed (invalid parameters, out-of-scope data, or a corrupted template)',
   'chats.errorCode.WIDGET_QUERY_TIMEOUT':
     'The widget query was too slow or used too much memory and was stopped',
   'chats.errorCode.WIDGET_REVIEW_REQUIRED':
     'This widget includes database queries. Review the SQL in the source before loading.',
-  'chats.errorCode.WIDGET_LIMIT': 'This Bot has reached its widget count or storage limit',
+  'chats.errorCode.WIDGET_LIMIT':
+    'This digital employee has reached its widget count or storage limit',
   'chats.errorCode.WIDGET_CRAFT_FAILED':
     "The widget couldn't be built (self-check failed, timed out, or was cancelled); the draft was kept",
   'chats.errorCode.WIDGET_CRAFT_UNAVAILABLE': 'No model is available to build widgets',
@@ -4013,7 +4030,7 @@ export const enUS = {
   'chats.errorCode.MICRO_APP_BRIDGE_CLOSED':
     'The host closed the micro-app capability bridge; please reopen it',
   'chats.errorCode.MICRO_APP_UNRESPONSIVE': 'The micro-app is unresponsive; please reopen it',
-  'chats.errorCode.MAIL_NOT_BOUND': "This mailbox isn't assigned to the current Bot",
+  'chats.errorCode.MAIL_NOT_BOUND': "This mailbox isn't assigned to the current digital employee",
   'chats.errorCode.MAIL_AUTH_FAILED':
     'Mailbox sign-in failed. Use an authorization code or app password, not your login password.',
   'chats.errorCode.MAIL_CONNECT_FAILED': "Couldn't connect to the mail server",
@@ -4022,7 +4039,7 @@ export const enUS = {
   'chats.errorCode.PERMISSION_CEILING':
     'That permission level is above the allowed ceiling; pick a lower one',
   'chats.errorCode.FORBIDDEN': "You don't have permission to do that",
-  'chats.errorCode.BOT_NOT_VISIBLE': "This Bot isn't visible to you",
+  'chats.errorCode.BOT_NOT_VISIBLE': "This digital employee isn't visible to you",
   'chats.errorCode.MEMBER_DISABLED': 'This member has been disabled',
   'chats.errorCode.NOT_PROJECT_LEAD': 'Only the project lead can do that',
   'chats.errorCode.RESOLUTION_STALE':
@@ -4034,20 +4051,21 @@ export const enUS = {
   'chats.errorCode.FRIEND_REQUEST_DECLINED': 'Your friend request was declined',
   'chats.errorCode.ALREADY_BLOCKED': 'This member is already blocked',
   'chats.errorCode.NOT_BLOCKED': 'This member is not blocked',
-  'chats.errorCode.BOT_LIMIT_REACHED': "You've reached the private Bot limit",
+  'chats.errorCode.BOT_LIMIT_REACHED': "You've reached the private employee limit",
   'chats.errorCode.WORKDIR_NOT_ALLOWED': 'That work path is not allowed',
   'chats.errorCode.PATH_OUT_OF_SCOPE': 'That path is outside the allowed workspace',
   'mail.intro':
     'Mailboxes come from mail plugins: add accounts on a mail plugin card; one plugin can hold several accounts.',
   'mail.add': 'Add mailbox',
-  'mail.empty': 'After you add a mailbox, Bots can send, receive, and handle new mail for you.',
+  'mail.empty':
+    'After you add a mailbox, digital employees can send, receive, and handle new mail for you.',
   'mail.back': 'Back',
   'mail.address': 'Email address',
   'mail.password': 'Authorization code',
   'mail.testing': 'Testing connection…',
   'mail.save': 'Test and save',
   'mail.added': 'Mailbox added',
-  'mail.botCount': '{count} Bots',
+  'mail.botCount': '{count} employees',
   'mail.status.paused': 'Paused',
   'mail.status.error': 'Failed',
   'mail.status.idle': 'IDLE',
@@ -4057,7 +4075,7 @@ export const enUS = {
   'mail.mode.auto': 'Auto (use IDLE if supported)',
   'mail.mode.poll': 'Polling only',
   'mail.interval': 'Polling interval (minutes)',
-  'mail.bots': 'Assign to Bots',
+  'mail.bots': 'Assign to employees',
   'mail.pause': 'Pause receiving',
   'mail.resume': 'Resume receiving',
   'mail.delete': 'Delete mailbox',
@@ -4071,7 +4089,7 @@ export const enUS = {
   'mail.card.expand': 'View summary',
   'plugins.kind.im': 'IM accounts',
   'im.intro':
-    'IM accounts come from IM plugins: scan to add (e.g. WeChat) on the plugin card, then bind a Bot to chat from WeChat.',
+    'IM accounts come from IM plugins: scan to add (e.g. WeChat) on the plugin card, then bind a digital employee to chat from WeChat.',
   'im.add': 'Add account',
   'im.noPlugin':
     'No IM-capable plugin installed yet. Install one (e.g. WeChat) from the market, then come back to add an account.',
@@ -4080,7 +4098,7 @@ export const enUS = {
   'im.back': 'Back',
   'im.pickPlugin': 'Pick a plugin',
   'im.instanceCount': '{count} accounts',
-  'im.botCount': '{count} bots',
+  'im.botCount': '{count} employees',
   'im.status.connecting': 'Connecting',
   'im.status.ready': 'Connected',
   'im.status.paused': 'Paused (auto-retry in an hour)',
@@ -4099,9 +4117,9 @@ export const enUS = {
   'im.ownerOf': 'Plugin: {plugin}',
   'im.lastInbound': 'Last inbound',
   'im.lastOutbound': 'Last forward',
-  'im.bots': 'Bound bots',
+  'im.bots': 'Bound employees',
   'im.botsHint':
-    'Bindings and the "sync replies" toggle live in Bot details → Plugins. Each WeChat account can bind to only one bot; binding enables inbound and the toggle forwards replies.',
+    'Bindings and the "sync replies" toggle live in employee details → Plugins. Each WeChat account can bind to only one digital employee; binding enables inbound and the toggle forwards replies.',
   'im.bindingOn': 'Bound',
   'im.bindingForward': 'Bound (sync on)',
   'im.bindingOff': 'Not bound',
@@ -4109,8 +4127,8 @@ export const enUS = {
   'im.delete': 'Delete account',
   'im.botSection': 'IM accounts (WeChat)',
   'im.botSectionHint':
-    'Each WeChat account can bind to only one bot: bind here to chat from WeChat, and binding the same account on another bot moves it automatically. The inline toggle syncs bot replies back to WeChat.',
-  'im.botSectionAfterCreate': 'IM accounts can be bound after the bot is created.',
+    'Each WeChat account can bind to only one digital employee: bind here to chat from WeChat, and binding the same account on another digital employee moves it automatically. The inline toggle syncs digital employee replies back to WeChat.',
+  'im.botSectionAfterCreate': 'IM accounts can be bound after the digital employee is created.',
   'im.botSectionEmpty':
     'No IM accounts yet — add one from the plugin card in the extension center.',
   'im.pluginDisabled':
@@ -4119,8 +4137,8 @@ export const enUS = {
     '{count} account(s) bound; binding always allows inbound messages from WeChat.',
   'im.forwardToggle': 'Sync replies to this WeChat',
   'im.forwardHint':
-    'When on, Bot replies are mirrored to this WeChat account; sending from WeChat turns it back on',
-  'im.boundElsewhere': 'Bound to another bot (checking moves it)',
+    'When on, digital employee replies are mirrored to this WeChat account; sending from WeChat turns it back on',
+  'im.boundElsewhere': 'Bound to another employee (checking moves it)',
   'im.card.from': 'From {channel}',
   'im.card.fromIm': 'From IM',
   'mail.card.collapse': 'Hide',
@@ -4128,9 +4146,9 @@ export const enUS = {
   'mail.card.noSubject': '(No subject)',
   'mail.botSection': 'Mail',
   'mail.botSectionHint':
-    'When checked, this Bot handles new mail from these mailboxes in its own private chat. This is different from the connected apps above.',
+    'When checked, this digital employee handles new mail from these mailboxes in its own private chat. This is different from the connected apps above.',
   'mail.botSectionAfterCreate':
-    'After the Bot is created, you can assign mailboxes to it here or in the Extension Center.',
+    'After the digital employee is created, you can assign mailboxes to it here or in the Extension Center.',
   'mail.botSectionEmpty':
     'No mailboxes yet. Add one from the manage view of a mail plugin card in the Extension Center.',
   'mail.botSectionBound': 'Handling {count} mailboxes',
@@ -4148,10 +4166,10 @@ export const enUS = {
     'A mailbox of "{plugin}". Fields are declared by the plugin; the connection test runs when you save.',
   // P4-M2: mcp instances (tool services) — the key group mirrors mail.*.
   'mcp.intro':
-    'Tool services come from plugins: add one on a plugin card and paste the credentials the platform asks for; tools become available to Bots with the plugin enabled.',
+    'Tool services come from plugins: add one on a plugin card and paste the credentials the platform asks for; tools become available to digital employees with the plugin enabled.',
   'mcp.add': 'Add tool service',
   'mcp.empty':
-    'Once added, the online-document tools provided by this plugin become available to Bots with the plugin enabled.',
+    'Once added, the online-document tools provided by this plugin become available to digital employees with the plugin enabled.',
   'mcp.back': 'Back',
   'mcp.saving': 'Saving…',
   'mcp.save': 'Save',
@@ -4181,8 +4199,8 @@ export const enUS = {
   'mcpCard.instance': 'Tool service',
   'mcpCard.newInstance': 'New tool service',
   'mcpCard.newInstanceHint': 'No tool services yet — fill in the form below to add one.',
-  'mcpCard.forBot': 'Authorize for this bot',
-  'mcpCard.forBotHint': 'Checked services are injected into this bot as MCP tools.',
+  'mcpCard.forBot': 'Authorize for this employee',
+  'mcpCard.forBotHint': 'Checked services are injected into this digital employee as MCP tools.',
   'mcpCard.test': 'Test connection',
   'mcpCard.testing': 'Testing…',
   'mcpCard.testOk': 'Connected, {count} tools',
@@ -4197,7 +4215,7 @@ export const enUS = {
   'mailCard.plugin.globalDisabled':
     'Plugin "{plugin}" is disabled; enable it before mail can be sent or received.',
   'mailCard.plugin.enableGlobal': 'Enable plugin',
-  'mailCard.plugin.forBot': 'Give the mailbox to this Bot',
+  'mailCard.plugin.forBot': 'Give the mailbox to this employee',
   'mailCard.plugin.configHeading': 'Plugin settings',
   'mailCard.mailbox.saved': 'Mailbox assignments saved',
   'mailCard.mailbox.empty':
@@ -4296,7 +4314,7 @@ export const enUS = {
   'workbench.drawer.assigneeNone': 'Unassigned',
   'workbench.drawer.butlerSuffix': '(Butler)',
   'workbench.drawer.assigneeGone': '{name} (unavailable)',
-  'workbench.drawer.fieldLead': 'Lead Bot',
+  'workbench.drawer.fieldLead': 'Lead employee',
   'workbench.drawer.leadNone': 'Unspecified (whoever claims it in the project does it)',
   'workbench.drawer.leadProjectDefault': 'Project lead ({name})',
   'workbench.drawer.leadProjectOption': 'Project lead (default)',
@@ -4413,7 +4431,7 @@ export const enUS = {
   'schedules.workbenchProject': '{name} (project group)',
   'settingsItem.models.default-main.title': 'Default main model',
   'settingsItem.models.default-main.summary':
-    'Used by Bots without their own model to think and reply',
+    'Used by digital employees without their own model to think and reply',
   'settingsItem.models.default-main.field.model': 'Main model',
   'settingsItem.models.default-light.title': 'Default light model',
   'settingsItem.models.default-light.summary':
@@ -4433,7 +4451,8 @@ export const enUS = {
   'settingsItem.capability.rerank.field.provider': 'Provider',
   'settingsItem.capability.rerank.field.model': 'Model',
   'settingsItem.capability.multimodal.title': 'Vision model',
-  'settingsItem.capability.multimodal.summary': 'Lets Bots understand images and screenshots',
+  'settingsItem.capability.multimodal.summary':
+    'Lets digital employees understand images and screenshots',
   'settingsItem.capability.multimodal.field.provider': 'Provider',
   'settingsItem.capability.multimodal.field.model': 'Model',
   'settingsItem.capability.asr.title': 'Speech recognition model',
@@ -4452,7 +4471,7 @@ export const enUS = {
   'settingsItem.models.embedding-local.option.source.provider': 'Provider API',
   'settingsItem.models.widget-review.title': 'Widget review model',
   'settingsItem.models.widget-review.summary':
-    "Model used to independently review widgets Bots build; leave empty to follow the Bot's main model",
+    "Model used to independently review widgets digital employees build; leave empty to follow the employee's main model",
   'settingsItem.models.widget-review.field.model': 'Review model',
   'settingsItem.models.concurrency.title': 'Model concurrency limit',
   'settingsItem.models.concurrency.summary': 'Maximum concurrent model calls per provider',
@@ -4460,7 +4479,7 @@ export const enUS = {
   'settingsItem.models.concurrency.field.limit': 'Concurrency limit',
   'settingsItem.search.provider.title': 'Web search provider',
   'settingsItem.search.provider.summary':
-    "Search service Bots use for web search (requires that service's key)",
+    "Search service digital employees use for web search (requires that service's key)",
   'settingsItem.search.provider.field.provider': 'Search provider',
   'settingsItem.connections.connect.title': 'Connected apps',
   'settingsItem.connections.connect.summary':
@@ -4478,7 +4497,7 @@ export const enUS = {
   'settingsItem.connections.tool-policy.option.policy.deny': 'Disabled',
   'settingsItem.connections.taint-guard.title': 'Connected app taint guard',
   'settingsItem.connections.taint-guard.summary':
-    'After a Bot reads external app content, all write operations require your confirmation',
+    'After a digital employee reads external app content, all write operations require your confirmation',
   'settingsItem.connections.taint-guard.field.enabled': 'Enable guard',
   'settingsItem.mcp.servers.title': 'Installed MCP servers',
   'settingsItem.mcp.servers.summary': 'Enable or disable an installed MCP server',
@@ -4486,41 +4505,41 @@ export const enUS = {
   'settingsItem.mcp.servers.field.enabled': 'Enabled',
   'settingsItem.mail.account.title': 'Email account',
   'settingsItem.mail.account.summary':
-    'Add an email account and let this Bot send and receive on your behalf',
+    'Add an email account and let this digital employee send and receive on your behalf',
   'settingsItem.mail.account.field.provider': 'Email provider',
   'settingsItem.mail.account.field.address': 'Email account',
   'settingsItem.mail.account.field.password': 'App password / password',
   'settingsItem.mail.plugin.title': 'Mail plugin',
   'settingsItem.mail.plugin.summary':
-    'Let the user pick a mail plugin, change its settings, and give it to this Bot',
+    'Let the user pick a mail plugin, change its settings, and give it to this digital employee',
   'settingsItem.mail.plugin.field.plugin': 'Mail plugin',
-  'settingsItem.mail.plugin.field.enabled': 'Give to this Bot',
+  'settingsItem.mail.plugin.field.enabled': 'Give to this employee',
   'settingsItem.mail.mailbox.title': 'Configured mailboxes',
   'settingsItem.mail.mailbox.summary':
-    'Let the user pick a configured mailbox and choose which Bots receive it, or pause delivery',
+    'Let the user pick a configured mailbox and choose which digital employees receive it, or pause delivery',
   'settingsItem.mail.mailbox.field.account': 'Mailbox',
-  'settingsItem.mail.mailbox.field.bots': 'Assign to Bots',
+  'settingsItem.mail.mailbox.field.bots': 'Assign to employees',
   'settingsItem.mail.mailbox.field.paused': 'Pause delivery',
   'settingsItem.agents.external.title': 'External agents',
   'settingsItem.agents.external.summary':
-    'Enable and sign in to external agents like Claude Code and Codex so they can run Bot tasks',
+    'Enable and sign in to external agents like Claude Code and Codex so they can run digital employee tasks',
   'settingsItem.agents.external.field.agent': 'Agent',
   'settingsItem.agents.external.field.enabled': 'Enabled',
   'settingsItem.agents.external.field.login': 'Sign in',
   'settingsItem.agents.external.field.model': 'Default model',
-  'settingsItem.bot.model.title': 'Main model for this Bot',
+  'settingsItem.bot.model.title': 'Main model for this employee',
   'settingsItem.bot.model.summary':
-    'Set a main model for this Bot only; leave empty to follow the default main model',
+    'Set a main model for this digital employee only; leave empty to follow the default main model',
   'settingsItem.bot.model.field.model': 'Main model',
-  'settingsItem.bot.light-model.title': 'Light model for this Bot',
+  'settingsItem.bot.light-model.title': 'Light model for this employee',
   'settingsItem.bot.light-model.summary':
-    'Set a light model for this Bot only; leave empty to follow the default light model',
+    'Set a light model for this digital employee only; leave empty to follow the default light model',
   'settingsItem.bot.light-model.field.model': 'Light model',
-  'settingsItem.bot.browser-profile.title': 'Browser profile for this Bot',
+  'settingsItem.bot.browser-profile.title': 'Browser profile for this employee',
   'settingsItem.bot.browser-profile.summary':
-    'A private profile, or a sign-in state shared with other Bots',
+    'A private profile, or a sign-in state shared with other digital employees',
   'settingsItem.bot.browser-profile.field.profile': 'Browser profile',
-  'settingsItem.bot.network.title': 'Network policy for this Bot',
+  'settingsItem.bot.network.title': 'Network policy for this employee',
   'settingsItem.bot.network.summary':
     'Which networks sandboxed commands can reach: none / allow list / open',
   'settingsItem.bot.network.field.policy': 'Network policy',
@@ -4528,19 +4547,20 @@ export const enUS = {
   'settingsItem.bot.network.option.policy.allowlist': 'Allow list',
   'settingsItem.bot.network.option.policy.open': 'Open',
   'settingsItem.bot.network.field.allowlist': 'Allow list domains',
-  'settingsItem.bot.mcp-servers.title': 'MCP servers enabled for this Bot',
-  'settingsItem.bot.mcp-servers.summary': 'Choose which installed MCP servers this Bot can use',
+  'settingsItem.bot.mcp-servers.title': 'MCP servers enabled for this employee',
+  'settingsItem.bot.mcp-servers.summary':
+    'Choose which installed MCP servers this digital employee can use',
   'settingsItem.bot.mcp-servers.field.servers': 'MCP servers',
-  'settingsItem.bot.apps.title': 'Connections available to this Bot',
-  'settingsItem.bot.apps.summary': 'Grant connected apps to this Bot',
+  'settingsItem.bot.apps.title': 'Connections available to this employee',
+  'settingsItem.bot.apps.summary': 'Grant connected apps to this digital employee',
   'settingsItem.bot.apps.field.connections': 'Connections',
-  'settingsItem.bot.skills.title': 'Skill toggles for this Bot',
-  'settingsItem.bot.skills.summary': "Enable or disable this Bot's installed skills",
+  'settingsItem.bot.skills.title': 'Skill toggles for this employee',
+  'settingsItem.bot.skills.summary': "Enable or disable this digital employee's installed skills",
   'settingsItem.bot.skills.field.skill': 'Skill',
   'settingsItem.bot.skills.field.enabled': 'Enabled',
-  'settingsItem.bot.agent.title': 'Task engine for this Bot',
+  'settingsItem.bot.agent.title': 'Task engine for this employee',
   'settingsItem.bot.agent.summary':
-    "Whether this Bot's tasks run on the built-in agent or an external agent; 'follow app default' defers to the default task engine setting",
+    "Whether this digital employee's tasks run on the built-in agent or an external agent; 'follow app default' defers to the default task engine setting",
   'settingsItem.bot.agent.field.engine': 'Task engine',
   'settingsItem.bot.agent.option.engine.default': 'Follow app default',
   'settingsItem.bot.agent.option.engine.builtin': 'Built-in agent',
@@ -4552,29 +4572,29 @@ export const enUS = {
   'settingsItem.bot.agent.option.permission.ask':
     'Confirm before edits (sandboxed commands run automatically)',
   'settingsItem.bot.agent.option.permission.workspace': 'Automatic within workspace',
-  'settingsItem.bot.background-model.title': 'Background task model for this Bot',
+  'settingsItem.bot.background-model.title': 'Background task model for this employee',
   'settingsItem.bot.background-model.summary':
-    "Built-in model for this Bot's background upkeep (summary, reflection, memory); empty follows the default",
+    "Built-in model for this digital employee's background upkeep (summary, reflection, memory); empty follows the default",
   'settingsItem.models.task-engine.title': 'Default task engine',
   'settingsItem.models.task-engine.summary':
-    "What runs a Bot's tasks when its task engine is not set explicitly: the built-in agent or an enabled external agent. Conversations and background tasks are unaffected",
+    "What runs a digital employee's tasks when its task engine is not set explicitly: the built-in agent or an enabled external agent. Conversations and background tasks are unaffected",
   'settingsItem.models.task-engine.field.agent': 'Agent',
   'settingsItem.models.background-model.title': 'Background task model',
   'settingsItem.models.background-model.summary':
     'Built-in model for background upkeep (summary, reflection, memory, profile curation, wiki maintenance, skill authoring); empty follows the lightweight model',
   'settingsItem.models.background-model.field.model': 'Background task model',
-  'settingsItem.bot.identity.title': 'Identity and duties for this Bot',
+  'settingsItem.bot.identity.title': 'Identity and duties for this employee',
   'settingsItem.bot.identity.summary': 'Persona, tone, expertise, duties, and boundaries',
   'settingsItem.bot.identity.field.personality': 'Personality',
   'settingsItem.bot.identity.field.responsibilities': 'Duties',
   'settingsItem.bot.identity.field.boundaries': 'Boundaries',
   'settingsItem.bot.file-access.title': 'Directory access',
   'settingsItem.bot.file-access.summary':
-    'Allow this Bot to read and write a local directory during tasks',
+    'Allow this digital employee to read and write a local directory during tasks',
   'settingsItem.bot.file-access.field.path': 'Directory',
   'settingsItem.skills.install.title': 'Install preset skill',
   'settingsItem.skills.install.summary':
-    'Install a preset skill for this Bot from the skill marketplace',
+    'Install a preset skill for this digital employee from the skill marketplace',
   'settingsItem.skills.install.field.preset': 'Skill',
   'settingsItem.schedules.schedule.title': 'Scheduled tasks',
   'settingsItem.schedules.schedule.summary':
@@ -4584,10 +4604,10 @@ export const enUS = {
     'Watch a web page and get notified when its content changes',
   'settingsItem.profile.user-facts.title': 'User profile',
   'settingsItem.profile.user-facts.summary':
-    'Facts Bots remember about you; edit them in the user profile settings page',
+    'Facts digital employees remember about you; edit them in the user profile settings page',
   'settingsItem.browser.shared-profiles.title': 'Shared browser profiles',
   'settingsItem.browser.shared-profiles.summary':
-    'Create or rename browser profiles shared by multiple Bots',
+    'Create or rename browser profiles shared by multiple digital employees',
   'settingsItem.browser.shared-profiles.field.name': 'Profile name',
   'settingsItem.project.title.title': 'Project name',
   'settingsItem.project.title.summary': 'Name of this project group',
@@ -4597,10 +4617,10 @@ export const enUS = {
     "What the project group handles and aims to achieve (injected into all members' prompts)",
   'settingsItem.project.goal.field.goal': 'Project goal',
   'settingsItem.project.members.title': 'Project members',
-  'settingsItem.project.members.summary': 'Add or remove Bots from the project group',
+  'settingsItem.project.members.summary': 'Add or remove digital employees from the project group',
   'settingsItem.project.lead.title': 'Project lead',
   'settingsItem.project.lead.summary':
-    'The member Bot responsible for coordination and fallback responses',
+    'The member employee responsible for coordination and fallback responses',
   'settingsItem.project.lead.field.botId': 'Lead',
   'settingsItem.workdir.protect-rules.title': 'Working directory protection rules',
   'settingsItem.workdir.protect-rules.summary':
@@ -4706,9 +4726,9 @@ export const enUS = {
     'End unattended mode and return to per-action confirmation',
   'settingsItem.environment.toolchains.title': 'Toolchains',
   'settingsItem.environment.toolchains.summary':
-    'Languages and tools Bots use to run commands (Python, Node, and more)',
+    'Languages and tools digital employees use to run commands (Python, Node, and more)',
   'settingsItem.environment.sandbox.title': 'Sandbox',
-  'settingsItem.environment.sandbox.summary': 'Isolated sandbox for commands Bots run',
+  'settingsItem.environment.sandbox.summary': 'Isolated sandbox for commands digital employees run',
   'settingsItem.environment.allowlist.title': 'Access allow list',
   'settingsItem.environment.allowlist.summary':
     'Directories and commands accessible without per-action confirmation',
@@ -4724,7 +4744,7 @@ export const enUS = {
   'settingsItem.diagnostics.status.summary':
     'Overview of sandbox, environment, and other runtime status',
   'settingsItem.diagnostics.usage.title': 'Usage',
-  'settingsItem.diagnostics.usage.summary': 'Model calls and token usage for each Bot',
+  'settingsItem.diagnostics.usage.summary': 'Model calls and token usage for each digital employee',
   'shell.coreLabel': 'Core: {status}',
   'settings.autostartStateOn': 'on',
   'settings.autostartStateOff': 'off',
@@ -4799,10 +4819,10 @@ export const enUS = {
   'runStatus.tool.finish_setup': 'Finishing setup',
   'runStatus.tool.list_bots': 'Viewing contacts',
   'runStatus.tool.propose_bots': 'Proposing a team',
-  'runStatus.tool.propose_bot': 'Proposing a new Bot',
+  'runStatus.tool.propose_bot': 'Proposing a new employee',
   'runStatus.tool.propose_project': 'Proposing a project group',
   'runStatus.tool.suggest_route': 'Suggesting a route',
-  'runStatus.tool.delegate_to_bot': 'Delegating to another Bot',
+  'runStatus.tool.delegate_to_bot': 'Delegating to another employee',
   'runStatus.tool.cancel_delegation': 'Canceling the delegation',
   'runStatus.tool.capability_search': 'Finding external tools',
   'runStatus.tool.capability_call': 'Calling an external tool',
@@ -4940,7 +4960,7 @@ export const enUS = {
   'share.recovery.expiresAt': 'Kept until',
   'share.recovery.reason': 'Reason',
   'share.recovery.originalTarget': 'Original target',
-  'share.recovery.searchTarget': 'Search bots or project groups',
+  'share.recovery.searchTarget': 'Search employees or project groups',
   'share.recovery.noFiles': '(files are gone)',
   'share.recovery.retried': 'Imported again',
   'share.recovery.retryFailed': 'Could not import again',
@@ -5080,7 +5100,7 @@ export const enUS = {
   'team.serversEmpty': 'No team server added yet.',
   // Roster entries in the sidebar team group (bots / friends / projects that
   // have no conversation yet on a connected server).
-  'team.rosterBots': 'Bots',
+  'team.rosterBots': 'Employees',
   'team.rosterMembers': 'Members',
   'team.rosterProjects': 'Projects',
   'team.rosterOpenFailed': 'Could not open the team conversation, please retry',
@@ -5127,7 +5147,7 @@ export const enUS = {
   'team.profilePushRefresh': 'Refresh my profile upload',
   'team.profilePushTitle': 'Upload my profile',
   'team.profilePushBody':
-    'The local profile entries below will be uploaded so team bots know you. Unchecked entries stay local; uploads only add and never delete server entries. After you confirm once, new non-sensitive entries will be uploaded automatically on sign-in (declined ones are never asked again).',
+    'The local profile entries below will be uploaded so team digital employees know you. Unchecked entries stay local; uploads only add and never delete server entries. After you confirm once, new non-sensitive entries will be uploaded automatically on sign-in (declined ones are never asked again).',
   'team.profilePushLoading': 'Reading local profile…',
   'team.profilePushEmpty': 'No local profile entries yet.',
   'team.profilePushError': 'Reading or uploading the profile failed, please retry.',
@@ -5191,34 +5211,35 @@ export const enUS = {
   // entries, no dialog — parameters are filled in during the interview; the public
   // entry only appears with canCreatePublicBot)
   'teamBot.groupSection': 'Team',
-  'teamBot.createPrivateAction': 'New server Bot – private',
-  'teamBot.createPublicAction': 'New server Bot – public',
+  'teamBot.createPrivateAction': 'New server employee – private',
+  'teamBot.createPublicAction': 'New server employee – public',
   'teamBot.createProjectAction': 'New server project group',
   // Server picker for "new server Bot" when multiple team servers are connected
   'teamBot.chooseServerTitle': 'Choose a server',
   'teamBot.chooseServerPrivateHint':
-    'Which team server should host the new private Bot? The interview starts right after creation.',
+    'Which team server should host the new private digital employee? The interview starts right after creation.',
   'teamBot.chooseServerPublicHint':
-    'Which team server should host the new public Bot? The interview starts right after creation.',
+    'Which team server should host the new public digital employee? The interview starts right after creation.',
   'teamBot.chooseServerEmpty': 'No team server is connected right now.',
   'teamBot.chooseServerCreating': 'Creating…',
   'teamBot.createdOpenFailed':
-    'The Bot was created, but its conversation could not be opened. Open it from Contacts.',
+    'The digital employee was created, but its conversation could not be opened. Open it from Contacts.',
   // Create-bot mode cards (reused by the template import dialog step 1)
-  'teamBot.modePrivate': 'Private Bot',
+  'teamBot.modePrivate': 'Private employee',
   'teamBot.modePrivateHint':
     'Visible and editable only by you; can be transferred to another member.',
-  'teamBot.modePublic': 'Public Bot',
+  'teamBot.modePublic': 'Public employee',
   'teamBot.modePublicHint':
     'Every member can see it and message it; you keep edit and delete rights as the creator.',
-  'teamBot.publicUnavailable': 'You cannot create public Bots (requires an admin-assigned group).',
-  'teamBot.quotaLabel': 'Private Bots {used}/{limit}',
+  'teamBot.publicUnavailable':
+    'You cannot create public digital employees (requires an admin-assigned group).',
+  'teamBot.quotaLabel': 'Private employees {used}/{limit}',
   'teamBot.nameTooLong': 'The name is limited to {max} characters',
   'teamBot.nameRequired': 'A name is required',
   'teamBot.workdirLabel': 'Work path',
   'teamBot.workdirCurrent': 'Current: {path}',
   'teamBot.workdirUnbound': 'not bound',
-  'teamBot.limitReached': 'Private Bot limit reached ({used}/{limit})',
+  'teamBot.limitReached': 'Private employee limit reached ({used}/{limit})',
   'teamBot.createFailed': 'Creation failed — try again later',
   // Workdir picker (2026-11 rework: opaque options + display names; server paths stay server-side)
   'teamBot.workdirLoading': 'Loading selectable paths…',
@@ -5235,11 +5256,11 @@ export const enUS = {
   'teamBot.workdirCreating': 'Creating…',
   'teamBot.workdirMkdirFailed': 'Folder creation failed',
   // Edit dialog
-  'teamBot.editTitle': 'Edit Bot',
-  'teamBot.editDescription': 'Changes apply to this Bot on the server immediately.',
-  'teamBot.editLoadFailed': 'Failed to load the Bot',
+  'teamBot.editTitle': 'Edit employee',
+  'teamBot.editDescription': 'Changes apply to this digital employee on the server immediately.',
+  'teamBot.editLoadFailed': 'Failed to load the digital employee',
   'teamBot.editSaveFailed': 'Save failed — try again later',
-  'teamBot.behaviorProactive': 'Allow the Bot to message proactively',
+  'teamBot.behaviorProactive': 'Allow the employee to message proactively',
   'teamBot.saving': 'Saving…',
   'teamBot.editAction': 'Edit',
   // Transfer and delete
@@ -5252,21 +5273,21 @@ export const enUS = {
   'teamBot.transferring': 'Transferring…',
   'teamBot.transferFailed': 'Transfer failed — try again later',
   'teamBot.transferNoTargets': 'No members available to transfer to',
-  'teamBot.deleteAction': 'Delete Bot',
+  'teamBot.deleteAction': 'Delete employee',
   'teamBot.deleteConfirmBody':
-    'This cannot be undone; the related conversation history becomes read-only. Delete this Bot?',
+    'This cannot be undone; the related conversation history becomes read-only. Delete this digital employee?',
   'teamBot.deleteConfirmYes': 'Delete',
   'teamBot.deleting': 'Deleting…',
   'teamBot.deleteFailed': 'Delete failed — try again later',
   // Team project group creation
   'teamBot.projectTitle': 'New team project group',
   'teamBot.projectDescription':
-    'Pick a Bot as the lead, then check the members (Bots and team members).',
-  'teamBot.projectLoadFailed': 'Failed to load members and Bots',
-  'teamBot.projectNoBots': 'No visible Bots on the server yet — create one first.',
-  'teamBot.projectLeadLabel': 'Lead (Bot)',
+    'Pick an employee as the lead, then check the members (employees and team members).',
+  'teamBot.projectLoadFailed': 'Failed to load members and digital employees',
+  'teamBot.projectNoBots': 'No visible digital employees on the server yet — create one first.',
+  'teamBot.projectLeadLabel': 'Lead (employee)',
   'teamBot.projectLeadBadge': 'Lead',
-  'teamBot.projectBotMembersLabel': 'Bot members',
+  'teamBot.projectBotMembersLabel': 'Employee members',
   'teamBot.projectHumanMembersLabel': 'Team members',
   'teamBot.projectTitleLabel': 'Title',
   'teamBot.projectCreateFailed': 'Project group creation failed — try again later',
@@ -5277,13 +5298,13 @@ export const enUS = {
   'plugins.kind.ssh': 'SSH hosts',
   'ssh.list.title': 'SSH hosts',
   'ssh.list.intro':
-    'Manage the SSH hosts Bots can use. After installing the plugin, add hosts here and store credentials; connection tests and fingerprint confirmation are coming in a later version.',
+    'Manage the SSH hosts digital employees can use. After installing the plugin, add hosts here and store credentials; connection tests and fingerprint confirmation are coming in a later version.',
   'ssh.list.add': 'Add host',
   'ssh.list.edit': 'Edit host',
   'ssh.list.delete': 'Delete host',
   'ssh.list.deleteConfirmTitle': 'Delete host',
   'ssh.list.deleteConfirmBody':
-    'This deletes host "{name}", its stored credentials, and Bot bindings. It cannot be undone.',
+    'This deletes host "{name}", its stored credentials, and digital employee bindings. It cannot be undone.',
   'ssh.list.deleteConfirmYes': 'Delete',
   'ssh.list.back': 'Back to hosts',
   'ssh.list.save': 'Save',
@@ -5338,7 +5359,7 @@ export const enUS = {
   'ssh.status.hint.authFailed':
     'Authentication failed. Check the username and credentials, then test the connection again.',
   'ssh.status.hint.forbidden':
-    'This Bot is not bound to the host, the plugin is not active, or the network policy blocks the connection. Check the Bot host selection and plugin state.',
+    'This digital employee is not bound to the host, the plugin is not active, or the network policy blocks the connection. Check the digital employee host selection and plugin state.',
   'ssh.auth.privateKey': 'Private key',
   'ssh.auth.password': 'Password',
   'ssh.form.storedPlaceholder': 'Set. Leave blank to keep it.',
@@ -5453,18 +5474,19 @@ export const enUS = {
   'ssh.error.keyInvalid': 'The SSH private key could not be parsed',
   'ssh.status.ready': 'Connected',
   'ssh.status.disconnected': 'Not connected',
-  'ssh.botHosts.title': 'Hosts available to this Bot',
+  'ssh.botHosts.title': 'Hosts available to this employee',
   'ssh.botHosts.intro':
-    'Only checked hosts can be used by this Bot through SSH tools; every remote command still needs approval or an existing command grant.',
+    'Only checked hosts can be used by this digital employee through SSH tools; every remote command still needs approval or an existing command grant.',
   'ssh.botHosts.unverifiedHint':
     'Not verified: execution will fail. Test the connection in Extension Center and trust its fingerprint first.',
   'ssh.botHosts.risk':
-    "Checking a host is roughly granting this Bot the ability to run commands on that machine as this user. The blast radius of a remote command equals that user's permissions. Every execution still needs approval or a command grant.",
+    "Checking a host is roughly granting this digital employee the ability to run commands on that machine as this user. The blast radius of a remote command equals that user's permissions. Every execution still needs approval or a command grant.",
   'ssh.botHosts.empty': 'No SSH hosts to bind yet. Add one in Extension Center first.',
   'ssh.botHosts.loadFailed': 'Failed to load host bindings: {reason}',
   'ssh.botHosts.saving': 'Saving…',
   'ssh.botHosts.saved': 'Host bindings updated',
-  'ssh.botHosts.afterCreate': 'Save this Bot first, then you can check the SSH hosts it may use.',
+  'ssh.botHosts.afterCreate':
+    'Save this digital employee first, then you can check the SSH hosts it may use.',
   'ssh.botHosts.manage': 'Open Extension Center',
   'ssh.botHosts.stale':
     '{count} deleted host(s) are still bound; they are cleaned up the next time bindings are saved.',
@@ -5485,23 +5507,23 @@ export const enUS = {
   'ssh.approval.overwrite.create': 'Create only (reject if it already exists)',
   'ssh.approval.overwrite.replace': 'Overwrite the existing file (replace the same remote path)',
   'ssh.approval.sftpRisk':
-    'After approval this Bot transfers this file on the remote host as this user. Downloads only go into the current task workspace under .ssh-transfers (never overwriting an existing file); uploads only accept a regular file inside the workspace. Remote content is untrusted data.',
+    'After approval this digital employee transfers this file on the remote host as this user. Downloads only go into the current task workspace under .ssh-transfers (never overwriting an existing file); uploads only accept a regular file inside the workspace. Remote content is untrusted data.',
   'ssh.approval.sftpOverwriteRisk':
     'High risk: this upload replaces the existing remote file and its current contents are lost. Confirm the path and source file first.',
   'ssh.approval.reason': 'Reason',
   'ssh.approval.tainted':
     'This chat is tainted: only a one-time approval applies and existing grants are ignored.',
   'ssh.approval.risk':
-    'After approval this Bot runs the exact command above on the remote host as this user. The blast radius equals what that user may do on the target machine.',
+    'After approval this digital employee runs the exact command above on the remote host as this user. The blast radius equals what that user may do on the target machine.',
   'ssh.approval.commandTruncated':
     'The command is long; the card shows the first {shown} of {total} characters.',
   'ssh.approval.sftpPending':
     'This file-transfer approval payload is incomplete (possibly from an incompatible version); deny it and retry.',
   'ssh.approval.durations.once': 'Just this once',
   'ssh.approval.durations.conversation': 'In this chat (for this command only)',
-  'ssh.approval.durations.bot': 'Always for this Bot (for this command only)',
+  'ssh.approval.durations.bot': 'Always for this employee (for this command only)',
   'ssh.approval.durations.botRisk':
-    'High risk: this Bot will never ask again for this exact command in any chat. The grant expires after 7 days and can be revoked at any time. Use it only if you fully trust this Bot and this command.',
+    'High risk: this digital employee will never ask again for this exact command in any chat. The grant expires after 7 days and can be revoked at any time. Use it only if you fully trust this digital employee and this command.',
   'ssh.grants.title': 'Standing grants',
   'ssh.grants.empty': 'This host has no standing grants yet.',
   'ssh.grants.loadFailed': 'Failed to load grants: {reason}',
