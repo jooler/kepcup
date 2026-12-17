@@ -438,6 +438,7 @@ describe('store.generic discipline (todo/settings-catalog-registry.md §4.2.4)',
       'profile.user-name',
       'computer.control',
       'general.workbench',
+      'general.show-butler',
       'general.bot-home-trust',
       'general.conversation-compaction',
       'general.task-view-mode',
@@ -703,6 +704,39 @@ describe('general.workbench catalog + update schema (D90)', () => {
       settingsUpdateInputSchema.parse({ workbenchTodoCustomOrder: true }).workbenchTodoCustomOrder,
     ).toBe(true);
     expect(() => settingsUpdateInputSchema.parse({ workbenchTodoCustomOrder: 'yes' })).toThrow();
+  });
+});
+
+describe('general.show-butler catalog + update schema', () => {
+  it('showButler defaults on and is a plain global boolean through settings.update', () => {
+    expect(settingsSchema.parse({}).showButler).toBe(true);
+    expect(settingsSchema.parse({ showButler: false }).showButler).toBe(false);
+
+    const item = getSettingItem('general.show-butler');
+    expect(item).not.toBeNull();
+    expect(item?.group).toBe('general');
+    expect(item?.title).toBe('显示“管家”');
+    expect(item?.fields.map((field) => [field.name, field.type, field.path])).toEqual([
+      ['enabled', 'toggle', 'showButler'],
+    ]);
+    // 设置页行直接从目录读取提示文案（避免与设置卡重复定义）。
+    expect(item?.fields[0]?.hint).toBeTruthy();
+    expect(item?.store).toEqual({ kind: 'settings', paths: ['showButler'], generic: true });
+    expect(item?.write.maxMode).toBe('confirm');
+    expect(item?.card).toBe('field-editor');
+    expect(item?.deepLink).toEqual({
+      surface: 'settings',
+      section: 'general',
+      anchor: 'general-show-butler',
+    });
+    expect(itemIdsForSettingsPaths(['showButler'])).toContain('general.show-butler');
+
+    expect(settingsUpdateInputSchema.parse({ showButler: false })).toEqual({ showButler: false });
+    expect(settingsUpdateInputSchema.parse({}).showButler).toBeUndefined();
+    expect(() => settingsUpdateInputSchema.parse({ showButler: 'no' })).toThrow();
+    expect(
+      settingsSchema.parse({ ...settingsSchema.parse({}), showButler: false }).showButler,
+    ).toBe(false);
   });
 });
 

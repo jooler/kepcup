@@ -13,6 +13,7 @@ describe('generalSettingsViewForAnchor', () => {
     expect(generalSettingsViewForAnchor('general-task-loop')).toBe('root');
     expect(generalSettingsViewForAnchor('general-chat-display')).toBe('root');
     expect(generalSettingsViewForAnchor('general-workbench')).toBe('root');
+    expect(generalSettingsViewForAnchor('general-show-butler')).toBe('root');
     // 外观在子视图打开时整段不渲染，深链必须先回到列表。
     expect(generalSettingsViewForAnchor('appearance')).toBe('root');
   });

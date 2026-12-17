@@ -1271,6 +1271,19 @@ describe('validation and widening fixes (D89 review)', () => {
     expect(rig.settings().workbenchTodoCustomOrder).toBe(false);
   });
 
+  it('general.show-butler write toggles freely through the generic scalar adapter', async () => {
+    const rig = harness({ showButler: true });
+    const entry = item('general.show-butler');
+    const adapter = rig.adapters(entry);
+    expect((await adapter.read(entry, rig.target, {})).values).toEqual({ enabled: true });
+    await adapter.write!(entry, { next: { enabled: false }, secrets: {} }, rig.target);
+    expect(rig.settings().showButler).toBe(false);
+    await adapter.write!(entry, { next: { enabled: true }, secrets: {} }, rig.target);
+    expect(rig.settings().showButler).toBe(true);
+    // 同级开关不受影响。
+    expect(rig.settings().workbenchEnabled).toBe(false);
+  });
+
   it('general.task-view-mode writes taskViewMode through the generic scalar adapter', async () => {
     const rig = harness({ taskViewMode: 'default' });
     const entry = item('general.task-view-mode');

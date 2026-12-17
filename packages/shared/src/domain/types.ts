@@ -1376,6 +1376,12 @@ export const settingsSchema = z.object({
    */
   workbenchEnabled: z.boolean().default(false),
   /**
+   * 侧栏「显示“管家”」（设置 → 通用）：默认开启；仅当用户存在非管家 Bot 时设置页才显示
+   * 该开关。关闭时左栏不显示管家会话条目（数据与分组 / 折叠状态保留，重新开启即恢复），
+   * 不影响已打开的管家对话、工作台、审批与配置。旧配置无该字段时按默认开启处理。
+   */
+  showButler: z.boolean().default(true),
+  /**
    * 用户在「定时任务增多 → 启用工作台？」引导里点了「暂不启用」并确认「知道了」后为 true，
    * 之后不再弹出任一层引导。
    */

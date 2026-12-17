@@ -2951,6 +2951,8 @@ export const enUS = {
     'Show the workbench entry in the sidebar for organizing tasks and notes. When off, the entry and divider are hidden.',
   'settings.workbenchEnabledPersistFailed':
     "Couldn't save the workbench toggle. Restart the app and try again.",
+  'settings.showButlerPersistFailed':
+    "Couldn't save the butler display toggle. Restart the app and try again.",
   'workbench.nudge.title': 'Scheduled tasks are piling up',
   'workbench.nudge.body':
     'The digital employee now has more than 3 scheduled tasks. Open the workbench to see and arrange them all in one place, more efficiently. Enable the workbench?',
@@ -4664,6 +4666,12 @@ export const enUS = {
   'settingsItem.general.workbench.summary':
     'Show a Workbench entry in the sidebar to organize tasks and notes',
   'settingsItem.general.workbench.field.enabled': 'Show Workbench',
+  'settingsItem.general.show-butler.title': 'Show butler',
+  'settingsItem.general.show-butler.summary':
+    'Show the butler conversation in the left sidebar; only adjustable when a non-butler employee exists',
+  'settingsItem.general.show-butler.field.enabled': 'Show butler',
+  'settingsItem.general.show-butler.field.enabled.hint':
+    'Show the butler conversation in the left sidebar. Turning this off only hides the sidebar entry; butler chats, the workbench and approvals keep working.',
   'settingsItem.general.conversation-compaction.title': 'Conversation context compaction',
   'settingsItem.general.conversation-compaction.summary':
     'Long conversations roll earlier content into one summary, keeping context bounded and cache hits high',
