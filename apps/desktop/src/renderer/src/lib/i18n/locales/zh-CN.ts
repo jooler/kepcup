@@ -2847,7 +2847,7 @@ export const zhCN = {
   'update.cardWaiting': '新版本 v{version} 已下载，等待 {count} 个执行结束后自动应用。',
   'update.cancelDownload': '取消更新',
   'update.cardCancelHint':
-    '取消将跳过此版本（更新的版本仍会自动下载）；在「设置 → 通用」检查更新仍可手动下载',
+    '取消将跳过此版本（更新的版本仍会自动下载）；在「设置 → 关于」检查更新仍可手动下载',
   'update.downloadingLabel': '正在下载更新（{percent}%）',
   'update.availableSkipped': '发现新版本 v{version}（此前已跳过自动更新）',
   'update.downloadSkipped': '下载此版本',
@@ -2858,6 +2858,21 @@ export const zhCN = {
   'update.storeMacAppStore': 'App Store',
   'update.storeFlatpak': 'Flatpak',
   'update.storeSnap': 'Snap',
+
+  // --- 设置 → 关于（AboutSection） -----------------------------------------
+  'about.version': '版本 v{version}',
+  'about.newVersion': '检测到新版本：v{version}',
+  'about.downloadingBackground': '正在后台下载新版本…',
+  'about.updateTo': '更新到 v{version}',
+  'about.installing': '正在安装更新…',
+  'about.idleStatus': '当前没有进行中的更新',
+  'about.website': '官方网站',
+  'about.changelog': '更新日志',
+  'about.recentUpdates': '近期更新',
+  'about.starPrompt': '如果 KepCup 帮到了你，请在 GitHub 点个 Star，这对我们意义重大',
+  'about.starAction': '去点 Star',
+  'about.dismissStar': '关闭',
+  'about.openLinkFailed': '无法打开链接，请稍后重试',
 
   // --- P13-B 任务 4: 首次启动引导（features/onboarding） -----------------------
   'onboarding.welcomeTitle': '欢迎使用 KepCup',
@@ -2977,6 +2992,7 @@ export const zhCN = {
   'settings.navEnvironment': '环境',
   'settings.navUsage': '用量',
   'settings.navDiagnostics': '诊断',
+  'settings.navAbout': '关于',
   // --- D105 计算机操控 --------------------------------------------------------
   'settings.computerUseSectionTitle': '计算机操控',
   'settings.computerUseSectionHint':
@@ -4462,6 +4478,8 @@ export const zhCN = {
   'settingsItem.general.chat-display.field.imCards': 'IM 入站卡',
   'settingsItem.general.chat-display.field.watchCards': '监看卡',
   'settingsItem.general.chat-display.field.handoverNotes': '资产交接记录',
+  'settingsItem.general.about.title': '关于',
+  'settingsItem.general.about.summary': '查看版本与更新状态，打开官网、更新日志与 GitHub 仓库',
   'settingsItem.unattended.enable.title': '开启无人值守',
   'settingsItem.unattended.enable.summary':
     '在设定时段内把全部对话置于完全控制级权限（需你亲手确认风险）',

@@ -2984,7 +2984,7 @@ export const enUS = {
   'update.cardWaiting': 'v{version} downloaded; it applies automatically once {count} runs finish.',
   'update.cancelDownload': 'Cancel update',
   'update.cardCancelHint':
-    'Cancelling skips this version and stops auto-updates; it stays discoverable via a manual check in Settings → General',
+    'Cancelling skips this version and stops auto-updates; it stays discoverable via a manual check in Settings → About',
   'update.downloadingLabel': 'Downloading update ({percent}%)',
   'update.availableSkipped': 'New version v{version} found (auto-update was skipped earlier)',
   'update.downloadSkipped': 'Download this version',
@@ -2996,6 +2996,21 @@ export const enUS = {
   'update.storeMacAppStore': 'App Store',
   'update.storeFlatpak': 'Flatpak',
   'update.storeSnap': 'Snap',
+  // --- Settings → About (AboutSection) ------------------------------------
+  'about.version': 'Version v{version}',
+  'about.newVersion': 'New version found: v{version}',
+  'about.downloadingBackground': 'Downloading the new version in the background…',
+  'about.updateTo': 'Update to v{version}',
+  'about.installing': 'Installing update…',
+  'about.idleStatus': 'No update in progress',
+  'about.website': 'Website',
+  'about.changelog': 'Changelog',
+  'about.recentUpdates': 'Recent updates',
+  'about.starPrompt':
+    'If KepCup has been helpful, please give us a Star on GitHub — it means a lot to us.',
+  'about.starAction': 'Star on GitHub',
+  'about.dismissStar': 'Dismiss',
+  'about.openLinkFailed': "Couldn't open the link. Please try again.",
   'onboarding.welcomeTitle': 'Welcome to KepCup',
   'onboarding.welcomeBody':
     "KepCup helps you create, manage, and schedule your digital employees. Each digital employee has its own personality, memory, and abilities. Your data and your digital employees' data are stored locally at:",
@@ -3115,6 +3130,7 @@ export const enUS = {
   'settings.navEnvironment': 'Environment',
   'settings.navUsage': 'Usage',
   'settings.navDiagnostics': 'Diagnostics',
+  'settings.navAbout': 'About',
   // --- D105 computer use ------------------------------------------------------
   'settings.computerUseSectionTitle': 'Computer use',
   'settings.computerUseSectionHint':
@@ -4730,6 +4746,9 @@ export const enUS = {
   'settingsItem.general.chat-display.field.imCards': 'IM message cards',
   'settingsItem.general.chat-display.field.watchCards': 'Watch alert cards',
   'settingsItem.general.chat-display.field.handoverNotes': 'Handover notes',
+  'settingsItem.general.about.title': 'About',
+  'settingsItem.general.about.summary':
+    'View the version and update status, and open the website, changelog, and GitHub repository',
   'settingsItem.unattended.enable.title': 'Turn on unattended mode',
   'settingsItem.unattended.enable.summary':
     'Put every conversation at the full-control level during a set period (you must confirm the risk yourself)',

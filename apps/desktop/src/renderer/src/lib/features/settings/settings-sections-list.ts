@@ -13,6 +13,7 @@ import {
   Compass,
   Cpu,
   Globe,
+  Info,
   Mic,
   Monitor,
   MousePointerClick,
@@ -56,6 +57,7 @@ const SECTION_ICONS: Record<SettingsViewSection, LucideIcon> = {
   environment: Monitor,
   usage: BarChart3,
   diagnostics: Activity,
+  about: Info,
 };
 
 /** 可见分区（带图标）：label 在调用时翻译，$derived 中随语言切换响应式更新。 */

@@ -1338,6 +1338,30 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     store: { kind: 'renderer' },
   }),
 
+  item({
+    id: 'general.about',
+    group: 'general',
+    title: '关于',
+    summary: '查看版本与更新状态，打开官网、更新日志与 GitHub 仓库',
+    keywords: [
+      '关于',
+      '版本',
+      '更新',
+      '检查更新',
+      '官网',
+      '更新日志',
+      '近期更新',
+      'GitHub',
+      'Star',
+    ],
+    scope: 'global',
+    readOnly: true,
+    write: write('link'),
+    card: null,
+    deepLink: { surface: 'settings', section: 'about' },
+    store: { kind: 'none' },
+  }),
+
   // --- 无人值守 -----------------------------------------------------------
   item({
     id: 'unattended.enable',

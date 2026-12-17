@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import { fade } from 'svelte/transition';
   import { t } from '$lib/i18n';
+  import { Info } from '@lucide/svelte';
   import { shell } from '$lib/stores/shell.svelte';
   import { motionMs, MOTION } from '$lib/motion';
   import { settingsSectionLabel } from './settings-sections-list';
@@ -101,7 +102,10 @@
     class="app-drag flex h-12 shrink-0 items-center border-b px-4 sm:px-5"
     data-testid="settings-page-header"
   >
-    <h2 class="text-sm font-medium">{activeLabel}</h2>
+    <h2 class="flex items-center gap-1.5 text-sm font-medium">
+      {#if activeSection === 'about'}<Info class="size-4" aria-hidden="true" />{/if}
+      {activeLabel}
+    </h2>
   </header>
   <!-- overflow-y-auto 会把另一轴的 visible 计算成 auto：显式 overflow-x-hidden，
        否则分区里个别超宽元素会让这一列出现横向滚动条。扩展中心分组自带滚动区，
