@@ -18,6 +18,8 @@ export const IM_MAX_ALERTS_PER_HOUR = 30;
 export const IM_MAX_FORWARDS_PER_HOUR = 60;
 /** 转发正文的字符截断阈值（PoC §4-4 定案前先取保守值；尾部拼接「完整内容见 KepCup」）。 */
 export const IM_FORWARD_MAX_CHARS = 2000;
+/** D156：多 Bot 绑定下每个微信账号可同时绑定的 Bot 上限。 */
+export const IM_MAX_BOUND_BOTS = 32;
 /** 转发截断后追加的尾注文案。 */
 export const IM_FORWARD_TRUNCATED_SUFFIX = '…（完整内容见 KepCup）';
 /** 会话长轮询断开后的指数退避封顶。 */
@@ -78,6 +80,46 @@ export function imForwardDedupeKey(messageId: string, accountId: string): string
   return `im_forward:${messageId}:${accountId}`;
 }
 
+/** D156：入站消息路由作业的去重键（正文从 im_history 按 ref_id 取）。 */
+export function imRouteDedupeKey(accountId: string, msgId: string): string {
+  return `im_route:${accountId}:${msgId}`;
+}
+
+// --- D156 出站前缀 --------------------------------------------------------------
+
+/** 把 Bot 显示名收敛为前缀里可接受的一段（去控制字符 / 方括号，限长）。 */
+function imPrefixedName(raw: string): string {
+  const cleaned = raw
+    .replace(/\[|\]|\r|\n|\t/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40);
+  return cleaned === '' ? 'bot' : cleaned;
+}
+
+/** 同名消歧用的 4 位 id 后缀（取 botId 末 4 位字母数字，不足则原样兜底）。 */
+export function imBotIdSuffix(botId: string): string {
+  const compact = botId.replace(/[^a-zA-Z0-9]/g, '');
+  const suffix = compact.slice(-4).toLowerCase();
+  return suffix === '' ? '0000' : suffix;
+}
+
+/**
+ * D156 出站前缀：`[[bot::{名称}]]:`；同一微信账号的绑定集合内出现同名 Bot 时
+ * 追加 `#{4位id}` 消歧（`[[bot::名称#a1b2]]:`）。总是加（含单绑定账号）。
+ */
+export function imBotPrefix(
+  bot: { id: string; name: string },
+  boundBots: ReadonlyArray<{ id: string; name: string }>,
+): string {
+  const base = imPrefixedName(bot.name || bot.id);
+  const sameName = boundBots.filter(
+    (candidate) => imPrefixedName(candidate.name || candidate.id) === base,
+  );
+  if (sameName.length > 1) return `[[bot::${base}#${imBotIdSuffix(bot.id)}]]:`;
+  return `[[bot::${base}]]:`;
+}
+
 /** 扫码登录会话（内存态，不落库；confirmed 后 token 进实例 secrets）。 */
 export interface ImQrcodeSession {
   /** iLink `qrcode`（轮询键）。 */
@@ -131,7 +173,7 @@ export interface ImAccountRecord {
 
 export interface ImBindingRecord {
   accountId: string;
-  /** 账号唯一归属的 Bot（一个微信账号最多一个 Bot）。 */
+  /** 绑定的 Bot（D156：同一账号可绑定多个 Bot）。 */
   botId: string;
   /** D111「同步消息到此微信」：绑定即入站，勾选才出站；永不自动取消。 */
   forwardEnabled: boolean;
@@ -156,7 +198,7 @@ export const imAccountSchema = z.object({
   /** 非敏感元数据投影（ilink_bot_id、登录时间）。 */
   config: z.record(z.string(), z.unknown()),
   botIds: z.array(z.string()),
-  /** 开启了转发的 Bot（D111 渲染开关的初值来源；账号独占绑定，至多一个）。 */
+  /** 开启了转发的 Bot（D111 渲染开关的初值来源；D156 多绑定后每个绑定独立开关）。 */
   forwardBotIds: z.array(z.string()),
   /** 提醒风暴后暂停唤醒的 Bot。 */
   alertPausedBotIds: z.array(z.string()),
@@ -180,12 +222,10 @@ export const imAccountIdInputSchema = z.object({
   id: z.string().min(1),
 });
 
-/** 独占绑定：`botIds` 去重后只接受 0 或 1 个 Bot（归属；原归属 Bot 自动移除）。 */
+/** D156 多 Bot 绑定：`botIds` 是完整的绑定集合（去重；0..{@link IM_MAX_BOUND_BOTS} 个）。 */
 export const imAccountSetBotsInputSchema = z.object({
   id: z.string().min(1),
-  botIds: z.array(z.string()).refine((ids) => new Set(ids).size <= 1, {
-    message: '一个微信账号只能绑定一个员工',
-  }),
+  botIds: z.array(z.string().min(1)).max(IM_MAX_BOUND_BOTS),
 });
 
 /** D111：绑定行内的「同步消息到此微信」开关。 */

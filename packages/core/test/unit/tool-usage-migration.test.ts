@@ -160,6 +160,10 @@ describe('0073 tool_usage_ledger migration', () => {
       db.exec('drop table if exists ssh_host_bots;');
       db.exec('drop table if exists ssh_host_jumps;');
       db.exec('drop table if exists ssh_hosts;');
+      // 0093（D156 多 Bot 绑定 + 双向历史）的新增物同位置摘除：im_history 表与
+      // im_accounts.history_seq 列（0092/0093 的 im_account_bots 重建可原样重放）。
+      db.exec('drop table if exists im_history;');
+      db.exec('alter table im_accounts drop column history_seq;');
       db.pragma('user_version = 72');
       db.prepare(
         `insert into usage_ledger (id, run_id, bot_id, conversation_id, loop_type, provider, model,

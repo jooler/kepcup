@@ -2321,6 +2321,11 @@ export const loopTypeSchema = z.enum([
   'voice_reply',
   /** 微应用（D112）的模型 / ASR / TTS 调用：归属 = 编写该微应用的 Bot（widgets.bot_id）。 */
   'micro_app',
+  /**
+   * D156 后台消息路由（通道入站 → 选哪个 Bot 处理）：无 botId / conversationId
+   * 的后台 run，不进任何对话、不出现在通讯录。
+   */
+  'message_routing',
 ]);
 export type LoopType = z.infer<typeof loopTypeSchema>;
 
@@ -2709,6 +2714,9 @@ export const jobTypeSchema = z.enum([
   // D110（54 号文档）：Bot 最终回复向开启了同步的 IM 账号转发
   // （去重键 im_forward:{messageId}:{accountId}）。持久作业：崩溃可恢复、幂等。
   'im_forward',
+  // D156：多绑定 IM 账号的入站路由（去重键 im_route:{accountId}:{messageId}）。
+  // 后台路由 Agent 决定交给哪个 Bot；正文从 im_history 按 ref_id 取。
+  'channel_route',
   // D88 P2：Bot 资产移交的后台阶段（Wiki 页、组件复制；去重键 handover_copy:{handoverId}）。
   'handover_copy',
   // D92 T1b WP10：删除项目 wiki 来源（异步托管动作；去重键

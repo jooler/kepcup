@@ -5,14 +5,17 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 import { openDatabase, closeDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
-import { migrationsUrl } from '../../src/start.js';
 import { runMigrations } from '../../src/infra/migrate.js';
+import { migrationsUrl } from '../../src/start.js';
 import { mainVersionsAfter } from '../support/migration-versions.js';
 
 /**
  * 微信账号独占绑定迁移（main 0092）：旧库同一账号绑定多个 Bot 的行按
  * 「forward_enabled=1 优先 → coalesce(forward_updated_at, created_at) 最近 →
  * bot_id 升序」收敛为唯一归属；主键改为 account_id 后结构上拒绝第二行绑定。
+ *
+ * 注意：D156（main 0093）已把主键放开回 (account_id, bot_id)，所以这里只跑
+ * 到 0092 检查该迁移本身的历史行为，现行 schema 由 im-multi-bot-migration 测试覆盖。
  */
 
 const dir = mkdtempSync(path.join(tmpdir(), 'im-single-bot-migration-'));
@@ -76,8 +79,8 @@ describe('main 0092 im_account_single_bot 迁移', () => {
     // W：单行原样保留。
     insertBinding.run('ima_w', 'bot_c', 0, null, 60);
 
-    const applied = runMigrations(db, migrationsUrl('main'));
-    expect(applied.map((migration) => migration.version)).toEqual(mainVersionsAfter(91));
+    const applied = runMigrations(db, migrationsUpTo(92));
+    expect(applied.map((migration) => migration.version)).toEqual(mainVersionsAfter(91).filter((v) => v <= 92));
 
     const rows = db
       .prepare(
@@ -140,7 +143,7 @@ describe('main 0092 im_account_single_bot 迁移', () => {
 
   it('全新库：一个账号只允许一行绑定', () => {
     const db = openMainDb();
-    runMigrations(db, migrationsUrl('main'));
+    runMigrations(db, migrationsUpTo(92));
     db.prepare(
       "insert into plugins (id, version, origin, tier, state, enabled, package_sha256, dir, installed_at, updated_at) values ('io.test/im', '1.0.0', 'local', 'developer', 'installed', 1, 'sha', 'im@1.0.0', 0, 0)",
     ).run();

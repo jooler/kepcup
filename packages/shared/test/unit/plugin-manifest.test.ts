@@ -1391,6 +1391,36 @@ describe('im contribution (D107, 54 号文档 §2)', () => {
     // transport / setup enums are additive road-maps (54 §2.4); ilink is the shipped one.
     expect(contribution.transport).toBe('ilink');
     expect(contribution.setup).toBe('qrcode');
+    // D156：未声明 routing 时缺省 'direct'（旧清单逐个扇出行为）。
+    expect(contribution.routing).toBe('direct');
+  });
+
+  it('accepts routing: agent (D156) and rejects unknown routing values', () => {
+    const manifest = parse({
+      ...minimalManifest,
+      instances: ['im'],
+      contributions: {
+        skills: [],
+        connectors: [],
+        mcp: [],
+        mail: [],
+        im: [{ ...imWechat, routing: 'agent' }],
+      },
+    });
+    expect(manifest.contributions.im[0]!.routing).toBe('agent');
+    expect(() =>
+      parse({
+        ...minimalManifest,
+        instances: ['im'],
+        contributions: {
+          skills: [],
+          connectors: [],
+          mcp: [],
+          mail: [],
+          im: [{ ...imWechat, routing: 'magic' }],
+        },
+      }),
+    ).toThrow();
   });
 
   it('requires the bidirectional instances pairing and at most one contribution', () => {
