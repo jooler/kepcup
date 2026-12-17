@@ -1738,6 +1738,7 @@ export const zhCN = {
   'usage.loop.voice_input': '语音输入',
   'usage.loop.voice_reply': '语音播报',
   'usage.loop.micro_app': '微应用',
+  'usage.loop.message_routing': '消息路由',
 
   'settings.embeddingSection': '向量来源',
   'settings.embeddingNote':
@@ -3911,7 +3912,7 @@ export const zhCN = {
   'im.lastOutbound': '最近转发',
   'im.bots': '绑定的员工',
   'im.botsHint':
-    '绑定与「同步消息到此微信」开关在员工详情 → 插件里设置；每个微信账号只能绑定一个数字员工，绑定即入站，勾选开关才转发回复。',
+    '绑定与「同步消息到此微信」开关在员工详情 → 插件里设置；同一个微信账号可以同时绑定多个数字员工，绑定即入站（多绑定时由后台路由判断交给谁），勾选开关才转发回复（回复带 [[bot::员工名]]: 前缀）。',
   'im.bindingOn': '已绑定',
   'im.bindingForward': '已绑定（同步开）',
   'im.bindingOff': '未绑定',
@@ -3919,14 +3920,13 @@ export const zhCN = {
   'im.delete': '删除账号',
   'im.botSection': 'IM 账号（微信）',
   'im.botSectionHint':
-    '每个微信账号只能绑定一个数字员工：勾选后可以在微信上给这个数字员工发消息，在另一个数字员工上勾选同一账号会自动解除原绑定；行内开关控制数字员工回复是否自动同步到微信。',
+    '勾选后可以在微信上给这个数字员工发消息；同一个微信账号可以同时绑定多个数字员工（多绑定时由后台路由判断每条消息交给谁），取消勾选只解除本员工的绑定；行内开关控制该员工回复是否自动同步到微信（回复会带 [[bot::员工名]]: 前缀）。',
   'im.botSectionAfterCreate': '创建员工后可以绑定 IM 账号。',
   'im.botSectionEmpty': '还没有 IM 账号——在扩展中心的插件卡上扫码添加。',
   'im.pluginDisabled': '插件已停用：启用后才能添加 IM 账号，已有账号仍可管理。',
   'im.botSectionBound': '已绑定 {count} 个账号；绑定即入站（微信永远能发消息给数字员工）。',
   'im.forwardToggle': '同步消息到此微信',
   'im.forwardHint': '开启后数字员工的回复自动同步到该微信；关闭后在微信发消息会自动重新开启',
-  'im.boundElsewhere': '已绑定到其他员工（勾选将转移）',
   'im.card.from': '来自{channel}',
   'im.card.fromIm': '来自 IM',
   'mail.card.collapse': '收起',
