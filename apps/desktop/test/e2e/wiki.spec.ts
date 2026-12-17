@@ -131,6 +131,7 @@ async function openBotMenu(page: Page): Promise<void> {
 }
 
 async function openWikiTab(page: Page): Promise<void> {
+  await expandRightPanel(page);
   await openBotConfigDetails(page);
   await page.locator('[data-testid="bot-menu-row-wiki"]').click();
   await expect(page.locator('[data-testid="wiki-tab"]')).toBeVisible();

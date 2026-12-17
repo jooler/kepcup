@@ -75,7 +75,7 @@ test('conversational create: fixed first question card, option/custom answers, p
 
     // 直接落到新 Bot 的对话：问候气泡 + 固定首问卡片（占位名）。
     await expect(page.locator('[data-testid="chat-view"]')).toBeVisible({ timeout: 15_000 });
-    await expect(page.locator('[data-testid="conversation-name"]').first()).toHaveText('新 Bot', {
+    await expect(page.locator('[data-testid="conversation-name"]').first()).toHaveText('新员工', {
       timeout: 15_000,
     });
     const firstCard = page.locator('[data-testid="setup-question-card"]').first();
@@ -84,7 +84,7 @@ test('conversational create: fixed first question card, option/custom answers, p
       page.locator('[data-testid="bot-bubble"]').filter({ hasText: '你好' }).first(),
     ).toBeVisible();
     await expect(firstCard.locator('[data-testid="setup-question-text"]')).toHaveText(
-      '您希望我协助您处理哪些事务？',
+      '你希望我负责什么工作任务？',
     );
     // 首问是列举题 → 多选卡（check 项 + 自定义输入 + 提交）。
     await expect(firstCard.locator('[data-testid^="setup-question-check-"]')).toHaveCount(4);
@@ -133,7 +133,7 @@ test('conversational create: fixed first question card, option/custom answers, p
     ).toBeVisible();
 
     // 顶部药丸显示占位名；展开右栏确认面板正常。
-    await expect(page.locator('[data-testid="right-panel-toggle"]')).toContainText('新 Bot');
+    await expect(page.locator('[data-testid="right-panel-toggle"]')).toContainText('新员工');
 
     // 第二问走自定义输入：回车提交。
     llm.script('mock-main', [

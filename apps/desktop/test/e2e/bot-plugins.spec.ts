@@ -149,9 +149,9 @@ test('bot plugins: add / remove gates the <skills> injection', async () => {
     await expect(dialog).toBeVisible({ timeout: 15_000 });
     await dialog.locator('[data-testid="bot-plugins-add-search"]').fill(PLUGIN_ID);
     const addButton = dialog.locator(`[data-testid="bot-plugins-add-to-bot-${PLUGIN_ID}"]`);
-    await expect(addButton).toContainText('添加到 Bot');
+    await expect(addButton).toContainText('添加到员工');
     await addButton.click();
-    await expect(addButton).toContainText('已添加给该 Bot', { timeout: 15_000 });
+    await expect(addButton).toContainText('已添加给该员工', { timeout: 15_000 });
     await dialog.locator('[data-testid="bot-plugins-add-done"]').click();
 
     // 已添加：插件出现在列表里，技能进入 <skills>（profile 只改 plugin_ids）。

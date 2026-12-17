@@ -580,7 +580,7 @@ describe('W3 review fixes (复查后修正)', () => {
     const stack = await startStack({
       agentLaunch: () => ({ command: 'in-process', args: [], env: {} }),
       agentSpawn: fakeAgentSpawner(
-        { fake: { sessionClose: true, turns: [agentTurn().sleep(30), agentTurn().sleep(30)] } },
+        { fake: { sessionClose: true, turns: [agentTurn().text('完成').sleep(30), agentTurn().text('完成').sleep(30)] } },
         started,
       ) as never,
     });

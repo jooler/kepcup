@@ -617,7 +617,7 @@ describe('D75 task layer (TaskHost)', () => {
     const { core, llm } = stack;
     const bot = await makeBot(core, '小长');
     const conv = await openDirect(core, bot.id);
-    const held = step().expect(isTaskRequest('TASK-NO-WALL')).hold().replyText('');
+    const held = step().expect(isTaskRequest('TASK-NO-WALL')).hold().replyText('完成');
     llm.script('mock-main', [held]);
     const current = await domain(stack).settings.get();
     await domain(stack).settings.update({

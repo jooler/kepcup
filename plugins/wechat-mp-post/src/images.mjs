@@ -102,7 +102,7 @@ export async function loadImageSource(source, options = {}) {
   }
 
   let buffer;
-  let filename = '';
+  let filename;
   if (/^data:/i.test(input)) {
     const parsed = parseDataUri(input);
     if (parsed === null) throw new ToolError('IMAGE_DATA_URI', '图片 data URI 格式无法识别。');
