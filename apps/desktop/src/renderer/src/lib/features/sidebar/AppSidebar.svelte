@@ -82,7 +82,7 @@
   import { endpointSupports } from '$lib/features/web-shell/endpoint';
   import { remotePairing } from '$lib/features/remote/remote-pairing.svelte';
   import { clientNameDialog } from '$lib/features/collab/client-name-dialog.svelte';
-  import { isButlerConversation } from './butler';
+  import { isButlerConversation, partitionSidebarConversations, showButlerSetting } from './butler';
   import { sidebarDialogs } from './sidebar-dialogs.svelte';
   import { sidebarSections } from './sidebar-sections.svelte';
   import { botActiveTasks } from './bot-active-tasks.svelte';
@@ -620,12 +620,19 @@
    * 再按分组装桶。
    */
   const sidebarConversations = $derived(chat.conversations);
-  const butlerConversations = $derived(
-    sidebarConversations.filter((conversation) => isButlerConversation(conversation)),
+  /** 设置 → 通用 →「显示“管家”」（默认开启）：关闭只隐藏左栏管家条目，数据与分组状态不动。 */
+  const showButler = $derived(showButlerSetting(settingsStore.settings));
+  const sidebarPartition = $derived(
+    partitionSidebarConversations(sidebarConversations, showButler),
+  );
+  const butlerConversations = $derived(sidebarPartition.butler);
+  /** 左栏是否还有可见对话：只有管家且关闭显示时按空列表处理（不残留空组 / 分隔线）。 */
+  const hasVisibleConversations = $derived(
+    butlerConversations.length > 0 || sidebarPartition.others.length > 0,
   );
   const sectionLayout = $derived(
     layoutSidebarSections(
-      sidebarConversations.filter((conversation) => !isButlerConversation(conversation)),
+      sidebarPartition.others,
       sidebarSections.state,
       (conversation) => activitySnapshot[conversation.id] ?? conversationActivityOf(conversation),
     ),
@@ -1576,7 +1583,7 @@
                 data-testid="workbench-nav-separator"
               ></div>
             {/if}
-            {#if chat.conversations.length === 0}
+            {#if !hasVisibleConversations}
               {#if !collapsed}
                 <p class="px-3 py-2 text-xs text-muted-foreground">{t('sidebar.chatsEmpty')}</p>
               {/if}

@@ -238,6 +238,25 @@ describe('SettingsService：工作台开关（D90）', () => {
   });
 });
 
+describe('SettingsService：显示管家开关', () => {
+  it('旧配置无该字段时默认开启；update 可关闭 / 重新开启', async () => {
+    let stored: string | undefined;
+    const db = {
+      prepare: () => ({
+        get: () => (stored === undefined ? undefined : { value_json: stored }),
+        run: (_key: string, valueJson: string) => {
+          stored = valueJson;
+        },
+      }),
+    } as never;
+    const service = new SettingsService(db, CLOCK);
+    expect((await service.get()).showButler).toBe(true);
+    expect((await service.update({ showButler: false })).showButler).toBe(false);
+    expect((await service.get()).showButler).toBe(false);
+    expect((await service.update({ showButler: true })).showButler).toBe(true);
+  });
+});
+
 describe('SettingsService：MCP 服务器 id 校验（D91 后续）', () => {
   const server = (id: string) => ({
     id,

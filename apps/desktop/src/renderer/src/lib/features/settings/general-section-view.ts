@@ -15,6 +15,7 @@ export function generalSettingsViewForAnchor(anchor: string | null): GeneralSett
     anchor === 'general-task-loop' ||
     anchor === 'general-chat-display' ||
     anchor === 'general-workbench' ||
+    anchor === 'general-show-butler' ||
     anchor === 'appearance'
   ) {
     return 'root';

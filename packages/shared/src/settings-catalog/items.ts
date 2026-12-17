@@ -1093,6 +1093,27 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
   }),
 
   item({
+    id: 'general.show-butler',
+    group: 'general',
+    title: '显示“管家”',
+    summary: '在左侧边栏显示管家会话入口；仅当存在非管家员工时可设置',
+    enables: ['控制左栏是否显示管家会话'],
+    keywords: ['管家', '侧栏', '左栏', '显示', '隐藏', 'butler', 'sidebar'],
+    scope: 'global',
+    fields: [
+      field('enabled', '显示“管家”', 'toggle', {
+        path: 'showButler',
+        hint: '在左侧边栏显示管家会话入口。关闭后只隐藏左栏条目，不影响管家对话、工作台与审批。',
+      }),
+    ],
+    write: write('confirm'),
+    card: 'field-editor',
+    deepLink: { surface: 'settings', section: 'general', anchor: 'general-show-butler' },
+    // 简单顶层布尔：走通用标量适配器（generic-adapter.ts），不写自定义适配器。
+    store: { kind: 'settings', paths: ['showButler'], generic: true },
+  }),
+
+  item({
     id: 'general.bot-home-trust',
     group: 'general',
     title: '员工文件夹内自由操作',
