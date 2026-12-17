@@ -54,6 +54,14 @@ describe('P01 security cases (docs/dev/05-testing.md 安全用例集)', () => {
     expect(readFileSync(core.services.paths.runsDbPath).includes(Buffer.from(TEST_KEY))).toBe(
       false,
     );
+    const mediaDir = path.join(core.services.paths.home, 'media');
+    if (existsSync(mediaDir)) {
+      for (const entry of readdirSync(mediaDir, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        const file = path.join(entry.parentPath, entry.name);
+        expect(readFileSync(file).includes(Buffer.from(TEST_KEY))).toBe(false);
+      }
+    }
 
     // 3. Log files.
     const logsDir = core.services.paths.logsDir;

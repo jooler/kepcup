@@ -1089,7 +1089,7 @@ describe('pendingTaskQuestionOf（详情页提问条）', () => {
       'void bg.open({ source: taskSource, id: convId }, { markOnOpen: false });',
     );
     expect(source).toContain('const rpc = connections.get(source);');
-    expect(source).toContain("rpc.call('runs.steps', { runId: id })");
+    expect(source).toMatch(/rpc\.call\('runs\.steps',\s*\{[^}]*includeRequest:\s*false/);
     expect(source).toContain("rpc.call('tasks.usage', { taskId: id })");
     expect(source).toContain("rpc.onEvent('run.status'");
     expect(source).toContain('tasks.reload(id, source)');

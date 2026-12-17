@@ -833,7 +833,7 @@ async function processRecordFallback(deps: SubagentRunnerDeps, runId: string): P
     const run = await deps.runs.getOrThrow(runId);
     const digest = buildRunDigest({
       run,
-      steps: await deps.runs.stepsFor(runId),
+      steps: await deps.runs.stepsFor(runId, { includeRequest: false }),
       timeZone: deps.timeZone,
       budgetTokens: SUBAGENT_RESULT_MAX_CHARS,
     });
@@ -854,7 +854,7 @@ async function compressResult(
   const run = await deps.runs.getOrThrow(identity.runId);
   const digest = buildRunDigest({
     run,
-    steps: await deps.runs.stepsFor(identity.runId),
+    steps: await deps.runs.stepsFor(identity.runId, { includeRequest: false }),
     timeZone: deps.timeZone,
     budgetTokens: 1_500,
   });

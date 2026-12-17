@@ -184,6 +184,7 @@ import {
   runsRetryOutputSchema,
   runsSetupDismissedOutputSchema,
   runsDismissFailureOutputSchema,
+  runsStepsInputSchema,
   runsStepsOutputSchema,
   runsListInputSchema,
   runsListOutputSchema,
@@ -1863,8 +1864,11 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         run: await orchestrator.dismissFailure(input.runId),
       }),
     ),
-    'runs.steps': method(runIdInputSchema, runsStepsOutputSchema, async (input) => ({
-      steps: await orchestrator.stepsFor(input.runId),
+    'runs.steps': method(runsStepsInputSchema, runsStepsOutputSchema, async (input) => ({
+      steps: await orchestrator.stepsFor(
+        input.runId,
+        input.includeRequest === undefined ? undefined : { includeRequest: input.includeRequest },
+      ),
     })),
     'runs.list': method(runsListInputSchema, runsListOutputSchema, async (input) => ({
       runs:

@@ -2408,8 +2408,8 @@ export class Orchestrator {
     return created !== null ? await this.#deps.runs.get(created) : null;
   }
 
-  async stepsFor(runId: string) {
-    return await this.#deps.runs.stepsFor(runId);
+  async stepsFor(runId: string, options?: { includeRequest?: boolean }) {
+    return await this.#deps.runs.stepsFor(runId, options);
   }
 
   async listByConversation(conversationId: string, limit?: number) {
@@ -4684,7 +4684,7 @@ export class Orchestrator {
   /** Whether a run already did visible work (model / tool steps or messages). */
   async #runProducedWork(runId: string): Promise<boolean> {
     if (((await this.#deps.runs.get(runId))?.outputMessageIds.length ?? 0) > 0) return true;
-    return (await this.#deps.runs.stepsFor(runId)).some(
+    return (await this.#deps.runs.stepsFor(runId, { includeRequest: false })).some(
       (step) =>
         step.type === 'assistant' || step.type === 'tool_call' || step.type === 'tool_result',
     );
@@ -7931,7 +7931,7 @@ export class Orchestrator {
     if (source === null) return null;
     const segment = buildTaskReplaySegment({
       source,
-      steps: await this.#deps.runs.stepsFor(source.id),
+      steps: await this.#deps.runs.stepsFor(source.id, { includeRequest: false }),
       timeZone: this.#deps.timeZone,
       effects: await this.#effectsFor(source.id),
     });

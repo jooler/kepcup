@@ -166,6 +166,67 @@ describe('D123 ③: the startup queue a task reads about itself', () => {
     }
   });
 
+  it('recovery failure digest skips request steps and survives a huge stored request', async () => {
+    const stack = await createTestStack();
+    try {
+      const bot = await makeBot(stack.core, '小艾');
+      const conv = await openDirect(stack.core, bot.id);
+      const { host, d } = handDrivenHost(stack);
+      const task = await d.runs.create({
+        botId: bot.id,
+        conversationId: conv.id,
+        loopType: 'task',
+        triggerReason: null,
+        triggerMessageIds: [],
+        taskTitle: '大请求恢复',
+        taskWrites: false,
+        originRunId: 'run_turn_old',
+      });
+      await d.messages.appendTaskEvent({
+        conversationId: conv.id,
+        ownerBotId: bot.id,
+        taskId: task.id,
+        phase: 'brief',
+        text: 'x',
+        title: '大请求恢复',
+        writes: false,
+      });
+      await d.runs.update(task.id, { status: 'running' });
+      // 历史脏数据：request 步骤带巨型载荷（旧版本未脱敏的图片 base64）。恢复
+      // 摘要只需要非 request 步骤，绝不能把 request 读进内存。
+      await d.runs.appendStep({
+        runId: task.id,
+        type: 'request',
+        payload: { messages: [{ role: 'user', content: 'x'.repeat(2_000_001) }] },
+      });
+      await d.runs.appendStep({
+        runId: task.id,
+        type: 'assistant',
+        payload: { text: '恢复前的最后说明', stopReason: 'stop' },
+      });
+      const calls: Array<{ runId: string; options?: { includeRequest?: boolean } }> = [];
+      const original = d.runs.stepsFor.bind(d.runs);
+      d.runs.stepsFor = async (runId, options) => {
+        calls.push({ runId, ...(options !== undefined ? { options } : {}) });
+        return await original(runId, options);
+      };
+      const repaired = await host.recover();
+      expect(repaired.map((run) => run.id)).toContain(task.id);
+      expect(calls.some((call) => call.runId === task.id)).toBe(true);
+      expect(
+        calls
+          .filter((call) => call.runId === task.id)
+          .every((call) => call.options?.includeRequest === false),
+      ).toBe(true);
+      const last = (await taskEvents(stack, task.id)).at(-1);
+      expect(last?.phase).toBe('failure');
+      expect(last?.text).toContain('恢复前的最后说明');
+      expect(last?.text).not.toContain('xxxxxxxx');
+    } finally {
+      await stack.cleanup();
+    }
+  });
+
   it('drops the queue trace of a task cancelled while still queued', async () => {
     const stack = await createTestStack();
     try {

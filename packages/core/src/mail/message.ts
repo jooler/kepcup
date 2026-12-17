@@ -1,5 +1,6 @@
 import { simpleParser } from 'mailparser';
 import { MAIL_SNIPPET_MAX_CHARS } from '@kepcup/shared';
+import { stripEmbeddedDataUris } from '../infra/redact.js';
 
 /** 一封信交给会话层的形状。正文已抽成纯文本，附件只有元数据。 */
 export interface FetchedMail {
@@ -154,7 +155,7 @@ export const MAIL_FROM_MAX_CHARS = 200;
 export const MAIL_SUBJECT_MAX_CHARS = 300;
 
 export function mailSnippet(text: string): string {
-  const trimmed = text.replace(/\s+/g, ' ').trim();
+  const trimmed = stripEmbeddedDataUris(text).replace(/\s+/g, ' ').trim();
   if (trimmed.length <= MAIL_SNIPPET_MAX_CHARS) return trimmed;
   return `${trimmed.slice(0, MAIL_SNIPPET_MAX_CHARS)}…`;
 }

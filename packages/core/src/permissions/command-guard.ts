@@ -139,7 +139,7 @@ const SYSTEM_TOP_LEVEL = ['/Library', '/Applications', '/opt'];
  * Everything else in the data home (skills-library, toolchains, plugins,
  * cache, workspace trees) is a deliberate user choice in bypass mode.
  */
-const CRITICAL_DATA_ENTRIES = ['main.db', 'runs.db', 'config.json', 'logs', 'backups'];
+const CRITICAL_DATA_ENTRIES = ['main.db', 'runs.db', 'config.json', 'logs', 'backups', 'media'];
 /** Entries a write command may replace with a single file (not directories). */
 const CRITICAL_DATA_FILE_ENTRIES = ['main.db', 'runs.db', 'config.json'];
 /**

@@ -4,6 +4,10 @@ import path from 'node:path';
 import { AppError } from '@kepcup/shared';
 import type { AppPaths } from '../infra/paths.js';
 import { projectRoot, workspacePathFor } from '../infra/paths.js';
+import {
+  collectRequestPayloadPathsForRuns,
+  RunRequestPayloadStore,
+} from '../infra/run-payload-store.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { ConversationsService } from './conversations.js';
 import type { MessagesService } from './messages.js';
@@ -264,7 +268,8 @@ export class LifecycleService {
 
   /** Physically deletes a conversation and everything scoped to it. */
   async deleteConversation(conversationId: string): Promise<void> {
-    const { mainDb, runsDb } = this.deps;
+    const { mainDb, runsDb, paths } = this.deps;
+    const payloadStore = new RunRequestPayloadStore(paths);
     const conv = await this.deps.conversations.getOrThrow(conversationId);
 
     // D71: delegations sent from / delivered into this conversation end first
@@ -368,7 +373,13 @@ export class LifecycleService {
     await this.deps.jobs.cancelByConversation(conversationId);
 
     // Runs live in runs.db (cross-database references are id-only).
+    const requestPayloadPaths = await collectRequestPayloadPathsForRuns(
+      runsDb,
+      'r.conversation_id = ?',
+      conversationId,
+    );
     await runsDb.prepare('delete from runs where conversation_id = ?').run(conversationId);
+    for (const localPath of requestPayloadPaths) payloadStore.remove(localPath);
 
     // FTS is not FK-linked; clear it explicitly, the rest cascades. The
     // search index owns the statement (SQLite FTS5, PostgreSQL `messages_search`;
@@ -423,6 +434,7 @@ export class LifecycleService {
    */
   async deleteBot(botId: string): Promise<void> {
     const { runsDb, paths } = this.deps;
+    const payloadStore = new RunRequestPayloadStore(paths);
     const bot = await this.deps.bots.getOrThrow(botId);
     // D70：管家不可删除——在任何级联（含中止 run）之前拒绝。
     if (bot.systemRole === 'butler') {
@@ -495,7 +507,13 @@ export class LifecycleService {
         'wiki bot cleanup failed',
       );
     }
+    const requestPayloadPaths = await collectRequestPayloadPathsForRuns(
+      runsDb,
+      'r.bot_id = ?',
+      botId,
+    );
     await runsDb.prepare('delete from runs where bot_id = ?').run(botId);
+    for (const localPath of requestPayloadPaths) payloadStore.remove(localPath);
     // The bot's background jobs go before the data they would write: a
     // skill_authoring job claimed after this point would otherwise re-create
     // bots/{id}/ directories and bot_skills rows (BR-P08-007; the running one

@@ -15,6 +15,7 @@ import { createSqliteDatabase } from '../../src/data/index.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { migrationsUrl } from '../../src/start.js';
 import { runMigrations } from '../../src/infra/migrate.js';
+import { resolvePaths } from '../../src/infra/paths.js';
 import { WidgetService, type WidgetWriteResult } from '../../src/widgets/service.js';
 import type { WidgetQueryExecutor } from '../../src/widgets/query-runner.js';
 import type { WidgetCraftParams } from '../../src/widgets/craft/service.js';
@@ -232,6 +233,7 @@ describe('widget_publish × 真实 WidgetService', () => {
     };
     const service = new WidgetService({
       db: createSqliteDatabase(db),
+      paths: resolvePaths(path.join(dir, 'home')),
       messages: {
         append: async (input) => {
           if (failAppend.on) throw new Error('append unavailable');

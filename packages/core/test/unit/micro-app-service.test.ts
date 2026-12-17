@@ -17,6 +17,7 @@ import { openDatabase, type SqliteDatabase } from '../../src/infra/db.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { migrationsUrl } from '../../src/start.js';
 import { runMigrations } from '../../src/infra/migrate.js';
+import { resolvePaths } from '../../src/infra/paths.js';
 import { WidgetService } from '../../src/widgets/service.js';
 import { WidgetResourceStore, widgetUiHostFor } from '../../src/widgets/resource-store.js';
 import { runMicroAppPreflight } from '../../src/micro-apps/preflight.js';
@@ -28,6 +29,7 @@ import { runMicroAppPreflight } from '../../src/micro-apps/preflight.js';
  */
 
 const dir = mkdtempSync(path.join(tmpdir(), 'micro-app-service-'));
+const paths = resolvePaths(path.join(dir, 'home'));
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
@@ -56,6 +58,7 @@ beforeEach(() => {
   service = new WidgetService(
     {
       db: createSqliteDatabase(db),
+      paths,
       messages: {
         append: async (input) => {
           const message: Message = {

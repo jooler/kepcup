@@ -13,6 +13,12 @@ import {
   type TriggerReason,
 } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
+import {
+  collectRequestPayloadPathsForRuns,
+  storedRequestPayloadPath,
+  type RunRequestPayloadStore,
+  type StoredRequestPayloadRef,
+} from '../infra/run-payload-store.js';
 import { sqlJsonArrayLength, sqlJsonText, sqlLikeInsensitive, sqlStrPos } from './dialect.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
@@ -65,18 +71,78 @@ interface StepRow {
   run_id: string;
   seq: number;
   type: RunStep['type'];
-  payload_json: string;
+  payload_json: string | null;
   created_at: number;
 }
 
-/** One `run_steps` row → domain step (payload parsed once). */
-function stepRowToRunStep(row: StepRow): RunStep {
+/**
+ * 单条 request 载荷的读取上限。正常请求经 stripImageBlocks 脱敏后只有文本与
+ * 工具定义（几十 KB 级）；历史脏数据（未脱敏的 base64 图片）可能有几十 MB，
+ * 读取时直接替换成占位，避免 JSON.parse 把 core 堆打爆。
+ */
+const MAX_REQUEST_STEP_PAYLOAD_CHARS = 2_000_000;
+
+/**
+ * 读 run_steps 的统一列投影：超限的 request 行在 SQL 侧就返回 NULL，不把巨型
+ * 字符串搬进 JS（megabytes 级的 payload 在 JS 侧解析会占用数倍内存）。
+ */
+const STEP_SELECT_COLUMNS = `id, run_id, seq, type, created_at,
+  case when type = 'request' and length(payload_json) > ${MAX_REQUEST_STEP_PAYLOAD_CHARS}
+       then null else payload_json end as payload_json`;
+
+const STEPS_EXCEPT_REQUEST: readonly RunStepType[] = [
+  'assistant',
+  'tool_call',
+  'tool_result',
+  'steer',
+  'progress',
+  'system',
+];
+
+export interface StepsForOptions {
+  /** false = 只读非 request 步骤（摘要 / 时序 / 展示不需要完整模型请求）。 */
+  includeRequest?: boolean;
+}
+
+/** One `run_steps` row → domain step (payload parsed once; local refs hydrated). */
+function stepRowToRunStep(row: StepRow, requestPayloadStore?: RunRequestPayloadStore): RunStep {
+  let payload: unknown;
+  if (row.payload_json === null) {
+    payload = { omitted: true, note: '请求载荷过大，已省略' };
+  } else {
+    payload = JSON.parse(row.payload_json) as unknown;
+    if (row.type === 'request' && requestPayloadStore !== undefined) {
+      let storedPath = storedRequestPayloadPath(payload);
+      const seen = new Set<string>();
+      // 正常只有一层引用；容忍历史嵌套引用但限制深度防环。
+      for (let depth = 0; storedPath !== null && depth < 4 && !seen.has(storedPath); depth += 1) {
+        seen.add(storedPath);
+        const text = requestPayloadStore.readText(storedPath);
+        if (text === null) {
+          payload = { localPayload: { path: storedPath }, unavailable: true };
+          storedPath = null;
+          break;
+        }
+        try {
+          payload = JSON.parse(text) as unknown;
+        } catch {
+          payload = { localPayload: { path: storedPath }, invalid: true };
+          storedPath = null;
+          break;
+        }
+        storedPath = storedRequestPayloadPath(payload);
+      }
+      if (storedPath !== null) {
+        payload = { localPayload: { path: storedPath }, unavailable: true };
+      }
+    }
+  }
   return {
     id: row.id,
     runId: row.run_id,
     seq: row.seq,
     type: row.type,
-    payload: JSON.parse(row.payload_json) as unknown,
+    payload,
     createdAt: row.created_at,
   };
 }
@@ -247,6 +313,12 @@ export class RunsService {
      * failure banner, never in the log or the dev terminal.
      */
     private readonly logger?: Pick<CoreLogger, 'warn'>,
+    /**
+     * Local-file store for `run_steps.request` payloads (writes on append, reads
+     * back transparently on stepsFor / stepsPage). Optional: unit tests without a
+     * data home keep the legacy inline payload path.
+     */
+    private readonly requestPayloadStore?: RunRequestPayloadStore,
   ) {}
 
   async create(input: {
@@ -859,11 +931,21 @@ export class RunsService {
   }
 
   async deleteByConversation(conversationId: string): Promise<void> {
+    const paths =
+      this.requestPayloadStore === undefined
+        ? []
+        : await collectRequestPayloadPathsForRuns(this.db, 'r.conversation_id = ?', conversationId);
     await this.db.prepare('delete from runs where conversation_id = ?').run(conversationId);
+    for (const path of paths) this.requestPayloadStore?.remove(path);
   }
 
   async deleteByBot(botId: string): Promise<void> {
+    const paths =
+      this.requestPayloadStore === undefined
+        ? []
+        : await collectRequestPayloadPathsForRuns(this.db, 'r.bot_id = ?', botId);
     await this.db.prepare('delete from runs where bot_id = ?').run(botId);
+    for (const path of paths) this.requestPayloadStore?.remove(path);
   }
 
   /**
@@ -872,8 +954,13 @@ export class RunsService {
    * orphan row pointing at a deleted conversation.
    */
   async remove(id: string): Promise<void> {
+    const paths =
+      this.requestPayloadStore === undefined
+        ? []
+        : await collectRequestPayloadPathsForRuns(this.db, 'rs.run_id = ?', id);
     await this.db.prepare('delete from run_steps where run_id = ?').run(id);
     await this.db.prepare('delete from runs where id = ?').run(id);
+    for (const path of paths) this.requestPayloadStore?.remove(path);
   }
 
   // --- steps ---------------------------------------------------------------
@@ -896,18 +983,27 @@ export class RunsService {
       createdAt: this.clock.now(),
     };
     const parsed = runStepSchema.parse(step);
-    await this.db
-      .prepare(
-        'insert into run_steps (id, run_id, seq, type, payload_json, created_at) values (?, ?, ?, ?, ?, ?)',
-      )
-      .run(
-        parsed.id,
-        parsed.runId,
-        parsed.seq,
-        parsed.type,
-        JSON.stringify(parsed.payload),
-        parsed.createdAt,
-      );
+    const payloadJson = JSON.stringify(parsed.payload);
+    let storedPayloadJson = payloadJson;
+    let localPath: string | null = null;
+    if (parsed.type === 'request' && this.requestPayloadStore !== undefined) {
+      localPath = this.requestPayloadStore.write(parsed.id, payloadJson);
+      if (localPath !== null) {
+        storedPayloadJson = JSON.stringify({
+          localPayload: { path: localPath },
+        } satisfies StoredRequestPayloadRef);
+      }
+    }
+    try {
+      await this.db
+        .prepare(
+          'insert into run_steps (id, run_id, seq, type, payload_json, created_at) values (?, ?, ?, ?, ?, ?)',
+        )
+        .run(parsed.id, parsed.runId, parsed.seq, parsed.type, storedPayloadJson, parsed.createdAt);
+    } catch (error) {
+      if (localPath !== null) this.requestPayloadStore?.remove(localPath);
+      throw error;
+    }
     return step;
   }
 
@@ -918,9 +1014,27 @@ export class RunsService {
    * was written — agent/step-persistence.ts).
    */
   async replaceStepPayload(stepId: string, payload: unknown): Promise<void> {
+    const payloadJson = JSON.stringify(payload);
+    if (this.requestPayloadStore !== undefined) {
+      const row = await this.db
+        .prepare('select type from run_steps where id = ?')
+        .get<{ type: string }>(stepId);
+      if (row?.type === 'request') {
+        const localPath = this.requestPayloadStore.write(stepId, payloadJson);
+        if (localPath !== null) {
+          await this.db.prepare('update run_steps set payload_json = ? where id = ?').run(
+            JSON.stringify({
+              localPayload: { path: localPath },
+            } satisfies StoredRequestPayloadRef),
+            stepId,
+          );
+          return;
+        }
+      }
+    }
     await this.db
       .prepare('update run_steps set payload_json = ? where id = ?')
-      .run(JSON.stringify(payload), stepId);
+      .run(payloadJson, stepId);
   }
 
   /**
@@ -992,11 +1106,14 @@ export class RunsService {
     return row !== undefined;
   }
 
-  async stepsFor(runId: string): Promise<RunStep[]> {
+  async stepsFor(runId: string, options?: StepsForOptions): Promise<RunStep[]> {
+    if (options?.includeRequest === false) {
+      return await this.stepsForTypes(runId, STEPS_EXCEPT_REQUEST);
+    }
     const rows = (await this.db
-      .prepare('select * from run_steps where run_id = ? order by seq')
+      .prepare(`select ${STEP_SELECT_COLUMNS} from run_steps where run_id = ? order by seq`)
       .all(runId)) as StepRow[];
-    return rows.map(stepRowToRunStep);
+    return rows.map((row) => stepRowToRunStep(row, this.requestPayloadStore));
   }
 
   /**
@@ -1008,10 +1125,10 @@ export class RunsService {
     const placeholders = types.map(() => '?').join(', ');
     const rows = (await this.db
       .prepare(
-        `select * from run_steps where run_id = ? and type in (${placeholders}) order by seq`,
+        `select ${STEP_SELECT_COLUMNS} from run_steps where run_id = ? and type in (${placeholders}) order by seq`,
       )
       .all(runId, ...types)) as StepRow[];
-    return rows.map(stepRowToRunStep);
+    return rows.map((row) => stepRowToRunStep(row, this.requestPayloadStore));
   }
 
   /**
@@ -1045,11 +1162,13 @@ export class RunsService {
       .get(runId, fromSeq)) as { n: number } | undefined;
     // limit + 1 tells us whether a next page exists without another query.
     const rows = (await this.db
-      .prepare('select * from run_steps where run_id = ? and seq >= ? order by seq limit ?')
+      .prepare(
+        `select ${STEP_SELECT_COLUMNS} from run_steps where run_id = ? and seq >= ? order by seq limit ?`,
+      )
       .all(runId, fromSeq, limit + 1)) as StepRow[];
     const hasMore = rows.length > limit;
     const pageRows = hasMore ? rows.slice(0, limit) : rows;
-    const steps = pageRows.map(stepRowToRunStep);
+    const steps = pageRows.map((row) => stepRowToRunStep(row, this.requestPayloadStore));
     return {
       steps,
       total,
