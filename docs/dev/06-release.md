@@ -246,4 +246,5 @@ GitHub Releases 是唯一写入口；publish job 在转正式后把 Release 资�
 | `store` job 报 submission 冲突 / 无法创建提交 | 上一个商店版本还在认证中。等认证结束（通常 1–3 个工作日）后本地跑 `store-upload.mjs` 重试；不要同时保留多个待审提交 |
 | `Verify store MSIX` 报 Identity/Publisher 不匹配 | 仓库变量与 Partner Center「产品标识」不一致（大小写、`CN=` 前缀、空格都要完全一致）。改 `.env.release` 后重新跑同步脚本 |
 | `Verify store MSIX` 报 MinVersion 低于商店门槛 | `electron-builder.yml` 的 `appx.minVersion` 被改低了。商店最低接受 `10.0.17763.0`（Windows 10 1809） |
+| 打包版计算机操控报 `computer sidecar exited with code 1`（capabilities 记录），Electron Node 模式加载 `app.asar.unpacked/out/main/computer-sidecar.js` 报 `ERR_MODULE_NOT_FOUND`（`@kepcup/shared` 或 `./chunks/*`） | sidecar 不是自包含单文件（被拆出 chunk 或把 `@kepcup/shared` 留成 external）。它从 `app.asar.unpacked` 加载，看不到 `app.asar` 里的 chunk 与 node_modules。保持 `electron.vite.config.ts` 的 `computerSidecarPlugin`（`scripts/build-computer-sidecar.mjs`，esbuild 单文件内联），不要把它加回 main 的多入口 rollup；`pack-hooks.cjs` 的 afterPack 会静态阻止并做真实 import() 冒烟 |
 | `msstore` 鉴权失败 | 客户端密钥过期，到 Partner Center 重新生成后更新 `.env.release` 并重跑同步脚本 |

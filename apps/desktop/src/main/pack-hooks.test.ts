@@ -33,6 +33,11 @@ const hooks = require('../../scripts/pack-hooks.cjs') as {
   FORBIDDEN_PACKAGES: string[];
   assertQueryDriverUnpacked(resourcesPath: string, platform: string, arch: string): string;
   smokeQueryDriver(execPath: string, driverEntry: string): unknown;
+  assertComputerSidecarUnpacked(resourcesPath: string): string;
+  smokeComputerSidecarImport(execPath: string, entryPath: string): boolean;
+  COMPUTER_SIDECAR_OUTFILE: string;
+  findSidecarUnresolvedImports(code: string): { specifier: string; reason: string }[];
+  assertSelfContainedSidecarCode(code: string, label?: string): string;
   platformDirName(context: {
     electronPlatformName?: string;
     packager?: { platform?: string | { name?: string } };
@@ -311,6 +316,84 @@ describe('afterPack query driver checks', () => {
       );
     } finally {
       rmTemp(resources);
+    }
+  });
+});
+
+describe('afterPack computer sidecar checks', () => {
+  test('unpacked 自包含单文件存在且无相对 chunk / 裸包 import → 通过', () => {
+    const resources = mkdtempSync(path.join(tmpdir(), 'kepcup-pack-sidecar-'));
+    try {
+      const entry = path.join(
+        resources,
+        'app.asar.unpacked',
+        ...hooks.COMPUTER_SIDECAR_OUTFILE.split('/'),
+      );
+      mkdirSync(path.dirname(entry), { recursive: true });
+      writeFileSync(
+        entry,
+        'import { tmpdir } from "node:os";\nexport const value = tmpdir();\n',
+        'utf8',
+      );
+      expect(hooks.assertComputerSidecarUnpacked(resources)).toBe(entry);
+    } finally {
+      rmTemp(resources);
+    }
+  });
+
+  test('少了 unpacked 的 sidecar 入口 → 构建失败且提示 asarUnpack', () => {
+    const resources = mkdtempSync(path.join(tmpdir(), 'kepcup-pack-sidecar-'));
+    try {
+      expect(() => hooks.assertComputerSidecarUnpacked(resources)).toThrow(/未解出 asar/);
+    } finally {
+      rmTemp(resources);
+    }
+  });
+
+  test('旧的坏产物形态（相对 chunk + 裸包 @kepcup/shared）→ 构建失败', () => {
+    const resources = mkdtempSync(path.join(tmpdir(), 'kepcup-pack-sidecar-'));
+    try {
+      const entry = path.join(
+        resources,
+        'app.asar.unpacked',
+        ...hooks.COMPUTER_SIDECAR_OUTFILE.split('/'),
+      );
+      mkdirSync(path.dirname(entry), { recursive: true });
+      writeFileSync(
+        entry,
+        [
+          'import { AppError } from "@kepcup/shared";',
+          'import { R } from "./chunks/computer-clipboard-paste-validation-x.js";',
+          'export const used = [AppError, R];',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(() => hooks.assertComputerSidecarUnpacked(resources)).toThrow(
+        /不是自包含单文件 bundle.*@kepcup\/shared.*computer-clipboard-paste-validation-x\.js/,
+      );
+    } finally {
+      rmTemp(resources);
+    }
+  });
+
+  test('真实 import() 冒烟：自包含入口可加载，缺 chunk 的相对引用失败', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'kepcup-pack-sidecar-smoke-'));
+    try {
+      const good = path.join(dir, 'good.js');
+      writeFileSync(
+        good,
+        'import { join } from "node:path";\nexport const ok = join("a");\n',
+        'utf8',
+      );
+      expect(hooks.smokeComputerSidecarImport(process.execPath, good)).toBe(true);
+
+      const bad = path.join(dir, 'bad.js');
+      writeFileSync(bad, 'import "./chunks/missing.js";\nexport const x = 1;\n', 'utf8');
+      expect(() => hooks.smokeComputerSidecarImport(process.execPath, bad)).toThrow(
+        /computer sidecar 加载冒烟失败.*ERR_MODULE_NOT_FOUND/s,
+      );
+    } finally {
+      rmTemp(dir);
     }
   });
 });

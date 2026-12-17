@@ -31,6 +31,10 @@ asarUnpack:
   # D105 computer-use sidecar：main 用 ELECTRON_RUN_AS_NODE fork 的独立入口
   # （src/main/computer/forked-child-entry-path.ts 把路径映射到 app.asar.unpacked，
   # 同 stdio-proxy 先例；helper 的 peer 校验也按这个路径识别 sidecar）。
+  # 必须自包含单文件（内联 @kepcup/shared、不拆 ./chunks/*）——由 electron.vite.config.ts
+  # 的 computerSidecarPlugin（scripts/build-computer-sidecar.mjs，esbuild）产出；
+  # 从 app.asar.unpacked 加载解析不到 app.asar 里的 chunk 与 node_modules，
+  # pack-hooks.cjs afterPack 静态断言 + Electron Node 模式真实 import() 冒烟。
   - out/main/computer-sidecar.js
   # D81 组件查询子进程（同样是 ELECTRON_RUN_AS_NODE）require 的 SQLite 驱动：整包解出，
   # core 的 resolveQueryDriverPath 映射到 app.asar.unpacked。smartUnpack 本就会因 .node

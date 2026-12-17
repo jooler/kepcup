@@ -24,6 +24,10 @@
  *      （扩展没构建时只警告——本机没装 Xcode 的本地构建不该因此失败。）
  *   6. D152 纯 JS SSH：运行期包 ssh2 必须随 asar；其 optional native binding
  *      cpu-features 不得进包（已从依赖图排除，进包会让 npmRebuild 重建失败）。
+ *   7. D105 computer sidecar：解出的 app.asar.unpacked/out/main/computer-sidecar.js
+ *      必须是自包含单文件（无相对 chunk / 裸包 import）；同平台构建再用产物里的
+ *      Electron（Node 模式）真实 import() 一次，拦住「从 app.asar.unpacked 加载不到
+ *      app.asar 内 chunk / node_modules」的回归。
  */
 
 const { spawnSync } = require('node:child_process');
@@ -38,6 +42,12 @@ const {
 } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const {
+  COMPUTER_SIDECAR_OUTFILE,
+  assertSelfContainedSidecarCode,
+  findSidecarUnresolvedImports,
+} = require('./computer-sidecar-bundle-guard.cjs');
 
 /** Map electron-builder / Node platform ids → resources/bin/{os}-{arch} dir prefix. */
 const PLATFORM_DIR_NAME = {
@@ -267,6 +277,52 @@ function smokeQueryDriver(execPath, driverEntry) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * D105 computer sidecar：校验入口已解出到 `app.asar.unpacked/out/main/computer-sidecar.js`
+ * 且是**自包含单文件**（不引用相对 chunk、不引用 app.asar 里的 node_modules 裸包）。
+ * 打包版以 `ELECTRON_RUN_AS_NODE=1` 从该路径加载，Node 从 unpacked 目录向上解析
+ * 看不到 app.asar/out/main/chunks 与 app.asar/node_modules——出现这类 import 时
+ * sidecar 启动即 ERR_MODULE_NOT_FOUND（2026-12-17 0.6.22 实测）。返回入口路径。
+ */
+function assertComputerSidecarUnpacked(resourcesPath) {
+  const entry = path.join(resourcesPath, 'app.asar.unpacked', COMPUTER_SIDECAR_OUTFILE);
+  if (!existsSync(entry)) {
+    throw new Error(
+      `[pack] computer sidecar 未解出 asar：缺少 ${entry}（检查 electron-builder.yml 的 asarUnpack 规则）`,
+    );
+  }
+  assertSelfContainedSidecarCode(readFileSync(entry, 'utf8'), entry);
+  return entry;
+}
+
+/**
+ * 用 `execPath`（打包产物里的 Electron，Node 模式）真实 `import()` sidecar 入口，
+ * 复现子进程加载路径：任何未解析的相对 chunk / 裸包依赖都会在这里报
+ * ERR_MODULE_NOT_FOUND（导出供单测）。成功返回 true；失败抛错（构建失败）。
+ */
+function smokeComputerSidecarImport(execPath, entryPath) {
+  const entryUrl = pathToFileURL(entryPath).href;
+  const script = [
+    `import(${JSON.stringify(entryUrl)}).then(`,
+    '  () => process.exit(0),',
+    '  (error) => { process.stderr.write(String((error && error.stack) || error)); process.exit(1); }',
+    ');',
+  ].join('\n');
+  const result = spawnSync(execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    encoding: 'utf8',
+    timeout: 60_000,
+    windowsHide: true,
+  });
+  if (result.status !== 0) {
+    const reason = result.error?.message ?? (result.stderr.trim() || `退出码 ${result.status}`);
+    throw new Error(
+      `[pack] computer sidecar 加载冒烟失败（${execPath} 加载 ${entryPath}）：${reason}`,
+    );
+  }
+  return true;
 }
 
 /** 产物里的 Electron 可执行文件。 */
@@ -844,6 +900,21 @@ function afterPack(context) {
     );
   }
 
+  // D105 computer sidecar：解出的入口必须是自包含单文件；同平台构建再用产物里的
+  // Electron（Node 模式）从 app.asar.unpacked 真实 import() 一次（旧形态在这里必挂）。
+  const sidecarEntry = assertComputerSidecarUnpacked(resourcesPath);
+  if (driverPlatform === process.platform && archName(context) === process.arch) {
+    smokeComputerSidecarImport(packagedExecutable(context, appBundle), sidecarEntry);
+    console.log(
+      '[pack] computer sidecar 自包含校验通过（Electron Node 模式从 app.asar.unpacked 加载入口）。',
+    );
+  } else {
+    console.warn(
+      `[pack] 跨平台构建（${driverPlatform}-${archName(context)}），已做 computer sidecar 静态自包含校验，` +
+        '跳过真实加载冒烟；到目标平台按 docs/design/52-computer-use.md 的打包态验证步骤手工验证。',
+    );
+  }
+
   // D94 §10.2：Share Extension 的落位与一致性校验。
   if (dirName === 'darwin') {
     const appBundlePath = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
@@ -927,6 +998,11 @@ module.exports = {
   FORBIDDEN_PACKAGES,
   assertQueryDriverUnpacked,
   smokeQueryDriver,
+  assertComputerSidecarUnpacked,
+  smokeComputerSidecarImport,
+  COMPUTER_SIDECAR_OUTFILE,
+  findSidecarUnresolvedImports,
+  assertSelfContainedSidecarCode,
   platformDirName,
   PLATFORM_DIR_NAME,
 };
