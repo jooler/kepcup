@@ -37,6 +37,9 @@ export default tseslint.config(
       // P13 packaging hook: electron-builder contract requires CommonJS
       // (module.exports = { beforePack, afterPack }) — build tooling, not app code.
       'apps/desktop/scripts/pack-hooks.cjs',
+      // D105 computer sidecar bundle 静态守卫：与 pack-hooks 同为 CommonJS 构建
+      // 工具链（afterPack 同步 require，不进应用产物）。
+      'apps/desktop/scripts/computer-sidecar-bundle-guard.cjs',
       // P13 品牌图标/dev 壳补丁：generate-icons-electron.cjs 是 Electron 主进程
       // 脚本（.cjs 由 Electron 拉起），patch-dev-electron.cjs 用 PlistBuddy +
       // require('electron') 改 dev 壳 Info.plist——均为构建工具链，非应用代码。
