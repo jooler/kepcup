@@ -1,0 +1,72 @@
+{
+  "format_version": 1,
+  "id": "io.kepcup/mcp-loomvec",
+  "name": "LoomVec 连接",
+  "icon": "icon.svg",
+  "version": "0.1.0",
+  "description": "连接你的 LoomVec 知识库服务：支持添加多个 LoomVec 连接条目并分别绑定给不同 Bot。Bot 可以查看空间与用量、检索知识、浏览和上传文档、整理文件夹与知识库、查看图谱、审核内容与通知。API Key 只保存在本机密钥库，不写入设置或日志；可访问范围由 Key 自身的权限决定。",
+  "usage": "启用后还需要添加连接并勾选绑定：先在 LoomVec 用户中心 → API Key 创建一个 Key（同时勾选「读取」与「写入」权限，只勾「写入」无法读取），再到「扩展中心 → 已安装 → LoomVec 连接 → 管理」添加连接条目（备注、服务地址填 LoomVec 访问地址，如 https://kb.example.com、API Key）；若 LoomVec 的对象存储使用独立域名，可再填写「上传域名白名单」；最后在 Bot 详情展开本插件卡片勾选该 Bot 要使用的连接。可添加多个连接，分别绑定给不同 Bot。",
+  "author": {
+    "name": "KepCup",
+    "url": "https://kepcup.com"
+  },
+  "homepage": "https://kepcup.com",
+  "engines": {
+    "kepcup": ">=0.6.14"
+  },
+  "platforms": [
+    "darwin",
+    "win32",
+    "linux"
+  ],
+  "instances": [
+    "mcp"
+  ],
+  "contributions": {
+    "mcp": [
+      {
+        "kind": "mcpb",
+        "id": "loomvec",
+        "name": "LoomVec 连接",
+        "description": "访问指定的 LoomVec 连接：查看空间与用量、检索知识、浏览与管理文档资产、文件夹、知识库、图谱与审核通知；写操作按你的确认执行。",
+        "file": "mcp/loomvec.mcpb",
+        "instanceFields": [
+          {
+            "key": "note",
+            "type": "string",
+            "title": "备注",
+            "description": "选填。给这个连接起一个便于识别的备注（如「公司知识库」「个人空间」），Bot 会在工具描述里看到它，多连接时用于确认目标。",
+            "required": false
+          },
+          {
+            "key": "baseUrl",
+            "type": "string",
+            "title": "服务地址",
+            "description": "LoomVec 服务的访问地址（origin），如 http://localhost:38080 或 https://kb.example.com；粘贴带 /api/v1 后缀也可以，插件会自动处理。只支持 http / https。",
+            "required": true
+          },
+          {
+            "key": "apiKey",
+            "type": "string",
+            "title": "API Key",
+            "description": "在 LoomVec 用户中心 → API Key 创建的密钥（以 lv_ 开头），需同时勾选「读取」与「写入」权限。只保存在本机密钥库，不写入设置或日志。",
+            "required": true,
+            "sensitive": true
+          },
+          {
+            "key": "uploadOrigins",
+            "type": "string",
+            "title": "上传域名白名单（选填）",
+            "description": "选填。LoomVec 对象存储预签名直传使用独立域名时填写允许的上传地址（逗号分隔）。建议一律带协议：带协议写完整 origin（如 https://s3.example.com，精确匹配协议 + 主机 + 端口）；不带协议的条目按 host:port 精确匹配（如 rustfs.example.net:9000，不限协议），可能与带协议条目的语义不一致，推荐使用带协议写法。留空时只允许与服务地址同源或同主机名且同协议。",
+            "required": false
+          }
+        ]
+      }
+    ],
+    "skills": [
+      {
+        "dir": "skills/loomvec"
+      }
+    ]
+  }
+}
