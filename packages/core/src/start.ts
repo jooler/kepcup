@@ -189,6 +189,8 @@ import { TriggerService } from './trigger/service.js';
 import { MailService } from './mail/service.js';
 import { ImService } from './im/service.js';
 import { ImForwarder } from './im/forwarder.js';
+import { createImRoutingAdapter } from './im/routing-adapter.js';
+import { ChannelRoutingService } from './routing/service.js';
 import { HandoverHost } from './dispatch/handover.js';
 import { SettingsCatalogHost } from './settings/host.js';
 import { applyBotProfileUpdate, createPermissionEffects } from './settings/bot-profile-update.js';
@@ -3672,9 +3674,28 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         const bot = await bots.get(botId);
         return bot?.profile.runtime.plugin_ids?.includes(pluginId) ?? false;
       },
+      // D156：属主插件清单的入站路由形态（旧清单缺省 direct）。
+      imRoutingOf: async (pluginId) => {
+        const contributions = await plugins.contributionsOf(pluginId);
+        return contributions?.im[0]?.routing ?? 'direct';
+      },
     });
     await im.start();
     const imForwarder = new ImForwarder({ im, conversations, logger });
+    // D156：core 预置的后台通道路由 Agent（与微信解耦；以后其它通讯插件注册自己的 adapter）。
+    const channelRouting = new ChannelRoutingService({
+      engine,
+      router: llmRouter,
+      settings,
+      bots,
+      runs,
+      secrets,
+      usage,
+      logger,
+      clock,
+      notice: publishAppNotice,
+    });
+    channelRouting.registerAdapter(createImRoutingAdapter({ im, logger }));
     // 项目组插件连接授权的属主校验（D105 P2 扩展）：把各类连接 refId 解析回插件 id。
     // 写入 RPC（projects.plugins.setConnections）用它拒绝跨插件 / 不存在的 refId。
     projects.attachConnectionDirectory({
@@ -4481,6 +4502,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       triggers,
       mail,
       im,
+      routing: channelRouting,
       handover,
       gateway,
       attachments,

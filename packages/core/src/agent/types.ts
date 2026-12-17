@@ -27,6 +27,8 @@ export type LoopType =
   | 'subagent'
   /** D87 组件制作 loop 的阶段 run（widget_craft，嵌套在任务 run 下，不产生对话消息）。 */
   | 'widget_authoring'
+  /** D156 后台消息路由（无 botId / conversationId，不产生对话消息）。 */
+  | 'message_routing'
   /** D75 对话轮（替代原 'response'；只读，执行期由工具网关硬拒写）。 */
   | 'turn'
   /** D75 任务（task_writes=false 时只读）。 */
