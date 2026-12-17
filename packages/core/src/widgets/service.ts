@@ -42,6 +42,12 @@ import {
   type WidgetsListItem,
 } from '@kepcup/shared';
 import type { Clock } from '../infra/clock.js';
+import type { AppPaths } from '../infra/paths.js';
+import {
+  cleanupUnreferencedWidgetPosters,
+  readWidgetPosterFile,
+  storeWidgetPosterFile,
+} from '../infra/widget-poster-store.js';
 import type { Database } from '../data/types.js';
 import { sqlByteLength, sqlIntSum } from '../domain/dialect.js';
 import {
@@ -166,6 +172,7 @@ export function posterPngOf(value: string | undefined): string | undefined {
 
 export interface WidgetServiceDeps {
   db: Database;
+  paths: AppPaths;
   messages: {
     append(input: {
       conversationId: string;
@@ -358,6 +365,8 @@ export class WidgetService {
       // 换取不把发卡计数嵌进存储事务。
       const run = this.#acquireRunSlot(input.runId);
       if (!run.ok) return run;
+      // 海报文件在事务外落盘：避免持有写事务时做文件 I/O（回滚最多留一个内容寻址孤儿文件）。
+      const posterRef = this.#storePoster(input.posterPng);
       await this.#deps.db.transaction(async (tx) => {
         await tx
           .prepare(
@@ -382,7 +391,7 @@ export class WidgetService {
           input.runId,
           now,
           input.check,
-          posterPngOf(input.posterPng),
+          posterRef,
           microApp,
           files,
           tx,
@@ -495,6 +504,8 @@ export class WidgetService {
       // 名额在校验全部通过后扣减：无效调用不消耗本 run 的发卡额度（见 create 同名注释）。
       const run = this.#acquireRunSlot(input.runId);
       if (!run.ok) return run;
+      // 同上：新版本海报先在事务外写本地文件。
+      const posterRef = this.#storePoster(input.posterPng);
       await this.#deps.db.transaction(async (tx) => {
         await this.#insertVersion(
           widgetId,
@@ -505,7 +516,7 @@ export class WidgetService {
           input.runId,
           now,
           input.check,
-          posterPngOf(input.posterPng),
+          posterRef,
           microApp,
           files,
           tx,
@@ -536,7 +547,10 @@ export class WidgetService {
       });
       // 钉着被修剪版本的在途资源一并摘除（下一次桥调用即 WIDGET_RESOURCE_EXPIRED，
       // 重开时得「这个版本的组件已不存在」）。
-      if (pruneThrough >= 1) this.store.removeForWidget(widgetId, pruneThrough);
+      if (pruneThrough >= 1) {
+        this.store.removeForWidget(widgetId, pruneThrough);
+        await this.#cleanupPosterFiles();
+      }
       const card = await this.#emitCard({
         ...cardCheckFields(input.check),
         widgetId,
@@ -781,7 +795,9 @@ export class WidgetService {
     const row = (await this.#deps.db
       .prepare('select poster_png from widget_versions where widget_id = ? and version = ?')
       .get(card.widgetId, version)) as { poster_png: string | null } | undefined;
-    return { posterPng: row?.poster_png ?? null };
+    const value = row?.poster_png ?? null;
+    if (value === null) return { posterPng: null };
+    return { posterPng: readWidgetPosterFile(this.#deps.paths, value) };
   }
 
   // --- 挂载与协议服务 ------------------------------------------------------------
@@ -863,7 +879,20 @@ export class WidgetService {
       this.store.removeForWidget(id);
       this.#purgeVirtualCards(id);
     }
+    await this.#cleanupPosterFiles();
     return Number(row.changes);
+  }
+
+  async #cleanupPosterFiles(): Promise<void> {
+    if (this.#deps.db.dialect !== 'sqlite') return;
+    try {
+      await cleanupUnreferencedWidgetPosters(this.#deps.db, this.#deps.paths);
+    } catch (error) {
+      this.#deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'widget poster cleanup failed',
+      );
+    }
   }
 
   /** 删除级联（D117）：摘掉该组件的虚拟卡片登记，cardOf 不再命中已删组件。 */
@@ -931,6 +960,7 @@ export class WidgetService {
     await this.#deps.db.prepare('delete from widgets where id = ?').run(widgetId);
     this.store.removeForWidget(widgetId);
     this.#purgeVirtualCards(widgetId);
+    await this.#cleanupPosterFiles();
     return true;
   }
 
@@ -1711,6 +1741,18 @@ export class WidgetService {
     return { op: 'set' };
   }
 
+  /**
+   * 海报 PNG 落成本地文件（内容寻址），DB 只存相对地址；校验失败返回 undefined。
+   * 本地写失败时回退存内联 base64，保证海报不被静默丢弃（下次启动迁移会再抽）。
+   */
+  #storePoster(value: string | undefined): string | undefined {
+    const png = posterPngOf(value);
+    if (png === undefined) return undefined;
+    // 非 SQLite 宿主（团队服务端 PostgreSQL 等）没有本地媒体迁移，保持内联。
+    if (this.#deps.db.dialect !== 'sqlite') return png;
+    return storeWidgetPosterFile(this.#deps.paths, png) ?? png;
+  }
+
   async #insertVersion(
     widgetId: string,
     version: number,
@@ -1720,7 +1762,7 @@ export class WidgetService {
     runId: string,
     now: number,
     check: WidgetDeliveryCheck | undefined,
-    posterPng: string | undefined,
+    posterRef: string | undefined,
     microApp: ValidatedMicroApp | null = null,
     files: MicroAppFileDef[] = [],
     db: Database = this.#deps.db,
@@ -1740,7 +1782,7 @@ export class WidgetService {
         now,
         check?.status ?? 'legacy',
         check !== undefined ? JSON.stringify(check.summary) : '',
-        posterPng ?? null,
+        posterRef ?? null,
         microApp !== null ? JSON.stringify(microApp.manifest) : '',
         microApp?.bundleSha256 ?? '',
         microApp !== null ? JSON.stringify(microApp.manifest.permissions) : '[]',

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AppError } from '@kepcup/shared';
 import { classifyMailAuthFailure, isMailAuthError, mailErrorFields } from '../../src/mail/errors.js';
-import { oneLineMailField, parseMailSource, safeIsoDate } from '../../src/mail/message.js';
+import { mailSnippet, oneLineMailField, parseMailSource, safeIsoDate } from '../../src/mail/message.js';
 
 describe('safeIsoDate (review #3)', () => {
   it('returns an ISO string for valid dates and strings', () => {
@@ -47,6 +47,16 @@ describe('oneLineMailField (review #4)', () => {
     const out = oneLineMailField('x'.repeat(500), 50);
     expect(out.length).toBe(51);
     expect(out.endsWith('…')).toBe(true);
+  });
+});
+
+describe('mailSnippet', () => {
+  it('strips long embedded base64 data URIs so newsletter summaries do not persist images', () => {
+    const data = Buffer.alloc(200, 0x41).toString('base64');
+    const summary = mailSnippet(`newsletter [data:image/png;base64,${data}] tail`);
+    expect(summary).toContain('[内嵌图片已省略]');
+    expect(summary).not.toContain('base64,');
+    expect(mailSnippet('short data:image/png;base64,AAAA example')).toContain('AAAA');
   });
 });
 

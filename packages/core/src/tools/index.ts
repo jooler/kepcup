@@ -974,7 +974,7 @@ export async function buildResponseTools(input: {
       if (!run || run.conversationId !== identity.conversationId || run.botId !== identity.botId) {
         return { ok: false, content: '执行记录不存在', errorCode: 'RUN_NOT_FOUND' };
       }
-      const steps = await deps.runs.stepsFor(run.id);
+      const steps = await deps.runs.stepsFor(run.id, { includeRequest: false });
       const lines = steps.map((s) => {
         const payload = s.payload as Record<string, unknown>;
         switch (s.type) {
@@ -2037,7 +2037,7 @@ export function buildGetRunStepsTool(input: {
       }
       const limit = Math.min(requested, GET_RUN_STEPS_MAX_LIMIT);
 
-      const steps = await runs.stepsFor(run.id);
+      const steps = await runs.stepsFor(run.id, { includeRequest: false });
       const start = steps.findIndex((step) => step.seq >= fromSeq);
       const offset = start === -1 ? steps.length : start;
       const page = steps.slice(offset, offset + limit);

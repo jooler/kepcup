@@ -343,7 +343,10 @@
       const seq = (latest += 1);
       void refreshUsage();
       try {
-        const result = (await rpc.call('runs.steps', { runId: id })) as { steps: RunStep[] };
+        const result = (await rpc.call('runs.steps', {
+          runId: id,
+          includeRequest: false,
+        })) as { steps: RunStep[] };
         if (cancelled || id !== taskId || seq !== latest) return;
         steps = result.steps;
         loadFailed = false;

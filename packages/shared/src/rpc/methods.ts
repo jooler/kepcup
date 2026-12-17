@@ -1890,6 +1890,13 @@ export const runsDismissFailureOutputSchema = z.object({ run: runSchema.nullable
  * 中断任务有外部副作用台账行时不带它会得到 REVIEW_REQUIRED；其他调用方不传。
  */
 export const runsRetryInputSchema = runIdInputSchema.extend({ reviewed: z.boolean().optional() });
+export const runsStepsInputSchema = runIdInputSchema.extend({
+  /**
+   * false = 只返回时间线需要的非 request 步骤。request 步骤是模型完整请求载荷，
+   * 体积大且 UI 时间线不渲染；历史脏数据里的巨型请求不应被搬进渲染层。
+   */
+  includeRequest: z.boolean().optional(),
+});
 export const runsStepsOutputSchema = z.object({ steps: z.array(runStepSchema) });
 export const runsListInputSchema = z.object({
   conversationId: z.string().min(1),
@@ -3594,7 +3601,7 @@ export const rpcMethodSchemas = {
   'runs.retry': { input: runsRetryInputSchema, output: runsRetryOutputSchema },
   'runs.setupDismissed': { input: runIdInputSchema, output: runsSetupDismissedOutputSchema },
   'runs.dismissFailure': { input: runIdInputSchema, output: runsDismissFailureOutputSchema },
-  'runs.steps': { input: runIdInputSchema, output: runsStepsOutputSchema },
+  'runs.steps': { input: runsStepsInputSchema, output: runsStepsOutputSchema },
   'runs.list': { input: runsListInputSchema, output: runsListOutputSchema },
 
   'sandbox.status': { input: sandboxStatusInputSchema, output: sandboxStatusOutputSchema },

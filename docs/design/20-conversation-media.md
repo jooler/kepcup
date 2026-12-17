@@ -66,7 +66,7 @@ DashScope 的语音路径**保留不变**：TTS 三路分流（qwen-audio-tts / 
 
 - `EngineMessage` 增可选 `images: [{mimeType, base64}]`；orchestrator 组装触发消息时从**触发批**消息的图片附件取字节（≤4 张、单张 ≤5MB，超限跳过并保留文本行）。
 - 引擎在建首条 user 消息时判定 `model.input` 含 `image`：支持 → text + image blocks；不支持 → 丢弃字节、追加一行提示（「图片未注入：当前模型不支持图像输入，可用 get_attachment 或配置多模态模型」）。判定逻辑与 `ToolResult.images` 同源。空文本（纯附件）不产生空 text block——部分厂商（Anthropic）对空文本块直接 400。
-- `run_steps` 的 `request` 记录对 image block 脱敏为占位（`[image image/png ~120KB]`），避免 base64 灌库——模型「看到什么」仍完整（有占位即看到了图）。
+- `run_steps` 的 `request` 记录对 image block 脱敏为占位（`[image image/png ~120KB]`），避免 base64 灌库——模型「看到什么」仍完整（有占位即看到了图）。完整请求 JSON 本身也落本地文件（`{home}/media/run-steps/requests/`），DB 行只存 `localPayload.path` 相对地址；启动迁移会把历史内嵌图片抽成 `{home}/media/run-steps/<sha256>.<ext>`（同一张图只存一份）并把旧版内嵌海报移到 `{home}/media/widget-posters/`。
 - 历史消息中的图片不回放（仅触发批注入一次）；需要回看的路径是 `get_attachment`（复制到 workspace 后 `read` 工具同样产 image part）。
 
 ## 6 测试锚点

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
@@ -21,6 +21,7 @@ import { createSqliteDatabase } from '../../src/data/index.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
 import { migrationsUrl } from '../../src/start.js';
 import { runMigrations } from '../../src/infra/migrate.js';
+import { resolvePaths } from '../../src/infra/paths.js';
 import { WidgetService, WIDGET_POSTER_MAX_CHARS } from '../../src/widgets/service.js';
 import { WidgetQueryRunner } from '../../src/widgets/query-runner.js';
 import { WidgetResourceStore, widgetUiHostFor } from '../../src/widgets/resource-store.js';
@@ -32,6 +33,7 @@ import { WIDGET_SDK_SHIM, injectWidgetSdk } from '../../src/widgets/sdk-injectio
  */
 
 const dir = mkdtempSync(path.join(tmpdir(), 'widgets-service-'));
+const paths = resolvePaths(path.join(dir, 'home'));
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
@@ -82,6 +84,7 @@ function makeHarness(
   const service = new WidgetService(
     {
       db: createSqliteDatabase(db),
+      paths,
       messages: {
         append: async (input) => {
           if (appendFail.on) throw new Error('messages append unavailable');
@@ -2057,10 +2060,10 @@ describe('WidgetService 海报（poster_png，D87 海报卡）', () => {
     const created = await createWithPoster(PNG, 'bot');
     const copy = await h.service.copyForHandover(created.widgetId, 'bot_b', 'B');
     expect(copy.versions).toBe(1);
-    expect(
-      h.db
-        .prepare('select poster_png from widget_versions where widget_id = ? and version = 1')
-        .get(copy.widgetId),
-    ).toEqual({ poster_png: PNG });
+    const copied = h.db
+      .prepare('select poster_png from widget_versions where widget_id = ? and version = 1')
+      .get(copy.widgetId) as { poster_png: string };
+    expect(copied.poster_png).toMatch(/^media\/widget-posters\/[a-f0-9]{64}\.png$/);
+    expect(existsSync(path.join(paths.home, copied.poster_png))).toBe(true);
   });
 });

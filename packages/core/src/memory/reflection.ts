@@ -481,7 +481,7 @@ export async function executionStepsSummary(
   if (runId === null) return '';
   let steps: Awaited<ReturnType<RunsService['stepsFor']>>;
   try {
-    steps = await runs.stepsFor(runId);
+    steps = await runs.stepsFor(runId, { includeRequest: false });
   } catch {
     return '';
   }

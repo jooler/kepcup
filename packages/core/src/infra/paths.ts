@@ -158,6 +158,25 @@ export function toolchainPathFor(paths: AppPaths, item: string, version: string)
   return path.join(paths.toolchainsDir, item, version);
 }
 
+/**
+ * Local media extracted from database JSON payloads (legacy run-step request
+ * images, etc.): `{home}/media/run-steps/`. Content-addressed by the caller,
+ * so repeated references share one file.
+ */
+export function runStepMediaDir(paths: AppPaths): string {
+  return path.join(paths.home, 'media', 'run-steps');
+}
+
+/** Local request JSON payload files peeled out of runs.db `run_steps.request`. */
+export function runStepRequestPayloadDir(paths: AppPaths): string {
+  return path.join(runStepMediaDir(paths), 'requests');
+}
+
+/** Widget self-check poster PNGs (legacy widget_versions.poster_png base64 moved here). */
+export function widgetPosterDir(paths: AppPaths): string {
+  return path.join(paths.home, 'media', 'widget-posters');
+}
+
 /** Workspace of one bot in one conversation: `bots/{botId}/workspaces/{conversationId}/`. */
 export function workspacePathFor(paths: AppPaths, botId: string, conversationId: string): string {
   return path.join(paths.home, 'bots', botId, 'workspaces', conversationId);

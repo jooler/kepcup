@@ -516,7 +516,7 @@ S0 里涉及代码的规则（storage / network / modals / popup / top-nav / for
 - **§2 信任模型**：不透明 origin → 独占协议源（`kepcup-app://widget-{hash}`，仍与宿主不同源，`allow-same-origin` 不解锁宿主）；「按版本人工确认」保留不变。
 - **§8 安全清单**：第 1 / 2 条按上款更新；预览宿主（§8 第 8 条）**保持离线**（死代理）——它在用户确认前运行草稿代码，不给出网通道；联网组件在预览里的网络报错归 `preview.offline-network`（warning，非阻断），依赖外部数据的验收点用 fixtures。
 - **检查器规则**（§11.8）：`sandbox.network / sandbox.modals / sandbox.alert` 删除，`sandbox.storage` 降为 warning（只管 cookie，指向 kepcup.storage），`sandbox.form-submit` 降为 warning（只管默认提交导航），`sandbox.external-resource` 收窄为相对路径（单文件分发），`js.undefined-name` 在文档引了 https 外链脚本时降为 warning。
-- **渲染形态**：对话卡片改为**静态海报**（`widget_versions.poster_png` 存自检首视口截图，迁移 0048；`widgets.ui.poster` 懒加载），点击海报 → FileViewer 式覆盖层（WidgetViewer）里挂 WidgetRuntime 才真正运行；审查态（查看源码 + 按版本确认）保留在海报卡上。关闭覆盖层 = 组件停止，状态不跨打开保留。
+- **渲染形态**：对话卡片改为**静态海报**（`widget_versions.poster_png` 存自检首视口截图的本地相对地址 `media/widget-posters/<sha256>.png`，文件在 `{home}/media/widget-posters/`；迁移 0048 的历史内嵌 base64 由启动迁移抽出；`widgets.ui.poster` 懒加载读文件回 base64），点击海报 → FileViewer 式覆盖层（WidgetViewer）里挂 WidgetRuntime 才真正运行；审查态（查看源码 + 按版本确认）保留在海报卡上。关闭覆盖层 = 组件停止，状态不跨打开保留。
 - **§10 修订**：「生成代码访问网络」从「永久不做」改为「运行时可联网（本节档位），预览环境始终离线」——信任边界由按版本确认 + 覆盖层显式运行承担，页面可联网这件事在卡片文案（`botWidget.capabilities`）里明示。
 - **§12.1 修订（2026-11）**：L1 新增 `report` 长报告卡（第 9 种 kind，摘要 + 分节正文 + 结论，分节默认折叠）与「约 200 字」汇报引导——Bot 任务报告 / 长反馈改用卡片承载，对话列表只留要点。
 - **§12.1 修订（2026-12）**：汇报引导改为结论优先——日常成功结果默认一句结论，只有用户明确要报告 / 清单、失败分析、多方案对比等确实需要长文时才发 `report` 卡，不再按字数触发，避免为显得详尽而发卡。
