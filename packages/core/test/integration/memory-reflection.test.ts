@@ -210,6 +210,62 @@ describe('P07 反思（集成，mock 反思 JSON）', () => {
     }
   }, 40_000);
 
+  it('反思提取的承诺带 dueAt → 只写入长期记忆，不发 commitment_created、不建定时任务', async () => {
+    const stack = await createTestStack({ env: TEST_ENV });
+    try {
+      const bot = await makeBot(stack.core, '阿诺');
+      const conv = await openDirect(stack.core, bot.id);
+      const { userMsgId } = await seedTurn(stack, conv.id, '周五之前把周报整理给我');
+      const created: string[] = [];
+      const off = stack.core.services.events.on('memory.commitment_created', (payload) => {
+        created.push(payload.item.id);
+      });
+      const dueAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+
+      stack.llm.script('mock-main', [step().replyText('好的')]);
+      stack.llm.script('mock-light', [
+        step().replyJson({
+          runSummary: '提取了一条承诺',
+          memories: [
+            {
+              kind: 'commitment',
+              content: '周五之前把周报整理给用户',
+              source: 'explicit',
+              evidenceMessageIds: [userMsgId],
+              confidence: 0.9,
+              sensitivity: 'normal',
+              dueAt,
+            },
+          ],
+          profileProposals: [],
+          wikiSuggestions: [],
+          skillSuggestion: null,
+        }),
+      ]);
+      await sendDrafts(stack.core, conv.id, [{ text: '再提醒你一下' }]);
+      await completedRun(stack.core, conv.id);
+      await waitForReflectionsDone(stack.core, 2);
+
+      const items = (await stack.core.rpc.call('memory.list', { botId: bot.id })) as {
+        items: Array<{ id: string; kind: string; status: string; dueAt: number | null }>;
+      };
+      const commitment = items.items.find((item) => item.kind === 'commitment');
+      expect(commitment).toBeDefined();
+      expect(commitment!.status).toBe('active');
+      expect(commitment!.dueAt).toBe(Date.parse(dueAt));
+
+      // 事件处理器异步 fire-and-forget：等一小段，确认既无事件也无任务。
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(created).toHaveLength(0);
+      expect(
+        await stack.core.services.schedules!.listForBotInConversation(bot.id, conv.id),
+      ).toHaveLength(0);
+      off();
+    } finally {
+      await stack.cleanup();
+    }
+  }, 40_000);
+
   it('证据只来自 Bot 消息/工具输出或为空的画像提案被丢弃；用户消息支撑的提案保留', async () => {
     const stack = await createTestStack({ env: TEST_ENV });
     try {
