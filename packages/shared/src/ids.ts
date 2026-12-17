@@ -61,6 +61,8 @@ export const ID_PREFIXES = {
   mal: 'mal_',
   /** IM 账号（D107，main.db im_accounts）。 */
   ima: 'ima_',
+  /** IM 通道双向历史（D156，main.db im_history）。 */
+  imh: 'imh_',
   /** IM 扫码登录会话（core 内存，不落库）。 */
   imq: 'imq_',
   /** Bot 资产移交（D88，main.db bot_handovers）。 */

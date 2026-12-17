@@ -998,6 +998,8 @@ CREATE TRIGGER messages_touch_updated_at
           notNull: true,
           default: { kind: 'literal', value: '{}' },
         },
+        // D156：账号内历史序号分配器（先例 conversations.last_seq）。
+        { name: 'history_seq', type: 'bigint', notNull: true, default: { kind: 'literal', value: 0 } },
         { name: 'created_at', type: 'timestampMs', notNull: true },
         { name: 'updated_at', type: 'timestampMs', notNull: true },
       ],
@@ -1036,9 +1038,39 @@ CREATE TRIGGER messages_touch_updated_at
         },
         { name: 'created_at', type: 'timestampMs', notNull: true },
       ],
-      // 独占归属：一个微信账号最多绑定一个 Bot（账号 → Bot 唯一持有）。
-      primaryKey: ['account_id'],
+      // D156：多 Bot 绑定（同一个微信账号可指定给多个 Bot）。
+      primaryKey: ['account_id', 'bot_id'],
       indexes: [{ name: 'im_account_bots_bot', columns: ['bot_id'] }],
+    },
+    {
+      // D156：通道视角双向历史（入站全文 + 出站实际发送串），供后台路由 Agent 读取。
+      name: 'im_history',
+      columns: [
+        { name: 'id', type: 'text', primaryKey: true },
+        {
+          name: 'account_id',
+          type: 'text',
+          notNull: true,
+          references: { table: 'im_accounts', columns: ['id'], onDelete: 'cascade' },
+        },
+        { name: 'seq', type: 'bigint', notNull: true },
+        {
+          name: 'direction',
+          type: 'text',
+          notNull: true,
+          check: "direction IN ('in','out')",
+        },
+        { name: 'bot_id', type: 'text' },
+        { name: 'ref_id', type: 'text', notNull: true },
+        { name: 'text', type: 'text', notNull: true },
+        { name: 'routed_bot_id', type: 'text' },
+        { name: 'created_at', type: 'timestampMs', notNull: true },
+      ],
+      unique: [
+        ['account_id', 'seq'],
+        ['account_id', 'direction', 'ref_id'],
+      ],
+      indexes: [{ name: 'im_history_account_seq', columns: ['account_id', 'seq'] }],
     },
     {
       name: 'mail_accounts',
