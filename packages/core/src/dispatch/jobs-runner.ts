@@ -33,6 +33,7 @@ import type { ScheduleService } from '../schedule/service.js';
 import type { WatchService } from '../watch/service.js';
 import type { TriggerService } from '../trigger/service.js';
 import type { MailService } from '../mail/service.js';
+import type { ChannelRoutingService } from '../routing/service.js';
 import type { ToolGateway } from '../gateway/index.js';
 import type { AttachmentsService } from '../domain/attachments.js';
 import type { SandboxBackend } from '../sandbox/types.js';
@@ -84,6 +85,8 @@ export interface JobsRunnerDeps {
   im?:
     | { runAlertJob(job: JobRow): Promise<void>; runForwardJob(job: JobRow): Promise<void> }
     | undefined;
+  /** D156 通道路由服务（channel_route consumer：后台路由 Agent）。 */
+  routing?: ChannelRoutingService | undefined;
   /** D88 P2 handover host (handover_copy consumer: the background wiki / widget copy). */
   handover?: { runCopyJob(job: JobRow): Promise<void> } | undefined;
   /** Sandbox backend for the skill generation loop (P08). */
@@ -467,6 +470,14 @@ export class JobsRunner {
         }
         await this.#deps.im.runForwardJob(job);
         return;
+      case 'channel_route':
+        // D156：多绑定 IM 账号入站路由（去重键 im_route:{accountId}:{msgId}）。
+        // 后台路由 Agent 决定交给哪个 Bot；同一账号串行，忙则延后。
+        if (this.#deps.routing === undefined) {
+          throw new Error('routing domain not wired; cannot run channel_route');
+        }
+        await this.#deps.routing.runRouteJob(job);
+        return;
       case 'handover_copy':
         // D88 P2: the background stage of a confirmed handover (wiki pages, widgets). The
         // host marks its items and settles the handover; a throw retries the job.
@@ -576,6 +587,8 @@ const JOB_PURPOSES: Readonly<Record<string, LlmPurpose>> = {
   skill_suggestion: 'skill_authoring',
   wiki_ingest: 'wiki_maintenance',
   wiki_lint: 'wiki_maintenance',
+  // D156：消息路由复用「后台任务模型」链（message_routing → background_main）。
+  channel_route: 'message_routing',
 };
 
 /**
