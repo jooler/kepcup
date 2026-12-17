@@ -884,7 +884,7 @@ export interface ConversationSummaryRange {
  * - 'full'（缺省）：不按 30 条 / 4000 token 截断，整段 recent 都渲染，再按
  *   `maxTokens` 本地安全预算裁剪（丢 task_event 正文 → 丢最老整轮）。
  * - 'legacy'：原有的「从最新往回 30 条 / 4000 token」窗口，逐字节保持不变
- *   （过渡期开关用）。
+ *   （过渡期：无 marker / 压缩行 / 摘要的初始空会话使用）。
  */
 export type ConversationTailMode = 'full' | 'legacy';
 
@@ -995,7 +995,7 @@ function groupRecentByRound(entries: readonly RenderedRecentLine[]): RenderedRec
  * 本地估算裁剪：先丢 task_event 正文（保留行头），仍超再从最老整轮丢；只剩
  * 一轮仍超则保留最新一轮并回调一次，不循环。预算 = summary 元信息行 + 渲染
  * 后的 recent 行，不读 usage_ledger。`tail: 'legacy'` 保持原 30 条 / 4000
- * token 窗口逐字节不变。
+ * token 窗口逐字节不变（过渡期初始空会话）。
  */
 export function buildConversationContext(input: {
   summary: string | null;
@@ -1023,7 +1023,7 @@ export function buildConversationContext(input: {
   const parts: string[] = [];
   let summarySegment: string | null = null;
   if (input.summary && input.summary.trim().length > 0) {
-    // legacy 是紧急回滚路径，必须逐字节等于旧输出（旧版没有元信息行）；
+    // legacy 是过渡期路径（初始空会话），保持旧输出（没有元信息行）；
     // 元信息行只在 full 尾出现。
     summarySegment = legacy
       ? `<summary>\n${input.summary.trim()}\n</summary>`

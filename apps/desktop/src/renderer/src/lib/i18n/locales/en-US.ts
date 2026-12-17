@@ -2885,7 +2885,7 @@ export const enUS = {
     'How a task run is shown, plus idle-loop guard, inactivity timeout, max run time and token soft budget for long tasks',
   'settings.conversationEngineAdvanced': 'Advanced conversation engine settings',
   'settings.conversationEngineAdvancedHint':
-    'Automatic compaction, round and context thresholds, rounds to keep, and the emergency legacy window',
+    'Automatic compaction, round and context thresholds, and rounds to keep',
   'settings.chatDisplaySettings': 'Conversation display settings',
   'settings.chatDisplaySettingsHint':
     'Choose what appears in the conversation list: checked notifications and process cards stay visible; unchecked ones still appear while unread',
@@ -4679,9 +4679,6 @@ export const enUS = {
   'settingsItem.general.conversation-compaction.field.keepRecentRounds': 'Keep recent rounds',
   'settingsItem.general.conversation-compaction.field.keepRecentRounds.hint':
     'Closed rounds to leave uncompacted at the tail (conservativeness). Default 0 = compact as much as possible; only affects the compaction boundary, not context assembly.',
-  'settingsItem.general.conversation-compaction.field.legacyWindow': 'Emergency legacy window',
-  'settingsItem.general.conversation-compaction.field.legacyWindow.hint':
-    'Emergency rollback only: context assembly returns to the old 30-message / 4000-token window. Independent of automatic compaction; keep it off while compaction is healthy.',
   'settingsItem.general.task-loop.title': 'Task loop',
   'settingsItem.general.task-loop.summary':
     'Idle-loop protection, inactivity timeout, maximum run time and a soft budget for long tasks',

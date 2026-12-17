@@ -2760,8 +2760,7 @@ export const zhCN = {
   'settings.taskEngineAdvancedHint':
     '任务详情的展示方式，以及长任务的空转保护、无活动超时、最长运行与 token 软预算',
   'settings.conversationEngineAdvanced': '对话引擎高级设置',
-  'settings.conversationEngineAdvancedHint':
-    '长对话自动压缩、轮数与上下文阈值、保留轮数，以及紧急回落旧窗口',
+  'settings.conversationEngineAdvancedHint': '长对话自动压缩、轮数与上下文阈值、保留轮数',
   'settings.chatDisplaySettings': '对话信息展示设置',
   'settings.chatDisplaySettingsHint':
     '控制对话列表里出现哪些内容：通知与过程卡片勾选后常驻，未勾选的未读条目仍会出现',
@@ -4415,9 +4414,6 @@ export const zhCN = {
   'settingsItem.general.conversation-compaction.field.keepRecentRounds': '保留最近轮数',
   'settingsItem.general.conversation-compaction.field.keepRecentRounds.hint':
     '压缩终点至少留出的闭环轮数（保守度），默认 0 = 尽量压缩；只影响压缩终点，不影响对话装配。',
-  'settingsItem.general.conversation-compaction.field.legacyWindow': '紧急回落旧窗口',
-  'settingsItem.general.conversation-compaction.field.legacyWindow.hint':
-    '仅作紧急回滚：开启后对话装配回到旧的 30 条消息 / 4000 token 窗口。与「自动压缩」互不影响，压缩正常时保持关闭。',
   'settingsItem.general.task-loop.title': '任务 Loop',
   'settingsItem.general.task-loop.summary': '长任务的空转保护、无活动超时、最长运行与软预算',
   'settingsItem.general.task-loop.field.idleGuardEnabled': '启用空转检测',

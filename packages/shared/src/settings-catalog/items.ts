@@ -1152,10 +1152,6 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
         defaultValue: 0,
         hint: '压缩终点至少留出的闭环轮数（保守度），默认 0 = 尽量压缩；只影响压缩终点，不影响对话装配。',
       }),
-      field('legacyWindow', '紧急回落旧窗口', 'toggle', {
-        path: 'conversationCompactionLegacyWindow',
-        hint: '仅作紧急回滚：开启后对话装配回到旧的 30 条消息 / 4000 token 窗口。与「自动压缩」互不影响，压缩正常时保持关闭。',
-      }),
     ],
     write: write('confirm'),
     card: 'field-editor',
@@ -1164,7 +1160,7 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
       section: 'general',
       anchor: 'general-conversation-compaction',
     },
-    // 五个顶层标量：走通用标量适配器（generic-adapter.ts），不写自定义适配器。
+    // 四个顶层标量：走通用标量适配器（generic-adapter.ts），不写自定义适配器。
     store: {
       kind: 'settings',
       paths: [
@@ -1172,7 +1168,6 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
         'conversationCompactionMaxRounds',
         'conversationCompactionContextRatio',
         'conversationCompactionKeepRecentRounds',
-        'conversationCompactionLegacyWindow',
       ],
       generic: true,
     },

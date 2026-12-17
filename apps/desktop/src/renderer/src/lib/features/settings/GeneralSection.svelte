@@ -38,7 +38,7 @@
    * - 「任务引擎高级设置」（原任务 Loop 区块，D93：经 `SettingsCatalogFields`
    *   渲染 `general.task-loop`；任务详情展示方式 `general.task-view-mode` 也在这里）；
    * - 「对话引擎高级设置」（`general.conversation-compaction`：自动压缩、阈值、
-   *   保留轮数，以及紧急回落旧窗口）；
+   *   保留轮数）；
    * - 「对话信息展示设置」（对话列表内容可控显示：锁定类始终显示，通知 /
    *   过程类勾选后常驻、未勾选时未读条目仍会出现（30 天窗口内），读过并
    *   切换会话后收起；勾选状态存渲染层 localStorage，通知已读游标存
@@ -428,7 +428,7 @@
     </div>
     <SettingsCatalogFields itemIds={['general.task-loop']} />
   {:else if view === 'conversation-engine'}
-    <!-- 对话引擎高级设置：自动压缩、阈值、保留轮数、紧急回落旧窗口
+    <!-- 对话引擎高级设置：自动压缩、阈值、保留轮数
          （目录条目 general.conversation-compaction）。 -->
     <div class="flex items-center gap-1">
       <button
