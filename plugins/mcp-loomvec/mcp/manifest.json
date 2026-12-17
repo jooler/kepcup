@@ -1,0 +1,63 @@
+{
+  "manifest_version": "0.3",
+  "name": "loomvec",
+  "display_name": "LoomVec 连接",
+  "version": "0.1.0",
+  "description": "访问 LoomVec 知识库服务：查看空间与用量、检索知识、管理文档资产、文件夹、知识库、图谱与审核通知。API Key 只保存在本机。",
+  "author": {
+    "name": "KepCup"
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "server.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/server.mjs"
+      ],
+      "env": {
+        "LOOMVEC_NOTE": "${user_config.note}",
+        "LOOMVEC_BASE_URL": "${user_config.baseUrl}",
+        "LOOMVEC_API_KEY": "${user_config.apiKey}",
+        "LOOMVEC_UPLOAD_ORIGINS": "${user_config.uploadOrigins}"
+      }
+    }
+  },
+  "user_config": {
+    "note": {
+      "type": "string",
+      "title": "备注",
+      "description": "选填。给这个连接起一个便于识别的备注（如「公司知识库」「个人空间」），Bot 会在工具描述里看到它，多连接时用于确认目标。",
+      "required": false
+    },
+    "baseUrl": {
+      "type": "string",
+      "title": "服务地址",
+      "description": "LoomVec 服务的访问地址（origin），如 http://localhost:38080 或 https://kb.example.com；粘贴带 /api/v1 后缀也可以，插件会自动处理。只支持 http / https。",
+      "required": true
+    },
+    "apiKey": {
+      "type": "string",
+      "title": "API Key",
+      "description": "在 LoomVec 用户中心 → API Key 创建的密钥（以 lv_ 开头），需同时勾选「读取」与「写入」权限。只保存在本机密钥库，不写入设置或日志。",
+      "required": true,
+      "sensitive": true
+    },
+    "uploadOrigins": {
+      "type": "string",
+      "title": "上传域名白名单（选填）",
+      "description": "选填。LoomVec 对象存储预签名直传使用独立域名时填写允许的上传地址（逗号分隔）。建议一律带协议：带协议写完整 origin（如 https://s3.example.com，精确匹配协议 + 主机 + 端口）；不带协议的条目按 host:port 精确匹配（如 rustfs.example.net:9000，不限协议），可能与带协议条目的语义不一致，推荐使用带协议写法。留空时只允许与服务地址同源或同主机名且同协议。",
+      "required": false
+    }
+  },
+  "compatibility": {
+    "platforms": [
+      "darwin",
+      "win32",
+      "linux"
+    ],
+    "runtimes": {
+      "node": ">=20.0.0"
+    }
+  }
+}
