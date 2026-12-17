@@ -1,0 +1,56 @@
+{
+  "manifest_version": "0.3",
+  "name": "inkcop",
+  "display_name": "InkCop 连接",
+  "version": "0.1.0",
+  "description": "连接 InkCop 的本地服务：按该服务开放的工具集调用文档、知识库、演示文稿、浏览器等功能。访问令牌只保存在本机。",
+  "author": {
+    "name": "KepCup"
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "server.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/server.mjs"
+      ],
+      "env": {
+        "INKCOP_NOTE": "${user_config.note}",
+        "INKCOP_ENDPOINT": "${user_config.endpoint}",
+        "INKCOP_TOKEN": "${user_config.token}"
+      }
+    }
+  },
+  "user_config": {
+    "note": {
+      "type": "string",
+      "title": "备注",
+      "description": "选填。给这个连接起一个便于识别的备注（如「本机 InkCop」「写作工作区」），Bot 会在工具描述里看到它，多连接时用于确认目标。",
+      "required": false
+    },
+    "endpoint": {
+      "type": "string",
+      "title": "接口地址",
+      "description": "InkCop 服务的接口地址，如 http://127.0.0.1:45600/mcp（首个服务默认端口 45600，可在 InkCop 设置的服务页查看）。只支持本机地址 127.0.0.1（填 localhost 或 [::1] 会自动改写），路径须为 /mcp。",
+      "required": true
+    },
+    "token": {
+      "type": "string",
+      "title": "访问令牌",
+      "description": "该服务允许客户端使用的访问令牌；可在 InkCop 设置的服务页中管理或复制（粘贴带 Bearer 前缀的值会自动去掉前缀）。只保存在本机密钥库，不写入设置或日志。",
+      "required": true,
+      "sensitive": true
+    }
+  },
+  "compatibility": {
+    "platforms": [
+      "darwin",
+      "win32",
+      "linux"
+    ],
+    "runtimes": {
+      "node": ">=20.0.0"
+    }
+  }
+}
