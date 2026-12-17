@@ -37,6 +37,7 @@
   import { t, errorText } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { stripMarkdown } from '$lib/strip-markdown';
+  import { parseConversationPreview } from '$lib/conversation-preview';
   import { logoDarkUrl, logoLightUrl } from './sidebar-icons';
   import { ENDPOINT_KIND } from '$lib/features/web-shell/endpoint';
   import { teamContext } from '$lib/features/team/team-context.svelte';
@@ -1205,6 +1206,7 @@
   <!-- 预览行只在有内容（预览文本或未读/执行中/待确认信号）时渲染：
        什么都没有的条目只剩名称一行，与头像垂直居中。 -->
   {@const preview = previewOf(conversation)}
+  {@const previewView = parseConversationPreview(preview)}
   {@const showMetaRow =
     preview.length > 0 ||
     ((conversation.unreadCount ?? 0) > 0 && !chat.isViewing(conversation.id)) ||
@@ -1304,9 +1306,17 @@
                 </span>
               {/if}
               {#if preview.length > 0}
-                <span class="truncate" data-testid="conversation-preview">
-                  {preview}
-                </span>
+                {#if previewView.kind === 'task'}
+                  <!-- 任务卡预览：emoji 换成与右上角进行中任务徽标一致的 ListTodo。 -->
+                  <span class="flex min-w-0 items-center gap-1" data-testid="conversation-preview">
+                    <ListTodo size={12} class="shrink-0" aria-hidden="true" />
+                    <span class="truncate">{previewView.text}</span>
+                  </span>
+                {:else}
+                  <span class="truncate" data-testid="conversation-preview">
+                    {previewView.text}
+                  </span>
+                {/if}
               {/if}
             </span>
           {/if}
@@ -1640,9 +1650,15 @@
                             {isNamePending(conversation) ? '' : nameOf(conversation)}
                           </span>
                           {#if previewOf(conversation).length > 0}
-                            <span class="truncate text-xs opacity-80"
-                              >{previewOf(conversation)}</span
+                            {@const tipPreview = parseConversationPreview(previewOf(conversation))}
+                            <span
+                              class="flex max-w-full min-w-0 items-center gap-1 text-xs opacity-80"
                             >
+                              {#if tipPreview.kind === 'task'}
+                                <ListTodo size={12} class="shrink-0" aria-hidden="true" />
+                              {/if}
+                              <span class="truncate">{tipPreview.text}</span>
+                            </span>
                           {/if}
                         </Tooltip.Content>
                       </Tooltip.Root>
