@@ -26,7 +26,9 @@ export type LlmPurpose =
   | 'micro_app'
   | 'subagent_compaction'
   /** D93 内置 pi 任务的自动上下文压缩（轻量模型摘要旧消息）。 */
-  | 'task_compaction';
+  | 'task_compaction'
+  /** D156 通道路由 Agent（复用「后台任务模型」设置，background_main 链）。 */
+  | 'message_routing';
 
 /**
  * 模型选取的唯一入口（所有推理调用的 purpose）：后台用途 + `conversation`
@@ -66,6 +68,7 @@ const BUILTIN_RULES: Readonly<Record<ModelPurpose, BuiltinRule>> = {
   profile_curation: 'background_main',
   wiki_maintenance: 'background_main',
   skill_authoring: 'background_main',
+  message_routing: 'background_main',
 };
 
 export function providerOfModelRef(modelRef: string): string {

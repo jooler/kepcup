@@ -375,13 +375,10 @@ describe('conversation compaction', () => {
     expect(body).toContain(`（以上摘要本次新增覆盖 ${first.id}..${second.id}；`);
   }, 40_000);
 
-  it('回滚矩阵：legacyWindow 回落旧窗口，enabled=false 仍全量尾 + safety', async () => {
+  it('enabled=false 停触发，装配仍全量尾 + safety（不回落旧窗口）', async () => {
     const { core, llm } = await start();
-    llm.script('mock-main', [step().replyText('旧窗口回复'), step().replyText('全量回复')]);
+    llm.script('mock-main', [step().replyText('全量回复')]);
     llm.script('mock-light', [
-      step()
-        .expect((req) => req.lastUserText().includes('<trigger_messages>'))
-        .replyJson(emptyReflection),
       step()
         .expect((req) => req.lastUserText().includes('<trigger_messages>'))
         .replyJson(emptyReflection),
@@ -407,7 +404,7 @@ describe('conversation compaction', () => {
     await domain.messages.setCompaction({
       conversationId: conv.id,
       seq: 1,
-      summary: '回滚测试摘要',
+      summary: '停触发测试摘要',
       startSeq: first.seq,
       endSeq: second.seq,
       startMessageId: first.id,
@@ -427,25 +424,10 @@ describe('conversation compaction', () => {
     expect(tail.length).toBeGreaterThan(30);
     const oldestTail = tail[0]!;
 
-    // 紧急回落：30 条旧窗口 + 旧 <summary> 文案（无元信息行）。
-    await core.rpc.call('settings.update', { conversationCompactionLegacyWindow: true });
-    await sendBatch(core, conv.id, ['看旧窗口']);
-    await waitFor(() => (llm.requestsFor('mock-main').length >= 1 ? true : null), {
-      timeoutMs: 20_000,
-      label: 'legacy window request',
-    });
-    const legacyBody = JSON.stringify(llm.requestsFor('mock-main').at(-1)?.body ?? {});
-    expect(legacyBody).not.toContain(oldestTail.id);
-    expect(legacyBody).not.toContain('本次新增覆盖');
-    expect(legacyBody).toContain('回滚测试摘要');
-
-    // enabled=false 只停触发，装配仍是全量尾 + safety（元信息行恢复）。
-    await core.rpc.call('settings.update', {
-      conversationCompactionLegacyWindow: false,
-      conversationCompactionEnabled: false,
-    });
+    // enabled=false 只停触发，装配仍是全量尾 + safety（元信息行保留）。
+    await core.rpc.call('settings.update', { conversationCompactionEnabled: false });
     await sendBatch(core, conv.id, ['看全量尾']);
-    await waitFor(() => (llm.requestsFor('mock-main').length >= 2 ? true : null), {
+    await waitFor(() => (llm.requestsFor('mock-main').length >= 1 ? true : null), {
       timeoutMs: 20_000,
       label: 'full tail request with compaction disabled',
     });

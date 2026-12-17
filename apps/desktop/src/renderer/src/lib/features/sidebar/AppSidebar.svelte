@@ -37,6 +37,7 @@
   import { t, errorText } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { stripMarkdown } from '$lib/strip-markdown';
+  import { parseConversationPreview } from '$lib/conversation-preview';
   import { logoDarkUrl, logoLightUrl } from './sidebar-icons';
   import { ENDPOINT_KIND } from '$lib/features/web-shell/endpoint';
   import { teamContext } from '$lib/features/team/team-context.svelte';
@@ -81,7 +82,7 @@
   import { endpointSupports } from '$lib/features/web-shell/endpoint';
   import { remotePairing } from '$lib/features/remote/remote-pairing.svelte';
   import { clientNameDialog } from '$lib/features/collab/client-name-dialog.svelte';
-  import { isButlerConversation } from './butler';
+  import { isButlerConversation, partitionSidebarConversations, showButlerSetting } from './butler';
   import { sidebarDialogs } from './sidebar-dialogs.svelte';
   import { sidebarSections } from './sidebar-sections.svelte';
   import { botActiveTasks } from './bot-active-tasks.svelte';
@@ -619,12 +620,19 @@
    * 再按分组装桶。
    */
   const sidebarConversations = $derived(chat.conversations);
-  const butlerConversations = $derived(
-    sidebarConversations.filter((conversation) => isButlerConversation(conversation)),
+  /** 设置 → 通用 →「显示“管家”」（默认开启）：关闭只隐藏左栏管家条目，数据与分组状态不动。 */
+  const showButler = $derived(showButlerSetting(settingsStore.settings));
+  const sidebarPartition = $derived(
+    partitionSidebarConversations(sidebarConversations, showButler),
+  );
+  const butlerConversations = $derived(sidebarPartition.butler);
+  /** 左栏是否还有可见对话：只有管家且关闭显示时按空列表处理（不残留空组 / 分隔线）。 */
+  const hasVisibleConversations = $derived(
+    butlerConversations.length > 0 || sidebarPartition.others.length > 0,
   );
   const sectionLayout = $derived(
     layoutSidebarSections(
-      sidebarConversations.filter((conversation) => !isButlerConversation(conversation)),
+      sidebarPartition.others,
       sidebarSections.state,
       (conversation) => activitySnapshot[conversation.id] ?? conversationActivityOf(conversation),
     ),
@@ -1205,6 +1213,7 @@
   <!-- 预览行只在有内容（预览文本或未读/执行中/待确认信号）时渲染：
        什么都没有的条目只剩名称一行，与头像垂直居中。 -->
   {@const preview = previewOf(conversation)}
+  {@const previewView = parseConversationPreview(preview)}
   {@const showMetaRow =
     preview.length > 0 ||
     ((conversation.unreadCount ?? 0) > 0 && !chat.isViewing(conversation.id)) ||
@@ -1304,9 +1313,17 @@
                 </span>
               {/if}
               {#if preview.length > 0}
-                <span class="truncate" data-testid="conversation-preview">
-                  {preview}
-                </span>
+                {#if previewView.kind === 'task'}
+                  <!-- 任务卡预览：emoji 换成与右上角进行中任务徽标一致的 ListTodo。 -->
+                  <span class="flex min-w-0 items-center gap-1" data-testid="conversation-preview">
+                    <ListTodo size={12} class="shrink-0" aria-hidden="true" />
+                    <span class="truncate">{previewView.text}</span>
+                  </span>
+                {:else}
+                  <span class="truncate" data-testid="conversation-preview">
+                    {previewView.text}
+                  </span>
+                {/if}
               {/if}
             </span>
           {/if}
@@ -1566,7 +1583,7 @@
                 data-testid="workbench-nav-separator"
               ></div>
             {/if}
-            {#if chat.conversations.length === 0}
+            {#if !hasVisibleConversations}
               {#if !collapsed}
                 <p class="px-3 py-2 text-xs text-muted-foreground">{t('sidebar.chatsEmpty')}</p>
               {/if}
@@ -1640,9 +1657,15 @@
                             {isNamePending(conversation) ? '' : nameOf(conversation)}
                           </span>
                           {#if previewOf(conversation).length > 0}
-                            <span class="truncate text-xs opacity-80"
-                              >{previewOf(conversation)}</span
+                            {@const tipPreview = parseConversationPreview(previewOf(conversation))}
+                            <span
+                              class="flex max-w-full min-w-0 items-center gap-1 text-xs opacity-80"
                             >
+                              {#if tipPreview.kind === 'task'}
+                                <ListTodo size={12} class="shrink-0" aria-hidden="true" />
+                              {/if}
+                              <span class="truncate">{tipPreview.text}</span>
+                            </span>
                           {/if}
                         </Tooltip.Content>
                       </Tooltip.Root>

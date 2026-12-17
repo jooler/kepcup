@@ -1324,7 +1324,7 @@ CREATE TABLE run_steps (
 );
 ```
 
-`request` 类型记录每次发给模型的完整上下文（“模型看到的一切都在日志里”），便于排查；写入前脱敏。
+`request` 类型记录每次发给模型的完整上下文（“模型看到的一切都在日志里”），便于排查；写入前脱敏。完整请求 JSON 落本地文件 `{home}/media/run-steps/requests/`，`payload_json` 只存 `{ localPayload: { path } }` 相对地址（`RunsService` 读取时透明还原；`stepsPage` / `stepsFor` 的默认「完整载荷」语义不变）；历史内嵌图片块与旧版内嵌海报由启动迁移抽到 `{home}/media/run-steps/` / `{home}/media/widget-posters/`，写入时不再把 base64 或整段请求 JSON 留在数据库。
 
 - 浏览器敏感输入（D77）：`browser_type` 声明 `sensitive` 或命中密码框时，tool_call 步骤的 `text` 写成 `«redacted:N chars»`（执行中才发现的密码框经 `RunsService.replaceStepPayload` 改写已落盘的那条 tool_call），该值登记为本 run 的敏感值，之后落盘的各类步骤里出现的原文替换为 `«redacted»`（`agent/step-persistence.ts` 的按工具参数脱敏表）。浏览器动作的 tool_result payload 带 `outcome`（`not_started` / `completed` / `uncertain`）；台账结为 uncertain 而工具未给出结局的调用，宿主补 `outcome:'uncertain'`。
 

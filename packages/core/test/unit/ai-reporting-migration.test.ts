@@ -158,6 +158,9 @@ describe('0084 ai reporting migration', () => {
       db.exec('drop table if exists ssh_host_bots;');
       db.exec('drop table if exists ssh_host_jumps;');
       db.exec('drop table if exists ssh_hosts;');
+      // 0093（D156 多 Bot 绑定 + 双向历史）的新增物同位置摘除。
+      db.exec('drop table if exists im_history;');
+      db.exec('alter table im_accounts drop column history_seq;');
       db.pragma('user_version = 83');
 
       const applied = runMigrations(db, migrationsUrl('main'));

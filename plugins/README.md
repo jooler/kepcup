@@ -590,3 +590,63 @@ cd infra/cloudflare/directory && npx wrangler deploy
   `--verify` 通过；**35 个包逐一 sha256 / 大小复核通过**（35 ok / 0 fail）。
 - 可见性：0.6.14 及以上客户端可在市场看到并安装 0.1.0。待发布批次（dashscope /
   volcengine-ark / mcp-feishu / reference-media）未纳入。
+
+### LoomVec 连接上架（1 个，2026-12-17 发布）
+
+- 新增 `mcp-loomvec`（**LoomVec 连接**）0.1.0、`io.kepcup` 命名空间、tier `verified`：
+  固定 MCPB（本地 Node 子进程直连 LoomVec 用户态 REST）+ skill，59 个工具（只读 24 / 写入 25 /
+  破坏性 10，含 2 个通用接口工具 `read_loomvec_api` / `call_loomvec_api`），覆盖该 API Key
+  可调用的用户态能力。`instances: ['mcp']`，一条实例 = 一个连接（备注 / 服务地址 origin /
+  API Key `sensitive` / 上传域名白名单选填），可添加多个条目分别绑定给不同 Bot；API Key 只进
+  宿主密钥库经 env 注入，工具输出与错误统一脱敏。REST 鉴权走 `X-API-Key` 请求头；通用接口先
+  归一化路径再做前缀校验（屏蔽 admin / ops / api-keys / auth / oauth）；上传工具按来源后缀白名单 +
+  敏感路径黑名单校验；HTTP 不跟随 3xx 重定向。
+- 独立审查 3 轮（审查专员）：阻断 1（通用路径白名单被 `./`、`%2e` 绕过）→ 修复；重要 2（上传
+  后缀可被 `name` 覆盖、fetch 跟随 3xx 把 Key / 文件体转发到其他 origin）→ 修复；重要 1（测试 /
+  构建固定共享临时目录）→ 修复。最终结论阻断 0 / 重要 0 / 建议 3。测试 23 个全过（lib 7 +
+  integration 16），`app-validator validate` 0 error / 0 warning，两次 `pack` sha256 一致
+  （`aaf824db…`，120,304 B）。
+- **engines**：`>=0.6.14`（与同形态 `wechat-mp-post` 一致：`instances: ['mcp']` + MCPB 实例模板
+  需 ≥0.6.8，`sensitive` 实例字段需 ≥0.6.5；清单未用更新字段）。
+- 上架前对拍：线上 35 个既有包**直接从线上 R2 按索引 sha256 拉回**并逐字节校验通过
+  （sha256 / 大小 35/35 一致，R2 零重传），不重打包；发布集 = 线上 35 + 新包 1 = 36。新对象仅
+  `mcp-loomvec`（`aaf824dbb5d9e6c3296b5e515a3db1879d799ca27620a935d9f81c7c0b13c494`，120,304 B）。
+- 签名索引 `generatedAt=2026-12-17T13:58:55.716Z`（严格递增、36 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 1 包后
+  `wrangler deploy`（`infra/cloudflare/directory`）上线：`Uploaded kepcup-directory`、
+  `dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker version
+  `b2d6f5b0-b581-43db-98ec-f90c06d3fe71`。线上索引与 `.sig` 拉回与签名产物逐字节一致、
+  `--verify` 通过；**36 个包逐一 sha256 / 大小复核通过**（36 ok / 0 fail）。
+- 可见性：0.6.14 及以上客户端可在市场看到并安装 0.1.0。待发布批次（dashscope /
+  volcengine-ark / mcp-feishu / reference-media）未纳入。
+
+### InkCop 连接上架（1 个，2026-12-17 发布）
+
+- 新增 `mcp-inkcop`（**InkCop 连接**）0.1.0、`io.kepcup` 命名空间、tier `verified`：固定 MCPB
+  （本地 Node 子进程经本机回环 HTTP 连接 InkCop 应用内 MCP 服务）+ skill；一条实例 = 一个
+  InkCop 服务连接（备注选填 / 接口地址 `http://127.0.0.1:<端口>/mcp` / 访问令牌 `sensitive`），
+  可添加多条分别绑定给不同 Bot；令牌只进宿主密钥库经 env 注入，工具输出与错误统一脱敏。工具按
+  所连服务开放的工具集现拉镜像：最多 62 个镜像工具 + 2 个通用工具（`read_inkcop_tools` /
+  `call_inkcop_tool`），合计不超过宿主 64 上限；只读白名单 54 个默认免确认，名单外一律显式标为
+  非只读（取严），外呼 7 个工具另标 `openWorldHint`；`POST /mcp` JSON-RPC 2.0、Bearer 鉴权、
+  拒绝 3xx 重定向、响应体上限 16 MiB。
+- 独立审查 2 轮（审查专员）：重要 2 项均在提交前修复——① 名单外工具未显式否定只读注解，宿主按
+  工具名会把 `get_current_library` 等误判成只读并免确认，改为显式 `readOnlyHint:false`；② 只读
+  白名单中的外呼工具未标 `openWorldHint:true`，改为 7 个外呼工具补齐并加宿主 egress 判定用例。
+  同批修复建议：上游注解只与白名单取交集（只收紧不放宽）、超时 / 取消覆盖读体阶段、补全白名单
+  轻微副作用清单、流式限量读取响应体、补 `search_papers` / `get_paper_fulltext` 到外呼名单并补
+  测试。第二轮复审结论阻断 0 / 重要 0 / 建议 3。测试 32 个全过（lib + integration），
+  `app-validator validate` 0 error / 0 warning，两次 `pack` sha256 一致（`9179e60a…`，101,546 B）。
+- **engines**：`>=0.6.14`（与同形态 `wechat-mp-post` / `mcp-loomvec` 一致：`instances: ['mcp']`
+  + MCPB 实例模板需 ≥0.6.8，`sensitive` 实例字段需 ≥0.6.5；清单未用更新字段）。
+- 上架前对拍：线上 36 个既有包**直接从线上 R2 按索引 sha256 拉回**并逐字节校验通过
+  （sha256 / 大小 36/36 一致，R2 零重传），不重打包；发布集 = 线上 36 + 新包 1 = 37。新对象仅
+  `mcp-inkcop`（`9179e60a9eecaf4f3400487650a0c0c9711a2e97a84cbc7a1d5c2293b97196bf`，101,546 B）。
+- 签名索引 `generatedAt=2026-12-17T15:26:18.626Z`（严格递增、37 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 1 包后
+  `wrangler deploy`（`infra/cloudflare/directory`）上线：`Uploaded kepcup-directory`、
+  `dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker version
+  `b035c9cd-19ad-4e64-8e67-c3cbc76f67bb`。线上索引与 `.sig` 拉回与签名产物逐字节一致、
+  `--verify` 通过；**37 个包逐一 sha256 / 大小复核通过**（37 ok / 0 fail）。
+- 可见性：0.6.14 及以上客户端可在市场看到并安装 0.1.0。待发布批次（dashscope /
+  volcengine-ark / mcp-feishu / reference-media）未纳入。

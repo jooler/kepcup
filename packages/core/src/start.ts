@@ -74,6 +74,8 @@ import { createLogger, type CoreLogger } from './infra/logger.js';
 import { selectKeystore, type Keystore } from './infra/keystore.js';
 import { deriveKey, generateMasterKey, KEY_INFO, MASTER_KEY_BYTES } from './infra/crypto.js';
 import { migrationTargetVersion } from './infra/migrate.js';
+import { migrateEmbeddedMediaAtStartup } from './infra/media-migration.js';
+import { RunRequestPayloadStore } from './infra/run-payload-store.js';
 import { restoreDatabaseBackup } from './infra/backup.js';
 import { createSqliteProvider, type Database, type DatabaseProvider } from './data/index.js';
 import './infra/test-hooks.js';
@@ -189,6 +191,8 @@ import { TriggerService } from './trigger/service.js';
 import { MailService } from './mail/service.js';
 import { ImService } from './im/service.js';
 import { ImForwarder } from './im/forwarder.js';
+import { createImRoutingAdapter } from './im/routing-adapter.js';
+import { ChannelRoutingService } from './routing/service.js';
 import { HandoverHost } from './dispatch/handover.js';
 import { SettingsCatalogHost } from './settings/host.js';
 import { applyBotProfileUpdate, createPermissionEffects } from './settings/bot-profile-update.js';
@@ -1490,6 +1494,17 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     }
     const mainDb = await provider.openMain();
     const runsDb = await provider.openRuns();
+    // 旧版把内嵌图片 base64 写进了 runs.db 的 request 步骤；启动时一次性搬到本地
+    // 媒体目录并 VACUUM 回收体积（幂等，标记写在 main.db settings 的独立键）。
+    // 迁移失败不阻断启动：旧库仍能靠读取侧保护启动，下次再重试。
+    try {
+      await migrateEmbeddedMediaAtStartup({ paths, mainDb, runsDb, logger });
+    } catch (error) {
+      logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'embedded media migration failed; will retry on next start',
+      );
+    }
 
     // --- domain services ---------------------------------------------------
     const settings = new SettingsService(mainDb, clock, logger);
@@ -1592,7 +1607,14 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     const delegations = new DelegationsService(mainDb, clock);
     const attachments = new AttachmentsService({ db: mainDb, paths, clock });
     const jobs = new JobsService(mainDb, clock);
-    const runs = new RunsService(runsDb, clock, logger);
+    // 本地文件引用只用于 SQLite 桌面/本机部署；PostgreSQL 等外部存储宿主保持
+    // 原来的数据库内载荷，避免出现未随迁移搬到本机文件的悬空引用。
+    const runs = new RunsService(
+      runsDb,
+      clock,
+      logger,
+      runsDb.dialect === 'sqlite' ? new RunRequestPayloadStore(paths) : undefined,
+    );
     // W2 外部副作用台账（runs.db tool_effects）：store 供恢复 / RPC，recorder
     // 注入两个工具执行入口（PiEngine、宿主 MCP 桥）。
     const effects = new ToolEffectsStore(runsDb, clock);
@@ -2630,6 +2652,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // D81 Bot 自制交互组件：任务工具落库发卡 + 沙箱资源登记（复用 kepcup-app:// 管线）。
     const widgetService = new WidgetService({
       db: mainDb,
+      paths,
       messages,
       publishMessage: (message) =>
         events.emit('message.created', { conversationId: message.conversationId, message }),
@@ -3672,9 +3695,28 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         const bot = await bots.get(botId);
         return bot?.profile.runtime.plugin_ids?.includes(pluginId) ?? false;
       },
+      // D156：属主插件清单的入站路由形态（旧清单缺省 direct）。
+      imRoutingOf: async (pluginId) => {
+        const contributions = await plugins.contributionsOf(pluginId);
+        return contributions?.im[0]?.routing ?? 'direct';
+      },
     });
     await im.start();
     const imForwarder = new ImForwarder({ im, conversations, logger });
+    // D156：core 预置的后台通道路由 Agent（与微信解耦；以后其它通讯插件注册自己的 adapter）。
+    const channelRouting = new ChannelRoutingService({
+      engine,
+      router: llmRouter,
+      settings,
+      bots,
+      runs,
+      secrets,
+      usage,
+      logger,
+      clock,
+      notice: publishAppNotice,
+    });
+    channelRouting.registerAdapter(createImRoutingAdapter({ im, logger }));
     // 项目组插件连接授权的属主校验（D105 P2 扩展）：把各类连接 refId 解析回插件 id。
     // 写入 RPC（projects.plugins.setConnections）用它拒绝跨插件 / 不存在的 refId。
     projects.attachConnectionDirectory({
@@ -4481,6 +4523,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       triggers,
       mail,
       im,
+      routing: channelRouting,
       handover,
       gateway,
       attachments,

@@ -1376,6 +1376,12 @@ export const settingsSchema = z.object({
    */
   workbenchEnabled: z.boolean().default(false),
   /**
+   * 侧栏「显示“管家”」（设置 → 通用）：默认开启；仅当用户存在非管家 Bot 时设置页才显示
+   * 该开关。关闭时左栏不显示管家会话条目（数据与分组 / 折叠状态保留，重新开启即恢复），
+   * 不影响已打开的管家对话、工作台、审批与配置。旧配置无该字段时按默认开启处理。
+   */
+  showButler: z.boolean().default(true),
+  /**
    * 用户在「定时任务增多 → 启用工作台？」引导里点了「暂不启用」并确认「知道了」后为 true，
    * 之后不再弹出任一层引导。
    */
@@ -1452,8 +1458,7 @@ export const settingsSchema = z.object({
    * D151 对话上下文自动压缩（P1 使用，P4 才登记设置目录条目
    * `general.conversation-compaction` 与 UI）：是否触发压缩。`false` = 停触发，
    * 已有标记位 / 摘要继续生效（P2 起为全量尾部 + 安全硬顶，**不**回落
-   * 30 条 / 4000 token；那是独立的紧急回落开关）。顶层标量：generic 适配器只
-   * 支持顶层键。
+   * 30 条 / 4000 token）。顶层标量：generic 适配器只支持顶层键。
    */
   conversationCompactionEnabled: z.boolean().default(true),
   /** D151：压缩阈值之一——未被压缩覆盖的用户轮数达到该值即触发。 */
@@ -1465,11 +1470,6 @@ export const settingsSchema = z.object({
    * 只影响压缩终点，不截装配尾部。
    */
   conversationCompactionKeepRecentRounds: z.number().int().min(0).max(100).default(0).catch(0),
-  /**
-   * D151 P2 紧急回落开关（P1 只定义）：`true` = 装配回落到 30 条 / 4000 token
-   * 窗口。与 `conversationCompactionEnabled` 分离——关闭压缩不等于回落窗口。
-   */
-  conversationCompactionLegacyWindow: z.boolean().default(false),
   /** D93：内置任务 Loop 的空转检测与软预算（设置 → 通用 → 任务 Loop）。 */
   taskLoop: taskLoopSettingsSchema.prefault({}),
   /**
@@ -2321,6 +2321,11 @@ export const loopTypeSchema = z.enum([
   'voice_reply',
   /** 微应用（D112）的模型 / ASR / TTS 调用：归属 = 编写该微应用的 Bot（widgets.bot_id）。 */
   'micro_app',
+  /**
+   * D156 后台消息路由（通道入站 → 选哪个 Bot 处理）：无 botId / conversationId
+   * 的后台 run，不进任何对话、不出现在通讯录。
+   */
+  'message_routing',
 ]);
 export type LoopType = z.infer<typeof loopTypeSchema>;
 
@@ -2709,6 +2714,9 @@ export const jobTypeSchema = z.enum([
   // D110（54 号文档）：Bot 最终回复向开启了同步的 IM 账号转发
   // （去重键 im_forward:{messageId}:{accountId}）。持久作业：崩溃可恢复、幂等。
   'im_forward',
+  // D156：多绑定 IM 账号的入站路由（去重键 im_route:{accountId}:{messageId}）。
+  // 后台路由 Agent 决定交给哪个 Bot；正文从 im_history 按 ref_id 取。
+  'channel_route',
   // D88 P2：Bot 资产移交的后台阶段（Wiki 页、组件复制；去重键 handover_copy:{handoverId}）。
   'handover_copy',
   // D92 T1b WP10：删除项目 wiki 来源（异步托管动作；去重键

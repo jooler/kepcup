@@ -4579,7 +4579,7 @@ export class TaskHost implements TaskToolFacade {
     try {
       digest = buildRunDigest({
         run: { ...task, status, endedAt: task.endedAt ?? this.#deps.clock.now() },
-        steps: await this.#deps.runs.stepsFor(task.id),
+        steps: await this.#deps.runs.stepsFor(task.id, { includeRequest: false }),
         timeZone: this.#deps.timeZone,
         budgetTokens: TASK_FAILURE_DIGEST_TOKEN_BUDGET,
         ...(this.#deps.effects !== undefined

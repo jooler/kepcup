@@ -2,20 +2,27 @@ import {
   AppError,
   imAlertDedupeKey,
   imAlertsExceeded,
+  imBotPrefix,
   imForwardDedupeKey,
   imForwardsExceeded,
+  imRouteDedupeKey,
   imSnippet,
+  IM_MAX_BOUND_BOTS,
+  IM_ROUTING_DEFAULT_ROUNDS,
   newId,
   recentImAlerts,
   recentImForwards,
   IM_ALERT_EVENT,
   IM_CARD_TYPE,
   type AppNoticePayload,
+  type Bot,
   type ImAccount,
+  type ImHistoryEntry,
   type ImTransport,
   type Message,
   type PluginInstanceSummary,
 } from '@kepcup/shared';
+import { imRoundOldestSeq, recentImRounds, type ImHistoryRound } from '@kepcup/shared';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { Database } from '../data/types.js';
@@ -26,7 +33,8 @@ import type { PrincipalDirectory } from '../principal/types.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import { sqlJsonText } from '../domain/dialect.js';
 import type { MessagesService } from '../domain/messages.js';
-import type { JobsService, JobRow } from '../domain/jobs.js';
+import type { EnqueueJobInput, JobsService, JobRow } from '../domain/jobs.js';
+import type { ChannelDeliverResult } from '../routing/adapter.js';
 import {
   ILinkClient,
   ILinkSessionExpiredError,
@@ -45,7 +53,10 @@ import { ImSessionHub } from './session.js';
  * 出站（§6，D110）：转发器订阅 message.created（forwarder.ts）→ 对开启了同步的
  * 账号入队 im_forward → runForwardJob 发送 + D78 台账。Bot 全程无感、无工具面。
  * 绑定即入站，勾选才出站；开关关闭时收到入站自动补勾 + 一次性提示（D111）。
- * 绑定独占：一个微信账号最多归属一个 Bot，改绑到新 Bot 时旧归属自动移除。
+ * D156 多 Bot 绑定：同一个微信账号可指定给多个 Bot；出站统一加
+ * `[[bot::{名称}]]:` 前缀；入站绑定 ≥2 个且插件声明 routing:'agent' 时入队后台
+ * 路由作业 channel_route 由预置路由 Agent 决策，1 个绑定直接投递，旧清单
+ * （direct）逐个扇出。双向历史写 im_history。
  *
  * bot_token 只进实例 secrets（`plugin:{pluginId}:instance:{id}:bot_token`），
  * 只在 core 发请求那一刻取用；扫码登录的确认载荷只存在于本服务的内存 pending
@@ -119,6 +130,7 @@ export function imConfig(account: ImAccountRecord): {
   cursor: string;
   forwardTimes: number[];
   forwardFailures: number;
+  lastRoutedBot: string;
 } {
   try {
     const raw = normalizeImConfig(JSON.parse(account.configJson) as Record<string, unknown>);
@@ -131,6 +143,7 @@ export function imConfig(account: ImAccountRecord): {
         ? raw.forward_times.filter((item): item is number => typeof item === 'number')
         : [],
       forwardFailures: typeof raw.forward_failures === 'number' ? raw.forward_failures : 0,
+      lastRoutedBot: typeof raw.last_routed_bot === 'string' ? raw.last_routed_bot : '',
     };
   } catch {
     return {
@@ -140,6 +153,7 @@ export function imConfig(account: ImAccountRecord): {
       cursor: '',
       forwardTimes: [],
       forwardFailures: 0,
+      lastRoutedBot: '',
     };
   }
 }
@@ -187,6 +201,11 @@ export interface ImServiceDeps {
   };
   /** 有效启用集（54 §5：属主插件未启用的绑定对唤醒与转发不可见）。 */
   pluginEnabledForBot: (botId: string, pluginId: string) => Promise<boolean>;
+  /**
+   * D156：属主插件清单的入站路由形态（`contributions.im[0].routing`）；
+   * 缺省 'direct'（旧清单行为 = 逐个扇出）。
+   */
+  imRoutingOf?: ((pluginId: string) => Promise<'direct' | 'agent'>) | undefined;
   /**
    * 62.11 C2 主体目录（可选）：入站提醒开直聊时的通知对象
    * （`ownerForChannel('im', accountId)`，62.07 §3）。缺省 / 无 owner =
@@ -262,6 +281,15 @@ function parseForward(json: string): ForwardPayload | null {
   } catch {
     return null;
   }
+}
+
+function historyEntryOf(row: {
+  seq: number;
+  direction: 'in' | 'out';
+  botId: string | null;
+  text: string;
+}): ImHistoryEntry {
+  return { seq: row.seq, direction: row.direction, botId: row.botId, text: row.text };
 }
 
 export class ImService {
@@ -609,12 +637,22 @@ export class ImService {
       if (message.context_token !== undefined && message.context_token !== '') {
         await this.#saveContextToken(accountId, message.context_token);
       }
+      const receivedAt = this.#deps.clock.now();
       await this.store.patch(accountId, {
-        lastInboundAt: this.#deps.clock.now(),
-        updatedAt: this.#deps.clock.now(),
+        lastInboundAt: receivedAt,
+        updatedAt: receivedAt,
       });
       const text = ilinkMessageText(message);
       if (text.trim() === '') continue;
+      const msgId = ilinkMessageId(message);
+      // D156：全文入站历史（授权校验之后、路由之前；按 (account, in, ref) 幂等）。
+      await this.store.appendHistory({
+        accountId,
+        direction: 'in',
+        refId: msgId,
+        text,
+        now: receivedAt,
+      });
       const bindings = await this.store.bindings(accountId);
       if (bindings.length === 0) {
         notices.push({
@@ -624,14 +662,50 @@ export class ImService {
         });
         continue;
       }
-      const msgId = ilinkMessageId(message);
-      for (const binding of bindings) {
+      const pluginId = await this.pluginIdOf(account);
+      const eligible = await this.#eligibleBindings(pluginId, bindings);
+      if (eligible.length === 0) continue;
+      const routing = await this.#routingOf(pluginId);
+      if (eligible.length >= 2 && routing === 'agent') {
+        await this.#deps.jobs.enqueue({
+          type: 'channel_route',
+          botId: null,
+          conversationId: null,
+          payload: { channel: 'im', accountId, msgId },
+          priority: 2,
+          dedupeKey: imRouteDedupeKey(accountId, msgId),
+        });
+        continue;
+      }
+      for (const binding of eligible) {
         const outcome = await this.#fanOutBinding(account, binding, msgId, text);
         notices.push(...outcome.notices);
       }
     }
     for (const notice of notices) this.#deps.notice(notice);
     if (notices.length > 0) this.#deps.publishAccount(accountId);
+  }
+
+  /** 有效启用集过滤后的绑定（属主插件未启用的绑定对入站不可见）。 */
+  async #eligibleBindings(
+    pluginId: string | null,
+    bindings: readonly ImBindingRecord[],
+  ): Promise<ImBindingRecord[]> {
+    if (pluginId === null) return [];
+    const eligible: ImBindingRecord[] = [];
+    for (const binding of bindings) {
+      if (await this.#deps.pluginEnabledForBot(binding.botId, pluginId)) eligible.push(binding);
+    }
+    return eligible;
+  }
+
+  async #routingOf(pluginId: string | null): Promise<'direct' | 'agent'> {
+    if (pluginId === null || this.#deps.imRoutingOf === undefined) return 'direct';
+    try {
+      return await this.#deps.imRoutingOf(pluginId);
+    } catch {
+      return 'direct';
+    }
   }
 
   /**
@@ -643,22 +717,26 @@ export class ImService {
   }
 
   /**
-   * 按绑定扇出一条入站：启用集过滤 → 风暴限流 → im_alert 作业 → D111 自动补勾。
-   * 账号独占绑定，入站只唤醒归属 Bot（幂等键仍含 botId 以兼容历史作业）。
+   * 入站扇出的准备阶段（启用集过滤 → Bot 存在且 active → 风暴限流 → 打开直聊）。
+   * 不写 routed_bot_id、不入队作业；限流时把绑定置暂停并带回提示。
    */
-  async #fanOutBinding(
+  async #prepareFanOut(
     account: ImAccountRecord,
     binding: ImBindingRecord,
-    msgId: string,
-    text: string,
-  ): Promise<{ notices: AppNoticePayload[] }> {
+  ): Promise<
+    | { ok: true; bot: Bot; conversationId: string; now: number; recent: number[] }
+    | { ok: false; notices: AppNoticePayload[]; reason?: 'rate_limited' | 'unavailable' }
+  > {
     const notices: AppNoticePayload[] = [];
     const pluginId = await this.pluginIdOf(account);
     if (pluginId === null || !(await this.#deps.pluginEnabledForBot(binding.botId, pluginId))) {
-      return { notices };
+      return { ok: false, notices, reason: 'unavailable' };
     }
     const bot = await this.#deps.bots.get(binding.botId);
-    if (bot === null) return { notices };
+    // 建议 ④：候选侧已过滤 active，但候选选出后 Bot 可能被停用——投递前再校验。
+    if (bot === null || bot.status !== 'active') {
+      return { ok: false, notices, reason: 'unavailable' };
+    }
     const now = this.#deps.clock.now();
     const recent = recentImAlerts(binding.alertTimes, now);
     if (imAlertsExceeded(recent.length)) {
@@ -668,9 +746,8 @@ export class ImService {
         level: 'warning',
         text: `「${account.label}」一小时内唤醒 ${bot.name} 的消息超过上限，该绑定已暂停提醒；可在员工详情里恢复`,
       });
-      return { notices };
+      return { ok: false, notices, reason: 'rate_limited' };
     }
-    await this.store.setAlertState(binding.accountId, binding.botId, false, [...recent, now]);
     const channelOwner = this.#channelOwner(binding.accountId);
     const conversation = (
       await this.#deps.conversations.openDirect(
@@ -678,11 +755,21 @@ export class ImService {
         channelOwner !== null ? { ownerPrincipalId: channelOwner } : undefined,
       )
     ).conversation;
+    return { ok: true, bot, conversationId: conversation.id, now, recent };
+  }
+
+  #alertJob(
+    account: ImAccountRecord,
+    binding: ImBindingRecord,
+    msgId: string,
+    text: string,
+    conversationId: string,
+  ): EnqueueJobInput {
     const key = imAlertDedupeKey(binding.accountId, msgId, binding.botId);
-    await this.#deps.jobs.enqueue({
+    return {
       type: 'im_alert',
       botId: binding.botId,
-      conversationId: conversation.id,
+      conversationId,
       payload: {
         accountId: binding.accountId,
         botId: binding.botId,
@@ -693,10 +780,23 @@ export class ImService {
       },
       priority: 2,
       dedupeKey: key,
-    });
-    // D111 自动补勾：开关关闭时收到该账号的入站 → 同事务置 1 + 一次性提示。永不自动取消。
-    // 只有真正写入成功（归属仍在当前 Bot 且开关确由关闭变开启）才发提示：
-    // 并发改绑 / 并发补勾时避免给已转走的旧 Bot 发错误通知或重复系统事件。
+    };
+  }
+
+  /**
+   * 入队之后的后置副作用（不进事务、失败不回滚已入队作业与 routed_bot_id）：
+   * 提醒时间窗 + D111 自动补勾（开关关闭时收到入站 → 置 1 + 一次性提示，永不自动取消）。
+   * 只有真正写入成功（归属仍在当前 Bot 且开关确由关闭变开启）才发提示：
+   * 并发改绑 / 并发补勾时避免给已转走的旧 Bot 发错误通知或重复系统事件。
+   */
+  async #completeFanOut(
+    binding: ImBindingRecord,
+    conversationId: string,
+    now: number,
+    recent: readonly number[],
+    notices: AppNoticePayload[],
+  ): Promise<void> {
+    await this.store.setAlertState(binding.accountId, binding.botId, false, [...recent, now]);
     if (!binding.forwardEnabled) {
       const enabled = await this.store.setForward(binding.accountId, binding.botId, true, now);
       if (enabled) {
@@ -706,7 +806,7 @@ export class ImService {
           text: '检测到你从微信发来消息，已开启同步',
         });
         const systemEvent = await this.#deps.messages.append({
-          conversationId: conversation.id,
+          conversationId,
           senderType: 'system',
           kind: 'system_event',
           event: 'im_sync_enabled',
@@ -715,7 +815,42 @@ export class ImService {
         this.#deps.publishMessage(systemEvent);
       }
     }
-    return { notices };
+  }
+
+  /**
+   * 按绑定扇出一条入站：启用集过滤 → 风暴限流 → im_alert 作业 → D111 自动补勾。
+   * 账号独占绑定，入站只唤醒归属 Bot（幂等键仍含 botId 以兼容历史作业）。
+   */
+  async #fanOutBinding(
+    account: ImAccountRecord,
+    binding: ImBindingRecord,
+    msgId: string,
+    text: string,
+  ): Promise<{
+    notices: AppNoticePayload[];
+    delivered: boolean;
+    reason?: 'rate_limited' | 'unavailable';
+  }> {
+    const prepared = await this.#prepareFanOut(account, binding);
+    if (!prepared.ok) {
+      return {
+        notices: prepared.notices,
+        delivered: false,
+        ...(prepared.reason !== undefined ? { reason: prepared.reason } : {}),
+      };
+    }
+    const notices: AppNoticePayload[] = [];
+    await this.#deps.jobs.enqueue(
+      this.#alertJob(account, binding, msgId, text, prepared.conversationId),
+    );
+    await this.#completeFanOut(
+      binding,
+      prepared.conversationId,
+      prepared.now,
+      prepared.recent,
+      notices,
+    );
+    return { notices, delivered: true };
   }
 
   /** im_alert 作业消费（jobs-runner 调用）：贴卡 + 污点 + 唤醒（幂等）。 */
@@ -809,6 +944,8 @@ export class ImService {
       if (owner === null) continue;
       // 属主插件未 ∈ Bot 有效启用集：绑定对转发不可见（54 §5 同一纪律）。
       if (!(await this.#deps.pluginEnabledForBot(input.botId, owner))) continue;
+      // D156：前缀总是加，加在正文截断（2000 字）之后，不占正文额度。
+      const prefix = await this.#prefixFor(account.id, input.botId);
       await this.#deps.jobs.enqueue({
         type: 'im_forward',
         botId: input.botId,
@@ -818,12 +955,31 @@ export class ImService {
           botId: input.botId,
           conversationId: input.conversationId,
           messageId: input.messageId,
-          text: input.text,
+          text: prefix + input.text,
         },
         priority: 2,
         dedupeKey: imForwardDedupeKey(input.messageId, account.id),
       });
     }
+  }
+
+  /**
+   * D156 出站前缀：同一微信账号的绑定集合内同名 Bot 追加 4 位 id 消歧；
+   * Bot 不存在时退回 botId 作显示名。
+   */
+  async #prefixFor(accountId: string, botId: string): Promise<string> {
+    const boundIds = new Set((await this.store.bindings(accountId)).map((row) => row.botId));
+    boundIds.add(botId);
+    const boundBots: Array<{ id: string; name: string }> = [];
+    for (const id of boundIds) {
+      const bot = await this.#deps.bots.get(id);
+      boundBots.push({ id, name: bot?.name ?? id });
+    }
+    const target = boundBots.find((candidate) => candidate.id === botId) ?? {
+      id: botId,
+      name: botId,
+    };
+    return imBotPrefix(target, boundBots);
   }
 
   /** im_forward 作业消费：发送 + 台账 + 限流 + 退避放弃（54 §6）。 */
@@ -921,6 +1077,15 @@ export class ImService {
       status: 'ready',
       lastError: null,
       updatedAt: now,
+    });
+    // D156：出站历史记实际发送串（含前缀）；按 (account, out, messageId) 幂等。
+    await this.store.appendHistory({
+      accountId: account.id,
+      direction: 'out',
+      botId: payload.botId,
+      refId: payload.messageId,
+      text: payload.text,
+      now,
     });
     this.#deps.recordEgress?.({
       action: 'im_forward',
@@ -1110,6 +1275,7 @@ export class ImService {
             forward_failures: _ff,
             context_token: _ct,
             context_token_at: _cta,
+            last_routed_bot: _lastRouted,
             ...safe
           } = raw;
           return safe;
@@ -1136,8 +1302,8 @@ export class ImService {
     const account = await this.store.get(accountId);
     if (account === null) throw new AppError('NOT_FOUND', '账号不存在');
     const unique = [...new Set(botIds)];
-    if (unique.length > 1) {
-      throw new AppError('INVALID_INPUT', '一个微信账号只能绑定一个员工');
+    if (unique.length > IM_MAX_BOUND_BOTS) {
+      throw new AppError('INVALID_INPUT', `一个微信账号最多绑定 ${IM_MAX_BOUND_BOTS} 个员工`);
     }
     const changed = await this.store.replaceBots(accountId, unique, this.#deps.clock.now());
     if (changed) this.#deps.publishAccount(accountId);
@@ -1148,6 +1314,189 @@ export class ImService {
     if (account === null) throw new AppError('NOT_FOUND', '账号不存在');
     const changed = await this.store.setForward(accountId, botId, enabled, this.#deps.clock.now());
     if (changed) this.#deps.publishAccount(accountId);
+  }
+
+  // --- D156 后台路由适配口（im/routing-adapter.ts 使用） ----------------------------
+
+  /** 候选 Bot（按绑定 created_at 升序；只含状态 active 且启用集通过者）。 */
+  async routingCandidates(accountId: string): Promise<
+    Array<{
+      id: string;
+      name: string;
+      bio: string;
+      expertise: string;
+      responsibilities: string;
+    }>
+  > {
+    const account = await this.store.get(accountId);
+    if (account === null) return [];
+    const pluginId = await this.pluginIdOf(account);
+    if (pluginId === null) return [];
+    const bindings = await this.store.bindings(accountId);
+    const candidates: Array<{
+      id: string;
+      name: string;
+      bio: string;
+      expertise: string;
+      responsibilities: string;
+    }> = [];
+    for (const binding of bindings) {
+      if (!(await this.#deps.pluginEnabledForBot(binding.botId, pluginId))) continue;
+      const bot = await this.#deps.bots.get(binding.botId);
+      if (bot === null || bot.status !== 'active') continue;
+      candidates.push({
+        id: bot.id,
+        name: bot.name,
+        bio: (bot.bio || bot.profile.identity.bio || '').slice(0, 500),
+        expertise: (bot.profile.role.expertise || '').slice(0, 500),
+        responsibilities: (bot.profile.role.responsibilities || '').slice(0, 500),
+      });
+    }
+    return candidates;
+  }
+
+  /** 最近 `maxRounds` 轮（默认 IM_ROUTING_DEFAULT_ROUNDS）历史；
+   * `excludeInRefId` 非空时排除该入站消息（当前新消息单独放 <new_message>，不重复）。 */
+  async routingRecentRounds(
+    accountId: string,
+    maxRounds: number = IM_ROUTING_DEFAULT_ROUNDS,
+    excludeInRefId?: string,
+  ): Promise<ImHistoryRound[]> {
+    const rows = await this.store.recentHistory(accountId);
+    const entries = rows
+      .filter(
+        (row) =>
+          !(excludeInRefId !== undefined && row.direction === 'in' && row.refId === excludeInRefId),
+      )
+      .map(historyEntryOf);
+    return recentImRounds(entries, maxRounds);
+  }
+
+  /** 往前翻页：`beforeSeq` 之前最近 `maxRounds` 轮。 */
+  async routingEarlierRounds(
+    accountId: string,
+    beforeSeq: number,
+    maxRounds: number,
+  ): Promise<{ rounds: ImHistoryRound[]; nextBeforeSeq: number | null; hasMore: boolean }> {
+    const rows = await this.store.historyBefore(accountId, beforeSeq, 500);
+    const rounds = recentImRounds(rows.map(historyEntryOf), maxRounds);
+    let nextBeforeSeq: number | null = null;
+    for (const round of rounds) {
+      const oldest = imRoundOldestSeq(round);
+      if (oldest !== null && (nextBeforeSeq === null || oldest < nextBeforeSeq)) {
+        nextBeforeSeq = oldest;
+      }
+    }
+    const hasMore =
+      nextBeforeSeq !== null ? await this.store.hasHistoryBefore(accountId, nextBeforeSeq) : false;
+    return { rounds, nextBeforeSeq, hasMore };
+  }
+
+  async routingInbound(
+    accountId: string,
+    msgId: string,
+  ): Promise<{
+    seq: number;
+    text: string;
+    createdAt: number;
+    routedBotId: string | null;
+  } | null> {
+    const row = await this.store.historyByRef(accountId, 'in', msgId);
+    return row === null
+      ? null
+      : { seq: row.seq, text: row.text, createdAt: row.createdAt, routedBotId: row.routedBotId };
+  }
+
+  async routingLastBot(accountId: string): Promise<string | null> {
+    const account = await this.store.get(accountId);
+    if (account === null) return null;
+    const last = imConfig(account).lastRoutedBot;
+    return last === '' ? null : last;
+  }
+
+  /**
+   * 把入站消息投递给路由结果 Bot。成功后记 im_history.routed_bot_id 与
+   * config_json.last_routed_bot。
+   *
+   * 幂等与并发（审查 M3 / I1 / I2）：
+   * - 占位（routed_bot_id 条件写）与 im_alert 作业入队在同一 DB 事务：要么同时在
+   *   要么同时不在，不会留下「已路由但无作业」或「有作业但占位被释放」；
+   * - 已路由到同一 Bot 返回 `{delivered:true, routedBotId}`；已被其他 Bot 占用返回
+   *   `{delivered:false, reason:'already_routed', routedBotId}`（不报假成功）；
+   * - 入队之后的后置副作用（last_routed_bot / 提醒时间窗 / 自动补勾）失败不回滚、
+   *   不释放占位，重试走幂等短路。
+   */
+  async deliverRouted(
+    accountId: string,
+    botId: string,
+    msgId: string,
+  ): Promise<ChannelDeliverResult> {
+    const account = await this.store.get(accountId);
+    if (account === null) return { delivered: false, reason: 'unavailable' };
+    const inbound = await this.store.historyByRef(accountId, 'in', msgId);
+    if (inbound === null) return { delivered: false, reason: 'unavailable' };
+    if (inbound.routedBotId !== null) {
+      return inbound.routedBotId === botId
+        ? { delivered: true, routedBotId: inbound.routedBotId }
+        : { delivered: false, reason: 'already_routed', routedBotId: inbound.routedBotId };
+    }
+    const binding = (await this.store.bindings(accountId)).find((row) => row.botId === botId);
+    if (binding === undefined) return { delivered: false, reason: 'unavailable' };
+    const prepared = await this.#prepareFanOut(account, binding);
+    if (!prepared.ok) {
+      for (const notice of prepared.notices) this.#deps.notice(notice);
+      if (prepared.notices.length > 0) this.#deps.publishAccount(accountId);
+      return prepared.reason === undefined
+        ? { delivered: false }
+        : { delivered: false, reason: prepared.reason };
+    }
+    const job = this.#alertJob(account, binding, msgId, inbound.text, prepared.conversationId);
+    // 审查 I2：占位与作业入队同一事务（tx 上只做 DB 写，不 await 其它会走 root handle 的调用）。
+    const claimed = await this.#deps.db.transaction(
+      async (tx) => {
+        const won = await this.store.claimHistoryRouted(accountId, 'in', msgId, botId, tx);
+        if (!won) {
+          const row = await this.store.historyByRef(accountId, 'in', msgId, tx);
+          return { won: false as const, routedBotId: row?.routedBotId ?? null };
+        }
+        await this.#deps.jobs.enqueue(job, tx);
+        return { won: true as const };
+      },
+      { mode: 'immediate' },
+    );
+    if (!claimed.won) {
+      if (claimed.routedBotId === botId) return { delivered: true, routedBotId: botId };
+      return claimed.routedBotId === null
+        ? { delivered: false, reason: 'unavailable' }
+        : { delivered: false, reason: 'already_routed', routedBotId: claimed.routedBotId };
+    }
+    // 占位与作业已提交：此后任何后置副作用失败都不得释放占位 / 回滚作业（审查 I2）。
+    try {
+      await this.#patchConfig(accountId, { last_routed_bot: botId });
+    } catch (error) {
+      this.#deps.logger.warn(
+        { accountId, msgId, botId, error: error instanceof Error ? error.message : String(error) },
+        'deliverRouted: patch last_routed_bot failed (claim kept)',
+      );
+    }
+    const notices: AppNoticePayload[] = [];
+    try {
+      await this.#completeFanOut(
+        binding,
+        prepared.conversationId,
+        prepared.now,
+        prepared.recent,
+        notices,
+      );
+    } catch (error) {
+      this.#deps.logger.warn(
+        { accountId, msgId, botId, error: error instanceof Error ? error.message : String(error) },
+        'deliverRouted: post-enqueue side effects failed (claim kept)',
+      );
+    }
+    for (const notice of notices) this.#deps.notice(notice);
+    if (notices.length > 0) this.#deps.publishAccount(accountId);
+    return { delivered: true, routedBotId: botId };
   }
 
   async #apiBaseForPlugin(pluginId: string): Promise<string> {

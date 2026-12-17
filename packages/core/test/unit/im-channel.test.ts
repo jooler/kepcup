@@ -141,7 +141,7 @@ describe('ImStore', () => {
     expect(bindings[0]!.forwardUpdatedAt).toBe(5);
     expect(bindings[0]!.createdAt).toBe(1);
 
-    // 切到另一个 Bot：旧归属移除，新归属从默认态开始，旧 Bot 开关写入被守卫拒绝。
+    // D156 多绑定：新集合是完整绑定集合（diff）——移除不在集合里的 Bot，补新 Bot。
     expect(await store.replaceBots('ima_test', ['bot_b'], 7)).toBe(true);
     bindings = await store.bindings('ima_test');
     expect(bindings).toHaveLength(1);
@@ -154,14 +154,39 @@ describe('ImStore', () => {
     expect(await store.setForward('ima_test', 'bot_a', true, 8)).toBe(false);
     expect(await store.bindingsForBot('bot_a')).toEqual([]);
     expect((await store.bindingsForBot('bot_b')).map((row) => row.accountId)).toEqual(['ima_test']);
-    // 单次写入多个 Bot 违反独占不变量。
-    await expect(store.replaceBots('ima_test', ['bot_a', 'bot_b'], 9)).rejects.toThrow(/exclusive/);
 
-    // 解除归属；删 Bot 只清它的归属。
-    expect(await store.replaceBots('ima_test', [], 10)).toBe(true);
+    // 同时绑定两个 Bot：新加的 bot_a 从默认态开始，已有的 bot_b 原样保留。
+    expect(await store.replaceBots('ima_test', ['bot_a', 'bot_b'], 9)).toBe(true);
+    bindings = await store.bindings('ima_test');
+    expect(bindings).toHaveLength(2);
+    expect(bindings.find((row) => row.botId === 'bot_a')).toMatchObject({
+      forwardEnabled: false,
+      forwardUpdatedAt: null,
+      createdAt: 9,
+    });
+    expect(bindings.find((row) => row.botId === 'bot_b')).toMatchObject({
+      forwardEnabled: false,
+      createdAt: 7,
+    });
+
+    // 收敛回单个 Bot 时保留其同步开关与原始 created_at（diff 不重建保留行）。
+    await store.setForward('ima_test', 'bot_b', true, 10);
+    expect(await store.replaceBots('ima_test', ['bot_b'], 11)).toBe(true);
+    bindings = await store.bindings('ima_test');
+    expect(bindings).toHaveLength(1);
+    expect(bindings[0]).toMatchObject({
+      botId: 'bot_b',
+      forwardEnabled: true,
+      forwardUpdatedAt: 10,
+      createdAt: 7,
+    });
+    expect(await store.bindingsForBot('bot_a')).toEqual([]);
+
+    // 解除全部绑定；删 Bot 只清它的绑定。
+    expect(await store.replaceBots('ima_test', [], 12)).toBe(true);
     expect(await store.bindings('ima_test')).toEqual([]);
-    expect(await store.replaceBots('ima_test', [], 11)).toBe(false);
-    await store.replaceBots('ima_test', ['bot_b'], 12);
+    expect(await store.replaceBots('ima_test', [], 13)).toBe(false);
+    await store.replaceBots('ima_test', ['bot_b'], 14);
     expect(await store.deleteBindingsForBot('bot_b')).toBe(1);
     expect((await store.bindings('ima_test')).length).toBe(0);
     await store.delete('ima_test');
@@ -564,7 +589,7 @@ describe('ImService ingest', () => {
   });
 });
 
-describe('ImService 独占绑定', () => {
+describe('ImService 多 Bot 绑定（D156）', () => {
   async function addSecondAccount(
     rig: Awaited<ReturnType<typeof serviceRig>>,
     accountId: string,
@@ -613,7 +638,7 @@ describe('ImService 独占绑定', () => {
     expect(yView.forwardBotIds).toEqual(['bot_a']);
   });
 
-  it('重复指定同一 Bot 幂等（保留同步开关）；一次传入多个 Bot 报 INVALID_INPUT 且不改归属', async () => {
+  it('重复指定同一 Bot 幂等（保留同步开关）；可同时绑定多个 Bot，超过上限报 INVALID_INPUT', async () => {
     const rig = await serviceRig({ boundBot: 'bot_a' });
     await rig.store.setForward('ima_test', 'bot_a', true, 2);
     await rig.service.setBots('ima_test', ['bot_a']);
@@ -631,12 +656,22 @@ describe('ImService 独占绑定', () => {
       forwardUpdatedAt: 2,
     });
 
-    await expect(rig.service.setBots('ima_test', ['bot_a', 'bot_b'])).rejects.toMatchObject({
+    // 多绑定：bot_b 新加入（默认态），bot_a 保留同步开关。
+    await rig.service.setBots('ima_test', ['bot_a', 'bot_b']);
+    const bindings = await rig.store.bindings('ima_test');
+    expect(bindings.map((row) => row.botId).sort()).toEqual(['bot_a', 'bot_b']);
+    expect(bindings.find((row) => row.botId === 'bot_a')).toMatchObject({
+      forwardEnabled: true,
+      forwardUpdatedAt: 2,
+    });
+    expect(bindings.find((row) => row.botId === 'bot_b')).toMatchObject({ forwardEnabled: false });
+
+    // 超过绑定上限（32）拒绝且不改绑定集合。
+    const tooMany = Array.from({ length: 33 }, (_, index) => `bot_${index}`);
+    await expect(rig.service.setBots('ima_test', tooMany)).rejects.toMatchObject({
       code: 'INVALID_INPUT',
     });
-    expect(await rig.store.bindings('ima_test')).toEqual([
-      expect.objectContaining({ botId: 'bot_a', forwardEnabled: true }),
-    ]);
+    expect((await rig.store.bindings('ima_test')).length).toBe(2);
   });
 
   it('改绑后读取路径：旧 Bot 不再入站唤醒/出站转发 X，Y 仍正常；入站只唤醒新 Bot', async () => {
@@ -738,16 +773,22 @@ describe('ImService 独占绑定', () => {
     }
   });
 
-  it('RPC 契约：重复同一 Bot 去重后允许，两个不同 Bot 拒绝', () => {
+  it('RPC 契约：多 Bot 集合允许，超过 32 个拒绝', () => {
     expect(
       imAccountSetBotsInputSchema.safeParse({ id: 'ima_test', botIds: ['bot_a', 'bot_a'] }).success,
     ).toBe(true);
     expect(
       imAccountSetBotsInputSchema.safeParse({ id: 'ima_test', botIds: ['bot_a', 'bot_b'] }).success,
+    ).toBe(true);
+    expect(
+      imAccountSetBotsInputSchema.safeParse({
+        id: 'ima_test',
+        botIds: Array.from({ length: 33 }, (_, index) => `bot_${index}`),
+      }).success,
     ).toBe(false);
   });
 
-  it('并发改绑同一账号最终只保留一行（唯一归属）', async () => {
+  it('并发 setBots 同一账号最终落到其中一个集合（无半写）', async () => {
     const rig = await serviceRig({ boundBot: 'bot_a' });
     const results = await Promise.allSettled([
       rig.service.setBots('ima_test', ['bot_b']),

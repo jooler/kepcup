@@ -992,6 +992,11 @@ export const pluginImContributionSchema = z
         }
       }),
     setup: imSetupSchema,
+    /**
+     * D156 入站路由形态：'direct'（默认，旧清单行为）= 绑定集合逐个扇出；
+     * 'agent' = 绑定 ≥2 个 Bot 时由 core 预置的后台路由 Agent 决策转发给谁。
+     */
+    routing: z.enum(['direct', 'agent']).default('direct'),
     features: z.strictObject({
       inbound: z.boolean(),
       outbound: z.boolean(),

@@ -706,9 +706,13 @@ export class MemoryService {
   // --- bot memory writes -------------------------------------------------------
 
   /**
-   * remember tool + reflection writes. Validation runs first; a vector-ready
-   * embedder enables cosine dedupe; fact/preference entries also submit a
-   * profile proposal (the curation loop filters them).
+   * remember tool write. Validation runs first; a vector-ready embedder
+   * enables cosine dedupe; fact/preference entries also submit a profile
+   * proposal (the curation loop filters them). A due-dated commitment
+   * emits `memory.commitment_created` so the schedule service creates its
+   * one-shot task; an explicit commitment dedupes only against commitments
+   * and refreshes dueAt on a hit, so a prior reflection write cannot swallow
+   * the explicit remember's task or leave a stale due date.
    */
   async writeMemory(
     botId: string,
@@ -737,21 +741,37 @@ export class MemoryService {
     if (verdict.verdict === 'drop') {
       return { ok: false, item: null, deduped: false, reason: verdict.reason };
     }
-    const { item, fresh } = await this.#persistValidated(botId, conversation, {
-      kind: input.kind,
-      content: input.content,
-      subject: null,
-      source: 'explicit',
-      evidence: this.#evidenceFrom(input.triggerMessages, null),
-      origin: projectScopeOf(conversation) !== null ? 'project' : 'private',
-      originConversationId: conversationId,
-      sourcePrincipalId,
-      confidence: 1,
-      sensitivity: 'normal',
-      dueAt: input.dueAt !== undefined ? parseIsoOrThrow(input.dueAt) : null,
-      validUntil: input.validUntil !== undefined ? parseIsoOrThrow(input.validUntil) : null,
-    });
-    if (fresh && item !== null) this.#emitCommitmentCreated(botId, conversationId, item);
+    const { item } = await this.#persistValidated(
+      botId,
+      conversation,
+      {
+        kind: input.kind,
+        content: input.content,
+        subject: null,
+        source: 'explicit',
+        evidence: this.#evidenceFrom(input.triggerMessages, null),
+        origin: projectScopeOf(conversation) !== null ? 'project' : 'private',
+        originConversationId: conversationId,
+        sourcePrincipalId,
+        confidence: 1,
+        sensitivity: 'normal',
+        dueAt: input.dueAt !== undefined ? parseIsoOrThrow(input.dueAt) : null,
+        validUntil: input.validUntil !== undefined ? parseIsoOrThrow(input.validUntil) : null,
+      },
+      input.kind === 'commitment'
+        ? {
+            dedupeKind: 'commitment',
+            ...(input.dueAt !== undefined ? { refreshDueAt: true } : {}),
+          }
+        : undefined,
+    );
+    // Emit even on a dedupe hit, but only for an explicit due-dated commitment
+    // call: reflection may have stored the same commitment without a schedule
+    // (or without dueAt, refreshed above), and the subscriber skips only when
+    // an active schedule already exists.
+    if (input.kind === 'commitment' && input.dueAt !== undefined && item !== null) {
+      this.#emitCommitmentCreated(botId, conversationId, item);
+    }
     // 关于用户本人的事实同时生成画像提案（任务书工具表）。敏感类别即使用户
     // 明确要求记住，提案也会被降级为该 Bot 私有记忆（design/04：默认不进共
     // 享层；BR-P07-011 的词面初筛 + checkProfileCandidate 的既有强制）。
@@ -777,6 +797,9 @@ export class MemoryService {
   /**
    * Reflection writes (source/confidence/sensitivity from the model, still
    * code-validated). Private-only profile candidates land here as bot memory.
+   * Reflection only records long-term memory: unlike an explicit `remember`
+   * (writeMemory), it never emits `memory.commitment_created`, so an
+   * extracted commitment with dueAt never auto-creates a schedule.
    */
   async writeReflectionMemory(
     botId: string,
@@ -826,7 +849,7 @@ export class MemoryService {
       const message = await this.#deps.messages.getById(id);
       if (message !== null) messages.push(message);
     }
-    const { item, fresh } = await this.#persistValidated(botId, conversation, {
+    const { item } = await this.#persistValidated(botId, conversation, {
       kind: candidate.kind,
       content: candidate.content,
       subject: candidate.subject ?? null,
@@ -840,7 +863,9 @@ export class MemoryService {
       dueAt: candidate.dueAtMs ?? null,
       validUntil: candidate.validUntilMs ?? null,
     });
-    if (fresh && item !== null) this.#emitCommitmentCreated(botId, conversationId, item);
+    // No `memory.commitment_created` here: reflection-extracted commitments
+    // stay in memory only; only explicit `remember` (writeMemory) links a
+    // schedule (docs/design/04-memory.md).
     return { ok: true, item, reason: '' };
   }
 
@@ -853,6 +878,12 @@ export class MemoryService {
     botId: string,
     conversation: Conversation | null,
     item: NewMemoryItem,
+    options?: {
+      /** Restrict similarity dedupe to active entries of this kind. */
+      dedupeKind?: MemoryKind;
+      /** Refresh a matched commitment's dueAt from this explicit write. */
+      refreshDueAt?: boolean;
+    },
   ): Promise<{ item: MemoryItem | null; fresh: boolean }> {
     await this.ensureEmbeddingConfigured(conversation?.id ?? null);
     const embedder = await this.currentEmbedder();
@@ -874,8 +905,21 @@ export class MemoryService {
     const store = await this.storeFor(botId);
     // C12: dedupe stays inside the source principal's group (NULL groups with
     // NULL) so two principals' equivalent entries both survive.
-    const similar = await store.findSimilar(item.content, embedding, item.sourcePrincipalId);
+    const similar = await store.findSimilar(
+      item.content,
+      embedding,
+      item.sourcePrincipalId,
+      options?.dedupeKind,
+    );
     if (similar !== null) {
+      // Explicit remember with dueAt is authoritative for the deadline: a
+      // dedupe hit must carry the new dueAt (reflection may have stored the
+      // commitment with none), otherwise the schedule would be skipped or
+      // carry a stale time.
+      const dueAt = item.dueAt ?? null;
+      if (options?.refreshDueAt === true && similar.dueAt !== dueAt) {
+        return { item: await store.updateDueAt(similar.id, dueAt), fresh: false };
+      }
       await store.touch(similar.id);
       return { item: await store.getItem(similar.id), fresh: false };
     }

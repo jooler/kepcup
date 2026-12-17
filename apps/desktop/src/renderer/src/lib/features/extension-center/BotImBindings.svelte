@@ -8,10 +8,11 @@
 
   /**
    * Bot 档案里的 IM 账号勾选与「同步消息到此微信」开关（D111，54 号文档 §7）。
-   * 勾选 = 独占绑定（一个微信账号最多归属一个 Bot，绑定即入站；在另一个 Bot
-   * 上勾选同一账号会自动解除原归属）；行内开关 = 出站转发（Bot 回复自动同步到
-   * 微信，Bot 无感）。开关关闭时收到微信消息会自动补勾 + 一次性提示；永不自动
-   * 取消——回电脑后由用户手动关闭。
+   * 勾选 = 把本 Bot 加入该微信账号的绑定集合（D156 多绑定：同一个微信账号可
+   * 同时绑定多个 Bot，绑定即入站；多绑定时由后台路由判断每条消息交给谁），
+   * 取消勾选只移除本 Bot 的绑定；行内开关 = 出站转发（本 Bot 的回复自动同步到
+   * 微信，带 [[bot::名称]]: 前缀）。开关关闭时收到微信消息会自动补勾 + 一次性
+   * 提示；永不自动取消——回电脑后由用户手动关闭。
    *
    * `pluginId`：嵌在某个 IM 插件的卡里时只勾选该插件的账号（数据归属圈定，
    * 多个 IM 插件并存时不串台）；缺省 = 全部账号。
@@ -49,9 +50,10 @@
 
   async function toggle(account: ImAccount, on: boolean): Promise<void> {
     if (botId === undefined) return;
-    // 独占绑定：勾选即把账号归属到当前 Bot（服务端同事务移除旧 Bot 的归属），
-    // 取消勾选即解除本 Bot 的归属。
-    const next = on ? [botId] : [];
+    // 多绑定（D156）：提交完整的绑定集合；勾选 = 加入本 Bot，取消 = 只移除本 Bot。
+    const next = on
+      ? [...new Set([...account.botIds, botId])]
+      : account.botIds.filter((id) => id !== botId);
     try {
       await core.call('im.accounts.setBots', { id: account.id, botIds: next });
       await reload();
@@ -92,11 +94,6 @@
             />
             <span class="truncate">{account.label}</span>
           </label>
-          {#if account.botIds.length > 0 && !account.botIds.includes(botId)}
-            <span class="ml-auto shrink-0 text-xs text-muted-foreground">
-              {t('im.boundElsewhere')}
-            </span>
-          {/if}
           {#if account.botIds.includes(botId)}
             <label
               class="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"

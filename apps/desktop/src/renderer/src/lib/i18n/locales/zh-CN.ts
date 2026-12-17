@@ -1738,6 +1738,7 @@ export const zhCN = {
   'usage.loop.voice_input': '语音输入',
   'usage.loop.voice_reply': '语音播报',
   'usage.loop.micro_app': '微应用',
+  'usage.loop.message_routing': '消息路由',
 
   'settings.embeddingSection': '向量来源',
   'settings.embeddingNote':
@@ -2759,8 +2760,7 @@ export const zhCN = {
   'settings.taskEngineAdvancedHint':
     '任务详情的展示方式，以及长任务的空转保护、无活动超时、最长运行与 token 软预算',
   'settings.conversationEngineAdvanced': '对话引擎高级设置',
-  'settings.conversationEngineAdvancedHint':
-    '长对话自动压缩、轮数与上下文阈值、保留轮数，以及紧急回落旧窗口',
+  'settings.conversationEngineAdvancedHint': '长对话自动压缩、轮数与上下文阈值、保留轮数',
   'settings.chatDisplaySettings': '对话信息展示设置',
   'settings.chatDisplaySettingsHint':
     '控制对话列表里出现哪些内容：通知与过程卡片勾选后常驻，未勾选的未读条目仍会出现',
@@ -2814,6 +2814,7 @@ export const zhCN = {
   'settings.workbenchEnabledHint':
     '在侧栏显示工作台入口，用来统筹事项与备忘。关闭后入口与分隔线一并隐藏。',
   'settings.workbenchEnabledPersistFailed': '工作台开关未能保存，请重启应用后再试',
+  'settings.showButlerPersistFailed': '管家显示开关未能保存，请重启应用后再试',
   'workbench.nudge.title': '定时任务在增多',
   'workbench.nudge.body':
     '数字员工的定时任务已经超过 3 个。打开工作台可以集中查看与安排，更高效。要启用工作台吗？',
@@ -3911,7 +3912,7 @@ export const zhCN = {
   'im.lastOutbound': '最近转发',
   'im.bots': '绑定的员工',
   'im.botsHint':
-    '绑定与「同步消息到此微信」开关在员工详情 → 插件里设置；每个微信账号只能绑定一个数字员工，绑定即入站，勾选开关才转发回复。',
+    '绑定与「同步消息到此微信」开关在员工详情 → 插件里设置；同一个微信账号可以同时绑定多个数字员工，绑定即入站（多绑定时由后台路由判断交给谁），勾选开关才转发回复（回复带 [[bot::员工名]]: 前缀）。',
   'im.bindingOn': '已绑定',
   'im.bindingForward': '已绑定（同步开）',
   'im.bindingOff': '未绑定',
@@ -3919,14 +3920,13 @@ export const zhCN = {
   'im.delete': '删除账号',
   'im.botSection': 'IM 账号（微信）',
   'im.botSectionHint':
-    '每个微信账号只能绑定一个数字员工：勾选后可以在微信上给这个数字员工发消息，在另一个数字员工上勾选同一账号会自动解除原绑定；行内开关控制数字员工回复是否自动同步到微信。',
+    '勾选后可以在微信上给这个数字员工发消息；同一个微信账号可以同时绑定多个数字员工（多绑定时由后台路由判断每条消息交给谁），取消勾选只解除本员工的绑定；行内开关控制该员工回复是否自动同步到微信（回复会带 [[bot::员工名]]: 前缀）。',
   'im.botSectionAfterCreate': '创建员工后可以绑定 IM 账号。',
   'im.botSectionEmpty': '还没有 IM 账号——在扩展中心的插件卡上扫码添加。',
   'im.pluginDisabled': '插件已停用：启用后才能添加 IM 账号，已有账号仍可管理。',
   'im.botSectionBound': '已绑定 {count} 个账号；绑定即入站（微信永远能发消息给数字员工）。',
   'im.forwardToggle': '同步消息到此微信',
   'im.forwardHint': '开启后数字员工的回复自动同步到该微信；关闭后在微信发消息会自动重新开启',
-  'im.boundElsewhere': '已绑定到其他员工（勾选将转移）',
   'im.card.from': '来自{channel}',
   'im.card.fromIm': '来自 IM',
   'mail.card.collapse': '收起',
@@ -4400,6 +4400,12 @@ export const zhCN = {
   'settingsItem.general.workbench.title': '工作台',
   'settingsItem.general.workbench.summary': '在侧栏显示工作台入口，统筹事项与备忘',
   'settingsItem.general.workbench.field.enabled': '显示工作台',
+  'settingsItem.general.show-butler.title': '显示“管家”',
+  'settingsItem.general.show-butler.summary':
+    '在左侧边栏显示管家会话入口；仅当存在非管家员工时可设置',
+  'settingsItem.general.show-butler.field.enabled': '显示“管家”',
+  'settingsItem.general.show-butler.field.enabled.hint':
+    '在左侧边栏显示管家会话入口。关闭后只隐藏左栏条目，不影响管家对话、工作台与审批。',
   'settingsItem.general.conversation-compaction.title': '对话上下文压缩',
   'settingsItem.general.conversation-compaction.summary':
     '长对话把较早内容自动汇总成一条滚动摘要，控制上下文长度并改善缓存命中',
@@ -4415,9 +4421,6 @@ export const zhCN = {
   'settingsItem.general.conversation-compaction.field.keepRecentRounds': '保留最近轮数',
   'settingsItem.general.conversation-compaction.field.keepRecentRounds.hint':
     '压缩终点至少留出的闭环轮数（保守度），默认 0 = 尽量压缩；只影响压缩终点，不影响对话装配。',
-  'settingsItem.general.conversation-compaction.field.legacyWindow': '紧急回落旧窗口',
-  'settingsItem.general.conversation-compaction.field.legacyWindow.hint':
-    '仅作紧急回滚：开启后对话装配回到旧的 30 条消息 / 4000 token 窗口。与「自动压缩」互不影响，压缩正常时保持关闭。',
   'settingsItem.general.task-loop.title': '任务 Loop',
   'settingsItem.general.task-loop.summary': '长任务的空转保护、无活动超时、最长运行与软预算',
   'settingsItem.general.task-loop.field.idleGuardEnabled': '启用空转检测',

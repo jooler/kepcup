@@ -545,4 +545,29 @@ describe('run_steps 分页与类型过滤', () => {
       expect(textSteps.map((step) => step.type)).toEqual(['assistant', 'progress', 'assistant']);
     });
   });
+
+  it('stepsFor includeRequest:false 跳过 request；超限 request 读取时以占位替代', () => {
+    withRuns(async (runs) => {
+      const task = await createTask(runs);
+      await runs.appendStep({
+        runId: task.id,
+        type: 'request',
+        payload: { messages: [{ role: 'user', content: '正常请求' }] },
+      });
+      await runs.appendStep({ runId: task.id, type: 'assistant', payload: { text: '回复' } });
+      await runs.appendStep({
+        runId: task.id,
+        type: 'request',
+        payload: { blob: 'x'.repeat(2_000_001) },
+      });
+      const all = await runs.stepsFor(task.id);
+      expect(all.map((step) => step.type)).toEqual(['request', 'assistant', 'request']);
+      expect(all[0]!.payload).toEqual({ messages: [{ role: 'user', content: '正常请求' }] });
+      expect(all[2]!.payload).toMatchObject({ omitted: true });
+
+      const withoutRequest = await runs.stepsFor(task.id, { includeRequest: false });
+      expect(withoutRequest.map((step) => step.type)).toEqual(['assistant']);
+      expect(withoutRequest[0]!.payload).toEqual({ text: '回复' });
+    });
+  });
 });

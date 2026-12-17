@@ -1271,6 +1271,19 @@ describe('validation and widening fixes (D89 review)', () => {
     expect(rig.settings().workbenchTodoCustomOrder).toBe(false);
   });
 
+  it('general.show-butler write toggles freely through the generic scalar adapter', async () => {
+    const rig = harness({ showButler: true });
+    const entry = item('general.show-butler');
+    const adapter = rig.adapters(entry);
+    expect((await adapter.read(entry, rig.target, {})).values).toEqual({ enabled: true });
+    await adapter.write!(entry, { next: { enabled: false }, secrets: {} }, rig.target);
+    expect(rig.settings().showButler).toBe(false);
+    await adapter.write!(entry, { next: { enabled: true }, secrets: {} }, rig.target);
+    expect(rig.settings().showButler).toBe(true);
+    // 同级开关不受影响。
+    expect(rig.settings().workbenchEnabled).toBe(false);
+  });
+
   it('general.task-view-mode writes taskViewMode through the generic scalar adapter', async () => {
     const rig = harness({ taskViewMode: 'default' });
     const entry = item('general.task-view-mode');
@@ -1284,7 +1297,7 @@ describe('validation and widening fixes (D89 review)', () => {
     expect(rig.settings().workbenchEnabled).toBe(false);
   });
 
-  it('general.conversation-compaction writes its five top-level scalars independently (D151 P4)', async () => {
+  it('general.conversation-compaction writes its four top-level scalars independently (D151 P4)', async () => {
     const rig = harness();
     const entry = item('general.conversation-compaction');
     const adapter = rig.adapters(entry);
@@ -1293,7 +1306,6 @@ describe('validation and widening fixes (D89 review)', () => {
       maxRounds: 50,
       contextRatio: 0.5,
       keepRecentRounds: 0,
-      legacyWindow: false,
     });
     await adapter.write!(
       entry,
@@ -1303,7 +1315,6 @@ describe('validation and widening fixes (D89 review)', () => {
           maxRounds: 20,
           contextRatio: 0.7,
           keepRecentRounds: 2,
-          legacyWindow: true,
         },
         secrets: {},
       },
@@ -1314,12 +1325,7 @@ describe('validation and widening fixes (D89 review)', () => {
       conversationCompactionMaxRounds: 20,
       conversationCompactionContextRatio: 0.7,
       conversationCompactionKeepRecentRounds: 2,
-      conversationCompactionLegacyWindow: true,
     });
-    // 紧急回落开关与「自动压缩」分离：只改 legacyWindow 不动 enabled。
-    await adapter.write!(entry, { next: { legacyWindow: false }, secrets: {} }, rig.target);
-    expect(rig.settings().conversationCompactionLegacyWindow).toBe(false);
-    expect(rig.settings().conversationCompactionEnabled).toBe(false);
     // 越界值由通用适配器拒绝（不静默夹取）。
     expect(await adapter.normalize!(entry, { contextRatio: 0.95 }, rig.target)).toMatchObject({
       ok: false,

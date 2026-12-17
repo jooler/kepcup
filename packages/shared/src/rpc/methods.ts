@@ -776,6 +776,8 @@ export const settingsUpdateInputSchema = z.object({
   launchAtLogin: z.boolean().optional(),
   /** 侧栏工作台入口开关（D90）。 */
   workbenchEnabled: z.boolean().optional(),
+  /** 侧栏「显示管家」开关（默认开启；旧配置无该字段按 true 处理）。 */
+  showButler: z.boolean().optional(),
   /** 工作台引导已永久关闭。 */
   workbenchNudgeDismissed: z.boolean().optional(),
   /** 事项按自定义顺序（手动拖拽）排序；false = 按开始时间排序（D90 §5.2）。 */
@@ -796,7 +798,6 @@ export const settingsUpdateInputSchema = z.object({
   /** 与 settingsSchema 同范围；输入不带默认值（optional patch）。 */
   conversationCompactionContextRatio: z.number().min(0.3).max(0.9).optional(),
   conversationCompactionKeepRecentRounds: z.number().int().min(0).max(100).optional(),
-  conversationCompactionLegacyWindow: z.boolean().optional(),
   /** 任务详情页「执行过程」视图模式（设置 → 通用 → 任务视图模式）。 */
   taskViewMode: taskViewModeSchema.optional(),
   /** InkCop 同机协作（v0.3）：部分 patch；systemBotId 仅兼容旧配置。 */
@@ -1890,6 +1891,13 @@ export const runsDismissFailureOutputSchema = z.object({ run: runSchema.nullable
  * 中断任务有外部副作用台账行时不带它会得到 REVIEW_REQUIRED；其他调用方不传。
  */
 export const runsRetryInputSchema = runIdInputSchema.extend({ reviewed: z.boolean().optional() });
+export const runsStepsInputSchema = runIdInputSchema.extend({
+  /**
+   * false = 只返回时间线需要的非 request 步骤。request 步骤是模型完整请求载荷，
+   * 体积大且 UI 时间线不渲染；历史脏数据里的巨型请求不应被搬进渲染层。
+   */
+  includeRequest: z.boolean().optional(),
+});
 export const runsStepsOutputSchema = z.object({ steps: z.array(runStepSchema) });
 export const runsListInputSchema = z.object({
   conversationId: z.string().min(1),
@@ -3594,7 +3602,7 @@ export const rpcMethodSchemas = {
   'runs.retry': { input: runsRetryInputSchema, output: runsRetryOutputSchema },
   'runs.setupDismissed': { input: runIdInputSchema, output: runsSetupDismissedOutputSchema },
   'runs.dismissFailure': { input: runIdInputSchema, output: runsDismissFailureOutputSchema },
-  'runs.steps': { input: runIdInputSchema, output: runsStepsOutputSchema },
+  'runs.steps': { input: runsStepsInputSchema, output: runsStepsOutputSchema },
   'runs.list': { input: runsListInputSchema, output: runsListOutputSchema },
 
   'sandbox.status': { input: sandboxStatusInputSchema, output: sandboxStatusOutputSchema },

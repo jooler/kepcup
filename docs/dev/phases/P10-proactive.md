@@ -20,7 +20,7 @@ P07。
 包含：
 
 - schedules 表；工具 `schedule`、`list_schedules`、`cancel_schedule`。
-- 承诺联动：带 `due_at` 的承诺（`remember` 或反思产生）自动创建一次性定时任务（提前量默认 0，即到期时触发），承诺作废时定时任务取消。
+- 承诺联动：显式 `remember` 写入的带 `due_at` 承诺自动创建一次性定时任务（提前量默认 0，即到期时触发），承诺作废时定时任务取消；后台反思提取的承诺只入长期记忆，不发事件、不建任务。
 - 定时服务：计算 `next_fire_at`，到期时登记 `schedule_fire` 任务，投递到 Mailbox（`trigger_reason = 'scheduled'`，优先级 1）。
 - 错过的任务：应用启动与电源恢复（主进程经端口 B 转发 `powerMonitor` 的 `resume` 事件）时扫描已过期未触发的任务，补触发并带 `late_by`。周期任务错过多次只补触发一次。
 - 护栏：Profile `behavior.proactive = false` 时不触发（任务保留，界面提示）；免打扰时段内的触发推迟到时段结束；每日主动消息上限（`max_proactive_per_day`，默认 `MAX_PROACTIVE_PER_DAY`），超出后当天剩余的触发推迟到次日并在界面提示。
@@ -46,7 +46,7 @@ P07。
 3. **触发**（`schedule/fire.ts`）：检查护栏 → 通过则投递 Mailbox（该 Bot 在该对话中正在执行时注入，否则新建执行）→ 更新 `last_fired_at`；一次性任务标记为 `done`；承诺对应的任务触发后，在触发段中附上承诺内容。
 4. **错过补触发**：`late_by = now - 应触发时间`，超过 1 分钟才标注；触发段中 `late_by` 以人类可读格式呈现（例如“2 小时 15 分钟”）。
 5. **护栏**（`schedule/guard.ts`）：免打扰时段按用户本地时区判断；每日计数按本地日期；计数只统计因定时触发而**实际发出消息**的执行（Bot 被触发后选择 `skip_reply` 不计数）。
-6. **承诺联动**（`memory/` 与 `schedule/` 之间通过事件总线）：承诺创建 → 创建任务并写 `commitment_id`；承诺被置为 `void` / `retracted` → 取消任务。
+6. **承诺联动**（`memory/` 与 `schedule/` 之间通过事件总线）：只有显式 `remember` 写入的承诺会发 `memory.commitment_created` → 创建任务并写 `commitment_id`（反思提取的承诺不发事件、只入记忆）；承诺被置为 `void` / `retracted` → 取消任务。
 7. **界面**：定时任务列表与取消；被护栏推迟时，任务项显示“已推迟：免打扰时段 / 今日主动消息已达上限 / 该 Bot 已关闭主动消息”。
 
 ## 接口与数据
@@ -62,6 +62,7 @@ P07。
 - 集成（`infra/clock` 使用可控时钟）：
   - Bot 调用 `schedule` 一分钟后 → 时钟前进 → 执行被触发，触发段为 `scheduled`。
   - 承诺带截止时间 → 自动创建任务 → 到期触发，触发段包含承诺内容；删除对话 → 承诺作废、任务取消。
+  - 反思提取带截止时间的承诺 → 只写入记忆，不创建定时任务。
   - 模拟休眠 3 小时后 `power.resume` → 补触发，`late_by` 约 3 小时；周期任务错过 3 次只补 1 次。
   - 免打扰时段内的触发推迟到时段结束；达到每日上限后推迟到次日；`skip_reply` 不计数。
   - Profile 关闭主动消息后不触发。

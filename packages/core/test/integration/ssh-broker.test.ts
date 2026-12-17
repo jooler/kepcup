@@ -156,6 +156,20 @@ async function waitFor(predicate: () => boolean, timeoutMs = 3_000): Promise<voi
   }
 }
 
+/** ssh2 1.17.0 偶发生成 parseKey 拒绝的 ed25519 私钥（公钥开头 0x00 被剥掉）。 */
+function usableEncryptedEd25519(passphrase: string): { private: string; public: string } {
+  for (let attempt = 0; attempt < 32; attempt += 1) {
+    const pair = ssh2.utils.generateKeyPairSync('ed25519', {
+      passphrase,
+      cipher: 'aes256-gcm@openssh.com',
+      rounds: 16,
+    });
+    const parsed = ssh2.utils.parseKey(pair.private, passphrase);
+    if (!(parsed instanceof Error) && !Array.isArray(parsed)) return pair;
+  }
+  throw new Error('ssh2 连续生成了无法解析的加密 ed25519 私钥');
+}
+
 describe('ssh broker: settings-page host key trust', () => {
   it('unknown key: probe shows the fingerprint, sends no credentials, trusts only after user pin', async () => {
     const { core } = await setup();
@@ -715,11 +729,7 @@ describe('ssh broker: secret invariants', () => {
     });
     await trustPresentedKey(core, passwordHost.hostId);
 
-    const encrypted = ssh2.utils.generateKeyPairSync('ed25519', {
-      passphrase: 'key-passphrase-value',
-      cipher: 'aes256-gcm@openssh.com',
-      rounds: 16,
-    });
+    const encrypted = usableEncryptedEd25519('key-passphrase-value');
     const keyServer = await newServer({ acceptPublicKey: true });
     const keyHost = await createHost(core, keyServer, {
       authMethod: 'private_key',

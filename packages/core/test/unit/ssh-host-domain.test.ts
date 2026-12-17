@@ -30,6 +30,32 @@ const BASE: SshHostInput = {
   notes: '',
 };
 
+/**
+ * ssh2 1.17.0 会剥掉 ed25519 公钥开头的 0x00，约 1/256 产出 parseKey 拒绝的私钥。
+ * 这里丢掉这种生成结果，避免校验用例偶发失败。
+ */
+function usableEd25519(): string {
+  for (let attempt = 0; attempt < 32; attempt += 1) {
+    const key = ssh2.utils.generateKeyPairSync('ed25519').private;
+    const parsed = ssh2.utils.parseKey(key);
+    if (!(parsed instanceof Error) && !Array.isArray(parsed)) return key;
+  }
+  throw new Error('ssh2 连续生成了无法解析的 ed25519 私钥');
+}
+
+function usableEncryptedEd25519(passphrase: string): string {
+  for (let attempt = 0; attempt < 32; attempt += 1) {
+    const key = ssh2.utils.generateKeyPairSync('ed25519', {
+      passphrase,
+      cipher: 'aes256-gcm@openssh.com',
+      rounds: 16,
+    }).private;
+    const parsed = ssh2.utils.parseKey(key, passphrase);
+    if (!(parsed instanceof Error) && !Array.isArray(parsed)) return key;
+  }
+  throw new Error('ssh2 连续生成了无法解析的加密 ed25519 私钥');
+}
+
 describe('ssh-host domain: normalization', () => {
   it('trims text fields, defaults port 22 and empty optionals', () => {
     const input = normalizeSshHostInput(
@@ -162,12 +188,8 @@ describe('ssh-host domain: conditional credentials', () => {
   });
 
   it('validates private key format and passphrase (SSH_KEY_INVALID, no key material in error)', async () => {
-    const unencrypted = ssh2.utils.generateKeyPairSync('ed25519').private;
-    const encrypted = ssh2.utils.generateKeyPairSync('ed25519', {
-      passphrase: 'right-passphrase',
-      cipher: 'aes256-gcm@openssh.com',
-      rounds: 16,
-    }).private;
+    const unencrypted = usableEd25519();
+    const encrypted = usableEncryptedEd25519('right-passphrase');
     expect(() => assertSshHostPrivateKeyUsable(unencrypted, null)).not.toThrow();
     expect(() => assertSshHostPrivateKeyUsable(encrypted, 'right-passphrase')).not.toThrow();
     for (const [key, passphrase] of [

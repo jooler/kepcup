@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { t, type MessageKey } from '$lib/i18n';
+  import { t, settingFieldHint, settingFieldText, type MessageKey } from '$lib/i18n';
+  import { getSettingItem } from '@kepcup/shared';
   import { toast } from 'svelte-sonner';
   import { settingsStore } from '$lib/stores/settings.svelte';
+  import { contacts } from '$lib/stores/contacts.svelte';
   import { shell } from '$lib/stores/shell.svelte';
   import { updateStore } from '$lib/stores/update.svelte';
   import { core } from '$lib/rpc/client.svelte';
@@ -22,6 +24,7 @@
     type ChatDisplayLockedKey,
     type ChatDisplayToggleKey,
   } from '../chats/chat-display';
+  import { hasNonButlerBot, showButlerSetting } from '../sidebar/butler';
   import { chatDisplay } from '../chats/chat-display.svelte';
 
   /**
@@ -38,7 +41,7 @@
    * - 「任务引擎高级设置」（原任务 Loop 区块，D93：经 `SettingsCatalogFields`
    *   渲染 `general.task-loop`；任务详情展示方式 `general.task-view-mode` 也在这里）；
    * - 「对话引擎高级设置」（`general.conversation-compaction`：自动压缩、阈值、
-   *   保留轮数，以及紧急回落旧窗口）；
+   *   保留轮数）；
    * - 「对话信息展示设置」（对话列表内容可控显示：锁定类始终显示，通知 /
    *   过程类勾选后常驻、未勾选时未读条目仍会出现（30 天窗口内），读过并
    *   切换会话后收起；勾选状态存渲染层 localStorage，通知已读游标存
@@ -81,6 +84,15 @@
       ? workbenchOverride
       : settingsStore.settings?.workbenchEnabled === true,
   );
+  /** 「显示管家」行：仅当存在非管家 Bot 时显示（只有管家一个 Bot 时隐藏）。 */
+  const showButlerRow = $derived(hasNonButlerBot(contacts.bots));
+  let showButlerOverride = $state<boolean | null>(null);
+  const showButler = $derived(
+    showButlerOverride !== null ? showButlerOverride : showButlerSetting(settingsStore.settings),
+  );
+  /** 行标签与提示以设置目录条目为单一来源（与设置卡 / 工具读同一份定义）。 */
+  const showButlerEntry = getSettingItem('general.show-butler');
+  const showButlerField = showButlerEntry?.fields[0];
 
   $effect(() => {
     const settings = settingsStore.settings;
@@ -89,6 +101,9 @@
       // store 已跟上乐观值 → 放下 override，侧栏与其它订阅直接读 store。
       if (workbenchOverride !== null && settings.workbenchEnabled === workbenchOverride) {
         workbenchOverride = null;
+      }
+      if (showButlerOverride !== null && showButlerSetting(settings) === showButlerOverride) {
+        showButlerOverride = null;
       }
     }
   });
@@ -133,6 +148,27 @@
       workbenchOverride = null;
       toast.error(
         t('settings.workbenchEnabledPersistFailed') +
+          (error instanceof Error && error.message ? `（${error.message}）` : ''),
+      );
+    }
+  }
+
+  /**
+   * 「显示管家」开关：保存到全局设置后，侧栏据此隐藏 / 显示管家会话条目。
+   * 与工作台开关同流程：写入后核对回读，core 未落库就提示并回滚乐观态。
+   */
+  async function toggleShowButler(checked: boolean): Promise<void> {
+    showButlerOverride = checked;
+    try {
+      const next = await settingsStore.update({ showButler: checked });
+      if (next.showButler !== checked) {
+        showButlerOverride = null;
+        toast.error(t('settings.showButlerPersistFailed'));
+      }
+    } catch (error) {
+      showButlerOverride = null;
+      toast.error(
+        t('settings.showButlerPersistFailed') +
           (error instanceof Error && error.message ? `（${error.message}）` : ''),
       );
     }
@@ -232,6 +268,29 @@
     </label>
     <!-- Bot 文件夹信任模式（D154 补充 2）：全局安全开关，默认开启；卡片标题 /
          摘要由设置目录条目渲染（摘要写明默认开启、关闭后恢复严格权限）。 -->
+    {#if showButlerRow && showButlerEntry && showButlerField}
+      <!-- 显示“管家”：仅当存在非管家 Bot 时显示；关闭只隐藏侧栏管家条目，
+           不影响已打开的管家对话 / 工作台 / 审批。 -->
+      <label class="flex items-start gap-3" data-settings-anchor="general-show-butler">
+        <Checkbox
+          checked={showButler}
+          onCheckedChange={(checked) => void toggleShowButler(checked === true)}
+          data-testid="settings-show-butler"
+        />
+        <span class="grid gap-0.5">
+          <Label class="font-medium">
+            {settingFieldText(showButlerEntry.id, showButlerField.name, showButlerField.label)}
+          </Label>
+          <span class="text-xs text-muted-foreground">
+            {settingFieldHint(
+              showButlerEntry.id,
+              showButlerField.name,
+              showButlerField.hint ?? '',
+            )}
+          </span>
+        </span>
+      </label>
+    {/if}
     <div data-settings-anchor="general-bot-home-trust">
       <SettingsCatalogFields itemIds={['general.bot-home-trust']} />
     </div>
@@ -428,7 +487,7 @@
     </div>
     <SettingsCatalogFields itemIds={['general.task-loop']} />
   {:else if view === 'conversation-engine'}
-    <!-- 对话引擎高级设置：自动压缩、阈值、保留轮数、紧急回落旧窗口
+    <!-- 对话引擎高级设置：自动压缩、阈值、保留轮数
          （目录条目 general.conversation-compaction）。 -->
     <div class="flex items-center gap-1">
       <button

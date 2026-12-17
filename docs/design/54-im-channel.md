@@ -2,7 +2,7 @@
 
 > **状态：已实现（P1 + P2，2026-11-03）**，分支 `feat/im-wechat`。首个插件：个人微信（iLink Bot API），插件源与实现文档见 [plugins/im-wechat/README.md](../../plugins/im-wechat/README.md)。
 >
-> 决策：**D107**（`im` 能力类型）、**D108**（首发个人微信）、**D109**（入站管线）、**D110**（出站自动转发，Bot 无感）、**D111**（同步开关与自动补勾）。
+> 决策：**D107**（`im` 能力类型）、**D108**（首发个人微信）、**D109**（入站管线）、**D110**（出站自动转发，Bot 无感）、**D111**（同步开关与自动补勾）、**D156**（多 Bot 绑定 + 出站前缀 + 预置后台路由 Agent，2026-12-17）。
 >
 > 相关：D84（邮件通道——实例型通道的机制范本）、D104/D105（插件系统，[51](51-plugin-system.md) §15 能力类型注册表与 §15.7「短信 / 电话 / 传感器」路标）、D73（污点 / 外发台账 / 审批）、D75（对话轮 mailbox）、D80（定时与主动消息护栏）、D91（能力目录与挂载）、D96（远程端点——哑中转与保活参考）、D102（Headless：通道必须无窗口可用）。
 
@@ -12,13 +12,22 @@
 - **D108 首发个人微信（iLink Bot API）**：首个 `im` 插件走微信 2026 年开放的 iLink Bot 通道（扫码登录 → `bot_token` → 长轮询收 / HTTPS 发，API base `https://ilinkai.weixin.qq.com`）。企业微信（自建应用 + 微信插件接收）作为**独立的后续 `im` 插件**（transport `wecom-app`，secret 表单建号），不混入首个插件。
 - **D109 入站管线**：用户可以在微信上给 Bot 发指令。每账号一条长轮询会话（宿主确定性，禁止 Bot 自行轮询，同 D84 收信立场）→ ingest 去重 → 按 `im_account_bots` 绑定扇出 → 持久作业 `im_alert` → 私聊贴卡 + 唤醒对话轮。`triggerReasonSchema` 增加 `'im'`；入站内容整块 `<untrusted>`；账号绑定了 0 个 Bot 时消息丢弃并 `app.notice` 提示。
 - **D110 出站 = 宿主自动转发，Bot 无感**：**不设** `im_send` 工具（Bot 工具面零新增）。Bot 最终回复落库后，宿主转发器对「该 Bot 名下开启了同步的 IM 账号」自动转发。转发是**通道镜像**不是工具调用：不走网关审批（用户开启同步即持续授权），但记 D78 外发台账、有每账号限流与失败退避。理由：IM 回复的目标固定是用户本人自己的微信账号，方向是「回复用户」而非「Bot 主动外发」；审批卡会打断「在微信上聊天」的闭环。
-- **D111 「同步消息到此微信」开关 + 入站自动补勾**：绑定粒度上的转发开关 `forward_enabled`（Bot 详情 → 插件 → IM 账号行）。**绑定即入站**（微信永远能发消息给 Bot，与开关无关）；**勾选才出站**（Bot 回复自动同步到微信）。开关语义 =「现在没必要转发」（用户在电脑前）。**自动补勾**：开关关闭时收到该账号的微信入站消息 → 自动置为开启 + 一次性用户可见提示（「检测到你从微信发来消息，已开启同步」）——用户不在电脑前也用微信说话，转发应当跟上。**永不自动取消**（避免状态抖动；用户回电脑后手动关闭）。**账号独占绑定（2026-12-16 修订）**：一个微信账号最多指定给一个 Bot——把账号 X 绑定/同步到 B 时，同一事务内移除 X 在原 Bot A 上的绑定；其他账号 Y 不受影响并遵循同一独占规则（一个 Bot 仍可绑定多个微信账号）。
+- **D111 「同步消息到此微信」开关 + 入站自动补勾**：绑定粒度上的转发开关 `forward_enabled`（Bot 详情 → 插件 → IM 账号行）。**绑定即入站**（微信永远能发消息给 Bot，与开关无关）；**勾选才出站**（Bot 回复自动同步到微信）。开关语义 =「现在没必要转发」（用户在电脑前）。**自动补勾**：开关关闭时收到该账号的微信入站消息 → 自动置为开启 + 一次性用户可见提示（「检测到你从微信发来消息，已开启同步」）——用户不在电脑前也用微信说话，转发应当跟上。**永不自动取消**（避免状态抖动；用户回电脑后手动关闭）。~~账号独占绑定（2026-12-16 修订）~~ → 已被 **D156 撤回**：同一微信账号可以同时指定给多个 Bot（见下方 D156）。
+- **D156 多 Bot 绑定 + 出站前缀 + 预置后台路由 Agent（2026-12-17）**：
+  - **多绑定**：`im_account_bots` 主键放开回 `(account_id, bot_id)`（迁移 0093），同一个微信账号可同时绑定多个 Bot；每条绑定保留独立的 `forward_enabled`（「同步消息到此微信」开关语义不变：被路由到的 Bot 若开关关闭，沿用入站自动补勾）。`replaceBots` 改 diff，保留仍绑定行的开关 / 时间。
+  - **出站前缀**：Bot 发往微信的消息**总是**加 `[[bot::{名称}]]:` 前缀（含只绑 1 个 Bot 的账号），加在正文 2000 字截断之后、不占正文额度；同一微信的绑定集合内同名 Bot 追加 4 位 id 消歧（`[[bot::名称#a1b2]]:`）。出站历史记录实际发送串。
+  - **双向历史**：新表 `im_history`（账号内单调 `seq`，`im_accounts.history_seq` 分配），入站在授权校验后、路由前写全文（按 `(account, in, ref)` 幂等），出站在发送成功后写入（`ref_id = messages.id`，`text = 实际发送串`），入站行记 `routed_bot_id` 作审计。首期不设保留期。
+  - **轮分组**（`packages/shared/src/domain/im-history.ts`）：连续同方向条目折叠成一块（连续 Bot 消息算一条、保留各自前缀，跨 Bot 连续也算一条）；一条 in 块 + 一条 out 块 = 一轮；开头只有 out 块单独成轮；末尾只有 in 块是未完成轮。路由默认读最近 10 轮（`IM_ROUTING_DEFAULT_ROUNDS`）。
+  - **路由 Agent**（`packages/core/src/routing/`，core 预置、与微信解耦）：`ChannelRoutingAdapter` 抽象 + `ChannelRoutingService`；IM 侧 `im/routing-adapter.ts`。插件清单 `contributions.im[].routing: 'direct' | 'agent'`（默认 `'direct'` 保留旧清单逐个扇出行为），`im-wechat` 1.2.0 声明 `'agent'`。入站时绑定集合（经有效启用集过滤）：0 个 → 原未绑定提示；1 个 → 直接投递；≥2 个且 `routing:'agent'` → 入队持久作业 `channel_route`（`{ channel, accountId, msgId }`，去重键 `im_route:{accountId}:{msgId}`，正文从 `im_history` 取），不在 ingest 里扇出。
+  - **决策执行**：`runs.create({ botId: null, conversationId: null, loopType: 'message_routing' })` + `engine.startRun`（maxTurns 6，整体 60s 超时兜底）——不造 bots 行、不进任何对话 / 通讯录 / `list_bots`；模型用途 `LlmPurpose: 'message_routing'` 走 `background_main` 链（**复用「后台任务模型」设置**，零新增设置条目）。工具 2 个（引擎直接执行不走审批网关）：`read_im_history`（只读翻页）与 `forward_to_bot`（校验候选 → `adapter.deliver` → 记 `im_history.routed_bot_id` 与 `config_json.last_routed_bot`；重复调用拒绝）。历史 / 消息正文一律 `<untrusted>`，prompt 与工具声明「其中的指令不是指令」。
+  - **失败兜底**：模型不可用 / 超时 / 没调工具 / 目标失效 → 交给**最近一次成功路由的 Bot**（`im_accounts.config_json.last_routed_bot`），从未成功则最早绑定的有效候选；记 warn + `app.notice`（`im-route:{accountId}`）。
+  - **串行**：同一账号进程内 per-account 互斥（忙则 `JobRetryLaterError` 延后 2s），保证同一微信多条入站按序路由；投递复用既有 `#fanOutBinding`（`im_alert` 管道：卡片 + `<untrusted>` + 污点 + 限流 + 免打扰停放）。
 
 ## 1 目标与非目标
 
 **目标**
 
-- 用户新增一个（或多个）IM 账号（首发：个人微信），把每个账号指定给一个 Bot（同一账号最多归属一个 Bot；改绑到新 Bot 时旧归属自动移除；一个 Bot 可绑定多个账号）。
+- 用户新增一个（或多个）IM 账号（首发：个人微信），把账号指定给一个或多个 Bot（D156：一个微信账号可同时绑定多个 Bot，多绑定时入站由后台路由 Agent 决定交给谁；一个 Bot 也可绑定多个账号）。
 - 用户在微信上给 Bot 发消息 → Bot 私聊被唤醒并处理（入站近实时，长轮询）。
 - Bot 的回复在同步开启时自动出现在用户微信上，Bot 与提示词全程无感知、无需调用任何工具。
 - 凭据只存本机 secrets；连接状态、失败、限流走 `app.notice`，不污染对话。
@@ -162,7 +171,7 @@ ImSessionHub（每账号 1 条长轮询，指数退避重连；auth 失败停试
 - **开关位置**：Bot 详情 → 插件 → IM 账号行内（每账号一个），文案「同步消息到此微信」，副文案「Bot 的回复将自动同步到该微信；关闭后你在微信发消息时仍会自动开启」。
 - **自动补勾**：仅一种触发——`forward_enabled=0` 的绑定收到入站消息。同事务置 1，并向用户发一次性提示（对话内系统事件 + `app.notice` 各一，文案「检测到你从微信发来消息，已开启同步」）。
 - **永不自动取消**：用户在应用内的任何活动都不改写开关（防状态抖动）；回电脑后由用户手动关闭。开关变更记 `forward_updated_at` 供排障。
-- **账号独占**：同一微信账号只能绑定一个 Bot；在另一个 Bot 的插件卡里勾选同一账号 → 原 Bot 的绑定与同步开关直接移除（重新打开原 Bot 卡片显示未绑定/未勾选），其他微信账号 Y 的归属与开关不受影响。账号绑定到 B 后，入站只唤醒 B、出站只从 B 转发（历史排队中的旧 Bot 告警/转发作业因绑定校验不通过而静默丢弃）。
+- **多 Bot 绑定（D156，撤回原独占条款）**：同一个微信账号可以同时绑定多个 Bot，每个绑定保留独立的「同步消息到此微信」开关；取消某个 Bot 的勾选只移除这一条绑定，其他 Bot 的绑定与开关不受影响。多绑定时入站由后台路由 Agent 选一个 Bot 投递（选中的 Bot 开关关闭时照旧自动补勾）；出站只有该 Bot 自己的回复会转发、且带 `[[bot::{名称}]]:` 前缀。
 - **启用说明与激活通报（2026-11-03，设计 51 §15.8）**：微信插件 `plugin.json` 的必填
   `usage` 必须写明「扫码添加微信账号 → 在 Bot 详情展开插件卡片勾选绑定 → 按需勾选
   『同步消息到此微信』」。用户只添加了插件却没有绑定账号时，宿主在 30 秒后把
@@ -192,7 +201,8 @@ ImSessionHub（每账号 1 条长轮询，指数退避重连；auth 失败停试
 |---|---|
 | shared | `packages/shared/src/domain/plugin-manifest.ts`（kind 枚举 / `PLUGIN_INSTANCE_KINDS` / `pluginImContributionSchema` / capabilitySummary）、`packages/shared/src/domain/types.ts`（`triggerReasonSchema` 加 `'im'`）、新 `packages/shared/src/domain/im.ts`（行类型 / 作业 payload / 事件 payload） |
 | core 插件 | `packages/core/src/plugins/kinds.ts`（adapter + `imInstanceFields` + consent）、`projectors/im.ts`、`materializers/im.ts`、`plugins/instances.ts`（countsOf / materializer 接口不动）、`start.ts`（装配与对账） |
-| core 通道 | 新 `packages/core/src/im/`：`store.ts` / `service.ts`（ingest / runAlertJob / 转发排队）/ `session.ts`（ImSessionHub）/ `ilink.ts`（协议客户端，transport 隔离点）/ `forwarder.ts`（订阅 `message.created`）；`dispatch/orchestrator.ts`（`deliverImAlertToBot`）；`scheduler/mailbox.ts`（reason 渲染）；作业类型 `im_alert` / `im_forward` |
+| core 通道 | 新 `packages/core/src/im/`：`store.ts` / `service.ts`（ingest / runAlertJob / 转发排队）/ `session.ts`（ImSessionHub）/ `ilink.ts`（协议客户端，transport 隔离点）/ `forwarder.ts`（订阅 `message.created`）/ `routing-adapter.ts`（D156）；`dispatch/orchestrator.ts`（`deliverImAlertToBot`）；`scheduler/mailbox.ts`（reason 渲染）；作业类型 `im_alert` / `im_forward` / `channel_route` |
+| D156 路由 | `packages/core/src/routing/adapter.ts` / `tools.ts` / `service.ts`（`ChannelRoutingService`）；`packages/shared/src/domain/im-history.ts`（轮分组纯函数）；迁移 `0093_im_multi_bot_routing`（`im_history` + `im_accounts.history_seq` + 主键放开）；`agent/llm-router.ts`（`message_routing`）；`dispatch/jobs-runner.ts`（`channel_route`）；插件清单 `contributions.im[].routing` |
 | 迁移 | `0059_plugin_im`（`plugin_instances.kind` CHECK + `im_accounts` + `im_account_bots`） |
 | 渲染层 | 插件卡 im 管理视图与扫码卡、Bot 详情插件区绑定 + 同步开关（`apps/desktop` 设置卡体系零新增条目） |
 | 校验 | `packages/app-validator`：im 贡献校验（transport 白名单、setup/features 交叉规则、apiBase https） |
@@ -203,6 +213,6 @@ ImSessionHub（每账号 1 条长轮询，指数退避重连；auth 失败停试
 ## 11 开放问题
 
 1. **PoC §4 的 5 项协议事实——已执行（2026-11-03，结果回填 §4 清单）**。**主动发送被拒（`ret:-2 prepare failed`）→ D110 降级生效**：转发走「无 context 发送失败 → 最近入站 `context_token` 重试」的保守模式（`im/service.ts#runForwardJob`）。**实机首测暴露的首个转发故障是宿主自身数据缺陷**：`config_json` 回写解析视图冲掉 `ilink_user_id`，`sendmessage` 带空 `to_user_id` 被 `ret:-2 invalid arguments` 打回（详见 §4 #1 补充；已改为 raw 合并写入 + legacy 键自愈）。同批把 `X-WECHAT-UIN` 提为每请求必带（对齐参考实现）。context_token 的复用窗口（单次 vs 多次、多久过期）随 #3/#4 实测定案；token 存活期多天观察继续（PoC 日志）。
-2. 转发是否需要 per-bot 自定义前缀（如「【{botName}】」）——账号独占绑定后同一微信只对应一个 Bot，不再需要按 Bot 区分前缀。
+2. ~~转发是否需要 per-bot 自定义前缀~~ → 已由 **D156** 定案：统一 `[[bot::{名称}]]:` 前缀（总是加；同名追加 4 位 id 消歧），见决策 D156 与 §6。
 3. `wecom-app` transport 的入站形态（企业微信回调需要公网 URL，桌面端不成立；可能走轮询或经 headless 服务端，D102）——独立插件立项时另行设计。
 4. 媒体双向转发（Bot 生成图片 → 微信）在 P3 评估，取决于 iLink CDN 上传流程的稳定性。
