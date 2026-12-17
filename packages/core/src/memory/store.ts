@@ -352,12 +352,14 @@ export class MemoryStore {
    * of inserting. Dedupe never crosses the source-principal boundary (62.11
    * C12): `sourcePrincipalId` groups the comparison — NULL matches NULL (the
    * shared / single-user bucket), so two principals writing the same sentence
-   * keep two entries.
+   * keep two entries. `kind` scopes the match to one memory kind when given
+   * (explicit commitment writes dedupe only against commitments).
    */
   async findSimilar(
     content: string,
     embedding: Float32Array | null,
     sourcePrincipalId?: string | null,
+    kind?: MemoryKind,
   ): Promise<ScopedMemoryItem | null> {
     // Cosine only when THIS connection has a usable vector index. Otherwise
     // exact text: querying a leftover vec0 table without the module throws
@@ -371,27 +373,42 @@ export class MemoryStore {
       // dimension cannot answer KNN, so dedupe falls back to exact text.
       if (capabilities.available && (await vectors.current()).dimensions !== null) {
         const hits = await vectors.knn(embedding, VEC_DEDUPE_K, { principalKey });
-        const best = hits[0];
-        if (best === undefined) return null;
-        if (!isNearDuplicate(best.distance, capabilities.metric)) return null;
-        const item = await this.getItem(best.id);
-        return item !== null && item.status === 'active' ? item : null;
+        for (const hit of hits) {
+          if (!isNearDuplicate(hit.distance, capabilities.metric)) break;
+          const item = await this.getItem(hit.id);
+          if (
+            item !== null &&
+            item.status === 'active' &&
+            (kind === undefined || item.kind === kind)
+          ) {
+            return item;
+          }
+        }
+        return null;
       }
     }
-    return await this.#exactActive(content, sourcePrincipalId ?? null);
+    return await this.#exactActive(content, sourcePrincipalId ?? null, kind);
   }
 
   async #exactActive(
     content: string,
     sourcePrincipalId: string | null,
+    kind?: MemoryKind,
   ): Promise<ScopedMemoryItem | null> {
+    const kindClause = kind === undefined ? '' : ' and kind = ?';
     // PostgreSQL has no rowid; created_at/id is the stable insertion order.
     const sql = this.#pg
-      ? "select id from memory_items where bot_id = ? and status = 'active' and trim(content) = trim(?) and coalesce(source_principal_id, '') = ? order by created_at, id limit 1"
-      : "select id from memory_items where status = 'active' and trim(content) = trim(?) and ifnull(source_principal_id, '') = ? order by rowid limit 1";
+      ? `select id from memory_items where bot_id = ? and status = 'active' and trim(content) = trim(?) and coalesce(source_principal_id, '') = ?${kindClause} order by created_at, id limit 1`
+      : `select id from memory_items where status = 'active' and trim(content) = trim(?) and ifnull(source_principal_id, '') = ?${kindClause} order by rowid limit 1`;
     const row = (await this.#db
       .prepare(sql)
-      .get(...this.#scoped(content, sourcePrincipalId ?? ''))) as { id: string } | undefined;
+      .get(
+        ...this.#scoped(
+          content,
+          sourcePrincipalId ?? '',
+          ...(kind === undefined ? [] : [kind]),
+        ),
+      )) as { id: string } | undefined;
     return row ? await this.getItem(row.id) : null;
   }
 
@@ -463,6 +480,15 @@ export class MemoryStore {
       ? 'update memory_items set source_principal_id = ?, updated_at = ? where bot_id = ? and id = ?'
       : 'update memory_items set source_principal_id = ?, updated_at = ? where id = ?';
     await this.#db.prepare(sql).run(sourcePrincipalId, this.#clock(), ...this.#scoped(id));
+    return await this.#readBack(id);
+  }
+
+  /** Explicit remember refresh of a commitment's due date (dedupe hit). */
+  async updateDueAt(id: string, dueAt: number | null): Promise<ScopedMemoryItem> {
+    const sql = this.#pg
+      ? 'update memory_items set due_at = ?, updated_at = ? where bot_id = ? and id = ?'
+      : 'update memory_items set due_at = ?, updated_at = ? where id = ?';
+    await this.#db.prepare(sql).run(dueAt, this.#clock(), ...this.#scoped(id));
     return await this.#readBack(id);
   }
 

@@ -239,6 +239,156 @@ describe('P10 主动消息与调度（集成，可控时钟）', () => {
     }
   });
 
+  it('只有显式 remember 的承诺联动定时任务；反思写入的承诺带 dueAt 只落库、不发事件', async () => {
+    const clock = new TestClock();
+    const stack = await createTestStack({ clock, timers: clock });
+    try {
+      const bot = await makeBot(stack.core, '阿桥');
+      const conv = await openDirect(stack.core, bot.id);
+      const memory = stack.core.services.memory!;
+      const service = schedulesOf(stack);
+      const created: Array<{ botId: string; conversationId: string | null; itemId: string }> = [];
+      const off = stack.core.services.events.on('memory.commitment_created', (payload) => {
+        created.push({
+          botId: payload.botId,
+          conversationId: payload.conversationId,
+          itemId: payload.item.id,
+        });
+      });
+
+      // 显式 remember（writeMemory）：仍发事件并创建一次性任务。
+      const explicitDue = clock.now() + 2 * 60_000;
+      const explicit = await memory.writeMemory(bot.id, conv.id, {
+        content: '周五之前把反馈整理给用户',
+        kind: 'commitment',
+        dueAt: new Date(explicitDue).toISOString(),
+        triggerMessages: [],
+      });
+      expect(explicit.ok).toBe(true);
+      const explicitItem = explicit.item!;
+      await waitFor(
+        async () => {
+          const rows = await service.listForBotInConversation(bot.id, conv.id);
+          return rows.some((row) => row.commitmentId === explicitItem.id) ? true : null;
+        },
+        { label: 'explicit remember commitment schedule' },
+      );
+      expect(created).toEqual([
+        { botId: bot.id, conversationId: conv.id, itemId: explicitItem.id },
+      ]);
+      const explicitRow = (
+        await service.listForBotInConversation(bot.id, conv.id)
+      ).find((row) => row.commitmentId === explicitItem.id)!;
+      expect(explicitRow.origin).toBe('commitment');
+      expect(explicitRow.nextFireAt).toBe(explicitDue);
+
+      // 反思（writeReflectionMemory）：承诺带 dueAt 正常落库，但不发事件、不建任务。
+      const reflectedDue = clock.now() + 5 * 60_000;
+      const reflected = await memory.writeReflectionMemory(bot.id, conv.id, {
+        kind: 'commitment',
+        content: '反思提取的承诺不该建任务',
+        source: 'explicit',
+        evidenceMessageIds: [],
+        confidence: 0.9,
+        sensitivity: 'normal',
+        dueAtMs: reflectedDue,
+        evidenceRunId: null,
+      });
+      expect(reflected.ok).toBe(true);
+      expect(reflected.item).toMatchObject({
+        kind: 'commitment',
+        status: 'active',
+        dueAt: reflectedDue,
+      });
+      // 事件处理器是异步 fire-and-forget：多等一小段，确认没有新任务出现。
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(created).toHaveLength(1);
+      const rows = await service.listForBotInConversation(bot.id, conv.id);
+      expect(rows.filter((row) => row.commitmentId === reflected.item!.id)).toHaveLength(0);
+
+      // 去重命中不吞掉显式 remember：反思先写入同内容承诺（无 dueAt、无任务），随后显式
+      // remember 同内容仍补写 dueAt、发事件并建任务；重复 remember 不建第二条任务。
+      const sharedDue = clock.now() + 8 * 60_000;
+      const seeded = await memory.writeReflectionMemory(bot.id, conv.id, {
+        kind: 'commitment',
+        content: '同一条承诺',
+        source: 'explicit',
+        evidenceMessageIds: [],
+        confidence: 0.9,
+        sensitivity: 'normal',
+        evidenceRunId: null,
+      });
+      expect(seeded.ok).toBe(true);
+      const seededItem = seeded.item!;
+      expect(seededItem.dueAt).toBeNull();
+      const explicitSame = await memory.writeMemory(bot.id, conv.id, {
+        content: '同一条承诺',
+        kind: 'commitment',
+        dueAt: new Date(sharedDue).toISOString(),
+        triggerMessages: [],
+      });
+      expect(explicitSame.ok).toBe(true);
+      expect(explicitSame.item!.id).toBe(seededItem.id); // 命中既有反思条目
+      expect(explicitSame.item!.dueAt).toBe(sharedDue);
+      await waitFor(
+        async () => {
+          const current = await service.listForBotInConversation(bot.id, conv.id);
+          return current.some(
+            (row) => row.commitmentId === seededItem.id && row.nextFireAt === sharedDue,
+          )
+            ? true
+            : null;
+        },
+        { label: 'explicit remember after reflection dedupe creates schedule' },
+      );
+      expect(created.some((event) => event.itemId === seededItem.id)).toBe(true);
+      const repeated = await memory.writeMemory(bot.id, conv.id, {
+        content: '同一条承诺',
+        kind: 'commitment',
+        dueAt: new Date(sharedDue).toISOString(),
+        triggerMessages: [],
+      });
+      expect(repeated.ok).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      let sharedRows = (await service.listForBotInConversation(bot.id, conv.id)).filter(
+        (row) => row.commitmentId === seededItem.id,
+      );
+      expect(sharedRows).toHaveLength(1);
+      expect(sharedRows[0]!.nextFireAt).toBe(sharedDue);
+
+      // 显式 remember 改了截止时间：去重命中时补写 dueAt，既有任务原位改期而不是建第二条。
+      const movedDue = sharedDue + 120_000;
+      const moved = await memory.writeMemory(bot.id, conv.id, {
+        content: '同一条承诺',
+        kind: 'commitment',
+        dueAt: new Date(movedDue).toISOString(),
+        triggerMessages: [],
+      });
+      expect(moved.ok).toBe(true);
+      expect(moved.item!.id).toBe(seededItem.id);
+      expect(moved.item!.dueAt).toBe(movedDue);
+      await waitFor(
+        async () => {
+          const current = await service.listForBotInConversation(bot.id, conv.id);
+          return current.some(
+            (row) => row.commitmentId === seededItem.id && row.nextFireAt === movedDue,
+          )
+            ? true
+            : null;
+        },
+        { label: 'explicit remember refreshes the linked schedule timing' },
+      );
+      sharedRows = (await service.listForBotInConversation(bot.id, conv.id)).filter(
+        (row) => row.commitmentId === seededItem.id,
+      );
+      expect(sharedRows).toHaveLength(1);
+      expect((await memory.getItemFor(bot.id, seededItem.id))!.dueAt).toBe(movedDue);
+      off();
+    } finally {
+      await stack.cleanup();
+    }
+  });
+
   it('模拟休眠 3 小时后 power.resume → 补触发 late_by ≈ 3 小时；周期任务错过 3 次只补 1 次', async () => {
     const clock = new TestClock();
     const stack = await createTestStack({ clock, timers: clock });

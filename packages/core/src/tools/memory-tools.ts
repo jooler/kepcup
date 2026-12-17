@@ -133,14 +133,19 @@ export function buildMemoryTools(input: {
   }> = {
     name: 'remember',
     description:
-      '用户明确要求记住时使用；立即写入你的长期记忆（证据为本次触发消息）。kind=commitment（承诺）可给 due_at（ISO 8601，如 2026-10-08）。关于用户本人的事实会同时生成画像提案，由系统的画像整理任务统一处理。敏感类别（健康、财务、感情、他人隐私）即使用户要求记住，也只会留在你的私有记忆，不会进入共享画像。',
+      '用户明确要求记住时使用；立即写入你的长期记忆（证据为本次触发消息）。kind=commitment（承诺）且带 due_at（ISO 8601，如 2026-10-08）时，除写入记忆外，还会在本对话自动创建一条一次性定时任务；due_at 必须是与用户明确约定的截止时间，没有明确约定就不要填，不要自行编造默认时间。关于用户本人的事实会同时生成画像提案，由系统的画像整理任务统一处理。敏感类别（健康、财务、感情、他人隐私）即使用户要求记住，也只会留在你的私有记忆，不会进入共享画像。',
     parameters: Type.Object({
       content: Type.String({ description: '要记住的一句自然语言陈述' }),
       kind: Type.Union(
         KINDS.map((k) => Type.Literal(k)),
         { description: '记忆类型' },
       ),
-      due_at: Type.Optional(Type.String({ description: '承诺截止时间（ISO 8601）' })),
+      due_at: Type.Optional(
+        Type.String({
+          description:
+            '承诺截止时间（ISO 8601）；kind=commitment 且填写时，除写入记忆外还会在本对话自动创建一条一次性定时任务。必须是与用户明确约定的时间，不要自行编造默认时间',
+        }),
+      ),
     }),
     execute: async (params) => {
       const ctx = requireConversation();

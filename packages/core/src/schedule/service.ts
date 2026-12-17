@@ -1320,6 +1320,34 @@ export class ScheduleService {
     ) {
       return null;
     }
+    // An explicit remember may emit again after a dedupe hit (e.g. reflection
+    // stored the same commitment first): keep one active task per commitment.
+    const existing = (
+      await this.store.listActiveForBotInConversation(input.botId, input.conversationId)
+    ).find((row) => row.commitmentId === input.item.id);
+    if (existing !== undefined) {
+      if (existing.runAt === input.item.dueAt) return existing;
+      // Explicit remember refreshed the commitment's due date: move the
+      // existing one-shot task in place instead of creating a duplicate.
+      const updated = await this.store.updateTiming(existing.id, {
+        kind: 'once',
+        runAt: input.item.dueAt,
+        cron: null,
+        timezone: this.#deps.timeZone,
+        nextFireAt: input.item.dueAt,
+        title: this.#cleanTitle(input.item.content),
+        note: this.#cleanNote(input.item.content),
+      });
+      if (updated === null) return null;
+      for (const job of await this.#deps.jobs.pendingByDedupePrefix(
+        `schedule_fire:${existing.id}:`,
+      )) {
+        if (job.type === 'schedule_fire') await this.#deps.jobs.cancelPending(job.id);
+      }
+      await this.#syncCards(updated);
+      await this.#reload();
+      return updated;
+    }
     try {
       return await this.createOnce({
         botId: input.botId,
