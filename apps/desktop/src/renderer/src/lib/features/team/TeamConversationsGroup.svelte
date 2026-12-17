@@ -24,6 +24,8 @@
   import { SIDEBAR_ROW_ACTIVE_CLASS } from '$lib/features/sidebar/sidebar-active-class';
   import { safeConversationPreview } from '$lib/features/search/conversation-search';
   import { stripMarkdown } from '$lib/strip-markdown';
+  import { parseConversationPreview } from '$lib/conversation-preview';
+  import { ListTodo } from '@lucide/svelte';
 
   /**
    * 侧栏的团队分组（T7 步骤 3，62.04 §1「会话列表合并显示」）：本机分组
@@ -487,9 +489,21 @@
                         {/if}
                       </span>
                       {#if previewOf(group.serverHash, view).length > 0}
-                        <span class="truncate text-xs text-muted-foreground">
-                          {previewOf(group.serverHash, view)}
-                        </span>
+                        {@const teamPreview = parseConversationPreview(
+                          previewOf(group.serverHash, view),
+                        )}
+                        {#if teamPreview.kind === 'task'}
+                          <span
+                            class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"
+                          >
+                            <ListTodo size={12} class="shrink-0" aria-hidden="true" />
+                            <span class="truncate">{teamPreview.text}</span>
+                          </span>
+                        {:else}
+                          <span class="truncate text-xs text-muted-foreground">
+                            {teamPreview.text}
+                          </span>
+                        {/if}
                       {/if}
                     </span>
                     {#if (view.unreadCount ?? 0) > 0 && !chat.isViewingRef( { source: entry.source, id: view.id } )}
