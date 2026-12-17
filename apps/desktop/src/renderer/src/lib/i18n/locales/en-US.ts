@@ -1816,6 +1816,7 @@ export const enUS = {
   'usage.loop.voice_input': 'Voice input',
   'usage.loop.voice_reply': 'Voice reply',
   'usage.loop.micro_app': 'Micro-app',
+  'usage.loop.message_routing': 'Message routing',
   'settings.embeddingSection': 'Embedding source',
   'settings.embeddingNote':
     'Embedding method for memory retrieval; falls back to full-text search when not ready. The "Local model" (jina-embeddings-v2-base-zh, 768 dimensions, Chinese-English bilingual) and the ONNX runtime (about 276MB combined) are installed to the app\'s private directory and shared by all digital employees; if the model is not ready, you can download it below or install it automatically via an environment request. GPU acceleration is selected automatically by platform (macOS CoreML / Windows DirectML, falling back to CPU when unavailable). "Vendor API" uses the configuration in the "Embedding model" section above; changing the source rebuilds the vector index for all digital employees.',
@@ -4127,7 +4128,7 @@ export const enUS = {
   'im.lastOutbound': 'Last forward',
   'im.bots': 'Bound employees',
   'im.botsHint':
-    'Bindings and the "sync replies" toggle live in employee details → Plugins. Each WeChat account can bind to only one digital employee; binding enables inbound and the toggle forwards replies.',
+    'Bindings and the "sync replies" toggle live in employee details → Plugins. A WeChat account can bind to multiple digital employees at once (inbound messages are routed by the background router); the toggle forwards that employee\'s replies (prefixed with [[bot::name]]:).',
   'im.bindingOn': 'Bound',
   'im.bindingForward': 'Bound (sync on)',
   'im.bindingOff': 'Not bound',
@@ -4135,7 +4136,7 @@ export const enUS = {
   'im.delete': 'Delete account',
   'im.botSection': 'IM accounts (WeChat)',
   'im.botSectionHint':
-    'Each WeChat account can bind to only one digital employee: bind here to chat from WeChat, and binding the same account on another digital employee moves it automatically. The inline toggle syncs digital employee replies back to WeChat.',
+    'Bind here to chat from WeChat. The same WeChat account can bind to multiple digital employees at once (inbound messages are routed by the background router); unchecking only removes this employee. The inline toggle syncs this employee\'s replies back to WeChat (prefixed with [[bot::name]]:).',
   'im.botSectionAfterCreate': 'IM accounts can be bound after the digital employee is created.',
   'im.botSectionEmpty':
     'No IM accounts yet — add one from the plugin card in the extension center.',
@@ -4146,7 +4147,6 @@ export const enUS = {
   'im.forwardToggle': 'Sync replies to this WeChat',
   'im.forwardHint':
     'When on, digital employee replies are mirrored to this WeChat account; sending from WeChat turns it back on',
-  'im.boundElsewhere': 'Bound to another employee (checking moves it)',
   'im.card.from': 'From {channel}',
   'im.card.fromIm': 'From IM',
   'mail.card.collapse': 'Hide',
