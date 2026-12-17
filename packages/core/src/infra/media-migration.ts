@@ -105,7 +105,7 @@ export class RunStepMediaStore {
     const fileName = `${digest}${extensionForMime(image.mimeType)}`;
     const absolute = path.join(this.#dir, fileName);
     if (!this.#seen.has(fileName)) {
-      let complete = false;
+      let complete;
       try {
         complete = existsSync(absolute) && statSync(absolute).size === bytes.length;
       } catch {

@@ -306,6 +306,7 @@ export const DENIED_PATH_PREFIXES = [
   '/api/v1/oauth',
 ];
 
+// eslint-disable-next-line no-control-regex -- 拒绝控制字符正是目的
 const PATH_WHITESPACE_OR_CONTROL = /[\s\u0000-\u001f\u007f]/;
 const ENCODED_SLASH = /%(2f|5c)/i;
 const MAX_DECODE_ROUNDS = 8;
@@ -342,7 +343,7 @@ function assertSafePathForm(form) {
     throw new ToolError('PATH_NOT_ALLOWED', 'path 不能包含 ..、.、//、反斜杠、空白或控制字符。');
   }
   // S6：每层解码形态先做 NFKC 归一，再判点段（兼容归一后会变成点段的字符）。
-  let nfkc = form;
+  let nfkc;
   try {
     nfkc = form.normalize('NFKC');
   } catch {
