@@ -1,0 +1,65 @@
+{
+  "format_version": 1,
+  "id": "io.kepcup/mcp-inkcop",
+  "name": "InkCop 连接",
+  "icon": "icon.png",
+  "version": "0.1.0",
+  "description": "连接你的 InkCop 应用：支持添加多个 InkCop 服务连接条目并分别绑定给不同 Bot，调用该服务开放的文档与文件夹、编辑器、知识库、论文、演示文稿、浏览器、待办等工具。访问令牌只保存在本机密钥库，不写入设置或日志；可用工具范围以 InkCop 中该服务勾选的范围为准。",
+  "usage": "启用后还需要添加连接并勾选绑定：先在 InkCop 设置的「服务」页查看或新建一个服务（记下端口、启动服务并复制访问令牌），再到「扩展中心 → 已安装 → InkCop 连接 → 管理」添加连接条目（备注、接口地址如 http://127.0.0.1:45600/mcp、访问令牌）；最后在 Bot 详情展开本插件卡片勾选该 Bot 要使用的连接。可添加多个连接，分别绑定给不同 Bot。",
+  "author": {
+    "name": "KepCup",
+    "url": "https://kepcup.com"
+  },
+  "homepage": "https://kepcup.com",
+  "engines": {
+    "kepcup": ">=0.6.14"
+  },
+  "platforms": [
+    "darwin",
+    "win32",
+    "linux"
+  ],
+  "instances": [
+    "mcp"
+  ],
+  "contributions": {
+    "mcp": [
+      {
+        "kind": "mcpb",
+        "id": "inkcop",
+        "name": "InkCop 连接",
+        "description": "调用指定 InkCop 服务开放的能力：文档与文件夹、编辑器、知识库、论文、演示文稿、浏览器、待办等；可调用工具以 InkCop 中该服务勾选的范围为准，写入与删除类操作按你的确认执行。",
+        "file": "mcp/inkcop.mcpb",
+        "instanceFields": [
+          {
+            "key": "note",
+            "type": "string",
+            "title": "备注",
+            "description": "选填。给这个连接起一个便于识别的备注（如「本机 InkCop」「写作工作区」），Bot 会在工具描述里看到它，多连接时用于确认目标。",
+            "required": false
+          },
+          {
+            "key": "endpoint",
+            "type": "string",
+            "title": "接口地址",
+            "description": "InkCop 服务的接口地址，如 http://127.0.0.1:45600/mcp（首个服务默认端口 45600，可在 InkCop 设置的服务页查看）。只支持本机地址 127.0.0.1（填 localhost 或 [::1] 会自动改写），路径须为 /mcp。",
+            "required": true
+          },
+          {
+            "key": "token",
+            "type": "string",
+            "title": "访问令牌",
+            "description": "该服务允许客户端使用的访问令牌；可在 InkCop 设置的服务页中管理或复制（粘贴带 Bearer 前缀的值会自动去掉前缀）。只保存在本机密钥库，不写入设置或日志。",
+            "required": true,
+            "sensitive": true
+          }
+        ]
+      }
+    ],
+    "skills": [
+      {
+        "dir": "skills/inkcop"
+      }
+    ]
+  }
+}
