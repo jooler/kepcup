@@ -5581,12 +5581,9 @@ export class Orchestrator {
       // arrives separately through the trigger segment).
       // D75 §2.4.5: a task's conversation layer is shared rows only.
       // D151 P2：尾窗口默认是全量（不按 30 条 / 4000 token 截断），从摘要
-      // 标记位之后分页读到本轮快照；`conversationCompactionLegacyWindow` 是
-      // 紧急回落开关（逐字节回到旧窗口）。无 marker / 压缩行 / 摘要的会话在
-      // 第一次压缩落库前也走旧窗口（设计过渡期：避免对没有 marker 的老会话
-      // 一次性拉全量；新会话同样等到首次压缩后切全量）。
-      const legacyWindow =
-        (await this.#deps.settings.get()).conversationCompactionLegacyWindow === true;
+      // 标记位之后分页读到本轮快照。无 marker / 压缩行 / 摘要的会话在第一次
+      // 压缩落库前也走旧窗口（设计过渡期：避免对没有 marker 的老会话一次性
+      // 拉全量；新会话同样等到首次压缩后切全量）。
       const latestCompaction = await messages.latestCompaction(batch.conversationId);
       const summary = latestCompaction?.summary ?? conv.summary;
       // 覆盖区间只在两端 id 都落库时给出（过渡期镜像摘要没有 ids → 稳定提示行）。
@@ -5610,7 +5607,7 @@ export class Orchestrator {
         conv.summaryUptoSeq === 0 &&
         latestCompaction === null &&
         (conv.summary ?? '').trim() === '';
-      const tail: ConversationTailMode = legacyWindow || initialEmpty ? 'legacy' : 'full';
+      const tail: ConversationTailMode = initialEmpty ? 'legacy' : 'full';
       const viewer = isTask ? null : batch.botId;
       const recent =
         tail === 'legacy'

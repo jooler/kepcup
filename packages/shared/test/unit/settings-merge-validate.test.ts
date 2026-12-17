@@ -140,13 +140,12 @@ describe('promptCacheStability (D151 P0.5 rollback switch)', () => {
 });
 
 describe('conversationCompaction settings (D151 P1)', () => {
-  it('defaults: enabled / 50 rounds / ratio 0.5 / keep 0 / legacy window off（与 P0.5 开关分离）', () => {
+  it('defaults: enabled / 50 rounds / ratio 0.5 / keep 0（与 P0.5 开关分离）', () => {
     const parsed = settingsSchema.parse({});
     expect(parsed.conversationCompactionEnabled).toBe(true);
     expect(parsed.conversationCompactionMaxRounds).toBe(50);
     expect(parsed.conversationCompactionContextRatio).toBe(0.5);
     expect(parsed.conversationCompactionKeepRecentRounds).toBe(0);
-    expect(parsed.conversationCompactionLegacyWindow).toBe(false);
     expect(parsed.promptCacheStability).toBe(true);
   });
 

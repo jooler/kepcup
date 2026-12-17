@@ -796,7 +796,6 @@ export const settingsUpdateInputSchema = z.object({
   /** 与 settingsSchema 同范围；输入不带默认值（optional patch）。 */
   conversationCompactionContextRatio: z.number().min(0.3).max(0.9).optional(),
   conversationCompactionKeepRecentRounds: z.number().int().min(0).max(100).optional(),
-  conversationCompactionLegacyWindow: z.boolean().optional(),
   /** 任务详情页「执行过程」视图模式（设置 → 通用 → 任务视图模式）。 */
   taskViewMode: taskViewModeSchema.optional(),
   /** InkCop 同机协作（v0.3）：部分 patch；systemBotId 仅兼容旧配置。 */

@@ -383,7 +383,6 @@ buildConversationContext:
 | 区间过大（老会话首次压缩） | 只压「最近 `COMPACTION_MAX_ROUNDS_PER_JOB`（=50）轮之前」，更早段落用确定性摘录（逐轮一行）兜底，不追问模型 |
 | 压缩后仍超窗口 | 装配期兜底裁剪（本地 `estimateTokens`；先丢过程性 task_event 正文 → 再丢最老整轮），记 warn |
 | `enabled=false` | **停止触发**；已有标记位继续生效（全量尾部 + safety，**不**回退到 30/4000，避免前缀突变） |
-| 紧急回落窗口 flag | 装配回落到 30/4000；与 `enabled` **分离命名** |
 
 #### 配置项（设置目录条目设计，本次不改代码）
 
@@ -391,7 +390,6 @@ buildConversationContext:
 |---|---|
 | 条目 | `general.conversation-compaction`（group `general`，`card: 'field-editor'`，`store.kind='settings'`，`write('confirm')`） |
 | 字段 | `enabled`（toggle，默认开；停触发、保 marker）、`maxRounds`（默认 50）、`contextRatio`（0.3–0.9，默认 0.5，口径 = prompt tokens / 窗口）、`keepRecentRounds`（默认 0 = 尽量压；**压缩 `end_seq` 保守度**，不截装配尾） |
-| 紧急回落 | 与 `enabled` 分离的 flag（如 `legacyWindow`）；关闭压缩 ≠ 回落窗口 |
 | 模型 | 不新增设置项：复用后台模型链（`models.background-model` → `models.default-light` → 主；`LlmPurpose='summary'`，或新增 `compaction` purpose 复用同一链） |
 | 常量 | `COMPACTION_ROUNDS_THRESHOLD=50`、`COMPACTION_CONTEXT_RATIO=0.5`、`COMPACTION_SAFETY_RATIO=0.9`、`COMPACTION_SUMMARY_MAX_CHARS=1600`、`COMPACTION_ABANDONED_ROUND_MS=24h`、`COMPACTION_SUMMARY_TIMEOUT_MS=60_000`、`COMPACTION_MAX_ROUNDS_PER_JOB=50` |
 | 深链 | 设置 → 通用 → 对话压缩（`data-settings-anchor="general-conversation-compaction"`） |

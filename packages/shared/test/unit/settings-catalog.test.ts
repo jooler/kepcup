@@ -707,7 +707,7 @@ describe('general.workbench catalog + update schema (D90)', () => {
 });
 
 describe('general.conversation-compaction catalog + update schema (D151 P4)', () => {
-  it('exposes the five top-level scalars through the generic field editor', () => {
+  it('exposes the four top-level scalars through the generic field editor', () => {
     const item = getSettingItem('general.conversation-compaction');
     expect(item).not.toBeNull();
     expect(item?.group).toBe('general');
@@ -726,7 +726,6 @@ describe('general.conversation-compaction catalog + update schema (D151 P4)', ()
         'conversationCompactionMaxRounds',
         'conversationCompactionContextRatio',
         'conversationCompactionKeepRecentRounds',
-        'conversationCompactionLegacyWindow',
       ],
       generic: true,
     });
@@ -735,20 +734,14 @@ describe('general.conversation-compaction catalog + update schema (D151 P4)', ()
       'maxRounds',
       'contextRatio',
       'keepRecentRounds',
-      'legacyWindow',
     ]);
     expect(item?.fields.map((field) => field.path)).toEqual([
       'conversationCompactionEnabled',
       'conversationCompactionMaxRounds',
       'conversationCompactionContextRatio',
       'conversationCompactionKeepRecentRounds',
-      'conversationCompactionLegacyWindow',
     ]);
     expect(itemIdsForSettingsPaths(['conversationCompactionEnabled'])).toContain(
-      'general.conversation-compaction',
-    );
-    // 紧急回落开关与自动压缩是两个字段、两个键。
-    expect(itemIdsForSettingsPaths(['conversationCompactionLegacyWindow'])).toContain(
       'general.conversation-compaction',
     );
   });
