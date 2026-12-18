@@ -162,3 +162,203 @@ describe('capability.embedding 适配器写入（M4.5 P1）', () => {
     expect(rig.settings().embedding.dim).toBeNull();
   });
 });
+
+describe('capability.multimodal（图片识别模型）候选与写入', () => {
+  function multimodalHarness() {
+    let settings = settingsSchema.parse({
+      modelProviders: [
+        {
+          id: 'deepseek',
+          vendor: null,
+          name: 'DeepSeek',
+          baseUrl: 'https://api.deepseek.com/anthropic',
+          enabled: true,
+          api: 'anthropic-messages',
+          models: [{ id: 'deepseek-flash', capabilities: ['chat'], contextWindow: 128_000 }],
+        },
+        {
+          id: 'custom:plain',
+          vendor: null,
+          name: 'Plain',
+          baseUrl: 'https://plain.example/v1',
+          enabled: true,
+          models: [{ id: 'plain-model', capabilities: ['chat'], contextWindow: 128_000 }],
+        },
+        {
+          id: 'google',
+          vendor: null,
+          name: 'Google Gemini',
+          baseUrl: undefined,
+          enabled: true,
+          builtinCatalog: true,
+          models: [],
+        },
+      ],
+    });
+    const providers = (): ProviderInfo[] => [
+      {
+        id: 'deepseek',
+        name: 'DeepSeek',
+        kind: 'custom',
+        enabled: true,
+        hasKey: true,
+        keyPreviews: [],
+        models: [
+          {
+            id: 'deepseek-flash',
+            name: 'deepseek-flash',
+            contextWindow: 128_000,
+            capabilities: ['chat'],
+            vision: true,
+          },
+          {
+            id: 'deepseek-v4-pro',
+            name: 'deepseek-v4-pro',
+            contextWindow: 128_000,
+            capabilities: ['chat'],
+          },
+        ],
+      },
+      {
+        id: 'custom:plain',
+        name: 'Plain',
+        kind: 'custom',
+        enabled: true,
+        hasKey: true,
+        keyPreviews: [],
+        models: [
+          {
+            id: 'plain-model',
+            name: 'plain-model',
+            contextWindow: 128_000,
+            capabilities: ['chat'],
+          },
+        ],
+      },
+      {
+        id: 'google',
+        name: 'Google Gemini',
+        kind: 'builtin',
+        enabled: true,
+        hasKey: true,
+        keyPreviews: [],
+        models: [
+          {
+            id: 'gemini-vision',
+            name: 'gemini-vision',
+            contextWindow: 128_000,
+            capabilities: ['chat'],
+            vision: true,
+          },
+        ],
+      },
+      // 未添加为实例的 pi 内置供应商：不进候选。
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        kind: 'builtin',
+        enabled: true,
+        hasKey: true,
+        keyPreviews: [],
+        models: [
+          {
+            id: 'gpt-vision',
+            name: 'gpt-vision',
+            contextWindow: 128_000,
+            capabilities: ['chat'],
+            vision: true,
+          },
+        ],
+      },
+      // 未建实例的厂商占位（百炼）：保留多模态预置 id。
+      {
+        id: 'dashscope',
+        name: '阿里云百炼',
+        kind: 'vendor',
+        vendor: 'dashscope',
+        enabled: true,
+        hasKey: false,
+        keyPreviews: [],
+        models: [],
+      },
+    ];
+    const deps: AdapterDeps = {
+      settings: {
+        get: async () => settings,
+        update: async (patch) => {
+          settings = settingsSchema.parse({ ...settings, ...patch });
+          return settings;
+        },
+      },
+      secrets: { hasValue: async () => false, setValue: async () => undefined },
+      providers: { list: async () => providers(), setKey: async () => undefined },
+      bots: { get: async () => null },
+      botProfiles: {
+        apply: async () => ({
+          bot: {} as never,
+          changedItemIds: [],
+          settle: async () => undefined,
+        }),
+      },
+      publish: () => undefined,
+    };
+    return { adapter: capabilityAdapter(deps), settings: () => settings };
+  }
+
+  it('模型候选包含已添加供应商里支持图片输入的对话模型与内置目录视觉模型，不含纯文本模型', async () => {
+    const rig = multimodalHarness();
+    const target = item(CAPABILITY_SETTING_IDS.multimodal);
+    const fieldOf = (name: string) => target.fields.find((field) => field.name === name)!;
+    const values = (await rig.adapter.options!(fieldOf('model'), target)).map((o) => o.value);
+    expect(values).toContain('deepseek/deepseek-flash');
+    expect(values).not.toContain('deepseek/deepseek-v4-pro');
+    expect(values).toContain('google/gemini-vision');
+    expect(values).toContain('dashscope/qwen3-vl-plus');
+    expect(values.some((value) => value.startsWith('openai/'))).toBe(false);
+    expect(values.some((value) => value.startsWith('custom:plain/'))).toBe(false);
+    const providerValues = (await rig.adapter.options!(fieldOf('provider'), target)).map(
+      (o) => o.value,
+    );
+    expect(providerValues).toEqual(['deepseek', 'google', 'dashscope']);
+  });
+
+  it('normalize 缺省模型 → 取首个图片识别模型；写入保存 capabilityModels.multimodal', async () => {
+    const rig = multimodalHarness();
+    const target = item(CAPABILITY_SETTING_IDS.multimodal);
+    const normalized = await rig.adapter.normalize!(target, { provider: 'deepseek' });
+    expect(normalized).toMatchObject({
+      ok: true,
+      values: { provider: 'deepseek', model: 'deepseek/deepseek-flash' },
+    });
+    if (!normalized.ok) throw new Error('normalize failed');
+    await rig.adapter.write!(
+      target,
+      { next: normalized.values, secrets: {} },
+      {
+        botId: null,
+        conversationId: null,
+        workdirId: null,
+      },
+    );
+    expect(rig.settings().capabilityModels.multimodal).toEqual({
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+    });
+  });
+
+  it('已有配置不在新候选中时，normalize 保留当前模型而不是静默改写', async () => {
+    const rig = multimodalHarness();
+    const target = item(CAPABILITY_SETTING_IDS.multimodal);
+    const targetRef = { botId: null, conversationId: null, workdirId: null };
+    await rig.adapter.write!(
+      target,
+      { next: { provider: 'deepseek', model: 'deepseek/old-vision-model' }, secrets: {} },
+      targetRef,
+    );
+    const normalized = await rig.adapter.normalize!(target, { provider: 'deepseek' });
+    expect(normalized).toMatchObject({
+      ok: true,
+      values: { provider: 'deepseek', model: 'deepseek/old-vision-model' },
+    });
+  });
+});

@@ -36,11 +36,11 @@ v0.5.6 起为两栏布局（对齐 ZCode 的模型设置）：左栏顶部「**�
 
 | 位置 | 内容 |
 |---|---|
-| 模型配置 | 默认模型（主/轻量 + 组件审查模型）、并发上限、**能力槽位**（向量 → 重排 → 多模态 → 语音识别 → 语音生成；DEV-133 起图片 / 视频槽位已删，这两个能力由插件条目承载、入口在扩展中心，每个槽位一条「供应商实例 + 模型」默认选择，候选 = 实例里声明了该能力的模型 + 厂商预置 id）、向量来源（本地模型 / 上方向量槽位） |
+| 模型配置 | 默认模型（主/轻量 + 组件审查模型）、并发上限、**能力槽位**（向量 → 重排 → 图片识别 → 语音识别 → 语音生成；DEV-133 起图片 / 视频槽位已删，这两个能力由插件条目承载、入口在扩展中心，每个槽位一条「供应商实例 + 模型」默认选择，候选 = 实例里声明了该能力的模型 + 厂商预置 id；**图片识别**（`multimodal`）的特例：候选还包含支持图片输入的对话模型与 pi 内置目录标注的视觉模型，如 deepseek-flash、glm-5.3-flash）、向量来源（本地模型 / 上方向量槽位） |
 | 供应商实例详情 | 连接区（baseUrl / Key / 测试连接 / 启停 / 删除）+ 模型列表（模型 ID、上下文、能力 badge、编辑弹框：能力多选 + 图片输入 + 上下文窗口） |
 | 添加供应商 | **替换右栏容器**（非弹框）：扁平模板网格（不分组），完整搬运 ZCode 内置目录的 34 张模板卡（同供应商不同端点是独立卡片，OpenAI 兼容根 / Anthropic 端点 / 预置模型 / 图标取自 ZCode 核验数据），合并 pi-ai 内置供应商目录 12 家（`builtinCatalog` 实例——模型清单直接来自 pi，注册表不覆盖同名 provider），共 46 张 + 创建自定义供应商卡。对话线协议按实例 `api` 字段路由（openai-completions / anthropic-messages / openai-responses，pi 三种都有实现）。 |
 
-模板与媒体能力的边界：dashscope / volcengine 模板带 `vendor`（向量/重排/语音等走原生适配器）；anthropic-messages 端点实例与 pi 目录实例不提供媒体能力（无 OpenAI 兼容媒体接口，能力槽位候选排除）；其余模板与自定义实例为 对话 + 向量 + 标准语音（DEV-133：通用适配器补齐 OpenAI 兼容 `/audio/speech` 与 `/audio/transcriptions`）。
+模板与媒体能力的边界：dashscope / volcengine 模板带 `vendor`（向量/重排/语音等走原生适配器）；anthropic-messages 端点实例与 pi 目录实例不提供向量 / 重排 / 语音等 OpenAI 兼容媒体能力（能力槽位候选排除）；其余模板与自定义实例为 对话 + 向量 + 标准语音（DEV-133：通用适配器补齐 OpenAI 兼容 `/audio/speech` 与 `/audio/transcriptions`）。唯一例外是**图片识别（multimodal）**：用户已添加的任意供应商实例（含自定义、anthropic-messages / openai-responses 模板与 pi 内置目录实例）只要模型具备图片识别能力就进入候选，运行时经 pi 模型注册表按实例线协议调用（见下文「多模态」）。
 
 ### 向量来源的本地实现（DEV-007 已落实）
 
@@ -143,13 +143,23 @@ core 侧 `media/` 每家厂商一个适配器，实现厂商无关的 `VendorAda
 
 预置：百炼 `gte-rerank-v2 / qwen3.7-text-rerank`。
 
-### 多模态（multimodal，图片理解）
+### 多模态（multimodal，设置页「图片识别模型」）
 
-统一实现：厂商各自 **OpenAI 兼容根** `POST /chat/completions`，`messages[0].content = [{type: 'image_url', image_url: {url}}, {type: 'text', text}]`；图片用 URL 或 data URI。响应取 `choices[0].message.content`（字符串；个别模型返回分段数组时拼接其中的 text 段）。
+设置页能力槽位称**图片识别模型**（`capability.multimodal`，底层键仍为 `multimodal`）。用途：对话模型不支持图片输入时作为识图兜底（`understand_image` 工具、任务注入坞与附件预检消费同一槽位）；也面向独立的图片理解调用（`media.understandImage`）。
 
-与对话链路的分工：Bot 对话中用户发图仍由 pi 注册表里 `input` 含 `image` 的对话模型处理；本能力面向独立的图片理解调用（`media.understandImage`，如未来的图片描述工具）。
+候选口径（设置页与设置目录适配器一致）：候选来自用户**已添加的供应商实例**——模型满足任一条件即具备图片识别能力：
+1. 声明了 `multimodal` 能力（专门的多模态模型）；
+2. 声明了图片输入（`input` 含 `image`，模型编辑弹框「接收图片输入」）；
+3. pi-ai 内置目录标注该模型 ID 支持图片输入（`ProviderInfo.models[].vision` 回填；覆盖 deepseek-flash、glm-5.3-flash 等模板实例预置的视觉对话模型）。
 
-预置：百炼 `qwen3-vl-plus / qwen-vl-plus`（`qwen-vl-max-latest` 需单独开通，实测 Access denied，不预置）；方舟 `doubao-seed-2-1-pro-260915 / doubao-seed-2-1-lite-260915`（官方模型列表带「多模态理解」能力标签）。
+另加厂商预置 id（百炼 `qwen3-vl-plus / qwen-vl-plus`，方舟 `doubao-seed-2-1-pro/lite`）。模型 ID 下拉/选择默认列出以上全部模型，不再限于专门的 multimodal 模型；已存配置即使不在候选中也会保留显示。
+
+调用路由：
+- dashscope / volcengine 厂商实例：沿用各自 OpenAI 兼容根 `POST /chat/completions`，`messages[0].content = [{type: 'image_url', image_url: {url}}, {type: 'text', text}]`（`media/vision.ts`）；图片用 URL 或 data URI。
+- 其他实例（自定义 / 模板 / pi 内置目录）：`completeVisionImage` 经 pi 模型注册表按实例的 `api`（openai-completions / anthropic-messages / openai-responses / pi 内置目录）发送带图请求；模板预置视觉模型即使未落 `input`，也在视觉桥里按图片输入转发。
+- 响应文本取回复中的 text 段；未返回文本报 `PROVIDER_UNAVAILABLE`。
+
+与对话链路的分工：Bot 对话中用户发图仍由 pi 注册表里 `input` 含 `image` 的对话模型处理；对话模型不支持视觉时由上述设置提供识图兜底（任务侧 `understand_image`；注入坞预检要求已配图片识别模型）。
 
 ### 语音识别（asr）
 

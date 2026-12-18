@@ -62,15 +62,21 @@
       settingsStore.settings?.modelProviders ?? [],
       capability,
       hasKeyById,
+      settingsStore.providers,
     ),
   );
   const providerNameById = $derived(
     new Map(settingsStore.providers.map((p) => [p.id, p.name] as const)),
   );
   const stored = $derived(settingsStore.settings?.capabilityModels[capability] ?? null);
+  function providerInfoOf(instanceId: string) {
+    return settingsStore.providers.find((entry) => entry.id === instanceId) ?? null;
+  }
   const choices = $derived.by(() => {
     const instance = candidates.find((entry) => entry.id === provider);
-    return instance === undefined ? [] : capabilityModelChoices(instance, capability);
+    return instance === undefined
+      ? []
+      : capabilityModelChoices(instance, capability, providerInfoOf(instance.id));
   });
   const providerHasKey = $derived(hasKeyById.get(provider) ?? false);
   /** 有未保存的修改（供应商/模型/key 任一变化）；未选实例时视为未编辑。 */
@@ -171,7 +177,10 @@
     testOk = false;
     provider = value;
     const instance = candidates.find((entry) => entry.id === value);
-    model = instance === undefined ? '' : (capabilityModelChoices(instance, capability)[0] ?? '');
+    model =
+      instance === undefined
+        ? ''
+        : (capabilityModelChoices(instance, capability, providerInfoOf(instance.id))[0] ?? '');
   }
 
   /** Key 提交（失焦 / 回车）：先确保供应商可用，不逐字落盘。 */

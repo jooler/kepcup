@@ -580,6 +580,12 @@ export interface ProviderInfo {
      * 内置目录来自 pi meta；自定义 / 厂商实例来自模型声明的 input；缺省 = 未知。
      */
     input?: readonly string[];
+    /**
+     * 图片识别能力（能力模型槽位 `multimodal` 候选）：声明了 `multimodal` 能力、
+     * 声明了图片输入（input 含 `image`）、或 pi 内置目录标注支持图片输入的模型。
+     * 不具备时省略（`undefined`）。
+     */
+    vision?: true;
   }>;
   /** 存在启用中的 Key（全部停用视为无可用 Key）。明文永不出 core。 */
   hasKey: boolean;

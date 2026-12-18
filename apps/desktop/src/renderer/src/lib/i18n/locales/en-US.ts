@@ -378,7 +378,7 @@ export const enUS = {
   'settings.backgroundModelFollow': 'Follow the lightweight model',
   'settings.capabilityModelsSection': 'Capability models',
   'settings.capabilityModelsHint':
-    "Configure one model per capability: choose a vendor → enter a model ID → enter that vendor's API key (keys are shared per vendor and with the vendor card). The vendor dropdown lists only domestic vendors adapted for that capability.",
+    "Configure one model per capability: choose a vendor → enter a model ID → enter that vendor's API key (keys are shared per vendor and with the vendor card). For image recognition, both multimodal models and image-capable chat models from your added providers can be selected.",
   'settings.capabilityVendorLabel': 'Vendor',
   'settings.capabilityModelLabel': 'Model ID',
   'settings.capabilityNotConfigured': 'Not configured',
@@ -389,7 +389,7 @@ export const enUS = {
   'settings.capabilityMissingFields': 'Choose a vendor and enter a model ID',
   'settings.capabilityTitle.embedding': 'Embedding model',
   'settings.capabilityTitle.rerank': 'Rerank model',
-  'settings.capabilityTitle.multimodal': 'Multimodal model (image understanding)',
+  'settings.capabilityTitle.multimodal': 'Image recognition model',
   'settings.capabilityTitle.asr': 'Speech recognition model',
   'settings.capabilityTitle.tts': 'Speech generation model',
   'settings.capabilityHint.embedding':
@@ -397,7 +397,7 @@ export const enUS = {
   'settings.capabilityHint.rerank':
     'Reranks candidates for memory retrieval; when not configured, results are sorted by relevance score.',
   'settings.capabilityHint.multimodal':
-    'Separate image understanding calls (such as describing screenshots). Images in conversations are handled by the conversation model.',
+    'Recognizes images as a fallback when the conversation model does not accept image input, and for standalone image understanding calls. Both multimodal models and chat models that accept image input (such as deepseek-flash or glm-5.3-flash) can be selected.',
   'settings.capabilityHint.asr': 'Converts voice messages to text.',
   'settings.capabilityHint.tts': 'Text to speech.',
   'settings.capability.chat': 'Chat',
@@ -489,10 +489,11 @@ export const enUS = {
     'Declared capabilities become candidates in the "Model Config" slots; chat models must keep "Chat".',
   'settings.modelDialogCapabilityRequired': 'Declare at least one capability',
   'settings.modelDialogInputImage': 'Accepts image input',
-  'settings.modelDialogInputImageHint': 'Receives browser screenshots and other image blocks',
+  'settings.modelDialogInputImageHint':
+    'Receives browser screenshots and other image blocks; checked models can also be selected as the image recognition model',
   'settings.modelDialogVendorNote': 'Capabilities this vendor actually offers: {capabilities}',
   'settings.capabilitySlotsHint':
-    'At most one active config per capability; candidates come from models declared on provider instances (plus vendor presets).',
+    'At most one active config per capability; candidates come from models declared on provider instances (for image recognition this also includes image-capable models and vendor presets).',
   'settings.capabilitySlotPlaceholder': 'Select a model…',
   'settings.capabilitySlotKeyMissing': 'API key missing',
   'settings.capabilitySlotGoProvider': 'Open provider',
@@ -4476,9 +4477,9 @@ export const enUS = {
   'settingsItem.capability.rerank.summary': 'Reorders search results to improve relevance',
   'settingsItem.capability.rerank.field.provider': 'Provider',
   'settingsItem.capability.rerank.field.model': 'Model',
-  'settingsItem.capability.multimodal.title': 'Vision model',
+  'settingsItem.capability.multimodal.title': 'Image recognition model',
   'settingsItem.capability.multimodal.summary':
-    'Lets digital employees understand images and screenshots',
+    'Lets digital employees understand images and screenshots; used as a fallback when the conversation model does not accept image input',
   'settingsItem.capability.multimodal.field.provider': 'Provider',
   'settingsItem.capability.multimodal.field.model': 'Model',
   'settingsItem.capability.asr.title': 'Speech recognition model',

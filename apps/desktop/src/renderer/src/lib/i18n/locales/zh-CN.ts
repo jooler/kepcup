@@ -350,7 +350,7 @@ export const zhCN = {
   'settings.backgroundModelFollow': '跟随轻量模型',
   'settings.capabilityModelsSection': '能力模型',
   'settings.capabilityModelsHint':
-    '每种能力配置一个模型：选厂商 → 填模型 id → 填该厂商的 API Key（Key 按厂商共享，与厂商卡片通用）。厂商下拉只列出已适配该能力的国内厂商。',
+    '每种能力配置一个模型：选厂商 → 填模型 id → 填该厂商的 API Key（Key 按厂商共享，与厂商卡片通用）。图片识别模型可选已添加供应商中的多模态模型或支持图片输入的对话模型。',
   'settings.capabilityVendorLabel': '厂商',
   'settings.capabilityModelLabel': '模型 id',
   'settings.capabilityNotConfigured': '未配置',
@@ -361,14 +361,14 @@ export const zhCN = {
   'settings.capabilityMissingFields': '请选择厂商并填写模型 id',
   'settings.capabilityTitle.embedding': '向量模型',
   'settings.capabilityTitle.rerank': '重排模型',
-  'settings.capabilityTitle.multimodal': '多模态模型（图片理解）',
+  'settings.capabilityTitle.multimodal': '图片识别模型',
   'settings.capabilityTitle.asr': '语音识别模型',
   'settings.capabilityTitle.tts': '语音生成模型',
   'settings.capabilityHint.embedding':
     '供「向量来源 = 厂商接口」的记忆检索使用；更换模型会重建向量索引。',
   'settings.capabilityHint.rerank': '对记忆检索的候选做精排；未配置时按相关度融合排序。',
   'settings.capabilityHint.multimodal':
-    '独立的图片理解调用（如描述截图）；对话中的图片由对话模型处理。',
+    '对话模型不支持图片输入时，由它识别图片内容兜底；也用于独立的图片理解调用。多模态模型与支持图片输入的对话模型（如 deepseek-flash、glm-5.3-flash）均可选。',
   'settings.capabilityHint.asr': '语音消息转文本。',
   'settings.capabilityHint.tts': '文本转语音。',
   'settings.capability.chat': '对话',
@@ -457,10 +457,11 @@ export const zhCN = {
     '声明后可在「模型配置」的能力槽位里选用；对话模型必须保留「对话」。',
   'settings.modelDialogCapabilityRequired': '至少声明一种能力',
   'settings.modelDialogInputImage': '接收图片输入',
-  'settings.modelDialogInputImageHint': '对话中可接收浏览器截图等图片块',
+  'settings.modelDialogInputImageHint':
+    '对话中可接收浏览器截图等图片块；勾选后该模型也可被选为图片识别模型',
   'settings.modelDialogVendorNote': '该厂商实际提供的能力：{capabilities}',
   'settings.capabilitySlotsHint':
-    '每种专有能力至多一个生效配置；候选来自各供应商实例里声明了该能力的模型（含厂商预置 id）。',
+    '每种专有能力至多一个生效配置；候选来自各供应商实例里声明了该能力的模型（图片识别同时包含支持图片输入的模型与厂商预置 id）。',
   'settings.capabilitySlotPlaceholder': '选择模型…',
   'settings.capabilitySlotKeyMissing': '缺 API Key',
   'settings.capabilitySlotGoProvider': '去设置',
@@ -4231,8 +4232,9 @@ export const zhCN = {
   'settingsItem.capability.rerank.summary': '对检索结果重新排序，提高命中质量',
   'settingsItem.capability.rerank.field.provider': '厂商',
   'settingsItem.capability.rerank.field.model': '模型',
-  'settingsItem.capability.multimodal.title': '看图模型',
-  'settingsItem.capability.multimodal.summary': '让数字员工看懂图片与截图',
+  'settingsItem.capability.multimodal.title': '图片识别模型',
+  'settingsItem.capability.multimodal.summary':
+    '让数字员工看懂图片与截图；对话模型不支持图片输入时作为识图兜底',
   'settingsItem.capability.multimodal.field.provider': '厂商',
   'settingsItem.capability.multimodal.field.model': '模型',
   'settingsItem.capability.asr.title': '语音识别模型',
