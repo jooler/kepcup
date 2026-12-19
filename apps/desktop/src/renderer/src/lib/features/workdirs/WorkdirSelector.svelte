@@ -10,6 +10,7 @@
   import { isTeamHidden } from '$lib/features/team/surface-gate';
   import WorkdirManagerDialog from './WorkdirManagerDialog.svelte';
   import WorkdirSettingsDialog from './WorkdirSettingsDialog.svelte';
+  import { WorkdirDialogNav } from './workdir-dialog-nav.svelte';
 
   let {
     conversationId,
@@ -27,9 +28,8 @@
     single?: boolean;
   } = $props();
 
-  let settingsOpen = $state(false);
+  const nav = new WorkdirDialogNav();
   let settingsAnchor = $state<string | null>(null);
-  let managerOpen = $state(false);
   /** 目录设置弹框当前编辑的已绑定目录（null = 待确认的新目录）。 */
   let settingsWorkdir = $state<ConversationWorkdirBinding['workdir'] | null>(null);
   /** 系统目录选择器刚选出、还没在目录设置弹框里保存确认的路径；保存才正式绑定。 */
@@ -52,7 +52,8 @@
   const effectiveDisabled = $derived(disabled === true || running);
 
   // 对话内设置卡的「在设置中打开」（shell.openWorkdirSettings）：已绑工作目录直接开目录设置并
-  // 聚焦锚点；还没绑工作目录先走系统目录选择器（锚点丢弃，与旧的选择弹框一致）。
+  // 聚焦锚点（无管理弹框上层，关闭即结束）；还没绑工作目录先走系统目录选择器（锚点丢弃，
+  // 与旧的选择弹框一致）。
   $effect(() => {
     const request = shell.workdirSettingsRequest;
     if (request === null) return;
@@ -60,7 +61,7 @@
     if (current !== null) {
       settingsWorkdir = current;
       settingsAnchor = request.anchor;
-      settingsOpen = true;
+      nav.openSettings('standalone');
     } else if (!effectiveDisabled) {
       void pickNew(true);
     }
@@ -68,21 +69,29 @@
 
   // 弹框关闭（保存或取消）即清掉待确认路径 / 选中目录，不影响下一次打开。
   $effect(() => {
-    if (!settingsOpen) {
+    if (!nav.settingsOpen) {
       pendingPath = null;
       settingsWorkdir = null;
     }
   });
 
-  /** 系统目录选择器选出路径 → 打开待确认模式的目录设置弹框；取消选择则原地不动。 */
-  async function pickNew(asPrimary: boolean): Promise<void> {
+  // 管理弹框每次打开都回源绑定列表（返回自目录设置弹框 / 外部变更后列表仍是最新）。
+  $effect(() => {
+    if (nav.managerOpen) void workdirs.loadBindings(conversationId);
+  });
+
+  /**
+   * 系统目录选择器选出路径 → 打开待确认模式的目录设置弹框；取消选择则原地不动。
+   * fromManager = 从管理弹框「添加其它目录」进入，取消 / 保存后回到管理弹框。
+   */
+  async function pickNew(asPrimary: boolean, fromManager = false): Promise<void> {
     const path = await workdirs.pickPath();
     if (path === null) return;
     pendingPath = path;
     pendingAsPrimary = asPrimary;
     settingsWorkdir = null;
-    managerOpen = false;
-    settingsOpen = true;
+    settingsAnchor = null;
+    nav.openSettings(fromManager ? 'manager' : 'standalone');
   }
 
   /** 单步入口（区块触发按钮 / 配置菜单行）：已绑直接开目录管理列表，未绑先选目录。 */
@@ -91,20 +100,27 @@
     if (single && current !== null) {
       settingsWorkdir = current;
       settingsAnchor = null;
-      settingsOpen = true;
+      nav.openSettings('standalone');
     } else if (bindings.length > 0 || current !== null) {
-      managerOpen = true;
+      nav.openManager();
     } else {
       void pickNew(true);
     }
   }
 
+  /** 管理弹框条目「设置」：进入目录设置弹框，关闭（取消 / `<` / X / Esc / 保存 / 移除）回到管理弹框。 */
   function openBindingSettings(binding: ConversationWorkdirBinding): void {
-    managerOpen = false;
     settingsWorkdir = binding.workdir;
     settingsAnchor = null;
-    settingsOpen = true;
+    nav.openSettings('manager');
   }
+
+  /** 目录设置弹框请求关闭（取消 / `<` / X / Esc / 遮罩 / 保存 / 移除）。 */
+  function handleSettingsOpenChange(open: boolean): void {
+    if (!open) nav.closeSettings();
+  }
+
+  const settingsCanGoBack = $derived(nav.canGoBack);
 
   const dialogWorkdir = $derived(pendingPath !== null ? null : (settingsWorkdir ?? current));
   const bindingCount = $derived(bindings.length);
@@ -151,19 +167,21 @@
 {/if}
 
 <WorkdirManagerDialog
-  bind:open={managerOpen}
+  bind:open={nav.managerOpen}
   {conversationId}
   {bindings}
   disabled={effectiveDisabled}
-  onAdd={() => void pickNew(bindings.length === 0)}
+  onAdd={() => void pickNew(bindings.length === 0, true)}
   onSettings={openBindingSettings}
 />
 
 <WorkdirSettingsDialog
-  bind:open={settingsOpen}
+  bind:open={nav.settingsOpen}
   bind:anchor={settingsAnchor}
   workdir={dialogWorkdir}
   {conversationId}
   {pendingPath}
   {pendingAsPrimary}
+  canGoBack={settingsCanGoBack}
+  onOpenChange={handleSettingsOpenChange}
 />

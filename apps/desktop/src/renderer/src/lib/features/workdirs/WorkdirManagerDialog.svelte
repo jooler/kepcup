@@ -169,7 +169,12 @@
         {bindings.length === 0 ? t('workdirs.none') : t('workdirs.addOther')}
       </Button>
       <div class="flex-1"></div>
-      <Button variant="outline" size="sm" onclick={() => (open = false)}>
+      <Button
+        variant="outline"
+        size="sm"
+        onclick={() => (open = false)}
+        data-testid="workdir-manager-close"
+      >
         {t('contacts.cancel')}
       </Button>
     </Dialog.Footer>
