@@ -3097,8 +3097,8 @@ export const enUS = {
   'settings.version': 'Version',
   'settings.autostartApplied': 'Launch at login is {state}.',
   'sidebar.startChatTitle': 'Start a new conversation',
-  'sidebar.startChatPlaceholder': 'Search employees…',
-  'sidebar.createBot': 'New employee',
+  'sidebar.startChatPlaceholder': 'Search digital employees…',
+  'sidebar.createBot': 'New digital employee',
   'sidebar.createProject': 'New project group',
   'sidebar.projectDetail': 'Project details',
   'sidebar.renameBot': 'Rename employee',
@@ -5244,8 +5244,8 @@ export const enUS = {
   // entries, no dialog — parameters are filled in during the interview; the public
   // entry only appears with canCreatePublicBot)
   'teamBot.groupSection': 'Team',
-  'teamBot.createPrivateAction': 'New server employee – private',
-  'teamBot.createPublicAction': 'New server employee – public',
+  'teamBot.createPrivateAction': 'New server digital employee – private',
+  'teamBot.createPublicAction': 'New server digital employee – public',
   'teamBot.createProjectAction': 'New server project group',
   // Server picker for "new server Bot" when multiple team servers are connected
   'teamBot.chooseServerTitle': 'Choose a server',

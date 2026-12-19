@@ -2959,8 +2959,8 @@ export const zhCN = {
   'settings.autostartApplied': '开机自启已{state}。',
   // --- UI 改版：侧栏 / 聊天区药丸 / 设置弹框 / 对话式新建 Bot -------------------
   'sidebar.startChatTitle': '开始新对话',
-  'sidebar.startChatPlaceholder': '搜索员工…',
-  'sidebar.createBot': '新建员工',
+  'sidebar.startChatPlaceholder': '搜索数字员工…',
+  'sidebar.createBot': '新建数字员工',
   'sidebar.createProject': '新建项目组',
   'sidebar.projectDetail': '项目详情',
   'sidebar.renameBot': '重命名员工',
@@ -4933,8 +4933,8 @@ export const zhCN = {
   // + 面板团队分组（2026-11「+」菜单重构：私有 / 公开两档直建入口，无对话框，
   //   参数在访谈对话里逐步完善；公开档仅 canCreatePublicBot 时出现）
   'teamBot.groupSection': '团队',
-  'teamBot.createPrivateAction': '新建服务端员工 - 私有',
-  'teamBot.createPublicAction': '新建服务端员工 - 公开',
+  'teamBot.createPrivateAction': '新建服务端数字员工 - 私有',
+  'teamBot.createPublicAction': '新建服务端数字员工 - 公开',
   'teamBot.createProjectAction': '新建服务端项目组',
   // 多团队服务器下的新建 Bot 选择页（+ 菜单 → 对话区）
   'teamBot.chooseServerTitle': '选择服务端',
