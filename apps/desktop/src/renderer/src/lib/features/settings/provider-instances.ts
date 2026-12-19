@@ -3,6 +3,7 @@ import type {
   FetchedProviderModel,
   ModelCapability,
   ProviderApi,
+  ProviderInfo,
   ProviderInstance,
   ProviderModel,
   Settings,
@@ -79,17 +80,27 @@ export function buildProviderNavGroups(
 /**
  * 能力槽位候选：声明了该能力的供应商实例（内置厂商实例还要求描述符能力
  * 矩阵开放该能力；自定义实例限有事实标准的 OpenAI 兼容接口——向量与
- * DEV-133 起的语音 TTS / ASR）。与 core 侧 capabilityAdapter 的
- * capableProviders 同一语义；hasKeyById 用于把已配 Key 的实例排前面。
+ * DEV-133 起的语音 TTS / ASR）。图片识别（multimodal）特例：用户已添加的
+ * 任意供应商实例（含自定义 / 模板 / pi 内置目录）只要模型候选里存在图片
+ * 识别能力模型即可选。与 core 侧 capabilityAdapter 的 capableProviders
+ * 同一语义；hasKeyById 用于把已配 Key 的实例排前面，infos（providers.list
+ * 的 ProviderInfo）提供 builtinCatalog 模型清单与 core 回填的 vision 标记。
  */
 export function capabilityProviderCandidates(
   providers: readonly ProviderInstance[],
   capability: CapabilityModelKey,
   hasKeyById: ReadonlyMap<string, boolean> = new Map(),
+  infos: readonly ProviderInfo[] = [],
 ): ProviderInstance[] {
+  const infoById = new Map(infos.map((info) => [info.id, info] as const));
   return providers
     .filter((instance) => {
       if (!instance.enabled) return false;
+      if (capability === 'multimodal') {
+        return (
+          capabilityModelChoices(instance, capability, infoById.get(instance.id) ?? null).length > 0
+        );
+      }
       if (instance.vendor !== null) {
         return VENDOR_DESCRIPTORS[instance.vendor].capabilities.includes(capability);
       }
@@ -102,13 +113,41 @@ export function capabilityProviderCandidates(
     );
 }
 
-/** 一个实例在某能力下的模型候选：登记的声明模型优先，预置 id 补后（排重）。 */
+interface VisionModelLike {
+  id: string;
+  capabilities?: readonly string[];
+  input?: readonly string[];
+  vision?: boolean;
+}
+
+/** 模型是否具备图片识别能力：显式 multimodal / 声明 image 输入 / core 回填的 vision。 */
+export function supportsImageRecognition(model: VisionModelLike): boolean {
+  return (
+    model.vision === true ||
+    (model.capabilities?.includes('multimodal') ?? false) ||
+    (model.input?.includes('image') ?? false)
+  );
+}
+
+/**
+ * 一个实例在某能力下的模型候选：登记的声明模型优先，预置 id 补后（排重）。
+ * 图片识别（multimodal）取所有具备图片识别能力的模型（不限于专门的 multimodal
+ * 模型，支持图片输入的对话模型如 deepseek-flash、glm-5.3-flash 同样可选）；
+ * info 缺省时退回实例登记的模型（builtinCatalog 实例需要 ProviderInfo 清单）。
+ */
 export function capabilityModelChoices(
   instance: ProviderInstance,
   capability: CapabilityModelKey,
+  info?: ProviderInfo | null,
 ): string[] {
-  const declared = instance.models
-    .filter((m) => m.capabilities.includes(capability))
+  const models: VisionModelLike[] =
+    info !== undefined && info !== null ? info.models : instance.models;
+  const declared = models
+    .filter((m) =>
+      capability === 'multimodal'
+        ? supportsImageRecognition(m)
+        : (m.capabilities ?? []).includes(capability),
+    )
     .map((m) => m.id);
   const presets =
     instance.vendor !== null ? VENDOR_DESCRIPTORS[instance.vendor].presets[capability] : [];

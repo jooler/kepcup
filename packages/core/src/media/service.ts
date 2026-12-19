@@ -10,7 +10,7 @@ import {
   type Settings,
   type VendorId,
 } from '@kepcup/shared';
-import { findProviderInstance, nextProviderApiKey } from '../agent/models.js';
+import { completeVisionImage, findProviderInstance, nextProviderApiKey } from '../agent/models.js';
 import type { SettingsService } from '../domain/settings.js';
 import type { UsageService } from '../domain/usage.js';
 import type { SecretsService } from '../domain/secrets.js';
@@ -352,6 +352,29 @@ export class MediaService {
     usage?: MediaUsageContext | null,
     resolve?: MediaResolveOptions,
   ): Promise<{ text: string }> {
+    // 图片识别模型选的是自定义 / 模板 / pi 内置目录供应商（非 dashscope /
+    // volcengine 厂商实例）时，按实例登记的线协议经 pi 模型桥发带图请求。
+    const bridge = await this.#visionBridgeTarget(input.model, resolve);
+    if (bridge !== null) {
+      const settings = await this.#settings.get();
+      const result = await completeVisionImage(
+        {
+          settings,
+          secrets: this.#secrets,
+          logger: this.#logger,
+          ...(this.#fetchImpl !== undefined ? { fetchImpl: this.#fetchImpl } : {}),
+        },
+        {
+          provider: bridge.provider,
+          model: bridge.model,
+          images: input.images,
+          prompt: input.prompt,
+        },
+      );
+      await this.#recordUsage(bridge.provider, bridge.model, usage, undefined);
+      this.#notifyOrigin(undefined, resolve);
+      return result;
+    }
     const resolved = await this.#resolve('multimodal', input.model, resolve);
     const fn = resolved.adapter.understandImage;
     if (fn === undefined) throw this.#unsupported(resolved, 'multimodal');
@@ -431,6 +454,28 @@ export class MediaService {
     target: { provider: string; model: string },
     options: { keyOverride?: string } = {},
   ): Promise<void> {
+    if (capability === 'multimodal') {
+      const settings = await this.#settings.get();
+      const instance = findProviderInstance(settings, target.provider);
+      if (instance !== undefined && instance.vendor === null) {
+        await completeVisionImage(
+          {
+            settings,
+            secrets: this.#secrets,
+            logger: this.#logger,
+            ...(this.#fetchImpl !== undefined ? { fetchImpl: this.#fetchImpl } : {}),
+          },
+          {
+            provider: target.provider,
+            model: target.model,
+            images: [buildSolidPngDataUri()],
+            prompt: '请用不超过五个字回答：这张图是什么？',
+            ...(options.keyOverride !== undefined ? { keyOverride: options.keyOverride } : {}),
+          },
+        );
+        return;
+      }
+    }
     const resolved = await this.#resolveProvider(target.provider, options.keyOverride);
     resolved.modelId = target.model;
     // 内置厂商实例还要过描述符能力矩阵（方舟没有 Rerank / TTS / ASR）；
@@ -765,10 +810,17 @@ export class MediaService {
 
   /** D125 补丁：来源回调（entry 的托管分支带 artifactPluginId；数据型 / 全局不带）。 */
   #notifyResolved(resolved: ResolvedProvider, resolve: MediaResolveOptions | undefined): void {
+    this.#notifyOrigin(resolved.artifactPluginId, resolve);
+  }
+
+  #notifyOrigin(
+    artifactPluginId: string | undefined,
+    resolve: MediaResolveOptions | undefined,
+  ): void {
     // 回调只用于工具的落点选择，抛错不能破坏一次已成型的媒体调用（日志 + 忽略）。
     try {
       resolve?.onResolved?.({
-        ...(resolved.artifactPluginId !== undefined ? { pluginId: resolved.artifactPluginId } : {}),
+        ...(artifactPluginId !== undefined ? { pluginId: artifactPluginId } : {}),
       });
     } catch (error) {
       this.#logger.warn(
@@ -776,6 +828,27 @@ export class MediaService {
         'media resolve onResolved callback failed (ignored)',
       );
     }
+  }
+
+  /**
+   * 全局槽位 `multimodal` 指向非厂商实例（自定义 / 模板 / pi 内置目录）时的
+   * pi 模型桥目标：无 Bot 绑定条目且实例 vendor 为 null 时返回 provider/model；
+   * 其余（有绑定条目 / 厂商原生适配器 / 未配置）返回 null，走既有路径。
+   */
+  async #visionBridgeTarget(
+    modelId: string | undefined,
+    resolve?: MediaResolveOptions,
+  ): Promise<{ provider: string; model: string } | null> {
+    if (resolve?.botId != null && resolve.botId !== '' && this.#entrySource !== undefined) {
+      const entries = await this.#entrySource.entriesFor(resolve.botId, 'multimodal');
+      if (entries.length > 0) return null;
+    }
+    const settings = await this.#settings.get();
+    const config = settings.capabilityModels.multimodal;
+    if (config === null) return null;
+    const instance = findProviderInstance(settings, config.provider);
+    if (instance === undefined || instance.vendor !== null) return null;
+    return { provider: instance.id, model: modelId ?? config.model };
   }
 
   /** 条目挑选：显式 model 依次命中条目 model / displayName / entryId 才生效，否则用首个（声明序）。 */

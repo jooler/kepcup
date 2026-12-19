@@ -47,6 +47,20 @@ describe('settings section labels follow locale switches', () => {
     }
   });
 
+  it('关于分区在导航末位，标题随语言切换', () => {
+    const prev = i18n.locale;
+    try {
+      i18n.setLocale('zh-CN');
+      const zh = visibleSectionSources(false).map((s) => s.id);
+      expect(zh[zh.length - 1]).toBe('about');
+      expect(sectionLabel('about')).toBe('关于');
+      i18n.setLocale('en-US');
+      expect(sectionLabel('about')).toBe('About');
+    } finally {
+      i18n.setLocale(prev);
+    }
+  });
+
   it('unknown id falls back to the settings title in the current locale', () => {
     const prev = i18n.locale;
     try {

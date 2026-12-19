@@ -161,6 +161,8 @@ describe('0084 ai reporting migration', () => {
       // 0093（D156 多 Bot 绑定 + 双向历史）的新增物同位置摘除。
       db.exec('drop table if exists im_history;');
       db.exec('alter table im_accounts drop column history_seq;');
+      // 0094（多工作目录）的新表同位置摘除，否则回拨后重放 0094 会因表已存在失败。
+      db.exec('drop table if exists conversation_workdirs;');
       db.pragma('user_version = 83');
 
       const applied = runMigrations(db, migrationsUrl('main'));

@@ -350,7 +350,7 @@ export const zhCN = {
   'settings.backgroundModelFollow': '跟随轻量模型',
   'settings.capabilityModelsSection': '能力模型',
   'settings.capabilityModelsHint':
-    '每种能力配置一个模型：选厂商 → 填模型 id → 填该厂商的 API Key（Key 按厂商共享，与厂商卡片通用）。厂商下拉只列出已适配该能力的国内厂商。',
+    '每种能力配置一个模型：选厂商 → 填模型 id → 填该厂商的 API Key（Key 按厂商共享，与厂商卡片通用）。图片识别模型可选已添加供应商中的多模态模型或支持图片输入的对话模型。',
   'settings.capabilityVendorLabel': '厂商',
   'settings.capabilityModelLabel': '模型 id',
   'settings.capabilityNotConfigured': '未配置',
@@ -361,14 +361,14 @@ export const zhCN = {
   'settings.capabilityMissingFields': '请选择厂商并填写模型 id',
   'settings.capabilityTitle.embedding': '向量模型',
   'settings.capabilityTitle.rerank': '重排模型',
-  'settings.capabilityTitle.multimodal': '多模态模型（图片理解）',
+  'settings.capabilityTitle.multimodal': '图片识别模型',
   'settings.capabilityTitle.asr': '语音识别模型',
   'settings.capabilityTitle.tts': '语音生成模型',
   'settings.capabilityHint.embedding':
     '供「向量来源 = 厂商接口」的记忆检索使用；更换模型会重建向量索引。',
   'settings.capabilityHint.rerank': '对记忆检索的候选做精排；未配置时按相关度融合排序。',
   'settings.capabilityHint.multimodal':
-    '独立的图片理解调用（如描述截图）；对话中的图片由对话模型处理。',
+    '对话模型不支持图片输入时，由它识别图片内容兜底；也用于独立的图片理解调用。多模态模型与支持图片输入的对话模型（如 deepseek-flash、glm-5.3-flash）均可选。',
   'settings.capabilityHint.asr': '语音消息转文本。',
   'settings.capabilityHint.tts': '文本转语音。',
   'settings.capability.chat': '对话',
@@ -457,10 +457,11 @@ export const zhCN = {
     '声明后可在「模型配置」的能力槽位里选用；对话模型必须保留「对话」。',
   'settings.modelDialogCapabilityRequired': '至少声明一种能力',
   'settings.modelDialogInputImage': '接收图片输入',
-  'settings.modelDialogInputImageHint': '对话中可接收浏览器截图等图片块',
+  'settings.modelDialogInputImageHint':
+    '对话中可接收浏览器截图等图片块；勾选后该模型也可被选为图片识别模型',
   'settings.modelDialogVendorNote': '该厂商实际提供的能力：{capabilities}',
   'settings.capabilitySlotsHint':
-    '每种专有能力至多一个生效配置；候选来自各供应商实例里声明了该能力的模型（含厂商预置 id）。',
+    '每种专有能力至多一个生效配置；候选来自各供应商实例里声明了该能力的模型（图片识别同时包含支持图片输入的模型与厂商预置 id）。',
   'settings.capabilitySlotPlaceholder': '选择模型…',
   'settings.capabilitySlotKeyMissing': '缺 API Key',
   'settings.capabilitySlotGoProvider': '去设置',
@@ -1193,6 +1194,16 @@ export const zhCN = {
   'workdirs.selector': '工作目录',
   'workdirs.none': '选择工作目录…',
   'workdirs.missingWarning': '目录不可用（已被移动或删除）',
+  'workdirs.managerTitle': '工作目录',
+  'workdirs.managerDescription':
+    '主工作目录是默认任务目录与相对路径基准；其它目录的权限、保护规则与写入租约各自独立。',
+  'workdirs.primaryBadge': '主工作目录',
+  'workdirs.additionalBadge': '其它目录',
+  'workdirs.setPrimary': '设为主目录',
+  'workdirs.addOther': '添加其它目录',
+  'workdirs.settingsAction': '设置',
+  'workdirs.removeBinding': '移除',
+  'workdirs.removeBindingConfirm': '确认移除',
   'workdirs.removeCurrent': '移除当前目录',
   'workdirs.switchBlocked': '有数字员工正在执行，无法切换工作目录',
   'workdirs.settingsTitle': '目录设置',
@@ -1202,7 +1213,7 @@ export const zhCN = {
   'workdirs.settingsPortsHint': '留空表示不限制；当前沙箱版本不强制端口范围，仅记录配置。',
   'workdirs.save': '保存',
   'workdirs.removeBody':
-    '将删除工作目录的改动记录与检查点，并取消所有对话的绑定。工作目录中的文件不会被改动。此操作不可恢复。',
+    '将从本对话移除该工作目录的绑定；若移除的是主工作目录，会自动把最早绑定的其它目录升为主目录。工作目录中的文件不会被改动。',
   'workdirs.removeConfirm': '移除',
   'workdirs.leaseWaiting': '等待 {name} 完成对工作目录的修改',
   'workdirs.leaseWaitingDoing': ' · {reason}',
@@ -2847,7 +2858,7 @@ export const zhCN = {
   'update.cardWaiting': '新版本 v{version} 已下载，等待 {count} 个执行结束后自动应用。',
   'update.cancelDownload': '取消更新',
   'update.cardCancelHint':
-    '取消将跳过此版本（更新的版本仍会自动下载）；在「设置 → 通用」检查更新仍可手动下载',
+    '取消将跳过此版本（更新的版本仍会自动下载）；在「设置 → 关于」检查更新仍可手动下载',
   'update.downloadingLabel': '正在下载更新（{percent}%）',
   'update.availableSkipped': '发现新版本 v{version}（此前已跳过自动更新）',
   'update.downloadSkipped': '下载此版本',
@@ -2858,6 +2869,21 @@ export const zhCN = {
   'update.storeMacAppStore': 'App Store',
   'update.storeFlatpak': 'Flatpak',
   'update.storeSnap': 'Snap',
+
+  // --- 设置 → 关于（AboutSection） -----------------------------------------
+  'about.version': '版本 v{version}',
+  'about.newVersion': '检测到新版本：v{version}',
+  'about.downloadingBackground': '正在后台下载新版本…',
+  'about.updateTo': '更新到 v{version}',
+  'about.installing': '正在安装更新…',
+  'about.idleStatus': '当前没有进行中的更新',
+  'about.website': '官方网站',
+  'about.changelog': '更新日志',
+  'about.recentUpdates': '近期更新',
+  'about.starPrompt': '如果 KepCup 帮到了你，请在 GitHub 点个 Star，这对我们意义重大',
+  'about.starAction': '去点 Star',
+  'about.dismissStar': '关闭',
+  'about.openLinkFailed': '无法打开链接，请稍后重试',
 
   // --- P13-B 任务 4: 首次启动引导（features/onboarding） -----------------------
   'onboarding.welcomeTitle': '欢迎使用 KepCup',
@@ -2943,8 +2969,8 @@ export const zhCN = {
   'settings.autostartApplied': '开机自启已{state}。',
   // --- UI 改版：侧栏 / 聊天区药丸 / 设置弹框 / 对话式新建 Bot -------------------
   'sidebar.startChatTitle': '开始新对话',
-  'sidebar.startChatPlaceholder': '搜索员工…',
-  'sidebar.createBot': '新建员工',
+  'sidebar.startChatPlaceholder': '搜索数字员工…',
+  'sidebar.createBot': '新建数字员工',
   'sidebar.createProject': '新建项目组',
   'sidebar.projectDetail': '项目详情',
   'sidebar.renameBot': '重命名员工',
@@ -2977,6 +3003,7 @@ export const zhCN = {
   'settings.navEnvironment': '环境',
   'settings.navUsage': '用量',
   'settings.navDiagnostics': '诊断',
+  'settings.navAbout': '关于',
   // --- D105 计算机操控 --------------------------------------------------------
   'settings.computerUseSectionTitle': '计算机操控',
   'settings.computerUseSectionHint':
@@ -4215,8 +4242,9 @@ export const zhCN = {
   'settingsItem.capability.rerank.summary': '对检索结果重新排序，提高命中质量',
   'settingsItem.capability.rerank.field.provider': '厂商',
   'settingsItem.capability.rerank.field.model': '模型',
-  'settingsItem.capability.multimodal.title': '看图模型',
-  'settingsItem.capability.multimodal.summary': '让数字员工看懂图片与截图',
+  'settingsItem.capability.multimodal.title': '图片识别模型',
+  'settingsItem.capability.multimodal.summary':
+    '让数字员工看懂图片与截图；对话模型不支持图片输入时作为识图兜底',
   'settingsItem.capability.multimodal.field.provider': '厂商',
   'settingsItem.capability.multimodal.field.model': '模型',
   'settingsItem.capability.asr.title': '语音识别模型',
@@ -4462,6 +4490,8 @@ export const zhCN = {
   'settingsItem.general.chat-display.field.imCards': 'IM 入站卡',
   'settingsItem.general.chat-display.field.watchCards': '监看卡',
   'settingsItem.general.chat-display.field.handoverNotes': '资产交接记录',
+  'settingsItem.general.about.title': '关于',
+  'settingsItem.general.about.summary': '查看版本与更新状态，打开官网、更新日志与 GitHub 仓库',
   'settingsItem.unattended.enable.title': '开启无人值守',
   'settingsItem.unattended.enable.summary':
     '在设定时段内把全部对话置于完全控制级权限（需你亲手确认风险）',
@@ -4913,8 +4943,8 @@ export const zhCN = {
   // + 面板团队分组（2026-11「+」菜单重构：私有 / 公开两档直建入口，无对话框，
   //   参数在访谈对话里逐步完善；公开档仅 canCreatePublicBot 时出现）
   'teamBot.groupSection': '团队',
-  'teamBot.createPrivateAction': '新建服务端员工 - 私有',
-  'teamBot.createPublicAction': '新建服务端员工 - 公开',
+  'teamBot.createPrivateAction': '新建服务端数字员工 - 私有',
+  'teamBot.createPublicAction': '新建服务端数字员工 - 公开',
   'teamBot.createProjectAction': '新建服务端项目组',
   // 多团队服务器下的新建 Bot 选择页（+ 菜单 → 对话区）
   'teamBot.chooseServerTitle': '选择服务端',

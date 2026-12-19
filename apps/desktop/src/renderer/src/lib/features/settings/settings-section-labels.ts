@@ -35,6 +35,7 @@ export const settingsSectionSources: SettingsSectionSource[] = [
   { id: 'environment', labelKey: 'settings.navEnvironment' },
   { id: 'usage', labelKey: 'settings.navUsage' },
   { id: 'diagnostics', labelKey: 'settings.navDiagnostics' },
+  { id: 'about', labelKey: 'settings.navAbout' },
 ];
 
 /**

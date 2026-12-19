@@ -164,6 +164,8 @@ describe('0073 tool_usage_ledger migration', () => {
       // im_accounts.history_seq 列（0092/0093 的 im_account_bots 重建可原样重放）。
       db.exec('drop table if exists im_history;');
       db.exec('alter table im_accounts drop column history_seq;');
+      // 0094（多工作目录）的新表同位置摘除，否则回拨后重放 0094 会因表已存在失败。
+      db.exec('drop table if exists conversation_workdirs;');
       db.pragma('user_version = 72');
       db.prepare(
         `insert into usage_ledger (id, run_id, bot_id, conversation_id, loop_type, provider, model,

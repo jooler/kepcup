@@ -231,6 +231,7 @@ import {
   profileItemSchema,
   workdirProtectRulesSchema,
   workdirSchema,
+  conversationWorkdirBindingSchema,
   runChangeSchema,
   providerConcurrencySchema,
   runSchema,
@@ -2220,13 +2221,32 @@ export const permissionModeOutputSchema = permissionModeStateSchema;
 export const workdirsListOutputSchema = z.object({ workdirs: z.array(workdirSchema) });
 export const workdirsGetInputSchema = z.object({ id: z.string().min(1) });
 export const workdirsGetOutputSchema = z.object({ workdir: workdirSchema.nullable() });
+export const workdirsBindingsInputSchema = z.object({
+  conversationId: z.string().min(1),
+});
+export const workdirsBindingsOutputSchema = z.object({
+  bindings: z.array(conversationWorkdirBindingSchema),
+});
 export const workdirsSelectInputSchema = z.object({
   conversationId: z.string().min(1),
   /** realpath of the picked directory; core re-realpaths and validates. */
   path: z.string().min(1),
+  /**
+   * Default true (legacy single-workdir semantics: bind / switch the primary).
+   * false binds the directory as an additional workdir (or promotes it to
+   * primary when the conversation has no bound workdir yet).
+   */
+  asPrimary: z.boolean().optional(),
 });
-export const workdirsSelectOutputSchema = z.object({ workdir: workdirSchema });
-export const workdirsUnbindInputSchema = z.object({ conversationId: z.string().min(1) });
+export const workdirsSelectOutputSchema = z.object({
+  workdir: workdirSchema,
+  bindings: z.array(conversationWorkdirBindingSchema),
+});
+export const workdirsUnbindInputSchema = z.object({
+  conversationId: z.string().min(1),
+  /** Omitted = clear every binding (legacy unbind); set = remove just this one. */
+  workdirId: z.string().min(1).optional(),
+});
 export const workdirsUpdateInputSchema = z.object({
   id: z.string().min(1),
   // 名称不可改：工作目录名固定为所选文件夹的名字（bind 时取 basename）。
@@ -3662,6 +3682,7 @@ export const rpcMethodSchemas = {
 
   'workdirs.list': { input: voidInput, output: workdirsListOutputSchema },
   'workdirs.get': { input: workdirsGetInputSchema, output: workdirsGetOutputSchema },
+  'workdirs.bindings': { input: workdirsBindingsInputSchema, output: workdirsBindingsOutputSchema },
   'workdirs.select': { input: workdirsSelectInputSchema, output: workdirsSelectOutputSchema },
   'workdirs.unbind': { input: workdirsUnbindInputSchema, output: okOutput },
   'workdirs.update': { input: workdirsUpdateInputSchema, output: workdirsGetOutputSchema },
@@ -4543,6 +4564,7 @@ export const APP_METHODS = [
   'permissions.mode.set',
   'workdirs.list',
   'workdirs.get',
+  'workdirs.bindings',
   'workdirs.select',
   'workdirs.unbind',
   'workdirs.update',

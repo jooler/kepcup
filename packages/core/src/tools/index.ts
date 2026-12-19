@@ -1245,14 +1245,44 @@ export async function buildResponseTools(input: {
       reason: Type.Optional(Type.String({ description: '申请原因，会展示给用户' })),
     }),
     execute: async (params, ctx) => {
-      const workdir = await deps.workdirs.boundWorkdir(identity.conversationId);
-      if (workdir === null) {
+      const bindings =
+        typeof deps.workdirs.boundBindings === 'function'
+          ? await deps.workdirs.boundBindings(identity.conversationId)
+          : await deps.workdirs
+              .boundWorkdir(identity.conversationId)
+              .then((primary) =>
+                primary === null
+                  ? []
+                  : [{ workdir: primary, isPrimary: true, boundAt: primary.createdAt }],
+              );
+      if (bindings.length === 0) {
         return {
           ok: false,
           content: '当前对话未绑定 workdir，无需申请写入租约',
           errorCode: 'INVALID_INPUT',
         };
       }
+      // 多工作目录：任务 cwd 落在哪个已绑定目录就申请那个目录的租约；
+      // 对话轮 / 未落在任何绑定目录的执行仍以主工作目录为默认。
+      const task =
+        typeof deps.workdirs.owningTask === 'function'
+          ? await deps.workdirs.owningTask(identity)
+          : null;
+      const taskCwd = task?.taskCwd ?? deps.taskCwdPath ?? null;
+      const matched =
+        taskCwd !== null
+          ? bindings
+              .filter(
+                (binding) =>
+                  taskCwd === binding.workdir.path ||
+                  taskCwd.startsWith(`${binding.workdir.path}/`),
+              )
+              .sort((a, b) => b.workdir.path.length - a.workdir.path.length)[0]
+          : undefined;
+      const workdir =
+        matched?.workdir ??
+        bindings.find((binding) => binding.isPrimary)?.workdir ??
+        bindings[0]!.workdir;
       if (workdir.status === 'missing') {
         return {
           ok: false,

@@ -2079,10 +2079,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     const mountRegistration: MountRegistration = {
       registeredWindowsPaths: async () => {
         const registered = new Set<string>([paths.home]);
-        for (const conversation of await conversations.list()) {
-          if (conversation.workdirId === null) continue;
-          const workdir = await workdirsService.get(conversation.workdirId);
-          if (workdir !== null) registered.add(canonicalPath(workdir.path));
+        for (const boundPath of await workdirsService.allBoundPaths()) {
+          registered.add(canonicalPath(boundPath));
         }
         for (const grantPath of await grants.listActivePaths())
           registered.add(canonicalPath(grantPath));
@@ -3581,8 +3579,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       fetcher: services.browserRpc,
       profileKeyFor: async (botId) => browserProfiles.profileKeyFor(botId),
       allowLoopback: async (conversationId) => {
-        const workdir = await workdirRuntime.boundWorkdir(conversationId);
-        return workdir !== null && workdir.status === 'available';
+        const bindings = await workdirRuntime.boundBindings(conversationId);
+        return bindings.some((binding) => binding.workdir.status === 'available');
       },
       deliverAlert: async (input) => orchestrator.deliverWatchAlertToBot(input),
       publish: (event, payload) => events.emit(event as never, payload as never),

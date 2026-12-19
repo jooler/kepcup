@@ -566,3 +566,292 @@ describe('厂商向量（网关 → 适配器）', () => {
     );
   });
 });
+
+describe('图片识别模型（multimodal）：能力模型候选与 pi 模型桥', () => {
+  function openAiSseResponse(text: string): Response {
+    const chunk = (delta: Record<string, unknown>, finish: string | null) =>
+      `data: ${JSON.stringify({
+        id: 'chatcmpl-test',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model: 'test-model',
+        choices: [{ index: 0, delta, finish_reason: finish }],
+      })}\n\n`;
+    const body =
+      chunk({ role: 'assistant', content: text }, null) + chunk({}, 'stop') + 'data: [DONE]\n\n';
+    return new Response(body, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  }
+
+  const DEEPSEEK_LIKE_INSTANCE: ProviderInstance = {
+    id: 'deepseek',
+    vendor: null,
+    name: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com/anthropic',
+    enabled: true,
+    api: 'anthropic-messages',
+    builtinCatalog: false,
+    models: [{ id: 'deepseek-flash', capabilities: ['chat'], contextWindow: 128_000 }],
+  };
+
+  it('providerInfoList 回填图片识别标记：目录视觉模型 / 图片输入 / multimodal', async () => {
+    const settings = makeSettings({
+      modelProviders: [
+        {
+          ...structuredClone(DEEPSEEK_LIKE_INSTANCE),
+          models: [
+            { id: 'deepseek-flash', capabilities: ['chat'], contextWindow: 128_000 },
+            { id: 'deepseek-v4-pro', capabilities: ['chat'], contextWindow: 128_000 },
+            {
+              id: 'my-vision',
+              capabilities: ['chat'],
+              contextWindow: 128_000,
+              input: ['text', 'image'],
+            },
+            { id: 'my-mm', capabilities: ['multimodal'], contextWindow: 128_000 },
+          ],
+        },
+        {
+          id: 'zai',
+          vendor: null,
+          name: 'Z.ai',
+          baseUrl: 'https://api.z.ai/api/paas/v4',
+          enabled: true,
+          models: [
+            { id: 'GLM-5.3-Flash', capabilities: ['chat'], contextWindow: 128_000 },
+            { id: 'GLM-5.3', capabilities: ['chat'], contextWindow: 128_000 },
+          ],
+        },
+      ],
+    });
+    const infos = await providerInfoList(
+      buildModelRegistry({ settings, secrets: fakeSecrets({}), logger: LOGGER }),
+      settings,
+      fakeSecrets({}),
+    );
+    const ds = infos.find((entry) => entry.id === 'deepseek');
+    expect(ds?.models.find((m) => m.id === 'deepseek-flash')?.vision).toBe(true);
+    expect(ds?.models.find((m) => m.id === 'deepseek-v4-pro')?.vision).toBeUndefined();
+    expect(ds?.models.find((m) => m.id === 'my-vision')?.vision).toBe(true);
+    expect(ds?.models.find((m) => m.id === 'my-mm')?.vision).toBe(true);
+    const zai = infos.find((entry) => entry.id === 'zai');
+    expect(zai?.models.find((m) => m.id === 'GLM-5.3-Flash')?.vision).toBe(true);
+    expect(zai?.models.find((m) => m.id === 'GLM-5.3')?.vision).toBeUndefined();
+  });
+
+  it('自定义供应商的支持视觉对话模型可作为图片识别模型：走 pi 模型桥发带图请求', async () => {
+    const requests: Array<{ url: string; headers: Headers; body: Record<string, unknown> }> = [];
+    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({
+        url: String(url),
+        headers: new Headers(init?.headers),
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      });
+      return openAiSseResponse('图里是一张红色图片');
+    }) as unknown as typeof fetch;
+    const settings = makeSettings({
+      capabilityModels: {
+        embedding: null,
+        rerank: null,
+        multimodal: { provider: 'custom:mine', model: 'deepseek-flash' },
+        asr: null,
+        tts: null,
+      },
+      modelProviders: [
+        {
+          id: 'custom:mine',
+          vendor: null,
+          name: 'Mine',
+          baseUrl: 'https://mine.example/v1',
+          enabled: true,
+          api: 'openai-completions',
+          models: [{ id: 'deepseek-flash', capabilities: ['chat'], contextWindow: 128_000 }],
+        },
+      ],
+    });
+    const result = await mediaService(
+      settings,
+      { 'provider:custom:mine': 'sk-mine' },
+      fetchImpl,
+    ).understandImage({
+      images: ['data:image/png;base64,xxx'],
+      prompt: '图里是什么',
+    });
+    expect(result.text).toBe('图里是一张红色图片');
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.url).toBe('https://mine.example/v1/chat/completions');
+    expect(requests[0]!.headers.get('authorization')).toBe('Bearer sk-mine');
+    const serialized = JSON.stringify(requests[0]!.body);
+    expect(serialized).toContain('data:image/png;base64,xxx');
+    expect(serialized).toContain('图里是什么');
+  });
+
+  it('testCapability multimodal：自定义实例支持未保存 key 探测', async () => {
+    const requests: Array<{ url: string; headers: Headers; body: Record<string, unknown> }> = [];
+    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({
+        url: String(url),
+        headers: new Headers(init?.headers),
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      });
+      return openAiSseResponse('一张图');
+    }) as unknown as typeof fetch;
+    const settings = makeSettings({
+      modelProviders: [
+        {
+          id: 'custom:mine',
+          vendor: null,
+          name: 'Mine',
+          baseUrl: 'https://mine.example/v1',
+          enabled: true,
+          api: 'openai-completions',
+          models: [{ id: 'glm-5.3-flash', capabilities: ['chat'], contextWindow: 128_000 }],
+        },
+      ],
+    });
+    await mediaService(settings, {}, fetchImpl).testCapability(
+      'multimodal',
+      { provider: 'custom:mine', model: 'glm-5.3-flash' },
+      { keyOverride: 'probe-key' },
+    );
+    expect(requests[0]!.headers.get('authorization')).toBe('Bearer probe-key');
+    expect(JSON.stringify(requests[0]!.body)).toContain('data:image/png;base64,');
+  });
+
+  it('Anthropic 协议模板实例（DeepSeek）的图片识别模型也能经 pi 模型桥调用', async () => {
+    const requests: Array<{ url: string; headers: Headers; body: Record<string, unknown> }> = [];
+    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({
+        url: String(url),
+        headers: new Headers(init?.headers),
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      });
+      const event = (name: string, data: Record<string, unknown>) =>
+        `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+      const body = [
+        event('message_start', {
+          type: 'message_start',
+          message: {
+            id: 'msg_test',
+            type: 'message',
+            role: 'assistant',
+            model: 'deepseek-flash',
+            content: [],
+            stop_reason: null,
+            stop_sequence: null,
+            usage: { input_tokens: 1, output_tokens: 1 },
+          },
+        }),
+        event('content_block_start', {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'text', text: '' },
+        }),
+        event('content_block_delta', {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'text_delta', text: '一张红色图片' },
+        }),
+        event('content_block_stop', { type: 'content_block_stop', index: 0 }),
+        event('message_delta', {
+          type: 'message_delta',
+          delta: { stop_reason: 'end_turn', stop_sequence: null },
+          usage: { output_tokens: 5 },
+        }),
+        event('message_stop', { type: 'message_stop' }),
+      ].join('');
+      return new Response(body, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    }) as unknown as typeof fetch;
+    const settings = makeSettings({
+      capabilityModels: {
+        embedding: null,
+        rerank: null,
+        multimodal: { provider: 'deepseek', model: 'deepseek-flash' },
+        asr: null,
+        tts: null,
+      },
+      modelProviders: [structuredClone(DEEPSEEK_LIKE_INSTANCE)],
+    });
+    const result = await mediaService(
+      settings,
+      { 'provider:deepseek': 'sk-deepseek' },
+      fetchImpl,
+    ).understandImage({
+      images: ['data:image/png;base64,xxx'],
+      prompt: '图里是什么',
+    });
+    expect(result.text).toBe('一张红色图片');
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.url).toContain('api.deepseek.com');
+    expect(requests[0]!.url).toContain('/messages');
+    const serialized = JSON.stringify(requests[0]!.body);
+    expect(serialized).toContain('"type":"image"');
+    expect(serialized).toContain('"media_type":"image/png"');
+    expect(serialized).toContain('"data":"xxx"');
+    expect(serialized).toContain('图里是什么');
+  });
+
+  it('图片识别模型桥接：停用实例 / 缺 Key 给出明确错误码', async () => {
+    const fetchImpl = (async () => {
+      throw new Error('should not request without valid instance or key');
+    }) as unknown as typeof fetch;
+    const disabled = makeSettings({
+      capabilityModels: {
+        embedding: null,
+        rerank: null,
+        multimodal: { provider: 'custom:mine', model: 'deepseek-flash' },
+        asr: null,
+        tts: null,
+      },
+      modelProviders: [
+        {
+          id: 'custom:mine',
+          vendor: null,
+          name: 'Mine',
+          baseUrl: 'https://mine.example/v1',
+          enabled: false,
+          api: 'openai-completions',
+          models: [{ id: 'deepseek-flash', capabilities: ['chat'], contextWindow: 128_000 }],
+        },
+      ],
+    });
+    await expect(
+      mediaService(disabled, { 'provider:custom:mine': 'sk-mine' }, fetchImpl).understandImage({
+        images: ['data:image/png;base64,xxx'],
+        prompt: '图里是什么',
+      }),
+    ).rejects.toMatchObject({ code: 'PROVIDER_UNAVAILABLE' });
+
+    const noKey = makeSettings({
+      capabilityModels: {
+        embedding: null,
+        rerank: null,
+        multimodal: { provider: 'custom:mine', model: 'deepseek-flash' },
+        asr: null,
+        tts: null,
+      },
+      modelProviders: [
+        {
+          id: 'custom:mine',
+          vendor: null,
+          name: 'Mine',
+          baseUrl: 'https://mine.example/v1',
+          enabled: true,
+          api: 'openai-completions',
+          models: [{ id: 'deepseek-flash', capabilities: ['chat'], contextWindow: 128_000 }],
+        },
+      ],
+    });
+    await expect(
+      mediaService(noKey, {}, fetchImpl).understandImage({
+        images: ['data:image/png;base64,xxx'],
+        prompt: '图里是什么',
+      }),
+    ).rejects.toMatchObject({ code: 'PROVIDER_AUTH_FAILED' });
+  });
+});

@@ -1063,15 +1063,28 @@ export class Orchestrator {
         if (requested === 'workspace') {
           return workspacePathFor(deps.paths, botId, conversationId);
         }
-        const workdir = await deps.workdirs.boundWorkdir(conversationId);
+        const bindings = await deps.workdirs.boundBindings(conversationId);
+        const workdir =
+          bindings.find((binding) => binding.isPrimary)?.workdir ?? bindings[0]?.workdir ?? null;
         const available = workdir !== null && workdir.status === 'available';
         if (requested === 'workdir') {
           if (!available) throw new AppError('INVALID_INPUT', '本对话没有可用的 workdir');
           return workdir.path;
         }
-        // Omitted: the bound workdir when available, else the bot's home
-        // (D154 — no longer the conversation workspace). A background write
-        // task's default home is decided by TaskHost before it gets here.
+        if (requested !== undefined) {
+          // 多工作目录：允许任务显式选本对话已绑定的其它工作目录（绝对路径）作为 cwd；
+          // 默认 cwd / 相对路径基准仍取主工作目录。
+          const match = bindings.find(
+            (binding) => canonicalPath(binding.workdir.path) === canonicalPath(requested),
+          );
+          if (match === undefined || match.workdir.status !== 'available') {
+            throw new AppError('INVALID_INPUT', `cwd 不是本对话绑定的可用工作目录：${requested}`);
+          }
+          return match.workdir.path;
+        }
+        // Omitted: the primary bound workdir when available, else the bot's
+        // home (D154 — no longer the conversation workspace). A background
+        // write task's default home is decided by TaskHost before it gets here.
         return available ? workdir.path : botHomePath(deps.paths, botId);
       },
       // v2.3 §3.7: a delegated task's ask_user card goes to the issuer's chat
@@ -5340,6 +5353,7 @@ export class Orchestrator {
     if (target === canonicalPath(workspacePathFor(this.#deps.paths, botId, conversationId))) {
       return 'workspace';
     }
+    // Primary and additional bound workdirs (多目录) both surface as 'workdir'.
     return 'workdir';
   }
 

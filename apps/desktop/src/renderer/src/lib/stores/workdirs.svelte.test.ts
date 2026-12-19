@@ -14,6 +14,8 @@ const { handlers, state } = vi.hoisted(() => ({
     calls: [] as Array<{ method: string; input: unknown }>,
     workdirs: [] as unknown[],
     byId: new Map<string, unknown>(),
+    bindings: [] as unknown[],
+    selectResult: null as { workdir: unknown; bindings: unknown[] } | null,
   },
 }));
 
@@ -30,6 +32,8 @@ vi.mock('$lib/rpc/client.svelte', () => ({
         const id = (input as { id: string }).id;
         return { workdir: state.byId.get(id) ?? null };
       }
+      if (method === 'workdirs.bindings') return { bindings: state.bindings };
+      if (method === 'workdirs.select' && state.selectResult !== null) return state.selectResult;
       return { ok: true };
     },
   },
@@ -59,6 +63,8 @@ beforeEach(() => {
   state.calls = [];
   state.workdirs = [];
   state.byId.clear();
+  state.bindings = [];
+  state.selectResult = null;
   handlers.clear();
   workdirs.recent = [];
   // 每个用例重新挂监听（store 只 start 一次，事件表由上面的 mock 保管）。
@@ -106,5 +112,51 @@ describe('workdirs bound lookup', () => {
     workdirs.ensure('wkd_1');
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(callsOf('workdirs.get')).toBe(0);
+  });
+});
+
+describe('multi-workdir bindings store', () => {
+  it('loads bindings for a conversation (primary first) and caches them', async () => {
+    state.bindings = [
+      { workdir: workdir('wkd_extra', { name: 'extra' }), isPrimary: false, boundAt: 2 },
+      { workdir: workdir('wkd_main', { name: 'main' }), isPrimary: true, boundAt: 1 },
+    ];
+    const loaded = await workdirs.loadBindings('conv_1');
+    expect(loaded).toHaveLength(2);
+    expect(workdirs.bindingsOf('conv_1').map((b) => b.workdir.name)).toEqual(['extra', 'main']);
+    // Both workdirs enter the recent cache for boundOf resolution.
+    expect(workdirs.boundOf('conv_1', 'wkd_extra')?.name).toBe('extra');
+  });
+
+  it('passes asPrimary:false and updates the binding cache from the select result', async () => {
+    const extra = workdir('wkd_2', { name: 'extra' });
+    const primary = workdir('wkd_1', { name: 'main' });
+    state.selectResult = {
+      workdir: extra,
+      bindings: [
+        { workdir: primary, isPrimary: true, boundAt: 1 },
+        { workdir: extra, isPrimary: false, boundAt: 2 },
+      ],
+    };
+    await workdirs.select('conv_1', extra.path, { asPrimary: false });
+    const call = state.calls.find((entry) => entry.method === 'workdirs.select');
+    expect(call?.input).toMatchObject({
+      conversationId: 'conv_1',
+      path: extra.path,
+      asPrimary: false,
+    });
+    expect(workdirs.bindingsOf('conv_1')).toHaveLength(2);
+    expect(workdirs.bindingsOf('conv_1')[1]?.workdir.id).toBe('wkd_2');
+  });
+
+  it('removes only the given binding via workdirs.unbind', async () => {
+    state.bindings = [
+      { workdir: workdir('wkd_1'), isPrimary: true, boundAt: 1 },
+      { workdir: workdir('wkd_2'), isPrimary: false, boundAt: 2 },
+    ];
+    await workdirs.unbind('conv_1', 'wkd_2');
+    const call = state.calls.find((entry) => entry.method === 'workdirs.unbind');
+    expect(call?.input).toEqual({ conversationId: 'conv_1', workdirId: 'wkd_2' });
+    expect(callsOf('workdirs.bindings')).toBeGreaterThan(0);
   });
 });

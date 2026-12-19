@@ -590,6 +590,40 @@ function capabilityOf(item: SettingItem): CapabilityModelKey | null {
   return entry === undefined ? null : (entry[0] as CapabilityModelKey);
 }
 
+/** 图片识别候选判定：显式 multimodal 能力 / 声明图片输入 / core 按 pi 目录回填的 vision。 */
+function imageRecognitionModel(model: ProviderInfo['models'][number]): boolean {
+  return (
+    model.vision === true ||
+    model.capabilities.includes('multimodal') ||
+    (model.input?.includes('image') ?? false)
+  );
+}
+
+/** 某供应商在指定能力下的模型候选（登记模型 + 厂商预置 id，排重）。 */
+function capabilityModelOptions(
+  provider: ProviderInfo,
+  capability: CapabilityModelKey,
+): Array<{ value: string; label: string }> {
+  const declared = provider.models
+    .filter((m) =>
+      capability === 'multimodal' ? imageRecognitionModel(m) : m.capabilities.includes(capability),
+    )
+    .map((m) => ({
+      value: `${provider.id}/${m.id}`,
+      label: `${provider.name} · ${m.name}`,
+    }));
+  const declaredIds = new Set(declared.map((option) => option.value));
+  const presets = (
+    provider.vendor !== undefined ? VENDOR_DESCRIPTORS[provider.vendor].presets[capability] : []
+  )
+    .filter((model) => !declaredIds.has(`${provider.id}/${model}`))
+    .map((model) => ({
+      value: `${provider.id}/${model}`,
+      label: `${provider.name} · ${model}`,
+    }));
+  return [...declared, ...presets];
+}
+
 export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
   // 是否已配 Key 以 providers.list 为准（同一供应商可有多个 Key）。
   const keyed = async (provider: string): Promise<boolean> =>
@@ -600,17 +634,32 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
 
   /** 支持该能力的供应商实例：内置厂商按描述符能力矩阵，自定义实例限有事实
    *  标准的 OpenAI 兼容接口（向量 / TTS / ASR，DEV-133 起语音也是标准端点）；
-   *  停用的实例不进候选。 */
+   *  停用的实例不进候选。图片识别（multimodal）另算：用户已添加的任意供应商
+   *  实例里，只要存在声明多模态 / 支持图片输入的模型（含 pi 目录回填的
+   *  deepseek-flash、glm-5.3-flash 等视觉对话模型）就进候选。 */
   const capableProviders = async (capability: CapabilityModelKey): Promise<ProviderInfo[]> => {
-    // Anthropic 协议端点没有 OpenAI 兼容的媒体接口，候选要排除。
-    const apiById = new Map(
-      (await deps.settings.get()).modelProviders.map((p) => [p.id, p.api] as const),
-    );
+    const settings = await deps.settings.get();
+    const instanceIds = new Set(settings.modelProviders.map((p) => p.id));
+    // 非图片识别能力：Anthropic 协议端点没有 OpenAI 兼容的媒体接口，候选要排除。
+    const apiById = new Map(settings.modelProviders.map((p) => [p.id, p.api] as const));
     const providers = await deps.providers.list();
     const keyedIds = new Set(providers.filter((provider) => provider.hasKey).map((p) => p.id));
     return providers
       .filter((provider) => {
-        if (provider.kind === 'builtin' || !provider.enabled) return false;
+        if (!provider.enabled) return false;
+        if (capability === 'multimodal') {
+          // 未添加的 pi 内置目录 / 占位供应商没有可配置模型，不进候选。
+          if (provider.kind === 'builtin' && !instanceIds.has(provider.id)) return false;
+          if (
+            provider.kind !== 'builtin' &&
+            provider.kind !== 'vendor' &&
+            !instanceIds.has(provider.id)
+          ) {
+            return false;
+          }
+          return capabilityModelOptions(provider, capability).length > 0;
+        }
+        if (provider.kind === 'builtin') return false;
         if (provider.vendor !== undefined) {
           return VENDOR_DESCRIPTORS[provider.vendor].capabilities.includes(capability);
         }
@@ -651,28 +700,10 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
         }));
       }
       if (field.name === 'model') {
-        // 模型候选 = 实例里声明该能力的登记模型 + 内置厂商的预置 id（实例
-        // 未登记也能直接选）；已有 Key 的实例排前面。
-        return candidates.flatMap((provider) => {
-          const declared = provider.models
-            .filter((m) => m.capabilities.includes(capability))
-            .map((m) => ({
-              value: `${provider.id}/${m.id}`,
-              label: `${provider.name} · ${m.name}`,
-            }));
-          const declaredIds = new Set(declared.map((option) => option.value));
-          const presets = (
-            provider.vendor !== undefined
-              ? VENDOR_DESCRIPTORS[provider.vendor].presets[capability]
-              : []
-          )
-            .filter((model) => !declaredIds.has(`${provider.id}/${model}`))
-            .map((model) => ({
-              value: `${provider.id}/${model}`,
-              label: `${provider.name} · ${model}`,
-            }));
-          return [...declared, ...presets];
-        });
+        // 模型候选 = 实例里声明该能力（图片识别：多模态或支持图片输入）的
+        // 登记模型 + 内置厂商的预置 id（实例未登记也能直接选）；已有 Key 的
+        // 实例排前面。
+        return candidates.flatMap((provider) => capabilityModelOptions(provider, capability));
       }
       return [];
     },
@@ -702,14 +733,14 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
             .join(' / ')}`,
         };
       }
-      model ??=
-        current?.provider === provider
-          ? current.model
-          : (candidate.models.find((m) => m.capabilities.includes(capability))?.id ??
-            (candidate.vendor !== undefined
-              ? VENDOR_DESCRIPTORS[candidate.vendor].presets[capability][0]
-              : undefined) ??
-            '');
+      if (model === undefined) {
+        if (current?.provider === provider) {
+          model = current.model;
+        } else {
+          const first = capabilityModelOptions(candidate, capability)[0];
+          model = first === undefined ? '' : first.value.slice(first.value.indexOf('/') + 1);
+        }
+      }
       if (model === undefined || model.length === 0) {
         return { ok: false, message: 'model 不能为空' };
       }

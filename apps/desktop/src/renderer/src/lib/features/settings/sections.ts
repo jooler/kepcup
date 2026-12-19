@@ -27,6 +27,7 @@ export type SettingsSectionId =
   | 'environment'
   | 'usage'
   | 'diagnostics'
+  | 'about'
   /** 旧深链 id：shell.openSettings 改开扩展中心，不会渲染成设置分区。 */
   | 'mcp'
   | 'developer'
@@ -67,6 +68,7 @@ const SECTION_FALLBACK_ORDER: ReadonlyArray<
   'environment',
   'usage',
   'diagnostics',
+  'about',
 ];
 
 /**

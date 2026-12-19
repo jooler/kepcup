@@ -25,6 +25,20 @@ interface WorkdirRow {
   last_used_at: number;
 }
 
+export interface ConversationWorkdirRow {
+  workdirId: string;
+  isPrimary: boolean;
+  boundAt: number;
+}
+
+export type BindWorkdirOutcome =
+  | 'confirmed-primary'
+  | 'confirmed-additional'
+  | 'bound-primary'
+  | 'replaced-primary'
+  | 'promoted-primary'
+  | 'added-additional';
+
 interface RunChangeRow {
   run_id: string;
   workdir_id: string;
@@ -208,11 +222,250 @@ export class WorkdirsService {
     await this.#db.prepare('delete from workdirs where id = ?').run(id);
   }
 
+  // --- conversation bindings (多工作目录，main 0094) -------------------------
+
+  /** All workdir bindings of a conversation, primary first then binding order. */
+  async listBindings(conversationId: string): Promise<ConversationWorkdirRow[]> {
+    const rows = (await this.#db
+      .prepare(
+        'select workdir_id, is_primary, created_at from conversation_workdirs where conversation_id = ? order by is_primary desc, created_at asc, workdir_id asc',
+      )
+      .all(conversationId)) as Array<{
+      workdir_id: string;
+      is_primary: 0 | 1;
+      created_at: number;
+    }>;
+    return rows.map((row) => ({
+      workdirId: row.workdir_id,
+      isPrimary: row.is_primary === 1,
+      boundAt: row.created_at,
+    }));
+  }
+
+  /**
+   * Binds `workdirId` to `conversationId` and keeps the invariant
+   * "bindings exist ⟺ exactly one primary" plus the legacy
+   * `conversations.workdir_id` mirror (always the primary).
+   *
+   * `asPrimary` false: the directory becomes an additional workdir (or the
+   * primary when the conversation has no binding yet). `asPrimary` true:
+   * already bound → promote in place; new → replace the current primary
+   * (additional bindings stay).
+   */
+  async bindWorkdir(
+    conversationId: string,
+    workdirId: string,
+    asPrimary: boolean,
+  ): Promise<{ outcome: BindWorkdirOutcome; previousPrimaryId: string | null }> {
+    const now = this.#clock.now();
+    let result: { outcome: BindWorkdirOutcome; previousPrimaryId: string | null } = {
+      outcome: 'confirmed-primary',
+      previousPrimaryId: null,
+    };
+    await this.#db.transaction(
+      async (tx) => {
+        const rows = (await tx
+          .prepare(
+            'select workdir_id, is_primary, created_at from conversation_workdirs where conversation_id = ? order by created_at asc, workdir_id asc',
+          )
+          .all(conversationId)) as Array<{
+          workdir_id: string;
+          is_primary: 0 | 1;
+          created_at: number;
+        }>;
+        const existing = rows.find((row) => row.workdir_id === workdirId);
+        const primary = rows.find((row) => row.is_primary === 1) ?? null;
+        const previousPrimaryId = primary?.workdir_id ?? null;
+        if (!asPrimary) {
+          if (existing !== undefined) {
+            result = {
+              outcome: existing.is_primary === 1 ? 'confirmed-primary' : 'confirmed-additional',
+              previousPrimaryId,
+            };
+            return;
+          }
+          if (primary === null) {
+            await tx
+              .prepare(
+                'insert into conversation_workdirs (conversation_id, workdir_id, is_primary, created_at) values (?, ?, 1, ?)',
+              )
+              .run(conversationId, workdirId, now);
+            await tx
+              .prepare('update conversations set workdir_id = ? where id = ?')
+              .run(workdirId, conversationId);
+            result = { outcome: 'bound-primary', previousPrimaryId: null };
+            return;
+          }
+          await tx
+            .prepare(
+              'insert into conversation_workdirs (conversation_id, workdir_id, is_primary, created_at) values (?, ?, 0, ?)',
+            )
+            .run(conversationId, workdirId, now);
+          result = { outcome: 'added-additional', previousPrimaryId };
+          return;
+        }
+        if (existing !== undefined) {
+          if (existing.is_primary === 1) {
+            result = { outcome: 'confirmed-primary', previousPrimaryId };
+            return;
+          }
+          if (primary !== null) {
+            await tx
+              .prepare(
+                'update conversation_workdirs set is_primary = 0 where conversation_id = ? and workdir_id = ?',
+              )
+              .run(conversationId, primary.workdir_id);
+          }
+          await tx
+            .prepare(
+              'update conversation_workdirs set is_primary = 1 where conversation_id = ? and workdir_id = ?',
+            )
+            .run(conversationId, workdirId);
+          await tx
+            .prepare('update conversations set workdir_id = ? where id = ?')
+            .run(workdirId, conversationId);
+          result = { outcome: 'promoted-primary', previousPrimaryId };
+          return;
+        }
+        if (primary === null) {
+          await tx
+            .prepare(
+              'insert into conversation_workdirs (conversation_id, workdir_id, is_primary, created_at) values (?, ?, 1, ?)',
+            )
+            .run(conversationId, workdirId, now);
+          await tx
+            .prepare('update conversations set workdir_id = ? where id = ?')
+            .run(workdirId, conversationId);
+          result = { outcome: 'bound-primary', previousPrimaryId: null };
+          return;
+        }
+        await tx
+          .prepare('delete from conversation_workdirs where conversation_id = ? and is_primary = 1')
+          .run(conversationId);
+        await tx
+          .prepare(
+            'insert into conversation_workdirs (conversation_id, workdir_id, is_primary, created_at) values (?, ?, 1, ?)',
+          )
+          .run(conversationId, workdirId, now);
+        await tx
+          .prepare('update conversations set workdir_id = ? where id = ?')
+          .run(workdirId, conversationId);
+        result = { outcome: 'replaced-primary', previousPrimaryId };
+      },
+      { mode: 'immediate' },
+    );
+    return result;
+  }
+
+  /**
+   * Removes one binding (`workdirId` given) or every binding (omitted).
+   * Removing the primary promotes the earliest-bound remaining workdir
+   * (created_at asc, workdir_id asc); when none remains the conversation
+   * becomes unbound. Keeps the legacy `conversations.workdir_id` mirror.
+   */
+  async removeBinding(
+    conversationId: string,
+    workdirId?: string,
+  ): Promise<{
+    removedIds: string[];
+    promotedId: string | null;
+    previousPrimaryId: string | null;
+  }> {
+    let result: {
+      removedIds: string[];
+      promotedId: string | null;
+      previousPrimaryId: string | null;
+    } = { removedIds: [], promotedId: null, previousPrimaryId: null };
+    await this.#db.transaction(
+      async (tx) => {
+        const rows = (await tx
+          .prepare(
+            'select workdir_id, is_primary, created_at from conversation_workdirs where conversation_id = ? order by created_at asc, workdir_id asc',
+          )
+          .all(conversationId)) as Array<{
+          workdir_id: string;
+          is_primary: 0 | 1;
+          created_at: number;
+        }>;
+        if (rows.length === 0) {
+          // Legacy fallback: a conversation written through the old
+          // `conversations.workdir_id` column only (pre-backfill / direct DB).
+          const legacy = (await tx
+            .prepare('select workdir_id, created_at from conversations where id = ?')
+            .get(conversationId)) as { workdir_id: string | null; created_at: number } | undefined;
+          if (legacy?.workdir_id != null) {
+            rows.push({
+              workdir_id: legacy.workdir_id,
+              is_primary: 1,
+              created_at: legacy.created_at,
+            });
+          }
+        }
+        const primary = rows.find((row) => row.is_primary === 1) ?? null;
+        const previousPrimaryId = primary?.workdir_id ?? null;
+        if (workdirId === undefined) {
+          if (rows.length === 0) return;
+          await tx
+            .prepare('delete from conversation_workdirs where conversation_id = ?')
+            .run(conversationId);
+          await tx
+            .prepare('update conversations set workdir_id = null where id = ?')
+            .run(conversationId);
+          result = {
+            removedIds: rows.map((row) => row.workdir_id),
+            promotedId: null,
+            previousPrimaryId,
+          };
+          return;
+        }
+        const target = rows.find((row) => row.workdir_id === workdirId);
+        if (target === undefined) {
+          result = { removedIds: [], promotedId: null, previousPrimaryId };
+          return;
+        }
+        await tx
+          .prepare('delete from conversation_workdirs where conversation_id = ? and workdir_id = ?')
+          .run(conversationId, workdirId);
+        let promotedId: string | null = null;
+        if (target.is_primary === 1) {
+          const remaining = rows.filter((row) => row.workdir_id !== workdirId);
+          const next = remaining[0] ?? null;
+          if (next !== null) {
+            await tx
+              .prepare(
+                'update conversation_workdirs set is_primary = 1 where conversation_id = ? and workdir_id = ?',
+              )
+              .run(conversationId, next.workdir_id);
+            promotedId = next.workdir_id;
+          }
+          await tx
+            .prepare('update conversations set workdir_id = ? where id = ?')
+            .run(promotedId, conversationId);
+        }
+        result = { removedIds: [workdirId], promotedId, previousPrimaryId };
+      },
+      { mode: 'immediate' },
+    );
+    return result;
+  }
+
+  /** Every workdir path bound to at least one conversation (新表 ∪ 旧列镜像)。 */
+  async allBoundPaths(): Promise<string[]> {
+    const rows = (await this.#db
+      .prepare(
+        'select distinct w.path as path from conversation_workdirs cw join workdirs w on w.id = cw.workdir_id union select distinct w.path as path from conversations c join workdirs w on w.id = c.workdir_id where c.workdir_id is not null',
+      )
+      .all()) as Array<{ path: string }>;
+    return rows.map((row) => row.path);
+  }
+
   /** Ids of conversations still bound to this workdir (unbind on remove). */
   async conversationsBound(id: string): Promise<string[]> {
     const rows = (await this.#db
-      .prepare('select id from conversations where workdir_id = ?')
-      .all(id)) as Array<{ id: string }>;
+      .prepare(
+        'select conversation_id as id from conversation_workdirs where workdir_id = ? union select id from conversations where workdir_id = ?',
+      )
+      .all(id, id)) as Array<{ id: string }>;
     return rows.map((r) => r.id);
   }
 

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { fade, fly } from 'svelte/transition';
-  import { ChevronLeft, ChevronRight } from '@lucide/svelte';
+  import { ChevronLeft, ChevronRight, Info } from '@lucide/svelte';
   import { t } from '$lib/i18n';
   import { shell } from '$lib/stores/shell.svelte';
   import { motionMs, MOTION } from '$lib/motion';
@@ -93,7 +93,10 @@
       >
         <ChevronLeft class="size-5" aria-hidden="true" />
       </Button>
-      <h1 class="truncate text-base font-semibold">{label}</h1>
+      <h1 class="flex min-w-0 items-center gap-1.5 text-base font-semibold">
+        {#if section === 'about'}<Info class="size-4 shrink-0" aria-hidden="true" />{/if}
+        <span class="truncate">{label}</span>
+      </h1>
     </div>
 
     {#if section === null}
