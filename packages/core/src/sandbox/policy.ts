@@ -52,8 +52,14 @@ export interface PolicyInput {
   botHome?: { path: string; writable: boolean; trusted?: boolean };
   /** Active grants of the executing bot in the current conversation (P03). */
   grants?: Grant[];
-  /** The conversation's bound workdir (P04). */
+  /** The conversation's bound workdir (P04) — the primary one, legacy single field. */
   workdir?: PolicyWorkdir;
+  /**
+   * Every bound workdir with its own lease state / protect rules (多工作目录，
+   * main 0094). Each mounts independently: read-only unless this run holds a
+   * write lease on that directory; `workdir` may be repeated here (deduped).
+   */
+  workdirs?: PolicyWorkdir[];
   /**
    * D140-4: the task executes in an isolated worktree. The tree becomes the
    * write root; the main workdir is a read-only reference (it is already
@@ -189,8 +195,15 @@ export function buildSandboxPolicy(input: PolicyInput): SandboxPolicy {
     denyRead = denyRead.filter((denied) => !isAncestor(dir, denied));
   }
 
-  const workdir = input.workdir;
-  if (workdir !== undefined) {
+  const seenWorkdirs = new Set<string>();
+  const workdirList = [...(input.workdir ? [input.workdir] : []), ...(input.workdirs ?? [])].filter(
+    (entry) => {
+      if (seenWorkdirs.has(entry.path)) return false;
+      seenWorkdirs.add(entry.path);
+      return true;
+    },
+  );
+  for (const workdir of workdirList) {
     if (workdir.hasLease && !readOnlyRun) {
       if (domainDirs !== null && writeDomain !== undefined) {
         if (rootContains(workdir.path, writeDomain.root)) {
@@ -202,9 +215,9 @@ export function buildSandboxPolicy(input: PolicyInput): SandboxPolicy {
           pushUnique(readOnly, workdir.path);
         }
       } else {
-        readWrite.push(workdir.path);
+        pushUnique(readWrite, workdir.path);
       }
-    } else readOnly.push(workdir.path);
+    } else pushUnique(readOnly, workdir.path);
     // The workdir allow re-opens whatever denyRead entry it covers (D140-2:
     // a workdir rooted inside a sensitive location); its protect-rule globs
     // re-deny inside it (srt read model: deny-then-allow, last match wins).
@@ -333,7 +346,10 @@ export function buildSandboxPolicy(input: PolicyInput): SandboxPolicy {
     // uv's package cache stays inside the app cache (P06).
     UV_CACHE_DIR: paths.cacheUvDir,
   };
-  const parentPath = input.platform === 'win32' ? (process.env.Path ?? process.env.PATH ?? '') : (process.env.PATH ?? '');
+  const parentPath =
+    input.platform === 'win32'
+      ? (process.env.Path ?? process.env.PATH ?? '')
+      : (process.env.PATH ?? '');
   env.PATH = input.toolchainPathPrefix
     ? `${input.toolchainPathPrefix}${input.platform === 'win32' ? ';' : ':'}${parentPath}`
     : parentPath;

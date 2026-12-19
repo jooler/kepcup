@@ -1,5 +1,6 @@
 <script lang="ts">
   import { FolderOpen, TriangleAlert } from '@lucide/svelte';
+  import type { ConversationWorkdirBinding } from '@kepcup/shared';
   import { t } from '$lib/i18n';
   import { chat } from '$lib/stores/chat.svelte';
   import { workdirs } from '$lib/stores/workdirs.svelte';
@@ -7,6 +8,7 @@
   import { Button } from '$lib/components/ui/button';
   import { Label } from '$lib/components/ui/label';
   import { isTeamHidden } from '$lib/features/team/surface-gate';
+  import WorkdirManagerDialog from './WorkdirManagerDialog.svelte';
   import WorkdirSettingsDialog from './WorkdirSettingsDialog.svelte';
 
   let {
@@ -15,20 +17,32 @@
     disabled,
     /** false = 只挂载弹框不渲染表单区块：右栏「配置」二级菜单用自己的行触发 openWorkdir()。 */
     showBlock = true,
+    /** 项目组等仍按单工作目录语义展示/编辑（直接开目录设置，不展示多目录列表）。 */
+    single = false,
   }: {
     conversationId: string;
     workdirId: string | null;
     disabled?: boolean;
     showBlock?: boolean;
+    single?: boolean;
   } = $props();
 
   let settingsOpen = $state(false);
   let settingsAnchor = $state<string | null>(null);
+  let managerOpen = $state(false);
+  /** 目录设置弹框当前编辑的已绑定目录（null = 待确认的新目录）。 */
+  let settingsWorkdir = $state<ConversationWorkdirBinding['workdir'] | null>(null);
   /** 系统目录选择器刚选出、还没在目录设置弹框里保存确认的路径；保存才正式绑定。 */
   let pendingPath = $state<string | null>(null);
+  /** 待确认的新目录是否作为主工作目录绑定（首次绑定 / 显式切换 vs 添加其它目录）。 */
+  let pendingAsPrimary = $state(true);
 
   const current = $derived(workdirs.boundOf(conversationId, workdirId));
-  // 不在最近列表窗口的绑定按 id 回源（同 BotMenu 的工作目录行）。
+  const bindings = $derived(workdirs.bindingsOf(conversationId));
+  // 绑定列表与最近列表窗口回源（同 BotMenu 的工作目录行）。
+  $effect(() => {
+    void workdirs.loadBindings(conversationId);
+  });
   $effect(() => {
     workdirs.ensure(workdirId);
   });
@@ -44,32 +58,63 @@
     if (request === null) return;
     shell.workdirSettingsRequest = null;
     if (current !== null) {
+      settingsWorkdir = current;
       settingsAnchor = request.anchor;
       settingsOpen = true;
     } else if (!effectiveDisabled) {
-      void pickNew();
+      void pickNew(true);
     }
   });
 
-  // 弹框关闭（保存或取消）即清掉待确认路径，不影响下一次打开。
+  // 弹框关闭（保存或取消）即清掉待确认路径 / 选中目录，不影响下一次打开。
   $effect(() => {
-    if (!settingsOpen) pendingPath = null;
+    if (!settingsOpen) {
+      pendingPath = null;
+      settingsWorkdir = null;
+    }
   });
 
   /** 系统目录选择器选出路径 → 打开待确认模式的目录设置弹框；取消选择则原地不动。 */
-  async function pickNew(): Promise<void> {
+  async function pickNew(asPrimary: boolean): Promise<void> {
     const path = await workdirs.pickPath();
     if (path === null) return;
     pendingPath = path;
+    pendingAsPrimary = asPrimary;
+    settingsWorkdir = null;
+    managerOpen = false;
     settingsOpen = true;
   }
 
-  /** 单步入口（区块触发按钮 / 配置二级菜单行）：已绑直接开目录设置，未绑先选目录。 */
+  /** 单步入口（区块触发按钮 / 配置菜单行）：已绑直接开目录管理列表，未绑先选目录。 */
   export function openWorkdir(): void {
     if (effectiveDisabled) return;
-    if (current !== null) settingsOpen = true;
-    else void pickNew();
+    if (single && current !== null) {
+      settingsWorkdir = current;
+      settingsAnchor = null;
+      settingsOpen = true;
+    } else if (bindings.length > 0 || current !== null) {
+      managerOpen = true;
+    } else {
+      void pickNew(true);
+    }
   }
+
+  function openBindingSettings(binding: ConversationWorkdirBinding): void {
+    managerOpen = false;
+    settingsWorkdir = binding.workdir;
+    settingsAnchor = null;
+    settingsOpen = true;
+  }
+
+  const dialogWorkdir = $derived(pendingPath !== null ? null : (settingsWorkdir ?? current));
+  const bindingCount = $derived(bindings.length);
+  const summary = $derived(
+    current !== null
+      ? !single && bindingCount > 1
+        ? `${current.name} +${bindingCount - 1}`
+        : current.name
+      : t('workdirs.none'),
+  );
 </script>
 
 {#if showBlock && !isTeamHidden('workdir-pick')}
@@ -91,7 +136,7 @@
       {#if missing}<TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
       {:else}<FolderOpen class="size-3.5 shrink-0" aria-hidden="true" />{/if}
       <span class="truncate" data-testid="workdir-selector-name">
-        {current !== null ? current.name : t('workdirs.none')}
+        {summary}
       </span>
     </Button>
     {#if missing}
@@ -105,10 +150,20 @@
   </div>
 {/if}
 
+<WorkdirManagerDialog
+  bind:open={managerOpen}
+  {conversationId}
+  {bindings}
+  disabled={effectiveDisabled}
+  onAdd={() => void pickNew(bindings.length === 0)}
+  onSettings={openBindingSettings}
+/>
+
 <WorkdirSettingsDialog
   bind:open={settingsOpen}
   bind:anchor={settingsAnchor}
-  workdir={current}
+  workdir={dialogWorkdir}
   {conversationId}
   {pendingPath}
+  {pendingAsPrimary}
 />

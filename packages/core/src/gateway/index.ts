@@ -479,6 +479,18 @@ export class ToolGateway {
     return await this.#deps.workdirs.boundWorkdir(identity.conversationId);
   }
 
+  /** All bound workdirs; legacy unit-test stubs only provide `boundWorkdir`. */
+  async #boundWorkdirs(conversationId: string | null) {
+    const workdirs = this.#deps.workdirs;
+    if (typeof workdirs.boundBindings === 'function') {
+      return await workdirs.boundBindings(conversationId);
+    }
+    const primary = await workdirs.boundWorkdir(conversationId);
+    return primary === null
+      ? []
+      : [{ workdir: primary, isPrimary: true, boundAt: primary.createdAt }];
+  }
+
   /**
    * D152: whether the SSH fence is active for this identity. Used by the
    * grep / find front gate for checks that are not path-shaped (an explicit
@@ -1102,13 +1114,13 @@ export class ToolGateway {
       };
     }
 
-    // 1c. D140-4: the `.worktree/` home next to the bound workdir is
+    // 1c. D140-4: the `.worktree/` home next to any bound workdir is
     //     KepCup-internal. Another task's tree may hold `.worktreeinclude`
     //     copies of the very files the protect rules deny, so no identity
     //     reaches it by path — a worktree task's own tree returned above.
-    const boundForHome = await this.#deps.workdirs.boundWorkdir(identity.conversationId);
-    if (boundForHome !== null) {
-      const home = worktreeDirFor(boundForHome.path);
+    const bindings = await this.#boundWorkdirs(identity.conversationId);
+    for (const binding of bindings) {
+      const home = worktreeDirFor(binding.workdir.path);
       if (isInsidePath(resolvedNorm, norm(home))) {
         return {
           kind: 'forbidden',
@@ -1139,11 +1151,17 @@ export class ToolGateway {
       return { kind: 'forbidden', resolvedPath: resolved, reason: '应用数据目录不可访问' };
     }
 
-    // 3. The bound workdir: reads follow the protect rules; writes require
-    //    this run to hold the write lease (P04).
-    const workdir = await this.#deps.workdirs.boundWorkdir(identity.conversationId);
-    if (workdir !== null && isInsidePath(resolvedNorm, norm(workdir.path))) {
-      // D140-4: a worktree task never writes the main workdir directly — its
+    // 3. Every bound workdir (多工作目录): reads follow that workdir's own
+    //    protect rules; writes require this run to hold the write lease of
+    //    that specific workdir (P04). Nested bindings match the innermost
+    //    (longest) directory.
+    const workdirCandidates = bindings
+      .map((binding) => binding.workdir)
+      .filter((candidate) => isInsidePath(resolvedNorm, norm(candidate.path)))
+      .sort((a, b) => b.path.length - a.path.length);
+    const workdir = workdirCandidates[0] ?? null;
+    if (workdir !== null) {
+      // D140-4: a worktree task never writes any bound workdir directly — its
       // changes live in the tree and come back through the「应用到工作目录」
       // card. The tree's lease is keyed on the tree, so the automatic
       // needs_lease path below could otherwise release it and take the
@@ -1153,7 +1171,7 @@ export class ToolGateway {
           kind: 'forbidden',
           resolvedPath: resolved,
           reason:
-            'worktree 任务不能直接写入主工作目录：改动请写在隔离目录，任务结束后应用到工作目录',
+            'worktree 任务不能直接写入绑定的工作目录：改动请写在隔离目录，任务结束后应用到工作目录',
         };
       }
       if (this.#deps.workdirs.matchesProtectRule(workdir, resolved, mode)) {
@@ -1823,12 +1841,19 @@ export class ToolGateway {
       taint !== null && taintService !== undefined
         ? await taintService.networkAllowed(identity)
         : null;
+    // 多工作目录：命令 cwd 落在哪个已绑定目录就用哪个目录的 allowedPorts（未命中
+    // 则沿用主工作目录）。不在任何绑定目录内的 cwd 不因此新增权限。
+    const cwdWorkdir =
+      workdir?.workdirs
+        ?.filter((entry) => isInsidePath(cwd, entry.path))
+        .sort((a, b) => b.path.length - a.path.length)[0] ?? null;
+    const allowedPorts = cwdWorkdir?.allowedPorts ?? workdir?.allowedPorts ?? undefined;
     let effectiveNetwork: SandboxNetworkPolicy;
     if (taint === null || networkAllow !== null) {
       effectiveNetwork = {
         ...req.network,
         allowLocalhost: workdir !== null,
-        allowedPorts: workdir?.allowedPorts ?? undefined,
+        allowedPorts,
       };
       if (
         networkAllow !== null &&
@@ -1840,7 +1865,7 @@ export class ToolGateway {
           mode: 'allowlist',
           allowDomains: [...networkAllow.hosts],
           allowLocalhost: workdir !== null,
-          allowedPorts: workdir?.allowedPorts ?? undefined,
+          allowedPorts,
         };
       }
     } else {
@@ -1848,7 +1873,7 @@ export class ToolGateway {
         mode: 'none',
         allowDomains: [],
         allowLocalhost: workdir !== null,
-        allowedPorts: workdir?.allowedPorts ?? undefined,
+        allowedPorts,
       };
     }
     // `once` 的网络放行只对一条命令有效：命中即在此消费（安全侧——与 once 授权并入
@@ -1904,6 +1929,7 @@ export class ToolGateway {
                 allowReadGlobs: workdir.allowReadGlobs,
               }
             : undefined,
+        workdirs: workdir?.workdirs ?? [],
         taskWorktree:
           workdir !== null && workdir.worktree !== null
             ? {
@@ -2144,8 +2170,9 @@ export class ToolGateway {
     const roots: string[] = [];
     const workspace = this.workspacePath(identity);
     if (workspace !== null) roots.push(workspace, resolveStandingPath(workspace));
-    const workdir = await this.#deps.workdirs.boundWorkdir(identity.conversationId);
-    if (workdir !== null) roots.push(workdir.path, resolveStandingPath(workdir.path));
+    for (const binding of await this.#boundWorkdirs(identity.conversationId)) {
+      roots.push(binding.workdir.path, resolveStandingPath(binding.workdir.path));
+    }
     // D140-4: the task's isolated tree is Bot-writable too.
     const worktree = (await this.#deps.workdirs.taskWorktreePath?.(identity)) ?? null;
     if (worktree !== null) roots.push(worktree, resolveStandingPath(worktree));

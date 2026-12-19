@@ -6,7 +6,7 @@ current final structure of all stores:
 
 | store | SQLite | PostgreSQL | source of truth |
 | --- | --- | --- | --- |
-| `main` | `main.db` | `${prefix}_main` schema | 80 shared tables + 2 PG-only search tables + 2 FTS5 tables + the `messages` trigger |
+| `main` | `main.db` | `${prefix}_main` schema | 81 shared tables + 2 PG-only search tables + 2 FTS5 tables + the `messages` trigger |
 | `runs` | `runs.db` | `${prefix}_runs` | 3 tables |
 | `memory` | `memory.db` | `${prefix}_memory` | 2 shared tables (`memory_items`, `meta` → `memory_meta`) + 3 PG-only tables + 2 FTS5 tables |
 | `wiki` | per-project wiki db | reuses `memory` (`wiki_search`) | one FTS5 table (`wiki_fts`) |
@@ -80,9 +80,9 @@ does not match the baseline:
 | `real` | REAL | DOUBLE PRECISION | floating point |
 | `blob` | BLOB | BYTEA | binary |
 
-Current distribution (85 shared tables, 806 logical columns): 488 `text`, 53
-`json`, 160 `timestampMs`, 28 `int`, 46 `bigint` (40 counters + 6 `rowid`
-aliases), 9 `real`, 18 `bool01`, 4 `blob`. The five PostgreSQL-only tables add
+Current distribution (86 shared tables, 810 logical columns): 490 `text`, 53
+`json`, 161 `timestampMs`, 28 `int`, 46 `bigint` (40 counters + 6 `rowid`
+aliases), 9 `real`, 19 `bool01`, 4 `blob`. The five PostgreSQL-only tables add
 21 `text`, 1 `int` and 1 `timestampMs` column.
 
 Rule of thumb: **if PostgreSQL says BIGINT, the logical type must be

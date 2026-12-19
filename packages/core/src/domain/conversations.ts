@@ -480,9 +480,9 @@ export class ConversationsService {
   ): Promise<Conversation> {
     const bound = (await db
       .prepare(
-        "select workdir_id from conversations where type = 'direct' and direct_bot_id = ? and read_only = 0",
+        "select id, workdir_id from conversations where type = 'direct' and direct_bot_id = ? and read_only = 0",
       )
-      .get(toBotId)) as { workdir_id: string | null } | undefined;
+      .get(toBotId)) as { id: string; workdir_id: string | null } | undefined;
     const workdirId = bound?.workdir_id ?? null;
     const id = newId('conv');
     const now = this.clock.now();
@@ -493,6 +493,34 @@ export class ConversationsService {
             'insert into conversations (id, type, workdir_id, from_bot_id, to_bot_id, created_at) values (?, ?, ?, ?, ?, ?)',
           )
           .run(id, 'bot_direct', workdirId, fromBotId, toBotId, now);
+        // 多工作目录：交换会话镜像被执行 Bot 私聊的全部绑定（主 + 其它），
+        // 透传权限语义不变；主目录仍是 workdir_id 的那一条。
+        if (bound !== undefined) {
+          const rows = (await tx
+            .prepare(
+              'select workdir_id, is_primary, created_at from conversation_workdirs where conversation_id = ?',
+            )
+            .all(bound.id)) as Array<{
+            workdir_id: string;
+            is_primary: 0 | 1;
+            created_at: number;
+          }>;
+          if (rows.length > 0) {
+            for (const row of rows) {
+              await tx
+                .prepare(
+                  'insert into conversation_workdirs (conversation_id, workdir_id, is_primary, created_at) values (?, ?, ?, ?)',
+                )
+                .run(id, row.workdir_id, row.is_primary, row.created_at);
+            }
+          } else if (workdirId !== null) {
+            await tx
+              .prepare(
+                'insert into conversation_workdirs (conversation_id, workdir_id, is_primary, created_at) values (?, ?, 1, ?)',
+              )
+              .run(id, workdirId, now);
+          }
+        }
         for (const botId of [fromBotId, toBotId]) {
           await tx
             .prepare(
@@ -583,9 +611,46 @@ export class ConversationsService {
     workdirId: string | null,
     db: Database = this.db,
   ): Promise<void> {
-    await db
-      .prepare('update conversations set workdir_id = ? where id = ?')
-      .run(workdirId, conversationId);
+    // 多工作目录（main 0094）：`workdir_id` 是主目录的兼容镜像，写入时同步
+    // `conversation_workdirs`（非空 = 设为主目录；null = 清空全部绑定），
+    // 直接调用旧路径的装配 / 测试与运行时的多目录绑定保持同一不变量。
+    const apply = async (handle: Database): Promise<void> => {
+      await handle
+        .prepare('update conversations set workdir_id = ? where id = ?')
+        .run(workdirId, conversationId);
+      await handle
+        .prepare('delete from conversation_workdirs where conversation_id = ? and is_primary = 1')
+        .run(conversationId);
+      if (workdirId === null) {
+        await handle
+          .prepare('delete from conversation_workdirs where conversation_id = ?')
+          .run(conversationId);
+        return;
+      }
+      const existing = (await handle
+        .prepare(
+          'select 1 as hit from conversation_workdirs where conversation_id = ? and workdir_id = ?',
+        )
+        .get(conversationId, workdirId)) as { hit: number } | undefined;
+      if (existing !== undefined) {
+        await handle
+          .prepare(
+            'update conversation_workdirs set is_primary = 1 where conversation_id = ? and workdir_id = ?',
+          )
+          .run(conversationId, workdirId);
+      } else {
+        await handle
+          .prepare(
+            'insert into conversation_workdirs (conversation_id, workdir_id, is_primary, created_at) values (?, ?, 1, ?)',
+          )
+          .run(conversationId, workdirId, this.clock.now());
+      }
+    };
+    if (db === this.db) {
+      await db.transaction(apply, { mode: 'immediate' });
+    } else {
+      await apply(db);
+    }
   }
 
   /**

@@ -1,4 +1,4 @@
-import type { Workdir } from '@kepcup/shared';
+import type { ConversationWorkdirBinding, Workdir } from '@kepcup/shared';
 import { errorText, t } from '$lib/i18n';
 import { core } from '$lib/rpc/client.svelte';
 import { toast } from 'svelte-sonner';
@@ -16,11 +16,22 @@ class WorkdirsState {
    */
   #resolved = $state<Record<string, Workdir | null>>({});
   #resolving = new Set<string>();
+  /**
+   * Per-conversation bindings (primary + additional workdirs). Loaded from
+   * `workdirs.bindings` and kept fresh after mutations / conversation events.
+   */
+  bindings = $state<Record<string, ConversationWorkdirBinding[]>>({});
+  #loadingBindings = new Map<string, Promise<ConversationWorkdirBinding[]>>();
   /** runId -> lease waiting info (holder names the blocking bot + what it is doing). */
   leaseWaiting = $state<
     Record<
       string,
-      { path: string; holderBotId: string | null; holderConversationId: string | null; holderReason: string | null }
+      {
+        path: string;
+        holderBotId: string | null;
+        holderConversationId: string | null;
+        holderReason: string | null;
+      }
     >
   >({});
   #started = false;
@@ -30,7 +41,10 @@ class WorkdirsState {
    * most recently used records, so a conversation bound to an older workdir
    * is looked up by id (`ensure`) instead of rendering 「未设置」.
    */
-  boundOf(conversationId: string | null | undefined, workdirId: string | null | undefined): Workdir | null {
+  boundOf(
+    conversationId: string | null | undefined,
+    workdirId: string | null | undefined,
+  ): Workdir | null {
     void conversationId;
     if (!workdirId) return null;
     return this.recent.find((p) => p.id === workdirId) ?? this.#resolved[workdirId] ?? null;
@@ -49,6 +63,33 @@ class WorkdirsState {
     void this.#lookup(workdirId);
   }
 
+  bindingsOf(conversationId: string | null | undefined): ConversationWorkdirBinding[] {
+    if (!conversationId) return [];
+    return this.bindings[conversationId] ?? [];
+  }
+
+  loadBindings(conversationId: string): Promise<ConversationWorkdirBinding[]> {
+    const pending = this.#loadingBindings.get(conversationId);
+    if (pending !== undefined) return pending;
+    const promise = (async () => {
+      try {
+        const result = (await core.call('workdirs.bindings', { conversationId })) as {
+          bindings?: ConversationWorkdirBinding[];
+        };
+        const bindings = Array.isArray(result.bindings) ? result.bindings : [];
+        this.#setBindings(conversationId, bindings);
+        return bindings;
+      } catch (error) {
+        console.warn('[kepcup] workdir bindings load failed', { conversationId, error });
+        return this.bindingsOf(conversationId);
+      } finally {
+        this.#loadingBindings.delete(conversationId);
+      }
+    })();
+    this.#loadingBindings.set(conversationId, promise);
+    return promise;
+  }
+
   start(): void {
     if (this.#started) return;
     this.#started = true;
@@ -59,6 +100,11 @@ class WorkdirsState {
     core.onEvent('workdir.removed', (payload) => {
       const data = payload as { id: string };
       this.recent = this.recent.filter((p) => p.id !== data.id);
+    });
+    core.onEvent('conversation.updated', (payload) => {
+      const conversation = (payload as { conversation?: { id?: string } }).conversation;
+      const id = conversation?.id;
+      if (typeof id === 'string' && id in this.bindings) void this.loadBindings(id);
     });
     core.onEvent('lease.waiting', (payload) => {
       const data = payload as {
@@ -92,13 +138,36 @@ class WorkdirsState {
     this.recent = result.workdirs;
   }
 
-  async select(conversationId: string, path: string): Promise<Workdir> {
+  async select(
+    conversationId: string,
+    path: string,
+    opts?: { asPrimary?: boolean },
+  ): Promise<Workdir> {
     try {
-      const result = (await core.call('workdirs.select', { conversationId, path })) as {
-        workdir: Workdir;
-      };
+      const result = (await core.call(
+        'workdirs.select',
+        opts?.asPrimary === undefined
+          ? { conversationId, path }
+          : { conversationId, path, asPrimary: opts.asPrimary },
+      )) as { workdir: Workdir; bindings?: ConversationWorkdirBinding[] };
       this.#upsert(result.workdir);
+      if (Array.isArray(result.bindings)) this.#setBindings(conversationId, result.bindings);
+      else void this.loadBindings(conversationId);
       return result.workdir;
+    } catch (error) {
+      toast.error(errorText(codeOf(error), t('chats.errorCode.INTERNAL')));
+      throw error;
+    }
+  }
+
+  /** Removes one binding (or all when workdirId omitted) from a conversation. */
+  async unbind(conversationId: string, workdirId?: string): Promise<void> {
+    try {
+      await core.call(
+        'workdirs.unbind',
+        workdirId === undefined ? { conversationId } : { conversationId, workdirId },
+      );
+      await this.loadBindings(conversationId);
     } catch (error) {
       toast.error(errorText(codeOf(error), t('chats.errorCode.INTERNAL')));
       throw error;
@@ -126,6 +195,10 @@ class WorkdirsState {
   async remove(id: string): Promise<void> {
     try {
       await core.call('workdirs.remove', { id });
+      // Global remove unbinds every conversation: refresh any cached bindings.
+      await Promise.allSettled(
+        Object.keys(this.bindings).map((conversationId) => this.loadBindings(conversationId)),
+      );
     } catch (error) {
       toast.error(errorText(codeOf(error), t('chats.errorCode.INTERNAL')));
       throw error;
@@ -157,6 +230,11 @@ class WorkdirsState {
     } finally {
       this.#resolving.delete(workdirId);
     }
+  }
+
+  #setBindings(conversationId: string, bindings: ConversationWorkdirBinding[]): void {
+    for (const binding of bindings) this.#upsert(binding.workdir);
+    this.bindings = { ...this.bindings, [conversationId]: bindings };
   }
 
   #upsert(workdir: Workdir): void {

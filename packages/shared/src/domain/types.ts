@@ -3575,6 +3575,20 @@ export const workdirSchema = z.object({
 });
 export type Workdir = z.infer<typeof workdirSchema>;
 
+/**
+ * One workdir bound to a conversation: every conversation may bind several
+ * workdirs, exactly one of which is the primary (default cwd / relative-path
+ * base / prompt baseline). Other bound workdirs keep their own protect rules,
+ * leases and checkpoints.
+ */
+export const conversationWorkdirBindingSchema = z.object({
+  workdir: workdirSchema,
+  isPrimary: z.boolean(),
+  /** When the binding was created (epoch ms); the promotion order uses it. */
+  boundAt: z.number(),
+});
+export type ConversationWorkdirBinding = z.infer<typeof conversationWorkdirBindingSchema>;
+
 /** One changed file of a checkpointed run (docs/dev/03-data-model.md "run_changes"). */
 export const runChangeFileSchema = z.object({
   path: z.string(),

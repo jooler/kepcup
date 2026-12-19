@@ -355,11 +355,7 @@ export interface TaskHostDeps {
    * else the bot's home (D154). `'home'` only resolves the path — creation is
    * the orchestrator's `#startTask` (`ensureBotHome`).
    */
-  resolveCwd(
-    botId: string,
-    conversationId: string,
-    requested?: 'workspace' | 'workdir' | 'home',
-  ): Promise<string>;
+  resolveCwd(botId: string, conversationId: string, requested?: string): Promise<string>;
   /**
    * v2.3 (D71 v2) §3.7 执行归属映射：委派执行中需要用户操作的产物（ask_user
    * 提问卡）落在发起方 A 与用户的私聊——谁发出委派，用户就在谁的对话里操作。
@@ -1226,6 +1222,8 @@ export class TaskHost implements TaskToolFacade {
       );
     }
     const cwd = await this.#deps.resolveCwd(botId, conversationId, requestedCwd);
+    // 多工作目录：显式指定其它已绑定目录路径时，任务 cwd、字域与租约都落在该目录；
+    // worktree 隔离仍只支持主工作目录（下方 cwd === workdirPath 复查）。
     if (declaration.domains !== null) {
       // D154: the explicit-cwd check above only sees `home` when it was asked
       // for. With no usable workdir the ordinary default ALSO resolves to the

@@ -1257,6 +1257,16 @@ export const enUS = {
   'workdirs.selector': 'Working directory',
   'workdirs.none': 'Choose a working directory…',
   'workdirs.missingWarning': 'Directory unavailable (moved or deleted)',
+  'workdirs.managerTitle': 'Working directories',
+  'workdirs.managerDescription':
+    'The primary directory is the default task directory and relative-path base; other directories keep their own permissions, protect rules and write leases.',
+  'workdirs.primaryBadge': 'Primary',
+  'workdirs.additionalBadge': 'Additional',
+  'workdirs.setPrimary': 'Set as primary',
+  'workdirs.addOther': 'Add another directory',
+  'workdirs.settingsAction': 'Settings',
+  'workdirs.removeBinding': 'Remove',
+  'workdirs.removeBindingConfirm': 'Confirm remove',
   'workdirs.removeCurrent': 'Remove current directory',
   'workdirs.switchBlocked':
     "A digital employee is running, so the working directory can't be changed",
@@ -1268,7 +1278,7 @@ export const enUS = {
     "Leave blank for no limit. The current sandbox version doesn't enforce port ranges; the setting is only recorded.",
   'workdirs.save': 'Save',
   'workdirs.removeBody':
-    "This will delete the working directory's change records and checkpoints and unbind it from all chats. Files in the working directory won't be changed. This can't be undone.",
+    "This removes the directory's binding from this chat. If it is the primary directory, the earliest-bound remaining directory is promoted to primary. Files in the working directory won't be changed.",
   'workdirs.removeConfirm': 'Remove',
   'workdirs.leaseWaiting': 'Waiting for {name} to finish modifying the working directory',
   'workdirs.leaseWaitingDoing': ' · {reason}',
@@ -4155,7 +4165,7 @@ export const enUS = {
   'im.delete': 'Delete account',
   'im.botSection': 'IM accounts (WeChat)',
   'im.botSectionHint':
-    'Bind here to chat from WeChat. The same WeChat account can bind to multiple digital employees at once (inbound messages are routed by the background router); unchecking only removes this employee. The inline toggle syncs this employee\'s replies back to WeChat (prefixed with [[bot::name]]:).',
+    "Bind here to chat from WeChat. The same WeChat account can bind to multiple digital employees at once (inbound messages are routed by the background router); unchecking only removes this employee. The inline toggle syncs this employee's replies back to WeChat (prefixed with [[bot::name]]:).",
   'im.botSectionAfterCreate': 'IM accounts can be bound after the digital employee is created.',
   'im.botSectionEmpty':
     'No IM accounts yet — add one from the plugin card in the extension center.',

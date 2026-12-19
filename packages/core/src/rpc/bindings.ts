@@ -213,6 +213,8 @@ import {
   workdirsListOutputSchema,
   workdirsGetInputSchema,
   workdirsGetOutputSchema,
+  workdirsBindingsInputSchema,
+  workdirsBindingsOutputSchema,
   workdirsSelectInputSchema,
   workdirsSelectOutputSchema,
   workdirsUnbindInputSchema,
@@ -2171,16 +2173,29 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       const workdir = await domain.workdirs.get(input.id);
       return { workdir: workdir !== null ? await domain.workdirs.refreshStatus(workdir.id) : null };
     }),
+    'workdirs.bindings': method(
+      workdirsBindingsInputSchema,
+      workdirsBindingsOutputSchema,
+      async (input) => ({
+        bindings: await services.workdirRuntime!.boundBindings(input.conversationId),
+      }),
+    ),
     'workdirs.select': method(
       workdirsSelectInputSchema,
       workdirsSelectOutputSchema,
-      async (input) => ({
+      async (input) => {
         // 绑定事件的广播在 WorkdirRuntime.select 里（访谈目录卡也走同一条路）。
-        workdir: await services.workdirRuntime!.select(input.conversationId, input.path),
-      }),
+        const workdir = await services.workdirRuntime!.select(input.conversationId, input.path, {
+          ...(input.asPrimary !== undefined ? { asPrimary: input.asPrimary } : {}),
+        });
+        return {
+          workdir,
+          bindings: await services.workdirRuntime!.boundBindings(input.conversationId),
+        };
+      },
     ),
     'workdirs.unbind': method(workdirsUnbindInputSchema, okOutputSchema, async (input) => {
-      await services.workdirRuntime!.unbind(input.conversationId);
+      await services.workdirRuntime!.unbind(input.conversationId, input.workdirId);
       return { ok: true as const };
     }),
     'workdirs.update': method(
