@@ -112,8 +112,15 @@ export interface TestSshServer {
 
 /** 生成一对 OpenSSH 格式的测试客户端 key（private_key 认证用例）。 */
 export function generateTestClientKey(): { privateKey: string; publicKey: string } {
-  const pair = ssh2.utils.generateKeyPairSync('ed25519');
-  return { privateKey: pair.private, publicKey: pair.public };
+  // ssh2 1.17.0 会剥掉 ed25519 公钥开头的 0x00，约 1/256 产出无法解析的私钥。
+  for (let attempt = 0; attempt < 32; attempt += 1) {
+    const pair = ssh2.utils.generateKeyPairSync('ed25519');
+    const parsed = ssh2.utils.parseKey(pair.private);
+    if (!(parsed instanceof Error) && !Array.isArray(parsed)) {
+      return { privateKey: pair.private, publicKey: pair.public };
+    }
+  }
+  throw new Error('ssh2 连续生成了无法解析的 ed25519 私钥');
 }
 
 /** 生成一把新的 RSA host key（OpenSSH PEM），并给出它的 SHA256 指纹。 */

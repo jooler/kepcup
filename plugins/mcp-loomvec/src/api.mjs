@@ -149,7 +149,7 @@ export class LoomvecApi {
       if (input.signal !== undefined) input.signal.removeEventListener('abort', onAbort);
     }
     if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
-      let location = '';
+      let location;
       try {
         location = response.headers.get('location') ?? '';
       } catch {

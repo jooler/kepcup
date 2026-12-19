@@ -160,7 +160,7 @@ function sensitiveUploadReason(absPath) {
       return '系统目录（' + prefix + '）不允许上传';
     }
   }
-  let home = '';
+  let home;
   try {
     home = os.homedir();
   } catch {
@@ -769,8 +769,8 @@ async function runUploadLocalFileAsset(ctx, args, signal) {
   }
   let info;
   let bytes;
-  let filename = '';
-  let contentType = '';
+  let filename;
+  let contentType;
   try {
     info = await handle.stat();
     if (!info.isFile()) {
@@ -798,6 +798,7 @@ async function runUploadLocalFileAsset(ctx, args, signal) {
       );
     }
     const nameOverride = optionalStringArg(args, 'name', '上传后的文件名');
+    // eslint-disable-next-line no-control-regex -- 拒绝控制字符正是目的
     if (nameOverride !== undefined && /[\\/\u0000-\u001f\u007f]/.test(nameOverride)) {
       throw new ToolError('INVALID_ARGS', 'name 只能是文件名，不能包含路径分隔符或控制字符。');
     }

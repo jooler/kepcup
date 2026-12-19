@@ -20,8 +20,35 @@ import { rawMain } from '../support/raw-db.js';
 
 const PLUGIN_ID = 'io.test/ssh-ops';
 
-const PRIVATE_KEY = ssh2.utils.generateKeyPairSync('ed25519').private;
-const ROTATED_PRIVATE_KEY = ssh2.utils.generateKeyPairSync('ed25519').private;
+function generateUsableEd25519(): string {
+  for (let attempt = 0; attempt < 32; attempt += 1) {
+    const key = ssh2.utils.generateKeyPairSync('ed25519').private;
+    const parsed = ssh2.utils.parseKey(key);
+    if (!(parsed instanceof Error) && !Array.isArray(parsed)) return key;
+  }
+  throw new Error('ssh2 连续生成了无法解析的 ed25519 私钥');
+}
+
+const PRIVATE_KEY = generateUsableEd25519();
+const ROTATED_PRIVATE_KEY = generateUsableEd25519();
+
+/**
+ * ssh2 1.17.0 的 generateKeyPairSync 会剥掉 ed25519 公钥开头的 0x00，约 1/256
+ * 的密钥因此变成 ssh-keygen / parseKey 都拒绝的「Malformed OpenSSH private key」。
+ * 测试要的是一把可用的加密私钥，所以丢掉这种生成结果再生成。
+ */
+function generateUsableEncryptedEd25519(passphrase: string): string {
+  for (let attempt = 0; attempt < 32; attempt += 1) {
+    const encrypted = ssh2.utils.generateKeyPairSync('ed25519', {
+      passphrase,
+      cipher: 'aes256-gcm@openssh.com',
+      rounds: 16,
+    }).private;
+    const parsed = ssh2.utils.parseKey(encrypted, passphrase);
+    if (!(parsed instanceof Error) && !Array.isArray(parsed)) return encrypted;
+  }
+  throw new Error('ssh2 连续生成了无法解析的加密 ed25519 私钥');
+}
 
 const HOST_VALUES = {
   label: '生产服务器',
@@ -567,11 +594,7 @@ describe('ssh-host instances (D152 Phase 1A)', () => {
       },
     ).toMatchObject({ instances: [] });
 
-    const encrypted = ssh2.utils.generateKeyPairSync('ed25519', {
-      passphrase: 'correct-passphrase',
-      cipher: 'aes256-gcm@openssh.com',
-      rounds: 16,
-    }).private;
+    const encrypted = generateUsableEncryptedEd25519('correct-passphrase');
     await expect(
       createHost(core, {
         label: '带口令密钥',
