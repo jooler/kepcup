@@ -86,6 +86,7 @@ describe('settings catalog integrity', () => {
       'general.theme',
       'general.language',
       'general.launch-at-login',
+      'general.about',
       'general.task-loop',
       'unattended.enable',
       'unattended.disable',
@@ -793,5 +794,22 @@ describe('general.conversation-compaction catalog + update schema (D151 P4)', ()
     expect(
       settingsUpdateInputSchema.safeParse({ conversationCompactionKeepRecentRounds: -1 }).success,
     ).toBe(false);
+  });
+});
+
+describe('general.about catalog + deep link', () => {
+  it('关于页是只读链接条目，深链落到 about 分区', () => {
+    const item = getSettingItem('general.about');
+    expect(item).not.toBeNull();
+    expect(item?.group).toBe('general');
+    expect(item?.scope).toBe('global');
+    expect(item?.readOnly).toBe(true);
+    expect(item?.write.maxMode).toBe('link');
+    expect(item?.card).toBeNull();
+    expect(item?.store).toEqual({ kind: 'none' });
+    expect(item?.deepLink).toEqual({ surface: 'settings', section: 'about' });
+    expect(item?.keywords).toEqual(
+      expect.arrayContaining(['关于', '版本', '更新', '官网', '更新日志', 'GitHub']),
+    );
   });
 });

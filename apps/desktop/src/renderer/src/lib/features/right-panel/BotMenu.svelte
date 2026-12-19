@@ -179,10 +179,21 @@
   const workdir = $derived(
     conversationId === undefined ? null : workdirs.boundOf(conversationId, workdirId),
   );
+  const workdirBindings = $derived(
+    conversationId === undefined ? [] : workdirs.bindingsOf(conversationId),
+  );
+  const workdirSummary = $derived(
+    workdir === null
+      ? t('workdirs.none')
+      : workdirBindings.length > 1
+        ? `${workdir.name} +${workdirBindings.length - 1}`
+        : workdir.name,
+  );
   // 绑定早于最近列表窗口（或事件在面板打开前就过去了）：按 id 回源一次。
   $effect(() => {
     if (conversationId === undefined) return;
     workdirs.ensure(workdirId);
+    void workdirs.loadBindings(conversationId);
   });
   const workdirMissing = $derived(workdir !== null && workdir.status === 'missing');
   // 与 WorkdirSelector 一致：Bot 执行中不允许切换工作目录（只读对话是常态禁用，不提示）。
@@ -338,7 +349,7 @@
         <MenuRow
           icon={FolderOpen}
           title={t('workdirs.selector')}
-          summary={workdir !== null ? workdir.name : t('workdirs.none')}
+          summary={workdirSummary}
           testid="bot-config-row-workdir"
           onclick={onOpenWorkdir}
           disabled={workdirBusy}

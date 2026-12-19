@@ -117,6 +117,8 @@ test('workdir selection, switching block while running; no changes card after wr
     await expect(page.locator('[data-testid="workdir-settings-dialog"]')).toBeVisible({
       timeout: 15_000,
     });
+    // 首次绑定的待确认弹框没有上层管理弹框：不显示 `<` 返回按钮。
+    await expect(page.locator('[data-testid="workdir-settings-back"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="workdir-remove"]')).toHaveCount(0);
     await page.locator('[data-testid="workdir-save"]').click();
     await expect(page.locator('[data-testid="bot-config-row-workdir"]')).toContainText(
@@ -137,14 +139,43 @@ test('workdir selection, switching block while running; no changes card after wr
         .locator('[data-testid="conversation-preview"]'),
     ).toContainText('工作目录已绑定', { timeout: 15_000 });
 
-    // 已绑定：再点配置行直接打开目录设置（含「移除当前目录」），取消关闭。
+    // 已绑定：再点配置行打开多目录管理列表（主目录徽标 / 设为主目录 / 添加其它目录），
+    // 行内「设置」进入目录设置（含「移除当前目录」）；Escape 关闭设置。
     await openWorkdirSelector(page);
+    await expect(page.locator('[data-testid="workdir-manager-dialog"]')).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.locator('[data-testid="workdir-primary-badge"]')).toBeVisible();
+    await page.locator('[data-testid="workdir-binding-settings"]').click();
     await expect(page.locator('[data-testid="workdir-settings-dialog"]')).toBeVisible({
       timeout: 15_000,
     });
     await expect(page.locator('[data-testid="workdir-remove"]')).toBeVisible();
+    await expect(page.locator('[data-testid="workdir-settings-back"]')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.locator('[data-testid="workdir-settings-dialog"]')).not.toBeVisible();
+    // 从管理弹框进入目录设置：Esc 关闭设置弹框后回到管理弹框，而不是整个关闭。
+    await expect(page.locator('[data-testid="workdir-manager-dialog"]')).toBeVisible();
+
+    // 左上角 `<` 返回按钮同样回到管理弹框。
+    await page.locator('[data-testid="workdir-binding-settings"]').click();
+    await expect(page.locator('[data-testid="workdir-settings-dialog"]')).toBeVisible({
+      timeout: 15_000,
+    });
+    await page.locator('[data-testid="workdir-settings-back"]').click();
+    await expect(page.locator('[data-testid="workdir-settings-dialog"]')).not.toBeVisible();
+    await expect(page.locator('[data-testid="workdir-manager-dialog"]')).toBeVisible();
+
+    // 「取消」同样回到管理弹框；管理弹框自己的取消才关闭整个流程。
+    await page.locator('[data-testid="workdir-binding-settings"]').click();
+    await expect(page.locator('[data-testid="workdir-settings-dialog"]')).toBeVisible({
+      timeout: 15_000,
+    });
+    await page.locator('[data-testid="workdir-settings-cancel"]').click();
+    await expect(page.locator('[data-testid="workdir-settings-dialog"]')).not.toBeVisible();
+    await expect(page.locator('[data-testid="workdir-manager-dialog"]')).toBeVisible();
+    await page.locator('[data-testid="workdir-manager-close"]').click();
+    await expect(page.locator('[data-testid="workdir-manager-dialog"]')).not.toBeVisible();
 
     // 执行中禁用切换：挂起一个 run
     llm.script('mock-main', [step().hold().replyText('挂起中')]);
@@ -217,10 +248,7 @@ test('two write tasks from different conversations write their own files in para
       viaTask({
         title: '甲写一个',
         ack: '甲开始工作',
-        taskSteps: [
-          step().replyToolCall('write', { path: '甲.txt', content: 'from-a' }),
-          aHeld,
-        ],
+        taskSteps: [step().replyToolCall('write', { path: '甲.txt', content: 'from-a' }), aHeld],
       }),
     );
     await page.locator('[data-testid="composer-input"]').fill('开始工作');

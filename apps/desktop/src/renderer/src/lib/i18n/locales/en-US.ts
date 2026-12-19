@@ -378,7 +378,7 @@ export const enUS = {
   'settings.backgroundModelFollow': 'Follow the lightweight model',
   'settings.capabilityModelsSection': 'Capability models',
   'settings.capabilityModelsHint':
-    "Configure one model per capability: choose a vendor → enter a model ID → enter that vendor's API key (keys are shared per vendor and with the vendor card). The vendor dropdown lists only domestic vendors adapted for that capability.",
+    "Configure one model per capability: choose a vendor → enter a model ID → enter that vendor's API key (keys are shared per vendor and with the vendor card). For image recognition, both multimodal models and image-capable chat models from your added providers can be selected.",
   'settings.capabilityVendorLabel': 'Vendor',
   'settings.capabilityModelLabel': 'Model ID',
   'settings.capabilityNotConfigured': 'Not configured',
@@ -389,7 +389,7 @@ export const enUS = {
   'settings.capabilityMissingFields': 'Choose a vendor and enter a model ID',
   'settings.capabilityTitle.embedding': 'Embedding model',
   'settings.capabilityTitle.rerank': 'Rerank model',
-  'settings.capabilityTitle.multimodal': 'Multimodal model (image understanding)',
+  'settings.capabilityTitle.multimodal': 'Image recognition model',
   'settings.capabilityTitle.asr': 'Speech recognition model',
   'settings.capabilityTitle.tts': 'Speech generation model',
   'settings.capabilityHint.embedding':
@@ -397,7 +397,7 @@ export const enUS = {
   'settings.capabilityHint.rerank':
     'Reranks candidates for memory retrieval; when not configured, results are sorted by relevance score.',
   'settings.capabilityHint.multimodal':
-    'Separate image understanding calls (such as describing screenshots). Images in conversations are handled by the conversation model.',
+    'Recognizes images as a fallback when the conversation model does not accept image input, and for standalone image understanding calls. Both multimodal models and chat models that accept image input (such as deepseek-flash or glm-5.3-flash) can be selected.',
   'settings.capabilityHint.asr': 'Converts voice messages to text.',
   'settings.capabilityHint.tts': 'Text to speech.',
   'settings.capability.chat': 'Chat',
@@ -489,10 +489,11 @@ export const enUS = {
     'Declared capabilities become candidates in the "Model Config" slots; chat models must keep "Chat".',
   'settings.modelDialogCapabilityRequired': 'Declare at least one capability',
   'settings.modelDialogInputImage': 'Accepts image input',
-  'settings.modelDialogInputImageHint': 'Receives browser screenshots and other image blocks',
+  'settings.modelDialogInputImageHint':
+    'Receives browser screenshots and other image blocks; checked models can also be selected as the image recognition model',
   'settings.modelDialogVendorNote': 'Capabilities this vendor actually offers: {capabilities}',
   'settings.capabilitySlotsHint':
-    'At most one active config per capability; candidates come from models declared on provider instances (plus vendor presets).',
+    'At most one active config per capability; candidates come from models declared on provider instances (for image recognition this also includes image-capable models and vendor presets).',
   'settings.capabilitySlotPlaceholder': 'Select a model…',
   'settings.capabilitySlotKeyMissing': 'API key missing',
   'settings.capabilitySlotGoProvider': 'Open provider',
@@ -1256,6 +1257,16 @@ export const enUS = {
   'workdirs.selector': 'Working directory',
   'workdirs.none': 'Choose a working directory…',
   'workdirs.missingWarning': 'Directory unavailable (moved or deleted)',
+  'workdirs.managerTitle': 'Working directories',
+  'workdirs.managerDescription':
+    'The primary directory is the default task directory and relative-path base; other directories keep their own permissions, protect rules and write leases.',
+  'workdirs.primaryBadge': 'Primary',
+  'workdirs.additionalBadge': 'Additional',
+  'workdirs.setPrimary': 'Set as primary',
+  'workdirs.addOther': 'Add another directory',
+  'workdirs.settingsAction': 'Settings',
+  'workdirs.removeBinding': 'Remove',
+  'workdirs.removeBindingConfirm': 'Confirm remove',
   'workdirs.removeCurrent': 'Remove current directory',
   'workdirs.switchBlocked':
     "A digital employee is running, so the working directory can't be changed",
@@ -1267,7 +1278,7 @@ export const enUS = {
     "Leave blank for no limit. The current sandbox version doesn't enforce port ranges; the setting is only recorded.",
   'workdirs.save': 'Save',
   'workdirs.removeBody':
-    "This will delete the working directory's change records and checkpoints and unbind it from all chats. Files in the working directory won't be changed. This can't be undone.",
+    "This removes the directory's binding from this chat. If it is the primary directory, the earliest-bound remaining directory is promoted to primary. Files in the working directory won't be changed.",
   'workdirs.removeConfirm': 'Remove',
   'workdirs.leaseWaiting': 'Waiting for {name} to finish modifying the working directory',
   'workdirs.leaseWaitingDoing': ' · {reason}',
@@ -2984,7 +2995,7 @@ export const enUS = {
   'update.cardWaiting': 'v{version} downloaded; it applies automatically once {count} runs finish.',
   'update.cancelDownload': 'Cancel update',
   'update.cardCancelHint':
-    'Cancelling skips this version and stops auto-updates; it stays discoverable via a manual check in Settings → General',
+    'Cancelling skips this version and stops auto-updates; it stays discoverable via a manual check in Settings → About',
   'update.downloadingLabel': 'Downloading update ({percent}%)',
   'update.availableSkipped': 'New version v{version} found (auto-update was skipped earlier)',
   'update.downloadSkipped': 'Download this version',
@@ -2996,6 +3007,21 @@ export const enUS = {
   'update.storeMacAppStore': 'App Store',
   'update.storeFlatpak': 'Flatpak',
   'update.storeSnap': 'Snap',
+  // --- Settings → About (AboutSection) ------------------------------------
+  'about.version': 'Version v{version}',
+  'about.newVersion': 'New version found: v{version}',
+  'about.downloadingBackground': 'Downloading the new version in the background…',
+  'about.updateTo': 'Update to v{version}',
+  'about.installing': 'Installing update…',
+  'about.idleStatus': 'No update in progress',
+  'about.website': 'Website',
+  'about.changelog': 'Changelog',
+  'about.recentUpdates': 'Recent updates',
+  'about.starPrompt':
+    'If KepCup has been helpful, please give us a Star on GitHub — it means a lot to us.',
+  'about.starAction': 'Star on GitHub',
+  'about.dismissStar': 'Dismiss',
+  'about.openLinkFailed': "Couldn't open the link. Please try again.",
   'onboarding.welcomeTitle': 'Welcome to KepCup',
   'onboarding.welcomeBody':
     "KepCup helps you create, manage, and schedule your digital employees. Each digital employee has its own personality, memory, and abilities. Your data and your digital employees' data are stored locally at:",
@@ -3081,8 +3107,8 @@ export const enUS = {
   'settings.version': 'Version',
   'settings.autostartApplied': 'Launch at login is {state}.',
   'sidebar.startChatTitle': 'Start a new conversation',
-  'sidebar.startChatPlaceholder': 'Search employees…',
-  'sidebar.createBot': 'New employee',
+  'sidebar.startChatPlaceholder': 'Search digital employees…',
+  'sidebar.createBot': 'New digital employee',
   'sidebar.createProject': 'New project group',
   'sidebar.projectDetail': 'Project details',
   'sidebar.renameBot': 'Rename employee',
@@ -3115,6 +3141,7 @@ export const enUS = {
   'settings.navEnvironment': 'Environment',
   'settings.navUsage': 'Usage',
   'settings.navDiagnostics': 'Diagnostics',
+  'settings.navAbout': 'About',
   // --- D105 computer use ------------------------------------------------------
   'settings.computerUseSectionTitle': 'Computer use',
   'settings.computerUseSectionHint':
@@ -4138,7 +4165,7 @@ export const enUS = {
   'im.delete': 'Delete account',
   'im.botSection': 'IM accounts (WeChat)',
   'im.botSectionHint':
-    'Bind here to chat from WeChat. The same WeChat account can bind to multiple digital employees at once (inbound messages are routed by the background router); unchecking only removes this employee. The inline toggle syncs this employee\'s replies back to WeChat (prefixed with [[bot::name]]:).',
+    "Bind here to chat from WeChat. The same WeChat account can bind to multiple digital employees at once (inbound messages are routed by the background router); unchecking only removes this employee. The inline toggle syncs this employee's replies back to WeChat (prefixed with [[bot::name]]:).",
   'im.botSectionAfterCreate': 'IM accounts can be bound after the digital employee is created.',
   'im.botSectionEmpty':
     'No IM accounts yet — add one from the plugin card in the extension center.',
@@ -4460,9 +4487,9 @@ export const enUS = {
   'settingsItem.capability.rerank.summary': 'Reorders search results to improve relevance',
   'settingsItem.capability.rerank.field.provider': 'Provider',
   'settingsItem.capability.rerank.field.model': 'Model',
-  'settingsItem.capability.multimodal.title': 'Vision model',
+  'settingsItem.capability.multimodal.title': 'Image recognition model',
   'settingsItem.capability.multimodal.summary':
-    'Lets digital employees understand images and screenshots',
+    'Lets digital employees understand images and screenshots; used as a fallback when the conversation model does not accept image input',
   'settingsItem.capability.multimodal.field.provider': 'Provider',
   'settingsItem.capability.multimodal.field.model': 'Model',
   'settingsItem.capability.asr.title': 'Speech recognition model',
@@ -4730,6 +4757,9 @@ export const enUS = {
   'settingsItem.general.chat-display.field.imCards': 'IM message cards',
   'settingsItem.general.chat-display.field.watchCards': 'Watch alert cards',
   'settingsItem.general.chat-display.field.handoverNotes': 'Handover notes',
+  'settingsItem.general.about.title': 'About',
+  'settingsItem.general.about.summary':
+    'View the version and update status, and open the website, changelog, and GitHub repository',
   'settingsItem.unattended.enable.title': 'Turn on unattended mode',
   'settingsItem.unattended.enable.summary':
     'Put every conversation at the full-control level during a set period (you must confirm the risk yourself)',
@@ -5224,8 +5254,8 @@ export const enUS = {
   // entries, no dialog — parameters are filled in during the interview; the public
   // entry only appears with canCreatePublicBot)
   'teamBot.groupSection': 'Team',
-  'teamBot.createPrivateAction': 'New server employee – private',
-  'teamBot.createPublicAction': 'New server employee – public',
+  'teamBot.createPrivateAction': 'New server digital employee – private',
+  'teamBot.createPublicAction': 'New server digital employee – public',
   'teamBot.createProjectAction': 'New server project group',
   // Server picker for "new server Bot" when multiple team servers are connected
   'teamBot.chooseServerTitle': 'Choose a server',

@@ -999,7 +999,12 @@ CREATE TRIGGER messages_touch_updated_at
           default: { kind: 'literal', value: '{}' },
         },
         // D156：账号内历史序号分配器（先例 conversations.last_seq）。
-        { name: 'history_seq', type: 'bigint', notNull: true, default: { kind: 'literal', value: 0 } },
+        {
+          name: 'history_seq',
+          type: 'bigint',
+          notNull: true,
+          default: { kind: 'literal', value: 0 },
+        },
         { name: 'created_at', type: 'timestampMs', notNull: true },
         { name: 'updated_at', type: 'timestampMs', notNull: true },
       ],
@@ -2335,6 +2340,41 @@ CREATE TRIGGER messages_touch_updated_at
         },
         { name: 'created_at', type: 'timestampMs', notNull: true },
         { name: 'last_used_at', type: 'timestampMs', notNull: true },
+      ],
+    },
+    {
+      name: 'conversation_workdirs',
+      columns: [
+        {
+          name: 'conversation_id',
+          type: 'text',
+          notNull: true,
+          references: { table: 'conversations', columns: ['id'], onDelete: 'cascade' },
+        },
+        {
+          name: 'workdir_id',
+          type: 'text',
+          notNull: true,
+          references: { table: 'workdirs', columns: ['id'], onDelete: 'cascade' },
+        },
+        {
+          name: 'is_primary',
+          type: 'bool01',
+          notNull: true,
+          default: { kind: 'literal', value: 0 },
+          check: 'is_primary IN (0, 1)',
+        },
+        { name: 'created_at', type: 'timestampMs', notNull: true },
+      ],
+      primaryKey: ['conversation_id', 'workdir_id'],
+      indexes: [
+        {
+          name: 'conversation_workdirs_one_primary',
+          columns: ['conversation_id'],
+          unique: true,
+          where: 'is_primary = 1',
+        },
+        { name: 'conversation_workdirs_by_workdir', columns: ['workdir_id'] },
       ],
     },
     {

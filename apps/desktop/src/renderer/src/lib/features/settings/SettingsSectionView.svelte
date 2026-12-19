@@ -19,6 +19,7 @@
   import ModelsAgentsSection from './ModelsAgentsSection.svelte';
   import SchedulesSection from './SchedulesSection.svelte';
   import DiagnosticsSection from './DiagnosticsSection.svelte';
+  import AboutSection from './AboutSection.svelte';
   import ExtensionCenterBody from '$lib/features/extension-center/ExtensionCenterBody.svelte';
   import { ENDPOINT_KIND } from '$lib/features/web-shell/endpoint';
   import type { SettingsPageSection } from './sections';
@@ -159,5 +160,9 @@
 {:else if section === 'diagnostics'}
   <div data-settings-section="diagnostics">
     <DiagnosticsSection />
+  </div>
+{:else if section === 'about'}
+  <div data-settings-section="about">
+    <AboutSection />
   </div>
 {/if}

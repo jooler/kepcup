@@ -4,7 +4,11 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { canonicalPath, resolvePaths } from '../../src/infra/paths.js';
-import { buildSandboxPolicy, alwaysDeniedAddresses, alwaysDeniedDomainEntries } from '../../src/sandbox/policy.js';
+import {
+  buildSandboxPolicy,
+  alwaysDeniedAddresses,
+  alwaysDeniedDomainEntries,
+} from '../../src/sandbox/policy.js';
 import {
   allowMacosStartupSysctls,
   childEnvFor,
@@ -82,11 +86,14 @@ describe('buildSandboxPolicy', () => {
     expect(policy.readWrite).toContain(workspace());
   });
 
-  it.skipIf(process.platform === 'win32')('keeps a real toolchain root read-only when it exists', () => {
-    const policy = policyFor({ mode: 'open', allowDomains: [] });
-    // /usr exists on macOS and Linux CI runners.
-    expect(policy.readOnly).toContain('/usr');
-  });
+  it.skipIf(process.platform === 'win32')(
+    'keeps a real toolchain root read-only when it exists',
+    () => {
+      const policy = policyFor({ mode: 'open', allowDomains: [] });
+      // /usr exists on macOS and Linux CI runners.
+      expect(policy.readOnly).toContain('/usr');
+    },
+  );
 
   it('merges effective grants into readWrite/readOnly (P03)', () => {
     const writeGrant = {
@@ -101,7 +108,12 @@ describe('buildSandboxPolicy', () => {
       createdAt: 0,
       revokedAt: null,
     };
-    const readGrant = { ...writeGrant, id: 'grt_r', path: '/tmp/granted-read', access: 'read' as const };
+    const readGrant = {
+      ...writeGrant,
+      id: 'grt_r',
+      path: '/tmp/granted-read',
+      access: 'read' as const,
+    };
     const policy = buildSandboxPolicy({
       platform: process.platform,
       paths,
@@ -136,7 +148,9 @@ describe('buildSandboxPolicy', () => {
       workdir: { path: '/tmp/ro-workdir', hasLease: true, denyReadGlobs: [] },
     };
     const writable = buildSandboxPolicy(input);
-    expect(writable.readWrite).toEqual(expect.arrayContaining([workspace(), '/tmp/ro-workdir', '/tmp/granted-write']));
+    expect(writable.readWrite).toEqual(
+      expect.arrayContaining([workspace(), '/tmp/ro-workdir', '/tmp/granted-write']),
+    );
 
     const policy = buildSandboxPolicy({ ...input, readOnlyRun: true });
     for (const dir of [workspace(), '/tmp/ro-workdir', '/tmp/granted-write']) {
@@ -149,6 +163,49 @@ describe('buildSandboxPolicy', () => {
     expect(policy.readWrite).toContain(paths.cacheNpmDir);
     expect(policy.readWrite).toContain(paths.cachePycacheDir);
     expect(policy.readWrite).toContain(paths.cacheUvDir);
+  });
+
+  it('mounts multiple bound workdirs independently by their own lease state and protect rules', () => {
+    const policy = buildSandboxPolicy({
+      platform: process.platform,
+      paths,
+      workspacePath: workspace(),
+      network: { mode: 'none', allowDomains: [] },
+      workdirs: [
+        {
+          path: '/tmp/multi-primary',
+          hasLease: true,
+          denyReadGlobs: ['/tmp/multi-primary/**/.env'],
+          allowReadGlobs: ['/tmp/multi-primary/.env.example'],
+        },
+        {
+          path: '/tmp/multi-extra',
+          hasLease: false,
+          denyReadGlobs: ['/tmp/multi-extra/secret.txt'],
+          allowReadGlobs: ['/tmp/multi-extra/.env.example'],
+        },
+      ],
+    });
+    // Leased primary writable, unleased extra read-only.
+    expect(policy.readWrite).toContain('/tmp/multi-primary');
+    expect(policy.readWrite).not.toContain('/tmp/multi-extra');
+    expect(policy.readOnly).toContain('/tmp/multi-extra');
+    // Each workdir keeps its own protect/allow globs.
+    expect(policy.denyRead).toContain('/tmp/multi-primary/**/.env');
+    expect(policy.denyRead).toContain('/tmp/multi-extra/secret.txt');
+    expect(policy.denyRead).not.toContain('/tmp/multi-extra/**/.env');
+    expect(policy.readOnly).toContain('/tmp/multi-primary/.env.example');
+    expect(policy.readOnly).toContain('/tmp/multi-extra/.env.example');
+    // Dedupes the legacy primary field repeated in `workdirs`.
+    const deduped = buildSandboxPolicy({
+      platform: process.platform,
+      paths,
+      workspacePath: workspace(),
+      network: { mode: 'none', allowDomains: [] },
+      workdir: { path: '/tmp/multi-primary', hasLease: false, denyReadGlobs: [] },
+      workdirs: [{ path: '/tmp/multi-primary', hasLease: false, denyReadGlobs: [] }],
+    });
+    expect(deduped.readOnly.filter((entry) => entry === '/tmp/multi-primary')).toHaveLength(1);
   });
 
   it('removes a granted path from denyRead (policy level)', () => {
@@ -232,7 +289,12 @@ describe('buildSandboxPolicy', () => {
 
   it('builds the sandbox child environment from the host allowlist plus policy env', () => {
     const child = childEnvFor(
-      { PATH: '/usr/bin:/bin', HOME: '/home/u', SECRET_TOKEN: 'leak-me', APP_SUPER_SECRET: 'leak-me-too' },
+      {
+        PATH: '/usr/bin:/bin',
+        HOME: '/home/u',
+        SECRET_TOKEN: 'leak-me',
+        APP_SUPER_SECRET: 'leak-me-too',
+      },
       { npm_config_cache: paths.cacheNpmDir },
     );
     expect(child['PATH']).toBe('/usr/bin:/bin');
@@ -356,9 +418,7 @@ describe('D140-4 worktree (two-root) policy', () => {
   it('re-applies the workdir protect globs anchored at the tree root', () => {
     const policy = buildSandboxPolicy({ ...base, workdir, taskWorktree });
     expect(policy.denyRead).toContain('/tmp/kepcup-policy-test/.worktree/proj-3f9a1c2d/.env');
-    expect(policy.denyRead).toContain(
-      '/tmp/kepcup-policy-test/.worktree/proj-3f9a1c2d/**/.env',
-    );
+    expect(policy.denyRead).toContain('/tmp/kepcup-policy-test/.worktree/proj-3f9a1c2d/**/.env');
     // The workdir's own globs stay in place too (the dir remains readable).
     expect(policy.denyRead).toContain('/tmp/kepcup-policy-test/proj/.env');
     // Sibling trees under the same home are other tasks' private areas; the
@@ -446,7 +506,13 @@ describe('srt network config mapping', () => {
   const { domains: deniedDomains } = alwaysDeniedDomainEntries();
 
   it('denies loopback, RFC1918, link-local and metadata addresses in every mode', () => {
-    for (const group of ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16']) {
+    for (const group of [
+      '127.0.0.0/8',
+      '10.0.0.0/8',
+      '172.16.0.0/12',
+      '192.168.0.0/16',
+      '169.254.0.0/16',
+    ]) {
       expect(denied).toContain(group);
     }
     expect(denied).toContain('localhost');

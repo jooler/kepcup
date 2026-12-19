@@ -136,6 +136,7 @@
       {conversationId}
       workdirId={conversation.workdirId}
       disabled={conversation.readOnly}
+      single
     />
   </div>
 

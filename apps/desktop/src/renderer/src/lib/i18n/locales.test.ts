@@ -16,4 +16,19 @@ describe('界面语言词典', () => {
       expect(placeholders(value), key).toEqual(placeholders(zhCN[key as keyof typeof zhCN]));
     }
   });
+
+  it('左栏「+」菜单的新建员工条目用「数字员工」定位，不写宽泛的「员工」', () => {
+    const plusMenuKeys = [
+      'sidebar.createBot',
+      'sidebar.startChatPlaceholder',
+      'teamBot.createPrivateAction',
+      'teamBot.createPublicAction',
+    ] as const;
+    for (const key of plusMenuKeys) {
+      expect(zhCN[key], key).toContain('数字员工');
+      expect(enUS[key], key).toContain('digital employee');
+      expect(zhCN[key].replaceAll('数字员工', ''), key).not.toContain('员工');
+      expect(enUS[key].replaceAll('digital employee', ''), key).not.toMatch(/employee/i);
+    }
+  });
 });

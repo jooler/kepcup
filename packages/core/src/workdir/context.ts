@@ -24,6 +24,12 @@ export interface WorkdirContextInput {
    * 如 Codex 的 `AGENTS.md`）：不再重复注入；其余候选照常注入。
    */
   skipGuideFiles?: readonly string[];
+  /** 主工作目录路径（正常对话与 `path` 相同；worktree 隔离任务传原主目录）。 */
+  primaryPath?: string;
+  /** `path` 是隔离目录（worktree 任务）：列出隔离目录为主执行根，主工作目录只读参考。 */
+  isolated?: boolean;
+  /** 其它已绑定工作目录（仅列路径/名称；权限与保护规则各自独立，不展开结构）。 */
+  otherWorkdirs?: ReadonlyArray<{ path: string; name: string; available: boolean }>;
 }
 
 export interface WorkdirContextSection {
@@ -150,9 +156,19 @@ function drainStatuses(repo: Repository): string[] {
 }
 
 /** Builds the `<workdir>` prompt section, or null when there is no workdir. */
-export async function buildWorkdirSection(input: WorkdirContextInput): Promise<WorkdirContextSection | null> {
+export async function buildWorkdirSection(
+  input: WorkdirContextInput,
+): Promise<WorkdirContextSection | null> {
   const { path: workdirPath, budget } = input;
-  const lines: string[] = [`工作目录：${workdirPath}`, '文件工具与命令默认在此工作目录下执行。'];
+  const primaryPath = input.primaryPath ?? workdirPath;
+  const isolated = input.isolated === true && primaryPath !== workdirPath;
+  const lines: string[] = isolated
+    ? [
+        `工作目录（隔离目录，本次任务在此执行）：${workdirPath}`,
+        `主工作目录：${primaryPath}（只读参考；改动在任务结束后应用到主工作目录）`,
+        '文件工具与命令默认在此隔离目录中执行。',
+      ]
+    : [`主工作目录：${workdirPath}`, '文件工具与命令默认在此主工作目录下执行。'];
 
   const entries = topTwoLevels(workdirPath, input.isIgnored);
   lines.push(
@@ -179,6 +195,14 @@ export async function buildWorkdirSection(input: WorkdirContextInput): Promise<W
     } catch {
       // unreadable guide — skip
     }
+  }
+
+  const others = input.otherWorkdirs ?? [];
+  if (others.length > 0) {
+    lines.push(
+      '其它工作目录（已绑定本对话，与主工作目录权限各自独立：读取按各自保护规则，写入需先取得对应目录的写入租约；需要任务在其中执行时，start_task 的 cwd 可指定该目录路径）：',
+      ...others.map((dir) => `- ${dir.name}：${dir.path}${dir.available ? '' : '（不可用）'}`),
+    );
   }
 
   const truncated = truncateToBudget(lines.join('\n'), budget);

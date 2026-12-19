@@ -11,6 +11,7 @@ import {
 import {
   createModels,
   createProvider,
+  isModelType,
   type Api,
   type Credential,
   type CredentialStore,
@@ -25,10 +26,15 @@ export type AnyModel = Model<Api>;
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy';
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy';
-import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
+import {
+  builtinProviders,
+  getBuiltinProviders,
+  getAllBuiltinModels,
+} from '@earendil-works/pi-ai/providers/all';
 import type { SecretsService } from '../domain/secrets.js';
 import type { CoreLogger } from '../infra/logger.js';
 import { isModelRouteChangedError } from './model-retry.js';
+import { providerTestSessionId } from './model-session-id.js';
 
 /** 实例线协议 → pi 的 API 实现（ZCode 模板携带 anthropic / responses 端点）。 */
 function apiImpl(api: Settings['modelProviders'][number]['api']): ProviderStreams {
@@ -414,6 +420,187 @@ export function buildModelRegistry(deps: {
   return models;
 }
 
+/** data URI → pi-ai ImageContent 的 base64 + mime；非 data URI 返回 null。 */
+function parseImageDataUri(uri: string): { mimeType: string; data: string } | null {
+  const match = /^data:([^;,]*)((?:;[^,]*)*),(.*)$/s.exec(uri);
+  if (match === null) return null;
+  const mimeType = match[1] !== undefined && match[1].length > 0 ? match[1] : 'image/png';
+  const meta = match[2] ?? '';
+  const payload = match[3] ?? '';
+  if (/;base64/i.test(meta)) return { mimeType, data: payload.replace(/\s+/g, '') };
+  return { mimeType, data: Buffer.from(decodeURIComponent(payload), 'utf8').toString('base64') };
+}
+
+/** 图片输入归一为 pi-ai image block（data URI 直读；http(s) URL 下载后转 base64）。 */
+async function resolveVisionImage(
+  image: string,
+  fetchImpl?: typeof fetch,
+): Promise<{ type: 'image'; data: string; mimeType: string }> {
+  const parsed = parseImageDataUri(image);
+  if (parsed !== null) return { type: 'image', data: parsed.data, mimeType: parsed.mimeType };
+  if (/^https?:\/\//i.test(image)) {
+    const fetchFn = fetchImpl ?? fetch;
+    let response: Response;
+    try {
+      response = await fetchFn(image, { signal: AbortSignal.timeout(30_000) });
+    } catch (error) {
+      throw new AppError(
+        'PROVIDER_UNREACHABLE',
+        `图片下载失败：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (!response.ok) {
+      throw new AppError('PROVIDER_UNREACHABLE', `图片下载失败（HTTP ${response.status}）`);
+    }
+    const mimeType = response.headers.get('content-type')?.split(';')[0]?.trim() || 'image/png';
+    const bytes = Buffer.from(await response.arrayBuffer());
+    return { type: 'image', data: bytes.toString('base64'), mimeType };
+  }
+  throw new AppError('INVALID_INPUT', '图片必须是 data URI 或 http(s) URL');
+}
+
+/**
+ * 图片理解调用（能力槽位 `multimodal`）：自定义 / 模板 / pi 内置目录实例的
+ * 图片识别模型经 pi 模型注册表按实例线协议（openai-completions / anthropic-
+ * messages / openai-responses / pi 内置目录）发一次带图问答。dashscope /
+ * volcengine 厂商实例仍走 media 原生适配器，不经过这里。
+ *
+ * 注册该实例的全部登记模型（不限 chat 能力，纯多模态模型也可用），并统一
+ * 声明图片输入——模板预置模型（如 deepseek-flash、glm-5.3-flash）的模型登记
+ * 未落 input，但图片识别槽位已按目录判定它们支持图片输入。
+ */
+export async function completeVisionImage(
+  deps: {
+    settings: Settings;
+    secrets: SecretsService;
+    logger: CoreLogger;
+    fetchImpl?: typeof fetch;
+  },
+  input: {
+    provider: string;
+    model: string;
+    images: string[];
+    prompt: string;
+    /** 未保存先测（providers.test）：覆盖已存 Key。 */
+    keyOverride?: string;
+  },
+): Promise<{ text: string }> {
+  const instance = findProviderInstance(deps.settings, input.provider);
+  if (instance === undefined) {
+    throw new AppError('NOT_FOUND', `供应商实例 "${input.provider}" 不存在`);
+  }
+  if (!instance.enabled) {
+    throw new AppError('PROVIDER_UNAVAILABLE', `供应商 ${instance.name} 已停用`);
+  }
+  const keyOverride = input.keyOverride?.trim();
+  if (keyOverride === undefined || keyOverride.length === 0) {
+    const entries = await readProviderEntries(deps.secrets, instance.id);
+    if (entries.length === 0) {
+      throw new AppError('PROVIDER_AUTH_FAILED', `供应商 ${instance.name} 未配置 API Key`);
+    }
+    if (providerKeysAllDisabled(entries)) {
+      throw new AppError(
+        'PROVIDER_AUTH_FAILED',
+        `供应商 ${instance.name} 的 API Key 已全部停用（启用至少一个后再试）`,
+      );
+    }
+  }
+  const credentialStore = buildCredentialStore({
+    secrets: deps.secrets,
+    logger: deps.logger,
+  });
+  const models = createModels({ credentials: credentialStore });
+  for (const provider of builtinProviders()) {
+    models.setProvider(provider);
+  }
+  if (!instance.builtinCatalog) {
+    if (instance.models.length === 0) {
+      throw new AppError('NOT_FOUND', `供应商 ${instance.name} 未登记模型`);
+    }
+    models.setProvider(
+      createProvider({
+        id: instance.id,
+        name: instance.name,
+        baseUrl: instance.baseUrl ?? '',
+        auth: {
+          apiKey: {
+            name: instance.name,
+            resolve: async ({ credential }) => {
+              const key =
+                credential?.type === 'api_key'
+                  ? credential.key
+                  : await nextProviderApiKey(deps.secrets, instance.id);
+              return { auth: { apiKey: key ?? 'unused' } };
+            },
+          },
+        },
+        models: instance.models.map((m): Model<'openai-completions'> => ({
+          id: m.id,
+          name: m.name ?? m.id,
+          api: 'openai-completions',
+          provider: instance.id,
+          baseUrl: instance.baseUrl ?? '',
+          reasoning: false,
+          input: ['text', 'image'],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: m.contextWindow,
+          maxTokens: Math.min(32_000, Math.max(1_024, Math.floor(m.contextWindow / 4))),
+          compat: { supportsDeveloperRole: false, supportsStore: false },
+        })),
+        api: apiImpl(instance.api),
+      }),
+    );
+  }
+  const model = models.getModel(input.provider, input.model);
+  if (model === undefined) {
+    throw new AppError('NOT_FOUND', `模型 "${input.model}" 不在供应商 ${instance.name} 中`);
+  }
+  const images = await Promise.all(
+    input.images.map((image) => resolveVisionImage(image, deps.fetchImpl)),
+  );
+  if (images.length === 0) throw new AppError('INVALID_INPUT', '没有可用的图片');
+  const sessionId = providerTestSessionId(() => deps.secrets.modelSessionKey(), input.provider);
+  try {
+    const result = await models.complete(
+      model as never,
+      {
+        messages: [
+          {
+            role: 'user',
+            content: [...images, { type: 'text', text: input.prompt }],
+            timestamp: Date.now(),
+          },
+        ],
+      } as never,
+      {
+        maxTokens: 4_096,
+        signal: AbortSignal.timeout(120_000),
+        ...(keyOverride !== undefined && keyOverride.length > 0 ? { apiKey: keyOverride } : {}),
+        ...(sessionId !== undefined ? { sessionId } : {}),
+        ...(deps.fetchImpl !== undefined ? { fetch: deps.fetchImpl } : {}),
+      } as never,
+    );
+    if (result.stopReason === 'error') {
+      throw mapProviderError(new Error(result.errorMessage ?? '图片理解请求失败'));
+    }
+    if (result.stopReason === 'aborted') {
+      throw new AppError('PROVIDER_UNREACHABLE', '图片理解请求超时或已取消');
+    }
+    const text = result.content
+      .filter((block) => block.type === 'text')
+      .map((block) => (block as { text: string }).text)
+      .join('')
+      .trim();
+    if (text.length === 0) {
+      throw new AppError('PROVIDER_UNAVAILABLE', '图片理解接口未返回文本');
+    }
+    return { text };
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw mapProviderError(error);
+  }
+}
+
 /**
  * D145 A1 模型桥（SDK 会话用）：pi-coding-agent `ModelRuntime`，kepcup
  * `CredentialStore` 原样复用（按请求解密轮换 Key）。`modelsPath: null` +
@@ -494,6 +681,49 @@ export function resolveModel(models: Models, ref: string): AnyModel {
   return model;
 }
 
+/**
+ * pi 内置目录里支持图片输入的模型 id 集合（小写规范化）。能力槽位「图片识别模型」
+ * 的候选需要把 deepseek-flash、glm-5.3-flash 等支持视觉的对话模型也纳入——模板
+ * 实例的预置模型只存 id 与 chat 能力，不落 input；这里按目录回填判定口径。
+ * 静态数据懒构建一次，加载失败降级为空表（不拖垮设置页）。
+ */
+let catalogVisionIds: ReadonlySet<string> | null = null;
+
+function catalogModelSupportsImage(id: string): boolean {
+  if (catalogVisionIds === null) {
+    const ids = new Set<string>();
+    try {
+      for (const providerId of getBuiltinProviders()) {
+        for (const model of getAllBuiltinModels(providerId)) {
+          if (!isModelType(model, 'chat')) continue;
+          const input = (model as { input?: readonly string[] }).input;
+          if (Array.isArray(input) && input.includes('image')) {
+            ids.add(String(model.id).trim().toLowerCase());
+          }
+        }
+      }
+    } catch {
+      // 目录是可信静态数据，异常面很小；兜底按未知处理。
+    }
+    catalogVisionIds = ids;
+  }
+  return catalogVisionIds.has(id.trim().toLowerCase());
+}
+
+/**
+ * 模型的图片识别能力判定（能力槽位 `multimodal` 候选口径）：声明了 multimodal
+ * 能力、显式声明图片输入，或 pi 内置目录标注该模型 id 支持图片输入。
+ */
+export function modelSupportsImageRecognition(model: {
+  id: string;
+  capabilities?: readonly string[];
+  input?: readonly string[];
+}): boolean {
+  if (model.capabilities?.includes('multimodal') === true) return true;
+  if (model.input?.includes('image') === true) return true;
+  return catalogModelSupportsImage(model.id);
+}
+
 /** Provider metadata for the settings page (never includes keys). */
 export async function providerInfoList(
   models: Models,
@@ -529,6 +759,7 @@ export async function providerInfoList(
       capabilities: ['chat'] as ModelCapability[],
       // pi meta 的输入种类（含 'image' = 支持视觉）：渲染层附件直注预检用。
       input: m.input,
+      ...(Array.isArray(m.input) && m.input.includes('image') ? { vision: true as const } : {}),
     }));
     if (chatModels.length === 0) continue;
     infos.push({
@@ -553,6 +784,9 @@ export async function providerInfoList(
             contextWindow: Number(m.contextWindow ?? 0),
             capabilities: ['chat'] as ModelCapability[],
             input: m.input,
+            ...(Array.isArray(m.input) && m.input.includes('image')
+              ? { vision: true as const }
+              : {}),
           }))
         : [];
       if (chatModels.length === 0) continue;
@@ -580,6 +814,7 @@ export async function providerInfoList(
         contextWindow: m.contextWindow,
         capabilities: [...m.capabilities],
         ...(m.input !== undefined ? { input: m.input } : {}),
+        ...(modelSupportsImageRecognition(m) ? { vision: true as const } : {}),
       })),
       ...(await keyInfo(instance.id)),
     });

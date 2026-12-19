@@ -94,11 +94,12 @@ type SeamWindow = Window & {
   kepcup: { testGateEvaluate?: (version: string) => Promise<void> };
 };
 
-/** 打开设置弹框并停在「通用」页（用户菜单入口）。 */
-async function openGeneralSettings(page: Page): Promise<void> {
+/** 打开设置页并停在「关于」页（更新状态与手动检查入口已从「通用」迁到这里）。 */
+async function openAboutSettings(page: Page): Promise<void> {
   await page.locator('[data-testid="user-menu-trigger"]').click();
   await page.locator('[data-testid="menu-settings"]').click();
-  await expect(page.locator('[data-testid="settings-general"]')).toBeVisible({ timeout: 15_000 });
+  await page.locator('[data-testid="settings-nav-about"]').click();
+  await expect(page.locator('[data-testid="settings-about"]')).toBeVisible({ timeout: 15_000 });
 }
 
 test('update downloads silently; settings and sidebar expose progress and apply', async () => {
@@ -119,7 +120,7 @@ test('update downloads silently; settings and sidebar expose progress and apply'
     await pushUpdate(app, { phase: 'downloading', version: '9.9.9', percent: 42 });
     await expect(page.locator('[data-testid="update-banner"]')).toHaveCount(0);
 
-    await openGeneralSettings(page);
+    await openAboutSettings(page);
     const updateRow = page.locator('[data-testid="settings-update-row"]');
     await expect(updateRow).toContainText('正在下载 v9.9.9 - 42%', { timeout: 15_000 });
     await expect(page.locator('[data-testid="settings-check-update"]')).toHaveCount(0);
@@ -153,10 +154,11 @@ test('update downloads silently; settings and sidebar expose progress and apply'
       timeout: 15_000,
     });
 
-    await openGeneralSettings(page);
-    await expect(page.locator('[data-testid="settings-update-apply"]')).toContainText('应用更新', {
-      timeout: 15_000,
-    });
+    await openAboutSettings(page);
+    await expect(page.locator('[data-testid="settings-update-apply"]')).toContainText(
+      '更新到 v9.9.9',
+      { timeout: 15_000 },
+    );
     await page.keyboard.press('Escape');
     await expect(page.locator('[data-testid="settings-page"]')).toBeHidden();
 
@@ -223,7 +225,7 @@ test('waiting-runs shows drain copy; awaiting-user requires destructive confirma
     // waiting-runs：设置行显示「已下载、等待执行结束」且带版本号；左栏圆钮
     // 保持可见（完成态进度环收满，点击开卡片看等待详情）。
     await pushUpdate(app, { phase: 'waiting-runs', version: '9.9.9', activeRuns: 2 });
-    await openGeneralSettings(page);
+    await openAboutSettings(page);
     await expect(page.locator('[data-testid="settings-update-waiting"]')).toContainText('9.9.9', {
       timeout: 15_000,
     });
@@ -278,7 +280,7 @@ test('waiting-runs shows drain copy; awaiting-user requires destructive confirma
     // 设置页入口同样先确认：确认框出现（含执行数），点「中断执行并更新」
     // 才调 installNow（随后门控 installing 推送把整个入口收走）。
     await pushUpdate(app, { phase: 'awaiting-user', version: '9.9.9', activeRuns: 2 });
-    await openGeneralSettings(page);
+    await openAboutSettings(page);
     const apply = page.locator('[data-testid="settings-update-apply"]');
     await expect(apply).toContainText('中断执行并更新', { timeout: 15_000 });
     await apply.click();
@@ -297,10 +299,9 @@ test('waiting-runs shows drain copy; awaiting-user requires destructive confirma
     // idle/error/checking）。点击走真实门控：e2e 下 gate idle、相位守卫是
     // no-op，不点；恢复下载链路由主进程单测覆盖。
     await pushUpdate(app, { phase: 'available-skipped', version: '9.9.9' });
-    await expect(page.locator('[data-testid="settings-update-skipped"]')).toContainText(
-      '9.9.9',
-      { timeout: 15_000 },
-    );
+    await expect(page.locator('[data-testid="settings-update-skipped"]')).toContainText('9.9.9', {
+      timeout: 15_000,
+    });
     await expect(page.locator('[data-testid="settings-update-download-skipped"]')).toBeVisible();
     await expect(page.locator('[data-testid="settings-check-update"]')).toHaveCount(0);
     await page.keyboard.press('Escape');
@@ -329,7 +330,7 @@ test('Microsoft Store build hides settings, sidebar and progress-card update ent
     // 即使收到活动相位推送（防御性验证），商店版也不出现检查/下载/应用按钮，
     // 只保留版本号与「更新由 Microsoft Store 提供」说明。
     await pushUpdate(app, { phase: 'downloading', version: '9.9.9', percent: 42 });
-    await openGeneralSettings(page);
+    await openAboutSettings(page);
     const updateRow = page.locator('[data-testid="settings-update-row"]');
     await expect(updateRow).toContainText('更新由 Microsoft Store 提供', { timeout: 15_000 });
     await expect(page.locator('[data-testid="settings-update-managed"]')).toBeVisible();
@@ -359,7 +360,7 @@ test('Microsoft Store build hides settings, sidebar and progress-card update ent
     await page.evaluate(() => localStorage.setItem('kepcup.locale', 'en-US'));
     await page.reload();
     await waitReady(page);
-    await openGeneralSettings(page);
+    await openAboutSettings(page);
     await expect(page.locator('[data-testid="settings-update-row"]')).toContainText(
       'Updates are provided by Microsoft Store',
       { timeout: 15_000 },

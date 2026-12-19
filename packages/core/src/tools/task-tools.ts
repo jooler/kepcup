@@ -50,7 +50,8 @@ export interface StartTaskInput {
    * the bound workdir when available, else `home`. `home` is the bot's own
    * persistent folder (D154) and supports no glob write domains.
    */
-  cwd?: 'workspace' | 'workdir' | 'home' | undefined;
+  /** `'workspace' | 'workdir' | 'home'`, or an absolute path of another bound workdir. */
+  cwd?: string | undefined;
   /**
    * D140-4: run the task in an isolated `git worktree` next to the workdir
    * (`<workdir parent>/.worktree/`). Write tasks only, built-in engine only;
@@ -531,7 +532,7 @@ export function buildTaskTools(input: {
     instruction: string;
     source_message_ids: string[];
     writes?: boolean | string[];
-    cwd?: 'workspace' | 'workdir' | 'home';
+    cwd?: string;
     isolation?: 'worktree';
     continues_task_id?: string;
     capabilities?: string[];
@@ -546,7 +547,7 @@ export function buildTaskTools(input: {
       'instruction 写清要做什么、要什么结果、约束；source_message_ids 填用户的原消息 id（任务会看到原文与附件）。' +
       'writes=true 表示要改文件——写任务默认并行（多个写任务可同时改同一目录，互斥是文件级认领、先到先得：任务首次写入某路径即认领，后来者收到 WRITE_CLAIMED，由任务间 send_to_task / wait_for_task 协调；因此交代各任务写不同的文件 / 区域）。' +
       '要收紧边界时可用 writes 传相对 cwd 的 glob 数组（如 ["apps/renderer/**","docs/**"]）声明写域，域外写入会被硬拒。只读调研用 writes=false。' +
-      '任务的工作目录（cwd）有三种：workdir（对话绑定的用户目录）、workspace（本对话临时区）、home（你的员工文件夹，跨对话持久，不支持写域，writes 只能 true / false）。省略 cwd 时：后台写任务默认 home（即使绑定了 workdir）；否则有可用 workdir 用 workdir，没有则 home。' +
+      '任务的工作目录（cwd）有三种：workdir（对话绑定的主工作目录）、workspace（本对话临时区）、home（你的员工文件夹，跨对话持久，不支持写域，writes 只能 true / false）；cwd 也可直接填本对话已绑定的其它工作目录的绝对路径（见 <workdir> 列表），在那个目录里执行并取得它自己的写入租约。省略 cwd 时：后台写任务默认 home（即使绑定了 workdir）；否则有可用主工作目录用主目录，没有则 home。' +
       '任务要用 <capabilities> 里的外部能力（连接应用 / 自定义 MCP）时，在 capabilities 里列出它们的 id（如 ["app:github"]）：任务只会挂上你列出的能力，其余能力任务里也能用，但要先查一步，更慢。' +
       '要接着一条已结束的任务重做，用 continues_task_id（先 cancel_task 进行中的那条）。' +
       '调用前先写一句状态（单行、简短）：它会临时显示给用户，下一条会覆盖，不会留在对话里。' +
@@ -582,7 +583,7 @@ export function buildTaskTools(input: {
         cwd: Type.Optional(
           Type.Union([Type.Literal('workspace'), Type.Literal('workdir'), Type.Literal('home')], {
             description:
-              '工作目录：workdir（对话绑定的工作目录）、workspace（本对话的临时区）或 home（员工自己的持久文件夹，跨对话存在）。省略：后台写任务默认 home；否则有可用 workdir 用 workdir，没有则 home',
+              '工作目录：workdir（对话绑定的主工作目录）、workspace（本对话的临时区）或 home（员工自己的持久文件夹，跨对话存在）；也可以是本对话已绑定的其它工作目录的绝对路径（见 <workdir> 里的列表）。省略：后台写任务默认 home；否则有可用主工作目录用主目录，没有则 home',
           }),
         ),
         isolation: Type.Optional(
@@ -636,9 +637,13 @@ export function buildTaskTools(input: {
           params.cwd !== undefined &&
           params.cwd !== 'workspace' &&
           params.cwd !== 'workdir' &&
-          params.cwd !== 'home'
+          params.cwd !== 'home' &&
+          (typeof params.cwd !== 'string' || params.cwd.length === 0)
         ) {
-          return fail('INVALID_INPUT', 'cwd 只能是 workspace、workdir 或 home');
+          return fail(
+            'INVALID_INPUT',
+            'cwd 只能是 workspace、workdir、home，或已绑定的其它工作目录路径',
+          );
         }
         if (params.isolation !== undefined && params.isolation !== 'worktree') {
           return fail('INVALID_INPUT', 'isolation 目前只支持 worktree');

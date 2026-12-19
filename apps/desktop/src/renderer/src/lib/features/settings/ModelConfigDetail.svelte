@@ -235,7 +235,12 @@
       settingsStore.settings?.modelProviders ?? [],
       capability,
       hasKeyById,
+      settingsStore.providers,
     );
+  }
+
+  function slotProviderInfo(instanceId: string) {
+    return settingsStore.providers.find((provider) => provider.id === instanceId) ?? null;
   }
 
   function slotStored(capability: CapabilityModelKey) {
@@ -247,7 +252,11 @@
     const options: Array<{ value: string; label: string }> = [];
     for (const instance of slotCandidates(capability)) {
       const name = providerNameById.get(instance.id) ?? instance.id;
-      for (const model of capabilityModelChoices(instance, capability)) {
+      for (const model of capabilityModelChoices(
+        instance,
+        capability,
+        slotProviderInfo(instance.id),
+      )) {
         options.push({ value: `${instance.id}/${model}`, label: `${name} · ${model}` });
       }
     }

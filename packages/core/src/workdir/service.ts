@@ -9,6 +9,7 @@ import {
   newUlid,
   WORKDIR_DEFAULT_PROTECT_RULES,
   WORKDIR_PROTECT_READ_ALLOW,
+  type ConversationWorkdirBinding,
   type LoopType as SharedLoopType,
   type Workdir,
   type Run,
@@ -273,25 +274,65 @@ export class WorkdirRuntime {
 
   // --- lookups ---------------------------------------------------------------
 
-  /** The conversation's bound workdir with status refreshed from disk. */
-  async boundWorkdir(conversationId: string | null): Promise<Workdir | null> {
+  /** Card chats use their parent project's bindings; every other type owns them. */
+  async #scopedConversation(conversationId: string | null) {
     if (conversationId === null) return null;
     const conv = await this.#deps.conversations.get(conversationId);
     if (conv === null) return null;
-    // A card chat does not copy the workdir; it uses the parent project's.
-    let scoped: typeof conv | null = conv;
     if (conv.type === 'card') {
       const projectId = projectScopeOf(conv);
-      scoped = projectId === null ? null : await this.#deps.conversations.get(projectId);
+      return projectId === null ? null : await this.#deps.conversations.get(projectId);
     }
-    if (scoped === null || scoped.workdirId === null) return null;
-    const workdir = await this.#deps.workdirs.get(scoped.workdirId);
-    if (workdir === null) return null;
-    const refreshed = await this.#deps.workdirs.refreshStatus(workdir.id);
-    if (refreshed.status !== workdir.status) {
-      this.#deps.publish('workdir.updated', { workdir: refreshed });
+    return conv;
+  }
+
+  /**
+   * All workdirs bound to the conversation (primary first, then binding
+   * order), with each workdir's disk status refreshed. The legacy
+   * `conversations.workdir_id` column is read as a fallback binding when a
+   * conversation has no `conversation_workdirs` row yet (pre-migration data /
+   * direct test setup).
+   */
+  async boundBindings(conversationId: string | null): Promise<ConversationWorkdirBinding[]> {
+    const scoped = await this.#scopedConversation(conversationId);
+    if (scoped === null) return [];
+    const rows = await this.#deps.workdirs.listBindings(scoped.id);
+    const items: Array<{ workdirId: string; isPrimary: boolean; boundAt: number }> =
+      rows.length > 0
+        ? rows
+        : scoped.workdirId !== null
+          ? [{ workdirId: scoped.workdirId, isPrimary: true, boundAt: scoped.createdAt }]
+          : [];
+    const bindings: ConversationWorkdirBinding[] = [];
+    for (const row of items) {
+      const workdir = await this.#deps.workdirs.get(row.workdirId);
+      if (workdir === null) continue;
+      const refreshed = await this.#deps.workdirs.refreshStatus(workdir.id);
+      if (refreshed.status !== workdir.status) {
+        this.#deps.publish('workdir.updated', { workdir: refreshed });
+      }
+      bindings.push({ workdir: refreshed, isPrimary: row.isPrimary, boundAt: row.boundAt });
     }
-    return refreshed;
+    // Primary first, then binding order; if data somehow lacks a primary
+    // marker, the first (earliest-bound) binding is the deterministic primary.
+    bindings.sort((a, b) => {
+      if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+      return a.boundAt - b.boundAt || a.workdir.id.localeCompare(b.workdir.id);
+    });
+    if (bindings.length > 0 && !bindings.some((binding) => binding.isPrimary)) {
+      bindings[0]!.isPrimary = true;
+    }
+    return bindings;
+  }
+
+  /**
+   * The conversation's primary workdir with status refreshed from disk —
+   * the legacy single-workdir lookup every default-cwd / Git / prompt base
+   * path keeps using (主工作目录 = 默认基准).
+   */
+  async boundWorkdir(conversationId: string | null): Promise<Workdir | null> {
+    const bindings = await this.boundBindings(conversationId);
+    return bindings.find((binding) => binding.isPrimary)?.workdir ?? null;
   }
 
   /**
@@ -575,7 +616,7 @@ export class WorkdirRuntime {
     return task.isolation;
   }
 
-  /** Sandbox policy input for the executing identity (null = no workdir). */
+  /** Sandbox policy input for the executing identity (null = no usable workdir). */
   async policyInfo(identity: RunIdentity): Promise<{
     path: string;
     hasLease: boolean;
@@ -590,10 +631,29 @@ export class WorkdirRuntime {
      */
     cwd: string | null;
     worktree: TaskWorktree | null;
+    /** Every bound workdir with its own lease state / protect rules (多目录). */
+    workdirs: Array<{
+      path: string;
+      hasLease: boolean;
+      allowedPorts: Workdir['allowedPorts'];
+      denyReadGlobs: string[];
+      allowReadGlobs: string[];
+    }>;
   } | null> {
-    const workdir = await this.boundWorkdir(identity.conversationId);
+    const bindings = await this.boundBindings(identity.conversationId);
+    const primaryBinding = bindings.find((binding) => binding.isPrimary) ?? bindings[0] ?? null;
+    const workdir = primaryBinding?.workdir ?? null;
     if (workdir === null || workdir.status === 'missing') return null;
     const worktree = await this.taskWorktree(identity, workdir);
+    const policyWorkdirs = bindings
+      .filter((binding) => binding.workdir.status === 'available')
+      .map((binding) => ({
+        path: binding.workdir.path,
+        hasLease: this.holdsLease(identity, binding.workdir.path),
+        allowedPorts: binding.workdir.allowedPorts,
+        denyReadGlobs: this.denyReadGlobs(binding.workdir),
+        allowReadGlobs: this.allowReadGlobs(binding.workdir),
+      }));
     return {
       path: workdir.path,
       hasLease: this.holdsLease(identity, workdir.path),
@@ -602,6 +662,7 @@ export class WorkdirRuntime {
       allowReadGlobs: this.allowReadGlobs(workdir),
       cwd: worktree?.path ?? null,
       worktree,
+      workdirs: policyWorkdirs,
     };
   }
 
@@ -932,9 +993,19 @@ export class WorkdirRuntime {
    */
   async beginTaskWindow(task: Run): Promise<void> {
     if (task.taskWrites !== true || task.conversationId === null) return;
-    const workdir = await this.boundWorkdir(task.conversationId);
-    if (workdir === null || workdir.status !== 'available') return;
-    if (task.taskCwd === null || !isInsidePath(task.taskCwd, workdir.path)) return;
+    if (task.taskCwd === null) return;
+    // 多工作目录：窗口开在包含 task cwd 的那个已绑定目录（缺省主目录；
+    // start_task 显式选其它已绑定目录时对应目录独立快照与 run_changes）。
+    const bindings = await this.boundBindings(task.conversationId);
+    const workdir =
+      bindings
+        .map((binding) => binding.workdir)
+        .filter(
+          (candidate) =>
+            candidate.status === 'available' && isInsidePath(task.taskCwd!, candidate.path),
+        )
+        .sort((a, b) => b.path.length - a.path.length)[0] ?? null;
+    if (workdir === null) return;
     try {
       const before = await this.#deps.checkpoints.snapshot(workdir);
       this.#taskWindows.set(task.id, {
@@ -1119,33 +1190,45 @@ export class WorkdirRuntime {
   async select(
     conversationId: string,
     dir: string,
-    opts?: { displayPath?: string | null } | undefined,
+    opts?: { displayPath?: string | null; asPrimary?: boolean } | undefined,
   ): Promise<Workdir> {
-    const conv = await this.#deps.conversations.getOrThrow(conversationId);
+    await this.#deps.conversations.getOrThrow(conversationId);
     await this.#assertNoActiveRuns(conversationId);
     // C9: validate the canonical path BEFORE the (row-creating) registration
     // so an out-of-scope path leaves no workdirs row behind.
     this.assertInRoots(dir);
     const workdir = await this.#deps.workdirs.ensureByPath(dir, this.#deps.paths.home);
-    const previousId = conv.workdirId;
-    await this.#deps.conversations.setWorkdir(conversationId, workdir.id);
-    const previous = previousId !== null ? await this.#deps.workdirs.get(previousId) : null;
+    const asPrimary = opts?.asPrimary !== false;
+    const { outcome, previousPrimaryId } = await this.#deps.workdirs.bindWorkdir(
+      conversationId,
+      workdir.id,
+      asPrimary,
+    );
     const display = opts?.displayPath;
     const label =
       display != null && display.length > 0 ? display : `${workdir.name}（${workdir.path}）`;
-    if (previousId === workdir.id) {
+    if (outcome === 'confirmed-primary' || outcome === 'confirmed-additional') {
       await this.#systemMessage(conversationId, `工作目录已确认为 ${label}`);
-    } else if (previousId === null) {
+    } else if (outcome === 'bound-primary') {
       // 只落绑定通知。授权范围（成员可读写、写入按租约串行、敏感文件默认保护）
       // 属于对话配置说明，Bot 无需感知，不再发进消息列表（docs/design/08-workdir.md）。
       await this.#systemMessage(conversationId, `工作目录已绑定为 ${label}`);
+    } else if (outcome === 'added-additional') {
+      await this.#systemMessage(conversationId, `已添加其它工作目录 ${label}`);
+    } else if (outcome === 'promoted-primary') {
+      await this.#systemMessage(conversationId, `主工作目录已切换为 ${label}`);
     } else {
+      const previous =
+        previousPrimaryId !== null ? await this.#deps.workdirs.get(previousPrimaryId) : null;
       await this.#systemMessage(
         conversationId,
-        `工作目录已从 ${previous?.name ?? previousId} 切换为 ${label}`,
+        `工作目录已从 ${previous?.name ?? previousPrimaryId ?? '未绑定'} 切换为 ${label}`,
       );
     }
-    this.#deps.logger.info({ conversationId, workdirId: workdir.id }, 'workdir bound');
+    this.#deps.logger.info(
+      { conversationId, workdirId: workdir.id, asPrimary, outcome },
+      'workdir bound',
+    );
     this.#deps.onBindingChanged?.(conversationId, true);
     this.#deps.publish('workdir.updated', { workdir });
     this.#deps.publish('conversation.updated', {
@@ -1154,18 +1237,46 @@ export class WorkdirRuntime {
     return workdir;
   }
 
-  async unbind(conversationId: string): Promise<void> {
-    const conv = await this.#deps.conversations.getOrThrow(conversationId);
-    if (conv.workdirId === null) return;
+  /**
+   * Removes one binding (`workdirId` given) or every binding (omitted).
+   * Removing the primary promotes the earliest-bound remaining workdir; when
+   * none remains the conversation becomes unbound.
+   */
+  async unbind(conversationId: string, workdirId?: string): Promise<void> {
+    await this.#deps.conversations.getOrThrow(conversationId);
+    const bindings = await this.boundBindings(conversationId);
+    if (bindings.length === 0) return;
+    if (workdirId !== undefined && !bindings.some((b) => b.workdir.id === workdirId)) return;
     await this.#assertNoActiveRuns(conversationId);
-    const workdir = await this.#deps.workdirs.get(conv.workdirId);
-    await this.#deps.conversations.setWorkdir(conversationId, null);
-    await this.#systemMessage(
+    const names = new Map(bindings.map((b) => [b.workdir.id, b.workdir.name]));
+    const { removedIds, promotedId, previousPrimaryId } = await this.#deps.workdirs.removeBinding(
       conversationId,
-      `已取消工作目录绑定（${workdir?.name ?? conv.workdirId}）`,
+      workdirId,
     );
+    if (removedIds.length === 0) return;
+    if (workdirId === undefined) {
+      const label = removedIds.map((id) => names.get(id) ?? id).join('、');
+      await this.#systemMessage(conversationId, `已取消工作目录绑定（${label}）`);
+    } else if (promotedId !== null) {
+      const removedName = names.get(workdirId) ?? workdirId;
+      const promotedName = names.get(promotedId) ?? promotedId;
+      await this.#systemMessage(
+        conversationId,
+        previousPrimaryId === workdirId
+          ? `主工作目录 ${removedName} 已移除，主工作目录转为 ${promotedName}`
+          : `已移除其它工作目录 ${removedName}`,
+      );
+    } else {
+      // The removed binding was the last one (primary or only extra).
+      await this.#systemMessage(
+        conversationId,
+        `已取消工作目录绑定（${names.get(workdirId) ?? workdirId}）`,
+      );
+    }
+    const remaining = await this.boundBindings(conversationId);
+    const allowLoopback = remaining.some((b) => b.workdir.status === 'available');
     // Open pages lose loopback access immediately (P11 setNetworkContext).
-    this.#deps.onBindingChanged?.(conversationId, false);
+    this.#deps.onBindingChanged?.(conversationId, allowLoopback);
     // Same broadcast contract as select() — see the note there.
     this.#deps.publish('conversation.updated', {
       conversation: await this.#deps.conversations.getOrThrow(conversationId),
@@ -1219,10 +1330,39 @@ export class WorkdirRuntime {
       await this.#assertNoActiveRuns(conversationId);
     }
     for (const conversationId of bound) {
-      await this.#deps.conversations.setWorkdir(conversationId, null);
-      await this.#systemMessage(
+      const bindings = await this.boundBindings(conversationId);
+      const names = new Map(bindings.map((b) => [b.workdir.id, b.workdir.name]));
+      const { removedIds, promotedId, previousPrimaryId } = await this.#deps.workdirs.removeBinding(
         conversationId,
-        `工作目录 ${workdir.name} 已从最近列表移除，绑定已取消`,
+        workdirId,
+      );
+      if (removedIds.length === 0) {
+        // Dangling legacy `conversations.workdir_id` without a binding row.
+        const conv = await this.#deps.conversations.get(conversationId);
+        if (conv?.workdirId === workdirId) {
+          await this.#deps.conversations.setWorkdir(conversationId, null);
+        }
+      } else if (promotedId !== null) {
+        await this.#systemMessage(
+          conversationId,
+          `工作目录 ${workdir.name} 已从最近列表移除，绑定已取消；` +
+            `主工作目录转为 ${names.get(promotedId) ?? promotedId}`,
+        );
+      } else if (previousPrimaryId === workdirId || bindings.length === 1) {
+        await this.#systemMessage(
+          conversationId,
+          `工作目录 ${workdir.name} 已从最近列表移除，绑定已取消`,
+        );
+      } else {
+        await this.#systemMessage(
+          conversationId,
+          `其它工作目录 ${workdir.name} 已从最近列表移除，绑定已取消`,
+        );
+      }
+      const remaining = await this.boundBindings(conversationId);
+      this.#deps.onBindingChanged?.(
+        conversationId,
+        remaining.some((b) => b.workdir.status === 'available'),
       );
       this.#deps.publish('conversation.updated', {
         conversation: await this.#deps.conversations.getOrThrow(conversationId),
@@ -1246,29 +1386,34 @@ export class WorkdirRuntime {
    * a pinned lease (BR-P04-001).
    */
   async revokeLease(conversationId: string): Promise<boolean> {
-    const workdir = await this.boundWorkdir(conversationId);
-    if (workdir === null) return false;
-    const holders = this.#deps.leases.conflictingHolders(workdir.path);
-    if (holders.length === 0) return false;
-    let sharedTask: (typeof holders)[number] | undefined;
-    for (const holder of holders) {
-      if (!holder.shared) continue;
-      const run = await this.#deps.runs.get(holder.runId);
-      if (
-        run !== null &&
-        run.loopType === 'task' &&
-        run.taskWrites === true &&
-        run.conversationId === conversationId
-      ) {
-        sharedTask = holder;
-        break;
+    const bindings = await this.boundBindings(conversationId);
+    let sharedTask: LeaseHolder | undefined;
+    let exclusive: LeaseHolder | undefined;
+    for (const binding of bindings) {
+      const holders = this.#deps.leases.conflictingHolders(binding.workdir.path);
+      if (holders.length === 0) continue;
+      for (const holder of holders) {
+        if (holder.shared) {
+          const run = await this.#deps.runs.get(holder.runId);
+          if (
+            sharedTask === undefined &&
+            run !== null &&
+            run.loopType === 'task' &&
+            run.taskWrites === true &&
+            run.conversationId === conversationId
+          ) {
+            sharedTask = holder;
+          }
+        } else if (exclusive === undefined) {
+          exclusive = holder;
+        }
       }
+      if (sharedTask !== undefined) break;
     }
     // No own write task holds the root: the waiter is blocked by an EXCLUSIVE
     // holder (external agent run, host operation). Never pick another
     // conversation's shared task here — shared waiters are not blocked by
     // shared holders, so stopping one would be an unrelated user's task.
-    const exclusive = holders.find((holder) => !holder.shared);
     const holder = sharedTask ?? exclusive;
     if (holder === undefined) return false;
     // A pinned holder (a write task — shared or exclusive alike) loses its
@@ -1496,7 +1641,9 @@ export class WorkdirRuntime {
     conversationId: string | null,
     options: { skipGuideFiles?: readonly string[]; root?: string | null } = {},
   ): Promise<string | null> {
-    const workdir = await this.boundWorkdir(conversationId);
+    const bindings = await this.boundBindings(conversationId);
+    const primary = bindings.find((binding) => binding.isPrimary) ?? bindings[0] ?? null;
+    const workdir = primary?.workdir ?? null;
     if (workdir === null || workdir.status !== 'available') return null;
     // D140-4: a worktree task's context is built from its tree (listing, git
     // status, AGENTS.md). Ignore verdicts only come from the workdir's shadow
@@ -1510,10 +1657,20 @@ export class WorkdirRuntime {
       repo !== null && workdir.path === (repo.workdir()?.replace(/\/+$/, '') ?? workdir.path)
         ? (relative: string) => repo.isPathIgnored(relative)
         : null;
+    const otherWorkdirs = bindings
+      .filter((binding) => binding.workdir.id !== workdir.id)
+      .map((binding) => ({
+        path: binding.workdir.path,
+        name: binding.workdir.name,
+        available: binding.workdir.status === 'available',
+      }));
     const section = await buildWorkdirSection({
       path: root,
       budget: WORKDIR_SECTION_BUDGET,
       isIgnored,
+      primaryPath: workdir.path,
+      isolated: !usesWorkdir,
+      ...(otherWorkdirs.length > 0 ? { otherWorkdirs } : {}),
       ...(options.skipGuideFiles !== undefined ? { skipGuideFiles: options.skipGuideFiles } : {}),
     });
     return section?.body ?? null;
@@ -1545,13 +1702,17 @@ export class WorkdirRuntime {
     ) {
       return { key: keyOf(worktree.path), workdir: null };
     }
-    const workdir = await this.boundWorkdir(identity.conversationId);
-    if (
-      workdir !== null &&
-      workdir.status === 'available' &&
-      isInsidePath(resolvedPath, workdir.path)
-    ) {
-      // D140-4: an isolated task never leases the main workdir. Silently
+    // 多工作目录：命中的已绑定目录（取最长前缀，嵌套绑定按内层目录独立租约）。
+    const workdirCandidates = (await this.boundBindings(identity.conversationId))
+      .map((binding) => binding.workdir)
+      .filter(
+        (candidate) =>
+          candidate.status === 'available' && isInsidePath(resolvedPath, candidate.path),
+      )
+      .sort((a, b) => b.path.length - a.path.length);
+    const workdir = workdirCandidates[0] ?? null;
+    if (workdir !== null) {
+      // D140-4: an isolated task never leases any bound workdir. Silently
       // acquiring that lease here would (a) let the task write — and thus
       // bypass the apply card — and (b) replace its own tree lease (one lease
       // per run), opening the tree to the next task.

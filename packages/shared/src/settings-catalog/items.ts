@@ -61,10 +61,10 @@ const CAPABILITY_ITEMS: readonly SettingItem[] = (
     ],
     [
       'multimodal',
-      '看图模型',
-      '让员工看懂图片与截图',
-      ['看图', '理解图片', '识别截图'],
-      ['多模态', '视觉', 'vision'],
+      '图片识别模型',
+      '让员工看懂图片与截图；对话模型不支持图片输入时作为识图兑底',
+      ['看图', '理解图片', '识别截图', '图片识别', '识图'],
+      ['多模态', '视觉', 'vision', '图片识别', '识图', '图片理解'],
     ],
     [
       'asr',
@@ -1336,6 +1336,30 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     card: null,
     deepLink: { surface: 'settings', section: 'general', anchor: 'general-chat-display' },
     store: { kind: 'renderer' },
+  }),
+
+  item({
+    id: 'general.about',
+    group: 'general',
+    title: '关于',
+    summary: '查看版本与更新状态，打开官网、更新日志与 GitHub 仓库',
+    keywords: [
+      '关于',
+      '版本',
+      '更新',
+      '检查更新',
+      '官网',
+      '更新日志',
+      '近期更新',
+      'GitHub',
+      'Star',
+    ],
+    scope: 'global',
+    readOnly: true,
+    write: write('link'),
+    card: null,
+    deepLink: { surface: 'settings', section: 'about' },
+    store: { kind: 'none' },
   }),
 
   // --- 无人值守 -----------------------------------------------------------

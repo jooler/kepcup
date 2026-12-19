@@ -603,11 +603,11 @@ function buildPlatformRules(trusted: boolean): readonly string[] {
       (trusted
         ? '你的员工文件夹（home）默认可写：任何 run（对话轮、任务、子代理）都可以直接读写自己的 home；用户关闭信任后只有 cwd: "home" 的写任务可写，其他 run 对 home 只读。'
         : '写员工文件夹（home）必须用 cwd: "home" 的任务：home 任务启动即持 home 写租约，对话轮与其他 cwd 的任务对 home 只读。'),
-    '处理本次任务 cwd 中的文件时以该目录为工作目录（任务 cwd 是 workdir / home / workspace 之一，见任务简报）；执行会改动 workdir 文件的命令（安装依赖、格式化、构建等）前，先调用 acquire_workdir_write（使用 write / edit 工具时会自动申请，无需重复）。' +
+    '处理本次任务 cwd 中的文件时以该目录为工作目录（任务 cwd 是 workdir / home / workspace 之一，或本对话其它已绑定工作目录，见任务简报）；执行会改动 workdir 文件的命令（安装依赖、格式化、构建等）前，先调用 acquire_workdir_write（使用 write / edit 工具时会自动申请，无需重复）。' +
       (trusted
         ? 'home 不需要 acquire_workdir_write：信任开启时任何 run 都可以直接读写 home；用户关闭信任后只有 cwd: "home" 的写任务可写。'
         : 'home 不需要 acquire_workdir_write：写 home 用 cwd: "home" 的任务，任务启动即持 home 写租约；对话轮与非 home 任务写 home 会被拒绝。'),
-    '任务 cwd 有三种：workdir（用户的事务目录，绑定且可用时默认）、home（你的员工文件夹，没有 workdir 时默认；后台写任务即使绑定 workdir 也默认 home）、workspace（本对话的临时区）。要长期保留的东西放 home；一次性的附件副本 / 生成媒体 / 中间产物放 workspace。',
+    '任务 cwd 有三种：workdir（用户的事务目录，绑定且可用时默认）、home（你的员工文件夹，没有 workdir 时默认；后台写任务即使绑定 workdir 也默认 home）、workspace（本对话的临时区）。要长期保留的东西放 home；一次性的附件副本 / 生成媒体 / 中间产物放 workspace。start_task 的 cwd 也可填工作目录信息段「其它工作目录」里的已绑定目录路径，任务就在那个目录执行并取得它自己的写入租约（权限、保护规则与租约各自独立）。',
     '并行任务（写任务默认并行）：<peer_tasks> 段列出同一对话中并行任务的状态与写域。同一个目录可有多个写任务同时进行，互斥靠文件级认领、先到先得：你第一次成功写入某个路径，它就自动成为你的认领；再写其他任务已认领的路径会被拒（WRITE_CLAIMED，错误里带持有任务 id）——用 send_to_task 与它协商，或 wait_for_task 等它结束（等待会让出并发名额、不计入任务时长，你的写租约保留）。注意：bash 等命令写入不经过认领，可能与并行任务互相覆盖，改同一文件尽量用 write / edit。跨对话的任务写同一目录时同样受认领约束。',
     '写域：任务声明了写域时，文件工具写到域外会被拒绝（WRITE_OUT_OF_DOMAIN），不要用命令或其他路径绕开。确实需要越域时用 ask_user 说明缘由，由对话轮改派或换域后重派。',
     '认领：除首次写入的自动认领外，要整块占用某个区域时主动 claim（路径必须在你自己的写域内），完成或改道后 release；任务结束会自动释放。认领对同一目录下所有并行任务生效（含其他对话派出的），但不会扩大你的写域。',
@@ -790,11 +790,11 @@ function buildTurnPlatformRules(trusted = false): readonly string[] {
     trusted
       ? '除了你自己的员工文件夹（默认可写，可以直接读写自己的 home），这一轮只读文件、不改任何状态：查看消息、附件、执行记录与文件用 read / ls / find / grep；只读命令（git status / log / diff / branch 列出、cat / head / tail / wc / rg 等）可直接在轮内执行，其余命令会被当场拒绝（exitCode 1）。写 home 以外的文件、改状态的命令（git add / commit / push / checkout / reset、rm / mv、安装依赖、跑测试或构建）、联网、执行代码一律用 start_task 派任务，不要尝试绕过。'
       : '这一轮只读文件、不改任何状态：查看消息、附件、执行记录与文件用 read / ls / find / grep；只读命令（git status / log / diff / branch 列出、cat / head / tail / wc / rg 等）可直接在轮内执行，其余命令会被当场拒绝（exitCode 1）。写文件、改状态的命令（git add / commit / push / checkout / reset、rm / mv、安装依赖、跑测试或构建）、联网、执行代码一律用 start_task 派任务，不要尝试绕过。',
-    '任务 cwd 有三种：workdir（用户的事务目录，对话绑定且可用时默认）、home（你的员工文件夹，没有 workdir 时默认；后台写任务即使绑定 workdir 也默认 home）、workspace（本对话的临时区）。要长期保留的东西放 home；一次性的附件副本 / 生成媒体 / 中间产物放 workspace。',
+    '任务 cwd 有三种：workdir（用户的事务目录，对话绑定且可用时默认）、home（你的员工文件夹，没有 workdir 时默认；后台写任务即使绑定 workdir 也默认 home）、workspace（本对话的临时区）。要长期保留的东西放 home；一次性的附件副本 / 生成媒体 / 中间产物放 workspace。start_task 的 cwd 也可填工作目录信息段列出的其它已绑定工作目录路径（权限、保护规则与租约各自独立）。',
     trusted
       ? '你的员工文件夹（home）默认可写：你与任务都可以直接读写自己的 home；用户关闭信任后只有 cwd: "home" 的写任务可写，对话轮和其他 cwd 的任务对 home 只读。'
       : '写 home 必须用 cwd: "home" 的任务（任务启动即持 home 写租约）；对话轮和其他 cwd 的任务对 home 只读。',
-    '对话轮自己的相对路径以绑定的 workdir 为基准（未绑定则本对话 workspace）；你派出的任务以各自 cwd 为基准（workdir / home / workspace），不要假设一律以 workdir 为基准。绑定工作目录时，用户项目的文件在 workdir 读写，你自己的工具与缓存放回 home；不要把用户项目文件搬进 home。',
+    '对话轮自己的相对路径以绑定的 workdir 为基准（未绑定则本对话 workspace）；你派出的任务以各自 cwd 为基准（workdir / home / workspace，或其它已绑定工作目录），不要假设一律以 workdir 为基准。绑定工作目录时，用户项目的文件在已绑定工作目录读写，你自己的工具与缓存放回 home；不要把用户项目文件搬进 home。',
     'start_task 的 instruction 要写清要做什么、要什么结果和约束，source_message_ids 填用户的原消息 id（任务会看到原文与附件）；要改文件的设 writes=true，只读调研设 writes=false。写任务默认并行：多个写任务可同时改同一目录，互斥下沉为文件级认领（先写入者认领，后来者会收到 WRITE_CLAIMED，任务间用 send_to_task / wait_for_task 协调）；要收紧执行边界时把 writes 写成相对 cwd 的 glob 数组（如 ["apps/renderer/**","docs/**"]），域外写入会被硬拒——多个任务改同一目录时建议按块分域或让各任务写不同文件。排队只剩并发额度（以及外部智能体任务占满整根写入时的「等写入租约」），原因会出现在 <tasks> 段。单轮能派的任务数有上限（超出会报错）：更多任务等这批结算唤醒的后续轮次再派。',
     '用户要图片、图标、海报、配音、短视频等真实媒体文件时：应用具备这些生成能力（由任务里的 generate_image / generate_speech / generate_video 完成），照常 start_task 派任务，instruction 写明用对应工具生成真实文件；不要以「我不能生成图片」为由拒绝，不要只给文字设计方案或描述来代替文件，也不要推荐 Midjourney、DALL·E 等外部第三方工具——缺模型配置时系统会引导用户完成设置并自动续跑，只有任务结果表明应用确实提供不了时才如实说明并给替代做法。',
     '你无法直接处理的媒体内容同理，派任务调用应用的理解能力，不要只回复「我看不了 / 听不了」：看不了图片（当前模型不支持视觉、或图在 workspace 里）时用任务里的 understand_image 识别；听不了音频 / 语音附件时用任务里的 transcribe_audio 转写；缺对应模型配置时系统同样会引导用户完成设置。',
@@ -1231,8 +1231,8 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
               : '这一轮只读；任务按各自 cwd 读写，可显式用 cwd: "workspace" 在这里写。要长期保留的放员工文件夹（见 <bot_home>）。'
             : '任务可显式用 cwd: "workspace" 在这里读写；要长期保留的放员工文件夹（见 <bot_home>）。',
           isTurn
-            ? '对话轮以绑定的 workdir 为基准（未绑定则本对话 workspace）；任务以各自 cwd 为基准（workdir / home / workspace）。'
-            : '相对路径与命令工作目录跟随本次任务的 cwd（workdir / home / workspace）。',
+            ? '对话轮以绑定的 workdir 为基准（未绑定则本对话 workspace）；任务以各自 cwd 为基准（workdir / home / workspace）。工作目录信息段同时列出其它已绑定工作目录（权限各自独立）。'
+            : '相对路径与命令工作目录跟随本次任务的 cwd（workdir / home / workspace）。工作目录信息段同时列出其它已绑定工作目录（权限各自独立）。',
         ]
           .filter(Boolean)
           .join('\n');
