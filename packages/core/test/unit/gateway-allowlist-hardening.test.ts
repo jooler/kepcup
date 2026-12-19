@@ -90,6 +90,11 @@ function makeGateway(
     // The real WorkdirRuntime reads these from SQLite; the fallback tests only
     // need the protect-rule and lease answers.
     (workdirs as unknown as Record<string, unknown>)['boundWorkdir'] = async () => bound;
+    // 多工作目录后网关读 boundBindings；真实 WorkdirRuntime 有这个方法，
+    // 只覆盖 boundWorkdir 会被忽略，回落到空的 SQLite 绑定。
+    (workdirs as unknown as Record<string, unknown>)['boundBindings'] = async () => [
+      { workdir: bound, isPrimary: true, boundAt: 0 },
+    ];
     (workdirs as unknown as Record<string, unknown>)['policyInfo'] = async () => bound;
     (workdirs as unknown as Record<string, unknown>)['holdsLease'] = () => true;
     (workdirs as unknown as Record<string, unknown>)['matchesProtectRule'] = (

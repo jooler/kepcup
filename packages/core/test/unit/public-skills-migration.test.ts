@@ -267,6 +267,8 @@ describe('0013 public_skills 迁移', () => {
     // 0093（D156 双向历史）的新表同样摘除；im_accounts / im_account_bots 随
     // 0066 整表回退（上面的 im 侧摘除），history_seq 列随之消失。
     db.exec('drop table if exists im_history;');
+    // 0094（多工作目录）的新表同位置摘除，否则回拨后重放 0094 会因表已存在失败。
+    db.exec('drop table if exists conversation_workdirs;');
     db.pragma('user_version = 12');
 
     // 2) 升级：应用 0013 与其后新增的迁移
