@@ -43,6 +43,12 @@
   } from './composer-history';
   import { decideSharedSnapshot } from './composer-shared-snapshot';
   import {
+    MENTION_OPTION_BADGE_CLASS,
+    MENTION_OPTION_NAME_CLASS,
+    applyMentionOptionSelection,
+    mentionOptionClass,
+  } from './mention-option-style';
+  import {
     collectMentionTokens,
     composerMention,
     composerNodes,
@@ -614,6 +620,8 @@
     let currentCommand: ((target: MentionTarget) => void) | null = null;
     /** 与 items 一一对应的行元素（分隔线不入列），用于切换高亮与滚动。 */
     let itemEls: HTMLLIElement[] = [];
+    /** 与 items 一一对应的右侧类型徽标；选中时同步加深文字。 */
+    let itemBadges: Array<HTMLSpanElement | null> = [];
     /** 纯 DOM 弹层里挂载的 Bot 头像；列表重建/关闭前统一卸载。 */
     let mountedAvatars: Array<ReturnType<typeof mount>> = [];
     const clearAvatars = (): void => {
@@ -636,7 +644,12 @@
     /** 只更新高亮 + 滚动，不重建列表（重建会把滚动位置重置到顶部）。 */
     const paintSelection = (): void => {
       itemEls.forEach((li, index) => {
-        li.firstElementChild?.classList.toggle('bg-accent', index === selectedIndex);
+        const selected = index === selectedIndex;
+        applyMentionOptionSelection(
+          li.firstElementChild as HTMLElement | null,
+          itemBadges[index] ?? null,
+          selected,
+        );
       });
       const selected = itemEls[selectedIndex];
       if (selected !== undefined) scrollItemIntoView(selected);
@@ -647,6 +660,7 @@
       clearAvatars();
       popup.textContent = '';
       itemEls = [];
+      itemBadges = [];
       if (items.length === 0) {
         popup.style.display = 'none';
         return;
@@ -664,8 +678,7 @@
         const li = document.createElement('li');
         const button = document.createElement('button');
         button.type = 'button';
-        button.className =
-          'flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent';
+        button.className = `${mentionOptionClass(false)} py-1.5`;
         button.dataset.testid = isPickFile
           ? 'mention-candidate-pick-file'
           : `mention-candidate-${target.token}`;
@@ -716,7 +729,11 @@
         name.textContent = target.name;
         // Bot 名称用它的强调色（与头像形状 / 是否上传无关）；项目组等无强调色时保持默认前景。
         if (target.kind === 'bot') {
-          name.style.color = resolveAccentColor(target.accentColor, target.avatar).hex;
+          name.classList.add(MENTION_OPTION_NAME_CLASS);
+          name.style.setProperty(
+            '--mention-name-color',
+            resolveAccentColor(target.accentColor, target.avatar).hex,
+          );
         }
         button.append(name);
         // 最右侧固定显示类型；Bot 简介不再展示（弹层保持紧凑固定宽度）。
@@ -728,15 +745,18 @@
               : target.kind === 'member'
                 ? t('composer.mentionKindMember')
                 : null;
+        let badgeEl: HTMLSpanElement | null = null;
         if (kindLabel !== null) {
           const badge = document.createElement('span');
-          badge.className = 'shrink-0 text-xs text-muted-foreground';
+          badge.className = MENTION_OPTION_BADGE_CLASS;
           badge.textContent = kindLabel;
           button.append(badge);
+          badgeEl = badge;
         }
         li.append(button);
         popup?.append(li);
         itemEls.push(li);
+        itemBadges.push(badgeEl);
         // 管家是特殊成员：行下加分隔线与普通候选分区（列表末尾不加）。
         if (target.butler === true && index < items.length - 1) {
           const divider = document.createElement('li');
