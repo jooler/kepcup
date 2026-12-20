@@ -19,8 +19,8 @@ import {
  * 两处（主对话 Composer 弹层 / 项目组 ProjectComposeBar）共用的一组分档
  * token、选中态组合样式与切换函数，防止只改一处或回退到 accent。
  *
- * 现行定稿：明暗两套主题的选中行统一为纯黑底 + 浅色前景、无左侧指示条；
- * hover 仍是贴近弹层的浅/深灰，与选中黑底明显区分。
+ * 现行定稿：选中行按主题亮度反差取反——亮色纯黑底 + 浅色前景，暗色纯白底 +
+ * 深色前景，均无左侧指示条；hover 仍是贴近弹层的浅/深灰，与选中底色明显区分。
  */
 function source(name: string): string {
   return readFileSync(new URL(name, import.meta.url), 'utf8');
@@ -49,6 +49,33 @@ function lightness(value: string): number {
   return Number(match?.[1]);
 }
 
+/** oklch(L 0 0) 中性灰的线性亮度：OKLab 中性轴下线性 RGB 三通道均为 L^3。 */
+function neutralLinearLuminance(lightnessValue: number): number {
+  return lightnessValue ** 3;
+}
+
+function linearToSrgb(value: number): number {
+  return value <= 0.0031308 ? 12.92 * value : 1.055 * value ** (1 / 2.4) - 0.055;
+}
+
+function srgbToLinear(value: number): number {
+  return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+}
+
+function contrastRatio(linearA: number, linearB: number): number {
+  const hi = Math.max(linearA, linearB);
+  const lo = Math.min(linearA, linearB);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** 半透明前景叠在实色底上后，按 sRGB 空间合成再算与底色的对比度。 */
+function compositedContrast(fgLightness: number, alpha: number, bgLightness: number): number {
+  const fgSrgb = linearToSrgb(neutralLinearLuminance(fgLightness));
+  const bgSrgb = linearToSrgb(neutralLinearLuminance(bgLightness));
+  const blended = srgbToLinear(alpha * fgSrgb + (1 - alpha) * bgSrgb);
+  return contrastRatio(blended, neutralLinearLuminance(bgLightness));
+}
+
 class FakeClassList {
   tokens = new Set<string>();
 
@@ -71,7 +98,7 @@ function fakeOption(initial: string): { classList: FakeClassList } {
 }
 
 describe('mention 候选行选中态样式 token', () => {
-  it('亮色与暗色下 hover / selected 相对弹层底色都有可见明度差，选中底色均为纯黑', () => {
+  it('亮色与暗色下 hover / selected 相对弹层底色都有可见明度差，选中底色按主题取反（亮色纯黑 / 暗色纯白）', () => {
     const base = blockFor(appCss, ':root {');
     const dark = blockFor(appCss, '.dark {');
 
@@ -79,6 +106,7 @@ describe('mention 候选行选中态样式 token', () => {
     const baseHover = lightness(varValue(base, 'list-hover'));
     const baseSelected = lightness(varValue(base, 'list-selected'));
     // 亮色：选中底色纯黑，明显深于弹层；hover 比弹层略深，但高于选中黑底。
+    expect(baseSelected).toBe(0);
     expect(baseSelected).toBeLessThanOrEqual(baseBg - 0.04);
     expect(baseHover).toBeLessThan(baseBg);
     expect(baseHover).toBeGreaterThan(baseSelected);
@@ -86,19 +114,49 @@ describe('mention 候选行选中态样式 token', () => {
     const darkBg = lightness(varValue(dark, 'background'));
     const darkHover = lightness(varValue(dark, 'list-hover'));
     const darkSelected = lightness(varValue(dark, 'list-selected'));
-    // 暗色：选中底色同样纯黑（低于弹层底色），hover 是比弹层略亮的灰，与黑底区分。
-    expect(darkSelected).toBeLessThanOrEqual(darkBg - 0.04);
+    // 暗色：选中底色取反为纯白（明显亮于弹层），hover 仍是略亮于弹层的深灰，与白底反差明显。
+    expect(darkSelected).toBe(1);
+    expect(darkSelected).toBeGreaterThanOrEqual(darkBg + 0.5);
     expect(darkHover).toBeGreaterThan(darkBg);
-    expect(darkHover).toBeGreaterThan(darkSelected);
+    expect(darkHover).toBeLessThan(darkSelected);
+    expect(darkSelected - darkHover).toBeGreaterThan(0.5);
   });
 
-  it('选中行前景 token 明暗两套主题一致为浅色，与纯黑底形成高对比', () => {
+  it('选中行前景按主题与底色取反：亮色浅字 / 暗色深字，与选中底色形成高对比', () => {
     const base = blockFor(appCss, ':root {');
     const dark = blockFor(appCss, '.dark {');
-    expect(lightness(varValue(base, 'list-selected'))).toBe(0);
-    expect(lightness(varValue(dark, 'list-selected'))).toBe(0);
-    expect(lightness(varValue(base, 'list-selected-foreground'))).toBeGreaterThanOrEqual(0.9);
-    expect(lightness(varValue(dark, 'list-selected-foreground'))).toBeGreaterThanOrEqual(0.9);
+    const baseSelected = lightness(varValue(base, 'list-selected'));
+    const darkSelected = lightness(varValue(dark, 'list-selected'));
+    const baseFg = lightness(varValue(base, 'list-selected-foreground'));
+    const darkFg = lightness(varValue(dark, 'list-selected-foreground'));
+    expect(baseSelected).toBe(0);
+    expect(darkSelected).toBe(1);
+    expect(baseFg).toBeGreaterThanOrEqual(0.9);
+    expect(baseFg).toBeGreaterThan(baseSelected);
+    expect(darkFg).toBeLessThanOrEqual(0.25);
+    expect(darkFg).toBeLessThan(darkSelected);
+  });
+
+  it('选中行前景 / 行内图标 / 80% 透明徽标在两套主题下都达到正文级对比度（≥ 4.5:1）', () => {
+    const base = blockFor(appCss, ':root {');
+    const dark = blockFor(appCss, '.dark {');
+    const baseSelected = lightness(varValue(base, 'list-selected'));
+    const darkSelected = lightness(varValue(dark, 'list-selected'));
+    const baseFg = lightness(varValue(base, 'list-selected-foreground'));
+    const darkFg = lightness(varValue(dark, 'list-selected-foreground'));
+    // 行文字与图标直接使用选中前景。
+    expect(
+      contrastRatio(neutralLinearLuminance(baseFg), neutralLinearLuminance(baseSelected)),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(
+      contrastRatio(neutralLinearLuminance(darkFg), neutralLinearLuminance(darkSelected)),
+    ).toBeGreaterThanOrEqual(4.5);
+    // 徽标用 text-list-selected-foreground/80，按 80% 透明度与选中底合成后再算对比度。
+    expect(compositedContrast(baseFg, 0.8, baseSelected)).toBeGreaterThanOrEqual(4.5);
+    expect(compositedContrast(darkFg, 0.8, darkSelected)).toBeGreaterThanOrEqual(4.5);
+    // 明暗方向确实取反：亮色浅字压黑底，暗色深字压白底。
+    expect(baseFg).toBeGreaterThan(baseSelected);
+    expect(darkFg).toBeLessThan(darkSelected);
   });
 
   it('列表 token 暴露给 Tailwind，选中态只用语义底色与字重、无左侧指示条，不写死具体色值', () => {
@@ -126,20 +184,35 @@ describe('mention 候选行选中态样式 token', () => {
     );
   });
 
-  it('选中行文字（含 Bot 彩色名）统一改为黑底上的浅色前景', () => {
-    // 行本身：选中态文字切到浅色前景（普通候选名称透传继承）。
+  it('选中行文字（含 Bot 彩色名）统一改用选中前景，彩色名按主题混合方向压亮或压暗', () => {
+    // 行本身：选中态文字切到选中前景（普通候选名称透传继承）。
     const selectedRow = blockFor(appCss, '.mention-option-selected {');
     expect(selectedRow).toContain('color: var(--list-selected-foreground);');
-    // 图标宿主固定写了 text-muted-foreground，选中黑底上同样提亮。
+    // 图标宿主固定写了 text-muted-foreground，选中底上同样换成选中前景。
     const selectedMuted = blockFor(appCss, '.mention-option-selected .text-muted-foreground {');
     expect(selectedMuted).toContain('color: var(--list-selected-foreground);');
 
-    // Bot 彩色名：明暗两套主题都在黑底上向白混合提亮，不再有暗色单独还原原色的规则。
+    // Bot 彩色名：混合目标随主题取反（亮色向白提亮 / 暗色向黑压暗），且暗色白底保留更高原色比例。
     const selectedName = blockFor(appCss, '.mention-option-selected .mention-option-name {');
     expect(selectedName).toContain(
-      'color: color-mix(in oklab, var(--mention-name-color) 45%, white);',
+      'color: color-mix(in oklab, var(--mention-name-color) 45%, var(--list-selected-name-mix));',
     );
-    expect(appCss).not.toContain('.dark .mention-option-selected .mention-option-name {');
+    const darkSelectedName = blockFor(
+      appCss,
+      '.dark .mention-option-selected .mention-option-name {',
+    );
+    expect(darkSelectedName).toContain(
+      'color: color-mix(in oklab, var(--mention-name-color) 55%, var(--list-selected-name-mix));',
+    );
+    const base = blockFor(appCss, ':root {');
+    const dark = blockFor(appCss, '.dark {');
+    const baseMix = lightness(varValue(base, 'list-selected-name-mix'));
+    const darkMix = lightness(varValue(dark, 'list-selected-name-mix'));
+    // 亮色选中底为黑（L 0），名称向白（L 1）提亮；暗色选中底为白（L 1），名称向黑（L 0）压暗。
+    expect(baseMix).toBe(1);
+    expect(darkMix).toBe(0);
+    expect(baseMix).toBeGreaterThan(lightness(varValue(base, 'list-selected')));
+    expect(darkMix).toBeLessThan(lightness(varValue(dark, 'list-selected')));
     expect(MENTION_OPTION_NAME_CLASS).toBe('mention-option-name');
   });
 
@@ -154,7 +227,7 @@ describe('mention 候选行选中态样式 token', () => {
     expect(selected).not.toMatch(/hover:bg-/);
   });
 
-  it('右侧类型/快捷键徽标在选中行切换为黑底上的浅色前景', () => {
+  it('右侧类型/快捷键徽标在选中行切换为选中前景（亮色浅字 / 暗色深字）', () => {
     expect(MENTION_OPTION_BADGE_CLASS).toContain('text-muted-foreground');
     expect(MENTION_OPTION_BADGE_SELECTED_CLASS).toBe('text-list-selected-foreground/80');
     expect(mentionOptionBadgeClass(false)).toContain('text-muted-foreground');

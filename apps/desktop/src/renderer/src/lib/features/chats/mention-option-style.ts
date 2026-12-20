@@ -5,18 +5,19 @@
  * 为什么不用 `bg-accent`：亮色主题下 `--accent`（L 0.97）与弹层底色
  * `--background`（L 0.975）几乎同值，键盘选中行完全看不出来。这里改用列表
  * 专用的 `--list-hover` / `--list-selected`：hover 用贴近弹层的浅/深灰，键盘
- * 选中行在明暗两套主题下都用纯黑底 + 浅色前景（无左侧指示条/border）并与
- * 字重叠加；hover 只在未选中行生效，避免 hover 盖掉选中态。
+ * 选中行按主题亮度反差取反——亮色纯黑底 + 浅色前景、暗色纯白底 + 深色前景
+ * （无左侧指示条/border）并与字重叠加；hover 只在未选中行生效，避免 hover
+ * 盖掉选中态。
  */
 export const MENTION_OPTION_BASE_CLASS =
   'flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 text-left text-sm transition-colors';
 export const MENTION_OPTION_HOVER_CLASS = 'hover:bg-list-hover';
-/** 选中行：纯黑底色 + 字重（明暗主题一致、无左侧指示条，也不改变行内对齐）。 */
+/** 选中行：选中底色（亮色黑底浅字 / 暗色白底深字）+ 字重（无左侧指示条，也不改变行内对齐）。 */
 export const MENTION_OPTION_SELECTED_CLASS = 'mention-option-selected bg-list-selected font-medium';
 export const MENTION_OPTION_SELECTED_TOKENS = MENTION_OPTION_SELECTED_CLASS.split(' ');
 export const MENTION_OPTION_NAME_CLASS = 'mention-option-name';
 export const MENTION_OPTION_BADGE_CLASS = 'shrink-0 text-xs text-muted-foreground';
-/** 选中行是纯黑底，右侧类型/快捷键徽标同步改为浅色前景以保住文字对比度。 */
+/** 选中行徽标同步改用选中前景 token（亮色浅字 / 暗色深字）以保住文字对比度。 */
 export const MENTION_OPTION_BADGE_SELECTED_CLASS = 'text-list-selected-foreground/80';
 
 export interface MentionOptionClassList {
