@@ -23,12 +23,12 @@
   --muted-foreground: oklch(0.556 0 0);
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
-  /* 列表候选（@ 提及弹层等）的 hover / 键盘选中底色：accent 在亮色下与
-     白色/弹层底色只差 3% 明度，选中态几乎不可见。这里按 --background 拉开
-     两档，选中行另叠 --primary 左侧 inset 指示条与 font-medium（见
-     mention-option-style.ts）。 */
+  /* 列表候选（@ 提及弹层等）的 hover / 键盘选中底色：hover 用贴近弹层的浅灰，
+     键盘选中行用纯黑底 + 浅色前景（明暗两套主题一致，无左侧指示条，见
+     mention-option-style.ts）；选中底色明显区别于 hover 与弹层。 */
   --list-hover: oklch(0.945 0 0);
-  --list-selected: oklch(0.92 0 0);
+  --list-selected: oklch(0 0 0);
+  --list-selected-foreground: oklch(0.96 0 0);
   --destructive: oklch(0.577 0.35 27.325);
   /* 全局边框透明度系数：乘在 --border / --sidebar-border 的 alpha 上，
      1 = 原样、0.5 = 透明度减半。手动试边框深浅只调这一个值。 */
@@ -89,7 +89,8 @@
   --accent: oklch(0.269 0 0);
   --accent-foreground: oklch(0.945 0 0);
   --list-hover: oklch(0.24 0 0);
-  --list-selected: oklch(0.31 0 0);
+  --list-selected: oklch(0 0 0);
+  --list-selected-foreground: oklch(0.96 0 0);
   --destructive: oklch(0.704 0.191 22.216);
   --border-alpha: 0.3;
   --border: oklch(1 0 0 / calc(12% * var(--border-alpha)));
@@ -170,17 +171,21 @@ html.platform-mac main {
   }
 }
 
-/* @ 提及候选选中行的 Bot 彩色名：亮色下选中底比弹层深，直接沿用原强调色
-   会进一步拉低对比度，这里在亮色下把强调色向黑混 75% 保住辨识度；暗色
-   选中底是抬亮的深灰，保持原色即可。名称色由行内 --mention-name-color 注入。 */
+/* @ 提及候选选中行：明暗两套主题都是纯黑底，行内文字与 Bot 彩色名统一改为
+   浅色前景，故名向白混 55% 保住黑底上的辨识度。名称色由行内
+   --mention-name-color 注入。 */
 .mention-option-name {
   color: var(--mention-name-color);
 }
-.mention-option-selected .mention-option-name {
-  color: color-mix(in oklab, var(--mention-name-color) 75%, black);
+.mention-option-selected {
+  color: var(--list-selected-foreground);
 }
-.dark .mention-option-selected .mention-option-name {
-  color: var(--mention-name-color);
+/* 候选行里的图标宿主固定写了 text-muted-foreground，选中黑底上需同步提亮。 */
+.mention-option-selected .text-muted-foreground {
+  color: var(--list-selected-foreground);
+}
+.mention-option-selected .mention-option-name {
+  color: color-mix(in oklab, var(--mention-name-color) 45%, white);
 }
 
 /* Git Graph refs 胶囊（VS Code Source Control Graph 风格）：颜色随泳道色变化。 */
@@ -225,6 +230,7 @@ html.platform-mac main {
   --color-accent-foreground: var(--accent-foreground);
   --color-list-hover: var(--list-hover);
   --color-list-selected: var(--list-selected);
+  --color-list-selected-foreground: var(--list-selected-foreground);
   --color-destructive: var(--destructive);
   --color-border: var(--border);
   --color-input: var(--input);

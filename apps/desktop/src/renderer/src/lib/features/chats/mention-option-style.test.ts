@@ -18,6 +18,9 @@ import {
  * 底色 `--background`（L 0.975）几乎同值，键盘选中行完全看不出来。这里钉住
  * 两处（主对话 Composer 弹层 / 项目组 ProjectComposeBar）共用的一组分档
  * token、选中态组合样式与切换函数，防止只改一处或回退到 accent。
+ *
+ * 现行定稿：明暗两套主题的选中行统一为纯黑底 + 浅色前景、无左侧指示条；
+ * hover 仍是贴近弹层的浅/深灰，与选中黑底明显区分。
  */
 function source(name: string): string {
   return readFileSync(new URL(name, import.meta.url), 'utf8');
@@ -68,14 +71,14 @@ function fakeOption(initial: string): { classList: FakeClassList } {
 }
 
 describe('mention 候选行选中态样式 token', () => {
-  it('亮色与暗色下 hover / selected 相对弹层底色都有可见明度差', () => {
+  it('亮色与暗色下 hover / selected 相对弹层底色都有可见明度差，选中底色均为纯黑', () => {
     const base = blockFor(appCss, ':root {');
     const dark = blockFor(appCss, '.dark {');
 
     const baseBg = lightness(varValue(base, 'background'));
     const baseHover = lightness(varValue(base, 'list-hover'));
     const baseSelected = lightness(varValue(base, 'list-selected'));
-    // 亮色：选中底色明显深于弹层（至少 4% 明度差），hover 居中做过渡。
+    // 亮色：选中底色纯黑，明显深于弹层；hover 比弹层略深，但高于选中黑底。
     expect(baseSelected).toBeLessThanOrEqual(baseBg - 0.04);
     expect(baseHover).toBeLessThan(baseBg);
     expect(baseHover).toBeGreaterThan(baseSelected);
@@ -83,23 +86,37 @@ describe('mention 候选行选中态样式 token', () => {
     const darkBg = lightness(varValue(dark, 'background'));
     const darkHover = lightness(varValue(dark, 'list-hover'));
     const darkSelected = lightness(varValue(dark, 'list-selected'));
-    // 暗色：选中底色明显亮于弹层（至少 10% 明度差），hover 居中。
-    expect(darkSelected).toBeGreaterThanOrEqual(darkBg + 0.1);
+    // 暗色：选中底色同样纯黑（低于弹层底色），hover 是比弹层略亮的灰，与黑底区分。
+    expect(darkSelected).toBeLessThanOrEqual(darkBg - 0.04);
     expect(darkHover).toBeGreaterThan(darkBg);
-    expect(darkHover).toBeLessThan(darkSelected);
+    expect(darkHover).toBeGreaterThan(darkSelected);
   });
 
-  it('列表 token 暴露给 Tailwind，选中态使用语义 token 与左侧指示条，不写死具体色值', () => {
+  it('选中行前景 token 明暗两套主题一致为浅色，与纯黑底形成高对比', () => {
+    const base = blockFor(appCss, ':root {');
+    const dark = blockFor(appCss, '.dark {');
+    expect(lightness(varValue(base, 'list-selected'))).toBe(0);
+    expect(lightness(varValue(dark, 'list-selected'))).toBe(0);
+    expect(lightness(varValue(base, 'list-selected-foreground'))).toBeGreaterThanOrEqual(0.9);
+    expect(lightness(varValue(dark, 'list-selected-foreground'))).toBeGreaterThanOrEqual(0.9);
+  });
+
+  it('列表 token 暴露给 Tailwind，选中态只用语义底色与字重、无左侧指示条，不写死具体色值', () => {
     const theme = blockFor(appCss, '@theme inline {');
     expect(theme).toContain('--color-list-hover: var(--list-hover);');
     expect(theme).toContain('--color-list-selected: var(--list-selected);');
+    expect(theme).toContain('--color-list-selected-foreground: var(--list-selected-foreground);');
 
     expect(MENTION_OPTION_HOVER_CLASS).toBe('hover:bg-list-hover');
     expect(MENTION_OPTION_SELECTED_CLASS).toContain('mention-option-selected');
     expect(MENTION_OPTION_SELECTED_CLASS).toContain('bg-list-selected');
     expect(MENTION_OPTION_SELECTED_CLASS).toContain('font-medium');
-    // 左侧指示条用 inset 阴影（不引入边框色同属性冲突，也不改变行内边距）。
-    expect(MENTION_OPTION_SELECTED_CLASS).toContain('shadow-[inset_3px_0_0_0_var(--primary)]');
+    // 明暗两套主题都不再有左侧指示条/border（不保留无条件 shadow，也不挂 dark 变体）。
+    expect(MENTION_OPTION_SELECTED_CLASS).not.toContain('shadow-[');
+    expect(MENTION_OPTION_SELECTED_CLASS).not.toContain('dark:');
+    expect(MENTION_OPTION_SELECTED_CLASS).not.toMatch(/border/);
+    expect(appCss).not.toContain('inset_3px');
+    expect(appCss).not.toContain('inset 3px');
     expect(`${MENTION_OPTION_BASE_CLASS} ${MENTION_OPTION_SELECTED_CLASS}`).not.toMatch(
       /border-primary|border-transparent/,
     );
@@ -109,17 +126,20 @@ describe('mention 候选行选中态样式 token', () => {
     );
   });
 
-  it('亮色选中行对 Bot 彩色名称做定向加深，暗色保持原强调色', () => {
+  it('选中行文字（含 Bot 彩色名）统一改为黑底上的浅色前景', () => {
+    // 行本身：选中态文字切到浅色前景（普通候选名称透传继承）。
+    const selectedRow = blockFor(appCss, '.mention-option-selected {');
+    expect(selectedRow).toContain('color: var(--list-selected-foreground);');
+    // 图标宿主固定写了 text-muted-foreground，选中黑底上同样提亮。
+    const selectedMuted = blockFor(appCss, '.mention-option-selected .text-muted-foreground {');
+    expect(selectedMuted).toContain('color: var(--list-selected-foreground);');
+
+    // Bot 彩色名：明暗两套主题都在黑底上向白混合提亮，不再有暗色单独还原原色的规则。
     const selectedName = blockFor(appCss, '.mention-option-selected .mention-option-name {');
     expect(selectedName).toContain(
-      'color: color-mix(in oklab, var(--mention-name-color) 75%, black);',
+      'color: color-mix(in oklab, var(--mention-name-color) 45%, white);',
     );
-    const darkSelectedName = blockFor(
-      appCss,
-      '.dark .mention-option-selected .mention-option-name {',
-    );
-    expect(darkSelectedName).toContain('color: var(--mention-name-color);');
-    expect(darkSelectedName).not.toContain('color-mix');
+    expect(appCss).not.toContain('.dark .mention-option-selected .mention-option-name {');
     expect(MENTION_OPTION_NAME_CLASS).toBe('mention-option-name');
   });
 
@@ -134,11 +154,11 @@ describe('mention 候选行选中态样式 token', () => {
     expect(selected).not.toMatch(/hover:bg-/);
   });
 
-  it('右侧类型/快捷键徽标在选中行切换为高对比文字色', () => {
+  it('右侧类型/快捷键徽标在选中行切换为黑底上的浅色前景', () => {
     expect(MENTION_OPTION_BADGE_CLASS).toContain('text-muted-foreground');
-    expect(MENTION_OPTION_BADGE_SELECTED_CLASS).toBe('text-foreground/80');
+    expect(MENTION_OPTION_BADGE_SELECTED_CLASS).toBe('text-list-selected-foreground/80');
     expect(mentionOptionBadgeClass(false)).toContain('text-muted-foreground');
-    expect(mentionOptionBadgeClass(true)).toContain('text-foreground/80');
+    expect(mentionOptionBadgeClass(true)).toContain('text-list-selected-foreground/80');
     expect(mentionOptionBadgeClass(true)).not.toContain('text-muted-foreground');
   });
 });
