@@ -2686,3 +2686,10 @@ T0–T10（P0 / P1 / P2）全部完成后的收口阶段：本文档代理负责
 - **验证**：core / app-validator typecheck 0 error；定向回归两轮（pi-engine / codemode / MCP loop / 能力挂载 / 外部智能体 / 系统提示 / 压缩 / 子代理）共 23 文件 / 199 例 + 修复后 7 文件 / 60 例全部通过；改动文件 eslint 通过。全量 `pnpm test` 见下。
 
 **全量**：`pnpm test` 1147 文件 / 13159 例：13004 passed / 154 skipped / 1 failed。唯一失败为闭源 `team-server` 的 `policy.test.ts`（缺 `bots.home.info` / `bots.home.clear` 归类，D154 起用户接受的私有仓遗留，非本次升级回归）；公开包 1140 文件全部通过。`@kepcup/core` / `@kepcup/app-validator` build 与 typecheck 通过。
+
+## Pi 1.9.1 → 1.10.0 升级（2026-12-20，分支 v0.6.25）
+
+- **依赖**：`packages/core` 四个 `@earendil-works/pi-*` 与 `packages/app-validator` 的 `pi-mcp` 统一 1.9.1 → 1.10.0；`pi-codemode` / `pi-telemetry` / `pi-tui` / `pi-schema` 随动 1.10.0，lock 无 1.9.1 残留，`pnpm why @earendil-works/pi-mcp` 单实例。undici override 8.12.4 继续收敛。`pnpm-workspace.yaml` 无需新增 `minimumReleaseAgeExclude` 条目（保留 1.6.1 / 1.9.1 旧条目；lock 通过 pnpm supply-chain 校验）。
+- **静态兼容**：1.9.1 / 1.10.0 tarball `.d.ts` 对照——`pi-agent-core` / `pi-mcp` / `pi-schema` 公开声明逐字节未变；`pi-ai` 新增 `AnthropicMessagesSettings`、`claudeCodeToolNames`（默认 true，OAuth 下用 Claude Code 工具名并在回复中映射回原名）、`anthropicMessagesStreams()`，`anthropicProvider(settings?)` / `anthropicMessagesApi(settings?)` 增加可选参数；`pi-coding-agent` 新增 `PendingNamespace`、`registerPendingNamespace()` / `getPendingNamespaces()`、`createCodemodeSection` 增 pending 参数与 codemode 工具选项 `getPendingNamespaces`；无删除或签名不兼容变更，宿主类型无需适配。
+- **行为变化核对**：1.10 的 breaking change 是 codemode `reachesTools` 不再返回工具（脚本改等 pending namespace）——宿主未实现 `reachesTools`、也未用 `createCodemodeSection` 直接调用；MCP 仍走 `McpService`、不经过 pi 自带 MCP 扩展，codemode 等 MCP 的变化不影响宿主。模型目录数据更新：新增 `gpt-6.3-astra` 等，OpenRouter / Together / Vercel AI Gateway 下架若干旧模型 ID（数据兼容面，已固定这些旧 ID 的本地配置可能解析失败，沿用既有 `NOT_FOUND` 口径）。
+- **验证**：core / app-validator typecheck 0 error；定向回归 37 文件 / 338 例全部通过（pi-engine / codemode / MCP loop / 能力挂载 / 外部智能体 / 模型切换 / 模型目录 / 系统提示 / 压缩 / 子代理），app-validator 全量 14 文件 / 200 例通过；改动文件 prettier 通过。全量 `pnpm test` 未跑（本次为纯依赖升级，无源码改动）。

@@ -8,6 +8,7 @@
   import { teamContext } from '$lib/features/team/team-context.svelte';
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import { composeCandidates, composeEnterAction, composePool, stepHighlight } from './project-compose';
+  import { mentionOptionBadgeClass, mentionOptionClass } from './mention-option-style';
 
   const LISTBOX_ID = 'project-compose-listbox';
   const optionId = (botId: string): string => `project-compose-opt-${botId}`;
@@ -321,10 +322,7 @@
             role="option"
             aria-selected={index === highlight}
             tabindex="-1"
-            class="flex w-full items-center gap-2 px-2 py-1 rounded-sm text-left text-sm hover:bg-accent {index ===
-            highlight
-              ? 'bg-accent'
-              : ''}"
+            class="{mentionOptionClass(index === highlight)} py-1"
             onclick={() => (chat.composePhase === 'lead' ? chat.selectComposeLead(bot.id) : addMember(bot.id))}
             data-testid={`project-compose-option-${bot.id}`}
           >
@@ -340,7 +338,7 @@
             />
             <span class="min-w-0 flex-1 truncate">{bot.name}</span>
             {#if index < 9}
-              <span class="shrink-0 text-xs text-muted-foreground" aria-hidden="true">
+              <span class={mentionOptionBadgeClass(index === highlight)} aria-hidden="true">
                 {shortcutMod}{index + 1}
               </span>
             {/if}
