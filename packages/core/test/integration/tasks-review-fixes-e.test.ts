@@ -11,6 +11,7 @@ import {
 import {
   createTestStack,
   isTaskRequest,
+  listAllMessages,
   listMessages,
   makeBot,
   makeProject,
@@ -410,7 +411,21 @@ describe('M2: a delegation has a turn of its own', () => {
     expect(delegatedTurn.triggerMessageIds).not.toContain(extra!.id);
     const userTurns = await runsOf(stack, bConv, 'turn');
     expect(userTurns).toHaveLength(1);
-    expect(userTurns[0]!.triggerMessageIds).toEqual([extra!.id]);
+    // 用户在收到药丸之后留言，委派完成会向 B 的私聊回投内部完成通知。
+    // 这句用户消息仍应触发 B 自己的这一轮，且不能被并进委派轮；
+    // 同一轮里多出来的触发只能是那条内部通知。
+    expect(userTurns[0]!.triggerMessageIds).toContain(extra!.id);
+    const extraTriggers = userTurns[0]!.triggerMessageIds.filter((id) => id !== extra!.id);
+    expect(extraTriggers.length).toBeLessThanOrEqual(1);
+    const homeMessages = await listAllMessages(core, bConv);
+    for (const id of extraTriggers) {
+      const message = homeMessages.find((m) => m.id === id);
+      expect(message?.senderType).toBe('system');
+      expect(message?.content).toMatchObject({
+        event: 'delegation_delegatee_result',
+        internal: true,
+      });
+    }
   }, 60_000);
 });
 
