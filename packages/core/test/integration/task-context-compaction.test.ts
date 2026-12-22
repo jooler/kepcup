@@ -22,8 +22,12 @@ import { botHomePath, resolvePaths } from '../../src/infra/paths.js';
  * 1. 阈值压缩：两次 20k 字符 read（各 ≈ 5k token）+ usage 报出 20k 上下文 →
  *    轮间检查触发 → 摘要打到轻模型 mock-light（task_compaction 路由）→
  *    压缩后的请求带 <task_brief> 锚；run_steps 仍留全量输出。
- * 2. 阶段 A 并存：三次 20k read、usage 压在阈值下（pi 不压缩）→ 超出保留窗口
- *    （7_800）的旧工具输出在请求视图里变占位，run_steps 不变。
+ * 2. 阶段 A 门槛与去重：
+ *    - 阈值以下（五次小 read）：旧工具输出保持全文，不触发阶段 A 裁剪、
+ *      不出现「上下文已压缩」或阶段 A 进度（1M 窗口不再在 30%–75% 区间刷进度）。
+ *    - 阈值以上（五次 20k read，usage 压在阈值下使 pi 不压缩）：旧工具输出
+ *      在请求视图变占位，阶段 A 进度只提示一次（文案与 pi 压缩不同），
+ *      run_steps 不变。
  *
  * spill 面零改动：文件 ≤ 30k 字符（TOOL_OUTPUT_MAX_CHARS），不触发落盘路径。
  */
@@ -151,47 +155,89 @@ describe('task context compaction (D145 Phase D)', () => {
     expect(readUsage?.callTokens).toBeGreaterThan(0);
   }, 180_000);
 
-  it('keeps phase A trimming old tool outputs while pi compaction stays below threshold', async () => {
+  it('keeps old tool outputs intact below the phase-A threshold (no trim / progress spam)', async () => {
     const { core, llm } = await start();
     await shrinkMockContext(core);
 
-    const bot = await makeBot(core, '阶段A测试');
+    const bot = await makeBot(core, '阶段A门槛下测试');
     const conv = await openDirect(core, bot.id);
     // D154: no bound workdir → the task defaults to the bot's home.
     const home = botHomeOf(core, bot.id);
     mkdirSync(home, { recursive: true });
-    writeFileSync(path.join(home, 'big-a.txt'), BIG_A);
-    writeFileSync(path.join(home, 'big-b.txt'), BIG_B);
-    writeFileSync(path.join(home, 'big-c.txt'), BIG_A);
+    for (let index = 0; index < 5; index += 1) {
+      writeFileSync(path.join(home, `small-${index}.txt`), `${index}`.repeat(1_000));
+    }
 
     llm.script(
       'mock-main',
       viaTask({
         writes: false,
         taskSteps: [
-          // usage 压在换算阈值下（pi 不压缩）；真实消息体累计 ≈ 15k token，
-          // 超出阶段 A 的保留窗口（26k × 0.3 = 7_800）→ 旧输出在请求视图变占位。
-          step().replyToolCall(
-            'read',
-            { path: 'big-a.txt' },
-            { prompt_tokens: 50, completion_tokens: 5 },
+          // usage 压在换算阈值下（pi 不压缩）；消息体总量低于 26k × 0.75 = 19_500
+          // 阈值（旧口径 26k × 0.3 = 7_800 下会被裁剪）。
+          ...Array.from({ length: 5 }, (_, index) =>
+            step().replyToolCall(
+              'read',
+              { path: `small-${index}.txt` },
+              { prompt_tokens: 50, completion_tokens: 5 },
+            ),
           ),
-          step().replyToolCall(
-            'read',
-            { path: 'big-b.txt' },
-            { prompt_tokens: 50, completion_tokens: 5 },
-          ),
-          step().replyToolCall(
-            'read',
-            { path: 'big-c.txt' },
-            { prompt_tokens: 50, completion_tokens: 5 },
+          step().replyText('阈值以下保持全文后完成'),
+        ],
+      }),
+    );
+
+    await sendBatch(core, conv.id, ['读几个小文件并继续']);
+    const run = await waitForRun(core, conv.id, 'completed', {
+      loopType: 'task',
+      timeoutMs: 120_000,
+    });
+    expect(run.status).toBe('completed');
+
+    // 阈值以下：阶段 A 不裁剪、不刷压缩进度、pi 也不压缩。
+    expect(llm.requestBodiesContain('旧工具输出已省略')).toBe(false);
+    expect(llm.requestBodiesContain('"model":"mock-light"')).toBe(false);
+    const steps = await stepsOf(core, run.id);
+    const progressTexts = steps
+      .filter((entry) => entry.type === 'progress')
+      .map((entry) => String(entry.payload['text']));
+    expect(progressTexts.some((text) => text.includes('上下文压缩'))).toBe(false);
+    expect(progressTexts.some((text) => text.includes('已省略较早的工具输出'))).toBe(false);
+  }, 180_000);
+
+  it('trims old tool outputs above threshold, announces once with distinct wording, keeps full steps', async () => {
+    const { core, llm } = await start();
+    await shrinkMockContext(core);
+
+    const bot = await makeBot(core, '阶段A阈值上测试');
+    const conv = await openDirect(core, bot.id);
+    // D154: no bound workdir → the task defaults to the bot's home.
+    const home = botHomeOf(core, bot.id);
+    mkdirSync(home, { recursive: true });
+    for (let index = 0; index < 5; index += 1) {
+      writeFileSync(path.join(home, `big-${index}.txt`), BIG_A);
+    }
+
+    llm.script(
+      'mock-main',
+      viaTask({
+        writes: false,
+        taskSteps: [
+          // 五次 20k read ≈ 25k token，越过阶段 A 阈值（19_500）；usage 压在
+          // 换算阈值下（pi 不压缩），仅阶段 A 确定性裁剪生效。
+          ...Array.from({ length: 5 }, (_, index) =>
+            step().replyToolCall(
+              'read',
+              { path: `big-${index}.txt` },
+              { prompt_tokens: 50, completion_tokens: 5 },
+            ),
           ),
           step().replyText('阶段A裁剪后完成'),
         ],
       }),
     );
 
-    await sendBatch(core, conv.id, ['读三个文件并继续']);
+    await sendBatch(core, conv.id, ['读五个大文件并继续']);
     const run = await waitForRun(core, conv.id, 'completed', {
       loopType: 'task',
       timeoutMs: 120_000,
@@ -200,13 +246,17 @@ describe('task context compaction (D145 Phase D)', () => {
 
     // 阶段 A：旧工具输出在模型请求里变占位（零模型调用）。
     expect(llm.requestBodiesContain('旧工具输出已省略')).toBe(true);
-    // pi 阈值压缩未触发：无轻模型请求、无压缩进度。
+    // pi 阈值压缩未触发：无轻模型请求、无 pi 压缩进度。
     expect(llm.requestBodiesContain('"model":"mock-light"')).toBe(false);
     const steps = await stepsOf(core, run.id);
     const progressTexts = steps
       .filter((entry) => entry.type === 'progress')
       .map((entry) => String(entry.payload['text']));
     expect(progressTexts.some((text) => text.includes('上下文压缩开始'))).toBe(false);
+    expect(progressTexts.some((text) => text.includes('上下文已压缩'))).toBe(false);
+    // 阶段 A 进度：与 pi 压缩文案区分，且同一阈值区间只提示一次（去重）。
+    const phaseAProgress = progressTexts.filter((text) => text.includes('已省略较早的工具输出'));
+    expect(phaseAProgress).toHaveLength(1);
     // run_steps 仍留全量输出。
     const bigResult = steps.find(
       (entry) =>

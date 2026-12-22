@@ -4,6 +4,8 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import {
+  DELEGATION_DELEGATEE_FOLLOWUP_EVENT,
+  DELEGATION_FOLLOWUP_EVENT,
   DELEGATION_RESULT_MAX_CHARS,
   type Message,
   type Run,
@@ -69,7 +71,12 @@ async function makeRig() {
     extraAttributes: Record<string, string | number>;
   }> = [];
   const injected: Array<{ taskId: string; text: string; note?: string }> = [];
-  const notified: Array<{ botId: string; conversationId: string; text: string }> = [];
+  const notified: Array<{
+    botId: string;
+    conversationId: string;
+    event: string;
+    text: string;
+  }> = [];
   // 委派轮被送达的会话（v2 交换会话；v1 存量路径 = B 私聊）：addTask 据此推导
   // 任务归属——生产里任务的 conversationId 就是所在 run 的会话。
   let lastDeliveredConversationId: string | null = null;
@@ -144,8 +151,8 @@ async function makeRig() {
       task.status = 'cancelled';
       await host.onTaskSettled(task);
     },
-    deliverEvent: (botId: string, conversationId: string, _event: string, text: string) => {
-      notified.push({ botId, conversationId, text });
+    deliverEvent: (botId: string, conversationId: string, event: string, text: string) => {
+      notified.push({ botId, conversationId, event, text });
     },
     deliverRelay: async (input: { botId: string; conversationId: string; message: Message }) => {
       relayDelivered.push(input);
@@ -1196,6 +1203,152 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
     expect(combined.length).toBeLessThanOrEqual(DELEGATION_RESULT_MAX_CHARS);
     expect(combined.match(/（失败）/g)).toHaveLength(30);
     expect(combined.match(/【/g)).toHaveLength(30);
+  });
+
+  it('委派终态：被委托方私聊在接收药丸后收到用户发言 → 结果回到 B 私聊（internal）；未发言则不额外唤醒', async () => {
+    // 有用户后续交代（复现：用户在 B 私聊说「委托完成后直接提交触发部署」）。
+    const rig = await makeRig();
+    const row = await delegateTo(rig);
+    await rig.addTask({ id: 'run_t1', originRunId: 'run_b1', title: '改下载页' });
+    await rig.endTurn('run_b1');
+    await rig.messages.append({
+      conversationId: rig.bConv,
+      senderType: 'user',
+      kind: 'text',
+      text: '委托的任务确认正确完成后，可以直接提交触发部署',
+    });
+    await rig.settleTask('run_t1', 'completed', '已完成，提交为 43e4d68，尚未 push');
+    expect((await rig.delegations.getOrThrow(row.id)).status).toBe('completed');
+
+    const toA = rig.notified.filter((entry) => entry.botId === rig.a.id);
+    const toB = rig.notified.filter((entry) => entry.botId === rig.b.id);
+    expect(toA).toHaveLength(1);
+    expect(toA[0]!.event).toBe(DELEGATION_FOLLOWUP_EVENT);
+    expect(toB).toHaveLength(1);
+    expect(toB[0]).toMatchObject({
+      conversationId: rig.bConv,
+      event: DELEGATION_DELEGATEE_FOLLOWUP_EVENT,
+    });
+    expect(toB[0]!.text).toContain('已完成');
+    expect(toB[0]!.text).toContain('43e4d68');
+    expect(toB[0]!.text).toContain('<untrusted>');
+    expect(toB[0]!.text).toContain('按交代继续处理');
+    expect(toB[0]!.text).toContain('不要重新执行已经完成的工作');
+
+    // 幂等：重复的结算 / 检查不再重复投递。
+    await rig.host.reevaluateAwaiting();
+    await rig.host.onTaskSettled(rig.tasks[0]!);
+    expect(rig.notified.filter((entry) => entry.botId === rig.b.id)).toHaveLength(1);
+
+    // 对照：只有接收药丸、用户没在 B 私聊发言 → 不唤醒 B 私聊。
+    const quiet = await makeRig();
+    const quietRow = await delegateTo(quiet);
+    await replyInTurn(quiet, quietRow.exchangeConversationId!, '完成了');
+    await quiet.endTurn('run_b1');
+    expect(quiet.notified).toHaveLength(1);
+    expect(quiet.notified[0]!.botId).toBe(quiet.a.id);
+  });
+
+  it('委派终态：失败 / 取消的结局同样回投到 B 私聊；fyi 与投递前失败不投', async () => {
+    // 失败
+    const rig = await makeRig();
+    const row = await delegateTo(rig);
+    await rig.addTask({ id: 'run_t1', originRunId: 'run_b1', title: '部署' });
+    await rig.endTurn('run_b1');
+    await rig.messages.append({
+      conversationId: rig.bConv,
+      senderType: 'user',
+      kind: 'text',
+      text: '完成后告诉我结果',
+    });
+    await rig.settleTask('run_t1', 'failed', '构建失败');
+    await rig.consume('run_t1');
+    expect((await rig.delegations.getOrThrow(row.id)).status).toBe('failed');
+    const failedNotice = rig.notified.find((entry) => entry.botId === rig.b.id)!;
+    expect(failedNotice.event).toBe(DELEGATION_DELEGATEE_FOLLOWUP_EVENT);
+    expect(failedNotice.text).toContain('没有完成');
+    expect(failedNotice.text).toContain('构建失败');
+    expect(failedNotice.text).toContain('不要据此提交、推送或部署');
+
+    // 取消
+    const rig2 = await makeRig();
+    const row2 = await delegateTo(rig2);
+    await rig2.messages.append({
+      conversationId: rig2.bConv,
+      senderType: 'user',
+      kind: 'text',
+      text: '等结果',
+    });
+    await rig2.host.cancel(row2.id, '发起方取消');
+    const cancelNotice = rig2.notified.find((entry) => entry.botId === rig2.b.id)!;
+    expect(cancelNotice.event).toBe(DELEGATION_DELEGATEE_FOLLOWUP_EVENT);
+    expect(cancelNotice.text).toContain('已取消');
+    expect(cancelNotice.text).toContain('发起方取消');
+    expect(cancelNotice.text).toContain('不要据此提交、推送或部署');
+
+    // 撤回用户消息 → 不算在 B 私聊里的后续交代，不唤醒。
+    const rigRecalled = await makeRig();
+    const recalledRow = await delegateTo(rigRecalled);
+    const recalledMsg = await rigRecalled.messages.append({
+      conversationId: rigRecalled.bConv,
+      senderType: 'user',
+      kind: 'text',
+      text: '这条已撤回',
+    });
+    await rigRecalled.messages.recall(recalledMsg.id);
+    await rigRecalled.endTurn('run_b1');
+    expect((await rigRecalled.delegations.getOrThrow(recalledRow.id)).status).toBe('completed');
+    expect(rigRecalled.notified.filter((entry) => entry.botId === rigRecalled.b.id)).toHaveLength(0);
+
+    // fyi：送达即结算，即使 B 私聊后来有用户发言也不回投。
+    const rigFyi = await makeRig();
+    await delegateTo(rigFyi, 'fyi');
+    await rigFyi.messages.append({
+      conversationId: rigFyi.bConv,
+      senderType: 'user',
+      kind: 'text',
+      text: '收到告知',
+    });
+    await rigFyi.endTurn('run_b1');
+    await rigFyi.host.reevaluateAwaiting();
+    expect(rigFyi.notified.filter((entry) => entry.botId === rigFyi.b.id)).toHaveLength(0);
+
+    // 回投失败不影响结算：委派终态照常落 completed，A 的 follow-up 也不受牵连。
+    const rigThrow = await makeRig();
+    const throwRow = await delegateTo(rigThrow);
+    await rigThrow.messages.append({
+      conversationId: rigThrow.bConv,
+      senderType: 'user',
+      kind: 'text',
+      text: '完成后继续',
+    });
+    const throwingHost = new DelegationHost({
+      ...rigThrow.hostDeps,
+      deliverEvent: (botId, conversationId, event, text) => {
+        if (botId === rigThrow.b.id) throw new Error('delegatee chat delivery exploded');
+        rigThrow.hostDeps.deliverEvent(botId, conversationId, event, text, { internal: true });
+      },
+    });
+    await throwingHost.onRunSettled({
+      id: 'run_b1',
+      loopType: 'turn',
+      status: 'completed',
+      error: null,
+    } as Run);
+    expect((await rigThrow.delegations.getOrThrow(throwRow.id)).status).toBe('completed');
+    expect(
+      rigThrow.notified.filter((entry) => entry.botId === rigThrow.a.id),
+    ).toHaveLength(1);
+
+    // 投递阶段就失败的委派（没有 run / 没有接收药丸）：只通知 A，不向 B 私聊回投。
+    const rig3 = await makeRig();
+    rig3.hostDeps.deliverToBot = async () => null;
+    const host3 = new DelegationHost(rig3.hostDeps);
+    expect(
+      (await host3.delegate(rig3.identity('run_a1'), { botId: rig3.b.id, task: '会失败' })).ok,
+    ).toBe(false);
+    expect(rig3.notified.filter((entry) => entry.botId === rig3.b.id)).toHaveLength(0);
+    expect(rig3.notified.filter((entry) => entry.botId === rig3.a.id)).toHaveLength(1);
   });
 
   it('composeDelegatedTaskResults：单个完成 = 原文；多个带标题；空结果有占位；总长受限', () => {

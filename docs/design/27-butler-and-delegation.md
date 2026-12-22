@@ -13,6 +13,8 @@
 > **修订记录（2026-11-04，v2.3，用户实测修正）**：**执行完全隔离**——① §3.7 执行归属映射改向：委派执行中需要用户操作的产物（审批卡 / 中途权限弹窗 / `ask_user` 提问卡）落**发起方 A 与用户的私聊**（谁发出委派，用户就在谁的对话里操作），不再落执行方 B 的私聊；② **B 派出的任务整体搬进交换会话**（`TaskHost.#scope` 不再改向）：任务行、任务卡、`task_event` 私有往返、任务工作区全部留在交换会话，A、B 的用户对话除药丸外零执行产物；委派跟随与取消（`#tasksOfB` 等）按 `exchange_conversation_id` 检索；③ taint 继承目标改为 (B, 交换会话)；④ 交换会话**不进左栏**：渲染端事件路径（`conversation.updated` → 侧栏 upsert）过滤 `bot_direct`（core 侧列表本就排除，此前事件路径会把交换会话条目漏进左栏，刷新即消失）；⑤ **交换会话消息面样式**：A 居右用户样式气泡（发起方相当于对话里的用户）、B 居左 Bot 气泡、双侧 Bot 头像（连排只首条带）、顶部标题药丸形（双 Bot 头像 + 名称 + 状态）+ 左侧圆形返回按钮、hover 操作隐藏「引用」（无输入组件可接收）；⑥委派结算与 follow-up 派发补观测日志（`delegation settled` / `delegation follow-up dispatched`），事件拒投（只读 / Bot 非活跃 / 非成员）从静默 return 改为 warn——结算了但 A 没上报的断链可从日志直接定位。
 
 > **修订记录（2026-11-30，用户决定）**：**管家可接受委派**——`delegate_to_bot` 的 `to_bot_id` 为 butler 不再拒绝（原「禁止委派给管家」的拒收门移除，§3.3 相应修订）；防环由单跳执行时校验覆盖；管家被委派时按普通被委派 Bot 办事（`BUTLER_BASE_RULES` 增补：本轮给出完整结果、要动手派任务跟进、不在交换会话里出路由卡 / 提议卡）。
+>
+> **修订记录（2026-12-22，用户实测补充）**：**被委托方私聊的完成回投**——委派到达终态（`completed` / `failed` / `cancelled`）时，如果 B 的用户私聊在接收药丸之后收到过用户发言（用户对这项委托留了后续交代，如「完成后核对、提交、推送、部署」），额外向 (B, `to_conversation_id`) 投递 internal 事件 `delegation_delegatee_result`（含终态与结果摘要），让 B 在自己的对话里续跑后续事务；用户没在 B 私聊发言时不额外唤醒（B 私聊仍保持只有药丸的执行隔离）。§3.2 / §3.7 同步。
 
 决策：D70（Butler）、D71（A→B 委派；v2 消息面见 D113）。执行方案见 [todo/butler-and-delegation.md](../../todo/butler-and-delegation.md)。
 
@@ -132,7 +134,7 @@ Onboarding / 首次进入（新用户，尚无领域 Bot）
 |---|---|
 | 交换会话 | `bot_direct` 会话（成员 A+B）里：A 的任务文本以 **A 的 bot 消息**落库（`senderType='bot'`、`senderBotId=A`，content 带 `origin=delegation` + `delegationId`/`delegatedBy`，复用 `textContentSchema` 既有字段；注意 `messages.append` 是手工拼 content_json 的）；B 的回复是普通 bot 消息，留在该会话。**用户的任何对话都不出现这些消息** |
 | A 用户对话 | 一枚发出药丸卡（`delegation_sent`）：「已委托 {B} 处理 · 状态 · 查看详情」，随 `delegations.status` 重绘（`delegation.updated`），活动期可取消；**不再贴结果卡**——结果由 A 自己的消息反馈（下行「注入」行）。存量行（v1）的结果卡渲染分支保留 |
-| B 用户对话 | 一枚接收药丸卡（`delegation_received`，投递成功时落 B 私聊）：「已开始处理来自 {A} 的委托 · 查看详情」。B 私聊**没有**任何代发用户消息（v1 的借用用户消息已废除） |
+| B 用户对话 | 一枚接收药丸卡（`delegation_received`，投递成功时落 B 私聊）：「已开始处理来自 {A} 的委托 · 查看详情」。B 私聊**没有**任何代发用户消息（v1 的借用用户消息已废除）。委派终态时，若用户在这条私聊里（接收药丸之后）发过言，额外投递 internal 事件 `delegation_delegatee_result`（状态 + 结果摘要，用户不可见），让 B 能按用户在该对话里留下的后续交代继续处理 |
 | 药丸详情 | 点击药丸打开**交换会话详情视图**：消息 UI 复刻普通对话（复用 `MessageList` / `ChatSession` 后台会话模式），底部**无输入框**；替换中间对话区（任务执行过程页范式；D116 修订：右栏保持可见），按 delegationId → `exchange_conversation_id` 关联（1:1）。**消息形态（v2.3 用户实测修正）**：发起方 A 相当于这条对话里的「用户」——A 的消息居右、用户样式气泡（强调色回落 A 自己的 accent）；B 居左 Bot 样式气泡；双侧都带 Bot 头像，同一 Bot 连续消息只有第一条带头像。顶部标题为药丸形（双 Bot 头像 + 名称 + 状态，外形与 Bot 消息顶部的药丸按钮一致），左侧是圆形返回按钮（样式同任务详情页），消息 hover 操作里**不提供引用**（没有输入组件接收其内容） |
 | 回贴 | B 的最终回复**截断约 2000 字符**后不再贴卡；经 follow-up 交给 A 的模型，由 A 的下一轮向用户发出结果反馈消息；`request` 派了任务时取各任务结果拼接，`fyi` 不回贴（§3.6） |
 | 注入 | 结算时用 follow-up（复用 `deliverEventToBot`，`internal`，落在 A 的用户对话、用户不可见）通知 A：转述实质结果给用户，不要只说已完成，也不要整段复述；**只给最终结论与关键信息**——不叙述委派往来、中间轮次、对方派了什么任务，不出现 delegation_id / run id 这类内部编号（v2.3a 转述纪律；工具说明同步：转交成功即结束本轮，调用前的状态句说明即可，不另写收尾确认、不预告计划、不自行另派重复任务核对）。可提示用户点「已委托」药丸查看完整往来（这是 follow-up 注入，不是工具） |
@@ -214,6 +216,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 - **`ask_user` 提问卡**：`TaskHost.ask` 的卡会话经同一 resolver（dep `userHomeOf`）→ 提问卡落 A 的私聊，用户在 A 的对话里作答（`tasks.answer` 按卡 id 操作，与卡所在会话无关；回答以 inject 进入任务，`#voidQuestionCard` 就地作废卡片）；
 - **B 派出的任务**：`TaskHost.#scope` **不再改向**（v2.3 起）——任务行的 `conversation_id` = run 自己的会话（交换会话），任务卡、`task_event` 私有往返、任务工作区全部留在交换会话；`#tasksOfB` / `#rootTasks` / `#linkedTasks`（委派跟随与取消）按 `exchange_conversation_id` 检索（v1 存量回落 `to_conversation_id`）；委派轮里的 `inject_task` 源消息校验（`#sourceMessages`）随之对得上交换会话；
 - **任务终态唤醒**：wake 发往 (B, 任务所在会话) = 交换会话（B 是交换会话成员，`#canWake` 经成员判定通过）；失败 / 中断任务由该轮消费（`resultConsumedAt`），`onConsumed` 重新检查委派——消费链与任务在用户私聊时同构，只是现场搬进了交换会话；
+- **被委托方私聊的完成回投（2026-12-22 补充）**：委派终态（`completed` / `failed` / `cancelled`，非 `fyi` 且已投递出 run）时，`DelegationHost.#notifyDelegatee` 检查 B 的用户私聊（`to_conversation_id`）：接收药丸（`delegation_received`）之后有用户发言的，经 `deliverEventToBot` 投递 internal 事件 `delegation_delegatee_result`（状态 + 结果 / 失败说明，包在 `<untrusted>`），唤醒 B 在该对话按用户的后续交代继续（没有要跟进的内容则 `skip_reply`）。这样「任务终态唤醒只在交换会话、结果 follow-up 只回 A」不会遗漏用户在 B 私聊里留下的后续事务；用户未在 B 私聊发言时不额外唤醒，B 私聊仍只有药丸；
 - **workdir**：交换会话创建时复制 B 用户私聊的 `workdir_id` 绑定——`resolveCwd` 语义不变；任务与委派轮的 workspace 目录按交换会话隔离（每委派一份，与 card 会话同范式）；
 - **capabilitiesOf**：非项目会话本就回落 Bot 自身插件集，无需改动；
 - **taint（design 29 §8.3）**：`working` 方向的继承目标是 (B, 交换会话)——A 的任务文本的实际落点与 B 的工作现场都在那里（v1 存量回落 B 的私聊）；完成方向 (A, A 的对话) 不变（结果经 follow-up 落 A 的对话）；

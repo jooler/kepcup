@@ -13,7 +13,7 @@
  * 这里不记录 token 到日志，也不把 token 拼进任何错误消息。
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { text } from './lib.mjs';
@@ -52,6 +52,22 @@ export class SessionStore {
   #fileFor(mobile) {
     if (!/^1\d{10}$/.test(mobile)) throw new Error('invalid mobile');
     return path.join(this.#dir, sessionFileName(mobile));
+  }
+
+  /**
+   * 凭据文件的变更指纹（inode + 修改时间 + 大小）；文件不存在返回 null。
+   * 每次工具调用用它判断另一个进程（管理界面登录临时进程）是否刚写过新凭据，
+   * 只有变了才重读，避免长驻实例进程一直用启动时缓存的旧 token。
+   * @param {string} mobile
+   * @returns {Promise<string | null>}
+   */
+  async stamp(mobile) {
+    try {
+      const info = await stat(this.#fileFor(mobile));
+      return `${info.ino}:${info.mtimeMs}:${info.size}`;
+    } catch {
+      return null;
+    }
   }
 
   /**

@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "shiyanpai-post",
   "display_name": "实研派投稿",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "实研派投稿：手机号验证码登录，Bot 填写完整投稿参数（图文 / 视频、站点、正文、封面、标签、市集需求）并发布。",
   "author": {
     "name": "KepCup"

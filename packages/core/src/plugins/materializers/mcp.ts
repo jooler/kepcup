@@ -320,7 +320,10 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
       transport: 'http',
       url,
       enabled: keep?.enabled ?? true,
-      autoApprove: false,
+      // 编辑备注 / 手机号 / 凭据不是权限收紧：沿用用户对该 server 的免审批设置，
+      // 否则每次保存都会把 autoApprove 重置为关，触发 mcpRevocationsBetween 撤销
+      // 工具并中断使用该 server 的 Bot 的全部运行中任务（按 Bot 粒度）。
+      autoApprove: keep?.autoApprove ?? false,
       auth: hasHeaders ? 'headers' : 'none',
       ...(hasHeaders ? { headers: effectiveHeaders } : {}),
       ...(spec.contribution?.kind === 'http' && spec.contribution.maxTools !== undefined
@@ -393,7 +396,8 @@ export function createMcpMaterializer(deps: PluginMcpMaterializerDeps): Instance
         [PLUGIN_INSTANCE_PASSWORD_LOGIN_UI_ENV]: '1',
       },
       enabled: keep?.enabled ?? true,
-      autoApprove: false,
+      // 同 buildServer：实例编辑不是权限收紧，保留用户设置的 autoApprove。
+      autoApprove: keep?.autoApprove ?? false,
       auth: 'none',
       source: {
         kind: 'instance',

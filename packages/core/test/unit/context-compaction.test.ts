@@ -5,6 +5,7 @@ import {
   deterministicHistory,
   estimateMessagesTokens,
   findKeepStart,
+  phaseATrimBudgetForWindow,
   trimOldToolResults,
 } from '../../src/agent/context/compaction.js';
 import { composeAnchoredSummary } from '../../src/agent/extensions/run-context.js';
@@ -99,10 +100,32 @@ describe('compactionThresholdsForWindow (pi 设置换算)', () => {
     });
   });
 
+  it('scales the threshold to the real model window (1M window → 75% threshold)', () => {
+    // 用户反馈的场景：1M 窗口模型应在 750k 才越过 pi compaction 阈值，
+    // 阶段 A 同口径（阈值 750k、保留窗口 300k），不在 380k 左右就裁剪。
+    expect(compactionThresholdsForWindow(1_000_000)).toEqual({
+      reserveTokens: 250_000,
+      keepRecentTokens: 300_000,
+    });
+    expect(phaseATrimBudgetForWindow(1_000_000)).toEqual({
+      thresholdTokens: 750_000,
+      keepRecentTokens: 300_000,
+    });
+    // 26k 窗口的集成测试口径：threshold = 26k − ceil(6.5k) = 19_500，
+    // 保留窗口 floor(26k × 0.3) = 7_800。
+    expect(phaseATrimBudgetForWindow(26_000)).toEqual({
+      thresholdTokens: 19_500,
+      keepRecentTokens: 7_800,
+    });
+  });
+
   it('returns null for an unknown window so the caller keeps compaction off', () => {
     expect(compactionThresholdsForWindow(0)).toBeNull();
     expect(compactionThresholdsForWindow(-100)).toBeNull();
     expect(compactionThresholdsForWindow(Number.NaN)).toBeNull();
+    expect(phaseATrimBudgetForWindow(0)).toBeNull();
+    expect(phaseATrimBudgetForWindow(-100)).toBeNull();
+    expect(phaseATrimBudgetForWindow(Number.NaN)).toBeNull();
   });
 });
 
