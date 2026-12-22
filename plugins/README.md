@@ -678,3 +678,29 @@ cd infra/cloudflare/directory && npx wrangler deploy
   版本 1.2.0。
 - 可见性：`engines.kepcup >=0.6.24`，0.6.24 及以上客户端可在市场看到并安装 1.2.0；待发布批次
   （dashscope / volcengine-ark / mcp-feishu / reference-media）未纳入。
+
+### 实研派投稿 0.2.3 升版（1 个，2026-12-22 发布）
+
+- `shiyanpai-post` 0.2.2 → **0.2.3**（`io.kepcup` 命名空间，tier `verified`）：补齐实例重登后
+  凭据刷新——实例进程按凭据文件指纹重读 session，无需宿主重启即可用上登录临时进程写入的新凭据；
+  同批宿主侧改动（登录成功后关闭实例缓存的 MCP 连接、MCP 实例 materializer 更新时保留
+  `autoApprove`，保存条目不再重置）随应用发版生效，本次仅发布插件侧。
+- **engines 保持 `>=0.6.14`**：清单未新增宿主不认识的 strict 字段（仅版本号与运行代码变化）。
+- 校验：`app-validator validate plugins/shiyanpai-post` PASS（0 error / 0 warning）；两次 `pack`
+  sha256 一致（`39a74c2f…`，143,907 B），包内 `mcp/shiyanpai-post.mcpb` 与仓库产物逐字节一致、
+  其 `manifest.json` 版本 0.2.3。
+- 上架前对拍：线上 36 个其余包**直接从线上 R2 按索引 sha256 拉回**并逐字节校验通过
+  （sha256 / 大小 36/36 一致，R2 零重传），不重打包；发布集 = 线上 37 条中替换 `shiyanpai-post`
+  为 0.2.3 = 37。新对象仅 `shiyanpai-post`
+  （`39a74c2f01121616edb00da431eb80dec0ffd3ee3d16414ed0c26527d86157a4`，143,907 B）；0.2.2 旧对象
+  （`66623b6d…`，143,481 B）保留在 R2 但不再入索引。其余条目仅 `updatedAt` 随签名集合文件
+  mtime 变化。
+- 签名索引 `generatedAt=2026-12-22T16:15:54.266Z`（严格递增、37 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 1 包后
+  `wrangler deploy`（`infra/cloudflare/directory`）上线：`Uploaded kepcup-directory`、
+  `dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker version
+  `ec43a9a5-33e4-4038-a918-50d5b9998622`。线上索引与 `.sig` 拉回与签名产物逐字节一致、
+  `--verify` 通过；**37 个包逐一 sha256 / 大小复核通过**（37 ok / 0 fail），线上 `shiyanpai-post`
+  版本 0.2.3。
+- 可见性：`engines.kepcup >=0.6.14`，0.6.14 及以上客户端可在市场看到并安装 0.2.3；待发布批次
+  （dashscope / volcengine-ark / mcp-feishu / reference-media）未纳入。
