@@ -24,9 +24,9 @@
  *    返回 false = 撤销 / 过期竞态 → 不执行）。
  * 7. **审批卡只由用户 / 只读分级决定**：`ssh_exec` ∈ `NEVER_AUTO_DECIDED`，审批
  *    服务永远不会自动批准（万一返回 `autoApproved === true` 也按失败处理）。
- *    唯一的自动放行是**静态可证明的纯只读命令**：非 manual 权限档（auto /
- *    bypass / 无人值守）且未污点时免卡执行（`approvedBy: 'auto'`），不创建
- *    grant；写操作、变更 / 未知 / 歧义命令与污点期仍走审批卡。
+ *    唯一的自动放行是**静态可证明的纯只读命令**：所有权限档（含 manual）且未
+ *    污点时免卡执行（`approvedBy: 'auto'`），不创建 grant；写操作、变更 /
+ *    未知 / 歧义命令与污点期仍走审批卡。
  * 8. **grant 只由用户亲手决定创建**：duration ∈ payload 的 durations、未污点、
  *    例行门通过；`conversation` 需要非空 conversationId（否则降级为 `once`，
  *    不落库）；`bot` 写 `conversation_id = NULL`。`action_hash` 绑定**精确命令 +
@@ -102,8 +102,8 @@ function normalizeGrantCwd(cwd: string | undefined): string {
 
 /**
  * Who produced the approval that let this execution through: a human decision
- * on a card, a command-scoped grant, or the read-only auto pathway (only in
- * non-manual permission levels, never tainted).
+ * on a card, a command-scoped grant, or the read-only auto pathway (any
+ * permission level, including manual; never tainted).
  */
 export type SshExecApprovedBy = 'user' | 'grant' | 'auto';
 
@@ -179,8 +179,9 @@ export interface SshExecServiceDeps {
   /** D140-3 污点判定；缺省 = 不判污点（精简装配）。 */
   taint?: Pick<TaintService, 'guard'> | undefined;
   /**
-   * 权限级别（auto / bypass / manual）：只有非 manual 档才对静态可证明的纯
-   * 只读命令自动放行。缺省按 manual 处理（fail closed，一律出审批卡）。
+   * 权限级别（auto / bypass / manual）：只用于审计字段 `permissionMode`，不影响
+   * 只读分级——所有权限档（含 manual）对静态可证明的纯只读命令都自动放行。
+   * 缺省 / 读取失败按 manual 记入审计。
    */
   permissionMode?: Pick<PermissionModeService, 'effective'> | undefined;
 }
@@ -348,21 +349,22 @@ export class SshExecService {
       approvedBy = 'grant';
       grantId = grant.id;
     } else {
-      // 7b. 只读分级：与本地只读白名单同口径（fail closed）。只在非 manual 档、
-      //     未污点时自动放行静态可证明的纯只读命令；不建审批行、不创建 grant。
+      // 7b. 只读分级：与本地只读白名单同口径（fail closed）。所有权限档（含
+      //     manual）、未污点时自动放行静态可证明的纯只读命令；不建审批行、不创建
+      //     grant。权限档只记入审计字段，解析失败 / 缺省按 manual 记。
       let mode: 'manual' | 'auto' | 'bypass' = 'manual';
       try {
         mode =
           (await this.#deps.permissionMode?.effective(identity.conversationId))?.mode ?? 'manual';
       } catch (error) {
-        // 读权限档失败按 manual 处理（fail closed）：继续走审批卡而非报错。
+        // 读权限档失败按 manual 记入审计（不影响只读分级本身；写命令照常出审批卡）。
         this.#deps.logger.warn(
           { err: error instanceof Error ? error.message : String(error) },
-          'failed to resolve permission mode for ssh read-only grading; falling back to manual',
+          'failed to resolve permission mode for ssh audit; falling back to manual',
         );
       }
       const readOnlyVerdict = sshReadOnlyCommandVerdict(input.command);
-      if (!tainted && mode !== 'manual' && readOnlyVerdict.readOnly) {
+      if (!tainted && readOnlyVerdict.readOnly) {
         approvedBy = 'auto';
         autoReadOnly = true;
         autoPermissionMode = mode;

@@ -655,7 +655,7 @@ describe('D152 4B review: ssh-ops removed from one Bot', () => {
     });
     const host = await harness.createHost('主机 A');
     await harness.bind(harness.botId, [host]);
-    const grant = await harness.grant(harness.botId, host, 'echo again');
+    const grant = await harness.grant(harness.botId, host, 'touch /tmp/ssh-exec-again');
     const card = await harness.pendingApproval(host);
     await connect(harness, harness.botId, host);
     const task = await harness.seedTask(harness.botId, 'A 上的任务');
@@ -694,7 +694,7 @@ describe('D152 4B review: ssh-ops removed from one Bot', () => {
         conversationId: harness.conversationId,
         loopType: 'task',
       },
-      { hostId: host, command: 'echo again', reason: '重新审批' },
+      { hostId: host, command: 'touch /tmp/ssh-exec-again', reason: '重新审批' },
     );
     // Attach the rejection handler before any await: the denial can settle while the
     // card wait / decide RPC is still in flight.
@@ -705,7 +705,7 @@ describe('D152 4B review: ssh-ops removed from one Bot', () => {
           (approval) =>
             approval.kind === 'ssh_exec' &&
             approval.status === 'pending' &&
-            approval.payload['command'] === 'echo again',
+            approval.payload['command'] === 'touch /tmp/ssh-exec-again',
         ) ?? null,
       { label: 'same command cards again after re-enable' },
     );

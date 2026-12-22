@@ -298,9 +298,9 @@ function execSsh(
 }
 
 describe('SshExecService: approval → execution', () => {
-  it('approves once, executes echo, audits without secrets, and still cards the same command again', async () => {
+  it('approves once, executes a write command, audits without secrets, and still cards the same command again', async () => {
     const harness = await setup();
-    const first = execSsh(harness, { command: 'echo hello' });
+    const first = execSsh(harness, { command: CARDED_COMMAND });
     const approval = await harness.pendingApproval();
     expect(approval.kind).toBe('ssh_exec');
     expect(approval.autoApproved).toBe(false);
@@ -308,8 +308,8 @@ describe('SshExecService: approval → execution', () => {
       hostId: harness.hostId,
       host: '127.0.0.1',
       username: 'tester',
-      command: 'echo hello',
-      commandSha256: sha256Hex('echo hello'),
+      command: CARDED_COMMAND,
+      commandSha256: sha256Hex(CARDED_COMMAND),
       reason: '测试远程命令',
       chain: [],
       durations: ['once', 'conversation', 'bot'],
@@ -322,14 +322,14 @@ describe('SshExecService: approval → execution', () => {
 
     await harness.decide(approval, true, 'once');
     const result = await first;
-    expect(result.stdout).toBe('hello\n');
+    expect(result.stdout).toBe(CARDED_OUTPUT);
     expect(result.code).toBe(0);
     expect(result.signal).toBeNull();
     expect(result.approvedBy).toBe('user');
     expect(result.approvalId).toBe(approval.id);
     expect(result.grantId).toBeUndefined();
     expect(result.tainted).toBe(false);
-    expect(harness.servers[0]!.execLog.map((entry) => entry.command)).toEqual(['echo hello']);
+    expect(harness.servers[0]!.execLog.map((entry) => entry.command)).toEqual([CARDED_COMMAND]);
 
     const execAudits = harness.audits.filter((entry) => entry.action === 'ssh_exec');
     expect(execAudits).toHaveLength(1);
@@ -338,8 +338,8 @@ describe('SshExecService: approval → execution', () => {
       hostId: harness.hostId,
       conversationId: harness.conversationId,
       runId: harness.identity.runId,
-      command: 'echo hello',
-      commandSha256: sha256Hex('echo hello'),
+      command: CARDED_COMMAND,
+      commandSha256: sha256Hex(CARDED_COMMAND),
       chainHostIds: [],
       exitCode: 0,
       signal: null,
@@ -352,18 +352,18 @@ describe('SshExecService: approval → execution', () => {
 
     // A once grant is not persisted: the same exact command cards again.
     expect(await harness.grants()).toEqual([]);
-    const second = execSsh(harness, { command: 'echo hello' });
+    const second = execSsh(harness, { command: CARDED_COMMAND });
     const again = await harness.pendingApproval();
     expect(again.id).not.toBe(approval.id);
     await harness.decide(again, true, 'once');
-    expect((await second).stdout).toBe('hello\n');
+    expect((await second).stdout).toBe(CARDED_OUTPUT);
     expect(harness.servers[0]!.execLog).toHaveLength(2);
     expect(await harness.approvalsOfKind()).toHaveLength(2);
   });
 
   it('a conversation grant covers the exact command only; a different command cards again', async () => {
     const harness = await setup();
-    const first = execSsh(harness, { command: 'echo hello' });
+    const first = execSsh(harness, { command: CARDED_COMMAND });
     const approval = await harness.pendingApproval();
     await harness.decide(approval, true, 'conversation');
     await first;
@@ -375,19 +375,19 @@ describe('SshExecService: approval → execution', () => {
       hostId: harness.hostId,
       conversationId: harness.conversationId,
       verb: 'exec',
-      actionPreview: 'echo hello',
+      actionPreview: CARDED_COMMAND,
     });
 
     // Same exact command: no card, executed through the grant.
     const second = await Promise.race([
-      execSsh(harness, { command: 'echo hello' }),
+      execSsh(harness, { command: CARDED_COMMAND }),
       new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error('a card appeared for a granted command')), 2_000),
       ),
     ]);
     expect(second.approvedBy).toBe('grant');
     expect(second.grantId).toBe(grants[0]!.id);
-    expect(second.stdout).toBe('hello\n');
+    expect(second.stdout).toBe(CARDED_OUTPUT);
     expect(await harness.approvalsOfKind()).toHaveLength(1);
     // Grant use is audited by the grants service; ours records the execution source.
     expect(
@@ -395,23 +395,23 @@ describe('SshExecService: approval → execution', () => {
     ).toMatchObject({ approvedBy: 'grant', grantId: grants[0]!.id });
 
     // A different command is a different action hash: it needs its own card.
-    const third = execSsh(harness, { command: 'echo other' });
+    const third = execSsh(harness, { command: 'touch /tmp/ssh-exec-other' });
     const other = await harness.pendingApproval();
-    expect(other.payload['command']).toBe('echo other');
+    expect(other.payload['command']).toBe('touch /tmp/ssh-exec-other');
     await harness.decide(other, true, 'once');
-    expect((await third).stdout).toBe('other\n');
+    expect((await third).stdout).toBe('ran:touch /tmp/ssh-exec-other\n');
     expect(await harness.grants()).toHaveLength(1);
   });
 
   it('a bot-level grant stores conversation_id NULL and applies in another conversation', async () => {
     const harness = await setup();
-    const first = execSsh(harness, { command: 'echo everywhere' });
+    const first = execSsh(harness, { command: 'touch /tmp/ssh-exec-everywhere' });
     const approval = await harness.pendingApproval();
     await harness.decide(approval, true, 'bot');
     await first;
 
     const botGrant = (await harness.grants()).find(
-      (grant) => grant.actionPreview === 'echo everywhere',
+      (grant) => grant.actionPreview === 'touch /tmp/ssh-exec-everywhere',
     );
     expect(botGrant).toBeDefined();
     expect(botGrant!.conversationId).toBeNull();
@@ -424,12 +424,12 @@ describe('SshExecService: approval → execution', () => {
     };
     const second = await harness.service.exec(otherIdentity, {
       hostId: harness.hostId,
-      command: 'echo everywhere',
+      command: 'touch /tmp/ssh-exec-everywhere',
       reason: '另一个对话里同一条命令',
     });
     expect(second.approvedBy).toBe('grant');
     expect(second.grantId).toBe(botGrant!.id);
-    expect(second.stdout).toBe('everywhere\n');
+    expect(second.stdout).toBe('ran:touch /tmp/ssh-exec-everywhere\n');
     // Only the one card was ever created (the second execution was granted).
     expect(await harness.approvalsOfKind()).toHaveLength(1);
   });
@@ -439,7 +439,7 @@ describe('SshExecService: routine gate never grants wider access', () => {
   it('root host: only once is offered and never persisted as a grant', async () => {
     const harness = await setup();
     const rootHostId = await harness.addHost({ username: 'root' });
-    const running = execSsh(harness, { command: 'echo hello', hostId: rootHostId });
+    const running = execSsh(harness, { command: CARDED_COMMAND, hostId: rootHostId });
     const approval = await harness.pendingApproval();
     expect(approval.payload['durations']).toEqual(['once']);
     expect(approval.payload['username']).toBe('root');
@@ -471,7 +471,7 @@ describe('SshExecService: taint precedes grants', () => {
     const harness = await setup();
     const services = harness.core.services;
 
-    const first = execSsh(harness, { command: 'echo hello' });
+    const first = execSsh(harness, { command: CARDED_COMMAND });
     const approval = await harness.pendingApproval();
     await harness.decide(approval, true, 'conversation');
     await first;
@@ -479,7 +479,7 @@ describe('SshExecService: taint precedes grants', () => {
 
     await services.taint!.mark(harness.botId, harness.conversationId);
 
-    const second = execSsh(harness, { command: 'echo hello' });
+    const second = execSsh(harness, { command: CARDED_COMMAND });
     const taintedApproval = await harness.pendingApproval();
     expect(taintedApproval.payload['tainted']).toBe(true);
     expect(taintedApproval.payload['durations']).toEqual(['once']);
@@ -497,7 +497,7 @@ describe('SshExecService: taint precedes grants', () => {
 describe('SshExecService: post-decision re-checks', () => {
   it('credential / label updates between the card and the decision keep the card executable', async () => {
     const harness = await setup();
-    const running = execSsh(harness, { command: 'echo hello' });
+    const running = execSsh(harness, { command: CARDED_COMMAND });
     const approval = await harness.pendingApproval();
 
     const instanceId = (
@@ -518,13 +518,13 @@ describe('SshExecService: post-decision re-checks', () => {
 
     await harness.decide(approval, true, 'once');
     const result = await running;
-    expect(result.stdout).toBe('hello\n');
-    expect(harness.servers[0]!.execLog.map((entry) => entry.command)).toEqual(['echo hello']);
+    expect(result.stdout).toBe(CARDED_OUTPUT);
+    expect(harness.servers[0]!.execLog.map((entry) => entry.command)).toEqual([CARDED_COMMAND]);
   });
 
   it('an identity change between the card and the decision refuses to execute (SSH_GRANT_INVALID)', async () => {
     const harness = await setup();
-    const running = execSsh(harness, { command: 'echo hello' });
+    const running = execSsh(harness, { command: CARDED_COMMAND });
     // Attach the rejection handler before the decision so the refused execution does
     // not surface as an unhandled rejection while the test awaits the RPC.
     const refusal = expect(running).rejects.toMatchObject({ code: 'SSH_GRANT_INVALID' });
@@ -570,7 +570,7 @@ describe('SshExecService: pre-approval refusals', () => {
   it('network policy none is refused (SSH_NETWORK_DISABLED) before any card', async () => {
     const harness = await setup();
     harness.setNetworkPolicy('none');
-    await expect(execSsh(harness, { command: 'echo hello' })).rejects.toMatchObject({
+    await expect(execSsh(harness, { command: CARDED_COMMAND })).rejects.toMatchObject({
       code: 'SSH_NETWORK_DISABLED',
     });
     expect(await harness.approvalsOfKind()).toEqual([]);
@@ -580,25 +580,25 @@ describe('SshExecService: pre-approval refusals', () => {
     const harness = await setup();
 
     harness.setPluginEnabled(false);
-    await expect(execSsh(harness, { command: 'echo hello' })).rejects.toMatchObject({
+    await expect(execSsh(harness, { command: CARDED_COMMAND })).rejects.toMatchObject({
       code: 'SSH_HOST_FORBIDDEN',
     });
     harness.setPluginEnabled(true);
 
     harness.unbind(harness.hostId);
-    await expect(execSsh(harness, { command: 'echo hello' })).rejects.toMatchObject({
+    await expect(execSsh(harness, { command: CARDED_COMMAND })).rejects.toMatchObject({
       code: 'SSH_HOST_FORBIDDEN',
     });
     harness.bind(harness.hostId);
 
     const unverified = await harness.addHost({ username: 'deploy', trust: false });
     await expect(
-      execSsh(harness, { command: 'echo hello', hostId: unverified }),
+      execSsh(harness, { command: CARDED_COMMAND, hostId: unverified }),
     ).rejects.toMatchObject({ code: 'SSH_HOST_UNVERIFIED' });
 
     // Unknown host ids are a stable code too (never a thrown DB error).
     await expect(
-      execSsh(harness, { command: 'echo hello', hostId: 'ssh_does_not_exist' }),
+      execSsh(harness, { command: CARDED_COMMAND, hostId: 'ssh_does_not_exist' }),
     ).rejects.toMatchObject({ code: 'SSH_HOST_UNKNOWN' });
 
     expect(await harness.approvalsOfKind()).toEqual([]);
@@ -639,7 +639,11 @@ describe('SshExecService: output streaming (D152 Phase 5C)', () => {
     const harness = await setup();
     const running = harness.service.exec(
       harness.identity,
-      { hostId: harness.hostId, command: 'echo tolerant', reason: '流式回调异常测试' },
+      {
+        hostId: harness.hostId,
+        command: 'touch /tmp/ssh-exec-tolerant',
+        reason: '流式回调异常测试',
+      },
       {
         onOutput: () => {
           throw new Error('activity line failed');
@@ -648,7 +652,10 @@ describe('SshExecService: output streaming (D152 Phase 5C)', () => {
     );
     const approval = await harness.pendingApproval();
     await harness.decide(approval, true, 'once');
-    await expect(running).resolves.toMatchObject({ stdout: 'tolerant\n', code: 0 });
+    await expect(running).resolves.toMatchObject({
+      stdout: 'ran:touch /tmp/ssh-exec-tolerant\n',
+      code: 0,
+    });
   });
 });
 
@@ -701,7 +708,7 @@ describe('orchestrator wiring', () => {
 describe('SshExecService: grant lifecycle', () => {
   it('a revoked grant no longer authorizes: the same command cards again and a denial does not execute', async () => {
     const harness = await setup();
-    const first = execSsh(harness, { command: 'echo hello' });
+    const first = execSsh(harness, { command: CARDED_COMMAND });
     const approval = await harness.pendingApproval();
     await harness.decide(approval, true, 'conversation');
     await first;
@@ -712,7 +719,7 @@ describe('SshExecService: grant lifecycle', () => {
     const execCount = harness.servers[0]!.execLog.length;
 
     // Revoked grant is ignored: the command needs a new card.
-    const second = execSsh(harness, { command: 'echo hello' });
+    const second = execSsh(harness, { command: CARDED_COMMAND });
     const refusal = expect(second).rejects.toMatchObject({ code: 'APPROVAL_DENIED' });
     const again = await harness.pendingApproval();
     expect(again.id).not.toBe(approval.id);
@@ -723,7 +730,7 @@ describe('SshExecService: grant lifecycle', () => {
 
   it('an expired grant is ignored: the same command cards again', async () => {
     const harness = await setup();
-    const first = execSsh(harness, { command: 'echo hello' });
+    const first = execSsh(harness, { command: CARDED_COMMAND });
     const approval = await harness.pendingApproval();
     await harness.decide(approval, true, 'conversation');
     await first;
@@ -733,7 +740,7 @@ describe('SshExecService: grant lifecycle', () => {
       .run(1, grant.id);
 
     const execCount = harness.servers[0]!.execLog.length;
-    const second = execSsh(harness, { command: 'echo hello' });
+    const second = execSsh(harness, { command: CARDED_COMMAND });
     const refusal = expect(second).rejects.toMatchObject({ code: 'APPROVAL_DENIED' });
     const again = await harness.pendingApproval();
     expect(again.id).not.toBe(approval.id);
@@ -751,7 +758,7 @@ describe('SshExecService: grant lifecycle', () => {
       hostId: harness.hostId,
       conversationId: harness.conversationId,
       verb: 'exec',
-      actionPreview: 'echo hello',
+      actionPreview: CARDED_COMMAND,
       createdAt: 1,
       expiresAt: Number.MAX_SAFE_INTEGER,
       lastUsedAt: null,
@@ -774,7 +781,7 @@ describe('SshExecService: grant lifecycle', () => {
     await expect(
       service.exec(harness.identity, {
         hostId: harness.hostId,
-        command: 'echo hello',
+        command: CARDED_COMMAND,
         reason: '撤销竞态',
       }),
     ).rejects.toMatchObject({ code: 'SSH_GRANT_INVALID' });
@@ -799,7 +806,7 @@ describe('SshExecService: grant binds cwd', () => {
     const harness = await setup();
     const first = harness.service.exec(harness.identity, {
       hostId: harness.hostId,
-      command: 'echo hello',
+      command: CARDED_COMMAND,
       reason: '校验目录绑定',
       cwd: '/tmp',
     });
@@ -812,7 +819,7 @@ describe('SshExecService: grant binds cwd', () => {
     const same = await Promise.race([
       harness.service.exec(harness.identity, {
         hostId: harness.hostId,
-        command: 'echo hello',
+        command: CARDED_COMMAND,
         reason: '同命令同目录',
         cwd: '/tmp',
       }),
@@ -821,12 +828,12 @@ describe('SshExecService: grant binds cwd', () => {
       ),
     ]);
     expect(same.approvedBy).toBe('grant');
-    expect(same.stdout).toBe('hello\n');
+    expect(same.stdout).toBe(CARDED_OUTPUT);
 
     // Same command, different cwd: new card and a distinct grant / preview.
     const other = harness.service.exec(harness.identity, {
       hostId: harness.hostId,
-      command: 'echo hello',
+      command: CARDED_COMMAND,
       reason: '同命令不同目录',
       cwd: '/var',
     });
@@ -839,14 +846,14 @@ describe('SshExecService: grant binds cwd', () => {
     expect(grants).toHaveLength(2);
     const previews = grants.map((grant) => grant.actionPreview).sort();
     // The display string carries the cwd, so the list distinguishes both grants.
-    expect(previews).toEqual(['echo hello (cwd: /tmp)', 'echo hello (cwd: /var)']);
+    expect(previews).toEqual([`${CARDED_COMMAND} (cwd: /tmp)`, `${CARDED_COMMAND} (cwd: /var)`]);
   });
 });
 
 describe('SshExecService: post-decision environment changes', () => {
   it('a network policy change to none refuses to execute', async () => {
     const harness = await setup();
-    const running = execSsh(harness, { command: 'echo hello' });
+    const running = execSsh(harness, { command: CARDED_COMMAND });
     // Attach the handler before deciding so the refusal is never unhandled.
     const refusal = expect(running).rejects.toMatchObject({ code: 'SSH_GRANT_INVALID' });
     const card = await harness.pendingApproval();
@@ -858,7 +865,7 @@ describe('SshExecService: post-decision environment changes', () => {
 
   it('a taint that appears while the card waits refuses to execute', async () => {
     const harness = await setup();
-    const running = execSsh(harness, { command: 'echo hello' });
+    const running = execSsh(harness, { command: CARDED_COMMAND });
     const refusal = expect(running).rejects.toMatchObject({ code: 'SSH_GRANT_INVALID' });
     const card = await harness.pendingApproval();
     await harness.core.services.taint!.mark(harness.botId, harness.conversationId);
@@ -872,7 +879,7 @@ describe('SshExecService: bot and plugin lifecycle', () => {
   it('a soft-deleted bot is refused (SSH_HOST_FORBIDDEN)', async () => {
     const harness = await setup();
     await harness.core.services.domain!.bots.markDeleted(harness.botId);
-    await expect(execSsh(harness, { command: 'echo hello' })).rejects.toMatchObject({
+    await expect(execSsh(harness, { command: CARDED_COMMAND })).rejects.toMatchObject({
       code: 'SSH_HOST_FORBIDDEN',
     });
     expect(await harness.approvalsOfKind()).toEqual([]);
@@ -881,7 +888,7 @@ describe('SshExecService: bot and plugin lifecycle', () => {
 
   it('a bot soft-deleted while the card waits refuses to execute (SSH_GRANT_INVALID)', async () => {
     const harness = await setup();
-    const running = execSsh(harness, { command: 'echo hello' });
+    const running = execSsh(harness, { command: CARDED_COMMAND });
     const refusal = expect(running).rejects.toMatchObject({ code: 'SSH_GRANT_INVALID' });
     const card = await harness.pendingApproval();
     await harness.core.services.domain!.bots.markDeleted(harness.botId);
@@ -899,7 +906,7 @@ describe('SshExecService: bot and plugin lifecycle', () => {
     await expect(
       harness.core.services.sshExec!.exec(harness.identity, {
         hostId: harness.hostId,
-        command: 'echo hello',
+        command: CARDED_COMMAND,
         reason: '插件已停用',
       }),
     ).rejects.toMatchObject({ code: 'SSH_HOST_FORBIDDEN' });
@@ -936,7 +943,7 @@ describe('SshExecService: failure audit and output budget', () => {
     await harness.servers[0]!.close();
     harness.servers.splice(0, 1);
 
-    const running = execSsh(harness, { command: 'echo hello' });
+    const running = execSsh(harness, { command: CARDED_COMMAND });
     const refusal = expect(running).rejects.toMatchObject({ code: 'SSH_CONNECT_FAILED' });
     const card = await harness.pendingApproval();
     await harness.decide(card, true, 'once');
@@ -976,7 +983,7 @@ describe('SshExecService: failure audit and output budget', () => {
 
     const running = service.exec(harness.identity, {
       hostId: harness.hostId,
-      command: 'echo big',
+      command: 'touch /tmp/ssh-exec-budget',
       reason: '输出预算',
     });
     const card = await harness.pendingApproval();
@@ -1000,7 +1007,7 @@ describe('SshExecService: jump chains (D152 Phase 5A)', () => {
     if (jumpRow === null) throw new Error('jump row missing');
     await harness.core.services.sshHosts!.setJumps(harness.hostId, [jumpHostId]);
 
-    const running = execSsh(harness, { command: 'echo chained' });
+    const running = execSsh(harness, { command: 'touch /tmp/ssh-exec-chained' });
     const approval = await harness.pendingApproval();
     expect(approval.payload.chain).toEqual([
       {
@@ -1013,7 +1020,7 @@ describe('SshExecService: jump chains (D152 Phase 5A)', () => {
     ]);
     await harness.decide(approval, true, 'once');
     const result = await running;
-    expect(result.stdout).toBe('chained\n');
+    expect(result.stdout).toBe('ran:touch /tmp/ssh-exec-chained\n');
     expect(harness.audits).toContainEqual(
       expect.objectContaining({
         action: 'ssh_exec',
@@ -1039,7 +1046,7 @@ describe('SshExecService: jump chains (D152 Phase 5A)', () => {
     const extraJump = await harness.addHost();
     await harness.core.services.sshHosts!.setJumps(harness.hostId, [jumpHostId]);
 
-    const running = execSsh(harness, { command: 'echo raced' }).then(
+    const running = execSsh(harness, { command: 'touch /tmp/ssh-exec-raced' }).then(
       () => null,
       (error: unknown) => error,
     );
@@ -1054,7 +1061,7 @@ describe('SshExecService: jump chains (D152 Phase 5A)', () => {
     expect(await running).toMatchObject({ code: 'SSH_GRANT_INVALID' });
     // The command never ran on the target server.
     const targetServer = harness.servers.find((server) =>
-      server.execLog.some((entry) => entry.command === 'echo raced'),
+      server.execLog.some((entry) => entry.command === 'touch /tmp/ssh-exec-raced'),
     );
     expect(targetServer).toBeUndefined();
   });
@@ -1090,6 +1097,14 @@ async function setPermissionMode(
   });
 }
 
+/**
+ * 非只读的通用测试命令：所有权限档（含 manual）都需审批；fake SSH server 对未知
+ * 命令回 `ran:<command>`。原有的 `echo hello` 等只读命令在 manual 下已免卡，不能再
+ * 用来触发审批卡。
+ */
+const CARDED_COMMAND = 'touch /tmp/ssh-exec-test';
+const CARDED_OUTPUT = `ran:${CARDED_COMMAND}\n`;
+
 const SCREENSHOT_READ_ONLY_COMMAND =
   `echo "=== share-page ==="; ls -la /www/wwwroot/shiyanpai/share-page; ` +
   `md5sum /www/wwwroot/shiyanpai/share-page/* 2>/dev/null; ` +
@@ -1114,14 +1129,62 @@ function withoutCard<T>(promise: Promise<T>, label: string): Promise<T> {
 }
 
 describe('SshExecService: read-only command grading', () => {
-  it('manual mode still cards even for a pure read-only command', async () => {
+  it('manual mode: a pure read-only command runs without a card, no approval row and no grant', async () => {
     const harness = await setup();
+    // 新建对话默认就是 manual；无需 setPermissionMode。
+    const command = 'ls -la /tmp';
+    const result = await withoutCard(execSsh(harness, { command }), 'read-only manual');
+    expect(result.approvedBy).toBe('auto');
+    expect(result.approvalId).toBeUndefined();
+    expect(result.grantId).toBeUndefined();
+    expect(result.tainted).toBe(false);
+    expect(await harness.approvalsOfKind()).toEqual([]);
+    expect(await harness.grants()).toEqual([]);
+    expect(harness.servers.flatMap((server) => server.execLog.map((e) => e.command))).toContain(
+      command,
+    );
+    const audit = harness.audits.filter((entry) => entry.action === 'ssh_exec').at(-1)!;
+    expect(audit.detail).toMatchObject({
+      approvedBy: 'auto',
+      autoReadOnly: true,
+      permissionMode: 'manual',
+      tainted: false,
+      commandSha256: sha256Hex(command),
+    });
+    expect(audit.detail).not.toHaveProperty('approvalId');
+  });
+
+  it('manual mode: write, destructive and ambiguous commands still require approval', async () => {
+    const harness = await setup();
+    for (const command of [
+      'rm -rf /tmp/deploy',
+      'touch /tmp/deploy-marker',
+      'echo hi > /tmp/out.txt',
+      'sh -c "ls"',
+      'ls $DIR',
+    ]) {
+      const running = execSsh(harness, { command });
+      const approval = await harness.pendingApproval();
+      expect(approval.autoApproved, command).toBe(false);
+      expect(approval.payload['command'], command).toBe(command);
+      await harness.decide(approval, true, 'once');
+      const result = await running;
+      expect(result.approvedBy, command).toBe('user');
+    }
+    expect(await harness.grants()).toEqual([]);
+  });
+
+  it('manual mode: tainted conversation still cards a read-only command', async () => {
+    const harness = await setup();
+    await harness.core.services.taint!.mark(harness.botId, harness.conversationId);
     const running = execSsh(harness, { command: 'ls -la /tmp' });
     const approval = await harness.pendingApproval();
-    expect(approval.payload['command']).toBe('ls -la /tmp');
+    expect(approval.payload['tainted']).toBe(true);
+    expect(approval.autoApproved).toBe(false);
     await harness.decide(approval, true, 'once');
     const result = await running;
     expect(result.approvedBy).toBe('user');
+    expect(result.tainted).toBe(true);
   });
 
   it('auto mode: a static read-only command runs without a card, no approval row and no grant', async () => {
@@ -1211,7 +1274,7 @@ describe('SshExecService: read-only command grading', () => {
     expect(result.tainted).toBe(true);
   });
 
-  it('permissionMode lookup failure fails closed to manual (cards a read-only command)', async () => {
+  it('permissionMode lookup failure: read-only still auto-runs with audit manual; write still cards', async () => {
     const harness = await setup();
     const service = harness.makeService({
       permissionMode: {
@@ -1220,9 +1283,28 @@ describe('SshExecService: read-only command grading', () => {
         },
       },
     });
+    const command = 'ls -la /tmp';
+    const result = await withoutCard(
+      service.exec(harness.identity, {
+        hostId: harness.hostId,
+        command,
+        reason: '权限档读取失败',
+      }),
+      'read-only lookup failure',
+    );
+    expect(result.approvedBy).toBe('auto');
+    expect(result.approvalId).toBeUndefined();
+    expect(await harness.approvalsOfKind()).toEqual([]);
+    const audit = harness.audits.filter((entry) => entry.action === 'ssh_exec').at(-1)!;
+    expect(audit.detail).toMatchObject({
+      approvedBy: 'auto',
+      autoReadOnly: true,
+      permissionMode: 'manual',
+    });
+
     const running = service.exec(harness.identity, {
       hostId: harness.hostId,
-      command: 'ls -la /tmp',
+      command: 'touch /tmp/lookup-failure-marker',
       reason: '权限档读取失败',
     });
     const approval = await harness.pendingApproval();
@@ -1230,13 +1312,32 @@ describe('SshExecService: read-only command grading', () => {
     expect((await running).approvedBy).toBe('user');
   });
 
-  it('missing permissionMode dependency fails closed (cards a read-only command)', async () => {
+  it('missing permissionMode dependency: read-only auto-runs with audit manual; write still cards', async () => {
     const harness = await setup();
     await setPermissionMode(harness, 'bypass');
     const service = harness.makeService({ permissionMode: undefined });
+    const command = 'ls -la /tmp';
+    const result = await withoutCard(
+      service.exec(harness.identity, {
+        hostId: harness.hostId,
+        command,
+        reason: '缺省权限级别',
+      }),
+      'read-only missing mode dep',
+    );
+    expect(result.approvedBy).toBe('auto');
+    expect(result.approvalId).toBeUndefined();
+    expect(await harness.approvalsOfKind()).toEqual([]);
+    const audit = harness.audits.filter((entry) => entry.action === 'ssh_exec').at(-1)!;
+    expect(audit.detail).toMatchObject({
+      approvedBy: 'auto',
+      autoReadOnly: true,
+      permissionMode: 'manual',
+    });
+
     const running = service.exec(harness.identity, {
       hostId: harness.hostId,
-      command: 'ls -la /tmp',
+      command: 'touch /tmp/missing-mode-marker',
       reason: '缺省权限级别',
     });
     const approval = await harness.pendingApproval();
