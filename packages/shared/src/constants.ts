@@ -864,7 +864,8 @@ export const TASK_MAX_TURNS = 0;
 export const TASK_CONTEXT_COMPACT_RATIO = 0.75;
 /**
  * 压缩后至少保留的最近上下文占窗口的比例（pi keepRecentTokens = 窗口 × 本值；
- * 阶段 A 的完整工具输出保留窗口同口径）。
+ * 阶段 A 触发后的完整工具输出保留窗口同口径；阶段 A 触发门槛与 pi 压缩阈值同口径，
+ * 见 TASK_CONTEXT_COMPACT_RATIO）。
  */
 export const TASK_CONTEXT_KEEP_RECENT_RATIO = 0.3;
 /** 单次摘要请求的输入上限（估算 token）。 */

@@ -2,7 +2,7 @@
 
 **状态：已实施 P0–P4（2026-10-21）。决策编号 D93。**
 
-> **2026-11 修订（D145 Phase D）**：压缩管线收敛到 pi 内建 compaction——阈值按模型窗口每 run 换算（`reserveTokens = ceil(窗口 × 0.25)`、`keepRecentTokens = floor(窗口 × 0.3)`），摘要经 `session_before_compact` 锚定（首次压缩正文带 `<task_brief>`、提示带 `<current_plan>`、轻模型路由保留），overflow / `length` 的压缩后重试恢复启用；D93 阶段 A（零模型调用裁剪旧工具输出）保留为 `context` 处理器与内建压缩并存。**阶段 A 的门槛变化**：从 D93 的「超过 75% 阈值才压缩」改为保留窗口（窗口 × 30%）即门槛——窗口用量在 30%–75% 区间时旧工具输出即从全文变占位（模型可见面变化；占位行保留字符数 / 成败 / 工具名，可按需 `get_run_steps` 取回全文）。本文其余表述记录原设计；现行口径以 [docs/dev/04-agent-runtime.md](../dev/04-agent-runtime.md)「任务 Loop Harness」为准。
+> **2026-11 修订（D145 Phase D）**：压缩管线收敛到 pi 内建 compaction——阈值按模型窗口每 run 换算（`reserveTokens = ceil(窗口 × 0.25)`、`keepRecentTokens = floor(窗口 × 0.3)`），摘要经 `session_before_compact` 锚定（首次压缩正文带 `<task_brief>`、提示带 `<current_plan>`、轻模型路由保留），overflow / `length` 的压缩后重试恢复启用；D93 阶段 A（零模型调用裁剪旧工具输出）保留为 `context` 处理器与内建压缩并存。**2026-12-22 修订（阶段 A 门槛）**：阶段 A 触发门槛恢复为 D93 原口径——上下文估计超过 pi compaction 同口径阈值（窗口 75%）才裁剪；阈值以下旧工具输出保持全文（不再以 30% 保留窗口本身当门槛在 30%–75% 区间反复裁剪）。触发时仍保留最近 30% 窗口原文、旧输出变占位（占位行保留字符数 / 成败 / 工具名，可按需 `get_run_steps` 取回全文）；阶段 A 进度用独立文案「已省略较早的工具输出（约 X → Y token）」，同一阈值区间只提示一次。本文其余表述记录原设计；现行口径以 [docs/dev/04-agent-runtime.md](../dev/04-agent-runtime.md)「任务 Loop Harness」为准。
 
 关联文档：
 
@@ -132,7 +132,7 @@ if used > usable * TASK_CONTEXT_COMPACT_RATIO: 压缩
 - `<current_plan>` 不进压缩摘要正文（摘要提示单独附当前计划全文）；尾部计划块随最近消息保留；
 - 压缩只影响模型上下文，`run_steps` 仍保留完整过程，供任务执行过程页与审计；
 - 记忆不依赖 transcript：system prompt 每个 run 重建（run 内冻结，保 prompt cache），`<user_profile>` / `<hard_constraints>` / `<relevant_memories>` 都在其中；反思读取 `run_steps`，因此压缩前无需做记忆冲刷；
-- 压缩事件发 `progress`：「上下文已压缩（约 x → y token）」，任务卡与执行过程页可见。
+- 压缩事件发 `progress`：pi 内建 compaction 发「上下文已压缩（约 x → y token）」（含开始 / 中止 / 失败），阶段 A 确定性裁剪发「已省略较早的工具输出（约 x → y token）」（同一阈值区间只提示一次，避免与模型压缩混淆），任务卡与执行过程页可见。
 
 ### 3.5 与任务续接的关系
 
