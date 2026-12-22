@@ -37,6 +37,7 @@ import {
   type PluginSource,
 } from '@kepcup/shared';
 import { MEDIA_ENGINES } from '../media/engines.js';
+import { pluginServerId } from '../plugins/ids.js';
 import { runInstanceLoginAction } from '../plugins/instance-login.js';
 import type { CoreServices } from '../start.js';
 import { currentRemoteSource } from '../remote/audit.js';
@@ -294,6 +295,14 @@ export function bindPluginsMethods(services: CoreServices): Record<string, RpcMe
             ...(input.code !== undefined ? { code: input.code } : {}),
           },
         );
+        // 已有实例的登录（验证码 / 密码）换到了新凭据：插件可能把它存在自己的位置
+        // （如实研派投稿的 session 文件）。丢掉缓存的 MCP 连接，让下一次工具调用按新
+        // 凭据重新拉起实例进程；不依赖用户随后是否点「保存」。
+        if (instanceId !== undefined && input.action !== 'send-code') {
+          await services.mcp
+            ?.closeServer(pluginServerId(input.pluginId, instanceId))
+            .catch(() => undefined);
+        }
         return { ok: true as const };
       },
     ),

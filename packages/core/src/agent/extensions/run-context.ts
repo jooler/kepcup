@@ -1,18 +1,13 @@
-import type {
-  CompactionResult,
-  InlineExtension,
-} from '@earendil-works/pi-coding-agent';
+import type { CompactionResult, InlineExtension } from '@earendil-works/pi-coding-agent';
 import { convertToLlm, serializeConversation } from '@earendil-works/pi-coding-agent';
 import type { Message as PiAgentMessage } from '@earendil-works/pi-ai';
-import {
-  TASK_CONTEXT_COMPACT_TIMEOUT_MS,
-  TASK_CONTEXT_SUMMARY_INPUT_TOKENS,
-} from '@kepcup/shared';
+import { TASK_CONTEXT_COMPACT_TIMEOUT_MS, TASK_CONTEXT_SUMMARY_INPUT_TOKENS } from '@kepcup/shared';
 import {
   clip,
   deterministicHistory,
   estimateMessagesTokens,
   findKeepStart,
+  phaseATrimBudgetForWindow,
   trimOldToolResults,
   type CompactionCompleteInput,
 } from '../context/compaction.js';
@@ -28,9 +23,11 @@ import type { KepcupRunWiring } from './wiring.js';
  *   恰好构建一次、逐字节复用（缓存前缀稳定）；构建失败结算 failed（pi 会吞
  *   掉处理器异常，必须显式失败而不是让 run 以 pi 缺省提示继续）。
  * - `context`（≈ 现行 transformContext）：D93 阶段 A——旧工具输出的确定性
- *   裁剪（零模型调用；O3 拍板保留，与 pi 内建 compaction 并存）+ 计划尾部
- *   注入（plan 非空时每请求尾部追加恰好一条、不改前缀、只影响本次请求、
- *   不进 session——DEV-159 口径）。永不抛错：裁剪失败降级为原 transcript。
+ *   裁剪（零模型调用；O3 拍板保留，与 pi 内建 compaction 并存；仅在上下文
+ *   估计超过 pi compaction 同口径阈值（窗口 75%）时触发，阈值以下不裁剪、
+ *   同类裁剪进度每轮阈值区间只提示一次，避免反复刷「上下文已压缩」）+
+ *   计划尾部注入（plan 非空时每请求尾部追加恰好一条、不改前缀、只影响本次
+ *   请求、不进 session——DEV-159 口径）。永不抛错：裁剪失败降级为原 transcript。
  * - `session_before_compact`（Phase D，D93 保留承诺的承接）：pi 内建
  *   compaction（阈值 / overflow 恢复）触发时的自定义锚定摘要——摘要正文恒定
  *   带首条任务简报（首次压缩），摘要提示带 `<current_plan>` 与上一轮摘要；
@@ -46,6 +43,9 @@ export function runContextExtension(wiring: KepcupRunWiring): InlineExtension {
     hidden: true,
     factory: (pi) => {
       let frozenSystemPrompt: string | null = null;
+      // 阶段 A 裁剪提示去重：进入阈值区间后只发一次（回落到阈值以下后复位，
+      // 例如 pi 内建 compaction 完成后再次越阈时重新提示一次）。
+      let phaseATrimAnnounced = false;
 
       pi.on('before_agent_start', async (event) => {
         if (frozenSystemPrompt === null) {
@@ -82,11 +82,11 @@ export function runContextExtension(wiring: KepcupRunWiring): InlineExtension {
         return { systemPrompt: frozenSystemPrompt };
       });
 
-      // D93 阶段 A（O3）：只裁剪「旧」工具输出——保留预算与 pi 内建 compaction
-      // 的 keepRecentTokens 同口径（模型窗口 × TASK_CONTEXT_KEEP_RECENT_RATIO），
-      // 预算内的工具输出保持原文。keep 窗口本身就是门槛：小 run 一切都在窗口
-      // 内，裁剪自然为空操作。零模型调用、确定性、幂等；无缓存状态，路由重启
-      // 无需重建（预算从 wiring.currentModel 现读，换模型即换预算）。只对
+      // D93 阶段 A（O3）：只裁剪「旧」工具输出——触发门槛与 pi 内建 compaction
+      // 同口径（上下文估计 > 窗口 − reserveTokens，即窗口 75%），阈值以下保持
+      // 全文；触发时保留预算与 pi keepRecentTokens 同口径（窗口 30%），预算内
+      // 的工具输出保持原文。零模型调用、确定性、幂等；无缓存状态，路由重启
+      // 无需重建（门槛与预算从 wiring.currentModel 现读，换模型即换口径）。只对
       // task / subagent 生效（现行口径：对话轮不压缩也不裁剪）。
       pi.on('context', async (event) => {
         let messages = event.messages as PiAgentMessage[];
@@ -115,18 +115,32 @@ export function runContextExtension(wiring: KepcupRunWiring): InlineExtension {
                     ...messages,
                   ];
             const beforeTokens = estimateMessagesTokens(withSystem);
-            const keepStart = findKeepStart(withSystem, phaseAKeepRecentTokens(wiring));
-            const trimmed = trimOldToolResults(withSystem, keepStart);
-            const afterTokens = estimateMessagesTokens(trimmed);
-            if (afterTokens < beforeTokens) {
-              wiring.emit({
-                type: 'progress',
-                payload: { text: `上下文已压缩（约 ${beforeTokens} → ${afterTokens} token）` },
-              });
+            const budget = phaseATrimBudgetForWindow(
+              Number(wiring.currentModel.current?.contextWindow ?? 0),
+            );
+            if (budget !== null && beforeTokens > budget.thresholdTokens) {
+              const keepStart = findKeepStart(withSystem, budget.keepRecentTokens);
+              const trimmed = trimOldToolResults(withSystem, keepStart);
+              const afterTokens = estimateMessagesTokens(trimmed);
+              if (afterTokens < beforeTokens) {
+                if (!phaseATrimAnnounced) {
+                  phaseATrimAnnounced = true;
+                  wiring.emit({
+                    type: 'progress',
+                    payload: {
+                      text: `已省略较早的工具输出（约 ${beforeTokens} → ${afterTokens} token）`,
+                    },
+                  });
+                }
+                messages = trimmed.filter(
+                  (message) => message.role !== 'system',
+                ) as PiAgentMessage[];
+              }
+            } else {
+              // 窗口用量回落到阈值以下（如 pi compaction 完成）：复位提示标记，
+              // 下一次越过阈值时重新提示一次。
+              phaseATrimAnnounced = false;
             }
-            messages = trimmed.filter(
-              (message) => message.role !== 'system',
-            ) as PiAgentMessage[];
           } catch (error) {
             wiring.logger.warn(
               { error: error instanceof Error ? error.message : String(error) },
@@ -178,9 +192,7 @@ export function runContextExtension(wiring: KepcupRunWiring): InlineExtension {
             '<task>',
             clip(brief, 4_000),
             '</task>',
-            ...(plan.trim().length > 0
-              ? ['<current_plan>', plan.trim(), '</current_plan>']
-              : []),
+            ...(plan.trim().length > 0 ? ['<current_plan>', plan.trim(), '</current_plan>'] : []),
             ...(previousSummary !== undefined && previousSummary.length > 0
               ? ['<previous_summary>', previousSummary, '</previous_summary>']
               : []),
@@ -289,17 +301,6 @@ export function composeAnchoredSummary(input: {
   return summary.endsWith(NOTE_DATA_NOT_INSTRUCTION)
     ? summary
     : `${summary}\n${NOTE_DATA_NOT_INSTRUCTION}`;
-}
-
-/** 阶段 A 的保留预算：与 pi keepRecentTokens 同口径（窗口 × KEEP_RECENT_RATIO）。 */
-function phaseAKeepRecentTokens(wiring: KepcupRunWiring): number {
-  const model = wiring.currentModel.current;
-  const window = Number(model?.contextWindow ?? 0);
-  // 窗口未知：预算给 1 = 只保留最后一条消息、其余旧工具输出全部占位（如实
-  // 描述的保守分支）。现实不可达：模型窗口来自 settings 目录条目（schema 有
-  // 缺省与正值约束），运行时不会出现缺失窗口的模型。
-  if (!Number.isFinite(window) || window <= 0) return 1;
-  return Math.max(1, Math.floor(window * 0.3));
 }
 
 /** 带超时的轻模型摘要调用（现行 #summarize 的超时口径：30s / run 终止联动）。 */

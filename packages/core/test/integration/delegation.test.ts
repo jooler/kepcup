@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  DELEGATION_DELEGATEE_FOLLOWUP_EVENT,
   DELEGATION_FOLLOWUP_EVENT,
   DELEGATION_RESULT_MAX_CHARS,
   type Bot,
@@ -167,6 +168,14 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     expect(bMessages.some((m) => 'origin' in m.content && m.content.origin === 'delegation')).toBe(
       false,
     );
+    // 用户没在 B 私聊里对这项委托说过话：不额外唤醒 B 私聊。
+    const bAll = await listAllMessages(core, bConv);
+    expect(
+      bAll.some(
+        (m) =>
+          'event' in m.content && m.content.event === DELEGATION_DELEGATEE_FOLLOWUP_EVENT,
+      ),
+    ).toBe(false);
 
     // A 侧：只有发出药丸（无结果卡），follow-up 只在内部，A 自己的消息向用户转述。
     const aVisible = await listMessages(core, aConv);
@@ -649,6 +658,108 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
     expect(bReq.lastUserText()).toContain('它们的结果会自动交给对方、由它转述给用户');
     const aFirst = requests.find((req) => req.lastUserText().includes('让小乙查 X'))!;
     expect(JSON.stringify(aFirst.body.tools)).toContain('不会发给 B');
+  }, 60_000);
+
+  it('B 私聊有后续交代：任务完成后结果回投到 B 私聊（internal），后续事务能在 B 对话里续跑', async () => {
+    const stack = await start();
+    const { core, llm } = stack;
+    const { b, aConv } = await pair(stack);
+    const bConv = (await openDirect(core, b.id)).id;
+    const taskStep = step().inTask().hold().replyText('TASK-RESULT：下载页已改好，提交 43e4d68，尚未 push');
+    llm.script('mock-main', [
+      step()
+        .inTurn()
+        .expect((req) => req.lastUserText().includes('让小乙改官网下载页'))
+        .replyToolCall('delegate_to_bot', { bot_id: b.id, task: '改官网下载页' }),
+      step().inTurn().expect(isAfterDelegateCall).replyText('已经转交给小乙。'),
+      step().inTurn().expect(isDelegatedTrigger).replyToolCall('start_task', {
+        title: '改下载页',
+        instruction: '改官网下载页并本地提交',
+        source_message_ids: [],
+        writes: false,
+      }),
+      step().inTurn().expect(isDelegatedTrigger).replyText('好的，我去做'),
+      taskStep,
+      step()
+        .inTurn()
+        .expect((req) => req.lastUserText().includes('委托的任务确认正确完成后'))
+        .replyText('好的。等委托任务完成后，我会先核对改动和构建结果，确认无误就直接 commit 并 push。'),
+      step().inTurn().expect(isTaskWake).replyText('任务完成，提交 43e4d68，未 push。'),
+      step().inTurn().expect(isFollowUp).replyText('小乙已改好下载页并本地提交，尚未 push。'),
+      step()
+        .inTurn()
+        .expect((req) => req.lastUserText().includes('委托结果通知（来源：你接受的来自'))
+        .replyText('已核对改动和构建结果，开始 commit 并 push 触发部署。'),
+    ]);
+    await sendBatch(core, aConv, ['让小乙改官网下载页']);
+    await waitDelegation(stack, (d) => d.status === 'awaiting_tasks');
+    await waitFor(() => (taskStep.consumed ? true : null), { label: 'task running' });
+
+    // 任务还在跑时，用户在 B 自己的私聊里给出后续交代。
+    await sendBatch(core, bConv, ['委托的任务确认正确完成后，可以直接提交触发部署']);
+    await waitFor(
+      async () =>
+        (await listMessages(core, bConv)).find((m) =>
+          (m.content as { text?: string }).text?.includes('等委托任务完成后'),
+        ) ?? null,
+      { label: 'B home reply' },
+    );
+
+    taskStep.release();
+    const done = await waitDelegation(stack, (d) => d.status === 'completed');
+    expect(done.resultExcerpt).toBe('TASK-RESULT：下载页已改好，提交 43e4d68，尚未 push');
+
+    // B 私聊收到内部完成通知，并唤醒 B 续跑后续事务。
+    const bAll = await listAllMessages(core, bConv);
+    const notice = await waitFor(
+      async () =>
+        bAll.find(
+          (m) => 'event' in m.content && m.content.event === DELEGATION_DELEGATEE_FOLLOWUP_EVENT,
+        ) ?? null,
+      { label: 'delegatee home follow-up' },
+    );
+    expect(notice.content).toMatchObject({ internal: true });
+    const noticeText = (notice.content as { text: string }).text;
+    expect(noticeText).toContain('已完成');
+    expect(noticeText).toContain('43e4d68');
+    expect(noticeText).toContain('<untrusted>');
+    expect(noticeText).toContain('按交代继续处理');
+    // internal 不进用户可见消息流（药丸 + 用户消息 + B 的回复之外不出现通知文本）。
+    const bVisible = await listMessages(core, bConv);
+    expect(
+      bVisible.some((m) => (m.content as { text?: string }).text?.includes('委托结果通知')),
+    ).toBe(false);
+    await waitFor(
+      async () =>
+        (await listMessages(core, bConv)).find((m) =>
+          (m.content as { text?: string }).text?.includes('已核对改动和构建结果'),
+        ) ?? null,
+      { label: 'B home follow-up reply' },
+    );
+
+    // B 被唤醒的上下文里同时有完成结果（含 untrusted 边界）与用户先前的交代。
+    const homeReq = llm
+      .requestsFor('mock-main')
+      .find((req) => req.lastUserText().includes('委托结果通知（来源：你接受的来自'));
+    expect(homeReq).toBeDefined();
+    expect(homeReq!.lastUserText()).toContain('已完成');
+    expect(homeReq!.lastUserText()).toContain('<untrusted>');
+    expect(homeReq!.lastUserText()).toContain('43e4d68');
+    expect(body(homeReq!)).toContain('可以直接提交触发部署');
+    expect(body(homeReq!)).toContain('43e4d68');
+
+    // A 侧 follow-up 照常送到。
+    const aAll = await listAllMessages(core, aConv);
+    expect(
+      aAll.some((m) => 'event' in m.content && m.content.event === DELEGATION_FOLLOWUP_EVENT),
+    ).toBe(true);
+    await waitFor(
+      async () =>
+        (await listMessages(core, aConv)).find((m) =>
+          (m.content as { text?: string }).text?.includes('尚未 push'),
+        ) ?? null,
+      { label: 'A follow-up reply' },
+    );
   }, 60_000);
 
   it('审批归属映射（真实接线）：working 委派轮身份插入的审批行与卡片落发起方 A 的私聊', async () => {

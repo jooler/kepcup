@@ -50,6 +50,7 @@ ls packages/app-validator/dist/cli.js
 | 邮件 D144 描述能力（已读 / 标签 / 移动 / 草稿 / 文件夹） | `>=0.5.12` | mail-* 1.2.0 |
 | `contributions.capabilityModels` / `runtime` 段 | `>=0.5.14` | dashscope、dashscope-t2i |
 | `config.fields[].masked` / `env`（凭据注入 + 掩码回显） | `>=0.6.5` | skill-mineru-api 1.0.9 |
+| `contributions.im[].routing`（D156 入站路由形态，随 IM 多 Bot 绑定并入 v0.6.24） | `>=0.6.24` | im-wechat 1.2.0 |
 
 规则：
 - 拿不准数值时 = **携带该特性的开发分支版本号**（例：masked/env 落在分支 v0.6.5 →

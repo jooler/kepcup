@@ -3889,6 +3889,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           return bot?.profile.runtime.network_policy ?? 'none';
         },
         taint,
+        // 纯只读远程命令在任意权限档（含 manual）、未污点时免审批；权限档仅记入审计。
+        permissionMode,
       });
       // D152 Phase 5B：SFTP。与 exec 同一授权门 / 污点 / grant / 决策后复检；区别是
       // 下载只写 workspace 的 `.ssh-transfers`、上传只接受 workspace 内的普通文件。

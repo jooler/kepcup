@@ -10,7 +10,8 @@ import { estimateTokens } from '../tokens.js';
  *   提供锚定摘要，见 extensions/run-context.ts）。本模块只剩三类纯函数：
  *   A. pi 阈值设置的每 run 换算（比例 → 绝对 token）；
  *   B. 阶段 A：请求视图里旧工具输出的确定性裁剪（零模型调用，context
- *      事件处理器使用；pi 没有对应能力，O3 拍板保留并存）；
+ *      事件处理器使用；pi 没有对应能力，O3 拍板保留并存）——仅在上下文估计
+ *      超过 pi compaction 同口径阈值（窗口 75%）时才触发；
  *   C. 确定性摘录：轻量摘要模型不可用时的退化文案（锚定摘要的 fallback）。
  *
  * 全部函数只改「本次请求看到的消息」，不碰 session 转录与 run_steps（设计 43
@@ -61,6 +62,28 @@ export function compactionThresholdsForWindow(contextWindow: number): {
   return {
     reserveTokens: Math.ceil(window * (1 - TASK_CONTEXT_COMPACT_RATIO)),
     keepRecentTokens: Math.max(1, Math.floor(window * TASK_CONTEXT_KEEP_RECENT_RATIO)),
+  };
+}
+
+/**
+ * 阶段 A 的触发门槛与保留预算（窗口未知返回 null = 不裁剪）。
+ *
+ * - `thresholdTokens = 窗口 − reserveTokens`：与 pi 内建 compaction 的触发
+ *   条件（`contextTokens > contextWindow − reserveTokens`，即窗口 75%）同口径。
+ *   阈值以下旧工具输出保持全文；不再以 30% 保留窗口本身当门槛，避免 1M 窗口
+ *   在 380k 左右、远未接近压缩阈值时就反复裁剪与刷进度。
+ * - `keepRecentTokens`：保留预算与 pi keepRecentTokens 同口径（窗口 30%），
+ *   触发裁剪时保留最近窗口内的工具输出原文。
+ */
+export function phaseATrimBudgetForWindow(contextWindow: number): {
+  thresholdTokens: number;
+  keepRecentTokens: number;
+} | null {
+  const thresholds = compactionThresholdsForWindow(contextWindow);
+  if (thresholds === null) return null;
+  return {
+    thresholdTokens: Math.floor(contextWindow) - thresholds.reserveTokens,
+    keepRecentTokens: thresholds.keepRecentTokens,
   };
 }
 

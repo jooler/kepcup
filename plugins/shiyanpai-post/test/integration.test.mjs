@@ -699,6 +699,40 @@ test('实研派投稿 MCP server 端到端（手机号验证码登录）', async
   });
 });
 
+test('常驻实例进程无需重启即可用上登录临时进程新写的凭据', async (t) => {
+  const mock = await startMock();
+  t.after(() => mock.close());
+  const stateDir = await tempStateDir(t);
+  const expiredToken = makeJwt(Math.floor(Date.now() / 1000) - 60);
+  mock.state.token = expiredToken;
+  const loginClient = await connect(mock, {
+    SHIYANPAI_STATE_DIR: stateDir,
+    KEPCUP_INSTANCE_LOGIN: '1',
+  });
+  t.after(() => loginClient.close());
+
+  // 先写一份已过期的凭据，再启动常驻内容进程（加载进内存的就是旧 token）。
+  const seeded = await login(loginClient);
+  assert.equal(seeded.isError, false, firstText(seeded));
+  const content = await connect(mock, { SHIYANPAI_STATE_DIR: stateDir });
+  t.after(() => content.close());
+  const before = JSON.parse(
+    firstText(await content.callTool({ name: 'get_submission_context', arguments: {} })),
+  );
+  assert.equal(before.login.status, 'expired');
+
+  // 管理界面登录临时进程换到新 token（另一个进程写盘）：内容进程不重启、不改 env。
+  mock.state.token = TOKEN;
+  const relogged = await login(loginClient);
+  assert.equal(relogged.isError, false, firstText(relogged));
+  const after = JSON.parse(
+    firstText(await content.callTool({ name: 'get_submission_context', arguments: {} })),
+  );
+  assert.equal(after.login.status, 'ok');
+  assert.equal(after.login.loggedIn, true);
+  assert.equal(after.login.account.userId, 56);
+});
+
 test('条目缺少手机号时给出可操作的错误', async (t) => {
   const mock = await startMock();
   t.after(() => mock.close());

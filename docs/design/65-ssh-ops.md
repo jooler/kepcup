@@ -4,7 +4,7 @@
 >
 > **部署范围**：P0 只在桌面应用（macOS / Windows / Linux）启用。headless server（`apps/server`）与 team server（`apps/team-server`）在 P2 的主体 / 管理权限模型完成前不暴露 SSH 运维；RPC 返回 `SSH_UNSUPPORTED_HOST`，UI 不渲染入口。
 >
-> **实施现状（2026-12-08，as-built）**：Phase 0–6 的 P0 + P1 已在桌面版落地（多主机 / Host key 设置页信任 / `ssh_exec` 审批与命令级 grant / 围栏 / ProxyJump / SFTP / ssh_config 导入 / 流式活动行 / 撤销与移交）。实现比设计更严格的点：grant hash 额外绑定 `cwd`（exec）与 `overwrite`（SFTP write）；审批 payload `chain` 只含跳板（最终主机在顶层字段）；`SSH_MAX_JUMP_DEPTH=4` 指跳板数（不含最终主机）；插件停用保留跳板链、卸载先清 jump 边；SFTP 上限 32 MiB / 操作超时 120s。未做：每日 grant reaper（启动 sweep + lazy 过期）、对话删除主动断会话、per-Bot 移除但项目仍叠加时的精确收窄（保守全撤）、真实 macOS/Windows dist 取证（Phase 6 记录）。P2（agent 认证 / headless / team / Windows 远程目标 / TTY / 端口转发）不在本次。
+> **实施现状（2026-12-08，as-built）**：Phase 0–6 的 P0 + P1 已在桌面版落地（多主机 / Host key 设置页信任 / `ssh_exec` 审批与命令级 grant / 围栏 / ProxyJump / SFTP / ssh_config 导入 / 流式活动行 / 撤销与移交）。**2026-12-22 增补只读分级**：所有权限档（含 `manual`，以及 `auto` / `bypass` / 无人值守）对静态可证明的纯只读远程命令免审批自动放行（`sshReadOnlyCommandVerdict`，fail closed；污点期、写操作与歧义命令仍逐次卡），`ssh_exec` 仍 ∈ `NEVER_AUTO_DECIDED`。实现比设计更严格的点：grant hash 额外绑定 `cwd`（exec）与 `overwrite`（SFTP write）；审批 payload `chain` 只含跳板（最终主机在顶层字段）；`SSH_MAX_JUMP_DEPTH=4` 指跳板数（不含最终主机）；插件停用保留跳板链、卸载先清 jump 边；SFTP 上限 32 MiB / 操作超时 120s。未做：每日 grant reaper（启动 sweep + lazy 过期）、对话删除主动断会话、per-Bot 移除但项目仍叠加时的精确收窄（保守全撤）、真实 macOS/Windows dist 取证（Phase 6 记录）。P2（agent 认证 / headless / team / Windows 远程目标 / TTY / 端口转发）不在本次。
 >
 > **与 [46 远程遥控](46-remote-control.md)（D96）的分界**：46 是「手机当桌面应用的遥控器」——执行与密钥仍在本机桌面；本设计是「本地 Bot 经 SSH 运维用户已有的目标主机」——连接由宿主在本机打开，命令在**远程机**上执行。二者不可互换，也不互相替代。
 
@@ -15,11 +15,11 @@
 3. **多主机库存 + 按 Bot 勾选授权**：用户在扩展中心 → 已安装 → SSH 运维 →「管理」添加多台主机；在 Bot 的插件设置里勾选主机条目，勾中后该 Bot 才能对该主机调用工具。绑定用独立表 `ssh_host_bots`（对标 `mail_account_bots`），不把多台主机塞进一个共享 MCP 进程再靠提示词自律隔离。插件启用口径是 effective 集（`profile.runtime.plugin_ids ∪ 项目叠加`）；主机绑定仍只看 `ssh_host_bots`，项目叠加不会自动绑定主机。
 4. **凭据只进 `SecretsService`**：字段级 AES-256-GCM（`main.db`）+ 主密钥经 `@napi-rs/keyring` / Linux Secret Service。UI 只显示「已设置」，永不回显私钥 / 密码。Bot、模型上下文、沙箱、插件子进程、日志、审批卡明文均不得出现密钥材料。headless / NAS 的 `--keystore file`（0600 明文主密钥）不属于 P0 部署；P2 启用 headless 前单独评审。
 5. **工具面走工具网关内置工具（`git_remote` 范式）**，不走 MCP。Bot 只传 `host_id` + 命令（及可选超时、`cwd` 等非秘密参数）；私钥不进工具 schema。
-6. **远程执行默认视为写入 / 破坏性**：新增审批 kind `ssh_exec`，加入 `NEVER_AUTO_DECIDED`。无人值守下不自动批准、不排空、不重放；任务阻塞等待用户决定，30 分钟 TTL 到期后任务以 `SSH_APPROVAL_TIMEOUT` 失败。持续授权**只允许「这条命令」**（command-scoped），不提供「该主机任意 exec」档；root 用户、`sudo` / `doas` / `su` / `pkexec`、明显破坏性命令永不落 grant。
+6. **远程执行默认视为写入 / 破坏性**：新增审批 kind `ssh_exec`，加入 `NEVER_AUTO_DECIDED`。写操作、变更、无法判定只读的命令与污点期在无人值守下不自动批准、不排空、不重放；任务阻塞等待用户决定，30 分钟 TTL 到期后任务以 `SSH_APPROVAL_TIMEOUT` 失败。**纯只读命令分级**（2026-12-22）：静态可证明的只读远程查询在所有权限档（含 `manual`）下自动放行（§9.1.1），不建审批行、不创建 grant。持续授权**只允许「这条命令」**（command-scoped），不提供「该主机任意 exec」档；root 用户、`sudo` / `doas` / `su` / `pkexec`、明显破坏性命令永不落 grant。
 7. **Host key 必须校验，首次信任只在设置页发生**：主机创建不联网；用户在扩展中心点「测试连接」看到指纹并显式确认后才 pin（`ssh_known_hosts`）并置 `verified_at`。执行遇到未 pin 主机、指纹不匹配或 key type 未 pin 一律失败并提示回设置页处理；不存在「自动接受」「关闭校验」或隐藏开关。不读取、不写入用户家目录 `~/.ssh/known_hosts`。
 8. **跨平台客户端在 core Node**：broker 使用 `ssh2`（实施时 pin 版本，随应用发版），不依赖 Bot 沙箱里的 `ssh`/`scp`/`sftp`，不依赖 WSL 里的 OpenSSH，不要求用户本机预装 `ssh`。Windows / macOS / Linux 同一套会话语义。P0 远程目标限定 POSIX shell（Linux / macOS / NAS）；Windows 远程目标 P2。
 9. **远程执行围栏（fence）**：对 ssh-ops 生效的 Bot，宿主强制两条硬边界——`~/.ssh` 对 Bot 文件工具不可读 / 不可写；`bash` 内直连 `ssh` / `scp` / `sftp`、以及带远端目标或 `-e ssh` / `--rsh=ssh` 的 `rsync` 硬拒绝。它们与主机密钥、审批、grant 一起保证「受支持的远程执行只能走 broker」。任意沙箱外代码、`docker` / `kubectl` / 云 CLI、ACP 外部智能体自带 shell 不在围栏内，作为残余风险明确写出（§2.4），不伪装成完全封闭。
-10. **审批与授权语义固定**：`ssh_exec` 是阻塞式人工卡（`approvals.request`），30 分钟 TTL；无人值守下也只建卡。grant 在用户点击后由 core 创建，命令 hash + host + bot + conversation 作用域，7 天过期；每次执行仍重新过「例行门」。污点期（D140-3）无视 grant，强制逐次卡。
+10. **审批与授权语义固定**：`ssh_exec` 是阻塞式人工卡（`approvals.request`），30 分钟 TTL；写操作 / 变更 / 歧义命令在无人值守下也只建卡。grant 在用户点击后由 core 创建，命令 hash + host + bot + conversation 作用域，7 天过期；每次执行仍重新过「例行门」。污点期（D140-3）无视 grant，强制逐次卡。所有权限档（含 `manual`）的纯只读命令走 §9.1.1 的只读分级，不经过审批卡，也不创建 grant。
 11. **部署与兼容**：P0 桌面 only；插件清单用 `engines.kepcup` 锁定最低应用版本；新审批 kind / instance kind 需要新版客户端，不承诺旧客户端可决定 `ssh_exec`。P2 再评估 headless / team / 移动端。
 12. **设置目录零新增**：主机与绑定是插件资源（与 MCP server / 邮箱同级），不进 `settings-catalog`。若后续增加全局开关，再按设置目录流程登记。
 
@@ -512,10 +512,21 @@
 ```
 
 - 卡片展示：Bot、主机 label、`user@host:port`、跳板链、命令全文（可滚动，超长截断并标注）、`reason`、grant 风险文案。命令按纯文本渲染，不做 Markdown / 终端转义执行。
-- 阻塞：`approvals.request`；30 分钟 TTL（`APPROVAL_TTL_MS`）。无人值守下不自动批准，卡留在任务审批 dock；用户决定或 TTL 到期后任务继续 / 失败。TTL 到期 → `SSH_APPROVAL_TIMEOUT`，**不自动重放**。
+- 阻塞：`approvals.request`；30 分钟 TTL（`APPROVAL_TTL_MS`）。写操作 / 变更 / 无法判定只读的命令在无人值守下仍不自动批准，卡留在任务审批 dock；用户决定或 TTL 到期后任务继续 / 失败。TTL 到期 → `SSH_APPROVAL_TIMEOUT`，**不自动重放**。
 - `approvals.decide` 必须校验：`payloadHash` 匹配；`duration` ∈ payload.durations；`conversation` 需要非空 conversationId；`bot` 需要用户显式选择（高风险管理）。不接受渲染层伪造的 duration。
 - 决策后执行前复检：主机 live、`updated_at` 与 payload.hostUpdatedAt 一致、绑定仍有效、插件仍生效、`verified_at` / known_hosts 仍匹配、命令 hash 一致。任一变化 → `SSH_GRANT_INVALID` / `APPROVAL_STALE`，不执行。
-- 自动批准恒为否；`autoApproved` 不得为 true（加断言 / 测试）。
+- 审批服务自动批准恒为否；`autoApproved` 不得为 true（加断言 / 测试）。唯一不需要审批卡的自动放行是下方 §9.1.1 的只读分级——它在 `SshExecService` 内直接跳过 `approvals.request`，不落 `approvals` 行，也不创建 grant。
+
+### 9.1.1 只读命令分级（所有权限档免审批，含 `manual`）
+
+与本地只读命令白名单同一思路（因远程主机无法放进沙箱，改为命令级静态分级；fail closed，宁可漏判退回审批卡也不误判放行）：
+
+- 判定：`packages/core/src/ssh/read-only-command.ts` 的 `sshReadOnlyCommandVerdict(command)`，基于 `bash-parser` 语法树。只有全部段都是保守白名单里的只读程序、参数 / 重定向 / 展开都通过校验才返回 `readOnly: true`；任何解析失败、未知命令 / 结构、歧义都返回 `false`。
+- 放行条件：未污点、且命令判定为纯只读 → `SshExecService` 直接执行（`approvedBy: 'auto'`，审计带 `autoReadOnly: true` 与 `permissionMode`），不弹审批卡、不写 approval 行、不创建 grant；`manual` / `auto` / `bypass`（无人值守解析为 `bypass`）各权限档一致，权限档只记入审计字段。污点期即使 `bypass` / 有 grant 也强制逐次卡（§9.4）。
+- 允许的形状：`;` / `&&` / `||` / 管道；只读命令替换 `$(...)` / 反引号（递归校验）；写向 `/dev/null` 的 `>` / `2>` 与 fd 复制 `2>&1`。
+- 只读白名单：`ls` / `cat` / `head` / `tail` / `wc` / `stat` / `find` / `du` / `df` / `ps` / `pgrep` / `grep` / `sort` / `uniq` / `cut` / `md5sum` / `sha256sum` / `echo` / `which` / `unzip -l|-t|-v` / `awk`（程序拒绝 `system` / `getline` / `close` / `fflush` / 管道 / `>` / `@` / `-f`，程序之后拒绝 `-` 选项与通配符）以及 `java -version`、`node --version` 等版本探针等。`tail -f` / `sort -o|-T` / `find -exec|-delete` / `uniq` 双位置参数写输出等一律拒绝。
+- 一律拒绝（仍出审批卡）：任何写 / 删除 / 权限 / 服务变更 / 提权 / 网络 / 内联解释器命令；重定向写文件；变量 / 算术 / 进程替换；花括号展开（`{a,b}` / `{1..3}`）；对带危险选项命令（`find` / `sort` / `tail` / `rg` / `file` / `tree` / `uniq` / `unzip` / `awk`）出现通配符参数（防止 shell 展开成 `-o` / `--pre` 之类选项或额外输出参数）；后台 `&`、子 shell、复合语句、赋值前缀；未加引号的 `#`、换行 / 控制字符、heredoc；无法解析的命令。`root` 主机上的只读查询不因用户是 root 被拒（root 只限制 grant 资格，§9.3）。
+- 风险口径：分级只声称「无远端副作用、无提权 / 无代码加载」，不声称输出不敏感；远端输出仍按不可信数据处理。分类按远程 POSIX shell 与系统标准命令理解（不改变原命令、不重写远程 PATH）；远程主机若被攻破或 PATH 指向非标准可执行文件，不在分级承诺内。分级是保守启发式，不是远端沙箱；真正的高风险命令仍由用户亲手审批。
 
 ### 9.2 命令级持续授权
 
@@ -544,7 +555,7 @@ grant 只在命令同时满足以下条件时提供（fail closed）：
 
 ### 9.4 污点期（D140-3）
 
-- 远程 exec 是外发 / 高风险通道；污点期**无视 `ssh_host_grants`**，强制逐次 `ssh_exec` 卡（卡带 `tainted` 标记）。
+- 远程 exec 是外发 / 高风险通道；污点期**无视 `ssh_host_grants`** 且**不走 §9.1.1 只读免审批**，强制逐次 `ssh_exec` 卡（卡带 `tainted` 标记）。
 - `ssh_sftp_*` 同属远程通道：污点期无视 SFTP grant；`ssh_sftp_read/write` 逐次卡（`ssh_sftp_list` 仍只读审计）。
 - 污点期 `request_network` 的放行不适用于 SSH 通道；`ssh_exec` 单独走审批。
 - 注意：`git_remote` 当前在 grant 命中时先返回 approved 再检查 taint（`gateway/index.ts` 的 `standingGrant` 分支）；SSH 实现必须在 grant 查找**之前**检查 taint，不复制该行为。
@@ -709,7 +720,7 @@ Host key 的首次信任 / 替换全部在扩展中心设置页完成，使用 `
 
 ### 16.1 安全验收（必须全绿）
 
-1. 无人值守下 `ssh_exec` 永不自动批准；30 分钟 TTL 后任务失败，不自动重放。
+1. 无人值守 / `bypass` / `auto` / `manual` 下仅静态可证明的纯只读命令可走 §9.1.1 自动放行（不建 approval 行、不创建 grant）；写 / 删除 / 变更 / 歧义命令与 `ssh_sftp` 永不自动批准，30 分钟 TTL 后任务失败，不自动重放。
 2. 无人值守下 `bash` 直连 `ssh` / `scp` / `sftp` / 远端 `rsync` → `SSH_FENCE`，即使 `bypass`。
 3. 围栏 Bot 的文件工具读 / 写 `~/.ssh` → `SSH_FENCE`，不进审批卡、不可授权。
 4. 未 pin 主机执行 → `SSH_HOST_UNVERIFIED`；host key 不匹配 → `SSH_HOST_KEY_MISMATCH`；两者都在认证前终止。
@@ -720,6 +731,7 @@ Host key 的首次信任 / 替换全部在扩展中心设置页完成，使用 `
 9. 多 Bot 同主机：会话隔离；A 的 grant / channel 不影响 B。
 10. 污点期 grant 失效，强制逐次卡。
 11. `ssh_exec` 不参与 D78 去重；相同命令仍会重新判断。
+12. 只读分级 fail closed：只读组合（含管道 / `2>/dev/null` / 只读命令替换）在所有权限档（含 `manual`）免卡；变量展开、重定向写文件、管道写入、后台 / 子 shell、提权、未知命令与无法解析的命令仍出卡；污点期只读命令仍出卡；权限档缺省 / 读取失败按 `manual` 记入审计（只读仍放行，写命令照常出卡）。
 
 ### 16.2 功能验收
 
@@ -746,7 +758,7 @@ Host key 的首次信任 / 替换全部在扩展中心设置页完成，使用 `
 | 风险 | 对策 |
 |---|---|
 | 密钥泄漏进模型 / 日志 | 工具无密钥参数；broker 短时取用；secret 扫描；`redact`；日志 / 错误对象审计 |
-| 无人值守静默远程执行 | `ssh_exec` ∈ NEVER_AUTO；直连 SSH / `~/.ssh` 围栏；不把 MCP / unsandboxed 当自动通道 |
+| 无人值守静默远程执行 | 写操作 / 变更 / 歧义命令 `ssh_exec` ∈ NEVER_AUTO；仅静态可证明的纯只读命令在所有权限档（含 `manual`）按 §9.1.1 fail-closed 放行；直连 SSH / `~/.ssh` 围栏；不把 MCP / unsandboxed 当自动通道 |
 | 沙箱外任意代码绕过 | 明确残余风险；需要硬边界时另立 per-Bot egress / 沙箱外执行策略 |
 | Host key 中间人 | 设置页显式 pin；未 pin 不认证；不匹配拒绝；无关闭开关 |
 | grant 过宽 | 命令级 hash；root / sudo / 破坏性永不 grant；7 天过期；逐次复检 |

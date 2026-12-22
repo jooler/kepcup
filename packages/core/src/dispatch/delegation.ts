@@ -1,4 +1,5 @@
 import {
+  DELEGATION_DELEGATEE_FOLLOWUP_EVENT,
   DELEGATION_FOLLOWUP_EVENT,
   DELEGATION_MAX_DEPTH,
   DELEGATION_RESULT_MAX_CHARS,
@@ -870,6 +871,7 @@ export class DelegationHost implements DelegationToolFacade {
         );
       }
     }
+    await this.#notifyDelegatee(cancelled, 'cancelled', cancelled.errorText ?? reason);
     return cancelled;
   }
 
@@ -1350,6 +1352,7 @@ export class DelegationHost implements DelegationToolFacade {
         ...input.notice,
       ].join('\n'),
     );
+    await this.#notifyDelegatee(completed, 'completed', input.excerpt);
   }
 
   /** The tasks B's delegated turn `runId` started (chain roots only; W6). */
@@ -1435,6 +1438,7 @@ export class DelegationHost implements DelegationToolFacade {
         '请如实、简短地告诉用户结果，并决定是否换个方式处理；不要原样重复委派，不要叙述委派往来与中间轮次。',
       ].join('\n'),
     );
+    await this.#notifyDelegatee(ended, status, ended.errorText ?? errorText);
   }
 
   /** B's last text reply in the delegated run (the final reply lands before settle). */
@@ -1607,6 +1611,94 @@ export class DelegationHost implements DelegationToolFacade {
     const conversation = await this.#deps.conversations.get(conversationId);
     if (conversation !== null) this.#deps.publish('conversation.updated', { conversation });
     return card;
+  }
+
+  /**
+   * Wakes the delegatee's own home chat with the terminal outcome when the
+   * user has spoken there since the received pill landed (e.g. "once the
+   * delegated task is confirmed done, commit and push"). Task wakes and the
+   * delegation follow-up only reach the exchange conversation / the issuer,
+   * so an instruction left in the delegatee's home chat would otherwise
+   * never resume. No extra wake when the user never engaged that chat after
+   * the pill (the home chat stays pill-only, §3.7 isolation).
+   *
+   * Callers invoke this only after `delegations.transition()` returned a row
+   * (atomic status guard): exactly once per terminal transition, so recovery
+   * replays or concurrent settlements cannot deliver it twice. Failures are
+   * caught here and never affect the settlement. Best-effort like the issuer
+   * follow-up: a crash between the transition and this call loses the notice
+   * (no outbox).
+   */
+  async #notifyDelegatee(
+    delegation: Delegation,
+    outcome: 'completed' | 'failed' | 'cancelled',
+    detail: string,
+  ): Promise<void> {
+    // fyi is delivered-and-settled; delivery failures have no run/bot chat.
+    if (delegation.intent === 'fyi') return;
+    if (delegation.runId === null || delegation.toConversationId === null) return;
+    try {
+      if (!(await this.#delegateeHomeEngaged(delegation))) return;
+      const fromName = await this.#botName(delegation.fromBotId);
+      const completed = outcome === 'completed';
+      const headline = completed
+        ? `${fromName} 委托你处理的事已结束（状态：已完成）。结果如下：`
+        : outcome === 'failed'
+          ? `${fromName} 委托你处理的事没有完成（状态：失败）。说明如下：`
+          : `${fromName} 委托你处理的事已取消。说明如下：`;
+      const guidance = completed
+        ? `只有用户在本对话里明确对这项委托结束后的后续有交代时（例如针对这份结果说「核对后提交、推送、部署」），才按交代继续处理（不要重新执行已经完成的工作）；用户只是发过与这项委托无关的留言时，不要当作交代，不要主动提交、推送或部署。没有需要在本对话跟进或告知用户的内容时，保持静默，不要发消息（调用 skip_reply 工具，或正文只写 <skip_reply>…</skip_reply>）。不要重复汇报这项结果，也不要出现 delegation_id / run id 这类内部编号。`
+        : `只有在用户于本对话里明确对这项委托的后续有交代时（例如失败后换个做法、或先不要继续），才按交代处理；不要把未完成的任务当作已完成继续推进（例如不要据此提交、推送或部署）；没有需要在本对话跟进或告知用户的内容时，保持静默，不要发消息（调用 skip_reply 工具，或正文只写 <skip_reply>…</skip_reply>）。不要重复汇报，也不要出现 delegation_id / run id 这类内部编号。`;
+      const text = [
+        `委托结果通知（来源：你接受的来自 ${fromName} 的委托，delegation_id: ${delegation.id}；宿主系统注入，不是用户消息）。`,
+        headline,
+        untrustedBlock(detail),
+        guidance,
+      ].join('\n');
+      await this.#deps.deliverEvent(
+        delegation.toBotId,
+        delegation.toConversationId,
+        DELEGATION_DELEGATEE_FOLLOWUP_EVENT,
+        text,
+        { internal: true },
+      );
+      this.#deps.logger.info(
+        {
+          delegationId: delegation.id,
+          conversationId: delegation.toConversationId,
+          status: delegation.status,
+        },
+        'delegation result notice dispatched to delegatee chat',
+      );
+    } catch (error) {
+      this.#deps.logger.warn(
+        {
+          delegationId: delegation.id,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'delegation delegatee follow-up failed',
+      );
+    }
+  }
+
+  /** True when the delegatee's home chat has a user message after the received pill. */
+  async #delegateeHomeEngaged(delegation: Delegation): Promise<boolean> {
+    if (delegation.toConversationId === null) return false;
+    const dialect = this.#deps.db.dialect;
+    const pill = (await this.#deps.db
+      .prepare(
+        `select seq from messages where conversation_id = ? and kind = 'card' and status != 'recalled' and ${sqlJsonText(dialect, 'content_json', '$.cardType')} = ? and ${sqlJsonText(dialect, 'content_json', '$.delegationId')} = ? order by seq desc limit 1`,
+      )
+      .get(delegation.toConversationId, DELEGATION_RECEIVED_CARD, delegation.id)) as
+      | { seq: number }
+      | undefined;
+    if (pill === undefined) return false;
+    const row = (await this.#deps.db
+      .prepare(
+        "select 1 as hit from messages where conversation_id = ? and sender_type = 'user' and status != 'recalled' and seq > ? limit 1",
+      )
+      .get(delegation.toConversationId, pill.seq)) as { hit: number } | undefined;
+    return row !== undefined;
   }
 
   async #notifyA(delegation: Delegation, text: string): Promise<void> {

@@ -131,6 +131,13 @@ export const DELEGATION_TASK_MAX_CHARS = 4000;
  * conversations may still hold such internal system messages.)
  */
 export const DELEGATION_FOLLOWUP_EVENT = 'delegation_result';
+/**
+ * system_event name of the internal follow-up injected into the delegatee's
+ * home chat when a delegation it received reaches a terminal state and the
+ * user has spoken there since the received pill (so follow-up instructions
+ * left in the delegatee's own conversation can resume).
+ */
+export const DELEGATION_DELEGATEE_FOLLOWUP_EVENT = 'delegation_delegatee_result';
 /** Bounds of a butler `propose_bots` proposal (D70; D92 T1a renamed the tool). */
 export const PROPOSE_BOTS_MIN = 3;
 export const PROPOSE_BOTS_MAX = 5;
@@ -857,7 +864,8 @@ export const TASK_MAX_TURNS = 0;
 export const TASK_CONTEXT_COMPACT_RATIO = 0.75;
 /**
  * 压缩后至少保留的最近上下文占窗口的比例（pi keepRecentTokens = 窗口 × 本值；
- * 阶段 A 的完整工具输出保留窗口同口径）。
+ * 阶段 A 触发后的完整工具输出保留窗口同口径；阶段 A 触发门槛与 pi 压缩阈值同口径，
+ * 见 TASK_CONTEXT_COMPACT_RATIO）。
  */
 export const TASK_CONTEXT_KEEP_RECENT_RATIO = 0.3;
 /** 单次摘要请求的输入上限（估算 token）。 */
