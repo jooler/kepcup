@@ -636,7 +636,19 @@ describe('<ssh_hosts> section', () => {
     expect(section).toContain('web, prod');
     expect(section).not.toContain('SHA256:');
     expect(section).not.toMatch(/PRIVATE KEY|private_key|password/);
+    expect(section).toContain('可写任务');
+    expect(section).toContain('ssh_sftp_list');
     expect(formatSshHostsSection([])).toBe('');
+  });
+
+  it('ssh_hosts description explains tools are mounted per run type', () => {
+    const tools = buildSshTools({
+      identity: task,
+      ssh: facade().ssh,
+      gateway: OPEN_GATEWAY,
+    });
+    const sshHosts = tools.find((tool) => tool.name === 'ssh_hosts');
+    expect(sshHosts?.description).toContain('只在可写任务中挂载');
   });
 
   it('brackets IPv6 addresses and keeps the shared line shape', () => {

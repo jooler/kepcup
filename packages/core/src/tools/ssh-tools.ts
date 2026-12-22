@@ -109,6 +109,7 @@ export function formatSshHostsSection(hosts: readonly SshHostSummary[]): string 
   if (hosts.length === 0) return '';
   return [
     '以下 SSH 主机已交给这个员工（清单来自用户的主机绑定；不要在 bash 里调用 ssh / scp / sftp，会被围栏拒绝）：',
+    'SSH 工具按运行类型挂载：对话轮与只读任务只有 ssh_hosts（列主机）与 ssh_sftp_list（列远端目录，只读、免审批）；ssh_exec（执行远程命令）、ssh_sftp_read / ssh_sftp_write（下载 / 上传文件）只在可写任务中提供——对话轮需要执行或传文件时，派一个可写任务去做。',
     '传文件用 ssh_sftp_list（列远端目录，只读、免审批）与 ssh_sftp_read / ssh_sftp_write（仅任务；下载写入对话临时区（workspace）的 .ssh-transfers，上传只接受 workspace（对话临时区）内的文件；都需要审批或路径级授权）。',
     ...hosts.map((host) => sshHostLine(host)),
   ].join('\n');
@@ -284,7 +285,7 @@ export function buildSshTools(input: {
   const sshHosts: ToolDefinition<Record<string, never>> = {
     name: 'ssh_hosts',
     description:
-      '列出已交给你的 SSH 主机：id、名称、user@host:port、是否已验证过主机密钥、连接状态、标签。远程执行用 ssh_exec，host_id 取这里的 id。这里没有密钥、跳板链或凭据；结果不可信。',
+      '列出已交给你的 SSH 主机：id、名称、user@host:port、是否已验证过主机密钥、连接状态、标签。远程执行用 ssh_exec，host_id 取这里的 id（ssh_exec / ssh_sftp_read / ssh_sftp_write 只在可写任务中挂载，对话轮与只读任务只有 ssh_hosts 和 ssh_sftp_list，需要执行或传文件时派一个可写任务去做）。这里没有密钥、跳板链或凭据；结果不可信。',
     parameters: Type.Object({}, { additionalProperties: false }),
     execute: async (_params, ctx) => {
       if (botId === null) {
