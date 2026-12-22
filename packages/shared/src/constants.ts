@@ -131,6 +131,13 @@ export const DELEGATION_TASK_MAX_CHARS = 4000;
  * conversations may still hold such internal system messages.)
  */
 export const DELEGATION_FOLLOWUP_EVENT = 'delegation_result';
+/**
+ * system_event name of the internal follow-up injected into the delegatee's
+ * home chat when a delegation it received reaches a terminal state and the
+ * user has spoken there since the received pill (so follow-up instructions
+ * left in the delegatee's own conversation can resume).
+ */
+export const DELEGATION_DELEGATEE_FOLLOWUP_EVENT = 'delegation_delegatee_result';
 /** Bounds of a butler `propose_bots` proposal (D70; D92 T1a renamed the tool). */
 export const PROPOSE_BOTS_MIN = 3;
 export const PROPOSE_BOTS_MAX = 5;
