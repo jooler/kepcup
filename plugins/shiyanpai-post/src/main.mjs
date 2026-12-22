@@ -33,7 +33,7 @@ import {
 import { defaultStateDir, SessionStore } from './session.mjs';
 
 const SERVER_NAME = 'shiyanpai-post';
-const SERVER_VERSION = '0.2.2';
+const SERVER_VERSION = '0.2.3';
 const PROTOCOL_FALLBACK = '2025-06-18';
 const SUPPORTED_PROTOCOL_VERSIONS = new Set([
   '2025-11-25',
@@ -105,15 +105,40 @@ function requireMobile() {
   return mobile;
 }
 
-/** 启动时把该手机号已保存的登录凭据读进内存；之后的登录会覆盖它。 */
-async function bootstrap() {
+/**
+ * 已读入内存的凭据来源（手机号 + 文件指纹 + token）。
+ * 凭据由**管理界面的登录临时进程**写盘，长驻的实例进程启动后不会自动知道它变了：
+ * 每次工具调用前按文件指纹重读，登录 / 重新登录无需依赖宿主重启进程就能生效。
+ * @type {{ mobile: string, stamp: string | null, token: string }}
+ */
+let loadedSession = { mobile: '', stamp: null, token: '' };
+
+/** 把磁盘上的凭据同步到内存（文件变化或删除都会反映出来；不变时不解析文件）。 */
+async function refreshSession() {
   const mobile = configuredMobile();
   if (mobile === '') return;
+  const stamp = await session.stamp(mobile).catch(() => null);
+  if (stamp === null) {
+    if (loadedSession.mobile === mobile && loadedSession.stamp !== null) {
+      loadedSession = { mobile, stamp: null, token: '' };
+      api.setToken('');
+    }
+    return;
+  }
+  if (loadedSession.mobile === mobile && loadedSession.stamp === stamp) return;
   const saved = await session.load(mobile).catch(() => null);
-  if (saved !== null) api.setToken(saved.token);
+  const token = saved?.token ?? '';
+  loadedSession = { mobile, stamp, token };
+  api.setToken(token);
 }
 
-await bootstrap();
+/** 登录进程刚写完盘：同步记录新指纹与 token，避免下一次刷新误判成「被别的进程改了」。 */
+async function rememberSavedSession(mobile, token) {
+  const stamp = await session.stamp(mobile).catch(() => null);
+  loadedSession = { mobile, stamp, token };
+}
+
+await refreshSession();
 
 const FIELD_GUIDE = [
   {
@@ -266,6 +291,7 @@ async function loginStatus(signal) {
     if (error instanceof ToolError && error.code === 'AUTH') {
       // 服务端已经不认这张凭证：清掉内存与磁盘上的旧 token，避免后续每次调用都失败。
       api.setToken('');
+      loadedSession = { mobile, stamp: null, token: '' };
       await session.clear(mobile).catch(() => {});
       return { status: 'logged_out', loggedIn: false, message: errorText(error) };
     }
@@ -344,6 +370,7 @@ async function sendLoginCode(signal) {
 async function loginWithCode(args, signal) {
   const mobile = requireMobile();
   const verificationCode = normalizeVerificationCode(args.verification_code ?? args.code);
+  await refreshSession();
   await api.loginWithCode(mobile, verificationCode, signal);
   /** @type {{ userId: number | null, nickName: string } | null} */
   let account = null;
@@ -357,6 +384,7 @@ async function loginWithCode(args, signal) {
   }
   try {
     await session.save(mobile, { token: api.token, account });
+    await rememberSavedSession(mobile, api.token);
   } catch (error) {
     // 凭据没落到本机 = 这次登录不算完成（宿主表单只在成功时显示绿色提示）。
     throw new ToolError(
@@ -582,6 +610,8 @@ const inFlight = new Map();
 
 /** @param {string} name @param {Record<string, unknown>} args @param {AbortSignal} signal */
 async function dispatch(name, args, signal) {
+  // 凭据可能已被管理界面的登录临时进程换新（新进程写盘）：先按文件指纹同步到内存。
+  await refreshSession();
   switch (name) {
     case 'get_submission_context':
       return getSubmissionContext(signal);

@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { PluginInstanceSummary } from '@kepcup/shared';
 import { buildPluginFixture, createTestStack, makeBot, type TestStack } from '@kepcup/testkit';
 
@@ -512,6 +512,64 @@ describe('plugin config & instances (D105 P1)', () => {
     await core.rpc.call('plugins.uninstall', { id: PLUGIN_ID });
     expect(await servers()).toHaveLength(0);
     expect(existsSync(bundleDir)).toBe(false);
+  });
+
+  it('MCPB 实例编辑（备注 / 凭据）保留 autoApprove 与 toolPolicies，不把免审批重置为关', async () => {
+    const { core } = await setup();
+    const fixture = await mcpbTemplateFixture();
+    await install(core, fixture);
+    const created = (await core.rpc.call('plugins.instances.create', {
+      pluginId: PLUGIN_ID,
+      values: { token: 'token-a', note: '改名前' },
+    })) as { instance: { id: string } };
+    const settings = core.services.domain!.settings;
+    const before = (await settings.get()).mcpServers[0]!;
+    // 用户在该 server 上打开了免审批（settings.update，插件守卫放行 autoApprove）。
+    await settings.update({
+      mcpServers: [{ ...before, autoApprove: true, toolPolicies: { echo: { approval: 'auto' } } }],
+    });
+
+    // 编辑条目（换凭据 / 改备注）不是权限收紧：autoApprove、toolPolicies 沿用。
+    await core.rpc.call('plugins.instances.update', {
+      id: created.instance.id,
+      values: { token: 'token-b', note: '改名后' },
+    });
+    const after = (await settings.get()).mcpServers.find((server) => server.id === before.id)!;
+    expect(after.autoApprove).toBe(true);
+    expect(after.toolPolicies).toEqual({ echo: { approval: 'auto' } });
+    expect(after.enabled).toBe(true);
+    // 新凭据照常落地（编辑没有丢掉本次提交的敏感值）。
+    expect(await core.services.domain!.secrets.getValue(`mcp:${after.id}:env:token`)).toBe(
+      'token-b',
+    );
+  });
+
+  it('编辑已有实例的登录动作成功后关闭缓存的 MCP 连接（下一次调用按新凭据重连）', async () => {
+    const { core } = await setup();
+    const fixture = await loginTemplateFixture();
+    await install(core, fixture);
+    const created = (await core.rpc.call('plugins.instances.create', {
+      pluginId: 'io.github.tester/login-x',
+      values: { mobile: '13800000000' },
+    })) as { instance: { id: string } };
+    const closeServer = vi.spyOn(core.services.mcp!, 'closeServer');
+    const call = (input: Record<string, unknown>) =>
+      core.rpc.call('plugins.instances.login', {
+        pluginId: 'io.github.tester/login-x',
+        instanceId: created.instance.id,
+        ...input,
+      });
+
+    await expect(call({ values: { mobile: '13800000000' }, action: 'send-code' })).resolves.toEqual(
+      { ok: true },
+    );
+    expect(closeServer).not.toHaveBeenCalled();
+
+    await expect(
+      call({ values: { mobile: '13800000000' }, action: 'submit', code: '246810' }),
+    ).resolves.toEqual({ ok: true });
+    expect(closeServer).toHaveBeenCalledTimes(1);
+    expect(String(closeServer.mock.calls[0]![0])).toMatch(/^plg_[0-9a-f]{12}$/);
   });
 
   it('mcp 厂商模版：锁定端点 + headers 走 secrets 占位，更新轮换凭据', async () => {
