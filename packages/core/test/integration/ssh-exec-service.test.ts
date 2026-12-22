@@ -222,6 +222,7 @@ async function setup(): Promise<Harness> {
     sshPluginActive: async () => pluginEnabled,
     networkPolicyOf: async () => networkPolicy,
     taint: services.taint ?? undefined,
+    permissionMode: domain.permissionMode,
   };
   const makeService = (overrides: Partial<SshExecServiceDeps> = {}): SshExecService =>
     new SshExecService({ ...baseDeps, ...overrides });
@@ -1075,5 +1076,171 @@ describe('SshExecService: jump chains (D152 Phase 5A)', () => {
       code: 'SSH_JUMP_INVALID',
     });
     expect(await harness.approvalsOfKind()).toEqual([]);
+  });
+});
+
+async function setPermissionMode(
+  harness: Harness,
+  mode: 'manual' | 'auto' | 'bypass',
+): Promise<void> {
+  await harness.core.services.domain!.permissionMode.set({
+    conversationId: harness.conversationId,
+    mode,
+    ...(mode === 'manual' ? {} : { acknowledgeRisk: true as const }),
+  });
+}
+
+const SCREENSHOT_READ_ONLY_COMMAND =
+  `echo "=== share-page ==="; ls -la /www/wwwroot/shiyanpai/share-page; ` +
+  `md5sum /www/wwwroot/shiyanpai/share-page/* 2>/dev/null; ` +
+  `stat -c '%y %s %n' /www/wwwroot/shiyanpai/share-page/* 2>/dev/null; ` +
+  `echo "=== admin-web ==="; ls -la /www/wwwroot/shiyanpai/admin-web | head -20; ` +
+  `echo "count: $(find /www/wwwroot/shiyanpai/admin-web -type f | wc -l), size: $(du -sh /www/wwwroot/shiyanpai/admin-web | cut -f 1)"; ` +
+  `md5sum /www/wwwroot/shiyanpai/admin-web/index.html 2>/dev/null; ` +
+  `echo "=== api dir ==="; ls -la /www/wwwroot/shiyanpai/api; ls -la /www/wwwroot/shiyanpai/api/.well-known 2>/dev/null; ` +
+  `echo "=== db dir ==="; ls -la /www/wwwroot/shiyanpai/db; ` +
+  `echo "=== share-page zip ==="; stat -c '%y %s %n' /www/wwwroot/shiyanpai/share-page-deploy.zip; ` +
+  `unzip -l /www/wwwroot/shiyanpai/share-page-deploy.zip 2>/dev/null | head -10; ` +
+  `echo "=== which java & process check ==="; which java; java -version 2>&1 | head -2; ` +
+  `ps -ef | grep -E 'wmshop|framework-' | grep -v grep | awk '{print $1, $2, $3, $8, $9, $10, $11}'`;
+
+function withoutCard<T>(promise: Promise<T>, label: string): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error(`a card appeared: ${label}`)), 2_000),
+    ),
+  ]);
+}
+
+describe('SshExecService: read-only command grading', () => {
+  it('manual mode still cards even for a pure read-only command', async () => {
+    const harness = await setup();
+    const running = execSsh(harness, { command: 'ls -la /tmp' });
+    const approval = await harness.pendingApproval();
+    expect(approval.payload['command']).toBe('ls -la /tmp');
+    await harness.decide(approval, true, 'once');
+    const result = await running;
+    expect(result.approvedBy).toBe('user');
+  });
+
+  it('auto mode: a static read-only command runs without a card, no approval row and no grant', async () => {
+    const harness = await setup();
+    await setPermissionMode(harness, 'auto');
+    const command =
+      'ls -la /var/log; echo "count: $(find /var/log -type f | wc -l)" 2>/dev/null; java -version 2>&1 | head -2';
+    const result = await withoutCard(execSsh(harness, { command }), 'read-only auto');
+    expect(result.approvedBy).toBe('auto');
+    expect(result.approvalId).toBeUndefined();
+    expect(result.grantId).toBeUndefined();
+    expect(result.tainted).toBe(false);
+    expect(await harness.approvalsOfKind()).toEqual([]);
+    expect(await harness.grants()).toEqual([]);
+    expect(harness.servers.flatMap((server) => server.execLog.map((e) => e.command))).toContain(
+      command,
+    );
+    const audit = harness.audits.filter((entry) => entry.action === 'ssh_exec').at(-1)!;
+    expect(audit.detail).toMatchObject({
+      approvedBy: 'auto',
+      autoReadOnly: true,
+      permissionMode: 'auto',
+      tainted: false,
+      commandSha256: sha256Hex(command),
+    });
+    expect(audit.detail).not.toHaveProperty('approvalId');
+  });
+
+  it('bypass mode: the screenshot-shaped read-only audit on a root host auto-runs', async () => {
+    const harness = await setup();
+    await setPermissionMode(harness, 'bypass');
+    const rootHostId = await harness.addHost({ username: 'root' });
+    const result = await withoutCard(
+      execSsh(harness, { command: SCREENSHOT_READ_ONLY_COMMAND, hostId: rootHostId }),
+      'screenshot read-only command',
+    );
+    expect(result.approvedBy).toBe('auto');
+    expect(result.approvalId).toBeUndefined();
+    expect(await harness.approvalsOfKind()).toEqual([]);
+    expect(await harness.grants()).toEqual([]);
+    const audit = harness.audits.filter((entry) => entry.action === 'ssh_exec').at(-1)!;
+    expect(audit.detail).toMatchObject({
+      approvedBy: 'auto',
+      autoReadOnly: true,
+      permissionMode: 'bypass',
+    });
+  });
+
+  it('bypass / auto modes: write, destructive and ambiguous commands still require approval', async () => {
+    const harness = await setup();
+    for (const mode of ['auto', 'bypass'] as const) {
+      await setPermissionMode(harness, mode);
+      for (const command of [
+        'rm -rf /tmp/deploy',
+        'touch /tmp/deploy-marker',
+        'echo hi > /tmp/out.txt',
+        'systemctl restart nginx',
+        'sh -c "ls"',
+        'ls $DIR',
+        'sort --o /tmp/out /tmp/a',
+        'tail --f /tmp/log',
+        'sort {-o/tmp/x,/tmp/a}',
+      ]) {
+        const running = execSsh(harness, { command });
+        const approval = await harness.pendingApproval();
+        expect(approval.autoApproved, `${mode}: ${command}`).toBe(false);
+        expect(approval.payload['command']).toBe(command);
+        await harness.decide(approval, true, 'once');
+        const result = await running;
+        expect(result.approvedBy, `${mode}: ${command}`).toBe('user');
+      }
+    }
+    expect(await harness.grants()).toEqual([]);
+  });
+
+  it('tainted conversation: read-only commands still card even in bypass mode', async () => {
+    const harness = await setup();
+    await setPermissionMode(harness, 'bypass');
+    await harness.core.services.taint!.mark(harness.botId, harness.conversationId);
+    const running = execSsh(harness, { command: 'ls -la /tmp' });
+    const approval = await harness.pendingApproval();
+    expect(approval.payload['tainted']).toBe(true);
+    expect(approval.autoApproved).toBe(false);
+    await harness.decide(approval, true, 'once');
+    const result = await running;
+    expect(result.approvedBy).toBe('user');
+    expect(result.tainted).toBe(true);
+  });
+
+  it('permissionMode lookup failure fails closed to manual (cards a read-only command)', async () => {
+    const harness = await setup();
+    const service = harness.makeService({
+      permissionMode: {
+        effective: async () => {
+          throw new Error('mode store unavailable');
+        },
+      },
+    });
+    const running = service.exec(harness.identity, {
+      hostId: harness.hostId,
+      command: 'ls -la /tmp',
+      reason: '权限档读取失败',
+    });
+    const approval = await harness.pendingApproval();
+    await harness.decide(approval, true, 'once');
+    expect((await running).approvedBy).toBe('user');
+  });
+
+  it('missing permissionMode dependency fails closed (cards a read-only command)', async () => {
+    const harness = await setup();
+    await setPermissionMode(harness, 'bypass');
+    const service = harness.makeService({ permissionMode: undefined });
+    const running = service.exec(harness.identity, {
+      hostId: harness.hostId,
+      command: 'ls -la /tmp',
+      reason: '缺省权限级别',
+    });
+    const approval = await harness.pendingApproval();
+    await harness.decide(approval, true, 'once');
+    expect((await running).approvedBy).toBe('user');
   });
 });

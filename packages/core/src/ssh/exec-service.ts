@@ -22,12 +22,15 @@
  *    `verified_at` 仍非空、网络策略仍不是 `none`、未新增污点、命令 / cwd 未变；任一
  *    变化 `SSH_GRANT_INVALID`，不执行。复检通过后才写 grant 使用记录（`noteUsed`
  *    返回 false = 撤销 / 过期竞态 → 不执行）。
- * 7. **approvals 自动批准恒为否**：`ssh_exec` ∈ `NEVER_AUTO_DECIDED`；万一返回
- *    `autoApproved === true` 也按失败处理，绝不当成用户批准。
- * 8. **grant 只由用户亲手决定创建**：`autoApproved !== true`、duration ∈ payload 的
- *    durations、未污点、例行门通过；`conversation` 需要非空 conversationId（否则
- *    降级为 `once`，不落库）；`bot` 写 `conversation_id = NULL`。`action_hash`
- *    绑定**精确命令 + cwd**（同命令不同目录是不同授权；timeout 不绑定）。
+ * 7. **审批卡只由用户 / 只读分级决定**：`ssh_exec` ∈ `NEVER_AUTO_DECIDED`，审批
+ *    服务永远不会自动批准（万一返回 `autoApproved === true` 也按失败处理）。
+ *    唯一的自动放行是**静态可证明的纯只读命令**：非 manual 权限档（auto /
+ *    bypass / 无人值守）且未污点时免卡执行（`approvedBy: 'auto'`），不创建
+ *    grant；写操作、变更 / 未知 / 歧义命令与污点期仍走审批卡。
+ * 8. **grant 只由用户亲手决定创建**：duration ∈ payload 的 durations、未污点、
+ *    例行门通过；`conversation` 需要非空 conversationId（否则降级为 `once`，
+ *    不落库）；`bot` 写 `conversation_id = NULL`。`action_hash` 绑定**精确命令 +
+ *    cwd**（同命令不同目录是不同授权；timeout 不绑定）。
  * 9. **输出顺序固定**：先 `secrets.redact`，再 `truncateToBudget`（§8.5，顺序不能反）；
  *    stdout + stderr 共享一个回模型预算。
  * 10. **失败也审计**：broker 抛错时写 `ssh_exec`（稳定码 / 授权来源 / 耗时），不含
@@ -57,9 +60,11 @@ import type { SecretsService } from '../domain/secrets.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { ApprovalOutcome, ApprovalsService } from '../permissions/approvals.js';
+import type { PermissionModeService } from '../permissions/mode.js';
 import type { SshBroker } from './broker.js';
 import { assertSshExecCwd } from './command.js';
 import type { SshGrantRow, SshHostGrants } from './grants.js';
+import { sshReadOnlyCommandVerdict } from './read-only-command.js';
 import type { SshRoutineGateVerdict, sshRoutineGate } from './routine-gate.js';
 import type { SshExecResult } from './types.js';
 
@@ -95,8 +100,12 @@ function normalizeGrantCwd(cwd: string | undefined): string {
   return collapsed;
 }
 
-/** Who produced the approval that let this execution through. */
-export type SshExecApprovedBy = 'user' | 'grant';
+/**
+ * Who produced the approval that let this execution through: a human decision
+ * on a card, a command-scoped grant, or the read-only auto pathway (only in
+ * non-manual permission levels, never tainted).
+ */
+export type SshExecApprovedBy = 'user' | 'grant' | 'auto';
 
 /**
  * Did the jump chain stay exactly the one the card showed? Ids and connection
@@ -169,6 +178,11 @@ export interface SshExecServiceDeps {
   networkPolicyOf(botId: string): Promise<NetworkPolicyMode>;
   /** D140-3 污点判定；缺省 = 不判污点（精简装配）。 */
   taint?: Pick<TaintService, 'guard'> | undefined;
+  /**
+   * 权限级别（auto / bypass / manual）：只有非 manual 档才对静态可证明的纯
+   * 只读命令自动放行。缺省按 manual 处理（fail closed，一律出审批卡）。
+   */
+  permissionMode?: Pick<PermissionModeService, 'effective'> | undefined;
 }
 
 function safeMessageOf(code: string): string {
@@ -327,41 +341,67 @@ export class SshExecService {
     let approvalId: string | undefined;
     let grantId: string | undefined;
     let decided: ApprovalOutcome | null = null;
+    let autoReadOnly = false;
+    let autoPermissionMode: string | undefined;
 
     if (grant !== null) {
       approvedBy = 'grant';
       grantId = grant.id;
     } else {
-      // 8. 审批卡（阻塞；30 分钟 TTL；`ssh_exec` ∈ NEVER_AUTO_DECIDED）。
-      const payload = this.#approvalPayload({
-        host,
-        chain,
-        input,
-        reason,
-        commandSha256,
-        durations,
-        taint,
-      });
-      decided = await this.#deps.approvals.request(
-        identity,
-        'ssh_exec',
-        payload,
-        options.signal !== undefined ? { signal: options.signal } : {},
-      );
-      if (decided.expired === true) throw sshError('SSH_APPROVAL_TIMEOUT');
-      if (decided.decision !== 'approved') {
-        throw new AppError('APPROVAL_DENIED', '用户拒绝或取消了该远程命令');
-      }
-      // 自动批准恒为否：万一出现也绝不当成批准（fail closed）。
-      if (decided.approval.autoApproved === true) {
+      // 7b. 只读分级：与本地只读白名单同口径（fail closed）。只在非 manual 档、
+      //     未污点时自动放行静态可证明的纯只读命令；不建审批行、不创建 grant。
+      let mode: 'manual' | 'auto' | 'bypass' = 'manual';
+      try {
+        mode =
+          (await this.#deps.permissionMode?.effective(identity.conversationId))?.mode ?? 'manual';
+      } catch (error) {
+        // 读权限档失败按 manual 处理（fail closed）：继续走审批卡而非报错。
         this.#deps.logger.warn(
-          { botId, hostId: host.id, approvalId: decided.approval.id },
-          'ssh_exec was auto-approved; refusing to execute',
+          { err: error instanceof Error ? error.message : String(error) },
+          'failed to resolve permission mode for ssh read-only grading; falling back to manual',
         );
-        throw sshError('SSH_GRANT_INVALID');
       }
-      approvedBy = 'user';
-      approvalId = decided.approval.id;
+      const readOnlyVerdict = sshReadOnlyCommandVerdict(input.command);
+      if (!tainted && mode !== 'manual' && readOnlyVerdict.readOnly) {
+        approvedBy = 'auto';
+        autoReadOnly = true;
+        autoPermissionMode = mode;
+        this.#deps.logger.info(
+          { botId, hostId: host.id, mode },
+          'ssh read-only command auto-approved',
+        );
+      } else {
+        // 8. 审批卡（阻塞；30 分钟 TTL；`ssh_exec` ∈ NEVER_AUTO_DECIDED）。
+        const payload = this.#approvalPayload({
+          host,
+          chain,
+          input,
+          reason,
+          commandSha256,
+          durations,
+          taint,
+        });
+        decided = await this.#deps.approvals.request(
+          identity,
+          'ssh_exec',
+          payload,
+          options.signal !== undefined ? { signal: options.signal } : {},
+        );
+        if (decided.expired === true) throw sshError('SSH_APPROVAL_TIMEOUT');
+        if (decided.decision !== 'approved') {
+          throw new AppError('APPROVAL_DENIED', '用户拒绝或取消了该远程命令');
+        }
+        // 自动批准恒为否：万一出现也绝不当成批准（fail closed）。
+        if (decided.approval.autoApproved === true) {
+          this.#deps.logger.warn(
+            { botId, hostId: host.id, approvalId: decided.approval.id },
+            'ssh_exec was auto-approved; refusing to execute',
+          );
+          throw sshError('SSH_GRANT_INVALID');
+        }
+        approvedBy = 'user';
+        approvalId = decided.approval.id;
+      }
     }
 
     // 9. 决策后复检：主机 / 绑定 / 插件 / 网络策略 / 污点 / 命令与 cwd 任一变化 →
@@ -449,6 +489,7 @@ export class SshExecService {
         approvedBy,
         ...(approvalId !== undefined ? { approvalId } : {}),
         ...(grantId !== undefined ? { grantId } : {}),
+        ...(autoReadOnly ? { autoReadOnly, permissionMode: autoPermissionMode } : {}),
         tainted,
         errorCode: stable.code,
       });
@@ -490,6 +531,7 @@ export class SshExecService {
       approvedBy,
       ...(approvalId !== undefined ? { approvalId } : {}),
       ...(grantId !== undefined ? { grantId } : {}),
+      ...(autoReadOnly ? { autoReadOnly, permissionMode: autoPermissionMode } : {}),
       tainted,
     });
 
