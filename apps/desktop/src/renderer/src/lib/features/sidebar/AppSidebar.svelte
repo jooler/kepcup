@@ -73,6 +73,7 @@
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import ProjectAvatarStack from '$lib/avatars/ProjectAvatarStack.svelte';
   import UserAvatar from '$lib/avatars/UserAvatar.svelte';
+  import { activeTaskBadgePaint } from './active-task-badge';
   import SidebarUpdateButton from './SidebarUpdateButton.svelte';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import * as Sidebar from '$lib/components/ui/sidebar';
@@ -1262,8 +1263,8 @@
                 {nameOf(conversation)}
               {/if}
             </span>
-            <!-- mr-6：把右侧图标簇让开右上角的任务徽标（徽标绝对定位，宽度向左展开）。 -->
-            <span class="flex shrink-0 items-center gap-1 pr-2 {activeTaskCount > 0 ? 'mr-6' : ''}">
+            <!-- mr-8：把右侧图标簇让开右上角的任务徽标 chip（绝对定位，宽度向左展开）。 -->
+            <span class="flex shrink-0 items-center gap-1 pr-2 {activeTaskCount > 0 ? 'mr-8' : ''}">
               {#if isConversationPinned(sidebarSections.state, conversation.id)}
                 <Pin
                   size={12}
@@ -1332,12 +1333,17 @@
       {#if activeTaskCount > 0}
         <!-- 进行中任务数（与 RightPanel「任务」tab 同口径）：只在 >0 时出现，0 不占位。
              hover 提示「有 X 个任务正在执行」；点击 = 打开该 Bot 对话 + 展开右栏
-             「任务」tab。 -->
+             「任务」tab。chip 底色取该 Bot 强调色；前景按 avatarOnFillForeground：
+             非 auto 色一律白，auto（mono）随主题取反。 -->
+        {@const badgePaint = activeTaskBadgePaint(
+          conversation.bot?.accentColor ?? null,
+          conversation.bot?.avatar ?? null,
+        )}
         <Tooltip.Root>
           <Tooltip.Trigger
-            class="absolute top-1 right-2 flex cursor-pointer items-center gap-0.5 rounded px-0.5
-              text-[10px] text-muted-foreground transition-colors hover:text-foreground
-              focus-visible:ring-2 focus-visible:outline-none"
+            class="absolute top-1 right-2 flex h-4 cursor-pointer items-center gap-0.5 rounded-full px-1.5
+              text-[10px] leading-none font-medium focus-visible:ring-2 focus-visible:outline-none"
+            style="background: {badgePaint.background}; color: {badgePaint.foreground};"
             aria-label={t('sidebar.activeTaskBadge', { count: activeTaskCount })}
             onclick={() => void openTasksTab(conversation.id)}
             data-testid="bot-task-badge"
