@@ -4,6 +4,10 @@
  * per-IP 会话上限与伪造头防护、转发 / 生命周期、空会话与定时器清理、优雅退出。
  */
 
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type { RawData } from 'ws';
 import WebSocket from 'ws';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -25,6 +29,7 @@ function frame(sid: string, type: string, n: number, extra: Record<string, unkno
 }
 
 const servers: RelayServer[] = [];
+const tempDirs: string[] = [];
 
 async function startServer(options: RelayServerOptions = {}) {
   const relay = createRelayServer({ host: '127.0.0.1', port: 0, ...options });
@@ -40,7 +45,42 @@ async function startServer(options: RelayServerOptions = {}) {
 
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((relay) => relay.close(500)));
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
+
+async function createStaticFixture(): Promise<string> {
+  const parent = await mkdtemp(path.join(tmpdir(), 'relay-node-static-'));
+  tempDirs.push(parent);
+  const root = path.join(parent, 'public');
+  await mkdir(path.join(root, 'assets'), { recursive: true });
+  await writeFile(path.join(root, 'index.html'), '<!doctype html><title>pwa</title>');
+  await writeFile(path.join(root, 'sw.js'), 'self.addEventListener("fetch", () => {});');
+  await writeFile(path.join(root, 'assets', 'app-abc123.js'), 'console.log("app");');
+  await writeFile(path.join(root, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  await writeFile(path.join(root, '.env'), 'SECRET=1');
+  await writeFile(path.join(parent, 'secret.txt'), 'outside-root');
+  await symlink(path.join(parent, 'secret.txt'), path.join(root, 'link.txt')).catch(() => {});
+  return root;
+}
+
+/** 发送原始路径（避免 fetch 自动归一化 `..` / 编码段），用于路径穿越测试。 */
+function rawGet(port: number, rawPath: string): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: '127.0.0.1', port, path: rawPath, method: 'GET', headers: { accept: '*/*' } },
+      (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => {
+          body += chunk;
+        });
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+      },
+    );
+    req.on('error', reject);
+    req.end();
+  });
+}
 
 function connect(url: string, options?: WebSocket.ClientOptions): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
@@ -186,6 +226,121 @@ describe('relay-node 入口：HTTP 路由与校验', () => {
     const anchor = await connect(`${wsBase}/ws/${SID}?role=anchor`);
     await closeWs(viewer);
     await closeWs(anchor);
+  });
+
+  it('反代 Host 带端口（宝塔外网映射 $host:$server_port）时按默认端口归一后校验同源', async () => {
+    const { wsBase } = await startServer();
+
+    const httpsDefault = await connect(`${wsBase}/ws/${SID}?role=viewer`, {
+      headers: { host: 'remote.yihu.team:443', origin: 'https://remote.yihu.team' },
+    });
+    await closeWs(httpsDefault);
+
+    const httpDefault = await connect(`${wsBase}/ws/${SID}?role=viewer`, {
+      headers: { host: 'remote.yihu.team:80', origin: 'http://remote.yihu.team' },
+    });
+    await closeWs(httpDefault);
+
+    // 非默认端口不匹配仍拒绝；协议不一致也拒绝。
+    expect(
+      await connectRejected(`${wsBase}/ws/${SID}?role=viewer`, {
+        headers: { host: 'remote.yihu.team:8443', origin: 'https://remote.yihu.team' },
+      }),
+    ).toBe(403);
+    expect(
+      await connectRejected(`${wsBase}/ws/${SID}?role=viewer`, {
+        headers: { host: 'remote.yihu.team:443', origin: 'http://remote.yihu.team' },
+      }),
+    ).toBe(403);
+    // Origin: null 与畸形 Host（userinfo / 多冒号）一律拒绝。
+    expect(
+      await connectRejected(`${wsBase}/ws/${SID}?role=viewer`, {
+        headers: { host: 'remote.yihu.team', origin: 'null' },
+      }),
+    ).toBe(403);
+    expect(
+      await connectRejected(`${wsBase}/ws/${SID}?role=viewer`, {
+        headers: { host: 'evil.example@remote.yihu.team', origin: 'https://remote.yihu.team' },
+      }),
+    ).toBe(403);
+    expect(
+      await connectRejected(`${wsBase}/ws/${SID}?role=viewer`, {
+        headers: { host: 'remote.yihu.team:443:443', origin: 'https://remote.yihu.team' },
+      }),
+    ).toBe(403);
+  });
+});
+
+describe('relay-node 入口：内置静态 PWA 托管', () => {
+  it('根路径与 SPA 未知路径回退 index.html；静态资源按类型返回并带缓存头；HEAD 无 body', async () => {
+    const staticDir = await createStaticFixture();
+    const { base } = await startServer({ staticDir });
+
+    const root = await fetch(`${base}/`);
+    expect(root.status).toBe(200);
+    expect(root.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(root.headers.get('cache-control')).toBe('no-cache');
+    expect(await root.text()).toContain('<title>pwa</title>');
+
+    const spa = await fetch(`${base}/chat/room/123`, { headers: { accept: 'text/html' } });
+    expect(spa.status).toBe(200);
+    expect(await spa.text()).toContain('<title>pwa</title>');
+
+    const asset = await fetch(`${base}/assets/app-abc123.js`);
+    expect(asset.status).toBe(200);
+    expect(asset.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
+    expect(asset.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect(await asset.text()).toContain('console.log');
+
+    const svg = await fetch(`${base}/icon.svg`);
+    expect(svg.headers.get('content-type')).toBe('image/svg+xml');
+
+    const sw = await fetch(`${base}/sw.js`);
+    expect(sw.headers.get('cache-control')).toBe('no-cache');
+
+    const head = await fetch(`${base}/index.html`, { method: 'HEAD' });
+    expect(head.status).toBe(200);
+    expect(head.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(await head.text()).toBe('');
+
+    const missingAsset = await fetch(`${base}/assets/missing.js`);
+    expect(missingAsset.status).toBe(404);
+  });
+
+  it('不拦截 /healthz 与 /ws/；拒绝点文件、路径穿越与非 GET/HEAD', async () => {
+    const staticDir = await createStaticFixture();
+    const { base, address } = await startServer({ staticDir });
+
+    const health = await fetch(`${base}/healthz`);
+    expect(health.status).toBe(200);
+    expect(await health.text()).toBe('ok');
+
+    const wsWithoutUpgrade = await fetch(`${base}/ws/${SID}?role=viewer`);
+    expect(wsWithoutUpgrade.status).toBe(426);
+
+    const dotfile = await fetch(`${base}/.env`);
+    expect(dotfile.status).toBe(404);
+
+    for (const rawPath of [
+      '/..%2fsecret.txt',
+      '/%2e%2e/secret.txt',
+      '/assets/..%2f..%2fsecret.txt',
+    ]) {
+      const res = await rawGet(address.port, rawPath);
+      expect(res.status, rawPath).toBe(404);
+      expect(res.body).not.toContain('outside-root');
+    }
+
+    const post = await fetch(`${base}/`, { method: 'POST' });
+    expect(post.status).toBe(405);
+    expect(post.headers.get('allow')).toBe('GET, HEAD');
+  });
+
+  it('未配置 staticDir 时保持旧行为：非 /healthz、/ws 路径 404', async () => {
+    const { base } = await startServer();
+    const res = await fetch(`${base}/index.html`);
+    expect(res.status).toBe(404);
+    expect(await res.text()).toBe('not found');
   });
 });
 

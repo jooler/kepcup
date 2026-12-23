@@ -1,5 +1,13 @@
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_HOST, DEFAULT_PORT, loadConfig, parsePort, parseTrustProxy } from '../src/config';
+import {
+  DEFAULT_HOST,
+  DEFAULT_PORT,
+  loadConfig,
+  parsePort,
+  parseStaticDir,
+  parseTrustProxy,
+} from '../src/config';
 
 describe('relay-node 配置解析', () => {
   it('空环境使用安全默认值：127.0.0.1:8787，不信任代理', () => {
@@ -7,11 +15,13 @@ describe('relay-node 配置解析', () => {
       host: DEFAULT_HOST,
       port: DEFAULT_PORT,
       trustProxy: false,
+      staticDir: path.resolve(process.cwd(), 'public'),
     });
     expect(loadConfig({ HOST: '   ', PORT: '  ', TRUST_PROXY: ' ' })).toEqual({
       host: '127.0.0.1',
       port: 8787,
       trustProxy: false,
+      staticDir: path.resolve(process.cwd(), 'public'),
     });
   });
 
@@ -20,6 +30,7 @@ describe('relay-node 配置解析', () => {
       host: '0.0.0.0',
       port: 9000,
       trustProxy: true,
+      staticDir: path.resolve(process.cwd(), 'public'),
     });
   });
 
@@ -29,6 +40,14 @@ describe('relay-node 配置解析', () => {
       expect(parseTrustProxy(raw)).toBe(false);
     }
     expect(() => parseTrustProxy('maybe')).toThrow(/TRUST_PROXY/);
+  });
+
+  it('STATIC_DIR 为空时默认运行目录下的 public/，相对路径按 cwd 解析', () => {
+    expect(parseStaticDir(undefined, '/srv/relay')).toBe('/srv/relay/public');
+    expect(parseStaticDir('  ', '/srv/relay')).toBe('/srv/relay/public');
+    expect(parseStaticDir('static', '/srv/relay')).toBe('/srv/relay/static');
+    expect(parseStaticDir('/var/www/pwa', '/srv/relay')).toBe('/var/www/pwa');
+    expect(loadConfig({ STATIC_DIR: '/srv/public' }).staticDir).toBe('/srv/public');
   });
 
   it('PORT 必须为 1–65535 的整数', () => {

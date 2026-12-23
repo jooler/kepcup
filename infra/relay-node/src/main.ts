@@ -25,6 +25,7 @@ async function main(): Promise<void> {
     host: config.host,
     port: config.port,
     trustProxy: config.trustProxy,
+    staticDir: config.staticDir,
     onError: (error) => {
       process.stderr.write(`relay-node server error: ${error.message}\n`);
     },

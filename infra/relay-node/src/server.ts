@@ -10,12 +10,18 @@
  *    X-Real-IP / X-Forwarded-For，防止公网直连伪造请求头绕过；
  *  - 日志/错误信息不记录客户端 IP（沿用中转零持久化、不记 IP 的约束）。
  *
- * 静态 PWA 由 Nginx 同源托管，Node 只处理 `/healthz` 与 `/ws/*`；其他路径返回 404。
+ * 静态 PWA 可由 Node 自行同源托管（`staticDir`，默认部署目录的 `public/`）：
+ * `/healthz` 与 `/ws/*` 优先处理，其余 GET/HEAD 走静态文件、未知路径回退
+ * `index.html`（SPA）；未配置 `staticDir` 时其他路径返回 404。
  */
 
+import { createReadStream } from 'node:fs';
+import { realpath, stat } from 'node:fs/promises';
 import { STATUS_CODES, createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isIP } from 'node:net';
+import path from 'node:path';
 import type { Duplex } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import {
   RELAY_ANCHOR_TTL_MS,
@@ -44,6 +50,8 @@ export interface RelayServerOptions {
   host?: string;
   port?: number;
   trustProxy?: boolean;
+  /** 静态 PWA 根目录；不传 / null 时不托管静态文件（非 WS 路由返回 404）。 */
+  staticDir?: string | null;
   /** 测试注入假时钟 / 假定时器（RelaySessionLogic 的 anchor TTL 用）。 */
   timer?: RelayTimer;
   now?: () => number;
@@ -118,14 +126,33 @@ function clientIp(req: IncomingMessage, trustProxy: boolean): string {
   return fallback;
 }
 
-/** Origin 缺省（Node 客户端）或与请求 Host 同源才放行；畸形 Origin 一律拒绝（CSWSH 防护）。 */
+/**
+ * Origin 缺省（Node 客户端）或与请求 Host 同源才放行；畸形 Origin 一律拒绝（CSWSH 防护）。
+ * Host 可能带端口：宝塔 Node 项目外网映射生成的反代会传 `$host:$server_port`
+ *（如 `remote.yihu.team:443`），需要按 URL 语义归一默认端口后再比较。
+ */
+const HOST_HEADER_PATTERN = /^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?$/;
+
 function sameOriginOrAbsent(req: IncomingMessage): boolean {
   const origin = headerValue(req.headers.origin);
   if (origin === undefined) return true;
-  const host = headerValue(req.headers.host);
+  if (origin.trim().toLowerCase() === 'null') return false;
+  const host = headerValue(req.headers.host)?.trim();
   if (host === undefined || host === '') return false;
+  // Host 头不带 scheme：先按严格 host[:port] 语法拒绝 userinfo / 路径 / 多余冒号等畸形值，
+  // 再用 Origin 的协议归一默认端口后比较（反代场景下 TCP 是明文，无法靠 socket 判断协议）。
+  const hostMatch = HOST_HEADER_PATTERN.exec(host);
+  if (hostMatch === null) return false;
+  const portStr = hostMatch[2];
+  if (portStr !== undefined) {
+    const port = Number(portStr);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  }
   try {
-    return new URL(origin).host.toLowerCase() === host.trim().toLowerCase();
+    const originUrl = new URL(origin);
+    if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return false;
+    const hostUrl = new URL(`${originUrl.protocol}//${host}`);
+    return hostUrl.host.toLowerCase() === originUrl.host.toLowerCase();
   } catch {
     return false;
   }
@@ -166,6 +193,132 @@ function sendText(res: ServerResponse, status: number, body: string): void {
   res.end(body);
 }
 
+const CONTENT_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.map': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
+};
+
+function cacheControlFor(relativePath: string): string {
+  if (relativePath === 'index.html' || relativePath === 'sw.js') return 'no-cache';
+  if (relativePath.startsWith('assets/')) return 'public, max-age=31536000, immutable';
+  return 'public, max-age=3600';
+}
+
+/** SPA 回退只用于“页面请求”：无扩展名的路径，或浏览器接受 text/html 的导航请求。 */
+function wantsSpaFallback(pathname: string, req: IncomingMessage): boolean {
+  if (path.posix.extname(pathname) === '') return true;
+  return (headerValue(req.headers.accept) ?? '').toLowerCase().includes('text/html');
+}
+
+/**
+ * 托管静态文件：仅 GET/HEAD；拒绝点文件与越界路径（含解码后的 `..`）；
+ * 目录尝试 `index.html`；找不到时对页面请求回退 `index.html`，资源请求回 404。
+ */
+async function handleStaticRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  rootDir: string,
+): Promise<void> {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.setHeader('allow', 'GET, HEAD');
+    sendText(res, 405, 'method not allowed');
+    return;
+  }
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    sendText(res, 400, 'bad request');
+    return;
+  }
+  if (pathname.includes('\0')) {
+    sendText(res, 400, 'bad request');
+    return;
+  }
+  const root = path.resolve(rootDir);
+  const realRoot = await realpath(root).catch(() => null);
+  if (realRoot === null) {
+    sendText(res, 404, 'not found');
+    return;
+  }
+  const relative = pathname.replace(/^\/+/, '');
+  const segments = relative.split('/');
+  if (segments.some((segment) => segment === '..' || segment.startsWith('.'))) {
+    sendText(res, 404, 'not found');
+    return;
+  }
+  let target = path.resolve(root, relative);
+  if (target !== root && !target.startsWith(root + path.sep)) {
+    sendText(res, 404, 'not found');
+    return;
+  }
+  let info = await stat(target).catch(() => null);
+  if (info !== null && info.isDirectory()) {
+    target = path.join(target, 'index.html');
+    info = await stat(target).catch(() => null);
+  }
+  if ((info === null || !info.isFile()) && wantsSpaFallback(pathname, req)) {
+    target = path.join(root, 'index.html');
+    info = await stat(target).catch(() => null);
+  }
+  if (info === null || !info.isFile()) {
+    sendText(res, 404, 'not found');
+    return;
+  }
+  // 符号链接解析后仍必须落在静态根目录内，防止 public/ 里的链接指向外部文件。
+  const realTarget = await realpath(target).catch(() => null);
+  if (
+    realTarget === null ||
+    (realTarget !== realRoot && !realTarget.startsWith(realRoot + path.sep))
+  ) {
+    sendText(res, 404, 'not found');
+    return;
+  }
+  if (res.destroyed || res.writableEnded) return;
+  const filePath = realTarget;
+  const relativePath = path.relative(realRoot, filePath).split(path.sep).join('/');
+  const ext = path.extname(filePath).toLowerCase();
+  res.writeHead(200, {
+    'content-type': CONTENT_TYPES[ext] ?? 'application/octet-stream',
+    'content-length': String(info.size),
+    'last-modified': info.mtime.toUTCString(),
+    'cache-control': cacheControlFor(relativePath),
+  });
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  const stream = createReadStream(filePath);
+  res.on('close', () => {
+    if (!stream.destroyed) stream.destroy();
+  });
+  // pipeline 在错误或客户端提前断开时同时销毁读流与响应，避免句柄泄漏；
+  // 响应头已写出后的传输中断无内容可补救，静默收尾即可。
+  await pipeline(stream, res).catch(() => {
+    if (!res.destroyed) res.destroy();
+  });
+}
+
 function rejectUpgrade(socket: Duplex, status: number, message: string): void {
   if (socket.destroyed) return;
   const statusText = STATUS_CODES[status] ?? 'Error';
@@ -184,6 +337,10 @@ export function createRelayServer(options: RelayServerOptions = {}): RelayServer
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
   const trustProxy = options.trustProxy ?? false;
+  const staticRoot =
+    options.staticDir !== undefined && options.staticDir !== null && options.staticDir !== ''
+      ? path.resolve(options.staticDir)
+      : null;
   const timer = options.timer ?? systemTimer;
   const now = options.now ?? Date.now;
   const onError =
@@ -269,13 +426,24 @@ export function createRelayServer(options: RelayServerOptions = {}): RelayServer
       sendText(res, 200, 'ok');
       return;
     }
-    const validation = validateWsRequest(req, url);
-    if (!validation.ok) {
-      sendText(res, validation.status, validation.message);
+    if (url.pathname === '/ws' || url.pathname.startsWith('/ws/')) {
+      const validation = validateWsRequest(req, url);
+      if (!validation.ok) {
+        sendText(res, validation.status, validation.message);
+        return;
+      }
+      // 校验通过但没走到 upgrade 事件（例如缺少 Connection: Upgrade）：与 Worker 一致回 426。
+      sendText(res, 426, 'websocket required');
       return;
     }
-    // 校验通过但没走到 upgrade 事件（例如缺少 Connection: Upgrade）：与 Worker 一致回 426。
-    sendText(res, 426, 'websocket required');
+    if (staticRoot !== null) {
+      void handleStaticRequest(req, res, url, staticRoot).catch(() => {
+        if (!res.headersSent) sendText(res, 500, 'internal error');
+        else res.destroy();
+      });
+      return;
+    }
+    sendText(res, 404, 'not found');
   });
 
   let listenReject: ((error: Error) => void) | null = null;

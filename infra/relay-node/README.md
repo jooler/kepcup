@@ -5,8 +5,8 @@
 
 ```
 infra/relay-node/
-  src/server.ts          Node 入口：node:http + ws，/healthz / /ws/{sid}?role=anchor|viewer
-  src/config.ts          环境变量解析（HOST / PORT / TRUST_PROXY）
+  src/server.ts          Node 入口：node:http + ws，/healthz、/ws/{sid}?role=anchor|viewer 与内置静态 PWA
+  src/config.ts          环境变量解析（HOST / PORT / TRUST_PROXY / STATIC_DIR）
   src/main.ts            进程入口：启动 + SIGTERM/SIGINT 优雅退出
   scripts/build.mjs      esbuild 打成单文件 dist/main.cjs（含 ws，部署无需 node_modules）
   deploy/nginx-remote.kepcup.conf   静态 PWA 托管 + /healthz、/ws/ 反代
@@ -30,7 +30,7 @@ Node 运行层与 Worker 的差异：
 | 项 | Cloudflare Worker 版 | Node 版 |
 | --- | --- | --- |
 | 会话/连接状态 | Durable Object（hibernation） | 单进程内存 `Map`；会话为空即释放 |
-| 静态 PWA | Worker Assets（SPA 回退） | Nginx 托管 `public/`（`try_files $uri /index.html`） |
+| 静态 PWA | Worker Assets（SPA 回退） | Node 内置静态托管 `public/`（`STATIC_DIR`，SPA 回退 `index.html`）；也可继续由 Nginx 托管 |
 | 客户端 IP | `cf-connecting-ip` | 默认 `socket.remoteAddress`；`TRUST_PROXY=1` 时才读取 Nginx 写入的 `X-Real-IP` / `X-Forwarded-For` |
 | 监听范围 | 公网 | 默认只绑 `127.0.0.1:8787`，仅本机 Nginx 反代可达 |
 
@@ -41,6 +41,7 @@ Node 运行层与 Worker 的差异：
 | `HOST` | `127.0.0.1` | 监听地址；默认只允许本机 Nginx 反代访问 |
 | `PORT` | `8787` | 监听端口（1–65535 整数） |
 | `TRUST_PROXY` | `0` | `1/true/yes/on` 时信任 `X-Real-IP`（其次 `X-Forwarded-For` 首跳，必须是合法 IP）作为 per-IP 限流键；其他布尔写法为关；未知值启动报错 |
+| `STATIC_DIR` | `public` | 静态 PWA 目录（相对运行目录解析为绝对路径）；`/healthz`、`/ws/` 优先，其余 GET/HEAD 读文件，页面请求/未知路径回退 `index.html`，缺失资源 404，拒绝点文件与路径穿越 |
 
 - 生产建议：Node 保持 `HOST=127.0.0.1` + `TRUST_PROXY=1`（Nginx 在 `location /ws/` 用 `$remote_addr` 覆写 `X-Real-IP`），
   安全组不要放行 8787；这样客户端直连不到 Node，无法伪造 IP 头绕过限流。
@@ -53,7 +54,7 @@ Node 运行层与 Worker 的差异：
 pnpm install --frozen-lockfile
 pnpm --filter @kepcup/relay-node typecheck
 pnpm --filter @kepcup/relay-node build          # → infra/relay-node/dist/main.cjs（单文件）
-node scripts/run-tests.mjs run infra/relay-node # 定向单测（15 例）
+node scripts/run-tests.mjs run infra/relay-node # 定向单测（20 例）
 HOST=127.0.0.1 PORT=8787 node infra/relay-node/dist/main.cjs
 curl -fsS http://127.0.0.1:8787/healthz         # → ok
 ```
@@ -61,8 +62,13 @@ curl -fsS http://127.0.0.1:8787/healthz         # → ok
 `dist/main.cjs` 是自包含 bundle（`ws` 已打入，仅保留可选原生加速依赖 `bufferutil` / `utf-8-validate` 为 external，未安装时走纯 JS），
 复制到服务器即可运行，不需要在 ECS 上安装 `node_modules`（需要 Node.js ≥ 22.19）。
 
-> 已验证范围：本仓库本机通过上述构建、typecheck、eslint/prettier、15 个定向单测，并在**没有 node_modules 的临时目录**里用 `node dist/main.cjs`
+> 已验证范围：本仓库本机通过上述构建、typecheck、eslint/prettier、20 个定向单测，并在**没有 node_modules 的临时目录**里用 `node dist/main.cjs`
 > 验证 `/healthz` 与静态/路由响应。ECS 上的 systemd、Nginx、证书、DNS 切换步骤需按实际环境逐项核对。
+
+## 两种静态托管方式
+
+- **Nginx 托管静态 + 部分路径反代**（`deploy/nginx-remote.kepcup.conf`，见下方步骤）：Nginx 直接把 `/` 指向 `public/`，只把 `/healthz`、`/ws/` 反代给 Node。
+- **整域名反代给 Node**（例如宝塔「Node 项目 → 外网映射」）：Nginx 把 `location /` 全部反代到 `127.0.0.1:8787`，此时由 Node 从 `public/`（或 `STATIC_DIR` 指定目录）托管 PWA，开箱即用。Node 的同源 Origin 校验已兼容反代传 `Host $host:$server_port`（如 `remote.yihu.team:443`）。
 
 ## 部署到阿里云 ECS
 

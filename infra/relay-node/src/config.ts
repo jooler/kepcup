@@ -3,6 +3,8 @@
  * 全部有安全默认值：默认只监听本机回环（由 Nginx 反代），不信任任何转发头。
  */
 
+import path from 'node:path';
+
 export interface RelayNodeConfig {
   /** 监听地址；默认 127.0.0.1，仅本机 Nginx 可访问。 */
   host: string;
@@ -10,10 +12,13 @@ export interface RelayNodeConfig {
   port: number;
   /** 是否信任反代传来的 X-Real-IP / X-Forwarded-For 作为客户端 IP（限流键）。 */
   trustProxy: boolean;
+  /** 静态 PWA 目录（绝对路径）；默认为运行目录下的 public/。 */
+  staticDir: string;
 }
 
 export const DEFAULT_HOST = '127.0.0.1';
 export const DEFAULT_PORT = 8787;
+export const DEFAULT_STATIC_DIR = 'public';
 
 /** 解析布尔环境变量：空 = 默认 false；未知值抛错，避免拼写错误静默关防护。 */
 export function parseTrustProxy(raw: string | undefined): boolean {
@@ -39,11 +44,18 @@ export function parsePort(raw: string | undefined): number {
   return port;
 }
 
+/** 解析静态目录：空 = 运行目录下的 public/；相对路径按 cwd 解析为绝对路径。 */
+export function parseStaticDir(raw: string | undefined, cwd: string = process.cwd()): string {
+  const value = (raw ?? '').trim();
+  return path.resolve(cwd, value === '' ? DEFAULT_STATIC_DIR : value);
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayNodeConfig {
   const host = (env.HOST ?? '').trim() || DEFAULT_HOST;
   return {
     host,
     port: parsePort(env.PORT),
     trustProxy: parseTrustProxy(env.TRUST_PROXY),
+    staticDir: parseStaticDir(env.STATIC_DIR),
   };
 }
