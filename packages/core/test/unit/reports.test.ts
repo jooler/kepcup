@@ -1532,8 +1532,14 @@ describe('solveChallenge 求解器（任务 5A 协议 v1）', () => {
       .update(Buffer.from(`${nonce}:${solution}`, 'utf8'))
       .digest();
     expect(leadingZeroBits(digest)).toBeGreaterThanOrEqual(difficulty);
-    // 边界：减一比特的难度对同一解也成立（≥ 语义），但解不该比要求多出太多（首解）。
-    expect(leadingZeroBits(digest)).toBeLessThan(difficulty + 8);
+    // 首解：更小的候选都不满足难度（确定性断言，避免用概率上界导致偶发失败）。
+    const index = parseInt(solution, 36);
+    for (let i = 0; i < index; i += 1) {
+      const candidate = createHash('sha256')
+        .update(Buffer.from(`${nonce}:${i.toString(36)}`, 'utf8'))
+        .digest();
+      expect(leadingZeroBits(candidate)).toBeLessThan(difficulty);
+    }
   });
 
   it('throws when maxIterations is exhausted (caller backs off like a network error)', () => {
