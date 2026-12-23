@@ -83,7 +83,24 @@ export class CheckpointService {
     const run = this.#chain(workdir.id, async () => {
       const repo = await this.#repo(workdir);
       const index = repo.index();
-      index.addAll(['.']);
+      // 嵌套 git 仓库（工作目录里的子仓库，如 apps/cloud）会被 libgit2 当作
+      // gitlink 候选，以带尾斜杠的目录路径（`apps/cloud/`）送入索引校验，
+      // 必然触发 `invalid path` 并让整次快照失败。其内容本就属于另一个仓库，
+      // 通过 onMatch 跳过该目录（返回 >0），其余文件照常快照。
+      const skippedNestedRepos: string[] = [];
+      index.addAll(['.'], {
+        onMatch: ({ path: matchedPath }) => {
+          if (!matchedPath.endsWith('/')) return 0;
+          skippedNestedRepos.push(matchedPath);
+          return 1;
+        },
+      });
+      if (skippedNestedRepos.length > 0) {
+        this.#logger.debug(
+          { workdirId: workdir.id, skipped: skippedNestedRepos },
+          'checkpoint snapshot: skipped nested git repositories',
+        );
+      }
       index.write();
       const treeId = index.writeTree();
       let parent: string | null = null;
