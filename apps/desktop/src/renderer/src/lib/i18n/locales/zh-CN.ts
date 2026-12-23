@@ -1109,7 +1109,7 @@ export const zhCN = {
   'approvals.focusHint': 'Enter 批准 · Esc 拒绝',
   'chats.confirmModeBanner':
     '沙箱不可用（{reason}）：只读白名单与工作路径内的安全命令直接执行，其余命令需要你确认后才在沙箱外执行。',
-  'sidebar.pendingSuffix': '有待确认',
+  'sidebar.pendingBadge': '有 {count} 个权限申请待确认',
   'rightPanel.tabAccess': '授权',
   'rightPanel.grantsEmpty': '当前对话没有有效授权。',
   'rightPanel.grantsHint': '授权只属于申请的数字员工与当前对话；可随时撤销，撤销后立即生效。',

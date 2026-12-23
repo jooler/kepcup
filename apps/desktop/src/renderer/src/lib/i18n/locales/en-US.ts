@@ -1163,7 +1163,7 @@ export const enUS = {
   'approvals.focusHint': 'Enter to approve · Esc to deny',
   'chats.confirmModeBanner':
     'Sandbox unavailable ({reason}): allowlisted read-only commands and safe commands confined to the working path run directly; everything else runs outside the sandbox after your approval.',
-  'sidebar.pendingSuffix': 'Needs approval',
+  'sidebar.pendingBadge': '{count} permission requests awaiting approval',
   'rightPanel.tabAccess': 'Access',
   'rightPanel.grantsEmpty': 'This chat has no active access grants.',
   'rightPanel.grantsHint':
