@@ -15,13 +15,17 @@ import {
  *
  * 拉取失败时保持当前计数（首次为空）：不拿旧数据错配到别的 Bot 头上。
  */
-class BotActiveTasksState {
+export class BotActiveTasksState {
   /** botId → 进行中任务数；没有任务的 Bot 不出现。 */
   counts = $state<Record<string, number>>({});
+  // Plain Map: bookkeeping, not UI state.
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
   #ledger: ActiveTaskLedger = new Map();
   #started = false;
   /** 在途拉取期间的事件，响应落地时再叠上去（只认最新一次，seq 兜底）。 */
   #inflight: SnapshotDelta | null = null;
+  /** 单飞：并发触发（聚焦 / 切 Bot / 挂载）共享同一次在途拉取，不重叠堆积。 */
+  #pulling: Promise<void> | null = null;
   #seq = 0;
 
   start(): void {
@@ -51,12 +55,24 @@ class BotActiveTasksState {
     return this.counts[botId] ?? 0;
   }
 
-  async refresh(): Promise<void> {
+  refresh(): Promise<void> {
+    if (this.#pulling !== null) return this.#pulling;
+    const pulling = this.#pull().finally(() => {
+      if (this.#pulling === pulling) this.#pulling = null;
+    });
+    this.#pulling = pulling;
+    return pulling;
+  }
+
+  async #pull(): Promise<void> {
     const seq = (this.#seq += 1);
+    // Plain Sets: bookkeeping, not UI state.
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity
     const inflight: SnapshotDelta = { added: new Set(), removed: new Set() };
     this.#inflight = inflight;
     try {
-      const result = (await core.call('tasks.activeByBot', {})) as {
+      // 契约是 z.void()：无参调用（传 `{}` 会被 schema 拒绝 INVALID_INPUT）。
+      const result = (await core.call('tasks.activeByBot')) as {
         tasks: Array<{ taskId: string; botId: string; background?: boolean }>;
       };
       if (seq !== this.#seq) return;
