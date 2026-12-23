@@ -43,6 +43,22 @@ test('missing stage, size mismatch and custom sizes', () => {
   assert.equal(custom.ok, true, custom.errors.join('\n'));
 });
 
+test('custom aspect ratios are not restricted', () => {
+  for (const [width, height] of [
+    [1080, 1920], // 9:16
+    [1600, 800], // 2:1
+    [2100, 900], // 21:9
+  ]) {
+    const result = validatePoster({
+      html: poster({ width, height, body: textEl('t1') }),
+      width,
+      height,
+      strict: false,
+    });
+    assert.equal(result.ok, true, `${width}×${height}: ${result.errors.join('\n')}`);
+  }
+});
+
 test('element limit and images are hard errors', () => {
   const elements = Array.from({ length: 31 }, (_, i) =>
     textEl(`t${i + 1}`, `top:${100 + i * 10}px;font-size:18px;`, 'x'),

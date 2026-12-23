@@ -26,10 +26,22 @@ const sizeSchema = {
     type: 'string',
     enum: SIZE_PRESET_IDS,
     description:
-      '尺寸预设。优先按用户对话里的用途选择；用户没说就看用途推断，仍不确定就询问用户。render_poster 省略时会读取 HTML stage 的 data-width/data-height。',
+      '可选常用尺寸预设（快捷写法，不是白名单，不限制宽高比）：按用户对话里的用途选择；用户没说就按用途推断，仍不确定就询问用户。需要其它宽高比 / 尺寸时直接传整数 width + height（120–8192px）。render_poster 省略时会读取 HTML stage 的 data-width/data-height。',
   },
-  width: { type: 'integer', minimum: 120, maximum: 8192, description: '自定义画布宽（px）；与 height 同时给出。' },
-  height: { type: 'integer', minimum: 120, maximum: 8192, description: '自定义画布高（px）。' },
+  width: {
+    type: 'integer',
+    minimum: 120,
+    maximum: 8192,
+    description:
+      '自定义画布宽（整数 px，120–8192）；与 height 同时给出，可自由指定任意宽高比（如 9:16 → 1080×1920、16:9 → 1600×900、2:1 → 1600×800）。',
+  },
+  height: {
+    type: 'integer',
+    minimum: 120,
+    maximum: 8192,
+    description:
+      '自定义画布高（整数 px，120–8192）；与 width 同时给出，可自由指定任意宽高比；输出总像素 ≤ 32MP。',
+  },
 };
 
 function tool(name, title, description, properties, required = []) {
@@ -41,14 +53,37 @@ function tool(name, title, description, properties, required = []) {
   };
 }
 
+const ASPECT_RATIO_PATTERN = /(?<![\d.])(\d{1,4})\s*[:：]\s*(\d{1,4})(?![\d.])/;
+
+function presetIdForRatio(width, height) {
+  for (const id of SIZE_PRESET_IDS) {
+    const preset = SIZE_PRESETS[id];
+    if (preset.width * height === preset.height * width) return id;
+  }
+  return null;
+}
+
+/**
+ * 尺寸推断：显式比例词（如 9:16、16：9）优先。
+ * - 比例与某个预设完全一致 → 返回该预设 id；
+ * - 比例不属于任何预设（如 9:16、2:1、21:9）→ 返回 null，不套不相干的预设；
+ * 没有比例词时才走用途 / 方向关键词。
+ */
 function inferSizeFromPurpose(purpose) {
   const p = text(purpose);
+  const ratio = ASPECT_RATIO_PATTERN.exec(p);
+  if (ratio !== null) {
+    const width = Number(ratio[1]);
+    const height = Number(ratio[2]);
+    if (width <= 0 || height <= 0) return null;
+    return presetIdForRatio(width, height);
+  }
   if (/公众号|头图|wechat/i.test(p)) return 'wechat-cover';
   if (/视频|B\s*站|bilibili|youtube|封面视频/i.test(p)) return 'video-cover';
   if (/小红书.*(长图|笔记)|笔记长图/i.test(p)) return 'xhs-note';
   if (/小红书|竖版|手机海报/i.test(p)) return 'xhs-vertical';
-  if (/方形|朋友圈|方图|1:1/i.test(p)) return 'square-1080';
-  if (/文章|横版|4:3|发布页/i.test(p)) return 'classic-4-3';
+  if (/方形|朋友圈|方图/i.test(p)) return 'square-1080';
+  if (/文章|横版|发布页/i.test(p)) return 'classic-4-3';
   return null;
 }
 
@@ -141,17 +176,18 @@ function issuesBlock(errors, warnings) {
 }
 
 function sizeHelp() {
-  return SIZE_PRESET_IDS.map((id) => {
+  const presets = SIZE_PRESET_IDS.map((id) => {
     const s = SIZE_PRESETS[id];
     return `- \`${id}\`：${s.width}×${s.height}`;
   }).join('\n');
+  return `${presets}\n- 任意其它宽高比 / 尺寸：直接传整数 width + height（120–8192px；输出总像素 ≤ 32MP，如 9:16 → 1080×1920、2:1 → 1600×800、21:9 → 2100×900）`;
 }
 
 export const TOOLS = [
   tool(
     'poster_brief',
     '组装海报生成简报',
-    '根据主题、文案、风格、用途与尺寸，确定性地选一个风格方向，并返回本次任务简报：用户意图、建议方向（名称 + 摘要 + 方向卡读法）、环境信息（保存位置、渲染桥、字体包、最近保存）与当前时间；不重复通用指导、字体目录、尺寸预算表、DSL、检查与方向索引（这些已内联在技能提示词 SKILL.md）。生成前先调用它；用户没说尺寸时按 purpose 推断；仍无法判断就请先询问用户，不要随便选一个默认值。',
+    '根据主题、文案、风格、用途与尺寸，确定性地选一个风格方向，并返回本次任务简报：用户意图、建议方向（名称 + 摘要 + 方向卡读法）、环境信息（保存位置、渲染桥、字体包、最近保存）与当前时间；不重复通用指导、字体目录、尺寸预算表、DSL、检查与方向索引（这些已内联在技能提示词 SKILL.md）。生成前先调用它；尺寸不限制宽高比，任意比例可直接传整数 width + height（120–8192px）。用户没说尺寸时按 purpose 推断（显式比例词优先，比例不对应任何预设时不要硬套预设）；仍无法判断就请先询问用户，不要随便选一个默认值。',
     {
       theme: { type: 'string', description: '海报主题 / 主标题（必填）。' },
       content: { type: 'string', description: '用户给的文案 / 正文 / 要点；逐字使用，可空（由你代拟表达，但不编事实）。' },
@@ -235,10 +271,10 @@ async function posterBrief(args) {
     if (resolved.error !== null) return textResult(resolved.error, true);
     return textResult(
       [
-        '尚未确定尺寸：用户没有明确说，purpose 也无法推断。',
-        '请先根据用户对话的上下文选择，或直接询问用户想要哪种用途；确认后再次调用 poster_brief 并传 size_preset（或 width/height）。',
+        '尚未确定尺寸：用户没有明确说，purpose 也无法从显式比例或用途词推断。',
+        '请先根据用户对话的上下文选择，或直接询问用户想要的尺寸 / 宽高比；确认后再次调用 poster_brief 并传 width + height（任意宽高比，整数 px 120–8192），或传 size_preset（常用预设）。',
         '',
-        '可用尺寸：',
+        '可选常用预设（不是白名单，不限制宽高比）：',
         sizeHelp(),
         '',
         '不要不询问就默认用某一个尺寸。',
@@ -339,7 +375,7 @@ async function renderPosterTool(args) {
   if (resolved.size === null) {
     return textResult(
       resolved.error ??
-        '未指定尺寸，也无法从 HTML 的 stage 读取 data-width/data-height。请传 size_preset，或给 stage 加上 data-width/data-height。',
+        '未指定尺寸，也无法从 HTML 的 stage 读取 data-width/data-height。请传 width + height（任意宽高比）、size_preset，或给 stage 加上 data-width/data-height。',
       true,
     );
   }

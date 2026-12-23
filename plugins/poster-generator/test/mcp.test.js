@@ -197,6 +197,94 @@ test('MCP tools work with Bot Home and the desktop render bridge', { timeout: 60
 
     server.send({
       jsonrpc: '2.0',
+      id: 48,
+      method: 'tools/call',
+      params: {
+        name: 'poster_brief',
+        arguments: { theme: '竖屏故事', width: 1080, height: 1920, bot_home: botHome },
+      },
+    });
+    const customSize = await server.waitFor((m) => m.id === 48);
+    assert.equal(customSize.result.isError, undefined, customSize.result.content[0].text);
+    assert.match(customSize.result.content[0].text, /size=custom-1080x1920/);
+    assert.match(customSize.result.content[0].text, /width=1080/);
+    assert.match(customSize.result.content[0].text, /height=1920/);
+    assert.match(customSize.result.content[0].text, /size_source=explicit/);
+    assert.match(customSize.result.content[0].text, /1080×1920px/);
+
+    server.send({
+      jsonrpc: '2.0',
+      id: 49,
+      method: 'tools/call',
+      params: { name: 'poster_brief', arguments: { theme: '竖屏故事', purpose: '竖版 9:16' } },
+    });
+    const ratioNineSixteen = await server.waitFor((m) => m.id === 49);
+    assert.equal(ratioNineSixteen.result.isError, undefined);
+    assert.match(ratioNineSixteen.result.content[0].text, /尚未确定尺寸/);
+    assert.ok(!ratioNineSixteen.result.content[0].text.includes('size=xhs-vertical'));
+    assert.ok(!ratioNineSixteen.result.content[0].text.includes('size=classic-4-3'));
+    assert.match(ratioNineSixteen.result.content[0].text, /width \+ height/);
+
+    server.send({
+      jsonrpc: '2.0',
+      id: 50,
+      method: 'tools/call',
+      params: { name: 'poster_brief', arguments: { theme: '发布会主视觉', purpose: '横版 16:9' } },
+    });
+    const ratioSixteenNine = await server.waitFor((m) => m.id === 50);
+    assert.equal(ratioSixteenNine.result.isError, undefined);
+    assert.match(ratioSixteenNine.result.content[0].text, /size=video-cover/);
+    assert.match(ratioSixteenNine.result.content[0].text, /width=1920/);
+    assert.match(ratioSixteenNine.result.content[0].text, /height=1080/);
+    assert.ok(!ratioSixteenNine.result.content[0].text.includes('classic-4-3'));
+
+    server.send({
+      jsonrpc: '2.0',
+      id: 51,
+      method: 'tools/call',
+      params: { name: 'poster_brief', arguments: { theme: '画册', purpose: '竖版' } },
+    });
+    const verticalKeyword = await server.waitFor((m) => m.id === 51);
+    assert.match(verticalKeyword.result.content[0].text, /size=xhs-vertical/);
+
+    const ratioCases = [
+      [52, '方形 1:1', 'square-1080', 1080, 1080],
+      [53, '文章 4:3', 'classic-4-3', 1200, 900],
+      [54, '3:4 手机海报', 'xhs-vertical', 1080, 1440],
+    ];
+    for (const [id, purpose, preset, width, height] of ratioCases) {
+      server.send({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name: 'poster_brief', arguments: { theme: '比例测试', purpose } },
+      });
+      const reply = await server.waitFor((m) => m.id === id);
+      assert.equal(reply.result.isError, undefined);
+      assert.match(reply.result.content[0].text, new RegExp(`size=${preset}`));
+      assert.match(reply.result.content[0].text, new RegExp(`width=${width}`));
+      assert.match(reply.result.content[0].text, new RegExp(`height=${height}`));
+    }
+
+    for (const [id, purpose] of [
+      [55, '21:9 宽银幕'],
+      [56, '竖版 9：16'],
+      [57, '2:1 横幅'],
+    ]) {
+      server.send({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name: 'poster_brief', arguments: { theme: '比例测试', purpose } },
+      });
+      const reply = await server.waitFor((m) => m.id === id);
+      assert.equal(reply.result.isError, undefined);
+      assert.match(reply.result.content[0].text, /尚未确定尺寸/);
+      assert.ok(!/size=(xhs-vertical|classic-4-3|video-cover|square-1080)/.test(reply.result.content[0].text));
+    }
+
+    server.send({
+      jsonrpc: '2.0',
       id: 46,
       method: 'tools/call',
       params: { name: 'render_poster', arguments: { html: POSTER_HTML, width: 119, height: 1440, bot_home: botHome } },
