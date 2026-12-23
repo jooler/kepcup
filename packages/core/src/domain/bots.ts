@@ -112,13 +112,31 @@ function rewritePresetAvatarColor(avatar: string | null, color: BotAccentColor):
   return `preset:${shapeId}:${color}`;
 }
 
+function parseStoredProfile(raw: string): BotProfile {
+  try {
+    const parsed = botProfileSchema.safeParse(JSON.parse(raw));
+    return stripLegacyInkcopTransport(parsed.success ? parsed.data : emptyProfile());
+  } catch {
+    return emptyProfile();
+  }
+}
+
+/**
+ * 展示名的唯一口径：profile.identity.name（非空）优先于 bots.name。正常写入
+ * 会同时更新两处；读侧兜底让历史不一致行（访谈中途写过名字但未 finish_setup）
+ * 也立刻与 Bot 自我认知一致。
+ */
+function effectiveBotName(profile: BotProfile, fallback: string): string {
+  const name = profile.identity.name.trim();
+  return name.length > 0 ? name : fallback;
+}
+
 function rowToBot(row: BotRow): Bot {
-  const parsed = botProfileSchema.safeParse(JSON.parse(row.profile_json));
-  const profile = stripLegacyInkcopTransport(parsed.success ? parsed.data : emptyProfile());
+  const profile = parseStoredProfile(row.profile_json);
   const kind = parseBotKind(row.kind);
   return {
     id: row.id,
-    name: row.name,
+    name: effectiveBotName(profile, row.name),
     avatar: row.avatar,
     avatarMask: normalizeBotAvatarMask(row.avatar_mask),
     avatarPadding: normalizeBotAvatarPadding(row.avatar_padding),
@@ -505,11 +523,35 @@ export class BotsService {
     }
   }
 
-  /** Clears the setup-interview state without touching the name (butler interview exit, D70). */
+  /**
+   * 启动自愈：profile.identity.name 与 bots.name 不一致的历史行（例如访谈中途
+   * save_profile 写了名字但从未 finish_setup，展示名仍是占位「新员工」）以
+   * profile.identity.name 为准回写 bots.name，返回修复的 Bot id。
+   */
+  async repairNameMismatches(): Promise<string[]> {
+    const rows = (await this.db
+      .prepare("select id, name, profile_json from bots where status = 'active'")
+      .all()) as Array<Pick<BotRow, 'id' | 'name' | 'profile_json'>>;
+    const repaired: string[] = [];
+    for (const row of rows) {
+      const profile = parseStoredProfile(row.profile_json);
+      const name = profile.identity.name.trim();
+      if (name.length === 0 || name === row.name) continue;
+      await this.db
+        .prepare('update bots set name = ?, updated_at = ? where id = ?')
+        .run(name, this.clock.now(), row.id);
+      repaired.push(row.id);
+    }
+    return repaired;
+  }
+
+  /** Clears the setup-interview state, applying any pending profile name (butler interview exit, D70). */
   async clearSetupState(id: string): Promise<Bot> {
+    const existing = await this.getOrThrow(id);
+    const name = effectiveBotName(existing.profile, existing.name);
     await this.db
-      .prepare('update bots set setup_state = NULL, updated_at = ? where id = ?')
-      .run(this.clock.now(), id);
+      .prepare('update bots set name = ?, setup_state = NULL, updated_at = ? where id = ?')
+      .run(name, this.clock.now(), id);
     return await this.getOrThrow(id);
   }
 
@@ -561,10 +603,10 @@ export class BotsService {
   }
 
   /**
-   * setup 工具直接落 profile（访谈期间免审批卡，见 setup-tools）。展示名
-   * 保持创建时的占位（'新 Bot'）：访谈中途不改 bots.name，否则侧栏/顶部
-   * 药丸会抖动甚至暴露空名（模型可能提交空 name）；profile_json 照常累计，
-   * 名字随 finishSetup 一次性生效。
+   * setup 工具直接落 profile（访谈期间免审批卡，见 setup-tools）。名字一旦在
+   * Profile 里有了非空值就同步写到 bots.name：否则 Bot 在 system prompt 里看到
+   * 的是新名字、侧栏显示的仍是占位「新员工」，两边长期分叉（尤其访谈没有调用
+   * finish_setup 时）。空名 / 空白名保持原展示名，不暴露空名。
    */
   async updateDuringSetup(id: string, profileInput: Partial<BotProfile>): Promise<Bot> {
     const existing = await this.getOrThrow(id);
@@ -581,8 +623,11 @@ export class BotsService {
       }),
     );
     await this.db
-      .prepare('update bots set avatar = ?, bio = ?, profile_json = ?, updated_at = ? where id = ?')
+      .prepare(
+        'update bots set name = ?, avatar = ?, bio = ?, profile_json = ?, updated_at = ? where id = ?',
+      )
       .run(
+        effectiveBotName(merged, existing.name),
         merged.identity.avatar ?? null,
         merged.identity.bio,
         JSON.stringify(merged),
@@ -615,12 +660,11 @@ export class BotsService {
     return await this.getOrThrow(id);
   }
 
-  /** 结束初始化访谈（finish_setup 工具落点）：访谈期间攒下的名字在此生效。 */
+  /** 结束初始化访谈（finish_setup 工具落点）：兜底同步名字（通常 interview 中已同步）并清除访谈态。 */
   async finishSetup(id: string): Promise<Bot> {
     const existing = await this.getOrThrow(id);
     if (existing.setupState !== BOT_SETUP_INTERVIEWING) return existing;
-    const pendingName = existing.profile.identity.name.trim();
-    const name = pendingName.length > 0 ? pendingName : existing.name;
+    const name = effectiveBotName(existing.profile, existing.name);
     await this.db
       .prepare('update bots set name = ?, setup_state = NULL, updated_at = ? where id = ?')
       .run(name, this.clock.now(), id);

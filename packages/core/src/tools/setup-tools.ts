@@ -102,7 +102,8 @@ export interface SetupToolFacade {
   ): Promise<{ ok: boolean; message: string }>;
 }
 
-export const SETUP_PROFILE_FIELDS = ['identity.name', ...PROFILE_CHANGE_FIELDS] as const;
+export const SETUP_PROFILE_FIELDS = PROFILE_CHANGE_FIELDS;
+const SETUP_PROFILE_FIELD_LIST = SETUP_PROFILE_FIELDS.join('、');
 
 /** 内置分类提示（id + 中文标签），与 shared 的唯一清单同步。 */
 const BOT_KIND_CHOICES = BOT_KIND_PRESETS.map((preset) => `${preset.id}（${preset.label}）`).join(
@@ -137,7 +138,7 @@ export function buildSetupTools(input: {
   }> = {
     name: 'save_profile',
     description:
-      '把你从用户回答中提炼的信息写入你自己的 Profile（初始化访谈期间可直接生效，无需审批）。field 只能是：identity.name、identity.bio、persona.personality、persona.tone、persona.style、persona.values、persona.sample_dialogues、role.expertise、role.responsibilities。只提交用户实际说过的内容。' +
+      `把你从用户回答中提炼的信息写入你自己的 Profile（初始化访谈期间可直接生效，无需审批）。field 只能是：${SETUP_PROFILE_FIELD_LIST}。只提交用户实际说过的内容。` +
       SAVE_PROFILE_KIND_HINT,
     parameters: Type.Object({
       changes: Type.Optional(

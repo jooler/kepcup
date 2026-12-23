@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { hostPathWithCommonDirs } from '../infra/paths.js';
-import { runCommand, verifyInstall } from './installer.js';
+import { runCommand, verifyInstall, type RunCommandResult } from './installer.js';
 import type { CatalogEntry } from './catalog.js';
 
 /**
@@ -42,17 +42,32 @@ export interface SystemDetection {
   detail: string;
 }
 
+/**
+ * PATH 探测：Windows 直接跑 `where <bin>`；POSIX 的 `command -v` 是 shell
+ * 内建，必须走 shell——把已转义的名字拼进命令串、不给 `shell: true` 传 args
+ * （Node 24 DEP0190：shell + args 只拼接不转义，启动会打弃用警告）。
+ */
+function lookupExecutable(binary: string, env: NodeJS.ProcessEnv): Promise<RunCommandResult> {
+  if (process.platform === 'win32') {
+    return runCommand('where', [binary], { timeoutMs: 10_000, env });
+  }
+  const quoted = `'${binary.replaceAll("'", "'\\''")}'`;
+  return runCommand(`command -v ${quoted}`, [], {
+    shell: true,
+    timeoutMs: 10_000,
+    env,
+  });
+}
+
 /** Live probe of a kind='system' item (git on macOS/Linux: `git --version`). */
 export async function detectSystemItem(
   entry: CatalogEntry,
   options: { PATH?: string } = {},
 ): Promise<SystemDetection> {
   const binary = entry.detectBin ?? entry.item;
-  const which = process.platform === 'win32' ? 'where' : 'command -v';
-  const probe = await runCommand(which, [binary], {
-    shell: process.platform !== 'win32',
-    timeoutMs: 10_000,
-    env: { ...process.env, PATH: options.PATH ?? hostPathWithCommonDirs() },
+  const probe = await lookupExecutable(binary, {
+    ...process.env,
+    PATH: options.PATH ?? hostPathWithCommonDirs(),
   });
   if (probe.code !== 0) {
     return { available: false, detail: `未在系统 PATH 中找到 ${binary}` };
@@ -69,11 +84,9 @@ export async function detectSystemItem(
 /** Resolves where a system item's executable lives (PATH lookup), or null. */
 export async function locateSystemItem(item: string, detectBin?: string): Promise<string | null> {
   const binary = detectBin ?? item;
-  const which = process.platform === 'win32' ? 'where' : 'command -v';
-  const probe = await runCommand(which, [binary], {
-    shell: process.platform !== 'win32',
-    timeoutMs: 10_000,
-    env: { ...process.env, PATH: hostPathWithCommonDirs() },
+  const probe = await lookupExecutable(binary, {
+    ...process.env,
+    PATH: hostPathWithCommonDirs(),
   });
   if (probe.code !== 0) return null;
   const first = probe.stdout.trim().split('\n')[0] ?? '';
@@ -89,7 +102,13 @@ export function linuxGitInstallCommand(): string {
     const content = readFileSync('/etc/os-release', 'utf8');
     const id = /^ID=(.*)$/m.exec(content)?.[1]?.replace(/"/g, '') ?? '';
     if (id === 'ubuntu' || id === 'debian' || id === 'linuxmint') return 'sudo apt install git';
-    if (id === 'fedora' || id === 'rhel' || id === 'centos' || id === 'rocky' || id === 'almalinux') {
+    if (
+      id === 'fedora' ||
+      id === 'rhel' ||
+      id === 'centos' ||
+      id === 'rocky' ||
+      id === 'almalinux'
+    ) {
       return 'sudo dnf install git';
     }
     if (id === 'arch' || id === 'manjaro') return 'sudo pacman -S git';

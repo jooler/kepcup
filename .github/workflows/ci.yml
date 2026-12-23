@@ -16,12 +16,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          lfs: true
+          # 大文件守卫要扫描 PR/push 范围历史；本 job 的质量检查不读取 LFS 二进制内容。
+          fetch-depth: 0
+          lfs: false
       - uses: pnpm/action-setup@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: pnpm
+      - name: Check oversized non-LFS blobs (PR/push range)
+        run: node scripts/check-large-files.mjs --ci
+        env:
+          CHECK_LARGE_FILES_CI_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
       # 闭源组件（apps/team-server）在公开 checkout 只有占位 README：先剪除
       # lockfile 中指向无 package.json 目录的 importer，保证 frozen install。
       - name: Prune lockfile importers for absent workspace dirs

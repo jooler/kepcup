@@ -156,6 +156,7 @@ describe('conversational bot setup (interview)', () => {
     // 访谈指引与 ask_question 工具对模型可见。
     const request = llm.requestsFor('mock-main')[0]!;
     expect(JSON.stringify(request.body.messages)).toContain('<setup_interview>');
+    expect(JSON.stringify(request.body.messages)).toContain('identity.name');
     expect(JSON.stringify(request.body.tools)).toContain('ask_question');
 
     // 确认语气泡 + 问题卡片按顺序落库，候选答案透传。
@@ -218,12 +219,12 @@ describe('conversational bot setup (interview)', () => {
     expect(cards.at(-1)).toMatchObject({ content: { text: '问题 5' } });
   }, 20_000);
 
-  it('save_profile accumulates while the placeholder name stays; finish_setup applies the name and ends the interview', async () => {
+  it('save_profile accumulates and syncs the display name immediately; finish_setup ends the interview', async () => {
     const { core, llm } = await start();
     const { bot, conversationId } = await createInterviewBot(core);
 
-    // 访谈中途：profile 累计字段，展示名保持占位（模型可能提交空名，不能
-    // 让侧栏/药丸中途改名甚至露 UUID）。
+    // 访谈中途：profile 累计字段，非空名字同步到展示名，避免 Bot 自我认知
+    // （profile.identity.name）与侧栏（bots.name）分叉。
     llm.script('mock-main', [
       step().replyToolCall('save_profile', {
         changes: [
@@ -242,11 +243,11 @@ describe('conversational bot setup (interview)', () => {
     await waitForRun(core, conversationId, 'completed');
 
     const mid = (await core.rpc.call('bots.get', { id: bot.id })) as { bot: Bot };
-    expect(mid.bot.name).toBe('新员工');
+    expect(mid.bot.name).toBe('小助');
     expect(mid.bot.profile.identity.name).toBe('小助');
     expect(mid.bot.profile.role.responsibilities).toBe('整理每日资讯');
 
-    // finish_setup：名字一次性生效 + 结束访谈。
+    // finish_setup：结束访谈（名字已在访谈中同步）。
     const renamed = waitForEvent<{ bot: Bot }>(
       core,
       'bot.updated',
@@ -460,11 +461,11 @@ describe('conversational bot setup (interview)', () => {
     expect(all.filter((m) => m.senderType === 'user')).toHaveLength(2);
   }, 20_000);
 
-  it('uploading an avatar mid-interview keeps the placeholder name until finish_setup', async () => {
+  it('uploading an avatar mid-interview keeps the synced name', async () => {
     const { core, llm } = await start();
     const { bot, conversationId } = await createInterviewBot(core);
 
-    // 访谈中 profile 已攒下真名（展示名仍应为占位）。
+    // 访谈中 profile 已攒下真名（展示名已同步）。
     llm.script('mock-main', [
       step().replyToolCall('save_profile', {
         changes: [{ field: 'identity.name', value: '小助' }],
@@ -481,10 +482,10 @@ describe('conversational bot setup (interview)', () => {
       bytesBase64: PNG_1PX.toString('base64'),
     })) as { bot: Bot };
     expect(uploaded.bot.avatar).toMatch(/^upload:avatar-\d+\.png$/);
-    expect(uploaded.bot.name).toBe('新员工');
+    expect(uploaded.bot.name).toBe('小助');
     expect(uploaded.bot.profile.identity.name).toBe('小助');
 
-    // finish_setup 后名字一次性生效，头像不受影响。
+    // finish_setup 后名字保持一致，头像不受影响。
     const renamed = waitForEvent<{ bot: Bot }>(
       core,
       'bot.updated',

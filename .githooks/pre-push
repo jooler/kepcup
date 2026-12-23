@@ -1,0 +1,22 @@
+#!/bin/sh
+# 推送前：
+# 1) 先跑 git-lfs 自带 pre-push：core.hooksPath 指向 .githooks 后 Git LFS 的 hook
+#    不会被自动调用，必须显式转发，否则 LFS 对象不会上传；
+# 2) 再扫描待推送历史，阻断 ≥ 100 MB 且未走 LFS 的 blob（GitHub 单文件上限 100 MB）。
+# 紧急绕过：SKIP_LARGE_FILE_CHECK=1 git push ...
+set -u
+
+stdin_file=$(mktemp) || exit 1
+trap 'rm -f "$stdin_file"' 0
+cat > "$stdin_file"
+
+if command -v git-lfs >/dev/null 2>&1; then
+  git lfs pre-push "$@" < "$stdin_file"
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "[pre-push] git lfs pre-push 失败，已中止推送" >&2
+    exit "$status"
+  fi
+fi
+
+node scripts/check-large-files.mjs --push < "$stdin_file"

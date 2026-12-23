@@ -28,6 +28,7 @@
     Smartphone,
     MonitorSmartphone,
     Server,
+    ShieldAlert,
     Globe,
     FileUp,
     Moon,
@@ -73,6 +74,8 @@
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import ProjectAvatarStack from '$lib/avatars/ProjectAvatarStack.svelte';
   import UserAvatar from '$lib/avatars/UserAvatar.svelte';
+  import { activeTaskBadgePaint } from './active-task-badge';
+  import { pendingCardCountLabel } from './pending-card-badge';
   import SidebarUpdateButton from './SidebarUpdateButton.svelte';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import * as Sidebar from '$lib/components/ui/sidebar';
@@ -1126,6 +1129,24 @@
   {/if}
 {/snippet}
 
+<!-- 待确认权限卡片（头像右上角）：区别于第二行 meta 的小圆点与右上角任务 chip，
+     做成带琥珀底色 / 描边 / ShieldAlert 图标的紧凑卡片，一眼可认作待审批；
+     只用非交互 span（不嵌 button，点它仍触发外层行按钮）。positionClass 由调用方给
+     （展开态相对头像容器且偏移留在 MenuButton 的 p-1 内、ring 不被 overflow-hidden
+     裁剪；图标态相对头像触发按钮）。 -->
+{#snippet pendingPermissionCard(count: number, positionClass: string)}
+  <span
+    class="absolute {positionClass} z-10 inline-flex h-[18px] min-w-[18px] items-center justify-center gap-0.5 rounded-[5px] border border-amber-500 bg-amber-400 px-1 text-[10px] leading-none font-bold text-amber-950 shadow-sm ring-2 ring-sidebar"
+    role="img"
+    title={t('sidebar.pendingBadge', { count })}
+    aria-label={t('sidebar.pendingBadge', { count })}
+    data-testid="pending-badge"
+  >
+    <ShieldAlert size={11} strokeWidth={2.5} aria-hidden="true" />
+    <span>{pendingCardCountLabel(count)}</span>
+  </span>
+{/snippet}
+
 <!-- 设置页分类条目（展开/图标两模式共用）：hover 与激活底色同对话条目取同一套
      token（展开态 SIDEBAR_ROW_ACTIVE_CLASS，图标态 SIDEBAR_ICON_ACTIVE_CLASS）。 -->
 {#snippet settingsNavEntry(entry: SettingsNavEntry, iconMode: boolean)}
@@ -1210,16 +1231,17 @@
 {/snippet}
 
 {#snippet conversationRow(conversation: ConversationView)}
-  <!-- 预览行只在有内容（预览文本或未读/执行中/待确认信号）时渲染：
-       什么都没有的条目只剩名称一行，与头像垂直居中。 -->
+  <!-- 预览行只在有内容（预览文本或未读/执行中信号）时渲染：
+       什么都没有的条目只剩名称一行，与头像垂直居中。待确认权限不再占第二行，
+       改在头像右上角渲染权限卡片。 -->
   {@const preview = previewOf(conversation)}
   {@const previewView = parseConversationPreview(preview)}
+  {@const pendingCount = permissions.pendingCountOf(conversation.id)}
   {@const showMetaRow =
     preview.length > 0 ||
     ((conversation.unreadCount ?? 0) > 0 && !chat.isViewing(conversation.id)) ||
     ((chat.mentionCounts[conversation.id] ?? 0) > 0 && !chat.isViewing(conversation.id)) ||
-    (conversation.runningBotIds?.length ?? 0) > 0 ||
-    permissions.pendingCountOf(conversation.id) > 0}
+    (conversation.runningBotIds?.length ?? 0) > 0}
   <!-- 进行中任务数只挂单聊 Bot 行：任务按 Bot 归属、跨对话聚合，dm / 项目组
        行没有「一个 Bot 的任务」语义。 -->
   {@const taskBotId =
@@ -1248,7 +1270,12 @@
         onclick={() => void selectConversation(conversation.id)}
         data-testid={`conversation-item-${conversation.id}`}
       >
-        {@render conversationAvatar(conversation)}
+        <span class="relative inline-flex shrink-0">
+          {@render conversationAvatar(conversation)}
+          {#if pendingCount > 0}
+            {@render pendingPermissionCard(pendingCount, '-top-px -right-px')}
+          {/if}
+        </span>
         <span class="grid min-w-0 flex-1 gap-0.5 text-left leading-tight">
           <span class="flex items-center justify-between gap-1">
             <span class="min-w-0 flex-1 truncate text-sm" data-testid="conversation-name">
@@ -1262,8 +1289,8 @@
                 {nameOf(conversation)}
               {/if}
             </span>
-            <!-- mr-6：把右侧图标簇让开右上角的任务徽标（徽标绝对定位，宽度向左展开）。 -->
-            <span class="flex shrink-0 items-center gap-1 pr-2 {activeTaskCount > 0 ? 'mr-6' : ''}">
+            <!-- mr-8：把右侧图标簇让开右上角的任务徽标 chip（绝对定位，宽度向左展开）。 -->
+            <span class="flex shrink-0 items-center gap-1 pr-2 {activeTaskCount > 0 ? 'mr-8' : ''}">
               {#if isConversationPinned(sidebarSections.state, conversation.id)}
                 <Pin
                   size={12}
@@ -1303,15 +1330,6 @@
                   data-testid="running-dot"
                 ></span>
               {/if}
-              {#if permissions.pendingCountOf(conversation.id) > 0}
-                <span
-                  class="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] text-white"
-                  title={t('sidebar.pendingSuffix')}
-                  data-testid="pending-badge"
-                >
-                  {permissions.pendingCountOf(conversation.id)}
-                </span>
-              {/if}
               {#if preview.length > 0}
                 {#if previewView.kind === 'task'}
                   <!-- 任务卡预览：emoji 换成与右上角进行中任务徽标一致的 ListTodo。 -->
@@ -1332,12 +1350,17 @@
       {#if activeTaskCount > 0}
         <!-- 进行中任务数（与 RightPanel「任务」tab 同口径）：只在 >0 时出现，0 不占位。
              hover 提示「有 X 个任务正在执行」；点击 = 打开该 Bot 对话 + 展开右栏
-             「任务」tab。 -->
+             「任务」tab。chip 底色取该 Bot 强调色；前景按 avatarOnFillForeground：
+             非 auto 色一律白，auto（mono）随主题取反。 -->
+        {@const badgePaint = activeTaskBadgePaint(
+          conversation.bot?.accentColor ?? null,
+          conversation.bot?.avatar ?? null,
+        )}
         <Tooltip.Root>
           <Tooltip.Trigger
-            class="absolute top-1 right-2 flex cursor-pointer items-center gap-0.5 rounded px-0.5
-              text-[10px] text-muted-foreground transition-colors hover:text-foreground
-              focus-visible:ring-2 focus-visible:outline-none"
+            class="absolute top-1 right-2 flex h-4 cursor-pointer items-center gap-0.5 rounded-full px-1.5
+              text-[10px] leading-none font-medium focus-visible:ring-2 focus-visible:outline-none"
+            style="background: {badgePaint.background}; color: {badgePaint.foreground};"
             aria-label={t('sidebar.activeTaskBadge', { count: activeTaskCount })}
             onclick={() => void openTasksTab(conversation.id)}
             data-testid="bot-task-badge"
@@ -1589,7 +1612,7 @@
               {/if}
             {:else if collapsed}
               <!-- 图标模式：只剩头像，名称/预览走 hover 提示；未读/待确认/执行中
-               叠在头像角上（待确认优先于未读，都是必须看见的信号）。 -->
+               叠在头像角上（待确认以权限卡片优先于未读，都是必须看见的信号）。 -->
               {#each iconGroups as group, groupIndex (group.id)}
                 <!-- 组名在图标模式隐藏，分组之间用分隔线区分（同工作台下方的分隔线）。 -->
                 {#if groupIndex > 0}
@@ -1601,6 +1624,7 @@
                 {/if}
                 <Sidebar.Menu class="items-center">
                   {#each group.conversations as conversation (conversation.id)}
+                    {@const pendingCount = permissions.pendingCountOf(conversation.id)}
                     <Sidebar.MenuItem class="w-auto">
                       <Tooltip.Root>
                         <Tooltip.Trigger
@@ -1621,14 +1645,8 @@
                               data-testid="running-dot"
                             ></span>
                           {/if}
-                          {#if permissions.pendingCountOf(conversation.id) > 0}
-                            <span
-                              class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] text-white"
-                              title={t('sidebar.pendingSuffix')}
-                              data-testid="pending-badge"
-                            >
-                              {permissions.pendingCountOf(conversation.id)}
-                            </span>
+                          {#if pendingCount > 0}
+                            {@render pendingPermissionCard(pendingCount, '-top-0.5 -right-0.5')}
                             <!-- @ 提及角标（DEV-146）：优先于未读数，与团队切片窄行同款。 -->
                           {:else if (chat.mentionCounts[conversation.id] ?? 0) > 0 && !chat.isViewing(conversation.id)}
                             <span

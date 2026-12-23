@@ -1,5 +1,11 @@
 import { Type } from 'typebox';
-import { AppError, type MemoryKind, type Message, type ProfileCategory } from '@kepcup/shared';
+import {
+  AppError,
+  botIdentitySchema,
+  type MemoryKind,
+  type Message,
+  type ProfileCategory,
+} from '@kepcup/shared';
 import type { RunIdentity, ToolDefinition } from '../agent/types.js';
 import type { RetrievedMemories } from '../memory/retrieve.js';
 import type { RememberResult } from '../memory/service.js';
@@ -87,8 +93,12 @@ const KINDS = [
 ] as const;
 const CATEGORIES = ['basic', 'communication', 'work', 'interests', 'boundaries', 'recent'] as const;
 
-/** Whitelisted profile fields a bot may propose to change (design/03-bot.md). */
+/**
+ * Whitelisted profile fields a bot may propose to change (design/03-bot.md).
+ * identity.name 经用户批准后写入（bots.update 同步更新顶层 name 列）。
+ */
 export const PROFILE_CHANGE_FIELDS = [
+  'identity.name',
   'identity.bio',
   'persona.personality',
   'persona.tone',
@@ -98,6 +108,28 @@ export const PROFILE_CHANGE_FIELDS = [
   'role.expertise',
   'role.responsibilities',
 ] as const;
+
+const PROFILE_CHANGE_FIELD_LIST = PROFILE_CHANGE_FIELDS.join('、');
+
+/** 校验并归一名为 identity.name 的修改；其余字段原样返回。 */
+function normalizeProfileChanges(
+  changes: Array<{ field: string; value: string }>,
+): { ok: true; changes: Array<{ field: string; value: string }> } | { ok: false; content: string } {
+  const normalized: Array<{ field: string; value: string }> = [];
+  for (const change of changes) {
+    if (change.field !== 'identity.name') {
+      normalized.push(change);
+      continue;
+    }
+    const name = change.value.trim();
+    if (name.length === 0) return { ok: false, content: '员工名称不能为空' };
+    if (!botIdentitySchema.shape.name.safeParse(name).success) {
+      return { ok: false, content: '员工名称最长 50 个字符' };
+    }
+    normalized.push({ field: change.field, value: name });
+  }
+  return { ok: true, changes: normalized };
+}
 
 export function buildMemoryTools(input: {
   identity: RunIdentity;
@@ -340,8 +372,8 @@ export function buildMemoryTools(input: {
     name: 'propose_profile_change',
     description:
       identity.loopType === 'turn'
-        ? '向用户提出修改你自己 Profile 的建议（性格、语气、职责等），用户批准后写入。field 只能是：identity.bio、persona.personality、persona.tone、persona.style、persona.values、persona.sample_dialogues、role.expertise、role.responsibilities。提交后立即返回，不等待用户决定；用户决定后宿主会通知你结果。'
-        : '向用户提出修改你自己 Profile 的建议（性格、语气、职责等），用户批准后写入。field 只能是：identity.bio、persona.personality、persona.tone、persona.style、persona.values、persona.sample_dialogues、role.expertise、role.responsibilities。执行会等待用户决定。',
+        ? `向用户提出修改你自己 Profile 的建议（名字、简介、性格、语气、职责等），用户批准后写入。field 只能是：${PROFILE_CHANGE_FIELD_LIST}。提交后立即返回，不等待用户决定；用户决定后宿主会通知你结果。`
+        : `向用户提出修改你自己 Profile 的建议（名字、简介、性格、语气、职责等），用户批准后写入。field 只能是：${PROFILE_CHANGE_FIELD_LIST}。执行会等待用户决定。`,
     parameters: Type.Object({
       changes: Type.Array(Type.Object({ field: Type.String(), value: Type.String() }), {
         description: '要修改的字段与新值',
@@ -357,10 +389,15 @@ export function buildMemoryTools(input: {
       if (invalid.length > 0 || params.changes.length === 0) {
         return {
           ok: false,
-          content: `field 只能是：${PROFILE_CHANGE_FIELDS.join('、')}`,
+          content: `field 只能是：${PROFILE_CHANGE_FIELD_LIST}`,
           errorCode: 'INVALID_INPUT',
         };
       }
+      const normalized = normalizeProfileChanges(params.changes);
+      if (!normalized.ok) {
+        return { ok: false, content: normalized.content, errorCode: 'INVALID_INPUT' };
+      }
+      const changes = normalized.changes;
       // D75 审查 M4: a turn never parks on the user's decision — that would
       // hold the (bot, conversation) mailbox. Submit and move on.
       if (identity.loopType === 'turn') {
@@ -371,7 +408,7 @@ export function buildMemoryTools(input: {
             errorCode: 'NOT_SUPPORTED',
           };
         }
-        memory.submitProfileChange(identity, params.changes, params.reason);
+        memory.submitProfileChange(identity, changes, params.reason);
         return {
           ok: true,
           content:
@@ -381,7 +418,7 @@ export function buildMemoryTools(input: {
       try {
         const outcome = await memory.requestProfileChange(
           identity,
-          params.changes,
+          changes,
           params.reason,
           toolCtx.signal,
         );

@@ -10,7 +10,7 @@ import {
   universalGuidanceMarkdown,
 } from '../src/guidance/index.js';
 import { DIRECTIONS, directionById, resolveDirection } from '../src/guidance/directions.js';
-import { SIZE_BUDGETS, SIZE_PRESETS, sizeBrief, sizeFor } from '../src/guidance/sizes.js';
+import { SIZE_BUDGETS, SIZE_PRESETS, sizeBrief, sizeFor, sizeIndexMarkdown } from '../src/guidance/sizes.js';
 import { BUILTIN_FONTS, fontTableMarkdown } from '../src/guidance/fonts.js';
 import { REVIEW_GUIDE } from '../src/guidance/review.js';
 
@@ -122,8 +122,13 @@ test('size presets and budgets match the upstream table', () => {
   );
   assert.deepEqual(sizeFor('wechat-cover'), { id: 'wechat-cover', width: 900, height: 383 });
   assert.deepEqual(sizeFor('custom', 800, 600), { id: 'custom-800x600', width: 800, height: 600 });
+  assert.deepEqual(sizeFor('custom', 1080, 1920), { id: 'custom-1080x1920', width: 1080, height: 1920 });
   assert.match(sizeBrief(1080, 1440), /安全区/);
   assert.match(sizeBrief(800, 600), /非标准尺寸/);
+  assert.match(sizeBrief(1080, 1920), /非标准尺寸 1080×1920px/);
+  assert.match(sizeBrief(1080, 1920), /≥43px/);
+  assert.match(sizeBrief(1080, 1920), /≥77px/);
+  assert.match(sizeIndexMarkdown(), /不是白名单、不限制宽高比/);
   assert.equal(SIZE_PRESETS['video-cover'].width, 1920);
 });
 

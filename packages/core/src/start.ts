@@ -4684,6 +4684,19 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // D154 补充（2026-12-11）：启动时对已存在的 active Bot 幂等补齐 home。
     // 运行时新建的 Bot 仍在首个 cwd=home 的任务启动时懒创建；这里只覆盖启动
     // 那一刻已有的 Bot。单个 Bot 失败只记 warn，绝不阻塞启动。
+    // 启动自愈：历史不一致行（profile.identity.name 已写、bots.name 仍是占位名）
+    // 以 profile 为准回写展示名，避免侧栏与 Bot 自我认知分叉。
+    try {
+      const repaired = await bots.repairNameMismatches();
+      if (repaired.length > 0) {
+        logger.info({ bots: repaired, count: repaired.length }, 'bot name mismatch repaired');
+      }
+    } catch (error) {
+      logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'bot name mismatch repair failed',
+      );
+    }
     try {
       const activeBots = await bots.listActive();
       const backfill = botHome.backfill(activeBots.map((bot) => bot.id));

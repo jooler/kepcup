@@ -37,6 +37,11 @@ test('SKILL.md inlines every mandatory guidance and the full font catalog', () =
   assert.match(skill, /bot_home/);
   assert.match(skill, /Electron/);
   assert.match(skill, /scale` 默认 1x/);
+  assert.match(skill, /不限制宽高比/);
+  assert.match(skill, /不是白名单/);
+  assert.match(skill, /9:16 → 1080×1920/);
+  assert.match(skill, /2:1 → 1600×800/);
+  assert.match(skill, /21:9 → 2100×900/);
   assert.match(skill, /一次读一个或多个|一次读一张或多张/);
   for (const phrase of [
     '先定一件事',

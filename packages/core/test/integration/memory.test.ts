@@ -11,6 +11,7 @@ import {
   sendDrafts,
   step,
   waitFor,
+  waitForEvent,
 } from '@kepcup/testkit';
 import type { Bot, Run } from '@kepcup/shared';
 import type { CoreHarness } from '@kepcup/core';
@@ -378,6 +379,103 @@ describe('P07 记忆与画像（集成）', () => {
         { label: 'follow-up turn completed' },
       );
       expect(followUp.id).not.toBe(turn.id);
+    } finally {
+      await stack.cleanup();
+    }
+  }, 40_000);
+
+  it('propose_profile_change 可改名：批准后同步更新 bots.name 与 profile.identity.name，并广播 bot.updated', async () => {
+    const stack = await createTestStack({ env: TEST_ENV });
+    try {
+      const bot = await makeBot(stack.core, '阿改');
+      const conv = await openDirect(stack.core, bot.id);
+      stack.llm.script('mock-main', [
+        step().replyToolCall('propose_profile_change', {
+          changes: [{ field: 'identity.name', value: ' 新名字 ' }],
+          reason: '用户让我改名',
+        }),
+        step()
+          .expect((req) =>
+            JSON.stringify(req.body.messages).includes('修改建议已作为审批卡发给用户'),
+          )
+          .replyText('改名建议已提交'),
+        step()
+          .expect((req) => req.lastUserText().includes('profile_change_result'))
+          .replyText('名字已经改好了'),
+      ]);
+      stack.llm.script('mock-light', [
+        step().replyJson(emptyReflection()),
+        step().replyJson(emptyReflection()),
+      ]);
+
+      await sendDrafts(stack.core, conv.id, [{ text: '你以后叫新名字吧' }]);
+      await completedRun(stack.core, conv.id);
+
+      const approvals = (await stack.core.rpc.call('approvals.list', {
+        conversationId: conv.id,
+      })) as {
+        approvals: Array<{
+          id: string;
+          kind: string;
+          status: string;
+          payload: Record<string, unknown>;
+        }>;
+      };
+      const approval = approvals.approvals.find((a) => a.kind === 'profile_change');
+      expect(approval).toMatchObject({ status: 'pending' });
+      expect(approval!.payload['changes']).toEqual([{ field: 'identity.name', value: '新名字' }]);
+
+      const updatedEvent = waitForEvent<{ bot: Bot }>(
+        stack.core,
+        'bot.updated',
+        (payload) => payload.bot.id === bot.id && payload.bot.name === '新名字',
+      );
+      await stack.core.rpc.call('approvals.decide', { id: approval!.id, approve: true });
+      const event = await updatedEvent;
+      expect(event.bot.profile.identity.name).toBe('新名字');
+
+      const updated = (await stack.core.rpc.call('bots.get', { id: bot.id })) as { bot: Bot };
+      expect(updated.bot.name).toBe('新名字');
+      expect(updated.bot.profile.identity.name).toBe('新名字');
+
+      // 审批结果续跑完成后发新消息：Bot 下一轮 system prompt 看到的自身名字与展示名一致。
+      await waitFor(
+        async () => {
+          const messages = await listMessages(stack.core, conv.id);
+          return messages.some(
+            (m) =>
+              m.senderBotId === bot.id &&
+              m.kind === 'text' &&
+              'text' in m.content &&
+              m.content.text.includes('名字已经改好了'),
+          )
+            ? true
+            : null;
+        },
+        { label: 'profile change result reply' },
+      );
+      stack.llm.script('mock-main', [
+        step()
+          .expect((req) => JSON.stringify(req.body.messages).includes('名字：新名字'))
+          .replyText('我叫新名字'),
+      ]);
+      stack.llm.script('mock-light', [step().replyJson(emptyReflection())]);
+      await sendDrafts(stack.core, conv.id, [{ text: '你现在叫什么名字？' }]);
+      await waitFor(
+        async () => {
+          const messages = await listMessages(stack.core, conv.id);
+          return messages.some(
+            (m) =>
+              m.senderBotId === bot.id &&
+              m.kind === 'text' &&
+              'text' in m.content &&
+              m.content.text.includes('我叫新名字'),
+          )
+            ? true
+            : null;
+        },
+        { label: 'next turn reply' },
+      );
     } finally {
       await stack.cleanup();
     }

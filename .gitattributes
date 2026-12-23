@@ -1,2 +1,4 @@
 * text=auto eol=lf
-plugins/poster-generator/mcp/poster-generator.mcpb filter=lfs diff=lfs merge=lfs -text
+# 插件 MCPB 打包产物可达 100 MB 以上：统一走 Git LFS，禁止进入普通 git 对象。
+# （GitHub 单个非 LFS 文件上限 100 MB；旧 blob 留在历史里会导致整条分支推送被拒。）
+*.mcpb filter=lfs diff=lfs merge=lfs -text
