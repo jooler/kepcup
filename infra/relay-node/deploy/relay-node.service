@@ -1,0 +1,36 @@
+# /etc/systemd/system/relay-node.service
+# 单实例 Node 中转（remote.kepcup.com）。前置：
+#  - /opt/kepcup-relay/dist/main.cjs（`pnpm --filter @kepcup/relay-node build` 产物）
+#  - /etc/kepcup-relay/relay.env（由 .env.example 复制并设置权限）
+#  - 系统 Node.js >= 22.19（ExecStart 路径按 `command -v node` 调整）
+[Unit]
+Description=KepCup remote relay (remote.kepcup.com)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kepcup-relay
+Group=kepcup-relay
+WorkingDirectory=/opt/kepcup-relay
+EnvironmentFile=/etc/kepcup-relay/relay.env
+ExecStart=/usr/bin/node /opt/kepcup-relay/dist/main.cjs
+Restart=always
+RestartSec=2
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+# 基础加固：只读系统、无需 home、仅 IPv4/IPv6 网络（监听 127.0.0.1）
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

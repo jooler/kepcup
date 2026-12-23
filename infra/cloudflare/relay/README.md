@@ -4,6 +4,8 @@ D96 远程遥控的**公共哑中转**（设计 46 §4.3 / §7，执行方案 `t
 桌面（anchor）与每个遥控端（viewer）各连一条 WebSocket，中转按 envelope 明文头转发帧，**不理解内容**——负载全程端到端加密，
 中转不可信。**零持久化**：无 durable 写、不记录 IP、不落任何日志存储；会话 id 是不可猜的 ULID，多用户靠每会话一个 DO 实例天然隔离。
 
+> 部署到自建服务器（阿里云 ECS）的 Node 版入口见 [`infra/relay-node/README.md`](../../relay-node/README.md)：协议一致，共享同一份纯逻辑 `relay-session-logic.ts`，客户端无需改动。
+
 ```
 infra/cloudflare/relay/
   wrangler.jsonc    Worker + DO 绑定（RELAY_SESSION）+ 静态资产 + 路由 remote.kepcup.com

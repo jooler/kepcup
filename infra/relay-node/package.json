@@ -1,0 +1,23 @@
+{
+  "name": "@kepcup/relay-node",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "KepCup 远程遥控中转（remote.kepcup.com）的 Node 入口：协议与 Cloudflare Worker 实现兼容，可部署到自建服务器（如阿里云 ECS）。",
+  "license": "GPL-3.0",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/main.cjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5.12",
+    "esbuild": "0.28.2"
+  }
+}

@@ -1,0 +1,41 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_HOST, DEFAULT_PORT, loadConfig, parsePort, parseTrustProxy } from '../src/config';
+
+describe('relay-node 配置解析', () => {
+  it('空环境使用安全默认值：127.0.0.1:8787，不信任代理', () => {
+    expect(loadConfig({})).toEqual({
+      host: DEFAULT_HOST,
+      port: DEFAULT_PORT,
+      trustProxy: false,
+    });
+    expect(loadConfig({ HOST: '   ', PORT: '  ', TRUST_PROXY: ' ' })).toEqual({
+      host: '127.0.0.1',
+      port: 8787,
+      trustProxy: false,
+    });
+  });
+
+  it('读取自定义 host / port / trustProxy', () => {
+    expect(loadConfig({ HOST: '0.0.0.0', PORT: '9000', TRUST_PROXY: '1' })).toEqual({
+      host: '0.0.0.0',
+      port: 9000,
+      trustProxy: true,
+    });
+  });
+
+  it('TRUST_PROXY 只接受明确布尔值，未知值抛错（避免拼错静默关闭防护）', () => {
+    for (const raw of ['1', 'true', 'YES', 'on']) expect(parseTrustProxy(raw)).toBe(true);
+    for (const raw of [undefined, '', '0', 'false', 'no', 'off']) {
+      expect(parseTrustProxy(raw)).toBe(false);
+    }
+    expect(() => parseTrustProxy('maybe')).toThrow(/TRUST_PROXY/);
+  });
+
+  it('PORT 必须为 1–65535 的整数', () => {
+    expect(parsePort(undefined)).toBe(8787);
+    expect(parsePort('65535')).toBe(65535);
+    for (const raw of ['0', '65536', '-1', '1.5', '80abc', 'abc']) {
+      expect(() => parsePort(raw), raw).toThrow(/PORT/);
+    }
+  });
+});
