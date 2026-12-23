@@ -3,7 +3,9 @@ import {
   APP_RPC_METHODS,
   DEFAULT_RELAY_URL,
   DESKTOP_ONLY_CAPABILITIES,
+  LEGACY_DEFAULT_RELAY_URL,
   PAIRING_TTL_MS,
+  isLegacyDefaultRelayUrl,
   RELAY_FRAGMENT_THRESHOLD_BYTES,
   RELAY_MAX_FRAME_BYTES,
   RELAY_MAX_LOGICAL_BYTES,
@@ -47,12 +49,18 @@ function envelope(overrides: Partial<Parameters<typeof relayEnvelopeSchema.parse
 
 describe('relay endpoint & pairing contracts', () => {
   it('relay endpoint accepts ws/wss only', () => {
-    expect(relayEndpointSchema.parse('wss://remote.kepcup.com')).toBe('wss://remote.kepcup.com');
+    expect(relayEndpointSchema.parse('wss://remote.yihu.team')).toBe('wss://remote.yihu.team');
     expect(relayEndpointSchema.parse('ws://127.0.0.1:8787')).toBe('ws://127.0.0.1:8787');
-    for (const bad of ['https://remote.kepcup.com', 'remote.kepcup.com', '', 'wss://', 'ftp://x']) {
+    for (const bad of ['https://remote.yihu.team', 'remote.yihu.team', '', 'wss://', 'ftp://x']) {
       expect(relayEndpointSchema.safeParse(bad).success).toBe(false);
     }
-    expect(DEFAULT_RELAY_URL).toBe('wss://remote.kepcup.com');
+    expect(DEFAULT_RELAY_URL).toBe('wss://remote.yihu.team');
+    expect(LEGACY_DEFAULT_RELAY_URL).toBe('wss://remote.kepcup.com');
+    // 旧默认（含尾斜杠）识别为未自定义；自填的自建中转地址不误判。
+    expect(isLegacyDefaultRelayUrl(LEGACY_DEFAULT_RELAY_URL)).toBe(true);
+    expect(isLegacyDefaultRelayUrl(`${LEGACY_DEFAULT_RELAY_URL}/`)).toBe(true);
+    expect(isLegacyDefaultRelayUrl(DEFAULT_RELAY_URL)).toBe(false);
+    expect(isLegacyDefaultRelayUrl('wss://relay.example.com')).toBe(false);
   });
 
   it('paired device round-trips; bad fingerprints and device ids rejected', () => {
@@ -385,9 +393,9 @@ describe('principal seams on shared contracts (62.11 T1)', () => {
         .changedSince,
     ).toBe(1_700_000_000_000);
     // beforeSeq alone keeps working (existing pagination).
-    expect(messagesListInputSchema.parse({ conversationId: 'conv_1', beforeSeq: 9 }).beforeSeq).toBe(
-      9,
-    );
+    expect(
+      messagesListInputSchema.parse({ conversationId: 'conv_1', beforeSeq: 9 }).beforeSeq,
+    ).toBe(9);
     // Any two (or three) of the cursors together are rejected.
     expect(() =>
       messagesListInputSchema.parse({ conversationId: 'conv_1', beforeSeq: 9, afterSeq: 5 }),

@@ -177,7 +177,7 @@ function makeHub(appMethods: Record<string, RpcMethodSpec> = {}): HubRig {
   };
 }
 
-async function enableRemote(rig: HubRig, relayUrl = 'wss://remote.kepcup.com'): Promise<void> {
+async function enableRemote(rig: HubRig, relayUrl = 'wss://remote.yihu.team'): Promise<void> {
   await rig.hub.configSet({ enabled: true, relayUrl });
 }
 
@@ -298,7 +298,19 @@ describe('remote hub: config & status', () => {
 
     const offer = await rig.hub.createPairing();
     expect((await rig.hub.status()).anchor).toBe('online');
-    expect(rig.relay.url).toBe(`wss://remote.kepcup.com/ws/${offer.sessionId}?role=anchor`);
+    expect(rig.relay.url).toBe(`wss://remote.yihu.team/ws/${offer.sessionId}?role=anchor`);
+  });
+
+  it('默认中转地址为 remote.yihu.team：连接手机二维码链接与 anchor 连接均用新域名', async () => {
+    const rig = makeHub();
+    await rig.hub.configSet({ enabled: true });
+    const offer = await rig.hub.createPairing();
+    expect(
+      offer.url.startsWith(
+        `https://remote.yihu.team/#pair=${encodeURIComponent('wss://remote.yihu.team')},`,
+      ),
+    ).toBe(true);
+    expect(rig.relay.url).toBe(`wss://remote.yihu.team/ws/${offer.sessionId}?role=anchor`);
   });
 
   it('按需连接：配对确认后进驻留窗；无设备跟进则窗口结束断开', async () => {

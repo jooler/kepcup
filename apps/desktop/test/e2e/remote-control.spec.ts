@@ -193,7 +193,7 @@ test.describe('D96 远程遥控', () => {
       await expect(page.locator('[data-testid="remote-pair-gate"]')).toBeVisible();
       await expect(page.locator('[data-testid="remote-qr"]')).toHaveCount(0);
 
-      // e2e 不得触达线上中转：默认地址是 wss://remote.kepcup.com，而勾选出码即
+      // e2e 不得触达线上中转：默认地址是 wss://remote.yihu.team，而勾选出码即
       // 开窗连接。趁开关未开先把中转地址指到本地空端口（此刻按需策略下零连接；
       // 勾选后 offer 窗口内只连本地空端口 → error，无外联）。
       await rpc(page, 'remote.config.set', { relayUrl: 'ws://127.0.0.1:1' });

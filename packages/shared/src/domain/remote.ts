@@ -70,7 +70,19 @@ export const REMOTE_TOKEN_BYTES = 32;
 export const RELAY_HEARTBEAT_MS = 30 * 1000;
 
 /** 默认公共中转（设计 §1.7；设置里可改、可自建替代）。 */
-export const DEFAULT_RELAY_URL = 'wss://remote.kepcup.com';
+export const DEFAULT_RELAY_URL = 'wss://remote.yihu.team';
+
+/**
+ * 旧默认中转地址（Cloudflare Worker 版 `remote.kepcup.com`；默认值切到
+ * `remote.yihu.team` 前的存量值）。存量设置里等于该值（含尾斜杠）视作「未自定义」，
+ * 读取时迁到新默认；用户自填的其它地址保留不动。
+ */
+export const LEGACY_DEFAULT_RELAY_URL = 'wss://remote.kepcup.com';
+
+/** 存量设置值是否为旧默认中转地址（仅去尾斜杠比较）。 */
+export function isLegacyDefaultRelayUrl(value: string): boolean {
+  return value.replace(/\/+$/, '') === LEGACY_DEFAULT_RELAY_URL;
+}
 
 // --- 基础形状 -----------------------------------------------------------------
 
