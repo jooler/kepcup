@@ -223,6 +223,31 @@ function cacheControlFor(relativePath: string): string {
   return 'public, max-age=3600';
 }
 
+/**
+ * 认证 / 管理 API 命名空间：中转本体不提供这些路由（配对模式语义），必须回 404，
+ * 不能落进 SPA 回退。否则 PWA 启动探测 `GET /api/auth/whoami` 会拿到 `200 index.html`，
+ * 被误判成「账号密码服务器」而忽略 `#pair=`，界面停在「正在连接桌面…」。
+ */
+function isApiNamespace(pathname: string): boolean {
+  return (
+    pathname === '/api' ||
+    pathname.startsWith('/api/') ||
+    pathname === '/admin' ||
+    pathname.startsWith('/admin/')
+  );
+}
+
+function sendJsonNotFound(res: ServerResponse): void {
+  const body = '{"error":"not_found"}';
+  res.writeHead(404, {
+    'content-type': 'application/json; charset=utf-8',
+    'x-content-type-options': 'nosniff',
+    'cache-control': 'no-store',
+    'content-length': String(Buffer.byteLength(body)),
+  });
+  res.end(body);
+}
+
 /** SPA 回退只用于“页面请求”：无扩展名的路径，或浏览器接受 text/html 的导航请求。 */
 function wantsSpaFallback(pathname: string, req: IncomingMessage): boolean {
   if (path.posix.extname(pathname) === '') return true;
@@ -434,6 +459,16 @@ export function createRelayServer(options: RelayServerOptions = {}): RelayServer
       }
       // 校验通过但没走到 upgrade 事件（例如缺少 Connection: Upgrade）：与 Worker 一致回 426。
       sendText(res, 426, 'websocket required');
+      return;
+    }
+    if (isApiNamespace(url.pathname)) {
+      // 与 apps/server 的配对模式宿主一致：/api、/admin 恒回 JSON 404（不落 SPA 回退）。
+      sendJsonNotFound(res);
+      return;
+    }
+    if (url.pathname === '/rpc') {
+      // 只有密码模式宿主才有 /rpc 会话端点；中转宿主的非升级请求直接 404。
+      sendText(res, 404, 'not found');
       return;
     }
     if (staticRoot !== null) {

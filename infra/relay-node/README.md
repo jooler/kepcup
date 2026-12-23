@@ -41,7 +41,7 @@ Node 运行层与 Worker 的差异：
 | `HOST` | `127.0.0.1` | 监听地址；默认只允许本机 Nginx 反代访问 |
 | `PORT` | `8787` | 监听端口（1–65535 整数） |
 | `TRUST_PROXY` | `0` | `1/true/yes/on` 时信任 `X-Real-IP`（其次 `X-Forwarded-For` 首跳，必须是合法 IP）作为 per-IP 限流键；其他布尔写法为关；未知值启动报错 |
-| `STATIC_DIR` | `public` | 静态 PWA 目录（相对运行目录解析为绝对路径）；`/healthz`、`/ws/` 优先，其余 GET/HEAD 读文件，页面请求/未知路径回退 `index.html`，缺失资源 404，拒绝点文件与路径穿越 |
+| `STATIC_DIR` | `public` | 静态 PWA 目录（相对运行目录解析为绝对路径）；`/healthz`、`/ws/` 优先，`/api` 与 `/admin` 恒回 JSON 404、`/rpc` 回 404（配对模式语义，不落 SPA 回退），其余 GET/HEAD 读文件，页面请求/未知路径回退 `index.html`，缺失资源 404，拒绝点文件与路径穿越 |
 
 - 生产建议：Node 保持 `HOST=127.0.0.1` + `TRUST_PROXY=1`（Nginx 在 `location /ws/` 用 `$remote_addr` 覆写 `X-Real-IP`），
   安全组不要放行 8787；这样客户端直连不到 Node，无法伪造 IP 头绕过限流。
@@ -54,7 +54,7 @@ Node 运行层与 Worker 的差异：
 pnpm install --frozen-lockfile
 pnpm --filter @kepcup/relay-node typecheck
 pnpm --filter @kepcup/relay-node build          # → infra/relay-node/dist/main.cjs（单文件）
-node scripts/run-tests.mjs run infra/relay-node # 定向单测（20 例）
+node scripts/run-tests.mjs run infra/relay-node # 定向单测（21 例）
 HOST=127.0.0.1 PORT=8787 node infra/relay-node/dist/main.cjs
 curl -fsS http://127.0.0.1:8787/healthz         # → ok
 ```
@@ -62,7 +62,7 @@ curl -fsS http://127.0.0.1:8787/healthz         # → ok
 `dist/main.cjs` 是自包含 bundle（`ws` 已打入，仅保留可选原生加速依赖 `bufferutil` / `utf-8-validate` 为 external，未安装时走纯 JS），
 复制到服务器即可运行，不需要在 ECS 上安装 `node_modules`（需要 Node.js ≥ 22.19）。
 
-> 已验证范围：本仓库本机通过上述构建、typecheck、eslint/prettier、20 个定向单测，并在**没有 node_modules 的临时目录**里用 `node dist/main.cjs`
+> 已验证范围：本仓库本机通过上述构建、typecheck、eslint/prettier、21 个定向单测，并在**没有 node_modules 的临时目录**里用 `node dist/main.cjs`
 > 验证 `/healthz` 与静态/路由响应。ECS 上的 systemd、Nginx、证书、DNS 切换步骤需按实际环境逐项核对。
 
 ## 两种静态托管方式

@@ -336,6 +336,32 @@ describe('relay-node 入口：内置静态 PWA 托管', () => {
     expect(post.headers.get('allow')).toBe('GET, HEAD');
   });
 
+  it('/api 与 /admin 恒回 JSON 404、/rpc 回 404，不落 SPA 回退（PWA 配对模式探测依赖）', async () => {
+    const staticDir = await createStaticFixture();
+    const { base } = await startServer({ staticDir });
+
+    // 浏览器导航头也必须是 404：/api/auth/whoami 拿到 200 HTML 会让 PWA 误判成密码服务器。
+    const whoami = await fetch(`${base}/api/auth/whoami?probe=x`, {
+      headers: { accept: 'text/html' },
+    });
+    expect(whoami.status).toBe(404);
+    expect(whoami.headers.get('content-type')).toBe('application/json; charset=utf-8');
+    expect(whoami.headers.get('cache-control')).toBe('no-store');
+    expect(await whoami.json()).toEqual({ error: 'not_found' });
+
+    const login = await fetch(`${base}/api/auth/login`, { method: 'POST' });
+    expect(login.status).toBe(404);
+    expect(await login.json()).toEqual({ error: 'not_found' });
+
+    const admin = await fetch(`${base}/admin/status`, { headers: { accept: 'text/html' } });
+    expect(admin.status).toBe(404);
+    expect(await admin.json()).toEqual({ error: 'not_found' });
+
+    const rpc = await fetch(`${base}/rpc`, { headers: { accept: 'text/html' } });
+    expect(rpc.status).toBe(404);
+    expect(await rpc.text()).toBe('not found');
+  });
+
   it('未配置 staticDir 时保持旧行为：非 /healthz、/ws 路径 404', async () => {
     const { base } = await startServer();
     const res = await fetch(`${base}/index.html`);
