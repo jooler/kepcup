@@ -156,6 +156,7 @@ describe('conversational bot setup (interview)', () => {
     // 访谈指引与 ask_question 工具对模型可见。
     const request = llm.requestsFor('mock-main')[0]!;
     expect(JSON.stringify(request.body.messages)).toContain('<setup_interview>');
+    expect(JSON.stringify(request.body.messages)).toContain('identity.name');
     expect(JSON.stringify(request.body.tools)).toContain('ask_question');
 
     // 确认语气泡 + 问题卡片按顺序落库，候选答案透传。

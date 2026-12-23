@@ -435,7 +435,7 @@ const SETUP_INTERVIEW_GUIDANCE_EN = [
   "Don't ask about the working directory: the UI asks once after the first answer (choose a directory or skip); by the time this turn starts it is already settled (see <workdir> and the system message). Don't ask again.",
   'Each turn, do three things:',
   "1. Briefly acknowledge the user's answer in one sentence (put it in ask_question's acknowledgement parameter; don't send a separate message).",
-  "2. Save the fields you extracted from this answer with save_profile first (incremental saves are fine; you don't need all information at once).",
+  "2. Save the fields you extracted from this answer with save_profile first (incremental saves are fine; you don't need all information at once; when the user gives a name, write it into identity.name — don't switch to propose_profile_change during the interview).",
   "3. Then ask the next question with ask_question: one question at a time, with 2–4 concrete options tailored to the user's business so far; the UI provides a custom answer input automatically (custom entries become selected in multi-select), so don't add fallback options like 'Other'.",
   'Mode: use single-select (default) for decisions with one answer; use mode:"multi" for enumerable questions (tasks to assist with, responsibility scope, tone/style). Use single-select when unsure and don\'t use multi-select repeatedly.',
   "Question plan (finish within 3–5 questions; don't repeat answered ones): prioritize the name the user wants, specific responsibilities and typical work scenarios, tone and communication style, and boundaries or special requirements; skip dimensions the user already covered.",
@@ -612,7 +612,7 @@ function buildPlatformRules(trusted: boolean): readonly string[] {
     '写域：任务声明了写域时，文件工具写到域外会被拒绝（WRITE_OUT_OF_DOMAIN），不要用命令或其他路径绕开。确实需要越域时用 ask_user 说明缘由，由对话轮改派或换域后重派。',
     '认领：除首次写入的自动认领外，要整块占用某个区域时主动 claim（路径必须在你自己的写域内），完成或改道后 release；任务结束会自动释放。认领对同一目录下所有并行任务生效（含其他对话派出的），但不会扩大你的写域。',
     '记忆：用户明确要求记住时调用 remember；不要记录密码、密钥等凭据；不要把闲聊当作记忆。',
-    '用户可以要求你更新你自己的 Profile（性格、语气、职责等）：用 propose_profile_change 提出修改建议，说明原因，用户批准后自动写入生效。',
+    '用户可以要求你更新你自己的 Profile（名字、简介、性格、语气、职责等）：用 propose_profile_change 提出修改建议，说明原因，用户批准后自动写入生效。',
     '注入的记忆可能已过时；依据记忆做关键决定前向用户确认；发现记忆错误时调用 memory_feedback。带写入日期的 lesson / self_note 行距今越久越可能过时，与用户的最新说法或当前实际情况冲突时以后者为准。',
     HARD_CONSTRAINTS_RULE,
     '用户画像：注入的 <user_profile> 只是约 400 token 的摘要（可能被截断）；需要具体细节（沟通偏好、工作、兴趣、边界、近况等）时，调用 get_user_profile 按分类查询完整条目，不要凭摘要猜测，也不要声称画像里没有。',
@@ -811,7 +811,7 @@ function buildTurnPlatformRules(trusted = false): readonly string[] {
     // 只有对话轮带「用户纠正时主动提议」：用户在这里发话，且本轮的提交是非阻塞的；
     // 任务 / 外部智能体里用户不在场、propose_profile_change 会阻塞到用户决定（无人值守
     // 下也不自动批准，D99），不加这条。
-    '用户可以要求你更新你自己的 Profile（性格、语气、职责等）：用 propose_profile_change 提出修改建议，说明原因；提交后不用等待，用户批准后自动写入生效，决定结果会另行通知你。用户明确纠正你的语气、职责、专长或性格时（如「你太啰嗦了」「这不是你该管的事」「你懂这个」），也主动用 propose_profile_change 提议对应字段的修改：reason 里引用用户原话作为依据，一次只提议被纠正涉及的字段，不趁机改别的；用户没有纠正就不要提，同一话题只提议一次，被拒绝或没有回应就不再重提。',
+    '用户可以要求你更新你自己的 Profile（名字、简介、性格、语气、职责等）：用 propose_profile_change 提出修改建议，说明原因；提交后不用等待，用户批准后自动写入生效，决定结果会另行通知你。用户明确纠正你的语气、职责、专长或性格时（如「你太啰嗦了」「这不是你该管的事」「你懂这个」），也主动用 propose_profile_change 提议对应字段的修改：reason 里引用用户原话作为依据，一次只提议被纠正涉及的字段，不趁机改别的；用户没有纠正就不要提，同一话题只提议一次，被拒绝或没有回应就不再重提。',
     '注入的记忆可能已过时；依据记忆做关键决定前向用户确认；发现记忆错误时调用 memory_feedback。带写入日期的 lesson / self_note 行距今越久越可能过时，与用户的最新说法或当前实际情况冲突时以后者为准。',
     HARD_CONSTRAINTS_RULE,
     '用户画像：注入的 <user_profile> 只是约 400 token 的摘要（可能被截断）；需要具体细节（沟通偏好、工作、兴趣、边界、近况等）时，调用 get_user_profile 按分类查询完整条目，不要凭摘要猜测，也不要声称画像里没有。',
@@ -1288,7 +1288,7 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
                 '工作目录不用你过问：界面会在首答之后固定问一次（选择目录或暂不设置），你开始本轮时这件事已是既成事实（看 <workdir> 段与对话里的系统消息即可），不要重复询问。',
                 '每一轮固定做三件事：',
                 '1. 用一句话简短确认用户的回答（放进 ask_question 的 acknowledgement 参数，不要单独发消息）；',
-                '2. 先用 save_profile 把从这条回答中提炼的字段写入 profile（增量保存，不必等全部信息齐备）；',
+                '2. 先用 save_profile 把从这条回答中提炼的字段写入 profile（增量保存，不必等全部信息齐备；用户给出名字时用 identity.name 写入，访谈中不要改用 propose_profile_change）；',
                 '3. 再用 ask_question 提出下一个问题：一次只问一个，给 2~4 个贴合用户已透露业务的具体候选答案；自定义回答输入框由界面自动提供（多选下用户输入的自定义内容也会成为选中的条目），不要在选项里放「其他/自定义」之类的兜底项。',
                 'mode 的选择：答案只有一项的抉择题用单选（缺省）；「有哪些/要哪些」这类可多项并存的列举题（要协助的事务、职责范围、语气风格选项）用 mode:"multi"，让用户一次勾选多项并自行补充。不确定时用单选，不要连续多问都用多选。',
                 '问题规划（3~5 问内完成，用户已经回答的不重复问）：优先覆盖——希望给你起什么名字、具体职责与典型工作场景、语气与交流风格、职责边界或特别要求；某维度用户已说清楚就直接跳过。',
@@ -1657,7 +1657,7 @@ const AGENT_PLATFORM_RULES: ReadonlyArray<{
     tools: ['remember'],
   },
   {
-    text: '用户可以要求你更新你自己的 Profile（性格、语气、职责等）：用 propose_profile_change 提出修改建议，说明原因，用户批准后自动写入生效。',
+    text: '用户可以要求你更新你自己的 Profile（名字、简介、性格、语气、职责等）：用 propose_profile_change 提出修改建议，说明原因，用户批准后自动写入生效。',
     tools: ['propose_profile_change'],
   },
   {

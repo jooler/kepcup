@@ -1284,7 +1284,8 @@ export class MemoryService {
       const bot = await this.#deps.bots.get(botId);
       if (bot !== null) {
         const nextProfile = applyProfileChanges(bot.profile, changes);
-        await this.#deps.bots.update(botId, nextProfile);
+        const updated = await this.#deps.bots.update(botId, nextProfile);
+        this.#deps.publish?.('bot.updated', { bot: updated });
       }
     }
     return { approved: true, note: '' };
@@ -1327,7 +1328,11 @@ export class MemoryService {
           try {
             const bot = botId !== null ? await this.#deps.bots.get(botId) : null;
             if (bot !== null && botId !== null) {
-              await this.#deps.bots.update(botId, applyProfileChanges(bot.profile, changes));
+              const updated = await this.#deps.bots.update(
+                botId,
+                applyProfileChanges(bot.profile, changes),
+              );
+              this.#deps.publish?.('bot.updated', { bot: updated });
             } else {
               note = '员工已不存在，未写入';
             }
@@ -2024,8 +2029,8 @@ function firstSentenceWithinTokens(text: string, budget: number): string {
 const MEMORY_MEDIA_USAGE: MediaUsageContext = { loopType: 'memory' };
 
 const PROFILE_FIELD_SETTERS: Record<string, (profile: BotProfile, value: string) => void> = {
-  // identity.name 仅被 setup interview（对话式新建）写入；常规审批路径的
-  // 白名单是 PROFILE_CHANGE_FIELDS（不含 name），此处只是写入器的全集。
+  // identity.name 可经 setup interview 的 save_profile 直写，或经
+  // propose_profile_change 提交、用户批准后写入（两者共用此写入器）。
   'identity.name': (profile, value) => {
     profile.identity.name = value;
   },
