@@ -1,0 +1,5 @@
+#!/bin/sh
+# 提交前检查暂存区：阻止未走 Git LFS 的大文件（≥ 50 MB）进入普通 git 对象。
+# 启用：pnpm hooks:install（git config core.hooksPath .githooks）
+# 紧急绕过：SKIP_LARGE_FILE_CHECK=1 git commit ...
+exec node scripts/check-large-files.mjs --staged

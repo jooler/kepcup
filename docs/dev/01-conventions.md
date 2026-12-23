@@ -253,3 +253,4 @@ kepcup/
 - 提交信息使用 Conventional Commits：`feat(core): ...`、`fix(renderer): ...`、`test(...)`、`docs(...)`、`chore(...)`。
 - 每个提交保持可构建、测试通过。
 - 一个阶段可以有多个提交；阶段结束时 PROGRESS.md 的更新作为单独提交。
+- 大文件与 Git LFS：`*.mcpb` 等大二进制走 LFS（规则见 `.gitattributes`）。克隆后在仓库根执行一次 `pnpm hooks:install`（`git config core.hooksPath .githooks`）启用仓库钩子：`pre-commit` 拒绝暂存区 ≥ 50 MB 且未走 LFS 的文件，`pre-push` 先转发 `git lfs pre-push` 再拒绝待推历史中 ≥ 100 MB 的非 LFS blob（CI 用同一脚本复查 PR/push 范围；脚本自测：`node --test scripts/check-large-files.test.mjs`）。紧急绕过本地钩子：`SKIP_LARGE_FILE_CHECK=1`，CI 不生效。
