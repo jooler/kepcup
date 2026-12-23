@@ -124,7 +124,7 @@ test('MCP tools work with Bot Home and the desktop render bridge', { timeout: 60
     });
     const init = await server.waitFor((m) => m.id === 1);
     assert.equal(init.result.serverInfo.name, 'poster-generator');
-    assert.equal(init.result.serverInfo.version, '0.4.4');
+    assert.equal(init.result.serverInfo.version, '0.4.5');
     assert.match(init.result.instructions, /bot_home/);
     assert.match(init.result.instructions, /可一次读一个或多个/);
 

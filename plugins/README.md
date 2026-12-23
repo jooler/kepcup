@@ -704,3 +704,34 @@ cd infra/cloudflare/directory && npx wrangler deploy
   版本 0.2.3。
 - 可见性：`engines.kepcup >=0.6.14`，0.6.14 及以上客户端可在市场看到并安装 0.2.3；待发布批次
   （dashscope / volcengine-ark / mcp-feishu / reference-media）未纳入。
+
+### 海报生成 0.4.5 升版（1 个，2026-12-23 发布）
+
+- `poster-generator` 0.4.4 → **0.4.5**（`io.kepcup` 命名空间，tier `verified`）：修正尺寸 / 宽高比
+  推断误导——`poster_brief` 只有在出现显式比例词且比例与预设完全一致时才命中预设（如 `1:1` →
+  `square-1080`、`16:9` → `video-cover`）；不属于任何预设的比例（如 `9:16`、`2:1`、`21:9`）不再
+  落回关键词推断，而是返回「尚未确定尺寸」并要求传 `width` / `height`；工具描述、SKILL.md 与
+  README 统一写明 6 个预设只是快捷写法、不是白名单，任意整数 `width` / `height`（120–8192px，
+  总像素 ≤32MP）均可。MCPB 重建并同步 manifest / server 版本（0.4.5），内置 29 款字体不变。
+- 独立审查：0.4.4 代码改动（`8047c182`）经审查专员审查，结论阻断 0 / 重要 0 / 建议 5（建议项
+  不影响主流程，未处理）；本次升版仅同步版本号与重建产物。
+- 校验：`app-validator validate plugins/poster-generator` PASS（0 error / 0 warning）；两次 `pack`
+  sha256 一致（`6c5077d5…`，124,356,385 B）；`node --test test/*.test.js` 37/37 通过、
+  `gen-skill --check` 最新。
+- **engines 保持 `>=0.6.19`**：清单未新增宿主不认识的 strict 字段（仅版本号与代码变化），仍依赖
+  0.6.19 桌面内置渲染桥；更早宿主在索引层过滤本条目。
+- 上架前对拍：线上 36 个其余包**直接从线上 R2 按索引 sha256 拉回**并逐字节校验通过（sha256 / 大小
+  36/36 一致，R2 零重传），不重打包；发布集 = 线上 37 条中替换 `poster-generator` 0.4.4 → 0.4.5，
+  仍为 37 条。新对象仅 `poster-generator`
+  （`6c5077d57a30426848d2652808fefb3d44ed3c5693e673bacc9334e485748188`，124,356,385 B）；0.4.4 旧对象
+  （`79979c4a…`，124,354,925 B）保留在 R2 但不再入索引。其余条目仅 `updatedAt` 随签名集合文件
+  mtime 变化。
+- 签名索引 `generatedAt=2026-12-23T07:07:42.852Z`（严格递增、37 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 1 包后
+  `wrangler deploy`（`infra/cloudflare/directory`）上线：`Uploaded kepcup-directory`、
+  `dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker version
+  `3918cf01-a204-4c62-b669-3d00849418f4`。线上索引与 `.sig` 拉回与签名产物逐字节一致、
+  `--verify` 通过；**37 个包逐一 sha256 / 大小复核通过**（37 ok / 0 fail），线上 `poster-generator`
+  版本 0.4.5。
+- 可见性：`engines.kepcup >=0.6.19`，0.6.19 及以上客户端可在市场看到并安装 0.4.5；待发布批次
+  （dashscope / volcengine-ark / mcp-feishu / reference-media）未纳入。
