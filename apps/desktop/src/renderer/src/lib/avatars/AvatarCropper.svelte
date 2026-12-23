@@ -11,7 +11,13 @@
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
   import * as Dialog from '$lib/components/ui/dialog';
-  import { canvasToAvatarPayload, loadImageFromFile, revokeLoadedImage } from './upload-image';
+  import {
+    canvasToAvatarPayload,
+    isSvgImage,
+    loadImageFromFile,
+    rasterizeSvgImage,
+    revokeLoadedImage,
+  } from './upload-image';
 
   let {
     file,
@@ -34,6 +40,8 @@
   const MAX_ZOOM = 5;
 
   let image = $state<HTMLImageElement | null>(null);
+  // 裁切源：位图直接用图片；SVG 用先光栅化的高分辨率 canvas（见 rasterizeSvgImage）。
+  let cropSource = $state<HTMLImageElement | HTMLCanvasElement | null>(null);
   let loadFailed = $state(false);
   let zoom = $state(1);
   let ox = $state(0);
@@ -52,6 +60,7 @@
           return;
         }
         loaded = img;
+        cropSource = isSvgImage(file) ? rasterizeSvgImage(img) : img;
         image = img;
         zoom = 1;
         ox = 0;
@@ -66,10 +75,20 @@
     };
   });
 
+  /** 裁切源的像素尺寸（canvas 按 width/height，图片按 naturalWidth/Height）。 */
+  const sourceSize = $derived.by(() => {
+    const source = cropSource;
+    if (source === null) return null;
+    const w = 'naturalWidth' in source ? source.naturalWidth : source.width;
+    const h = 'naturalWidth' in source ? source.naturalHeight : source.height;
+    return w === 0 || h === 0 ? null : { w, h };
+  });
+
   /** cover 基准（zoom=1 时刚好铺满视口）下的显示尺寸与平移边界。 */
   const dims = $derived.by(() => {
-    const w = image?.naturalWidth ?? 0;
-    const h = image?.naturalHeight ?? 0;
+    const size = sourceSize;
+    if (size === null) return null;
+    const { w, h } = size;
     if (w === 0 || h === 0) return null;
     const s = Math.max(VIEW / w, VIEW / h) * zoom;
     const dw = w * s;
@@ -130,19 +149,19 @@
   }
 
   async function confirm(): Promise<void> {
-    if (!image || !dims) return;
+    if (!image || !cropSource || !sourceSize || !dims) return;
     const sw = VIEW / dims.s;
     const sx = (dims.dw - VIEW) / 2 / dims.s - ox / dims.s;
     const sy = (dims.dh - VIEW) / 2 / dims.s - oy / dims.s;
     // 裁切源矩形夹回图片边界（cover + 平移边界已保证，只防浮点越界）。
-    const clampedSx = Math.min(Math.max(sx, 0), Math.max(0, image.naturalWidth - sw));
-    const clampedSy = Math.min(Math.max(sy, 0), Math.max(0, image.naturalHeight - sw));
+    const clampedSx = Math.min(Math.max(sx, 0), Math.max(0, sourceSize.w - sw));
+    const clampedSy = Math.min(Math.max(sy, 0), Math.max(0, sourceSize.h - sw));
     const canvas = document.createElement('canvas');
     canvas.width = VIEW;
     canvas.height = VIEW;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.drawImage(image, clampedSx, clampedSy, sw, sw, 0, 0, VIEW, VIEW);
+    ctx.drawImage(cropSource, clampedSx, clampedSy, sw, sw, 0, 0, VIEW, VIEW);
     onconfirm(await canvasToAvatarPayload(canvas));
   }
 </script>
@@ -162,7 +181,7 @@
     {#if image && dims}
       <div class="flex items-start gap-3">
         <div
-          class="relative shrink-0 touch-none select-none overflow-hidden rounded-lg border {dragging
+          class="relative shrink-0 touch-none overflow-hidden rounded-lg border select-none {dragging
             ? 'cursor-grabbing'
             : 'cursor-grab'}"
           style="width:{VIEW}px;height:{VIEW}px;"
@@ -179,10 +198,18 @@
             <img src={image.src} alt="" class="block size-full select-none" draggable="false" />
           </div>
           <!-- 四角裁切指示 -->
-          <span class="pointer-events-none absolute top-1 left-1 size-5 rounded-tl border-t-2 border-l-2 border-white/90"></span>
-          <span class="pointer-events-none absolute top-1 right-1 size-5 rounded-tr border-t-2 border-r-2 border-white/90"></span>
-          <span class="pointer-events-none absolute bottom-1 left-1 size-5 rounded-bl border-b-2 border-l-2 border-white/90"></span>
-          <span class="pointer-events-none absolute right-1 bottom-1 size-5 rounded-br border-r-2 border-b-2 border-white/90"></span>
+          <span
+            class="pointer-events-none absolute top-1 left-1 size-5 rounded-tl border-t-2 border-l-2 border-white/90"
+          ></span>
+          <span
+            class="pointer-events-none absolute top-1 right-1 size-5 rounded-tr border-t-2 border-r-2 border-white/90"
+          ></span>
+          <span
+            class="pointer-events-none absolute bottom-1 left-1 size-5 rounded-bl border-b-2 border-l-2 border-white/90"
+          ></span>
+          <span
+            class="pointer-events-none absolute right-1 bottom-1 size-5 rounded-br border-r-2 border-b-2 border-white/90"
+          ></span>
         </div>
         <div class="flex flex-col items-center gap-2">
           <div
@@ -243,10 +270,19 @@
     {/if}
 
     <Dialog.Footer>
-      <Button variant="outline" disabled={busy} onclick={oncancel} data-testid="avatar-cropper-cancel">
+      <Button
+        variant="outline"
+        disabled={busy}
+        onclick={oncancel}
+        data-testid="avatar-cropper-cancel"
+      >
         {t('common.cancel')}
       </Button>
-      <Button disabled={!image || busy} onclick={() => void confirm()} data-testid="avatar-cropper-confirm">
+      <Button
+        disabled={!image || busy}
+        onclick={() => void confirm()}
+        data-testid="avatar-cropper-confirm"
+      >
         {busy ? t('avatars.crop.saving') : t('avatars.crop.confirm')}
       </Button>
     </Dialog.Footer>
