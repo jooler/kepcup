@@ -437,6 +437,45 @@ describe('P07 记忆与画像（集成）', () => {
       const updated = (await stack.core.rpc.call('bots.get', { id: bot.id })) as { bot: Bot };
       expect(updated.bot.name).toBe('新名字');
       expect(updated.bot.profile.identity.name).toBe('新名字');
+
+      // 审批结果续跑完成后发新消息：Bot 下一轮 system prompt 看到的自身名字与展示名一致。
+      await waitFor(
+        async () => {
+          const messages = await listMessages(stack.core, conv.id);
+          return messages.some(
+            (m) =>
+              m.senderBotId === bot.id &&
+              m.kind === 'text' &&
+              'text' in m.content &&
+              m.content.text.includes('名字已经改好了'),
+          )
+            ? true
+            : null;
+        },
+        { label: 'profile change result reply' },
+      );
+      stack.llm.script('mock-main', [
+        step()
+          .expect((req) => JSON.stringify(req.body.messages).includes('名字：新名字'))
+          .replyText('我叫新名字'),
+      ]);
+      stack.llm.script('mock-light', [step().replyJson(emptyReflection())]);
+      await sendDrafts(stack.core, conv.id, [{ text: '你现在叫什么名字？' }]);
+      await waitFor(
+        async () => {
+          const messages = await listMessages(stack.core, conv.id);
+          return messages.some(
+            (m) =>
+              m.senderBotId === bot.id &&
+              m.kind === 'text' &&
+              'text' in m.content &&
+              m.content.text.includes('我叫新名字'),
+          )
+            ? true
+            : null;
+        },
+        { label: 'next turn reply' },
+      );
     } finally {
       await stack.cleanup();
     }
