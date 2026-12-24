@@ -49,7 +49,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-24.04, windows-latest]
+        # PR 阶段不跑 macOS 列：GitHub 托管 macOS runner 容量不足时常被取消，
+        # 拖慢 PR 迭代；push 到 main 时仍跑三 OS 全矩阵兜底。job 级 if 在 matrix
+        # 展开前求值、不能引用 matrix.os，所以这里按事件直接给出 os 列表。
+        os: "${{ github.event_name == 'pull_request' && fromJSON('[\"ubuntu-24.04\",\"windows-latest\"]') || fromJSON('[\"macos-latest\",\"ubuntu-24.04\",\"windows-latest\"]') }}"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -97,7 +100,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-24.04, windows-latest]
+        # 同 test job：PR 阶段去掉 macOS 列，main 上保留三 OS 全矩阵。
+        os: "${{ github.event_name == 'pull_request' && fromJSON('[\"ubuntu-24.04\",\"windows-latest\"]') || fromJSON('[\"macos-latest\",\"ubuntu-24.04\",\"windows-latest\"]') }}"
     runs-on: ${{ matrix.os }}
     env:
       TZ: Asia/Shanghai

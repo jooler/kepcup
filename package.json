@@ -11,6 +11,7 @@
     "dev": "pnpm --filter @kepcup/shared run build && pnpm --filter @kepcup/package-guard run build && pnpm --filter @kepcup/core run build && pnpm --filter @kepcup/desktop dev",
     "build": "node scripts/build.mjs",
     "check:large-files": "node scripts/check-large-files.mjs --ci",
+    "ci:local": "node scripts/ci-local.mjs",
     "hooks:install": "git config core.hooksPath .githooks",
     "lint": "eslint .",
     "fmt": "prettier --write .",
