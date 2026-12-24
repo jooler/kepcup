@@ -479,6 +479,8 @@ export const remoteAnchorStatePayloadSchema = z.object({
   state: remoteAnchorStateSchema,
   reason: z.string().optional(),
   onlineDevices: z.number().int().nonnegative(),
+  /** 是否存在未消费的配对码（连接手机开窗 / 正在配对）：激活睡眠抑制用。 */
+  hasActiveOffer: z.boolean(),
 });
 export type RemoteAnchorStatePayload = z.infer<typeof remoteAnchorStatePayloadSchema>;
 

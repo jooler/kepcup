@@ -5582,6 +5582,14 @@ function createPlatformMethods(services: CoreServices): Record<string, RpcMethod
         services.watches?.wake();
         services.mail?.wake();
         services.im?.wake();
+        // D96：唤醒后中转连接可能已随休眠失效、或退避定时器尚未到点；
+        // 立即重估并尝试重连（常驻连接无人在线时允许休眠，唤醒后靠这里自愈）。
+        void services.remote?.resume().catch((error: unknown) => {
+          services.logger.warn(
+            { error: error instanceof Error ? error.message : String(error) },
+            'power resume: remote reconnect failed',
+          );
+        });
         return { ok: true as const };
       },
     },

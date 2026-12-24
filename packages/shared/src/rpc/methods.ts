@@ -3167,6 +3167,8 @@ export const remoteStatusOutputSchema = z.object({
   /** 开关开启时 core 生成的会话 id（配对二维码的一部分）。 */
   sessionId: z.string().nullable(),
   onlineDeviceIds: z.array(remoteDeviceIdSchema),
+  /** 是否存在未消费的配对码（配对码窗口仍有效）。 */
+  hasActiveOffer: z.boolean(),
   /** 等桌面确认的配对请求（确认卡轮询 / `remote.pairingRequested` 事件后拉取）。 */
   pendingPairing: z.array(pendingPairingRequestSchema),
 });

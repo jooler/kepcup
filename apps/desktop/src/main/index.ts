@@ -113,17 +113,24 @@ const trayRemote: {
   enabled: boolean;
   anchor: 'off' | 'idle' | 'connecting' | 'online' | 'error';
   onlineDevices: number;
+  hasActiveOffer: boolean;
 } = {
   enabled: false,
   anchor: 'off',
   onlineDevices: 0,
+  hasActiveOffer: false,
 };
-/** 连接存续期间阻止系统空闲休眠（D96 按需连接配套，见 remote-keep-awake.ts）。 */
+/** 有在线设备 / active offer 时阻止系统空闲休眠（见 remote-keep-awake.ts）。 */
 const remoteKeepAwake = createRemoteKeepAwake(powerSaveBlocker);
 /** trayRemote 的唯一写入口：托盘文案与休眠抑制都从这里跟随最新状态。 */
 function applyTrayRemote(): void {
   tray?.setRemote({ ...trayRemote });
-  remoteKeepAwake.update(trayRemote.enabled, trayRemote.anchor);
+  remoteKeepAwake.update(
+    trayRemote.enabled,
+    trayRemote.anchor,
+    trayRemote.onlineDevices,
+    trayRemote.hasActiveOffer,
+  );
 }
 /** Latest update-gate snapshot for late-loading renderer windows (P13-B UI). */
 let lastUpdateStatus: UpdateStatusPayload = { phase: 'idle' };
@@ -581,11 +588,9 @@ function bootstrap(): void {
     createChannel: () => new MessageChannelMain(),
     postPort: (serverHash, port, activeMemberId) => {
       // BridgePortMain 的结构子集 → Electron 端口（真实 MessagePortMain，见 createChannel）。
-      window?.webContents.postMessage(
-        'team-port',
-        { serverHash, activeMemberId },
-        [port as MessagePortMain],
-      );
+      window?.webContents.postMessage('team-port', { serverHash, activeMemberId }, [
+        port as MessagePortMain,
+      ]);
     },
     onChanged: () => {
       window?.webContents.send('team-servers:changed');
@@ -802,37 +807,29 @@ function bootstrap(): void {
 
   // D48 (Bot 模板导出): system save-as dialog — returns the target path or null when
   // cancelled; path only, the core serializes and writes the file itself.
-  ipcMain.handle(
-    'dialog:saveFile',
-    async (
-      _event,
-      options: unknown,
-    ): Promise<string | null> => {
-      if (window === null) return null;
-      const input =
-        typeof options === 'object' && options !== null
-          ? (options as { title?: unknown; defaultFileName?: unknown; extensions?: unknown })
-          : {};
-      const title = typeof input.title === 'string' && input.title.length > 0 ? input.title : '';
-      const defaultFileName =
-        typeof input.defaultFileName === 'string' && input.defaultFileName.length > 0
-          ? input.defaultFileName
-          : '';
-      const extensions = Array.isArray(input.extensions)
-        ? input.extensions.filter(
-            (ext): ext is string => typeof ext === 'string' && /^[a-z0-9.*]+$/i.test(ext),
-          )
-        : [];
-      const result = await dialog.showSaveDialog(window, {
-        ...(title.length > 0 ? { message: title } : {}),
-        ...(defaultFileName.length > 0 ? { defaultPath: defaultFileName } : {}),
-        ...(extensions.length > 0
-          ? { filters: [{ name: extensions.join(', '), extensions }] }
-          : {}),
-      });
-      return result.canceled || result.filePath === undefined ? null : result.filePath;
-    },
-  );
+  ipcMain.handle('dialog:saveFile', async (_event, options: unknown): Promise<string | null> => {
+    if (window === null) return null;
+    const input =
+      typeof options === 'object' && options !== null
+        ? (options as { title?: unknown; defaultFileName?: unknown; extensions?: unknown })
+        : {};
+    const title = typeof input.title === 'string' && input.title.length > 0 ? input.title : '';
+    const defaultFileName =
+      typeof input.defaultFileName === 'string' && input.defaultFileName.length > 0
+        ? input.defaultFileName
+        : '';
+    const extensions = Array.isArray(input.extensions)
+      ? input.extensions.filter(
+          (ext): ext is string => typeof ext === 'string' && /^[a-z0-9.*]+$/i.test(ext),
+        )
+      : [];
+    const result = await dialog.showSaveDialog(window, {
+      ...(title.length > 0 ? { message: title } : {}),
+      ...(defaultFileName.length > 0 ? { defaultPath: defaultFileName } : {}),
+      ...(extensions.length > 0 ? { filters: [{ name: extensions.join(', '), extensions }] } : {}),
+    });
+    return result.canceled || result.filePath === undefined ? null : result.filePath;
+  });
 
   // 对话里 @ 本地文件/文件夹（只传路径，不上传字节）：macOS 面板可同时选
   // 文件或目录；Windows/Linux 的原生面板不支持二合一，先让用户选类型。
@@ -903,14 +900,11 @@ function bootstrap(): void {
   // D105 计算机操控（docs/design/52 §3）：宿主单例（B 口 serverMethods 与 IPC 共用）。
   // 用户 kill switch 直达编排层（停止 sidecar → 终止 CuaDriver daemon），不经 core——
   // core 卡死也要能停；权限引导三件套仿 sensor-permission（设置页 computer-use 区块）。
-  computerHost = createComputerHost(
-    () => app.getPath('userData'),
-    {
-      // P-B2：CuaDriver embedded 模式下 TCC 归宿主，权限状态/引导直接用主进程 API。
-      api: systemPreferences,
-      shell: { openExternal: (url) => shell.openExternal(url) },
-    },
-  );
+  computerHost = createComputerHost(() => app.getPath('userData'), {
+    // P-B2：CuaDriver embedded 模式下 TCC 归宿主，权限状态/引导直接用主进程 API。
+    api: systemPreferences,
+    shell: { openExternal: (url) => shell.openExternal(url) },
+  });
   ipcMain.handle('computer:stop', (_event, reason?: unknown) =>
     Promise.resolve(
       computerHost!.stop(typeof reason === 'string' ? `user stop: ${reason}` : 'user stop'),
@@ -922,15 +916,12 @@ function bootstrap(): void {
   );
   // 设置页可用性行（2026-10-31 冒烟反馈）：重新握手并落盘，「本次能不能用」与 TCC 分开呈现。
   ipcMain.handle('computer:capabilities-status', () => computerHost!.capabilitiesStatus());
-  ipcMain.handle(
-    'computer:permissions-open',
-    (_event, permission: unknown) => {
-      if (permission !== 'accessibility' && permission !== 'screen-recording') {
-        throw new Error(`unknown computer permission: ${String(permission)}`);
-      }
-      return computerHost!.permissionsOpen(permission);
-    },
-  );
+  ipcMain.handle('computer:permissions-open', (_event, permission: unknown) => {
+    if (permission !== 'accessibility' && permission !== 'screen-recording') {
+      throw new Error(`unknown computer permission: ${String(permission)}`);
+    }
+    return computerHost!.permissionsOpen(permission);
+  });
 
   // kepcup-file（docs/design/47）：目录预览协议——FileViewer 的 HTML 在该源下按完整 WebApp
   // 运行，handler 经平台 RPC 向 core 取会话目录内的文件字节（token 由 core 登记与校验）。
@@ -958,8 +949,9 @@ function bootstrap(): void {
     // 再由 host 推载荷——缺这步组件窗口永远停在「正在加载组件...」。
     onWindowDidLoad: (win) => sendAppPort(win as BrowserWindow),
   });
-  ipcMain.handle('window:openWidget', (_event, input: unknown) =>
-    widgetWindows?.open(input) ?? { opened: false },
+  ipcMain.handle(
+    'window:openWidget',
+    (_event, input: unknown) => widgetWindows?.open(input) ?? { opened: false },
   );
   // D94: 分享协调器。App Group 不可用（非 macOS / 未配置）时 groupDir = null，
   // 协调器只做无害的跳过。
@@ -1003,6 +995,7 @@ function bootstrap(): void {
       shareWakeLaunch = false;
       trayRemote.anchor = 'off';
       trayRemote.onlineDevices = 0;
+      trayRemote.hasActiveOffer = false;
       applyTrayRemote();
     }
   });
@@ -1026,11 +1019,13 @@ function bootstrap(): void {
             enabled?: boolean;
             anchor?: 'off' | 'idle' | 'connecting' | 'online' | 'error';
             onlineDeviceIds?: string[];
+            hasActiveOffer?: boolean;
           };
           if (typeof parsed?.enabled !== 'boolean') return;
           trayRemote.enabled = parsed.enabled;
           trayRemote.anchor = parsed.anchor ?? 'off';
           trayRemote.onlineDevices = parsed.onlineDeviceIds?.length ?? 0;
+          trayRemote.hasActiveOffer = parsed.hasActiveOffer === true;
           applyTrayRemote();
         })
         .catch(() => {});
@@ -1062,6 +1057,7 @@ function bootstrap(): void {
     trayRemote.enabled = payload.enabled;
     trayRemote.anchor = payload.state;
     trayRemote.onlineDevices = payload.onlineDevices;
+    trayRemote.hasActiveOffer = payload.hasActiveOffer;
     applyTrayRemote();
   });
   // P13 任务 3: launch-at-login (settings default ON). Applied best-effort —
@@ -1229,8 +1225,7 @@ if (process.env.KEPCUP_HOME) {
 // 锁；手工启动的远程壳（无 profile）沿用既有 remote 分区，默认行为不变。必须在
 // 请求单实例锁之前设置。
 if (remoteMode !== null) {
-  const remoteLeaf =
-    remoteMode.profile === null ? 'remote' : join('remote', remoteMode.profile);
+  const remoteLeaf = remoteMode.profile === null ? 'remote' : join('remote', remoteMode.profile);
   app.setPath('userData', join(app.getPath('userData'), remoteLeaf));
 }
 

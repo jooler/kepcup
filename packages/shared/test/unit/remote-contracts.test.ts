@@ -236,10 +236,18 @@ describe('remote rpc methods & events registry', () => {
     const anchor = rpcEventSchemas['remote.anchorState'].parse({
       state: 'online',
       onlineDevices: 2,
+      hasActiveOffer: false,
     });
     expect(anchor.state).toBe('online');
     expect(
-      rpcEventSchemas['remote.anchorState'].safeParse({ state: 'sleeping', onlineDevices: 0 })
+      rpcEventSchemas['remote.anchorState'].safeParse({
+        state: 'sleeping',
+        onlineDevices: 0,
+        hasActiveOffer: false,
+      }).success,
+    ).toBe(false);
+    expect(
+      rpcEventSchemas['remote.anchorState'].safeParse({ state: 'online', onlineDevices: 2 })
         .success,
     ).toBe(false);
     const changed = rpcEventSchemas['remote.deviceChanged'].parse({

@@ -97,6 +97,16 @@ class FakeRelayClient implements RelayClientLike {
     this.options.onStateChange('off');
   }
 
+  /** 模拟系统唤醒后的立即重连（RelayClient.reconnectNow 契约）。 */
+  reconnectCount = 0;
+  reconnectNow(): void {
+    this.reconnectCount += 1;
+    this.state = 'connecting';
+    this.options.onStateChange('connecting');
+    this.state = 'online';
+    this.options.onStateChange('online');
+  }
+
   reopen(): void {}
 
   /** 测试：注入一帧 viewer → anchor。帧处理现在是异步链，等它跑完再断言。 */
@@ -115,6 +125,7 @@ interface HubRig {
   hub: RemoteHub;
   db: SqliteDatabase;
   audit: AuditService;
+  events: ReturnType<typeof createEventBus<CoreEventsMap>>;
   /** 注入时钟（配对有效期等用它；推进它才能让 hasActiveOffer 过期）。 */
   clock: { now: () => number; advance: (ms: number) => void };
   /** 当前 anchor 连接（enableRemote 之后可用）。 */
@@ -166,6 +177,7 @@ function makeHub(appMethods: Record<string, RpcMethodSpec> = {}): HubRig {
     hub,
     db,
     audit,
+    events,
     clock,
     // 开关默认关：relay 实例在第一次 enableRemote / syncConfig 时创建。
     get relay() {
@@ -237,6 +249,7 @@ class FakeViewer {
   async pairThrough(
     rig: HubRig,
   ): Promise<{ offer: Awaited<ReturnType<RemoteHub['createPairing']>>; code: Buffer }> {
+    const start = sentFrames.length;
     const offer = await rig.hub.createPairing();
     const code = Buffer.from(offer.url.split(',')[2]!, 'base64url');
     await rig.relay.inject({
@@ -257,14 +270,15 @@ class FakeViewer {
     });
     const pending = (await rig.hub.status()).pendingPairing[0]!;
     await rig.hub.confirmPairing(pending.requestId, true);
-    const accept = sentFrames
+    const pairFrames = sentFrames.slice(start);
+    const accept = pairFrames
       .map((frame) => frame.data)
       .find((data) => (data as { kind?: string } | undefined)?.kind === 'accept') as {
       apub: string;
       pskMode: 'x25519' | 'psk';
     };
     this.deriveFromAccept(code, offer.sessionId, accept);
-    const doneFrame = sentFrames.find(
+    const doneFrame = pairFrames.find(
       (frame) => frame.type === 'pairing' && frame.ct !== undefined,
     )!;
     const done = this.open(doneFrame) as { token: string; keyFingerprint: string };
@@ -313,7 +327,7 @@ describe('remote hub: config & status', () => {
     expect(rig.relay.url).toBe(`wss://remote.yihu.team/ws/${offer.sessionId}?role=anchor`);
   });
 
-  it('按需连接：配对确认后进驻留窗；无设备跟进则窗口结束断开', async () => {
+  it('常驻连接：确认配对后即使无设备撒开 / 驻留窗过完，anchor 仍保持在线', async () => {
     vi.useFakeTimers();
     try {
       const rig = makeHub();
@@ -321,17 +335,17 @@ describe('remote hub: config & status', () => {
       const viewer = new FakeViewer();
       await viewer.pairThrough(rig);
       expect(rig.relay.state).toBe('online');
-      // confirm 后码已消耗、hello 未到：驻留窗覆盖 done → hello 自举间隙，
-      // 到点仍无设备上线即断开（不无限续期）。
-      await vi.advanceTimersByTimeAsync(RELAY_IDLE_LINGER_MS + 1_000);
-      expect((await rig.hub.status()).anchor).toBe('idle');
-      expect(rig.relay.state).toBe('off');
+      // 已配对设备存在（配对码已 consumed）→ 不再走 2 分钟 idle 断线。
+      await vi.advanceTimersByTimeAsync(RELAY_IDLE_LINGER_MS * 3 + 1_000);
+      expect((await rig.hub.status()).anchor).toBe('online');
+      expect((await rig.hub.status()).hasActiveOffer).toBe(false);
+      expect(rig.relay.state).toBe('online');
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('按需连接：设备离开后驻留窗内保持连接，窗口结束断开', async () => {
+  it('常驻连接：设备离开后保持在线（手机随时可回来），不再因驻留窗断开', async () => {
     vi.useFakeTimers();
     try {
       const rig = makeHub();
@@ -350,7 +364,33 @@ describe('remote hub: config & status', () => {
       await vi.advanceTimersByTimeAsync(6_000);
       expect((await rig.hub.status()).onlineDeviceIds).toEqual([]); // viewer_left 宽限过完
       expect(rig.relay.state).toBe('online'); // 驻留窗内连接仍在（PWA 刷新能直接回来）
-      await vi.advanceTimersByTimeAsync(RELAY_IDLE_LINGER_MS);
+      await vi.advanceTimersByTimeAsync(RELAY_IDLE_LINGER_MS * 2);
+      // 已配对设备仍存在 → 常驻连接，不断开
+      expect((await rig.hub.status()).anchor).toBe('online');
+      expect(rig.relay.state).toBe('online');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('撤销最后一台已配对设备：回落按需语义，驻留窗结束断开', async () => {
+    vi.useFakeTimers();
+    try {
+      const rig = makeHub();
+      await enableRemote(rig);
+      const viewer = new FakeViewer();
+      await viewer.pairThrough(rig);
+      await viewer.helloThrough(rig);
+      // 第一台设备在：撤销后仍有第二台 → 保持常驻
+      const viewer2 = new FakeViewer();
+      await viewer2.pairThrough(rig);
+      await rig.hub.revokeDevice(viewer.did);
+      await vi.advanceTimersByTimeAsync(RELAY_IDLE_LINGER_MS * 2);
+      expect(rig.relay.state).toBe('online');
+      // 撤完最后一台：回落 idle 语义（先进驻留窗，到点仍无人用即断开）
+      await rig.hub.revokeDevice(viewer2.did);
+      expect((await rig.hub.status()).anchor).toBe('online');
+      await vi.advanceTimersByTimeAsync(RELAY_IDLE_LINGER_MS + 1_000);
       expect((await rig.hub.status()).anchor).toBe('idle');
       expect(rig.relay.state).toBe('off');
     } finally {
@@ -358,7 +398,81 @@ describe('remote hub: config & status', () => {
     }
   });
 
-  it('按需连接：配对码过期且无人配对，驻留窗结束断开', async () => {
+  it('开关关闭后重新开启：已有已配对设备时自动建立常驻连接（重启恢复语义）', async () => {
+    const rig = makeHub();
+    await enableRemote(rig);
+    const viewer = new FakeViewer();
+    await viewer.pairThrough(rig);
+    await rig.hub.configSet({ enabled: false });
+    await vi.waitFor(() => expect(FakeRelayClient.instances.at(-1)!.state).toBe('off'));
+    await rig.hub.configSet({ enabled: true });
+    await vi.waitFor(() => expect(FakeRelayClient.instances.at(-1)!.state).toBe('online'));
+    expect((await rig.hub.status()).anchor).toBe('online');
+    expect(FakeRelayClient.instances.length).toBe(2);
+  });
+
+  it('hasActiveOffer 随配对码生成 / 消费 / 过期变化，并随状态事件发给托盘与休眠抑制', async () => {
+    vi.useFakeTimers();
+    try {
+      const rig = makeHub();
+      await enableRemote(rig);
+      const payloads: Array<{ state: string; hasActiveOffer: boolean }> = [];
+      rig.events.on('platform.remoteState', (payload) => {
+        payloads.push({ state: payload.state, hasActiveOffer: payload.hasActiveOffer });
+      });
+      expect((await rig.hub.status()).hasActiveOffer).toBe(false);
+      const offer = await rig.hub.createPairing();
+      expect((await rig.hub.status()).hasActiveOffer).toBe(true);
+      expect(payloads.at(-1)).toMatchObject({ hasActiveOffer: true });
+      // 确认配对：consumed → hasActiveOffer false（即便 anchor 状态没变也发一帧）
+      const viewer = new FakeViewer();
+      await rig.relay.inject({
+        v: 1,
+        sid: offer.sessionId,
+        type: 'pairing',
+        did: viewer.did,
+        n: 0,
+        data: {
+          kind: 'request',
+          deviceId: viewer.did,
+          deviceName: viewer.deviceName,
+          userAgent: 'UA',
+          epub: viewer.epub,
+          pskMode: 'x25519',
+          auth: viewer.requestAuth(Buffer.from(offer.url.split(',')[2]!, 'base64url')),
+        },
+      });
+      const requestId = (await rig.hub.status()).pendingPairing[0]!.requestId;
+      await rig.hub.confirmPairing(requestId, true);
+      expect((await rig.hub.status()).hasActiveOffer).toBe(false);
+      expect(payloads.at(-1)).toMatchObject({ state: 'online', hasActiveOffer: false });
+      // 过期：重新开一张码后等过期，offer 定时器重估补发 hasActiveOffer=false
+      await rig.hub.createPairing();
+      expect(payloads.at(-1)).toMatchObject({ hasActiveOffer: true });
+      rig.clock.advance(5 * 60 * 1000 + 1_000);
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1_000);
+      expect((await rig.hub.status()).hasActiveOffer).toBe(false);
+      expect(payloads.at(-1)).toMatchObject({ hasActiveOffer: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('系统唤醒 resume()：连接未在线时立即重连（不等退避），开关关闭时不动', async () => {
+    const rig = makeHub();
+    await enableRemote(rig);
+    const viewer = new FakeViewer();
+    await viewer.pairThrough(rig);
+    rig.relay.state = 'connecting';
+    await rig.hub.resume();
+    expect(rig.relay.reconnectCount).toBe(1);
+    expect((await rig.hub.status()).anchor).toBe('online');
+    await rig.hub.configSet({ enabled: false });
+    await rig.hub.resume();
+    expect(rig.relay.reconnectCount).toBe(1);
+  });
+
+  it('按需连接（无已配对设备）：配对码过期且无人配对，驻留窗结束断开', async () => {
     // offer 过期 → evaluate（无设备）→ 进驻留窗 → 到点断开：#offerTimer 主路径。
     // 配对有效期走注入时钟，offer 定时器走真实事件环：两者都要推进。
     vi.useFakeTimers();
