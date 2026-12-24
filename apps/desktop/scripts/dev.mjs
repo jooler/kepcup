@@ -31,7 +31,8 @@ if (process.env.KEPCUP_SKIP_COMPUTER_USE === '1') {
 } else {
   if (rebuild) {
     // 三端启用修订：删本机平台的运行时目录（darwin/win/linux 前缀与 fetch 产物一致）。
-    const osDir = process.platform === 'darwin' ? 'darwin' : process.platform === 'win32' ? 'win' : 'linux';
+    const osDir =
+      process.platform === 'darwin' ? 'darwin' : process.platform === 'win32' ? 'win' : 'linux';
     const arch = process.arch === 'x64' ? 'x64' : 'arm64';
     rmSync(path.join(scriptDir, '..', 'resources', 'cua-driver', `${osDir}-${arch}`), {
       recursive: true,
@@ -47,6 +48,20 @@ if (process.env.KEPCUP_SKIP_COMPUTER_USE === '1') {
     console.error(
       '[dev] CuaDriver 获取失败：计算机操控将不可用。检查网络后重跑 node scripts/fetch-cua-driver.mjs，' +
         '或设置 KEPCUP_SKIP_COMPUTER_USE=1 显式跳过。',
+    );
+  }
+}
+
+// macOS 电源 helper：开发环境按需构建（源码更新才重编），失败不阻塞其它开发功能。
+if (process.platform === 'darwin') {
+  const powerHelper = spawnSync(
+    process.execPath,
+    [path.join(scriptDir, 'build-power-helper.mjs')],
+    { stdio: 'inherit' },
+  );
+  if (powerHelper.status !== 0) {
+    console.warn(
+      '[dev] 电源 helper 构建失败：设置 › 电源控制 的 helper 安装不可用（不影响其它开发功能）。',
     );
   }
 }

@@ -23,6 +23,7 @@ const SETTINGS_SECTIONS: ReadonlySet<string> = new Set<SettingsSectionId>([
   'mcp',
   'browser',
   'computer-use',
+  'power',
   'agents',
   'plugins',
   'profile',

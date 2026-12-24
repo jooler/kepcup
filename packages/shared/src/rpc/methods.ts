@@ -11,6 +11,7 @@ import {
 } from '../domain/git.js';
 import { askUserValuesSchema } from '../domain/ask-user.js';
 import { COMPUTER_INVOKE_METHODS, computerProviderCapabilitiesSchema } from '../domain/computer.js';
+import { powerInvokeInputSchema, powerInvokeOutputSchema } from '../domain/power.js';
 import { PROJECT_TITLE_MAX } from '../domain/project-title.js';
 import {
   widgetPreviewRunInputSchema,
@@ -820,6 +821,8 @@ export const settingsUpdateInputSchema = z.object({
   agents: z.record(agentIdSchema, agentSettingInputSchema).optional(),
   /** 计算机操控（D105）：安全开关（平铺布尔，受 user-only 档位约束）。 */
   computerUseEnabled: z.boolean().optional(),
+  /** 电源控制（macOS 特权 helper）：全局安全开关（平铺布尔，user-only；运行期不弹确认）。 */
+  powerEnabled: z.boolean().optional(),
   /** D154 补充 2：Bot 文件夹信任模式（平铺布尔，全局 user-only 安全开关）。 */
   botHomeTrusted: z.boolean().optional(),
   /** 真实浏览器可选驱动（平铺布尔，全局 user-only 安全开关，默认关闭）。 */
@@ -4280,6 +4283,9 @@ export const rpcMethodSchemas = {
     output: okOutput,
   },
   'computer.stop': { input: computerStopInputSchema, output: computerStopOutputSchema },
+  // 电源控制（docs/design/70-macos-power-helper.md）：core 经端口 B 调主进程执行
+  // 白名单电源动作（macOS LaunchDaemon helper）；状态 / 安装 / 卸载仅走主进程 IPC。
+  'powerControl.invoke': { input: powerInvokeInputSchema, output: powerInvokeOutputSchema },
 
   // W8 共享浏览器资料（renderer → core）。
   'browserProfiles.list': { input: voidInput, output: browserProfilesListOutputSchema },
@@ -4503,6 +4509,14 @@ export const COMPUTER_RPC_METHODS = [
   'computer.permissionsStatus',
   'computer.permissionsOpen',
   'computer.stop',
+] as const satisfies readonly RpcMethodName[];
+
+/**
+ * 电源控制（docs/design/70-macos-power-helper.md）：主进程在端口 B 提供的唯一方法
+ * （状态 / 安装 / 卸载由设置页直连主进程 IPC，不经 core）。
+ */
+export const POWER_CONTROL_RPC_METHODS = [
+  'powerControl.invoke',
 ] as const satisfies readonly RpcMethodName[];
 
 /** Methods the MAIN process serves on port B for core's use (D87): widget preview (S2). */

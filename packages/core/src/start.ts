@@ -232,6 +232,11 @@ import {
   type ComputerHostRpc,
   type DeferredComputerHostRpc,
 } from './computer/facade.js';
+import {
+  createPowerHostRpc,
+  type DeferredPowerHostRpc,
+  type PowerHostRpc,
+} from './power/facade.js';
 import { createAppServices, type AppServices } from './apps/index.js';
 import { createAppRuntime, type AppRuntime } from './apps/runtime.js';
 import { McpbInstaller, envManagerRuntimeResolver } from './apps/mcpb/index.js';
@@ -489,6 +494,11 @@ export interface CoreServicesOptions {
    * binds the platform channel; tests inject a fake.
    */
   computerRpc?: ComputerHostRpc;
+  /**
+   * 电源控制 test hook（docs/design/70-macos-power-helper.md）：主进程端口 B
+   * `powerControl.invoke` 的测试替身；同 computerRpc 的 deferred 模式。
+   */
+  powerRpc?: PowerHostRpc;
   /**
    * D73 test hook: the system-shell capability hosted by the main process
    * (`shell.openExternal`). The Electron entry binds the deferred default to
@@ -848,6 +858,8 @@ export interface CoreServices {
   shellRpc: DeferredShellHostRpc;
   /** D105 计算机操控（computer.*）；同 browserRpc 的 deferred 模式。 */
   computerRpc: DeferredComputerHostRpc;
+  /** 电源控制（powerControl.invoke）；同 computerRpc 的 deferred 模式。 */
+  powerRpc: DeferredPowerHostRpc;
   /** D87 P3b widget preview host (S2 of the authoring loop); same deferred pattern as shellRpc. */
   widgetPreviewRpc: DeferredWidgetPreviewRpc;
   /** D73 connected apps: Token Vault, connection rows, interactive auth flows (null while locked / errored). */
@@ -1248,6 +1260,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     shellRpc: createShellHostRpc(),
     widgetPreviewRpc: createWidgetPreviewRpc(),
     computerRpc: createComputerHostRpc(),
+    powerRpc: createPowerHostRpc(),
     apps: null,
     appRuntime: null,
     mcpb: null,
@@ -1421,6 +1434,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
   }
   // D105：同 browserRpc 的测试注入优先。
   if (options.computerRpc !== undefined) services.computerRpc.bindFacade(options.computerRpc);
+  if (options.powerRpc !== undefined) services.powerRpc.bindFacade(options.powerRpc);
 
   const systemMethods = createSystemMethods(services, options.appVersion, options.diskUsageBudget);
   const fail = (message: string, code?: string): CoreServices => {
@@ -3445,6 +3459,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         host: services.computerRpc,
         requestApproval: (identity, kind, payload, options) =>
           approvals.request(identity, kind, payload, options),
+      },
+      // 电源控制（docs/design/70-macos-power-helper.md）：任务 loop 设置开启时注册 power 工具。
+      power: {
+        host: services.powerRpc,
       },
       // 62.11 主体缝（全部缺省 = 现状）：C2 目录（发言人标签 / <user_identity> /
       // 人类成员行 / 按主体注入）、C8 工具策略、C10 宿主贡献工具与 T9 的

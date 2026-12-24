@@ -75,8 +75,7 @@ export type HostCapabilityDefault = 'required' | 'inject' | 'follow_bot';
  * 提示由调用时的 SETUP_REQUIRED / 插件凭据卡兜底。
  */
 export type HostCapabilityPrerequisite =
-  | { kind: 'web-search' }
-  | { kind: 'capability-model'; capability: 'multimodal' | 'tts' | 'asr' };
+  { kind: 'web-search' } | { kind: 'capability-model'; capability: 'multimodal' | 'tts' | 'asr' };
 
 /**
  * 包内的单独开关（按 Bot 在能力包选项里开启）：选项 id 与包 id 一起存在 Bot 的
@@ -538,6 +537,11 @@ export const endpointCapabilityIdSchema = z.enum([
    * 按钮同理仅桌面可点。
    */
   'computer-use',
+  /**
+   * 电源控制（docs/design/70-macos-power-helper.md）：电源特权 helper 只安装在
+   * 本机 Mac 上，远程端点无法发起。设置页「电源控制」分区与运行期工具同理。
+   */
+  'power-control',
 ]);
 export type EndpointCapabilityId = z.infer<typeof endpointCapabilityIdSchema>;
 
@@ -552,16 +556,14 @@ export const DESKTOP_ONLY_CAPABILITIES: readonly EndpointCapabilityId[] = [
   'launch-at-login',
   'sandbox-wizard',
   'computer-use',
+  'power-control',
 ];
 
 /**
  * 端点是否具备某能力：desktop 恒全量（登记表外的未知 id 也按桌面可用处理），
  * remote 只有 DESKTOP_ONLY_CAPABILITIES 之外的。纯函数，两种构建共用。
  */
-export function endpointHasCapability(
-  kind: EndpointKind,
-  id: EndpointCapabilityId,
-): boolean {
+export function endpointHasCapability(kind: EndpointKind, id: EndpointCapabilityId): boolean {
   if (kind === 'desktop') return true;
   return !DESKTOP_ONLY_CAPABILITIES.includes(id);
 }

@@ -370,6 +370,17 @@ jobs:
               exit 1
             fi
             echo "CuaDriver OK：darwin-$ARCH，Team $DRV_TEAM，hash $ACTUAL"
+            # 电源特权 helper（docs/design/70-macos-power-helper.md）：必须随包、签名有效且与应用同 Team。
+            HELPER="$APP/Contents/Resources/power-helper/kepcup-power-helper"
+            test -x "$HELPER" || { echo "::error::电源 helper 未随包（$HELPER）"; exit 1; }
+            codesign --verify --strict "$HELPER"
+            HELPER_ID=$(codesign -dv --verbose=4 "$HELPER" 2>&1 | sed -n 's/^Identifier=//p')
+            HELPER_TEAM=$(codesign -dv --verbose=4 "$HELPER" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+            if [ "$HELPER_ID" != "app.kepcup.power-helper" ] || [ -z "$HELPER_TEAM" ] || [ "$HELPER_TEAM" != "$APP_TEAM" ]; then
+              echo "::error::电源 helper 签名校验失败（Identifier=$HELPER_ID Team=$HELPER_TEAM appTeam=$APP_TEAM）"
+              exit 1
+            fi
+            echo "Power helper OK：Identifier $HELPER_ID，Team $HELPER_TEAM"
           else
             # 三端启用修订：win/linux 对最终解包目录校验 lock 全部 pin 文件。
             # win 的合并 NSIS 一次构建产出 x64+arm64 两个 unpacked 目录，加

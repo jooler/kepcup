@@ -28,6 +28,7 @@ export const settingsSectionSources: SettingsSectionSource[] = [
   { id: 'search', labelKey: 'settings.navWebSearch' },
   { id: 'browser', labelKey: 'settings.navBrowserProfiles' },
   { id: 'computer-use', labelKey: 'settings.navComputerUse' },
+  { id: 'power', labelKey: 'settings.navPower' },
   { id: 'agents', labelKey: 'settings.navModelsAgents' },
   { id: 'contacts', labelKey: 'settings.navContacts' },
   { id: 'unattended', labelKey: 'settings.navUnattended' },
@@ -67,9 +68,8 @@ const TEAM_SERVER_SECTION_SOURCE: SettingsSectionSource = {
 /** 桌面 preload 是否暴露团队服务器面（能力探测，node 单测环境恒 false）。 */
 function desktopHasTeamServers(): boolean {
   if (typeof window === 'undefined') return false;
-  const platform = (
-    window as unknown as { kepcup?: { platform?: { teamServers?: unknown } } }
-  ).kepcup?.platform;
+  const platform = (window as unknown as { kepcup?: { platform?: { teamServers?: unknown } } })
+    .kepcup?.platform;
   return platform?.teamServers != null;
 }
 

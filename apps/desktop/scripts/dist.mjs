@@ -136,6 +136,25 @@ if (macArches.length > 0) {
 }
 
 /**
+ * 0b2. macOS 电源特权 helper（docs/design/70-macos-power-helper.md）。
+ *
+ *     Swift 源码编译为独立可执行文件（resources/power-helper/darwin-<arch>/），
+ *     由 electron-builder 的 mac.extraResources 放进 Contents/Resources/power-helper/；
+ *     主进程安装时再复制到 /Library/PrivilegedHelperTools 并加载 LaunchDaemon。
+ *     钥匙串有 Developer ID 身份时构建脚本立即签名（identifier 固定
+ *     app.kepcup.power-helper，mac.signIgnore 跳过重签），afterSign 再校验签名与
+ *     TeamID；缺失产物时 afterPack 失败。构建失败直接终止（macOS 正式包必需）。
+ */
+if (macArches.length > 0) {
+  console.log(`[dist] 构建电源 helper（${macArches.join(', ')}）`);
+  run(process.execPath, [
+    'scripts/build-power-helper.mjs',
+    '--force',
+    ...macArches.flatMap((arch) => ['--arch', arch]),
+  ]);
+}
+
+/**
  * 0c. CuaDriver provider（P-B2 + 2026-11 三端启用修订，docs/design/52 §7）。
  *
  *     CuaDriver 是计算机操控的唯一 provider（darwin / win / linux）：每个目标
@@ -373,11 +392,15 @@ console.log('[dist] pi-bundled-node-flag.js copied next to the core-entry bundle
 //     这份产物，npm dist 没有；npm dist 自带的 bundle chunk（无相对导入、无
 //     import.meta，官方注释保证可从 data: URL 运行）拷过去，随 node_modules 进
 //     asar。core 引擎在 asar 内运行时置 PI_BUNDLED_NODE 启用该机制（pi-engine）。
-const piAgentDir = realpathSync(path.join(repoDir, 'packages/core/node_modules/@earendil-works/pi-coding-agent'));
+const piAgentDir = realpathSync(
+  path.join(repoDir, 'packages/core/node_modules/@earendil-works/pi-coding-agent'),
+);
 const codemodeWorkerChunk = path.join(piAgentDir, 'dist', 'bundle', 'chunks', 'codemode-worker.js');
 const codemodeWorkerEntry = path.join(piAgentDir, 'dist', 'codemode-worker.js');
 if (!existsSync(codemodeWorkerChunk)) {
-  throw new Error(`[dist] pi-coding-agent 缺少 codemode worker bundle chunk：${codemodeWorkerChunk}`);
+  throw new Error(
+    `[dist] pi-coding-agent 缺少 codemode worker bundle chunk：${codemodeWorkerChunk}`,
+  );
 }
 cpSync(codemodeWorkerChunk, codemodeWorkerEntry);
 console.log('[dist] codemode worker entry copied into the packaged pi-coding-agent');

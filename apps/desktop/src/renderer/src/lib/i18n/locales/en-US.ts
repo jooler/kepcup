@@ -3150,6 +3150,37 @@ export const enUS = {
   'settings.navUsage': 'Usage',
   'settings.navDiagnostics': 'Diagnostics',
   'settings.navAbout': 'About',
+  'settings.navPower': 'Power control',
+  'settings.powerSectionTitle': 'Power control',
+  'settings.powerSectionHint':
+    'Let digital employees shut down, restart, or sleep this Mac when a task ends. Install the power helper once below (admin authorization is requested only at install time); turning the switch on pre-authorizes actions with no runtime prompts or system dialogs.',
+  'settings.powerWebOnlyHint': 'This feature requires the KepCup desktop client (macOS)',
+  'settings.powerMacOnlyHint': 'Power control is currently supported on macOS only.',
+  'settings.powerLoading': 'Reading power helper status…',
+  'settings.powerHelperTitle': 'Power helper (LaunchDaemon)',
+  'settings.powerHelperInstalled': 'Installed',
+  'settings.powerHelperNotInstalled': 'Not installed',
+  'settings.powerHelperRunningLabel': 'Running state',
+  'settings.powerHelperRunning': 'Running (v{version})',
+  'settings.powerHelperStopped': 'Not running',
+  'settings.powerHelperMissingBuild':
+    'This app build does not include the power helper executable; rebuild the app to install it.',
+  'settings.powerInstall': 'Install power helper',
+  'settings.powerInstalling': 'Installing…',
+  'settings.powerUninstall': 'Uninstall power helper',
+  'settings.powerUninstalling': 'Uninstalling…',
+  'settings.powerRefresh': 'Refresh',
+  'settings.powerInstallHint':
+    'Installing asks for administrator authorization once to install the helper as a system LaunchDaemon (runs as root and accepts only fixed whitelisted power actions). Afterwards, bot shutdown / restart / sleep calls only use the local socket and never show system authorization dialogs.',
+  'settings.powerPending': 'Pending: {action} ({time})',
+  'settings.powerPendingShutdown': 'Shut down',
+  'settings.powerPendingRestart': 'Restart',
+  'settings.powerCancelPending': 'Cancel pending action',
+  'settings.powerCancelling': 'Cancelling…',
+  'settings.powerErrorUnknown': 'Action failed; please try again later.',
+  'settings.powerRiskTitle': 'Pre-authorization notice',
+  'settings.powerRiskBody':
+    'Turning the switch on pre-authorizes digital employees to shut down / restart / sleep / cancel during tasks, with no per-action in-app approval cards at runtime. If the helper is missing or the platform is unsupported, the tool returns a clear error without dialogs and never falls back to sudo or osascript. Turning the switch off removes the power tool from bots.',
   // --- D105 computer use ------------------------------------------------------
   'settings.computerUseSectionTitle': 'Computer use',
   'settings.computerUseSectionHint':

@@ -1431,6 +1431,15 @@ export const settingsSchema = z.object({
    */
   computerUseEnabled: z.boolean().default(false),
   /**
+   * 电源控制（docs/design/70-macos-power-helper.md）：Mac 电源特权 helper
+   * （LaunchDaemon）的全局安全开关，默认关闭。只能由用户在设置页打开
+   * （条目 `power.control`，`user-only`）。开启即为用户一次性预授权：
+   * 任务 loop 才注册 `power` 工具，运行期执行关机 / 重启 / 休眠不再弹应用内
+   * 审批卡、也不触发任何系统授权框（无人值守场景要求）；helper 安装本身在
+   * 设置页由用户手动触发一次管理员授权。
+   */
+  powerEnabled: z.boolean().default(false),
+  /**
    * D154 补充 2「Bot Home 信任模式」：Bot 可以在**自己的**文件夹内自由读写
    * （默认开启）。开启时该 Bot 的所有 run——对话轮、只读任务、workdir /
    * workspace 任务、子代理——都能直接读写自己的 home，文件工具不弹授权卡，

@@ -96,6 +96,10 @@ mac:
   # 上游 entitlements。afterSign 会再次校验最终产物。
   signIgnore:
     - /cua-driver/
+    # 电源特权 helper 由 build-power-helper.mjs 编译并签名（identifier 固定
+    # app.kepcup.power-helper、hardened runtime）；不要让 electron-builder 重签改标识，
+    # pack-hooks.cjs afterSign 校验签名与 TeamID（docs/design/70-macos-power-helper.md）。
+    - /power-helper/
   # JIT/原生模块 + 麦克风/摄像头（hardened runtime 下缺声明会被系统直接拒绝）。
   # D94：App Group 权限的 TeamID 前缀在 beforePack 钩子里展开（electron-builder
   # 不展开 entitlements 里的 $(TeamIdentifierPrefix)），所以这里指向展开后的文件
@@ -126,6 +130,10 @@ mac:
     # 不随包会让运行时直接判「provider 不可用」。
     - from: resources/cua-driver.lock.json
       to: cua-driver.lock.json
+    # macOS 电源特权 helper（docs/design/70-macos-power-helper.md）：主进程安装时
+    # 从此路径校验签名后复制到 /Library/PrivilegedHelperTools。缺失时 afterPack 失败。
+    - from: resources/power-helper/darwin-${arch}
+      to: power-helper
     # D94：App Group 容器 id（带 TeamID 前缀）——主进程据此定位扩展写的 inbox。
     # to 必须写完整文件名：单文件源的 to 不带文件名时，electron-builder 会把它
     # 当目标文件路径，拷出一个名为 share-extension 的文件（主进程读

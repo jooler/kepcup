@@ -19,6 +19,7 @@ export const settingGroupSchema = z.enum([
   'profile',
   'browser',
   'computer',
+  'power',
   'project',
   'workdir',
   'hardware',

@@ -3010,6 +3010,37 @@ export const zhCN = {
   'settings.navUsage': '用量',
   'settings.navDiagnostics': '诊断',
   'settings.navAbout': '关于',
+  'settings.navPower': '电源控制',
+  'settings.powerSectionTitle': '电源控制',
+  'settings.powerSectionHint':
+    '让数字员工在任务结束时关闭、重启或休眠这台 Mac。需要先在下方安装一次电源 helper（仅安装时需管理员授权）；开关打开即预先授权，执行时不会再弹出任何确认或系统授权框。',
+  'settings.powerWebOnlyHint': '此功能需要在 KepCup 桌面客户端（macOS）使用',
+  'settings.powerMacOnlyHint': '电源控制目前仅支持 macOS；当前平台暂不支持。',
+  'settings.powerLoading': '正在读取电源 helper 状态…',
+  'settings.powerHelperTitle': '电源 helper（LaunchDaemon）',
+  'settings.powerHelperInstalled': '已安装',
+  'settings.powerHelperNotInstalled': '未安装',
+  'settings.powerHelperRunningLabel': '运行状态',
+  'settings.powerHelperRunning': '运行中（v{version}）',
+  'settings.powerHelperStopped': '未运行',
+  'settings.powerHelperMissingBuild':
+    '当前应用构建未包含电源 helper 可执行文件，无法安装（请重新构建应用）。',
+  'settings.powerInstall': '安装电源 helper',
+  'settings.powerInstalling': '正在安装…',
+  'settings.powerUninstall': '卸载电源 helper',
+  'settings.powerUninstalling': '正在卸载…',
+  'settings.powerRefresh': '刷新状态',
+  'settings.powerInstallHint':
+    '点击安装会弹出一次系统管理员授权，用于把 helper 安装为系统 LaunchDaemon（root 运行，只接受固定白名单电源动作）。之后 Bot 执行关机 / 重启 / 休眠只走本机 socket，不会弹任何系统授权框。',
+  'settings.powerPending': '待执行：{action}（{time}）',
+  'settings.powerPendingShutdown': '关机',
+  'settings.powerPendingRestart': '重启',
+  'settings.powerCancelPending': '取消待执行的计划',
+  'settings.powerCancelling': '正在取消…',
+  'settings.powerErrorUnknown': '操作失败，请稍后重试。',
+  'settings.powerRiskTitle': '预授权说明',
+  'settings.powerRiskBody':
+    '打开上方开关即视为你预先授权数字员工在任务中执行关机 / 重启 / 休眠 / 取消，运行时不会逐次弹出应用内审批卡；helper 未安装或平台不支持时只会返回明确错误，不会弹窗，也不会改用 sudo 或 osascript 等方式。关闭开关后 Bot 不再获得电源工具。',
   // --- D105 计算机操控 --------------------------------------------------------
   'settings.computerUseSectionTitle': '计算机操控',
   'settings.computerUseSectionHint':

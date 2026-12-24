@@ -35,6 +35,8 @@ import { WidgetPreviewHost } from './widget-preview';
 import { widgetPreviewMethodSpecs } from './widget-preview-methods';
 import { createComputerHost, type ComputerHost } from './computer-host';
 import { computerMethodSpecs } from './computer-methods';
+import { powerControlMethodSpecs } from './power-methods';
+import { createPowerHost, type PowerHost } from './power/power-host';
 import { markHostShuttingDown } from './computer/host-shutdown-state';
 import {
   guardAllAppFrames,
@@ -108,6 +110,8 @@ let widgetPreviewHost: WidgetPreviewHost | null = null;
 let widgetWindows: WidgetWindowHost | null = null;
 /** D105 / P-B2: computer-use orchestration host (CuaDriver daemon / sidecar lifecycle). */
 let computerHost: ComputerHost | null = null;
+/** 电源控制（docs/design/70-macos-power-helper.md）：IPC/设置页 + 端口 B 共用的宿主。 */
+let powerHost: PowerHost | null = null;
 let tray: ReturnType<typeof createTray> | null = null;
 /** Tracked to honour "no notifications while the window is in the foreground". */
 let windowFocused = true;
@@ -932,6 +936,22 @@ function bootstrap(): void {
     return computerHost!.permissionsOpen(permission);
   });
 
+  // 电源控制（docs/design/70-macos-power-helper.md）：状态 / 安装 / 卸载 / 取消走设置页
+  // IPC（安装与卸载才会弹一次管理员授权；运行期 Bot 关机走端口 B powerControl.invoke，
+  // 不弹任何系统授权框）。
+  powerHost = createPowerHost({
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    appPath: app.getAppPath(),
+    arch: process.arch,
+    appExecutablePath: app.getPath('exe'),
+  });
+  ipcMain.handle('power:status', () => powerHost!.status());
+  ipcMain.handle('power:install', () => powerHost!.install());
+  ipcMain.handle('power:uninstall', () => powerHost!.uninstall());
+  ipcMain.handle('power:cancel', () => powerHost!.cancelScheduled());
+
   // kepcup-file（docs/design/47）：目录预览协议——FileViewer 的 HTML 在该源下按完整 WebApp
   // 运行，handler 经平台 RPC 向 core 取会话目录内的文件字节（token 由 core 登记与校验）。
   installFileAppProtocol(session.defaultSession, {
@@ -987,6 +1007,8 @@ function bootstrap(): void {
       ...widgetPreviewMethodSpecs(widgetPreviewHost),
       // D105: …and computer.* (computer-use orchestration, docs/design/52 §3).
       ...computerMethodSpecs(computerHost),
+      // 电源控制（docs/design/70-macos-power-helper.md）：powerControl.invoke。
+      ...powerControlMethodSpecs(powerHost!),
     },
   });
   coreHost.onState((state: CoreProcessState) => {

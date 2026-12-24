@@ -32,12 +32,16 @@
 
 const { spawnSync } = require('node:child_process');
 const {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   rmSync,
+  statSync,
   writeFileSync,
 } = require('node:fs');
 const os = require('node:os');
@@ -565,7 +569,13 @@ function assertShareExtension(appBundlePath, groupId) {
       }
     }
   }
-  return { appexPath, bundleId, extensionPoint: extension.NSExtensionPointIdentifier, signed, appGroup };
+  return {
+    appexPath,
+    bundleId,
+    extensionPoint: extension.NSExtensionPointIdentifier,
+    signed,
+    appGroup,
+  };
 }
 
 /** resources/share-extension/group.json 里的组 id（构建脚本写入）；读不到为 null。 */
@@ -682,7 +692,9 @@ function beforePack(context) {
 function ensureWslRootfsSource(wslDir, targetArch, projectDir) {
   if (!existsSync(wslDir)) {
     mkdirSync(wslDir, { recursive: true });
-    console.warn(`[pack] created empty WSL rootfs source dir: ${path.relative(projectDir, wslDir)}`);
+    console.warn(
+      `[pack] created empty WSL rootfs source dir: ${path.relative(projectDir, wslDir)}`,
+    );
   }
   const archDir = path.join(wslDir, targetArch);
   mkdirSync(archDir, { recursive: true });
@@ -744,7 +756,8 @@ function assertCuaDriverBundle(resourcesPath, targetPlatform, targetArch, option
   const executable = path.join(driverDir, executableRelPath);
   if (
     !existsSync(executable) ||
-    (targetPlatform === 'darwin' && !existsSync(path.join(driverDir, 'CuaDriver.app', 'Contents', 'Info.plist')))
+    (targetPlatform === 'darwin' &&
+      !existsSync(path.join(driverDir, 'CuaDriver.app', 'Contents', 'Info.plist')))
   ) {
     throw new Error(
       targetPlatform === 'darwin'
@@ -797,7 +810,10 @@ function assertCuaDriverBundle(resourcesPath, targetPlatform, targetArch, option
         `[pack] cua-driver 产物缺少 lock pin 的文件 ${rel}：${filePath}（重跑 scripts/fetch-cua-driver.mjs）`,
       );
     }
-    const actual = require('node:crypto').createHash('sha256').update(readFileSync(filePath)).digest('hex');
+    const actual = require('node:crypto')
+      .createHash('sha256')
+      .update(readFileSync(filePath))
+      .digest('hex');
     if (actual !== pinned) {
       throw new Error(
         `[pack] cua-driver 文件 sha256 与 lock 不一致（${archKey}）：${rel} 产物 ${actual} ≠ pin ${pinned}（重跑 scripts/fetch-cua-driver.mjs 或同步 lock）`,
@@ -820,6 +836,100 @@ function assertCuaDriverBundle(resourcesPath, targetPlatform, targetArch, option
   }
   console.log(`[pack] cua-driver provider 校验通过（${lock.version}，${archKey}）。`);
   return { version: lock.version, executable };
+}
+
+const POWER_HELPER_RESOURCE_DIR = 'power-helper';
+const POWER_HELPER_BINARY = 'kepcup-power-helper';
+const POWER_HELPER_CODE_IDENTIFIER = 'app.kepcup.power-helper';
+
+/**
+ * 电源特权 helper 产物校验（docs/design/70-macos-power-helper.md）：
+ * macOS 资源里必须有可执行 Mach-O（scripts/build-power-helper.mjs 产物）。
+ * 缺失说明 dist.mjs 没跑构建脚本，或有人手工跳过了 mac 构建步骤。
+ */
+function assertPowerHelper(resourcesPath) {
+  const helperPath = path.join(resourcesPath, POWER_HELPER_RESOURCE_DIR, POWER_HELPER_BINARY);
+  if (!existsSync(helperPath)) {
+    throw new Error(
+      `[pack] 缺少电源 helper 产物：${helperPath}（先跑 node scripts/build-power-helper.mjs）`,
+    );
+  }
+  const stat = statSync(helperPath);
+  if (!stat.isFile()) {
+    throw new Error(`[pack] 电源 helper 不是普通文件：${helperPath}`);
+  }
+  if ((stat.mode & 0o111) === 0) {
+    throw new Error(`[pack] 电源 helper 缺少可执行权限：${helperPath}`);
+  }
+  // 只认单架构 64 位 Mach-O（cf fa ed fe 小端）或通用二进制（ca fe ba be）。
+  const header = Buffer.alloc(4);
+  const fd = openSync(helperPath, 'r');
+  try {
+    if (readSync(fd, header, 0, 4, 0) !== 4) {
+      throw new Error(`[pack] 电源 helper 文件过短：${helperPath}`);
+    }
+  } finally {
+    closeSync(fd);
+  }
+  const magic = header.readUInt32BE(0);
+  if (magic !== 0xcffaedfe && magic !== 0xcafebabe) {
+    throw new Error(`[pack] 电源 helper 不是有效 Mach-O 可执行文件：${helperPath}`);
+  }
+  return helperPath;
+}
+
+function codesignTeamIdentifier(targetPath) {
+  const result = spawnSync('/usr/bin/codesign', ['-dv', '--verbose=4', targetPath], {
+    encoding: 'utf8',
+  });
+  if (result.status !== 0) return null;
+  const text = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+  const match = /^TeamIdentifier=(.+)$/m.exec(text);
+  const value = match?.[1]?.trim() ?? '';
+  return value.length > 0 && value !== 'not set' ? value : null;
+}
+
+function codesignIdentifier(targetPath) {
+  const result = spawnSync('/usr/bin/codesign', ['-dv', '--verbose=4', targetPath], {
+    encoding: 'utf8',
+  });
+  if (result.status !== 0) return null;
+  const text = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+  const match = /^Identifier=(.+)$/m.exec(text);
+  return match?.[1]?.trim() ?? null;
+}
+
+/**
+ * 签名后校验：应用已签名（有 TeamIdentifier）时，helper 必须通过
+ * codesign --verify --strict、Identifier 固定、TeamID 与应用一致——防止构建
+ * 脚本漏签、被 electron-builder 重签改标识或被替换。未签名的本地构建只警告。
+ */
+function assertPowerHelperSignature(appBundlePath, resourcesPath) {
+  const helperPath = assertPowerHelper(resourcesPath);
+  const appTeam = codesignTeamIdentifier(appBundlePath);
+  if (appTeam === null) {
+    console.warn(
+      '[pack] 应用未签名（无 TeamIdentifier）——跳过电源 helper 签名校验（仅本地未签名构建）。',
+    );
+    return null;
+  }
+  const verify = spawnSync('/usr/bin/codesign', ['--verify', '--strict', helperPath], {
+    encoding: 'utf8',
+  });
+  if (verify.status !== 0) {
+    throw new Error(
+      `[pack] 电源 helper 签名校验失败：${helperPath}（${verify.stderr?.trim() || `退出码 ${verify.status}`}）`,
+    );
+  }
+  const identifier = codesignIdentifier(helperPath);
+  const team = codesignTeamIdentifier(helperPath);
+  if (identifier !== POWER_HELPER_CODE_IDENTIFIER || team !== appTeam) {
+    throw new Error(
+      `[pack] 电源 helper 签名与应用不一致：Identifier=${identifier ?? '（缺失）'} ` +
+        `TeamIdentifier=${team ?? '（缺失）'}（期望 ${POWER_HELPER_CODE_IDENTIFIER} / ${appTeam}）`,
+    );
+  }
+  return { helperPath, identifier, team };
 }
 
 function afterPack(context) {
@@ -917,7 +1027,10 @@ function afterPack(context) {
 
   // D94 §10.2：Share Extension 的落位与一致性校验。
   if (dirName === 'darwin') {
-    const appBundlePath = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
+    const appBundlePath = path.join(
+      context.appOutDir,
+      `${context.packager.appInfo.productFilename}.app`,
+    );
     if (process.env.KEPCUP_SKIP_SHARE_EXTENSION === '1') {
       console.warn(
         '[pack] Share Extension 未构建（KEPCUP_SKIP_SHARE_EXTENSION=1，dist.mjs 按 appex 产物存在性设置）——产物不带系统分享入口。',
@@ -941,6 +1054,8 @@ function afterPack(context) {
     } else {
       assertCuaDriverBundle(resourcesPath, 'darwin', archName(context));
     }
+    // 电源特权 helper 必须随包（docs/design/70-macos-power-helper.md）。
+    assertPowerHelper(resourcesPath);
   } else {
     assertNoShareExtension(context.appOutDir);
     // 三端启用修订：win/linux 同样必须随包（运行时目录形态，无 codesign 校验）。
@@ -959,21 +1074,19 @@ function afterPack(context) {
 }
 
 function afterSign(context) {
-  // P-B2：electron-builder 的签名步骤在 afterPack 之后。mac.signIgnore 负责不重签
-  // CuaDriver.app；这里在签名后再校验一次最终产物（哈希 + 上游签名），防止
-  // signIgnore 配置失效或后续步骤改写嵌套 bundle。
-  if (platformDirName(context) !== 'darwin' || process.env.KEPCUP_SKIP_COMPUTER_USE === '1') {
-    return;
-  }
+  if (platformDirName(context) !== 'darwin') return;
   const appBundlePath = path.join(
     context.appOutDir,
     `${context.packager.appInfo.productFilename}.app`,
   );
-  assertCuaDriverBundle(
-    path.join(appBundlePath, 'Contents', 'Resources'),
-    'darwin',
-    archName(context),
-  );
+  const resourcesPath = path.join(appBundlePath, 'Contents', 'Resources');
+  // 电源 helper：签完名后最终校验（TeamID / Identifier / 严格验证）。
+  assertPowerHelperSignature(appBundlePath, resourcesPath);
+  // P-B2：electron-builder 的签名步骤在 afterPack 之后。mac.signIgnore 负责不重签
+  // CuaDriver.app；这里在签名后再校验一次最终产物（哈希 + 上游签名），防止
+  // signIgnore 配置失效或后续步骤改写嵌套 bundle。
+  if (process.env.KEPCUP_SKIP_COMPUTER_USE === '1') return;
+  assertCuaDriverBundle(resourcesPath, 'darwin', archName(context));
 }
 
 module.exports = {
@@ -983,6 +1096,8 @@ module.exports = {
   assertShareExtension,
   assertNoShareExtension,
   assertCuaDriverBundle,
+  assertPowerHelper,
+  assertPowerHelperSignature,
   readPlist,
   firstAppGroupFromEntitlements,
   shareGroupIdFromProject,

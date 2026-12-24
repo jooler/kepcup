@@ -920,6 +920,25 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     store: { kind: 'settings', paths: ['computerUseEnabled'], generic: true },
   }),
 
+  // --- 电源控制（macOS 特权 helper）---------------------------------------------
+  // 安全开关：user-only（Bot 可出卡但宿主不采用 values）；开启后任务 loop 才注册
+  // `power` 工具，执行期不再弹审批/系统授权框（docs/design/70-macos-power-helper.md）。
+  item({
+    id: 'power.control',
+    group: 'power',
+    title: '电源控制',
+    summary:
+      '允许员工在任务结束时关闭、重启或休眠这台 Mac（需先在 设置 › 电源控制 安装一次电源 helper；执行时不再弹确认框）',
+    enables: ['任务完成后关机', '重启设备', '休眠', '取消待执行的关机'],
+    keywords: ['电源', '关机', '重启', '休眠', 'shutdown', 'restart', 'sleep', 'power'],
+    scope: 'global',
+    fields: [field('enabled', '允许 Bot 操作电源', 'toggle', { path: 'powerEnabled' })],
+    write: write('user-only'),
+    card: 'field-editor',
+    deepLink: { surface: 'settings', section: 'power', anchor: 'power-control' },
+    store: { kind: 'settings', paths: ['powerEnabled'], generic: true },
+  }),
+
   // --- 项目组 / 工作目录 ----------------------------------------------------------
   item({
     id: 'project.title',

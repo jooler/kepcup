@@ -91,6 +91,8 @@ computer-use（D105 / P-B2）：`dist.mjs` 的 0c 步骤在每个 mac 目标架�
 
 release.yml 的 mac job 在构建后还有一道**成品守卫**（`Verify CuaDriver in the packaged app`）：产物里必须有 `CuaDriver.app` 与 `cua-driver.lock.json`、可执行文件 sha256 与随包 lock 一致、driver 的 `TeamIdentifier` 必须异于本应用（证明上游签名没被替换）。所以 `KEPCUP_SKIP_COMPUTER_USE=1` 或 extraResources 被改坏时，发版会在这里失败，而不是静默发出一个没有计算机操控能力的包。
 
+macOS 电源特权 helper（docs/design/70-macos-power-helper.md）：`dist.mjs` 在 mac 架构上调用 `build-power-helper.mjs` 编译 `macos/PowerHelper/main.swift`（Swift）为 `resources/power-helper/darwin-<arch>/kepcup-power-helper`，有 Developer ID 身份时用 `--identifier app.kepcup.power-helper --options runtime --timestamp` 签名；`electron-builder.yml` 以 extraResources 放进 `Contents/Resources/power-helper/` 并加入 `mac.signIgnore`（避免重签改标识）。`pack-hooks.cjs` 的 afterPack 校验 Mach-O，afterSign 在应用已签名时校验 helper `codesign --verify --strict`、Identifier 与 TeamIdentifier 同应用；`release.yml` 的 `Verify packaged app` 再复核一次。安装到 `/Library/PrivilegedHelperTools` 时主进程再次校验签名，缺失或签名不符时发版 / 安装失败而不是静默跳过。该 helper 随 app 一起公证，运行期关机不弹任何系统授权框（仅设置页安装 / 卸载时弹一次管理员授权）。
+
 ### 3. Microsoft Store
 
 1. Partner Center 里新建应用、保留名称「KepCup」，在「产品管理 → 产品标识」页复制三项 → `MSSTORE_IDENTITY_NAME`、`MSSTORE_PUBLISHER`、`MSSTORE_PUBLISHER_DISPLAY_NAME`，并把同页的商店产品 ID（Store ID，`9N…`）填到 `MSSTORE_PRODUCT_ID`，跑一次同步脚本（写成仓库变量）。之后每次发版，CI 的 Windows job 都会额外产出商店用 MSIX（workflow 工件 `store-msix`，保留 90 天）。
