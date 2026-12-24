@@ -297,7 +297,7 @@ test('narrow layout: single column, bottom tabs, detail layers, fullscreen overl
     // Tooltip 回归：重进带消息的会话，消息行渲染不崩（Provider 由 NarrowShell 提供）。
     await page.locator('[data-testid^="conversation-item-"]').first().click();
     await expect(page.locator('[data-testid="chat-view"]')).toBeVisible();
-    await expect(page.getByText('窄屏回复成功')).toBeVisible();
+    await expect(page.locator('[data-testid="chat-view"]').getByText('窄屏回复成功')).toBeVisible();
     await page.locator('[data-testid="narrow-back-button"]').click();
 
     // 通讯录 tab：复用设置「通讯录」分区；卡片不横向溢出（全部在视口内）。
