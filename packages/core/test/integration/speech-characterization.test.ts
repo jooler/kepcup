@@ -508,7 +508,13 @@ describe('P0 bot speech model characterization & telemetry', () => {
       step().replyText('已经查好给你看'),
     ]);
 
-    await sendBatch(core, conv.id, ['语音测试']);
+    // 语音对话模式的真实发送路径带 voiceMode:true（普通文字消息是文字轮，不带）：
+    // 单凭会话级语音模式标记已不足以把普通文字消息判成语音轮。
+    await core.rpc.call('messages.send', {
+      conversationId: conv.id,
+      text: '语音测试',
+      voiceMode: true,
+    });
     const last = await waitForMessage(
       core,
       conv.id,

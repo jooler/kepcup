@@ -923,8 +923,16 @@ export class ChatSession {
       this.refreshMessageVisibility();
       return;
     }
+    const voiceOwner = voiceMode.active ? voiceMode.ownerConversationId : null;
     voiceMode.exit();
     speechAudio.stop();
+    // 语音模式本地退出同时同步 core：只退出渲染层状态会让 core 保留该会话的
+    // 语音模式即时态（后续回合仍按语音模式回复）。
+    if (voiceOwner !== null) {
+      void this.#rpc()
+        .call('conversations.setVoiceMode', { conversationId: voiceOwner, active: false })
+        .catch(() => undefined);
+    }
     this.clear();
   }
 

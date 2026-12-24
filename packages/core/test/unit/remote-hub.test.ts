@@ -133,7 +133,10 @@ interface HubRig {
   emit: (name: keyof CoreEventsMap, payload: never) => void;
 }
 
-function makeHub(appMethods: Record<string, RpcMethodSpec> = {}): HubRig {
+function makeHub(
+  appMethods: Record<string, RpcMethodSpec> = {},
+  hooks?: { releaseVoiceMode?: (connectionId: string) => void },
+): HubRig {
   const home = path.join(dir, `home-${Math.random().toString(36).slice(2, 8)}`);
   mkdirSync(home, { recursive: true });
   const db = openDatabase({
@@ -167,6 +170,7 @@ function makeHub(appMethods: Record<string, RpcMethodSpec> = {}): HubRig {
     appMethods: () => appMethods,
     presence: { leave: () => {} },
     releaseDrafts: () => {},
+    releaseVoiceMode: hooks?.releaseVoiceMode ?? (() => {}),
     pushInitialEventsTo: (server) => {
       server.pushEvent('core.status', { status: 'ready' });
     },
@@ -762,6 +766,27 @@ describe('remote hub: reconnect & routing', () => {
     await vi.waitFor(() => expect(sentFrames.length).toBeGreaterThan(before));
     const echo = sentFrames.find((frame) => frame.type === 'rpc' && frame.rid === 'r1')!;
     expect(viewer.open(echo).r).toMatchObject({ pong: true, input: 1 });
+  });
+
+  it('设备重连替换端点与端点断开时释放该连接的语音模式归属', async () => {
+    const released: string[] = [];
+    const rig = makeHub({}, { releaseVoiceMode: (id) => released.push(id) });
+    await enableRemote(rig);
+    const viewer = new FakeViewer();
+    await viewer.pairThrough(rig);
+    await viewer.helloThrough(rig);
+    // 首次建立端点：没有旧连接可释放
+    expect(released).toEqual([]);
+    // 页面刷新 / 重连：新 hello 重建端点（替换旧端点）→ 释放旧连接持有的状态
+    const fresh = new FrameCodec(viewer.keys!, (await rig.hub.status()).sessionId!, 'viewer');
+    fresh.restoreOutbound(viewer.codec!.outboundCounter);
+    await rig.relay.inject(
+      fresh.seal('hello', { token: viewer.token, ts: 2 }, { did: viewer.did })[0]!,
+    );
+    expect(released).toEqual([`remote:${viewer.did}`]);
+    // 端点断开（撤销 / 设备离开）同样释放
+    await rig.hub.revokeDevice(viewer.did);
+    expect(released.filter((id) => id === `remote:${viewer.did}`).length).toBeGreaterThanOrEqual(2);
   });
 
   it('a replayed captured hello is rejected by the adopted window (no re-bootstrap)', async () => {

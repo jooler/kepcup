@@ -8,6 +8,7 @@ import {
 } from '@kepcup/shared';
 import { createCoreServices, type CoreServicesOptions } from './start.js';
 import { createRpcServer } from './rpc/server.js';
+import { withConnectionScope } from './rpc/connection-scope.js';
 import { AppPortRegistry } from './app-port-registry.js';
 import { withClientIdentityBinding } from './collab/identity-binding.js';
 
@@ -71,6 +72,7 @@ export function startCoreProcess(options: StartCoreProcessOptions = {}): void {
   });
 
   let appPorts: AppPortRegistry | null = null;
+  let appPortSeq = 0;
   let platformServer: RpcChannel | null = null;
   let eventsWired = false;
 
@@ -108,15 +110,21 @@ export function startCoreProcess(options: StartCoreProcessOptions = {}): void {
         // 与草稿租约；同一连接绑定首个 clientId。
         let boundClientId: string | null = null;
         const presenceConnections = new Map<string, string>();
-        const appMethods = withClientIdentityBinding(services.appMethods, {
-          get boundClientId() {
-            return boundClientId;
-          },
-          bindClient: (clientId, connectionId) => {
-            boundClientId = clientId;
-            if (connectionId !== null) presenceConnections.set(clientId, connectionId);
-          },
-        });
+        // 该 app-port 的连接 id：连接上下文内的会话级即时态（语音对话模式）归它所有，
+        // 端口关闭时一并释放（renderer reload / 窗口销毁后不会再有显式退出同步）。
+        const connectionId = `app-port:${(appPortSeq += 1)}`;
+        const appMethods = withConnectionScope(
+          withClientIdentityBinding(services.appMethods, {
+            get boundClientId() {
+              return boundClientId;
+            },
+            bindClient: (clientId, connId) => {
+              boundClientId = clientId;
+              if (connId !== null) presenceConnections.set(clientId, connId);
+            },
+          }),
+          connectionId,
+        );
         const server = appPorts.bind({
           createServer: () =>
             createRpcServer({
@@ -149,6 +157,7 @@ export function startCoreProcess(options: StartCoreProcessOptions = {}): void {
             services.collabDrafts?.releaseClient(boundClientId);
           }
           presenceConnections.clear();
+          services.orchestrator?.releaseVoiceModeConnection(connectionId);
           services.logger.info('app port unbound');
         });
         services.logger.info('app port bound');

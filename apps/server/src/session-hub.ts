@@ -11,6 +11,7 @@ import {
   createRpcServer,
   LOCAL_ONLY_METHODS,
   withClientIdentityBinding,
+  withConnectionScope,
   withRemoteSource,
   type CoreLogger,
   type CoreServices,
@@ -35,6 +36,8 @@ const COALESCE_FLUSH_MS = 100;
 
 interface SessionConnection {
   username: string;
+  /** 连接上下文 id（会话级即时态归属；断开时释放）。 */
+  connectionId: string;
   ws: WebSocket;
   server: RpcServerHandle;
   unsubscribers: Array<() => void>;
@@ -62,6 +65,7 @@ export class SessionHub {
   readonly #logger: CoreLogger;
   readonly #sessions = new Set<SessionConnection>();
   readonly #pingIntervalMs: number;
+  #connectionSeq = 0;
   #pingTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: SessionHubOptions) {
@@ -120,6 +124,7 @@ export class SessionHub {
     const services = this.#services;
     const connection: SessionConnection = {
       username,
+      connectionId: `session:${username}:${(this.#connectionSeq += 1)}`,
       ws,
       server: null as never,
       unsubscribers: [],
@@ -167,7 +172,7 @@ export class SessionHub {
         },
         close: () => ws.close(1000, 'session closed'),
       },
-      methods: boundMethods,
+      methods: withConnectionScope(boundMethods, connection.connectionId),
       onError: (method, error) => {
         this.#logger.warn({ user: username, method, code: error.code }, 'session rpc failed');
       },
@@ -204,6 +209,7 @@ export class SessionHub {
       this.#services.collabDrafts?.releaseClient(connection.boundClientId);
     }
     connection.presenceConnections.clear();
+    this.#services.orchestrator?.releaseVoiceModeConnection(connection.connectionId);
     for (const unsubscribe of connection.unsubscribers) unsubscribe();
     if (connection.coalesceTimer !== null) clearTimeout(connection.coalesceTimer);
     try {

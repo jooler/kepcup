@@ -7,6 +7,11 @@ export * from './infra/logger.js';
 export * from './infra/db.js';
 export * from './infra/migrate.js';
 export * from './rpc/server.js';
+export {
+  withRpcConnection,
+  currentRpcConnection,
+  withConnectionScope,
+} from './rpc/connection-scope.js';
 export * from './process-entry.js';
 export * from './create-core.js';
 export * from './start.js';

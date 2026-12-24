@@ -1972,6 +1972,20 @@
   }
 
   /**
+   * 连接（重）建立后重新声明当前语音模式：core 在本客户端的连接断开 / 被替换时
+   * 会释放它持有的语音状态归属（避免 reload / 断线 / 页面被系统回收后残留的
+   * 语音模式继续把该会话后续回合标成语音回复）；仍在语音模式里的页面在重连后
+   * 重新置真，模式不因网络闪断丢失。
+   */
+  $effect(() =>
+    core.onConnected(() => {
+      if (!voiceMode.active) return;
+      const owned = voiceMode.ownerConversationId;
+      if (owned !== null) syncCoreVoiceMode(owned, true);
+    }),
+  );
+
+  /**
    * 入口键：预检 asr 与 tts（缺哪个置哪张能力卡、不进入；快照未加载时放行，
    * 由 core 错误码兜底）。都 ready 才进入——语音模式内部不再处理缺能力。
    */

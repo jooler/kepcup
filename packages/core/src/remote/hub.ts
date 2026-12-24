@@ -24,6 +24,7 @@ import type { AuditService } from '../domain/audit.js';
 import type { SecretsService } from '../domain/secrets.js';
 import type { SettingsService } from '../domain/settings.js';
 import { createRpcServer, type RpcServerHandle } from '../rpc/server.js';
+import { withConnectionScope } from '../rpc/connection-scope.js';
 import { withRemoteSource } from './audit.js';
 import { FrameCodec, RelayProtocolError, type SessionKeys } from './codec.js';
 import { PairingService, type PairingOutcomeFrames } from './pairing.js';
@@ -54,6 +55,10 @@ const VIEWER_LEFT_GRACE_MS = 5_000;
  * 在窗口内，不用回桌面重新准备。窗口结束仍无人用即断开，不空转。导出供测试钉策略。
  */
 export const RELAY_IDLE_LINGER_MS = 2 * 60 * 1000;
+/** 远程端点（配对设备）连接上下文 id：语音对话模式等会话级即时态的归属标识。 */
+export function remoteConnectionId(deviceId: string): string {
+  return `remote:${deviceId}`;
+}
 /** 仅本机可调的方法（测试缝 + 宿主仓库写操作）：不暴露给任何远程端点（hub 端点与会话端点共用）。 */
 export const LOCAL_ONLY_METHODS = new Set([
   'remote.testInjectPairing',
@@ -109,6 +114,11 @@ export interface RemoteHubDeps extends RemoteHostOptions {
   presence: Pick<PresenceService, 'leave'>;
   /** D120：端点断开时释放该设备持有的草稿租约。 */
   releaseDrafts: (clientId: string) => void;
+  /**
+   * 端点断开 / 被重连替换时释放它持有的会话级即时态（语音对话模式）：归该
+   * 端点连接（`remote:${deviceId}`）所有的条目。
+   */
+  releaseVoiceMode: (connectionId: string) => void;
   /**
    * 端点建立（hello 校验通过）时推当前状态快照（core.status / platform.autostart）。
    * 与本地通道绑定时 pushStatusTo 的契约对齐：App 的启动门槛等的是 core.status，
@@ -585,6 +595,9 @@ export class RemoteHub {
         return;
       }
       this.#closeReplaced(replaced);
+      // 同一设备的新连接（页面 reload / 重连）替换旧端点：旧连接的语音模式归属
+      // 一并释放；仍在语音模式里的页面会在重连成功（onConnected）后重新置真。
+      if (replaced !== null) this.#deps.releaseVoiceMode(remoteConnectionId(did));
       // 状态快照先行（本地通道绑定同款契约）：App 等 core.status 才开始加载数据。
       this.#deps.pushInitialEventsTo(endpoint.server);
       this.#deps.events.emit('remote.deviceChanged', {
@@ -656,7 +669,7 @@ export class RemoteHub {
     });
     endpoint.server = createRpcServer({
       transport: endpoint.transport,
-      methods: boundMethods,
+      methods: withConnectionScope(boundMethods, remoteConnectionId(deviceId)),
       onError: (method, error) => {
         this.#deps.logger.warn({ did: deviceId, method, code: error.code }, 'remote rpc failed');
       },
@@ -673,6 +686,7 @@ export class RemoteHub {
     this.#endpoints.delete(deviceId);
     this.#deps.presence.leave({ clientId: deviceId });
     this.#deps.releaseDrafts(deviceId);
+    this.#deps.releaseVoiceMode(remoteConnectionId(deviceId));
     try {
       endpoint.server.close();
     } catch {

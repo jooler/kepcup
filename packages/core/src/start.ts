@@ -5073,6 +5073,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       appMethods: () => services.appMethods,
       presence: collabPresence,
       releaseDrafts: (clientId) => collabDrafts.releaseClient(clientId),
+      releaseVoiceMode: (connectionId) => orchestrator.releaseVoiceModeConnection(connectionId),
       ...(options.remote ?? {}),
       pushInitialEventsTo: (server) => {
         services.pushStatusTo(server);
