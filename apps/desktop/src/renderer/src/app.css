@@ -1129,6 +1129,63 @@ html.kepcup-native-shell #app {
   min-height: 0;
 }
 
+/*
+ * 手机端交互打磨（D122/D96，仅 web 构建 / 原生壳；Electron 无 kepcup-web 类，零影响）：
+ * - 去掉 WebKit 默认点击灰块，改为按下时轻微变淡（原生按压反馈），给没有 active
+ *   态的自绘按钮 / 链接补一致反馈；
+ * - touch-action: manipulation 去掉双击缩放与 300ms 点击延迟（保留双指缩放）；
+ * - 文档层与主要滚动区 overscroll-behavior: contain/none，阻止整页橡皮筋与滚动穿透；
+ * - 原生壳内禁止按钮 / 导航 / 顶栏长按出系统文本菜单，图片不参与拖拽；
+ * - 原生壳内可编辑控件字号提到 16px：iOS WKWebView 聚焦 <16px 的输入框会自动放大
+ *   整页（与原生手感差距最大的问题之一）。
+ */
+html.kepcup-web {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  overscroll-behavior: none;
+}
+html.kepcup-web body {
+  overscroll-behavior: none;
+}
+html.kepcup-web button:not(:disabled):active,
+html.kepcup-web [role='button']:not([aria-disabled='true']):active,
+html.kepcup-web a:active {
+  opacity: 0.72;
+}
+html.kepcup-web [data-testid='message-list'],
+html.kepcup-web [data-testid='global-search-list'] {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+html.kepcup-native-shell button,
+html.kepcup-native-shell [role='button'],
+html.kepcup-native-shell nav,
+html.kepcup-native-shell [data-testid='narrow-tab-bar'],
+html.kepcup-native-shell header {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+html.kepcup-native-shell img {
+  -webkit-user-drag: none;
+  -webkit-touch-callout: none;
+}
+html.kepcup-native-shell
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not(
+    [type='color']
+  ),
+html.kepcup-native-shell textarea,
+html.kepcup-native-shell select,
+html.kepcup-native-shell [contenteditable='true'],
+html.kepcup-native-shell [contenteditable=''] {
+  font-size: 16px;
+}
+/* 跟手返回拖拽期间：禁止选中文本 / 系统文本菜单（纵向滚动与输入框已在手势入口排除）。 */
+html.kepcup-swipe-back-active * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+
 /* 全屏覆盖层是 fixed 定位，不在 body 内边距的内容流里，单独声明安全区让位。
    桌面端点 env() 恒 0，零影响；灯箱等已有自己的顶部让位，不挂这个类。 */
 .native-safe-area {
