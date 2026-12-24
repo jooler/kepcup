@@ -22,22 +22,22 @@ import {
   type BrowserSnapshotOutput,
   type RefFingerprint,
 } from '@kepcup/shared';
-import {
-  BrowserWindow,
-  WebContentsView,
-  session,
-  type Session,
-  type WebContents,
-} from 'electron';
+import { BrowserWindow, WebContentsView, session, type Session, type WebContents } from 'electron';
 import { pageClosed, toPageError } from './browser-action-phase.js';
 import {
   ControlLease,
   HANDBACK_TITLE_PREFIX,
   VIEWER_TOOLBAR_HEIGHT,
+  backgroundBrowserPageKey,
+  botBrowserPageKey,
+  browserPairKey,
   classifyKeyInput,
   classifyMouseInput,
-  idleReleaseKeys,
+  detachPageConversation,
+  PageOperationQueue,
   parseProfileKey,
+  releasesBotPage,
+  type BotPageReleaseTrigger,
   parseViewerLabels,
   partitionDirName,
   viewerToolbarUrl,
@@ -59,11 +59,17 @@ import { uniqueDownloadPath } from './download-name.js';
 import { DEVTOOLS_ENABLED } from './devtools.js';
 
 /**
- * Hosts one bot browser page per "bot + conversation" (docs/dev/phases/
- * P11-browser.md 任务 1): each bot gets the isolated `persist:bot-{botId}`
- * partition by default — or, W8, a user-made shared profile
- * `persist:shared-{profileId}` (the core sends the page's profileKey) — pages are WebContentsViews in one hidden (offscreen but painting)
- * window, driven over `webContents.debugger` (CDP) — no remote debugging port.
+ * Hosts one Bot-level browser page (docs/dev/phases/P11-browser.md 任务 1):
+ * the page belongs to the Bot, not to one conversation — every conversation /
+ * task of the same Bot reuses it, so DOM, URL, history and SPA state carry
+ * over across tasks (跨任务继承). Core serializes tasks per Bot with a task
+ * lease; the page itself also serializes individual RPC operations.
+ *
+ * Each bot gets the isolated `persist:bot-{botId}` partition by default — or,
+ * W8, a user-made shared profile `persist:shared-{profileId}` (the core sends
+ * the page's profileKey). Pages are WebContentsViews in one hidden (offscreen
+ * but painting) window, driven over `webContents.debugger` (CDP) — no remote
+ * debugging port.
  *
  * CDP protocol constraints baked in below (re-verified in the P11-B e2e):
  * commands must only run while the page is not mid-navigation; the DOM agent
@@ -74,8 +80,13 @@ import { DEVTOOLS_ENABLED } from './devtools.js';
  */
 
 interface PageEntry {
+  /** 宿主内部键：交互页 `bot:{botId}`；监看后台页 `bg:{botId}|{conversationId}`（互不占用）。 */
+  key: string;
   botId: string;
-  conversationId: string;
+  /** Bot 级页面：用过该页面的对话集合（「查看浏览器」入口 / 交还通知 / 会话清理）。 */
+  conversations: Set<string>;
+  /** 最近一次 ensurePage / 动作所属对话（网络上下文推送只作用于它）。 */
+  activeConversationId: string;
   /** W8: `bot:{botId}` / `shared:{profileId}` the page was created for. */
   profileKey: string;
   /** Electron partition derived from profileKey. */
@@ -85,7 +96,12 @@ interface PageEntry {
   view: WebContentsView;
   wc: WebContents;
   context: BrowserNetworkContext;
-  downloadsDir: string;
+  /**
+   * 每个对话最近一次 ensurePage 给的下载目录（按 run 子目录隔离）。下载发生时
+   * 按 activeConversationId 取对应目录，其他对话的 ensurePage 不会覆盖它；对话
+   * 被解绑时同步清掉，避免残留路径。
+   */
+  downloadsByConversation: Map<string, string>;
   /**
    * ref → fingerprint (backendNodeId + role + name at snapshot time), valid
    * until the next navigation or snapshot; click/type re-check it (W1).
@@ -97,14 +113,11 @@ interface PageEntry {
   /** DOM agent re-initialized for the current document. */
   domReady: boolean;
   closed: boolean;
+  /** 同一页面的动作 RPC 串行队列（跨 run 的互斥由 core 任务租约负责）。 */
+  ops: PageOperationQueue;
   /**
-   * 空闲自动释放：最后一次工具活动（ensurePage / 动作 / 快照 / 截图）的时刻。
-   * 每次活动刷新；空闲清扫只关「无活动 + 无查看窗口 + 控制权在 Bot 侧」的页面。
-   */
-  lastUsedAt: number;
-  /**
-   * W7: a watch's background page (`botId|watch:{id}`): never shown, no
-   * downloads, closed right after its text was read.
+   * W7: a watch's background page (separate key, never joins the Bot page):
+   * never shown, no downloads, closed right after its text was read.
    */
   background: boolean;
 }
@@ -175,7 +188,12 @@ function sweepRemovedPartitions(root: string): void {
   for (const name of entries) {
     if (!name.endsWith(REMOVING_SUFFIX)) continue;
     try {
-      rmSync(path.join(partitionsRoot, name), { recursive: true, force: true, maxRetries: 24, retryDelay: 250 });
+      rmSync(path.join(partitionsRoot, name), {
+        recursive: true,
+        force: true,
+        maxRetries: 24,
+        retryDelay: 250,
+      });
     } catch {
       // 仍被占用就留给下一次启动；绝不阻塞启动流程。
     }
@@ -220,11 +238,9 @@ export class BrowserHost {
   readonly #tombstonedPairs = new Set<string>();
   /** W8: deleted shared profiles (a late ensurePage must not recreate them). */
   readonly #tombstonedProfiles = new Set<string>();
-  /** Per-page visible viewer windows (ipc browser.show, docs 任务 5). */
+  /** Per-page (Bot-level) visible viewer windows (ipc browser.show, docs 任务 5). */
   readonly #viewers = new Map<string, Viewer>();
   readonly #options: BrowserHostOptions;
-  /** 空闲页面自动释放的周期清扫（closeAll 时清掉）。 */
-  #idleSweep: NodeJS.Timeout | null = null;
 
   constructor(env: NodeJS.ProcessEnv, options: BrowserHostOptions = {}) {
     this.#sessionRoot = sessionDataRoot(env);
@@ -236,49 +252,29 @@ export class BrowserHost {
 
   /** Closes every page (app quit); in-flight operations reject. */
   closeAll(): void {
-    if (this.#idleSweep !== null) clearInterval(this.#idleSweep);
-    this.#idleSweep = null;
     for (const page of [...this.#pages.values()]) {
-      this.#destroyPage(page, { permanent: false });
+      this.#destroyPage(page, 'app_quit');
     }
   }
 
-  /** Open pages (bot × conversation) — drives the renderer's「查看浏览器」button. */
+  /**
+   * Open pages (Bot × conversation) — drives the renderer's「查看浏览器」button.
+   * A Bot-level page appears for every conversation that has used it; watch
+   * background pages never appear.
+   */
   openPages(): BrowserPageRef[] {
-    return [...this.#pages.values()].map((p) => ({ botId: p.botId, conversationId: p.conversationId }));
+    const refs: BrowserPageRef[] = [];
+    for (const page of this.#pages.values()) {
+      if (page.background || page.closed) continue;
+      for (const conversationId of page.conversations) {
+        refs.push({ botId: page.botId, conversationId });
+      }
+    }
+    return refs;
   }
 
   #notifyPages(): void {
     this.#options.onPagesChanged?.(this.openPages());
-  }
-
-  // --- 空闲页面自动释放 ---------------------------------------------------------
-
-  /**
-   * 兜底释放：Bot 用完没调 browser_close 时，页面不能再无限常驻。周期清扫，
-   * 只关「长时间无工具活动 + 查看窗口没开 + 控制权在 Bot 侧」的页面——用户正
-   * 在看 / 正在操作的页面永不自动关（接管租约与查看窗口由 W8 机制各自保活）。
-   * 会话数据在磁盘分区里，重开即恢复。
-   */
-  #sweepIdlePages(): void {
-    for (const key of idleReleaseKeys(
-      [...this.#pages.values()].map((page) => ({
-        key: pairKey(page.botId, page.conversationId),
-        closed: page.closed,
-        lastUsedAt: page.lastUsedAt,
-        viewerOpen: this.#viewers.has(pairKey(page.botId, page.conversationId)),
-        control: page.lease.control,
-      })),
-      Date.now(),
-    )) {
-      const page = this.#pages.get(key);
-      if (page !== undefined && !page.closed) this.#destroyPage(page, { permanent: false });
-    }
-  }
-
-  /** 记录一次工具活动（幂等）：页面只因被使用而保活。 */
-  #touchPage(page: PageEntry): void {
-    page.lastUsedAt = Date.now();
   }
 
   // --- port B methods ---------------------------------------------------------
@@ -290,35 +286,76 @@ export class BrowserHost {
     networkContext: BrowserNetworkContext;
     downloadsDir: string;
   }): { ok: true } {
-    const key = pairKey(input.botId, input.conversationId);
-    if (this.#tombstonedBots.has(input.botId)) {
+    const pair = browserPairKey(input.botId, input.conversationId);
+    const profile = this.#assertPageAllowed(input.botId, pair, input.profileKey);
+    const key = botBrowserPageKey(input.botId);
+    const existing = this.#pages.get(key);
+    if (existing && existing.profileKey === input.profileKey) {
+      existing.context = input.networkContext;
+      existing.downloadsByConversation.set(input.conversationId, input.downloadsDir);
+      existing.activeConversationId = input.conversationId;
+      const added = !existing.conversations.has(input.conversationId);
+      existing.conversations.add(input.conversationId);
+      if (added) this.#notifyPages();
+      return { ok: true };
+    }
+    // W8: the bot's profile changed under an open page (core closes pages on
+    // a switch; this covers a call racing it) — never reuse the old identity.
+    if (existing) this.#destroyPage(existing, 'profile_changed');
+    const page = this.#createPage({
+      key,
+      botId: input.botId,
+      profile,
+      profileKey: input.profileKey,
+      conversationId: input.conversationId,
+      networkContext: input.networkContext,
+      downloadsDir: input.downloadsDir,
+      background: false,
+    });
+    this.#pages.set(key, page);
+    this.#pagesByWebContents.set(page.wc.id, page);
+    this.#notifyPages();
+    return { ok: true };
+  }
+
+  /** 页面打开前的共同校验：Bot / 对话 tombstone、资料归属、已删共享资料。 */
+  #assertPageAllowed(
+    botId: string,
+    pair: string,
+    profileKey: string,
+  ): ReturnType<typeof parseProfileKey> {
+    if (this.#tombstonedBots.has(botId)) {
       throw new AppError('BROWSER_BOT_DELETED', '该 Bot 已删除，浏览器页面不可用');
     }
-    if (this.#tombstonedPairs.has(key)) {
+    if (this.#tombstonedPairs.has(pair)) {
       throw new AppError('BROWSER_CONVERSATION_DELETED', '该对话已删除，浏览器页面不可用');
     }
-    const profile = parseProfileKey(input.profileKey);
+    const profile = parseProfileKey(profileKey);
     // A private profile belongs to its own bot only.
-    if (profile.kind === 'bot' && profile.id !== input.botId) {
+    if (profile.kind === 'bot' && profile.id !== botId) {
       throw new AppError('INVALID_INPUT', '私有浏览器资料只属于它自己的 Bot');
     }
     if (profile.kind === 'shared' && this.#tombstonedProfiles.has(profile.id)) {
       throw new AppError('BROWSER_PAGE_CLOSED', '该共享浏览器资料已删除');
     }
-    const existing = this.#pages.get(key);
-    if (existing && existing.profileKey === input.profileKey) {
-      existing.context = input.networkContext;
-      existing.downloadsDir = input.downloadsDir;
-      this.#touchPage(existing);
-      return { ok: true };
-    }
-    // W8: the bot's profile changed under an open page (core closes pages on
-    // a switch; this covers a call racing it) — never reuse the old identity.
-    if (existing) this.#destroyPage(existing, { permanent: false });
-    this.#sessionFor(profile.partition);
+    return profile;
+  }
+
+  /** 创建 WebContentsView 页面（不放进 #pages；调用方登记并通知）。 */
+  #createPage(input: {
+    key: string;
+    botId: string;
+    profile: ReturnType<typeof parseProfileKey>;
+    profileKey: string;
+    conversationId?: string | undefined;
+    networkContext: BrowserNetworkContext;
+    downloadsDir: string;
+    background: boolean;
+  }): PageEntry {
+    this.#sessionFor(input.profile.partition);
     const view = new WebContentsView({
       webPreferences: {
-        partition: profile.partition,
+        partition: input.profile.partition,
         backgroundThrottling: false,
         // 生产构建不开放 DevTools（见 devtools.ts）；CDP 自动化不受影响。
         devTools: DEVTOOLS_ENABLED,
@@ -357,35 +394,32 @@ export class BrowserHost {
     this.#hostWindowLazy().contentView.addChildView(view);
 
     const lease = new ControlLease({
-      onChange: (control, reason) => this.#controlChanged(key, control, reason),
+      onChange: (control, reason) => this.#controlChanged(input.key, control, reason),
     });
-    const page: PageEntry = {
+    return {
+      key: input.key,
       botId: input.botId,
-      conversationId: input.conversationId,
+      conversations:
+        input.conversationId !== undefined ? new Set([input.conversationId]) : new Set(),
+      activeConversationId: input.conversationId ?? '',
       profileKey: input.profileKey,
-      partition: profile.partition,
+      partition: input.profile.partition,
       lease,
       view,
       wc,
       context: input.networkContext,
-      downloadsDir: input.downloadsDir,
+      downloadsByConversation:
+        input.conversationId !== undefined && input.downloadsDir.length > 0
+          ? new Map([[input.conversationId, input.downloadsDir]])
+          : new Map(),
       refs: new Map(),
       refsValid: false,
       navigationSeq: 0,
       domReady: false,
       closed: false,
-      lastUsedAt: Date.now(),
-      background: false,
+      ops: new PageOperationQueue(),
+      background: input.background,
     };
-    this.#pages.set(key, page);
-    this.#pagesByWebContents.set(wc.id, page);
-    this.#notifyPages();
-    // 空闲清扫随第一个页面启动（应用退出经 closeAll 清掉）。
-    if (this.#idleSweep === null) {
-      this.#idleSweep = setInterval(() => this.#sweepIdlePages(), 60_000);
-      this.#idleSweep.unref();
-    }
-    return { ok: true };
   }
 
   setNetworkContext(input: {
@@ -393,7 +427,20 @@ export class BrowserHost {
     conversationId: string;
     networkContext: BrowserNetworkContext;
   }): { ok: true } {
-    this.#pageOf(input.botId, input.conversationId).context = input.networkContext;
+    if (this.#tombstonedBots.has(input.botId)) {
+      throw new AppError('BROWSER_BOT_DELETED', '该 Bot 已删除，浏览器页面不可用');
+    }
+    const pair = browserPairKey(input.botId, input.conversationId);
+    if (this.#tombstonedPairs.has(pair)) {
+      throw new AppError('BROWSER_CONVERSATION_DELETED', '该对话已删除，浏览器页面不可用');
+    }
+    const page = this.#pages.get(botBrowserPageKey(input.botId));
+    if (!page || page.closed || page.background) {
+      throw new AppError('BROWSER_PAGE_CLOSED', '浏览器页面未打开或已关闭');
+    }
+    // 只有当前正在使用该页面的对话才能改它的网络上下文：绑定变更推送不会
+    // 把另一对话正在跑的页面上下文改掉（否则可能误放行 / 误拦截本机地址）。
+    if (page.activeConversationId === input.conversationId) page.context = input.networkContext;
     return { ok: true };
   }
 
@@ -405,16 +452,13 @@ export class BrowserHost {
    * window; the webContents object is never touched, so an in-flight run
    * keeps operating the page uninterrupted.
    */
-  show(input: {
-    botId: string;
-    conversationId: string;
-    title?: string;
-    labels?: unknown;
-  }): { ok: true } {
+  show(input: { botId: string; conversationId: string; title?: string; labels?: unknown }): {
+    ok: true;
+  } {
     const page = this.#pageOf(input.botId, input.conversationId);
     // W7: a watch's background page is never shown.
     if (page.background) throw new AppError('BROWSER_PAGE_CLOSED', '浏览器页面未打开或已关闭');
-    const key = pairKey(input.botId, input.conversationId);
+    const key = page.key;
     const existing = this.#viewers.get(key);
     if (existing !== undefined && !existing.win.isDestroyed()) {
       if (existing.win.isMinimized()) existing.win.restore();
@@ -504,9 +548,14 @@ export class BrowserHost {
     return { ok: true };
   }
 
-  /** W8: current control of a page (null = no such page). */
+  /** W8: current control of the Bot page (null = no page for this conversation). */
   controlOf(input: { botId: string; conversationId: string }): PageControl | null {
-    return this.#pages.get(pairKey(input.botId, input.conversationId))?.lease.control ?? null;
+    if (this.#tombstonedBots.has(input.botId)) return null;
+    if (this.#tombstonedPairs.has(browserPairKey(input.botId, input.conversationId))) return null;
+    const page = this.#pages.get(botBrowserPageKey(input.botId));
+    if (page === undefined || page.closed || page.background) return null;
+    if (!page.conversations.has(input.conversationId)) return null;
+    return page.lease.control;
   }
 
   async navigate(input: { botId: string; conversationId: string; url: string }): Promise<{
@@ -515,51 +564,55 @@ export class BrowserHost {
     url: string;
   }> {
     const page = this.#pageOf(input.botId, input.conversationId);
-    // W8: the user has the page — nothing is loaded (not_started).
-    page.lease.assertAgent();
-    if (!httpHttpsUrl(input.url)) {
-      if (!isValidUrl(input.url)) {
-        throw new AppError('INVALID_INPUT', `无效的 URL：${input.url}`);
+    return await this.#runPageOp(page, input.conversationId, async () => {
+      // W8: the user has the page — nothing is loaded (not_started).
+      page.lease.assertAgent();
+      if (!httpHttpsUrl(input.url)) {
+        if (!isValidUrl(input.url)) {
+          throw new AppError('INVALID_INPUT', `无效的 URL：${input.url}`);
+        }
+        throw new AppError('INVALID_INPUT', '浏览器只能打开 http/https 网页');
       }
-      throw new AppError('INVALID_INPUT', '浏览器只能打开 http/https 网页');
-    }
-    await this.#load(page, input.url);
-    return { ok: true, title: await this.#title(page), url: page.wc.getURL() || input.url };
+      await this.#load(page, input.url);
+      return { ok: true, title: await this.#title(page), url: page.wc.getURL() || input.url };
+    });
   }
 
   async snapshot(input: { botId: string; conversationId: string }): Promise<BrowserSnapshotOutput> {
     const page = this.#pageOf(input.botId, input.conversationId);
-    await this.#settle(page);
-    await this.#initDomAgent(page);
-    const tree = (await this.#send(page, 'Accessibility.getFullAXTree', {})) as {
-      nodes?: AxtreeNode[];
-    };
-    const summary = buildSnapshotSummary(tree.nodes ?? [], {
-      maxElements: BROWSER_SNAPSHOT_MAX_ELEMENTS,
-      maxTextChars: BROWSER_SNAPSHOT_MAX_TEXT_CHARS,
+    return await this.#runPageOp(page, input.conversationId, async () => {
+      await this.#settle(page);
+      await this.#initDomAgent(page);
+      const tree = (await this.#send(page, 'Accessibility.getFullAXTree', {})) as {
+        nodes?: AxtreeNode[];
+      };
+      const summary = buildSnapshotSummary(tree.nodes ?? [], {
+        maxElements: BROWSER_SNAPSHOT_MAX_ELEMENTS,
+        maxTextChars: BROWSER_SNAPSHOT_MAX_TEXT_CHARS,
+      });
+      const fingerprints = new Map<string, RefFingerprint>();
+      for (const element of summary.elements) {
+        const backendNodeId = summary.refs.get(element.ref);
+        if (backendNodeId === undefined) continue;
+        fingerprints.set(element.ref, { backendNodeId, role: element.role, name: element.name });
+      }
+      page.refs = fingerprints;
+      page.refsValid = true;
+      const stateDigest = axStateDigest(
+        tree.nodes ?? [],
+        new Set([...fingerprints.values()].map((fp) => fp.backendNodeId)),
+      );
+      return {
+        title: await this.#title(page),
+        url: page.wc.getURL(),
+        elements: summary.elements,
+        elementsTruncated: summary.elementsTruncated,
+        elementsOmitted: summary.elementsOmitted,
+        stateDigest,
+        text: summary.text,
+        textTruncated: summary.textTruncated,
+      };
     });
-    const fingerprints = new Map<string, RefFingerprint>();
-    for (const element of summary.elements) {
-      const backendNodeId = summary.refs.get(element.ref);
-      if (backendNodeId === undefined) continue;
-      fingerprints.set(element.ref, { backendNodeId, role: element.role, name: element.name });
-    }
-    page.refs = fingerprints;
-    page.refsValid = true;
-    const stateDigest = axStateDigest(
-      tree.nodes ?? [],
-      new Set([...fingerprints.values()].map((fp) => fp.backendNodeId)),
-    );
-    return {
-      title: await this.#title(page),
-      url: page.wc.getURL(),
-      elements: summary.elements,
-      elementsTruncated: summary.elementsTruncated,
-      elementsOmitted: summary.elementsOmitted,
-      stateDigest,
-      text: summary.text,
-      textTruncated: summary.textTruncated,
-    };
   }
 
   /*
@@ -569,8 +622,15 @@ export class BrowserHost {
    * 关闭、debugger detach）'post'。core 据此映射 not_started / uncertain。
    */
 
-  click(input: { botId: string; conversationId: string; ref: string }): Promise<BrowserActionOutput> {
-    return clickAction(() => this.#ops(input.botId, input.conversationId), input.ref);
+  click(input: {
+    botId: string;
+    conversationId: string;
+    ref: string;
+  }): Promise<BrowserActionOutput> {
+    const page = this.#pageOf(input.botId, input.conversationId);
+    return this.#runPageOp(page, input.conversationId, () =>
+      clickAction(() => this.#ops(page), input.ref),
+    );
   }
 
   type(input: {
@@ -579,11 +639,21 @@ export class BrowserHost {
     ref: string;
     text: string;
   }): Promise<BrowserActionOutput> {
-    return typeAction(() => this.#ops(input.botId, input.conversationId), input.ref, input.text);
+    const page = this.#pageOf(input.botId, input.conversationId);
+    return this.#runPageOp(page, input.conversationId, () =>
+      typeAction(() => this.#ops(page), input.ref, input.text),
+    );
   }
 
-  press(input: { botId: string; conversationId: string; key: string }): Promise<BrowserActionOutput> {
-    return pressAction(() => this.#ops(input.botId, input.conversationId), input.key);
+  press(input: {
+    botId: string;
+    conversationId: string;
+    key: string;
+  }): Promise<BrowserActionOutput> {
+    const page = this.#pageOf(input.botId, input.conversationId);
+    return this.#runPageOp(page, input.conversationId, () =>
+      pressAction(() => this.#ops(page), input.key),
+    );
   }
 
   scroll(input: {
@@ -592,10 +662,9 @@ export class BrowserHost {
     direction: 'up' | 'down';
     amount: number;
   }): Promise<BrowserActionOutput> {
-    return scrollAction(
-      () => this.#ops(input.botId, input.conversationId),
-      input.direction,
-      input.amount,
+    const page = this.#pageOf(input.botId, input.conversationId);
+    return this.#runPageOp(page, input.conversationId, () =>
+      scrollAction(() => this.#ops(page), input.direction, input.amount),
     );
   }
 
@@ -607,31 +676,34 @@ export class BrowserHost {
     height: number;
   }> {
     const page = this.#pageOf(input.botId, input.conversationId);
-    await this.#settle(page);
-    const shot = (await this.#send(page, 'Page.captureScreenshot', {
-      format: 'png',
-      clip: {
-        x: 0,
-        y: 0,
+    return await this.#runPageOp(page, input.conversationId, async () => {
+      await this.#settle(page);
+      const shot = (await this.#send(page, 'Page.captureScreenshot', {
+        format: 'png',
+        clip: {
+          x: 0,
+          y: 0,
+          width: BROWSER_VIEWPORT_WIDTH,
+          height: BROWSER_VIEWPORT_HEIGHT,
+          scale: 1,
+        },
+      })) as { data: string };
+      if (shot.data.length > BROWSER_SCREENSHOT_MAX_BASE64_CHARS) {
+        throw new AppError('INTERNAL', '截图数据超出大小上限');
+      }
+      return {
+        ok: true,
+        dataBase64: shot.data,
+        mimeType: 'image/png' as const,
         width: BROWSER_VIEWPORT_WIDTH,
         height: BROWSER_VIEWPORT_HEIGHT,
-        scale: 1,
-      },
-    })) as { data: string };
-    if (shot.data.length > BROWSER_SCREENSHOT_MAX_BASE64_CHARS) {
-      throw new AppError('INTERNAL', '截图数据超出大小上限');
-    }
-    return {
-      ok: true,
-      dataBase64: shot.data,
-      mimeType: 'image/png',
-      width: BROWSER_VIEWPORT_WIDTH,
-      height: BROWSER_VIEWPORT_HEIGHT,
-    };
+      };
+    });
   }
 
   back(input: { botId: string; conversationId: string }): Promise<BrowserActionOutput> {
-    return backAction(() => this.#ops(input.botId, input.conversationId));
+    const page = this.#pageOf(input.botId, input.conversationId);
+    return this.#runPageOp(page, input.conversationId, () => backAction(() => this.#ops(page)));
   }
 
   async close(input: {
@@ -641,14 +713,45 @@ export class BrowserHost {
     /** UI 强制释放：用户明确要求，跳过接管租约检查（接管中的页面也直接关）。 */
     force?: boolean;
   }): Promise<{ ok: true }> {
-    const key = pairKey(input.botId, input.conversationId);
-    const page = this.#pages.get(key);
+    const pair = browserPairKey(input.botId, input.conversationId);
+    const page = this.#pages.get(botBrowserPageKey(input.botId));
+    if (input.permanent === true) {
+      // Conversation deletion: tombstone this pair (late ensurePage / actions
+      // are refused) and detach it from the Bot page. Other conversations still
+      // using the page keep their state; the page closes only when none remain.
+      this.#tombstonedPairs.add(pair);
+      if (page !== undefined && !page.background) {
+        this.#removeConversation(page, input.conversationId);
+      }
+      return { ok: true };
+    }
     // W8: the bot's own browser_close waits for the user's handback like any
-    // action; deletion cascades (permanent) always go through.
-    if (page && input.permanent !== true && input.force !== true) page.lease.assertAgent();
-    if (page) this.#destroyPage(page, { permanent: input.permanent === true });
-    if (input.permanent === true) this.#tombstonedPairs.add(key);
+    // action (browser_close / UI force close the Bot page itself).
+    if (page && input.force !== true) page.lease.assertAgent();
+    if (page !== undefined && !page.background) this.#destroyPage(page, 'explicit_close');
     return { ok: true };
+  }
+
+  /** 从 Bot 级页面解绑一个对话；没有对话再用它就关闭页面。 */
+  #removeConversation(page: PageEntry, conversationId: string): void {
+    const detached = detachPageConversation(
+      page.conversations,
+      page.activeConversationId,
+      conversationId,
+    );
+    if (!detached.removed) return;
+    page.downloadsByConversation.delete(conversationId);
+    if (detached.pageEmpty) {
+      this.#destroyPage(page, 'conversation_deleted');
+      return;
+    }
+    if (detached.activeCleared) {
+      page.activeConversationId = '';
+      // 被删对话可能放行过本机地址：残留上下文回落 fail-closed，等下一次
+      // ensurePage 带上新对话自己的上下文。
+      page.context = { allowLoopback: false };
+    }
+    this.#notifyPages();
   }
 
   /**
@@ -661,7 +764,7 @@ export class BrowserHost {
     // Every page of the bot (its shared-profile pages too) closes; only the
     // bot's private partition is wiped — a shared profile outlives the bot (W8).
     for (const page of [...this.#pages.values()]) {
-      if (page.botId === input.botId) this.#destroyPage(page, { permanent: false });
+      if (page.botId === input.botId) this.#destroyPage(page, 'bot_deleted');
     }
     this.#tombstonedBots.add(input.botId);
     await this.#wipePartition(parseProfileKey(`bot:${input.botId}`).partition, { removeDir: true });
@@ -671,7 +774,7 @@ export class BrowserHost {
   /** W8: the bot's browser profile changed — close all its pages (no tombstone). */
   closeBotPages(input: { botId: string }): { ok: true } {
     for (const page of [...this.#pages.values()]) {
-      if (page.botId === input.botId) this.#destroyPage(page, { permanent: false });
+      if (page.botId === input.botId) this.#destroyPage(page, 'profile_changed');
     }
     return { ok: true };
   }
@@ -686,7 +789,7 @@ export class BrowserHost {
     const profile = parseProfileKey(`shared:${input.profileId}`);
     const profileKey = `shared:${input.profileId}`;
     for (const page of [...this.#pages.values()]) {
-      if (page.profileKey === profileKey) this.#destroyPage(page, { permanent: false });
+      if (page.profileKey === profileKey) this.#destroyPage(page, 'profile_changed');
     }
     if (input.remove === true) this.#tombstonedProfiles.add(input.profileId);
     await this.#wipePartition(profile.partition, { removeDir: input.remove === true });
@@ -720,15 +823,23 @@ export class BrowserHost {
       throw new AppError('INVALID_INPUT', '监看只能打开 http/https 网页');
     }
     const conversationId = `watch:${input.watchId}`;
-    this.ensurePage({
+    const pair = browserPairKey(input.botId, conversationId);
+    const profile = this.#assertPageAllowed(input.botId, pair, input.profileKey);
+    // 监看后台页与 Bot 级交互页面分开（不复用、不占用、不影响其状态）。
+    const key = backgroundBrowserPageKey(input.botId, conversationId);
+    const stale = this.#pages.get(key);
+    if (stale !== undefined) this.#destroyPage(stale, 'explicit_close');
+    const page = this.#createPage({
+      key,
       botId: input.botId,
-      conversationId,
+      profile,
       profileKey: input.profileKey,
       networkContext: input.networkContext,
       downloadsDir: '',
+      background: true,
     });
-    const page = this.#pageOf(input.botId, conversationId);
-    page.background = true;
+    this.#pages.set(key, page);
+    this.#pagesByWebContents.set(page.wc.id, page);
     try {
       return await withTimeout(
         this.#fetchTextOn(page, input),
@@ -742,7 +853,7 @@ export class BrowserHost {
     } finally {
       // Never kept across checks (also after the deadline: in-flight steps
       // then fail on the closed page, and nobody awaits them any more).
-      this.#destroyPage(page, { permanent: false });
+      this.#destroyPage(page, 'explicit_close');
     }
   }
 
@@ -801,7 +912,10 @@ export class BrowserHost {
       // A client-side redirect during the settle counts the same way.
       assertContent();
       if (result.text === null) {
-        throw new AppError('BROWSER_SELECTOR_NOT_FOUND', `页面上找不到元素 ${input.selector ?? ''}`);
+        throw new AppError(
+          'BROWSER_SELECTOR_NOT_FOUND',
+          `页面上找不到元素 ${input.selector ?? ''}`,
+        );
       }
       const truncated = result.text.length > WATCH_FETCH_TEXT_MAX_CHARS;
       return {
@@ -826,12 +940,40 @@ export class BrowserHost {
   // --- internals --------------------------------------------------------------
 
   #pageOf(botId: string, conversationId: string): PageEntry {
-    const page = this.#pages.get(pairKey(botId, conversationId));
-    if (!page) {
+    if (this.#tombstonedBots.has(botId)) {
+      throw new AppError('BROWSER_BOT_DELETED', '该 Bot 已删除，浏览器页面不可用');
+    }
+    const page = this.#pages.get(botBrowserPageKey(botId));
+    if (!page || page.closed || page.background) {
       throw new AppError('BROWSER_PAGE_CLOSED', '浏览器页面未打开或已关闭');
     }
-    this.#touchPage(page);
+    this.#assertPageUsable(page, conversationId);
     return page;
+  }
+
+  /**
+   * 每次操作（含排队后真正出队时）重新校验：Bot 未删除、该对话未被 tombstone、
+   * 页面仍存活且仍登记该对话。防止排队期间对话删除 / Bot 删除 / 页面销毁后，
+   * 迟到的动作仍然驱动共享页面。
+   */
+  #assertPageUsable(page: PageEntry, conversationId: string): void {
+    if (this.#tombstonedBots.has(page.botId)) {
+      throw new AppError('BROWSER_BOT_DELETED', '该 Bot 已删除，浏览器页面不可用');
+    }
+    if (this.#tombstonedPairs.has(browserPairKey(page.botId, conversationId))) {
+      throw new AppError('BROWSER_CONVERSATION_DELETED', '该对话已删除，浏览器页面不可用');
+    }
+    if (page.closed || page.background || !page.conversations.has(conversationId)) {
+      throw new AppError('BROWSER_PAGE_CLOSED', '浏览器页面未打开或已关闭');
+    }
+    page.activeConversationId = conversationId;
+  }
+
+  #runPageOp<T>(page: PageEntry, conversationId: string, fn: () => Promise<T>): Promise<T> {
+    return page.ops.run(() => {
+      this.#assertPageUsable(page, conversationId);
+      return fn();
+    });
   }
 
   #invalidateDocumentState(wc: WebContents): void {
@@ -876,7 +1018,7 @@ export class BrowserHost {
     if (kind === null) return;
     const page = this.#pagesByWebContents.get(wc.id);
     if (!page || page.closed) return;
-    const viewer = this.#viewers.get(pairKey(page.botId, page.conversationId));
+    const viewer = this.#viewers.get(page.key);
     if (viewer === undefined || viewer.win.isDestroyed() || !viewer.win.isVisible()) return;
     page.lease.userInput(kind);
   }
@@ -887,17 +1029,21 @@ export class BrowserHost {
     if (viewer !== undefined && !viewer.win.isDestroyed()) this.#renderToolbar(viewer, control);
     const page = this.#pages.get(key);
     if (control === 'agent' && reason !== null && page !== undefined && !page.closed) {
-      this.#options.onControlReturned?.({
-        botId: page.botId,
-        conversationId: page.conversationId,
-        reason,
-      });
+      for (const conversationId of [...page.conversations]) {
+        this.#options.onControlReturned?.({
+          botId: page.botId,
+          conversationId,
+          reason,
+        });
+      }
     }
   }
 
   #renderToolbar(viewer: Viewer, control: PageControl): void {
     try {
-      void viewer.toolbar.webContents.loadURL(viewerToolbarUrl(viewer.labels, control)).catch(() => {});
+      void viewer.toolbar.webContents
+        .loadURL(viewerToolbarUrl(viewer.labels, control))
+        .catch(() => {});
     } catch {
       // Toolbar already destroyed.
     }
@@ -926,14 +1072,16 @@ export class BrowserHost {
 
     botSession.on('will-download', (_event, item, contents) => {
       const page = this.#pagesByWebContents.get(contents.id);
-      // W7: a watch's background page never downloads.
-      if (!page || page.background) {
+      const downloadsDir = page?.downloadsByConversation.get(page.activeConversationId) ?? '';
+      // W7: a watch's background page never downloads; a page without a
+      // configured destination for the active conversation cancels too.
+      if (!page || page.background || downloadsDir.length === 0) {
         item.cancel();
         return;
       }
       try {
-        mkdirSync(page.downloadsDir, { recursive: true });
-        item.setSavePath(uniqueDownloadPath(page.downloadsDir, item.getFilename()));
+        mkdirSync(downloadsDir, { recursive: true });
+        item.setSavePath(uniqueDownloadPath(downloadsDir, item.getFilename()));
       } catch {
         item.cancel();
       }
@@ -979,7 +1127,11 @@ export class BrowserHost {
       .catch(() => callback({ cancel: true }));
   }
 
-  async #load(page: PageEntry, url: string, timeoutMs = BROWSER_NAVIGATION_TIMEOUT_MS): Promise<void> {
+  async #load(
+    page: PageEntry,
+    url: string,
+    timeoutMs = BROWSER_NAVIGATION_TIMEOUT_MS,
+  ): Promise<void> {
     if (page.closed) throw pageClosed();
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -990,14 +1142,22 @@ export class BrowserHost {
         cleanup();
         resolve();
       };
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const onFailed = (_event: any, code: number, description: string, _url: unknown, isMainFrame: boolean) => {
+      const onFailed = (
+        _event: unknown,
+        code: number,
+        description: string,
+        _url: unknown,
+        isMainFrame: boolean,
+      ) => {
         if (isMainFrame === false) return; // subframe failures don't end the navigation
         cleanup();
         // -20 ERR_BLOCKED_BY_CLIENT: our own network rules cancelled the load.
         reject(
           code === -20
-            ? new AppError('BROWSER_BLOCKED', '该地址被网络规则拦截（内网地址，或未绑定工作目录的本机地址）')
+            ? new AppError(
+                'BROWSER_BLOCKED',
+                '该地址被网络规则拦截（内网地址，或未绑定工作目录的本机地址）',
+              )
             : new AppError('BROWSER_NAVIGATION_FAILED', `页面加载失败：${description || code}`),
         );
       };
@@ -1069,8 +1229,8 @@ export class BrowserHost {
   }
 
   /** The page operations the action flows (browser-actions.ts) drive. */
-  #ops(botId: string, conversationId: string): PageOps {
-    const page = this.#pageOf(botId, conversationId);
+  #ops(page: PageEntry): PageOps {
+    if (page.closed) throw pageClosed();
     // W8: refused before anything runs while the user has the page.
     page.lease.assertAgent();
     return {
@@ -1107,14 +1267,13 @@ export class BrowserHost {
     }
   }
 
-  #destroyPage(page: PageEntry, options: { permanent: boolean }): void {
-    if (page.closed) return;
+  #destroyPage(page: PageEntry, trigger: BotPageReleaseTrigger): void {
+    if (page.closed || !releasesBotPage(trigger)) return;
     page.closed = true;
-    const key = pairKey(page.botId, page.conversationId);
+    const key = page.key;
     this.#pages.delete(key);
     this.#pagesByWebContents.delete(page.wc.id);
-    if (options.permanent) this.#tombstonedPairs.add(key);
-    this.#notifyPages();
+    if (!page.background) this.#notifyPages();
     // The lease dies with the page: no idle timer, no handback report.
     page.lease.dispose();
     // A visible viewer must not outlive its page: close it first (its
@@ -1176,10 +1335,6 @@ function withTimeout<T>(promise: Promise<T>, ms: number, onTimeout: () => Error)
       },
     );
   });
-}
-
-function pairKey(botId: string, conversationId: string): string {
-  return `${botId}|${conversationId}`;
 }
 
 /** True when `url` parses and its scheme is http/https (navigate + popups). */

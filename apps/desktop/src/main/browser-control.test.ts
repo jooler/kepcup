@@ -1,13 +1,18 @@
-import { AppError, BROWSER_PAGE_IDLE_RELEASE_MS, BROWSER_USER_CONTROL_IDLE_MS } from '@kepcup/shared';
+import { AppError, BROWSER_USER_CONTROL_IDLE_MS } from '@kepcup/shared';
 import { describe, expect, test } from 'vitest';
 import {
   ControlLease,
   DEFAULT_VIEWER_LABELS,
   HANDBACK_TITLE_PREFIX,
   classifyKeyInput,
+  backgroundBrowserPageKey,
+  botBrowserPageKey,
+  browserPairKey,
   classifyMouseInput,
-  idleReleaseKeys,
+  detachPageConversation,
+  PageOperationQueue,
   parseProfileKey,
+  releasesBotPage,
   parseViewerLabels,
   partitionDirName,
   viewerToolbarHtml,
@@ -153,44 +158,40 @@ describe('W8 ControlLease (自动接管租约)', () => {
   });
 });
 
-describe('空闲页面自动释放 (idleReleaseKeys)', () => {
-  const base = {
-    closed: false,
-    lastUsedAt: 0,
-    viewerOpen: false,
-    control: 'agent' as PageControl,
-  };
-  const idle = 600_000;
-
-  test('久无活动、无查看窗口、控制权在 Bot 侧的页面被选中', () => {
-    const keys = idleReleaseKeys(
-      [
-        { ...base, key: 'a|c1', lastUsedAt: 0 },
-        { ...base, key: 'a|c2', lastUsedAt: idle - 1 },
-        { ...base, key: 'a|c3', lastUsedAt: 1 },
-      ],
-      idle,
+describe('Bot 页面操作串行队列 (PageOperationQueue)', () => {
+  test('runs operations one at a time in FIFO order', async () => {
+    const queue = new PageOperationQueue();
+    const log: string[] = [];
+    let releaseFirst: (() => void) | null = null;
+    const first = queue.run(
+      () =>
+        new Promise<string>((resolve) => {
+          log.push('start-1');
+          releaseFirst = () => {
+            log.push('end-1');
+            resolve('one');
+          };
+        }),
     );
-    expect(keys).toEqual(['a|c1']);
+    const second = queue.run(() => {
+      log.push('start-2');
+      return 'two';
+    });
+    await Promise.resolve();
+    expect(log).toEqual(['start-1']);
+    expect(releaseFirst).not.toBeNull();
+    releaseFirst!();
+    await expect(first).resolves.toBe('one');
+    await expect(second).resolves.toBe('two');
+    expect(log).toEqual(['start-1', 'end-1', 'start-2']);
   });
 
-  test('用户接管中 / 查看窗口开着 / 已关闭的页面永不自动关', () => {
-    const keys = idleReleaseKeys(
-      [
-        { ...base, key: 'a|user', lastUsedAt: 0, control: 'user' as PageControl },
-        { ...base, key: 'a|viewer', lastUsedAt: 0, viewerOpen: true },
-        { ...base, key: 'a|gone', lastUsedAt: 0, closed: true },
-      ],
-      idle,
-    );
-    expect(keys).toEqual([]);
-  });
-
-  test('新活动重置窗口；默认窗口是 BROWSER_PAGE_IDLE_RELEASE_MS（10 分钟）', () => {
-    expect(BROWSER_PAGE_IDLE_RELEASE_MS).toBe(600_000);
-    const pages = [{ ...base, key: 'a|c', lastUsedAt: 300_000 }];
-    expect(idleReleaseKeys(pages, 300_000 + idle - 1)).toEqual([]);
-    expect(idleReleaseKeys(pages, 300_000 + idle)).toEqual(['a|c']);
+  test('a failed operation does not stall later operations', async () => {
+    const queue = new PageOperationQueue();
+    const failing = queue.run(() => Promise.reject(new Error('boom')));
+    const next = queue.run(() => 'ok');
+    await expect(failing).rejects.toThrow('boom');
+    await expect(next).resolves.toBe('ok');
   });
 });
 
@@ -298,5 +299,60 @@ describe('W8 viewer toolbar', () => {
     expect(html).toContain('\\u003c/script>');
     expect(html).toContain('"control":"user"');
     expect(html).toContain(HANDBACK_TITLE_PREFIX);
+  });
+});
+
+describe('Bot 级页面键与对话归属（跨任务继承）', () => {
+  test('same Bot keeps one page key across conversations; other bots and watch pages differ', () => {
+    expect(botBrowserPageKey('bot_A')).toBe(botBrowserPageKey('bot_A'));
+    expect(botBrowserPageKey('bot_A')).not.toBe(botBrowserPageKey('bot_B'));
+    expect(botBrowserPageKey('bot_A')).not.toBe(backgroundBrowserPageKey('bot_A', 'watch:w1'));
+    expect(backgroundBrowserPageKey('bot_A', 'watch:w1')).not.toBe(
+      backgroundBrowserPageKey('bot_A', 'watch:w2'),
+    );
+    // 会话级 tombstone 仍按 (Bot, 对话) 区分。
+    expect(browserPairKey('bot_A', 'conv_1')).not.toBe(browserPairKey('bot_A', 'conv_2'));
+  });
+
+  test('detaching a conversation keeps the page while others use it; last one closes it', () => {
+    const conversations = new Set(['conv_1', 'conv_2']);
+    expect(detachPageConversation(conversations, 'conv_2', 'conv_1')).toEqual({
+      removed: true,
+      pageEmpty: false,
+      activeCleared: false,
+    });
+    expect([...conversations]).toEqual(['conv_2']);
+    // 同一个对话重复解绑是 no-op（不误判为空页）。
+    expect(detachPageConversation(conversations, 'conv_2', 'conv_1')).toEqual({
+      removed: false,
+      pageEmpty: false,
+      activeCleared: false,
+    });
+    // 删掉正在活动的对话但页面仍被别的对话使用：清活动归属（网络上下文回落）。
+    expect(detachPageConversation(conversations, 'conv_2', 'conv_2')).toEqual({
+      removed: true,
+      pageEmpty: true,
+      activeCleared: false,
+    });
+    const two = new Set(['conv_1', 'conv_2']);
+    expect(detachPageConversation(two, 'conv_2', 'conv_2')).toEqual({
+      removed: true,
+      pageEmpty: false,
+      activeCleared: true,
+    });
+    expect([...two]).toEqual(['conv_1']);
+  });
+
+  test('idle never releases a Bot page; explicit lifecycle actions do', () => {
+    expect(releasesBotPage('idle')).toBe(false);
+    for (const trigger of [
+      'app_quit',
+      'explicit_close',
+      'conversation_deleted',
+      'bot_deleted',
+      'profile_changed',
+    ] as const) {
+      expect(releasesBotPage(trigger), trigger).toBe(true);
+    }
   });
 });

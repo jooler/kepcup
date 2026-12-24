@@ -36,13 +36,17 @@ export interface BrowserRpcClient {
 }
 
 export interface BrowserHostRpc {
-  ensurePage(input: BrowserPageKey & {
-    /** W8: `bot:{botId}` / `shared:{profileId}` — the host derives the partition. */
-    profileKey: string;
-    networkContext: BrowserNetworkContext;
-    downloadsDir: string;
-  }): Promise<{ ok: true }>;
-  navigate(input: BrowserPageKey & { url: string }): Promise<{ ok: true; title: string; url: string }>;
+  ensurePage(
+    input: BrowserPageKey & {
+      /** W8: `bot:{botId}` / `shared:{profileId}` — the host derives the partition. */
+      profileKey: string;
+      networkContext: BrowserNetworkContext;
+      downloadsDir: string;
+    },
+  ): Promise<{ ok: true }>;
+  navigate(
+    input: BrowserPageKey & { url: string },
+  ): Promise<{ ok: true; title: string; url: string }>;
   snapshot(input: BrowserPageKey): Promise<BrowserSnapshotOutput>;
   /*
    * W1: actions resolve with `outcome: 'completed'` (+ `navigated`, and
@@ -52,11 +56,15 @@ export interface BrowserHostRpc {
   click(input: BrowserPageKey & { ref: string }): Promise<BrowserActionOutput>;
   type(input: BrowserPageKey & { ref: string; text: string }): Promise<BrowserActionOutput>;
   press(input: BrowserPageKey & { key: string }): Promise<BrowserActionOutput>;
-  scroll(input: BrowserPageKey & { direction: 'up' | 'down'; amount: number }): Promise<BrowserActionOutput>;
+  scroll(
+    input: BrowserPageKey & { direction: 'up' | 'down'; amount: number },
+  ): Promise<BrowserActionOutput>;
   screenshot(input: BrowserPageKey): Promise<BrowserScreenshotOutput>;
   back(input: BrowserPageKey): Promise<BrowserActionOutput>;
   close(input: BrowserPageKey & { permanent?: boolean; force?: boolean }): Promise<{ ok: true }>;
-  setNetworkContext(input: BrowserPageKey & { networkContext: BrowserNetworkContext }): Promise<{ ok: true }>;
+  setNetworkContext(
+    input: BrowserPageKey & { networkContext: BrowserNetworkContext },
+  ): Promise<{ ok: true }>;
   clearBotData(input: { botId: string }): Promise<{ ok: true }>;
   /** W8: closes every page of the bot (its browser profile was switched). */
   closeBotPages(input: { botId: string }): Promise<{ ok: true }>;
@@ -97,23 +105,24 @@ export function isBrowserHostUnavailable(error: unknown): boolean {
 }
 
 /** One facade dispatch per method (used when a test fake is bound). */
-const FACADE_METHODS: Record<string, (facade: BrowserHostRpc, input: unknown) => Promise<unknown>> = {
-  'browser.ensurePage': (f, i) => f.ensurePage(i as never),
-  'browser.navigate': (f, i) => f.navigate(i as never),
-  'browser.snapshot': (f, i) => f.snapshot(i as never),
-  'browser.click': (f, i) => f.click(i as never),
-  'browser.type': (f, i) => f.type(i as never),
-  'browser.press': (f, i) => f.press(i as never),
-  'browser.scroll': (f, i) => f.scroll(i as never),
-  'browser.screenshot': (f, i) => f.screenshot(i as never),
-  'browser.back': (f, i) => f.back(i as never),
-  'browser.close': (f, i) => f.close(i as never),
-  'browser.setNetworkContext': (f, i) => f.setNetworkContext(i as never),
-  'browser.clearBotData': (f, i) => f.clearBotData(i as never),
-  'browser.closeBotPages': (f, i) => f.closeBotPages(i as never),
-  'browser.clearProfileData': (f, i) => f.clearProfileData(i as never),
-  'browser.fetchText': (f, i) => f.fetchText(i as never),
-};
+const FACADE_METHODS: Record<string, (facade: BrowserHostRpc, input: unknown) => Promise<unknown>> =
+  {
+    'browser.ensurePage': (f, i) => f.ensurePage(i as never),
+    'browser.navigate': (f, i) => f.navigate(i as never),
+    'browser.snapshot': (f, i) => f.snapshot(i as never),
+    'browser.click': (f, i) => f.click(i as never),
+    'browser.type': (f, i) => f.type(i as never),
+    'browser.press': (f, i) => f.press(i as never),
+    'browser.scroll': (f, i) => f.scroll(i as never),
+    'browser.screenshot': (f, i) => f.screenshot(i as never),
+    'browser.back': (f, i) => f.back(i as never),
+    'browser.close': (f, i) => f.close(i as never),
+    'browser.setNetworkContext': (f, i) => f.setNetworkContext(i as never),
+    'browser.clearBotData': (f, i) => f.clearBotData(i as never),
+    'browser.closeBotPages': (f, i) => f.closeBotPages(i as never),
+    'browser.clearProfileData': (f, i) => f.clearProfileData(i as never),
+    'browser.fetchText': (f, i) => f.fetchText(i as never),
+  };
 
 class DeferredRpc implements BrowserHostRpc {
   #client: BrowserRpcClient | null = null;
@@ -254,12 +263,13 @@ export function createBrowserHostRpc(): DeferredBrowserHostRpc {
 // --- W1 per-page tool state ----------------------------------------------------
 
 /**
- * Core-side memory of one bot page (W1 浏览器动作确定性, keyed `botId|conversationId`
- * per host handle): the last snapshot's hash and element fingerprints (action
- * signatures), the no-progress streak and the last screenshot hash. Run-scoped
- * parts (streak, screenshot) reset when another run touches the page — a new
- * run's model never saw the earlier screenshot, and a user-requested retry in a
- * new turn is not a loop.
+ * Core-side memory of one bot page (W1 浏览器动作确定性, keyed by Bot per host
+ * handle — the page is Bot-level and shared across conversations / tasks): the
+ * last snapshot's hash and element fingerprints (action signatures), the
+ * no-progress streak and the last screenshot hash. Run-scoped parts (streak,
+ * screenshot) reset when another run touches the page — a new run's model never
+ * saw the earlier screenshot, and a user-requested retry in a new turn is not a
+ * loop.
  */
 export interface BrowserPageState {
   runId: string;
@@ -273,11 +283,16 @@ export interface BrowserPageState {
   screenshotHash: string | null;
 }
 
-/** Pages remembered per host handle (oldest dropped first). */
+/** Bots remembered per host handle (oldest dropped first). */
 const PAGE_STATE_MAX = 256;
 const pageStates = new WeakMap<object, Map<string, BrowserPageState>>();
-/** W8: the profile key each page was last ensured with (per host handle). */
+/** W8: the profile key each Bot's page was last ensured with (per host handle). */
 const pageProfiles = new WeakMap<object, Map<string, string>>();
+
+/** The state map key: Bot-level page ⇒ one state entry per Bot. */
+function pageStateKey(key: BrowserPageKey): string {
+  return key.botId;
+}
 
 /** Records the page's profile key; true when it differs from the last one seen. */
 function notePageProfile(host: BrowserHostRpc, key: BrowserPageKey, profileKey: string): boolean {
@@ -286,7 +301,7 @@ function notePageProfile(host: BrowserHostRpc, key: BrowserPageKey, profileKey: 
     profiles = new Map();
     pageProfiles.set(host, profiles);
   }
-  const mapKey = `${key.botId}|${key.conversationId}`;
+  const mapKey = pageStateKey(key);
   const previous = profiles.get(mapKey);
   profiles.delete(mapKey);
   profiles.set(mapKey, profileKey);
@@ -318,7 +333,7 @@ export function browserPageState(
     pages = new Map();
     pageStates.set(host, pages);
   }
-  const mapKey = `${key.botId}|${key.conversationId}`;
+  const mapKey = pageStateKey(key);
   let state = pages.get(mapKey);
   if (state === undefined) {
     state = { runId, snapshotHash: null, elements: new Map(), streak: null, screenshotHash: null };
@@ -337,14 +352,10 @@ export function browserPageState(
 
 /** Forgets a page (browser_close): a reopened page starts clean. */
 export function dropBrowserPageState(host: BrowserHostRpc, key: BrowserPageKey): void {
-  pageStates.get(host)?.delete(`${key.botId}|${key.conversationId}`);
+  pageStates.get(host)?.delete(pageStateKey(key));
 }
 
-/** Forgets every page of a bot (bot deletion: clearBotData). */
+/** Forgets the bot's page state (bot deletion / page close). */
 export function dropBotBrowserPageStates(host: BrowserHostRpc, botId: string): void {
-  const pages = pageStates.get(host);
-  if (pages === undefined) return;
-  for (const key of [...pages.keys()]) {
-    if (key.startsWith(`${botId}|`)) pages.delete(key);
-  }
+  pageStates.get(host)?.delete(botId);
 }

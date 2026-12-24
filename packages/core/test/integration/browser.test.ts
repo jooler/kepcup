@@ -383,6 +383,21 @@ describe('P11 浏览器：响应 loop 工具与删除级联', () => {
       await stack.cleanup();
     }
   });
+  it('任务结束即释放 Bot 页面任务租约：后续任务立即继续（跨任务继承主路径）', async () => {
+    const stack = await startStack();
+    try {
+      const bot = await makeBot(stack.core, '阿继');
+      const conv = await openDirect(stack.core, bot.id);
+      await openWithTool(stack, conv.id, 'https://fixture.example/first', '第一次打开');
+      await openWithTool(stack, conv.id, 'https://fixture.example/second', '第二次打开');
+      const urls = stack.browser.calls
+        .filter((c) => c.method === 'browser.navigate')
+        .map((c) => (c.input as { url: string }).url);
+      expect(urls).toEqual(['https://fixture.example/first', 'https://fixture.example/second']);
+    } finally {
+      await stack.cleanup();
+    }
+  }, 20_000);
 });
 
 describe('W8 共享浏览器资料 / 自动接管（core 侧）', () => {

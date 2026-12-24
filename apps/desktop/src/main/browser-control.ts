@@ -1,4 +1,4 @@
-import { AppError, BROWSER_PAGE_IDLE_RELEASE_MS, BROWSER_USER_CONTROL_IDLE_MS } from '@kepcup/shared';
+import { AppError, BROWSER_USER_CONTROL_IDLE_MS } from '@kepcup/shared';
 
 /**
  * Electron-free parts of W8（todo/borrowings-from-personal-agents.md W8）, unit
@@ -135,39 +135,27 @@ export function userControlError(): AppError {
   );
 }
 
-// --- 空闲页面自动释放 -----------------------------------------------------------
-
-/** The sweep's view of one page (BrowserHost maps PageEntry onto this). */
-export interface IdleReleaseView {
-  /** pairKey(botId, conversationId). */
-  key: string;
-  closed: boolean;
-  /** Last tool activity (ensurePage / action / snapshot / screenshot). */
-  lastUsedAt: number;
-  /** A visible viewer window exists for the page. */
-  viewerOpen: boolean;
-  control: PageControl;
-}
+// --- Bot 页面操作串行化 ---------------------------------------------------------
 
 /**
- * 空闲页面自动释放的候选（host 周期清扫后逐个销毁）：页面活着、控制权在
- * Bot 侧（用户接管中的页面永不自动关）、查看窗口没开（正在看的页面也不关）、
- * 且已这么久没有任何工具活动。兜底「Bot 用完没调 browser_close 导致页面常驻」。
+ * 同一 Bot 页面上的工具操作串行排队：任务级租约（core 的
+ * BrowserTaskLeases）保证不同任务不会交叉操作，这里再兜住同一 run 并发
+ * 发出的多个 RPC（以及本地生命周期外调用），同一时刻只有一个动作驱动 CDP。
+ * 队列只串行动作；close / clearBotData 等生命周期方法不排队，以便立即中断
+ * 在途导航 / 动作（页面关闭后操作按 PAGE_CLOSED 失败）。
  */
-export function idleReleaseKeys(
-  pages: readonly IdleReleaseView[],
-  now: number,
-  idleMs: number = BROWSER_PAGE_IDLE_RELEASE_MS,
-): string[] {
-  return pages
-    .filter(
-      (page) =>
-        !page.closed &&
-        page.control === 'agent' &&
-        !page.viewerOpen &&
-        page.lastUsedAt <= now - idleMs,
-    )
-    .map((page) => page.key);
+export class PageOperationQueue {
+  #tail: Promise<void> = Promise.resolve();
+
+  run<T>(fn: () => Promise<T> | T): Promise<T> {
+    const result = this.#tail.then(fn);
+    // Keep the chain alive after a failed operation.
+    this.#tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
 }
 
 const MODIFIER_KEYS: ReadonlySet<string> = new Set([
@@ -238,6 +226,72 @@ export function classifyMouseInput(mouse: { type: string }): 'takeover' | 'activ
     default:
       return null;
   }
+}
+
+// --- Bot 级页面键与对话归属（跨任务继承） ---------------------------------------
+
+/**
+ * Bot 级页面的释放触发：只有显式关闭 / 对话清理 / Bot 删除 / 资料切换 / 退出
+ * 释放页面；`idle`（长时间无工具活动）永不自动关闭——页面状态（DOM / URL /
+ * 历史 / SPA 状态）是跨任务继承的载体，关了就只能重新登录 / 重走流程。
+ */
+export type BotPageReleaseTrigger =
+  | 'app_quit'
+  | 'explicit_close'
+  | 'conversation_deleted'
+  | 'bot_deleted'
+  | 'profile_changed'
+  | 'idle';
+
+export function releasesBotPage(trigger: BotPageReleaseTrigger): boolean {
+  return trigger !== 'idle';
+}
+
+/** (bot, conversation) 级 tombstone 键（会话删除 / 移出群只作用于该对话）。 */
+export function browserPairKey(botId: string, conversationId: string): string {
+  return `${botId}|${conversationId}`;
+}
+
+/** Bot 级交互页键：同一 Bot 的任意对话 / 任务共享同一页面。 */
+export function botBrowserPageKey(botId: string): string {
+  return `bot:${botId}`;
+}
+
+/** W7 监看后台页键：与 Bot 级交互页分开（不占用、不影响其状态）。 */
+export function backgroundBrowserPageKey(botId: string, conversationId: string): string {
+  return `bg:${botId}|${conversationId}`;
+}
+
+export interface DetachedConversation {
+  /** The conversation was on the page and is now removed. */
+  removed: boolean;
+  /** No conversation remains on the page: the host destroys it. */
+  pageEmpty: boolean;
+  /** The removed conversation was the active one and another remains (reset network context). */
+  activeCleared: boolean;
+}
+
+/**
+ * 从一个 Bot 级页面解绑已删除 / 移出的对话。页面只在没有任何对话再用它时
+ * 关闭；被删对话若是当前活动对话而页面仍存活，调用方清空活动归属并把网络
+ * 上下文回落 fail-closed。
+ */
+export function detachPageConversation(
+  conversations: Set<string>,
+  activeConversationId: string,
+  conversationId: string,
+): DetachedConversation {
+  if (!conversations.delete(conversationId)) {
+    return { removed: false, pageEmpty: false, activeCleared: false };
+  }
+  if (conversations.size === 0) {
+    return { removed: true, pageEmpty: true, activeCleared: false };
+  }
+  return {
+    removed: true,
+    pageEmpty: false,
+    activeCleared: activeConversationId === conversationId,
+  };
 }
 
 // --- profiles → partitions (W8 B) ----------------------------------------------

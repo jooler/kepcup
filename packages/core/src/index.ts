@@ -90,3 +90,4 @@ export type { WatchService, WatchFetcher } from './watch/service.js';
 export { SchedulesStore } from './schedule/store.js';
 export type { BrowserHostRpc, BrowserRpcClient } from './browser/facade.js';
 export { createBrowserHostRpc } from './browser/facade.js';
+export { BrowserTaskLeases, type BrowserTaskLeasePort } from './browser/leases.js';

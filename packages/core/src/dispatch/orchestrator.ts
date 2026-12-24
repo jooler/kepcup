@@ -238,6 +238,7 @@ import type { ComputerHostRpc } from '../computer/facade.js';
 import type { ApprovalOutcome } from '../permissions/approvals.js';
 import type { ComputerToolGate } from '../tools/index.js';
 import { browserProfileKey, effectiveBrowserProfileId } from '../browser/profiles.js';
+import type { BrowserTaskLeases } from '../browser/leases.js';
 import type { MemoryToolFacade } from '../tools/memory-tools.js';
 import type { ScheduleToolFacade } from '../tools/schedule-tools.js';
 import type { TriggerToolFacade } from '../tools/trigger-tools.js';
@@ -588,6 +589,11 @@ export interface OrchestratorDeps {
    * stripped test setups, which then simply have no browser_* tools.
    */
   browser?: BrowserHostRpc | undefined;
+  /**
+   * Bot-level browser task leases (cross-task inheritance): concurrent runs of
+   * one Bot queue on the shared page; released in #executeRun's finally.
+   */
+  browserLeases?: BrowserTaskLeases | undefined;
   /**
    * D105 计算机操控（docs/design/52）：宿主门面 + computer_control 审批。
    * present 时任务 loop（设置开启且 helper 可用）注册 computer_* 工具组。
@@ -6216,6 +6222,9 @@ export class Orchestrator {
         ...(this.#deps.browser !== undefined
           ? {
               browser: this.#deps.browser,
+              ...(this.#deps.browserLeases !== undefined
+                ? { browserLease: this.#deps.browserLeases }
+                : {}),
               // W8: re-read per call — a profile switch applies to the next ensurePage.
               browserProfileKey: async (botId: string) =>
                 browserProfileKey(
@@ -7619,8 +7628,11 @@ export class Orchestrator {
       await (closingSubagents ?? this.#closeSubagents(runId)).catch(() => {});
       await this.#deps.workdirs.releaseRun(runId).catch(() => {});
       this.#fsState.release(runId);
+      this.#deps.browserLeases?.releaseRun(runId);
       await settle('failed', error instanceof Error ? error.message : String(error));
     } finally {
+      // Browser task lease dies with the run, on every exit path.
+      this.#deps.browserLeases?.releaseRun(runId);
       // Early returns before the engine started (no-op once closed).
       await (closingSubagents ?? this.#closeSubagents(runId)).catch(() => {});
       if (exec.kind === 'task') {

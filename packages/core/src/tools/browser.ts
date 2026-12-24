@@ -20,6 +20,7 @@ import {
   type BrowserHostRpc,
   type BrowserPageState,
 } from '../browser/facade.js';
+import type { BrowserTaskLeasePort } from '../browser/leases.js';
 import { egressFailureResult, type EgressCheck } from '../apps/taint.js';
 
 /** A screenshot returned as an image block (pi ImageContent shape). */
@@ -47,6 +48,11 @@ export interface BrowserToolDeps {
    * Absent (stripped setups) = the bot's private profile.
    */
   profileKey?: (() => Promise<string>) | undefined;
+  /**
+   * Bot 级浏览器任务租约（跨任务继承）：页面按 Bot 共享，同 Bot 并发任务须
+   * 排队独占操作，直到 run 结束由 orchestrator 释放。缺省（单测夹具）不排队。
+   */
+  browserLease?: BrowserTaskLeasePort | undefined;
   /**
    * D73 P2（design 29 §8.3）：污点期间，导航（browser_open）与可能提交表单 / 跳转的动作
    * （点击按钮 / 链接、按 Enter）每次都要用户确认；缺省 = 不做污点控制。
@@ -309,7 +315,10 @@ export function buildBrowserTools(deps: BrowserToolDeps): ToolDefinition[] {
   if (identity.botId === null || identity.conversationId === null) return [];
 
   const pair = { botId: identity.botId, conversationId: identity.conversationId };
-  const downloadsDir = deps.downloadsDir ?? path.join(deps.workspacePath, 'downloads');
+  // 下载按任务隔离：同一 workspace（或只读缓存目录）下再分 run 子目录，后续 /
+  // 并发任务不会覆盖彼此的文件；仍完全落在宿主给定的允许目录内。
+  const downloadsBase = deps.downloadsDir ?? path.join(deps.workspacePath, 'downloads');
+  const downloadsDir = path.join(downloadsBase, runDownloadDir(identity.runId));
 
   function pageState(): BrowserPageState {
     return browserPageState(browser, pair, identity.runId);
@@ -359,6 +368,16 @@ export function buildBrowserTools(deps: BrowserToolDeps): ToolDefinition[] {
       networkContext: { allowLoopback: deps.workdirPath !== null },
       downloadsDir,
     });
+  }
+
+  /**
+   * 跨任务继承的互斥：首次操作前拿 Bot 任务租约（同 run 重入直接通过），
+   * 由 orchestrator 在 run 结束时释放；等待期间 run 被取消则中止。
+   */
+  async function acquireLease(ctx: { signal?: AbortSignal }): Promise<void> {
+    const lease = deps.browserLease;
+    if (lease === undefined) return;
+    await lease.acquire(pair.botId, identity.runId, ctx.signal);
   }
 
   /** Fetches + renders a snapshot and records its hash / element keys (W1). */
@@ -429,6 +448,8 @@ export function buildBrowserTools(deps: BrowserToolDeps): ToolDefinition[] {
     },
   ): Promise<ToolResult> {
     try {
+      await acquireLease(ctx);
+      assertNotAborted(ctx);
       await ensure();
       assertNotAborted(ctx);
     } catch (error) {
@@ -529,6 +550,8 @@ export function buildBrowserTools(deps: BrowserToolDeps): ToolDefinition[] {
     execute: async (_params, ctx) => {
       ctx.progress('正在读取页面');
       try {
+        await acquireLease(ctx);
+        assertNotAborted(ctx);
         await ensure();
         assertNotAborted(ctx);
         const summary = await snapshotSummary();
@@ -694,6 +717,8 @@ export function buildBrowserTools(deps: BrowserToolDeps): ToolDefinition[] {
       let prefix: string;
       let images: ToolImage[] | undefined;
       try {
+        await acquireLease(ctx);
+        assertNotAborted(ctx);
         await ensure();
         assertNotAborted(ctx);
         const shot = await browser.screenshot(pair);
@@ -755,6 +780,8 @@ export function buildBrowserTools(deps: BrowserToolDeps): ToolDefinition[] {
     execute: async (_params, ctx) => {
       ctx.progress('正在关闭浏览器页面');
       try {
+        await acquireLease(ctx);
+        assertNotAborted(ctx);
         await browser.close(pair);
         dropBrowserPageState(browser, pair);
         return { ok: true, content: '浏览器页面已关闭（会话数据保留）。' };
@@ -786,4 +813,11 @@ function hostOf(url: string): string {
   } catch {
     return url;
   }
+}
+
+/** Per-run download subdirectory name (safe path segment; hashed if unexpected). */
+function runDownloadDir(runId: string): string {
+  return /^[A-Za-z0-9_-]{1,128}$/.test(runId)
+    ? runId
+    : createHash('sha256').update(runId).digest('hex').slice(0, 16);
 }

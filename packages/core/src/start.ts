@@ -111,6 +111,7 @@ import { BotHomeService } from './domain/bot-home.js';
 import { GrantsService } from './permissions/grants.js';
 import { PermissionRevocations } from './permissions/revocations.js';
 import { BrowserProfilesService } from './browser/profiles.js';
+import { BrowserTaskLeases } from './browser/leases.js';
 import { ApprovalsService } from './permissions/approvals.js';
 import { AllowlistService } from './permissions/allowlist.js';
 import { UnattendedService } from './permissions/unattended.js';
@@ -3256,6 +3257,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       return row !== null && row.state === 'installed' && row.enabled;
     };
 
+    const browserTaskLeases = new BrowserTaskLeases();
     const orchestrator = new Orchestrator({
       engine,
       effects,
@@ -3429,6 +3431,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         (await boardService?.cardContext(conversationId)) ?? null,
       settingsCatalog,
       browser: services.browserRpc,
+      browserLeases: browserTaskLeases,
       // D105：任务 loop 的 computer_* 工具组（orchestrator 预查设置 + capabilities）。
       computer: {
         host: services.computerRpc,

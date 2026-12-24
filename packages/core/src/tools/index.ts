@@ -82,6 +82,7 @@ import { buildPresentTools, type PresentToolFacade } from './present-tools.js';
 import { buildSettingsTools, type SettingsToolFacade } from './settings-tools.js';
 import { buildSshTools, type SshToolFacade } from './ssh-tools.js';
 import type { BrowserHostRpc } from '../browser/facade.js';
+import type { BrowserTaskLeasePort } from '../browser/leases.js';
 import type { FileReadState } from './fs-state.js';
 import { ensureShareAttachmentCopy, shareAttachmentCopyPath } from '../share/materialize.js';
 
@@ -234,6 +235,11 @@ export interface ResponseToolDeps {
   browser?: BrowserHostRpc | undefined;
   /** W8: the bot's current browser profile key (`bot:{id}` / `shared:{id}`). */
   browserProfileKey?: ((botId: string) => Promise<string>) | undefined;
+  /**
+   * Bot-level browser task leases: the page is shared across tasks /
+   * conversations of the same Bot, so concurrent runs queue on it.
+   */
+  browserLease?: BrowserTaskLeasePort | undefined;
   /**
    * D105 计算机操控（docs/design/52 §4，仅任务 loop 注册）：present = 宿主门面 +
    * computer_control 审批 + 既有批准查询。orchestrator 按「平台支持 + 设置开启 +
@@ -1604,6 +1610,7 @@ export async function buildResponseTools(input: {
           workspacePath: deps.workspacePath,
           workdirPath: deps.workdirPath,
           ...browserProfileKeyOption(deps.browserProfileKey, identity.botId),
+          ...(deps.browserLease !== undefined ? { browserLease: deps.browserLease } : {}),
           // D73 P2: tainted bots confirm every navigation / submit-like action (design 29 §8.3).
           egress: (input, options) => gateway.egressCheck(identity, input, options),
           // D75: a page click can start a download; a read-only run's
