@@ -338,7 +338,14 @@ export class RelaySessionLogic {
       case 'hello':
         // viewer → anchor 帧带发送方 did:首个带 did 的帧注册进路由表
         if (frame.did !== undefined) this.bindDid(sock, frame.did);
-        if (this.anchor) this.anchor.sock.send(raw); // anchor 离线(TTL 窗口内)时无处转发,丢弃
+        if (this.anchor) {
+          this.anchor.sock.send(raw); // anchor 在线:原样转发
+        } else if (frame.type === 'hello') {
+          // anchor 离线(TTL 窗口内)时 hello 无处转发:显式回 anchor_offline,
+          // 让手机端知道桌面不在线(旧行为静默丢弃,手机误判已连接)。rpc / pairing
+          // 保持原语义(配对请求在 anchor_online 信号后由手机重发)。
+          this.sendInfo(sock, 'signal', { kind: 'anchor_offline' });
+        }
         return;
       default:
         // event / kick / error / signal / pong:viewer 不得伪造 anchor 或 DO 的帧

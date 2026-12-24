@@ -492,6 +492,8 @@ export type PairingPhase =
   | { kind: 'idle' }
   | { kind: 'joining' }
   | { kind: 'awaiting-confirm' }
+  /** 配对完成 / 凭证自举：hello 已发出，等桌面 anchor 首个可解密帧（ack）。 */
+  | { kind: 'connecting' }
   | { kind: 'rejected'; reason: 'expired' | 'declined' | 'bad_code' | 'busy' | 'error' }
   | { kind: 'kicked'; reason: 'revoked' | 'auth_failed' }
   /** 中转连续不可达（配对码还有效）：停住等用户手动重试，避免无限转圈。 */
@@ -579,6 +581,16 @@ const PAIRING_CONNECT_STRIKES = 3;
 /** 等待桌面确认期间重发 pairing.request 的周期（幂等：同 epub 同 HMAC；请求若被
  * 中转在 hibernation/竞态窗口丢掉，靠它自愈，桌面侧同设备去重不重复出卡）。 */
 const PAIRING_RESEND_MS = 5_000;
+/**
+ * hello 发出后等桌面 anchor 首个可解密帧（ack）的超时：中转在无 anchor 时不会
+ * 让 hello 抵达桌面，旧实现发完 hello 就置 connected 会形成「假连接」。超时重发
+ * hello（同 socket、出站计数器续号）。
+ */
+export const HELLO_ACK_TIMEOUT_MS = 5_000;
+/** 连续无 ack 的重发上限：超过视为连接半死，拆线按退避重连。 */
+const HELLO_ACK_MAX_ATTEMPTS = 3;
+/** 回前台半死 socket 探测：发 ping 后等待任何入站帧的时限（超时即重连）。 */
+export const FOREGROUND_PROBE_TIMEOUT_MS = 3_000;
 
 export interface WsTransportOptions {
   /** 初始会话 id；resume / startPairing 会用凭证 / 配对链接里的真实值覆盖。 */
@@ -645,6 +657,15 @@ export class WsTransport implements RpcTransport {
   #pairingResendTimer: ReturnType<typeof setInterval> | null = null;
   /** 重发截止时刻（= 发出时刻 + 配对码有效期）：码过期后桌面只回 reject，无意义重发到此为止。 */
   #pairingResendDeadline = 0;
+  /** 已发 hello、等桌面首个可解密帧确认（ack）；期间不置 connected。 */
+  #awaitingHelloAck = false;
+  #helloAckTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 连续 ack 超时次数（同一连接；重置于新 socket / 显式 bootstrap / ack）。 */
+  #helloAckAttempts = 0;
+  /** 回前台半死探测定时器与目标 socket。 */
+  #foregroundProbeTimer: ReturnType<typeof setTimeout> | null = null;
+  #foregroundProbeSocket: WsSocketLike | null = null;
+  readonly #domCleanup: Array<() => void> = [];
 
   constructor(options: WsTransportOptions) {
     this.#socketFactory =
@@ -664,18 +685,23 @@ export class WsTransport implements RpcTransport {
     this.#userAgent = options.userAgent ?? globalThis.navigator.userAgent;
     this.#sid = options.sessionId;
     this.#credentials = this.#loadCredentials();
-    // 页面回前台（审查修复）：后台节流可能已让心跳判死或退避定时器被冻结，立即
-    // 检查重连，不等下一轮定时器。
+    // 页面回前台 / 网络恢复 / bfcache 还原：后台节流可能已让心跳判死、socket
+    // 半死或退避定时器被冻结。回到前台立即探活半死 socket（发 ping 设短超时），
+    // 失败即重连，不再等 >90s 心跳超时；事件重复触发由单飞探测/connect 去重。
     if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState !== 'visible') return;
-        if (
-          this.#socket === null &&
-          (this.#credentials !== null || this.#pendingPairing !== null)
-        ) {
-          this.reconnect();
-        }
-      });
+      const onVisibility = (): void => {
+        if (document.visibilityState === 'visible') this.#resumeFromBackground();
+      };
+      document.addEventListener('visibilitychange', onVisibility);
+      this.#domCleanup.push(() => document.removeEventListener('visibilitychange', onVisibility));
+    }
+    if (typeof window !== 'undefined') {
+      const onOnline = (): void => this.#resumeFromBackground();
+      window.addEventListener('online', onOnline);
+      this.#domCleanup.push(() => window.removeEventListener('online', onOnline));
+      const onPageShow = (): void => this.#resumeFromBackground();
+      window.addEventListener('pageshow', onPageShow);
+      this.#domCleanup.push(() => window.removeEventListener('pageshow', onPageShow));
     }
   }
 
@@ -804,6 +830,52 @@ export class WsTransport implements RpcTransport {
     this.#setLinkState('connecting');
   }
 
+  /**
+   * 页面回到前台 / 网络恢复 / pageshow：后台可能让 socket 半死（心跳停、对端
+   * 已断但本地未知）。立即单飞探活，失败即重连——不等 90s 心跳超时。
+   */
+  #resumeFromBackground(): void {
+    // 单飞：已有探活在途或正在建连时忽略重复事件。
+    if (this.#foregroundProbeTimer !== null) return;
+    if (this.#socket === null) {
+      if (this.#credentials === null && this.#pendingPairing === null) return;
+      this.reconnect();
+      return;
+    }
+    if (!this.#socketOpen) return; // 升级中：onopen 会自己自举
+    const socket = this.#socket;
+    const baseline = this.#lastRecvAt;
+    // 应用层 ping：中转回 pong，桌面数据帧同样刷新 #lastRecvAt；任何入站帧都算活。
+    socket.send(JSON.stringify({ v: RELAY_PROTOCOL_VERSION, sid: this.#sid, type: 'ping', n: 0 }));
+    this.#foregroundProbeSocket = socket;
+    this.#foregroundProbeTimer = setTimeout(() => {
+      this.#foregroundProbeTimer = null;
+      const same = this.#foregroundProbeSocket === socket && this.#socket === socket;
+      this.#foregroundProbeSocket = null;
+      if (!same) return;
+      if (this.#lastRecvAt > baseline) return; // 活：任何入站帧已到达
+      // 半死：拆线立即重连（重置退避，不等心跳 90s 超时）。
+      this.#detachSocket(true);
+      this.#setLinkState(this.#credentials !== null ? 'reconnecting' : 'connecting');
+      this.#resetBackoff();
+      this.#cancelReconnectTimer();
+      if (this.#pendingPairing !== null) {
+        this.#pairingConnectStrikes = 0;
+        this.#setPairing({ kind: 'joining' });
+      }
+      this.#connect();
+    }, FOREGROUND_PROBE_TIMEOUT_MS);
+    this.#foregroundProbeTimer.unref?.();
+  }
+
+  #cancelForegroundProbe(): void {
+    if (this.#foregroundProbeTimer !== null) {
+      clearTimeout(this.#foregroundProbeTimer);
+      this.#foregroundProbeTimer = null;
+    }
+    this.#foregroundProbeSocket = null;
+  }
+
   /** RpcTransport：birpc 请求 → seal('rpc') 上行（rid 透传到 envelope 供观测）。 */
   post(data: unknown): void {
     const source = data as { a?: unknown[]; i?: unknown } | null;
@@ -845,6 +917,8 @@ export class WsTransport implements RpcTransport {
 
   /** RpcTransport：页面卸载 / 重绑定时的收尾。 */
   close(): void {
+    for (const cleanup of this.#domCleanup) cleanup();
+    this.#domCleanup.length = 0;
     this.#stopPairingResend();
     this.#pendingPairing = null;
     this.#detachSocket(true);
@@ -880,6 +954,8 @@ export class WsTransport implements RpcTransport {
     this.#codecCreation = null;
     this.#codecReady = null;
     this.#stopHeartbeat();
+    this.#clearHelloAckWatch();
+    this.#cancelForegroundProbe();
     if (socket !== null) {
       socket.onopen = null;
       socket.onmessage = null;
@@ -902,6 +978,8 @@ export class WsTransport implements RpcTransport {
     this.#codecCreation = null;
     this.#codecReady = null;
     this.#stopHeartbeat();
+    this.#clearHelloAckWatch();
+    this.#cancelForegroundProbe();
     if (this.#pendingPairing !== null) {
       this.#pairingConnectStrikes += 1;
       this.#setLinkState('connecting');
@@ -978,23 +1056,87 @@ export class WsTransport implements RpcTransport {
   }
 
   /**
-   * 重连自举（§4.4）：hello{token}，AEAD 解密成功 + 防重放窗口内即证明持有会话密钥，
-   * token 由桌面比对哈希。发出即视为已连上（桌面无显式 ack；被拒会收到 kick）。
+   * 重连自举（§4.4）：hello{token}，AEAD 解密成功 + 防重放窗口内即证明持有
+   * 会话密钥，token 由桌面比对哈希。发完 hello 还不算已连接——必须等桌面
+   * anchor 发回首个可解密帧（core.status 快照等）作为 ack，才置 connected /
+   * pairing connected；无 anchor 时中转回 signal anchor_offline 或超时重发，
+   * 避免「假连接」（旧实现发完 hello 就标 connected，无 anchor 时请求全无响应）。
    */
   async #bootstrapHello(): Promise<void> {
     const credentials = this.#credentials;
-    if (credentials === null || this.#socket === null) return;
+    const socket = this.#socket;
+    if (credentials === null || socket === null) return;
     this.#sid = credentials.sessionId;
     this.#ensureCodec(credentials);
+    // 新一轮自举（重连 / anchor_online / 手动重试）：先撤销可能残留的旧 ack 计时器，
+    // 避免在 #sendHello 异步链期间旧计时器触发重复重发/误拆线。
+    if (this.#helloAckTimer !== null) {
+      clearTimeout(this.#helloAckTimer);
+      this.#helloAckTimer = null;
+    }
+    this.#helloAckAttempts = 0;
+    this.#awaitingHelloAck = true;
+    await this.#sendHello(credentials, socket);
+    // 发出后此 socket 仍当前且仍等 ack 才武装超时。
+    if (this.#awaitingHelloAck && this.#socket === socket) {
+      this.#armHelloAckTimer(socket);
+    }
+  }
+
+  /** 发出 hello 密文帧（重试用：同 codec、出站计数续号），写进 socket 后才返回。 */
+  async #sendHello(credentials: StoredCredentials, socket: WsSocketLike): Promise<void> {
+    if (this.#socket !== socket) return;
+    this.#sid = credentials.sessionId;
     const did = credentials.deviceId;
     // 必须等 hello 真正写进 socket：否则 accept→done 后的微任务 settle 在 Linux /
     // CI 负载下可能读到仍停在 pairing.request 的 sent 末帧（审查/CI 回归）。
     await this.#enqueueWithCodec((codec) =>
       codec.seal('hello', { token: credentials.token, ts: this.#now() }, { did }).catch(() => null),
     );
+    if (this.#socket !== socket) return;
+    this.#startHeartbeat();
+  }
+
+  #armHelloAckTimer(socket: WsSocketLike): void {
+    if (this.#helloAckTimer !== null) clearTimeout(this.#helloAckTimer);
+    this.#helloAckTimer = setTimeout(() => {
+      this.#helloAckTimer = null;
+      if (!this.#awaitingHelloAck || this.#socket !== socket) return;
+      this.#helloAckAttempts += 1;
+      if (this.#helloAckAttempts >= HELLO_ACK_MAX_ATTEMPTS) {
+        // 多次 hello 无任何可解密响应：视为连接半死 / 中转无 anchor 静默丢帧，
+        // 拆线重连（新 socket 重新自举）。
+        this.#clearHelloAckWatch();
+        this.#detachSocket(true);
+        this.#onSocketDown();
+        return;
+      }
+      const credentials = this.#credentials;
+      if (credentials === null) return;
+      void this.#sendHello(credentials, socket).then(() => {
+        if (!this.#awaitingHelloAck || this.#socket !== socket) return;
+        this.#armHelloAckTimer(socket);
+      });
+    }, HELLO_ACK_TIMEOUT_MS);
+    this.#helloAckTimer.unref?.();
+  }
+
+  #clearHelloAckWatch(): void {
+    if (this.#helloAckTimer !== null) {
+      clearTimeout(this.#helloAckTimer);
+      this.#helloAckTimer = null;
+    }
+    this.#awaitingHelloAck = false;
+    this.#helloAckAttempts = 0;
+  }
+
+  /** 桌面 anchor 发来首个可解密帧：hello 已被校验并建立端点，这才算已连接。 */
+  #confirmHelloAck(): void {
+    if (!this.#awaitingHelloAck) return;
+    this.#clearHelloAckWatch();
+    if (this.#credentials === null || this.#pendingPairing !== null) return;
     this.#setPairing({ kind: 'connected' });
     this.#setLinkState('connected');
-    this.#startHeartbeat();
   }
 
   // --- 配对协议（request → accept → done）----------------------------------------
@@ -1161,6 +1303,9 @@ export class WsTransport implements RpcTransport {
     this.#codecCreation = null;
     this.#codecReady = null;
     this.#ensureCodec(credentials);
+    // 配对完成到收到桌面 ack 之间：进入 connecting（Gate 显示 booting），
+    // 收到首个可解密帧后由 #confirmHelloAck 置 connected。
+    this.#setPairing({ kind: 'connecting' });
     await this.#bootstrapHello();
   }
 
@@ -1269,6 +1414,8 @@ export class WsTransport implements RpcTransport {
   #onSocketMessage(data: unknown): void {
     if (typeof data !== 'string') return;
     this.#lastRecvAt = this.#now();
+    // 任何入站帧都证明 socket 活着：取消回前台探活定时器。
+    if (this.#foregroundProbeTimer !== null) this.#cancelForegroundProbe();
     let raw: unknown;
     try {
       raw = JSON.parse(data);
@@ -1291,6 +1438,8 @@ export class WsTransport implements RpcTransport {
         const kind = frame.info?.kind;
         if (kind === 'anchor_offline') {
           // 桌面离线：socket 保留（DO 等 anchor 回来），UI 切离线态。
+          // 同时停止 hello ack 等待（中转无 anchor 时对 hello 的显式反馈）。
+          this.#clearHelloAckWatch();
           this.#setLinkState('offline');
         } else if (kind === 'anchor_online') {
           // 桌面回来了：端点是新的（计数器从零），重新自举。
@@ -1383,6 +1532,8 @@ export class WsTransport implements RpcTransport {
   }
 
   async #onKick(frame: RelayEnvelope): Promise<void> {
+    // kick 意味着当前 hello/端点未被接受：终止 ack 等待（不能当成功）。
+    this.#clearHelloAckWatch();
     if (frame.ct === undefined) {
       // DO 自产的明文 kick（限流）：按告知的等待时长退避重连（审查修复：原先被
       // 无 ct 早退直接忽略，退避提示丢失）。
@@ -1472,6 +1623,9 @@ export class WsTransport implements RpcTransport {
     try {
       const opened = await creation.then((codec) => codec.open(frame));
       if (!opened.complete) return;
+      // 桌面 anchor 发来的首个可解密帧即 hello ack（含 hello 后立即推送的
+      // core.status 快照）。
+      this.#confirmHelloAck();
       if (frame.type === 'rpc') {
         this.#onDataHandler?.(opened.payload);
         return;
@@ -1495,6 +1649,7 @@ export class WsTransport implements RpcTransport {
       }
       if (error instanceof WebRelayProtocolError && error.code === 'AUTH_FAILED') {
         // 密钥不符（可能桌面侧重置过）：清凭证回配对态。
+        this.#clearHelloAckWatch();
         this.#pendingPairing = null;
         this.#credentials = null;
         this.#storage.removeItem(CREDENTIALS_KEY);

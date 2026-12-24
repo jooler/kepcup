@@ -32,6 +32,54 @@ const h = vi.hoisted(() => {
       for (const handler of linkHandlers) handler(state);
     }
   }
+  /** 配对路径假传输：模拟 WsTransport 的 linkState / pairing 状态与订阅。 */
+  class FakePairingTransport {
+    linkState = 'connecting';
+    pairing: { kind: string; reason?: string } = { kind: 'idle' };
+    keyFingerprint = '';
+    creds = false;
+    resumed = 0;
+    reconnects = 0;
+    readonly linkHandlers = new Set<(state: string) => void>();
+    readonly pairingHandlers = new Set<(phase: { kind: string; reason?: string }) => void>();
+    onLinkState(handler: (state: string) => void): () => void {
+      this.linkHandlers.add(handler);
+      return () => this.linkHandlers.delete(handler);
+    }
+    onPairing(handler: (phase: { kind: string; reason?: string }) => void): () => void {
+      this.pairingHandlers.add(handler);
+      return () => this.pairingHandlers.delete(handler);
+    }
+    hasCredentials(): boolean {
+      return this.creds;
+    }
+    resume(): void {
+      this.resumed += 1;
+    }
+    reconnect(): void {
+      this.reconnects += 1;
+    }
+    resetPairing(): void {}
+    emitLink(state: string): void {
+      this.linkState = state;
+      for (const handler of [...this.linkHandlers]) handler(state);
+    }
+    emitPairing(phase: { kind: string; reason?: string }): void {
+      this.pairing = phase;
+      for (const handler of [...this.pairingHandlers]) handler(phase);
+    }
+    reset(): void {
+      this.linkState = 'connecting';
+      this.pairing = { kind: 'idle' };
+      this.keyFingerprint = '';
+      this.creds = false;
+      this.resumed = 0;
+      this.reconnects = 0;
+      this.linkHandlers.clear();
+      this.pairingHandlers.clear();
+    }
+  }
+  const pairTransport = new FakePairingTransport();
   /** team-context 桩：begin / reset 调用计数（bootGate 每次重导 gate.svelte）。 */
   const teamState = {
     began: 0,
@@ -45,6 +93,7 @@ const h = vi.hoisted(() => {
   };
   return {
     transport: new FakeAuthedTransport(),
+    pairTransport,
     /** #boot 读到的探测结果；null = 服务器不可达（回退配对路径分支不进这些用例）。 */
     probe: null as null | {
       mode: 'password' | 'pairing';
@@ -63,10 +112,7 @@ vi.mock('$lib/rpc/authed-transport', () => ({
   watchForPasswordServer: () => () => {},
 }));
 vi.mock('$lib/rpc/ws-transport', () => ({
-  // 配对路径不在本文件覆盖范围（原有 D96 行为）；误入即失败暴露。
-  getWebTransport: () => {
-    throw new Error('pairing transport not under test');
-  },
+  getWebTransport: () => h.pairTransport,
   parsePairingLink: () => null,
 }));
 vi.mock('./endpoint', () => ({
@@ -79,6 +125,7 @@ beforeEach(() => {
   h.transport.calls.length = 0;
   h.transport.linkState = 'connecting';
   h.linkHandlers.clear();
+  h.pairTransport.reset();
   h.teamState.began = 0;
   h.teamState.resetCount = 0;
 });
@@ -144,7 +191,10 @@ describe('WebGateState 密码模式', () => {
       expect(webGate.view).toBe('login');
       expect(h.transport.calls).toEqual([]);
     }
-    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('down'))));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new Error('down'))),
+    );
     await webGate.login('admin', 'whatever password');
     expect(webGate.loginError).toBe('error');
     expect(webGate.view).toBe('login');
@@ -170,6 +220,59 @@ describe('WebGateState 密码模式', () => {
     h.transport.emit('connected');
     h.transport.emit('reconnecting');
     expect(webGate.view).toBe('booting');
+  });
+});
+
+describe('WebGateState 配对路径（状态优先级 / 离线与重连）', () => {
+  it('已配对后 anchor_offline / reconnecting 不再被 pairing connected 遮蔽', async () => {
+    h.probe = { mode: 'pairing', authenticated: false };
+    h.pairTransport.creds = true;
+    h.pairTransport.pairing = { kind: 'connected' };
+    h.pairTransport.linkState = 'connected';
+    vi.stubGlobal('location', { hash: '', pathname: '/', search: '' });
+    const { webGate } = await bootGate();
+    await vi.waitFor(() => expect(webGate.authMode).toBe('pairing'));
+    expect(webGate.view).toBe('connected');
+
+    h.pairTransport.emitLink('offline');
+    expect(webGate.view).toBe('offline'); // 桌面离线页不再被遮蔽
+    h.pairTransport.emitLink('reconnecting');
+    expect(webGate.view).toBe('disconnected'); // 断线重连页可达
+    h.pairTransport.emitLink('paired'); // anchor_online：重新自举等 ack
+    expect(webGate.view).toBe('booting');
+    h.pairTransport.emitLink('connected'); // 收到 ack 恢复
+    expect(webGate.view).toBe('connected');
+  });
+
+  it('配对完成但未收到桌面 ack（pairing connecting）不显示主界面', async () => {
+    h.probe = { mode: 'pairing', authenticated: false };
+    vi.stubGlobal('location', { hash: '', pathname: '/', search: '' });
+    const { webGate } = await bootGate();
+    await vi.waitFor(() => expect(webGate.authMode).toBe('pairing'));
+
+    h.pairTransport.emitPairing({ kind: 'joining' });
+    expect(webGate.view).toBe('joining');
+    h.pairTransport.emitPairing({ kind: 'awaiting-confirm' });
+    expect(webGate.view).toBe('awaiting-confirm');
+    h.pairTransport.creds = true;
+    h.pairTransport.emitPairing({ kind: 'connecting' });
+    expect(webGate.view).toBe('booting'); // 等桌面 ack
+    h.pairTransport.emitLink('offline');
+    expect(webGate.view).toBe('offline'); // 中转回 anchor_offline：桌面不在线
+    h.pairTransport.emitPairing({ kind: 'connecting' });
+    // ack：transport 先置 pairing connected 再置 link connected
+    h.pairTransport.emitPairing({ kind: 'connected' });
+    expect(webGate.view).not.toBe('connected');
+    h.pairTransport.emitLink('connected');
+    expect(webGate.view).toBe('connected');
+  });
+
+  it('未配对（无凭证 idle）：保持 unpaired，不被 connecting 误判为加载中', async () => {
+    h.probe = { mode: 'pairing', authenticated: false };
+    vi.stubGlobal('location', { hash: '', pathname: '/', search: '' });
+    const { webGate } = await bootGate();
+    await vi.waitFor(() => expect(webGate.authMode).toBe('pairing'));
+    expect(webGate.view).toBe('unpaired');
   });
 });
 

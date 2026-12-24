@@ -515,6 +515,21 @@ describe('relay-node 入口：viewer 上限、转发与生命周期', () => {
     await waitFor(() => relay.sessionCount() === 0);
   });
 
+  it('无 anchor 时 viewer 的 hello 收到 signal anchor_offline 显式反馈（不静默丢帧）', async () => {
+    const { relay, wsBase } = await startServer();
+    const viewer = await connect(`${wsBase}/ws/${SID}?role=viewer`);
+    const replyP = nextMessage(viewer);
+    viewer.send(frame(SID, 'hello', 0, { did: DID, ct: 'aGVsbG8' }));
+    const reply = JSON.parse(await replyP) as {
+      type: string;
+      n: number;
+      info?: { kind?: string };
+    };
+    expect(reply).toMatchObject({ type: 'signal', n: 0, info: { kind: 'anchor_offline' } });
+    await closeWs(viewer);
+    await waitFor(() => relay.sessionCount() === 0);
+  });
+
   it('二进制帧与超限帧按协议拒绝（error bad_frame + 1008/1009）', async () => {
     const { wsBase } = await startServer();
     const viewer = await connect(`${wsBase}/ws/${SID}?role=viewer`);
