@@ -138,6 +138,19 @@
     motionReady && !resizing ? 'transition-[flex-grow] duration-200 ease-out' : '',
   );
 
+  /**
+   * 会话内二级视图（委派详情 / 任务详情 / Git diff，docs/design/42、27 §3.2）：
+   * 作为覆盖层压在对话内容之上。对话组件常驻底层（不再 display:none）——
+   * 跟手返回手势拖动二级页时直接露出下层对话 / 委派详情，松手关闭后落点
+   * 与左上角返回按钮一致（任务详情不再被当成整层会话详情直接退回列表）。
+   */
+  const delegationId = $derived(delegations.openDetailId);
+  const taskId = $derived(tasks.openTaskId);
+  const gitDiffTarget = $derived(gitDiff.target);
+  const anyOverlayOpen = $derived(
+    delegationId !== null || taskId !== null || gitDiffTarget !== null,
+  );
+
   // 离开本主区（切工作台 / 窄屏换 tab / 宽窄切换重挂载）即退出任务执行过程页与
   // 委派详情视图，但按会话保留任务记忆：重新进入该会话时恢复（切会话由 chat.select
   // 处理关详情）。
@@ -148,47 +161,52 @@
 </script>
 
 <!-- 中间区的三个互斥视图（对话 / 委派详情 / 任务详情，docs/design/42、27 §3.2）：
-     原对话组件保留在 DOM 里（display:none），避免卸载导致草稿、滚动位置丢失。
-     委派详情同样常驻：详情里的任务卡点击进入任务页时详情只是隐藏（不卸载，返回
-     后滚动位置与会话状态都在），离开聊天区或切会话才关闭。
-     D116 修订：任务详情页不再占满除左栏外的整区——三个视图都收进中间对话 pane，
+     对话组件常驻底层，二级视图以绝对定位覆盖层叠在其上（委派详情 z-10 → 任务
+     详情 z-20 → Git diff z-30）并随关闭卸载；委派详情里的任务卡点击进入任务页
+     时委派详情仍留在下层（返回后滚动位置与会话状态都在），离开聊天区或切会话才关闭。
+     D116 修订：任务详情页不再占满除左栏外的整区——都收进中间对话 pane，
      右栏（Bot 详情）保持可见；窄屏仍是单栏全屏层。 -->
 {#snippet mainViews()}
-  <div
-    class="relative flex min-h-0 min-w-0 flex-1"
-    style:display={tasks.openTaskId !== null ||
-    delegations.openDetailId !== null ||
-    gitDiff.target !== null
-      ? 'none'
-      : 'flex'}
-  >
-    <ChatView />
+  <div class="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+    <!-- 下层对话内容：有覆盖层时隔离为独立叠放上下文（内部 z-30 的头部/浮层
+         不会盖住二级页）并 inert，避免焦点落到被盖住的控件。 -->
+    <div
+      class="relative flex min-h-0 min-w-0 flex-1 {anyOverlayOpen ? 'isolate' : ''}"
+      inert={anyOverlayOpen}
+      aria-hidden={anyOverlayOpen ? 'true' : undefined}
+    >
+      <ChatView />
+    </div>
+    {#if delegationId !== null}
+      <div
+        class="absolute inset-0 z-10 flex min-h-0 min-w-0"
+        inert={taskId !== null || gitDiffTarget !== null}
+        aria-hidden={taskId !== null || gitDiffTarget !== null ? 'true' : undefined}
+      >
+        {#key delegationId}
+          <DelegationDetailView {delegationId} />
+        {/key}
+      </div>
+    {/if}
+    {#if taskId !== null}
+      <div
+        class="absolute inset-0 z-20 flex min-h-0 min-w-0"
+        inert={gitDiffTarget !== null}
+        aria-hidden={gitDiffTarget !== null ? 'true' : undefined}
+      >
+        {#key taskId}
+          <TaskRunView {taskId} />
+        {/key}
+      </div>
+    {/if}
+    {#if gitDiffTarget !== null}
+      {#key gitDiffTarget.kind === 'commit' ? `${gitDiffTarget.source}:${gitDiffTarget.conversationId}:commit:${gitDiffTarget.commit}:${gitDiffTarget.path}` : `${gitDiffTarget.source}:${gitDiffTarget.conversationId}:status:${gitDiffTarget.path}:${gitDiffTarget.staged ? 'staged' : 'unstaged'}`}
+        <div class="absolute inset-0 z-30 flex min-h-0 min-w-0">
+          <GitDiffView target={gitDiffTarget} />
+        </div>
+      {/key}
+    {/if}
   </div>
-  {#if delegations.openDetailId !== null}
-    <div
-      class="relative flex min-h-0 min-w-0 flex-1"
-      style:display={tasks.openTaskId !== null || gitDiff.target !== null ? 'none' : 'flex'}
-    >
-      {#key delegations.openDetailId}
-        <DelegationDetailView delegationId={delegations.openDetailId} />
-      {/key}
-    </div>
-  {/if}
-  {#if tasks.openTaskId !== null}
-    <div
-      class="relative flex min-h-0 min-w-0 flex-1"
-      style:display={gitDiff.target !== null ? 'none' : 'flex'}
-    >
-      {#key tasks.openTaskId}
-        <TaskRunView taskId={tasks.openTaskId} />
-      {/key}
-    </div>
-  {/if}
-  {#if gitDiff.target !== null}
-    {#key gitDiff.target.kind === 'commit' ? `${gitDiff.target.source}:${gitDiff.target.conversationId}:commit:${gitDiff.target.commit}:${gitDiff.target.path}` : `${gitDiff.target.source}:${gitDiff.target.conversationId}:status:${gitDiff.target.path}:${gitDiff.target.staged ? 'staged' : 'unstaged'}`}
-      <GitDiffView target={gitDiff.target} />
-    {/key}
-  {/if}
 {/snippet}
 
 {#if narrow}

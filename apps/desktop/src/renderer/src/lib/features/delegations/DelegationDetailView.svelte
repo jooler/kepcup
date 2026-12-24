@@ -113,7 +113,10 @@ import { resolveAccentColor } from '$lib/avatars/presets';
   );
 </script>
 
-<div class="flex h-full min-h-0 min-w-0 flex-1 flex-col" data-testid="delegation-detail-view">
+<div
+  class="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background"
+  data-testid="delegation-detail-view"
+>
   <header
     class="app-drag flex h-14 shrink-0 items-center gap-2 border-b px-3 {narrow && isMac
       ? 'pl-20'

@@ -1,9 +1,19 @@
 import { chat } from '$lib/stores/chat.svelte';
 import { shell } from '$lib/stores/shell.svelte';
+import { tasks } from '$lib/stores/tasks.svelte';
+import { delegations } from '$lib/stores/delegations.svelte';
+import { gitDiff } from '$lib/stores/git-diff.svelte';
 import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
 import { motionMs } from '$lib/motion';
 import { NATIVE_SHELL } from './shell';
 import { clearSwipeDismissed, markSwipeDismissed } from './layer-transition';
+import {
+  closeActionFor,
+  topSwipeLayerKind,
+  swipeUnderlayKind,
+  type LayerKind,
+  type LayerFlags,
+} from './layer-stack';
 import {
   classifySwipeAxis,
   EDGE_SWIPE_START_PX,
@@ -23,12 +33,14 @@ import {
  * 窄屏设置覆盖层 / Bot 详情覆盖层 / 全局搜索层）的打开映射成一条 history 记录，
  * 系统返回触发 popstate 时执行与 UI 返回按钮相同的动作。
  *
- * 覆盖范围（动作都取自各层已有的收口函数）：
+ * 覆盖范围（动作都取自各层已有的收口函数，顺序见 layer-stack.ts）：
  *  - 全局搜索层（shell.closeSearch）
  *  - 窄屏设置覆盖层（shell.closeNarrowSettings）
  *  - Bot 详情覆盖层（narrowLayout.closeBotDetail）
- *  - 会话详情层（含「新建项目」/ 团队服务器选择占位层 → chat.leaveCurrent /
- *    cancelProjectCompose / cancelTeamBotCreate）
+ *  - 会话详情层：层内二级页（Git diff / 任务详情 / 委派详情 → 各自的关闭
+ *    函数，与左上角返回按钮一致）关闭后再关会话详情（含「新建项目」/ 团队
+ *    服务器选择占位层 → chat.leaveCurrent / cancelProjectCompose /
+ *    cancelTeamBotCreate）
  *
  * 实现注记：只维护一条「有层打开」的历史记录（不逐层入栈）——返回一次关掉最上
  * 层后，若仍有层开着，effect 会补推一条新记录，手势 / 系统返回因此逐层生效。
@@ -36,6 +48,8 @@ import {
  * 原生壳左缘跟手返回（D122）：WKWebView 默认不提供网页级返回手势，这里接管
  * 左缘右滑——拖动期间把最上层整页 1:1 向右平移、底层做 30% 视差（像 iOS
  * 原生 push/pop），松手按位移是否过半 / 快速轻扫决定滑出关闭还是回弹。
+ * 会话内二级页（任务详情等）盖在对话内容之上（ChatsArea 的覆盖层），拖动
+ * 二级页时露出的是下层对话 / 委派详情，关闭后与左上角返回落点一致。
  * 只在 NATIVE_SHELL 生效，桌面 Electron 端点零行为变化。
  */
 export function bindWebBackNavigation(): () => void {
@@ -43,14 +57,7 @@ export function bindWebBackNavigation(): () => void {
   /** 正在由 UI 收层驱动 history.back()：忽略随之而来的那次 popstate。 */
   let syncing = false;
 
-  const detailLayerOpen = (): boolean => chat.currentId !== null || chat.mainAreaOccupied;
-
-  const anyLayerOpen = (): boolean =>
-    narrowLayout.narrow &&
-    (shell.searchOpen ||
-      narrowLayout.botDetailOpen ||
-      shell.narrowSettingsOpen ||
-      detailLayerOpen());
+  const anyLayerOpen = (): boolean => topSwipeLayerKind(currentLayerFlags()) !== null;
 
   const disposeRoot = $effect.root(() => {
     $effect(() => {
@@ -68,12 +75,7 @@ export function bindWebBackNavigation(): () => void {
 
     // 手势进行中若层被外部收掉 / 换层（例如事件触发其它路由）：立即回收平移与临时 class。
     $effect(() => {
-      void (
-        shell.searchOpen ||
-        shell.narrowSettingsOpen ||
-        narrowLayout.botDetailOpen ||
-        detailLayerOpen()
-      );
+      void currentLayerFlags();
       if (gesture === null && settling === null) return;
       const current = resolveSwipeLayer();
       const activeTarget = gesture?.layer.target ?? settling?.target;
@@ -100,12 +102,15 @@ export function bindWebBackNavigation(): () => void {
     search: '[data-testid="global-search-layer"]',
     settings: '[data-testid="narrow-settings-page"]',
     botDetail: '[data-testid="narrow-bot-detail"]',
+    gitDiff: '[data-testid="git-diff-view"]',
+    taskDetail: '[data-testid="task-run-view"]',
+    delegationDetail: '[data-testid="delegation-detail-view"]',
     chatDetail: '[data-testid="narrow-detail-layer"]',
+    chat: '[data-testid="chat-view"]',
     chatList: '[data-testid="narrow-list-layer"]',
     narrowShell: '[data-testid="narrow-shell"]',
   } as const;
 
-  type LayerKind = 'search' | 'settings' | 'botDetail' | 'chatDetail';
   interface LayerTarget {
     kind: LayerKind;
     target: HTMLElement;
@@ -143,40 +148,49 @@ export function bindWebBackNavigation(): () => void {
   }
 
   /**
-   * 解析当前最上层（与 closeTopLayer 的关闭顺序 / 视觉 z-index 一致）：
-   * 搜索层（z-50，DOM 在最后）→ 设置层（z-50）→ Bot 详情（z-40）→ 会话详情。
+   * 解析当前最上层（与 closeTopLayer 的关闭顺序 / 视觉叠放一致，见 layer-stack.ts）：
+   * 搜索层 → 设置层 → Bot 详情 → 会话内二级页（Git diff / 任务详情 / 委派详情）
+   * → 会话详情层。
    */
   function resolveSwipeLayer(): LayerTarget | null {
-    if (!narrowLayout.narrow) return null;
+    const flags = currentLayerFlags();
+    const kind = topSwipeLayerKind(flags);
+    if (kind === null) return null;
     const narrowShell = queryElement(LAYER_SELECTORS.narrowShell);
-    const searchEl = shell.searchOpen ? queryElement(LAYER_SELECTORS.search) : null;
     const settingsEl = shell.narrowSettingsOpen ? queryElement(LAYER_SELECTORS.settings) : null;
     const botDetailEl = narrowLayout.botDetailOpen ? queryElement(LAYER_SELECTORS.botDetail) : null;
     // 底层视差取视觉上紧贴在下的一层（搜索之上可能还叠着设置 / Bot 详情）。
-    if (searchEl !== null) {
+    if (kind === 'search') {
+      const target = queryElement(LAYER_SELECTORS.search);
+      if (target === null) return null;
       return {
-        kind: 'search',
-        target: searchEl,
+        kind,
+        target,
         underlay: settingsEl ?? botDetailEl ?? narrowShell,
       };
     }
-    if (settingsEl !== null) {
-      return { kind: 'settings', target: settingsEl, underlay: botDetailEl ?? narrowShell };
+    if (kind === 'settings') {
+      if (settingsEl === null) return null;
+      return { kind, target: settingsEl, underlay: botDetailEl ?? narrowShell };
     }
-    if (botDetailEl !== null) {
-      return { kind: 'botDetail', target: botDetailEl, underlay: narrowShell };
+    if (kind === 'botDetail') {
+      if (botDetailEl === null) return null;
+      return { kind, target: botDetailEl, underlay: narrowShell };
     }
-    if (detailLayerOpen()) {
-      const target = queryElement(LAYER_SELECTORS.chatDetail);
-      if (target !== null) {
-        return {
-          kind: 'chatDetail',
-          target,
-          underlay: queryElement(LAYER_SELECTORS.chatList),
-        };
-      }
+    // 会话详情层及其内部二级页：只在详情层内查目标 / 下一层，避免命中看板等
+    // 对话框里的同名视图。
+    const detailRoot = queryElement(LAYER_SELECTORS.chatDetail);
+    if (detailRoot === null) return null;
+    const target = detailRoot.querySelector<HTMLElement>(LAYER_SELECTORS[kind]);
+    if (target === null) return null;
+    const underlayKind = swipeUnderlayKind(kind, flags);
+    let underlay: HTMLElement | null = null;
+    if (underlayKind === 'chatList') {
+      underlay = queryElement(LAYER_SELECTORS.chatList);
+    } else if (underlayKind !== null) {
+      underlay = detailRoot.querySelector<HTMLElement>(LAYER_SELECTORS[underlayKind]);
     }
-    return null;
+    return { kind, target, underlay };
   }
 
   function setSwiping(active: boolean): void {
@@ -499,26 +513,62 @@ function isInsideHorizontalScroller(target: Element, boundary: HTMLElement): boo
  * 关掉最上面一层（与各层 UI 返回按钮 / Esc 同一动作）。
  * 顺序对齐视觉叠放：搜索（z-50，DOM 最后）→ 设置页（z-50）→ Bot 详情（z-40）→ 会话详情。
  */
+/** 当前各层打开状态快照（层栈判定与拖动目标解析共用）。 */
+function currentLayerFlags(): LayerFlags {
+  return {
+    narrow: narrowLayout.narrow,
+    searchOpen: shell.searchOpen,
+    narrowSettingsOpen: shell.narrowSettingsOpen,
+    botDetailOpen: narrowLayout.botDetailOpen,
+    detailLayerOpen: chat.currentId !== null || chat.mainAreaOccupied,
+    gitDiffOpen: gitDiff.target !== null,
+    taskDetailOpen: tasks.openTaskId !== null,
+    delegationDetailOpen: delegations.openDetailId !== null,
+    composingProject: chat.composingProject,
+    teamBotCreate: chat.teamBotCreate !== null,
+    hasCurrentConversation: chat.currentId !== null,
+  };
+}
+
+/**
+ * 关掉最上面一层（与各层 UI 返回按钮 / Esc 同一动作，顺序见 layer-stack.ts）：
+ * 搜索层 → 设置页 → Bot 详情 → 会话内二级页（与左上角返回同一收口）→ 会话详情。
+ */
 function closeTopLayer(): void {
-  if (shell.searchOpen) {
-    shell.closeSearch();
-    return;
+  const action = closeActionFor(currentLayerFlags());
+  switch (action) {
+    case 'search':
+      shell.closeSearch();
+      return;
+    case 'settings':
+      shell.closeNarrowSettings();
+      return;
+    case 'botDetail':
+      narrowLayout.closeBotDetail();
+      return;
+    case 'gitDiff':
+      gitDiff.close({ restoreFocus: true });
+      return;
+    case 'taskDetail':
+      tasks.closeDetail({ restoreFocus: true });
+      return;
+    case 'delegationDetail':
+      delegations.closeDetail();
+      return;
+    case 'cancelProjectCompose':
+      chat.cancelProjectCompose();
+      if (chat.currentId === null) return;
+      chat.leaveCurrent();
+      return;
+    case 'cancelTeamBotCreate':
+      chat.cancelTeamBotCreate();
+      if (chat.currentId === null) return;
+      chat.leaveCurrent();
+      return;
+    case 'leaveConversation':
+      chat.leaveCurrent();
+      return;
+    case null:
+      return;
   }
-  if (shell.narrowSettingsOpen) {
-    shell.closeNarrowSettings();
-    return;
-  }
-  if (narrowLayout.botDetailOpen) {
-    narrowLayout.closeBotDetail();
-    return;
-  }
-  if (chat.composingProject) {
-    chat.cancelProjectCompose();
-    if (chat.currentId === null) return;
-  }
-  if (chat.teamBotCreate !== null) {
-    chat.cancelTeamBotCreate();
-    if (chat.currentId === null) return;
-  }
-  if (chat.currentId !== null) chat.leaveCurrent();
 }
