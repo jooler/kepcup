@@ -143,14 +143,18 @@ export type BoardAction =
  * page returns to the chat. Otherwise the dialog closes. The card text field
  * is not one of these: it does not consume Esc.
  */
-export type DialogEscape = 'close' | 'stay' | 'blur-composer' | 'leave-task';
+export type DialogEscape =
+  'close' | 'stay' | 'blur-composer' | 'leave-task' | 'leave-message-viewer';
 
 export function dialogEscapeAction(input: {
   defaultPrevented: boolean;
   composerFocused: boolean;
   taskOpen: boolean;
+  /** CardChat 内打开的消息全屏查看浮层（二级页，Esc 先关它）。 */
+  messageViewerOpen?: boolean;
 }): DialogEscape {
   if (input.defaultPrevented) return 'stay';
+  if (input.messageViewerOpen === true) return 'leave-message-viewer';
   if (input.composerFocused) return 'blur-composer';
   if (input.taskOpen) return 'leave-task';
   return 'close';

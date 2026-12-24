@@ -4,6 +4,9 @@
   import type { PaneAPI } from 'paneforge';
   import * as Resizable from '$lib/components/ui/resizable';
   import ChatView from './ChatView.svelte';
+  import MessageViewer from './MessageViewer.svelte';
+  import { messageViewer } from './message-viewer.svelte';
+  import { setMessageViewerHost } from './message-viewer-scope';
   import RightPanel from '$lib/features/right-panel/RightPanel.svelte';
   import TaskRunView from '$lib/features/tasks/TaskRunView.svelte';
   import DelegationDetailView from '$lib/features/delegations/DelegationDetailView.svelte';
@@ -147,9 +150,12 @@
   const delegationId = $derived(delegations.openDetailId);
   const taskId = $derived(tasks.openTaskId);
   const gitDiffTarget = $derived(gitDiff.target);
+  /** 全屏消息浮层只属于本主会话区域（看板卡片对话由 CardChat 渲染自己的）。 */
+  const messageViewerOpen = $derived(messageViewer.open && messageViewer.current?.host === 'chats');
   const anyOverlayOpen = $derived(
-    delegationId !== null || taskId !== null || gitDiffTarget !== null,
+    delegationId !== null || taskId !== null || gitDiffTarget !== null || messageViewerOpen,
   );
+  setMessageViewerHost('chats');
 
   // 离开本主区（切工作台 / 窄屏换 tab / 宽窄切换重挂载）即退出任务执行过程页与
   // 委派详情视图，但按会话保留任务记忆：重新进入该会话时恢复（切会话由 chat.select
@@ -157,6 +163,7 @@
   onDestroy(() => {
     tasks.enterConversation(null);
     delegations.closeDetail();
+    if (messageViewer.current?.host === 'chats') messageViewer.close();
   });
 </script>
 
@@ -180,12 +187,25 @@
     {#if delegationId !== null}
       <div
         class="absolute inset-0 z-10 flex min-h-0 min-w-0"
-        inert={taskId !== null || gitDiffTarget !== null}
-        aria-hidden={taskId !== null || gitDiffTarget !== null ? 'true' : undefined}
+        inert={taskId !== null || gitDiffTarget !== null || messageViewerOpen}
+        aria-hidden={taskId !== null || gitDiffTarget !== null || messageViewerOpen
+          ? 'true'
+          : undefined}
       >
         {#key delegationId}
           <DelegationDetailView {delegationId} />
         {/key}
+      </div>
+    {/if}
+    {#if messageViewerOpen}
+      <!-- 全屏消息浮层（与任务详情同为会话内二级页）：只盖对话 pane，右栏
+           保持可见；会话常驻下层（inert + isolate）供跟手返回露出。 -->
+      <div
+        class="absolute inset-0 z-[15] flex min-h-0 min-w-0"
+        inert={taskId !== null || gitDiffTarget !== null}
+        aria-hidden={taskId !== null || gitDiffTarget !== null ? 'true' : undefined}
+      >
+        <MessageViewer />
       </div>
     {/if}
     {#if taskId !== null}

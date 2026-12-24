@@ -3,6 +3,7 @@ import { shell } from '$lib/stores/shell.svelte';
 import { tasks } from '$lib/stores/tasks.svelte';
 import { delegations } from '$lib/stores/delegations.svelte';
 import { gitDiff } from '$lib/stores/git-diff.svelte';
+import { messageViewer } from '$lib/features/chats/message-viewer.svelte';
 import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
 import { motionMs } from '$lib/motion';
 import { NATIVE_SHELL } from './shell';
@@ -473,6 +474,7 @@ function currentLayerFlags(): LayerFlags {
     detailLayerOpen: chat.currentId !== null || chat.mainAreaOccupied,
     gitDiffOpen: gitDiff.target !== null,
     taskDetailOpen: tasks.openTaskId !== null,
+    messageViewerOpen: messageViewer.open,
     delegationDetailOpen: delegations.openDetailId !== null,
     composingProject: chat.composingProject,
     teamBotCreate: chat.teamBotCreate !== null,
@@ -501,6 +503,9 @@ function closeTopLayer(): void {
       return;
     case 'taskDetail':
       tasks.closeDetail({ restoreFocus: true });
+      return;
+    case 'messageViewer':
+      messageViewer.close();
       return;
     case 'delegationDetail':
       delegations.closeDetail();

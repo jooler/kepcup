@@ -1536,6 +1536,8 @@ export const enUS = {
   'messages.show': 'Show this message',
   'messages.more': 'More',
   'messages.moreHide': 'Hide this item',
+  'messages.viewFullscreen': 'View full screen',
+  'messages.fullscreen.subtitle': 'Full message',
   // AI content reporting (todo §4): bot message emoji reactions and the
   // "report inappropriate content" entry.
   'messages.reactions.add': 'Add reaction',

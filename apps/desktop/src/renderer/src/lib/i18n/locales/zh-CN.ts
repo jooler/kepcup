@@ -1460,6 +1460,8 @@ export const zhCN = {
   'messages.show': '显示此消息',
   'messages.more': '更多',
   'messages.moreHide': '隐藏此条目',
+  'messages.viewFullscreen': '全屏查看',
+  'messages.fullscreen.subtitle': '消息全文',
   // AI 内容举报（todo §4）：Bot 消息 emoji 反应与「举报不当内容」入口。
   'messages.reactions.add': '添加表情',
   'messages.reactions.more': '更多表情',

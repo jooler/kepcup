@@ -7,6 +7,7 @@
     Eye,
     EyeClosed,
     EyeOff,
+    Expand,
     MoreHorizontal,
     Pin,
     Reply,
@@ -31,6 +32,8 @@
   import { connections } from '$lib/rpc/connections.svelte';
   import { teamContext } from '$lib/features/team/team-context.svelte';
   import MessageBody from './MessageBody.svelte';
+  import { canViewMessageFullscreen, messageViewer } from './message-viewer.svelte';
+  import { getMessageViewerHost } from './message-viewer-scope';
   import MessageReactionBar from './MessageReactionBar.svelte';
   import MessageReactionChips from './MessageReactionChips.svelte';
   import { messageReactions, REPORT_EMOJI } from './message-reactions.svelte';
@@ -124,6 +127,8 @@
   // v2.3 交换会话双侧都是 Bot——两边都带头像，同一 Bot 连续消息只有第一条
   // 带（merge.above 为真时留同尺寸占位，保持对齐不塌）。
   const session = getChatSession();
+  /** 消息行所在宿主的浮层 scope（主会话 pane / 看板卡片对话）。 */
+  const messageViewerHost = getMessageViewerHost();
   const isHidden = $derived(
     message.senderType === 'bot' &&
       messageVisibility.isHidden(session.source, message.conversationId, message.id),
@@ -362,6 +367,17 @@
   const canCopy = $derived(!isHidden && canAct && hasText);
   /** 整条钉为便签：便签是纯文本，只对有正文的消息提供（与复制同一门槛）。 */
   const canPin = $derived(!isHidden && canAct && hasText);
+  /** 全屏查看：仅可渲染为 markdown 的文本消息（撤回 / 语音 / 卡片 / 系统事件不提供）。 */
+  const canViewFullscreen = $derived(!isHidden && canAct && canViewMessageFullscreen(message));
+  /** 与 MessageBody 同口径：交换会话的发起方按用户消息渲染（@ 提及 / 硬换行）。 */
+  const rendersAsUser = $derived(isUser || exchangeShape?.side === 'issuer');
+  /** 全屏查看标题：与消息行 aria-label / 显示名同来源（对端成员 > 交换会话 > 用户侧 > Bot 名）。 */
+  const viewerTitle = $derived.by(() => {
+    if (teamPeer !== null) return teamPeerName;
+    if (exchangeChat) return name || avatarName || settingsStore.userDisplayName;
+    if (userSide) return teamDirectSelfName || settingsStore.userDisplayName;
+    return name || avatarName;
+  });
   /** 「追加到便签」的目标对话：仅本机私聊有右栏便签 tab（团队来源没有本机行）。 */
   const notesTarget = $derived(
     notesAppendTarget(session.source, session.view?.conversation ?? null),
@@ -402,10 +418,9 @@
   const taskArtifactCoverage = $derived.by(() => {
     const taskId = taskProgressIdOf(message);
     if (taskId === null || message.attachments.length === 0) return undefined;
-    return collectTaskArtifactCoverage(
-      session.view?.messages ?? [],
-      artifactMessageVisible,
-    ).get(taskId);
+    return collectTaskArtifactCoverage(session.view?.messages ?? [], artifactMessageVisible).get(
+      taskId,
+    );
   });
   const shownAttachments = $derived.by(() => {
     const attachments = visibleTaskAttachments(message, taskArtifactCoverage);
@@ -457,6 +472,21 @@
     toast.success(t('messages.copied'));
   }
 
+  /** 在独立浮层里以 Markdown 渲染当前消息（窄气泡里的表格等富内容可全宽阅读）。 */
+  function openFullscreen(): void {
+    if (!canViewFullscreen) return;
+    messageViewer.show({
+      messageId: message.id,
+      conversationId: message.conversationId,
+      session,
+      host: messageViewerHost,
+      title: viewerTitle,
+      role: rendersAsUser ? 'user' : 'bot',
+      content: messageText,
+      mentions: message.mentions,
+    });
+  }
+
   /** 整条消息钉成便签（与选中文本钉便签同一入口，作用域在便签卡片上切换）。 */
   function pinMessage(): void {
     if (isHidden) return;
@@ -484,9 +514,11 @@
   }
 
   function openMenuAt(x: number, y: number): void {
+    // 右键菜单最多 7 项（引用 / 复制 / 全屏查看 / 固定 / 便签 / 举报 / 隐藏），
+    // 高度约 240px；按整组上限给底部留位，避免新增项后末项被窗口裁掉。
     menuPos = {
-      x: Math.min(x, window.innerWidth - 170),
-      y: Math.min(y, window.innerHeight - 130),
+      x: Math.max(0, Math.min(x, window.innerWidth - 170)),
+      y: Math.max(0, Math.min(y, window.innerHeight - 240)),
     };
   }
 
@@ -757,6 +789,12 @@
                   {t('messages.quote')}
                 </DropdownMenu.Item>
               {/if}
+              {#if canViewFullscreen}
+                <DropdownMenu.Item onSelect={openFullscreen} data-testid="more-message-fullscreen">
+                  <Expand class="size-3.5" aria-hidden="true" />
+                  {t('messages.viewFullscreen')}
+                </DropdownMenu.Item>
+              {/if}
               {#if canPin}
                 <DropdownMenu.Item onSelect={pinMessage} data-testid="more-message-pin">
                   <Pin class="size-3.5" aria-hidden="true" />
@@ -926,6 +964,17 @@
             void copyText();
           },
           'context-message-copy',
+        )}
+      {/if}
+      {#if canViewFullscreen}
+        {@render menuRow(
+          Expand,
+          t('messages.viewFullscreen'),
+          () => {
+            menuPos = null;
+            openFullscreen();
+          },
+          'context-message-fullscreen',
         )}
       {/if}
       {#if canPin}

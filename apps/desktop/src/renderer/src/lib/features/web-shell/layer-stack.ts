@@ -7,9 +7,9 @@
  *
  * 视觉叠放（上 → 下）：
  * 搜索层 → 窄屏设置页 → Bot 详情覆盖层 → 会话内二级页（Git diff → 任务详情
- * → 委派详情）→ 会话详情层 → 对话列表。
+ * → 消息全屏查看 → 委派详情）→ 会话详情层 → 对话列表。
  */
-export type InnerLayerKind = 'gitDiff' | 'taskDetail' | 'delegationDetail';
+export type InnerLayerKind = 'gitDiff' | 'taskDetail' | 'messageViewer' | 'delegationDetail';
 
 export type LayerKind = 'search' | 'settings' | 'botDetail' | InnerLayerKind | 'chatDetail';
 
@@ -28,6 +28,8 @@ export interface LayerFlags {
   detailLayerOpen: boolean;
   gitDiffOpen: boolean;
   taskDetailOpen: boolean;
+  /** 消息全屏查看覆盖层（会话内二级页：只盖对话 pane，右栏仍可见）。 */
+  messageViewerOpen: boolean;
   delegationDetailOpen: boolean;
   composingProject: boolean;
   teamBotCreate: boolean;
@@ -38,6 +40,7 @@ export interface LayerFlags {
 function topInnerLayer(flags: LayerFlags): InnerLayerKind | null {
   if (flags.gitDiffOpen) return 'gitDiff';
   if (flags.taskDetailOpen) return 'taskDetail';
+  if (flags.messageViewerOpen) return 'messageViewer';
   if (flags.delegationDetailOpen) return 'delegationDetail';
   return null;
 }
@@ -61,6 +64,8 @@ export function swipeUnderlayKind(kind: LayerKind, flags: LayerFlags): SwipeUnde
       return 'chat';
     case 'taskDetail':
       return flags.delegationDetailOpen ? 'delegationDetail' : 'chat';
+    case 'messageViewer':
+      return flags.delegationDetailOpen ? 'delegationDetail' : 'chat';
     case 'delegationDetail':
       return 'chat';
     case 'chatDetail':
@@ -79,6 +84,7 @@ export const LAYER_SELECTORS = {
   botDetail: '[data-testid="narrow-bot-detail"]',
   gitDiff: '[data-testid="git-diff-view"]',
   taskDetail: '[data-testid="task-run-view"]',
+  messageViewer: '[data-testid="message-viewer"]',
   delegationDetail: '[data-testid="delegation-detail-view"]',
   chatDetail: '[data-testid="narrow-detail-layer"]',
   chat: '[data-testid="chat-view"]',

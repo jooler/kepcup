@@ -5,6 +5,7 @@
   import { Button } from '$lib/components/ui/button';
   import * as Dialog from '$lib/components/ui/dialog';
   import { board } from './board.svelte';
+  import { messageViewer } from '$lib/features/chats/message-viewer.svelte';
   import {
     cardNeighbors,
     deriveCardBadges,
@@ -135,16 +136,19 @@
    */
   function consumeEscape(event: KeyboardEvent): void {
     if (event.key !== 'Escape') return;
+    const messageViewerOpen = messageViewer.open && messageViewer.current?.host === 'card';
     const action = dialogEscapeAction({
       defaultPrevented: event.defaultPrevented,
       composerFocused: focusInComposer(),
       taskOpen: taskId !== null,
+      messageViewerOpen,
     });
     if (action === 'close') return;
     event.preventDefault();
     event.stopPropagation();
     if (action === 'blur-composer' || action === 'leave-task') dialogEl?.focus();
     if (action === 'leave-task') taskId = null;
+    if (action === 'leave-message-viewer') messageViewer.close();
   }
 
   function onEscapeKeydown(event: KeyboardEvent): void {

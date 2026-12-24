@@ -21,6 +21,7 @@ const base: LayerFlags = {
   detailLayerOpen: true,
   gitDiffOpen: false,
   taskDetailOpen: false,
+  messageViewerOpen: false,
   delegationDetailOpen: false,
   composingProject: false,
   teamBotCreate: false,
@@ -56,6 +57,25 @@ describe('topSwipeLayerKind / swipeUnderlayKind', () => {
 
     const chatOnly = { ...base, gitDiffOpen: true };
     expect(swipeUnderlayKind('gitDiff', chatOnly)).toBe('chat');
+  });
+
+  it('全屏消息查看打开时，手势目标是消息浮层，底层回到对话内容（委派详情里则回委派详情）', () => {
+    const flags = { ...base, messageViewerOpen: true };
+    expect(topSwipeLayerKind(flags)).toBe('messageViewer');
+    expect(swipeUnderlayKind('messageViewer', flags)).toBe('chat');
+    expect(closeActionFor(flags)).toBe('messageViewer');
+
+    const fromDelegation = {
+      ...base,
+      delegationDetailOpen: true,
+      messageViewerOpen: true,
+    };
+    expect(topSwipeLayerKind(fromDelegation)).toBe('messageViewer');
+    expect(swipeUnderlayKind('messageViewer', fromDelegation)).toBe('delegationDetail');
+    expect(closeActionFor(fromDelegation)).toBe('messageViewer');
+    expect(closeActionFor({ ...fromDelegation, messageViewerOpen: false })).toBe(
+      'delegationDetail',
+    );
   });
 
   it('全局浮层仍然优先于会话内二级页', () => {
@@ -166,11 +186,19 @@ class FakeNode {
  * 窄屏对话栈的 DOM 结构：narrow-shell 下并列 narrow-list-layer 与窄屏详情层
  * narrow-detail-layer；对话内容与二级页覆盖层都在详情层内。
  */
-function buildNarrowDom(options: { task?: boolean; delegation?: boolean; gitDiff?: boolean } = {}) {
+function buildNarrowDom(
+  options: {
+    task?: boolean;
+    delegation?: boolean;
+    gitDiff?: boolean;
+    messageViewer?: boolean;
+  } = {},
+) {
   const listLayer = new FakeNode(LAYER_SELECTORS.chatList);
   const chatView = new FakeNode(LAYER_SELECTORS.chat);
   const detailRoot = new FakeNode(LAYER_SELECTORS.chatDetail).append(chatView);
   if (options.delegation) detailRoot.append(new FakeNode(LAYER_SELECTORS.delegationDetail));
+  if (options.messageViewer) detailRoot.append(new FakeNode(LAYER_SELECTORS.messageViewer));
   if (options.task) detailRoot.append(new FakeNode(LAYER_SELECTORS.taskDetail));
   if (options.gitDiff) detailRoot.append(new FakeNode(LAYER_SELECTORS.gitDiff));
   const narrowShell = new FakeNode(LAYER_SELECTORS.narrowShell).append(listLayer, detailRoot);
@@ -196,6 +224,24 @@ describe('resolveSwipeLayerElements（手势目标 DOM 解析）', () => {
     expect(resolved?.kind).toBe('taskDetail');
     expect(resolved?.target).toBe(detailRoot.querySelector(LAYER_SELECTORS.taskDetail));
     expect(resolved?.underlay).toBe(chatView);
+  });
+
+  it('全屏消息查看打开时目标是消息浮层，底层是对话内容；在委派详情上则露出委派详情', () => {
+    const chatDom = buildNarrowDom({ messageViewer: true });
+    const resolved = resolveSwipeLayerElements({ ...base, messageViewerOpen: true }, chatDom.find);
+    expect(resolved?.kind).toBe('messageViewer');
+    expect(resolved?.target).toBe(chatDom.detailRoot.querySelector(LAYER_SELECTORS.messageViewer));
+    expect(resolved?.underlay).toBe(chatDom.chatView);
+
+    const delegationDom = buildNarrowDom({ delegation: true, messageViewer: true });
+    const fromDelegation = resolveSwipeLayerElements(
+      { ...base, delegationDetailOpen: true, messageViewerOpen: true },
+      delegationDom.find,
+    );
+    expect(fromDelegation?.kind).toBe('messageViewer');
+    expect(fromDelegation?.underlay).toBe(
+      delegationDom.detailRoot.querySelector(LAYER_SELECTORS.delegationDetail),
+    );
   });
 
   it('连续路径：任务详情滑回对话后，第二次手势能解析到会话详情层回列表', () => {
