@@ -68,8 +68,8 @@ pnpm build --team-server --target linux-arm64
   失败非零退出不写盘）；`verify` 只验签不写盘；`instance-id` 生成/打印部署 ID。
 - 管理台新增「授权」页（`console/src/pages/LicensePage.tsx`）展示状态/企业/席位/到期/宽限/serial/部署 ID/
   来源/警告；授权仍有效时提供手动上传兜底，过期/吊销后仅提示 CLI 或门户推送。
-- 公钥内置在 `server/src/license/keys.ts` 的 `PRODUCTION_LICENSE_KEYS`（**当前 checkout 为空，fail-closed**；
-  正式发布前写入正式公钥，测试 fixture 密钥仅存在于 `server/test/` 并显式注入）。轮换：先升级团队端支持新
+- 公钥内置在 `server/src/license/keys.ts` 的 `PRODUCTION_LICENSE_KEYS`（**当前 checkout 为空 → 预发布构建闸门
+  不启用**：`licenseEnforced=false`，`/healthz` 可见；正式发布前写入正式公钥后闸门自动启用并 fail-closed，测试 fixture 密钥仅存在于 `server/test/` 并显式注入）。轮换：先升级团队端支持新
   kid → 启用新 kid 签发并保留旧 kid 验签（单签名，不支持双签）→ 旧 token 退役后移除/revoked 旧 key。
 - 共享 golden vectors 镜像在 `server/test/fixtures/license-vectors.json`（21 用例，digest
   `3c6db49e51d02a3a13f1eaa68adc64732d2a7c4e51c1f2fd36bd3fe05beee1db`），测试经真实 HTTP 逐例校验。
