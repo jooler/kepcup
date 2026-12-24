@@ -256,7 +256,8 @@ test('narrow layout: single column, bottom tabs, detail layers, fullscreen overl
     // 新建 Bot → 自动进入会话详情层：tab 栏隐藏、左上角返回、顶部 Bot 药丸。
     await createBotAndOpenChat(page, '窄屏助手');
     await expect(page.locator('[data-testid="chat-view"]')).toBeVisible();
-    await expect(page.locator('[data-testid="narrow-tab-bar"]')).toHaveCount(0);
+    // 详情层覆盖列表层：列表层（含底部 tab）留在 DOM 但 inert，不可交互。
+    await expect(page.locator('[data-testid="narrow-list-layer"]')).toHaveJSProperty('inert', true);
     await expect(page.locator('[data-testid="narrow-back-button"]')).toBeVisible();
     await expect(page.locator('[data-testid="right-panel-toggle"]')).toBeVisible();
 
@@ -280,7 +281,7 @@ test('narrow layout: single column, bottom tabs, detail layers, fullscreen overl
     await expect(overlay).toBeVisible();
     await expect(overlay.locator('[data-testid="right-panel"]')).toBeVisible();
     await expect(overlay.locator('[data-testid="bot-avatar"]')).toBeVisible();
-    await expect(page.locator('[data-testid="narrow-tab-bar"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="narrow-list-layer"]')).toHaveJSProperty('inert', true);
     await page.screenshot({ path: path.join(SHOT_DIR, '02-bot-overlay.png') });
     await overlay.locator('[data-testid="right-panel-hide"]').click();
     await expect(overlay).toHaveCount(0);
@@ -310,7 +311,7 @@ test('narrow layout: single column, bottom tabs, detail layers, fullscreen overl
     await page.screenshot({ path: path.join(SHOT_DIR, '04-contacts.png') });
     await page.locator('[data-testid^="bot-open-"]').click();
     await expect(page.locator('[data-testid="chat-view"]')).toBeVisible();
-    await expect(page.locator('[data-testid="narrow-tab-bar"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="narrow-list-layer"]')).toHaveJSProperty('inert', true);
     await page.locator('[data-testid="narrow-back-button"]').click();
 
     // 扩展 tab：整页分组主体（Skills / 连接 / MCP），不弹扩展中心弹框；
@@ -462,8 +463,8 @@ test('narrow layout: deep links in detail, Esc layering, focus containment, layo
     await page.locator('[data-testid="narrow-tab-chats"]').click();
     await page.locator('[data-testid^="conversation-item-"]', { hasText: '层级助手' }).click();
     await expect(page.locator('[data-testid="chat-view"]')).toBeVisible();
-    // 详情层里侧栏（AppSidebar）没有挂载：快捷键必须挂在 App 级。
-    await expect(page.locator('[data-testid="sidebar-search-button"]')).toHaveCount(0);
+    // 详情层里侧栏（AppSidebar）留在底层列表层但 inert：快捷键必须挂在 App 级。
+    await expect(page.locator('[data-testid="narrow-list-layer"]')).toHaveJSProperty('inert', true);
     await page.keyboard.press('ControlOrMeta+k');
     await expect(searchLayer).toBeVisible();
     await expect(page.locator('[data-testid="global-search-input"]')).toBeFocused();

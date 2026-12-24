@@ -910,7 +910,8 @@ describe('WsTransport: connected-phase frames', () => {
     transport.onData((data) => received.push(data));
     const [event] = endpoint.seal('event', { name: 'x', payload: 1 });
     registry.last.receive(event);
-    await settle();
+    await waitUntil(() => received.length >= 1);
+    expect(received).toHaveLength(1);
     registry.last.receive(event); // 同一帧重放
     await settle();
     expect(received).toHaveLength(1);
