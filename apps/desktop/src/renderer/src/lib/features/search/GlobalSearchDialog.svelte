@@ -33,6 +33,7 @@
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
+  import { swipeAwareFlyOut } from '$lib/features/web-shell/layer-transition';
   import { ESCAPE_PRIORITY, registerEscapeLayer } from '$lib/features/shell/escape-layers';
   import { isTeamHidden } from '$lib/features/team/surface-gate';
   import { teamContext } from '$lib/features/team/team-context.svelte';
@@ -609,7 +610,7 @@
     class="app-no-drag native-safe-area fixed inset-0 z-50 flex flex-col bg-background"
     data-testid="global-search-layer"
     in:fly={{ x: 48, duration: motionMs(MOTION.enter) }}
-    out:fly={{ x: 48, duration: motionMs(MOTION.exit) }}
+    out:swipeAwareFlyOut={{ x: 48, duration: motionMs(MOTION.exit) }}
   >
     <div
       class="app-drag wco-inset-end flex h-14 shrink-0 items-center gap-1 border-b {isMac

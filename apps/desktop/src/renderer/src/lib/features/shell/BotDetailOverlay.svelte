@@ -7,6 +7,7 @@
   import RightPanel from '$lib/features/right-panel/RightPanel.svelte';
   import { sidebarLayout } from '$lib/features/sidebar/sidebar-layout.svelte';
   import { narrowLayout } from './narrow-layout.svelte';
+  import { swipeAwareFlyOut } from '$lib/features/web-shell/layer-transition';
   import { blurEditableTarget, ESCAPE_PRIORITY, registerEscapeLayer } from './escape-layers';
 
   /**
@@ -62,7 +63,7 @@
       inert={covered}
       data-testid="narrow-bot-detail"
       in:fly={{ x: 48, duration: motionMs(MOTION.enter) }}
-      out:fly={{ x: 48, duration: motionMs(MOTION.exit) }}
+      out:swipeAwareFlyOut={{ x: 48, duration: motionMs(MOTION.exit) }}
     >
       <RightPanel />
     </div>

@@ -14,6 +14,7 @@
   } from './settings-sections-list';
   import SettingsSectionView from './SettingsSectionView.svelte';
   import { revealSettingsAnchor } from './anchor-scroll';
+  import { swipeAwareFlyOut } from '$lib/features/web-shell/layer-transition';
   import {
     blurEditableTarget,
     ESCAPE_PRIORITY,
@@ -75,7 +76,7 @@
     class="app-no-drag native-safe-area fixed inset-0 z-50 flex flex-col bg-background"
     data-testid="narrow-settings-page"
     in:fly={{ x: 48, duration: motionMs(MOTION.enter) }}
-    out:fly={{ x: 48, duration: motionMs(MOTION.exit) }}
+    out:swipeAwareFlyOut={{ x: 48, duration: motionMs(MOTION.exit) }}
   >
     <div
       class="app-drag flex h-14 shrink-0 items-center gap-1 border-b {isMac
