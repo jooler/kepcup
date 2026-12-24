@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { Toaster } from 'svelte-sonner';
-  import { ModeWatcher, userPrefersMode } from 'mode-watcher';
+  import { ModeWatcher, mode, userPrefersMode } from 'mode-watcher';
   import { core } from '$lib/rpc/client.svelte';
   import { connections, serverHashOf } from '$lib/rpc/connections.svelte';
   import { teamSettings } from '$lib/features/team/team-settings.svelte';
@@ -60,6 +60,7 @@
   import SandboxWizard from '$lib/features/settings/SandboxWizard.svelte';
   import OnboardingWizard from '$lib/features/onboarding/OnboardingWizard.svelte';
   import { mountWindowDragBand } from '$lib/features/shell/window-drag-band';
+  import { syncThemeColorMeta } from '$lib/features/shell/theme-color';
   import { mountImeEnterGuard } from '$lib/features/shell/ime-enter-guard';
   import WebShellGate from '$lib/features/web-shell/WebShellGate.svelte';
   import { ENDPOINT_KIND } from '$lib/features/web-shell/endpoint';
@@ -75,6 +76,18 @@
   $effect(() => {
     if (ENDPOINT_KIND === 'remote') return;
     return mountWindowDragBand();
+  });
+
+  // 移动端（web 构建 / 原生壳）：<meta name="theme-color"> 跟随实际明暗主题，
+  // 避免状态栏 / 浏览器顶栏 / iOS 26 滚动边缘按固定黑色渲染出暗色渐变；
+  // data-kepcup-theme 向原生壳上报「主题偏好」（light / dark / system），原生只按
+  // 偏好决定是否强制外观——跟随系统时必须交还系统，否则 overrideUserInterfaceStyle
+  // 会反过来影响网页 prefers-color-scheme，导致切回「跟随系统」后卡在旧主题
+  // （见 features/shell/theme-color.ts 与 apps/mobile 的 SceneDelegate.swift）。
+  $effect(() => {
+    if (ENDPOINT_KIND !== 'remote') return;
+    document.documentElement.dataset.kepcupTheme = userPrefersMode.current;
+    syncThemeColorMeta(mode.current === 'dark' ? 'dark' : 'light');
   });
 
   // IME 回车守卫：拼音等输入法在候选浮窗里按 Enter 是选词确认，不是业务确认；

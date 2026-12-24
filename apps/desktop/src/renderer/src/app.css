@@ -1220,8 +1220,31 @@ html.kepcup-swipe-back-active * {
  * 会让 body 透明（为桌面毛玻璃准备），web 里强制回不透明底色，暗色主题不露白。
  * 写在 platform-mac 块之后，同特异性靠源码顺序胜出。
  */
+html.kepcup-web,
 html.kepcup-web body {
   background-color: var(--background);
+}
+
+/*
+ * 移动端（web 构建 / 原生壳）主导航页背景统一（亮 / 暗两套主题）：
+ * 安全区留白由 body 的 --background 铺底，而「对话」tab 复用的窄屏侧栏与底部
+ * tab 栏仍用桌面的 --sidebar（亮色比 --background 暗一档），导致顶部 / 底部
+ * 安全区与主体出现明度断层。把窄屏侧栏、列表栈与 tab 栏统一到 --background，
+ * 与另外三个主导航页（通讯录 / 扩展 / 我）及详情 / 浮层页一致；暗色模式
+ * --sidebar 与 --background 本就同值，规则无副作用。仅限 html.kepcup-web，
+ * 桌面 Electron（含窄窗）保持原样。
+ */
+html.kepcup-web [data-testid='narrow-chats-stack'],
+html.kepcup-web [data-testid='narrow-shell'] [data-testid='sidebar'],
+html.kepcup-web [data-testid='narrow-tab-bar'] {
+  background-color: var(--background);
+}
+/* 亮色下页面底色提到 --background 后，选中的对话行改用 --sidebar 色保持可辨。 */
+html.kepcup-web:not(.dark)
+  [data-testid='narrow-shell']
+  [data-testid='sidebar']
+  [data-active='true'] {
+  background-color: var(--sidebar);
 }
 
 /*
