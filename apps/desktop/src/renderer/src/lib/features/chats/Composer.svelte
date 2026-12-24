@@ -5,6 +5,7 @@
   import { Markdown } from '@tiptap/markdown';
   import { CharacterCount, Placeholder } from '@tiptap/extensions';
   import type { SuggestionKeyDownProps, SuggestionProps } from '@tiptap/suggestion';
+  import type { EditorView } from '@tiptap/pm/view';
   import {
     TASK_INSTRUCTION_MAX_CHARS,
     fileMentionToken,
@@ -54,14 +55,22 @@
     composerNodes,
     mergeMentionTokens,
   } from './composer-editor';
-  import { pastePlainTextAsSingleNode, shouldBypassRichPaste } from './composer-paste';
+  import {
+    countPlainTextPastedNodes,
+    countSliceNodes,
+    createPastedMarkdownFile,
+    effectivePastedNodeCount,
+    exceedsPasteAttachmentThreshold,
+    pastePlainTextAsSingleNode,
+    pickPastedTextForMarkdown,
+  } from './composer-paste';
   import { findComposerSuggestionMatch } from './composer-suggestion';
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import { avatarOnFillForeground, resolveAccentColor } from '$lib/avatars/presets';
   import MentionChip from './MentionChip.svelte';
   import QuotedMedia from './QuotedMedia.svelte';
   import { mediaViewer, type LocalMedia } from './media-viewer.svelte';
-  import { composerDrafts, type PendingUpload } from './composer-drafts.svelte';
+  import { composerDrafts, MAX_UPLOAD_BYTES, type PendingUpload } from './composer-drafts.svelte';
   import { EMPTY_COMPOSER_DOC, isComposerDocEmpty, shouldDeferDraftHydration } from './composer-draft-persist';
   import {
     COMPOSER_SINGLE_LINE_MAX_PX,
@@ -981,6 +990,32 @@
                 sharedDraft.setComposing(false);
                 return false;
               },
+              // 粘贴闸门放在 ProseMirror 默认粘贴处理（解析剪贴板 → 插入文档 →
+              // update / 草稿同步 / @ 扫描）之前：纯文本且无 HTML 时按与
+              // parseFromClipboard 相同的拆段口径预判节点数，超过阈值直接拦下
+              // 转存 .md 附件，超大文本不再被解析成成千上万个节点。
+              paste: (view, event) => {
+                if (view.composing || !view.editable) return false;
+                const clipboard = event.clipboardData;
+                if (clipboard === null) return false;
+                const files = clipboard.files;
+                if (files !== undefined && files.length > 0) return false;
+                const html = clipboard.getData('text/html');
+                // 带 HTML 的粘贴（以及 shift 纯文本粘贴）交给 ProseMirror 解析后
+                // 的实际切片在 handlePaste 里按真实节点数判定，口径与插入完全一致。
+                if (html.length > 0) return false;
+                const text = clipboard.getData('text/plain');
+                if (text.length === 0) return false;
+                const inCode = view.state.selection.$from.parent.type.spec.code === true;
+                const nodeCount = effectivePastedNodeCount({
+                  text,
+                  fallbackCount: countPlainTextPastedNodes(text, { code: inCode }),
+                });
+                if (!exceedsPasteAttachmentThreshold(nodeCount)) return false;
+                event.preventDefault();
+                handleOversizedPaste(view, text);
+                return true;
+              },
             },
             handleKeyDown: (view, event) => {
               if (composing || event.isComposing || event.keyCode === 229) return false;
@@ -1017,21 +1052,26 @@
               if (action === 'send') void sendCurrent();
               return true;
             },
-            // 大文本粘贴快路径：默认纯文本粘贴按行拆成段落节点，几千行就造出
-            // 几千个 ProseMirror / DOM 节点，后续每次击键的 getJSON / 深代理 /
-            // 落盘全被拖死；富文本剪贴板还会放大 HTML 解析成本。超过阈值时
-            // 绕过默认解析，把规范化后的纯文本作为单个文本节点插入（换行由
-            // pre-wrap 正常显示，getMarkdown 也原样保留）。小粘贴行为不变。
-            handlePaste: (view, event) => {
+            // 带 HTML 的粘贴由 ProseMirror 先按编辑器规则转成切片，这里按实际
+            // 转换结果统计节点数（含段落 / 文本等所有节点）：超过阈值就不插入
+            // 文档，把粘贴文本存成 .md 附件附加到当前草稿；≤ 20 节点走默认
+            // 插入逻辑，行为不变。
+            handlePaste: (view, event, slice) => {
               const clipboard = event.clipboardData;
               if (clipboard === null) return false;
               const files = clipboard.files;
               if (files !== undefined && files.length > 0) return false;
-              const text = clipboard.getData('text/plain');
-              const html = clipboard.getData('text/html');
-              if (!shouldBypassRichPaste({ text, html })) return false;
+              const clipboardText = clipboard.getData('text/plain');
+              const nodeCount = effectivePastedNodeCount({
+                text: clipboardText,
+                html: clipboard.getData('text/html'),
+                fallbackCount: countSliceNodes(slice),
+              });
+              if (!exceedsPasteAttachmentThreshold(nodeCount)) return false;
+              const text = pickPastedTextForMarkdown({ text: clipboardText, slice });
+              if (text === null) return false;
               event.preventDefault();
-              pastePlainTextAsSingleNode(view, text);
+              handleOversizedPaste(view, text);
               return true;
             },
           },
@@ -2500,6 +2540,34 @@
     const conversationId = chatSession.view?.conversation.id;
     if (!conversationId) return;
     composerDrafts.uploadFiles(conversationId, files);
+  }
+
+  /**
+   * 粘贴内容超过节点阈值：不插入文档，存成 .md 附件并附加到当前草稿。
+   * 附件走既有上传管道（文件落到 core 的会话附件目录并随草稿快照持久化，
+   * 上传中 / 失败 chip 与手动选文件一致）。当前没有可归属的会话或超出附件
+   * 体积上限时返回 false，由调用方回退到单文本节点插入，避免丢内容。
+   */
+  function attachPastedText(text: string): boolean {
+    const file = createPastedMarkdownFile(text);
+    if (file === null) return false;
+    if (file.size > MAX_UPLOAD_BYTES) {
+      toast.error(t('composer.attachmentTooLarge', { name: file.name }));
+      return false;
+    }
+    if (injectMode) {
+      if (injectConversationId === null || injectTaskId === null) return false;
+    } else if (!chatSession.view?.conversation.id) {
+      return false;
+    }
+    uploadFiles([file]);
+    return true;
+  }
+
+  /** 超过节点阈值的粘贴：优先 .md 附件；无法附件化时退回单文本节点插入。 */
+  function handleOversizedPaste(view: EditorView, text: string): void {
+    if (attachPastedText(text)) return;
+    pastePlainTextAsSingleNode(view, text);
   }
 
   function removePendingUpload(key: string): void {
