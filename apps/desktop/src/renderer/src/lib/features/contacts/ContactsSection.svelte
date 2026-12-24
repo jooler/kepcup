@@ -601,7 +601,7 @@
     {:else}
       <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {#each slice.friends as member (member.id)}
-          <li class="group relative" data-testid={`friend-card-${member.id}`}>
+          <li class="contacts-card group relative" data-testid={`friend-card-${member.id}`}>
             <button
               type="button"
               class="flex w-full items-center gap-3 rounded-xl border p-4 text-left transition-colors hover:bg-accent/40"
@@ -688,7 +688,7 @@
         {#each contacts.bots as bot (bot.id)}
           {@const teamBot = memberBotOf(bot)}
           <li
-            class="flex flex-col gap-3 rounded-xl border p-4 transition-colors hover:bg-accent/40"
+            class="contacts-card flex flex-col gap-3 rounded-xl border p-4 transition-colors hover:bg-accent/40"
             data-testid={`bot-card-${bot.id}`}
           >
             <div class="flex items-center gap-3">
@@ -823,7 +823,7 @@
         <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {#each teamBots as bot (bot.id)}
             <li
-              class="flex flex-col gap-3 rounded-xl border p-4 transition-colors hover:bg-accent/40"
+              class="contacts-card flex flex-col gap-3 rounded-xl border p-4 transition-colors hover:bg-accent/40"
               data-testid={`team-bot-card-${slice.serverHash}-${bot.id}`}
             >
               <div class="flex items-center gap-3">
@@ -872,7 +872,7 @@
         <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {#each teamProjects as project (project.id)}
             <li
-              class="flex flex-col gap-3 rounded-xl border p-4 transition-colors hover:bg-accent/40"
+              class="contacts-card flex flex-col gap-3 rounded-xl border p-4 transition-colors hover:bg-accent/40"
               data-testid={`team-project-card-${slice.serverHash}-${project.id}`}
             >
               <div class="flex items-center gap-3">
@@ -922,7 +922,7 @@
       <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {#each activeProjects as project (project.id)}
           <li
-            class="flex flex-col gap-3 rounded-xl border p-4 transition-colors hover:bg-accent/40"
+            class="contacts-card flex flex-col gap-3 rounded-xl border p-4 transition-colors hover:bg-accent/40"
             data-testid={`project-card-${project.id}`}
           >
             <div class="flex items-center gap-3">
@@ -954,7 +954,7 @@
         {/each}
         {#each archivedProjects as project (project.id)}
           <li
-            class="flex flex-col gap-3 rounded-xl border border-dashed p-4 opacity-80"
+            class="contacts-card flex flex-col gap-3 rounded-xl border border-dashed p-4 opacity-80"
             data-testid={`project-card-${project.id}`}
           >
             <div class="flex items-center gap-3">

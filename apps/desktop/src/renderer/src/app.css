@@ -1206,6 +1206,29 @@ html.kepcup-swipe-back-active * {
   user-select: none !important;
 }
 
+/*
+ * 移动端（web 构建 / 原生壳）横向 tab 条：隐藏滚动条、保留触摸横滑。全局自定义
+ * ::-webkit-scrollbar 高 8px，Android WebView 会因此占出一条横向滚动条槽；这里
+ * 只影响挂了该类的横向容器（扩展中心顶部 tabs），桌面 Electron 不命中。
+ */
+html.kepcup-web .mobile-hide-scrollbar {
+  scrollbar-width: none;
+}
+html.kepcup-web .mobile-hide-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/*
+ * 通讯录卡片（移动端 web / 原生壳）独立合成层：Android WebView 的长滚动合成层里
+ * 绘制 Bot 卡片（大块黑底按钮 + 图标）时会出现 Skia 瓦片错位，屏幕上叠出重复 /
+ * 错位的卡片与「发消息」按钮（DOM 与布局正常，CDP 截图正常）。卡片各自分层
+ * （backface-visibility: hidden 只触发分层，不改 2D 视觉）后绘制正常；桌面
+ * Electron 不命中。
+ */
+html.kepcup-web .contacts-card {
+  backface-visibility: hidden;
+}
+
 /* 全屏覆盖层是 fixed 定位，不在 body 内边距的内容流里，单独声明安全区让位。
    桌面端点 env() 恒 0，零影响；灯箱等已有自己的顶部让位，不挂这个类。 */
 .native-safe-area {
