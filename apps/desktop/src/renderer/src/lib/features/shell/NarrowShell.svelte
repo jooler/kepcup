@@ -59,15 +59,18 @@
         data-testid="narrow-chats-stack"
       >
         <div
-          class="absolute inset-0 flex min-h-0 min-w-0 flex-col"
+          class="absolute inset-0 isolate flex min-h-0 min-w-0 flex-col"
           data-testid="narrow-list-layer"
           inert={showDetail}
           aria-hidden={showDetail ? 'true' : undefined}
         >
-          <!-- 会话列表：复用宽屏左栏组件，宽度变量覆盖为全宽（图标模式不适用）。 -->
-          <Sidebar.Provider style="--sidebar-width: 100%" class="min-h-0 flex-1">
-            <AppSidebar />
-          </Sidebar.Provider>
+          <!-- 会话列表：复用宽屏左栏组件，宽度变量覆盖为全宽（图标模式不适用）；
+               iPad 单栏宽屏按 max-w-3xl 居中，避免列表行被拉满整屏。 -->
+          <div class="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
+            <Sidebar.Provider style="--sidebar-width: 100%" class="min-h-0 flex-1">
+              <AppSidebar />
+            </Sidebar.Provider>
+          </div>
           <!-- tab 栏挂在列表页内部：详情滑出时底部 tab 随列表一起露出。 -->
           <NarrowTabBar />
         </div>
@@ -78,7 +81,10 @@
             in:fly={{ x: 48, duration: motionMs(MOTION.enter) }}
             out:swipeAwareFlyOut={{ x: 48, duration: motionMs(MOTION.exit) }}
           >
-            <ChatsArea />
+            <!-- iPad 宽屏：对话区按舒适阅读列宽居中（顶栏药丸与底部输入坞随之居中）。 -->
+            <div class="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">
+              <ChatsArea />
+            </div>
           </div>
         {/if}
       </div>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import { ArrowLeft, Loader2, RefreshCw } from '@lucide/svelte';
   import type { GitDiffResult } from '@kepcup/shared';
   import { errorText, t } from '$lib/i18n';
@@ -29,7 +30,7 @@
   let loadSeq = 0;
 
   const narrow = $derived(narrowLayout.narrow);
-  const isMac = /Mac/i.test(navigator.platform);
+  const isMac = IS_MAC_DESKTOP;
   const parts = $derived(splitGitPath(target.path));
   const badge = $derived(gitStatusBadge(target.status));
   const scopeLabel = $derived(

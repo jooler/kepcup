@@ -21,7 +21,7 @@
   import { shell } from '$lib/stores/shell.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
   import { sidebarLayout } from '$lib/features/sidebar/sidebar-layout.svelte';
-  import { ENDPOINT_KIND } from '$lib/features/web-shell/endpoint';
+  import { ENDPOINT_KIND, IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import { gitDiff } from '$lib/stores/git-diff.svelte';
   import { Button } from '$lib/components/ui/button';
   import {
@@ -146,7 +146,7 @@
     return list;
   });
   const changedCount = $derived(repoStatus !== null ? uniqueChangedCount(repoStatus.files) : 0);
-  const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
+  const isMac = IS_MAC_DESKTOP;
   const commitKeyLabel = $derived(isMac ? '⌘Enter' : 'Ctrl+Enter');
   const commitTarget = $derived(repoStatus !== null ? gitCommitTargetLabel(repoStatus) : null);
   const commitPlaceholder = $derived(

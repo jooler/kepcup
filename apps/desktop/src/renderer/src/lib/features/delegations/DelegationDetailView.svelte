@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
 import { onDestroy } from 'svelte';
 import { ArrowLeft } from '@lucide/svelte';
 import { toast } from 'svelte-sonner';
@@ -66,7 +67,7 @@ import { resolveAccentColor } from '$lib/avatars/presets';
         : t(`delegation.status.${delegation.status}`),
   );
   const narrow = $derived(narrowLayout.narrow);
-  const isMac = /Mac/i.test(navigator.platform);
+  const isMac = IS_MAC_DESKTOP;
 
   /**
    * 标题药丸点击 → 对应 Bot 的用户私聊（from 恒有；to 在委派投递前可能尚未

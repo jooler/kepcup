@@ -17,6 +17,16 @@ import { isTeamHidden } from '../team/surface-gate';
 export const ENDPOINT_KIND: EndpointKind = window.kepcup.isWeb === true ? 'remote' : 'desktop';
 
 /**
+ * macOS 桌面 Electron（hiddenInset 红绿灯 / 原生 titleBarOverlay）才需要的顶部让位
+ * 判断。iPadOS Safari / WKWebView 的 navigator.platform 也报告 MacIntel，不能只看
+ * 平台串——移动端（web 端点 / 原生壳）没有原生标题栏，按 false 处理。
+ */
+export const IS_MAC_DESKTOP =
+  ENDPOINT_KIND === 'desktop' &&
+  typeof navigator !== 'undefined' &&
+  /Mac/i.test(navigator.platform);
+
+/**
  * 本端点是否具备某个 UI 能力（desktop 恒全量；remote 缺 DESKTOP_ONLY 全集）。
  * 团队端点（T5）叠加 surfaces 门控：`team.bootstrap.surfaces.hidden` 里的能力
  * id 按「不具备」处理——既有消费点（文件对话框、计算机操控、沙箱向导等）的

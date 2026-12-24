@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import { ExternalLink, RefreshCw, X } from '@lucide/svelte';
   import { Portal } from 'bits-ui';
   import { toast } from 'svelte-sonner';
@@ -41,7 +42,7 @@
 
   const left = $derived(narrowLayout.narrow ? '0px' : `${sidebarLayout.effectiveWidth}px`);
   // 窄屏时本浮层盖住整窗，mac 红绿灯叠在 header 左上角，关闭按钮要右移让位。
-  const isMac = /Mac/i.test(navigator.platform);
+  const isMac = IS_MAC_DESKTOP;
 
   // 切会话时组件卡属于旧对话：直接关闭，避免把旧会话的组件继续展示在新会话上。
   $effect(() => {

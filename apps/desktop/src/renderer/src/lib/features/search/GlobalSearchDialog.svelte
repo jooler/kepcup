@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import { tick } from 'svelte';
   import { fly } from 'svelte/transition';
   import type { Component } from 'svelte';
@@ -65,7 +66,7 @@
     open?: boolean;
   } = $props();
 
-  const isMac = /Mac/i.test(navigator.platform);
+  const isMac = IS_MAC_DESKTOP;
   const narrow = $derived(narrowLayout.narrow);
 
   let query = $state('');
@@ -612,37 +613,39 @@
     in:fly={{ x: 48, duration: motionMs(MOTION.enter) }}
     out:swipeAwareFlyOut={{ x: 48, duration: motionMs(MOTION.exit) }}
   >
-    <div
-      class="app-drag wco-inset-end flex h-14 shrink-0 items-center gap-1 border-b {isMac
-        ? 'pr-3 pl-20'
-        : 'px-3'}"
-    >
-      <Button
-        variant="ghost"
-        size="icon"
-        class="app-no-drag size-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
-        onclick={() => (open = false)}
-        aria-label={t('narrow.back')}
-        title={t('narrow.back')}
-        data-testid="global-search-back"
+    <div class="shrink-0 border-b">
+      <div
+        class="app-drag wco-inset-end mx-auto flex h-14 w-full max-w-3xl items-center gap-1 {isMac
+          ? 'pr-3 pl-20'
+          : 'px-3'}"
       >
-        <ChevronLeft class="size-5" aria-hidden="true" />
-      </Button>
-      <Search class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-      <input
-        bind:this={inputEl}
-        bind:value={query}
-        placeholder={t('search.placeholder')}
-        class="app-no-drag h-10 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
-        data-testid="global-search-input"
-      />
+        <Button
+          variant="ghost"
+          size="icon"
+          class="app-no-drag size-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+          onclick={() => (open = false)}
+          aria-label={t('narrow.back')}
+          title={t('narrow.back')}
+          data-testid="global-search-back"
+        >
+          <ChevronLeft class="size-5" aria-hidden="true" />
+        </Button>
+        <Search class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <input
+          bind:this={inputEl}
+          bind:value={query}
+          placeholder={t('search.placeholder')}
+          class="app-no-drag h-10 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+          data-testid="global-search-input"
+        />
+      </div>
     </div>
     <div
       class="min-h-0 flex-1 overflow-y-auto p-2"
       bind:this={listEl}
       data-testid="global-search-list"
     >
-      {@render rowsList()}
+      <div class="mx-auto w-full max-w-3xl">{@render rowsList()}</div>
     </div>
   </div>
 {:else}

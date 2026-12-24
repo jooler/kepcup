@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { ENDPOINT_KIND, IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import { ChevronLeft, ChevronRight, MessageSquare, Moon } from '@lucide/svelte';
   import { t } from '$lib/i18n';
   import { connections } from '$lib/rpc/connections.svelte';
@@ -132,7 +133,7 @@
   const narrow = $derived(narrowLayout.narrow);
   // Bot 详情走全屏覆盖层：窄屏，或宽屏但窗口放不下并排右栏（sidebar-layout.ts）。
   const panelOverlay = $derived(sidebarLayout.panelAsOverlay);
-  const isMac = /Mac/i.test(navigator.platform);
+  const isMac = IS_MAC_DESKTOP;
 
   /**
    * 父视图级文件拖拽附加（file-drop.svelte.ts）：单聊分支整片区域拖入文件即
@@ -259,8 +260,10 @@
          窄屏：左上角返回列表（chat.leaveCurrent），药丸跟在返回之后、可截断，
          点击打开 Bot 详情覆盖层（NarrowShell）。 -->
     <header
-      class="app-drag absolute inset-x-0 top-0 z-30 flex h-16 items-center gap-2 bg-gradient-to-b from-background to-background/0
-        {narrow
+      class="absolute inset-x-0 top-0 z-30 flex h-16 items-center gap-2
+        {ENDPOINT_KIND === 'remote'
+        ? 'bg-background'
+        : 'app-drag bg-gradient-to-b from-background to-background/0'} {narrow
         ? 'wco-inset-end justify-start ' + (isMac ? 'pr-3 pl-20' : 'px-3')
         : 'justify-center'}"
     >

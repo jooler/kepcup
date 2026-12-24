@@ -32,3 +32,9 @@ body {
 #app {
   overscroll-behavior: none;
 }
+
+/* 原生壳键盘弹出：键盘自身覆盖 Home 指示条，去掉底部安全区让位，避免输入组件
+   与键盘之间多出 34px 空隙（SceneDelegate 在键盘显示时打类、收起时移除）。 */
+html.kepcup-keyboard-visible body {
+  padding-bottom: 0;
+}

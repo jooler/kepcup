@@ -350,6 +350,21 @@ button {
   -webkit-app-region: drag;
 }
 
+/* 移动 web 构建 / 原生壳（html.kepcup-web，含 ?shell=native 的 WebView）：没有桌面
+   窗口，拖拽区与全屏浮层拖拽带都无意义；统一降为 no-drag 并隐藏拖拽带，避免
+   触摸时把顶部区域当作窗口拖拽区吞掉点击。Electron 产出没有 kepcup-web 类，
+   桌面端规则保持原样。 */
+html.kepcup-web .app-drag {
+  -webkit-app-region: no-drag;
+}
+html.kepcup-web .window-drag-band {
+  display: none !important;
+}
+/* 表格全屏浮层原为桌面拖拽带让出的 40px 顶部空间，移动端没有拖拽带，不留空。 */
+html.kepcup-web [data-streamdown='table-fullscreen'] {
+  padding-top: 0;
+}
+
 /*
  * drag 区里的交互元素自动 no-drag：左栏整栏挂着 .app-drag（见 AppSidebar 的
  * Sidebar.Root），分组间隙 / 列表下方留白 / footer 背景都能拖窗口；栏内的
@@ -1118,6 +1133,11 @@ html.kepcup-native-shell body {
 html.kepcup-native-shell body {
   padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
     env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+/* 原生壳键盘弹出（SceneDelegate 打类）：键盘自身覆盖 Home 指示条，去掉底部
+   安全区让位，输入坞才能紧贴键盘上方（只留组件自带的 12px 内边距）。 */
+html.kepcup-native-shell.kepcup-keyboard-visible body {
+  padding-bottom: 0px;
 }
 html.kepcup-native-shell [data-testid='app-shell'],
 html.kepcup-native-shell [data-testid='web-gate'] {

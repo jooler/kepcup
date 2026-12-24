@@ -19,6 +19,13 @@ const config: CapacitorConfig = {
   server: {
     allowNavigation: ['*'],
   },
+  android: {
+    // Capacitor 8 的 Android WebView 以 https://localhost 为壳源；默认拦截混合内容，
+    // 会让首页对局域网 http://ip:port（headless / 配对模式）的连通性预检和 ws:// 都被
+    // 当成混合内容拦掉（探测永远「连不上」）。D122 §1.5 明确支持局域网明文直连，
+    // 因此在 Android WebView 放开混合内容；公网仍由服务端部署建议的 https/wss 承担。
+    allowMixedContent: true,
+  },
 };
 
 export default config;

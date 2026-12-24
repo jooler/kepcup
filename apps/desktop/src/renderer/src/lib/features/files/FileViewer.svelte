@@ -9,7 +9,7 @@
   } from '@kepcup/shared';
   import { t } from '$lib/i18n';
   import { core } from '$lib/rpc/client.svelte';
-  import { endpointSupports } from '$lib/features/web-shell/endpoint';
+  import { endpointSupports, IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import { sidebarLayout } from '$lib/features/sidebar/sidebar-layout.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
   import { ESCAPE_PRIORITY, registerEscapeLayer } from '$lib/features/shell/escape-layers';
@@ -90,7 +90,7 @@
 
   const left = $derived(narrowLayout.narrow ? '0px' : `${sidebarLayout.effectiveWidth}px`);
   // 窄屏时本浮层盖住整窗，mac 红绿灯叠在 header 左上角，关闭按钮要右移让位。
-  const isMac = /Mac/i.test(navigator.platform);
+  const isMac = IS_MAC_DESKTOP;
   /** HTML 入口 = 协议 URL 的路径段（所在目录在 core 侧已按 artifact 路径登记）。 */
   const htmlEntry = $derived(artifact === null ? '' : (artifact.path.split(/[\\/]/).pop() ?? ''));
 

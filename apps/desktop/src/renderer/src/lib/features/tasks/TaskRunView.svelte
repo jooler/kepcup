@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import { untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import type { RunStep, TaskRunUsage } from '@kepcup/shared';
@@ -265,7 +266,7 @@
   const ownerName = $derived(task?.botId != null ? chat.botName(task.botId) : '');
   const elapsed = $derived(task !== null ? formatElapsed(taskElapsedMs(task, now)) : '');
   const narrow = $derived(narrowLayout.narrow);
-  const isMac = /Mac/i.test(navigator.platform);
+  const isMac = IS_MAC_DESKTOP;
   // 审批条归属的会话（approvalConversationIdOf）：任务的卡片归属会话
   // （userConversationId——委派任务落发起方 A 的私聊，§3.7）；任务视图还没读
   // 到时回退当前会话——详情页只在本会话内打开，切会话即关闭。

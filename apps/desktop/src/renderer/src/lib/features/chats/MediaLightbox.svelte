@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import { Download, X, ZoomIn, ZoomOut, ChevronLeft, ChevronRight } from '@lucide/svelte';
   import { Portal } from 'bits-ui';
   import { fade } from 'svelte/transition';
@@ -26,7 +27,7 @@
    * 时窗口仍可从顶部拖。顶栏因此整体下移到带（40px）之下，mac 再让出红绿灯。
    */
 
-  const isMac = /Mac/i.test(navigator.platform);
+  const isMac = IS_MAC_DESKTOP;
 
   // 图片缩放/平移；scale=1 即适配窗口。{#key current?.id} 在切换附件时复位。
   let scale = $state(1);

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import { untrack } from 'svelte';
   import { ChevronLeft, Settings } from '@lucide/svelte';
   import { t } from '$lib/i18n';
@@ -23,7 +24,7 @@
    */
   const current = $derived(chat.current);
   const narrow = $derived(narrowLayout.narrow);
-  const isMac = /Mac/i.test(navigator.platform);
+  const isMac = IS_MAC_DESKTOP;
   const settingsActive = $derived(shell.projectView === 'settings');
 
   /**
