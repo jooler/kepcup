@@ -652,9 +652,9 @@ export const BROWSER_NO_PROGRESS_LIMIT = 3;
  */
 export const BROWSER_USER_CONTROL_IDLE_MS = 600_000;
 /**
- * 空闲页面自动释放：页面这么久没有任何工具活动、查看窗口没开、控制权在 Bot
- * 侧，宿主就自动关闭它（释放 WebContentsView 资源；磁盘分区与会话数据保留，
- * 下次 ensurePage 重开即恢复）。兜底「Bot 用完没调 browser_close 导致页面常驻」。
+ * @deprecated Bot 级页面跨任务继承需常驻（DOM / URL / SPA 状态不能因空闲丢失），
+ * 宿主不再按空闲时间自动关页；页面只由显式 browser_close、Bot 删除、资料切换
+ * 或应用退出释放。保留常量仅为兼容旧引用。
  */
 export const BROWSER_PAGE_IDLE_RELEASE_MS = 600_000;
 /** W8: a task gets at most one handback notice per this window (repeated takeovers). */

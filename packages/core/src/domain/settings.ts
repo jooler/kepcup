@@ -1,5 +1,7 @@
 import {
   AppError,
+  DEFAULT_RELAY_URL,
+  isLegacyDefaultRelayUrl,
   isVendorId,
   migrateLegacyModelProviders,
   mcpServerSchema,
@@ -156,10 +158,15 @@ export class SettingsService {
       parsed.data.agents = agents;
       if (parsed.data.defaultTaskAgentId === 'inkcop') parsed.data.defaultTaskAgentId = '';
     }
-    // 存量迁移（legacy 字段 → modelProviders / 已移除 Agent）产生变化时写回
-    // 一次，让存储尽快收敛到新形状；写回失败也只是下次再迁一遍（读路径不因
-    // 只读 / 满盘而启动失败）。
-    if (pre.changed || retiredInkcop) {
+    // 存量迁移：默认中转地址由 remote.kepcup.com 切到 remote.yihu.team。
+    // 存量里等于旧默认（含尾斜杠）视作未自定义，迁到新默认并写回；用户自填的
+    // 其它中转地址（自建中转）保留不动。
+    const legacyRelayUrl = isLegacyDefaultRelayUrl(parsed.data.remoteRelayUrl);
+    if (legacyRelayUrl) parsed.data.remoteRelayUrl = DEFAULT_RELAY_URL;
+    // 存量迁移（legacy 字段 → modelProviders / 已移除 Agent / 旧默认中转地址）
+    // 产生变化时写回一次，让存储尽快收敛到新形状；写回失败也只是下次再迁一遍
+    //（读路径不因只读 / 满盘而启动失败）。
+    if (pre.changed || retiredInkcop || legacyRelayUrl) {
       try {
         await this.#write(parsed.data, db);
       } catch (error) {

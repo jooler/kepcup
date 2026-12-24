@@ -12,6 +12,9 @@ import {
   browserProfilesRenameInputSchema,
   browserProfileIdInputSchema,
   browserProfilesMutateOutputSchema,
+  realBrowserRelayStatusOutputSchema,
+  realBrowserCreatePairingOutputSchema,
+  realBrowserResetPairingOutputSchema,
   settingsUpdateInputSchema,
   inkcopHealthOutputSchema,
   inkcopListAgentsOutputSchema,
@@ -414,6 +417,7 @@ import type { MemoService } from '../workbench/memo-service.js';
 import type { TodoService } from '../workbench/todo-service.js';
 import type { BoardService } from '../board/board-service.js';
 import { currentCaller } from './caller.js';
+import { currentRpcConnection } from './connection-scope.js';
 import { composeBotReply } from '../agent/compose-reply.js';
 import type { RpcMethodSpec } from './server.js';
 import type { WslStatusReport } from '../sandbox/wsl/setup.js';
@@ -1516,7 +1520,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         if (conversation.type === 'project' || conversation.type === 'dm') {
           throw new AppError('INVALID_INPUT', '语音对话模式仅用于私聊或卡片对话');
         }
-        orchestrator.setVoiceMode(input.conversationId, input.active);
+        orchestrator.setVoiceMode(input.conversationId, input.active, currentRpcConnection());
         return { ok: true as const };
       },
     ),
@@ -3141,6 +3145,16 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         await domain.browserProfiles.clear(input.id);
         return { profiles: await domain.browserProfiles.list() };
       },
+    ),
+    // 真实浏览器可选驱动控制面（设置卡）：转调端口 B 的 realBrowser.*（本地 relay）。
+    'browserReal.status': method(voidInput, realBrowserRelayStatusOutputSchema, async () =>
+      services.browserRpc.browserRealRelayStatus(),
+    ),
+    'browserReal.createPairing': method(voidInput, realBrowserCreatePairingOutputSchema, async () =>
+      services.browserRpc.browserRealCreatePairing(),
+    ),
+    'browserReal.resetPairing': method(voidInput, realBrowserResetPairingOutputSchema, async () =>
+      services.browserRpc.browserRealResetPairing(),
     ),
     // D80 offer cards: deterministic creation / decline, no bot wake-up.
     'schedules.acceptOffer': method(

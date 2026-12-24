@@ -279,31 +279,40 @@ class WebGateState {
   }
 
   #sync(link: WebLinkState, pairing: PairingPhase): void {
-    if (pairing.kind === 'rejected') this.rejectReason = pairing.reason;
-    if (pairing.kind === 'kicked') this.kickReason = pairing.reason;
-    if (pairing.kind === 'connected' || link === 'connected') {
-      this.view = 'connected';
-      this.pendingLink = null;
-      this.keyFingerprint = this.#transport?.keyFingerprint ?? '';
-      return;
-    }
-    if (pairing.kind === 'joining' || pairing.kind === 'awaiting-confirm') {
-      this.view = pairing.kind;
-      return;
-    }
     if (pairing.kind === 'rejected') {
+      this.rejectReason = pairing.reason;
       this.view = 'rejected';
+      return;
+    }
+    if (pairing.kind === 'kicked') {
+      this.kickReason = pairing.reason;
+      this.view = 'kicked';
       return;
     }
     if (pairing.kind === 'failed') {
       this.view = 'failed';
       return;
     }
-    if (pairing.kind === 'kicked') {
-      this.view = 'kicked';
+    if (pairing.kind === 'joining' || pairing.kind === 'awaiting-confirm') {
+      this.view = pairing.kind;
       return;
     }
-    // pairing === 'idle'：没有进行中的配对流程，看连接状态（可能带着凭证）。
+    if (pairing.kind === 'connecting') {
+      // 已发 hello、等桌面 ack：离线信号（中转无 anchor）直接展示离线页，其余停在
+      // 「正在连接桌面…」；收到 ack 后转 connected。
+      this.view = link === 'offline' ? 'offline' : 'booting';
+      return;
+    }
+    // 连接状态是唯一判据：pairing.kind === 'connected' 在首次配对成功后永久
+    // 保持，不能拿它直接判 connected（否则 anchor_offline / reconnecting 时仍
+    // 残留主界面，用户只看到功能失灵，离线/断线页永远不可达）。
+    if (link === 'connected') {
+      this.view = 'connected';
+      this.pendingLink = null;
+      this.keyFingerprint = this.#transport?.keyFingerprint ?? '';
+      return;
+    }
+    // pairing === 'idle'（或已配对的 connected）：没有进行中的配对流程，看连接状态。
     if (this.pendingLink !== null) {
       this.view = 'enter-name';
       return;

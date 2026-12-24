@@ -208,7 +208,23 @@ docker run --rm -v "$WT:$WT" -v "$NODE_DIR:$NODE_DIR:ro" -w "$WT" --user "$(id -
 | 打包冒烟 | P13 | P13 | P13 |
 
 - CI 配置写在 `.github/workflows/`；仓库托管在其他平台时按同等内容改写。
-- 端到端测试从 P01 开始加入 CI。
+- **PR 阶段矩阵缩减**：`pull_request` 事件下 `test` / `e2e` 只跑 Ubuntu 与 Windows；macOS 列（托管 runner 容量不足时容易被取消）只在 `push` 到 main 时跑，作为合并前的全矩阵兜底。`quality` 不变。
+- **端到端测试从 P01 开始加入 CI。**
+
+### 本地预跑：`pnpm ci:local`
+
+发版或提 PR 前可以在本机原生跑一遍与 CI `quality` job + 全量单测等价的自检（不依赖 Docker）：
+
+```bash
+pnpm ci:local
+node scripts/ci-local.mjs --only lint,typecheck   # 只跑指定步骤
+node scripts/ci-local.mjs --skip test             # 跳过耗时步骤
+```
+
+步骤顺序：`typecheck` → `lint` → `schema-typecheck` → `schema-generate` → `schema-parity` → `test` → `plugins`；任一步失败立即停止。
+
+- `lint` 只对 `git ls-files --cached --others --exclude-standard` 列出的源码文件（`*.ts` / `*.tsx` / `*.js` / `*.mjs` / `*.cjs` / `*.svelte`）分批跑本地 eslint，避免直接 `pnpm lint` 被本机 gitignored 产物（`apps/desktop/release`、`apps/team-server/deploy-out` 等）污染；CI 干净 checkout 直接 `pnpm lint`。
+- `test` 是全量单测，本机约十几分钟；本机环境差异导致的已知基线失败（如 `sandbox-isolation` 的 package-manager caches）按实际输出如实报告。
 
 ## 端到端测试约定
 

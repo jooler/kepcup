@@ -9,6 +9,9 @@
   import ChatBanners from '$lib/features/chats/ChatBanners.svelte';
   import Composer from '$lib/features/chats/Composer.svelte';
   import MessageList from '$lib/features/chats/MessageList.svelte';
+  import MessageViewer from '$lib/features/chats/MessageViewer.svelte';
+  import { messageViewer } from '$lib/features/chats/message-viewer.svelte';
+  import { setMessageViewerHost } from '$lib/features/chats/message-viewer-scope';
   import ApprovalDock from '$lib/features/approvals/ApprovalDock.svelte';
   import TaskRunView from '$lib/features/tasks/TaskRunView.svelte';
   import { board, type BoardCardView } from './board.svelte';
@@ -30,6 +33,9 @@
 
   const session = new ChatSession(undefined, { foreground: false });
   setChatSession(session);
+  // 看板卡片对话的全屏消息浮层只覆盖本对话列（不跑到主会话 pane 或弹框背后）。
+  setMessageViewerHost('card');
+  const messageViewerOpen = $derived(messageViewer.open && messageViewer.current?.host === 'card');
   session.openTask = (id: string) => {
     taskId = id;
   };
@@ -39,7 +45,10 @@
   const hasMessages = $derived((view?.messages.length ?? 0) > 0);
   const name = $derived(card.todo.assignee?.name ?? '');
 
-  onDestroy(() => session.dispose());
+  onDestroy(() => {
+    if (messageViewer.current?.host === 'card') messageViewer.close();
+    session.dispose();
+  });
 
   $effect(() => {
     const id = card.conversationId;
@@ -128,7 +137,12 @@
       </p>
     </div>
   {:else}
-    <div class="relative h-full min-h-0" class:hidden={taskId !== null}>
+    <div
+      class="relative h-full min-h-0 {messageViewerOpen ? 'isolate' : ''}"
+      class:hidden={taskId !== null}
+      inert={messageViewerOpen}
+      aria-hidden={messageViewerOpen ? 'true' : undefined}
+    >
       {#if view}
         <ChatBanners topClass="top-2" />
         {#if hasMessages}
@@ -154,6 +168,11 @@
           onBack={() => (taskId = null)}
           approvalConversationId={card.conversationId}
         />
+      </div>
+    {/if}
+    {#if messageViewerOpen}
+      <div class="absolute inset-0 z-30 flex min-h-0 min-w-0">
+        <MessageViewer />
       </div>
     {/if}
   {/if}

@@ -822,6 +822,10 @@ export const settingsUpdateInputSchema = z.object({
   computerUseEnabled: z.boolean().optional(),
   /** D154 补充 2：Bot 文件夹信任模式（平铺布尔，全局 user-only 安全开关）。 */
   botHomeTrusted: z.boolean().optional(),
+  /** 真实浏览器可选驱动（平铺布尔，全局 user-only 安全开关，默认关闭）。 */
+  browserRealEnabled: z.boolean().optional(),
+  /** 真实浏览器允许域名白名单（换行 / 逗号分隔的域名后缀，空 = 仅网络规则）。 */
+  browserRealAllowedOrigins: z.string().max(20_000).optional(),
   /** 连接应用设置（D73 P2）：部分 patch；只开放 `developerMode`（其余字段 core 自有）。 */
   apps: z
     .object({
@@ -3083,6 +3087,60 @@ export const browserFetchTextOutputSchema = z.object({
 });
 export type BrowserFetchTextOutput = z.infer<typeof browserFetchTextOutputSchema>;
 
+// --- real browser（可选驱动：Chrome MV3 扩展 + 本地 loopback relay）----------------
+// Served by the MAIN process on port B：同一组 browser.* 形态（独立 realBrowser.*
+// 方法名，由 core 按设置路由）。扩展连接本地 relay 后用 chrome.debugger 执行 CDP。
+
+/** 真实浏览器允许域名后缀上限（防止把整个设置塞成巨长列表）。 */
+export const BROWSER_REAL_ALLOWED_ORIGINS_MAX = 50;
+
+/** 真实浏览器 ensurePage：在内置输入上多带解析后的允许域名后缀列表。 */
+export const realBrowserEnsurePageInputSchema = browserEnsurePageInputSchema.extend({
+  allowedOrigins: z
+    .array(z.string().min(1).max(253))
+    .max(BROWSER_REAL_ALLOWED_ORIGINS_MAX)
+    .optional(),
+});
+
+export const realBrowserRelayExtensionSchema = z.object({
+  name: z.string().max(120),
+  version: z.string().max(40),
+  connectedAt: z.number().int().nonnegative(),
+});
+export type RealBrowserRelayExtension = z.infer<typeof realBrowserRelayExtensionSchema>;
+
+/** 本地 relay 状态（不含 token；配对码只由 createPairing 返回一次）。 */
+export const realBrowserRelayStatusOutputSchema = z.object({
+  listening: z.boolean(),
+  /** 监听端口（仅 127.0.0.1；未启动时为 0）。 */
+  port: z.number().int().nonnegative(),
+  /** 是否已存在已配对的扩展令牌（只报布尔）。 */
+  paired: z.boolean(),
+  /** 已配对扩展当前是否在线。 */
+  connected: z.boolean(),
+  extension: realBrowserRelayExtensionSchema.nullable(),
+  pairing: z
+    .object({
+      expiresAt: z.number().int().nonnegative(),
+    })
+    .nullable(),
+});
+export type RealBrowserRelayStatus = z.infer<typeof realBrowserRelayStatusOutputSchema>;
+
+/** 生成一次性配对码（短 TTL，一次性使用；`code` 含端口，复制给扩展弹窗）。 */
+export const realBrowserCreatePairingOutputSchema = z.object({
+  code: z.string().min(1).max(200),
+  port: z.number().int().positive(),
+  expiresAt: z.number().int().nonnegative(),
+});
+export type RealBrowserCreatePairingOutput = z.infer<typeof realBrowserCreatePairingOutputSchema>;
+
+export const realBrowserResetPairingOutputSchema = okOutputSchema;
+
+export const realBrowserRelayStatusInputSchema = z.void();
+export const realBrowserCreatePairingInputSchema = z.void();
+export const realBrowserResetPairingInputSchema = z.void();
+
 // --- computer (D105, docs/design/52-computer-use.md §3) ------------------------------
 // Served by the MAIN process on port B (mirrors browser.*): core's computer_*
 // tools are the client. 控制面（capabilities / permissions / stop）与数据面
@@ -3167,6 +3225,8 @@ export const remoteStatusOutputSchema = z.object({
   /** 开关开启时 core 生成的会话 id（配对二维码的一部分）。 */
   sessionId: z.string().nullable(),
   onlineDeviceIds: z.array(remoteDeviceIdSchema),
+  /** 是否存在未消费的配对码（配对码窗口仍有效）。 */
+  hasActiveOffer: z.boolean(),
   /** 等桌面确认的配对请求（确认卡轮询 / `remote.pairingRequested` 事件后拉取）。 */
   pendingPairing: z.array(pendingPairingRequestSchema),
 });
@@ -4131,6 +4191,73 @@ export const rpcMethodSchemas = {
   'browser.clearProfileData': { input: browserClearProfileDataInputSchema, output: okOutput },
   // W7: the watch checker's background page (fetch the text, close the page).
   'browser.fetchText': { input: browserFetchTextInputSchema, output: browserFetchTextOutputSchema },
+  // 真实浏览器可选驱动（main 进程在端口 B 实现；core 按设置路由到 realBrowser.*）。
+  'realBrowser.ensurePage': {
+    input: realBrowserEnsurePageInputSchema,
+    output: browserEnsurePageOutputSchema,
+  },
+  'realBrowser.navigate': {
+    input: browserNavigateInputSchema,
+    output: browserNavigateOutputSchema,
+  },
+  'realBrowser.snapshot': {
+    input: browserPairInputSchema,
+    output: browserSnapshotOutputSchema,
+  },
+  'realBrowser.click': {
+    input: browserClickInputSchema,
+    output: browserActionOutputSchema,
+  },
+  'realBrowser.type': {
+    input: browserTypeInputSchema,
+    output: browserActionOutputSchema,
+  },
+  'realBrowser.press': {
+    input: browserPressInputSchema,
+    output: browserActionOutputSchema,
+  },
+  'realBrowser.scroll': {
+    input: browserScrollInputSchema,
+    output: browserActionOutputSchema,
+  },
+  'realBrowser.screenshot': {
+    input: browserPairInputSchema,
+    output: browserScreenshotOutputSchema,
+  },
+  'realBrowser.back': {
+    input: browserPairInputSchema,
+    output: browserActionOutputSchema,
+  },
+  'realBrowser.close': { input: browserCloseInputSchema, output: okOutput },
+  'realBrowser.setNetworkContext': {
+    input: browserSetNetworkContextInputSchema,
+    output: okOutput,
+  },
+  'realBrowser.clearBotData': { input: browserClearBotDataInputSchema, output: okOutput },
+  'realBrowser.closeBotPages': { input: browserCloseBotPagesInputSchema, output: okOutput },
+  'realBrowser.clearProfileData': {
+    input: browserClearProfileDataInputSchema,
+    output: okOutput,
+  },
+  'realBrowser.relayStatus': {
+    input: realBrowserRelayStatusInputSchema,
+    output: realBrowserRelayStatusOutputSchema,
+  },
+  'realBrowser.createPairing': {
+    input: realBrowserCreatePairingInputSchema,
+    output: realBrowserCreatePairingOutputSchema,
+  },
+  'realBrowser.resetPairing': {
+    input: realBrowserResetPairingInputSchema,
+    output: realBrowserResetPairingOutputSchema,
+  },
+  // 真实浏览器设置卡（renderer → core）：转调端口 B 的 realBrowser.* 控制面。
+  'browserReal.status': { input: voidInput, output: realBrowserRelayStatusOutputSchema },
+  'browserReal.createPairing': {
+    input: voidInput,
+    output: realBrowserCreatePairingOutputSchema,
+  },
+  'browserReal.resetPairing': { input: voidInput, output: realBrowserResetPairingOutputSchema },
   // W8: served by the core on port B (the main process reports a handback).
   'browser.controlReturned': {
     input: browserControlReturnedInputSchema,
@@ -4339,6 +4466,27 @@ export const BROWSER_RPC_METHODS = [
   'browser.closeBotPages',
   'browser.clearProfileData',
   'browser.fetchText',
+] as const satisfies readonly RpcMethodName[];
+
+/** 真实浏览器驱动端口 B 方法（main 进程实现；core 按设置路由到 realBrowser.*）。 */
+export const REAL_BROWSER_RPC_METHODS = [
+  'realBrowser.ensurePage',
+  'realBrowser.navigate',
+  'realBrowser.snapshot',
+  'realBrowser.click',
+  'realBrowser.type',
+  'realBrowser.press',
+  'realBrowser.scroll',
+  'realBrowser.screenshot',
+  'realBrowser.back',
+  'realBrowser.close',
+  'realBrowser.setNetworkContext',
+  'realBrowser.clearBotData',
+  'realBrowser.closeBotPages',
+  'realBrowser.clearProfileData',
+  'realBrowser.relayStatus',
+  'realBrowser.createPairing',
+  'realBrowser.resetPairing',
 ] as const satisfies readonly RpcMethodName[];
 
 /** Methods the MAIN process serves on port B for core's use (D73): system-shell integration. */
@@ -4704,6 +4852,9 @@ export const APP_METHODS = [
   'browserProfiles.rename',
   'browserProfiles.delete',
   'browserProfiles.clear',
+  'browserReal.status',
+  'browserReal.createPairing',
+  'browserReal.resetPairing',
   'schedules.acceptOffer',
   'schedules.declineOffer',
   'share.failed.list',

@@ -1,8 +1,9 @@
 /**
  * Worker 入口(设计 46 §4.3):`/ws/{sid}` 按 query `role=anchor|viewer` 路由到
- * RelaySession DO(idFromName = sid);`/healthz` 存活检查;其余路径交给静态资产
- * (PWA,SPA 回退)。wrangler.jsonc 的 `run_worker_first` 只把 `/ws/*` 与
- * `/healthz` 先交给脚本,资产请求不耗 Worker 调用。
+ * RelaySession DO(idFromName = sid);`/healthz` 存活检查;`/api`、`/admin` 恒回
+ * JSON 404,`/rpc` 回 404(配对模式语义,不落资产层的 SPA 回退);其余路径交给静态
+ * 资产(PWA,SPA 回退)。wrangler.jsonc 的 `run_worker_first` 把 `/ws/*`、`/healthz`
+ * 与上述 API 命名空间先交给脚本,其余资产请求不耗 Worker 调用。
  *
  * 滥用防护的 Worker 侧部分:每 isolate 的 per-IP 并发会话上限(内存 Map,
  * 不落盘、不记录 IP 本身——IP 只作为计数键存活于内存,见设计 §7)。
@@ -28,6 +29,32 @@ function textResponse(status: number, body: string): Response {
   return new Response(body, {
     status,
     headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+/**
+ * 认证 / 管理 API 命名空间:中转本体不提供这些路由(配对模式语义),必须回 404,
+ * 不能落进资产层的 SPA 回退。否则 PWA 启动探测 `GET /api/auth/whoami` 会拿到
+ * `200 index.html`,被误判成「账号密码服务器」而忽略 `#pair=`,界面停在「连接中」。
+ * 与 infra/relay-node/src/server.ts 的 isApiNamespace 保持同一份路径集合与响应体。
+ */
+function isApiNamespace(pathname: string): boolean {
+  return (
+    pathname === '/api' ||
+    pathname.startsWith('/api/') ||
+    pathname === '/admin' ||
+    pathname.startsWith('/admin/')
+  );
+}
+
+function jsonNotFound(): Response {
+  return new Response('{"error":"not_found"}', {
+    status: 404,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'no-store',
+    },
   });
 }
 
@@ -74,7 +101,10 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
     const id = env.RELAY_SESSION.idFromName(sid);
     return env.RELAY_SESSION.get(id).fetch(request);
   }
-  // 兜底:正常配置下非 /ws、/healthz 的请求由资产层直接服务,不会进脚本
+  // 配对模式宿主没有 /api、/admin、/rpc:显式 404,不落 ASSETS 的 SPA 回退。
+  if (isApiNamespace(url.pathname)) return jsonNotFound();
+  if (url.pathname === '/rpc') return textResponse(404, 'not found');
+  // 兜底:正常配置下其他路径由资产层直接服务,不进脚本;进到这里也原样交给 ASSETS
   return env.ASSETS.fetch(request);
 }
 

@@ -4,6 +4,8 @@
   import NoModelBanner from '$lib/features/onboarding/NoModelBanner.svelte';
   import UnattendedBanner from '$lib/features/approvals/UnattendedBanner.svelte';
   import { narrowLayout } from './narrow-layout.svelte';
+  import { permissions } from '$lib/stores/permissions.svelte';
+  import { ENDPOINT_KIND } from '$lib/features/web-shell/endpoint';
 
   /**
    * 全局顶部浮层通知（重连 / 无模型 / 无人值守）：固定定位、不参与主布局高度，
@@ -20,10 +22,18 @@
   const showNoModel = $derived(
     coreUsable && (!narrowLayout.narrow || narrowLayout.tab === 'chats'),
   );
+  const hasBanner = $derived(
+    core.connection === 'reconnecting' || showNoModel || permissions.unattended.enabled,
+  );
 </script>
 
+<!-- web / 原生壳（移动端）：通知条按普通流排在应用顶部（order-first），不悬浮在
+     状态栏 / 顶栏上方遮挡搜索、新增与返回按钮；桌面 Electron 保持原固定浮层。 -->
 <div
-  class="pointer-events-none fixed inset-x-0 top-3 z-40 flex flex-col items-center gap-2 px-4"
+  class="pointer-events-none z-40 flex flex-col items-center gap-2 px-4 {ENDPOINT_KIND ===
+    'remote' && narrowLayout.narrow
+    ? `relative order-first w-full shrink-0 py-1 ${hasBanner ? '' : 'hidden'}`
+    : 'fixed inset-x-0 top-3'}"
   data-testid="top-banners"
 >
   {#if core.connection === 'reconnecting'}

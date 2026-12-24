@@ -35,7 +35,14 @@ export interface BrowserNetworkContext {
 export interface RequestDecision {
   action: 'allow' | 'cancel';
   /** Machine-readable reason when cancelled (also used in tool messages). */
-  reason?: 'private-address' | 'metadata-address' | 'link-local-address' | 'loopback-not-allowed' | 'unresolvable-host' | 'unsupported-scheme';
+  reason?:
+    | 'private-address'
+    | 'metadata-address'
+    | 'link-local-address'
+    | 'loopback-not-allowed'
+    | 'unresolvable-host'
+    | 'unsupported-scheme'
+    | 'origin-not-allowed';
 }
 
 const V4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
@@ -219,9 +226,61 @@ const REASON_TEXT: Record<NonNullable<RequestDecision['reason']>, string> = {
   'loopback-not-allowed': '本机地址（当前对话未绑定 workdir）',
   'unresolvable-host': '无法解析的主机',
   'unsupported-scheme': '不支持的协议',
+  'origin-not-allowed': '不在真实浏览器的允许域名列表中',
 };
 
 /** Human-readable block reason for tool results (already untrusted-safe text). */
 export function blockReasonText(reason: NonNullable<RequestDecision['reason']>): string {
   return REASON_TEXT[reason];
+}
+
+/** 真实浏览器允许域名后缀上限（与 RPC schema 同值：50）。 */
+export const BROWSER_REAL_ALLOWED_ORIGINS_LIMIT = 50;
+
+/**
+ * 解析真实浏览器允许域名设置：逗号 / 换行分隔，去空白、小写、去协议与路径；
+ * 只能写主机名或后缀（`example.com`），不允许 `*` / 端口 / 空串；去重后最多 50 条。
+ */
+export function parseAllowedOrigins(raw: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const piece of raw.split(/[\n,\r，]+/u)) {
+    let entry = piece.trim().toLowerCase();
+    if (entry.length === 0) continue;
+    entry = entry.replace(/^[a-z][a-z0-9+.-]*:\/\//u, '');
+    entry = entry.replace(/\/.*$/u, '');
+    entry = entry.replace(/:\d+$/u, '');
+    entry = entry.replace(/^\*?\./u, '');
+    if (entry.length === 0 || entry.length > 253) continue;
+    if (!/^[a-z0-9.-]+$/u.test(entry)) continue;
+    if (entry.startsWith('.') || entry.endsWith('.') || entry.includes('..')) continue;
+    if (seen.has(entry)) continue;
+    seen.add(entry);
+    out.push(entry);
+    if (out.length >= BROWSER_REAL_ALLOWED_ORIGINS_LIMIT) break;
+  }
+  return out;
+}
+
+/** 主机名是否命中允许域名后缀（空列表 = 未设白名单，不限制）。 */
+export function matchesAllowedOrigins(host: string, allowedOrigins: readonly string[]): boolean {
+  if (allowedOrigins.length === 0) return true;
+  const normalized = host
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/gu, '');
+  if (normalized.length === 0) return false;
+  return allowedOrigins.some(
+    (suffix) => normalized === suffix || normalized.endsWith(`.${suffix}`),
+  );
+}
+
+/** 从 URL 取主机名（小写）；无效 URL 返回 null。 */
+export function requestHostOf(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.hostname.toLowerCase();
+  } catch {
+    return null;
+  }
 }

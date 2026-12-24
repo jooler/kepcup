@@ -72,7 +72,7 @@ interface ComposerRuntimeDraft {
 }
 
 const PERSIST_DEBOUNCE_MS = 300;
-const MAX_UPLOAD_BYTES = 30_000_000;
+export const MAX_UPLOAD_BYTES = 30_000_000;
 
 const DRAFTS_DB_NAME = 'kepcup.composer-drafts';
 const DRAFTS_DB_VERSION = 1;

@@ -8,7 +8,9 @@
     />
     <!-- viewport-fit=cover：内容延伸进刘海 / 手势条，安全区让位见 app.css 的 web 块。 -->
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#000000" />
+    <!-- 初始主题色与亮色 --background 一致；运行时由 theme-color.ts 跟随明暗主题更新。
+         固定 #000000 会让 iOS 状态栏 / 滚动边缘在亮色模式下渲染出暗色渐变。 -->
+    <meta name="theme-color" content="#f7f7f7" />
     <meta name="robots" content="noindex" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />

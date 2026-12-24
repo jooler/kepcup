@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import { tick } from 'svelte';
   import { fade, fly } from 'svelte/transition';
   import { ChevronLeft, ChevronRight, Info } from '@lucide/svelte';
@@ -14,6 +15,7 @@
   } from './settings-sections-list';
   import SettingsSectionView from './SettingsSectionView.svelte';
   import { revealSettingsAnchor } from './anchor-scroll';
+  import { swipeAwareFlyOut } from '$lib/features/web-shell/layer-transition';
   import {
     blurEditableTarget,
     ESCAPE_PRIORITY,
@@ -29,7 +31,7 @@
    * 顶部拖拽带让出 macOS 红绿灯；Esc 在列表点进的详情页回列表、其余关页面
    * （嵌套弹层先归弹层，统一经 escape-layers 仲裁）。
    */
-  const isMac = /Mac/i.test(navigator.platform);
+  const isMac = IS_MAC_DESKTOP;
 
   const open = $derived(shell.narrowSettingsOpen);
   const sections = $derived(visibleSettingsSections(true));
@@ -75,63 +77,69 @@
     class="app-no-drag native-safe-area fixed inset-0 z-50 flex flex-col bg-background"
     data-testid="narrow-settings-page"
     in:fly={{ x: 48, duration: motionMs(MOTION.enter) }}
-    out:fly={{ x: 48, duration: motionMs(MOTION.exit) }}
+    out:swipeAwareFlyOut={{ x: 48, duration: motionMs(MOTION.exit) }}
   >
-    <div
-      class="app-drag flex h-14 shrink-0 items-center gap-1 border-b {isMac
-        ? 'pr-3 pl-20'
-        : 'px-3'}"
-    >
-      <Button
-        variant="ghost"
-        size="icon"
-        class="app-no-drag size-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
-        onclick={back}
-        aria-label={t('narrow.back')}
-        title={t('narrow.back')}
-        data-testid="narrow-settings-back"
+    <div class="shrink-0 border-b">
+      <div
+        class="app-drag mx-auto flex h-14 w-full max-w-3xl items-center gap-1 {isMac
+          ? 'pr-3 pl-20'
+          : 'px-3'}"
       >
-        <ChevronLeft class="size-5" aria-hidden="true" />
-      </Button>
-      <h1 class="flex min-w-0 items-center gap-1.5 text-base font-semibold">
-        {#if section === 'about'}<Info class="size-4 shrink-0" aria-hidden="true" />{/if}
-        <span class="truncate">{label}</span>
-      </h1>
+        <Button
+          variant="ghost"
+          size="icon"
+          class="app-no-drag size-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+          onclick={back}
+          aria-label={t('narrow.back')}
+          title={t('narrow.back')}
+          data-testid="narrow-settings-back"
+        >
+          <ChevronLeft class="size-5" aria-hidden="true" />
+        </Button>
+        <h1 class="flex min-w-0 items-center gap-1.5 text-base font-semibold">
+          {#if section === 'about'}<Info class="size-4 shrink-0" aria-hidden="true" />{/if}
+          <span class="truncate">{label}</span>
+        </h1>
+      </div>
     </div>
 
     {#if section === null}
       <div
-        class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain p-3"
+        class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain"
         data-testid="narrow-settings-list"
         in:fade={{ duration: motionMs(MOTION.content) }}
       >
-        {#each sections as item (item.id)}
-          {@const Icon = asIconComponent(item.icon)}
-          <button
-            type="button"
-            class="flex w-full cursor-pointer items-center gap-3 rounded-xl p-3 text-left
+        <div class="mx-auto w-full max-w-3xl p-3">
+          {#each sections as item (item.id)}
+            {@const Icon = asIconComponent(item.icon)}
+            <button
+              type="button"
+              class="flex w-full cursor-pointer items-center gap-3 rounded-xl p-3 text-left
               text-sm transition-colors hover:bg-accent/40"
-            onclick={() => shell.selectNarrowSettingsSection(item.id)}
-            data-testid={`narrow-settings-item-${item.id}`}
-          >
-            <span
-              class="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-muted/40 text-foreground/80"
+              onclick={() => shell.selectNarrowSettingsSection(item.id)}
+              data-testid={`narrow-settings-item-${item.id}`}
             >
-              <Icon class="size-4.5" />
-            </span>
-            <span class="min-w-0 flex-1 truncate">{item.label}</span>
-            <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          </button>
-        {/each}
+              <span
+                class="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-muted/40 text-foreground/80"
+              >
+                <Icon class="size-4.5" />
+              </span>
+              <span class="min-w-0 flex-1 truncate">{item.label}</span>
+              <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            </button>
+          {/each}
+        </div>
       </div>
     {:else}
       <div
-        class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain p-4"
+        class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain"
         bind:this={contentEl}
         data-testid="narrow-settings-content"
         in:fade={{ duration: motionMs(MOTION.content) }}
       >
-        <SettingsSectionView {section} />
+        <div class="mx-auto w-full max-w-3xl p-4">
+          <SettingsSectionView {section} />
+        </div>
       </div>
     {/if}
   </div>

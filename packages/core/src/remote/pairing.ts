@@ -475,6 +475,17 @@ export class PairingService {
     return device;
   }
 
+  /**
+   * 是否存在至少一台未撤销的已配对设备（常驻中继连接判定用）：配对码 consumed
+   * 后仍成立，撤销最后一台后回落 false。
+   */
+  async hasPairedDevices(): Promise<boolean> {
+    const row = await this.#db
+      .prepare('select 1 as present from remote_devices where revoked_at is null limit 1')
+      .get();
+    return row !== undefined;
+  }
+
   async listDevices(online: (deviceId: string) => boolean): Promise<PairedDevice[]> {
     const rows = (await this.#db
       .prepare(

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { ENDPOINT_KIND } from '$lib/features/web-shell/endpoint';
 
   /**
    * 窄屏 tab 页骨架（33-narrow-layout）：顶部是一条与 macOS 红绿灯等高的空白
@@ -21,12 +22,17 @@
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col bg-background" data-testid={testid}>
-  <div class="app-drag h-14 shrink-0"></div>
+  <!-- 顶部留白只为桌面 Electron 窄窗让出 macOS 红绿灯；移动 web / 原生壳没有
+       原生标题栏，去掉这条 56px 空白带。 -->
+  {#if ENDPOINT_KIND === 'desktop'}
+    <div class="app-drag h-14 shrink-0"></div>
+  {/if}
   <div
     class={scroll
       ? 'min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain'
       : 'flex min-h-0 flex-1 flex-col overflow-x-hidden'}
   >
-    {@render children()}
+    <!-- iPad 宽屏：单栏内容限制在舒适阅读宽度内居中，不把设置/画像条目拉满全宽。 -->
+    <div class="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col">{@render children()}</div>
   </div>
 </div>

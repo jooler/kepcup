@@ -830,8 +830,18 @@ describe('tools that write behind the gateway refuse for read-only runs (D75 rev
       return (ensure?.input as { downloadsDir: string }).downloadsDir;
     };
     // (A turn has no browser tools at all, D75 W2.)
-    expect(await downloadsDirOf(ids.readTask)).toBe(gateway.readOnlyDownloadsDir(ids.readTask));
-    expect(await downloadsDirOf(ids.writeTask)).toBe(path.join(workspace(), 'downloads'));
+    // 任务级子目录：基础目录不变，每个 run 再分一层；只读执行仍在 workspace 外。
+    expect(await downloadsDirOf(ids.readTask)).toBe(
+      path.join(gateway.readOnlyDownloadsDir(ids.readTask), ids.readTask.runId),
+    );
+    expect(
+      (await downloadsDirOf(ids.readTask)).startsWith(
+        gateway.readOnlyDownloadsDir(ids.readTask) + path.sep,
+      ),
+    ).toBe(true);
+    expect(await downloadsDirOf(ids.writeTask)).toBe(
+      path.join(workspace(), 'downloads', ids.writeTask.runId),
+    );
   });
 });
 

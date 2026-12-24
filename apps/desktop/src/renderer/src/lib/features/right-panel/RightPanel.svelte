@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import { onMount, tick, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import {
@@ -104,7 +105,7 @@
   // 窄屏（33-narrow-layout），或宽屏但放不下并排右栏：本组件渲染为全屏 Bot 详情覆盖层
   // （BotDetailOverlay），无左边框、✕ 关闭的是覆盖层，头部让出 macOS 红绿灯占位。
   const narrow = $derived(sidebarLayout.panelAsOverlay);
-  const isMac = /Mac/i.test(navigator.platform);
+  const isMac = IS_MAC_DESKTOP;
 
   // D116：任务 tab 的列表与「任务」tab 触发器的进行中徽标共用 botTasks；按
   // Bot **id** 变化重载（不在 bot 对象被资料更新替换时重载，否则会无谓重置

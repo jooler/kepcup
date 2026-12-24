@@ -855,6 +855,32 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     deepLink: { surface: 'settings', section: 'browser', anchor: 'browser-profiles' },
     store: { kind: 'service', methods: ['browserProfiles.create', 'browserProfiles.rename'] },
   }),
+  // 真实浏览器可选驱动（docs/design/69-real-browser-driver.md）：安全开关（user-only）。
+  // 开启后 Bot 浏览器工具改走 Chrome 扩展 + 本地 relay 驱动；默认关闭走内置 BrowserHost。
+  item({
+    id: 'browser.real-driver',
+    group: 'browser',
+    title: '真实浏览器（可选）',
+    summary: '通过 Chrome 扩展驱动本机真实浏览器（复用登录态）；默认关闭，开启后替换内置浏览器',
+    enables: ['复用真实浏览器的登录态', '在真实 Chromium 浏览器中执行 browser_* 工具'],
+    keywords: ['真实浏览器', 'Chrome', 'Edge', '扩展', 'relay', 'CDP'],
+    scope: 'global',
+    fields: [
+      field('enabled', '启用真实浏览器', 'toggle', { path: 'browserRealEnabled' }),
+      field('allowedOrigins', '允许的域名', 'text', {
+        path: 'browserRealAllowedOrigins',
+        hint: '逗号或换行分隔的域名后缀（如 example.com）；留空 = 按内置网络规则放行公网',
+      }),
+    ],
+    write: write('user-only'),
+    card: 'browser-real',
+    deepLink: { surface: 'settings', section: 'browser', anchor: 'browser-real' },
+    store: {
+      kind: 'settings',
+      paths: ['browserRealEnabled', 'browserRealAllowedOrigins'],
+      generic: true,
+    },
+  }),
 
   // --- 计算机操控 -------------------------------------------------------------
   item({

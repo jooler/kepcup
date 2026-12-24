@@ -384,6 +384,33 @@ describe('dialogEscapeAction', () => {
       dialogEscapeAction({ defaultPrevented: false, composerFocused: false, taskOpen: false }),
     ).toBe('close');
   });
+
+  it('leaves the full-screen message viewer first, and still yields to consumed Esc', () => {
+    expect(
+      dialogEscapeAction({
+        defaultPrevented: false,
+        composerFocused: true,
+        taskOpen: false,
+        messageViewerOpen: true,
+      }),
+    ).toBe('leave-message-viewer');
+    expect(
+      dialogEscapeAction({
+        defaultPrevented: true,
+        composerFocused: false,
+        taskOpen: false,
+        messageViewerOpen: true,
+      }),
+    ).toBe('stay');
+    expect(
+      dialogEscapeAction({
+        defaultPrevented: false,
+        composerFocused: false,
+        taskOpen: false,
+        messageViewerOpen: false,
+      }),
+    ).toBe('close');
+  });
 });
 
 describe('needsDeleteConfirm', () => {

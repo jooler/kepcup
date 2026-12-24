@@ -43,39 +43,42 @@
   aria-label={t('narrow.tabBarLabel')}
   data-testid="narrow-tab-bar"
 >
-  {#each NARROW_TABS as tab (tab)}
-    {@const meta = TAB_META[tab]}
-    {@const Icon = meta.icon as unknown as Component<{ class?: string }>}
-    <button
-      type="button"
-      class="relative flex flex-1 cursor-pointer flex-col items-center justify-center gap-0.5
+  <div class="mx-auto flex h-full w-full max-w-3xl items-stretch">
+    {#each NARROW_TABS as tab (tab)}
+      {@const meta = TAB_META[tab]}
+      {@const Icon = meta.icon as unknown as Component<{ class?: string }>}
+      <button
+        type="button"
+        class="relative flex flex-1 cursor-pointer flex-col items-center justify-center gap-0.5
         transition-colors {narrowLayout.tab === tab
-        ? 'text-foreground'
-        : 'text-muted-foreground hover:text-foreground'}"
-      aria-current={narrowLayout.tab === tab ? 'page' : undefined}
-      onclick={() => select(tab)}
-      data-testid={`narrow-tab-${tab}`}
-    >
-      {#if narrowLayout.tab === tab}
-        <!-- 当前项指示条（顶部短横线）：仅靠文字色差在 11px 字号下不够醒目 -->
-        <span class="absolute top-0 h-0.5 w-8 rounded-full bg-foreground" aria-hidden="true"></span>
-      {/if}
-      <!-- 图标纯装饰：tab 文案即可达性标签；扩展图标右上角叠待安装数量角标。 -->
-      <span class="relative">
-        <Icon class="size-5" />
-        {#if tab === 'extensions' && plugins.pendingCount > 0}
-          <span
-            class="absolute -top-1 -right-2 flex h-4 min-w-4 items-center justify-center rounded-full
-              bg-primary px-1 text-[10px] leading-none font-medium text-primary-foreground"
-            data-testid="narrow-tab-pending-badge"
-          >
-            {plugins.pendingCount}
-          </span>
+          ? 'text-foreground'
+          : 'text-muted-foreground hover:text-foreground'}"
+        aria-current={narrowLayout.tab === tab ? 'page' : undefined}
+        onclick={() => select(tab)}
+        data-testid={`narrow-tab-${tab}`}
+      >
+        {#if narrowLayout.tab === tab}
+          <!-- 当前项指示条（顶部短横线）：仅靠文字色差在 11px 字号下不够醒目 -->
+          <span class="absolute top-0 h-0.5 w-8 rounded-full bg-foreground" aria-hidden="true"
+          ></span>
         {/if}
-      </span>
-      <span class="text-[11px] leading-none {narrowLayout.tab === tab ? 'font-medium' : ''}">
-        {t(meta.labelKey)}
-      </span>
-    </button>
-  {/each}
+        <!-- 图标纯装饰：tab 文案即可达性标签；扩展图标右上角叠待安装数量角标。 -->
+        <span class="relative">
+          <Icon class="size-5" />
+          {#if tab === 'extensions' && plugins.pendingCount > 0}
+            <span
+              class="absolute -top-1 -right-2 flex h-4 min-w-4 items-center justify-center rounded-full
+              bg-primary px-1 text-[10px] leading-none font-medium text-primary-foreground"
+              data-testid="narrow-tab-pending-badge"
+            >
+              {plugins.pendingCount}
+            </span>
+          {/if}
+        </span>
+        <span class="text-[11px] leading-none {narrowLayout.tab === tab ? 'font-medium' : ''}">
+          {t(meta.labelKey)}
+        </span>
+      </button>
+    {/each}
+  </div>
 </nav>

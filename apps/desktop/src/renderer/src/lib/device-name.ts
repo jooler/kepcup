@@ -7,6 +7,9 @@ export function defaultDeviceName(): string {
   const ua = navigator.userAgent;
   if (/iPhone/i.test(ua)) return 'iPhone';
   if (/iPad/i.test(ua)) return 'iPad';
+  // iPadOS 13+ 默认请求桌面站点，UA 是 Macintosh；触屏 Mac（maxTouchPoints > 1）
+  // 实际是 iPad，不能显示成「Mac 浏览器」。
+  if (/Macintosh|Mac OS X/i.test(ua) && (navigator.maxTouchPoints ?? 0) > 1) return 'iPad';
   if (/Android/i.test(ua)) return 'Android 手机';
   if (/Macintosh|Mac OS X/i.test(ua)) return 'Mac 浏览器';
   if (/Windows/i.test(ua)) return 'Windows 浏览器';

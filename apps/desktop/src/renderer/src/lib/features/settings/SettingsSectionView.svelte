@@ -15,6 +15,7 @@
   import UsageSection from './UsageSection.svelte';
   import WebSearchSection from './WebSearchSection.svelte';
   import BrowserProfilesSection from './BrowserProfilesSection.svelte';
+  import BrowserRealSection from './BrowserRealSection.svelte';
   import ComputerUseSection from './ComputerUseSection.svelte';
   import ModelsAgentsSection from './ModelsAgentsSection.svelte';
   import SchedulesSection from './SchedulesSection.svelte';
@@ -101,6 +102,10 @@
   <div data-settings-section="browser" class="space-y-6">
     <div data-settings-anchor="browser-profiles">
       <BrowserProfilesSection />
+    </div>
+    <div data-settings-anchor="browser-real">
+      <h2 class="mb-3 text-base font-semibold">{t('browserReal.title')}</h2>
+      <BrowserRealSection />
     </div>
   </div>
 {:else if section === 'computer-use'}

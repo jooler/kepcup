@@ -40,6 +40,46 @@ try {
 } catch (error) {
   fail(`/ 请求失败:${error instanceof Error ? error.message : String(error)}`);
 }
+try {
+  const res = await get('/sw.js');
+  if (res.status !== 200) fail(`/sw.js 返回 HTTP ${res.status}(Service Worker 应可访问)`);
+} catch (error) {
+  fail(`/sw.js 请求失败:${error instanceof Error ? error.message : String(error)}`);
+}
+
+// ---- 配对模式 API 命名空间：不得落 SPA 回退成 200 HTML ---------------------------
+try {
+  const res = await fetch(`${base}/api/auth/whoami`, {
+    redirect: 'manual',
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+    headers: { accept: 'text/html', 'user-agent': 'kepcup-relay-verify/1' },
+  });
+  const body = await res.text();
+  if (res.status !== 404) {
+    fail(
+      `/api/auth/whoami 返回 HTTP ${res.status}(应为 404 JSON，返回 HTML 会让 PWA 误判为密码服务器)`,
+    );
+  } else if (!/application\/json/.test(res.headers.get('content-type') ?? '')) {
+    fail(`/api/auth/whoami content-type 异常:${res.headers.get('content-type')}`);
+  } else {
+    try {
+      const parsed = JSON.parse(body);
+      if (parsed?.error !== 'not_found') fail(`/api/auth/whoami JSON 异常:${body.slice(0, 64)}`);
+    } catch {
+      fail(`/api/auth/whoami 非 JSON:${body.slice(0, 64)}`);
+    }
+  }
+} catch (error) {
+  fail(`/api/auth/whoami 请求失败:${error instanceof Error ? error.message : String(error)}`);
+}
+for (const path of ['/admin/status', '/rpc']) {
+  try {
+    const res = await get(path);
+    if (res.status !== 404) fail(`${path} 返回 HTTP ${res.status}(应为 404)`);
+  } catch (error) {
+    fail(`${path} 请求失败:${error instanceof Error ? error.message : String(error)}`);
+  }
+}
 
 // ---- WSS 握手 ------------------------------------------------------------------
 /** 尝试建立 WebSocket;resolve { ok, error? }——非 101 的升级以 error 事件收场。 */
@@ -78,4 +118,4 @@ for (const [label, path] of [
 for (const message of failures) console.error(`FAIL  ${message}`);
 if (failures.length > 0) process.exit(1);
 process.stdout.write(`base    ${base}\n`);
-process.stdout.write('OK      /healthz、静态资产、WSS 握手全部通过\n');
+process.stdout.write('OK      /healthz、静态资产、API 命名空间 404、WSS 握手全部通过\n');

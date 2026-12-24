@@ -1536,6 +1536,8 @@ export const enUS = {
   'messages.show': 'Show this message',
   'messages.more': 'More',
   'messages.moreHide': 'Hide this item',
+  'messages.viewFullscreen': 'View full screen',
+  'messages.fullscreen.subtitle': 'Full message',
   // AI content reporting (todo §4): bot message emoji reactions and the
   // "report inappropriate content" entry.
   'messages.reactions.add': 'Add reaction',
@@ -3254,6 +3256,32 @@ export const enUS = {
   'settings.browserProfilesEmpty': 'No shared browser profiles yet.',
   'settings.browserProfilesNamePlaceholder': 'Profile name, e.g. Work account',
   'settings.browserProfilesCreate': 'New shared profile',
+  'browserReal.title': 'Real browser (optional)',
+  'browserReal.enable': 'Enable real browser',
+  'browserReal.enableHint':
+    'When enabled, browser_* tools run in your local Chromium browser (Chrome / Edge) via a local relay and extension, reusing your real sign-in state; off by default uses the built-in browser.',
+  'browserReal.allowedOrigins': 'Allowed domains',
+  'browserReal.allowedOriginsHint':
+    'Comma- or newline-separated domain suffixes (e.g. example.com). Empty = only public internet per built-in network rules. Private, link-local and cloud metadata addresses remain blocked.',
+  'browserReal.save': 'Save',
+  'browserReal.saveFailed': 'Save failed: {error}',
+  'browserReal.relay': 'Local relay (127.0.0.1 only)',
+  'browserReal.relayNotStarted': 'Not started (starts on first pairing or use)',
+  'browserReal.relayRunning': 'Listening on 127.0.0.1:{port}',
+  'browserReal.paired': 'Paired',
+  'browserReal.unpaired': 'Not paired',
+  'browserReal.online': 'extension online',
+  'browserReal.offline': 'extension offline',
+  'browserReal.extension': 'Extension: {name} {version}',
+  'browserReal.createPairing': 'Create pairing code',
+  'browserReal.resetPairing': 'Reset pairing',
+  'browserReal.pairingExpires': 'Pairing code (valid until {time}, single use)',
+  'browserReal.pairingReset': 'Pairing reset; the extension must pair again',
+  'browserReal.pairingHint':
+    'Load the infra/chrome-extension unpacked extension, then paste the pairing code into its popup. The code carries the local port.',
+  'browserReal.riskTitle': 'Risk notice',
+  'browserReal.riskBody':
+    'The real browser shares your current Chrome sign-in state and profile: cookies / site storage cannot be isolated per Bot; site permissions cannot be denied globally like the built-in browser; service-worker requests bypass page Fetch interception; web watches (watch) still use the built-in host. For login / 2FA, use “Pause Bot” in the extension popup, finish manually, then “Resume Bot”. Clearing data only closes owned tabs and host state; it does not wipe cookies or site storage from the real Chrome.',
   'settings.browserProfilesRename': 'Rename',
   'settings.browserProfilesRenameSave': 'Save',
   'settings.browserProfilesRenameCancel': 'Cancel',

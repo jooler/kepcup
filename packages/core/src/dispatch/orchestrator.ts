@@ -238,6 +238,7 @@ import type { ComputerHostRpc } from '../computer/facade.js';
 import type { ApprovalOutcome } from '../permissions/approvals.js';
 import type { ComputerToolGate } from '../tools/index.js';
 import { browserProfileKey, effectiveBrowserProfileId } from '../browser/profiles.js';
+import type { BrowserTaskLeases } from '../browser/leases.js';
 import type { MemoryToolFacade } from '../tools/memory-tools.js';
 import type { ScheduleToolFacade } from '../tools/schedule-tools.js';
 import type { TriggerToolFacade } from '../tools/trigger-tools.js';
@@ -589,6 +590,11 @@ export interface OrchestratorDeps {
    */
   browser?: BrowserHostRpc | undefined;
   /**
+   * Bot-level browser task leases (cross-task inheritance): concurrent runs of
+   * one Bot queue on the shared page; released in #executeRun's finally.
+   */
+  browserLeases?: BrowserTaskLeases | undefined;
+  /**
    * D105 计算机操控（docs/design/52）：宿主门面 + computer_control 审批。
    * present 时任务 loop（设置开启且 helper 可用）注册 computer_* 工具组。
    */
@@ -857,6 +863,26 @@ function batchHasVoiceMessage(messages: readonly Message[]): boolean {
 }
 
 /**
+ * 触发批里是否有「普通文字」用户消息：用户直接发的文本——不带语义 origin
+ * （voice / widget / workbench / delegation / relay / avatar）也不带卡片回答标记
+ * （questionAnswer / setupAnswer）。其余用户文本消息（提问卡回答、组件回传、
+ * 工作台派发等）不算普通文字。
+ */
+function batchHasPlainTextUserMessage(messages: readonly Message[]): boolean {
+  return messages.some((message) => {
+    if (message.senderType !== 'user' || message.kind !== 'text') return false;
+    const content = message.content as {
+      origin?: unknown;
+      questionAnswer?: unknown;
+      setupAnswer?: unknown;
+    };
+    if (typeof content.origin === 'string') return false;
+    if (content.questionAnswer === true || content.setupAnswer === true) return false;
+    return true;
+  });
+}
+
+/**
  * How one execution of the shared run skeleton (`#executeRun`) is used:
  * - `turn` (D75 design 30 §2.1): the mailbox-driven supervisor turn —
  *   built-in engine only (an external agent is the bot's TASK engine, §8.1),
@@ -964,8 +990,13 @@ export class Orchestrator {
    * 语音对话模式（53 号修订 v3）：渲染层经 conversations.setVoiceMode 同步的
    * 会话级即时态。只用于对话轮提示词（`<voice_conversation>`）与 Bot 回复的
    * `origin:'voice'` 标记；不落库，重启即清（渲染层的模式也不跨重启）。
+   *
+   * 值为设置该状态的 RPC 连接 id（null = 无连接上下文的调用，如测试 / 内嵌 core）：
+   * 状态生命周期绑在连接上——连接断开 / 被替换时由宿主调
+   * {@link releaseVoiceModeConnection} 清掉，避免客户端 reload / 崩溃后残留的
+   * 语音状态继续把后续回合标成语音回复。
    */
-  readonly #voiceModeConversations = new Set<string>();
+  readonly #voiceModeConversations = new Map<string, string | null>();
   /** Per-turn speech telemetry (D148 narration coverage + P1 pre-send). */
   readonly #turnSpeech = new Map<
     string,
@@ -1439,20 +1470,53 @@ export class Orchestrator {
    * 同步会话的语音对话模式开关（渲染层经 `conversations.setVoiceMode` 调）。
    * 即时态：只影响后续对话轮的提示词与 Bot 回复标记；不触发任何消息 / 广播。
    * 渲染层是单例（同一时刻只有一个会话在语音模式），core 同口径：置真时清掉
-   * 其它会话，避免远程客户端 / 漏发的退出在 core 里残留多个「语音会话」。
+   * 同一连接此前持有的其它会话；别的连接（另一台设备）的语音会话不动。
+   * 归属连接断开 / 被替换时由宿主调 {@link releaseVoiceModeConnection} 清除。
    */
-  setVoiceMode(conversationId: string, active: boolean): void {
+  setVoiceMode(
+    conversationId: string,
+    active: boolean,
+    ownerConnectionId: string | null = null,
+  ): void {
     if (!active) {
       this.#voiceModeConversations.delete(conversationId);
       return;
     }
-    this.#voiceModeConversations.clear();
-    this.#voiceModeConversations.add(conversationId);
+    for (const [id, owner] of this.#voiceModeConversations) {
+      if (owner === ownerConnectionId) this.#voiceModeConversations.delete(id);
+    }
+    this.#voiceModeConversations.set(conversationId, ownerConnectionId);
+  }
+
+  /**
+   * 连接关闭 / 被替换时释放它持有的语音对话模式：客户端 reload、崩溃、切后台
+   * 被系统回收页面后不会再有显式退出同步，残留状态会让该会话后续回合（尤其任务
+   * 结果等不含用户消息的回合）仍按语音模式回复。无连接归属（null）的条目不受影响。
+   */
+  releaseVoiceModeConnection(ownerConnectionId: string): void {
+    for (const [conversationId, owner] of this.#voiceModeConversations) {
+      if (owner === ownerConnectionId) this.#voiceModeConversations.delete(conversationId);
+    }
   }
 
   /** 该会话当前是否处于语音对话模式（提示词 / 回复标记 / 测试断言）。 */
   voiceModeActive(conversationId: string): boolean {
     return this.#voiceModeConversations.has(conversationId);
+  }
+
+  /**
+   * 本轮是否按语音对话轮处理（53 号修订 v3）：
+   * - 触发批里含用户语音消息（`origin:'voice'`）→ 语音轮（单批事实；显式 RPC 丢失兜底）；
+   * - 会话处于语音模式且本批没有普通文字用户消息 → 语音轮（任务结果、事件等非
+   *   用户直发回合在语音模式下持续生效）；
+   * - 普通文字用户消息永远是文字轮：语音模式下渲染层输入坞已切成语音条，普通
+   *   文字只可能来自其它客户端（手机连接 / 另一台设备）或残留的语音模式，不能
+   *   把该轮 Bot 回复标成语音消息。
+   */
+  #isVoiceTurn(conversationId: string, messages: readonly Message[]): boolean {
+    if (batchHasVoiceMessage(messages)) return true;
+    if (!this.#voiceModeConversations.has(conversationId)) return false;
+    return !batchHasPlainTextUserMessage(messages);
   }
 
   // --- direct send ----------------------------------------------------------
@@ -5386,19 +5450,14 @@ export class Orchestrator {
      * 本 run 是语音对话模式下的对话轮（53 号修订 v3）：只影响对话轮的提示词
      * 与 Bot 可见回复的 origin 标记；任务轮永不为真（任务消息不外播）。
      */
-    let voiceTurn =
-      !isTask &&
-      (this.#voiceModeConversations.has(batch.conversationId) ||
-        batchHasVoiceMessage(batch.messages));
+    let voiceTurn = !isTask && this.#isVoiceTurn(batch.conversationId, batch.messages);
     let scheduleSource: { scheduleId: string; scheduleTitle: string } | null = null;
     let todoSource: { todoId: string; todoRunId: string; todoTitle: string } | null = null;
     /** The object passed to `buildResponseTools`; pre-send absorption mutates it in place. */
     let responseDeps: ResponseToolDeps | null = null;
     const refreshTurnDelivery = async (): Promise<void> => {
       if (isTask) return;
-      voiceTurn =
-        this.#voiceModeConversations.has(batch.conversationId) ||
-        batchHasVoiceMessage(batch.messages);
+      voiceTurn = this.#isVoiceTurn(batch.conversationId, batch.messages);
       scheduleSource = await this.#scheduleSourceOf(batch);
       todoSource = await this.#todoSourceOf(batch);
       if (responseDeps !== null) {
@@ -6216,6 +6275,9 @@ export class Orchestrator {
         ...(this.#deps.browser !== undefined
           ? {
               browser: this.#deps.browser,
+              ...(this.#deps.browserLeases !== undefined
+                ? { browserLease: this.#deps.browserLeases }
+                : {}),
               // W8: re-read per call — a profile switch applies to the next ensurePage.
               browserProfileKey: async (botId: string) =>
                 browserProfileKey(
@@ -7619,8 +7681,11 @@ export class Orchestrator {
       await (closingSubagents ?? this.#closeSubagents(runId)).catch(() => {});
       await this.#deps.workdirs.releaseRun(runId).catch(() => {});
       this.#fsState.release(runId);
+      this.#deps.browserLeases?.releaseRun(runId);
       await settle('failed', error instanceof Error ? error.message : String(error));
     } finally {
+      // Browser task lease dies with the run, on every exit path.
+      this.#deps.browserLeases?.releaseRun(runId);
       // Early returns before the engine started (no-op once closed).
       await (closingSubagents ?? this.#closeSubagents(runId)).catch(() => {});
       if (exec.kind === 'task') {

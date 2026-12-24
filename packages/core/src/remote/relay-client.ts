@@ -136,6 +136,17 @@ export class RelayClient {
     for (const envelope of envelopes) this.send(envelope);
   }
 
+  /**
+   * 立即丢弃当前连接并重连（重置退避）：系统唤醒后 socket 可能已失效或退避
+   * 定时器剩很久，不等它到点。
+   */
+  reconnectNow(): void {
+    if (this.#closedByUser) return;
+    this.#backoffMs = 1000;
+    this.#teardownSocket();
+    this.connect();
+  }
+
   /** 停止并回到 off（开关关闭 / 服务关闭时调用）。 */
   close(): void {
     this.#closedByUser = true;

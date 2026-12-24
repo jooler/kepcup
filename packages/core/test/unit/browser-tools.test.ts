@@ -202,9 +202,69 @@ describe('browser tools (tool layer on a fake host)', () => {
     ).toEqual({
       allowLoopback: false,
     });
+    // 任务级下载隔离：每个 run 的下载落在 downloads/<runId>/ 子目录。
     expect((ensure?.input as { downloadsDir: string }).downloadsDir).toBe(
-      path.join('/tmp/ws', 'downloads'),
+      path.join('/tmp/ws', 'downloads', identity.runId),
     );
+  });
+
+  test('downloadsDir is isolated per run and stays inside the allowed directory', async () => {
+    const host = createFakeBrowserHost();
+    host.setSnapshot(page('提交'));
+    for (const runId of ['run_A', 'run_B']) {
+      const tools = buildBrowserTools({
+        identity: { ...identity, runId },
+        browser: host,
+        workspacePath: '/tmp/ws',
+        workdirPath: null,
+      });
+      const open = tools.find((t) => t.name === 'browser_open')!;
+      await execute(open, { url: 'https://x.example/' });
+    }
+    const dirs = host.calls
+      .filter((c) => c.method === 'browser.ensurePage')
+      .map((c) => (c.input as { downloadsDir: string }).downloadsDir);
+    expect(dirs).toEqual([
+      path.join('/tmp/ws', 'downloads', 'run_A'),
+      path.join('/tmp/ws', 'downloads', 'run_B'),
+    ]);
+    for (const dir of dirs) {
+      expect(dir.startsWith(path.join('/tmp/ws', 'downloads') + path.sep)).toBe(true);
+    }
+  });
+
+  test('same Bot across conversations sends each task’s own network context and download dir', async () => {
+    const host = createFakeBrowserHost();
+    host.setSnapshot(page('提交'));
+    const make = (conversationId: string, runId: string, bound: boolean) =>
+      buildBrowserTools({
+        identity: { ...identity, conversationId, runId },
+        browser: host,
+        workspacePath: '/tmp/ws',
+        workdirPath: bound ? '/tmp/project' : null,
+      }).find((t) => t.name === 'browser_open')!;
+    await execute(make('conv_A', 'run_A', true), { url: 'https://a.example/' });
+    await execute(make('conv_B', 'run_B', false), { url: 'https://b.example/' });
+    const ensures = host.calls
+      .filter((c) => c.method === 'browser.ensurePage')
+      .map((c) => ({
+        conversationId: (c.input as { conversationId: string }).conversationId,
+        allowLoopback: (c.input as { networkContext: { allowLoopback: boolean } }).networkContext
+          .allowLoopback,
+        downloadsDir: (c.input as { downloadsDir: string }).downloadsDir,
+      }));
+    expect(ensures).toEqual([
+      {
+        conversationId: 'conv_A',
+        allowLoopback: true,
+        downloadsDir: path.join('/tmp/ws', 'downloads', 'run_A'),
+      },
+      {
+        conversationId: 'conv_B',
+        allowLoopback: false,
+        downloadsDir: path.join('/tmp/ws', 'downloads', 'run_B'),
+      },
+    ]);
   });
 
   test('press rejects unsupported keys before touching the host', async () => {
@@ -505,6 +565,26 @@ describe('browser tools (tool layer on a fake host)', () => {
       expect(browserPageState(rpc, key, 'run_a').screenshotHash).toBe('h');
       await rpc.clearProfileData({ profileId: 'bpf_01A' });
       expect(browserPageState(rpc, key, 'run_a').screenshotHash).toBeNull();
+    });
+
+    test('page state is shared across conversations of one Bot and isolated per Bot', async () => {
+      const { browserPageState, dropBrowserPageState } =
+        await import('../../src/browser/facade.js');
+      const host = createFakeBrowserHost();
+      const c1 = { botId: 'bot_1', conversationId: 'conv_1' };
+      const c2 = { botId: 'bot_1', conversationId: 'conv_2' };
+      const other = { botId: 'bot_2', conversationId: 'conv_1' };
+      const stateC1 = browserPageState(host, c1, 'run_a');
+      stateC1.snapshotHash = 'h1';
+      // Same Bot, different conversation → the same Bot-level page state.
+      expect(browserPageState(host, c2, 'run_a')).toBe(stateC1);
+      // Another Bot has its own state (isolation).
+      const otherState = browserPageState(host, other, 'run_a');
+      expect(otherState).not.toBe(stateC1);
+      expect(otherState.snapshotHash).toBeNull();
+      // browser_close on the Bot page clears the Bot-level state.
+      dropBrowserPageState(host, c2);
+      expect(browserPageState(host, c1, 'run_a').snapshotHash).toBeNull();
     });
   });
 

@@ -5,6 +5,7 @@
  * 的纯类测试覆盖。
  */
 
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { MAX_SESSIONS_PER_IP } from '../src/ip-limiter';
 import { handleRequest, type Env } from '../src/worker';
@@ -100,9 +101,74 @@ describe('worker 入口(审查补测)', () => {
     expect((await handleRequest(at('198.51.100.78', sidOf(98)), env)).status).toBe(200);
   });
 
-  it('非 /ws、/healthz 的路径兜底交给 ASSETS', async () => {
+  it('/api 与 /admin 恒回 JSON 404、/rpc 回 404，不落 ASSETS 的 SPA 回退', async () => {
+    const { env, doFetches } = makeEnv();
+    for (const path of [
+      '/api',
+      '/api/',
+      '/api/auth/whoami',
+      '/api/auth/whoami?probe=x',
+      '/api/a/b/c',
+      '/admin',
+      '/admin/',
+      '/admin/status',
+    ]) {
+      // 浏览器导航头也必须是 404:拿到 200 index.html 会让 PWA 误判成账号密码服务器。
+      const res = await handleRequest(
+        new Request(`${ORIGIN}${path}`, { headers: { accept: 'text/html' } }),
+        env,
+      );
+      expect(res.status, path).toBe(404);
+      expect(res.headers.get('content-type'), path).toBe('application/json; charset=utf-8');
+      expect(res.headers.get('cache-control'), path).toBe('no-store');
+      expect(await res.json(), path).toEqual({ error: 'not_found' });
+    }
+    const login = await handleRequest(
+      new Request(`${ORIGIN}/api/auth/login`, { method: 'POST' }),
+      env,
+    );
+    expect(login.status).toBe(404);
+    expect(await login.json()).toEqual({ error: 'not_found' });
+
+    const head = await handleRequest(
+      new Request(`${ORIGIN}/api/auth/whoami`, { method: 'HEAD' }),
+      env,
+    );
+    expect(head.status).toBe(404);
+
+    // 与 relay-node 一致：仅精确 /rpc 回 404（/rpc/ 不是密码模式端点，按普通 SPA 路径走资产层）。
+    const rpc = await handleRequest(
+      new Request(`${ORIGIN}/rpc`, { headers: { accept: 'text/html' } }),
+      env,
+    );
+    expect(rpc.status).toBe(404);
+    expect(await rpc.text()).toBe('not found');
+    expect(doFetches).toHaveLength(0);
+  });
+
+  it('前缀相似路径不被当作 API 命名空间，仍交给 ASSETS', async () => {
+    const { env } = makeEnv();
+    for (const path of ['/apiary', '/admin-panel', '/rpcx', '/rpc/']) {
+      const res = await handleRequest(new Request(`${ORIGIN}${path}`), env);
+      expect(await res.text(), path).toBe(`asset:${path}`);
+    }
+  });
+
+  it('非 /ws、/healthz、API 命名空间的路径兜底交给 ASSETS', async () => {
     const { env } = makeEnv();
     const res = await handleRequest(new Request(`${ORIGIN}/some/deep/link`), env);
     expect(await res.text()).toBe('asset:/some/deep/link');
+  });
+
+  it('wrangler.jsonc 的 run_worker_first 覆盖 Worker 侧全部路由(PWA 探测依赖)', () => {
+    const raw = readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8');
+    // JSONC：剥掉整行注释与尾随逗号即可解析（本文件没有行内注释）
+    const config = JSON.parse(raw.replace(/^\s*\/\/.*$/gm, '').replace(/,\s*([}\]])/g, '$1')) as {
+      assets: { run_worker_first: string[] };
+    };
+    const routes = config.assets.run_worker_first;
+    for (const pattern of ['/ws/*', '/healthz', '/api', '/api/*', '/admin', '/admin/*', '/rpc']) {
+      expect(routes, pattern).toContain(pattern);
+    }
   });
 });

@@ -24,6 +24,7 @@ import type { AuditService } from '../domain/audit.js';
 import type { SecretsService } from '../domain/secrets.js';
 import type { SettingsService } from '../domain/settings.js';
 import { createRpcServer, type RpcServerHandle } from '../rpc/server.js';
+import { withConnectionScope } from '../rpc/connection-scope.js';
 import { withRemoteSource } from './audit.js';
 import { FrameCodec, RelayProtocolError, type SessionKeys } from './codec.js';
 import { PairingService, type PairingOutcomeFrames } from './pairing.js';
@@ -54,6 +55,10 @@ const VIEWER_LEFT_GRACE_MS = 5_000;
  * 在窗口内，不用回桌面重新准备。窗口结束仍无人用即断开，不空转。导出供测试钉策略。
  */
 export const RELAY_IDLE_LINGER_MS = 2 * 60 * 1000;
+/** 远程端点（配对设备）连接上下文 id：语音对话模式等会话级即时态的归属标识。 */
+export function remoteConnectionId(deviceId: string): string {
+  return `remote:${deviceId}`;
+}
 /** 仅本机可调的方法（测试缝 + 宿主仓库写操作）：不暴露给任何远程端点（hub 端点与会话端点共用）。 */
 export const LOCAL_ONLY_METHODS = new Set([
   'remote.testInjectPairing',
@@ -79,6 +84,8 @@ export interface RelayClientLike {
   send(envelope: RelayEnvelope): void;
   sendAll(envelopes: readonly RelayEnvelope[]): void;
   close(): void;
+  /** 可选：立即放弃当前连接并按当前地址重连（系统唤醒后不等退避）。 */
+  reconnectNow?(): void;
 }
 
 /** 远程宿主形态选项（D102）：`CoreServicesOptions.remote`，桌面缺省 undefined。 */
@@ -107,6 +114,11 @@ export interface RemoteHubDeps extends RemoteHostOptions {
   presence: Pick<PresenceService, 'leave'>;
   /** D120：端点断开时释放该设备持有的草稿租约。 */
   releaseDrafts: (clientId: string) => void;
+  /**
+   * 端点断开 / 被重连替换时释放它持有的会话级即时态（语音对话模式）：归该
+   * 端点连接（`remote:${deviceId}`）所有的条目。
+   */
+  releaseVoiceMode: (connectionId: string) => void;
   /**
    * 端点建立（hello 校验通过）时推当前状态快照（core.status / platform.autostart）。
    * 与本地通道绑定时 pushStatusTo 的契约对齐：App 的启动门槛等的是 core.status，
@@ -201,8 +213,9 @@ export class RemoteHub {
   /**
    * 读设置 + 按需连接策略，建立 / 保持 / 断开 anchor 连接。连接只在「有用」时
    * 存在：① 有未过期配对码（连接手机开窗，手机随时可能扫码）；② 有已配对设备
-   * 在线；③ 刚确认配对 / 刚有设备离开的驻留窗内。仅打开开关不建立任何连接
-   * （原实现开着就常驻，24/7 与中转空转）。
+   * 在线；③ 存在未撤销的已配对设备（手机可能随时重连——常驻连接，不再让手机
+   * 失联后无法唤醒桌面）；④ 旧语义的驻留窗（无已配对设备时兼容保留）。仅打开
+   * 开关且无已配对设备不建立连接。
    */
   async syncConfig(): Promise<void> {
     await this.#evaluateRelay();
@@ -215,7 +228,12 @@ export class RemoteHub {
       await this.#dropRelay('off');
       return;
     }
-    if (this.#endpoints.size > 0 || this.pairing.hasActiveOffer() || this.#deps.alwaysOn === true) {
+    if (
+      this.#endpoints.size > 0 ||
+      this.pairing.hasActiveOffer() ||
+      (await this.pairing.hasPairedDevices()) ||
+      this.#deps.alwaysOn === true
+    ) {
       this.#cancelLinger();
       await this.#ensureRelayConnection();
       return;
@@ -323,10 +341,15 @@ export class RemoteHub {
   #startLinger(): void {
     this.#lingerTimer = setTimeout(() => {
       this.#lingerTimer = null;
-      // 到点仍无人用（无码、无设备）即拆；期间来了码 / 设备则重估走建连分支。
-      // 不能回到 evaluate 的「再驻留一次」分支，否则无人用也会无限续期。
+      // 到点仍无人用（无码、无在线设备、无已配对设备）即拆；期间来了码 / 设备则
+      // 重估走建连分支。不能回到 evaluate 的「再驻留一次」分支，否则无人用也会
+      // 无限续期。
       void (async () => {
-        if (this.#endpoints.size > 0 || this.pairing.hasActiveOffer()) {
+        if (
+          this.#endpoints.size > 0 ||
+          this.pairing.hasActiveOffer() ||
+          (await this.pairing.hasPairedDevices())
+        ) {
           await this.#evaluateRelay();
           return;
         }
@@ -352,9 +375,13 @@ export class RemoteHub {
     this.#offerTimer = setTimeout(() => {
       this.#offerTimer = null;
       // 配对码窗口结束：无设备在线即断开（有设备走端点/驻留路径，不受影响）。
-      void this.#evaluateRelay().catch((error) => {
-        this.#deps.logger.warn({ error }, 'relay offer timer evaluation failed');
-      });
+      // 重估后补发状态：常驻连接（已配对设备 / alwaysOn）状态不变，但
+      // hasActiveOffer 已由 true → false，休眠抑制与托盘需要这一帧。
+      void this.#evaluateRelay()
+        .then(() => this.#publishAnchorState())
+        .catch((error) => {
+          this.#deps.logger.warn({ error }, 'relay offer timer evaluation failed');
+        });
     }, delay);
     this.#offerTimer.unref?.();
   }
@@ -378,6 +405,7 @@ export class RemoteHub {
       ...(this.#anchorReason !== undefined ? { anchorReason: this.#anchorReason } : {}),
       sessionId: settings.remoteEnabled ? await this.pairing.sessionUlid() : null,
       onlineDeviceIds,
+      hasActiveOffer: this.pairing.hasActiveOffer(),
       pendingPairing: this.pairing.pendingRequests(),
     };
   }
@@ -391,6 +419,8 @@ export class RemoteHub {
     // 按需连接：配对码窗口开启才算「有用」，此刻才去连中转（手机随时可能扫码）。
     this.#armOfferTimer(offer.expiresAt);
     await this.#evaluateRelay();
+    // 已有常驻连接时状态不变，但 hasActiveOffer 已翻转，补发一帧。
+    await this.#publishAnchorState();
     return offer;
   }
 
@@ -412,6 +442,8 @@ export class RemoteHub {
       // 覆盖 done → hello 的自举间隙。
       this.#cancelOfferTimer();
       await this.#evaluateRelay();
+      // 配对码 consumed：常驻连接状态不变时也要把 hasActiveOffer → false 推出去。
+      await this.#publishAnchorState();
       return { status: 'paired', device: outcome.device };
     }
     if (outcome.status === 'declined') return { status: 'declined' };
@@ -426,6 +458,9 @@ export class RemoteHub {
       this.#sendTo(endpoint, 'kick', { reason: 'revoked' } satisfies { reason: 'revoked' });
       await this.#dropEndpoint(deviceId);
     }
+    // 撤销最后一台设备后常驻条件消失：重估回落 idle 语义（无设备离线时也走
+    // 驻留窗 → 到点断开）。有设备在线时 dropEndpoint 已重估过，这里幂等。
+    await this.#evaluateRelay();
     await this.#publishAnchorState();
     return device;
   }
@@ -560,6 +595,9 @@ export class RemoteHub {
         return;
       }
       this.#closeReplaced(replaced);
+      // 同一设备的新连接（页面 reload / 重连）替换旧端点：旧连接的语音模式归属
+      // 一并释放；仍在语音模式里的页面会在重连成功（onConnected）后重新置真。
+      if (replaced !== null) this.#deps.releaseVoiceMode(remoteConnectionId(did));
       // 状态快照先行（本地通道绑定同款契约）：App 等 core.status 才开始加载数据。
       this.#deps.pushInitialEventsTo(endpoint.server);
       this.#deps.events.emit('remote.deviceChanged', {
@@ -631,7 +669,7 @@ export class RemoteHub {
     });
     endpoint.server = createRpcServer({
       transport: endpoint.transport,
-      methods: boundMethods,
+      methods: withConnectionScope(boundMethods, remoteConnectionId(deviceId)),
       onError: (method, error) => {
         this.#deps.logger.warn({ did: deviceId, method, code: error.code }, 'remote rpc failed');
       },
@@ -648,6 +686,7 @@ export class RemoteHub {
     this.#endpoints.delete(deviceId);
     this.#deps.presence.leave({ clientId: deviceId });
     this.#deps.releaseDrafts(deviceId);
+    this.#deps.releaseVoiceMode(remoteConnectionId(deviceId));
     try {
       endpoint.server.close();
     } catch {
@@ -790,6 +829,7 @@ export class RemoteHub {
       state: this.#anchorState,
       ...(this.#anchorReason !== undefined ? { reason: this.#anchorReason } : {}),
       onlineDevices: this.#endpoints.size,
+      hasActiveOffer: this.pairing.hasActiveOffer(),
     };
     this.#deps.events.emit('remote.anchorState', payload);
     // 托盘（端口 B）：同一时刻的多带 enabled 的副本（platformEventSchemas）。
@@ -797,6 +837,19 @@ export class RemoteHub {
       ...payload,
       enabled: (await this.#deps.settings.get()).remoteEnabled,
     });
+  }
+
+  /**
+   * 系统唤醒后调用（power.resume）：休眠可能让中转连接/Socket 失效或退避定时器
+   * 尚未到点；按当前配置重估并立即尝试重连，手机重连回来时无需人工干预。
+   */
+  async resume(): Promise<void> {
+    if (this.#closed) return;
+    const settings = await this.#deps.settings.get();
+    if (!settings.remoteEnabled) return;
+    await this.#evaluateRelay();
+    const relay = this.#relay;
+    if (relay !== null && relay.state !== 'online') relay.reconnectNow?.();
   }
 
   /** 测试 / 诊断：当前端点表。 */

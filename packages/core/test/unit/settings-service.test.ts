@@ -325,3 +325,23 @@ describe('SettingsService：MCP 服务器 id 校验（D91 后续）', () => {
     ]);
   });
 });
+
+describe('SettingsService：默认中转地址迁移（remote.kepcup.com → remote.yihu.team）', () => {
+  it('存量等于旧默认（含尾斜杠）时迁到新默认并一次性写回', async () => {
+    for (const legacy of ['wss://remote.kepcup.com', 'wss://remote.kepcup.com/']) {
+      const db = fakeDb(JSON.stringify({ remoteRelayUrl: legacy, remoteEnabled: true }));
+      const settings = await new SettingsService(db, CLOCK).get();
+      expect(settings.remoteRelayUrl).toBe('wss://remote.yihu.team');
+      expect(settings.remoteEnabled).toBe(true);
+      expect(JSON.parse(db.stored!).remoteRelayUrl).toBe('wss://remote.yihu.team');
+    }
+  });
+
+  it('用户自填的其它中转地址保留不动且不触发写回', async () => {
+    const original = JSON.stringify({ remoteRelayUrl: 'wss://relay.example.com' });
+    const db = fakeDb(original);
+    const settings = await new SettingsService(db, CLOCK).get();
+    expect(settings.remoteRelayUrl).toBe('wss://relay.example.com');
+    expect(db.stored).toBe(original);
+  });
+});

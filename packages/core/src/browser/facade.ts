@@ -8,11 +8,16 @@ import {
   browserScreenshotOutputSchema,
   browserSnapshotOutputSchema,
   okOutputSchema,
+  realBrowserCreatePairingOutputSchema,
+  realBrowserRelayStatusOutputSchema,
+  realBrowserResetPairingOutputSchema,
   type BrowserActionOutput,
   type BrowserFetchTextOutput,
   type BrowserNetworkContext,
   type BrowserScreenshotOutput,
   type BrowserSnapshotOutput,
+  type RealBrowserCreatePairingOutput,
+  type RealBrowserRelayStatus,
 } from '@kepcup/shared';
 
 /**
@@ -36,13 +41,17 @@ export interface BrowserRpcClient {
 }
 
 export interface BrowserHostRpc {
-  ensurePage(input: BrowserPageKey & {
-    /** W8: `bot:{botId}` / `shared:{profileId}` — the host derives the partition. */
-    profileKey: string;
-    networkContext: BrowserNetworkContext;
-    downloadsDir: string;
-  }): Promise<{ ok: true }>;
-  navigate(input: BrowserPageKey & { url: string }): Promise<{ ok: true; title: string; url: string }>;
+  ensurePage(
+    input: BrowserPageKey & {
+      /** W8: `bot:{botId}` / `shared:{profileId}` — the host derives the partition. */
+      profileKey: string;
+      networkContext: BrowserNetworkContext;
+      downloadsDir: string;
+    },
+  ): Promise<{ ok: true }>;
+  navigate(
+    input: BrowserPageKey & { url: string },
+  ): Promise<{ ok: true; title: string; url: string }>;
   snapshot(input: BrowserPageKey): Promise<BrowserSnapshotOutput>;
   /*
    * W1: actions resolve with `outcome: 'completed'` (+ `navigated`, and
@@ -52,11 +61,15 @@ export interface BrowserHostRpc {
   click(input: BrowserPageKey & { ref: string }): Promise<BrowserActionOutput>;
   type(input: BrowserPageKey & { ref: string; text: string }): Promise<BrowserActionOutput>;
   press(input: BrowserPageKey & { key: string }): Promise<BrowserActionOutput>;
-  scroll(input: BrowserPageKey & { direction: 'up' | 'down'; amount: number }): Promise<BrowserActionOutput>;
+  scroll(
+    input: BrowserPageKey & { direction: 'up' | 'down'; amount: number },
+  ): Promise<BrowserActionOutput>;
   screenshot(input: BrowserPageKey): Promise<BrowserScreenshotOutput>;
   back(input: BrowserPageKey): Promise<BrowserActionOutput>;
   close(input: BrowserPageKey & { permanent?: boolean; force?: boolean }): Promise<{ ok: true }>;
-  setNetworkContext(input: BrowserPageKey & { networkContext: BrowserNetworkContext }): Promise<{ ok: true }>;
+  setNetworkContext(
+    input: BrowserPageKey & { networkContext: BrowserNetworkContext },
+  ): Promise<{ ok: true }>;
   clearBotData(input: { botId: string }): Promise<{ ok: true }>;
   /** W8: closes every page of the bot (its browser profile was switched). */
   closeBotPages(input: { botId: string }): Promise<{ ok: true }>;
@@ -76,7 +89,36 @@ export interface BrowserHostRpc {
     selector?: string;
     extraSelectors?: string[];
   }): Promise<BrowserFetchTextOutput>;
+  /** 真实浏览器本地 relay 状态（可选：老宿主 / 测试 fake 无此能力）。 */
+  browserRealRelayStatus?(): Promise<RealBrowserRelayStatus>;
+  /** 生成一次性配对码（真实浏览器扩展配对用；只返回一次）。 */
+  browserRealCreatePairing?(): Promise<RealBrowserCreatePairingOutput>;
+  /** 重置真实浏览器配对（断开扩展并要求重新配对）。 */
+  browserRealResetPairing?(): Promise<{ ok: true }>;
 }
+
+/** 驱动配置：每次调用实时读设置（用户切换后下一次工具调用立即生效）。 */
+export interface BrowserDriverConfig {
+  /** 真实浏览器可选驱动是否开启（失败按关闭处理）。 */
+  isRealEnabled: () => Promise<boolean>;
+  /** 解析后的允许域名后缀（传给真实驱动 ensurePage）。 */
+  allowedOrigins: () => Promise<string[]>;
+}
+
+/** 可路由到真实驱动的交互页面方法（fetchText / 清理类除外）。 */
+const REAL_ROUTED_METHODS: ReadonlySet<string> = new Set([
+  'browser.ensurePage',
+  'browser.navigate',
+  'browser.snapshot',
+  'browser.click',
+  'browser.type',
+  'browser.press',
+  'browser.scroll',
+  'browser.screenshot',
+  'browser.back',
+  'browser.close',
+  'browser.setNetworkContext',
+]);
 
 function unavailable(): AppError {
   return new AppError('BROWSER_UNAVAILABLE', '浏览器宿主未连接');
@@ -97,28 +139,56 @@ export function isBrowserHostUnavailable(error: unknown): boolean {
 }
 
 /** One facade dispatch per method (used when a test fake is bound). */
-const FACADE_METHODS: Record<string, (facade: BrowserHostRpc, input: unknown) => Promise<unknown>> = {
-  'browser.ensurePage': (f, i) => f.ensurePage(i as never),
-  'browser.navigate': (f, i) => f.navigate(i as never),
-  'browser.snapshot': (f, i) => f.snapshot(i as never),
-  'browser.click': (f, i) => f.click(i as never),
-  'browser.type': (f, i) => f.type(i as never),
-  'browser.press': (f, i) => f.press(i as never),
-  'browser.scroll': (f, i) => f.scroll(i as never),
-  'browser.screenshot': (f, i) => f.screenshot(i as never),
-  'browser.back': (f, i) => f.back(i as never),
-  'browser.close': (f, i) => f.close(i as never),
-  'browser.setNetworkContext': (f, i) => f.setNetworkContext(i as never),
-  'browser.clearBotData': (f, i) => f.clearBotData(i as never),
-  'browser.closeBotPages': (f, i) => f.closeBotPages(i as never),
-  'browser.clearProfileData': (f, i) => f.clearProfileData(i as never),
-  'browser.fetchText': (f, i) => f.fetchText(i as never),
-};
+const FACADE_METHODS: Record<string, (facade: BrowserHostRpc, input: unknown) => Promise<unknown>> =
+  {
+    'browser.ensurePage': (f, i) => f.ensurePage(i as never),
+    'browser.navigate': (f, i) => f.navigate(i as never),
+    'browser.snapshot': (f, i) => f.snapshot(i as never),
+    'browser.click': (f, i) => f.click(i as never),
+    'browser.type': (f, i) => f.type(i as never),
+    'browser.press': (f, i) => f.press(i as never),
+    'browser.scroll': (f, i) => f.scroll(i as never),
+    'browser.screenshot': (f, i) => f.screenshot(i as never),
+    'browser.back': (f, i) => f.back(i as never),
+    'browser.close': (f, i) => f.close(i as never),
+    'browser.setNetworkContext': (f, i) => f.setNetworkContext(i as never),
+    'browser.clearBotData': (f, i) => f.clearBotData(i as never),
+    'browser.closeBotPages': (f, i) => f.closeBotPages(i as never),
+    'browser.clearProfileData': (f, i) => f.clearProfileData(i as never),
+    'browser.fetchText': (f, i) => f.fetchText(i as never),
+  };
 
 class DeferredRpc implements BrowserHostRpc {
   #client: BrowserRpcClient | null = null;
   /** In-process target (test fake); takes precedence over the port B client. */
   #facade: BrowserHostRpc | null = null;
+  /** 可选真实浏览器驱动配置（settings 就绪后由 core 注入）。 */
+  #driver: BrowserDriverConfig | null = null;
+
+  configureDriver(config: BrowserDriverConfig | null): void {
+    this.#driver = config;
+  }
+
+  async #realEnabled(): Promise<boolean> {
+    if (this.#driver === null) return false;
+    try {
+      return await this.#driver.isRealEnabled();
+    } catch {
+      return false;
+    }
+  }
+
+  /** 真实模式下的 ensurePage 附加允许域名后缀（失败 = 空 = 只走网络规则）。 */
+  async #withAllowedOrigins(input: unknown): Promise<unknown> {
+    if (this.#driver === null || input === null || typeof input !== 'object') return input;
+    let allowedOrigins: string[] = [];
+    try {
+      allowedOrigins = await this.#driver.allowedOrigins();
+    } catch {
+      // 读取失败：空列表 = 只走内置网络规则（白名单不生效）。
+    }
+    return { ...(input as Record<string, unknown>), allowedOrigins };
+  }
 
   readonly #boundListeners = new Set<() => void>();
 
@@ -152,16 +222,78 @@ class DeferredRpc implements BrowserHostRpc {
     }
   }
 
-  async #call<T>(method: string, input: unknown, output: ZodType<T>): Promise<T> {
+  async #dispatch<T>(
+    method: string,
+    input: unknown,
+    output: ZodType<T>,
+    target: 'auto' | 'builtin' | 'real',
+  ): Promise<T> {
     const facade = this.#facade;
     if (facade !== null) {
+      // 测试 fake 不区分驱动：统一走内置 fake 方法。
       const dispatch = FACADE_METHODS[method];
       if (dispatch === undefined) throw unavailable();
       return output.parse(await dispatch(facade, input));
     }
     const client = this.#client;
     if (client === null) throw unavailable();
+    const useReal = target === 'real' || (target === 'auto' && (await this.#realEnabled()));
+    const routeReal =
+      useReal &&
+      (target === 'real' || REAL_ROUTED_METHODS.has(method)) &&
+      method.startsWith('browser.');
+    if (routeReal) {
+      const realMethod = `realBrowser.${method.slice('browser.'.length)}`;
+      const payload =
+        method === 'browser.ensurePage' ? await this.#withAllowedOrigins(input) : input;
+      return output.parse(await client.call(realMethod, payload));
+    }
     return output.parse(await client.call(method, input));
+  }
+
+  async #call<T>(method: string, input: unknown, output: ZodType<T>): Promise<T> {
+    return this.#dispatch(method, input, output, 'auto');
+  }
+
+  /** 清理类方法两个驱动都清（真实模式失败时仍清内置状态；选中驱动失败才报错）。 */
+  async #cleanupBoth(method: string, input: unknown): Promise<{ ok: true }> {
+    // 测试 fake（bindFacade）没有双驱动之分：只调用一次。
+    if (this.#facade !== null) return this.#call(method, input, okOutputSchema);
+    const preferReal = await this.#realEnabled();
+    const targets: Array<'real' | 'builtin'> = preferReal
+      ? ['real', 'builtin']
+      : ['builtin', 'real'];
+    let selectedOk = false;
+    let firstError: unknown = null;
+    for (const target of targets) {
+      try {
+        await this.#dispatch(method, input, okOutputSchema, target);
+        if (target === targets[0]) selectedOk = true;
+      } catch (error) {
+        if (firstError === null) firstError = error;
+      }
+    }
+    if (!selectedOk && firstError !== null) throw firstError;
+    return { ok: true };
+  }
+
+  #relayCall<T>(method: string, output: ZodType<T>): Promise<T> {
+    const facade = this.#facade;
+    if (facade !== null) {
+      if (method === 'realBrowser.relayStatus' && facade.browserRealRelayStatus !== undefined) {
+        return facade.browserRealRelayStatus().then((value) => output.parse(value));
+      }
+      if (method === 'realBrowser.createPairing' && facade.browserRealCreatePairing !== undefined) {
+        return facade.browserRealCreatePairing().then((value) => output.parse(value));
+      }
+      if (method === 'realBrowser.resetPairing' && facade.browserRealResetPairing !== undefined) {
+        return facade.browserRealResetPairing().then((value) => output.parse(value));
+      }
+      return Promise.reject(unavailable());
+    }
+    const client = this.#client;
+    if (client === null) return Promise.reject(unavailable());
+    return client.call(method, undefined).then((value) => output.parse(value));
   }
 
   ensurePage(input: Parameters<BrowserHostRpc['ensurePage']>[0]) {
@@ -215,23 +347,36 @@ class DeferredRpc implements BrowserHostRpc {
 
   clearBotData(input: Parameters<BrowserHostRpc['clearBotData']>[0]) {
     dropBotBrowserPageStates(this, input.botId);
-    return this.#call('browser.clearBotData', input, okOutputSchema);
+    return this.#cleanupBoth('browser.clearBotData', input);
   }
 
   closeBotPages(input: Parameters<BrowserHostRpc['closeBotPages']>[0]) {
     // The pages are gone: a reopened page (new profile) starts clean.
     dropBotBrowserPageStates(this, input.botId);
-    return this.#call('browser.closeBotPages', input, okOutputSchema);
+    return this.#cleanupBoth('browser.closeBotPages', input);
   }
 
   fetchText(input: Parameters<BrowserHostRpc['fetchText']>[0]) {
-    return this.#call('browser.fetchText', input, browserFetchTextOutputSchema);
+    // W7 后台监看固定走内置宿主：真实模式不接管隐藏取页（见设计文档限制）。
+    return this.#dispatch('browser.fetchText', input, browserFetchTextOutputSchema, 'builtin');
   }
 
   clearProfileData(input: Parameters<BrowserHostRpc['clearProfileData']>[0]) {
     // The host closes every page on the profile (clear and delete alike).
     dropProfileBrowserPageStates(this, `shared:${input.profileId}`);
-    return this.#call('browser.clearProfileData', input, okOutputSchema);
+    return this.#cleanupBoth('browser.clearProfileData', input);
+  }
+
+  browserRealRelayStatus(): Promise<RealBrowserRelayStatus> {
+    return this.#relayCall('realBrowser.relayStatus', realBrowserRelayStatusOutputSchema);
+  }
+
+  browserRealCreatePairing(): Promise<RealBrowserCreatePairingOutput> {
+    return this.#relayCall('realBrowser.createPairing', realBrowserCreatePairingOutputSchema);
+  }
+
+  browserRealResetPairing(): Promise<{ ok: true }> {
+    return this.#relayCall('realBrowser.resetPairing', realBrowserResetPairingOutputSchema);
   }
 }
 
@@ -239,6 +384,12 @@ export type DeferredBrowserHostRpc = BrowserHostRpc & {
   bind(client: BrowserRpcClient | null): void;
   /** Binds an in-process implementation (integration test fakes). */
   bindFacade(facade: BrowserHostRpc | null): void;
+  /** 注入驱动配置（core start 在 settings 就绪后调用）。 */
+  configureDriver(config: BrowserDriverConfig | null): void;
+  /** 真实浏览器 relay 控制面（设置卡 / Bot 控制用）。 */
+  browserRealRelayStatus(): Promise<RealBrowserRelayStatus>;
+  browserRealCreatePairing(): Promise<RealBrowserCreatePairingOutput>;
+  browserRealResetPairing(): Promise<{ ok: true }>;
   /**
    * W7: called whenever a host gets bound (port B arrived / re-bound, or a
    * test fake) — work deferred while the host was unavailable resumes.
@@ -254,12 +405,13 @@ export function createBrowserHostRpc(): DeferredBrowserHostRpc {
 // --- W1 per-page tool state ----------------------------------------------------
 
 /**
- * Core-side memory of one bot page (W1 浏览器动作确定性, keyed `botId|conversationId`
- * per host handle): the last snapshot's hash and element fingerprints (action
- * signatures), the no-progress streak and the last screenshot hash. Run-scoped
- * parts (streak, screenshot) reset when another run touches the page — a new
- * run's model never saw the earlier screenshot, and a user-requested retry in a
- * new turn is not a loop.
+ * Core-side memory of one bot page (W1 浏览器动作确定性, keyed by Bot per host
+ * handle — the page is Bot-level and shared across conversations / tasks): the
+ * last snapshot's hash and element fingerprints (action signatures), the
+ * no-progress streak and the last screenshot hash. Run-scoped parts (streak,
+ * screenshot) reset when another run touches the page — a new run's model never
+ * saw the earlier screenshot, and a user-requested retry in a new turn is not a
+ * loop.
  */
 export interface BrowserPageState {
   runId: string;
@@ -273,11 +425,16 @@ export interface BrowserPageState {
   screenshotHash: string | null;
 }
 
-/** Pages remembered per host handle (oldest dropped first). */
+/** Bots remembered per host handle (oldest dropped first). */
 const PAGE_STATE_MAX = 256;
 const pageStates = new WeakMap<object, Map<string, BrowserPageState>>();
-/** W8: the profile key each page was last ensured with (per host handle). */
+/** W8: the profile key each Bot's page was last ensured with (per host handle). */
 const pageProfiles = new WeakMap<object, Map<string, string>>();
+
+/** The state map key: Bot-level page ⇒ one state entry per Bot. */
+function pageStateKey(key: BrowserPageKey): string {
+  return key.botId;
+}
 
 /** Records the page's profile key; true when it differs from the last one seen. */
 function notePageProfile(host: BrowserHostRpc, key: BrowserPageKey, profileKey: string): boolean {
@@ -286,7 +443,7 @@ function notePageProfile(host: BrowserHostRpc, key: BrowserPageKey, profileKey: 
     profiles = new Map();
     pageProfiles.set(host, profiles);
   }
-  const mapKey = `${key.botId}|${key.conversationId}`;
+  const mapKey = pageStateKey(key);
   const previous = profiles.get(mapKey);
   profiles.delete(mapKey);
   profiles.set(mapKey, profileKey);
@@ -318,7 +475,7 @@ export function browserPageState(
     pages = new Map();
     pageStates.set(host, pages);
   }
-  const mapKey = `${key.botId}|${key.conversationId}`;
+  const mapKey = pageStateKey(key);
   let state = pages.get(mapKey);
   if (state === undefined) {
     state = { runId, snapshotHash: null, elements: new Map(), streak: null, screenshotHash: null };
@@ -337,14 +494,10 @@ export function browserPageState(
 
 /** Forgets a page (browser_close): a reopened page starts clean. */
 export function dropBrowserPageState(host: BrowserHostRpc, key: BrowserPageKey): void {
-  pageStates.get(host)?.delete(`${key.botId}|${key.conversationId}`);
+  pageStates.get(host)?.delete(pageStateKey(key));
 }
 
-/** Forgets every page of a bot (bot deletion: clearBotData). */
+/** Forgets the bot's page state (bot deletion / page close). */
 export function dropBotBrowserPageStates(host: BrowserHostRpc, botId: string): void {
-  const pages = pageStates.get(host);
-  if (pages === undefined) return;
-  for (const key of [...pages.keys()]) {
-    if (key.startsWith(`${botId}|`)) pages.delete(key);
-  }
+  pageStates.get(host)?.delete(botId);
 }

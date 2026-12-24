@@ -40,7 +40,7 @@
   import { stripMarkdown } from '$lib/strip-markdown';
   import { parseConversationPreview } from '$lib/conversation-preview';
   import { logoDarkUrl, logoLightUrl } from './sidebar-icons';
-  import { ENDPOINT_KIND } from '$lib/features/web-shell/endpoint';
+  import { ENDPOINT_KIND, IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import { teamContext } from '$lib/features/team/team-context.svelte';
   import TeamConversationsGroup from '$lib/features/team/TeamConversationsGroup.svelte';
   import { awayState } from '$lib/features/team/away-state.svelte';
@@ -157,7 +157,7 @@
    */
   // 红绿灯让位只属于 Electron 桌面壳；web 端点（浏览器）没有系统窗控，一律
   // 不做 macOS 适配——左上角 logo 恒显、无 pl-20 让位（D102 小修正）。
-  const isMac = ENDPOINT_KIND === 'desktop' && /Mac/i.test(navigator.platform);
+  const isMac = IS_MAC_DESKTOP;
 
   /** 图标模式（拖到最小宽 = 红绿灯占位）：顶部搜索隐藏、「+」落底部、对话只显示头像。 */
   const narrow = $derived(narrowLayout.narrow);

@@ -44,6 +44,7 @@ export const SELF_APPLYING_CARD_KEYS: ReadonlySet<CardKey> = new Set([
   'bot-config',
   'bot-skills',
   'field-editor',
+  'browser-real',
   'appearance',
   'project-title',
   // 已安装 MCP 的启停：组件经 settings.items.apply（core 写锁 + CAS，锁外收回授权）。

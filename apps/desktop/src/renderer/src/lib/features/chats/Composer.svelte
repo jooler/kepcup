@@ -5,6 +5,7 @@
   import { Markdown } from '@tiptap/markdown';
   import { CharacterCount, Placeholder } from '@tiptap/extensions';
   import type { SuggestionKeyDownProps, SuggestionProps } from '@tiptap/suggestion';
+  import type { EditorView } from '@tiptap/pm/view';
   import {
     TASK_INSTRUCTION_MAX_CHARS,
     fileMentionToken,
@@ -54,12 +55,22 @@
     composerNodes,
     mergeMentionTokens,
   } from './composer-editor';
+  import {
+    countPlainTextPastedNodes,
+    countSliceNodes,
+    createPastedMarkdownFile,
+    effectivePastedNodeCount,
+    exceedsPasteAttachmentThreshold,
+    pastePlainTextAsSingleNode,
+    pickPastedTextForMarkdown,
+  } from './composer-paste';
+  import { findComposerSuggestionMatch } from './composer-suggestion';
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import { avatarOnFillForeground, resolveAccentColor } from '$lib/avatars/presets';
   import MentionChip from './MentionChip.svelte';
   import QuotedMedia from './QuotedMedia.svelte';
   import { mediaViewer, type LocalMedia } from './media-viewer.svelte';
-  import { composerDrafts, type PendingUpload } from './composer-drafts.svelte';
+  import { composerDrafts, MAX_UPLOAD_BYTES, type PendingUpload } from './composer-drafts.svelte';
   import { EMPTY_COMPOSER_DOC, isComposerDocEmpty, shouldDeferDraftHydration } from './composer-draft-persist';
   import {
     COMPOSER_SINGLE_LINE_MAX_PX,
@@ -542,7 +553,9 @@
     const host = editorHostEl;
     const pill = composerPillEl;
     if (host === null) return;
-    const empty = ((editorInstance ?? editor)?.getText().length ?? 0) === 0;
+    // 用已缓存的派生空态，不再每次 update 都 getText() 复制整份正文（大文本
+    // 粘贴后每次击键都会走到这里）。
+    const empty = composerEmpty;
     const wraps = host.scrollHeight > COMPOSER_SINGLE_LINE_MAX_PX;
     // 以已渲染的布局为准（状态可能已改、DOM 尚未刷新）。
     const layout = pill?.dataset.multiline === 'true' ? 'stacked' : 'single';
@@ -581,26 +594,37 @@
     }
   }
 
-  /** 编辑器原生 JSON → docJson/mentionTokens 单向同步 + 多行形态测量。 */
-  function syncFromEditor(ed: Editor): void {
-    docJson = ed.getJSON();
-    mentionTokens = collectMentionTokens(docJson);
+  /**
+   * 编辑器原生 JSON → docJson/mentionTokens 单向同步 + 多行形态测量。
+   * 返回同一份快照给 update 监听器复用于共享草稿上报，避免每次 update
+   * 重复 getJSON / 遍历整份文档。
+   */
+  function syncFromEditor(ed: Editor): { doc: JSONContent; tokens: string[] } {
+    // 先在普通对象上收集 token，再写入 $state（避免走深代理读整棵树）。
+    const doc = ed.getJSON();
+    const tokens = collectMentionTokens(doc);
+    docJson = doc;
+    mentionTokens = tokens;
     queueMicrotask(() => {
       measureMultiline();
     });
+    return { doc, tokens };
   }
 
   /**
    * 本地编辑 → 共享草稿。持有时防抖上传；只读 / 空闲端由 store 先自动抢
    * 编辑权再推（2026-12 取消显式接管）。防抖在 store 内。
    */
-  function noteSharedDraftChange(ed: Editor): void {
+  function noteSharedDraftChange(
+    ed: Editor,
+    synced?: { doc: JSONContent; tokens: string[] },
+  ): void {
     const conversationId = chatSession.view?.conversation.id ?? null;
     if (conversationId === null) return;
-    const doc = ed.getJSON();
+    const doc = synced?.doc ?? ed.getJSON();
     sharedDraft.noteLocalChange({
       doc,
-      mentions: collectMentionTokens(doc),
+      mentions: synced?.tokens ?? collectMentionTokens(doc),
       replyTo: replyTo?.id ?? null,
       attachments: composerDrafts.attachmentsMetadata(conversationId),
     });
@@ -902,6 +926,10 @@
                     suggestion: {
                       char: '@',
                       placement: 'top-start',
+                      // 大文本单节点粘贴后仍能快速定位候选：只回看光标前有限窗口，
+                      // 避免默认实现每次击键对整段大文本跑 matchAll 并生成全部匹配。
+                      allowedPrefixes: [' ', '\n'],
+                      findSuggestionMatch: findComposerSuggestionMatch,
                       items: ({ query }) => {
                         const q = query.trim().toLowerCase();
                         const matched = mentionTargets.filter(
@@ -962,6 +990,32 @@
                 sharedDraft.setComposing(false);
                 return false;
               },
+              // 粘贴闸门放在 ProseMirror 默认粘贴处理（解析剪贴板 → 插入文档 →
+              // update / 草稿同步 / @ 扫描）之前：纯文本且无 HTML 时按与
+              // parseFromClipboard 相同的拆段口径预判节点数，超过阈值直接拦下
+              // 转存 .md 附件，超大文本不再被解析成成千上万个节点。
+              paste: (view, event) => {
+                if (view.composing || !view.editable) return false;
+                const clipboard = event.clipboardData;
+                if (clipboard === null) return false;
+                const files = clipboard.files;
+                if (files !== undefined && files.length > 0) return false;
+                const html = clipboard.getData('text/html');
+                // 带 HTML 的粘贴（以及 shift 纯文本粘贴）交给 ProseMirror 解析后
+                // 的实际切片在 handlePaste 里按真实节点数判定，口径与插入完全一致。
+                if (html.length > 0) return false;
+                const text = clipboard.getData('text/plain');
+                if (text.length === 0) return false;
+                const inCode = view.state.selection.$from.parent.type.spec.code === true;
+                const nodeCount = effectivePastedNodeCount({
+                  text,
+                  fallbackCount: countPlainTextPastedNodes(text, { code: inCode }),
+                });
+                if (!exceedsPasteAttachmentThreshold(nodeCount)) return false;
+                event.preventDefault();
+                handleOversizedPaste(view, text);
+                return true;
+              },
             },
             handleKeyDown: (view, event) => {
               if (composing || event.isComposing || event.keyCode === 229) return false;
@@ -998,6 +1052,28 @@
               if (action === 'send') void sendCurrent();
               return true;
             },
+            // 带 HTML 的粘贴由 ProseMirror 先按编辑器规则转成切片，这里按实际
+            // 转换结果统计节点数（含段落 / 文本等所有节点）：超过阈值就不插入
+            // 文档，把粘贴文本存成 .md 附件附加到当前草稿；≤ 20 节点走默认
+            // 插入逻辑，行为不变。
+            handlePaste: (view, event, slice) => {
+              const clipboard = event.clipboardData;
+              if (clipboard === null) return false;
+              const files = clipboard.files;
+              if (files !== undefined && files.length > 0) return false;
+              const clipboardText = clipboard.getData('text/plain');
+              const nodeCount = effectivePastedNodeCount({
+                text: clipboardText,
+                html: clipboard.getData('text/html'),
+                fallbackCount: countSliceNodes(slice),
+              });
+              if (!exceedsPasteAttachmentThreshold(nodeCount)) return false;
+              const text = pickPastedTextForMarkdown({ text: clipboardText, slice });
+              if (text === null) return false;
+              event.preventDefault();
+              handleOversizedPaste(view, text);
+              return true;
+            },
           },
           // 初次挂载 docJson 还是空文档（会话草稿由水合 effect 写入）；语音模式
           // 切换会卸载/重建编辑器，用当前 docJson 重建 = 文字草稿原样保留（53 号）。
@@ -1006,12 +1082,12 @@
         }),
     );
     ed.on('update', () => {
-      syncFromEditor(ed);
+      const synced = syncFromEditor(ed);
       // 任务直注没有协作上下文：不报「正在输入」，也不同步共享草稿。
       if (injectMode) return;
       // 用户输入（含粘贴 / 拖入）立即转 typing；远端快照回填 / 发送清空不算。
       if (!applyingRemote && !clearingAfterSend) presence.noteTyping();
-      if (!applyingRemote) noteSharedDraftChange(ed);
+      if (!applyingRemote) noteSharedDraftChange(ed, synced);
     });
     ed.on('selectionUpdate', () => {
       if (injectMode || applyingRemote || !ed.isFocused) return;
@@ -1896,6 +1972,20 @@
   }
 
   /**
+   * 连接（重）建立后重新声明当前语音模式：core 在本客户端的连接断开 / 被替换时
+   * 会释放它持有的语音状态归属（避免 reload / 断线 / 页面被系统回收后残留的
+   * 语音模式继续把该会话后续回合标成语音回复）；仍在语音模式里的页面在重连后
+   * 重新置真，模式不因网络闪断丢失。
+   */
+  $effect(() =>
+    core.onConnected(() => {
+      if (!voiceMode.active) return;
+      const owned = voiceMode.ownerConversationId;
+      if (owned !== null) syncCoreVoiceMode(owned, true);
+    }),
+  );
+
+  /**
    * 入口键：预检 asr 与 tts（缺哪个置哪张能力卡、不进入；快照未加载时放行，
    * 由 core 错误码兜底）。都 ready 才进入——语音模式内部不再处理缺能力。
    */
@@ -2464,6 +2554,34 @@
     const conversationId = chatSession.view?.conversation.id;
     if (!conversationId) return;
     composerDrafts.uploadFiles(conversationId, files);
+  }
+
+  /**
+   * 粘贴内容超过节点阈值：不插入文档，存成 .md 附件并附加到当前草稿。
+   * 附件走既有上传管道（文件落到 core 的会话附件目录并随草稿快照持久化，
+   * 上传中 / 失败 chip 与手动选文件一致）。当前没有可归属的会话或超出附件
+   * 体积上限时返回 false，由调用方回退到单文本节点插入，避免丢内容。
+   */
+  function attachPastedText(text: string): boolean {
+    const file = createPastedMarkdownFile(text);
+    if (file === null) return false;
+    if (file.size > MAX_UPLOAD_BYTES) {
+      toast.error(t('composer.attachmentTooLarge', { name: file.name }));
+      return false;
+    }
+    if (injectMode) {
+      if (injectConversationId === null || injectTaskId === null) return false;
+    } else if (!chatSession.view?.conversation.id) {
+      return false;
+    }
+    uploadFiles([file]);
+    return true;
+  }
+
+  /** 超过节点阈值的粘贴：优先 .md 附件；无法附件化时退回单文本节点插入。 */
+  function handleOversizedPaste(view: EditorView, text: string): void {
+    if (attachPastedText(text)) return;
+    pastePlainTextAsSingleNode(view, text);
   }
 
   function removePendingUpload(key: string): void {

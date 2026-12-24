@@ -20,6 +20,8 @@ import {
   type SessionKeys,
 } from '../../../../../../../packages/core/src/remote/codec.js';
 import {
+  FOREGROUND_PROBE_TIMEOUT_MS,
+  HELLO_ACK_TIMEOUT_MS,
   ReplayWindow,
   WebFrameCodec,
   WebRelayProtocolError,
@@ -413,6 +415,12 @@ async function pairedTransport(options?: {
     complete: true,
     payload: { token: TOKEN, ts: expect.any(Number) },
   });
+  // 发完 hello 不再直接置 connected：桌面验证 hello 后立即推首帧快照（core.status）
+  // 作为 ack，手机收到首个可解密帧才置 connected。
+  expect(transport.linkState).not.toBe('connected');
+  const [ack] = endpoint.seal('event', { name: 'core.status', payload: { status: 'ready' } });
+  registry.last.receive(ack);
+  await waitUntil(() => transport.linkState === 'connected');
   expect(transport.linkState).toBe('connected');
   return {
     transport,
@@ -619,6 +627,7 @@ describe('WsTransport: pairing state machine', () => {
     expect(pairings.map((phase) => phase.kind)).toEqual([
       'joining',
       'awaiting-confirm',
+      'connecting',
       'connected',
     ]);
   });
@@ -681,11 +690,17 @@ describe('WsTransport: pairing state machine', () => {
         data: { epub: string; pskMode: string };
       };
       const anchor = new FakeAnchor(CODE, SID, registry.last);
-      await anchor.acceptAndDone({
+      const keys = await anchor.acceptAndDone({
         deviceId: request.did,
         epub: request.data.epub,
         pskMode: 'x25519',
       });
+      // done 后进入 connecting 等桌面 ack（首个可解密帧）
+      await waitUntil(() => transport.pairing.kind === 'connecting');
+      expect(transport.pairing).toEqual({ kind: 'connecting' });
+      const endpoint = new FrameCodec(keys, SID, 'anchor');
+      const [ack] = endpoint.seal('event', { name: 'core.status', payload: { status: 'ready' } });
+      registry.last.receive(ack);
       await waitUntil(() => transport.pairing.kind === 'connected');
       expect(transport.pairing).toEqual({ kind: 'connected' });
       const after = requestCount();
@@ -895,7 +910,8 @@ describe('WsTransport: connected-phase frames', () => {
     transport.onData((data) => received.push(data));
     const [event] = endpoint.seal('event', { name: 'x', payload: 1 });
     registry.last.receive(event);
-    await settle();
+    await waitUntil(() => received.length >= 1);
+    expect(received).toHaveLength(1);
     registry.last.receive(event); // 同一帧重放
     await settle();
     expect(received).toHaveLength(1);
@@ -990,12 +1006,19 @@ describe('WsTransport: connected-phase frames', () => {
     // 入站窗口当重放拒掉）。
     expect(hello.n).toBe(1);
     expect(first.endpoint.open(hello).complete).toBe(true);
-    // 入站窗口每连接从零重建：anchor 端点存活时出站续号（n=1），照常解开。
+    // 桌面回一帧 core.status 作为 hello ack → 手机才置 connected。
+    const [ack] = first.endpoint.seal('event', {
+      name: 'core.status',
+      payload: { status: 'ready' },
+    });
+    registry.last.receive(ack);
+    await waitUntil(() => revived.linkState === 'connected');
+    expect(received).toEqual([{ m: 'core.status', a: [{ status: 'ready' }], t: 'q' }]);
+    // 入站窗口每连接从零重建：anchor 端点存活时出站续号，照常解开。
     const [next] = first.endpoint.seal('event', { name: 'x', payload: 2 });
     registry.last.receive(next);
-    await waitUntil(() => received.length >= 1);
-    expect(received).toEqual([{ m: 'x', a: [2], t: 'q' }]);
-    expect(revived.linkState).toBe('connected');
+    await waitUntil(() => received.length >= 2);
+    expect(received.at(-1)).toEqual({ m: 'x', a: [2], t: 'q' });
   });
 
   it('desktop restart after reload: inbound window rebuilds, frames from zero are accepted', async () => {
@@ -1023,12 +1046,27 @@ describe('WsTransport: connected-phase frames', () => {
     first.transport.close();
     revived.resume();
     registry.last.open();
-    await waitUntil(() => revived.linkState === 'connected');
+    await waitUntil(() => {
+      const raw = registry.last.sent.at(-1);
+      if (typeof raw !== 'string') return false;
+      try {
+        return (JSON.parse(raw) as { type?: string }).type === 'hello';
+      } catch {
+        return false;
+      }
+    });
     const restartedAnchor = new FrameCodec(first.anchorKeys, SID, 'anchor');
+    // restartedAnchor 出站计数从 0 起：首帧即 hello ack。
+    const [ack] = restartedAnchor.seal('event', {
+      name: 'core.status',
+      payload: { status: 'ready' },
+    });
+    registry.last.receive(ack);
+    await waitUntil(() => revived.linkState === 'connected');
     const [event] = restartedAnchor.seal('event', { name: 'x', payload: 'after-restart' });
     registry.last.receive(event);
-    await waitUntil(() => received.length >= 1);
-    expect(received).toEqual([{ m: 'x', a: ['after-restart'], t: 'q' }]);
+    await waitUntil(() => received.length >= 2);
+    expect(received.at(-1)).toEqual({ m: 'x', a: ['after-restart'], t: 'q' });
   });
 
   it('sends a ping heartbeat every 30s while connected', async () => {
@@ -1047,7 +1085,168 @@ describe('WsTransport: connected-phase frames', () => {
   });
 });
 
-describe('resolveShellCredentialStorage(D122 原生壳凭证存储)', () => {
+describe('WsTransport: hello ack / 回前台恢复', () => {
+  /** 用已配对会话的存储构造一个全新 transport（“刷新 / 重启”后的凭证冷启动）。 */
+  async function resumedTransport(base: PairedHarness): Promise<{
+    transport: WsTransport;
+    registry: FakeSocketRegistry;
+    hellos: () => number;
+    pings: () => number;
+  }> {
+    const registry = new FakeSocketRegistry();
+    const transport = new WsTransport({
+      sessionId: SID,
+      socketFactory: (url) => new FakeSocket(url, registry),
+      storage: base.storage,
+      crypto: new TestCrypto(false),
+    });
+    transport.resume();
+    registry.last.open();
+    await waitUntil(() =>
+      registry.last.sent.some((raw) => (JSON.parse(raw) as { type?: string }).type === 'hello'),
+    );
+    const hellos = (): number =>
+      registry.last.sent.filter((raw) => (JSON.parse(raw) as { type?: string }).type === 'hello')
+        .length;
+    const pings = (): number =>
+      registry.last.sent.filter((raw) => (JSON.parse(raw) as { type?: string }).type === 'ping')
+        .length;
+    return { transport, registry, hellos, pings };
+  }
+
+  it('hello 后无桌面 ack：不置 connected；超时重发 hello，连续 3 次无响应拆线重连', async () => {
+    const base = await pairedTransport();
+    base.transport.close();
+    vi.useFakeTimers();
+    try {
+      const { transport, registry, hellos } = await resumedTransport(base);
+      expect(transport.linkState).not.toBe('connected');
+      expect(hellos()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(HELLO_ACK_TIMEOUT_MS);
+      await settle();
+      await waitUntil(() => hellos() === 2);
+      expect(transport.linkState).not.toBe('connected');
+
+      await vi.advanceTimersByTimeAsync(HELLO_ACK_TIMEOUT_MS);
+      await settle();
+      await waitUntil(() => hellos() === 3);
+
+      // 第 3 次超时：放弃当前 socket，立即进入重连（1s 退避后新 socket）
+      await vi.advanceTimersByTimeAsync(HELLO_ACK_TIMEOUT_MS);
+      await settle();
+      expect(registry.at(0).closed).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      await settle();
+      expect(registry.sockets.length).toBe(2);
+      expect(transport.linkState).not.toBe('connected');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('无 anchor：中转回 anchor_offline → 离线且停止 ack 重发；anchor_online 后重发 hello 并等 ack 恢复', async () => {
+    const base = await pairedTransport();
+    base.transport.close();
+    vi.useFakeTimers();
+    try {
+      const { transport, registry, hellos } = await resumedTransport(base);
+      registry.last.receive({
+        v: RELAY_PROTOCOL_VERSION,
+        sid: SID,
+        type: 'signal',
+        n: 0,
+        info: { kind: 'anchor_offline' },
+      });
+      await settle();
+      expect(transport.linkState).toBe('offline');
+      // 已明确无 anchor：停掉 ack 计时器，不徒劳重发 / 不误拆 socket。
+      await vi.advanceTimersByTimeAsync(HELLO_ACK_TIMEOUT_MS * 3);
+      await settle();
+      expect(hellos()).toBe(1);
+      expect(registry.sockets.length).toBe(1);
+      expect(transport.linkState).toBe('offline');
+
+      // 桌面回场：重发 hello（出站计数续号），收到首个可解密帧才 connected。
+      registry.last.receive({
+        v: RELAY_PROTOCOL_VERSION,
+        sid: SID,
+        type: 'signal',
+        n: 0,
+        info: { kind: 'anchor_online' },
+      });
+      await settle();
+      await waitUntil(() => hellos() === 2);
+      expect(transport.linkState).not.toBe('connected');
+      const endpoint = new FrameCodec(base.anchorKeys, SID, 'anchor');
+      const [ack] = endpoint.seal('event', { name: 'core.status', payload: { status: 'ready' } });
+      registry.last.receive(ack);
+      await waitUntil(() => transport.linkState === 'connected');
+      expect(transport.pairing).toEqual({ kind: 'connected' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('回前台探活：visibilitychange / pageshow / online 单飞发 ping；有响应不动，无响应超时立即重连', async () => {
+    const win = new EventTarget();
+    const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+    vi.stubGlobal('window', win);
+    vi.stubGlobal('document', doc);
+    try {
+      const base = await pairedTransport();
+      base.transport.close();
+      vi.useFakeTimers();
+      try {
+        const { transport, registry, pings } = await resumedTransport(base);
+        // 桌面 ack → connected
+        const [ack] = base.endpoint.seal('event', {
+          name: 'core.status',
+          payload: { status: 'ready' },
+        });
+        registry.last.receive(ack);
+        await waitUntil(() => transport.linkState === 'connected');
+        expect(transport.linkState).toBe('connected');
+
+        // 三个事件同 tick 连发：单飞只发一次 ping
+        doc.dispatchEvent(new Event('visibilitychange'));
+        win.dispatchEvent(new Event('pageshow'));
+        win.dispatchEvent(new Event('online'));
+        await settle();
+        expect(pings()).toBe(1);
+        // 收到 pong（任何入站帧）即证明 socket 活着：超时也不重连
+        registry.last.receive({
+          v: RELAY_PROTOCOL_VERSION,
+          sid: SID,
+          type: 'pong',
+          n: 0,
+          info: { kind: 'pong', ts: 1 },
+        });
+        await settle();
+        await vi.advanceTimersByTimeAsync(FOREGROUND_PROBE_TIMEOUT_MS + 100);
+        await settle();
+        expect(registry.sockets.length).toBe(1);
+        expect(transport.linkState).toBe('connected');
+
+        // 再一次回前台：socket 半死（无任何响应）→ 超时即拆线并立即重连
+        win.dispatchEvent(new Event('online'));
+        await settle();
+        expect(pings()).toBe(2); // 同一 socket 上第二次探活 ping
+        await vi.advanceTimersByTimeAsync(FOREGROUND_PROBE_TIMEOUT_MS);
+        await settle();
+        expect(registry.at(0).closed).toBe(true);
+        expect(registry.sockets.length).toBe(2);
+        expect(transport.linkState).toBe('reconnecting');
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('resolveShellCredentialStorage(D122 原壳凭证存储)', () => {
   it('非壳 → undefined(走默认存储链,浏览器 PWA 的 sessionStorage 语义不变)', () => {
     expect(resolveShellCredentialStorage(false)).toBeUndefined();
   });

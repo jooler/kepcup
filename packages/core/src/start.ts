@@ -17,6 +17,7 @@ import {
   TASK_SETTLE_SWEEP_MS,
   findAgentEntry,
   connectorMetaOf,
+  parseAllowedOrigins,
   systemInfoOutputSchema,
   systemPingOutputSchema,
   systemShutdownOutputSchema,
@@ -111,6 +112,7 @@ import { BotHomeService } from './domain/bot-home.js';
 import { GrantsService } from './permissions/grants.js';
 import { PermissionRevocations } from './permissions/revocations.js';
 import { BrowserProfilesService } from './browser/profiles.js';
+import { BrowserTaskLeases } from './browser/leases.js';
 import { ApprovalsService } from './permissions/approvals.js';
 import { AllowlistService } from './permissions/allowlist.js';
 import { UnattendedService } from './permissions/unattended.js';
@@ -1508,6 +1510,13 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
 
     // --- domain services ---------------------------------------------------
     const settings = new SettingsService(mainDb, clock, logger);
+    // 真实浏览器可选驱动（docs/design/69-real-browser-driver.md）：每次调用现读设置，
+    // 开启后 core 的浏览器交互方法路由到 realBrowser.*（默认关闭 = 内置 BrowserHost）。
+    services.browserRpc.configureDriver({
+      isRealEnabled: async () => (await settings.get()).browserRealEnabled === true,
+      allowedOrigins: async () =>
+        parseAllowedOrigins((await settings.get()).browserRealAllowedOrigins ?? ''),
+    });
     // D154 补充 2「Bot Home 信任模式」：网关 / 审批 / ACP 权限桥共用同一个读取
     // 口（全局设置，默认开启）；每次现读，用户在设置里改完即刻生效。
     const botHomeTrusted = async () => (await settings.get()).botHomeTrusted === true;
@@ -3256,6 +3265,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       return row !== null && row.state === 'installed' && row.enabled;
     };
 
+    const browserTaskLeases = new BrowserTaskLeases();
     const orchestrator = new Orchestrator({
       engine,
       effects,
@@ -3429,6 +3439,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         (await boardService?.cardContext(conversationId)) ?? null,
       settingsCatalog,
       browser: services.browserRpc,
+      browserLeases: browserTaskLeases,
       // D105：任务 loop 的 computer_* 工具组（orchestrator 预查设置 + capabilities）。
       computer: {
         host: services.computerRpc,
@@ -5062,6 +5073,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       appMethods: () => services.appMethods,
       presence: collabPresence,
       releaseDrafts: (clientId) => collabDrafts.releaseClient(clientId),
+      releaseVoiceMode: (connectionId) => orchestrator.releaseVoiceModeConnection(connectionId),
       ...(options.remote ?? {}),
       pushInitialEventsTo: (server) => {
         services.pushStatusTo(server);
@@ -5582,6 +5594,14 @@ function createPlatformMethods(services: CoreServices): Record<string, RpcMethod
         services.watches?.wake();
         services.mail?.wake();
         services.im?.wake();
+        // D96：唤醒后中转连接可能已随休眠失效、或退避定时器尚未到点；
+        // 立即重估并尝试重连（常驻连接无人在线时允许休眠，唤醒后靠这里自愈）。
+        void services.remote?.resume().catch((error: unknown) => {
+          services.logger.warn(
+            { error: error instanceof Error ? error.message : String(error) },
+            'power resume: remote reconnect failed',
+          );
+        });
         return { ok: true as const };
       },
     },

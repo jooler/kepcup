@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronRight, MonitorSmartphone, Settings2 } from '@lucide/svelte';
+  import { ChevronRight, LogOut, MonitorSmartphone, Settings2 } from '@lucide/svelte';
   import { t } from '$lib/i18n';
   import { shell } from '$lib/stores/shell.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
@@ -8,6 +8,10 @@
   import { clientIdentity } from '$lib/features/collab/client-identity';
   import { clientNameDialog } from '$lib/features/collab/client-name-dialog.svelte';
   import NarrowPage from './NarrowPage.svelte';
+  import {
+    CAN_DISCONNECT_TO_HOME,
+    disconnectToShellHome,
+  } from '$lib/features/web-shell/shell-disconnect';
 
   /**
    * 窄屏「我」tab 页（33-narrow-layout）：用户卡（头像与名称来自「个人资料」，
@@ -53,6 +57,23 @@
       <span class="max-w-32 truncate text-xs text-muted-foreground">{clientIdentity.name}</span>
       <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
     </button>
+
+    <!-- 原生壳的断开出口（D122）：原来悬浮在右上角，命中区小且遮挡顶栏；移到
+         「我 · 设备名称」条目下方做成整行 48px 按钮，断开回 App 原生首页。 -->
+    {#if CAN_DISCONNECT_TO_HOME}
+      <button
+        type="button"
+        class="flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border
+          border-border px-4 py-3 text-sm font-medium text-muted-foreground transition-colors
+          hover:bg-accent/40 active:bg-accent/60"
+        title={t('web.shell.disconnectHint')}
+        onclick={disconnectToShellHome}
+        data-testid="narrow-me-disconnect"
+      >
+        <LogOut class="size-4 shrink-0" aria-hidden="true" />
+        {t('web.shell.disconnect')}
+      </button>
+    {/if}
 
     <ProfileSection />
   </div>

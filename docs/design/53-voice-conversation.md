@@ -215,3 +215,12 @@ sensors.open('microphone') → startVoiceRecording(stream, onLevel)   // 传感�
   世代号——接管会经播报队列的 `stopCurrent` 调 `speechAudio.stop()` 递增世代，先取号会让
   用户点的那条被自己的停播作废（取源落地后直接返回，永远不播）。补单测覆盖「播报中手动点
   另一条：接管后点击的消息照常播放」。
+
+### V3-8 语音模式状态归属连接与普通文字轮（2026-12-24 用户实测修复）
+
+- **现象**：同一会话里发普通文字消息（桌面端或手机连接），Bot 的回复却被渲染成语音气泡（`origin:'voice'`）；其它会话正常。
+- **根因**：会话级语音模式状态（`#voiceModeConversations`）只靠渲染层显式退出（`conversations.setVoiceMode(false)`）清除。设置它的客户端一旦 reload / 崩溃 / 切后台被系统回收页面，退出同步不会再发生，状态就永久残留在 core 内存里；残留状态下该会话后续所有对话轮都按语音轮回复（任务结果等不含用户消息的回合最明显，用户发文字消息那轮的回复也会被标成 `origin:'voice'`）。
+- **修复**：
+  - 语音模式状态归属到设置它的 RPC 连接（`packages/core/src/rpc/connection-scope.ts`，按连接 id 的 AsyncLocalStorage）：app-port 关闭（renderer reload / 窗口销毁）、RemoteHub 端点断开或 hello 重建（手机刷新 / 重连替换）、SessionHub 会话断开时调 `Orchestrator.releaseVoiceModeConnection` 释放该连接持有的会话；`setVoiceMode(true)` 只清同一连接此前持有的其它会话，多客户端互不影响。仍在语音模式里的页面在 `core.onConnected` 重连后重新置真。
+  - **普通文字用户消息永远是文字轮**：即使会话残留语音模式（或同一会话另一台设备处于语音模式），该轮也不注入 `<voice_conversation>`、回复不标 `origin:'voice'`。语音轮只来自批内的用户语音消息（`origin:'voice'`）或「会话处于语音模式且本批没有普通文字用户消息」（任务结果、事件等后台回合）。提问卡回答 / 设置回答 / 组件回传 / 工作台派发等带语义标记的用户消息不算普通文字。
+  - `chat-session` 身份切换退出语音模式时同步 core 置假。

@@ -1,0 +1,81 @@
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, test } from 'vitest';
+
+/**
+ * Chrome MV3 扩展静态校验（docs/design/69-real-browser-driver.md）：
+ * manifest 合规、无内联脚本（MV3 CSP）、引用文件存在、脚本语法可解析、
+ * 安全基线代码在位（Fetch 拦截 / CDP 白名单 / 仅连接 127.0.0.1）。
+ */
+
+const EXT_DIR = path.resolve(import.meta.dirname, '../../../../infra/chrome-extension');
+
+function read(name: string): string {
+  return readFileSync(path.join(EXT_DIR, name), 'utf8');
+}
+
+describe('Chrome MV3 extension', () => {
+  test('manifest is MV3 with the required permissions and local-only host permission', () => {
+    const manifest = JSON.parse(read('manifest.json')) as Record<string, unknown>;
+    expect(manifest['manifest_version']).toBe(3);
+    expect(manifest['name']).toBe('KepCup 真实浏览器桥接');
+    expect(String(manifest['version'])).toMatch(/^\d+\.\d+\.\d+$/u);
+    expect(manifest['permissions']).toEqual(
+      expect.arrayContaining(['debugger', 'tabs', 'tabGroups', 'storage']),
+    );
+    expect(manifest['host_permissions']).toEqual(['http://127.0.0.1/*']);
+    const background = manifest['background'] as { service_worker?: string; type?: string };
+    expect(background.service_worker).toBe('service-worker.js');
+    expect(background.type).toBe('module');
+    const action = manifest['action'] as { default_popup?: string };
+    expect(action.default_popup).toBe('popup.html');
+    for (const file of ['service-worker.js', 'popup.html', 'popup.js', 'popup.css']) {
+      expect(existsSync(path.join(EXT_DIR, file)), file).toBe(true);
+    }
+  });
+
+  test('popup.html has no inline script or inline event handlers (MV3 CSP)', () => {
+    const html = read('popup.html');
+    const scriptTags = [...html.matchAll(/<script\b[^>]*>/giu)].map((match) => match[0]);
+    expect(scriptTags.length).toBeGreaterThan(0);
+    for (const tag of scriptTags) {
+      expect(tag).toMatch(/\bsrc="popup\.js"/u);
+      expect(tag).not.toMatch(/>[\s\S]*?<script/iu);
+    }
+    expect(html).not.toMatch(/<script\b[^>]*>\s*[^<\s]/iu);
+    expect(html).not.toMatch(/\son(?:click|load|error|change)=/iu);
+    expect(html).not.toMatch(/javascript:/iu);
+  });
+
+  test('scripts parse as plain JS and avoid eval / innerHTML', () => {
+    for (const file of ['popup.js', 'service-worker.js']) {
+      const source = read(file);
+      expect(() => new Function(source)).not.toThrow();
+      expect(source).not.toMatch(/\beval\s*\(/u);
+      expect(source).not.toMatch(/new\s+Function\s*\(/u);
+      expect(source).not.toMatch(/\.innerHTML\b/u);
+    }
+  });
+
+  test('service worker keeps loopback-only connection, fetch interception and CDP allowlist', () => {
+    const sw = read('service-worker.js');
+    expect(sw).toContain('ws://127.0.0.1:');
+    expect(sw).not.toContain('ws://0.0.0.0');
+    expect(sw).toContain('Fetch.requestPaused');
+    expect(sw).toContain('Fetch.failRequest');
+    expect(sw).toContain('net.decide');
+    expect(sw).toContain('CDP_ALLOWED');
+    expect(sw).toContain('Page.setDownloadBehavior');
+    // 不允许绕过白名单直接透传任意方法：只有白名单命中才 sendCommand。
+    expect(sw).toMatch(/CDP_ALLOWED\.has\(method\)/u);
+  });
+
+  test('popup exposes pause / resume, borrow / release and pairing controls', () => {
+    const popup = read('popup.js');
+    expect(popup).toContain('kc.pair');
+    expect(popup).toContain('kc.control');
+    expect(popup).toContain('kc.borrow');
+    expect(popup).toContain('kc.release');
+    expect(popup).toContain('kc.reset');
+  });
+});

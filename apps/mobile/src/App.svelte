@@ -634,8 +634,10 @@
 </script>
 
 <div
-  class="flex h-full flex-col gap-6 overflow-y-auto px-6 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+  class="flex h-full flex-col items-center overflow-y-auto px-6 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]"
 >
+  <!-- iPad / 横屏：内容按表单列宽居中（max-w-2xl），不再整屏拉宽；手机竖屏宽度小于该值，行为不变。 -->
+  <div class="flex w-full max-w-2xl flex-1 shrink-0 flex-col gap-6">
   <header class="flex items-center justify-between pt-2">
     <h1 class="text-xl font-semibold tracking-tight">KepCup</h1>
     <span class="text-xs text-zinc-400">{__KEPCUP_MOBILE_VERSION__}</span>
@@ -1004,4 +1006,5 @@
   <footer class="mt-auto pt-4">
     <p class="text-center text-[11px] leading-relaxed text-zinc-400">{t.footer}</p>
   </footer>
+  </div>
 </div>

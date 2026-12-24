@@ -4,10 +4,12 @@ D96 远程遥控的**公共哑中转**（设计 46 §4.3 / §7，执行方案 `t
 桌面（anchor）与每个遥控端（viewer）各连一条 WebSocket，中转按 envelope 明文头转发帧，**不理解内容**——负载全程端到端加密，
 中转不可信。**零持久化**：无 durable 写、不记录 IP、不落任何日志存储；会话 id 是不可猜的 ULID，多用户靠每会话一个 DO 实例天然隔离。
 
+> 部署到自建服务器（阿里云 ECS）的 Node 版入口见 [`infra/relay-node/README.md`](../../relay-node/README.md)：协议一致，共享同一份纯逻辑 `relay-session-logic.ts`，客户端无需改动。
+
 ```
 infra/cloudflare/relay/
   wrangler.jsonc    Worker + DO 绑定（RELAY_SESSION）+ 静态资产 + 路由 remote.kepcup.com
-  src/worker.ts     入口：/healthz、/ws/{sid}?role=anchor|viewer → DO（ULID 校验、per-IP 会话上限）、其余走资产
+  src/worker.ts     入口：/healthz、/ws/{sid}?role=anchor|viewer → DO（ULID 校验、per-IP 会话上限）、/api 与 /admin 恒回 JSON 404、/rpc 回 404（不落 SPA 回退）、其余走资产
   src/relay-session.ts RelaySessionLogic 纯类（全部路由/生命周期/滥用防护）+ RelaySession DO 接线（hibernation API）
   src/envelope.ts   自包含的 envelope 视图与协议常量（packages/shared/src/domain/remote.ts 的手工副本，测试守护同步）
   src/cf-types.d.ts 本地声明的最小 Cloudflare 类型（真实的 @cloudflare/workers-types 可直接替换）
@@ -55,7 +57,10 @@ npx wrangler dev            # 默认 127.0.0.1:8787;DO 与静态资产都在本�
 
 - 桌面 core（WP2 的 `relay-client`）外连 `ws://127.0.0.1:8787/ws/{sessionId}?role=anchor`（sessionId 是 ULID 形状的 26 位串）。
 - 假 viewer 连 `ws://127.0.0.1:8787/ws/{sessionId}?role=viewer`，第一个带 `did` 的帧注册进路由表。
-- `curl http://127.0.0.1:8787/healthz` → 200 `ok`；`/` → 占位页（SPA 回退对所有未命中路径生效）。
+- `curl http://127.0.0.1:8787/healthz` → 200 `ok`；`/` → 占位页（SPA 回退对未命中路径生效）。
+- `curl -i http://127.0.0.1:8787/api/auth/whoami` → 404 JSON（`{"error":"not_found"}`）；`/admin*` 同理，`/rpc` → 404 `not found`。
+  这些路径由 `wrangler.jsonc` 的 `run_worker_first` 先交给脚本，不能落资产层的 SPA 回退——否则 PWA 启动探测
+  会拿到 200 `index.html`，误判成「账号密码服务器」而忽略 `#pair=`，界面停在「连接中」。
 - 本地冒烟：`node infra/cloudflare/relay/verify.mjs http://127.0.0.1:8787`。
 
 ## 测试
@@ -84,6 +89,14 @@ npx tsc -p infra/cloudflare/relay --noEmit
    Workers Paid（$5/月，仅用户可在控制台操作）。
 5. PWA 产物更新：重跑步骤 0 再 `wrangler deploy` 即带上新资产（构建会先清掉上一轮的 hash 资产，见
    `apps/desktop/vite.config.web.ts`）。托管路径约定为站点根（manifest / SW / start_url 都是根绝对路径）。
+
+## 路由与 SPA 回退的边界
+
+- `assets.not_found_handling` 是 `single-page-application`：未命中资产与未列为 `run_worker_first` 的路径都由资产层直接回退 `index.html`。
+- 中转本体（配对模式）不提供 `/api`、`/admin`、`/rpc`。这些路径已列进 `wrangler.jsonc` 的 `run_worker_first`，由 `worker.ts` 显式返回
+  JSON 404（`/api`、`/admin`）/ 文本 404（`/rpc`），**不得移出该列表**。否则 `GET /api/auth/whoami` 会拿到 200 `index.html`，
+  PWA 会误判为账号密码服务器、忽略 `#pair=`，手机端停在「连接中」。语义与 `infra/relay-node/src/server.ts` 的
+  `isApiNamespace` / `sendJsonNotFound` 保持一致，改一侧要同步另一侧。
 
 ## 与设计的偏离记录
 

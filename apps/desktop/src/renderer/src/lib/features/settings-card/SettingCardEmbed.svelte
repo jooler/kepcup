@@ -18,6 +18,7 @@
   import McpSection from '$lib/features/settings/McpSection.svelte';
   import McpInstanceCard from './McpInstanceCard.svelte';
   import BrowserProfilesSection from '$lib/features/settings/BrowserProfilesSection.svelte';
+  import BrowserRealSection from '$lib/features/settings/BrowserRealSection.svelte';
   import EnvironmentSection from '$lib/features/settings/EnvironmentSection.svelte';
   import SandboxSection from '$lib/features/settings/SandboxSection.svelte';
   import AllowlistSection from '$lib/features/settings/AllowlistSection.svelte';
@@ -93,20 +94,19 @@
   // P3：添加入口是邮件插件卡——已启用的邮件插件（表单字段由插件声明构建）。
   // 恰一个时直接进它的表单；多个时表单组件外再给一次选择（先取第一个作默认）。
   const mailSetupCandidates = $derived(
-    plugins.plugins.filter(
-      (plugin) => plugin.enabled && plugin.providesInstances.includes('mail'),
-    ),
+    plugins.plugins.filter((plugin) => plugin.enabled && plugin.providesInstances.includes('mail')),
   );
   let mailSetupPickedId = $state<string | null>(null);
   $effect(() => {
     // 候选集变化（安装 / 卸载邮件插件）时收敛选择。
-    if (mailSetupPickedId !== null && !mailSetupCandidates.some((row) => row.id === mailSetupPickedId)) {
+    if (
+      mailSetupPickedId !== null &&
+      !mailSetupCandidates.some((row) => row.id === mailSetupPickedId)
+    ) {
       mailSetupPickedId = null;
     }
   });
-  const mailSetupPluginId = $derived(
-    mailSetupPickedId ?? mailSetupCandidates[0]?.id ?? null,
-  );
+  const mailSetupPluginId = $derived(mailSetupPickedId ?? mailSetupCandidates[0]?.id ?? null);
   const mailSetupPickVisible = $derived(mailSetupCandidates.length > 1);
   const connectorId = $derived(prefillString(prefill, 'app'));
   const grantBot = $derived.by(() => {
@@ -256,9 +256,16 @@
     {onConflict}
   />
 {:else if item.card === 'mcp-instance' && botId !== null}
-  <McpInstanceCard {botId} {prefill} testid={`${testidPrefix}-mcp-instance`} onSaved={() => onSaved()} />
+  <McpInstanceCard
+    {botId}
+    {prefill}
+    testid={`${testidPrefix}-mcp-instance`}
+    onSaved={() => onSaved()}
+  />
 {:else if item.card === 'browser-profiles'}
   <BrowserProfilesSection embedded {prefill} onSaved={() => onSaved()} />
+{:else if item.card === 'browser-real'}
+  <BrowserRealSection embedded {prefill} {messageId} onSaved={() => onSaved()} />
 {:else if item.card === 'environment-toolchains'}
   <EnvironmentSection embedded {prefill} onSaved={() => onSaved()} />
 {:else if item.card === 'environment-sandbox'}

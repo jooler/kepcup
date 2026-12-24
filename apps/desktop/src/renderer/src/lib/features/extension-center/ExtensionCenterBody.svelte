@@ -79,9 +79,10 @@
 
 <!-- 页签按钮的 -mb-px 让选中下划线压住分隔线，代价是内容比容器高 1px；
      overflow-x-auto 会把另一轴的 visible 计算成 auto，那 1px 就变成常驻的纵向
-     滚动条。overflow-y-hidden 必须保留（裁掉的正是下划线外溢的那 1px）。 -->
+     滚动条。overflow-y-hidden 必须保留（裁掉的正是下划线外溢的那 1px）。
+     mobile-hide-scrollbar：手机端隐藏横向滚动条、保留触摸横滑（见 app.css）。 -->
 <div
-  class="flex shrink-0 items-center gap-1 overflow-x-auto overflow-y-hidden border-b {bleed
+  class="mobile-hide-scrollbar flex shrink-0 items-center gap-1 overflow-x-auto overflow-y-hidden border-b {bleed
     ? 'px-6 pt-4 sm:px-16 sm:pt-6'
     : ''}"
   role="tablist"

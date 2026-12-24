@@ -247,6 +247,27 @@ describe('转发规则', () => {
     expect(viewer.sent.at(-1)).toBe(reply);
   });
 
+  it('无 anchor 时 viewer 的 hello 收到 anchor_offline 显式反馈，rpc / pairing 保持静默', () => {
+    const clock = new FakeClock();
+    const logic = new RelaySessionLogic({ sid: SID_A, timer: clock.timer, now: clock.now });
+    const viewer = new MockSocket();
+    expect(logic.joinViewer(viewer)).toBe(true);
+    logic.onMessage(viewer, frame({ type: 'hello', did: DID_A, extra: { ct: 'aGVsbG8' } }));
+    const last = sent(viewer).at(-1);
+    expect(last?.type).toBe('signal');
+    expect(last?.info).toEqual({ kind: 'anchor_offline' });
+    const before = viewer.sent.length;
+    logic.onMessage(viewer, frame({ type: 'pairing', did: DID_A }));
+    logic.onMessage(viewer, frame({ type: 'rpc', did: DID_A }));
+    expect(viewer.sent).toHaveLength(before); // 配对 / rpc 无 anchor 仍静默（靠 anchor_online 重发）
+    // did 已登记：anchor 回场广播 anchor_online，后续 hello 正常转发
+    const anchor = new MockSocket();
+    logic.joinAnchor(anchor);
+    expect(sent(viewer).at(-1)?.info).toEqual({ kind: 'anchor_online' });
+    logic.onMessage(viewer, frame({ type: 'hello', did: DID_A, extra: { ct: 'cmU=' } }));
+    expect(sent(anchor).at(-1)).toMatchObject({ type: 'hello', did: DID_A });
+  });
+
   it('anchor 带 did 的 rpc 定向给该 viewer,其余 viewers 收不到', () => {
     const s = makeSession();
     const va = addViewer(s, DID_A);
