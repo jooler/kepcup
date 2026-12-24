@@ -26,8 +26,10 @@ import {
 } from '@kepcup/shared';
 import { APP_ID, APP_NAME, appIconPath } from './app-brand';
 import { BrowserHost, sessionDataRoot } from './browser-host';
+import { RealBrowserHost } from './real-browser-host';
 import { RenderBridge } from './render-bridge';
 import { browserMethodSpecs } from './browser-methods';
+import { realBrowserMethodSpecs } from './real-browser-methods';
 import { shellMethodSpecs } from './shell-methods';
 import { WidgetPreviewHost } from './widget-preview';
 import { widgetPreviewMethodSpecs } from './widget-preview-methods';
@@ -96,6 +98,8 @@ let window: BrowserWindow | null = null;
 let quitting = false;
 let coreHost: CoreHost | null = null;
 let browserHost: BrowserHost | null = null;
+/** 真实浏览器可选驱动（docs/design/69）：本地 loopback relay + 扩展控制。 */
+let realBrowserHost: RealBrowserHost | null = null;
 /** Local plugin render bridge: hidden BrowserWindow + loopback PNG endpoint. */
 let renderBridge: RenderBridge | null = null;
 /** D87 P3b: hidden S2 preview window for widget drafts (never the app's main window). */
@@ -190,6 +194,7 @@ function beginQuit(): void {
   // the tray's: a viewer closing mid-quit must not re-adopt its page into a
   // freshly created hidden host window (that window would keep the app alive).
   browserHost?.closeAll();
+  void realBrowserHost?.shutdown().catch(() => {});
   void renderBridge?.close().catch(() => {});
   renderBridge = null;
   widgetPreviewHost?.dispose();
@@ -319,6 +324,7 @@ function sendAppPort(target?: BrowserWindow): void {
 async function quitApp(): Promise<void> {
   quitting = true;
   browserHost?.closeAll();
+  void realBrowserHost?.shutdown().catch(() => {});
   try {
     if (coreHost) await coreHost.shutdown(CORE_SHUTDOWN_TIMEOUT_MS);
   } finally {
@@ -502,6 +508,9 @@ function bootstrap(): void {
     void bridge.close().catch(() => {});
   });
 
+  // 真实浏览器可选驱动：只创建对象（不监听）；首次 ensurePage / 配对 / 状态查询
+  // 才在 127.0.0.1 随机端口启动本地 relay。
+  realBrowserHost = new RealBrowserHost({ dataDir: sessionDataRoot(process.env) });
   browserHost = new BrowserHost(process.env, {
     // W8 自动接管 · 交还: the core tells the page's running tasks to snapshot
     // before going on. Best effort — a core restart window just drops it.
@@ -971,6 +980,8 @@ function bootstrap(): void {
     // D73: …and so does OAuth consent (shell.openExternal, URL allow-list in shell-methods).
     serverMethods: {
       ...browserMethodSpecs(browserHost),
+      // 真实浏览器可选驱动（端口 B 的 realBrowser.*；core 按设置路由）。
+      ...realBrowserMethodSpecs(realBrowserHost!),
       ...shellMethodSpecs((url) => shell.openExternal(url)),
       // D87 P3b: S2 widget preview (hidden window, created lazily on the first run).
       ...widgetPreviewMethodSpecs(widgetPreviewHost),

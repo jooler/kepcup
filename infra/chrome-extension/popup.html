@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>KepCup 真实浏览器桥接</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="header">
+      <h1>KepCup 真实浏览器桥接</h1>
+      <p class="subtitle">仅连接本机 127.0.0.1 relay</p>
+    </header>
+
+    <section class="card" aria-live="polite">
+      <div class="row">
+        <span class="label">连接状态</span>
+        <span id="status-text" class="value">读取中…</span>
+      </div>
+      <p id="error-text" class="error" hidden></p>
+    </section>
+
+    <section class="card" id="pair-section">
+      <label class="label" for="pair-code">配对码</label>
+      <div class="row gap">
+        <input
+          id="pair-code"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="kepcup-端口-配对码"
+        />
+        <button id="pair-btn" type="button">配对</button>
+      </div>
+      <p class="hint">在 KepCup 设置 → 浏览器 → 真实浏览器里点「生成配对码」，复制到这里。</p>
+      <div class="row">
+        <button id="reset-btn" type="button" class="secondary">断开并清除配对</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="row">
+        <span class="label">受控标签页</span>
+        <span id="bots-count" class="value">0</span>
+      </div>
+      <ul id="bots-list" class="bots"></ul>
+      <p id="bots-empty" class="hint">暂无权属标签页。Bot 调用 browser_open 后会自动创建。</p>
+    </section>
+
+    <section class="card">
+      <p class="hint">
+        真实浏览器与当前 Chrome 共用登录态，但无法按 Bot 隔离 Cookie；Bot 操作期间可在上方「暂停
+        Bot」以手动接管 （登录 / 验证码），完成后点「恢复 Bot」。
+      </p>
+    </section>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

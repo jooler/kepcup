@@ -8,11 +8,16 @@ import {
   browserScreenshotOutputSchema,
   browserSnapshotOutputSchema,
   okOutputSchema,
+  realBrowserCreatePairingOutputSchema,
+  realBrowserRelayStatusOutputSchema,
+  realBrowserResetPairingOutputSchema,
   type BrowserActionOutput,
   type BrowserFetchTextOutput,
   type BrowserNetworkContext,
   type BrowserScreenshotOutput,
   type BrowserSnapshotOutput,
+  type RealBrowserCreatePairingOutput,
+  type RealBrowserRelayStatus,
 } from '@kepcup/shared';
 
 /**
@@ -84,7 +89,36 @@ export interface BrowserHostRpc {
     selector?: string;
     extraSelectors?: string[];
   }): Promise<BrowserFetchTextOutput>;
+  /** 真实浏览器本地 relay 状态（可选：老宿主 / 测试 fake 无此能力）。 */
+  browserRealRelayStatus?(): Promise<RealBrowserRelayStatus>;
+  /** 生成一次性配对码（真实浏览器扩展配对用；只返回一次）。 */
+  browserRealCreatePairing?(): Promise<RealBrowserCreatePairingOutput>;
+  /** 重置真实浏览器配对（断开扩展并要求重新配对）。 */
+  browserRealResetPairing?(): Promise<{ ok: true }>;
 }
+
+/** 驱动配置：每次调用实时读设置（用户切换后下一次工具调用立即生效）。 */
+export interface BrowserDriverConfig {
+  /** 真实浏览器可选驱动是否开启（失败按关闭处理）。 */
+  isRealEnabled: () => Promise<boolean>;
+  /** 解析后的允许域名后缀（传给真实驱动 ensurePage）。 */
+  allowedOrigins: () => Promise<string[]>;
+}
+
+/** 可路由到真实驱动的交互页面方法（fetchText / 清理类除外）。 */
+const REAL_ROUTED_METHODS: ReadonlySet<string> = new Set([
+  'browser.ensurePage',
+  'browser.navigate',
+  'browser.snapshot',
+  'browser.click',
+  'browser.type',
+  'browser.press',
+  'browser.scroll',
+  'browser.screenshot',
+  'browser.back',
+  'browser.close',
+  'browser.setNetworkContext',
+]);
 
 function unavailable(): AppError {
   return new AppError('BROWSER_UNAVAILABLE', '浏览器宿主未连接');
@@ -128,6 +162,33 @@ class DeferredRpc implements BrowserHostRpc {
   #client: BrowserRpcClient | null = null;
   /** In-process target (test fake); takes precedence over the port B client. */
   #facade: BrowserHostRpc | null = null;
+  /** 可选真实浏览器驱动配置（settings 就绪后由 core 注入）。 */
+  #driver: BrowserDriverConfig | null = null;
+
+  configureDriver(config: BrowserDriverConfig | null): void {
+    this.#driver = config;
+  }
+
+  async #realEnabled(): Promise<boolean> {
+    if (this.#driver === null) return false;
+    try {
+      return await this.#driver.isRealEnabled();
+    } catch {
+      return false;
+    }
+  }
+
+  /** 真实模式下的 ensurePage 附加允许域名后缀（失败 = 空 = 只走网络规则）。 */
+  async #withAllowedOrigins(input: unknown): Promise<unknown> {
+    if (this.#driver === null || input === null || typeof input !== 'object') return input;
+    let allowedOrigins: string[] = [];
+    try {
+      allowedOrigins = await this.#driver.allowedOrigins();
+    } catch {
+      // 读取失败：空列表 = 只走内置网络规则（白名单不生效）。
+    }
+    return { ...(input as Record<string, unknown>), allowedOrigins };
+  }
 
   readonly #boundListeners = new Set<() => void>();
 
@@ -161,16 +222,78 @@ class DeferredRpc implements BrowserHostRpc {
     }
   }
 
-  async #call<T>(method: string, input: unknown, output: ZodType<T>): Promise<T> {
+  async #dispatch<T>(
+    method: string,
+    input: unknown,
+    output: ZodType<T>,
+    target: 'auto' | 'builtin' | 'real',
+  ): Promise<T> {
     const facade = this.#facade;
     if (facade !== null) {
+      // 测试 fake 不区分驱动：统一走内置 fake 方法。
       const dispatch = FACADE_METHODS[method];
       if (dispatch === undefined) throw unavailable();
       return output.parse(await dispatch(facade, input));
     }
     const client = this.#client;
     if (client === null) throw unavailable();
+    const useReal = target === 'real' || (target === 'auto' && (await this.#realEnabled()));
+    const routeReal =
+      useReal &&
+      (target === 'real' || REAL_ROUTED_METHODS.has(method)) &&
+      method.startsWith('browser.');
+    if (routeReal) {
+      const realMethod = `realBrowser.${method.slice('browser.'.length)}`;
+      const payload =
+        method === 'browser.ensurePage' ? await this.#withAllowedOrigins(input) : input;
+      return output.parse(await client.call(realMethod, payload));
+    }
     return output.parse(await client.call(method, input));
+  }
+
+  async #call<T>(method: string, input: unknown, output: ZodType<T>): Promise<T> {
+    return this.#dispatch(method, input, output, 'auto');
+  }
+
+  /** 清理类方法两个驱动都清（真实模式失败时仍清内置状态；选中驱动失败才报错）。 */
+  async #cleanupBoth(method: string, input: unknown): Promise<{ ok: true }> {
+    // 测试 fake（bindFacade）没有双驱动之分：只调用一次。
+    if (this.#facade !== null) return this.#call(method, input, okOutputSchema);
+    const preferReal = await this.#realEnabled();
+    const targets: Array<'real' | 'builtin'> = preferReal
+      ? ['real', 'builtin']
+      : ['builtin', 'real'];
+    let selectedOk = false;
+    let firstError: unknown = null;
+    for (const target of targets) {
+      try {
+        await this.#dispatch(method, input, okOutputSchema, target);
+        if (target === targets[0]) selectedOk = true;
+      } catch (error) {
+        if (firstError === null) firstError = error;
+      }
+    }
+    if (!selectedOk && firstError !== null) throw firstError;
+    return { ok: true };
+  }
+
+  #relayCall<T>(method: string, output: ZodType<T>): Promise<T> {
+    const facade = this.#facade;
+    if (facade !== null) {
+      if (method === 'realBrowser.relayStatus' && facade.browserRealRelayStatus !== undefined) {
+        return facade.browserRealRelayStatus().then((value) => output.parse(value));
+      }
+      if (method === 'realBrowser.createPairing' && facade.browserRealCreatePairing !== undefined) {
+        return facade.browserRealCreatePairing().then((value) => output.parse(value));
+      }
+      if (method === 'realBrowser.resetPairing' && facade.browserRealResetPairing !== undefined) {
+        return facade.browserRealResetPairing().then((value) => output.parse(value));
+      }
+      return Promise.reject(unavailable());
+    }
+    const client = this.#client;
+    if (client === null) return Promise.reject(unavailable());
+    return client.call(method, undefined).then((value) => output.parse(value));
   }
 
   ensurePage(input: Parameters<BrowserHostRpc['ensurePage']>[0]) {
@@ -224,23 +347,36 @@ class DeferredRpc implements BrowserHostRpc {
 
   clearBotData(input: Parameters<BrowserHostRpc['clearBotData']>[0]) {
     dropBotBrowserPageStates(this, input.botId);
-    return this.#call('browser.clearBotData', input, okOutputSchema);
+    return this.#cleanupBoth('browser.clearBotData', input);
   }
 
   closeBotPages(input: Parameters<BrowserHostRpc['closeBotPages']>[0]) {
     // The pages are gone: a reopened page (new profile) starts clean.
     dropBotBrowserPageStates(this, input.botId);
-    return this.#call('browser.closeBotPages', input, okOutputSchema);
+    return this.#cleanupBoth('browser.closeBotPages', input);
   }
 
   fetchText(input: Parameters<BrowserHostRpc['fetchText']>[0]) {
-    return this.#call('browser.fetchText', input, browserFetchTextOutputSchema);
+    // W7 后台监看固定走内置宿主：真实模式不接管隐藏取页（见设计文档限制）。
+    return this.#dispatch('browser.fetchText', input, browserFetchTextOutputSchema, 'builtin');
   }
 
   clearProfileData(input: Parameters<BrowserHostRpc['clearProfileData']>[0]) {
     // The host closes every page on the profile (clear and delete alike).
     dropProfileBrowserPageStates(this, `shared:${input.profileId}`);
-    return this.#call('browser.clearProfileData', input, okOutputSchema);
+    return this.#cleanupBoth('browser.clearProfileData', input);
+  }
+
+  browserRealRelayStatus(): Promise<RealBrowserRelayStatus> {
+    return this.#relayCall('realBrowser.relayStatus', realBrowserRelayStatusOutputSchema);
+  }
+
+  browserRealCreatePairing(): Promise<RealBrowserCreatePairingOutput> {
+    return this.#relayCall('realBrowser.createPairing', realBrowserCreatePairingOutputSchema);
+  }
+
+  browserRealResetPairing(): Promise<{ ok: true }> {
+    return this.#relayCall('realBrowser.resetPairing', realBrowserResetPairingOutputSchema);
   }
 }
 
@@ -248,6 +384,12 @@ export type DeferredBrowserHostRpc = BrowserHostRpc & {
   bind(client: BrowserRpcClient | null): void;
   /** Binds an in-process implementation (integration test fakes). */
   bindFacade(facade: BrowserHostRpc | null): void;
+  /** 注入驱动配置（core start 在 settings 就绪后调用）。 */
+  configureDriver(config: BrowserDriverConfig | null): void;
+  /** 真实浏览器 relay 控制面（设置卡 / Bot 控制用）。 */
+  browserRealRelayStatus(): Promise<RealBrowserRelayStatus>;
+  browserRealCreatePairing(): Promise<RealBrowserCreatePairingOutput>;
+  browserRealResetPairing(): Promise<{ ok: true }>;
   /**
    * W7: called whenever a host gets bound (port B arrived / re-bound, or a
    * test fake) — work deferred while the host was unavailable resumes.

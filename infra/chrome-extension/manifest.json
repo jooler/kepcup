@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "KepCup 真实浏览器桥接",
+  "version": "0.1.0",
+  "description": "KepCup 可选真实浏览器驱动：经本地 127.0.0.1 relay 与桌面端通信，用 chrome.debugger 驱动受控标签页。",
+  "permissions": ["debugger", "tabs", "tabGroups", "storage", "alarms"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "KepCup 真实浏览器桥接",
+    "default_popup": "popup.html"
+  },
+  "minimum_chrome_version": "116"
+}

@@ -12,6 +12,9 @@ import {
   browserProfilesRenameInputSchema,
   browserProfileIdInputSchema,
   browserProfilesMutateOutputSchema,
+  realBrowserRelayStatusOutputSchema,
+  realBrowserCreatePairingOutputSchema,
+  realBrowserResetPairingOutputSchema,
   settingsUpdateInputSchema,
   inkcopHealthOutputSchema,
   inkcopListAgentsOutputSchema,
@@ -3141,6 +3144,16 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         await domain.browserProfiles.clear(input.id);
         return { profiles: await domain.browserProfiles.list() };
       },
+    ),
+    // 真实浏览器可选驱动控制面（设置卡）：转调端口 B 的 realBrowser.*（本地 relay）。
+    'browserReal.status': method(voidInput, realBrowserRelayStatusOutputSchema, async () =>
+      services.browserRpc.browserRealRelayStatus(),
+    ),
+    'browserReal.createPairing': method(voidInput, realBrowserCreatePairingOutputSchema, async () =>
+      services.browserRpc.browserRealCreatePairing(),
+    ),
+    'browserReal.resetPairing': method(voidInput, realBrowserResetPairingOutputSchema, async () =>
+      services.browserRpc.browserRealResetPairing(),
     ),
     // D80 offer cards: deterministic creation / decline, no bot wake-up.
     'schedules.acceptOffer': method(

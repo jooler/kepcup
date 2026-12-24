@@ -1429,6 +1429,20 @@ export const settingsSchema = z.object({
    */
   botHomeTrusted: z.boolean().default(true),
   /**
+   * 真实浏览器（可选驱动，docs/design/69-real-browser-driver.md）：默认关闭。
+   * 开启后 Bot 浏览器工具改走「Chrome MV3 扩展 + 桌面本地 relay + 扩展内
+   * chrome.debugger」驱动真实 Chromium，复用用户真实登录态；关闭时走内置
+   * Electron BrowserHost（默认）。全局安全开关，只能由用户在设置卡里改
+   * （`write('user-only')`）；真实模式限制（无每 Bot Cookie 隔离等）见文档。
+   */
+  browserRealEnabled: z.boolean().default(false),
+  /**
+   * 真实浏览器可选域名白名单（换行 / 逗号分隔的域名后缀，如 `example.com`）。
+   * 空 = 仅按内置网络规则放行公网；非空 = 只允许命中白名单的 http/https 导航
+   * 与子请求（仍经同一 DNS fail-closed 判定）。平铺顶层字符串（generic 标量纪律）。
+   */
+  browserRealAllowedOrigins: z.string().default(''),
+  /**
    * 外部智能体（D72）：目录 id → 本机启用状态。并发不另设字段，沿用
    * `providerConcurrency['agent:{id}']`（catchall）。
    */

@@ -131,6 +131,7 @@ export const SETTING_CARD_CONTRIBUTIONS: readonly SettingCardContribution[] = [
     embeddable: (_item, ctx) => ctx.workdirId !== null,
   },
   { key: 'browser-profiles', componentName: 'BrowserProfilesSection', embeddable: always },
+  { key: 'browser-real', componentName: 'BrowserRealSection', embeddable: always },
 
   // --- 环境 -----------------------------------------------------------------
   { key: 'environment-toolchains', componentName: 'EnvironmentSection', embeddable: always },
