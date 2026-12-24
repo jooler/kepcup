@@ -308,6 +308,33 @@ describe('shared draft store', () => {
     expect(calls('collab.draft.update')).toHaveLength(1);
   });
 
+  it('oversized draft stays local without pushing and resumes once it shrinks', async () => {
+    await sharedDraft.enter('conv-1', Symbol('composer'));
+    expect(sharedDraft.state).toBe('owner');
+    h.calls.length = 0;
+    sharedDraft.noteLocalChange({
+      doc: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'x'.repeat(300_000) }] }],
+      },
+      mentions: [],
+      replyTo: null,
+      attachments: [],
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(calls('collab.draft.update')).toHaveLength(0);
+    expect(sharedDraft.state).toBe('owner');
+
+    const smallDoc = {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'ok' }] }],
+    };
+    sharedDraft.noteLocalChange({ doc: smallDoc, mentions: [], replyTo: null, attachments: [] });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(calls('collab.draft.update')).toHaveLength(1);
+    expect(calls('collab.draft.update')[0]?.input.doc).toEqual(smallDoc);
+  });
+
   it('sending while a reader claims the lease first', async () => {
     h.busy = true;
     h.lease = {

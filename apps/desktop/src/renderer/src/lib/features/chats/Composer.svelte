@@ -54,6 +54,8 @@
     composerNodes,
     mergeMentionTokens,
   } from './composer-editor';
+  import { pastePlainTextAsSingleNode, shouldBypassRichPaste } from './composer-paste';
+  import { findComposerSuggestionMatch } from './composer-suggestion';
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import { avatarOnFillForeground, resolveAccentColor } from '$lib/avatars/presets';
   import MentionChip from './MentionChip.svelte';
@@ -542,7 +544,9 @@
     const host = editorHostEl;
     const pill = composerPillEl;
     if (host === null) return;
-    const empty = ((editorInstance ?? editor)?.getText().length ?? 0) === 0;
+    // 用已缓存的派生空态，不再每次 update 都 getText() 复制整份正文（大文本
+    // 粘贴后每次击键都会走到这里）。
+    const empty = composerEmpty;
     const wraps = host.scrollHeight > COMPOSER_SINGLE_LINE_MAX_PX;
     // 以已渲染的布局为准（状态可能已改、DOM 尚未刷新）。
     const layout = pill?.dataset.multiline === 'true' ? 'stacked' : 'single';
@@ -581,26 +585,37 @@
     }
   }
 
-  /** 编辑器原生 JSON → docJson/mentionTokens 单向同步 + 多行形态测量。 */
-  function syncFromEditor(ed: Editor): void {
-    docJson = ed.getJSON();
-    mentionTokens = collectMentionTokens(docJson);
+  /**
+   * 编辑器原生 JSON → docJson/mentionTokens 单向同步 + 多行形态测量。
+   * 返回同一份快照给 update 监听器复用于共享草稿上报，避免每次 update
+   * 重复 getJSON / 遍历整份文档。
+   */
+  function syncFromEditor(ed: Editor): { doc: JSONContent; tokens: string[] } {
+    // 先在普通对象上收集 token，再写入 $state（避免走深代理读整棵树）。
+    const doc = ed.getJSON();
+    const tokens = collectMentionTokens(doc);
+    docJson = doc;
+    mentionTokens = tokens;
     queueMicrotask(() => {
       measureMultiline();
     });
+    return { doc, tokens };
   }
 
   /**
    * 本地编辑 → 共享草稿。持有时防抖上传；只读 / 空闲端由 store 先自动抢
    * 编辑权再推（2026-12 取消显式接管）。防抖在 store 内。
    */
-  function noteSharedDraftChange(ed: Editor): void {
+  function noteSharedDraftChange(
+    ed: Editor,
+    synced?: { doc: JSONContent; tokens: string[] },
+  ): void {
     const conversationId = chatSession.view?.conversation.id ?? null;
     if (conversationId === null) return;
-    const doc = ed.getJSON();
+    const doc = synced?.doc ?? ed.getJSON();
     sharedDraft.noteLocalChange({
       doc,
-      mentions: collectMentionTokens(doc),
+      mentions: synced?.tokens ?? collectMentionTokens(doc),
       replyTo: replyTo?.id ?? null,
       attachments: composerDrafts.attachmentsMetadata(conversationId),
     });
@@ -902,6 +917,10 @@
                     suggestion: {
                       char: '@',
                       placement: 'top-start',
+                      // 大文本单节点粘贴后仍能快速定位候选：只回看光标前有限窗口，
+                      // 避免默认实现每次击键对整段大文本跑 matchAll 并生成全部匹配。
+                      allowedPrefixes: [' ', '\n'],
+                      findSuggestionMatch: findComposerSuggestionMatch,
                       items: ({ query }) => {
                         const q = query.trim().toLowerCase();
                         const matched = mentionTargets.filter(
@@ -998,6 +1017,23 @@
               if (action === 'send') void sendCurrent();
               return true;
             },
+            // 大文本粘贴快路径：默认纯文本粘贴按行拆成段落节点，几千行就造出
+            // 几千个 ProseMirror / DOM 节点，后续每次击键的 getJSON / 深代理 /
+            // 落盘全被拖死；富文本剪贴板还会放大 HTML 解析成本。超过阈值时
+            // 绕过默认解析，把规范化后的纯文本作为单个文本节点插入（换行由
+            // pre-wrap 正常显示，getMarkdown 也原样保留）。小粘贴行为不变。
+            handlePaste: (view, event) => {
+              const clipboard = event.clipboardData;
+              if (clipboard === null) return false;
+              const files = clipboard.files;
+              if (files !== undefined && files.length > 0) return false;
+              const text = clipboard.getData('text/plain');
+              const html = clipboard.getData('text/html');
+              if (!shouldBypassRichPaste({ text, html })) return false;
+              event.preventDefault();
+              pastePlainTextAsSingleNode(view, text);
+              return true;
+            },
           },
           // 初次挂载 docJson 还是空文档（会话草稿由水合 effect 写入）；语音模式
           // 切换会卸载/重建编辑器，用当前 docJson 重建 = 文字草稿原样保留（53 号）。
@@ -1006,12 +1042,12 @@
         }),
     );
     ed.on('update', () => {
-      syncFromEditor(ed);
+      const synced = syncFromEditor(ed);
       // 任务直注没有协作上下文：不报「正在输入」，也不同步共享草稿。
       if (injectMode) return;
       // 用户输入（含粘贴 / 拖入）立即转 typing；远端快照回填 / 发送清空不算。
       if (!applyingRemote && !clearingAfterSend) presence.noteTyping();
-      if (!applyingRemote) noteSharedDraftChange(ed);
+      if (!applyingRemote) noteSharedDraftChange(ed, synced);
     });
     ed.on('selectionUpdate', () => {
       if (injectMode || applyingRemote || !ed.isFocused) return;

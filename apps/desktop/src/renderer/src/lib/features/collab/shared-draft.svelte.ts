@@ -12,6 +12,7 @@ import { connections, type SourceId } from '$lib/rpc/connections.svelte';
 import { composerDrafts } from '$lib/features/chats/composer-drafts.svelte';
 import { EMPTY_COMPOSER_DOC, isComposerDocEmpty } from '$lib/features/chats/composer-draft-persist';
 import { clientIdentity } from './client-identity';
+import { exceedsCollabDraftLimits } from './shared-draft-limits';
 
 /**
  * 共享草稿（D120，docs/design/57-multi-client-collaboration.md §4）。
@@ -277,6 +278,10 @@ export class SharedDraftStore {
       return;
     }
     if (this.#composing || this.state === 'offline') return;
+    // 超出共享草稿服务端上限（如粘贴几十万字符）：只保留本地草稿，不推大
+    // payload（服务端必然拒绝；snapshot + 序列化会把主线程冻结）。等内容
+    // 缩回上限内后下一次变更会正常推送。
+    if (exceedsCollabDraftLimits(input)) return;
     this.#schedulePush();
   }
 
@@ -756,6 +761,9 @@ export class SharedDraftStore {
     const conversationId = this.#conversationId;
     const pending = this.#pending;
     if (conversationId === null || pending === null || this.state !== 'owner') return;
+    // 超限草稿（含 claim 后 / 重连后的补推路径）：本地保留 pending，但绝不
+    // 发送（服务端还会拒绝），避免 snapshot / 端口传输卡死界面。
+    if (exceedsCollabDraftLimits(pending)) return;
     try {
       const identity = this.#identity();
       const result = (await this.#conn().call('collab.draft.update', {
