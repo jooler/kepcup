@@ -88,7 +88,9 @@
     const main = mainModel;
     const light = lightModel;
     const unchanged =
-      settings !== null && main === settings.defaultMainModel && light === settings.defaultLightModel;
+      settings !== null &&
+      main === settings.defaultMainModel &&
+      light === settings.defaultLightModel;
     if (!unchanged) {
       try {
         await settingsStore.update({ defaultMainModel: main, defaultLightModel: light });
@@ -284,8 +286,7 @@
       await settingsStore.update({
         capabilityModels: {
           ...settings.capabilityModels,
-          [capability]:
-            provider.length > 0 && model.length > 0 ? { provider, model } : null,
+          [capability]: provider.length > 0 && model.length > 0 ? { provider, model } : null,
         },
       });
     } catch (error) {
@@ -323,7 +324,11 @@
       <div class="flex items-center justify-between gap-4 py-3.5">
         <span class="text-sm" id="default-main-label">{t('settings.defaultMainModel')}</span>
         <div class="w-64 max-w-[60%]">
-          <ModelSelectField bind:value={mainModel} testid="default-main-model" labelledBy="default-main-label" />
+          <ModelSelectField
+            bind:value={mainModel}
+            testid="default-main-model"
+            labelledBy="default-main-label"
+          />
         </div>
       </div>
       <div class="flex items-center justify-between gap-4 py-3.5">
@@ -332,7 +337,11 @@
           <p class="text-xs text-muted-foreground">{t('settings.defaultLightModelHint')}</p>
         </div>
         <div class="w-64 max-w-[60%] shrink-0">
-          <ModelSelectField bind:value={lightModel} testid="default-light-model" labelledBy="default-light-label" />
+          <ModelSelectField
+            bind:value={lightModel}
+            testid="default-light-model"
+            labelledBy="default-light-label"
+          />
         </div>
       </div>
       <div class="flex items-center justify-between gap-4 py-3.5">
@@ -353,7 +362,8 @@
               <option value={agent.id}>{agent.name}</option>
             {/each}
             {#if taskAgentId !== '' && taskAgentKnown === null}
-              <option value={taskAgentId}>{taskAgentId}{t('settings.taskEngineUnavailable')}</option>
+              <option value={taskAgentId}>{taskAgentId}{t('settings.taskEngineUnavailable')}</option
+              >
             {/if}
           </select>
         </div>
@@ -400,14 +410,18 @@
               <option value={option.ref}>{option.label}</option>
             {/each}
             {#if backgroundModelValue !== '' && !settingsStore.availableModelOptions.some((option) => option.ref === backgroundModelValue)}
-              <option value={backgroundModelValue}>{backgroundModelValue}{t('settings.widgetReviewModelUnavailable')}</option>
+              <option value={backgroundModelValue}
+                >{backgroundModelValue}{t('settings.widgetReviewModelUnavailable')}</option
+              >
             {/if}
           </select>
         </div>
       </div>
       <div class="flex items-center justify-between gap-4 py-3.5">
         <div class="min-w-0">
-          <span class="text-sm" id="widget-review-model-label">{t('settings.widgetReviewModel')}</span>
+          <span class="text-sm" id="widget-review-model-label"
+            >{t('settings.widgetReviewModel')}</span
+          >
           <p class="text-xs text-muted-foreground">{t('settings.widgetReviewModelHint')}</p>
         </div>
         <div class="w-64 max-w-[60%] shrink-0">
@@ -424,7 +438,9 @@
               <option value={option.ref}>{option.label}</option>
             {/each}
             {#if reviewModel !== '' && !settingsStore.availableModelOptions.some((option) => option.ref === reviewModel)}
-              <option value={reviewModel}>{reviewModel}{t('settings.widgetReviewModelUnavailable')}</option>
+              <option value={reviewModel}
+                >{reviewModel}{t('settings.widgetReviewModelUnavailable')}</option
+              >
             {/if}
           </select>
         </div>
@@ -448,7 +464,9 @@
               <option value={option.ref}>{option.label}</option>
             {/each}
             {#if microAppModelValue !== '' && !settingsStore.availableModelOptions.some((option) => option.ref === microAppModelValue)}
-              <option value={microAppModelValue}>{microAppModelValue}{t('settings.microAppModelUnavailable')}</option>
+              <option value={microAppModelValue}
+                >{microAppModelValue}{t('settings.microAppModelUnavailable')}</option
+              >
             {/if}
           </select>
         </div>
@@ -480,11 +498,17 @@
       {#each CAPABILITY_MODEL_KEYS as capability (capability)}
         {@const stored = slotStored(capability)}
         {@const options = slotOptions(capability)}
-        <div class="flex flex-wrap items-center gap-x-3 gap-y-2 py-3.5" data-testid={`capability-slot-${capability}`}>
+        <div
+          class="flex flex-wrap items-center gap-x-3 gap-y-2 py-3.5"
+          data-testid={`capability-slot-${capability}`}
+        >
           <div class="min-w-40 flex-1 basis-48">
             <span class="text-sm">{t(`settings.capabilityTitle.${capability}`)}</span>
             {#if stored !== null}
-              <p class="text-xs text-muted-foreground" data-testid={`capability-slot-current-${capability}`}>
+              <p
+                class="text-xs text-muted-foreground"
+                data-testid={`capability-slot-current-${capability}`}
+              >
                 {providerNameById.get(stored.provider) ?? stored.provider} · {stored.model}
                 {#if !(hasKeyById.get(stored.provider) ?? false)}
                   · {t('settings.capabilitySlotKeyMissing')}
@@ -498,7 +522,9 @@
                 {/if}
               </p>
             {:else}
-              <p class="text-xs text-muted-foreground">{t(`settings.capabilityHint.${capability}`)}</p>
+              <p class="text-xs text-muted-foreground">
+                {t(`settings.capabilityHint.${capability}`)}
+              </p>
             {/if}
             {#if pluginProvidedCount(capability) > 0}
               <!-- D124：插件提供的条目只读入口（决策 10：条目不进设置目录，入口行不挂锚点） -->
@@ -527,7 +553,7 @@
                 <option value={option.value}>{option.label}</option>
               {/each}
             </select>
-            {#if stored !== null}
+            {#if stored !== null && capability !== 'decision'}
               <Button
                 size="sm"
                 variant="secondary"

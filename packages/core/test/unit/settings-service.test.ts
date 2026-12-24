@@ -345,3 +345,47 @@ describe('SettingsService：默认中转地址迁移（remote.kepcup.com → rem
     expect(db.stored).toBe(original);
   });
 });
+
+describe('SettingsService：决策模型能力互斥', () => {
+  it('读取时存量异常组合按决策优先归一化为只保留 decision', async () => {
+    const stored = {
+      modelProviders: [
+        {
+          id: 'custom:d',
+          vendor: null,
+          name: 'D',
+          baseUrl: 'https://d.example.com/v1',
+          models: [{ id: 'dec', capabilities: ['chat', 'decision', 'embedding'] }],
+        },
+      ],
+    };
+    const settings = await new SettingsService(fakeDb(JSON.stringify(stored)), CLOCK).get();
+    expect(settings.modelProviders[0]!.models[0]!.capabilities).toEqual(['decision']);
+  });
+
+  it('写入同时声明 decision 与其他能力的模型被 schema 拒绝', async () => {
+    const service = new SettingsService(fakeDb(JSON.stringify({})), CLOCK);
+    await expect(
+      service.update({
+        modelProviders: [
+          {
+            id: 'custom:d',
+            vendor: null,
+            name: 'D',
+            baseUrl: 'https://d.example.com/v1',
+            enabled: true,
+            api: 'openai-completions',
+            builtinCatalog: false,
+            models: [
+              {
+                id: 'dec',
+                contextWindow: 128_000,
+                capabilities: ['decision', 'chat'],
+              },
+            ],
+          },
+        ],
+      }),
+    ).rejects.toThrow();
+  });
+});

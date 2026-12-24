@@ -442,22 +442,35 @@ export const customInstanceIdPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const providerInstanceIdSchema = z.string().regex(/^(custom:)?[a-z0-9][a-z0-9_-]{0,63}$/);
 
 /** 供应商实例上单个模型的登记：对话模型标 `chat`，专有模型标各自能力。 */
-export const providerModelSchema = z.object({
-  id: z.string().min(1).max(200),
-  /** 展示名；缺省用 id。 */
-  name: z.string().min(1).max(200).optional(),
-  /** 上下文窗口。 */
-  contextWindow: z.number().int().positive().max(10_000_000).default(128_000),
-  /**
-   * Input modalities (P11)：含 `image` 的模型可接收浏览器截图；缺省 = 纯文本。
-   */
-  input: z
-    .array(z.enum(['text', 'image']))
-    .min(1)
-    .optional(),
-  /** 能力声明（docs/design/16-capability-models.md）；每项能力运行时按此路由。 */
-  capabilities: z.array(modelCapabilitySchema).min(1).default(['chat']),
-});
+export const providerModelSchema = z
+  .object({
+    id: z.string().min(1).max(200),
+    /** 展示名；缺省用 id。 */
+    name: z.string().min(1).max(200).optional(),
+    /** 上下文窗口。 */
+    contextWindow: z.number().int().positive().max(10_000_000).default(128_000),
+    /**
+     * Input modalities (P11)：含 `image` 的模型可接收浏览器截图；缺省 = 纯文本。
+     */
+    input: z
+      .array(z.enum(['text', 'image']))
+      .min(1)
+      .optional(),
+    /** 能力声明（docs/design/16-capability-models.md）；每项能力运行时按此路由。 */
+    capabilities: z.array(modelCapabilitySchema).min(1).default(['chat']),
+  })
+  .superRefine((model, ctx) => {
+    if (
+      model.capabilities.includes('decision') &&
+      model.capabilities.some((capability) => capability !== 'decision')
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['capabilities'],
+        message: '「决策模型」能力与其他能力互斥，只能单独声明',
+      });
+    }
+  });
 export type ProviderModel = z.infer<typeof providerModelSchema>;
 
 /**
@@ -664,6 +677,7 @@ export const capabilityModelsSchema = z.object({
   multimodal: capabilityModelSchema.nullable().default(null),
   asr: capabilityModelSchema.nullable().default(null),
   tts: capabilityModelSchema.nullable().default(null),
+  decision: capabilityModelSchema.nullable().default(null),
 });
 export type CapabilityModels = z.infer<typeof capabilityModelsSchema>;
 /** 能力模型配置的 key（不含 chat）。 */
@@ -2404,7 +2418,16 @@ export const setupRequirementSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('main-model') }),
   z.object({
     kind: z.literal('capability-model'),
-    capability: z.enum(['embedding', 'rerank', 'multimodal', 'asr', 'tts', 'image', 'video']),
+    capability: z.enum([
+      'embedding',
+      'rerank',
+      'multimodal',
+      'asr',
+      'tts',
+      'decision',
+      'image',
+      'video',
+    ]),
     // D124：插件条目路径缺凭据时携带定位（全局槽位路径不带这三个字段，渲染端据此
     // 出插件实例凭据卡而不是全局设置卡）。凭据永不经模型，payload 由宿主生成。
     pluginId: z.string().optional(),

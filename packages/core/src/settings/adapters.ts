@@ -634,9 +634,9 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
 
   /** 支持该能力的供应商实例：内置厂商按描述符能力矩阵，自定义实例限有事实
    *  标准的 OpenAI 兼容接口（向量 / TTS / ASR，DEV-133 起语音也是标准端点）；
-   *  停用的实例不进候选。图片识别（multimodal）另算：用户已添加的任意供应商
-   *  实例里，只要存在声明多模态 / 支持图片输入的模型（含 pi 目录回填的
-   *  deepseek-flash、glm-5.3-flash 等视觉对话模型）就进候选。 */
+   *  停用的实例不进候选。图片识别（multimodal）与决策模型（decision）另算：
+   *  用户已添加的任意供应商实例里，只要存在相应能力声明的模型就进候选
+   *  （图片识别同时包含支持图片输入的模型与 pi 目录回填的视觉模型）。 */
   const capableProviders = async (capability: CapabilityModelKey): Promise<ProviderInfo[]> => {
     const settings = await deps.settings.get();
     const instanceIds = new Set(settings.modelProviders.map((p) => p.id));
@@ -647,7 +647,7 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
     return providers
       .filter((provider) => {
         if (!provider.enabled) return false;
-        if (capability === 'multimodal') {
+        if (capability === 'multimodal' || capability === 'decision') {
           // 未添加的 pi 内置目录 / 占位供应商没有可配置模型，不进候选。
           if (provider.kind === 'builtin' && !instanceIds.has(provider.id)) return false;
           if (
@@ -744,6 +744,14 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
       if (model === undefined || model.length === 0) {
         return { ok: false, message: 'model 不能为空' };
       }
+      if (
+        capability === 'decision' &&
+        !capabilityModelOptions(candidate, 'decision').some(
+          (option) => option.value === `${provider}/${model}`,
+        )
+      ) {
+        return { ok: false, message: `模型「${model}」未声明「决策模型」能力` };
+      }
       return { ok: true, values: { ...values, provider, model: `${provider}/${model}` } };
     },
     write: async (item, { next, secrets }) => {
@@ -753,6 +761,19 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
       const model = ref.includes('/') ? ref.slice(ref.indexOf('/') + 1) : ref;
       if (provider.length === 0 || model.length === 0) {
         throw new AppError('INVALID_INPUT', '需要选择供应商与模型');
+      }
+      if (capability === 'decision') {
+        const candidate = (await deps.providers.list()).find(
+          (entry) => entry.id === provider && entry.enabled,
+        );
+        const allowed =
+          candidate !== undefined &&
+          capabilityModelOptions(candidate, 'decision').some(
+            (option) => option.value === `${provider}/${model}`,
+          );
+        if (!allowed) {
+          throw new AppError('INVALID_INPUT', `模型「${provider}/${model}」未声明「决策模型」能力`);
+        }
       }
       // 旧值要在任何写入之前取：写完后要靠它判断向量模型是否真的换了。
       const previous = (await deps.settings.get()).capabilityModels[capability];

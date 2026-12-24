@@ -41,6 +41,7 @@ export const CAPABILITY_SETTING_IDS = {
   multimodal: 'capability.multimodal',
   asr: 'capability.asr',
   tts: 'capability.tts',
+  decision: 'capability.decision',
 } as const;
 
 const CAPABILITY_ITEMS: readonly SettingItem[] = (
@@ -79,6 +80,13 @@ const CAPABILITY_ITEMS: readonly SettingItem[] = (
       '把文字读出来、生成语音',
       ['朗读', '生成语音', '配音'],
       ['tts', '语音合成', '朗读'],
+    ],
+    [
+      'decision',
+      '决策模型',
+      '用于需要模型做判断与决策的能力（后续功能逐步接入）',
+      ['决策', '判断', '选择'],
+      ['decision', '决策', '判断'],
     ],
   ] as const
 ).map(([capability, title, summary, enables, keywords]) =>

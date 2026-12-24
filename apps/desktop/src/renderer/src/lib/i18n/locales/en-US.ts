@@ -387,11 +387,14 @@ export const enUS = {
     'Tests use the vendor, model, and API key currently entered (without saving; if the key is blank, the saved key is used) and send one minimal real request. Click Save to persist.',
   'settings.saveAndClose': 'Save and close',
   'settings.capabilityMissingFields': 'Choose a vendor and enter a model ID',
+  'settings.capabilityDecisionModelRequired':
+    'Choose a model that declares the "Decision" capability',
   'settings.capabilityTitle.embedding': 'Embedding model',
   'settings.capabilityTitle.rerank': 'Rerank model',
   'settings.capabilityTitle.multimodal': 'Image recognition model',
   'settings.capabilityTitle.asr': 'Speech recognition model',
   'settings.capabilityTitle.tts': 'Speech generation model',
+  'settings.capabilityTitle.decision': 'Decision model',
   'settings.capabilityHint.embedding':
     'Used for memory retrieval when Vector source is set to Vendor API. Changing the model rebuilds the vector index.',
   'settings.capabilityHint.rerank':
@@ -400,6 +403,8 @@ export const enUS = {
     'Recognizes images as a fallback when the conversation model does not accept image input, and for standalone image understanding calls. Both multimodal models and chat models that accept image input (such as deepseek-flash or glm-5.3-flash) can be selected.',
   'settings.capabilityHint.asr': 'Converts voice messages to text.',
   'settings.capabilityHint.tts': 'Text to speech.',
+  'settings.capabilityHint.decision':
+    'Model used for judgment and decision-making capabilities (more capabilities coming later).',
   'settings.capability.chat': 'Chat',
   'settings.capability.embedding': 'Embedding',
   'settings.capability.rerank': 'Rerank',
@@ -408,6 +413,7 @@ export const enUS = {
   'settings.capability.video': 'Video generation',
   'settings.capability.tts': 'Speech synthesis',
   'settings.capability.asr': 'Speech recognition',
+  'settings.capability.decision': 'Decision',
   'settings.modelPlaceholder': 'Select a model (provider/model ID)',
   'settings.concurrency': 'Per-vendor concurrency limit',
   'settings.providersSection': 'Model vendors and endpoints',
@@ -486,7 +492,7 @@ export const enUS = {
   'settings.modelDialogContextInvalid': 'Context window must be a positive integer',
   'settings.modelDialogCapability': 'Capabilities',
   'settings.modelDialogCapabilityHint':
-    'Declared capabilities become candidates in the "Model Config" slots; chat models must keep "Chat".',
+    'Declared capabilities become candidates in the "Model Config" slots; chat models must keep "Chat". "Decision" is exclusive: checking it clears and locks all other capabilities.',
   'settings.modelDialogCapabilityRequired': 'Declare at least one capability',
   'settings.modelDialogInputImage': 'Accepts image input',
   'settings.modelDialogInputImageHint':
@@ -4528,6 +4534,11 @@ export const enUS = {
   'settingsItem.capability.tts.summary': 'Reads text aloud and generates speech',
   'settingsItem.capability.tts.field.provider': 'Provider',
   'settingsItem.capability.tts.field.model': 'Model',
+  'settingsItem.capability.decision.title': 'Decision model',
+  'settingsItem.capability.decision.summary':
+    'Model used for judgment and decision-making capabilities (more capabilities coming later)',
+  'settingsItem.capability.decision.field.provider': 'Provider',
+  'settingsItem.capability.decision.field.model': 'Model',
   'settingsItem.models.embedding-local.title': 'Local embedding model',
   'settingsItem.models.embedding-local.summary':
     'Download and use a local embedding model so memory search no longer depends on provider APIs',

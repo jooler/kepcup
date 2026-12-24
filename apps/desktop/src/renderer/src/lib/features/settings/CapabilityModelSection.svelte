@@ -128,6 +128,9 @@
     if (provider === '' || model.trim().length === 0) {
       throw new Error(t('settings.capabilityMissingFields'));
     }
+    if (capability === 'decision' && !choices.includes(model.trim())) {
+      throw new Error(t('settings.capabilityDecisionModelRequired'));
+    }
     await settingsStore.update({
       capabilityModels: {
         ...settings.capabilityModels,
@@ -368,15 +371,17 @@
           </Button>
         {/if}
       {/if}
-      <Button
-        size="sm"
-        variant="secondary"
-        disabled={busy || testing || provider === '' || model.trim().length === 0}
-        onclick={() => void test()}
-        data-testid={`${testid}-test`}
-      >
-        {testing ? t('settings.testing') : t('settings.test')}
-      </Button>
+      {#if capability !== 'decision'}
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={busy || testing || provider === '' || model.trim().length === 0}
+          onclick={() => void test()}
+          data-testid={`${testid}-test`}
+        >
+          {testing ? t('settings.testing') : t('settings.test')}
+        </Button>
+      {/if}
       {#if stored !== null}
         <Button
           size="sm"

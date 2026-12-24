@@ -362,3 +362,142 @@ describe('capability.multimodal（图片识别模型）候选与写入', () => {
     });
   });
 });
+
+describe('capability.decision（决策模型）候选与校验', () => {
+  function decisionHarness() {
+    let settings = settingsSchema.parse({
+      modelProviders: [
+        {
+          id: 'custom:dec',
+          vendor: null,
+          name: 'Decision',
+          baseUrl: 'https://dec.example/v1',
+          enabled: true,
+          models: [
+            { id: 'dec-1', capabilities: ['decision'], contextWindow: 128_000 },
+            { id: 'chat-1', capabilities: ['chat'], contextWindow: 128_000 },
+          ],
+        },
+        {
+          id: 'custom:chat',
+          vendor: null,
+          name: 'Chat',
+          baseUrl: 'https://chat.example/v1',
+          enabled: true,
+          models: [{ id: 'chat-only', capabilities: ['chat'], contextWindow: 128_000 }],
+        },
+      ],
+    });
+    const providers = (): ProviderInfo[] => [
+      {
+        id: 'custom:dec',
+        name: 'Decision',
+        kind: 'custom',
+        enabled: true,
+        hasKey: true,
+        keyPreviews: [],
+        models: [
+          {
+            id: 'dec-1',
+            name: 'dec-1',
+            contextWindow: 128_000,
+            capabilities: ['decision'],
+          },
+          {
+            id: 'chat-1',
+            name: 'chat-1',
+            contextWindow: 128_000,
+            capabilities: ['chat'],
+          },
+        ],
+      },
+      {
+        id: 'custom:chat',
+        name: 'Chat',
+        kind: 'custom',
+        enabled: true,
+        hasKey: true,
+        keyPreviews: [],
+        models: [
+          {
+            id: 'chat-only',
+            name: 'chat-only',
+            contextWindow: 128_000,
+            capabilities: ['chat'],
+          },
+        ],
+      },
+    ];
+    const deps: AdapterDeps = {
+      settings: {
+        get: async () => settings,
+        update: async (patch) => {
+          settings = settingsSchema.parse({ ...settings, ...patch });
+          return settings;
+        },
+      },
+      secrets: { hasValue: async () => false, setValue: async () => undefined },
+      providers: { list: async () => providers(), setKey: async () => undefined },
+      bots: { get: async () => null },
+      botProfiles: {
+        apply: async () => ({
+          bot: {} as never,
+          changedItemIds: [],
+          settle: async () => undefined,
+        }),
+      },
+      publish: () => undefined,
+    };
+    return { adapter: capabilityAdapter(deps), settings: () => settings };
+  }
+
+  it('候选只包含声明了 decision 能力的模型与实例', async () => {
+    const rig = decisionHarness();
+    const target = item(CAPABILITY_SETTING_IDS.decision);
+    const fieldOf = (name: string) => target.fields.find((field) => field.name === name)!;
+    expect((await rig.adapter.options!(fieldOf('provider'), target)).map((o) => o.value)).toEqual([
+      'custom:dec',
+    ]);
+    expect((await rig.adapter.options!(fieldOf('model'), target)).map((o) => o.value)).toEqual([
+      'custom:dec/dec-1',
+    ]);
+  });
+
+  it('normalize 拒绝未声明 decision 的模型，缺省模型取首个候选', async () => {
+    const rig = decisionHarness();
+    const target = item(CAPABILITY_SETTING_IDS.decision);
+    const rejected = await rig.adapter.normalize!(target, {
+      provider: 'custom:dec',
+      model: 'custom:dec/chat-1',
+    });
+    expect(rejected).toMatchObject({ ok: false });
+    if (!rejected.ok) expect(rejected.message).toContain('未声明「决策模型」能力');
+    const normalized = await rig.adapter.normalize!(target, { provider: 'custom:dec' });
+    expect(normalized).toMatchObject({
+      ok: true,
+      values: { provider: 'custom:dec', model: 'custom:dec/dec-1' },
+    });
+  });
+
+  it('write 校验决策能力并保存 capabilityModels.decision', async () => {
+    const rig = decisionHarness();
+    const target = item(CAPABILITY_SETTING_IDS.decision);
+    const targetRef = { botId: null, conversationId: null, workdirId: null };
+    await expect(
+      rig.adapter.write!(
+        target,
+        { next: { provider: 'custom:dec', model: 'custom:dec/chat-1' }, secrets: {} },
+        targetRef,
+      ),
+    ).rejects.toThrow(/未声明「决策模型」能力/);
+    await rig.adapter.write!(
+      target,
+      { next: { provider: 'custom:dec', model: 'custom:dec/dec-1' }, secrets: {} },
+      targetRef,
+    );
+    expect(rig.settings().capabilityModels.decision).toEqual({
+      provider: 'custom:dec',
+      model: 'dec-1',
+    });
+  });
+});

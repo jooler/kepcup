@@ -75,7 +75,7 @@ export interface MediaUsageContext {
  * image / video 已从 settings 键收窄掉——这两类能力只走插件条目路径
  * （`#resolveEntryOnly`），参数类型用 `Exclude<ModelCapability, 'chat'>`。
  */
-type MediaCapability = Exclude<keyof Settings['capabilityModels'], number>;
+type MediaCapability = Exclude<keyof Settings['capabilityModels'], number | 'decision'>;
 
 /**
  * 条目仓库（D124，60 号文档 §4）：media 侧只依赖本接口，实现住 plugins/ 侧
@@ -454,6 +454,9 @@ export class MediaService {
     target: { provider: string; model: string },
     options: { keyOverride?: string } = {},
   ): Promise<void> {
+    if (capability === 'decision') {
+      throw new AppError('NOT_IMPLEMENTED', '决策模型暂未支持连通性测试');
+    }
     if (capability === 'multimodal') {
       const settings = await this.#settings.get();
       const instance = findProviderInstance(settings, target.provider);

@@ -32,7 +32,14 @@ import type { CoreLogger } from '../infra/logger.js';
  * 无对话模型的实例做连通性测试时，按能力配置的引用顺序探测第一种能力。
  * DEV-133：image / video 槽位已删（生成能力走插件条目），不再参与探测。
  */
-const CAPABILITY_PROBE_ORDER = ['embedding', 'rerank', 'multimodal', 'asr', 'tts'] as const;
+const CAPABILITY_PROBE_ORDER = [
+  'embedding',
+  'rerank',
+  'multimodal',
+  'asr',
+  'tts',
+  'decision',
+] as const;
 
 /** P5B: one-shot completion used by the team setup wizard's model step. */
 export interface ProviderCompletion {
@@ -147,6 +154,9 @@ export class ProvidersService {
       }
       capability = capabilityKey;
       modelId ??= config.model;
+    }
+    if (capability === 'decision') {
+      throw new AppError('NOT_IMPLEMENTED', '决策模型暂未支持连通性测试');
     }
     if (capability !== undefined && capability !== 'chat') {
       if (this.#media === null) {

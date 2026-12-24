@@ -15,19 +15,31 @@ import { z } from 'zod';
  * video——插件清单条目仍以这两种能力声明。
  */
 
-/** 模型能力。chat 走 pi 注册表；embedding/rerank/multimodal/asr/tts 按
- * settings.capabilityModels 配置全局槽位；image/video 仅由插件条目声明。 */
+/** 模型能力。chat 走 pi 注册表；embedding/rerank/multimodal/asr/tts 与
+ * decision 按 settings.capabilityModels 配置全局槽位；image/video 仅由插件条目声明。
+ * decision（决策模型）与其他能力互斥：声明它的模型只保留这一种能力。 */
 export const modelCapabilitySchema = z.enum([
   'chat',
   'embedding',
   'rerank',
   'multimodal',
+  'decision',
   'image',
   'tts',
   'asr',
   'video',
 ]);
 export type ModelCapability = z.infer<typeof modelCapabilitySchema>;
+
+/**
+ * 决策模型能力与其他能力互斥：读取旧数据 / 外部写入时按「决策优先」归一化，
+ * 只保留 ['decision']。写入路径由 providerModelSchema 拒绝混合声明。
+ */
+export function normalizeModelCapabilities(
+  capabilities: readonly ModelCapability[],
+): ModelCapability[] {
+  return capabilities.includes('decision') ? ['decision'] : [...capabilities];
+}
 
 /** 内置国内厂商 id（也是 provider id 与模型引用的前缀段）。 */
 export const vendorIdSchema = z.enum(['dashscope', 'volcengine']);
@@ -62,7 +74,7 @@ export const VENDOR_DESCRIPTORS: Readonly<Record<VendorId, VendorDescriptor>> = 
     name: '阿里云百炼',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     apiRoot: 'https://dashscope.aliyuncs.com',
-    capabilities: ['chat', 'embedding', 'rerank', 'multimodal', 'tts', 'asr'],
+    capabilities: ['chat', 'embedding', 'rerank', 'multimodal', 'tts', 'asr', 'decision'],
     presets: {
       chat: ['qwen-plus', 'qwen-max', 'qwen-turbo', 'deepseek-v3.1', 'qwen3-vl-plus'],
       embedding: [
@@ -88,6 +100,7 @@ export const VENDOR_DESCRIPTORS: Readonly<Record<VendorId, VendorDescriptor>> = 
         'cosyvoice-v2',
       ],
       asr: ['qwen3-asr-flash'],
+      decision: [],
     },
     consoleUrl: 'https://bailian.console.aliyun.com/',
   },
@@ -99,7 +112,7 @@ export const VENDOR_DESCRIPTORS: Readonly<Record<VendorId, VendorDescriptor>> = 
     // 方舟数据面没有 Rerank / TTS / ASR 接口（重排在 VikingDB、语音属独立
     // 语音产品线），不开放配置。图像 / 视频生成（seedream / seedance）同样
     // 不走内置引擎，改由能力模型插件条目提供。
-    capabilities: ['chat', 'embedding', 'multimodal'],
+    capabilities: ['chat', 'embedding', 'multimodal', 'decision'],
     presets: {
       // 2026-10 官方模型列表在售（seed-1.6 系与 deepseek-v3 系已下线）。
       chat: [
@@ -116,6 +129,7 @@ export const VENDOR_DESCRIPTORS: Readonly<Record<VendorId, VendorDescriptor>> = 
       multimodal: ['doubao-seed-2-1-pro-260915', 'doubao-seed-2-1-lite-260915'],
       tts: [],
       asr: [],
+      decision: [],
     },
     consoleUrl: 'https://console.volcengine.com/ark/',
   },

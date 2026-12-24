@@ -27,10 +27,7 @@ export const PROVIDER_API_OPTIONS: readonly ProviderApi[] = [
 ];
 
 /** 状态点判定：停用 = 灰；有 Key 且登记了模型 = 绿；其余 = 黄（不完整）。 */
-export function providerNavStatus(
-  instance: ProviderInstance,
-  hasKey: boolean,
-): ProviderNavStatus {
+export function providerNavStatus(instance: ProviderInstance, hasKey: boolean): ProviderNavStatus {
   if (!instance.enabled) return 'disabled';
   return hasKey && instance.models.length > 0 ? 'ready' : 'incomplete';
 }
@@ -80,11 +77,12 @@ export function buildProviderNavGroups(
 /**
  * 能力槽位候选：声明了该能力的供应商实例（内置厂商实例还要求描述符能力
  * 矩阵开放该能力；自定义实例限有事实标准的 OpenAI 兼容接口——向量与
- * DEV-133 起的语音 TTS / ASR）。图片识别（multimodal）特例：用户已添加的
- * 任意供应商实例（含自定义 / 模板 / pi 内置目录）只要模型候选里存在图片
- * 识别能力模型即可选。与 core 侧 capabilityAdapter 的 capableProviders
- * 同一语义；hasKeyById 用于把已配 Key 的实例排前面，infos（providers.list
- * 的 ProviderInfo）提供 builtinCatalog 模型清单与 core 回填的 vision 标记。
+ * DEV-133 起的语音 TTS / ASR）。图片识别（multimodal）与决策模型（decision）
+ * 特例：用户已添加的任意供应商实例（含自定义 / 模板 / pi 内置目录）只要模型
+ * 候选里存在对应能力的模型即可选。与 core 侧 capabilityAdapter 的
+ * capableProviders 同一语义；hasKeyById 用于把已配 Key 的实例排前面，infos
+ * （providers.list 的 ProviderInfo）提供 builtinCatalog 模型清单与 core 回填的
+ * vision 标记。
  */
 export function capabilityProviderCandidates(
   providers: readonly ProviderInstance[],
@@ -96,7 +94,7 @@ export function capabilityProviderCandidates(
   return providers
     .filter((instance) => {
       if (!instance.enabled) return false;
-      if (capability === 'multimodal') {
+      if (capability === 'multimodal' || capability === 'decision') {
         return (
           capabilityModelChoices(instance, capability, infoById.get(instance.id) ?? null).length > 0
         );
@@ -108,9 +106,7 @@ export function capabilityProviderCandidates(
       if (instance.api === 'anthropic-messages' || instance.builtinCatalog) return false;
       return capability === 'embedding' || capability === 'tts' || capability === 'asr';
     })
-    .sort(
-      (a, b) => Number(hasKeyById.get(b.id) ?? false) - Number(hasKeyById.get(a.id) ?? false),
-    );
+    .sort((a, b) => Number(hasKeyById.get(b.id) ?? false) - Number(hasKeyById.get(a.id) ?? false));
 }
 
 interface VisionModelLike {

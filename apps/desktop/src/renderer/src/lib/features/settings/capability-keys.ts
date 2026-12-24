@@ -12,4 +12,5 @@ export const CAPABILITY_MODEL_KEYS = [
   'multimodal',
   'asr',
   'tts',
+  'decision',
 ] as const satisfies readonly CapabilityModelKey[];
