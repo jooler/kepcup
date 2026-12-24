@@ -9,8 +9,8 @@ import { NATIVE_SHELL } from './shell';
 import { clearSwipeDismissed, markSwipeDismissed } from './layer-transition';
 import {
   closeActionFor,
+  resolveSwipeLayerElements,
   topSwipeLayerKind,
-  swipeUnderlayKind,
   type LayerKind,
   type LayerFlags,
 } from './layer-stack';
@@ -98,19 +98,6 @@ export function bindWebBackNavigation(): () => void {
 
   // --- 左缘跟手返回 ---------------------------------------------------------
 
-  const LAYER_SELECTORS = {
-    search: '[data-testid="global-search-layer"]',
-    settings: '[data-testid="narrow-settings-page"]',
-    botDetail: '[data-testid="narrow-bot-detail"]',
-    gitDiff: '[data-testid="git-diff-view"]',
-    taskDetail: '[data-testid="task-run-view"]',
-    delegationDetail: '[data-testid="delegation-detail-view"]',
-    chatDetail: '[data-testid="narrow-detail-layer"]',
-    chat: '[data-testid="chat-view"]',
-    chatList: '[data-testid="narrow-list-layer"]',
-    narrowShell: '[data-testid="narrow-shell"]',
-  } as const;
-
   interface LayerTarget {
     kind: LayerKind;
     target: HTMLElement;
@@ -142,55 +129,18 @@ export function bindWebBackNavigation(): () => void {
   const EDITABLE_SELECTOR =
     'input, textarea, select, [contenteditable], [contenteditable="true"], [role="textbox"]';
 
-  function queryElement(selector: string): HTMLElement | null {
-    const el = document.querySelector(selector);
-    return el instanceof HTMLElement ? el : null;
-  }
-
   /**
    * 解析当前最上层（与 closeTopLayer 的关闭顺序 / 视觉叠放一致，见 layer-stack.ts）：
    * 搜索层 → 设置层 → Bot 详情 → 会话内二级页（Git diff / 任务详情 / 委派详情）
-   * → 会话详情层。
+   * → 会话详情层。纯解析逻辑在 layer-stack.ts（可单测），这里只接 DOM 查询。
    */
   function resolveSwipeLayer(): LayerTarget | null {
-    const flags = currentLayerFlags();
-    const kind = topSwipeLayerKind(flags);
-    if (kind === null) return null;
-    const narrowShell = queryElement(LAYER_SELECTORS.narrowShell);
-    const settingsEl = shell.narrowSettingsOpen ? queryElement(LAYER_SELECTORS.settings) : null;
-    const botDetailEl = narrowLayout.botDetailOpen ? queryElement(LAYER_SELECTORS.botDetail) : null;
-    // 底层视差取视觉上紧贴在下的一层（搜索之上可能还叠着设置 / Bot 详情）。
-    if (kind === 'search') {
-      const target = queryElement(LAYER_SELECTORS.search);
-      if (target === null) return null;
-      return {
-        kind,
-        target,
-        underlay: settingsEl ?? botDetailEl ?? narrowShell,
-      };
-    }
-    if (kind === 'settings') {
-      if (settingsEl === null) return null;
-      return { kind, target: settingsEl, underlay: botDetailEl ?? narrowShell };
-    }
-    if (kind === 'botDetail') {
-      if (botDetailEl === null) return null;
-      return { kind, target: botDetailEl, underlay: narrowShell };
-    }
-    // 会话详情层及其内部二级页：只在详情层内查目标 / 下一层，避免命中看板等
-    // 对话框里的同名视图。
-    const detailRoot = queryElement(LAYER_SELECTORS.chatDetail);
-    if (detailRoot === null) return null;
-    const target = detailRoot.querySelector<HTMLElement>(LAYER_SELECTORS[kind]);
-    if (target === null) return null;
-    const underlayKind = swipeUnderlayKind(kind, flags);
-    let underlay: HTMLElement | null = null;
-    if (underlayKind === 'chatList') {
-      underlay = queryElement(LAYER_SELECTORS.chatList);
-    } else if (underlayKind !== null) {
-      underlay = detailRoot.querySelector<HTMLElement>(LAYER_SELECTORS[underlayKind]);
-    }
-    return { kind, target, underlay };
+    const resolved = resolveSwipeLayerElements<Element>(currentLayerFlags(), (selector) =>
+      document.querySelector(selector),
+    );
+    if (resolved === null || !(resolved.target instanceof HTMLElement)) return null;
+    const underlay = resolved.underlay instanceof HTMLElement ? resolved.underlay : null;
+    return { kind: resolved.kind, target: resolved.target, underlay };
   }
 
   function setSwiping(active: boolean): void {

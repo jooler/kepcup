@@ -71,6 +71,77 @@ export function swipeUnderlayKind(kind: LayerKind, flags: LayerFlags): SwipeUnde
 }
 
 /**
+ * 各层在 DOM 里的 data-testid 选择器（返回手势按层栈解析拖动目标用）。
+ */
+export const LAYER_SELECTORS = {
+  search: '[data-testid="global-search-layer"]',
+  settings: '[data-testid="narrow-settings-page"]',
+  botDetail: '[data-testid="narrow-bot-detail"]',
+  gitDiff: '[data-testid="git-diff-view"]',
+  taskDetail: '[data-testid="task-run-view"]',
+  delegationDetail: '[data-testid="delegation-detail-view"]',
+  chatDetail: '[data-testid="narrow-detail-layer"]',
+  chat: '[data-testid="chat-view"]',
+  chatList: '[data-testid="narrow-list-layer"]',
+  narrowShell: '[data-testid="narrow-shell"]',
+} as const;
+
+export interface SwipeLayerElement<E> {
+  querySelector(selector: string): E | null;
+}
+
+export interface ResolvedSwipeLayer<E> {
+  kind: LayerKind;
+  target: E;
+  underlay: E | null;
+}
+
+/**
+ * 解析返回手势要拖动的最上层元素与其下层视差元素（与 topSwipeLayerKind / closeActionFor
+ * 同一层栈顺序）。会话详情层本身就是目标（不能在自己的后代里再查自己）；会话内的
+ * 二级页（Git diff / 任务详情 / 委派详情）只在会话详情层内部查找，避免命中看板等
+ * 对话框里的同名视图。
+ */
+export function resolveSwipeLayerElements<E extends SwipeLayerElement<E>>(
+  flags: LayerFlags,
+  find: (selector: string) => E | null,
+): ResolvedSwipeLayer<E> | null {
+  const kind = topSwipeLayerKind(flags);
+  if (kind === null) return null;
+  const narrowShell = find(LAYER_SELECTORS.narrowShell);
+  const settingsEl = flags.narrowSettingsOpen ? find(LAYER_SELECTORS.settings) : null;
+  const botDetailEl = flags.botDetailOpen ? find(LAYER_SELECTORS.botDetail) : null;
+  // 底层视差取视觉上紧贴在下的一层（搜索之上可能还叠着设置 / Bot 详情）。
+  if (kind === 'search') {
+    const target = find(LAYER_SELECTORS.search);
+    if (target === null) return null;
+    return { kind, target, underlay: settingsEl ?? botDetailEl ?? narrowShell };
+  }
+  if (kind === 'settings') {
+    if (settingsEl === null) return null;
+    return { kind, target: settingsEl, underlay: botDetailEl ?? narrowShell };
+  }
+  if (kind === 'botDetail') {
+    if (botDetailEl === null) return null;
+    return { kind, target: botDetailEl, underlay: narrowShell };
+  }
+  // 会话详情层及其内部二级页：只在详情层内查目标 / 下一层。
+  const detailRoot = find(LAYER_SELECTORS.chatDetail);
+  if (detailRoot === null) return null;
+  const target =
+    kind === 'chatDetail' ? detailRoot : detailRoot.querySelector(LAYER_SELECTORS[kind]);
+  if (target === null) return null;
+  const underlayKind = swipeUnderlayKind(kind, flags);
+  let underlay: E | null = null;
+  if (underlayKind === 'chatList') {
+    underlay = find(LAYER_SELECTORS.chatList);
+  } else if (underlayKind !== null) {
+    underlay = detailRoot.querySelector(LAYER_SELECTORS[underlayKind]);
+  }
+  return { kind, target, underlay };
+}
+
+/**
  * 关掉最上层对应的动作（与各层 UI 返回按钮同一动作）。
  * 顺序与视觉叠放一致；任务详情等二级页必须先于整层会话详情关闭。
  */
