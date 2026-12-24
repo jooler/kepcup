@@ -6,13 +6,13 @@ KepCup 怎么打包、发布到哪些渠道、用户怎么收到更新，以及�
 
 | 平台 | 渠道 | 构建与发布 | 用户怎么更新 |
 |---|---|---|---|
-| macOS（arm64 / x64） | GitHub Releases：dmg（首次安装）+ zip（更新用） | 推 main 后 CI 自动构建、签名、公证、发布 | 应用内自动更新（electron-updater） |
-| Windows（x64 / arm64） | GitHub Releases：一个合并 NSIS 安装包 | 推 main 后 CI 自动构建、发布 | 应用内自动更新 |
+| macOS（arm64 / x64） | GitHub Releases：dmg（首次安装）+ zip（更新用） | 发版时手动触发 release 工作流构建、签名、公证、发布 | 应用内自动更新（electron-updater） |
+| Windows（x64 / arm64） | GitHub Releases：一个合并 NSIS 安装包 | 发版时手动触发 release 工作流构建、发布 | 应用内自动更新 |
 | Windows | Microsoft Store：MSIX（x64，arm64 机器走仿真） | CI 构建 MSIX；首次在 Partner Center 手工提交，上架后 CI 自动提交更新 | 商店更新，应用内更新关闭 |
-| Linux（x64 / arm64） | GitHub Releases：AppImage + deb | 推 main 后 CI 自动构建、发布 | AppImage 应用内静默更新；deb 应用内更新（会弹 pkexec 要密码） |
-| Linux RHEL 9 / 10（x86_64 / aarch64） | GitHub Releases：rpm（`kepcup-<version>.x86_64.rpm`，AlmaLinux 9 基线） | 推 main 后 CI 在 AlmaLinux 9 容器里构建，再分别在 RHEL 9/10 容器安装冒烟 | 应用内更新（electron-updater 按 rpm 安装类型更新；会弹 pkexec 要密码） |
-| Linux Flatpak（x64 / arm64） | GitHub Releases：`.flatpak` bundle（freedesktop 26.08 运行时） | 推 main 后 CI 构建；不上 Flathub（见下文） | 由 Flatpak 渠道更新（重新安装新 bundle）；应用内更新关闭 |
-| Linux Snap（x64 / arm64） | GitHub Releases：`.snap`（core24，classic） | 推 main 后 CI 用 snapcraft 构建；不自动上架 Snap Store | 由 snapd 更新（`snap refresh`）；应用内更新关闭 |
+| Linux（x64 / arm64） | GitHub Releases：AppImage + deb | 发版时手动触发 release 工作流构建、发布 | AppImage 应用内静默更新；deb 应用内更新（会弹 pkexec 要密码） |
+| Linux RHEL 9 / 10（x86_64 / aarch64） | GitHub Releases：rpm（`kepcup-<version>.x86_64.rpm`，AlmaLinux 9 基线） | 发版时手动触发 release 工作流，在 AlmaLinux 9 容器里构建，再分别在 RHEL 9/10 容器安装冒烟 | 应用内更新（electron-updater 按 rpm 安装类型更新；会弹 pkexec 要密码） |
+| Linux Flatpak（x64 / arm64） | GitHub Releases：`.flatpak` bundle（freedesktop 26.08 运行时） | 发版时手动触发 release 工作流构建；不上 Flathub（见下文） | 由 Flatpak 渠道更新（重新安装新 bundle）；应用内更新关闭 |
+| Linux Snap（x64 / arm64） | GitHub Releases：`.snap`（core24，classic） | 发版时手动触发 release 工作流用 snapcraft 构建；不自动上架 Snap Store | 由 snapd 更新（`snap refresh`）；应用内更新关闭 |
 | Linux x64 / arm64（headless 服务端） | GitHub Releases：`kepcup-server-v{v}-{platform}-{arch}.tar.gz`（`npm i -g <url>` 或解压 `./dist/cli.js` 直跑） | release.yml 的 `server` job（pack + 干净解压冒烟）随桌面版一起发；部署见 `apps/server/README.md` | 暂无自动更新：重新下载安装（数据目录不受影响） |
 
 **不做的渠道：**
@@ -22,11 +22,11 @@ KepCup 怎么打包、发布到哪些渠道、用户怎么收到更新，以及�
 
 ## 分支与版本
 
-- `main`：只接收「要发布的东西」。每次推送都会跑 CI（`.github/workflows/ci.yml`）和发行流水线（`.github/workflows/release.yml`）。
-- 版本分支 `release/X.Y`：日常开发在这里。满意后改版本号，合并进 main 并推送。
-- 版本号只有一个来源：`apps/desktop/package.json` 的 `version`（electron-builder 只读这里，根 `package.json` 的版本不用管）。
-- **是否发版由版本号决定，而不是由推送决定。** release.yml 的 prepare job 读版本号：tag `vX.Y.Z` 不存在就构建并发布，已存在就跳过。所以：
-  - 推 main 时忘了改版本号 → 什么都不发布（Actions 的运行摘要里写明「已发布，跳过」）。
+- `main`：只接收「要发布的东西」。推送到 main 只跑 CI（`.github/workflows/ci.yml`，三平台矩阵兜底）；**不会自动发版**。
+- 版本分支 `vX.Y.Z`（如 `v0.6`/`v0.6.28`）：日常开发在这里。发版时把版本分支经 PR 合并进 main，让 main 同步为该版本分支的状态；main CI 全绿后手动触发发行流水线（`gh workflow run release.yml --ref main`）。
+- 版本号来源：`apps/desktop/package.json` 的 `version`（electron-builder 只读这里，根 `package.json` 与 `apps/mobile/package.json` 同步更新）。
+- **是否真正发版由版本号决定。** release.yml 的 prepare job 读版本号：tag `vX.Y.Z` 不存在就构建并发布，已存在就跳过。所以：
+  - 手动触发时版本号没改（tag 已存在）→ 什么都不发布（Actions 的运行摘要里写明「已发布，跳过」）。
   - `0.0.0`（当前占位）和预发布版本（`1.0.0-beta.1`）永不发布。先从 `0.1.0` 开始。
   - 不用手动打 tag：发布时 CI 用 `gh release create` 在被构建的那个提交上建 tag。
 - 修复（hotfix）：在当前版本分支修，`prepare.mjs patch` 升补丁号，同样合并推送。
@@ -41,18 +41,22 @@ node scripts/release/prepare.mjs minor        # 或 patch / major / 0.2.0
 #    → 生成 docs/releases/v0.2.0.md 草稿（提交记录列表），改写成用户能看懂的说明
 git add -A && git commit -m "release: v0.2.0"
 
-# 2. 合并进 main 并推送
-git switch main && git merge --no-ff release/0.2 && git push origin main
-#    → GitHub Actions：release.yml 构建 5 个平台 job（约 30–60 分钟，macOS 公证占大头）
+# 2. 合并进 main 并推送（经 PR 合并，merge commit，与历史一致）
+gh pr create --base main --head v0.2 && gh pr merge --merge
+#    → main CI（ci.yml 三平台全矩阵）跑完并全绿
+
+# 3. 手动触发发行流水线（只从 main 发）
+gh workflow run release.yml --ref main
+#    → release.yml 构建 5 个平台 job（约 30–60 分钟，macOS 公证占大头）
 #    → 全部成功后：草稿 Release 上传所有文件 → 转为正式 → 已安装的用户开始收到更新
 
-# 3. Release 发布后，本地提交 Microsoft Store
+# 4. Release 发布后，本地提交 Microsoft Store
 node scripts/release/store-upload.mjs 0.2.0   # 可加 --draft 先只上传不提交审核
 ```
 
 `docs/releases/vX.Y.Z.md` 是 GitHub Release 的正文；没有这个文件时用 GitHub 自动生成的说明。
 
-任一平台构建失败时整个版本都不发布（publish job 依赖全部 build job）。修好后再推一次 main，或在 Actions 页手动重跑 release 工作流（workflow_dispatch）。tag 还没建，所以版本号不用改。
+任一平台构建失败时整个版本都不发布（publish job 依赖全部 build job）。修好后再手动重跑 release 工作流（`gh workflow run release.yml --ref main` 或在 Actions 页 Run workflow）。tag 还没建，所以版本号不用改。
 
 ## 一次性准备
 
@@ -72,7 +76,7 @@ node scripts/release/sync-github-secrets.mjs             # 写入 GitHub Actions
 - 仓库 `jooler/kepcup` 保持**公开**：用户端 electron-updater 匿名读 Releases，私有仓库收不到更新。
 - 本机装 [GitHub CLI](https://cli.github.com/) 并 `gh auth login`（同步脚本、商店上传脚本都用它）。
 - 工作流用自带的 `GITHUB_TOKEN`（`contents: write`），不需要额外的 token。
-- 可选：给 `main` 开分支保护，要求 CI 通过才能合并（release.yml 本身不等 CI 结果）。
+- 分支保护：`main` 要求经 PR 合并、禁止 force push 与删除；release.yml 只在手动触发后运行，触发前确认 main CI 全绿。
 
 ### 2. Apple（macOS 签名与公证）
 
@@ -231,7 +235,7 @@ GitHub Releases 是唯一写入口；publish job 在转正式后把 Release 资�
 
 | 现象 | 原因与处理 |
 |---|---|
-| 推了 main 但没有发布 | 看 release 工作流 prepare job 的运行摘要：版本号没改（tag 已存在）、仍是 `0.0.0`，或带了预发布后缀 |
+| 手动触发 release 后没有发布 | 看 release 工作流 prepare job 的运行摘要：版本号没改（tag 已存在）、仍是 `0.0.0`，或带了预发布后缀 |
 | Snap 报 `Failed to generate desktop file .../snap/meta/gui/kepcup.desktop` | snapcraft 9.1+ 回归。`linux-snap` 必须钉 `8.x/stable`，不要改回不带 `--channel` 的 `snap install snapcraft --classic` |
 | RPM 冒烟报 `libnspr4.so: cannot open shared object file` | AlmaLinux 9 构建容器没装 Electron 运行时库。`dnf install` 要包含 `rpm.depends` 那一组（`nss` 带上 `nspr`），不能只写进 spec |
 | RPM 报 `ruby: ... libcrypt.so.1: cannot open shared object file` | fpm 自带的 Ruby 需要 `libxcrypt-compat`。AlmaLinux 9 的 `libxcrypt` 只提供 `libcrypt.so.2` |

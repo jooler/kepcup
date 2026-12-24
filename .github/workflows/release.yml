@@ -1,8 +1,9 @@
 # 发行流水线（docs/dev/06-release.md）。
 #
-# 触发：推送 main（或手动 workflow_dispatch）。只有当 apps/desktop/package.json 的版本
-# X.Y.Z 对应的 tag vX.Y.Z 还不存在时才构建并发布——日常推 main（没改版本号）只跑 CI，
-# 不发版；0.0.0 与预发布版本（带 -）永不发布。
+# 触发：仅手动 workflow_dispatch（从 main 触发：`gh workflow run release.yml --ref main`）。
+# 推 main 不再自动发版——发版时把版本分支经 PR 合并到 main，等 main CI 全绿后手动
+# 触发本工作流。只有当 apps/desktop/package.json 的版本 X.Y.Z 对应的 tag vX.Y.Z 还
+# 不存在时才构建并发布；0.0.0 与预发布版本（带 -）永不发布。
 #
 # 流程：prepare（判定版本）→ rootfs（Windows 私有 WSL2 发行版的 rootfs；Linux 包不带）→ build（五个平台 job，
 # 一律 --publish never，见 BR-P13-003）→ linux-rpm（AlmaLinux 9 容器，RHEL 9/10
@@ -33,8 +34,6 @@
 name: release
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
