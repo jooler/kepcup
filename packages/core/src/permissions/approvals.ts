@@ -58,7 +58,7 @@ import { activeEffectHooks, currentToolCall, type EffectApprovalGate } from './t
 import { sanitizeClientName } from '../collab/client-name.js';
 import { sha256Hex, stableJson } from '../agent/effects/key.js';
 import { tierAutoDecides } from './tiers.js';
-import { catastrophicCommandVerdict } from './command-guard.js';
+import { catastrophicCommandVerdict, type CommandGuardCategory } from './command-guard.js';
 import type {
   PermissionDecisionContext,
   PermissionDecisionRequest,
@@ -221,7 +221,11 @@ type Resolver = (outcome: ApprovalOutcome) => void;
  *   physical side-effect a bot can have; unattended auto-approval is forbidden
  *   outright (docs/design/52 §5, hard constraint).
  * - ssh_exec / ssh_sftp (D152): remote execution on the user's hosts — a human
- *   decides every time (docs/design/65 §9.1 / §16.1-1).
+ *   decides every time (docs/design/65 §9.1 / §16.1-1). One deliberate override
+ *   (2026-12-26, user request): in the explicit bypass (完全控制) level — not
+ *   unattended — SSH requests are auto-approved without a card after the same
+ *   static hard command guard as local commands (see `request`). Other levels and
+ *   unattended keep the human-only card.
  */
 const NEVER_AUTO_DECIDED: ReadonlySet<ApprovalKind> = new Set([
   'butler_proposal',
@@ -430,6 +434,41 @@ export class ApprovalsService {
       !sensitiveAccessHeld
     ) {
       return this.#autoDecide(identity, kind, payload, viaOf(tier));
+    }
+    // 完全控制（bypass）档的 SSH：远程命令 / 文件传输不经卡片直接放行（用户
+    // 2026-12-26 要求，只覆盖 bypass 档，覆盖 D152「每次人工决定」的旧口径）。
+    // 先过与本地命令同一套静态硬底线（硬灾难性 / 关键应用数据破坏）：命中则
+    // 不出卡，直接以可读原因拒绝（CATASTROPHIC_COMMAND / COMMAND_GUARD_BLOCKED）；
+    // 污点期 / 去重标记 / requireHuman 仍保持逐次卡（D140-3），无人值守
+    // （source = unattended，mode 也是 bypass）不变、仍只建卡。
+    if (
+      tier.mode === 'bypass' &&
+      tier.source !== 'unattended' &&
+      (kind === 'ssh_exec' || kind === 'ssh_sftp') &&
+      gate === null &&
+      options.requireHuman !== true &&
+      flagged['tainted'] !== true &&
+      flagged['priorEffect'] === undefined
+    ) {
+      const blocked = await this.#hardCommandGuardVerdict(identity, kind, flagged);
+      if (blocked !== null) {
+        this.#deps.audit(identity, 'approval_auto', {
+          kind,
+          via: 'bypass',
+          approved: false,
+          refused: true,
+          reason: blocked.reason,
+        });
+        this.#deps.logger.info(
+          { kind, via: 'bypass', refused: true, reason: blocked.reason },
+          'ssh bypass auto-approval refused by hard command guard',
+        );
+        throw new AppError(
+          blocked.category === 'catastrophic' ? 'CATASTROPHIC_COMMAND' : 'COMMAND_GUARD_BLOCKED',
+          blocked.reason,
+        );
+      }
+      return this.#autoDecide(identity, kind, flagged, 'bypass');
     }
     // 决策模型（第一个场景）：现有静态鉴权已经确定「需要弹卡」之后，再交给
     // 用户配置的决策模型判断是否真的需要弹卡。只有 safe 才免卡；其余（包括
@@ -721,7 +760,8 @@ export class ApprovalsService {
     if (payload['priorEffect'] !== undefined) return null;
     // NEVER_AUTO_DECIDED 在自动档（auto / bypass，含无人值守）下只建卡等用户：
     // 静态分支已经跳过自动决定，这里同样不交给模型（13-permissions:196）。
-    // manual 档仍按 manual 标准交给模型。
+    // 例外：bypass 档的 ssh_exec / ssh_sftp 已在上面直接自动放行（污点 /
+    // requireHuman 时还是逐次卡）；manual 档仍按 manual 标准交给模型。
     if (tierAutoDecides(tier.mode, kind) && NEVER_AUTO_DECIDED.has(kind)) return null;
     // 自动授权档（auto）只复核敏感 access（静态未自动批准的那部分）；命令 /
     // 沙箱外 / git 远程 / MCP / 外部智能体仍按静态规则弹卡（tiers.ts AUTO_APPROVED_KINDS）。
@@ -878,30 +918,36 @@ export class ApprovalsService {
   }
 
   /**
-   * D155 hard floor for the decision model: a command payload blocked by the
-   * static command guard as catastrophic / critical-app-data (hard = not the
-   * ambiguous category) is never auto-approved by the model. `git_remote`
-   * shares the auto-decision data-directory floor. `access` / `mcp_tool` /
-   * `ssh_sftp` cannot be judged from command text: their critical-app-data
-   * protection relies on the decision prompt's conservative standard and the
-   * static rules, with no text floor here.
+   * D155 hard floor shared by the decision model and the bypass SSH
+   * auto-approval: a command payload blocked by the static command guard as
+   * catastrophic / critical-app-data (hard = not the ambiguous category) is
+   * never auto-approved. `git_remote` shares the auto-decision data-directory
+   * floor. `access` / `mcp_tool` / `ssh_sftp` cannot be judged from command
+   * text: their critical-app-data protection relies on the decision prompt's
+   * conservative standard and the static rules, with no text floor here.
+   *
+   * Returns the user-readable refusal (category + reason) or null when clear.
    */
-  async #hardCommandGuardBlocks(
+  async #hardCommandGuardVerdict(
     identity: RunIdentity,
     kind: ApprovalKind,
     payload: Record<string, unknown>,
-  ): Promise<boolean> {
-    if (kind === 'git_remote') return this.#gitRemoteTouchesDataDir(payload);
+  ): Promise<{ category: CommandGuardCategory; reason: string } | null> {
+    if (kind === 'git_remote') {
+      return this.#gitRemoteTouchesDataDir(payload)
+        ? { category: 'critical-data', reason: '该 git 远程操作触及应用数据目录，已被安全策略拒绝' }
+        : null;
+    }
     if (
       kind !== 'command' &&
       kind !== 'unsandboxed' &&
       kind !== 'ssh_exec' &&
       kind !== 'agent_tool'
     ) {
-      return false;
+      return null;
     }
     const command = payload['command'];
-    if (typeof command !== 'string' || command.trim().length === 0) return false;
+    if (typeof command !== 'string' || command.trim().length === 0) return null;
     const { workspace, exemptDirs } = await this.#commandExemptionDirs(identity);
     const cwd =
       typeof payload['cwd'] === 'string' && payload['cwd'].length > 0
@@ -914,7 +960,19 @@ export class ApprovalsService {
       exemptDirs,
       platform: process.platform,
     });
-    return guard.blocked && guard.hard !== false;
+    if (!guard.blocked || guard.hard === false) return null;
+    return {
+      category: guard.category ?? 'catastrophic',
+      reason: guard.reason ?? '该命令已被安全策略拒绝',
+    };
+  }
+
+  async #hardCommandGuardBlocks(
+    identity: RunIdentity,
+    kind: ApprovalKind,
+    payload: Record<string, unknown>,
+  ): Promise<boolean> {
+    return (await this.#hardCommandGuardVerdict(identity, kind, payload)) !== null;
   }
 
   /**
@@ -946,8 +1004,7 @@ export class ApprovalsService {
     // D154 §5.3 / 补充 2: the Bot Home joins the agent_tool exemption only via
     // the shared helper (trusted home, or owning task's `task_cwd` IS the home).
     const { exemptDirs, homeExempt } = await this.#commandExemptionDirs(identity);
-    const gitRemoteTouchesDataDir =
-      kind === 'git_remote' && this.#gitRemoteTouchesDataDir(payload);
+    const gitRemoteTouchesDataDir = kind === 'git_remote' && this.#gitRemoteTouchesDataDir(payload);
     // environment (P06): installs land inside the app's own toolchains dir by
     // construction (catalog-pinned URLs, checksums verified) — nothing to floor.
     // skill_import (P08): design/13 lists it among the auto-approved kinds;

@@ -1233,31 +1233,87 @@ describe('SshExecService: read-only command grading', () => {
     });
   });
 
-  it('bypass / auto modes: write, destructive and ambiguous commands still require approval', async () => {
+  it('auto mode: write, destructive and ambiguous commands still require approval', async () => {
     const harness = await setup();
-    for (const mode of ['auto', 'bypass'] as const) {
-      await setPermissionMode(harness, mode);
-      for (const command of [
-        'rm -rf /tmp/deploy',
-        'touch /tmp/deploy-marker',
-        'echo hi > /tmp/out.txt',
-        'systemctl restart nginx',
-        'sh -c "ls"',
-        'ls $DIR',
-        'sort --o /tmp/out /tmp/a',
-        'tail --f /tmp/log',
-        'sort {-o/tmp/x,/tmp/a}',
-      ]) {
-        const running = execSsh(harness, { command });
-        const approval = await harness.pendingApproval();
-        expect(approval.autoApproved, `${mode}: ${command}`).toBe(false);
-        expect(approval.payload['command']).toBe(command);
-        await harness.decide(approval, true, 'once');
-        const result = await running;
-        expect(result.approvedBy, `${mode}: ${command}`).toBe('user');
-      }
+    await setPermissionMode(harness, 'auto');
+    for (const command of [
+      'rm -rf /tmp/deploy',
+      'touch /tmp/deploy-marker',
+      'echo hi > /tmp/out.txt',
+      'systemctl restart nginx',
+      'sh -c "ls"',
+      'ls $DIR',
+      'sort --o /tmp/out /tmp/a',
+      'tail --f /tmp/log',
+      'sort {-o/tmp/x,/tmp/a}',
+    ]) {
+      const running = execSsh(harness, { command });
+      const approval = await harness.pendingApproval();
+      expect(approval.autoApproved, `auto: ${command}`).toBe(false);
+      expect(approval.payload['command']).toBe(command);
+      await harness.decide(approval, true, 'once');
+      const result = await running;
+      expect(result.approvedBy, `auto: ${command}`).toBe('user');
     }
     expect(await harness.grants()).toEqual([]);
+  });
+
+  it('bypass mode: write, destructive and ambiguous commands auto-run without a card (built-in judgment)', async () => {
+    const harness = await setup();
+    await setPermissionMode(harness, 'bypass');
+    for (const command of [
+      'rm -rf /tmp/deploy',
+      'touch /tmp/deploy-marker',
+      'echo hi > /tmp/out.txt',
+      'systemctl restart nginx',
+      'sh -c "ls"',
+      'ls $DIR',
+      'sort --o /tmp/out /tmp/a',
+      'tail --f /tmp/log',
+      'sort {-o/tmp/x,/tmp/a}',
+    ]) {
+      const result = await withoutCard(execSsh(harness, { command }), `bypass: ${command}`);
+      expect(result.code, command).toBe(0);
+      expect(result.approvedBy, command).toBe('bypass');
+      expect(result.tainted).toBe(false);
+      const approval = (await harness.approvalsOfKind()).at(-1)!;
+      expect(approval.autoApproved, command).toBe(true);
+      expect(approval.status, command).toBe('approved');
+      expect(approval.decision, command).toMatchObject({ via: 'bypass' });
+      expect(approval.decision?.duration, command).toBeUndefined();
+    }
+    // Bypass auto-approval is once-only: no gate / no grants are left behind.
+    expect(await harness.grants()).toEqual([]);
+    const audit = harness.audits
+      .filter((entry) => entry.action === 'ssh_exec' && entry.detail['approvedBy'] === 'bypass')
+      .at(-1)!;
+    expect(audit.detail).toMatchObject({ approvedBy: 'bypass', tainted: false });
+  });
+
+  it('bypass mode: catastrophic commands are refused by the hard guard without a card', async () => {
+    const harness = await setup();
+    await setPermissionMode(harness, 'bypass');
+    await expect(
+      withoutCard(execSsh(harness, { command: 'rm -rf /' }), 'bypass catastrophic'),
+    ).rejects.toMatchObject({ code: 'CATASTROPHIC_COMMAND' });
+    expect(await harness.approvalsOfKind()).toEqual([]);
+    expect(harness.servers.flatMap((server) => server.execLog.map((e) => e.command))).not.toContain(
+      'rm -rf /',
+    );
+  });
+
+  it('bypass mode: a tainted conversation still cards write commands (D140-3)', async () => {
+    const harness = await setup();
+    await setPermissionMode(harness, 'bypass');
+    await harness.core.services.taint!.mark(harness.botId, harness.conversationId);
+    const running = execSsh(harness, { command: CARDED_COMMAND });
+    const approval = await harness.pendingApproval();
+    expect(approval.payload['tainted']).toBe(true);
+    expect(approval.autoApproved).toBe(false);
+    await harness.decide(approval, true, 'once');
+    const result = await running;
+    expect(result.approvedBy).toBe('user');
+    expect(result.tainted).toBe(true);
   });
 
   it('tainted conversation: read-only commands still card even in bypass mode', async () => {
@@ -1335,14 +1391,19 @@ describe('SshExecService: read-only command grading', () => {
       permissionMode: 'manual',
     });
 
-    const running = service.exec(harness.identity, {
-      hostId: harness.hostId,
-      command: 'touch /tmp/missing-mode-marker',
-      reason: '缺省权限级别',
-    });
-    const approval = await harness.pendingApproval();
-    await harness.decide(approval, true, 'once');
-    expect((await running).approvedBy).toBe('user');
+    // Bypass is decided in ApprovalsService (core permission mode), not from
+    // SshExecService's audit-only permissionMode dep: the write still runs
+    // without a card and reports approvedBy = bypass.
+    const running = await withoutCard(
+      service.exec(harness.identity, {
+        hostId: harness.hostId,
+        command: 'touch /tmp/missing-mode-marker',
+        reason: '缺省权限级别',
+      }),
+      'bypass write (missing mode dep)',
+    );
+    expect(running.approvedBy).toBe('bypass');
+    expect(await harness.approvalsOfKind()).toHaveLength(1);
   });
 });
 
@@ -1387,7 +1448,42 @@ describe('SshExecService: decision-model approvals', () => {
     expect(audit.detail).toMatchObject({ approvedBy: 'decision', approvalId: 'apr_decision_fake' });
   });
 
-  it('still refuses an auto-approval without the decision marker (fail closed)', async () => {
+  it('accepts a bypass auto-approval (decision.via = bypass) and reports approvedBy bypass', async () => {
+    const harness = await setup();
+    const service = harness.makeService({
+      approvals: {
+        request: async () => ({
+          decision: 'approved' as const,
+          approval: {
+            id: 'apr_bypass_fake',
+            kind: 'ssh_exec',
+            botId: harness.botId,
+            conversationId: harness.conversationId,
+            runId: harness.identity.runId,
+            payload: {},
+            status: 'approved',
+            decision: { via: 'bypass' },
+            autoApproved: true,
+            messageId: null,
+            createdAt: 0,
+            decidedAt: 0,
+          },
+        }),
+      } as unknown as SshExecServiceDeps['approvals'],
+    });
+    const result = await service.exec(harness.identity, {
+      hostId: harness.hostId,
+      command: CARDED_COMMAND,
+      reason: '完全控制档自动放行',
+    });
+    expect(result.approvedBy).toBe('bypass');
+    expect(result.stdout).toBe(CARDED_OUTPUT);
+    expect(result.grantId).toBeUndefined();
+    const audit = harness.audits.filter((entry) => entry.action === 'ssh_exec').at(-1)!;
+    expect(audit.detail).toMatchObject({ approvedBy: 'bypass', approvalId: 'apr_bypass_fake' });
+  });
+
+  it('still refuses an auto-approval without a recognised source marker (fail closed)', async () => {
     const harness = await setup();
     const service = harness.makeService({
       approvals: {

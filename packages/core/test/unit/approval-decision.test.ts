@@ -147,6 +147,24 @@ async function pending(approvals: ApprovalsService, identity: RunIdentity): Prom
   });
 }
 
+function sshSftpPayload(): Record<string, unknown> {
+  return {
+    hostId: 'host_1',
+    hostLabel: 'prod',
+    host: '10.0.0.1',
+    port: 22,
+    username: 'deploy',
+    hostUpdatedAt: 1,
+    chain: [],
+    operation: 'write',
+    overwrite: false,
+    localPath: '/tmp/a.txt',
+    remotePath: '/tmp/a.txt',
+    reason: 'deploy',
+    durations: ['once'],
+  };
+}
+
 function sshExecPayload(command: string): Record<string, unknown> {
   return {
     hostId: 'host_1',
@@ -269,7 +287,11 @@ describe('decision model: tool permission card suppression', () => {
 
   it('manual: ssh_exec card + safe verdict → approved via decision (no card)', async () => {
     const h = await harness({ mode: 'manual', verdict: 'safe' });
-    const outcome = await h.approvals.request(h.identity, 'ssh_exec', sshExecPayload('touch /tmp/deploy-marker'));
+    const outcome = await h.approvals.request(
+      h.identity,
+      'ssh_exec',
+      sshExecPayload('touch /tmp/deploy-marker'),
+    );
     expect(outcome.decision).toBe('approved');
     expect(outcome.approval.autoApproved).toBe(true);
     expect(outcome.approval.decision?.via).toBe('decision');
@@ -288,15 +310,88 @@ describe('decision model: tool permission card suppression', () => {
     await expect(running).resolves.toMatchObject({ decision: 'denied' });
   });
 
-  it('bypass: ssh_exec (NEVER_AUTO_DECIDED) skips the model and keeps the card even on safe', async () => {
+  it('bypass: ssh_exec is auto-approved by the built-in judgment without calling the model', async () => {
     const h = await harness({ mode: 'bypass', verdict: 'safe' });
-    const running = h.approvals.request(h.identity, 'ssh_exec', sshExecPayload('touch /tmp/deploy-marker'));
+    const outcome = await h.approvals.request(
+      h.identity,
+      'ssh_exec',
+      sshExecPayload('touch /tmp/deploy-marker'),
+    );
+    expect(outcome.decision).toBe('approved');
+    expect(outcome.approval.autoApproved).toBe(true);
+    expect(outcome.approval.decision).toMatchObject({ via: 'bypass' });
+    // Bypass auto-approval is once-only: no duration -> no command grant.
+    expect(outcome.approval.decision?.duration).toBeUndefined();
+    expect(h.decisionRequests).toHaveLength(0);
+    const listed = await h.approvals.list(h.identity.conversationId ?? undefined);
+    expect(listed.filter((item) => item.status === 'pending')).toEqual([]);
+  });
+
+  it('bypass: ssh_sftp is auto-approved without a card', async () => {
+    const h = await harness({ mode: 'bypass', verdict: 'safe' });
+    const outcome = await h.approvals.request(h.identity, 'ssh_sftp', sshSftpPayload());
+    expect(outcome.decision).toBe('approved');
+    expect(outcome.approval.autoApproved).toBe(true);
+    expect(outcome.approval.decision).toMatchObject({ via: 'bypass' });
+    expect(h.decisionRequests).toHaveLength(0);
+  });
+
+  it('bypass: catastrophic / critical-app-data ssh_exec is refused by the hard guard without a card', async () => {
+    const h = await harness({ mode: 'bypass', verdict: 'safe' });
+    await expect(
+      h.approvals.request(h.identity, 'ssh_exec', sshExecPayload('rm -rf /')),
+    ).rejects.toMatchObject({ code: 'CATASTROPHIC_COMMAND' });
+    await expect(
+      h.approvals.request(h.identity, 'ssh_exec', sshExecPayload(`rm -rf ${root}/main.db`)),
+    ).rejects.toMatchObject({ code: 'COMMAND_GUARD_BLOCKED' });
+    const listed = await h.approvals.list(h.identity.conversationId ?? undefined);
+    expect(listed).toEqual([]);
+    expect(h.decisionRequests).toHaveLength(0);
+  });
+
+  it('bypass: tainted ssh_exec keeps the card (D140-3)', async () => {
+    const h = await harness({ mode: 'bypass', verdict: 'safe' });
+    const running = h.approvals.request(h.identity, 'ssh_exec', {
+      ...sshExecPayload('touch /tmp/deploy-marker'),
+      tainted: true,
+      taintedSince: 1,
+    });
     const card = await pending(h.approvals, h.identity);
     expect(card.kind).toBe('ssh_exec');
     expect(card.autoApproved).toBe(false);
     expect(h.decisionRequests).toHaveLength(0);
     await h.approvals.decide(card.id, false);
     await expect(running).resolves.toMatchObject({ decision: 'denied' });
+  });
+
+  it('bypass with requireHuman still keeps the ssh_exec card', async () => {
+    const h = await harness({ mode: 'bypass', verdict: 'safe' });
+    const running = h.approvals.request(
+      h.identity,
+      'ssh_exec',
+      sshExecPayload('touch /tmp/deploy-marker'),
+      { requireHuman: true },
+    );
+    const card = await pending(h.approvals, h.identity);
+    expect(card.autoApproved).toBe(false);
+    await h.approvals.decide(card.id, false);
+    await expect(running).resolves.toMatchObject({ decision: 'denied' });
+    expect(h.decisionRequests).toHaveLength(0);
+  });
+
+  it('auto mode: ssh_exec still keeps the card (no bypass override)', async () => {
+    const h = await harness({ mode: 'auto', verdict: 'needs_approval' });
+    const running = h.approvals.request(
+      h.identity,
+      'ssh_exec',
+      sshExecPayload('touch /tmp/deploy-marker'),
+    );
+    const card = await pending(h.approvals, h.identity);
+    expect(card.kind).toBe('ssh_exec');
+    expect(card.autoApproved).toBe(false);
+    await h.approvals.decide(card.id, false);
+    await expect(running).resolves.toMatchObject({ decision: 'denied' });
+    expect(h.decisionRequests).toHaveLength(0);
   });
 
   it('unattended (bypass source): ssh_exec and ssh_sftp keep the card and never call the model', async () => {
@@ -308,21 +403,7 @@ describe('decision model: tool permission card suppression', () => {
     await h.approvals.decide(execCard.id, false);
     await expect(runningExec).resolves.toMatchObject({ decision: 'denied' });
 
-    const runningSftp = h.approvals.request(h.identity, 'ssh_sftp', {
-      hostId: 'host_1',
-      hostLabel: 'prod',
-      host: '10.0.0.1',
-      port: 22,
-      username: 'deploy',
-      hostUpdatedAt: 1,
-      chain: [],
-      operation: 'write',
-      overwrite: false,
-      localPath: '/tmp/a.txt',
-      remotePath: '/tmp/a.txt',
-      reason: 'deploy',
-      durations: ['once'],
-    });
+    const runningSftp = h.approvals.request(h.identity, 'ssh_sftp', sshSftpPayload());
     const sftpCard = await pending(h.approvals, h.identity);
     expect(sftpCard.kind).toBe('ssh_sftp');
     expect(sftpCard.autoApproved).toBe(false);
@@ -446,8 +527,7 @@ describe('decision model: tool permission card suppression', () => {
   });
 
   it('manual command touching an untrusted Bot Home is kept by the hard floor; trusted / home-task exempts it', async () => {
-    const homeOf = (identity: RunIdentity) =>
-      path.join(root, 'bots', identity.botId!, 'home');
+    const homeOf = (identity: RunIdentity) => path.join(root, 'bots', identity.botId!, 'home');
 
     // Untrusted home, task cwd is not the home → the old unconditional Bot Home
     // exemption is gone: the hard floor blocks the model's safe verdict.

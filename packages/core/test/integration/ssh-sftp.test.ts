@@ -1101,6 +1101,107 @@ describe('orchestrator wiring (D152 Phase 5B)', () => {
   });
 });
 
+describe('ssh_sftp: bypass (完全控制) auto-approval', () => {
+  async function setBypass(harness: Harness): Promise<void> {
+    await harness.core.services.domain!.permissionMode.set({
+      conversationId: harness.conversationId,
+      mode: 'bypass',
+      acknowledgeRisk: true,
+    });
+  }
+
+  it('read and write run without a card, report approvedBy bypass, and leave no grant', async () => {
+    const harness = await setup();
+    await setBypass(harness);
+    mkdirSync(harness.workspace, { recursive: true });
+    writeFileSync(path.join(harness.workspace, 'bypass-upload.txt'), 'bypass payload\n');
+
+    const readResult = await Promise.race([
+      readSftp(harness, { remotePath: '/pub/hello.txt' }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('a card appeared: bypass sftp read')), 2_000),
+      ),
+    ]);
+    expect(readResult.approvedBy).toBe('bypass');
+    expect(readResult.sizeBytes).toBe('hello from sftp\n'.length);
+    const readAudit = harness.audits.filter((entry) => entry.action === 'ssh_sftp_read').at(-1)!;
+    expect(readAudit.detail).toMatchObject({ approvedBy: 'bypass' });
+
+    const writeResult = await Promise.race([
+      writeSftp(harness, {
+        localPath: 'bypass-upload.txt',
+        remotePath: '/pub/bypass-upload.txt',
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('a card appeared: bypass sftp write')), 2_000),
+      ),
+    ]);
+    expect(writeResult.approvedBy).toBe('bypass');
+    expect(writeResult.overwritten).toBe(false);
+    expect(harness.servers[0]!.sftpFiles.get('/pub/bypass-upload.txt')?.data.toString()).toBe(
+      'bypass payload\n',
+    );
+    const writeAudit = harness.audits.filter((entry) => entry.action === 'ssh_sftp_write').at(-1)!;
+    expect(writeAudit.detail).toMatchObject({ approvedBy: 'bypass' });
+
+    const approvals = await harness.approvalsOfKind();
+    expect(approvals).toHaveLength(2);
+    for (const approval of approvals) {
+      expect(approval.autoApproved).toBe(true);
+      expect(approval.status).toBe('approved');
+      expect(approval.decision).toMatchObject({ via: 'bypass' });
+      expect(approval.decision?.duration).toBeUndefined();
+    }
+    expect(await harness.grants()).toEqual([]);
+  });
+
+  it('still refuses an auto-approval without a recognised source marker (fail closed)', async () => {
+    const harness = await setup();
+    const service = harness.makeService({
+      approvals: {
+        request: async () => ({
+          decision: 'approved' as const,
+          approval: {
+            id: 'apr_sftp_fake',
+            kind: 'ssh_sftp',
+            botId: harness.botId,
+            conversationId: harness.conversationId,
+            runId: harness.identity.runId,
+            payload: {},
+            status: 'approved',
+            decision: null,
+            autoApproved: true,
+            messageId: null,
+            createdAt: 0,
+            decidedAt: 0,
+          },
+        }),
+      } as unknown as SshSftpServiceDeps['approvals'],
+    });
+    await expect(
+      service.read(harness.identity, {
+        hostId: harness.hostId,
+        remotePath: '/pub/hello.txt',
+        reason: '不应执行的自动批准',
+      }),
+    ).rejects.toMatchObject({ code: 'SSH_GRANT_INVALID' });
+  });
+
+  it('a tainted conversation still cards the transfer in bypass mode (D140-3)', async () => {
+    const harness = await setup();
+    await setBypass(harness);
+    await harness.core.services.taint!.mark(harness.botId, harness.conversationId);
+    const running = readSftp(harness, { remotePath: '/pub/hello.txt' });
+    const approval = await harness.pendingApproval();
+    expect(approval.kind).toBe('ssh_sftp');
+    expect(approval.payload['tainted']).toBe(true);
+    expect(approval.autoApproved).toBe(false);
+    const rejected = expect(running).rejects.toMatchObject({ code: 'APPROVAL_DENIED' });
+    await harness.decide(approval, false);
+    await rejected;
+  });
+});
+
 describe('ssh_sftp helpers', () => {
   it('sanitizes download basenames so a remote path cannot escape the transfer dir', () => {
     expect(safeDownloadBaseName('/pub/hello.txt')).toBe('hello.txt');
