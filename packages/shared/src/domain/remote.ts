@@ -203,6 +203,10 @@ export const relayFrameTypeSchema = z.enum([
   'error',
   /** DO 自产会话信号（anchor_offline / anchor_online / session_idle…）。广播。 */
   'signal',
+  /** 中继推送请求（明文 `data`，仅 anchor → 中转）：请求中转调用 APNs 唤醒配对设备。 */
+  'push.request',
+  /** 中继推送结果（明文 `data`，仅中转 → anchor）：sent / unregistered / failed / disabled…。 */
+  'push.result',
 ]);
 export type RelayFrameType = z.infer<typeof relayFrameTypeSchema>;
 
@@ -348,6 +352,99 @@ export const relayErrorPayloadSchema = z.object({
   message: z.string().max(500),
 });
 export type RelayErrorPayload = z.infer<typeof relayErrorPayloadSchema>;
+
+// --- 中继推送（APNs，官方中转；明文 `data`）-----------------------------------
+//
+// 授权请求等场景需要唤醒 iPhone 原生壳：桌面 core（anchor）经已有中转会话上行
+// `push.request`（envelope `did` = 目标配对设备标识，`data` = 下方请求体），中转
+// 用自持 APNs 密钥调用 Apple 推送服务，再把结果以 `push.result`（`data` = 结果）
+// 回给同一个 anchor。中转只做发送、不持久化 token / payload；日志不记录 token 与
+// 通知内容。设备离线（无 viewer 连接）也能推送——所以 did 不要求在线注册。
+// 默认文案固定为通用文案，避免通知栏泄露对话 / 审批内容。
+
+/** 推送默认标题（请求省略 payload / title 时使用）。 */
+export const RELAY_PUSH_DEFAULT_TITLE = 'KepCup';
+/** 推送默认正文：通用文案，不泄露对话 / 审批内容。 */
+export const RELAY_PUSH_DEFAULT_BODY = '有新的授权请求';
+/** 单条 APNs 推送的 UTF-8 字节上限（Apple 限制 4KB，留出少量封装余量）。 */
+export const RELAY_PUSH_MAX_PAYLOAD_BYTES = 4096;
+/** 请求幂等 id：8–64 位 URL 安全字符。 */
+export const RELAY_PUSH_REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+/** APNs device token：十六进制（Apple 当前多为 64 位，允许 32–256 位以兼容变化）。 */
+export const RELAY_PUSH_TOKEN_PATTERN = /^[0-9a-fA-F]{32,256}$/;
+
+export const relayPushPlatformSchema = z.enum(['ios']);
+export type RelayPushPlatform = z.infer<typeof relayPushPlatformSchema>;
+
+/** APNs 环境：production = api.push.apple.com，sandbox = api.sandbox.push.apple.com。 */
+export const relayPushEnvironmentSchema = z.enum(['production', 'sandbox']);
+export type RelayPushEnvironment = z.infer<typeof relayPushEnvironmentSchema>;
+
+/** `apns-push-type` 头取值（当前通知只需 alert / background）。 */
+export const relayPushTypeSchema = z.enum(['alert', 'background']);
+export type RelayPushType = z.infer<typeof relayPushTypeSchema>;
+
+/** 通知内容（可选；缺省由中转填入通用文案）。 */
+export const relayPushPayloadSchema = z.object({
+  title: z.string().min(1).max(120).optional(),
+  body: z.string().min(1).max(500).optional(),
+  /** 对应 apns-collapse-id 头：同一 id 的新通知替换旧通知。 */
+  collapseId: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[A-Za-z0-9._-]+$/)
+    .optional(),
+  /** 对应 aps.thread-id：通知分组。 */
+  threadId: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[A-Za-z0-9._-]+$/)
+    .optional(),
+  /** 对应 apns-push-type 头；缺省 alert。 */
+  pushType: relayPushTypeSchema.optional(),
+});
+export type RelayPushPayload = z.infer<typeof relayPushPayloadSchema>;
+
+/** `push.request` 帧的明文 `data` 负载。 */
+export const relayPushRequestSchema = z.object({
+  requestId: z.string().regex(RELAY_PUSH_REQUEST_ID_PATTERN),
+  token: z.string().regex(RELAY_PUSH_TOKEN_PATTERN),
+  platform: relayPushPlatformSchema,
+  environment: relayPushEnvironmentSchema,
+  payload: relayPushPayloadSchema.optional(),
+});
+export type RelayPushRequest = z.infer<typeof relayPushRequestSchema>;
+
+export const relayPushResultStatusSchema = z.enum([
+  /** APNs 200：已接收。 */
+  'sent',
+  /** APNs 410 Unregistered：token 已失效（客户端应废弃该 token）。 */
+  'unregistered',
+  /** 其它 APNs / 网络错误（见 httpStatus / reason / retryable）。 */
+  'failed',
+  /** 中转未配置 APNs：降级不发送。 */
+  'disabled',
+  /** push.request 载荷校验失败。 */
+  'invalid',
+  /** 中转并发队列已满，稍后重试。 */
+  'throttled',
+]);
+export type RelayPushResultStatus = z.infer<typeof relayPushResultStatusSchema>;
+
+/** `push.result` 帧的明文 `data` 负载。 */
+export const relayPushResultSchema = z.object({
+  requestId: z.string().max(64),
+  status: relayPushResultStatusSchema,
+  /** APNs HTTP 状态码（已发到 Apple 时存在）。 */
+  httpStatus: z.number().int().min(100).max(599).optional(),
+  /** APNs reason 或中转错误码（≤200 字符）。 */
+  reason: z.string().max(200).optional(),
+  /** 是否为可重试错误（网络 / 429 / 5xx / throttled）。 */
+  retryable: z.boolean().optional(),
+});
+export type RelayPushResult = z.infer<typeof relayPushResultSchema>;
 
 /**
  * 配对 transcript 的规范化部件（§4.4）：两端按同一字符串算 HMAC / HKDF 输入。

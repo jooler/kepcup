@@ -6,7 +6,8 @@
 ```
 infra/relay-node/
   src/server.ts          Node 入口：node:http + ws，/healthz、/ws/{sid}?role=anchor|viewer 与内置静态 PWA
-  src/config.ts          环境变量解析（HOST / PORT / TRUST_PROXY / STATIC_DIR）
+  src/config.ts          环境变量解析（HOST / PORT / TRUST_PROXY / STATIC_DIR / APNS_*）
+  src/apns.ts            APNs 发送器：ES256 JWT 缓存（node:crypto）+ HTTP/2（node:http2）
   src/main.ts            进程入口：启动 + SIGTERM/SIGINT 优雅退出
   scripts/build.mjs      esbuild 打成单文件 dist/main.cjs（含 ws，部署无需 node_modules）
   deploy/nginx-remote.kepcup.conf   静态 PWA 托管 + /healthz、/ws/ 反代
@@ -42,6 +43,30 @@ Node 运行层与 Worker 的差异：
 | `PORT` | `8787` | 监听端口（1–65535 整数） |
 | `TRUST_PROXY` | `0` | `1/true/yes/on` 时信任 `X-Real-IP`（其次 `X-Forwarded-For` 首跳，必须是合法 IP）作为 per-IP 限流键；其他布尔写法为关；未知值启动报错 |
 | `STATIC_DIR` | `public` | 静态 PWA 目录（相对运行目录解析为绝对路径）；`/healthz`、`/ws/` 优先，`/api` 与 `/admin` 恒回 JSON 404、`/rpc` 回 404（配对模式语义，不落 SPA 回退），其余 GET/HEAD 读文件，页面请求/未知路径回退 `index.html`，缺失资源 404，拒绝点文件与路径穿越 |
+| `APNS_ENABLED` | 自动（凭据齐全即启用） | `0/false/no/off` 显式关闭；非法值降级 disabled（不阻塞启动） |
+| `APNS_KEY_ID` | — | Apple Developer AuthKey 的 Key ID（JWT `kid`） |
+| `APNS_TEAM_ID` | — | Apple Developer Team ID（JWT `iss`） |
+| `APNS_KEY_P8` | — | `.p8` 私钥：文件路径（如 `/etc/kepcup-relay/AuthKey_XXX.p8`，权限 600）、PEM 文本或 base64 编码的 PEM；必须是 P-256 EC 私钥 |
+| `APNS_BUNDLE_ID` | — | iOS App 的 bundle id（`apns-topic`，当前 `app.kepcup.desktop`） |
+
+### APNs 推送（可选）
+
+iPhone 遥控端（Capacitor 原生壳）需要「对话弹出授权请求时收到系统通知」：桌面 core（anchor）经已有中转会话上行明文
+`push.request`（`did` = 目标配对设备，`data` = `{ requestId, token, platform: 'ios', environment, payload? }`），
+中转用环境变量里的 APNs 密钥调用 Apple 推送服务，再以 `push.result`（`data` = `{ requestId, status, httpStatus?, reason?, retryable? }`）
+回给同一个 anchor。
+
+- 结果状态：`sent`（APNs 200）/ `unregistered`（APNs 410，token 失效）/ `failed`（其它 APNs / 网络错误）/
+  `disabled`（中转未配置 APNs，降级不发送）/ `invalid`（请求校验失败）/ `throttled`（并发队列满）。
+- 默认文案固定通用（标题 `KepCup`、正文「有新的授权请求」），避免通知栏泄露对话 / 审批内容；桌面 core 可显式覆盖
+  `payload.title/body`，可选 `collapseId`（`apns-collapse-id`）、`threadId`（`aps.thread-id`）、`pushType`（`alert` / `background`）。
+- 幂等：同一会话内相同 `requestId` 进行中合并为一次 APNs 调用，`sent` / `unregistered` 终态在内存缓存 5 分钟（尽力而为，
+  重启即失）；可重试失败不缓存，允许同 id 重试。
+- JWT 缓存 50 分钟；`403 ExpiredProviderToken` 自动刷新重试一次；并发闸门默认 4 并发 + 32 排队，超出回 `throttled`。
+- 中转不持久化 token / payload；错误日志只输出 APNs 状态与 `reason`，不记录 token、通知内容、会话 id 或 IP。
+- 未配置 `APNS_*` 时启动日志会打印 `apns push disabled (...)`，中转转发不受影响。
+- 线上部署（`remote.yihu.team` / `remote.kepcup.com`）需在服务器环境变量里补齐上述 `APNS_*` 并重建 `dist/main.cjs` 后重启；
+  **不要把真实密钥写进仓库**。
 
 - 生产建议：Node 保持 `HOST=127.0.0.1` + `TRUST_PROXY=1`（Nginx 在 `location /ws/` 用 `$remote_addr` 覆写 `X-Real-IP`），
   安全组不要放行 8787；这样客户端直连不到 Node，无法伪造 IP 头绕过限流。
@@ -54,7 +79,7 @@ Node 运行层与 Worker 的差异：
 pnpm install --frozen-lockfile
 pnpm --filter @kepcup/relay-node typecheck
 pnpm --filter @kepcup/relay-node build          # → infra/relay-node/dist/main.cjs（单文件）
-node scripts/run-tests.mjs run infra/relay-node # 定向单测（21 例）
+node scripts/run-tests.mjs run infra/relay-node # 定向单测（40 例）
 HOST=127.0.0.1 PORT=8787 node infra/relay-node/dist/main.cjs
 curl -fsS http://127.0.0.1:8787/healthz         # → ok
 ```
@@ -62,7 +87,7 @@ curl -fsS http://127.0.0.1:8787/healthz         # → ok
 `dist/main.cjs` 是自包含 bundle（`ws` 已打入，仅保留可选原生加速依赖 `bufferutil` / `utf-8-validate` 为 external，未安装时走纯 JS），
 复制到服务器即可运行，不需要在 ECS 上安装 `node_modules`（需要 Node.js ≥ 22.19）。
 
-> 已验证范围：本仓库本机通过上述构建、typecheck、eslint/prettier、21 个定向单测，并在**没有 node_modules 的临时目录**里用 `node dist/main.cjs`
+> 已验证范围：本仓库本机通过上述构建、typecheck、eslint/prettier、40 个定向单测，并在**没有 node_modules 的临时目录**里用 `node dist/main.cjs`
 > 验证 `/healthz` 与静态/路由响应。ECS 上的 systemd、Nginx、证书、DNS 切换步骤需按实际环境逐项核对。
 
 ## 两种静态托管方式

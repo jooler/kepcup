@@ -21,6 +21,12 @@ import {
   type RelayInfo,
   type RelayServerFrameType,
 } from './envelope';
+import {
+  buildPushResultFrame,
+  parsePushRequest,
+  type RelayPushResult,
+  type RelayPushSender,
+} from './push-protocol';
 
 // --- socket / 定时器抽象(测试注入用)----------------------------------------------
 
@@ -97,7 +103,16 @@ export interface RelaySessionLogicOptions {
   now?: () => number;
   /** viewer 的 did 登记回调(接线层用它把 did 挂到 socket attachment,跨 hibernation 恢复)。 */
   onDidBound?: (sock: RelaySocket, did: string) => void;
+  /**
+   * APNs 推送发送器（官方中转）；未注入 = 未配置 → push.request 降级回 disabled，
+   * 不影响普通转发。只在 anchor 连接上触发。
+   */
+  pushSender?: RelayPushSender;
 }
+
+/** 推送结果幂等缓存（仅内存、尽力而为）：只缓存 sent / unregistered 终态。 */
+const PUSH_RESULT_CACHE_TTL_MS = 5 * 60 * 1000;
+const PUSH_RESULT_CACHE_MAX = 128;
 
 /**
  * 会话内路由表与转发状态机。转发规则(设计 §4.3 的表):
@@ -123,6 +138,11 @@ export class RelaySessionLogic {
   private readonly timer: RelayTimer;
   private readonly clock: () => number;
   private readonly onDidBound?: (sock: RelaySocket, did: string) => void;
+  private readonly pushSender?: RelayPushSender;
+  /** requestId → 已完成的确定性结果（sent / unregistered），5 分钟内幂等回放。 */
+  private readonly pushCache = new Map<string, { at: number; result: RelayPushResult }>();
+  /** requestId → 进行中的推送（重复请求合并到同一次 APNs 调用）。 */
+  private readonly pushInFlight = new Map<string, Promise<RelayPushResult>>();
   private anchor: ConnEntry | null = null;
   private readonly viewers = new Map<RelaySocket, ConnEntry>();
   private readonly didIndex = new Map<string, RelaySocket>();
@@ -141,6 +161,7 @@ export class RelaySessionLogic {
     this.timer = options.timer ?? systemTimer;
     this.clock = options.now ?? Date.now;
     this.onDidBound = options.onDidBound;
+    this.pushSender = options.pushSender;
   }
 
   get hasAnchor(): boolean {
@@ -206,8 +227,12 @@ export class RelaySessionLogic {
     this.bindDid(sock, did);
   }
 
-  /** 收到文本帧:尺寸 / 版本 / 形状校验 → 令牌桶 → 按帧类型转发。 */
-  onMessage(sock: RelaySocket, data: string): void {
+  /**
+   * 收到文本帧:尺寸 / 版本 / 形状校验 → 令牌桶 → 按帧类型转发。
+   * `push.request` 需要异步调用 APNs：返回的 Promise 在结果回写后 resolve
+   *（Workers DO 侧 await 它保持 DO 存活；普通帧返回 undefined）。
+   */
+  onMessage(sock: RelaySocket, data: string): Promise<void> | void {
     const entry = this.entryOf(sock);
     if (!entry) return; // 未 join 的连接(接线层保证先 join),忽略
     // 从未等到 anchor 的会话不能靠 ping 无限续住:与 anchor 断开的保活窗口同限,
@@ -251,8 +276,8 @@ export class RelaySessionLogic {
       this.sendInfo(sock, 'pong', { kind: 'pong', ts: this.clock() });
       return;
     }
-    if (this.anchor?.sock === sock) this.routeFromAnchor(frame, data);
-    else this.routeFromViewer(sock, frame, data);
+    if (this.anchor?.sock === sock) return this.routeFromAnchor(sock, frame, data);
+    this.routeFromViewer(sock, frame, data);
   }
 
   /** 收到二进制帧:协议只有文本 JSON,直接按坏帧断开(接线层转发到这)。 */
@@ -296,7 +321,11 @@ export class RelaySessionLogic {
     return this.viewers.get(sock) ?? null;
   }
 
-  private routeFromAnchor(frame: RelayEnvelopeView, raw: string): void {
+  private routeFromAnchor(
+    sock: RelaySocket,
+    frame: RelayEnvelopeView,
+    raw: string,
+  ): Promise<void> | void {
     switch (frame.type) {
       case 'event': {
         // E2E 按设备加密(WP6 修订):带 did 的 event 定向;无 did 的保留广播语义
@@ -325,9 +354,110 @@ export class RelaySessionLogic {
         }
         return;
       }
+      case 'push.request':
+        // 中继推送（APNs）：只有当前 anchor 可触发；明文 data，结果异步回写。
+        return this.handlePushRequest(sock, frame);
       default:
-        // pong / signal 是 DO 自产帧,anchor 不得伪造;ping 已在 onMessage 处理
+        // pong / signal 是 DO 自产帧,anchor 不得伪造;ping 已在 onMessage 处理；
+        // push.result 由中转自产，anchor 发来的同样丢弃。
         return;
+    }
+  }
+
+  /**
+   * 处理 anchor 的 `push.request`：校验载荷 → 幂等合并 → 调 APNs 发送器 →
+   * 把 `push.result` 回给仍在该会话上的 anchor。绝不因推送失败断开/影响转发。
+   */
+  private handlePushRequest(sock: RelaySocket, frame: RelayEnvelopeView): Promise<void> | void {
+    const parsed = parsePushRequest(frame.data);
+    if (!parsed.ok) {
+      this.sendPushResult(sock, frame.did, {
+        requestId: parsed.requestId,
+        status: 'invalid',
+        reason: parsed.reason,
+      });
+      return;
+    }
+    const request = parsed.request;
+    if (frame.did === undefined) {
+      this.sendPushResult(sock, undefined, {
+        requestId: request.requestId,
+        status: 'invalid',
+        reason: 'missing did',
+      });
+      return;
+    }
+    const did = frame.did;
+    if (this.pushSender === undefined) {
+      this.sendPushResult(sock, did, {
+        requestId: request.requestId,
+        status: 'disabled',
+        reason: 'apns_not_configured',
+      });
+      return;
+    }
+    const now = this.clock();
+    const cached = this.pushCache.get(request.requestId);
+    if (cached !== undefined && now - cached.at < PUSH_RESULT_CACHE_TTL_MS) {
+      this.sendPushResult(sock, did, cached.result);
+      return;
+    }
+    if (cached !== undefined) this.pushCache.delete(request.requestId);
+
+    const inflight = this.pushInFlight.get(request.requestId);
+    if (inflight !== undefined) {
+      return inflight.then((result) => this.sendPushResult(sock, did, result));
+    }
+
+    const sender = this.pushSender;
+    const delivery = (async (): Promise<RelayPushResult> => {
+      try {
+        const outcome = await sender.send(request);
+        const result: RelayPushResult = { requestId: request.requestId, ...outcome };
+        if (result.status === 'sent' || result.status === 'unregistered') {
+          this.rememberPushResult(request.requestId, result);
+        }
+        return result;
+      } catch {
+        // 发送器内部已兜底；这里再保险一次：任何异常都不能影响中转转发。
+        return {
+          requestId: request.requestId,
+          status: 'failed',
+          reason: 'sender_error',
+          retryable: true,
+        };
+      }
+    })();
+    const tracked = delivery.then((result) => {
+      // 进行中同 id 请求已合并，不会覆盖此表项；完成后直接摘除。
+      this.pushInFlight.delete(request.requestId);
+      return result;
+    });
+    this.pushInFlight.set(request.requestId, tracked);
+    return tracked.then((result) => this.sendPushResult(sock, did, result));
+  }
+
+  private rememberPushResult(requestId: string, result: RelayPushResult): void {
+    this.pushCache.delete(requestId);
+    this.pushCache.set(requestId, { at: this.clock(), result });
+    while (this.pushCache.size > PUSH_RESULT_CACHE_MAX) {
+      const oldest = this.pushCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.pushCache.delete(oldest);
+    }
+  }
+
+  /** 回写推送结果：只在触发请求的 anchor 仍是当前 anchor 时发送（防旧连接误收）。 */
+  private sendPushResult(
+    sock: RelaySocket,
+    did: string | undefined,
+    result: RelayPushResult,
+  ): void {
+    if (this.anchor?.sock !== sock) return;
+    try {
+      sock.send(buildPushResultFrame(this.sid, did, result));
+    } catch {
+      // 连接可能刚关闭（close 事件尚未处理）：结果丢弃，不影响其他连接。
     }
   }
 
