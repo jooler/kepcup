@@ -3013,9 +3013,9 @@ export const zhCN = {
   'settings.navPower': '电源控制',
   'settings.powerSectionTitle': '电源控制',
   'settings.powerSectionHint':
-    '让数字员工在任务结束时关闭、重启或休眠这台 Mac。需要先在下方安装一次电源 helper（仅安装时需管理员授权）；开关打开即预先授权，执行时不会再弹出任何确认或系统授权框。',
-  'settings.powerWebOnlyHint': '此功能需要在 KepCup 桌面客户端（macOS）使用',
-  'settings.powerMacOnlyHint': '电源控制目前仅支持 macOS；当前平台暂不支持。',
+    '让数字员工在任务结束时关闭、重启或休眠这台电脑。macOS 需先安装一次电源 helper，Linux 建议先安装一次 polkit 规则（仅安装时需管理员授权），Windows 使用系统命令无需安装；开关打开即预先授权，执行时不会再弹出任何确认或系统授权框。',
+  'settings.powerWebOnlyHint': '此功能需要在 KepCup 桌面客户端（macOS / Windows / Linux）使用',
+  'settings.powerMacOnlyHint': '电源控制目前仅支持 macOS、Windows、Linux；当前平台暂不支持。',
   'settings.powerLoading': '正在读取电源 helper 状态…',
   'settings.powerHelperTitle': '电源 helper（LaunchDaemon）',
   'settings.powerHelperInstalled': '已安装',
@@ -3040,7 +3040,25 @@ export const zhCN = {
   'settings.powerErrorUnknown': '操作失败，请稍后重试。',
   'settings.powerRiskTitle': '预授权说明',
   'settings.powerRiskBody':
-    '打开上方开关即视为你预先授权数字员工在任务中执行关机 / 重启 / 休眠 / 取消，运行时不会逐次弹出应用内审批卡；helper 未安装或平台不支持时只会返回明确错误，不会弹窗，也不会改用 sudo 或 osascript 等方式。关闭开关后 Bot 不再获得电源工具。',
+    '打开上方开关即视为你预先授权数字员工在任务中执行关机 / 重启 / 休眠 / 取消，运行时不会逐次弹出应用内审批卡；执行器或授权规则未就绪、平台不支持时只会返回明确错误，不会弹窗，也不会在运行期改用 sudo、osascript 或 pkexec 等方式。关闭开关后 Bot 不再获得电源工具。',
+  'settings.powerWindowsTitle': 'Windows 电源执行器（系统命令）',
+  'settings.powerWindowsReady': '就绪（无需安装）',
+  'settings.powerWindowsUnavailable': '不可用',
+  'settings.powerWindowsHint':
+    'Windows 使用系统自带 shutdown.exe / rundll32.exe，普通用户权限即可执行，无需安装，也不会弹出 UAC 或确认框。shutdown / restart 由 Windows 按延迟计时，期间可取消；休眠使用 SetSuspendState（若系统启用了休眠或混合睡眠，可能进入休眠而非睡眠）。',
+  'settings.powerLinuxTitle': 'Linux 电源规则（systemd-logind / polkit）',
+  'settings.powerLinuxRuleInstalled': 'polkit 规则已安装',
+  'settings.powerLinuxRuleNotInstalled': 'polkit 规则未安装',
+  'settings.powerLinuxAvailable': 'systemd-logind 可用',
+  'settings.powerLinuxUnavailable': 'systemd-logind 不可用',
+  'settings.powerLinuxInstall': '安装 polkit 规则',
+  'settings.powerLinuxInstalling': '正在安装…',
+  'settings.powerLinuxUninstall': '卸载 polkit 规则',
+  'settings.powerLinuxUninstalling': '正在卸载…',
+  'settings.powerLinuxInstallHint':
+    '点击安装会经 pkexec 弹出一次管理员授权，把只对当前用户本机会话放行关机 / 重启 / 休眠的规则写入 /etc/polkit-1/rules.d/49-kepcup-power.rules。之后 Bot 执行电源动作只走 systemctl --no-ask-password，不会弹出任何授权或确认框。',
+  'settings.powerLinuxRuleMissingHint':
+    '未安装规则时，本地活跃图形会话通常仍可用；锁屏 / 非活跃会话或无人值守场景建议安装规则。',
   // --- D105 计算机操控 --------------------------------------------------------
   'settings.computerUseSectionTitle': '计算机操控',
   'settings.computerUseSectionHint':

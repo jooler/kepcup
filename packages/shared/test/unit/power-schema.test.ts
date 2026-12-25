@@ -86,7 +86,10 @@ describe('power control settings and schemas', () => {
     expect(
       powerHostStatusSchema.parse({
         platform: 'darwin',
+        backend: 'macos-launchdaemon',
         supported: true,
+        available: true,
+        installSupported: true,
         helperBundled: true,
         helperInstalled: true,
         helperRunning: true,
@@ -101,8 +104,11 @@ describe('power control settings and schemas', () => {
       powerHostActionResultSchema.parse({
         ok: false,
         status: powerHostStatusSchema.parse({
-          platform: 'win32',
+          platform: 'freebsd',
+          backend: null,
           supported: false,
+          available: false,
+          installSupported: false,
           helperBundled: false,
           helperInstalled: false,
           helperRunning: false,

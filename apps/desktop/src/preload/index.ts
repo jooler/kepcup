@@ -341,8 +341,8 @@ const api = {
   }> => ipcRenderer.invoke('computer:capabilities-status'),
   /**
    * 电源控制（docs/design/70-macos-power-helper.md）：设置页状态与安装 / 卸载 / 取消。
-   * 安装 / 卸载才会经 osascript 弹一次系统管理员授权；运行期的关机 / 重启 / 休眠只走
-   * 端口 B powerControl.invoke（不弹任何授权或确认框）。
+   * macOS 经 osascript、Linux 经 pkexec 在安装 / 卸载时弹一次管理员授权（Windows 无需安装）；
+   * 运行期的关机 / 重启 / 休眠只走端口 B powerControl.invoke（不弹任何授权或确认框）。
    */
   powerStatus: (): Promise<PowerHostStatus> => ipcRenderer.invoke('power:status'),
   powerInstall: (): Promise<PowerHostActionResult> => ipcRenderer.invoke('power:install'),

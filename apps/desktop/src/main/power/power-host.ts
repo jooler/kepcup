@@ -32,6 +32,9 @@ import {
   type HelperRequest,
   type HelperResponse,
 } from './protocol.js';
+import type { CommandRunner } from './common.js';
+import { LinuxPowerHost, type LinuxFileStat } from './linux-power.js';
+import { WindowsPowerHost } from './windows-power.js';
 
 /**
  * 电源控制的主进程宿主（docs/design/70-macos-power-helper.md）：
@@ -57,11 +60,36 @@ export interface PowerHostOptions {
   helperPaths?: Partial<HelperInstallPaths>;
   client?: PowerHelperClient;
   fileExists?: (target: string) => boolean;
+  /** Linux：读取文件元数据（安装后校验规则文件 root:root 0644；测试注入）。 */
+  statFile?: (target: string) => LinuxFileStat | null;
   checkSignature?: (helperPath: string) => SignatureCheckResult;
   /** helper 文件 sha256（测试注入；缺省读文件计算）。 */
   hashFile?: (helperPath: string) => string;
   runPrivileged?: (script: string) => Promise<void>;
   sleep?: (ms: number) => Promise<void>;
+  /** Windows / Linux 执行器：子进程命令运行器（全部参数数组、shell:false）。 */
+  runCommand?: CommandRunner;
+  /** Windows / Linux 执行器：时钟（测试注入）。 */
+  now?: () => number;
+  /** Linux polkit 规则目标用户名（缺省当前 OS 用户）。 */
+  username?: string;
+  /** Windows / Linux：当前 uid（缺省 process.getuid）。 */
+  uid?: number;
+  /** Windows 系统盘（缺省 C:\\Windows）。 */
+  systemRoot?: string;
+  shutdownExePath?: string;
+  rundll32ExePath?: string;
+  /** Linux：systemd-logind 命令与 polkit 检测路径（缺省按标准路径探测）。 */
+  systemctlPath?: string;
+  pkexecPath?: string;
+  systemctlCandidates?: readonly string[];
+  pkexecCandidates?: readonly string[];
+  polkitRulePath?: string;
+  polkitCheckPaths?: readonly string[];
+  systemdRunDir?: string;
+  /** Windows / Linux：延迟计划定时器（测试注入）。 */
+  setTimer?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
 }
 
 export interface PowerInstallPollOptions {
@@ -173,7 +201,10 @@ class PowerHostImpl implements PowerHost {
   async status(): Promise<PowerHostStatus> {
     const base: PowerHostStatus = {
       platform: this.#platform,
+      backend: 'macos-launchdaemon',
       supported: this.supported,
+      available: false,
+      installSupported: true,
       helperBundled: this.#bundledAvailable(),
       helperInstalled: this.#installed(),
       helperRunning: false,
@@ -208,6 +239,7 @@ class PowerHostImpl implements PowerHost {
       }
       return {
         ...base,
+        available: true,
         helperRunning: true,
         helperVersion: version,
         pending,
@@ -220,7 +252,10 @@ class PowerHostImpl implements PowerHost {
 
   async invoke(input: PowerInvokeInput): Promise<PowerInvokeOutput> {
     if (!this.supported) {
-      throw new AppError('POWER_UNSUPPORTED', '当前平台暂不支持电源操作（目前仅支持 macOS）。');
+      throw new AppError(
+        'POWER_UNSUPPORTED',
+        '当前平台暂不支持电源操作（目前支持 macOS、Windows、Linux）。',
+      );
     }
     const parsed = powerInvokeInputSchema.safeParse(input);
     if (!parsed.success) {
@@ -332,7 +367,7 @@ class PowerHostImpl implements PowerHost {
     if (!this.supported) {
       return this.#resultFailure(
         'POWER_UNSUPPORTED',
-        '当前平台暂不支持电源 helper（目前仅支持 macOS）。',
+        '当前平台暂不支持电源 helper（目前支持 macOS、Windows、Linux）。',
       );
     }
     const sourcePath = this.#bundledHelperPath;
@@ -401,7 +436,7 @@ class PowerHostImpl implements PowerHost {
     if (!this.supported) {
       return this.#resultFailure(
         'POWER_UNSUPPORTED',
-        '当前平台暂不支持电源 helper（目前仅支持 macOS）。',
+        '当前平台暂不支持电源 helper（目前支持 macOS、Windows、Linux）。',
       );
     }
     let script: string;
@@ -443,6 +478,110 @@ class PowerHostImpl implements PowerHost {
   }
 }
 
+class UnsupportedPowerHost implements PowerHost {
+  readonly #platform: NodeJS.Platform;
+  readonly #allowedUid: number;
+
+  constructor(platform: NodeJS.Platform, allowedUid: number) {
+    this.#platform = platform;
+    this.#allowedUid = allowedUid;
+  }
+
+  get supported(): boolean {
+    return false;
+  }
+
+  async status(): Promise<PowerHostStatus> {
+    return {
+      platform: this.#platform,
+      backend: null,
+      supported: false,
+      available: false,
+      installSupported: false,
+      helperBundled: false,
+      helperInstalled: false,
+      helperRunning: false,
+      helperVersion: null,
+      allowedUid: this.#allowedUid,
+      socketPath: '',
+      pending: null,
+      error: null,
+    };
+  }
+
+  async invoke(_input: PowerInvokeInput): Promise<PowerInvokeOutput> {
+    throw new AppError(
+      'POWER_UNSUPPORTED',
+      '当前平台暂不支持电源操作（目前支持 macOS、Windows、Linux）。',
+    );
+  }
+
+  async install(): Promise<PowerHostActionResult> {
+    return {
+      ok: false,
+      status: await this.status(),
+      error: {
+        code: 'POWER_UNSUPPORTED',
+        message: '当前平台暂不支持电源控制（目前支持 macOS、Windows、Linux）。',
+      },
+    };
+  }
+
+  async uninstall(): Promise<PowerHostActionResult> {
+    return {
+      ok: false,
+      status: await this.status(),
+      error: {
+        code: 'POWER_UNSUPPORTED',
+        message: '当前平台暂不支持电源控制（目前支持 macOS、Windows、Linux）。',
+      },
+    };
+  }
+
+  async cancelScheduled(): Promise<PowerHostActionResult> {
+    return this.install();
+  }
+}
+
 export function createPowerHost(options: PowerHostOptions = {}): PowerHost {
-  return new PowerHostImpl(options);
+  const platform = options.platform ?? process.platform;
+  if (platform === 'darwin') return new PowerHostImpl(options);
+  const allowedUid =
+    options.uid ??
+    options.allowedUid ??
+    (typeof process.getuid === 'function' ? process.getuid() : 0);
+  if (platform === 'win32') {
+    return new WindowsPowerHost({
+      fileExists: options.fileExists,
+      runCommand: options.runCommand,
+      now: options.now,
+      systemRoot: options.systemRoot,
+      shutdownExePath: options.shutdownExePath,
+      rundll32ExePath: options.rundll32ExePath,
+      uid: allowedUid,
+      setTimer: options.setTimer,
+      clearTimer: options.clearTimer,
+    });
+  }
+  if (platform === 'linux') {
+    return new LinuxPowerHost({
+      fileExists: options.fileExists,
+      statFile: options.statFile,
+      runCommand: options.runCommand,
+      now: options.now,
+      username: options.username,
+      uid: allowedUid,
+      systemctlPath: options.systemctlPath,
+      pkexecPath: options.pkexecPath,
+      systemctlCandidates: options.systemctlCandidates,
+      pkexecCandidates: options.pkexecCandidates,
+      polkitRulePath: options.polkitRulePath,
+      polkitCheckPaths: options.polkitCheckPaths,
+      systemdRunDir: options.systemdRunDir,
+      runPrivileged: options.runPrivileged,
+      setTimer: options.setTimer,
+      clearTimer: options.clearTimer,
+    });
+  }
+  return new UnsupportedPowerHost(platform, allowedUid);
 }

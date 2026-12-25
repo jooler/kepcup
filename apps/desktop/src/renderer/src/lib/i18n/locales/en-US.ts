@@ -3153,9 +3153,11 @@ export const enUS = {
   'settings.navPower': 'Power control',
   'settings.powerSectionTitle': 'Power control',
   'settings.powerSectionHint':
-    'Let digital employees shut down, restart, or sleep this Mac when a task ends. Install the power helper once below (admin authorization is requested only at install time); turning the switch on pre-authorizes actions with no runtime prompts or system dialogs.',
-  'settings.powerWebOnlyHint': 'This feature requires the KepCup desktop client (macOS)',
-  'settings.powerMacOnlyHint': 'Power control is currently supported on macOS only.',
+    'Let digital employees shut down, restart, or sleep this computer when a task ends. On macOS install the power helper once, on Linux install the polkit rule once (admin authorization is requested only at install time), and on Windows the built-in system commands need no install; turning the switch on pre-authorizes actions with no runtime prompts or system dialogs.',
+  'settings.powerWebOnlyHint':
+    'This feature requires the KepCup desktop client (macOS / Windows / Linux)',
+  'settings.powerMacOnlyHint':
+    'Power control is currently supported on macOS, Windows, and Linux only.',
   'settings.powerLoading': 'Reading power helper status…',
   'settings.powerHelperTitle': 'Power helper (LaunchDaemon)',
   'settings.powerHelperInstalled': 'Installed',
@@ -3180,7 +3182,25 @@ export const enUS = {
   'settings.powerErrorUnknown': 'Action failed; please try again later.',
   'settings.powerRiskTitle': 'Pre-authorization notice',
   'settings.powerRiskBody':
-    'Turning the switch on pre-authorizes digital employees to shut down / restart / sleep / cancel during tasks, with no per-action in-app approval cards at runtime. If the helper is missing or the platform is unsupported, the tool returns a clear error without dialogs and never falls back to sudo or osascript. Turning the switch off removes the power tool from bots.',
+    'Turning the switch on pre-authorizes digital employees to shut down / restart / sleep / cancel during tasks, with no per-action in-app approval cards at runtime. If the executor or authorization rule is not ready, or the platform is unsupported, the tool returns a clear error without dialogs and never falls back to sudo, osascript, or pkexec at runtime. Turning the switch off removes the power tool from bots.',
+  'settings.powerWindowsTitle': 'Windows power executor (system commands)',
+  'settings.powerWindowsReady': 'Ready (no install needed)',
+  'settings.powerWindowsUnavailable': 'Unavailable',
+  'settings.powerWindowsHint':
+    'Windows uses the built-in shutdown.exe / rundll32.exe commands, which run as a normal user with no install and no UAC or confirmation dialogs. shutdown / restart are timed by Windows itself and can be cancelled during the delay; sleep uses SetSuspendState (if hibernation or hybrid sleep is enabled, Windows may hibernate instead of sleeping).',
+  'settings.powerLinuxTitle': 'Linux power rule (systemd-logind / polkit)',
+  'settings.powerLinuxRuleInstalled': 'polkit rule installed',
+  'settings.powerLinuxRuleNotInstalled': 'polkit rule not installed',
+  'settings.powerLinuxAvailable': 'systemd-logind available',
+  'settings.powerLinuxUnavailable': 'systemd-logind unavailable',
+  'settings.powerLinuxInstall': 'Install polkit rule',
+  'settings.powerLinuxInstalling': 'Installing…',
+  'settings.powerLinuxUninstall': 'Uninstall polkit rule',
+  'settings.powerLinuxUninstalling': 'Uninstalling…',
+  'settings.powerLinuxInstallHint':
+    "Installing asks for administrator authorization once via pkexec and writes a rule to /etc/polkit-1/rules.d/49-kepcup-power.rules that allows shutdown / restart / sleep only for the current user's local sessions. Afterwards bot power actions only use systemctl --no-ask-password and never show authorization or confirmation dialogs.",
+  'settings.powerLinuxRuleMissingHint':
+    'Without the rule, an active local graphical session usually still works; install the rule for locked / inactive sessions and unattended scenarios.',
   // --- D105 computer use ------------------------------------------------------
   'settings.computerUseSectionTitle': 'Computer use',
   'settings.computerUseSectionHint':

@@ -538,8 +538,9 @@ export const endpointCapabilityIdSchema = z.enum([
    */
   'computer-use',
   /**
-   * 电源控制（docs/design/70-macos-power-helper.md）：电源特权 helper 只安装在
-   * 本机 Mac 上，远程端点无法发起。设置页「电源控制」分区与运行期工具同理。
+   * 电源控制（docs/design/70-macos-power-helper.md）：macOS helper / Linux polkit
+   * 规则 / Windows 系统命令都只存在于本机桌面，远程端点无法发起。设置页「电源控制」
+   * 分区与运行期工具同理。
    */
   'power-control',
 ]);

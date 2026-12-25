@@ -920,7 +920,7 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     store: { kind: 'settings', paths: ['computerUseEnabled'], generic: true },
   }),
 
-  // --- 电源控制（macOS 特权 helper）---------------------------------------------
+  // --- 电源控制（macOS helper / Windows 系统命令 / Linux polkit 规则）---------
   // 安全开关：user-only（Bot 可出卡但宿主不采用 values）；开启后任务 loop 才注册
   // `power` 工具，执行期不再弹审批/系统授权框（docs/design/70-macos-power-helper.md）。
   item({
@@ -928,9 +928,20 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     group: 'power',
     title: '电源控制',
     summary:
-      '允许员工在任务结束时关闭、重启或休眠这台 Mac（需先在 设置 › 电源控制 安装一次电源 helper；执行时不再弹确认框）',
+      '允许员工在任务结束时关闭、重启或休眠这台电脑（macOS 需先安装一次电源 helper，Linux 建议先安装一次 polkit 规则，Windows 使用系统命令无需安装；执行时不再弹确认框）',
     enables: ['任务完成后关机', '重启设备', '休眠', '取消待执行的关机'],
-    keywords: ['电源', '关机', '重启', '休眠', 'shutdown', 'restart', 'sleep', 'power'],
+    keywords: [
+      '电源',
+      '关机',
+      '重启',
+      '休眠',
+      'shutdown',
+      'restart',
+      'sleep',
+      'power',
+      'windows',
+      'linux',
+    ],
     scope: 'global',
     fields: [field('enabled', '允许 Bot 操作电源', 'toggle', { path: 'powerEnabled' })],
     write: write('user-only'),

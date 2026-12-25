@@ -937,8 +937,8 @@ function bootstrap(): void {
   });
 
   // 电源控制（docs/design/70-macos-power-helper.md）：状态 / 安装 / 卸载 / 取消走设置页
-  // IPC（安装与卸载才会弹一次管理员授权；运行期 Bot 关机走端口 B powerControl.invoke，
-  // 不弹任何系统授权框）。
+  // IPC（macOS/Linux 仅在安装与卸载时弹一次管理员授权，Windows 无需安装；运行期 Bot
+  // 关机走端口 B powerControl.invoke，不弹任何系统授权框）。
   powerHost = createPowerHost({
     platform: process.platform,
     isPackaged: app.isPackaged,

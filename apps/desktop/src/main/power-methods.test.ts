@@ -35,13 +35,22 @@ describe('powerControl.invoke (port B method spec)', () => {
   });
 
   it('propagates structured AppError codes from the host', async () => {
-    const host = createPowerHost({
+    const unsupported = createPowerHost({
+      platform: 'freebsd',
+      fileExists: () => false,
+    });
+    const unsupportedSpec = powerControlMethodSpecs(unsupported)['powerControl.invoke'];
+    await expect(unsupportedSpec.handle({ action: 'shutdown' })).rejects.toMatchObject({
+      code: 'POWER_UNSUPPORTED',
+    });
+
+    const linuxMissing = createPowerHost({
       platform: 'linux',
       fileExists: () => false,
     });
-    const spec = powerControlMethodSpecs(host)['powerControl.invoke'];
-    await expect(spec.handle({ action: 'shutdown' })).rejects.toMatchObject({
-      code: 'POWER_UNSUPPORTED',
+    const linuxSpec = powerControlMethodSpecs(linuxMissing)['powerControl.invoke'];
+    await expect(linuxSpec.handle({ action: 'shutdown' })).rejects.toMatchObject({
+      code: 'POWER_HELPER_UNAVAILABLE',
     });
   });
 });

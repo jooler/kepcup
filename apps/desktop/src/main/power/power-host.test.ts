@@ -65,7 +65,7 @@ function statusResponse(pending: unknown = null): HelperResponse {
 }
 
 describe('PowerHost (main process power backend)', () => {
-  it('reports unsupported on non-macOS and refuses install/invoke without system dialogs', async () => {
+  it('reports unsupported on unknown platforms and refuses install/invoke without system dialogs', async () => {
     const client = fakeClient(() => {
       throw new Error('should not be called');
     });
@@ -74,7 +74,7 @@ describe('PowerHost (main process power backend)', () => {
     };
     const host = createPowerHost(
       hostOptions({
-        platform: 'win32',
+        platform: 'freebsd',
         bundledHelperPath: null,
         client,
         runPrivileged,
@@ -82,8 +82,11 @@ describe('PowerHost (main process power backend)', () => {
     );
     const status = await host.status();
     expect(status).toMatchObject({
-      platform: 'win32',
+      platform: 'freebsd',
+      backend: null,
       supported: false,
+      available: false,
+      installSupported: false,
       helperBundled: false,
       helperInstalled: false,
       helperRunning: false,
@@ -102,6 +105,9 @@ describe('PowerHost (main process power backend)', () => {
     const uninstall = await host.uninstall();
     expect(uninstall.ok).toBe(false);
     expect(uninstall.error?.code).toBe('POWER_UNSUPPORTED');
+    const cancel = await host.cancelScheduled();
+    expect(cancel.ok).toBe(false);
+    expect(cancel.error?.code).toBe('POWER_UNSUPPORTED');
   });
 
   it('reports uninstalled status without probing the socket and gives install guidance when invoked', async () => {

@@ -1,5 +1,10 @@
 import type { PlatformInfo } from '$lib/shim';
-import type { PowerHostActionResult, SensorKind, SensorPermissionStatus } from '@kepcup/shared';
+import type {
+  PowerHostActionResult,
+  PowerHostStatus,
+  SensorKind,
+  SensorPermissionStatus,
+} from '@kepcup/shared';
 
 /**
  * `window.kepcup` 的 web 垫片（D96 WP5，web-main.ts 在动态 import ./main.ts 之前
@@ -21,7 +26,10 @@ import type { PowerHostActionResult, SensorKind, SensorPermissionStatus } from '
 function webPowerUnavailable(): PowerHostActionResult {
   const status = {
     platform: 'web',
+    backend: null,
     supported: false,
+    available: false,
+    installSupported: false,
     helperBundled: false,
     helperInstalled: false,
     helperRunning: false,
@@ -34,7 +42,10 @@ function webPowerUnavailable(): PowerHostActionResult {
   return {
     ok: false,
     status,
-    error: { code: 'POWER_UNSUPPORTED', message: '此功能需要在 KepCup 桌面客户端（macOS）使用' },
+    error: {
+      code: 'POWER_UNSUPPORTED',
+      message: '此功能需要在 KepCup 桌面客户端（macOS / Windows / Linux）使用',
+    },
   };
 }
 
@@ -184,11 +195,14 @@ export function installWebShim(version: string): void {
     computerPermissionOpen: noop,
     computerCapabilitiesStatus: () =>
       Promise.resolve({ available: false, error: null, checkedAt: 0 }),
-    // 电源控制（docs/design/70-macos-power-helper.md）：仅桌面端具备（Mac helper 在本机）。
-    powerStatus: () =>
+    // 电源控制（docs/design/70-macos-power-helper.md）：仅桌面端具备（执行器在本机）。
+    powerStatus: (): Promise<PowerHostStatus> =>
       Promise.resolve({
         platform: 'web',
+        backend: null,
         supported: false,
+        available: false,
+        installSupported: false,
         helperBundled: false,
         helperInstalled: false,
         helperRunning: false,

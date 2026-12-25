@@ -4284,7 +4284,8 @@ export const rpcMethodSchemas = {
   },
   'computer.stop': { input: computerStopInputSchema, output: computerStopOutputSchema },
   // 电源控制（docs/design/70-macos-power-helper.md）：core 经端口 B 调主进程执行
-  // 白名单电源动作（macOS LaunchDaemon helper）；状态 / 安装 / 卸载仅走主进程 IPC。
+  // 白名单电源动作（macOS helper / Windows shutdown.exe / Linux systemd-logind）；
+  // 状态 / 安装 / 卸载仅走主进程 IPC。
   'powerControl.invoke': { input: powerInvokeInputSchema, output: powerInvokeOutputSchema },
 
   // W8 共享浏览器资料（renderer → core）。

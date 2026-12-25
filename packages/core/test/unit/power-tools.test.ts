@@ -138,7 +138,7 @@ describe('power tool (docs/design/70-macos-power-helper.md)', () => {
       {
         error: new AppError('POWER_UNSUPPORTED', 'unsupported'),
         code: 'POWER_UNSUPPORTED',
-        contains: '仅支持 macOS',
+        contains: '目前支持 macOS、Windows、Linux',
       },
       {
         error: new AppError(
@@ -164,6 +164,11 @@ describe('power tool (docs/design/70-macos-power-helper.md)', () => {
         contains: 'bad request',
       },
       {
+        error: new AppError('POWER_NOT_CANCELLABLE', '已到执行时间'),
+        code: 'POWER_NOT_CANCELLABLE',
+        contains: '已到执行时间',
+      },
+      {
         error: new AppError('POWER_HELPER_ERROR', 'helper exploded'),
         code: 'POWER_HELPER_ERROR',
         contains: 'helper exploded',
@@ -185,5 +190,7 @@ describe('power tool (docs/design/70-macos-power-helper.md)', () => {
     expect(tool.description).toContain('不会弹出任何系统授权框或应用内确认框');
     expect(tool.description).toContain('设置 › 电源控制');
     expect(tool.description).toContain('sudo');
+    expect(tool.description).toContain('Windows');
+    expect(tool.description).toContain('Linux');
   });
 });

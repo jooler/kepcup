@@ -9,8 +9,9 @@ import type { RunIdentity, ToolDefinition, ToolResult } from '../agent/types.js'
  * 仅在任务 loop 且设置 `powerEnabled`（设置页 user-only 开关）打开时注册：
  * 开关本身是用户的一次性预授权，运行期调用**不会**弹应用内审批卡，也不会
  * 触发任何系统授权 / 密码框（无人值守场景）。动作与参数固定白名单，由主进程
- * 与 root LaunchDaemon helper 双侧再校验；helper 未安装 / 平台不支持时返回
- * 结构化错误，引导用户去设置页安装或说明暂不支持，绝不回退到 sudo / osascript。
+ * 执行器（macOS LaunchDaemon helper / Windows shutdown.exe / Linux systemd-logind）
+ * 双侧再校验；执行器或规则未就绪 / 平台不支持时返回结构化错误，引导用户去设置页
+ * 安装或说明暂不支持，绝不回退到 sudo / osascript。
  */
 
 export interface PowerToolDeps {
@@ -52,14 +53,16 @@ function mapPowerFailure(error: unknown): ToolResult {
     switch (error.code) {
       case 'POWER_UNSUPPORTED':
         return failure(
-          '当前平台暂不支持电源操作：目前仅支持 macOS。不要改用 sudo、shutdown、osascript 或 System Events 等方式尝试。',
+          '当前平台暂不支持电源操作：目前支持 macOS、Windows、Linux。不要改用 sudo、shutdown、osascript 或 System Events 等方式尝试。',
           error.code,
         );
       case 'POWER_HELPER_UNAVAILABLE':
         return failure(
-          `${error.message} 不要改用 sudo、shutdown、osascript 或 System Events 等回退方式；helper 未安装时只会返回本错误，不会弹窗。`,
+          `${error.message} 不要改用 sudo、shutdown、osascript 或 System Events 等回退方式；执行器或授权规则未就绪时只会返回本错误，不会弹窗。`,
           error.code,
         );
+      case 'POWER_NOT_CANCELLABLE':
+        return failure(`当前待执行计划无法取消：${error.message}`, error.code);
       case 'POWER_UNAVAILABLE':
         return failure(
           '电源控制宿主不可用（需要在 KepCup 桌面端应用里运行任务；服务端 / 远程端点没有电源 helper）。',
@@ -84,12 +87,13 @@ export function buildPowerTools(deps: PowerToolDeps): ToolDefinition[] {
   const powerTool: ToolDefinition<PowerToolParams> = {
     name: 'power',
     description:
-      '操作这台 Mac 的电源（仅 macOS，需要用户先在 设置 › 电源控制 中打开开关并安装电源 helper）。' +
+      '操作这台电脑的电源（支持 macOS / Windows / Linux；需要用户先在 设置 › 电源控制 中打开开关；' +
+      'macOS 需安装一次电源 helper，Linux 建议安装一次 polkit 规则，Windows 使用系统自带命令无需安装）。' +
       'action：shutdown 关机 / restart 重启 / sleep 立即休眠 / cancel 取消待执行的关机或重启。' +
       'shutdown 与 restart 可带 delay_seconds（整数 0–3600，默认 60 秒），延迟期间当前任务可继续收尾并落盘，可用 action=cancel 取消；' +
       'sleep 不支持 delay_seconds。' +
       '重要：开关开启后执行时不会弹出任何系统授权框或应用内确认框；不要把 sudo、shutdown、osascript、System Events 当作替代方式。' +
-      'helper 未安装或平台不支持时工具会返回明确错误，请把错误里的指引转告用户（去 设置 › 电源控制 安装 helper）。' +
+      '执行器或授权规则未就绪、或平台不支持时工具会返回明确错误，请把错误里的指引转告用户（去 设置 › 电源控制 检查 / 安装）。' +
       '仅在任务确实结束、可以直接安排电源动作时调用；已安排关机 / 重启后不要重复调用覆盖，需要改期先 cancel。',
     parameters: Type.Object({
       action: Type.Union([
@@ -162,7 +166,7 @@ export function buildPowerTools(deps: PowerToolDeps): ToolDefinition[] {
           return {
             ok: true,
             outcome: 'completed',
-            content: '已请求立即休眠这台 Mac（不会弹出授权或确认框）。',
+            content: '已请求立即休眠这台电脑（不会弹出授权或确认框）。',
           };
         }
         const delay = output.delaySeconds ?? rawDelay ?? DEFAULT_DELAY_SECONDS;
@@ -173,7 +177,7 @@ export function buildPowerTools(deps: PowerToolDeps): ToolDefinition[] {
           outcome: 'completed',
           content:
             `已计划在 ${delay} 秒后${verb}（约 ${formatLocalTime(executeAt)}）。` +
-            '计划在 helper 侧独立计时，会先给本次任务留出收尾与落盘时间；期间可用 power action=cancel 取消。' +
+            '计划会在执行器侧独立计时，会先给本次任务留出收尾与落盘时间；期间可用 power action=cancel 取消。' +
             `不要再重复调用 power 覆盖该计划。`,
         };
       } catch (error) {
