@@ -118,6 +118,7 @@ import { AllowlistService } from './permissions/allowlist.js';
 import { UnattendedService } from './permissions/unattended.js';
 import { PermissionModeService } from './permissions/mode.js';
 import { PermissionModeStore } from './permissions/mode-store.js';
+import { DECISION_LOG_FILE_NAME, DecisionLog } from './decision/log.js';
 import { PermissionDecisionService } from './decision/service.js';
 import { CheckpointService } from './workdir/checkpoints.js';
 import { WorkdirRuntime } from './workdir/service.js';
@@ -1924,7 +1925,14 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     });
     // 决策模型（第一个场景）：现有工具鉴权判定需要弹卡后，再问配置的决策模型
     // 是否真的需要弹卡（未配置 = 不参与；返回 null 时完全回退静态规则）。
-    const permissionDecision = new PermissionDecisionService({ settings, secrets, logger });
+    const permissionDecision = new PermissionDecisionService({
+      settings,
+      secrets,
+      logger,
+      decisionLog: new DecisionLog({
+        filePath: path.join(paths.logsDir, DECISION_LOG_FILE_NAME),
+      }),
+    });
     const approvals = new ApprovalsService({
       db: mainDb,
       clock,

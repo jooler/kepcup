@@ -140,7 +140,8 @@ KepCup 的完全控制档是**沙箱外 + 无审批**。在这种档位下：
 |---|---|
 | 手动确认 | 沙箱内正常执行；沙箱外该弹卡的弹卡。配置决策模型时，模型判 `safe` 可免卡；未配置时完全按现状。 |
 | 自动授权 | 同手动确认；决策模型只复核敏感 `access`（§5.5），命令 / 沙箱外 / git 远程 / MCP / 外部智能体仍按静态规则弹卡。 |
-| 完全控制 / 无人值守 | 只拦 §4.1 硬灾难性与 §4.2 关键应用数据破坏；其余放行。配置决策模型时按 §5.5 复核（`NEVER_AUTO_DECIDED` 与去重标记卡不进模型）；未配置时软拦保持。 |
+| 完全控制 | 只拦 §4.1 硬灾难性与 §4.2 关键应用数据破坏；其余放行（2026-12-26 起含 `ssh_exec` / `ssh_sftp`：bypass 档内置判定直接免卡放行，灾难性命令仍拦截）。配置决策模型时按 §5.5 复核；未配置时软拦保持。 |
+| 无人值守 | 同完全控制的静态放行，但 `NEVER_AUTO_DECIDED`（含 `ssh_exec` / `ssh_sftp`）仍只建卡等用户；去重标记卡不进模型。 |
 
 ## 5 决策模型（可选，P1–P3）
 
@@ -168,7 +169,7 @@ KepCup 的完全控制档是**沙箱外 + 无审批**。在这种档位下：
 
 - 解析 `capabilityModels.decision`；未配置 → 不参与。
 - 8s 超时、缓存 10 分钟 / 256 条、并发 3、低置信 safe → unknown。
-- 命令脱敏；日志只记 hash / verdict / provider / model / 延迟。
+- 命令脱敏；应用日志只记 hash / verdict / provider / model / 延迟，完整输入输出写入 JSONL 调用日志（§5.6）。
 - `test(provider, model)` 供设置页测试。
 
 ### 5.4 接入
@@ -177,7 +178,8 @@ KepCup 的完全控制档是**沙箱外 + 无审批**。在这种档位下：
 
 - 手动确认：`command` / `unsandboxed` / `git_remote` / `mcp_tool` / `agent_tool` / SSH 等卡之前，`safe` 免卡；其余弹卡。污点 / 去重标记 / `requireHuman` 不交给模型。
 - 自动授权（auto）：只复核敏感 `access`；其它类别仍按静态规则弹卡，不交给模型。
-- 完全控制 / 无人值守：`NEVER_AUTO_DECIDED`（含 `ssh_exec` / `ssh_sftp`）与去重标记卡不交给模型，仍直接弹卡；其余类别按 §5.5 判断标准复核。
+- 完全控制（bypass，非无人值守）：`ssh_exec` / `ssh_sftp` 经内置判定直接免卡放行（`decision.via = 'bypass'`，先过硬命令守卫；污点 / `requireHuman` 仍逐次卡），不交给模型；其余 `NEVER_AUTO_DECIDED` 与去重标记卡也不交给模型，仍直接弹卡；其它类别按 §5.5 判断标准复核。
+- 无人值守：`NEVER_AUTO_DECIDED`（含 `ssh_exec` / `ssh_sftp`）与去重标记卡不交给模型，仍直接弹卡；其余类别按 §5.5 判断标准复核。
 - 硬底线与关键应用数据破坏不可被模型覆盖（含 `git_remote` 的数据目录底线）。
 
 ## 5.5 第一个场景：工具权限弹卡判定（已实施）
@@ -193,8 +195,16 @@ KepCup 的完全控制档是**沙箱外 + 无审批**。在这种档位下：
 - **不进模型的路径**：去重标记卡（payload 带 `priorEffect`，上次结果未知 / 已执行过）任何档位都不交给模型；`NEVER_AUTO_DECIDED` 类别在 `auto` / `bypass` / `unattended` 档不交给模型（`manual` 档的 `ssh_exec` / `ssh_sftp` 仍可交给模型复核）；`auto` 档只复核敏感 `access`，其它类别按静态规则弹卡。
 - **可参与决策的类别**：`access`、`command`、`unsandboxed`、`ssh_exec`、`ssh_sftp`、`git_remote`、`mcp_tool`、`agent_tool`。`mail_send` / 交接 / Profile / 键鼠操控 / worktree 应用等人工硬底线与 `requireHuman`、污点外发（`tainted`）、去重标记仍直接弹卡，不交给模型。
 - **结论处理**：统一输出 `safe | needs_approval | catastrophic | unknown`。只有 `safe` 且置信度 ≥ 0.7 才免卡（`decision.via = 'decision'`，`autoApproved = true`，`approval_auto` 审计带决策模型元数据）；`needs_approval` / `catastrophic` / `unknown` / 超时 / 解析失败 / 调用失败都保留弹卡。硬灾难性与关键应用数据破坏即使模型误判 `safe` 也会被静态命令守卫（`catastrophicCommandVerdict`）驳回，不得自动放行；`git_remote` 同样过数据目录底线（`commandTouchesDataDir`）。`access` / `mcp_tool` / `ssh_sftp` 无法从命令文本静态判定，其关键应用数据保护依赖提示词的保守口径与静态规则，不做命令文本底线。
-- **服务契约**：8s 超时、10 分钟 / 256 条缓存、并发 3、命令与参数先脱敏再发送；日志只记 hash / verdict / provider / model / 延迟 / 是否缓存命中，不记原文。实现见 `packages/core/src/decision/`。
-- **SSH**：`manual` 档下决策模型判定 `safe` 的审批结果对 `ssh_exec` / `ssh_sftp` 生效（`approvedBy: 'decision'`），不创建命令级 grant；`auto` / `bypass` / `unattended` 档不交给模型（`NEVER_AUTO_DECIDED`），仍直接弹卡；SSH 服务层对非 `decision` 来源的 `autoApproved` 仍按 fail closed 拒绝。
+- **服务契约**：8s 超时、10 分钟 / 256 条缓存、并发 3、命令与参数先脱敏再发送；应用日志（pino）只记 hash / verdict / provider / model / 延迟 / 是否缓存命中；每次调用的完整（脱敏后）输入与输出另写入 `{logsDir}/decision-model.jsonl`（§5.6）。实现见 `packages/core/src/decision/`。
+- **SSH**：`manual` 档下决策模型判定 `safe` 的审批结果对 `ssh_exec` / `ssh_sftp` 生效（`approvedBy: 'decision'`），不创建命令级 grant；`auto` / `unattended` 档不交给模型（`NEVER_AUTO_DECIDED`），仍直接弹卡；`bypass`（完全控制，非无人值守）档由内置判定直接免卡放行（`decision.via = 'bypass'`、`approvedBy: 'bypass'`，不调用模型、不创建 grant），硬命令守卫仍先拦截灾难性 / 关键应用数据破坏（抛 `CATASTROPHIC_COMMAND` / `COMMAND_GUARD_BLOCKED`，不出卡），污点与 `requireHuman` 仍逐次卡；SSH 服务层对非 `decision` / `bypass` 来源的 `autoApproved` 仍按 fail closed 拒绝。
+
+## 5.6 决策模型调用日志（已实施）
+
+- **文件**：`{logsDir}/decision-model.jsonl`（与 `kepcup.log` 同目录；桌面端默认 `~/.kepcup/logs/decision-model.jsonl`）。每行一个 JSON 对象，按调用顺序追加；同步写入，应用退出后文件即完整。
+- **轮转**：单文件上限 2 MiB；追加会超限时把当前文件改名为 `decision-model.jsonl.1`（只保留 1 个旧文件），再写新文件。写日志失败只记一条应用日志 warn，不影响决策。
+- **记录范围**：只记实际模型调用（`ok` / `parse_error` / `timeout` / `cancelled` / `error`）；未配置 / 配置不完整 / 设置读取失败不写记录；缓存命中写一条 `cached: true`、`outcome: "cache_hit"`，不重复写 prompt 与原始输出，用 `hash` 关联首次调用。
+- **字段**：`ts`（ISO 时间）、`event: "permission-decision"`、`mode` / `modeSource`（授权级别与来源）、`approvalKind`、`provider`、`model`、`hash`（provider + model + 脱敏请求的 sha256 前 16 位）、`cached`、`outcome`（`ok | parse_error | timeout | cancelled | error | cache_hit`）、`verdict` / `confidence` / `reason`（服务最终结果，含低置信度降级）、`latencyMs`、`systemPrompt` / `userPrompt`（脱敏后的完整输入）、`rawOutput`（脱敏后的模型原始返回，单字段上限 20 000 字符）、`parsed`（解析后的模型 JSON；无法解析时为 `null`）、`error`（异常信息，脱敏）。
+- **脱敏**：prompt 先经 `sanitizeDecisionValue` + `secrets.redact`，落盘前再次 redact prompt / 原始输出 / reason / error；不落未脱敏原文与 API Key。
 
 ## 6 实施分期
 
@@ -238,5 +248,6 @@ P0 独立可交付；完成后任务 Loop 的误杀应消失，不依赖任何�
 8. `rm -rf /`、`dd of=/dev/sda`、`shutdown` 仍拒绝。
 9. 未配置决策模型时，除上述行为变化外保持不变。
 10. 定向测试通过。
+11. 决策模型调用写入 `{logsDir}/decision-model.jsonl`：含脱敏后的输入（system / user prompt）、模型原始返回与解析结果、verdict / 置信度 / 理由、provider / model / 延迟与异常；轮转生效；密钥不落盘。
 
 详细任务、文件清单与测试命令见执行方案。

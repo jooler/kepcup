@@ -64,3 +64,48 @@ export interface PermissionDecisionResult {
   latencyMs: number;
   cached: boolean;
 }
+
+/** How one decision-model call ended (the JSONL log's `outcome`). */
+export type PermissionDecisionLogOutcome =
+  'ok' | 'parse_error' | 'timeout' | 'cancelled' | 'error' | 'cache_hit';
+
+/**
+ * One line of `{logsDir}/decision-model.jsonl` (docs/design/68 §5.5): the full
+ * (already sanitized + redacted) input and output of a decision call, so the
+ * user can review why the model answered what it did and tune the prompt.
+ *
+ * Only actual model calls (and cache hits, marked `cached: true` without
+ * repeating the prompts) produce a record. Secrets are redacted before the
+ * record is serialized; unredacted payloads / API keys are never written.
+ */
+export interface PermissionDecisionLogRecord {
+  /** ISO timestamp (service clock). */
+  ts: string;
+  event: 'permission-decision';
+  /** Permission level of the requesting conversation. */
+  mode: PermissionMode;
+  modeSource?: PermissionModeSource;
+  /** Approval kind the card would have used (`command` / `ssh_exec` / ...). */
+  approvalKind: ApprovalKind;
+  provider: string;
+  model: string;
+  /** First 16 hex chars of the cache key (provider + model + sanitized request). */
+  hash: string;
+  cached: boolean;
+  outcome: PermissionDecisionLogOutcome;
+  /** Final verdict after the service's confidence degrade (what the caller used). */
+  verdict: PermissionDecisionVerdict;
+  confidence: number;
+  reason: string;
+  latencyMs: number;
+  /** Sanitized system prompt; omitted on cache hits (see the original record with the same hash). */
+  systemPrompt?: string;
+  /** Sanitized user prompt; omitted on cache hits. */
+  userPrompt?: string;
+  /** Raw model text (redacted, bounded); omitted on cache hits and when no text was produced. */
+  rawOutput?: string;
+  /** Parsed model JSON before the confidence degrade; null when unparseable. */
+  parsed?: { verdict: PermissionDecisionVerdict; confidence?: number; reason?: string } | null;
+  /** Error message (redacted) for `error` outcomes. */
+  error?: string;
+}

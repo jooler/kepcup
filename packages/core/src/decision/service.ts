@@ -2,6 +2,7 @@ import type { Settings } from '@kepcup/shared';
 import { sha256Hex, stableJson } from '../agent/effects/key.js';
 import type { SecretsService } from '../domain/secrets.js';
 import type { CoreLogger } from '../infra/logger.js';
+import type { DecisionLog } from './log.js';
 import {
   completeDecisionModel,
   isDecisionModelConfigured,
@@ -10,6 +11,8 @@ import {
 import { buildPermissionDecisionPrompt, sanitizeDecisionValue } from './prompt.js';
 import {
   permissionDecisionOutputSchema,
+  type PermissionDecisionLogOutcome,
+  type PermissionDecisionLogRecord,
   type PermissionDecisionOutput,
   type PermissionDecisionRequest,
   type PermissionDecisionResult,
@@ -22,6 +25,24 @@ export const PERMISSION_DECISION_CACHE_MAX = 256;
 export const PERMISSION_DECISION_MAX_CONCURRENCY = 3;
 /** A `safe` verdict below this confidence degrades to `unknown` (keep the card). */
 export const PERMISSION_DECISION_MIN_SAFE_CONFIDENCE = 0.7;
+/** Upper bound for one logged text field (raw model output / reason). */
+const MAX_LOGGED_TEXT_CHARS = 20_000;
+
+type DecisionLogBase = Pick<
+  PermissionDecisionLogRecord,
+  'mode' | 'modeSource' | 'approvalKind' | 'provider' | 'model' | 'hash'
+>;
+
+interface DecisionCallLog {
+  base: DecisionLogBase;
+  systemPrompt: string;
+  userPrompt: string;
+  outcome: Exclude<PermissionDecisionLogOutcome, 'ok' | 'cache_hit'>;
+  rawOutput?: string;
+  parsed?: PermissionDecisionLogRecord['parsed'];
+  error?: string;
+  latencyMs?: number;
+}
 
 type CompletionFn = (input: DecisionModelCompletionInput) => Promise<string>;
 
@@ -51,6 +72,11 @@ export interface PermissionDecisionServiceDeps {
   settings: { get(): Promise<Settings> };
   secrets: SecretsService;
   logger: CoreLogger;
+  /**
+   * JSONL log of decision-model calls (`{logsDir}/decision-model.jsonl`, 2 MiB
+   * rotation). Absent = not recorded (unit tests that do not care).
+   */
+  decisionLog?: DecisionLog | null;
   /** Test seam: replace the pi-ai completion with a canned answer. */
   complete?: CompletionFn;
   now?: () => number;
@@ -80,8 +106,12 @@ interface Waiter {
  * - 未配置决策模型 → 返回 null（调用方完全回退现有静态规则）；
  * - 仅 `safe`（且置信度达标）可免卡，其余结论一律保留弹卡；
  * - 8s 超时、10 分钟 / 256 条缓存、并发 3；
- * - 命令/工具参数先脱敏再发给模型；日志只记录 hash / verdict / provider /
- *   model / 延迟，不记录原文。
+ * - 命令/工具参数先脱敏再发给模型；应用日志（pino）只记录 hash / verdict /
+ *   provider / model / 延迟；每次实际模型调用的完整输入（脱敏后的 system /
+ *   user prompt）与输出（模型原始返回 + 解析后的 verdict / 置信度 / 理由）
+ *   另写入 JSONL 调用日志（`{logsDir}/decision-model.jsonl`，2 MiB 轮转，保留
+ *   1 个旧文件），供用户检查并优化提示词；缓存命中只记 `cached: true`，不重复
+ *   写提示词；不落未脱敏原文与任何 API Key。
  */
 export class PermissionDecisionService {
   readonly #deps: PermissionDecisionServiceDeps;
@@ -92,6 +122,7 @@ export class PermissionDecisionService {
   readonly #maxCacheEntries: number;
   readonly #maxConcurrency: number;
   readonly #minSafeConfidence: number;
+  readonly #log: DecisionLog | null;
   readonly #cache = new Map<string, CacheEntry>();
   #active = 0;
   readonly #waiters: Waiter[] = [];
@@ -105,6 +136,7 @@ export class PermissionDecisionService {
     this.#maxCacheEntries = deps.maxCacheEntries ?? PERMISSION_DECISION_CACHE_MAX;
     this.#maxConcurrency = deps.maxConcurrency ?? PERMISSION_DECISION_MAX_CONCURRENCY;
     this.#minSafeConfidence = deps.minSafeConfidence ?? PERMISSION_DECISION_MIN_SAFE_CONFIDENCE;
+    this.#log = deps.decisionLog ?? null;
   }
 
   /** Cheap pre-check so callers avoid assembling context when no model is usable. */
@@ -144,10 +176,38 @@ export class PermissionDecisionService {
     const cacheKey = sha256Hex(
       stableJson({ provider: config.provider, model: config.model, request: sanitizedPayload }),
     );
+    const logBase: DecisionLogBase = {
+      mode: request.mode,
+      ...(request.modeSource !== undefined ? { modeSource: request.modeSource } : {}),
+      approvalKind: request.kind,
+      provider: config.provider,
+      model: config.model,
+      hash: cacheKey.slice(0, 16),
+    };
+    // The prompt builder already ran the secret redactor; redact once more before
+    // the text is persisted so nothing unredacted can reach the JSONL log.
+    const loggedInput = {
+      systemPrompt: this.#redact(systemPrompt),
+      userPrompt: this.#redact(userPrompt),
+    };
+    const logCtx = (
+      outcome: DecisionCallLog['outcome'],
+      extra: Omit<DecisionCallLog, 'base' | 'systemPrompt' | 'userPrompt' | 'outcome'> = {},
+    ): DecisionCallLog => ({ base: logBase, ...loggedInput, outcome, ...extra });
+
     const cached = this.#cache.get(cacheKey);
     if (cached !== undefined) {
       if (cached.expiresAt > this.#now()) {
-        return { ...cached.result, cached: true };
+        const result = { ...cached.result, cached: true };
+        this.#recordDecisionLog(logBase, {
+          cached: true,
+          outcome: 'cache_hit',
+          verdict: result.verdict,
+          confidence: result.confidence,
+          reason: result.reason,
+          latencyMs: 0,
+        });
+        return result;
       }
       this.#cache.delete(cacheKey);
     }
@@ -173,6 +233,7 @@ export class PermissionDecisionService {
           startedAt,
           config,
           timedOut ? '决策模型请求超时' : '请求已取消',
+          logCtx(timedOut ? 'timeout' : 'cancelled'),
         );
       }
       const text = await raceWithAbort(
@@ -195,11 +256,19 @@ export class PermissionDecisionService {
           startedAt,
           config,
           timedOut ? '决策模型请求超时' : '请求已取消',
+          logCtx(timedOut ? 'timeout' : 'cancelled', { latencyMs }),
         );
       }
+      const rawOutput = this.#redact(text);
       const output = parseDecisionOutput(text);
       if (output === null) {
-        return this.#finishUnknown(cacheKey, startedAt, config, '决策模型输出无法解析', latencyMs);
+        return this.#finishUnknown(
+          cacheKey,
+          startedAt,
+          config,
+          '决策模型输出无法解析',
+          logCtx('parse_error', { rawOutput, parsed: null, latencyMs }),
+        );
       }
       const confidence = output.confidence ?? 1;
       const verdict: PermissionDecisionVerdict =
@@ -221,6 +290,21 @@ export class PermissionDecisionService {
       };
       if (verdict !== 'unknown') this.#remember(cacheKey, result);
       this.#logDecision(cacheKey, result);
+      this.#recordDecisionLog(logBase, {
+        cached: false,
+        outcome: 'ok',
+        verdict: result.verdict,
+        confidence: result.confidence,
+        reason: result.reason,
+        latencyMs,
+        ...loggedInput,
+        rawOutput,
+        parsed: {
+          verdict: output.verdict,
+          ...(output.confidence !== undefined ? { confidence: output.confidence } : {}),
+          ...(output.reason !== undefined ? { reason: output.reason } : {}),
+        },
+      });
       return result;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -229,6 +313,10 @@ export class PermissionDecisionService {
         startedAt,
         config,
         timedOut ? '决策模型请求超时' : `决策模型调用失败：${reason}`,
+        logCtx(timedOut ? 'timeout' : 'error', {
+          error: reason,
+          latencyMs: this.#now() - startedAt,
+        }),
       );
     } finally {
       clearTimeout(timer);
@@ -252,17 +340,82 @@ export class PermissionDecisionService {
     startedAt: number,
     config: { provider: string; model: string },
     reason: string,
-    latencyMs?: number,
+    log: DecisionCallLog,
   ): PermissionDecisionResult {
-    const result = this.#fallback(
-      'unknown',
-      reason,
-      config.provider,
-      config.model,
-      latencyMs ?? this.#now() - startedAt,
-    );
+    const latencyMs = log.latencyMs ?? this.#now() - startedAt;
+    const result = this.#fallback('unknown', reason, config.provider, config.model, latencyMs);
     this.#logDecision(cacheKey, result);
+    this.#recordDecisionLog(log.base, {
+      cached: false,
+      outcome: log.outcome,
+      verdict: result.verdict,
+      confidence: result.confidence,
+      reason: result.reason,
+      latencyMs,
+      systemPrompt: log.systemPrompt,
+      userPrompt: log.userPrompt,
+      ...(log.rawOutput !== undefined ? { rawOutput: log.rawOutput } : {}),
+      ...(log.parsed !== undefined ? { parsed: log.parsed } : {}),
+      ...(log.error !== undefined ? { error: log.error } : {}),
+    });
     return result;
+  }
+
+  #redact(text: string): string {
+    try {
+      return this.#deps.secrets.redact(text);
+    } catch {
+      return text;
+    }
+  }
+
+  #truncateLoggedText(text: string): string {
+    return text.length > MAX_LOGGED_TEXT_CHARS
+      ? `${text.slice(0, MAX_LOGGED_TEXT_CHARS)}…（已截断）`
+      : text;
+  }
+
+  /**
+   * Appends one line to the JSONL decision log. Log I/O never affects the
+   * decision: a failed write is reported through the app logger and dropped.
+   */
+  #recordDecisionLog(
+    base: DecisionLogBase,
+    entry: Omit<
+      PermissionDecisionLogRecord,
+      'ts' | 'event' | 'mode' | 'modeSource' | 'approvalKind' | 'provider' | 'model' | 'hash'
+    >,
+  ): void {
+    const log = this.#log;
+    if (log === null) return;
+    const record: PermissionDecisionLogRecord = {
+      ts: new Date(this.#now()).toISOString(),
+      event: 'permission-decision',
+      ...base,
+      ...entry,
+      reason: this.#redact(entry.reason),
+    };
+    if (entry.error !== undefined) record.error = this.#redact(entry.error);
+    if (entry.rawOutput !== undefined) record.rawOutput = this.#truncateLoggedText(entry.rawOutput);
+    if (entry.parsed !== undefined) {
+      record.parsed =
+        entry.parsed === null
+          ? null
+          : {
+              ...entry.parsed,
+              ...(entry.parsed.reason !== undefined
+                ? { reason: this.#truncateLoggedText(this.#redact(entry.parsed.reason)) }
+                : {}),
+            };
+    }
+    try {
+      log.append(record);
+    } catch (error) {
+      this.#deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'permission decision log write failed',
+      );
+    }
   }
 
   #logDecision(cacheKey: string, result: PermissionDecisionResult): void {
