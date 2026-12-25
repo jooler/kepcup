@@ -716,6 +716,16 @@ export class ApprovalsService {
     if (!DECISION_ELIGIBLE_KINDS.has(kind)) return null;
     if (options.requireHuman === true) return null;
     if (payload['tainted'] === true) return null;
+    // 去重标记卡（存在 priorEffect：上次结果未知 / 已执行过）必须等用户，
+    // 不得由决策模型放行（§5 护栏 7）。
+    if (payload['priorEffect'] !== undefined) return null;
+    // NEVER_AUTO_DECIDED 在自动档（auto / bypass，含无人值守）下只建卡等用户：
+    // 静态分支已经跳过自动决定，这里同样不交给模型（13-permissions:196）。
+    // manual 档仍按 manual 标准交给模型。
+    if (tierAutoDecides(tier.mode, kind) && NEVER_AUTO_DECIDED.has(kind)) return null;
+    // 自动授权档（auto）只复核敏感 access（静态未自动批准的那部分）；命令 /
+    // 沙箱外 / git 远程 / MCP / 外部智能体仍按静态规则弹卡（tiers.ts AUTO_APPROVED_KINDS）。
+    if (tier.mode === 'auto' && kind !== 'access') return null;
     if (options.signal?.aborted === true) return null;
     if (service.isConfigured !== undefined) {
       try {
@@ -768,7 +778,10 @@ export class ApprovalsService {
       if (result === null) return null;
       // 硬底线（D155 §5.4）：硬灾难性命令与关键应用数据破坏不可被决策模型
       // 覆盖。本地命令在网关已先被守卫拦截；SSH 远程命令在这里兜底复核。
-      if (result.verdict === 'safe' && this.#hardCommandGuardBlocks(identity, kind, payload)) {
+      if (
+        result.verdict === 'safe' &&
+        (await this.#hardCommandGuardBlocks(identity, kind, payload))
+      ) {
         this.#deps.logger.warn(
           { kind, provider: result.provider, model: result.model },
           'decision model safe verdict overridden by hard command guard',
@@ -801,15 +814,84 @@ export class ApprovalsService {
   }
 
   /**
+   * D155 / D154: workspace + Bot Home exemption dirs for the command guard —
+   * the single source shared by the unattended auto-decision floor and the
+   * decision model's hard floor. The Bot Home joins only when it is a safe
+   * existing directory AND (trusted via `botHomeTrusted`, fail-closed) or the
+   * owning task's `task_cwd` IS the home (canonical comparison).
+   */
+  async #commandExemptionDirs(identity: RunIdentity): Promise<{
+    workspace: string | null;
+    homeExempt: string[];
+    exemptDirs: string[];
+  }> {
+    const workspace =
+      identity.botId !== null && identity.conversationId !== null
+        ? workspacePathFor(this.#deps.paths, identity.botId, identity.conversationId)
+        : null;
+    const homeExempt: string[] = [];
+    if (identity.botId !== null) {
+      let trustedHome = false;
+      if (this.#deps.botHomeTrusted !== undefined) {
+        try {
+          trustedHome = (await this.#deps.botHomeTrusted()) === true;
+        } catch {
+          trustedHome = false;
+        }
+      }
+      if (trustedHome) {
+        const home = botHomePath(this.#deps.paths, identity.botId);
+        if (isSafeExistingHome(home)) homeExempt.push(home);
+      } else if (this.#deps.owningTask !== undefined) {
+        let task: Run | null;
+        try {
+          task = await this.#deps.owningTask(identity);
+        } catch {
+          task = null;
+        }
+        if (task !== null && task.taskCwd !== null) {
+          const home = botHomePath(this.#deps.paths, identity.botId);
+          if (canonicalPath(task.taskCwd) === canonicalPath(home) && isSafeExistingHome(home)) {
+            homeExempt.push(home);
+          }
+        }
+      }
+    }
+    const exemptDirs: string[] = [...(workspace !== null ? [workspace] : []), ...homeExempt];
+    return { workspace, homeExempt, exemptDirs };
+  }
+
+  /**
+   * git_remote (P04): the command text and the cwd (the workdir path) both go
+   * through the data-directory floor — a data-directory reference in a remote
+   * URL or argument must not auto-approve (nor be cleared by the decision model).
+   */
+  #gitRemoteTouchesDataDir(payload: Record<string, unknown>): boolean {
+    return (
+      commandTouchesDataDir(
+        `git ${String(payload['operation'] ?? '')} ${(Array.isArray(payload['args']) ? (payload['args'] as string[]).join(' ') : '').trim()}`,
+        this.#deps.paths.home,
+        this.#deps.homeDir,
+      ) ||
+      commandTouchesDataDir(String(payload['cwd'] ?? ''), this.#deps.paths.home, this.#deps.homeDir)
+    );
+  }
+
+  /**
    * D155 hard floor for the decision model: a command payload blocked by the
    * static command guard as catastrophic / critical-app-data (hard = not the
-   * ambiguous category) is never auto-approved by the model.
+   * ambiguous category) is never auto-approved by the model. `git_remote`
+   * shares the auto-decision data-directory floor. `access` / `mcp_tool` /
+   * `ssh_sftp` cannot be judged from command text: their critical-app-data
+   * protection relies on the decision prompt's conservative standard and the
+   * static rules, with no text floor here.
    */
-  #hardCommandGuardBlocks(
+  async #hardCommandGuardBlocks(
     identity: RunIdentity,
     kind: ApprovalKind,
     payload: Record<string, unknown>,
-  ): boolean {
+  ): Promise<boolean> {
+    if (kind === 'git_remote') return this.#gitRemoteTouchesDataDir(payload);
     if (
       kind !== 'command' &&
       kind !== 'unsandboxed' &&
@@ -820,16 +902,11 @@ export class ApprovalsService {
     }
     const command = payload['command'];
     if (typeof command !== 'string' || command.trim().length === 0) return false;
-    const workspace =
-      identity.botId !== null && identity.conversationId !== null
-        ? workspacePathFor(this.#deps.paths, identity.botId, identity.conversationId)
-        : null;
-    const botHome = identity.botId !== null ? botHomePath(this.#deps.paths, identity.botId) : null;
+    const { workspace, exemptDirs } = await this.#commandExemptionDirs(identity);
     const cwd =
       typeof payload['cwd'] === 'string' && payload['cwd'].length > 0
         ? payload['cwd']
         : (workspace ?? this.#deps.homeDir);
-    const exemptDirs = [workspace, botHome].filter((dir): dir is string => dir !== null);
     const guard = catastrophicCommandVerdict(command, {
       cwd,
       homeDir: this.#deps.homeDir,
@@ -866,55 +943,11 @@ export class ApprovalsService {
     // text floor here — the execution guard is the single floor for them
     // (hard catastrophes and critical app state only; reads pass). The floor
     // below is kept for git_remote / agent_tool, which are other channels.
-    const workspace =
-      identity.botId !== null && identity.conversationId !== null
-        ? workspacePathFor(this.#deps.paths, identity.botId, identity.conversationId)
-        : null;
-    // D154 §5.3: the Bot Home joins the agent_tool exemption only when the
-    // owning task writes it (`task_cwd` IS the home, canonical comparison).
-    // Workdir / workspace tasks and turns keep the data-directory floor for
-    // agent_tool home locations.
-    // D154 补充 2: with the home trusted the exemption is unconditional (every
-    // run may touch its own home), fail-closed on a missing / failing getter.
-    const homeExempt: string[] = [];
-    if (identity.botId !== null) {
-      let trustedHome = false;
-      if (this.#deps.botHomeTrusted !== undefined) {
-        try {
-          trustedHome = (await this.#deps.botHomeTrusted()) === true;
-        } catch {
-          trustedHome = false;
-        }
-      }
-      if (trustedHome) {
-        const home = botHomePath(this.#deps.paths, identity.botId);
-        if (isSafeExistingHome(home)) homeExempt.push(home);
-      } else if (this.#deps.owningTask !== undefined) {
-        const task = await this.#deps.owningTask(identity);
-        if (task !== null && task.taskCwd !== null) {
-          const home = botHomePath(this.#deps.paths, identity.botId);
-          if (canonicalPath(task.taskCwd) === canonicalPath(home) && isSafeExistingHome(home)) {
-            homeExempt.push(home);
-          }
-        }
-      }
-    }
-    const exemptDirs: string[] = [...(workspace !== null ? [workspace] : []), ...homeExempt];
-    // git_remote (P04): the command text and the cwd (the workdir path) both
-    // go through the same floor — a data-directory reference in a remote URL
-    // or argument must not auto-approve either.
+    // D154 §5.3 / 补充 2: the Bot Home joins the agent_tool exemption only via
+    // the shared helper (trusted home, or owning task's `task_cwd` IS the home).
+    const { exemptDirs, homeExempt } = await this.#commandExemptionDirs(identity);
     const gitRemoteTouchesDataDir =
-      kind === 'git_remote' &&
-      (commandTouchesDataDir(
-        `git ${String(payload['operation'] ?? '')} ${(Array.isArray(payload['args']) ? (payload['args'] as string[]).join(' ') : '').trim()}`,
-        this.#deps.paths.home,
-        this.#deps.homeDir,
-      ) ||
-        commandTouchesDataDir(
-          String(payload['cwd'] ?? ''),
-          this.#deps.paths.home,
-          this.#deps.homeDir,
-        ));
+      kind === 'git_remote' && this.#gitRemoteTouchesDataDir(payload);
     // environment (P06): installs land inside the app's own toolchains dir by
     // construction (catalog-pinned URLs, checksums verified) — nothing to floor.
     // skill_import (P08): design/13 lists it among the auto-approved kinds;

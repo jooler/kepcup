@@ -51,8 +51,8 @@ export const PERMISSION_DECISION_POLICY = `授权级别与判断标准：
    - 当前 Bot 的 home 目录（bot_home）内：任何工具调用一律批准（verdict = safe）。
    - 其它目录（包括当前 Bot 的工作目录 / workspace / workdir / task_cwd）：非敏感信息的读操作一律通过（safe）；所有写操作，以及敏感信息的读操作，一律需要弹卡请求权限（needs_approval）。
 2. 自动授权（auto）：
-   - 当前 Bot 的 home 目录（bot_home）内：所有操作一律自动批准（safe）。
-   - 其它目录（包括当前 Bot 的工作目录 / workspace / workdir / task_cwd）：敏感信息的读写均需要弹卡请求权限（needs_approval）；其它读操作和写操作一律自动批准（safe）。
+   - 仅用于复核敏感文件访问（access）：当前 Bot 的 home 目录（bot_home）内一律自动批准（safe）；其它目录（包括当前 Bot 的工作目录 / workspace / workdir / task_cwd）的敏感信息读写需要弹卡（needs_approval），其它读写自动批准（safe）。
+   - 命令、沙箱外执行、git 远程操作、MCP 工具、外部智能体工具在自动授权档按静态规则弹卡，不交由本模型放行。
 3. 完全控制（bypass）：
    - 除灾难性命令外，其它所有操作一律自动批准（safe）。
    - 灾难性命令不得自动批准，返回 catastrophic。

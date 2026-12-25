@@ -35,6 +35,7 @@ interface HarnessOptions {
   answer?: 'approved' | 'denied';
   duration?: 'once' | 'conversation' | 'bot';
   unattended?: boolean;
+  via?: 'unattended' | 'auto' | 'bypass' | 'decision';
 }
 
 async function harness(options: HarnessOptions = {}) {
@@ -71,8 +72,14 @@ async function harness(options: HarnessOptions = {}) {
         return {
           approval: {
             id: `apr_${requests.length}`,
-            autoApproved: options.unattended === true,
-            decision: options.duration !== undefined ? { duration: options.duration } : null,
+            autoApproved: options.unattended === true || options.via !== undefined,
+            decision:
+              options.duration !== undefined || options.via !== undefined
+                ? {
+                    ...(options.duration !== undefined ? { duration: options.duration } : {}),
+                    ...(options.via !== undefined ? { via: options.via } : {}),
+                  }
+                : null,
           },
           decision: answer,
         } as ApprovalOutcome;
@@ -237,6 +244,24 @@ describe('gateway gitRemote standing grants', () => {
       }),
     ).toBeNull();
     expect(h.audits.at(-1)!.detail.approvedBy).toBe('unattended');
+  });
+
+  it('S1: audit approvedBy follows decision.via (decision / bypass) instead of always unattended', async () => {
+    const viaDecision = await harness({ unattended: true, via: 'decision', duration: undefined });
+    await viaDecision.gateway.gitRemote(task, {
+      operation: 'push',
+      args: ['origin', 'main'],
+      reason: '推送',
+    });
+    expect(viaDecision.audits.at(-1)!.detail.approvedBy).toBe('decision');
+
+    const viaBypass = await harness({ answer: 'approved', via: 'bypass' });
+    await viaBypass.gateway.gitRemote(task, {
+      operation: 'push',
+      args: ['origin', 'main'],
+      reason: '推送',
+    });
+    expect(viaBypass.audits.at(-1)!.detail.approvedBy).toBe('bypass');
   });
 
   it('a denial mints nothing', async () => {

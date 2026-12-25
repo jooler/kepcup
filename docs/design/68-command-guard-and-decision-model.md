@@ -138,8 +138,9 @@ KepCup 的完全控制档是**沙箱外 + 无审批**。在这种档位下：
 
 | 档位 | 行为 |
 |---|---|
-| 手动确认 / 自动授权 | 沙箱内正常执行；沙箱外该弹卡的弹卡。配置决策模型时，模型判 `safe` 可免卡；未配置时完全按现状。 |
-| 完全控制 / 无人值守 | 只拦 §4.1 硬灾难性与 §4.2 关键应用数据破坏；其余放行。配置决策模型时，只对 §4.4 歧义命令复核；未配置时软拦保持。 |
+| 手动确认 | 沙箱内正常执行；沙箱外该弹卡的弹卡。配置决策模型时，模型判 `safe` 可免卡；未配置时完全按现状。 |
+| 自动授权 | 同手动确认；决策模型只复核敏感 `access`（§5.5），命令 / 沙箱外 / git 远程 / MCP / 外部智能体仍按静态规则弹卡。 |
+| 完全控制 / 无人值守 | 只拦 §4.1 硬灾难性与 §4.2 关键应用数据破坏；其余放行。配置决策模型时按 §5.5 复核（`NEVER_AUTO_DECIDED` 与去重标记卡不进模型）；未配置时软拦保持。 |
 
 ## 5 决策模型（可选，P1–P3）
 
@@ -172,9 +173,12 @@ KepCup 的完全控制档是**沙箱外 + 无审批**。在这种档位下：
 
 ### 5.4 接入
 
-- 手动确认 / 自动授权：`command` / `unsandboxed` 卡之前，`safe` 免卡；其余弹卡。污点 / 去重 / `requireHuman` / `NEVER_AUTO_DECIDED` 不自动批准。
-- 完全控制：只对 §4.4 歧义命令复核；`catastrophic` 拦截，其余放行。
-- 硬底线与关键应用数据破坏不可被模型覆盖。
+> 2026-12-25 起以 §5.5 为现行口径：8 类工具权限审批（`access` / `command` / `unsandboxed` / `ssh_exec` / `ssh_sftp` / `git_remote` / `mcp_tool` / `agent_tool`）都接入决策模型；本节保留为设计背景。
+
+- 手动确认：`command` / `unsandboxed` / `git_remote` / `mcp_tool` / `agent_tool` / SSH 等卡之前，`safe` 免卡；其余弹卡。污点 / 去重标记 / `requireHuman` 不交给模型。
+- 自动授权（auto）：只复核敏感 `access`；其它类别仍按静态规则弹卡，不交给模型。
+- 完全控制 / 无人值守：`NEVER_AUTO_DECIDED`（含 `ssh_exec` / `ssh_sftp`）与去重标记卡不交给模型，仍直接弹卡；其余类别按 §5.5 判断标准复核。
+- 硬底线与关键应用数据破坏不可被模型覆盖（含 `git_remote` 的数据目录底线）。
 
 ## 5.5 第一个场景：工具权限弹卡判定（已实施）
 
@@ -183,13 +187,14 @@ KepCup 的完全控制档是**沙箱外 + 无审批**。在这种档位下：
 - **配置**：`settings.capabilityModels.decision`（`{provider, model}`；供应商实例需存在且启用、登记声明 `decision` 能力的模型，且该供应商有启用中的 API Key）。只有这些配置全部正确时才启用决策环节；未配置或不完整时不调用模型，行为与静态规则一致。
 - **判断标准**（传给决策模型的策略，适用于本地与 SSH 远程命令 / 文件操作）：
   1. `manual`（手动确认）：Bot Home 目录内任何工具一律批准；其它目录（含 workspace / workdir / task cwd）的非敏感读操作通过；所有写操作与敏感信息读操作需要弹卡。
-  2. `auto`（自动授权）：Bot Home 目录内所有操作自动批准；其它目录的敏感信息读写需要弹卡；其它读写操作自动批准。
+  2. `auto`（自动授权）：仅用于复核敏感文件访问（`access`）——Bot Home 目录内自动批准；其它目录的敏感信息读写需要弹卡，其它读写操作自动批准。命令、沙箱外执行、git 远程、MCP 工具、外部智能体工具在自动授权档仍按静态规则弹卡，不交给模型（与 `tiers.ts` 的 `AUTO_APPROVED_KINDS` 一致）。
   3. `bypass`（完全控制）：除灾难性命令外，其它操作一律自动批准。
 - **接入位置**：`ApprovalsService.request` 在静态层级自动决定（`tierAutoDecides`）之后、创建卡片之前调用 `PermissionDecisionService`。自动授权档的敏感 `access` 不再被静态自动批准，而是进入决策模型 / 弹卡路径。
+- **不进模型的路径**：去重标记卡（payload 带 `priorEffect`，上次结果未知 / 已执行过）任何档位都不交给模型；`NEVER_AUTO_DECIDED` 类别在 `auto` / `bypass` / `unattended` 档不交给模型（`manual` 档的 `ssh_exec` / `ssh_sftp` 仍可交给模型复核）；`auto` 档只复核敏感 `access`，其它类别按静态规则弹卡。
 - **可参与决策的类别**：`access`、`command`、`unsandboxed`、`ssh_exec`、`ssh_sftp`、`git_remote`、`mcp_tool`、`agent_tool`。`mail_send` / 交接 / Profile / 键鼠操控 / worktree 应用等人工硬底线与 `requireHuman`、污点外发（`tainted`）、去重标记仍直接弹卡，不交给模型。
-- **结论处理**：统一输出 `safe | needs_approval | catastrophic | unknown`。只有 `safe` 且置信度 ≥ 0.7 才免卡（`decision.via = 'decision'`，`autoApproved = true`，`approval_auto` 审计带决策模型元数据）；`needs_approval` / `catastrophic` / `unknown` / 超时 / 解析失败 / 调用失败都保留弹卡。硬灾难性与关键应用数据破坏即使模型误判 `safe` 也会被静态命令守卫（`catastrophicCommandVerdict`）驳回，不得自动放行。
+- **结论处理**：统一输出 `safe | needs_approval | catastrophic | unknown`。只有 `safe` 且置信度 ≥ 0.7 才免卡（`decision.via = 'decision'`，`autoApproved = true`，`approval_auto` 审计带决策模型元数据）；`needs_approval` / `catastrophic` / `unknown` / 超时 / 解析失败 / 调用失败都保留弹卡。硬灾难性与关键应用数据破坏即使模型误判 `safe` 也会被静态命令守卫（`catastrophicCommandVerdict`）驳回，不得自动放行；`git_remote` 同样过数据目录底线（`commandTouchesDataDir`）。`access` / `mcp_tool` / `ssh_sftp` 无法从命令文本静态判定，其关键应用数据保护依赖提示词的保守口径与静态规则，不做命令文本底线。
 - **服务契约**：8s 超时、10 分钟 / 256 条缓存、并发 3、命令与参数先脱敏再发送；日志只记 hash / verdict / provider / model / 延迟 / 是否缓存命中，不记原文。实现见 `packages/core/src/decision/`。
-- **SSH**：决策模型判定 `safe` 的审批结果对 `ssh_exec` / `ssh_sftp` 生效（`approvedBy: 'decision'`），不创建命令级 grant；无人值守 / 静态权限档的 `autoApproved` 仍按 fail closed 拒绝。
+- **SSH**：`manual` 档下决策模型判定 `safe` 的审批结果对 `ssh_exec` / `ssh_sftp` 生效（`approvedBy: 'decision'`），不创建命令级 grant；`auto` / `bypass` / `unattended` 档不交给模型（`NEVER_AUTO_DECIDED`），仍直接弹卡；SSH 服务层对非 `decision` 来源的 `autoApproved` 仍按 fail closed 拒绝。
 
 ## 6 实施分期
 
@@ -218,7 +223,7 @@ P0 独立可交付；完成后任务 Loop 的误杀应消失，不依赖任何�
 - 不把静态守卫做成沙箱；脚本 / 解释器 / 变量拼接仍是残余风险。
 - 不再做“整个应用数据目录只读也拦”的文本规则。
 - 不默认把每条命令发给模型。
-- 不判断 `access` / `git_remote` / `mcp_tool` / `egress` 等非命令审批。
+- 不判断 `egress` 与 `mail_send` / 交接 / Profile / 键鼠操控 / worktree 应用等 workflow / 人工硬底线审批（2026-12-25 起 8 类工具权限审批已由 §5.5 接入：`access`、`command`、`unsandboxed`、`ssh_exec`、`ssh_sftp`、`git_remote`、`mcp_tool`、`agent_tool`）。
 - 不允许模型覆盖硬灾难性与关键应用数据破坏。
 
 ## 9 验收

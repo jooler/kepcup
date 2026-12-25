@@ -2359,15 +2359,25 @@ export class ToolGateway {
         );
       }
     }
+    // S1: an automatic approval is attributed to its real source — the
+    // approval's `decision.via` (decision model / bypass / auto / unattended;
+    // absent via = unattended, the legacy wording).
+    const approvedBy:
+      | 'grant'
+      | 'user'
+      | 'unattended'
+      | 'auto'
+      | 'bypass'
+      | 'decision' =
+      standingGrant !== null
+        ? 'grant'
+        : approvedOutcome?.approval.autoApproved === true
+          ? (approvedOutcome.approval.decision?.via ?? 'unattended')
+          : 'user';
     await this.audit(identity, 'git_remote_call', {
       operation: input.operation,
       args: this.#deps.secrets.redact(input.args.join(' ')),
-      approvedBy:
-        standingGrant !== null
-          ? 'grant'
-          : approvedOutcome?.approval.autoApproved === true
-            ? 'unattended'
-            : 'user',
+      approvedBy,
       ...(standingGrant !== null ? { grantId: standingGrant.id } : {}),
     });
     return { exitCode: result.exitCode, output: result.output };
@@ -2532,7 +2542,7 @@ export class ToolGateway {
     } = {},
   ): Promise<{
     decision: McpToolDecision;
-    approvedBy: 'auto' | 'user' | 'unattended' | 'grant';
+    approvedBy: 'auto' | 'user' | 'unattended' | 'bypass' | 'decision' | 'grant';
     grantId?: string;
   }> {
     const appUi = options.origin === 'app_ui';
@@ -2581,7 +2591,9 @@ export class ToolGateway {
             appName: connection.appName,
           }
         : {};
-    let approvedBy: 'auto' | 'user' | 'unattended' | 'grant' = 'auto';
+    let approvedBy: 'auto' | 'user' | 'unattended' | 'bypass' | 'decision' | 'grant' = 'auto';
+    /** S1: source of an approvals-service auto-approval (null = not auto-decided there). */
+    let approvalAutoVia: 'unattended' | 'auto' | 'bypass' | 'decision' | null = null;
     let grantId: string | undefined;
     // D73: a standing grant (this conversation / this bot) for a WRITE app tool
     // needs no card. Destructive calls always ask (grants are never created for
@@ -2703,7 +2715,11 @@ export class ToolGateway {
         if (outcome.decision !== 'approved') {
           throw new AppError('APPROVAL_DENIED', '用户拒绝或取消了该 MCP 工具调用');
         }
-        approvedBy = outcome.approval.autoApproved === true ? 'unattended' : 'user';
+        approvalAutoVia =
+          outcome.approval.autoApproved === true
+            ? (outcome.approval.decision?.via ?? 'unattended')
+            : null;
+        approvedBy = approvalAutoVia ?? 'user';
         // 审批通过且选了「本对话内 / 对该 Bot 总是允许」→ 写持续授权（decide() 已按卡片
         // 提供的时长降级，这里再核一次：只有写入档的应用工具、卡片确实提供了该时长才建）。
         const chosen = outcome.approval.decision?.duration;
@@ -2740,7 +2756,13 @@ export class ToolGateway {
       unattendedAutoApproved: approvedBy === 'unattended',
       ...(approvedBy === 'unattended'
         ? { note: `无人值守自动批准（${MCP_RISK_LABELS[decision.risk]}）` }
-        : {}),
+        : approvalAutoVia === 'decision'
+          ? { note: `决策模型判定无需弹卡（${MCP_RISK_LABELS[decision.risk]}）` }
+          : approvalAutoVia === 'bypass'
+            ? { note: `完全控制档自动批准（${MCP_RISK_LABELS[decision.risk]}）` }
+            : approvalAutoVia === 'auto'
+              ? { note: `自动授权档自动批准（${MCP_RISK_LABELS[decision.risk]}）` }
+              : {}),
       ...connectionAudit,
       ...(appUi ? { origin: 'app_ui', appName: connection?.appName ?? server.name } : {}),
       ...(grantId !== undefined ? { grantId } : {}),
