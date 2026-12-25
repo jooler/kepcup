@@ -837,6 +837,27 @@ describe('ImService runAlertJob', () => {
     expect(rig.systemEvents.filter((event) => event === 'card').length).toBe(1);
     expect(rig.alerts.length).toBe(1);
   });
+
+  it('复检属主插件启用集：投递前 Bot 移除了插件则静默丢弃（不贴卡、不唤醒）', async () => {
+    const rig = await serviceRig({ boundBot: 'bot_a', pluginEnabled: false });
+    const job = {
+      id: 'job_im2',
+      type: 'im_alert',
+      bot_id: 'bot_a',
+      conversation_id: 'conv_bot_a',
+      payload_json: JSON.stringify({
+        accountId: 'ima_test',
+        botId: 'bot_a',
+        msgId: 'm2',
+        key: 'im:ima_test:m2:bot_a',
+        channel: '微信',
+        summary: '不应投递',
+      }),
+    } as never;
+    await rig.service.runAlertJob(job);
+    expect(rig.systemEvents).toEqual([]);
+    expect(rig.alerts).toEqual([]);
+  });
 });
 
 // --- config_json 存储契约（回归 2026-11-03 线上转发失败） ----------------------------

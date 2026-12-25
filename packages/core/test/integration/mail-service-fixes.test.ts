@@ -90,6 +90,7 @@ async function setup(
     publishMessage: () => undefined,
     notice: (notice) => notices.push(notice),
     sessionBackoffMs: () => 15,
+    pluginEnabledForBot: async () => true,
     ...options.mail,
   });
   const local: Local = {
@@ -630,6 +631,7 @@ describe('instance creation failure rollback (review P0-1, P3)', () => {
       publishMessage: () => undefined,
       notice: () => undefined,
       sessionBackoffMs: () => 15,
+      pluginEnabledForBot: async () => true,
     });
     const db = rawMain(local.stack.core.services);
     await expect(

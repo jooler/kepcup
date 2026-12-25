@@ -190,7 +190,7 @@ import { BoardStore } from './board/board-store.js';
 import { buildWorkbenchSection, describeTime } from './workbench/context.js';
 import { WatchService } from './watch/service.js';
 import { TriggerService } from './trigger/service.js';
-import { MailService } from './mail/service.js';
+import { MailService, visibleMailAccounts } from './mail/service.js';
 import { ImService } from './im/service.js';
 import { ImForwarder } from './im/forwarder.js';
 import { createImRoutingAdapter } from './im/routing-adapter.js';
@@ -3678,6 +3678,11 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           };
         },
       },
+      // P2 注入模型：入站推送与工具账号解析要求「绑定 ∧ 属主插件在 Bot 启用集」（同 IM 口径）。
+      pluginEnabledForBot: async (botId, pluginId) => {
+        const bot = await bots.get(botId);
+        return bot?.profile.runtime.plugin_ids?.includes(pluginId) ?? false;
+      },
     });
     await mail.start();
     mailService = mail;
@@ -4199,7 +4204,12 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         }),
         new MailAdapter({
           mail: {
-            accountsForBot: async (botId) => mail.accountsForBot(botId),
+            // 移交盘点只列该 Bot 当前可见的账号（属主插件在启用集里；无主历史账号恒可见）。
+            accountsForBot: async (botId) => {
+              const bot = await bots.get(botId);
+              const enabled = new Set(bot?.profile.runtime.plugin_ids ?? []);
+              return visibleMailAccounts(await mail.accountsForBot(botId), enabled);
+            },
             boundBotIds: async (accountId) =>
               (await mail.store.get(accountId)) === null
                 ? null

@@ -1,4 +1,9 @@
-import { sanitizeDisplayText, type PluginSummary, type SettingOption } from '@kepcup/shared';
+import {
+  sanitizeDisplayText,
+  type MailAccount,
+  type PluginSummary,
+  type SettingOption,
+} from '@kepcup/shared';
 import { snapshot, type AdapterDeps, type ItemAdapter } from '../adapters.js';
 import type { SettingAdapterContribution } from './types.js';
 
@@ -87,16 +92,33 @@ export const mailPluginAdapter = (deps: AdapterDeps): ItemAdapter => ({
   },
 });
 
+/**
+ * 该 Bot 能看到的邮箱账号：只含插件设置里勾选给它的（无 botId 的目标 = 全量视图）。
+ * 设置工具对 Bot 暴露「可选值」/当前值，不按此过滤会让任一 Bot 读到全部邮箱地址与归属。
+ */
+function visibleMailboxAccounts(
+  accounts: readonly MailAccount[],
+  botId: string | null,
+): MailAccount[] {
+  return botId === null
+    ? [...accounts]
+    : accounts.filter((account) => account.botIds.includes(botId));
+}
+
 export const mailMailboxAdapter = (deps: AdapterDeps): ItemAdapter => ({
   read: async (_item, target, focus) => {
     if (deps.mail === undefined) {
       return snapshot('unknown', null, '邮件模块未就绪');
     }
-    const accounts = await deps.mail.list();
-    if (accounts.length === 0) {
+    const all = await deps.mail.list();
+    if (all.length === 0) {
       return snapshot('unconfigured', null, '还没有配置好的邮箱');
     }
     const botId = target.botId;
+    const accounts = visibleMailboxAccounts(all, botId);
+    if (accounts.length === 0) {
+      return snapshot('unconfigured', null, '没有交给这个员工的邮箱');
+    }
     const focused = str(focus?.account);
     const selected =
       accounts.find((account) => account.id === focused) ??
@@ -113,10 +135,10 @@ export const mailMailboxAdapter = (deps: AdapterDeps): ItemAdapter => ({
       summary,
     );
   },
-  options: async (field) => {
+  options: async (field, _item, target) => {
     if (deps.mail === undefined) return [];
-    const accounts = await deps.mail.list();
     if (field.name === 'account') {
+      const accounts = visibleMailboxAccounts(await deps.mail.list(), target.botId);
       return accounts.map((account) => ({
         value: account.id,
         label: clean(`${account.label || account.address} <${account.address}>`),
@@ -130,7 +152,7 @@ export const mailMailboxAdapter = (deps: AdapterDeps): ItemAdapter => ({
     }
     return [];
   },
-  normalize: async (_item, values) => {
+  normalize: async (_item, values, target) => {
     if (deps.mail === undefined) {
       return { ok: false, message: '邮件模块未就绪，暂时不能修改邮箱绑定' };
     }
@@ -138,7 +160,8 @@ export const mailMailboxAdapter = (deps: AdapterDeps): ItemAdapter => ({
     if ('account' in next) {
       const accountId = str(next.account);
       if (accountId === undefined) return { ok: false, message: '缺少邮箱 id' };
-      if (!(await deps.mail.list()).some((account) => account.id === accountId)) {
+      const accounts = visibleMailboxAccounts(await deps.mail.list(), target.botId);
+      if (!accounts.some((account) => account.id === accountId)) {
         return { ok: false, message: `没有这个邮箱：${accountId}` };
       }
       next.account = accountId;
