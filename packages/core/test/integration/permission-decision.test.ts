@@ -202,7 +202,12 @@ describe('permission decision model wiring (integration)', () => {
     expect(userText).toContain('"permission_level": "manual"');
     expect(userText).toContain('"approval_kind": "access"');
     expect(userText).toContain('"tool_name": "write"');
-    expect(userText).toContain(realpathSync(dir));
+    const decisionPayload = JSON.parse(userText) as {
+      tool_call?: { paths?: Array<{ path?: string }> };
+    };
+    expect(
+      decisionPayload.tool_call?.paths?.some((entry) => entry.path === realpathSync(dir)),
+    ).toBe(true);
     const approvals = (await core.rpc.call('approvals.list', {
       conversationId: conversation.id,
     })) as { approvals: Approval[] };

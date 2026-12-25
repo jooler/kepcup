@@ -13,7 +13,8 @@ import {
  * helper 客户端走真实 Unix domain socket 的往返测试（假服务端，不碰真 helper）。
  * 服务器只在本测试临时目录监听，覆盖正常响应、id 不匹配、坏响应、不可达与超时。
  */
-describe('power helper socket client', () => {
+// Unix domain socket 仅用于 macOS helper；Windows 不支持以文件路径 listen。
+describe.skipIf(process.platform === 'win32')('power helper socket client', () => {
   const dirs: string[] = [];
   const servers: Server[] = [];
   const sockets: Socket[] = [];

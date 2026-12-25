@@ -10,7 +10,8 @@ const hooks = require('../../../scripts/pack-hooks.cjs') as {
 };
 
 /** 打包产物校验：电源 helper 必须是可执行 Mach-O（docs/design/70-macos-power-helper.md）。 */
-describe('pack-hooks power helper assertion', () => {
+// 电源 helper 只在 macOS 打包产物中存在，断言依赖 POSIX 可执行权限位。
+describe.skipIf(process.platform === 'win32')('pack-hooks power helper assertion', () => {
   function writeHelper(resourcesPath: string, bytes: number[], mode = 0o755): string {
     const dir = join(resourcesPath, 'power-helper');
     mkdirSync(dir, { recursive: true });

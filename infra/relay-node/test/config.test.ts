@@ -118,10 +118,11 @@ describe('relay-node APNs 配置解析', () => {
       enabled: true,
       keyP8: trimmedPem,
     });
+    const keyPath = path.resolve('/etc/kepcup-relay/AuthKey.p8');
     const fromFile = loadApnsConfig(
-      { ...jwkEnv, APNS_KEY_P8: '/etc/kepcup-relay/AuthKey.p8' },
+      { ...jwkEnv, APNS_KEY_P8: keyPath },
       (filePath) => {
-        expect(filePath).toBe('/etc/kepcup-relay/AuthKey.p8');
+        expect(filePath).toBe(keyPath);
         return pem;
       },
     );
