@@ -735,3 +735,38 @@ cd infra/cloudflare/directory && npx wrangler deploy
   版本 0.4.5。
 - 可见性：`engines.kepcup >=0.6.19`，0.6.19 及以上客户端可在市场看到并安装 0.4.5；待发布批次
   （dashscope / volcengine-ark / mcp-feishu / reference-media）未纳入。
+
+### 阿里云运维 0.2.1 升版（1 个，2026-12-25 发布）
+
+- `mcp-aliyun-ops` 0.2.0 → **0.2.1**（`io.kepcup` 命名空间，tier `verified`）：移除实例「安全策略」
+  设置（`safetyPolicy` 字段与表单、manifest 映射），入口无条件把 `ALIBABACLOUD_MCP_SAFETY_POLICY`
+  固定为 `*=allow`——阿里云生成 AccessKey 时已自带权限策略，插件不再重复限制，能执行哪些动作
+  完全由该 AccessKey 的 RAM 权限决定；旧账号残留的 `safetyPolicy` 与宿主继承的同名 env 一律
+  忽略并覆盖。工具面仍固定 11 个（`RunScript` / `RunIaC` / `GetPresignedUrl` 仍排除）；
+  README / SKILL 同步更新升级路径与 safety policy 报错归因。
+- 独立审查：改动经审查专员审查，结论阻断 0 / 重要 1 / 建议 5；已修 README 老账号升级路径
+  （编辑保存一次即可生效，不必删除重加）、`plugins/README.md` 目录描述旧口径、SKILL 对
+  `operation blocked by safety policy` 的错误归因；`README` 去掉自引用 `.kepcup` sha。
+- 校验：`app-validator validate plugins/mcp-aliyun-ops` PASS（0 error / 0 warning）；
+  `node --test main.test.mjs build.test.mjs` 10/10 通过；两次 `pack` sha256 一致
+  （`6d991bf52c93800153b22658727daa8256b0657a0a38ac1935be2b4dd9b8082a`，61,963,295 B）。
+  包内 `mcp/aliyun.mcpb` 未变（sha256 `da96a6a6…`，0.2.1），`dist/` 只留 0.2.1。
+- **engines 保持 `>=0.6.8`**：清单只删字段、未新增宿主不认识的 strict 字段（删除字段对旧宿主
+  更宽松），0.6.8 及以上客户端可在市场看到 0.2.1；更早宿主在索引层过滤本条目。
+- 上架前对拍：线上 36 个其余包 + 旧 mcp-aliyun-ops 直接从 R2 按索引 sha256 拉回并逐字节
+  校验通过（37/37 一致，R2 零重传），不重打包；发布集 = 线上 37 条中替换 `mcp-aliyun-ops`
+  0.2.0 → 0.2.1 = 37。新对象仅 `mcp-aliyun-ops`
+  （`6d991bf52c93800153b22658727daa8256b0657a0a38ac1935be2b4dd9b8082a`，61,963,295 B）；0.2.0 旧对象
+  （`0722f7ac…`，61,961,463 B）保留在 R2 但不再入索引。其余条目仅 `updatedAt` 随签名集合文件
+  mtime 变化。
+- 签名索引 `generatedAt=2026-12-25T09:17:01.148Z`（严格递增、37 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 1 包后
+  `wrangler deploy`（`infra/cloudflare/directory`）上线：`Uploaded kepcup-directory`、
+  `dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker version
+  `3fd10a8b-ebba-4ccb-aff6-00db1af9c2ed`。线上索引与 `.sig` 拉回与签名产物逐字节一致、
+  `--verify` 通过；**37 个包逐一 sha256 / 大小复核通过**（37 ok / 0 fail），线上 `mcp-aliyun-ops`
+  版本 0.2.1。
+- 可见性：`engines.kepcup >=0.6.8`，0.6.8 及以上客户端可在市场看到并安装 0.2.1；待发布批次
+  （dashscope / volcengine-ark / mcp-feishu / reference-media）未纳入。
+- 升级提示：已添加过的旧账号需在「扩展中心 → 已安装 → 阿里云运维 → 管理」里编辑并保存一次
+  （或删除后重新添加），才会按 0.2.1 的新包与默认 `*=allow` 重建生效。
