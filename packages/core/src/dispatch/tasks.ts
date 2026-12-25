@@ -60,7 +60,7 @@ import {
   type RenderMessageOptions,
 } from '../agent/context/conversation.js';
 import type { EngineEvent, RunIdentity } from '../agent/types.js';
-import type { BotsService } from '../domain/bots.js';
+import { BOT_SETUP_INTERVIEWING, type BotsService } from '../domain/bots.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import type { MessagesService } from '../domain/messages.js';
 import type { RunsService } from '../domain/runs.js';
@@ -2080,7 +2080,10 @@ export class TaskHost implements TaskToolFacade {
     );
   }
 
-  async list(identity: RunIdentity): Promise<TaskSummary[]> {
+  async list(
+    identity: RunIdentity,
+    options: { includeOtherBots?: boolean } = {},
+  ): Promise<TaskSummary[]> {
     const { botId, conversationId } = this.#scope(identity);
     const now = this.#deps.clock.now();
     const tasks = (await this.#deps.runs.listTasks({ conversationId, botId })).filter(
@@ -2089,7 +2092,81 @@ export class TaskHost implements TaskToolFacade {
         (task.endedAt !== null && now - task.endedAt <= TASK_LIST_SETTLED_WINDOW_MS),
     );
     // #summary 读库（legacy 进度行），逐条取；Promise.all 保持列表顺序。
-    return await Promise.all(tasks.map(async (task) => await this.#summary(task)));
+    const own = await Promise.all(tasks.map(async (task) => await this.#summary(task)));
+    if (options.includeOtherBots !== true) return own;
+    // 62.11：团队多成员时按调用方主体过滤（桌面单用户 / 主体为空 = 不过滤额外权限，与 inspect_task_process 同口径）。
+    const callerPrincipal = await this.#deps.runs.principalOf(identity.runId);
+    return [...own, ...(await this.#otherBotActiveSummaries(botId, callerPrincipal))];
+  }
+
+  /**
+   * `list_tasks({ include_other_bots: true })`：其它 Bot 正在执行（进行中 / 排队中）
+   * 的任务摘要。一次聚合查询取全部活跃任务（不逐 Bot 串行查），再筛通讯录里当前
+   * 有效的其它员工（排除自己、未完成初始化访谈的员工与后台任务 D153）。
+   * 调用方有主体（团队多成员）时只保留该主体可访问的会话里的任务，不跨成员泄漏；
+   * 可访问性查询失败按不可见处理（fail-closed）。
+   * 只给工作状态：不带错误详情与进度，不可注入 / 取消（inject / cancel 按归属
+   * 校验，调用方动不了对方任务）。
+   */
+  async #otherBotActiveSummaries(
+    selfBotId: string,
+    callerPrincipal: string | null,
+  ): Promise<TaskSummary[]> {
+    const [active, bots] = await Promise.all([
+      this.#deps.runs.listActiveTasks(),
+      this.#deps.bots.listActive(),
+    ]);
+    const names = new Map(
+      bots
+        .filter((bot) => bot.id !== selfBotId && bot.setupState !== BOT_SETUP_INTERVIEWING)
+        .map((bot) => [bot.id, bot.name]),
+    );
+    let rows = active.filter(
+      (task) =>
+        task.botId !== null &&
+        task.botId !== selfBotId &&
+        task.background !== true &&
+        task.conversationId !== null &&
+        names.has(task.botId),
+    );
+    if (callerPrincipal !== null) {
+      const accessible = new Set<string>();
+      const conversationIds = [...new Set(rows.map((task) => task.conversationId as string))];
+      await Promise.all(
+        conversationIds.map(async (conversationId) => {
+          try {
+            if (await this.#deps.conversations.accessibleBy(conversationId, callerPrincipal)) {
+              accessible.add(conversationId);
+            }
+          } catch (error) {
+            this.#deps.logger.warn(
+              {
+                conversationId,
+                error: error instanceof Error ? error.message : String(error),
+              },
+              'other-bot task conversation accessibility lookup failed',
+            );
+          }
+        }),
+      );
+      rows = rows.filter(
+        (task) => task.conversationId !== null && accessible.has(task.conversationId),
+      );
+    }
+    return await Promise.all(
+      rows.map(async (task) => {
+        const botId = task.botId as string;
+        const summary = await this.#summary(task);
+        return {
+          ...summary,
+          botId,
+          botName: names.get(botId) ?? botId,
+          injectable: false,
+          lastProgress: null,
+          error: null,
+        };
+      }),
+    );
   }
 
   /**

@@ -196,6 +196,12 @@ export interface TaskSummary {
   claimedPathsMore?: boolean | undefined;
   /** D91: the external capability ids the task declared (absent = none). */
   capabilities?: string[] | undefined;
+  /**
+   * `list_tasks` 带上 `include_other_bots` 时其它 Bot 的任务：所属 Bot 的 id 与
+   * 名称（自己的任务不带这两个字段）。只用于跨 Bot 视图，`<tasks>` 段不读。
+   */
+  botId?: string | undefined;
+  botName?: string | undefined;
 }
 
 /**
@@ -216,7 +222,7 @@ export interface TaskToolFacade {
     input: { taskId: string; reason: string },
     options?: { backgroundOnly?: boolean },
   ): Promise<CancelTaskResult>;
-  list(identity: RunIdentity): Promise<TaskSummary[]>;
+  list(identity: RunIdentity, options?: { includeOtherBots?: boolean }): Promise<TaskSummary[]>;
   /** D123 (task surface only): message a sibling task. */
   send?(identity: RunIdentity, input: SendToTaskInput): Promise<InjectTaskResult>;
   /** D123 (task surface only): wait for a sibling task's terminal state. */
@@ -507,6 +513,16 @@ function stateLine(summary: TaskSummary): string {
   return parts.join('  ');
 }
 
+/** 其它 Bot 的任务行：带所属 Bot 的标识，其余字段与自己的任务同一格式。 */
+function otherBotStateLine(summary: TaskSummary): string {
+  // 其它 Bot 的标题可能含换行（模型写的），压成单行，避免伪造出看起来像另一条任务 / 另一个 Bot 的行。
+  const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
+  const name = oneLine(summary.botName ?? '');
+  const id = oneLine(summary.botId ?? '');
+  const bot = name.length > 0 ? `${name}（${id}）` : id.length > 0 ? id : '未知 Bot';
+  return `Bot：${bot}  ${stateLine({ ...summary, title: oneLine(summary.title) })}`;
+}
+
 export function buildTaskTools(input: {
   identity: RunIdentity;
   tasks: TaskToolFacade;
@@ -792,16 +808,42 @@ export function buildTaskTools(input: {
       }),
   };
 
-  const listTasks: ToolDefinition<Record<string, never>> = {
+  const listTasks: ToolDefinition<{ include_other_bots?: boolean }> = {
     name: 'list_tasks',
     description:
-      '列出本对话中你的进行中、排队中与最近结束的任务（状态、排队原因、最近进度、是否可注入）。',
-    parameters: Type.Object({}, { additionalProperties: false }),
-    execute: async () =>
+      '列出本对话中你的进行中、排队中与最近结束的任务（状态、排队原因、最近进度、是否可注入）。' +
+      'include_other_bots=true 时还列出其它 Bot 正在执行（进行中 / 排队中）的任务，每条带所属 Bot 的名称与 bot_id，用来了解其它 Bot 的工作状态；' +
+      '其它 Bot 的任务只返回当前工作状态，不能由你注入或取消。',
+    parameters: Type.Object(
+      {
+        include_other_bots: Type.Optional(
+          Type.Boolean({
+            description:
+              '是否一并列出其它 Bot 正在执行（进行中 / 排队中）的任务（带所属 Bot 的 id 与名称）；缺省 false，只列你自己的任务',
+          }),
+        ),
+      },
+      { additionalProperties: false },
+    ),
+    execute: async (params) =>
       guarded(async () => {
-        const summaries = await tasks.list(identity);
-        if (summaries.length === 0) return { ok: true, content: '本对话没有任务。' };
-        return { ok: true, content: summaries.map(stateLine).join('\n') };
+        const includeOtherBots = params.include_other_bots === true;
+        const summaries = await tasks.list(
+          identity,
+          includeOtherBots ? { includeOtherBots: true } : undefined,
+        );
+        if (!includeOtherBots) {
+          if (summaries.length === 0) return { ok: true, content: '本对话没有任务。' };
+          return { ok: true, content: summaries.map(stateLine).join('\n') };
+        }
+        const own = summaries.filter((summary) => summary.botId === undefined);
+        const others = summaries.filter((summary) => summary.botId !== undefined);
+        const ownText = own.length === 0 ? '本对话没有任务。' : own.map(stateLine).join('\n');
+        const othersText =
+          others.length === 0
+            ? '其它 Bot 当前没有正在执行的任务。'
+            : `其它 Bot 正在执行的任务：\n${others.map(otherBotStateLine).join('\n')}`;
+        return { ok: true, content: `${ownText}\n${othersText}` };
       }),
   };
 
