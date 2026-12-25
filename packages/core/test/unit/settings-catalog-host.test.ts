@@ -753,7 +753,7 @@ describe('settings catalog host: settings_change and cards', () => {
       lastError: null,
       lastOkAt: null,
       unseenCount: null,
-      botIds: ['bot_b'],
+      botIds: ['bot_a', 'bot_b'],
       alertPausedBotIds: [],
       instanceId: 'pli_1',
       pluginId: 'app.kepcup/mail-qq',
