@@ -196,12 +196,38 @@ export interface TaskSummary {
   claimedPathsMore?: boolean | undefined;
   /** D91: the external capability ids the task declared (absent = none). */
   capabilities?: string[] | undefined;
-  /**
-   * `list_tasks` 带上 `include_other_bots` 时其它 Bot 的任务：所属 Bot 的 id 与
-   * 名称（自己的任务不带这两个字段）。只用于跨 Bot 视图，`<tasks>` 段不读。
-   */
-  botId?: string | undefined;
-  botName?: string | undefined;
+}
+
+/**
+ * `list_tasks({ include_other_bots: true })` 里其它 Bot 正在执行的任务行：只带
+ * 纯工作状态（不加写域 / cwd / 认领路径 / 错误详情 / 进度），恒不可注入。
+ */
+export interface OtherBotTaskSummary {
+  taskId: string;
+  title: string;
+  state: TaskState;
+  status: RunStatus;
+  queueReason: string | null;
+  awaitingInput: boolean;
+  /** D91: declared capability ids (absent = none). */
+  capabilities?: string[] | undefined;
+  injectable: false;
+  /** 所属 Bot 的 id 与名称。 */
+  botId: string;
+  botName: string;
+}
+
+/** `stateLine` 只需要的工作状态字段（自己的任务与跨 Bot 任务共用）。 */
+interface TaskLineView {
+  taskId: string;
+  title: string;
+  state: TaskState;
+  queueReason: string | null;
+  awaitingInput: boolean;
+  lastProgress?: string | null | undefined;
+  error?: string | null | undefined;
+  capabilities?: string[] | undefined;
+  injectable: boolean;
 }
 
 /**
@@ -222,7 +248,13 @@ export interface TaskToolFacade {
     input: { taskId: string; reason: string },
     options?: { backgroundOnly?: boolean },
   ): Promise<CancelTaskResult>;
-  list(identity: RunIdentity, options?: { includeOtherBots?: boolean }): Promise<TaskSummary[]>;
+  /** 本对话里调用者自己的任务（进行中 + 窗口内已结算）。 */
+  list(identity: RunIdentity): Promise<TaskSummary[]>;
+  /**
+   * `list_tasks({ include_other_bots: true })` 的跨 Bot 视图：其它 Bot 正在执行
+   * 的任务，只给工作状态。团队部署中调用方无主体时返回空列表（fail-closed）。
+   */
+  listOtherBots(identity: RunIdentity): Promise<OtherBotTaskSummary[]>;
   /** D123 (task surface only): message a sibling task. */
   send?(identity: RunIdentity, input: SendToTaskInput): Promise<InjectTaskResult>;
   /** D123 (task surface only): wait for a sibling task's terminal state. */
@@ -491,7 +523,7 @@ function nonEmpty(value: unknown, field: string, max: number): string {
   return trimmed;
 }
 
-function stateLine(summary: TaskSummary): string {
+function stateLine(summary: TaskLineView): string {
   const parts = [`[${summary.taskId}] ${summary.title}`, summary.state];
   if (summary.queueReason) parts.push(summary.queueReason);
   if (summary.awaitingInput) parts.push('等待用户输入');
@@ -513,14 +545,33 @@ function stateLine(summary: TaskSummary): string {
   return parts.join('  ');
 }
 
+/** 控制字符（C0 / DEL）与 bidi 覆写字符：其它 Bot 的模型文本里可能夹带。 */
+// eslint-disable-next-line no-control-regex -- 就是要匹配控制字符
+const UNSAFE_LINE_CHARS = /[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g;
+
+/** 单行化：把换行 / 控制符 / bidi 覆写压成空格并折叠空白。 */
+function oneLine(text: string): string {
+  return text.replace(UNSAFE_LINE_CHARS, ' ').replace(/\s+/g, ' ').trim();
+}
+
 /** 其它 Bot 的任务行：带所属 Bot 的标识，其余字段与自己的任务同一格式。 */
-function otherBotStateLine(summary: TaskSummary): string {
-  // 其它 Bot 的标题可能含换行（模型写的），压成单行，避免伪造出看起来像另一条任务 / 另一个 Bot 的行。
-  const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
-  const name = oneLine(summary.botName ?? '');
-  const id = oneLine(summary.botId ?? '');
+function otherBotStateLine(summary: OtherBotTaskSummary): string {
+  // 其它 Bot 的标题 / Bot 名称可能含换行或控制符（模型写的），压成单行，避免伪造出
+  // 看起来像另一条任务 / 另一个 Bot 的行；整行再过一遍，任何字段都不带出换行与控制符。
+  const name = oneLine(summary.botName);
+  const id = oneLine(summary.botId);
   const bot = name.length > 0 ? `${name}（${id}）` : id.length > 0 ? id : '未知 Bot';
-  return `Bot：${bot}  ${stateLine({ ...summary, title: oneLine(summary.title) })}`;
+  // 只拼纯工作状态字段（不扩散整对象）：即使调用方多带了 error / lastProgress 也不会输出。
+  const line = `Bot：${bot}  ${stateLine({
+    taskId: summary.taskId,
+    title: oneLine(summary.title),
+    state: summary.state,
+    queueReason: summary.queueReason,
+    awaitingInput: summary.awaitingInput,
+    ...(summary.capabilities !== undefined ? { capabilities: summary.capabilities } : {}),
+    injectable: false,
+  })}`;
+  return line.replace(UNSAFE_LINE_CHARS, ' ');
 }
 
 export function buildTaskTools(input: {
@@ -828,17 +879,10 @@ export function buildTaskTools(input: {
     execute: async (params) =>
       guarded(async () => {
         const includeOtherBots = params.include_other_bots === true;
-        const summaries = await tasks.list(
-          identity,
-          includeOtherBots ? { includeOtherBots: true } : undefined,
-        );
-        if (!includeOtherBots) {
-          if (summaries.length === 0) return { ok: true, content: '本对话没有任务。' };
-          return { ok: true, content: summaries.map(stateLine).join('\n') };
-        }
-        const own = summaries.filter((summary) => summary.botId === undefined);
-        const others = summaries.filter((summary) => summary.botId !== undefined);
+        const own = await tasks.list(identity);
         const ownText = own.length === 0 ? '本对话没有任务。' : own.map(stateLine).join('\n');
+        if (!includeOtherBots) return { ok: true, content: ownText };
+        const others = await tasks.listOtherBots(identity);
         const othersText =
           others.length === 0
             ? '其它 Bot 当前没有正在执行的任务。'

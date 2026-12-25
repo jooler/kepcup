@@ -1052,6 +1052,8 @@ export class Orchestrator {
       taskModelRef: async (botId) => this.#modelRefForBot(botId),
       conversations: deps.conversations,
       bots: deps.bots,
+      // 62.11 / D128：装配主体目录 = 团队多成员部署（跨 Bot 任务视图对无主体调用 fail-closed）。
+      ...(deps.principals !== undefined ? { principalScoped: true } : {}),
       clock: deps.clock,
       logger: deps.logger,
       timeZone: deps.timeZone,

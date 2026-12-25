@@ -74,6 +74,7 @@ import type {
   ClaimTaskResult,
   InjectTaskInput,
   InjectTaskResult,
+  OtherBotTaskSummary,
   PeerTaskStatus,
   ReleaseTaskInput,
   SendToTaskInput,
@@ -325,6 +326,14 @@ export interface TaskHostDeps {
   };
   conversations: ConversationsService;
   bots: BotsService;
+  /**
+   * 62.11 / D128：宿主装配了主体目录（团队多成员部署）时为 true。跨 Bot 任务
+   * 视图（{@link TaskHost.listOtherBots}）在调用 run 没有主体
+   * （`principal_id IS NULL`，如 `card` / `bot_direct` 轮次与后台轮）时 fail-closed
+   * 返回空列表，避免绕过 `accessibleBy` 泄漏其它成员私有对话里的任务；缺省 /
+   * false（桌面单用户）保持「无主体 = 不过滤」。
+   */
+  principalScoped?: boolean;
   clock: Clock;
   logger: CoreLogger;
   timeZone: string;
@@ -2080,10 +2089,7 @@ export class TaskHost implements TaskToolFacade {
     );
   }
 
-  async list(
-    identity: RunIdentity,
-    options: { includeOtherBots?: boolean } = {},
-  ): Promise<TaskSummary[]> {
+  async list(identity: RunIdentity): Promise<TaskSummary[]> {
     const { botId, conversationId } = this.#scope(identity);
     const now = this.#deps.clock.now();
     const tasks = (await this.#deps.runs.listTasks({ conversationId, botId })).filter(
@@ -2092,26 +2098,31 @@ export class TaskHost implements TaskToolFacade {
         (task.endedAt !== null && now - task.endedAt <= TASK_LIST_SETTLED_WINDOW_MS),
     );
     // #summary 读库（legacy 进度行），逐条取；Promise.all 保持列表顺序。
-    const own = await Promise.all(tasks.map(async (task) => await this.#summary(task)));
-    if (options.includeOtherBots !== true) return own;
-    // 62.11：团队多成员时按调用方主体过滤（桌面单用户 / 主体为空 = 不过滤额外权限，与 inspect_task_process 同口径）。
-    const callerPrincipal = await this.#deps.runs.principalOf(identity.runId);
-    return [...own, ...(await this.#otherBotActiveSummaries(botId, callerPrincipal))];
+    return await Promise.all(tasks.map(async (task) => await this.#summary(task)));
   }
 
   /**
    * `list_tasks({ include_other_bots: true })`：其它 Bot 正在执行（进行中 / 排队中）
    * 的任务摘要。一次聚合查询取全部活跃任务（不逐 Bot 串行查），再筛通讯录里当前
-   * 有效的其它员工（排除自己、未完成初始化访谈的员工与后台任务 D153）。
-   * 调用方有主体（团队多成员）时只保留该主体可访问的会话里的任务，不跨成员泄漏；
-   * 可访问性查询失败按不可见处理（fail-closed）。
-   * 只给工作状态：不带错误详情与进度，不可注入 / 取消（inject / cancel 按归属
-   * 校验，调用方动不了对方任务）。
+   * 有效的其它员工（排除自己、未完成初始化访谈的员工、非 active 员工与后台任务
+   * D153）。
+   *
+   * 团队多成员（`principalScoped`）时调用方必须有主体（run.principal_id）并只保留
+   * 该主体可访问的会话里的任务（`conversations.accessibleBy`）；没有主体的调用
+   * （`card` / `bot_direct` 轮次、后台轮等）fail-closed 返回空列表——不能退化成
+   * 「不过滤」去绕过 accessibleBy。可访问性查询失败按不可见处理（fail-closed）。
+   * 桌面单用户（非主体化）无主体时不过滤（现状）。
+   *
+   * 只给纯工作状态（taskId、title、state、status、queueReason、awaitingInput、
+   * capabilities、botId、botName）：不带错误详情、进度、写域、cwd 或认领路径，也
+   * 不可注入 / 取消（inject / cancel 按归属校验，调用方动不了对方任务）。读取
+   * 不写 `#queueTrace`、不回读 legacy interim 进度（无副作用）。
    */
-  async #otherBotActiveSummaries(
-    selfBotId: string,
-    callerPrincipal: string | null,
-  ): Promise<TaskSummary[]> {
+  async listOtherBots(identity: RunIdentity): Promise<OtherBotTaskSummary[]> {
+    const { botId: selfBotId } = this.#scope(identity);
+    const callerPrincipal = await this.#deps.runs.principalOf(identity.runId);
+    // 团队部署：无主体即不可见任何其它 Bot 的任务（fail-closed）。
+    if (this.#deps.principalScoped === true && callerPrincipal === null) return [];
     const [active, bots] = await Promise.all([
       this.#deps.runs.listActiveTasks(),
       this.#deps.bots.listActive(),
@@ -2156,17 +2167,35 @@ export class TaskHost implements TaskToolFacade {
     return await Promise.all(
       rows.map(async (task) => {
         const botId = task.botId as string;
-        const summary = await this.#summary(task);
-        return {
-          ...summary,
+        return await this.#otherBotSummary(task, {
           botId,
           botName: names.get(botId) ?? botId,
-          injectable: false,
-          lastProgress: null,
-          error: null,
-        };
+        });
       }),
     );
+  }
+
+  /**
+   * 跨 Bot 视图的纯工作状态摘要：只读，不写 `#queueTrace`，不回读 legacy
+   * interim 进度，不带 error / lastProgress / 写域 / cwd / 认领路径。
+   */
+  async #otherBotSummary(
+    task: Run,
+    bot: { botId: string; botName: string },
+  ): Promise<OtherBotTaskSummary> {
+    const queueReason = isTerminalStatus(task.status) ? null : await this.#queueReason(task);
+    return {
+      botId: bot.botId,
+      botName: bot.botName,
+      taskId: task.id,
+      title: task.taskTitle ?? '',
+      state: taskState(task.status),
+      status: task.status,
+      queueReason,
+      awaitingInput: task.awaitingInput,
+      ...(task.taskCapabilities !== null ? { capabilities: task.taskCapabilities } : {}),
+      injectable: false,
+    };
   }
 
   /**
