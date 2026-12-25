@@ -67,6 +67,28 @@ export const LOCAL_ONLY_METHODS = new Set([
   'git.discard',
   'git.commit',
 ]);
+/**
+ * 未发送的输入内容（共享草稿正文，D120）只留本机：经中转或远程连接的端点
+ *（RemoteHub / SessionHub）既收不到草稿事件，也不能调用草稿 RPC。用户未发送前
+ * 的正文绝不进入中转帧、也不出现在其它客户端输入框（团队服务器按成员分桶的
+ * 草稿同步不走这两条连接）。
+ */
+export const REMOTE_BLOCKED_DRAFT_EVENTS: ReadonlySet<string> = new Set([
+  'collab.draftChanged',
+  'collab.draftOwnerChanged',
+  'collab.draftCleared',
+]);
+export const REMOTE_BLOCKED_DRAFT_METHODS: ReadonlySet<string> = new Set([
+  'collab.draft.get',
+  'collab.draft.claim',
+  'collab.draft.update',
+  'collab.draft.release',
+  'collab.draft.send',
+]);
+/** 远程端点调用被拦截的草稿 RPC 时的统一拒绝（fail-closed）。 */
+export function remoteDraftBlockedError(): AppError {
+  return new AppError('FORBIDDEN', '草稿不通过远程连接同步');
+}
 
 interface Endpoint {
   deviceId: string;
@@ -169,6 +191,7 @@ export class RemoteHub {
       }),
     );
     for (const name of RPC_EVENT_NAMES) {
+      if (REMOTE_BLOCKED_DRAFT_EVENTS.has(name)) continue;
       this.#unsubscribers.push(
         this.#deps.events.on(name, (payload) => {
           this.#fanOut(name, payload);
@@ -654,6 +677,15 @@ export class RemoteHub {
     const methods: Record<string, RpcMethodSpec> = {};
     for (const [name, spec] of Object.entries(this.#deps.appMethods())) {
       if (LOCAL_ONLY_METHODS.has(name)) continue;
+      if (REMOTE_BLOCKED_DRAFT_METHODS.has(name)) {
+        methods[name] = {
+          ...spec,
+          handle: () => {
+            throw remoteDraftBlockedError();
+          },
+        };
+        continue;
+      }
       methods[name] = {
         ...spec,
         handle: (input) => withRemoteSource(deviceId, () => spec.handle(input)),
@@ -745,6 +777,7 @@ export class RemoteHub {
   // --- 事件扇出与合流（§4.2）---------------------------------------------------
 
   #fanOut(name: RpcEventName, payload: unknown): void {
+    if (REMOTE_BLOCKED_DRAFT_EVENTS.has(name)) return;
     if (this.#endpoints.size === 0 || this.#relay === null || this.#relay.state !== 'online') {
       return;
     }

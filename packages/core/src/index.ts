@@ -54,7 +54,12 @@ export {
   type SqliteProviderOptions,
 } from './data/index.js';
 export type { RelayClientLike, RemoteHubDeps, RemoteHostOptions } from './remote/hub.js';
-export { LOCAL_ONLY_METHODS } from './remote/hub.js';
+export {
+  LOCAL_ONLY_METHODS,
+  REMOTE_BLOCKED_DRAFT_EVENTS,
+  REMOTE_BLOCKED_DRAFT_METHODS,
+  remoteDraftBlockedError,
+} from './remote/hub.js';
 export {
   withClientIdentityBinding,
   type ClientIdentityBinding,

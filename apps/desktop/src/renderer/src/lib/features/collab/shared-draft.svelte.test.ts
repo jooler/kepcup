@@ -20,6 +20,7 @@ const h = vi.hoisted(() => ({
   } as CollabDraft,
   lease: null as Record<string, unknown> | null,
   busy: false,
+  draftForbidden: false,
   updateError: null as (Error & { code?: string }) | null,
   composer: {
     hasContent: false,
@@ -43,6 +44,11 @@ vi.mock('$lib/rpc/client.svelte', () => ({
     },
     call: async (method: string, input?: Record<string, unknown>) => {
       h.calls.push({ method, input: input ?? {} });
+      if (h.draftForbidden) {
+        const error = new Error('forbidden') as Error & { code: string };
+        error.code = 'FORBIDDEN';
+        throw error;
+      }
       if (method === 'collab.draft.get') {
         return { draft: h.draft, lease: h.lease };
       }
@@ -131,6 +137,7 @@ beforeEach(() => {
   };
   h.lease = null;
   h.busy = false;
+  h.draftForbidden = false;
   h.composer.hasContent = false;
   h.composer.dirtyNow = false;
   h.composer.localVersion = 0;
@@ -556,5 +563,44 @@ describe('shared draft store', () => {
     expect(calls('collab.draft.send')).toHaveLength(1);
     expect(sharedDraft.state).toBe('no-owner');
     expect(h.composer.cleared).toContain('conv-1');
+  });
+
+  it('FORBIDDEN draft RPCs stay local-only: no retries and remote draft events never applied', async () => {
+    h.draftForbidden = true;
+    await sharedDraft.enter('conv-1', Symbol('composer'));
+    expect(sharedDraft.state).toBe('offline');
+    expect(h.composer.applied).toHaveLength(0);
+    expect(calls('collab.draft.get')).toHaveLength(1);
+
+    // 迟到的草稿事件也不能把别端的未发送正文写进本机输入框。
+    h.handlers.get('collab.draftChanged')?.({
+      conversationId: 'conv-1',
+      draft: {
+        ...h.draft,
+        version: 9,
+        doc: {
+          type: 'doc',
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'other client draft' }] }],
+        },
+      },
+    });
+    h.handlers.get('collab.draftOwnerChanged')?.({
+      conversationId: 'conv-1',
+      owner: { id: 'other', name: 'Other' },
+      ownerConnectionId: 'conn-other',
+      expiresAt: 2,
+    });
+    expect(h.composer.applied).toHaveLength(0);
+    expect(sharedDraft.revision).toBe(0);
+    expect(sharedDraft.state).toBe('offline');
+    expect(sharedDraft.owner).toBeNull();
+
+    // 发送 / 切会话都不再发草稿 RPC（Composer 回退 messages.send 直发）。
+    expect(await sharedDraft.send({ text: 'hi' })).toEqual({ ok: false, code: 'OFFLINE' });
+    expect(calls('collab.draft.claim')).toHaveLength(0);
+    expect(calls('collab.draft.send')).toHaveLength(0);
+    await sharedDraft.enter('conv-2', Symbol('composer-2'));
+    expect(calls('collab.draft.get')).toHaveLength(1);
+    expect(sharedDraft.state).toBe('offline');
   });
 });

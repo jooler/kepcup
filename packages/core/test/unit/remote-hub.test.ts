@@ -858,6 +858,118 @@ describe('remote hub: reconnect & routing', () => {
     }
   });
 
+  it('draft content never crosses the relay: draft events are dropped and draft RPCs rejected', async () => {
+    const secret = '尚未发送的私密草稿 SECRET-DRAFT';
+    let draftRpcReached = false;
+    const draftSpec = {
+      input: z.any(),
+      output: z.any(),
+      handle: async () => {
+        draftRpcReached = true;
+        return {
+          draft: {
+            conversationId: 'conv_1',
+            doc: {
+              type: 'doc',
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: secret }] }],
+            },
+            mentions: [],
+            replyTo: null,
+            attachments: [],
+            version: 1,
+            updatedAt: 1,
+          },
+          lease: null,
+        };
+      },
+    } as unknown as RpcMethodSpec;
+    const rig = makeHub({
+      'collab.draft.get': draftSpec,
+      'collab.draft.claim': draftSpec,
+      'collab.draft.update': draftSpec,
+      'collab.draft.release': draftSpec,
+      'collab.draft.send': draftSpec,
+      'test.echo': {
+        input: z.any(),
+        output: z.any(),
+        handle: async (input) => ({ pong: true, input }),
+      } as unknown as RpcMethodSpec,
+    });
+    await enableRemote(rig);
+    const viewer = new FakeViewer();
+    await viewer.pairThrough(rig);
+    await viewer.helloThrough(rig);
+
+    // 草稿事件（含未发送正文）绝不扇出到中转。
+    const beforeEvents = sentFrames.length;
+    rig.emit('collab.draftChanged', {
+      conversationId: 'conv_1',
+      draft: {
+        conversationId: 'conv_1',
+        doc: {
+          type: 'doc',
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: secret }] }],
+        },
+        mentions: [],
+        replyTo: null,
+        attachments: [],
+        version: 1,
+        updatedAt: 1,
+      },
+    } as never);
+    rig.emit('collab.draftOwnerChanged', {
+      conversationId: 'conv_1',
+      owner: null,
+      ownerConnectionId: null,
+      expiresAt: null,
+    } as never);
+    rig.emit('collab.draftCleared', {
+      conversationId: 'conv_1',
+      byClientId: 'client-a',
+    } as never);
+    expect(sentFrames.length).toBe(beforeEvents);
+
+    // 远程端点调用草稿 RPC 一律 FORBIDDEN，且不执行 handler、不回传正文。
+    for (const method of [
+      'collab.draft.get',
+      'collab.draft.claim',
+      'collab.draft.update',
+      'collab.draft.release',
+      'collab.draft.send',
+    ]) {
+      const before = sentFrames.length;
+      await rig.relay.inject(
+        viewer.seal('rpc', {
+          t: 'q',
+          m: method,
+          a: [{ conversationId: 'conv_1', text: secret }],
+          i: `req-${method}`,
+        })[0]!,
+      );
+      await vi.waitFor(() => expect(sentFrames.length).toBeGreaterThan(before));
+      const response = sentFrames
+        .slice(before)
+        .find((frame) => frame.type === 'rpc' && frame.rid === `req-${method}`);
+      expect(response).toBeDefined();
+      const payload = viewer.open(response!) as {
+        e?: { code?: string };
+        r?: unknown;
+      };
+      expect(payload.r).toBeUndefined();
+      expect(payload.e?.code).toBe('FORBIDDEN');
+      expect(JSON.stringify(payload)).not.toContain(secret);
+    }
+    expect(draftRpcReached).toBe(false);
+
+    // 其它事件与普通 RPC 不受影响。
+    const beforeOther = sentFrames.length;
+    rig.emit('message.created', { conversationId: 'conv_1', message: { id: 'm1' } } as never);
+    expect(sentFrames.length).toBeGreaterThan(beforeOther);
+    const beforeEcho = sentFrames.length;
+    await rig.relay.inject(viewer.seal('rpc', { t: 'q', m: 'test.echo', a: [1], i: 'echo-1' })[0]!);
+    await vi.waitFor(() => expect(sentFrames.length).toBeGreaterThan(beforeEcho));
+  });
+
   it('run.progress coalescing keeps the narration when a toolName frame follows it (D148)', async () => {
     vi.useFakeTimers();
     try {
