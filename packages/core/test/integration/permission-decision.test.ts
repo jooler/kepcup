@@ -10,7 +10,6 @@ import {
   sendBatch,
   step,
   waitForMessage,
-  waitForRun,
   type MockLlmStep,
   type TestStack,
 } from '@kepcup/testkit';
