@@ -299,7 +299,7 @@ function assertNotAborted(ctx: { signal: AbortSignal }): void {
 }
 
 /**
- * The nine browser tools (docs/dev/phases/P11-browser.md 任务 4): every page
+ * The ten browser tools (docs/dev/phases/P11-browser.md 任务 4): every page
  * content is untrusted input (wrapped and neutralized), every action auto-
  * returns a fresh snapshot summary so the model rarely needs a second call.
  * Screenshots come back as an image when the model accepts images (pi-engine
@@ -794,6 +794,44 @@ export function buildBrowserTools(deps: BrowserToolDeps): ToolDefinition[] {
     },
   };
 
+  const browserClearData: ToolDefinition<Record<string, never>> = {
+    name: 'browser_clear_data',
+    description:
+      '清空当前 Bot 自己的浏览器数据（cookie、localStorage / sessionStorage 等站点存储与 HTTP 缓存），并关闭当前页面；之后用 browser_open 重新打开页面（如登录页）即可。只清当前 Bot 自己的浏览器资料，不影响其他 Bot 或用户自己的浏览器；当前 Bot 使用共享浏览器资料时不在这里清（需要到设置 › 浏览器资料里清除）。',
+    parameters: Type.Object({}),
+    execute: async (_params, ctx) => {
+      ctx.progress('正在清空浏览器数据');
+      try {
+        await acquireLease(ctx);
+        assertNotAborted(ctx);
+        const profileKey = (await deps.profileKey?.()) ?? `bot:${pair.botId}`;
+        if (profileKey !== `bot:${pair.botId}`) {
+          return {
+            ok: false,
+            content:
+              '当前 Bot 使用的是共享浏览器资料（可能被其他 Bot 共用），不能用本工具清空；请到设置 › 浏览器资料里清除该共享资料的数据。',
+            errorCode: 'INVALID_INPUT',
+            outcome: 'not_started',
+          };
+        }
+        await browser.clearBotBrowserData({ botId: pair.botId, profileKey });
+        // The page is closed and its storage wiped: a reopened page starts clean.
+        dropBrowserPageState(browser, pair);
+        typedSinceSubmit.clear();
+        return {
+          ok: true,
+          content:
+            '已清空当前 Bot 的浏览器数据（cookie、站点存储与缓存已清除，页面已关闭）。需要时用 browser_open 重新打开页面。',
+        };
+      } catch (error) {
+        // W8: the user holds the page — nothing was cleared or closed.
+        return error instanceof AppError && error.code === 'BROWSER_USER_CONTROL'
+          ? asToolFailure(error, 'not_started')
+          : asToolFailure(error);
+      }
+    },
+  };
+
   return [
     browserOpen,
     browserSnapshot,
@@ -804,6 +842,7 @@ export function buildBrowserTools(deps: BrowserToolDeps): ToolDefinition[] {
     browserScreenshot,
     browserBack,
     browserClose,
+    browserClearData,
   ];
 }
 

@@ -2,6 +2,7 @@ import type { BROWSER_RPC_METHODS } from '@kepcup/shared';
 import {
   browserActionOutputSchema,
   browserClickInputSchema,
+  browserClearBotBrowserDataInputSchema,
   browserClearBotDataInputSchema,
   browserClearProfileDataInputSchema,
   browserCloseBotPagesInputSchema,
@@ -106,6 +107,12 @@ export function browserMethodSpecs(
       input: browserClearProfileDataInputSchema,
       output: okOutputSchema,
       handle: (input) => host.clearProfileData(input as never),
+    },
+    // 清空 Bot 自己浏览器资料的数据（不删目录、不 tombstone）。
+    'browser.clearBotBrowserData': {
+      input: browserClearBotBrowserDataInputSchema,
+      output: okOutputSchema,
+      handle: (input) => host.clearBotBrowserData(input as never),
     },
     // W7 确定性监看：后台页取正文（不显示、取完即关）。
     'browser.fetchText': {

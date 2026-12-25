@@ -118,6 +118,8 @@ const BUILTIN_EFFECTS: Readonly<Record<string, Rule>> = {
   browser_scroll: 'none',
   browser_back: 'none',
   browser_close: 'none',
+  /** 只清本 Bot 自己浏览器资料里的本地存储与缓存（应用内状态，可重做）。 */
+  browser_clear_data: 'local',
   browser_click: 'external',
   browser_type: 'external',
   browser_press: 'external',

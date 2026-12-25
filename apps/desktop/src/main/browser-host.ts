@@ -771,6 +771,33 @@ export class BrowserHost {
     return { ok: true };
   }
 
+  /**
+   * 清空 Bot 自己浏览器资料里的站点存储与 HTTP 缓存：先按租约校验（用户正在
+   * 操作页面时拒绝，BROWSER_USER_CONTROL），再关闭该 Bot 的页面并按 session
+   * 粒度清 storage + cache（不删资料目录、不 tombstone，Bot 之后照常使用）。
+   * 只接受该 Bot 自己的私有资料 `bot:{botId}`——共享资料可能被其他 Bot 共用，
+   * 不能由单个 Bot 清掉。
+   */
+  async clearBotBrowserData(input: { botId: string; profileKey: string }): Promise<{ ok: true }> {
+    if (input.profileKey !== `bot:${input.botId}`) {
+      throw new AppError('INVALID_INPUT', '只能清空本 Bot 自己的浏览器资料');
+    }
+    const profile = this.#assertPageAllowed(
+      input.botId,
+      browserPairKey(input.botId, ''),
+      input.profileKey,
+    );
+    // 用户正在页面里操作（接管租约）→ 不清、不关。
+    for (const page of [...this.#pages.values()]) {
+      if (page.botId === input.botId) page.lease.assertAgent();
+    }
+    for (const page of [...this.#pages.values()]) {
+      if (page.botId === input.botId) this.#destroyPage(page, 'explicit_close');
+    }
+    await this.#wipePartition(profile.partition, { removeDir: false });
+    return { ok: true };
+  }
+
   /** W8: the bot's browser profile changed — close all its pages (no tombstone). */
   closeBotPages(input: { botId: string }): { ok: true } {
     for (const page of [...this.#pages.values()]) {

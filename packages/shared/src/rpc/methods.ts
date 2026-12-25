@@ -3038,6 +3038,15 @@ export const browserSetNetworkContextInputSchema = browserPairInputSchema.extend
 
 export const browserClearBotDataInputSchema = z.object({ botId: z.string().min(1) });
 
+/**
+ * 清空 Bot 自己浏览器资料（私有资料 `bot:{botId}`）里的站点存储与 HTTP 缓存，
+ * 不删除资料目录、不 tombstone Bot；共享资料不接受（可能被其他 Bot 共用）。
+ */
+export const browserClearBotBrowserDataInputSchema = z.object({
+  botId: z.string().min(1),
+  profileKey: z.string().min(1),
+});
+
 /** W8: closes every page of a bot (its browser profile changed; not a tombstone). */
 export const browserCloseBotPagesInputSchema = z.object({ botId: z.string().min(1) });
 /**
@@ -4192,6 +4201,10 @@ export const rpcMethodSchemas = {
   'browser.clearBotData': { input: browserClearBotDataInputSchema, output: okOutput },
   'browser.closeBotPages': { input: browserCloseBotPagesInputSchema, output: okOutput },
   'browser.clearProfileData': { input: browserClearProfileDataInputSchema, output: okOutput },
+  'browser.clearBotBrowserData': {
+    input: browserClearBotBrowserDataInputSchema,
+    output: okOutput,
+  },
   // W7: the watch checker's background page (fetch the text, close the page).
   'browser.fetchText': { input: browserFetchTextInputSchema, output: browserFetchTextOutputSchema },
   // 真实浏览器可选驱动（main 进程在端口 B 实现；core 按设置路由到 realBrowser.*）。
@@ -4240,6 +4253,10 @@ export const rpcMethodSchemas = {
   'realBrowser.closeBotPages': { input: browserCloseBotPagesInputSchema, output: okOutput },
   'realBrowser.clearProfileData': {
     input: browserClearProfileDataInputSchema,
+    output: okOutput,
+  },
+  'realBrowser.clearBotBrowserData': {
+    input: browserClearBotBrowserDataInputSchema,
     output: okOutput,
   },
   'realBrowser.relayStatus': {
@@ -4472,6 +4489,7 @@ export const BROWSER_RPC_METHODS = [
   'browser.clearBotData',
   'browser.closeBotPages',
   'browser.clearProfileData',
+  'browser.clearBotBrowserData',
   'browser.fetchText',
 ] as const satisfies readonly RpcMethodName[];
 
@@ -4491,6 +4509,7 @@ export const REAL_BROWSER_RPC_METHODS = [
   'realBrowser.clearBotData',
   'realBrowser.closeBotPages',
   'realBrowser.clearProfileData',
+  'realBrowser.clearBotBrowserData',
   'realBrowser.relayStatus',
   'realBrowser.createPairing',
   'realBrowser.resetPairing',

@@ -190,6 +190,7 @@ export const UNTRUSTED_TOOLS: ReadonlySet<string> = new Set([
   'browser_scroll',
   'browser_back',
   'browser_close',
+  'browser_clear_data',
   'browser_click',
   'browser_type',
   'browser_press',

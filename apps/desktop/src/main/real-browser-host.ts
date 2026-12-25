@@ -474,6 +474,21 @@ export class RealBrowserHost {
     return { ok: true };
   }
 
+  async clearBotBrowserData(input: { botId: string; profileKey: string }): Promise<{ ok: true }> {
+    if (input.profileKey !== `bot:${input.botId}`) {
+      throw new AppError('INVALID_INPUT', '只能清空本 Bot 自己的浏览器资料');
+    }
+    for (const page of [...this.#pages.values()]) {
+      if (page.botId === input.botId) this.#assertControl(page);
+    }
+    for (const page of [...this.#pages.values()]) {
+      if (page.botId === input.botId) await this.#destroyPage(page);
+    }
+    // 限制：真实浏览器使用用户自己的 Chrome 资料，无法按 KepCup 资料清空
+    // cookie / storage（与 clearProfileData 一致）；这里只关闭该 Bot 的归属标签页。
+    return { ok: true };
+  }
+
   /** 真实模式不支持后台隐藏页取正文（core 路由固定把 fetchText 走内置宿主）。 */
   fetchText(_input: {
     botId: string;

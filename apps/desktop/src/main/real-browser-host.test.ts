@@ -412,6 +412,31 @@ describe('RealBrowserHost', () => {
     ).rejects.toMatchObject({ code: 'BROWSER_BOT_DELETED' });
   });
 
+  test('clearBotBrowserData closes the bot tab but does not tombstone the bot', async () => {
+    const { host, ext } = await setup();
+    await host.ensurePage({
+      ...PAIR,
+      profileKey: `bot:${BOT}`,
+      networkContext: { allowLoopback: false },
+      downloadsDir: DOWNLOADS,
+    });
+    await expect(
+      host.clearBotBrowserData({ botId: BOT, profileKey: 'shared:other' }),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(
+      host.clearBotBrowserData({ botId: BOT, profileKey: `bot:${BOT}` }),
+    ).resolves.toEqual({ ok: true });
+    expect(ext.requests.some((request) => request.method === 'page.close')).toBe(true);
+    await expect(
+      host.ensurePage({
+        ...PAIR,
+        profileKey: `bot:${BOT}`,
+        networkContext: { allowLoopback: false },
+        downloadsDir: DOWNLOADS,
+      }),
+    ).resolves.toEqual({ ok: true });
+  });
+
   test('relay status reports extension info without leaking tokens', async () => {
     const { host } = await setup();
     const status = await host.relayStatus();

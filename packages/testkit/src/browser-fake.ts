@@ -39,6 +39,8 @@ export interface FakeBrowserHost extends BrowserHostRpc {
   closedBotPages: string[];
   /** W8: shared profiles whose storage was cleared (`remove` = deleted). */
   clearedProfiles: Array<{ profileId: string; remove?: boolean }>;
+  /** Bots whose own browser profile data was cleared (pages closed, partition kept). */
+  clearedBotProfiles: Array<{ botId: string; profileKey: string }>;
   /**
    * W7 fake fetcher: url → page text served by browser.fetchText (`selector`
    * / `extraSelectors` look up `url + ' ' + selector`, missing = null). An
@@ -64,6 +66,7 @@ export function createFakeBrowserHost(): FakeBrowserHost {
   >();
   const closedBotPages: string[] = [];
   const clearedProfiles: Array<{ profileId: string; remove?: boolean }> = [];
+  const clearedBotProfiles: Array<{ botId: string; profileKey: string }> = [];
   const pageTexts = new Map<string, string | AppError>();
   const pageStatuses = new Map<string, number>();
   let fetches = 0;
@@ -108,6 +111,7 @@ export function createFakeBrowserHost(): FakeBrowserHost {
     closedPairs,
     closedBotPages,
     clearedProfiles,
+    clearedBotProfiles,
     pageTexts,
     pageStatuses,
     fetchCount: () => fetches,
@@ -242,15 +246,31 @@ export function createFakeBrowserHost(): FakeBrowserHost {
         }
         const text = input.selector !== undefined ? lookup(`${input.url} ${input.selector}`) : page;
         if (text === null) {
-          throw new AppError('BROWSER_SELECTOR_NOT_FOUND', `页面上找不到元素 ${input.selector ?? ''}`);
+          throw new AppError(
+            'BROWSER_SELECTOR_NOT_FOUND',
+            `页面上找不到元素 ${input.selector ?? ''}`,
+          );
         }
         return {
           ok: true as const,
           title: 'Fake',
           url: finalUrl,
           text,
-          extraTexts: (input.extraSelectors ?? []).map((selector) => lookup(`${input.url} ${selector}`)),
+          extraTexts: (input.extraSelectors ?? []).map((selector) =>
+            lookup(`${input.url} ${selector}`),
+          ),
         };
+      });
+    },
+    async clearBotBrowserData(input) {
+      record('browser.clearBotBrowserData', input);
+      return gated('browser.clearBotBrowserData', () => {
+        clearedBotProfiles.push(input);
+        // Only this bot's pages close; other bots' pages stay untouched.
+        for (const key of [...pages.keys()]) {
+          if (key.startsWith(`${input.botId}|`)) pages.delete(key);
+        }
+        return { ok: true as const };
       });
     },
     async clearProfileData(input) {

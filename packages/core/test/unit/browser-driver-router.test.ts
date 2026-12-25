@@ -171,6 +171,7 @@ describe('browser driver routing', () => {
     await rpc.clearBotData({ botId: 'bot_1' });
     await rpc.closeBotPages({ botId: 'bot_1' });
     await rpc.clearProfileData({ profileId: 'profile_1', remove: true });
+    await rpc.clearBotBrowserData({ botId: 'bot_1', profileKey: 'bot:bot_1' });
     expect(calls.map((c) => c.method)).toEqual([
       'realBrowser.clearBotData',
       'browser.clearBotData',
@@ -178,6 +179,8 @@ describe('browser driver routing', () => {
       'browser.closeBotPages',
       'realBrowser.clearProfileData',
       'browser.clearProfileData',
+      'realBrowser.clearBotBrowserData',
+      'browser.clearBotBrowserData',
     ]);
   });
 

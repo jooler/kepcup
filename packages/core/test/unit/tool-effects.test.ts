@@ -212,6 +212,7 @@ describe('effect classifier', () => {
       ['browser_snapshot', {}, {}, 'none'],
       ['browser_screenshot', {}, {}, 'none'],
       ['browser_close', {}, {}, 'none'],
+      ['browser_clear_data', {}, {}, 'local'],
       ['read', { path: 'a' }, {}, 'none'],
       ['write', { path: 'a', content: 'x' }, {}, 'local'],
       ['bash', { command: 'ls' }, {}, 'local'],

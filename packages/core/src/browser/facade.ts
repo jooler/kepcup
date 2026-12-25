@@ -76,6 +76,11 @@ export interface BrowserHostRpc {
   /** W8: wipes a shared profile's storage (`remove` = deleted: tombstone + directory). */
   clearProfileData(input: { profileId: string; remove?: boolean }): Promise<{ ok: true }>;
   /**
+   * 清空 Bot 自己的浏览器资料（站点存储 + HTTP 缓存）：关闭页面、清 session 粒度
+   * 的数据，不删资料目录、不 tombstone。只接受私有资料 `bot:{botId}`。
+   */
+  clearBotBrowserData(input: { botId: string; profileKey: string }): Promise<{ ok: true }>;
+  /**
    * W7 确定性监看：a hidden background page keyed `botId|watch:{watchId}` in
    * the bot's effective profile loads `url` under the network rules, returns
    * the body text (or `selector`'s) and closes. Never shown, never kept.
@@ -155,6 +160,7 @@ const FACADE_METHODS: Record<string, (facade: BrowserHostRpc, input: unknown) =>
     'browser.clearBotData': (f, i) => f.clearBotData(i as never),
     'browser.closeBotPages': (f, i) => f.closeBotPages(i as never),
     'browser.clearProfileData': (f, i) => f.clearProfileData(i as never),
+    'browser.clearBotBrowserData': (f, i) => f.clearBotBrowserData(i as never),
     'browser.fetchText': (f, i) => f.fetchText(i as never),
   };
 
@@ -365,6 +371,12 @@ class DeferredRpc implements BrowserHostRpc {
     // The host closes every page on the profile (clear and delete alike).
     dropProfileBrowserPageStates(this, `shared:${input.profileId}`);
     return this.#cleanupBoth('browser.clearProfileData', input);
+  }
+
+  clearBotBrowserData(input: Parameters<BrowserHostRpc['clearBotBrowserData']>[0]) {
+    // The host closes the bot's pages and wipes the partition data.
+    dropBotBrowserPageStates(this, input.botId);
+    return this.#cleanupBoth('browser.clearBotBrowserData', input);
   }
 
   browserRealRelayStatus(): Promise<RealBrowserRelayStatus> {
