@@ -1,11 +1,14 @@
 import { describe, expect, test } from 'vitest';
 import {
+  isNarrowTabAvailable,
   isNarrowWidth,
   NARROW_LAYOUT_EXIT_WIDTH,
+  narrowTabsFor,
   nextNarrow,
   NARROW_HIDDEN_SETTINGS_SECTIONS,
   NARROW_LAYOUT_MAX_WIDTH,
   NARROW_TABS,
+  resolveNarrowTab,
   showNarrowTabBar,
 } from './narrow-layout';
 
@@ -72,6 +75,34 @@ describe('showNarrowTabBar', () => {
     expect(showNarrowTabBar('chats', false, true)).toBe(false);
     expect(showNarrowTabBar('chats', true, true)).toBe(false);
     expect(showNarrowTabBar('me', false, true)).toBe(false);
+  });
+});
+
+describe('narrowTabsFor（团队服务器隐藏扩展 tab）', () => {
+  test('个人版 / 无团队上下文保持原 4 个 tab', () => {
+    expect(narrowTabsFor(false)).toEqual(['chats', 'contacts', 'extensions', 'me']);
+  });
+
+  test('团队服务器剔除 extensions，只留 对话 / 通讯录 / 我', () => {
+    expect(narrowTabsFor(true)).toEqual(['chats', 'contacts', 'me']);
+  });
+});
+
+describe('resolveNarrowTab / isNarrowTabAvailable（团队模式回落）', () => {
+  test('个人版：任何 tab 都合法', () => {
+    for (const tab of NARROW_TABS) {
+      expect(isNarrowTabAvailable(tab, false)).toBe(true);
+      expect(resolveNarrowTab(tab, false)).toBe(tab);
+    }
+  });
+
+  test('团队模式：extensions 不可达，回落到 chats；其余 tab 正常', () => {
+    expect(isNarrowTabAvailable('extensions', true)).toBe(false);
+    expect(resolveNarrowTab('extensions', true)).toBe('chats');
+    for (const tab of ['chats', 'contacts', 'me'] as const) {
+      expect(isNarrowTabAvailable(tab, true)).toBe(true);
+      expect(resolveNarrowTab(tab, true)).toBe(tab);
+    }
   });
 });
 

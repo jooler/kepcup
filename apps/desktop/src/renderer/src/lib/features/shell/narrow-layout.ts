@@ -27,6 +27,27 @@ export const NARROW_TABS = ['chats', 'contacts', 'extensions', 'me'] as const;
 export type NarrowTab = (typeof NARROW_TABS)[number];
 
 /**
+ * 团队服务器模式下实际可用的底部 tab：剔除「扩展」——用户端连团队服务器时
+ * 没有任何配置扩展的能力。个人版 / 无团队上下文保持原 4 个 tab。
+ */
+export function narrowTabsFor(teamMode: boolean): readonly NarrowTab[] {
+  return teamMode ? NARROW_TABS.filter((tab) => tab !== 'extensions') : NARROW_TABS;
+}
+
+/** 某 tab 在当前模式下是否可选择 / 可达（团队模式下「扩展」不可达）。 */
+export function isNarrowTabAvailable(tab: NarrowTab, teamMode: boolean): boolean {
+  return !(teamMode && tab === 'extensions');
+}
+
+/**
+ * 把目标 tab 收敛到当前模式下的合法 tab：团队模式下选中 / 深链试图进「扩展」
+ * 时回落到「对话」（与既有窄屏路由回落的默认 tab 一致），不出现空白页或不可达 tab。
+ */
+export function resolveNarrowTab(tab: NarrowTab, teamMode: boolean): NarrowTab {
+  return isNarrowTabAvailable(tab, teamMode) ? tab : 'chats';
+}
+
+/**
  * 窄屏模式下的设置弹框要隐藏的分区：「通讯录」「用户画像」已提取为底部 tab
  * （通讯录 / 我），弹框里再出现一份会重复；其余设置留在弹框（入口在「我」页）。
  */
