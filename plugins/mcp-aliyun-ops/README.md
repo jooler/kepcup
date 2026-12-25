@@ -1,13 +1,13 @@
 # 阿里云运维
 
 让 KepCup Bot 通过阿里云 OpenAPI 运维账号：先用自然语言检索 API、查参数与官方文档，再执行
-只读查询。底层使用阿里云官方的 `alibabacloud.mcp-proxy`（PyPI），由代理自动发现当前账号的
+CLI 命令。底层使用阿里云官方的 `alibabacloud.mcp-proxy`（PyPI），由代理自动发现当前账号的
 OpenAPI MCP Core、用 AccessKey 换取短期 Bearer Token，并以本地工具进程暴露给 KepCup。
 
 - 不需要安装 `aliyun` CLI；
 - 不需要手动复制 OAuth 应用或 Bearer Token；
 - AccessKey 只保存在本机密钥库，不进入对话、设置快照或日志；
-- 默认只读，写操作必须由用户显式改策略并逐次确认。
+- 操作权限由账号 AccessKey 在阿里云侧的权限策略决定；写操作仍要求 Bot 先说明影响并逐次取得用户明确确认（技能约束）。
 
 ## 能做什么
 
@@ -18,7 +18,7 @@ OpenAPI MCP Core、用 AccessKey 换取短期 Bearer Token，并以本地工具�
 | `GetApiDefinition` | 查 API 的完整入参、出参、文档 |
 | `ListProductRegions` | 查产品支持的地域 |
 | `GenerateCLICommand` | 生成 CLI 命令（不执行） |
-| `CallCLI` | 执行单条 `aliyun` 命令（受安全策略约束） |
+| `CallCLI` | 执行单条 `aliyun` 命令（读写范围由 AccessKey 的 RAM 权限决定） |
 | `SearchDocuments` / `GetDocumentTree` / `GrepDocuments` / `GetDocument` | 搜索与阅读阿里云官方文档 |
 
 典型链路：`SearchApis` → `GetApiDefinition` → `GenerateCLICommand` → `CallCLI`。
@@ -38,10 +38,12 @@ aliyun ecs describe-instances --biz-region-id cn-hangzhou --page-size 20
    - **备注名**：选填，显示在账号和 Bot 勾选列表里；
    - **备注**：选填，例如「生产环境」「测试账号」；
    - **AccessKey ID / Secret**：建议使用专用 RAM 用户，具备
-     `AliyunOpenAPIMCPServerStaticCredentialAccess` 以及实际业务 API 的只读权限；
-   - **站点**：当前 v1 仅支持中国站 `CN`；国际站 `INTL` 的上游安全策略端点未验证，暂不支持；
-   - **安全策略**：默认只读，通常不用改；最后必须有 `*=deny` 或 `*=allow`；
+     `AliyunOpenAPIMCPServerStaticCredentialAccess` 以及实际业务需要的 API 权限
+     （读写范围完全由你在阿里云 RAM 侧给这个 AccessKey 的权限策略决定，插件不再额外限制）；
+   - **站点**：当前 v1 仅支持中国站 `CN`；国际站 `INTL` 尚未验证，暂不支持；
    - **服务地址（可选）**：仅在自动发现失败时填写，必须是 `https://`。
+   新建账号不再有「安全策略」字段；0.2.0 及更早版本保存的账号里若还残留 `safetyPolicy`，
+   读取时直接忽略，不会报错也不会再限制操作。
    每个账号会生成一个独立的工具服务，凭据只保存在本机密钥库。
 3. 到 Bot 详情展开本插件卡片，勾选该 Bot 可使用的账号（可多选；不同 Bot 可以勾不同账号）。
 4. 添加账号时会立即尝试连接并列出工具；首次启动从本地 wheelhouse 安装依赖
@@ -63,8 +65,8 @@ aliyun ecs describe-instances --biz-region-id cn-hangzhou --page-size 20
 
 ### 多账号
 
-- 一个账号 = 一个插件实例 = 一个独立的 MCP 工具服务；账号之间凭据、站点、
-  安全策略互不影响；
+- 一个账号 = 一个插件实例 = 一个独立的 MCP 工具服务；账号之间凭据、站点与
+  服务地址互不影响；
 - 每个账号有备注名（显示名）与备注；删除账号会一并删除对应的工具服务与密钥；
 - Bot 详情里的勾选决定该 Bot 能用哪些账号。未勾选的账号不会出现在该 Bot 的工具面里。
 
@@ -87,39 +89,35 @@ Core 本身是账号级资源；插件不会替用户创建或删除它。
 
 ## 安全模型
 
-### 默认只读
+### 权限模型（0.2.1 起移除安全策略设置）
 
-MCPB 的 `ALIBABACLOUD_MCP_SAFETY_POLICY` 默认值：
+阿里云在生成 AccessKey 时已经可以单独配置该 Key 的权限策略，因此插件不再提供「安全策略」
+输入项，也不再下发只读默认策略：入口在导入上游包前把 `ALIBABACLOUD_MCP_SAFETY_POLICY`
+固定为 `*=allow`（不额外限制动作），`CallCLI` 能做什么完全由该账号 AccessKey 在阿里云侧
+的 RAM 权限决定。权限不足时阿里云返回 `Forbidden.RAM` / `NoPermission`。
 
-```text
-*:describe-*=allow,*:Describe*=allow,*:list-*=allow,*:List*=allow,*:get-*=allow,*:Get*=allow,*:query-*=allow,*:Query*=allow,*:search-*=allow,*:Search*=allow,oss:ls=allow,*=deny
-```
-
-它由代理在连接前应用到 Bearer Token 上。动作名大小写敏感，camel 与 kebab 不互相通配：
-上游工具示例常用 camel（`DescribeInstances`），CLI 文档常用 kebab（`describe-instances`），
-因此每种只读前缀按两种拼写各写一条（语义上没有放宽写操作）；OSS 的 `ls` 不匹配
-`list-*`，单独按 `oss:ls=allow` 放行。实测 `aliyun ecs delete-instance ...` 会被拒绝，
-返回 `operation blocked by safety policy`，不会发出删除请求。用户自定义策略缺少 catch-all 时，
-入口会自动追加 `,*=deny`。
+- 兼容旧配置：0.2.0 及更早版本保存的账号里若还残留 `safetyPolicy`，读取时直接忽略（不报错、
+  也不再限制）；宿主 shell 里 export 过的 `ALIBABACLOUD_MCP_SAFETY_POLICY` 同样会被清掉并
+  覆盖为 `*=allow`。
+- 写操作仍受技能层约束：Bot 必须先说明账号、地域、资源与影响，取得用户明确确认后才能执行。
 
 ### 宿主环境隔离
 
 入口在导入上游包之前清空所有继承的 `ALIBABA_CLOUD_*` / `ALIBABACLOUD_MCP_*`（只保留账号
 表单里的受控键），显式禁用 `ALIBABACLOUD_MCP_BEARER_TOKEN`、`TOKEN_COMMAND`、boundary
 policy、IMS 端点/scope、debug/log 以及本地 CLI profile / credentials 文件。插件只使用账号
-表单里的静态 AK，不会因为宿主 shell 里 export 过 Alibaba MCP 变量而改变只读策略或换账号。
+表单里的静态 AK，不会因为宿主 shell 里 export 过 Alibaba MCP 变量而改变权限策略或换账号。
 
 ### 工具白名单
 
 MCPB 的 `ALIBABACLOUD_MCP_ALLOW_TOOLS` 只暴露 11 个发现 / 文档 / CLI 工具，明确排除：
 
-- `RunScript`：可执行任意 Python，绕过 CLI 安全策略；
+- `RunScript`：可执行任意 Python，风险超出 CLI 运维范围；
 - `RunIaC`：可执行 Terraform，影响范围更大；
 - `GetPresignedUrl`：可生成 OSS 上传 / 下载地址，默认不需要。
 
-因此 v1 的写操作入口只有 `CallCLI`，且必须先把安全策略改成只放行目标动作，例如
-`ecs:run-instances=allow,*=deny`。策略最后必须有 `*=deny`（或用户明确要求的 `*=allow`），
-插件会在缺少 catch-all 时自动追加 `,*=deny`；不要直接设 `*=allow`。
+因此 v1 的写操作入口只有 `CallCLI`；能否成功由账号 AccessKey 的 RAM 权限决定。
+工具白名单（`ALIBABACLOUD_MCP_ALLOW_TOOLS`）仍由插件固定，与用户配置无关。
 
 ### 不可信数据
 
@@ -130,7 +128,7 @@ MCPB 的 `ALIBABACLOUD_MCP_ALLOW_TOOLS` 只暴露 11 个发现 / 文档 / CLI �
 
 - 每个账号的 AccessKey ID / Secret 都是实例 `sensitive` 字段，存入本机密钥库；账号卡片、
   启动命令预览与设置快照只显示「已设置」或 `***`。
-- 站点、安全策略、服务地址与备注存在实例的非敏感配置中（本机）。
+- 站点、服务地址与备注存在实例的非敏感配置中（本机）。
 - 代理只用 AccessKey 向 IMS `GenerateAccessToken` 换取短期 Token；Token 不落盘。
 - 上游代理不会被动上报遥测；`plugin-telemetry` 子命令需要显式调用，本插件不调用。
 - MCP 进程启动失败时，宿主会把子进程 stderr 的最后几行（已抹掉已知密钥值）带到连接错误里，
@@ -140,9 +138,12 @@ MCPB 的 `ALIBABACLOUD_MCP_ALLOW_TOOLS` 只暴露 11 个发现 / 文档 / CLI �
 
 - **多账号共享同一个本地包**：所有账号共用解包后的 MCPB 与 uv 缓存，但每个账号是独立的
   stdio 进程与环境变量，互不影响。删除最后一个账号时才会清理解包目录。
-- **修改账号配置**：在「管理」里编辑账号即可更新 AK、站点、安全策略、服务地址、备注；
-  敏感字段留空表示保留已存值。插件更新不会自动改写已有账号的包版本；如需使用新版
-  本地包，请删除账号后重新添加（当前版本）。
+- **修改账号配置**：在「管理」里编辑账号即可更新 AK、站点、服务地址、备注；
+  敏感字段留空表示保留已存值。保存时会用当前插件版本的新包与新环境变量重建该账号的
+  MCP 服务，不需要删除账号。
+- **从 0.2.0 及更早版本升级**：旧账号配置里残留的 `safetyPolicy` 字段会被静默忽略，
+  保存时自动丢弃，不需要手动清理；已有账号若要切到 0.2.1 的默认放开行为，在
+  「扩展中心 → 已安装 → 阿里云运维 → 管理」里**编辑并保存一次**即可（或删除后重新添加）。
 - **重装 / 更新**：运行时不在解包目录创建 `.venv`，同版本重装通常复用解包树与 uv 缓存；
   缓存被清理时会从本地 wheelhouse 重装（约几秒，不联网）。
 - **Python 3.12 前置**：wheelhouse 是 cp312 轮子，运行时固定 `--python 3.12`。启动器优先
@@ -162,9 +163,8 @@ MCPB 的 `ALIBABACLOUD_MCP_ALLOW_TOOLS` 只暴露 11 个发现 / 文档 / CLI �
 - **Core / 站点前置**：账号没有 Core 时自动发现会失败；见上文兜底。v1 仅支持中国站 CN，
   INTL 未验证、暂不支持。
 - **卸载**：会删除 server、密钥与解包目录；uv 的共享缓存（`~/.cache/uv`）保留，便于重装。
-- **策略语法**：安全策略是上游 CLI 的 `service:action=allow/deny` 表达式，按首个匹配规则生效，
-  动作名大小写敏感；同一动作的 camel / kebab 两种拼写需各写一条才能都放行（默认策略已包含）。
-  写操作放行规则需要用户自己确认语法与影响。
+- **权限收紧**：需要限制操作范围时，请在阿里云 RAM 侧编辑该 AccessKey 的权限策略；
+  插件已不提供安全策略输入项。
 
 ## 开发者说明
 
@@ -182,6 +182,7 @@ mcp/uv.lock                  依赖锁（含 PyPI 哈希；wheelhouse 的来源�
 mcp/aliyun.mcpb              构建产物（入库，内含 wheels/）
 build.mjs                    确定性构建 + wheelhouse 下载/校验 + 两次 sha256 对拍
 build.test.mjs               wheel 选择/覆盖/安全断言单测（node --test）
+main.test.mjs                main.py 环境隔离与默认权限单测（node --test）
 LICENSES/Apache-2.0.txt      上游 Apache-2.0 许可文本
 .wheelhouse-cache/           wheel 下载缓存（不提交；首次构建约 60 MB）
 skills/aliyun-ops/SKILL.md   Bot 运维流程与安全约束
@@ -190,7 +191,7 @@ skills/aliyun-ops/SKILL.md   Bot 运维流程与安全约束
 构建与校验：
 
 ```bash
-node --test plugins/mcp-aliyun-ops/build.test.mjs
+node --test plugins/mcp-aliyun-ops/build.test.mjs plugins/mcp-aliyun-ops/main.test.mjs
 node plugins/mcp-aliyun-ops/build.mjs
 node packages/app-validator/dist/cli.js validate plugins/mcp-aliyun-ops
 node scripts/scan-plugin-runtime.mjs --dir plugins/mcp-aliyun-ops
@@ -199,7 +200,7 @@ node packages/app-validator/dist/cli.js pack plugins/mcp-aliyun-ops --out /tmp/d
 
 构建前置：Node.js ≥22、`uv`、系统 `zip`（macOS/Linux）与网络（首次下载 wheelhouse）。
 构建脚本会：
-- 校验 `uv.lock` / `requirements.txt` 固定 `0.2.17`，Python 固定 3.12，清单只读工具面、
+- 校验 `uv.lock` / `requirements.txt` 固定 `0.2.17`，Python 固定 3.12，清单工具面、
   AK 字段敏感/必填、危险 env 全部清空、node 启动器包含 uv / Python 3.12 解析逻辑；
 - 校验 `plugin.json` 声明 `instances: ['mcp']`，且 `instanceFields` 完整镜像 MCPB 的
   `user_config`（key / type / sensitive 一致，required 可放宽但必须有默认值），并包含
@@ -221,8 +222,7 @@ lock 里的 PyPI URL 冷装 66 个依赖（实测约 131 秒），首次调用�
 
 供应链：上游为阿里云官方
 [`aliyun/alibabacloud-api-mcp-server`](https://github.com/aliyun/alibabacloud-api-mcp-server)
-发布的 `alibabacloud.mcp-proxy`（Apache-2.0）。本插件只提供入口、清单、策略默认值、技能与
-离线 wheelhouse，不修改上游代码；每个 wheel 的 sha256 与 `uv.lock` 一致，setuptools 固定
+发布的 `alibabacloud.mcp-proxy`（Apache-2.0）。本插件只提供入口、清单、技能与离线 wheelhouse，不修改上游代码；每个 wheel 的 sha256 与 `uv.lock` 一致，setuptools 固定
 `82.0.1`（哈希写死在构建脚本里，仅用于构建 `alibabacloud-tea` 的纯 Python sdist）。
 `cryptography` 固定 `46.0.3`——这是仍提供 Windows arm64 轮子的最后版本；macOS x64 由
 universal2 轮子覆盖。上游代理只通过阿里云 SDK 使用它的标准签名能力。
@@ -237,7 +237,8 @@ universal2 轮子覆盖。上游代理只通过阿里云 SDK 使用它的标准�
   `tools/list` 为准（复数 `SearchDocuments` / `GetDocument` 等；上游公开文档的
   singular 写法与实测不同）；
 - 只读 `CallCLI`（`aliyun ecs describe-regions`、`describe-instances`）成功并返回 `RequestId`；
-- `aliyun ecs delete-instance --instance-id i-00000000000000000` 被安全策略拒绝；
+- （0.2.0 及之前默认只读时）`aliyun ecs delete-instance --instance-id i-00000000000000000` 被安全策略拒绝；
+  0.2.1 起不再下发只读策略，能否执行由 AccessKey 的 RAM 权限与技能层的用户确认约束决定；
 - 显式传入服务地址时跳过自动发现，调用正常；
 - `RunScript` 被白名单拒绝（`Tool name is not in session tools`）。
 - 宿主当前 MCP 连接超时为 15 秒；从 PyPI 冷装依赖实测约 131 秒，会超时。因此 v1 把六平台
@@ -255,8 +256,8 @@ universal2 轮子覆盖。上游代理只通过阿里云 SDK 使用它的标准�
   解包目录才会释放；
 - 账号标题优先用备注名，其次备注，最后插件名；
 - 宿主 shell 预置 `ALIBABACLOUD_MCP_BEARER_TOKEN` / `TOKEN_COMMAND` /
-  `SAFETY_POLICY=*=allow` / `SERVER_URL=http://...` / STS token 时，入口会清空继承值，
-  仍使用账号表单的策略与静态 AK；
+  `SAFETY_POLICY=*=allow` / `SERVER_URL=http://...` / STS token 时，入口会清空继承值、
+  把安全策略固定为 `*=allow`，仍使用账号表单的静态 AK；
 - 缺少 uv 时 `plugins.inspect` 阻断安装并给出「设置 → 环境」指引；
 - 用打包后的 `.kepcup` 从文件安装同样通过；
 - 启动器在 KepCup Python 目录不存在时会交给 uv 搜索自己的托管 Python：本机实测
@@ -268,5 +269,5 @@ universal2 轮子覆盖。上游代理只通过阿里云 SDK 使用它的标准�
 体积与耗时：本地 wheelhouse + Python 3.12 下首次 `initialize` 约 3–6 秒、
 `initialize + tools/list` 约 4–7 秒；冷 PyPI 安装约 131 秒（这就是改用离线 wheelhouse 的原因）。
 MCPB 因内含六平台 cp312 wheel，体积 59.7 MB，sha256
-`ee9b1f8210b85af5de1ce819197ab511ae8d907f7097632a5c33a22f5ff39fb8`；
-打包后的 `.kepcup` 约 61.95 MB（59.1 MiB，最终 sha256 见提交 / 发布记录）。
+`da96a6a618cf494bff92701ca336d1deb5095b3eac465f21a95abbe515bac146`（0.2.1）；
+打包后的 `.kepcup` 约 61.96 MB（59.1 MiB），sha256 与大小见 `plugins/README.md` 发布记录。

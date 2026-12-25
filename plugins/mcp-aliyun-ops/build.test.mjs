@@ -81,3 +81,20 @@ test('wheelhouse covers six targets for native packages', () => {
 test('manifest and main.py keep the security defaults', () => {
   assert.doesNotThrow(() => verifyInputs());
 });
+
+test('账号表单不再提供安全策略，manifest 显式清空继承的同名环境变量', () => {
+  const manifest = JSON.parse(
+    readFileSync(new URL('./mcp/manifest.json', import.meta.url), 'utf8'),
+  );
+  const plugin = JSON.parse(readFileSync(new URL('./plugin.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.version, plugin.version);
+  assert.equal(Object.hasOwn(manifest.user_config, 'safetyPolicy'), false);
+  const instanceFields = plugin.contributions.mcp[0].instanceFields;
+  assert.equal(instanceFields.some((field) => field.key === 'safetyPolicy'), false);
+  assert.equal(instanceFields.some((field) => field.key === 'note'), true);
+  assert.equal(manifest.server.mcp_config.env.ALIBABACLOUD_MCP_SAFETY_POLICY, '');
+  assert.equal(
+    JSON.stringify(manifest.server.mcp_config.env).includes('user_config.safetyPolicy'),
+    false,
+  );
+});

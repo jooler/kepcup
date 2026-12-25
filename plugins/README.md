@@ -19,7 +19,7 @@ plugins/
   dashscope/           阿里云百炼（D124）：instances: ['capability-model'] + 13 条模型条目
   volcengine-ark/      火山方舟（D124）：instances: ['capability-model'] + 3 条模型条目
   dashscope-t2i/       Qwen-Image 3.0 文生图（D125 执行型，1.2.1 起去试点命名）：runtime 段 + 自带代码 + 1 条 image 条目
-  mcp-aliyun-ops/      阿里云运维（mcpb 实例模版 + 技能）：多账号 AK、只读 OpenAPI 查询
+  mcp-aliyun-ops/      阿里云运维（mcpb 实例模版 + 技能）：多账号 AK，默认全部动作权限（由 AccessKey 的 RAM 策略决定），固定 11 个 OpenAPI / CLI 工具
   mcp-nocobase/        NocoBase（http 实例模版 + 技能）：数据 CRUD/聚合 + 核心与已启用插件接口
   poster-generator/    海报生成（技能 + 固定 mcpb）：Bot 按内置设计指导写 HTML，应用内置 Electron 浏览器渲染并保存到 Bot Home（无需账号 / 配置）
   shiyanpai-post/      实研派投稿（mcpb 实例模版）：手机号验证码登录，以当前用户身份投稿
