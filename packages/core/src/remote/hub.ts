@@ -2,6 +2,8 @@ import {
   AppError,
   DEFAULT_RELAY_URL,
   mergeCoalescedRunProgress,
+  RELAY_PROTOCOL_VERSION,
+  relayPushResultSchema,
   RPC_EVENT_NAMES,
   relayEndpointSchema,
   relayHelloPayloadSchema,
@@ -9,7 +11,9 @@ import {
   type PairedDevice,
   type PairingOffer,
   type RelayEnvelope,
+  type RelayPushRequest,
   type RemoteAnchorState,
+  type RemotePushTokenRegistration,
   type RemoteStatusOutput,
   type RpcEventName,
   type RpcMethodSpec,
@@ -25,9 +29,10 @@ import type { SecretsService } from '../domain/secrets.js';
 import type { SettingsService } from '../domain/settings.js';
 import { createRpcServer, type RpcServerHandle } from '../rpc/server.js';
 import { withConnectionScope } from '../rpc/connection-scope.js';
-import { withRemoteSource } from './audit.js';
+import { currentRemoteDeviceId, withRemoteSource } from './audit.js';
 import { FrameCodec, RelayProtocolError, type SessionKeys } from './codec.js';
 import { PairingService, type PairingOutcomeFrames } from './pairing.js';
+import { RemotePushService } from './push.js';
 import { RelayClient, type RelayClientOptions } from './relay-client.js';
 import type { PresenceService } from '../collab/presence.js';
 import { withClientIdentityBinding } from '../collab/identity-binding.js';
@@ -153,6 +158,8 @@ export interface RemoteHubDeps extends RemoteHostOptions {
 export class RemoteHub {
   readonly #deps: RemoteHubDeps;
   readonly pairing: PairingService;
+  /** 远程推送（APNs）：token 登记 + 授权请求触发 push.request + 结果处理。 */
+  readonly push: RemotePushService;
   #relay: RelayClientLike | null = null;
   #anchorState: RemoteAnchorState = 'off';
   #anchorReason: string | undefined;
@@ -181,10 +188,18 @@ export class RemoteHub {
       events: deps.events,
       audit: deps.audit,
     });
+    this.push = new RemotePushService({
+      db: deps.db,
+      clock: deps.clock,
+      logger: deps.logger,
+      events: deps.events,
+      send: (deviceId, request) => this.#sendPushRequest(deviceId, request),
+    });
   }
 
   /** 启动 / 重配（start.ts 在 ready 后调用；设置变化后也调用）。 */
   start(): void {
+    this.#unsubscribers.push(this.push.start());
     this.#unsubscribers.push(
       this.#deps.events.on('settings.changed', () => {
         this.#scheduleSync();
@@ -475,6 +490,8 @@ export class RemoteHub {
 
   async revokeDevice(deviceId: string): Promise<PairedDevice> {
     const device = await this.pairing.revoke(deviceId);
+    // 解绑即清该设备的推送登记与在途待决（token 不再使用，避免残留）。
+    await this.push.clearForDevice(deviceId);
     const endpoint = this.#endpoints.get(deviceId);
     if (endpoint !== undefined) {
       // 先发密文 kick（设备侧知道原因并自行断开），再清端点。
@@ -490,6 +507,40 @@ export class RemoteHub {
 
   async devices(): Promise<{ devices: PairedDevice[] }> {
     return { devices: await this.pairing.listDevices((deviceId) => this.#endpoints.has(deviceId)) };
+  }
+
+  /**
+   * `remote.registerPushToken`：手机端（已配对设备端点）上报 APNs device token，
+   * 绑定到当前调用的端点设备（不信入参 / 拒绝本机调用）。
+   */
+  async registerPushToken(input: RemotePushTokenRegistration): Promise<{ ok: true }> {
+    const deviceId = currentRemoteDeviceId();
+    if (deviceId === null) {
+      throw new AppError('INVALID_STATE', '仅已配对设备可上报推送 token');
+    }
+    await this.push.registerToken(deviceId, input);
+    return { ok: true as const };
+  }
+
+  /**
+   * 出站 `push.request` 帧（明文 `data`，仅 anchor → 中转）：中转不在线时返回 false
+   * （不发），由 RemotePushService 记日志跳过；不抛错、不影响主流程。
+   */
+  async #sendPushRequest(deviceId: string, request: RelayPushRequest): Promise<boolean> {
+    if (this.#closed || this.#relay === null || this.#relay.state !== 'online') return false;
+    const sid = await this.pairing.sessionUlid();
+    // await 期间中转可能已断：再确认一次。
+    if (this.#closed || this.#relay === null || this.#relay.state !== 'online') return false;
+    const envelope: RelayEnvelope = {
+      v: RELAY_PROTOCOL_VERSION,
+      sid,
+      type: 'push.request',
+      did: deviceId,
+      n: 0,
+      data: request,
+    };
+    this.#relay.send(envelope);
+    return true;
   }
 
   async configGet(): Promise<{ enabled: boolean; relayUrl: string }> {
@@ -513,6 +564,12 @@ export class RemoteHub {
 
   async #onRelayFrame(envelope: RelayEnvelope): Promise<void> {
     if (this.#closed || this.#relay === null) return;
+    if (envelope.type === 'push.result') {
+      // 中转对 push.request 的结果（明文 data）：清失效 token / 记日志，不抛错。
+      const parsed = relayPushResultSchema.safeParse(envelope.data);
+      if (parsed.success) await this.push.handleResult(parsed.data, envelope.did);
+      return;
+    }
     if (envelope.type === 'signal') {
       // viewer_left（WP6 加固，DO → anchor 定向）：设备断开，宽限后清端点——
       // 设备列表 / 托盘的在线状态不再虚高；宽限内的任何入站帧（重连的旧 socket

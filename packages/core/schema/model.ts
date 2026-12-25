@@ -2286,6 +2286,28 @@ CREATE TRIGGER messages_touch_updated_at
       ],
     },
     {
+      // 远程推送登记（APNs）：手机端经配对密文 RPC 上报 device token，anchor 本地
+      // 持久化；授权请求时经中转发 push.request。设备解绑 / 撤销即清（应用层删行）。
+      name: 'remote_push_tokens',
+      columns: [
+        {
+          name: 'device_id',
+          type: 'text',
+          primaryKey: true,
+          references: { table: 'remote_devices', columns: ['device_id'], onDelete: 'cascade' },
+        },
+        { name: 'platform', type: 'text', notNull: true, check: "platform IN ('ios')" },
+        { name: 'token', type: 'text', notNull: true },
+        {
+          name: 'environment',
+          type: 'text',
+          notNull: true,
+          check: "environment IN ('production','sandbox')",
+        },
+        { name: 'updated_at', type: 'timestampMs', notNull: true },
+      ],
+    },
+    {
       name: 'report_outbox',
       columns: [
         { name: 'id', type: 'text', primaryKey: true },

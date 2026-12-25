@@ -2,6 +2,7 @@ import UIKit
 import WebKit
 import Capacitor
 import ObjectiveC
+import UserNotifications
 
 /// WKUserContentController 会强持有脚本消息处理器；用弱引用代理避免与控制器循环持有。
 private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
@@ -16,6 +17,238 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         didReceive message: WKScriptMessage
     ) {
         owner?.handleThemeScriptMessage(message)
+    }
+}
+
+/// 推送脚本消息处理器（弱引用，避免 WKUserContentController 强持有）：把
+/// `window.webkit.messageHandlers.kepcupPush` 的消息转给 NativePushManager。
+private final class WeakPushScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var owner: NativePushManager?
+
+    init(owner: NativePushManager) {
+        self.owner = owner
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        owner?.handleScriptMessage(message)
+    }
+}
+
+/**
+ 远程推送原生桥（iOS APNs；D96 远程遥控授权请求系统通知，官方中转）：
+
+ - 在 WKWebView 的所有页面（含远端 web 客户端）注入 `window.__kepcupPushBridge`：
+   `getState()` / `subscribe(fn)` / `requestPermission()`，网页侧拿到 APNs device
+   token 后经配对密文 RPC 上报 anchor（`remote.registerPushToken`）；
+ - 收到网页的 `requestPermission` 消息时申请通知权限并注册远程通知；拿到 device
+   token（AppDelegate 转发）后通过 `window.__kepcupPushDeliver(token, environment)`
+   投给当前页面；页面每次加载会发 `ready` 消息，原生把已知 token 重投一次；
+ - 环境（sandbox / production）由构建配置决定：优先读嵌入描述文件的
+   `aps-environment`，没有时按 DEBUG 编译条件兜底；
+ - 前台收到通知也按 banner + sound 展示（`UNUserNotificationCenterDelegate`）。
+
+ 推送正文只用通用文案（由中转兜底），不携带审批 / 对话内容。
+ */
+final class NativePushManager: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = NativePushManager()
+    private static let messageName = "kepcupPush"
+    private var token: String?
+    private weak var webView: WKWebView?
+    private var handler: WeakPushScriptMessageHandler?
+
+    private override init() {
+        super.init()
+    }
+
+    /** APNs 环境：sandbox = api.sandbox.push.apple.com，production = api.push.apple.com。 */
+    private var environment: String {
+        if let fromProfile = Self.provisioningEnvironment() {
+            return fromProfile
+        }
+        #if DEBUG
+        return "sandbox"
+        #else
+        return "production"
+        #endif
+    }
+
+    /** 读取 embedded.mobileprovision 的 aps-environment（development → sandbox）。 */
+    private static func provisioningEnvironment() -> String? {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url),
+              let text = String(data: data, encoding: .isoLatin1),
+              let keyRange = text.range(of: "<key>aps-environment</key>") else {
+            return nil
+        }
+        let tail = text[keyRange.upperBound...].prefix(240)
+        if tail.contains("<string>production</string>") {
+            return "production"
+        }
+        if tail.contains("<string>development</string>") {
+            return "sandbox"
+        }
+        return nil
+    }
+
+    /** 装配到壳的 WKWebView：注册消息桥 + 注入页面脚本 + 挂通知中心代理。 */
+    func install(into webView: WKWebView) {
+        self.webView = webView
+        let controller = webView.configuration.userContentController
+        let handler = WeakPushScriptMessageHandler(owner: self)
+        controller.add(handler, name: Self.messageName)
+        self.handler = handler
+        controller.addUserScript(
+            WKUserScript(
+                source: Self.bridgeSource(),
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            )
+        )
+        UNUserNotificationCenter.current().delegate = self
+        deliverCurrentToken()
+    }
+
+    /** 页面脚本消息：`ready`（页面加载完成，重投 token）/ `requestPermission`。 */
+    func handleScriptMessage(_ message: WKScriptMessage) {
+        guard message.name == Self.messageName,
+              let body = message.body as? [String: Any],
+              let type = body["type"] as? String else {
+            return
+        }
+        switch type {
+        case "ready":
+            deliverCurrentToken()
+        case "requestPermission":
+            requestPermissionAndRegister()
+        default:
+            break
+        }
+    }
+
+    /** 请求通知权限；已授权（含临时授权）则直接注册远程通知。 */
+    func requestPermissionAndRegister() {
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { [weak self] settings in
+            switch settings.authorizationStatus {
+            case .notDetermined:
+                center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+                    guard granted else { return }
+                    self?.registerOnMain()
+                }
+            case .authorized, .provisional, .ephemeral:
+                self?.registerOnMain()
+            default:
+                break
+            }
+        }
+    }
+
+    private func registerOnMain() {
+        DispatchQueue.main.async {
+            UIApplication.shared.registerForRemoteNotifications()
+        }
+    }
+
+    /** AppDelegate 回调：APNs 下发 device token（Data → 十六进制串）后存起并投给页面。 */
+    func didRegister(deviceToken: Data) {
+        token = deviceToken.map { String(format: "%02x", $0) }.joined()
+        deliverCurrentToken()
+    }
+
+    func didFailToRegister(error: Error) {
+        // 只记日志：无推送时 App 其它功能不受影响。
+        NSLog("KepCup push: remote notification registration failed: %@", error.localizedDescription)
+    }
+
+    /** 把当前 token（若有）投给当前页面；页面未加载完时 evaluate 无副作用。 */
+    private func deliverCurrentToken() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, let token = self.token, let webView = self.webView else { return }
+            let script = "window.__kepcupPushDeliver && window.__kepcupPushDeliver(\(Self.jsString(token)), \(Self.jsString(self.environment)));"
+            webView.evaluateJavaScript(script, completionHandler: nil)
+        }
+    }
+
+    private static func jsString(_ value: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+              let encoded = String(data: data, encoding: .utf8),
+              encoded.count >= 2 else {
+            return "\"\""
+        }
+        // JSONSerialization 的数组编码：["value"] → 去掉首尾方括号即 JS 字符串字面量。
+        return String(encoded.dropFirst().dropLast())
+    }
+
+    // MARK: - UNUserNotificationCenterDelegate
+
+    /// 前台收到通知也按 banner + sound 展示（默认前台只入通知中心、不弹）。
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+
+    /// 点击通知：系统把 App 带到前台即可（深链到具体审批非必须）。
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        completionHandler()
+    }
+
+    /** 注入网页侧的 `window.__kepcupPushBridge` 与原生回调入口 `__kepcupPushDeliver`。 */
+    private static func bridgeSource() -> String {
+        let name = messageName
+        return """
+        (function () {
+          if (window.__kepcupPushBridge) return;
+          var state = { token: null, environment: null };
+          var listeners = [];
+          function post(payload) {
+            try {
+              var handlers = window.webkit && window.webkit.messageHandlers;
+              var bridge = handlers && handlers.\(name);
+              if (bridge) bridge.postMessage(payload);
+            } catch (e) {}
+          }
+          function emit() {
+            var snapshot = { token: state.token, environment: state.environment };
+            listeners.slice().forEach(function (fn) {
+              try { fn(snapshot); } catch (e) {}
+            });
+          }
+          window.__kepcupPushBridge = {
+            getState: function () {
+              return { token: state.token, environment: state.environment };
+            },
+            subscribe: function (fn) {
+              if (typeof fn !== 'function') return function () {};
+              listeners.push(fn);
+              return function () {
+                var index = listeners.indexOf(fn);
+                if (index >= 0) listeners.splice(index, 1);
+              };
+            },
+            requestPermission: function () { post({ type: 'requestPermission' }); }
+          };
+          window.__kepcupPushDeliver = function (token, environment) {
+            var nextToken = typeof token === 'string' && token.length > 0 ? token : null;
+            var nextEnv = (environment === 'production' || environment === 'sandbox') ? environment : null;
+            if (state.token === nextToken && state.environment === nextEnv) return;
+            state.token = nextToken;
+            state.environment = nextEnv;
+            emit();
+          };
+          // 页面每次加载（本地首页 / 远端 web 客户端）都向原生要一次当前 token。
+          post({ type: 'ready' });
+        })();
+        """
     }
 }
 
@@ -43,6 +276,9 @@ final class ShellViewController: CAPBridgeViewController {
         super.viewDidLoad()
         hideWebKitFormAccessoryBar()
         installThemeBridge()
+        if let webView = webView {
+            NativePushManager.shared.install(into: webView)
+        }
         disableScrollEdgeEffects()
         let center = NotificationCenter.default
         center.addObserver(

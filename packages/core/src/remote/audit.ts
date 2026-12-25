@@ -24,3 +24,9 @@ export function currentRemoteSource(): string | null {
   const source = storage.getStore();
   return source === undefined ? null : `remote:${source.deviceId}`;
 }
+
+/** 当前调用来自哪个已配对的远程设备（`withRemoteSource` 上下文）；本机调用返回 null。 */
+export function currentRemoteDeviceId(): RemoteDeviceId | null {
+  const source = storage.getStore();
+  return source === undefined ? null : source.deviceId;
+}

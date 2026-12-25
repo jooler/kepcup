@@ -447,6 +447,25 @@ export const relayPushResultSchema = z.object({
 export type RelayPushResult = z.infer<typeof relayPushResultSchema>;
 
 /**
+ * `remote.registerPushToken` 入参（viewer → anchor，密文 RPC）：手机端拿到 APNs
+ * device token 后上报给 anchor，由 anchor 本地持久化并在授权请求时经中转发
+ * `push.request`。token / environment 只走配对的 E2E 通道，不进中转持久化。
+ */
+export const remotePushTokenRegistrationSchema = z.object({
+  platform: relayPushPlatformSchema,
+  token: z.string().regex(RELAY_PUSH_TOKEN_PATTERN),
+  environment: relayPushEnvironmentSchema,
+});
+export type RemotePushTokenRegistration = z.infer<typeof remotePushTokenRegistrationSchema>;
+
+/** anchor 本地保存的一条 APNs 推送登记（按配对设备 id；解绑 / 撤销时清理）。 */
+export const remotePushTokenSchema = remotePushTokenRegistrationSchema.extend({
+  deviceId: remoteDeviceIdSchema,
+  updatedAt: z.number().int().nonnegative(),
+});
+export type RemotePushToken = z.infer<typeof remotePushTokenSchema>;
+
+/**
  * 配对 transcript 的规范化部件（§4.4）：两端按同一字符串算 HMAC / HKDF 输入。
  * 数组 JSON 逐字节稳定（键名无关），不要改成对象（键序会漂）。
  */

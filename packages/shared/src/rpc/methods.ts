@@ -338,6 +338,7 @@ import {
   relayEndpointSchema,
   remoteAnchorStateSchema,
   remoteDeviceIdSchema,
+  remotePushTokenRegistrationSchema,
   type PairingOffer,
 } from '../domain/remote.js';
 import { modelCapabilitySchema, providerApiSchema } from '../domain/vendors.js';
@@ -3279,6 +3280,12 @@ export const remoteConfigSetInputSchema = z.object({
 });
 export const remoteConfigSetOutputSchema = remoteConfigGetOutputSchema;
 
+/** `remote.registerPushToken`：手机端上报 APNs device token（绑定到当前配对设备）。 */
+export const remoteRegisterPushTokenOutputSchema = z.object({
+  /** 是否为本机保存了这次登记（落库成功）。 */
+  ok: z.literal(true),
+});
+
 /**
  * Method registry keyed by wire name. Port A (renderer <-> core) and port B
  * (main <-> core) share this registry; each server binds only its subset.
@@ -4103,6 +4110,10 @@ export const rpcMethodSchemas = {
   'remote.devices': { input: voidInput, output: remoteDevicesOutputSchema },
   'remote.config.get': { input: voidInput, output: remoteConfigGetOutputSchema },
   'remote.config.set': { input: remoteConfigSetInputSchema, output: remoteConfigSetOutputSchema },
+  'remote.registerPushToken': {
+    input: remotePushTokenRegistrationSchema,
+    output: remoteRegisterPushTokenOutputSchema,
+  },
 
   // 多客户端协作（D119）：在线状态只存在 core 内存，不落库。
   'collab.presence.update': {
@@ -4901,6 +4912,7 @@ export const APP_METHODS = [
   'remote.devices',
   'remote.config.get',
   'remote.config.set',
+  'remote.registerPushToken',
   'collab.presence.update',
   'collab.presence.leave',
   'collab.presence.list',

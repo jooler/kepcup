@@ -290,7 +290,7 @@ describe('schema:parity code path over the real core baseline', () => {
   });
   const migrationsDir = fileURLToPath(new URL('../../core/migrations/main', import.meta.url));
 
-  it('main store: 87 tables, 91 indexes, 1 trigger, 2 FTS, no differences', () => {
+  it('main store: 88 tables, 91 indexes, 1 trigger, 2 FTS, no differences', () => {
     const report = checkSqliteStore({
       store: 'main',
       schema: CORE_SCHEMA.main,
@@ -299,7 +299,7 @@ describe('schema:parity code path over the real core baseline', () => {
       workDir,
     });
     expect(report.problems).toEqual([]);
-    expect(report.baseline).toEqual({ tables: 87, indexes: 91, triggers: 1, fts: 2 });
+    expect(report.baseline).toEqual({ tables: 88, indexes: 91, triggers: 1, fts: 2 });
     expect(report.model).toEqual(report.baseline);
   });
 
