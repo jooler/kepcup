@@ -199,12 +199,17 @@ export function buildMailTools(input: {
     execute: async (params, ctx) => {
       if (botId === null || conversationId === null) return noContext();
       try {
-        const text = await mail.listMessages(botId, conversationId, {
-          accountId: params.account_id,
-          ...(params.folder !== undefined ? { folder: params.folder } : {}),
-          ...(params.unseen !== undefined ? { unseen: params.unseen } : {}),
-          ...(params.limit !== undefined ? { limit: params.limit } : {}),
-        });
+        const text = await mail.listMessages(
+          botId,
+          conversationId,
+          {
+            accountId: params.account_id,
+            ...(params.folder !== undefined ? { folder: params.folder } : {}),
+            ...(params.unseen !== undefined ? { unseen: params.unseen } : {}),
+            ...(params.limit !== undefined ? { limit: params.limit } : {}),
+          },
+          input.extraPluginIds,
+        );
         return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };
       } catch (error) {
         return fail(error);
@@ -224,11 +229,16 @@ export function buildMailTools(input: {
     execute: async (params, ctx) => {
       if (botId === null || conversationId === null) return noContext();
       try {
-        const text = await mail.readMessage(botId, conversationId, {
-          accountId: params.account_id,
-          ...(params.folder !== undefined ? { folder: params.folder } : {}),
-          uid: params.uid,
-        });
+        const text = await mail.readMessage(
+          botId,
+          conversationId,
+          {
+            accountId: params.account_id,
+            ...(params.folder !== undefined ? { folder: params.folder } : {}),
+            uid: params.uid,
+          },
+          input.extraPluginIds,
+        );
         return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };
       } catch (error) {
         return fail(error);
@@ -264,19 +274,24 @@ export function buildMailTools(input: {
     execute: async (params, ctx) => {
       if (botId === null || conversationId === null) return noContext();
       try {
-        const text = await mail.searchMessages(botId, conversationId, {
-          accountId: params.account_id,
-          ...(params.folder !== undefined ? { folder: params.folder } : {}),
-          query: {
-            ...(params.from !== undefined ? { from: params.from } : {}),
-            ...(params.to !== undefined ? { to: params.to } : {}),
-            ...(params.subject !== undefined ? { subject: params.subject } : {}),
-            ...(params.since !== undefined ? { since: params.since } : {}),
-            ...(params.unseen !== undefined ? { unseen: params.unseen } : {}),
-            ...(params.keyword !== undefined ? { keyword: params.keyword } : {}),
+        const text = await mail.searchMessages(
+          botId,
+          conversationId,
+          {
+            accountId: params.account_id,
+            ...(params.folder !== undefined ? { folder: params.folder } : {}),
+            query: {
+              ...(params.from !== undefined ? { from: params.from } : {}),
+              ...(params.to !== undefined ? { to: params.to } : {}),
+              ...(params.subject !== undefined ? { subject: params.subject } : {}),
+              ...(params.since !== undefined ? { since: params.since } : {}),
+              ...(params.unseen !== undefined ? { unseen: params.unseen } : {}),
+              ...(params.keyword !== undefined ? { keyword: params.keyword } : {}),
+            },
+            ...(params.limit !== undefined ? { limit: params.limit } : {}),
           },
-          ...(params.limit !== undefined ? { limit: params.limit } : {}),
-        });
+          input.extraPluginIds,
+        );
         return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };
       } catch (error) {
         return fail(error);
@@ -308,13 +323,18 @@ export function buildMailTools(input: {
       const denied = await mailboxWriteRefusal(gateway, identity, 'mail_mark 标记邮件');
       if (denied !== null) return denied;
       try {
-        const text = await mail.markMessages(botId, conversationId, {
-          accountId: params.account_id,
-          ...(params.folder !== undefined ? { folder: params.folder } : {}),
-          uids: params.uids,
-          ...(params.seen !== undefined ? { seen: params.seen } : {}),
-          ...(params.flagged !== undefined ? { flagged: params.flagged } : {}),
-        });
+        const text = await mail.markMessages(
+          botId,
+          conversationId,
+          {
+            accountId: params.account_id,
+            ...(params.folder !== undefined ? { folder: params.folder } : {}),
+            uids: params.uids,
+            ...(params.seen !== undefined ? { seen: params.seen } : {}),
+            ...(params.flagged !== undefined ? { flagged: params.flagged } : {}),
+          },
+          input.extraPluginIds,
+        );
         return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };
       } catch (error) {
         return fail(error);
@@ -348,13 +368,18 @@ export function buildMailTools(input: {
       const denied = await mailboxWriteRefusal(gateway, identity, 'mail_tag 标签操作');
       if (denied !== null) return denied;
       try {
-        const text = await mail.tagMessages(botId, conversationId, {
-          accountId: params.account_id,
-          ...(params.folder !== undefined ? { folder: params.folder } : {}),
-          ...(params.uids !== undefined ? { uids: params.uids } : {}),
-          ...(params.add !== undefined ? { add: params.add } : {}),
-          ...(params.remove !== undefined ? { remove: params.remove } : {}),
-        });
+        const text = await mail.tagMessages(
+          botId,
+          conversationId,
+          {
+            accountId: params.account_id,
+            ...(params.folder !== undefined ? { folder: params.folder } : {}),
+            ...(params.uids !== undefined ? { uids: params.uids } : {}),
+            ...(params.add !== undefined ? { add: params.add } : {}),
+            ...(params.remove !== undefined ? { remove: params.remove } : {}),
+          },
+          input.extraPluginIds,
+        );
         return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };
       } catch (error) {
         return fail(error);
@@ -382,12 +407,17 @@ export function buildMailTools(input: {
       const denied = await mailboxWriteRefusal(gateway, identity, 'mail_move 移动邮件');
       if (denied !== null) return denied;
       try {
-        const text = await mail.moveMessages(botId, conversationId, {
-          accountId: params.account_id,
-          ...(params.folder !== undefined ? { folder: params.folder } : {}),
-          uids: params.uids,
-          destination: params.destination,
-        });
+        const text = await mail.moveMessages(
+          botId,
+          conversationId,
+          {
+            accountId: params.account_id,
+            ...(params.folder !== undefined ? { folder: params.folder } : {}),
+            uids: params.uids,
+            destination: params.destination,
+          },
+          input.extraPluginIds,
+        );
         return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };
       } catch (error) {
         return fail(error);
@@ -409,11 +439,16 @@ export function buildMailTools(input: {
       const denied = await mailboxWriteRefusal(gateway, identity, 'mail_delete 永久删除邮件');
       if (denied !== null) return denied;
       try {
-        const text = await mail.deleteMessages(botId, conversationId, {
-          accountId: params.account_id,
-          ...(params.folder !== undefined ? { folder: params.folder } : {}),
-          uids: params.uids,
-        });
+        const text = await mail.deleteMessages(
+          botId,
+          conversationId,
+          {
+            accountId: params.account_id,
+            ...(params.folder !== undefined ? { folder: params.folder } : {}),
+            uids: params.uids,
+          },
+          input.extraPluginIds,
+        );
         return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };
       } catch (error) {
         return fail(error);
@@ -447,14 +482,18 @@ export function buildMailTools(input: {
       const denied = await mailboxWriteRefusal(gateway, identity, 'mail_draft 保存草稿');
       if (denied !== null) return denied;
       try {
-        const text = await mail.saveDraft(identity, {
-          accountId: params.account_id,
-          to: params.to,
-          ...(params.cc !== undefined ? { cc: params.cc } : {}),
-          ...(params.bcc !== undefined ? { bcc: params.bcc } : {}),
-          subject: params.subject,
-          text: params.text,
-        });
+        const text = await mail.saveDraft(
+          identity,
+          {
+            accountId: params.account_id,
+            to: params.to,
+            ...(params.cc !== undefined ? { cc: params.cc } : {}),
+            ...(params.bcc !== undefined ? { bcc: params.bcc } : {}),
+            subject: params.subject,
+            text: params.text,
+          },
+          input.extraPluginIds,
+        );
         return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };
       } catch (error) {
         return fail(error);
@@ -495,23 +534,37 @@ export function buildMailTools(input: {
       try {
         let text: string;
         if (params.operation === 'list') {
-          text = await mail.listFolders(botId, conversationId, { accountId: params.account_id });
+          text = await mail.listFolders(
+            botId,
+            conversationId,
+            { accountId: params.account_id },
+            input.extraPluginIds,
+          );
         } else if (params.operation === 'create') {
-          text = await mail.createFolder(botId, conversationId, {
-            accountId: params.account_id,
-            path: params.path ?? '',
-          });
+          text = await mail.createFolder(
+            botId,
+            conversationId,
+            { accountId: params.account_id, path: params.path ?? '' },
+            input.extraPluginIds,
+          );
         } else if (params.operation === 'rename') {
-          text = await mail.renameFolder(botId, conversationId, {
-            accountId: params.account_id,
-            path: params.path ?? '',
-            newPath: params.new_path ?? '',
-          });
+          text = await mail.renameFolder(
+            botId,
+            conversationId,
+            {
+              accountId: params.account_id,
+              path: params.path ?? '',
+              newPath: params.new_path ?? '',
+            },
+            input.extraPluginIds,
+          );
         } else {
-          text = await mail.deleteFolder(botId, conversationId, {
-            accountId: params.account_id,
-            path: params.path ?? '',
-          });
+          text = await mail.deleteFolder(
+            botId,
+            conversationId,
+            { accountId: params.account_id, path: params.path ?? '' },
+            input.extraPluginIds,
+          );
         }
         return { ok: true, content: ctx?.nested === true ? text : untrustedBlock(text) };
       } catch (error) {
@@ -544,15 +597,19 @@ export function buildMailTools(input: {
       if (denied !== null) return denied;
       if (botId === null) return noContext();
       try {
-        const text = await mail.sendMessage(identity, {
-          accountId: params.account_id,
-          to: params.to,
-          ...(params.cc !== undefined ? { cc: params.cc } : {}),
-          ...(params.bcc !== undefined ? { bcc: params.bcc } : {}),
-          subject: params.subject,
-          text: params.text,
-          signal: ctx.signal,
-        });
+        const text = await mail.sendMessage(
+          identity,
+          {
+            accountId: params.account_id,
+            to: params.to,
+            ...(params.cc !== undefined ? { cc: params.cc } : {}),
+            ...(params.bcc !== undefined ? { bcc: params.bcc } : {}),
+            subject: params.subject,
+            text: params.text,
+            signal: ctx.signal,
+          },
+          input.extraPluginIds,
+        );
         return { ok: true, content: text };
       } catch (error) {
         return fail(error);

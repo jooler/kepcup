@@ -6,28 +6,25 @@
 
 这里还做宿主环境隔离：宿主的 stdio transport 会继承父进程环境，若 shell 里恰好 export
 过 `ALIBABACLOUD_MCP_BEARER_TOKEN` / `TOKEN_COMMAND` / `SAFETY_POLICY` 等变量，会静默
-改变插件的只读默认或绕过静态 AK。因此入口在导入上游包之前：
+改变插件的权限或绕过静态 AK。因此入口在导入上游包之前：
 - 清掉除本插件受控键以外的 `ALIBABA_CLOUD_*` / `ALIBABACLOUD_MCP_*`；
 - 强制只使用账号表单里的静态 AK；
 - 校验 serverUrl 必须是 https 且不含 userinfo；
-- 校验安全策略至少有一条 catch-all，缺失时追加 `*=deny`。
+- 安全策略固定为 `*=allow`（不额外限制动作，权限完全由 AccessKey 在阿里云侧的 RAM
+  权限策略决定）；旧版本账号配置里残留的 `safetyPolicy` / 宿主继承的同名环境变量一律忽略。
 """
 
 from __future__ import annotations
 
 import os
-import re
 import sys
 from urllib.parse import urlsplit
 
-DEFAULT_SAFETY_POLICY = (
-    "*:describe-*=allow,*:Describe*=allow,*:list-*=allow,*:List*=allow,"
-    "*:get-*=allow,*:Get*=allow,*:query-*=allow,*:Query*=allow,"
-    "*:search-*=allow,*:Search*=allow,oss:ls=allow,*=deny"
-)
+# 安全策略设置已移除：不再下发只读限制，默认放开全部动作；
+# 能调用哪些云 API 由 AccessKey 在阿里云侧的 RAM 权限策略决定。
+ALLOW_ALL_SAFETY_POLICY = "*=allow"
 
-# 默认只暴露发现 / 文档 / 受策略约束的 CLI 执行面。
-# RunScript、RunIaC、GetPresignedUrl 可绕过 CLI 安全策略，v1 不暴露。
+# 默认暴露发现 / 文档 / CLI 执行面；RunScript、RunIaC、GetPresignedUrl 仍不在白名单。
 DEFAULT_ALLOW_TOOLS = ",".join(
     (
         "AlibabaCloud___ListProducts",
@@ -55,16 +52,10 @@ _ALLOWED_ALIBABA_ENV = frozenset(
 _ALLOWED_MCP_ENV = frozenset(
     {
         "ALIBABACLOUD_MCP_SITE_TYPE",
-        "ALIBABACLOUD_MCP_SAFETY_POLICY",
         "ALIBABACLOUD_MCP_ALLOW_TOOLS",
         "ALIBABACLOUD_MCP_SERVER_URL",
     }
 )
-_CATCH_ALL = re.compile(r"(^|,)\s*\*=(allow|deny)\s*(,|$)")
-
-
-def _warn(message: str) -> None:
-    print(f"Warning: {message}", file=sys.stderr)
 
 
 def _fail(message: str):
@@ -77,7 +68,6 @@ def _sanitize_environment() -> None:
     ak_id = os.environ.get("ALIBABA_CLOUD_ACCESS_KEY_ID", "").strip()
     ak_secret = os.environ.get("ALIBABA_CLOUD_ACCESS_KEY_SECRET", "").strip()
     site_type = (os.environ.get("ALIBABACLOUD_MCP_SITE_TYPE", "").strip().upper() or "CN")
-    policy = os.environ.get("ALIBABACLOUD_MCP_SAFETY_POLICY", "").strip()
     allow_tools = os.environ.get("ALIBABACLOUD_MCP_ALLOW_TOOLS", "").strip()
     server_url = os.environ.get("KEPCUP_ALIYUN_SERVER_URL", "").strip()
 
@@ -104,17 +94,13 @@ def _sanitize_environment() -> None:
 
     if site_type not in {"CN"}:
         _fail(
-            "v1 仅支持中国站 CN；国际站 INTL 的上游安全策略端点未验证，暂不支持。"
+            "v1 仅支持中国站 CN；国际站 INTL 尚未验证，暂不支持。"
             "如需 INTL，请等待后续版本。"
         )
     os.environ["ALIBABACLOUD_MCP_SITE_TYPE"] = site_type
 
-    if not policy:
-        policy = DEFAULT_SAFETY_POLICY
-    if _CATCH_ALL.search(policy) is None:
-        policy = f"{policy},*=deny"
-        _warn("安全策略缺少 catch-all，已追加 ',*=deny' 以保证默认拒绝。")
-    os.environ["ALIBABACLOUD_MCP_SAFETY_POLICY"] = policy
+    # 安全策略设置已移除：忽略账号表单残留值与宿主继承值，统一放开全部动作。
+    os.environ["ALIBABACLOUD_MCP_SAFETY_POLICY"] = ALLOW_ALL_SAFETY_POLICY
 
     if not allow_tools:
         allow_tools = DEFAULT_ALLOW_TOOLS

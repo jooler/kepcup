@@ -17,6 +17,7 @@
   import BrowserProfilesSection from './BrowserProfilesSection.svelte';
   import BrowserRealSection from './BrowserRealSection.svelte';
   import ComputerUseSection from './ComputerUseSection.svelte';
+  import PowerSection from './PowerSection.svelte';
   import ModelsAgentsSection from './ModelsAgentsSection.svelte';
   import SchedulesSection from './SchedulesSection.svelte';
   import DiagnosticsSection from './DiagnosticsSection.svelte';
@@ -112,6 +113,12 @@
   <div data-settings-section="computer-use" class="space-y-6">
     <div data-settings-anchor="computer-use">
       <ComputerUseSection />
+    </div>
+  </div>
+{:else if section === 'power'}
+  <div data-settings-section="power" class="space-y-6">
+    <div data-settings-anchor="power-control">
+      <PowerSection />
     </div>
   </div>
 {:else if section === 'contacts'}

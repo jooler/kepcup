@@ -43,7 +43,7 @@ import { neutralizeUntrusted } from '../infra/data-boundary.js';
 import { sshHostAddress } from '../tools/ssh-tools.js';
 import { literalCommandSegments, optionValuePath } from './allowlist-match.js';
 import { CHDIR_OPTION, CONTEXT_COMMANDS, DASH_C_COMMANDS } from './command-shape.js';
-import { isInsidePath } from '../sandbox/sensitive-paths.js';
+import { isInsidePath, sensitivePaths } from '../sandbox/sensitive-paths.js';
 import type { Database } from '../data/types.js';
 import { realTimerScheduler, type Clock, type TimerScheduler } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
@@ -54,10 +54,16 @@ import type { BotsService } from '../domain/bots.js';
 import type { RunsService } from '../domain/runs.js';
 import type { SecretsService } from '../domain/secrets.js';
 import type { RunIdentity } from '../agent/types.js';
-import { activeEffectHooks, type EffectApprovalGate } from './tool-call-scope.js';
+import { activeEffectHooks, currentToolCall, type EffectApprovalGate } from './tool-call-scope.js';
 import { sanitizeClientName } from '../collab/client-name.js';
 import { sha256Hex, stableJson } from '../agent/effects/key.js';
 import { tierAutoDecides } from './tiers.js';
+import { catastrophicCommandVerdict, type CommandGuardCategory } from './command-guard.js';
+import type {
+  PermissionDecisionContext,
+  PermissionDecisionRequest,
+  PermissionDecisionResult,
+} from '../decision/types.js';
 
 interface ApprovalRow {
   id: string;
@@ -170,6 +176,20 @@ export interface ApprovalsDeps {
       source: PermissionModeSource;
     }>;
   };
+  /**
+   * 决策模型（D155 后续，决策模型的第一个场景）：仅在现有工具鉴权已经判定
+   * 「需要弹卡」之后调用；返回 `safe` 才免卡，其余结论（needs_approval /
+   * catastrophic / unknown）一律继续弹卡。未配置 / 缺省 = 完全沿用静态规则。
+   */
+  permissionDecision?: {
+    decide(request: PermissionDecisionRequest): Promise<PermissionDecisionResult | null>;
+    isConfigured?(): Promise<boolean>;
+  };
+  /**
+   * Bound workdir path for decision-model context. Optional; absent = workdir
+   * omitted from the decision prompt (the policy still treats it as non-home).
+   */
+  workdirPath?: (identity: RunIdentity) => Promise<string | null>;
   /** Core event bus (approval.created / approval.resolved / run.status ...). */
   publish: (event: string, payload: unknown) => void;
   /** Port-B notification request; the main process filters by window focus. */
@@ -201,7 +221,11 @@ type Resolver = (outcome: ApprovalOutcome) => void;
  *   physical side-effect a bot can have; unattended auto-approval is forbidden
  *   outright (docs/design/52 §5, hard constraint).
  * - ssh_exec / ssh_sftp (D152): remote execution on the user's hosts — a human
- *   decides every time (docs/design/65 §9.1 / §16.1-1).
+ *   decides every time (docs/design/65 §9.1 / §16.1-1). One deliberate override
+ *   (2026-12-26, user request): in the explicit bypass (完全控制) level — not
+ *   unattended — SSH requests are auto-approved without a card after the same
+ *   static hard command guard as local commands (see `request`). Other levels and
+ *   unattended keep the human-only card.
  */
 const NEVER_AUTO_DECIDED: ReadonlySet<ApprovalKind> = new Set([
   'butler_proposal',
@@ -221,7 +245,24 @@ const NEVER_AUTO_DECIDED: ReadonlySet<ApprovalKind> = new Set([
 ]);
 
 /** Which level produced an automatic decision (audit / folded-record wording). */
-type AutoVia = 'unattended' | 'auto' | 'bypass';
+type AutoVia = 'unattended' | 'auto' | 'bypass' | 'decision';
+
+/**
+ * Approval kinds whose card is a **tool-call permission** the decision model
+ * may suppress. Workflow / human-only cards (mail, handover, profile, computer
+ * control, worktree apply, installs …) stay untouched — the decision model is
+ * not a substitute for their hard human-confirmation floors.
+ */
+export const DECISION_ELIGIBLE_KINDS: ReadonlySet<ApprovalKind> = new Set([
+  'access',
+  'command',
+  'unsandboxed',
+  'ssh_exec',
+  'ssh_sftp',
+  'git_remote',
+  'mcp_tool',
+  'agent_tool',
+]);
 
 function viaOf(tier: { mode: PermissionMode; source: PermissionModeSource }): AutoVia {
   if (tier.source === 'unattended') return 'unattended';
@@ -380,13 +421,65 @@ export class ApprovalsService {
     // that already completed) is never decided automatically (§5 护栏 7
     // 「任何结果未知都不得自动重放」; a completed duplicate is never auto-approved
     // again): unattended / bypass mode waits for the user too.
+    //
+    // 自动授权档（auto）的敏感信息读写按标准仍要弹卡：`access` 的 payload
+    // `sensitive: true` 不在这里静态免卡，而是交给后续的决策模型 / 用户卡片。
+    const sensitiveAccessHeld =
+      tier.mode === 'auto' && kind === 'access' && flagged['sensitive'] === true;
     if (
       tierAutoDecides(tier.mode, kind) &&
       !NEVER_AUTO_DECIDED.has(kind) &&
       gate === null &&
-      options.requireHuman !== true
+      options.requireHuman !== true &&
+      !sensitiveAccessHeld
     ) {
       return this.#autoDecide(identity, kind, payload, viaOf(tier));
+    }
+    // 完全控制（bypass）档的 SSH：远程命令 / 文件传输不经卡片直接放行（用户
+    // 2026-12-26 要求，只覆盖 bypass 档，覆盖 D152「每次人工决定」的旧口径）。
+    // 先过与本地命令同一套静态硬底线（硬灾难性 / 关键应用数据破坏）：命中则
+    // 不出卡，直接以可读原因拒绝（CATASTROPHIC_COMMAND / COMMAND_GUARD_BLOCKED）；
+    // 污点期 / 去重标记 / requireHuman 仍保持逐次卡（D140-3），无人值守
+    // （source = unattended，mode 也是 bypass）不变、仍只建卡。
+    if (
+      tier.mode === 'bypass' &&
+      tier.source !== 'unattended' &&
+      (kind === 'ssh_exec' || kind === 'ssh_sftp') &&
+      gate === null &&
+      options.requireHuman !== true &&
+      flagged['tainted'] !== true &&
+      flagged['priorEffect'] === undefined
+    ) {
+      const blocked = await this.#hardCommandGuardVerdict(identity, kind, flagged);
+      if (blocked !== null) {
+        this.#deps.audit(identity, 'approval_auto', {
+          kind,
+          via: 'bypass',
+          approved: false,
+          refused: true,
+          reason: blocked.reason,
+        });
+        this.#deps.logger.info(
+          { kind, via: 'bypass', refused: true, reason: blocked.reason },
+          'ssh bypass auto-approval refused by hard command guard',
+        );
+        throw new AppError(
+          blocked.category === 'catastrophic' ? 'CATASTROPHIC_COMMAND' : 'COMMAND_GUARD_BLOCKED',
+          blocked.reason,
+        );
+      }
+      return this.#autoDecide(identity, kind, flagged, 'bypass');
+    }
+    // 决策模型（第一个场景）：现有静态鉴权已经确定「需要弹卡」之后，再交给
+    // 用户配置的决策模型判断是否真的需要弹卡。只有 safe 才免卡；其余（包括
+    // unknown / 超时 / 未配置）都走下面的原有弹卡路径。去重标记 / 要求人工 /
+    // 污点外发等硬路径不交给模型。
+    const modelDecision = await this.#decideWithModel(identity, kind, flagged, tier, options);
+    if (options.signal?.aborted === true) {
+      return this.#cancelledOutcome(identity, kind, flagged, 'run aborted during decision');
+    }
+    if (modelDecision !== null && modelDecision.verdict === 'safe') {
+      return this.#autoDecide(identity, kind, flagged, 'decision', modelDecision);
     }
     // W4 `intended`: the ledger row waits on the user (nothing ran yet) and
     // goes back to `executing` once approved.
@@ -647,39 +740,135 @@ export class ApprovalsService {
   }
 
   /**
-   * Unattended / auto / bypass mode: decide without a card. D155: command /
-   * unsandboxed have no data-directory floor here — only git_remote and
-   * agent_tool keep one.
+   * 决策模型（第一个场景）：只在现有鉴权已判定需要弹卡时调用。返回 null =
+   * 未配置 / 不适用 / 调用失败（保留卡片）；返回结果由调用方检查 verdict。
    */
-  async #autoDecide(
+  async #decideWithModel(
     identity: RunIdentity,
     kind: ApprovalKind,
     payload: Record<string, unknown>,
-    via: AutoVia,
-  ): Promise<ApprovalOutcome> {
-    return Promise.resolve(await this.#autoDecideSync(identity, kind, payload, via));
+    tier: { mode: PermissionMode; source: PermissionModeSource },
+    options: { signal?: AbortSignal; requireHuman?: boolean },
+  ): Promise<PermissionDecisionResult | null> {
+    const service = this.#deps.permissionDecision;
+    if (service === undefined) return null;
+    if (!DECISION_ELIGIBLE_KINDS.has(kind)) return null;
+    if (options.requireHuman === true) return null;
+    if (payload['tainted'] === true) return null;
+    // 去重标记卡（存在 priorEffect：上次结果未知 / 已执行过）必须等用户，
+    // 不得由决策模型放行（§5 护栏 7）。
+    if (payload['priorEffect'] !== undefined) return null;
+    // NEVER_AUTO_DECIDED 在自动档（auto / bypass，含无人值守）下只建卡等用户：
+    // 静态分支已经跳过自动决定，这里同样不交给模型（13-permissions:196）。
+    // 例外：bypass 档的 ssh_exec / ssh_sftp 已在上面直接自动放行（污点 /
+    // requireHuman 时还是逐次卡）；manual 档仍按 manual 标准交给模型。
+    if (tierAutoDecides(tier.mode, kind) && NEVER_AUTO_DECIDED.has(kind)) return null;
+    // 自动授权档（auto）只复核敏感 access（静态未自动批准的那部分）；命令 /
+    // 沙箱外 / git 远程 / MCP / 外部智能体仍按静态规则弹卡（tiers.ts AUTO_APPROVED_KINDS）。
+    if (tier.mode === 'auto' && kind !== 'access') return null;
+    if (options.signal?.aborted === true) return null;
+    if (service.isConfigured !== undefined) {
+      try {
+        if (!(await service.isConfigured())) return null;
+      } catch {
+        return null;
+      }
+    }
+    const context: PermissionDecisionContext = {
+      platform: process.platform,
+      sensitivePaths: sensitivePaths(process.platform),
+    };
+    try {
+      const toolName = currentToolCall()?.toolName ?? null;
+      const botHome =
+        identity.botId !== null ? botHomePath(this.#deps.paths, identity.botId) : null;
+      const workspace =
+        identity.botId !== null && identity.conversationId !== null
+          ? workspacePathFor(this.#deps.paths, identity.botId, identity.conversationId)
+          : null;
+      let taskCwd: string | null = null;
+      try {
+        taskCwd = (await this.#deps.owningTask?.(identity))?.taskCwd ?? null;
+      } catch {
+        taskCwd = null;
+      }
+      let workdir: string | null = null;
+      try {
+        workdir = (await this.#deps.workdirPath?.(identity)) ?? null;
+      } catch {
+        workdir = null;
+      }
+      context.toolName = toolName;
+      context.botHome = botHome;
+      context.workspace = workspace;
+      context.workdir = workdir;
+      context.taskCwd = taskCwd;
+    } catch {
+      // Context assembly is best-effort; the model still gets the mode/payload.
+    }
+    try {
+      const result = await service.decide({
+        mode: tier.mode,
+        modeSource: tier.source,
+        kind,
+        payload,
+        context,
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
+      });
+      if (result === null) return null;
+      // 硬底线（D155 §5.4）：硬灾难性命令与关键应用数据破坏不可被决策模型
+      // 覆盖。本地命令在网关已先被守卫拦截；SSH 远程命令在这里兜底复核。
+      if (
+        result.verdict === 'safe' &&
+        (await this.#hardCommandGuardBlocks(identity, kind, payload))
+      ) {
+        this.#deps.logger.warn(
+          { kind, provider: result.provider, model: result.model },
+          'decision model safe verdict overridden by hard command guard',
+        );
+        return {
+          ...result,
+          verdict: 'catastrophic',
+          reason: '硬灾难性或关键应用数据破坏不可被决策模型放行',
+        };
+      }
+      this.#deps.logger.info(
+        {
+          kind,
+          verdict: result.verdict,
+          provider: result.provider,
+          model: result.model,
+          latencyMs: result.latencyMs,
+          cached: result.cached,
+        },
+        'permission decision model result',
+      );
+      return result;
+    } catch (error) {
+      this.#deps.logger.warn(
+        { kind, error: error instanceof Error ? error.message : String(error) },
+        'permission decision model failed; keeping the card',
+      );
+      return null;
+    }
   }
 
-  async #autoDecideSync(
-    identity: RunIdentity,
-    kind: ApprovalKind,
-    payload: Record<string, unknown>,
-    via: AutoVia,
-  ): Promise<ApprovalOutcome> {
-    // D155: command / unsandboxed are no longer denied by a data-directory
-    // text floor here — the execution guard is the single floor for them
-    // (hard catastrophes and critical app state only; reads pass). The floor
-    // below is kept for git_remote / agent_tool, which are other channels.
+  /**
+   * D155 / D154: workspace + Bot Home exemption dirs for the command guard —
+   * the single source shared by the unattended auto-decision floor and the
+   * decision model's hard floor. The Bot Home joins only when it is a safe
+   * existing directory AND (trusted via `botHomeTrusted`, fail-closed) or the
+   * owning task's `task_cwd` IS the home (canonical comparison).
+   */
+  async #commandExemptionDirs(identity: RunIdentity): Promise<{
+    workspace: string | null;
+    homeExempt: string[];
+    exemptDirs: string[];
+  }> {
     const workspace =
       identity.botId !== null && identity.conversationId !== null
         ? workspacePathFor(this.#deps.paths, identity.botId, identity.conversationId)
         : null;
-    // D154 §5.3: the Bot Home joins the agent_tool exemption only when the
-    // owning task writes it (`task_cwd` IS the home, canonical comparison).
-    // Workdir / workspace tasks and turns keep the data-directory floor for
-    // agent_tool home locations.
-    // D154 补充 2: with the home trusted the exemption is unconditional (every
-    // run may touch its own home), fail-closed on a missing / failing getter.
     const homeExempt: string[] = [];
     if (identity.botId !== null) {
       let trustedHome = false;
@@ -694,7 +883,12 @@ export class ApprovalsService {
         const home = botHomePath(this.#deps.paths, identity.botId);
         if (isSafeExistingHome(home)) homeExempt.push(home);
       } else if (this.#deps.owningTask !== undefined) {
-        const task = await this.#deps.owningTask(identity);
+        let task: Run | null;
+        try {
+          task = await this.#deps.owningTask(identity);
+        } catch {
+          task = null;
+        }
         if (task !== null && task.taskCwd !== null) {
           const home = botHomePath(this.#deps.paths, identity.botId);
           if (canonicalPath(task.taskCwd) === canonicalPath(home) && isSafeExistingHome(home)) {
@@ -704,21 +898,113 @@ export class ApprovalsService {
       }
     }
     const exemptDirs: string[] = [...(workspace !== null ? [workspace] : []), ...homeExempt];
-    // git_remote (P04): the command text and the cwd (the workdir path) both
-    // go through the same floor — a data-directory reference in a remote URL
-    // or argument must not auto-approve either.
-    const gitRemoteTouchesDataDir =
-      kind === 'git_remote' &&
-      (commandTouchesDataDir(
+    return { workspace, homeExempt, exemptDirs };
+  }
+
+  /**
+   * git_remote (P04): the command text and the cwd (the workdir path) both go
+   * through the data-directory floor — a data-directory reference in a remote
+   * URL or argument must not auto-approve (nor be cleared by the decision model).
+   */
+  #gitRemoteTouchesDataDir(payload: Record<string, unknown>): boolean {
+    return (
+      commandTouchesDataDir(
         `git ${String(payload['operation'] ?? '')} ${(Array.isArray(payload['args']) ? (payload['args'] as string[]).join(' ') : '').trim()}`,
         this.#deps.paths.home,
         this.#deps.homeDir,
       ) ||
-        commandTouchesDataDir(
-          String(payload['cwd'] ?? ''),
-          this.#deps.paths.home,
-          this.#deps.homeDir,
-        ));
+      commandTouchesDataDir(String(payload['cwd'] ?? ''), this.#deps.paths.home, this.#deps.homeDir)
+    );
+  }
+
+  /**
+   * D155 hard floor shared by the decision model and the bypass SSH
+   * auto-approval: a command payload blocked by the static command guard as
+   * catastrophic / critical-app-data (hard = not the ambiguous category) is
+   * never auto-approved. `git_remote` shares the auto-decision data-directory
+   * floor. `access` / `mcp_tool` / `ssh_sftp` cannot be judged from command
+   * text: their critical-app-data protection relies on the decision prompt's
+   * conservative standard and the static rules, with no text floor here.
+   *
+   * Returns the user-readable refusal (category + reason) or null when clear.
+   */
+  async #hardCommandGuardVerdict(
+    identity: RunIdentity,
+    kind: ApprovalKind,
+    payload: Record<string, unknown>,
+  ): Promise<{ category: CommandGuardCategory; reason: string } | null> {
+    if (kind === 'git_remote') {
+      return this.#gitRemoteTouchesDataDir(payload)
+        ? { category: 'critical-data', reason: '该 git 远程操作触及应用数据目录，已被安全策略拒绝' }
+        : null;
+    }
+    if (
+      kind !== 'command' &&
+      kind !== 'unsandboxed' &&
+      kind !== 'ssh_exec' &&
+      kind !== 'agent_tool'
+    ) {
+      return null;
+    }
+    const command = payload['command'];
+    if (typeof command !== 'string' || command.trim().length === 0) return null;
+    const { workspace, exemptDirs } = await this.#commandExemptionDirs(identity);
+    const cwd =
+      typeof payload['cwd'] === 'string' && payload['cwd'].length > 0
+        ? payload['cwd']
+        : (workspace ?? this.#deps.homeDir);
+    const guard = catastrophicCommandVerdict(command, {
+      cwd,
+      homeDir: this.#deps.homeDir,
+      dataHome: this.#deps.paths.home,
+      exemptDirs,
+      platform: process.platform,
+    });
+    if (!guard.blocked || guard.hard === false) return null;
+    return {
+      category: guard.category ?? 'catastrophic',
+      reason: guard.reason ?? '该命令已被安全策略拒绝',
+    };
+  }
+
+  async #hardCommandGuardBlocks(
+    identity: RunIdentity,
+    kind: ApprovalKind,
+    payload: Record<string, unknown>,
+  ): Promise<boolean> {
+    return (await this.#hardCommandGuardVerdict(identity, kind, payload)) !== null;
+  }
+
+  /**
+   * Unattended / auto / bypass mode: decide without a card. D155: command /
+   * unsandboxed have no data-directory floor here — only git_remote and
+   * agent_tool keep one.
+   */
+  async #autoDecide(
+    identity: RunIdentity,
+    kind: ApprovalKind,
+    payload: Record<string, unknown>,
+    via: AutoVia,
+    modelDecision?: PermissionDecisionResult,
+  ): Promise<ApprovalOutcome> {
+    return Promise.resolve(await this.#autoDecideSync(identity, kind, payload, via, modelDecision));
+  }
+
+  async #autoDecideSync(
+    identity: RunIdentity,
+    kind: ApprovalKind,
+    payload: Record<string, unknown>,
+    via: AutoVia,
+    modelDecision?: PermissionDecisionResult,
+  ): Promise<ApprovalOutcome> {
+    // D155: command / unsandboxed are no longer denied by a data-directory
+    // text floor here — the execution guard is the single floor for them
+    // (hard catastrophes and critical app state only; reads pass). The floor
+    // below is kept for git_remote / agent_tool, which are other channels.
+    // D154 §5.3 / 补充 2: the Bot Home joins the agent_tool exemption only via
+    // the shared helper (trusted home, or owning task's `task_cwd` IS the home).
+    const { exemptDirs, homeExempt } = await this.#commandExemptionDirs(identity);
+    const gitRemoteTouchesDataDir = kind === 'git_remote' && this.#gitRemoteTouchesDataDir(payload);
     // environment (P06): installs land inside the app's own toolchains dir by
     // construction (catalog-pinned URLs, checksums verified) — nothing to floor.
     // skill_import (P08): design/13 lists it among the auto-approved kinds;
@@ -779,6 +1065,18 @@ export class ApprovalsService {
       via,
       approved: status === 'approved',
       refused: touches,
+      ...(modelDecision !== undefined
+        ? {
+            decisionModel: {
+              verdict: modelDecision.verdict,
+              confidence: modelDecision.confidence,
+              provider: modelDecision.provider,
+              model: modelDecision.model,
+              latencyMs: modelDecision.latencyMs,
+              cached: modelDecision.cached,
+            },
+          }
+        : {}),
       ...(mcpToolUnattended
         ? {
             risk: mcpRiskOf(payload) ?? 'unknown',
@@ -2608,6 +2906,8 @@ function autoModeWord(approval: Approval): string {
       return '完全控制模式';
     case 'auto':
       return '自动授权模式';
+    case 'decision':
+      return '决策模型';
     default:
       return '无人值守模式';
   }
@@ -2620,6 +2920,8 @@ function autoShortWord(approval: Approval): string {
       return '完全控制';
     case 'auto':
       return '自动授权';
+    case 'decision':
+      return '决策模型';
     default:
       return '无人值守';
   }

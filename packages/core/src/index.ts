@@ -54,7 +54,12 @@ export {
   type SqliteProviderOptions,
 } from './data/index.js';
 export type { RelayClientLike, RemoteHubDeps, RemoteHostOptions } from './remote/hub.js';
-export { LOCAL_ONLY_METHODS } from './remote/hub.js';
+export {
+  LOCAL_ONLY_METHODS,
+  REMOTE_BLOCKED_DRAFT_EVENTS,
+  REMOTE_BLOCKED_DRAFT_METHODS,
+  remoteDraftBlockedError,
+} from './remote/hub.js';
 export {
   withClientIdentityBinding,
   type ClientIdentityBinding,
@@ -88,6 +93,8 @@ export type { SkillsService } from './skills/registry.js';
 export type { PluginRegistry } from './plugins/registry.js';
 export { PluginStore } from './plugins/store.js';
 export { sanitizeSkillName } from './skills/parse.js';
+export { PermissionDecisionService } from './decision/service.js';
+export type { PermissionDecisionResult } from './decision/types.js';
 export type { ScheduleService } from './schedule/service.js';
 export type { TodoService } from './workbench/todo-service.js';
 export type { MemoService } from './workbench/memo-service.js';

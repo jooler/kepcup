@@ -841,6 +841,21 @@ export class RunsService {
   }
 
   /**
+   * 进行中任务全集（跨 Bot / 跨对话，`list_tasks` 的 `include_other_bots` 视图，
+   * 一次聚合查询而非逐 Bot 串行查）：与 `listActiveTaskBots` 同口径（submitted /
+   * running / 等待审批 / 等待租约），排除无主任务与后台任务（D153：后台事务是
+   * Bot 内部执行，不对其它 Bot 可见）。
+   */
+  async listActiveTasks(): Promise<Run[]> {
+    const rows = (await this.db
+      .prepare(
+        `select * from runs where loop_type = 'task' and bot_id is not null and background = 0 and status in ${ACTIVE_STATUSES_SQL} order by created_at asc, id asc`,
+      )
+      .all()) as RunRow[];
+    return rows.map(rowToRun);
+  }
+
+  /**
    * D140-4: records the task's worktree right after the host created it — the
    * tree becomes the execution root (`task_cwd`). A row that never reaches
    * this call keeps nulls and fails with WORKTREE_CREATE_FAILED instead.

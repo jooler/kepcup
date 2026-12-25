@@ -24,6 +24,7 @@ import {
   realBrowserRelayStatusOutputSchema,
   realBrowserResetPairingInputSchema,
   realBrowserResetPairingOutputSchema,
+  browserClearBotBrowserDataInputSchema,
   type RpcMethodSpec,
 } from '@kepcup/shared';
 import type { RealBrowserHost } from './real-browser-host';
@@ -106,6 +107,11 @@ export function realBrowserMethodSpecs(
       input: browserClearProfileDataInputSchema,
       output: okOutputSchema,
       handle: (input) => host.clearProfileData(input as never),
+    },
+    'realBrowser.clearBotBrowserData': {
+      input: browserClearBotBrowserDataInputSchema,
+      output: okOutputSchema,
+      handle: (input) => host.clearBotBrowserData(input as never),
     },
     'realBrowser.relayStatus': {
       input: realBrowserRelayStatusInputSchema,

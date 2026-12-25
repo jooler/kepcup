@@ -10,6 +10,9 @@ import {
 import {
   createRpcServer,
   LOCAL_ONLY_METHODS,
+  REMOTE_BLOCKED_DRAFT_EVENTS,
+  REMOTE_BLOCKED_DRAFT_METHODS,
+  remoteDraftBlockedError,
   withClientIdentityBinding,
   withConnectionScope,
   withRemoteSource,
@@ -137,6 +140,16 @@ export class SessionHub {
     const methods: Record<string, RpcMethodSpec> = {};
     for (const [name, spec] of Object.entries(services.appMethods)) {
       if (LOCAL_ONLY_METHODS.has(name)) continue;
+      // 未发送的草稿正文只留各客户端本机：会话端点既不下发草稿事件，也拒绝草稿 RPC。
+      if (REMOTE_BLOCKED_DRAFT_METHODS.has(name)) {
+        methods[name] = {
+          ...spec,
+          handle: () => {
+            throw remoteDraftBlockedError();
+          },
+        };
+        continue;
+      }
       methods[name] = {
         ...spec,
         handle: (input) => withRemoteSource(sessionAuditId(username), () => spec.handle(input)),
@@ -178,8 +191,9 @@ export class SessionHub {
       },
     });
 
-    // 事件扇出（RPC_EVENT_NAMES 全量 + run.progress 合流）：与 RemoteHub 同款契约。
+    // 事件扇出（RPC_EVENT_NAMES 剔除草稿等本机事件 + run.progress 合流）：与 RemoteHub 同款契约。
     for (const name of RPC_EVENT_NAMES) {
+      if (REMOTE_BLOCKED_DRAFT_EVENTS.has(name)) continue;
       connection.unsubscribers.push(
         services.events.on(name, (payload) => {
           this.#fanOut(connection, name, payload);
@@ -224,6 +238,7 @@ export class SessionHub {
   }
 
   #fanOut(connection: SessionConnection, name: string, payload: unknown): void {
+    if (REMOTE_BLOCKED_DRAFT_EVENTS.has(name)) return;
     if (!COALESCED_EVENTS.has(name)) {
       connection.server.pushEvent(name, payload);
       return;

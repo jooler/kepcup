@@ -176,6 +176,8 @@ export function startCoreProcess(options: StartCoreProcessOptions = {}): void {
         services.widgetPreviewRpc.bind(platformServer);
         // D105: …and computer.* (computer-use orchestration in the main process).
         services.computerRpc.bind(platformServer);
+        // 电源控制（docs/design/70-macos-power-helper.md）：端口 B powerControl.invoke。
+        services.powerRpc.bind(platformServer);
         // The main process creates the window once it sees a terminal status.
         services.pushStatusTo(platformServer);
         // P13 任务 3: the main process reconciles the OS login item with the

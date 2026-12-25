@@ -442,22 +442,35 @@ export const customInstanceIdPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const providerInstanceIdSchema = z.string().regex(/^(custom:)?[a-z0-9][a-z0-9_-]{0,63}$/);
 
 /** 供应商实例上单个模型的登记：对话模型标 `chat`，专有模型标各自能力。 */
-export const providerModelSchema = z.object({
-  id: z.string().min(1).max(200),
-  /** 展示名；缺省用 id。 */
-  name: z.string().min(1).max(200).optional(),
-  /** 上下文窗口。 */
-  contextWindow: z.number().int().positive().max(10_000_000).default(128_000),
-  /**
-   * Input modalities (P11)：含 `image` 的模型可接收浏览器截图；缺省 = 纯文本。
-   */
-  input: z
-    .array(z.enum(['text', 'image']))
-    .min(1)
-    .optional(),
-  /** 能力声明（docs/design/16-capability-models.md）；每项能力运行时按此路由。 */
-  capabilities: z.array(modelCapabilitySchema).min(1).default(['chat']),
-});
+export const providerModelSchema = z
+  .object({
+    id: z.string().min(1).max(200),
+    /** 展示名；缺省用 id。 */
+    name: z.string().min(1).max(200).optional(),
+    /** 上下文窗口。 */
+    contextWindow: z.number().int().positive().max(10_000_000).default(128_000),
+    /**
+     * Input modalities (P11)：含 `image` 的模型可接收浏览器截图；缺省 = 纯文本。
+     */
+    input: z
+      .array(z.enum(['text', 'image']))
+      .min(1)
+      .optional(),
+    /** 能力声明（docs/design/16-capability-models.md）；每项能力运行时按此路由。 */
+    capabilities: z.array(modelCapabilitySchema).min(1).default(['chat']),
+  })
+  .superRefine((model, ctx) => {
+    if (
+      model.capabilities.includes('decision') &&
+      model.capabilities.some((capability) => capability !== 'decision')
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['capabilities'],
+        message: '「决策模型」能力与其他能力互斥，只能单独声明',
+      });
+    }
+  });
 export type ProviderModel = z.infer<typeof providerModelSchema>;
 
 /**
@@ -664,6 +677,7 @@ export const capabilityModelsSchema = z.object({
   multimodal: capabilityModelSchema.nullable().default(null),
   asr: capabilityModelSchema.nullable().default(null),
   tts: capabilityModelSchema.nullable().default(null),
+  decision: capabilityModelSchema.nullable().default(null),
 });
 export type CapabilityModels = z.infer<typeof capabilityModelsSchema>;
 /** 能力模型配置的 key（不含 chat）。 */
@@ -1416,6 +1430,15 @@ export const settingsSchema = z.object({
    * 的 computer-use 锚点区块。
    */
   computerUseEnabled: z.boolean().default(false),
+  /**
+   * 电源控制（docs/design/70-macos-power-helper.md）：Mac 电源特权 helper
+   * （LaunchDaemon）的全局安全开关，默认关闭。只能由用户在设置页打开
+   * （条目 `power.control`，`user-only`）。开启即为用户一次性预授权：
+   * 任务 loop 才注册 `power` 工具，运行期执行关机 / 重启 / 休眠不再弹应用内
+   * 审批卡、也不触发任何系统授权框（无人值守场景要求）；helper 安装本身在
+   * 设置页由用户手动触发一次管理员授权。
+   */
+  powerEnabled: z.boolean().default(false),
   /**
    * D154 补充 2「Bot Home 信任模式」：Bot 可以在**自己的**文件夹内自由读写
    * （默认开启）。开启时该 Bot 的所有 run——对话轮、只读任务、workdir /
@@ -2404,7 +2427,16 @@ export const setupRequirementSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('main-model') }),
   z.object({
     kind: z.literal('capability-model'),
-    capability: z.enum(['embedding', 'rerank', 'multimodal', 'asr', 'tts', 'image', 'video']),
+    capability: z.enum([
+      'embedding',
+      'rerank',
+      'multimodal',
+      'asr',
+      'tts',
+      'decision',
+      'image',
+      'video',
+    ]),
     // D124：插件条目路径缺凭据时携带定位（全局槽位路径不带这三个字段，渲染端据此
     // 出插件实例凭据卡而不是全局设置卡）。凭据永不经模型，payload 由宿主生成。
     pluginId: z.string().optional(),
@@ -3408,9 +3440,10 @@ export const approvalDecisionSchema = z.object({
   leadBotId: z.string().optional(),
   /**
    * 自动决定由哪种模式做出（`unattended` 无人值守 / `auto` 自动授权 /
-   * `bypass` 完全控制）。用户亲手决定时缺失。
+   * `bypass` 完全控制 / `decision` 决策模型判定无需弹卡）。
+   * 用户亲手决定时缺失。
    */
-  via: z.enum(['unattended', 'auto', 'bypass']).optional(),
+  via: z.enum(['unattended', 'auto', 'bypass', 'decision']).optional(),
   /** Set when status = 'failed': why the post-approval action errored (P08). */
   error: z.string().optional(),
   /** 多客户端协作（D121）：谁做的决定（用户亲手决定时才有）。 */

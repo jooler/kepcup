@@ -16,6 +16,7 @@ export type SettingsSectionId =
   | 'search'
   | 'browser'
   | 'computer-use'
+  | 'power'
   | 'agents'
   | 'profile'
   | 'contacts'
@@ -60,6 +61,7 @@ const SECTION_FALLBACK_ORDER: ReadonlyArray<
   'search',
   'browser',
   'computer-use',
+  'power',
   'contacts',
   'team',
   'unattended',

@@ -41,6 +41,7 @@ export const CAPABILITY_SETTING_IDS = {
   multimodal: 'capability.multimodal',
   asr: 'capability.asr',
   tts: 'capability.tts',
+  decision: 'capability.decision',
 } as const;
 
 const CAPABILITY_ITEMS: readonly SettingItem[] = (
@@ -79,6 +80,13 @@ const CAPABILITY_ITEMS: readonly SettingItem[] = (
       '把文字读出来、生成语音',
       ['朗读', '生成语音', '配音'],
       ['tts', '语音合成', '朗读'],
+    ],
+    [
+      'decision',
+      '决策模型',
+      '用于需要模型做判断与决策的能力（如判断工具调用是否需要弹出权限卡）',
+      ['决策', '判断', '选择'],
+      ['decision', '决策', '判断'],
     ],
   ] as const
 ).map(([capability, title, summary, enables, keywords]) =>
@@ -910,6 +918,36 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     card: 'field-editor',
     deepLink: { surface: 'settings', section: 'computer-use', anchor: 'computer-use' },
     store: { kind: 'settings', paths: ['computerUseEnabled'], generic: true },
+  }),
+
+  // --- 电源控制（macOS helper / Windows 系统命令 / Linux polkit 规则）---------
+  // 安全开关：user-only（Bot 可出卡但宿主不采用 values）；开启后任务 loop 才注册
+  // `power` 工具，执行期不再弹审批/系统授权框（docs/design/70-macos-power-helper.md）。
+  item({
+    id: 'power.control',
+    group: 'power',
+    title: '电源控制',
+    summary:
+      '允许员工在任务结束时关闭、重启或休眠这台电脑（macOS 需先安装一次电源 helper，Linux 建议先安装一次 polkit 规则，Windows 使用系统命令无需安装；执行时不再弹确认框）',
+    enables: ['任务完成后关机', '重启设备', '休眠', '取消待执行的关机'],
+    keywords: [
+      '电源',
+      '关机',
+      '重启',
+      '休眠',
+      'shutdown',
+      'restart',
+      'sleep',
+      'power',
+      'windows',
+      'linux',
+    ],
+    scope: 'global',
+    fields: [field('enabled', '允许 Bot 操作电源', 'toggle', { path: 'powerEnabled' })],
+    write: write('user-only'),
+    card: 'field-editor',
+    deepLink: { surface: 'settings', section: 'power', anchor: 'power-control' },
+    store: { kind: 'settings', paths: ['powerEnabled'], generic: true },
   }),
 
   // --- 项目组 / 工作目录 ----------------------------------------------------------

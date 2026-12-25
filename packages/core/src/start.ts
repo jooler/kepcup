@@ -118,6 +118,8 @@ import { AllowlistService } from './permissions/allowlist.js';
 import { UnattendedService } from './permissions/unattended.js';
 import { PermissionModeService } from './permissions/mode.js';
 import { PermissionModeStore } from './permissions/mode-store.js';
+import { DECISION_LOG_FILE_NAME, DecisionLog } from './decision/log.js';
+import { PermissionDecisionService } from './decision/service.js';
 import { CheckpointService } from './workdir/checkpoints.js';
 import { WorkdirRuntime } from './workdir/service.js';
 import { writeDomainKeysConflict } from './workdir/domains.js';
@@ -190,7 +192,7 @@ import { BoardStore } from './board/board-store.js';
 import { buildWorkbenchSection, describeTime } from './workbench/context.js';
 import { WatchService } from './watch/service.js';
 import { TriggerService } from './trigger/service.js';
-import { MailService } from './mail/service.js';
+import { MailService, visibleMailAccounts } from './mail/service.js';
 import { ImService } from './im/service.js';
 import { ImForwarder } from './im/forwarder.js';
 import { createImRoutingAdapter } from './im/routing-adapter.js';
@@ -232,6 +234,11 @@ import {
   type ComputerHostRpc,
   type DeferredComputerHostRpc,
 } from './computer/facade.js';
+import {
+  createPowerHostRpc,
+  type DeferredPowerHostRpc,
+  type PowerHostRpc,
+} from './power/facade.js';
 import { createAppServices, type AppServices } from './apps/index.js';
 import { createAppRuntime, type AppRuntime } from './apps/runtime.js';
 import { McpbInstaller, envManagerRuntimeResolver } from './apps/mcpb/index.js';
@@ -489,6 +496,11 @@ export interface CoreServicesOptions {
    * binds the platform channel; tests inject a fake.
    */
   computerRpc?: ComputerHostRpc;
+  /**
+   * 电源控制 test hook（docs/design/70-macos-power-helper.md）：主进程端口 B
+   * `powerControl.invoke` 的测试替身；同 computerRpc 的 deferred 模式。
+   */
+  powerRpc?: PowerHostRpc;
   /**
    * D73 test hook: the system-shell capability hosted by the main process
    * (`shell.openExternal`). The Electron entry binds the deferred default to
@@ -848,6 +860,8 @@ export interface CoreServices {
   shellRpc: DeferredShellHostRpc;
   /** D105 计算机操控（computer.*）；同 browserRpc 的 deferred 模式。 */
   computerRpc: DeferredComputerHostRpc;
+  /** 电源控制（powerControl.invoke）；同 computerRpc 的 deferred 模式。 */
+  powerRpc: DeferredPowerHostRpc;
   /** D87 P3b widget preview host (S2 of the authoring loop); same deferred pattern as shellRpc. */
   widgetPreviewRpc: DeferredWidgetPreviewRpc;
   /** D73 connected apps: Token Vault, connection rows, interactive auth flows (null while locked / errored). */
@@ -1248,6 +1262,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     shellRpc: createShellHostRpc(),
     widgetPreviewRpc: createWidgetPreviewRpc(),
     computerRpc: createComputerHostRpc(),
+    powerRpc: createPowerHostRpc(),
     apps: null,
     appRuntime: null,
     mcpb: null,
@@ -1421,6 +1436,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
   }
   // D105：同 browserRpc 的测试注入优先。
   if (options.computerRpc !== undefined) services.computerRpc.bindFacade(options.computerRpc);
+  if (options.powerRpc !== undefined) services.powerRpc.bindFacade(options.powerRpc);
 
   const systemMethods = createSystemMethods(services, options.appVersion, options.diskUsageBudget);
   const fail = (message: string, code?: string): CoreServices => {
@@ -1907,6 +1923,16 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       },
       publish: (state) => events.emit('permissions.mode.changed', { state }),
     });
+    // 决策模型（第一个场景）：现有工具鉴权判定需要弹卡后，再问配置的决策模型
+    // 是否真的需要弹卡（未配置 = 不参与；返回 null 时完全回退静态规则）。
+    const permissionDecision = new PermissionDecisionService({
+      settings,
+      secrets,
+      logger,
+      decisionLog: new DecisionLog({
+        filePath: path.join(paths.logsDir, DECISION_LOG_FILE_NAME),
+      }),
+    });
     const approvals = new ApprovalsService({
       db: mainDb,
       clock,
@@ -1926,6 +1952,11 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       botHomeTrusted,
       secrets,
       permissionMode,
+      permissionDecision,
+      // Bound workdir path for decision-model context (lazy: workdirRuntime is
+      // constructed below).
+      workdirPath: async (identity) =>
+        (await workdirRuntime.boundWorkdir(identity.conversationId))?.path ?? null,
       publish: (event, payload) => events.emit(event as never, payload as never),
       notify: (approval, description) => {
         // Fire-and-forget (ApprovalsDeps.notify is void): the bot-name lookup
@@ -3446,6 +3477,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         requestApproval: (identity, kind, payload, options) =>
           approvals.request(identity, kind, payload, options),
       },
+      // 电源控制（docs/design/70-macos-power-helper.md）：任务 loop 设置开启时注册 power 工具。
+      power: {
+        host: services.powerRpc,
+      },
       // 62.11 主体缝（全部缺省 = 现状）：C2 目录（发言人标签 / <user_identity> /
       // 人类成员行 / 按主体注入）、C8 工具策略、C10 宿主贡献工具与 T9 的
       // 提示词段缝（<host_rules>，两条提示词路径）。
@@ -3659,6 +3694,11 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
             defaultPollSec: contribution.defaultPollSec,
           };
         },
+      },
+      // P2 注入模型：入站推送与工具账号解析要求「绑定 ∧ 属主插件在 Bot 启用集」（同 IM 口径）。
+      pluginEnabledForBot: async (botId, pluginId) => {
+        const bot = await bots.get(botId);
+        return bot?.profile.runtime.plugin_ids?.includes(pluginId) ?? false;
       },
     });
     await mail.start();
@@ -4181,7 +4221,12 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         }),
         new MailAdapter({
           mail: {
-            accountsForBot: async (botId) => mail.accountsForBot(botId),
+            // 移交盘点只列该 Bot 当前可见的账号（属主插件在启用集里；无主历史账号恒可见）。
+            accountsForBot: async (botId) => {
+              const bot = await bots.get(botId);
+              const enabled = new Set(bot?.profile.runtime.plugin_ids ?? []);
+              return visibleMailAccounts(await mail.accountsForBot(botId), enabled);
+            },
             boundBotIds: async (accountId) =>
               (await mail.store.get(accountId)) === null
                 ? null

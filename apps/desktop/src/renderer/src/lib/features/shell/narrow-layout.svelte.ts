@@ -10,8 +10,20 @@
  * 切 tab 离开对话详情层时覆盖层一并收起；宽 / 窄切换时覆盖层状态由
  * shell.resetForLayoutChange 统一复位（宽屏的右栏开合归 shell.rightPanelCollapsed）。
  */
-import { isNarrowWidth, nextNarrow, type NarrowTab } from './narrow-layout';
+import { isNarrowWidth, nextNarrow, resolveNarrowTab, type NarrowTab } from './narrow-layout';
 import { NATIVE_SHELL } from '$lib/features/web-shell/shell';
+
+/**
+ * 团队服务器模式判定（NarrowShell 绑定为 `() => teamContext.endpointIsTeam`）。
+ * 不直接 import teamContext：team-context → friends → shell store → 本模块存在
+ * 循环依赖，且这里只需要一个同步判定入口。未绑定（单测 / 窄屏未挂载）恒 false，
+ * 个人版行为不变。
+ */
+let isTeamMode: () => boolean = () => false;
+
+export function bindNarrowTeamMode(resolver: () => boolean): void {
+  isTeamMode = resolver;
+}
 
 class NarrowLayoutState {
   #windowWidth = $state(typeof window !== 'undefined' ? window.innerWidth : 1280);
@@ -38,7 +50,8 @@ class NarrowLayoutState {
   }
 
   selectTab(tab: NarrowTab): void {
-    this.tab = tab;
+    // 团队模式下「扩展」不可达：选中 / 深链试图切过去时回落到合法 tab。
+    this.tab = resolveNarrowTab(tab, isTeamMode());
     // 切 tab = 离开对话详情层，覆盖层随之收起。
     this.botDetailOpen = false;
   }

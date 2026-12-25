@@ -78,7 +78,7 @@ async function execute(def: ToolDefinition, params: unknown): Promise<ToolResult
 }
 
 describe('browser tools (tool layer on a fake host)', () => {
-  test('nine tools are registered', () => {
+  test('ten tools are registered', () => {
     expect(makeTools().map((t) => t.name)).toEqual([
       'browser_open',
       'browser_snapshot',
@@ -89,6 +89,7 @@ describe('browser tools (tool layer on a fake host)', () => {
       'browser_screenshot',
       'browser_back',
       'browser_close',
+      'browser_clear_data',
     ]);
   });
 
@@ -726,6 +727,110 @@ describe('browser tools (tool layer on a fake host)', () => {
           }
         ).profileKey,
       ).toBe('bot:bot_01TEST');
+    });
+  });
+
+  describe('browser_clear_data (清空当前 Bot 的浏览器数据)', () => {
+    test('clears only this bot’s own profile, resets the page state, and browser_open reloads', async () => {
+      const host = createFakeBrowserHost();
+      host.setSnapshot(page('登录前'));
+      const key = { botId: identity.botId!, conversationId: identity.conversationId! };
+      // Another bot's page + data must stay untouched.
+      const other = { botId: 'bot_OTHER', conversationId: 'conv_OTHER' };
+      const otherState = (await import('../../src/browser/facade.js')).browserPageState(
+        host,
+        other,
+        'run_other',
+      );
+      otherState.snapshotHash = 'keep';
+      host.pages.set(`${other.botId}|${other.conversationId}`, {
+        context: { allowLoopback: false },
+        downloadsDir: '/tmp/other',
+        profileKey: `bot:${other.botId}`,
+      });
+
+      expect(
+        (await execute(toolOn(host, 'browser_open'), { url: 'https://appstoreconnect.apple.com/' }))
+          .ok,
+      ).toBe(true);
+      const state = (await import('../../src/browser/facade.js')).browserPageState(
+        host,
+        key,
+        identity.runId,
+      );
+      expect(state.snapshotHash).not.toBeNull();
+
+      const cleared = await execute(toolOn(host, 'browser_clear_data'), {});
+      expect(cleared.ok).toBe(true);
+      expect(cleared.content).toContain('已清空当前 Bot 的浏览器数据');
+      const call = host.calls.find((c) => c.method === 'browser.clearBotBrowserData');
+      expect(call?.input).toEqual({ botId: identity.botId, profileKey: `bot:${identity.botId}` });
+      // Only this bot's page is gone; the other bot's page and state survive.
+      expect(host.pages.has(`${identity.botId}|${identity.conversationId}`)).toBe(false);
+      expect(host.pages.has(`${other.botId}|${other.conversationId}`)).toBe(true);
+      expect(otherState.snapshotHash).toBe('keep');
+      // Page state (snapshot hash / element refs / streak) is reset.
+      const freshState = (await import('../../src/browser/facade.js')).browserPageState(
+        host,
+        key,
+        identity.runId,
+      );
+      expect(freshState).not.toBe(state);
+      expect(freshState.snapshotHash).toBeNull();
+      expect(freshState.elements.size).toBe(0);
+
+      // A fresh page loads cleanly after the clear.
+      host.setSnapshot(page('登录页'));
+      const reopened = await execute(toolOn(host, 'browser_open'), {
+        url: 'https://appstoreconnect.apple.com/login',
+      });
+      expect(reopened.ok).toBe(true);
+      const navs = host.calls.filter((c) => c.method === 'browser.navigate');
+      expect(navs).toHaveLength(2);
+      expect((navs[1]?.input as { url: string }).url).toBe(
+        'https://appstoreconnect.apple.com/login',
+      );
+      expect(freshState.snapshotHash).not.toBeNull();
+    });
+
+    test('a shared browser profile is refused: no host call, nothing cleared', async () => {
+      const host = createFakeBrowserHost();
+      const tool = buildBrowserTools({
+        identity,
+        browser: host,
+        workspacePath: '/tmp/ws',
+        workdirPath: null,
+        profileKey: async () => 'shared:bpf_01A',
+      }).find((t) => t.name === 'browser_clear_data') as ToolDefinition;
+      const result = await execute(tool, {});
+      expect(result.ok).toBe(false);
+      expect(result.content).toContain('共享浏览器资料');
+      expect(host.calls).toHaveLength(0);
+    });
+
+    test('USER_CONTROL: refused as not_started while the user holds the page', async () => {
+      const { AppError } = await import('@kepcup/shared');
+      const host = createFakeBrowserHost();
+      host.failWith(
+        'browser.clearBotBrowserData',
+        new AppError('BROWSER_USER_CONTROL', '用户正在操作', { phase: 'pre' }),
+      );
+      const result = await execute(toolOn(host, 'browser_clear_data'), {});
+      expect(result.ok).toBe(false);
+      expect(result.errorCode).toBe('BROWSER_USER_CONTROL');
+      expect(result.outcome).toBe('not_started');
+      expect(host.clearedBotProfiles).toEqual([]);
+    });
+
+    test('the facade forgets the bot page state when clearBotBrowserData runs', async () => {
+      const { createBrowserHostRpc, browserPageState } =
+        await import('../../src/browser/facade.js');
+      const rpc = createBrowserHostRpc();
+      rpc.bindFacade(createFakeBrowserHost());
+      const key = { botId: identity.botId!, conversationId: identity.conversationId! };
+      browserPageState(rpc, key, 'run_a').snapshotHash = 'h';
+      await rpc.clearBotBrowserData({ botId: key.botId, profileKey: `bot:${key.botId}` });
+      expect(browserPageState(rpc, key, 'run_a').snapshotHash).toBeNull();
     });
   });
 

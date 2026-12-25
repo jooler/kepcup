@@ -38,6 +38,8 @@ apps/desktop/resources/wsl/rootfs.*
 # D94: Share Extension 的构建产物（xcodebuild 出 .appex + 解析出的 App Group
 # 组 id）与展开后的 entitlements——都是打包期产物，不入库。
 apps/desktop/resources/share-extension/
+# macOS 电源特权 helper 构建产物（scripts/build-power-helper.mjs）。
+apps/desktop/resources/power-helper/
 apps/desktop/resources/entitlements.mac.expanded.plist
 
 # P-B2: CuaDriver provider 的 fetch 产物（scripts/fetch-cua-driver.mjs 下载

@@ -19,6 +19,9 @@
  *    私钥头）→ `SSH_SECRET_IN_COMMAND`，不建卡；审计只写路径（脱敏）、大小、稳定
  *    错误码，**绝不写文件内容**。
  * 3. **污点先于 grant**（§9.4）：污点期无视 SFTP grant，强制逐次卡；卡片只有 once。
+ *    完全控制（bypass，非无人值守）档下 `ssh_sftp` 经审计层自动批准
+ *    （`decision.via = 'bypass'`，`approvedBy: 'bypass'`），无人值守与其它档仍按
+ *    决策模型 / 审批卡处理。
  * 4. **例行门**：root 用户永不给 grant；SFTP 没有命令可扫 sudo / 破坏性命令，因此
  *    只做 root 判定。未过门时卡片只有「仅这一次」。
  * 5. **决策后复检**：主机身份字段、跳板链（含每一跳地址 / 端口 / 用户）、绑定、
@@ -88,7 +91,7 @@ const ABSOLUTE_POSIX_PATH = /^\/[^\u0000-\u001f\u007f]*$/;
 const SFTP_STATUS = { eof: 1, noSuchFile: 2, permissionDenied: 3, failure: 4 } as const;
 
 /** Who produced the approval that let this transfer through. */
-export type SshSftpApprovedBy = 'user' | 'grant';
+export type SshSftpApprovedBy = 'user' | 'grant' | 'decision' | 'bypass';
 
 export interface SshSftpEntry {
   name: string;
@@ -888,15 +891,20 @@ export class SshSftpService {
       if (decided.decision !== 'approved') {
         throw new AppError('APPROVAL_DENIED', '用户拒绝或取消了该文件传输');
       }
-      if (decided.approval.autoApproved === true) {
-        // SSH approvals are NEVER_AUTO_DECIDED; never treat one as consent.
+      // 自动批准只接受决策模型的「无需弹卡」判定（via = 'decision'）或完全控制
+      // （bypass）档的内置放行（via = 'bypass'）；其它来源的 autoApproved 仍按
+      // fail closed 拒绝。
+      const via = decided.approval.decision?.via;
+      const decidedByModel = via === 'decision';
+      const decidedByBypass = via === 'bypass';
+      if (decided.approval.autoApproved === true && !decidedByModel && !decidedByBypass) {
         this.#deps.logger.warn(
           { botId: input.botId, hostId: input.host.id, approvalId: decided.approval.id },
           'ssh_sftp was auto-approved; refusing to transfer',
         );
         throw sshError('SSH_GRANT_INVALID');
       }
-      approvedBy = 'user';
+      approvedBy = decidedByModel ? 'decision' : decidedByBypass ? 'bypass' : 'user';
       approvalId = decided.approval.id;
     }
 

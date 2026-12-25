@@ -43,6 +43,8 @@ import {
   remoteConfigGetOutputSchema,
   remoteConfigSetInputSchema,
   remoteConfigSetOutputSchema,
+  remotePushTokenRegistrationSchema,
+  remoteRegisterPushTokenOutputSchema,
   collabPresenceUpdateInputSchema,
   collabPresenceLeaveInputSchema,
   collabPresenceListInputSchema,
@@ -3221,6 +3223,12 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       remoteConfigSetInputSchema,
       remoteConfigSetOutputSchema,
       async (input) => requireRemote(services).configSet(input),
+    ),
+    // 远程推送（APNs）：手机端经配对密文 RPC 上报 device token，绑定到当前端点设备。
+    'remote.registerPushToken': method(
+      remotePushTokenRegistrationSchema,
+      remoteRegisterPushTokenOutputSchema,
+      async (input) => requireRemote(services).registerPushToken(input),
     ),
     // D119 多客户端在线状态：纯内存，本机与远程端点同一份 handlers。
     'collab.presence.update': method(

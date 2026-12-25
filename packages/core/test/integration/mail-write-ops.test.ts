@@ -76,6 +76,7 @@ async function setup(options: { imap?: FakeImapOptions } = {}): Promise<Local> {
     publishMessage: () => undefined,
     notice: (notice) => notices.push(notice),
     sessionBackoffMs: () => 15,
+    pluginEnabledForBot: async () => true,
   });
   const local: Local = {
     stack,

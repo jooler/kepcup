@@ -167,6 +167,7 @@ export const TEAM_SURFACE_IDS = [
   'search',
   'browser',
   'computer-use',
+  'power',
   'agents',
   'profile',
   'contacts',
@@ -189,6 +190,7 @@ export const TEAM_SURFACE_IDS = [
   'shutdown-app',
   'launch-at-login',
   'sandbox-wizard',
+  'power-control',
   // Team-only surfaces (no SettingsSectionId / EndpointCapabilityId equivalent).
   'extension-center',
   'bot-create',
@@ -274,7 +276,12 @@ export type TeamUsageSummary = z.infer<typeof teamUsageSummarySchema>;
  * 好友申请状态机：`request → accepted | declined`（接收人处理）或
  * `request → cancelled`（发起人撤回）；删除好友不走申请（直接移除）。
  */
-export const teamFriendRequestStateSchema = z.enum(['pending', 'accepted', 'declined', 'cancelled']);
+export const teamFriendRequestStateSchema = z.enum([
+  'pending',
+  'accepted',
+  'declined',
+  'cancelled',
+]);
 export type TeamFriendRequestState = z.infer<typeof teamFriendRequestStateSchema>;
 
 /**

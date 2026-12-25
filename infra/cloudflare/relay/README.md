@@ -12,6 +12,8 @@ infra/cloudflare/relay/
   src/worker.ts     入口：/healthz、/ws/{sid}?role=anchor|viewer → DO（ULID 校验、per-IP 会话上限）、/api 与 /admin 恒回 JSON 404、/rpc 回 404（不落 SPA 回退）、其余走资产
   src/relay-session.ts RelaySessionLogic 纯类（全部路由/生命周期/滥用防护）+ RelaySession DO 接线（hibernation API）
   src/envelope.ts   自包含的 envelope 视图与协议常量（packages/shared/src/domain/remote.ts 的手工副本，测试守护同步）
+  src/push-protocol.ts  中继推送（APNs）协议校验 / 请求与响应映射 / JWT 输入 / 并发闸门（Node 中转共用）
+  src/apns.ts       Worker 版 APNs 发送器（WebCrypto ES256 + fetch；可选，未配置时降级 disabled）
   src/cf-types.d.ts 本地声明的最小 Cloudflare 类型（真实的 @cloudflare/workers-types 可直接替换）
   public/           PWA 构建产物（`pnpm --filter @kepcup/desktop build:web` 产出，不入 git——部署前必须先构建）
   verify.mjs        部署后冒烟：/healthz、静态资产 200、WSS 握手（WP7 用）
@@ -47,6 +49,13 @@ infra/cloudflare/relay/
   （CSWSH 防护，跨源网页不能拿访客 IP 占名额）；协议版本 `v` 不识别即断开（不做静默降级）。
 - **成员资格校验在中转之外**：DO 只防会话 id 枚举与滥用；join 后的合法性由 anchor 在 E2E 帧内校验（加密 hello 自证
   密钥持有 + token 哈希比对），失败由 anchor 发 `kick`（设计 §4.3）。
+- **中继推送（APNs，可选）**：anchor（仅 anchor，viewer 发来的 `push.request` 静默丢弃）可上行明文帧
+  `push.request`（envelope `did` = 目标配对设备，`data` = `{ requestId, token, platform: 'ios', environment: 'production'|'sandbox', payload? }`）；
+  中转校验后调用 APNs，并把结果 `push.result`（`data` = `{ requestId, status, httpStatus?, reason?, retryable? }`）回给同一个 anchor。
+  默认文案「有新的授权请求」避免隐私外泄；中转不持久化 token / payload，日志不记录 token 与通知内容。
+  同一会话相同 `requestId` 进行中合并、`sent`/`unregistered` 终态内存缓存 5 分钟（DO hibernation 后丢失，尽力而为）。
+  Worker 通过 secrets 配置 `APNS_KEY_ID` / `APNS_TEAM_ID` / `APNS_KEY_P8`（PEM 或 base64 PEM）/ `APNS_BUNDLE_ID`
+  （可选 `APNS_ENABLED=0` 关闭）；未配置时 `push.result` 回 `disabled`，不影响普通转发。
 
 ## 本地联调（`wrangler dev`）
 

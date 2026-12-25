@@ -5,7 +5,8 @@
   import { plugins } from '$lib/features/plugins/plugins.svelte';
   import { shell } from '$lib/stores/shell.svelte';
   import { narrowLayout } from './narrow-layout.svelte';
-  import { NARROW_TABS, type NarrowTab } from './narrow-layout';
+  import { narrowTabsFor, type NarrowTab } from './narrow-layout';
+  import { teamContext } from '$lib/features/team/team-context.svelte';
 
   /**
    * 窄屏底部全局 tab（33-narrow-layout）：对话 / 通讯录 / 扩展 / 我，移动应用的
@@ -23,6 +24,10 @@
     me: { icon: UserRound, labelKey: 'narrow.tabMe' },
   };
 
+  // 团队服务器模式下底部不渲染「扩展」（用户端没有配置扩展的能力）；个人版
+  // / 无团队上下文保持原 4 个 tab。
+  const tabs = $derived(narrowTabsFor(teamContext.endpointIsTeam));
+
   function select(tab: NarrowTab): void {
     const entering = narrowLayout.tab !== tab;
     narrowLayout.selectTab(tab);
@@ -32,7 +37,9 @@
   }
 
   // 窄屏没有侧栏，启动时在这里拉一次已安装清单对待安装记录对账（角标跨重启保留）。
+  // 只服务于「扩展」tab 角标：团队模式下该 tab 已隐藏，不拉插件清单。
   $effect(() => {
+    if (teamContext.endpointIsTeam) return;
     plugins.start();
     void plugins.load();
   });
@@ -44,7 +51,7 @@
   data-testid="narrow-tab-bar"
 >
   <div class="mx-auto flex h-full w-full max-w-3xl items-stretch">
-    {#each NARROW_TABS as tab (tab)}
+    {#each tabs as tab (tab)}
       {@const meta = TAB_META[tab]}
       {@const Icon = meta.icon as unknown as Component<{ class?: string }>}
       <button

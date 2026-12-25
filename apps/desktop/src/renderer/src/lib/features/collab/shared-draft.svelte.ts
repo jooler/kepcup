@@ -111,6 +111,12 @@ export class SharedDraftStore {
    */
   #origin: SourceId = 'local';
   #subscribedOrigin: SourceId | null = null;
+  /**
+   * 服务端明确拒绝共享草稿（经中转 / 远程连接：code=FORBIDDEN）：未发送正文只
+   * 留在本机，不再重试草稿 RPC，也不应用任何草稿事件（按连接对象记忆，切来源
+   * 或重连得到新连接对象后会重新探测）。
+   */
+  #draftDisabledConn: ReturnType<typeof connections.get> | null = null;
   #composing = false;
   #pending: LocalDraftPayload | null = null;
   #debounce: ReturnType<typeof setTimeout> | null = null;
@@ -171,7 +177,11 @@ export class SharedDraftStore {
     if (typeof window !== 'undefined') window.addEventListener('pagehide', this.#onPageHide);
   }
 
-  async enter(conversationId: string | null, source: Source, origin: SourceId = 'local'): Promise<void> {
+  async enter(
+    conversationId: string | null,
+    source: Source,
+    origin: SourceId = 'local',
+  ): Promise<void> {
     if (this.#origin !== origin) {
       this.#origin = origin;
       this.start();
@@ -332,6 +342,10 @@ export class SharedDraftStore {
   async claimForEdit(): Promise<boolean> {
     const conversationId = this.#conversationId;
     if (conversationId === null) return false;
+    if (this.#draftSyncDisabled()) {
+      this.state = 'offline';
+      return false;
+    }
     if (this.#claimInFlight !== null) return this.#claimInFlight;
     const generation = this.#claimGeneration;
     const conn = this.#conn();
@@ -377,6 +391,11 @@ export class SharedDraftStore {
         } catch (error) {
           if (abandoned()) return false;
           const code = codeOf(error);
+          if (code === 'FORBIDDEN') {
+            this.#draftDisabledConn = conn;
+            this.state = 'offline';
+            return false;
+          }
           if (code === 'RATE_LIMITED' && attempt < 2) {
             await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
             continue;
@@ -402,10 +421,7 @@ export class SharedDraftStore {
     }
   }
 
-  #leaseIsMine(
-    lease: CollabLease,
-    identity: { id: string; connectionId: string },
-  ): boolean {
+  #leaseIsMine(lease: CollabLease, identity: { id: string; connectionId: string }): boolean {
     return (
       lease.ownerClientId === identity.id &&
       ((lease.ownerConnectionId ?? null) === null ||
@@ -431,10 +447,7 @@ export class SharedDraftStore {
     if (this.#claimRetry !== null || this.#pending === null) return;
     this.#claimRetry = setTimeout(() => {
       this.#claimRetry = null;
-      if (
-        this.#pending !== null &&
-        (this.state === 'reader' || this.state === 'no-owner')
-      ) {
+      if (this.#pending !== null && (this.state === 'reader' || this.state === 'no-owner')) {
         void this.claimForEdit();
       }
     }, CLAIM_RETRY_MS);
@@ -535,11 +548,7 @@ export class SharedDraftStore {
     if (context?.preserved === true) return { ok: true };
     if (
       (context?.keepLocalDraft === true || this.#pending !== null) &&
-      this.#preserveLocalDraft(
-        conversationId,
-        sentAttachmentIds,
-        context?.sentReplyToId ?? null,
-      )
+      this.#preserveLocalDraft(conversationId, sentAttachmentIds, context?.sentReplyToId ?? null)
     ) {
       return { ok: true };
     }
@@ -563,8 +572,7 @@ export class SharedDraftStore {
         .attachmentsMetadata(conversationId)
         .filter(
           (attachment) =>
-            sentAttachmentIds === undefined ||
-            !sentAttachmentIds.includes(attachment.attachmentId),
+            sentAttachmentIds === undefined || !sentAttachmentIds.includes(attachment.attachmentId),
         );
       const hasContent =
         !isComposerDocEmpty(local.doc) ||
@@ -590,8 +598,7 @@ export class SharedDraftStore {
             );
       this.#pending = {
         ...this.#pending,
-        replyTo:
-          this.#pending.replyTo === (sentReplyToId ?? null) ? null : this.#pending.replyTo,
+        replyTo: this.#pending.replyTo === (sentReplyToId ?? null) ? null : this.#pending.replyTo,
         attachments,
       };
     }
@@ -626,6 +633,10 @@ export class SharedDraftStore {
   }
 
   async #load(conversationId: string): Promise<void> {
+    if (this.#draftSyncDisabled()) {
+      this.state = 'offline';
+      return;
+    }
     try {
       const identity = this.#identity();
       const result = (await this.#conn().call('collab.draft.get', {
@@ -709,11 +720,13 @@ export class SharedDraftStore {
         await this.#refreshLease(conversationId);
         return;
       }
+      if (codeOf(error) === 'FORBIDDEN') this.#draftDisabledConn = this.#conn();
       this.state = 'offline';
     }
   }
 
   async #refreshLease(conversationId: string): Promise<void> {
+    if (this.#draftSyncDisabled()) return;
     try {
       const identity = this.#identity();
       const result = (await this.#conn().call('collab.draft.get', {
@@ -752,7 +765,8 @@ export class SharedDraftStore {
         this.#apply(result.draft);
       }
       this.#becomeReader(result.lease);
-    } catch {
+    } catch (error) {
+      if (codeOf(error) === 'FORBIDDEN') this.#draftDisabledConn = this.#conn();
       this.state = 'offline';
     }
   }
@@ -942,7 +956,12 @@ export class SharedDraftStore {
     this.#resolveReady();
   }
 
+  #draftSyncDisabled(): boolean {
+    return this.#draftDisabledConn !== null && this.#draftDisabledConn === this.#conn();
+  }
+
   #onChanged(payload: CollabDraftChangedPayload): void {
+    if (this.#draftSyncDisabled()) return;
     if (payload.conversationId !== this.#conversationId) return;
     // 持有者忽略自己的回声；offline 时保留本地未同步内容，等重连后推。
     if (this.state === 'owner' || this.state === 'offline') return;
@@ -950,16 +969,14 @@ export class SharedDraftStore {
     // 读端有本地未同步文本时不覆盖（接管后推本地）。
     if (this.#pending !== null || composerDrafts.isDirty(payload.conversationId)) return;
     // 空快照也不要盖掉本地已恢复的草稿（与 #load 对称）。
-    if (
-      isCollabDraftEmpty(payload.draft) &&
-      composerDrafts.hasContent(payload.conversationId)
-    ) {
+    if (isCollabDraftEmpty(payload.draft) && composerDrafts.hasContent(payload.conversationId)) {
       return;
     }
     this.#apply(payload.draft);
   }
 
   #onOwnerChanged(payload: CollabDraftOwnerChangedPayload): void {
+    if (this.#draftSyncDisabled()) return;
     if (payload.conversationId !== this.#conversationId) return;
     const owner = payload.owner;
     this.leaseExpiresAt = payload.expiresAt;
@@ -990,6 +1007,7 @@ export class SharedDraftStore {
   }
 
   #onCleared(payload: CollabDraftClearedPayload): void {
+    if (this.#draftSyncDisabled()) return;
     if (payload.conversationId !== this.#conversationId) return;
     const conversationId = payload.conversationId;
     const identity = this.#identity();

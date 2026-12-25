@@ -2,6 +2,8 @@ import {
   AppError,
   DEFAULT_RELAY_URL,
   mergeCoalescedRunProgress,
+  RELAY_PROTOCOL_VERSION,
+  relayPushResultSchema,
   RPC_EVENT_NAMES,
   relayEndpointSchema,
   relayHelloPayloadSchema,
@@ -9,7 +11,9 @@ import {
   type PairedDevice,
   type PairingOffer,
   type RelayEnvelope,
+  type RelayPushRequest,
   type RemoteAnchorState,
+  type RemotePushTokenRegistration,
   type RemoteStatusOutput,
   type RpcEventName,
   type RpcMethodSpec,
@@ -25,9 +29,10 @@ import type { SecretsService } from '../domain/secrets.js';
 import type { SettingsService } from '../domain/settings.js';
 import { createRpcServer, type RpcServerHandle } from '../rpc/server.js';
 import { withConnectionScope } from '../rpc/connection-scope.js';
-import { withRemoteSource } from './audit.js';
+import { currentRemoteDeviceId, withRemoteSource } from './audit.js';
 import { FrameCodec, RelayProtocolError, type SessionKeys } from './codec.js';
 import { PairingService, type PairingOutcomeFrames } from './pairing.js';
+import { RemotePushService } from './push.js';
 import { RelayClient, type RelayClientOptions } from './relay-client.js';
 import type { PresenceService } from '../collab/presence.js';
 import { withClientIdentityBinding } from '../collab/identity-binding.js';
@@ -67,6 +72,28 @@ export const LOCAL_ONLY_METHODS = new Set([
   'git.discard',
   'git.commit',
 ]);
+/**
+ * 未发送的输入内容（共享草稿正文，D120）只留本机：经中转或远程连接的端点
+ *（RemoteHub / SessionHub）既收不到草稿事件，也不能调用草稿 RPC。用户未发送前
+ * 的正文绝不进入中转帧、也不出现在其它客户端输入框（团队服务器按成员分桶的
+ * 草稿同步不走这两条连接）。
+ */
+export const REMOTE_BLOCKED_DRAFT_EVENTS: ReadonlySet<string> = new Set([
+  'collab.draftChanged',
+  'collab.draftOwnerChanged',
+  'collab.draftCleared',
+]);
+export const REMOTE_BLOCKED_DRAFT_METHODS: ReadonlySet<string> = new Set([
+  'collab.draft.get',
+  'collab.draft.claim',
+  'collab.draft.update',
+  'collab.draft.release',
+  'collab.draft.send',
+]);
+/** 远程端点调用被拦截的草稿 RPC 时的统一拒绝（fail-closed）。 */
+export function remoteDraftBlockedError(): AppError {
+  return new AppError('FORBIDDEN', '草稿不通过远程连接同步');
+}
 
 interface Endpoint {
   deviceId: string;
@@ -131,6 +158,8 @@ export interface RemoteHubDeps extends RemoteHostOptions {
 export class RemoteHub {
   readonly #deps: RemoteHubDeps;
   readonly pairing: PairingService;
+  /** 远程推送（APNs）：token 登记 + 授权请求触发 push.request + 结果处理。 */
+  readonly push: RemotePushService;
   #relay: RelayClientLike | null = null;
   #anchorState: RemoteAnchorState = 'off';
   #anchorReason: string | undefined;
@@ -159,16 +188,25 @@ export class RemoteHub {
       events: deps.events,
       audit: deps.audit,
     });
+    this.push = new RemotePushService({
+      db: deps.db,
+      clock: deps.clock,
+      logger: deps.logger,
+      events: deps.events,
+      send: (deviceId, request) => this.#sendPushRequest(deviceId, request),
+    });
   }
 
   /** 启动 / 重配（start.ts 在 ready 后调用；设置变化后也调用）。 */
   start(): void {
+    this.#unsubscribers.push(this.push.start());
     this.#unsubscribers.push(
       this.#deps.events.on('settings.changed', () => {
         this.#scheduleSync();
       }),
     );
     for (const name of RPC_EVENT_NAMES) {
+      if (REMOTE_BLOCKED_DRAFT_EVENTS.has(name)) continue;
       this.#unsubscribers.push(
         this.#deps.events.on(name, (payload) => {
           this.#fanOut(name, payload);
@@ -452,6 +490,8 @@ export class RemoteHub {
 
   async revokeDevice(deviceId: string): Promise<PairedDevice> {
     const device = await this.pairing.revoke(deviceId);
+    // 解绑即清该设备的推送登记与在途待决（token 不再使用，避免残留）。
+    await this.push.clearForDevice(deviceId);
     const endpoint = this.#endpoints.get(deviceId);
     if (endpoint !== undefined) {
       // 先发密文 kick（设备侧知道原因并自行断开），再清端点。
@@ -467,6 +507,40 @@ export class RemoteHub {
 
   async devices(): Promise<{ devices: PairedDevice[] }> {
     return { devices: await this.pairing.listDevices((deviceId) => this.#endpoints.has(deviceId)) };
+  }
+
+  /**
+   * `remote.registerPushToken`：手机端（已配对设备端点）上报 APNs device token，
+   * 绑定到当前调用的端点设备（不信入参 / 拒绝本机调用）。
+   */
+  async registerPushToken(input: RemotePushTokenRegistration): Promise<{ ok: true }> {
+    const deviceId = currentRemoteDeviceId();
+    if (deviceId === null) {
+      throw new AppError('INVALID_STATE', '仅已配对设备可上报推送 token');
+    }
+    await this.push.registerToken(deviceId, input);
+    return { ok: true as const };
+  }
+
+  /**
+   * 出站 `push.request` 帧（明文 `data`，仅 anchor → 中转）：中转不在线时返回 false
+   * （不发），由 RemotePushService 记日志跳过；不抛错、不影响主流程。
+   */
+  async #sendPushRequest(deviceId: string, request: RelayPushRequest): Promise<boolean> {
+    if (this.#closed || this.#relay === null || this.#relay.state !== 'online') return false;
+    const sid = await this.pairing.sessionUlid();
+    // await 期间中转可能已断：再确认一次。
+    if (this.#closed || this.#relay === null || this.#relay.state !== 'online') return false;
+    const envelope: RelayEnvelope = {
+      v: RELAY_PROTOCOL_VERSION,
+      sid,
+      type: 'push.request',
+      did: deviceId,
+      n: 0,
+      data: request,
+    };
+    this.#relay.send(envelope);
+    return true;
   }
 
   async configGet(): Promise<{ enabled: boolean; relayUrl: string }> {
@@ -490,6 +564,12 @@ export class RemoteHub {
 
   async #onRelayFrame(envelope: RelayEnvelope): Promise<void> {
     if (this.#closed || this.#relay === null) return;
+    if (envelope.type === 'push.result') {
+      // 中转对 push.request 的结果（明文 data）：清失效 token / 记日志，不抛错。
+      const parsed = relayPushResultSchema.safeParse(envelope.data);
+      if (parsed.success) await this.push.handleResult(parsed.data, envelope.did);
+      return;
+    }
     if (envelope.type === 'signal') {
       // viewer_left（WP6 加固，DO → anchor 定向）：设备断开，宽限后清端点——
       // 设备列表 / 托盘的在线状态不再虚高；宽限内的任何入站帧（重连的旧 socket
@@ -654,6 +734,15 @@ export class RemoteHub {
     const methods: Record<string, RpcMethodSpec> = {};
     for (const [name, spec] of Object.entries(this.#deps.appMethods())) {
       if (LOCAL_ONLY_METHODS.has(name)) continue;
+      if (REMOTE_BLOCKED_DRAFT_METHODS.has(name)) {
+        methods[name] = {
+          ...spec,
+          handle: () => {
+            throw remoteDraftBlockedError();
+          },
+        };
+        continue;
+      }
       methods[name] = {
         ...spec,
         handle: (input) => withRemoteSource(deviceId, () => spec.handle(input)),
@@ -745,6 +834,7 @@ export class RemoteHub {
   // --- 事件扇出与合流（§4.2）---------------------------------------------------
 
   #fanOut(name: RpcEventName, payload: unknown): void {
+    if (REMOTE_BLOCKED_DRAFT_EVENTS.has(name)) return;
     if (this.#endpoints.size === 0 || this.#relay === null || this.#relay.state !== 'online') {
       return;
     }

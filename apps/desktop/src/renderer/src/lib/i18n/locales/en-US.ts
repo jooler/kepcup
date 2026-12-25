@@ -387,11 +387,14 @@ export const enUS = {
     'Tests use the vendor, model, and API key currently entered (without saving; if the key is blank, the saved key is used) and send one minimal real request. Click Save to persist.',
   'settings.saveAndClose': 'Save and close',
   'settings.capabilityMissingFields': 'Choose a vendor and enter a model ID',
+  'settings.capabilityDecisionModelRequired':
+    'Choose a model that declares the "Decision" capability',
   'settings.capabilityTitle.embedding': 'Embedding model',
   'settings.capabilityTitle.rerank': 'Rerank model',
   'settings.capabilityTitle.multimodal': 'Image recognition model',
   'settings.capabilityTitle.asr': 'Speech recognition model',
   'settings.capabilityTitle.tts': 'Speech generation model',
+  'settings.capabilityTitle.decision': 'Decision model',
   'settings.capabilityHint.embedding':
     'Used for memory retrieval when Vector source is set to Vendor API. Changing the model rebuilds the vector index.',
   'settings.capabilityHint.rerank':
@@ -400,6 +403,8 @@ export const enUS = {
     'Recognizes images as a fallback when the conversation model does not accept image input, and for standalone image understanding calls. Both multimodal models and chat models that accept image input (such as deepseek-flash or glm-5.3-flash) can be selected.',
   'settings.capabilityHint.asr': 'Converts voice messages to text.',
   'settings.capabilityHint.tts': 'Text to speech.',
+  'settings.capabilityHint.decision':
+    'Model used for judgment and decision-making capabilities (more capabilities coming later).',
   'settings.capability.chat': 'Chat',
   'settings.capability.embedding': 'Embedding',
   'settings.capability.rerank': 'Rerank',
@@ -408,6 +413,7 @@ export const enUS = {
   'settings.capability.video': 'Video generation',
   'settings.capability.tts': 'Speech synthesis',
   'settings.capability.asr': 'Speech recognition',
+  'settings.capability.decision': 'Decision',
   'settings.modelPlaceholder': 'Select a model (provider/model ID)',
   'settings.concurrency': 'Per-vendor concurrency limit',
   'settings.providersSection': 'Model vendors and endpoints',
@@ -486,7 +492,7 @@ export const enUS = {
   'settings.modelDialogContextInvalid': 'Context window must be a positive integer',
   'settings.modelDialogCapability': 'Capabilities',
   'settings.modelDialogCapabilityHint':
-    'Declared capabilities become candidates in the "Model Config" slots; chat models must keep "Chat".',
+    'Declared capabilities become candidates in the "Model Config" slots; chat models must keep "Chat". "Decision" is exclusive: checking it clears and locks all other capabilities.',
   'settings.modelDialogCapabilityRequired': 'Declare at least one capability',
   'settings.modelDialogInputImage': 'Accepts image input',
   'settings.modelDialogInputImageHint':
@@ -3144,6 +3150,57 @@ export const enUS = {
   'settings.navUsage': 'Usage',
   'settings.navDiagnostics': 'Diagnostics',
   'settings.navAbout': 'About',
+  'settings.navPower': 'Power control',
+  'settings.powerSectionTitle': 'Power control',
+  'settings.powerSectionHint':
+    'Let digital employees shut down, restart, or sleep this computer when a task ends. On macOS install the power helper once, on Linux install the polkit rule once (admin authorization is requested only at install time), and on Windows the built-in system commands need no install; turning the switch on pre-authorizes actions with no runtime prompts or system dialogs.',
+  'settings.powerWebOnlyHint':
+    'This feature requires the KepCup desktop client (macOS / Windows / Linux)',
+  'settings.powerMacOnlyHint':
+    'Power control is currently supported on macOS, Windows, and Linux only.',
+  'settings.powerLoading': 'Reading power helper status…',
+  'settings.powerHelperTitle': 'Power helper (LaunchDaemon)',
+  'settings.powerHelperInstalled': 'Installed',
+  'settings.powerHelperNotInstalled': 'Not installed',
+  'settings.powerHelperRunningLabel': 'Running state',
+  'settings.powerHelperRunning': 'Running (v{version})',
+  'settings.powerHelperStopped': 'Not running',
+  'settings.powerHelperMissingBuild':
+    'This app build does not include the power helper executable; rebuild the app to install it.',
+  'settings.powerInstall': 'Install power helper',
+  'settings.powerInstalling': 'Installing…',
+  'settings.powerUninstall': 'Uninstall power helper',
+  'settings.powerUninstalling': 'Uninstalling…',
+  'settings.powerRefresh': 'Refresh',
+  'settings.powerInstallHint':
+    'Installing asks for administrator authorization once to install the helper as a system LaunchDaemon (runs as root and accepts only fixed whitelisted power actions). Afterwards, bot shutdown / restart / sleep calls only use the local socket and never show system authorization dialogs.',
+  'settings.powerPending': 'Pending: {action} ({time})',
+  'settings.powerPendingShutdown': 'Shut down',
+  'settings.powerPendingRestart': 'Restart',
+  'settings.powerCancelPending': 'Cancel pending action',
+  'settings.powerCancelling': 'Cancelling…',
+  'settings.powerErrorUnknown': 'Action failed; please try again later.',
+  'settings.powerRiskTitle': 'Pre-authorization notice',
+  'settings.powerRiskBody':
+    'Turning the switch on pre-authorizes digital employees to shut down / restart / sleep / cancel during tasks, with no per-action in-app approval cards at runtime. If the executor or authorization rule is not ready, or the platform is unsupported, the tool returns a clear error without dialogs and never falls back to sudo, osascript, or pkexec at runtime. Turning the switch off removes the power tool from bots.',
+  'settings.powerWindowsTitle': 'Windows power executor (system commands)',
+  'settings.powerWindowsReady': 'Ready (no install needed)',
+  'settings.powerWindowsUnavailable': 'Unavailable',
+  'settings.powerWindowsHint':
+    'Windows uses the built-in shutdown.exe / rundll32.exe commands, which run as a normal user with no install and no UAC or confirmation dialogs. shutdown / restart are timed by Windows itself and can be cancelled during the delay; sleep uses SetSuspendState (if hibernation or hybrid sleep is enabled, Windows may hibernate instead of sleeping).',
+  'settings.powerLinuxTitle': 'Linux power rule (systemd-logind / polkit)',
+  'settings.powerLinuxRuleInstalled': 'polkit rule installed',
+  'settings.powerLinuxRuleNotInstalled': 'polkit rule not installed',
+  'settings.powerLinuxAvailable': 'systemd-logind available',
+  'settings.powerLinuxUnavailable': 'systemd-logind unavailable',
+  'settings.powerLinuxInstall': 'Install polkit rule',
+  'settings.powerLinuxInstalling': 'Installing…',
+  'settings.powerLinuxUninstall': 'Uninstall polkit rule',
+  'settings.powerLinuxUninstalling': 'Uninstalling…',
+  'settings.powerLinuxInstallHint':
+    "Installing asks for administrator authorization once via pkexec and writes a rule to /etc/polkit-1/rules.d/49-kepcup-power.rules that allows shutdown / restart / sleep only for the current user's local sessions. Afterwards bot power actions only use systemctl --no-ask-password and never show authorization or confirmation dialogs.",
+  'settings.powerLinuxRuleMissingHint':
+    'Without the rule, an active local graphical session usually still works; install the rule for locked / inactive sessions and unattended scenarios.',
   // --- D105 computer use ------------------------------------------------------
   'settings.computerUseSectionTitle': 'Computer use',
   'settings.computerUseSectionHint':
@@ -4528,6 +4585,11 @@ export const enUS = {
   'settingsItem.capability.tts.summary': 'Reads text aloud and generates speech',
   'settingsItem.capability.tts.field.provider': 'Provider',
   'settingsItem.capability.tts.field.model': 'Model',
+  'settingsItem.capability.decision.title': 'Decision model',
+  'settingsItem.capability.decision.summary':
+    'Model used for judgment and decision-making capabilities (more capabilities coming later)',
+  'settingsItem.capability.decision.field.provider': 'Provider',
+  'settingsItem.capability.decision.field.model': 'Model',
   'settingsItem.models.embedding-local.title': 'Local embedding model',
   'settingsItem.models.embedding-local.summary':
     'Download and use a local embedding model so memory search no longer depends on provider APIs',

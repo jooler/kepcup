@@ -1,5 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { ExternalUpdateChannel, SensorKind } from '@kepcup/shared';
+import type {
+  ExternalUpdateChannel,
+  PowerHostActionResult,
+  PowerHostStatus,
+  SensorKind,
+} from '@kepcup/shared';
 import { hasE2eArgv } from '../e2e-argv';
 
 // The renderer asks for the core MessagePort through this bridge; the port
@@ -110,13 +115,7 @@ const api = {
             remembered: boolean;
           }>;
           activeMemberId: string | null;
-          status:
-            | 'idle'
-            | 'connecting'
-            | 'connected'
-            | 'unauthenticated'
-            | 'error'
-            | 'unreachable';
+          status: 'idle' | 'connecting' | 'connected' | 'unauthenticated' | 'error' | 'unreachable';
         }>
       > => ipcRenderer.invoke('platform:teamServers:list'),
       add: (input: { url: string }): Promise<{ serverHash: string }> =>
@@ -145,7 +144,9 @@ const api = {
       disconnect: (input: { serverHash: string }): Promise<{ ok: true }> =>
         ipcRenderer.invoke('platform:teamServers:disconnect', input),
       /** 健康检查（whoami 探测）：添加流程第一步，确认服务可用再出现登录表单。 */
-      probe: (input: { url: string }): Promise<{
+      probe: (input: {
+        url: string;
+      }): Promise<{
         reachable: boolean;
         kind: 'team' | 'personal' | 'unknown';
         authenticated?: boolean;
@@ -338,6 +339,15 @@ const api = {
     error: string | null;
     checkedAt: number;
   }> => ipcRenderer.invoke('computer:capabilities-status'),
+  /**
+   * 电源控制（docs/design/70-macos-power-helper.md）：设置页状态与安装 / 卸载 / 取消。
+   * macOS 经 osascript、Linux 经 pkexec 在安装 / 卸载时弹一次管理员授权（Windows 无需安装）；
+   * 运行期的关机 / 重启 / 休眠只走端口 B powerControl.invoke（不弹任何授权或确认框）。
+   */
+  powerStatus: (): Promise<PowerHostStatus> => ipcRenderer.invoke('power:status'),
+  powerInstall: (): Promise<PowerHostActionResult> => ipcRenderer.invoke('power:install'),
+  powerUninstall: (): Promise<PowerHostActionResult> => ipcRenderer.invoke('power:uninstall'),
+  powerCancel: (): Promise<PowerHostActionResult> => ipcRenderer.invoke('power:cancel'),
   /** Open bot browser pages (bot × conversation); pushed on every open / close. */
   getBotBrowserPages: (): Promise<Array<{ botId: string; conversationId: string }>> =>
     ipcRenderer.invoke('browser:pages'),

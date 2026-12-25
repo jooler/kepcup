@@ -9,11 +9,12 @@
  * 不落盘、不记录 IP 本身——IP 只作为计数键存活于内存,见设计 §7)。
  */
 
+import type { WorkerApnsEnv } from './apns';
 import { RELAY_SESSION_ID_PATTERN } from './envelope';
 import { IpSessionLimiter } from './ip-limiter';
 import { RelaySession } from './relay-session';
 
-export interface Env {
+export interface Env extends WorkerApnsEnv {
   /** `durable_objects` 绑定:每会话一个 RelaySession 实例。 */
   RELAY_SESSION: DurableObjectNamespace;
   /** `assets.binding`:Worker 侧兜底取静态资产。 */

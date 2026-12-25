@@ -1,5 +1,10 @@
 import type { PlatformInfo } from '$lib/shim';
-import type { SensorKind, SensorPermissionStatus } from '@kepcup/shared';
+import type {
+  PowerHostActionResult,
+  PowerHostStatus,
+  SensorKind,
+  SensorPermissionStatus,
+} from '@kepcup/shared';
 
 /**
  * `window.kepcup` 的 web 垫片（D96 WP5，web-main.ts 在动态 import ./main.ts 之前
@@ -17,6 +22,32 @@ import type { SensorKind, SensorPermissionStatus } from '@kepcup/shared';
  *  - `isWeb: true` 是端点形态的唯一定位标记；`portNonce` / `windowMaterial` /
  *    `isE2e` 给垫值（port 握手、亚克力判断与界面测试缝在 web 里都不会发生）。
  */
+
+function webPowerUnavailable(): PowerHostActionResult {
+  const status = {
+    platform: 'web',
+    backend: null,
+    supported: false,
+    available: false,
+    installSupported: false,
+    helperBundled: false,
+    helperInstalled: false,
+    helperRunning: false,
+    helperVersion: null,
+    allowedUid: 0,
+    socketPath: '',
+    pending: null,
+    error: null,
+  };
+  return {
+    ok: false,
+    status,
+    error: {
+      code: 'POWER_UNSUPPORTED',
+      message: '此功能需要在 KepCup 桌面客户端（macOS / Windows / Linux）使用',
+    },
+  };
+}
 
 /** Permissions API 的媒体权限名（Safari 旧版不支持 → 走 label 探测回退）。 */
 const SENSOR_PERMISSION_NAMES: Record<SensorKind, 'microphone' | 'camera'> = {
@@ -151,7 +182,11 @@ export function installWebShim(version: string): void {
     // 远程端点一律 desktop-only 拒绝（endpointCapabilityIdSchema 'computer-use'）。
     computerStop: () => Promise.resolve({ stopped: false }),
     computerPermissionStatus: () =>
-      Promise.resolve({ accessibility: 'unknown', screenRecording: 'unknown', directCapture: 'unknown' }),
+      Promise.resolve({
+        accessibility: 'unknown',
+        screenRecording: 'unknown',
+        directCapture: 'unknown',
+      }),
     computerPermissionProbeCapture: () =>
       Promise.resolve({
         status: { accessibility: 'unknown', screenRecording: 'unknown', directCapture: 'unknown' },
@@ -160,6 +195,26 @@ export function installWebShim(version: string): void {
     computerPermissionOpen: noop,
     computerCapabilitiesStatus: () =>
       Promise.resolve({ available: false, error: null, checkedAt: 0 }),
+    // 电源控制（docs/design/70-macos-power-helper.md）：仅桌面端具备（执行器在本机）。
+    powerStatus: (): Promise<PowerHostStatus> =>
+      Promise.resolve({
+        platform: 'web',
+        backend: null,
+        supported: false,
+        available: false,
+        installSupported: false,
+        helperBundled: false,
+        helperInstalled: false,
+        helperRunning: false,
+        helperVersion: null,
+        allowedUid: 0,
+        socketPath: '',
+        pending: null,
+        error: null,
+      }),
+    powerInstall: () => Promise.resolve(webPowerUnavailable()),
+    powerUninstall: () => Promise.resolve(webPowerUnavailable()),
+    powerCancel: () => Promise.resolve(webPowerUnavailable()),
     updateStatus: () => Promise.resolve(null),
     installUpdateNow: () => Promise.resolve({ ok: false, message: 'desktop-only' }),
     checkForUpdate: () => Promise.resolve({ ok: false, message: 'desktop-only' }),

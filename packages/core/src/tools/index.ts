@@ -49,7 +49,9 @@ import { buildMailTools, mailBoundFor, type MailSetupFacade } from './mail-tools
 import type { MailService } from '../mail/service.js';
 import { buildBrowserTools } from './browser.js';
 import { buildComputerTools, type ComputerToolDeps } from './computer-tools.js';
+import { buildPowerTools } from './power-tools.js';
 import type { ComputerHostRpc } from '../computer/facade.js';
+import type { PowerHostRpc } from '../power/facade.js';
 import type { ApprovalsService } from '../permissions/approvals.js';
 import { buildImageTools, type MediaToolFacade } from './image-tools.js';
 import { buildSpeechTools } from './speech-tools.js';
@@ -246,6 +248,11 @@ export interface ResponseToolDeps {
    * helper 可用」决定是否提供；对话轮不传。
    */
   computer?: ComputerToolGate | undefined;
+  /**
+   * 电源控制（docs/design/70-macos-power-helper.md，仅任务 loop 注册）：present =
+   * 设置 `powerEnabled` 开启（orchestrator 门控）；开关即一次性预授权，运行期不弹确认。
+   */
+  power?: { host: PowerHostRpc } | undefined;
   /**
    * 对话式新建（setup interview，UI 改版）：仅在 bots.setup_state =
    * 'interviewing' 时提供，注册 save_profile / finish_setup 两个专属工具。
@@ -1634,6 +1641,10 @@ export async function buildResponseTools(input: {
         })
       : [];
 
+  // 电源控制（docs/design/70-macos-power-helper.md）：仅任务 loop、设置开启时注入。
+  const powerTools =
+    deps.power !== undefined ? buildPowerTools({ identity, power: deps.power.host }) : [];
+
   // 对话式新建（setup interview）：访谈期间才注册，正常运行的 Bot 不可见。
   const setupTools =
     deps.setup !== undefined
@@ -1953,6 +1964,8 @@ export async function buildResponseTools(input: {
     ...browserTools,
     // D105：计算机操控只在任务面（重副作用；对话轮不注册）。
     ...computerTools,
+    // 电源控制：同样只在任务面（设置开关已作为预授权）。
+    ...powerTools,
     ...imageTools,
     ...speechTools,
     ...webTools,

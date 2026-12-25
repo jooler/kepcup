@@ -11,9 +11,10 @@
   import { fly } from 'svelte/transition';
   import { motionMs, MOTION } from '$lib/motion';
   import { swipeAwareFlyOut } from '$lib/features/web-shell/layer-transition';
-  import { narrowLayout } from './narrow-layout.svelte';
-  import { showNarrowTabBar } from './narrow-layout';
+  import { narrowLayout, bindNarrowTeamMode } from './narrow-layout.svelte';
+  import { resolveNarrowTab, showNarrowTabBar } from './narrow-layout';
   import { bindNarrowRouting } from './narrow-routing.svelte';
+  import { teamContext } from '$lib/features/team/team-context.svelte';
 
   /**
    * 窄屏外壳（33-narrow-layout，未来移动端的导航参考）：单栏一屏一页——底部
@@ -35,9 +36,20 @@
   // (chat.teamBotCreate) occupy the detail layer like an open conversation: on
   // the list page currentId is null, so looking at currentId alone would make
   // the "new project" / "new server Bot" click do nothing.
+  // 团队服务器模式：底部「扩展」tab 隐藏（用户端没有配置扩展的能力），且窄屏
+  // tab 选择 / 深链不能落到「扩展」。先同步绑定判定（NarrowShell 挂载即生效），
+  // 再在 effect 里把已选中的「扩展」tab 回落到合法 tab（进入团队模式前选中，或
+  // 首次探测 / 登录后动态进入团队模式）。
+  bindNarrowTeamMode(() => teamContext.endpointIsTeam);
+  const teamMode = $derived(teamContext.endpointIsTeam);
+  const currentTab = $derived(resolveNarrowTab(narrowLayout.tab, teamMode));
+  $effect(() => {
+    if (teamMode && narrowLayout.tab === 'extensions') narrowLayout.selectTab('chats');
+  });
+
   const showDetail = $derived(chat.currentId !== null || chat.mainAreaOccupied);
   const showTabBar = $derived(
-    showNarrowTabBar(narrowLayout.tab, showDetail, narrowLayout.botDetailOpen),
+    showNarrowTabBar(currentTab, showDetail, narrowLayout.botDetailOpen),
   );
 
   // 会话变化 → 对话 tab。扩展中心深链 → 扩展 tab 由 shell.openExtensionCenter 直接
@@ -50,7 +62,7 @@
 
 <Tooltip.Provider delayDuration={0}>
   <div class="relative flex min-h-0 min-w-0 flex-1 flex-col" data-testid="narrow-shell">
-    {#if narrowLayout.tab === 'chats'}
+    {#if currentTab === 'chats'}
       <!-- 对话 tab：列表层常驻在详情层之下（跟手返回要露出真实的列表与底部 tab 栏）。
            详情打开时列表层仍留在 DOM（滚动位置与订阅不丢），但 inert + 隐藏于辅助技术；
            详情层绝对铺满并铺不透明背景（macOS 毛玻璃只保留在列表页侧栏）。 -->
@@ -89,9 +101,9 @@
         {/if}
       </div>
     {:else}
-      {#if narrowLayout.tab === 'contacts'}
+      {#if currentTab === 'contacts'}
         <NarrowContactsPage />
-      {:else if narrowLayout.tab === 'extensions'}
+      {:else if currentTab === 'extensions'}
         <NarrowExtensionsPage />
       {:else}
         <NarrowMePage />

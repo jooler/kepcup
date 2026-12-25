@@ -298,6 +298,14 @@ export interface MailServiceDeps {
   /** 实例归属解析（P3）；测试 / 无插件环境可省（全部回落无主账号行为）。 */
   instanceOwner?: MailInstanceOwnerPort | undefined;
   /**
+   * P2 注入模型：属主插件是否在 Bot 的有效启用集里（入站推送的校验之一，与「绑定」
+   * AND）。真实装配由 start.ts 注入，与 IM 的 pluginEnabledForBot 同口径；未注入时
+   * 对实例账号 fail-closed。无属主插件的历史账号（instanceId === null）不受此门控
+   * 约束，仍按绑定决定。
+   */
+  pluginEnabledForBot?:
+    ((botId: string, pluginId: string) => boolean | Promise<boolean>) | undefined;
+  /**
    * 62.11 C2 主体目录（可选）：入站提醒开直聊时的通知对象
    * （`ownerForChannel('mail', accountId)`，62.07 §3）。缺省 / 无 owner =
    * 无主直聊（单用户现状）。
@@ -873,8 +881,12 @@ export class MailService {
       // 提醒的落点（各绑定 Bot 的直聊）在游标事务之外先开好：openDirect 自带事务，不是
       // 游标事务的一部分（与异步化之前的顺序一致——先开直聊，再写游标）。
       const owner = this.#channelOwner(accountId);
+      const accountPluginId = await this.#accountPluginId(account);
       const targets: Array<{ botId: string; conversationId: string }> = [];
       for (const binding of await this.store.bindings(accountId)) {
+        // 绑定只是第一层：Bot 还必须在其插件设置里启用该账号的属主插件。
+        // 插件被移除 / 停用后残留的绑定不再推送（与 IM 的 #eligibleBindings 同口径）。
+        if (!(await this.#pluginAllowsBot(binding.botId, accountPluginId))) continue;
         const bot = await this.#deps.bots.get(binding.botId);
         if (bot === null || bot.status !== 'active') continue;
         const { conversation } = await this.#deps.conversations.openDirect(
@@ -954,6 +966,8 @@ export class MailService {
     if (account === null) return;
     if (!(await this.store.bindings(account.id)).some((binding) => binding.botId === payload.botId))
       return;
+    // 入队到投递之间 Bot 可能移除了该插件：投递前复检启用集（与 IM runAlertJob 同口径）。
+    if (!(await this.#pluginAllowsBot(payload.botId, await this.#accountPluginId(account)))) return;
     const owner = this.#channelOwner(account.id);
     const conversationId =
       job.conversation_id ??
@@ -1014,8 +1028,9 @@ export class MailService {
       unseen?: boolean;
       limit?: number;
     },
+    extraPluginIds?: ReadonlySet<string>,
   ): Promise<string> {
-    const account = await this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId, extraPluginIds);
     const limit = Math.min(LIST_MAX, Math.max(1, input.limit ?? LIST_DEFAULT));
     const messages = await this.#withFolder(account, input.folder, async (client) => {
       const uids = (await client.search({ unseen: input.unseen === true }))
@@ -1030,8 +1045,9 @@ export class MailService {
     botId: string,
     conversationId: string,
     input: { accountId?: string | undefined; folder?: string | undefined; uid: number },
+    extraPluginIds?: ReadonlySet<string>,
   ): Promise<string> {
-    const account = await this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId, extraPluginIds);
     const [message] = await this.#withFolder(account, input.folder, (client) =>
       client.fetch([input.uid], true),
     );
@@ -1077,8 +1093,9 @@ export class MailService {
       query: MailSearchQuery;
       limit?: number;
     },
+    extraPluginIds?: ReadonlySet<string>,
   ): Promise<string> {
-    const account = await this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId, extraPluginIds);
     const limit = Math.min(LIST_MAX, Math.max(1, input.limit ?? LIST_DEFAULT));
     // keyword 是 IMAP atom：先按标签校验拦成 INVALID_INPUT，别让 imapflow 的
     // InvalidSearchQuery 落进 #wrap 变成误导性的「连接失败」。
@@ -1108,8 +1125,9 @@ export class MailService {
       seen?: boolean | undefined;
       flagged?: boolean | undefined;
     },
+    extraPluginIds?: ReadonlySet<string>,
   ): Promise<string> {
-    const account = await this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId, extraPluginIds);
     const uids = cleanUids(input.uids, 'uids');
     const additions: string[] = [];
     const removals: string[] = [];
@@ -1152,8 +1170,9 @@ export class MailService {
       add?: string[] | undefined;
       remove?: string[] | undefined;
     },
+    extraPluginIds?: ReadonlySet<string>,
   ): Promise<string> {
-    const account = await this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId, extraPluginIds);
     const add = (input.add ?? []).map((tag) => cleanMailTag(tag, '标签'));
     const remove = (input.remove ?? []).map((tag) => cleanMailTag(tag, '标签'));
     if (input.uids === undefined) {
@@ -1204,8 +1223,9 @@ export class MailService {
       uids: number[];
       destination: string;
     },
+    extraPluginIds?: ReadonlySet<string>,
   ): Promise<string> {
-    const account = await this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId, extraPluginIds);
     const uids = cleanUids(input.uids, 'uids');
     const destination = cleanFolderPath(input.destination, '目标文件夹');
     const result = await this.#withFolder(account, input.folder, async (client) => {
@@ -1237,8 +1257,9 @@ export class MailService {
     botId: string,
     conversationId: string,
     input: { accountId?: string | undefined; folder?: string | undefined; uids: number[] },
+    extraPluginIds?: ReadonlySet<string>,
   ): Promise<string> {
-    const account = await this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId, extraPluginIds);
     const uids = cleanUids(input.uids, 'uids');
     await this.#withFolder(account, input.folder, async (client) => {
       if (!client.capabilities.includes('UIDPLUS')) {
@@ -1268,11 +1289,12 @@ export class MailService {
       subject: string;
       text: string;
     },
+    extraPluginIds?: ReadonlySet<string>,
   ): Promise<string> {
     if (identity.botId === null || identity.conversationId === null) {
       throw new AppError('INVALID_INPUT', '当前执行没有对话上下文，无法保存草稿');
     }
-    const account = await this.#bound(identity.botId, input.accountId);
+    const account = await this.#bound(identity.botId, input.accountId, extraPluginIds);
     const to = cleanAddresses(input.to, '收件人');
     const cc = cleanAddresses(input.cc ?? [], '抄送');
     const bcc = cleanAddresses(input.bcc ?? [], '密送');
@@ -1309,8 +1331,9 @@ export class MailService {
     botId: string,
     conversationId: string,
     input: { accountId?: string | undefined },
+    extraPluginIds?: ReadonlySet<string>,
   ): Promise<string> {
-    const account = await this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId, extraPluginIds);
     const folders = await this.#withAccount(account, (client) => client.listFolders());
     const body =
       folders.length === 0
@@ -1328,8 +1351,9 @@ export class MailService {
     botId: string,
     conversationId: string,
     input: { accountId?: string | undefined; path: string },
+    extraPluginIds?: ReadonlySet<string>,
   ): Promise<string> {
-    const account = await this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId, extraPluginIds);
     const path = cleanFolderPath(input.path, '文件夹名');
     const result = await this.#withAccount(account, (client) => client.createFolder(path));
     return this.#writeReceipt(
@@ -1342,8 +1366,9 @@ export class MailService {
     botId: string,
     conversationId: string,
     input: { accountId?: string | undefined; path: string; newPath: string },
+    extraPluginIds?: ReadonlySet<string>,
   ): Promise<string> {
-    const account = await this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId, extraPluginIds);
     const newPath = cleanFolderPath(input.newPath, '新文件夹名');
     const target = await this.#mutableFolder(account, input.path, '原文件夹名');
     await this.#withAccount(account, (client) => client.renameFolder(target.path, newPath));
@@ -1354,8 +1379,9 @@ export class MailService {
     botId: string,
     conversationId: string,
     input: { accountId?: string | undefined; path: string },
+    extraPluginIds?: ReadonlySet<string>,
   ): Promise<string> {
-    const account = await this.#bound(botId, input.accountId);
+    const account = await this.#bound(botId, input.accountId, extraPluginIds);
     const target = await this.#mutableFolder(account, input.path, '文件夹名');
     await this.#withAccount(account, (client) => client.deleteFolder(target.path));
     return this.#writeReceipt(account, `文件夹 ${target.path} 已删除（里面的邮件一并删除）。`);
@@ -1482,11 +1508,12 @@ export class MailService {
       text: string;
       signal?: AbortSignal;
     },
+    extraPluginIds?: ReadonlySet<string>,
   ): Promise<string> {
     if (identity.botId === null || identity.conversationId === null) {
       throw new AppError('INVALID_INPUT', '当前执行没有对话上下文，无法发信');
     }
-    const account = await this.#bound(identity.botId, input.accountId);
+    const account = await this.#bound(identity.botId, input.accountId, extraPluginIds);
     const to = cleanAddresses(input.to, '收件人');
     const cc = cleanAddresses(input.cc ?? [], '抄送');
     const bcc = cleanAddresses(input.bcc ?? [], '密送');
@@ -1518,7 +1545,7 @@ export class MailService {
       throw new AppError('APPROVAL_DENIED', '用户未批准发送这封邮件');
     }
     // 审批可能挂了很久：账号可能已被删除或解绑，授权码和服务器也可能已更新。以现在的状态为准。
-    const current = await this.#bound(identity.botId, account.id);
+    const current = await this.#bound(identity.botId, account.id, extraPluginIds);
     const password = await this.#deps.secrets.getValue(await this.#passwordName(current));
     if (password === null) throw new AppError('MAIL_AUTH_FAILED', '邮箱授权码不存在，请重新填写');
     try {
@@ -1824,19 +1851,55 @@ export class MailService {
   }
 
   /** 该 Bot 绑定的邮箱账号行（绑定已删 / 账号已删的不出现），保持绑定顺序。只读 → 并发取。 */
-  async #boundAccountsOf(botId: string): Promise<MailAccountRecord[]> {
-    const rows = await Promise.all(
-      (await this.store.bindingsForBot(botId)).map((binding) => this.store.get(binding.accountId)),
-    );
-    return rows.filter((row): row is MailAccountRecord => row !== null);
+  async #boundAccountsOf(
+    botId: string,
+    extraPluginIds?: ReadonlySet<string>,
+  ): Promise<MailAccountRecord[]> {
+    const rows = (
+      await Promise.all(
+        (await this.store.bindingsForBot(botId)).map((binding) =>
+          this.store.get(binding.accountId),
+        ),
+      )
+    ).filter((row): row is MailAccountRecord => row !== null);
+    if (extraPluginIds === undefined) return rows;
+    // P2 注入模型：属主插件不在该 Bot 的有效启用集里 → 账号不可见（与 visibleMailAccounts
+    // 同口径；无属主插件的历史账号恒放行）。工具侧各操作统一经 #bound 走这一层。
+    const pluginIds = await Promise.all(rows.map((row) => this.#accountPluginId(row)));
+    return rows.filter((_, index) => {
+      const pluginId = pluginIds[index] ?? null;
+      return pluginId === null || extraPluginIds.has(pluginId);
+    });
   }
 
-  async #bound(botId: string, raw: string | undefined): Promise<MailAccountRecord> {
-    const resolved = resolveBoundAccount(await this.#boundAccountsOf(botId), raw);
+  async #bound(
+    botId: string,
+    raw: string | undefined,
+    extraPluginIds?: ReadonlySet<string>,
+  ): Promise<MailAccountRecord> {
+    const resolved = resolveBoundAccount(await this.#boundAccountsOf(botId, extraPluginIds), raw);
     if (resolved.ok) {
       return resolved.account;
     }
     throw new AppError(resolved.code, resolved.message);
+  }
+
+  /** 账号的属主插件 id（无主历史账号 = null）。 */
+  async #accountPluginId(account: { instanceId: string | null }): Promise<string | null> {
+    if (account.instanceId === null) return null;
+    const owner = (await this.#deps.instanceOwner?.ownerOf(account.instanceId)) ?? null;
+    return owner?.pluginId ?? null;
+  }
+
+  /**
+   * 属主插件启用集校验：无属主插件的历史账号恒放行（只受绑定约束）；有属主插件时
+   * 要求 pluginEnabledForBot 判定通过；端口未注入时 fail-closed（不放行实例账号）。
+   */
+  async #pluginAllowsBot(botId: string, pluginId: string | null): Promise<boolean> {
+    if (pluginId === null) return true;
+    const port = this.#deps.pluginEnabledForBot;
+    if (port === undefined) return false;
+    return await port(botId, pluginId);
   }
 
   async #require(id: string): Promise<MailAccountRecord> {

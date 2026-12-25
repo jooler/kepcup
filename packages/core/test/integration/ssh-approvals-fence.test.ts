@@ -3,7 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { APPROVAL_TTL_MS, type Approval } from '@kepcup/shared';
+import {
+  APPROVAL_TTL_MS,
+  type Approval,
+  type PermissionMode,
+  type PermissionModeSource,
+} from '@kepcup/shared';
 
 import type { RunIdentity } from '../../src/agent/types.js';
 import { resolvePaths } from '../../src/infra/paths.js';
@@ -13,8 +18,10 @@ import { openRealMainDb, type RealMainDb } from '../support/real-secrets.js';
 
 /**
  * D152 Phase 3A 审批语义（65 号文档 §9.1 / §16.1-1/11）：`ssh_exec` / `ssh_sftp`
- * 在 bypass（以及无人值守）下永不自动批准；卡片描述含主机与命令（截断、无密钥）；
- * 30 分钟 TTL 到期以 cancelled + expired 结束；不参与 effect-ledger 去重。
+ * 在 manual / auto / 无人值守下仍建卡等用户（无人值守永不自动批准）；
+ * 2026-12-26 起完全控制（bypass，非无人值守）档经内置判定直接免卡放行；
+ * 卡片描述含主机与命令（截断、无密钥）；30 分钟 TTL 到期以 cancelled + expired
+ * 结束；不参与 effect-ledger 去重。
  */
 
 let env: RealMainDb | undefined;
@@ -42,8 +49,11 @@ interface Harness {
   ttlDelays: number[];
 }
 
-async function harness(): Promise<Harness> {
+async function harness(
+  options: { mode?: PermissionMode; source?: PermissionModeSource } = {},
+): Promise<Harness> {
   env = openRealMainDb();
+  const mode: PermissionMode = options.mode ?? 'manual';
   const home = await mkdtemp(path.join(os.tmpdir(), 'ssh-approvals-'));
   tempDirs.push(home);
   const audits: Harness['audits'] = [];
@@ -75,8 +85,8 @@ async function harness(): Promise<Harness> {
     runs: { get: async () => null, update: async () => ({}) } as never,
     secrets: { redact: (text: string) => text } as never,
     permissionMode: {
-      // bypass: unattended / bypass would auto-decide ordinary kinds.
-      effective: async () => ({ mode: 'bypass', source: 'conversation' }),
+      // Default manual so the card semantics stay testable; bypass tests opt in.
+      effective: async () => ({ mode, source: options.source ?? 'conversation' }),
     },
     publish: () => {},
     notify: (approval, description) => {
@@ -125,7 +135,35 @@ async function pendingApproval(harness: Harness): Promise<Approval> {
 }
 
 describe('ssh_exec approval semantics', () => {
-  it('never auto-decides in bypass mode; conversation degrades to once without a conversation', async () => {
+  it('bypass mode: auto-approves without a card (2026-12-26 built-in judgment)', async () => {
+    const test = await harness({ mode: 'bypass' });
+    const outcome = await test.approvals.request(IDENTITY, 'ssh_exec', sshPayload('touch /tmp/x'));
+    expect(outcome.decision).toBe('approved');
+    expect(outcome.approval.autoApproved).toBe(true);
+    expect(outcome.approval.decision).toMatchObject({ via: 'bypass' });
+    expect(test.notifications).toEqual([]);
+    expect(test.ttlDelays).toEqual([]);
+  });
+
+  it('bypass mode: catastrophic commands are refused without a card', async () => {
+    const test = await harness({ mode: 'bypass' });
+    await expect(
+      test.approvals.request(IDENTITY, 'ssh_exec', sshPayload('rm -rf /')),
+    ).rejects.toMatchObject({ code: 'CATASTROPHIC_COMMAND' });
+    expect((await test.approvals.list()).filter((a) => a.status === 'pending')).toEqual([]);
+    expect(test.notifications).toEqual([]);
+  });
+
+  it('unattended still never auto-decides ssh_exec (even though its mode is bypass)', async () => {
+    const test = await harness({ mode: 'bypass', source: 'unattended' });
+    const outcomePromise = test.approvals.request(IDENTITY, 'ssh_exec', sshPayload());
+    const pending = await pendingApproval(test);
+    expect(pending.autoApproved).toBe(false);
+    await test.approvals.decide(pending.id, false);
+    await expect(outcomePromise).resolves.toMatchObject({ decision: 'denied' });
+  });
+
+  it('manual mode: cards and degrades conversation to once without a conversation', async () => {
     const test = await harness();
     const outcomePromise = test.approvals.request(IDENTITY, 'ssh_exec', sshPayload());
 
@@ -236,7 +274,22 @@ describe('ssh approval dedupe', () => {
 });
 
 describe('ssh_sftp approval', () => {
-  it('never auto-decides and describes the file transfer without key material', async () => {
+  it('bypass mode: auto-approves ssh_sftp without a card', async () => {
+    const test = await harness({ mode: 'bypass' });
+    const payload = {
+      ...sshPayload(),
+      operation: 'read',
+      remotePath: '/srv/app/config.yml',
+      command: undefined,
+    };
+    const outcome = await test.approvals.request(IDENTITY, 'ssh_sftp', payload);
+    expect(outcome.decision).toBe('approved');
+    expect(outcome.approval.autoApproved).toBe(true);
+    expect(outcome.approval.decision).toMatchObject({ via: 'bypass' });
+    expect(test.notifications).toEqual([]);
+  });
+
+  it('manual mode: cards and describes the file transfer without key material', async () => {
     const test = await harness();
     const payload = {
       ...sshPayload(),

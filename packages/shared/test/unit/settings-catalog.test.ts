@@ -130,6 +130,7 @@ describe('settings catalog integrity', () => {
     expect(userOnly.sort()).toEqual(
       [
         'computer.control',
+        'power.control',
         'browser.real-driver',
         'connections.taint-guard',
         'environment.allowlist',
@@ -152,6 +153,7 @@ describe('settings catalog integrity', () => {
       if (
         entry.id === 'plugins.marketplace' ||
         entry.id === 'computer.control' ||
+        entry.id === 'power.control' ||
         entry.id === 'browser.real-driver' ||
         entry.id === 'general.bot-home-trust'
       )
@@ -441,6 +443,7 @@ describe('store.generic discipline (todo/settings-catalog-registry.md §4.2.4)',
       'profile.user-name',
       'browser.real-driver',
       'computer.control',
+      'power.control',
       'general.workbench',
       'general.show-butler',
       'general.bot-home-trust',

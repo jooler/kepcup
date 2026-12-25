@@ -15,7 +15,7 @@ headless（D102）让同一个大脑可以被任意设备连接：账号密码�
 ## 决策
 
 - **D119 客户端身份与在线状态**：每个客户端有稳定的 `clientId`、可读的 `clientName` 与派生颜色；core 新增纯内存 `PresenceService`，提供 `collab.presence.*` RPC 与 `collab.presenceChanged` 事件，按会话广播「谁在看 / 谁在输入 / 编辑者的光标在哪」。在线状态不落库、不进审计、不进 Bot 上下文。配对模式 `clientId` 复用已认证的 `deviceId`；账号密码模式由客户端生成并持久化，同一客户端的多个标签页折叠为一条 presence。
-- **D120 共享草稿（单写者租约）**：草稿从各端 localStorage 升级为 core 的服务端单一事实来源（`composer_drafts` 表）；同一会话同一时刻只有一个编辑者（租约 20s，编辑续期）；2026-12 起取消显式「接管」按钮，失去租约的终端在继续输入 / 发送时自动 force claim 交接。其他终端实时镜像编辑者的草稿与光标。更新采用**整份文档快照 + version**，不做 OT/CRDT；发送经 `collab.draft.send` 原子完成「校验租约与版本 → 落消息 → 清草稿 → 释放租约」。localStorage 降级为断线/崩溃缓冲与旧版本迁移来源。
+- **D120 共享草稿（单写者租约）**：草稿从各端 localStorage 升级为 core 的服务端单一事实来源（`composer_drafts` 表）；同一会话同一时刻只有一个编辑者（租约 20s，编辑续期）；2026-12 起取消显式「接管」按钮，失去租约的终端在继续输入 / 发送时自动 force claim 交接。其他同实例终端实时镜像编辑者的草稿与光标。更新采用**整份文档快照 + version**，不做 OT/CRDT；发送经 `collab.draft.send` 原子完成「校验租约与版本 → 落消息 → 清草稿 → 释放租约」。localStorage 降级为断线/崩溃缓冲与旧版本迁移来源。**2026-12-25 起：草稿正文不跨远程 / 中转连接**——`RemoteHub`（D96 配对 / 中转）与 `SessionHub`（D102 直连）不扇出 `collab.draft*` 事件、拒绝 `collab.draft.*` RPC，远程客户端（手机 / PWA）的草稿只存本机并经 `messages.send` 直发；桌面本机连接与团队服务器按成员分桶的草稿同步不受影响。
 - **D121 远端光标与操作归属**：编辑者广播 ProseMirror 文档位置 `selection {anchor, head, docVersion}`，接收端在 `docVersion` 一致时用 Decoration 绘制彩色光标与名字标签；用户消息与审批决定携带 `client {id, name}`，多端在线时消息显示「来自 X」，审批竞争失败方看到「已被 X 处理」。这一层只做归属与感知，不改变任何业务语义（消息仍直发、审批仍首胜、运行仍幂等）。
 
 ## 1 目标与非目标
@@ -24,7 +24,7 @@ headless（D102）让同一个大脑可以被任意设备连接：账号密码�
 
 - 同一会话内实时显示在线客户端（头像 + 名称）、谁正在输入、编辑者的光标位置。
 - 同一会话同一时刻只有一个编辑者；其他人看到实时镜像与远端光标，继续输入 / 发送时自动交接编辑权（无显式「接管」按钮）。
-- 草稿跨设备连续：换设备打开同一会话能看到同一份未发送内容（服务端单一事实来源）。
+- 草稿在同实例本机连接（及团队服务器同成员分桶）内连续；经中转 / 远程连接的设备各自保留本机草稿，未发送正文不跨远程传输。
 - 多客户端下的操作可归属：消息与审批决定能显示「来自谁 / 已被谁处理」。
 - 不改变既有语义：消息直发、运行中断言、审批首胜、数据单库；不引入 CRDT、不引入新同步层。
 
@@ -180,7 +180,7 @@ CREATE TABLE composer_drafts (
 
 ### 4.5 更新管道
 
-- 客户端在编辑器 `update` 后 200ms 防抖，发送整份 doc 快照 + `baseVersion`；服务端接受后 version+1，广播 `collab.draftChanged {conversationId, draft}`。
+- 客户端在编辑器 `update` 后 200ms 防抖，发送整份 doc 快照 + `baseVersion`；服务端接受后 version+1，向允许接收草稿事件的本机 / 成员连接广播 `collab.draftChanged {conversationId, draft}`（经 RemoteHub / SessionHub 的远程端点不收发草稿）。
 - **IME 保护**：`compositionstart` 到 `compositionend` 期间不发送文本更新（避免把拼音中间态广播给其他人），`compositionend` 后立即冲刷一次；光标位置仍可更新。渲染端只在快照 `revision` 推进时写回编辑器：组合结束的重跑不会拿 store 里的旧快照（如发送清空后的空文档）覆盖刚上屏的拼音；本机有未确认编辑时以本地为准，等服务端确认推送。
 - 服务端按会话合流广播：最小间隔 300ms，保留最新快照；单份序列化 >64KB 时降到 1s，>128KB 时降到 2s（延迟档位变化会重排定时器）。
 - 上限：`COLLAB_DRAFT_MAX_BYTES = 256KB`（整份 doc + mentions + reply + attachments 的序列化字节数，低于 512KB 的 RPC 帧上限，给 JSON-RPC 包装留余量）；超限返回 `INVALID_INPUT`，客户端提示「草稿过大」并保留本地内容。
@@ -258,6 +258,7 @@ CREATE TABLE composer_drafts (
 ## 8 安全与隐私
 
 - **信任域不变**：同一自托管实例的所有已登录客户端本就共享全部数据（D96：配对设备 ≡ 本机用户；D102：账号密码）。草稿与在线状态不扩大数据面。
+- **草稿不跨远程 / 中转连接（2026-12-25）**：未发送的输入内容只留在本机——`RemoteHub` / `SessionHub` 不转发 `collab.draftChanged` / `collab.draftOwnerChanged` / `collab.draftCleared`，远程端点调用 `collab.draft.*` 一律 `FORBIDDEN`（客户端转 `offline` 本机草稿模式，不再重试草稿 RPC，发送回退 `messages.send`）；中转仍是零持久化哑管道，帧内不再携带草稿正文。在线状态 / 「正在输入」等不含正文的状态信号不受影响。
 - **落盘**：草稿进 `main.db`，受整库加密保护（D25/D102 file keystore 的风险提示同样适用）；在线状态只在内存。
 - **不进审计、不进 Bot 上下文**：presence/草稿心跳不调用 `AuditService`；草稿内容在发送前永远不进入模型。
 - **身份防冒用**：服务端把 clientId 绑定到连接，覆盖 presence、草稿、消息与审批归属方法；同一连接不能改身份。配对模式直接用已认证 `deviceId`，不接受客户端自报。
@@ -288,7 +289,7 @@ CREATE TABLE composer_drafts (
 - **shared**：schema round-trip、RPC 目录登记、事件目录、常量边界。
 - **core presence**：update 合并、TTL 过期、leave 幂等、按会话合流、连接绑定/改身份拒绝、宿主 close 清理。
 - **core drafts**：claim / 续期 / 过期 / force claim、connectionId 级租约、version 冲突、`draft.send` 事务内清草稿（含路由失败注入）、会话删除级联、迁移、附件清扫引用保护、大小/深度/mention 上限、限流。
-- **集成**：临时数据目录 + 真实 `SessionHub`，3 条 WS 连接跑「A 输入 → B 看到草稿与光标 → B 输入自动交接 → A 失去编辑权 → 发送后全端清空」；身份冒用与 `DRAFT_BUSY` 有断言；租约过期由 core 单测覆盖。
+- **集成**：临时数据目录 + 真实 `SessionHub`，多连接验证：草稿 RPC 全部 `FORBIDDEN`、不下发草稿事件，`messages.send` 正常并带客户端归属；草稿租约 / 自动交接 / 版本冲突 / 发送清空由 core 单测与桌面本机连接测试覆盖。RemoteHub 单测验证草稿事件不进中转、草稿 RPC 被拒。
 - **渲染端**：三态状态机、远端光标版本校验（`remote-caret-model`）、selection 心跳/清理、IME 组合期不广播、旧草稿 v2→v3 迁移与键清理、断线 pending 保留与 stale 恢复、非持有端输入自动 force claim、发送期间新草稿保留、多端状态列表标签（用户 - 设备 / 两种动作）排序。
 - **e2e**：同一 headless 上两个浏览器上下文 + 一个 Electron 本地端点；A 输入时 B 看到光标；B 输入自动交接；发送后两端清空；审批首胜提示 `decidedBy`（尚未落地，真机清单保留）。
 
@@ -316,3 +317,4 @@ CREATE TABLE composer_drafts (
 - 2026-12-07：多端状态改为输入区上方列表（头像 + 用户显示名 + 设备名 + 正在输入/正在查看），typing 空闲窗口从 3s 调到 3 分钟；取消「接管」按钮，只读端输入 / 发送时自动 force claim 交接；客户端在 presence update 中显式上报 `deviceName`，团队宿主改写 `clientName` 时保留它（旧客户端回退到自报 clientName）。
 - 2026-12-07：修复中文输入法选词时读端远端光标换行跳动——编辑端只在文档已同步且非 IME 组合期上报 selection（延后一个微任务避开 TipTap 的事件顺序）；读端越界位置隐藏而非 clamp；光标 widget 改为零布局占位。
 - 2026-12-07：审查修复——发送期间新输入 / 远端 `draftCleared` 到达时保留本地下一份草稿并重新 claim 推送；切会话中止在途 claim 并释放旧租约；`claim` 返回的租约视图在 await 前定格；发送前 / 每个 await 后复检会话与编辑器；claim 失败给出提示；发送清空不再把本端标成 typing 3 分钟。
+- 2026-12-25：草稿正文不再跨远程 / 中转连接传输——`RemoteHub` 与 `SessionHub` 屏蔽 `collab.draft*` 事件、拒绝 `collab.draft.*` RPC（`FORBIDDEN`）；远程客户端草稿进入本机模式（忽略迟到草稿事件、不再重试草稿 RPC），未发送输入不会出现在其它客户端输入框，也不会进入中转帧；桌面本机连接与团队服务器成员分桶草稿保持原样。

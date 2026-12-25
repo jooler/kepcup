@@ -6,7 +6,7 @@ import type { BrowserHostRpc } from '../../src/browser/facade.js';
 /**
  * D75 工具面的浏览器边界：对话轮不给浏览器工具，唯一例外 `browser_close`
  * （释放页面是收尾动作，用户在对话里说「把浏览器关了」时轮里就能办）；
- * 任务拿到全部九个 `browser_*`。
+ * 任务拿到全部十个 `browser_*`。
  */
 
 const BASE = { runId: 'run_1', botId: 'bot_1', conversationId: 'conv_1' } as const;
@@ -23,6 +23,7 @@ const BROWSER_TOOLS = [
   'browser_screenshot',
   'browser_back',
   'browser_close',
+  'browser_clear_data',
 ];
 
 function deps(): ResponseToolDeps {
@@ -62,7 +63,7 @@ describe('browser tools per run kind (D75 + browser_close 例外)', () => {
     }
   });
 
-  it('任务：全部九个浏览器工具都在', async () => {
+  it('任务：全部十个浏览器工具都在', async () => {
     const names = await toolNames(task);
     for (const name of BROWSER_TOOLS) expect(names).toContain(name);
   });

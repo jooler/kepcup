@@ -48,6 +48,7 @@ export async function executeToolSafely(
   let result: ToolResult;
   try {
     result = await runInToolCall(() => tool.execute(params as never, ctx), {
+      toolName: tool.name,
       ...(effect !== null ? { effect } : {}),
       ...(onFinalizerError !== undefined ? { onFinalizerError } : {}),
     });

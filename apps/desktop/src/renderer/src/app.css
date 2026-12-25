@@ -74,6 +74,26 @@
   --git-commit-button-foreground: #ffffff;
   /* 全局弹层拖拽带高度（window-drag-band.ts）：全屏浮层内容按它下移。 */
   --window-drag-band-height: 40px;
+  /*
+   * 弹框（Dialog / Sheet）设计 token：参考 Astryx Dialog（@astryxdesign/core v0.7.36，
+   * meta/astryx：packages/core/src/Dialog/Dialog.tsx、theme/tokens.stylex.ts）。
+   * 只借鉴结构量（圆角 / 阴影 / 遮罩 / 尺寸 / 动效），颜色仍走本项目主题变量。
+   * 标准弹框按 Astryx 不画边框（边框仅 forced-colors 下补 1px CanvasText）。
+   */
+  --dialog-radius: 0.75rem; /* --radius-container: 12px */
+  --dialog-shadow:
+    0 2px 2px oklch(0 0 0 / 0.1), 0 8px 24px oklch(0 0 0 / 0.1); /* --shadow-high（浅色） */
+  --dialog-overlay: oklch(0 0 0 / 0.4); /* --color-overlay（浅色 40%） */
+  --dialog-width: 25rem; /* 默认宽 400px */
+  --dialog-enter-duration: 550ms; /* --duration-medium-max */
+  --dialog-exit-duration: 175ms; /* --duration-exit = --duration-fast */
+  --dialog-enter-ease: cubic-bezier(0.24, 1, 0.4, 1); /* --ease-standard */
+  --dialog-exit-ease: cubic-bezier(0.3, 0, 0.6, 0.6); /* --ease-exit */
+  --dialog-enter-translate: 1rem; /* 进场位移 16px */
+  --dialog-enter-scale: 0.95;
+  --dialog-exit-translate: 0.5rem; /* 退场位移 8px */
+  --dialog-exit-scale: 0.98;
+  --dialog-overlay-duration: 230ms; /* --duration-fast-max */
 }
 
 .dark {
@@ -126,6 +146,9 @@
   --git-commit-button: #0e639c;
   --git-commit-button-hover: #1177bb;
   --git-commit-button-foreground: #ffffff;
+  --dialog-shadow:
+    0 2px 2px oklch(0 0 0 / 0.2), 0 8px 24px oklch(0 0 0 / 0.3); /* --shadow-high（深色） */
+  --dialog-overlay: oklch(0 0 0 / 0.6); /* --color-overlay（深色 60%） */
 }
 
 /*
@@ -253,8 +276,119 @@ html.platform-mac main {
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
+  --radius-dialog: var(--dialog-radius);
+  --shadow-dialog: var(--dialog-shadow);
+  --color-dialog-overlay: var(--dialog-overlay);
   /* 0.8125rem = 13px，0.875rem = 14px。行高不写时会跟着字号同比缩放。 */
   --text-sm: 0.875rem;
+}
+
+/*
+ * 弹框（Dialog / Sheet）动效。
+ * 参考 Astryx Dialog（meta/astryx，@astryxdesign/core v0.7.36 Dialog.tsx 的
+ * enterDirectional）：进场 550ms（--duration-medium-max）+ cubic-bezier(0.24,1,0.4,1)，
+ * 从下方 16px、缩放 0.95 淡入；Astryx 用原生 <dialog>，关闭即卸载没有退场动效，
+ * 这里按 Astryx 退场 token（--duration-exit = --duration-fast 175ms、--ease-exit）
+ * 补一个对称的淡出缩小。
+ * 状态以 bits-ui 写入的 data-state="open|closed" 驱动：原组件上的 data-open: /
+ * data-closed: 会编译成 [data-open] / [data-closed] 属性选择器，而 bits-ui 只写
+ * data-state，那批 tw-animate 动画类实际从未生效。
+ */
+@keyframes kc-dialog-enter {
+  from {
+    opacity: 0;
+    transform: translateY(var(--dialog-enter-translate)) scale(var(--dialog-enter-scale));
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes kc-dialog-exit {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(var(--dialog-exit-translate)) scale(var(--dialog-exit-scale));
+  }
+}
+@keyframes kc-dialog-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes kc-dialog-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@keyframes kc-sheet-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(var(--sheet-enter-x, 0px), var(--sheet-enter-y, 0px), 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+[data-slot='dialog-content'][data-state='open'] {
+  animation: kc-dialog-enter var(--dialog-enter-duration) var(--dialog-enter-ease) backwards;
+}
+[data-slot='dialog-content'][data-state='closed'] {
+  animation: kc-dialog-exit var(--dialog-exit-duration) var(--dialog-exit-ease) forwards;
+}
+[data-slot='dialog-overlay'][data-state='open'] {
+  animation: kc-dialog-fade-in var(--dialog-overlay-duration) var(--dialog-enter-ease) backwards;
+}
+[data-slot='dialog-overlay'][data-state='closed'] {
+  animation: kc-dialog-fade-out var(--dialog-exit-duration) var(--dialog-exit-ease) forwards;
+}
+
+[data-slot='sheet-content'] {
+  --sheet-enter-x: 0px;
+  --sheet-enter-y: 0px;
+}
+[data-slot='sheet-content'][data-side='right'] {
+  --sheet-enter-x: 2.5rem;
+}
+[data-slot='sheet-content'][data-side='left'] {
+  --sheet-enter-x: -2.5rem;
+}
+[data-slot='sheet-content'][data-side='top'] {
+  --sheet-enter-y: -2.5rem;
+}
+[data-slot='sheet-content'][data-side='bottom'] {
+  --sheet-enter-y: 2.5rem;
+}
+[data-slot='sheet-content'][data-state='open'] {
+  animation: kc-sheet-enter var(--dialog-enter-duration) var(--dialog-enter-ease) backwards;
+}
+[data-slot='sheet-content'][data-state='closed'] {
+  animation: kc-dialog-fade-out var(--dialog-exit-duration) var(--dialog-exit-ease) forwards;
+}
+[data-slot='sheet-overlay'][data-state='open'] {
+  animation: kc-dialog-fade-in var(--dialog-overlay-duration) var(--dialog-enter-ease) backwards;
+}
+[data-slot='sheet-overlay'][data-state='closed'] {
+  animation: kc-dialog-fade-out var(--dialog-exit-duration) var(--dialog-exit-ease) forwards;
+}
+
+/* Astryx Dialog FR9：标准弹框无边框，只在系统强制对比度模式下补 1px 实线边缘。 */
+@media (forced-colors: active) {
+  [data-slot='dialog-content'],
+  [data-slot='sheet-content'] {
+    border: 1px solid CanvasText;
+  }
 }
 
 @layer base {
@@ -1302,5 +1436,22 @@ html.kepcup-web:not(.dark)
     background-image: none;
     color: var(--muted-foreground);
     -webkit-text-fill-color: currentColor;
+  }
+  /* 弹框：Astryx 减弱动态效果时只做 200ms ease-in-out 交叉淡入淡出，不位移不缩放。 */
+  [data-slot='dialog-content'][data-state='open'],
+  [data-slot='sheet-content'][data-state='open'],
+  [data-slot='dialog-overlay'][data-state='open'],
+  [data-slot='sheet-overlay'][data-state='open'] {
+    animation-name: kc-dialog-fade-in !important;
+    animation-duration: 200ms !important;
+    animation-timing-function: cubic-bezier(0.42, 0, 0.58, 1) !important;
+  }
+  [data-slot='dialog-content'][data-state='closed'],
+  [data-slot='sheet-content'][data-state='closed'],
+  [data-slot='dialog-overlay'][data-state='closed'],
+  [data-slot='sheet-overlay'][data-state='closed'] {
+    animation-name: kc-dialog-fade-out !important;
+    animation-duration: 200ms !important;
+    animation-timing-function: cubic-bezier(0.42, 0, 0.58, 1) !important;
   }
 }

@@ -188,3 +188,37 @@ describe('capabilityProviderCandidates（图片识别）', () => {
     expect(candidates.map((entry) => entry.id)).toEqual(['b', 'a']);
   });
 });
+
+describe('决策模型（decision）候选', () => {
+  const instances = [
+    instance({
+      id: 'custom:dec',
+      models: [
+        { id: 'dec-1', capabilities: ['decision'], contextWindow: 128_000 },
+        { id: 'chat-1', capabilities: ['chat'], contextWindow: 128_000 },
+      ],
+    }),
+    instance({
+      id: 'custom:chat',
+      models: [{ id: 'chat-only', capabilities: ['chat'], contextWindow: 128_000 }],
+    }),
+    instance({ id: 'custom:empty' }),
+  ];
+  const infos = [
+    info('custom:dec', [model('dec-1', { capabilities: ['decision'] }), model('chat-1')]),
+    info('custom:chat', [model('chat-only')]),
+    info('custom:empty', []),
+  ];
+
+  it('模型候选只包含声明 decision 的模型，不混入对话模型', () => {
+    expect(capabilityModelChoices(instances[0]!, 'decision', infos[0]!)).toEqual(['dec-1']);
+  });
+
+  it('供应商候选只包含存在 decision 模型的启用实例', () => {
+    expect(
+      capabilityProviderCandidates(instances, 'decision', new Map(), infos).map(
+        (entry) => entry.id,
+      ),
+    ).toEqual(['custom:dec']);
+  });
+});

@@ -22,6 +22,7 @@ import {
   updateProviderKeyMeta,
 } from '../agent/models.js';
 import { fetchProviderModels } from './provider-model-fetch.js';
+import { completeDecisionModel } from '../decision/model.js';
 import { providerTestSessionId } from '../agent/model-session-id.js';
 import type { MediaService } from '../media/service.js';
 import type { SettingsService } from './settings.js';
@@ -32,7 +33,14 @@ import type { CoreLogger } from '../infra/logger.js';
  * 无对话模型的实例做连通性测试时，按能力配置的引用顺序探测第一种能力。
  * DEV-133：image / video 槽位已删（生成能力走插件条目），不再参与探测。
  */
-const CAPABILITY_PROBE_ORDER = ['embedding', 'rerank', 'multimodal', 'asr', 'tts'] as const;
+const CAPABILITY_PROBE_ORDER = [
+  'embedding',
+  'rerank',
+  'multimodal',
+  'asr',
+  'tts',
+  'decision',
+] as const;
 
 /** P5B: one-shot completion used by the team setup wizard's model step. */
 export interface ProviderCompletion {
@@ -147,6 +155,37 @@ export class ProvidersService {
       }
       capability = capabilityKey;
       modelId ??= config.model;
+    }
+    if (capability === 'decision') {
+      const model = modelId ?? settings.capabilityModels.decision?.model ?? null;
+      if (model === null) {
+        throw new AppError('NOT_FOUND', '未指定模型，且未配置「decision」能力模型');
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15_000);
+      timer.unref?.();
+      try {
+        await completeDecisionModel({
+          settings,
+          secrets: this.#secrets,
+          logger: this.#logger,
+          provider,
+          model,
+          systemPrompt: 'You are a connection test. Reply with the single word: ok',
+          prompt: 'ping',
+          maxTokens: 256,
+          signal: controller.signal,
+          ...(override !== undefined && override.length > 0 ? { apiKey: override } : {}),
+        });
+      } catch (error) {
+        if (controller.signal.aborted) {
+          throw new AppError('PROVIDER_UNREACHABLE', '决策模型响应超时（15000 ms）');
+        }
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+      return;
     }
     if (capability !== undefined && capability !== 'chat') {
       if (this.#media === null) {

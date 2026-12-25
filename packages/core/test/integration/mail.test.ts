@@ -24,6 +24,23 @@ function mailOf(stack: { core: { services: { mail: MailService | null } } }): Ma
  * mail_accounts.instance_id 是真外键（P3）：服务级建号前先播一颗 mail 实例行
  * （插件行幂等插入，实例行每次一颗）。
  */
+const SEEDED_MAIL_PLUGIN = 'io.github.tester/maildom';
+
+/** 实例账号的入站/工具都要求属主插件在 Bot 启用集里（P2 注入模型）。 */
+async function enableMailPlugin(
+  stack: { core: { services: { domain: unknown } } },
+  bot: { id: string; profile: unknown },
+): Promise<void> {
+  const domain = stack.core.services.domain as {
+    bots: { update(id: string, profile: unknown): Promise<unknown> };
+  };
+  const profile = bot.profile as { runtime: Record<string, unknown> };
+  await domain.bots.update(bot.id, {
+    ...(profile as Record<string, unknown>),
+    runtime: { ...profile.runtime, plugin_ids: [SEEDED_MAIL_PLUGIN] },
+  });
+}
+
 let seededSeq = 0;
 async function seedMailInstance(stack: {
   core: {
@@ -116,6 +133,8 @@ describe('mail channel', () => {
     try {
       const botA = await makeBot(stack.core, '甲');
       const botB = await makeBot(stack.core, '乙');
+      await enableMailPlugin(stack, botA);
+      await enableMailPlugin(stack, botB);
       const directA = (await stack.core.rpc.call('conversations.openDirect', {
         botId: botA.id,
       })) as {

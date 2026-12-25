@@ -212,7 +212,9 @@ describe('mail.mailbox adapter', () => {
   });
 
   it('lists mailboxes / active Bots and rejects unknown ids', async () => {
-    const adapter = buildItemAdapters(deps({ mail: [account()] }))(item('mail.mailbox'));
+    const adapter = buildItemAdapters(deps({ mail: [account({ botIds: ['bot_a'] })] }))(
+      item('mail.mailbox'),
+    );
     const [accountField, botsField] = item('mail.mailbox').fields;
     expect(await adapter.options?.(accountField!, item('mail.mailbox'), target)).toEqual([
       { value: 'mal_1', label: '工作 <work@example.com>' },
@@ -234,8 +236,30 @@ describe('mail.mailbox adapter', () => {
     ).toEqual({ ok: false, message: '没有这个员工：ghost' });
   });
 
+  it('only exposes mailboxes checked to this Bot (unbound accounts are invisible to it)', async () => {
+    const adapter = buildItemAdapters(deps({ mail: [account({ botIds: ['bot_b'] })] }))(
+      item('mail.mailbox'),
+    );
+    const [accountField] = item('mail.mailbox').fields;
+    const snapshot = await adapter.read(item('mail.mailbox'), target);
+    expect(snapshot.status).toBe('unconfigured');
+    expect(snapshot.values).toBeNull();
+    expect(snapshot.summary).toContain('没有交给这个员工的邮箱');
+    expect(await adapter.options?.(accountField!, item('mail.mailbox'), target)).toEqual([]);
+    // 用不可见账号提改动也被拒。
+    expect(
+      await adapter.normalize?.(
+        item('mail.mailbox'),
+        { account: 'mal_1', bots: ['bot_a'] },
+        target,
+      ),
+    ).toEqual({ ok: false, message: '没有这个邮箱：mal_1' });
+  });
+
   it('accepts a comma separated Bot list from the model', async () => {
-    const adapter = buildItemAdapters(deps({ mail: [account()] }))(item('mail.mailbox'));
+    const adapter = buildItemAdapters(deps({ mail: [account({ botIds: ['bot_a'] })] }))(
+      item('mail.mailbox'),
+    );
     expect(
       await adapter.normalize?.(
         item('mail.mailbox'),

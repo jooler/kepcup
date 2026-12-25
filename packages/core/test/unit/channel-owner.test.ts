@@ -130,6 +130,7 @@ describe('通道入站通知对象（62.07 §3 / 62.11 C13）', () => {
         publishAccount: () => {},
         publishMessage: () => {},
         notice: () => {},
+        pluginEnabledForBot: async () => true,
         ...(principals === undefined ? {} : { principals: principals as never }),
       });
       const fetched: FetchedMail[] = [

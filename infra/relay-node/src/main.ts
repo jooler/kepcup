@@ -3,6 +3,8 @@
  * 日志只输出生命周期事件，不包含客户端 IP 或会话 id。
  */
 
+import type { RelayPushSender } from '../../cloudflare/relay/src/push-protocol';
+import { createNodeApnsSender } from './apns';
 import { loadConfig } from './config';
 import { createRelayServer } from './server';
 
@@ -21,14 +23,40 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  const logError = (error: Error): void => {
+    process.stderr.write(`relay-node server error: ${error.message}\n`);
+  };
+  let pushSender: RelayPushSender | undefined;
+  if (config.apns.enabled) {
+    try {
+      pushSender = createNodeApnsSender({
+        keyId: config.apns.keyId,
+        teamId: config.apns.teamId,
+        keyP8: config.apns.keyP8,
+        bundleId: config.apns.bundleId,
+        onError: (message) => {
+          process.stderr.write(`relay-node ${message}\n`);
+        },
+      });
+    } catch (error) {
+      // 推送初始化失败不能影响中转转发：降级为未配置。
+      log(
+        `apns push disabled (initialization failed: ${
+          error instanceof Error ? error.message : String(error)
+        })`,
+      );
+    }
+  } else {
+    log(`apns push disabled (${config.apns.reason})`);
+  }
+
   const relay = createRelayServer({
     host: config.host,
     port: config.port,
     trustProxy: config.trustProxy,
     staticDir: config.staticDir,
-    onError: (error) => {
-      process.stderr.write(`relay-node server error: ${error.message}\n`);
-    },
+    ...(pushSender === undefined ? {} : { pushSender }),
+    onError: logError,
   });
 
   try {

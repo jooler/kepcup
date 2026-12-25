@@ -1,4 +1,10 @@
-import type { CoreStatusPayload, ExternalUpdateChannel, SensorKind } from '@kepcup/shared';
+import type {
+  CoreStatusPayload,
+  ExternalUpdateChannel,
+  PowerHostActionResult,
+  PowerHostStatus,
+  SensorKind,
+} from '@kepcup/shared';
 
 export interface PlatformInfo {
   version: string;
@@ -87,12 +93,7 @@ declare global {
               }>;
               activeMemberId: string | null;
               status:
-                | 'idle'
-                | 'connecting'
-                | 'connected'
-                | 'unauthenticated'
-                | 'error'
-                | 'unreachable';
+                'idle' | 'connecting' | 'connected' | 'unauthenticated' | 'error' | 'unreachable';
             }>
           >;
           add(input: { url: string }): Promise<{ serverHash: string }>;
@@ -111,9 +112,7 @@ declare global {
           switchAccount(input: { serverHash: string; memberId: string }): Promise<{ ok: true }>;
           connect(input: { serverHash: string }): Promise<{ ok: true }>;
           disconnect(input: { serverHash: string }): Promise<{ ok: true }>;
-          probe(input: {
-            url: string;
-          }): Promise<{
+          probe(input: { url: string }): Promise<{
             reachable: boolean;
             kind: 'team' | 'personal' | 'unknown';
             authenticated?: boolean;
@@ -250,6 +249,11 @@ declare global {
         error: string | null;
         checkedAt: number;
       }>;
+      /** 电源控制（docs/design/70-macos-power-helper.md）：状态 / 安装 / 卸载 / 取消。 */
+      powerStatus(): Promise<PowerHostStatus>;
+      powerInstall(): Promise<PowerHostActionResult>;
+      powerUninstall(): Promise<PowerHostActionResult>;
+      powerCancel(): Promise<PowerHostActionResult>;
       /** P13 任务 2 update gate surface. */
       updateStatus(): Promise<unknown>;
       installUpdateNow(): Promise<{ ok: boolean; message?: string }>;

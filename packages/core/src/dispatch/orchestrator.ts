@@ -235,6 +235,7 @@ import {
 } from '../tools/setup-tools.js';
 import type { BrowserHostRpc } from '../browser/facade.js';
 import type { ComputerHostRpc } from '../computer/facade.js';
+import type { PowerHostRpc } from '../power/facade.js';
 import type { ApprovalOutcome } from '../permissions/approvals.js';
 import type { ComputerToolGate } from '../tools/index.js';
 import { browserProfileKey, effectiveBrowserProfileId } from '../browser/profiles.js';
@@ -609,6 +610,11 @@ export interface OrchestratorDeps {
         ) => Promise<ApprovalOutcome>;
       }
     | undefined;
+  /**
+   * 电源控制（docs/design/70-macos-power-helper.md）：宿主门面。任务 loop 且设置
+   * `powerEnabled` 开启时注册 `power` 工具（开关即一次性预授权，运行期不弹确认）。
+   */
+  power?: { host: PowerHostRpc } | undefined;
   /**
    * 图像生成后端（docs/design/18-inline-setup.md）；omitted in stripped test
    * setups, which then simply have no generate_image tool.
@@ -1046,6 +1052,8 @@ export class Orchestrator {
       taskModelRef: async (botId) => this.#modelRefForBot(botId),
       conversations: deps.conversations,
       bots: deps.bots,
+      // 62.11 / D128：装配主体目录 = 团队多成员部署（跨 Bot 任务视图对无主体调用 fail-closed）。
+      ...(deps.principals !== undefined ? { principalScoped: true } : {}),
       clock: deps.clock,
       logger: deps.logger,
       timeZone: deps.timeZone,
@@ -5406,6 +5414,21 @@ export class Orchestrator {
   }
 
   /**
+   * 电源控制（docs/design/70-macos-power-helper.md）：任务 loop 且设置
+   * `powerEnabled` 开启时提供 `power` 工具（设置即预授权，运行期不弹审批 / 系统框）。
+   * 返回空对象时工具不注册；平台不支持由主进程返回结构化错误。
+   */
+  async #powerToolDeps(
+    _identity: RunIdentity,
+    loopType: 'turn' | 'task' | 'subagent' | 'widget_authoring',
+  ): Promise<{ power?: { host: PowerHostRpc } } | Record<string, never>> {
+    const power = this.#deps.power;
+    if (power === undefined || loopType !== 'task') return {};
+    if ((await this.#deps.settings.get()).powerEnabled !== true) return {};
+    return { power: { host: power.host } };
+  }
+
+  /**
    * D154: which root an execution cwd belongs to. A task's `task_cwd` resolves
    * to one of the three roots (workdir / home / workspace); a worktree task's
    * tree root (setWorktree rewrites `task_cwd` to it) is still classified as
@@ -6294,6 +6317,8 @@ export class Orchestrator {
         // 平台与 helper 可用性由 main 侧 capabilities 承载）。握手失败不挂工具组，
         // 模型看不到 computer_*（调用期错误引导只对已注册工具存在）。
         ...(await this.#computerToolDeps(identity, loopType)),
+        // 电源控制：仅任务 loop、设置 powerEnabled 开启时注册 power 工具。
+        ...(await this.#powerToolDeps(identity, loopType)),
         ...(this.#deps.media !== undefined ? { media: this.#mediaFacade(setupHit, identity) } : {}),
         ...(mediaEntryHints !== undefined ? { mediaEntryHints } : {}),
         // D125 补丁：执行型插件生成产物的默认落点 = 该插件私有数据目录下的

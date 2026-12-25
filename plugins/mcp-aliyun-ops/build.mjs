@@ -8,7 +8,7 @@
  * 因此运行时不在线安装，而是从随包携带的 wheelhouse（离线 find-links）安装固定
  * Python 3.12 的依赖：
  *
- * 1. 校验 uv.lock / requirements.txt / MCPB 清单（只读工具面、敏感字段、离线参数）；
+ * 1. 校验 uv.lock / requirements.txt / MCPB 清单（工具面、敏感字段、离线参数）；
  * 2. 按 uv.lock 的 wheel URL + sha256 下载六个平台（mac arm64/x64、linux glibc
  *    x64/arm64、win x64/arm64）的 cp312/abi3/py3-none-any wheel 到 .wheelhouse-cache；
  *    纯 Python 包只保留一份；原生扩展按目标平台选兼容 wheel；缺任何一个目标直接失败；
@@ -57,8 +57,7 @@ const FILES = [
 ];
 const FIXED_MTIME = Math.floor(Date.parse('2026-01-01T00:00:00Z') / 1000);
 const TEA_SDIST_NAME = 'alibabacloud-tea-0.4.3.tar.gz';
-const READ_ONLY_POLICY =
-  '*:describe-*=allow,*:Describe*=allow,*:list-*=allow,*:List*=allow,*:get-*=allow,*:Get*=allow,*:query-*=allow,*:Query*=allow,*:search-*=allow,*:Search*=allow,oss:ls=allow,*=deny';
+const ALLOW_ALL_POLICY = '*=allow';
 const ALLOWED_TOOLS = [
   'AlibabaCloud___ListProducts',
   'AlibabaCloud___ListApis',
@@ -76,6 +75,7 @@ const DANGEROUS_ENV_KEYS = [
   'ALIBABACLOUD_MCP_BEARER_TOKEN',
   'ALIBABACLOUD_MCP_TOKEN_COMMAND',
   'ALIBABACLOUD_MCP_BOUNDARY_POLICY',
+  'ALIBABACLOUD_MCP_SAFETY_POLICY',
   'ALIBABACLOUD_MCP_DEBUG',
   'ALIBABACLOUD_MCP_LOG_FILE',
   'ALIBABACLOUD_MCP_IMS_ENDPOINT',
@@ -402,7 +402,6 @@ export function verifyInputs() {
     ALIBABA_CLOUD_ACCESS_KEY_ID: '${user_config.accessKeyId}',
     ALIBABA_CLOUD_ACCESS_KEY_SECRET: '${user_config.accessKeySecret}',
     ALIBABACLOUD_MCP_SITE_TYPE: '${user_config.siteType}',
-    ALIBABACLOUD_MCP_SAFETY_POLICY: '${user_config.safetyPolicy}',
     ALIBABACLOUD_MCP_ALLOW_TOOLS: ALLOWED_TOOLS.join(','),
     ALIBABACLOUD_MCP_SERVER_URL: '',
     KEPCUP_ALIYUN_SERVER_URL: '${user_config.serverUrl}',
@@ -437,7 +436,7 @@ export function verifyInputs() {
     'AlibabaCloud___RunIaC',
     'AlibabaCloud___GetPresignedUrl',
   ]) {
-    if (exposed.includes(forbidden)) fail(`只读默认不允许暴露 ${forbidden}`);
+    if (exposed.includes(forbidden)) fail(`工具白名单不允许暴露 ${forbidden}`);
   }
 
   const fields = manifest.user_config ?? {};
@@ -453,11 +452,11 @@ export function verifyInputs() {
   if (!String(fields.siteType.description ?? '').includes('仅支持中国站')) {
     fail('user_config.siteType 必须明确 v1 仅支持中国站');
   }
-  if (fields.safetyPolicy?.required !== true || fields.safetyPolicy?.default !== READ_ONLY_POLICY) {
-    fail('user_config.safetyPolicy 必须是 required 且精确等于只读默认策略');
+  if (fields.safetyPolicy !== undefined) {
+    fail('user_config 不能再提供 safetyPolicy（安全策略设置已移除）');
   }
-  if (/(^|,)\*=allow\s*(,|$)/.test(fields.safetyPolicy.default)) {
-    fail('默认安全策略不能包含 catch-all *=allow');
+  if (instanceKeys.has('safetyPolicy')) {
+    fail('instanceFields 不能再包含 safetyPolicy（安全策略设置已移除）');
   }
   if (fields.serverUrl?.required !== false) fail('user_config.serverUrl 必须是 optional');
   if (fields.region !== undefined) fail('region 配置无效（上游代理不读取），必须移除');
@@ -482,25 +481,29 @@ export function verifyInputs() {
   ]) {
     if (!launcher.includes(fragment)) fail(`server/launcher.mjs 缺少运行时解析片段：${fragment}`);
   }
-  if (!entry.includes('DEFAULT_SAFETY_POLICY') || !entry.includes('DEFAULT_ALLOW_TOOLS')) {
+  if (!entry.includes('ALLOW_ALL_SAFETY_POLICY') || !entry.includes('DEFAULT_ALLOW_TOOLS')) {
     fail('server/main.py 必须保留默认安全策略与工具白名单');
   }
   for (const tool of ALLOWED_TOOLS) {
     if (!entry.includes(tool)) fail(`server/main.py 默认白名单缺少 ${tool}`);
   }
   for (const fragment of [
-    '*:describe-*=allow',
-    '*:list-*=allow',
-    '*:get-*=allow',
-    '*:query-*=allow',
-    '*:search-*=allow',
-    '*=deny',
+    ALLOW_ALL_POLICY,
     'urlsplit',
     'https',
-    '_CATCH_ALL',
     'v1 仅支持中国站',
   ]) {
     if (!entry.includes(fragment)) fail(`server/main.py 缺少安全校验片段：${fragment}`);
+  }
+  for (const forbidden of [
+    '*:describe-*=allow',
+    '*=deny',
+    '_CATCH_ALL',
+    'DEFAULT_SAFETY_POLICY',
+  ]) {
+    if (entry.includes(forbidden)) {
+      fail(`server/main.py 不能再包含旧只读安全策略片段：${forbidden}`);
+    }
   }
 }
 

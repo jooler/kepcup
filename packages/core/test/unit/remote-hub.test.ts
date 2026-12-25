@@ -22,6 +22,7 @@ import { createEventBus } from '../../src/infra/events.js';
 import { SettingsService } from '../../src/domain/settings.js';
 import { SecretsService } from '../../src/domain/secrets.js';
 import { AuditService } from '../../src/domain/audit.js';
+import { withRemoteSource } from '../../src/remote/audit.js';
 import {
   LOCAL_ONLY_METHODS,
   RemoteHub,
@@ -858,6 +859,118 @@ describe('remote hub: reconnect & routing', () => {
     }
   });
 
+  it('draft content never crosses the relay: draft events are dropped and draft RPCs rejected', async () => {
+    const secret = '尚未发送的私密草稿 SECRET-DRAFT';
+    let draftRpcReached = false;
+    const draftSpec = {
+      input: z.any(),
+      output: z.any(),
+      handle: async () => {
+        draftRpcReached = true;
+        return {
+          draft: {
+            conversationId: 'conv_1',
+            doc: {
+              type: 'doc',
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: secret }] }],
+            },
+            mentions: [],
+            replyTo: null,
+            attachments: [],
+            version: 1,
+            updatedAt: 1,
+          },
+          lease: null,
+        };
+      },
+    } as unknown as RpcMethodSpec;
+    const rig = makeHub({
+      'collab.draft.get': draftSpec,
+      'collab.draft.claim': draftSpec,
+      'collab.draft.update': draftSpec,
+      'collab.draft.release': draftSpec,
+      'collab.draft.send': draftSpec,
+      'test.echo': {
+        input: z.any(),
+        output: z.any(),
+        handle: async (input) => ({ pong: true, input }),
+      } as unknown as RpcMethodSpec,
+    });
+    await enableRemote(rig);
+    const viewer = new FakeViewer();
+    await viewer.pairThrough(rig);
+    await viewer.helloThrough(rig);
+
+    // 草稿事件（含未发送正文）绝不扇出到中转。
+    const beforeEvents = sentFrames.length;
+    rig.emit('collab.draftChanged', {
+      conversationId: 'conv_1',
+      draft: {
+        conversationId: 'conv_1',
+        doc: {
+          type: 'doc',
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: secret }] }],
+        },
+        mentions: [],
+        replyTo: null,
+        attachments: [],
+        version: 1,
+        updatedAt: 1,
+      },
+    } as never);
+    rig.emit('collab.draftOwnerChanged', {
+      conversationId: 'conv_1',
+      owner: null,
+      ownerConnectionId: null,
+      expiresAt: null,
+    } as never);
+    rig.emit('collab.draftCleared', {
+      conversationId: 'conv_1',
+      byClientId: 'client-a',
+    } as never);
+    expect(sentFrames.length).toBe(beforeEvents);
+
+    // 远程端点调用草稿 RPC 一律 FORBIDDEN，且不执行 handler、不回传正文。
+    for (const method of [
+      'collab.draft.get',
+      'collab.draft.claim',
+      'collab.draft.update',
+      'collab.draft.release',
+      'collab.draft.send',
+    ]) {
+      const before = sentFrames.length;
+      await rig.relay.inject(
+        viewer.seal('rpc', {
+          t: 'q',
+          m: method,
+          a: [{ conversationId: 'conv_1', text: secret }],
+          i: `req-${method}`,
+        })[0]!,
+      );
+      await vi.waitFor(() => expect(sentFrames.length).toBeGreaterThan(before));
+      const response = sentFrames
+        .slice(before)
+        .find((frame) => frame.type === 'rpc' && frame.rid === `req-${method}`);
+      expect(response).toBeDefined();
+      const payload = viewer.open(response!) as {
+        e?: { code?: string };
+        r?: unknown;
+      };
+      expect(payload.r).toBeUndefined();
+      expect(payload.e?.code).toBe('FORBIDDEN');
+      expect(JSON.stringify(payload)).not.toContain(secret);
+    }
+    expect(draftRpcReached).toBe(false);
+
+    // 其它事件与普通 RPC 不受影响。
+    const beforeOther = sentFrames.length;
+    rig.emit('message.created', { conversationId: 'conv_1', message: { id: 'm1' } } as never);
+    expect(sentFrames.length).toBeGreaterThan(beforeOther);
+    const beforeEcho = sentFrames.length;
+    await rig.relay.inject(viewer.seal('rpc', { t: 'q', m: 'test.echo', a: [1], i: 'echo-1' })[0]!);
+    await vi.waitFor(() => expect(sentFrames.length).toBeGreaterThan(beforeEcho));
+  });
+
   it('run.progress coalescing keeps the narration when a toolName frame follows it (D148)', async () => {
     vi.useFakeTimers();
     try {
@@ -990,5 +1103,117 @@ describe('remote hub local-only git methods', () => {
     for (const method of ['git.stage', 'git.unstage', 'git.discard', 'git.commit']) {
       expect(LOCAL_ONLY_METHODS.has(method)).toBe(true);
     }
+  });
+});
+
+describe('remote hub: push (APNs)', () => {
+  const PUSH_TOKEN = 'a'.repeat(64);
+
+  it('registerPushToken 在远程端点上下文登记 token；本机调用被拒', async () => {
+    const rig = makeHub();
+    await enableRemote(rig);
+    const viewer = new FakeViewer();
+    await viewer.pairThrough(rig);
+    await expect(
+      rig.hub.registerPushToken({
+        platform: 'ios',
+        token: PUSH_TOKEN,
+        environment: 'sandbox',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    const result = await withRemoteSource(viewer.did, () =>
+      rig.hub.registerPushToken({
+        platform: 'ios',
+        token: PUSH_TOKEN,
+        environment: 'sandbox',
+      }),
+    );
+    expect(result).toEqual({ ok: true });
+    const row = rig.db
+      .prepare('select device_id, token, environment from remote_push_tokens')
+      .get() as { device_id: string; token: string; environment: string };
+    expect(row).toEqual({ device_id: viewer.did, token: PUSH_TOKEN, environment: 'sandbox' });
+  });
+
+  it('approval.created → 经中转发 push.request（envelope did + 明文 data，不含审批内容）；unregistered 清 token', async () => {
+    const rig = makeHub();
+    await enableRemote(rig);
+    const viewer = new FakeViewer();
+    const { offer } = await viewer.pairThrough(rig);
+    await withRemoteSource(viewer.did, () =>
+      rig.hub.registerPushToken({
+        platform: 'ios',
+        token: PUSH_TOKEN,
+        environment: 'sandbox',
+      }),
+    );
+    const start = sentFrames.length;
+    rig.emit('approval.created', {
+      conversationId: 'conv_secret',
+      approval: {
+        id: 'ap_secret',
+        kind: 'command',
+        botId: 'bot_secret',
+        conversationId: 'conv_secret',
+        runId: 'run_secret',
+        payload: { command: 'rm -rf /very-secret' },
+        status: 'pending',
+        decision: null,
+        autoApproved: false,
+        messageId: null,
+        createdAt: 1,
+        decidedAt: null,
+      },
+    } as never);
+    await vi.waitFor(() => {
+      expect(sentFrames.slice(start).some((frame) => frame.type === 'push.request')).toBe(true);
+    });
+    const frame = sentFrames.slice(start).find((frame) => frame.type === 'push.request')!;
+    expect(frame.did).toBe(viewer.did);
+    expect(frame.n).toBe(0);
+    expect(frame.ct).toBeUndefined();
+    const data = frame.data as {
+      requestId: string;
+      token: string;
+      platform: string;
+      environment: string;
+    };
+    expect(data).toMatchObject({
+      token: PUSH_TOKEN,
+      platform: 'ios',
+      environment: 'sandbox',
+    });
+    expect(Object.keys(data).sort()).toEqual(['environment', 'platform', 'requestId', 'token']);
+    const serialized = JSON.stringify(frame);
+    for (const secret of ['rm -rf /very-secret', 'ap_secret', 'conv_secret', 'bot_secret']) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    // 中转回 push.result unregistered → 清该设备 token。
+    await rig.relay.inject({
+      v: 1,
+      sid: offer.sessionId,
+      type: 'push.result',
+      did: viewer.did,
+      n: 0,
+      data: { requestId: data.requestId, status: 'unregistered', httpStatus: 410 },
+    });
+    expect(rig.db.prepare('select count(*) as n from remote_push_tokens').get()).toEqual({ n: 0 });
+  });
+
+  it('撤销设备（解绑）清掉推送登记', async () => {
+    const rig = makeHub();
+    await enableRemote(rig);
+    const viewer = new FakeViewer();
+    await viewer.pairThrough(rig);
+    await withRemoteSource(viewer.did, () =>
+      rig.hub.registerPushToken({
+        platform: 'ios',
+        token: PUSH_TOKEN,
+        environment: 'production',
+      }),
+    );
+    await rig.hub.revokeDevice(viewer.did);
+    expect(rig.db.prepare('select count(*) as n from remote_push_tokens').get()).toEqual({ n: 0 });
   });
 });

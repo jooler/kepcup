@@ -864,6 +864,13 @@ export class ImService {
     if (account === null) return;
     if (!(await this.store.bindings(account.id)).some((binding) => binding.botId === payload.botId))
       return;
+    // 入队到投递之间 Bot 可能移除了该插件：投递前复检启用集。
+    const alertPluginId = await this.pluginIdOf(account);
+    if (
+      alertPluginId === null ||
+      !(await this.#deps.pluginEnabledForBot(payload.botId, alertPluginId))
+    )
+      return;
     const owner = this.#channelOwner(account.id);
     const conversationId =
       job.conversation_id ??

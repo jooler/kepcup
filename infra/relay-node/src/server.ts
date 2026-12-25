@@ -35,6 +35,7 @@ import {
   type RelaySocket,
   type RelayTimer,
 } from '../../cloudflare/relay/src/relay-session-logic';
+import type { RelayPushSender } from '../../cloudflare/relay/src/push-protocol';
 import { DEFAULT_HOST, DEFAULT_PORT } from './config';
 
 const WS_PATH = /^\/ws\/([^/]+)$/;
@@ -57,6 +58,11 @@ export interface RelayServerOptions {
   now?: () => number;
   /** 运行期服务器级错误回调（listen 阶段的错误由 listen() reject）；默认写 stderr，不含 IP。 */
   onError?: (error: Error) => void;
+  /**
+   * APNs 推送发送器（可选）：注入后 anchor 的 push.request 才会真正调用 APNs；
+   * 未注入时降级回 push.result disabled，不影响普通转发（测试用 mock 注入）。
+   */
+  pushSender?: RelayPushSender;
 }
 
 export interface RelayServer {
@@ -368,6 +374,7 @@ export function createRelayServer(options: RelayServerOptions = {}): RelayServer
       : null;
   const timer = options.timer ?? systemTimer;
   const now = options.now ?? Date.now;
+  const pushSender = options.pushSender;
   const onError =
     options.onError ??
     ((error: Error) => {
@@ -384,7 +391,14 @@ export function createRelayServer(options: RelayServerOptions = {}): RelayServer
   function getOrCreateSession(sid: string): SessionEntry {
     let entry = sessions.get(sid);
     if (entry === undefined) {
-      entry = { logic: new RelaySessionLogic({ sid, timer, now }) };
+      entry = {
+        logic: new RelaySessionLogic({
+          sid,
+          timer,
+          now,
+          ...(pushSender === undefined ? {} : { pushSender }),
+        }),
+      };
       sessions.set(sid, entry);
     }
     return entry;
@@ -420,8 +434,15 @@ export function createRelayServer(options: RelayServerOptions = {}): RelayServer
     connections.set(ws, { sid, session, sock });
 
     ws.on('message', (data: RawData, isBinary: boolean) => {
-      if (isBinary) session.logic.onBinary(sock);
-      else session.logic.onMessage(sock, rawDataToText(data));
+      if (isBinary) {
+        session.logic.onBinary(sock);
+        return;
+      }
+      const pending = session.logic.onMessage(sock, rawDataToText(data));
+      if (pending)
+        void pending.catch(() => {
+          // 推送处理已内部兜底；这里只防止未处理 rejection 影响进程。
+        });
     });
     ws.on('close', () => {
       connections.delete(ws);

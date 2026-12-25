@@ -651,7 +651,7 @@
 {:else}
   <Dialog.Root bind:open>
     <Dialog.Content
-      class="w-[min(36rem,calc(100%_-_2rem))] max-w-none gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-none"
+      class="w-[min(36rem,calc(100%_-_2rem))] max-w-none gap-0 overflow-hidden p-0 sm:max-w-none"
       showCloseButton={false}
       data-testid="global-search-dialog"
     >

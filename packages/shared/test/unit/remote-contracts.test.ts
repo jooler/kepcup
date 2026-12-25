@@ -224,6 +224,7 @@ describe('remote rpc methods & events registry', () => {
       'remote.devices',
       'remote.config.get',
       'remote.config.set',
+      'remote.registerPushToken',
     ];
     for (const name of names) {
       expect(APP_RPC_METHODS).toContain(name);

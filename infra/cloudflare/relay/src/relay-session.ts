@@ -6,6 +6,7 @@
  * 同一纯类;重导出保持既有 import 路径(`./relay-session`)不变。
  */
 
+import { createWorkerApnsSenderFromEnv, type WorkerApnsEnv } from './apns';
 import { RelaySessionLogic, systemTimer, type RelaySocket } from './relay-session-logic';
 
 export * from './relay-session-logic';
@@ -30,13 +31,20 @@ export class RelaySession {
   /** 反向映射(onDidBound 回调里找回 WebSocket,写 attachment)。 */
   private readonly sockets = new WeakMap<RelaySocket, WebSocket>();
 
-  constructor(private readonly state: DurableObjectState) {
+  constructor(
+    private readonly state: DurableObjectState,
+    env: WorkerApnsEnv = {},
+  ) {
+    // APNs 推送为可选能力：未配置 Worker secrets 时为 undefined，
+    // push.request 降级回 disabled，不影响普通转发。
+    const pushSender = createWorkerApnsSenderFromEnv(env);
     this.logic = new RelaySessionLogic({
       sid: state.id.name ?? '',
       timer: systemTimer,
       // did 挂到 socket attachment:hibernation 只保留 socket 与 attachment,
       // 唤醒重建时据此恢复路由表(不写 DO storage,零 durable 写不变)
       onDidBound: (sock, did) => this.sockets.get(sock)?.serializeAttachment({ did }),
+      ...(pushSender === undefined ? {} : { pushSender }),
     });
   }
 
@@ -65,7 +73,9 @@ export class RelaySession {
     if (!sock) return;
     if (typeof message === 'string') {
       this.reconcileAll();
-      this.logic.onMessage(sock, message);
+      // 推送请求会异步调 APNs：await 让 DO 保持存活直到结果回写。
+      const pending = this.logic.onMessage(sock, message);
+      if (pending) await pending;
     } else {
       this.reconcileAll();
       this.logic.onBinary(sock);

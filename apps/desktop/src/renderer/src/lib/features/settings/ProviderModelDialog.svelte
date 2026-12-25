@@ -4,16 +4,16 @@
   import { t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { settingsStore } from '$lib/stores/settings.svelte';
-  import {
-    Dialog,
-    DialogContent,
-    DialogHeader,
-    DialogTitle,
-  } from '$lib/components/ui/dialog';
+  import { Dialog, DialogContent, DialogHeader, DialogTitle } from '$lib/components/ui/dialog';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { Label } from '$lib/components/ui/label';
   import { Checkbox } from '$lib/components/ui/checkbox';
+  import {
+    isModelCapabilityLocked,
+    seedModelDialogCapabilities,
+    toggleModelCapability,
+  } from './model-capabilities';
 
   /**
    * 模型新增 / 编辑弹框（对齐 ZCode 的模型配置弹框，字段按本项目语义裁剪）：
@@ -39,21 +39,22 @@
   let name = $state('');
   let contextWindow = $state(128_000);
   let inputImage = $state(false);
-  let capabilities = $state<string[]>([]);
+  let capabilities = $state<ModelCapability[]>([]);
   let busy = $state(false);
 
   const instance = $derived(
     settingsStore.settings?.modelProviders.find((p) => p.id === instanceId) ?? null,
   );
   /** 该实例允许声明的能力：内置厂商按描述符能力矩阵；Anthropic 协议端点
-   * 仅对话（没有 OpenAI 兼容媒体接口）；其余自定义实例为 对话+向量+标准语音
-   * （DEV-133：通用适配器补齐 /audio/speech、/audio/transcriptions）。 */
+   * 仅对话与决策（没有 OpenAI 兼容媒体接口）；其余自定义实例为 对话+决策+向量+
+   * 标准语音（DEV-133：通用适配器补齐 /audio/speech、/audio/transcriptions）。 */
   const allowedCapabilities = $derived.by((): ModelCapability[] => {
     const current = instance;
     if (current === undefined || current === null) return ['chat'];
     if (current.vendor !== null) return [...VENDOR_DESCRIPTORS[current.vendor].capabilities];
-    if (current.api === 'anthropic-messages' || current.builtinCatalog) return ['chat'];
-    return ['chat', 'embedding', 'tts', 'asr'];
+    if (current.builtinCatalog) return ['chat'];
+    if (current.api === 'anthropic-messages') return ['chat', 'decision'];
+    return ['chat', 'decision', 'embedding', 'tts', 'asr'];
   });
 
   // 打开时从 props 播种草稿（open 翻转触发一次）。
@@ -63,13 +64,11 @@
     name = model?.name ?? '';
     contextWindow = model?.contextWindow ?? 128_000;
     inputImage = model?.input?.includes('image') ?? false;
-    capabilities = [...(model?.capabilities ?? ['chat'])];
+    capabilities = seedModelDialogCapabilities(model?.capabilities);
   });
 
-  function toggleCapability(capability: string, checked: boolean): void {
-    capabilities = checked
-      ? [...new Set([...capabilities, capability])]
-      : capabilities.filter((c) => c !== capability);
+  function toggleCapability(capability: ModelCapability, checked: boolean): void {
+    capabilities = toggleModelCapability(capabilities, capability, checked);
   }
 
   async function save(): Promise<void> {
@@ -101,7 +100,7 @@
       ...(name.trim().length > 0 ? { name: name.trim() } : {}),
       contextWindow: window,
       ...(inputImage ? { input: ['text', 'image'] as const } : {}),
-      capabilities: capabilities as ProviderModel['capabilities'],
+      capabilities,
     };
     busy = true;
     try {
@@ -171,14 +170,19 @@
         <p class="text-xs text-muted-foreground">{t('settings.modelDialogCapabilityHint')}</p>
         <div class="flex flex-wrap gap-2">
           {#each allowedCapabilities as capability (capability)}
+            {@const locked = isModelCapabilityLocked(capability, capabilities)}
             <label
-              class="flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-sm hover:bg-accent/40 {capabilities.includes(capability)
+              class="flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm {locked
+                ? 'cursor-not-allowed opacity-50'
+                : 'cursor-pointer hover:bg-accent/40'} {capabilities.includes(capability)
                 ? 'border-primary/40 bg-accent/40'
                 : ''}"
+              aria-disabled={locked || undefined}
               data-testid={`provider-model-capability-${capability}`}
             >
               <Checkbox
                 checked={capabilities.includes(capability)}
+                disabled={locked}
                 onCheckedChange={(checked) => toggleCapability(capability, checked === true)}
               />
               {t(`settings.capability.${capability}`)}

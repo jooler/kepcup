@@ -11,6 +11,7 @@ import {
 } from '../domain/git.js';
 import { askUserValuesSchema } from '../domain/ask-user.js';
 import { COMPUTER_INVOKE_METHODS, computerProviderCapabilitiesSchema } from '../domain/computer.js';
+import { powerInvokeInputSchema, powerInvokeOutputSchema } from '../domain/power.js';
 import { PROJECT_TITLE_MAX } from '../domain/project-title.js';
 import {
   widgetPreviewRunInputSchema,
@@ -337,6 +338,7 @@ import {
   relayEndpointSchema,
   remoteAnchorStateSchema,
   remoteDeviceIdSchema,
+  remotePushTokenRegistrationSchema,
   type PairingOffer,
 } from '../domain/remote.js';
 import { modelCapabilitySchema, providerApiSchema } from '../domain/vendors.js';
@@ -820,6 +822,8 @@ export const settingsUpdateInputSchema = z.object({
   agents: z.record(agentIdSchema, agentSettingInputSchema).optional(),
   /** 计算机操控（D105）：安全开关（平铺布尔，受 user-only 档位约束）。 */
   computerUseEnabled: z.boolean().optional(),
+  /** 电源控制（macOS 特权 helper）：全局安全开关（平铺布尔，user-only；运行期不弹确认）。 */
+  powerEnabled: z.boolean().optional(),
   /** D154 补充 2：Bot 文件夹信任模式（平铺布尔，全局 user-only 安全开关）。 */
   botHomeTrusted: z.boolean().optional(),
   /** 真实浏览器可选驱动（平铺布尔，全局 user-only 安全开关，默认关闭）。 */
@@ -3035,6 +3039,15 @@ export const browserSetNetworkContextInputSchema = browserPairInputSchema.extend
 
 export const browserClearBotDataInputSchema = z.object({ botId: z.string().min(1) });
 
+/**
+ * 清空 Bot 自己浏览器资料（私有资料 `bot:{botId}`）里的站点存储与 HTTP 缓存，
+ * 不删除资料目录、不 tombstone Bot；共享资料不接受（可能被其他 Bot 共用）。
+ */
+export const browserClearBotBrowserDataInputSchema = z.object({
+  botId: z.string().min(1),
+  profileKey: z.string().min(1),
+});
+
 /** W8: closes every page of a bot (its browser profile changed; not a tombstone). */
 export const browserCloseBotPagesInputSchema = z.object({ botId: z.string().min(1) });
 /**
@@ -3266,6 +3279,12 @@ export const remoteConfigSetInputSchema = z.object({
   relayUrl: relayEndpointSchema.optional(),
 });
 export const remoteConfigSetOutputSchema = remoteConfigGetOutputSchema;
+
+/** `remote.registerPushToken`：手机端上报 APNs device token（绑定到当前配对设备）。 */
+export const remoteRegisterPushTokenOutputSchema = z.object({
+  /** 是否为本机保存了这次登记（落库成功）。 */
+  ok: z.literal(true),
+});
 
 /**
  * Method registry keyed by wire name. Port A (renderer <-> core) and port B
@@ -4091,6 +4110,10 @@ export const rpcMethodSchemas = {
   'remote.devices': { input: voidInput, output: remoteDevicesOutputSchema },
   'remote.config.get': { input: voidInput, output: remoteConfigGetOutputSchema },
   'remote.config.set': { input: remoteConfigSetInputSchema, output: remoteConfigSetOutputSchema },
+  'remote.registerPushToken': {
+    input: remotePushTokenRegistrationSchema,
+    output: remoteRegisterPushTokenOutputSchema,
+  },
 
   // 多客户端协作（D119）：在线状态只存在 core 内存，不落库。
   'collab.presence.update': {
@@ -4189,6 +4212,10 @@ export const rpcMethodSchemas = {
   'browser.clearBotData': { input: browserClearBotDataInputSchema, output: okOutput },
   'browser.closeBotPages': { input: browserCloseBotPagesInputSchema, output: okOutput },
   'browser.clearProfileData': { input: browserClearProfileDataInputSchema, output: okOutput },
+  'browser.clearBotBrowserData': {
+    input: browserClearBotBrowserDataInputSchema,
+    output: okOutput,
+  },
   // W7: the watch checker's background page (fetch the text, close the page).
   'browser.fetchText': { input: browserFetchTextInputSchema, output: browserFetchTextOutputSchema },
   // 真实浏览器可选驱动（main 进程在端口 B 实现；core 按设置路由到 realBrowser.*）。
@@ -4239,6 +4266,10 @@ export const rpcMethodSchemas = {
     input: browserClearProfileDataInputSchema,
     output: okOutput,
   },
+  'realBrowser.clearBotBrowserData': {
+    input: browserClearBotBrowserDataInputSchema,
+    output: okOutput,
+  },
   'realBrowser.relayStatus': {
     input: realBrowserRelayStatusInputSchema,
     output: realBrowserRelayStatusOutputSchema,
@@ -4280,6 +4311,10 @@ export const rpcMethodSchemas = {
     output: okOutput,
   },
   'computer.stop': { input: computerStopInputSchema, output: computerStopOutputSchema },
+  // 电源控制（docs/design/70-macos-power-helper.md）：core 经端口 B 调主进程执行
+  // 白名单电源动作（macOS helper / Windows shutdown.exe / Linux systemd-logind）；
+  // 状态 / 安装 / 卸载仅走主进程 IPC。
+  'powerControl.invoke': { input: powerInvokeInputSchema, output: powerInvokeOutputSchema },
 
   // W8 共享浏览器资料（renderer → core）。
   'browserProfiles.list': { input: voidInput, output: browserProfilesListOutputSchema },
@@ -4465,6 +4500,7 @@ export const BROWSER_RPC_METHODS = [
   'browser.clearBotData',
   'browser.closeBotPages',
   'browser.clearProfileData',
+  'browser.clearBotBrowserData',
   'browser.fetchText',
 ] as const satisfies readonly RpcMethodName[];
 
@@ -4484,6 +4520,7 @@ export const REAL_BROWSER_RPC_METHODS = [
   'realBrowser.clearBotData',
   'realBrowser.closeBotPages',
   'realBrowser.clearProfileData',
+  'realBrowser.clearBotBrowserData',
   'realBrowser.relayStatus',
   'realBrowser.createPairing',
   'realBrowser.resetPairing',
@@ -4503,6 +4540,14 @@ export const COMPUTER_RPC_METHODS = [
   'computer.permissionsStatus',
   'computer.permissionsOpen',
   'computer.stop',
+] as const satisfies readonly RpcMethodName[];
+
+/**
+ * 电源控制（docs/design/70-macos-power-helper.md）：主进程在端口 B 提供的唯一方法
+ * （状态 / 安装 / 卸载由设置页直连主进程 IPC，不经 core）。
+ */
+export const POWER_CONTROL_RPC_METHODS = [
+  'powerControl.invoke',
 ] as const satisfies readonly RpcMethodName[];
 
 /** Methods the MAIN process serves on port B for core's use (D87): widget preview (S2). */
@@ -4867,6 +4912,7 @@ export const APP_METHODS = [
   'remote.devices',
   'remote.config.get',
   'remote.config.set',
+  'remote.registerPushToken',
   'collab.presence.update',
   'collab.presence.leave',
   'collab.presence.list',

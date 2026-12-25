@@ -47,6 +47,8 @@ export const RELAY_FRAME_TYPES = [
   'pong',
   'error',
   'signal',
+  'push.request',
+  'push.result',
 ] as const;
 export type RelayFrameType = (typeof RELAY_FRAME_TYPES)[number];
 
@@ -88,6 +90,11 @@ export interface RelayEnvelopeView {
   type: RelayFrameType;
   did?: string;
   n: number;
+  /**
+   * 仅 `push.request` 需要中转读取的明文负载（`push.result` 由中转自己构造）。
+   * 其它帧的 `data` 原样透传，中转不解释。
+   */
+  data?: unknown;
 }
 
 export type EnvelopeParseResult =
@@ -143,6 +150,7 @@ export function parseEnvelope(raw: string): EnvelopeParseResult {
       type: frame.type as RelayFrameType,
       ...(frame.did === undefined ? {} : { did: frame.did }),
       n: frame.n,
+      ...(frame.type === 'push.request' && frame.data !== undefined ? { data: frame.data } : {}),
     },
   };
 }

@@ -22,11 +22,14 @@
  *    `verified_at` 仍非空、网络策略仍不是 `none`、未新增污点、命令 / cwd 未变；任一
  *    变化 `SSH_GRANT_INVALID`，不执行。复检通过后才写 grant 使用记录（`noteUsed`
  *    返回 false = 撤销 / 过期竞态 → 不执行）。
- * 7. **审批卡只由用户 / 只读分级决定**：`ssh_exec` ∈ `NEVER_AUTO_DECIDED`，审批
- *    服务永远不会自动批准（万一返回 `autoApproved === true` 也按失败处理）。
- *    唯一的自动放行是**静态可证明的纯只读命令**：所有权限档（含 manual）且未
- *    污点时免卡执行（`approvedBy: 'auto'`），不创建 grant；写操作、变更 /
- *    未知 / 歧义命令与污点期仍走审批卡。
+ * 7. **审批只由用户 / 只读分级 / 完全控制档 / 决策模型判定决定**：`ssh_exec` ∈
+ *    `NEVER_AUTO_DECIDED`，无人值守 / 自动授权不会静态自动批准；决策模型判定
+ *    `safe`（`decision.via = 'decision'`）或完全控制（bypass）档的内置判定
+ *    （`decision.via = 'bypass'`，已过硬命令守卫）可免卡，其它来源的
+ *    `autoApproved === true` 一律按失败处理（fail closed）。
+ *    静态可证明的纯只读命令在所有权限档（含 manual）且未污点时直接免卡执行
+ *    （`approvedBy: 'auto'`），不创建 grant；写操作、变更 / 未知 / 歧义命令仍走
+ *    上面的自动批准 / 审批卡（污点期一律逐次卡）。
  * 8. **grant 只由用户亲手决定创建**：duration ∈ payload 的 durations、未污点、
  *    例行门通过；`conversation` 需要非空 conversationId（否则降级为 `once`，
  *    不落库）；`bot` 写 `conversation_id = NULL`。`action_hash` 绑定**精确命令 +
@@ -102,10 +105,11 @@ function normalizeGrantCwd(cwd: string | undefined): string {
 
 /**
  * Who produced the approval that let this execution through: a human decision
- * on a card, a command-scoped grant, or the read-only auto pathway (any
- * permission level, including manual; never tainted).
+ * on a card, a command-scoped grant, the read-only auto pathway (any
+ * permission level, including manual; never tainted), the decision model
+ * (`safe` verdict), or the bypass (完全控制) level's built-in auto-approval.
  */
-export type SshExecApprovedBy = 'user' | 'grant' | 'auto';
+export type SshExecApprovedBy = 'user' | 'grant' | 'auto' | 'decision' | 'bypass';
 
 /**
  * Did the jump chain stay exactly the one the card showed? Ids and connection
@@ -393,15 +397,20 @@ export class SshExecService {
         if (decided.decision !== 'approved') {
           throw new AppError('APPROVAL_DENIED', '用户拒绝或取消了该远程命令');
         }
-        // 自动批准恒为否：万一出现也绝不当成批准（fail closed）。
-        if (decided.approval.autoApproved === true) {
+        // 自动批准只接受决策模型的「无需弹卡」判定（via = 'decision'）或完全控制
+        // （bypass）档的内置放行（via = 'bypass'）；其它来源的 autoApproved 仍按
+        // fail closed 拒绝。
+        const via = decided.approval.decision?.via;
+        const decidedByModel = via === 'decision';
+        const decidedByBypass = via === 'bypass';
+        if (decided.approval.autoApproved === true && !decidedByModel && !decidedByBypass) {
           this.#deps.logger.warn(
             { botId, hostId: host.id, approvalId: decided.approval.id },
             'ssh_exec was auto-approved; refusing to execute',
           );
           throw sshError('SSH_GRANT_INVALID');
         }
-        approvedBy = 'user';
+        approvedBy = decidedByModel ? 'decision' : decidedByBypass ? 'bypass' : 'user';
         approvalId = decided.approval.id;
       }
     }

@@ -39,9 +39,23 @@ window.addEventListener('beforeinstallprompt', (event) => {
   queuedInstallEvent = event;
 });
 
-void Promise.all([import('./main'), import('$lib/features/web-shell/gate.svelte')]).then(
-  ([, gate]) => {
-    if (queuedInstallEvent !== null) gate.webGate.captureInstallPrompt(queuedInstallEvent);
-    window.addEventListener('appinstalled', () => gate.webGate.markInstalled());
-  },
-);
+void Promise.all([
+  import('./main'),
+  import('$lib/features/web-shell/gate.svelte'),
+  import('$lib/features/web-shell/push-token'),
+  import('$lib/rpc/client.svelte'),
+]).then(([, gate, pushToken, client]) => {
+  if (queuedInstallEvent !== null) gate.webGate.captureInstallPrompt(queuedInstallEvent);
+  window.addEventListener('appinstalled', () => gate.webGate.markInstalled());
+  // 原生壳推送（iOS APNs）：把拿到的 device token 经配对连接上报给 anchor
+  // （anchor 在授权请求时经官方中转发推送）。非原生壳（无桥）零行为。
+  const bridge = pushToken.getNativePushBridge();
+  if (bridge !== null) {
+    pushToken.startPushTokenReporter({
+      bridge,
+      onConnected: (handler) => client.core.onConnected(handler),
+      isConnected: () => client.core.connection === 'connected',
+      report: (input) => client.core.call('remote.registerPushToken', input),
+    });
+  }
+});

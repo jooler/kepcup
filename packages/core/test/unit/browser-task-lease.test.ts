@@ -247,6 +247,43 @@ describe('浏览器工具经任务租约跨任务串行（同一 Bot 不被并�
     leases.releaseRun('run_A');
   });
 
+  it('browser_clear_data also respects the lease (waits until the page owner finishes)', async () => {
+    const host = createFakeBrowserHost();
+    host.setSnapshot({
+      title: 'T',
+      url: 'https://x.example/',
+      elements: [],
+      elementsTruncated: false,
+      text: 'body',
+      textTruncated: false,
+    });
+    host.hold('browser.navigate');
+    const leases = new BrowserTaskLeases();
+    const runA = identity('run_A', 'bot_A', 'conv_1');
+    const runB = identity('run_B', 'bot_A', 'conv_1');
+    const aOpen = execute(toolFor(host, runA, leases, 'browser_open'), {
+      url: 'https://a.example/',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const clearTool = buildBrowserTools({
+      identity: runB,
+      browser: host,
+      workspacePath: '/tmp/ws',
+      workdirPath: null,
+      browserLease: leases,
+    }).find((tool) => tool.name === 'browser_clear_data')!;
+    const clearPromise = clearTool.execute({} as never, { ...context(), identity: runB });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(host.calls.some((c) => c.method === 'browser.clearBotBrowserData')).toBe(false);
+
+    host.release('browser.navigate');
+    expect((await aOpen).ok).toBe(true);
+    leases.releaseRun('run_A');
+    expect((await clearPromise).ok).toBe(true);
+    expect(host.calls.filter((c) => c.method === 'browser.clearBotBrowserData')).toHaveLength(1);
+  });
+
   it('browser_close also respects the lease (a turn cannot close a page mid-task)', async () => {
     const host = createFakeBrowserHost();
     host.setSnapshot({

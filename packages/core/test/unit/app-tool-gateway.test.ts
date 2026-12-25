@@ -59,7 +59,12 @@ function decision(overrides: Partial<McpToolDecision> = {}): McpToolDecision {
 
 async function harness(options: {
   decision: McpToolDecision;
-  answer?: { decision: 'approved' | 'denied'; duration?: ApprovalDuration; autoApproved?: boolean };
+  answer?: {
+    decision: 'approved' | 'denied';
+    duration?: ApprovalDuration;
+    autoApproved?: boolean;
+    via?: 'unattended' | 'auto' | 'bypass' | 'decision';
+  };
 }) {
   env = openRealMainDb();
   env.db
@@ -97,7 +102,13 @@ async function harness(options: {
           approval: {
             id: `apr_${requests.length}`,
             autoApproved: answer.autoApproved === true,
-            decision: answer.duration !== undefined ? { duration: answer.duration } : null,
+            decision:
+              answer.duration !== undefined || answer.via !== undefined
+                ? {
+                    ...(answer.duration !== undefined ? { duration: answer.duration } : {}),
+                    ...(answer.via !== undefined ? { via: answer.via } : {}),
+                  }
+                : null,
           },
           decision: answer.decision,
         };
@@ -285,6 +296,51 @@ describe('unattended mode', () => {
     }
   });
 });
+
+describe('mcp_tool_call audit attribution (S1)', () => {
+    it('attributes an automatic approval to decision.via and keeps unattendedAutoApproved false', async () => {
+      const viaDecision = await harness({
+        decision: decision(),
+        answer: { decision: 'approved', autoApproved: true, via: 'decision' },
+      });
+      const outcome = await call(viaDecision);
+      expect(outcome.approvedBy).toBe('decision');
+      expect(viaDecision.audit.find((a) => a.action === 'mcp_tool_call')?.detail).toMatchObject({
+        approval: 'decision',
+        unattendedAutoApproved: false,
+        note: '决策模型判定无需弹卡（写入）',
+      });
+      env?.dispose();
+      env = undefined;
+
+      const viaBypass = await harness({
+        decision: decision(),
+        answer: { decision: 'approved', autoApproved: true, via: 'bypass' },
+      });
+      const bypassOutcome = await call(viaBypass);
+      expect(bypassOutcome.approvedBy).toBe('bypass');
+      expect(viaBypass.audit.find((a) => a.action === 'mcp_tool_call')?.detail).toMatchObject({
+        approval: 'bypass',
+        unattendedAutoApproved: false,
+        note: '完全控制档自动批准（写入）',
+      });
+      env?.dispose();
+      env = undefined;
+
+      // Absent via = the legacy unattended wording.
+      const legacy = await harness({
+        decision: decision(),
+        answer: { decision: 'approved', autoApproved: true },
+      });
+      const legacyOutcome = await call(legacy);
+      expect(legacyOutcome.approvedBy).toBe('unattended');
+      expect(legacy.audit.find((a) => a.action === 'mcp_tool_call')?.detail).toMatchObject({
+        approval: 'unattended',
+        unattendedAutoApproved: true,
+        note: '无人值守自动批准（写入）',
+      });
+    });
+  });
 
 describe('plain MCP tools are unchanged', () => {
   it('no connection → no durations, no grants lookup, no identity in the payload', async () => {

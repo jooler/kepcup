@@ -25,6 +25,8 @@ const storedSettingsSchema = settingsSchema;
  *   一并丢弃（与「不做迁移、直接删除」的既有约定一致）。
  * - `capabilityModels.*.provider` 指向的实例不存在时置空（实例被丢弃 / 手改
  *   指向了不存在的 id），避免运行时按悬空引用报错。
+ * - 存量模型若同时声明了 decision 与其他能力（旧版本手改 / 外部写入的异常组合），
+ *   按「决策优先」归一化为只保留 decision——与 UI / 保存校验的互斥口径一致。
  *
  * legacy `vendorProviders` / `customProviders` 在此之前已由
  * `migrateLegacyModelProviders` 搬进实例列表，这里不再清理。
@@ -38,8 +40,11 @@ function normalizeModelProviders(
   if (!Array.isArray(data.modelProviders)) return raw;
   const kept: unknown[] = [];
   const ids = new Set<string>();
+  let normalized = false;
   for (const [index, entry] of data.modelProviders.entries()) {
-    const parsed = providerInstanceSchema.safeParse(entry);
+    const normalizedEntry = normalizeExclusiveCapabilities(entry);
+    if (normalizedEntry !== entry) normalized = true;
+    const parsed = providerInstanceSchema.safeParse(normalizedEntry);
     const id = (entry as { id?: unknown } | null)?.id;
     if (!parsed.success) {
       onDropped({
@@ -71,7 +76,9 @@ function normalizeModelProviders(
     ids.add(parsed.data.id);
   }
   const next: Record<string, unknown> =
-    kept.length === data.modelProviders.length ? data : { ...data, modelProviders: kept };
+    kept.length === data.modelProviders.length && !normalized
+      ? data
+      : { ...data, modelProviders: kept };
   if (typeof next.capabilityModels === 'object' && next.capabilityModels !== null) {
     const models = { ...(next.capabilityModels as Record<string, unknown>) };
     for (const key of Object.keys(models)) {
@@ -82,6 +89,23 @@ function normalizeModelProviders(
     next.capabilityModels = models;
   }
   return next;
+}
+
+/** 读取旧数据时按「决策优先」归一化模型的 capabilities（不修改原始对象）。 */
+function normalizeExclusiveCapabilities(entry: unknown): unknown {
+  if (typeof entry !== 'object' || entry === null) return entry;
+  const raw = entry as Record<string, unknown>;
+  if (!Array.isArray(raw.models)) return entry;
+  let changed = false;
+  const models = raw.models.map((model) => {
+    if (typeof model !== 'object' || model === null) return model;
+    const row = model as Record<string, unknown>;
+    if (!Array.isArray(row.capabilities) || !row.capabilities.includes('decision')) return model;
+    if (row.capabilities.length === 1 && row.capabilities[0] === 'decision') return model;
+    changed = true;
+    return { ...row, capabilities: ['decision'] };
+  });
+  return changed ? { ...raw, models } : entry;
 }
 
 /**

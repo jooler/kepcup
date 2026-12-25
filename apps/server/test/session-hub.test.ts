@@ -279,7 +279,7 @@ it('多客户端在线状态：两条 /rpc 连接互相可见，断开后清理'
   first.ws.close(1000);
 });
 
-it('共享草稿：claim / update / force 接管 / 发送清空经会话端点同步', async () => {
+it('会话端点不同步共享草稿：草稿 RPC 被拒、不广播草稿事件，发送走 messages.send', async () => {
   const login = await post('/api/auth/login', {
     username: 'tester',
     password: 'a-long-enough-passphrase',
@@ -293,105 +293,70 @@ it('共享草稿：claim / update / force 接管 / 发送清空经会话端点�
   await first.next((message) => (message as { m?: string })?.m === 'core.status');
   await second.next((message) => (message as { m?: string })?.m === 'core.status');
 
-  // 真实会话（管家私聊）：保证草稿表的外键与发送路径都是生产形态。
+  // 真实会话（管家私聊）：保证消息发送路径是生产形态。
   first.callWith('butler.ensure', {}, 'draft-butler');
   const ensured = await first.next((message) => (message as { i?: string })?.i === 'draft-butler');
   const conversationId = (ensured as { r?: { conversationId?: string } }).r?.conversationId;
   expect(conversationId).toBeTruthy();
   const conv = conversationId as string;
+  const secret = '尚未发送的私密草稿 SECRET-DRAFT';
 
-  const claim = (clientId: string, force = false) => ({
-    conversationId: conv,
-    clientId,
-    clientName: clientId.toUpperCase(),
-    ...(force ? { force: true } : {}),
-  });
-
-  first.callWith('collab.draft.claim', claim('client-a'), 'draft-claim-a');
-  const claimed = await first.next((message) => (message as { i?: string })?.i === 'draft-claim-a');
-  expect((claimed as { r?: { lease: { ownerClientId: string } } }).r).toMatchObject({
-    lease: { ownerClientId: 'client-a' },
-  });
-
-  first.callWith(
-    'collab.draft.update',
-    {
+  // 草稿 RPC 全程被拒（FORBIDDEN）：未发送正文不得借会话端点跨客户端同步。
+  const draftInputs: Record<string, unknown> = {
+    'collab.draft.get': { conversationId: conv },
+    'collab.draft.claim': { conversationId: conv, clientId: 'client-a', clientName: 'A' },
+    'collab.draft.update': {
       conversationId: conv,
       clientId: 'client-a',
       baseVersion: 0,
       doc: {
         type: 'doc',
-        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'draft text' }] }],
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: secret }] }],
       },
       mentions: [],
     },
-    'draft-update-a',
-  );
-  const updated = await first.next(
-    (message) => (message as { i?: string })?.i === 'draft-update-a',
-  );
-  expect((updated as { r?: { version?: number } }).r?.version).toBe(1);
+    'collab.draft.release': { conversationId: conv, clientId: 'client-a' },
+    'collab.draft.send': {
+      conversationId: conv,
+      clientId: 'client-a',
+      baseVersion: 0,
+      text: secret,
+      client: { id: 'client-a', name: 'A' },
+    },
+  };
+  for (const [method, input] of Object.entries(draftInputs)) {
+    first.callWith(method, input, `draft-${method}`);
+    const response = await first.next(
+      (message) => (message as { i?: string })?.i === `draft-${method}`,
+    );
+    expect((response as { e?: { code?: string } }).e?.code).toBe('FORBIDDEN');
+    expect((response as { r?: unknown }).r).toBeUndefined();
+    expect(JSON.stringify(response)).not.toContain(secret);
+  }
 
-  const changed = await second.next((message) => {
-    const record = message as { m?: string; a?: unknown[] };
-    if (record.m !== 'collab.draftChanged') return false;
-    const payload = record.a?.[0] as { draft?: { version?: number } } | undefined;
-    return payload?.draft?.version === 1;
-  });
-  expect(changed).toBeDefined();
+  // 两条会话都收不到任何草稿事件。
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const isDraftEvent = (message: unknown): boolean => {
+    const name = (message as { m?: string })?.m ?? '';
+    return name.startsWith('collab.draft');
+  };
+  expect(first.inbox.some(isDraftEvent)).toBe(false);
+  expect(second.inbox.some(isDraftEvent)).toBe(false);
 
-  // 竞争失败（服务端回 DRAFT_BUSY）；随后显式接管，持有者 A 收到 ownerChanged。
-  second.callWith('collab.draft.claim', claim('client-b'), 'draft-claim-b');
-  const busy = await second.next((message) => (message as { i?: string })?.i === 'draft-claim-b');
-  expect((busy as { e?: unknown }).e).toBeDefined();
-
-  // 同一连接不能冒用另一个 clientId（身份绑定覆盖草稿，不只 presence）。
-  first.callWith('collab.draft.claim', claim('client-b'), 'draft-claim-spoof');
-  const spoof = await first.next(
-    (message) => (message as { i?: string })?.i === 'draft-claim-spoof',
-  );
-  expect((spoof as { e?: unknown }).e).toBeDefined();
-
-  second.callWith('collab.draft.claim', claim('client-b', true), 'draft-force-b');
-  await second.next((message) => (message as { i?: string })?.i === 'draft-force-b');
-
-  const owner = await first.next((message) => {
-    const record = message as { m?: string; a?: unknown[] };
-    if (record.m !== 'collab.draftOwnerChanged') return false;
-    const payload = record.a?.[0] as { owner?: { id?: string } } | undefined;
-    return payload?.owner?.id === 'client-b';
-  });
-  expect(owner).toBeDefined();
-
+  // 发送仍可走 messages.send（渲染层在共享草稿被拒后自动回退这条路）。
   second.callWith(
-    'collab.draft.send',
+    'messages.send',
     {
       conversationId: conv,
-      clientId: 'client-b',
-      baseVersion: 1,
-      text: 'hello from draft',
+      text: 'hello from session',
       client: { id: 'client-b', name: 'B 的 iPhone' },
     },
-    'draft-send-b',
+    'send-b',
   );
-  const sent = await second.next((message) => (message as { i?: string })?.i === 'draft-send-b');
-  expect(sent).toBeDefined();
-  const cleared = await first.next((message) => {
-    const record = message as { m?: string; a?: unknown[] };
-    if (record.m !== 'collab.draftCleared') return false;
-    const payload = record.a?.[0] as { conversationId?: string } | undefined;
-    return payload?.conversationId === conv;
-  });
-  expect(cleared).toBeDefined();
+  const sent = await second.next((message) => (message as { i?: string })?.i === 'send-b');
+  expect((sent as { e?: unknown }).e).toBeUndefined();
 
-  second.callWith('collab.draft.get', { conversationId: conv }, 'draft-get-b');
-  const got = await second.next((message) => (message as { i?: string })?.i === 'draft-get-b');
-  expect((got as { r?: { lease: unknown; draft: { version: number } } }).r).toMatchObject({
-    lease: null,
-    draft: { version: 0 },
-  });
-
-  // D121：消息带发送客户端归属。
+  // D121：消息带发送客户端归属；另一条会话看不到任何草稿内容，只看得到已发送消息。
   first.callWith('messages.list', { conversationId: conv, limit: 20 }, 'draft-messages');
   const listed = await first.next((message) => (message as { i?: string })?.i === 'draft-messages');
   const messages = (
@@ -401,7 +366,7 @@ it('共享草稿：claim / update / force 接管 / 发送清空经会话端点�
       };
     }
   ).r?.messages;
-  const sentMessage = messages?.find((message) => message.content?.text === 'hello from draft');
+  const sentMessage = messages?.find((message) => message.content?.text === 'hello from session');
   expect(sentMessage?.content?.client).toEqual({ id: 'client-b', name: 'B 的 iPhone' });
 
   first.ws.close(1000);

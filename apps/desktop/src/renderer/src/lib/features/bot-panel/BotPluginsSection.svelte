@@ -497,9 +497,8 @@
     profile.runtime.mcp_server_ids = checked ? [...selected, id] : selected;
   }
 
-  // --- 邮箱（现 BotMailBindings 控件）：邮件插件展开区承载；还没有邮件插件时，
-  //     只有存量「系统账号」（无属主插件）才单独列出，避免空白邮箱段干扰插件列表。
-  const mailPlugins = $derived(plugins.plugins.filter((plugin) => pluginProvides(plugin, 'mail')));
+  // --- 邮箱（现 BotMailBindings 控件）：邮件插件展开区承载；存量「系统账号」（无属主
+  //     插件）独立成段始终可见，避免装了邮件插件后它们从设置里消失。
   const legacyMailAccounts = $derived(mailAccounts.filter((account) => account.pluginId === null));
 
   function openStore(): void {
@@ -1069,9 +1068,10 @@
     </p>
   {/if}
 
-  {#if plugins.loaded && mailPlugins.length === 0 && legacyMailAccounts.length > 0}
-    <!-- 还没有邮件插件：存量系统账号按系统账号放行（P2 §3.5），勾选控件保持可用。
-         等 plugins store 加载完再判「无邮件插件」——否则账号先到、插件清单未到时，
+  {#if plugins.loaded && legacyMailAccounts.length > 0}
+    <!-- 存量无主（未关联插件）账号：按系统账号放行（P2 §3.5），独立于插件卡单独成段，
+         始终可见可勾选——否则装了邮件插件后它们从插件设置里消失、无法取消绑定。
+         等 plugins store 加载完再判，否则账号先到、插件清单未到时，
          这块会用未圈定的全量列表短暂带出插件归属账号（瞬态泄漏）。 -->
     <BotMailBindings {botId} />
   {/if}
