@@ -58,11 +58,11 @@ describe('relay-node 配置解析', () => {
   });
 
   it('STATIC_DIR 为空时默认运行目录下的 public/，相对路径按 cwd 解析', () => {
-    expect(parseStaticDir(undefined, '/srv/relay')).toBe('/srv/relay/public');
-    expect(parseStaticDir('  ', '/srv/relay')).toBe('/srv/relay/public');
-    expect(parseStaticDir('static', '/srv/relay')).toBe('/srv/relay/static');
-    expect(parseStaticDir('/var/www/pwa', '/srv/relay')).toBe('/var/www/pwa');
-    expect(loadConfig({ STATIC_DIR: '/srv/public' }).staticDir).toBe('/srv/public');
+    expect(parseStaticDir(undefined, '/srv/relay')).toBe(path.resolve('/srv/relay/public'));
+    expect(parseStaticDir('  ', '/srv/relay')).toBe(path.resolve('/srv/relay/public'));
+    expect(parseStaticDir('static', '/srv/relay')).toBe(path.resolve('/srv/relay/static'));
+    expect(parseStaticDir('/var/www/pwa', '/srv/relay')).toBe(path.resolve('/var/www/pwa'));
+    expect(loadConfig({ STATIC_DIR: '/srv/public' }).staticDir).toBe(path.resolve('/srv/public'));
   });
 
   it('PORT 必须为 1–65535 的整数', () => {

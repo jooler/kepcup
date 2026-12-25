@@ -256,7 +256,8 @@ test('narrow layout: single column, bottom tabs, detail layers, fullscreen overl
     // 新建 Bot → 自动进入会话详情层：tab 栏隐藏、左上角返回、顶部 Bot 药丸。
     await createBotAndOpenChat(page, '窄屏助手');
     await expect(page.locator('[data-testid="chat-view"]')).toBeVisible();
-    await expect(page.locator('[data-testid="narrow-tab-bar"]')).toHaveCount(0);
+    // 详情层覆盖列表层：列表层（含底部 tab）留在 DOM 但 inert，不可交互。
+    await expect(page.locator('[data-testid="narrow-list-layer"]')).toHaveJSProperty('inert', true);
     await expect(page.locator('[data-testid="narrow-back-button"]')).toBeVisible();
     await expect(page.locator('[data-testid="right-panel-toggle"]')).toBeVisible();
 
@@ -280,7 +281,7 @@ test('narrow layout: single column, bottom tabs, detail layers, fullscreen overl
     await expect(overlay).toBeVisible();
     await expect(overlay.locator('[data-testid="right-panel"]')).toBeVisible();
     await expect(overlay.locator('[data-testid="bot-avatar"]')).toBeVisible();
-    await expect(page.locator('[data-testid="narrow-tab-bar"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="narrow-list-layer"]')).toHaveJSProperty('inert', true);
     await page.screenshot({ path: path.join(SHOT_DIR, '02-bot-overlay.png') });
     await overlay.locator('[data-testid="right-panel-hide"]').click();
     await expect(overlay).toHaveCount(0);
@@ -296,7 +297,7 @@ test('narrow layout: single column, bottom tabs, detail layers, fullscreen overl
     // Tooltip 回归：重进带消息的会话，消息行渲染不崩（Provider 由 NarrowShell 提供）。
     await page.locator('[data-testid^="conversation-item-"]').first().click();
     await expect(page.locator('[data-testid="chat-view"]')).toBeVisible();
-    await expect(page.getByText('窄屏回复成功')).toBeVisible();
+    await expect(page.locator('[data-testid="chat-view"]').getByText('窄屏回复成功')).toBeVisible();
     await page.locator('[data-testid="narrow-back-button"]').click();
 
     // 通讯录 tab：复用设置「通讯录」分区；卡片不横向溢出（全部在视口内）。
@@ -310,7 +311,7 @@ test('narrow layout: single column, bottom tabs, detail layers, fullscreen overl
     await page.screenshot({ path: path.join(SHOT_DIR, '04-contacts.png') });
     await page.locator('[data-testid^="bot-open-"]').click();
     await expect(page.locator('[data-testid="chat-view"]')).toBeVisible();
-    await expect(page.locator('[data-testid="narrow-tab-bar"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="narrow-list-layer"]')).toHaveJSProperty('inert', true);
     await page.locator('[data-testid="narrow-back-button"]').click();
 
     // 扩展 tab：整页分组主体（Skills / 连接 / MCP），不弹扩展中心弹框；
@@ -361,7 +362,9 @@ test('narrow layout: single column, bottom tabs, detail layers, fullscreen overl
     // 分区根（SettingsSectionView）和模型配置详情（ModelConfigDetail）都带
     // data-settings-section="models"：后者给设置目录扫描器把该文件里的锚点
     // 归到 models。深链只断言分区根，避免 strict mode 命中两个节点。
-    await expect(modelsContent.locator('> [data-settings-section="models"]')).toBeVisible();
+    await expect(
+      modelsContent.locator('[data-settings-section="models"]').first(),
+    ).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(settingsPage).toHaveCount(0);
     // 再走一次，用返回按钮：同样一次回到来源页。
@@ -462,8 +465,8 @@ test('narrow layout: deep links in detail, Esc layering, focus containment, layo
     await page.locator('[data-testid="narrow-tab-chats"]').click();
     await page.locator('[data-testid^="conversation-item-"]', { hasText: '层级助手' }).click();
     await expect(page.locator('[data-testid="chat-view"]')).toBeVisible();
-    // 详情层里侧栏（AppSidebar）没有挂载：快捷键必须挂在 App 级。
-    await expect(page.locator('[data-testid="sidebar-search-button"]')).toHaveCount(0);
+    // 详情层里侧栏（AppSidebar）留在底层列表层但 inert：快捷键必须挂在 App 级。
+    await expect(page.locator('[data-testid="narrow-list-layer"]')).toHaveJSProperty('inert', true);
     await page.keyboard.press('ControlOrMeta+k');
     await expect(searchLayer).toBeVisible();
     await expect(page.locator('[data-testid="global-search-input"]')).toBeFocused();
