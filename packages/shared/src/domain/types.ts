@@ -3440,9 +3440,10 @@ export const approvalDecisionSchema = z.object({
   leadBotId: z.string().optional(),
   /**
    * 自动决定由哪种模式做出（`unattended` 无人值守 / `auto` 自动授权 /
-   * `bypass` 完全控制）。用户亲手决定时缺失。
+   * `bypass` 完全控制 / `decision` 决策模型判定无需弹卡）。
+   * 用户亲手决定时缺失。
    */
-  via: z.enum(['unattended', 'auto', 'bypass']).optional(),
+  via: z.enum(['unattended', 'auto', 'bypass', 'decision']).optional(),
   /** Set when status = 'failed': why the post-approval action errored (P08). */
   error: z.string().optional(),
   /** 多客户端协作（D121）：谁做的决定（用户亲手决定时才有）。 */

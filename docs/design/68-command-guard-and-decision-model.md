@@ -1,6 +1,6 @@
 # 68 命令守卫与决策模型（Command Guard & Decision Model）
 
-> 状态：**P0 已实施（窄化静态守卫）。决策模型为可选后续，不是 P0 的前置。**
+> 状态：**P0 已实施（窄化静态守卫）；决策模型第一个场景（工具权限弹卡判定）已实施（2026-12-25）。**
 > 决策：**D155（2026-12-14 修订）**
 > 执行方案：[todo/command-guard-and-decision-model.md](../../todo/command-guard-and-decision-model.md)
 > 相关：[13 访问授权](13-permissions.md)、[16 能力模型](16-capability-models.md)、[38 对话式设置](38-conversational-settings.md)、[60 能力模型插件](60-capability-model-plugins.md)、[67 Bot 文件夹](67-bot-home.md)
@@ -175,6 +175,21 @@ KepCup 的完全控制档是**沙箱外 + 无审批**。在这种档位下：
 - 手动确认 / 自动授权：`command` / `unsandboxed` 卡之前，`safe` 免卡；其余弹卡。污点 / 去重 / `requireHuman` / `NEVER_AUTO_DECIDED` 不自动批准。
 - 完全控制：只对 §4.4 歧义命令复核；`catastrophic` 拦截，其余放行。
 - 硬底线与关键应用数据破坏不可被模型覆盖。
+
+## 5.5 第一个场景：工具权限弹卡判定（已实施）
+
+> 2026-12-25 落地。现有的工具鉴权先决定「是否真的需要弹卡」；只有它已经判定需要弹卡时，才把这次审批交给决策模型做第二次判断（只可能免卡，不会凭空加卡）。
+
+- **配置**：`settings.capabilityModels.decision`（`{provider, model}`；供应商实例需存在且启用、登记声明 `decision` 能力的模型，且该供应商有启用中的 API Key）。只有这些配置全部正确时才启用决策环节；未配置或不完整时不调用模型，行为与静态规则一致。
+- **判断标准**（传给决策模型的策略，适用于本地与 SSH 远程命令 / 文件操作）：
+  1. `manual`（手动确认）：Bot Home 目录内任何工具一律批准；其它目录（含 workspace / workdir / task cwd）的非敏感读操作通过；所有写操作与敏感信息读操作需要弹卡。
+  2. `auto`（自动授权）：Bot Home 目录内所有操作自动批准；其它目录的敏感信息读写需要弹卡；其它读写操作自动批准。
+  3. `bypass`（完全控制）：除灾难性命令外，其它操作一律自动批准。
+- **接入位置**：`ApprovalsService.request` 在静态层级自动决定（`tierAutoDecides`）之后、创建卡片之前调用 `PermissionDecisionService`。自动授权档的敏感 `access` 不再被静态自动批准，而是进入决策模型 / 弹卡路径。
+- **可参与决策的类别**：`access`、`command`、`unsandboxed`、`ssh_exec`、`ssh_sftp`、`git_remote`、`mcp_tool`、`agent_tool`。`mail_send` / 交接 / Profile / 键鼠操控 / worktree 应用等人工硬底线与 `requireHuman`、污点外发（`tainted`）、去重标记仍直接弹卡，不交给模型。
+- **结论处理**：统一输出 `safe | needs_approval | catastrophic | unknown`。只有 `safe` 且置信度 ≥ 0.7 才免卡（`decision.via = 'decision'`，`autoApproved = true`，`approval_auto` 审计带决策模型元数据）；`needs_approval` / `catastrophic` / `unknown` / 超时 / 解析失败 / 调用失败都保留弹卡。硬灾难性与关键应用数据破坏即使模型误判 `safe` 也会被静态命令守卫（`catastrophicCommandVerdict`）驳回，不得自动放行。
+- **服务契约**：8s 超时、10 分钟 / 256 条缓存、并发 3、命令与参数先脱敏再发送；日志只记 hash / verdict / provider / model / 延迟 / 是否缓存命中，不记原文。实现见 `packages/core/src/decision/`。
+- **SSH**：决策模型判定 `safe` 的审批结果对 `ssh_exec` / `ssh_sftp` 生效（`approvedBy: 'decision'`），不创建命令级 grant；无人值守 / 静态权限档的 `autoApproved` 仍按 fail closed 拒绝。
 
 ## 6 实施分期
 

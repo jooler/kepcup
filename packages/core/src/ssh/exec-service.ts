@@ -22,8 +22,10 @@
  *    `verified_at` 仍非空、网络策略仍不是 `none`、未新增污点、命令 / cwd 未变；任一
  *    变化 `SSH_GRANT_INVALID`，不执行。复检通过后才写 grant 使用记录（`noteUsed`
  *    返回 false = 撤销 / 过期竞态 → 不执行）。
- * 7. **审批卡只由用户 / 只读分级决定**：`ssh_exec` ∈ `NEVER_AUTO_DECIDED`，审批
- *    服务永远不会自动批准（万一返回 `autoApproved === true` 也按失败处理）。
+ * 7. **审批卡只由用户 / 只读分级 / 决策模型判定决定**：`ssh_exec` ∈
+ *    `NEVER_AUTO_DECIDED`，无人值守 / 自动授权 / 完全控制不会静态自动批准；
+ *    决策模型判定 `safe`（`decision.via = 'decision'`）可免卡，其它来源的
+ *    `autoApproved === true` 一律按失败处理。
  *    唯一的自动放行是**静态可证明的纯只读命令**：所有权限档（含 manual）且未
  *    污点时免卡执行（`approvedBy: 'auto'`），不创建 grant；写操作、变更 /
  *    未知 / 歧义命令与污点期仍走审批卡。
@@ -105,7 +107,7 @@ function normalizeGrantCwd(cwd: string | undefined): string {
  * on a card, a command-scoped grant, or the read-only auto pathway (any
  * permission level, including manual; never tainted).
  */
-export type SshExecApprovedBy = 'user' | 'grant' | 'auto';
+export type SshExecApprovedBy = 'user' | 'grant' | 'auto' | 'decision';
 
 /**
  * Did the jump chain stay exactly the one the card showed? Ids and connection
@@ -393,15 +395,17 @@ export class SshExecService {
         if (decided.decision !== 'approved') {
           throw new AppError('APPROVAL_DENIED', '用户拒绝或取消了该远程命令');
         }
-        // 自动批准恒为否：万一出现也绝不当成批准（fail closed）。
-        if (decided.approval.autoApproved === true) {
+        // 自动批准只接受决策模型的「无需弹卡」判定（via = 'decision'）；
+        // 其它来源的 autoApproved 仍按 fail closed 拒绝。
+        const decidedByModel = decided.approval.decision?.via === 'decision';
+        if (decided.approval.autoApproved === true && !decidedByModel) {
           this.#deps.logger.warn(
             { botId, hostId: host.id, approvalId: decided.approval.id },
             'ssh_exec was auto-approved; refusing to execute',
           );
           throw sshError('SSH_GRANT_INVALID');
         }
-        approvedBy = 'user';
+        approvedBy = decidedByModel ? 'decision' : 'user';
         approvalId = decided.approval.id;
       }
     }

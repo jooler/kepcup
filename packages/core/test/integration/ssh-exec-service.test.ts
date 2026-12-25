@@ -1345,3 +1345,65 @@ describe('SshExecService: read-only command grading', () => {
     expect((await running).approvedBy).toBe('user');
   });
 });
+
+describe('SshExecService: decision-model approvals', () => {
+  function decisionApproval(harness: Harness, via: 'decision' | undefined): Approval {
+    return {
+      id: 'apr_decision_fake',
+      kind: 'ssh_exec',
+      botId: harness.botId,
+      conversationId: harness.conversationId,
+      runId: harness.identity.runId,
+      payload: {},
+      status: 'approved',
+      decision: via !== undefined ? { via } : null,
+      autoApproved: true,
+      messageId: null,
+      createdAt: 0,
+      decidedAt: 0,
+    } as Approval;
+  }
+
+  it('accepts an auto-approval whose decision.via is decision and reports approvedBy decision', async () => {
+    const harness = await setup();
+    const service = harness.makeService({
+      approvals: {
+        request: async () => ({
+          decision: 'approved' as const,
+          approval: decisionApproval(harness, 'decision'),
+        }),
+      } as unknown as SshExecServiceDeps['approvals'],
+    });
+    const result = await service.exec(harness.identity, {
+      hostId: harness.hostId,
+      command: CARDED_COMMAND,
+      reason: '决策模型判定无需弹卡',
+    });
+    expect(result.approvedBy).toBe('decision');
+    expect(result.stdout).toBe(CARDED_OUTPUT);
+    expect(result.approvalId).toBe('apr_decision_fake');
+    expect(result.grantId).toBeUndefined();
+    const audit = harness.audits.filter((entry) => entry.action === 'ssh_exec').at(-1)!;
+    expect(audit.detail).toMatchObject({ approvedBy: 'decision', approvalId: 'apr_decision_fake' });
+  });
+
+  it('still refuses an auto-approval without the decision marker (fail closed)', async () => {
+    const harness = await setup();
+    const service = harness.makeService({
+      approvals: {
+        request: async () => ({
+          decision: 'approved' as const,
+          approval: decisionApproval(harness, undefined),
+        }),
+      } as unknown as SshExecServiceDeps['approvals'],
+    });
+    await expect(
+      service.exec(harness.identity, {
+        hostId: harness.hostId,
+        command: CARDED_COMMAND,
+        reason: '不应执行的自动批准',
+      }),
+    ).rejects.toMatchObject({ code: 'SSH_GRANT_INVALID' });
+    expect(harness.servers[0]!.execLog.map((entry) => entry.command)).not.toContain(CARDED_COMMAND);
+  });
+});

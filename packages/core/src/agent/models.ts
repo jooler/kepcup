@@ -357,13 +357,20 @@ function buildCredentialStore(deps: {
  * that decrypts on every request; 供应商实例里声明了 `chat` 能力的模型注册为
  * OpenAI 兼容端点（专有模型——向量/重排/…——不进对话注册表，由 media 网关
  * 按 capabilityModels 路由）。
+ *
+ * `capabilities`: which model capabilities to register. Default `['chat']`
+ * keeps the conversation registry unchanged; the decision model client passes
+ * `['decision']` so a decision-only model (exclusive with `chat`) gets the
+ * same provider/auth/protocol wiring without leaking into chat routing.
  */
 export function buildModelRegistry(deps: {
   settings: Settings;
   secrets: SecretsService;
   logger: CoreLogger;
+  capabilities?: readonly ModelCapability[];
 }): Models {
   const credentialStore = buildCredentialStore(deps);
+  const wanted = new Set(deps.capabilities ?? ['chat']);
 
   const models = createModels({ credentials: credentialStore });
   for (const provider of builtinProviders()) {
@@ -374,8 +381,10 @@ export function buildModelRegistry(deps: {
     // 模型清单直接用 pi 目录。
     if (instance.builtinCatalog) continue;
     if (!instance.enabled) continue;
-    const chatModels = instance.models.filter((m) => m.capabilities.includes('chat'));
-    if (chatModels.length === 0) continue;
+    const registeredModels = instance.models.filter((m) =>
+      m.capabilities.some((capability) => wanted.has(capability)),
+    );
+    if (registeredModels.length === 0) continue;
     models.setProvider(
       createProvider({
         id: instance.id,
@@ -395,7 +404,7 @@ export function buildModelRegistry(deps: {
             },
           },
         },
-        models: chatModels.map((m): Model<'openai-completions'> => ({
+        models: registeredModels.map((m): Model<'openai-completions'> => ({
           id: m.id,
           name: m.name ?? m.id,
           api: 'openai-completions',

@@ -9,6 +9,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  * their own scope (AsyncLocalStorage follows the async chain).
  */
 export interface ToolCallScope {
+  /** Name of the executing tool (decision-model context; absent outside a named call). */
+  readonly toolName?: string;
   /** Finalizers keyed for dedupe; run once when the tool call ends. */
   readonly onEnd: Map<string, () => void | Promise<void>>;
   /**
@@ -82,6 +84,8 @@ export async function runInToolCall<T>(
   fn: () => Promise<T>,
   options: {
     effect?: ToolCallEffectHooks;
+    /** The executing tool's name (exposed to the permission decision context). */
+    toolName?: string;
     /** Where a failed finalizer goes (it never affects the call's outcome). */
     onFinalizerError?: (error: unknown) => void;
   } = {},
@@ -89,6 +93,7 @@ export async function runInToolCall<T>(
   const scope: ToolCallScope = {
     onEnd: new Map(),
     ended: false,
+    ...(options.toolName !== undefined ? { toolName: options.toolName } : {}),
     ...(options.effect !== undefined ? { effect: options.effect } : {}),
   };
   try {

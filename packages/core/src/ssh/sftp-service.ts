@@ -88,7 +88,7 @@ const ABSOLUTE_POSIX_PATH = /^\/[^\u0000-\u001f\u007f]*$/;
 const SFTP_STATUS = { eof: 1, noSuchFile: 2, permissionDenied: 3, failure: 4 } as const;
 
 /** Who produced the approval that let this transfer through. */
-export type SshSftpApprovedBy = 'user' | 'grant';
+export type SshSftpApprovedBy = 'user' | 'grant' | 'decision';
 
 export interface SshSftpEntry {
   name: string;
@@ -888,15 +888,17 @@ export class SshSftpService {
       if (decided.decision !== 'approved') {
         throw new AppError('APPROVAL_DENIED', '用户拒绝或取消了该文件传输');
       }
-      if (decided.approval.autoApproved === true) {
-        // SSH approvals are NEVER_AUTO_DECIDED; never treat one as consent.
+      // 自动批准只接受决策模型的「无需弹卡」判定（via = 'decision'）；
+      // 其它来源的 autoApproved 仍按 fail closed 拒绝。
+      const decidedByModel = decided.approval.decision?.via === 'decision';
+      if (decided.approval.autoApproved === true && !decidedByModel) {
         this.#deps.logger.warn(
           { botId: input.botId, hostId: input.host.id, approvalId: decided.approval.id },
           'ssh_sftp was auto-approved; refusing to transfer',
         );
         throw sshError('SSH_GRANT_INVALID');
       }
-      approvedBy = 'user';
+      approvedBy = decidedByModel ? 'decision' : 'user';
       approvalId = decided.approval.id;
     }
 
