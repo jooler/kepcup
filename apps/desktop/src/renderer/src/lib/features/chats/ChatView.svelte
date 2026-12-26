@@ -286,7 +286,7 @@
              对端资料与当前用户维护的私有备注（别名 / 标签等，2026-11）。 -->
         <Button
           variant="outline"
-          class="app-no-drag h-10 min-w-0 cursor-pointer gap-1.5 rounded-full border-border/25 bg-background py-0 pr-2.5 pl-1.5 text-sm font-medium shadow-xl backdrop-blur dark:border-input/25 dark:bg-background"
+          class="app-no-drag h-10 min-w-0 cursor-pointer gap-1.5 rounded-full border-border/25 bg-background/75 py-0 pr-2.5 pl-1.5 text-sm font-medium opacity-75 shadow-xl backdrop-blur-md transition-opacity duration-200 hover:bg-background hover:opacity-100 dark:border-input/25 dark:bg-background/75 dark:hover:bg-background"
           onclick={panelOverlay
             ? () => narrowLayout.openBotDetail()
             : () => shell.toggleRightPanel()}
@@ -343,7 +343,7 @@
       {:else}
         <Button
           variant="outline"
-          class="app-no-drag h-10 min-w-0 cursor-pointer gap-1.5 rounded-full border-border/25 bg-background py-0 pr-2.5 pl-1.5 text-sm font-medium shadow-xl backdrop-blur dark:border-input/25 dark:bg-background"
+          class="app-no-drag h-10 min-w-0 cursor-pointer gap-1.5 rounded-full border-border/25 bg-background/75 py-0 pr-2.5 pl-1.5 text-sm font-medium opacity-75 shadow-xl backdrop-blur-md transition-opacity duration-200 hover:bg-background hover:opacity-100 dark:border-input/25 dark:bg-background/75 dark:hover:bg-background"
           onclick={panelOverlay
             ? () => narrowLayout.openBotDetail()
             : () => shell.toggleRightPanel()}
