@@ -112,36 +112,6 @@ export function assertApiKeyScope(apiKey, config) {
   }
 }
 
-/**
- * 归一化服务地址（origin + 可选挂载前缀）：去尾斜杠、容错粘贴的 `/api/<scope>` 后缀、只接受 http(s)、
- * 拒绝内嵌用户名密码；留空回退默认线上地址。
- * @param {unknown} raw
- * @param {{ defaultBaseUrl: string, scope: string }} config
- */
-export function normalizeBaseUrl(raw, config) {
-  const value = text(raw).trim();
-  if (value === '') return config.defaultBaseUrl;
-  let candidate = value;
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate)) candidate = `https://${candidate}`;
-  let url;
-  try {
-    url = new URL(candidate);
-  } catch {
-    throw new ToolError('BASE_URL_INVALID', '服务地址格式无效：请填 https://console.inkcop.com 这样的完整地址。');
-  }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    throw new ToolError('BASE_URL_INVALID', '服务地址只支持 http 或 https 协议。');
-  }
-  if (url.username !== '' || url.password !== '') {
-    throw new ToolError('BASE_URL_INVALID', '服务地址里不要包含用户名或密码；API Key 请填在「API Key」字段。');
-  }
-  let pathname = url.pathname.replace(/\/+$/, '');
-  const suffix = `/api/${config.scope}`;
-  if (pathname.toLowerCase().endsWith(suffix)) pathname = pathname.slice(0, -suffix.length);
-  pathname = pathname.replace(/\/+$/, '');
-  return `${url.origin}${pathname}`;
-}
-
 /** @param {string} baseUrl */
 export function hostOf(baseUrl) {
   try {

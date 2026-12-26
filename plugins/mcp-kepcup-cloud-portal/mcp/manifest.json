@@ -17,8 +17,7 @@
       ],
       "env": {
         "KEPCUP_CLOUD_PORTAL_NOTE": "${user_config.note}",
-        "KEPCUP_CLOUD_PORTAL_API_KEY": "${user_config.apiKey}",
-        "KEPCUP_CLOUD_PORTAL_BASE_URL": "${user_config.baseUrl}"
+        "KEPCUP_CLOUD_PORTAL_API_KEY": "${user_config.apiKey}"
       }
     }
   },
@@ -35,12 +34,6 @@
       "description": "在 KepCup Cloud 用户门户（https://portal.inkcop.com）顶部导航「API Keys」创建的门户 API Key（以 kcp_portal_ 开头，创建需邮箱已验证）；可调用范围 = 创建时勾选的端点白名单 ∩ 创建者当前的组织成员身份与角色。只保存在本机密钥库，不写入设置或日志。",
       "required": true,
       "sensitive": true
-    },
-    "baseUrl": {
-      "type": "string",
-      "title": "服务地址（选填）",
-      "description": "选填。默认使用 https://portal.inkcop.com；联调或测试环境可填自建地址（如 http://localhost:3000），粘贴带 /api/portal 后缀也可以，插件会自动处理。",
-      "required": false
     }
   },
   "compatibility": {

@@ -17,7 +17,6 @@ import {
   inspectApiKey,
   maskApiKey,
   normalizeApiKey,
-  normalizeBaseUrl,
   normalizeEndpointId,
   normalizeIdempotencyKey,
   parseRetryAfter,
@@ -76,26 +75,6 @@ test('assertApiKeyScope：另一端（portal）的 Key 提前报错并指路正�
       return true;
     },
   );
-});
-
-test('normalizeBaseUrl：默认地址、去尾斜杠、容错 /api/<scope> 后缀、拒绝非法地址', () => {
-  const options = { defaultBaseUrl: cfg.DEFAULT_BASE_URL, scope: cfg.SCOPE };
-  assert.equal(normalizeBaseUrl('', options), 'https://console.inkcop.com');
-  assert.equal(normalizeBaseUrl('   ', options), 'https://console.inkcop.com');
-  assert.equal(normalizeBaseUrl('https://console.inkcop.com/', options), 'https://console.inkcop.com');
-  assert.equal(normalizeBaseUrl('https://console.inkcop.com/api/ops', options), 'https://console.inkcop.com');
-  assert.equal(normalizeBaseUrl('https://console.inkcop.com/api/ops/', options), 'https://console.inkcop.com');
-  assert.equal(normalizeBaseUrl('https://console.inkcop.com/prefix/', options), 'https://console.inkcop.com/prefix');
-  assert.equal(normalizeBaseUrl('http://127.0.0.1:3000/', options), 'http://127.0.0.1:3000');
-  assert.equal(normalizeBaseUrl('console.inkcop.com', options), 'https://console.inkcop.com');
-  assert.equal(normalizeBaseUrl('https://console.inkcop.com/api/ops?x=1#h', options), 'https://console.inkcop.com');
-
-  for (const bad of ['ftp://console.inkcop.com', 'https://user:pass@console.inkcop.com', 'not a url ://']) {
-    assert.throws(
-      () => normalizeBaseUrl(bad, options),
-      (error) => error instanceof ToolError && error.code === 'BASE_URL_INVALID',
-    );
-  }
 });
 
 test('normalizeEndpointId / findEndpoint：大小写、:param 容错与可读报错', () => {

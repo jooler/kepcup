@@ -17,7 +17,6 @@ import {
   inspectApiKey,
   maskApiKey,
   normalizeApiKey,
-  normalizeBaseUrl,
   normalizeEndpointId,
   normalizeIdempotencyKey,
   parseRetryAfter,
@@ -74,26 +73,6 @@ test('assertApiKeyScope：另一端（ops）的 Key 提前报错并指路正确�
       return true;
     },
   );
-});
-
-test('normalizeBaseUrl：默认地址、去尾斜杠、容错 /api/<scope> 后缀、拒绝非法地址', () => {
-  const options = { defaultBaseUrl: cfg.DEFAULT_BASE_URL, scope: cfg.SCOPE };
-  assert.equal(normalizeBaseUrl('', options), 'https://portal.inkcop.com');
-  assert.equal(normalizeBaseUrl('   ', options), 'https://portal.inkcop.com');
-  assert.equal(normalizeBaseUrl('https://portal.inkcop.com/', options), 'https://portal.inkcop.com');
-  assert.equal(normalizeBaseUrl('https://portal.inkcop.com/api/portal', options), 'https://portal.inkcop.com');
-  assert.equal(normalizeBaseUrl('https://portal.inkcop.com/api/portal/', options), 'https://portal.inkcop.com');
-  assert.equal(normalizeBaseUrl('https://portal.inkcop.com/prefix/', options), 'https://portal.inkcop.com/prefix');
-  assert.equal(normalizeBaseUrl('http://127.0.0.1:3000/', options), 'http://127.0.0.1:3000');
-  assert.equal(normalizeBaseUrl('portal.inkcop.com', options), 'https://portal.inkcop.com');
-  assert.equal(normalizeBaseUrl('https://portal.inkcop.com/api/portal?x=1#h', options), 'https://portal.inkcop.com');
-
-  for (const bad of ['ftp://portal.inkcop.com', 'https://user:pass@portal.inkcop.com', 'not a url ://']) {
-    assert.throws(
-      () => normalizeBaseUrl(bad, options),
-      (error) => error instanceof ToolError && error.code === 'BASE_URL_INVALID',
-    );
-  }
 });
 
 test('normalizeEndpointId / findEndpoint：大小写、:param 容错与可读报错', () => {

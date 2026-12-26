@@ -189,7 +189,7 @@ export class CloudApi {
 
       if (response.status >= 300 && response.status < 400) {
         throw new ApiError(
-          `请求被重定向（HTTP ${response.status}）。为避免把 API Key 转发到其它地址，插件不会跟随重定向：请检查账号的「服务地址」是否为正确地址（例如 https://console.inkcop.com，不要填会跳转到其它域名的地址）。`,
+          `请求被重定向（HTTP ${response.status}）。为避免把 API Key 转发到其它地址，插件不会跟随重定向：请检查本机网络或代理是否把 ${this.baseUrl} 重定向到了其它域名。`,
           { status: response.status, code: 'REDIRECT_BLOCKED', payload },
         );
       }
@@ -272,13 +272,13 @@ export class CloudApi {
       if (timedOut) {
         throw new ToolError(
           'TIMEOUT',
-          `请求超时（${Math.round(this.timeoutMs / 1000)} 秒未响应）。服务可能繁忙或服务地址不可达；可稍后重试。`,
+          `请求超时（${Math.round(this.timeoutMs / 1000)} 秒未响应）。服务可能繁忙或网络不可达；可稍后重试。`,
         );
       }
       throw new ToolError(
         'NETWORK_ERROR',
         this.redact(
-          `无法连接服务地址：${networkErrorText(error)}。请检查账号的「服务地址」与网络后重试。`,
+          `无法连接 ${this.baseUrl}：${networkErrorText(error)}。请检查本机网络后重试。`,
         ),
       );
     } finally {

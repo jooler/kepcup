@@ -88,7 +88,7 @@ export function createTools(ctx) {
   const tools = [
     def(
       'get_account_context',
-      '查看当前账号信息：账号名称、scope、服务地址、脱敏后的 API Key 前缀与格式检查结果、内置端点数量与目录版本。首次使用或排障时先调用；不会返回完整 API Key，也不发网络请求。',
+      '查看当前账号信息：账号名称、scope、服务地址（固定）、脱敏后的 API Key 前缀与格式检查结果、内置端点数量与目录版本。首次使用或排障时先调用；不会返回完整 API Key，也不发网络请求。',
       { type: 'object', properties: {}, additionalProperties: false },
       READ_ONLY,
       async () => formatJson(ctx.accountInfo()),

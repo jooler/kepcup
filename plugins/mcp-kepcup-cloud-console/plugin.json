@@ -5,7 +5,7 @@
   "icon": "icon.svg",
   "version": "0.1.0",
   "description": "连接 KepCup Cloud 运营台（console）：支持添加多个账号（每个账号一条运营 API Key），为 Bot 提供运营台 70 个可勾选 API 端点（值班概览、租户、部署与作业、订单支付与对账、工单与异常队列、套餐资费、云资源、治理与合规）。API Key 只保存在本机密钥库，不写入设置或日志；可调用的端点由该 Key 在平台勾选的端点白名单决定。",
-  "usage": "启用后还需要添加账号并勾选绑定：先到 KepCup Cloud 运营台（https://console.inkcop.com）的「运营与治理 → API Keys」创建一个运营 API Key（按需勾选端点），再到「扩展中心 → 已安装 → KepCup Cloud Console → 管理」添加账号（账号名称、API Key；服务地址可留空使用默认线上地址）；最后在 Bot 详情展开本插件卡片勾选该 Bot 要使用的账号。可添加多个账号（每个账号一条 API Key），分别绑定给不同 Bot。",
+  "usage": "启用后还需要添加账号并勾选绑定：先到 KepCup Cloud 运营台（https://console.inkcop.com）的「运营与治理 → API Keys」创建一个运营 API Key（按需勾选端点），再到「扩展中心 → 已安装 → KepCup Cloud Console → 管理」添加账号（账号名称、API Key）；最后在 Bot 详情展开本插件卡片勾选该 Bot 要使用的账号。可添加多个账号（每个账号一条 API Key），分别绑定给不同 Bot。",
   "author": {
     "name": "KepCup",
     "url": "https://kepcup.com"
@@ -45,13 +45,6 @@
             "description": "在 KepCup Cloud 运营台（https://console.inkcop.com）→ 运营与治理 → API Keys 创建的运营 API Key（以 kcp_ops_ 开头）；可调用范围 = 创建时勾选的端点白名单。只保存在本机密钥库，不写入设置或日志。",
             "required": true,
             "sensitive": true
-          },
-          {
-            "key": "baseUrl",
-            "type": "string",
-            "title": "服务地址（选填）",
-            "description": "选填。默认使用 https://console.inkcop.com；联调或测试环境可填自建地址（如 http://localhost:3000），粘贴带 /api/ops 后缀也可以，插件会自动处理。",
-            "required": false
           }
         ]
       }

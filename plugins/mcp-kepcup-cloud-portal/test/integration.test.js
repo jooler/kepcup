@@ -12,6 +12,8 @@ import { ENDPOINTS } from '../src/generated/catalog.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pluginDir = path.resolve(here, '..');
 const repoRoot = path.resolve(pluginDir, '..', '..');
+const fetchUpstreamPreload = pathToFileURL(path.join(here, 'fetch-upstream.mjs')).href;
+const FIXED_ORIGIN = 'https://portal.inkcop.com';
 
 // 每次运行用唯一临时目录构建 server.mjs（--no-zip，测试不依赖系统 zip），结束后清理。
 const buildDir = await mkdtemp(path.join(tmpdir(), 'kepcup-cloud-portal-test-'));
@@ -248,8 +250,9 @@ after(() => new Promise((resolve) => server.close(resolve)));
 
 function makeEnv(overrides = {}) {
   const values = {
+    KEPCUP_CLOUD_TEST_UPSTREAM: baseUrl,
+    KEPCUP_CLOUD_TEST_FIXED_ORIGIN: FIXED_ORIGIN,
     KEPCUP_CLOUD_PORTAL_NOTE: '测试账号',
-    KEPCUP_CLOUD_PORTAL_BASE_URL: `${baseUrl}/api/portal/`,
     KEPCUP_CLOUD_PORTAL_API_KEY: GOOD_KEY,
     ...overrides,
   };
@@ -267,7 +270,7 @@ function makeEnv(overrides = {}) {
 async function connect(overrides = {}) {
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [serverPath],
+    args: ['--import', fetchUpstreamPreload, serverPath],
     env: makeEnv(overrides),
   });
   const client = new Client({ name: 'kepcup-cloud-portal-test', version: '0.0.1' });
@@ -349,15 +352,14 @@ test('tools/list：6 个工具齐全、风险分级正确、工具描述带「�
   });
 });
 
-test('get_account_context：账号信息、脱敏 Key、服务地址归一化与目录统计', async () => {
+test('get_account_context：账号信息、脱敏 Key、固定服务地址与目录统计', async () => {
   await withClient({}, async (client) => {
     const { isError, text, json } = await call(client, 'get_account_context');
     assert.equal(isError, false);
     assert.equal(json.account_name, '测试账号');
     assert.equal(json.scope, 'portal');
     assert.equal(json.scope_label, '用户门户');
-    assert.equal(json.base_url, baseUrl);
-    assert.equal(json.base_url_source, 'custom');
+    assert.equal(json.base_url, FIXED_ORIGIN);
     assert.equal(json.api_key.configured, true);
     assert.equal(json.api_key.masked, 'kcp_portal_ef567890_***');
     assert.equal(json.api_key.format, 'expected_scope');
@@ -365,12 +367,6 @@ test('get_account_context：账号信息、脱敏 Key、服务地址归一化与
     assert.equal(json.catalog.groups, 6);
     assert.ok(json.key_management.includes('portal 顶部导航'));
     assert.ok(!text.includes(GOOD_KEY));
-  });
-
-  await withClient({ KEPCUP_CLOUD_PORTAL_BASE_URL: undefined }, async (client) => {
-    const { json } = await call(client, 'get_account_context');
-    assert.equal(json.base_url, 'https://portal.inkcop.com');
-    assert.equal(json.base_url_source, 'default');
   });
 });
 
@@ -754,7 +750,7 @@ test('test_connection：200 连通、探测端点未勾选、无效 Key 三类�
   });
 });
 
-test('配置缺失 / 非法 / 用错端：给出可读指引且不发起请求', async () => {
+test('配置缺失 / 用错端：给出可读指引且不发起请求', async () => {
   await withClient({ KEPCUP_CLOUD_PORTAL_API_KEY: undefined }, async (client) => {
     const ctx = await call(client, 'get_account_context');
     assert.equal(ctx.json.api_key.configured, false);
@@ -768,17 +764,6 @@ test('配置缺失 / 非法 / 用错端：给出可读指引且不发起请求',
     const probe = await call(client, 'test_connection');
     assert.equal(probe.isError, true);
     assert.ok(probe.text.includes('还没有填写 API Key'));
-  });
-
-  await withClient({ KEPCUP_CLOUD_PORTAL_BASE_URL: 'ftp://portal.inkcop.com' }, async (client) => {
-    const ctx = await call(client, 'get_account_context');
-    assert.ok(ctx.json.config_error.includes('http 或 https'));
-    assert.equal(ctx.json.base_url, null);
-    resetRequests();
-    const list = await call(client, 'read_endpoint', { endpoint_id: 'GET /api/portal/orgs' });
-    assert.equal(list.isError, true);
-    assert.ok(list.text.includes('http 或 https'));
-    assert.equal(state.requests.length, 0);
   });
 
   await withClient({ KEPCUP_CLOUD_PORTAL_API_KEY: OPS_KEY }, async (client) => {

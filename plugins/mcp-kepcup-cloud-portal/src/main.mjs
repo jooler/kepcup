@@ -2,8 +2,8 @@
 /**
  * KepCup Cloud Portal 本地工具 server（stdio，newline-delimited JSON-RPC 2.0）。
  *
- * 每个「账号条目」= 插件里的一个本地工具实例；宿主把实例字段（账号名称、API Key、可选服务地址）
- * 注入为环境变量。一个条目对应一个 KepCup Cloud 用户门户 API Key；多账号由用户在扩展中心添加
+ * 每个「账号条目」= 插件里的一个本地工具实例；宿主把实例字段（账号名称、API Key）
+ * 注入为环境变量。服务地址固定为 BASE_URL，不接受账号配置。一个条目对应一个 KepCup Cloud 用户门户 API Key；多账号由用户在扩展中心添加
  * 多个条目、分别绑定给 Bot 实现。
  *
  * 所有请求经 api.mjs 用 Node fetch 调用用户门户 `/api/portal/*` 接口（`Authorization: Bearer <key>`）；
@@ -13,7 +13,7 @@ import readline from 'node:readline';
 import { CloudApi } from './api.mjs';
 import {
   ACCOUNT_MANAGE_HINT,
-  DEFAULT_BASE_URL,
+  BASE_URL,
   EXPECTED_KEY_PREFIX,
   KEY_MANAGE_HINT,
   OTHER_KEY_PREFIX,
@@ -34,7 +34,6 @@ import {
   hostOf,
   inspectApiKey,
   normalizeApiKey,
-  normalizeBaseUrl,
 } from './lib.mjs';
 import { createTools } from './tools.mjs';
 
@@ -54,7 +53,6 @@ const rawNote = String(process.env.KEPCUP_CLOUD_PORTAL_NOTE ?? '')
   .trim()
   .slice(0, 80);
 const rawApiKey = normalizeApiKey(process.env.KEPCUP_CLOUD_PORTAL_API_KEY ?? '');
-const rawBaseUrl = String(process.env.KEPCUP_CLOUD_PORTAL_BASE_URL ?? '').trim();
 
 /** @param {string} line */
 function debug(line) {
@@ -70,19 +68,6 @@ const catalog = createCatalog({
   schemas: SCHEMAS,
 });
 
-/** @type {ToolError | null} */
-let configError = null;
-let resolvedBaseUrl = '';
-try {
-  resolvedBaseUrl = normalizeBaseUrl(rawBaseUrl, {
-    defaultBaseUrl: DEFAULT_BASE_URL,
-    scope: SCOPE,
-  });
-} catch (error) {
-  configError =
-    error instanceof ToolError ? error : new ToolError('BASE_URL_INVALID', '服务地址配置无效。');
-}
-
 const keyInfo = inspectApiKey(rawApiKey, {
   expectedKeyPrefix: EXPECTED_KEY_PREFIX,
   otherKeyPrefix: OTHER_KEY_PREFIX,
@@ -91,7 +76,7 @@ const keyInfo = inspectApiKey(rawApiKey, {
 const api = new CloudApi({
   scope: SCOPE,
   pluginLabel: PLUGIN_LABEL,
-  baseUrl: resolvedBaseUrl === '' ? DEFAULT_BASE_URL : resolvedBaseUrl,
+  baseUrl: BASE_URL,
   apiKey: rawApiKey,
   keyManageHint: KEY_MANAGE_HINT,
   expectedKeyPrefix: EXPECTED_KEY_PREFIX,
@@ -111,7 +96,7 @@ const api = new CloudApi({
 /** 当前账号的标识，写在每个工具描述前，多账号时 Bot 据此确认目标。 */
 function buildConnectionPrefix() {
   if (rawNote !== '') return `当前账号：${rawNote}。`;
-  const host = hostOf(resolvedBaseUrl);
+  const host = hostOf(BASE_URL);
   if (host !== '') return `当前账号：${host}（未填账号名称）。`;
   return `当前账号：（尚未配置，请到${ACCOUNT_MANAGE_HINT}填写 API Key）。`;
 }
@@ -134,9 +119,7 @@ const ctx = {
       account_name: rawNote === '' ? null : rawNote,
       scope: SCOPE,
       scope_label: SCOPE_LABEL,
-      base_url: resolvedBaseUrl === '' ? null : resolvedBaseUrl,
-      base_url_source: rawBaseUrl === '' ? 'default' : 'custom',
-      default_base_url: DEFAULT_BASE_URL,
+      base_url: BASE_URL,
       api_key: {
         configured: rawApiKey !== '',
         masked: keyInfo.masked,
@@ -150,11 +133,9 @@ const ctx = {
         groups: GROUPS.length,
         openapi_version: CATALOG_META.openapi_version,
       },
-      config_error: configError === null ? null : configError.message,
     };
   },
   ensureReady() {
-    if (configError !== null) throw configError;
     if (rawApiKey === '') {
       throw new ToolError(
         'NOT_CONFIGURED',

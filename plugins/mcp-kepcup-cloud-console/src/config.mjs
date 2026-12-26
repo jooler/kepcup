@@ -9,8 +9,8 @@ export const SCOPE = 'ops';
 export const SCOPE_LABEL = '运营台';
 /** 工具名 / 日志前缀（版本号在 src/main.mjs 的 SERVER_VERSION 中，与 plugin.json 保持一致）。 */
 export const SERVER_NAME = 'kepcup-cloud-console';
-/** 留空服务地址时使用的默认线上地址。 */
-export const DEFAULT_BASE_URL = 'https://console.inkcop.com';
+/** 固定的运营台服务地址（不提供账号配置；如需变更随插件升级更新）。 */
+export const BASE_URL = 'https://console.inkcop.com';
 /** 本插件期望的 API Key 前缀（kcp_ops_ / kcp_portal_）。 */
 export const EXPECTED_KEY_PREFIX = 'kcp_ops_';
 /** 另一端 API Key 的前缀（用于提前识别用错端的 Key）。 */
