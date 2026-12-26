@@ -216,7 +216,7 @@
           <ChartColumn class="size-5" aria-hidden="true" />
         </span>
         <h1
-          class="min-w-0 flex-1 text-xl leading-snug font-semibold tracking-tight text-balance text-foreground"
+          class="min-w-0 flex-1 text-xl leading-snug font-semibold tracking-tight text-foreground"
           data-testid="present-title"
         >
           {reportTitle}

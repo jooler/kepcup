@@ -145,7 +145,7 @@
               >
             </div>
             <h1
-              class="mt-6 text-3xl leading-tight font-semibold tracking-tight text-balance text-foreground"
+              class="mt-6 text-3xl leading-tight font-semibold tracking-tight text-foreground"
             >
               {current.report.title}
             </h1>
