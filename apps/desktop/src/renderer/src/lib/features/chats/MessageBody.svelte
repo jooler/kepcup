@@ -151,6 +151,7 @@
           userMessage
           surface={userBubbleSurface}
           tableFullscreen="pane"
+          mentions={message.mentions}
         />
       </div>
     </div>

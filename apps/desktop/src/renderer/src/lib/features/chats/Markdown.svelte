@@ -14,6 +14,7 @@
   import MarkdownTable from './MarkdownTable.svelte';
   import { getChatSession } from './chat-session-context';
   import { getMessageViewerHost } from './message-viewer-scope';
+  import type { TableViewerSession } from './table-viewer.svelte';
 
   /**
    * 消息正文的 Markdown 渲染入口（独立组件，Bot 与用户消息共用同一管线）：
@@ -47,6 +48,8 @@
     plainLinks = false,
     tableFullscreen = 'app',
     controls = MARKDOWN_CONTROLS,
+    session = undefined,
+    mentions = [],
   }: {
     content: string;
     /** 纯文本兜底内容（管线未就绪时）；缺省用 content。 */
@@ -68,17 +71,27 @@
     tableFullscreen?: 'app' | 'pane';
     /** 覆盖 streamdown 控件配置（缺省 MARKDOWN_CONTROLS：表格不要下载，保留复制 / 全屏）。 */
     controls?: StreamdownControlsConfig;
+    /**
+     * 表格全屏浮层归属的会话（缺省取组件树上的 getChatSession）：打开它的会话切走
+     * 时浮层自动关闭。挂在 pane 层、不在会话 setChatSession 子树里的宿主（消息全屏
+     * 查看 / 任务详情）必须透传打开它的会话，不能用默认的主会话。
+     */
+    session?: TableViewerSession;
+    /** 来源消息的 mentions token（用户消息本地路径 @提及 的注册表）。 */
+    mentions?: readonly string[];
   } = $props();
 
   // 传函数不传快照：MentionLink 在 $derived 里调用，surface 变化能被追踪到。
   setMentionSurface(() => surface);
 
   /**
-   * 表格全屏浮层归属的会话与宿主 scope：Markdown 在组件树里的位置决定（主会话是
-   * chat.main，看板卡片对话 / 委派交换会话由上层 setChatSession；宿主 scope 由
-   * ChatsArea / CardChat 的 setMessageViewerHost 下发）。
+   * 表格全屏浮层的会话与宿主 scope：会话优先取显式透传的（消息全屏 / 任务详情等挂在
+   * pane 层的宿主），缺省按 Markdown 在组件树里的位置决定（主会话是 chat.main，看板
+   * 卡片对话 / 委派交换会话由上层 setChatSession）；宿主 scope 由 ChatsArea / CardChat
+   * 的 setMessageViewerHost 下发。
    */
-  const session = getChatSession();
+  const contextSession = getChatSession();
+  const tableSession = $derived(session ?? contextSession);
   const viewerHost = getMessageViewerHost();
 
   /** streamdown 运行时上下文（`bind:streamdown`）：自定义表格块读主题类 / 翻译 / 动画态。 */
@@ -115,9 +128,10 @@
     {token}
     {children}
     {runtime}
-    {session}
+    session={tableSession}
     host={viewerHost}
     {userMessage}
+    {mentions}
     {controls}
   />
 {/snippet}

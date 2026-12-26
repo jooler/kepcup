@@ -2,12 +2,20 @@
   import { X } from '@lucide/svelte';
   import type { StreamdownControlsConfig } from 'streamdown-svelte';
   import { t } from '$lib/i18n';
+  import { chat } from '$lib/stores/chat.svelte';
+  import { contacts } from '$lib/stores/contacts.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
   import { ESCAPE_PRIORITY, registerEscapeLayer } from '$lib/features/shell/escape-layers';
   import { IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import Markdown from './Markdown.svelte';
   import { lazyMarkdown } from './markdown-lazy.svelte';
   import { tableViewer, tableViewerRequestStale } from './table-viewer.svelte';
+  import { setMentionTargets } from './mention-targets-context';
+  import {
+    buildLocalPathMentionTargets,
+    buildMentionTargets,
+    type MentionTarget,
+  } from './composer-text';
 
   /**
    * 表格全屏查看浮层：像消息全屏查看 / 报告阅读 / 任务详情一样，是宿主 pane 内的
@@ -20,6 +28,24 @@
   };
 
   const current = $derived(tableViewer.current);
+  // 用户消息表格里的 @ 提及注册表：与 MessageBody / MessageViewer 同口径（全部 Bot /
+  // 项目组 / 团队成员 + 来源消息的本地路径提及），供 MentionLink 还原胶囊。
+  const mentionTargets = $derived.by((): MentionTarget[] => {
+    const document = current;
+    if (document === null || !document.userMessage) return [];
+    return [
+      ...buildMentionTargets({
+        memberBots: [],
+        allBots: contacts.bots,
+        projects: chat.conversations
+          .filter((conversation) => conversation.type === 'project')
+          .map((conversation) => ({ id: conversation.id, title: conversation.title })),
+        members: contacts.members,
+      }),
+      ...buildLocalPathMentionTargets(document.mentions),
+    ];
+  });
+  setMentionTargets(() => mentionTargets);
   // 窄屏时本浮层在会话详情层内占满整窗，mac 红绿灯叠在 header 左上角，
   // 关闭按钮要右移让位（与消息全屏查看 / 报告阅读同口径）。
   const isMac = IS_MAC_DESKTOP;
@@ -99,6 +125,8 @@
               fallback={current.markdown}
               controls={TABLE_VIEWER_CONTROLS}
               userMessage={current.userMessage}
+              session={current.session}
+              mentions={current.mentions}
             />
           </div>
         </div>

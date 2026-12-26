@@ -520,6 +520,37 @@ test('a Markdown table fullscreen only covers the conversation pane and keeps it
     await viewer.locator('button[title="Copy table"]').click();
     const stockMenu = page.locator('#table-download-popover');
     await expect(stockMenu).toBeVisible();
+    // 库自带的复制菜单 portal 到 body：app.css 补的层级 / 间距与选项文字行盒几何
+    // 仍成立（TableViewer 浮层内与右栏 Wiki / 文件预览共用这段 CSS）。
+    expect(await stockMenu.evaluate((el) => getComputedStyle(el).zIndex)).toBe('50');
+    expect(await stockMenu.evaluate((el) => getComputedStyle(el).paddingTop)).toBe('4px');
+    expect(
+      await stockMenu.evaluate((el) =>
+        Array.from(el.querySelectorAll('button')).every((button) => {
+          const box = button.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(button);
+          const text = range.getBoundingClientRect();
+          return (
+            text.top >= box.top &&
+            text.bottom <= box.bottom &&
+            text.left >= box.left &&
+            text.right <= box.right
+          );
+        }),
+      ),
+    ).toBe(true);
+    const stockMenuBox = await stockMenu.boundingBox();
+    expect(stockMenuBox).not.toBeNull();
+    expect(
+      await page.evaluate(
+        ({ x, y }) => document.elementFromPoint(x, y)?.closest('#table-download-popover') !== null,
+        {
+          x: stockMenuBox!.x + stockMenuBox!.width / 2,
+          y: stockMenuBox!.y + stockMenuBox!.height / 2,
+        },
+      ),
+    ).toBe(true);
     await stockMenu.locator('button[title="Copy table as CSV"]').click();
     await expect(stockMenu).toBeHidden();
 

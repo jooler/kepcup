@@ -136,9 +136,15 @@
                 fallback={current.content}
                 userMessage
                 tableFullscreen="pane"
+                session={current.session}
+                mentions={current.mentions}
               />
             {:else}
-              <Markdown content={current.content} tableFullscreen="pane" />
+              <Markdown
+                content={current.content}
+                tableFullscreen="pane"
+                session={current.session}
+              />
             {/if}
           </div>
         </div>

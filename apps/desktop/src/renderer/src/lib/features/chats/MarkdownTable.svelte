@@ -9,6 +9,7 @@
   import type { MessageViewerHost } from './message-viewer-scope';
   import type { TableViewerSession } from './table-viewer.svelte';
   import { tableViewer } from './table-viewer.svelte';
+  import { tableToDelimited } from './table-copy';
 
   /**
    * 对话 pane 内的 Markdown 表格块（替代 streamdown-svelte 自带的 Table）：
@@ -38,6 +39,7 @@
     session,
     host,
     userMessage = false,
+    mentions = [],
     controls = undefined,
   }: {
     token: TableSnippetProps['token'];
@@ -49,6 +51,8 @@
     /** 渲染全屏浮层的宿主 scope（主会话 pane / 看板卡片对话）。 */
     host: MessageViewerHost;
     userMessage?: boolean;
+    /** 来源消息的 mentions token（本地路径 @提及 的注册表）。 */
+    mentions?: readonly string[];
     controls?: StreamdownControlsConfig;
   } = $props();
 
@@ -68,50 +72,15 @@
     };
   });
 
-  /** 从已渲染的表格 DOM 读出表头 / 行文本（CSV / TSV 复制用，与依赖包自带复制同口径）。 */
-  function readTableData(): { headers: string[]; rows: string[][] } | null {
-    const table = tableHost?.querySelector('table');
-    if (!table) return null;
-    const headers = Array.from(table.querySelectorAll('thead th')).map(
-      (cell) => cell.textContent?.trim() ?? '',
-    );
-    const rows = Array.from(table.querySelectorAll('tbody tr')).map((row) =>
-      Array.from(row.querySelectorAll('td')).map((cell) => cell.textContent?.trim() ?? ''),
-    );
-    return { headers, rows };
-  }
-
-  function escapeCsvCell(value: string): string {
-    return /[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
-  }
-
-  function escapeTsvCell(value: string): string {
-    return value.replace(/\t/g, '\\t').replace(/\r/g, '\\r').replace(/\n/g, '\\n');
-  }
-
-  function toDelimited(
-    headers: string[],
-    rows: string[][],
-    delimiter: string,
-    escape: (value: string) => string,
-  ): string {
-    const lines: string[] = [];
-    if (headers.length > 0) lines.push(headers.map(escape).join(delimiter));
-    for (const row of rows) lines.push(row.map(escape).join(delimiter));
-    return lines.join('\n');
-  }
-
   async function copyTable(format: 'markdown' | 'csv' | 'tsv'): Promise<void> {
     let text: string;
     if (format === 'markdown') {
       text = token.raw.trim();
     } else {
-      const data = readTableData();
-      if (!data) return;
-      text =
-        format === 'csv'
-          ? toDelimited(data.headers, data.rows, ',', escapeCsvCell)
-          : toDelimited(data.headers, data.rows, '\t', escapeTsvCell);
+      // CSV / TSV：从已渲染的表格 DOM 读表头与行（纯函数见 table-copy.ts）。
+      const copied = tableToDelimited(tableHost?.querySelector('table') ?? null, format);
+      if (copied === null) return;
+      text = copied;
     }
     if (text.length === 0) return;
     try {
@@ -128,7 +97,7 @@
     const conversationId = session.conversationId;
     const markdown = token.raw.trim();
     if (conversationId === null || markdown.length === 0) return;
-    tableViewer.show({ conversationId, session, host, markdown, userMessage });
+    tableViewer.show({ conversationId, session, host, markdown, userMessage, mentions });
   }
 </script>
 

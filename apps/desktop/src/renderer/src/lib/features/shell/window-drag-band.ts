@@ -27,9 +27,11 @@
  */
 
 /**
- * `[data-streamdown="table-fullscreen"]` 是 streamdown-svelte 在消息内就地渲染的
- * 表格全屏浮层（依赖包 DOM，加不了 data-window-overlay），同样要接入拖拽带，
- * 否则浮层开着时窗口无法拖动。
+ * `[data-streamdown="table-fullscreen"]` 是 streamdown-svelte 就地渲染的表格全屏浮层
+ * （依赖包 DOM，加不了 data-window-overlay）：对话消息里的表格全屏已改由会话内
+ * TableViewer（pane 内覆盖层，不整窗）承担，这份浮层只剩右栏 Wiki / 文件预览等
+ * 缺省 tableFullscreen="app" 的 Markdown 还在用。同样要接入拖拽带，否则浮层开着时
+ * 窗口无法拖动。
  */
 const OVERLAY_SELECTOR = '[data-window-overlay], [data-streamdown="table-fullscreen"]';
 const ACTIVE_CLASS = 'window-drag-band-active';

@@ -18,6 +18,7 @@ function tableDocument(patch: Partial<OpenTableDocument> = {}): OpenTableDocumen
     host: 'chats',
     markdown: '| A | B |\n| --- | --- |\n| 1 | 2 |',
     userMessage: false,
+    mentions: [],
     ...patch,
   };
 }
@@ -53,6 +54,16 @@ describe('tableViewer state', () => {
       host: 'card',
       userMessage: true,
     });
+  });
+
+  it('抓取来源消息的 mentions 快照，关闭后清空', () => {
+    const mentions = ['file:/tmp/a.md'];
+    tableViewer.show(tableDocument({ userMessage: true, mentions }));
+    // 外部数组后续变更不影响已打开的浮层。
+    mentions.push('folder:/tmp/b');
+    expect(tableViewer.current?.mentions).toEqual(['file:/tmp/a.md']);
+    tableViewer.close();
+    expect(tableViewer.current).toBeNull();
   });
 
   it('会话切走或临时会话被释放后判为失效', () => {

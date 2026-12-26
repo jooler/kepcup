@@ -25,6 +25,8 @@ export interface OpenTableDocument {
   markdown: string;
   /** 来自用户消息时按用户 markdown 管线渲染（@提及胶囊、关掉流式残缺补全）。 */
   userMessage: boolean;
+  /** 来源消息的 mentions token（本地路径 @提及 的注册表，与消息气泡 / 消息全屏同口径）。 */
+  mentions: readonly string[];
 }
 
 class TableViewerState {
@@ -46,6 +48,7 @@ class TableViewerState {
       host: document.host,
       markdown: document.markdown,
       userMessage: document.userMessage,
+      mentions: [...document.mentions],
     };
   }
 

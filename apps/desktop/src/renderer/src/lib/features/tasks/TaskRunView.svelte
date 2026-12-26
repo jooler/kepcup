@@ -739,7 +739,7 @@
                       </details>
                     {/if}
                     {#if entry.text.length > 0}
-                      <Markdown content={entry.text} tableFullscreen="pane" />
+                      <Markdown content={entry.text} tableFullscreen="pane" session={chatSession} />
                     {/if}
                     {#if entry.error !== null}
                       <p class="mt-1 text-xs text-destructive">{entry.error}</p>
@@ -846,7 +846,7 @@
               </button>
             </div>
             <div class="text-sm">
-              <Markdown content={reportText} tableFullscreen="pane" />
+              <Markdown content={reportText} tableFullscreen="pane" session={chatSession} />
             </div>
           </section>
         {/if}

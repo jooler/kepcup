@@ -139,12 +139,20 @@ export type BoardAction =
 
 /**
  * What one Esc does inside the card dialog. An approval card (or any control
- * that already called `preventDefault`) and the composer win. An open task
- * page returns to the chat. Otherwise the dialog closes. The card text field
- * is not one of these: it does not consume Esc.
+ * that already called `preventDefault`) and the composer win. The in-pane
+ * overlays opened from the card chat (table viewer → report viewer → message
+ * viewer, topmost first) close before the task page returns to the chat;
+ * otherwise the dialog closes. The card text field is not one of these: it
+ * does not consume Esc.
  */
 export type DialogEscape =
-  'close' | 'stay' | 'blur-composer' | 'leave-task' | 'leave-message-viewer';
+  | 'close'
+  | 'stay'
+  | 'blur-composer'
+  | 'leave-task'
+  | 'leave-message-viewer'
+  | 'leave-table-viewer'
+  | 'leave-report-viewer';
 
 export function dialogEscapeAction(input: {
   defaultPrevented: boolean;
@@ -152,8 +160,14 @@ export function dialogEscapeAction(input: {
   taskOpen: boolean;
   /** CardChat 内打开的消息全屏查看浮层（二级页，Esc 先关它）。 */
   messageViewerOpen?: boolean;
+  /** CardChat 内打开的表格全屏查看浮层（层级最高，Esc 最先关它）。 */
+  tableViewerOpen?: boolean;
+  /** CardChat 内打开的报告阅读浮层（与消息全屏同级）。 */
+  reportViewerOpen?: boolean;
 }): DialogEscape {
   if (input.defaultPrevented) return 'stay';
+  if (input.tableViewerOpen === true) return 'leave-table-viewer';
+  if (input.reportViewerOpen === true) return 'leave-report-viewer';
   if (input.messageViewerOpen === true) return 'leave-message-viewer';
   if (input.composerFocused) return 'blur-composer';
   if (input.taskOpen) return 'leave-task';

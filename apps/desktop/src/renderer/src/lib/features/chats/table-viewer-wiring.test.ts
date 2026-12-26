@@ -35,12 +35,12 @@ describe('Markdown 表格块接线', () => {
     expect(table).toContain('data-testid="table-copy-menu"');
     expect(table).toContain('data-testid="table-fullscreen"');
     expect(table).toContain(
-      'tableViewer.show({ conversationId, session, host, markdown, userMessage })',
+      'tableViewer.show({ conversationId, session, host, markdown, userMessage, mentions })',
     );
     expect(table).toContain('token.raw');
-    expect(table).toContain('readTableData');
-    expect(table).toContain('escapeCsvCell');
-    expect(table).toContain('escapeTsvCell');
+    // CSV / TSV 复制逻辑抽到纯函数模块 table-copy.ts（可单测），表格块只调用它。
+    expect(table).toContain("import { tableToDelimited } from './table-copy'");
+    expect(table).toContain('tableToDelimited(');
     // 不静态引用 streamdown-svelte 的值导出：那会把整套 markdown 管线拉进主包，
     // 打破 markdown-lazy 的按需加载（只有首次渲染消息才动态 import）。
     expect(table).not.toMatch(/^\s*import \{[^}]*\} from 'streamdown-svelte'/m);
@@ -111,6 +111,46 @@ describe('TableViewer mounting', () => {
     // 浮层里的表格关掉全屏按钮，避免再套一层整窗全屏。
     expect(viewer).toContain('fullscreen: false');
     expect(viewer).toContain('lazyMarkdown.start()');
+    // 用户消息表格里的 @提及：与 MessageViewer 同口径下发注册表，胶囊不退化成兑底样式。
+    expect(viewer).toContain('setMentionTargets(() => mentionTargets)');
+    expect(viewer).toContain('buildMentionTargets(');
+    expect(viewer).toContain('buildLocalPathMentionTargets(document.mentions)');
+    expect(viewer).toContain('session={current.session}');
+    expect(viewer).toContain('mentions={current.mentions}');
+  });
+
+  it('浮层归属会话按「打开它的会话」取值：pane 层宿主显式透传 session / mentions', () => {
+    const markdown = source('./Markdown.svelte');
+    expect(markdown).toContain('session?: TableViewerSession');
+    expect(markdown).toContain('mentions?: readonly string[]');
+    expect(markdown).toContain('session={tableSession}');
+    expect(markdown).toContain('{mentions}');
+
+    const messageViewer = source('./MessageViewer.svelte');
+    expect(messageViewer).toContain('session={current.session}');
+    expect(messageViewer).toContain('mentions={current.mentions}');
+
+    const messageBody = source('./MessageBody.svelte');
+    expect(messageBody).toContain('mentions={message.mentions}');
+
+    const taskRun = source('../tasks/TaskRunView.svelte');
+    expect(taskRun).toContain('session={chatSession}');
+  });
+
+  it('看板卡片弹框的 Esc 闭环：先关表格全屏 / 报告阅读 / 消息全屏，再关弹框', () => {
+    const dialog = source('../board/CardDialog.svelte');
+    expect(dialog).toContain(
+      "import { tableViewer } from '$lib/features/chats/table-viewer.svelte'",
+    );
+    expect(dialog).toContain(
+      "import { reportViewer } from '$lib/features/present/report-viewer.svelte'",
+    );
+    expect(dialog).toContain("tableViewer.open && tableViewer.current?.host === 'card'");
+    expect(dialog).toContain("reportViewer.open && reportViewer.current?.host === 'card'");
+    expect(dialog).toContain('tableViewerOpen,');
+    expect(dialog).toContain('reportViewerOpen,');
+    expect(dialog).toContain("if (action === 'leave-table-viewer') tableViewer.close();");
+    expect(dialog).toContain("if (action === 'leave-report-viewer') reportViewer.close();");
   });
 
   it('移动端返回层栈把表格全屏当作会话内二级页（最上层）', () => {

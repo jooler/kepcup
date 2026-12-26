@@ -6,6 +6,8 @@
   import * as Dialog from '$lib/components/ui/dialog';
   import { board } from './board.svelte';
   import { messageViewer } from '$lib/features/chats/message-viewer.svelte';
+  import { tableViewer } from '$lib/features/chats/table-viewer.svelte';
+  import { reportViewer } from '$lib/features/present/report-viewer.svelte';
   import {
     cardNeighbors,
     deriveCardBadges,
@@ -136,12 +138,17 @@
    */
   function consumeEscape(event: KeyboardEvent): void {
     if (event.key !== 'Escape') return;
+    // 只看属于本对话列（host === 'card'）的浮层：主会话 pane 的浮层不该被卡片弹框的 Esc 吃掉。
     const messageViewerOpen = messageViewer.open && messageViewer.current?.host === 'card';
+    const tableViewerOpen = tableViewer.open && tableViewer.current?.host === 'card';
+    const reportViewerOpen = reportViewer.open && reportViewer.current?.host === 'card';
     const action = dialogEscapeAction({
       defaultPrevented: event.defaultPrevented,
       composerFocused: focusInComposer(),
       taskOpen: taskId !== null,
       messageViewerOpen,
+      tableViewerOpen,
+      reportViewerOpen,
     });
     if (action === 'close') return;
     event.preventDefault();
@@ -149,6 +156,8 @@
     if (action === 'blur-composer' || action === 'leave-task') dialogEl?.focus();
     if (action === 'leave-task') taskId = null;
     if (action === 'leave-message-viewer') messageViewer.close();
+    if (action === 'leave-table-viewer') tableViewer.close();
+    if (action === 'leave-report-viewer') reportViewer.close();
   }
 
   function onEscapeKeydown(event: KeyboardEvent): void {
