@@ -16,12 +16,11 @@ const resolver = new HostDnsResolver({
   lookup: async (host) => (host in addresses ? (addresses[host] ?? null) : ['93.184.216.34']),
 });
 
-function decide(url: string, options?: { allowLoopback?: boolean; allowedOrigins?: string[] }) {
+function decide(url: string, options?: { allowLoopback?: boolean }) {
   return decideRealBrowserRequest(
     {
       url,
       context: { allowLoopback: options?.allowLoopback === true },
-      allowedOrigins: options?.allowedOrigins ?? [],
     },
     resolver,
   );
@@ -67,22 +66,6 @@ describe('decideRealBrowserRequest', () => {
     await expect(decide('http://127.0.0.1:8080/', { allowLoopback: true })).resolves.toEqual({
       action: 'allow',
     });
-  });
-
-  test('enforces allowedOrigins host suffix whitelist on top of network rules', async () => {
-    await expect(
-      decide('https://example.com/', { allowedOrigins: ['example.com'] }),
-    ).resolves.toEqual({ action: 'allow' });
-    await expect(
-      decide('https://docs.example.com/', { allowedOrigins: ['example.com'] }),
-    ).resolves.toEqual({ action: 'allow' });
-    await expect(
-      decide('https://evil.test/', { allowedOrigins: ['example.com'] }),
-    ).resolves.toEqual({ action: 'cancel', reason: 'origin-not-allowed' });
-    // 白名单不能放行私网：网络规则仍然优先拦截。
-    await expect(
-      decide('http://internal.test/', { allowedOrigins: ['internal.test'] }),
-    ).resolves.toEqual({ action: 'cancel', reason: 'private-address' });
   });
 
   test('rejects non-http(s) schemes and malformed URLs', async () => {

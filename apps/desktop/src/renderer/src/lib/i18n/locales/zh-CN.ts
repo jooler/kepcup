@@ -3410,7 +3410,7 @@ export const zhCN = {
   'settings.remotePairDone': '配对成功：{name}',
   'settings.remotePairCopyFailed': '复制失败：请手动选中上方链接复制',
   // --- W8 共享浏览器资料 ------------------------------------------------------
-  'settings.navBrowserProfiles': '浏览器资料',
+  'settings.navBrowserProfiles': '浏览器',
   'settings.navComputerUse': '计算机操控',
   'settings.browserProfilesTitle': '共享浏览器资料',
   'settings.browserProfilesHint':
@@ -3424,11 +3424,11 @@ export const zhCN = {
   'browserReal.enable': '启用真实浏览器',
   'browserReal.enableHint':
     '开启后 browser_* 工具改由本机 Chrome / Edge 等 Chromium 浏览器执行（经本地 relay 与扩展），复用真实登录态；默认关闭走内置浏览器。',
-  'browserReal.allowedOrigins': '允许的域名',
-  'browserReal.allowedOriginsHint':
-    '逗号或换行分隔的域名后缀（如 example.com）；留空 = 仅按内置网络规则放行公网。仍然拦截内网、链路本地与云元数据地址。',
-  'browserReal.save': '保存',
   'browserReal.saveFailed': '保存失败：{error}',
+  'browserReal.installExtension': '安装浏览器扩展',
+  'browserReal.installExtensionHint':
+    '在打开的 Chrome 应用商店页面点击「添加至 Chrome」安装；安装后打开扩展弹窗粘贴配对码完成配对。',
+  'browserReal.installExtensionFailed': '无法打开扩展商店，请手动访问：{url}',
   'browserReal.relay': '本地 relay（仅 127.0.0.1）',
   'browserReal.relayNotStarted': '未启动（首次配对或使用时才启动）',
   'browserReal.relayRunning': '监听 127.0.0.1:{port}',
@@ -3441,8 +3441,7 @@ export const zhCN = {
   'browserReal.resetPairing': '重置配对',
   'browserReal.pairingExpires': '配对码（{time} 前有效，一次有效）',
   'browserReal.pairingReset': '配对已重置，扩展需要重新配对',
-  'browserReal.pairingHint':
-    '加载 infra/chrome-extension 扩展后，在扩展弹窗粘贴配对码完成配对；配对码含本地端口。',
+  'browserReal.pairingHint': '安装扩展后，在扩展弹窗粘贴配对码完成配对；配对码含本地端口。',
   'browserReal.riskTitle': '风险提示',
   'browserReal.riskBody':
     '真实浏览器共用你当前 Chrome 的登录态与 profile：无法按 Bot 隔离 Cookie / 网站存储；站点权限无法像内置浏览器一样全部拒绝；service worker 请求不经页面 Fetch 拦截；网页监看（watch）仍走内置宿主。需要登录 / 验证码时，请在扩展弹窗点「暂停 Bot」手动完成后点「恢复 Bot」。「清理数据」只关闭归属标签页并清宿主状态，不会清空真实 Chrome 的 Cookie / 站点存储。',

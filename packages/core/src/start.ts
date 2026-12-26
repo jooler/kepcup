@@ -17,7 +17,6 @@ import {
   TASK_SETTLE_SWEEP_MS,
   findAgentEntry,
   connectorMetaOf,
-  parseAllowedOrigins,
   systemInfoOutputSchema,
   systemPingOutputSchema,
   systemShutdownOutputSchema,
@@ -1531,8 +1530,6 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // 开启后 core 的浏览器交互方法路由到 realBrowser.*（默认关闭 = 内置 BrowserHost）。
     services.browserRpc.configureDriver({
       isRealEnabled: async () => (await settings.get()).browserRealEnabled === true,
-      allowedOrigins: async () =>
-        parseAllowedOrigins((await settings.get()).browserRealAllowedOrigins ?? ''),
     });
     // D154 补充 2「Bot Home 信任模式」：网关 / 审批 / ACP 权限桥共用同一个读取
     // 口（全局设置，默认开启）；每次现读，用户在设置里改完即刻生效。

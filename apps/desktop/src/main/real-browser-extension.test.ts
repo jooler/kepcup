@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, test } from 'vitest';
+import { REAL_BROWSER_EXTENSION_ID } from '@kepcup/shared';
 
 /**
  * Chrome MV3 扩展静态校验（docs/design/69-real-browser-driver.md）：
@@ -14,10 +16,19 @@ function read(name: string): string {
   return readFileSync(path.join(EXT_DIR, name), 'utf8');
 }
 
+/** Chrome 扩展 ID：公钥 DER 的 sha256 前 16 字节按高/低 4 位映射到 a-p。 */
+function extensionIdFromKey(base64Key: string): string {
+  const bytes = createHash('sha256').update(Buffer.from(base64Key, 'base64')).digest();
+  return [...bytes.subarray(0, 16)]
+    .map((byte) => String.fromCharCode(97 + (byte >> 4)) + String.fromCharCode(97 + (byte & 0xf)))
+    .join('');
+}
+
 describe('Chrome MV3 extension', () => {
   test('manifest is MV3 with the required permissions and local-only host permission', () => {
     const manifest = JSON.parse(read('manifest.json')) as Record<string, unknown>;
     expect(manifest['manifest_version']).toBe(3);
+    expect(extensionIdFromKey(String(manifest['key'] ?? ''))).toBe(REAL_BROWSER_EXTENSION_ID);
     expect(manifest['name']).toBe('KepCup 真实浏览器桥接');
     expect(String(manifest['version'])).toMatch(/^\d+\.\d+\.\d+$/u);
     expect(manifest['permissions']).toEqual(

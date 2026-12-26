@@ -1460,12 +1460,6 @@ export const settingsSchema = z.object({
    */
   browserRealEnabled: z.boolean().default(false),
   /**
-   * 真实浏览器可选域名白名单（换行 / 逗号分隔的域名后缀，如 `example.com`）。
-   * 空 = 仅按内置网络规则放行公网；非空 = 只允许命中白名单的 http/https 导航
-   * 与子请求（仍经同一 DNS fail-closed 判定）。平铺顶层字符串（generic 标量纪律）。
-   */
-  browserRealAllowedOrigins: z.string().default(''),
-  /**
    * 外部智能体（D72）：目录 id → 本机启用状态。并发不另设字段，沿用
    * `providerConcurrency['agent:{id}']`（catchall）。
    */

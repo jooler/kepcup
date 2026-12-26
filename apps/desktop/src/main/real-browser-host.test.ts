@@ -241,7 +241,7 @@ async function setup() {
 }
 
 describe('RealBrowserHost', () => {
-  test('ensurePage validates input, forwards downloadsDir and tracks allowedOrigins', async () => {
+  test('ensurePage validates input and forwards downloadsDir', async () => {
     const { host, ext } = await setup();
     await expect(
       host.ensurePage({
@@ -266,7 +266,6 @@ describe('RealBrowserHost', () => {
         profileKey: `bot:${BOT}`,
         networkContext: { allowLoopback: false },
         downloadsDir: DOWNLOADS,
-        allowedOrigins: ['example.com'],
       }),
     ).resolves.toEqual({ ok: true });
     const ensureReq = ext.requests.find((request) => request.method === 'page.ensure');
@@ -284,7 +283,6 @@ describe('RealBrowserHost', () => {
       profileKey: `bot:${BOT}`,
       networkContext: { allowLoopback: false },
       downloadsDir: DOWNLOADS,
-      allowedOrigins: ['example.com'],
     });
     const snap = await host.snapshot(PAIR);
     expect(snap.title).toBe('Example');
@@ -317,7 +315,6 @@ describe('RealBrowserHost', () => {
       profileKey: `bot:${BOT}`,
       networkContext: { allowLoopback: false },
       downloadsDir: DOWNLOADS,
-      allowedOrigins: ['example.com'],
     });
     await expect(
       host.navigate({ ...PAIR, url: 'https://example.com/next' }),
@@ -327,43 +324,36 @@ describe('RealBrowserHost', () => {
     });
   });
 
-  test('net.decide requests are judged fail-closed on the host with network rules + allowedOrigins', async () => {
+  test('net.decide requests are judged fail-closed on the host with network rules', async () => {
     const { host, ext } = await setup();
     await host.ensurePage({
       ...PAIR,
       profileKey: `bot:${BOT}`,
       networkContext: { allowLoopback: false },
       downloadsDir: DOWNLOADS,
-      allowedOrigins: ['example.com'],
     });
 
     await expect(ext.decide({ botId: BOT, url: 'https://example.com/a' })).resolves.toMatchObject({
       action: 'allow',
     });
+    // 不再有域名白名单：公网域名按网络规则放行，解析失败仍 fail-closed。
     await expect(ext.decide({ botId: BOT, url: 'https://evil.test/' })).resolves.toMatchObject({
       action: 'cancel',
-      reason: 'origin-not-allowed',
+      reason: 'unresolvable-host',
     });
     await expect(ext.decide({ botId: BOT, url: 'http://localhost:3000/' })).resolves.toMatchObject({
       action: 'cancel',
-      reason: 'origin-not-allowed',
+      reason: 'loopback-not-allowed',
     });
     // 未知 Bot / 页面状态：fail-closed。
     await expect(
       ext.decide({ botId: 'bot_unknown', url: 'https://example.com/' }),
     ).resolves.toMatchObject({
       action: 'cancel',
-      reason: 'origin-not-allowed',
+      reason: 'page-unavailable',
     });
 
-    // 无白名单：只走内置网络规则（私网 / 元数据 / 本机 fail-closed）。
-    await host.ensurePage({
-      ...PAIR,
-      profileKey: `bot:${BOT}`,
-      networkContext: { allowLoopback: false },
-      downloadsDir: DOWNLOADS,
-      allowedOrigins: [],
-    });
+    // 私网 / 元数据 / 本机仍由网络规则拦截。
     await expect(ext.decide({ botId: BOT, url: 'http://internal.test/' })).resolves.toMatchObject({
       action: 'cancel',
       reason: 'private-address',
@@ -374,10 +364,6 @@ describe('RealBrowserHost', () => {
       action: 'cancel',
       reason: 'metadata-address',
     });
-    await expect(ext.decide({ botId: BOT, url: 'http://localhost:3000/' })).resolves.toMatchObject({
-      action: 'cancel',
-      reason: 'loopback-not-allowed',
-    });
 
     // 有绑定 workdir 的对话（allowLoopback）：本机地址放行。
     await host.ensurePage({
@@ -385,7 +371,6 @@ describe('RealBrowserHost', () => {
       profileKey: `bot:${BOT}`,
       networkContext: { allowLoopback: true },
       downloadsDir: DOWNLOADS,
-      allowedOrigins: [],
     });
     await expect(ext.decide({ botId: BOT, url: 'http://localhost:3000/' })).resolves.toMatchObject({
       action: 'allow',

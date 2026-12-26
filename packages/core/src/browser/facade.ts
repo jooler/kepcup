@@ -106,8 +106,6 @@ export interface BrowserHostRpc {
 export interface BrowserDriverConfig {
   /** 真实浏览器可选驱动是否开启（失败按关闭处理）。 */
   isRealEnabled: () => Promise<boolean>;
-  /** 解析后的允许域名后缀（传给真实驱动 ensurePage）。 */
-  allowedOrigins: () => Promise<string[]>;
 }
 
 /** 可路由到真实驱动的交互页面方法（fetchText / 清理类除外）。 */
@@ -184,18 +182,6 @@ class DeferredRpc implements BrowserHostRpc {
     }
   }
 
-  /** 真实模式下的 ensurePage 附加允许域名后缀（失败 = 空 = 只走网络规则）。 */
-  async #withAllowedOrigins(input: unknown): Promise<unknown> {
-    if (this.#driver === null || input === null || typeof input !== 'object') return input;
-    let allowedOrigins: string[] = [];
-    try {
-      allowedOrigins = await this.#driver.allowedOrigins();
-    } catch {
-      // 读取失败：空列表 = 只走内置网络规则（白名单不生效）。
-    }
-    return { ...(input as Record<string, unknown>), allowedOrigins };
-  }
-
   readonly #boundListeners = new Set<() => void>();
 
   bind(client: BrowserRpcClient | null): void {
@@ -250,9 +236,7 @@ class DeferredRpc implements BrowserHostRpc {
       method.startsWith('browser.');
     if (routeReal) {
       const realMethod = `realBrowser.${method.slice('browser.'.length)}`;
-      const payload =
-        method === 'browser.ensurePage' ? await this.#withAllowedOrigins(input) : input;
-      return output.parse(await client.call(realMethod, payload));
+      return output.parse(await client.call(realMethod, input));
     }
     return output.parse(await client.call(method, input));
   }

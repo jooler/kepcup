@@ -86,12 +86,11 @@ describe('browser driver routing', () => {
     expect(calls.map((c) => c.method)).toEqual(['browser.ensurePage', 'browser.navigate']);
   });
 
-  test('routes interactive methods to realBrowser.* when enabled and injects allowedOrigins', async () => {
+  test('routes interactive methods to realBrowser.* when enabled', async () => {
     const { rpc, calls } = harness();
     let enabled = true;
     rpc.configureDriver({
       isRealEnabled: async () => enabled,
-      allowedOrigins: async () => ['example.com', 'docs.example.org'],
     });
     const ensureInput = {
       ...pair,
@@ -123,11 +122,8 @@ describe('browser driver routing', () => {
       'realBrowser.setNetworkContext',
       'realBrowser.close',
     ]);
-    expect(calls[0]?.input).toMatchObject({
-      ...ensureInput,
-      allowedOrigins: ['example.com', 'docs.example.org'],
-    });
-    expect(calls[0]?.input).not.toHaveProperty('allowedOrigins', undefined);
+    expect(calls[0]?.input).toEqual(ensureInput);
+    expect(calls[0]?.input).not.toHaveProperty('allowedOrigins');
     // 切换到关闭后下一次调用立刻回到内置驱动。
     enabled = false;
     await rpc.navigate({ ...pair, url: 'https://example.com' });
@@ -138,7 +134,6 @@ describe('browser driver routing', () => {
     const { rpc, calls } = harness();
     rpc.configureDriver({
       isRealEnabled: async () => true,
-      allowedOrigins: async () => [],
     });
     await rpc.fetchText({
       botId: 'bot_1',
@@ -156,7 +151,6 @@ describe('browser driver routing', () => {
       isRealEnabled: async () => {
         throw new Error('settings unavailable');
       },
-      allowedOrigins: async () => [],
     });
     await rpc.navigate({ ...pair, url: 'https://example.com' });
     expect(calls.map((c) => c.method)).toEqual(['browser.navigate']);
@@ -166,7 +160,6 @@ describe('browser driver routing', () => {
     const { rpc, calls } = harness();
     rpc.configureDriver({
       isRealEnabled: async () => true,
-      allowedOrigins: async () => [],
     });
     await rpc.clearBotData({ botId: 'bot_1' });
     await rpc.closeBotPages({ botId: 'bot_1' });

@@ -33,23 +33,22 @@ core 工具层 (packages/core/src/tools/browser.ts，9 个 browser_* 不变)
 - 设置项：`browser.real-driver`（设置目录条目，`group: 'browser'`，全局，`write: user-only`，
   `store.generic: true` 走通用标量适配器）：
   - `browserRealEnabled`（平铺顶层布尔，默认 `false`）：安全开关。
-  - `browserRealAllowedOrigins`（平铺顶层字符串）：可选域名后缀白名单，逗号 / 换行分隔；
-    空 = 只走内置网络规则。解析 / 匹配见 `@kepcup/shared` 的 `parseAllowedOrigins` /
-    `matchesAllowedOrigins`（上限 50 条，去协议 / 端口 / 通配符，仅主机名后缀）。
+  - 不再提供域名白名单：真实浏览器放行所有公网域名，仍走内置网络规则（DNS fail-closed，
+    内网 / 链路本地 / 云元数据拦截，loopback 仅绑定 workdir 的对话可访问）。
 - 卡片：`apps/desktop/src/renderer/src/lib/features/settings/BrowserRealSection.svelte`
   （设置页 `browser` 分区锚点 `browser-real` + 对话内设置卡 `card: 'browser-real'`），
-  含开关、允许域名、本地 relay 状态 / 扩展在线信息、生成一次性配对码、重置配对、风险提示。
+  含开关、安装浏览器扩展按钮、本地 relay 状态 / 扩展在线信息、生成一次性配对码、重置配对、风险提示。
+  「安装浏览器扩展」经系统浏览器打开 Chrome 应用商店详情页（扩展 ID 见 §2.4）。
 - 路由：core `start.ts` 在 settings 就绪后调用 `services.browserRpc.configureDriver(...)`；
   `DeferredRpc` 每次调用实时读设置：
   - 交互方法（ensurePage / navigate / snapshot / click / type / press / scroll / screenshot /
     back / close / setNetworkContext）开启时映射为 `realBrowser.<name>`，否则保持 `browser.<name>`；
-  - `true` 时 ensurePage 会附加解析后的 `allowedOrigins`（`realBrowserEnsurePageInputSchema`）；
   - `fetchText`（W7 网页监看后台取正文）固定走内置宿主（`browser.fetchText`）；
   - `clearBotData` / `closeBotPages` / `clearProfileData` 两个驱动都尽力清理（主驱动失败才报错）。
 - 控制面：app RPC `browserReal.status` / `browserReal.createPairing` / `browserReal.resetPairing`
   → core bindings → 端口 B `realBrowser.relayStatus` / `realBrowser.createPairing` /
   `realBrowser.resetPairing`。状态接口不返回 token 或配对码。
-- 每 Bot 覆盖：本阶段**只有全局开关与全局允许域名**（未新增 Bot Profile 字段与迁移）。
+- 每 Bot 覆盖：本阶段**只有全局开关**（未新增 Bot Profile 字段与迁移）。
   取舍：真实 Chrome 共用同一 profile / 登录态，按 Bot 切换驱动意义有限，且减少 Profile 迁移面；
   后续若需要按 Bot 灰度，可在 `botRuntimeSchema` 加 `browser_driver: '' | 'builtin' | 'real'`。
 
@@ -104,12 +103,19 @@ core 工具层 (packages/core/src/tools/browser.ts，9 个 browser_* 不变)
   AI 导航被拦截时宿主得到 `BROWSER_BLOCKED` + 原因文案。
 - `popup.html` / `popup.js` / `popup.css`：配对码输入、连接状态、受控标签页列表 +
   暂停 / 恢复 Bot、改用当前标签页、归还、关闭；显示限制提示。
+- 扩展 ID：`manifest.json` 的 `key`（`infra/chrome-extension.pem` 对应公钥）固定为
+  `dadnflioflaefjdeafmlbojpdpffojij`，本地打包 CRX 与用同一 key 上传 Chrome 应用商店
+  都得到这个 ID（`@kepcup/shared` 的 `REAL_BROWSER_EXTENSION_ID` / 商店详情页地址）。
+- 安装方式：Chromium 禁止应用 / 网页静默安装第三方扩展，系统策略（`ExtensionInstallForcelist` /
+  External Extensions）需要管理员权限且商店外扩展会被拦截，因此设置页只提供跳转商店的按钮
+  （商店上架后生效）；本地开发仍可在 `chrome://extensions` 开发者模式加载已解压的
+  `infra/chrome-extension/`。
 
 ## 3. 安全基线与已知限制（如实说明）
 
 | 项 | 内置驱动 | 真实驱动（本实现） |
 |---|---|---|
-| 网络拦截 | Electron session `onBeforeRequest`：DNS fail-closed（内网 / 链路本地 / 云元数据拦截；loopback 仅绑定 workdir 的对话可访问） | 扩展 `Fetch.requestPaused` 暂停页面 http/https 请求 → 桌面端 `decideRealBrowserRequest`（同一 `HostDnsResolver` + `decideBrowserRequest` fail-closed）→ 拒绝则 failRequest；可选 `allowedOrigins` 白名单叠加。**限制**：service worker 发出的请求不经页面目标 Fetch 域，不在拦截范围；ws/wss 等非 http(s) 请求不经此拦截（与内置只拦截 http/https 一致） |
+| 网络拦截 | Electron session `onBeforeRequest`：DNS fail-closed（内网 / 链路本地 / 云元数据拦截；loopback 仅绑定 workdir 的对话可访问） | 扩展 `Fetch.requestPaused` 暂停页面 http/https 请求 → 桌面端 `decideRealBrowserRequest`（同一 `HostDnsResolver` + `decideBrowserRequest` fail-closed；放行所有公网域名）→ 拒绝则 failRequest。**限制**：service worker 发出的请求不经页面目标 Fetch 域，不在拦截范围；ws/wss 等非 http(s) 请求不经此拦截（与内置只拦截 http/https 一致） |
 | 下载 | 受控下载目录（按 run 子目录） | `Page.setDownloadBehavior` 落到同一受控目录；**限制**：部分 Chrome 版本可能在页面目标上拒绝该 CDP 方法，失败被忽略（不阻断操作，下载仍落 Chrome 默认目录）——待真机验证 |
 | 站点权限 | session 全部拒绝（摄像头 / 麦克风 / 通知等） | **无法全局拒绝**：真实 Chrome 使用用户自身站点权限设置；风险提示已写明 |
 | Bot 隔离 | 每 Bot 独立 `persist:bot-{botId}` 分区，共享资料显式选择 | **无每 Bot Cookie / 存储隔离**：同一真实 Chrome profile 共享登录态（这是复用真实登录态的前提与代价）；仅标签页按 Bot 归属隔离 |
@@ -121,22 +127,24 @@ core 工具层 (packages/core/src/tools/browser.ts，9 个 browser_* 不变)
 
 ## 4. 启用与回退步骤
 
-1. 在 KepCup 设置 → 浏览器 → 真实浏览器（可选）点「生成配对码」（默认关闭时也可先生成）。
-2. Chrome / Edge / Brave 等 Chromium 打开 `chrome://extensions` → 开发者模式 → 加载已解压的
-   扩展 → 选择仓库 `infra/chrome-extension/` 目录；在扩展弹窗粘贴配对码完成配对。
-3. 设置卡打开「启用真实浏览器」（可选填允许域名白名单）；之后 `browser_*` 工具走真实驱动。
+1. 在 KepCup 设置 → 浏览器 → 真实浏览器（可选）点「安装浏览器扩展」打开 Chrome 应用商店
+   详情页安装（尚未上架时：在 Chrome / Edge / Brave 打开 `chrome://extensions` → 开发者模式 →
+   加载已解压的扩展 → 选择仓库 `infra/chrome-extension/` 目录）。
+2. 回到设置卡点「生成配对码」（默认关闭时也可先生成），在扩展弹窗粘贴配对码完成配对。
+3. 设置卡打开「启用真实浏览器」；之后 `browser_*` 工具走真实驱动。
 4. 回退：关闭开关立即回到内置驱动（已打开的受控标签页与内置页面互不影响）；弹窗「归还标签页」
    或设置卡「重置配对」可撤销扩展配对。
 
 ## 5. 测试
 
-- `packages/shared/test/unit/real-browser-net.test.ts`：允许域名解析 / 匹配 / 上限、请求判定。
-- `packages/core/test/unit/browser-driver-router.test.ts`：开关路由、ensurePage 附加
-  allowedOrigins、fetchText 固定内置、清理双驱动、控制面转调、开关失败回落内置。
-- `apps/desktop/src/main/real-browser-net.test.ts`：DNS fail-closed + 白名单判定。
+- `packages/shared/test/unit/real-browser-net.test.ts`：设置目录条目（仅开关）、请求判定基线。
+- `packages/core/test/unit/browser-driver-router.test.ts`：开关路由、fetchText 固定内置、
+  清理双驱动、控制面转调、开关失败回落内置。
+- `apps/desktop/src/main/real-browser-net.test.ts`：DNS fail-closed 判定（无域名白名单）。
 - `apps/desktop/src/main/real-browser-relay.test.ts`：本地 loopback 监听、配对码 TTL /
   一次性、token 哈希落盘、重连、reset、协议往返（真实 WebSocket）。
 - `apps/desktop/src/main/real-browser-host.test.ts`：模拟扩展端到端测试 ensurePage /
   snapshot ref / 网络判定回问 / 暂停时 `BROWSER_USER_CONTROL` / 清理。
 - `apps/desktop/src/main/real-browser-extension.test.ts`：MV3 manifest / CSP（无内联脚本）/
-  脚本语法校验。
+  脚本语法校验、`key` 推导的扩展 ID 与固定 ID 一致。
+- `apps/desktop/src/renderer/src/lib/features/settings/browser-extension.test.ts`：商店安装地址与打开链路。

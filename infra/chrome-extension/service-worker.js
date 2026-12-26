@@ -690,7 +690,7 @@ async function handleFetchPaused(tabId, params) {
   if (meta) {
     meta.lastBlock = {
       host: hostOf(url),
-      reason: decision && decision.reason ? String(decision.reason) : 'origin-not-allowed',
+      reason: decision && decision.reason ? String(decision.reason) : 'page-unavailable',
       text: decision && decision.text ? String(decision.text) : '',
       at: Date.now(),
     };

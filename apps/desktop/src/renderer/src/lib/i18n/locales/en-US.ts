@@ -3564,7 +3564,7 @@ export const enUS = {
   'settings.remoteConfirmDecline': 'Decline',
   'settings.remotePairDone': 'Paired: {name}',
   'settings.remotePairCopyFailed': 'Copy failed: select and copy the link above manually',
-  'settings.navBrowserProfiles': 'Browser profiles',
+  'settings.navBrowserProfiles': 'Browser',
   'settings.navComputerUse': 'Computer use',
   'settings.browserProfilesTitle': 'Shared browser profiles',
   'settings.browserProfilesHint':
@@ -3578,11 +3578,12 @@ export const enUS = {
   'browserReal.enable': 'Enable real browser',
   'browserReal.enableHint':
     'When enabled, browser_* tools run in your local Chromium browser (Chrome / Edge) via a local relay and extension, reusing your real sign-in state; off by default uses the built-in browser.',
-  'browserReal.allowedOrigins': 'Allowed domains',
-  'browserReal.allowedOriginsHint':
-    'Comma- or newline-separated domain suffixes (e.g. example.com). Empty = only public internet per built-in network rules. Private, link-local and cloud metadata addresses remain blocked.',
-  'browserReal.save': 'Save',
   'browserReal.saveFailed': 'Save failed: {error}',
+  'browserReal.installExtension': 'Install browser extension',
+  'browserReal.installExtensionHint':
+    'On the Chrome Web Store page, click “Add to Chrome”; then open the extension popup and paste the pairing code.',
+  'browserReal.installExtensionFailed':
+    'Could not open the extension store. Open it manually: {url}',
   'browserReal.relay': 'Local relay (127.0.0.1 only)',
   'browserReal.relayNotStarted': 'Not started (starts on first pairing or use)',
   'browserReal.relayRunning': 'Listening on 127.0.0.1:{port}',
@@ -3596,7 +3597,7 @@ export const enUS = {
   'browserReal.pairingExpires': 'Pairing code (valid until {time}, single use)',
   'browserReal.pairingReset': 'Pairing reset; the extension must pair again',
   'browserReal.pairingHint':
-    'Load the infra/chrome-extension unpacked extension, then paste the pairing code into its popup. The code carries the local port.',
+    'After installing the extension, paste the pairing code into its popup. The code carries the local port.',
   'browserReal.riskTitle': 'Risk notice',
   'browserReal.riskBody':
     'The real browser shares your current Chrome sign-in state and profile: cookies / site storage cannot be isolated per Bot; site permissions cannot be denied globally like the built-in browser; service-worker requests bypass page Fetch interception; web watches (watch) still use the built-in host. For login / 2FA, use “Pause Bot” in the extension popup, finish manually, then “Resume Bot”. Clearing data only closes owned tabs and host state; it does not wipe cookies or site storage from the real Chrome.',

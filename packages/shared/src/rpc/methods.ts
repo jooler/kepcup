@@ -834,8 +834,6 @@ export const settingsUpdateInputSchema = z.object({
   botHomeTrusted: z.boolean().optional(),
   /** 真实浏览器可选驱动（平铺布尔，全局 user-only 安全开关，默认关闭）。 */
   browserRealEnabled: z.boolean().optional(),
-  /** 真实浏览器允许域名白名单（换行 / 逗号分隔的域名后缀，空 = 仅网络规则）。 */
-  browserRealAllowedOrigins: z.string().max(20_000).optional(),
   /** 连接应用设置（D73 P2）：部分 patch；只开放 `developerMode`（其余字段 core 自有）。 */
   apps: z
     .object({
@@ -3328,16 +3326,8 @@ export type BrowserFetchTextOutput = z.infer<typeof browserFetchTextOutputSchema
 // Served by the MAIN process on port B：同一组 browser.* 形态（独立 realBrowser.*
 // 方法名，由 core 按设置路由）。扩展连接本地 relay 后用 chrome.debugger 执行 CDP。
 
-/** 真实浏览器允许域名后缀上限（防止把整个设置塞成巨长列表）。 */
-export const BROWSER_REAL_ALLOWED_ORIGINS_MAX = 50;
-
-/** 真实浏览器 ensurePage：在内置输入上多带解析后的允许域名后缀列表。 */
-export const realBrowserEnsurePageInputSchema = browserEnsurePageInputSchema.extend({
-  allowedOrigins: z
-    .array(z.string().min(1).max(253))
-    .max(BROWSER_REAL_ALLOWED_ORIGINS_MAX)
-    .optional(),
-});
+/** 真实浏览器 ensurePage：与内置浏览器同形（不再有域名白名单）。 */
+export const realBrowserEnsurePageInputSchema = browserEnsurePageInputSchema;
 
 export const realBrowserRelayExtensionSchema = z.object({
   name: z.string().max(120),

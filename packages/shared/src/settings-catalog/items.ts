@@ -873,19 +873,13 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     enables: ['复用真实浏览器的登录态', '在真实 Chromium 浏览器中执行 browser_* 工具'],
     keywords: ['真实浏览器', 'Chrome', 'Edge', '扩展', 'relay', 'CDP'],
     scope: 'global',
-    fields: [
-      field('enabled', '启用真实浏览器', 'toggle', { path: 'browserRealEnabled' }),
-      field('allowedOrigins', '允许的域名', 'text', {
-        path: 'browserRealAllowedOrigins',
-        hint: '逗号或换行分隔的域名后缀（如 example.com）；留空 = 按内置网络规则放行公网',
-      }),
-    ],
+    fields: [field('enabled', '启用真实浏览器', 'toggle', { path: 'browserRealEnabled' })],
     write: write('user-only'),
     card: 'browser-real',
     deepLink: { surface: 'settings', section: 'browser', anchor: 'browser-real' },
     store: {
       kind: 'settings',
-      paths: ['browserRealEnabled', 'browserRealAllowedOrigins'],
+      paths: ['browserRealEnabled'],
       generic: true,
     },
   }),

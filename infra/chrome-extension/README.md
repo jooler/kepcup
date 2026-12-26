@@ -9,14 +9,17 @@
 仅 Chromium 系（扩展使用 `chrome.debugger` / `chrome.tabGroups` / MV3 service worker，
 需要 Chrome / Edge / Brave 等 **116+**）。Firefox / Safari 不支持。
 
-## 加载步骤（开发者模式）
+## 加载步骤
 
-1. 启动 KepCup 桌面端，打开 设置 → 浏览器 → 真实浏览器（可选），点「生成配对码」
-   （5 分钟有效、仅一次有效）。
-2. 在 Chrome 打开 `chrome://extensions`，开启右上角「开发者模式」。
-3. 点「加载已解压的扩展程序」，选择本目录 `infra/chrome-extension/`。
-4. 点工具栏扩展图标，把配对码粘贴进输入框并点「配对」；状态变为「已连接」即可。
-5. 回到 KepCup 设置卡打开「启用真实浏览器」；之后 `browser_open` 等工具会驱动真实浏览器
+1. 启动 KepCup 桌面端，打开 设置 → 浏览器 → 真实浏览器（可选），点「安装浏览器扩展」
+   打开 Chrome 应用商店详情页安装（商店上架后生效）。
+   扩展 ID 由 `manifest.json` 的 `key` 固定为 `dadnflioflaefjdeafmlbojpdpffojij`，与
+   `infra/chrome-extension.pem` 打包出的 CRX 一致；上架时用同一 key 上传即可保持该 ID。
+2. 商店未上架前用开发者模式：在 Chrome 打开 `chrome://extensions`，开启右上角「开发者模式」，
+   点「加载已解压的扩展程序」，选择本目录 `infra/chrome-extension/`。
+3. 回到 KepCup 设置卡点「生成配对码」（5 分钟有效、仅一次有效），把配对码粘贴进扩展弹窗并点
+   「配对」；状态变为「已连接」即可。
+4. 回到 KepCup 设置卡打开「启用真实浏览器」；之后 `browser_open` 等工具会驱动真实浏览器
    （每个 Bot 自动创建一个归它管理的标签页，带 `KepCup Bot` 分组）。
 
 ## 弹窗功能
