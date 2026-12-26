@@ -140,7 +140,7 @@
                 <ChartColumn class="size-[18px]" aria-hidden="true" />
               </span>
               <h1
-                class="min-w-0 flex-1 text-3xl leading-tight font-semibold tracking-tight text-balance break-words text-foreground"
+                class="min-w-0 flex-1 text-3xl leading-tight font-semibold tracking-tight break-words text-foreground"
                 data-testid="report-document-title"
               >
                 {current.report.title}
