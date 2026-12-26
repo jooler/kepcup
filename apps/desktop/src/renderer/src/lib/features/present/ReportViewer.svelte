@@ -133,22 +133,19 @@
           data-testid="report-document"
         >
           <header class="border-b border-border pb-8">
-            <div class="flex items-center gap-2.5">
+            <div class="flex items-center gap-3">
               <span
                 class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"
               >
                 <ChartColumn class="size-[18px]" aria-hidden="true" />
               </span>
-              <span
-                class="text-[11px] font-semibold tracking-[0.14em] text-muted-foreground uppercase"
-                >{t('present.report.subtitle')}</span
+              <h1
+                class="min-w-0 flex-1 text-3xl leading-tight font-semibold tracking-tight text-balance break-words text-foreground"
+                data-testid="report-document-title"
               >
+                {current.report.title}
+              </h1>
             </div>
-            <h1
-              class="mt-6 text-3xl leading-tight font-semibold tracking-tight text-foreground"
-            >
-              {current.report.title}
-            </h1>
           </header>
 
           {#if current.report.summary.trim() !== ''}

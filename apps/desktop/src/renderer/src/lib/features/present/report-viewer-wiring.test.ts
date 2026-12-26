@@ -100,6 +100,11 @@ describe('ReportViewer mounting', () => {
     expect(viewer).toContain('parseReportBody');
     expect(viewer).toContain('<h1');
     expect(viewer).toContain('max-w-3xl');
+    // 内容页头部与封面卡同口径：不再显示「报告」眉标，标题与图标同行（图标右侧），仍为一级标题。
+    const docStart = viewer.indexOf('data-testid="report-document"');
+    const docHeader = viewer.slice(docStart, viewer.indexOf('</header>', docStart));
+    expect(docHeader).not.toContain('present.report.subtitle');
+    expect(docHeader).toMatch(/<span[^>]*>[\s\S]*?<ChartColumn[\s\S]*?<\/span>\s*<h1/);
   });
 
   it('移动端返回层栈把报告浮层当作会话内二级页', () => {
