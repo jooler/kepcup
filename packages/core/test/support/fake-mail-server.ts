@@ -22,6 +22,11 @@ export interface FakeImapOptions {
   advertiseUidPlus?: boolean;
   /** SELECT 回报的 PERMANENTFLAGS 原文（缺省全量 + \*）。收窄可测「服务器拒旗标」。 */
   permanentFlags?: string;
+  /**
+   * 故意无视 `BODY.PEEK[]<start.count>` 的 partial 范围，直接回整封原文——
+   * 模拟不遵循 RFC 3501 partial 的服务器（测客户端硬上限 / 截断判定）。
+   */
+  ignorePartial?: boolean;
 }
 
 const SYSTEM_FLAGS = ['\\Answered', '\\Flagged', '\\Deleted', '\\Seen', '\\Draft'] as const;
@@ -76,6 +81,8 @@ export class FakeImapServer {
   loginAttempts = 0;
   /** 累计接受的 TCP 连接数。 */
   connections = 0;
+  /** 收到的 LOGOUT 命令次数（强关不应该发 LOGOUT）。 */
+  logoutCommands = 0;
   /** 为 true 时 LOGIN 被拒绝（运行中可切换）。 */
   rejectLogin: boolean | string;
   /** 额外延迟（毫秒）：UID SEARCH 的应答。给并发用例造出补拉窗口。 */
@@ -84,6 +91,14 @@ export class FakeImapServer {
   lastSearchReturned = 0;
   /** 最近一次 UID SEARCH 的参数原文。 */
   lastSearchCommand = '';
+  /** 最近一次 FETCH 命令的参数原文（断言 `BODY.PEEK[]<0.N>` 的 maxLength 用）。 */
+  lastFetchCommand = '';
+  /** 全部 FETCH 命令的参数原文（按到达顺序）。 */
+  readonly fetchCommands: string[] = [];
+  /** 延迟多久才回 FETCH 响应（毫秒，0 = 立即）。测试取消 / 中止在飞拉取用；可随时改。 */
+  fetchDelayMs = 0;
+  /** 无视 partial 范围、回整封原文（见 FakeImapOptions.ignorePartial）。 */
+  ignorePartial: boolean;
   /** 新建文件夹时分配的 UIDVALIDITY 序列；INBOX 占了 1。 */
   #uidValiditySeq = 2;
   #server: net.Server | null = null;
@@ -107,6 +122,7 @@ export class FakeImapServer {
     this.#advertiseUidPlus = options.advertiseUidPlus ?? true;
     this.#permanentFlags = options.permanentFlags ?? `${SYSTEM_FLAGS.join(' ')} \\*`;
     this.rejectLogin = options.rejectLogin ?? false;
+    this.ignorePartial = options.ignorePartial ?? false;
     this.folders.set('INBOX', {
       path: 'INBOX',
       specialUse: null,
@@ -219,7 +235,10 @@ export class FakeImapServer {
     const session = new ImapSession(this, socket);
     socket.write('* OK KepCup fake IMAP ready\r\n');
     socket.on('data', (chunk) => session.consume(chunk));
+    // 客户端主动掐断（取消 / 中止）后仍可能有延迟写入的定时器；忽略写错误，别崩测试进程。
+    socket.on('error', () => undefined);
     socket.on('close', () => {
+      session.dispose();
       this.#sockets.delete(socket);
       this.#idling.delete(socket);
     });
@@ -227,6 +246,11 @@ export class FakeImapServer {
 
   get requireId(): boolean {
     return this.#requireId;
+  }
+
+  /** 当前仍在线的 TCP 连接数（断言强关立刻生效）。 */
+  get activeConnections(): number {
+    return this.#sockets.size;
   }
 
   markIdling(socket: net.Socket, idling: boolean, path = 'INBOX'): void {
@@ -249,6 +273,7 @@ class ImapSession {
   #literalRemaining = 0;
   #literalContent: Buffer = Buffer.alloc(0);
   #pendingAppend: { tag: string; folder: FakeFolder; flags: string[] } | null = null;
+  readonly #timers = new Set<ReturnType<typeof setTimeout>>();
 
   constructor(
     private readonly server: FakeImapServer,
@@ -449,6 +474,7 @@ class ImapSession {
         this.#write(`${tag} OK ${command} completed\r\n`);
         return;
       case 'LOGOUT':
+        this.server.logoutCommands += 1;
         this.#write(`* BYE\r\n${tag} OK LOGOUT completed\r\n`);
         this.socket.end();
         return;
@@ -547,23 +573,44 @@ class ImapSession {
       this.#write(`${tag} NO No mailbox selected\r\n`);
       return;
     }
-    const wanted = this.#wantedUids(rest);
-    const lines: string[] = [];
-    selected.messages.forEach((message, index) => {
-      if (!wanted.has(message.uid)) return;
-      const bytes = Buffer.byteLength(message.raw);
-      const parts = [`UID ${message.uid}`, `FLAGS (${message.flags.join(' ')})`];
-      if (/\bENVELOPE\b/i.test(rest)) parts.push(`ENVELOPE ${envelopeOf(message.raw)}`);
-      if (/\bINTERNALDATE\b/i.test(rest)) parts.push('INTERNALDATE "12-Oct-2026 01:00:00 +0000"');
-      // 点名 BODY 的请求才回正文；信封 / flags 级请求和真实服务器一样不带 BODY[]。
-      if (/\bBODY(?:\.PEEK)?\[/i.test(rest)) {
-        lines.push(`* ${index + 1} FETCH (${parts.join(' ')} BODY[] {${bytes}}\r\n${message.raw})`);
-      } else {
-        lines.push(`* ${index + 1} FETCH (${parts.join(' ')})`);
-      }
-    });
-    lines.push(`${tag} OK FETCH completed`);
-    this.#write(`${lines.join('\r\n')}\r\n`);
+    this.server.lastFetchCommand = rest;
+    this.server.fetchCommands.push(rest);
+    const send = (): void => {
+      if (this.socket.destroyed) return;
+      const wanted = this.#wantedUids(rest);
+      // 点名 BODY[] 的请求才回正文；信封 / flags 级请求和真实服务器一样不带 BODY[]。
+      const bodyMatch = /\bBODY(?:\.PEEK)?\[\]\s*(?:<\s*(\d+)(?:\.(\d+))?\s*>)?/i.exec(rest);
+      const chunks: Array<string | Buffer> = [];
+      selected.messages.forEach((message, index) => {
+        if (!wanted.has(message.uid)) return;
+        const parts = [`UID ${message.uid}`, `FLAGS (${message.flags.join(' ')})`];
+        if (/\bENVELOPE\b/i.test(rest)) parts.push(`ENVELOPE ${envelopeOf(message.raw)}`);
+        if (/\bINTERNALDATE\b/i.test(rest)) parts.push('INTERNALDATE "12-Oct-2026 01:00:00 +0000"');
+        if (bodyMatch === null) {
+          chunks.push(`* ${index + 1} FETCH (${parts.join(' ')})\r\n`);
+          return;
+        }
+        // 遵循 RFC 3501 partial `<start.count>`：按字节截取（count 缺省 = 到末尾）；
+        // ignorePartial 时故意回整封原文。
+        const raw = Buffer.from(message.raw, 'utf8');
+        const startText = bodyMatch[1];
+        let body = raw;
+        let section = 'BODY[]';
+        if (!this.server.ignorePartial && startText !== undefined) {
+          const start = Number(startText);
+          const count = bodyMatch[2] !== undefined ? Number(bodyMatch[2]) : raw.length - start;
+          body = raw.subarray(start, Math.max(start, start + count));
+          section = `BODY[]<${start}>`;
+        }
+        chunks.push(`* ${index + 1} FETCH (${parts.join(' ')} ${section} {${body.length}}\r\n`);
+        chunks.push(body);
+        chunks.push(')\r\n');
+      });
+      chunks.push(`${tag} OK FETCH completed\r\n`);
+      this.#writeChunks(chunks);
+    };
+    if (this.server.fetchDelayMs > 0) this.#later(send, this.server.fetchDelayMs);
+    else send();
   }
 
   #store(tag: string, rest: string): void {
@@ -766,7 +813,27 @@ class ImapSession {
   }
 
   #write(text: string): void {
+    if (this.socket.destroyed) return;
     this.socket.write(text);
+  }
+
+  #writeChunks(chunks: ReadonlyArray<string | Buffer>): void {
+    if (this.socket.destroyed) return;
+    for (const chunk of chunks) this.socket.write(chunk);
+  }
+
+  /** 延迟执行；socket 关闭（客户端取消）时清掉，别让延后写入拖住测试。 */
+  #later(fn: () => void, ms: number): void {
+    const timer = setTimeout(() => {
+      this.#timers.delete(timer);
+      fn();
+    }, ms);
+    this.#timers.add(timer);
+  }
+
+  dispose(): void {
+    for (const timer of this.#timers) clearTimeout(timer);
+    this.#timers.clear();
   }
 }
 

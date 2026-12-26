@@ -199,6 +199,8 @@ const BUILTIN_EFFECTS: Readonly<Record<string, Rule>> = {
   mail_read: 'none',
   mail_search: 'none',
   mail_accounts: 'none',
+  /** 读取远程邮件附件并在本机 workspace 写一份宿主副本：本机状态，可重下。 */
+  mail_download_attachment: 'local',
   /** 对话内请用户添加邮箱（不改外部状态，只中断等设置）。 */
   mail_request_setup: 'local',
   /** 发出去的信收不回来。 */

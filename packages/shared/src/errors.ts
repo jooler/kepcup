@@ -231,6 +231,14 @@ export const ERROR_CODES = [
   'MAIL_AUTH_FAILED',
   'MAIL_CONNECT_FAILED',
   'MAIL_PROVIDER_UNAVAILABLE',
+  /** 邮件原文超过 40MB 读取上限（无法完整读出附件）。 */
+  'MAIL_MESSAGE_TOO_LARGE',
+  /** 单个附件超过 25MB 下载上限。 */
+  'MAIL_ATTACHMENT_TOO_LARGE',
+  /** 附件副本落盘失败（宿主副本目录写入 / rename）。 */
+  'MAIL_ATTACHMENT_WRITE_FAILED',
+  /** 邮件原文无法解析（MIME 解析失败 / 原文为空，取不出附件）。 */
+  'MAIL_PARSE_FAILED',
   // macOS 分享接收（D94，docs/design/44-macos-share-extension.md）
   /** manifest / 路径 / 文件 / hash / 大小非法。 */
   'SHARE_INTAKE_INVALID',

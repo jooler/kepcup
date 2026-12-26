@@ -7,10 +7,14 @@ import {
 } from '@kepcup/shared';
 import { isMailLoopbackHost, mailPrivateHostsAllowed, resolveMailHost } from './hosts.js';
 import {
+  MAIL_FETCH_LITERAL_HARD_MAX_BYTES,
+  MAIL_RESPONSE_FRAME_HEADROOM_BYTES,
+  MAIL_SNIPPET_SOURCE_MAX_BYTES,
   mailHostNeedsImapId,
   parseMailSource,
   safeIsoDate,
   type FetchedMail,
+  type MailFetchOptions,
   type MailFlagOp,
   type MailFolderInfo,
   type MailFlagsEntry,
@@ -32,8 +36,6 @@ import {
  * - SELECT 一律读写（EXAMINE 只读的会话里 STORE 会被静默丢旗标）；写命令全部 `{uid: true}`。
  */
 
-const SOURCE_MAX_BYTES = 512 * 1024;
-
 export interface ImapflowConnectOptions {
   host: string;
   port: number;
@@ -47,6 +49,10 @@ export interface ImapflowConnectOptions {
   disableAutoIdle: true;
   disableCompression: true;
   maxIdleTime: number;
+  /** 解析器层硬上限：服务器忽略 partial 回整封时，在字面量到达前拒收（LiteralTooLarge）。 */
+  maxLiteralSize: number;
+  /** 单条响应总字节上限（字面量 + 响应行 / 信封 / 标志）；必须高于 maxLiteralSize。 */
+  maxResponseSize: number;
 }
 
 /** 纯函数，方便单测核对 ssl / starttls 不会落到明文。 */
@@ -66,6 +72,10 @@ export function buildImapflowConnectOptions(
     disableAutoIdle: true,
     disableCompression: true,
     maxIdleTime: MAIL_IDLE_REFRESH_MS,
+    // 原文硬上限：正好等于全文上限 + 1 字节探测位。再大的字面量（服务器忽略 partial 回整封）
+    // 由 imapflow 在读到字面量前按声明长度拒收（连接随之失败、会话重连），不会无界占内存。
+    maxLiteralSize: MAIL_FETCH_LITERAL_HARD_MAX_BYTES,
+    maxResponseSize: MAIL_FETCH_LITERAL_HARD_MAX_BYTES + MAIL_RESPONSE_FRAME_HEADROOM_BYTES,
     ...(resolved.servername !== null ? { servername: resolved.servername } : {}),
   };
   if (testLoopback) {
@@ -127,6 +137,8 @@ async function sendImapIdIfNeeded(client: ImapFlow, input: MailImapOpenInput): P
 
 class ImapflowMail implements MailImap {
   #closed = false;
+  /** 已走过强关：在飞命令被同步 reject，后续不再处理取回的消息。 */
+  #forceClosed = false;
   #failure: Error | null = null;
   readonly #errorListeners = new Set<(error: Error) => void>();
   readonly #handleError = (error: unknown): void => {
@@ -211,25 +223,95 @@ class ImapflowMail implements MailImap {
     return uids.filter((uid) => Number.isInteger(uid) && uid > 0);
   }
 
-  async fetch(uids: number[], withSource: boolean): Promise<FetchedMail[]> {
+  async fetch(
+    uids: number[],
+    withSource: boolean,
+    sourceMaxBytes = MAIL_SNIPPET_SOURCE_MAX_BYTES,
+    options?: MailFetchOptions,
+  ): Promise<FetchedMail[]> {
     if (uids.length === 0) return [];
+    const maxBytes = Math.max(1, Math.floor(sourceMaxBytes));
+    // 多请求 1 字节：服务器遵循 partial 时，收到 maxBytes+1 字节才说明原文确实超限；
+    // 正好等于上限的原文只回 maxBytes 字节，不会被误判成截断。
     const query = {
       uid: true,
       envelope: true,
       flags: true,
       internalDate: true,
-      ...(withSource ? { source: { start: 0, maxLength: SOURCE_MAX_BYTES } } : {}),
+      ...(withSource ? { source: { start: 0, maxLength: maxBytes + 1 } } : {}),
     };
+    const parseTruncated = options?.parseTruncated ?? true;
+    const cancelled = (): boolean => this.#forceClosed;
     const out: FetchedMail[] = [];
-    for await (const message of this.client.fetch(uids, query, { uid: true })) {
-      // 单封信解析不了不能拖垮整批：降级成信封（或空壳），让调用方的 UID 游标照常越过它。
-      try {
-        out.push(await toFetchedMail(message, withSource));
-      } catch {
-        out.push({ uid: message.uid, from: '', to: [], subject: '', date: '', text: '', attachments: [] });
+    try {
+      for await (const message of this.client.fetch(uids, query, { uid: true })) {
+        // 已取消（强关）：不再处理后续消息，更不继续 MIME 解析。
+        if (cancelled()) break;
+        // 单封信解析不了不能拖垮整批：降级成信封（或空壳），让调用方的 UID 游标照常越过它。
+        try {
+          const mail = await toFetchedMail(
+            message,
+            withSource,
+            maxBytes,
+            parseTruncated,
+            cancelled,
+          );
+          if (mail === null) break;
+          out.push(mail);
+        } catch {
+          out.push({ uid: message.uid, from: '', to: [], subject: '', date: '', text: '', attachments: [] });
+        }
       }
+    } catch (error) {
+      if (cancelled()) return out;
+      // 服务器忽略 partial、回整封且超过解析器硬上限：imapflow 在字面量到达前拒收（连接随之断开）。
+      // 解析器错误只经连接的 error 事件上报，在飞 FETCH 拿到的通常是「连接已关闭」；
+      // 所以同时看本连接记下的原始失败原因（#failure）。全文读取按「原文超限」语义返回占位结果
+      // （不解析、不重读）；摘要批量抓取仍抛出走会话重连。
+      // 这个语义只对单 UID 的全文请求成立（mail_read / mail_download_attachment 都是单 UID）：
+      // 解析器硬上限是因为「这一封」原文超限，批量请求不能把整批都标成截断。
+      if (
+        uids.length === 1 &&
+        withSource &&
+        !parseTruncated &&
+        (isSourceTooLargeError(error) || isSourceTooLargeError(this.#failure))
+      ) {
+        return [truncatedMail(uids[0]!)];
+      }
+      throw error;
     }
     return out;
+  }
+
+  async fetchSource(
+    uid: number,
+    maxBytes: number,
+  ): Promise<{ source: Buffer; truncated: boolean } | null> {
+    const limit = Math.max(1, Math.floor(maxBytes));
+    if (this.#forceClosed) return null;
+    try {
+      for await (const message of this.client.fetch(
+        [uid],
+        // 同 fetch：多要 1 字节区分「正好上限」与「超限」。
+        { uid: true, source: { start: 0, maxLength: limit + 1 } },
+        { uid: true },
+      )) {
+        if (this.#forceClosed) return null;
+        // 找到了这封邮件：source 缺失 / 空只说明没有原文（空邮件或服务器没回 BODY[]），
+        // 不再伪装成「UID 不存在」（null 仅在没有任何行匹配时返回）。
+        if (!message.source) return { source: Buffer.alloc(0), truncated: false };
+        const source = Buffer.isBuffer(message.source) ? message.source : Buffer.from(message.source);
+        if (source.length > limit) return { source: Buffer.alloc(0), truncated: true };
+        return { source, truncated: false };
+      }
+      return null;
+    } catch (error) {
+      if (this.#forceClosed) return null;
+      if (isSourceTooLargeError(error) || isSourceTooLargeError(this.#failure)) {
+        return { source: Buffer.alloc(0), truncated: true };
+      }
+      throw error;
+    }
   }
 
   async fetchFlags(uids: number[]): Promise<MailFlagsEntry[]> {
@@ -356,19 +438,63 @@ class ImapflowMail implements MailImap {
       this.client.close();
     }
   }
+
+  abort(): void {
+    if (this.#forceClosed) return;
+    this.#forceClosed = true;
+    this.#closed = true;
+    this.dispose();
+    // imapflow 的 close() 是同步的：closeRequests() 立即 reject 在飞命令并清队列，
+    // 不经过 LOGOUT（那会排在未返回的 FETCH 后面，最长等 10 秒兜底）。
+    this.client.close();
+  }
 }
 
 type FetchedMessage = Exclude<Awaited<ReturnType<ImapFlow['fetchOne']>>, false | undefined>;
 
-async function toFetchedMail(message: FetchedMessage, withSource: boolean): Promise<FetchedMail> {
+function isSourceTooLargeError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === 'LiteralTooLarge' || code === 'ResponseTooLarge';
+}
+
+function truncatedMail(uid: number): FetchedMail {
+  return {
+    uid,
+    from: '',
+    to: [],
+    subject: '',
+    date: '',
+    text: '',
+    attachments: [],
+    sourceTruncated: true,
+  };
+}
+
+async function toFetchedMail(
+  message: FetchedMessage,
+  withSource: boolean,
+  sourceMaxBytes: number,
+  parseTruncated: boolean,
+  cancelled: () => boolean,
+): Promise<FetchedMail | null> {
+  if (cancelled()) return null;
   let parsed: Awaited<ReturnType<typeof parseMailSource>> | null = null;
+  let sourceTruncated = false;
   if (withSource && message.source) {
-    try {
-      parsed = await parseMailSource(
-        Buffer.isBuffer(message.source) ? message.source : Buffer.from(message.source),
-      );
-    } catch {
-      parsed = null;
+    const source = Buffer.isBuffer(message.source)
+      ? message.source
+      : Buffer.from(message.source);
+    // 请求的是 maxBytes + 1 字节：收到超过 maxBytes 才说明原文超限（服务器忽略 partial
+    // 回整封时也会超过）；超限原文不进入 MIME 解码（parseTruncated=false），避免解析内存峰值。
+    sourceTruncated = source.length > sourceMaxBytes;
+    if (!sourceTruncated || parseTruncated) {
+      if (cancelled()) return null;
+      try {
+        parsed = await parseMailSource(source);
+      } catch {
+        parsed = null;
+      }
+      if (cancelled()) return null;
     }
   }
   const envelope = message.envelope;
@@ -383,6 +509,7 @@ async function toFetchedMail(message: FetchedMessage, withSource: boolean): Prom
     text: parsed?.text ?? '',
     attachments: parsed?.attachments ?? [],
     ...(message.flags !== undefined ? { flags: [...message.flags] } : {}),
+    ...(sourceTruncated ? { sourceTruncated: true } : {}),
   };
 }
 

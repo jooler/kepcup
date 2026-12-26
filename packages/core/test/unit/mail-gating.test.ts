@@ -13,6 +13,7 @@ const MAIL_TOOLS = [
   'mail_accounts',
   'mail_list',
   'mail_read',
+  'mail_download_attachment',
   'mail_search',
   'mail_mark',
   'mail_tag',

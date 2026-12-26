@@ -4393,6 +4393,11 @@ export const enUS = {
   'chats.errorCode.MAIL_CONNECT_FAILED': "Couldn't connect to the mail server",
   'chats.errorCode.MAIL_PROVIDER_UNAVAILABLE':
     "This mail service can't sign in with an authorization code yet",
+  'chats.errorCode.MAIL_MESSAGE_TOO_LARGE':
+    'The message source exceeds the 40MB read limit; attachments cannot be extracted',
+  'chats.errorCode.MAIL_ATTACHMENT_TOO_LARGE': 'The attachment exceeds the 25MB download limit',
+  'chats.errorCode.MAIL_ATTACHMENT_WRITE_FAILED': "Couldn't save the attachment copy locally",
+  'chats.errorCode.MAIL_PARSE_FAILED': "The message content couldn't be parsed",
   'chats.errorCode.PERMISSION_CEILING':
     'That permission level is above the allowed ceiling; pick a lower one',
   'chats.errorCode.FORBIDDEN': "You don't have permission to do that",

@@ -127,6 +127,7 @@ export const UNTRUSTED_TOOLS: ReadonlySet<string> = new Set([
   'mail_list',
   'mail_read',
   'mail_search',
+  'mail_download_attachment',
   // D144：写操作回执可能回显服务器错误文本与服务器侧文件夹名（外部内容），按不可信处理。
   'mail_mark',
   'mail_tag',

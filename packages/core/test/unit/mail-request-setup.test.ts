@@ -34,11 +34,28 @@ function toolsWith(
   return buildMailTools({
     identity,
     mail,
-    gateway: { writeDenial: async () => null },
+    gateway: gatewayStub(),
     bound: boundFlag,
     extraPluginIds: new Set<string>(),
     setup: { requestSetup: setup.requestSetup },
   });
+}
+
+/** buildMailTools 依赖的 gateway 四件套（这些用例只关心工具注册，不触达写盘）。 */
+function gatewayStub() {
+  return {
+    writeDenial: async (_identity: RunIdentity): Promise<string | null> => null,
+    workspacePath: (_identity: RunIdentity): string | null => null,
+    checkHostCopyPath: async (_identity: RunIdentity, target: string) => ({
+      kind: 'allowed' as const,
+      resolvedPath: target,
+    }),
+    audit: async (
+      _identity: RunIdentity,
+      _action: string,
+      _detail: Record<string, unknown>,
+    ): Promise<void> => undefined,
+  };
 }
 
 describe('decideMailSetupRequest', () => {
@@ -89,7 +106,7 @@ describe('mail_request_setup', () => {
     const names = buildMailTools({
       identity,
       mail,
-      gateway: { writeDenial: async () => null },
+      gateway: gatewayStub(),
       bound: false,
       extraPluginIds: new Set<string>(),
     }).map((tool) => tool.name);
@@ -107,6 +124,7 @@ describe('mail_request_setup', () => {
       'mail_accounts',
       'mail_list',
       'mail_read',
+      'mail_download_attachment',
       'mail_search',
       // D144：邮箱内部写操作随绑定一起注册。
       'mail_mark',
@@ -202,7 +220,7 @@ describe('mail_request_setup', () => {
     const tool = buildMailTools({
       identity: { ...identity, botId: null },
       mail,
-      gateway: { writeDenial: async () => null },
+      gateway: gatewayStub(),
       bound: false,
       extraPluginIds: new Set<string>(),
       setup: { requestSetup },

@@ -72,6 +72,8 @@ interface LoopState {
 export class MailSessionHub {
   readonly #deps: MailSessionHubDeps;
   readonly #loops = new Map<string, LoopState>();
+  /** 被用户取消主动强关的连接：主循环据此走干净的重连，不记成一次连接失败。 */
+  readonly #abortedClients = new WeakSet<MailImap>();
   #stopped = false;
 
   constructor(deps: MailSessionHubDeps) {
@@ -157,39 +159,104 @@ export class MailSessionHub {
    * 否则下一轮 poll 的 UID 搜索会落在错的文件夹上。重选失败就关连接，让主循环按退避重连
    * ——宁可断线也不能拿着一个选错邮箱的连接继续收信。
    */
-  async use<T>(account: MailAccountRecord, fn: (client: MailImap) => Promise<T>): Promise<T> {
+  async use<T>(
+    account: MailAccountRecord,
+    fn: (client: MailImap) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    if (isAborted(signal)) throw mailAborted();
     const state = this.#loops.get(account.id);
     const live = state?.client ?? null;
     if (state !== undefined && live !== null) {
       // 先登记再打断：主循环排在 gate 里的 IDLE 开始前会看到 waiting，不会把这次调用堵在 IDLE 后面。
       state.waiting += 1;
       this.wake(account.id);
-      return await this.#locked(state, async () => {
+      const run = this.#locked(state, async () => {
+        if (isAborted(signal)) {
+          state.waiting -= 1;
+          throw mailAborted();
+        }
+        // abort 中断手段：imapflow 的 FetchOptions 不支持 signal；abort() 直接 client.close()
+        // 同步 reject 在飞命令并销毁 socket（不等 LOGOUT 排队）。fn 随之 reject → gate
+        // 立即释放；清掉 state.client 让后续调用改开短连接（主循环随后干净重连）。
+        const abortLive = (): void => {
+          this.#abortedClients.add(live);
+          if (state.client === live) state.client = null;
+          live.abort();
+          this.wake(account.id);
+        };
+        signal?.addEventListener('abort', abortLive, { once: true });
         try {
           return await fn(live);
+        } catch (error) {
+          if (isAborted(signal)) throw mailAborted();
+          throw error;
         } finally {
+          signal?.removeEventListener('abort', abortLive);
           state.waiting -= 1;
-          await this.#reselectInbox(account.id, state, live);
+          if (isAborted(signal)) {
+            this.#abortedClients.add(live);
+            if (state.client === live) state.client = null;
+            live.abort();
+          } else {
+            await this.#reselectInbox(account.id, state, live);
+          }
         }
       });
+      if (signal === undefined) return await run;
+      // abort 也覆盖「排队等 gate」：立刻交还调用方；排在 gate 里的回调轮到时看到
+      // aborted 直接退出（不执行 fn），并自行把 waiting 减回去。
+      return await raceAbort(run, signal);
     }
     const password = await this.#deps.password(account.id);
     if (password === null) {
       throw new Error('邮箱授权码不存在');
     }
-    const client = await this.#deps.open({
-      host: account.imapHost,
-      port: account.imapPort,
-      secure: account.imapSecure,
-      username: account.username,
-      password,
-    });
-    try {
-      await client.selectInbox();
-      return await fn(client);
-    } finally {
-      await client.close().catch(() => undefined);
-    }
+    if (isAborted(signal)) throw mailAborted();
+    // 短连接：没有活连接（暂停 / 尚未连上 / 退避中）时另开一条。整段（建连 + SELECT +
+    // 命令）与 signal 竞速：取消立刻返回 CANCELLED，晚到的连接随后被强关。
+    const work = (async (): Promise<T> => {
+      let client: MailImap;
+      try {
+        client = await this.#deps.open({
+          host: account.imapHost,
+          port: account.imapPort,
+          secure: account.imapSecure,
+          username: account.username,
+          password,
+        });
+      } catch (error) {
+        if (isAborted(signal)) throw mailAborted();
+        throw error;
+      }
+      const abortClient = (): void => {
+        this.#abortedClients.add(client);
+        client.abort();
+      };
+      if (isAborted(signal)) {
+        // 建连期间已取消：这条连接没人要了，立刻强关。
+        abortClient();
+        throw mailAborted();
+      }
+      signal?.addEventListener('abort', abortClient, { once: true });
+      try {
+        await client.selectInbox();
+        if (isAborted(signal)) throw mailAborted();
+        return await fn(client);
+      } catch (error) {
+        if (isAborted(signal)) throw mailAborted();
+        throw error;
+      } finally {
+        signal?.removeEventListener('abort', abortClient);
+        if (isAborted(signal)) {
+          abortClient();
+        } else {
+          await client.close().catch(() => undefined);
+        }
+      }
+    })();
+    if (signal === undefined) return await work;
+    return await raceAbort(work, signal);
   }
 
   /** 工具命令换过文件夹就重选 INBOX；重选失败关连接（主循环退避重连），错误不再往外抛。 */
@@ -277,17 +344,28 @@ export class MailSessionHub {
     // 连接级错误（库在空闲时 emit 的 error）：记下并打断当前等待，让循环立刻走重连，而不是睡到下次轮询。
     let failure: Error | null = null;
     const unsubscribe = client.onError((error) => {
+      // 用户主动强关连接不是故障。
+      if (this.#abortedClients.has(client)) return;
       failure ??= error;
+      // 连接已不可用：摘掉可见引用，后续工具调用改走短连接，不必等主循环退避重连。
+      if (state.client === client) state.client = null;
       this.#interrupt(state);
     });
+    const aborted = (): boolean => this.#abortedClients.has(client);
+    const cancelled = (): boolean => aborted() && failure === null;
     const checkFailure = (): void => {
       if (failure !== null) throw failure;
+    };
+    // 主动强关（用户取消）不是连接故障：不记失败、不退避，直接换一条新连接。
+    const reconnect = (): 'ended' | 'reconnect' => {
+      if (!alive()) return 'ended';
+      if (state.tick.signal.aborted) state.tick = new AbortController();
+      return 'reconnect';
     };
     try {
       const listen = resolveMailListen(account.mode, client.capabilities);
       const box = await client.selectInbox();
       checkFailure();
-      // 连接建立期间被暂停 / 删除 / 重启：迟到的就绪回调不能再把状态改回 running。
       if (!alive()) return 'ended';
       // SELECT 完成后才对工具调用可见：此前 use() 在这条连接上发 SEARCH 会撞上还没选中邮箱。
       state.client = client;
@@ -296,20 +374,29 @@ export class MailSessionHub {
       state.readyAt = Date.now();
       // 读行 / 落基线期间被停掉或换代：迟到的就绪不能再让循环继续（下面每步都有 alive() 守卫）。
       await this.#deps.onReady(accountId, listen, box);
+      if (cancelled()) return reconnect();
       checkFailure();
       while (alive()) {
+        if (cancelled()) return reconnect();
         const current = await this.#deps.load(accountId);
         if (current === null || current.status === 'paused') return 'ended';
         if (resolveMailListen(current.mode, client.capabilities) !== listen) return 'reconnect';
-        await this.#locked(state, () => this.#catchUp(accountId, client, alive));
+        if (cancelled()) return reconnect();
+        // 取消强关后不在已关闭的连接上再发命令：取得 gate 后先看标记，直接走干净重连。
+        await this.#locked(state, () => {
+          if (cancelled()) return Promise.resolve();
+          return this.#catchUp(accountId, client, alive);
+        });
+        if (cancelled()) return reconnect();
         checkFailure();
         if (!alive()) return 'ended';
         if (listen === 'idle') {
           const result = await this.#locked(state, async () => {
             // 有工具调用在排队：让它们先走，别把它们堵在 IDLE 后面。
-            if (state.waiting > 0) return 'timeout' as const;
+            if (state.waiting > 0 || cancelled()) return 'timeout' as const;
             return await client.idle(state.tick.signal);
           });
+          if (cancelled()) return reconnect();
           checkFailure();
           if (result === 'close') throw new Error('IMAP 连接已断开');
           // 被 wake 打断后换一个新的等待信号，否则下一次 idle 会立刻返回。
@@ -317,16 +404,25 @@ export class MailSessionHub {
         } else {
           await delay(current.pollIntervalSec * 1000, state.tick.signal);
           if (state.tick.signal.aborted && alive()) state.tick = new AbortController();
+          if (cancelled()) return reconnect();
           checkFailure();
           if (!alive()) return 'ended';
-          await this.#locked(state, () => client.noop());
+          await this.#locked(state, () => {
+            if (cancelled()) return Promise.resolve();
+            return client.noop();
+          });
+          if (cancelled()) return reconnect();
         }
       }
       return 'ended';
+    } catch (error) {
+      if (cancelled()) return reconnect();
+      throw error;
     } finally {
       unsubscribe();
       if (state.client === client) state.client = null;
-      await client.close().catch(() => undefined);
+      if (aborted()) client.abort();
+      else await client.close().catch(() => undefined);
     }
   }
 
@@ -372,6 +468,36 @@ export class MailSessionHub {
       !this.#stopped && this.#loops.get(accountId) === state && state.generation === generation
     );
   }
+}
+
+function isAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+/** 让 signal 立即拒绝调用方；底层工作随后自己收尾（连接由 abort 强关）。 */
+function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    work.catch(() => undefined);
+    return Promise.reject(mailAborted());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(mailAborted());
+    signal.addEventListener('abort', onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+function mailAborted(): AppError {
+  return new AppError('CANCELLED', '邮件操作已取消');
 }
 
 function delay(ms: number, signal: AbortSignal): Promise<void> {
