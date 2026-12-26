@@ -31,17 +31,39 @@ describe('Chrome MV3 extension', () => {
     expect(extensionIdFromKey(String(manifest['key'] ?? ''))).toBe(REAL_BROWSER_EXTENSION_ID);
     expect(manifest['name']).toBe('KepCup 真实浏览器桥接');
     expect(String(manifest['version'])).toMatch(/^\d+\.\d+\.\d+$/u);
-    expect(manifest['permissions']).toEqual(
-      expect.arrayContaining(['debugger', 'tabs', 'tabGroups', 'storage']),
-    );
+    expect(manifest['permissions']).toEqual(['debugger', 'tabs', 'tabGroups', 'storage', 'alarms']);
     expect(manifest['host_permissions']).toEqual(['http://127.0.0.1/*']);
     const background = manifest['background'] as { service_worker?: string; type?: string };
     expect(background.service_worker).toBe('service-worker.js');
     expect(background.type).toBe('module');
-    const action = manifest['action'] as { default_popup?: string };
+    const action = manifest['action'] as {
+      default_popup?: string;
+      default_icon?: Record<string, string>;
+    };
     expect(action.default_popup).toBe('popup.html');
     for (const file of ['service-worker.js', 'popup.html', 'popup.js', 'popup.css']) {
       expect(existsSync(path.join(EXT_DIR, file)), file).toBe(true);
+    }
+  });
+
+  test('manifest declares 16/32/48/128 icons that exist with matching PNG dimensions', () => {
+    const manifest = JSON.parse(read('manifest.json')) as Record<string, unknown>;
+    const icons = manifest['icons'] as Record<string, string>;
+    const action = manifest['action'] as { default_icon?: Record<string, string> };
+    const expected = ['16', '32', '48', '128'];
+    expect(Object.keys(icons).sort((a, b) => Number(a) - Number(b))).toEqual(expected);
+    expect(action.default_icon).toEqual(icons);
+    for (const size of expected) {
+      const rel = icons[size] ?? '';
+      expect(rel, size).toBe(`icons/icon${size}.png`);
+      const file = path.join(EXT_DIR, rel);
+      expect(existsSync(file), rel).toBe(true);
+      const png = readFileSync(file);
+      expect(png.subarray(0, 8)).toEqual(
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      );
+      expect(png.readUInt32BE(16), `${rel} width`).toBe(Number(size));
+      expect(png.readUInt32BE(20), `${rel} height`).toBe(Number(size));
     }
   });
 

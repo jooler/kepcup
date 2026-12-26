@@ -95,7 +95,9 @@ core 工具层 (packages/core/src/tools/browser.ts，9 个 browser_* 不变)
 ### 2.4 Chrome MV3 扩展（`infra/chrome-extension/`）
 
 - `manifest.json`：MV3，`permissions: debugger / tabs / tabGroups / storage / alarms`，
-  `host_permissions: http://127.0.0.1/*`，service worker + popup，无内联脚本（符合 MV3 CSP）。
+  `host_permissions: http://127.0.0.1/*`，`icons` / `action.default_icon` 指向
+  `icons/icon{16,32,48,128}.png`（由 `scripts/generate-extension-icons.mjs` 从桌面品牌图标复制），
+  service worker + popup，无内联脚本（符合 MV3 CSP）。
 - `service-worker.js`：连 `ws://127.0.0.1:<port>`、鉴权与自动重连、保活 ping；按 Bot 管理
   标签页与 `chrome.debugger` attach/detach；CDP 方法白名单（DOM / Accessibility / Runtime /
   Input / Page 的已用方法，拒绝任意方法）；`Fetch.enable` 拦截 `http://*/*` 与 `https://*/*`
@@ -104,11 +106,15 @@ core 工具层 (packages/core/src/tools/browser.ts，9 个 browser_* 不变)
 - `popup.html` / `popup.js` / `popup.css`：配对码输入、连接状态、受控标签页列表 +
   暂停 / 恢复 Bot、改用当前标签页、归还、关闭；显示限制提示。
 - 扩展 ID：`manifest.json` 的 `key`（`infra/chrome-extension.pem` 对应公钥）固定为
-  `dadnflioflaefjdeafmlbojpdpffojij`，本地打包 CRX 与用同一 key 上传 Chrome 应用商店
+  `dadnflioflaefjdeafmlbojpdpffojij`，本地打包 CRX 与用同一 key 上传商店
   都得到这个 ID（`@kepcup/shared` 的 `REAL_BROWSER_EXTENSION_ID` / 商店详情页地址）。
+  当前只上架 Microsoft Edge 加载项商店（Chrome 商店暂缓）；上架 zip 由
+  `scripts/pack-extension.mjs` 生成（manifest 为根，只带运行时文件，输出到 gitignore 的
+  `release-extension/`）。
 - 安装方式：Chromium 禁止应用 / 网页静默安装第三方扩展，系统策略（`ExtensionInstallForcelist` /
   External Extensions）需要管理员权限且商店外扩展会被拦截，因此设置页只提供跳转商店的按钮
-  （商店上架后生效）；本地开发仍可在 `chrome://extensions` 开发者模式加载已解压的
+  （Edge 商店上架后生效，拿到产品 ID 后把 `REAL_BROWSER_EXTENSION_STORE_URL` 改为 Edge 地址）；
+  本地开发仍可在 `edge://extensions` / `chrome://extensions` 开发者模式加载已解压的
   `infra/chrome-extension/`。
 
 ## 3. 安全基线与已知限制（如实说明）
@@ -127,9 +133,10 @@ core 工具层 (packages/core/src/tools/browser.ts，9 个 browser_* 不变)
 
 ## 4. 启用与回退步骤
 
-1. 在 KepCup 设置 → 浏览器 → 真实浏览器（可选）点「安装浏览器扩展」打开 Chrome 应用商店
-   详情页安装（尚未上架时：在 Chrome / Edge / Brave 打开 `chrome://extensions` → 开发者模式 →
-   加载已解压的扩展 → 选择仓库 `infra/chrome-extension/` 目录）。
+1. 在 KepCup 设置 → 浏览器 → 真实浏览器（可选）点「安装浏览器扩展」打开商店
+   详情页安装（Edge 商店上架后生效；尚未上架时：在 Edge / Chrome / Brave 打开
+   `edge://extensions` / `chrome://extensions` → 开发者模式 → 加载已解压的扩展 →
+   选择仓库 `infra/chrome-extension/` 目录）。
 2. 回到设置卡点「生成配对码」（默认关闭时也可先生成），在扩展弹窗粘贴配对码完成配对。
 3. 设置卡打开「启用真实浏览器」；之后 `browser_*` 工具走真实驱动。
 4. 回退：关闭开关立即回到内置驱动（已打开的受控标签页与内置页面互不影响）；弹窗「归还标签页」
@@ -145,6 +152,6 @@ core 工具层 (packages/core/src/tools/browser.ts，9 个 browser_* 不变)
   一次性、token 哈希落盘、重连、reset、协议往返（真实 WebSocket）。
 - `apps/desktop/src/main/real-browser-host.test.ts`：模拟扩展端到端测试 ensurePage /
   snapshot ref / 网络判定回问 / 暂停时 `BROWSER_USER_CONTROL` / 清理。
-- `apps/desktop/src/main/real-browser-extension.test.ts`：MV3 manifest / CSP（无内联脚本）/
+- `apps/desktop/src/main/real-browser-extension.test.ts`：MV3 manifest / 图标（存在且尺寸匹配）/ CSP（无内联脚本）/
   脚本语法校验、`key` 推导的扩展 ID 与固定 ID 一致。
 - `apps/desktop/src/renderer/src/lib/features/settings/browser-extension.test.ts`：商店安装地址与打开链路。
