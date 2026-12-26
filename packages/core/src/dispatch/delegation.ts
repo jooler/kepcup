@@ -152,12 +152,17 @@ export const DELEGATION_FYI_MAX_PER_RUN = 3;
 export const RELAY_MAX_PER_RUN = 3;
 
 /**
- * D157: free-form bot-to-bot chat (`message_bot`) circuit breaker. More than
- * this many consecutive hops in one pair pause the conversation for
- * {@link BOT_CHAT_COOLDOWN_MS}; an idle gap longer than
- * {@link BOT_CHAT_RESET_GAP_MS} resets the counter.
+ * D157: free-form bot-to-bot chat (`message_bot`) circuit breaker. The
+ * counter only advances on a **direction change** (the last message came from
+ * the other bot) — a true back-and-forth loop; more than
+ * {@link BOT_CHAT_MAX_CONSECUTIVE_HOPS} alternating turns in one window pause
+ * the pair for {@link BOT_CHAT_COOLDOWN_MS}. One bot sending a burst of
+ * consecutive messages (no reply in between) is not a loop: it is capped
+ * separately by {@link BOT_CHAT_MAX_SAME_SENDER_STREAK}. An idle gap longer
+ * than {@link BOT_CHAT_RESET_GAP_MS} resets both counters.
  */
-export const BOT_CHAT_MAX_CONSECUTIVE_HOPS = 6;
+export const BOT_CHAT_MAX_CONSECUTIVE_HOPS = 8;
+export const BOT_CHAT_MAX_SAME_SENDER_STREAK = 12;
 export const BOT_CHAT_COOLDOWN_MS = 10 * 60_000;
 export const BOT_CHAT_RESET_GAP_MS = 60 * 60_000;
 
@@ -607,29 +612,69 @@ export class DelegationHost implements DelegationToolFacade {
     const owner = conversation.ownerPrincipalId ?? null;
     const pairKey = pairConversationKey(fromBotId, toBotId, owner);
     const now = this.#deps.clock.now();
+    const dialect = this.#deps.db.dialect;
     // Reserve the hop inside an immediate transaction so concurrent calls
     // cannot slip past the breaker.
     const gate = await this.#deps.db.transaction(
-      async (tx): Promise<{ blocked: 'paused' | 'breaker' | null; pausedUntil: number | null }> => {
+      async (
+        tx,
+      ): Promise<{
+        blocked: 'paused' | 'alternating' | 'same_sender' | null;
+        pausedUntil: number | null;
+      }> => {
         const row = (await tx
-          .prepare('select * from bot_chat_state where pair_key = ?')
+          .prepare(
+            'select consecutive_hops, last_from_bot_id, last_at, paused_until from bot_chat_state where pair_key = ?',
+          )
           .get(pairKey)) as
           | {
               consecutive_hops: number;
+              last_from_bot_id: string | null;
               last_at: number | null;
               paused_until: number | null;
             }
           | undefined;
         let hops = row?.consecutive_hops ?? 0;
+        const lastFrom = row?.last_from_bot_id ?? null;
         const lastAt = row?.last_at ?? null;
         const pausedUntil = row?.paused_until ?? null;
         if (pausedUntil !== null && pausedUntil > now) {
           return { blocked: 'paused', pausedUntil };
         }
-        if (pausedUntil !== null && pausedUntil <= now) hops = 0;
-        if (lastAt !== null && now - lastAt > BOT_CHAT_RESET_GAP_MS) hops = 0;
-        const next = hops + 1;
-        if (next > BOT_CHAT_MAX_CONSECUTIVE_HOPS) {
+        // A cooldown that has passed — or an idle gap — starts a fresh window.
+        const fresh =
+          (pausedUntil !== null && pausedUntil <= now) ||
+          (lastAt !== null && now - lastAt > BOT_CHAT_RESET_GAP_MS);
+        if (fresh) hops = 0;
+        let blocked: 'alternating' | 'same_sender' | null = null;
+        if (!fresh && lastFrom === fromBotId) {
+          // Same sender as the last message: a burst of messages from one bot
+          // is not a bot↔bot loop, so the round-trip counter does not move.
+          // It has its own cap: consecutive free-chat messages from this bot
+          // at the tail of the pair conversation (the peer's reply, a
+          // delegation row, the pause notice — anything else breaks it).
+          const pairRow = (await tx
+            .prepare(
+              "select id from conversations where type = 'bot_direct' and pair_key = ? limit 1",
+            )
+            .get(pairKey)) as { id: string } | undefined;
+          let streak = 0;
+          if (pairRow !== undefined) {
+            const flag = sqlJsonFlag(dialect, 'content_json', '$.botChat');
+            const counted = (await tx
+              .prepare(
+                `select count(*) as n from messages where conversation_id = ? and coalesce(sender_bot_id, '') = ? and kind = 'text' and coalesce(${flag}, 0) = 1 and seq > coalesce((select max(seq) from messages where conversation_id = ? and not (coalesce(sender_bot_id, '') = ? and kind = 'text' and coalesce(${flag}, 0) = 1)), 0)`,
+              )
+              .get(pairRow.id, fromBotId, pairRow.id, fromBotId)) as { n: number } | undefined;
+            streak = counted?.n ?? 0;
+          }
+          if (streak >= BOT_CHAT_MAX_SAME_SENDER_STREAK) blocked = 'same_sender';
+        } else {
+          const next = hops + 1;
+          if (next > BOT_CHAT_MAX_CONSECUTIVE_HOPS) blocked = 'alternating';
+          else hops = next;
+        }
+        if (blocked !== null) {
           const until = now + BOT_CHAT_COOLDOWN_MS;
           await tx
             .prepare(
@@ -637,14 +682,14 @@ export class DelegationHost implements DelegationToolFacade {
                 'on conflict(pair_key) do update set consecutive_hops = excluded.consecutive_hops, last_from_bot_id = excluded.last_from_bot_id, last_at = excluded.last_at, paused_until = excluded.paused_until',
             )
             .run(pairKey, 0, fromBotId, now, until);
-          return { blocked: 'breaker', pausedUntil: until };
+          return { blocked, pausedUntil: until };
         }
         await tx
           .prepare(
             'insert into bot_chat_state (pair_key, consecutive_hops, last_from_bot_id, last_at, paused_until) values (?, ?, ?, ?, null) ' +
               'on conflict(pair_key) do update set consecutive_hops = excluded.consecutive_hops, last_from_bot_id = excluded.last_from_bot_id, last_at = excluded.last_at, paused_until = null',
           )
-          .run(pairKey, next, fromBotId, now);
+          .run(pairKey, hops, fromBotId, now);
         return { blocked: null, pausedUntil: null };
       },
       { mode: 'immediate' },
@@ -657,18 +702,24 @@ export class DelegationHost implements DelegationToolFacade {
       };
     }
     const pair = await this.#openPairConversation(fromBotId, toBotId, owner);
-    if (gate.blocked === 'breaker') {
+    if (gate.blocked !== null) {
+      const alternating = gate.blocked === 'alternating';
+      const cooldownMinutes = Math.round(BOT_CHAT_COOLDOWN_MS / 60_000);
       const event = await this.#deps.messages.append({
         conversationId: pair.id,
         senderType: 'system',
         kind: 'system_event',
         event: 'bot_chat_paused',
-        text: `两个员工之间的自由对话连续往返 ${BOT_CHAT_MAX_CONSECUTIVE_HOPS} 次，已自动暂停（防无限往返）；约 ${Math.round(BOT_CHAT_COOLDOWN_MS / 60_000)} 分钟后可恢复。`,
+        text: alternating
+          ? `两个员工之间的自由对话连续往返 ${BOT_CHAT_MAX_CONSECUTIVE_HOPS} 次，已自动暂停（防无限往返）；约 ${cooldownMinutes} 分钟后可恢复。`
+          : `同一员工连续发送自由对话消息 ${BOT_CHAT_MAX_SAME_SENDER_STREAK} 条（对方还没有回复），已自动暂停（防刷屏）；约 ${cooldownMinutes} 分钟后可恢复。`,
       });
       this.#deps.publish('message.created', { conversationId: pair.id, message: event });
       return {
         ok: false,
-        message: `你和 ${target.name} 的自由对话连续往返次数已达上限，已自动暂停；请先结束本轮，冷却后再继续。`,
+        message: alternating
+          ? `你和 ${target.name} 的自由对话连续往返次数已达上限，已自动暂停；请先结束本轮，冷却后再继续。`
+          : `你给 ${target.name} 连续发送的自由对话消息过多（对方还没有回复），已自动暂停；请先结束本轮，冷却后再继续。`,
       };
     }
     const message = await this.#deps.messages.append({

@@ -903,6 +903,15 @@ export async function buildResponseTools(input: {
         if (!members.includes(identity.botId)) {
           return { ok: false, content: '消息不存在或不属于你参与的对话', errorCode: 'NOT_FOUND' };
         }
+        // D157: in a team deployment one bot is shared by several principals and
+        // each principal has their own pair conversation with the same peer —
+        // membership alone is not enough. The pair is owner-scoped exactly like
+        // conversations.listPairs: the caller's principal must equal the pair's
+        // owner (a run without a principal only matches single-user, owner-null
+        // rows — fail-closed). Legacy (owner-null) exchanges follow the same rule.
+        if ((target.ownerPrincipalId ?? null) !== (deps.principalId ?? null)) {
+          return { ok: false, content: '消息不存在或不属于你参与的对话', errorCode: 'NOT_FOUND' };
+        }
         readViewerBotId = null;
       }
       const messageId = params.message_id?.trim() ?? '';

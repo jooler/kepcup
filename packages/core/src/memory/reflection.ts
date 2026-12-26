@@ -30,6 +30,12 @@ interface ReflectionEntry {
   principalId?: string | null;
   /** Loop 续接 (D56): runs whose process records were replayed into this run. */
   continuedFromRunIds?: string[];
+  /**
+   * D157: symmetric reflection of the OTHER participant of a bot_direct pair
+   * conversation. The reflecting bot did not execute the run — it only sees
+   * the shared dialogue, never the executor's private process.
+   */
+  pairReflection?: boolean;
 }
 
 /** Job payload: legacy single-run shape or debounced `entries[]` (D75 §7.2). */
@@ -42,7 +48,7 @@ interface ReflectionPayload {
   entries?: Array<Record<string, unknown>>;
 }
 
-function parseReflectionEntries(payload: ReflectionPayload): ReflectionEntry[] {
+export function parseReflectionEntries(payload: ReflectionPayload): ReflectionEntry[] {
   if (Array.isArray(payload.entries)) {
     return payload.entries.flatMap((raw) => {
       if (raw === null || typeof raw !== 'object') return [];
@@ -56,6 +62,7 @@ function parseReflectionEntries(payload: ReflectionPayload): ReflectionEntry[] {
       const continued = Array.isArray(raw['continuedFromRunIds'])
         ? raw['continuedFromRunIds'].filter((id): id is string => typeof id === 'string')
         : [];
+      const pairReflection = raw['pairReflection'] === true;
       return [
         {
           runId,
@@ -63,6 +70,7 @@ function parseReflectionEntries(payload: ReflectionPayload): ReflectionEntry[] {
           batchId,
           ...(principalId !== null ? { principalId } : {}),
           ...(continued.length > 0 ? { continuedFromRunIds: continued } : {}),
+          ...(pairReflection ? { pairReflection: true } : {}),
         },
       ];
     });
@@ -96,6 +104,18 @@ export interface ReflectionJobDeps {
   memory: MemoryService;
   logger: CoreLogger;
   job: JobRow;
+}
+
+/**
+ * D157: entries whose private execution steps (tool calls / assistant
+ * intermediates of the executing run) may feed this reflection. A symmetric
+ * (peer) reflection of a bot_direct pair gets the shared dialogue only — the
+ * other participant's private process must never leak into this bot's memory.
+ */
+export function reflectionStepRunIds(
+  entries: ReadonlyArray<Pick<ReflectionEntry, 'runId' | 'pairReflection'>>,
+): Array<string | null> {
+  return entries.filter((entry) => entry.pairReflection !== true).map((entry) => entry.runId);
 }
 
 /**
@@ -193,11 +213,20 @@ export async function runReflectionJob(deps: ReflectionJobDeps): Promise<void> {
       ? resolved.map(({ entry }) => entry.runId).filter((id): id is string => id !== null)
       : [];
   const continuedFromRunIds = [
-    ...new Set(resolved.flatMap(({ entry }) => entry.continuedFromRunIds ?? [])),
+    ...new Set(
+      resolved.flatMap(({ entry }) =>
+        entry.pairReflection === true ? [] : (entry.continuedFromRunIds ?? []),
+      ),
+    ),
   ];
   // One step-summary read per source run, collected before the model call.
+  // D157: pair reflections skip the executor's private steps entirely.
   const executionSteps = (
-    await Promise.all(resolved.map(({ entry }) => executionStepsSummary(deps.runs, entry.runId)))
+    await Promise.all(
+      reflectionStepRunIds(resolved.map(({ entry }) => entry)).map((runId) =>
+        executionStepsSummary(deps.runs, runId),
+      ),
+    )
   )
     .filter((part) => part.length > 0)
     .join('\n')

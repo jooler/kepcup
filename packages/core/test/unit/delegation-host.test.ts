@@ -23,6 +23,7 @@ import { MessagesService } from '../../src/domain/messages.js';
 import { DelegationsService } from '../../src/domain/delegations.js';
 import { JobsService } from '../../src/domain/jobs.js';
 import {
+  BOT_CHAT_MAX_CONSECUTIVE_HOPS,
   composeDelegatedTaskResults,
   DelegationHost,
   truncateDelegationResult,
@@ -2186,12 +2187,17 @@ describe('D157: Bot 间持续委托对话（配对会话 / 排队 / 自由对话
     expect(await rig.delegations.listActive()).toHaveLength(0);
     expect(await rig.pillsOf(rig.bConv, 'delegation_received')).toHaveLength(0);
 
-    // 1 hop already used; 5 more reach the limit (6), the 7th trips the breaker.
-    for (let index = 0; index < 5; index += 1) {
-      const next = await rig.host.messageBot(identity, {
-        botId: rig.b.id,
-        message: `往返 ${index}`,
-      });
+    // 1 direction switch used; alternating A↔B turns reach the limit
+    // (BOT_CHAT_MAX_CONSECUTIVE_HOPS), the next switch trips the breaker.
+    for (let index = 1; index < BOT_CHAT_MAX_CONSECUTIVE_HOPS; index += 1) {
+      const fromB = index % 2 === 1;
+      const next = await rig.host.messageBot(
+        fromB ? rig.identity('run_b1', rig.b.id, rig.bConv) : identity,
+        {
+          botId: fromB ? rig.a.id : rig.b.id,
+          message: `往返 ${index}`,
+        },
+      );
       expect(next.ok).toBe(true);
     }
     const blocked = await rig.host.messageBot(identity, { botId: rig.b.id, message: '超限' });
@@ -2202,7 +2208,7 @@ describe('D157: Bot 间持续委托对话（配对会话 / 排队 / 自由对话
         m.kind === 'system_event' && (m.content as { event?: string }).event === 'bot_chat_paused',
     );
     expect(pausedEvents).toHaveLength(1);
-    expect(rig.delivered).toHaveLength(6);
+    expect(rig.delivered).toHaveLength(BOT_CHAT_MAX_CONSECUTIVE_HOPS);
 
     // Cooldown elapsed → counter resets and sending works again.
     rig.db
@@ -2210,7 +2216,7 @@ describe('D157: Bot 间持续委托对话（配对会话 / 排队 / 自由对话
       .run(Date.now() - 1000, pair!.pairKey);
     const again = await rig.host.messageBot(identity, { botId: rig.b.id, message: '恢复' });
     expect(again.ok).toBe(true);
-    expect(rig.delivered).toHaveLength(7);
+    expect(rig.delivered).toHaveLength(BOT_CHAT_MAX_CONSECUTIVE_HOPS + 1);
   });
 
   it('工具面：bot_chat 唤醒只注册 message_bot（chatOnly facade），完整面才有委派工具', () => {

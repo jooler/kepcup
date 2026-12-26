@@ -27,9 +27,20 @@ interface AudienceDelegations {
   byTaskId(taskId: string): Promise<Delegation | null>;
 }
 
+/** D157: pair conversations are shared by many delegations — no 1:1 fallback. */
+interface AudienceConversations {
+  get(id: string): Promise<{ type: string; pairKey?: string | null } | null>;
+}
+
 export interface ApprovalAudienceDeps {
   runs: AudienceRuns;
   delegations: AudienceDelegations;
+  /**
+   * Optional: when present, a persistent `bot_direct` pair conversation
+   * (pair_key set) never resolves a delegation through `byExchange` — its
+   * runs without a delegation (bot_chat wakes) belong to no issuer.
+   */
+  conversations?: AudienceConversations;
 }
 
 /** Depth guard for nested delegations (delegation depth is capped at 3). */
@@ -66,7 +77,13 @@ export async function approvalAudienceOf(
     seen.add(visitKey);
     let delegation: Delegation | null = await delegationOfRun(delegationLookup, runId);
     if (delegation === null && current !== null) {
-      delegation = await deps.delegations.byExchange(current);
+      // D157: only a legacy per-delegation exchange conversation still maps
+      // 1:1 to its delegation. A persistent pair conversation is shared by
+      // many delegations (a run without one is a bot_chat wake): borrowing
+      // the newest unrelated delegation would widen the card to chats the
+      // user never issued it from.
+      const isPair = await isPairConversation(deps, current);
+      if (!isPair) delegation = await deps.delegations.byExchange(current);
     }
     if (delegation === null) break;
     ids.add(delegation.fromConversationId);
@@ -81,4 +98,19 @@ export async function approvalAudienceOf(
     runId = delegation.fromRunId;
   }
   return [...ids];
+}
+
+async function isPairConversation(
+  deps: ApprovalAudienceDeps,
+  conversationId: string,
+): Promise<boolean> {
+  if (deps.conversations === undefined) return false;
+  try {
+    const conversation = await deps.conversations.get(conversationId);
+    return conversation !== null && conversation.pairKey != null;
+  } catch {
+    // Audience projection is a read path: a failed lookup keeps the legacy
+    // shape rather than dropping a card.
+    return false;
+  }
 }

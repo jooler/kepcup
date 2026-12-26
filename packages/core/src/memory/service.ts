@@ -1594,7 +1594,13 @@ export class MemoryService {
       input.pairReflection === true
         ? `pair_reflect:${input.botId}:${input.runId}`
         : `run:${input.runId}`;
-    const debounceKey = `reflection_debounce:${input.botId}:${input.conversationId}`;
+    // D157: pair reflections debounce on their own key so a peer reflection
+    // never merges with the bot's own turns in the same pair conversation
+    // (the job payload stays homogeneous: pair entries have no private steps).
+    const debounceKey =
+      input.pairReflection === true
+        ? `reflection_debounce:pair:${input.botId}:${input.conversationId}`
+        : `reflection_debounce:${input.botId}:${input.conversationId}`;
     if (input.pairReflection === true) {
       const now = this.#deps.clock.now();
       const dayStart = localDayStart(now, this.#deps.timeZone);

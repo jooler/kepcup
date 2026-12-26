@@ -1363,7 +1363,21 @@ export class Orchestrator {
         { runs: deps.runs, delegations: deps.delegations },
         identity.runId,
       );
-      return delegation?.fromConversationId ?? identity.conversationId;
+      if (delegation !== null) return delegation.fromConversationId;
+      // D157: a `bot_chat` wake (message_bot) owns no delegation. Its cards go
+      // to the executing bot's own direct home (same owner bucket as the pair)
+      // — never to the user-invisible pair conversation itself.
+      const conversation = await deps.conversations.get(identity.conversationId);
+      if (conversation !== null && conversation.type === 'bot_direct' && identity.botId !== null) {
+        const owner = conversation.ownerPrincipalId ?? null;
+        const home = await deps.conversations.openDirect(
+          identity.botId,
+          owner !== null ? { ownerPrincipalId: owner } : undefined,
+        );
+        if (home.created) deps.publish('conversation.updated', { conversation: home.conversation });
+        return home.conversation.id;
+      }
+      return identity.conversationId;
     };
     // The setters are async (no awaits inside); the resolver is installed synchronously
     // before the promise settles. A rejection is logged, not thrown out of the constructor.
@@ -1378,7 +1392,10 @@ export class Orchestrator {
     // 三个界面共用同一条记录 / 同一个 decide 入口。
     void deps.approvals
       .setConversationAudienceResolver(async (input) =>
-        approvalAudienceOf({ runs: deps.runs, delegations: deps.delegations }, input),
+        approvalAudienceOf(
+          { runs: deps.runs, delegations: deps.delegations, conversations: deps.conversations },
+          input,
+        ),
       )
       .catch((error: unknown) => {
         deps.logger.warn(
@@ -3989,6 +4006,11 @@ export class Orchestrator {
     const conversation = await this.#deps.conversations.get(batch.conversationId);
     if (conversation === null) return null;
     if (conversation.type === 'direct') return conversation.ownerPrincipalId ?? null;
+    // D157: a persistent bot_direct pair belongs to one owner principal (pairs
+    // are bucketed by owner); its runs speak for that owner — same as a direct
+    // chat — so principal-scoped tools / memory buckets see the pair's
+    // principal instead of the empty bucket. Null owner (single user) = null.
+    if (conversation.type === 'bot_direct') return conversation.ownerPrincipalId ?? null;
     if (conversation.type === 'project') {
       for (let index = batch.messages.length - 1; index >= 0; index -= 1) {
         const message = batch.messages[index];
