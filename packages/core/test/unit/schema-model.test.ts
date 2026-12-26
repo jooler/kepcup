@@ -27,14 +27,14 @@ import {
 const DB_TIMEOUT = 30_000;
 
 const SQLITE_EXPECTED: Record<string, StoreCounts> = {
-  main: { tables: 88, indexes: 91, triggers: 1, fts: 2 },
+  main: { tables: 89, indexes: 93, triggers: 1, fts: 2 },
   runs: { tables: 3, indexes: 8, triggers: 0, fts: 0 },
   memory: { tables: 2, indexes: 2, triggers: 0, fts: 2 },
   wiki: { tables: 0, indexes: 0, triggers: 0, fts: 1 },
 };
 
 const PG_EXPECTED: Record<string, StoreCounts> = {
-  main: { tables: 90, indexes: 95, triggers: 1, fts: 0 },
+  main: { tables: 91, indexes: 97, triggers: 1, fts: 0 },
   runs: { tables: 3, indexes: 8, triggers: 0, fts: 0 },
   memory: { tables: 5, indexes: 6, triggers: 0, fts: 0 },
 };
@@ -64,17 +64,17 @@ describe('CORE_SCHEMA model', () => {
     }
   });
 
-  it('covers 93 SQLite tables and 98 PostgreSQL tables', () => {
-    expect(emittedTables(CORE_SCHEMA.main, 'sqlite')).toHaveLength(88);
-    expect(emittedIndexes(CORE_SCHEMA.main, 'sqlite')).toBe(91);
+  it('covers 94 SQLite tables and 99 PostgreSQL tables', () => {
+    expect(emittedTables(CORE_SCHEMA.main, 'sqlite')).toHaveLength(89);
+    expect(emittedIndexes(CORE_SCHEMA.main, 'sqlite')).toBe(93);
     expect(emittedTables(CORE_SCHEMA.runs, 'sqlite')).toHaveLength(3);
     expect(emittedIndexes(CORE_SCHEMA.runs, 'sqlite')).toBe(8);
     expect(emittedTables(CORE_SCHEMA.memory, 'sqlite')).toHaveLength(2);
     expect(emittedIndexes(CORE_SCHEMA.memory, 'sqlite')).toBe(2);
     expect(emittedTables(CORE_SCHEMA.wiki, 'sqlite')).toHaveLength(0);
 
-    expect(emittedTables(CORE_SCHEMA.main, 'postgres')).toHaveLength(90);
-    expect(emittedIndexes(CORE_SCHEMA.main, 'postgres')).toBe(95);
+    expect(emittedTables(CORE_SCHEMA.main, 'postgres')).toHaveLength(91);
+    expect(emittedIndexes(CORE_SCHEMA.main, 'postgres')).toBe(97);
     expect(emittedTables(CORE_SCHEMA.runs, 'postgres')).toHaveLength(3);
     expect(emittedIndexes(CORE_SCHEMA.runs, 'postgres')).toBe(8);
     expect(emittedTables(CORE_SCHEMA.memory, 'postgres')).toHaveLength(5);

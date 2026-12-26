@@ -1616,6 +1616,11 @@ export const conversationSchema = z.object({
    * conversation. Null for every other type.
    */
   toBotId: z.string().nullable().default(null),
+  /**
+   * 配对会话键（D157）：`owner:<principalId>|<字典序 botA>:<botB>`，仅
+   * `bot_direct` 持久配对会话带；存量单轮交换会话缺省。
+   */
+  pairKey: z.string().nullable().optional(),
   /** Currently bound workdir (P04); null = none. */
   workdirId: z.string().nullable(),
   readOnly: z.boolean(),
@@ -1840,6 +1845,12 @@ export const textContentSchema = z.object({
    * （交换会话里 A 的后续 bot 消息；委派宿主据此把 pending 补充投给 B）。
    */
   delegationUpdate: z.boolean().optional(),
+  /**
+   * D157: a free-form message between two bots in their persistent pair
+   * conversation (sent by `message_bot`). Distinguishes a chat wake from a
+   * delegated task message (which carries `origin: 'delegation'`).
+   */
+  botChat: z.boolean().optional(),
   /** origin = 'task' 时发出该消息的任务（run id）。 */
   taskId: z.string().optional(),
   /**
@@ -2316,6 +2327,8 @@ export const triggerReasonSchema = z.enum([
   'delegation',
   /** 跨 Bot 代发（D149）：A 代用户发到 B 私聊的一条消息，按用户指令处理。 */
   'relay',
+  /** D157：Bot 间自由对话（message_bot）——配对会话里的一条 bot 消息唤醒了对方。 */
+  'bot_chat',
   /** 任务结算唤醒对话轮（D75 §3.2）：触发批是任务的终态条目。 */
   'task',
   /** 确定性监看（W7，D79）：监看条件边沿触发，触发批是内部事件 watch_alert。 */

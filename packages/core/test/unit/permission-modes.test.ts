@@ -518,4 +518,34 @@ describe('PermissionModeService persistence (main 0090)', () => {
     h.db.prepare('delete from conversations where id = ?').run(h.conversationA);
     expect(await h.store.list()).toEqual([]);
   });
+
+  it('D157: resolveScope receives the run context and inherits a bot_direct pair conversation per run', async () => {
+    const seen: Array<{ conversationId: string; context: unknown }> = [];
+    const mode = new PermissionModeService({
+      clock: systemClock,
+      logger: logger as unknown as CoreLogger,
+      publish: () => {},
+      resolveScope: async (conversationId, context) => {
+        seen.push({ conversationId, context });
+        return conversationId === 'conv_pair' ? 'conv_origin' : conversationId;
+      },
+    });
+    await mode.set({
+      conversationId: 'conv_origin',
+      mode: 'auto',
+      acknowledgeRisk: true,
+    });
+    const effective = await mode.effective('conv_pair', { runId: 'run_b1', botId: 'bot_b' });
+    expect(effective.mode).toBe('auto');
+    expect(effective.inheritedFrom).toBe('conv_origin');
+    expect(
+      seen.some(
+        (entry) =>
+          entry.conversationId === 'conv_pair' &&
+          (entry.context as { runId?: string; botId?: string }).runId === 'run_b1' &&
+          (entry.context as { botId?: string }).botId === 'bot_b',
+      ),
+    ).toBe(true);
+    expect(await mode.isBypass('conv_pair', { runId: 'run_x', botId: 'bot_b' })).toBe(false);
+  });
 });

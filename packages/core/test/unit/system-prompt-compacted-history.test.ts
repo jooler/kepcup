@@ -299,9 +299,10 @@ describe('工具面未变化（D151 P3 验收）', () => {
       // 会改 tools 段、破坏一次缓存，P3 不做）。
       const descriptions = new Map(tools.map((tool) => [tool.name, tool.description]));
       expect(descriptions.get('search_messages')).toBe('按关键词搜索当前对话中的历史消息。');
-      expect(descriptions.get('get_messages_around')).toBe(
-        '获取某条消息前后各 N 条消息（N ≤ 20），用于了解上下文。',
-      );
+      // D157: the description now documents the read-only bot_direct pair readback.
+      const aroundDescription = descriptions.get('get_messages_around') ?? '';
+      expect(aroundDescription).toContain('获取某条消息前后各 N 条消息（N ≤ 20），用于了解上下文');
+      expect(aroundDescription).toContain('conversation_id');
     }
   });
 });

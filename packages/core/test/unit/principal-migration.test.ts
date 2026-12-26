@@ -225,6 +225,7 @@ describe('0077–0080 principal seams migration (main)', () => {
       'conversations_archived',
       'conversations_one_direct_per_bot',
       'conversations_one_open_per_card',
+      'conversations_one_pair_per_bots',
     ]);
     const uniqueSql = (
       db.prepare("select sql from sqlite_master where type = 'index' and name = 'conversations_one_direct_per_bot'").get() as { sql: string }

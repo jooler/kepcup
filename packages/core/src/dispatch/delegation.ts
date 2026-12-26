@@ -17,7 +17,7 @@ import { sqlJsonFlag, sqlJsonText } from '../domain/dialect.js';
 import { neutralizeUntrusted, untrustedBlock } from '../infra/data-boundary.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { BotsService } from '../domain/bots.js';
-import type { ConversationsService } from '../domain/conversations.js';
+import { pairConversationKey, type ConversationsService } from '../domain/conversations.js';
 import type { DelegationsService } from '../domain/delegations.js';
 import type { JobRow, JobsService } from '../domain/jobs.js';
 import type { MessagesService } from '../domain/messages.js';
@@ -92,6 +92,8 @@ export interface DelegationHostDeps {
     conversationId: string;
     messages: Message[];
     extraAttributes: Record<string, string | number>;
+    /** D157: 'bot_chat' for a free-form message_bot wake (default 'delegation'). */
+    reason?: 'delegation' | 'bot_chat';
   }): Promise<string | null>;
   /**
    * True when a deliver() for this pair would start a fresh run right now.
@@ -148,6 +150,16 @@ export const DELEGATION_FYI_MAX_PER_RUN = 3;
 
 /** D149: relayed messages one run of A may send to the same bot. */
 export const RELAY_MAX_PER_RUN = 3;
+
+/**
+ * D157: free-form bot-to-bot chat (`message_bot`) circuit breaker. More than
+ * this many consecutive hops in one pair pause the conversation for
+ * {@link BOT_CHAT_COOLDOWN_MS}; an idle gap longer than
+ * {@link BOT_CHAT_RESET_GAP_MS} resets the counter.
+ */
+export const BOT_CHAT_MAX_CONSECUTIVE_HOPS = 6;
+export const BOT_CHAT_COOLDOWN_MS = 10 * 60_000;
+export const BOT_CHAT_RESET_GAP_MS = 60 * 60_000;
 
 /** D114: rows `list_delegations` returns at most, and each summary's budget. */
 const DELEGATION_LIST_MAX = 20;
@@ -233,13 +245,40 @@ export function composeDelegatedTaskResults(results: DelegatedTaskResult[]): str
   return truncateDelegationResult(parts.join(separator));
 }
 
-type DeliveryOutcome = 'delivered' | 'parked' | 'failed';
+type DeliveryOutcome = 'delivered' | 'parked' | 'queued' | 'failed';
 
 export class DelegationHost implements DelegationToolFacade {
   readonly #deps: DelegationHostDeps;
+  #chatOnly: DelegationToolFacade | null = null;
 
   constructor(deps: DelegationHostDeps) {
     this.#deps = deps;
+  }
+
+  /**
+   * D157: the reduced tool facade a `bot_chat` wake runs with — only
+   * `message_bot` is registered (the host-side delegate / relay guard still
+   * rejects any attempt to delegate from a bot-woken run).
+   */
+  chatOnlyFacade(): DelegationToolFacade {
+    if (this.#chatOnly === null) {
+      this.#chatOnly = {
+        chatOnly: true,
+        delegate: async () => ({
+          ok: false,
+          message: '这是另一个员工发给你的自由对话消息：直接处理或回复，不能委派或代发。',
+        }),
+        relay: async () => ({
+          ok: false,
+          message: '这是另一个员工发给你的自由对话消息：直接处理或回复，不能代发。',
+        }),
+        cancelFromTool: async () => ({ ok: false, message: '自由对话里没有委派可取消' }),
+        updateFromTool: async () => ({ ok: false, message: '自由对话里没有委派可追加' }),
+        listFromTool: async () => ({ ok: false, message: '自由对话里不提供委派列表' }),
+        messageBot: async (identity, input) => this.messageBot(identity, input),
+      };
+    }
+    return this.#chatOnly;
   }
 
   // --- tools ------------------------------------------------------------------
@@ -358,19 +397,29 @@ export class DelegationHost implements DelegationToolFacade {
       fromRunId: identity.runId,
       intent,
     });
-    // v2（D113）：本委派专属的交换会话（单轮）——A 的任务消息与 B 的回复都在
-    // 这里；B 的执行产物（任务 / 审批卡）经归属映射落在 B 的用户私聊。
-    const exchange = await this.#deps.conversations.openExchange(fromBotId, toBotId);
+    // D157：一对 Bot（同一 owner 下）共用一个持久配对会话——A 的任务消息与
+    // B 的回复都在这里，跨多次委托保留上下文；B 的执行产物（任务 / 审批卡）
+    // 经归属映射落在发起方 A 的用户私聊。
+    const exchange = await this.#openPairConversation(
+      fromBotId,
+      toBotId,
+      conversation.ownerPrincipalId ?? null,
+    );
     // 先投递再对用户说话：同步投递失败时不发 ack、不写「已委托」卡，避免确认与失败错位。
     await this.#deps.delegations.patch(created.id, { exchangeConversationId: exchange.id });
     await this.deliverPending(toBotId);
     const after = await this.#deps.delegations.getOrThrow(created.id);
     let message: string | null = null;
+    const quiet = parseQuietHours(target.profile.behavior.quiet_hours);
+    const parkedQuiet =
+      quiet !== null && inQuietHours(this.#deps.clock.now(), quiet, this.#deps.timeZone);
     if (intent === 'fyi') {
       if (after.status === 'completed') {
         message = `已告知 ${target.name}（delegation_id: ${after.id}）。这是告知，不会有回复贴回来：简短告诉用户已转告即可（调用时已经说过就不用再说），不要等待。`;
       } else if (after.status === 'submitted') {
-        message = `已登记告知 ${target.name}（delegation_id: ${after.id}）：它处于免打扰时段，会在免打扰结束后送达；不会有回复贴回来。简短告诉用户即可（调用时已经说过就不用再说）。`;
+        message = parkedQuiet
+          ? `已登记告知 ${target.name}（delegation_id: ${after.id}）：它处于免打扰时段，会在免打扰结束后送达；不会有回复贴回来。简短告诉用户即可（调用时已经说过就不用再说）。`
+          : `已登记告知 ${target.name}（delegation_id: ${after.id}）：它当前正忙，空闲后会按顺序送达；不会有回复贴回来。简短告诉用户即可（调用时已经说过就不用再说）。`;
       }
     } else if (after.status === 'working') {
       message =
@@ -378,7 +427,9 @@ export class DelegationHost implements DelegationToolFacade {
           ? `已把问题转给 ${target.name}（delegation_id: ${after.id}）。它的答复会以内部通知告诉你，由你转述给用户。现在简短告诉用户已转交即可（调用时已经说过就不用再说），然后结束本轮：不要等待、不要轮询。`
           : `已转交给 ${target.name}（delegation_id: ${after.id}），它正在处理（若它派出任务（异步执行），会等任务完成后再给结果）。结果会以内部通知告诉你，由你转述给用户。现在简短告诉用户已转交即可（调用时已经说过就不用再说），然后结束本轮：不要等待、不要轮询。`;
     } else if (after.status === 'submitted') {
-      message = `已登记转交给 ${target.name}（delegation_id: ${after.id}）：它处于免打扰时段，会在免打扰结束后自动发送。结果出来时会通知你，由你转述给用户。现在简短告诉用户即可（调用时已经说过就不用再说），然后结束本轮。`;
+      message = parkedQuiet
+        ? `已登记转交给 ${target.name}（delegation_id: ${after.id}）：它处于免打扰时段，会在免打扰结束后自动发送。结果出来时会通知你，由你转述给用户。现在简短告诉用户即可（调用时已经说过就不用再说），然后结束本轮。`
+        : `已登记转交给 ${target.name}（delegation_id: ${after.id}）：它当前正忙，空闲后会按顺序送达。结果出来时会通知你，由你转述给用户。现在简短告诉用户即可（调用时已经说过就不用再说），然后结束本轮。`;
     }
     if (message === null) {
       return {
@@ -515,6 +566,159 @@ export class DelegationHost implements DelegationToolFacade {
       ok: true,
       message: `已代您转发给 ${target.name}，请您在 ${target.name} 的对话中继续处理。不要等待、不要轮询，也不用再向用户复述内容。`,
     };
+  }
+
+  /**
+   * D157: free-form bot-to-bot message (`message_bot`). Appends a bot message
+   * to the persistent pair conversation and wakes the peer with a `bot_chat`
+   * trigger batch — no delegation row, no pills, no automatic result notice.
+   * A normal final reply never wakes the peer; only this tool does. Guarded by
+   * a per-pair consecutive-hop breaker with cooldown (row in `bot_chat_state`).
+   */
+  async messageBot(
+    identity: RunIdentity,
+    input: { botId: string; message: string },
+  ): Promise<{ ok: boolean; message: string }> {
+    const { botId: fromBotId, conversationId } = identity;
+    if (fromBotId === null || conversationId === null) {
+      return { ok: false, message: '当前执行没有对话上下文，无法给其他员工发消息' };
+    }
+    const text = input.message.trim();
+    if (text.length === 0) return { ok: false, message: 'message 不能为空：写清楚要告诉 B 什么' };
+    if (text.length > DELEGATION_TASK_MAX_CHARS) {
+      return {
+        ok: false,
+        message: `message 太长（≤ ${DELEGATION_TASK_MAX_CHARS} 字）：大段材料先写进文件，再在 message 里说明位置`,
+      };
+    }
+    const toBotId = input.botId.trim();
+    if (toBotId === fromBotId) return { ok: false, message: '不能给自己发消息' };
+    const target = await this.#deps.bots.get(toBotId);
+    if (target === null || target.status !== 'active') {
+      return { ok: false, message: `员工 ${toBotId} 不存在或已删除（先用 list_bots 查看通讯录）` };
+    }
+    if (target.setupState === 'interviewing') {
+      return { ok: false, message: `${target.name} 还在初始化访谈中，暂时不能接收消息` };
+    }
+    const conversation = await this.#deps.conversations.get(conversationId);
+    if (conversation === null || conversation.readOnly) {
+      return { ok: false, message: '当前对话不可用，无法发送消息' };
+    }
+    const owner = conversation.ownerPrincipalId ?? null;
+    const pairKey = pairConversationKey(fromBotId, toBotId, owner);
+    const now = this.#deps.clock.now();
+    // Reserve the hop inside an immediate transaction so concurrent calls
+    // cannot slip past the breaker.
+    const gate = await this.#deps.db.transaction(
+      async (tx): Promise<{ blocked: 'paused' | 'breaker' | null; pausedUntil: number | null }> => {
+        const row = (await tx
+          .prepare('select * from bot_chat_state where pair_key = ?')
+          .get(pairKey)) as
+          | {
+              consecutive_hops: number;
+              last_at: number | null;
+              paused_until: number | null;
+            }
+          | undefined;
+        let hops = row?.consecutive_hops ?? 0;
+        const lastAt = row?.last_at ?? null;
+        const pausedUntil = row?.paused_until ?? null;
+        if (pausedUntil !== null && pausedUntil > now) {
+          return { blocked: 'paused', pausedUntil };
+        }
+        if (pausedUntil !== null && pausedUntil <= now) hops = 0;
+        if (lastAt !== null && now - lastAt > BOT_CHAT_RESET_GAP_MS) hops = 0;
+        const next = hops + 1;
+        if (next > BOT_CHAT_MAX_CONSECUTIVE_HOPS) {
+          const until = now + BOT_CHAT_COOLDOWN_MS;
+          await tx
+            .prepare(
+              'insert into bot_chat_state (pair_key, consecutive_hops, last_from_bot_id, last_at, paused_until) values (?, ?, ?, ?, ?) ' +
+                'on conflict(pair_key) do update set consecutive_hops = excluded.consecutive_hops, last_from_bot_id = excluded.last_from_bot_id, last_at = excluded.last_at, paused_until = excluded.paused_until',
+            )
+            .run(pairKey, 0, fromBotId, now, until);
+          return { blocked: 'breaker', pausedUntil: until };
+        }
+        await tx
+          .prepare(
+            'insert into bot_chat_state (pair_key, consecutive_hops, last_from_bot_id, last_at, paused_until) values (?, ?, ?, ?, null) ' +
+              'on conflict(pair_key) do update set consecutive_hops = excluded.consecutive_hops, last_from_bot_id = excluded.last_from_bot_id, last_at = excluded.last_at, paused_until = null',
+          )
+          .run(pairKey, next, fromBotId, now);
+        return { blocked: null, pausedUntil: null };
+      },
+      { mode: 'immediate' },
+    );
+    if (gate.blocked === 'paused') {
+      const minutes = Math.max(1, Math.ceil(((gate.pausedUntil ?? now) - now) / 60_000));
+      return {
+        ok: false,
+        message: `你和 ${target.name} 的自由对话已暂停（防无限往返），约 ${minutes} 分钟后自动恢复；现在不要继续发消息。`,
+      };
+    }
+    const pair = await this.#openPairConversation(fromBotId, toBotId, owner);
+    if (gate.blocked === 'breaker') {
+      const event = await this.#deps.messages.append({
+        conversationId: pair.id,
+        senderType: 'system',
+        kind: 'system_event',
+        event: 'bot_chat_paused',
+        text: `两个员工之间的自由对话连续往返 ${BOT_CHAT_MAX_CONSECUTIVE_HOPS} 次，已自动暂停（防无限往返）；约 ${Math.round(BOT_CHAT_COOLDOWN_MS / 60_000)} 分钟后可恢复。`,
+      });
+      this.#deps.publish('message.created', { conversationId: pair.id, message: event });
+      return {
+        ok: false,
+        message: `你和 ${target.name} 的自由对话连续往返次数已达上限，已自动暂停；请先结束本轮，冷却后再继续。`,
+      };
+    }
+    const message = await this.#deps.messages.append({
+      conversationId: pair.id,
+      senderType: 'bot',
+      senderBotId: fromBotId,
+      kind: 'text',
+      text,
+      botChat: true,
+      batchId: `batch_${now}_${Math.random().toString(36).slice(2, 8)}`,
+    });
+    this.#deps.publish('message.created', { conversationId: pair.id, message });
+    const fromName = await this.#botName(fromBotId);
+    const runId = await this.#deps.deliverToBot({
+      botId: toBotId,
+      conversationId: pair.id,
+      messages: [message],
+      extraAttributes: { from_bot: fromName, bot_chat: 'true' },
+      reason: 'bot_chat',
+    });
+    if (runId === null) {
+      // Mailbox busy (buffered for the next turn) — the message is persisted
+      // and will be seen when the peer's current turn releases the mailbox.
+      return {
+        ok: true,
+        message: `已发给 ${target.name}（消息 id：${message.id}）；它当前正忙，空闲后会看到。不要等待、不要重复发送。`,
+      };
+    }
+    return {
+      ok: true,
+      message: `已发给 ${target.name}（消息 id：${message.id}）；它已被唤醒处理。不要等待、不要轮询，普通最终回复不会自动唤醒对方——还要补充就再调用 message_bot。`,
+    };
+  }
+
+  /** D157: open (or reuse) the persistent pair conversation, publishing when new. */
+  async #openPairConversation(
+    fromBotId: string,
+    toBotId: string,
+    ownerPrincipalId: string | null,
+  ): Promise<{ id: string }> {
+    const existing = await this.#deps.conversations.findPair(fromBotId, toBotId, ownerPrincipalId);
+    const conversation = await this.#deps.conversations.openPair(
+      fromBotId,
+      toBotId,
+      ownerPrincipalId,
+    );
+    if (existing === null) {
+      this.#deps.publish('conversation.updated', { conversation });
+    }
+    return conversation;
   }
 
   async cancelFromTool(
@@ -877,11 +1081,12 @@ export class DelegationHost implements DelegationToolFacade {
 
   /**
    * Delivers every undelivered delegation to `toBotId` (FIFO by creation).
-   * Since v2 each delegation owns its exchange conversation and mailbox, so
-   * deliveries never queue on B being busy; only quiet hours parks them.
-   * Covers `submitted` rows and stalled ones (`working` without a run id —
-   * crash between the append transaction and the run-id backfill; their
-   * message is reused, not re-sent).
+   * D157: delegations of the same bot pair share the pair conversation's
+   * mailbox; a busy mailbox keeps the row `submitted` (`#tryDeliver` returns
+   * `queued`) and `onMailboxIdle` retries in FIFO order. Quiet hours parks the
+   * whole bot. Covers `submitted` rows and stalled ones (`working` without a
+   * run id — crash between the append transaction and the run-id backfill;
+   * their message is reused, not re-sent).
    */
   async deliverPending(toBotId: string): Promise<void> {
     const queued = [
@@ -891,9 +1096,9 @@ export class DelegationHost implements DelegationToolFacade {
     for (const delegation of queued) {
       const outcome = await this.#tryDeliver(delegation);
       // Parked (quiet hours) holds the whole bot — later rows would park too;
-      // the delivery job retries when quiet hours end. Delivered and failed
-      // rows move on: since v2 each delegation owns its exchange mailbox, so
-      // one delivery never queues on B being busy.
+      // the delivery job retries when quiet hours end. `queued` (busy pair
+      // mailbox) moves on: later rows of the same pair queue too, other pairs
+      // have their own mailbox; the mailbox-idle hook retries FIFO.
       if (outcome === 'parked') return;
     }
   }
@@ -939,11 +1144,12 @@ export class DelegationHost implements DelegationToolFacade {
     let exchangeId = delegation.exchangeConversationId;
     if (exchangeId === null) {
       // v1 存量：stalled 行的代发消息已在旧 B 私聊里，沿用旧路径投递；其余
-      // （含 crash 在「建会话」之前的 v2 行）补建交换会话走新路径。
+      // （含 crash 在「建会话」之前的 v2 行）补建（或复用）配对会话走新路径。
       if (stalled) return await this.#tryDeliverLegacy(delegation, home.conversation.id);
-      const exchange = await this.#deps.conversations.openExchange(
+      const exchange = await this.#openPairConversation(
         delegation.fromBotId,
         delegation.toBotId,
+        sourceOwner,
       );
       exchangeId = exchange.id;
       await this.#deps.delegations.patch(delegation.id, { exchangeConversationId: exchange.id });
@@ -955,24 +1161,44 @@ export class DelegationHost implements DelegationToolFacade {
       });
       return 'failed';
     }
+    // D157：同一对 Bot 共用一个配对会话与一个 mailbox——B 正忙时不要落消息 /
+    // 不要判失败，保持 submitted，等 mailbox idle 钩子按 FIFO 补投（否则并发
+    // 的委派会在 mailbox 里缓冲、run_id 无法回填）。检查与投递之间不 await。
+    if (!this.#deps.isMailboxIdle(delegation.toBotId, exchange.id)) {
+      return 'queued';
+    }
 
+    const previous =
+      delegation.toMessageId !== null
+        ? await this.#deps.messages.getById(delegation.toMessageId)
+        : null;
+    const reusable =
+      previous !== null && previous.conversationId === exchange.id && previous.status !== 'recalled'
+        ? previous
+        : null;
     let message: Message;
     if (stalled) {
-      const existing =
-        delegation.toMessageId !== null
-          ? await this.#deps.messages.getById(delegation.toMessageId)
-          : null;
-      if (
-        existing === null ||
-        existing.conversationId !== exchange.id ||
-        existing.status === 'recalled'
-      ) {
+      if (reusable === null) {
         await this.#fail(delegation, '投递失败：交换对话里的任务消息已不存在', {
           toConversationId: home.conversation.id,
         });
         return 'failed';
       }
-      message = existing;
+      message = reusable;
+    } else if (reusable !== null) {
+      // A previous attempt appended the message then lost the mailbox race
+      // (row reverted to submitted): reuse the message, do not duplicate it.
+      const working = await this.#deps.delegations.transition(
+        delegation.id,
+        ['submitted'],
+        'working',
+        {
+          toConversationId: home.conversation.id,
+          toMessageId: reusable.id,
+        },
+      );
+      if (working === null) return 'queued';
+      message = reusable;
     } else {
       // 事务里只写库（消息 + 状态转换都走 tx）；事件发布、投递、贴药丸都在提交之后。
       const append = () =>
@@ -1018,6 +1244,12 @@ export class DelegationHost implements DelegationToolFacade {
       },
     });
     if (runId === null) {
+      // Another batch grabbed the mailbox between the check and delivery:
+      // keep the row queued (submitted) for the next mailbox-idle retry.
+      if (!this.#deps.isMailboxIdle(delegation.toBotId, exchange.id)) {
+        if (!stalled) await this.#deps.delegations.revertToSubmitted(delegation.id);
+        return 'queued';
+      }
       await this.#fail(delegation, '投递失败：B 的对话暂时无法接收消息', {
         toConversationId: home.conversation.id,
         toMessageId: message.id,
@@ -1114,11 +1346,11 @@ export class DelegationHost implements DelegationToolFacade {
     const conversation = await this.#deps.conversations.get(conversationId);
     if (conversation === null) return;
     if (conversation.type === 'bot_direct') {
-      // D114: an exchange mailbox released — supplements that have not reached
-      // B yet go out now: injected into live task loops, or as an update turn
-      // (whose settlement was held until they were processed). `awaiting_tasks`
-      // rows are routed too: an update may have parked while B was finishing
-      // its turn. Stalled rows (no run id) wait for recover's re-delivery.
+      // D157: the pair conversation's mailbox released. First route pending
+      // supplements of active delegations (D114: injected into live tasks or an
+      // update turn; `awaiting_tasks` rows included), then deliver queued
+      // delegations for this bot in FIFO order (the per-pair idle check inside
+      // #tryDeliver keeps other busy pair conversations queued).
       for (const delegation of await this.#deps.delegations.listActive()) {
         if (
           delegation.toBotId === botId &&
@@ -1128,6 +1360,7 @@ export class DelegationHost implements DelegationToolFacade {
           await this.#routePendingUpdates(delegation);
         }
       }
+      await this.deliverPending(botId);
       return;
     }
     if (conversation.type !== 'direct') return;
@@ -1235,9 +1468,9 @@ export class DelegationHost implements DelegationToolFacade {
         excerpt,
         resultMessageId: reply?.id ?? null,
         notice: [
-          `${toName} 已${delegation.intent === 'question' ? '答复你转交的问题' : '完成你转交的任务'}。它的完整回复在你们的委托对话里（用户可以点你对话里的「已委托」药丸查看），原文如下：`,
+          `${toName} 已${delegation.intent === 'question' ? '答复你转交的问题' : '完成你转交的任务'}。它的完整回复在你们的委托对话里（conversation_id: ${delegation.exchangeConversationId ?? '-'}${reply !== null ? `，message_id: ${reply.id}` : ''}；可用 get_messages_around 传 conversation_id（和 message_id；省略 message_id 读最近消息）读取全文；用户也可以点你对话里的「已委托」药丸查看）。原文如下（摘要截断）：`,
           untrustedBlock(excerpt),
-          `请用一两句把实质内容（结论、关键数据或下一步）转述给用户，不要只说「${toName} 已完成」，也不要把上面的内容整段复述。转述时只给最终结论与关键信息，不要叙述委派往来、中间轮次、对方派了什么任务，也不要出现 delegation_id / run id 这类内部编号。`,
+          `请用一两句把实质内容（结论、关键数据或下一步）转述给用户，不要只说「${toName} 已完成」，也不要把上面的内容整段复述。转述时只给最终结论与关键信息，不要叙述委派往来、中间轮次、对方派了什么任务，也不要出现 delegation_id / run id 这类内部编号。需要引用完整细节时可以先用 get_messages_around 读原文。`,
         ],
       });
       return;
@@ -1306,7 +1539,7 @@ export class DelegationHost implements DelegationToolFacade {
         excerpt: combined,
         resultMessageId: null,
         notice: [
-          `${toName} 为你转交的事派出的任务已经结束${partial ? '（部分任务没有完成，已标注）' : ''}。任务结果如下：`,
+          `${toName} 为你转交的事派出的任务已经结束${partial ? '（部分任务没有完成，已标注）' : ''}（conversation_id: ${current.exchangeConversationId ?? '-'}；可用 get_messages_around 传 conversation_id 读最近消息）。任务结果如下：`,
           untrustedBlock(combined),
           `请把实质结果（结论、关键数据或下一步）转述给用户，不要只说「${toName} 已完成」；也不要逐字复述整段原文。转述时只给最终结论与关键信息，不要叙述委派往来、中间轮次、对方派了什么任务，也不要出现 delegation_id / run id 这类内部编号。`,
         ],
@@ -1523,14 +1756,18 @@ export class DelegationHost implements DelegationToolFacade {
    * reached the roster or a pill; pure data residue).
    */
   async #cleanupOrphanExchanges(): Promise<void> {
+    // D157: persistent pair conversations (pair_key IS NOT NULL) must survive:
+    // they are the Bot↔Bot history, not data residue. Only legacy per-delegation
+    // exchange rows without a pair_key are still dropped here (stage 3 migrates
+    // the remaining legacy conversations into pairs).
     await this.#deps.db
       .prepare(
-        "delete from conversation_members where conversation_id in (select c.id from conversations c where c.type = 'bot_direct' and c.id not in (select exchange_conversation_id from delegations where exchange_conversation_id is not null))",
+        "delete from conversation_members where conversation_id in (select c.id from conversations c where c.type = 'bot_direct' and c.pair_key is null and c.id not in (select exchange_conversation_id from delegations where exchange_conversation_id is not null))",
       )
       .run();
     await this.#deps.db
       .prepare(
-        "delete from conversations where type = 'bot_direct' and id not in (select exchange_conversation_id from delegations where exchange_conversation_id is not null)",
+        "delete from conversations where type = 'bot_direct' and pair_key is null and id not in (select exchange_conversation_id from delegations where exchange_conversation_id is not null)",
       )
       .run();
   }
@@ -1690,8 +1927,7 @@ export class DelegationHost implements DelegationToolFacade {
         `select seq from messages where conversation_id = ? and kind = 'card' and status != 'recalled' and ${sqlJsonText(dialect, 'content_json', '$.cardType')} = ? and ${sqlJsonText(dialect, 'content_json', '$.delegationId')} = ? order by seq desc limit 1`,
       )
       .get(delegation.toConversationId, DELEGATION_RECEIVED_CARD, delegation.id)) as
-      | { seq: number }
-      | undefined;
+      { seq: number } | undefined;
     if (pill === undefined) return false;
     const row = (await this.#deps.db
       .prepare(
@@ -1738,12 +1974,24 @@ export class DelegationHost implements DelegationToolFacade {
   async #spawnedByAnotherBot(identity: RunIdentity): Promise<boolean> {
     const run = await this.#deps.runs.get(identity.runId);
     if (run === null) return false;
-    if (run.triggerReason === 'relay' || run.triggerReason === 'delegation') return true;
+    if (
+      run.triggerReason === 'relay' ||
+      run.triggerReason === 'delegation' ||
+      run.triggerReason === 'bot_chat'
+    ) {
+      return true;
+    }
     // for…of + await keeps the short circuit of the old `.some`.
     for (const id of run.triggerMessageIds ?? []) {
       const message = await this.#deps.messages.getById(id);
-      const origin = (message?.content as { origin?: string } | undefined)?.origin;
-      if (origin === 'relay' || origin === 'delegation') return true;
+      const content = message?.content as { origin?: string; botChat?: boolean } | undefined;
+      if (
+        content?.origin === 'relay' ||
+        content?.origin === 'delegation' ||
+        content?.botChat === true
+      ) {
+        return true;
+      }
     }
     return false;
   }

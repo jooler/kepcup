@@ -101,6 +101,11 @@ export interface AppendMessageInput {
    */
   delegation?: { delegationId: string; delegatedBy: string; update?: boolean } | undefined;
   /**
+   * text messages only (D157): a free-form bot-to-bot message (`message_bot`)
+   * in the persistent pair conversation — marks the wake as `bot_chat`.
+   */
+  botChat?: boolean | undefined;
+  /**
    * text messages only (D149): another bot relays a user instruction into this
    * chat — `origin: 'relay'` + the sending bot's id / name snapshot (and the
    * sending run id for host-side rate limiting and dedupe).
@@ -601,6 +606,7 @@ export class MessagesService {
                     ...(input.delegation.update === true ? { delegationUpdate: true } : {}),
                   }
                 : {}),
+              ...(input.botChat === true ? { botChat: true } : {}),
               ...(input.taskOrigin !== undefined
                 ? {
                     origin: 'task',
@@ -1097,8 +1103,7 @@ export class MessagesService {
         : "select 1 as hit from messages, json_each(json_extract(content_json, '$.artifacts')) " +
           "where conversation_id = ? and (json_extract(value, '$.path') = ? or json_extract(value, '$.durablePath') = ?) limit 1";
     const row = (await db.prepare(sql).get(conversationId, path, path)) as
-      | { hit: number }
-      | undefined;
+      { hit: number } | undefined;
     return row !== undefined;
   }
 

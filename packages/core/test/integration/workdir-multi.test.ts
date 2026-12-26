@@ -184,7 +184,7 @@ describe('multi-workdir bindings', () => {
     expect((await conversationOf(stack, conv.id)).workdirId).toBe(resA.workdir.id);
   }, 120_000);
 
-  it('mirrors all bindings into bot_direct exchange conversations', async () => {
+  it('D157: bot_direct pair conversations do not copy bindings — resolved dynamically per acting bot', async () => {
     const stack = await start();
     const { core } = stack;
     const a = makeDir('a');
@@ -199,13 +199,18 @@ describe('multi-workdir bindings', () => {
       asPrimary: false,
     });
     const exchange = await core.services.domain!.conversations.openExchange(botA.id, botB.id);
-    const bindings = await bindingsOf(stack, exchange.id);
-    expect(bindings).toHaveLength(2);
-    expect(bindings.map((entry) => entry.isPrimary)).toEqual([true, false]);
-    expect(bindings.map((entry) => entry.workdir.path)).toEqual([
+    // No copied rows on the pair conversation itself.
+    const stored = await bindingsOf(stack, exchange.id);
+    expect(stored).toHaveLength(0);
+    // Dynamic resolution: acting bot gets its own direct chat's bindings.
+    const dynamic = await core.services.workdirRuntime!.boundBindings(exchange.id, botB.id);
+    expect(dynamic).toHaveLength(2);
+    expect(dynamic.map((entry) => entry.isPrimary)).toEqual([true, false]);
+    expect(dynamic.map((entry) => entry.workdir.path)).toEqual([
       expect.stringContaining(path.basename(a)),
       expect.stringContaining(path.basename(b)),
     ]);
+    expect(await core.services.workdirRuntime!.boundBindings(exchange.id, botA.id)).toEqual([]);
   }, 120_000);
 
   it('labels the primary and lists additional workdirs in the <workdir> prompt section', async () => {

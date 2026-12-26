@@ -359,7 +359,12 @@ export class SshExecService {
       let mode: 'manual' | 'auto' | 'bypass' = 'manual';
       try {
         mode =
-          (await this.#deps.permissionMode?.effective(identity.conversationId))?.mode ?? 'manual';
+          (
+            await this.#deps.permissionMode?.effective(identity.conversationId, {
+              runId: identity.runId,
+              botId: identity.botId,
+            })
+          )?.mode ?? 'manual';
       } catch (error) {
         // 读权限档失败按 manual 记入审计（不影响只读分级本身；写命令照常出审批卡）。
         this.#deps.logger.warn(

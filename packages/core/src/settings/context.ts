@@ -78,6 +78,8 @@ export const TRUSTED_TOOLS: ReadonlySet<string> = new Set([
   'delegate_to_bot',
   // D149：代发只回执（消息落进对方对话，结果不回到本 run）；与委派同口径。
   'relay_to_bot',
+  // D157：自由对话消息同样只回执（落到配对会话并唤醒对方，结果不回到本 run）。
+  'message_bot',
   'cancel_delegation',
   // D114：追加补充只回执（补充内容进对方任务 loop，随委派结果按不可信回来）；
   // list_delegations 读用户自己的委派台账，同 list_* 归不可信。

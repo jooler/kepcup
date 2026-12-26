@@ -171,7 +171,10 @@ export interface ApprovalsDeps {
    * In-memory.
    */
   permissionMode?: {
-    effective(conversationId: string | null): Promise<{
+    effective(
+      conversationId: string | null,
+      context?: { runId?: string | null; botId?: string | null },
+    ): Promise<{
       mode: PermissionMode;
       source: PermissionModeSource;
     }>;
@@ -359,7 +362,10 @@ export class ApprovalsService {
     identity: RunIdentity,
   ): Promise<{ mode: PermissionMode; source: PermissionModeSource }> {
     return (
-      (await this.#deps.permissionMode?.effective(identity.conversationId)) ?? {
+      (await this.#deps.permissionMode?.effective(identity.conversationId, {
+        runId: identity.runId,
+        botId: identity.botId,
+      })) ?? {
         mode: 'manual',
         source: 'conversation',
       }

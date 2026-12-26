@@ -24,10 +24,11 @@ export interface PermissionModeDeps {
   publish: (state: PermissionModeState) => void;
   /**
    * Maps a run's conversation to the conversation that owns its setting:
-   * a delegation exchange (`bot_direct`) inherits from the delegating chat,
-   * a board-card chat inherits from its project conversation.
+   * a `bot_direct` pair conversation inherits from the delegation's
+   * originating chat (resolved from the run, D157 — no single owner per
+   * conversation), a board-card chat inherits from its project conversation.
    */
-  resolveScope?: (conversationId: string) => Promise<string>;
+  resolveScope?: (conversationId: string, context?: PermissionScopeContext) => Promise<string>;
   /** Global unattended switch — when on, every conversation runs at `bypass`. */
   unattended?: { effective(): Promise<{ enabled: boolean }> };
   /**
@@ -42,6 +43,12 @@ export interface PermissionModeDeps {
    * `bypass`). Absent = unrestricted (single-user status quo).
    */
   ceiling?: PermissionMode;
+}
+
+/** Read context for scope resolution (D157: bot_direct resolves per run). */
+export interface PermissionScopeContext {
+  runId?: string | null;
+  botId?: string | null;
 }
 
 /** Strength order used by the host ceiling comparison (C14). */
@@ -92,10 +99,13 @@ export class PermissionModeService {
     this.#ready = this.#loadStored();
   }
 
-  async effective(conversationId: string | null): Promise<EffectivePermissionMode> {
+  async effective(
+    conversationId: string | null,
+    context?: PermissionScopeContext,
+  ): Promise<EffectivePermissionMode> {
     await this.#ready;
     const requested = conversationId ?? '';
-    const scope = await this.#scopeOf(requested);
+    const scope = await this.#scopeOf(requested, context);
     const entry = requested.length > 0 ? await this.#liveEntry(scope) : null;
     const inheritedFrom = scope !== requested ? scope : null;
     const unattended = await this.#deps.unattended?.effective();
@@ -127,8 +137,11 @@ export class PermissionModeService {
   }
 
   /** Current state; expired time boxes fall back to `manual` first. */
-  async get(conversationId: string | null): Promise<PermissionModeState> {
-    const effective = await this.effective(conversationId);
+  async get(
+    conversationId: string | null,
+    context?: PermissionScopeContext,
+  ): Promise<PermissionModeState> {
+    const effective = await this.effective(conversationId, context);
     return permissionModeStateSchema.parse({
       conversationId: conversationId ?? '',
       ...effective,
@@ -136,13 +149,19 @@ export class PermissionModeService {
   }
 
   /** The mode the conversation runs at (inheritance and unattended applied). */
-  async modeOf(conversationId: string | null): Promise<PermissionMode> {
-    return (await this.effective(conversationId)).mode;
+  async modeOf(
+    conversationId: string | null,
+    context?: PermissionScopeContext,
+  ): Promise<PermissionMode> {
+    return (await this.effective(conversationId, context)).mode;
   }
 
   /** True while the conversation runs with every approval skipped. */
-  async isBypass(conversationId: string | null): Promise<boolean> {
-    return (await this.effective(conversationId)).mode === 'bypass';
+  async isBypass(
+    conversationId: string | null,
+    context?: PermissionScopeContext,
+  ): Promise<boolean> {
+    return (await this.effective(conversationId, context)).mode === 'bypass';
   }
 
   /**
@@ -286,9 +305,9 @@ export class PermissionModeService {
     }
   }
 
-  async #scopeOf(conversationId: string): Promise<string> {
+  async #scopeOf(conversationId: string, context?: PermissionScopeContext): Promise<string> {
     if (conversationId.length === 0) return conversationId;
-    return (await this.#deps.resolveScope?.(conversationId)) ?? conversationId;
+    return (await this.#deps.resolveScope?.(conversationId, context)) ?? conversationId;
   }
 
   async #liveEntry(scope: string): Promise<ModeEntry | null> {

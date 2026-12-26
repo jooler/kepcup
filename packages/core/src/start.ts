@@ -165,6 +165,7 @@ import { AgentsService } from './domain/agents.js';
 import type { LaunchTarget } from './agent/external/types.js';
 import { Scheduler } from './scheduler/scheduler.js';
 import { SlotYieldingLeaseService } from './scheduler/slot-yielding-lease.js';
+import { delegationOfRun } from './dispatch/delegation-lookup.js';
 import { Orchestrator } from './dispatch/orchestrator.js';
 import { ShareIntakeService } from './share/service.js';
 import { episodeLimitsFromEnv } from './dispatch/episodes.js';
@@ -1905,17 +1906,22 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       ...(options.permissionCeiling !== undefined ? { ceiling: options.permissionCeiling } : {}),
       // Delegated work and board-card chats inherit the level of the
       // conversation they started from (docs/design/13-permissions.md).
-      resolveScope: async (conversationId) => {
+      resolveScope: async (conversationId, context) => {
         let current = conversationId;
+        let runId: string | null = context?.runId ?? null;
         for (let depth = 0; depth < 8; depth += 1) {
           const conversation = await conversations.get(current);
           if (conversation === null) return current;
-          const parent =
-            conversation.type === 'bot_direct'
-              ? ((await delegations.byExchange(current))?.fromConversationId ?? null)
-              : conversation.type === 'card'
-                ? conversation.parentProjectId
-                : null;
+          let parent: string | null = null;
+          if (conversation.type === 'bot_direct') {
+            // D157: a pair conversation is shared by many delegations — the
+            // scope follows the delegation this run belongs to.
+            const delegation = await delegationOfRun({ runs, delegations }, runId);
+            parent = delegation?.fromConversationId ?? null;
+            runId = delegation?.fromRunId ?? null;
+          } else if (conversation.type === 'card') {
+            parent = conversation.parentProjectId;
+          }
           if (parent === null || parent === current) return current;
           current = parent;
         }
@@ -1956,7 +1962,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // Bound workdir path for decision-model context (lazy: workdirRuntime is
       // constructed below).
       workdirPath: async (identity) =>
-        (await workdirRuntime.boundWorkdir(identity.conversationId))?.path ?? null,
+        (await workdirRuntime.boundWorkdir(identity.conversationId, identity.botId))?.path ?? null,
       publish: (event, payload) => events.emit(event as never, payload as never),
       notify: (approval, description) => {
         // Fire-and-forget (ApprovalsDeps.notify is void): the bot-name lookup
@@ -2501,7 +2507,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       redact: (text) => secrets.redact(text),
       // D75 审查 M2: the bound workdir when this run does not hold its lease.
       unleasedWorkdir: async (identity) => {
-        const workdir = await workdirRuntime.boundWorkdir(identity.conversationId);
+        const workdir = await workdirRuntime.boundWorkdir(identity.conversationId, identity.botId);
         if (workdir === null || workdir.status !== 'available') return null;
         return workdirRuntime.holdsLease(identity, workdir.path) ? null : workdir.path;
       },

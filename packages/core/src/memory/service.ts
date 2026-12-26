@@ -47,9 +47,16 @@ import { collectHardConstraints } from './constraints.js';
 import { buildMyState, formatMyState } from './my-state.js';
 import { checkMemoryCandidate, checkProfileCandidate, type WriteCheckContext } from './validate.js';
 import { containsCredential } from './credential-patterns.js';
+import { localDayStart } from './local-date.js';
 import { mentionsSensitiveTopic } from './sensitive-topics.js';
 import { localDateKey, localHourOf } from './local-date.js';
 import type { NewMemoryItem } from './store.js';
+
+/**
+ * D157: per-pair-conversation daily cap of symmetric (peer) reflection jobs —
+ * bounds the background model cost of long Bot↔Bot conversations.
+ */
+export const PAIR_REFLECTION_DAILY_MAX = 24;
 
 export interface MemoryServiceDeps {
   paths: AppPaths;
@@ -1564,6 +1571,12 @@ export class MemoryService {
      * reflection resolves the producing principal per extracted item).
      */
     principalId?: string | null;
+    /**
+     * D157: symmetric reflection for the OTHER participant of a persistent
+     * `bot_direct` pair conversation — own dedupe key
+     * (`pair_reflect:{botId}:{runId}`) and a per-conversation daily cap.
+     */
+    pairReflection?: boolean;
   }): Promise<void> {
     const entry = {
       runId: input.runId,
@@ -1575,8 +1588,41 @@ export class MemoryService {
       ...(input.continuedFromRunIds !== undefined && input.continuedFromRunIds.length > 0
         ? { continuedFromRunIds: input.continuedFromRunIds }
         : {}),
+      ...(input.pairReflection === true ? { pairReflection: true } : {}),
     };
+    const dedupeKey =
+      input.pairReflection === true
+        ? `pair_reflect:${input.botId}:${input.runId}`
+        : `run:${input.runId}`;
     const debounceKey = `reflection_debounce:${input.botId}:${input.conversationId}`;
+    if (input.pairReflection === true) {
+      const now = this.#deps.clock.now();
+      const dayStart = localDayStart(now, this.#deps.timeZone);
+      try {
+        const row = (await this.#deps.mainDb
+          .prepare(
+            "select count(*) as n from jobs where type = 'reflection' and conversation_id = ? and created_at >= ? and payload_json like '%\"pairReflection\":true%'",
+          )
+          .get(input.conversationId, dayStart)) as { n: number };
+        if (row.n >= PAIR_REFLECTION_DAILY_MAX) {
+          this.#deps.logger.info(
+            { botId: input.botId, conversationId: input.conversationId, count: row.n },
+            'pair reflection skipped: daily cap reached',
+          );
+          return;
+        }
+      } catch (error) {
+        // Cap check is best-effort: never block the executor's reflection.
+        this.#deps.logger.warn(
+          {
+            botId: input.botId,
+            conversationId: input.conversationId,
+            error: error instanceof Error ? error.message : String(error),
+          },
+          'pair reflection daily cap check failed',
+        );
+      }
+    }
     if (input.kind === 'task') {
       await this.#deps.jobs.enqueue({
         type: 'reflection',
@@ -1584,7 +1630,7 @@ export class MemoryService {
         conversationId: input.conversationId,
         payload: entry,
         priority: 2,
-        dedupeKey: `run:${input.runId}`,
+        dedupeKey,
       });
       // A finished task already covers this conversation's context: flush
       // the turns waiting in the debounce window instead of letting them sit.
@@ -1602,7 +1648,7 @@ export class MemoryService {
         conversationId: input.conversationId,
         payload: entry,
         priority: 2,
-        dedupeKey: `run:${input.runId}`,
+        dedupeKey,
       });
       return;
     }

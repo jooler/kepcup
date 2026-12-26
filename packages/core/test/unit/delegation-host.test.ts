@@ -31,6 +31,7 @@ import type { RunIdentity } from '../../src/agent/types.js';
 import type { RunsService } from '../../src/domain/runs.js';
 import type { CoreLogger } from '../../src/infra/logger.js';
 import { reflectionInput } from '../../src/memory/reflection.js';
+import { buildDelegationTools } from '../../src/tools/delegation-tools.js';
 import { insertProjectConversation } from '../support/projects.js';
 
 /**
@@ -1298,7 +1299,9 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
     await rigRecalled.messages.recall(recalledMsg.id);
     await rigRecalled.endTurn('run_b1');
     expect((await rigRecalled.delegations.getOrThrow(recalledRow.id)).status).toBe('completed');
-    expect(rigRecalled.notified.filter((entry) => entry.botId === rigRecalled.b.id)).toHaveLength(0);
+    expect(rigRecalled.notified.filter((entry) => entry.botId === rigRecalled.b.id)).toHaveLength(
+      0,
+    );
 
     // fyi：送达即结算，即使 B 私聊后来有用户发言也不回投。
     const rigFyi = await makeRig();
@@ -1336,9 +1339,7 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
       error: null,
     } as Run);
     expect((await rigThrow.delegations.getOrThrow(throwRow.id)).status).toBe('completed');
-    expect(
-      rigThrow.notified.filter((entry) => entry.botId === rigThrow.a.id),
-    ).toHaveLength(1);
+    expect(rigThrow.notified.filter((entry) => entry.botId === rigThrow.a.id)).toHaveLength(1);
 
     // 投递阶段就失败的委派（没有 run / 没有接收药丸）：只通知 A，不向 B 私聊回投。
     const rig3 = await makeRig();
@@ -1814,13 +1815,24 @@ describe('DelegationHost 追加与检索（D114）', () => {
     expect(await rig.delegations.listActive()).toHaveLength(0);
   });
 
-  it('recover：崩溃留下的孤儿交换会话（无委派指向）被清理，在用的不受影响', async () => {
+  it('recover：只清理没有 pair_key 的遗留孤儿交换会话；持久配对会话保留', async () => {
     const rig = await makeRig();
     const row = await delegateTo(rig);
-    const orphan = await rig.conversations.openExchange(rig.a.id, rig.b.id);
-    expect(await rig.conversations.get(orphan.id)).not.toBeNull();
+    // 持久配对会话（pair_key 非空）即使没被委派指向也保留（Bot↔Bot 历史）。
+    const pair = await rig.conversations.openPair(rig.a.id, rig.b.id);
+    expect(pair.pairKey).toBeTruthy();
+    expect(pair.id).toBe(row.exchangeConversationId);
+    // 遗留孤儿（无 pair_key，也无委派指向）仍按旧逻辑清理。
+    const legacyId = 'conv_legacy_orphan';
+    await rig.db
+      .prepare(
+        "insert into conversations (id, type, from_bot_id, to_bot_id, created_at) values (?, 'bot_direct', ?, ?, ?)",
+      )
+      .run(legacyId, rig.a.id, rig.b.id, Date.now());
+    expect(await rig.conversations.get(legacyId)).not.toBeNull();
     await rig.host.recover();
-    expect(await rig.conversations.get(orphan.id)).toBeNull();
+    expect(await rig.conversations.get(legacyId)).toBeNull();
+    expect(await rig.conversations.get(pair.id)).not.toBeNull();
     expect(await rig.conversations.get(row.exchangeConversationId!)).not.toBeNull();
   });
 
@@ -1987,5 +1999,246 @@ describe('DelegationHost 追加与检索（D114）', () => {
       (entry) => (entry.message.content as { text?: string }).text === '团队消息',
     );
     expect(relayed?.message.senderPrincipalId).toBe('prn_1');
+  });
+});
+
+describe('D157: Bot 间持续委托对话（配对会话 / 排队 / 自由对话）', () => {
+  it('openPair 幂等 + 字典序 + owner 分桶 + 成员；accessibleBy 支持多条 delegation 指同一会话', async () => {
+    const rig = await makeRig();
+    const a = rig.a.id;
+    const b = rig.b.id;
+    const p1 = await rig.conversations.openPair(b, a);
+    const p2 = await rig.conversations.openPair(a, b);
+    expect(p1.id).toBe(p2.id);
+    const [lo, hi] = a.localeCompare(b) <= 0 ? [a, b] : [b, a];
+    expect(p1.fromBotId).toBe(lo);
+    expect(p1.toBotId).toBe(hi);
+    expect(p1.pairKey).toBe(`owner:|${lo}:${hi}`);
+    expect(new Set(await rig.conversations.memberBotIds(p1.id))).toEqual(new Set([a, b]));
+
+    const team = await rig.conversations.openPair(a, b, 'prn_1');
+    expect(team.id).not.toBe(p1.id);
+    expect(team.ownerPrincipalId).toBe('prn_1');
+    expect(await rig.conversations.accessibleBy(team.id, 'prn_1')).toBe(true);
+    expect(await rig.conversations.accessibleBy(team.id, 'prn_2')).toBe(false);
+
+    // Legacy/no-owner pair: multiple delegations point at the same conversation;
+    // accessibility follows ANY delegating source chat (no limit 1).
+    const ownerConvA = (await rig.conversations.openDirect(a, { ownerPrincipalId: 'prn_a' }))
+      .conversation.id;
+    const ownerConvB = (await rig.conversations.openDirect(a, { ownerPrincipalId: 'prn_b' }))
+      .conversation.id;
+    const legacy = await rig.conversations.openPair(a, b, null);
+    const d1 = await rig.delegations.create({
+      fromBotId: a,
+      toBotId: b,
+      fromConversationId: ownerConvA,
+      taskText: 'one',
+      depth: 1,
+      fromRunId: null,
+    });
+    const d2 = await rig.delegations.create({
+      fromBotId: a,
+      toBotId: b,
+      fromConversationId: ownerConvB,
+      taskText: 'two',
+      depth: 1,
+      fromRunId: null,
+    });
+    await rig.delegations.patch(d1.id, { exchangeConversationId: legacy.id });
+    await rig.delegations.patch(d2.id, { exchangeConversationId: legacy.id });
+    expect(await rig.conversations.accessibleBy(legacy.id, 'prn_a')).toBe(true);
+    expect(await rig.conversations.accessibleBy(legacy.id, 'prn_b')).toBe(true);
+    expect(await rig.conversations.accessibleBy(legacy.id, 'prn_c')).toBe(false);
+  });
+
+  it('同一对 Bot 的多次委托复用同一配对会话；结算通知带 conversationId + resultMessageId', async () => {
+    const rig = await makeRig();
+    const first = await rig.host.delegate(rig.identity('run_a1'), {
+      botId: rig.b.id,
+      task: '第一件',
+    });
+    expect(first.ok).toBe(true);
+    // fyi 不计入 activeBetween 的重复守卫：同源对话可紧接着再发一条，仍落同一配对会话。
+    const second = await rig.host.delegate(rig.identity('run_a2'), {
+      botId: rig.b.id,
+      task: '第二件',
+      intent: 'fyi',
+    });
+    expect(second.ok).toBe(true);
+    const ids = (
+      rig.db.prepare('select id from delegations order by created_at, id').all() as Array<{
+        id: string;
+      }>
+    ).map((row) => row.id);
+    const rows = await Promise.all(ids.map((id) => rig.delegations.getOrThrow(id)));
+    expect(rows).toHaveLength(2);
+    const exchangeId = rows[0]!.exchangeConversationId!;
+    expect(rows[1]!.exchangeConversationId).toBe(exchangeId);
+    const pair = await rig.conversations.getOrThrow(exchangeId);
+    expect(pair.type).toBe('bot_direct');
+    expect(pair.pairKey).toBeTruthy();
+    // Both task messages live in the same pair conversation.
+    const pairMessages = await rig.messages.list(exchangeId);
+    expect(
+      pairMessages.filter((m) => (m.content as { origin?: string }).origin === 'delegation'),
+    ).toHaveLength(2);
+
+    const reply = await rig.messages.append({
+      conversationId: exchangeId,
+      senderType: 'bot',
+      senderBotId: rig.b.id,
+      kind: 'text',
+      text: '第一件的结果',
+      runId: 'run_b1',
+    });
+    await rig.endTurn('run_b1');
+    const notice = rig.notified.find(
+      (entry) => entry.botId === rig.a.id && entry.event === DELEGATION_FOLLOWUP_EVENT,
+    );
+    expect(notice).toBeDefined();
+    expect(notice!.text).toContain(`conversation_id: ${exchangeId}`);
+    expect(notice!.text).toContain(`message_id: ${reply.id}`);
+    expect(notice!.text).toContain('get_messages_around');
+  });
+
+  it('mailbox 忙：委派保持 submitted 不判失败，onMailboxIdle 按 FIFO 补投', async () => {
+    const rig = await makeRig();
+    let busy = true;
+    rig.hostDeps.isMailboxIdle = () => !busy;
+    const originalDeliver = rig.hostDeps.deliverToBot;
+    rig.hostDeps.deliverToBot = async (input) => {
+      const runId = await originalDeliver(input);
+      busy = true;
+      return runId;
+    };
+    const allDelegations = async () => {
+      const ids = (
+        rig.db.prepare('select id from delegations order by created_at, id').all() as Array<{
+          id: string;
+        }>
+      ).map((row) => row.id);
+      return await Promise.all(ids.map((id) => rig.delegations.getOrThrow(id)));
+    };
+    const first = await rig.host.delegate(rig.identity('run_a1'), {
+      botId: rig.b.id,
+      task: '排队一',
+      intent: 'fyi',
+    });
+    expect(first.ok).toBe(true);
+    expect(first.message).toContain('正忙');
+    const second = await rig.host.delegate(rig.identity('run_a2'), {
+      botId: rig.b.id,
+      task: '排队二',
+    });
+    expect(second.ok).toBe(true);
+
+    let rows = await allDelegations();
+    expect(rows).toHaveLength(2);
+    expect(rows.every((row) => row.status === 'submitted')).toBe(true);
+    expect(new Set(rows.map((row) => row.exchangeConversationId)).size).toBe(1);
+    const exchangeId = rows[0]!.exchangeConversationId!;
+    expect(rig.delivered).toHaveLength(0);
+    expect(await rig.messages.list(exchangeId)).toHaveLength(0);
+
+    // Mailbox idle → first FIFO row (fyi) delivers and settles; its run makes the
+    // mailbox busy again so the second stays submitted.
+    busy = false;
+    await rig.host.onMailboxIdle(rig.b.id, exchangeId);
+    rows = await allDelegations();
+    expect(rows[0]!.status).toBe('completed');
+    expect(rows[0]!.runId).toBe('run_b1');
+    expect(rows[1]!.status).toBe('submitted');
+    expect(rows[1]!.runId).toBeNull();
+    expect(rig.delivered).toHaveLength(1);
+
+    // Next idle: second delivers in order, reusing the same pair conversation.
+    busy = false;
+    await rig.host.onMailboxIdle(rig.b.id, exchangeId);
+    rows = await allDelegations();
+    expect(rows[1]!.status).toBe('working');
+    expect(rows[1]!.runId).toBe('run_b2');
+    expect(rig.delivered).toHaveLength(2);
+    expect(rig.delivered.map((entry) => entry.conversationId)).toEqual([exchangeId, exchangeId]);
+    expect(
+      rig.delivered.map((entry) => (entry.messages[0]!.content as { text: string }).text),
+    ).toEqual(['排队一', '排队二']);
+  });
+
+  it('message_bot：配对会话里追加自由对话消息并唤醒对方（无委派行/药丸），熔断冷却后恢复', async () => {
+    const rig = await makeRig();
+    const identity = rig.identity('run_a1');
+    const first = await rig.host.messageBot(identity, { botId: rig.b.id, message: '对齐一下' });
+    expect(first.ok).toBe(true);
+    const pair = await rig.conversations.findPair(rig.a.id, rig.b.id);
+    expect(pair).not.toBeNull();
+    expect(pair!.type).toBe('bot_direct');
+    expect(rig.delivered).toHaveLength(1);
+    expect(rig.delivered[0]!.conversationId).toBe(pair!.id);
+    expect(rig.delivered[0]!.extraAttributes).toMatchObject({
+      from_bot: rig.a.name,
+      bot_chat: 'true',
+    });
+    const message = rig.delivered[0]!.messages[0]!;
+    expect(message.senderType).toBe('bot');
+    expect(message.senderBotId).toBe(rig.a.id);
+    expect(message.content).toMatchObject({ text: '对齐一下', botChat: true });
+    expect(await rig.delegations.listActive()).toHaveLength(0);
+    expect(await rig.pillsOf(rig.bConv, 'delegation_received')).toHaveLength(0);
+
+    // 1 hop already used; 5 more reach the limit (6), the 7th trips the breaker.
+    for (let index = 0; index < 5; index += 1) {
+      const next = await rig.host.messageBot(identity, {
+        botId: rig.b.id,
+        message: `往返 ${index}`,
+      });
+      expect(next.ok).toBe(true);
+    }
+    const blocked = await rig.host.messageBot(identity, { botId: rig.b.id, message: '超限' });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.message).toContain('暂停');
+    const pausedEvents = (await rig.messages.list(pair!.id)).filter(
+      (m) =>
+        m.kind === 'system_event' && (m.content as { event?: string }).event === 'bot_chat_paused',
+    );
+    expect(pausedEvents).toHaveLength(1);
+    expect(rig.delivered).toHaveLength(6);
+
+    // Cooldown elapsed → counter resets and sending works again.
+    rig.db
+      .prepare('update bot_chat_state set paused_until = ? where pair_key = ?')
+      .run(Date.now() - 1000, pair!.pairKey);
+    const again = await rig.host.messageBot(identity, { botId: rig.b.id, message: '恢复' });
+    expect(again.ok).toBe(true);
+    expect(rig.delivered).toHaveLength(7);
+  });
+
+  it('工具面：bot_chat 唤醒只注册 message_bot（chatOnly facade），完整面才有委派工具', () => {
+    const identity: RunIdentity = {
+      runId: 'run_x',
+      botId: 'bot_a',
+      conversationId: 'conv_x',
+      loopType: 'turn',
+    };
+    const noop = async () => ({ ok: true, message: '' });
+    const facade = {
+      chatOnly: true,
+      delegate: noop,
+      relay: noop,
+      cancelFromTool: noop,
+      updateFromTool: noop,
+      listFromTool: noop,
+      messageBot: noop,
+    };
+    const chatTools = buildDelegationTools({ identity, delegation: facade });
+    expect(chatTools.map((tool) => tool.name)).toEqual(['message_bot']);
+
+    const fullTools = buildDelegationTools({
+      identity,
+      delegation: { ...facade, chatOnly: false },
+    });
+    const names = fullTools.map((tool) => tool.name);
+    expect(names).toContain('delegate_to_bot');
+    expect(names).toContain('message_bot');
   });
 });

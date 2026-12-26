@@ -303,11 +303,26 @@ export class WorkdirRuntime {
 
   // --- lookups ---------------------------------------------------------------
 
-  /** Card chats use their parent project's bindings; every other type owns them. */
-  async #scopedConversation(conversationId: string | null) {
+  /**
+   * Card chats use their parent project's bindings; every other type owns
+   * them. D157: a persistent `bot_direct` pair conversation owns NO bindings —
+   * the acting bot resolves dynamically to its own direct chat (same owner
+   * principal) so delegated work keeps the executor's workdir bindings without
+   * copying them onto the pair conversation. Without a botId a `bot_direct`
+   * conversation has no bindings (UI does not bind workdirs on it).
+   */
+  async #scopedConversation(conversationId: string | null, botId?: string | null) {
     if (conversationId === null) return null;
     const conv = await this.#deps.conversations.get(conversationId);
     if (conv === null) return null;
+    if (conv.type === 'bot_direct') {
+      if (botId === null || botId === undefined || botId.length === 0) return null;
+      const owner = conv.ownerPrincipalId ?? null;
+      const direct = (await this.#deps.conversations.listDirectByBot(botId)).find(
+        (candidate) => !candidate.readOnly && (candidate.ownerPrincipalId ?? null) === owner,
+      );
+      return direct ?? null;
+    }
     if (conv.type === 'card') {
       const projectId = projectScopeOf(conv);
       return projectId === null ? null : await this.#deps.conversations.get(projectId);
@@ -322,8 +337,11 @@ export class WorkdirRuntime {
    * conversation has no `conversation_workdirs` row yet (pre-migration data /
    * direct test setup).
    */
-  async boundBindings(conversationId: string | null): Promise<ConversationWorkdirBinding[]> {
-    const scoped = await this.#scopedConversation(conversationId);
+  async boundBindings(
+    conversationId: string | null,
+    botId?: string | null,
+  ): Promise<ConversationWorkdirBinding[]> {
+    const scoped = await this.#scopedConversation(conversationId, botId);
     if (scoped === null) return [];
     const rows = await this.#deps.workdirs.listBindings(scoped.id);
     const items: Array<{ workdirId: string; isPrimary: boolean; boundAt: number }> =
@@ -359,8 +377,11 @@ export class WorkdirRuntime {
    * the legacy single-workdir lookup every default-cwd / Git / prompt base
    * path keeps using (主工作目录 = 默认基准).
    */
-  async boundWorkdir(conversationId: string | null): Promise<Workdir | null> {
-    const bindings = await this.boundBindings(conversationId);
+  async boundWorkdir(
+    conversationId: string | null,
+    botId?: string | null,
+  ): Promise<Workdir | null> {
+    const bindings = await this.boundBindings(conversationId, botId);
     return bindings.find((binding) => binding.isPrimary)?.workdir ?? null;
   }
 
@@ -881,7 +902,7 @@ export class WorkdirRuntime {
       allowReadGlobs: string[];
     }>;
   } | null> {
-    const bindings = await this.boundBindings(identity.conversationId);
+    const bindings = await this.boundBindings(identity.conversationId, identity.botId);
     const primaryBinding = bindings.find((binding) => binding.isPrimary) ?? bindings[0] ?? null;
     const workdir = primaryBinding?.workdir ?? null;
     if (workdir === null || workdir.status === 'missing') return null;
@@ -914,7 +935,9 @@ export class WorkdirRuntime {
   ): Promise<TaskWorktree | null> {
     // 绑定的 workdir 是异步读（默认值不能落在参数里）。显式传 null = 没有 workdir。
     const bound =
-      workdir !== undefined ? workdir : await this.boundWorkdir(identity.conversationId);
+      workdir !== undefined
+        ? workdir
+        : await this.boundWorkdir(identity.conversationId, identity.botId);
     if (bound === null || bound.status !== 'available') return null;
     const task = await this.#writingTask(identity);
     if (task === null || task === 'missing' || task.isolation !== 'worktree') return null;
@@ -941,7 +964,7 @@ export class WorkdirRuntime {
     if (task.isolation !== 'worktree' || task.worktreePath === null || task.taskCwd === null) {
       return null;
     }
-    const workdir = await this.boundWorkdir(task.conversationId);
+    const workdir = await this.boundWorkdir(task.conversationId, task.botId);
     if (workdir === null || workdir.status !== 'available') return null;
     return this.#taskWorktreeOf(workdir, task.worktreePath);
   }
@@ -1237,7 +1260,7 @@ export class WorkdirRuntime {
     if (task.taskCwd === null) return;
     // 多工作目录：窗口开在包含 task cwd 的那个已绑定目录（缺省主目录；
     // start_task 显式选其它已绑定目录时对应目录独立快照与 run_changes）。
-    const bindings = await this.boundBindings(task.conversationId);
+    const bindings = await this.boundBindings(task.conversationId, task.botId);
     const workdir =
       bindings
         .map((binding) => binding.workdir)
@@ -1855,7 +1878,7 @@ export class WorkdirRuntime {
         'worktree 任务不支持远程操作：请先把改动应用到工作目录，再在主工作目录执行 git 远程操作',
       );
     }
-    const workdir = await this.boundWorkdir(identity.conversationId);
+    const workdir = await this.boundWorkdir(identity.conversationId, identity.botId);
     if (workdir === null) {
       throw new AppError('INVALID_INPUT', '当前对话未绑定 workdir，无法执行 git 远程操作');
     }
@@ -1889,9 +1912,13 @@ export class WorkdirRuntime {
   /** `<workdir>` system prompt section (null when nothing bound). */
   async promptSection(
     conversationId: string | null,
-    options: { skipGuideFiles?: readonly string[]; root?: string | null } = {},
+    options: {
+      skipGuideFiles?: readonly string[];
+      root?: string | null;
+      botId?: string | null;
+    } = {},
   ): Promise<string | null> {
-    const bindings = await this.boundBindings(conversationId);
+    const bindings = await this.boundBindings(conversationId, options.botId ?? null);
     const primary = bindings.find((binding) => binding.isPrimary) ?? bindings[0] ?? null;
     const workdir = primary?.workdir ?? null;
     if (workdir === null || workdir.status !== 'available') return null;
@@ -1953,7 +1980,7 @@ export class WorkdirRuntime {
       return { key: keyOf(worktree.path), workdir: null };
     }
     // 多工作目录：命中的已绑定目录（取最长前缀，嵌套绑定按内层目录独立租约）。
-    const workdirCandidates = (await this.boundBindings(identity.conversationId))
+    const workdirCandidates = (await this.boundBindings(identity.conversationId, identity.botId))
       .map((binding) => binding.workdir)
       .filter(
         (candidate) =>
