@@ -50,6 +50,7 @@
 - 运营台与用户门户：[`docs/console-surfaces.md`](docs/console-surfaces.md)
 - 团队端授权闸门：[`../team-server/docs/design/64-license-gate.md`](../team-server/docs/design/64-license-gate.md)
 - License 签名密钥目录轮换与泄露应急：[`docs/license-key-rotation.md`](docs/license-key-rotation.md)
+- API Key 与端点目录（插件接入）：[`docs/api-keys.md`](docs/api-keys.md)
 
 ## 项目结构（Stage 5 实际）
 
