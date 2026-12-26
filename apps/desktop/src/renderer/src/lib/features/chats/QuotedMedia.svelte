@@ -51,9 +51,11 @@
     };
   }
 
-  /** 本引用块所属会话的来源（T7：团队会话附件经团队连接拉字节）。 */
+  /** 本引用块所属会话的来源（T7：团队会话附件经团队连接拉字节）。
+   *  必须用初始化时缓存的 session：onclick 回调里再调 getChatSession() 会抛
+   *  lifecycle_outside_component（Svelte 5 只能在组件初始化阶段取 context）。 */
   function sourceOf(): SourceId {
-    return getChatSession().source;
+    return session.source;
   }
 
   function stateOf(ref: PersistedAttachment): LoadState {

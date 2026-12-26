@@ -37,7 +37,6 @@
   import { getChatSession } from '$lib/features/chats/chat-session-context';
   import TaskRunToolGroup from './TaskRunToolGroup.svelte';
   import FilePathButton from '$lib/features/files/FilePathButton.svelte';
-  import { isAbsolutePathLike } from '$lib/features/files/file-viewer-target';
   import TaskPlanPanel from './TaskPlanPanel.svelte';
   import TaskQuestionCard from './TaskQuestionCard.svelte';
   import {
@@ -51,6 +50,7 @@
     pendingTaskQuestionOf,
     steerAttachmentViewOf,
     cwdKindLabelKey,
+    taskChangeFilePath,
     taskElapsedMs,
     taskMetaChips,
     taskRunUsageParts,
@@ -113,6 +113,15 @@
   const taskSource = $derived(tasks.sourceOf(taskId));
   const task = $derived(tasks.viewOf(taskId, taskSource));
   const cwdLabelKey = $derived(cwdKindLabelKey(task?.cwdKind ?? null));
+  /**
+   * 改动文件行的绝对路径基准：worktree 隔离任务以隔离目录为根；其余是 core 给的
+   * 绑定工作目录根（`changes.workdirPath`，旧数据行可能缺省）。
+   */
+  const changesBasePath = $derived(
+    task === null || task.changes?.kind !== 'workdir'
+      ? null
+      : (task.worktreePath ?? task.changes.workdirPath ?? null),
+  );
   const metaChips = $derived(task === null ? null : taskMetaChips(task, listSeparator()));
   const usageParts = $derived(taskRunUsageParts(usage));
   const entries = $derived(buildTaskRunTimeline(steps));
@@ -862,12 +871,15 @@
             </h3>
             <ul class="space-y-0.5 font-mono text-xs">
               {#each changes.files ?? [] as file (file.path)}
+                {@const changePath = taskChangeFilePath(file.path, changesBasePath)}
                 <li class="flex items-baseline gap-2" data-testid="task-run-changes-file">
                   <span class="shrink-0 text-muted-foreground"
                     >{file.change === 'added' ? '+' : file.change === 'deleted' ? '-' : '~'}</span
                   >
-                  {#if isAbsolutePathLike(file.path)}
-                    <FilePathButton path={file.path} class="min-w-0 break-all" />
+                  {#if changePath !== null}
+                    <FilePathButton path={changePath} class="min-w-0 break-all">
+                      {file.path}
+                    </FilePathButton>
                   {:else}
                     <span class="min-w-0 break-all">{file.path}</span>
                   {/if}

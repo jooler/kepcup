@@ -11,6 +11,9 @@ import {
   type TaskViewMode,
 } from '@kepcup/shared';
 import type { MessageKey } from '$lib/i18n';
+// 相对路径导入：task-run-view.test.ts 跑在 desktop（node）vitest 项目，无 $lib 别名；
+// file-viewer-target 本身只依赖纯函数（$lib 仅 import type）。
+import { isAbsolutePathLike, joinDisplayPath } from '../files/file-viewer-target';
 
 /**
  * 任务执行过程页（docs/design/42-task-run-view.md）的纯展示逻辑：
@@ -951,4 +954,24 @@ export function injectionAwaitingAnswer(
   pendingQuestion: Message | null,
 ): boolean {
   return task !== null && task.awaitingInput && pendingQuestion !== null;
+}
+
+/**
+ * 任务详情页「改动文件」行的可点击路径（纯函数，便于单测）：`run_changes` 的
+ * `files[].path` 是相对工作目录根的路径，行上显示的仍是相对路径，点击预览 /
+ * 打开位置需要绝对路径。
+ *
+ * `basePath` 是绝对基准：绑定的工作目录根（core 的 `changes.workdirPath`），
+ * worktree 隔离任务为隔离目录（`task.worktreePath`）。已是绝对路径时原样使用；
+ * 没有基准（旧数据行）、空路径、或相对路径跳出基准（`..` 段）时返回 null——
+ * 视图只展示纯文本，不给可点击入口。
+ */
+export function taskChangeFilePath(filePath: string, basePath: string | null): string | null {
+  const candidate = filePath.trim();
+  if (candidate.length === 0) return null;
+  if (isAbsolutePathLike(candidate)) return candidate;
+  if (basePath === null || basePath.length === 0 || !isAbsolutePathLike(basePath)) return null;
+  const segments = candidate.split(/[\\/]+/);
+  if (segments.some((segment) => segment === '..')) return null;
+  return joinDisplayPath(basePath, candidate);
 }

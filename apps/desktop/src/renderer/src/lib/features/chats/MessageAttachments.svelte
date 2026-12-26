@@ -27,6 +27,11 @@
    */
   let { attachments }: { attachments: Attachment[] } = $props();
 
+  // Svelte 5 的 getContext 只能在组件初始化阶段调用：会话在初始化时取一次缓存，
+  // 事件回调（openAttachment / ensureLoaded）里不得再调 getChatSession()，否则抛
+  // lifecycle_outside_component。
+  const session = getChatSession();
+
   type AttachmentKind = 'image' | 'video' | 'audio' | 'file';
 
   function kindOf(mime: string): AttachmentKind {
@@ -68,7 +73,7 @@
 
   /** 本消息所属会话的来源（T7：团队会话的附件字节经团队连接拉取）。 */
   function sourceOf(): SourceId {
-    return getChatSession().source;
+    return session.source;
   }
 
   function ensureLoaded(attachment: Attachment): void {
@@ -101,7 +106,7 @@
         conversationId: attachment.conversationId,
         relPath: attachment.relPath,
       },
-      getChatSession(),
+      session,
     );
   }
 

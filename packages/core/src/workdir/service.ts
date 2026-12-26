@@ -1438,6 +1438,15 @@ export class WorkdirRuntime {
     return await this.#deps.workdirs.getChange(runId);
   }
 
+  /**
+   * The bound directory path a workdir row stands for (null when the row is
+   * gone). `run_changes.files[].path` are relative to it — the task detail
+   * view joins them into clickable absolute paths.
+   */
+  async workdirPathOf(workdirId: string): Promise<string | null> {
+    return (await this.#deps.workdirs.get(workdirId))?.path ?? null;
+  }
+
   async diff(
     runId: string,
   ): Promise<{ change: Awaited<ReturnType<WorkdirsService['getChange']>>; diffText: string }> {

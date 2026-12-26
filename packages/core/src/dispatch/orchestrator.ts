@@ -8968,11 +8968,15 @@ export class Orchestrator {
     if (!withChanges || kind !== 'workdir') return { kind, changes: null };
     const change = await this.#deps.workdirs.changesOf(task.id);
     if (change === null) return { kind, changes: null };
+    // 改动文件行的可点击基准：run_changes.files[].path 相对绑定的工作目录根，
+    // 任务详情页据此拼接绝对路径（旧数据行缺 workdirPath 时只展示相对路径）。
+    const workdirPath = await this.#deps.workdirs.workdirPathOf(change.workdirId);
     const files = change.files.slice(0, TASK_CHANGES_FILES_MAX);
     return {
       kind,
       changes: {
         kind: 'workdir',
+        ...(workdirPath !== null ? { workdirPath } : {}),
         added: change.files.filter((file) => file.change === 'added').length,
         modified: change.files.filter((file) => file.change === 'modified').length,
         deleted: change.files.filter((file) => file.change === 'deleted').length,

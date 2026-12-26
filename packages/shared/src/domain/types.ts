@@ -4550,6 +4550,12 @@ export const taskChangesSchema = z.discriminatedUnion('kind', [
     deleted: z.number().int(),
     reverted: z.boolean(),
     /**
+     * 改动文件行的绝对基准路径：`files[].path` 是相对它的路径（绑定的工作目录
+     * 根）。视图用它拼出可点击的绝对路径（任务详情页打开文件预览 / 打开位置）；
+     * 旧数据行缺省。
+     */
+    workdirPath: z.string().optional(),
+    /**
      * D140-1: per-file detail from the task's run_changes row (capped;
      * `interleaved` = a parallel task also changed the file — the shadow
      * window detected the overlap). Absent on legacy rows.
