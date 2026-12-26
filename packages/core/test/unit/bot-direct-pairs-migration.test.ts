@@ -200,7 +200,11 @@ function insertCompaction(
 function insertMemoryItem(
   env: RawEnv,
   botId: string,
-  input: { id: string; originConversationId: string },
+  input: {
+    id: string;
+    originConversationId: string | null;
+    evidenceJson?: string;
+  },
 ): void {
   const dbPath = botMemoryDbPath(env.paths, botId);
   mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -214,8 +218,8 @@ function insertMemoryItem(
       `insert into memory_items
          (id, kind, content, subject, source, evidence_json, origin, origin_conversation_id,
           confidence, sensitivity, status, created_at, updated_at)
-       values (?, 'fact', '记忆', null, 'explicit', '[]', 'private', ?, 1, 'normal', 'active', 0, 0)`,
-    ).run(input.id, input.originConversationId);
+       values (?, 'fact', '记忆', null, 'explicit', ?, 'private', ?, 1, 'normal', 'active', 0, 0)`,
+    ).run(input.id, input.evidenceJson ?? '[]', input.originConversationId);
   } finally {
     db.close();
   }
@@ -792,5 +796,537 @@ describe('bot direct pair conversations migration (D157 stage 3)', () => {
         .get(),
     ).toBeUndefined();
     expect(await tableColumns(main, 'conversations')).toContain('pair_key');
+  });
+
+  it('main.db 事务失败时把 runs.db 与 memory.db 改回旧会话，重跑后收敛', async () => {
+    const env = rawEnv();
+    const db = env.rawMain;
+    insertBot(db, 'bot_a');
+    insertBot(db, 'bot_b');
+    insertDirectConversation(db, { id: 'conv_user', botId: 'bot_a' });
+    insertBotDirectConversation(db, {
+      id: 'conv_rb_1',
+      fromBot: 'bot_a',
+      toBot: 'bot_b',
+      createdAt: 100,
+      lastSeq: 1,
+    });
+    insertBotDirectConversation(db, {
+      id: 'conv_rb_2',
+      fromBot: 'bot_b',
+      toBot: 'bot_a',
+      createdAt: 200,
+      lastSeq: 1,
+    });
+    insertDelegation(db, {
+      id: 'dlg_rb_1',
+      fromConversationId: 'conv_user',
+      exchangeConversationId: 'conv_rb_1',
+      createdAt: 100,
+    });
+    insertDelegation(db, {
+      id: 'dlg_rb_2',
+      fromConversationId: 'conv_user',
+      exchangeConversationId: 'conv_rb_2',
+      createdAt: 200,
+    });
+    insertMessage(db, { id: 'mrb1', conversationId: 'conv_rb_1', seq: 1, createdAt: 10 });
+    insertMessage(db, { id: 'mrb2', conversationId: 'conv_rb_2', seq: 1, createdAt: 20 });
+    env.rawRuns
+      .prepare(
+        "insert into runs (id, conversation_id, loop_type, status, created_at) values ('run_rb', 'conv_rb_2', 'conversation', 'completed', 20)",
+      )
+      .run();
+    const evidence = JSON.stringify([
+      { messageId: 'mrb2', conversationId: 'conv_rb_2', runId: 'run_rb' },
+    ]);
+    insertMemoryItem(env, 'bot_a', {
+      id: 'mem_rb',
+      originConversationId: 'conv_rb_2',
+      evidenceJson: evidence,
+    });
+    db.exec(
+      "CREATE TRIGGER fail_delete_rb BEFORE DELETE ON conversations WHEN OLD.id = 'conv_rb_2' BEGIN SELECT RAISE(ABORT, 'boom-rb'); END;",
+    );
+
+    const { main, runs } = wrapEnv(env);
+    const provider = createSqliteProvider({ paths: env.paths, masterKey: env.masterKey });
+    const readMemory = () => {
+      const raw = openDatabase({
+        path: botMemoryDbPath(env.paths, 'bot_a'),
+        key: deriveKey(env.masterKey, memoryDbKeyInfo('bot_a')),
+        readonly: true,
+      });
+      try {
+        return raw
+          .prepare('select origin_conversation_id, evidence_json from memory_items where id = ?')
+          .get('mem_rb') as { origin_conversation_id: string | null; evidence_json: string };
+      } finally {
+        raw.close();
+      }
+    };
+
+    await expect(
+      migrateBotDirectConversationsAtStartup({
+        mainDb: main,
+        runsDb: runs,
+        provider,
+        paths: env.paths,
+      }),
+    ).rejects.toThrow(/boom-rb/);
+
+    // 补偿：runs.db 与 memory.db 都回到旧会话 id，main.db 未提交。
+    expect(
+      await runs.prepare('select conversation_id from runs where id = ?').get('run_rb'),
+    ).toEqual({ conversation_id: 'conv_rb_2' });
+    expect(readMemory()).toEqual({
+      origin_conversation_id: 'conv_rb_2',
+      evidence_json: evidence,
+    });
+
+    // 去掉故障触发后重跑：改指完成且结果收敛。
+    db.exec('DROP TRIGGER fail_delete_rb');
+    const retry = await migrateBotDirectConversationsAtStartup({
+      mainDb: main,
+      runsDb: runs,
+      provider,
+      paths: env.paths,
+      nowMs: () => 3_000,
+    });
+    expect(retry).toMatchObject({ pairsMigrated: 1, conversationsMerged: 1, messagesMoved: 1 });
+    expect(
+      await runs.prepare('select conversation_id from runs where id = ?').get('run_rb'),
+    ).toEqual({ conversation_id: 'conv_rb_1' });
+    expect(readMemory()).toEqual({
+      origin_conversation_id: 'conv_rb_1',
+      evidence_json: JSON.stringify([
+        { messageId: 'mrb2', conversationId: 'conv_rb_1', runId: 'run_rb' },
+      ]),
+    });
+  });
+
+  it('团队部署下遗留会话源会话已删除时按同一 Bot 对回填 owner 并合并到已有配对会话', async () => {
+    const env = rawEnv();
+    const db = env.rawMain;
+    insertBot(db, 'bot_a');
+    insertBot(db, 'bot_b');
+    const p1Key = pairConversationKey('bot_a', 'bot_b', 'p1');
+    insertBotDirectConversation(db, {
+      id: 'conv_pair_p1',
+      fromBot: 'bot_a',
+      toBot: 'bot_b',
+      owner: 'p1',
+      pairKey: p1Key,
+      createdAt: 50,
+      lastSeq: 1,
+    });
+    // 遗留交换会话 owner 为空，delegation 的源会话已不存在（source_owner 为 null）。
+    insertBotDirectConversation(db, {
+      id: 'conv_legacy_p1',
+      fromBot: 'bot_b',
+      toBot: 'bot_a',
+      createdAt: 100,
+      lastSeq: 1,
+    });
+    insertDelegation(db, {
+      id: 'dlg_deleted_src',
+      fromConversationId: 'conv_deleted_source',
+      exchangeConversationId: 'conv_legacy_p1',
+      fromBot: 'bot_b',
+      toBot: 'bot_a',
+      createdAt: 100,
+    });
+    insertMessage(db, { id: 'm_pair', conversationId: 'conv_pair_p1', seq: 1, createdAt: 10 });
+    insertMessage(db, { id: 'm_legacy', conversationId: 'conv_legacy_p1', seq: 1, createdAt: 20 });
+
+    const { main, runs } = wrapEnv(env);
+    const result = await migrateBotDirectConversationsAtStartup({
+      mainDb: main,
+      runsDb: runs,
+      paths: env.paths,
+    });
+    expect(result).toMatchObject({ pairsMigrated: 1, conversationsMerged: 1, messagesMoved: 1 });
+    expect(
+      await main
+        .prepare(
+          "select id, owner_principal_id, pair_key from conversations where type = 'bot_direct'",
+        )
+        .all(),
+    ).toEqual([{ id: 'conv_pair_p1', owner_principal_id: 'p1', pair_key: p1Key }]);
+  });
+
+  it('团队部署下无法唯一回填 owner 时保持无主分桶并告警', async () => {
+    const env = rawEnv();
+    const db = env.rawMain;
+    insertBot(db, 'bot_a');
+    insertBot(db, 'bot_b');
+    insertBotDirectConversation(db, {
+      id: 'conv_pair_p1',
+      fromBot: 'bot_a',
+      toBot: 'bot_b',
+      owner: 'p1',
+      pairKey: pairConversationKey('bot_a', 'bot_b', 'p1'),
+      createdAt: 50,
+    });
+    insertBotDirectConversation(db, {
+      id: 'conv_pair_p2',
+      fromBot: 'bot_a',
+      toBot: 'bot_b',
+      owner: 'p2',
+      pairKey: pairConversationKey('bot_a', 'bot_b', 'p2'),
+      createdAt: 60,
+    });
+    insertBotDirectConversation(db, {
+      id: 'conv_legacy_ambig',
+      fromBot: 'bot_b',
+      toBot: 'bot_a',
+      createdAt: 100,
+      lastSeq: 1,
+    });
+    insertDelegation(db, {
+      id: 'dlg_ambig',
+      fromConversationId: 'conv_deleted_source',
+      exchangeConversationId: 'conv_legacy_ambig',
+      fromBot: 'bot_b',
+      toBot: 'bot_a',
+      createdAt: 100,
+    });
+    insertMessage(db, {
+      id: 'm_ambig',
+      conversationId: 'conv_legacy_ambig',
+      seq: 1,
+      createdAt: 10,
+    });
+
+    const warns: Array<{ obj: Record<string, unknown>; msg: string }> = [];
+    const { main, runs } = wrapEnv(env);
+    const result = await migrateBotDirectConversationsAtStartup({
+      mainDb: main,
+      runsDb: runs,
+      paths: env.paths,
+      logger: {
+        info: () => undefined,
+        warn: (obj, msg) => warns.push({ obj: obj as Record<string, unknown>, msg }),
+      },
+    });
+    expect(result).toMatchObject({ pairsMigrated: 1, conversationsMerged: 0 });
+    expect(
+      await main
+        .prepare(
+          "select owner_principal_id, pair_key from conversations where id = 'conv_legacy_ambig'",
+        )
+        .get(),
+    ).toEqual({
+      owner_principal_id: null,
+      pair_key: pairConversationKey('bot_a', 'bot_b', null),
+    });
+    expect(warns.some((w) => w.obj['conversationId'] === 'conv_legacy_ambig')).toBe(true);
+    expect(warns.find((w) => w.obj['conversationId'] === 'conv_legacy_ambig')?.msg).toContain(
+      'no resolvable owner',
+    );
+  });
+
+  it('sidebar 合并以 updated_at 最新的一行为准（旧会话行更新时覆盖保留会话）', async () => {
+    const env = rawEnv();
+    const db = env.rawMain;
+    insertBot(db, 'bot_a');
+    insertBot(db, 'bot_b');
+    insertDirectConversation(db, { id: 'conv_user', botId: 'bot_a' });
+    db.prepare(
+      "insert into sidebar_sections (id, name, position, collapsed, created_at, updated_at) values ('sec_old', '旧组', 1, 0, 0, 0)",
+    ).run();
+    db.prepare(
+      "insert into sidebar_sections (id, name, position, collapsed, created_at, updated_at) values ('sec_new', '新组', 2, 0, 0, 0)",
+    ).run();
+    insertBotDirectConversation(db, {
+      id: 'conv_sb_1',
+      fromBot: 'bot_a',
+      toBot: 'bot_b',
+      createdAt: 100,
+    });
+    insertBotDirectConversation(db, {
+      id: 'conv_sb_2',
+      fromBot: 'bot_a',
+      toBot: 'bot_b',
+      createdAt: 200,
+    });
+    insertDelegation(db, {
+      id: 'dlg_sb_1',
+      fromConversationId: 'conv_user',
+      exchangeConversationId: 'conv_sb_1',
+      createdAt: 100,
+    });
+    insertDelegation(db, {
+      id: 'dlg_sb_2',
+      fromConversationId: 'conv_user',
+      exchangeConversationId: 'conv_sb_2',
+      createdAt: 200,
+    });
+    insertMessage(db, { id: 'msb1', conversationId: 'conv_sb_1', seq: 1, createdAt: 10 });
+    insertMessage(db, { id: 'msb2', conversationId: 'conv_sb_2', seq: 1, createdAt: 20 });
+    db.prepare(
+      "insert into conversation_sidebar (conversation_id, section_id, pinned, created_at, updated_at) values ('conv_sb_1', 'sec_old', 0, 1, 150)",
+    ).run();
+    db.prepare(
+      "insert into conversation_sidebar (conversation_id, section_id, pinned, created_at, updated_at) values ('conv_sb_2', 'sec_new', 1, 2, 300)",
+    ).run();
+
+    const { main, runs } = wrapEnv(env);
+    await migrateBotDirectConversationsAtStartup({ mainDb: main, runsDb: runs, paths: env.paths });
+    expect(
+      await main
+        .prepare(
+          'select conversation_id, section_id, pinned, created_at, updated_at from conversation_sidebar',
+        )
+        .all(),
+    ).toEqual([
+      {
+        conversation_id: 'conv_sb_1',
+        section_id: 'sec_new',
+        pinned: 1,
+        created_at: 2,
+        updated_at: 300,
+      },
+    ]);
+  });
+
+  it('sidebar：旧会话行更旧时保留会话自己的行', async () => {
+    const env = rawEnv();
+    const db = env.rawMain;
+    insertBot(db, 'bot_a');
+    insertBot(db, 'bot_b');
+    insertDirectConversation(db, { id: 'conv_user', botId: 'bot_a' });
+    db.prepare(
+      "insert into sidebar_sections (id, name, position, collapsed, created_at, updated_at) values ('sec_old', '旧组', 1, 0, 0, 0)",
+    ).run();
+    db.prepare(
+      "insert into sidebar_sections (id, name, position, collapsed, created_at, updated_at) values ('sec_new', '新组', 2, 0, 0, 0)",
+    ).run();
+    insertBotDirectConversation(db, {
+      id: 'conv_sb_1',
+      fromBot: 'bot_a',
+      toBot: 'bot_b',
+      createdAt: 100,
+    });
+    insertBotDirectConversation(db, {
+      id: 'conv_sb_2',
+      fromBot: 'bot_a',
+      toBot: 'bot_b',
+      createdAt: 200,
+    });
+    insertDelegation(db, {
+      id: 'dlg_sb_1',
+      fromConversationId: 'conv_user',
+      exchangeConversationId: 'conv_sb_1',
+      createdAt: 100,
+    });
+    insertDelegation(db, {
+      id: 'dlg_sb_2',
+      fromConversationId: 'conv_user',
+      exchangeConversationId: 'conv_sb_2',
+      createdAt: 200,
+    });
+    insertMessage(db, { id: 'msb1', conversationId: 'conv_sb_1', seq: 1, createdAt: 10 });
+    insertMessage(db, { id: 'msb2', conversationId: 'conv_sb_2', seq: 1, createdAt: 20 });
+    db.prepare(
+      "insert into conversation_sidebar (conversation_id, section_id, pinned, created_at, updated_at) values ('conv_sb_1', 'sec_old', 0, 1, 500)",
+    ).run();
+    db.prepare(
+      "insert into conversation_sidebar (conversation_id, section_id, pinned, created_at, updated_at) values ('conv_sb_2', 'sec_new', 1, 2, 100)",
+    ).run();
+
+    const { main, runs } = wrapEnv(env);
+    await migrateBotDirectConversationsAtStartup({ mainDb: main, runsDb: runs, paths: env.paths });
+    expect(
+      await main
+        .prepare(
+          'select conversation_id, section_id, pinned, created_at, updated_at from conversation_sidebar',
+        )
+        .all(),
+    ).toEqual([
+      {
+        conversation_id: 'conv_sb_1',
+        section_id: 'sec_old',
+        pinned: 0,
+        created_at: 1,
+        updated_at: 500,
+      },
+    ]);
+  });
+
+  it('memory_items 与 profile_items 的 evidence_json 里的旧会话 id 一并刷新', async () => {
+    const env = rawEnv();
+    const db = env.rawMain;
+    insertBot(db, 'bot_a');
+    insertBot(db, 'bot_b');
+    insertDirectConversation(db, { id: 'conv_user', botId: 'bot_a' });
+    insertBotDirectConversation(db, {
+      id: 'conv_ev_1',
+      fromBot: 'bot_a',
+      toBot: 'bot_b',
+      createdAt: 100,
+    });
+    insertBotDirectConversation(db, {
+      id: 'conv_ev_2',
+      fromBot: 'bot_a',
+      toBot: 'bot_b',
+      createdAt: 200,
+    });
+    insertDelegation(db, {
+      id: 'dlg_ev_1',
+      fromConversationId: 'conv_user',
+      exchangeConversationId: 'conv_ev_1',
+      createdAt: 100,
+    });
+    insertDelegation(db, {
+      id: 'dlg_ev_2',
+      fromConversationId: 'conv_user',
+      exchangeConversationId: 'conv_ev_2',
+      createdAt: 200,
+    });
+    insertMessage(db, { id: 'mev1', conversationId: 'conv_ev_1', seq: 1, createdAt: 10 });
+    insertMessage(db, { id: 'mev2', conversationId: 'conv_ev_2', seq: 1, createdAt: 20 });
+
+    const evidenceOrigin = JSON.stringify([
+      { messageId: 'mev2', conversationId: 'conv_ev_2', runId: 'run_ev' },
+      { messageId: 'mev1', conversationId: 'conv_ev_1', runId: null },
+      { messageId: null, conversationId: null, runId: null },
+    ]);
+    const evidenceOnly = JSON.stringify([
+      { messageId: 'mev2', conversationId: 'conv_ev_2', runId: null },
+    ]);
+    const evidenceUntouched = JSON.stringify([
+      { messageId: 'mx', conversationId: 'conv_other', runId: null },
+    ]);
+    insertMemoryItem(env, 'bot_a', {
+      id: 'mem_ev_origin',
+      originConversationId: 'conv_ev_2',
+      evidenceJson: evidenceOrigin,
+    });
+    insertMemoryItem(env, 'bot_a', {
+      id: 'mem_ev_only',
+      originConversationId: null,
+      evidenceJson: evidenceOnly,
+    });
+    insertMemoryItem(env, 'bot_a', {
+      id: 'mem_ev_untouched',
+      originConversationId: 'conv_other',
+      evidenceJson: evidenceUntouched,
+    });
+    db.prepare(
+      `insert into profile_items
+         (id, category, content, source, evidence_json, contributed_by, confidence, valid_until, status, supersedes, principal_key, created_at, updated_at)
+       values ('prof_ev', 'work', '画像', 'inferred', ?, null, 0.9, null, 'active', null, '', 0, 0)`,
+    ).run(evidenceOnly);
+
+    const { main, runs } = wrapEnv(env);
+    await migrateBotDirectConversationsAtStartup({
+      mainDb: main,
+      runsDb: runs,
+      provider: createSqliteProvider({ paths: env.paths, masterKey: env.masterKey }),
+      paths: env.paths,
+    });
+
+    const memRaw = openDatabase({
+      path: botMemoryDbPath(env.paths, 'bot_a'),
+      key: deriveKey(env.masterKey, memoryDbKeyInfo('bot_a')),
+      readonly: true,
+    });
+    try {
+      const rows = memRaw
+        .prepare('select id, origin_conversation_id, evidence_json from memory_items order by id')
+        .all() as Array<{
+        id: string;
+        origin_conversation_id: string | null;
+        evidence_json: string;
+      }>;
+      expect(rows).toEqual([
+        {
+          id: 'mem_ev_only',
+          origin_conversation_id: null,
+          evidence_json: JSON.stringify([
+            { messageId: 'mev2', conversationId: 'conv_ev_1', runId: null },
+          ]),
+        },
+        {
+          id: 'mem_ev_origin',
+          origin_conversation_id: 'conv_ev_1',
+          evidence_json: JSON.stringify([
+            { messageId: 'mev2', conversationId: 'conv_ev_1', runId: 'run_ev' },
+            { messageId: 'mev1', conversationId: 'conv_ev_1', runId: null },
+            { messageId: null, conversationId: null, runId: null },
+          ]),
+        },
+        {
+          id: 'mem_ev_untouched',
+          origin_conversation_id: 'conv_other',
+          evidence_json: evidenceUntouched,
+        },
+      ]);
+    } finally {
+      memRaw.close();
+    }
+
+    expect(
+      await main.prepare('select evidence_json from profile_items where id = ?').get('prof_ev'),
+    ).toEqual({
+      evidence_json: JSON.stringify([
+        { messageId: 'mev2', conversationId: 'conv_ev_1', runId: null },
+      ]),
+    });
+  });
+
+  it('WAL checkpoint busy 时只告警不阻断备份与迁移', async () => {
+    const env = rawEnv();
+    const db = env.rawMain;
+    insertBot(db, 'bot_a');
+    insertBot(db, 'bot_b');
+    insertDirectConversation(db, { id: 'conv_user', botId: 'bot_a' });
+    insertBotDirectConversation(db, {
+      id: 'conv_ck',
+      fromBot: 'bot_a',
+      toBot: 'bot_b',
+      createdAt: 100,
+    });
+    insertDelegation(db, {
+      id: 'dlg_ck',
+      fromConversationId: 'conv_user',
+      exchangeConversationId: 'conv_ck',
+      createdAt: 100,
+    });
+    insertMessage(db, { id: 'mck', conversationId: 'conv_ck', seq: 1, createdAt: 10 });
+
+    const { main, runs } = wrapEnv(env);
+    const warns: Array<{ obj: Record<string, unknown>; msg: string }> = [];
+    const proxied = new Proxy(main, {
+      get(target, prop, receiver) {
+        if (prop === 'prepare') {
+          return (sql: string) => {
+            if (sql.includes('wal_checkpoint')) {
+              return { all: async () => [{ busy: 1, log: 7, checkpointed: 2 }] };
+            }
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as Database;
+
+    const result = await migrateBotDirectConversationsAtStartup({
+      mainDb: proxied,
+      runsDb: runs,
+      paths: env.paths,
+      logger: {
+        info: () => undefined,
+        warn: (obj, msg) => warns.push({ obj: obj as Record<string, unknown>, msg }),
+      },
+      nowMs: () => 4_000,
+    });
+    expect(result).toMatchObject({ pairsMigrated: 1 });
+    expect(result?.backupFile).toMatch(/^main\.db\.v\d+\.4000\.bak$/);
+    expect(warns).toHaveLength(1);
+    expect(warns[0]!.msg).toContain('wal_checkpoint');
+    expect(warns[0]!.obj).toMatchObject({ busy: 1, log: 7, checkpointed: 2 });
   });
 });

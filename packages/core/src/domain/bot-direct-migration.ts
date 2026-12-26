@@ -26,7 +26,8 @@ import { pairConversationKey } from './conversations.js';
  * - 幂等：完成后在 main.db `settings` 写独立 marker 键；再次启动直接返回。
  * - 事务：main.db 的全部改写在单个事务内完成，失败整体回滚（marker 也在事务
  *   内）；runs.db / memory.db 的改指在 main 提交前执行且只指向保留会话，崩溃
- *   后重跑会收敛到同一结果。
+ *   后重跑会收敛到同一结果；若 main 事务失败，按改指前记录的原值把 runs.db /
+ *   memory.db 补偿回旧会话 id（补偿失败只告警，下次启动重跑仍会收敛）。
  */
 
 const MIGRATION_MARKER_KEY = '__data_migration:bot_direct_pairs_v1';
@@ -152,16 +153,42 @@ async function writeMarker(
     .run(MIGRATION_MARKER_KEY, JSON.stringify({ done, version: 1, ...summary }), Date.now());
 }
 
-async function checkpointSqlite(db: Database): Promise<void> {
-  await db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').all();
+async function checkpointSqlite(
+  db: Database,
+  logger?: BotDirectMigrationLogger | null,
+): Promise<void> {
+  try {
+    const rows = await db
+      .prepare('PRAGMA wal_checkpoint(TRUNCATE)')
+      .all<{ busy?: number | bigint; log?: number | bigint; checkpointed?: number | bigint }>();
+    const row = rows[0];
+    // busy 非 0 表示 WAL 仍被占用，随后的整文件拷贝可能漏掉尚未回写的 WAL 帧。
+    // 这里只告警不中断：最坏情况是备份略旧，迁移本身仍可继续完成。
+    if (row !== undefined && Number(row.busy ?? 0) !== 0) {
+      logger?.warn(
+        {
+          busy: Number(row.busy ?? 0),
+          log: Number(row.log ?? 0),
+          checkpointed: Number(row.checkpointed ?? 0),
+        },
+        'wal_checkpoint(TRUNCATE) was busy before bot direct migration backup; the backup copy may miss recent WAL frames',
+      );
+    }
+  } catch (error) {
+    logger?.warn(
+      { error: error instanceof Error ? error.message : String(error) },
+      'wal_checkpoint(TRUNCATE) failed before bot direct migration backup; continuing with a raw copy',
+    );
+  }
 }
 
 async function backupMainDb(
   mainDb: Database,
   paths: AppPaths,
   nowMs: () => number,
+  logger?: BotDirectMigrationLogger | null,
 ): Promise<string> {
-  await checkpointSqlite(mainDb);
+  await checkpointSqlite(mainDb, logger);
   let version = 0;
   try {
     const row = await mainDb.prepare('PRAGMA user_version').get<Record<string, unknown>>();
@@ -185,8 +212,28 @@ async function backupMainDb(
   return fileName;
 }
 
+/** 解析持久配对键 `owner:<principalId>|<a>:<b>` 里的 owner 段；无 owner 或格式不符返回 null。 */
+function parsePairKeyOwner(
+  pairKey: string | null,
+): { owner: string; fromBot: string; toBot: string } | null {
+  if (pairKey === null || !pairKey.startsWith('owner:')) return null;
+  const separator = pairKey.indexOf('|');
+  if (separator < 0) return null;
+  const owner = pairKey.slice('owner:'.length, separator);
+  if (owner === '') return null;
+  const bots = pairKey.slice(separator + 1).split(':');
+  if (bots.length !== 2 || bots[0] === '' || bots[1] === '') return null;
+  return { owner, fromBot: bots[0]!, toBot: bots[1]! };
+}
+
+function pairBotsKey(botA: string, botB: string): string {
+  const [a, b] = normalizeBots(botA, botB);
+  return `${a}\u0000${b}`;
+}
+
 async function collectPairable(
   mainDb: Database,
+  logger?: BotDirectMigrationLogger | null,
 ): Promise<{ groups: PairGroup[]; legacyOrphans: number }> {
   const conversations = await mainDb
     .prepare(
@@ -219,6 +266,48 @@ async function collectPairable(
     const list = byExchange.get(ref.exchange_id);
     if (list === undefined) byExchange.set(ref.exchange_id, [ref]);
     else list.push(ref);
+  }
+
+  // 团队部署下遗留交换会话的 owner 通常来自 delegation 源会话；源会话已被删除时
+  // source_owner 为 null，按同一 Bot 对已有的 owner 信息（owner_principal_id /
+  // pair_key 的 owner 段 / 其它 delegation 的源会话 owner）回填，避免落进
+  // `owner:|a:b` 分组后对任何成员都不可见。
+  const ownersByPair = new Map<string, Set<string>>();
+  const recordPairOwner = (
+    fromBot: string | null,
+    toBot: string | null,
+    owner: string | null,
+  ): void => {
+    if (fromBot === null || toBot === null || owner === null || owner === '') return;
+    const key = pairBotsKey(fromBot, toBot);
+    let set = ownersByPair.get(key);
+    if (set === undefined) {
+      set = new Set<string>();
+      ownersByPair.set(key, set);
+    }
+    set.add(owner);
+  };
+  let hasAnyOwner = false;
+  for (const row of conversations) {
+    if (row.owner_principal_id !== null && row.owner_principal_id !== '') {
+      hasAnyOwner = true;
+      recordPairOwner(row.from_bot_id, row.to_bot_id, row.owner_principal_id);
+    }
+    const parsed = parsePairKeyOwner(row.pair_key);
+    if (parsed !== null) {
+      hasAnyOwner = true;
+      recordPairOwner(
+        row.from_bot_id ?? parsed.fromBot,
+        row.to_bot_id ?? parsed.toBot,
+        parsed.owner,
+      );
+    }
+  }
+  for (const ref of delegationRefs) {
+    if (ref.source_owner !== null && ref.source_owner !== '') {
+      hasAnyOwner = true;
+      recordPairOwner(ref.from_bot_id, ref.to_bot_id, ref.source_owner);
+    }
   }
 
   const groupMap = new Map<string, PairGroup>();
@@ -267,8 +356,25 @@ async function collectPairable(
     }
     let owner = row.owner_principal_id;
     if (owner === null) {
-      const withOwner = refs.find((ref) => ref.source_owner !== null);
+      const withOwner = refs.find((ref) => ref.source_owner !== null && ref.source_owner !== '');
       owner = withOwner?.source_owner ?? null;
+    }
+    if (owner === null) {
+      const candidates = ownersByPair.get(pairBotsKey(fromBot, toBot));
+      if (candidates !== undefined && candidates.size === 1) {
+        owner = [...candidates][0]!;
+      } else if (hasAnyOwner) {
+        // 团队部署但无法唯一回填（多个 owner 或该 Bot 对没有任何 owner 痕迹）。
+        logger?.warn(
+          {
+            conversationId: row.id,
+            fromBot,
+            toBot,
+            candidateOwners: candidates === undefined ? [] : [...candidates],
+          },
+          'legacy bot_direct conversation has no resolvable owner; keeping the ownerless pair bucket',
+        );
+      }
     }
     const key = pairConversationKey(fromBot, toBot, owner);
     addToGroup(key, owner, fromBot, toBot, row, true);
@@ -678,20 +784,36 @@ async function mergeSidebar(
   keeperId: string,
   oldIds: readonly string[],
 ): Promise<void> {
-  await copyConflictKeyed(
+  if (oldIds.length === 0) return;
+  const rows = await allIn<{
+    conversation_id: string;
+    section_id: string;
+    pinned: number;
+    created_at: number;
+    updated_at: number;
+  }>(
     tx,
-    keeperId,
-    oldIds,
-    'select conversation_id, section_id, pinned, created_at, updated_at from conversation_sidebar where conversation_id in (%IDS%) order by updated_at, conversation_id',
-    'insert into conversation_sidebar (conversation_id, section_id, pinned, created_at, updated_at) values (?, ?, ?, ?, ?) on conflict(conversation_id) do nothing',
-    (row, keeper) => [
-      keeper,
-      row['section_id'],
-      row['pinned'],
-      row['created_at'],
-      row['updated_at'],
-    ],
+    'select conversation_id, section_id, pinned, created_at, updated_at from conversation_sidebar where conversation_id in (%IDS%)',
+    [keeperId, ...oldIds],
   );
+  if (rows.length === 0) return;
+  // 冲突以最新（updated_at 最大）的一行为准；保留会话自己的行也参与比较，
+  // 时间戳相同则保留会话优先，再按 conversation_id 定序保证确定性。
+  const winner = [...rows].sort((left, right) => {
+    if (left.updated_at !== right.updated_at) return right.updated_at - left.updated_at;
+    if (left.created_at !== right.created_at) return right.created_at - left.created_at;
+    const leftKeeper = left.conversation_id === keeperId ? 0 : 1;
+    const rightKeeper = right.conversation_id === keeperId ? 0 : 1;
+    if (leftKeeper !== rightKeeper) return leftKeeper - rightKeeper;
+    if (left.conversation_id === right.conversation_id) return 0;
+    return left.conversation_id < right.conversation_id ? 1 : -1;
+  })[0]!;
+  await tx.prepare('delete from conversation_sidebar where conversation_id = ?').run(keeperId);
+  await tx
+    .prepare(
+      'insert into conversation_sidebar (conversation_id, section_id, pinned, created_at, updated_at) values (?, ?, ?, ?, ?)',
+    )
+    .run(keeperId, winner.section_id, winner.pinned, winner.created_at, winner.updated_at);
 }
 
 async function mergeProjectPlugins(
@@ -805,6 +927,12 @@ async function applyGroup(
   );
   const { mapper: mapBoundary, ordered } = buildBoundaryMapper(messages, convOrder);
 
+  // 两阶段：先把 seq 改成互不冲突的负数，再按时间顺序落 1..N，避免
+  // (conversation_id, seq) 唯一约束冲突。注意这里只更新 conversation_id / seq，
+  // 不会触发 `messages_touch_updated_at`（该触发器只在 content_json / status /
+  // edited_at 变更时触发），所以消息的 updated_at 保持原值；这是有意的取舍——
+  // 迁移没有改变消息内容，不应把旧消息伪装成刚被编辑过，依赖 updated_at 的
+  // 增量读取也就不会被整批旧消息淹没。
   const moveMessage = tx.prepare('update messages set conversation_id = ?, seq = ? where id = ?');
   for (let index = 0; index < ordered.length; index += 1) {
     await moveMessage.run(keeper.id, -(index + 1), ordered[index]!.id);
@@ -943,18 +1071,99 @@ async function applyGroup(
   counts.messagesMoved += messagesMoved;
 }
 
-async function reassignRuns(runsDb: Database, remap: ReadonlyMap<string, string>): Promise<void> {
-  if (remap.size === 0) return;
+/**
+ * runs.db 改指前记录的原值：旧会话 id → 被改指的 run id 列表，用于 main.db
+ * 事务失败时把 run 改回旧会话。
+ */
+type RunsReassignBackup = Map<string, string[]>;
+
+async function reassignRuns(
+  runsDb: Database,
+  remap: ReadonlyMap<string, string>,
+): Promise<RunsReassignBackup> {
+  const backup: RunsReassignBackup = new Map();
+  if (remap.size === 0) return backup;
   await runsDb.transaction(
     async (tx) => {
-      for (const [oldId, keeperId] of remap) {
-        await tx
-          .prepare('update runs set conversation_id = ? where conversation_id = ?')
-          .run(keeperId, oldId);
+      const rows = await allIn<{ id: string; conversation_id: string }>(
+        tx,
+        'select id, conversation_id from runs where conversation_id in (%IDS%)',
+        [...remap.keys()],
+      );
+      if (rows.length === 0) return;
+      const update = tx.prepare('update runs set conversation_id = ? where id = ?');
+      for (const row of rows) {
+        const keeperId = remap.get(row.conversation_id);
+        if (keeperId === undefined) continue;
+        const ids = backup.get(row.conversation_id);
+        if (ids === undefined) backup.set(row.conversation_id, [row.id]);
+        else ids.push(row.id);
+        await update.run(keeperId, row.id);
       }
     },
     { mode: 'immediate' },
   );
+  return backup;
+}
+
+async function restoreRuns(runsDb: Database, backup: RunsReassignBackup): Promise<void> {
+  if (backup.size === 0) return;
+  await runsDb.transaction(
+    async (tx) => {
+      const update = tx.prepare('update runs set conversation_id = ? where id = ?');
+      for (const [oldId, ids] of backup) {
+        for (const id of ids) await update.run(oldId, id);
+      }
+    },
+    { mode: 'immediate' },
+  );
+}
+
+interface MemoryRowBackup {
+  id: string;
+  originConversationId: string | null;
+  evidenceJson: string;
+}
+
+interface MemoryBackup {
+  botId: string;
+  rows: MemoryRowBackup[];
+}
+
+interface MemoryItemScanRow {
+  id: string;
+  origin_conversation_id: string | null;
+  evidence_json: string;
+}
+
+/**
+ * 把 evidence_json（`[{ messageId, conversationId, runId }]`）里的 conversationId
+ * 按 remap 改指保留会话；没有变化或解析失败返回 null。SQLite 与 PostgreSQL 的
+ * evidence_json 都是 TEXT 列，这里在 JS 侧重序列化。
+ */
+function rewriteEvidenceConversationIds(
+  raw: string,
+  remap: ReadonlyMap<string, string>,
+): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+  let changed = false;
+  const next = parsed.map((entry: unknown) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+    const record = entry as Record<string, unknown>;
+    const conversationId = record['conversationId'];
+    if (typeof conversationId !== 'string') return entry;
+    const mapped = remap.get(conversationId);
+    if (mapped === undefined || mapped === conversationId) return entry;
+    changed = true;
+    return { ...record, conversationId: mapped };
+  });
+  return changed ? JSON.stringify(next) : null;
 }
 
 async function reassignMemoryOrigins(options: {
@@ -963,31 +1172,161 @@ async function reassignMemoryOrigins(options: {
   paths: AppPaths;
   botIds: readonly string[];
   remap: ReadonlyMap<string, string>;
+  /** 收集每个 Bot 实际改动的行（改前原值），供 main.db 事务失败时补偿。 */
+  backups: MemoryBackup[];
 }): Promise<void> {
-  const { mainDb, provider, paths, botIds, remap } = options;
+  const { mainDb, provider, paths, botIds, remap, backups } = options;
   if (remap.size === 0 || botIds.length === 0) return;
+  const isPostgres = mainDb.dialect === 'postgres';
   for (const botId of botIds) {
-    if (mainDb.dialect === 'sqlite' && !existsSync(botMemoryDbPath(paths, botId))) continue;
+    if (!isPostgres && !existsSync(botMemoryDbPath(paths, botId))) continue;
     const memoryDb = await provider.openMemory(botId);
     try {
-      for (const [oldId, keeperId] of remap) {
-        if (mainDb.dialect === 'postgres') {
-          await memoryDb
+      const rows = isPostgres
+        ? await memoryDb
             .prepare(
-              'update memory_items set origin_conversation_id = ? where origin_conversation_id = ? and bot_id = ?',
+              'select id, origin_conversation_id, evidence_json from memory_items where bot_id = ?',
             )
-            .run(keeperId, oldId, botId);
-        } else {
-          await memoryDb
-            .prepare(
-              'update memory_items set origin_conversation_id = ? where origin_conversation_id = ?',
-            )
-            .run(keeperId, oldId);
+            .all<MemoryItemScanRow>(botId)
+        : await memoryDb
+            .prepare('select id, origin_conversation_id, evidence_json from memory_items')
+            .all<MemoryItemScanRow>();
+      const changed: MemoryRowBackup[] = [];
+      const plans: Array<{ id: string; origin: string | null; evidence: string }> = [];
+      for (const row of rows) {
+        const origin = row.origin_conversation_id;
+        const mappedOrigin = origin === null ? null : (remap.get(origin) ?? origin);
+        let mappedEvidence = row.evidence_json;
+        if (row.evidence_json.includes('conversationId')) {
+          const rewritten = rewriteEvidenceConversationIds(row.evidence_json, remap);
+          if (rewritten !== null) mappedEvidence = rewritten;
         }
+        if (mappedOrigin === origin && mappedEvidence === row.evidence_json) continue;
+        changed.push({
+          id: row.id,
+          originConversationId: origin,
+          evidenceJson: row.evidence_json,
+        });
+        plans.push({ id: row.id, origin: mappedOrigin, evidence: mappedEvidence });
       }
+      if (plans.length === 0) continue;
+      await memoryDb.transaction(
+        async (tx) => {
+          const update = isPostgres
+            ? tx.prepare(
+                'update memory_items set origin_conversation_id = ?, evidence_json = ? where id = ? and bot_id = ?',
+              )
+            : tx.prepare(
+                'update memory_items set origin_conversation_id = ?, evidence_json = ? where id = ?',
+              );
+          for (const plan of plans) {
+            if (isPostgres) {
+              await update.run(plan.origin, plan.evidence, plan.id, botId);
+            } else {
+              await update.run(plan.origin, plan.evidence, plan.id);
+            }
+          }
+        },
+        { mode: 'immediate' },
+      );
+      backups.push({ botId, rows: changed });
     } finally {
       await memoryDb.close().catch(() => undefined);
     }
+  }
+}
+
+async function restoreMemoryOrigins(options: {
+  mainDb: Database;
+  provider: Pick<DatabaseProvider, 'openMemory'>;
+  backups: readonly MemoryBackup[];
+}): Promise<void> {
+  const { mainDb, provider, backups } = options;
+  const isPostgres = mainDb.dialect === 'postgres';
+  for (const backup of backups) {
+    if (backup.rows.length === 0) continue;
+    const memoryDb = await provider.openMemory(backup.botId);
+    try {
+      await memoryDb.transaction(
+        async (tx) => {
+          const update = isPostgres
+            ? tx.prepare(
+                'update memory_items set origin_conversation_id = ?, evidence_json = ? where id = ? and bot_id = ?',
+              )
+            : tx.prepare(
+                'update memory_items set origin_conversation_id = ?, evidence_json = ? where id = ?',
+              );
+          for (const row of backup.rows) {
+            if (isPostgres) {
+              await update.run(row.originConversationId, row.evidenceJson, row.id, backup.botId);
+            } else {
+              await update.run(row.originConversationId, row.evidenceJson, row.id);
+            }
+          }
+        },
+        { mode: 'immediate' },
+      );
+    } finally {
+      await memoryDb.close().catch(() => undefined);
+    }
+  }
+}
+
+/**
+ * main.db 事务失败后的补偿：把已经改指的 runs.db / memory.db 恢复回旧会话 id。
+ * 两者各自是独立事务，无法随 main.db 一起回滚；补偿失败只告警——下次启动重跑
+ * 时，已经指向保留会话的数据会被跳过、其余会继续改指，最终收敛。
+ */
+async function compensateSideStores(options: {
+  mainDb: Database;
+  runsDb: Database | null | undefined;
+  runsBackup: RunsReassignBackup;
+  provider: Pick<DatabaseProvider, 'openMemory'> | null | undefined;
+  memoryBackups: readonly MemoryBackup[];
+  logger?: BotDirectMigrationLogger | null;
+}): Promise<void> {
+  const { mainDb, runsDb, runsBackup, provider, memoryBackups, logger } = options;
+  if (runsDb !== undefined && runsDb !== null && runsBackup.size > 0) {
+    try {
+      await restoreRuns(runsDb, runsBackup);
+    } catch (error) {
+      logger?.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'failed to restore runs.db conversation ids after bot direct migration rolled back',
+      );
+    }
+  }
+  if (provider !== undefined && provider !== null && memoryBackups.length > 0) {
+    try {
+      await restoreMemoryOrigins({ mainDb, provider, backups: memoryBackups });
+    } catch (error) {
+      logger?.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'failed to restore memory.db conversation ids after bot direct migration rolled back',
+      );
+    }
+  }
+}
+
+/**
+ * main.db 里的 profile_items.evidence_json 同样带 conversationId；在同一事务内
+ * 把指向旧会话的值改指保留会话（SQLite / PostgreSQL 均为 TEXT 列）。
+ */
+async function refreshProfileEvidence(
+  tx: Database,
+  remap: ReadonlyMap<string, string>,
+): Promise<void> {
+  if (remap.size === 0) return;
+  const rows = await tx
+    .prepare('select id, evidence_json from profile_items')
+    .all<{ id: string; evidence_json: string }>();
+  if (rows.length === 0) return;
+  const update = tx.prepare('update profile_items set evidence_json = ? where id = ?');
+  for (const row of rows) {
+    if (!row.evidence_json.includes('conversationId')) continue;
+    const rewritten = rewriteEvidenceConversationIds(row.evidence_json, remap);
+    if (rewritten === null) continue;
+    await update.run(rewritten, row.id);
   }
 }
 
@@ -997,7 +1336,7 @@ export async function migrateBotDirectConversationsAtStartup(
   const { mainDb, runsDb, provider, paths, logger } = options;
   if (await hasMarker(mainDb)) return null;
 
-  const { groups } = await collectPairable(mainDb);
+  const { groups } = await collectPairable(mainDb, logger);
   const emptySummary: BotDirectMigrationSummary = {
     pairsMigrated: 0,
     conversationsMerged: 0,
@@ -1011,7 +1350,7 @@ export async function migrateBotDirectConversationsAtStartup(
 
   let backupFile: string | null = null;
   if (mainDb.dialect === 'sqlite') {
-    backupFile = await backupMainDb(mainDb, paths, options.nowMs ?? (() => Date.now()));
+    backupFile = await backupMainDb(mainDb, paths, options.nowMs ?? (() => Date.now()), logger);
   }
 
   const remap = new Map<string, string>();
@@ -1036,19 +1375,6 @@ export async function migrateBotDirectConversationsAtStartup(
     for (const row of memberRows) affectedBots.add(row.bot_id);
   }
 
-  if (runsDb !== undefined && runsDb !== null) {
-    await reassignRuns(runsDb, remap);
-  }
-  if (provider !== undefined && provider !== null) {
-    await reassignMemoryOrigins({
-      mainDb,
-      provider,
-      paths,
-      botIds: [...affectedBots],
-      remap,
-    });
-  }
-
   const summary: BotDirectMigrationSummary = {
     pairsMigrated: 0,
     conversationsMerged: 0,
@@ -1056,15 +1382,45 @@ export async function migrateBotDirectConversationsAtStartup(
     backupFile,
   };
 
-  await mainDb.transaction(
-    async (tx) => {
-      for (const group of groups) {
-        await applyGroup(tx, group, summary);
-      }
-      await writeMarker(tx, summary, true);
-    },
-    { mode: 'immediate' },
-  );
+  let runsBackup: RunsReassignBackup = new Map();
+  const memoryBackups: MemoryBackup[] = [];
+  try {
+    if (runsDb !== undefined && runsDb !== null) {
+      runsBackup = await reassignRuns(runsDb, remap);
+    }
+    if (provider !== undefined && provider !== null) {
+      await reassignMemoryOrigins({
+        mainDb,
+        provider,
+        paths,
+        botIds: [...affectedBots],
+        remap,
+        backups: memoryBackups,
+      });
+    }
+
+    await mainDb.transaction(
+      async (tx) => {
+        for (const group of groups) {
+          await applyGroup(tx, group, summary);
+        }
+        await refreshProfileEvidence(tx, remap);
+        await writeMarker(tx, summary, true);
+      },
+      { mode: 'immediate' },
+    );
+  } catch (error) {
+    // main.db 没有提交成功：把已改指的 runs.db / memory.db 改回旧会话 id。
+    await compensateSideStores({
+      mainDb,
+      runsDb,
+      runsBackup,
+      provider,
+      memoryBackups,
+      logger,
+    });
+    throw error;
+  }
 
   if (summary.pairsMigrated > 0) {
     logger?.info(
