@@ -13,6 +13,9 @@ import {
   createProvider,
   isModelType,
   type Api,
+  type ClassifierContext,
+  type ClassifierModel,
+  type ClassifierResult,
   type Credential,
   type CredentialStore,
   type Model,
@@ -26,6 +29,7 @@ export type AnyModel = Model<Api>;
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy';
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy';
+import { typesafeSystemOneApi } from '@earendil-works/pi-ai/api/typesafe-system-one.lazy';
 import {
   builtinProviders,
   getBuiltinProviders,
@@ -427,6 +431,75 @@ export function buildModelRegistry(deps: {
   }
 
   return models;
+}
+
+/**
+ * 结构化决策模型（TypeSafe System One 协议，如阿里云百炼 `decision-model`）的
+ * 一次分类调用。System One 是分类器协议（`POST {baseUrl}/systemone`），不在对话
+ * 注册表里；Key 仍走同一 credentialStore 按请求轮换（`apiKey` 覆盖优先，供设置
+ * 页测试未保存 Key）。
+ */
+export async function classifySystemOneModel(input: {
+  settings: Settings;
+  secrets: SecretsService;
+  logger: CoreLogger;
+  provider: string;
+  model: string;
+  /** compatible-mode 根（`…/compatible-mode/v1`）；pi-ai 在其后拼 `/systemone`。 */
+  baseUrl: string;
+  context: ClassifierContext;
+  signal: AbortSignal;
+  /** Unsaved key override (providers.test) or a single selected key. */
+  apiKey?: string;
+}): Promise<ClassifierResult> {
+  const instance = findProviderInstance(input.settings, input.provider);
+  if (instance === undefined) {
+    throw new AppError('NOT_FOUND', `供应商实例 "${input.provider}" 不存在`);
+  }
+  if (!instance.enabled) {
+    throw new AppError('PROVIDER_UNAVAILABLE', `供应商 ${instance.name} 已停用`);
+  }
+  const credentialStore = buildCredentialStore({
+    secrets: input.secrets,
+    logger: input.logger,
+  });
+  const models = createModels({ credentials: credentialStore });
+  const model: ClassifierModel<'typesafe-system-one'> = {
+    type: 'classifier',
+    id: input.model,
+    name: input.model,
+    api: 'typesafe-system-one',
+    provider: instance.id,
+    baseUrl: input.baseUrl,
+    input: ['text'],
+    contextWindow: 256_000,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  models.setProvider(
+    createProvider({
+      id: instance.id,
+      name: instance.name,
+      baseUrl: input.baseUrl,
+      auth: {
+        apiKey: {
+          name: instance.name,
+          resolve: async ({ credential }) => {
+            const key =
+              credential?.type === 'api_key'
+                ? credential.key
+                : await nextProviderApiKey(input.secrets, instance.id);
+            return { auth: { apiKey: key ?? 'unused' } };
+          },
+        },
+      },
+      models: [model],
+      classifiers: { 'typesafe-system-one': typesafeSystemOneApi() },
+    }),
+  );
+  return await models.classify(model, input.context, {
+    signal: input.signal,
+    ...(input.apiKey !== undefined && input.apiKey.length > 0 ? { apiKey: input.apiKey } : {}),
+  });
 }
 
 /** data URI → pi-ai ImageContent 的 base64 + mime；非 data URI 返回 null。 */

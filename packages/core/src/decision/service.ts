@@ -8,7 +8,11 @@ import {
   isDecisionModelConfigured,
   type DecisionModelCompletionInput,
 } from './model.js';
-import { buildPermissionDecisionPrompt, sanitizeDecisionValue } from './prompt.js';
+import {
+  buildPermissionDecisionPrompt,
+  PERMISSION_DECISION_POLICY_PROMPT,
+  sanitizeDecisionValue,
+} from './prompt.js';
 import {
   permissionDecisionOutputSchema,
   type PermissionDecisionLogOutcome,
@@ -245,6 +249,8 @@ export class PermissionDecisionService {
           model: config.model,
           systemPrompt,
           prompt: userPrompt,
+          instructions: PERMISSION_DECISION_POLICY_PROMPT,
+          state: sanitizedPayload,
           signal: controller.signal,
         }),
         controller.signal,

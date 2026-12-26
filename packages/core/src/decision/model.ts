@@ -1,6 +1,8 @@
 import { AppError, type Settings } from '@kepcup/shared';
+import type { ClassifierResult } from '@earendil-works/pi-ai';
 import {
   buildModelRegistry,
+  classifySystemOneModel,
   mapProviderError,
   readProviderEntries,
   resolveModel,
@@ -8,6 +10,12 @@ import {
 import { providerTestSessionId } from '../agent/model-session-id.js';
 import type { SecretsService } from '../domain/secrets.js';
 import type { CoreLogger } from '../infra/logger.js';
+import {
+  buildSystemOneVerdictContext,
+  isDashScopeSystemOneModel,
+  resolveDashScopeSystemOneBaseUrl,
+  systemOneDecisionJson,
+} from './systemone.js';
 
 export interface DecisionModelCompletionInput {
   settings: Settings;
@@ -21,6 +29,13 @@ export interface DecisionModelCompletionInput {
   maxTokens?: number;
   /** Unsaved key override (providers.test), or a single selected key. */
   apiKey?: string;
+  /**
+   * Question instructions for System One decision models (the policy without
+   * the chat JSON-output contract); defaults to `systemPrompt`.
+   */
+  instructions?: string;
+  /** Structured sanitized context for System One `state` (avoids re-parsing `prompt`). */
+  state?: unknown;
 }
 
 /**
@@ -65,6 +80,12 @@ export async function completeDecisionModel(input: DecisionModelCompletionInput)
   if (!instance.enabled) {
     throw new AppError('PROVIDER_UNAVAILABLE', `供应商 ${instance.name} 已停用`);
   }
+  // 阿里云百炼决策模型（decision-model 系列）走独立的 TypeSafe System One 协议
+  // （POST {compatible-mode/v1}/systemone，state + typed questions），不是 chat
+  // completions；通用模型继续走下面的 OpenAI 兼容 / Anthropic 对话路径。
+  if (isDashScopeSystemOneModel(instance, input.model)) {
+    return await completeSystemOneDecision(input, instance);
+  }
   const models = buildModelRegistry({
     settings: input.settings,
     secrets: input.secrets,
@@ -105,4 +126,44 @@ export async function completeDecisionModel(input: DecisionModelCompletionInput)
     .map((block) => (block as { text: string }).text)
     .join('')
     .trim();
+}
+
+/** One classification call through the DashScope System One decision protocol. */
+async function completeSystemOneDecision(
+  input: DecisionModelCompletionInput,
+  instance: { id: string; baseUrl?: string },
+): Promise<string> {
+  const baseUrl = resolveDashScopeSystemOneBaseUrl(instance.baseUrl);
+  const context = buildSystemOneVerdictContext({
+    instructions: input.instructions ?? input.systemPrompt,
+    prompt: input.prompt,
+    ...(input.state !== undefined ? { state: input.state } : {}),
+  });
+  let result: ClassifierResult;
+  try {
+    result = await classifySystemOneModel({
+      settings: input.settings,
+      secrets: input.secrets,
+      logger: input.logger,
+      provider: instance.id,
+      model: input.model,
+      baseUrl,
+      context,
+      signal: input.signal,
+      ...(input.apiKey !== undefined && input.apiKey.length > 0 ? { apiKey: input.apiKey } : {}),
+    });
+  } catch (error) {
+    if (input.signal.aborted) {
+      throw new AppError('PROVIDER_UNREACHABLE', '决策模型请求超时或已取消');
+    }
+    if (error instanceof AppError) throw error;
+    throw mapProviderError(error);
+  }
+  if (input.signal.aborted || result.stopReason === 'aborted') {
+    throw new AppError('PROVIDER_UNREACHABLE', '决策模型请求超时或已取消');
+  }
+  if (result.stopReason === 'error') {
+    throw mapProviderError(new Error(result.errorMessage ?? '决策模型请求失败'));
+  }
+  return systemOneDecisionJson(result);
 }
