@@ -8102,7 +8102,15 @@ export class Orchestrator {
     }
   }
 
-  /** `continues_task_id` replay of a task (D75 §7.1, D56 budget). */
+  /**
+   * `continues_task_id` replay of a task (D75 §7.1, D56 budget).
+   *
+   * 只重放显式 `continues_task_id` 指向的源任务步骤，不是配对会话的对话历史。
+   * D157 收尾：`bot_direct` 配对会话的任务轮同样不携带配对历史（由系统提示词的
+   * `<bot_pair_rules>` 指引执行方按需调用 `get_messages_around(conversation_id=…)`
+   * 回读）——不要在此处接回 summary / recent 之类的会话历史，否则会破坏
+   * 「Bot 间对话不携带历史」的约束。
+   */
   async #taskContinuation(brief: TaskBrief): Promise<ContinuationPlan | null> {
     if (brief.continuesTaskId === null) return null;
     const source = await this.#deps.runs.get(brief.continuesTaskId);

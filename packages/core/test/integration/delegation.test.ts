@@ -658,6 +658,12 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
     expect(bReq.lastUserText()).toContain('它们的结果会自动交给对方、由它转述给用户');
     const aFirst = requests.find((req) => req.lastUserText().includes('让小乙查 X'))!;
     expect(JSON.stringify(aFirst.body.tools)).toContain('不会发给 B');
+    // D157 收尾：bot_direct 的任务轮同样不携带配对历史，系统提示词含 <bot_pair_rules>。
+    const taskReq = requests.find(isTaskWake)!;
+    expect(taskReq).toBeDefined();
+    expect(body(taskReq)).not.toContain('<conversation_context>');
+    expect(body(taskReq)).not.toContain('<recent_messages>');
+    expect(systemText(taskReq)).toContain('<bot_pair_rules>');
   }, 60_000);
 
   it('B 私聊有后续交代：任务完成后结果回投到 B 私聊（internal），后续事务能在 B 对话里续跑', async () => {
@@ -1219,14 +1225,20 @@ describe('D157 收尾：Bot 间对话不携带历史，B 可主动回读', () =>
       (req) => isDelegatedTrigger(req) && req.lastUserText().includes('BETA-2'),
     )!;
     expect(bSecond).toBeDefined();
-    // 第二轮发给 B 的请求：没有 <conversation_context> / <recent_messages> 历史块，也不含上一轮往来。
-    const secondUserText = bSecond.lastUserText();
-    expect(secondUserText).not.toContain('<conversation_context>');
-    expect(secondUserText).not.toContain('<recent_messages>');
-    expect(secondUserText).not.toContain('ALPHA-1-RESULT');
-    expect(secondUserText).not.toContain(firstTask);
-    // 本次委派内容完整送达。
-    expect(secondUserText).toContain('BETA-2');
+    // 第二轮发给 B 的请求（回读 get_messages_around 之前）：整个请求的所有消息
+    // （system / user / assistant 任意角色）都没有 <conversation_context> /
+    // <recent_messages> 历史块，也不含上一轮往来哨兵——即便将来历史被拆成单独的
+    // user / system 消息注入，这里的 whole-request 断言也能抓到。
+    const secondBody = body(bSecond);
+    expect(secondBody).not.toContain('<conversation_context>');
+    expect(secondBody).not.toContain('<recent_messages>');
+    expect(secondBody).not.toContain('ALPHA-1');
+    expect(secondBody).not.toContain('ALPHA-1-RESULT');
+    expect(secondBody).not.toContain(firstTask);
+    // 本次委派内容完整送达（所有消息里能读到 BETA-2）。
+    expect(secondBody).toContain('BETA-2');
+    expect(bSecond.lastUserText()).not.toContain('ALPHA-1');
+    expect(bSecond.lastUserText()).toContain('BETA-2');
     // 提示词：Bot 间对话不携带历史 + 给出当前配对会话的 conversation_id 供主动回读。
     const secondSystem = systemText(bSecond);
     expect(secondSystem).toContain('<bot_pair_rules>');
