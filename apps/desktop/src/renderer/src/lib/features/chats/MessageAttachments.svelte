@@ -128,9 +128,11 @@
     {@const kind = kindOf(attachment.mime)}
     {@const state = stateOf(attachment)}
     {#if kind === 'image' && !state.failed}
+      <!-- 图片缩略图：固定 86×86 正方形，图片 object-cover 按比例填满裁切（无内边距 / 空隙）；
+           多图由外层 flex-wrap 横向排列、超出一行自动换行。 -->
       <button
         type="button"
-        class="group relative overflow-hidden rounded-xl border border-border/50"
+        class="group relative size-[86px] shrink-0 overflow-hidden rounded-xl border border-border/50 p-0"
         onclick={() => openLightbox(attachment)}
         data-testid="attachment-image"
         aria-label={t('attachments.openPreview', { name: attachment.fileName })}
@@ -139,13 +141,13 @@
           <img
             src={state.url}
             alt={attachment.fileName}
-            class="max-h-56 min-h-16 max-w-64 min-w-16 object-cover"
+            class="block size-full object-cover"
             loading="lazy"
             onerror={() => markImageFailed(attachment)}
           />
         {:else}
           <div
-            class="flex h-28 w-44 items-center justify-center bg-muted/40"
+            class="flex size-full items-center justify-center bg-muted/40"
             data-testid="attachment-image-loading"
           >
             <ImageIcon class="size-5 animate-pulse text-muted-foreground" />
