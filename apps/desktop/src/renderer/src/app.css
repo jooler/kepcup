@@ -75,15 +75,21 @@
   /* 全局弹层拖拽带高度（window-drag-band.ts）：全屏浮层内容按它下移。 */
   --window-drag-band-height: 40px;
   /*
-   * 弹框（Dialog / Sheet）设计 token：参考 Astryx Dialog（@astryxdesign/core v0.7.36，
-   * meta/astryx：packages/core/src/Dialog/Dialog.tsx、theme/tokens.stylex.ts）。
-   * 只借鉴结构量（圆角 / 阴影 / 遮罩 / 尺寸 / 动效），颜色仍走本项目主题变量。
-   * 标准弹框按 Astryx 不画边框（边框仅 forced-colors 下补 1px CanvasText）。
+   * 弹框（Dialog / Sheet）设计 token：参考 Astryx Dialog（@astryxdesign/core v0.7.36
+   * Dialog.tsx + @astryxdesign/theme-neutral：neutralTheme.ts / dist/theme.css）。
+   * 圆角 / 阴影 / 遮罩 / 表面色对齐 neutral 主题，颜色落到本项目主题变量体系。
+   * 边框来源：neutral 主题深色 --shadow-high 自带 inset 0 0 0 1px oklch(1 0 0 / 15%)，
+   * 就是截图里那圈 1px 浅边（浅色 --shadow-high 的 inset 为 transparent）。这里深浅主题
+   * 都要可见边框，故拆成独立 --dialog-border 用真实 border 实现：box-sizing 全局为
+   * border-box，不改变外框尺寸；sheet 只需单侧边线、forced-colors 下也直接沿用
+   * CanvasText 覆盖，所以不塞进 box-shadow。浅色取 10% 黑，与深色 15% 白观感强度相当。
    */
+  --dialog-surface: oklch(1 0 0); /* #ffffff，Astryx --color-background-surface（浅色） */
+  --dialog-border: oklch(0 0 0 / 0.1); /* 浅色 1px 描边 */
   --dialog-radius: 0.75rem; /* --radius-container: 12px */
   --dialog-shadow:
-    0 2px 2px oklch(0 0 0 / 0.1), 0 8px 24px oklch(0 0 0 / 0.1); /* --shadow-high（浅色） */
-  --dialog-overlay: oklch(0 0 0 / 0.4); /* --color-overlay（浅色 40%） */
+    0 4px 6px oklch(0 0 0 / 0.1), 0 12px 24px oklch(0 0 0 / 0.15); /* --shadow-high（浅色，outer） */
+  --dialog-overlay: oklch(0 0 0 / 0.5); /* Astryx neutral --color-overlay（浅色 #00000080） */
   --dialog-width: 25rem; /* 默认宽 400px */
   --dialog-enter-duration: 550ms; /* --duration-medium-max */
   --dialog-exit-duration: 175ms; /* --duration-exit = --duration-fast */
@@ -146,9 +152,12 @@
   --git-commit-button: #0e639c;
   --git-commit-button-hover: #1177bb;
   --git-commit-button-foreground: #ffffff;
+  /* #262626，Astryx --color-background-surface（深色 dark[15]） */
+  --dialog-surface: oklch(0.269 0 0);
+  --dialog-border: oklch(1 0 0 / 0.15); /* 同 Astryx --shadow-high（深色）inset 0 0 0 1px */
   --dialog-shadow:
-    0 2px 2px oklch(0 0 0 / 0.2), 0 8px 24px oklch(0 0 0 / 0.3); /* --shadow-high（深色） */
-  --dialog-overlay: oklch(0 0 0 / 0.6); /* --color-overlay（深色 60%） */
+    0 4px 6px oklch(0 0 0 / 0.5), 0 12px 24px oklch(0 0 0 / 0.7); /* --shadow-high（深色，outer） */
+  --dialog-overlay: oklch(0 0 0 / 0.8); /* Astryx neutral --color-overlay（深色 #000000CC） */
 }
 
 /*
@@ -278,6 +287,8 @@ html.platform-mac main {
   --color-sidebar-ring: var(--sidebar-ring);
   --radius-dialog: var(--dialog-radius);
   --shadow-dialog: var(--dialog-shadow);
+  --color-dialog-surface: var(--dialog-surface);
+  --color-dialog-border: var(--dialog-border);
   --color-dialog-overlay: var(--dialog-overlay);
   /* 0.8125rem = 13px，0.875rem = 14px。行高不写时会跟着字号同比缩放。 */
   --text-sm: 0.875rem;
@@ -383,7 +394,7 @@ html.platform-mac main {
   animation: kc-dialog-fade-out var(--dialog-exit-duration) var(--dialog-exit-ease) forwards;
 }
 
-/* Astryx Dialog FR9：标准弹框无边框，只在系统强制对比度模式下补 1px 实线边缘。 */
+/* 强制对比度模式下边框颜色统一交给系统 CanvasText（平常用 --dialog-border）。 */
 @media (forced-colors: active) {
   [data-slot='dialog-content'],
   [data-slot='sheet-content'] {
