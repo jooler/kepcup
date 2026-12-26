@@ -17,6 +17,8 @@ describe('扩展中心市场：插件详情页内容限宽并居中', () => {
     expect(tag).toContain('mx-auto');
     expect(tag).toContain('w-full');
     expect(tag).toContain('max-w-5xl');
+    // 顶部留大号 padding（40px），不要退回只有顶栏下方的 mb-3。
+    expect(tag).toContain('pt-10');
 
     // 详情正文与缺失态都在限宽容器内。
     const end = SOURCE.indexOf('{/if}', SOURCE.indexOf('{@render detail(detailEntry)}'));

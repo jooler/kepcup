@@ -423,7 +423,9 @@
   {:else if current.kind === 'detail'}
     <!-- 详情页按长文档阅读：限宽 + 居中（与设置「模型」「智能体」分区同宽 max-w-5xl），
          窗口继续变宽时不再把描述 / 元数据拉长；滚动容器仍全宽，滚动条贴应用右缘。 -->
-    <div class="mx-auto w-full max-w-5xl" data-testid="plugins-market-detail-frame">
+    <!-- 顶部大号留白（pt-10 = 40px，加上顶栏下方 mb-3 共 52px）：详情页像独立阅读页，
+         头部与面包屑之间拉开呼吸感；首页 / 类别 / 搜索不受影响。 -->
+    <div class="mx-auto w-full max-w-5xl pt-10" data-testid="plugins-market-detail-frame">
       {#if detailEntry !== null}
         {@render detail(detailEntry)}
       {:else}
