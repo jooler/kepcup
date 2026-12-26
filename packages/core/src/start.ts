@@ -75,6 +75,7 @@ import { selectKeystore, type Keystore } from './infra/keystore.js';
 import { deriveKey, generateMasterKey, KEY_INFO, MASTER_KEY_BYTES } from './infra/crypto.js';
 import { migrationTargetVersion } from './infra/migrate.js';
 import { migrateEmbeddedMediaAtStartup } from './infra/media-migration.js';
+import { migrateBotDirectConversationsAtStartup } from './domain/bot-direct-migration.js';
 import { RunRequestPayloadStore } from './infra/run-payload-store.js';
 import { restoreDatabaseBackup } from './infra/backup.js';
 import { createSqliteProvider, type Database, type DatabaseProvider } from './data/index.js';
@@ -1521,6 +1522,24 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       logger.warn(
         { error: error instanceof Error ? error.message : String(error) },
         'embedded media migration failed; will retry on next start',
+      );
+    }
+    // D157 阶段 3：把历史「一次委托一个 bot_direct 交换会话」按 Bot 对合并成
+    // 持久配对会话（幂等；事务失败回滚，下次启动重试）。必须在 delegation
+    // recover 的孤儿清理之前执行，让已被引用的遗留会话先回填 pair_key。
+    try {
+      await migrateBotDirectConversationsAtStartup({
+        mainDb,
+        runsDb,
+        provider,
+        paths,
+        logger,
+        nowMs: () => clock.now(),
+      });
+    } catch (error) {
+      logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'bot direct conversation migration failed; will retry on next start',
       );
     }
 
