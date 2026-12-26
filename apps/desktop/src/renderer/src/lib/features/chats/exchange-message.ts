@@ -16,6 +16,23 @@ export interface ExchangeMessageShape {
   side: 'issuer' | 'executor';
 }
 
+/**
+ * Bot↔Bot 消息列表的头像列：头像 40px（size-10）+ 行内 gap 8px（gap-2）。
+ * 消息行（ChatMessageRow）与消息流里的其它元素（卡片 / 系统提示 / 状态行）
+ * 共用这组类，非消息行元素用同尺寸占位 + 同一个 gap 让出头像列，左缘才能
+ * 与气泡列对齐。
+ */
+export const EXCHANGE_AVATAR_SIZE_CLASS = 'size-10';
+export const EXCHANGE_AVATAR_SPACER_CLASS = 'size-10 shrink-0';
+export const EXCHANGE_ROW_GAP_CLASS = 'gap-2';
+
+/** 是否为 Bot↔Bot 会话（`bot_direct`）。 */
+export function isExchangeConversation(
+  conversation: Pick<Conversation, 'type'> | null | undefined,
+): boolean {
+  return conversation?.type === 'bot_direct';
+}
+
 export function exchangeMessageShape(
   conversation: Pick<Conversation, 'type' | 'fromBotId'> | null | undefined,
   message: Message,

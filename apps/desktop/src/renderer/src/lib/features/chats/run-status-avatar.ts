@@ -1,4 +1,5 @@
 import type { ConversationType } from '@kepcup/shared';
+import { EXCHANGE_AVATAR_SPACER_CLASS } from './exchange-message';
 
 /**
  * 状态行头像尺寸：与消息行左侧头像列同宽，状态文字才能和上方气泡左缘对齐。
@@ -6,7 +7,7 @@ import type { ConversationType } from '@kepcup/shared';
  * 会话两侧头像都是 40px（size-10），状态行跟着用同一档。
  */
 export function runStatusAvatarSizeClass(type: ConversationType | null | undefined): string {
-  return type === 'bot_direct' ? 'size-10 shrink-0' : 'size-7 shrink-0';
+  return type === 'bot_direct' ? EXCHANGE_AVATAR_SPACER_CLASS : 'size-7 shrink-0';
 }
 
 /** 首字母占位的字号：跟随上面的尺寸档（40px → 20px，28px → text-sm）。 */
