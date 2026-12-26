@@ -128,7 +128,7 @@
       variant="ghost"
       size="icon"
       class="app-no-drag size-8 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
-      onclick={() => delegations.closeDetail()}
+      onclick={() => delegations.closeDetail({ restoreFocus: true })}
       aria-label={t('delegation.backToChat')}
       title={t('delegation.backToChat')}
       data-testid="delegation-detail-back"
@@ -221,7 +221,7 @@
     <button
       type="button"
       class="cursor-pointer rounded-full border border-border/25 bg-background px-5 py-2 text-sm font-medium shadow-xl backdrop-blur transition-colors hover:bg-accent/40 dark:border-input/25 dark:bg-background"
-      onclick={() => delegations.closeDetail()}
+      onclick={() => delegations.closeDetail({ restoreFocus: true })}
       data-testid="delegation-detail-close"
     >
       {t('delegation.closeExchange')}

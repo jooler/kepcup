@@ -1,3 +1,4 @@
+import { releaseFocusBeforeHide, restoreFocusAfterOverlay } from '$lib/focus-release';
 import { messageViewer } from '../chats/message-viewer.svelte';
 import type { MessageViewerHost } from '../chats/message-viewer-scope';
 
@@ -35,6 +36,8 @@ export interface OpenReportDocument {
 
 class ReportViewerState {
   current: OpenReportDocument | null = $state(null);
+  /** 打开前持有焦点的元素（下层马上会被 inert + aria-hidden，已先移走），关闭时归还。 */
+  #focusReturn: HTMLElement | null = null;
 
   get open(): boolean {
     return this.current !== null;
@@ -43,6 +46,9 @@ class ReportViewerState {
   show(document: OpenReportDocument): void {
     // 同一时间只允许一个全文类浮层：打开报告时收起消息全屏查看（反之亦然）。
     messageViewer.close();
+    // 对话区（或看板对话列）马上会被置 inert + aria-hidden：先把焦点从封面卡
+    // 移走，否则 Chromium 报 "Blocked aria-hidden ... descendant retained focus"。
+    this.#focusReturn = releaseFocusBeforeHide();
     this.current = {
       messageId: document.messageId,
       messageSeq: document.messageSeq,
@@ -64,7 +70,11 @@ class ReportViewerState {
   }
 
   close(): void {
+    if (this.current === null) return;
     this.current = null;
+    const target = this.#focusReturn;
+    this.#focusReturn = null;
+    restoreFocusAfterOverlay(target);
   }
 }
 

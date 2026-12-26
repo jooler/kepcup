@@ -1,4 +1,5 @@
 import type { Message } from '@kepcup/shared';
+import { releaseFocusBeforeHide, restoreFocusAfterOverlay } from '$lib/focus-release';
 import type { MentionTarget } from './composer-text';
 import { composerTextToMarkdown } from './user-markdown';
 import { isVoiceMessage } from './voice-message';
@@ -40,17 +41,26 @@ export interface OpenMessageDocument {
 
 class MessageViewerState {
   current: OpenMessageDocument | null = $state(null);
+  /** 打开前持有焦点的元素（下层马上会被 inert + aria-hidden，已先移走），关闭时归还。 */
+  #focusReturn: HTMLElement | null = null;
 
   get open(): boolean {
     return this.current !== null;
   }
 
   show(document: OpenMessageDocument): void {
+    // 对话区（或看板对话列）马上会被置 inert + aria-hidden：先把焦点从消息行 /
+    // 菜单移走，否则 Chromium 报 "Blocked aria-hidden ... descendant retained focus"。
+    this.#focusReturn = releaseFocusBeforeHide();
     this.current = { ...document, mentions: [...document.mentions] };
   }
 
   close(): void {
+    if (this.current === null) return;
     this.current = null;
+    const target = this.#focusReturn;
+    this.#focusReturn = null;
+    restoreFocusAfterOverlay(target);
   }
 }
 

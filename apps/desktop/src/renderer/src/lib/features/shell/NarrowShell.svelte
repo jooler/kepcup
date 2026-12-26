@@ -1,6 +1,7 @@
 <script lang="ts">
   import { chat } from '$lib/stores/chat.svelte';
   import { botPairs } from '$lib/stores/bot-pairs.svelte';
+  import { releaseFocusBeforeHide } from '$lib/focus-release';
   import * as Sidebar from '$lib/components/ui/sidebar';
   import * as Tooltip from '$lib/components/ui/tooltip';
   import AppSidebar from '$lib/features/sidebar/AppSidebar.svelte';
@@ -53,6 +54,16 @@
   );
   const showTabBar = $derived(showNarrowTabBar(currentTab, showDetail, narrowLayout.botDetailOpen));
 
+  // 详情层打开时列表层会 inert + aria-hidden：在 DOM 更新前先把焦点从列表里移走，
+  // 否则 Chromium 报 "Blocked aria-hidden ... descendant retained focus"。
+  let listLayer = $state<HTMLDivElement | null>(null);
+  let detailWasShown = false;
+  $effect.pre(() => {
+    const shown = showDetail;
+    if (shown && !detailWasShown) releaseFocusBeforeHide(listLayer);
+    detailWasShown = shown;
+  });
+
   // 会话变化 → 对话 tab。扩展中心深链 → 扩展 tab 由 shell.openExtensionCenter 直接
   // selectTab（narrow-routing.svelte.ts 的头注释）。依赖细节与回归见该模块。
   bindNarrowRouting({
@@ -74,6 +85,7 @@
         <div
           class="absolute inset-0 isolate flex min-h-0 min-w-0 flex-col"
           data-testid="narrow-list-layer"
+          bind:this={listLayer}
           inert={showDetail}
           aria-hidden={showDetail ? 'true' : undefined}
         >

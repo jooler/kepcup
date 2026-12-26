@@ -1,4 +1,5 @@
 import type { GitFileStatus } from '@kepcup/shared';
+import { releaseFocusBeforeHide, restoreFocusAfterOverlay } from '$lib/focus-release';
 import type { SourceId } from '$lib/rpc/connections.svelte';
 
 /**
@@ -39,7 +40,9 @@ class GitDiffState {
   #focusReturn: HTMLElement | null = null;
 
   open(target: GitDiffTarget, trigger: HTMLElement | null = null): void {
-    this.#focusReturn = trigger;
+    // 下层（对话区 / 任务页 / 委派详情）马上会被置 inert + aria-hidden：先把焦点移走。
+    const active = releaseFocusBeforeHide();
+    this.#focusReturn = trigger ?? active;
     this.target = target;
   }
 
@@ -48,10 +51,7 @@ class GitDiffState {
     this.target = null;
     const focus = options.restoreFocus === true ? this.#focusReturn : null;
     this.#focusReturn = null;
-    if (focus === null) return;
-    setTimeout(() => {
-      if (focus.isConnected) focus.focus({ preventScroll: true });
-    }, 0);
+    restoreFocusAfterOverlay(focus);
   }
 }
 

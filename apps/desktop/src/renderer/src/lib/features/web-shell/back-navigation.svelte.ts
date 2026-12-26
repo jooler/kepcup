@@ -515,10 +515,10 @@ function closeTopLayer(): void {
       reportViewer.close();
       return;
     case 'delegationDetail':
-      delegations.closeDetail();
+      delegations.closeDetail({ restoreFocus: true });
       return;
     case 'botPair':
-      botPairs.close();
+      botPairs.close({ restoreFocus: true });
       return;
     case 'cancelProjectCompose':
       chat.cancelProjectCompose();

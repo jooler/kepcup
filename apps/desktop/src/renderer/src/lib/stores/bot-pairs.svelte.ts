@@ -1,4 +1,5 @@
 import { messagePreviewText, type Conversation, type Message } from '@kepcup/shared';
+import { releaseFocusBeforeHide, restoreFocusAfterOverlay } from '$lib/focus-release';
 import { core } from '$lib/rpc/client.svelte';
 import { sortBotPairs, type BotPairItem } from '../features/bot-pairs/bot-pairs-view';
 
@@ -22,6 +23,8 @@ export class BotPairsState {
   pairs = $state<BotPairItem[]>([]);
   /** 当前打开的配对会话 id（null = 关闭详情覆盖层）。 */
   openConversationId = $state<string | null>(null);
+  /** 打开前持有焦点的元素（下层马上会被 inert + aria-hidden，已先移走），返回时归还。 */
+  #focusReturn: HTMLElement | null = null;
   #started = false;
   #pulling: Promise<void> | null = null;
   #refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -120,11 +123,18 @@ export class BotPairsState {
   }
 
   open(conversationId: string): void {
+    // 详情层会把对话区置 inert + aria-hidden：先把焦点从左栏 Bot 对话条目移走。
+    this.#focusReturn = releaseFocusBeforeHide();
     this.openConversationId = conversationId;
   }
 
-  close(): void {
+  /** `restoreFocus` is only for explicit returns (back / close): give focus back. */
+  close(options: { restoreFocus?: boolean } = {}): void {
+    if (this.openConversationId === null) return;
     this.openConversationId = null;
+    const target = options.restoreFocus === true ? this.#focusReturn : null;
+    this.#focusReturn = null;
+    restoreFocusAfterOverlay(target);
   }
 }
 

@@ -1,4 +1,5 @@
 import type { AskUserValues, Run, TaskView } from '@kepcup/shared';
+import { releaseFocusBeforeHide, restoreFocusAfterOverlay } from '$lib/focus-release';
 import { core } from '$lib/rpc/client.svelte';
 import { connections, parseRefKey, refKey, type SourceId } from '$lib/rpc/connections.svelte';
 import { isActiveTask } from '$lib/features/tasks/task-view';
@@ -303,7 +304,10 @@ class TasksState {
   ): void {
     if (taskId.length === 0) return;
     this.#rememberTaskSource(taskId, source);
-    this.#focusReturn = trigger ?? currentFocusElement();
+    // 任务页会把下层（对话区 / 委派详情 / Bot 对话）置 inert + aria-hidden：
+    // 先把焦点从触发控件移走，关闭时再还给触发元素。
+    const active = releaseFocusBeforeHide();
+    this.#focusReturn = trigger ?? active;
     this.openTaskId = taskId;
     this.#openConversationId = conversationId;
     if (conversationId !== null) {
@@ -348,12 +352,7 @@ class TasksState {
     this.openTaskId = null;
     const target = options.restoreFocus === true ? this.#focusReturn : null;
     this.#focusReturn = null;
-    if (target === null) return;
-    // A timer (not a microtask) runs after Svelte restored the conversation's
-    // display, so the hidden trigger is focusable again.
-    setTimeout(() => {
-      if (target.isConnected) target.focus({ preventScroll: true });
-    }, 0);
+    restoreFocusAfterOverlay(target);
   }
 
   /**
@@ -564,10 +563,3 @@ class TasksState {
 }
 
 export const tasks = new TasksState();
-
-/** `document.activeElement` when a DOM exists (store tests run without one). */
-function currentFocusElement(): HTMLElement | null {
-  if (typeof document === 'undefined' || typeof HTMLElement === 'undefined') return null;
-  const active = document.activeElement;
-  return active instanceof HTMLElement ? active : null;
-}

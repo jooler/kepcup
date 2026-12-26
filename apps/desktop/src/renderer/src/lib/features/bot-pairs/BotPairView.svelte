@@ -113,7 +113,7 @@
       variant="ghost"
       size="icon"
       class="app-no-drag size-8 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
-      onclick={() => botPairs.close()}
+      onclick={() => botPairs.close({ restoreFocus: true })}
       aria-label={t('botPair.backToChat')}
       title={t('botPair.backToChat')}
       data-testid="bot-pair-back"
@@ -197,7 +197,7 @@
     <button
       type="button"
       class="cursor-pointer rounded-full border border-border/25 bg-background px-5 py-2 text-sm font-medium shadow-xl backdrop-blur transition-colors hover:bg-accent/40 dark:border-input/25 dark:bg-background"
-      onclick={() => botPairs.close()}
+      onclick={() => botPairs.close({ restoreFocus: true })}
       data-testid="bot-pair-close"
     >
       {t('botPair.close')}
