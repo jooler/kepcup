@@ -28,14 +28,43 @@ import type { CheckpointService } from './checkpoints.js';
 import { buildWorkdirSection, WORKDIR_SECTION_BUDGET } from './context.js';
 import { gitCliAvailable, runGitRemote, type GitRemoteOperation } from './git-remote.js';
 import {
+  abortGitRebase,
+  addGitRemote,
+  applyGitStash,
+  checkoutGitRef,
   commitGitChanges,
+  createGitBranch,
+  createGitTag,
+  createGitWorktree,
+  deleteGitBranch,
+  deleteGitTag,
+  deleteRemoteGitBranch,
+  deleteRemoteGitTag,
   discardGitPaths,
+  dropAllGitStashes,
+  dropGitStash,
+  fetchGit,
+  listRemoteGitTags,
+  mergeGit,
+  pullGit,
+  pushGit,
+  pushGitTags,
+  readGitBranches,
   readGitCommitDiff,
   readGitCommitFiles,
   readGitDiff,
   readGitLog,
+  readGitRemotes,
+  readGitStashes,
   readGitStatus,
+  readGitTags,
+  rebaseGit,
+  removeGitRemote,
+  renameGitBranch,
+  setGitRemoteUrl,
+  stashGitChanges,
   stageGitPaths,
+  undoLastGitCommit,
   unstageGitPaths,
 } from './git-workspace.js';
 import { readWorktreeMeta, isWorktreePathOf, type WorktreeService } from './worktree.js';
@@ -274,11 +303,26 @@ export class WorkdirRuntime {
 
   // --- lookups ---------------------------------------------------------------
 
-  /** Card chats use their parent project's bindings; every other type owns them. */
-  async #scopedConversation(conversationId: string | null) {
+  /**
+   * Card chats use their parent project's bindings; every other type owns
+   * them. D157: a persistent `bot_direct` pair conversation owns NO bindings —
+   * the acting bot resolves dynamically to its own direct chat (same owner
+   * principal) so delegated work keeps the executor's workdir bindings without
+   * copying them onto the pair conversation. Without a botId a `bot_direct`
+   * conversation has no bindings (UI does not bind workdirs on it).
+   */
+  async #scopedConversation(conversationId: string | null, botId?: string | null) {
     if (conversationId === null) return null;
     const conv = await this.#deps.conversations.get(conversationId);
     if (conv === null) return null;
+    if (conv.type === 'bot_direct') {
+      if (botId === null || botId === undefined || botId.length === 0) return null;
+      const owner = conv.ownerPrincipalId ?? null;
+      const direct = (await this.#deps.conversations.listDirectByBot(botId)).find(
+        (candidate) => !candidate.readOnly && (candidate.ownerPrincipalId ?? null) === owner,
+      );
+      return direct ?? null;
+    }
     if (conv.type === 'card') {
       const projectId = projectScopeOf(conv);
       return projectId === null ? null : await this.#deps.conversations.get(projectId);
@@ -293,8 +337,11 @@ export class WorkdirRuntime {
    * conversation has no `conversation_workdirs` row yet (pre-migration data /
    * direct test setup).
    */
-  async boundBindings(conversationId: string | null): Promise<ConversationWorkdirBinding[]> {
-    const scoped = await this.#scopedConversation(conversationId);
+  async boundBindings(
+    conversationId: string | null,
+    botId?: string | null,
+  ): Promise<ConversationWorkdirBinding[]> {
+    const scoped = await this.#scopedConversation(conversationId, botId);
     if (scoped === null) return [];
     const rows = await this.#deps.workdirs.listBindings(scoped.id);
     const items: Array<{ workdirId: string; isPrimary: boolean; boundAt: number }> =
@@ -330,8 +377,11 @@ export class WorkdirRuntime {
    * the legacy single-workdir lookup every default-cwd / Git / prompt base
    * path keeps using (主工作目录 = 默认基准).
    */
-  async boundWorkdir(conversationId: string | null): Promise<Workdir | null> {
-    const bindings = await this.boundBindings(conversationId);
+  async boundWorkdir(
+    conversationId: string | null,
+    botId?: string | null,
+  ): Promise<Workdir | null> {
+    const bindings = await this.boundBindings(conversationId, botId);
     return bindings.find((binding) => binding.isPrimary)?.workdir ?? null;
   }
 
@@ -470,9 +520,221 @@ export class WorkdirRuntime {
   }
 
   /** Local write: commit the index (or stage everything in the workdir subtree first). */
-  async gitCommit(conversationId: string, input: { message: string; stageAll: boolean }) {
+  async gitCommit(
+    conversationId: string,
+    input: { message: string; stageAll: boolean; amend?: boolean; signoff?: boolean },
+  ) {
     const workdir = await this.#requireGitWorkdir(conversationId);
-    return await this.#serializeGitWrite(workdir, () => commitGitChanges(workdir.path, input));
+    return await this.#serializeGitWrite(workdir, () =>
+      commitGitChanges(workdir.path, {
+        message: input.message,
+        stageAll: input.stageAll,
+        ...(input.amend === true ? { amend: true } : {}),
+        ...(input.signoff === true ? { signoff: true } : {}),
+      }),
+    );
+  }
+
+  /** Read-only branch / tag / remote / stash lists for the Git tab menus. */
+  async #requireGitReadWorkdir(conversationId: string) {
+    const workdir = await this.boundWorkdir(conversationId);
+    if (workdir === null || workdir.status !== 'available') {
+      throw new AppError('WORKDIR_MISSING', '工作目录不存在或不可访问');
+    }
+    return workdir;
+  }
+
+  async gitBranches(conversationId: string) {
+    const workdir = await this.#requireGitReadWorkdir(conversationId);
+    return await readGitBranches(workdir.path);
+  }
+
+  async gitTags(conversationId: string) {
+    const workdir = await this.#requireGitReadWorkdir(conversationId);
+    return await readGitTags(workdir.path);
+  }
+
+  async gitRemotes(conversationId: string) {
+    const workdir = await this.#requireGitReadWorkdir(conversationId);
+    return await readGitRemotes(workdir.path);
+  }
+
+  async gitStashes(conversationId: string) {
+    const workdir = await this.#requireGitReadWorkdir(conversationId);
+    return await readGitStashes(workdir.path);
+  }
+
+  /** Local write: checkout an existing ref or create + checkout a new branch. */
+  async gitCheckout(
+    conversationId: string,
+    input: { ref: string; create: boolean; startPoint?: string | null },
+  ) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => checkoutGitRef(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitPull(
+    conversationId: string,
+    input: { rebase?: boolean; remote?: string; branch?: string } = {},
+  ) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => pullGit(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitPush(
+    conversationId: string,
+    input: { remote?: string; branch?: string; setUpstream: boolean; force: boolean },
+  ) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => pushGit(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitFetch(
+    conversationId: string,
+    input: { remote?: string; prune?: boolean; all?: boolean } = {},
+  ) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => fetchGit(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitBranchCreate(
+    conversationId: string,
+    input: { name: string; checkout: boolean; startPoint?: string | null },
+  ) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => createGitBranch(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitBranchDelete(conversationId: string, input: { name: string; force: boolean }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => deleteGitBranch(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitBranchRename(conversationId: string, input: { oldName: string; newName: string }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => renameGitBranch(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitUndoCommit(conversationId: string) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => undoLastGitCommit(workdir.path));
+    return { ok: true as const };
+  }
+
+  async gitRemoteAdd(conversationId: string, input: { name: string; url: string }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => addGitRemote(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitRemoteSetUrl(conversationId: string, input: { name: string; url: string }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => setGitRemoteUrl(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitRemoteRemove(conversationId: string, input: { name: string }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => removeGitRemote(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitStashPush(
+    conversationId: string,
+    input: { message?: string; includeUntracked: boolean; staged?: boolean },
+  ) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    return await this.#serializeGitWrite(workdir, () => stashGitChanges(workdir.path, input));
+  }
+
+  async gitStashApply(conversationId: string, input: { index: number; pop: boolean }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => applyGitStash(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitStashDrop(conversationId: string, input: { index: number }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => dropGitStash(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitTagCreate(
+    conversationId: string,
+    input: { name: string; message?: string; target?: string | null },
+  ) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => createGitTag(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitTagDelete(conversationId: string, input: { name: string }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => deleteGitTag(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitStashDropAll(conversationId: string) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => dropAllGitStashes(workdir.path));
+    return { ok: true as const };
+  }
+
+  async gitPushTags(conversationId: string, input: { remote?: string } = {}) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => pushGitTags(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitMerge(conversationId: string, input: { ref: string }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => mergeGit(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitRebase(conversationId: string, input: { ref: string }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => rebaseGit(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitRebaseAbort(conversationId: string) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => abortGitRebase(workdir.path));
+    return { ok: true as const };
+  }
+
+  async gitBranchDeleteRemote(conversationId: string, input: { remote: string; branch: string }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => deleteRemoteGitBranch(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitTagDeleteRemote(conversationId: string, input: { remote: string; name: string }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => deleteRemoteGitTag(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitTagListRemote(conversationId: string, input: { remote: string }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    return await this.#serializeGitWrite(workdir, () => listRemoteGitTags(workdir.path, input));
+  }
+
+  async gitWorktreeCreate(
+    conversationId: string,
+    input: { path: string; branch?: string; commitish?: string },
+  ) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => createGitWorktree(workdir.path, input));
+    return { ok: true as const };
   }
 
   /**
@@ -640,7 +902,7 @@ export class WorkdirRuntime {
       allowReadGlobs: string[];
     }>;
   } | null> {
-    const bindings = await this.boundBindings(identity.conversationId);
+    const bindings = await this.boundBindings(identity.conversationId, identity.botId);
     const primaryBinding = bindings.find((binding) => binding.isPrimary) ?? bindings[0] ?? null;
     const workdir = primaryBinding?.workdir ?? null;
     if (workdir === null || workdir.status === 'missing') return null;
@@ -673,7 +935,9 @@ export class WorkdirRuntime {
   ): Promise<TaskWorktree | null> {
     // 绑定的 workdir 是异步读（默认值不能落在参数里）。显式传 null = 没有 workdir。
     const bound =
-      workdir !== undefined ? workdir : await this.boundWorkdir(identity.conversationId);
+      workdir !== undefined
+        ? workdir
+        : await this.boundWorkdir(identity.conversationId, identity.botId);
     if (bound === null || bound.status !== 'available') return null;
     const task = await this.#writingTask(identity);
     if (task === null || task === 'missing' || task.isolation !== 'worktree') return null;
@@ -700,7 +964,7 @@ export class WorkdirRuntime {
     if (task.isolation !== 'worktree' || task.worktreePath === null || task.taskCwd === null) {
       return null;
     }
-    const workdir = await this.boundWorkdir(task.conversationId);
+    const workdir = await this.boundWorkdir(task.conversationId, task.botId);
     if (workdir === null || workdir.status !== 'available') return null;
     return this.#taskWorktreeOf(workdir, task.worktreePath);
   }
@@ -996,7 +1260,7 @@ export class WorkdirRuntime {
     if (task.taskCwd === null) return;
     // 多工作目录：窗口开在包含 task cwd 的那个已绑定目录（缺省主目录；
     // start_task 显式选其它已绑定目录时对应目录独立快照与 run_changes）。
-    const bindings = await this.boundBindings(task.conversationId);
+    const bindings = await this.boundBindings(task.conversationId, task.botId);
     const workdir =
       bindings
         .map((binding) => binding.workdir)
@@ -1438,6 +1702,15 @@ export class WorkdirRuntime {
     return await this.#deps.workdirs.getChange(runId);
   }
 
+  /**
+   * The bound directory path a workdir row stands for (null when the row is
+   * gone). `run_changes.files[].path` are relative to it — the task detail
+   * view joins them into clickable absolute paths.
+   */
+  async workdirPathOf(workdirId: string): Promise<string | null> {
+    return (await this.#deps.workdirs.get(workdirId))?.path ?? null;
+  }
+
   async diff(
     runId: string,
   ): Promise<{ change: Awaited<ReturnType<WorkdirsService['getChange']>>; diffText: string }> {
@@ -1605,7 +1878,7 @@ export class WorkdirRuntime {
         'worktree 任务不支持远程操作：请先把改动应用到工作目录，再在主工作目录执行 git 远程操作',
       );
     }
-    const workdir = await this.boundWorkdir(identity.conversationId);
+    const workdir = await this.boundWorkdir(identity.conversationId, identity.botId);
     if (workdir === null) {
       throw new AppError('INVALID_INPUT', '当前对话未绑定 workdir，无法执行 git 远程操作');
     }
@@ -1639,9 +1912,13 @@ export class WorkdirRuntime {
   /** `<workdir>` system prompt section (null when nothing bound). */
   async promptSection(
     conversationId: string | null,
-    options: { skipGuideFiles?: readonly string[]; root?: string | null } = {},
+    options: {
+      skipGuideFiles?: readonly string[];
+      root?: string | null;
+      botId?: string | null;
+    } = {},
   ): Promise<string | null> {
-    const bindings = await this.boundBindings(conversationId);
+    const bindings = await this.boundBindings(conversationId, options.botId ?? null);
     const primary = bindings.find((binding) => binding.isPrimary) ?? bindings[0] ?? null;
     const workdir = primary?.workdir ?? null;
     if (workdir === null || workdir.status !== 'available') return null;
@@ -1703,7 +1980,7 @@ export class WorkdirRuntime {
       return { key: keyOf(worktree.path), workdir: null };
     }
     // 多工作目录：命中的已绑定目录（取最长前缀，嵌套绑定按内层目录独立租约）。
-    const workdirCandidates = (await this.boundBindings(identity.conversationId))
+    const workdirCandidates = (await this.boundBindings(identity.conversationId, identity.botId))
       .map((binding) => binding.workdir)
       .filter(
         (candidate) =>

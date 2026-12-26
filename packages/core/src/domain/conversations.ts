@@ -25,6 +25,7 @@ interface ConversationRow {
   from_bot_id: string | null;
   to_bot_id: string | null;
   owner_principal_id: string | null;
+  pair_key: string | null;
 }
 
 /** In-conversation participant role of a human principal (fixed vocabulary). */
@@ -83,7 +84,24 @@ export function conversationRowToConversation(row: ConversationRow): Conversatio
     // installs and on dm / project rows). Omitted when null so dormant
     // conversation payloads stay byte-identical.
     ...(row.owner_principal_id !== null ? { ownerPrincipalId: row.owner_principal_id } : {}),
+    // D157: deterministic pair key of a persistent `bot_direct` conversation.
+    ...(row.pair_key !== null && row.pair_key !== undefined ? { pairKey: row.pair_key } : {}),
   };
+}
+
+/**
+ * D157: deterministic key of a persistent Bot↔Bot pair conversation. The bot
+ * ids are stored in lexicographic order (direction lives on each message's
+ * `senderBotId`), and the owner principal buckets principals in team installs
+ * (`owner:` + empty string on single-user installs).
+ */
+export function pairConversationKey(
+  botA: string,
+  botB: string,
+  ownerPrincipalId: string | null = null,
+): string {
+  const [a, b] = botA.localeCompare(botB) <= 0 ? [botA, botB] : [botB, botA];
+  return `owner:${ownerPrincipalId ?? ''}|${a}:${b}`;
 }
 
 export interface EnsureCardConversationInput {
@@ -229,19 +247,30 @@ export class ConversationsService {
         return parent !== null && (await this.hasPrincipal(parent, principalId, db));
       }
       case 'bot_direct': {
-        // The exchange conversation belongs to the delegation that opened it;
-        // eligibility follows the delegating chat: a direct chat by owner, a
-        // project chat by roster (delegations can be proposed from a project).
-        const row = (await db
+        // D157: a persistent pair conversation is owner-bucketed (pair_key
+        // carries the owner principal and the row keeps it in
+        // owner_principal_id): the owner may touch it. Legacy single-turn
+        // exchange rows have no owner recorded — resolve through ALL
+        // delegations that pointed at the conversation (multiple delegations
+        // now share one pair conversation, so no `limit 1`): a direct source
+        // chat by owner, a project chat by roster.
+        const owner = conversation.ownerPrincipalId ?? null;
+        if (owner !== null) {
+          return owner === principalId;
+        }
+        const rows = (await db
           .prepare(
-            'select from_conversation_id as id from delegations where exchange_conversation_id = ? limit 1',
+            'select from_conversation_id as id from delegations where exchange_conversation_id = ?',
           )
-          .get(conversationId)) as { id: string } | undefined;
-        if (row === undefined) return false;
-        const source = await this.get(row.id, db);
-        if (source === null) return false;
-        if (source.type === 'direct') return source.ownerPrincipalId === principalId;
-        if (source.type === 'project') return this.hasPrincipal(source.id, principalId, db);
+          .all(conversationId)) as Array<{ id: string }>;
+        for (const row of rows) {
+          const source = await this.get(row.id, db);
+          if (source === null) continue;
+          if (source.type === 'direct' && source.ownerPrincipalId === principalId) return true;
+          if (source.type === 'project' && (await this.hasPrincipal(source.id, principalId, db))) {
+            return true;
+          }
+        }
         return false;
       }
     }
@@ -463,13 +492,101 @@ export class ConversationsService {
   }
 
   /**
-   * D113 (D71 v2): a fresh single-turn `bot_direct` exchange conversation for
-   * one delegation — A's task message and B's replies live here, never in the
-   * users' chats. Every call creates a NEW conversation (one delegation : one
-   * exchange, so the pill's detail link is unambiguous); it is not listed in
-   * the roster and the user cannot speak into it. The executor's workdir
-   * binding (if its user chat has one) is copied so the delegated turn's
-   * `resolveCwd` matches v1 semantics. Members: both bots.
+   * D157: opens (or reuses) the persistent `bot_direct` conversation of one
+   * Bot pair under `ownerPrincipalId`. Idempotent on the deterministic
+   * `pair_key` (unique partial index `conversations_one_pair_per_bots`
+   * backstops concurrent callers; the loser re-reads the winner's row).
+   * `from_bot_id` / `to_bot_id` are stored in lexicographic order; members are
+   * both bots. Workdir bindings are NOT copied — a delegated turn resolves its
+   * workdir dynamically from the executing bot's direct chat (resolveCwd /
+   * WorkdirService).
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
+   */
+  async openPair(
+    fromBotId: string,
+    toBotId: string,
+    ownerPrincipalId: string | null = null,
+    db: Database = this.db,
+  ): Promise<Conversation> {
+    const pairKey = pairConversationKey(fromBotId, toBotId, ownerPrincipalId);
+    const existing = await this.#findPairByKey(pairKey, db);
+    if (existing !== null) return existing;
+    const [a, b] =
+      fromBotId.localeCompare(toBotId) <= 0 ? [fromBotId, toBotId] : [toBotId, fromBotId];
+    const id = newId('conv');
+    const now = this.clock.now();
+    try {
+      await db.transaction(
+        async (tx) => {
+          await tx
+            .prepare(
+              'insert into conversations (id, type, from_bot_id, to_bot_id, owner_principal_id, pair_key, created_at) values (?, ?, ?, ?, ?, ?, ?)',
+            )
+            .run(id, 'bot_direct', a, b, ownerPrincipalId, pairKey, now);
+          for (const botId of new Set([fromBotId, toBotId])) {
+            await tx
+              .prepare(
+                'insert into conversation_members (conversation_id, bot_id, joined_at) values (?, ?, ?)',
+              )
+              .run(id, botId, now);
+          }
+        },
+        { mode: 'immediate' },
+      );
+    } catch (error) {
+      // A concurrent caller created the same pair first: reuse its row.
+      if (!isUniqueViolation(error, db.dialect)) throw error;
+      const winner = await this.#findPairByKey(pairKey, db);
+      if (winner !== null) return winner;
+      throw error;
+    }
+    return await this.getOrThrow(id, db);
+  }
+
+  /**
+   * D157: persistent Bot↔Bot pair conversations (`pair_key IS NOT NULL`), newest
+   * activity first. Owner-scoped and fail-closed: with a principal only their
+   * own pairs; without one (single-user desktop) only owner-null rows — a team
+   * deployment that somehow loses its caller sees nothing rather than leaking
+   * other members' pairs.
+   */
+  async listPairs(
+    principalId: string | null = null,
+    db: Database = this.db,
+  ): Promise<Conversation[]> {
+    const rows = (await db
+      .prepare(
+        "select * from conversations where type = 'bot_direct' and pair_key is not null and " +
+          (principalId === null ? 'owner_principal_id is null' : 'owner_principal_id = ?') +
+          ' order by coalesce(last_message_at, created_at) desc, created_at desc, id asc',
+      )
+      .all(...(principalId === null ? [] : [principalId]))) as ConversationRow[];
+    return await this.#hydrate(rows, db);
+  }
+
+  /** D157: looks up a persistent pair conversation by pair key (or bots + owner). */
+  async findPair(
+    fromBotId: string,
+    toBotId: string,
+    ownerPrincipalId: string | null = null,
+    db: Database = this.db,
+  ): Promise<Conversation | null> {
+    return await this.#findPairByKey(pairConversationKey(fromBotId, toBotId, ownerPrincipalId), db);
+  }
+
+  async #findPairByKey(pairKey: string, db: Database): Promise<Conversation | null> {
+    const row = (await db
+      .prepare("select * from conversations where type = 'bot_direct' and pair_key = ? limit 1")
+      .get(pairKey)) as ConversationRow | undefined;
+    if (row === undefined) return null;
+    return (await this.#hydrate([row], db))[0] ?? null;
+  }
+
+  /**
+   * D113 compatibility alias (D157): opens or reuses the persistent pair
+   * conversation of `fromBotId` / `toBotId` under the default (null) owner.
+   * Callers that need the owner bucket use {@linkcode openPair}.
    *
    * @param db Handle to run on; pass the transaction's tx to join it.
    */
@@ -478,60 +595,7 @@ export class ConversationsService {
     toBotId: string,
     db: Database = this.db,
   ): Promise<Conversation> {
-    const bound = (await db
-      .prepare(
-        "select id, workdir_id from conversations where type = 'direct' and direct_bot_id = ? and read_only = 0",
-      )
-      .get(toBotId)) as { id: string; workdir_id: string | null } | undefined;
-    const workdirId = bound?.workdir_id ?? null;
-    const id = newId('conv');
-    const now = this.clock.now();
-    await db.transaction(
-      async (tx) => {
-        await tx
-          .prepare(
-            'insert into conversations (id, type, workdir_id, from_bot_id, to_bot_id, created_at) values (?, ?, ?, ?, ?, ?)',
-          )
-          .run(id, 'bot_direct', workdirId, fromBotId, toBotId, now);
-        // 多工作目录：交换会话镜像被执行 Bot 私聊的全部绑定（主 + 其它），
-        // 透传权限语义不变；主目录仍是 workdir_id 的那一条。
-        if (bound !== undefined) {
-          const rows = (await tx
-            .prepare(
-              'select workdir_id, is_primary, created_at from conversation_workdirs where conversation_id = ?',
-            )
-            .all(bound.id)) as Array<{
-            workdir_id: string;
-            is_primary: 0 | 1;
-            created_at: number;
-          }>;
-          if (rows.length > 0) {
-            for (const row of rows) {
-              await tx
-                .prepare(
-                  'insert into conversation_workdirs (conversation_id, workdir_id, is_primary, created_at) values (?, ?, ?, ?)',
-                )
-                .run(id, row.workdir_id, row.is_primary, row.created_at);
-            }
-          } else if (workdirId !== null) {
-            await tx
-              .prepare(
-                'insert into conversation_workdirs (conversation_id, workdir_id, is_primary, created_at) values (?, ?, 1, ?)',
-              )
-              .run(id, workdirId, now);
-          }
-        }
-        for (const botId of [fromBotId, toBotId]) {
-          await tx
-            .prepare(
-              'insert into conversation_members (conversation_id, bot_id, joined_at) values (?, ?, ?)',
-            )
-            .run(id, botId, now);
-        }
-      },
-      { mode: 'immediate' },
-    );
-    return await this.getOrThrow(id, db);
+    return await this.openPair(fromBotId, toBotId, null, db);
   }
 
   /**

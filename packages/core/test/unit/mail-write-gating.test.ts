@@ -37,7 +37,15 @@ function toolsFor(
   return buildMailTools({
     identity: identityOf(loopType),
     mail: mailStub(calls),
-    gateway: { writeDenial },
+    gateway: {
+      writeDenial,
+      workspacePath: () => null,
+      checkHostCopyPath: async (_identity, target: string) => ({
+        kind: 'allowed' as const,
+        resolvedPath: target,
+      }),
+      audit: async () => undefined,
+    },
     bound: true,
     extraPluginIds: new Set<string>(),
   });

@@ -19,6 +19,13 @@ import type { RunIdentity, ToolDefinition, ToolResult } from '../agent/types.js'
  * result never reports an outcome that has not been written yet.
  */
 export interface DelegationToolFacade {
+  /** D157: true = bot_chat wake surface (only message_bot is registered). */
+  chatOnly?: boolean | undefined;
+  /** D157: free-form message into the persistent pair conversation. */
+  messageBot(
+    identity: RunIdentity,
+    input: { botId: string; message: string },
+  ): Promise<{ ok: boolean; message: string }>;
   delegate(
     identity: RunIdentity,
     input: {
@@ -61,8 +68,10 @@ function result(outcome: { ok: boolean; message: string }): ToolResult {
 export function buildDelegationTools(input: {
   identity: RunIdentity;
   delegation: DelegationToolFacade;
+  chatOnly?: boolean;
 }): ToolDefinition[] {
   const { identity, delegation } = input;
+  const chatOnly = input.chatOnly === true || delegation.chatOnly === true;
 
   const delegateToBot: ToolDefinition<{
     bot_id: string;
@@ -199,9 +208,36 @@ export function buildDelegationTools(input: {
       ),
   };
 
+  const messageBot: ToolDefinition<{ bot_id: string; message: string }> = {
+    name: 'message_bot',
+    description:
+      '给通讯录里另一个员工发一条自由对话消息（用 list_bots 查 bot_id）：消息落在你们之间的持续对话里并唤醒对方。' +
+      '与 delegate_to_bot 不同——不建委派任务、不出药丸、没有结果回执；适合对齐信息、补充上下文、追问或自由交流。' +
+      '对方的普通最终回复不会自动唤醒你；它要回话也会用 message_bot。你本轮结束时的普通回复不会唤醒对方，需要让对方看到就调用本工具。' +
+      `message 写成对方能直接读懂的完整内容，≤ ${DELEGATION_TASK_MAX_CHARS} 字。` +
+      '同一对员工之间连续往返过多会被自动暂停（冷却约 10 分钟）：不要用它来循环对刷，不要等待、不要轮询，发完本轮即可结束。',
+    parameters: Type.Object(
+      {
+        bot_id: Type.String({ description: '收件员工的 id（list_bots 查到的 bot_…）' }),
+        message: Type.String({ description: '要发给对方的内容（完整、可直接阅读）' }),
+      },
+      { additionalProperties: false },
+    ),
+    execute: async (params) =>
+      result(
+        await delegation.messageBot(identity, {
+          botId: params.bot_id,
+          message: params.message,
+        }),
+      ),
+  };
+
+  if (chatOnly) return [messageBot] as ToolDefinition[];
+
   return [
     delegateToBot,
     relayToBot,
+    messageBot,
     cancelDelegation,
     updateDelegation,
     listDelegations,

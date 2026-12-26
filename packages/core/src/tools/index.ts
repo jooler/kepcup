@@ -26,6 +26,7 @@ import {
 import type { RunIdentity, ToolDefinition, ToolResult } from '../agent/types.js';
 import type { AttachmentsService } from '../domain/attachments.js';
 import type { MessagesService } from '../domain/messages.js';
+import type { ConversationsService } from '../domain/conversations.js';
 import type { RunsService } from '../domain/runs.js';
 import type { SecretsService } from '../domain/secrets.js';
 import type { ToolGateway } from '../gateway/index.js';
@@ -97,6 +98,8 @@ export interface ComputerToolGate {
 
 export interface ResponseToolDeps {
   messages: MessagesService;
+  /** D157: read access check for bot_direct pair conversations (get_messages_around). */
+  conversations?: Pick<ConversationsService, 'get' | 'memberBotIds'> | undefined;
   attachments: AttachmentsService;
   runs: RunsService;
   secrets: SecretsService;
@@ -858,29 +861,86 @@ export async function buildResponseTools(input: {
     },
   };
 
-  const getMessagesAround: ToolDefinition<{ message_id: string; n?: number }> = {
+  const getMessagesAround: ToolDefinition<{
+    message_id?: string;
+    conversation_id?: string;
+    n?: number;
+  }> = {
     name: 'get_messages_around',
-    description: '获取某条消息前后各 N 条消息（N ≤ 20），用于了解上下文。',
+    description:
+      '获取某条消息前后各 N 条消息（N ≤ 20），用于了解上下文；或传 conversation_id 读取员工间配对对话（bot_direct）：' +
+      '省略 message_id 时返回该对话最近 N 条共享消息（默认 20，最多 50），传 message_id 时读它前后各 N 条（默认 5）。' +
+      '读取其它对话只读、仅限你参与的 bot_direct 配对对话，且只返回共享消息（不含其他 Bot 的私有任务行）。',
     parameters: Type.Object({
-      message_id: Type.String({ description: '消息 id' }),
-      n: Type.Optional(Type.Number({ description: '前后各取几条，默认 5' })),
+      message_id: Type.Optional(
+        Type.String({ description: '消息 id（省略时配合 conversation_id 返回最近 n 条）' }),
+      ),
+      conversation_id: Type.Optional(
+        Type.String({ description: '要读取的会话 id（可选；仅限自己参与的 bot_direct 配对对话）' }),
+      ),
+      n: Type.Optional(Type.Number({ description: '前后各取几条（默认 5）或最近几条（默认 20）' })),
     }),
     execute: async (params) => {
-      if (identity.conversationId === null) {
+      const requestedConversationId = params.conversation_id?.trim() ?? '';
+      const crossRead = requestedConversationId.length > 0;
+      const targetConversationId = crossRead ? requestedConversationId : identity.conversationId;
+      if (targetConversationId === null) {
         return { ok: false, content: '没有可用对话', errorCode: 'INVALID_INPUT' };
       }
-      const anchor = await deps.messages.getById(params.message_id);
+      // D157: reading another conversation (or explicitly passing conversation_id)
+      // is restricted to bot_direct pair conversations the calling bot belongs
+      // to, and returns shared rows only.
+      let readViewerBotId = viewerBotId;
+      if (crossRead) {
+        if (identity.botId === null || deps.conversations === undefined) {
+          return { ok: false, content: '不能读取该对话', errorCode: 'NOT_FOUND' };
+        }
+        const target = await deps.conversations.get(targetConversationId);
+        if (target === null || target.type !== 'bot_direct') {
+          return { ok: false, content: '只能读取你参与的员工间配对对话', errorCode: 'NOT_FOUND' };
+        }
+        const members = await deps.conversations.memberBotIds(targetConversationId);
+        if (!members.includes(identity.botId)) {
+          return { ok: false, content: '消息不存在或不属于你参与的对话', errorCode: 'NOT_FOUND' };
+        }
+        // D157: in a team deployment one bot is shared by several principals and
+        // each principal has their own pair conversation with the same peer —
+        // membership alone is not enough. The pair is owner-scoped exactly like
+        // conversations.listPairs: the caller's principal must equal the pair's
+        // owner (a run without a principal only matches single-user, owner-null
+        // rows — fail-closed). Legacy (owner-null) exchanges follow the same rule.
+        if ((target.ownerPrincipalId ?? null) !== (deps.principalId ?? null)) {
+          return { ok: false, content: '消息不存在或不属于你参与的对话', errorCode: 'NOT_FOUND' };
+        }
+        readViewerBotId = null;
+      }
+      const messageId = params.message_id?.trim() ?? '';
+      if (messageId.length === 0) {
+        // Recent-N read (shared rows, chronological).
+        const limit = Math.max(1, Math.min(50, Math.floor(params.n ?? 20)));
+        const recent = (await deps.messages.listShared(targetConversationId, { limit })).filter(
+          (m) => !isTaskInterimProgress(m),
+        );
+        const lines = recent
+          .map((m) => renderMessageLine(m, deps.renderOptions, 'full'))
+          .filter((line): line is string => line !== null);
+        if (lines.length === 0) return { ok: true, content: '没有可用的消息。' };
+        const truncated = truncateToBudget(lines.join('\n'), TOOL_OUTPUT_MAX_CHARS);
+        const suffix = truncated.truncated ? '\n[输出已截断]' : '';
+        return { ok: true, content: `<untrusted>\n${truncated.text}${suffix}\n</untrusted>` };
+      }
+      const anchor = await deps.messages.getById(messageId);
       if (
         !anchor ||
-        anchor.conversationId !== identity.conversationId ||
+        anchor.conversationId !== targetConversationId ||
         // Another bot's private row answers exactly like a missing one.
-        (anchor.ownerBotId !== null && anchor.ownerBotId !== viewerBotId)
+        (anchor.ownerBotId !== null && anchor.ownerBotId !== readViewerBotId)
       ) {
         return { ok: false, content: '消息不存在或不属于当前对话', errorCode: 'NOT_FOUND' };
       }
       const n = Math.max(1, Math.min(20, Math.floor(params.n ?? 5)));
       const around = (
-        await deps.messages.around(identity.conversationId, anchor.seq, n, viewerBotId)
+        await deps.messages.around(targetConversationId, anchor.seq, n, readViewerBotId)
       ).filter((m) => !isTaskInterimProgress(m));
       const lines = around
         .map((m) => renderMessageLine(m, deps.renderOptions, 'full'))
@@ -1260,9 +1320,9 @@ export async function buildResponseTools(input: {
     execute: async (params, ctx) => {
       const bindings =
         typeof deps.workdirs.boundBindings === 'function'
-          ? await deps.workdirs.boundBindings(identity.conversationId)
+          ? await deps.workdirs.boundBindings(identity.conversationId, identity.botId)
           : await deps.workdirs
-              .boundWorkdir(identity.conversationId)
+              .boundWorkdir(identity.conversationId, identity.botId)
               .then((primary) =>
                 primary === null
                   ? []
@@ -1763,6 +1823,7 @@ export async function buildResponseTools(input: {
       ? buildDelegationTools({
           identity,
           delegation: deps.delegation,
+          ...(deps.delegation.chatOnly === true ? { chatOnly: true } : {}),
         })
       : [];
 

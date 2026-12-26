@@ -150,6 +150,8 @@
           fallback={userText}
           userMessage
           surface={userBubbleSurface}
+          tableFullscreen="pane"
+          mentions={message.mentions}
         />
       </div>
     </div>
@@ -161,7 +163,7 @@
     data-testid="bot-bubble"
   >
     <div class="streamdown-wrap min-w-0 [&_pre]:rounded-md">
-      <Markdown content={botText} />
+      <Markdown content={botText} tableFullscreen="pane" />
     </div>
   </div>
 {/if}

@@ -47,6 +47,8 @@
   import { allowlistPatternRefusal } from '@kepcup/shared';
   import McpRiskBadge from './McpRiskBadge.svelte';
   import HandoverCard from '$lib/features/handover/HandoverCard.svelte';
+  import FilePathButton from '$lib/features/files/FilePathButton.svelte';
+  import { joinDisplayPath } from '$lib/features/files/file-viewer-target';
   import {
     APPROVAL_DURATION_LABEL_KEYS,
     appToolArgsView,
@@ -722,7 +724,13 @@
       <Badge variant="outline" class="shrink-0 text-[10px]"
         >{t(access === 'write' ? 'approvals.accessWrite' : 'approvals.accessRead')}</Badge
       >
-      <code class="min-w-0 flex-1 truncate">{path}</code>
+      {#if accessPaths.length <= 1 && path.length > 0}
+        <code class="min-w-0 flex-1 truncate"
+          ><FilePathButton path={accessPaths.length === 1 ? accessPaths[0]!.path : path} /></code
+        >
+      {:else}
+        <code class="min-w-0 flex-1 truncate">{path}</code>
+      {/if}
     {:else}
       {#if mcpTool?.risk !== undefined}
         <McpRiskBadge risk={mcpTool.risk} />
@@ -876,7 +884,7 @@
           <span class="grid gap-0.5" data-testid="approval-paths">
             {#each accessPaths as entry, index (index)}
               <span class="flex items-baseline gap-1.5">
-                <code class="min-w-0 flex-1 break-all">{entry.path}</code>
+                <code class="min-w-0 flex-1 break-all"><FilePathButton path={entry.path} /></code>
                 <Badge variant="outline" class="shrink-0 text-[10px]"
                   >{t(
                     entry.access === 'write' ? 'approvals.accessWrite' : 'approvals.accessRead',
@@ -886,7 +894,9 @@
             {/each}
           </span>
         {:else}
-          <code class="break-all" data-testid="approval-path">{path}</code>
+          <code class="break-all" data-testid="approval-path"
+            >{#if path.length > 0}<FilePathButton {path} />{:else}{path}{/if}</code
+          >
         {/if}
         <span class="text-muted-foreground">{t('approvals.botPrefix')}</span>
         <span>{t(access === 'write' ? 'approvals.accessWrite' : 'approvals.accessRead')}</span>
@@ -1266,7 +1276,7 @@
           >
           {#if agentTool.cwd.length > 0}
             <span class="text-muted-foreground">{t('approvals.cwd')}</span>
-            <code class="break-all">{agentTool.cwd}</code>
+            <code class="break-all"><FilePathButton path={agentTool.cwd} kind="directory" /></code>
           {/if}
         {/if}
         {#if agentTool.locations.length > 0}
@@ -1277,13 +1287,15 @@
           >
           <span class="grid gap-0.5" data-testid="approval-agent-tool-paths">
             {#each agentTool.locations as location, index (index)}
-              <code class="break-all">{location}</code>
+              <code class="break-all"><FilePathButton path={location} /></code>
             {/each}
           </span>
         {/if}
         {#if agentTool.kind === 'config' && agentTool.workdirPath !== undefined}
           <span class="text-muted-foreground">{t('approvals.cwd')}</span>
-          <code class="break-all">{agentTool.workdirPath}</code>
+          <code class="break-all"
+            ><FilePathButton path={agentTool.workdirPath} kind="directory" /></code
+          >
         {/if}
         {#if agentTool.reason.length > 0}
           <span class="text-muted-foreground">{t('approvals.reason')}</span>
@@ -1550,11 +1562,11 @@
       <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1" data-testid="approval-worktree-apply">
         <span class="text-muted-foreground">{t('approvals.worktreeApplyWorktree')}</span>
         <code class="break-all" data-testid="approval-worktree-path"
-          >{worktreeApply.worktreePath}</code
+          ><FilePathButton path={worktreeApply.worktreePath} kind="directory" /></code
         >
         <span class="text-muted-foreground">{t('approvals.worktreeApplyTarget')}</span>
         <code class="break-all" data-testid="approval-worktree-workdir"
-          >{worktreeApply.workdirPath}</code
+          ><FilePathButton path={worktreeApply.workdirPath} kind="directory" /></code
         >
         <span class="text-muted-foreground">{t('approvals.worktreeApplyFiles')}</span>
         <span data-testid="approval-worktree-stats"
@@ -1571,7 +1583,11 @@
           data-testid="approval-worktree-files"
         >
           {#each worktreeApply.files as file (file)}
-            <li class="truncate">{file}</li>
+            <li class="truncate">
+              <FilePathButton path={joinDisplayPath(worktreeApply.worktreePath, file)}
+                >{file}</FilePathButton
+              >
+            </li>
           {/each}
           {#if worktreeApply.fileCount > worktreeApply.files.length}
             <li class="text-muted-foreground">
@@ -1614,7 +1630,9 @@
         {/if}
         {#if sshExec.cwd !== undefined}
           <span class="text-muted-foreground">{t('approvals.cwd')}</span>
-          <code class="break-all" data-testid="approval-ssh-cwd">{sshExec.cwd}</code>
+          <code class="break-all" data-testid="approval-ssh-cwd"
+            ><FilePathButton path={sshExec.cwd} kind="remote" /></code
+          >
         {/if}
         <span class="text-muted-foreground">{t('ssh.approval.reason')}</span>
         <span class="break-all" data-testid="approval-ssh-reason">{sshExec.reason}</span>
@@ -1701,7 +1719,9 @@
           {t(sshSftpOperationLabelKey(sshSftp.operation))}
         </span>
         <span class="text-muted-foreground">{t('ssh.approval.remotePath')}</span>
-        <code class="break-all" data-testid="approval-ssh-sftp-remote-path">{sshSftp.remotePath}</code>
+        <code class="break-all" data-testid="approval-ssh-sftp-remote-path"
+          ><FilePathButton path={sshSftp.remotePath} kind="remote" /></code
+        >
         {#if sshSftp.operation === 'write'}
           <span class="text-muted-foreground">{t('ssh.approval.overwrite')}</span>
           <span data-testid="approval-ssh-sftp-overwrite">
@@ -1710,7 +1730,9 @@
         {/if}
         {#if sshSftp.localPath !== undefined}
           <span class="text-muted-foreground">{t('ssh.approval.localPath')}</span>
-          <code class="break-all" data-testid="approval-ssh-sftp-local-path">{sshSftp.localPath}</code>
+          <code class="break-all" data-testid="approval-ssh-sftp-local-path"
+            ><FilePathButton path={sshSftp.localPath} /></code
+          >
         {/if}
         {#if sshSftpSize.length > 0}
           <span class="text-muted-foreground">{t('ssh.approval.size')}</span>

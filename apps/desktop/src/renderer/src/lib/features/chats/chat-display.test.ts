@@ -76,6 +76,7 @@ describe('chatDisplayCategory（与 MessageBubble 渲染调度一致）', () => 
     expect(chatDisplayCategory(event('run_interrupted'))).toBe('systemNotices');
     expect(chatDisplayCategory(event('project_member_joined'))).toBe('systemNotices');
     expect(chatDisplayCategory(event('mail_status'))).toBe('systemNotices');
+    expect(chatDisplayCategory(event('bot_chat_paused'))).toBeNull();
   });
 
   it('system_event：需用户接手的交互卡都是锁定类（返回 null）', () => {

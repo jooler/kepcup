@@ -30,7 +30,7 @@
 		bind:ref
 		data-slot="dialog-content"
 		class={cn(
-			"bg-popover text-popover-foreground grid max-w-[calc(100%_-_2rem)] w-full gap-4 rounded-dialog p-4 text-sm shadow-dialog sm:max-w-[var(--dialog-width)] fixed top-1/2 left-1/2 z-50 -translate-x-1/2 -translate-y-1/2 outline-none",
+			"bg-dialog-surface text-popover-foreground border border-dialog-border grid max-w-[calc(100%_-_2rem)] w-full gap-4 rounded-dialog p-4 text-sm shadow-dialog sm:max-w-[var(--dialog-width)] fixed top-1/2 left-1/2 z-50 -translate-x-1/2 -translate-y-1/2 outline-none",
 			className
 		)}
 		{...restProps}

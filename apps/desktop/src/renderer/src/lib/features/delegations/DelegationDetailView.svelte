@@ -1,18 +1,18 @@
 <script lang="ts">
   import { IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
-import { onDestroy } from 'svelte';
-import { ArrowLeft } from '@lucide/svelte';
-import { toast } from 'svelte-sonner';
+  import { onDestroy } from 'svelte';
+  import { ArrowLeft } from '@lucide/svelte';
+  import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
   import { ChatSession } from '$lib/stores/chat-session.svelte';
   import { chat } from '$lib/stores/chat.svelte';
   import { delegations } from '$lib/stores/delegations.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
-import { setChatSession } from '$lib/features/chats/chat-session-context';
-import { contacts } from '$lib/stores/contacts.svelte';
-import BotAvatar from '$lib/avatars/BotAvatar.svelte';
-import { resolveAccentColor } from '$lib/avatars/presets';
+  import { setChatSession } from '$lib/features/chats/chat-session-context';
+  import { contacts } from '$lib/stores/contacts.svelte';
+  import BotAvatar from '$lib/avatars/BotAvatar.svelte';
+  import { resolveAccentColor } from '$lib/avatars/presets';
   import MessageList from '$lib/features/chats/MessageList.svelte';
   import { Button } from '$lib/components/ui/button';
   import { detailViewState } from './delegation-detail-view';
@@ -38,10 +38,10 @@ import { resolveAccentColor } from '$lib/avatars/presets';
 
   const delegation = $derived(delegations.byId[delegationId] ?? null);
   const fromName = $derived(
-    delegation !== null ? (chat.botName(delegation.fromBotId) || delegation.fromBotId) : '',
+    delegation !== null ? chat.botName(delegation.fromBotId) || delegation.fromBotId : '',
   );
   const toName = $derived(
-    delegation !== null ? (chat.botName(delegation.toBotId) || delegation.toBotId) : '',
+    delegation !== null ? chat.botName(delegation.toBotId) || delegation.toBotId : '',
   );
   // BotAvatar 的头像（预置 / 上传）取自 bot 记录的 avatar 字段，只传 botId 会
   // 落到首字母占位——这里从通讯录解析出两个 Bot 对象，把头像字段一并传入。
@@ -58,13 +58,6 @@ import { resolveAccentColor } from '$lib/avatars/presets';
   );
   const toAccentHex = $derived(
     resolveAccentColor(toBot?.accentColor ?? null, toBot?.avatar ?? null).hex,
-  );
-  const statusText = $derived(
-    delegation === null
-      ? ''
-      : delegation.intent === 'fyi' && delegation.status === 'completed'
-        ? t('delegation.fyiDelivered')
-        : t(`delegation.status.${delegation.status}`),
   );
   const narrow = $derived(narrowLayout.narrow);
   const isMac = IS_MAC_DESKTOP;
@@ -128,7 +121,7 @@ import { resolveAccentColor } from '$lib/avatars/presets';
       variant="ghost"
       size="icon"
       class="app-no-drag size-8 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
-      onclick={() => delegations.closeDetail()}
+      onclick={() => delegations.closeDetail({ restoreFocus: true })}
       aria-label={t('delegation.backToChat')}
       title={t('delegation.backToChat')}
       data-testid="delegation-detail-back"
@@ -185,10 +178,6 @@ import { resolveAccentColor } from '$lib/avatars/presets';
         />
         <span class="max-w-36 truncate" style:color={toAccentHex}>{toName}</span>
       </button>
-      <span
-        class="ml-1 rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground"
-        data-testid="delegation-detail-status">{statusText}</span
-      >
     </div>
     <span class="min-w-0 flex-1"></span>
     <!-- 与左侧返回按钮对称的占位：标题药丸居中不被长名称挤偏。 -->
@@ -209,7 +198,7 @@ import { resolveAccentColor } from '$lib/avatars/presets';
         {t('delegation.detailEmpty')}
       </div>
     {:else}
-      <MessageList topInset={4} />
+      <MessageList topInset={4} showAllNotices />
     {/if}
   </div>
   <!-- 底部关闭按钮：交换会话不可发言（无 composer），关闭即退出详情层——
@@ -221,7 +210,7 @@ import { resolveAccentColor } from '$lib/avatars/presets';
     <button
       type="button"
       class="cursor-pointer rounded-full border border-border/25 bg-background px-5 py-2 text-sm font-medium shadow-xl backdrop-blur transition-colors hover:bg-accent/40 dark:border-input/25 dark:bg-background"
-      onclick={() => delegations.closeDetail()}
+      onclick={() => delegations.closeDetail({ restoreFocus: true })}
       data-testid="delegation-detail-close"
     >
       {t('delegation.closeExchange')}

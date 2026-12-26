@@ -23,11 +23,12 @@ import { tmpdir } from 'node:os';
  */
 
 const stacks: TestStack[] = [];
-// D144 起，绑定的 Bot 拿到全部 11 个读写工具（邮箱内部写操作随包）；未绑定 / 门控时一个都不该出现。
+// D144 起，绑定的 Bot 拿到全部 11 个读写工具（邮箱内部写操作随包）；2026-12-26 加 mail_download_attachment 后为 12 个。未绑定 / 门控时一个都不该出现。
 const MAIL_TOOLS = [
   'mail_accounts',
   'mail_list',
   'mail_read',
+  'mail_download_attachment',
   'mail_search',
   'mail_mark',
   'mail_tag',

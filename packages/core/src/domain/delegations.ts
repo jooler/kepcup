@@ -168,9 +168,12 @@ export class DelegationsService {
   }
 
   /**
-   * v2.3: the delegation owning a `bot_direct` exchange conversation (runs and
-   * tasks of a delegated execution live there). Resolves the issuer's chat for
-   * user-facing cards; newest wins defensively (one delegation per exchange).
+   * Legacy lookup: the newest delegation pointing at a `bot_direct`
+   * conversation. D157 made `bot_direct` a persistent pair conversation shared
+   * by many delegations, so a conversation no longer identifies one
+   * delegation — callers resolve through the run / task instead
+   * (`anyByRun` / `byTaskId`). Kept only as a fallback for legacy rows and
+   * tests.
    */
   async byExchange(conversationId: string, db: Database = this.db): Promise<Delegation | null> {
     const row = (await db
@@ -179,6 +182,40 @@ export class DelegationsService {
       )
       .get(conversationId)) as DelegationRow | undefined;
     return row ? rowToDelegation(row) : null;
+  }
+
+  /** Every delegation pointing at a `bot_direct` (pair) conversation, oldest first. */
+  async allByExchange(conversationId: string, db: Database = this.db): Promise<Delegation[]> {
+    const rows = (await db
+      .prepare(
+        'select * from delegations where exchange_conversation_id = ? order by created_at, id',
+      )
+      .all(conversationId)) as DelegationRow[];
+    return rows.map(rowToDelegation);
+  }
+
+  /** D157: the delegation whose followed tasks include `taskId` (pair tasks). */
+  async byTaskId(taskId: string, db: Database = this.db): Promise<Delegation | null> {
+    const row = (await db
+      .prepare(
+        'select * from delegations where task_ids_json like ? order by created_at desc, id desc limit 1',
+      )
+      .get(`%"${taskId}"%`)) as DelegationRow | undefined;
+    return row ? rowToDelegation(row) : null;
+  }
+
+  /**
+   * D157: a delivery attempt found the pair mailbox busy after the transaction
+   * wrote the trigger message — put the row back to `submitted` (the message
+   * stays in the pair conversation and is reused on the FIFO retry).
+   */
+  async revertToSubmitted(id: string, db: Database = this.db): Promise<Delegation | null> {
+    await db
+      .prepare(
+        "update delegations set status = 'submitted', run_id = null, updated_at = ? where id = ? and status = 'working'",
+      )
+      .run(this.clock.now(), id);
+    return await this.get(id, db);
   }
 
   /** The `working` delegation B's run `runId` is executing (single-hop guard + settle hook). */

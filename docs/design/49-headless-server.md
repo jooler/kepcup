@@ -81,6 +81,7 @@ hub 的 `relayClientFactory` DI 缝（`remote/hub.ts`，测试注入假中转的
 
 - **入站**：WS server 接受 `/ws/{sid}?role=viewer`（sid 必须 ULID 且等于本会话；role=anchor 拒绝——anchor 是本进程）。每条连接首个带 `did` 的帧注册进 `did → socket` 路由表；`ping` 帧直接回 `pong` info 帧（hub 注释明确 ping 不该到 anchor）；其余帧原样喂 `onFrame`（hub 的 pairing / hello / rpc / event 处理零改动）。
 - **出站**（`send / sendAll`）：按 `envelope.did` 定向到 socket；无 `did` 广播（实际扇出帧恒带 did）。
+  - anchor → viewer 透传白名单已收紧为 `event / rpc / pairing / hello / kick / error`（signal / pong / push.result 是中转自产帧，不透传给 viewer）；`push.request` 由直连层直接处理并回 `push.result`，无 APNs 发送器时回 `disabled`（`reason: 'apns_not_configured'`），字段校验失败按中转 `push-protocol` 的字段级原因回 `invalid`。
 - **合成信号**：socket close → `signal viewer_left {did}`（hub 5s 宽限清端点，既有语义）；同 did 新连接 → 先给旧 socket 发 `signal replaced` 再关闭（viewer 依赖它避免互踢循环）。
 - **生命周期**：`connect()` → 监听已就绪即 `onStateChange('online')`（监听 socket 属于 server 应用，比 hub 会话活得久）；`close()` 只断 viewer socket（hub 因关开关 / 换地址拆线时，新连接在 hub 重新建连前收到 `anchor_offline` 后断开，viewer 进入等待重连态）。
 - **边界防护**（对齐中转 Worker 的最低集）：单帧 ≤512KB、并发连接数上限、Origin 校验（同源或缺省，防 CSWSH）、sid/role/版本不合法即断。令牌桶限流不搬（直连场景由反代 / 内网边界承担）。

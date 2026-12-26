@@ -25,6 +25,7 @@ import {
   type UpdateStatusPayload,
 } from '@kepcup/shared';
 import { APP_ID, APP_NAME, appIconPath } from './app-brand';
+import { resolveAttachmentPath, kepcupHome } from './attachment-path';
 import { BrowserHost, sessionDataRoot } from './browser-host';
 import { RealBrowserHost } from './real-browser-host';
 import { RenderBridge } from './render-bridge';
@@ -711,6 +712,16 @@ function bootstrap(): void {
     }
     shell.showItemInFolder(target);
   });
+  // 消息附件的本地绝对路径（打开位置 / 打开方式复用上面的 showItemInFolder /
+  // openPath / listFileApps）：渲染层不自行拼数据目录路径，由主进程按同一
+  // KEPCUP_HOME 解析并校验归属；无效输入 / 文件不存在返回 null。
+  ipcMain.handle(
+    'shell:resolveAttachmentPath',
+    (_event, conversationId: unknown, relPath: unknown): string | null => {
+      if (typeof conversationId !== 'string' || typeof relPath !== 'string') return null;
+      return resolveAttachmentPath(kepcupHome(), conversationId, relPath);
+    },
+  );
   // 文件卡右侧「打开」下拉（D95 扩展）：列出本机已安装、能打开该文件的应用
   // （macOS LaunchServices / Linux XDG .desktop；Windows 走系统选择器）。
   // 只读枚举，失败降级为空列表。图标只在 macOS 随列表带回：由 NSWorkspace

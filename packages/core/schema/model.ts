@@ -178,6 +178,10 @@ const main: SchemaDef = {
         { name: 'from_bot_id', type: 'text', references: { table: 'bots', columns: ['id'] } },
         { name: 'to_bot_id', type: 'text', references: { table: 'bots', columns: ['id'] } },
         { name: 'owner_principal_id', type: 'text' },
+        {
+          name: 'pair_key',
+          type: 'text',
+        },
       ],
       checks: [
         { expression: "(type = 'project') = (lead_bot_id IS NOT NULL)" },
@@ -215,6 +219,27 @@ const main: SchemaDef = {
           unique: true,
           where: "type = 'card' AND read_only = 0",
         },
+        {
+          name: 'conversations_one_pair_per_bots',
+          columns: ['pair_key'],
+          unique: true,
+          where: "type = 'bot_direct' AND pair_key IS NOT NULL",
+        },
+      ],
+    },
+    {
+      name: 'bot_chat_state',
+      columns: [
+        { name: 'pair_key', type: 'text', primaryKey: true },
+        {
+          name: 'consecutive_hops',
+          type: 'int',
+          notNull: true,
+          default: { kind: 'literal', value: 0 },
+        },
+        { name: 'last_from_bot_id', type: 'text' },
+        { name: 'last_at', type: 'timestampMs' },
+        { name: 'paused_until', type: 'timestampMs' },
       ],
     },
     {
@@ -635,6 +660,7 @@ CREATE TRIGGER messages_touch_updated_at
         { name: 'delegations_run', columns: ['run_id'] },
         { name: 'delegations_status', columns: ['status'] },
         { name: 'delegations_to_bot_status', columns: ['to_bot_id', 'status'] },
+        { name: 'delegations_exchange', columns: ['exchange_conversation_id'] },
       ],
     },
     {

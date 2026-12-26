@@ -122,7 +122,11 @@ describe('settings and provider key persistence', () => {
       { mask: maskApiKey('sk-beta-2222'), alias: '备用渠道', enabled: false },
     ]);
     expect(list.providers.find((p) => p.id === 'custom:mock')?.hasKey).toBe(true);
-    await core.rpc.call('providers.setKeyMeta', { provider: 'custom:mock', index: 0, enabled: false });
+    await core.rpc.call('providers.setKeyMeta', {
+      provider: 'custom:mock',
+      index: 0,
+      enabled: false,
+    });
     const allDisabled = (await core.rpc.call('providers.list')) as {
       providers: Array<{ id: string; hasKey: boolean }>;
     };
@@ -233,9 +237,9 @@ describe('settings and provider key persistence', () => {
     });
 
     // 「测试连接」同样失败，且是鉴权错误（不是网络 / 未知错误）。
-    await expect(core.rpc.call('providers.test', { provider: 'custom:mock' })).rejects.toMatchObject(
-      { code: 'PROVIDER_AUTH_FAILED' },
-    );
+    await expect(
+      core.rpc.call('providers.test', { provider: 'custom:mock' }),
+    ).rejects.toMatchObject({ code: 'PROVIDER_AUTH_FAILED' });
 
     llm.script('mock-main', [step().replyText('不应到达')]);
     const bot = await makeBot(core, '小研');
@@ -452,6 +456,103 @@ describe('settings and provider key persistence', () => {
       webSearch: { provider: string | null };
     };
     expect(cleared.webSearch.provider).toBeNull();
+  });
+
+  it('联网检索多 Key 池：addKey / keys 掩码 / setKeyMeta / removeKeyAt / keyIndex 测试，明文不回流', async () => {
+    const stack = await createTestStack();
+    stacks.push(stack);
+    const { core } = stack;
+
+    await core.rpc.call('settings.update', { webSearch: { provider: 'tavily' } });
+    await core.rpc.call('websearch.setKey', { provider: 'tavily', key: 'tvly-first-1111' });
+    await core.rpc.call('websearch.addKey', { provider: 'tavily', key: 'tvly-second-2222' });
+    // 重复值不重复写入。
+    await core.rpc.call('websearch.addKey', { provider: 'tavily', key: 'tvly-second-2222' });
+
+    const keys = (await core.rpc.call('websearch.keys')) as {
+      providers: Array<{
+        provider: string;
+        hasKey: boolean;
+        keyPreviews: Array<{ mask: string; alias?: string; enabled: boolean }>;
+      }>;
+    };
+    const tavily = keys.providers.find((entry) => entry.provider === 'tavily');
+    expect(tavily).toMatchObject({
+      hasKey: true,
+      keyPreviews: [
+        { mask: maskApiKey('tvly-first-1111'), enabled: true },
+        { mask: maskApiKey('tvly-second-2222'), enabled: true },
+      ],
+    });
+    const serialized = JSON.stringify(keys);
+    expect(serialized.includes('tvly-first-1111')).toBe(false);
+    expect(serialized.includes('tvly-second-2222')).toBe(false);
+    expect(keys.providers.find((entry) => entry.provider === 'brave')).toEqual({
+      provider: 'brave',
+      hasKey: false,
+      keyPreviews: [],
+    });
+
+    // 标注：别名与启停；停用后 hasKey 反映「没有启用中的 Key」。
+    await core.rpc.call('websearch.setKeyMeta', {
+      provider: 'tavily',
+      index: 1,
+      alias: '备用',
+      enabled: false,
+    });
+    const afterMeta = (await core.rpc.call('websearch.keys')) as {
+      providers: Array<{
+        provider: string;
+        hasKey: boolean;
+        keyPreviews: Array<{ mask: string; alias?: string; enabled: boolean }>;
+      }>;
+    };
+    expect(afterMeta.providers.find((entry) => entry.provider === 'tavily')).toMatchObject({
+      hasKey: true,
+      keyPreviews: [
+        { mask: maskApiKey('tvly-first-1111'), enabled: true },
+        { mask: maskApiKey('tvly-second-2222'), alias: '备用', enabled: false },
+      ],
+    });
+
+    await core.rpc.call('websearch.setKeyMeta', { provider: 'tavily', index: 0, enabled: false });
+    expect(
+      (
+        (await core.rpc.call('websearch.keys')) as {
+          providers: Array<{ provider: string; hasKey: boolean }>;
+        }
+      ).providers.find((entry) => entry.provider === 'tavily')?.hasKey,
+    ).toBe(false);
+
+    // keyIndex 越界 / 互斥：test 返回 ok:false（不抛 RPC 错误）。
+    const outOfRange = (await core.rpc.call('websearch.test', {
+      provider: 'tavily',
+      keyIndex: 9,
+    })) as { ok: boolean; error: string | null };
+    expect(outOfRange.ok).toBe(false);
+    expect(outOfRange.error).toContain('不存在');
+
+    // 删除第 0 条：其余条目重新编号、标注保留。
+    await core.rpc.call('websearch.removeKeyAt', { provider: 'tavily', index: 0 });
+    const afterRemove = (await core.rpc.call('websearch.keys')) as {
+      providers: Array<{
+        provider: string;
+        keyPreviews: Array<{ mask: string; alias?: string; enabled: boolean }>;
+      }>;
+    };
+    expect(afterRemove.providers.find((entry) => entry.provider === 'tavily')).toMatchObject({
+      keyPreviews: [{ mask: maskApiKey('tvly-second-2222'), alias: '备用', enabled: false }],
+    });
+
+    // removeKey 清空整个池。
+    await core.rpc.call('websearch.removeKey', { provider: 'tavily' });
+    expect(
+      (
+        (await core.rpc.call('websearch.keys')) as {
+          providers: Array<{ provider: string; hasKey: boolean; keyPreviews: unknown[] }>;
+        }
+      ).providers.find((entry) => entry.provider === 'tavily'),
+    ).toEqual({ provider: 'tavily', hasKey: false, keyPreviews: [] });
   });
 
   it('opening the direct chat twice returns the same conversation', async () => {

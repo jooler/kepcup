@@ -29,6 +29,7 @@ import {
 } from '$lib/rpc/connections.svelte';
 import { contacts } from '$lib/stores/contacts.svelte';
 import { delegations } from '$lib/stores/delegations.svelte';
+import { botPairs } from '$lib/stores/bot-pairs.svelte';
 import { gitDiff } from '$lib/stores/git-diff.svelte';
 import { teamCacheSync } from '../features/team/cache-sync.svelte';
 import { teamContext } from '../features/team/team-context.svelte';
@@ -391,8 +392,9 @@ class ChatState {
     const ref = conversationRefOf(target);
     const conversationId = ref.id;
     const workbenchIntent = shell.workbenchIntent;
-    // 委派详情视图 / Git diff 详情是打开时的临时层：显式切换会话即退出。
+    // 委派详情视图 / Bot 配对会话详情 / Git diff 详情是打开时的临时层：显式切换会话即退出。
     delegations.closeDetail();
+    botPairs.close();
     gitDiff.close();
     // Filled when `conversations.get` (inside `open`) returns a card row.
     // Card rows are not in `this.conversations`, so the type check has to
@@ -536,6 +538,7 @@ class ChatState {
     // （任务页记忆按会话保留，下次进入该会话仍可恢复）。
     tasks.enterConversation(null);
     delegations.closeDetail();
+    botPairs.close();
     gitDiff.close();
     this.teamBotCreate = { mode };
   }

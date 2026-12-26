@@ -118,6 +118,7 @@ import {
   interviewAnswerPathInputSchema,
   interviewAnswerPathOutputSchema,
   conversationsListOutputSchema,
+  conversationsListPairsOutputSchema,
   conversationsAllOutputSchema,
   conversationGetInputSchema,
   conversationGetOutputSchema,
@@ -181,8 +182,12 @@ import {
   mcpToolRisksOutputSchema,
   webSearchTestInputSchema,
   webSearchTestOutputSchema,
+  webSearchKeysOutputSchema,
   webSearchSetKeyInputSchema,
+  webSearchAddKeyInputSchema,
   webSearchRemoveKeyInputSchema,
+  webSearchRemoveKeyAtInputSchema,
+  webSearchSetKeyMetaInputSchema,
   runIdInputSchema,
   runsCancelOutputSchema,
   runsRetryInputSchema,
@@ -249,6 +254,64 @@ import {
   gitDiscardOutputSchema,
   gitCommitInputSchema,
   gitCommitOutputSchema,
+  gitBranchesInputSchema,
+  gitBranchesOutputSchema,
+  gitTagsInputSchema,
+  gitTagsOutputSchema,
+  gitRemotesInputSchema,
+  gitRemotesOutputSchema,
+  gitStashesInputSchema,
+  gitStashesOutputSchema,
+  gitCheckoutInputSchema,
+  gitCheckoutOutputSchema,
+  gitPullInputSchema,
+  gitPullOutputSchema,
+  gitPushInputSchema,
+  gitPushOutputSchema,
+  gitFetchInputSchema,
+  gitFetchOutputSchema,
+  gitBranchCreateInputSchema,
+  gitBranchCreateOutputSchema,
+  gitBranchDeleteInputSchema,
+  gitBranchDeleteOutputSchema,
+  gitBranchRenameInputSchema,
+  gitBranchRenameOutputSchema,
+  gitUndoCommitInputSchema,
+  gitUndoCommitOutputSchema,
+  gitRemoteAddInputSchema,
+  gitRemoteAddOutputSchema,
+  gitRemoteSetUrlInputSchema,
+  gitRemoteSetUrlOutputSchema,
+  gitRemoteRemoveInputSchema,
+  gitRemoteRemoveOutputSchema,
+  gitStashPushInputSchema,
+  gitStashPushOutputSchema,
+  gitStashApplyInputSchema,
+  gitStashApplyOutputSchema,
+  gitStashDropInputSchema,
+  gitStashDropOutputSchema,
+  gitStashDropAllInputSchema,
+  gitStashDropAllOutputSchema,
+  gitTagCreateInputSchema,
+  gitTagCreateOutputSchema,
+  gitTagDeleteInputSchema,
+  gitTagDeleteOutputSchema,
+  gitPushTagsInputSchema,
+  gitPushTagsOutputSchema,
+  gitMergeInputSchema,
+  gitMergeOutputSchema,
+  gitRebaseInputSchema,
+  gitRebaseOutputSchema,
+  gitRebaseAbortInputSchema,
+  gitRebaseAbortOutputSchema,
+  gitBranchDeleteRemoteInputSchema,
+  gitBranchDeleteRemoteOutputSchema,
+  gitTagDeleteRemoteInputSchema,
+  gitTagDeleteRemoteOutputSchema,
+  gitTagListRemoteInputSchema,
+  gitTagListRemoteOutputSchema,
+  gitWorktreeCreateInputSchema,
+  gitWorktreeCreateOutputSchema,
   environmentListOutputSchema,
   environmentInstallIdInputSchema,
   environmentReinstallOutputSchema,
@@ -1017,11 +1080,20 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // --- 联网检索（docs/design/21-web-search.md） ---------------------------
     'websearch.test': method(webSearchTestInputSchema, webSearchTestOutputSchema, async (input) => {
       if (!services.search) throw new AppError('NOT_IMPLEMENTED', '检索模块未就绪');
-      return services.search.test(input.provider, input.key);
+      return services.search.test(input.provider, input.key, input.keyIndex);
+    }),
+    'websearch.keys': method(voidInput, webSearchKeysOutputSchema, async () => {
+      if (!services.search) throw new AppError('NOT_IMPLEMENTED', '检索模块未就绪');
+      return { providers: await services.search.keys() };
     }),
     'websearch.setKey': method(webSearchSetKeyInputSchema, okOutputSchema, async (input) => {
       if (!services.search) throw new AppError('NOT_IMPLEMENTED', '检索模块未就绪');
       await services.search.setKey(input.provider, input.key);
+      return { ok: true as const };
+    }),
+    'websearch.addKey': method(webSearchAddKeyInputSchema, okOutputSchema, async (input) => {
+      if (!services.search) throw new AppError('NOT_IMPLEMENTED', '检索模块未就绪');
+      await services.search.addKey(input.provider, input.key);
       return { ok: true as const };
     }),
     'websearch.removeKey': method(webSearchRemoveKeyInputSchema, okOutputSchema, async (input) => {
@@ -1029,6 +1101,27 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       await services.search.removeKey(input.provider);
       return { ok: true as const };
     }),
+    'websearch.removeKeyAt': method(
+      webSearchRemoveKeyAtInputSchema,
+      okOutputSchema,
+      async (input) => {
+        if (!services.search) throw new AppError('NOT_IMPLEMENTED', '检索模块未就绪');
+        await services.search.removeKeyAt(input.provider, input.index);
+        return { ok: true as const };
+      },
+    ),
+    'websearch.setKeyMeta': method(
+      webSearchSetKeyMetaInputSchema,
+      okOutputSchema,
+      async (input) => {
+        if (!services.search) throw new AppError('NOT_IMPLEMENTED', '检索模块未就绪');
+        await services.search.setKeyMeta(input.provider, input.index, {
+          ...(input.alias !== undefined ? { alias: input.alias } : {}),
+          ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+        });
+        return { ok: true as const };
+      },
+    ),
 
     'inkcop.health': method(z.object({}).default({}), inkcopHealthOutputSchema, async () => {
       const settings = await domain.settings.get();
@@ -1390,6 +1483,38 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
             return preview === undefined
               ? view
               : { ...view, lastMessageText: preview.text, lastPreviewSeq: preview.seq };
+          }),
+        ),
+      };
+    }),
+    /**
+     * D157：Bot↔Bot 持久配对会话列表（左栏「Bot 对话」分组的数据源）。
+     * 权限与 conversations.list 同口径：有调用者时只返回其 owner 的配对会话；
+     * 无调用者（桌面单用户）只返回 owner 为空的单用户配对会话（fail-closed，
+     * 不会把带 owner 的团队行暴露给无主上下文）。
+     */
+    'conversations.listPairs': method(voidInput, conversationsListPairsOutputSchema, async () => {
+      const principalId = callerPrincipal();
+      const pairs = await domain.conversations.listPairs(principalId);
+      const previews = await domain.messages.latestPreviewByConversation();
+      const activeCounts = new Map<string, number>();
+      for (const delegation of await domain.delegations.listActive()) {
+        const exchangeId = delegation.exchangeConversationId;
+        if (exchangeId === null) continue;
+        activeCounts.set(exchangeId, (activeCounts.get(exchangeId) ?? 0) + 1);
+      }
+      return {
+        conversations: await Promise.all(
+          pairs.map(async (conversation) => {
+            const view = await conversationView(conversation, { principalId });
+            const preview = previews[conversation.id];
+            return {
+              conversation:
+                preview === undefined
+                  ? view
+                  : { ...view, lastMessageText: preview.text, lastPreviewSeq: preview.seq },
+              activeDelegationCount: activeCounts.get(conversation.id) ?? 0,
+            };
           }),
         ),
       };
@@ -2280,7 +2405,185 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       services.workdirRuntime!.gitCommit(input.conversationId, {
         message: input.message,
         stageAll: input.stageAll,
+        amend: input.amend,
+        signoff: input.signoff,
       }),
+    ),
+    'git.branches': method(gitBranchesInputSchema, gitBranchesOutputSchema, async (input) =>
+      services.workdirRuntime!.gitBranches(input.conversationId),
+    ),
+    'git.tags': method(gitTagsInputSchema, gitTagsOutputSchema, async (input) =>
+      services.workdirRuntime!.gitTags(input.conversationId),
+    ),
+    'git.remotes': method(gitRemotesInputSchema, gitRemotesOutputSchema, async (input) =>
+      services.workdirRuntime!.gitRemotes(input.conversationId),
+    ),
+    'git.stashes': method(gitStashesInputSchema, gitStashesOutputSchema, async (input) =>
+      services.workdirRuntime!.gitStashes(input.conversationId),
+    ),
+    'git.checkout': method(gitCheckoutInputSchema, gitCheckoutOutputSchema, async (input) =>
+      services.workdirRuntime!.gitCheckout(input.conversationId, {
+        ref: input.ref,
+        create: input.create,
+        ...(input.startPoint !== undefined ? { startPoint: input.startPoint } : {}),
+      }),
+    ),
+    'git.pull': method(gitPullInputSchema, gitPullOutputSchema, async (input) =>
+      services.workdirRuntime!.gitPull(input.conversationId, {
+        rebase: input.rebase,
+        ...(input.remote !== undefined ? { remote: input.remote } : {}),
+        ...(input.branch !== undefined ? { branch: input.branch } : {}),
+      }),
+    ),
+    'git.push': method(gitPushInputSchema, gitPushOutputSchema, async (input) =>
+      services.workdirRuntime!.gitPush(input.conversationId, {
+        ...(input.remote !== undefined ? { remote: input.remote } : {}),
+        ...(input.branch !== undefined ? { branch: input.branch } : {}),
+        setUpstream: input.setUpstream,
+        force: input.force,
+      }),
+    ),
+    'git.fetch': method(gitFetchInputSchema, gitFetchOutputSchema, async (input) =>
+      services.workdirRuntime!.gitFetch(input.conversationId, {
+        ...(input.remote !== undefined ? { remote: input.remote } : {}),
+        prune: input.prune,
+        all: input.all,
+      }),
+    ),
+    'git.branchCreate': method(
+      gitBranchCreateInputSchema,
+      gitBranchCreateOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitBranchCreate(input.conversationId, {
+          name: input.name,
+          checkout: input.checkout,
+          ...(input.startPoint !== undefined ? { startPoint: input.startPoint } : {}),
+        }),
+    ),
+    'git.branchDelete': method(
+      gitBranchDeleteInputSchema,
+      gitBranchDeleteOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitBranchDelete(input.conversationId, {
+          name: input.name,
+          force: input.force,
+        }),
+    ),
+    'git.branchRename': method(
+      gitBranchRenameInputSchema,
+      gitBranchRenameOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitBranchRename(input.conversationId, {
+          oldName: input.oldName,
+          newName: input.newName,
+        }),
+    ),
+    'git.undoCommit': method(gitUndoCommitInputSchema, gitUndoCommitOutputSchema, async (input) =>
+      services.workdirRuntime!.gitUndoCommit(input.conversationId),
+    ),
+    'git.remoteAdd': method(gitRemoteAddInputSchema, gitRemoteAddOutputSchema, async (input) =>
+      services.workdirRuntime!.gitRemoteAdd(input.conversationId, {
+        name: input.name,
+        url: input.url,
+      }),
+    ),
+    'git.remoteSetUrl': method(
+      gitRemoteSetUrlInputSchema,
+      gitRemoteSetUrlOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitRemoteSetUrl(input.conversationId, {
+          name: input.name,
+          url: input.url,
+        }),
+    ),
+    'git.remoteRemove': method(
+      gitRemoteRemoveInputSchema,
+      gitRemoteRemoveOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitRemoteRemove(input.conversationId, { name: input.name }),
+    ),
+    'git.stashPush': method(gitStashPushInputSchema, gitStashPushOutputSchema, async (input) =>
+      services.workdirRuntime!.gitStashPush(input.conversationId, {
+        ...(input.message !== undefined ? { message: input.message } : {}),
+        includeUntracked: input.includeUntracked,
+        staged: input.staged,
+      }),
+    ),
+    'git.stashApply': method(gitStashApplyInputSchema, gitStashApplyOutputSchema, async (input) =>
+      services.workdirRuntime!.gitStashApply(input.conversationId, {
+        index: input.index,
+        pop: input.pop,
+      }),
+    ),
+    'git.stashDrop': method(gitStashDropInputSchema, gitStashDropOutputSchema, async (input) =>
+      services.workdirRuntime!.gitStashDrop(input.conversationId, { index: input.index }),
+    ),
+    'git.stashDropAll': method(
+      gitStashDropAllInputSchema,
+      gitStashDropAllOutputSchema,
+      async (input) => services.workdirRuntime!.gitStashDropAll(input.conversationId),
+    ),
+    'git.tagCreate': method(gitTagCreateInputSchema, gitTagCreateOutputSchema, async (input) =>
+      services.workdirRuntime!.gitTagCreate(input.conversationId, {
+        name: input.name,
+        ...(input.message !== undefined ? { message: input.message } : {}),
+        ...(input.target !== undefined ? { target: input.target } : {}),
+      }),
+    ),
+    'git.tagDelete': method(gitTagDeleteInputSchema, gitTagDeleteOutputSchema, async (input) =>
+      services.workdirRuntime!.gitTagDelete(input.conversationId, { name: input.name }),
+    ),
+    'git.pushTags': method(gitPushTagsInputSchema, gitPushTagsOutputSchema, async (input) =>
+      services.workdirRuntime!.gitPushTags(input.conversationId, {
+        ...(input.remote !== undefined ? { remote: input.remote } : {}),
+      }),
+    ),
+    'git.merge': method(gitMergeInputSchema, gitMergeOutputSchema, async (input) =>
+      services.workdirRuntime!.gitMerge(input.conversationId, { ref: input.ref }),
+    ),
+    'git.rebase': method(gitRebaseInputSchema, gitRebaseOutputSchema, async (input) =>
+      services.workdirRuntime!.gitRebase(input.conversationId, { ref: input.ref }),
+    ),
+    'git.rebaseAbort': method(
+      gitRebaseAbortInputSchema,
+      gitRebaseAbortOutputSchema,
+      async (input) => services.workdirRuntime!.gitRebaseAbort(input.conversationId),
+    ),
+    'git.branchDeleteRemote': method(
+      gitBranchDeleteRemoteInputSchema,
+      gitBranchDeleteRemoteOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitBranchDeleteRemote(input.conversationId, {
+          remote: input.remote,
+          branch: input.branch,
+        }),
+    ),
+    'git.tagDeleteRemote': method(
+      gitTagDeleteRemoteInputSchema,
+      gitTagDeleteRemoteOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitTagDeleteRemote(input.conversationId, {
+          remote: input.remote,
+          name: input.name,
+        }),
+    ),
+    'git.tagListRemote': method(
+      gitTagListRemoteInputSchema,
+      gitTagListRemoteOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitTagListRemote(input.conversationId, {
+          remote: input.remote,
+        }),
+    ),
+    'git.worktreeCreate': method(
+      gitWorktreeCreateInputSchema,
+      gitWorktreeCreateOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitWorktreeCreate(input.conversationId, {
+          path: input.path,
+          ...(input.branch !== undefined ? { branch: input.branch } : {}),
+          ...(input.commitish !== undefined ? { commitish: input.commitish } : {}),
+        }),
     ),
 
     'environment.list': method(voidInput, environmentListOutputSchema, async () => ({

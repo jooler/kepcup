@@ -991,8 +991,10 @@
       </div>
 
       {#if viewTab === 'tasks'}
-        <!-- 任务 tab（D116，默认第一位）：该 Bot 拉起的全部任务，行点击进主区任务详情页。 -->
-        <div class="flex min-h-0 flex-1 flex-col p-4">
+        <!-- 任务 tab（D116，默认第一位）：该 Bot 拉起的全部任务，行点击进主区任务详情页。
+             外层只留纵向 padding：水平留白下沉到 BotTasksPanel 各子元素，
+             滚动容器横向贴到面板最右缘，滚动条不再右侧留 16px 空隙。 -->
+        <div class="flex min-h-0 flex-1 flex-col py-4">
           <BotTasksPanel botId={bot.id} />
         </div>
       {:else if viewTab === 'git' && conversation}

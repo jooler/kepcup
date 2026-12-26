@@ -105,7 +105,7 @@
 </script>
 
 <div
-  class="flex w-full chat-flow-width flex-col gap-2 rounded-[22px] bg-muted px-4 py-3
+  class="chat-flow-width flex w-full flex-col gap-2 rounded-[22px] bg-muted px-4 py-3
     {merge.above ? 'rounded-tl-[7px]' : ''} {merge.below ? 'rounded-bl-[7px]' : ''}"
   data-testid="setup-question-card"
   data-answered={answeredText === null ? 'false' : 'true'}
@@ -120,38 +120,40 @@
       class="flex items-center justify-between gap-2 rounded-lg border border-primary/20 bg-background px-3 py-2 text-sm"
       data-testid="setup-answer"
     >
-      <span class="min-w-0 truncate">{answeredText}</span>
+      <span class="min-w-0 wrap-anywhere whitespace-normal">{answeredText}</span>
       <Check class="size-4 shrink-0 text-primary" aria-hidden="true" />
     </div>
   {:else if multi}
     <div class="flex flex-col gap-1.5" data-testid="setup-question-multi">
       {#each options as option, index (option)}
         <label
-          class="flex cursor-pointer items-center gap-2 rounded-lg border bg-background px-3 py-2 text-sm hover:bg-accent"
+          class="flex cursor-pointer items-start gap-2 rounded-lg border bg-background px-3 py-2 text-sm hover:bg-accent"
         >
           <input
+            class="mt-1"
             type="checkbox"
             checked={picked.includes(option)}
             disabled={submitting}
             onchange={() => toggle(option)}
             data-testid={`setup-question-check-${index}`}
           />
-          <span class="min-w-0 truncate">{option}</span>
+          <span class="min-w-0 wrap-anywhere whitespace-normal">{option}</span>
         </label>
       {/each}
       {#each picked.filter((o) => !options.includes(o)) as custom (custom)}
         <label
-          class="flex cursor-pointer items-center gap-2 rounded-lg border border-dashed bg-background px-3 py-2 text-sm hover:bg-accent"
+          class="flex cursor-pointer items-start gap-2 rounded-lg border border-dashed bg-background px-3 py-2 text-sm hover:bg-accent"
           data-testid="setup-question-custom-entry"
         >
           <input
+            class="mt-1"
             type="checkbox"
             checked={true}
             disabled={submitting}
             onchange={() => toggle(custom)}
           />
-          <span class="min-w-0 truncate">{custom}</span>
-          <span class="ml-auto shrink-0 text-xs text-muted-foreground"
+          <span class="min-w-0 wrap-anywhere whitespace-normal">{custom}</span>
+          <span class="mt-0.5 ml-auto shrink-0 text-xs text-muted-foreground"
             >{t('chats.setupCustomTag')}</span
           >
         </label>
@@ -199,7 +201,7 @@
           onclick={() => void submit(option)}
           data-testid={`setup-option-${index}`}
         >
-          <span class="min-w-0 truncate">{option}</span>
+          <span class="min-w-0 wrap-anywhere whitespace-normal">{option}</span>
         </button>
       {/each}
     </div>

@@ -17,7 +17,6 @@ import {
   TASK_SETTLE_SWEEP_MS,
   findAgentEntry,
   connectorMetaOf,
-  parseAllowedOrigins,
   systemInfoOutputSchema,
   systemPingOutputSchema,
   systemShutdownOutputSchema,
@@ -76,6 +75,7 @@ import { selectKeystore, type Keystore } from './infra/keystore.js';
 import { deriveKey, generateMasterKey, KEY_INFO, MASTER_KEY_BYTES } from './infra/crypto.js';
 import { migrationTargetVersion } from './infra/migrate.js';
 import { migrateEmbeddedMediaAtStartup } from './infra/media-migration.js';
+import { migrateBotDirectConversationsAtStartup } from './domain/bot-direct-migration.js';
 import { RunRequestPayloadStore } from './infra/run-payload-store.js';
 import { restoreDatabaseBackup } from './infra/backup.js';
 import { createSqliteProvider, type Database, type DatabaseProvider } from './data/index.js';
@@ -165,6 +165,7 @@ import { AgentsService } from './domain/agents.js';
 import type { LaunchTarget } from './agent/external/types.js';
 import { Scheduler } from './scheduler/scheduler.js';
 import { SlotYieldingLeaseService } from './scheduler/slot-yielding-lease.js';
+import { delegationOfRun } from './dispatch/delegation-lookup.js';
 import { Orchestrator } from './dispatch/orchestrator.js';
 import { ShareIntakeService } from './share/service.js';
 import { episodeLimitsFromEnv } from './dispatch/episodes.js';
@@ -1523,6 +1524,24 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         'embedded media migration failed; will retry on next start',
       );
     }
+    // D157 阶段 3：把历史「一次委托一个 bot_direct 交换会话」按 Bot 对合并成
+    // 持久配对会话（幂等；事务失败回滚，下次启动重试）。必须在 delegation
+    // recover 的孤儿清理之前执行，让已被引用的遗留会话先回填 pair_key。
+    try {
+      await migrateBotDirectConversationsAtStartup({
+        mainDb,
+        runsDb,
+        provider,
+        paths,
+        logger,
+        nowMs: () => clock.now(),
+      });
+    } catch (error) {
+      logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'bot direct conversation migration failed; will retry on next start',
+      );
+    }
 
     // --- domain services ---------------------------------------------------
     const settings = new SettingsService(mainDb, clock, logger);
@@ -1530,8 +1549,6 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // 开启后 core 的浏览器交互方法路由到 realBrowser.*（默认关闭 = 内置 BrowserHost）。
     services.browserRpc.configureDriver({
       isRealEnabled: async () => (await settings.get()).browserRealEnabled === true,
-      allowedOrigins: async () =>
-        parseAllowedOrigins((await settings.get()).browserRealAllowedOrigins ?? ''),
     });
     // D154 补充 2「Bot Home 信任模式」：网关 / 审批 / ACP 权限桥共用同一个读取
     // 口（全局设置，默认开启）；每次现读，用户在设置里改完即刻生效。
@@ -1905,17 +1922,22 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       ...(options.permissionCeiling !== undefined ? { ceiling: options.permissionCeiling } : {}),
       // Delegated work and board-card chats inherit the level of the
       // conversation they started from (docs/design/13-permissions.md).
-      resolveScope: async (conversationId) => {
+      resolveScope: async (conversationId, context) => {
         let current = conversationId;
+        let runId: string | null = context?.runId ?? null;
         for (let depth = 0; depth < 8; depth += 1) {
           const conversation = await conversations.get(current);
           if (conversation === null) return current;
-          const parent =
-            conversation.type === 'bot_direct'
-              ? ((await delegations.byExchange(current))?.fromConversationId ?? null)
-              : conversation.type === 'card'
-                ? conversation.parentProjectId
-                : null;
+          let parent: string | null = null;
+          if (conversation.type === 'bot_direct') {
+            // D157: a pair conversation is shared by many delegations — the
+            // scope follows the delegation this run belongs to.
+            const delegation = await delegationOfRun({ runs, delegations }, runId);
+            parent = delegation?.fromConversationId ?? null;
+            runId = delegation?.fromRunId ?? null;
+          } else if (conversation.type === 'card') {
+            parent = conversation.parentProjectId;
+          }
           if (parent === null || parent === current) return current;
           current = parent;
         }
@@ -1956,7 +1978,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // Bound workdir path for decision-model context (lazy: workdirRuntime is
       // constructed below).
       workdirPath: async (identity) =>
-        (await workdirRuntime.boundWorkdir(identity.conversationId))?.path ?? null,
+        (await workdirRuntime.boundWorkdir(identity.conversationId, identity.botId))?.path ?? null,
       publish: (event, payload) => events.emit(event as never, payload as never),
       notify: (approval, description) => {
         // Fire-and-forget (ApprovalsDeps.notify is void): the bot-name lookup
@@ -2501,7 +2523,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       redact: (text) => secrets.redact(text),
       // D75 审查 M2: the bound workdir when this run does not hold its lease.
       unleasedWorkdir: async (identity) => {
-        const workdir = await workdirRuntime.boundWorkdir(identity.conversationId);
+        const workdir = await workdirRuntime.boundWorkdir(identity.conversationId, identity.botId);
         if (workdir === null || workdir.status !== 'available') return null;
         return workdirRuntime.holdsLease(identity, workdir.path) ? null : workdir.path;
       },

@@ -45,7 +45,7 @@ import { decideRealBrowserRequest } from './real-browser-net.js';
  * - 动作流程与三态 phase：`browser-actions.ts` 的 clickAction / typeAction / …
  *   与 `axStateDigest`（同一个 PageOps 接口，CDP 命令经 relay 转发）；
  * - 快照生成与 ref 指纹：shared 的 `buildSnapshotSummary` + `RefFingerprint`；
- * - 网络判定：`decideRealBrowserRequest`（同一 DNS fail-closed 规则 + 可选允许域名）。
+ * - 网络判定：`decideRealBrowserRequest`（同一 DNS fail-closed 规则）。
  *
  * 真实模式无法提供与内置驱动完全相同的隔离（单 Chrome profile 共享 cookie、
  * 站点权限无法全拒、service worker 请求不经页面 Fetch 域、网页监看 fetchText
@@ -58,7 +58,6 @@ interface RealPageState {
   activeConversationId: string;
   profileKey: string;
   context: BrowserNetworkContext;
-  allowedOrigins: string[];
   downloadsByConversation: Map<string, string>;
   refs: Map<string, RefFingerprint>;
   refsValid: boolean;
@@ -160,7 +159,6 @@ export class RealBrowserHost {
     profileKey: string;
     networkContext: BrowserNetworkContext;
     downloadsDir: string;
-    allowedOrigins?: string[];
   }): Promise<{ ok: true }> {
     return this.#ensurePage(input);
   }
@@ -171,7 +169,6 @@ export class RealBrowserHost {
     profileKey: string;
     networkContext: BrowserNetworkContext;
     downloadsDir: string;
-    allowedOrigins?: string[];
   }): Promise<{ ok: true }> {
     if (this.#tombstonedBots.has(input.botId)) {
       throw new AppError('BROWSER_BOT_DELETED', '该 Bot 已删除，浏览器页面不可用');
@@ -206,7 +203,6 @@ export class RealBrowserHost {
         activeConversationId: '',
         profileKey: input.profileKey,
         context: input.networkContext,
-        allowedOrigins: [...(input.allowedOrigins ?? [])],
         downloadsByConversation: new Map(),
         refs: new Map(),
         refsValid: false,
@@ -223,7 +219,6 @@ export class RealBrowserHost {
     }
     page.profileKey = input.profileKey;
     page.context = input.networkContext;
-    page.allowedOrigins = [...(input.allowedOrigins ?? [])];
     page.activeConversationId = input.conversationId;
     page.conversations.add(input.conversationId);
     page.downloadsByConversation.set(input.conversationId, input.downloadsDir);
@@ -701,18 +696,17 @@ export class RealBrowserHost {
     const page = this.#pages.get(botKey(params['botId']));
     // fail-closed：没有对应 Bot 页面状态时拒绝。
     if (page === undefined || page.closed) {
-      return { action: 'cancel', reason: 'origin-not-allowed' } satisfies RequestDecision;
+      return { action: 'cancel', reason: 'page-unavailable' } satisfies RequestDecision;
     }
     const decision = await decideRealBrowserRequest(
       {
         url: params['url'],
         context: page.context,
-        allowedOrigins: page.allowedOrigins,
       },
       this.#resolver,
     );
     if (decision.action === 'cancel') {
-      const reason = decision.reason ?? 'origin-not-allowed';
+      const reason = decision.reason ?? 'page-unavailable';
       let host: string;
       try {
         host = new URL(params['url']).hostname;

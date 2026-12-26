@@ -1158,7 +1158,8 @@ export async function inspectPostgres(
        from pg_constraint c
        join pg_class t on c.conrelid = t.oid
        join pg_namespace n on t.relnamespace = n.oid
-      where n.nspname = ${literal}`,
+      where n.nspname = ${literal}
+        and c.contype <> 'n'`,
   );
   const constraints: string[] = [];
   for (const row of constraintRows) {

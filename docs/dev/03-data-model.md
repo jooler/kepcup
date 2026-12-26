@@ -72,6 +72,7 @@
 | main | `0083_d140_approvals_grants.sql` | D140：`grants` 重建（duration CHECK 增 `task`，「本任务内允许」）；`approvals` 重建（kind 增 `worktree_apply`，带全现有 kind）。列与索引不变，旧行原样保留 |
 | main | `0084_ai_reporting.sql` | Microsoft Store 11.16：新表 `report_outbox`、`message_reactions` |
 | main | `0085_bot_triggers.sql` | D146：新表 `triggers`、`host_boots`（Bot 条件触发器 + 进程启动记录） |
+| main | `0096_bot_direct_pairs.ts`（SQLite 96 / PG 8） | D157：`conversations` 增 `pair_key` + 唯一部分索引 `conversations_one_pair_per_bots`（`type='bot_direct' AND pair_key IS NOT NULL`）；`delegations` 增普通索引 `delegations_exchange`；新表 `bot_chat_state`（自由对话往返熔断 / 冷却，按配对键一行）。存量独立交换会话的合并由启动时一次性 JS 迁移 `domain/bot-direct-migration.ts` 完成（marker `__data_migration:bot_direct_pairs_v1`） |
 | runs | `0017_run_principal.sql` | T1（C7）：`runs` 增 `principal_id` + 索引 `(principal_id, created_at)` |
 | runs | `0018_task_worktree.sql` | D140-4：`runs` 增 `task_isolation`（NULL \| 'worktree'）、`task_worktree_path`、`task_worktree_base`（创建起点 oid，应用回工作目录时作三方合并 base） |
 | memory | `0005_source_principal.sql` | T2（C12）：`memory_items` 增可空 `source_principal_id` |
@@ -167,8 +168,9 @@ CREATE TABLE conversations (
   archived_at      INTEGER,               -- 0045：非空 = 已从对话列表移除（归档）；数据全留，通讯录里可恢复
   parent_project_id TEXT REFERENCES conversations(id) ON DELETE CASCADE, -- 0051：card 的所属项目；其余 NULL
   card_todo_id     TEXT,                  -- 0051：卡片（事项）id，无 FK
-  from_bot_id      TEXT REFERENCES bots(id), -- 0067：bot_direct 的发起方（委派 A）；其余类型 NULL
-  to_bot_id        TEXT REFERENCES bots(id), -- 0067：bot_direct 的执行方（委派 B）；其余类型 NULL
+  from_bot_id      TEXT REFERENCES bots(id), -- 0067：bot_direct 的一方（D157 配对会话按字典序存）；其余类型 NULL
+  to_bot_id        TEXT REFERENCES bots(id), -- 0067：bot_direct 的另一方；其余类型 NULL
+  pair_key         TEXT,                  -- 0096（D157）：bot_direct 持久配对会话的确定性配对键（`owner:<principalId>|<字典序较小 botId>:<字典序较大 botId>`）；其余类型与遗留单轮交换会话 NULL
   CHECK ((type = 'project') = (lead_bot_id IS NOT NULL)),
   CHECK ((type = 'card') = (parent_project_id IS NOT NULL AND card_todo_id IS NOT NULL AND direct_bot_id IS NOT NULL)),
   CHECK ((type = 'card') OR (parent_project_id IS NULL AND card_todo_id IS NULL)),
@@ -181,11 +183,13 @@ CREATE INDEX conversations_archived
   ON conversations(archived_at) WHERE archived_at IS NOT NULL;
 CREATE UNIQUE INDEX conversations_one_open_per_card
   ON conversations(card_todo_id) WHERE type = 'card' AND read_only = 0;
+CREATE UNIQUE INDEX conversations_one_pair_per_bots
+  ON conversations(pair_key) WHERE type = 'bot_direct' AND pair_key IS NOT NULL;
 ```
 
 - 0040 重建（`conversations` 是多张子表的父表，迁移运行器以 `-- kepcup:foreign-keys=off` 首行指令在 FK 关闭下重建，见「迁移」一节）：`description` 改名 `goal`、删 `setup_state`（D60 对话内创建流程已删除，见 [design/19](../design/19-work-path-and-group-setup.md)）；旧群转 `project` 并按入群顺序取最早的非管家成员为负责人，无合格成员的连子表删除；项目会话里的管家成员行删除（D92 K9：管家不是项目参与者）。
 - **卡片会话（0051）**：`type = 'card'` 是看板卡片与执行成员之间的隐藏对话。`parent_project_id` 指向所属项目会话，`card_todo_id` 是卡片（事项）id，`direct_bot_id` 是执行成员。三列对 card 必填，对 direct / project 必空（后一条比等式 CHECK 更严：等式单独允许 `direct_bot_id` 为空的 project 行写下两列）。每张卡片至多一条 `read_only = 0` 的卡片会话。`ConversationsService.ensureCardConversation` 在指派时创建或复用；`list` / `listVisible` / `conversations.all` 排除 `card`。删除不靠 FK：`BoardService` 先取消排期，再对每一条卡片会话调用 `lifecycle.deleteConversation`（清 `runs.db` / FTS / 附件），最后 `todos.purge`。`board.summary` 的未读与待审批只加总这条打开的会话，不算只读历史。`schedules.list` 在入参是项目会话时，并入 `parent_project_id` 等于该项目的卡片会话排期。
-- **委派交换会话（0067，D113）**：`type = 'bot_direct'` 是跨 Bot 委派的 Bot↔Bot 直连对话（单轮，每次委托新建）。`from_bot_id` / `to_bot_id` 是发起方与执行方，对 bot_direct 必填、对其余类型必空。会话不在侧栏（`list` / `listVisible` 与 `card` 一并排除）、用户不可发言（`messages.send` 拒绝）；创建时复制执行方用户私聊的 `workdir_id` 绑定。`delegations.exchange_conversation_id`（0067，可空）指向它；委派 run 跑在该会话里，A 的任务文本与 B 的回复都以 bot 消息落库。设计见 [design/27 §3.1 / §3.7](../design/27-butler-and-delegation.md)。
+- **Bot 间配对会话（0067，D113；0096 / D157 改持久配对）**：`type = 'bot_direct'` 是 Bot↔Bot 直连对话。`from_bot_id` / `to_bot_id` 对 bot_direct 必填、对其余类型必空。D157 起**一对 Bot（同一 owner 下）一个持久会话**：`pair_key`（`pairConversationKey`）+ 唯一部分索引 `conversations_one_pair_per_bots` 保证幂等，`from_bot_id` / `to_bot_id` 按字典序存储，成员为两个 Bot（`ConversationsService.openPair / findPair / listPairs`）。会话不绑定 workdir（执行 Bot 按同 owner 动态解析到自己的用户私聊）、不进普通会话列表（`list` / `listVisible` 与 `card` 一并排除，只在左栏「Bot 对话」分组经 `conversations.listPairs` 列出）、用户不可发言（`messages.send` 拒绝）。`delegations.exchange_conversation_id`（0067，可空；0096 起普通索引 `delegations_exchange`）指向它，多条委派与 `message_bot` 共享同一会话；委派 run 跑在该会话里，A 的任务文本与 B 的回复都以 bot 消息落库；D157 前每次委托新建的单轮交换会话由启动迁移合并进配对会话。设计见 [design/27 §3.10](../design/27-butler-and-delegation.md#310-bot-间持续对话d1572026-12-26)。
 - 负责人必须是成员、active、非管家：`CHECK` 管不了成员关系，由 `ProjectsService`（`domain/projects.ts`）在创建（`projects.create`）、更换（`projects.setLead`）、移出（`projects.removeMember`，负责人被拒「请先更换负责人」）时校验；删除领导项目组的 Bot 在 `lifecycle.deleteBot` 任何级联前被拒（`PROJECT_LEAD_REQUIRED`）。
 - **归档（0045）**：`archived_at` 非空 = 该会话已从对话列表移除。软删：消息、执行记录、附件、workspace、项目 wiki 目录全部保留；会话仍在通讯录里（`conversations.all` 名册），可随时恢复（`conversations.archive` / `conversations.unarchive`）。对话列表（`conversations.list`）不含归档会话。恢复归档的直聊 = 继续原对话（同 id，历史延续）：`ConversationsService.openDirect` 命中已归档的直聊时先恢复它，不新开对话实例。
 
@@ -506,7 +510,7 @@ CREATE TABLE command_allowlist (
 
 ### permission_modes（对话级权限级别，main 0090）
 
-`docs/design/13-permissions.md`「权限级别」：对话顶部三档选择里只有提升后的 `auto` / `bypass` 落库，`manual` 是默认档、不留行。主键是 `PermissionModeService.resolveScope` 之后的对话 id——委派交换会话（`bot_direct`）与看板卡对话（`card`）不写自己的行，重启后仍沿 `resolveScope` 继承发起方 / 项目组的记录。
+`docs/design/13-permissions.md`「权限级别」：对话顶部三档选择里只有提升后的 `auto` / `bypass` 落库，`manual` 是默认档、不留行。主键是 `PermissionModeService.resolveScope` 之后的对话 id——配对会话（`bot_direct`）与看板卡对话（`card`）不写自己的行：委派轮按所属委派（`delegationOfRun`）继承发起方对话，重启后仍沿 `resolveScope` 继承；`bot_chat` 自由对话轮不属于任何委派，落回默认档。
 
 ```sql
 CREATE TABLE permission_modes (
@@ -1017,28 +1021,43 @@ CREATE TABLE delegations (
   depth                 INTEGER NOT NULL DEFAULT 1,
   from_run_id           TEXT,                   -- A 发起委派的 run
   sent_message_id       TEXT,                   -- A 侧发出药丸卡
-  to_message_id         TEXT,                   -- 交换会话里的任务触发消息（v1 存量 = 代发用户消息）
+  to_message_id         TEXT,                   -- 配对会话里的任务触发消息（v1 存量 = 代发用户消息）
   run_id                TEXT,                   -- B 侧响应 run（投递时回填）
   result_excerpt        TEXT,
-  result_message_id     TEXT,                   -- B 的终回复消息（在交换会话里）
+  result_message_id     TEXT,                   -- B 的终回复消息（在配对会话里）
   result_card_id        TEXT,                   -- v1 存量：A 侧结果卡（v2 不再写入）
   error_text            TEXT,
   created_at            INTEGER NOT NULL,
   updated_at            INTEGER NOT NULL,
   intent                TEXT NOT NULL DEFAULT 'request',  -- request | question | fyi（zod 校验，无 CHECK）
   task_ids_json         TEXT NOT NULL DEFAULT '[]',       -- 跟随中的任务 id（续接链最新一环）
-  exchange_conversation_id TEXT             -- 0067：bot_direct 交换会话（单轮，每次委托新建）
+  exchange_conversation_id TEXT             -- 0067：bot_direct 持久配对会话（D157 起多条委派共享同一会话；0096 加普通索引）
 );
 CREATE INDEX delegations_to_bot_status ON delegations(to_bot_id, status);
 CREATE INDEX delegations_run ON delegations(run_id);
 CREATE INDEX delegations_from_conversation ON delegations(from_conversation_id);
 CREATE INDEX delegations_status ON delegations(status);
+CREATE INDEX delegations_exchange ON delegations(exchange_conversation_id);
 ```
 
 - 对话 / 消息 / run 只存 id，不加外键：对话删除时委派行保留，由 `lifecycle` 终态化（见删除级联表）。
-- `submitted` = 行已写、尚未向 B 投递（只发生在免打扰 parked 时）；`working` = A 的任务消息已落交换会话、`run_id` 已回填。
+- `submitted` = 行已写、尚未向 B 投递（quiet hours parked，或 D157 配对会话 mailbox 忙时排队）；`working` = A 的任务消息已落配对会话、`run_id` 已回填。
 - `awaiting_tasks` = `request` 的委派轮结束时派出了任务（runs.db `origin_run_id` = `run_id`），等这些任务（`task_ids_json`，顺着续接链更新）结算，结果取各任务结果摘要拼接；`fyi` 投递即 `completed`（`result_excerpt` / `result_card_id` 为空）。
-- `exchange_conversation_id`（0067）= 本委派专属的 `bot_direct` 交换会话；药丸详情按它关联（1:1）。v2 起结果不再贴卡（`result_card_id` 只由 v1 存量行持有）。
+- `exchange_conversation_id`（0067）= 所属的 `bot_direct` 持久配对会话（D157 起多条委派共享同一会话，不再 1:1；药丸详情按它打开配对会话的完整连续历史）。v2 起结果不再贴卡（`result_card_id` 只由 v1 存量行持有）。
+
+### bot_chat_state（D157，main 0096）
+
+```sql
+CREATE TABLE bot_chat_state (
+  pair_key          TEXT PRIMARY KEY,   -- 与 conversations.pair_key 同值（owner:<principalId>|<字典序较小 botId>:<字典序较大 botId>）
+  consecutive_hops  INTEGER NOT NULL DEFAULT 0,  -- 交替往返计数（上限 BOT_CHAT_MAX_CONSECUTIVE_HOPS=8）
+  last_from_bot_id  TEXT,               -- 最近一条自由对话消息的发送 Bot
+  last_at           INTEGER,            -- 最近一次计数时间（空闲超过 BOT_CHAT_RESET_GAP_MS=60 分钟重置）
+  paused_until      INTEGER             -- 冷却截止时间（超限置 now + BOT_CHAT_COOLDOWN_MS=10 分钟）
+);
+```
+
+- 只存自由对话（`message_bot`）的熔断 / 冷却状态，按配对一行；同一方连续未获回复的自由对话消息另按配对会话尾部 `botChat` 消息计数（上限 `BOT_CHAT_MAX_SAME_SENDER_STREAK`=12），不落单独列。超限时向配对会话写一条 `system_event`（`event='bot_chat_paused'`）。设计见 [design/27 §3.10](../design/27-butler-and-delegation.md#310-bot-间持续对话d1572026-12-26)。
 
 ### app_connections（D73 P0，迁移 0025）
 
@@ -1266,7 +1285,7 @@ CREATE TABLE runs (
   status               TEXT NOT NULL CHECK (status IN (
                          'queued', 'running', 'waiting_approval', 'waiting_lease',
                          'completed', 'failed', 'cancelled', 'interrupted')),
-  trigger_reason       TEXT,              -- direct | mention | reply | bot_mention | continuation | routing_gate | routed | routed_also | lead_fallback | scheduled | event | background | delegation | task | watch | mail（D92 T1a 起：无 broadcast / chain；routing_gate 只写在负责人网关的轻量调用 run 上）
+  trigger_reason       TEXT,              -- direct | mention | reply | bot_mention | continuation | routing_gate | routed | routed_also | lead_fallback | scheduled | event | background | delegation | bot_chat | task | watch | mail（D92 T1a 起：无 broadcast / chain；routing_gate 只写在负责人网关的轻量调用 run 上）
   trigger_message_ids_json TEXT NOT NULL DEFAULT '[]',
   episode_id           TEXT,              -- 0014（D92 T1a）：所属协作回合（main.db episodes，跨库只存 id）
   episode_hop          INTEGER,           -- 0014（D92 T1a）：回合内的 Bot 发起触发层数
@@ -1473,7 +1492,8 @@ projects/{projectId}/            # 项目数据根（projectId = 根会话 id）
 | stickies（含 global：来源对话是所有者） | 删除（conversations FK 级联） | 便签持久化 |
 | conversation_notes（右栏 Bot 详情「便签」tab 的用户便签） | 删除（conversations FK 级联；纯粹挂在对话上，不随 Bot 删除） | 对话便签（main 0074） |
 | conversation_compactions（D151 压缩记录） | 删除（conversations FK 级联；挂在对话上，不随 Bot 删除） | D151 P0（main 0089） |
-| permission_modes（对话级权限级别） | 删除（conversations FK 级联；委派交换 / 卡片会话没有自己的行，记录在发起方 / 项目组对话上） | main 0090 |
+| permission_modes（对话级权限级别） | 删除（conversations FK 级联；委派配对会话 / 卡片会话没有自己的行，记录在发起方 / 项目组对话上） | main 0090 |
+| bot_chat_state（D157 自由对话熔断状态） | 保留（按 pair_key 关联，不随对话 / Bot 删除做外键级联；同对 Bot 重建会话沿用旧计数） | D157（main 0096） |
 | 在该对话发起的 bot_handovers / bot_handover_items | 删除（conversations FK 级联；待确认的移交卡先随 approvals 取消） | D88 |
 | 该对话的 Bot 自制组件（D81 `widgets`，scope='conversation'） | 删除（conversations FK 级联；scope='bot' 的行跨对话存活） | D81 |
 | 以该对话为 A 侧或 B 侧的活动委派（`submitted` / `working`） | 落 `cancelled`（B 有活动 run 的先中止）；行保留 | D71 |

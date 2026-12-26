@@ -1,4 +1,5 @@
 import { SvelteMap } from 'svelte/reactivity';
+import type { GitSortBy, GitViewMode } from './git-tab';
 
 /**
  * Per-conversation + workdir Git tab state shared across component remounts
@@ -16,6 +17,9 @@ export class GitTabState {
   /** User-dragged Graph pane height in px; null = default split ratio. */
   graphHeight = $state<number | null>(null);
   graphCollapsed = $state(false);
+  /** Changes view sort order and list/tree presentation (VS Code View & Sort). */
+  sortBy = $state<GitSortBy>('name');
+  viewMode = $state<GitViewMode>('list');
 }
 
 const states = new SvelteMap<string, GitTabState>();

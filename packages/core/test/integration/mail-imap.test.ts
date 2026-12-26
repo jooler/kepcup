@@ -321,6 +321,27 @@ describe('mailbox write ops (D144)', () => {
   });
 });
 
+describe('abort (forced close, round 3 R1)', () => {
+  it('closes synchronously without LOGOUT and drops an in-flight fetch instead of parsing it', async () => {
+    const server = await startServer({ advertiseIdle: false });
+    const uid = server.addMessage(sampleMessage('slow', 'ABORT-BODY'));
+    const client = await open(server);
+    await client.selectInbox();
+    server.fetchDelayMs = 5000;
+    const before = server.fetchCommands.length;
+    const pending = client.fetch([uid], true, 4096);
+    await waitUntil(() => server.fetchCommands.length > before);
+    const abortedAt = Date.now();
+    client.abort();
+    // 强关同步 reject 在飞 FETCH：不等 5 秒延迟，不走 LOGOUT，也不会进入解析。
+    await expect(pending).resolves.toEqual([]);
+    expect(Date.now() - abortedAt).toBeLessThan(500);
+    expect(server.logoutCommands).toBe(0);
+    await waitUntil(() => server.activeConnections === 0);
+    await expect(client.close()).resolves.toBeUndefined();
+  });
+});
+
 async function waitUntil(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
   const start = Date.now();
   while (!predicate()) {

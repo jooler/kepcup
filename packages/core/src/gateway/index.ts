@@ -86,7 +86,12 @@ export interface GatewayDeps {
   allowlist: AllowlistService;
   unattended: UnattendedService;
   /** 对话级权限级别（docs/design/13-permissions.md）。缺省 = 始终 manual。 */
-  permissionMode?: { isBypass(conversationId: string | null): Promise<boolean> };
+  permissionMode?: {
+    isBypass(
+      conversationId: string | null,
+      context?: { runId?: string | null; botId?: string | null },
+    ): Promise<boolean>;
+  };
   /** Workdir runtime (P04): binding lookups, write leases, policy input. */
   workdirs: WorkdirRuntime;
   /**
@@ -476,16 +481,16 @@ export class ToolGateway {
 
   /** The bound workdir of the identity's conversation (null when none). */
   async boundWorkdir(identity: RunIdentity) {
-    return await this.#deps.workdirs.boundWorkdir(identity.conversationId);
+    return await this.#deps.workdirs.boundWorkdir(identity.conversationId, identity.botId);
   }
 
   /** All bound workdirs; legacy unit-test stubs only provide `boundWorkdir`. */
-  async #boundWorkdirs(conversationId: string | null) {
+  async #boundWorkdirs(conversationId: string | null, botId: string | null = null) {
     const workdirs = this.#deps.workdirs;
     if (typeof workdirs.boundBindings === 'function') {
-      return await workdirs.boundBindings(conversationId);
+      return await workdirs.boundBindings(conversationId, botId);
     }
-    const primary = await workdirs.boundWorkdir(conversationId);
+    const primary = await workdirs.boundWorkdir(conversationId, botId);
     return primary === null
       ? []
       : [{ workdir: primary, isPrimary: true, boundAt: primary.createdAt }];
@@ -519,7 +524,7 @@ export class ToolGateway {
     const expanded = expandPathForFence(inputPath, home);
     const base =
       (await this.#deps.workdirs.taskWorktreePath?.(identity)) ??
-      (await this.#deps.workdirs.boundWorkdir(identity.conversationId))?.path ??
+      (await this.#deps.workdirs.boundWorkdir(identity.conversationId, identity.botId))?.path ??
       workspace;
     const absolute = path.isAbsolute(expanded)
       ? path.resolve(expanded)
@@ -809,7 +814,7 @@ export class ToolGateway {
     const base =
       taskWorktreePath ??
       owningTaskCwd ??
-      (await this.#deps.workdirs.boundWorkdir(identity.conversationId))?.path ??
+      (await this.#deps.workdirs.boundWorkdir(identity.conversationId, identity.botId))?.path ??
       workspace;
     const absolute = path.isAbsolute(expanded)
       ? path.resolve(expanded)
@@ -1077,7 +1082,7 @@ export class ToolGateway {
       if (isInsidePath(resolvedNorm, norm(paths.home))) {
         return { kind: 'forbidden', resolvedPath: resolved, reason: '应用数据目录不可访问' };
       }
-      const bound = await this.#deps.workdirs.boundWorkdir(identity.conversationId);
+      const bound = await this.#deps.workdirs.boundWorkdir(identity.conversationId, identity.botId);
       if (
         bound !== null &&
         this.#deps.workdirs.matchesProtectRule(bound, resolved, mode, taskWorktree.path)
@@ -1118,7 +1123,7 @@ export class ToolGateway {
     //     KepCup-internal. Another task's tree may hold `.worktreeinclude`
     //     copies of the very files the protect rules deny, so no identity
     //     reaches it by path — a worktree task's own tree returned above.
-    const bindings = await this.#boundWorkdirs(identity.conversationId);
+    const bindings = await this.#boundWorkdirs(identity.conversationId, identity.botId);
     for (const binding of bindings) {
       const home = worktreeDirFor(binding.workdir.path);
       if (isInsidePath(resolvedNorm, norm(home))) {
@@ -1886,7 +1891,10 @@ export class ToolGateway {
     // 沙箱可用走沙箱断网，沙箱不可用降级到逐条确认（每条命令仍有确认卡）。硬灾难性
     // 命令与关键应用数据破坏由下面的执行入口守卫硬拒（D155：读取与普通数据写入放行）。
     if (
-      (await this.#deps.permissionMode?.isBypass(identity.conversationId)) === true &&
+      (await this.#deps.permissionMode?.isBypass(identity.conversationId, {
+        runId: identity.runId,
+        botId: identity.botId,
+      })) === true &&
       readOnlyReason === null &&
       taint === null &&
       (!availability.available || req.network.mode === 'open')
@@ -2170,7 +2178,7 @@ export class ToolGateway {
     const roots: string[] = [];
     const workspace = this.workspacePath(identity);
     if (workspace !== null) roots.push(workspace, resolveStandingPath(workspace));
-    for (const binding of await this.#boundWorkdirs(identity.conversationId)) {
+    for (const binding of await this.#boundWorkdirs(identity.conversationId, identity.botId)) {
       roots.push(binding.workdir.path, resolveStandingPath(binding.workdir.path));
     }
     // D140-4: the task's isolated tree is Bot-writable too.
@@ -2362,13 +2370,7 @@ export class ToolGateway {
     // S1: an automatic approval is attributed to its real source — the
     // approval's `decision.via` (decision model / bypass / auto / unattended;
     // absent via = unattended, the legacy wording).
-    const approvedBy:
-      | 'grant'
-      | 'user'
-      | 'unattended'
-      | 'auto'
-      | 'bypass'
-      | 'decision' =
+    const approvedBy: 'grant' | 'user' | 'unattended' | 'auto' | 'bypass' | 'decision' =
       standingGrant !== null
         ? 'grant'
         : approvedOutcome?.approval.autoApproved === true

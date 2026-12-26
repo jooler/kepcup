@@ -43,6 +43,7 @@
   import { ENDPOINT_KIND, IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import { teamContext } from '$lib/features/team/team-context.svelte';
   import TeamConversationsGroup from '$lib/features/team/TeamConversationsGroup.svelte';
+  import BotPairsSection from '$lib/features/bot-pairs/BotPairsSection.svelte';
   import { awayState } from '$lib/features/team/away-state.svelte';
   import MemberAvatar from '$lib/features/team/MemberAvatar.svelte';
   import AddFriendDialog from '$lib/features/team/AddFriendDialog.svelte';
@@ -65,6 +66,7 @@
   import { shell } from '$lib/stores/shell.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { chat, type ConversationView } from '$lib/stores/chat.svelte';
+  import { botPairs } from '$lib/stores/bot-pairs.svelte';
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
   import { permissions } from '$lib/stores/permissions.svelte';
@@ -243,6 +245,7 @@
   // 订阅 task.updated 增量维护，start() 自身幂等。
   $effect(() => {
     botActiveTasks.start();
+    botPairs.start();
   });
 
   // 扩展中心「待安装」角标：待安装记录从 localStorage 读入；启动时拉一次已安装
@@ -631,7 +634,9 @@
   const butlerConversations = $derived(sidebarPartition.butler);
   /** 左栏是否还有可见对话：只有管家且关闭显示时按空列表处理（不残留空组 / 分隔线）。 */
   const hasVisibleConversations = $derived(
-    butlerConversations.length > 0 || sidebarPartition.others.length > 0,
+    butlerConversations.length > 0 ||
+      sidebarPartition.others.length > 0 ||
+      botPairs.pairs.length > 0,
   );
   const sectionLayout = $derived(
     layoutSidebarSections(
@@ -1399,10 +1404,7 @@
            「勾选即开启」门槛（见 RemotePairDialog）。桌面端点专属——web 端点
            本来就在浏览器里，手机访问同一网址即可。 -->
       {#if ENDPOINT_KIND === 'desktop'}
-        <DropdownMenu.Item
-          onclick={() => remotePairing.request()}
-          data-testid="menu-connect-phone"
-        >
+        <DropdownMenu.Item onclick={() => remotePairing.request()} data-testid="menu-connect-phone">
           <Smartphone aria-hidden="true" />
           {t('menu.connectPhone')}
         </DropdownMenu.Item>
@@ -1429,28 +1431,17 @@
            （下方既有分割线隔开导航区；分割线随条目一起条件渲染）。 -->
       {#if awayState.activeSource() !== null}
         <DropdownMenu.Separator />
-        <DropdownMenu.Item
-          onclick={() => shell.openSettings('team')}
-          data-testid="menu-away"
-        >
+        <DropdownMenu.Item onclick={() => shell.openSettings('team')} data-testid="menu-away">
           <Moon aria-hidden="true" />
-          {awayState.isAway(awayState.activeSource()!)
-            ? t('team.awayClear')
-            : t('team.awaySet')}
+          {awayState.isAway(awayState.activeSource()!) ? t('team.awayClear') : t('team.awaySet')}
         </DropdownMenu.Item>
       {/if}
       <DropdownMenu.Separator />
-      <DropdownMenu.Item
-        onclick={() => shell.openSettings('general')}
-        data-testid="menu-settings"
-      >
+      <DropdownMenu.Item onclick={() => shell.openSettings('general')} data-testid="menu-settings">
         <Settings2 aria-hidden="true" />
         {t('menu.settings')}
       </DropdownMenu.Item>
-      <DropdownMenu.Item
-        onclick={() => shell.openSettings('contacts')}
-        data-testid="menu-contacts"
-      >
+      <DropdownMenu.Item onclick={() => shell.openSettings('contacts')} data-testid="menu-contacts">
         <BookUser aria-hidden="true" />
         {t('menu.contacts')}
       </DropdownMenu.Item>
@@ -1691,6 +1682,7 @@
                   {/each}
                 </Sidebar.Menu>
               {/each}
+              <BotPairsSection collapsed />
             {:else}
               {#if sectionLayout.showHeaders && butlerConversations.length > 0}
                 <!-- 管家不归属任何分组，固定在分组标题之上。 -->
@@ -1785,6 +1777,8 @@
                 {/each}
               </div>
             {/if}
+            <!-- D157：Bot↔Bot 持久配对会话分组（本机会话之下、团队分组之上）。 -->
+            <BotPairsSection />
             <!-- T7 融合视图：团队会话分组（本机分组之下；未融合时不渲染）。 -->
             <TeamConversationsGroup {collapsed} />
           {/if}

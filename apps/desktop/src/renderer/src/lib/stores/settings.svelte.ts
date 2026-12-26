@@ -12,6 +12,7 @@ import type {
   SandboxStatusOutput,
   Settings,
   SettingsChangedPayload,
+  WebSearchKeyState,
 } from '@kepcup/shared';
 import { chatModelOptions } from '@kepcup/shared';
 import { core } from '$lib/rpc/client.svelte';
@@ -37,6 +38,8 @@ export interface McpTestResult {
 class SettingsState {
   settings = $state<Settings | null>(null);
   providers = $state<ProviderInfo[]>([]);
+  /** 三个检索供应商的 Key 池状态（`websearch.keys`：掩码 + 标注，明文永不出 core）。 */
+  searchKeys = $state<WebSearchKeyState[]>([]);
   sandboxStatus = $state<SandboxStatusOutput | null>(null);
   /**
    * 最近一次 `settings.changed` 的条目（todo/conversational-app-setup.md §4.1「广播」）与序号：
@@ -119,9 +122,27 @@ class SettingsState {
       : (core.call('providers.list') as Promise<{ providers: ProviderInfo[] }>).then(
           (result) => result.providers,
         );
-    const [settings, providers] = await Promise.all([settingsPromise, providersPromise]);
+    // websearch.* 在团队端也是 admin plane（METHOD_POLICY deny），成员端同 providers.list 不发起。
+    const searchKeysPromise: Promise<WebSearchKeyState[]> = teamContext.endpointIsTeam
+      ? Promise.resolve([])
+      : (core.call('websearch.keys') as Promise<{ providers?: WebSearchKeyState[] }>).then(
+          (result) => result.providers ?? [],
+        );
+    const [settings, providers, searchKeys] = await Promise.all([
+      settingsPromise,
+      providersPromise,
+      searchKeysPromise,
+    ]);
     this.settings = settings;
     this.providers = providers;
+    this.searchKeys = searchKeys;
+  }
+
+  /** 只刷新检索 Key 池预览（增 / 删 / 标注 / 启停后）。 */
+  async refreshSearchKeys(): Promise<void> {
+    if (teamContext.endpointIsTeam) return;
+    const result = (await core.call('websearch.keys')) as { providers?: WebSearchKeyState[] };
+    this.searchKeys = result.providers ?? [];
   }
 
   async refreshSandbox(probe = false): Promise<void> {
@@ -252,12 +273,41 @@ class SettingsState {
 
   // --- 联网检索（docs/design/21-web-search.md） ------------------------------
 
+  /** 整体替换为单个 Key（标注重置）；追加用 addSearchKey。 */
   async setSearchKey(provider: string, key: string): Promise<void> {
     await core.call('websearch.setKey', { provider, key });
+    await this.refreshSearchKeys();
+  }
+
+  /** 追加一个 Key（多 Key 轮询）；刷新后 websearch.keys 带上新的掩码预览。 */
+  async addSearchKey(provider: string, key: string): Promise<void> {
+    await core.call('websearch.addKey', { provider, key });
+    await this.refreshSearchKeys();
+  }
+
+  async removeSearchKeyAt(provider: string, index: number): Promise<void> {
+    await core.call('websearch.removeKeyAt', { provider, index });
+    await this.refreshSearchKeys();
+  }
+
+  /** 更新单个检索 Key 的标注：别名（空串清除）与启停。 */
+  async setSearchKeyMeta(
+    provider: string,
+    index: number,
+    patch: { alias?: string; enabled?: boolean },
+  ): Promise<void> {
+    await core.call('websearch.setKeyMeta', {
+      provider,
+      index,
+      ...(patch.alias !== undefined ? { alias: patch.alias } : {}),
+      ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+    });
+    await this.refreshSearchKeys();
   }
 
   async removeSearchKey(provider: string): Promise<void> {
     await core.call('websearch.removeKey', { provider });
+    await this.refreshSearchKeys();
   }
 
   // --- MCP（D65）------------------------------------------------------------
@@ -362,14 +412,16 @@ class SettingsState {
     await core.call('apps.oauthClients.remove', { issuer });
   }
 
-  /** 检索供应商连通性测试：入参 key 优先（未保存前先测），失败返回错误说明。 */
+  /** 检索供应商连通性测试：入参 key 优先（未保存前先测），keyIndex 只测该条已存 Key。 */
   async testSearch(
     provider: string,
     key?: string,
+    keyIndex?: number,
   ): Promise<{ ok: boolean; resultCount?: number; elapsedMs?: number; error: string | null }> {
     return (await core.call('websearch.test', {
       provider,
       ...(key !== undefined && key.length > 0 ? { key } : {}),
+      ...(keyIndex !== undefined ? { keyIndex } : {}),
     })) as { ok: boolean; resultCount?: number; elapsedMs?: number; error: string | null };
   }
 }

@@ -1,7 +1,8 @@
-import type { Component } from 'svelte';
+import type { Component, Snippet } from 'svelte';
 import type {
   PluginConfig,
   StreamdownComponents,
+  StreamdownContextType,
   StreamdownControlsConfig,
   StreamdownProps,
 } from 'streamdown-svelte';
@@ -9,10 +10,20 @@ import type {
 /** Markdown 渲染的统一控件配置：表格内容不需要导出下载，工具条只留复制 / 全屏。 */
 export const MARKDOWN_CONTROLS: StreamdownControlsConfig = { table: { download: false } };
 
+/** 自定义 `table` 片段收到的 props（与 streamdown 表格槽的传参一致，只用到 token.raw）。 */
+export interface TableSnippetProps {
+  token: { raw: string };
+  children?: Snippet;
+}
+
 export interface MarkdownComponentProps {
   content: string;
   controls?: StreamdownControlsConfig;
   plugins?: PluginConfig;
+  /** 自定义表格块片段：覆盖依赖包自带的表格（整窗 fixed 全屏浮层改由会话内 TableViewer 承担）。 */
+  table?: Snippet<[TableSnippetProps]>;
+  /** streamdown 运行时上下文（`bind:streamdown` 取回）；自定义表格块从中读主题类与翻译。 */
+  streamdown?: StreamdownContextType;
   /** 关掉流式残缺语法补全（用户消息是完整文本，不需要 remend）。 */
   parseIncompleteMarkdown?: boolean;
   /** 元素级覆盖（用户气泡用它把 @提及链接渲染成胶囊）。 */

@@ -24,7 +24,9 @@
   import {
     appendUniqueCommits,
     buildGitGraphRows,
+    gitGraphLaneX,
     graphColorVar,
+    graphRowContinuationLanes,
     GIT_GRAPH_LANE_WIDTH,
     type GitGraphRow,
   } from './git-graph';
@@ -459,11 +461,12 @@
           </p>
         {/if}
         <div role="region" aria-label={t('gitTab.graphAria')} data-testid={`${testid}-list`}>
-          {#each rows as row (row.commit.hash)}
+          {#each rows as row, rowIndex (row.commit.hash)}
             {@const { commit } = row}
             {@const nodeCx = nodeX(row)}
             {@const nodeColor = graphColorVar(row.nodeColor)}
             {@const isExpanded = expanded.has(commit.hash)}
+            {@const continuationLanes = graphRowContinuationLanes(rows, rowIndex)}
             <div
               class="flex flex-col"
               data-testid={`${testid}-commit-${commit.hash}`}
@@ -598,56 +601,72 @@
               </div>
 
               {#if isExpanded}
-                <div
-                  class="border-l border-border/50 bg-muted/10"
-                  style={`margin-left: ${String(row.laneCount * GIT_GRAPH_LANE_WIDTH + 4)}px`}
-                  data-testid={`${testid}-files-${commit.hash}`}
-                >
-                  {#if loadingFiles[commit.hash] === true && commitFiles[commit.hash] === undefined}
-                    <div
-                      class="flex h-[22px] items-center gap-1.5 px-2 text-[11px] text-muted-foreground"
-                    >
-                      <Loader2 class="size-3 animate-spin" aria-hidden="true" />
-                      {t('gitTab.graphFilesLoading')}
-                    </div>
-                  {:else if filesError[commit.hash] !== null && filesError[commit.hash] !== undefined}
-                    <button
-                      type="button"
-                      class="flex h-[22px] w-full cursor-pointer items-center px-2 text-left text-[11px] text-destructive hover:underline"
-                      onclick={() => void loadFiles(commit)}
-                      title={t('common.refresh')}
-                    >
-                      {filesError[commit.hash] ?? t('gitTab.graphFilesFailed')}
-                    </button>
-                  {:else if commitFiles[commit.hash] !== undefined}
-                    {#if commitFiles[commit.hash]!.length === 0}
-                      <p class="flex h-[22px] items-center px-2 text-[11px] text-muted-foreground">
-                        {t('gitTab.graphFilesEmpty')}
-                      </p>
-                    {:else}
-                      <div role="list">
-                        {#each commitFiles[commit.hash]! as file, fileIndex (file.path)}
-                          <GitFileRow
-                            path={file.path}
-                            originalPath={file.originalPath}
-                            status={file.status}
-                            onOpen={() =>
-                              onOpenCommitFile({
-                                commit,
-                                file,
-                                parent: commit.parents[0] ?? null,
-                              })}
-                            testid={`${testid}-file-${commit.shortHash}-${fileIndex}`}
-                          />
-                        {/each}
+                <!-- Expanded files hang off the commit row while the graph
+                     lanes keep running down the left gutter to the next row. -->
+                <div class="flex bg-muted/10" data-testid={`${testid}-files-${commit.hash}`}>
+                  <div
+                    class="relative shrink-0"
+                    style={`width: ${String(row.laneCount * GIT_GRAPH_LANE_WIDTH)}px;`}
+                    aria-hidden="true"
+                    data-testid={`${testid}-files-gutter-${commit.hash}`}
+                  >
+                    {#each continuationLanes as lane (`${lane.lane}:${lane.color}`)}
+                      <span
+                        class="absolute top-0 bottom-0 w-[1.4px] rounded-full"
+                        style={`left: ${String(gitGraphLaneX(lane.lane) - 0.7)}px; background-color: ${graphColorVar(lane.color)};`}
+                        data-testid={`${testid}-files-lane-${commit.hash}-${lane.lane}`}
+                      ></span>
+                    {/each}
+                  </div>
+                  <div class="min-w-0 flex-1">
+                    {#if loadingFiles[commit.hash] === true && commitFiles[commit.hash] === undefined}
+                      <div
+                        class="flex h-[22px] items-center gap-1.5 px-2 text-[11px] text-muted-foreground"
+                      >
+                        <Loader2 class="size-3 animate-spin" aria-hidden="true" />
+                        {t('gitTab.graphFilesLoading')}
                       </div>
-                      {#if commitFilesTruncated[commit.hash] === true}
-                        <p class="px-2 py-1 text-[11px] text-muted-foreground">
-                          {t('gitTab.truncated', { count: commitFiles[commit.hash]!.length })}
+                    {:else if filesError[commit.hash] !== null && filesError[commit.hash] !== undefined}
+                      <button
+                        type="button"
+                        class="flex h-[22px] w-full cursor-pointer items-center px-2 text-left text-[11px] text-destructive hover:underline"
+                        onclick={() => void loadFiles(commit)}
+                        title={t('common.refresh')}
+                      >
+                        {filesError[commit.hash] ?? t('gitTab.graphFilesFailed')}
+                      </button>
+                    {:else if commitFiles[commit.hash] !== undefined}
+                      {#if commitFiles[commit.hash]!.length === 0}
+                        <p
+                          class="flex h-[22px] items-center px-2 text-[11px] text-muted-foreground"
+                        >
+                          {t('gitTab.graphFilesEmpty')}
                         </p>
+                      {:else}
+                        <div role="list">
+                          {#each commitFiles[commit.hash]! as file, fileIndex (file.path)}
+                            <GitFileRow
+                              path={file.path}
+                              originalPath={file.originalPath}
+                              status={file.status}
+                              onOpen={() =>
+                                onOpenCommitFile({
+                                  commit,
+                                  file,
+                                  parent: commit.parents[0] ?? null,
+                                })}
+                              testid={`${testid}-file-${commit.shortHash}-${fileIndex}`}
+                            />
+                          {/each}
+                        </div>
+                        {#if commitFilesTruncated[commit.hash] === true}
+                          <p class="px-2 py-1 text-[11px] text-muted-foreground">
+                            {t('gitTab.truncated', { count: commitFiles[commit.hash]!.length })}
+                          </p>
+                        {/if}
                       {/if}
                     {/if}
-                  {/if}
+                  </div>
                 </div>
               {/if}
             </div>

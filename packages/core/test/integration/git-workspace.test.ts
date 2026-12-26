@@ -3,6 +3,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import type {
+  GitBranchesResult,
+  GitCommitResult,
+  GitRemotesResult,
+  GitStashesResult,
+  GitStatusResult,
+  GitTagsResult,
+} from '@kepcup/shared';
 import { createTestStack, makeBot, openDirect, type TestStack } from '@kepcup/testkit';
 
 /**
@@ -604,6 +612,30 @@ describe('git.status / git.diff RPC', () => {
     expect(changed).toEqual(['src/a.txt']);
   }, 60_000);
 
+  it('rejects undoing a commit that changed paths outside a subdirectory workdir', async () => {
+    const repo = makeRepo();
+    const sub = path.join(repo, 'src');
+    const { stack, conv } = await setup(sub);
+    const core = stack.core;
+    writeFileSync(path.join(repo, 'both.txt'), 'outside change\n');
+    git(repo, ['add', 'both.txt']);
+    git(repo, ['commit', '-q', '-m', 'outside commit']);
+    const headBefore = git(repo, ['rev-parse', 'HEAD']).trim();
+    await expect(
+      core.rpc.call('git.undoCommit', { conversationId: conv.id }),
+    ).rejects.toMatchObject({ code: 'GIT_WRITE_FAILED' });
+    expect(git(repo, ['rev-parse', 'HEAD']).trim()).toBe(headBefore);
+
+    writeFileSync(path.join(sub, 'a.txt'), 'inside only\n');
+    git(repo, ['add', 'src/a.txt']);
+    git(repo, ['commit', '-q', '-m', 'inside commit']);
+    await core.rpc.call('git.undoCommit', { conversationId: conv.id });
+    const status = (await core.rpc.call('git.status', {
+      conversationId: conv.id,
+    })) as GitStatusResult;
+    expect(status.files.some((entry) => entry.path === 'a.txt' && entry.staged)).toBe(true);
+  }, 60_000);
+
   it('unstages staged renames with their source path and unborn modified/deleted files', async () => {
     const repo = makeRepo();
     git(repo, ['mv', 'rename-me.txt', 'moved.txt']);
@@ -786,5 +818,380 @@ describe('git.status / git.diff RPC', () => {
       stageAll: false,
     })) as { subject: string };
     expect(committed.subject).toBe('local ok');
+  }, 60_000);
+});
+
+describe('git branch / tag / checkout / amend / undo RPCs', () => {
+  it('lists and manages branches, tags, checkout, amend and undo', async () => {
+    const repo = makeRepo();
+    const { stack, conv } = await setup(repo);
+    const call = (method: string, input: Record<string, unknown> = {}): Promise<unknown> =>
+      stack.core.rpc.call(method, { conversationId: conv.id, ...input });
+
+    const initial = (await call('git.branches')) as GitBranchesResult;
+    expect(initial.currentRef).toBe('main');
+    expect(initial.branches).toEqual([
+      expect.objectContaining({ name: 'main', isCurrent: true, isRemote: false, upstream: null }),
+    ]);
+
+    await call('git.branchCreate', { name: 'feature/a' });
+    await call('git.branchCreate', { name: 'feature/b', checkout: true, startPoint: 'main' });
+    expect(((await call('git.status')) as GitStatusResult).branch).toBe('feature/b');
+    await call('git.branchRename', { oldName: 'feature/b', newName: 'feature/renamed' });
+    expect(((await call('git.status')) as GitStatusResult).branch).toBe('feature/renamed');
+
+    await call('git.checkout', { ref: 'main' });
+    expect(((await call('git.status')) as GitStatusResult).branch).toBe('main');
+    await expect(call('git.branchDelete', { name: 'main' })).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+    });
+    await call('git.branchDelete', { name: 'feature/a' });
+    await call('git.branchDelete', { name: 'feature/renamed' });
+    const afterBranches = (await call('git.branches')) as GitBranchesResult;
+    expect(afterBranches.branches.map((branch) => branch.name)).toEqual(['main']);
+    // Passes the shared schema but fails `git check-ref-format` server-side.
+    await expect(call('git.branchCreate', { name: 'bad/.hidden' })).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+    });
+
+    await call('git.tagCreate', { name: 'v1.0.0' });
+    await call('git.tagCreate', { name: 'v1.1.0', message: 'release 1.1' });
+    const tags = (await call('git.tags')) as GitTagsResult;
+    expect(tags.tags.map((tag) => tag.name)).toEqual(['v1.0.0', 'v1.1.0']);
+    await call('git.checkout', { ref: 'v1.0.0' });
+    expect(((await call('git.status')) as GitStatusResult).detached).toBe(true);
+    await call('git.checkout', { ref: 'main' });
+    await call('git.tagDelete', { name: 'v1.1.0' });
+    expect(((await call('git.tags')) as GitTagsResult).tags.map((tag) => tag.name)).toEqual([
+      'v1.0.0',
+    ]);
+
+    // Second commit so amend + undo have a parent to reset to.
+    writeFileSync(path.join(repo, 'src', 'b.txt'), 'second\n');
+    await call('git.stage', { paths: ['src/b.txt'] });
+    const second = (await call('git.commit', { message: 'second commit' })) as GitCommitResult;
+    expect(second.subject).toBe('second commit');
+
+    // Amend only the message.
+    const amended = (await call('git.commit', {
+      message: 'second amended',
+      amend: true,
+    })) as GitCommitResult;
+    expect(amended.subject).toBe('second amended');
+
+    // Amend with an empty message reuses the existing message and keeps staged changes.
+    writeFileSync(path.join(repo, 'src', 'b.txt'), 'second amended content\n');
+    await call('git.stage', { paths: ['src/b.txt'] });
+    const amended2 = (await call('git.commit', { message: '', amend: true })) as GitCommitResult;
+    expect(amended2.subject).toBe('second amended');
+    expect(git(repo, ['rev-list', '--count', 'HEAD']).trim()).toBe('2');
+
+    // Undo the second commit: changes come back to the staged area.
+    await call('git.undoCommit');
+    expect(git(repo, ['rev-list', '--count', 'HEAD']).trim()).toBe('1');
+    const afterUndo = (await call('git.status')) as GitStatusResult;
+    expect(afterUndo.files.some((entry) => entry.path === 'src/b.txt' && entry.staged)).toBe(true);
+    // The remaining root commit cannot be undone.
+    await expect(call('git.undoCommit')).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+  }, 60_000);
+});
+
+describe('git stash RPCs', () => {
+  it('stashes, lists, views, applies, pops and drops changes', async () => {
+    const repo = makeRepo();
+    const { stack, conv } = await setup(repo);
+    const call = (method: string, input: Record<string, unknown> = {}): Promise<unknown> =>
+      stack.core.rpc.call(method, { conversationId: conv.id, ...input });
+
+    const nothing = (await call('git.stashPush')) as { stashed: boolean };
+    expect(nothing.stashed).toBe(false);
+
+    writeFileSync(path.join(repo, 'src', 'a.txt'), 'stash me\n');
+    writeFileSync(path.join(repo, 'untracked.txt'), 'untracked\n');
+    const pushed = (await call('git.stashPush', {
+      message: 'my stash',
+      includeUntracked: true,
+    })) as { stashed: boolean };
+    expect(pushed.stashed).toBe(true);
+    expect(((await call('git.status')) as GitStatusResult).files).toEqual([]);
+
+    const stashes = (await call('git.stashes')) as GitStashesResult;
+    expect(stashes.stashes).toHaveLength(1);
+    const stash = stashes.stashes[0]!;
+    expect(stash.index).toBe(0);
+    expect(stash.message).toContain('my stash');
+    expect(stash.parent).toBe(git(repo, ['rev-parse', 'HEAD']).trim());
+    const files = (await call('git.commitFiles', {
+      commit: stash.hash,
+      parent: stash.parent,
+    })) as { files: { path: string }[] };
+    expect(files.files.map((file) => file.path)).toEqual(['src/a.txt']);
+    // Untracked files live in the third parent commit of the stash.
+    expect(stash.untracked).not.toBeNull();
+    const untrackedFiles = (await call('git.commitFiles', {
+      commit: stash.untracked,
+      parent: null,
+    })) as { files: { path: string }[] };
+    expect(untrackedFiles.files.map((file) => file.path)).toEqual(['untracked.txt']);
+
+    await call('git.stashApply', { index: 0, pop: false });
+    expect(((await call('git.status')) as GitStatusResult).files.length).toBeGreaterThan(0);
+    await call('git.stashDrop', { index: 0 });
+    expect(((await call('git.stashes')) as GitStashesResult).stashes).toEqual([]);
+    await expect(call('git.stashDrop', { index: 0 })).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+    });
+
+    writeFileSync(path.join(repo, 'src', 'a.txt'), 'pop me\n');
+    await call('git.stashPush', { message: 'pop stash' });
+    await call('git.stashApply', { index: 0, pop: true });
+    expect(((await call('git.stashes')) as GitStashesResult).stashes).toEqual([]);
+  }, 60_000);
+});
+
+describe('git remote / push / fetch / pull RPCs', () => {
+  it('manages remotes and pushes, fetches and pulls against a local bare repository', async () => {
+    const repo = makeRepo();
+    const remoteDir = makeTempDir('kepcup-git-remote-');
+    git(remoteDir, ['init', '-q', '--bare', '-b', 'main']);
+    const { stack, conv } = await setup(repo);
+    const call = (method: string, input: Record<string, unknown> = {}): Promise<unknown> =>
+      stack.core.rpc.call(method, { conversationId: conv.id, ...input });
+
+    await call('git.remoteAdd', { name: 'origin', url: remoteDir });
+    const remotes = (await call('git.remotes')) as GitRemotesResult;
+    expect(remotes.remotes).toEqual([{ name: 'origin', fetchUrl: remoteDir, pushUrl: remoteDir }]);
+    await call('git.remoteSetUrl', { name: 'origin', url: remoteDir });
+    await expect(
+      call('git.push', { remote: 'missing', branch: 'main', setUpstream: true }),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(call('git.push', { setUpstream: true })).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+    });
+
+    await call('git.push', { remote: 'origin', branch: 'main', setUpstream: true });
+    let status = (await call('git.status')) as GitStatusResult;
+    expect(status.upstream).toBe('origin/main');
+    expect(status.ahead).toBe(0);
+    const branches = (await call('git.branches')) as GitBranchesResult;
+    expect(branches.branches).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'main', isRemote: false, upstream: 'origin/main' }),
+        expect.objectContaining({ name: 'origin/main', isRemote: true }),
+      ]),
+    );
+
+    // Creating a local branch from a remote-tracking branch keeps tracking.
+    await call('git.checkout', {
+      ref: 'feature/from-remote',
+      create: true,
+      startPoint: 'origin/main',
+    });
+    status = (await call('git.status')) as GitStatusResult;
+    expect(status.branch).toBe('feature/from-remote');
+    expect(status.upstream).toBe('origin/main');
+    await call('git.checkout', { ref: 'main' });
+
+    // Another clone pushes a commit to the bare remote.
+    const cloneDir = makeTempDir('kepcup-git-clone-');
+    git(cloneDir, ['clone', '-q', remoteDir, '.']);
+    git(cloneDir, ['config', 'user.name', 'other']);
+    git(cloneDir, ['config', 'user.email', 'other@localhost']);
+    writeFileSync(path.join(cloneDir, 'remote.txt'), 'remote commit\n');
+    git(cloneDir, ['add', '-A']);
+    git(cloneDir, ['commit', '-q', '-m', 'remote work']);
+    git(cloneDir, ['push', '-q', 'origin', 'main']);
+
+    await call('git.fetch');
+    status = (await call('git.status')) as GitStatusResult;
+    expect(status.behind).toBe(1);
+    await call('git.pull');
+    expect(existsSync(path.join(repo, 'remote.txt'))).toBe(true);
+    status = (await call('git.status')) as GitStatusResult;
+    expect(status.behind).toBe(0);
+
+    writeFileSync(path.join(repo, 'local.txt'), 'local\n');
+    await call('git.stage', { paths: ['local.txt'] });
+    await call('git.commit', { message: 'local work' });
+    await call('git.push');
+    await call('git.push', { force: true });
+    expect(git(remoteDir, ['log', '-1', '--format=%s', 'main']).trim()).toBe('local work');
+
+    await call('git.remoteRemove', { name: 'origin' });
+    expect(((await call('git.remotes')) as GitRemotesResult).remotes).toEqual([]);
+  }, 90_000);
+});
+
+describe('git menu parity: commit variants, merge/rebase, remote tags/branches, stash staged, worktree', () => {
+  it('supports signed-off commits, merge, rebase, rebase abort and status rebaseInProgress', async () => {
+    const repo = makeRepo();
+    const { stack, conv } = await setup(repo);
+    const call = (method: string, input: Record<string, unknown> = {}): Promise<unknown> =>
+      stack.core.rpc.call(method, { conversationId: conv.id, ...input });
+
+    // Commit (Signed Off) adds the Signed-off-by trailer.
+    writeFileSync(path.join(repo, 'signed.txt'), 'signed\n');
+    await call('git.stage', { paths: ['signed.txt'] });
+    const signed = (await call('git.commit', { message: 'signed commit', signoff: true })) as
+      GitCommitResult | undefined;
+    expect(signed?.subject).toBe('signed commit');
+    const body = git(repo, ['log', '-1', '--format=%B']).trim();
+    expect(body).toContain('Signed-off-by: fixture <fixture@localhost>');
+
+    // Merge a branch into main.
+    git(repo, ['checkout', '-q', '-b', 'feature']);
+    writeFileSync(path.join(repo, 'feature.txt'), 'feature\n');
+    git(repo, ['add', 'feature.txt']);
+    git(repo, ['commit', '-q', '-m', 'feature commit']);
+    git(repo, ['checkout', '-q', 'main']);
+    await call('git.merge', { ref: 'feature' });
+    expect(existsSync(path.join(repo, 'feature.txt'))).toBe(true);
+    expect(() => git(repo, ['merge-base', '--is-ancestor', 'feature', 'main'])).not.toThrow();
+
+    // Rebase a branch onto main produces a linear history on top of main.
+    git(repo, ['checkout', '-q', '-b', 'topic', 'HEAD~2']);
+    writeFileSync(path.join(repo, 'topic.txt'), 'topic\n');
+    git(repo, ['add', 'topic.txt']);
+    git(repo, ['commit', '-q', '-m', 'topic commit']);
+    const mainBefore = git(repo, ['rev-parse', 'main']).trim();
+    await call('git.rebase', { ref: 'main' });
+    expect(git(repo, ['rev-parse', 'HEAD~1']).trim()).toBe(mainBefore);
+
+    // Conflicting rebase leaves a rebase in progress which status reports and abort clears.
+    git(repo, ['checkout', '-q', '-b', 'conflict', mainBefore]);
+    writeFileSync(path.join(repo, 'src', 'a.txt'), 'conflict branch\n');
+    git(repo, ['add', 'src/a.txt']);
+    git(repo, ['commit', '-q', '-m', 'conflict branch']);
+    git(repo, ['checkout', '-q', 'main']);
+    writeFileSync(path.join(repo, 'src', 'a.txt'), 'conflict main\n');
+    git(repo, ['add', 'src/a.txt']);
+    git(repo, ['commit', '-q', '-m', 'conflict main']);
+    git(repo, ['checkout', '-q', 'conflict']);
+    await expect(call('git.rebase', { ref: 'main' })).rejects.toMatchObject({
+      code: 'GIT_WRITE_FAILED',
+    });
+    let status = (await call('git.status')) as GitStatusResult;
+    expect(status.isRepo && status.rebaseInProgress).toBe(true);
+    await call('git.rebaseAbort');
+    status = (await call('git.status')) as GitStatusResult;
+    expect(status.isRepo && status.rebaseInProgress).toBe(false);
+    expect(git(repo, ['status', '--porcelain']).trim()).toBe('');
+  }, 60_000);
+
+  it('handles fetch options, pull rebase/from, push tags and remote branch/tag deletes', async () => {
+    const repo = makeRepo();
+    const remoteDir = makeTempDir('kepcup-git-menu-remote-');
+    git(remoteDir, ['init', '-q', '--bare', '-b', 'main']);
+    const { stack, conv } = await setup(repo);
+    const call = (method: string, input: Record<string, unknown> = {}): Promise<unknown> =>
+      stack.core.rpc.call(method, { conversationId: conv.id, ...input });
+
+    await call('git.remoteAdd', { name: 'origin', url: remoteDir });
+    await call('git.push', { remote: 'origin', branch: 'main', setUpstream: true });
+
+    // Push a feature branch so the remote has a branch to delete.
+    git(repo, ['checkout', '-q', '-b', 'feature/remote-del']);
+    writeFileSync(path.join(repo, 'feature-remote.txt'), 'remote feature\n');
+    git(repo, ['add', 'feature-remote.txt']);
+    git(repo, ['commit', '-q', '-m', 'remote feature']);
+    await call('git.push', { remote: 'origin', branch: 'feature/remote-del', setUpstream: true });
+    git(repo, ['checkout', '-q', 'main']);
+
+    await call('git.tagCreate', { name: 'v1.0.0' });
+    await call('git.pushTags');
+    expect(git(remoteDir, ['tag', '-l']).trim()).toBe('v1.0.0');
+    const remoteTags = (await call('git.tagListRemote', { remote: 'origin' })) as {
+      tags: string[];
+    };
+    expect(remoteTags.tags).toEqual(['v1.0.0']);
+    await expect(call('git.tagListRemote', { remote: 'missing' })).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+    });
+    await call('git.tagDeleteRemote', { remote: 'origin', name: 'v1.0.0' });
+    expect(git(remoteDir, ['tag', '-l']).trim()).toBe('');
+
+    await call('git.branchDeleteRemote', { remote: 'origin', branch: 'feature/remote-del' });
+    expect(git(remoteDir, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']).trim()).toBe(
+      'main',
+    );
+
+    // Fetch options: prune and all both succeed against the bare remote.
+    await call('git.fetch', { prune: true });
+    await call('git.fetch', { all: true });
+
+    // pullFrom(remote, branch) and pull rebase succeed when the remote has a new commit.
+    const cloneDir = makeTempDir('kepcup-git-menu-clone-');
+    git(cloneDir, ['clone', '-q', remoteDir, '.']);
+    git(cloneDir, ['config', 'user.name', 'other']);
+    git(cloneDir, ['config', 'user.email', 'other@localhost']);
+    writeFileSync(path.join(cloneDir, 'remote-extra.txt'), 'remote extra\n');
+    git(cloneDir, ['add', '-A']);
+    git(cloneDir, ['commit', '-q', '-m', 'remote extra']);
+    git(cloneDir, ['push', '-q', 'origin', 'main']);
+    await call('git.fetch');
+    await call('git.pull', { remote: 'origin', branch: 'main' });
+    expect(existsSync(path.join(repo, 'remote-extra.txt'))).toBe(true);
+
+    writeFileSync(path.join(cloneDir, 'remote-extra-2.txt'), 'remote extra 2\n');
+    git(cloneDir, ['add', '-A']);
+    git(cloneDir, ['commit', '-q', '-m', 'remote extra 2']);
+    git(cloneDir, ['push', '-q', 'origin', 'main']);
+    await call('git.fetch');
+    await call('git.pull', { rebase: true });
+    expect(existsSync(path.join(repo, 'remote-extra-2.txt'))).toBe(true);
+  }, 90_000);
+
+  it('stashes only staged changes and clears all stashes', async () => {
+    const repo = makeRepo();
+    const { stack, conv } = await setup(repo);
+    const call = (method: string, input: Record<string, unknown> = {}): Promise<unknown> =>
+      stack.core.rpc.call(method, { conversationId: conv.id, ...input });
+
+    writeFileSync(path.join(repo, 'src', 'a.txt'), 'staged only\n');
+    await call('git.stage', { paths: ['src/a.txt'] });
+    writeFileSync(path.join(repo, 'both.txt'), 'unstaged stays\n');
+    const pushed = (await call('git.stashPush', { message: 'staged stash', staged: true })) as {
+      stashed: boolean;
+    };
+    expect(pushed.stashed).toBe(true);
+    let status = (await call('git.status')) as GitStatusResult;
+    const files = status.isRepo ? status.files : [];
+    expect(files).toEqual([
+      { path: 'both.txt', originalPath: null, status: 'modified', staged: false },
+    ]);
+
+    await call('git.stashPush', { message: 'second stash' });
+    expect(((await call('git.stashes')) as GitStashesResult).stashes).toHaveLength(2);
+    await call('git.stashDropAll');
+    expect(((await call('git.stashes')) as GitStashesResult).stashes).toEqual([]);
+    status = (await call('git.status')) as GitStatusResult;
+    expect(status.isRepo ? status.files : []).toEqual([]);
+  }, 60_000);
+
+  it('creates a detached or branch worktree and validates the path', async () => {
+    const repo = makeRepo();
+    const { stack, conv } = await setup(repo);
+    const call = (method: string, input: Record<string, unknown> = {}): Promise<unknown> =>
+      stack.core.rpc.call(method, { conversationId: conv.id, ...input });
+
+    const parent = makeTempDir('kepcup-git-worktree-');
+    const branchPath = path.join(parent, 'wt-branch');
+    await call('git.worktreeCreate', { path: branchPath, branch: 'wt-branch' });
+    expect(existsSync(path.join(branchPath, '.git'))).toBe(true);
+    expect(git(branchPath, ['rev-parse', '--abbrev-ref', 'HEAD']).trim()).toBe('wt-branch');
+
+    const detachedPath = path.join(parent, 'wt-detached');
+    await call('git.worktreeCreate', { path: detachedPath });
+    expect(existsSync(path.join(detachedPath, '.git'))).toBe(true);
+
+    await expect(call('git.worktreeCreate', { path: 'relative/wt' })).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+    });
+    await expect(
+      call('git.worktreeCreate', { path: path.join(repo, 'inside-wt'), branch: 'inside-wt' }),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(call('git.worktreeCreate', { path: '-bad', branch: 'x' })).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+    });
   }, 60_000);
 });

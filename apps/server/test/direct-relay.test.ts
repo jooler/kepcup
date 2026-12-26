@@ -3,10 +3,7 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it, afterEach } from 'vitest';
 import WebSocket from 'ws';
-import {
-  RELAY_PROTOCOL_VERSION,
-  type RelayEnvelope,
-} from '@kepcup/shared';
+import { RELAY_PROTOCOL_VERSION, type RelayEnvelope } from '@kepcup/shared';
 import { DirectRelayServer } from '../src/direct-relay.js';
 import type { CoreLogger } from '@kepcup/core';
 
@@ -235,13 +232,25 @@ describe('DirectRelayServer 活动会话', () => {
     expect((signal?.info as { did?: string } | undefined)?.did).toBe(DID_A);
   });
 
-  it('viewer 伪造的 signal/kick/error 帧被丢弃（中转白名单语义，审查修复）', async () => {
+  it('viewer 伪造的 signal/kick/error/push.request 帧被丢弃（中转白名单语义，审查修复）', async () => {
     const { port, relay, frames } = await makeRelay();
     adapterFor(relay, port, frames).connect();
     const sink = await connectViewer(port);
     sink.send(envelope({ did: DID_A, type: 'signal', info: { kind: 'viewer_left', did: DID_A } }));
     sink.send(envelope({ did: DID_A, type: 'kick', ct: 'AAEC' }));
     sink.send(envelope({ did: DID_A, type: 'event', ct: 'AAEC' }));
+    sink.send(
+      envelope({
+        did: DID_A,
+        type: 'push.request',
+        data: {
+          requestId: 'req-forged-1234',
+          token: 'c'.repeat(64),
+          platform: 'ios',
+          environment: 'production',
+        },
+      }),
+    );
     await new Promise((resolve) => setTimeout(resolve, 80));
     // did 注册也不发生（白名单在注册之前）；合法 rpc 帧仍通。
     expect(frames).toHaveLength(0);
@@ -273,5 +282,133 @@ describe('DirectRelayServer 活动会话', () => {
     const late = await connectViewer(port);
     const frame = await late.next();
     expect(frame.info?.kind).toBe('anchor_offline');
+  });
+
+  it('push.request 不转发给 viewer，回 push.result(disabled)（直连无 APNs 发送器）', async () => {
+    const { port, relay, frames } = await makeRelay();
+    const adapter = adapterFor(relay, port, frames);
+    adapter.connect();
+    const sink = await connectViewer(port);
+    sink.send(envelope({ did: DID_A, ct: 'AAEC' }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    frames.length = 0;
+
+    adapter.send(
+      envelope({
+        type: 'push.request',
+        did: DID_A,
+        data: {
+          requestId: 'req-12345678',
+          token: 'a'.repeat(64),
+          platform: 'ios',
+          environment: 'production',
+        },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sink.frames).toHaveLength(0);
+    expect(frames).toHaveLength(1);
+    expect(frames[0]).toMatchObject({
+      type: 'push.result',
+      did: DID_A,
+      data: { requestId: 'req-12345678', status: 'disabled', reason: 'apns_not_configured' },
+    });
+  });
+
+  it('非法 / 缺 did 的 push.request 回 push.result(invalid)，同样不投递 viewer', async () => {
+    const { port, relay, frames } = await makeRelay();
+    const adapter = adapterFor(relay, port, frames);
+    adapter.connect();
+    const sink = await connectViewer(port);
+    sink.send(envelope({ did: DID_A, ct: 'AAEC' }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    frames.length = 0;
+
+    adapter.send(envelope({ type: 'push.request', did: DID_A, data: { requestId: 'bad' } }));
+    adapter.send(
+      envelope({
+        type: 'push.request',
+        data: {
+          requestId: 'req-missing-did',
+          token: 'b'.repeat(64),
+          platform: 'ios',
+          environment: 'production',
+        },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sink.frames).toHaveLength(0);
+    expect(frames).toHaveLength(2);
+    expect(frames[0]).toMatchObject({
+      type: 'push.result',
+      did: DID_A,
+      data: { requestId: 'bad', status: 'invalid', reason: 'invalid requestId' },
+    });
+    expect(frames[1]).toMatchObject({
+      type: 'push.result',
+      data: { requestId: 'req-missing-did', status: 'invalid', reason: 'missing did' },
+    });
+    // 缺 did 的 invalid 结果不带 did（不能投给某个设备）。
+    expect(frames[1].did).toBeUndefined();
+  });
+
+  it('push.request 字段校验失败回字段级 invalid 原因（对齐中转 push-protocol）', async () => {
+    const { port, relay, frames } = await makeRelay();
+    const adapter = adapterFor(relay, port, frames);
+    adapter.connect();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    frames.length = 0;
+    const base = {
+      requestId: 'req-field-1234',
+      token: 'd'.repeat(64),
+      platform: 'ios',
+      environment: 'production',
+    };
+    const cases: Array<{ data: unknown; reason: string }> = [
+      { data: 'not-an-object', reason: 'push request must be an object' },
+      { data: { ...base, token: 'xyz' }, reason: 'invalid token' },
+      { data: { ...base, platform: 'android' }, reason: 'invalid platform' },
+      { data: { ...base, environment: 'staging' }, reason: 'invalid environment' },
+      { data: { ...base, payload: { title: '' } }, reason: 'invalid payload' },
+    ];
+    for (const { data } of cases) {
+      adapter.send(envelope({ type: 'push.request', did: DID_A, data }));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(frames).toHaveLength(cases.length);
+    for (const [index, { reason }] of cases.entries()) {
+      expect(frames[index], reason).toMatchObject({
+        type: 'push.result',
+        did: DID_A,
+        data: {
+          requestId: reason === 'push request must be an object' ? '' : base.requestId,
+          status: 'invalid',
+          reason,
+        },
+      });
+    }
+  });
+
+  it('anchor 发来的非透传帧类型（signal / push.result / pong）不投递给 viewer', async () => {
+    const { port, relay, frames } = await makeRelay();
+    const adapter = adapterFor(relay, port, frames);
+    adapter.connect();
+    const sink = await connectViewer(port);
+    sink.send(envelope({ did: DID_A, ct: 'AAEC' }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    frames.length = 0;
+
+    adapter.send(envelope({ type: 'signal', info: { kind: 'anchor_online' } }));
+    adapter.send(
+      envelope({
+        type: 'push.result',
+        did: DID_A,
+        data: { requestId: 'req-12345678', status: 'sent' },
+      }),
+    );
+    adapter.send(envelope({ type: 'pong', info: { kind: 'pong', ts: 0 } }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sink.frames).toHaveLength(0);
+    expect(frames).toHaveLength(0);
   });
 });

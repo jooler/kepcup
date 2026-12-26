@@ -333,7 +333,9 @@ test('git tab lists changes, commits, shows graph and opens diffs', async () => 
       .filter({ hasText: 'chore: commit all' })
       .first();
     await commitRow.click();
-    const commitFiles = commitRow.locator('[data-testid^="bot-git-graph-files-"]');
+    const commitFiles = commitRow
+      .locator('[data-testid^="bot-git-graph-files-"]')
+      .filter({ has: page.locator('[data-testid^="bot-git-graph-file-"]') });
     await expect(commitFiles).toBeVisible({ timeout: 15_000 });
     const commitFileRow = commitFiles
       .locator('[data-testid^="bot-git-graph-file-"]')

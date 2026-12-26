@@ -10,7 +10,14 @@ import {
 import type { AppNoticePayload, Message } from '@kepcup/shared';
 import type { JobRow, JobsService, EnqueueJobInput } from '../../src/domain/jobs.js';
 import type { RunIdentity } from '../../src/agent/types.js';
-import type { FetchedMail } from '../../src/mail/message.js';
+import type { SecretsService } from '../../src/domain/secrets.js';
+import {
+  MAIL_ATTACHMENT_MAX_BYTES,
+  MAIL_FULL_SOURCE_MAX_BYTES,
+  type FetchedMail,
+  type MailImap,
+} from '../../src/mail/message.js';
+import { openImapflow } from '../../src/mail/imap.js';
 import { MailService, mailPasswordName, type MailServiceDeps } from '../../src/mail/service.js';
 import type { MailAccountRecord } from '../../src/mail/store.js';
 import {
@@ -178,6 +185,7 @@ async function insertAccount(
     address: 'bot@example.com',
     label: '夹具邮箱',
     provider: 'custom',
+    instanceId: null,
     imapHost: '127.0.0.1',
     imapPort: 993,
     imapSecure: 'ssl',
@@ -378,7 +386,7 @@ describe('unread count (review #9)', () => {
     const id = await createAccount(local, [bot.id]);
     // SELECT 的 [UNSEEN 3] 是第一封未读的序号；真正的未读只有 1 封。
     expect((await local.mail.get(id)).unseenCount).toBe(1);
-    expect(await local.mail.contextSection(bot.id)).toContain('未读约 1');
+    expect(await local.mail.contextSection(bot.id, new Set<string>())).toContain('未读约 1');
   });
 });
 
@@ -608,12 +616,20 @@ describe('instance creation failure rollback (review P0-1, P3)', () => {
   it('a failing secret write rolls back cleanly: no active account, no dangling FK, instance row deletable', async () => {
     const local = await setup();
     const instanceId = await seedMailInstance(local);
-    const failingSecrets = {
-      ...local.stack.core.services.domain!.secrets,
-      setValue: () => {
-        throw new Error('keystore unavailable');
+    const realSecrets = local.stack.core.services.domain!.secrets;
+    // Proxy 保持 SecretsService 类型并绑定方法到真实实例（私有字段 brand check 不失效），
+    // 只让 setValue 抛错。
+    const failingSecrets: SecretsService = new Proxy(realSecrets, {
+      get(target, prop) {
+        if (prop === 'setValue') {
+          return async (): Promise<void> => {
+            throw new Error('keystore unavailable');
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
       },
-    };
+    });
     const broken = new MailService({
       db: local.stack.core.services.mainDb!,
       clock: local.clock,
@@ -958,5 +974,626 @@ describe('pausing while the connection is being established (review #11)', () =>
     // 重启后不会因为状态被改回 running 而又拉起这个账号。
     local.mail.stop();
     expect(opened).toBe(1);
+  });
+});
+
+describe('mail attachments (read body + download)', () => {
+  const FULL_LIMIT = MAIL_FULL_SOURCE_MAX_BYTES;
+  /** 全文请求多要 1 字节探测截断：真实 FETCH 命令里的 partial 上限是 40MB + 1。 */
+  const FULL_PROBE = FULL_LIMIT + 1;
+  /** 恰好 `bytes` 字节的 ASCII 填充（短行，避免单行巨大字符串拖慢解析）。 */
+  function asciiFiller(bytes: number): string {
+    if (bytes <= 0) return '';
+    const unit = `${'x'.repeat(1000)}\r\n`;
+    const unitBytes = Buffer.byteLength(unit);
+    const count = Math.floor(bytes / unitBytes);
+    return unit.repeat(count) + 'y'.repeat(bytes - count * unitBytes);
+  }
+
+  /** 构造一封纯文本邮件，使原文（UTF-8 字节）正好 `totalBytes` 字节。 */
+  function rawTextMailOfSize(totalBytes: number, marker: string): string {
+    const head = [
+      'From: Alice <alice@example.com>',
+      'To: Bob <bob@example.com>',
+      'Subject: sized text',
+      'Date: Mon, 12 Oct 2026 01:00:00 +0000',
+      'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      '',
+    ].join('\r\n');
+    const filler = totalBytes - Buffer.byteLength(head) - Buffer.byteLength(marker);
+    if (filler < 0) throw new Error('totalBytes too small for headers');
+    return `${head}${marker}${asciiFiller(filler)}`;
+  }
+
+  /** 构造一封 multipart/mixed 邮件（正文 + 小附件），使原文正好 `totalBytes` 字节。 */
+  function multipartOfExactSize(totalBytes: number, marker: string, attachment: Buffer): string {
+    const boundary = '----kepcup-test-boundary';
+    const encodedName = `=?UTF-8?B?${Buffer.from('report.txt', 'utf8').toString('base64')}?=`;
+    const head = [
+      'From: Alice <alice@example.com>',
+      'To: Bob <bob@example.com>',
+      'Subject: exact limit with attachment',
+      'Date: Mon, 12 Oct 2026 01:00:00 +0000',
+      'Message-ID: <exact@example.com>',
+      'MIME-Version: 1.0',
+      `Content-Type: multipart/mixed; boundary="${boundary}"`,
+      '',
+      `--${boundary}`,
+      'Content-Type: text/plain; charset=utf-8',
+      'Content-Transfer-Encoding: 8bit',
+      '',
+      '',
+    ].join('\r\n');
+    const tail =
+      `\r\n--${boundary}\r\n` +
+      [
+        `Content-Type: application/octet-stream; name="${encodedName}"`,
+        `Content-Disposition: attachment; filename="${encodedName}"`,
+        'Content-Transfer-Encoding: base64',
+        '',
+        attachment.toString('base64').replace(/.{76}/g, '$&\r\n'),
+        `--${boundary}--`,
+        '',
+      ].join('\r\n');
+    const fixed = Buffer.byteLength(head) + Buffer.byteLength(tail) + Buffer.byteLength(marker);
+    const filler = totalBytes - fixed;
+    if (filler < 0) throw new Error('totalBytes too small for multipart scaffold');
+    return `${head}${marker}${asciiFiller(filler)}${tail}`;
+  }
+
+  /** 构造一封 multipart/mixed：text/plain 正文 + base64 附件。 */
+  function multipartMessage(input: {
+    subject?: string;
+    text: string;
+    attachmentName: string;
+    contentType: string;
+    bytes: Buffer;
+  }): string {
+    const boundary = '----kepcup-test-boundary';
+    const encodedName = `=?UTF-8?B?${Buffer.from(input.attachmentName, 'utf8').toString('base64')}?=`;
+    return [
+      'From: Alice <alice@example.com>',
+      'To: Bob <bob@example.com>',
+      `Subject: ${input.subject ?? 'with attachment'}`,
+      'Date: Mon, 12 Oct 2026 01:00:00 +0000',
+      'Message-ID: <att@example.com>',
+      'MIME-Version: 1.0',
+      `Content-Type: multipart/mixed; boundary="${boundary}"`,
+      '',
+      `--${boundary}`,
+      'Content-Type: text/plain; charset=utf-8',
+      'Content-Transfer-Encoding: 8bit',
+      '',
+      input.text,
+      `--${boundary}`,
+      `Content-Type: ${input.contentType}; name="${encodedName}"`,
+      `Content-Disposition: attachment; filename="${encodedName}"`,
+      'Content-Transfer-Encoding: base64',
+      '',
+      input.bytes.toString('base64').replace(/.{76}/g, '$&\r\n'),
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+  }
+
+  it('lists attachment index/name/type/size in mail_read and downloads the exact bytes by index or filename', async () => {
+    const local = await setup();
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    const payload = Buffer.from('%PDF-1.4\nhello attachment bytes\n', 'utf8');
+    const uid = local.imap.addMessage(
+      multipartMessage({
+        text: '正文内容在这里',
+        attachmentName: '报告 v1.pdf',
+        contentType: 'application/pdf',
+        bytes: payload,
+      }),
+    );
+    const accountId = await createAccount(local, [bot.id]);
+
+    const body = await local.mail.readMessage(bot.id, direct.id, { accountId, uid });
+    expect(body).toContain('正文内容在这里');
+    expect(body).toContain('附件（1 个，要文件用 mail_download_attachment');
+    expect(body).toContain('附件 1：报告 v1.pdf（application/pdf');
+    expect(body).toContain(`${payload.length} 字节`);
+
+    const byIndex = await local.mail.downloadAttachment(bot.id, direct.id, {
+      accountId,
+      uid,
+      attachment: 1,
+    });
+    expect(byIndex.attachment.index).toBe(1);
+    expect(byIndex.attachment.filename).toBe('报告 v1.pdf');
+    expect(byIndex.attachment.contentType).toBe('application/pdf');
+    expect(byIndex.attachment.bytes.equals(payload)).toBe(true);
+
+    // 按文件名（含空格 / 中文）也能选中；数字字符串按编号。
+    const byName = await local.mail.downloadAttachment(bot.id, direct.id, {
+      accountId,
+      uid,
+      attachment: '报告 v1.pdf',
+    });
+    expect(byName.attachment.bytes.equals(payload)).toBe(true);
+    const byNumericString = await local.mail.downloadAttachment(bot.id, direct.id, {
+      accountId,
+      uid,
+      attachment: '1',
+    });
+    expect(byNumericString.attachment.bytes.equals(payload)).toBe(true);
+
+    // 读附件同样给对话打污点。
+    const taint = local.stack.core.services.taint;
+    if (taint === null) throw new Error('no taint service');
+    expect(await taint.guard(bot.id, direct.id)).not.toBeNull();
+
+    await expect(
+      local.mail.downloadAttachment(bot.id, direct.id, { accountId, uid, attachment: 2 }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(
+      local.mail.downloadAttachment(bot.id, direct.id, {
+        accountId,
+        uid,
+        attachment: '不存在.pdf',
+      }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('keeps body and a >512KB attachment intact (the old snippet cap truncated such mail)', async () => {
+    const local = await setup();
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    const big = Buffer.alloc(600 * 1024, 0x5a);
+    const uid = local.imap.addMessage(
+      multipartMessage({
+        text: '大附件邮件的正文',
+        attachmentName: 'big.bin',
+        contentType: 'application/octet-stream',
+        bytes: big,
+      }),
+    );
+    const accountId = await createAccount(local, [bot.id]);
+
+    const beforeRead = local.imap.fetchCommands.length;
+    const body = await local.mail.readMessage(bot.id, direct.id, { accountId, uid });
+    expect(body).toContain('大附件邮件的正文');
+    expect(body).toContain('附件 1：big.bin');
+    expect(body).toContain(`${big.length} 字节`);
+    expect(body).not.toContain('读取上限');
+    // 真实发出的 FETCH 必须请求 40MB 全文（+1 探测字节），而不是旧的 512KB（<0.524288>）：
+    // FakeImapServer 现在遵循 partial，旧上限下这里的正文 / 附件清单会残缺、此断言也会失败。
+    const readCommands = local.imap.fetchCommands.slice(beforeRead);
+    expect(readCommands.some((cmd) => cmd.includes(`BODY.PEEK[]<0.${FULL_PROBE}>`))).toBe(true);
+    expect(readCommands.some((cmd) => cmd.includes('<0.524288>'))).toBe(false);
+
+    const beforeDownload = local.imap.fetchCommands.length;
+    const downloaded = await local.mail.downloadAttachment(bot.id, direct.id, {
+      accountId,
+      uid,
+      attachment: 1,
+    });
+    expect(downloaded.attachment.size).toBe(big.length);
+    expect(downloaded.attachment.bytes.equals(big)).toBe(true);
+    expect(
+      local.imap.fetchCommands
+        .slice(beforeDownload)
+        .some((cmd) => cmd.includes(`BODY.PEEK[]<0.${FULL_PROBE}>`)),
+    ).toBe(true);
+  });
+
+  it('reads a source just over the old 512KB snippet cap via a real partial-aware fetch', async () => {
+    const local = await setup();
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    const raw = rawTextMailOfSize(512 * 1024 + 1, 'OVERTAKEN-512K-MARKER');
+    expect(Buffer.byteLength(raw)).toBe(512 * 1024 + 1);
+    const uid = local.imap.addMessage(raw);
+    const accountId = await createAccount(local, [bot.id]);
+
+    const before = local.imap.fetchCommands.length;
+    const body = await local.mail.readMessage(bot.id, direct.id, { accountId, uid });
+    expect(body).toContain('OVERTAKEN-512K-MARKER');
+    expect(body).not.toContain('读取上限');
+    const commands = local.imap.fetchCommands.slice(before);
+    expect(commands.some((cmd) => cmd.includes(`BODY.PEEK[]<0.${FULL_PROBE}>`))).toBe(true);
+  });
+
+  it('treats an exact 40MB source as complete (read + attachment download both succeed)', async () => {
+    const local = await setup();
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    const payload = Buffer.from('attachment payload at the 40MB boundary\n');
+    const raw = multipartOfExactSize(FULL_LIMIT, 'EXACT-40MB-MARKER', payload);
+    expect(Buffer.byteLength(raw)).toBe(FULL_LIMIT);
+    const uid = local.imap.addMessage(raw);
+    const accountId = await createAccount(local, [bot.id]);
+
+    const before = local.imap.fetchCommands.length;
+    const body = await local.mail.readMessage(bot.id, direct.id, { accountId, uid });
+    expect(body).toContain('EXACT-40MB-MARKER');
+    expect(body).toContain('附件 1：report.txt');
+    expect(body).not.toContain('读取上限');
+    expect(
+      local.imap.fetchCommands
+        .slice(before)
+        .some((cmd) => cmd.includes(`BODY.PEEK[]<0.${FULL_PROBE}>`)),
+    ).toBe(true);
+
+    const downloaded = await local.mail.downloadAttachment(bot.id, direct.id, {
+      accountId,
+      uid,
+      attachment: 1,
+    });
+    expect(downloaded.attachment.bytes.equals(payload)).toBe(true);
+  }, 60_000);
+
+  it('treats a 40MB+1 source as truncated without MIME parsing and refuses attachment download', async () => {
+    const local = await setup();
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    const raw = rawTextMailOfSize(FULL_LIMIT + 1, 'OVER-40MB-MARKER');
+    expect(Buffer.byteLength(raw)).toBe(FULL_LIMIT + 1);
+    const uid = local.imap.addMessage(raw);
+    const accountId = await createAccount(local, [bot.id]);
+
+    const body = await local.mail.readMessage(bot.id, direct.id, { accountId, uid });
+    expect(body).toContain('超过 40MB 读取上限');
+    // 超限原文不进入 MIME 解码：标记与正文都不应出现在结果里，也不能误报「附件：无 /（无正文）」。
+    expect(body).not.toContain('OVER-40MB-MARKER');
+    expect(body).toContain('（原文超过上限，未解析正文）');
+    expect(body).toContain('附件：原文超过上限，未解析附件清单');
+    expect(body).not.toContain('附件：无');
+    expect(body).not.toContain('（无正文）');
+    await expect(
+      local.mail.downloadAttachment(bot.id, direct.id, { accountId, uid, attachment: 1 }),
+    ).rejects.toMatchObject({ code: 'MAIL_MESSAGE_TOO_LARGE' });
+  }, 60_000);
+
+  it('rejects an attachment over 25MB on the real fetch + parse path', async () => {
+    const local = await setup();
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    const big = Buffer.alloc(MAIL_ATTACHMENT_MAX_BYTES + 1, 0x5a);
+    const raw = multipartMessage({
+      text: '超大附件邮件的正文',
+      attachmentName: 'too-big.bin',
+      contentType: 'application/octet-stream',
+      bytes: big,
+    });
+    expect(Buffer.byteLength(raw)).toBeLessThan(FULL_LIMIT);
+    const uid = local.imap.addMessage(raw);
+    const accountId = await createAccount(local, [bot.id]);
+
+    await expect(
+      local.mail.downloadAttachment(bot.id, direct.id, { accountId, uid, attachment: 1 }),
+    ).rejects.toMatchObject({ code: 'MAIL_ATTACHMENT_TOO_LARGE' });
+  }, 60_000);
+
+  it('aborts an in-flight fetch on signal, releases the account gate and keeps the account usable', async () => {
+    const local = await setup();
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    const uid = local.imap.addMessage(rawTextMailOfSize(4096, 'ABORT-BODY-MARKER'));
+    const accountId = await createAccount(local, [bot.id]);
+
+    local.imap.fetchDelayMs = 5000;
+    const before = local.imap.fetchCommands.length;
+    const controller = new AbortController();
+    const pending = local.mail.readMessage(bot.id, direct.id, {
+      accountId,
+      uid,
+      signal: controller.signal,
+    });
+    // 等 FETCH 真正在飞（服务器已收到命令、故意延迟响应）再取消。
+    await until(() => local.imap.fetchCommands.length > before, 'read fetch in flight');
+    const abortedAt = Date.now();
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(Date.now() - abortedAt).toBeLessThan(1000);
+
+    // gate 已释放、账号仍可用：后续调用远早于 5s 的慢响应完成。
+    local.imap.fetchDelayMs = 0;
+    const after = await local.mail.readMessage(bot.id, direct.id, { accountId, uid });
+    expect(after).toContain('ABORT-BODY-MARKER');
+    expect(Date.now() - abortedAt).toBeLessThan(2000);
+  }, 20_000);
+
+  it('aborts a call queued behind another command without waiting for the gate', async () => {
+    const local = await setup();
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    const uid = local.imap.addMessage(rawTextMailOfSize(4096, 'QUEUED-ABORT-MARKER'));
+    const accountId = await createAccount(local, [bot.id]);
+
+    local.imap.fetchDelayMs = 400;
+    const before = local.imap.fetchCommands.length;
+    const first = local.mail.readMessage(bot.id, direct.id, { accountId, uid });
+    await until(() => local.imap.fetchCommands.length > before, 'first read fetch in flight');
+    const controller = new AbortController();
+    const queued = local.mail.readMessage(bot.id, direct.id, {
+      accountId,
+      uid,
+      signal: controller.signal,
+    });
+    const abortedAt = Date.now();
+    controller.abort();
+    await expect(queued).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(Date.now() - abortedAt).toBeLessThan(200);
+    // 未取消的那次调用照常完成；之后账号还能继续读信。
+    expect(await first).toContain('QUEUED-ABORT-MARKER');
+    local.imap.fetchDelayMs = 0;
+    expect(await local.mail.readMessage(bot.id, direct.id, { accountId, uid })).toContain(
+      'QUEUED-ABORT-MARKER',
+    );
+  }, 20_000);
+
+  it('caps a server that ignores partial: rejects the oversized literal, reports truncated and recovers', async () => {
+    const local = await setup({ imap: { ignorePartial: true } });
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    // 硬上限 = 40MB + 1（探测位）：服务器无视 partial 回 40MB + 2 的整封原文时，
+    // imapflow 按声明长度在字面量到达前拒收（LiteralTooLarge），不把 40MB+ 读进内存。
+    const oversized = rawTextMailOfSize(FULL_LIMIT + 2, 'HARD-CAP-MARKER');
+    expect(Buffer.byteLength(oversized)).toBe(FULL_LIMIT + 2);
+    const uidOversized = local.imap.addMessage(oversized);
+    const uidSmall = local.imap.addMessage(rawTextMailOfSize(4096, 'AFTER-HARD-CAP'));
+    const accountId = await createAccount(local, [bot.id]);
+    const connectionsBefore = local.imap.connections;
+
+    const body = await local.mail.readMessage(bot.id, direct.id, { accountId, uid: uidOversized });
+    expect(body).toContain('超过 40MB 读取上限');
+    expect(body).not.toContain('HARD-CAP-MARKER');
+    await expect(
+      local.mail.downloadAttachment(bot.id, direct.id, {
+        accountId,
+        uid: uidOversized,
+        attachment: 1,
+      }),
+    ).rejects.toMatchObject({ code: 'MAIL_MESSAGE_TOO_LARGE' });
+
+    // 连接被解析器硬上限掐断后会话自动重连，后续读信不受影响（重连完成前可能短暂报连接不可用）。
+    await until(
+      () => local.imap.connections > connectionsBefore,
+      'imap session reconnect after literal hard cap',
+    );
+    await waitFor(
+      async () => {
+        try {
+          const text = await local.mail.readMessage(bot.id, direct.id, {
+            accountId,
+            uid: uidSmall,
+          });
+          return text.includes('AFTER-HARD-CAP') ? true : null;
+        } catch {
+          return null;
+        }
+      },
+      { label: 'small mail readable after hard cap' },
+    );
+  }, 60_000);
+
+  it('downgrades a literal hard cap to truncated only for a single-UID full fetch, never for a multi-UID batch', async () => {
+    const local = await setup({ imap: { ignorePartial: true } });
+    // 原文超过解析器硬上限（40MB + 1），服务器又无视 partial 回整封：
+    // imapflow 按声明长度在字面量到达前以 LiteralTooLarge 拒收（同一连接随之断开）。
+    const oversizedUid = local.imap.addMessage(
+      rawTextMailOfSize(FULL_LIMIT + 2, 'BATCH-HARD-CAP-MARKER'),
+    );
+    const smallUid = local.imap.addMessage(rawTextMailOfSize(4096, 'SMALL-BATCH-MAIL'));
+    const openClient = (): Promise<MailImap> =>
+      openImapflow({
+        host: '127.0.0.1',
+        port: local.imap.port,
+        secure: 'ssl',
+        username: 'bot@example.com',
+        password: 'authcode',
+      });
+
+    // 多 UID 批量请求：不能因为其中一封原文超限就把整批标成截断占位，必须把错误抛给调用方（会话走重连）。
+    const batch = await openClient();
+    try {
+      await batch.selectInbox();
+      await expect(
+        batch.fetch([oversizedUid, smallUid], true, 4096, { parseTruncated: false }),
+      ).rejects.toThrow();
+    } finally {
+      await batch.close().catch(() => undefined);
+    }
+
+    // 单 UID 全文请求（mail_read / mail_download_attachment 的路径）：同一条件下返回截断占位，不解析原文。
+    const single = await openClient();
+    try {
+      await single.selectInbox();
+      const result = await single.fetch([oversizedUid], true, 4096, { parseTruncated: false });
+      expect(result).toEqual([
+        {
+          uid: oversizedUid,
+          from: '',
+          to: [],
+          subject: '',
+          date: '',
+          text: '',
+          attachments: [],
+          sourceTruncated: true,
+        },
+      ]);
+    } finally {
+      await single.close().catch(() => undefined);
+    }
+  }, 120_000);
+
+  it('distinguishes an empty message source from a missing UID when downloading', async () => {
+    const local = await setup();
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    const emptyUid = local.imap.addMessage('');
+    const accountId = await createAccount(local, [bot.id]);
+    await expect(
+      local.mail.downloadAttachment(bot.id, direct.id, {
+        accountId,
+        uid: emptyUid,
+        attachment: 1,
+      }),
+    ).rejects.toMatchObject({
+      code: 'MAIL_PARSE_FAILED',
+      message: expect.stringContaining('原文为空'),
+    });
+    await expect(
+      local.mail.downloadAttachment(bot.id, direct.id, { accountId, uid: 99, attachment: 1 }),
+    ).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: expect.stringContaining('没有取到 UID 99'),
+    });
+  });
+
+  it('reports a truncated source in mail_read and refuses attachment download for it', async () => {
+    const client = new MockImap();
+    client.fetchResult = [fetched(7, { text: 'partial body', sourceTruncated: true })];
+    client.fetchSourceResult = { source: Buffer.from('x'), truncated: true };
+    const local = await setup({ mail: { openImap: async () => client } });
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    const id = await insertAccount(local, [bot.id]);
+
+    const body = await local.mail.readMessage(bot.id, direct.id, { accountId: id, uid: 7 });
+    expect(body).toContain('超过 40MB 读取上限');
+    await expect(
+      local.mail.downloadAttachment(bot.id, direct.id, { accountId: id, uid: 7, attachment: 1 }),
+    ).rejects.toMatchObject({ code: 'MAIL_MESSAGE_TOO_LARGE' });
+  });
+
+  it('rejects a missing message, bad uid and an oversized attachment', async () => {
+    const client = new MockImap();
+    client.fetchSourceResult = null;
+    const local = await setup({ mail: { openImap: async () => client } });
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    const id = await insertAccount(local, [bot.id]);
+    await expect(
+      local.mail.downloadAttachment(bot.id, direct.id, { accountId: id, uid: 9, attachment: 1 }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(
+      local.mail.downloadAttachment(bot.id, direct.id, { accountId: id, uid: 0, attachment: 1 }),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+  });
+});
+
+describe('cancelling an in-flight command (round 3 R1)', () => {
+  it('force-closes the live connection, releases the gate and never marks the account failed', async () => {
+    // 连接失败后重连退避拉长到 5 秒：如果取消被误记成失败，账号会停在 error 状态可被观测。
+    const local = await setup({ mail: { sessionBackoffMs: () => 5000 } });
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    const uid = local.imap.addMessage(sampleMessage('forced close', 'FORCED-CLOSE-MARKER'));
+    const accountId = await createAccount(local, [bot.id]);
+    const before = await local.mail.store.get(accountId);
+    expect(before?.status).toBe('running');
+    expect(before?.listen).not.toBeNull();
+
+    local.imap.fetchDelayMs = 300;
+    const fetchCommandsBefore = local.imap.fetchCommands.length;
+    const connectionsBefore = local.imap.connections;
+    const logoutsBefore = local.imap.logoutCommands;
+    const controller = new AbortController();
+    const pending = local.mail.readMessage(bot.id, direct.id, {
+      accountId,
+      uid,
+      signal: controller.signal,
+    });
+    await until(() => local.imap.fetchCommands.length > fetchCommandsBefore, 'read fetch in flight');
+    const abortedAt = Date.now();
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(Date.now() - abortedAt).toBeLessThan(500);
+
+    // 强关立刻生效：主循环不等慢 FETCH / LOGOUT 排队（最多 10 秒）就换一条新连接。
+    await until(
+      () => local.imap.connections > connectionsBefore,
+      'clean reconnect after forced close',
+      1500,
+    );
+    expect(Date.now() - abortedAt).toBeLessThan(1500);
+
+    // 等过旧 FETCH 的延迟窗口：没有走 LOGOUT，也没有把这次取消记成连接失败。
+    await sleep(600);
+    expect(local.imap.logoutCommands).toBe(logoutsBefore);
+    const after = await local.mail.store.get(accountId);
+    expect(after?.status).toBe('running');
+    expect(after?.failureStreak ?? 0).toBe(0);
+    expect(after?.listen).toBe(before?.listen);
+    expect(after?.lastError).toBeNull();
+    expect(local.notices).toHaveLength(0);
+
+    // gate 已释放，后续 mail_read 正常完成。
+    local.imap.fetchDelayMs = 0;
+    const text = await local.mail.readMessage(bot.id, direct.id, { accountId, uid });
+    expect(text).toContain('FORCED-CLOSE-MARKER');
+  }, 20_000);
+
+  it('cancels a short-lived connection immediately when no session loop is running', async () => {
+    const local = await setup();
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    const uid = local.imap.addMessage(sampleMessage('short close', 'SHORT-CONN-MARKER'));
+    const accountId = await createAccount(local, [bot.id]);
+    await local.mail.pause(accountId);
+    await until(() => local.imap.activeConnections === 0, 'paused connection closed');
+    local.imap.fetchDelayMs = 5000;
+    const fetchCommandsBefore = local.imap.fetchCommands.length;
+    const logoutsBefore = local.imap.logoutCommands;
+    const connectionsBefore = local.imap.connections;
+    const controller = new AbortController();
+    const pending = local.mail.readMessage(bot.id, direct.id, {
+      accountId,
+      uid,
+      signal: controller.signal,
+    });
+    await until(
+      () => local.imap.fetchCommands.length > fetchCommandsBefore,
+      'short fetch in flight',
+    );
+    expect(local.imap.connections).toBeGreaterThan(connectionsBefore);
+    const abortedAt = Date.now();
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(Date.now() - abortedAt).toBeLessThan(500);
+    // 短连接同样是强关：连接立刻断开、没有 LOGOUT 排队。
+    await until(() => local.imap.activeConnections === 0, 'short connection closed', 1000);
+    expect(local.imap.logoutCommands).toBe(logoutsBefore);
+    local.imap.fetchDelayMs = 0;
+  }, 20_000);
+
+  it('returns CANCELLED immediately while a short-lived connection is still opening', async () => {
+    const gate = deferred();
+    let openedClient: MockImap | null = null;
+    const local = await setup({
+      mail: {
+        openImap: async () => {
+          await gate.promise;
+          const client = new MockImap();
+          openedClient = client;
+          return client;
+        },
+      },
+    });
+    const bot = await makeBot(local.stack.core, '甲');
+    const direct = await openDirect(local.stack.core, bot.id);
+    const id = await insertAccount(local, [bot.id]);
+    const controller = new AbortController();
+    const pending = local.mail.readMessage(bot.id, direct.id, {
+      accountId: id,
+      uid: 1,
+      signal: controller.signal,
+    });
+    await sleep(30);
+    const abortedAt = Date.now();
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(Date.now() - abortedAt).toBeLessThan(200);
+    // 晚到的连接没人要了：建连完成就立刻强关，不发给服务器。
+    gate.resolve();
+    await until(() => openedClient !== null, 'late open resolved');
+    await until(() => openedClient !== null && openedClient.aborted, 'late connection aborted');
   });
 });

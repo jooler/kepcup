@@ -1,0 +1,13 @@
+{
+  "name": "kepcup-plugin-mcp-kepcup-cloud-console",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "KepCup Cloud Console 插件的开发脚本（不发布到插件包）。",
+  "scripts": {
+    "build": "node build.mjs",
+    "catalog": "node scripts/generate-catalog.mjs",
+    "catalog:check": "node scripts/generate-catalog.mjs --check",
+    "test": "node --test test/catalog.test.js test/lib.test.js test/integration.test.js"
+  }
+}

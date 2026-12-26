@@ -72,6 +72,12 @@ infra/cloudflare/relay/public/terms.html
 # D96 WP6: wrangler dev 本地联调的运行时状态(workerd 持久化/临时构建产物)
 infra/cloudflare/relay/.wrangler/
 
+# 真实浏览器扩展（infra/chrome-extension）：签名私钥与本地打包的 CRX 不入库；
+# scripts/pack-extension.mjs 的缺省输出目录（商店上架 zip）同样不入库。
+infra/chrome-extension.pem
+infra/chrome-extension.crx
+release-extension/
+
 # D102 headless 服务端：web 构建产物（pack-server.mjs 生成）
 apps/server/web/
 release-server/

@@ -24,7 +24,10 @@
   let {
     topInset = 56,
     bottomInset = 0,
-  }: { topInset?: number; bottomInset?: number } = $props();
+    /** 只读详情（BotPairView）：不套用「对话信息展示设置」的未勾选类目过滤，
+     *  系统事件（含 bot_chat_paused）等完整历史都展示。 */
+    showAllNotices = false,
+  }: { topInset?: number; bottomInset?: number; showAllNotices?: boolean } = $props();
 
   const session = getChatSession();
 
@@ -57,7 +60,7 @@
   // 推进、keep 随旧视图丢弃）才不再显示。
   const display = $derived.by(() => {
     const view = session.view;
-    if (view === null) return null;
+    if (view === null || showAllNotices) return null;
     return {
       prefs: chatDisplay.prefs,
       readThrough: chatDisplay.noticeReadThrough(session.source, view.conversation.id),
@@ -72,10 +75,7 @@
       // 媒体消息、旧会话里没有来源标记的附件、被用户藏掉的回答都不隐藏。
       .filter((m) => {
         const taskId = taskProgressIdOf(m);
-        return (
-          taskId === null ||
-          !isTaskAttachmentOnlyMessage(m, taskArtifactCoverage.get(taskId))
-        );
+        return taskId === null || !isTaskAttachmentOnlyMessage(m, taskArtifactCoverage.get(taskId));
       })
       .filter((m) => isVisibleInTranscript(m, permissions.approvals, display)),
   );
@@ -230,7 +230,8 @@
     bind:this={scrollContainer}
     onscroll={onScroll}
     class="flex h-full flex-col gap-1 overflow-x-hidden overflow-y-auto px-4"
-    style="scrollbar-gutter: stable; padding-inline-end: calc(1rem - var(--chat-scrollbar-width)); padding-top: {topInset}px; padding-bottom: {bottomInset + 12}px;"
+    style="scrollbar-gutter: stable; padding-inline-end: calc(1rem - var(--chat-scrollbar-width)); padding-top: {topInset}px; padding-bottom: {bottomInset +
+      12}px;"
     data-testid="message-list"
   >
     {#if session.view?.hasEarlier}
@@ -245,7 +246,7 @@
     {/if}
     <!-- 内容区限宽居中：与底部输入组件同宽（原 3xl + 200px）；消息 / 卡片等
          仍按 chat-flow-width 保持原来的最大宽度，多出来的宽度只成为横向留白 -->
-    <div class="mx-auto flex w-full min-w-0 chat-column-width flex-col">
+    <div class="chat-column-width mx-auto flex w-full min-w-0 flex-col">
       {#each messages as message, index (message.id)}
         {@const isLastVisible = index === messages.length - 1}
         {@const key = chainKeys[index]}

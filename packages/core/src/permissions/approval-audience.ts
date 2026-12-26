@@ -1,4 +1,5 @@
 import type { Delegation } from '@kepcup/shared';
+import { delegationOfRun } from '../dispatch/delegation-lookup.js';
 
 /**
  * 一条审批的「可见会话」（v2.3 §3.7 执行归属映射的展示侧）。
@@ -17,17 +18,29 @@ import type { Delegation } from '@kepcup/shared';
  */
 
 interface AudienceRuns {
-  get(id: string): Promise<{ conversationId: string | null } | null>;
+  get(id: string): Promise<{ conversationId: string | null; originRunId?: string | null } | null>;
 }
 
 interface AudienceDelegations {
   byExchange(conversationId: string): Promise<Delegation | null>;
-  workingByRun(runId: string): Promise<Delegation | null>;
+  anyByRun(runId: string): Promise<Delegation | null>;
+  byTaskId(taskId: string): Promise<Delegation | null>;
+}
+
+/** D157: pair conversations are shared by many delegations — no 1:1 fallback. */
+interface AudienceConversations {
+  get(id: string): Promise<{ type: string; pairKey?: string | null } | null>;
 }
 
 export interface ApprovalAudienceDeps {
   runs: AudienceRuns;
   delegations: AudienceDelegations;
+  /**
+   * Optional: when present, a persistent `bot_direct` pair conversation
+   * (pair_key set) never resolves a delegation through `byExchange` — its
+   * runs without a delegation (bot_chat wakes) belong to no issuer.
+   */
+  conversations?: AudienceConversations;
 }
 
 /** Depth guard for nested delegations (delegation depth is capped at 3). */
@@ -45,30 +58,59 @@ export async function approvalAudienceOf(
   let current: string | null = runConversation ?? input.conversationId;
   let runId: string | null = input.runId;
   const seen = new Set<string>();
+  const delegationLookup = {
+    runs: {
+      get: async (id: string) => {
+        const run = await deps.runs.get(id);
+        return run === null ? null : { id, originRunId: run.originRunId ?? null };
+      },
+    },
+    delegations: deps.delegations,
+  };
   for (let hop = 0; hop < MAX_HOPS; hop += 1) {
-    // Mark the conversation we are about to query (not the next one): the next
-    // hop must still be looked up — a nested A→B→C approval lives in the B→C
-    // exchange, and its A-side audience is found by querying the A→B exchange
-    // the C delegation was issued from.
-    if (current !== null) {
-      if (seen.has(current)) break;
-      seen.add(current);
-    }
-    let delegation: Delegation | null = null;
-    if (runId !== null) {
-      delegation = await deps.delegations.workingByRun(runId);
-      runId = null;
-    }
+    // D157: a persistent bot_direct conversation is shared by many delegations
+    // — resolve the delegation from the run / task (originRunId), never from
+    // the conversation itself. Legacy rows without a run fall back to the
+    // conversation lookup.
+    const visitKey = `${current ?? ''}\u0000${runId ?? ''}`;
+    if (seen.has(visitKey)) break;
+    seen.add(visitKey);
+    let delegation: Delegation | null = await delegationOfRun(delegationLookup, runId);
     if (delegation === null && current !== null) {
-      delegation = await deps.delegations.byExchange(current);
+      // D157: only a legacy per-delegation exchange conversation still maps
+      // 1:1 to its delegation. A persistent pair conversation is shared by
+      // many delegations (a run without one is a bot_chat wake): borrowing
+      // the newest unrelated delegation would widen the card to chats the
+      // user never issued it from.
+      const isPair = await isPairConversation(deps, current);
+      if (!isPair) delegation = await deps.delegations.byExchange(current);
     }
     if (delegation === null) break;
     ids.add(delegation.fromConversationId);
     if (delegation.toConversationId !== null) ids.add(delegation.toConversationId);
     if (delegation.exchangeConversationId !== null) ids.add(delegation.exchangeConversationId);
     const next: string | null = delegation.fromConversationId;
-    if (next === null || next === current) break;
+    if (next === null) break;
+    if (next === current && (delegation.fromRunId === null || delegation.fromRunId === runId)) {
+      break;
+    }
     current = next;
+    runId = delegation.fromRunId;
   }
   return [...ids];
+}
+
+async function isPairConversation(
+  deps: ApprovalAudienceDeps,
+  conversationId: string,
+): Promise<boolean> {
+  if (deps.conversations === undefined) return false;
+  try {
+    const conversation = await deps.conversations.get(conversationId);
+    return conversation !== null && conversation.pairKey != null;
+  } catch {
+    // Audience projection is a read path: a failed lookup keeps the legacy
+    // shape rather than dropping a card.
+    return false;
+  }
 }

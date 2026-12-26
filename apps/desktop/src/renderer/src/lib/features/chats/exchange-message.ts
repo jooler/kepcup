@@ -1,15 +1,36 @@
 import type { Conversation, Message } from '@kepcup/shared';
 
 /**
- * 委派交换会话（`bot_direct`）的消息形态（v2.3，docs/design/27 §3.2 / §3.7）：
- * 发起方 A 相当于这条「对话里的用户」——消息居右、用户样式气泡；执行方 B
- * 居左、Bot 样式气泡；两侧都带 Bot 头像（同一 Bot 连续消息只有第一条带头
- * 像，由 MessageList 的 merge.above 断开）。双方与用户的对话互不受影响——
- * 本模块只对交换会话返回形态，其余会话返回 null（走普通用户 / Bot 形态）。
+ * Bot↔Bot 会话（`bot_direct`）的消息形态（v2.3 / D157）：按每条消息的
+ * `senderBotId` 分侧——`fromBotId` 在右（用户样式气泡）、`toBotId` 在左
+ * （Bot 样式气泡）；两侧都带 Bot 头像与名称（同一 Bot 连续消息只有第一条
+ * 带头像 / 名称，由 MessageList 的 merge.above 断开）。
+ *
+ * 历史单轮交换会话里 `fromBotId` 是发起方 A、`toBotId` 是执行方 B；D157
+ * 持久配对会话里两列按字典序存储（方向由消息的 sender 决定），但左右两侧
+ * 仍是固定的「fromBotId 右 / toBotId 左」——每个 Bot 永远在同一侧。
+ * 本模块只对 `bot_direct` 返回形态，其余会话返回 null（走普通用户 / Bot 形态）。
  */
 export interface ExchangeMessageShape {
-  /** issuer = 发起方 A（右侧用户样式）；executor = 执行方 B（左侧 Bot 样式）。 */
+  /** issuer = fromBotId 侧（右侧用户样式）；executor = toBotId 侧（左侧 Bot 样式）。 */
   side: 'issuer' | 'executor';
+}
+
+/**
+ * Bot↔Bot 消息列表的头像列：头像 40px（size-10）+ 行内 gap 8px（gap-2）。
+ * 消息行（ChatMessageRow）与消息流里的其它元素（卡片 / 系统提示 / 状态行）
+ * 共用这组类，非消息行元素用同尺寸占位 + 同一个 gap 让出头像列，左缘才能
+ * 与气泡列对齐。
+ */
+export const EXCHANGE_AVATAR_SIZE_CLASS = 'size-10';
+export const EXCHANGE_AVATAR_SPACER_CLASS = 'size-10 shrink-0';
+export const EXCHANGE_ROW_GAP_CLASS = 'gap-2';
+
+/** 是否为 Bot↔Bot 会话（`bot_direct`）。 */
+export function isExchangeConversation(
+  conversation: Pick<Conversation, 'type'> | null | undefined,
+): boolean {
+  return conversation?.type === 'bot_direct';
 }
 
 export function exchangeMessageShape(

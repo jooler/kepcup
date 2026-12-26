@@ -20,6 +20,8 @@ export type TriggerReason =
   | 'delegation'
   /** D149：A 代用户发到 B 私聊的消息（按用户指令处理，结果不回传）。 */
   | 'relay'
+  /** D157：Bot 间自由对话（message_bot）——配对会话里的一条 bot 消息唤醒了对方。 */
+  | 'bot_chat'
   /** D75 §3.2：任务结算条目（result / failure）唤醒 Bot。 */
   | 'task'
   /** W7：网页监看条件边沿触发（内部事件 watch_alert）。 */
@@ -192,7 +194,7 @@ export function canShareTurn(a: TriggerBatch, b: TriggerBatch): boolean {
  * invalidate an in-flight reply (`todo/bot-speech-model.md` §3.4):
  * user messages, `message_edited` events, or project-group `bot_mention`.
  * System/automation batches (`task`, `scheduled`, `watch`, `trigger`, `mail`,
- * `im`, `delegation`, non-edit events) stay buffered for the next turn.
+ * `im`, `delegation`, `bot_chat`, non-edit events) stay buffered for the next turn.
  */
 export function isPreSendInterruptBatch(batch: TriggerBatch): boolean {
   return triggerParts(batch).some((part) => {
@@ -205,7 +207,8 @@ export function isPreSendInterruptBatch(batch: TriggerBatch): boolean {
       part.reason === 'trigger' ||
       part.reason === 'mail' ||
       part.reason === 'im' ||
-      part.reason === 'delegation'
+      part.reason === 'delegation' ||
+      part.reason === 'bot_chat'
     ) {
       return false;
     }

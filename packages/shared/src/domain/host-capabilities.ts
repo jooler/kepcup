@@ -299,6 +299,7 @@ export const HOST_CAPABILITIES: readonly HostCapabilityDescriptor[] = [
     tools: [
       'mail_list',
       'mail_read',
+      'mail_download_attachment',
       'mail_search',
       'mail_mark',
       'mail_tag',

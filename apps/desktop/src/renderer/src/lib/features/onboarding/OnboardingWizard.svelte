@@ -283,7 +283,9 @@
   data-window-overlay
   data-step={step}
 >
-  <div class="w-full max-w-xl rounded-dialog border bg-popover p-6 shadow-dialog">
+  <div
+    class="w-full max-w-xl rounded-dialog border border-dialog-border bg-dialog-surface p-6 shadow-dialog"
+  >
     <header class="mb-4 flex items-center justify-between">
       <!-- 条件为 false 的 {expr} 在 Svelte 里会把 "false" 渲染成文本，
           不能用 {cond && t(...)} 并列——按 step 取标题键。 -->

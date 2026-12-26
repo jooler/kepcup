@@ -13,6 +13,9 @@ import {
   createProvider,
   isModelType,
   type Api,
+  type ClassifierContext,
+  type ClassifierModel,
+  type ClassifierResult,
   type Credential,
   type CredentialStore,
   type Model,
@@ -26,12 +29,25 @@ export type AnyModel = Model<Api>;
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy';
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy';
+import { typesafeSystemOneApi } from '@earendil-works/pi-ai/api/typesafe-system-one.lazy';
 import {
   builtinProviders,
   getBuiltinProviders,
   getAllBuiltinModels,
 } from '@earendil-works/pi-ai/providers/all';
 import type { SecretsService } from '../domain/secrets.js';
+import {
+  addKeyPoolEntry,
+  keyPoolAllDisabled,
+  keyPoolSecretNames,
+  readKeyPoolEntries,
+  readKeyPoolKeys,
+  removeKeyPoolEntryAt,
+  replaceKeyPoolEntries,
+  selectNextKeyPoolEntry,
+  updateKeyPoolEntryMeta,
+  type KeyPoolEntry,
+} from '../domain/key-pool.js';
 import type { CoreLogger } from '../infra/logger.js';
 import { isModelRouteChangedError } from './model-retry.js';
 import { providerTestSessionId } from './model-session-id.js';
@@ -53,67 +69,15 @@ export function providerSecretName(providerId: string): string {
   return `provider:${providerId}`;
 }
 
-/**
- * 同一供应商的追加 Key 槽位：首个 Key 沿用 `provider:<id>`（历史布局），
- * 其余写 `provider:<id>:key:<4 位序号>`。删除后重新编号，保持有序。
- */
-const PROVIDER_KEY_SLOT = ':key:';
-
-function providerKeySlotName(providerId: string, slot: number): string {
-  return `${providerSecretName(providerId)}${PROVIDER_KEY_SLOT}${String(slot).padStart(4, '0')}`;
-}
+/** 已存 Key 的单条状态：值 + 标注（别名、启停）。 */
+export type ProviderKeyEntry = KeyPoolEntry;
 
 /** 已存 Key 的 secret 名，按存储顺序（首个在前）。 */
 export async function providerKeySecretNames(
   secrets: SecretsService,
   providerId: string,
 ): Promise<string[]> {
-  const base = providerSecretName(providerId);
-  const prefix = `${base}${PROVIDER_KEY_SLOT}`;
-  const extras = (await secrets.names())
-    .filter((name) => name.startsWith(prefix))
-    .sort((a, b) => Number(a.slice(prefix.length)) - Number(b.slice(prefix.length)));
-  return (await secrets.hasValue(base)) ? [base, ...extras] : extras;
-}
-
-/** 已存 Key 的单条状态：值 + 标注（别名、启停）。 */
-export interface ProviderKeyEntry {
-  key: string;
-  alias?: string;
-  enabled: boolean;
-}
-
-/**
- * Key 槽位的落盘格式：`{"key":...,"alias":...,"enabled":false}`（多 Key 功能
- * 引入后的 JSON envelope，含标注）；旧值为纯文本 Key（缺省启用、无别名）。
- * 元数据随 Key 存进同一槽位，删除 / 重编号天然对齐，明文不出加密表。
- */
-function parseProviderKeyEntry(value: string): ProviderKeyEntry {
-  if (value.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(value) as { key?: unknown; alias?: unknown; enabled?: unknown };
-      if (typeof parsed.key === 'string' && parsed.key.length > 0) {
-        return {
-          key: parsed.key,
-          ...(typeof parsed.alias === 'string' && parsed.alias.length > 0
-            ? { alias: parsed.alias }
-            : {}),
-          enabled: parsed.enabled !== false,
-        };
-      }
-    } catch {
-      // 非法 JSON（理论上不会出现）：按旧格式纯 Key 处理。
-    }
-  }
-  return { key: value, enabled: true };
-}
-
-function serializeProviderKeyEntry(entry: ProviderKeyEntry): string {
-  return JSON.stringify({
-    key: entry.key,
-    ...(entry.alias !== undefined ? { alias: entry.alias } : {}),
-    ...(entry.enabled ? {} : { enabled: false }),
-  });
+  return keyPoolSecretNames(secrets, providerSecretName(providerId));
 }
 
 /** 按存储顺序读出全部 Key 条目；损坏的条目跳过，不让设置页整体失败。 */
@@ -121,22 +85,7 @@ export async function readProviderEntries(
   secrets: SecretsService,
   providerId: string,
 ): Promise<ProviderKeyEntry[]> {
-  const entries: ProviderKeyEntry[] = [];
-  for (const name of await providerKeySecretNames(secrets, providerId)) {
-    try {
-      const value = await secrets.getValue(name);
-      if (value !== null && value.length > 0) {
-        const entry = parseProviderKeyEntry(value);
-        // envelope 槽位的存储值是整串 JSON，secrets.redact 的精确子串匹配盖不到
-        // 内层明文 Key——读出时补登记（旧纯文本值本就是存储值，重复登记无害）。
-        secrets.registerRedactValue(entry.key);
-        entries.push(entry);
-      }
-    } catch {
-      // 单条解密失败（密钥轮换 / 数据损坏）时其余 Key 仍可用。
-    }
-  }
-  return entries;
+  return readKeyPoolEntries(secrets, providerSecretName(providerId));
 }
 
 /** 按存储顺序读出全部 Key 值。 */
@@ -144,12 +93,7 @@ export async function readProviderKeys(
   secrets: SecretsService,
   providerId: string,
 ): Promise<string[]> {
-  return (await readProviderEntries(secrets, providerId)).map((entry) => entry.key);
-}
-
-async function removeProviderKeys(secrets: SecretsService, providerId: string): Promise<void> {
-  for (const name of await providerKeySecretNames(secrets, providerId))
-    await secrets.removeValue(name);
+  return readKeyPoolKeys(secrets, providerSecretName(providerId));
 }
 
 /** 整体替换 Key 列表（providers.setKey 的语义：单 Key 覆盖，标注一并重置）。 */
@@ -158,14 +102,7 @@ export async function replaceProviderKeys(
   providerId: string,
   entries: readonly ProviderKeyEntry[],
 ): Promise<void> {
-  await removeProviderKeys(secrets, providerId);
-  // 写密钥是异步的，且槽位顺序有意义：逐个 await（保序）。
-  for (const [index, entry] of entries.entries()) {
-    await secrets.setValue(
-      index === 0 ? providerSecretName(providerId) : providerKeySlotName(providerId, index),
-      serializeProviderKeyEntry(entry),
-    );
-  }
+  return replaceKeyPoolEntries(secrets, providerSecretName(providerId), entries);
 }
 
 /** 追加一个 Key；已存在相同值时不重复写入。 */
@@ -174,27 +111,7 @@ export async function addProviderKey(
   providerId: string,
   key: string,
 ): Promise<void> {
-  if ((await readProviderKeys(secrets, providerId)).includes(key)) return;
-  const names = await providerKeySecretNames(secrets, providerId);
-  if (names.length === 0) {
-    await secrets.setValue(
-      providerSecretName(providerId),
-      serializeProviderKeyEntry({ key, enabled: true }),
-    );
-    return;
-  }
-  const prefix = `${providerSecretName(providerId)}${PROVIDER_KEY_SLOT}`;
-  const used = new Set(
-    names
-      .filter((name) => name.startsWith(prefix))
-      .map((name) => Number(name.slice(prefix.length))),
-  );
-  let slot = 1;
-  while (used.has(slot)) slot++;
-  await secrets.setValue(
-    providerKeySlotName(providerId, slot),
-    serializeProviderKeyEntry({ key, enabled: true }),
-  );
+  return addKeyPoolEntry(secrets, providerSecretName(providerId), key);
 }
 
 /** 按下标删除一个 Key 并重新编号（其余条目的标注原样保留）；下标非法时报 INVALID_INPUT。 */
@@ -203,12 +120,7 @@ export async function removeProviderKeyAt(
   providerId: string,
   index: number,
 ): Promise<void> {
-  const entries = await readProviderEntries(secrets, providerId);
-  if (index < 0 || index >= entries.length) {
-    throw new AppError('INVALID_INPUT', `API Key #${index} 不存在`);
-  }
-  entries.splice(index, 1);
-  await replaceProviderKeys(secrets, providerId, entries);
+  return removeKeyPoolEntryAt(secrets, providerSecretName(providerId), index);
 }
 
 /** 更新单个 Key 的标注（别名 / 启停）；其余条目不动。 */
@@ -218,44 +130,14 @@ export async function updateProviderKeyMeta(
   index: number,
   patch: { alias?: string; enabled?: boolean },
 ): Promise<void> {
-  const names = await providerKeySecretNames(secrets, providerId);
-  if (index < 0 || index >= names.length) {
-    throw new AppError('INVALID_INPUT', `API Key #${index} 不存在`);
-  }
-  const current = parseProviderKeyEntry((await secrets.getValue(names[index]!)) ?? '');
-  if (current.key.length === 0) {
-    throw new AppError('INVALID_INPUT', `API Key #${index} 不存在`);
-  }
-  const alias = patch.alias !== undefined ? patch.alias.trim() : current.alias;
-  // 单槽位原位更新：别名 / 启停是高频操作，不走「全删重写」，避免进程在
-  // 删除与重写之间中断时丢掉该供应商的全部 Key。
-  await secrets.setValue(
-    names[index]!,
-    serializeProviderKeyEntry({
-      key: current.key,
-      ...(alias !== undefined && alias.length > 0 ? { alias } : {}),
-      enabled: patch.enabled ?? current.enabled,
-    }),
-  );
+  return updateKeyPoolEntryMeta(secrets, providerSecretName(providerId), index, patch);
 }
-
-/** 进程内轮询游标：每个供应商独立，逐个请求在启用中的 Key 间轮换。 */
-const providerKeyCursor = new Map<string, number>();
 
 /** 有已存 Key 但全部停用。这是用户明确的意图（不是「还没配 Key」），调用必须
  * 失败而不是回退：内置厂商会落到环境变量凭据，兼容实例会带着占位 key 发出去，
  * 表现出来的就是「停用的 Key 仍在被使用」。 */
 function providerKeysAllDisabled(entries: readonly ProviderKeyEntry[]): boolean {
-  return entries.length > 0 && entries.every((entry) => !entry.enabled);
-}
-
-/** 在已读出的条目里按游标取下一个启用的 Key；没有启用的条目时返回 null。 */
-function selectNextKey(entries: readonly ProviderKeyEntry[], providerId: string): string | null {
-  const keys = entries.filter((entry) => entry.enabled).map((entry) => entry.key);
-  if (keys.length === 0) return null;
-  const cursor = providerKeyCursor.get(providerId) ?? 0;
-  providerKeyCursor.set(providerId, (cursor + 1) % keys.length);
-  return keys[cursor % keys.length] ?? null;
+  return keyPoolAllDisabled(entries);
 }
 
 /** 取下一次调用应使用的 Key（跳过停用条目）；没有可用 Key 时返回 null。 */
@@ -263,7 +145,12 @@ export async function nextProviderApiKey(
   secrets: SecretsService,
   providerId: string,
 ): Promise<string | null> {
-  return selectNextKey(await readProviderEntries(secrets, providerId), providerId);
+  return (
+    selectNextKeyPoolEntry(
+      await readProviderEntries(secrets, providerId),
+      providerSecretName(providerId),
+    )?.key ?? null
+  );
 }
 
 /**
@@ -332,7 +219,10 @@ function buildCredentialStore(deps: {
           `供应商 ${providerId} 的 API Key 已全部停用（启用至少一个后再试）`,
         );
       }
-      const value = entries.length === 0 ? null : selectNextKey(entries, providerId);
+      const value =
+        entries.length === 0
+          ? null
+          : (selectNextKeyPoolEntry(entries, providerSecretName(providerId))?.key ?? null);
       if (value === null) return undefined;
       logProviderKeys(deps.logger, providerId, entries);
       return { type: 'api_key', key: value };
@@ -427,6 +317,75 @@ export function buildModelRegistry(deps: {
   }
 
   return models;
+}
+
+/**
+ * 结构化决策模型（TypeSafe System One 协议，如阿里云百炼 `decision-model`）的
+ * 一次分类调用。System One 是分类器协议（`POST {baseUrl}/systemone`），不在对话
+ * 注册表里；Key 仍走同一 credentialStore 按请求轮换（`apiKey` 覆盖优先，供设置
+ * 页测试未保存 Key）。
+ */
+export async function classifySystemOneModel(input: {
+  settings: Settings;
+  secrets: SecretsService;
+  logger: CoreLogger;
+  provider: string;
+  model: string;
+  /** compatible-mode 根（`…/compatible-mode/v1`）；pi-ai 在其后拼 `/systemone`。 */
+  baseUrl: string;
+  context: ClassifierContext;
+  signal: AbortSignal;
+  /** Unsaved key override (providers.test) or a single selected key. */
+  apiKey?: string;
+}): Promise<ClassifierResult> {
+  const instance = findProviderInstance(input.settings, input.provider);
+  if (instance === undefined) {
+    throw new AppError('NOT_FOUND', `供应商实例 "${input.provider}" 不存在`);
+  }
+  if (!instance.enabled) {
+    throw new AppError('PROVIDER_UNAVAILABLE', `供应商 ${instance.name} 已停用`);
+  }
+  const credentialStore = buildCredentialStore({
+    secrets: input.secrets,
+    logger: input.logger,
+  });
+  const models = createModels({ credentials: credentialStore });
+  const model: ClassifierModel<'typesafe-system-one'> = {
+    type: 'classifier',
+    id: input.model,
+    name: input.model,
+    api: 'typesafe-system-one',
+    provider: instance.id,
+    baseUrl: input.baseUrl,
+    input: ['text'],
+    contextWindow: 256_000,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  models.setProvider(
+    createProvider({
+      id: instance.id,
+      name: instance.name,
+      baseUrl: input.baseUrl,
+      auth: {
+        apiKey: {
+          name: instance.name,
+          resolve: async ({ credential }) => {
+            const key =
+              credential?.type === 'api_key'
+                ? credential.key
+                : await nextProviderApiKey(input.secrets, instance.id);
+            return { auth: { apiKey: key ?? 'unused' } };
+          },
+        },
+      },
+      models: [model],
+      classifiers: { 'typesafe-system-one': typesafeSystemOneApi() },
+    }),
+  );
+  return await models.classify(model, input.context, {
+    signal: input.signal,
+    ...(input.apiKey !== undefined && input.apiKey.length > 0 ? { apiKey: input.apiKey } : {}),
+  });
 }
 
 /** data URI → pi-ai ImageContent 的 base64 + mime；非 data URI 返回 null。 */

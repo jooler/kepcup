@@ -239,6 +239,7 @@ describe('real PostgreSQL: addColumn / dropColumn / renameColumn / renameTable /
            join pg_class t on c.conrelid = t.oid
            join pg_namespace n on t.relnamespace = n.oid
           where n.nspname = current_schema() and t.relname = 'widgets'
+            and c.contype <> 'n'
           order by c.contype`,
       );
       expect(constraints.rows.map((row) => row.contype).sort()).toEqual(['f', 'p', 'u']);

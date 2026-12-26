@@ -1,4 +1,4 @@
-# KepCup 真实浏览器桥接（Chrome MV3 扩展）
+# KepCup 真实浏览器桥接（Chromium MV3 扩展）
 
 桌面端「真实浏览器（可选）」驱动的浏览器侧组件：通过本地 loopback relay（`127.0.0.1`
 随机端口）连接 KepCup 主进程，用 `chrome.debugger` 在 Bot 归属的标签页里执行 CDP。
@@ -9,14 +9,26 @@
 仅 Chromium 系（扩展使用 `chrome.debugger` / `chrome.tabGroups` / MV3 service worker，
 需要 Chrome / Edge / Brave 等 **116+**）。Firefox / Safari 不支持。
 
-## 加载步骤（开发者模式）
+## 上架状态
 
-1. 启动 KepCup 桌面端，打开 设置 → 浏览器 → 真实浏览器（可选），点「生成配对码」
-   （5 分钟有效、仅一次有效）。
-2. 在 Chrome 打开 `chrome://extensions`，开启右上角「开发者模式」。
-3. 点「加载已解压的扩展程序」，选择本目录 `infra/chrome-extension/`。
-4. 点工具栏扩展图标，把配对码粘贴进输入框并点「配对」；状态变为「已连接」即可。
-5. 回到 KepCup 设置卡打开「启用真实浏览器」；之后 `browser_open` 等工具会驱动真实浏览器
+**当前只上架 Microsoft Edge 加载项商店**（Chrome 应用商店暂缓）。Edge 审核通过、拿到商店链接
+后，设置页「安装浏览器扩展」按钮会改为指向 Edge 商店地址；在那之前按钮打开 R2 上的扩展包
+下载地址（`@kepcup/shared` 的 `REAL_BROWSER_EXTENSION_DOWNLOAD_URL`，
+`https://updates.kepcup.com/browser-extension/kepcup-browser-extension-0.1.0.zip`）。
+该 zip 由 `scripts/pack-extension.mjs` 生成后手工上传到 R2 bucket `kepcup-updates` 的
+`browser-extension/kepcup-browser-extension-<version>.zip`；扩展升版时同步更新该常量。
+
+## 加载步骤
+
+1. 启动 KepCup 桌面端，打开 设置 → 浏览器 → 真实浏览器（可选），点「下载浏览器扩展」下载
+   zip 并解压（Edge 商店上架后改为直接打开商店详情页安装）。
+   扩展 ID 由 `manifest.json` 的 `key` 固定为 `dadnflioflaefjdeafmlbojpdpffojij`，与
+   `infra/chrome-extension.pem` 打包出的 CRX 一致；上架时用同一 key 上传即可保持该 ID。
+2. 在 Edge 打开 `edge://extensions`（或 Chrome 的 `chrome://extensions`），开启「开发者模式」，
+   点「加载解压缩的扩展」，选择解压后的文件夹（或本目录 `infra/chrome-extension/`）。
+3. 回到 KepCup 设置卡点「生成配对码」（5 分钟有效、仅一次有效），把配对码粘贴进扩展弹窗并点
+   「配对」；状态变为「已连接」即可。
+4. 回到 KepCup 设置卡打开「启用真实浏览器」；之后 `browser_open` 等工具会驱动真实浏览器
    （每个 Bot 自动创建一个归它管理的标签页，带 `KepCup Bot` 分组）。
 
 ## 弹窗功能
@@ -43,6 +55,17 @@
 - 扩展不记录、不输出 token 或配对码；所有 CDP 方法走白名单（`service-worker.js` 的
   `CDP_ALLOWED`），不发任意 CDP 命令。
 
+## 图标与打包
+
+- 图标：`icons/icon{16,32,48,128}.png` 由 `node scripts/generate-extension-icons.mjs` 从
+  `apps/desktop/resources/icons/` 的已入库品牌图标复制而来（单一来源 `KepCup.svg`）。
+  加 `--store-logo <out.png>` 会额外把 512px 品牌图重采样成 300×300 的商店列表 Logo
+  （写到仓库外，不入库）。
+- 上架 zip：`node scripts/pack-extension.mjs [--out <dir>]`，缺省输出到
+  `release-extension/kepcup-browser-extension-<version>.zip`（已 gitignore）。zip 以
+  `manifest.json` 为根，只带运行时文件（manifest、popup.*、service-worker.js、icons/），
+  不带 README / `.pem` / `.crx`；保留 `key` 以固定扩展 ID；时间戳固定，可复现。
+
 ## 开发校验
 
-单测校验 manifest / CSP / 脚本语法：`node scripts/run-tests.mjs run apps/desktop/src/main/real-browser-extension.test.ts`。
+单测校验 manifest / 图标 / CSP / 脚本语法：`node scripts/run-tests.mjs run apps/desktop/src/main/real-browser-extension.test.ts`。

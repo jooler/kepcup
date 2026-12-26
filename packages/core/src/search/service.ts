@@ -1,10 +1,20 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { fetch as undiciFetch } from 'undici';
-import { AppError } from '@kepcup/shared';
+import { AppError, maskApiKey } from '@kepcup/shared';
 import type { SettingsService } from '../domain/settings.js';
 import type { SecretsService } from '../domain/secrets.js';
 import type { CoreLogger } from '../infra/logger.js';
+import {
+  addKeyPoolEntry,
+  keyPoolAllDisabled,
+  keyPoolPreviews,
+  readKeyPoolEntries,
+  removeKeyPoolEntryAt,
+  replaceKeyPoolEntries,
+  rotateEnabledKeyPoolEntries,
+  updateKeyPoolEntryMeta,
+} from '../domain/key-pool.js';
 import {
   assertNoPrivateAddress,
   assertNoPrivateDnsAnswer,
@@ -12,17 +22,28 @@ import {
   isPrivateAddress,
   sharedSafeDispatcher,
 } from '../infra/safe-dispatcher.js';
-import type { WebSearchProviderId } from '@kepcup/shared';
+import {
+  webSearchProviderSchema,
+  type WebSearchKeyState,
+  type WebSearchProviderId,
+} from '@kepcup/shared';
 import { WEB_SEARCH_ADAPTERS, type SearchHit } from './adapters.js';
 
 /**
  * 联网检索网关（docs/design/21-web-search.md，D62）：web_search 按用户配置的
- * 供应商路由（settings.webSearch + 密钥 `websearch:{provider}`）；web_fetch
- * 独立可用并自带 SSRF 防护（先行 URL 校验 + 连接时逐跳校验解析地址，私网/
- * 元数据拒绝；重定向逐跳复检；体量与超时上限）。未配置/缺 key 抛
- * CAPABILITY_NOT_CONFIGURED / PROVIDER_AUTH_FAILED——orchestrator 的 facade
- * 借此记结构化 setup 需求（内联设置引导）。
+ * 供应商路由（settings.webSearch + 该供应商的多 Key 池——槽位
+ * `websearch:{provider}` / `websearch:{provider}:key:{NNNN}`，旧单 Key 纯文本
+ * 值直接按一条启用条目读出）；调用时在启用中的 Key 间轮询，单条失败自动换
+ * 下一条。web_fetch 独立可用并自带 SSRF 防护（先行 URL 校验 + 连接时逐跳
+ * 校验解析地址，私网/元数据拒绝；重定向逐跳复检；体量与超时上限）。未配置/
+ * 无可用 Key 抛 CAPABILITY_NOT_CONFIGURED / PROVIDER_AUTH_FAILED——orchestrator
+ * 的 facade 借此记结构化 setup 需求（内联设置引导）。
  */
+
+/** 某个检索供应商的 Key 池首个槽位 secret 名（追加槽位由 key-pool 派生）。 */
+function keyPoolBase(provider: WebSearchProviderId): string {
+  return `websearch:${provider}`;
+}
 
 const FETCH_MAX_BYTES = 3_000_000;
 const FETCH_TIMEOUT_MS = 20_000;
@@ -69,39 +90,115 @@ export class SearchService {
     return provider;
   }
 
-  async #apiKey(provider: WebSearchProviderId): Promise<string> {
-    const key = await this.#secrets.getValue(`websearch:${provider}`);
-    if (key === null || key.length === 0) {
-      throw new AppError('PROVIDER_AUTH_FAILED', `未配置 ${provider} 的 API key`);
-    }
-    return key;
-  }
-
   /** 检索供应商是否已选择（key 是否有效由调用/测试判断）。 */
   async isConfigured(): Promise<boolean> {
     return (await this.#settings.get()).webSearch.provider !== null;
   }
 
-  /** 保存/清除检索供应商的 API key（密钥表 `websearch:{provider}`）。 */
-  async setKey(provider: WebSearchProviderId, key: string): Promise<void> {
-    await this.#secrets.setValue(`websearch:${provider}`, key);
+  /**
+   * 三个检索供应商的已存 Key 状态（掩码 + 标注，明文不出 core）：
+   * 设置页的 Key 池列表用。
+   */
+  async keys(): Promise<WebSearchKeyState[]> {
+    return await Promise.all(
+      webSearchProviderSchema.options.map(async (provider) => {
+        const entries = await readKeyPoolEntries(this.#secrets, keyPoolBase(provider));
+        return {
+          provider,
+          hasKey: entries.some((entry) => entry.enabled),
+          keyPreviews: keyPoolPreviews(entries),
+        };
+      }),
+    );
   }
 
+  /** 整体替换某供应商的 Key 池为单个 Key（websearch.setKey；标注重置）。 */
+  async setKey(provider: WebSearchProviderId, key: string): Promise<void> {
+    await replaceKeyPoolEntries(this.#secrets, keyPoolBase(provider), [{ key, enabled: true }]);
+  }
+
+  /** 追加一个 Key（同一供应商多 Key 轮流使用）；已存在相同值时不重复写入。 */
+  async addKey(provider: WebSearchProviderId, key: string): Promise<void> {
+    await addKeyPoolEntry(this.#secrets, keyPoolBase(provider), key);
+  }
+
+  /** 按下标删除一个 Key（其余条目重新编号，标注保留）；下标非法时报 INVALID_INPUT。 */
+  async removeKeyAt(provider: WebSearchProviderId, index: number): Promise<void> {
+    await removeKeyPoolEntryAt(this.#secrets, keyPoolBase(provider), index);
+  }
+
+  /** 更新单个 Key 的标注（别名 / 启停）；其余条目不动。 */
+  async setKeyMeta(
+    provider: WebSearchProviderId,
+    index: number,
+    patch: { alias?: string; enabled?: boolean },
+  ): Promise<void> {
+    await updateKeyPoolEntryMeta(this.#secrets, keyPoolBase(provider), index, patch);
+  }
+
+  /** 清除某供应商的全部 Key（websearch.removeKey：含追加槽位）。 */
   async removeKey(provider: WebSearchProviderId): Promise<void> {
-    await this.#secrets.removeValue(`websearch:${provider}`);
+    await replaceKeyPoolEntries(this.#secrets, keyPoolBase(provider), []);
   }
 
   async search(query: string, maxResults = 6, signal?: AbortSignal): Promise<SearchHit[]> {
     const provider = await this.#provider();
     const adapter = WEB_SEARCH_ADAPTERS[provider];
-    const hits = await adapter.search(
-      { apiKey: await this.#apiKey(provider), logger: this.#logger, fetchImpl: this.#fetchImpl },
-      query,
-      Math.max(1, Math.min(8, maxResults)),
-      signal,
-    );
-    this.#logger.info({ provider, query: query.slice(0, 100), hits: hits.length }, 'web search');
-    return hits;
+    const base = keyPoolBase(provider);
+    const entries = await readKeyPoolEntries(this.#secrets, base);
+    if (entries.length === 0) {
+      throw new AppError('PROVIDER_AUTH_FAILED', `未配置 ${provider} 的 API key`);
+    }
+    if (keyPoolAllDisabled(entries)) {
+      throw new AppError(
+        'PROVIDER_AUTH_FAILED',
+        `检索供应商 ${provider} 的 API Key 已全部停用（启用至少一个后再试）`,
+      );
+    }
+    const limit = Math.max(1, Math.min(8, maxResults));
+    // 轮询 + 失败切换：调用开始时同步取好本次要尝试的启用 Key 顺序（轮询起点
+    // 由游标决定并前进一格，余下按存储顺序环形展开），失败依次试下一条；每条
+    // 最多试一次，全部失败抛出最后一次错误。顺序在调用内固定，并发调用不会
+    // 交错推进共享游标导致重复尝试 / 漏试。
+    const candidates = rotateEnabledKeyPoolEntries(entries, base);
+    let lastError: unknown;
+    for (const [attempt, entry] of candidates.entries()) {
+      try {
+        const hits = await adapter.search(
+          { apiKey: entry.key, logger: this.#logger, fetchImpl: this.#fetchImpl },
+          query,
+          limit,
+          signal,
+        );
+        this.#logger.info(
+          {
+            provider,
+            query: query.slice(0, 100),
+            hits: hits.length,
+            keyMask: maskApiKey(entry.key),
+          },
+          'web search',
+        );
+        return hits;
+      } catch (error) {
+        lastError = error;
+        // 只记掩码，绝不落明文 Key。
+        this.#logger.warn(
+          {
+            provider,
+            keyMask: maskApiKey(entry.key),
+            error:
+              error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200),
+            attempt: attempt + 1,
+            enabledKeys: candidates.length,
+          },
+          'web search key failed',
+        );
+        // 调用方已取消：不再切到下一条 Key。
+        if (signal?.aborted === true) break;
+      }
+    }
+    throw lastError ?? new AppError('PROVIDER_AUTH_FAILED', `未配置 ${provider} 的可用 API key`);
   }
 
   /**
@@ -213,16 +310,52 @@ export class SearchService {
     return url.toString();
   }
 
-  /** 连通性测试（设置页与设置卡共用）：一次最小真实查询。 */
+  /**
+   * 连通性测试（设置页与设置卡共用）：一次最小真实查询。
+   * - `keyOverride`：未保存先测（不落库），与 `keyIndex` 互斥；
+   * - `keyIndex`：只测该下标的已存 Key（停用的 Key 也允许显式测试）；
+   * - 两者都缺省：用已存 Key 池里首个启用的 Key。
+   */
   async test(
     provider: WebSearchProviderId,
     keyOverride?: string,
+    keyIndex?: number,
   ): Promise<{ ok: boolean; resultCount?: number; elapsedMs: number; error: string | null }> {
     const started = Date.now();
     try {
-      const key = keyOverride ?? (await this.#secrets.getValue(`websearch:${provider}`));
-      if (key === null || key.length === 0) {
-        return { ok: false, elapsedMs: Date.now() - started, error: '未配置 API key' };
+      let key: string | null;
+      if (keyOverride !== undefined && keyOverride.length > 0) {
+        if (keyIndex !== undefined) {
+          return {
+            ok: false,
+            elapsedMs: Date.now() - started,
+            error: 'keyOverride 与 keyIndex 不能同时指定',
+          };
+        }
+        key = keyOverride;
+      } else {
+        const entries = await readKeyPoolEntries(this.#secrets, keyPoolBase(provider));
+        if (keyIndex !== undefined) {
+          const entry = entries[keyIndex];
+          if (entry === undefined) {
+            return {
+              ok: false,
+              elapsedMs: Date.now() - started,
+              error: `API Key #${keyIndex} 不存在`,
+            };
+          }
+          key = entry.key;
+        } else {
+          const entry = entries.find((candidate) => candidate.enabled);
+          if (entry === undefined) {
+            return {
+              ok: false,
+              elapsedMs: Date.now() - started,
+              error: keyPoolAllDisabled(entries) ? 'API Key 已全部停用' : '未配置 API key',
+            };
+          }
+          key = entry.key;
+        }
       }
       const hits = await WEB_SEARCH_ADAPTERS[provider].search(
         { apiKey: key, logger: this.#logger, fetchImpl: this.#fetchImpl },

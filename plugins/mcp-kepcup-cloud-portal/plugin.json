@@ -1,0 +1,58 @@
+{
+  "format_version": 1,
+  "id": "io.kepcup/mcp-kepcup-cloud-portal",
+  "name": "KepCup Cloud Portal",
+  "icon": "icon.svg",
+  "version": "0.1.0",
+  "description": "连接 KepCup Cloud 用户门户（portal）：支持添加多个账号（每个账号一条门户 API Key），为 Bot 提供用户门户 86 个可勾选 API 端点（组织与成员、注销与隐私合规、审计与导出、计费与订单、发票、订阅、部署与运维、保留与恢复、支持工单、站内通知）。API Key 只保存在本机密钥库，不写入设置或日志；Key 是用户级的，按创建者当前的组织成员身份与角色实时鉴权。",
+  "usage": "启用后还需要添加账号并勾选绑定：先到 KepCup Cloud 用户门户（https://portal.inkcop.com）顶部导航「API Keys」创建一个门户 API Key（需邮箱已验证，按需勾选端点），再到「扩展中心 → 已安装 → KepCup Cloud Portal → 管理」添加账号（账号名称、API Key）；最后在 Bot 详情展开本插件卡片勾选该 Bot 要使用的账号。可添加多个账号（每个账号一条 API Key），分别绑定给不同 Bot。",
+  "author": {
+    "name": "KepCup",
+    "url": "https://kepcup.com"
+  },
+  "homepage": "https://kepcup.com",
+  "engines": {
+    "kepcup": ">=0.6.14"
+  },
+  "platforms": [
+    "darwin",
+    "win32",
+    "linux"
+  ],
+  "instances": [
+    "mcp"
+  ],
+  "contributions": {
+    "mcp": [
+      {
+        "kind": "mcpb",
+        "id": "portal",
+        "name": "KepCup Cloud Portal",
+        "description": "调用 KepCup Cloud 用户门户 API（/api/portal/*）：组织与成员、注销与隐私合规、审计与数据导出、订阅与订单、发票、部署与运维、保留与恢复、支持工单、站内通知；可调用端点由该账号的 API Key 白名单与创建者当前组织角色决定，写操作按你的确认执行。",
+        "file": "mcp/kepcup-cloud-portal.mcpb",
+        "instanceFields": [
+          {
+            "key": "note",
+            "type": "string",
+            "title": "账号名称",
+            "description": "选填。给这个账号起一个便于识别的名称（如「我的门户账号」「公司财务」），Bot 会在工具描述前缀「当前账号：…」里看到它，多账号时用于确认目标。",
+            "required": false
+          },
+          {
+            "key": "apiKey",
+            "type": "string",
+            "title": "API Key",
+            "description": "在 KepCup Cloud 用户门户（https://portal.inkcop.com）顶部导航「API Keys」创建的门户 API Key（以 kcp_portal_ 开头，创建需邮箱已验证）；可调用范围 = 创建时勾选的端点白名单 ∩ 创建者当前的组织成员身份与角色。只保存在本机密钥库，不写入设置或日志。",
+            "required": true,
+            "sensitive": true
+          }
+        ]
+      }
+    ],
+    "skills": [
+      {
+        "dir": "skills/kepcup-cloud-portal"
+      }
+    ]
+  }
+}

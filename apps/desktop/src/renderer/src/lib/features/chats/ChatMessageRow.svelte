@@ -34,11 +34,20 @@
   import MessageBody from './MessageBody.svelte';
   import { canViewMessageFullscreen, messageViewer } from './message-viewer.svelte';
   import { getMessageViewerHost } from './message-viewer-scope';
+  import { reportViewer } from '$lib/features/present/report-viewer.svelte';
   import MessageReactionBar from './MessageReactionBar.svelte';
   import MessageReactionChips from './MessageReactionChips.svelte';
   import { messageReactions, REPORT_EMOJI } from './message-reactions.svelte';
   import { reactionTargetOf } from './message-reaction-target';
-  import { avatarOriginBotName, exchangeMessageShape, teamMessageSide } from './exchange-message';
+  import {
+    avatarOriginBotName,
+    EXCHANGE_AVATAR_SIZE_CLASS,
+    EXCHANGE_AVATAR_SPACER_CLASS,
+    EXCHANGE_ROW_GAP_CLASS,
+    exchangeMessageShape,
+    isExchangeConversation,
+    teamMessageSide,
+  } from './exchange-message';
   import { teamDirectChatOf, teamDirectCollabSemanticsOf } from './team-direct-chat';
   import { teamBotModeOf } from '$lib/features/team/team-bots.svelte';
   import MessageAttachments from './MessageAttachments.svelte';
@@ -140,7 +149,7 @@
    * shape 为 null，isUser 保持按 senderType。
    */
   const exchangeShape = $derived(exchangeMessageShape(session.view?.conversation, message));
-  const exchangeChat = $derived(session.view?.conversation.type === 'bot_direct');
+  const exchangeChat = $derived(isExchangeConversation(session.view?.conversation));
   /**
    * 团队上下文的用户消息分侧（T5）：按 senderPrincipalId 判左右（自己在右）。
    * 非团队上下文恒 null——userSide 保持既有 senderType 判定，行为不变。
@@ -207,7 +216,7 @@
    */
   const hintsAvatarClass = $derived(
     exchangeChat
-      ? 'size-10'
+      ? EXCHANGE_AVATAR_SIZE_CLASS
       : teamPeer !== null || teamDirectSelfSenderId !== null || (!isUser && isProjectChat)
         ? 'size-7'
         : null,
@@ -475,6 +484,7 @@
   /** 在独立浮层里以 Markdown 渲染当前消息（窄气泡里的表格等富内容可全宽阅读）。 */
   function openFullscreen(): void {
     if (!canViewFullscreen) return;
+    reportViewer.close();
     messageViewer.show({
       messageId: message.id,
       conversationId: message.conversationId,
@@ -580,31 +590,39 @@
   oncontextmenu={openMenu}
 >
   {#if isHidden}
-    <div
-      class="w-full rounded-sm py-1 text-left opacity-50 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
-      data-testid="hidden-message"
-      data-message-id={message.id}
-      role="button"
-      tabindex="0"
-      aria-haspopup="menu"
-      aria-label={t('messages.hidden')}
-      onkeydown={openHiddenMenuFromKeyboard}
-    >
-      <span class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-        <EyeClosed class="size-3.5 shrink-0" aria-hidden="true" />
-        {t('messages.hidden')}
-      </span>
+    <div class="flex w-full {EXCHANGE_ROW_GAP_CLASS} {userSide ? 'flex-row-reverse' : 'flex-row'}">
+      {#if exchangeChat}
+        <div class={EXCHANGE_AVATAR_SPACER_CLASS} aria-hidden="true"></div>
+      {/if}
+      <div
+        class="w-full rounded-sm py-1 text-left opacity-50 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+        data-testid="hidden-message"
+        data-message-id={message.id}
+        role="button"
+        tabindex="0"
+        aria-haspopup="menu"
+        aria-label={t('messages.hidden')}
+        onkeydown={openHiddenMenuFromKeyboard}
+      >
+        <span class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+          <EyeClosed class="size-3.5 shrink-0" aria-hidden="true" />
+          {t('messages.hidden')}
+        </span>
+      </div>
     </div>
   {:else}
     <!-- 消息行：头像 + 气泡列 + hover 操作钮。操作钮的垂直位置由上面的
        actionsOffset 对准消息体本身（气泡 / 语音 / 撤回文案；纯附件消息对准
        附件行）——引用块、附件、reaction chips 等上下内容都不参与对齐，
        气泡下方的「来自 X」等元数据提示行也在行外（见下方）。 -->
-    <div class="flex w-full gap-2 {userSide ? 'flex-row-reverse' : 'flex-row'}" bind:this={rowEl}>
+    <div
+      class="flex w-full {EXCHANGE_ROW_GAP_CLASS} {userSide ? 'flex-row-reverse' : 'flex-row'}"
+      bind:this={rowEl}
+    >
       {#if exchangeChat}
         <!-- v2.3 交换会话：双侧 Bot 头像（连排时只有第一条带，其余留占位对齐）。 -->
         {#if merge.above}
-          <div class="mt-0.5 size-10 shrink-0" aria-hidden="true"></div>
+          <div class="mt-0.5 {EXCHANGE_AVATAR_SPACER_CLASS}" aria-hidden="true"></div>
         {:else}
           <BotAvatar
             botId={message.senderBotId ?? ''}
@@ -613,7 +631,7 @@
             accentColor={senderBot?.accentColor ?? null}
             mask={senderBot?.avatarMask ?? null}
             padding={senderBot?.avatarPadding ?? null}
-            class="mt-0.5 size-10 shrink-0"
+            class="mt-0.5 {EXCHANGE_AVATAR_SPACER_CLASS}"
             fallbackClass="text-[20px]"
             animated={false}
             testId="bot-avatar"
@@ -671,6 +689,12 @@
           <!-- 团队对端成员消息：发送人名（sender_name 快照，禁用 / 删除后仍可辨）。 -->
           <span class="mb-0.5 text-[11px] text-muted-foreground" data-testid="member-sender-name">
             {teamPeerName}
+          </span>
+        {/if}
+        {#if exchangeChat && !merge.above && avatarName.length > 0}
+          <!-- Bot↔Bot 会话（D157）：两侧各自标出发送 Bot 名称（连排只在首条显示）。 -->
+          <span class="mb-0.5 text-[11px] text-muted-foreground" data-testid="exchange-sender-name">
+            {avatarName}
           </span>
         {/if}
         {#if delegatedBy !== null}
@@ -828,7 +852,9 @@
        提示行与气泡列的左右对齐保持不变。无提示内容时整行不挂载——否则头像
        占位会留下一条空行，把连续气泡撑开。 -->
     {#if hasHints}
-      <div class="flex w-full gap-2 {userSide ? 'flex-row-reverse' : 'flex-row'}">
+      <div
+        class="flex w-full {EXCHANGE_ROW_GAP_CLASS} {userSide ? 'flex-row-reverse' : 'flex-row'}"
+      >
         {#if hintsAvatarClass !== null}
           <div class="{hintsAvatarClass} shrink-0" aria-hidden="true"></div>
         {/if}

@@ -1,4 +1,5 @@
 import type { Delegation } from '@kepcup/shared';
+import { releaseFocusBeforeHide, restoreFocusAfterOverlay } from '$lib/focus-release';
 import { core } from '$lib/rpc/client.svelte';
 
 /**
@@ -12,6 +13,8 @@ class DelegationsState {
   byId = $state<Record<string, Delegation>>({});
   /** 当前打开详情视图的委派 id（null = 关闭）。 */
   openDetailId = $state<string | null>(null);
+  /** 打开前持有焦点的元素（下层马上会被 inert + aria-hidden，已先移走），返回时归还。 */
+  #focusReturn: HTMLElement | null = null;
   #started = false;
   #loading = new Set<string>();
 
@@ -56,11 +59,21 @@ class DelegationsState {
   openDetail(id: string): void {
     this.start();
     void this.ensure(id);
+    // 详情层会把对话区置 inert + aria-hidden：先把焦点从委派药丸移走。
+    this.#focusReturn = releaseFocusBeforeHide();
     this.openDetailId = id;
   }
 
-  closeDetail(): void {
+  /**
+   * Closes the detail view. `restoreFocus` is only for explicit returns
+   * (back / footer close): hand focus back to the pill that opened it.
+   */
+  closeDetail(options: { restoreFocus?: boolean } = {}): void {
+    if (this.openDetailId === null) return;
     this.openDetailId = null;
+    const target = options.restoreFocus === true ? this.#focusReturn : null;
+    this.#focusReturn = null;
+    restoreFocusAfterOverlay(target);
   }
 }
 

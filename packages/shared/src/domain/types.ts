@@ -825,7 +825,8 @@ export function migrateLegacyModelProviders(raw: Record<string, unknown>): {
 
 /**
  * 联网检索供应商（docs/design/21-web-search.md，D62）：key 不进 Settings，
- * 按供应商存密钥表（`websearch:{provider}`）；null = 未配置。
+ * 按供应商存密钥表（多 Key 池，槽位 `websearch:{provider}` + `websearch:{provider}:key:{NNNN}`）；
+ * null = 未配置。
  */
 export const webSearchProviderSchema = z.enum(['tavily', 'brave', 'bocha']);
 export type WebSearchProviderId = z.infer<typeof webSearchProviderSchema>;
@@ -833,6 +834,18 @@ export const webSearchConfigSchema = z.object({
   provider: webSearchProviderSchema.nullable().default(null),
 });
 export type WebSearchConfig = z.infer<typeof webSearchConfigSchema>;
+
+/**
+ * 单个检索供应商的已存 Key 状态（`websearch.keys`）：与 LLM 供应商的
+ * ProviderInfo 同形态——只有掩码预览与标注，明文永不出 core。
+ */
+export interface WebSearchKeyState {
+  provider: WebSearchProviderId;
+  /** 存在启用中的 Key（全部停用视为无可用 Key）。 */
+  hasKey: boolean;
+  /** 已存 Key 的掩码与标注（与存储顺序一致，含停用条目）。 */
+  keyPreviews: ProviderKeyPreview[];
+}
 
 /**
  * MCP server 配置（docs/design/23-mcp-and-subagent.md，D65）：存 settings 单行
@@ -1460,12 +1473,6 @@ export const settingsSchema = z.object({
    */
   browserRealEnabled: z.boolean().default(false),
   /**
-   * 真实浏览器可选域名白名单（换行 / 逗号分隔的域名后缀，如 `example.com`）。
-   * 空 = 仅按内置网络规则放行公网；非空 = 只允许命中白名单的 http/https 导航
-   * 与子请求（仍经同一 DNS fail-closed 判定）。平铺顶层字符串（generic 标量纪律）。
-   */
-  browserRealAllowedOrigins: z.string().default(''),
-  /**
    * 外部智能体（D72）：目录 id → 本机启用状态。并发不另设字段，沿用
    * `providerConcurrency['agent:{id}']`（catchall）。
    */
@@ -1616,6 +1623,11 @@ export const conversationSchema = z.object({
    * conversation. Null for every other type.
    */
   toBotId: z.string().nullable().default(null),
+  /**
+   * 配对会话键（D157）：`owner:<principalId>|<字典序 botA>:<botB>`，仅
+   * `bot_direct` 持久配对会话带；存量单轮交换会话缺省。
+   */
+  pairKey: z.string().nullable().optional(),
   /** Currently bound workdir (P04); null = none. */
   workdirId: z.string().nullable(),
   readOnly: z.boolean(),
@@ -1840,6 +1852,12 @@ export const textContentSchema = z.object({
    * （交换会话里 A 的后续 bot 消息；委派宿主据此把 pending 补充投给 B）。
    */
   delegationUpdate: z.boolean().optional(),
+  /**
+   * D157: a free-form message between two bots in their persistent pair
+   * conversation (sent by `message_bot`). Distinguishes a chat wake from a
+   * delegated task message (which carries `origin: 'delegation'`).
+   */
+  botChat: z.boolean().optional(),
   /** origin = 'task' 时发出该消息的任务（run id）。 */
   taskId: z.string().optional(),
   /**
@@ -2316,6 +2334,8 @@ export const triggerReasonSchema = z.enum([
   'delegation',
   /** 跨 Bot 代发（D149）：A 代用户发到 B 私聊的一条消息，按用户指令处理。 */
   'relay',
+  /** D157：Bot 间自由对话（message_bot）——配对会话里的一条 bot 消息唤醒了对方。 */
+  'bot_chat',
   /** 任务结算唤醒对话轮（D75 §3.2）：触发批是任务的终态条目。 */
   'task',
   /** 确定性监看（W7，D79）：监看条件边沿触发，触发批是内部事件 watch_alert。 */
@@ -4549,6 +4569,12 @@ export const taskChangesSchema = z.discriminatedUnion('kind', [
     modified: z.number().int(),
     deleted: z.number().int(),
     reverted: z.boolean(),
+    /**
+     * 改动文件行的绝对基准路径：`files[].path` 是相对它的路径（绑定的工作目录
+     * 根）。视图用它拼出可点击的绝对路径（任务详情页打开文件预览 / 打开位置）；
+     * 旧数据行缺省。
+     */
+    workdirPath: z.string().optional(),
     /**
      * D140-1: per-file detail from the task's run_changes row (capped;
      * `interleaved` = a parallel task also changed the file — the shadow

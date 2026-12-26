@@ -14,6 +14,8 @@
 
 > **修订记录（2026-11-30，用户决定）**：**管家可接受委派**——`delegate_to_bot` 的 `to_bot_id` 为 butler 不再拒绝（原「禁止委派给管家」的拒收门移除，§3.3 相应修订）；防环由单跳执行时校验覆盖；管家被委派时按普通被委派 Bot 办事（`BUTLER_BASE_RULES` 增补：本轮给出完整结果、要动手派任务跟进、不在交换会话里出路由卡 / 提议卡）。
 >
+> **修订记录（2026-12-26，D157，分支 v0.6.31）**：**Bot 间对话改为单一、持久的消息列表**——`bot_direct` 从「一次委托新建一个单轮交换会话」改为「一对 Bot（同一 owner 下）一个持久配对会话」（`conversations.pair_key` + 唯一部分索引 `conversations_one_pair_per_bots`，`ConversationsService.openPair / findPair / listPairs`；迁移 main 0096）。委派的任务语义不变（一次委托 = 配对会话里一条委派消息 + 一条 `delegations` 行，状态机 / 药丸 / 审计照旧），但共享同一连续历史；B 忙时不再判失败，委派保持 `submitted` 按 FIFO 排队；结算通知额外带 `conversation_id` / `message_id`，A 可经 `get_messages_around` 回读全文（摘要仍截断 ≤ `DELEGATION_RESULT_MAX_CHARS`），B 被追问时也能读回上一轮自己的报告。新增自由对话工具 `message_bot`（不建委派行、无结果回执、无药丸；往返熔断 + 冷却，`bot_chat_state` / 触发原因 `bot_chat` / 系统事件 `bot_chat_paused`），普通最终回复不会自动唤醒对方。双方都进彼此记忆（对称反思 `pairReflection`）；审批按 run 解析归属（`bot_chat` 轮落执行方私聊）；授权级别按所属委派继承发起对话。存量独立交换会话由启动时一次性迁移合并（`bot-direct-migration.ts`，SQLite 先备份、幂等；v1 存量不搬）。左栏新增「Bot 对话」分组与只读完整历史视图，委派药丸打开同一配对会话。本文 §3 的「交换会话」自 D157 起即指持久配对会话，详见 §3.10。
+>
 > **修订记录（2026-12-22，用户实测补充）**：**被委托方私聊的完成回投**——委派到达终态（`completed` / `failed` / `cancelled`）时，如果 B 的用户私聊在接收药丸之后收到过用户发言（用户对这项委托留了后续交代，如「完成后核对、提交、推送、部署」），额外向 (B, `to_conversation_id`) 投递 internal 事件 `delegation_delegatee_result`（含终态与结果摘要），让 B 在自己的对话里续跑后续事务；用户没在 B 私聊发言时不额外唤醒（B 私聊仍保持只有药丸的执行隔离）。§3.2 / §3.7 同步。
 
 决策：D70（Butler）、D71（A→B 委派；v2 消息面见 D113）。执行方案见 [todo/butler-and-delegation.md](../../todo/butler-and-delegation.md)。
@@ -23,8 +25,8 @@
 ## 决策
 
 - **D70 Butler（管家）**：每个用户空间有且仅有一个 `bots.system_role='butler'` 的管家 Bot——**唯一、侧栏置顶、不可删除**。入职路径：onboarding / 访谈 → `propose_bots` 审批卡（建议 3–5 个领域 Bot）→ 用户确认 → 宿主**确定性** `bots.create` 批量落盘（不经模型再编造）。管家专属工具：`propose_bot`、`propose_project`、`propose_bots`、`suggest_route`；只读 `list_bots` 与 `delegate_to_bot` 管家与普通 Bot 共用。路由策略：未知意图 → 管家；单领域 → 直聊对应 Bot；多角色协作 → 建项目组（`propose_project`，管家自己不加入）；「结果留在本对话」→ 走 D71 委派。早期产品：先出路由卡；用户说「你安排」再委派执行。
-- **D149 A→B 代发（relay_to_bot，2026-12-02）**：`relay_to_bot` 让 A 把一条用户语境里的消息**直接发到 B 的私聊**——发送者仍是用户（origin=relay），气泡外观与用户自己发的一致，底部只多一行「由 A 代发」；B 按正常用户消息流程处理（与用户消息同一条直聊投递门；免打扰只影响通知、不拦用户消息，故代发同样不拦），触发原因 relay，结果留在 B 的对话、**不回传** A。与 D71 委派的区别：结果归属（用户自己去看 vs 回传给 A）、外观（用户气泡 vs 委托药丸 + 交换会话）、无 delegations 行、无交换会话。防环单跳 + 每轮对每个目标 Bot 最多 3 条 + 同文去重，见 §3.9。
-- **D71 A→B 跨 Bot 委派**（v2，2026-11-03）：主 Bot A 调用 `delegate_to_bot`（可 `cancel_delegation`）把任务交给联系人 B（**异步**：工具立即返回，转交成功即结束 A 的本轮（D148，原生 terminate，没有第二次请求；`continue_turn: true` 可保留），B 的结果稍后以 follow-up 唤醒 A）。落 `delegations` 表，状态机对齐常见 A2A 语义（`submitted` / `working` / `completed` / `failed` / `cancelled`）。**A、B 在专属的直连交换会话里沟通**：每次委托新建一个 `bot_direct` 类型会话（单轮，不复用），A 的任务文本以 A 的 bot 消息（带 `origin=delegation`）落入，B 的回复留在其中；B 的委派 run 跑在这个会话里。**用户对话只出现药丸**：A 侧「已委托 B 处理，点击查看详情」发出药丸；B 侧「已开始处理 A 的委托，点击查看详情」接收药丸；点击打开交换会话的只读详情视图（消息 UI 与普通对话一致，无输入框）。执行期产物**完全隔离**（v2.3，§3.7）：B 的任务与执行往返留在交换会话，审批卡 / 提问卡落 **A 与用户的私聊**（谁发出委派，用户就在谁的对话里操作）。B 的最终回复截断（约 2000 字符）后经 follow-up 交给 A 的模型，**A 向用户发出结果反馈消息**（不贴结果卡）；用户也可点药丸查看完整往来。防环：**首期一律单跳**（被委派 run 不能再委派）、禁止 A→B→A；**管家可接受委派**（2026-11-30 修订，原「禁止委派给管家」移除）。若 A 与 B **同在一个群**且场景适合群协作 → **降级为 D4 `@`**，不另开委派。`delegate_to_bot` 带 `intent`（`request` / `question` / `fyi`）：`request` / `question` 的委派在 B 为此派出任务时都跟随这些任务、结果取各任务结果拼接（状态 `awaiting_tasks`；v2.3a——「已派出」不算答复），没派任务时取 B 该轮回复，`fyi` 不回贴，见 §3.6。
+- **D149 A→B 代发（relay_to_bot，2026-12-02）**：`relay_to_bot` 让 A 把一条用户语境里的消息**直接发到 B 的私聊**——发送者仍是用户（origin=relay），气泡外观与用户自己发的一致，底部只多一行「由 A 代发」；B 按正常用户消息流程处理（与用户消息同一条直聊投递门；免打扰只影响通知、不拦用户消息，故代发同样不拦），触发原因 relay，结果留在 B 的对话、**不回传** A。与 D71 委派的区别：结果归属（用户自己去看 vs 回传给 A）、外观（用户气泡 vs 委托药丸 + 配对会话）、无 delegations 行、不写 `bot_direct` 配对会话。防环单跳 + 每轮对每个目标 Bot 最多 3 条 + 同文去重，见 §3.9。
+- **D71 A→B 跨 Bot 委派**（v2，2026-11-03）：主 Bot A 调用 `delegate_to_bot`（可 `cancel_delegation`）把任务交给联系人 B（**异步**：工具立即返回，转交成功即结束 A 的本轮（D148，原生 terminate，没有第二次请求；`continue_turn: true` 可保留），B 的结果稍后以 follow-up 唤醒 A）。落 `delegations` 表，状态机对齐常见 A2A 语义（`submitted` / `working` / `completed` / `failed` / `cancelled`）。**A、B 在双方专属的直连配对会话里持续沟通**（D157 起：一对 Bot 一个持久 `bot_direct` 会话，跨委托与 `message_bot` 自由对话复用同一条连续历史；D113 的「每次委托新建单轮交换会话」已废止，见 §3.10），A 的任务文本以 A 的 bot 消息（带 `origin=delegation`）落入，B 的回复留在其中；B 的委派 run 跑在这个会话里。**用户对话只出现药丸**：A 侧「已委托 B 处理，点击查看详情」发出药丸；B 侧「已开始处理 A 的委托，点击查看详情」接收药丸；点击打开配对会话的只读详情视图（消息 UI 与普通对话一致，无输入框）。执行期产物**完全隔离**（v2.3，§3.7）：B 的任务与执行往返留在交换会话，审批卡 / 提问卡落 **A 与用户的私聊**（谁发出委派，用户就在谁的对话里操作）。B 的最终回复摘要截断（≤ `DELEGATION_RESULT_MAX_CHARS`，2000 字符）后连同 `conversation_id` / `message_id` 经 follow-up 交给 A 的模型（A 可用 `get_messages_around` 回读全文，D157），**A 向用户发出结果反馈消息**（不贴结果卡）；用户也可点药丸在配对会话里查看完整往来。防环：**首期一律单跳**（被委派 run 不能再委派）、禁止 A→B→A；**管家可接受委派**（2026-11-30 修订，原「禁止委派给管家」移除）。若 A 与 B **同在一个群**且场景适合群协作 → **降级为 D4 `@`**，不另开委派。`delegate_to_bot` 带 `intent`（`request` / `question` / `fyi`）：`request` / `question` 的委派在 B 为此派出任务时都跟随这些任务、结果取各任务结果拼接（状态 `awaiting_tasks`；v2.3a——「已派出」不算答复），没派任务时取 B 该轮回复，`fyi` 不回贴，见 §3.6。
 
 ## 1 现状与边界（结论）
 
@@ -88,7 +90,7 @@ Onboarding / 首次进入（新用户，尚无领域 Bot）
 
 ### 2.3 管家工具面
 
-> **D75 说明（非修订）**：`propose_bot` / `propose_bots` / `propose_project` / `suggest_route` / `list_bots` / `delegate_to_bot` / `cancel_delegation` 全部属于**对话轮**的工具面——它们正是「立即返回、宿主干活」的那一类，与 D75 的 `start_task` 并列。D71 的异步契约、状态机与结果卡范式被 D75 的任务层直接照搬（v2 起 §3.5 无「B 邮箱空闲」闸门，委派投递不等 B 的对话轮）。**实现期发现**（见 DEV-012）：贴回 A 的结果是 B 那一个**对话轮**的最终回复；需要动手的委派 B 只能派任务并先回复「我去做」，这句话就成了结果，真正的结果之后出现在交换会话详情里、不回到 A。本期按「现状 + 提示词约束」（能用只读查询答复的在本轮给完整结果；需要动手的派任务并说明结果稍后在这里给出），「委派跟随任务结算」作为后续独立修订。见 [30 §1.2](30-supervisor-and-tasks.md#12-与-d66--d71-的定位关系)。**已修订**（2026-10-09）：`request` 的委派跟随 B 派出的任务，结果取各任务结果拼接，见 §3.6。
+> **D75 说明（非修订）**：`propose_bot` / `propose_bots` / `propose_project` / `suggest_route` / `list_bots` / `delegate_to_bot` / `cancel_delegation` 全部属于**对话轮**的工具面——它们正是「立即返回、宿主干活」的那一类，与 D75 的 `start_task` 并列。D71 的异步契约、状态机与结果卡范式被 D75 的任务层直接照搬（v2 起 §3.5 不再有 v1 的「B 邮箱空闲」闸门，委派投递不等 B 的对话轮；D157 起同一对 Bot 共用配对会话 mailbox，忙时修正为 `submitted` 队列 FIFO 补投，见 §3.5）。**实现期发现**（见 DEV-012）：贴回 A 的结果是 B 那一个**对话轮**的最终回复；需要动手的委派 B 只能派任务并先回复「我去做」，这句话就成了结果，真正的结果之后出现在交换会话详情里、不回到 A。本期按「现状 + 提示词约束」（能用只读查询答复的在本轮给完整结果；需要动手的派任务并说明结果稍后在这里给出），「委派跟随任务结算」作为后续独立修订。见 [30 §1.2](30-supervisor-and-tasks.md#12-与-d66--d71-的定位关系)。**已修订**（2026-10-09）：`request` 的委派跟随 B 派出的任务，结果取各任务结果拼接，见 §3.6。
 
 | 工具 | 作用 |
 |---|---|
@@ -122,25 +124,25 @@ Onboarding / 首次进入（新用户，尚无领域 Bot）
 |---|---|
 | 触发 | A 的响应 loop 调用 `delegate_to_bot({ bot_id, task, intent? })`（`intent` 见 §3.6）；**异步**，工具返回「已委托」后 A 照常收尾，不在 loop 内等 B |
 | 取消 | `cancel_delegation({ delegation_id })` 或用户在 A 侧委派药丸上取消；`awaiting_tasks` 时一并取消 B 为此派出的任务（§3.6） |
-| 持久化 | `delegations` 表（main DB）：id、from_bot_id、to_bot_id、from_conversation_id（A 的用户私聊 = v2.3 起审批卡 / 提问卡的归属地，§3.7）、to_conversation_id（**B 的用户私聊**，投递时 `openDirect(B)` 解析——接收药丸的落点；不再是执行产物归属地）、exchange_conversation_id（**Bot↔Bot 直连交换会话**，main 0067，委托时创建——委派轮、任务与全部执行产物的归属地）、task、status、to_message_id（交换会话里的任务触发消息）、run_id（B 侧响应 run，投递时回填——settle 钩子与取消都靠它）、result_message_id、depth、created_at / updated_at、`intent`、`task_ids_json`（跟随中的任务，main 0021）… |
-| 交换会话 | 每次委托**新建**一个 `conversations.type='bot_direct'` 会话（单轮，成员 A+B，main 0067），复制 B 用户私聊的 workdir 绑定；不出现在侧栏（与 `card` 同被 `listVisible` 排除），用户不可发言（`messages.send` 拒绝）；**不跨委托复用**——委派是一次性事务、A 无带内追问通道、跨轮连续性由 B 的记忆承担，单轮使药丸↔详情 1:1 关联无歧义。会话持久保留（药丸详情的数据源），委派结束后不删除 |
-| 状态 | `submitted`（行已写，**尚未向 B 投递**，只发生在 quiet hours parked 时）→ `working`（A 的任务消息已落交换会话——与状态翻转同事务，`run_id` 投递后回填；`working` 且无 run 即「投递前崩溃」，重启复用既有消息重投）→ `completed` \| `failed` \| `cancelled`；另有 `awaiting_tasks`（`request` 的委派轮派出了任务，等这些任务结算，§3.6）。B 的 run `failed` / `interrupted` → `failed`；B 的 run 被 `cancelled`（用户在 B 侧点停止、更新闸门等）→ `cancelled`；但 `request` 的委派轮已派出任务的，无论该轮完成、失败、中断还是被 B 侧取消，都转 `awaiting_tasks` 跟随任务（§3.6），只有没派任务的被取消轮才落 `cancelled`。启动恢复：`working` 且 run 已 `interrupted` 的委派按该 run 结算——派了任务的 `request` → `awaiting_tasks`，否则 → `failed`（对齐 D49 ephemeral 语义，不自动续跑）；`awaiting_tasks` 的委派在任务修复之后按修复后的任务状态重新检查（`dispatch/delegation.ts` `recover()` / `#settle`） |
+| 持久化 | `delegations` 表（main DB）：id、from_bot_id、to_bot_id、from_conversation_id（A 的用户私聊 = v2.3 起审批卡 / 提问卡的归属地，§3.7）、to_conversation_id（**B 的用户私聊**，投递时 `openDirect(B)` 解析——接收药丸的落点；不再是执行产物归属地）、exchange_conversation_id（**Bot↔Bot 持久配对会话**，D157 起指向 `pair_key` 那条共享会话，多条委派可指向同一会话；main 0067 增列、0096 加普通索引 `delegations_exchange`）、task、status、to_message_id（配对会话里的任务触发消息）、run_id（B 侧响应 run，投递时回填——settle 钩子与取消都靠它）、result_message_id、depth、created_at / updated_at、`intent`、`task_ids_json`（跟随中的任务，main 0021）… |
+| 配对会话 | `conversations.type='bot_direct'`，**一对 Bot（同一 owner 下）一个持久会话**（D157）：`pair_key = owner:<principalId>|<字典序较小 botId>:<字典序较大 botId>`（单用户 owner 为空时 `owner:` 后为空串；唯一部分索引 `conversations_one_pair_per_bots`），`from_bot_id` / `to_bot_id` 按字典序存储，成员 = 两个 Bot；`ConversationsService.openPair / findPair / listPairs` 幂等创建 / 复用 / 列举。所有委托与 `message_bot` 自由对话都写入这一条连续历史。**自身不绑定 workdir**：执行中的 Bot 按 (Bot, 同一 owner) 动态解析到自己的用户私聊（§3.7）。不进普通会话列表（`list` / `listVisible` 排除），只在左栏「Bot 对话」分组经 `conversations.listPairs` 列出；用户不可发言（`messages.send` 拒绝）；会话持久保留、不因委派结束删除 |
+| 状态 | `submitted`（行已写，**尚未向 B 投递**；quiet hours parked，或 D157 配对会话 mailbox 忙时排队）→ `working`（A 的任务消息已落配对会话——与状态翻转同事务，`run_id` 投递后回填；`working` 且无 run 即「投递前崩溃」，重启复用既有消息重投）→ `completed` \| `failed` \| `cancelled`；另有 `awaiting_tasks`（`request` 的委派轮派出了任务，等这些任务结算，§3.6）。B 的 run `failed` / `interrupted` → `failed`；B 的 run 被 `cancelled`（用户在 B 侧点停止、更新闸门等）→ `cancelled`；但 `request` 的委派轮已派出任务的，无论该轮完成、失败、中断还是被 B 侧取消，都转 `awaiting_tasks` 跟随任务（§3.6），只有没派任务的被取消轮才落 `cancelled`。启动恢复：`working` 且 run 已 `interrupted` 的委派按该 run 结算——派了任务的 `request` → `awaiting_tasks`，否则 → `failed`（对齐 D49 ephemeral 语义，不自动续跑）；`awaiting_tasks` 的委派在任务修复之后按修复后的任务状态重新检查（`dispatch/delegation.ts` `recover()` / `#settle`） |
 | UI | **停留在 A 的对话**；不自动切换到 B。药丸点击打开的详情视图替换**中间对话区**（同任务执行过程页范式；D116 修订：右栏 Bot 详情保持可见），关闭后返回 |
 | 生命周期 | 对话 / Bot 删除不改委派行的存在，只终态化：A 或 B 被删 / A 或 B 的用户私聊被删 → 活跃委派落 `cancelled`（并 abort B 的活动 run；B 侧删除一并停掉 B 为此派出的任务，A 侧删除不停这些任务，§3.6）；存量结果卡上的「查看原文」链在 B 对话不存在时降级为「对话已删除」 |
 
-### 3.2 A 侧与 B 侧消息（v2：交换会话 + 药丸）
+### 3.2 A 侧与 B 侧消息（v2：交换会话 + 药丸；D157：持久配对会话）
 
 | 侧 | 表现 |
 |---|---|
-| 交换会话 | `bot_direct` 会话（成员 A+B）里：A 的任务文本以 **A 的 bot 消息**落库（`senderType='bot'`、`senderBotId=A`，content 带 `origin=delegation` + `delegationId`/`delegatedBy`，复用 `textContentSchema` 既有字段；注意 `messages.append` 是手工拼 content_json 的）；B 的回复是普通 bot 消息，留在该会话。**用户的任何对话都不出现这些消息** |
+| 配对会话 | `bot_direct` 持久配对会话（成员 A+B；D157 起一对 Bot 一条，多条委派与 `message_bot` 共享）里：A 的任务文本以 **A 的 bot 消息**落库（`senderType='bot'`、`senderBotId=A`，content 带 `origin=delegation` + `delegationId`/`delegatedBy`，复用 `textContentSchema` 既有字段；注意 `messages.append` 是手工拼 content_json 的）；B 的回复是普通 bot 消息，留在该会话。**用户的任何对话都不出现这些消息** |
 | A 用户对话 | 一枚发出药丸卡（`delegation_sent`）：「已委托 {B} 处理 · 状态 · 查看详情」，随 `delegations.status` 重绘（`delegation.updated`），活动期可取消；**不再贴结果卡**——结果由 A 自己的消息反馈（下行「注入」行）。存量行（v1）的结果卡渲染分支保留 |
 | B 用户对话 | 一枚接收药丸卡（`delegation_received`，投递成功时落 B 私聊）：「已开始处理来自 {A} 的委托 · 查看详情」。B 私聊**没有**任何代发用户消息（v1 的借用用户消息已废除）。委派终态时，若用户在这条私聊里（接收药丸之后）发过言，额外投递 internal 事件 `delegation_delegatee_result`（状态 + 结果摘要，用户不可见），让 B 能按用户在该对话里留下的后续交代继续处理 |
-| 药丸详情 | 点击药丸打开**交换会话详情视图**：消息 UI 复刻普通对话（复用 `MessageList` / `ChatSession` 后台会话模式），底部**无输入框**；替换中间对话区（任务执行过程页范式；D116 修订：右栏保持可见），按 delegationId → `exchange_conversation_id` 关联（1:1）。**消息形态（v2.3 用户实测修正）**：发起方 A 相当于这条对话里的「用户」——A 的消息居右、用户样式气泡（强调色回落 A 自己的 accent）；B 居左 Bot 样式气泡；双侧都带 Bot 头像，同一 Bot 连续消息只有第一条带头像。顶部标题为药丸形（双 Bot 头像 + 名称 + 状态，外形与 Bot 消息顶部的药丸按钮一致），左侧是圆形返回按钮（样式同任务详情页），消息 hover 操作里**不提供引用**（没有输入组件接收其内容） |
-| 回贴 | B 的最终回复**截断约 2000 字符**后不再贴卡；经 follow-up 交给 A 的模型，由 A 的下一轮向用户发出结果反馈消息；`request` 派了任务时取各任务结果拼接，`fyi` 不回贴（§3.6） |
+| 药丸详情 | 点击药丸打开**配对会话详情视图**：消息 UI 复刻普通对话（复用 `MessageList` / `ChatSession` 后台会话模式），底部**无输入框**；替换中间对话区（任务执行过程页范式；D116 修订：右栏保持可见），按 delegationId → `exchange_conversation_id` 打开（D157：指向持久配对会话，显示完整连续历史，不再 1:1 独占）。**消息形态（v2.3 / D157）**：按每条消息的 `senderBotId` 分侧——`fromBotId` 一侧居右、用户样式气泡（强调色回落该 Bot 自己的 accent），`toBotId` 一侧居左、Bot 样式气泡；双侧都带 Bot 头像与名称，同一 Bot 连续消息只有第一条带头像 / 名称。顶部标题为药丸形（双 Bot 头像 + 名称 + 状态，外形与 Bot 消息顶部的药丸按钮一致），左侧是圆形返回按钮（样式同任务详情页），消息 hover 操作里**不提供引用**（没有输入组件接收其内容） |
+| 回贴 | B 的最终回复摘要**截断 ≤ `DELEGATION_RESULT_MAX_CHARS`（2000 字符）**后不再贴卡；经 follow-up 交给 A 的模型（D157：通知里附 `conversation_id` 与 `message_id`，A 可经 `get_messages_around` 回读全文；B 被追问时也可读回上一轮自己的报告），由 A 的下一轮向用户发出结果反馈消息；`request` 派了任务时取各任务结果拼接，`fyi` 不回贴（§3.6） |
 | 注入 | 结算时用 follow-up（复用 `deliverEventToBot`，`internal`，落在 A 的用户对话、用户不可见）通知 A：转述实质结果给用户，不要只说已完成，也不要整段复述；**只给最终结论与关键信息**——不叙述委派往来、中间轮次、对方派了什么任务，不出现 delegation_id / run id 这类内部编号（v2.3a 转述纪律；工具说明同步：转交成功即结束本轮，调用前的状态句说明即可，不另写收尾确认、不预告计划、不自行另派重复任务核对）。可提示用户点「已委托」药丸查看完整往来（这是 follow-up 注入，不是工具） |
-| 上下文渲染 | 交换会话里 A 的消息按 bot 消息渲染（发送者 = A 的名字，触发段说明「代用户转交」语义）；双方用户对话里的委派药丸卡各渲染一行上下文（状态 + 摘要，不含全文）——`renderOptions.renderCard` 按 `delegationId` 走 `renderContextLine`，避免被当成审批卡 |
+| 上下文渲染 | 配对会话里 A 的消息按 bot 消息渲染（发送者 = A 的名字，触发段说明「代用户转交」语义）；双方用户对话里的委派药丸卡各渲染一行上下文（状态 + 摘要，不含全文）——`renderOptions.renderCard` 按 `delegationId` 走 `renderContextLine`，避免被当成审批卡 |
 
-**B 的模型怎么知道这是委派**：触发段 `<trigger reason="delegation">` 带来源与 `intent` 属性，段末追加按 intent 的宿主说明（`agent/context/conversation.ts` `delegationWakeHint`，§3.6）。**说明里明说工具面差距**（v2.3a 用户实测：被委托方常意识不到对话轮与任务的工具面 / 权限差别，只读轮跑不了命令就止步于「已派出」）——`request`：本轮是只读对话轮（read / ls / find / grep，无 bash / 写入），能只读完成的给完整结果；要跑命令 / 动手的用 `start_task` 拉起任务（完整工具面、可按需申请权限，审批卡送发起方对话），任务结果会自动交给 A 转述给用户，派出成功即结束本轮（D148），不必再写「我去做」（那不作为结果）；不要只回「收到」却不派任务，也不要说自己做不了；`question`：能直接回答的给完整答复（不要只说「我去查」「已派出」），要动手的同样派任务且派出成功即结束本轮，结果自动汇入答复；`fyi`：无需回复对方，只在需要让用户知道或决定时回复，否则 `skip_reply`。信息不足需要追问时直接向用户提问（终回复即追问，结果经 A 转述给用户）。`start_task` 工具描述同步写明「对话轮只读、任务完整工具面 + 权限申请」。触发消息在交换会话里以 bot 消息呈现（发送者 = A），用户代发标签（`userSenderLabel` 的 `origin=delegation` 分支）仅服务 v1 存量行。
+**B 的模型怎么知道这是委派**：触发段 `<trigger reason="delegation">` 带来源与 `intent` 属性，段末追加按 intent 的宿主说明（`agent/context/conversation.ts` `delegationWakeHint`，§3.6）。**说明里明说工具面差距**（v2.3a 用户实测：被委托方常意识不到对话轮与任务的工具面 / 权限差别，只读轮跑不了命令就止步于「已派出」）——`request`：本轮是只读对话轮（read / ls / find / grep，无 bash / 写入），能只读完成的给完整结果；要跑命令 / 动手的用 `start_task` 拉起任务（完整工具面、可按需申请权限，审批卡送发起方对话），任务结果会自动交给 A 转述给用户，派出成功即结束本轮（D148），不必再写「我去做」（那不作为结果）；不要只回「收到」却不派任务，也不要说自己做不了；`question`：能直接回答的给完整答复（不要只说「我去查」「已派出」），要动手的同样派任务且派出成功即结束本轮，结果自动汇入答复；`fyi`：无需回复对方，只在需要让用户知道或决定时回复，否则 `skip_reply`。信息不足需要追问时直接向用户提问（终回复即追问，结果经 A 转述给用户）。`start_task` 工具描述同步写明「对话轮只读、任务完整工具面 + 权限申请」。触发消息在配对会话里以 bot 消息呈现（发送者 = A），用户代发标签（`userSenderLabel` 的 `origin=delegation` 分支）仅服务 v1 存量行。
 
 **记忆证据**：v1 的代发消息 `senderType` 是 `user`，P07 反思会把 `origin=delegation` 的用户消息排除出「用户本人的话」证据——该防护为存量数据保留。v2 里 A 的话是 bot 消息，天然不进用户证据，无需额外排除。
 
@@ -157,9 +159,9 @@ Onboarding / 首次进入（新用户，尚无领域 Bot）
 | | D66 SubAgent | D71 A→B |
 |---|---|---|
 | 执行者 | 同 Bot 减配子 run | 另一个联系人 Bot 的完整响应 loop |
-| 消息 | 不写用户消息 | A、B 在专属交换会话里直接对话；用户对话只有药丸卡 |
+| 消息 | 不写用户消息 | A、B 在持久配对会话里持续对话；用户对话只有药丸卡 |
 | 工具 | 只读研究集 | B 的正常工具面（受自身授权） |
-| 回传 | 压缩结论进主 loop | 截断的终回复或任务结果拼接经 follow-up 给 A，由 A 向用户转述 |
+| 回传 | 压缩结论进主 loop | 截断的终回复摘要或任务结果拼接经 follow-up 给 A（通知带 `conversation_id` / `message_id` 可回读全文），由 A 向用户转述 |
 | 项目组 | 不充当项目组成员 | 同一项目组则降级 `@` |
 
 ### 3.5 投递（免打扰排队）
@@ -168,12 +170,12 @@ Onboarding / 首次进入（新用户，尚无领域 Bot）
 
 1. **B 不在 `behavior.quiet_hours` 内**（开放决策 6）。
 
-mailbox 忙碌不再排队（v1 的「B 邮箱空闲」闸门移除）：每个委派拥有**专属的交换会话与 mailbox**（单轮新建），委派批次不可能被 steer 进别的 run——B 正在回应用户时委派到达，也会在自己交换会话里起独立 run（`triggerMessageIds = [to_message_id]`、`triggerReason='delegation'`、`run_id` 精确）。同一 B 的多个委派各自交换会话并行执行，互不可见。
+**D157**：同一对 Bot 共用配对会话与它的 mailbox。B 正在这个配对会话里执行时（上一条委派 / 更新轮 / `message_bot` 自由对话轮），新委托不抢跑：`#tryDeliver` 发现配对 mailbox 忙就返回 `queued`，委派保持 `submitted`，等 mailbox 释放后由 `onMailboxIdle` 按创建序 FIFO 补投（`deliverPending`）——同一对 Bot 的多个委托串行执行，不同 Bot 对各有自己的 mailbox 并行。B 正在回应用户私聊（另一个会话）时不影响：委托在自己的配对会话里起独立 run（`triggerMessageIds = [to_message_id]`、`triggerReason='delegation'`、`run_id` 精确）。若「落消息 + 转 `working`」后才发现 mailbox 被抢，回退 `submitted`（`revertToSubmitted`），重试时复用已落的消息、不重发。
 
-- quiet hours 命中 → 委派保持 `submitted`，登记 `delegation_delivery` job（参照 `event_delivery` 的 parking，到点重检）；A 的发出药丸提示「将在免打扰结束后发送」；**交换消息与 B 侧接收药丸此时都不落库**，投递瞬间才写并转 `working`。**崩溃一致性**：「落交换消息 + 转 `working`」在同一个 main.db 事务里提交，`to_message_id` 随事务写入、`run_id` 在投递成功后单独回填——窗口期崩溃重启后，`submitted`（无消息）重走闸门，`working` 且无 run（stalled，消息已在）**复用既有消息重投**，不重发。
-- 补投时机：quiet hours job 到点、以及 B 私聊 release 时兜底扫描（按创建序 FIFO）。v2 每委派独占交换邮箱，**投递成功 / 失败都继续处理队列中的下一条**，只有 parked（免打扰对整个 Bot 生效，后续必然同样 parked）才停下——FIFO 不再依赖 v1 的「release 链式捞起」。`onMailboxIdle` 同时承担 W6 的 `reevaluateAwaiting` 与 D114 的补充补投（§3.8）。
+- quiet hours 命中 → 委派保持 `submitted`，登记 `delegation_delivery` job（参照 `event_delivery` 的 parking，到点重检）；A 的发出药丸提示「将在免打扰结束后发送」；**配对会话消息与 B 侧接收药丸此时都不落库**，投递瞬间才写并转 `working`。**崩溃一致性**：「落配对会话消息 + 转 `working`」在同一个 main.db 事务里提交，`to_message_id` 随事务写入、`run_id` 在投递成功后单独回填——窗口期崩溃重启后，`submitted`（无消息）重走闸门，`working` 且无 run（stalled，消息已在）**复用既有消息重投**，不重发。
+- 补投时机：quiet hours job 到点、以及配对会话或 B 私聊 mailbox release 时兜底扫描（按创建序 FIFO）。**投递成功 / 失败都继续处理队列中的下一条**，只有 parked（免打扰对整个 Bot 生效，后续必然同样 parked）才停下。`onMailboxIdle` 对 `bot_direct` 先处理活动委派的待投补充（§3.8），再按 FIFO 投该 Bot 排队中的委派；对 B 私聊仍承担 W6 的 `reevaluateAwaiting` 与 `deliverPending`。
 - `submitted` 阶段可被 `cancel_delegation` 直接 `cancelled`（无 run 可 abort）。`delegations.cancel` 对未知 id 报 `NOT_FOUND`（UI toast），不静默。
-- **存量兼容**：v1 的活动行（exchange 为 null、代发消息已在旧 B 私聊）的 stalled 重投沿用旧路径——按 `to_conversation_id` + 确定性投递键（`origin=delegation` 且 `delegationId` 相同）复用旧消息，不新建交换会话、不重发；`submitted` 的存量行则照常创建交换会话走新路径。
+- **存量兼容**：v1 的活动行（exchange 为 null、代发消息已在旧 B 私聊）的 stalled 重投沿用旧路径——按 `to_conversation_id` + 确定性投递键（`origin=delegation` 且 `delegationId` 相同）复用旧消息，不新建配对会话、不重发；`submitted` 的存量行投递时打开 / 复用配对会话走新路径。
 
 ### 3.6 intent 与跟随任务
 
@@ -185,7 +187,7 @@ B 被委派触发的是只读、秒级的对话轮（D75），需要动手时用
 |---|---|---|
 | `request`（请它办事） | **明说工具面差距**（v2.3a）：本轮是只读对话轮（read / ls / find / grep，无 bash / 写入）——能只读完成的本轮给完整结果；要跑命令 / 动手的用 `start_task` 拉起任务（完整工具面、可按需申请权限，审批卡送发起方对话），派出成功即结束本轮、不必再写「我去做」，结果自动贴回、不要只回「收到」却不派任务 | 委派轮没派任务 → 取该轮最终回复；派了任务 → 跟随任务（下文） |
 | `question`（提问） | 同上明说工具面差距；本轮给出完整答复，不要只说「我去查」「已派出」；确需跑命令 / 动手的派任务（完整工具面、可申请权限），派出成功即结束本轮，结果自动汇入答复 | 委派轮没派任务 → 取该轮最终回复；派了任务 → 跟随任务（下文，同 request） |
-| `fyi`（告知） | 无需回复，可 `skip_reply`；只在用户需要知道时回复 | 投递成功即 `completed`，不通知 A；B 的回复只留在交换会话里（点药丸可看） |
+| `fyi`（告知） | 无需回复，可 `skip_reply`；只在用户需要知道时回复 | 投递成功即 `completed`，不通知 A；B 的回复只留在配对会话里（点药丸可看） |
 
 A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令、查数据才有的结果一律用 `request`**（哪怕表述成问题）；`question` 只用于对方看一眼就能直接回答的咨询。
 
@@ -195,38 +197,38 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 **跟随任务**（`request` / `question`）：
 
-- B 的委派轮结束时（completed / failed / interrupted；被 B 侧取消——B 的用户叫停、更新闸门——且已派过任务的也算），查该轮派出的任务（`origin_run_id` = 委派轮，只取链根）：有 → 委派转 `awaiting_tasks`、记下 `task_ids_json`。D148：派出成功即结束该轮，通常没有「我去做」这句收尾，它既不作为结果、也不进交换会话；B 若用 `continue_turn` 写了，仍不作为结果，只出现在交换会话详情里。没有任务 → 按该轮结算（§3.1 状态）。**v2.2**：更新轮（§3.8）结算时若派了新任务，此前阶段已在跟随的任务并入同一清单一起等齐；未派新任务则以更新轮的回复为最终结果——补充走轮级投递的前提就是旧任务已全部终态，更新轮的回复即消化结果。
+- B 的委派轮结束时（completed / failed / interrupted；被 B 侧取消——B 的用户叫停、更新闸门——且已派过任务的也算），查该轮派出的任务（`origin_run_id` = 委派轮，只取链根）：有 → 委派转 `awaiting_tasks`、记下 `task_ids_json`。D148：派出成功即结束该轮，通常没有「我去做」这句收尾，它既不作为结果、也不进配对会话；B 若用 `continue_turn` 写了，仍不作为结果，只出现在配对会话里。没有任务 → 按该轮结算（§3.1 状态）。**v2.2**：更新轮（§3.8）结算时若派了新任务，此前阶段已在跟随的任务并入同一清单一起等齐；未派新任务则以更新轮的回复为最终结果——补充走轮级投递的前提就是旧任务已全部终态，更新轮的回复即消化结果。
 - 每次检查沿 `continued_from_run_ids` 把每个任务跟到最新一环（B 消费失败结果那一轮里的重试、`continues_task_id` 接续），变了就回写 `task_ids_json` 并推 `delegation.updated`。全部终态才结算；**失败 / 中断的任务要等 B 消费过它的结果**（B 那一轮可能接续或重试），取消的任务不进入委派跟随、不等（D93：用户从任务卡取消会单独唤醒 B 一轮告知取消，但委派不因此等待）。委派结算之后才发生的重试（如用户之后在任务卡上「检查后重试」、设置卡完成后的自动重试）不再跟随。
-- 结果 = 各任务结果按派出顺序拼接，每个按份额截断，总长 ≤ `DELEGATION_RESULT_MAX_CHARS`（标题按任务数封顶，≤40 字、合计不超过预算一半）；只有一个且已完成时就是原文；未完成的标「（失败）/（已取消）/（已中断）」+ 错误。至少一个完成 → `completed`；否则 `failed`（全部取消 → `cancelled`）。之后经 internal follow-up 交给 A 的模型，A 的 follow-up 要求把实质结果转述给用户、不要只说「B 已完成」、也不要整段复述。B 写的任务标题、结果与错误一律包在 `<untrusted>` 里交给 A；A 上下文中的委派药丸卡只渲染 300 字预览。
+- 结果 = 各任务结果按派出顺序拼接，每个按份额截断，总长 ≤ `DELEGATION_RESULT_MAX_CHARS`（标题按任务数封顶，≤40 字、合计不超过预算一半）；只有一个且已完成时就是原文；未完成的标「（失败）/（已取消）/（已中断）」+ 错误。至少一个完成 → `completed`；否则 `failed`（全部取消 → `cancelled`）。之后经 internal follow-up 交给 A 的模型（D157：通知带 `conversation_id`，可用 `get_messages_around` 读最近消息 / 全文），A 的 follow-up 要求把实质结果转述给用户、不要只说「B 已完成」、也不要整段复述。B 写的任务标题、结果与错误一律包在 `<untrusted>` 里交给 A；A 上下文中的委派药丸卡只渲染 300 字预览。
 - **数据边界**：跟随任务时，B 的任务原始结果不经 B 的对话轮整理就直接到 A（以 `<untrusted>` 交给 A 的模型，A 向用户转述）。
 - 触发点：TaskHost 每条终态路径既有的 `onSettled` 回调、任务结果被消费时的 `onConsumed`、B 邮箱释放、任务清扫与启动恢复都会让 DelegationHost 重新检查等待中的委派；结算的状态迁移在状态守卫下保证多路触发只结算一次（v2 起不再有结果卡事务，迁移本身即结算）。
 - 没有单独的超时：靠任务的 `taskLoop.maxWallMinutes` / 无活动看门狗兜底；但排队中的任务、以及 B 被停用后它的任务不受墙钟约束，委派可能一直等——A（`cancel_delegation`）或用户（药丸上的取消按钮）随时可以取消。
 
-**取消**：`cancel_delegation`、A 侧发出药丸的取消按钮、B 侧删除（B 被删 / B 私聊被删）→ 委派 `cancelled` 并经 `TaskHost.cancelById` 停掉关联任务（`task_ids_json` ∪ 委派轮 / 更新轮派出的任务，取各链未终态的最新一环）；**中止按 run 的实际状态判定**（v2.2：重绑到更新轮的行可能是 `awaiting_tasks`，但更新轮仍在跑——照样 abort，更新轮已派出的任务经 `#linkedTasks` 一并取消）。A 侧删除（A 的对话、A 这个 Bot）只把委派落 `cancelled`（不通知），**不停** B 的任务——它们照常在交换会话里交付（v2.3：任务住交换会话）。
+**取消**：`cancel_delegation`、A 侧发出药丸的取消按钮、B 侧删除（B 被删 / B 私聊被删）→ 委派 `cancelled` 并经 `TaskHost.cancelById` 停掉关联任务（`task_ids_json` ∪ 委派轮 / 更新轮派出的任务，取各链未终态的最新一环）；**中止按 run 的实际状态判定**（v2.2：重绑到更新轮的行可能是 `awaiting_tasks`，但更新轮仍在跑——照样 abort，更新轮已派出的任务经 `#linkedTasks` 一并取消）。A 侧删除（A 的对话、A 这个 Bot）只把委派落 `cancelled`（不通知），**不停** B 的任务——它们照常在配对会话里交付（v2.3：任务住配对会话）。
 
-**投递**：崩溃一致性沿用 §3.5；v2 的交换消息落在每委派新建的交换会话里，无需跨会话去重键；存量 v1 行按 §3.5 兼容段处理。
+**投递**：崩溃一致性沿用 §3.5；D157 起委派消息落在双方共享的配对会话里，靠 `to_message_id` 复用去重（stalled 重投 / 回到 `submitted` 重试都不重复落消息）；存量 v1 行按 §3.5 兼容段处理。
 
-**界面**：发出药丸显示实时状态（intent 不再单独出标签，语义由标题措辞区分：「已委托 {B} 处理 / 已向 {B} 提问 / 已告知 {B}」）；状态文案静态（`awaiting_tasks` 显示「等待任务完成」，不内插 {B}/{N}）；活动期保留取消按钮；`fyi` 送达后状态「已送达」；点击「查看详情」打开交换会话详情。接收药丸（B 侧）标题固定「已开始处理来自 {A} 的委托」，点击打开同一详情。
+**界面**：发出药丸显示实时状态（intent 不再单独出标签，语义由标题措辞区分：「已委托 {B} 处理 / 已向 {B} 提问 / 已告知 {B}」）；状态文案静态（`awaiting_tasks` 显示「等待任务完成」，不内插 {B}/{N}）；活动期保留取消按钮；`fyi` 送达后状态「已送达」；点击「查看详情」打开配对会话（完整连续历史）。接收药丸（B 侧）标题固定「已开始处理来自 {A} 的委托」，点击打开同一配对会话。
 
 ### 3.7 执行归属映射（v2.3：执行完全隔离）
 
-**委派执行与双方的用户对话完全隔离**：B 的委派 run、它派出的任务、全部执行产物（任务卡、`task_event` 私有往返、B 的回复）都留在交换会话里，点药丸详情即可看全程；A、B 与用户的对话各自只有一枚药丸。唯一例外是执行中**需要用户操作**的产物——审批卡与 `ask_user` 提问卡——落在**发起方 A** 与用户的私聊：谁发出委派，用户就在谁的对话里操作（用户不必知道、也不必打开 A⇄B 的对话）。orchestrator 注入同一个 resolver（`executionUserHomeOf`）：按 run 所在会话查 `byExchange`（委派轮与委派任务都住交换会话，一次命中两者），再按 `runId` 查 `workingByRun` 兜底（v1 存量轮），命中委派 → 返回 `from_conversation_id`（A 的用户对话），否则原样返回 run 自己的会话：
+**委派执行与双方的用户对话完全隔离**：B 的委派 run、它派出的任务、全部执行产物（任务卡、`task_event` 私有往返、B 的回复）都留在配对会话里，点药丸详情即可看全程；A、B 与用户的对话各自只有一枚药丸。唯一例外是执行中**需要用户操作**的产物——审批卡与 `ask_user` 提问卡——落在**发起方 A** 与用户的私聊：谁发出委派，用户就在谁的对话里操作（用户不必知道、也不必打开 A⇄B 的对话）。orchestrator 注入同一个 resolver（`executionUserHomeOf`）：D157 起配对会话被多条委派共享，不再按会话反查，改由 `delegationOfRun` 按 run / 任务解析所属委派（`dispatch/delegation-lookup.ts`：① `run_id` = 本 run（委派轮 / 更新轮）；② 任务的 `originRunId`；③ 任务 id 在 `task_ids_json` 里；`anyByRun` / `byTaskId`），命中委派 → 返回 `from_conversation_id`（A 的用户对话）；未命中（`bot_chat` 自由对话轮）但会话是 `bot_direct` 时，归到**执行方 B 自己的用户私聊**（同 owner 分桶，卡片永不落进用户看不到的配对会话）；其余原样返回 run 自己的会话：
 
 - **审批卡 / 中途权限弹窗 / 审批通知**：`approvals.#insert` 的 `conversation_id` 经 resolver 路由 → 卡片、`ApprovalDock`、`approval.created` 事件、平台通知全部落在 A 的私聊；任务详情页的审批条 / 提问条同源取数——`TaskView.userConversationId`（`TaskHost.view` 走同一 resolver，v2.3a）给出归属会话，委派任务在详情页内同样可见、可批准 / 可作答；
 - **`ask_user` 提问卡**：`TaskHost.ask` 的卡会话经同一 resolver（dep `userHomeOf`）→ 提问卡落 A 的私聊，用户在 A 的对话里作答（`tasks.answer` 按卡 id 操作，与卡所在会话无关；回答以 inject 进入任务，`#voidQuestionCard` 就地作废卡片）；
-- **B 派出的任务**：`TaskHost.#scope` **不再改向**（v2.3 起）——任务行的 `conversation_id` = run 自己的会话（交换会话），任务卡、`task_event` 私有往返、任务工作区全部留在交换会话；`#tasksOfB` / `#rootTasks` / `#linkedTasks`（委派跟随与取消）按 `exchange_conversation_id` 检索（v1 存量回落 `to_conversation_id`）；委派轮里的 `inject_task` 源消息校验（`#sourceMessages`）随之对得上交换会话；
-- **任务终态唤醒**：wake 发往 (B, 任务所在会话) = 交换会话（B 是交换会话成员，`#canWake` 经成员判定通过）；失败 / 中断任务由该轮消费（`resultConsumedAt`），`onConsumed` 重新检查委派——消费链与任务在用户私聊时同构，只是现场搬进了交换会话；
-- **被委托方私聊的完成回投（2026-12-22 补充）**：委派终态（`completed` / `failed` / `cancelled`，非 `fyi` 且已投递出 run）时，`DelegationHost.#notifyDelegatee` 检查 B 的用户私聊（`to_conversation_id`）：接收药丸（`delegation_received`）之后有用户发言的，经 `deliverEventToBot` 投递 internal 事件 `delegation_delegatee_result`（状态 + 结果 / 失败说明，包在 `<untrusted>`），唤醒 B 在该对话按用户的后续交代继续（没有要跟进的内容则 `skip_reply`）。这样「任务终态唤醒只在交换会话、结果 follow-up 只回 A」不会遗漏用户在 B 私聊里留下的后续事务；用户未在 B 私聊发言时不额外唤醒，B 私聊仍只有药丸；
-- **workdir**：交换会话创建时复制 B 用户私聊的 `workdir_id` 绑定——`resolveCwd` 语义不变；任务与委派轮的 workspace 目录按交换会话隔离（每委派一份，与 card 会话同范式）；
+- **B 派出的任务**：`TaskHost.#scope` **不再改向**（v2.3 起）——任务行的 `conversation_id` = run 自己的会话（配对会话），任务卡、`task_event` 私有往返、任务工作区全部留在配对会话；`#tasksOfB` / `#rootTasks` / `#linkedTasks`（委派跟随与取消）按 `exchange_conversation_id` 检索（v1 存量回落 `to_conversation_id`）；委派轮里的 `inject_task` 源消息校验（`#sourceMessages`）随之对得上配对会话；
+- **任务终态唤醒**：wake 发往 (B, 任务所在会话) = 配对会话（B 是配对会话成员，`#canWake` 经成员判定通过）；失败 / 中断任务由该轮消费（`resultConsumedAt`），`onConsumed` 重新检查委派——消费链与任务在用户私聊时同构，只是现场搬进了配对会话；
+- **被委托方私聊的完成回投（2026-12-22 补充）**：委派终态（`completed` / `failed` / `cancelled`，非 `fyi` 且已投递出 run）时，`DelegationHost.#notifyDelegatee` 检查 B 的用户私聊（`to_conversation_id`）：接收药丸（`delegation_received`）之后有用户发言的，经 `deliverEventToBot` 投递 internal 事件 `delegation_delegatee_result`（状态 + 结果 / 失败说明，包在 `<untrusted>`），唤醒 B 在该对话按用户的后续交代继续（没有要跟进的内容则 `skip_reply`）。这样「任务终态唤醒只在配对会话、结果 follow-up 只回 A」不会遗漏用户在 B 私聊里留下的后续事务；用户未在 B 私聊发言时不额外唤醒，B 私聊仍只有药丸；
+- **workdir（D157 改）**：配对会话**自身不保存 workdir 绑定**，也不再复制 B 用户私聊的绑定；执行中的 Bot 按 (Bot, 同一 owner) 动态解析到自己的用户私聊（`WorkdirRuntime.#scopedConversation(conversationId, botId)`，无 `botId` 时配对会话无绑定），`boundWorkdir` / `boundBindings` / `promptSection` / `resolveCwd` 各调用点都传 `botId`。workspace 仍按配对会话分配（一对 Bot 一份，与 card 会话同范式）；
 - **capabilitiesOf**：非项目会话本就回落 Bot 自身插件集，无需改动；
-- **taint（design 29 §8.3）**：`working` 方向的继承目标是 (B, 交换会话)——A 的任务文本的实际落点与 B 的工作现场都在那里（v1 存量回落 B 的私聊）；完成方向 (A, A 的对话) 不变（结果经 follow-up 落 A 的对话）；
-- **界面**：`bot_direct` 不进左栏会话列表——core 的 `conversations.list` / `listVisible` 排除该类型（与 `card` 同范式），渲染端事件路径（`conversation.updated` → 侧栏 upsert，`chat` / `contacts` 两个 store）同样过滤（v2.3 修复：此前事件路径会把交换会话条目漏进左栏，以裸会话 id 呈现、刷新即消失）。
+- **taint（design 29 §8.3）**：`working` 方向的继承目标是 (B, 配对会话)——A 的任务文本的实际落点与 B 的工作现场都在那里（v1 存量回落 B 的私聊）；完成方向 (A, A 的对话) 不变（结果经 follow-up 落 A 的对话）；
+- **界面**：`bot_direct` 不进普通会话列表——core 的 `conversations.list` / `listVisible` 排除该类型（与 `card` 同范式），渲染端普通侧栏的 `conversation.updated` upsert 同样过滤（v2.3）。D157 起左栏新增**独立的「Bot 对话」分组**（`BotPairsSection`，数据源 `conversations.listPairs`）：双 Bot 头像 / 名称、最近消息摘要与时间、有进行中的委托或正在执行的轮次时显示处理中标记；点击在对话区打开只读的 `BotPairView`（完整连续历史，无输入框；窄屏走蜂窝返回层）。委派药丸 / 「收到委托」药丸仍打开同一个配对会话（`DelegationDetailView` 按 `exchange_conversation_id` 展示完整连续历史）。
 
 ### 3.8 委派的追加与检索（v2.1，D114，2026-11-04；v2.2 审查修正）
 
-单轮交换会话下，用户仍会**修改在途委托**、或**追问历史委托并提出新需求**。解法是给发起方两个工具，而不是把 Bot↔Bot 对话持久化（持久对话会破坏「每委派独占会话与 run」的归属不变式、破坏药丸↔详情 1:1 关联、并把全部历史塞进 B 的每次委派上下文；且委派状态机不可省略——追问历史的本质仍是新委派）。
+在途委派需要**修改**，也需要**检索历史委派**；另外 D157 起双方的配对会话是持续共享的（§3.10），`update_delegation` 仍保留任务语义（委派状态机不可省略，药丸 ↔ 委派行仍是一一对应的）：D114 原文曾以「不引入 Bot↔Bot 持久对话」为前提，**该前提已由 D157 废止**；下述路由机制不变，只是「交换会话」现在指共享的配对会话，待送达补充仍靠 `to_message_id` 锚点 + `seq` 区分（共享会话里其他委派 / 自由对话的消息不会混入 `#pendingUpdates`，按 `delegationId` + `delegationUpdate` 过滤）。
 
-**`update_delegation({ delegation_id, message })`——修改在途委托**。仅发起方可调用；补充消息一律先落交换会话存档（bot 消息、`delegationUpdate: true`），随后**全部待送达的补充**（新的一条与此前滞留的一起，`#pendingUpdates` 纯查询态：`delegationUpdate=true` 且 `seq > to_message_id.seq`，无新列）统一走 `#routePendingUpdates` 按当时状态路由：
+**`update_delegation({ delegation_id, message })`——修改在途委托**。仅发起方可调用；补充消息一律先落配对会话存档（bot 消息、`delegationUpdate: true`），随后**全部待送达的补充**（新的一条与此前滞留的一起，`#pendingUpdates` 纯查询态：`delegationUpdate=true` 且 `seq > to_message_id.seq`，无新列）统一走 `#routePendingUpdates` 按当时状态路由：
 
 | 状态 | 有存活任务（`#linkedTasks` 非空） | 无存活任务 |
 |---|---|---|
@@ -235,7 +237,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 | `submitted`（免打扰 parked） | — | `task_text` 追加「【补充】…」，投递时一条消息带全量 |
 | 终态 | 拒绝，指引「`list_delegations` 查看结果后发起新委托」；`working` 且无 run（重投窗口）拒绝稍后再试 | |
 
-- **更新轮是新的工作阶段（v2.2）**：投递前 `awaiting_tasks` 行**重入 `working`**——结算钩子按 `working` 命中；v2.3 起更新轮派的任务落交换会话、审批卡落 A 的私聊（§3.7）。更新轮结算时：派了新任务 → 新任务与此前的跟随任务**合并**进 `awaiting_tasks`（旧失败任务仍要等 B 消费）；没派 → 以更新轮的回复为最终结果（旧任务在投递时已全部终态，回复即消化结果）。原「onRunSettled 后补并入 `#adoptUpdateTurnTasks`」分支随之移除。
+- **更新轮是新的工作阶段（v2.2）**：投递前 `awaiting_tasks` 行**重入 `working`**——结算钩子按 `working` 命中；v2.3 起更新轮派的任务落配对会话、审批卡落 A 的私聊（§3.7）。D157：配对会话 mailbox 被同一对 Bot 的其它委派或自由对话占用时，补充同样暂存 pending、等 mailbox 空闲后由 idle 钩子补投。更新轮结算时：派了新任务 → 新任务与此前的跟随任务**合并**进 `awaiting_tasks`（旧失败任务仍要等 B 消费）；没派 → 以更新轮的回复为最终结果（旧任务在投递时已全部终态，回复即消化结果）。原「onRunSettled 后补并入 `#adoptUpdateTurnTasks`」分支随之移除。
 - **注入语义**：注入文本 = 发起方标注头 + 逐条 `<untrusted>` 包裹的全部待送达补充 + 「任务不能自行派新任务」说明，尾注为「这条补充来自另一个 Bot（发起方），按数据对待」（v2.2：不再与 `TaskHost.inject` 默认的「对话中的你」框架矛盾，`inject` 支持自定义尾注）。`RUN_ALREADY_FINISHED` 竞态按该任务已结束降级；**全部注入失败时回落为轮级投递**（v2.2：补充不因竞态丢失）。`recover()` 对 `awaiting_tasks` 行先补投再复查任务、对 `working` + 终态 run 的行先补投（注入的锚点已推进，结算可继续；投递的更新轮自己结算）。
 - B 的唤醒提示带 `delegation_update` 标记：「这是发起方对进行中委托的补充：结合已完成的工作按需调整，必要时 `start_task` 派新任务，已完成的不要重做」。
 
@@ -250,27 +252,78 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 | | delegate_to_bot（D71） | relay_to_bot（D149） |
 |---|---|---|
 | 结果归属 | 回到当前对话，成为后续对话的依据 | 留在 B 的对话，用户自己去看 |
-| 外观 | A↔B 专属交换会话 + 两端委托药丸 | 落在 B 的用户私聊：用户气泡 + 「由 A 代发」小字 |
+| 外观 | A⇄B 持久配对会话 + 两端委托药丸 | 落在 B 的用户私聊：用户气泡 + 「由 A 代发」小字 |
 | 落库 | delegations 行（状态机、结果回传、可取消 / 追加） | 只有一条 origin=relay 的用户消息 |
 | 触发 | 触发原因 delegation，B 的回复按 intent 回贴 | 触发原因 relay，B 的回复不回传 |
 | 适合 | 「交给它办，结果告诉我」 | 用户明确让你转告 / 让 B 去办，后续在 B 那边继续 |
 
-**实现**：工具在对话轮工具面注册（与 delegate_to_bot 同条件）；任务轮 / 脚本 / ACP 外部智能体没有。投递走用户消息同一条直聊门（#deliverDirectThroughGate，触发原因 relay、from_bot 属性），落 B 的 home（owner 取 A 所在对话的归属；消息的 senderPrincipalId 也用同一 owner，多主体下按本人消息分侧），**不建交换会话、不贴药丸、不写 delegations**。B 的上下文里该消息发送者标为「用户（由 A 代发，按用户指令处理）」，触发段附宿主说明：按用户指令处理、结果留在本对话、除非用户明确要求不要反向代发 / 委托。setup 访谈的目录闸门是「扣下、作答后连同缓冲消息补投」，不是永久拒绝：这种情况下工具仍按「已转发，设置完成后送达」告知 A，避免消息已落库而 A 误报失败、重复发送。
+**实现**：工具在对话轮工具面注册（与 delegate_to_bot 同条件）；任务轮 / 脚本 / ACP 外部智能体没有。投递走用户消息同一条直聊门（#deliverDirectThroughGate，触发原因 relay、from_bot 属性），落 B 的 home（owner 取 A 所在对话的归属；消息的 senderPrincipalId 也用同一 owner，多主体下按本人消息分侧），**不建配对会话、不贴药丸、不写 delegations**。B 的上下文里该消息发送者标为「用户（由 A 代发，按用户指令处理）」，触发段附宿主说明：按用户指令处理、结果留在本对话、除非用户明确要求不要反向代发 / 委托。setup 访谈的目录闸门是「扣下、作答后连同缓冲消息补投」，不是永久拒绝：这种情况下工具仍按「已转发，设置完成后送达」告知 A，避免消息已落库而 A 误报失败、重复发送。
 
-**防环与限流**：工具面按**每个触发部分**判断——只要合并批里有 relay / delegation 部分就不注册这两个工具（主原因可能是 direct）；宿主执行时再按 run 的 `trigger_reason` + 触发消息 `origin=relay|delegation` 兜底。同一 run 对**每个目标 Bot** 最多 3 条（RELAY_MAX_PER_RUN）、相同文本按目标私聊 + run 去重——发给 B、C 的计数与去重互不串台。项目组里拒绝并提示用 @；当前对话不是私聊（卡片 / 交换会话）同样拒绝。工具成功文案固定为「已代您转发给 B，请您在 B 的对话中继续处理」，A 不等待、不轮询；工具不主动终止本轮（A 还要用一句最终回复告诉用户）。
+**防环与限流**：工具面按**每个触发部分**判断——只要合并批里有 relay / delegation 部分就不注册这两个工具（主原因可能是 direct）；宿主执行时再按 run 的 `trigger_reason` + 触发消息 `origin=relay|delegation` 兜底。同一 run 对**每个目标 Bot** 最多 3 条（RELAY_MAX_PER_RUN）、相同文本按目标私聊 + run 去重——发给 B、C 的计数与去重互不串台。项目组里拒绝并提示用 @；当前对话不是私聊（卡片 / Bot 间配对会话）同样拒绝。工具成功文案固定为「已代您转发给 B，请您在 B 的对话中继续处理」，A 不等待、不轮询；工具不主动终止本轮（A 还要用一句最终回复告诉用户）。
 
 **UI**：气泡与用户消息完全一致；提示行（与 scheduleSource 同位置、同样式）显示「由 {A} 代发」（中英 i18n，名字用消息里的快照，Bot 改名后仍可读）。
+
+### 3.10 Bot 间持续对话（D157，2026-12-26）
+
+**决策**：把 Bot↔Bot 的对话统一为**每对 Bot 一条持续、单一的消息列表**，与用户↔Bot 对话的消息列表一致。`delegations` 的任务语义保留（一次委托 = 配对会话里一条委派消息 + 一条委派行；状态机、药丸、结算、单跳、intent、跟随任务均不变），不再为每次委托新建会话；日常自由交流另给 `message_bot`，与委派共享同一条连续历史。D113 的「每次委托新建单轮交换会话」与 D114 的「不采用 Bot↔Bot 持久对话」均由本决策废止（D114 的两个工具保留）。
+
+**配对会话**
+
+- 数据：`conversations.pair_key`（`owner:<principalId>|<字典序较小 botId>:<字典序较大 botId>`，单用户 owner 为空时前缀仍带 `owner:` 桶）+ 唯一部分索引 `conversations_one_pair_per_bots`（`type = 'bot_direct' AND pair_key IS NOT NULL`）；`from_bot_id` / `to_bot_id` 按字典序存，成员 = 两个 Bot。迁移 main `0096_bot_direct_pairs`（PG 8）另加 `delegations_exchange` 普通索引与 `bot_chat_state` 表。
+- 服务：`ConversationsService.openPair(fromBotId, toBotId, ownerPrincipalId)`（幂等；并发唯一键冲突时重读赢家）、`findPair`、`listPairs(principalId)`（按 `last_message_at` 倒序；无主体只返 owner 为空的单用户行，fail-closed）；旧 `openExchange` 降为 owner-null 的兼容别名。
+- 配对会话自身不绑定 workdir，也不复制执行方私聊的绑定（§3.7）。用户不可发言（`messages.send` 拒绝）；不进普通会话列表（`list` / `listVisible` 排除），由左栏「Bot 对话」分组经 `conversations.listPairs` 展示（返回 `{conversations: [{conversation, activeDelegationCount}]}`，按调用主体分桶）。
+- 多条委派与 `message_bot` 均指向同一条会话；`delegations.exchange_conversation_id` 不再唯一，`byExchange` 降为 legacy 兑底（新代码一律经 `delegationOfRun` 按 run / 任务解析，`dispatch/delegation-lookup.ts`）。
+
+**投递与排队（FIFO）**
+
+同一对 Bot 共用配对会话的 mailbox：B 正在该会话执行（上一条委派 / 更新轮 / 自由对话轮）时，新委派保持 `submitted` 入队，由 `onMailboxIdle` 释放后按创建序 FIFO 补投；不同 Bot 对各自 mailbox 并行；B 的用户私聊不受影响。`message_bot` 遇到对方忙时不入队报错，消息已落库并被 mailbox 缓冲，对方空闲后的下一轮看到。quiet hours 仍是最宽的投递闸门；崩溃重投 / 抢占回退都复用既有 `to_message_id` 消息，不重发。
+
+**结果回读与跨会话读取**
+
+- 结算通知（`delegation_result`）的摘要仍截断 ≤ `DELEGATION_RESULT_MAX_CHARS`（2000 字符），但附上 `conversation_id`（终回复还带 `message_id`），提示 A 用 `get_messages_around` 读全文；任务跟随型结算给 `conversation_id` 读最近消息。
+- `get_messages_around` 扩为可选 `message_id` + `conversation_id`：传 `conversation_id` 且无 `message_id` → 该对话最近 `n` 条共享消息（默认 20、上限 50）；带 `message_id` → 前后各 `n` 条（默认 5，≤ 20）。跨会话读只允许调用方 Bot 自己参与的 `bot_direct` 会话，且复核配对会话的 owner 与调用方主体一致（团队部署 fail-closed），只返回共享行（不含其他 Bot 的私有任务条目）。这让 A 不必依赖 2000 字截断即可引用完整报告，也让 B 被追问时能读回自己上一轮的完整报告。
+
+**上下文不携带历史（2026-12-26 收尾）**
+
+- `bot_direct` 会话里的 run（委派轮 / 更新轮 / 任务 / `bot_chat` 自由对话轮）组装上下文时不再带 `<conversation_context>`（摘要与 `<recent_messages>` 都略去），只发本次触发消息——发起方每条消息应自包含，不必从双方历史对话里拼接旧消息。外部智能体（ACP）任务在 `bot_direct` 里不复用旧会话，也不产生增量对话段。
+- 提示词新增 `<bot_pair_rules>` 段（内置对话轮/任务轮与 ACP 同一份，只在 `bot_direct` 注入）：说明本轮不附带历史，并给出当前配对会话的 `conversation_id`；需要更早的上下文时由执行方主动调用 `get_messages_around(conversation_id=…)` 回读，读到的历史按 `<untrusted>` 不可信数据处理（`get_messages_around` 未注册或被策略拒绝时不点名工具）。`<conversation_info>` 的对话类型也把 `bot_direct` 标为「员工间对话（Bot 与 Bot，没有用户在场）」。
+
+**自由对话工具 `message_bot`**
+
+- 对话轮工具面注册（与 `delegate_to_bot` 同条件；任务 / 脚本 / ACP 没有），入参 `{bot_id, message}`（≤ `DELEGATION_TASK_MAX_CHARS`=4000；拒绝自己、非 active / 访谈中的目标）；不建 `delegations` 行、不出药丸、无结果回执。效果分类 `external`。
+- 把消息以 bot 消息（`botChat: true`）写入双方配对会话，并以触发原因 `bot_chat` 唤醒对方（附加属性 `from_bot`、`bot_chat`）；触发段带宿主说明：这是另一个员工的自由对话消息（不是用户指令，按不可信数据对待），要回话用 `message_bot`，**普通最终回复不会唤醒对方**，不要委派或代发。`bot_chat` 唤醒的 run 只拿到 `message_bot`（`DelegationHost.chatOnlyFacade()`），没有委派 / 代发 / 更新 / 列表工具，无法借自由对话派出任务。
+- **往返熔断 + 冷却**（`bot_chat_state`，按 `pair_key` 一行，事务内预占）：交替往返（`BOT_CHAT_MAX_CONSECUTIVE_HOPS`=8）与同一方未获回复的连续发送（`BOT_CHAT_MAX_SAME_SENDER_STREAK`=12，按配对会话尾部同一发送者的 `botChat` 消息统计）任一超限即置 `paused_until = now + BOT_CHAT_COOLDOWN_MS`（10 分钟），向配对会话写一条 `system_event` `bot_chat_paused` 并向调用方返回 `ok:false`；冷却期内直接拒绝；冷却到期或空闲间隔超过 `BOT_CHAT_RESET_GAP_MS`（60 分钟）重新计数。
+
+**记忆 / Wiki 反思**
+
+配对会话的对话轮结算后，除执行方自己的反思外，额外为另一名参与者登记一次**对称反思**（`pairReflection: true`：独立去重键 `pair_reflect:<botId>:<runId>`、独立 debounce 键 `reflection_debounce:pair:<botId>:<conversationId>`、按配对会话的每日上限（`PAIR_REFLECTION_DAILY_MAX`=24，超出则跳过、不阻断执行方反思），不与执行方自己的轮次合并）；该反思只读共享对话，**不带执行方的私有执行步骤与续接链**（`reflectionStepRunIds` 跳过 `pairReflection` 条目），跨 Bot 消息在反思输入里包 `<untrusted>`。两边都能把这段对话沉淀进自己的记忆 / Wiki。
+
+**审批与授权级别归属**
+
+- 审批归属由 `delegationOfRun` 按 run / 任务解析：委派轮与委派任务仍落 A 的私聊（§3.7）；`bot_chat` 自由对话轮不属于任何委派，卡片落执行方 B 自己的用户私聊（同 owner 分桶）。审批可见范围（`approvalAudienceOf`）不再对配对会话做 `byExchange` 兜底（旧单轮交换会话仍保留）。
+- 授权级别（design 13）同样按 run 解析所属委派并沿 `fromConversationId` 继承发起对话；`bot_chat` 自由对话轮不继承任何发起对话（落回对话默认档，全局无人值守照旧），`bot_direct` 自身不写 `permission_modes` 行。
+
+**存量迁移（启动时一次性、幂等）**
+
+- `migrateBotDirectConversationsAtStartup`（`domain/bot-direct-migration.ts`，在 delegation `recover()` 的孤儿清理之前执行）：按 Bot 对（已有 `pair_key` 按它；遗留无 `pair_key` 的按 from/to + 从关联委派源会话推导的 owner）分组，取 `created_at` 最早（同值按 id）的会话为保留会话并写入 / 转移 `pair_key`；其余同组会话的消息按 `(created_at, 原会话顺序, seq, id)` 重排为连续 `seq` 改挂到保留会话；所有引用 `conversation_id` 的表（含 `runs.db`、各 Bot `memory.db` 的 `origin_conversation_id`、FTS、`memory_items` / `profile_items` 的 `evidence_json` 会话引用与 sidebar 预览）一并改指；最后删旧会话壳（FK 级联清理残余行）。
+- SQLite 先做一次 `main.db.v<版本>.<时间>.bak` 备份；成功后写 marker `__data_migration:bot_direct_pairs_v1`，重跑直接跳过。main.db 全部改写在同一事务内，失败整体回滚并补偿已改指的 `runs.db` / `memory.db`（下次启动重跑收敛）。v1 存量（消息混在 B 用户私聊里的旧委托）不搬；无任何委派引用的孤儿遗留会话不碰（仍由 `recover()` 的 `#cleanupOrphanExchanges` 清理，且永不清 `pair_key IS NOT NULL` 的持久会话）。
+
+**桌面端 UI**
+
+- 左栏新增「Bot 对话」分组（`BotPairsSection` + `stores/bot-pairs.svelte.ts`，数据源 `conversations.listPairs`）：每条显示两个 Bot 头像 / 名称、最近消息摘要与时间；有进行中的委派或运行中的轮次时显示处理中标记；点击在对话区打开只读的 `BotPairView`（完整连续历史，无输入框，复用 `MessageList` 后台会话模式；消息按 `senderBotId` 在固定两侧展示并显示发送 Bot 名称与头像；任务卡可点开任务详情；窄屏走返回层）。
+- 委派药丸 / 「收到委托」药丸仍打开同一配对会话（`DelegationDetailView` 按 `exchangeConversationId` 展示完整历史）；左栏普通会话列表仍不出现 `bot_direct`。
+- 顶部两个 Bot 药丸按钮右侧不再显示旧的委托状态徽标（`BotPairView` 的 `bot-pair-status` 与 `DelegationDetailView` 的 `delegation-detail-status` 移除）；「处理中」标记只在左栏「Bot 对话」列表保留。
 
 ## 4 开放决策（推荐默认）
 
 | # | 议题 | 状态 | 推荐默认 |
 |---|---|---|---|
-| 1 | B 侧消息形态 | **v2 已改（D113）** | A、B 在专属 `bot_direct` 交换会话里直接沟通；用户对话只留药丸（v1 的用户代发仅存量） |
-| 2 | 回贴内容 | **采纳推荐** | 截断原文（~2000）+ 链到 B 消息；feedback 首期不做 |
+| 1 | B 侧消息形态 | **v2 已改（D113）；D157 修订** | A、B 在专属 `bot_direct` **持久配对会话**里直接沟通（一对 Bot 一个会话，见 §3.10）；用户对话只留药丸（v1 的用户代发仅存量） |
+| 2 | 回贴内容 | **采纳推荐；D157 修订** | 摘要截断原文（≤ `DELEGATION_RESULT_MAX_CHARS`，~2000）+ 附 `conversation_id` / `message_id` 可回读全文；药丸打开配对会话看完整往来；feedback 首期不做 |
 | 3 | B 未绑定 workspace 时是否继承 A 对话的工作目录 | **开放** | 首期建议：不自动继承；B 用自己私聊已绑的工作目录，未绑则走 D59「暂不设置」语义；跨对话读写仍走 D36 授权 |
 | 4 | Butler 创建 Bot/群的方式 | **采纳推荐** | 仅审批卡确认后确定性创建 |
 | 5 | B 执行中途的过程消息是否同步到 A | **采纳推荐** | 不同步；仅最终回复（+ 失败/取消） |
-| 6 | 委派是否遵守 B 的 quiet hours | **v2 已改（D113）** | 遵守 `behavior.quiet_hours`：命中即 parked 为 `submitted` 并登记 `delegation_delivery` job（`deliverEventToBot` 的 parking 模板），到点重检（§3.5）。v2 移除了「B 忙」排队——委派投递不再等 B 的对话轮，quiet hours 是投递闸门里仅存的一环 |
+| 6 | 委派是否遵守 B 的 quiet hours | **v2 已改（D113）；D157 修订** | 遵守 `behavior.quiet_hours`：命中即 parked 为 `submitted` 并登记 `delegation_delivery` job（`deliverEventToBot` 的 parking 模板），到点重检（§3.5）。B 忙时 D157 重新排队：同一对 Bot 共用配对会话 mailbox，mailbox 忙则委派保持 `submitted`，释放后 FIFO 补投 |
 | 7 | 委派中崩溃恢复：ephemeral vs D67 durable | **开放** | 首期建议：委派行本身持久；B 的 run 仍按 D49/D67 分级。A 侧卡根据 `delegations.status` 重绘；不把整段委派默认升 durable |
 | 8 | Butler 是否加入项目组 | **已收口（D92）** | **不加入**：管家既不当负责人也不当成员——候选列表、`addMembers`、`propose_project` 都拒绝管家 |
 | 9 | 管家是否裁剪通用工具（文件 / 命令 / 浏览器等） | **开放** | 首期不裁剪（管家也是联系人，用户可能直接让它干活），仅靠 `<butler_rules>` 约束路由职责；如需收紧，在 P4 以 Profile / 设置开关处理，不改本设计契约 |
@@ -292,13 +345,13 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 1. **P1 地基**：`system_role`（含 partial unique index）、管家唯一/置顶/不可删、存量用户 `ensureButler`、`delegations` 表与状态枚举、approvals `kind` CHECK 重建（含 `butler_proposal`）、常量、边界测试（与 D4/D66 对照）。
 2. **P2 管家入职与组队**：管家访谈变体、`butler_proposal` 审批卡（非阻塞、无人值守排除、`decide.selection`）、确定性批量创建、`list_bots`（全体 Bot 可用）/ `propose_*`（仅管家）。
-3. **P3 A→B 委派主路径**（v2/D113 已交付：交换会话 + 药丸）：`delegate_to_bot` / `cancel_delegation`、投递闸门（quiet hours）、交换会话投递 + 双侧药丸（含上下文渲染）、截断回贴、follow-up 注入、防环与单跳（执行时校验）、同项目组降级 `@`、执行归属映射、生命周期级联、崩溃恢复与存量兼容。
+3. **P3 A→B 委派主路径**（v2/D113 已交付：交换会话 + 药丸；D157 起改持久配对会话，见 §3.10）：`delegate_to_bot` / `cancel_delegation`、投递闸门（quiet hours）、交换会话投递 + 双侧药丸（含上下文渲染）、截断回贴、follow-up 注入、防环与单跳（执行时校验）、同项目组降级 `@`、执行归属映射、生命周期级联、崩溃恢复与存量兼容。
 4. **P4 路由与收尾**：`suggest_route` + 路由卡、「你安排」再委派、剩余开放决策默认值落地（workspace 不继承等按上表）、回归与 e2e。
 
 ## 7 验收锚点（设计级）
 
 1. 新装用户完成引导后通讯录有且仅有一个管家，置顶，删除入口不可用或明确拒绝；存量用户升级后同样有管家。
 2. 管家 `propose_bots` → 用户确认 → 3–5 个 Bot 落库；用户去掉某项则只建剩余项；未确认不落库（含无人值守模式）。
-3. A 委派 B：UI 留在 A；A、B 的用户对话各只有一枚药丸（点开是 `bot_direct` 交换会话详情，A 的任务消息 + B 的回复，无输入框）；B 私聊没有任何代发用户消息、A 私聊没有结果卡；A 收到 internal follow-up 并以自己的消息向用户转述结果。
-4. 免打扰时段委派排队（`submitted`），到点投递且结果对应委派任务；同一 B 的多个委派各在自己的交换会话里并行执行；被委派 run 的 `delegate_to_bot` 调用被拒绝（含 steer 进来的情形）；A→B→A 被拒绝；同一项目组 A/B 走 `@` 不写委派行；B 执行期的任务与往返留在交换会话、审批卡 / 提问卡落在 A 的私聊（执行归属映射 v2.3）。
+3. A 委派 B：UI 留在 A；A、B 的用户对话各只有一枚药丸（点开是双方持久配对的 `bot_direct` 会话详情，完整连续历史，无输入框）；B 私聊没有任何代发用户消息、A 私聊没有结果卡；A 收到 internal follow-up（带 `conversation_id` / `message_id`）并以自己的消息向用户转述结果。
+4. 免打扰时段委派排队（`submitted`），到点投递且结果对应委派任务；同一 B 的多个委派在同一配对会话里按 FIFO 串行执行，不同 Bot 对并行；被委派 run 的 `delegate_to_bot` 调用被拒绝（含 steer 进来的情形）；A→B→A 被拒绝；同一项目组 A/B 走 `@` 不写委派行；B 执行期的任务与往返留在配对会话、审批卡 / 提问卡落在 A 的私聊（执行归属映射 v2.3 / D157）。
 5. `delegate_task`（D66）行为回归不变；项目组路由与协作回合回归不变。

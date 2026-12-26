@@ -108,7 +108,10 @@
     audioLoads[artifact.path] = { url: null, failed: false };
     void loadArtifactPreview(conversationId, artifact)
       .then((data) => {
-        audioLoads[artifact.path] = { url: base64ObjectUrl(data.dataBase64, data.mime), failed: false };
+        audioLoads[artifact.path] = {
+          url: base64ObjectUrl(data.dataBase64, data.mime),
+          failed: false,
+        };
       })
       .catch(() => {
         audioLoads[artifact.path] = { url: null, failed: true };
@@ -170,19 +173,16 @@
     data-change={artifact.change}
     data-kind={kind}
   >
-    {#if artifact.change === 'deleted'}
-      <div class="flex min-w-0 flex-1 items-center gap-2.5" data-testid="message-artifact-card">
-        {@render fileRow(artifact, kind, Icon)}
-      </div>
-    {:else}
-      <button
-        type="button"
-        class="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-        onclick={() => openArtifact(artifact)}
-        data-testid="message-artifact-card"
-      >
-        {@render fileRow(artifact, kind, Icon)}
-      </button>
+    <!-- 已删除的文件同样可点：预览层给出「文件已被删除」说明与打开位置 / 打开方式 / 复制路径。 -->
+    <button
+      type="button"
+      class="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+      onclick={() => openArtifact(artifact)}
+      data-testid="message-artifact-card"
+    >
+      {@render fileRow(artifact, kind, Icon)}
+    </button>
+    {#if artifact.change !== 'deleted'}
       <FileOpenActions path={artifact.path} testId={actionsTestId} />
     {/if}
   </div>

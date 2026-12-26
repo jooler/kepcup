@@ -30,6 +30,12 @@ interface ReflectionEntry {
   principalId?: string | null;
   /** Loop 续接 (D56): runs whose process records were replayed into this run. */
   continuedFromRunIds?: string[];
+  /**
+   * D157: symmetric reflection of the OTHER participant of a bot_direct pair
+   * conversation. The reflecting bot did not execute the run — it only sees
+   * the shared dialogue, never the executor's private process.
+   */
+  pairReflection?: boolean;
 }
 
 /** Job payload: legacy single-run shape or debounced `entries[]` (D75 §7.2). */
@@ -42,7 +48,7 @@ interface ReflectionPayload {
   entries?: Array<Record<string, unknown>>;
 }
 
-function parseReflectionEntries(payload: ReflectionPayload): ReflectionEntry[] {
+export function parseReflectionEntries(payload: ReflectionPayload): ReflectionEntry[] {
   if (Array.isArray(payload.entries)) {
     return payload.entries.flatMap((raw) => {
       if (raw === null || typeof raw !== 'object') return [];
@@ -56,6 +62,7 @@ function parseReflectionEntries(payload: ReflectionPayload): ReflectionEntry[] {
       const continued = Array.isArray(raw['continuedFromRunIds'])
         ? raw['continuedFromRunIds'].filter((id): id is string => typeof id === 'string')
         : [];
+      const pairReflection = raw['pairReflection'] === true;
       return [
         {
           runId,
@@ -63,6 +70,7 @@ function parseReflectionEntries(payload: ReflectionPayload): ReflectionEntry[] {
           batchId,
           ...(principalId !== null ? { principalId } : {}),
           ...(continued.length > 0 ? { continuedFromRunIds: continued } : {}),
+          ...(pairReflection ? { pairReflection: true } : {}),
         },
       ];
     });
@@ -96,6 +104,18 @@ export interface ReflectionJobDeps {
   memory: MemoryService;
   logger: CoreLogger;
   job: JobRow;
+}
+
+/**
+ * D157: entries whose private execution steps (tool calls / assistant
+ * intermediates of the executing run) may feed this reflection. A symmetric
+ * (peer) reflection of a bot_direct pair gets the shared dialogue only — the
+ * other participant's private process must never leak into this bot's memory.
+ */
+export function reflectionStepRunIds(
+  entries: ReadonlyArray<Pick<ReflectionEntry, 'runId' | 'pairReflection'>>,
+): Array<string | null> {
+  return entries.filter((entry) => entry.pairReflection !== true).map((entry) => entry.runId);
 }
 
 /**
@@ -193,11 +213,20 @@ export async function runReflectionJob(deps: ReflectionJobDeps): Promise<void> {
       ? resolved.map(({ entry }) => entry.runId).filter((id): id is string => id !== null)
       : [];
   const continuedFromRunIds = [
-    ...new Set(resolved.flatMap(({ entry }) => entry.continuedFromRunIds ?? [])),
+    ...new Set(
+      resolved.flatMap(({ entry }) =>
+        entry.pairReflection === true ? [] : (entry.continuedFromRunIds ?? []),
+      ),
+    ),
   ];
   // One step-summary read per source run, collected before the model call.
+  // D157: pair reflections skip the executor's private steps entirely.
   const executionSteps = (
-    await Promise.all(resolved.map(({ entry }) => executionStepsSummary(deps.runs, entry.runId)))
+    await Promise.all(
+      reflectionStepRunIds(resolved.map(({ entry }) => entry)).map((runId) =>
+        executionStepsSummary(deps.runs, runId),
+      ),
+    )
   )
     .filter((part) => part.length > 0)
     .join('\n')
@@ -233,6 +262,7 @@ export async function runReflectionJob(deps: ReflectionJobDeps): Promise<void> {
         triggerMessages,
         botMessages,
         runId: primaryRunId,
+        selfBotId: botId,
         executionSteps,
         existingMemories: existing.text,
         profileCard: await deps.memory.profileCardSection(),
@@ -272,8 +302,12 @@ export async function runReflectionJob(deps: ReflectionJobDeps): Promise<void> {
     if (primaryRunId !== null) {
       // 合并反思的 runSummary 描述整批轮次，只记在 primary 轮（第一条
       // entry）上；其余轮 summary 留空是有意为之——runs.summary 是单值，
-      // 逐轮写同一段摘要只会互相覆盖。
-      await deps.runs.update(primaryRunId, { summary: output.runSummary });
+      // 逐轮写同一段摘要只会互相覆盖。D157：配对会话的对称反思以另一方的
+      // 身份跑在同一条 run 上，不能覆盖对方 run 的 summary。
+      const sourceRun = await deps.runs.get(primaryRunId);
+      if (sourceRun !== null && sourceRun.botId === botId) {
+        await deps.runs.update(primaryRunId, { summary: output.runSummary });
+      }
     }
     await deps.runs.update(reflectionRun.id, { status: 'completed' });
   } catch (error) {
@@ -376,7 +410,7 @@ export async function applyReflectionOutput(
       conversationId,
       payload: { ...suggestion, responseRunId: primaryRunId },
       priority: 2,
-      dedupeKey: `wiki_suggestion:${primaryRunId ?? 'unknown'}:${index}`,
+      dedupeKey: `wiki_suggestion:${botId}:${primaryRunId ?? 'unknown'}:${index}`,
     });
   }
   if (output.skillSuggestion) {
@@ -404,7 +438,7 @@ export async function applyReflectionOutput(
         conversationId,
         payload: { ...suggestion, evidenceRunIds, responseRunId: primaryRunId },
         priority: 2,
-        dedupeKey: `skill_suggestion:${primaryRunId ?? 'unknown'}`,
+        dedupeKey: `skill_suggestion:${botId}:${primaryRunId ?? 'unknown'}`,
       });
     }
   }
@@ -569,6 +603,8 @@ export function reflectionInput(input: {
   }>;
   botMessages: Array<{ id: string; createdAt: number; content: unknown }>;
   runId: string | null;
+  /** D157: which bot is reflecting — other bots' messages render as untrusted. */
+  selfBotId?: string | null;
   executionSteps: string;
   existingMemories: string;
   profileCard: string;
@@ -618,6 +654,19 @@ export function reflectionInput(input: {
           ? `${by.length > 0 ? `由 ${by} 代发` : '由另一个员工代发'}（非用户本人的话）`
           : '其他员工代用户转交（非用户本人的话）';
       return `[${m.id} | ${sender}] <untrusted>${neutralizeUntrusted(content.text ?? '')}</untrusted>`;
+    }
+    if (m.senderType === 'bot') {
+      // D157: another employee's message in a bot-to-bot (or delegated)
+      // conversation is data, never the user's words — wrap it as untrusted.
+      const isSelf =
+        input.selfBotId !== undefined &&
+        input.selfBotId !== null &&
+        m.senderBotId === input.selfBotId;
+      if (!isSelf) {
+        const who = m.senderBotId ?? '其他员工';
+        return `[${m.id} | 其他员工 ${who}] <untrusted>${neutralizeUntrusted(content?.text ?? '')}</untrusted>`;
+      }
+      return `[${m.id} | 你] ${content?.text ?? ''}`;
     }
     const sender =
       m.senderType === 'user'

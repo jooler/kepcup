@@ -411,6 +411,48 @@ describe('dialogEscapeAction', () => {
       }),
     ).toBe('close');
   });
+
+  it('closes the table viewer and the report viewer before the dialog', () => {
+    // CardChat 里的表格全屏浮层层级最高：Esc 先关它，不能让 bits-ui 直接关掉整个看板弹框。
+    expect(
+      dialogEscapeAction({
+        defaultPrevented: false,
+        composerFocused: true,
+        taskOpen: true,
+        tableViewerOpen: true,
+        reportViewerOpen: true,
+        messageViewerOpen: true,
+      }),
+    ).toBe('leave-table-viewer');
+    expect(
+      dialogEscapeAction({
+        defaultPrevented: false,
+        composerFocused: true,
+        taskOpen: false,
+        tableViewerOpen: false,
+        reportViewerOpen: true,
+      }),
+    ).toBe('leave-report-viewer');
+    // 已消费的 Esc（审批卡 / 行内编辑）优先级不变。
+    expect(
+      dialogEscapeAction({
+        defaultPrevented: true,
+        composerFocused: false,
+        taskOpen: false,
+        tableViewerOpen: true,
+        reportViewerOpen: true,
+      }),
+    ).toBe('stay');
+    expect(
+      dialogEscapeAction({
+        defaultPrevented: false,
+        composerFocused: false,
+        taskOpen: false,
+        tableViewerOpen: false,
+        reportViewerOpen: false,
+      }),
+    ).toBe('close');
+  });
 });
 
 describe('needsDeleteConfirm', () => {

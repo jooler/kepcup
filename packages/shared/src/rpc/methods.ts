@@ -1,13 +1,19 @@
 import { z } from 'zod';
 import { agentCatalogEntrySchema } from '../domain/agent-catalog.js';
 import {
+  gitBranchesResultSchema,
   gitCommitFilesResultSchema,
   gitCommitResultSchema,
   gitDiffResultSchema,
   gitLogFilterSchema,
   gitLogResultSchema,
   gitMutationResultSchema,
+  gitRemoteTagsResultSchema,
+  gitRemotesResultSchema,
+  gitStashesResultSchema,
+  gitStashPushResultSchema,
   gitStatusResultSchema,
+  gitTagsResultSchema,
 } from '../domain/git.js';
 import { askUserValuesSchema } from '../domain/ask-user.js';
 import { COMPUTER_INVOKE_METHODS, computerProviderCapabilitiesSchema } from '../domain/computer.js';
@@ -275,6 +281,7 @@ import {
   wikiPageSchema,
   wikiSearchHitSchema,
   type ProviderInfo,
+  type WebSearchKeyState,
   fetchedProviderModelSchema,
 } from '../domain/types.js';
 import { wikiOwnerSchema } from '../domain/wiki.js';
@@ -828,8 +835,6 @@ export const settingsUpdateInputSchema = z.object({
   botHomeTrusted: z.boolean().optional(),
   /** 真实浏览器可选驱动（平铺布尔，全局 user-only 安全开关，默认关闭）。 */
   browserRealEnabled: z.boolean().optional(),
-  /** 真实浏览器允许域名白名单（换行 / 逗号分隔的域名后缀，空 = 仅网络规则）。 */
-  browserRealAllowedOrigins: z.string().max(20_000).optional(),
   /** 连接应用设置（D73 P2）：部分 patch；只开放 `developerMode`（其余字段 core 自有）。 */
   apps: z
     .object({
@@ -1520,6 +1525,17 @@ export const conversationsListOutputSchema = z.object({
   conversations: z.array(conversationSchema),
 });
 /**
+ * Bot↔Bot 持久配对会话列表项（D157）：会话视图（含最近消息预览）+ 进行中的
+ * 委托数（左栏「处理中」标记的数据源）。
+ */
+export const botPairConversationSchema = z.object({
+  conversation: conversationSchema,
+  activeDelegationCount: z.number().int().min(0),
+});
+export const conversationsListPairsOutputSchema = z.object({
+  conversations: z.array(botPairConversationSchema),
+});
+/**
  * 通讯录名册：所有会话（含已从对话列表移除的归档会话），带 Bot / 成员头像预览。
  * 对话列表用 `conversations.list`（不含归档）；通讯录用这一份。
  */
@@ -1863,8 +1879,17 @@ export const filesPreviewOutputSchema = z.object({
 
 export const webSearchTestInputSchema = z.object({
   provider: webSearchProviderSchema,
-  /** 未保存时先用入参 key 测试（不落库）；缺省读已存的 `websearch:{provider}`。 */
+  /**
+   * 未保存时先用入参 key 测试（不落库）；缺省 = 用已存 Key 池里首个启用的 Key。
+   * 与 `keyIndex` 互斥。
+   */
   key: z.string().min(1).max(500).optional(),
+  /**
+   * 只测某一条已存 Key（`websearch.keys` 的 `keyPreviews` 下标，0-based）：
+   * core 从密钥表解析该条 Key 作为本次探测值（明文不出 core）；停用的 Key
+   * 也可显式测试。与 `key` 互斥。
+   */
+  keyIndex: z.number().int().min(0).optional(),
 });
 export const webSearchTestOutputSchema = z.object({
   ok: z.boolean(),
@@ -1878,6 +1903,23 @@ export const webSearchSetKeyInputSchema = z.object({
   key: z.string().min(1).max(500),
 });
 export const webSearchRemoveKeyInputSchema = z.object({ provider: webSearchProviderSchema });
+/** 追加一个 Key（同一检索供应商的多个 Key 轮流使用）；setKey 仍是整体替换。 */
+export const webSearchAddKeyInputSchema = webSearchSetKeyInputSchema;
+/** 按下标删除一条已存 Key（其余条目重新编号，标注保留）。 */
+export const webSearchRemoveKeyAtInputSchema = z.object({
+  provider: webSearchProviderSchema,
+  index: z.number().int().min(0),
+});
+/** 更新单个 Key 的标注：别名（空串清除，上限 100 字符）与启停。 */
+export const webSearchSetKeyMetaInputSchema = z.object({
+  provider: webSearchProviderSchema,
+  index: z.number().int().min(0),
+  alias: z.string().max(100).optional(),
+  enabled: z.boolean().optional(),
+});
+export const webSearchKeysOutputSchema = z.object({
+  providers: z.custom<WebSearchKeyState[]>((value) => Array.isArray(value)),
+});
 
 // --- runs -----------------------------------------------------------------
 
@@ -2359,11 +2401,229 @@ export const gitCommitInputSchema = z.object({
   message: z.string().max(GIT_COMMIT_MESSAGE_MAX_CHARS),
   /** Stage all working-tree changes in the workdir subtree before committing. */
   stageAll: z.boolean().default(false),
+  /** Amend the last commit (`--amend`); an empty message reuses the previous one. */
+  amend: z.boolean().default(false),
+  /** Add a Signed-off-by trailer (`--signoff`). */
+  signoff: z.boolean().default(false),
 });
 export const gitStageOutputSchema = gitMutationResultSchema;
 export const gitUnstageOutputSchema = gitMutationResultSchema;
 export const gitDiscardOutputSchema = gitMutationResultSchema;
 export const gitCommitOutputSchema = gitCommitResultSchema;
+
+// --- git branches / tags / remotes / stashes / network ----------------------
+
+function hasControlChar(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/** Ref token (branch / tag / remote ref / sha) accepted by git commands. */
+export function isSafeGitRefName(value: string): boolean {
+  if (value.length === 0 || value.length > 255) return false;
+  if (
+    value.startsWith('-') ||
+    value.startsWith('/') ||
+    value.endsWith('/') ||
+    value.endsWith('.') ||
+    value.endsWith('.lock')
+  ) {
+    return false;
+  }
+  if (value.includes('..') || value.includes('//') || value.includes('@{')) return false;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x20 || code === 0x7f) return false;
+    if ('~^:?*[\\'.includes(value[index]!)) return false;
+  }
+  return true;
+}
+
+const gitRefNameSchema = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine(isSafeGitRefName, 'Invalid git ref name');
+
+const gitRemoteNameSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, 'Invalid remote name');
+
+const gitRemoteUrlSchema = z
+  .string()
+  .min(1)
+  .max(2048)
+  .refine((value) => !hasControlChar(value) && !value.startsWith('-'), 'Invalid remote URL');
+
+const gitStashMessageSchema = z.string().max(500);
+
+// Local-only read RPCs (shared read surface, conversation-scoped like git.log).
+export const gitBranchesInputSchema = z.object({ conversationId: z.string().min(1) });
+export const gitBranchesOutputSchema = gitBranchesResultSchema;
+export const gitTagsInputSchema = z.object({ conversationId: z.string().min(1) });
+export const gitTagsOutputSchema = gitTagsResultSchema;
+export const gitRemotesInputSchema = z.object({ conversationId: z.string().min(1) });
+export const gitRemotesOutputSchema = gitRemotesResultSchema;
+export const gitStashesInputSchema = z.object({ conversationId: z.string().min(1) });
+export const gitStashesOutputSchema = gitStashesResultSchema;
+
+// Local desktop-only mutations and network operations.
+export const gitCheckoutInputSchema = z.object({
+  conversationId: z.string().min(1),
+  /** Existing branch / remote branch / tag / commit, or the new branch name when `create` is true. */
+  ref: gitRefNameSchema,
+  /** Create a new branch named `ref` and check it out. */
+  create: z.boolean().default(false),
+  /** Optional start point when creating a branch (defaults to HEAD). */
+  startPoint: gitRefNameSchema.nullable().optional(),
+});
+export const gitCheckoutOutputSchema = gitMutationResultSchema;
+export const gitPullInputSchema = z.object({
+  conversationId: z.string().min(1),
+  /** Rebase local commits on top of the upstream (`pull --rebase`). */
+  rebase: z.boolean().default(false),
+  /** Explicit remote/branch for "Pull from..." (`git pull <remote> <branch>`). */
+  remote: gitRemoteNameSchema.optional(),
+  branch: gitRefNameSchema.optional(),
+});
+export const gitPullOutputSchema = gitMutationResultSchema;
+export const gitPushInputSchema = z.object({
+  conversationId: z.string().min(1),
+  remote: gitRefNameSchema.optional(),
+  branch: gitRefNameSchema.optional(),
+  setUpstream: z.boolean().default(false),
+  /** Uses `--force-with-lease` (never a bare `--force`). */
+  force: z.boolean().default(false),
+});
+export const gitPushOutputSchema = gitMutationResultSchema;
+export const gitFetchInputSchema = z.object({
+  conversationId: z.string().min(1),
+  remote: gitRefNameSchema.optional(),
+  /** `git fetch --prune` */
+  prune: z.boolean().default(false),
+  /** `git fetch --all` (Fetch From All Remotes) */
+  all: z.boolean().default(false),
+});
+export const gitFetchOutputSchema = gitMutationResultSchema;
+export const gitBranchCreateInputSchema = z.object({
+  conversationId: z.string().min(1),
+  name: gitRefNameSchema,
+  checkout: z.boolean().default(false),
+  startPoint: gitRefNameSchema.nullable().optional(),
+});
+export const gitBranchCreateOutputSchema = gitMutationResultSchema;
+export const gitBranchDeleteInputSchema = z.object({
+  conversationId: z.string().min(1),
+  name: gitRefNameSchema,
+  force: z.boolean().default(false),
+});
+export const gitBranchDeleteOutputSchema = gitMutationResultSchema;
+export const gitBranchRenameInputSchema = z.object({
+  conversationId: z.string().min(1),
+  oldName: gitRefNameSchema,
+  newName: gitRefNameSchema,
+});
+export const gitBranchRenameOutputSchema = gitMutationResultSchema;
+export const gitUndoCommitInputSchema = z.object({ conversationId: z.string().min(1) });
+export const gitUndoCommitOutputSchema = gitMutationResultSchema;
+export const gitRemoteAddInputSchema = z.object({
+  conversationId: z.string().min(1),
+  name: gitRemoteNameSchema,
+  url: gitRemoteUrlSchema,
+});
+export const gitRemoteAddOutputSchema = gitMutationResultSchema;
+export const gitRemoteSetUrlInputSchema = z.object({
+  conversationId: z.string().min(1),
+  name: gitRemoteNameSchema,
+  url: gitRemoteUrlSchema,
+});
+export const gitRemoteSetUrlOutputSchema = gitMutationResultSchema;
+export const gitRemoteRemoveInputSchema = z.object({
+  conversationId: z.string().min(1),
+  name: gitRemoteNameSchema,
+});
+export const gitRemoteRemoveOutputSchema = gitMutationResultSchema;
+export const gitStashPushInputSchema = z.object({
+  conversationId: z.string().min(1),
+  message: gitStashMessageSchema.optional(),
+  includeUntracked: z.boolean().default(false),
+  /** Only stash staged (index) changes (`git stash push --staged`). */
+  staged: z.boolean().default(false),
+});
+export const gitStashPushOutputSchema = gitStashPushResultSchema;
+export const gitStashDropAllInputSchema = z.object({ conversationId: z.string().min(1) });
+export const gitStashDropAllOutputSchema = gitMutationResultSchema;
+export const gitStashApplyInputSchema = z.object({
+  conversationId: z.string().min(1),
+  index: z.number().int().min(0).max(999),
+  pop: z.boolean().default(false),
+});
+export const gitStashApplyOutputSchema = gitMutationResultSchema;
+export const gitStashDropInputSchema = z.object({
+  conversationId: z.string().min(1),
+  index: z.number().int().min(0).max(999),
+});
+export const gitStashDropOutputSchema = gitMutationResultSchema;
+export const gitTagCreateInputSchema = z.object({
+  conversationId: z.string().min(1),
+  name: gitRefNameSchema,
+  message: gitStashMessageSchema.optional(),
+  target: gitRefNameSchema.nullable().optional(),
+});
+export const gitTagCreateOutputSchema = gitMutationResultSchema;
+export const gitTagDeleteInputSchema = z.object({
+  conversationId: z.string().min(1),
+  name: gitRefNameSchema,
+});
+export const gitTagDeleteOutputSchema = gitMutationResultSchema;
+export const gitPushTagsInputSchema = z.object({
+  conversationId: z.string().min(1),
+  remote: gitRefNameSchema.optional(),
+});
+export const gitPushTagsOutputSchema = gitMutationResultSchema;
+export const gitMergeInputSchema = z.object({
+  conversationId: z.string().min(1),
+  ref: gitRefNameSchema,
+});
+export const gitMergeOutputSchema = gitMutationResultSchema;
+export const gitRebaseInputSchema = z.object({
+  conversationId: z.string().min(1),
+  ref: gitRefNameSchema,
+});
+export const gitRebaseOutputSchema = gitMutationResultSchema;
+export const gitRebaseAbortInputSchema = z.object({ conversationId: z.string().min(1) });
+export const gitRebaseAbortOutputSchema = gitMutationResultSchema;
+export const gitBranchDeleteRemoteInputSchema = z.object({
+  conversationId: z.string().min(1),
+  remote: gitRemoteNameSchema,
+  branch: gitRefNameSchema,
+});
+export const gitBranchDeleteRemoteOutputSchema = gitMutationResultSchema;
+export const gitTagDeleteRemoteInputSchema = z.object({
+  conversationId: z.string().min(1),
+  remote: gitRemoteNameSchema,
+  name: gitRefNameSchema,
+});
+export const gitTagDeleteRemoteOutputSchema = gitMutationResultSchema;
+export const gitTagListRemoteInputSchema = z.object({
+  conversationId: z.string().min(1),
+  remote: gitRemoteNameSchema,
+});
+export const gitTagListRemoteOutputSchema = gitRemoteTagsResultSchema;
+export const gitWorktreeCreateInputSchema = z.object({
+  conversationId: z.string().min(1),
+  path: z.string().min(1).max(4096),
+  /** New branch to create and check out in the worktree; omitted = detached worktree. */
+  branch: gitRefNameSchema.optional(),
+  /** Commit-ish the worktree starts at (defaults to HEAD). */
+  commitish: gitRefNameSchema.optional(),
+});
+export const gitWorktreeCreateOutputSchema = gitMutationResultSchema;
 
 // --- environment (P06) -------------------------------------------------------
 
@@ -3104,16 +3364,8 @@ export type BrowserFetchTextOutput = z.infer<typeof browserFetchTextOutputSchema
 // Served by the MAIN process on port B：同一组 browser.* 形态（独立 realBrowser.*
 // 方法名，由 core 按设置路由）。扩展连接本地 relay 后用 chrome.debugger 执行 CDP。
 
-/** 真实浏览器允许域名后缀上限（防止把整个设置塞成巨长列表）。 */
-export const BROWSER_REAL_ALLOWED_ORIGINS_MAX = 50;
-
-/** 真实浏览器 ensurePage：在内置输入上多带解析后的允许域名后缀列表。 */
-export const realBrowserEnsurePageInputSchema = browserEnsurePageInputSchema.extend({
-  allowedOrigins: z
-    .array(z.string().min(1).max(253))
-    .max(BROWSER_REAL_ALLOWED_ORIGINS_MAX)
-    .optional(),
-});
+/** 真实浏览器 ensurePage：与内置浏览器同形（不再有域名白名单）。 */
+export const realBrowserEnsurePageInputSchema = browserEnsurePageInputSchema;
 
 export const realBrowserRelayExtensionSchema = z.object({
   name: z.string().max(120),
@@ -3522,8 +3774,12 @@ export const rpcMethodSchemas = {
   'mcp.rawTools': { input: mcpRawToolsInputSchema, output: mcpRawToolsOutputSchema },
   'mcp.refreshTools': { input: mcpRefreshToolsInputSchema, output: mcpRefreshToolsOutputSchema },
   'websearch.test': { input: webSearchTestInputSchema, output: webSearchTestOutputSchema },
+  'websearch.keys': { input: voidInput, output: webSearchKeysOutputSchema },
   'websearch.setKey': { input: webSearchSetKeyInputSchema, output: okOutput },
+  'websearch.addKey': { input: webSearchAddKeyInputSchema, output: okOutput },
   'websearch.removeKey': { input: webSearchRemoveKeyInputSchema, output: okOutput },
+  'websearch.removeKeyAt': { input: webSearchRemoveKeyAtInputSchema, output: okOutput },
+  'websearch.setKeyMeta': { input: webSearchSetKeyMetaInputSchema, output: okOutput },
 
   // 统一媒体调用：方法内按 model 引用的厂商自动路由（media/gateway）。
   'media.synthesizeSpeech': {
@@ -3608,6 +3864,8 @@ export const rpcMethodSchemas = {
   },
 
   'conversations.list': { input: voidInput, output: conversationsListOutputSchema },
+  /** D157：当前调用者可见的 Bot↔Bot 持久配对会话（按最近活动倒序）。 */
+  'conversations.listPairs': { input: voidInput, output: conversationsListPairsOutputSchema },
   /** 通讯录名册：所有会话（含已归档的）。 */
   'conversations.all': { input: voidInput, output: conversationsAllOutputSchema },
   'conversations.get': { input: conversationGetInputSchema, output: conversationGetOutputSchema },
@@ -3782,6 +4040,47 @@ export const rpcMethodSchemas = {
   'git.unstage': { input: gitUnstageInputSchema, output: gitUnstageOutputSchema },
   'git.discard': { input: gitDiscardInputSchema, output: gitDiscardOutputSchema },
   'git.commit': { input: gitCommitInputSchema, output: gitCommitOutputSchema },
+  'git.branches': { input: gitBranchesInputSchema, output: gitBranchesOutputSchema },
+  'git.tags': { input: gitTagsInputSchema, output: gitTagsOutputSchema },
+  'git.remotes': { input: gitRemotesInputSchema, output: gitRemotesOutputSchema },
+  'git.stashes': { input: gitStashesInputSchema, output: gitStashesOutputSchema },
+  'git.checkout': { input: gitCheckoutInputSchema, output: gitCheckoutOutputSchema },
+  'git.pull': { input: gitPullInputSchema, output: gitPullOutputSchema },
+  'git.push': { input: gitPushInputSchema, output: gitPushOutputSchema },
+  'git.fetch': { input: gitFetchInputSchema, output: gitFetchOutputSchema },
+  'git.branchCreate': { input: gitBranchCreateInputSchema, output: gitBranchCreateOutputSchema },
+  'git.branchDelete': { input: gitBranchDeleteInputSchema, output: gitBranchDeleteOutputSchema },
+  'git.branchRename': { input: gitBranchRenameInputSchema, output: gitBranchRenameOutputSchema },
+  'git.undoCommit': { input: gitUndoCommitInputSchema, output: gitUndoCommitOutputSchema },
+  'git.remoteAdd': { input: gitRemoteAddInputSchema, output: gitRemoteAddOutputSchema },
+  'git.remoteSetUrl': { input: gitRemoteSetUrlInputSchema, output: gitRemoteSetUrlOutputSchema },
+  'git.remoteRemove': { input: gitRemoteRemoveInputSchema, output: gitRemoteRemoveOutputSchema },
+  'git.stashPush': { input: gitStashPushInputSchema, output: gitStashPushOutputSchema },
+  'git.stashApply': { input: gitStashApplyInputSchema, output: gitStashApplyOutputSchema },
+  'git.stashDrop': { input: gitStashDropInputSchema, output: gitStashDropOutputSchema },
+  'git.stashDropAll': { input: gitStashDropAllInputSchema, output: gitStashDropAllOutputSchema },
+  'git.tagCreate': { input: gitTagCreateInputSchema, output: gitTagCreateOutputSchema },
+  'git.tagDelete': { input: gitTagDeleteInputSchema, output: gitTagDeleteOutputSchema },
+  'git.pushTags': { input: gitPushTagsInputSchema, output: gitPushTagsOutputSchema },
+  'git.merge': { input: gitMergeInputSchema, output: gitMergeOutputSchema },
+  'git.rebase': { input: gitRebaseInputSchema, output: gitRebaseOutputSchema },
+  'git.rebaseAbort': { input: gitRebaseAbortInputSchema, output: gitRebaseAbortOutputSchema },
+  'git.branchDeleteRemote': {
+    input: gitBranchDeleteRemoteInputSchema,
+    output: gitBranchDeleteRemoteOutputSchema,
+  },
+  'git.tagDeleteRemote': {
+    input: gitTagDeleteRemoteInputSchema,
+    output: gitTagDeleteRemoteOutputSchema,
+  },
+  'git.tagListRemote': {
+    input: gitTagListRemoteInputSchema,
+    output: gitTagListRemoteOutputSchema,
+  },
+  'git.worktreeCreate': {
+    input: gitWorktreeCreateInputSchema,
+    output: gitWorktreeCreateOutputSchema,
+  },
 
   'environment.list': { input: voidInput, output: environmentListOutputSchema },
   'environment.remove': { input: environmentInstallIdInputSchema, output: okOutput },
@@ -4660,8 +4959,12 @@ export const APP_METHODS = [
   'mcp.rawTools',
   'mcp.refreshTools',
   'websearch.test',
+  'websearch.keys',
   'websearch.setKey',
+  'websearch.addKey',
   'websearch.removeKey',
+  'websearch.removeKeyAt',
+  'websearch.setKeyMeta',
   'bots.list',
   'bots.get',
   'bots.create',
@@ -4695,6 +4998,7 @@ export const APP_METHODS = [
   'conversations.markRead',
   'conversations.setVoiceMode',
   'conversations.members',
+  'conversations.listPairs',
   'projects.create',
   'projects.setLead',
   'projects.update',
@@ -4774,6 +5078,35 @@ export const APP_METHODS = [
   'git.unstage',
   'git.discard',
   'git.commit',
+  'git.branches',
+  'git.tags',
+  'git.remotes',
+  'git.stashes',
+  'git.checkout',
+  'git.pull',
+  'git.push',
+  'git.fetch',
+  'git.branchCreate',
+  'git.branchDelete',
+  'git.branchRename',
+  'git.undoCommit',
+  'git.remoteAdd',
+  'git.remoteSetUrl',
+  'git.remoteRemove',
+  'git.stashPush',
+  'git.stashApply',
+  'git.stashDrop',
+  'git.stashDropAll',
+  'git.tagCreate',
+  'git.tagDelete',
+  'git.pushTags',
+  'git.merge',
+  'git.rebase',
+  'git.rebaseAbort',
+  'git.branchDeleteRemote',
+  'git.tagDeleteRemote',
+  'git.tagListRemote',
+  'git.worktreeCreate',
   'environment.list',
   'environment.remove',
   'environment.recheck',

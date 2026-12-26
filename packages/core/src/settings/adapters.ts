@@ -29,6 +29,7 @@ import {
 } from '@kepcup/shared';
 import { homedir } from 'node:os';
 import type { Bot } from '@kepcup/shared';
+import { addKeyPoolEntry, readKeyPoolEntries, type KeyPoolSecrets } from '../domain/key-pool.js';
 
 /**
  * 设置目录条目的 core 适配器（todo/conversational-app-setup.md §4.1）：读（脱敏后的当前状态）、
@@ -157,6 +158,11 @@ export interface AdapterDeps {
   secrets: {
     hasValue(name: string): Promise<boolean>;
     setValue(name: string, value: string): Promise<void>;
+    /** 多 Key 池需要（生产装配是完整 SecretsService）；单测窄桩可省略，适配器会降级。 */
+    names?(): Promise<string[]>;
+    getValue?(name: string): Promise<string | null>;
+    removeValue?(name: string): Promise<void>;
+    registerRedactValue?(value: string): void;
   };
   providers: {
     list(): Promise<ProviderInfo[]>;
@@ -840,9 +846,30 @@ export function capabilityAdapter(deps: AdapterDeps): ItemAdapter {
 
 // --- 联网检索 ---------------------------------------------------------------------
 
+/** AdapterDeps.secrets 里的完整 key 池切片（单测窄桩缺池方法时返回 null）。 */
+function keyPoolSecretsOf(secrets: AdapterDeps['secrets']): KeyPoolSecrets | null {
+  if (
+    typeof secrets.names === 'function' &&
+    typeof secrets.getValue === 'function' &&
+    typeof secrets.removeValue === 'function' &&
+    typeof secrets.registerRedactValue === 'function'
+  ) {
+    return secrets as KeyPoolSecrets;
+  }
+  return null;
+}
+
 export function webSearchAdapter(deps: AdapterDeps): ItemAdapter {
-  const keyed = async (provider: string): Promise<boolean> =>
-    provider.length > 0 && (await deps.secrets.hasValue(`websearch:${provider}`));
+  // 存在启用中的 Key（全部停用视为无可用 Key）；旧单 Key 纯文本值按一条启用
+  // 条目读出，自然兼容。
+  const keyed = async (provider: string): Promise<boolean> => {
+    if (provider.length === 0) return false;
+    if (!webSearchProviderSchema.safeParse(provider).success) return false;
+    const pool = keyPoolSecretsOf(deps.secrets);
+    if (pool === null) return deps.secrets.hasValue(`websearch:${provider}`);
+    const entries = await readKeyPoolEntries(pool, `websearch:${provider}`);
+    return entries.some((entry) => entry.enabled);
+  };
   return {
     read: async () => {
       const provider = (await deps.settings.get()).webSearch.provider;
@@ -880,7 +907,10 @@ export function webSearchAdapter(deps: AdapterDeps): ItemAdapter {
       if (!parsed.success) throw new AppError('INVALID_INPUT', '需要选择检索供应商');
       const apiKey = str(secrets.apiKey);
       if (apiKey !== undefined && apiKey.length > 0) {
-        await deps.secrets.setValue(`websearch:${parsed.data}`, apiKey);
+        // 追加到该供应商的 Key 池（不覆盖已有 Key；重复值不重复写入）。
+        const pool = keyPoolSecretsOf(deps.secrets);
+        if (pool !== null) await addKeyPoolEntry(pool, `websearch:${parsed.data}`, apiKey);
+        else await deps.secrets.setValue(`websearch:${parsed.data}`, apiKey);
       }
       const latest = (await deps.settings.get()).webSearch;
       await deps.settings.update({ webSearch: { ...latest, provider: parsed.data } });

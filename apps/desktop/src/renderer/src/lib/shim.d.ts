@@ -205,6 +205,8 @@ declare global {
       /** Bot 文件卡片：用系统默认程序打开 / 在文件管理器中显示。 */
       openPath(target: string): Promise<void>;
       showItemInFolder(target: string): Promise<void>;
+      /** 消息附件：按会话 id + relPath 解析本机绝对路径（无效 / 不存在 / 非桌面为 null）。 */
+      resolveAttachmentPath(conversationId: string, relPath: string): Promise<string | null>;
       /** 文件卡「打开方式」：本机可打开该文件的应用（macOS LaunchServices / Linux XDG；Windows 走系统选择器）。 */
       listFileApps(
         target: string,

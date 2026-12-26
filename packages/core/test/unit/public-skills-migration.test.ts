@@ -271,6 +271,7 @@ describe('0013 public_skills 迁移', () => {
     db.exec('drop table if exists conversation_workdirs;');
     // 0095（远程推送登记）的新表同位置摘除，否则回拨后重放 0095 会因表已存在失败。
     db.exec('drop table if exists remote_push_tokens;');
+    db.exec('drop table if exists bot_chat_state;');
     db.pragma('user_version = 12');
 
     // 2) 升级：应用 0013 与其后新增的迁移

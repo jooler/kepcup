@@ -60,6 +60,19 @@ describe('exchangeMessageShape（v2.3 交换会话消息形态）', () => {
     expect(exchangeMessageShape(exchange, botText('bot_b'))).toEqual({ side: 'executor' });
   });
 
+  it('D157 持久配对会话：fromBotId/toBotId 按字典序存储，仍按 senderBotId 固定分侧（两方向同侧）', () => {
+    const pair = {
+      ...exchange,
+      pairKey: 'owner:|bot_a:bot_b',
+      fromBotId: 'bot_a',
+      toBotId: 'bot_b',
+    } as unknown as Conversation;
+    expect(exchangeMessageShape(pair, botText('bot_a'))).toEqual({ side: 'issuer' });
+    expect(exchangeMessageShape(pair, botText('bot_b'))).toEqual({ side: 'executor' });
+    // 反过来由 B 发起的消息也不换侧：每个 Bot 固定一侧。
+    expect(exchangeMessageShape(pair, botText('bot_b'))).toEqual({ side: 'executor' });
+  });
+
   it('普通会话返回 null：用户 / Bot 消息形态不受影响', () => {
     expect(exchangeMessageShape(direct, botText('bot_a'))).toBeNull();
     expect(exchangeMessageShape(null, botText('bot_a'))).toBeNull();
@@ -133,9 +146,15 @@ describe('teamMessageSide（T5 团队上下文分侧）', () => {
 
 describe('avatarOriginBotName（T10 预留的分身徽标）', () => {
   it("origin='avatar' 带代回 Bot 名；其余消息为 null", () => {
-    expect(avatarOriginBotName(userMessage({ text: '在忙', origin: 'avatar', avatar: { botName: '小甲' } }, 'mbr_self'))).toBe('小甲');
+    expect(
+      avatarOriginBotName(
+        userMessage({ text: '在忙', origin: 'avatar', avatar: { botName: '小甲' } }, 'mbr_self'),
+      ),
+    ).toBe('小甲');
     expect(avatarOriginBotName(userMessage({ text: 'hi' }, 'mbr_self'))).toBeNull();
-    expect(avatarOriginBotName(userMessage({ origin: 'delegation', delegatedBy: 'bot_x' }, 'mbr_self'))).toBeNull();
+    expect(
+      avatarOriginBotName(userMessage({ origin: 'delegation', delegatedBy: 'bot_x' }, 'mbr_self')),
+    ).toBeNull();
     // bot 消息永远不参与
     expect(avatarOriginBotName(botText('bot_a'))).toBeNull();
   });

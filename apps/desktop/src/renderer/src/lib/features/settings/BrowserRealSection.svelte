@@ -12,11 +12,15 @@
   import { applySettingItem } from '$lib/features/settings-card/apply';
   import { Button } from '$lib/components/ui/button';
   import { Checkbox } from '$lib/components/ui/checkbox';
+  import {
+    REAL_BROWSER_EXTENSION_DOWNLOAD_URL,
+    openBrowserExtensionInstall,
+  } from '$lib/features/settings/browser-extension';
 
   /**
    * 真实浏览器（可选驱动，docs/design/69-real-browser-driver.md）设置卡 / 设置页区块：
    * 全局安全开关（user-only，走设置目录条目 `browser.real-driver`，经 settings.items.apply
-   * 条目级 CAS 写入）+ 允许域名白名单 + 本地 loopback relay 配对状态 / 生成一次性配对码 /
+   * 条目级 CAS 写入）+ 扩展安装入口 + 本地 loopback relay 配对状态 / 生成一次性配对码 /
    * 重置配对 + 风险提示。默认关闭 = 内置 Electron BrowserHost。
    *
    * 配对状态与操作经 app RPC `browserReal.status / createPairing / resetPairing` 转调端口 B
@@ -25,7 +29,7 @@
    */
 
   let {
-    embedded = false,
+    embedded: _embedded = false,
     prefill: _prefill = null,
     messageId,
     onSaved,
@@ -38,7 +42,6 @@
   } = $props();
 
   let enabled = $state(false);
-  let origins = $state('');
   let busy = $state(false);
   let pairingBusy = $state(false);
   let status = $state<RealBrowserRelayStatus | null>(null);
@@ -52,7 +55,6 @@
     if (settings === null) return;
     if (!seeded || !busy) {
       enabled = settings.browserRealEnabled === true;
-      origins = settings.browserRealAllowedOrigins ?? '';
       seeded = true;
     }
   });
@@ -61,10 +63,10 @@
     return error instanceof Error ? error.message : String(error);
   }
 
-  async function save(nextEnabled: boolean, nextOrigins: string): Promise<void> {
+  async function save(nextEnabled: boolean): Promise<void> {
     busy = true;
     try {
-      const values: SettingValues = { enabled: nextEnabled, allowedOrigins: nextOrigins };
+      const values: SettingValues = { enabled: nextEnabled };
       await applySettingItem({
         itemId: 'browser.real-driver',
         values,
@@ -78,7 +80,6 @@
       const settings = settingsStore.settings;
       if (settings !== null) {
         enabled = settings.browserRealEnabled === true;
-        origins = settings.browserRealAllowedOrigins ?? '';
       }
     } finally {
       busy = false;
@@ -87,7 +88,21 @@
 
   async function onToggle(checked: boolean): Promise<void> {
     enabled = checked;
-    await save(checked, origins);
+    await save(checked);
+  }
+
+  async function installExtension(): Promise<void> {
+    try {
+      await openBrowserExtensionInstall({
+        desktop: window.kepcup?.isWeb !== true,
+        openExternal: window.kepcup?.openExternal,
+        openWindow: (target, name, features) => window.open(target, name, features),
+      });
+    } catch {
+      toast.error(
+        t('browserReal.installExtensionFailed', { url: REAL_BROWSER_EXTENSION_DOWNLOAD_URL }),
+      );
+    }
   }
 
   async function refreshStatus(): Promise<void> {
@@ -160,34 +175,18 @@
     </label>
   </div>
 
-  <div class="space-y-1">
-    <label class="text-sm font-medium" for="browser-real-origins">
-      {t('browserReal.allowedOrigins')}
-    </label>
-    <textarea
-      id="browser-real-origins"
-      class="min-h-16 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-      rows="3"
-      spellcheck="false"
-      placeholder="example.com, docs.example.org"
-      bind:value={origins}
-      onblur={() => {
-        if (!busy) void save(enabled, origins);
-      }}
-      data-testid="browser-real-origins"></textarea>
-    <p class="text-xs text-muted-foreground">{t('browserReal.allowedOriginsHint')}</p>
-    {#if !embedded}
-      <div>
-        <Button
-          size="sm"
-          disabled={busy}
-          onclick={() => void save(enabled, origins)}
-          data-testid="browser-real-save"
-        >
-          {t('browserReal.save')}
-        </Button>
-      </div>
-    {/if}
+  <div class="space-y-2 rounded-lg border p-3" data-testid="browser-real-install">
+    <div class="flex flex-wrap items-center gap-2">
+      <Button
+        size="sm"
+        variant="secondary"
+        onclick={() => void installExtension()}
+        data-testid="browser-real-install-extension"
+      >
+        {t('browserReal.installExtension')}
+      </Button>
+    </div>
+    <p class="text-xs text-muted-foreground">{t('browserReal.installExtensionHint')}</p>
   </div>
 
   <div class="space-y-2 rounded-lg border p-3" data-testid="browser-real-relay">

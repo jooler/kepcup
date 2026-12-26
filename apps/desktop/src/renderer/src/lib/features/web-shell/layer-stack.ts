@@ -6,10 +6,17 @@
  * 委派详情 / Git diff）会被当成整层会话详情直接关闭，落回 Bots 列表。
  *
  * 视觉叠放（上 → 下）：
- * 搜索层 → 窄屏设置页 → Bot 详情覆盖层 → 会话内二级页（Git diff → 任务详情
- * → 消息全屏查看 → 委派详情）→ 会话详情层 → 对话列表。
+ * 搜索层 → 窄屏设置页 → Bot 详情覆盖层 → 会话内二级页（表格全屏查看 → Git diff
+ * → 任务详情 → 消息全屏查看 → 委派详情）→ 会话详情层 → 对话列表。
  */
-export type InnerLayerKind = 'gitDiff' | 'taskDetail' | 'messageViewer' | 'delegationDetail';
+export type InnerLayerKind =
+  | 'tableViewer'
+  | 'gitDiff'
+  | 'taskDetail'
+  | 'messageViewer'
+  | 'reportViewer'
+  | 'delegationDetail'
+  | 'botPair';
 
 export type LayerKind = 'search' | 'settings' | 'botDetail' | InnerLayerKind | 'chatDetail';
 
@@ -30,7 +37,13 @@ export interface LayerFlags {
   taskDetailOpen: boolean;
   /** 消息全屏查看覆盖层（会话内二级页：只盖对话 pane，右栏仍可见）。 */
   messageViewerOpen: boolean;
+  /** 报告阅读覆盖层（与消息全屏查看同级：只盖对话 pane，右栏仍可见）。 */
+  reportViewerOpen: boolean;
+  /** 表格全屏查看覆盖层（对话消息里的表格）：会话内二级页，层级最高（对话 pane 内）。 */
+  tableViewerOpen: boolean;
   delegationDetailOpen: boolean;
+  /** Bot↔Bot 持久配对会话的只读详情覆盖层（D157）。 */
+  botPairOpen: boolean;
   composingProject: boolean;
   teamBotCreate: boolean;
   hasCurrentConversation: boolean;
@@ -38,11 +51,21 @@ export interface LayerFlags {
 
 /** 会话详情层内叠放的二级页（上 → 下）。 */
 function topInnerLayer(flags: LayerFlags): InnerLayerKind | null {
+  if (flags.tableViewerOpen) return 'tableViewer';
   if (flags.gitDiffOpen) return 'gitDiff';
   if (flags.taskDetailOpen) return 'taskDetail';
   if (flags.messageViewerOpen) return 'messageViewer';
+  if (flags.reportViewerOpen) return 'reportViewer';
   if (flags.delegationDetailOpen) return 'delegationDetail';
+  if (flags.botPairOpen) return 'botPair';
   return null;
+}
+
+/** 会话内二级页的底层：委派详情与 Bot 配对详情（互斥）之下是对话内容，否则露出该详情。 */
+function detailUnderlay(flags: LayerFlags): InnerLayerKind | 'chat' {
+  if (flags.delegationDetailOpen) return 'delegationDetail';
+  if (flags.botPairOpen) return 'botPair';
+  return 'chat';
 }
 
 /** 跟手返回手势当前要拖动的层；不在窄屏或无层打开时为 null。 */
@@ -58,15 +81,26 @@ export function topSwipeLayerKind(flags: LayerFlags): LayerKind | null {
 /** 手势拖动 kind 时视觉上紧贴在下的那一层。 */
 export function swipeUnderlayKind(kind: LayerKind, flags: LayerFlags): SwipeUnderlayKind {
   switch (kind) {
+    case 'tableViewer':
+      // 表格全屏叠在当前最上层的二级页之上（消息全屏 / 任务详情 / Git diff 等）。
+      if (flags.gitDiffOpen) return 'gitDiff';
+      if (flags.taskDetailOpen) return 'taskDetail';
+      if (flags.messageViewerOpen) return 'messageViewer';
+      if (flags.reportViewerOpen) return 'reportViewer';
+      if (flags.delegationDetailOpen || flags.botPairOpen) return detailUnderlay(flags);
+      return 'chat';
     case 'gitDiff':
       if (flags.taskDetailOpen) return 'taskDetail';
-      if (flags.delegationDetailOpen) return 'delegationDetail';
+      if (flags.delegationDetailOpen || flags.botPairOpen) return detailUnderlay(flags);
       return 'chat';
     case 'taskDetail':
-      return flags.delegationDetailOpen ? 'delegationDetail' : 'chat';
+      return flags.delegationDetailOpen || flags.botPairOpen ? detailUnderlay(flags) : 'chat';
     case 'messageViewer':
-      return flags.delegationDetailOpen ? 'delegationDetail' : 'chat';
+    case 'reportViewer':
+      return flags.delegationDetailOpen || flags.botPairOpen ? detailUnderlay(flags) : 'chat';
     case 'delegationDetail':
+      return 'chat';
+    case 'botPair':
       return 'chat';
     case 'chatDetail':
       return 'chatList';
@@ -85,7 +119,10 @@ export const LAYER_SELECTORS = {
   gitDiff: '[data-testid="git-diff-view"]',
   taskDetail: '[data-testid="task-run-view"]',
   messageViewer: '[data-testid="message-viewer"]',
+  reportViewer: '[data-testid="report-viewer"]',
+  tableViewer: '[data-testid="table-viewer"]',
   delegationDetail: '[data-testid="delegation-detail-view"]',
+  botPair: '[data-testid="bot-pair-view"]',
   chatDetail: '[data-testid="narrow-detail-layer"]',
   chat: '[data-testid="chat-view"]',
   chatList: '[data-testid="narrow-list-layer"]',

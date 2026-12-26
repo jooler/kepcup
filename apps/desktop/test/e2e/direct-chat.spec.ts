@@ -427,7 +427,7 @@ test('KaTeX math renders instead of staying as plain dollar signs', async () => 
   }
 });
 
-test('a Markdown table fullscreen covers the app and keeps its toolbar clickable', async () => {
+test('a Markdown table fullscreen only covers the conversation pane and keeps its toolbar clickable', async () => {
   test.setTimeout(180_000);
   const session = await startSession('kepcup-e2e-table-fullscreen-');
   const { page, llm, app } = session;
@@ -435,10 +435,12 @@ test('a Markdown table fullscreen covers the app and keeps its toolbar clickable
     await waitReady(page);
     await createBotAndOpenChat(page, '表格乙');
 
-    // 右栏开着时，它的顶栏按钮过去会浮在表格全屏之上；全屏期间整栏隐藏。
+    // 左栏、右栏都开着：表格全屏只盖对话 pane，两侧保持可见、可操作。
     await page.locator('[data-testid="right-panel-toggle"]').click();
     const rightPanel = page.locator('[data-testid="right-panel"]');
     await expect(rightPanel).toBeVisible({ timeout: 15_000 });
+    const sidebar = page.locator('[data-testid="sidebar"]');
+    await expect(sidebar).toBeVisible();
 
     llm.script('mock-main', [
       step().replyText('| 名称 | 数量 |\n| --- | --- |\n| 苹果 | 3 |\n| 香蕉 | 5 |'),
@@ -451,18 +453,79 @@ test('a Markdown table fullscreen covers the app and keeps its toolbar clickable
     await expect(tableWrapper).toBeVisible({ timeout: 60_000 });
     // 表格没有下载必要：工具条只保留复制与全屏。
     await expect(tableWrapper.locator('button[title="Download table"]')).toHaveCount(0);
-    const copyButton = tableWrapper.locator('button[title="Copy table"]');
+    await expect(tableWrapper.locator('[data-testid="table-fullscreen"]')).toBeVisible();
+    const copyButton = tableWrapper.locator('[data-testid="table-copy"]');
     await expect(copyButton).toBeVisible();
 
-    // 复制菜单 portal 到 body：补 z-index 前会被消息列表压住，选项点不到。
+    // 复制菜单 portal 到 body：选项点得到，且真的写进剪贴板。
     await copyButton.click();
-    const copyMenu = page.locator('#table-download-popover');
+    const copyMenu = page.locator('[data-testid="table-copy-menu"]');
     await expect(copyMenu).toBeVisible();
-    expect(await copyMenu.evaluate((el) => getComputedStyle(el).zIndex)).toBe('50');
-    expect(await copyMenu.evaluate((el) => getComputedStyle(el).paddingTop)).toBe('4px');
-    // 每个选项的文字行盒必须完整落在自己的 hover 背景（按钮盒子）内。
+    const menuBox = await copyMenu.boundingBox();
+    expect(menuBox).not.toBeNull();
     expect(
-      await copyMenu.evaluate((el) =>
+      await page.evaluate(
+        ({ x, y }) =>
+          document.elementFromPoint(x, y)?.closest('[data-testid="table-copy-menu"]') !== null,
+        { x: menuBox!.x + menuBox!.width / 2, y: menuBox!.y + menuBox!.height / 2 },
+      ),
+    ).toBe(true);
+    await copyMenu.locator('[data-testid="table-copy-markdown"]').click();
+    await expect(copyMenu).toBeHidden();
+    await expect
+      .poll(() => app.evaluate(({ clipboard }) => clipboard.readText()))
+      .toContain('苹果');
+
+    await tableWrapper.locator('[data-testid="table-fullscreen"]').click();
+
+    // 全屏浮层挂在对话 pane 内（不是依赖包那个整窗 fixed 浮层）。
+    const viewer = page.locator('[data-testid="table-viewer"]');
+    await expect(viewer).toBeVisible();
+    await expect(viewer.locator('[data-testid="table-viewer-content"]')).toContainText('苹果');
+    await expect(page.locator('[data-streamdown="table-fullscreen"]')).toHaveCount(0);
+
+    // 不是整窗浮层：全局拖拽带不激活。
+    const dragBand = page.locator('[data-testid="window-drag-band"]');
+    await expect(dragBand).toHaveAttribute('data-active', 'false');
+
+    // 左栏与右栏都保持可见，且没有被浮层盖住（真实命中仍落在各自栏内）。
+    await expect(rightPanel).toBeVisible();
+    await expect(sidebar).toBeVisible();
+    const geometry = await page.evaluate(() => {
+      const box = (selector: string): DOMRect =>
+        document.querySelector(selector)!.getBoundingClientRect();
+      const viewerBox = box('[data-testid="table-viewer"]');
+      const sidebarBox = box('[data-testid="sidebar"]');
+      const rightBox = box('[data-testid="right-panel"]');
+      const hit = (selector: string, rect: DOMRect): boolean =>
+        document
+          .elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+          ?.closest(selector) !== null;
+      return {
+        viewerLeft: viewerBox.left,
+        viewerRight: viewerBox.right,
+        sidebarRight: sidebarBox.right,
+        rightLeft: rightBox.left,
+        hitSidebar: hit('[data-testid="sidebar"]', sidebarBox),
+        hitRight: hit('[data-testid="right-panel"]', rightBox),
+      };
+    });
+    expect(geometry.viewerLeft).toBeGreaterThanOrEqual(geometry.sidebarRight - 1);
+    expect(geometry.viewerRight).toBeLessThanOrEqual(geometry.rightLeft + 1);
+    expect(geometry.hitSidebar).toBe(true);
+    expect(geometry.hitRight).toBe(true);
+
+    // 浮层里的表格保留复制菜单（全屏按钮关闭，不再套一层）。
+    await expect(viewer.locator('[data-testid="table-fullscreen"]')).toHaveCount(0);
+    await viewer.locator('button[title="Copy table"]').click();
+    const stockMenu = page.locator('#table-download-popover');
+    await expect(stockMenu).toBeVisible();
+    // 库自带的复制菜单 portal 到 body：app.css 补的层级 / 间距与选项文字行盒几何
+    // 仍成立（TableViewer 浮层内与右栏 Wiki / 文件预览共用这段 CSS）。
+    expect(await stockMenu.evaluate((el) => getComputedStyle(el).zIndex)).toBe('50');
+    expect(await stockMenu.evaluate((el) => getComputedStyle(el).paddingTop)).toBe('4px');
+    expect(
+      await stockMenu.evaluate((el) =>
         Array.from(el.querySelectorAll('button')).every((button) => {
           const box = button.getBoundingClientRect();
           const range = document.createRange();
@@ -477,60 +540,25 @@ test('a Markdown table fullscreen covers the app and keeps its toolbar clickable
         }),
       ),
     ).toBe(true);
-    const menuBox = await copyMenu.boundingBox();
-    expect(menuBox).not.toBeNull();
+    const stockMenuBox = await stockMenu.boundingBox();
+    expect(stockMenuBox).not.toBeNull();
     expect(
       await page.evaluate(
         ({ x, y }) => document.elementFromPoint(x, y)?.closest('#table-download-popover') !== null,
-        { x: menuBox!.x + menuBox!.width / 2, y: menuBox!.y + menuBox!.height / 2 },
+        {
+          x: stockMenuBox!.x + stockMenuBox!.width / 2,
+          y: stockMenuBox!.y + stockMenuBox!.height / 2,
+        },
       ),
     ).toBe(true);
-    await copyMenu.locator('button[title="Copy table as Markdown"]').click();
-    await expect(copyMenu).toBeHidden();
-    await expect
-      .poll(() => app.evaluate(({ clipboard }) => clipboard.readText()))
-      .toContain('苹果');
+    await stockMenu.locator('button[title="Copy table as CSV"]').click();
+    await expect(stockMenu).toBeHidden();
 
-    await tableWrapper.locator('button[title="View fullscreen"]').click();
-
-    const fullscreen = page.locator('[data-streamdown="table-fullscreen"]');
-    await expect(fullscreen).toBeVisible();
-    await expect(fullscreen.locator('button[title="Download table"]')).toHaveCount(0);
-    const dragBand = page.locator('[data-testid="window-drag-band"]');
-    await expect(dragBand).toHaveAttribute('data-active', 'true');
-    await expect(rightPanel).toBeHidden();
-
-    // 消息层原本是 z-10 的层叠上下文，会把浮层压在聊天头部 / 输入坞 / 右栏
-    //（z-30）之下；全屏期间必须抬到 z-50。
-    expect(
-      await page.locator('[data-message-layer]').evaluate((el) => getComputedStyle(el).zIndex),
-    ).toBe('50');
-    // 聊天头部（h-16，顶部）与输入坞（底部）也必须真正被浮层盖住，而不只是
-    // 右栏被 display:none 隐藏。
-    expect(
-      await page.evaluate(() => {
-        const hitAt = (x: number, y: number): boolean =>
-          document.elementFromPoint(x, y)?.closest('[data-streamdown="table-fullscreen"]') !== null;
-        return (
-          hitAt(window.innerWidth / 2, 50) && hitAt(window.innerWidth / 2, window.innerHeight - 20)
-        );
-      }),
-    ).toBe(true);
-    // 顶栏让出全局拖拽带的 40px，按钮才不在 drag 矩形里（否则真实点击被吞成拖窗口）。
-    expect(await fullscreen.evaluate((el) => getComputedStyle(el).paddingTop)).toBe('40px');
-
-    // 全屏工具条里的复制菜单同样要浮在抬到 z-50 的消息层之上。
-    await fullscreen.locator('button[title="Copy table"]').click();
-    await expect(copyMenu).toBeVisible();
-    expect(await copyMenu.evaluate((el) => getComputedStyle(el).zIndex)).toBe('50');
-    await copyMenu.locator('button[title="Copy table as CSV"]').click();
-    await expect(copyMenu).toBeHidden();
-
-    // 真点击退出：按钮被 drag 矩形盖住时这一步会卡住失败。
-    await fullscreen.locator('button[title="Exit fullscreen"]').click();
-    await expect(fullscreen).toBeHidden();
+    // 真点击关闭：关闭后回到对话，左右栏仍在。
+    await viewer.locator('[data-testid="table-viewer-close"]').click();
+    await expect(viewer).toBeHidden();
     await expect(rightPanel).toBeVisible();
-    await expect(dragBand).toHaveAttribute('data-active', 'false');
+    await expect(sidebar).toBeVisible();
   } finally {
     await closeSession(session);
   }

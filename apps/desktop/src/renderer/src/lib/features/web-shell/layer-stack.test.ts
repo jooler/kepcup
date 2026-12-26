@@ -22,7 +22,10 @@ const base: LayerFlags = {
   gitDiffOpen: false,
   taskDetailOpen: false,
   messageViewerOpen: false,
+  reportViewerOpen: false,
+  tableViewerOpen: false,
   delegationDetailOpen: false,
+  botPairOpen: false,
   composingProject: false,
   teamBotCreate: false,
   hasCurrentConversation: true,
@@ -78,6 +81,35 @@ describe('topSwipeLayerKind / swipeUnderlayKind', () => {
     );
   });
 
+  it('报告阅读浮层与消息全屏查看同级：手势目标是自己，底层回到对话或委派详情', () => {
+    const flags = { ...base, reportViewerOpen: true };
+    expect(topSwipeLayerKind(flags)).toBe('reportViewer');
+    expect(swipeUnderlayKind('reportViewer', flags)).toBe('chat');
+    expect(closeActionFor(flags)).toBe('reportViewer');
+
+    const fromDelegation = { ...base, delegationDetailOpen: true, reportViewerOpen: true };
+    expect(topSwipeLayerKind(fromDelegation)).toBe('reportViewer');
+    expect(swipeUnderlayKind('reportViewer', fromDelegation)).toBe('delegationDetail');
+  });
+
+  it('表格全屏查看叠在最上层：底层回到打开它的那一层（消息全屏 / 任务详情 / 对话）', () => {
+    const fromChat = { ...base, tableViewerOpen: true };
+    expect(topSwipeLayerKind(fromChat)).toBe('tableViewer');
+    expect(swipeUnderlayKind('tableViewer', fromChat)).toBe('chat');
+    expect(closeActionFor(fromChat)).toBe('tableViewer');
+
+    const fromMessage = { ...base, messageViewerOpen: true, tableViewerOpen: true };
+    expect(topSwipeLayerKind(fromMessage)).toBe('tableViewer');
+    expect(swipeUnderlayKind('tableViewer', fromMessage)).toBe('messageViewer');
+
+    const fromTask = { ...base, taskDetailOpen: true, tableViewerOpen: true };
+    expect(topSwipeLayerKind(fromTask)).toBe('tableViewer');
+    expect(swipeUnderlayKind('tableViewer', fromTask)).toBe('taskDetail');
+
+    const fromDelegation = { ...base, delegationDetailOpen: true, tableViewerOpen: true };
+    expect(swipeUnderlayKind('tableViewer', fromDelegation)).toBe('delegationDetail');
+  });
+
   it('全局浮层仍然优先于会话内二级页', () => {
     const flags = {
       ...base,
@@ -114,6 +146,15 @@ describe('closeActionFor', () => {
   it('任务详情打开的会话：先关任务详情（与左上角返回一致），不是离开会话', () => {
     const flags = { ...base, taskDetailOpen: true };
     expect(closeActionFor(flags)).toBe('taskDetail');
+  });
+
+  it('Bot 配对会话详情（D157）单独打开时先关它，再回会话详情', () => {
+    const flags = { ...base, botPairOpen: true, taskDetailOpen: true };
+    expect(topSwipeLayerKind(flags)).toBe('taskDetail');
+    expect(swipeUnderlayKind('taskDetail', flags)).toBe('botPair');
+    expect(closeActionFor(flags)).toBe('taskDetail');
+    expect(closeActionFor({ ...flags, taskDetailOpen: false })).toBe('botPair');
+    expect(swipeUnderlayKind('botPair', flags)).toBe('chat');
   });
 
   it('任务详情 → 委派详情 → 会话详情逐层关闭', () => {

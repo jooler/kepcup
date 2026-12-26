@@ -149,6 +149,14 @@ describe('a force-revoked write task loses its write permission (design 30 §5.1
     // D140-1: the revoke closed the task's shadow window and recorded the
     // change written so far; the revoked second write never happened.
     expect(await filesOf(stack, task.id)).toEqual(['a.txt:added']);
+    // The task view carries the bound workdir root so the detail page can turn
+    // the relative `files[].path` into a clickable absolute path.
+    const view = await stack.core.services.orchestrator!.tasks.view(task.id);
+    expect(view?.changes).toMatchObject({
+      kind: 'workdir',
+      workdirPath: workdir.path,
+      files: [{ path: 'a.txt', change: 'added' }],
+    });
     expect(
       core.services.workdirRuntime!.holdsLease(
         { runId: task.id, botId: task.botId, conversationId: conv.id, loopType: 'task' },

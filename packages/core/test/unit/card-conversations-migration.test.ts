@@ -144,6 +144,7 @@ describe('0051 card conversations migration', () => {
       'conversations_archived',
       'conversations_one_direct_per_bot',
       'conversations_one_open_per_card',
+      'conversations_one_pair_per_bots',
     ]);
     const triggers = db
       .prepare(

@@ -27,6 +27,8 @@ export function deferred<T = void>(): Deferred<T> {
 export class MockImap implements MailImap {
   capabilities: string[] = ['IDLE'];
   closed = false;
+  /** 走过强关（abort()）：取消链路断言用。 */
+  aborted = false;
   idleCalls = 0;
   readonly errorListeners = new Set<(error: Error) => void>();
   /** 下一次 SELECT 要等的闸门。 */
@@ -35,6 +37,8 @@ export class MockImap implements MailImap {
   fetchBarrier: Promise<void> | null = null;
   searchResult: number[] = [];
   fetchResult: FetchedMail[] = [];
+  /** fetchSource 的返回值（附件下载用例注入原文）。 */
+  fetchSourceResult: { source: Buffer; truncated: boolean } | null = null;
   /** idle 的行为；默认等 signal 中止，2 秒兜底。 */
   idleImpl: ((signal: AbortSignal) => Promise<'exists' | 'timeout' | 'close'>) | null = null;
   noopImpl: (() => Promise<void>) | null = null;
@@ -115,6 +119,10 @@ export class MockImap implements MailImap {
     return this.fetchResult;
   }
 
+  async fetchSource(): Promise<{ source: Buffer; truncated: boolean } | null> {
+    return this.fetchSourceResult;
+  }
+
   async idle(signal: AbortSignal): Promise<'exists' | 'timeout' | 'close'> {
     this.idleCalls += 1;
     if (this.idleImpl !== null) return await this.idleImpl(signal);
@@ -137,6 +145,11 @@ export class MockImap implements MailImap {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
+  }
+
+  abort(): void {
+    this.aborted = true;
     this.closed = true;
   }
 

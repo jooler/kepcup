@@ -2,7 +2,14 @@
   "manifest_version": 3,
   "name": "KepCup 真实浏览器桥接",
   "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvi9R7RvkNtlEayTJ/qI+2R36MLUDjvwpzSkZYbCPejFh6dUa50ZvGxiT27uZL5v3+GGKmyOzLTEjdC0/SwWgtKQJIQzvvqsHR+N7BvLcYSCL3JXhsF0JctP2YZV4B4UvWZypOlFww7m+Rg2XclgwRAIe9aW2rE4U/J2chXM/aNZndNd/pmT8CnRdNQuxdm+izKX+qeYQ3wuxRo8QW9r3xJGBO41GpnUetoVtaQIbxDhz38NmglLSRRiFpuPPDONdZVYHVXoR7f0DX4bJ4qU6JPuZCcVYGWJmZn6j2SxVYv8ceJo0eflppF0BOFKF5UXJ+jvs5aN5Hj7J1rlV3eI4vQIDAQAB",
   "description": "KepCup 可选真实浏览器驱动：经本地 127.0.0.1 relay 与桌面端通信，用 chrome.debugger 驱动受控标签页。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
   "permissions": ["debugger", "tabs", "tabGroups", "storage", "alarms"],
   "host_permissions": ["http://127.0.0.1/*"],
   "background": {
@@ -11,7 +18,13 @@
   },
   "action": {
     "default_title": "KepCup 真实浏览器桥接",
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
   },
   "minimum_chrome_version": "116"
 }

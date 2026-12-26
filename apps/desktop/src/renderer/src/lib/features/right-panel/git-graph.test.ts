@@ -5,7 +5,9 @@ import {
   buildGitGraphRows,
   GIT_GRAPH_LANE_WIDTH,
   GIT_GRAPH_ROW_HEIGHT,
+  gitGraphLaneX,
   graphColorVar,
+  graphRowContinuationLanes,
 } from './git-graph';
 
 function commit(hash: string, parents: string[], overrides: Partial<GitCommit> = {}): GitCommit {
@@ -146,5 +148,29 @@ describe('git graph lane layout', () => {
 
   it('returns no rows for an empty history', () => {
     expect(buildGitGraphRows([])).toEqual([]);
+  });
+
+  it('keeps output lanes running through expanded rows until the next commit', () => {
+    const rows = buildGitGraphRows([
+      commit('merge001', ['parent01', 'side0002']),
+      commit('side0002', ['parent01']),
+      commit('parent01', []),
+    ]);
+    // First row fans out into two lanes: both must continue through the
+    // expanded file list to reach the next commit row.
+    expect(graphRowContinuationLanes(rows, 0)).toEqual([
+      { lane: 0, color: 0 },
+      { lane: 1, color: 1 },
+    ]);
+    expect(graphRowContinuationLanes(rows, 1)).toEqual([
+      { lane: 0, color: 0 },
+      { lane: 1, color: 1 },
+    ]);
+    // The last loaded row has nothing below it yet.
+    expect(graphRowContinuationLanes(rows, 2)).toEqual([]);
+    // Out-of-range indexes are safe and lane X sits at the lane centre.
+    expect(graphRowContinuationLanes(rows, 9)).toEqual([]);
+    expect(gitGraphLaneX(0)).toBe(GIT_GRAPH_LANE_WIDTH / 2);
+    expect(gitGraphLaneX(2)).toBe(GIT_GRAPH_LANE_WIDTH * 2 + GIT_GRAPH_LANE_WIDTH / 2);
   });
 });

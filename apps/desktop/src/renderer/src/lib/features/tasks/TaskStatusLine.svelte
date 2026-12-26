@@ -8,6 +8,12 @@
   import { workdirs } from '$lib/stores/workdirs.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
   import { toolVerb } from '../chats/tool-labels';
+  import { getChatSession } from '../chats/chat-session-context';
+  import {
+    EXCHANGE_AVATAR_SPACER_CLASS,
+    EXCHANGE_ROW_GAP_CLASS,
+    isExchangeConversation,
+  } from '../chats/exchange-message';
   import LeaseWaitingText from '../workdirs/LeaseWaitingText.svelte';
   import { statusTextClass } from '../workdirs/lease-waiting';
   import { taskStatusLineVisible, taskStatusSummary, type TaskActivity } from './task-view';
@@ -24,6 +30,10 @@
    * 共享租约：只停挡路的那个持有者，同目录其他任务继续）；取消始终在任务卡上。
    */
   let { entries, source = 'local' }: { entries: ActiveRunView[]; source?: SourceId } = $props();
+
+  const session = getChatSession();
+  /** Bot↔Bot 会话：状态行也要让出头像列，与上方气泡左缘对齐。 */
+  const exchangeChat = $derived(isExchangeConversation(session.view?.conversation));
 
   let expanded = $state(false);
 
@@ -87,69 +97,74 @@
 
 {#if visible && summary.latest !== null && !muted}
   {@const latest = summary.latest}
-  <div class="flex chat-flow-width flex-col py-1 text-sm text-muted-foreground">
-    <div
-      class="flex items-center gap-2"
-      data-testid="task-status"
-      data-run-id={latest.taskId}
-      data-task-count={summary.count}
-    >
-      <span class="relative flex size-2.5 shrink-0">
-        <span
-          class="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60"
-        ></span>
-        <span class="relative inline-flex size-2.5 rounded-full bg-emerald-500"></span>
-      </span>
-      {#if summary.count > 1}
-        <button
-          type="button"
-          class="flex min-w-0 items-center gap-1 truncate text-left"
-          onclick={() => (expanded = !expanded)}
-          aria-expanded={expanded}
-          data-testid="task-status-toggle"
-        >
-          {#if expanded}
-            <ChevronDown class="size-3.5 shrink-0" aria-hidden="true" />
-          {:else}
-            <ChevronRight class="size-3.5 shrink-0" aria-hidden="true" />
-          {/if}
-          <span class="min-w-0 truncate" data-testid="task-status-text"
-            >{t('task.statusMany', {
-              count: summary.count,
-              title: latest.title,
-              activity: latest.activity,
-            })}</span
-          >
-        </button>
-      {:else}
-        <!-- 单任务只剩租约等待一种（门控见 taskStatusLineVisible）：要展示完整的
-             持有者原因，换行、不打省略号（审查 S3）。 -->
-        <span class={statusTextClass(lease !== undefined)} data-testid="task-status-text">
-          {#if lease !== undefined}
-            <LeaseWaitingText name={holderName} reason={lease.holderReason} />
-          {/if}
+  <div class="chat-flow-width flex {EXCHANGE_ROW_GAP_CLASS} py-1 text-sm text-muted-foreground">
+    {#if exchangeChat}
+      <div class={EXCHANGE_AVATAR_SPACER_CLASS} aria-hidden="true"></div>
+    {/if}
+    <div class="flex min-w-0 flex-1 flex-col">
+      <div
+        class="flex items-center gap-2"
+        data-testid="task-status"
+        data-run-id={latest.taskId}
+        data-task-count={summary.count}
+      >
+        <span class="relative flex size-2.5 shrink-0">
+          <span
+            class="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60"
+          ></span>
+          <span class="relative inline-flex size-2.5 rounded-full bg-emerald-500"></span>
         </span>
-      {/if}
-      {#if lease !== undefined}
-        <Button
-          variant="outline"
-          size="sm"
-          class="h-7 shrink-0 gap-1 px-2"
-          onclick={() => void revokeLease()}
-          data-testid="lease-revoke"
-        >
-          {t('workdirs.leaseRevoke')}
-        </Button>
+        {#if summary.count > 1}
+          <button
+            type="button"
+            class="flex min-w-0 items-center gap-1 truncate text-left"
+            onclick={() => (expanded = !expanded)}
+            aria-expanded={expanded}
+            data-testid="task-status-toggle"
+          >
+            {#if expanded}
+              <ChevronDown class="size-3.5 shrink-0" aria-hidden="true" />
+            {:else}
+              <ChevronRight class="size-3.5 shrink-0" aria-hidden="true" />
+            {/if}
+            <span class="min-w-0 truncate" data-testid="task-status-text"
+              >{t('task.statusMany', {
+                count: summary.count,
+                title: latest.title,
+                activity: latest.activity,
+              })}</span
+            >
+          </button>
+        {:else}
+          <!-- 单任务只剩租约等待一种（门控见 taskStatusLineVisible）：要展示完整的
+             持有者原因，换行、不打省略号（审查 S3）。 -->
+          <span class={statusTextClass(lease !== undefined)} data-testid="task-status-text">
+            {#if lease !== undefined}
+              <LeaseWaitingText name={holderName} reason={lease.holderReason} />
+            {/if}
+          </span>
+        {/if}
+        {#if lease !== undefined}
+          <Button
+            variant="outline"
+            size="sm"
+            class="h-7 shrink-0 gap-1 px-2"
+            onclick={() => void revokeLease()}
+            data-testid="lease-revoke"
+          >
+            {t('workdirs.leaseRevoke')}
+          </Button>
+        {/if}
+      </div>
+      {#if expanded && summary.count > 1}
+        <ul class="mt-1 ml-4 space-y-0.5 text-xs" data-testid="task-status-list">
+          {#each activities as item (item.taskId)}
+            <li class="truncate" data-testid="task-status-item" data-run-id={item.taskId}>
+              {t('task.statusOne', { title: item.title, activity: item.activity })}
+            </li>
+          {/each}
+        </ul>
       {/if}
     </div>
-    {#if expanded && summary.count > 1}
-      <ul class="mt-1 ml-4 space-y-0.5 text-xs" data-testid="task-status-list">
-        {#each activities as item (item.taskId)}
-          <li class="truncate" data-testid="task-status-item" data-run-id={item.taskId}>
-            {t('task.statusOne', { title: item.title, activity: item.activity })}
-          </li>
-        {/each}
-      </ul>
-    {/if}
   </div>
 {/if}

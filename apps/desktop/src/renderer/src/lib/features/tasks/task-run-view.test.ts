@@ -20,6 +20,7 @@ import {
   steerAttachmentsOf,
   steerDisplayText,
   stripInjectAttachmentLines,
+  taskChangeFilePath,
   taskElapsedMs,
   taskMetaChips,
   taskRunUsageParts,
@@ -1198,5 +1199,83 @@ describe('D123 peer messages (task-to-task)', () => {
     const malformed = '<peer_task_message from_task="run_b"><untrusted>半截消息';
     expect(peerMessageOf(malformed)).toBeNull();
     expect(steerDisplayText(malformed)).toBe('半截消息');
+  });
+});
+
+/** 任务详情页「改动文件」行的可点击入口（run_changes 是相对工作目录的路径）。 */
+describe('taskChangeFilePath', () => {
+  it('joins a workdir-relative changed file with the workdir root', () => {
+    expect(taskChangeFilePath('src/app.ts', '/Users/me/project')).toBe(
+      '/Users/me/project/src/app.ts',
+    );
+    expect(taskChangeFilePath('docs/a b.md', '/Users/me/project/')).toBe(
+      '/Users/me/project/docs/a b.md',
+    );
+    expect(taskChangeFilePath('sub\\win.ts', 'C:\\work')).toBe('C:\\work\\sub\\win.ts');
+  });
+
+  it('keeps an already absolute path and rejects rows without a usable base', () => {
+    expect(taskChangeFilePath('/abs/file.ts', '/Users/me/project')).toBe('/abs/file.ts');
+    expect(taskChangeFilePath('src/app.ts', null)).toBeNull();
+    expect(taskChangeFilePath('src/app.ts', '')).toBeNull();
+    expect(taskChangeFilePath('src/app.ts', '../outside')).toBeNull();
+    expect(taskChangeFilePath('   ', '/Users/me/project')).toBeNull();
+    expect(taskChangeFilePath('', '/Users/me/project')).toBeNull();
+  });
+
+  it('rejects relative paths escaping the base directory', () => {
+    expect(taskChangeFilePath('../other/file.ts', '/Users/me/project')).toBeNull();
+    expect(taskChangeFilePath('a/../../file.ts', '/Users/me/project')).toBeNull();
+    expect(taskChangeFilePath('..\\file.ts', '/Users/me/project')).toBeNull();
+  });
+
+  it('TaskRunView wires relative change rows through taskChangeFilePath into FilePathButton', () => {
+    const source = readFileSync(new URL('./TaskRunView.svelte', import.meta.url), 'utf8');
+    expect(source).toContain('taskChangeFilePath(file.path, changesBasePath)');
+    expect(source).toContain('task.changes.workdirPath');
+    expect(source).toContain('task.worktreePath ?? task.changes.workdirPath');
+    expect(source).toContain('<FilePathButton path={changePath}');
+    expect(source).not.toContain('isAbsolutePathLike(file.path)');
+  });
+
+  it('TaskRunView passes the worktree path as the change-row base for worktree tasks', () => {
+    const source = readFileSync(new URL('./TaskRunView.svelte', import.meta.url), 'utf8');
+    expect(source).toContain("task.changes?.kind !== 'workdir'");
+    expect(source).toContain('task.worktreePath ?? task.changes.workdirPath ?? null');
+  });
+});
+
+/**
+ * Svelte 5 的 getContext 只能在组件初始化阶段调用：附件 / 引用附件组件的事件回调
+ * （点击 chip → FileViewer / 附件字节加载）不得再调 getChatSession()，否则抛
+ * lifecycle_outside_component。
+ */
+describe('attachment components cache the chat session at init', () => {
+  function codeOnly(source: string): string {
+    return source
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
+  }
+
+  for (const file of ['MessageAttachments.svelte', 'QuotedMedia.svelte']) {
+    it(`${file} reads getChatSession() exactly once at component init`, () => {
+      const source = codeOnly(readFileSync(new URL(`../chats/${file}`, import.meta.url), 'utf8'));
+      const calls = source.match(/getChatSession\(\)/g) ?? [];
+      expect(calls).toHaveLength(1);
+      expect(source).toMatch(/const session = getChatSession\(\);/);
+      expect(source).not.toContain('getChatSession().source');
+    });
+  }
+
+  it('caches the session before the handlers that use it', () => {
+    const source = readFileSync(
+      new URL('../chats/MessageAttachments.svelte', import.meta.url),
+      'utf8',
+    );
+    const initAt = source.indexOf('const session = getChatSession();');
+    const openAt = source.indexOf('function openAttachment(');
+    expect(initAt).toBeGreaterThan(-1);
+    expect(openAt).toBeGreaterThan(initAt);
   });
 });

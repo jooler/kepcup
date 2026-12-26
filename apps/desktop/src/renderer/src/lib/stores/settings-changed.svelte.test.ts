@@ -30,6 +30,8 @@ vi.mock('$lib/rpc/client.svelte', () => ({
           };
         case 'providers.list':
           return { providers: [] };
+        case 'websearch.keys':
+          return { providers: [] };
         default:
           return { ok: true };
       }
@@ -68,7 +70,9 @@ describe('settingsStore × settings.changed', () => {
     calls.length = 0;
     mainModel = 'custom:mock/mock-light';
     handlers.get('settings.changed')!({ itemIds: ['models.default-main', 'models.default-light'] });
-    await vi.waitFor(() => expect(calls).toEqual(['settings.get', 'providers.list']));
+    await vi.waitFor(() =>
+      expect(calls).toEqual(['settings.get', 'providers.list', 'websearch.keys']),
+    );
     await vi.waitFor(() => {
       flushSync();
       expect(seen).toBe('custom:mock/mock-light');

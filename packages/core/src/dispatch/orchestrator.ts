@@ -160,6 +160,7 @@ import type { InkcopAgentInfo } from '../inkcop/client.js';
 import type { InkcopToolFacade } from '../tools/inkcop-tools.js';
 import type { BotsService } from '../domain/bots.js';
 import type { ConversationsService } from '../domain/conversations.js';
+import { delegationOfRun } from './delegation-lookup.js';
 import { projectScopeOf } from '../domain/project-scope.js';
 import type { ProjectsService } from '../domain/projects.js';
 import type { DelegationsService } from '../domain/delegations.js';
@@ -816,6 +817,8 @@ export type OrchestratorMemoryFacade = Omit<
      * if the run row is gone by job time.
      */
     principalId?: string | null;
+    /** D157: symmetric reflection for the other participant of a bot_direct pair. */
+    pairReflection?: boolean;
   }): Promise<void>;
 };
 
@@ -1102,7 +1105,7 @@ export class Orchestrator {
         if (requested === 'workspace') {
           return workspacePathFor(deps.paths, botId, conversationId);
         }
-        const bindings = await deps.workdirs.boundBindings(conversationId);
+        const bindings = await deps.workdirs.boundBindings(conversationId, botId);
         const workdir =
           bindings.find((binding) => binding.isPrimary)?.workdir ?? bindings[0]?.workdir ?? null;
         const available = workdir !== null && workdir.status === 'available';
@@ -1353,10 +1356,28 @@ export class Orchestrator {
     // 会话（v2.3），按会话查行即可覆盖两者；v1 存量轮由 workingByRun 兜底。
     const executionUserHomeOf = async (identity: RunIdentity): Promise<string | null> => {
       if (identity.conversationId === null) return null;
-      const delegation =
-        (await deps.delegations.byExchange(identity.conversationId)) ??
-        (await deps.delegations.workingByRun(identity.runId));
-      return delegation?.fromConversationId ?? identity.conversationId;
+      // D157: a bot_direct conversation is a persistent pair shared by many
+      // delegations — resolve the delegation through the run / task, never
+      // through the conversation (no single owner).
+      const delegation = await delegationOfRun(
+        { runs: deps.runs, delegations: deps.delegations },
+        identity.runId,
+      );
+      if (delegation !== null) return delegation.fromConversationId;
+      // D157: a `bot_chat` wake (message_bot) owns no delegation. Its cards go
+      // to the executing bot's own direct home (same owner bucket as the pair)
+      // — never to the user-invisible pair conversation itself.
+      const conversation = await deps.conversations.get(identity.conversationId);
+      if (conversation !== null && conversation.type === 'bot_direct' && identity.botId !== null) {
+        const owner = conversation.ownerPrincipalId ?? null;
+        const home = await deps.conversations.openDirect(
+          identity.botId,
+          owner !== null ? { ownerPrincipalId: owner } : undefined,
+        );
+        if (home.created) deps.publish('conversation.updated', { conversation: home.conversation });
+        return home.conversation.id;
+      }
+      return identity.conversationId;
     };
     // The setters are async (no awaits inside); the resolver is installed synchronously
     // before the promise settles. A rejection is logged, not thrown out of the constructor.
@@ -1371,7 +1392,10 @@ export class Orchestrator {
     // 三个界面共用同一条记录 / 同一个 decide 入口。
     void deps.approvals
       .setConversationAudienceResolver(async (input) =>
-        approvalAudienceOf({ runs: deps.runs, delegations: deps.delegations }, input),
+        approvalAudienceOf(
+          { runs: deps.runs, delegations: deps.delegations, conversations: deps.conversations },
+          input,
+        ),
       )
       .catch((error: unknown) => {
         deps.logger.warn(
@@ -3421,15 +3445,23 @@ export class Orchestrator {
     conversationId: string;
     messages: Message[];
     extraAttributes: Record<string, string | number>;
+    reason?: 'delegation' | 'bot_chat';
   }): Promise<string | null> {
     const conversation = await this.#deps.conversations.get(input.conversationId);
     if (!conversation || conversation.readOnly) return null;
     if (await this.#setupPathGateClosed(conversation.id, input.botId)) return null;
-    return this.#mailboxes.for(input.botId, conversation.id).deliver({
+    const reason = input.reason ?? 'delegation';
+    const mailbox = this.#mailboxes.for(input.botId, conversation.id);
+    // D157: a delegation never buffers into a busy pair mailbox — it stays
+    // `submitted` and the mailbox-idle hook retries it in FIFO order. Free
+    // chat (bot_chat) may buffer: its message is already persisted and the
+    // next turn sees it.
+    if (reason === 'delegation' && mailbox.isRunning) return null;
+    return mailbox.deliver({
       conversationId: conversation.id,
       botId: input.botId,
       messages: input.messages,
-      reason: 'delegation',
+      reason,
       extraAttributes: input.extraAttributes,
     });
   }
@@ -3974,6 +4006,11 @@ export class Orchestrator {
     const conversation = await this.#deps.conversations.get(batch.conversationId);
     if (conversation === null) return null;
     if (conversation.type === 'direct') return conversation.ownerPrincipalId ?? null;
+    // D157: a persistent bot_direct pair belongs to one owner principal (pairs
+    // are bucketed by owner); its runs speak for that owner — same as a direct
+    // chat — so principal-scoped tools / memory buckets see the pair's
+    // principal instead of the empty bucket. Null owner (single user) = null.
+    if (conversation.type === 'bot_direct') return conversation.ownerPrincipalId ?? null;
     if (conversation.type === 'project') {
       for (let index = batch.messages.length - 1; index >= 0; index -= 1) {
         const message = batch.messages[index];
@@ -4348,8 +4385,12 @@ export class Orchestrator {
       }
     }
     const now = this.#deps.clock.now();
+    // D157 收尾：Bot 间配对会话不携带历史（包括复用会话的增量对话段），
+    // 外部智能体任务每次都开新会话，不把增量段里的旧消息带进上下文。
     const continued =
-      previous !== null && now - previous.lastUsedAt <= CONTINUATION_WINDOW_MS
+      previous !== null &&
+      conversation.type !== 'bot_direct' &&
+      now - previous.lastUsedAt <= CONTINUATION_WINDOW_MS
         ? await this.#agentConversationDelta(
             previous,
             input.batch,
@@ -4444,6 +4485,7 @@ export class Orchestrator {
     const workdir = input.hasWorkdir
       ? await this.#deps.workdirs.promptSection(conversation.id, {
           skipGuideFiles: provider.agentSideConfigFiles,
+          botId: input.identity.botId,
         })
       : null;
     return {
@@ -4879,7 +4921,7 @@ export class Orchestrator {
       this.#taskHost.publishUpdate(run.id);
       return;
     }
-    const workdir = await this.#deps.workdirs.boundWorkdir(run.conversationId);
+    const workdir = await this.#deps.workdirs.boundWorkdir(run.conversationId, run.botId);
     if (workdir === null || workdir.status !== 'available') {
       worktrees.setApplyState(run.id, existsSync(run.worktreePath) ? 'kept' : 'none');
       this.#taskHost.publishUpdate(run.id);
@@ -4985,7 +5027,7 @@ export class Orchestrator {
     // instead of a lease error about an unrelated root.
     const currentWorkdir =
       run.conversationId !== null
-        ? await this.#deps.workdirs.boundWorkdir(run.conversationId)
+        ? await this.#deps.workdirs.boundWorkdir(run.conversationId, run.botId)
         : null;
     if (currentWorkdir?.path !== input.workdirPath) {
       await fail(
@@ -5247,7 +5289,7 @@ export class Orchestrator {
           existsSync(task.worktreePath) &&
           readWorktreeMeta(task.worktreePath) !== null;
         if (!reused) {
-          const workdir = await this.#deps.workdirs.boundWorkdir(conversationId);
+          const workdir = await this.#deps.workdirs.boundWorkdir(conversationId, task.botId);
           const worktrees = this.#deps.worktrees;
           if (workdir === null || workdir.status !== 'available' || worktrees === undefined) {
             await this.#taskHost.settle(task.id, {
@@ -5680,8 +5722,15 @@ export class Orchestrator {
       // 标记位之后分页读到本轮快照。无 marker / 压缩行 / 摘要的会话在第一次
       // 压缩落库前也走旧窗口（设计过渡期：避免对没有 marker 的老会话一次性
       // 拉全量；新会话同样等到首次压缩后切全量）。
-      const latestCompaction = await messages.latestCompaction(batch.conversationId);
-      const summary = latestCompaction?.summary ?? conv.summary;
+      // D157 收尾：Bot 间配对会话（bot_direct）的 run 不携带历史消息——发起方
+      // 这一条消息应自包含；需要更早的上下文时，执行方按 <bot_pair_rules> 的
+      // 指引用 get_messages_around(conversation_id=…) 主动回读。摘要与尾窗口
+      // 一并略去（配对会话里残留的压缩摘要同样不是本轮上下文）。
+      const botPairConversation = conv.type === 'bot_direct';
+      const latestCompaction = botPairConversation
+        ? null
+        : await messages.latestCompaction(batch.conversationId);
+      const summary = botPairConversation ? null : (latestCompaction?.summary ?? conv.summary);
       // 覆盖区间只在两端 id 都落库时给出（过渡期镜像摘要没有 ids → 稳定提示行）。
       const summaryRange =
         latestCompaction !== null &&
@@ -5705,8 +5754,9 @@ export class Orchestrator {
         (conv.summary ?? '').trim() === '';
       const tail: ConversationTailMode = initialEmpty ? 'legacy' : 'full';
       const viewer = isTask ? null : batch.botId;
-      const recent =
-        tail === 'legacy'
+      const recent = botPairConversation
+        ? []
+        : tail === 'legacy'
           ? await this.#contextMessages(batch.conversationId, viewer, 120)
           : await this.#contextMessagesAfter(
               batch.conversationId,
@@ -5806,24 +5856,26 @@ export class Orchestrator {
           safetyBudget = Math.floor(window * COMPACTION_SAFETY_RATIO);
         }
       }
-      const contextSegment = buildConversationContext({
-        summary,
-        summaryRange,
-        messageLookupTools,
-        recent: recentFiltered,
-        options: renderOptions,
-        microAppSummaries: stableBuiltinPrompt ? [] : microAppSummaries,
-        tail,
-        maxTokens: tail === 'full' ? safetyBudget : null,
-        onTrim: (info) =>
-          this.#deps.logger.warn(
-            { conversationId: batch.conversationId, runId, ...info },
-            // 裁剪后仍可能高于预算（只剩最新一轮）：按实际情况措辞，不宣称已压到预算内。
-            info.estimatedTokens > info.budget
-              ? 'conversation context still over safety budget after trimming'
-              : 'conversation context trimmed to safety budget',
-          ),
-      });
+      const contextSegment = botPairConversation
+        ? ''
+        : buildConversationContext({
+            summary,
+            summaryRange,
+            messageLookupTools,
+            recent: recentFiltered,
+            options: renderOptions,
+            microAppSummaries: stableBuiltinPrompt ? [] : microAppSummaries,
+            tail,
+            maxTokens: tail === 'full' ? safetyBudget : null,
+            onTrim: (info) =>
+              this.#deps.logger.warn(
+                { conversationId: batch.conversationId, runId, ...info },
+                // 裁剪后仍可能高于预算（只剩最新一轮）：按实际情况措辞，不宣称已压到预算内。
+                info.estimatedTokens > info.budget
+                  ? 'conversation context still over safety budget after trimming'
+                  : 'conversation context trimmed to safety budget',
+              ),
+          });
       // A turn's trigger: one <trigger> per source batch (batches buffered
       // during the previous turn arrive merged, each keeping its reason); a
       // task result in it is rendered in full up to the hard cap (§2.4.4).
@@ -5884,7 +5936,7 @@ export class Orchestrator {
 
       const workspacePath = workspacePathFor(this.#deps.paths, batch.botId, batch.conversationId);
       this.#deps.gateway.ensureWorkspace(identity);
-      const workdir = await this.#deps.workdirs.boundWorkdir(batch.conversationId);
+      const workdir = await this.#deps.workdirs.boundWorkdir(batch.conversationId, batch.botId);
       const network = {
         mode: bot.profile.runtime.network_policy,
         allowDomains: bot.profile.runtime.network_allowlist,
@@ -6193,6 +6245,7 @@ export class Orchestrator {
         ...(scheduleSource !== null ? { scheduleSource } : {}),
         ...(todoSource !== null ? { todoSource } : {}),
         messages,
+        conversations: this.#deps.conversations,
         attachments: this.#deps.attachments,
         runs,
         secrets: this.#deps.secrets,
@@ -6574,10 +6627,10 @@ export class Orchestrator {
       // 的 run 段自己取 workdir（且没有 volatile 块），这里不重复取。关闭时保持
       // 原来的 lazy 调用（buildSystemPrompt 回调里）——逐字节现状。
       const workdirPromptBody = stableBuiltinPrompt
-        ? await this.#deps.workdirs.promptSection(
-            batch.conversationId,
-            taskWorktree !== null ? { root: taskWorktree.path } : {},
-          )
+        ? await this.#deps.workdirs.promptSection(batch.conversationId, {
+            ...(taskWorktree !== null ? { root: taskWorktree.path } : {}),
+            botId: batch.botId,
+          })
         : null;
       // 易变段块只给内置引擎：外部智能体的 run 段（buildAgentRunContext）已包含
       // current_time / my_state / relevant_memories / workdir，不重复注入。
@@ -6751,12 +6804,15 @@ export class Orchestrator {
           // 跨 Bot 委派（D71）：被委派 / 被代发的 run 不注册（单跳的真正保障
           // 在宿主执行时按 run_id + 触发消息 origin 反查，这里只是少给模型一个
           // 无用工具）。看每个触发部分而不是主原因：合并批的主原因可能是
-          // direct，把 relay / delegation 夹在 parts 里。
+          // direct，把 relay / delegation 夹在 parts 里。D157：bot_chat 唤醒
+          // 的自由对话 run 只拿到 message_bot（可回话），没有委派 / 代发工具。
           ...(triggerParts(batch).some(
             (part) => part.reason === 'delegation' || part.reason === 'relay',
           )
             ? {}
-            : { delegation: this.#delegationHost }),
+            : triggerParts(batch).some((part) => part.reason === 'bot_chat')
+              ? { delegation: this.#delegationHost.chatOnlyFacade() }
+              : { delegation: this.#delegationHost }),
           // 对话式新建（UI 改版）：访谈中的 Bot 额外拿到 save_profile /
           // finish_setup；写入直接生效（本次创建流程的明确目的）并广播
           // bot.updated 让 UI 实时反映新名字与 profile。
@@ -7158,10 +7214,10 @@ export class Orchestrator {
               ? { promptCacheStability: true, workdir: workdirPromptBody ?? undefined }
               : {
                   workdir:
-                    (await this.#deps.workdirs.promptSection(
-                      batch.conversationId,
-                      taskWorktree !== null ? { root: taskWorktree.path } : {},
-                    )) ?? undefined,
+                    (await this.#deps.workdirs.promptSection(batch.conversationId, {
+                      ...(taskWorktree !== null ? { root: taskWorktree.path } : {}),
+                      botId: batch.botId,
+                    })) ?? undefined,
                 }),
             workspace: {
               path: workspacePath,
@@ -7684,6 +7740,27 @@ export class Orchestrator {
               // runs.principalOf 兜底）；缺省（单用户）= 不带。
               ...(runPrincipalId !== null ? { principalId: runPrincipalId } : {}),
             });
+            // D157: a persistent bot_direct pair conversation reflects for
+            // BOTH participants — the non-executing peer gets a symmetric
+            // reflection of the same turn (separate dedupe key + daily cap).
+            if (conv.type === 'bot_direct' && !isTask) {
+              const peers = (await this.#deps.conversations.memberBotIds(conv.id)).filter(
+                (id) => id !== batch.botId,
+              );
+              for (const peerBotId of peers) {
+                await this.#deps.memory?.registerReflection({
+                  runId,
+                  botId: peerBotId,
+                  conversationId: batch.conversationId,
+                  triggerMessageIds: batch.messages.map((m) => m.id),
+                  batchId: batch.messages[0]?.batchId ?? null,
+                  kind: 'turn',
+                  continuedFromRunIds: continuation?.continuedFromRunIds ?? [],
+                  ...(runPrincipalId !== null ? { principalId: runPrincipalId } : {}),
+                  pairReflection: true,
+                });
+              }
+            }
           } catch (error) {
             this.#deps.logger.warn(
               { runId, err: error },
@@ -8025,7 +8102,15 @@ export class Orchestrator {
     }
   }
 
-  /** `continues_task_id` replay of a task (D75 §7.1, D56 budget). */
+  /**
+   * `continues_task_id` replay of a task (D75 §7.1, D56 budget).
+   *
+   * 只重放显式 `continues_task_id` 指向的源任务步骤，不是配对会话的对话历史。
+   * D157 收尾：`bot_direct` 配对会话的任务轮同样不携带配对历史（由系统提示词的
+   * `<bot_pair_rules>` 指引执行方按需调用 `get_messages_around(conversation_id=…)`
+   * 回读）——不要在此处接回 summary / recent 之类的会话历史，否则会破坏
+   * 「Bot 间对话不携带历史」的约束。
+   */
   async #taskContinuation(brief: TaskBrief): Promise<ContinuationPlan | null> {
     if (brief.continuesTaskId === null) return null;
     const source = await this.#deps.runs.get(brief.continuesTaskId);
@@ -8968,11 +9053,15 @@ export class Orchestrator {
     if (!withChanges || kind !== 'workdir') return { kind, changes: null };
     const change = await this.#deps.workdirs.changesOf(task.id);
     if (change === null) return { kind, changes: null };
+    // 改动文件行的可点击基准：run_changes.files[].path 相对绑定的工作目录根，
+    // 任务详情页据此拼接绝对路径（旧数据行缺 workdirPath 时只展示相对路径）。
+    const workdirPath = await this.#deps.workdirs.workdirPathOf(change.workdirId);
     const files = change.files.slice(0, TASK_CHANGES_FILES_MAX);
     return {
       kind,
       changes: {
         kind: 'workdir',
+        ...(workdirPath !== null ? { workdirPath } : {}),
         added: change.files.filter((file) => file.change === 'added').length,
         modified: change.files.filter((file) => file.change === 'modified').length,
         deleted: change.files.filter((file) => file.change === 'deleted').length,

@@ -262,9 +262,9 @@ describe('skillSuggestion evidence gate (P0.1: the model cites, the code resolve
     for (const refs of cases) {
       const { enqueued, logged } = await apply(refs);
       expect(enqueued, JSON.stringify(refs)).toHaveLength(0);
-      expect(logged.some((entry) => entry.msg.includes('fewer runs than the repeat threshold'))).toBe(
-        true,
-      );
+      expect(
+        logged.some((entry) => entry.msg.includes('fewer runs than the repeat threshold')),
+      ).toBe(true);
     }
   });
 
@@ -299,5 +299,37 @@ describe('skillSuggestion evidence gate (P0.1: the model cites, the code resolve
     const refs = [...Array.from({ length: 12 }, (_, i) => `invented_${i}`), 'run_a', 'run_b'];
     // run_a / run_b 排在第 13、14 位，超出上限的引用不再解析。
     expect((await apply(refs)).enqueued).toHaveLength(0);
+  });
+});
+
+describe('D157: per-bot dedupe keys for pair reflections', () => {
+  it('wiki_suggestion dedupe key includes botId so both participants keep their own suggestion', async () => {
+    const enqueued: Array<{ type: string; dedupeKey?: string }> = [];
+    const output = reflectionOutputSchema.parse({
+      ...base,
+      profileProposals: [],
+      memories: [],
+      wikiSuggestions: [{ sourceType: 'url', ref: 'https://example.com', note: 'note' }],
+      skillSuggestion: null,
+    });
+    await applyReflectionOutput(
+      {
+        logger: { info() {}, warn() {}, error() {}, debug() {} },
+        memory: {},
+        jobs: {
+          enqueue: (input: { type: string; dedupeKey?: string }) => {
+            enqueued.push(input);
+          },
+        },
+      } as never,
+      'bot_peer',
+      'conv_pair',
+      'run_1',
+      [],
+      output,
+    );
+    expect(enqueued).toHaveLength(1);
+    expect(enqueued[0]!.type).toBe('wiki_suggestion');
+    expect(enqueued[0]!.dedupeKey).toBe('wiki_suggestion:bot_peer:run_1:0');
   });
 });

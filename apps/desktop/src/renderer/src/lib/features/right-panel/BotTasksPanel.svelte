@@ -1,12 +1,5 @@
 <script lang="ts">
-  import {
-    CircleCheck,
-    CircleSlash,
-    CircleX,
-    Clock,
-    Loader2,
-    ListTodo,
-  } from '@lucide/svelte';
+  import { CircleCheck, CircleSlash, CircleX, Clock, Loader2, ListTodo } from '@lucide/svelte';
   import type { TaskView } from '@kepcup/shared';
   import { t } from '$lib/i18n';
   import { isActiveTask, isBackgroundTask } from '$lib/features/tasks/task-view';
@@ -93,7 +86,6 @@
     botTasks.clearLoadMoreFailure();
   });
 
-
   function open(task: TaskView, event: Event): void {
     // 覆盖层 / 抽屉形态下任务详情页都在右栏背后——先收层再打开，否则点击
     //「没有任何可见反馈」：窄屏全屏覆盖层收 botDetailOpen，宽屏中窄的覆盖
@@ -116,16 +108,19 @@
 
   /** 进行中行内联的状态提示：排队原因 / 等待用户输入（与详情页 hint 行同口径）。 */
   function hintOf(task: TaskView): string {
-    if (task.queueReason !== null) return task.queueReason.length > 0
-      ? t('task.queued', { reason: task.queueReason })
-      : t('task.waitingStart');
+    if (task.queueReason !== null)
+      return task.queueReason.length > 0
+        ? t('task.queued', { reason: task.queueReason })
+        : t('task.waitingStart');
     if (task.awaitingInput) return t('task.awaitingInput');
     return '';
   }
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col gap-3" data-testid={testid}>
-  <div class="flex items-center justify-between gap-2">
+  <!-- 水平留白（px-4）下沉到本面板各子元素：滚动列表横向贴满右栏，
+       滚动条贴最右缘，条目左右视觉边距保持不变。 -->
+  <div class="flex items-center justify-between gap-2 px-4">
     <p class="text-xs text-muted-foreground">{t('rightPanel.tasksHint')}</p>
     <Button
       size="sm"
@@ -139,9 +134,9 @@
   </div>
 
   {#if loading && items.length === 0}
-    <p class="text-sm text-muted-foreground" data-testid={`${testid}-loading`}>…</p>
+    <p class="px-4 text-sm text-muted-foreground" data-testid={`${testid}-loading`}>…</p>
   {:else if items.length === 0}
-    <p class="text-sm text-muted-foreground" data-testid={`${testid}-empty`}>
+    <p class="px-4 text-sm text-muted-foreground" data-testid={`${testid}-empty`}>
       {t('rightPanel.tasksEmpty')}
     </p>
   {:else}
@@ -152,7 +147,7 @@
     >
       {#if activeItems.length > 0}
         <li
-          class="flex items-center gap-1 px-1 pt-1 text-[11px] font-medium text-muted-foreground"
+          class="flex items-center gap-1 px-5 pt-1 text-[11px] font-medium text-muted-foreground"
           data-testid={`${testid}-active-label`}
         >
           <ListTodo class="size-3" aria-hidden="true" />
@@ -160,7 +155,7 @@
         </li>
       {/if}
       {#each activeItems as task (task.taskId)}
-        <li>
+        <li class="px-4">
           <button
             type="button"
             class="w-full rounded-md border p-2 text-left transition-colors hover:bg-accent/50"
@@ -169,7 +164,10 @@
           >
             <div class="flex min-w-0 items-center gap-1.5">
               {#if task.state === 'running'}
-                <Loader2 class="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
+                <Loader2
+                  class="size-3.5 shrink-0 animate-spin text-muted-foreground"
+                  aria-hidden="true"
+                />
               {:else}
                 <Clock class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
               {/if}
@@ -200,14 +198,14 @@
       {/each}
       {#if doneItems.length > 0}
         <li
-          class="flex items-center gap-1 px-1 pt-2 text-[11px] font-medium text-muted-foreground"
+          class="flex items-center gap-1 px-5 pt-2 text-[11px] font-medium text-muted-foreground"
           data-testid={`${testid}-done-label`}
         >
           {t('rightPanel.tasksDoneGroup', { count: doneItems.length })}
         </li>
       {/if}
       {#each doneItems as task (task.taskId)}
-        <li>
+        <li class="px-4">
           <button
             type="button"
             class="w-full rounded-md border p-2 text-left transition-colors hover:bg-accent/50"
@@ -216,7 +214,10 @@
           >
             <div class="flex min-w-0 items-center gap-1.5">
               {#if task.state === 'completed'}
-                <CircleCheck class="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                <CircleCheck
+                  class="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                  aria-hidden="true"
+                />
               {:else if task.state === 'failed' || task.state === 'interrupted'}
                 <CircleX class="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
               {:else}
@@ -255,18 +256,21 @@
       ></li>
     </ul>
     {#if loadingMore}
-      <p class="text-center text-xs text-muted-foreground" data-testid={`${testid}-loading-more`}>
+      <p
+        class="px-4 text-center text-xs text-muted-foreground"
+        data-testid={`${testid}-loading-more`}
+      >
         {t('rightPanel.tasksLoadingMore')}
       </p>
     {:else if loadMoreFailed}
       <p
-        class="text-center text-xs text-muted-foreground"
+        class="px-4 text-center text-xs text-muted-foreground"
         data-testid={`${testid}-load-more-failed`}
       >
         {t('rightPanel.tasksLoadMoreFailed')}
       </p>
     {:else if !hasMore && items.length > 0}
-      <p class="text-center text-xs text-muted-foreground" data-testid={`${testid}-no-more`}>
+      <p class="px-4 text-center text-xs text-muted-foreground" data-testid={`${testid}-no-more`}>
         {t('rightPanel.tasksNoMore')}
       </p>
     {/if}

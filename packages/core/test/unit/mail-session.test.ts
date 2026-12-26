@@ -464,6 +464,42 @@ describe('AppError passthrough', () => {
   });
 });
 
+describe('cancelling a live call via forced close (round 3 R1)', () => {
+  it('aborts the connection synchronously, reconnects cleanly and never calls onFailure', async () => {
+    class AbortingMockImap extends MockImap {
+      onForcedAbort: (() => void) | null = null;
+      override abort(): void {
+        super.abort();
+        this.onForcedAbort?.();
+      }
+    }
+    const h = harness();
+    const first = new AbortingMockImap();
+    const abortedGate = deferred<void>();
+    first.onForcedAbort = () => abortedGate.reject(new Error('NoConnection'));
+    const second = new MockImap();
+    h.script = [() => first, () => second];
+    h.hub.start(h.record.id);
+    await until(() => h.ready.length === 1, 'ready');
+    await until(() => first.idleCalls >= 1, 'first connection idling');
+
+    const controller = new AbortController();
+    const call = h.hub.use(h.record, () => abortedGate.promise, controller.signal);
+    await sleep(20);
+    const abortedAt = Date.now();
+    controller.abort();
+    await expect(call).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(Date.now() - abortedAt).toBeLessThan(200);
+    expect(first.aborted).toBe(true);
+
+    // 主循环识别到主动强关：不记失败、不退避，直接换新连接并恢复就绪。
+    await until(() => h.ready.length === 2, 'clean reconnect');
+    expect(h.failures).toHaveLength(0);
+    expect(h.backoffArgs).toHaveLength(0);
+    expect(await h.hub.use(h.record, async () => 'ok')).toBe('ok');
+  });
+});
+
 describe('mailbox switching (D144)', () => {
   it('re-selects INBOX after a tool command left the live connection on another folder', async () => {
     const h = harness();
