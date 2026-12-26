@@ -555,7 +555,7 @@ test('narrow layout: deep links in detail, Esc layering, focus containment, layo
     await resizeWindow(app, 1280, 840);
     await expect(page.locator('[data-testid="sidebar-search-button"]')).toBeVisible();
     await page.keyboard.press('ControlOrMeta+k');
-    await page.locator('[data-testid="global-search-input"]').fill('默认模型');
+    await page.locator('[data-testid="global-search-input"]:visible').fill('默认模型');
     await page.locator('[data-testid^="global-search-item-settings-"]').first().click();
     await expect(page.locator('[data-testid="settings-page"]')).toBeVisible();
     await page.locator('[data-testid="settings-nav-hardware"]').click();

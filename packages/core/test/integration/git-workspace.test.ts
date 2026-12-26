@@ -953,7 +953,7 @@ describe('git remote / push / fetch / pull RPCs', () => {
   it('manages remotes and pushes, fetches and pulls against a local bare repository', async () => {
     const repo = makeRepo();
     const remoteDir = makeTempDir('kepcup-git-remote-');
-    git(remoteDir, ['init', '-q', '--bare']);
+    git(remoteDir, ['init', '-q', '--bare', '-b', 'main']);
     const { stack, conv } = await setup(repo);
     const call = (method: string, input: Record<string, unknown> = {}): Promise<unknown> =>
       stack.core.rpc.call(method, { conversationId: conv.id, ...input });
@@ -1081,7 +1081,7 @@ describe('git menu parity: commit variants, merge/rebase, remote tags/branches, 
   it('handles fetch options, pull rebase/from, push tags and remote branch/tag deletes', async () => {
     const repo = makeRepo();
     const remoteDir = makeTempDir('kepcup-git-menu-remote-');
-    git(remoteDir, ['init', '-q', '--bare']);
+    git(remoteDir, ['init', '-q', '--bare', '-b', 'main']);
     const { stack, conv } = await setup(repo);
     const call = (method: string, input: Record<string, unknown> = {}): Promise<unknown> =>
       stack.core.rpc.call(method, { conversationId: conv.id, ...input });

@@ -1930,11 +1930,21 @@ function canonicalPathForCompare(input: string): string {
   }
   let base = current;
   try {
-    base = realpathSync(current);
+    // realpathSync.native resolves Windows 8.3 short names and casing too, so a
+    // temp dir under RUNNER~1 compares equal to git's long toplevel path.
+    base = realpathSync.native(current);
   } catch {
-    // Keep the resolved path when the existing ancestor cannot be canonicalised.
+    try {
+      base = realpathSync(current);
+    } catch {
+      // Keep the resolved path when the existing ancestor cannot be canonicalised.
+    }
   }
   return tail.length > 0 ? path.join(base, ...tail) : base;
+}
+
+function pathCompareKey(input: string): string {
+  return process.platform === 'win32' ? input.toLowerCase() : input;
 }
 
 export async function createGitWorktree(
@@ -1962,8 +1972,9 @@ export async function createGitWorktree(
       ? topLevelResult.stdout.trim()
       : workdirPath,
   );
-  const canonicalTarget = canonicalPathForCompare(worktreePath);
-  if (canonicalTarget === repoRoot || canonicalTarget.startsWith(`${repoRoot}${path.sep}`)) {
+  const canonicalRoot = pathCompareKey(repoRoot);
+  const canonicalTarget = pathCompareKey(canonicalPathForCompare(worktreePath));
+  if (canonicalTarget === canonicalRoot || canonicalTarget.startsWith(`${canonicalRoot}${path.sep}`)) {
     throw new AppError('INVALID_INPUT', '工作树路径不能位于当前仓库内部');
   }
   const commitish = await ensureCommitish(workdirPath, input.commitish ?? 'HEAD', '起点');
