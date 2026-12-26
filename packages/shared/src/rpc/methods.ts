@@ -8,6 +8,7 @@ import {
   gitLogFilterSchema,
   gitLogResultSchema,
   gitMutationResultSchema,
+  gitRemoteTagsResultSchema,
   gitRemotesResultSchema,
   gitStashesResultSchema,
   gitStashPushResultSchema,
@@ -2366,6 +2367,8 @@ export const gitCommitInputSchema = z.object({
   stageAll: z.boolean().default(false),
   /** Amend the last commit (`--amend`); an empty message reuses the previous one. */
   amend: z.boolean().default(false),
+  /** Add a Signed-off-by trailer (`--signoff`). */
+  signoff: z.boolean().default(false),
 });
 export const gitStageOutputSchema = gitMutationResultSchema;
 export const gitUnstageOutputSchema = gitMutationResultSchema;
@@ -2444,7 +2447,14 @@ export const gitCheckoutInputSchema = z.object({
   startPoint: gitRefNameSchema.nullable().optional(),
 });
 export const gitCheckoutOutputSchema = gitMutationResultSchema;
-export const gitPullInputSchema = z.object({ conversationId: z.string().min(1) });
+export const gitPullInputSchema = z.object({
+  conversationId: z.string().min(1),
+  /** Rebase local commits on top of the upstream (`pull --rebase`). */
+  rebase: z.boolean().default(false),
+  /** Explicit remote/branch for "Pull from..." (`git pull <remote> <branch>`). */
+  remote: gitRemoteNameSchema.optional(),
+  branch: gitRefNameSchema.optional(),
+});
 export const gitPullOutputSchema = gitMutationResultSchema;
 export const gitPushInputSchema = z.object({
   conversationId: z.string().min(1),
@@ -2458,6 +2468,10 @@ export const gitPushOutputSchema = gitMutationResultSchema;
 export const gitFetchInputSchema = z.object({
   conversationId: z.string().min(1),
   remote: gitRefNameSchema.optional(),
+  /** `git fetch --prune` */
+  prune: z.boolean().default(false),
+  /** `git fetch --all` (Fetch From All Remotes) */
+  all: z.boolean().default(false),
 });
 export const gitFetchOutputSchema = gitMutationResultSchema;
 export const gitBranchCreateInputSchema = z.object({
@@ -2502,8 +2516,12 @@ export const gitStashPushInputSchema = z.object({
   conversationId: z.string().min(1),
   message: gitStashMessageSchema.optional(),
   includeUntracked: z.boolean().default(false),
+  /** Only stash staged (index) changes (`git stash push --staged`). */
+  staged: z.boolean().default(false),
 });
 export const gitStashPushOutputSchema = gitStashPushResultSchema;
+export const gitStashDropAllInputSchema = z.object({ conversationId: z.string().min(1) });
+export const gitStashDropAllOutputSchema = gitMutationResultSchema;
 export const gitStashApplyInputSchema = z.object({
   conversationId: z.string().min(1),
   index: z.number().int().min(0).max(999),
@@ -2527,6 +2545,49 @@ export const gitTagDeleteInputSchema = z.object({
   name: gitRefNameSchema,
 });
 export const gitTagDeleteOutputSchema = gitMutationResultSchema;
+export const gitPushTagsInputSchema = z.object({
+  conversationId: z.string().min(1),
+  remote: gitRefNameSchema.optional(),
+});
+export const gitPushTagsOutputSchema = gitMutationResultSchema;
+export const gitMergeInputSchema = z.object({
+  conversationId: z.string().min(1),
+  ref: gitRefNameSchema,
+});
+export const gitMergeOutputSchema = gitMutationResultSchema;
+export const gitRebaseInputSchema = z.object({
+  conversationId: z.string().min(1),
+  ref: gitRefNameSchema,
+});
+export const gitRebaseOutputSchema = gitMutationResultSchema;
+export const gitRebaseAbortInputSchema = z.object({ conversationId: z.string().min(1) });
+export const gitRebaseAbortOutputSchema = gitMutationResultSchema;
+export const gitBranchDeleteRemoteInputSchema = z.object({
+  conversationId: z.string().min(1),
+  remote: gitRemoteNameSchema,
+  branch: gitRefNameSchema,
+});
+export const gitBranchDeleteRemoteOutputSchema = gitMutationResultSchema;
+export const gitTagDeleteRemoteInputSchema = z.object({
+  conversationId: z.string().min(1),
+  remote: gitRemoteNameSchema,
+  name: gitRefNameSchema,
+});
+export const gitTagDeleteRemoteOutputSchema = gitMutationResultSchema;
+export const gitTagListRemoteInputSchema = z.object({
+  conversationId: z.string().min(1),
+  remote: gitRemoteNameSchema,
+});
+export const gitTagListRemoteOutputSchema = gitRemoteTagsResultSchema;
+export const gitWorktreeCreateInputSchema = z.object({
+  conversationId: z.string().min(1),
+  path: z.string().min(1).max(4096),
+  /** New branch to create and check out in the worktree; omitted = detached worktree. */
+  branch: gitRefNameSchema.optional(),
+  /** Commit-ish the worktree starts at (defaults to HEAD). */
+  commitish: gitRefNameSchema.optional(),
+});
+export const gitWorktreeCreateOutputSchema = gitMutationResultSchema;
 
 // --- environment (P06) -------------------------------------------------------
 
@@ -3963,8 +4024,29 @@ export const rpcMethodSchemas = {
   'git.stashPush': { input: gitStashPushInputSchema, output: gitStashPushOutputSchema },
   'git.stashApply': { input: gitStashApplyInputSchema, output: gitStashApplyOutputSchema },
   'git.stashDrop': { input: gitStashDropInputSchema, output: gitStashDropOutputSchema },
+  'git.stashDropAll': { input: gitStashDropAllInputSchema, output: gitStashDropAllOutputSchema },
   'git.tagCreate': { input: gitTagCreateInputSchema, output: gitTagCreateOutputSchema },
   'git.tagDelete': { input: gitTagDeleteInputSchema, output: gitTagDeleteOutputSchema },
+  'git.pushTags': { input: gitPushTagsInputSchema, output: gitPushTagsOutputSchema },
+  'git.merge': { input: gitMergeInputSchema, output: gitMergeOutputSchema },
+  'git.rebase': { input: gitRebaseInputSchema, output: gitRebaseOutputSchema },
+  'git.rebaseAbort': { input: gitRebaseAbortInputSchema, output: gitRebaseAbortOutputSchema },
+  'git.branchDeleteRemote': {
+    input: gitBranchDeleteRemoteInputSchema,
+    output: gitBranchDeleteRemoteOutputSchema,
+  },
+  'git.tagDeleteRemote': {
+    input: gitTagDeleteRemoteInputSchema,
+    output: gitTagDeleteRemoteOutputSchema,
+  },
+  'git.tagListRemote': {
+    input: gitTagListRemoteInputSchema,
+    output: gitTagListRemoteOutputSchema,
+  },
+  'git.worktreeCreate': {
+    input: gitWorktreeCreateInputSchema,
+    output: gitWorktreeCreateOutputSchema,
+  },
 
   'environment.list': { input: voidInput, output: environmentListOutputSchema },
   'environment.remove': { input: environmentInstallIdInputSchema, output: okOutput },
@@ -4975,8 +5057,17 @@ export const APP_METHODS = [
   'git.stashPush',
   'git.stashApply',
   'git.stashDrop',
+  'git.stashDropAll',
   'git.tagCreate',
   'git.tagDelete',
+  'git.pushTags',
+  'git.merge',
+  'git.rebase',
+  'git.rebaseAbort',
+  'git.branchDeleteRemote',
+  'git.tagDeleteRemote',
+  'git.tagListRemote',
+  'git.worktreeCreate',
   'environment.list',
   'environment.remove',
   'environment.recheck',

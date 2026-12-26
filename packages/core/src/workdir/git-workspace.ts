@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
+import path from 'node:path';
 
 import {
   AppError,
@@ -21,6 +22,7 @@ import {
   type GitLogResult,
   type GitRemote,
   type GitRemotesResult,
+  type GitRemoteTagsResult,
   type GitStash,
   type GitStashPushResult,
   type GitStashesResult,
@@ -455,11 +457,28 @@ async function probeRepo(workdirPath: string): Promise<'repo' | 'none' | 'missin
 export async function readGitStatus(workdirPath: string): Promise<GitStatusResult> {
   const probe = await probeRepo(workdirPath);
   if (probe !== 'repo') return { isRepo: false };
-  const prefixResult = await runGit(['-C', workdirPath, 'rev-parse', '--show-prefix'], {
-    timeoutMs: GIT_PROBE_TIMEOUT_MS,
-  });
-  if (prefixResult.spawnError !== null) throw gitMissing();
-  const prefix = prefixResult.code === 0 ? prefixResult.stdout.trim() : '';
+  // One rev-parse yields the workdir prefix plus the git-dir paths that tell
+  // whether a rebase is in progress (VS Code shows "Abort Rebase" then).
+  const revParse = await runGit(
+    [
+      '-C',
+      workdirPath,
+      'rev-parse',
+      '--show-prefix',
+      '--git-path',
+      'rebase-merge',
+      '--git-path',
+      'rebase-apply',
+    ],
+    { maxBytes: 64 * 1024, timeoutMs: GIT_PROBE_TIMEOUT_MS },
+  );
+  if (revParse.spawnError !== null) throw gitMissing();
+  const revLines = revParse.code === 0 ? revParse.stdout.split(/\r?\n/) : [];
+  const prefix = (revLines[0] ?? '').trim();
+  const rebaseInProgress = revLines
+    .slice(1, 3)
+    .filter((line) => line.length > 0)
+    .some((line) => existsSync(path.resolve(workdirPath, line.trim())));
   const status = await runGit(
     [
       '-C',
@@ -488,6 +507,7 @@ export async function readGitStatus(workdirPath: string): Promise<GitStatusResul
     upstream: parsed.upstream,
     ahead: parsed.ahead,
     behind: parsed.behind,
+    rebaseInProgress,
     files: parsed.files,
     truncated: parsed.truncated || status.truncated,
   };
@@ -1116,7 +1136,7 @@ export async function discardGitPaths(
 
 export async function commitGitChanges(
   workdirPath: string,
-  input: { message: string; stageAll?: boolean; amend?: boolean },
+  input: { message: string; stageAll?: boolean; amend?: boolean; signoff?: boolean },
 ): Promise<GitCommitResult> {
   const amend = input.amend === true;
   if (input.message.trim().length === 0 && !amend) {
@@ -1157,6 +1177,7 @@ export async function commitGitChanges(
   const message = input.message.endsWith('\n') ? input.message : `${input.message}\n`;
   const commitArgs = ['-C', workdirPath, 'commit', '--quiet'];
   if (amend) commitArgs.push('--amend');
+  if (input.signoff === true) commitArgs.push('--signoff');
   if (input.message.trim().length > 0) commitArgs.push('--file', '-');
   else commitArgs.push('--no-edit');
   const commitResult = await runGit(commitArgs, {
@@ -1451,9 +1472,25 @@ export async function checkoutGitRef(
   }
 }
 
-export async function pullGit(workdirPath: string): Promise<void> {
+export async function pullGit(
+  workdirPath: string,
+  input: { rebase?: boolean; remote?: string; branch?: string } = {},
+): Promise<void> {
   await requireWriteRepo(workdirPath);
-  const result = await runGit(['-C', workdirPath, 'pull'], {
+  const hasRemote = input.remote !== undefined && input.remote.length > 0;
+  const hasBranch = input.branch !== undefined && input.branch.length > 0;
+  if (hasRemote !== hasBranch) {
+    throw new AppError('INVALID_INPUT', '拉取指定分支时需要同时指定远程仓库和分支');
+  }
+  const args = ['-C', workdirPath, 'pull'];
+  if (input.rebase === true) args.push('--rebase');
+  if (hasRemote && hasBranch) {
+    args.push(
+      await requireRemoteName(workdirPath, input.remote!),
+      assertRefToken(input.branch!, '分支'),
+    );
+  }
+  const result = await runGit(args, {
     allowLocks: true,
     timeoutMs: GIT_NETWORK_TIMEOUT_MS,
   });
@@ -1488,14 +1525,21 @@ export async function pushGit(
   if (result.timedOut || result.code !== 0) throw writeFailure('推送', result);
 }
 
-export async function fetchGit(workdirPath: string, input: { remote?: string }): Promise<void> {
+export async function fetchGit(
+  workdirPath: string,
+  input: { remote?: string; prune?: boolean; all?: boolean } = {},
+): Promise<void> {
   await requireWriteRepo(workdirPath);
-  const args = ['-C', workdirPath, 'fetch', '--prune'];
+  if (input.remote !== undefined && input.all === true) {
+    throw new AppError('INVALID_INPUT', '不能同时指定远程仓库和全部远程');
+  }
+  const args = ['-C', workdirPath, 'fetch'];
   if (input.remote !== undefined) {
     args.push(await requireRemoteName(workdirPath, input.remote));
-  } else {
+  } else if (input.all === true) {
     args.push('--all');
   }
+  if (input.prune === true) args.push('--prune');
   const result = await runGit(args, {
     allowLocks: true,
     timeoutMs: GIT_NETWORK_TIMEOUT_MS,
@@ -1651,7 +1695,7 @@ export async function removeGitRemote(workdirPath: string, input: { name: string
 
 export async function stashGitChanges(
   workdirPath: string,
-  input: { message?: string; includeUntracked?: boolean },
+  input: { message?: string; includeUntracked?: boolean; staged?: boolean },
 ): Promise<GitStashPushResult> {
   await requireWriteRepo(workdirPath);
   const { prefix } = await requireRepoPath(workdirPath);
@@ -1662,6 +1706,7 @@ export async function stashGitChanges(
   const args = ['-C', workdirPath, 'stash', 'push'];
   if (message.length > 0) args.push('-m', message);
   if (input.includeUntracked === true) args.push('--include-untracked');
+  if (input.staged === true) args.push('--staged');
   // Subdirectory workdirs only stash their own subtree so hidden changes
   // outside the visible workdir are never swept in.
   if (prefix.length > 0) args.push('--', '.');
@@ -1757,4 +1802,183 @@ export async function deleteGitTag(workdirPath: string, input: { name: string })
   });
   if (result.spawnError !== null) throw gitMissing();
   if (result.timedOut || result.code !== 0) throw writeFailure('删除标签', result);
+}
+
+export async function dropAllGitStashes(workdirPath: string): Promise<void> {
+  await requireWriteRepo(workdirPath);
+  const result = await runGit(['-C', workdirPath, 'stash', 'clear'], {
+    allowLocks: true,
+    timeoutMs: GIT_WRITE_TIMEOUT_MS,
+  });
+  if (result.spawnError !== null) throw gitMissing();
+  if (result.timedOut || result.code !== 0) throw writeFailure('清空贮藏', result);
+}
+
+export async function pushGitTags(
+  workdirPath: string,
+  input: { remote?: string } = {},
+): Promise<void> {
+  await requireWriteRepo(workdirPath);
+  const args = ['-C', workdirPath, 'push', '--tags'];
+  if (input.remote !== undefined && input.remote.length > 0) {
+    args.push(await requireRemoteName(workdirPath, input.remote));
+  }
+  const result = await runGit(args, {
+    allowLocks: true,
+    timeoutMs: GIT_NETWORK_TIMEOUT_MS,
+  });
+  if (result.spawnError !== null) throw gitMissing();
+  if (result.timedOut || result.code !== 0) throw writeFailure('推送标签', result);
+}
+
+export async function mergeGit(workdirPath: string, input: { ref: string }): Promise<void> {
+  await requireWriteRepo(workdirPath);
+  const ref = (await ensureCommitish(workdirPath, input.ref, '引用')).ref;
+  const result = await runGit(['-C', workdirPath, 'merge', '--no-edit', ref], {
+    allowLocks: true,
+    timeoutMs: GIT_WRITE_TIMEOUT_MS,
+  });
+  if (result.spawnError !== null) throw gitMissing();
+  if (result.timedOut || result.code !== 0) throw writeFailure('合并', result);
+}
+
+export async function rebaseGit(workdirPath: string, input: { ref: string }): Promise<void> {
+  await requireWriteRepo(workdirPath);
+  const ref = (await ensureCommitish(workdirPath, input.ref, '引用')).ref;
+  const result = await runGit(['-C', workdirPath, 'rebase', ref], {
+    allowLocks: true,
+    timeoutMs: GIT_WRITE_TIMEOUT_MS,
+  });
+  if (result.spawnError !== null) throw gitMissing();
+  if (result.timedOut || result.code !== 0) throw writeFailure('变基', result);
+}
+
+export async function abortGitRebase(workdirPath: string): Promise<void> {
+  await requireWriteRepo(workdirPath);
+  const result = await runGit(['-C', workdirPath, 'rebase', '--abort'], {
+    allowLocks: true,
+    timeoutMs: GIT_WRITE_TIMEOUT_MS,
+  });
+  if (result.spawnError !== null) throw gitMissing();
+  if (result.timedOut || result.code !== 0) throw writeFailure('中止变基', result);
+}
+
+export async function deleteRemoteGitBranch(
+  workdirPath: string,
+  input: { remote: string; branch: string },
+): Promise<void> {
+  await requireWriteRepo(workdirPath);
+  const remote = await requireRemoteName(workdirPath, input.remote);
+  const branch = assertRefToken(input.branch, '远程分支');
+  const result = await runGit(['-C', workdirPath, 'push', remote, '--delete', branch], {
+    allowLocks: true,
+    timeoutMs: GIT_NETWORK_TIMEOUT_MS,
+  });
+  if (result.spawnError !== null) throw gitMissing();
+  if (result.timedOut || result.code !== 0) throw writeFailure('删除远程分支', result);
+}
+
+export async function deleteRemoteGitTag(
+  workdirPath: string,
+  input: { remote: string; name: string },
+): Promise<void> {
+  await requireWriteRepo(workdirPath);
+  const remote = await requireRemoteName(workdirPath, input.remote);
+  const name = assertRefToken(input.name, '标签');
+  const result = await runGit(
+    ['-C', workdirPath, 'push', remote, '--delete', `refs/tags/${name}`],
+    {
+      allowLocks: true,
+      timeoutMs: GIT_NETWORK_TIMEOUT_MS,
+    },
+  );
+  if (result.spawnError !== null) throw gitMissing();
+  if (result.timedOut || result.code !== 0) throw writeFailure('删除远程标签', result);
+}
+
+export async function listRemoteGitTags(
+  workdirPath: string,
+  input: { remote: string },
+): Promise<GitRemoteTagsResult> {
+  await requireRepoPath(workdirPath);
+  const remote = await requireRemoteName(workdirPath, input.remote);
+  const result = await runGit(['-C', workdirPath, 'ls-remote', '--tags', '--refs', remote], {
+    maxBytes: GIT_REF_LIST_MAX_BUFFER,
+    timeoutMs: GIT_NETWORK_TIMEOUT_MS,
+  });
+  if (result.spawnError !== null) throw gitMissing();
+  if (result.timedOut) throw new AppError('TIMEOUT', '读取远程标签超时');
+  if (result.code !== 0) {
+    throw new AppError('GIT_WRITE_FAILED', `读取远程标签失败：${gitFailure(result)}`);
+  }
+  const names = new Set<string>();
+  for (const line of result.stdout.split('\n')) {
+    const match = /^[0-9a-f]+\trefs\/tags\/(.+)$/.exec(line.trim());
+    if (match !== null && match[1]!.length > 0) names.add(match[1]!);
+  }
+  return { tags: [...names].sort((left, right) => left.localeCompare(right)) };
+}
+
+function canonicalPathForCompare(input: string): string {
+  let current = path.resolve(input);
+  const tail: string[] = [];
+  while (!existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    tail.unshift(path.basename(current));
+    current = parent;
+  }
+  let base = current;
+  try {
+    base = realpathSync(current);
+  } catch {
+    // Keep the resolved path when the existing ancestor cannot be canonicalised.
+  }
+  return tail.length > 0 ? path.join(base, ...tail) : base;
+}
+
+export async function createGitWorktree(
+  workdirPath: string,
+  input: { path: string; branch?: string; commitish?: string },
+): Promise<void> {
+  await requireWriteRepo(workdirPath);
+  const rawWorktreePath = input.path.trim();
+  if (
+    rawWorktreePath.length === 0 ||
+    rawWorktreePath.length > 4096 ||
+    rawWorktreePath.startsWith('-') ||
+    hasControlChar(rawWorktreePath) ||
+    !path.isAbsolute(rawWorktreePath)
+  ) {
+    throw new AppError('INVALID_INPUT', '工作树路径必须是有效的绝对路径');
+  }
+  const worktreePath = path.resolve(rawWorktreePath);
+  const topLevelResult = await runGit(['-C', workdirPath, 'rev-parse', '--show-toplevel'], {
+    timeoutMs: GIT_PROBE_TIMEOUT_MS,
+  });
+  if (topLevelResult.spawnError !== null) throw gitMissing();
+  const repoRoot = canonicalPathForCompare(
+    topLevelResult.code === 0 && topLevelResult.stdout.trim().length > 0
+      ? topLevelResult.stdout.trim()
+      : workdirPath,
+  );
+  const canonicalTarget = canonicalPathForCompare(worktreePath);
+  if (canonicalTarget === repoRoot || canonicalTarget.startsWith(`${repoRoot}${path.sep}`)) {
+    throw new AppError('INVALID_INPUT', '工作树路径不能位于当前仓库内部');
+  }
+  const commitish = await ensureCommitish(workdirPath, input.commitish ?? 'HEAD', '起点');
+  const args = ['-C', workdirPath, 'worktree', 'add'];
+  if (input.branch !== undefined && input.branch.length > 0) {
+    const branch = await validateNewBranchName(workdirPath, input.branch);
+    args.push('-b', branch);
+  } else {
+    args.push('--detach');
+  }
+  args.push(worktreePath, commitish.ref);
+  const result = await runGit(args, {
+    allowLocks: true,
+    timeoutMs: GIT_WRITE_TIMEOUT_MS,
+  });
+  if (result.spawnError !== null) throw gitMissing();
+  if (result.timedOut || result.code !== 0) throw writeFailure('创建工作树', result);
 }

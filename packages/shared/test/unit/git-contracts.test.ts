@@ -63,6 +63,24 @@ import {
   gitTagCreateOutputSchema,
   gitTagDeleteInputSchema,
   gitTagDeleteOutputSchema,
+  gitStashDropAllInputSchema,
+  gitStashDropAllOutputSchema,
+  gitPushTagsInputSchema,
+  gitPushTagsOutputSchema,
+  gitMergeInputSchema,
+  gitMergeOutputSchema,
+  gitRebaseInputSchema,
+  gitRebaseOutputSchema,
+  gitRebaseAbortInputSchema,
+  gitRebaseAbortOutputSchema,
+  gitBranchDeleteRemoteInputSchema,
+  gitBranchDeleteRemoteOutputSchema,
+  gitTagDeleteRemoteInputSchema,
+  gitTagDeleteRemoteOutputSchema,
+  gitTagListRemoteInputSchema,
+  gitTagListRemoteOutputSchema,
+  gitWorktreeCreateInputSchema,
+  gitWorktreeCreateOutputSchema,
   rpcMethodSchemas,
 } from '../../src/index.js';
 
@@ -160,6 +178,7 @@ describe('git workspace RPC contracts', () => {
         upstream: null,
         ahead: 0,
         behind: 0,
+        rebaseInProgress: false,
         files: [{ path: 'x', originalPath: null, status: 'typeChanged', staged: false }],
         truncated: false,
       }).isRepo,
@@ -176,6 +195,7 @@ describe('git workspace RPC contracts', () => {
       upstream: null,
       ahead: 0,
       behind: 0,
+      rebaseInProgress: false,
       files: [
         { path: 'a.ts', originalPath: null, status: 'modified', staged: false },
         { path: 'b.ts', originalPath: 'a.ts', status: 'renamed', staged: true },
@@ -216,6 +236,19 @@ describe('git workspace RPC contracts', () => {
       ['git.stashDrop', gitStashDropInputSchema, gitStashDropOutputSchema],
       ['git.tagCreate', gitTagCreateInputSchema, gitTagCreateOutputSchema],
       ['git.tagDelete', gitTagDeleteInputSchema, gitTagDeleteOutputSchema],
+      ['git.stashDropAll', gitStashDropAllInputSchema, gitStashDropAllOutputSchema],
+      ['git.pushTags', gitPushTagsInputSchema, gitPushTagsOutputSchema],
+      ['git.merge', gitMergeInputSchema, gitMergeOutputSchema],
+      ['git.rebase', gitRebaseInputSchema, gitRebaseOutputSchema],
+      ['git.rebaseAbort', gitRebaseAbortInputSchema, gitRebaseAbortOutputSchema],
+      [
+        'git.branchDeleteRemote',
+        gitBranchDeleteRemoteInputSchema,
+        gitBranchDeleteRemoteOutputSchema,
+      ],
+      ['git.tagDeleteRemote', gitTagDeleteRemoteInputSchema, gitTagDeleteRemoteOutputSchema],
+      ['git.tagListRemote', gitTagListRemoteInputSchema, gitTagListRemoteOutputSchema],
+      ['git.worktreeCreate', gitWorktreeCreateInputSchema, gitWorktreeCreateOutputSchema],
     ] as const;
     for (const [name, input, output] of contracts) {
       expect(rpcMethodSchemas[name]).toEqual({ input, output });
@@ -266,5 +299,24 @@ describe('git workspace RPC contracts', () => {
     expect(() =>
       gitCommitInputSchema.parse({ conversationId: 'c1', message: 'x'.repeat(50000) }),
     ).toThrow();
+    expect(gitCommitInputSchema.parse({ conversationId: 'c1', message: 'x' }).signoff).toBe(false);
+    expect(gitPullInputSchema.parse({ conversationId: 'c1' }).rebase).toBe(false);
+    expect(gitFetchInputSchema.parse({ conversationId: 'c1' })).toMatchObject({
+      prune: false,
+      all: false,
+    });
+    expect(gitStashPushInputSchema.parse({ conversationId: 'c1' }).staged).toBe(false);
+    expect(() =>
+      gitBranchDeleteRemoteInputSchema.parse({ conversationId: 'c1', remote: 'origin' }),
+    ).toThrow();
+    expect(() => gitMergeInputSchema.parse({ conversationId: 'c1', ref: '--no-ff' })).toThrow();
+    expect(() => gitRebaseInputSchema.parse({ conversationId: 'c1', ref: 'a b' })).toThrow();
+    expect(() =>
+      gitTagListRemoteInputSchema.parse({ conversationId: 'c1', remote: '-x' }),
+    ).toThrow();
+    expect(() =>
+      gitWorktreeCreateInputSchema.parse({ conversationId: 'c1', path: 'relative/dir' }),
+    ).not.toThrow();
+    expect(gitTagListRemoteOutputSchema.parse({ tags: ['v1.0.0'] }).tags).toEqual(['v1.0.0']);
   });
 });

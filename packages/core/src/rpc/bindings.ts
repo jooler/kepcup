@@ -285,10 +285,28 @@ import {
   gitStashApplyOutputSchema,
   gitStashDropInputSchema,
   gitStashDropOutputSchema,
+  gitStashDropAllInputSchema,
+  gitStashDropAllOutputSchema,
   gitTagCreateInputSchema,
   gitTagCreateOutputSchema,
   gitTagDeleteInputSchema,
   gitTagDeleteOutputSchema,
+  gitPushTagsInputSchema,
+  gitPushTagsOutputSchema,
+  gitMergeInputSchema,
+  gitMergeOutputSchema,
+  gitRebaseInputSchema,
+  gitRebaseOutputSchema,
+  gitRebaseAbortInputSchema,
+  gitRebaseAbortOutputSchema,
+  gitBranchDeleteRemoteInputSchema,
+  gitBranchDeleteRemoteOutputSchema,
+  gitTagDeleteRemoteInputSchema,
+  gitTagDeleteRemoteOutputSchema,
+  gitTagListRemoteInputSchema,
+  gitTagListRemoteOutputSchema,
+  gitWorktreeCreateInputSchema,
+  gitWorktreeCreateOutputSchema,
   environmentListOutputSchema,
   environmentInstallIdInputSchema,
   environmentReinstallOutputSchema,
@@ -2321,6 +2339,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         message: input.message,
         stageAll: input.stageAll,
         amend: input.amend,
+        signoff: input.signoff,
       }),
     ),
     'git.branches': method(gitBranchesInputSchema, gitBranchesOutputSchema, async (input) =>
@@ -2343,7 +2362,11 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       }),
     ),
     'git.pull': method(gitPullInputSchema, gitPullOutputSchema, async (input) =>
-      services.workdirRuntime!.gitPull(input.conversationId),
+      services.workdirRuntime!.gitPull(input.conversationId, {
+        rebase: input.rebase,
+        ...(input.remote !== undefined ? { remote: input.remote } : {}),
+        ...(input.branch !== undefined ? { branch: input.branch } : {}),
+      }),
     ),
     'git.push': method(gitPushInputSchema, gitPushOutputSchema, async (input) =>
       services.workdirRuntime!.gitPush(input.conversationId, {
@@ -2356,6 +2379,8 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'git.fetch': method(gitFetchInputSchema, gitFetchOutputSchema, async (input) =>
       services.workdirRuntime!.gitFetch(input.conversationId, {
         ...(input.remote !== undefined ? { remote: input.remote } : {}),
+        prune: input.prune,
+        all: input.all,
       }),
     ),
     'git.branchCreate': method(
@@ -2414,6 +2439,7 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       services.workdirRuntime!.gitStashPush(input.conversationId, {
         ...(input.message !== undefined ? { message: input.message } : {}),
         includeUntracked: input.includeUntracked,
+        staged: input.staged,
       }),
     ),
     'git.stashApply': method(gitStashApplyInputSchema, gitStashApplyOutputSchema, async (input) =>
@@ -2425,6 +2451,11 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     'git.stashDrop': method(gitStashDropInputSchema, gitStashDropOutputSchema, async (input) =>
       services.workdirRuntime!.gitStashDrop(input.conversationId, { index: input.index }),
     ),
+    'git.stashDropAll': method(
+      gitStashDropAllInputSchema,
+      gitStashDropAllOutputSchema,
+      async (input) => services.workdirRuntime!.gitStashDropAll(input.conversationId),
+    ),
     'git.tagCreate': method(gitTagCreateInputSchema, gitTagCreateOutputSchema, async (input) =>
       services.workdirRuntime!.gitTagCreate(input.conversationId, {
         name: input.name,
@@ -2434,6 +2465,58 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     ),
     'git.tagDelete': method(gitTagDeleteInputSchema, gitTagDeleteOutputSchema, async (input) =>
       services.workdirRuntime!.gitTagDelete(input.conversationId, { name: input.name }),
+    ),
+    'git.pushTags': method(gitPushTagsInputSchema, gitPushTagsOutputSchema, async (input) =>
+      services.workdirRuntime!.gitPushTags(input.conversationId, {
+        ...(input.remote !== undefined ? { remote: input.remote } : {}),
+      }),
+    ),
+    'git.merge': method(gitMergeInputSchema, gitMergeOutputSchema, async (input) =>
+      services.workdirRuntime!.gitMerge(input.conversationId, { ref: input.ref }),
+    ),
+    'git.rebase': method(gitRebaseInputSchema, gitRebaseOutputSchema, async (input) =>
+      services.workdirRuntime!.gitRebase(input.conversationId, { ref: input.ref }),
+    ),
+    'git.rebaseAbort': method(
+      gitRebaseAbortInputSchema,
+      gitRebaseAbortOutputSchema,
+      async (input) => services.workdirRuntime!.gitRebaseAbort(input.conversationId),
+    ),
+    'git.branchDeleteRemote': method(
+      gitBranchDeleteRemoteInputSchema,
+      gitBranchDeleteRemoteOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitBranchDeleteRemote(input.conversationId, {
+          remote: input.remote,
+          branch: input.branch,
+        }),
+    ),
+    'git.tagDeleteRemote': method(
+      gitTagDeleteRemoteInputSchema,
+      gitTagDeleteRemoteOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitTagDeleteRemote(input.conversationId, {
+          remote: input.remote,
+          name: input.name,
+        }),
+    ),
+    'git.tagListRemote': method(
+      gitTagListRemoteInputSchema,
+      gitTagListRemoteOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitTagListRemote(input.conversationId, {
+          remote: input.remote,
+        }),
+    ),
+    'git.worktreeCreate': method(
+      gitWorktreeCreateInputSchema,
+      gitWorktreeCreateOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitWorktreeCreate(input.conversationId, {
+          path: input.path,
+          ...(input.branch !== undefined ? { branch: input.branch } : {}),
+          ...(input.commitish !== undefined ? { commitish: input.commitish } : {}),
+        }),
     ),
 
     'environment.list': method(voidInput, environmentListOutputSchema, async () => ({

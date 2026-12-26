@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    ArrowUp,
     Check,
     ChevronDown,
     ChevronRight,
@@ -51,6 +52,7 @@
     planGitPush,
     uniqueChangedCount,
     type GitGroupKey,
+    type GitMenuCommitMode,
     type GitTreeRow,
   } from './git-tab';
 
@@ -120,7 +122,9 @@
   let composing = $state(false);
   let busyAction = $state<string | null>(null);
   let noStagedOpen = $state(false);
-  let noStagedMode = $state<'commit' | 'push'>('commit');
+  let noStagedMode = $state<
+    'commit' | 'push' | 'sync' | 'commitStaged' | 'commitSigned' | 'commitStagedSigned'
+  >('commit');
   const collapsedFolders = new SvelteSet<string>();
   let discardTarget = $state<{
     paths: string[];
@@ -343,9 +347,14 @@
     return errorText(code, t(fallbackKey));
   }
 
-  async function performCommit(options: { stageAll: boolean; amend?: boolean }): Promise<boolean> {
+  async function performCommit(options: {
+    stageAll: boolean;
+    amend?: boolean;
+    signoff?: boolean;
+  }): Promise<boolean> {
     if (tabState.committing) return false;
     const amend = options.amend === true;
+    const signoff = options.signoff === true;
     if (message.trim().length === 0 && !amend) {
       tabState.commitError = t('gitTab.commitEmpty');
       return false;
@@ -358,6 +367,7 @@
         message,
         stageAll: options.stageAll,
         amend,
+        signoff,
       });
       noStagedOpen = false;
       noStagedMode = 'commit';
@@ -388,13 +398,11 @@
   async function confirmNoStagedCommit(): Promise<void> {
     const mode = noStagedMode;
     noStagedOpen = false;
-    const ok = await performCommit({ stageAll: true });
-    if (ok && mode === 'push') await pushAfterCommit();
-  }
-
-  async function commitAll(): Promise<void> {
-    if (!canCommit) return;
-    await performCommit({ stageAll: true });
+    const signoff = mode === 'commitSigned' || mode === 'commitStagedSigned';
+    const ok = await performCommit({ stageAll: true, signoff });
+    if (!ok) return;
+    if (mode === 'push') await pushAfterCommit();
+    else if (mode === 'sync') await syncAfterCommit();
   }
 
   async function commitAmend(): Promise<void> {
@@ -441,11 +449,90 @@
     noStagedOpen = true;
   }
 
-  function handleMenuCommit(mode: 'commit' | 'commitAll' | 'amend' | 'commitAndPush'): void {
-    if (mode === 'commit') void commitPrimary();
-    else if (mode === 'commitAll') void commitAll();
-    else if (mode === 'amend') void commitAmend();
-    else void commitAndPush();
+  async function syncAfterCommit(): Promise<void> {
+    if (repoStatus === null) return;
+    try {
+      const { remotes } = (await callGit('git.remotes', {
+        conversationId,
+      })) as GitRemotesResult;
+      const plan = planGitPush({
+        branch: repoStatus.branch,
+        detached: repoStatus.detached,
+        upstream: repoStatus.upstream,
+        remotes,
+      });
+      if (plan.kind === 'no-branch') {
+        toast.error(t('gitTab.pushNoBranch'));
+        return;
+      }
+      if (plan.kind === 'no-remote') {
+        toast.error(t('gitTab.pushNoRemote'));
+        return;
+      }
+      if (repoStatus.upstream !== null) {
+        await callGit('git.pull', { conversationId, rebase: false });
+      }
+      await callGit('git.push', { conversationId, ...plan.plan, force: false });
+      toast.success(t('gitTab.pushSuccess'));
+      tabState.statusReloadKey += 1;
+      tabState.graphReloadKey += 1;
+    } catch (error) {
+      toast.error(operationError(error, 'gitTab.pullFailed'));
+    }
+  }
+
+  async function commitAndSync(): Promise<void> {
+    if (!canCommit) return;
+    if (hasStaged) {
+      if (await performCommit({ stageAll: false })) await syncAfterCommit();
+      return;
+    }
+    noStagedMode = 'sync';
+    noStagedOpen = true;
+  }
+
+  function handleMenuCommit(mode: GitMenuCommitMode): void {
+    if (writesDisabled || committing || busyAction !== null) return;
+    switch (mode) {
+      case 'commit':
+        void commitPrimary();
+        return;
+      case 'commitStaged':
+        if (hasStaged) void performCommit({ stageAll: false });
+        else if (hasChanges) promptStageAll('commitStaged');
+        else toast.info(t('gitTab.commitNoChanges'));
+        return;
+      case 'commitAll':
+        if (hasStaged || hasChanges) void performCommit({ stageAll: true });
+        else toast.info(t('gitTab.commitNoChanges'));
+        return;
+      case 'commitAmend':
+      case 'commitStagedAmend':
+        if (canAmend) void performCommit({ stageAll: false, amend: true });
+        return;
+      case 'commitAllAmend':
+        if (canAmend) void performCommit({ stageAll: true, amend: true });
+        return;
+      case 'commitSigned':
+        if (hasStaged) void performCommit({ stageAll: false, signoff: true });
+        else if (hasChanges) promptStageAll('commitSigned');
+        else toast.info(t('gitTab.commitNoChanges'));
+        return;
+      case 'commitStagedSigned':
+        if (hasStaged) void performCommit({ stageAll: false, signoff: true });
+        else if (hasChanges) promptStageAll('commitStagedSigned');
+        else toast.info(t('gitTab.commitNoChanges'));
+        return;
+      case 'commitAllSigned':
+        if (hasStaged || hasChanges) void performCommit({ stageAll: true, signoff: true });
+        else toast.info(t('gitTab.commitNoChanges'));
+        return;
+    }
+  }
+
+  function promptStageAll(mode: typeof noStagedMode): void {
+    noStagedMode = mode;
+    noStagedOpen = true;
   }
 
   function reloadAll(): void {
@@ -851,34 +938,39 @@
             >
               <ChevronDown class="size-3.5" aria-hidden="true" />
             </DropdownMenu.Trigger>
-            <DropdownMenu.Content class="min-w-40" align="end">
+            <DropdownMenu.Content class="min-w-44" align="end">
               <DropdownMenu.Item
                 disabled={!canCommit}
                 onSelect={() => void commitPrimary()}
                 data-testid={`${testid}-menu-commit`}
               >
+                <Check class="size-3.5" aria-hidden="true" />
                 {t('gitTab.commit')}
-              </DropdownMenu.Item>
-              <DropdownMenu.Item
-                disabled={!canCommit}
-                onSelect={() => void commitAll()}
-                data-testid={`${testid}-menu-commit-all`}
-              >
-                {t('gitTab.commitAll')}
               </DropdownMenu.Item>
               <DropdownMenu.Item
                 disabled={!canAmend}
                 onSelect={() => void commitAmend()}
                 data-testid={`${testid}-menu-commit-amend`}
               >
+                <Check class="size-3.5" aria-hidden="true" />
                 {t('gitTab.commitAmend')}
               </DropdownMenu.Item>
+              <DropdownMenu.Separator />
               <DropdownMenu.Item
                 disabled={!canCommit}
                 onSelect={() => void commitAndPush()}
                 data-testid={`${testid}-menu-commit-push`}
               >
+                <ArrowUp class="size-3.5" aria-hidden="true" />
                 {t('gitTab.commitAndPush')}
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                disabled={!canCommit}
+                onSelect={() => void commitAndSync()}
+                data-testid={`${testid}-menu-commit-sync`}
+              >
+                <RefreshCw class="size-3.5" aria-hidden="true" />
+                {t('gitTab.commitAndSync')}
               </DropdownMenu.Item>
             </DropdownMenu.Content>
           </DropdownMenu.Root>

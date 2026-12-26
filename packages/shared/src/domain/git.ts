@@ -41,6 +41,8 @@ export const gitStatusResultSchema = z.discriminatedUnion('isRepo', [
     upstream: z.string().nullable(),
     ahead: z.number().int().nonnegative(),
     behind: z.number().int().nonnegative(),
+    /** A rebase is in progress (`.git/rebase-merge` or `.git/rebase-apply` exists). */
+    rebaseInProgress: z.boolean(),
     files: z.array(gitChangedFileSchema),
     /** More changed entries exist than `GIT_STATUS_MAX_FILES`. */
     truncated: z.boolean(),
@@ -159,6 +161,12 @@ export const gitTagsResultSchema = z.object({
   tags: z.array(gitTagSchema),
 });
 export type GitTagsResult = z.infer<typeof gitTagsResultSchema>;
+
+/** Tag names reported by a remote (`git ls-remote --tags --refs <remote>`). */
+export const gitRemoteTagsResultSchema = z.object({
+  tags: z.array(z.string()),
+});
+export type GitRemoteTagsResult = z.infer<typeof gitRemoteTagsResultSchema>;
 
 export const gitRemoteSchema = z.object({
   name: z.string(),

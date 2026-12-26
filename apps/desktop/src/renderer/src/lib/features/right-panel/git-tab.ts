@@ -94,6 +94,18 @@ export interface GitChangeGroups {
 export type GitSortBy = 'name' | 'path' | 'status';
 export type GitViewMode = 'list' | 'tree';
 
+/** Commit commands in VS Code's `git.commit` submenu (SCM title `...` menu). */
+export type GitMenuCommitMode =
+  | 'commit'
+  | 'commitStaged'
+  | 'commitAll'
+  | 'commitAmend'
+  | 'commitStagedAmend'
+  | 'commitAllAmend'
+  | 'commitSigned'
+  | 'commitStagedSigned'
+  | 'commitAllSigned';
+
 function gitBaseName(rawPath: string): string {
   return splitGitPath(rawPath).name;
 }

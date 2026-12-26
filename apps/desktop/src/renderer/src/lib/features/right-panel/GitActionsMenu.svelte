@@ -1,26 +1,14 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import {
-    Archive,
-    ArrowDownToLine,
-    ArrowUpDown,
-    ArrowUpFromLine,
     Check,
     CloudDownload,
-    Download,
+    CloudUpload,
     Ellipsis,
-    Eye,
-    Globe,
     Loader2,
     Minus,
-    Pencil,
     Plus,
-    RefreshCw,
     RotateCcw,
-    Tag,
-    Tags,
-    Trash2,
-    Upload,
   } from '@lucide/svelte';
   import type {
     GitBranchesResult,
@@ -47,7 +35,7 @@
   } from '$lib/components/ui/dialog';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import GitFileRow from './GitFileRow.svelte';
-  import { planGitPush, type GitSortBy, type GitViewMode } from './git-tab';
+  import { planGitPush, type GitMenuCommitMode, type GitSortBy, type GitViewMode } from './git-tab';
 
   type RepoStatus = Extract<GitStatusResult, { isRepo: true }>;
 
@@ -89,7 +77,7 @@
     viewMode: GitViewMode;
     onSortChange: (value: GitSortBy) => void;
     onViewChange: (value: GitViewMode) => void;
-    onCommit: (mode: 'commit' | 'commitAll' | 'amend' | 'commitAndPush') => void;
+    onCommit: (mode: GitMenuCommitMode) => void;
     onStageAll: () => void;
     onUnstageAll: () => void;
     onDiscardAll: () => void;
@@ -103,13 +91,9 @@
   } = $props();
 
   const SORT_OPTIONS: { value: GitSortBy; labelKey: MessageKey }[] = [
-    { value: 'name', labelKey: 'gitTab.sortName' },
-    { value: 'path', labelKey: 'gitTab.sortPath' },
-    { value: 'status', labelKey: 'gitTab.sortStatus' },
-  ];
-  const VIEW_OPTIONS: { value: GitViewMode; labelKey: MessageKey }[] = [
-    { value: 'list', labelKey: 'gitTab.viewList' },
-    { value: 'tree', labelKey: 'gitTab.viewTree' },
+    { value: 'name', labelKey: 'gitTab.sortByName' },
+    { value: 'path', labelKey: 'gitTab.sortByPath' },
+    { value: 'status', labelKey: 'gitTab.sortByStatus' },
   ];
 
   interface BranchDialogState {
@@ -125,7 +109,7 @@
   }
   interface StashDialogState {
     message: string;
-    includeUntracked: boolean;
+    mode: 'all' | 'untracked' | 'staged';
   }
   interface StashViewEntry {
     file: GitCommitFile;
@@ -146,9 +130,24 @@
     target: string;
   }
   interface RemoteDialogState {
-    mode: 'add' | 'edit';
     name: string;
     url: string;
+  }
+  interface WorktreeDialogState {
+    path: string;
+    branch: string;
+    commitish: string;
+  }
+  interface PickerItem {
+    key: string;
+    label: string;
+    hint?: string;
+    disabled?: boolean;
+  }
+  interface PickerState {
+    title: string;
+    items: PickerItem[];
+    onPick: (key: string) => void | Promise<void>;
   }
   interface ConfirmState {
     title: string;
@@ -164,7 +163,6 @@
   let remotes = $state<GitRemote[]>([]);
   let stashes = $state<GitStash[]>([]);
   let refsLoaded = $state(false);
-  let refsError = $state(false);
   let refSeq = 0;
   let opKey = $state<string | null>(null);
 
@@ -175,7 +173,8 @@
   let stashViewSeq = 0;
   let tagDialog = $state<TagDialogState | null>(null);
   let remoteDialog = $state<RemoteDialogState | null>(null);
-  let removeRemoteDialog = $state<{ name: string } | null>(null);
+  let worktreeDialog = $state<WorktreeDialogState | null>(null);
+  let picker = $state<PickerState | null>(null);
   let confirmState = $state<ConfirmState | null>(null);
   let confirmRunning = $state(false);
 
@@ -186,7 +185,6 @@
   const localBranches = $derived(branches.filter((branch) => !branch.isRemote));
   const remoteBranches = $derived(branches.filter((branch) => branch.isRemote));
   const otherLocalBranches = $derived(localBranches.filter((branch) => !branch.isCurrent));
-  const refsPending = $derived(!refsLoaded && !refsError);
 
   $effect(() => {
     if (menuOpen) {
@@ -201,7 +199,11 @@
   function errorMessage(error: unknown, fallbackKey: MessageKey): string {
     const code = (error as { code?: string } | undefined)?.code;
     const detail = (error as { message?: unknown } | undefined)?.message;
-    if (code === 'GIT_WRITE_FAILED' && typeof detail === 'string' && detail.length > 0) {
+    if (
+      (code === 'GIT_WRITE_FAILED' || code === 'INVALID_INPUT') &&
+      typeof detail === 'string' &&
+      detail.length > 0
+    ) {
       return detail;
     }
     return errorText(code, t(fallbackKey));
@@ -222,12 +224,15 @@
       remotes = remoteRes.remotes;
       stashes = stashRes.stashes;
       refsLoaded = true;
-      refsError = false;
     } catch (error) {
       if (seq !== refSeq) return;
-      refsError = true;
       toast.error(errorMessage(error, 'gitTab.loadFailed'));
     }
+  }
+
+  async function ensureRefs(): Promise<boolean> {
+    if (!refsLoaded) await loadRefs();
+    return refsLoaded;
   }
 
   async function runOp(
@@ -251,17 +256,60 @@
     }
   }
 
-  async function pull(): Promise<void> {
-    await runOp(
-      () => callGit('git.pull', { conversationId }),
+  function splitRemoteBranch(name: string): { remote: string; branch: string } | null {
+    const matched = remotes.find((remote) => name.startsWith(`${remote.name}/`));
+    if (matched === undefined) return null;
+    return { remote: matched.name, branch: name.slice(matched.name.length + 1) };
+  }
+
+  function openPicker(
+    title: string,
+    items: PickerItem[],
+    onPick: (key: string) => void | Promise<void>,
+  ): void {
+    if (items.length === 0) {
+      toast.info(t('gitTab.pickEmpty'));
+      return;
+    }
+    picker = { title, items, onPick };
+  }
+
+  async function choosePicker(key: string): Promise<void> {
+    const state = picker;
+    if (state === null) return;
+    picker = null;
+    await state.onPick(key);
+  }
+
+  // --- network operations ------------------------------------------------------
+
+  async function pull(
+    options: { rebase?: boolean; remote?: string; branch?: string } = {},
+  ): Promise<boolean> {
+    return await runOp(
+      () =>
+        callGit('git.pull', {
+          conversationId,
+          rebase: options.rebase === true,
+          ...(options.remote !== undefined ? { remote: options.remote } : {}),
+          ...(options.branch !== undefined ? { branch: options.branch } : {}),
+        }),
       'gitTab.pullFailed',
       t('gitTab.pullSuccess'),
     );
   }
 
-  async function fetchRemotes(): Promise<void> {
+  async function fetchNow(
+    options: { remote?: string; prune?: boolean; all?: boolean } = {},
+  ): Promise<void> {
     await runOp(
-      () => callGit('git.fetch', { conversationId }),
+      () =>
+        callGit('git.fetch', {
+          conversationId,
+          ...(options.remote !== undefined ? { remote: options.remote } : {}),
+          prune: options.prune === true,
+          all: options.all === true,
+        }),
       'gitTab.fetchFailed',
       t('gitTab.fetchSuccess'),
     );
@@ -296,14 +344,161 @@
     );
   }
 
-  async function sync(): Promise<void> {
-    const ok = await runOp(
-      () => callGit('git.pull', { conversationId }),
-      'gitTab.pullFailed',
-      t('gitTab.pullSuccess'),
-    );
+  async function sync(rebase: boolean): Promise<void> {
+    if (repoStatus === null) return;
+    if (!(await ensureRefs())) return;
+    if (repoStatus.upstream === null) {
+      await pushNow(false);
+      return;
+    }
+    const ok = await pull({ rebase });
     if (ok) await pushNow(false);
   }
+
+  async function fetchDefault(): Promise<void> {
+    if (!(await ensureRefs())) return;
+    if (remotes.length === 0) {
+      toast.error(t('gitTab.noRemoteFetch'));
+      return;
+    }
+    if (remotes.length === 1) {
+      await fetchNow();
+      return;
+    }
+    openPicker(
+      t('gitTab.remotePickFetchTitle'),
+      [
+        ...remotes.map((remote) => ({
+          key: `remote:${remote.name}`,
+          label: remote.name,
+          hint: remote.fetchUrl,
+        })),
+        { key: 'all', label: t('gitTab.fetchAll') },
+      ],
+      async (key) => {
+        if (key === 'all') await fetchNow({ all: true });
+        else await fetchNow({ remote: key.slice('remote:'.length) });
+      },
+    );
+  }
+
+  async function fetchPrune(): Promise<void> {
+    if (!(await ensureRefs())) return;
+    if (remotes.length === 0) {
+      toast.error(t('gitTab.noRemoteFetch'));
+      return;
+    }
+    await fetchNow({ prune: true });
+  }
+
+  async function fetchAll(): Promise<void> {
+    if (!(await ensureRefs())) return;
+    if (remotes.length === 0) {
+      toast.error(t('gitTab.noRemoteFetch'));
+      return;
+    }
+    await fetchNow({ all: true });
+  }
+
+  async function pullFrom(): Promise<void> {
+    if (!(await ensureRefs())) return;
+    if (remotes.length === 0) {
+      toast.error(t('gitTab.noRemotePull'));
+      return;
+    }
+    const chooseBranch = (remote: string): void => {
+      const items = remoteBranches
+        .filter((branch) => branch.name.startsWith(`${remote}/`))
+        .map((branch) => ({
+          key: branch.name.slice(remote.length + 1),
+          label: branch.name.slice(remote.length + 1),
+        }));
+      openPicker(t('gitTab.pullBranchPickTitle'), items, async (branch) => {
+        await pull({ remote, branch });
+      });
+    };
+    if (remotes.length === 1) {
+      chooseBranch(remotes[0]!.name);
+      return;
+    }
+    openPicker(
+      t('gitTab.remotePickPullTitle'),
+      remotes.map((remote) => ({ key: remote.name, label: remote.name, hint: remote.fetchUrl })),
+      chooseBranch,
+    );
+  }
+
+  async function pushTo(): Promise<void> {
+    if (repoStatus === null) return;
+    if (!(await ensureRefs())) return;
+    if (repoStatus.detached || repoStatus.branch === null) {
+      toast.error(t('gitTab.pushNoBranch'));
+      return;
+    }
+    if (remotes.length === 0) {
+      toast.error(t('gitTab.noRemotePush'));
+      return;
+    }
+    const branch = repoStatus.branch;
+    openPicker(
+      t('gitTab.remotePickPushTitle'),
+      remotes.map((remote) => ({ key: remote.name, label: remote.name, hint: remote.pushUrl })),
+      async (remote) => {
+        await runOp(
+          () =>
+            callGit('git.push', {
+              conversationId,
+              remote,
+              branch,
+              setUpstream: false,
+              force: false,
+            }),
+          'gitTab.pushFailed',
+          t('gitTab.pushSuccess'),
+        );
+      },
+    );
+  }
+
+  async function publishBranch(): Promise<void> {
+    if (repoStatus === null) return;
+    if (!(await ensureRefs())) return;
+    if (repoStatus.detached || repoStatus.branch === null) {
+      toast.error(t('gitTab.pushNoBranch'));
+      return;
+    }
+    if (remotes.length === 0) {
+      toast.error(t('gitTab.noRemotePublish'));
+      return;
+    }
+    const branch = repoStatus.branch;
+    const publishTo = (remote: string): Promise<boolean> =>
+      runOp(
+        () =>
+          callGit('git.push', {
+            conversationId,
+            remote,
+            branch,
+            setUpstream: true,
+            force: false,
+          }),
+        'gitTab.publishFailed',
+        t('gitTab.published', { branch }),
+      );
+    if (remotes.length === 1) {
+      await publishTo(remotes[0]!.name);
+      return;
+    }
+    openPicker(
+      t('gitTab.remotePickPublishTitle', { branch }),
+      remotes.map((remote) => ({ key: remote.name, label: remote.name, hint: remote.pushUrl })),
+      async (remote) => {
+        await publishTo(remote);
+      },
+    );
+  }
+
+  // --- checkout / branch / merge / rebase ------------------------------------
 
   async function checkoutRef(
     ref: string,
@@ -340,76 +535,126 @@
     await checkoutRef(localName, { create: true, startPoint: name });
   }
 
-  async function applyStash(stash: GitStash, pop: boolean): Promise<void> {
-    await runOp(
-      () =>
-        callGit('git.stashApply', {
-          conversationId,
-          index: stash.index,
-          pop,
-        }),
-      'gitTab.stashApplyFailed',
-      t(pop ? 'gitTab.stashPopped' : 'gitTab.stashApplied'),
+  async function checkoutTo(): Promise<void> {
+    if (!(await ensureRefs())) return;
+    openPicker(
+      t('gitTab.checkoutPickTitle'),
+      [
+        { key: 'action:create', label: t('gitTab.branchCreate') },
+        { key: 'action:createFrom', label: t('gitTab.branchCreateFrom') },
+        ...localBranches.map((branch) => ({
+          key: `local:${branch.name}`,
+          label: branch.name,
+          ...(branch.isCurrent ? { hint: t('gitTab.currentBranchTag') } : {}),
+        })),
+        ...remoteBranches.map((branch) => ({ key: `remote:${branch.name}`, label: branch.name })),
+        ...tags.map((tag) => ({ key: `tag:${tag.name}`, label: tag.name })),
+      ],
+      async (key) => {
+        if (key === 'action:create') {
+          openCreateBranch(true);
+          return;
+        }
+        if (key === 'action:createFrom') {
+          await createBranchFrom();
+          return;
+        }
+        if (key.startsWith('local:')) {
+          await checkoutRef(key.slice('local:'.length));
+          return;
+        }
+        if (key.startsWith('remote:')) {
+          await checkoutRemoteBranch(key.slice('remote:'.length));
+          return;
+        }
+        if (key.startsWith('tag:')) await checkoutRef(key.slice('tag:'.length));
+      },
     );
   }
 
-  function askStashDrop(stash: GitStash): void {
-    const label = stash.message.length > 0 ? stash.message : stash.ref;
-    confirmState = {
-      title: t('gitTab.stashDropTitle'),
-      body: t('gitTab.stashDropBody', { message: label }),
-      actionLabel: t('gitTab.stashDropAction'),
-      danger: true,
-      run: () =>
-        runOp(
-          () => callGit('git.stashDrop', { conversationId, index: stash.index }),
-          'gitTab.stashDropFailed',
-          t('gitTab.stashDropped'),
-        ),
-    };
+  async function mergeRef(): Promise<void> {
+    if (!(await ensureRefs())) return;
+    openPicker(
+      t('gitTab.mergePickTitle'),
+      [
+        ...otherLocalBranches.map((branch) => ({
+          key: `local:${branch.name}`,
+          label: branch.name,
+        })),
+        ...remoteBranches.map((branch) => ({ key: `remote:${branch.name}`, label: branch.name })),
+        ...tags.map((tag) => ({ key: `tag:${tag.name}`, label: tag.name })),
+      ],
+      async (key) => {
+        const ref = key.slice(key.indexOf(':') + 1);
+        await runOp(
+          () => callGit('git.merge', { conversationId, ref }),
+          'gitTab.mergeFailed',
+          t('gitTab.merged', { ref }),
+        );
+      },
+    );
   }
 
-  function askUndoCommit(): void {
-    confirmState = {
-      title: t('gitTab.undoCommitTitle'),
-      body: t('gitTab.undoCommitBody'),
-      actionLabel: t('gitTab.undoCommitAction'),
-      danger: true,
-      run: () =>
-        runOp(
-          () => callGit('git.undoCommit', { conversationId }),
-          'gitTab.undoCommitFailed',
-          t('gitTab.undoCommitSuccess'),
-        ),
-    };
+  async function rebaseRef(): Promise<void> {
+    if (!(await ensureRefs())) return;
+    openPicker(
+      t('gitTab.rebasePickTitle'),
+      [
+        ...otherLocalBranches.map((branch) => ({
+          key: `local:${branch.name}`,
+          label: branch.name,
+        })),
+        ...remoteBranches.map((branch) => ({ key: `remote:${branch.name}`, label: branch.name })),
+      ],
+      async (key) => {
+        const ref = key.slice(key.indexOf(':') + 1);
+        await runOp(
+          () => callGit('git.rebase', { conversationId, ref }),
+          'gitTab.rebaseFailed',
+          t('gitTab.rebased', { ref }),
+        );
+      },
+    );
   }
 
-  function askForcePush(): void {
-    confirmState = {
-      title: t('gitTab.forcePushTitle'),
-      body: t('gitTab.forcePushBody'),
-      actionLabel: t('gitTab.forcePushAction'),
-      danger: true,
-      run: () => pushNow(true),
-    };
+  async function abortRebase(): Promise<void> {
+    await runOp(
+      () => callGit('git.rebaseAbort', { conversationId }),
+      'gitTab.rebaseAbortFailed',
+      t('gitTab.rebaseAborted'),
+    );
   }
 
-  async function runConfirm(): Promise<void> {
-    const state = confirmState;
-    if (state === null || confirmRunning) return;
-    confirmRunning = true;
-    try {
-      const ok = await state.run();
-      if (ok) confirmState = null;
-    } finally {
-      confirmRunning = false;
-    }
-  }
-
-  // --- branch dialog -----------------------------------------------------------
+  // --- branch dialogs -----------------------------------------------------------
 
   function openCreateBranch(checkout = true): void {
     branchDialog = { mode: 'create', name: '', startPoint: '', checkout, oldName: null };
+  }
+
+  async function createBranchFrom(): Promise<void> {
+    if (!(await ensureRefs())) return;
+    openPicker(
+      t('gitTab.branchFromPickTitle'),
+      [
+        { key: 'HEAD', label: 'HEAD' },
+        ...localBranches.map((branch) => ({ key: `local:${branch.name}`, label: branch.name })),
+        ...remoteBranches.map((branch) => ({ key: `remote:${branch.name}`, label: branch.name })),
+        ...tags.map((tag) => ({ key: `tag:${tag.name}`, label: tag.name })),
+      ],
+      (key) => {
+        const startPoint =
+          key.startsWith('local:') || key.startsWith('remote:') || key.startsWith('tag:')
+            ? key.slice(key.indexOf(':') + 1)
+            : key;
+        branchDialog = {
+          mode: 'create',
+          name: '',
+          startPoint,
+          checkout: true,
+          oldName: null,
+        };
+      },
+    );
   }
 
   function openRenameBranch(): void {
@@ -460,9 +705,10 @@
     if (ok) branchDialog = null;
   }
 
-  // --- delete branch dialog ----------------------------------------------------
+  // --- delete branch dialogs ----------------------------------------------------
 
-  function openDeleteBranch(): void {
+  async function openDeleteBranch(): Promise<void> {
+    if (!(await ensureRefs())) return;
     const first = otherLocalBranches[0];
     if (first === undefined) {
       toast.info(t('gitTab.noLocalBranches'));
@@ -487,10 +733,49 @@
     if (ok) deleteBranch = null;
   }
 
+  async function deleteRemoteBranchPick(): Promise<void> {
+    if (!(await ensureRefs())) return;
+    openPicker(
+      t('gitTab.remoteBranchPickTitle'),
+      remoteBranches.map((branch) => ({ key: branch.name, label: branch.name })),
+      (name) => {
+        const parts = splitRemoteBranch(name);
+        if (parts === null) return;
+        confirmState = {
+          title: t('gitTab.branchDeleteRemoteTitle'),
+          body: t('gitTab.branchDeleteRemoteBody', { name }),
+          actionLabel: t('gitTab.branchDeleteRemoteAction'),
+          danger: true,
+          run: () =>
+            runOp(
+              () =>
+                callGit('git.branchDeleteRemote', {
+                  conversationId,
+                  remote: parts.remote,
+                  branch: parts.branch,
+                }),
+              'gitTab.branchDeleteRemoteFailed',
+              t('gitTab.branchRemoteDeleted', { name }),
+            ),
+        };
+      },
+    );
+  }
+
   // --- stash dialogs -----------------------------------------------------------
 
-  function openStashDialog(includeUntracked: boolean): void {
-    stashDialog = { message: '', includeUntracked };
+  function openStashDialog(mode: StashDialogState['mode']): void {
+    if (repoStatus === null) return;
+    if (mode === 'staged') {
+      if (!repoStatus.files.some((entry) => entry.staged)) {
+        toast.info(t('gitTab.stashStagedEmpty'));
+        return;
+      }
+    } else if (repoStatus.files.length === 0) {
+      toast.info(t('gitTab.stashNoChanges'));
+      return;
+    }
+    stashDialog = { message: '', mode };
   }
 
   async function submitStashDialog(): Promise<void> {
@@ -502,7 +787,8 @@
       const result = await callGit<{ ok: true; stashed: boolean }>('git.stashPush', {
         conversationId,
         ...(message.length > 0 ? { message } : {}),
-        includeUntracked: dialog.includeUntracked,
+        includeUntracked: dialog.mode === 'untracked',
+        staged: dialog.mode === 'staged',
       });
       stashDialog = null;
       onChanged();
@@ -514,6 +800,100 @@
     } finally {
       opKey = null;
     }
+  }
+
+  async function applyStash(stash: GitStash, pop: boolean): Promise<void> {
+    await runOp(
+      () =>
+        callGit('git.stashApply', {
+          conversationId,
+          index: stash.index,
+          pop,
+        }),
+      'gitTab.stashApplyFailed',
+      t(pop ? 'gitTab.stashPopped' : 'gitTab.stashApplied'),
+    );
+  }
+
+  function askStashDrop(stash: GitStash): void {
+    const label = stash.message.length > 0 ? stash.message : stash.ref;
+    confirmState = {
+      title: t('gitTab.stashDropTitle'),
+      body: t('gitTab.stashDropBody', { message: label }),
+      actionLabel: t('gitTab.stashDropAction'),
+      danger: true,
+      run: () =>
+        runOp(
+          () => callGit('git.stashDrop', { conversationId, index: stash.index }),
+          'gitTab.stashDropFailed',
+          t('gitTab.stashDropped'),
+        ),
+    };
+  }
+
+  async function applyLatestStash(pop: boolean): Promise<void> {
+    if (!(await ensureRefs())) return;
+    const latest = stashes[0];
+    if (latest === undefined) {
+      toast.info(t('gitTab.stashEmpty'));
+      return;
+    }
+    await applyStash(latest, pop);
+  }
+
+  const STASH_PICK_TITLE: Record<'apply' | 'pop' | 'drop' | 'view', MessageKey> = {
+    apply: 'gitTab.stashPickApplyTitle',
+    pop: 'gitTab.stashPickPopTitle',
+    drop: 'gitTab.stashPickDropTitle',
+    view: 'gitTab.stashPickViewTitle',
+  };
+
+  async function pickStash(action: 'apply' | 'pop' | 'drop' | 'view'): Promise<void> {
+    if (!(await ensureRefs())) return;
+    if (stashes.length === 0) {
+      toast.info(t('gitTab.stashEmpty'));
+      return;
+    }
+    openPicker(
+      t(STASH_PICK_TITLE[action]),
+      stashes.map((stash) => ({
+        key: String(stash.index),
+        label: stash.message.length > 0 ? stash.message : stash.ref,
+      })),
+      async (key) => {
+        const stash = stashes.find((entry) => entry.index === Number(key));
+        if (stash === undefined) return;
+        if (action === 'view') {
+          await openStashView(stash);
+          return;
+        }
+        if (action === 'drop') {
+          askStashDrop(stash);
+          return;
+        }
+        await applyStash(stash, action === 'pop');
+      },
+    );
+  }
+
+  async function dropAllStashes(): Promise<void> {
+    if (!(await ensureRefs())) return;
+    if (stashes.length === 0) {
+      toast.info(t('gitTab.stashEmpty'));
+      return;
+    }
+    confirmState = {
+      title: t('gitTab.stashDropAllTitle'),
+      body: t('gitTab.stashDropAllBody', { count: stashes.length }),
+      actionLabel: t('gitTab.stashDropAllAction'),
+      danger: true,
+      run: () =>
+        runOp(
+          () => callGit('git.stashDropAll', { conversationId }),
+          'gitTab.stashDropAllFailed',
+          t('gitTab.stashDroppedAll'),
+        ),
+    };
   }
 
   async function openStashView(stash: GitStash): Promise<void> {
@@ -584,7 +964,7 @@
     });
   }
 
-  // --- tag dialog --------------------------------------------------------------
+  // --- tag dialogs --------------------------------------------------------------
 
   function openTagDialog(): void {
     tagDialog = { name: '', message: '', target: '' };
@@ -614,44 +994,97 @@
     if (ok) tagDialog = null;
   }
 
-  function askTagDelete(tag: GitTag): void {
-    confirmState = {
-      title: t('gitTab.deleteTagTitle'),
-      body: t('gitTab.deleteTagBody', { name: tag.name }),
-      actionLabel: t('gitTab.deleteTagAction'),
-      danger: true,
-      run: () =>
-        runOp(
-          () => callGit('git.tagDelete', { conversationId, name: tag.name }),
-          'gitTab.tagDeleteFailed',
-          t('gitTab.tagDeleted', { name: tag.name }),
-        ),
+  async function pickTagDelete(): Promise<void> {
+    if (!(await ensureRefs())) return;
+    if (tags.length === 0) {
+      toast.info(t('gitTab.tagEmpty'));
+      return;
+    }
+    openPicker(
+      t('gitTab.tagPickDeleteTitle'),
+      tags.map((tag) => ({ key: tag.name, label: tag.name })),
+      (name) => {
+        confirmState = {
+          title: t('gitTab.deleteTagTitle'),
+          body: t('gitTab.deleteTagBody', { name }),
+          actionLabel: t('gitTab.deleteTagAction'),
+          danger: true,
+          run: () =>
+            runOp(
+              () => callGit('git.tagDelete', { conversationId, name }),
+              'gitTab.tagDeleteFailed',
+              t('gitTab.tagDeleted', { name }),
+            ),
+        };
+      },
+    );
+  }
+
+  async function deleteRemoteTag(): Promise<void> {
+    if (!(await ensureRefs())) return;
+    if (remotes.length === 0) {
+      toast.error(t('gitTab.noRemotePush'));
+      return;
+    }
+    const chooseTag = async (remote: string): Promise<void> => {
+      let remoteTags: string[];
+      try {
+        const result = await callGit<{ tags: string[] }>('git.tagListRemote', {
+          conversationId,
+          remote,
+        });
+        remoteTags = result.tags;
+      } catch (error) {
+        toast.error(errorMessage(error, 'gitTab.tagDeleteRemoteFailed'));
+        return;
+      }
+      openPicker(
+        t('gitTab.remoteTagPickTitle'),
+        remoteTags.map((name) => ({ key: name, label: name })),
+        (name) => {
+          confirmState = {
+            title: t('gitTab.tagDeleteRemoteTitle'),
+            body: t('gitTab.tagDeleteRemoteBody', { name, remote }),
+            actionLabel: t('gitTab.tagDeleteRemoteAction'),
+            danger: true,
+            run: () =>
+              runOp(
+                () => callGit('git.tagDeleteRemote', { conversationId, remote, name }),
+                'gitTab.tagDeleteRemoteFailed',
+                t('gitTab.tagRemoteDeleted', { name }),
+              ),
+          };
+        },
+      );
     };
+    if (remotes.length === 1) {
+      await chooseTag(remotes[0]!.name);
+      return;
+    }
+    openPicker(
+      t('gitTab.remotePickDeleteTagTitle'),
+      remotes.map((remote) => ({ key: remote.name, label: remote.name, hint: remote.fetchUrl })),
+      chooseTag,
+    );
+  }
+
+  async function pushTags(): Promise<void> {
+    if (!(await ensureRefs())) return;
+    if (remotes.length === 0) {
+      toast.error(t('gitTab.noRemotePush'));
+      return;
+    }
+    await runOp(
+      () => callGit('git.pushTags', { conversationId }),
+      'gitTab.pushTagsFailed',
+      t('gitTab.tagsPushed'),
+    );
   }
 
   // --- remote dialogs ----------------------------------------------------------
 
   function openAddRemote(): void {
-    remoteDialog = { mode: 'add', name: '', url: '' };
-  }
-
-  function openEditRemote(): void {
-    const first = remotes[0];
-    if (first === undefined) {
-      toast.info(t('gitTab.remoteEmpty'));
-      return;
-    }
-    remoteDialog = { mode: 'edit', name: first.name, url: first.fetchUrl };
-  }
-
-  function onRemoteDialogSelect(event: Event): void {
-    const dialog = remoteDialog;
-    const target = event.currentTarget;
-    if (dialog === null || !(target instanceof HTMLSelectElement)) return;
-    const selected = remotes.find((remote) => remote.name === target.value);
-    if (selected === undefined) return;
-    dialog.name = selected.name;
-    dialog.url = selected.fetchUrl;
+    remoteDialog = { name: '', url: '' };
   }
 
   async function submitRemoteDialog(): Promise<void> {
@@ -664,37 +1097,98 @@
       return;
     }
     const ok = await runOp(
-      () =>
-        callGit(dialog.mode === 'add' ? 'git.remoteAdd' : 'git.remoteSetUrl', {
-          conversationId,
-          name,
-          url,
-        }),
+      () => callGit('git.remoteAdd', { conversationId, name, url }),
       'gitTab.remoteFailed',
-      t(dialog.mode === 'add' ? 'gitTab.remoteAdded' : 'gitTab.remoteUpdated', { name }),
+      t('gitTab.remoteAdded', { name }),
     );
-    if (ok) remoteDialog = null;
+    if (ok) {
+      remoteDialog = null;
+      // VS Code fetches the freshly added remote so its refs appear immediately.
+      void callGit('git.fetch', { conversationId, remote: name })
+        .then(() => {
+          onChanged();
+          void loadRefs();
+        })
+        .catch(() => undefined);
+    }
   }
 
-  function openRemoveRemote(): void {
-    const first = remotes[0];
-    if (first === undefined) {
+  async function removeRemotePick(): Promise<void> {
+    if (!(await ensureRefs())) return;
+    if (remotes.length === 0) {
       toast.info(t('gitTab.remoteEmpty'));
       return;
     }
-    removeRemoteDialog = { name: first.name };
+    openPicker(
+      t('gitTab.remotePickRemoveTitle'),
+      remotes.map((remote) => ({ key: remote.name, label: remote.name, hint: remote.fetchUrl })),
+      async (name) => {
+        await runOp(
+          () => callGit('git.remoteRemove', { conversationId, name }),
+          'gitTab.remoteFailed',
+          t('gitTab.remoteRemoved', { name }),
+        );
+      },
+    );
   }
 
-  async function submitRemoveRemote(): Promise<void> {
-    const target = removeRemoteDialog;
-    if (target === null || busy) return;
-    const name = target.name;
+  // --- worktree dialog ----------------------------------------------------------
+
+  function openWorktreeDialog(): void {
+    worktreeDialog = { path: '', branch: '', commitish: '' };
+  }
+
+  async function submitWorktreeDialog(): Promise<void> {
+    const dialog = worktreeDialog;
+    if (dialog === null || busy) return;
+    const worktreePath = dialog.path.trim();
+    if (worktreePath.length === 0) {
+      toast.error(t('gitTab.formInvalid'));
+      return;
+    }
+    const branch = dialog.branch.trim();
+    const commitish = dialog.commitish.trim();
     const ok = await runOp(
-      () => callGit('git.remoteRemove', { conversationId, name }),
-      'gitTab.remoteFailed',
-      t('gitTab.remoteRemoved', { name }),
+      () =>
+        callGit('git.worktreeCreate', {
+          conversationId,
+          path: worktreePath,
+          ...(branch.length > 0 ? { branch } : {}),
+          ...(commitish.length > 0 ? { commitish } : {}),
+        }),
+      'gitTab.worktreeCreateFailed',
+      t('gitTab.worktreeCreated', { path: worktreePath }),
     );
-    if (ok) removeRemoteDialog = null;
+    if (ok) worktreeDialog = null;
+  }
+
+  // --- generic confirm ----------------------------------------------------------
+
+  function askUndoCommit(): void {
+    confirmState = {
+      title: t('gitTab.undoCommitTitle'),
+      body: t('gitTab.undoCommitBody'),
+      actionLabel: t('gitTab.undoCommitAction'),
+      danger: true,
+      run: () =>
+        runOp(
+          () => callGit('git.undoCommit', { conversationId }),
+          'gitTab.undoCommitFailed',
+          t('gitTab.undoCommitSuccess'),
+        ),
+    };
+  }
+
+  async function runConfirm(): Promise<void> {
+    const state = confirmState;
+    if (state === null || confirmRunning) return;
+    confirmRunning = true;
+    try {
+      const ok = await state.run();
+      if (ok) confirmState = null;
+    } finally {
+      confirmRunning = false;
+    }
   }
 </script>
 
@@ -707,17 +1201,37 @@
   >
     <Ellipsis class="size-3.5" aria-hidden="true" />
   </DropdownMenu.Trigger>
-  <DropdownMenu.Content class="min-w-56" align="end" data-testid={`${testid}-menu`}>
-    <!-- View & Sort -->
+  <DropdownMenu.Content class="min-w-60" align="end" data-testid={`${testid}-menu`}>
+    <!-- 0_view&sort: View & Sort -->
     <DropdownMenu.Sub>
       <DropdownMenu.SubTrigger data-testid={`${testid}-menu-view-sort`}>
-        <ArrowUpDown class="size-3.5" aria-hidden="true" />
         {t('gitTab.moreViewSort')}
       </DropdownMenu.SubTrigger>
-      <DropdownMenu.SubContent class="min-w-48" data-testid={`${testid}-menu-view-sort-content`}>
-        <DropdownMenu.Label>{t('gitTab.sortBy')}</DropdownMenu.Label>
+      <DropdownMenu.SubContent class="min-w-56" data-testid={`${testid}-menu-view-sort-content`}>
+        <DropdownMenu.Item
+          onSelect={() => onViewChange('list')}
+          data-testid={`${testid}-menu-view-list`}
+        >
+          <Check
+            class="size-3.5 {viewMode === 'list' ? 'opacity-100' : 'opacity-0'}"
+            aria-hidden="true"
+          />
+          {t('gitTab.viewAsList')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Item
+          onSelect={() => onViewChange('tree')}
+          data-testid={`${testid}-menu-view-tree`}
+        >
+          <Check
+            class="size-3.5 {viewMode === 'tree' ? 'opacity-100' : 'opacity-0'}"
+            aria-hidden="true"
+          />
+          {t('gitTab.viewAsTree')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Separator />
         {#each SORT_OPTIONS as option (option.value)}
           <DropdownMenu.Item
+            disabled={viewMode === 'tree'}
             onSelect={() => onSortChange(option.value)}
             data-testid={`${testid}-menu-sort-${option.value}`}
           >
@@ -728,31 +1242,17 @@
             {t(option.labelKey)}
           </DropdownMenu.Item>
         {/each}
-        <DropdownMenu.Separator />
-        <DropdownMenu.Label>{t('gitTab.viewAs')}</DropdownMenu.Label>
-        {#each VIEW_OPTIONS as option (option.value)}
-          <DropdownMenu.Item
-            onSelect={() => onViewChange(option.value)}
-            data-testid={`${testid}-menu-view-${option.value}`}
-          >
-            <Check
-              class="size-3.5 {viewMode === option.value ? 'opacity-100' : 'opacity-0'}"
-              aria-hidden="true"
-            />
-            {t(option.labelKey)}
-          </DropdownMenu.Item>
-        {/each}
       </DropdownMenu.SubContent>
     </DropdownMenu.Sub>
 
     <DropdownMenu.Separator />
 
+    <!-- 1_header: Pull / Push / [Clone skipped] / Checkout to... / Fetch -->
     <DropdownMenu.Item
       disabled={!canWrite}
       onSelect={() => void pull()}
       data-testid={`${testid}-menu-pull`}
     >
-      <Download class="size-3.5" aria-hidden="true" />
       {t('gitTab.pull')}
     </DropdownMenu.Item>
     <DropdownMenu.Item
@@ -760,100 +1260,45 @@
       onSelect={() => void pushNow(false)}
       data-testid={`${testid}-menu-push`}
     >
-      <Upload class="size-3.5" aria-hidden="true" />
       {t('gitTab.push')}
     </DropdownMenu.Item>
-
-    <!-- Checkout to… -->
-    <DropdownMenu.Sub>
-      <DropdownMenu.SubTrigger disabled={!canWrite} data-testid={`${testid}-menu-checkout-to`}>
-        <CloudDownload class="size-3.5" aria-hidden="true" />
-        {t('gitTab.checkoutTo')}
-      </DropdownMenu.SubTrigger>
-      <DropdownMenu.SubContent
-        class="max-h-80 min-w-52 overflow-y-auto"
-        data-testid={`${testid}-menu-checkout-to-content`}
-      >
-        {#if refsPending}
-          <DropdownMenu.Label class="flex items-center gap-1.5">
-            <Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
-            {t('gitTab.loadingRefs')}
-          </DropdownMenu.Label>
-        {:else}
-          {#each localBranches as branch (branch.name)}
-            <DropdownMenu.Item
-              disabled={branch.isCurrent}
-              onSelect={() => void checkoutRef(branch.name)}
-              data-testid={`${testid}-menu-checkout-branch-${branch.name}`}
-            >
-              {#if branch.isCurrent}
-                <Check class="size-3.5" aria-hidden="true" />
-              {:else}
-                <CloudDownload class="size-3.5 opacity-0" aria-hidden="true" />
-              {/if}
-              <span class="min-w-0 flex-1 truncate">{branch.name}</span>
-            </DropdownMenu.Item>
-          {/each}
-          {#if remoteBranches.length > 0}
-            <DropdownMenu.Separator />
-            {#each remoteBranches as branch (branch.name)}
-              <DropdownMenu.Item
-                onSelect={() => void checkoutRemoteBranch(branch.name)}
-                data-testid={`${testid}-menu-checkout-remote-${branch.name}`}
-              >
-                <CloudDownload class="size-3.5 text-muted-foreground" aria-hidden="true" />
-                <span class="min-w-0 flex-1 truncate">{branch.name}</span>
-              </DropdownMenu.Item>
-            {/each}
-          {/if}
-          {#if tags.length > 0}
-            <DropdownMenu.Separator />
-            {#each tags as tag (tag.name)}
-              <DropdownMenu.Item
-                onSelect={() => void checkoutRef(tag.name)}
-                data-testid={`${testid}-menu-checkout-tag-${tag.name}`}
-              >
-                <Tag class="size-3.5 text-muted-foreground" aria-hidden="true" />
-                <span class="min-w-0 flex-1 truncate">{tag.name}</span>
-              </DropdownMenu.Item>
-            {/each}
-          {/if}
-          <DropdownMenu.Separator />
-          <DropdownMenu.Item
-            onSelect={() => openCreateBranch(true)}
-            data-testid={`${testid}-menu-checkout-create`}
-          >
-            <Plus class="size-3.5" aria-hidden="true" />
-            {t('gitTab.checkoutCreate')}
-          </DropdownMenu.Item>
-        {/if}
-      </DropdownMenu.SubContent>
-    </DropdownMenu.Sub>
-
     <DropdownMenu.Item
       disabled={!canWrite}
-      onSelect={() => void fetchRemotes()}
+      onSelect={() => void checkoutTo()}
+      data-testid={`${testid}-menu-checkout-to`}
+    >
+      {t('gitTab.checkoutTo')}
+    </DropdownMenu.Item>
+    <DropdownMenu.Item
+      disabled={!canWrite}
+      onSelect={() => void fetchDefault()}
       data-testid={`${testid}-menu-fetch`}
     >
-      <RefreshCw class="size-3.5" aria-hidden="true" />
       {t('gitTab.fetch')}
     </DropdownMenu.Item>
 
     <DropdownMenu.Separator />
 
-    <!-- Commit -->
+    <!-- 2_main@1: Commit -->
     <DropdownMenu.Sub>
       <DropdownMenu.SubTrigger data-testid={`${testid}-menu-commit-group`}>
-        <Check class="size-3.5" aria-hidden="true" />
         {t('gitTab.commitGroup')}
       </DropdownMenu.SubTrigger>
-      <DropdownMenu.SubContent class="min-w-52" data-testid={`${testid}-menu-commit-content`}>
+      <DropdownMenu.SubContent class="min-w-56" data-testid={`${testid}-menu-commit-content`}>
         <DropdownMenu.Item
           disabled={!canCommit}
           onSelect={() => onCommit('commit')}
           data-testid={`${testid}-menu-commit`}
         >
+          <Check class="size-3.5" aria-hidden="true" />
           {t('gitTab.commit')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Item
+          disabled={!canCommit}
+          onSelect={() => onCommit('commitStaged')}
+          data-testid={`${testid}-menu-commit-staged`}
+        >
+          {t('gitTab.commitStaged')}
         </DropdownMenu.Item>
         <DropdownMenu.Item
           disabled={!canCommit}
@@ -863,36 +1308,73 @@
           {t('gitTab.commitAll')}
         </DropdownMenu.Item>
         <DropdownMenu.Item
-          disabled={!canAmend}
-          onSelect={() => onCommit('amend')}
-          data-testid={`${testid}-menu-commit-amend`}
-        >
-          {t('gitTab.commitAmend')}
-        </DropdownMenu.Item>
-        <DropdownMenu.Item
-          disabled={!canCommit}
-          onSelect={() => onCommit('commitAndPush')}
-          data-testid={`${testid}-menu-commit-push`}
-        >
-          {t('gitTab.commitAndPush')}
-        </DropdownMenu.Item>
-        <DropdownMenu.Separator />
-        <DropdownMenu.Item
-          variant="destructive"
-          disabled={!canWrite || repoStatus?.head === null || repoStatus?.head === undefined}
+          disabled={!canWrite || !repoStatus?.head}
           onSelect={askUndoCommit}
           data-testid={`${testid}-menu-undo-commit`}
         >
-          <RotateCcw class="size-3.5" aria-hidden="true" />
           {t('gitTab.undoLastCommit')}
+        </DropdownMenu.Item>
+        {#if repoStatus?.rebaseInProgress === true}
+          <DropdownMenu.Item
+            disabled={!canWrite}
+            onSelect={() => void abortRebase()}
+            data-testid={`${testid}-menu-rebase-abort`}
+          >
+            {t('gitTab.rebaseAbort')}
+          </DropdownMenu.Item>
+        {/if}
+        <DropdownMenu.Separator />
+        <DropdownMenu.Item
+          disabled={!canAmend}
+          onSelect={() => onCommit('commitAmend')}
+          data-testid={`${testid}-menu-commit-amend`}
+        >
+          <Check class="size-3.5" aria-hidden="true" />
+          {t('gitTab.commitAmend')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Item
+          disabled={!canAmend}
+          onSelect={() => onCommit('commitStagedAmend')}
+          data-testid={`${testid}-menu-commit-staged-amend`}
+        >
+          {t('gitTab.commitStagedAmend')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Item
+          disabled={!canAmend}
+          onSelect={() => onCommit('commitAllAmend')}
+          data-testid={`${testid}-menu-commit-all-amend`}
+        >
+          {t('gitTab.commitAllAmend')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Separator />
+        <DropdownMenu.Item
+          disabled={!canCommit}
+          onSelect={() => onCommit('commitSigned')}
+          data-testid={`${testid}-menu-commit-signed`}
+        >
+          <Check class="size-3.5" aria-hidden="true" />
+          {t('gitTab.commitSigned')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Item
+          disabled={!canCommit}
+          onSelect={() => onCommit('commitStagedSigned')}
+          data-testid={`${testid}-menu-commit-staged-signed`}
+        >
+          {t('gitTab.commitStagedSigned')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Item
+          disabled={!canCommit}
+          onSelect={() => onCommit('commitAllSigned')}
+          data-testid={`${testid}-menu-commit-all-signed`}
+        >
+          {t('gitTab.commitAllSigned')}
         </DropdownMenu.Item>
       </DropdownMenu.SubContent>
     </DropdownMenu.Sub>
 
-    <!-- Changes -->
+    <!-- 2_main@2: Changes -->
     <DropdownMenu.Sub>
       <DropdownMenu.SubTrigger data-testid={`${testid}-menu-changes-group`}>
-        <Pencil class="size-3.5" aria-hidden="true" />
         {t('gitTab.changes')}
       </DropdownMenu.SubTrigger>
       <DropdownMenu.SubContent class="min-w-52" data-testid={`${testid}-menu-changes-content`}>
@@ -913,7 +1395,6 @@
           {t('gitTab.unstageAll')}
         </DropdownMenu.Item>
         <DropdownMenu.Item
-          variant="destructive"
           disabled={!canDiscardAll}
           onSelect={onDiscardAll}
           data-testid={`${testid}-menu-discard-all`}
@@ -924,62 +1405,92 @@
       </DropdownMenu.SubContent>
     </DropdownMenu.Sub>
 
-    <!-- Pull, Push -->
+    <!-- 2_main@3: Pull, Push -->
     <DropdownMenu.Sub>
       <DropdownMenu.SubTrigger data-testid={`${testid}-menu-pull-push-group`}>
-        <ArrowUpFromLine class="size-3.5" aria-hidden="true" />
         {t('gitTab.pullPushGroup')}
       </DropdownMenu.SubTrigger>
-      <DropdownMenu.SubContent class="min-w-44" data-testid={`${testid}-menu-pull-push-content`}>
+      <DropdownMenu.SubContent class="min-w-52" data-testid={`${testid}-menu-pull-push-content`}>
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => void sync(false)}
+          data-testid={`${testid}-menu-sync`}
+        >
+          {t('gitTab.sync')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => void sync(true)}
+          data-testid={`${testid}-menu-sync-rebase`}
+        >
+          {t('gitTab.syncRebase')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Separator />
         <DropdownMenu.Item
           disabled={!canWrite}
           onSelect={() => void pull()}
           data-testid={`${testid}-menu-pull-2`}
         >
-          <Download class="size-3.5" aria-hidden="true" />
           {t('gitTab.pull')}
         </DropdownMenu.Item>
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => void pull({ rebase: true })}
+          data-testid={`${testid}-menu-pull-rebase`}
+        >
+          {t('gitTab.pullRebase')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => void pullFrom()}
+          data-testid={`${testid}-menu-pull-from`}
+        >
+          {t('gitTab.pullFrom')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Separator />
         <DropdownMenu.Item
           disabled={!canWrite}
           onSelect={() => void pushNow(false)}
           data-testid={`${testid}-menu-push-2`}
         >
-          <Upload class="size-3.5" aria-hidden="true" />
           {t('gitTab.push')}
         </DropdownMenu.Item>
         <DropdownMenu.Item
           disabled={!canWrite}
-          onSelect={() => void sync()}
-          data-testid={`${testid}-menu-sync`}
+          onSelect={() => void pushTo()}
+          data-testid={`${testid}-menu-push-to`}
         >
-          <ArrowDownToLine class="size-3.5" aria-hidden="true" />
-          {t('gitTab.sync')}
+          {t('gitTab.pushTo')}
         </DropdownMenu.Item>
         <DropdownMenu.Separator />
         <DropdownMenu.Item
           disabled={!canWrite}
-          onSelect={() => void fetchRemotes()}
+          onSelect={() => void fetchDefault()}
           data-testid={`${testid}-menu-fetch-2`}
         >
-          <RefreshCw class="size-3.5" aria-hidden="true" />
           {t('gitTab.fetch')}
         </DropdownMenu.Item>
         <DropdownMenu.Item
-          variant="destructive"
           disabled={!canWrite}
-          onSelect={askForcePush}
-          data-testid={`${testid}-menu-force-push`}
+          onSelect={() => void fetchPrune()}
+          data-testid={`${testid}-menu-fetch-prune`}
         >
-          <Upload class="size-3.5" aria-hidden="true" />
-          {t('gitTab.forcePush')}
+          {t('gitTab.fetchPrune')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => void fetchAll()}
+          data-testid={`${testid}-menu-fetch-all`}
+        >
+          <CloudDownload class="size-3.5" aria-hidden="true" />
+          {t('gitTab.fetchAll')}
         </DropdownMenu.Item>
       </DropdownMenu.SubContent>
     </DropdownMenu.Sub>
 
-    <!-- Branch -->
+    <!-- 2_main@4: Branch -->
     <DropdownMenu.Sub>
       <DropdownMenu.SubTrigger data-testid={`${testid}-menu-branch-group`}>
-        <CloudDownload class="size-3.5" aria-hidden="true" />
         {t('gitTab.branchGroup')}
       </DropdownMenu.SubTrigger>
       <DropdownMenu.SubContent
@@ -988,217 +1499,179 @@
       >
         <DropdownMenu.Item
           disabled={!canWrite}
+          onSelect={() => void mergeRef()}
+          data-testid={`${testid}-menu-merge`}
+        >
+          {t('gitTab.merge')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => void rebaseRef()}
+          data-testid={`${testid}-menu-rebase`}
+        >
+          {t('gitTab.rebase')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Separator />
+        <DropdownMenu.Item
+          disabled={!canWrite}
           onSelect={() => openCreateBranch(true)}
           data-testid={`${testid}-menu-branch-create`}
         >
-          <Plus class="size-3.5" aria-hidden="true" />
           {t('gitTab.branchCreate')}
         </DropdownMenu.Item>
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => void createBranchFrom()}
+          data-testid={`${testid}-menu-branch-create-from`}
+        >
+          {t('gitTab.branchCreateFrom')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Separator />
         <DropdownMenu.Item
           disabled={!canWrite || currentBranch === null}
           onSelect={openRenameBranch}
           data-testid={`${testid}-menu-branch-rename`}
         >
-          <Pencil class="size-3.5" aria-hidden="true" />
           {t('gitTab.branchRename')}
         </DropdownMenu.Item>
         <DropdownMenu.Item
-          variant="destructive"
-          disabled={!canWrite || refsPending || otherLocalBranches.length === 0}
-          onSelect={openDeleteBranch}
+          disabled={!canWrite}
+          onSelect={() => void openDeleteBranch()}
           data-testid={`${testid}-menu-branch-delete`}
         >
-          <Trash2 class="size-3.5" aria-hidden="true" />
           {t('gitTab.branchDelete')}
         </DropdownMenu.Item>
-        {#if localBranches.length > 0}
-          <DropdownMenu.Separator />
-          {#each localBranches as branch (branch.name)}
-            <DropdownMenu.Item
-              disabled={branch.isCurrent || !canWrite}
-              onSelect={() => void checkoutRef(branch.name)}
-              data-testid={`${testid}-menu-branch-item-${branch.name}`}
-            >
-              {#if branch.isCurrent}
-                <Check class="size-3.5" aria-hidden="true" />
-              {:else}
-                <CloudDownload class="size-3.5 opacity-0" aria-hidden="true" />
-              {/if}
-              <span class="min-w-0 flex-1 truncate">{branch.name}</span>
-            </DropdownMenu.Item>
-          {/each}
-        {/if}
-        {#if remoteBranches.length > 0}
-          <DropdownMenu.Separator />
-          {#each remoteBranches as branch (branch.name)}
-            <DropdownMenu.Item
-              disabled={!canWrite}
-              onSelect={() => void checkoutRemoteBranch(branch.name)}
-              data-testid={`${testid}-menu-branch-remote-${branch.name}`}
-            >
-              <Globe class="size-3.5 text-muted-foreground" aria-hidden="true" />
-              <span class="min-w-0 flex-1 truncate">{branch.name}</span>
-            </DropdownMenu.Item>
-          {/each}
-        {/if}
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => void deleteRemoteBranchPick()}
+          data-testid={`${testid}-menu-branch-delete-remote`}
+        >
+          {t('gitTab.branchDeleteRemote')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Separator />
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => void publishBranch()}
+          data-testid={`${testid}-menu-publish-branch`}
+        >
+          <CloudUpload class="size-3.5" aria-hidden="true" />
+          {t('gitTab.publishBranch')}
+        </DropdownMenu.Item>
       </DropdownMenu.SubContent>
     </DropdownMenu.Sub>
 
-    <!-- Remote -->
+    <!-- 2_main@5: Remote -->
     <DropdownMenu.Sub>
       <DropdownMenu.SubTrigger data-testid={`${testid}-menu-remote-group`}>
-        <Globe class="size-3.5" aria-hidden="true" />
         {t('gitTab.remoteGroup')}
       </DropdownMenu.SubTrigger>
-      <DropdownMenu.SubContent class="min-w-56" data-testid={`${testid}-menu-remote-content`}>
-        {#if refsPending}
-          <DropdownMenu.Label class="flex items-center gap-1.5">
-            <Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
-            {t('gitTab.loadingRefs')}
-          </DropdownMenu.Label>
-        {:else if remotes.length === 0}
-          <DropdownMenu.Label class="text-muted-foreground">
-            {t('gitTab.remoteEmpty')}
-          </DropdownMenu.Label>
-        {:else}
-          {#each remotes as remote (remote.name)}
-            <DropdownMenu.Label
-              class="flex items-center gap-1.5"
-              title={remote.fetchUrl}
-              data-testid={`${testid}-menu-remote-${remote.name}`}
-            >
-              <Globe class="size-3.5" aria-hidden="true" />
-              <span class="shrink-0">{remote.name}</span>
-              <span class="min-w-0 flex-1 truncate text-[11px] text-muted-foreground"
-                >{remote.fetchUrl}</span
-              >
-            </DropdownMenu.Label>
-          {/each}
-        {/if}
-        <DropdownMenu.Separator />
+      <DropdownMenu.SubContent class="min-w-48" data-testid={`${testid}-menu-remote-content`}>
         <DropdownMenu.Item
           disabled={!canWrite}
           onSelect={openAddRemote}
           data-testid={`${testid}-menu-remote-add`}
         >
-          <Plus class="size-3.5" aria-hidden="true" />
           {t('gitTab.remoteAdd')}
         </DropdownMenu.Item>
         <DropdownMenu.Item
-          disabled={!canWrite || refsPending || remotes.length === 0}
-          onSelect={openEditRemote}
-          data-testid={`${testid}-menu-remote-edit`}
-        >
-          <Pencil class="size-3.5" aria-hidden="true" />
-          {t('gitTab.remoteEdit')}
-        </DropdownMenu.Item>
-        <DropdownMenu.Item
-          variant="destructive"
-          disabled={!canWrite || refsPending || remotes.length === 0}
-          onSelect={openRemoveRemote}
+          disabled={!canWrite}
+          onSelect={() => void removeRemotePick()}
           data-testid={`${testid}-menu-remote-remove`}
         >
-          <Trash2 class="size-3.5" aria-hidden="true" />
           {t('gitTab.remoteRemove')}
         </DropdownMenu.Item>
       </DropdownMenu.SubContent>
     </DropdownMenu.Sub>
 
-    <!-- Stash -->
+    <!-- 2_main@6: Stash -->
     <DropdownMenu.Sub>
       <DropdownMenu.SubTrigger data-testid={`${testid}-menu-stash-group`}>
-        <Archive class="size-3.5" aria-hidden="true" />
         {t('gitTab.stashGroup')}
       </DropdownMenu.SubTrigger>
-      <DropdownMenu.SubContent
-        class="max-h-80 min-w-54 overflow-y-auto"
-        data-testid={`${testid}-menu-stash-content`}
-      >
+      <DropdownMenu.SubContent class="min-w-56" data-testid={`${testid}-menu-stash-content`}>
         <DropdownMenu.Item
           disabled={!canWrite}
-          onSelect={() => openStashDialog(false)}
-          data-testid={`${testid}-menu-stash-push`}
+          onSelect={() => openStashDialog('all')}
+          data-testid={`${testid}-menu-stash`}
         >
-          <Archive class="size-3.5" aria-hidden="true" />
           {t('gitTab.stashPush')}
         </DropdownMenu.Item>
         <DropdownMenu.Item
           disabled={!canWrite}
-          onSelect={() => openStashDialog(true)}
-          data-testid={`${testid}-menu-stash-push-untracked`}
+          onSelect={() => openStashDialog('untracked')}
+          data-testid={`${testid}-menu-stash-untracked`}
         >
-          <Archive class="size-3.5" aria-hidden="true" />
           {t('gitTab.stashPushUntracked')}
         </DropdownMenu.Item>
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => openStashDialog('staged')}
+          data-testid={`${testid}-menu-stash-staged`}
+        >
+          {t('gitTab.stashStaged')}
+        </DropdownMenu.Item>
         <DropdownMenu.Separator />
-        {#if refsPending}
-          <DropdownMenu.Label class="flex items-center gap-1.5">
-            <Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
-            {t('gitTab.loadingRefs')}
-          </DropdownMenu.Label>
-        {:else if stashes.length === 0}
-          <DropdownMenu.Label class="text-muted-foreground">
-            {t('gitTab.stashEmpty')}
-          </DropdownMenu.Label>
-        {:else}
-          {#each stashes as stash (stash.ref)}
-            <DropdownMenu.Sub>
-              <DropdownMenu.SubTrigger data-testid={`${testid}-menu-stash-${stash.index}`}>
-                <span class="max-w-44 truncate">{stash.message || stash.ref}</span>
-              </DropdownMenu.SubTrigger>
-              <DropdownMenu.SubContent
-                class="min-w-40"
-                data-testid={`${testid}-menu-stash-actions-${stash.index}`}
-              >
-                <DropdownMenu.Item
-                  onSelect={() => void openStashView(stash)}
-                  data-testid={`${testid}-menu-stash-view-${stash.index}`}
-                >
-                  <Eye class="size-3.5" aria-hidden="true" />
-                  {t('gitTab.stashView')}
-                </DropdownMenu.Item>
-                <DropdownMenu.Item
-                  disabled={!canWrite}
-                  onSelect={() => void applyStash(stash, false)}
-                  data-testid={`${testid}-menu-stash-apply-${stash.index}`}
-                >
-                  <Archive class="size-3.5" aria-hidden="true" />
-                  {t('gitTab.stashApply')}
-                </DropdownMenu.Item>
-                <DropdownMenu.Item
-                  disabled={!canWrite}
-                  onSelect={() => void applyStash(stash, true)}
-                  data-testid={`${testid}-menu-stash-pop-${stash.index}`}
-                >
-                  <ArrowUpFromLine class="size-3.5" aria-hidden="true" />
-                  {t('gitTab.stashPop')}
-                </DropdownMenu.Item>
-                <DropdownMenu.Item
-                  variant="destructive"
-                  disabled={!canWrite}
-                  onSelect={() => askStashDrop(stash)}
-                  data-testid={`${testid}-menu-stash-drop-${stash.index}`}
-                >
-                  <Trash2 class="size-3.5" aria-hidden="true" />
-                  {t('gitTab.stashDrop')}
-                </DropdownMenu.Item>
-              </DropdownMenu.SubContent>
-            </DropdownMenu.Sub>
-          {/each}
-        {/if}
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => void applyLatestStash(false)}
+          data-testid={`${testid}-menu-stash-apply-latest`}
+        >
+          {t('gitTab.stashApplyLatest')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => void pickStash('apply')}
+          data-testid={`${testid}-menu-stash-apply`}
+        >
+          {t('gitTab.stashApply')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Separator />
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => void applyLatestStash(true)}
+          data-testid={`${testid}-menu-stash-pop-latest`}
+        >
+          {t('gitTab.stashPopLatest')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => void pickStash('pop')}
+          data-testid={`${testid}-menu-stash-pop`}
+        >
+          {t('gitTab.stashPop')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Separator />
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => void pickStash('drop')}
+          data-testid={`${testid}-menu-stash-drop`}
+        >
+          {t('gitTab.stashDrop')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => void dropAllStashes()}
+          data-testid={`${testid}-menu-stash-drop-all`}
+        >
+          {t('gitTab.stashDropAll')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Separator />
+        <DropdownMenu.Item
+          disabled={actionsDisabled}
+          onSelect={() => void pickStash('view')}
+          data-testid={`${testid}-menu-stash-view`}
+        >
+          {t('gitTab.stashView')}
+        </DropdownMenu.Item>
       </DropdownMenu.SubContent>
     </DropdownMenu.Sub>
 
-    <!-- Tags -->
+    <!-- 2_main@7: Tags -->
     <DropdownMenu.Sub>
       <DropdownMenu.SubTrigger data-testid={`${testid}-menu-tags-group`}>
-        <Tags class="size-3.5" aria-hidden="true" />
         {t('gitTab.tagGroup')}
       </DropdownMenu.SubTrigger>
-      <DropdownMenu.SubContent
-        class="max-h-80 min-w-48 overflow-y-auto"
-        data-testid={`${testid}-menu-tags-content`}
-      >
+      <DropdownMenu.SubContent class="min-w-52" data-testid={`${testid}-menu-tags-content`}>
         <DropdownMenu.Item
           disabled={!canWrite}
           onSelect={openTagDialog}
@@ -1207,48 +1680,44 @@
           <Plus class="size-3.5" aria-hidden="true" />
           {t('gitTab.tagCreate')}
         </DropdownMenu.Item>
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => void pickTagDelete()}
+          data-testid={`${testid}-menu-tag-delete`}
+        >
+          {t('gitTab.tagDelete')}
+        </DropdownMenu.Item>
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => void deleteRemoteTag()}
+          data-testid={`${testid}-menu-tag-delete-remote`}
+        >
+          {t('gitTab.tagDeleteRemote')}
+        </DropdownMenu.Item>
         <DropdownMenu.Separator />
-        {#if refsPending}
-          <DropdownMenu.Label class="flex items-center gap-1.5">
-            <Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
-            {t('gitTab.loadingRefs')}
-          </DropdownMenu.Label>
-        {:else if tags.length === 0}
-          <DropdownMenu.Label class="text-muted-foreground">
-            {t('gitTab.tagEmpty')}
-          </DropdownMenu.Label>
-        {:else}
-          {#each tags as tag (tag.name)}
-            <DropdownMenu.Sub>
-              <DropdownMenu.SubTrigger data-testid={`${testid}-menu-tag-${tag.name}`}>
-                <Tag class="size-3.5" aria-hidden="true" />
-                <span class="max-w-40 truncate">{tag.name}</span>
-              </DropdownMenu.SubTrigger>
-              <DropdownMenu.SubContent
-                class="min-w-40"
-                data-testid={`${testid}-menu-tag-actions-${tag.name}`}
-              >
-                <DropdownMenu.Item
-                  disabled={!canWrite}
-                  onSelect={() => void checkoutRef(tag.name)}
-                  data-testid={`${testid}-menu-tag-checkout-${tag.name}`}
-                >
-                  <CloudDownload class="size-3.5" aria-hidden="true" />
-                  {t('gitTab.tagCheckout')}
-                </DropdownMenu.Item>
-                <DropdownMenu.Item
-                  variant="destructive"
-                  disabled={!canWrite}
-                  onSelect={() => askTagDelete(tag)}
-                  data-testid={`${testid}-menu-tag-delete-${tag.name}`}
-                >
-                  <Trash2 class="size-3.5" aria-hidden="true" />
-                  {t('gitTab.tagDelete')}
-                </DropdownMenu.Item>
-              </DropdownMenu.SubContent>
-            </DropdownMenu.Sub>
-          {/each}
-        {/if}
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={() => void pushTags()}
+          data-testid={`${testid}-menu-push-tags`}
+        >
+          {t('gitTab.pushTags')}
+        </DropdownMenu.Item>
+      </DropdownMenu.SubContent>
+    </DropdownMenu.Sub>
+
+    <!-- 2_main@8: Worktrees -->
+    <DropdownMenu.Sub>
+      <DropdownMenu.SubTrigger data-testid={`${testid}-menu-worktrees-group`}>
+        {t('gitTab.worktreeGroup')}
+      </DropdownMenu.SubTrigger>
+      <DropdownMenu.SubContent class="min-w-48" data-testid={`${testid}-menu-worktrees-content`}>
+        <DropdownMenu.Item
+          disabled={!canWrite}
+          onSelect={openWorktreeDialog}
+          data-testid={`${testid}-menu-worktree-create`}
+        >
+          {t('gitTab.worktreeCreate')}
+        </DropdownMenu.Item>
       </DropdownMenu.SubContent>
     </DropdownMenu.Sub>
   </DropdownMenu.Content>
@@ -1426,7 +1895,13 @@
 >
   <DialogContent class="max-w-md" data-testid={`${testid}-stash-dialog`}>
     <DialogHeader>
-      <DialogTitle>{t('gitTab.stashDialogTitle')}</DialogTitle>
+      <DialogTitle>
+        {stashDialog?.mode === 'staged'
+          ? t('gitTab.stashStaged')
+          : stashDialog?.mode === 'untracked'
+            ? t('gitTab.stashPushUntracked')
+            : t('gitTab.stashDialogTitle')}
+      </DialogTitle>
     </DialogHeader>
     {#if stashDialog !== null}
       <form
@@ -1447,18 +1922,6 @@
             }}
             data-testid={`${testid}-stash-dialog-message`}
           />
-        </label>
-        <label class="flex items-center gap-2 text-[13px] text-foreground">
-          <input
-            type="checkbox"
-            class="size-3.5 accent-[var(--git-commit-button)]"
-            checked={stashDialog.includeUntracked}
-            onchange={(event) => {
-              if (stashDialog !== null) stashDialog.includeUntracked = event.currentTarget.checked;
-            }}
-            data-testid={`${testid}-stash-dialog-untracked`}
-          />
-          {t('gitTab.includeUntracked')}
         </label>
         <DialogFooter>
           <Button
@@ -1617,7 +2080,7 @@
   </DialogContent>
 </Dialog>
 
-<!-- Add / edit remote -->
+<!-- Add remote -->
 <Dialog
   bind:open={
     () => remoteDialog !== null,
@@ -1628,9 +2091,7 @@
 >
   <DialogContent class="max-w-md" data-testid={`${testid}-remote-dialog`}>
     <DialogHeader>
-      <DialogTitle>
-        {remoteDialog?.mode === 'edit' ? t('gitTab.editRemoteTitle') : t('gitTab.addRemoteTitle')}
-      </DialogTitle>
+      <DialogTitle>{t('gitTab.addRemoteTitle')}</DialogTitle>
     </DialogHeader>
     {#if remoteDialog !== null}
       <form
@@ -1640,36 +2101,20 @@
           void submitRemoteDialog();
         }}
       >
-        {#if remoteDialog.mode === 'edit'}
-          <label class="flex flex-col gap-1 text-xs text-muted-foreground">
-            {t('gitTab.remoteSelect')}
-            <select
-              class="h-8 w-full rounded-[4px] border border-input bg-background px-2 text-[13px] text-foreground focus:border-ring focus:outline-none"
-              value={remoteDialog.name}
-              onchange={onRemoteDialogSelect}
-              data-testid={`${testid}-remote-dialog-select`}
-            >
-              {#each remotes as remote (remote.name)}
-                <option value={remote.name}>{remote.name}</option>
-              {/each}
-            </select>
-          </label>
-        {:else}
-          <label class="flex flex-col gap-1 text-xs text-muted-foreground">
-            {t('gitTab.remoteName')}
-            <input
-              class="h-8 w-full rounded-[4px] border border-input bg-background px-2 text-[13px] text-foreground placeholder:text-muted-foreground/80 focus:border-ring focus:outline-none"
-              value={remoteDialog.name}
-              placeholder="origin"
-              autocomplete="off"
-              spellcheck="false"
-              oninput={(event) => {
-                if (remoteDialog !== null) remoteDialog.name = event.currentTarget.value;
-              }}
-              data-testid={`${testid}-remote-dialog-name`}
-            />
-          </label>
-        {/if}
+        <label class="flex flex-col gap-1 text-xs text-muted-foreground">
+          {t('gitTab.remoteName')}
+          <input
+            class="h-8 w-full rounded-[4px] border border-input bg-background px-2 text-[13px] text-foreground placeholder:text-muted-foreground/80 focus:border-ring focus:outline-none"
+            value={remoteDialog.name}
+            placeholder="origin"
+            autocomplete="off"
+            spellcheck="false"
+            oninput={(event) => {
+              if (remoteDialog !== null) remoteDialog.name = event.currentTarget.value;
+            }}
+            data-testid={`${testid}-remote-dialog-name`}
+          />
+        </label>
         <label class="flex flex-col gap-1 text-xs text-muted-foreground">
           {t('gitTab.remoteUrl')}
           <input
@@ -1694,7 +2139,7 @@
             {t('common.cancel')}
           </Button>
           <Button type="submit" disabled={busy} data-testid={`${testid}-remote-dialog-confirm`}>
-            {remoteDialog.mode === 'edit' ? t('gitTab.saveAction') : t('gitTab.addAction')}
+            {t('gitTab.addAction')}
           </Button>
         </DialogFooter>
       </form>
@@ -1702,63 +2147,80 @@
   </DialogContent>
 </Dialog>
 
-<!-- Remove remote -->
+<!-- Create worktree -->
 <Dialog
   bind:open={
-    () => removeRemoteDialog !== null,
+    () => worktreeDialog !== null,
     (value) => {
-      if (!value && !busy) removeRemoteDialog = null;
+      if (!value && !busy) worktreeDialog = null;
     }
   }
 >
-  <DialogContent class="max-w-md" data-testid={`${testid}-remove-remote-dialog`}>
+  <DialogContent class="max-w-md" data-testid={`${testid}-worktree-dialog`}>
     <DialogHeader>
-      <DialogTitle>{t('gitTab.removeRemoteTitle')}</DialogTitle>
+      <DialogTitle>{t('gitTab.worktreeDialogTitle')}</DialogTitle>
     </DialogHeader>
-    {#if removeRemoteDialog !== null}
+    {#if worktreeDialog !== null}
       <form
         class="flex flex-col gap-3"
         onsubmit={(event) => {
           event.preventDefault();
-          void submitRemoveRemote();
+          void submitWorktreeDialog();
         }}
       >
         <label class="flex flex-col gap-1 text-xs text-muted-foreground">
-          {t('gitTab.remoteSelect')}
-          <select
-            class="h-8 w-full rounded-[4px] border border-input bg-background px-2 text-[13px] text-foreground focus:border-ring focus:outline-none"
-            value={removeRemoteDialog.name}
-            onchange={(event) => {
-              if (removeRemoteDialog !== null) {
-                removeRemoteDialog.name = event.currentTarget.value;
-              }
+          {t('gitTab.worktreePath')}
+          <input
+            class="h-8 w-full rounded-[4px] border border-input bg-background px-2 text-[13px] text-foreground placeholder:text-muted-foreground/80 focus:border-ring focus:outline-none"
+            value={worktreeDialog.path}
+            placeholder="/path/to/worktree"
+            autocomplete="off"
+            spellcheck="false"
+            oninput={(event) => {
+              if (worktreeDialog !== null) worktreeDialog.path = event.currentTarget.value;
             }}
-            data-testid={`${testid}-remove-remote-select`}
-          >
-            {#each remotes as remote (remote.name)}
-              <option value={remote.name}>{remote.name}</option>
-            {/each}
-          </select>
+            data-testid={`${testid}-worktree-dialog-path`}
+          />
         </label>
-        <p class="text-xs text-muted-foreground">
-          {t('gitTab.removeRemoteBody', { name: removeRemoteDialog.name })}
-        </p>
+        <label class="flex flex-col gap-1 text-xs text-muted-foreground">
+          {t('gitTab.worktreeBranch')}
+          <input
+            class="h-8 w-full rounded-[4px] border border-input bg-background px-2 text-[13px] text-foreground placeholder:text-muted-foreground/80 focus:border-ring focus:outline-none"
+            value={worktreeDialog.branch}
+            placeholder="feature/my-branch"
+            autocomplete="off"
+            spellcheck="false"
+            oninput={(event) => {
+              if (worktreeDialog !== null) worktreeDialog.branch = event.currentTarget.value;
+            }}
+            data-testid={`${testid}-worktree-dialog-branch`}
+          />
+        </label>
+        <label class="flex flex-col gap-1 text-xs text-muted-foreground">
+          {t('gitTab.worktreeCommitish')}
+          <input
+            class="h-8 w-full rounded-[4px] border border-input bg-background px-2 text-[13px] text-foreground placeholder:text-muted-foreground/80 focus:border-ring focus:outline-none"
+            value={worktreeDialog.commitish}
+            placeholder="HEAD"
+            autocomplete="off"
+            spellcheck="false"
+            oninput={(event) => {
+              if (worktreeDialog !== null) worktreeDialog.commitish = event.currentTarget.value;
+            }}
+            data-testid={`${testid}-worktree-dialog-commitish`}
+          />
+        </label>
         <DialogFooter>
           <Button
             variant="outline"
             disabled={busy}
-            onclick={() => (removeRemoteDialog = null)}
-            data-testid={`${testid}-remove-remote-cancel`}
+            onclick={() => (worktreeDialog = null)}
+            data-testid={`${testid}-worktree-dialog-cancel`}
           >
             {t('common.cancel')}
           </Button>
-          <Button
-            type="submit"
-            variant="destructive"
-            disabled={busy}
-            data-testid={`${testid}-remove-remote-confirm`}
-          >
-            {t('gitTab.removeAction')}
+          <Button type="submit" disabled={busy} data-testid={`${testid}-worktree-dialog-confirm`}>
+            {t('gitTab.worktreeCreateAction')}
           </Button>
         </DialogFooter>
       </form>
@@ -1766,7 +2228,52 @@
   </DialogContent>
 </Dialog>
 
-<!-- Generic destructive confirmation (undo commit / force push / drop stash / delete tag) -->
+<!-- Quick-pick style list picker -->
+<Dialog
+  bind:open={
+    () => picker !== null,
+    (value) => {
+      if (!value) picker = null;
+    }
+  }
+>
+  <DialogContent class="max-w-md" data-testid={`${testid}-picker-dialog`}>
+    <DialogHeader>
+      <DialogTitle>{picker?.title ?? ''}</DialogTitle>
+    </DialogHeader>
+    {#if picker !== null}
+      <div class="max-h-80 overflow-y-auto" data-testid={`${testid}-picker-list`}>
+        {#each picker.items as item (item.key)}
+          <button
+            type="button"
+            class="flex w-full cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1.5 text-left text-[13px] text-foreground hover:bg-accent disabled:cursor-default disabled:opacity-40"
+            disabled={item.disabled === true}
+            onclick={() => void choosePicker(item.key)}
+            data-testid={`${testid}-picker-${item.key}`}
+          >
+            <span class="min-w-0 flex-1 truncate">{item.label}</span>
+            {#if item.hint !== undefined && item.hint.length > 0}
+              <span class="max-w-40 shrink-0 truncate text-[11px] text-muted-foreground"
+                >{item.hint}</span
+              >
+            {/if}
+          </button>
+        {/each}
+      </div>
+    {/if}
+    <DialogFooter>
+      <Button
+        variant="outline"
+        onclick={() => (picker = null)}
+        data-testid={`${testid}-picker-cancel`}
+      >
+        {t('common.cancel')}
+      </Button>
+    </DialogFooter>
+  </DialogContent>
+</Dialog>
+
+<!-- Generic destructive confirmation (undo commit / drop stash / delete tag / delete remote branch) -->
 <Dialog
   bind:open={
     () => confirmState !== null,

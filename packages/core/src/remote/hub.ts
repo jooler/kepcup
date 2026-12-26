@@ -85,8 +85,17 @@ export const LOCAL_ONLY_METHODS = new Set([
   'git.stashPush',
   'git.stashApply',
   'git.stashDrop',
+  'git.stashDropAll',
   'git.tagCreate',
   'git.tagDelete',
+  'git.pushTags',
+  'git.merge',
+  'git.rebase',
+  'git.rebaseAbort',
+  'git.branchDeleteRemote',
+  'git.tagDeleteRemote',
+  'git.tagListRemote',
+  'git.worktreeCreate',
 ]);
 /**
  * 未发送的输入内容（共享草稿正文，D120）只留本机：经中转或远程连接的端点
