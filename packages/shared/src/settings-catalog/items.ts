@@ -322,7 +322,7 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     id: 'search.provider',
     group: 'search',
     title: '联网检索供应商',
-    summary: '员工上网搜索用哪家检索服务（需要该服务的 Key）',
+    summary: '员工上网搜索用哪家检索服务（每家可配多条 Key，调用时在启用的 Key 间轮换）',
     enables: ['联网检索', '搜索网页', '查最新资讯'],
     keywords: ['联网', '搜索', '检索', 'web search', 'Tavily', 'Brave', '博查'],
     scope: 'global',

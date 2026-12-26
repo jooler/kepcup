@@ -182,8 +182,12 @@ import {
   mcpToolRisksOutputSchema,
   webSearchTestInputSchema,
   webSearchTestOutputSchema,
+  webSearchKeysOutputSchema,
   webSearchSetKeyInputSchema,
+  webSearchAddKeyInputSchema,
   webSearchRemoveKeyInputSchema,
+  webSearchRemoveKeyAtInputSchema,
+  webSearchSetKeyMetaInputSchema,
   runIdInputSchema,
   runsCancelOutputSchema,
   runsRetryInputSchema,
@@ -1076,11 +1080,20 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // --- 联网检索（docs/design/21-web-search.md） ---------------------------
     'websearch.test': method(webSearchTestInputSchema, webSearchTestOutputSchema, async (input) => {
       if (!services.search) throw new AppError('NOT_IMPLEMENTED', '检索模块未就绪');
-      return services.search.test(input.provider, input.key);
+      return services.search.test(input.provider, input.key, input.keyIndex);
+    }),
+    'websearch.keys': method(voidInput, webSearchKeysOutputSchema, async () => {
+      if (!services.search) throw new AppError('NOT_IMPLEMENTED', '检索模块未就绪');
+      return { providers: await services.search.keys() };
     }),
     'websearch.setKey': method(webSearchSetKeyInputSchema, okOutputSchema, async (input) => {
       if (!services.search) throw new AppError('NOT_IMPLEMENTED', '检索模块未就绪');
       await services.search.setKey(input.provider, input.key);
+      return { ok: true as const };
+    }),
+    'websearch.addKey': method(webSearchAddKeyInputSchema, okOutputSchema, async (input) => {
+      if (!services.search) throw new AppError('NOT_IMPLEMENTED', '检索模块未就绪');
+      await services.search.addKey(input.provider, input.key);
       return { ok: true as const };
     }),
     'websearch.removeKey': method(webSearchRemoveKeyInputSchema, okOutputSchema, async (input) => {
@@ -1088,6 +1101,27 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       await services.search.removeKey(input.provider);
       return { ok: true as const };
     }),
+    'websearch.removeKeyAt': method(
+      webSearchRemoveKeyAtInputSchema,
+      okOutputSchema,
+      async (input) => {
+        if (!services.search) throw new AppError('NOT_IMPLEMENTED', '检索模块未就绪');
+        await services.search.removeKeyAt(input.provider, input.index);
+        return { ok: true as const };
+      },
+    ),
+    'websearch.setKeyMeta': method(
+      webSearchSetKeyMetaInputSchema,
+      okOutputSchema,
+      async (input) => {
+        if (!services.search) throw new AppError('NOT_IMPLEMENTED', '检索模块未就绪');
+        await services.search.setKeyMeta(input.provider, input.index, {
+          ...(input.alias !== undefined ? { alias: input.alias } : {}),
+          ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+        });
+        return { ok: true as const };
+      },
+    ),
 
     'inkcop.health': method(z.object({}).default({}), inkcopHealthOutputSchema, async () => {
       const settings = await domain.settings.get();

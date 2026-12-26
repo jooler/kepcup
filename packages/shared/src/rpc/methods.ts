@@ -281,6 +281,7 @@ import {
   wikiPageSchema,
   wikiSearchHitSchema,
   type ProviderInfo,
+  type WebSearchKeyState,
   fetchedProviderModelSchema,
 } from '../domain/types.js';
 import { wikiOwnerSchema } from '../domain/wiki.js';
@@ -1878,8 +1879,17 @@ export const filesPreviewOutputSchema = z.object({
 
 export const webSearchTestInputSchema = z.object({
   provider: webSearchProviderSchema,
-  /** 未保存时先用入参 key 测试（不落库）；缺省读已存的 `websearch:{provider}`。 */
+  /**
+   * 未保存时先用入参 key 测试（不落库）；缺省 = 用已存 Key 池里首个启用的 Key。
+   * 与 `keyIndex` 互斥。
+   */
   key: z.string().min(1).max(500).optional(),
+  /**
+   * 只测某一条已存 Key（`websearch.keys` 的 `keyPreviews` 下标，0-based）：
+   * core 从密钥表解析该条 Key 作为本次探测值（明文不出 core）；停用的 Key
+   * 也可显式测试。与 `key` 互斥。
+   */
+  keyIndex: z.number().int().min(0).optional(),
 });
 export const webSearchTestOutputSchema = z.object({
   ok: z.boolean(),
@@ -1893,6 +1903,23 @@ export const webSearchSetKeyInputSchema = z.object({
   key: z.string().min(1).max(500),
 });
 export const webSearchRemoveKeyInputSchema = z.object({ provider: webSearchProviderSchema });
+/** 追加一个 Key（同一检索供应商的多个 Key 轮流使用）；setKey 仍是整体替换。 */
+export const webSearchAddKeyInputSchema = webSearchSetKeyInputSchema;
+/** 按下标删除一条已存 Key（其余条目重新编号，标注保留）。 */
+export const webSearchRemoveKeyAtInputSchema = z.object({
+  provider: webSearchProviderSchema,
+  index: z.number().int().min(0),
+});
+/** 更新单个 Key 的标注：别名（空串清除，上限 100 字符）与启停。 */
+export const webSearchSetKeyMetaInputSchema = z.object({
+  provider: webSearchProviderSchema,
+  index: z.number().int().min(0),
+  alias: z.string().max(100).optional(),
+  enabled: z.boolean().optional(),
+});
+export const webSearchKeysOutputSchema = z.object({
+  providers: z.custom<WebSearchKeyState[]>((value) => Array.isArray(value)),
+});
 
 // --- runs -----------------------------------------------------------------
 
@@ -3747,8 +3774,12 @@ export const rpcMethodSchemas = {
   'mcp.rawTools': { input: mcpRawToolsInputSchema, output: mcpRawToolsOutputSchema },
   'mcp.refreshTools': { input: mcpRefreshToolsInputSchema, output: mcpRefreshToolsOutputSchema },
   'websearch.test': { input: webSearchTestInputSchema, output: webSearchTestOutputSchema },
+  'websearch.keys': { input: voidInput, output: webSearchKeysOutputSchema },
   'websearch.setKey': { input: webSearchSetKeyInputSchema, output: okOutput },
+  'websearch.addKey': { input: webSearchAddKeyInputSchema, output: okOutput },
   'websearch.removeKey': { input: webSearchRemoveKeyInputSchema, output: okOutput },
+  'websearch.removeKeyAt': { input: webSearchRemoveKeyAtInputSchema, output: okOutput },
+  'websearch.setKeyMeta': { input: webSearchSetKeyMetaInputSchema, output: okOutput },
 
   // 统一媒体调用：方法内按 model 引用的厂商自动路由（media/gateway）。
   'media.synthesizeSpeech': {
@@ -4928,8 +4959,12 @@ export const APP_METHODS = [
   'mcp.rawTools',
   'mcp.refreshTools',
   'websearch.test',
+  'websearch.keys',
   'websearch.setKey',
+  'websearch.addKey',
   'websearch.removeKey',
+  'websearch.removeKeyAt',
+  'websearch.setKeyMeta',
   'bots.list',
   'bots.get',
   'bots.create',

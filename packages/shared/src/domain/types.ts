@@ -825,7 +825,8 @@ export function migrateLegacyModelProviders(raw: Record<string, unknown>): {
 
 /**
  * 联网检索供应商（docs/design/21-web-search.md，D62）：key 不进 Settings，
- * 按供应商存密钥表（`websearch:{provider}`）；null = 未配置。
+ * 按供应商存密钥表（多 Key 池，槽位 `websearch:{provider}` + `websearch:{provider}:key:{NNNN}`）；
+ * null = 未配置。
  */
 export const webSearchProviderSchema = z.enum(['tavily', 'brave', 'bocha']);
 export type WebSearchProviderId = z.infer<typeof webSearchProviderSchema>;
@@ -833,6 +834,18 @@ export const webSearchConfigSchema = z.object({
   provider: webSearchProviderSchema.nullable().default(null),
 });
 export type WebSearchConfig = z.infer<typeof webSearchConfigSchema>;
+
+/**
+ * 单个检索供应商的已存 Key 状态（`websearch.keys`）：与 LLM 供应商的
+ * ProviderInfo 同形态——只有掩码预览与标注，明文永不出 core。
+ */
+export interface WebSearchKeyState {
+  provider: WebSearchProviderId;
+  /** 存在启用中的 Key（全部停用视为无可用 Key）。 */
+  hasKey: boolean;
+  /** 已存 Key 的掩码与标注（与存储顺序一致，含停用条目）。 */
+  keyPreviews: ProviderKeyPreview[];
+}
 
 /**
  * MCP server 配置（docs/design/23-mcp-and-subagent.md，D65）：存 settings 单行

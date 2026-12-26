@@ -20,13 +20,18 @@
 
 ## 2 配置模型
 
-- `settings.webSearch: { provider: 'tavily' | 'brave' | 'bocha' | null }`（null = 未配置）；key 不进 Settings，存密钥表，名字 `websearch:{provider}`（与 `provider:{vendor}` 同规矩）。
+- `settings.webSearch: { provider: 'tavily' | 'brave' | 'bocha' | null }`（null = 未配置）；key 不进 Settings，按供应商存密钥表的多 Key 池（与 LLM 供应商 `provider:{id}` 的槽位布局同一套实现，`packages/core/src/domain/key-pool.ts`）：
+  - 首个 Key 沿用 `websearch:{provider}`，追加的 Key 写 `websearch:{provider}:key:{4 位序号}`（删除后重新编号）；
+  - 槽位值是 JSON envelope `{"key":…,"alias":…,"enabled":false}`（可备注别名、可停用）；旧的单 Key 纯文本值直接按一条「启用、无别名」的条目读出，无需迁移；
+  - 调用时在「已启用」的 Key 之间轮询（进程内游标按供应商独立）；单条失败自动切换下一条启用的 Key（每条最多试一次），全部失败抛出最后一次错误；有 Key 但全部停用 / 没有 Key 时 `web_search` 按 `PROVIDER_AUTH_FAILED` 走 `SETUP_REQUIRED`；
+  - 公开面只有掩码预览（`websearch.keys` 回 `{ provider, hasKey, keyPreviews[] }`，与 `providers.list` 的 `keyPreviews` 同形态），明文永不出 core。
+- RPC：`websearch.keys`（三家的预览）、`websearch.test { provider, key?, keyIndex? }`（入参 Key 未保存先测 / `keyIndex` 只测某条已存 Key，停用的也可显式测 / 缺省测首个启用的 Key）、`websearch.setKey`（整体替换为单个 Key）、`websearch.addKey`（追加，去重）、`websearch.removeKey`（清空整个池）、`websearch.removeKeyAt`（按下标删除）、`websearch.setKeyMeta`（别名 / 启停）。
 - 三家适配器（core 进程直连，均以 key 鉴权）：
   - **tavily**：`POST https://api.tavily.com/search`，返回 `results[]{title,url,content}`，AI 检索友好、有免费档；
   - **brave**：`GET https://api.search.brave.com/res/v1/web/search`（`X-Subscription-Token`），免费档较大；
   - **bocha**（博查）：`POST https://api.bochaai.com/v1/web-search`（Bearer），国内直连友好、面向 AI 的网页/摘要。
 - 适配器各自处理鉴权头、参数命名与结果归一：`SearchHit { title, url, snippet }`；超时 15s、结果数上限 8。
-- RPC `websearch.test { provider, key? }`：发一次最小真实查询（无 key 时用入参 key 不落库），返回 ok/时延/结果数或错误——与 `providers.test` 的「按能力最小探测」同思路。
+- `websearch.test` 发一次最小真实查询：返回 ok/时延/结果数或错误——与 `providers.test` 的「按能力最小探测」同思路（`providers.test` 的 `keyOverride`/`keyIndex` 互斥语义同款）。
 
 ## 3 工具契约
 
@@ -36,14 +41,15 @@
 
 ## 4 界面与引导
 
-- 设置页左栏新增「联网检索」分组：供应商三选一（含「未配置」）、key 输入（轮换/清除同厂商卡片）、测试连接按钮（结果内联展示）。
-- `SetupRequirement` 增 `{kind:'web-search'}`：`SetupRequiredCard` 第三种卡片内嵌同款「供应商 + key + 测试」表单（与设置页同一批 RPC，「同一份事实」），保存后 `continueAfterSetup()` 原路自动续跑。
+- 设置页「联网检索」分组：与大模型供应商的多 Key 设置同形态的两栏布局——左侧三家检索供应商列表（状态点：有启用 Key / 有 Key 但全停用 / 未配置，并标出当前使用的供应商），右侧为选中供应商的 Key 池：可追加 Key、每条 Key 可备注别名、单独启停、单独测试连接（`websearch.test` 带 `keyIndex`）与删除；顶部「当前使用」勾选对应 `settings.webSearch.provider`。
+- `SetupRequirement` 增 `{kind:'web-search'}`：`SetupRequiredCard` 第三种卡片内嵌紧凑表单（供应商下拉 + 追加 Key + 测试 + 保存，与设置页同一批 RPC，「同一份事实」），保存后 `continueAfterSetup()` 原路自动续跑。
 
 ## 5 测试锚点
 
 - 适配器单测（testkit http fixture）：鉴权头/参数归一/错误映射/超时。
 - `web_fetch` 单测：私网与元数据地址拒绝、重定向复检、超长截断、二进制拒绝。
 - 工具单测：未配置 → SETUP_REQUIRED；配置后正常返回；`websearch.test` 三态（ok / 鉴权失败 / 网络失败）。
+- 多 Key 池单测/集成：旧单 Key 纯文本兼容读出；启用 Key 间轮询、停用跳过、全部停用失败；单条失败切换下一条、全部失败抛最后错误；`addKey` 去重、`removeKeyAt` 重编号保留标注、`setKey` 整体替换、`removeKey` 清空；`test` 的 `keyIndex` / 入参 Key / 互斥；`keys` 预览只含掩码、明文不回流。
 - e2e：设置卡「web-search」路径（不带配置触发 → 卡内配置 → 自动续跑）。
 
 ## 6 非目标
