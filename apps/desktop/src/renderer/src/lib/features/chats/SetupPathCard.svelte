@@ -108,11 +108,13 @@
       data-testid="setup-path-answer"
     >
       {#if !isTeamSource && isAbsolutePathLike(answeredText)}
-        <span class="min-w-0 truncate" title={answeredText}
+        <span class="min-w-0 wrap-anywhere whitespace-normal" title={answeredText}
           ><FilePathButton path={answeredText} kind="directory" /></span
         >
       {:else}
-        <span class="min-w-0 truncate" title={answeredText}>{answeredText}</span>
+        <span class="min-w-0 wrap-anywhere whitespace-normal" title={answeredText}
+          >{answeredText}</span
+        >
       {/if}
       <Check class="size-4 shrink-0 text-primary" aria-hidden="true" />
     </div>

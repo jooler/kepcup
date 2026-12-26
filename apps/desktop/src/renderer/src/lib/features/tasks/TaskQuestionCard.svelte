@@ -146,7 +146,7 @@
       class="flex items-center justify-between gap-2 rounded-lg border border-primary/20 bg-background px-3 py-2"
       data-testid="task-question-answer"
     >
-      <span class="min-w-0 truncate">{answer}</span>
+      <span class="min-w-0 wrap-anywhere whitespace-normal">{answer}</span>
       <Check class="size-4 shrink-0 text-primary" aria-hidden="true" />
     </div>
   {:else if expired}
@@ -157,31 +157,33 @@
     <div class="flex flex-col gap-1.5" data-testid="task-question-multi">
       {#each content.options ?? [] as option, index (option)}
         <label
-          class="flex cursor-pointer items-center gap-2 rounded-lg border bg-background px-3 py-2 hover:bg-accent"
+          class="flex cursor-pointer items-start gap-2 rounded-lg border bg-background px-3 py-2 hover:bg-accent"
         >
           <input
+            class="mt-1"
             type="checkbox"
             checked={picked.includes(option)}
             disabled={submitting}
             onchange={() => toggle(option)}
             data-testid={`task-question-check-${index}`}
           />
-          <span class="min-w-0 truncate">{option}</span>
+          <span class="min-w-0 wrap-anywhere whitespace-normal">{option}</span>
         </label>
       {/each}
       {#each picked.filter((o) => !(content.options ?? []).includes(o)) as custom (custom)}
         <label
-          class="flex cursor-pointer items-center gap-2 rounded-lg border border-dashed bg-background px-3 py-2 hover:bg-accent"
+          class="flex cursor-pointer items-start gap-2 rounded-lg border border-dashed bg-background px-3 py-2 hover:bg-accent"
           data-testid="task-question-custom-entry"
         >
           <input
+            class="mt-1"
             type="checkbox"
             checked={true}
             disabled={submitting}
             onchange={() => toggle(custom)}
           />
-          <span class="min-w-0 truncate">{custom}</span>
-          <span class="ml-auto shrink-0 text-xs text-muted-foreground"
+          <span class="min-w-0 wrap-anywhere whitespace-normal">{custom}</span>
+          <span class="mt-0.5 ml-auto shrink-0 text-xs text-muted-foreground"
             >{t('task.questionCustomTag')}</span
           >
         </label>
@@ -277,7 +279,7 @@
           onclick={() => void pick(option)}
           data-testid={`task-question-option-${index}`}
         >
-          <span class="min-w-0 truncate">{option}</span>
+          <span class="min-w-0 wrap-anywhere whitespace-normal">{option}</span>
         </button>
       {/each}
     </div>
