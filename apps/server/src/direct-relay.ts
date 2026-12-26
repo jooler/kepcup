@@ -5,9 +5,13 @@ import {
   RELAY_MAX_FRAME_BYTES,
   RELAY_MAX_VIEWERS,
   RELAY_PROTOCOL_VERSION,
+  RELAY_PUSH_REQUEST_ID_PATTERN,
+  RELAY_PUSH_TOKEN_PATTERN,
   RELAY_SESSION_ID_PATTERN,
   relayEnvelopeSchema,
-  relayPushRequestSchema,
+  relayPushEnvironmentSchema,
+  relayPushPayloadSchema,
+  relayPushPlatformSchema,
   type RelayEnvelope,
   type RelayInfo,
   type RelayPushResult,
@@ -47,6 +51,9 @@ const ANCHOR_TO_VIEWER_FRAME_TYPES = new Set<RelayEnvelope['type']>([
   'error',
 ]);
 
+type PushRequestCheck =
+  { ok: true; requestId: string } | { ok: false; requestId: string; reason: string };
+
 /** 非法 push.request 回显 requestId（沿用中转 push-protocol 的宽容规则：≤64 字符原样回，否则空串）。 */
 function echoedRequestId(data: unknown): string {
   if (typeof data !== 'object' || data === null) return '';
@@ -54,6 +61,41 @@ function echoedRequestId(data: unknown): string {
   if (typeof id !== 'string' || id.length > 64) return '';
   return id;
 }
+
+function invalidPushCheck(requestId: string, reason: string): PushRequestCheck {
+  return { ok: false, requestId, reason };
+}
+
+/**
+ * 校验 `push.request` 的 `data`，按字段给出 invalid 原因——与官方中转
+ * `infra/cloudflare/relay/src/push-protocol.ts` 的 `parsePushRequest` 同序同文案
+ * （该模块是 Worker / Node 中转的自包含实现、不 import `@kepcup/shared`，无法跨包
+ * 复用；字段规则本身走 shared 的常量与子 schema，避免规则漂移）。
+ */
+function classifyPushRequest(data: unknown): PushRequestCheck {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+    return invalidPushCheck('', 'push request must be an object');
+  }
+  const value = data as Record<string, unknown>;
+  const echoedId = echoedRequestId(value);
+  if (typeof value.requestId !== 'string' || !RELAY_PUSH_REQUEST_ID_PATTERN.test(value.requestId)) {
+    return invalidPushCheck(echoedId, 'invalid requestId');
+  }
+  if (typeof value.token !== 'string' || !RELAY_PUSH_TOKEN_PATTERN.test(value.token)) {
+    return invalidPushCheck(value.requestId, 'invalid token');
+  }
+  if (!relayPushPlatformSchema.safeParse(value.platform).success) {
+    return invalidPushCheck(value.requestId, 'invalid platform');
+  }
+  if (!relayPushEnvironmentSchema.safeParse(value.environment).success) {
+    return invalidPushCheck(value.requestId, 'invalid environment');
+  }
+  if (value.payload !== undefined && !relayPushPayloadSchema.safeParse(value.payload).success) {
+    return invalidPushCheck(value.requestId, 'invalid payload');
+  }
+  return { ok: true, requestId: value.requestId };
+}
+
 /** ws 库协议级心跳：穿透反代的死连接检测（应用层另有 viewer→anchor ping/pong）。 */
 const WS_PING_INTERVAL_MS = 30_000;
 
@@ -267,19 +309,15 @@ export class DirectRelayServer {
   #handlePushRequest(envelope: RelayEnvelope): void {
     const active = this.#active;
     if (active === null) return;
-    const parsed = relayPushRequestSchema.safeParse(envelope.data);
+    const parsed = classifyPushRequest(envelope.data);
     let result: RelayPushResult;
-    if (!parsed.success) {
-      result = {
-        requestId: echoedRequestId(envelope.data),
-        status: 'invalid',
-        reason: 'invalid push request',
-      };
+    if (!parsed.ok) {
+      result = { requestId: parsed.requestId, status: 'invalid', reason: parsed.reason };
     } else if (envelope.did === undefined) {
-      result = { requestId: parsed.data.requestId, status: 'invalid', reason: 'missing did' };
+      result = { requestId: parsed.requestId, status: 'invalid', reason: 'missing did' };
     } else {
       result = {
-        requestId: parsed.data.requestId,
+        requestId: parsed.requestId,
         status: 'disabled',
         reason: 'apns_not_configured',
       };

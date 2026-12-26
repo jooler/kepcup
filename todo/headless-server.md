@@ -33,6 +33,7 @@
 - [x] `src/direct-relay.ts`：直连适配层 `DirectRelayServer`（ws server + `DirectRelayAdapter implements RelayClientLike`）：
   - 入站：`/ws/{sid}?role=viewer` 校验（sid ULID 且等于会话、role=anchor 拒、Origin 同源或缺省、单帧 ≤512KB、并发连接上限）；首个带 did 帧注册路由；`ping` → 回 `pong` info 帧；其余喂 `onFrame`。
   - 出站：`send/sendAll` 按 `envelope.did` 定向、无 did 广播。
+  - 适配（随主仓库 APNs 推送）：出站只透传 `event/rpc/pairing/hello/kick/error` 白名单；`push.request` 直连层自处理并回 `push.result`（无 APNs 发送器 → `disabled/apns_not_configured`；校验失败按字段回 `invalid` 原因，对齐中转 `push-protocol`）。
   - 合成信号：close → `viewer_left{did}`；同 did 新连接 → 旧 socket 收 `replaced` 后关闭。
   - 生命周期：`connect()` → 监听已就绪即 `online`；`close()` 断 viewer socket 不关监听；dormant 期新连接收 `anchor_offline` 后断。
 - [x] `src/server.ts` 装配：`createCoreServices({ home, keystore, appVersion, remote: { alwaysOn: true, relayClientFactory } })`；启动后 `settings.update({ remoteEnabled: true, remoteRelayUrl: publicUrl })` **并显式 `hub.syncConfig()`**（直接调 settings.update 不经 RPC 层、不广播 `settings.changed`，见实施记录）；`platform.notify` 类平台事件落日志；SIGTERM/SIGINT → `services.close()`。配对流实现在 server.ts 内（`startPairingFlow`），未单拆文件。
