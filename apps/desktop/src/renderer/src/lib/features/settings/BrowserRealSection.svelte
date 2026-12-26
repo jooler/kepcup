@@ -13,7 +13,7 @@
   import { Button } from '$lib/components/ui/button';
   import { Checkbox } from '$lib/components/ui/checkbox';
   import {
-    REAL_BROWSER_EXTENSION_STORE_URL,
+    REAL_BROWSER_EXTENSION_DOWNLOAD_URL,
     openBrowserExtensionInstall,
   } from '$lib/features/settings/browser-extension';
 
@@ -100,7 +100,7 @@
       });
     } catch {
       toast.error(
-        t('browserReal.installExtensionFailed', { url: REAL_BROWSER_EXTENSION_STORE_URL }),
+        t('browserReal.installExtensionFailed', { url: REAL_BROWSER_EXTENSION_DOWNLOAD_URL }),
       );
     }
   }

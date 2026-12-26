@@ -3434,10 +3434,10 @@ export const zhCN = {
   'browserReal.enableHint':
     '开启后 browser_* 工具改由本机 Chrome / Edge 等 Chromium 浏览器执行（经本地 relay 与扩展），复用真实登录态；默认关闭走内置浏览器。',
   'browserReal.saveFailed': '保存失败：{error}',
-  'browserReal.installExtension': '安装浏览器扩展',
+  'browserReal.installExtension': '下载浏览器扩展',
   'browserReal.installExtensionHint':
-    '在打开的 Chrome 应用商店页面点击「添加至 Chrome」安装；安装后打开扩展弹窗粘贴配对码完成配对。',
-  'browserReal.installExtensionFailed': '无法打开扩展商店，请手动访问：{url}',
+    '下载扩展包（zip）并解压，在 Edge 打开 edge://extensions 开启「开发人员模式」→「加载解压缩的扩展」选择解压后的文件夹；安装后打开扩展弹窗粘贴配对码完成配对。',
+  'browserReal.installExtensionFailed': '无法打开扩展包下载链接，请手动下载：{url}',
   'browserReal.relay': '本地 relay（仅 127.0.0.1）',
   'browserReal.relayNotStarted': '未启动（首次配对或使用时才启动）',
   'browserReal.relayRunning': '监听 127.0.0.1:{port}',

@@ -38,7 +38,7 @@ core 工具层 (packages/core/src/tools/browser.ts，9 个 browser_* 不变)
 - 卡片：`apps/desktop/src/renderer/src/lib/features/settings/BrowserRealSection.svelte`
   （设置页 `browser` 分区锚点 `browser-real` + 对话内设置卡 `card: 'browser-real'`），
   含开关、安装浏览器扩展按钮、本地 relay 状态 / 扩展在线信息、生成一次性配对码、重置配对、风险提示。
-  「安装浏览器扩展」经系统浏览器打开 Chrome 应用商店详情页（扩展 ID 见 §2.4）。
+  「安装浏览器扩展」经系统浏览器打开扩展包下载地址（R2 `updates.kepcup.com`，Edge 商店审核通过后改为 Edge 商店地址；扩展 ID 见 §2.4）。
 - 路由：core `start.ts` 在 settings 就绪后调用 `services.browserRpc.configureDriver(...)`；
   `DeferredRpc` 每次调用实时读设置：
   - 交互方法（ensurePage / navigate / snapshot / click / type / press / scroll / screenshot /
@@ -112,9 +112,12 @@ core 工具层 (packages/core/src/tools/browser.ts，9 个 browser_* 不变)
   `scripts/pack-extension.mjs` 生成（manifest 为根，只带运行时文件，输出到 gitignore 的
   `release-extension/`）。
 - 安装方式：Chromium 禁止应用 / 网页静默安装第三方扩展，系统策略（`ExtensionInstallForcelist` /
-  External Extensions）需要管理员权限且商店外扩展会被拦截，因此设置页只提供跳转商店的按钮
-  （Edge 商店上架后生效，拿到产品 ID 后把 `REAL_BROWSER_EXTENSION_STORE_URL` 改为 Edge 地址）；
-  本地开发仍可在 `edge://extensions` / `chrome://extensions` 开发者模式加载已解压的
+  External Extensions）需要管理员权限且商店外扩展会被拦截，因此设置页只提供跳转按钮：
+  Edge 商店审核通过前打开 R2 上的扩展包下载地址（`@kepcup/shared` 的
+  `REAL_BROWSER_EXTENSION_DOWNLOAD_URL`，`updates.kepcup.com/browser-extension/` 下，
+  手工上传；扩展升版时同步更新该常量），用户解压后在 `edge://extensions` 开发者模式
+  「加载解压缩的扩展」安装；审核通过后改为打开 Edge 商店地址（替换该常量；Chrome 商店
+  占位地址见 `REAL_BROWSER_EXTENSION_STORE_URL`）。本地开发也可直接加载已解压的
   `infra/chrome-extension/`。
 
 ## 3. 安全基线与已知限制（如实说明）
@@ -133,10 +136,10 @@ core 工具层 (packages/core/src/tools/browser.ts，9 个 browser_* 不变)
 
 ## 4. 启用与回退步骤
 
-1. 在 KepCup 设置 → 浏览器 → 真实浏览器（可选）点「安装浏览器扩展」打开商店
-   详情页安装（Edge 商店上架后生效；尚未上架时：在 Edge / Chrome / Brave 打开
+1. 在 KepCup 设置 → 浏览器 → 真实浏览器（可选）点「下载浏览器扩展」下载 zip 并解压
+   （Edge 商店审核通过后改为直接打开商店详情页安装；也可在 Edge / Chrome / Brave 打开
    `edge://extensions` / `chrome://extensions` → 开发者模式 → 加载已解压的扩展 →
-   选择仓库 `infra/chrome-extension/` 目录）。
+   选择解压后的文件夹或仓库 `infra/chrome-extension/` 目录）。
 2. 回到设置卡点「生成配对码」（默认关闭时也可先生成），在扩展弹窗粘贴配对码完成配对。
 3. 设置卡打开「启用真实浏览器」；之后 `browser_*` 工具走真实驱动。
 4. 回退：关闭开关立即回到内置驱动（已打开的受控标签页与内置页面互不影响）；弹窗「归还标签页」
@@ -154,4 +157,4 @@ core 工具层 (packages/core/src/tools/browser.ts，9 个 browser_* 不变)
   snapshot ref / 网络判定回问 / 暂停时 `BROWSER_USER_CONTROL` / 清理。
 - `apps/desktop/src/main/real-browser-extension.test.ts`：MV3 manifest / 图标（存在且尺寸匹配）/ CSP（无内联脚本）/
   脚本语法校验、`key` 推导的扩展 ID 与固定 ID 一致。
-- `apps/desktop/src/renderer/src/lib/features/settings/browser-extension.test.ts`：商店安装地址与打开链路。
+- `apps/desktop/src/renderer/src/lib/features/settings/browser-extension.test.ts`：扩展包下载地址（Edge 上架前）与打开链路。
