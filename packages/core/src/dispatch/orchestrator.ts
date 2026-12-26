@@ -4385,8 +4385,12 @@ export class Orchestrator {
       }
     }
     const now = this.#deps.clock.now();
+    // D157 收尾：Bot 间配对会话不携带历史（包括复用会话的增量对话段），
+    // 外部智能体任务每次都开新会话，不把增量段里的旧消息带进上下文。
     const continued =
-      previous !== null && now - previous.lastUsedAt <= CONTINUATION_WINDOW_MS
+      previous !== null &&
+      conversation.type !== 'bot_direct' &&
+      now - previous.lastUsedAt <= CONTINUATION_WINDOW_MS
         ? await this.#agentConversationDelta(
             previous,
             input.batch,
@@ -5718,8 +5722,15 @@ export class Orchestrator {
       // 标记位之后分页读到本轮快照。无 marker / 压缩行 / 摘要的会话在第一次
       // 压缩落库前也走旧窗口（设计过渡期：避免对没有 marker 的老会话一次性
       // 拉全量；新会话同样等到首次压缩后切全量）。
-      const latestCompaction = await messages.latestCompaction(batch.conversationId);
-      const summary = latestCompaction?.summary ?? conv.summary;
+      // D157 收尾：Bot 间配对会话（bot_direct）的 run 不携带历史消息——发起方
+      // 这一条消息应自包含；需要更早的上下文时，执行方按 <bot_pair_rules> 的
+      // 指引用 get_messages_around(conversation_id=…) 主动回读。摘要与尾窗口
+      // 一并略去（配对会话里残留的压缩摘要同样不是本轮上下文）。
+      const botPairConversation = conv.type === 'bot_direct';
+      const latestCompaction = botPairConversation
+        ? null
+        : await messages.latestCompaction(batch.conversationId);
+      const summary = botPairConversation ? null : (latestCompaction?.summary ?? conv.summary);
       // 覆盖区间只在两端 id 都落库时给出（过渡期镜像摘要没有 ids → 稳定提示行）。
       const summaryRange =
         latestCompaction !== null &&
@@ -5743,8 +5754,9 @@ export class Orchestrator {
         (conv.summary ?? '').trim() === '';
       const tail: ConversationTailMode = initialEmpty ? 'legacy' : 'full';
       const viewer = isTask ? null : batch.botId;
-      const recent =
-        tail === 'legacy'
+      const recent = botPairConversation
+        ? []
+        : tail === 'legacy'
           ? await this.#contextMessages(batch.conversationId, viewer, 120)
           : await this.#contextMessagesAfter(
               batch.conversationId,
@@ -5844,24 +5856,26 @@ export class Orchestrator {
           safetyBudget = Math.floor(window * COMPACTION_SAFETY_RATIO);
         }
       }
-      const contextSegment = buildConversationContext({
-        summary,
-        summaryRange,
-        messageLookupTools,
-        recent: recentFiltered,
-        options: renderOptions,
-        microAppSummaries: stableBuiltinPrompt ? [] : microAppSummaries,
-        tail,
-        maxTokens: tail === 'full' ? safetyBudget : null,
-        onTrim: (info) =>
-          this.#deps.logger.warn(
-            { conversationId: batch.conversationId, runId, ...info },
-            // 裁剪后仍可能高于预算（只剩最新一轮）：按实际情况措辞，不宣称已压到预算内。
-            info.estimatedTokens > info.budget
-              ? 'conversation context still over safety budget after trimming'
-              : 'conversation context trimmed to safety budget',
-          ),
-      });
+      const contextSegment = botPairConversation
+        ? ''
+        : buildConversationContext({
+            summary,
+            summaryRange,
+            messageLookupTools,
+            recent: recentFiltered,
+            options: renderOptions,
+            microAppSummaries: stableBuiltinPrompt ? [] : microAppSummaries,
+            tail,
+            maxTokens: tail === 'full' ? safetyBudget : null,
+            onTrim: (info) =>
+              this.#deps.logger.warn(
+                { conversationId: batch.conversationId, runId, ...info },
+                // 裁剪后仍可能高于预算（只剩最新一轮）：按实际情况措辞，不宣称已压到预算内。
+                info.estimatedTokens > info.budget
+                  ? 'conversation context still over safety budget after trimming'
+                  : 'conversation context trimmed to safety budget',
+              ),
+          });
       // A turn's trigger: one <trigger> per source batch (batches buffered
       // during the previous turn arrive merged, each keeping its reason); a
       // task result in it is rendered in full up to the hard cap (§2.4.4).

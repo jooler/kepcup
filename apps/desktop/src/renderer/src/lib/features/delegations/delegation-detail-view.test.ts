@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { detailViewState } from './delegation-detail-view';
 
@@ -28,5 +29,16 @@ describe('detailViewState（委派详情正文状态）', () => {
     expect(detailViewState({ ...base, messageCount: 0 })).toBe('empty');
     expect(detailViewState({ ...base, messageCount: 1 })).toBe('messages');
     expect(detailViewState({ ...base })).toBe('messages');
+  });
+});
+
+describe('DelegationDetailView 顶部（D157 收尾：去掉旧的委托状态文案）', () => {
+  const view = readFileSync(new URL('./DelegationDetailView.svelte', import.meta.url), 'utf8');
+
+  it('保留两个 Bot 药丸按钮，右侧不再渲染 delegation 状态', () => {
+    expect(view).toContain('data-testid="delegation-detail-open-from"');
+    expect(view).toContain('data-testid="delegation-detail-open-to"');
+    expect(view).not.toContain('delegation-detail-status');
+    expect(view).not.toContain('delegation.status.');
   });
 });

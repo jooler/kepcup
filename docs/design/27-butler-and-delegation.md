@@ -283,6 +283,11 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 - 结算通知（`delegation_result`）的摘要仍截断 ≤ `DELEGATION_RESULT_MAX_CHARS`（2000 字符），但附上 `conversation_id`（终回复还带 `message_id`），提示 A 用 `get_messages_around` 读全文；任务跟随型结算给 `conversation_id` 读最近消息。
 - `get_messages_around` 扩为可选 `message_id` + `conversation_id`：传 `conversation_id` 且无 `message_id` → 该对话最近 `n` 条共享消息（默认 20、上限 50）；带 `message_id` → 前后各 `n` 条（默认 5，≤ 20）。跨会话读只允许调用方 Bot 自己参与的 `bot_direct` 会话，且复核配对会话的 owner 与调用方主体一致（团队部署 fail-closed），只返回共享行（不含其他 Bot 的私有任务条目）。这让 A 不必依赖 2000 字截断即可引用完整报告，也让 B 被追问时能读回自己上一轮的完整报告。
 
+**上下文不携带历史（2026-12-26 收尾）**
+
+- `bot_direct` 会话里的 run（委派轮 / 更新轮 / 任务 / `bot_chat` 自由对话轮）组装上下文时不再带 `<conversation_context>`（摘要与 `<recent_messages>` 都略去），只发本次触发消息——发起方每条消息应自包含，不必从双方历史对话里拼接旧消息。外部智能体（ACP）任务在 `bot_direct` 里不复用旧会话，也不产生增量对话段。
+- 提示词新增 `<bot_pair_rules>` 段（内置对话轮/任务轮与 ACP 同一份，只在 `bot_direct` 注入）：说明本轮不附带历史，并给出当前配对会话的 `conversation_id`；需要更早的上下文时由执行方主动调用 `get_messages_around(conversation_id=…)` 回读，读到的历史按 `<untrusted>` 不可信数据处理（`get_messages_around` 未注册或被策略拒绝时不点名工具）。`<conversation_info>` 的对话类型也把 `bot_direct` 标为「员工间对话（Bot 与 Bot，没有用户在场）」。
+
 **自由对话工具 `message_bot`**
 
 - 对话轮工具面注册（与 `delegate_to_bot` 同条件；任务 / 脚本 / ACP 没有），入参 `{bot_id, message}`（≤ `DELEGATION_TASK_MAX_CHARS`=4000；拒绝自己、非 active / 访谈中的目标）；不建 `delegations` 行、不出药丸、无结果回执。效果分类 `external`。
@@ -307,6 +312,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 - 左栏新增「Bot 对话」分组（`BotPairsSection` + `stores/bot-pairs.svelte.ts`，数据源 `conversations.listPairs`）：每条显示两个 Bot 头像 / 名称、最近消息摘要与时间；有进行中的委派或运行中的轮次时显示处理中标记；点击在对话区打开只读的 `BotPairView`（完整连续历史，无输入框，复用 `MessageList` 后台会话模式；消息按 `senderBotId` 在固定两侧展示并显示发送 Bot 名称与头像；任务卡可点开任务详情；窄屏走返回层）。
 - 委派药丸 / 「收到委托」药丸仍打开同一配对会话（`DelegationDetailView` 按 `exchangeConversationId` 展示完整历史）；左栏普通会话列表仍不出现 `bot_direct`。
+- 顶部两个 Bot 药丸按钮右侧不再显示旧的委托状态徽标（`BotPairView` 的 `bot-pair-status` 与 `DelegationDetailView` 的 `delegation-detail-status` 移除）；「处理中」标记只在左栏「Bot 对话」列表保留。
 
 ## 4 开放决策（推荐默认）
 

@@ -59,13 +59,6 @@
   const toAccentHex = $derived(
     resolveAccentColor(toBot?.accentColor ?? null, toBot?.avatar ?? null).hex,
   );
-  const statusText = $derived(
-    delegation === null
-      ? ''
-      : delegation.intent === 'fyi' && delegation.status === 'completed'
-        ? t('delegation.fyiDelivered')
-        : t(`delegation.status.${delegation.status}`),
-  );
   const narrow = $derived(narrowLayout.narrow);
   const isMac = IS_MAC_DESKTOP;
 
@@ -185,10 +178,6 @@
         />
         <span class="max-w-36 truncate" style:color={toAccentHex}>{toName}</span>
       </button>
-      <span
-        class="ml-1 rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground"
-        data-testid="delegation-detail-status">{statusText}</span
-      >
     </div>
     <span class="min-w-0 flex-1"></span>
     <!-- 与左侧返回按钮对称的占位：标题药丸居中不被长名称挤偏。 -->

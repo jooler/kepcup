@@ -157,6 +157,37 @@ describe('D157: get_messages_around cross-conversation readback', () => {
     expect(direct.errorCode).toBe('NOT_FOUND');
   });
 
+  it('B 在配对会话里（被委派的对话轮 / 任务轮）传 conversation_id 可回读双方历史，不能读其它对话', async () => {
+    const rig = await setup();
+    for (const loopType of ['turn', 'task'] as const) {
+      const identity: RunIdentity = {
+        runId: `run_b_${loopType}`,
+        botId: rig.b.id,
+        conversationId: rig.pair.id,
+        loopType,
+      };
+      const tool = await getMessagesAroundTool(identity, rig);
+      // 显式传当前配对会话的 conversation_id: 读到最近共享消息（双方都看得到），不泄露 A 的私有行。
+      const recent = await tool.execute({ conversation_id: rig.pair.id, n: 10 }, {} as never);
+      expect(recent.ok).toBe(true);
+      expect(recent.content).toContain('第一条共享消息');
+      expect(recent.content).toContain('第二条共享消息');
+      expect(recent.content).not.toContain('只有乙能看的私有行');
+      expect(recent.content).toContain('<untrusted>');
+      // 按消息 id 回读周边。
+      const around = await tool.execute(
+        { conversation_id: rig.pair.id, message_id: rig.m2.id, n: 1 },
+        {} as never,
+      );
+      expect(around.ok).toBe(true);
+      expect(around.content).toContain('第一条共享消息');
+      // 不能借 conversation_id 读别的对话（A 的用户私聊不是 bot_direct）。
+      const foreign = await tool.execute({ conversation_id: rig.aConv }, {} as never);
+      expect(foreign.ok).toBe(false);
+      expect(foreign.errorCode).toBe('NOT_FOUND');
+    }
+  });
+
   it('current-conversation behavior still supports message_id without conversation_id', async () => {
     const rig = await setup();
     const identity: RunIdentity = {

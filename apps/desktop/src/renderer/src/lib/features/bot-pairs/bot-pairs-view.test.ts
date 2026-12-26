@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { Conversation } from '@kepcup/shared';
 import {
@@ -118,6 +119,18 @@ describe('pairViewState', () => {
         messageCount: 2,
       }),
     ).toBe('messages');
+  });
+});
+
+describe('BotPairView 顶部（D157 收尾：去掉旧的委托状态徽标）', () => {
+  const view = readFileSync(new URL('./BotPairView.svelte', import.meta.url), 'utf8');
+
+  it('保留两个 Bot 药丸按钮，右侧不再渲染委托状态（处理中徽标 / 依赖 activeDelegationCount）', () => {
+    expect(view).toContain('data-testid="bot-pair-open-from"');
+    expect(view).toContain('data-testid="bot-pair-open-to"');
+    expect(view).not.toContain('bot-pair-status');
+    expect(view).not.toContain('sidebar.botPairsActive');
+    expect(view).not.toContain('isPairProcessing');
   });
 });
 

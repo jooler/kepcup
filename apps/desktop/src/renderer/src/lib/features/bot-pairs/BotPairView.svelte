@@ -16,7 +16,7 @@
   import { resolveAccentColor } from '$lib/avatars/presets';
   import MessageList from '$lib/features/chats/MessageList.svelte';
   import { Button } from '$lib/components/ui/button';
-  import { isPairProcessing, pairParticipantIds, pairViewState } from './bot-pairs-view';
+  import { pairParticipantIds, pairViewState } from './bot-pairs-view';
 
   /**
    * Bot↔Bot 持久配对会话的只读详情视图（D157）：与委派详情同一范式（复用
@@ -59,9 +59,6 @@
   );
   const toAccentHex = $derived(
     resolveAccentColor(toBot?.accentColor ?? null, toBot?.avatar ?? null).hex,
-  );
-  const processing = $derived(
-    pairItem !== null && (isPairProcessing(pairItem) || (session.view?.activeRuns.length ?? 0) > 0),
   );
   const narrow = $derived(narrowLayout.narrow);
   const isMac = IS_MAC_DESKTOP;
@@ -166,12 +163,6 @@
         />
         <span class="max-w-36 truncate" style:color={toAccentHex}>{toName}</span>
       </button>
-      {#if processing}
-        <span
-          class="ml-1 rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground"
-          data-testid="bot-pair-status">{t('sidebar.botPairsActive')}</span
-        >
-      {/if}
     </div>
     <span class="min-w-0 flex-1"></span>
     <span class="size-8 shrink-0" aria-hidden="true"></span>

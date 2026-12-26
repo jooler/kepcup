@@ -1160,3 +1160,99 @@ describe('委派的追加与检索（D114）', () => {
     expect(JSON.stringify(listed!.body)).toContain('TASK-RESULT');
   }, 90_000);
 });
+
+describe('D157 收尾：Bot 间对话不携带历史，B 可主动回读', () => {
+  it('第二次委派发给 B 的内容不再拼接上一轮往来；B 用 get_messages_around(conversation_id) 读回上一轮', async () => {
+    const stack = await start();
+    const { core, llm } = stack;
+    const { a, b, aConv } = await pair(stack);
+    const firstTask = '第一轮任务：汇总 A 资料（ALPHA-1）';
+    const firstReply = '第一轮结论：A 资料共三条（ALPHA-1-RESULT）';
+    const secondTask = '第二轮任务：核对新增项（BETA-2）';
+    llm.script('mock-main', [
+      step()
+        .expect((req) => req.lastUserText().includes('先让小乙做第一件事'))
+        .replyToolCall('delegate_to_bot', { bot_id: b.id, task: firstTask }),
+      step()
+        .expect(
+          (req) =>
+            body(req).includes('delegation_id') && !isFollowUp(req) && !isDelegatedTrigger(req),
+        )
+        .replyText('已转给小乙。'),
+      step()
+        .expect((req) => isDelegatedTrigger(req) && req.lastUserText().includes('ALPHA-1'))
+        .replyText(firstReply),
+      step().expect(isFollowUp).replyText('小乙说：A 资料共三条。'),
+    ]);
+    await sendBatch(core, aConv, ['先让小乙做第一件事']);
+    const first = await waitDelegation(stack, (d) => d.status === 'completed');
+    const pairId = first.exchangeConversationId!;
+    expect(pairId).toBeTruthy();
+
+    llm.script('mock-main', [
+      step()
+        .expect((req) => req.lastUserText().includes('继续让小乙做第二件事'))
+        .replyToolCall('delegate_to_bot', { bot_id: b.id, task: secondTask }),
+      step()
+        .expect(
+          (req) =>
+            body(req).includes('delegation_id') && !isFollowUp(req) && !isDelegatedTrigger(req),
+        )
+        .replyText('已再次转交。'),
+      step()
+        .expect((req) => isDelegatedTrigger(req) && req.lastUserText().includes('BETA-2'))
+        .replyToolCall('get_messages_around', { conversation_id: pairId, n: 20 }),
+      step()
+        .expect((req) => isDelegatedTrigger(req) && body(req).includes('ALPHA-1-RESULT'))
+        .replyText('已回读上一轮，并完成第二轮核对（BETA-2-REPLY）。'),
+      step().expect(isFollowUp).replyText('小乙已完成第二轮。'),
+    ]);
+    await sendBatch(core, aConv, ['继续让小乙做第二件事']);
+    const second = await waitDelegation(
+      stack,
+      (d) => d.id !== first.id && d.status === 'completed',
+    );
+    expect(second.exchangeConversationId).toBe(pairId);
+
+    const requests = llm.requestsFor('mock-main');
+    const bSecond = requests.find(
+      (req) => isDelegatedTrigger(req) && req.lastUserText().includes('BETA-2'),
+    )!;
+    expect(bSecond).toBeDefined();
+    // 第二轮发给 B 的请求：没有 <conversation_context> / <recent_messages> 历史块，也不含上一轮往来。
+    const secondUserText = bSecond.lastUserText();
+    expect(secondUserText).not.toContain('<conversation_context>');
+    expect(secondUserText).not.toContain('<recent_messages>');
+    expect(secondUserText).not.toContain('ALPHA-1-RESULT');
+    expect(secondUserText).not.toContain(firstTask);
+    // 本次委派内容完整送达。
+    expect(secondUserText).toContain('BETA-2');
+    // 提示词：Bot 间对话不携带历史 + 给出当前配对会话的 conversation_id 供主动回读。
+    const secondSystem = systemText(bSecond);
+    expect(secondSystem).toContain('<bot_pair_rules>');
+    expect(secondSystem).toContain(`conversation_id: "${pairId}"`);
+    expect(secondSystem).toContain('get_messages_around');
+    // B 调 get_messages_around(conversation_id=pairId) 后，工具结果（包在 <untrusted> 内）带回上一轮内容。
+    const afterRead = requests.find(
+      (req) => isDelegatedTrigger(req) && body(req).includes('ALPHA-1-RESULT'),
+    )!;
+    expect(afterRead).toBeDefined();
+    expect(body(afterRead)).toContain('<untrusted>');
+    // 第二轮回复落在同一配对会话里。
+    const pairMessages = await listMessages(core, pairId);
+    expect(
+      pairMessages.some(
+        (m) =>
+          m.senderBotId === b.id &&
+          (m.content as { text?: string }).text?.includes('BETA-2-REPLY'),
+      ),
+    ).toBe(true);
+    // 第一轮的任务消息仍在配对会话历史里，没有被删除。
+    expect(
+      pairMessages.some(
+        (m) =>
+          m.senderBotId === a.id && (m.content as { text?: string }).text === firstTask,
+      ),
+    ).toBe(true);
+  }, 90_000);
+});
