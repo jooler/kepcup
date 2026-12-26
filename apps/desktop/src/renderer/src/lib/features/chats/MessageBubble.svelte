@@ -42,7 +42,11 @@
     message,
     isLast = false,
     merge = { above: false, below: false },
-  }: { message: DisplayMessage; isLast?: boolean; merge?: { above: boolean; below: boolean } } = $props();
+  }: {
+    message: DisplayMessage;
+    isLast?: boolean;
+    merge?: { above: boolean; below: boolean };
+  } = $props();
 
   const session = getChatSession();
   const hiddenBot = $derived(
@@ -261,7 +265,12 @@
 {:else if presentCard !== null}
   <!-- D87 P4 L1 声明式展示卡：表格 / 图表 / 指标 / 步骤 / 时间线 / 对比 -->
   <div class="flex py-1" data-testid="card-message">
-    <PresentCard card={presentCard} />
+    <PresentCard
+      card={presentCard}
+      messageId={message.id}
+      messageSeq={message.seq}
+      conversationId={message.conversationId}
+    />
   </div>
 {:else if watchCard !== null}
   <!-- W7 监看卡：信息卡；提醒卡带变化摘要 -->
@@ -287,11 +296,7 @@
   <!-- D109 IM 入站：按正常用户消息形态渲染（ImCard 内右对齐气泡 + 「来自微信」caption）；
        testid 用 message-<id>，证据跳转 / 高亮定位对 IM 消息同样生效。 -->
   <div class="flex w-full justify-end py-1" data-testid={`message-${message.id}`}>
-    <ImCard
-      accountId={imCard.accountId}
-      summary={imCard.summary}
-      channel={imCard.channel}
-    />
+    <ImCard accountId={imCard.accountId} summary={imCard.summary} channel={imCard.channel} />
   </div>
 {:else if taskCardId !== null}
   <!-- D75 任务卡：信息卡，居中；进行中可取消，失败可重试，取消后附改动摘要 -->
@@ -307,7 +312,7 @@
   <!-- 留在消息流里的审批卡（导入、安装、移交等）。中途权限弹窗只在 dock。 -->
   <div class="flex py-1" data-testid="card-message">
     {#if cardApproval}
-      <div class="w-full chat-flow-width">
+      <div class="chat-flow-width w-full">
         <ApprovalCard approval={cardApproval} variant="folded" />
       </div>
     {:else}

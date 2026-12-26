@@ -22,6 +22,7 @@ const base: LayerFlags = {
   gitDiffOpen: false,
   taskDetailOpen: false,
   messageViewerOpen: false,
+  reportViewerOpen: false,
   delegationDetailOpen: false,
   botPairOpen: false,
   composingProject: false,
@@ -77,6 +78,17 @@ describe('topSwipeLayerKind / swipeUnderlayKind', () => {
     expect(closeActionFor({ ...fromDelegation, messageViewerOpen: false })).toBe(
       'delegationDetail',
     );
+  });
+
+  it('报告阅读浮层与消息全屏查看同级：手势目标是自己，底层回到对话或委派详情', () => {
+    const flags = { ...base, reportViewerOpen: true };
+    expect(topSwipeLayerKind(flags)).toBe('reportViewer');
+    expect(swipeUnderlayKind('reportViewer', flags)).toBe('chat');
+    expect(closeActionFor(flags)).toBe('reportViewer');
+
+    const fromDelegation = { ...base, delegationDetailOpen: true, reportViewerOpen: true };
+    expect(topSwipeLayerKind(fromDelegation)).toBe('reportViewer');
+    expect(swipeUnderlayKind('reportViewer', fromDelegation)).toBe('delegationDetail');
   });
 
   it('全局浮层仍然优先于会话内二级页', () => {

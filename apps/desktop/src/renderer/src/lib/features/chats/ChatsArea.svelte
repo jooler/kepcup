@@ -6,6 +6,8 @@
   import ChatView from './ChatView.svelte';
   import MessageViewer from './MessageViewer.svelte';
   import { messageViewer } from './message-viewer.svelte';
+  import ReportViewer from '$lib/features/present/ReportViewer.svelte';
+  import { reportViewer } from '$lib/features/present/report-viewer.svelte';
   import { setMessageViewerHost } from './message-viewer-scope';
   import RightPanel from '$lib/features/right-panel/RightPanel.svelte';
   import TaskRunView from '$lib/features/tasks/TaskRunView.svelte';
@@ -155,12 +157,15 @@
   const gitDiffTarget = $derived(gitDiff.target);
   /** 全屏消息浮层只属于本主会话区域（看板卡片对话由 CardChat 渲染自己的）。 */
   const messageViewerOpen = $derived(messageViewer.open && messageViewer.current?.host === 'chats');
+  /** 报告阅读浮层与消息全屏查看同为 pane 内覆盖层（只盖对话，右栏可见）。 */
+  const reportViewerOpen = $derived(reportViewer.open && reportViewer.current?.host === 'chats');
   const anyOverlayOpen = $derived(
     delegationId !== null ||
       pairConversationId !== null ||
       taskId !== null ||
       gitDiffTarget !== null ||
-      messageViewerOpen,
+      messageViewerOpen ||
+      reportViewerOpen,
   );
   setMessageViewerHost('chats');
 
@@ -172,6 +177,7 @@
     delegations.closeDetail();
     botPairs.close();
     if (messageViewer.current?.host === 'chats') messageViewer.close();
+    if (reportViewer.current?.host === 'chats') reportViewer.close();
   });
 </script>
 
@@ -198,10 +204,12 @@
         inert={taskId !== null ||
           gitDiffTarget !== null ||
           messageViewerOpen ||
+          reportViewerOpen ||
           pairConversationId !== null}
         aria-hidden={taskId !== null ||
         gitDiffTarget !== null ||
         messageViewerOpen ||
+        reportViewerOpen ||
         pairConversationId !== null
           ? 'true'
           : undefined}
@@ -218,10 +226,12 @@
         inert={taskId !== null ||
           gitDiffTarget !== null ||
           messageViewerOpen ||
+          reportViewerOpen ||
           delegationId !== null}
         aria-hidden={taskId !== null ||
         gitDiffTarget !== null ||
         messageViewerOpen ||
+        reportViewerOpen ||
         delegationId !== null
           ? 'true'
           : undefined}
@@ -240,6 +250,17 @@
         aria-hidden={taskId !== null || gitDiffTarget !== null ? 'true' : undefined}
       >
         <MessageViewer />
+      </div>
+    {/if}
+    {#if reportViewerOpen}
+      <!-- 报告阅读浮层：与消息全屏查看同为会话内二级页（z-15），只盖对话 pane，
+           不盖右栏；下层对话隔离并 inert。 -->
+      <div
+        class="absolute inset-0 z-[15] flex min-h-0 min-w-0"
+        inert={taskId !== null || gitDiffTarget !== null}
+        aria-hidden={taskId !== null || gitDiffTarget !== null ? 'true' : undefined}
+      >
+        <ReportViewer />
       </div>
     {/if}
     {#if taskId !== null}

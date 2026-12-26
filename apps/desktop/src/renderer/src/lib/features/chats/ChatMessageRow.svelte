@@ -34,6 +34,7 @@
   import MessageBody from './MessageBody.svelte';
   import { canViewMessageFullscreen, messageViewer } from './message-viewer.svelte';
   import { getMessageViewerHost } from './message-viewer-scope';
+  import { reportViewer } from '$lib/features/present/report-viewer.svelte';
   import MessageReactionBar from './MessageReactionBar.svelte';
   import MessageReactionChips from './MessageReactionChips.svelte';
   import { messageReactions, REPORT_EMOJI } from './message-reactions.svelte';
@@ -475,6 +476,7 @@
   /** 在独立浮层里以 Markdown 渲染当前消息（窄气泡里的表格等富内容可全宽阅读）。 */
   function openFullscreen(): void {
     if (!canViewFullscreen) return;
+    reportViewer.close();
     messageViewer.show({
       messageId: message.id,
       conversationId: message.conversationId,

@@ -11,6 +11,8 @@
   import MessageList from '$lib/features/chats/MessageList.svelte';
   import MessageViewer from '$lib/features/chats/MessageViewer.svelte';
   import { messageViewer } from '$lib/features/chats/message-viewer.svelte';
+  import ReportViewer from '$lib/features/present/ReportViewer.svelte';
+  import { reportViewer } from '$lib/features/present/report-viewer.svelte';
   import { setMessageViewerHost } from '$lib/features/chats/message-viewer-scope';
   import ApprovalDock from '$lib/features/approvals/ApprovalDock.svelte';
   import TaskRunView from '$lib/features/tasks/TaskRunView.svelte';
@@ -36,6 +38,9 @@
   // 看板卡片对话的全屏消息浮层只覆盖本对话列（不跑到主会话 pane 或弹框背后）。
   setMessageViewerHost('card');
   const messageViewerOpen = $derived(messageViewer.open && messageViewer.current?.host === 'card');
+  /** 报告阅读浮层与消息全屏查看同级：只盖本对话列，不跑到弹框背后的主会话。 */
+  const reportViewerOpen = $derived(reportViewer.open && reportViewer.current?.host === 'card');
+  const overlayOpen = $derived(messageViewerOpen || reportViewerOpen);
   session.openTask = (id: string) => {
     taskId = id;
   };
@@ -47,6 +52,7 @@
 
   onDestroy(() => {
     if (messageViewer.current?.host === 'card') messageViewer.close();
+    if (reportViewer.current?.host === 'card') reportViewer.close();
     session.dispose();
   });
 
@@ -138,10 +144,10 @@
     </div>
   {:else}
     <div
-      class="relative h-full min-h-0 {messageViewerOpen ? 'isolate' : ''}"
+      class="relative h-full min-h-0 {overlayOpen ? 'isolate' : ''}"
       class:hidden={taskId !== null}
-      inert={messageViewerOpen}
-      aria-hidden={messageViewerOpen ? 'true' : undefined}
+      inert={overlayOpen}
+      aria-hidden={overlayOpen ? 'true' : undefined}
     >
       {#if view}
         <ChatBanners topClass="top-2" />
@@ -173,6 +179,11 @@
     {#if messageViewerOpen}
       <div class="absolute inset-0 z-30 flex min-h-0 min-w-0">
         <MessageViewer />
+      </div>
+    {/if}
+    {#if reportViewerOpen}
+      <div class="absolute inset-0 z-30 flex min-h-0 min-w-0">
+        <ReportViewer />
       </div>
     {/if}
   {/if}
