@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { PluginMarketEntry } from '@kepcup/shared';
-  import { ArrowLeft, ChevronRight } from '@lucide/svelte';
+  import { ChevronRight } from '@lucide/svelte';
   import { errorText, i18n, t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { shell } from '$lib/stores/shell.svelte';
@@ -281,16 +281,6 @@
       </div>
     {:else}
       <div class="flex min-w-0 flex-1 items-center gap-1">
-        <Button
-          size="sm"
-          variant="ghost"
-          class="h-7 shrink-0 gap-1 px-1.5"
-          onclick={goBack}
-          data-testid="plugins-market-back"
-        >
-          <ArrowLeft class="size-3.5" aria-hidden="true" />
-          {t('plugins.market.back')}
-        </Button>
         <nav
           class="flex min-w-0 items-center gap-1 text-sm"
           aria-label={t('plugins.market.title')}

@@ -36,4 +36,9 @@ describe('扩展中心市场：插件详情页内容限宽并居中', () => {
     expect(tag).not.toContain('max-w-');
     expect(tag).not.toContain('mx-auto');
   });
+
+  test('顶栏不再有与面包屑功能重复的返回按钮，保留面包屑', () => {
+    expect(SOURCE).not.toContain('plugins-market-back');
+    expect(SOURCE).toContain('data-testid="plugins-market-breadcrumb"');
+  });
 });
