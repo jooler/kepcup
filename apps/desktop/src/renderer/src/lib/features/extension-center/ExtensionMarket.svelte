@@ -607,7 +607,7 @@
 {#snippet detail(entry: PluginMarketEntry)}
   {@const preview = descriptionPreview(entry.description, expanded)}
   <article class="flex flex-col gap-5" data-testid={`plugins-market-detail-${entry.id}`}>
-    <header class="flex flex-wrap items-start gap-4">
+    <header class="flex flex-wrap items-center gap-4">
       <PluginIcon src={entry.iconDataUri} label={entry.name} class="size-20" />
       <div class="min-w-0 flex-1">
         <div class="flex min-w-0 flex-wrap items-center gap-2">
@@ -640,10 +640,9 @@
           {/each}
         </div>
       </div>
-      <div class="flex shrink-0 flex-col items-end gap-1.5">
+      <div class="ml-auto flex shrink-0 flex-col items-end gap-1.5">
         <Button
-          size="sm"
-          variant={entry.installed === null ? 'default' : 'secondary'}
+          class="h-12 min-w-48 rounded-full bg-foreground px-8 text-base font-semibold text-background hover:bg-foreground/90 disabled:opacity-50"
           disabled={!canAct(entry)}
           onclick={() => openInstall(entry)}
           data-testid={actionTestId(entry)}
