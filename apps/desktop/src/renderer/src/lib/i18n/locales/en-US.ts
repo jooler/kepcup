@@ -5951,6 +5951,13 @@ export const enUS = {
   'ssh.audit.hint':
     'Every remote execution, host key trust, binding, and grant change is written to the local audit log (actions start with {prefix}).',
   'handover.group.ssh': 'SSH hosts',
+  'table.title': 'Table',
+  'table.subtitle': 'Full table',
+  'table.copy': 'Copy table',
+  'table.copyMarkdown': 'Copy as Markdown',
+  'table.copyCsv': 'Copy as CSV',
+  'table.copyTsv': 'Copy as TSV',
+  'table.viewFullscreen': 'View table fullscreen',
 } as const;
 
 export type MessageKey = keyof typeof enUS;

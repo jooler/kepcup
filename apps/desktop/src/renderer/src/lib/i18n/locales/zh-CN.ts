@@ -5586,6 +5586,13 @@ export const zhCN = {
   'ssh.audit.hint':
     '每次远程执行、指纹信任、绑定与授权变更都会写入本机审计日志（动作以 {prefix} 开头）。',
   'handover.group.ssh': 'SSH 主机',
+  'table.title': '表格',
+  'table.subtitle': '表格全文',
+  'table.copy': '复制表格',
+  'table.copyMarkdown': '复制为 Markdown',
+  'table.copyCsv': '复制为 CSV',
+  'table.copyTsv': '复制为 TSV',
+  'table.viewFullscreen': '全屏查看表格',
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

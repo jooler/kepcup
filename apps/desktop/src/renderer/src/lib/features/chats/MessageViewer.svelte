@@ -131,9 +131,14 @@
         <div class="mx-auto max-w-4xl px-8 py-8">
           <div class="streamdown-wrap text-sm">
             {#if current.role === 'user'}
-              <Markdown content={userMarkdown} fallback={current.content} userMessage />
+              <Markdown
+                content={userMarkdown}
+                fallback={current.content}
+                userMessage
+                tableFullscreen="pane"
+              />
             {:else}
-              <Markdown content={current.content} />
+              <Markdown content={current.content} tableFullscreen="pane" />
             {/if}
           </div>
         </div>

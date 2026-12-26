@@ -28,5 +28,5 @@
 </script>
 
 <div class="question-markdown">
-  <Markdown content={markdown} fallback={content} invertTheme plainLinks />
+  <Markdown content={markdown} fallback={content} invertTheme plainLinks tableFullscreen="pane" />
 </div>

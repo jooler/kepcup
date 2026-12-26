@@ -6,6 +6,8 @@
   import ChatView from './ChatView.svelte';
   import MessageViewer from './MessageViewer.svelte';
   import { messageViewer } from './message-viewer.svelte';
+  import TableViewer from './TableViewer.svelte';
+  import { tableViewer } from './table-viewer.svelte';
   import ReportViewer from '$lib/features/present/ReportViewer.svelte';
   import { reportViewer } from '$lib/features/present/report-viewer.svelte';
   import { setMessageViewerHost } from './message-viewer-scope';
@@ -159,13 +161,16 @@
   const messageViewerOpen = $derived(messageViewer.open && messageViewer.current?.host === 'chats');
   /** 报告阅读浮层与消息全屏查看同为 pane 内覆盖层（只盖对话，右栏可见）。 */
   const reportViewerOpen = $derived(reportViewer.open && reportViewer.current?.host === 'chats');
+  /** 表格全屏查看浮层（对话消息里的表格）同为 pane 内覆盖层，层级最高（可叠在任务详情 / Git diff 上）。 */
+  const tableViewerOpen = $derived(tableViewer.open && tableViewer.current?.host === 'chats');
   const anyOverlayOpen = $derived(
     delegationId !== null ||
       pairConversationId !== null ||
       taskId !== null ||
       gitDiffTarget !== null ||
       messageViewerOpen ||
-      reportViewerOpen,
+      reportViewerOpen ||
+      tableViewerOpen,
   );
   setMessageViewerHost('chats');
 
@@ -178,6 +183,7 @@
     botPairs.close();
     if (messageViewer.current?.host === 'chats') messageViewer.close();
     if (reportViewer.current?.host === 'chats') reportViewer.close();
+    if (tableViewer.current?.host === 'chats') tableViewer.close();
   });
 </script>
 
@@ -205,11 +211,13 @@
           gitDiffTarget !== null ||
           messageViewerOpen ||
           reportViewerOpen ||
+          tableViewerOpen ||
           pairConversationId !== null}
         aria-hidden={taskId !== null ||
         gitDiffTarget !== null ||
         messageViewerOpen ||
         reportViewerOpen ||
+        tableViewerOpen ||
         pairConversationId !== null
           ? 'true'
           : undefined}
@@ -227,11 +235,13 @@
           gitDiffTarget !== null ||
           messageViewerOpen ||
           reportViewerOpen ||
+          tableViewerOpen ||
           delegationId !== null}
         aria-hidden={taskId !== null ||
         gitDiffTarget !== null ||
         messageViewerOpen ||
         reportViewerOpen ||
+        tableViewerOpen ||
         delegationId !== null
           ? 'true'
           : undefined}
@@ -246,8 +256,10 @@
            保持可见；会话常驻下层（inert + isolate）供跟手返回露出。 -->
       <div
         class="absolute inset-0 z-[15] flex min-h-0 min-w-0"
-        inert={taskId !== null || gitDiffTarget !== null}
-        aria-hidden={taskId !== null || gitDiffTarget !== null ? 'true' : undefined}
+        inert={taskId !== null || gitDiffTarget !== null || tableViewerOpen}
+        aria-hidden={taskId !== null || gitDiffTarget !== null || tableViewerOpen
+          ? 'true'
+          : undefined}
       >
         <MessageViewer />
       </div>
@@ -257,8 +269,10 @@
            不盖右栏；下层对话隔离并 inert。 -->
       <div
         class="absolute inset-0 z-[15] flex min-h-0 min-w-0"
-        inert={taskId !== null || gitDiffTarget !== null}
-        aria-hidden={taskId !== null || gitDiffTarget !== null ? 'true' : undefined}
+        inert={taskId !== null || gitDiffTarget !== null || tableViewerOpen}
+        aria-hidden={taskId !== null || gitDiffTarget !== null || tableViewerOpen
+          ? 'true'
+          : undefined}
       >
         <ReportViewer />
       </div>
@@ -266,8 +280,8 @@
     {#if taskId !== null}
       <div
         class="absolute inset-0 z-20 flex min-h-0 min-w-0"
-        inert={gitDiffTarget !== null}
-        aria-hidden={gitDiffTarget !== null ? 'true' : undefined}
+        inert={gitDiffTarget !== null || tableViewerOpen}
+        aria-hidden={gitDiffTarget !== null || tableViewerOpen ? 'true' : undefined}
       >
         {#key taskId}
           <TaskRunView {taskId} />
@@ -276,10 +290,21 @@
     {/if}
     {#if gitDiffTarget !== null}
       {#key gitDiffTarget.kind === 'commit' ? `${gitDiffTarget.source}:${gitDiffTarget.conversationId}:commit:${gitDiffTarget.commit}:${gitDiffTarget.path}` : `${gitDiffTarget.source}:${gitDiffTarget.conversationId}:status:${gitDiffTarget.path}:${gitDiffTarget.staged ? 'staged' : 'unstaged'}`}
-        <div class="absolute inset-0 z-30 flex min-h-0 min-w-0">
+        <div
+          class="absolute inset-0 z-30 flex min-h-0 min-w-0"
+          inert={tableViewerOpen}
+          aria-hidden={tableViewerOpen ? 'true' : undefined}
+        >
           <GitDiffView target={gitDiffTarget} />
         </div>
       {/key}
+    {/if}
+    {#if tableViewerOpen}
+      <!-- 表格全屏查看浮层：与消息全屏 / 报告阅读同为对话 pane 内覆盖层，只盖对话
+           组件、不盖左栏与右栏；层级最高，可从任务详情等二级页里打开（z-[35]）。 -->
+      <div class="absolute inset-0 z-[35] flex min-h-0 min-w-0">
+        <TableViewer />
+      </div>
     {/if}
   </div>
 {/snippet}

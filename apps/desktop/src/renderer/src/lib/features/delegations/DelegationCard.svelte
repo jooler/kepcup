@@ -152,7 +152,7 @@
         data-testid="delegation-result-text"
       >
         <div class="streamdown-wrap min-w-0 [&_pre]:rounded-md">
-          <Markdown content={delegation.resultExcerpt ?? ''} />
+          <Markdown content={delegation.resultExcerpt ?? ''} tableFullscreen="pane" />
         </div>
       </div>
     {:else}

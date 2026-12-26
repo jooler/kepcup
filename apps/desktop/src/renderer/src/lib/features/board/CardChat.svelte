@@ -13,6 +13,8 @@
   import { messageViewer } from '$lib/features/chats/message-viewer.svelte';
   import ReportViewer from '$lib/features/present/ReportViewer.svelte';
   import { reportViewer } from '$lib/features/present/report-viewer.svelte';
+  import TableViewer from '$lib/features/chats/TableViewer.svelte';
+  import { tableViewer } from '$lib/features/chats/table-viewer.svelte';
   import { setMessageViewerHost } from '$lib/features/chats/message-viewer-scope';
   import ApprovalDock from '$lib/features/approvals/ApprovalDock.svelte';
   import TaskRunView from '$lib/features/tasks/TaskRunView.svelte';
@@ -40,7 +42,9 @@
   const messageViewerOpen = $derived(messageViewer.open && messageViewer.current?.host === 'card');
   /** 报告阅读浮层与消息全屏查看同级：只盖本对话列，不跑到弹框背后的主会话。 */
   const reportViewerOpen = $derived(reportViewer.open && reportViewer.current?.host === 'card');
-  const overlayOpen = $derived(messageViewerOpen || reportViewerOpen);
+  /** 表格全屏查看浮层：只盖本对话列（不跑到弹框背后或主会话），层级最高。 */
+  const tableViewerOpen = $derived(tableViewer.open && tableViewer.current?.host === 'card');
+  const overlayOpen = $derived(messageViewerOpen || reportViewerOpen || tableViewerOpen);
   session.openTask = (id: string) => {
     taskId = id;
   };
@@ -53,6 +57,7 @@
   onDestroy(() => {
     if (messageViewer.current?.host === 'card') messageViewer.close();
     if (reportViewer.current?.host === 'card') reportViewer.close();
+    if (tableViewer.current?.host === 'card') tableViewer.close();
     session.dispose();
   });
 
@@ -168,7 +173,11 @@
       {/if}
     </div>
     {#if taskId !== null}
-      <div class="absolute inset-0 z-20 flex min-h-0 flex-col bg-background">
+      <div
+        class="absolute inset-0 z-20 flex min-h-0 flex-col bg-background"
+        inert={tableViewerOpen}
+        aria-hidden={tableViewerOpen ? 'true' : undefined}
+      >
         <TaskRunView
           {taskId}
           onBack={() => (taskId = null)}
@@ -177,13 +186,26 @@
       </div>
     {/if}
     {#if messageViewerOpen}
-      <div class="absolute inset-0 z-30 flex min-h-0 min-w-0">
+      <div
+        class="absolute inset-0 z-30 flex min-h-0 min-w-0"
+        inert={tableViewerOpen}
+        aria-hidden={tableViewerOpen ? 'true' : undefined}
+      >
         <MessageViewer />
       </div>
     {/if}
     {#if reportViewerOpen}
-      <div class="absolute inset-0 z-30 flex min-h-0 min-w-0">
+      <div
+        class="absolute inset-0 z-30 flex min-h-0 min-w-0"
+        inert={tableViewerOpen}
+        aria-hidden={tableViewerOpen ? 'true' : undefined}
+      >
         <ReportViewer />
+      </div>
+    {/if}
+    {#if tableViewerOpen}
+      <div class="absolute inset-0 z-[35] flex min-h-0 min-w-0">
+        <TableViewer />
       </div>
     {/if}
   {/if}

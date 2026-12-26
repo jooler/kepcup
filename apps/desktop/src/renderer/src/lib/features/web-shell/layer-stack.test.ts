@@ -23,6 +23,7 @@ const base: LayerFlags = {
   taskDetailOpen: false,
   messageViewerOpen: false,
   reportViewerOpen: false,
+  tableViewerOpen: false,
   delegationDetailOpen: false,
   botPairOpen: false,
   composingProject: false,
@@ -89,6 +90,24 @@ describe('topSwipeLayerKind / swipeUnderlayKind', () => {
     const fromDelegation = { ...base, delegationDetailOpen: true, reportViewerOpen: true };
     expect(topSwipeLayerKind(fromDelegation)).toBe('reportViewer');
     expect(swipeUnderlayKind('reportViewer', fromDelegation)).toBe('delegationDetail');
+  });
+
+  it('表格全屏查看叠在最上层：底层回到打开它的那一层（消息全屏 / 任务详情 / 对话）', () => {
+    const fromChat = { ...base, tableViewerOpen: true };
+    expect(topSwipeLayerKind(fromChat)).toBe('tableViewer');
+    expect(swipeUnderlayKind('tableViewer', fromChat)).toBe('chat');
+    expect(closeActionFor(fromChat)).toBe('tableViewer');
+
+    const fromMessage = { ...base, messageViewerOpen: true, tableViewerOpen: true };
+    expect(topSwipeLayerKind(fromMessage)).toBe('tableViewer');
+    expect(swipeUnderlayKind('tableViewer', fromMessage)).toBe('messageViewer');
+
+    const fromTask = { ...base, taskDetailOpen: true, tableViewerOpen: true };
+    expect(topSwipeLayerKind(fromTask)).toBe('tableViewer');
+    expect(swipeUnderlayKind('tableViewer', fromTask)).toBe('taskDetail');
+
+    const fromDelegation = { ...base, delegationDetailOpen: true, tableViewerOpen: true };
+    expect(swipeUnderlayKind('tableViewer', fromDelegation)).toBe('delegationDetail');
   });
 
   it('全局浮层仍然优先于会话内二级页', () => {

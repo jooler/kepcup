@@ -1,11 +1,19 @@
 <script lang="ts">
-  import type { LinkSafetyModalProps, StreamdownComponents } from 'streamdown-svelte';
-  import { lazyMarkdown, MARKDOWN_CONTROLS } from './markdown-lazy.svelte';
+  import type {
+    LinkSafetyModalProps,
+    StreamdownComponents,
+    StreamdownContextType,
+    StreamdownControlsConfig,
+  } from 'streamdown-svelte';
+  import { lazyMarkdown, MARKDOWN_CONTROLS, type TableSnippetProps } from './markdown-lazy.svelte';
   import { setMentionSurface } from './mention-surface-context';
   import type { MentionChipSurface } from './mention-chip-pill';
   import MentionLink from './MentionLink.svelte';
   import PlainLink from './PlainLink.svelte';
   import ExternalLinkModal from './ExternalLinkModal.svelte';
+  import MarkdownTable from './MarkdownTable.svelte';
+  import { getChatSession } from './chat-session-context';
+  import { getMessageViewerHost } from './message-viewer-scope';
 
   /**
    * 消息正文的 Markdown 渲染入口（独立组件，Bot 与用户消息共用同一管线）：
@@ -27,6 +35,8 @@
    * github-dark，页面暗（卡片亮）用 github-light。
    *
    * `plainLinks`：链接只保留样式、不跳转也不弹「打开链接」确认（提问卡文案）。
+   *
+   * `tableFullscreen`：表格「全屏查看」的覆盖范围（见属性注释）。
    */
   let {
     content,
@@ -35,6 +45,8 @@
     surface = null,
     invertTheme = false,
     plainLinks = false,
+    tableFullscreen = 'app',
+    controls = MARKDOWN_CONTROLS,
   }: {
     content: string;
     /** 纯文本兜底内容（管线未就绪时）；缺省用 content。 */
@@ -46,10 +58,31 @@
     invertTheme?: boolean;
     /** 链接渲染为纯文本样式（不跳转、不弹链接安全确认）。 */
     plainLinks?: boolean;
+    /**
+     * 表格全屏查看的覆盖范围：
+     * - 'pane'（对话消息、消息全屏查看、任务详情等对话 pane 内）：改走自定义表格块
+     *   MarkdownTable，全屏交给对话 pane 内的 TableViewer 浮层——只盖对话组件，
+     *   左栏 / 右栏保持可见（与消息全屏查看 / 报告阅读同一范式）；
+     * - 'app'（缺省，右栏 Wiki / 文件预览等）：保留 streamdown 自带的整窗全屏浮层。
+     */
+    tableFullscreen?: 'app' | 'pane';
+    /** 覆盖 streamdown 控件配置（缺省 MARKDOWN_CONTROLS：表格不要下载，保留复制 / 全屏）。 */
+    controls?: StreamdownControlsConfig;
   } = $props();
 
   // 传函数不传快照：MentionLink 在 $derived 里调用，surface 变化能被追踪到。
   setMentionSurface(() => surface);
+
+  /**
+   * 表格全屏浮层归属的会话与宿主 scope：Markdown 在组件树里的位置决定（主会话是
+   * chat.main，看板卡片对话 / 委派交换会话由上层 setChatSession；宿主 scope 由
+   * ChatsArea / CardChat 的 setMessageViewerHost 下发）。
+   */
+  const session = getChatSession();
+  const viewerHost = getMessageViewerHost();
+
+  /** streamdown 运行时上下文（`bind:streamdown`）：自定义表格块读主题类 / 翻译 / 动画态。 */
+  let runtime = $state.raw<StreamdownContextType | undefined>(undefined);
 
   /** 模块级常量：引用稳定，避免每次渲染都换 components 对象。 */
   const USER_OPTIONS = {
@@ -75,18 +108,38 @@
   <ExternalLinkModal {...props} />
 {/snippet}
 
+<!-- 对话 pane 内的表格块：工具条保留复制菜单 + 全屏按钮，全屏改开会话内
+     TableViewer（只盖对话组件），不再用依赖包的整窗 fixed 浮层。 -->
+{#snippet paneTable({ token, children }: TableSnippetProps)}
+  <MarkdownTable
+    {token}
+    {children}
+    {runtime}
+    {session}
+    host={viewerHost}
+    {userMessage}
+    {controls}
+  />
+{/snippet}
+
 {#if lazyMarkdown.component}
   {@const Markdown = lazyMarkdown.component}
-  {@const options = plainLinks ? PLAIN_LINK_OPTIONS : userMessage ? USER_OPTIONS : {}}
   <Markdown
     {content}
-    controls={MARKDOWN_CONTROLS}
+    {controls}
     plugins={lazyMarkdown.plugins}
     shikiTheme={invertTheme ? INVERTED_THEME : undefined}
     linkSafety={plainLinks
       ? PLAIN_LINK_OPTIONS.linkSafety
       : { enabled: true, renderModal: externalLinkModal }}
-    {...options}
+    parseIncompleteMarkdown={plainLinks || userMessage ? false : undefined}
+    components={plainLinks
+      ? PLAIN_LINK_OPTIONS.components
+      : userMessage
+        ? USER_OPTIONS.components
+        : undefined}
+    table={tableFullscreen === 'pane' ? paneTable : undefined}
+    bind:streamdown={runtime}
   />
 {:else}
   <!-- 管线未就绪的纯文本兜底：与 streamdown 一致，放不下的长 token 横向滚动 -->
