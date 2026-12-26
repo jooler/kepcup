@@ -491,7 +491,7 @@ Bot 之间的自动往返不再有硬性深度与 token 预算（`BOT_CHAIN_MAX_
 
 ## 跨 Bot 委派（A→B，D71）
 
-`delegate_to_bot` 属于**对话轮**工具面：把事情交给**另一个联系人 Bot**（[27-butler-and-delegation.md](27-butler-and-delegation.md)）。B 私聊出现带「由 A 代你发出」标签的用户代发消息，触发 B 的**对话轮**；B 的投递闸门「邮箱空闲」指 B 没有进行中的对话轮。委派带 `intent`：`request`（默认）在 B 那一轮派出任务时跟随这些任务、贴回各任务结果的拼接，否则贴回该轮最终回复；`question` 取 B 那一轮的最终回复；`fyi` 投递即完成、不回贴。同一项目组且 A/B 均在场时降级为 D4 `@`。细节见 [27 §3.6](27-butler-and-delegation.md#36-intent-与跟随任务)。
+`delegate_to_bot` 属于**对话轮**工具面：把事情交给**另一个联系人 Bot**（[27-butler-and-delegation.md](27-butler-and-delegation.md)）。D157 起 A、B 的直连对话是**一对 Bot 一条持久配对的 `bot_direct` 会话**，委派消息以 A 的 bot 消息落进这条连续历史并触发 B 的**对话轮**；双方用户对话各只出现药丸卡。B 正在该配对会话里执行时，新委托保持 `submitted` 按 FIFO 排队、mailbox 释放后补投（不再抢跑也不判失败；免打扰时段仍停在 `submitted`）。委派带 `intent`：`request`（默认）在 B 那一轮派出任务时跟随这些任务、将结果摘要（带 `conversation_id` / `message_id` 可回读全文）交给 A 转述，否则交回该轮最终回复；`question` 同理；`fyi` 投递即完成、不回复。同一项目组且 A/B 均在场时降级为 D4 `@`。Bot 间日常自由交流另用 `message_bot`（同一条配对会话，不建委派行、无药丸，带往返熔断 + 冷却）。细节见 [27 §3.6 / §3.10](27-butler-and-delegation.md#310-bot-间持续对话d1572026-12-26)。
 
 ## MCP 工具
 

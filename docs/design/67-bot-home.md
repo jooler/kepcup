@@ -13,7 +13,7 @@ Bot 的长期资产目前只有记忆、Wiki、Skills 三类，都是平台托�
 - 绑定 workdir 后，它被降级为“临时脚本与中间产物”，相对路径与命令默认切到 workdir（`system-prompt.ts` 的 `<workspace>` 段）。
 - 对话删除时它被一并删除（`domain/lifecycle.ts` 的 `#deleteConversationWorkspaces`）。
 - 它不进 Bot 移交、不进模板导出，用户界面也看不到它。
-- 同一个 Bot 在单聊、项目组、看板卡、委派交换会话里各有各的 workspace，互相不共享；委派里做的脚本 / 数据回到单聊就找不到了。
+- 同一个 Bot 在单聊、项目组、看板卡、Bot 间配对会话（`bot_direct`）里各有各的 workspace，互相不共享；委派里做的脚本 / 数据回到单聊就找不到了。
 
 这与“Bot 是独立个体、与用户是合作关系”的定位不一致（D153 已把这条定位落到运行时语义）。Bot 需要一个**跨对话持久、由自己管理、用户可查看**的私有目录；用户指定的 workdir 是**用户的事务目录**，不是 Bot 自己的家。
 
@@ -256,7 +256,7 @@ Bot 的全局提示词必须按 D154 整体适配，不能只在工具描述里�
 | 后台事务上下文（`BACKGROUND_CONTEXT_*`） | 后台写任务只能 workspace | 后台写任务默认 home（即使绑定 workdir）、允许 workspace；仍不得写用户 workdir |
 | 任务简报（`buildTaskBriefSegment`） | 只有 `cwd` 路径 | 增加 `cwdKind`（workdir / home / workspace），由 TaskHost 比较 task_cwd 与各根得出；简报按类型说明执行根 |
 | ACP 会话 / run 上下文 | `<workspace>` 是“KepCup 为你分配的专属目录” | 增加 `<bot_home>`；`<workspace>` 改为“对话临时区”；`AgentRunContextInput` 增加 `taskCwd` / `cwdKind`，说明本次任务执行根；权限桥 / 沙箱同步 |
-| 语音 / 委派 / 轮次提示 | 不涉及目录 | 不改；委派任务在交换会话里默认 workdir（若绑定）否则 home，由宿主 cwd 规则决定，不新增措辞 |
+| 语音 / 委派 / 轮次提示 | 不涉及目录 | 不改；委派任务在配对会话里按执行 Bot 同 owner 动态解析到自己的用户私聊 workdir（若绑定）否则 home，由宿主 cwd 规则决定，不新增措辞（D157） |
 
 验收时用提示词快照测试钉住：`<bot_home>` 出现在 `<workdir>` 之后、`<workspace>` 之前；不列顶层条目；`SELF_MANAGEMENT_RULES` 含“不是记忆库”；`start_task` 描述含 `home`；后台任务描述含“默认 home / 禁止 workdir”；`PLATFORM_RULES` / `AGENT_PLATFORM_RULES` / 子代理 / `send_message` / `request_access` 不再出现旧的“否则 workspace / 相对路径以 workdir 为基准”口径。
 
@@ -321,7 +321,7 @@ Bot 的全局提示词必须按 D154 整体适配，不能只在工具描述里�
 | 方案 | 为什么不做 |
 |---|---|
 | 继续用对话 workspace 当 Bot 的目录 | 跨对话不共享；随对话删除；绑定 workdir 后被降级；用户不可见 |
-| 把 Bot 单聊的 workspace 提升为 home | 项目组 / 看板卡 / 委派交换会话仍各有 workspace；对话删除语义纠缠 |
+| 把 Bot 单聊的 workspace 提升为 home | 项目组 / 看板卡 / Bot 间配对会话仍各有 workspace；对话删除语义纠缠 |
 | 给 Bot 一个平台托管的 KV / SQLite，而不是文件目录 | 适合结构化状态，不适合脚本、数据集、工具链；两者互补，本期先做文件目录 |
 | 不做 Bot Home，继续用记忆 / Wiki / Skills | 这三类都不是“可自由组织的工作文件”；委派与跨对话产物仍然丢失 |
 

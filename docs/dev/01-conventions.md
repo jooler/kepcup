@@ -163,7 +163,9 @@ kepcup/
 | `COMPACTION_MAX_ROUNDS_PER_JOB` | 50 | D151：单次压缩最多交给模型处理多少轮，更早轮次用确定性摘录兜底（标 `partial`） |
 | `COMPACTION_SAFETY_RATIO` | 0.9 | D151：装配期安全硬顶——尾部本地估算超过窗口该比例时兜底裁剪（P2） |
 | `DELEGATION_MAX_DEPTH` | 1 | 跨 Bot 委派深度（D71；首期一律单跳，被委派 run 不能再委派） |
-| `DELEGATION_RESULT_MAX_CHARS` | 2000 | 贴回 A 结果卡的截断长度（B 的终回复，或跟随任务时各任务结果拼接的总长） |
+| `DELEGATION_RESULT_MAX_CHARS` | 2000 | 交给 A 的委派结果通知里的摘要截断长度（B 的终回复，或跟随任务时各任务结果拼接的总长）；D157 起通知带 `conversation_id` / `message_id`，A 可经 `get_messages_around` 回读全文 |
+| `BOT_CHAT_MAX_CONSECUTIVE_HOPS` / `BOT_CHAT_MAX_SAME_SENDER_STREAK` | 8 / 12 | D157：Bot 间自由对话（`message_bot`）熔断上限——交替往返 8 次 / 同一方连续未获回复 12 条（定义在 `dispatch/delegation.ts`，状态存 `bot_chat_state`） |
+| `BOT_CHAT_COOLDOWN_MS` / `BOT_CHAT_RESET_GAP_MS` | 10 分钟 / 60 分钟 | D157：自由对话超限后的冷却时长 / 空闲多久重置计数（`dispatch/delegation.ts`） |
 | `DELEGATION_FYI_MAX_PER_RUN` | 3 | A 的同一轮给同一个 Bot 最多发几条 `fyi` 告知（定义在 `dispatch/delegation.ts`） |
 | `DELEGATION_TASK_MAX_CHARS` | 4000 | 单次 `delegate_to_bot` 的 task 文本上限 |
 | `PROPOSE_BOTS_MIN` / `PROPOSE_BOTS_MAX` | 3 / 5 | 管家 `propose_bots` 的建议 Bot 数量范围 |
