@@ -7,8 +7,10 @@ import {
   RELAY_PROTOCOL_VERSION,
   RELAY_SESSION_ID_PATTERN,
   relayEnvelopeSchema,
+  relayPushRequestSchema,
   type RelayEnvelope,
   type RelayInfo,
+  type RelayPushResult,
   type RemoteAnchorState,
 } from '@kepcup/shared';
 import type { Clock, CoreLogger, RelayClientLike, RelayClientOptions } from '@kepcup/core';
@@ -31,6 +33,27 @@ import type { Clock, CoreLogger, RelayClientLike, RelayClientOptions } from '@ke
 
 /** viewer 并发上限直接用协议常量（审查修复：原 8 与 shared 的 5 无声分叉）。 */
 const MAX_VIEWERS = RELAY_MAX_VIEWERS;
+/**
+ * anchor → viewer 可透传的帧类型（与 RelaySessionLogic.routeFromAnchor 对齐）：
+ * push.request 由中转自己处理，signal/pong 是中转自产帧，push.result 是中转自产结果，
+ * 都不该投递给 viewer。
+ */
+const ANCHOR_TO_VIEWER_FRAME_TYPES = new Set<RelayEnvelope['type']>([
+  'event',
+  'rpc',
+  'pairing',
+  'hello',
+  'kick',
+  'error',
+]);
+
+/** 非法 push.request 回显 requestId（沿用中转 push-protocol 的宽容规则：≤64 字符原样回，否则空串）。 */
+function echoedRequestId(data: unknown): string {
+  if (typeof data !== 'object' || data === null) return '';
+  const id = (data as { requestId?: unknown }).requestId;
+  if (typeof id !== 'string' || id.length > 64) return '';
+  return id;
+}
 /** ws 库协议级心跳：穿透反代的死连接检测（应用层另有 viewer→anchor ping/pong）。 */
 const WS_PING_INTERVAL_MS = 30_000;
 
@@ -220,6 +243,14 @@ export class DirectRelayServer {
 
   /** hub 出站：did 定向，无 did 广播（协议保留路径；实际扇出帧恒带 did）。 */
   route(envelope: RelayEnvelope): void {
+    if (envelope.type === 'push.request') {
+      // APNs 推送是「anchor → 中转」控制帧：直连适配层没有 APNs 发送器（与中转
+      // 未配置 APNS_* 时同语义），绝不转发给 viewer；回 push.result 让 anchor 落
+      // 待决项、按 disabled 记日志（而非等 15s 超时）。
+      this.#handlePushRequest(envelope);
+      return;
+    }
+    if (!ANCHOR_TO_VIEWER_FRAME_TYPES.has(envelope.type)) return;
     if (envelope.did !== undefined) {
       const target = this.#byDid.get(envelope.did);
       // 目标不在路由表（早已断开）：丢弃即可，viewer 重连自举会重建。
@@ -227,6 +258,40 @@ export class DirectRelayServer {
       return;
     }
     for (const ws of [...this.#viewers]) this.#send(ws, envelope);
+  }
+
+  /**
+   * 直连中转的 push.request 处理：镜像 RelaySessionLogic 的 disabled/invalid 分支，
+   * 结果通过 `push.result` 帧回给当前 anchor（hub 按明文 data 解析）。
+   */
+  #handlePushRequest(envelope: RelayEnvelope): void {
+    const active = this.#active;
+    if (active === null) return;
+    const parsed = relayPushRequestSchema.safeParse(envelope.data);
+    let result: RelayPushResult;
+    if (!parsed.success) {
+      result = {
+        requestId: echoedRequestId(envelope.data),
+        status: 'invalid',
+        reason: 'invalid push request',
+      };
+    } else if (envelope.did === undefined) {
+      result = { requestId: parsed.data.requestId, status: 'invalid', reason: 'missing did' };
+    } else {
+      result = {
+        requestId: parsed.data.requestId,
+        status: 'disabled',
+        reason: 'apns_not_configured',
+      };
+    }
+    active.onFrame({
+      v: RELAY_PROTOCOL_VERSION,
+      sid: active.sessionId,
+      type: 'push.result',
+      ...(envelope.did !== undefined ? { did: envelope.did } : {}),
+      n: 0,
+      data: result,
+    });
   }
 
   #send(ws: WebSocket, envelope: RelayEnvelope): void {
