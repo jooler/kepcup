@@ -20,6 +20,7 @@
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
   import { isBackgroundTask, taskCardModel } from './task-view';
   import TaskEffectsReview from './TaskEffectsReview.svelte';
+  import FilePathButton from '$lib/features/files/FilePathButton.svelte';
 
   /**
    * 任务卡（D75，docs/design/30-supervisor-and-tasks.md §4.3）：对话轮
@@ -169,7 +170,8 @@
     {#if task.worktreePath != null}
       <!-- D140-4：worktree 隔离任务的执行根与「应用到工作目录」状态 -->
       <p class="mt-1 truncate text-xs text-muted-foreground" data-testid="task-worktree">
-        {t('task.run.worktreePath', { path: task.worktreePath })}
+        {t('task.run.worktreePathLabel')}
+        <FilePathButton path={task.worktreePath} kind="directory" class="font-mono" />
         {#if task.applyState !== undefined && task.applyState !== 'none'}
           <span class="ml-1">· {t(`task.applyState.${task.applyState}`)}</span>
         {/if}

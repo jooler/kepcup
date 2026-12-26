@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Download, ExternalLink, FolderOpen, X } from '@lucide/svelte';
+  import { Copy, Download, ExternalLink, FolderOpen, X } from '@lucide/svelte';
   import { Portal } from 'bits-ui';
   import { toast } from 'svelte-sonner';
   import {
@@ -14,17 +14,23 @@
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
   import { ESCAPE_PRIORITY, registerEscapeLayer } from '$lib/features/shell/escape-layers';
   import Markdown from '$lib/features/chats/Markdown.svelte';
+  import { loadAttachmentBytes } from '$lib/features/chats/attachments.svelte';
   import { fileViewer, fileViewerRequestStale } from './file-viewer.svelte';
   import CodeViewer from './CodeViewer.svelte';
   import { codeLanguageOf } from './code-language';
+  import { formatFileSize, isTextualKind } from './artifact-kind';
   import {
-    artifactKindLabelKey,
-    artifactKindOf,
-    extensionOf,
-    formatFileSize,
-    isPreviewableArtifact,
-    isTextualKind,
-  } from './artifact-kind';
+    isAbsolutePathLike,
+    targetExtension,
+    targetKind,
+    targetKindLabelKey,
+    targetLookupPath,
+    targetName,
+    targetPreviewable,
+    targetUnsupportedMessageKey,
+    type FileViewerAttachment,
+    type FileViewerTarget,
+  } from './file-viewer-target';
   import FileOpenActions from './FileOpenActions.svelte';
   import PptxViewer from './PptxViewer.svelte';
   import {
@@ -39,26 +45,83 @@
   import type { PptxSlideOutline } from './pptx-preview';
 
   /**
-   * Bot file artifact overlay: fills the middle + right columns (the left
-   * sidebar stays visible), closes from the round button at its top-left.
-   * Files are read on demand and rendered by kind: image / video, HTML as a
-   * full WebApp (directory preview protocol, scripts and network enabled,
+   * Unified file overlay: fills the middle + right columns (the left sidebar
+   * stays visible), closes from the round button at its top-left. One entry
+   * point for every file surfaced outside a message bubble:
+   * - artifact: local files a Bot created / modified / deleted (message file card);
+   * - attachment: message attachments (user upload / Bot media / quoted);
+   * - path: bare paths from approval cards / workdir answers / task rows — never
+   *   read into the renderer, only an explanation + reveal / open-with / copy.
+   * Previewable files are read on demand and rendered by kind: image / video, HTML
+   * as a full WebApp (directory preview protocol, scripts and network enabled,
    * isolated by the sandboxed iframe on its own kepcup-file origin, external
-   * links handed to the system browser),
-   * Markdown, DOCX (docx-preview / mammoth fallback), XLSX / CSV / ODS (SheetJS
-   * table view), PPTX (pptx-preview / text outline fallback), code files (syntax
-   * highlighted by extension) and plain text. PDF and other formats without a
-   * suitable in-app renderer show an actions panel (open with the system app /
-   * download) instead of a blank frame.
+   * links handed to the system browser), Markdown, DOCX (docx-preview / mammoth
+   * fallback), XLSX / CSV / ODS (SheetJS table view), PPTX (pptx-preview / text
+   * outline fallback), code files (syntax highlighted by extension) and plain
+   * text. Formats without a suitable in-app renderer show an actions panel (open
+   * with the system app / open location / copy path / download) instead of a
+   * blank frame.
    */
   const current = $derived(fileViewer.current);
-  const artifact = $derived(current?.artifact ?? null);
-  const kind = $derived(artifact === null ? 'other' : artifactKindOf(artifact.path));
-  const extension = $derived(artifact === null ? '' : extensionOf(artifact.path));
+  const target = $derived<FileViewerTarget | null>(current?.target ?? null);
+  const artifact = $derived(target?.kind === 'artifact' ? target.artifact : null);
+  const attachmentTarget = $derived(target?.kind === 'attachment' ? target.attachment : null);
+  const pathTarget = $derived(target?.kind === 'path' ? target : null);
+  const kind = $derived(target === null ? 'other' : targetKind(target));
+  const extension = $derived(target === null ? '' : targetExtension(target));
+  const lookupPath = $derived(target === null ? '' : targetLookupPath(target));
+  const displayName = $derived(target === null ? '' : targetName(target));
+  const kindLabel = $derived(
+    target === null ? t('files.kind.other') : t(targetKindLabelKey(target)),
+  );
+  const panelMessage = $derived(
+    target === null ? t('files.unsupported') : t(targetUnsupportedMessageKey(target)),
+  );
+  /** 本机绝对路径（附件由主进程解析；团队来源 / 远程路径为 null）。 */
+  let resolvedPath = $state<string | null>(null);
+  /** 正在向主进程解析附件绝对路径（期间不提示「位置不可用」）。 */
+  let pathResolving = $state(false);
+  /** 打开位置 / 打开方式可用的本机路径（远程路径 / 非绝对路径不参与）。 */
+  const actionPath = $derived(
+    pathTarget !== null
+      ? pathTarget.pathKind === 'remote' || !isAbsolutePathLike(pathTarget.path)
+        ? null
+        : pathTarget.path
+      : (artifact?.path ?? resolvedPath),
+  );
+  /** 复制路径：远程路径也可复制；团队附件没有本机路径时为 null。 */
+  const copyPathValue = $derived(
+    pathTarget !== null ? pathTarget.path : (artifact?.path ?? resolvedPath),
+  );
+  const panelPath = $derived(
+    pathTarget !== null
+      ? pathTarget.path
+      : artifact !== null
+        ? artifact.path
+        : attachmentTarget !== null
+          ? (resolvedPath ?? attachmentTarget.fileName)
+          : '',
+  );
+  const canDownload = $derived(
+    target !== null &&
+      target.kind !== 'path' &&
+      !(target.kind === 'artifact' && target.artifact.change === 'deleted'),
+  );
+  const locationNote = $derived.by(() => {
+    if (target === null || actionPath !== null || pathResolving) return null;
+    // 远程路径的说明已写在面板正文；其余情况是附件没有本机位置。
+    if (target.kind === 'path') return null;
+    if (target.kind === 'attachment' && target.attachment.source !== 'local') {
+      return t('files.remoteAttachmentLocation');
+    }
+    if (!endpointSupports('reveal-in-file-manager')) return null;
+    return t('files.locationUnavailable');
+  });
 
   let loading = $state(false);
   let error = $state<string | null>(null);
   let payload = $state<FilePreviewPayload | null>(null);
+  const sizeForDisplay = $derived(payload?.size ?? artifact?.size ?? attachmentTarget?.size);
   let text = $state('');
   let objectUrl = $state<string | null>(null);
   let docxResult = $state.raw<{
@@ -96,7 +159,7 @@
 
   $effect(() => {
     const request = current;
-    const file = request?.artifact ?? null;
+    const activeTarget = request?.target ?? null;
     payload = null;
     error = null;
     text = '';
@@ -109,31 +172,107 @@
     pptxOutline = null;
     limitReason = null;
     htmlSession = null;
-    if (request === null || file === null) return;
+    resolvedPath = null;
+    pathResolving = false;
+    loading = false;
+    if (request === null || activeTarget === null) return;
 
     let cancelled = false;
     let createdUrl: string | null = null;
+    const cleanup = (): void => {
+      cancelled = true;
+      if (createdUrl !== null) URL.revokeObjectURL(createdUrl);
+    };
+
+    // 路径目标不读字节：本机路径直接交给「打开位置 / 打开方式」，远程路径没有本机位置。
+    if (activeTarget.kind === 'path') {
+      if (activeTarget.pathKind !== 'remote') resolvedPath = activeTarget.path;
+      return;
+    }
+
+    let pathResolveStarted = false;
+    const beginPathResolve = (work: Promise<string | null>): void => {
+      pathResolving = true;
+      void work.then((local) => {
+        if (cancelled) return;
+        resolvedPath = local;
+        pathResolving = false;
+      });
+    };
+    if (activeTarget.kind === 'artifact') {
+      resolvedPath = activeTarget.artifact.path;
+    } else {
+      // 消息附件：先按已知元数据解析本机绝对路径（不预览的附件同样要有「打开
+      // 文件位置 / 打开方式」）；引用快照 / 汇总附件没有 relPath 时才在下面按
+      // 需要读一次元数据补齐。团队来源没有本机路径。
+      const ref = activeTarget.attachment;
+      if (ref.source === 'local') {
+        const knownConversationId = ref.conversationId ?? '';
+        const knownRelPath = ref.relPath ?? '';
+        if (knownConversationId.length > 0 && knownRelPath.length > 0) {
+          pathResolveStarted = true;
+          beginPathResolve(resolveAttachmentLocalPath(knownConversationId, knownRelPath));
+        }
+      }
+    }
+
+    // 没有内置渲染器的格式（PPT / DOC / ODT / ODP / 未知二进制 / 已删除文件 / 路径）
+    // 不拉字节：直接落到操作面板（说明 + 打开文件位置 / 打开方式 / 下载），大文件
+    // 不会先读进内存再报「暂不支持预览」。
+    if (!targetPreviewable(activeTarget)) {
+      // 不预览的附件同样要有「打开文件位置 / 打开方式」：引用快照这类没随带
+      // 落盘元数据的附件补读一次元数据来解析本机路径（团队来源没有本机路径）。
+      if (activeTarget.kind === 'attachment') {
+        const ref = activeTarget.attachment;
+        if (ref.source === 'local' && !pathResolveStarted) {
+          pathResolveStarted = true;
+          beginPathResolve(resolveAttachmentMetaPath(ref));
+        }
+      }
+      return cleanup;
+    }
+
     loading = true;
     void (async () => {
       try {
-        // 没有内置渲染器的格式（PPT / DOC / ODT / ODP / 未知二进制 / 音频）不拉
-        // 字节：直接落到操作面板（打开文件位置 / 打开方式），大文件不会先读
-        // 进内存再报「暂不支持预览」。
-        if (!isPreviewableArtifact(file.path)) return;
-        if (kind === 'html') {
+        if (activeTarget.kind === 'artifact' && kind === 'html') {
           // 完整 WebApp 档：不把字节拉进渲染层，页面与相对资源由 kepcup-file 协议按需服务。
           // 不在这里回退到 durablePath：附件库副本没有相对资源，且目录会话的读取范围
           // 会扩到该对话的全部附件；源文件不在时走错误面板（可下载 / 打开位置）。
           const session = filePreviewSessionOutputSchema.parse(
             await core.call('files.previewSession', {
-              conversationId: request.conversationId,
-              path: file.path,
+              conversationId: request.conversationId ?? '',
+              path: activeTarget.artifact.path,
             }),
           );
           if (!cancelled) htmlSession = session;
           return;
         }
-        const data = await loadArtifactPreview(request.conversationId, file);
+        let data: FilePreviewPayload;
+        if (activeTarget.kind === 'artifact') {
+          data = await loadArtifactPreview(request.conversationId ?? '', activeTarget.artifact);
+        } else {
+          // 消息附件：字节经 attachments.get（本机 core / 团队连接 + 离线缓存）。
+          const ref = activeTarget.attachment;
+          const bytes = await loadAttachmentBytes(ref.id, ref.source);
+          if (cancelled) return;
+          data = {
+            path: ref.fileName,
+            name: bytes.attachment?.fileName ?? ref.fileName,
+            mime: bytes.attachment?.mime ?? ref.mime,
+            size: bytes.attachment?.size ?? ref.size,
+            dataBase64: bytes.dataBase64,
+          };
+          if (ref.source === 'local' && !pathResolveStarted && bytes.attachment !== null) {
+            pathResolveStarted = true;
+            const local = await resolveAttachmentLocalPath(
+              bytes.attachment.conversationId,
+              bytes.attachment.relPath,
+            );
+            if (cancelled) return;
+            resolvedPath = local;
+          }
+        }
         if (cancelled) return;
         payload = data;
         if (kind === 'image' || kind === 'video' || kind === 'pdf') {
@@ -172,10 +311,7 @@
       }
     })();
 
-    return () => {
-      cancelled = true;
-      if (createdUrl !== null) URL.revokeObjectURL(createdUrl);
-    };
+    return cleanup;
   });
 
   // docx-preview 的页面样式（生成的 CSS 已消毒）：单独挂 <style>，随预览结果切换重建。
@@ -263,11 +399,11 @@
   }
 
   function download(): void {
-    if (payload === null || artifact === null) return;
+    if (payload === null || target === null) return;
     const url = objectUrl ?? base64ObjectUrl(payload.dataBase64, payload.mime);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = artifact.name;
+    anchor.download = displayName;
     document.body.append(anchor);
     anchor.click();
     anchor.remove();
@@ -279,7 +415,7 @@
   /**
    * 下载兜底：不可预览格式（本次不再预读字节）与读取失败的格式也能拿到
    * 文件；远程端点没有系统「打开 / 显示位置」时，这是唯一出口。只在点击
-   * 时经 files.preview 读一次，读完立刻释放 objectURL。
+   * 时读一次字节，读完立刻释放 objectURL。
    */
   async function downloadLazy(): Promise<void> {
     if (payload !== null) {
@@ -287,14 +423,29 @@
       return;
     }
     const request = current;
-    if (request === null || downloading) return;
+    const activeTarget = request?.target ?? null;
+    if (activeTarget === null || downloading) return;
+    if (activeTarget.kind === 'path') return;
     downloading = true;
     try {
-      const data = await loadArtifactPreview(request.conversationId, request.artifact);
+      let data: FilePreviewPayload;
+      if (activeTarget.kind === 'artifact') {
+        data = await loadArtifactPreview(request?.conversationId ?? '', activeTarget.artifact);
+      } else {
+        const ref = activeTarget.attachment;
+        const bytes = await loadAttachmentBytes(ref.id, ref.source);
+        data = {
+          path: ref.fileName,
+          name: bytes.attachment?.fileName ?? ref.fileName,
+          mime: bytes.attachment?.mime ?? ref.mime,
+          size: bytes.attachment?.size ?? ref.size,
+          dataBase64: bytes.dataBase64,
+        };
+      }
       const url = base64ObjectUrl(data.dataBase64, data.mime);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = request.artifact.name;
+      anchor.download = displayName;
       document.body.append(anchor);
       anchor.click();
       anchor.remove();
@@ -311,19 +462,61 @@
   const canOpenExternal = $derived(endpointSupports('open-external'));
   const canReveal = $derived(endpointSupports('reveal-in-file-manager'));
 
-  async function openWithSystem(): Promise<void> {
-    if (artifact === null || !canOpenExternal) return;
+  /**
+   * 解析消息附件的本机绝对路径（主进程按 KEPCUP_HOME 解析并校验归属）。
+   * 仅桌面本机会话可用；远程 / web 端点或解析失败返回 null。
+   */
+  async function resolveAttachmentLocalPath(
+    conversationId: string,
+    relPath: string,
+  ): Promise<string | null> {
+    const resolver = window.kepcup?.resolveAttachmentPath;
+    if (typeof resolver !== 'function' || window.kepcup.isWeb === true) return null;
     try {
-      await window.kepcup.openPath(artifact.path);
+      return await resolver(conversationId, relPath);
+    } catch {
+      return null;
+    }
+  }
+
+  /** 附件没有随带 relPath（引用快照 / 汇总附件）时，经 attachments 元数据解析本机路径。 */
+  async function resolveAttachmentMetaPath(ref: FileViewerAttachment): Promise<string | null> {
+    try {
+      const bytes = await loadAttachmentBytes(ref.id, ref.source);
+      if (bytes.attachment === null) return null;
+      return await resolveAttachmentLocalPath(
+        bytes.attachment.conversationId,
+        bytes.attachment.relPath,
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  async function copyPath(): Promise<void> {
+    const value = copyPathValue;
+    if (value === null || value.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      toast.success(t('files.pathCopied'));
+    } catch {
+      toast.error(t('files.copyPathFailed'));
+    }
+  }
+
+  async function openWithSystem(): Promise<void> {
+    if (actionPath === null || !canOpenExternal) return;
+    try {
+      await window.kepcup.openPath(actionPath);
     } catch {
       toast.error(t('files.openFailed'));
     }
   }
 
   async function revealInFolder(): Promise<void> {
-    if (artifact === null || !canReveal) return;
+    if (actionPath === null || !canReveal) return;
     try {
-      await window.kepcup.showItemInFolder(artifact.path);
+      await window.kepcup.showItemInFolder(actionPath);
     } catch {
       toast.error(t('files.revealFailed'));
     }
@@ -331,45 +524,68 @@
 </script>
 
 {#snippet actionButtons()}
-  {#if artifact !== null}
+  {#if target !== null}
     <div class="flex flex-wrap items-center justify-center gap-2">
-      <FileOpenActions path={artifact.path} variant="panel" testId="file-viewer-actions" />
-      <button
-        type="button"
-        class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors hover:bg-accent disabled:opacity-50"
-        disabled={downloading}
-        onclick={() => void downloadLazy()}
-        data-testid="file-viewer-download-panel"
-      >
-        <Download class="size-3.5" aria-hidden="true" />
-        {t('files.download')}
-      </button>
+      {#if actionPath !== null}
+        <FileOpenActions path={actionPath} variant="panel" testId="file-viewer-actions" />
+      {/if}
+      {#if canDownload}
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors hover:bg-accent disabled:opacity-50"
+          disabled={downloading}
+          onclick={() => void downloadLazy()}
+          data-testid="file-viewer-download-panel"
+        >
+          <Download class="size-3.5" aria-hidden="true" />
+          {t('files.download')}
+        </button>
+      {/if}
+      {#if copyPathValue !== null && copyPathValue.length > 0}
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors hover:bg-accent"
+          onclick={() => void copyPath()}
+          data-testid="file-viewer-copy-path"
+        >
+          <Copy class="size-3.5" aria-hidden="true" />
+          {t('files.copyPath')}
+        </button>
+      {/if}
     </div>
   {/if}
 {/snippet}
 
 {#snippet actionsPanel(message: string)}
   <div class="flex h-full flex-col items-center justify-center gap-3 px-8 text-center">
-    <p class="text-sm text-muted-foreground">{message}</p>
-    <p class="max-w-xl text-xs break-all text-muted-foreground">{artifact?.path}</p>
-    <p class="text-xs text-muted-foreground">
-      {formatFileSize(payload?.size ?? artifact?.size)}
-    </p>
+    <p class="text-sm text-muted-foreground" data-testid="file-viewer-panel-message">{message}</p>
+    {#if panelPath.length > 0}
+      <p class="max-w-xl text-xs break-all text-muted-foreground">{panelPath}</p>
+    {/if}
+    {#if sizeForDisplay !== undefined}
+      <p class="text-xs text-muted-foreground">{formatFileSize(sizeForDisplay)}</p>
+    {/if}
+    {#if locationNote !== null}
+      <p class="max-w-xl text-xs text-muted-foreground" data-testid="file-viewer-location-note">
+        {locationNote}
+      </p>
+    {/if}
     <div class="mt-1">
       {@render actionButtons()}
     </div>
   </div>
 {/snippet}
 
-{#if fileViewer.open && artifact !== null}
+{#if fileViewer.open && target !== null}
   <Portal>
     <div
       class="app-no-drag native-safe-area fixed inset-y-0 right-0 z-50 flex flex-col bg-background"
       style:left
       role="dialog"
-      aria-label={artifact.name}
+      aria-label={displayName}
       data-testid="file-viewer"
       data-kind={kind}
+      data-target-kind={target.kind}
     >
       <!-- 顶部即工具栏高度：header 自身是拖拽区（本浮层不挂 data-window-overlay，
            全局拖拽带不会盖住顶部），空白处拖窗口；文本与按钮挂 app-no-drag 不被
@@ -392,10 +608,10 @@
         </button>
         <div class="app-no-drag min-w-0 px-24 text-center">
           <div class="truncate text-sm font-medium" data-testid="file-viewer-title">
-            {artifact.name}
+            {displayName}
           </div>
           <div class="truncate text-[11px] text-muted-foreground">
-            {t(artifactKindLabelKey(kind))}
+            {kindLabel}
             {#if payload !== null || htmlSession !== null}
               <span class="mx-1 opacity-50">·</span>
               {formatFileSize(payload?.size ?? htmlSession?.size)}
@@ -408,26 +624,36 @@
           >
             <button
               type="button"
-              class="flex size-9 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground {canReveal
+              class="flex size-9 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground {canReveal &&
+              actionPath !== null
                 ? ''
                 : 'opacity-50'}"
-              aria-disabled={!canReveal}
+              aria-disabled={!canReveal || actionPath === null}
               onclick={() => void revealInFolder()}
               aria-label={t('files.reveal')}
-              title={canReveal ? t('files.reveal') : t('settings.desktopOnly')}
+              title={actionPath === null
+                ? t('files.locationUnavailable')
+                : canReveal
+                  ? t('files.reveal')
+                  : t('settings.desktopOnly')}
               data-testid="file-viewer-reveal"
             >
               <FolderOpen class="size-4" aria-hidden="true" />
             </button>
             <button
               type="button"
-              class="flex size-9 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground {canOpenExternal
+              class="flex size-9 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground {canOpenExternal &&
+              actionPath !== null
                 ? ''
                 : 'opacity-50'}"
-              aria-disabled={!canOpenExternal}
+              aria-disabled={!canOpenExternal || actionPath === null}
               onclick={() => void openWithSystem()}
               aria-label={t('files.openExternal')}
-              title={canOpenExternal ? t('files.openExternal') : t('settings.desktopOnly')}
+              title={actionPath === null
+                ? t('files.locationUnavailable')
+                : canOpenExternal
+                  ? t('files.openExternal')
+                  : t('settings.desktopOnly')}
               data-testid="file-viewer-open-external"
             >
               <ExternalLink class="size-4" aria-hidden="true" />
@@ -459,25 +685,23 @@
           <div class="flex h-full flex-col items-center justify-center gap-2 px-8 text-center">
             <p class="text-sm text-destructive">{t('files.loadFailed')}</p>
             <p class="max-w-lg text-xs break-all text-muted-foreground">{error}</p>
-            <div class="mt-2 flex flex-wrap items-center justify-center gap-2">
-              <FileOpenActions path={artifact.path} variant="panel" testId="file-viewer-actions" />
-              <button
-                type="button"
-                class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors hover:bg-accent disabled:opacity-50"
-                disabled={downloading}
-                onclick={() => void downloadLazy()}
-                data-testid="file-viewer-download-panel"
+            {#if locationNote !== null}
+              <p
+                class="max-w-lg text-xs text-muted-foreground"
+                data-testid="file-viewer-location-note"
               >
-                <Download class="size-3.5" aria-hidden="true" />
-                {t('files.download')}
-              </button>
+                {locationNote}
+              </p>
+            {/if}
+            <div class="mt-2">
+              {@render actionButtons()}
             </div>
           </div>
         {:else if kind === 'image' && objectUrl !== null}
           <div class="flex h-full items-center justify-center bg-muted/30 p-6">
             <img
               src={objectUrl}
-              alt={artifact.name}
+              alt={displayName}
               class="max-h-full max-w-full object-contain"
               data-testid="file-viewer-image"
             />
@@ -499,7 +723,7 @@
                独占协议源（与宿主不同源，碰不到 window.kepcup 与父窗口）。页内外链（含
                target=_blank）由主进程注入的桥接脚本 + 本组件的 message 监听转交系统浏览器。 -->
           <iframe
-            title={artifact.name}
+            title={displayName}
             bind:this={htmlFrame}
             sandbox="allow-scripts allow-same-origin allow-forms allow-modals"
             referrerpolicy="no-referrer"
@@ -507,7 +731,7 @@
             class="h-full min-h-0 w-full flex-1 border-0 bg-white"
             data-testid="file-viewer-html"
           ></iframe>
-        {:else if kind === 'markdown'}
+        {:else if kind === 'markdown' && payload !== null}
           <div class="h-full overflow-auto">
             <div class="mx-auto max-w-4xl px-8 py-8">
               <div class="streamdown-wrap text-sm">
@@ -664,19 +888,15 @@
               {/if}
             </div>
           </div>
-        {:else if kind === 'code'}
-          <CodeViewer
-            code={text}
-            language={codeLanguageOf(artifact.path)}
-            fileName={artifact.name}
-          />
-        {:else if kind === 'text'}
+        {:else if kind === 'code' && payload !== null}
+          <CodeViewer code={text} language={codeLanguageOf(lookupPath)} fileName={displayName} />
+        {:else if kind === 'text' && payload !== null}
           <div class="h-full overflow-auto">
             <pre
               class="min-h-full p-6 font-mono text-xs leading-relaxed whitespace-pre-wrap">{text}</pre>
           </div>
         {:else}
-          {@render actionsPanel(t('files.unsupported'))}
+          {@render actionsPanel(panelMessage)}
         {/if}
       </div>
     </div>

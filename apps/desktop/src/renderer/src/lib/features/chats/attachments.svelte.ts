@@ -44,6 +44,36 @@ export function cachedAttachmentUrl(attachmentId: string): string | null {
   return null;
 }
 
+export interface AttachmentBytes {
+  dataBase64: string;
+  /** 服务端返回的附件元数据（团队离线缓存命中时缺失）。 */
+  attachment: Attachment | null;
+}
+
+/**
+ * 读取附件字节（base64）与元数据：本机 core 走 `attachments.get`；团队来源
+ * 先查本地缓存分区（T8 cache-aside），miss 且在线时经团队连接下载。
+ * 文件预览（FileViewer）与 objectURL 缓存共用这一条通道。
+ */
+export async function loadAttachmentBytes(
+  attachmentId: string,
+  source: SourceId = 'local',
+): Promise<AttachmentBytes> {
+  const call =
+    source === 'local'
+      ? (method: string, input?: unknown) => core.call(method, input)
+      : connections.get(source).call;
+  if (source !== 'local') {
+    const cached = await teamCacheSync.attachmentBytesBase64(source, attachmentId);
+    if (cached !== null) return { dataBase64: cached, attachment: null };
+  }
+  const result = (await call('attachments.get', { id: attachmentId })) as {
+    attachment?: Attachment;
+    dataBase64: string;
+  };
+  return { dataBase64: result.dataBase64, attachment: result.attachment ?? null };
+}
+
 export async function attachmentUrl(
   attachment: Attachment,
   source: SourceId = 'local',
@@ -52,23 +82,10 @@ export async function attachmentUrl(
   if (cached !== null) return cached;
   const inflight = pending.get(attachment.id);
   if (inflight !== undefined) return inflight;
-  const call =
-    source === 'local'
-      ? (method: string, input?: unknown) => core.call(method, input)
-      : connections.get(source).call;
   const load = (async (): Promise<string> => {
     // T8（62.10 §1 附件按需缓存）：团队来源走 cache-aside——先查本地缓存分区，
     // miss 且在线时经团队连接下载并回写；离线命中缓存可看、未缓存失败（UI 占位）。
-    let dataBase64: string | null = null;
-    if (source !== 'local') {
-      dataBase64 = await teamCacheSync.attachmentBytesBase64(source, attachment.id);
-    }
-    if (dataBase64 === null) {
-      const result = (await call('attachments.get', { id: attachment.id })) as {
-        dataBase64: string;
-      };
-      dataBase64 = result.dataBase64;
-    }
+    const { dataBase64 } = await loadAttachmentBytes(attachment.id, source);
     // atob 手动解码（CSP 的 connect-src 不含 data:，fetch data URL 会被拦）；
     // 产物是同源 blob URL（img-src/media-src 已放行 blob:）。
     const binary = atob(dataBase64);

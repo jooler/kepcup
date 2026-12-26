@@ -48,6 +48,42 @@ describe('FileViewer session ownership guard', () => {
     }
   });
 
+  it('opens message attachments scoped to the owning session', () => {
+    const owner = $state<{ conversationId: string | null }>({ conversationId: 'conv_a' });
+    fileViewer.showAttachment(
+      { id: 'att_1', fileName: 'draft.md', mime: 'text/markdown', size: 4, source: 'local' },
+      owner,
+    );
+    expect(fileViewer.current).toMatchObject({
+      conversationId: 'conv_a',
+      artifact: null,
+      target: {
+        kind: 'attachment',
+        attachment: { id: 'att_1', fileName: 'draft.md', source: 'local' },
+      },
+    });
+    expect(fileViewerRequestStale(fileViewer.current)).toBe(false);
+    owner.conversationId = 'conv_b';
+    expect(fileViewerRequestStale(fileViewer.current)).toBe(true);
+  });
+
+  it('opens bare paths with the requested path kind', () => {
+    const owner = { conversationId: 'conv_a' };
+    fileViewer.showPath('/tmp/dir', owner, 'directory');
+    expect(fileViewer.current).toMatchObject({
+      conversationId: 'conv_a',
+      artifact: null,
+      target: { kind: 'path', path: '/tmp/dir', pathKind: 'directory' },
+    });
+    fileViewer.showPath('/srv/app', owner, 'remote');
+    expect(fileViewer.current?.target).toEqual({
+      kind: 'path',
+      path: '/srv/app',
+      pathKind: 'remote',
+    });
+    expect(fileViewerRequestStale(fileViewer.current)).toBe(false);
+  });
+
   it('closes when the owning session switches away or is disposed (cleared)', () => {
     const owner = $state<{ conversationId: string | null }>({ conversationId: 'conv_ex' });
     fileViewer.show(artifact, 'conv_ex', owner);

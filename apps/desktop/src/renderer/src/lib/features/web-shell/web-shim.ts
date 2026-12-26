@@ -163,6 +163,7 @@ export function installWebShim(version: string): void {
     openLogsDir: noop,
     openPath: noop,
     showItemInFolder: noop,
+    resolveAttachmentPath: () => Promise.resolve(null),
     // 文件卡「打开方式」：桌面上才有的本机应用枚举 / 启动（web 端点 UI 按
     // capabilities 置灰，这里返回空列表 / no-op 保证调用点不抛错）。
     listFileApps: () => Promise.resolve([]),

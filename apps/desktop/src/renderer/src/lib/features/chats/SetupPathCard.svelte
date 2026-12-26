@@ -9,6 +9,8 @@
   import { teamContext } from '$lib/features/team/team-context.svelte';
   import { teamBots } from '$lib/features/team/team-bots.svelte';
   import TeamWorkdirPicker from '$lib/features/team/TeamWorkdirPicker.svelte';
+  import FilePathButton from '$lib/features/files/FilePathButton.svelte';
+  import { isAbsolutePathLike } from '$lib/features/files/file-viewer-target';
 
   /**
    * 初始化访谈的工作目录卡（docs/design/19 D59）：首问作答后由 core 确定性
@@ -92,7 +94,7 @@
 </script>
 
 <div
-  class="flex w-full chat-flow-width flex-col gap-2 rounded-[22px] rounded-tl-[7px] rounded-bl-[7px] bg-muted px-4 py-3"
+  class="chat-flow-width flex w-full flex-col gap-2 rounded-[22px] rounded-tl-[7px] rounded-bl-[7px] bg-muted px-4 py-3"
   data-testid="setup-path-card"
   data-answered={answeredText === null ? 'false' : 'true'}
 >
@@ -105,7 +107,13 @@
       class="flex items-center justify-between gap-2 rounded-lg border border-primary/20 bg-background px-3 py-2 text-sm"
       data-testid="setup-path-answer"
     >
-      <span class="min-w-0 truncate" title={answeredText}>{answeredText}</span>
+      {#if !isTeamSource && isAbsolutePathLike(answeredText)}
+        <span class="min-w-0 truncate" title={answeredText}
+          ><FilePathButton path={answeredText} kind="directory" /></span
+        >
+      {:else}
+        <span class="min-w-0 truncate" title={answeredText}>{answeredText}</span>
+      {/if}
       <Check class="size-4 shrink-0 text-primary" aria-hidden="true" />
     </div>
   {:else if interactive}
@@ -113,7 +121,11 @@
       <!-- 团队来源：opaque key 选项集选择（服务端解析 + 展示名入 transcript），
            不做自由路径 / 原生选择器。 -->
       <div class="space-y-2" data-testid="setup-path-team-picker">
-        <TeamWorkdirPicker source={session.source} compact onSelect={(key) => void pickTeamKey(key)} />
+        <TeamWorkdirPicker
+          source={session.source}
+          compact
+          onSelect={(key) => void pickTeamKey(key)}
+        />
         <Button
           variant="outline"
           size="sm"

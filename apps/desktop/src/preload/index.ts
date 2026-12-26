@@ -236,6 +236,9 @@ const api = {
   openPath: (target: string): Promise<void> => ipcRenderer.invoke('shell:openPath', target),
   showItemInFolder: (target: string): Promise<void> =>
     ipcRenderer.invoke('shell:showItemInFolder', target),
+  /** 消息附件：按会话 id + relPath 解析本机绝对路径（无效 / 不存在返回 null）。 */
+  resolveAttachmentPath: (conversationId: string, relPath: string): Promise<string | null> =>
+    ipcRenderer.invoke('shell:resolveAttachmentPath', conversationId, relPath),
   /** 文件卡「打开方式」：本机可打开该文件的应用（macOS LaunchServices / Linux XDG；Windows 走系统选择器）。 */
   listFileApps: (
     target: string,

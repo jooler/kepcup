@@ -296,6 +296,16 @@ export const enUS = {
   'files.loading': 'Reading file…',
   'files.loadFailed': 'Could not read the file',
   'files.unsupported': 'This file type cannot be previewed yet.',
+  'files.deleted': 'This file was deleted and can no longer be previewed.',
+  'files.pathUnsupported':
+    'This path cannot be previewed in the app. Reveal it in the file manager or open it with another app.',
+  'files.directoryUnsupported':
+    'This is a folder. It cannot be previewed in the app; open it in the file manager instead.',
+  'files.remotePathUnsupported':
+    'This path is on a remote server. It cannot be previewed or opened on this device; you can copy the path.',
+  'files.remoteAttachmentLocation':
+    'The file is stored on the team server; its location cannot be opened on this device.',
+  'files.locationUnavailable': 'The file location on this device is unavailable.',
   'files.summary.created': '{count} file(s) added',
   'files.summary.modified': '{count} file(s) modified',
   'files.summary.deleted': '{count} file(s) deleted',
@@ -311,6 +321,9 @@ export const enUS = {
   'files.openLinkFailed': 'Could not open the link in the system browser',
   'files.openFailed': 'Could not open the file with the system app',
   'files.revealFailed': 'Could not reveal the file in the folder',
+  'files.copyPath': 'Copy path',
+  'files.pathCopied': 'Path copied',
+  'files.copyPathFailed': 'Failed to copy path',
   'files.change.created': 'Created',
   'files.change.modified': 'Updated',
   'files.change.deleted': 'Deleted',
@@ -325,6 +338,7 @@ export const enUS = {
   'files.kind.text': 'Text',
   'files.kind.code': 'Code',
   'files.kind.other': 'File',
+  'files.kind.folder': 'Folder',
   'files.code.lines': '{count} lines',
   'files.code.noHighlight': 'Unknown language, shown as plain text',
   'files.code.tooLarge': 'File too large to highlight',
@@ -2150,6 +2164,7 @@ export const enUS = {
   // D140-4: worktree-isolated tasks (the tree and its apply state)
   'task.run.worktree': 'Isolated worktree',
   'task.run.worktreePath': 'Isolated worktree {path}',
+  'task.run.worktreePathLabel': 'Isolated worktree',
   'task.applyState.pending': 'Worktree changes are waiting to be applied',
   'task.applyState.applied': 'Changes applied to the working directory',
   'task.applyState.conflict': 'Merge conflict: changes kept in the isolated worktree',

@@ -1,25 +1,18 @@
 import type { MessageArtifact } from '@kepcup/shared';
+import type {
+  FileViewerAttachment,
+  FileViewerPathKind,
+  FileViewerSession,
+  OpenFileArtifact,
+} from './file-viewer-target';
 
-/**
- * The chat session that surfaced a file card. The overlay itself is mounted at
- * the app root (outside temporary session contexts such as the delegation
- * exchange detail or a board card dialog), so the "switched conversation"
- * guard must watch the session that opened the file instead of `chat.main`.
- */
-export interface FileViewerSession {
-  readonly conversationId: string | null;
-}
-
-/**
- * Global state of the file artifact overlay (Bot file cards). One file at a
- * time; the conversation id scopes the `files.preview` read and the owning
- * session scopes the auto-close guard.
- */
-export interface OpenFileArtifact {
-  artifact: MessageArtifact;
-  conversationId: string;
-  session: FileViewerSession;
-}
+export type {
+  FileViewerAttachment,
+  FileViewerPathKind,
+  FileViewerSession,
+  FileViewerTarget,
+  OpenFileArtifact,
+} from './file-viewer-target';
 
 class FileViewerState {
   current: OpenFileArtifact | null = $state(null);
@@ -28,8 +21,34 @@ class FileViewerState {
     return this.current !== null;
   }
 
+  /** Open a Bot file card (local artifact scoped by `files.preview`). */
   show(artifact: MessageArtifact, conversationId: string, session: FileViewerSession): void {
-    this.current = { artifact, conversationId, session };
+    this.current = {
+      artifact,
+      conversationId,
+      session,
+      target: { kind: 'artifact', artifact },
+    };
+  }
+
+  /** Open a message attachment (user upload / Bot media / quoted attachment). */
+  showAttachment(attachment: FileViewerAttachment, session: FileViewerSession): void {
+    this.current = {
+      artifact: null,
+      conversationId: session.conversationId,
+      session,
+      target: { kind: 'attachment', attachment },
+    };
+  }
+
+  /** Open the explanation panel for a bare path (approval card, workdir, remote). */
+  showPath(path: string, session: FileViewerSession, pathKind: FileViewerPathKind = 'file'): void {
+    this.current = {
+      artifact: null,
+      conversationId: session.conversationId,
+      session,
+      target: { kind: 'path', path, pathKind },
+    };
   }
 
   close(): void {

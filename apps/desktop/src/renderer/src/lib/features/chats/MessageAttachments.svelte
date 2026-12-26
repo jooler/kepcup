@@ -3,7 +3,7 @@
   import type { Attachment } from '@kepcup/shared';
   import {
     AudioLines,
-    Download,
+    Expand,
     Film,
     Image as ImageIcon,
     Paperclip,
@@ -12,16 +12,18 @@
   } from '@lucide/svelte';
   import { t } from '$lib/i18n';
   import type { SourceId } from '$lib/rpc/connections.svelte';
-  import { attachmentUrl, downloadAttachment } from './attachments.svelte';
+  import { attachmentUrl } from './attachments.svelte';
   import { getChatSession } from './chat-session-context';
   import { mediaViewer } from './media-viewer.svelte';
+  import { fileViewer } from '$lib/features/files/file-viewer.svelte';
   import AudioPlayer from './AudioPlayer.svelte';
 
   /**
    * 消息附件行（docs/design/20-conversation-media.md）：按 mime 大类内联
-   * 渲染——图片缩略图（点击灯箱）、音视频点击加载后内联播放、文件 chip
-   * 点击下载。字节经 attachments.svelte.ts 的共享缓存（灯箱复用）。
-   * svg 等浏览器不可解码的图片格式由 <img> onerror 回退文件 chip。
+   * 渲染——图片缩略图（点击灯箱）、音视频点击加载后内联播放（可再点放大进
+   * 灯箱）、文件 chip 点击进统一文件预览层（FileViewer，能预览的直接看，不能
+   * 预览的给说明 + 打开位置 / 打开方式 + 下载）。字节经 attachments.svelte.ts 的
+   * 共享缓存（灯箱复用）。svg 等浏览器不可解码的图片格式由 <img> onerror 回退文件 chip。
    */
   let { attachments }: { attachments: Attachment[] } = $props();
 
@@ -41,10 +43,13 @@
     file: Paperclip,
   };
 
-  /** 同一条消息里可进灯箱的媒体（图片/视频；文件与音频不进——灯箱按媒体渲染，
-   * 文件条目会被当作图片渲染出破图）。 */
+  /** 同一条消息里可进灯箱的媒体（图片 / 视频 / 音频；文件不进——灯箱只按
+   * 媒体渲染，文件条目会被当作图片渲染出破图）。 */
   const mediaItems = $derived(
-    attachments.filter((a) => kindOf(a.mime) === 'image' || kindOf(a.mime) === 'video'),
+    attachments.filter((a) => {
+      const kind = kindOf(a.mime);
+      return kind === 'image' || kind === 'video' || kind === 'audio';
+    }),
   );
 
   function sizeLabel(bytes: number): string {
@@ -81,6 +86,23 @@
   function openLightbox(attachment: Attachment): void {
     const index = mediaItems.findIndex((item) => item.id === attachment.id);
     mediaViewer.show(mediaItems, Math.max(0, index));
+  }
+
+  /** 文件 chip → 统一文件预览层（图片/文本/PDF/Office 等可预览格式直接看；
+   * 其余给说明 + 打开文件位置 / 打开方式 / 下载）。 */
+  function openAttachment(attachment: Attachment): void {
+    fileViewer.showAttachment(
+      {
+        id: attachment.id,
+        fileName: attachment.fileName,
+        mime: attachment.mime,
+        size: attachment.size,
+        source: sourceOf(),
+        conversationId: attachment.conversationId,
+        relPath: attachment.relPath,
+      },
+      getChatSession(),
+    );
   }
 
   /** 图片加载失败（svg/HEIC 等浏览器不可解码）→ 回退文件 chip。 */
@@ -129,16 +151,26 @@
       {#if state.url !== null}
         <!-- svelte-ignore a11y_media_has_caption --><!-- 生成的视频无字幕轨道可挂 -->
         <div
-          class="overflow-hidden rounded-xl border border-border/50"
+          class="relative overflow-hidden rounded-xl border border-border/50"
           data-testid="attachment-video"
         >
           <video src={state.url} controls class="max-h-64 max-w-80"></video>
+          <button
+            type="button"
+            class="absolute top-1.5 right-1.5 flex size-6 items-center justify-center rounded-full bg-black/50 text-white transition-colors hover:bg-black/70"
+            onclick={() => openLightbox(attachment)}
+            aria-label={t('attachments.openPreview', { name: attachment.fileName })}
+            title={t('attachments.openPreview', { name: attachment.fileName })}
+            data-testid="attachment-video-expand"
+          >
+            <Expand class="size-3.5" aria-hidden="true" />
+          </button>
         </div>
       {:else if state.failed}
         {@render fileChip({
           kind: 'video',
           fileName: attachment.fileName,
-          onDownload: () => void downloadAttachment(attachment, sourceOf()),
+          onOpen: () => openAttachment(attachment),
         })}
       {:else}
         <button
@@ -158,20 +190,32 @@
       {#if state.url !== null}
         <!-- 统一 H5 播放器（53 号修订 v2 V2-2）：替代裸 <audio controls>。 -->
         <div
-          class="flex w-72 flex-col rounded-xl border bg-background/60 px-3 py-2"
+          class="flex w-72 items-center gap-1.5 rounded-xl border bg-background/60 px-3 py-2"
           data-testid="attachment-audio"
         >
-          <AudioPlayer
-            src={state.url}
-            name={attachment.fileName}
-            testId="attachment-audio-player"
-          />
+          <div class="min-w-0 flex-1">
+            <AudioPlayer
+              src={state.url}
+              name={attachment.fileName}
+              testId="attachment-audio-player"
+            />
+          </div>
+          <button
+            type="button"
+            class="flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            onclick={() => openLightbox(attachment)}
+            aria-label={t('attachments.openPreview', { name: attachment.fileName })}
+            title={t('attachments.openPreview', { name: attachment.fileName })}
+            data-testid="attachment-audio-expand"
+          >
+            <Expand class="size-3.5" aria-hidden="true" />
+          </button>
         </div>
       {:else if state.failed}
         {@render fileChip({
           kind: 'audio',
           fileName: attachment.fileName,
-          onDownload: () => void downloadAttachment(attachment, sourceOf()),
+          onOpen: () => openAttachment(attachment),
         })}
       {:else}
         <!-- 文件名可能是无断行长 token：chip 收在容器内并截断，与 fileChip 同规 -->
@@ -190,7 +234,7 @@
         kind: 'file',
         fileName: attachment.fileName,
         size: attachment.size,
-        onDownload: () => void downloadAttachment(attachment, sourceOf()),
+        onOpen: () => openAttachment(attachment),
       })}
     {/if}
   {/each}
@@ -200,13 +244,15 @@
   kind: AttachmentKind;
   fileName: string;
   size?: number;
-  onDownload: () => void;
+  onOpen: () => void;
 })}
   {@const Icon = KIND_ICONS[props.kind] as unknown as Component<{ class?: string }>}
   <button
     type="button"
     class="group flex items-center gap-1 rounded-md border bg-background px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-accent"
-    onclick={props.onDownload}
+    onclick={props.onOpen}
+    aria-label={t('attachments.openPreview', { name: props.fileName })}
+    title={t('attachments.openPreview', { name: props.fileName })}
     data-testid="attachment-chip"
   >
     <Icon class="size-3" />
@@ -214,6 +260,6 @@
     {#if props.size !== undefined}
       <span class="text-[10px] opacity-70">{sizeLabel(props.size)}</span>
     {/if}
-    <Download class="size-3 opacity-0 transition-opacity group-hover:opacity-100" />
+    <Expand class="size-3 opacity-0 transition-opacity group-hover:opacity-100" />
   </button>
 {/snippet}

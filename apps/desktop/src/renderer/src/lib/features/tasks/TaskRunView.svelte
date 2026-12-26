@@ -36,6 +36,8 @@
   import TaskInjectDock from './TaskInjectDock.svelte';
   import { getChatSession } from '$lib/features/chats/chat-session-context';
   import TaskRunToolGroup from './TaskRunToolGroup.svelte';
+  import FilePathButton from '$lib/features/files/FilePathButton.svelte';
+  import { isAbsolutePathLike } from '$lib/features/files/file-viewer-target';
   import TaskPlanPanel from './TaskPlanPanel.svelte';
   import TaskQuestionCard from './TaskQuestionCard.svelte';
   import {
@@ -544,11 +546,13 @@
             <!-- D140-4：隔离目录路径 + 应用到工作目录的状态 -->
             <span aria-hidden="true">·</span>
             <span class="min-w-0 truncate font-mono" data-testid="task-run-worktree"
-              >{task.worktreePath}</span
+              ><FilePathButton path={task.worktreePath} kind="directory" /></span
             >
             {#if task.applyState !== undefined && task.applyState !== 'none'}
               <span aria-hidden="true">·</span>
-              <span data-testid="task-run-apply-state">{t(`task.applyState.${task.applyState}`)}</span>
+              <span data-testid="task-run-apply-state"
+                >{t(`task.applyState.${task.applyState}`)}</span
+              >
             {/if}
           {/if}
           <span aria-hidden="true">·</span>
@@ -754,7 +758,9 @@
                           class="mt-1.5 flex flex-wrap justify-end gap-1.5"
                           data-testid="task-run-steer-attachments"
                         >
-                          <MessageAttachments attachments={steerAttachmentViewOf(entry.attachments)} />
+                          <MessageAttachments
+                            attachments={steerAttachmentViewOf(entry.attachments)}
+                          />
                         </div>
                       {/if}
                     </div>
@@ -857,11 +863,14 @@
             <ul class="space-y-0.5 font-mono text-xs">
               {#each changes.files ?? [] as file (file.path)}
                 <li class="flex items-baseline gap-2" data-testid="task-run-changes-file">
-                  <span
-                    class="shrink-0 text-muted-foreground"
-                  >{file.change === 'added' ? '+' : file.change === 'deleted' ? '-' : '~'}</span
+                  <span class="shrink-0 text-muted-foreground"
+                    >{file.change === 'added' ? '+' : file.change === 'deleted' ? '-' : '~'}</span
                   >
-                  <span class="min-w-0 break-all">{file.path}</span>
+                  {#if isAbsolutePathLike(file.path)}
+                    <FilePathButton path={file.path} class="min-w-0 break-all" />
+                  {:else}
+                    <span class="min-w-0 break-all">{file.path}</span>
+                  {/if}
                   {#if file.interleaved === true}
                     <span
                       class="ml-auto shrink-0 rounded-full border border-amber-600/40 px-1.5 py-0.5 font-sans text-[10px] text-amber-700 dark:text-amber-400"
@@ -921,7 +930,13 @@
       steer / 未启动入简报 / 外部 Agent queued）。在提问卡与审批条之后、页面
       最后一位。conversationId / model 供附件直注（上传归属与图像输入预检）。
     -->
-    <TaskInjectDock {taskId} conversationId={task.conversationId} modelRef={task.model ?? null} awaitingInput={injectAwaiting} source={taskSource} />
+    <TaskInjectDock
+      {taskId}
+      conversationId={task.conversationId}
+      modelRef={task.model ?? null}
+      awaitingInput={injectAwaiting}
+      source={taskSource}
+    />
   {/if}
 
   <!-- 拖拽提示浮层：文件拖到视图上方时整片加罩（pointer-events-none，仅运行中任务显示）。 -->
