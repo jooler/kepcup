@@ -23,6 +23,9 @@ describe('report cover card wiring', () => {
     expect(source).toContain("t('present.report.open'");
     expect(source).toContain('line-clamp-4');
     expect(source).toContain('data-testid="present-title"');
+    // 封面卡不再显示「报告」眉标，标题与图标同行（图标右侧），仍为一级标题。
+    expect(source).not.toContain('present.report.subtitle');
+    expect(source).toMatch(/<span[^>]*>[\s\S]*?<ChartColumn[\s\S]*?<\/span>\s*<h1/);
     // 旧的展开全文入口与内联分节渲染全部移除。
     expect(source).not.toContain('present-report-toggle');
     expect(source).not.toContain('present-report-sections');

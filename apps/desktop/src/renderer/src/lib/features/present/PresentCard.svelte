@@ -215,16 +215,13 @@
         >
           <ChartColumn class="size-5" aria-hidden="true" />
         </span>
-        <span class="text-[11px] font-semibold tracking-[0.14em] text-muted-foreground uppercase"
-          >{t('present.report.subtitle')}</span
+        <h1
+          class="min-w-0 flex-1 text-xl leading-snug font-semibold tracking-tight text-balance text-foreground"
+          data-testid="present-title"
         >
+          {reportTitle}
+        </h1>
       </div>
-      <h1
-        class="mt-6 text-xl leading-snug font-semibold tracking-tight text-balance text-foreground"
-        data-testid="present-title"
-      >
-        {reportTitle}
-      </h1>
       <div class="mt-5 h-px w-full shrink-0 bg-border" aria-hidden="true"></div>
       <p class="mt-4 line-clamp-4 text-sm leading-6 text-muted-foreground">{report.summary}</p>
       <span class="mt-6 inline-flex items-center gap-1.5 text-xs font-medium text-primary">
