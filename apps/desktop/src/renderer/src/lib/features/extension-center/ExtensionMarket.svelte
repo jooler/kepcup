@@ -421,11 +421,15 @@
       {t('plugins.loadFailed', { reason: plugins.marketError })}
     </p>
   {:else if current.kind === 'detail'}
-    {#if detailEntry !== null}
-      {@render detail(detailEntry)}
-    {:else}
-      {@render detailMissing()}
-    {/if}
+    <!-- 详情页按长文档阅读：限宽 + 居中（与设置「模型」「智能体」分区同宽 max-w-5xl），
+         窗口继续变宽时不再把描述 / 元数据拉长；滚动容器仍全宽，滚动条贴应用右缘。 -->
+    <div class="mx-auto w-full max-w-5xl" data-testid="plugins-market-detail-frame">
+      {#if detailEntry !== null}
+        {@render detail(detailEntry)}
+      {:else}
+        {@render detailMissing()}
+      {/if}
+    </div>
   {:else if nothingToShow && !syncFailedWithoutEntries && !plugins.marketLoading}
     <p class="px-0.5 text-xs text-muted-foreground" data-testid="plugins-market-empty">
       {plugins.market.length === 0 ? t('plugins.market.empty') : t('plugins.market.noMatch')}
