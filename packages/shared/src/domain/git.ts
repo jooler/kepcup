@@ -128,3 +128,73 @@ export const gitMutationResultSchema = z.object({
   ok: z.literal(true),
 });
 export type GitMutationResult = z.infer<typeof gitMutationResultSchema>;
+
+// --- branches / tags / remotes / stashes --------------------------------------
+
+export const gitBranchSchema = z.object({
+  /** Local branch name (`main`) or remote-tracking short name (`origin/main`). */
+  name: z.string(),
+  isRemote: z.boolean(),
+  isCurrent: z.boolean(),
+  /** Upstream short name for local branches, else null. */
+  upstream: z.string().nullable(),
+  hash: z.string(),
+});
+export type GitBranch = z.infer<typeof gitBranchSchema>;
+
+export const gitBranchesResultSchema = z.object({
+  branches: z.array(gitBranchSchema),
+  detached: z.boolean(),
+  currentRef: z.string().nullable(),
+});
+export type GitBranchesResult = z.infer<typeof gitBranchesResultSchema>;
+
+export const gitTagSchema = z.object({
+  name: z.string(),
+  hash: z.string(),
+});
+export type GitTag = z.infer<typeof gitTagSchema>;
+
+export const gitTagsResultSchema = z.object({
+  tags: z.array(gitTagSchema),
+});
+export type GitTagsResult = z.infer<typeof gitTagsResultSchema>;
+
+export const gitRemoteSchema = z.object({
+  name: z.string(),
+  fetchUrl: z.string(),
+  pushUrl: z.string(),
+});
+export type GitRemote = z.infer<typeof gitRemoteSchema>;
+
+export const gitRemotesResultSchema = z.object({
+  remotes: z.array(gitRemoteSchema),
+});
+export type GitRemotesResult = z.infer<typeof gitRemotesResultSchema>;
+
+export const gitStashSchema = z.object({
+  /** Position in the stash stack (`stash@{index}`). */
+  index: z.number().int().nonnegative(),
+  ref: z.string(),
+  hash: z.string(),
+  /** First parent commit (base the stash was created from), else null. */
+  parent: z.string().nullable(),
+  /** Third parent commit holding untracked files (`--include-untracked`), else null. */
+  untracked: z.string().nullable().default(null),
+  message: z.string(),
+  /** Stash creation time in epoch milliseconds. */
+  createdAt: z.number().int().nonnegative(),
+});
+export type GitStash = z.infer<typeof gitStashSchema>;
+
+export const gitStashesResultSchema = z.object({
+  stashes: z.array(gitStashSchema),
+});
+export type GitStashesResult = z.infer<typeof gitStashesResultSchema>;
+
+export const gitStashPushResultSchema = z.object({
+  ok: z.literal(true),
+  /** False when git reported there was nothing to stash. */
+  stashed: z.boolean(),
+});
+export type GitStashPushResult = z.infer<typeof gitStashPushResultSchema>;

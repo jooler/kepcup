@@ -3,7 +3,8 @@
     Check,
     ChevronDown,
     ChevronRight,
-    Ellipsis,
+    Folder,
+    FolderOpen,
     Loader2,
     Lock,
     Minus,
@@ -13,7 +14,8 @@
     X,
   } from '@lucide/svelte';
   import { tick, untrack } from 'svelte';
-  import type { GitChangedFile, GitStatusResult } from '@kepcup/shared';
+  import { SvelteSet } from 'svelte/reactivity';
+  import type { GitChangedFile, GitRemotesResult, GitStatusResult } from '@kepcup/shared';
   import { GIT_COMMIT_MESSAGE_MAX_CHARS } from '@kepcup/shared';
   import { errorText, t, type MessageKey } from '$lib/i18n';
   import { connections, type SourceId } from '$lib/rpc/connections.svelte';
@@ -34,9 +36,11 @@
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import GitFileRow from './GitFileRow.svelte';
   import GitGraphView from './GitGraphView.svelte';
+  import GitActionsMenu from './GitActionsMenu.svelte';
   import type { GitFileRowAction } from './git-row-types';
   import { gitTabStateFor, gitTabStateKey } from './git-tab-state.svelte';
   import {
+    buildGitTreeRows,
     clampGitGraphHeight,
     defaultGitGraphHeight,
     GIT_GRAPH_DEFAULT_RATIO,
@@ -44,7 +48,10 @@
     gitCommitTargetLabel,
     gitGraphHeightBounds,
     groupGitChanges,
+    planGitPush,
     uniqueChangedCount,
+    type GitGroupKey,
+    type GitTreeRow,
   } from './git-tab';
 
   /**
@@ -81,7 +88,6 @@
     onAvailabilityChange?: (available: boolean) => void;
   } = $props();
 
-  type GitGroupKey = 'conflicts' | 'staged' | 'changes';
   interface GitSection {
     kind: GitGroupKey;
     labelKey: MessageKey;
@@ -114,6 +120,8 @@
   let composing = $state(false);
   let busyAction = $state<string | null>(null);
   let noStagedOpen = $state(false);
+  let noStagedMode = $state<'commit' | 'push'>('commit');
+  const collapsedFolders = new SvelteSet<string>();
   let discardTarget = $state<{
     paths: string[];
     singlePath: string | null;
@@ -122,9 +130,11 @@
   let discarding = $state(false);
   const endpointReadOnly = ENDPOINT_KIND !== 'desktop';
   const writesDisabled = $derived(readOnly || endpointReadOnly);
+  const sortBy = $derived(tabState.sortBy);
+  const viewMode = $derived(tabState.viewMode);
 
   const repoStatus = $derived(status !== null && status.isRepo ? status : null);
-  const groups = $derived(groupGitChanges(repoStatus?.files ?? []));
+  const groups = $derived(groupGitChanges(repoStatus?.files ?? [], sortBy));
   const conflicts = $derived(groups.conflicts);
   const staged = $derived(groups.staged);
   const changes = $derived(groups.changes);
@@ -146,6 +156,18 @@
     return list;
   });
   const changedCount = $derived(repoStatus !== null ? uniqueChangedCount(repoStatus.files) : 0);
+  const treeRows = $derived.by((): Partial<Record<GitGroupKey, GitTreeRow[]>> => {
+    if (viewMode !== 'tree') return {};
+    const map: Partial<Record<GitGroupKey, GitTreeRow[]>> = {};
+    for (const section of sections) {
+      map[section.kind] = buildGitTreeRows(
+        section.items,
+        (folderPath) => collapsedFolders.has(`${section.kind}:${folderPath}`),
+        { sortBy },
+      );
+    }
+    return map;
+  });
   const isMac = IS_MAC_DESKTOP;
   const commitKeyLabel = $derived(isMac ? '⌘Enter' : 'Ctrl+Enter');
   const commitTarget = $derived(repoStatus !== null ? gitCommitTargetLabel(repoStatus) : null);
@@ -167,7 +189,19 @@
       (hasStaged || hasChanges) &&
       !hasConflicts,
   );
+  const canAmend = $derived(
+    !writesDisabled &&
+      !committing &&
+      busyAction === null &&
+      repoStatus !== null &&
+      repoStatus.head !== null &&
+      (hasStaged || message.trim().length > 0) &&
+      !hasConflicts,
+  );
   const actionsDisabled = $derived(busyAction !== null || committing);
+  const canStageAll = $derived(!writesDisabled && !actionsDisabled && hasChanges);
+  const canUnstageAll = $derived(!writesDisabled && !actionsDisabled && hasStaged);
+  const canDiscardAll = $derived(!writesDisabled && !actionsDisabled && trackedChanges.length > 0);
   const graphHeightBounds = $derived(gitGraphHeightBounds(containerHeight));
   const effectiveGraphHeight = $derived.by((): number | null => {
     if (graphCollapsed) return GIT_GRAPH_HEADER_HEIGHT;
@@ -309,11 +343,12 @@
     return errorText(code, t(fallbackKey));
   }
 
-  async function performCommit(stageAll: boolean): Promise<void> {
-    if (tabState.committing) return;
-    if (message.trim().length === 0) {
+  async function performCommit(options: { stageAll: boolean; amend?: boolean }): Promise<boolean> {
+    if (tabState.committing) return false;
+    const amend = options.amend === true;
+    if (message.trim().length === 0 && !amend) {
       tabState.commitError = t('gitTab.commitEmpty');
-      return;
+      return false;
     }
     tabState.committing = true;
     tabState.commitError = null;
@@ -321,16 +356,20 @@
       await callGit('git.commit', {
         conversationId,
         message,
-        stageAll,
+        stageAll: options.stageAll,
+        amend,
       });
       noStagedOpen = false;
+      noStagedMode = 'commit';
       setMessage('');
       tabState.graphReloadKey += 1;
       tabState.statusReloadKey += 1;
       await tick();
       if (!destroyed) textareaEl?.focus({ preventScroll: true });
+      return true;
     } catch (error) {
       tabState.commitError = operationError(error, 'gitTab.commitFailed');
+      return false;
     } finally {
       tabState.committing = false;
     }
@@ -339,20 +378,99 @@
   async function commitPrimary(): Promise<void> {
     if (!canCommit) return;
     if (hasStaged) {
-      await performCommit(false);
+      await performCommit({ stageAll: false });
       return;
     }
+    noStagedMode = 'commit';
     noStagedOpen = true;
   }
 
   async function confirmNoStagedCommit(): Promise<void> {
+    const mode = noStagedMode;
     noStagedOpen = false;
-    await performCommit(true);
+    const ok = await performCommit({ stageAll: true });
+    if (ok && mode === 'push') await pushAfterCommit();
   }
 
   async function commitAll(): Promise<void> {
     if (!canCommit) return;
-    await performCommit(true);
+    await performCommit({ stageAll: true });
+  }
+
+  async function commitAmend(): Promise<void> {
+    if (!canAmend) return;
+    await performCommit({ stageAll: false, amend: true });
+  }
+
+  async function pushAfterCommit(): Promise<void> {
+    if (repoStatus === null) return;
+    try {
+      const { remotes } = (await callGit('git.remotes', {
+        conversationId,
+      })) as GitRemotesResult;
+      const plan = planGitPush({
+        branch: repoStatus.branch,
+        detached: repoStatus.detached,
+        upstream: repoStatus.upstream,
+        remotes,
+      });
+      if (plan.kind === 'no-branch') {
+        toast.error(t('gitTab.pushNoBranch'));
+        return;
+      }
+      if (plan.kind === 'no-remote') {
+        toast.error(t('gitTab.pushNoRemote'));
+        return;
+      }
+      await callGit('git.push', { conversationId, ...plan.plan, force: false });
+      toast.success(t('gitTab.pushSuccess'));
+      tabState.statusReloadKey += 1;
+      tabState.graphReloadKey += 1;
+    } catch (error) {
+      toast.error(operationError(error, 'gitTab.pushFailed'));
+    }
+  }
+
+  async function commitAndPush(): Promise<void> {
+    if (!canCommit) return;
+    if (hasStaged) {
+      if (await performCommit({ stageAll: false })) await pushAfterCommit();
+      return;
+    }
+    noStagedMode = 'push';
+    noStagedOpen = true;
+  }
+
+  function handleMenuCommit(mode: 'commit' | 'commitAll' | 'amend' | 'commitAndPush'): void {
+    if (mode === 'commit') void commitPrimary();
+    else if (mode === 'commitAll') void commitAll();
+    else if (mode === 'amend') void commitAmend();
+    else void commitAndPush();
+  }
+
+  function reloadAll(): void {
+    tabState.statusReloadKey += 1;
+    tabState.graphReloadKey += 1;
+  }
+
+  function stageAllFromMenu(): void {
+    stagePaths(
+      changes.map((entry) => entry.path),
+      'stage-all',
+    );
+  }
+
+  function unstageAllFromMenu(): void {
+    unstageFiles(
+      staged.map((entry) => ({ path: entry.path, originalPath: entry.originalPath })),
+      'unstage-all',
+    );
+  }
+
+  function toggleFolder(kind: GitGroupKey, folderPath: string): void {
+    const key = `${kind}:${folderPath}`;
+    if (collapsedFolders.has(key)) collapsedFolders.delete(key);
+    else collapsedFolders.add(key);
   }
 
   async function runMutation(
@@ -647,53 +765,29 @@
             aria-hidden="true"
           />
         </button>
-        <DropdownMenu.Root>
-          <DropdownMenu.Trigger
-            class="flex size-6 cursor-pointer items-center justify-center rounded-[4px] text-muted-foreground hover:bg-accent hover:text-foreground"
-            title={t('gitTab.moreActions')}
-            aria-label={t('gitTab.moreActions')}
-            data-testid={`${testid}-more`}
-          >
-            <Ellipsis class="size-3.5" aria-hidden="true" />
-          </DropdownMenu.Trigger>
-          <DropdownMenu.Content class="min-w-48" align="end">
-            <DropdownMenu.Item
-              disabled={writesDisabled || !hasChanges || actionsDisabled}
-              onSelect={() =>
-                stagePaths(
-                  changes.map((entry) => entry.path),
-                  'stage-all',
-                )}
-              data-testid={`${testid}-menu-stage-all`}
-            >
-              <Plus class="size-3.5" aria-hidden="true" />
-              {t('gitTab.stageAll')}
-            </DropdownMenu.Item>
-            <DropdownMenu.Item
-              disabled={writesDisabled || !hasStaged || actionsDisabled}
-              onSelect={() =>
-                unstageFiles(
-                  staged.map((entry) => ({
-                    path: entry.path,
-                    originalPath: entry.originalPath,
-                  })),
-                  'unstage-all',
-                )}
-              data-testid={`${testid}-menu-unstage-all`}
-            >
-              <Minus class="size-3.5" aria-hidden="true" />
-              {t('gitTab.unstageAll')}
-            </DropdownMenu.Item>
-            <DropdownMenu.Item
-              disabled={writesDisabled || trackedChanges.length === 0 || actionsDisabled}
-              onSelect={discardGroup}
-              data-testid={`${testid}-menu-discard-all`}
-            >
-              <Undo2 class="size-3.5" aria-hidden="true" />
-              {t('gitTab.discardAll')}
-            </DropdownMenu.Item>
-          </DropdownMenu.Content>
-        </DropdownMenu.Root>
+        <GitActionsMenu
+          {conversationId}
+          {source}
+          {testid}
+          {repoStatus}
+          {writesDisabled}
+          {actionsDisabled}
+          {canCommit}
+          {canAmend}
+          {canStageAll}
+          {canUnstageAll}
+          {canDiscardAll}
+          {sortBy}
+          {viewMode}
+          onSortChange={(value) => (tabState.sortBy = value)}
+          onViewChange={(value) => (tabState.viewMode = value)}
+          onCommit={handleMenuCommit}
+          onStageAll={stageAllFromMenu}
+          onUnstageAll={unstageAllFromMenu}
+          onDiscardAll={discardGroup}
+          onChanged={reloadAll}
+          onOpenCommitFile={openCommitFile}
+        />
       </div>
     </div>
 
@@ -771,6 +865,20 @@
                 data-testid={`${testid}-menu-commit-all`}
               >
                 {t('gitTab.commitAll')}
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                disabled={!canAmend}
+                onSelect={() => void commitAmend()}
+                data-testid={`${testid}-menu-commit-amend`}
+              >
+                {t('gitTab.commitAmend')}
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                disabled={!canCommit}
+                onSelect={() => void commitAndPush()}
+                data-testid={`${testid}-menu-commit-push`}
+              >
+                {t('gitTab.commitAndPush')}
               </DropdownMenu.Item>
             </DropdownMenu.Content>
           </DropdownMenu.Root>
@@ -917,19 +1025,78 @@
               </div>
 
               {#if !collapsed[section.kind]}
-                <div role="list">
-                  {#each section.items as entry, index (`${section.kind}:${entry.path}:${entry.staged}:${index}`)}
-                    <GitFileRow
-                      path={entry.path}
-                      originalPath={entry.originalPath}
-                      status={entry.status}
-                      actions={rowActions(entry, section.kind)}
-                      disabled={actionsDisabled}
-                      onOpen={() => openEntry(entry)}
-                      testid={`${testid}-file-${section.kind}-${index}`}
-                    />
-                  {/each}
-                </div>
+                {#if viewMode === 'tree'}
+                  <div role="list" data-testid={`${testid}-tree-${section.kind}`}>
+                    {#each treeRows[section.kind] ?? [] as row, rowIndex (`${section.kind}:${row.kind}:${row.kind === 'folder' ? row.path : `${row.entry.path}:${row.entry.staged ? 's' : 'w'}`}:${rowIndex}`)}
+                      {#if row.kind === 'folder'}
+                        {@const folderKey = `${section.kind}:${row.path}`}
+                        {@const folderCollapsed = collapsedFolders.has(folderKey)}
+                        <div
+                          role="listitem"
+                          class="group/folder flex h-[22px] w-full items-center text-[13px] leading-[22px] hover:bg-accent/70"
+                          data-testid={`${testid}-folder-${section.kind}-${row.path}`}
+                        >
+                          <button
+                            type="button"
+                            aria-expanded={!folderCollapsed}
+                            class="flex min-w-0 flex-1 cursor-pointer items-center gap-1 overflow-hidden text-left outline-none focus-visible:bg-accent/70"
+                            style={`padding-left: ${String(6 + row.depth * 12)}px;`}
+                            onclick={() => toggleFolder(section.kind, row.path)}
+                          >
+                            <span
+                              class="flex size-4 shrink-0 items-center justify-center text-muted-foreground"
+                            >
+                              {#if folderCollapsed}
+                                <ChevronRight class="size-3.5" aria-hidden="true" />
+                              {:else}
+                                <ChevronDown class="size-3.5" aria-hidden="true" />
+                              {/if}
+                            </span>
+                            {#if folderCollapsed}
+                              <Folder
+                                class="size-4 shrink-0 text-muted-foreground"
+                                aria-hidden="true"
+                              />
+                            {:else}
+                              <FolderOpen
+                                class="size-4 shrink-0 text-muted-foreground"
+                                aria-hidden="true"
+                              />
+                            {/if}
+                            <span class="truncate text-foreground/90">{row.name}</span>
+                            <span class="ml-1 text-[11px] text-muted-foreground">{row.count}</span>
+                          </button>
+                        </div>
+                      {:else}
+                        <GitFileRow
+                          path={row.entry.path}
+                          originalPath={row.entry.originalPath}
+                          status={row.entry.status}
+                          actions={rowActions(row.entry, section.kind)}
+                          disabled={actionsDisabled}
+                          showDir={false}
+                          indent={row.depth * 12 + 8}
+                          onOpen={() => openEntry(row.entry)}
+                          testid={`${testid}-file-${section.kind}-tree-${rowIndex}`}
+                        />
+                      {/if}
+                    {/each}
+                  </div>
+                {:else}
+                  <div role="list">
+                    {#each section.items as entry, index (`${section.kind}:${entry.path}:${entry.staged}:${index}`)}
+                      <GitFileRow
+                        path={entry.path}
+                        originalPath={entry.originalPath}
+                        status={entry.status}
+                        actions={rowActions(entry, section.kind)}
+                        disabled={actionsDisabled}
+                        onOpen={() => openEntry(entry)}
+                        testid={`${testid}-file-${section.kind}-${index}`}
+                      />
+                    {/each}
+                  </div>
+                {/if}
               {/if}
             </section>
           {/each}
@@ -942,6 +1109,10 @@
             </p>
           {/if}
         </div>
+      {:else}
+        <p class="px-3 py-3 text-xs text-muted-foreground" data-testid={`${testid}-empty`}>
+          {t('gitTab.empty')}
+        </p>
       {/if}
     {/if}
   </section>

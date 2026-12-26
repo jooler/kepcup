@@ -14,6 +14,8 @@
     disabled = false,
     testid,
     selected = false,
+    showDir = true,
+    indent = 0,
     oncontextmenu = undefined,
   }: {
     path: string;
@@ -24,6 +26,10 @@
     disabled?: boolean;
     testid?: string;
     selected?: boolean;
+    /** Tree view shows the directory through folder rows, so file rows hide it. */
+    showDir?: boolean;
+    /** Extra left inset in px (tree depth). */
+    indent?: number;
     oncontextmenu?: (event: MouseEvent) => void;
   } = $props();
 
@@ -54,7 +60,8 @@
 >
   <button
     type="button"
-    class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 overflow-hidden py-0 pr-1 pl-2 text-left text-[13px] leading-[22px] outline-none select-none focus-visible:bg-accent/70 disabled:cursor-default disabled:opacity-50"
+    class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 overflow-hidden py-0 pr-1 text-left text-[13px] leading-[22px] outline-none select-none focus-visible:bg-accent/70 disabled:cursor-default disabled:opacity-50"
+    style={`padding-left: ${String(8 + indent)}px;`}
     {title}
     aria-label={`${parts.name}, ${statusLabel}${parts.dir.length > 0 ? `, ${parts.dir}` : ''}`}
     {disabled}
@@ -65,7 +72,7 @@
       <span class="truncate {status === 'deleted' ? 'line-through decoration-current/70' : ''}">
         {parts.name}
       </span>
-      {#if parts.dir.length > 0}
+      {#if showDir && parts.dir.length > 0}
         <span class="ml-1.5 truncate text-[0.9em] text-muted-foreground opacity-80"
           >{parts.dir}</span
         >

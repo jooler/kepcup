@@ -52,6 +52,11 @@ function laneX(lane: number): number {
   return lane * GIT_GRAPH_LANE_WIDTH + GIT_GRAPH_LANE_WIDTH / 2;
 }
 
+/** Horizontal centre (px) of a graph lane; used for nodes and expanded-row lines. */
+export function gitGraphLaneX(lane: number): number {
+  return laneX(lane);
+}
+
 function verticalPath(lane: number, y1: number, y2: number): string {
   return `M ${String(laneX(lane))} ${String(y1)} L ${String(laneX(lane))} ${String(y2)}`;
 }
@@ -211,4 +216,24 @@ export function appendUniqueCommits(
 export function graphColorVar(color: number): string {
   const index = ((color % GIT_GRAPH_LANE_COLORS) + GIT_GRAPH_LANE_COLORS) % GIT_GRAPH_LANE_COLORS;
   return `var(--git-graph-${String(index + 1)})`;
+}
+
+export interface GitGraphContinuationLane {
+  /** Output-lane index (same x as the next row's input lane). */
+  lane: number;
+  color: number;
+}
+
+/**
+ * Vertical lanes that must run through an expanded commit's file list so the
+ * graph lines stay unbroken between this row and the next commit row. Empty
+ * for the last loaded row (nothing below it to connect to yet).
+ */
+export function graphRowContinuationLanes(
+  rows: readonly GitGraphRow[],
+  rowIndex: number,
+): GitGraphContinuationLane[] {
+  const row = rows[rowIndex];
+  if (row === undefined || rowIndex >= rows.length - 1) return [];
+  return row.outputLanes.map((lane, index) => ({ lane: index, color: lane.color }));
 }

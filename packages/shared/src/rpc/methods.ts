@@ -1,13 +1,18 @@
 import { z } from 'zod';
 import { agentCatalogEntrySchema } from '../domain/agent-catalog.js';
 import {
+  gitBranchesResultSchema,
   gitCommitFilesResultSchema,
   gitCommitResultSchema,
   gitDiffResultSchema,
   gitLogFilterSchema,
   gitLogResultSchema,
   gitMutationResultSchema,
+  gitRemotesResultSchema,
+  gitStashesResultSchema,
+  gitStashPushResultSchema,
   gitStatusResultSchema,
+  gitTagsResultSchema,
 } from '../domain/git.js';
 import { askUserValuesSchema } from '../domain/ask-user.js';
 import { COMPUTER_INVOKE_METHODS, computerProviderCapabilitiesSchema } from '../domain/computer.js';
@@ -2359,11 +2364,169 @@ export const gitCommitInputSchema = z.object({
   message: z.string().max(GIT_COMMIT_MESSAGE_MAX_CHARS),
   /** Stage all working-tree changes in the workdir subtree before committing. */
   stageAll: z.boolean().default(false),
+  /** Amend the last commit (`--amend`); an empty message reuses the previous one. */
+  amend: z.boolean().default(false),
 });
 export const gitStageOutputSchema = gitMutationResultSchema;
 export const gitUnstageOutputSchema = gitMutationResultSchema;
 export const gitDiscardOutputSchema = gitMutationResultSchema;
 export const gitCommitOutputSchema = gitCommitResultSchema;
+
+// --- git branches / tags / remotes / stashes / network ----------------------
+
+function hasControlChar(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/** Ref token (branch / tag / remote ref / sha) accepted by git commands. */
+export function isSafeGitRefName(value: string): boolean {
+  if (value.length === 0 || value.length > 255) return false;
+  if (
+    value.startsWith('-') ||
+    value.startsWith('/') ||
+    value.endsWith('/') ||
+    value.endsWith('.') ||
+    value.endsWith('.lock')
+  ) {
+    return false;
+  }
+  if (value.includes('..') || value.includes('//') || value.includes('@{')) return false;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x20 || code === 0x7f) return false;
+    if ('~^:?*[\\'.includes(value[index]!)) return false;
+  }
+  return true;
+}
+
+const gitRefNameSchema = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine(isSafeGitRefName, 'Invalid git ref name');
+
+const gitRemoteNameSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, 'Invalid remote name');
+
+const gitRemoteUrlSchema = z
+  .string()
+  .min(1)
+  .max(2048)
+  .refine((value) => !hasControlChar(value) && !value.startsWith('-'), 'Invalid remote URL');
+
+const gitStashMessageSchema = z.string().max(500);
+
+// Local-only read RPCs (shared read surface, conversation-scoped like git.log).
+export const gitBranchesInputSchema = z.object({ conversationId: z.string().min(1) });
+export const gitBranchesOutputSchema = gitBranchesResultSchema;
+export const gitTagsInputSchema = z.object({ conversationId: z.string().min(1) });
+export const gitTagsOutputSchema = gitTagsResultSchema;
+export const gitRemotesInputSchema = z.object({ conversationId: z.string().min(1) });
+export const gitRemotesOutputSchema = gitRemotesResultSchema;
+export const gitStashesInputSchema = z.object({ conversationId: z.string().min(1) });
+export const gitStashesOutputSchema = gitStashesResultSchema;
+
+// Local desktop-only mutations and network operations.
+export const gitCheckoutInputSchema = z.object({
+  conversationId: z.string().min(1),
+  /** Existing branch / remote branch / tag / commit, or the new branch name when `create` is true. */
+  ref: gitRefNameSchema,
+  /** Create a new branch named `ref` and check it out. */
+  create: z.boolean().default(false),
+  /** Optional start point when creating a branch (defaults to HEAD). */
+  startPoint: gitRefNameSchema.nullable().optional(),
+});
+export const gitCheckoutOutputSchema = gitMutationResultSchema;
+export const gitPullInputSchema = z.object({ conversationId: z.string().min(1) });
+export const gitPullOutputSchema = gitMutationResultSchema;
+export const gitPushInputSchema = z.object({
+  conversationId: z.string().min(1),
+  remote: gitRefNameSchema.optional(),
+  branch: gitRefNameSchema.optional(),
+  setUpstream: z.boolean().default(false),
+  /** Uses `--force-with-lease` (never a bare `--force`). */
+  force: z.boolean().default(false),
+});
+export const gitPushOutputSchema = gitMutationResultSchema;
+export const gitFetchInputSchema = z.object({
+  conversationId: z.string().min(1),
+  remote: gitRefNameSchema.optional(),
+});
+export const gitFetchOutputSchema = gitMutationResultSchema;
+export const gitBranchCreateInputSchema = z.object({
+  conversationId: z.string().min(1),
+  name: gitRefNameSchema,
+  checkout: z.boolean().default(false),
+  startPoint: gitRefNameSchema.nullable().optional(),
+});
+export const gitBranchCreateOutputSchema = gitMutationResultSchema;
+export const gitBranchDeleteInputSchema = z.object({
+  conversationId: z.string().min(1),
+  name: gitRefNameSchema,
+  force: z.boolean().default(false),
+});
+export const gitBranchDeleteOutputSchema = gitMutationResultSchema;
+export const gitBranchRenameInputSchema = z.object({
+  conversationId: z.string().min(1),
+  oldName: gitRefNameSchema,
+  newName: gitRefNameSchema,
+});
+export const gitBranchRenameOutputSchema = gitMutationResultSchema;
+export const gitUndoCommitInputSchema = z.object({ conversationId: z.string().min(1) });
+export const gitUndoCommitOutputSchema = gitMutationResultSchema;
+export const gitRemoteAddInputSchema = z.object({
+  conversationId: z.string().min(1),
+  name: gitRemoteNameSchema,
+  url: gitRemoteUrlSchema,
+});
+export const gitRemoteAddOutputSchema = gitMutationResultSchema;
+export const gitRemoteSetUrlInputSchema = z.object({
+  conversationId: z.string().min(1),
+  name: gitRemoteNameSchema,
+  url: gitRemoteUrlSchema,
+});
+export const gitRemoteSetUrlOutputSchema = gitMutationResultSchema;
+export const gitRemoteRemoveInputSchema = z.object({
+  conversationId: z.string().min(1),
+  name: gitRemoteNameSchema,
+});
+export const gitRemoteRemoveOutputSchema = gitMutationResultSchema;
+export const gitStashPushInputSchema = z.object({
+  conversationId: z.string().min(1),
+  message: gitStashMessageSchema.optional(),
+  includeUntracked: z.boolean().default(false),
+});
+export const gitStashPushOutputSchema = gitStashPushResultSchema;
+export const gitStashApplyInputSchema = z.object({
+  conversationId: z.string().min(1),
+  index: z.number().int().min(0).max(999),
+  pop: z.boolean().default(false),
+});
+export const gitStashApplyOutputSchema = gitMutationResultSchema;
+export const gitStashDropInputSchema = z.object({
+  conversationId: z.string().min(1),
+  index: z.number().int().min(0).max(999),
+});
+export const gitStashDropOutputSchema = gitMutationResultSchema;
+export const gitTagCreateInputSchema = z.object({
+  conversationId: z.string().min(1),
+  name: gitRefNameSchema,
+  message: gitStashMessageSchema.optional(),
+  target: gitRefNameSchema.nullable().optional(),
+});
+export const gitTagCreateOutputSchema = gitMutationResultSchema;
+export const gitTagDeleteInputSchema = z.object({
+  conversationId: z.string().min(1),
+  name: gitRefNameSchema,
+});
+export const gitTagDeleteOutputSchema = gitMutationResultSchema;
 
 // --- environment (P06) -------------------------------------------------------
 
@@ -3782,6 +3945,26 @@ export const rpcMethodSchemas = {
   'git.unstage': { input: gitUnstageInputSchema, output: gitUnstageOutputSchema },
   'git.discard': { input: gitDiscardInputSchema, output: gitDiscardOutputSchema },
   'git.commit': { input: gitCommitInputSchema, output: gitCommitOutputSchema },
+  'git.branches': { input: gitBranchesInputSchema, output: gitBranchesOutputSchema },
+  'git.tags': { input: gitTagsInputSchema, output: gitTagsOutputSchema },
+  'git.remotes': { input: gitRemotesInputSchema, output: gitRemotesOutputSchema },
+  'git.stashes': { input: gitStashesInputSchema, output: gitStashesOutputSchema },
+  'git.checkout': { input: gitCheckoutInputSchema, output: gitCheckoutOutputSchema },
+  'git.pull': { input: gitPullInputSchema, output: gitPullOutputSchema },
+  'git.push': { input: gitPushInputSchema, output: gitPushOutputSchema },
+  'git.fetch': { input: gitFetchInputSchema, output: gitFetchOutputSchema },
+  'git.branchCreate': { input: gitBranchCreateInputSchema, output: gitBranchCreateOutputSchema },
+  'git.branchDelete': { input: gitBranchDeleteInputSchema, output: gitBranchDeleteOutputSchema },
+  'git.branchRename': { input: gitBranchRenameInputSchema, output: gitBranchRenameOutputSchema },
+  'git.undoCommit': { input: gitUndoCommitInputSchema, output: gitUndoCommitOutputSchema },
+  'git.remoteAdd': { input: gitRemoteAddInputSchema, output: gitRemoteAddOutputSchema },
+  'git.remoteSetUrl': { input: gitRemoteSetUrlInputSchema, output: gitRemoteSetUrlOutputSchema },
+  'git.remoteRemove': { input: gitRemoteRemoveInputSchema, output: gitRemoteRemoveOutputSchema },
+  'git.stashPush': { input: gitStashPushInputSchema, output: gitStashPushOutputSchema },
+  'git.stashApply': { input: gitStashApplyInputSchema, output: gitStashApplyOutputSchema },
+  'git.stashDrop': { input: gitStashDropInputSchema, output: gitStashDropOutputSchema },
+  'git.tagCreate': { input: gitTagCreateInputSchema, output: gitTagCreateOutputSchema },
+  'git.tagDelete': { input: gitTagDeleteInputSchema, output: gitTagDeleteOutputSchema },
 
   'environment.list': { input: voidInput, output: environmentListOutputSchema },
   'environment.remove': { input: environmentInstallIdInputSchema, output: okOutput },
@@ -4774,6 +4957,26 @@ export const APP_METHODS = [
   'git.unstage',
   'git.discard',
   'git.commit',
+  'git.branches',
+  'git.tags',
+  'git.remotes',
+  'git.stashes',
+  'git.checkout',
+  'git.pull',
+  'git.push',
+  'git.fetch',
+  'git.branchCreate',
+  'git.branchDelete',
+  'git.branchRename',
+  'git.undoCommit',
+  'git.remoteAdd',
+  'git.remoteSetUrl',
+  'git.remoteRemove',
+  'git.stashPush',
+  'git.stashApply',
+  'git.stashDrop',
+  'git.tagCreate',
+  'git.tagDelete',
   'environment.list',
   'environment.remove',
   'environment.recheck',

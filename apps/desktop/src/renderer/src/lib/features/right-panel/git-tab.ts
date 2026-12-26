@@ -1,4 +1,4 @@
-import type { GitChangedFile, GitFileStatus, GitStatusResult } from '@kepcup/shared';
+import type { GitChangedFile, GitFileStatus, GitRemote, GitStatusResult } from '@kepcup/shared';
 import type { MessageKey } from '$lib/i18n';
 
 /**
@@ -83,13 +83,50 @@ export function gitStatusBadge(status: GitFileStatus): GitStatusBadge {
   }
 }
 
+export type GitGroupKey = 'conflicts' | 'staged' | 'changes';
+
 export interface GitChangeGroups {
   conflicts: GitChangedFile[];
   staged: GitChangedFile[];
   changes: GitChangedFile[];
 }
 
-export function groupGitChanges(files: readonly GitChangedFile[]): GitChangeGroups {
+export type GitSortBy = 'name' | 'path' | 'status';
+export type GitViewMode = 'list' | 'tree';
+
+function gitBaseName(rawPath: string): string {
+  return splitGitPath(rawPath).name;
+}
+
+function gitFileComparator(
+  sortBy: GitSortBy,
+): (left: GitChangedFile, right: GitChangedFile) => number {
+  if (sortBy === 'name') {
+    return (left, right) =>
+      gitBaseName(left.path).localeCompare(gitBaseName(right.path), undefined, {
+        numeric: true,
+        sensitivity: 'base',
+      }) || left.path.localeCompare(right.path);
+  }
+  if (sortBy === 'status') {
+    return (left, right) =>
+      gitStatusBadge(left.status).letter.localeCompare(gitStatusBadge(right.status).letter) ||
+      left.path.localeCompare(right.path);
+  }
+  return (left, right) => left.path.localeCompare(right.path);
+}
+
+export function sortGitFiles(
+  files: readonly GitChangedFile[],
+  sortBy: GitSortBy = 'path',
+): GitChangedFile[] {
+  return [...files].sort(gitFileComparator(sortBy));
+}
+
+export function groupGitChanges(
+  files: readonly GitChangedFile[],
+  sortBy: GitSortBy = 'path',
+): GitChangeGroups {
   const conflicts: GitChangedFile[] = [];
   const staged: GitChangedFile[] = [];
   const changes: GitChangedFile[] = [];
@@ -98,17 +135,141 @@ export function groupGitChanges(files: readonly GitChangedFile[]): GitChangeGrou
     else if (file.staged) staged.push(file);
     else changes.push(file);
   }
-  const byPath = (left: GitChangedFile, right: GitChangedFile): number =>
-    left.path.localeCompare(right.path);
-  conflicts.sort(byPath);
-  staged.sort(byPath);
-  changes.sort(byPath);
+  const compare = gitFileComparator(sortBy);
+  conflicts.sort(compare);
+  staged.sort(compare);
+  changes.sort(compare);
   return { conflicts, staged, changes };
 }
 
 /** Unique changed paths (a path staged and modified again counts once). */
 export function uniqueChangedCount(files: readonly GitChangedFile[]): number {
   return new Set(files.map((file) => file.path)).size;
+}
+
+// --- tree view -----------------------------------------------------------------
+
+export interface GitTreeFolderRow {
+  kind: 'folder';
+  /** Folder path relative to the workdir root, `/` separators. */
+  path: string;
+  name: string;
+  depth: number;
+  /** Number of changed files nested under this folder. */
+  count: number;
+}
+
+export interface GitTreeFileRow {
+  kind: 'file';
+  entry: GitChangedFile;
+  depth: number;
+}
+
+export type GitTreeRow = GitTreeFolderRow | GitTreeFileRow;
+
+interface GitTreeNode {
+  folders: Map<string, GitTreeNode>;
+  files: GitChangedFile[];
+}
+
+function countTreeFiles(node: GitTreeNode): number {
+  let count = node.files.length;
+  for (const child of node.folders.values()) count += countTreeFiles(child);
+  return count;
+}
+
+/**
+ * Flattens changed files into VS Code-like tree rows: folder rows first, then
+ * files, respecting collapsed folders. A folder's collapsed state is keyed by
+ * its workdir-relative path via `isCollapsed`.
+ */
+export function buildGitTreeRows(
+  files: readonly GitChangedFile[],
+  isCollapsed: (folderPath: string) => boolean,
+  options: { sortBy?: GitSortBy } = {},
+): GitTreeRow[] {
+  const root: GitTreeNode = { folders: new Map(), files: [] };
+  for (const entry of files) {
+    const segments = entry.path
+      .replaceAll('\\', '/')
+      .split('/')
+      .filter((segment) => segment.length > 0);
+    if (segments.length === 0) continue;
+    segments.pop();
+    let node = root;
+    let prefix = '';
+    for (const segment of segments) {
+      prefix = prefix.length > 0 ? `${prefix}/${segment}` : segment;
+      let child = node.folders.get(segment);
+      if (child === undefined) {
+        child = { folders: new Map(), files: [] };
+        node.folders.set(segment, child);
+      }
+      node = child;
+    }
+    node.files.push(entry);
+  }
+  const compare = gitFileComparator(options.sortBy ?? 'path');
+  const byName = (left: string, right: string): number =>
+    left.localeCompare(right, undefined, { numeric: true, sensitivity: 'base' });
+  const rows: GitTreeRow[] = [];
+  const walk = (node: GitTreeNode, depth: number, prefix: string): void => {
+    const folderEntries = [...node.folders.entries()].sort(([left], [right]) =>
+      byName(left, right),
+    );
+    for (const [name, child] of folderEntries) {
+      const folderPath = prefix.length > 0 ? `${prefix}/${name}` : name;
+      rows.push({
+        kind: 'folder',
+        path: folderPath,
+        name,
+        depth,
+        count: countTreeFiles(child),
+      });
+      if (!isCollapsed(folderPath)) walk(child, depth + 1, folderPath);
+    }
+    const sortedFiles = [...node.files].sort(compare);
+    for (const entry of sortedFiles) rows.push({ kind: 'file', entry, depth });
+  };
+  walk(root, 0, '');
+  return rows;
+}
+
+// --- push planning -------------------------------------------------------------
+
+export interface GitPushPlan {
+  remote?: string;
+  branch?: string;
+  setUpstream: boolean;
+}
+
+export type GitPushPlanResult =
+  { kind: 'push'; plan: GitPushPlan } | { kind: 'no-branch' } | { kind: 'no-remote' };
+
+/**
+ * Decides how to push the current branch: plain `git push` when an upstream
+ * exists, otherwise `--set-upstream` to origin (or the first remote). Detached
+ * HEAD and missing remotes are reported separately so the UI can explain why.
+ */
+export function planGitPush(input: {
+  branch: string | null;
+  detached: boolean;
+  upstream: string | null;
+  remotes: readonly Pick<GitRemote, 'name'>[];
+}): GitPushPlanResult {
+  if (input.upstream !== null && input.upstream.length > 0) {
+    return { kind: 'push', plan: { setUpstream: false } };
+  }
+  if (input.detached || input.branch === null || input.branch.length === 0) {
+    return { kind: 'no-branch' };
+  }
+  const remote =
+    input.remotes.find((entry) => entry.name === 'origin')?.name ?? input.remotes[0]?.name;
+  if (remote === undefined) return { kind: 'no-remote' };
+  return {
+    kind: 'push',
+    plan: { remote, branch: input.branch, setUpstream: true },
+  };
 }
 
 export function gitDiffScopeLabelKey(file: Pick<GitChangedFile, 'status' | 'staged'>): MessageKey {

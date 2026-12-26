@@ -249,6 +249,46 @@ import {
   gitDiscardOutputSchema,
   gitCommitInputSchema,
   gitCommitOutputSchema,
+  gitBranchesInputSchema,
+  gitBranchesOutputSchema,
+  gitTagsInputSchema,
+  gitTagsOutputSchema,
+  gitRemotesInputSchema,
+  gitRemotesOutputSchema,
+  gitStashesInputSchema,
+  gitStashesOutputSchema,
+  gitCheckoutInputSchema,
+  gitCheckoutOutputSchema,
+  gitPullInputSchema,
+  gitPullOutputSchema,
+  gitPushInputSchema,
+  gitPushOutputSchema,
+  gitFetchInputSchema,
+  gitFetchOutputSchema,
+  gitBranchCreateInputSchema,
+  gitBranchCreateOutputSchema,
+  gitBranchDeleteInputSchema,
+  gitBranchDeleteOutputSchema,
+  gitBranchRenameInputSchema,
+  gitBranchRenameOutputSchema,
+  gitUndoCommitInputSchema,
+  gitUndoCommitOutputSchema,
+  gitRemoteAddInputSchema,
+  gitRemoteAddOutputSchema,
+  gitRemoteSetUrlInputSchema,
+  gitRemoteSetUrlOutputSchema,
+  gitRemoteRemoveInputSchema,
+  gitRemoteRemoveOutputSchema,
+  gitStashPushInputSchema,
+  gitStashPushOutputSchema,
+  gitStashApplyInputSchema,
+  gitStashApplyOutputSchema,
+  gitStashDropInputSchema,
+  gitStashDropOutputSchema,
+  gitTagCreateInputSchema,
+  gitTagCreateOutputSchema,
+  gitTagDeleteInputSchema,
+  gitTagDeleteOutputSchema,
   environmentListOutputSchema,
   environmentInstallIdInputSchema,
   environmentReinstallOutputSchema,
@@ -2280,7 +2320,120 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       services.workdirRuntime!.gitCommit(input.conversationId, {
         message: input.message,
         stageAll: input.stageAll,
+        amend: input.amend,
       }),
+    ),
+    'git.branches': method(gitBranchesInputSchema, gitBranchesOutputSchema, async (input) =>
+      services.workdirRuntime!.gitBranches(input.conversationId),
+    ),
+    'git.tags': method(gitTagsInputSchema, gitTagsOutputSchema, async (input) =>
+      services.workdirRuntime!.gitTags(input.conversationId),
+    ),
+    'git.remotes': method(gitRemotesInputSchema, gitRemotesOutputSchema, async (input) =>
+      services.workdirRuntime!.gitRemotes(input.conversationId),
+    ),
+    'git.stashes': method(gitStashesInputSchema, gitStashesOutputSchema, async (input) =>
+      services.workdirRuntime!.gitStashes(input.conversationId),
+    ),
+    'git.checkout': method(gitCheckoutInputSchema, gitCheckoutOutputSchema, async (input) =>
+      services.workdirRuntime!.gitCheckout(input.conversationId, {
+        ref: input.ref,
+        create: input.create,
+        ...(input.startPoint !== undefined ? { startPoint: input.startPoint } : {}),
+      }),
+    ),
+    'git.pull': method(gitPullInputSchema, gitPullOutputSchema, async (input) =>
+      services.workdirRuntime!.gitPull(input.conversationId),
+    ),
+    'git.push': method(gitPushInputSchema, gitPushOutputSchema, async (input) =>
+      services.workdirRuntime!.gitPush(input.conversationId, {
+        ...(input.remote !== undefined ? { remote: input.remote } : {}),
+        ...(input.branch !== undefined ? { branch: input.branch } : {}),
+        setUpstream: input.setUpstream,
+        force: input.force,
+      }),
+    ),
+    'git.fetch': method(gitFetchInputSchema, gitFetchOutputSchema, async (input) =>
+      services.workdirRuntime!.gitFetch(input.conversationId, {
+        ...(input.remote !== undefined ? { remote: input.remote } : {}),
+      }),
+    ),
+    'git.branchCreate': method(
+      gitBranchCreateInputSchema,
+      gitBranchCreateOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitBranchCreate(input.conversationId, {
+          name: input.name,
+          checkout: input.checkout,
+          ...(input.startPoint !== undefined ? { startPoint: input.startPoint } : {}),
+        }),
+    ),
+    'git.branchDelete': method(
+      gitBranchDeleteInputSchema,
+      gitBranchDeleteOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitBranchDelete(input.conversationId, {
+          name: input.name,
+          force: input.force,
+        }),
+    ),
+    'git.branchRename': method(
+      gitBranchRenameInputSchema,
+      gitBranchRenameOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitBranchRename(input.conversationId, {
+          oldName: input.oldName,
+          newName: input.newName,
+        }),
+    ),
+    'git.undoCommit': method(gitUndoCommitInputSchema, gitUndoCommitOutputSchema, async (input) =>
+      services.workdirRuntime!.gitUndoCommit(input.conversationId),
+    ),
+    'git.remoteAdd': method(gitRemoteAddInputSchema, gitRemoteAddOutputSchema, async (input) =>
+      services.workdirRuntime!.gitRemoteAdd(input.conversationId, {
+        name: input.name,
+        url: input.url,
+      }),
+    ),
+    'git.remoteSetUrl': method(
+      gitRemoteSetUrlInputSchema,
+      gitRemoteSetUrlOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitRemoteSetUrl(input.conversationId, {
+          name: input.name,
+          url: input.url,
+        }),
+    ),
+    'git.remoteRemove': method(
+      gitRemoteRemoveInputSchema,
+      gitRemoteRemoveOutputSchema,
+      async (input) =>
+        services.workdirRuntime!.gitRemoteRemove(input.conversationId, { name: input.name }),
+    ),
+    'git.stashPush': method(gitStashPushInputSchema, gitStashPushOutputSchema, async (input) =>
+      services.workdirRuntime!.gitStashPush(input.conversationId, {
+        ...(input.message !== undefined ? { message: input.message } : {}),
+        includeUntracked: input.includeUntracked,
+      }),
+    ),
+    'git.stashApply': method(gitStashApplyInputSchema, gitStashApplyOutputSchema, async (input) =>
+      services.workdirRuntime!.gitStashApply(input.conversationId, {
+        index: input.index,
+        pop: input.pop,
+      }),
+    ),
+    'git.stashDrop': method(gitStashDropInputSchema, gitStashDropOutputSchema, async (input) =>
+      services.workdirRuntime!.gitStashDrop(input.conversationId, { index: input.index }),
+    ),
+    'git.tagCreate': method(gitTagCreateInputSchema, gitTagCreateOutputSchema, async (input) =>
+      services.workdirRuntime!.gitTagCreate(input.conversationId, {
+        name: input.name,
+        ...(input.message !== undefined ? { message: input.message } : {}),
+        ...(input.target !== undefined ? { target: input.target } : {}),
+      }),
+    ),
+    'git.tagDelete': method(gitTagDeleteInputSchema, gitTagDeleteOutputSchema, async (input) =>
+      services.workdirRuntime!.gitTagDelete(input.conversationId, { name: input.name }),
     ),
 
     'environment.list': method(voidInput, environmentListOutputSchema, async () => ({

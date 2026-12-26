@@ -28,14 +28,34 @@ import type { CheckpointService } from './checkpoints.js';
 import { buildWorkdirSection, WORKDIR_SECTION_BUDGET } from './context.js';
 import { gitCliAvailable, runGitRemote, type GitRemoteOperation } from './git-remote.js';
 import {
+  addGitRemote,
+  applyGitStash,
+  checkoutGitRef,
   commitGitChanges,
+  createGitBranch,
+  createGitTag,
+  deleteGitBranch,
+  deleteGitTag,
   discardGitPaths,
+  dropGitStash,
+  fetchGit,
+  pullGit,
+  pushGit,
+  readGitBranches,
   readGitCommitDiff,
   readGitCommitFiles,
   readGitDiff,
   readGitLog,
+  readGitRemotes,
+  readGitStashes,
   readGitStatus,
+  readGitTags,
+  removeGitRemote,
+  renameGitBranch,
+  setGitRemoteUrl,
+  stashGitChanges,
   stageGitPaths,
+  undoLastGitCommit,
   unstageGitPaths,
 } from './git-workspace.js';
 import { readWorktreeMeta, isWorktreePathOf, type WorktreeService } from './worktree.js';
@@ -470,9 +490,158 @@ export class WorkdirRuntime {
   }
 
   /** Local write: commit the index (or stage everything in the workdir subtree first). */
-  async gitCommit(conversationId: string, input: { message: string; stageAll: boolean }) {
+  async gitCommit(
+    conversationId: string,
+    input: { message: string; stageAll: boolean; amend?: boolean },
+  ) {
     const workdir = await this.#requireGitWorkdir(conversationId);
-    return await this.#serializeGitWrite(workdir, () => commitGitChanges(workdir.path, input));
+    return await this.#serializeGitWrite(workdir, () =>
+      commitGitChanges(workdir.path, {
+        message: input.message,
+        stageAll: input.stageAll,
+        ...(input.amend === true ? { amend: true } : {}),
+      }),
+    );
+  }
+
+  /** Read-only branch / tag / remote / stash lists for the Git tab menus. */
+  async #requireGitReadWorkdir(conversationId: string) {
+    const workdir = await this.boundWorkdir(conversationId);
+    if (workdir === null || workdir.status !== 'available') {
+      throw new AppError('WORKDIR_MISSING', '工作目录不存在或不可访问');
+    }
+    return workdir;
+  }
+
+  async gitBranches(conversationId: string) {
+    const workdir = await this.#requireGitReadWorkdir(conversationId);
+    return await readGitBranches(workdir.path);
+  }
+
+  async gitTags(conversationId: string) {
+    const workdir = await this.#requireGitReadWorkdir(conversationId);
+    return await readGitTags(workdir.path);
+  }
+
+  async gitRemotes(conversationId: string) {
+    const workdir = await this.#requireGitReadWorkdir(conversationId);
+    return await readGitRemotes(workdir.path);
+  }
+
+  async gitStashes(conversationId: string) {
+    const workdir = await this.#requireGitReadWorkdir(conversationId);
+    return await readGitStashes(workdir.path);
+  }
+
+  /** Local write: checkout an existing ref or create + checkout a new branch. */
+  async gitCheckout(
+    conversationId: string,
+    input: { ref: string; create: boolean; startPoint?: string | null },
+  ) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => checkoutGitRef(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitPull(conversationId: string) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => pullGit(workdir.path));
+    return { ok: true as const };
+  }
+
+  async gitPush(
+    conversationId: string,
+    input: { remote?: string; branch?: string; setUpstream: boolean; force: boolean },
+  ) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => pushGit(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitFetch(conversationId: string, input: { remote?: string }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => fetchGit(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitBranchCreate(
+    conversationId: string,
+    input: { name: string; checkout: boolean; startPoint?: string | null },
+  ) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => createGitBranch(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitBranchDelete(conversationId: string, input: { name: string; force: boolean }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => deleteGitBranch(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitBranchRename(conversationId: string, input: { oldName: string; newName: string }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => renameGitBranch(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitUndoCommit(conversationId: string) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => undoLastGitCommit(workdir.path));
+    return { ok: true as const };
+  }
+
+  async gitRemoteAdd(conversationId: string, input: { name: string; url: string }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => addGitRemote(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitRemoteSetUrl(conversationId: string, input: { name: string; url: string }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => setGitRemoteUrl(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitRemoteRemove(conversationId: string, input: { name: string }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => removeGitRemote(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitStashPush(
+    conversationId: string,
+    input: { message?: string; includeUntracked: boolean },
+  ) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    return await this.#serializeGitWrite(workdir, () => stashGitChanges(workdir.path, input));
+  }
+
+  async gitStashApply(conversationId: string, input: { index: number; pop: boolean }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => applyGitStash(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitStashDrop(conversationId: string, input: { index: number }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => dropGitStash(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitTagCreate(
+    conversationId: string,
+    input: { name: string; message?: string; target?: string | null },
+  ) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => createGitTag(workdir.path, input));
+    return { ok: true as const };
+  }
+
+  async gitTagDelete(conversationId: string, input: { name: string }) {
+    const workdir = await this.#requireGitWorkdir(conversationId);
+    await this.#serializeGitWrite(workdir, () => deleteGitTag(workdir.path, input));
+    return { ok: true as const };
   }
 
   /**

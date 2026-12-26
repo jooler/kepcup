@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { GitChangedFile } from '@kepcup/shared';
 import {
+  buildGitTreeRows,
   clampGitGraphHeight,
   defaultGitGraphHeight,
   GIT_CHANGES_MIN_HEIGHT,
@@ -13,6 +14,8 @@ import {
   gitGraphHeightBounds,
   gitStatusBadge,
   groupGitChanges,
+  planGitPush,
+  sortGitFiles,
   splitGitPath,
   uniqueChangedCount,
 } from './git-tab';
@@ -142,5 +145,133 @@ describe('Bot detail Git tab helpers', () => {
     expect(gitFileIconKind('.github/workflows/ci.yml')).toBe('config');
     expect(gitFileIconKind('notes.txt')).toBe('text');
     expect(gitFileIconKind('LICENSE')).toBe('file');
+  });
+
+  it('sorts files by name, path and status without mutating the input', () => {
+    const files = [
+      file('src/z.ts', 'modified', false),
+      file('docs/a.md', 'added', false),
+      file('src/b.ts', 'deleted', false),
+      file('package.json', 'untracked', false),
+    ];
+    const byName = sortGitFiles(files, 'name');
+    expect(byName.map((entry) => entry.path)).toEqual([
+      'docs/a.md',
+      'src/b.ts',
+      'package.json',
+      'src/z.ts',
+    ]);
+    expect(sortGitFiles(files, 'path').map((entry) => entry.path)).toEqual([
+      'docs/a.md',
+      'package.json',
+      'src/b.ts',
+      'src/z.ts',
+    ]);
+    // Status order follows the badge letter (A, D, M, U).
+    expect(sortGitFiles(files, 'status').map((entry) => entry.status)).toEqual([
+      'added',
+      'deleted',
+      'modified',
+      'untracked',
+    ]);
+    expect(files[0]!.path).toBe('src/z.ts');
+    expect(groupGitChanges(files, 'name').changes.map((entry) => entry.path)).toEqual([
+      'docs/a.md',
+      'src/b.ts',
+      'package.json',
+      'src/z.ts',
+    ]);
+  });
+
+  it('builds tree rows with folder counts and collapsed folders', () => {
+    const files = [
+      file('src/lib/a.ts', 'modified', false),
+      file('src/b.ts', 'modified', false),
+      file('package.json', 'modified', false),
+      file('docs/readme.md', 'added', false),
+    ];
+    const all = buildGitTreeRows(files, () => false, { sortBy: 'name' });
+    expect(
+      all.map((row) =>
+        row.kind === 'folder'
+          ? `dir:${row.depth}:${row.path}:${row.count}`
+          : `file:${row.depth}:${row.entry.path}`,
+      ),
+    ).toEqual([
+      'dir:0:docs:1',
+      'file:1:docs/readme.md',
+      'dir:0:src:2',
+      'dir:1:src/lib:1',
+      'file:2:src/lib/a.ts',
+      'file:1:src/b.ts',
+      'file:0:package.json',
+    ]);
+    const collapsed = buildGitTreeRows(files, (folderPath) => folderPath === 'src', {
+      sortBy: 'name',
+    });
+    expect(
+      collapsed.map((row) =>
+        row.kind === 'folder' ? `dir:${row.path}:${row.count}` : `file:${row.entry.path}`,
+      ),
+    ).toEqual(['dir:docs:1', 'file:docs/readme.md', 'dir:src:2', 'file:package.json']);
+    const collapsedNested = buildGitTreeRows(files, (folderPath) => folderPath === 'src/lib', {
+      sortBy: 'name',
+    });
+    expect(
+      collapsedNested.map((row) =>
+        row.kind === 'folder' ? `dir:${row.path}:${row.count}` : `file:${row.entry.path}`,
+      ),
+    ).toEqual([
+      'dir:docs:1',
+      'file:docs/readme.md',
+      'dir:src:2',
+      'dir:src/lib:1',
+      'file:src/b.ts',
+      'file:package.json',
+    ]);
+  });
+
+  it('plans push with upstream, set-upstream to origin, or explains why it cannot', () => {
+    expect(
+      planGitPush({
+        branch: 'main',
+        detached: false,
+        upstream: 'origin/main',
+        remotes: [{ name: 'origin' }],
+      }),
+    ).toEqual({ kind: 'push', plan: { setUpstream: false } });
+    expect(
+      planGitPush({
+        branch: 'feature/x',
+        detached: false,
+        upstream: null,
+        remotes: [{ name: 'upstream' }, { name: 'origin' }],
+      }),
+    ).toEqual({
+      kind: 'push',
+      plan: { remote: 'origin', branch: 'feature/x', setUpstream: true },
+    });
+    expect(
+      planGitPush({
+        branch: 'feature/x',
+        detached: false,
+        upstream: null,
+        remotes: [{ name: 'fork' }],
+      }),
+    ).toEqual({
+      kind: 'push',
+      plan: { remote: 'fork', branch: 'feature/x', setUpstream: true },
+    });
+    expect(planGitPush({ branch: 'main', detached: false, upstream: null, remotes: [] })).toEqual({
+      kind: 'no-remote',
+    });
+    expect(
+      planGitPush({
+        branch: null,
+        detached: true,
+        upstream: null,
+        remotes: [{ name: 'origin' }],
+      }),
+    ).toEqual({ kind: 'no-branch' });
   });
 });
