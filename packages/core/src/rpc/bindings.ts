@@ -118,6 +118,7 @@ import {
   interviewAnswerPathInputSchema,
   interviewAnswerPathOutputSchema,
   conversationsListOutputSchema,
+  conversationsListPairsOutputSchema,
   conversationsAllOutputSchema,
   conversationGetInputSchema,
   conversationGetOutputSchema,
@@ -1448,6 +1449,38 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
             return preview === undefined
               ? view
               : { ...view, lastMessageText: preview.text, lastPreviewSeq: preview.seq };
+          }),
+        ),
+      };
+    }),
+    /**
+     * D157：Bot↔Bot 持久配对会话列表（左栏「Bot 对话」分组的数据源）。
+     * 权限与 conversations.list 同口径：有调用者时只返回其 owner 的配对会话；
+     * 无调用者（桌面单用户）只返回 owner 为空的单用户配对会话（fail-closed，
+     * 不会把带 owner 的团队行暴露给无主上下文）。
+     */
+    'conversations.listPairs': method(voidInput, conversationsListPairsOutputSchema, async () => {
+      const principalId = callerPrincipal();
+      const pairs = await domain.conversations.listPairs(principalId);
+      const previews = await domain.messages.latestPreviewByConversation();
+      const activeCounts = new Map<string, number>();
+      for (const delegation of await domain.delegations.listActive()) {
+        const exchangeId = delegation.exchangeConversationId;
+        if (exchangeId === null) continue;
+        activeCounts.set(exchangeId, (activeCounts.get(exchangeId) ?? 0) + 1);
+      }
+      return {
+        conversations: await Promise.all(
+          pairs.map(async (conversation) => {
+            const view = await conversationView(conversation, { principalId });
+            const preview = previews[conversation.id];
+            return {
+              conversation:
+                preview === undefined
+                  ? view
+                  : { ...view, lastMessageText: preview.text, lastPreviewSeq: preview.seq },
+              activeDelegationCount: activeCounts.get(conversation.id) ?? 0,
+            };
           }),
         ),
       };

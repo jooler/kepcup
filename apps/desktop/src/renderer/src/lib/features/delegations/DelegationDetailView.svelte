@@ -1,18 +1,18 @@
 <script lang="ts">
   import { IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
-import { onDestroy } from 'svelte';
-import { ArrowLeft } from '@lucide/svelte';
-import { toast } from 'svelte-sonner';
+  import { onDestroy } from 'svelte';
+  import { ArrowLeft } from '@lucide/svelte';
+  import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
   import { ChatSession } from '$lib/stores/chat-session.svelte';
   import { chat } from '$lib/stores/chat.svelte';
   import { delegations } from '$lib/stores/delegations.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
-import { setChatSession } from '$lib/features/chats/chat-session-context';
-import { contacts } from '$lib/stores/contacts.svelte';
-import BotAvatar from '$lib/avatars/BotAvatar.svelte';
-import { resolveAccentColor } from '$lib/avatars/presets';
+  import { setChatSession } from '$lib/features/chats/chat-session-context';
+  import { contacts } from '$lib/stores/contacts.svelte';
+  import BotAvatar from '$lib/avatars/BotAvatar.svelte';
+  import { resolveAccentColor } from '$lib/avatars/presets';
   import MessageList from '$lib/features/chats/MessageList.svelte';
   import { Button } from '$lib/components/ui/button';
   import { detailViewState } from './delegation-detail-view';
@@ -38,10 +38,10 @@ import { resolveAccentColor } from '$lib/avatars/presets';
 
   const delegation = $derived(delegations.byId[delegationId] ?? null);
   const fromName = $derived(
-    delegation !== null ? (chat.botName(delegation.fromBotId) || delegation.fromBotId) : '',
+    delegation !== null ? chat.botName(delegation.fromBotId) || delegation.fromBotId : '',
   );
   const toName = $derived(
-    delegation !== null ? (chat.botName(delegation.toBotId) || delegation.toBotId) : '',
+    delegation !== null ? chat.botName(delegation.toBotId) || delegation.toBotId : '',
   );
   // BotAvatar 的头像（预置 / 上传）取自 bot 记录的 avatar 字段，只传 botId 会
   // 落到首字母占位——这里从通讯录解析出两个 Bot 对象，把头像字段一并传入。
@@ -209,7 +209,7 @@ import { resolveAccentColor } from '$lib/avatars/presets';
         {t('delegation.detailEmpty')}
       </div>
     {:else}
-      <MessageList topInset={4} />
+      <MessageList topInset={4} showAllNotices />
     {/if}
   </div>
   <!-- 底部关闭按钮：交换会话不可发言（无 composer），关闭即退出详情层——

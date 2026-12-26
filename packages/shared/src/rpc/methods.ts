@@ -1524,6 +1524,17 @@ export const conversationsListOutputSchema = z.object({
   conversations: z.array(conversationSchema),
 });
 /**
+ * Bot↔Bot 持久配对会话列表项（D157）：会话视图（含最近消息预览）+ 进行中的
+ * 委托数（左栏「处理中」标记的数据源）。
+ */
+export const botPairConversationSchema = z.object({
+  conversation: conversationSchema,
+  activeDelegationCount: z.number().int().min(0),
+});
+export const conversationsListPairsOutputSchema = z.object({
+  conversations: z.array(botPairConversationSchema),
+});
+/**
  * 通讯录名册：所有会话（含已从对话列表移除的归档会话），带 Bot / 成员头像预览。
  * 对话列表用 `conversations.list`（不含归档）；通讯录用这一份。
  */
@@ -3822,6 +3833,8 @@ export const rpcMethodSchemas = {
   },
 
   'conversations.list': { input: voidInput, output: conversationsListOutputSchema },
+  /** D157：当前调用者可见的 Bot↔Bot 持久配对会话（按最近活动倒序）。 */
+  'conversations.listPairs': { input: voidInput, output: conversationsListPairsOutputSchema },
   /** 通讯录名册：所有会话（含已归档的）。 */
   'conversations.all': { input: voidInput, output: conversationsAllOutputSchema },
   'conversations.get': { input: conversationGetInputSchema, output: conversationGetOutputSchema },
@@ -4950,6 +4963,7 @@ export const APP_METHODS = [
   'conversations.markRead',
   'conversations.setVoiceMode',
   'conversations.members',
+  'conversations.listPairs',
   'projects.create',
   'projects.setLead',
   'projects.update',

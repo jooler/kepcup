@@ -544,6 +544,27 @@ export class ConversationsService {
     return await this.getOrThrow(id, db);
   }
 
+  /**
+   * D157: persistent Bot↔Bot pair conversations (`pair_key IS NOT NULL`), newest
+   * activity first. Owner-scoped and fail-closed: with a principal only their
+   * own pairs; without one (single-user desktop) only owner-null rows — a team
+   * deployment that somehow loses its caller sees nothing rather than leaking
+   * other members' pairs.
+   */
+  async listPairs(
+    principalId: string | null = null,
+    db: Database = this.db,
+  ): Promise<Conversation[]> {
+    const rows = (await db
+      .prepare(
+        "select * from conversations where type = 'bot_direct' and pair_key is not null and " +
+          (principalId === null ? 'owner_principal_id is null' : 'owner_principal_id = ?') +
+          ' order by coalesce(last_message_at, created_at) desc, created_at desc, id asc',
+      )
+      .all(...(principalId === null ? [] : [principalId]))) as ConversationRow[];
+    return await this.#hydrate(rows, db);
+  }
+
   /** D157: looks up a persistent pair conversation by pair key (or bots + owner). */
   async findPair(
     fromBotId: string,

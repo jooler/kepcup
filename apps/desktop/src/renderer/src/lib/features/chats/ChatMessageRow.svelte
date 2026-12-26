@@ -673,6 +673,12 @@
             {teamPeerName}
           </span>
         {/if}
+        {#if exchangeChat && !merge.above && avatarName.length > 0}
+          <!-- Bot↔Bot 会话（D157）：两侧各自标出发送 Bot 名称（连排只在首条显示）。 -->
+          <span class="mb-0.5 text-[11px] text-muted-foreground" data-testid="exchange-sender-name">
+            {avatarName}
+          </span>
+        {/if}
         {#if delegatedBy !== null}
           <span class="mb-0.5 text-[11px] text-muted-foreground" data-testid="delegation-origin">
             {t('delegation.proxiedBy', { name: delegatedBy ? chat.botName(delegatedBy) : '' })}

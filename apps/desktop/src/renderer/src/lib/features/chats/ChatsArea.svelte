@@ -10,9 +10,11 @@
   import RightPanel from '$lib/features/right-panel/RightPanel.svelte';
   import TaskRunView from '$lib/features/tasks/TaskRunView.svelte';
   import DelegationDetailView from '$lib/features/delegations/DelegationDetailView.svelte';
+  import BotPairView from '$lib/features/bot-pairs/BotPairView.svelte';
   import GitDiffView from '$lib/features/git/GitDiffView.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
   import { delegations } from '$lib/stores/delegations.svelte';
+  import { botPairs } from '$lib/stores/bot-pairs.svelte';
   import { gitDiff } from '$lib/stores/git-diff.svelte';
   import { shell } from '$lib/stores/shell.svelte';
   import { chat } from '$lib/stores/chat.svelte';
@@ -148,12 +150,17 @@
    * 与左上角返回按钮一致（任务详情不再被当成整层会话详情直接退回列表）。
    */
   const delegationId = $derived(delegations.openDetailId);
+  const pairConversationId = $derived(botPairs.openConversationId);
   const taskId = $derived(tasks.openTaskId);
   const gitDiffTarget = $derived(gitDiff.target);
   /** 全屏消息浮层只属于本主会话区域（看板卡片对话由 CardChat 渲染自己的）。 */
   const messageViewerOpen = $derived(messageViewer.open && messageViewer.current?.host === 'chats');
   const anyOverlayOpen = $derived(
-    delegationId !== null || taskId !== null || gitDiffTarget !== null || messageViewerOpen,
+    delegationId !== null ||
+      pairConversationId !== null ||
+      taskId !== null ||
+      gitDiffTarget !== null ||
+      messageViewerOpen,
   );
   setMessageViewerHost('chats');
 
@@ -163,6 +170,7 @@
   onDestroy(() => {
     tasks.enterConversation(null);
     delegations.closeDetail();
+    botPairs.close();
     if (messageViewer.current?.host === 'chats') messageViewer.close();
   });
 </script>
@@ -187,13 +195,39 @@
     {#if delegationId !== null}
       <div
         class="absolute inset-0 z-10 flex min-h-0 min-w-0"
-        inert={taskId !== null || gitDiffTarget !== null || messageViewerOpen}
-        aria-hidden={taskId !== null || gitDiffTarget !== null || messageViewerOpen
+        inert={taskId !== null ||
+          gitDiffTarget !== null ||
+          messageViewerOpen ||
+          pairConversationId !== null}
+        aria-hidden={taskId !== null ||
+        gitDiffTarget !== null ||
+        messageViewerOpen ||
+        pairConversationId !== null
           ? 'true'
           : undefined}
       >
         {#key delegationId}
           <DelegationDetailView {delegationId} />
+        {/key}
+      </div>
+    {/if}
+    {#if pairConversationId !== null}
+      <!-- Bot↔Bot 持久配对会话的只读完整历史（D157，左栏「Bot 对话」入口）。 -->
+      <div
+        class="absolute inset-0 z-10 flex min-h-0 min-w-0"
+        inert={taskId !== null ||
+          gitDiffTarget !== null ||
+          messageViewerOpen ||
+          delegationId !== null}
+        aria-hidden={taskId !== null ||
+        gitDiffTarget !== null ||
+        messageViewerOpen ||
+        delegationId !== null
+          ? 'true'
+          : undefined}
+      >
+        {#key pairConversationId}
+          <BotPairView conversationId={pairConversationId} />
         {/key}
       </div>
     {/if}

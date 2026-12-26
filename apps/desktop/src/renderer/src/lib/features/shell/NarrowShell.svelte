@@ -1,5 +1,6 @@
 <script lang="ts">
   import { chat } from '$lib/stores/chat.svelte';
+  import { botPairs } from '$lib/stores/bot-pairs.svelte';
   import * as Sidebar from '$lib/components/ui/sidebar';
   import * as Tooltip from '$lib/components/ui/tooltip';
   import AppSidebar from '$lib/features/sidebar/AppSidebar.svelte';
@@ -47,10 +48,10 @@
     if (teamMode && narrowLayout.tab === 'extensions') narrowLayout.selectTab('chats');
   });
 
-  const showDetail = $derived(chat.currentId !== null || chat.mainAreaOccupied);
-  const showTabBar = $derived(
-    showNarrowTabBar(currentTab, showDetail, narrowLayout.botDetailOpen),
+  const showDetail = $derived(
+    chat.currentId !== null || chat.mainAreaOccupied || botPairs.openConversationId !== null,
   );
+  const showTabBar = $derived(showNarrowTabBar(currentTab, showDetail, narrowLayout.botDetailOpen));
 
   // 会话变化 → 对话 tab。扩展中心深链 → 扩展 tab 由 shell.openExtensionCenter 直接
   // selectTab（narrow-routing.svelte.ts 的头注释）。依赖细节与回归见该模块。

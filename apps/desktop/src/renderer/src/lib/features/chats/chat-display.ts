@@ -156,6 +156,8 @@ export function chatDisplayCategory(message: Message): ChatDisplayCategory | nul
       case 'conversation_question':
       case SETTING_CARD_EVENT:
       case 'episode_paused':
+      case 'bot_chat_paused':
+        // D157：Bot 间自由对话被熔断暂停的说明必须让用户看见（不是可隐藏的通知）。
         return null;
       // 其余 system 事件（执行中断、成员变动、消息编辑、mail_status /
       // watch_status 等）都是居中灰色提示条 → 系统通知（默认隐藏）。

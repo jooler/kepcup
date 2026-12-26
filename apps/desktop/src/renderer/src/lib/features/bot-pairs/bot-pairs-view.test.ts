@@ -1,0 +1,134 @@
+import { describe, expect, it } from 'vitest';
+import type { Conversation } from '@kepcup/shared';
+import {
+  formatPairTime,
+  isPairProcessing,
+  pairActivityOf,
+  pairParticipantIds,
+  pairViewState,
+  sortBotPairs,
+  type BotPairItem,
+} from './bot-pairs-view';
+
+function pair(id: string, overrides: Partial<Conversation> = {}, active = 0): BotPairItem {
+  return {
+    conversation: {
+      id,
+      type: 'bot_direct',
+      title: null,
+      directBotId: null,
+      leadBotId: null,
+      parentProjectId: null,
+      cardTodoId: null,
+      fromBotId: 'bot_a',
+      toBotId: 'bot_b',
+      pairKey: 'owner:|bot_a:bot_b',
+      workdirId: null,
+      readOnly: false,
+      archivedAt: null,
+      summary: null,
+      summaryUptoSeq: 0,
+      lastSeq: 0,
+      lastReadSeq: 0,
+      lastMessageAt: null,
+      createdAt: 1,
+      ...overrides,
+    } as Conversation,
+    activeDelegationCount: active,
+  };
+}
+
+describe('sortBotPairs / pairActivityOf', () => {
+  it('按最近消息时间倒序，没有消息时用创建时间，稳定排序', () => {
+    const items = [
+      pair('old', { lastMessageAt: 100, createdAt: 500 }),
+      pair('new', { lastMessageAt: 300, createdAt: 10 }),
+      pair('created', { lastMessageAt: null, createdAt: 200 }),
+      pair('tie_a', { lastMessageAt: 100, createdAt: 1 }),
+    ];
+    expect(pairActivityOf(items[0]!)).toBe(100);
+    expect(pairActivityOf(items[2]!)).toBe(200);
+    expect(sortBotPairs(items).map((item) => item.conversation.id)).toEqual([
+      'new',
+      'created',
+      'old',
+      'tie_a',
+    ]);
+    // 不改原数组
+    expect(items.map((item) => item.conversation.id)).toEqual(['old', 'new', 'created', 'tie_a']);
+  });
+});
+
+describe('pairParticipantIds / isPairProcessing', () => {
+  it('返回字典序的 from / to 两个 Bot；缺一方返回 null', () => {
+    expect(pairParticipantIds({ fromBotId: 'bot_a', toBotId: 'bot_b' })).toEqual([
+      'bot_a',
+      'bot_b',
+    ]);
+    expect(pairParticipantIds({ fromBotId: null, toBotId: 'bot_b' })).toBeNull();
+    expect(pairParticipantIds({ fromBotId: 'bot_a', toBotId: null })).toBeNull();
+  });
+
+  it('有进行中委托或在执行的轮次都算处理中', () => {
+    expect(isPairProcessing(pair('p1', {}, 1))).toBe(true);
+    expect(isPairProcessing(pair('p1', { runningBotIds: ['bot_a'] }, 0))).toBe(true);
+    expect(isPairProcessing(pair('p1', { runningBotIds: [] }, 0))).toBe(false);
+  });
+});
+
+describe('pairViewState', () => {
+  it('缺失 / 加载中 / 空 / 有消息四态', () => {
+    expect(
+      pairViewState({
+        hasConversation: false,
+        openSettled: false,
+        openFailed: false,
+        messageCount: 0,
+      }),
+    ).toBe('unavailable');
+    expect(
+      pairViewState({
+        hasConversation: true,
+        openSettled: false,
+        openFailed: false,
+        messageCount: 0,
+      }),
+    ).toBe('loading');
+    expect(
+      pairViewState({
+        hasConversation: true,
+        openSettled: true,
+        openFailed: true,
+        messageCount: 3,
+      }),
+    ).toBe('unavailable');
+    expect(
+      pairViewState({
+        hasConversation: true,
+        openSettled: true,
+        openFailed: false,
+        messageCount: 0,
+      }),
+    ).toBe('empty');
+    expect(
+      pairViewState({
+        hasConversation: true,
+        openSettled: true,
+        openFailed: false,
+        messageCount: 2,
+      }),
+    ).toBe('messages');
+  });
+});
+
+describe('formatPairTime', () => {
+  const now = new Date(2026, 11, 26, 15, 30, 0).getTime();
+  it('当天 HH:mm，当年 M/D，跨年 YYYY/M/D，无效值空串', () => {
+    expect(formatPairTime(new Date(2026, 11, 26, 9, 5, 0).getTime(), now)).toBe('09:05');
+    expect(formatPairTime(new Date(2026, 0, 3, 12, 0, 0).getTime(), now)).toBe('1/3');
+    expect(formatPairTime(new Date(2025, 4, 9, 12, 0, 0).getTime(), now)).toBe('2025/5/9');
+    expect(formatPairTime(null, now)).toBe('');
+    expect(formatPairTime(0, now)).toBe('');
+    expect(formatPairTime(Number.NaN, now)).toBe('');
+  });
+});

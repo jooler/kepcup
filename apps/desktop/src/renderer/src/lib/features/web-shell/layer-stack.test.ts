@@ -23,6 +23,7 @@ const base: LayerFlags = {
   taskDetailOpen: false,
   messageViewerOpen: false,
   delegationDetailOpen: false,
+  botPairOpen: false,
   composingProject: false,
   teamBotCreate: false,
   hasCurrentConversation: true,
@@ -114,6 +115,15 @@ describe('closeActionFor', () => {
   it('任务详情打开的会话：先关任务详情（与左上角返回一致），不是离开会话', () => {
     const flags = { ...base, taskDetailOpen: true };
     expect(closeActionFor(flags)).toBe('taskDetail');
+  });
+
+  it('Bot 配对会话详情（D157）单独打开时先关它，再回会话详情', () => {
+    const flags = { ...base, botPairOpen: true, taskDetailOpen: true };
+    expect(topSwipeLayerKind(flags)).toBe('taskDetail');
+    expect(swipeUnderlayKind('taskDetail', flags)).toBe('botPair');
+    expect(closeActionFor(flags)).toBe('taskDetail');
+    expect(closeActionFor({ ...flags, taskDetailOpen: false })).toBe('botPair');
+    expect(swipeUnderlayKind('botPair', flags)).toBe('chat');
   });
 
   it('任务详情 → 委派详情 → 会话详情逐层关闭', () => {

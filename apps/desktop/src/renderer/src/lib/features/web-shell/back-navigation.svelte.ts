@@ -2,6 +2,7 @@ import { chat } from '$lib/stores/chat.svelte';
 import { shell } from '$lib/stores/shell.svelte';
 import { tasks } from '$lib/stores/tasks.svelte';
 import { delegations } from '$lib/stores/delegations.svelte';
+import { botPairs } from '$lib/stores/bot-pairs.svelte';
 import { gitDiff } from '$lib/stores/git-diff.svelte';
 import { messageViewer } from '$lib/features/chats/message-viewer.svelte';
 import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
@@ -476,6 +477,7 @@ function currentLayerFlags(): LayerFlags {
     taskDetailOpen: tasks.openTaskId !== null,
     messageViewerOpen: messageViewer.open,
     delegationDetailOpen: delegations.openDetailId !== null,
+    botPairOpen: botPairs.openConversationId !== null,
     composingProject: chat.composingProject,
     teamBotCreate: chat.teamBotCreate !== null,
     hasCurrentConversation: chat.currentId !== null,
@@ -509,6 +511,9 @@ function closeTopLayer(): void {
       return;
     case 'delegationDetail':
       delegations.closeDetail();
+      return;
+    case 'botPair':
+      botPairs.close();
       return;
     case 'cancelProjectCompose':
       chat.cancelProjectCompose();

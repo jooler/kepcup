@@ -9,7 +9,8 @@
  * 搜索层 → 窄屏设置页 → Bot 详情覆盖层 → 会话内二级页（Git diff → 任务详情
  * → 消息全屏查看 → 委派详情）→ 会话详情层 → 对话列表。
  */
-export type InnerLayerKind = 'gitDiff' | 'taskDetail' | 'messageViewer' | 'delegationDetail';
+export type InnerLayerKind =
+  'gitDiff' | 'taskDetail' | 'messageViewer' | 'delegationDetail' | 'botPair';
 
 export type LayerKind = 'search' | 'settings' | 'botDetail' | InnerLayerKind | 'chatDetail';
 
@@ -31,6 +32,8 @@ export interface LayerFlags {
   /** 消息全屏查看覆盖层（会话内二级页：只盖对话 pane，右栏仍可见）。 */
   messageViewerOpen: boolean;
   delegationDetailOpen: boolean;
+  /** Bot↔Bot 持久配对会话的只读详情覆盖层（D157）。 */
+  botPairOpen: boolean;
   composingProject: boolean;
   teamBotCreate: boolean;
   hasCurrentConversation: boolean;
@@ -42,7 +45,15 @@ function topInnerLayer(flags: LayerFlags): InnerLayerKind | null {
   if (flags.taskDetailOpen) return 'taskDetail';
   if (flags.messageViewerOpen) return 'messageViewer';
   if (flags.delegationDetailOpen) return 'delegationDetail';
+  if (flags.botPairOpen) return 'botPair';
   return null;
+}
+
+/** 会话内二级页的底层：委派详情与 Bot 配对详情（互斥）之下是对话内容，否则露出该详情。 */
+function detailUnderlay(flags: LayerFlags): InnerLayerKind | 'chat' {
+  if (flags.delegationDetailOpen) return 'delegationDetail';
+  if (flags.botPairOpen) return 'botPair';
+  return 'chat';
 }
 
 /** 跟手返回手势当前要拖动的层；不在窄屏或无层打开时为 null。 */
@@ -60,13 +71,15 @@ export function swipeUnderlayKind(kind: LayerKind, flags: LayerFlags): SwipeUnde
   switch (kind) {
     case 'gitDiff':
       if (flags.taskDetailOpen) return 'taskDetail';
-      if (flags.delegationDetailOpen) return 'delegationDetail';
+      if (flags.delegationDetailOpen || flags.botPairOpen) return detailUnderlay(flags);
       return 'chat';
     case 'taskDetail':
-      return flags.delegationDetailOpen ? 'delegationDetail' : 'chat';
+      return flags.delegationDetailOpen || flags.botPairOpen ? detailUnderlay(flags) : 'chat';
     case 'messageViewer':
-      return flags.delegationDetailOpen ? 'delegationDetail' : 'chat';
+      return flags.delegationDetailOpen || flags.botPairOpen ? detailUnderlay(flags) : 'chat';
     case 'delegationDetail':
+      return 'chat';
+    case 'botPair':
       return 'chat';
     case 'chatDetail':
       return 'chatList';
@@ -86,6 +99,7 @@ export const LAYER_SELECTORS = {
   taskDetail: '[data-testid="task-run-view"]',
   messageViewer: '[data-testid="message-viewer"]',
   delegationDetail: '[data-testid="delegation-detail-view"]',
+  botPair: '[data-testid="bot-pair-view"]',
   chatDetail: '[data-testid="narrow-detail-layer"]',
   chat: '[data-testid="chat-view"]',
   chatList: '[data-testid="narrow-list-layer"]',
