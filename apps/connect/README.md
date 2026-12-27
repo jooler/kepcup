@@ -20,7 +20,7 @@ KepCup **C 端公共平台**（Go + PostgreSQL + Centrifugo）：面向 C 端用
 | 1 · 步骤 A | 仓骨架 + 契约与生成链路 + 迁移 0001/0002 + CI | 已完成 |
 | 1 · 步骤 B | 短信验证码登录主链路（图形验证码、otp、EdDSA JWT/JWKS、refresh 轮换与重放吊销、设备会话、me、审计、IP 限流与可信代理）+ 复审加固（限流/限次并发安全、迁移 0004） | 已完成 |
 | 1 · 步骤 C | 第三方登录（微信扫码、GitHub、Microsoft、Google、Apple：start / callback / exchange、PKCE、Apple id_token 验签与通知吊销）+ 身份绑定（link / 短信绑定手机号 / 解绑） | 已完成 |
-| 1 · 步骤 D | 管理员与风控；Centrifugo connect token 签发 | 待开始 |
+| 1 · 步骤 D | 管理员独立账号体系（迁移 0006、CLI 令牌、`admin/*` 4 端点、独立限流）+ Centrifugo connect token + `jobs purges` | 已完成 |
 | 2 | 真人 IM（Centrifugo + PG 消息表、多端同步、APNs、审核举报） | 未开始 |
 | 3 | 生态协作（公开数字员工目录 + 多真人 + 多端 Bot 协作） | 未开始 |
 
@@ -38,8 +38,9 @@ apps/connect/
     auth/              认证域：EdDSA JWT/JWKS、短信登录、OAuth 流程 / 身份绑定、refresh 轮换与重放吊销、设备会话、me
     oauth/             第三方 provider（授权地址 / 授权码交换 / 用户信息归一化 / PKCE / RS256 JWKS 验签 / Apple 通知）
     sms/               短信通道（log）、图形验证码生成器（dev SVG）、发送限流策略
-    realtime/          Centrifugo connect token（步骤 D 实现）
-    admin/             管理端（步骤 D 实现）
+    realtime/          Centrifugo connect token（HS256 签发 / 校验，频道 user:{userId}）
+    admin/             管理端：管理员账号（PBKDF2 密码 / 独立签发令牌 / 会话）、用户管理、审计
+    purge/             过期数据清理（jobs purges）
     storage/           pgxpool 连接池
     store/             sqlc 生成物（sqlc generate 写入；不要手改）
   migrations/          0001_accounts（users/identities/devices/sessions/refresh_tokens）
@@ -47,7 +48,8 @@ apps/connect/
                        0003_sms_rate_limits（captcha_challenges + 短信风控索引）
                        0004_auth_hardening（captcha attempts/max_attempts、otp send_status、devices 活跃唯一索引）
                        0005_oauth_bind（auth_flows PKCE verifier/nonce、auth_codes is_new_user、otp bind_user_id、auth_rate_limits）
-  db/queries/          sqlc 查询（users/identities/devices/sessions/refresh_tokens/otp/captcha/audit/auth_flows/auth_codes/auth_rate_limits）
+                       0006_admin（admin_users / admin_sessions：管理员独立账号体系）
+  db/queries/          sqlc 查询（users/identities/devices/sessions/refresh_tokens/otp/captcha/audit/auth_flows/auth_codes/auth_rate_limits/admin/admin_users/purge）
   api/openapi.yaml     契约副本（权威源在宿主仓 packages/shared/src/connect/openapi.yaml）
   api/oapi-codegen.yaml  Go 代码生成配置
   deploy/              Dockerfile / docker-compose.yml / connect.env.example
@@ -72,6 +74,16 @@ go run ./cmd/connect migrate down --steps 1
 
 # 启动服务（-migrate 可先自动迁移；默认监听 :8080，GET /healthz 探活）
 go run ./cmd/connect serve -migrate
+
+# 管理员与令牌（步骤 D；管理员账号独立于用户体系，密码只存 PBKDF2-HMAC-SHA256 哈希）
+go run ./cmd/connect admin create root --password-stdin        # 或省略 --password-stdin 自动生成并只打印一次
+go run ./cmd/connect admin list
+ADMIN_TOKEN="$(printf '%s\n' "$ADMIN_PASSWORD" | go run ./cmd/connect admin login root --password-stdin)"
+# admin login 要求配置 KEPCUP_CONNECT_JWT_PRIVATE_KEY_PATH（与 serve 同一把签名密钥）；token 默认 8h 有效
+go run ./cmd/connect admin reset-password root | disable root | enable root | revoke-sessions root
+
+# 过期数据清理（可放 cron；保留期下限 24h，按主键分批删除，幂等）
+go run ./cmd/connect jobs purges --retention 24h --batch 1000
 
 # 测试（迁移与 httpapi 集成测试需 KEPCUP_CONNECT_TEST_PG_DSN，未设置自动 skip；
 # httpapi 集成测试使用独立 schema httpapi_test，不会与迁移测试冲突）
@@ -100,6 +112,22 @@ KEPCUP_CONNECT_TEST_PG_DSN=postgres://localhost:5432/kepcup_connect_test?sslmode
 - **迁移 0005 `oauth_bind`**：`auth_flows` 加 `provider_code_verifier` / `nonce`；`auth_codes` 加 `is_new_user`；
   `otp_codes` 加 `bind_user_id`（`purpose=bind` 验证码只能绑定到发送它的登录账号）；新增 `auth_rate_limits`
   （OAuth start / callback / exchange / Apple revoke 按 IP 限流，过期行由后续 `jobs purges` 清理）。
+- **迁移 0006 `admin`（步骤 D）**：`admin_users` / `admin_sessions`（管理员独立账号体系，与 `users` 互不通用）；
+  管理员令牌 issuer / audience 追加 `-admin` 后缀（不与用户令牌混用），`admin_sessions.id` 为 claim `sid` 可吊销。
+- **管理端（步骤 D）**：`/api/v1/admin/users`（列表：键集游标分页 + `query` 对显示名 / 邮箱 / 手机号模糊匹配 + `status` 过滤）、
+  `/api/v1/admin/users/{userId}`（GET 详情 / PATCH 状态与备注）、`/api/v1/admin/users/{userId}/revoke-sessions`（吊销全部会话并
+  `security_version + 1`，既有 access token 立即失效）。状态改为 `suspended` / `deleted` 会同时吊销全部会话与 refresh token；
+  管理动作以 `actor_type=admin` 写 `audit_log`。管理端独立风控：鉴权失败计数按 IP 固定窗口
+  （`KEPCUP_CONNECT_ADMIN_AUTH_FAILURE_LIMIT` 默认 20 / `KEPCUP_CONNECT_ADMIN_AUTH_FAILURE_WINDOW` 默认 5m）+ 已认证管理员
+  每分钟请求限流（`KEPCUP_CONNECT_ADMIN_API_RATE_LIMIT_PER_MINUTE` 默认 240），超限 429 `ADMIN_RATE_LIMITED`（`Retry-After`）。
+  计数为进程内固定窗口（单实例部署；多实例需换共享存储或以入口网关限流兜底）。管理端 token 由 `admin login` 签发（无 HTTP 登录端点，见设计文档 §8.8）。
+- **Realtime token（步骤 D）**：`POST /api/v1/realtime/token`（强制用户 Bearer）签发 Centrifugo connect token
+  （HS256，密钥 `KEPCUP_CONNECT_CENTRIFUGO_TOKEN_SECRET` 与 Centrifugo `token_hmac_secret_key` 共享；claims `sub` / `channels=[user:{userId}]` /
+  `exp` / `iat` / `jti`；`wsUrl` = `KEPCUP_CONNECT_CENTRIFUGO_WS_URL`，TTL 默认 1h）。可选 `deviceId` 必须属于当前用户且未吊销
+  （否则 400 `details.field=deviceId`）。未配置密钥或 WS 地址时 503 `SERVICE_UNAVAILABLE`（fail-closed）。
+- **`jobs purges`（步骤 D）**：`kepcup-connect jobs purges [--retention 24h] [--batch 1000]` 清理 `auth_codes` / `auth_flows` /
+  `otp_codes` / `captcha_challenges` / `refresh_tokens`（`expires_at < now - retention`）与 `auth_rate_limits`
+  （`created_at < now - retention`）；保留期下限 24h（保护 24 小时限流窗口），按主键分批删除（短事务）、幂等。
 - **第三方登录（步骤 C）**：未配置凭据的 provider 自动不可用（`GET /api/v1/auth/oauth/providers` 返回
   `enabled=false` + `reason=not_configured`；Google 在 `region=CN` 返回 `enabled=false` + `reason=region_restricted`，
   仅为客户端展示提示，服务端不强制）。配置项全部可选，统一为 `KEPCUP_CONNECT_OAUTH_<PROVIDER>_*`（`CLIENT_ID` /
@@ -119,13 +147,15 @@ KEPCUP_CONNECT_TEST_PG_DSN=postgres://localhost:5432/kepcup_connect_test?sslmode
   解绑最后一个可登录身份返回 409 `LAST_IDENTITY`；Apple 通知回调 `POST /api/v1/auth/oauth/apple/revoke` 会吊销关联账号全部会话。
 - 生产环境 `serve` 启动校验必填：`KEPCUP_CONNECT_JWT_PRIVATE_KEY_PATH`、`KEPCUP_CONNECT_OTP_PEPPER`、
   非 `log` 短信通道、非 `dev` 图形验证码通道、`https` 公网地址（`KEPCUP_CONNECT_PUBLIC_BASE_URL`）、
-  第三方登录端点全部 `https`（仅 loopback 例外）；`KEPCUP_CONNECT_ENV` 缺省 `production`。
+  第三方登录端点全部 `https`（仅 loopback 例外）、`KEPCUP_CONNECT_CENTRIFUGO_TOKEN_SECRET` 非空与 `wss://` 的
+  `KEPCUP_CONNECT_CENTRIFUGO_WS_URL`（步骤 D）；`KEPCUP_CONNECT_ENV` 缺省 `production`。
 
 ## 约定与红线
 
 - **私有**：不添加开源 LICENSE、不抄用公开仓（宿主仓）的开源代码头；不把代码、密钥、内网地址推到公开位置。
 - 公开仓 `packages/shared/src/connect/` 只放客户端可见的契约（OpenAPI 声明 / 类型 / 瘦客户端），
   不带服务端实现细节、密钥或内网信息。
-- 令牌：access = 15 分钟 EdDSA JWT（claim 带 `sv` 全局吊销版本）；refresh = 不透明随机串、
-  只存 SHA-256、30 天滑动、会话绝对上限 90 天，重放即吊销整个会话家族。
+- 令牌：用户 access = 15 分钟 EdDSA JWT（claim 带 `sv` 全局吊销版本）；refresh = 不透明随机串、
+  只存 SHA-256、30 天滑动、会话绝对上限 90 天，重放即吊销整个会话家族；管理端 access = 独立 issuer / audience 的 EdDSA JWT
+  （`KEPCUP_CONNECT_ADMIN_TOKEN_TTL` 默认 8h，由 CLI `admin login` 签发），与用户令牌互不通用。
 - 上线前合规：手机号实名、文本审核、举报、隐私政策、ICP / 公安备案。

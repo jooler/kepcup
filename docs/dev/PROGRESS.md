@@ -2727,3 +2727,12 @@ Bot↔Bot 对话从「每次委托新建一个单轮交换会话」改为**每�
 - **宿主仓接线**：`.gitignore` 忽略 `apps/connect/*` 仅跟踪占位 README（同 team-server / cloud）；`apps/connect/README.md` 说明私有仓与本地查看方式；设计文档 [71-connect](../design/71-connect.md) 与索引；`.prettierignore` 排除 TS 生成物。
 - **验证**：`go vet ./...`、`go build ./...`、`go test ./...` 通过；本地 PostgreSQL 18 上迁移 up → down → up 往返、checksum 篡改检测与约束集成测试通过（`KEPCUP_CONNECT_TEST_PG_DSN`）；`serve -migrate` 冒烟 `/healthz` 200 / 未实现端点 501 / 未知路由 404；shared typecheck、eslint、prettier、契约三项检查与 12 例单测通过。
 - **遗留**：`sqlc` 二进制在构建环境代理拉取失败，生成物未提交（`sqlc.yaml` 与查询骨架已就位）；步骤 B（短信登录主链路）、C（第三方登录）、D（管理端 / 风控 / Centrifugo token）待开始；所有提交均未 push。
+
+## C 端 connect · 阶段 1 步骤 D（管理员与风控、realtime token、jobs purges）（2026-12-28，分支 v0.6.32）
+
+阶段 1 账号中心的最后一步：管理员独立账号体系与 `admin/*` 4 个端点、管理端独立风控、Centrifugo connect token 签发与过期数据清理。设计见 [71-connect](../design/71-connect.md) §8。
+
+- **契约（宿主仓 `packages/shared/src/connect/openapi.yaml`，同步 TS 与 Go 生成物）**：`/api/v1/realtime/token` 补 400 与 HS256 / claims / fail-closed 说明；`/api/v1/admin/*` 4 个端点补 429（管理端独立限流 `ADMIN_RATE_LIMITED`）、`AdminBearerAuth` 独立签发主体说明与字段语义；无新增 path / operation / schema（24 paths / 26 operations / 44 schemas）。
+- **私有仓 `apps/connect`**：迁移 `0006_admin`（`admin_users` / `admin_sessions`）+ sqlc 查询 `admin.sql` / `admin_users.sql` / `purge.sql`；`internal/admin`（PBKDF2-HMAC-SHA256 密码哈希、独立 issuer / audience 的管理端 EdDSA 令牌与会话、CLI 生命周期、用户列表 / 详情 / 状态与备注 / 吊销全部会话、审计）；`internal/realtime`（Centrifugo connect token HS256 签发 / 校验，频道 `user:{userId}`）；`internal/purge`（6 张表过期清理，主键分批短事务、幂等、保留期下限 24h）；`internal/httpapi`（`adminMiddleware` 管理端鉴权 + IP 失败计数 + 每管理员每分钟限流；4 个 admin 端点与 `/api/v1/realtime/token` 实现）；`cmd/connect`（`admin create|login|list|reset-password|disable|enable|revoke-sessions`、`jobs purges [--retention] [--batch]`）；`internal/config` 新增 `KEPCUP_CONNECT_ADMIN_*` 与 Centrifugo 配置校验（生产要求 `CENTRIFUGO_TOKEN_SECRET` 非空、`CENTRIFUGO_WS_URL` 为 `wss://`）。
+- **验证**：`gofmt -l .` 干净；`go vet ./...`、`go build ./...`、`go test -count=1 ./...`（真实 PG 18.6，临时库用后 DROP）全绿；`-race` 跑 `internal/admin` / `internal/realtime` / `internal/purge` / `internal/httpapi` 通过；真实二进制冒烟（migrate → admin create/login → serve → admin list / realtime token / jobs purges）；`scripts/sync-openapi.sh --check`、`pnpm connect:contracts:check`、shared typecheck 与测试、prettier 通过。提交前已派独立只读子代理复审。
+- **遗留**：管理端无 HTTP 登录端点（token 由运维 CLI `admin login` 签发，设计要求 `KEPCUP_CONNECT_JWT_PRIVATE_KEY_PATH` 与 serve 同密钥）；管理端限流 / 失败计数为进程内固定窗口（单实例）；Centrifugo 仅签令牌并以单测校验，未部署真实进程联调；`AdminUpdateUserRequest.adminNote` 的 `null` 与省略等价（无法清空备注）；真实短信 / 图形验证码供应商与真实 OAuth 凭据联调仍未做。

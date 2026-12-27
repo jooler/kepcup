@@ -490,7 +490,11 @@ export interface paths {
         put?: never;
         /**
          * 签发 Centrifugo 连接令牌
-         * @description 阶段 1 先定死接口与频道命名（用户个人频道 `user:{userId}`）；阶段 2 的真人 IM 频道在此扩展。
+         * @description 签发 Centrifugo connect token（HS256 JWT，与服务端 Centrifugo 的 `token_hmac_secret_key` 共享密钥）。
+         *     claims：`sub`=当前用户 id、`channels`=[`user:{userId}`]、`exp` / `iat` / `jti`。
+         *     需要有效的用户 Bearer access token（会话 / 设备吊销、账号停用、`security_version` 递增后一律拒绝）；
+         *     Centrifugo 密钥未配置时返回 503 `SERVICE_UNAVAILABLE`（fail-closed）。
+         *     阶段 1 先定死接口与频道命名（用户个人频道 `user:{userId}`）；阶段 2 的真人 IM 频道在此扩展。
          */
         post: operations["issueRealtimeToken"];
         delete?: never;
@@ -543,7 +547,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 管理端：吊销某用户全部会话 */
+        /**
+         * 管理端：吊销某用户全部会话
+         * @description 吊销该用户全部活跃会话与 refresh token，并递增 `users.security_version`，使既有 access token 立即失效；幂等。
+         *     目标用户不存在返回 404。
+         */
         post: operations["adminRevokeUserSessions"];
         delete?: never;
         options?: never;
@@ -844,11 +852,14 @@ export interface components {
         };
         RealtimeTokenRequest: {
             clientType: components["schemas"]["ClientType"];
-            /** Format: uuid */
+            /**
+             * Format: uuid
+             * @description 发起连接的设备 id（可选；需属于当前用户且未被吊销，否则 400 `INVALID_REQUEST`）
+             */
             deviceId?: string | null;
         };
         RealtimeTokenResponse: {
-            /** @description Centrifugo connect token（JWT，HS256/EdDSA 由服务器配置决定） */
+            /** @description Centrifugo connect token（JWT，HS256） */
             token: string;
             /** Format: uri */
             wsUrl: string;
@@ -862,17 +873,23 @@ export interface components {
             id: string;
             displayName: string;
             status: components["schemas"]["UserStatus"];
+            /** @description 已绑定登录身份的服务商（去重） */
             providers?: components["schemas"]["AuthProvider"][];
             /** Format: date-time */
             createdAt: string;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description 最近活跃时间（设备 `last_seen_at` 与会话 `last_used_at` 的较新者）
+             */
             lastSeenAt?: string | null;
         };
         AdminUserDetail: {
             user: components["schemas"]["User"];
             identities: components["schemas"]["Identity"][];
             devices?: components["schemas"]["Device"][];
+            /** @description 当前活跃会话数（未过期、未吊销） */
             activeSessions?: number;
+            /** @description 管理员备注（由 adminUpdateUser 修改；null 等价于未设置） */
             adminNote?: string | null;
         };
         AdminUserListResponse: {
@@ -880,7 +897,9 @@ export interface components {
             nextCursor: string | null;
         };
         AdminUpdateUserRequest: {
+            /** @description 目标状态；改为 suspended / deleted 会吊销该用户全部会话并递增 security_version，使既有 access token 立即失效 */
             status?: components["schemas"]["UserStatus"];
+            /** @description 管理员备注（最多 500 字符）；省略或 null 表示不修改 */
             adminNote?: string | null;
         };
     };
@@ -1552,6 +1571,7 @@ export interface operations {
                     "application/json": components["schemas"]["RealtimeTokenResponse"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             413: components["responses"]["PayloadTooLarge"];
             503: components["responses"]["ServiceUnavailable"];
@@ -1584,6 +1604,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
         };
@@ -1610,6 +1631,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
         };
@@ -1642,6 +1664,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
         };
@@ -1667,6 +1690,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
         };

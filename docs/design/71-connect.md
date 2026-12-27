@@ -1,6 +1,6 @@
 # 71 KepCup Connect（C 端公共平台）
 
-> 状态：**阶段 1 · 步骤 A/B/C 已实施（2026-12-27，分支 v0.6.32）**；步骤 D 待开始。
+> 状态：**阶段 1 · 步骤 A–D 已实施（2026-12-27/28，分支 v0.6.32）**；阶段 1 账号中心收口，阶段 2 真人 IM 待开始。
 >
 > 命名决定（2026-12-27）：服务正式名为 **connect（连接服务）**——连接真人、连接其它实例、连接官方服务；
 > 2026-12-28 已整体改名（目录 `apps/connect`、Go module `github.com/jooler/kepcup-connect`、公开契约
@@ -54,7 +54,10 @@
 - **refresh token**：不透明随机串，服务端只存 SHA-256；**30 天滑动**有效期，**会话绝对上限 90 天**；
   每次刷新旋转（`used_at` / `replaced_by_id`），已用 token 再次提交视为重放 → **吊销整个会话家族**。
 - 第三方登录回调后签发**一次性 exchange code**（60 秒、用后即焚，只存哈希），由 `/api/v1/auth/exchange` 换令牌对。
-- 管理端 access token 使用独立签发主体（`AdminBearerAuth`），与用户令牌互不通用。
+- 管理端 access token 使用独立签发主体（`AdminBearerAuth`）：与用户令牌共用 Ed25519 签名密钥材料，但 issuer / audience
+  追加 `-admin` 后缀、有效期取 `KEPCUP_CONNECT_ADMIN_TOKEN_TTL`（默认 8h）；claim `sid` = `admin_sessions.id`；
+  逐请求核对管理端会话未吊销未过期、管理员 active、`sv == admin_users.security_version`；与用户令牌互不通用，
+  也不参与用户 JWKS。由运维 CLI `kepcup-connect admin login` 签发（需要与 serve 同一把 `KEPCUP_CONNECT_JWT_PRIVATE_KEY_PATH`）。
 
 ### 3.2 库表（迁移 0001 / 0002）
 
@@ -67,10 +70,14 @@
   client_type / status / expires_at）、`auth_codes`（flow_id / user_id / `code_hash` 唯一 / consumed_at）、
   `otp_codes`（phone / purpose / `code_hash` / `request_id` 唯一 / attempts + max_attempts / expires_at）、
   `audit_log`（actor_type / actor_id / action / target / metadata / created_at）。
-- 管理端账号（独立体系）在步骤 D 以 `0006` 迁移补入（0004 为步骤 B 复审加固，0005 为步骤 C OAuth / 身份绑定扩展）。
+- 管理端账号（独立体系）由步骤 D 的 `0006` 迁移补入（0004 为步骤 B 复审加固，0005 为步骤 C OAuth / 身份绑定扩展）。
 - **0005 `oauth_bind`**：`auth_flows` 加 `provider_code_verifier`（服务端↔第三方 PKCE verifier）与 `nonce`（Apple）；
   `auth_codes` 加 `is_new_user`；`otp_codes` 加 `bind_user_id`（`purpose=bind` 验证码只能绑定到发送它的登录账号）；
   新增 `auth_rate_limits`（OAuth start / callback / exchange 按 IP 限流事件，步骤 D 清理任务清过期行）。
+- **0006 `admin`**（步骤 D）：`admin_users`（`username` 唯一且必须为小写格式 `^[a-z0-9][a-z0-9._-]{2,63}$`、
+  `password_hash` 只存 PBKDF2-HMAC-SHA256 哈希、`display_name`、`status` active|disabled、`security_version`、
+  `last_login_at` / `disabled_at` / `password_changed_at`）、`admin_sessions`（`admin_id` FK 级联、`status` active|revoked、
+  `issued_at` / `expires_at` / `revoked_at` / `revoked_reason` / `last_used_at`）。管理员账号独立于 `users`，不与普通用户互通。
 
 ### 3.3 登录方式
 
@@ -97,7 +104,7 @@
 
 ### 3.4 契约与生成链路
 
-- 权威源：`packages/shared/src/connect/openapi.yaml`（22 paths / 24 operations，覆盖 health、JWKS、图形验证码、登录与令牌、
+- 权威源：`packages/shared/src/connect/openapi.yaml`（24 paths / 26 operations / 44 schemas，覆盖 health、JWKS、图形验证码、登录与令牌、
   me / identities / devices / sessions、realtime token、admin 用户管理）。
 - TS：`pnpm --filter @kepcup/shared generate:openapi` 生成 `src/connect/generated/openapi.ts`；
   `check:openapi`（结构校验：OpenAPI 版本、operationId 唯一、路径参数声明、本地 $ref 可解析）、
@@ -114,7 +121,8 @@
 - 生产环境启动校验（`ValidateForServe`；`KEPCUP_CONNECT_ENV` 缺省为 `production`）：必须配置
   `KEPCUP_CONNECT_DATABASE_URL`（任何环境都必填）、生产 `https` 公网地址 `KEPCUP_CONNECT_PUBLIC_BASE_URL`、
   `KEPCUP_CONNECT_JWT_PRIVATE_KEY_PATH`、`KEPCUP_CONNECT_OTP_PEPPER`、非 `log` 短信通道
-  （`KEPCUP_CONNECT_SMS_PROVIDER`）与非 `dev` 图形验证码通道（`KEPCUP_CONNECT_SMS_CAPTCHA_PROVIDER`）。
+  （`KEPCUP_CONNECT_SMS_PROVIDER`）与非 `dev` 图形验证码通道（`KEPCUP_CONNECT_SMS_CAPTCHA_PROVIDER`）、
+  `KEPCUP_CONNECT_CENTRIFUGO_TOKEN_SECRET` 非空与 `wss://` 的 `KEPCUP_CONNECT_CENTRIFUGO_WS_URL`（步骤 D，realtime token fail-closed）。
 - 第三方登录按需配置：未配置凭据的服务商自动不可用（`enabled=false`，`reason=not_configured`）；
   只配 `CLIENT_ID` 而不配密钥（或 Apple 的 team/key/p8 私钥组合）启动校验直接报错（fail-closed）。
   生产环境强制 `KEPCUP_CONNECT_OAUTH_<PROVIDER>_*_URL` 使用 `https`（仅 loopback `127.0.0.1` / `localhost` / `::1` 例外，
@@ -322,7 +330,7 @@
   （回调地址由客户端发起 start 时传入，需在各 provider 控制台登记允许的 loopback / 自定义 scheme / Web 域名），
   并用真实凭据逐家冒烟（重点：GitHub / Microsoft / Google 的 provider PKCE 参数是否被接受、Apple Web 流程 `nonce` 是否在
   `id_token` 回显、Apple S2S 通知的真实载荷回放、微信扫码 unionid 行为）。
-- `auth_rate_limits` 过期行清理（`DeleteAuthRateLimitEventsBefore` 查询已备）留给步骤 D 的 `jobs purges`。
+- `auth_rate_limits` 过期行清理（`DeleteAuthRateLimitEventsBefore` 查询已备）留给步骤 D 的 `jobs purges`（已在 §8 实现）。
 - `PATCH /me` 的 nullable 字段清空语义偏差仍在（见 §6.1）。
 
 ## 7.5 步骤 C 独立复审意见修复（2026-12-28）
@@ -391,3 +399,106 @@
 4. **`mapOAuthExchangeError` 兜底文案中性化**：默认分支（原始错误，如请求 ctx 取消 / 超时、传输层错误）仍返回 503 `SERVICE_UNAVAILABLE`，
    文案改为 `oauth callback exchange is temporarily unavailable, please retry later`（不再误称认证服务未配置）；
    属内部兜底文案，契约无需改动；补单测 `internal/auth` `TestMapOAuthExchangeError` 覆盖各分支。
+
+## 8. 阶段 1 · 步骤 D 交付（2026-12-28）
+
+阶段 1 最后一步：管理员独立账号体系与 `admin/*` 4 个端点、管理端独立风控、Centrifugo connect token、`jobs purges`。
+
+### 8.1 契约扩展（宿主仓 `packages/shared/src/connect/openapi.yaml`，同步 TS / Go 生成物）
+
+- `POST /api/v1/realtime/token`：补 400 `BadRequest`（非法 `clientType` / `deviceId` 不属于当前用户或已吊销）；
+  描述写明 HS256 connect token（与 Centrifugo `token_hmac_secret_key` 共享密钥）、claims（`sub` / `channels=[user:{userId}]` /
+  `exp` / `iat` / `jti`）、未配置密钥 503 `SERVICE_UNAVAILABLE`（fail-closed）。
+- `/api/v1/admin/*` 4 个端点：补 429 `TooManyRequests`（管理端独立限流，错误码 `ADMIN_RATE_LIMITED`，带 `Retry-After` 响应头与
+  `details.retryAfterSec`）；`AdminBearerAuth` 写明独立签发主体（issuer / audience 隔离、不参与用户 JWKS）；
+  `adminUpdateUser` 的 `status` / `adminNote` 与 `adminRevokeUserSessions`、`AdminUserDetail` 的 `activeSessions` 等补语义描述；
+  已知偏差：`AdminUpdateUserRequest.adminNote` 的 `null` 与省略等价（无法清空备注，同 `PATCH /me` 的偏差）。
+- 无新增 path / operation / schema（24 paths / 26 operations / 44 schemas）。
+
+### 8.2 管理员账号与令牌（`internal/admin`）
+
+- **迁移 0006 `admin`** + sqlc 查询（`db/queries/admin.sql`、`admin_users.sql`、`purge.sql` → `internal/store`）。
+- **密码**：PBKDF2-HMAC-SHA256（Go 标准库 `crypto/pbkdf2`；600,000 次迭代、16 字节随机盐、32 字节派生密钥；
+  格式 `pbkdf2_sha256$<iter>$<b64salt>$<b64key>`，校验常量时间比较）；用户名去空白后归一为小写并须匹配
+  `^[a-z0-9][a-z0-9._-]{2,63}$`；密码 12–128 字符且不能全为空白；用户名不存在时做一次等价派生（等时，防耗时枚举用户名）。
+- **令牌**：与用户令牌共用 Ed25519 签名密钥材料，但 issuer / audience 追加 `-admin` 后缀、TTL 取
+  `KEPCUP_CONNECT_ADMIN_TOKEN_TTL`（默认 8h）；claim `sid` = `admin_sessions.id`、`sv` = 管理员 `security_version`；
+  逐请求核对会话 active 未过期、管理员 active、`sv` 一致（错误码：`TOKEN_EXPIRED` / `INVALID_TOKEN` / `SESSION_REVOKED` /
+  `SESSION_EXPIRED` / `ADMIN_DISABLED` / `TOKEN_REVOKED`），并 best-effort 更新 `admin_sessions.last_used_at`。
+- **生命周期**：停用 / 重置密码 / 吊销会话都会吊销该管理员全部管理端会话并递增 `security_version`；停用状态不能登录
+  （`ADMIN_DISABLED`）；密码错与用户名不存在同为 `INVALID_CREDENTIALS`。
+- **CLI**（`cmd/connect admin`）：`create <username> [--display-name] [--password-stdin]`、`login <username> [--password-stdin]`、
+  `list`、`reset-password <username> [--password-stdin]`、`disable|enable <username>`、`revoke-sessions <username>`。
+  `create` / `reset-password` 未带 `--password-stdin` 时生成 24 位随机密码并只打印一次；`login` 从 stdin 读取一行密码、向
+  stdout 打印管理端 access token（过期时间写 stderr），要求配置 `KEPCUP_CONNECT_JWT_PRIVATE_KEY_PATH`（与 serve 同一把密钥，
+  开发环境未配私钥时 serve 用进程内临时密钥，CLI 签发无法互通，因此 fail-closed 报错）。CLI 写审计
+  `admin.created` / `admin.password_reset` / `admin.disabled` / `admin.enabled` / `admin.sessions_revoked`（`actor_type=system`）。
+- **审计**：`admin.login`（`actor_type=admin`）、`admin.login_failed`（`actor_type=anonymous`，不含密码）、管理端 4 个端点写
+  `admin.user_updated` / `admin.user_sessions_revoked`（`actor_type=admin`，metadata 不含备注正文、密码、令牌）。
+
+### 8.3 管理端端点（4 个）与独立风控（`internal/httpapi`）
+
+- **`adminListUsers`**：键集分页（`created_at DESC, id DESC`；游标 = base64(`unixNano|uuid`)，非法游标 400 `details.field=cursor`）；
+  `query` 对显示名 / 邮箱 / 手机号 / 第三方用户名 ILIKE 模糊匹配（`% _ \` 转义为字面量，≤100 字符）；`status` 过滤；
+  `limit` 默认 20（1–100）；多取一条判断 `nextCursor`；`providers` 去重、`lastSeenAt` = `GREATEST(max(devices.last_seen_at), max(sessions.last_used_at))`。
+- **`adminGetUser`**：用户资料 + 身份（手机号掩码，复用与 `/me/identities` 相同的脱敏规则）+ 设备（`current=false`）+
+  `activeSessions`（`status=active` 且未过期未吊销）+ `adminNote`；含软删账号可见（`status=deleted`）；不存在 404 `NOT_FOUND`。
+- **`adminUpdateUser`**：至少提供一个字段；`status` ∈ `active|suspended|deleted`；改为 `suspended` / `deleted` 时同事务吊销该用户
+  全部会话与 refresh token 并 `security_version + 1`（既有 access token 立即失效）；`deleted` 写 `deleted_at`，恢复 `active` 清空；
+  `adminNote` 去首尾空白且 ≤500 字符；审计 `admin.user_updated`（metadata 记状态迁移与会话吊销，不记备注正文）。
+- **`adminRevokeUserSessions`**：吊销全部活跃会话 + refresh token + `security_version + 1`；幂等返回 204；不存在 404；
+  审计 `admin.user_sessions_revoked`（metadata 含吊销会话数与新 `security_version`）。
+- **中间件**（`adminMiddleware`，仅拦截 `/api/v1/admin` 与 `/api/v1/admin/*`）：① 鉴权失败计数按 IP 固定窗口
+  （`KEPCUP_CONNECT_ADMIN_AUTH_FAILURE_LIMIT` 默认 20 / `KEPCUP_CONNECT_ADMIN_AUTH_FAILURE_WINDOW` 默认 5m），达到上限后该 IP
+  直接 429 `ADMIN_RATE_LIMITED`，成功鉴权清零；② 已认证管理员每分钟请求限流
+  （`KEPCUP_CONNECT_ADMIN_API_RATE_LIMIT_PER_MINUTE` 默认 240），超限 429 `ADMIN_RATE_LIMITED`（`Retry-After` + `details.retryAfterSec`）。
+  计数为进程内固定窗口（单实例部署；多实例需换共享存储，见 §8.8）。
+- 用户令牌访问管理端 / 管理端令牌访问用户端点都 401 `INVALID_TOKEN`（issuer / audience 隔离）。
+- `authMiddleware` 把 `POST /api/v1/realtime/token` 纳入强制用户 Bearer 的路径。
+
+### 8.4 Realtime token（`internal/realtime`）
+
+- `POST /api/v1/realtime/token`：强制用户 Bearer（会话 / 设备吊销、账号停用、`security_version` 递增后一律拒绝）；
+  `clientType` 必须合法；可选 `deviceId` 必须属于当前用户且未吊销（否则 400 `INVALID_REQUEST`，`details.field=deviceId`）。
+- 签发 HS256 JWT（`crypto/hmac` + SHA-256），与 Centrifugo `token_hmac_secret_key` 共享 `KEPCUP_CONNECT_CENTRIFUGO_TOKEN_SECRET`；
+  claims：`sub`=userId、`channels`=[`user:{userId}`]、`exp`=now+`KEPCUP_CONNECT_CENTRIFUGO_TOKEN_TTL`（默认 1h）、`iat`、`jti` 随机 uuid；
+  响应 `token` / `wsUrl`（`KEPCUP_CONNECT_CENTRIFUGO_WS_URL`）/ `expiresAt` / `channels`。
+- fail-closed：WS 地址或密钥为空时不构造签发器 → 503 `SERVICE_UNAVAILABLE`；生产 `ValidateForServe` 要求密钥非空且 WS 地址以
+  `wss://` 开头。`Issuer.Verify` 供测试与阶段 2 订阅校验复用。
+
+### 8.5 `jobs purges`（`internal/purge` + `cmd/connect jobs purges`）
+
+- `kepcup-connect jobs purges [--retention 24h] [--batch 1000]`：删除 `auth_codes` / `auth_flows` / `otp_codes` /
+  `captcha_challenges` / `refresh_tokens` 中 `expires_at < now - retention` 的行，以及 `auth_rate_limits` 中
+  `created_at < now - retention` 的行。
+- `--retention` 下限 24h（OTP / 图形验证码的 24 小时限流窗口依赖这些流水）；`--batch` 1–10000；每批按主键子查询 `DELETE`
+  固定行数、单条语句自动提交（短事务），循环至清空；条件走已有 `expires_at` / `created_at` 索引；幂等；任一批失败立即返回已完成
+  统计与错误（已提交批次不回滚，重跑幂等）。输出每表删除行数、批次数与总数。
+
+### 8.6 配置项（`KEPCUP_CONNECT_*`）
+
+- 新增：`ADMIN_TOKEN_TTL`（默认 8h）、`ADMIN_API_RATE_LIMIT_PER_MINUTE`（240）、`ADMIN_AUTH_FAILURE_LIMIT`（20）、
+  `ADMIN_AUTH_FAILURE_WINDOW`（5m）；已有的 `CENTRIFUGO_WS_URL` / `CENTRIFUGO_TOKEN_SECRET` / `CENTRIFUGO_TOKEN_TTL`（1h）
+  在步骤 D 生效。示例见 `apps/connect/deploy/connect.env.example`。
+- `Validate` 校验上述新增项为正、非空的 `CENTRIFUGO_WS_URL` 必须是合法 `ws://` / `wss://` URL；生产 `ValidateForServe`
+  新增 `CENTRIFUGO_TOKEN_SECRET` 非空与 `CENTRIFUGO_WS_URL` 必须 `wss://`。
+
+### 8.7 验证
+
+- `gofmt -l .` 干净；`go vet ./...`、`go build ./...` 通过；`go test -count=1 ./...`（真实 PostgreSQL 18.6，临时库用后 DROP）全绿；
+  `-race` 跑 `internal/admin` / `internal/realtime` / `internal/purge` / `internal/httpapi` 通过；真实二进制冒烟
+  （`migrate up` → `admin create` / `admin login` → `serve` → `admin/users` / `realtime/token` / `jobs purges`）。
+- 新增测试：`internal/admin` 单测（PBKDF2 往返与非法格式、密码策略、随机密码、管理员 / 用户令牌互不通用、游标与 LIKE 转义）；
+  `internal/realtime` 单测（签发 / 校验 / 过期 / 篡改 / 换密钥 / 未配置 fail-closed）；`internal/purge` 集成测试（各表清理、分批、
+  幂等、保留期下限与自定义保留期）；`internal/httpapi` 集成测试（用户管理全流程与审计、软删 / 恢复、管理端鉴权生命周期、
+  限流与失败计数、realtime token 签发与吊销 / 停用联动、未配置 fail-closed）；`internal/migrations` 补 0006 表与约束断言；
+  `internal/config` 补新配置项与生产校验。
+- `apps/connect/scripts/sync-openapi.sh --check`、`pnpm connect:contracts:check`、`@kepcup/shared` typecheck 与测试、prettier 通过。
+
+### 8.8 与契约的偏差 / 遗留
+
+- 契约偏差：`AdminUpdateUserRequest.adminNote` 传 `null` 与省略等价（无法清空备注，已在契约注明）；管理端**没有**登录 HTTP 端点
+  （步骤 D 的契约未包含），管理端 access token 由运维 CLI `admin login` 签发；后续若做管理后台再补登录 / 刷新端点。
+- 管理端限流与鉴权失败计数为进程内固定窗口（单实例部署）；多实例部署时每个实例独立计数，需换共享存储（Redis / PG），或以入口网关限流作为生产兜底。
+- Centrifugo 仅签发连接令牌（HS256）并以单元测试校验签名 / claims，未部署真实 Centrifugo 进程联调；阶段 2 接入真实 IM 频道与订阅校验。
+- 真实短信 / 图形验证码供应商仍未接入（同 §6 遗留）；OAuth 仅 mock provider 验证（同 §7.4）。
