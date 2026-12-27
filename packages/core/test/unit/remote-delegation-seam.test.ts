@@ -32,6 +32,11 @@ describe('createDesktopRemoteDelegationSeam', () => {
   type Outcome = Parameters<
     NonNullable<Parameters<typeof createDesktopRemoteDelegationSeam>[0]['onOutcome']>
   >[0];
+  type CancelInput = Parameters<
+    NonNullable<
+      Parameters<typeof createDesktopRemoteDelegationSeam>[0]['directory']['cancelDelegation']
+    >
+  >[0];
   const listBots = async () => [
     card({ id: 'bot_x', name: '团队甲', source: '团队A', server: 'srv_a' }),
     card({ id: 'bot_x', name: '团队乙', source: '团队B', server: 'srv_b' }),
@@ -161,6 +166,67 @@ describe('createDesktopRemoteDelegationSeam', () => {
         localDelegationId: 'dlg_in',
         resultExcerpt: '结果',
       },
+    ]);
+  });
+
+  it('submit / cancel 以成员调用保留 this（类实例私有字段依赖）', async () => {
+    // 必须用类实例而不是对象字面量：真实注入的是 DeferredTeamDirectoryRpc 类实例，
+    // 方法体访问 this.#facade。此前 seam 把 directory.delegate / cancelDelegation
+    // 解构成裸函数调用，this 变 undefined，直接抛
+    // 「Cannot read properties of undefined (reading '#facade')」；
+    // 对象字面量桩不依赖 this，测不出这个回归。
+    const calls: Array<['delegate', DelegateInput] | ['cancel', CancelInput]> = [];
+    class PrivateFieldDirectory {
+      #facade = { calls };
+
+      async listBots(): Promise<BotCardLine[]> {
+        return [];
+      }
+
+      async delegate(input: DelegateInput) {
+        this.#facade.calls.push(['delegate', input]);
+        return {
+          delegationId: input.requestId,
+          status: 'working' as const,
+          botName: '团队甲',
+        };
+      }
+
+      async cancelDelegation(input: CancelInput) {
+        this.#facade.calls.push(['cancel', input]);
+      }
+    }
+    const seam = createDesktopRemoteDelegationSeam({ directory: new PrivateFieldDirectory() });
+    const submitInput: RemoteDelegationSubmitInput = {
+      peer: { server: 'srv_a', serverName: '团队A', botId: 'bot_x', name: '团队甲' },
+      requestId: 'dlg_1',
+      from: { botId: 'bot_a', name: '甲', conversationId: 'conv_a' },
+      task: '帮我看一下',
+      intent: 'request',
+    };
+    await expect(seam.submit(submitInput)).resolves.toEqual({
+      delegationId: 'dlg_1',
+      status: 'working',
+      botName: '团队甲',
+    });
+    await seam.cancel({
+      server: 'srv_a',
+      requestId: 'dlg_1',
+      remoteDelegationId: 'remote_1',
+    });
+    expect(calls).toEqual([
+      [
+        'delegate',
+        {
+          server: 'srv_a',
+          botId: 'bot_x',
+          task: '帮我看一下',
+          intent: 'request',
+          from: { botId: 'bot_a', name: '甲', conversationId: 'conv_a' },
+          requestId: 'dlg_1',
+        },
+      ],
+      ['cancel', { server: 'srv_a', delegationId: 'remote_1' }],
     ]);
   });
 

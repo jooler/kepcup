@@ -96,8 +96,9 @@ export function createDesktopRemoteDelegationSeam(
     },
 
     async submit(input: RemoteDelegationSubmitInput): Promise<RemoteDelegationSubmitResult> {
-      const delegate = deps.directory.delegate;
-      if (delegate === undefined) {
+      // 必须成员调用：directory 可能是依赖 this（私有字段）的类实例，解构方法后裸调会丢 this。
+      const directory = deps.directory;
+      if (directory.delegate === undefined) {
         throw new AppError('TEAM_DIRECTORY_UNAVAILABLE', '团队目录宿主不支持跨实例委派。');
       }
       const request: TeamDirectoryDelegateInput = {
@@ -108,7 +109,7 @@ export function createDesktopRemoteDelegationSeam(
         from: input.from,
         requestId: input.requestId,
       };
-      const result: TeamDirectoryDelegateOutput = await delegate(request);
+      const result: TeamDirectoryDelegateOutput = await directory.delegate(request);
       return {
         delegationId: result.delegationId,
         status: result.status,
@@ -117,15 +118,16 @@ export function createDesktopRemoteDelegationSeam(
     },
 
     async cancel(input: RemoteDelegationCancelInput): Promise<void> {
-      const cancel = deps.directory.cancelDelegation;
-      if (cancel === undefined) {
+      // 同 submit：成员调用保留 this。
+      const directory = deps.directory;
+      if (directory.cancelDelegation === undefined) {
         throw new AppError('TEAM_DIRECTORY_UNAVAILABLE', '团队目录宿主不支持取消跨实例委派。');
       }
       const request: TeamDirectoryCancelInput = {
         server: input.server,
         delegationId: input.remoteDelegationId ?? input.requestId,
       };
-      await cancel(request);
+      await directory.cancelDelegation(request);
     },
 
     async reportOutcome(input: RemoteDelegationOutcomeInput): Promise<void> {
