@@ -27,7 +27,9 @@
     "schema:generate:team": "pnpm --filter @kepcup/schema build && node packages/schema/scripts/generate.mjs --team",
     "schema:parity": "pnpm --filter @kepcup/schema build && node packages/schema/scripts/parity.mjs",
     "schema:parity:team": "pnpm --filter @kepcup/schema build && node packages/schema/scripts/parity.mjs --team",
-    "schema:frozen": "node packages/schema/scripts/frozen.mjs"
+    "schema:frozen": "node packages/schema/scripts/frozen.mjs",
+    "server:contracts:generate": "pnpm --filter @kepcup/shared run generate:openapi",
+    "server:contracts:check": "pnpm --filter @kepcup/shared run check:openapi && pnpm --filter @kepcup/shared run check:generated && pnpm --filter @kepcup/shared run check:server-spec"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

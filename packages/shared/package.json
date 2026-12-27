@@ -5,18 +5,31 @@
   "type": "module",
   "exports": {
     ".": "./dist/index.js",
-    "./rpc": "./dist/rpc/index.js"
+    "./rpc": "./dist/rpc/index.js",
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "import": "./dist/server/index.js"
+    }
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node ../../scripts/run-tests.mjs run --project shared"
+    "test": "node ../../scripts/run-tests.mjs run --project shared",
+    "generate:openapi": "tsx scripts/generate-openapi-types.ts",
+    "check:openapi": "tsx scripts/check-openapi.ts",
+    "check:generated": "tsx scripts/check-generated.ts",
+    "check:server-spec": "tsx scripts/check-server-sync.ts"
   },
   "dependencies": {
     "birpc": "4.2.0",
     "ulid": "3.0.2",
     "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "tsx": "4.23.16",
+    "yaml": "2.9.1"
   }
 }

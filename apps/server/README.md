@@ -1,0 +1,92 @@
+# KepCup Server（私有仓库，不开源）
+
+> 本 README 同时被宿主公开仓（`jooler/kepcup` 的 `apps/server/README.md` 占位）与本私有仓跟踪，改动需在两边各提交一次。
+
+> **私有，保留所有权利（Proprietary）**：本仓库为 KepCup 闭源组件，不对外分发，不含任何开源许可；
+> 远端仓库 `jooler/kepcup-server` 必须保持 **private**。详见 [NOTICE](NOTICE)。
+> 宿主仓（`jooler/kepcup`）`apps/server/` 只保留占位 README，本目录是嵌套挂载的私有仓。
+
+KepCup **C 端公共平台**（Go + PostgreSQL + Centrifugo）：面向 C 端用户的账号、真人 IM 与
+生态协作服务。它类似一个公网的 team-server，但**不承担**团队 / 成员 / Bot 委派实例能力；
+账号自成体系，不与本地实例、team-server、cloud 合并或同步，彼此互不可发现、不互通。
+
+设计文档（宿主仓）：`docs/design/71-server.md`。契约权威源（宿主仓公开包）：
+`packages/shared/src/server/openapi.yaml`，本仓 `api/openapi.yaml` 是它的逐字节副本。
+
+## 阶段
+
+| 阶段 | 内容 | 状态 |
+| --- | --- | --- |
+| 1 · 步骤 A | 仓骨架 + 契约与生成链路 + 迁移 0001/0002 + CI | 已完成 |
+| 1 · 步骤 B | 短信验证码登录主链路（otp、refresh 轮换、设备会话） | 待开始 |
+| 1 · 步骤 C | 第三方登录（微信扫码、GitHub、Microsoft、Google、Apple） | 待开始 |
+| 1 · 步骤 D | 管理员与风控；Centrifugo connect token 签发 | 待开始 |
+| 2 | 真人 IM（Centrifugo + PG 消息表、多端同步、APNs、审核举报） | 未开始 |
+| 3 | 生态协作（公开数字员工目录 + 多真人 + 多端 Bot 协作） | 未开始 |
+
+## 目录结构
+
+```
+apps/server/
+  cmd/server/          入口：serve / migrate / admin / jobs purges / version
+  internal/
+    config/            环境变量配置（KEPCUP_SERVER_*）+ 校验
+    httpapi/           chi 路由 + oapi-codegen strict-server 绑定（openapi.gen.go 为生成物）
+    migrations/        嵌入式 SQL 迁移器（schema_migrations + advisory lock + sha256 checksum）
+    account/           账号域（步骤 B/C 实现）
+    auth/              认证域：EdDSA JWT、refresh 轮换、OAuth（步骤 B/C 实现）
+    sms/               短信通道与风控（步骤 B 实现）
+    realtime/          Centrifugo connect token（步骤 D 实现）
+    admin/             管理端（步骤 D 实现）
+    storage/           pgxpool 连接池
+    store/             sqlc 生成目录（步骤 A 只放查询骨架）
+  migrations/          0001_accounts（users/identities/devices/sessions/refresh_tokens）
+                       0002_auth_flows（auth_flows/auth_codes/otp_codes/audit_log）
+  db/queries/          sqlc 查询骨架
+  api/openapi.yaml     契约副本（权威源在宿主仓 packages/shared/src/server/openapi.yaml）
+  api/oapi-codegen.yaml  Go 代码生成配置
+  deploy/              Dockerfile / docker-compose.yml / server.env.example
+  scripts/             sync-openapi.sh（同步契约副本 + 重新生成 Go 绑定）
+  .github/workflows/   CI（go vet / build / test + 生成物一致性）
+```
+
+## 本地开发
+
+```bash
+cd apps/server
+
+# 环境变量（KEPCUP_SERVER_*），样例见 deploy/server.env.example
+export KEPCUP_SERVER_DATABASE_URL=postgres://localhost:5432/kepcup_server_dev?sslmode=disable
+
+# 迁移（嵌入式 SQL；up / down / status）
+go run ./cmd/server migrate status
+go run ./cmd/server migrate up
+go run ./cmd/server migrate down --steps 1
+
+# 启动服务（-migrate 可先自动迁移；默认监听 :8080，GET /healthz 探活）
+go run ./cmd/server serve -migrate
+
+# 测试（迁移集成测试需 KEPCUP_SERVER_TEST_PG_DSN，未设置自动 skip）
+go vet ./... && go build ./... && go test ./...
+KEPCUP_SERVER_TEST_PG_DSN=postgres://localhost:5432/kepcup_server_test?sslmode=disable go test ./...
+```
+
+## 契约与代码生成
+
+- 改契约：先改宿主仓 `packages/shared/src/server/openapi.yaml`（并跑宿主仓
+  `pnpm --filter @kepcup/shared check:openapi && pnpm --filter @kepcup/shared check:generated`），
+  再在本仓执行 `scripts/sync-openapi.sh`（同步 `api/openapi.yaml` 并用 `go tool oapi-codegen`
+  重新生成 `internal/httpapi/openapi.gen.go`）。
+- 校验：`scripts/sync-openapi.sh --check`（副本 / 生成物过期则非零退出）；CI 的 contract job 也会跑。
+- `oapi-codegen` 通过 Go 1.24+ 的 `tool` 指令固定在 `go.mod`（`go tool oapi-codegen -version`）。
+- `sqlc`：`sqlc.yaml` 与 `db/queries/` 已有骨架；生成需先安装 sqlc
+  （`go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0`，本机网络暂未拉到）再 `sqlc generate`。
+
+## 约定与红线
+
+- **私有**：不添加开源 LICENSE、不抄用公开仓（宿主仓）的开源代码头；不把代码、密钥、内网地址推到公开位置。
+- 公开仓 `packages/shared/src/server/` 只放客户端可见的契约（OpenAPI 声明 / 类型 / 瘦客户端），
+  不带服务端实现细节、密钥或内网信息。
+- 令牌：access = 15 分钟 EdDSA JWT（claim 带 `sv` 全局吊销版本）；refresh = 不透明随机串、
+  只存 SHA-256、30 天滑动、会话绝对上限 90 天，重放即吊销整个会话家族。
+- 上线前合规：手机号实名、文本审核、举报、隐私政策、ICP / 公安备案。

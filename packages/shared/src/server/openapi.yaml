@@ -1,0 +1,1119 @@
+openapi: 3.1.0
+info:
+  title: KepCup Server API
+  version: 1.0.0
+  description: |
+    KepCup C 端公共平台（KepCup Server）的 HTTP 契约，阶段 1「账号中心」。
+
+    - 单一公共实例，无多租户 / 团队 / 成员角色；账号自成体系，不与本地实例、team-server、cloud 合并或互通。
+    - 本文件是契约的**唯一权威源**（宿主仓 `packages/shared/src/server/openapi.yaml`），
+      Go 侧 `apps/server/api/openapi.yaml` 是它的逐字节副本（`pnpm --filter @kepcup/shared check:server-sync` 校验）。
+    - TS 类型与瘦 fetch 客户端由 `openapi-typescript` 生成；Go 服务端绑定由 `oapi-codegen`（strict-server）生成。
+servers:
+  - url: /
+    description: 当前服务器（同源部署）
+tags:
+  - name: Meta
+    description: 健康检查、密钥发现
+  - name: Auth
+    description: 登录、令牌与登出（短信验证码、第三方 OAuth2/OIDC）
+  - name: Account
+    description: 当前用户资料、身份、设备与会话
+  - name: Realtime
+    description: Centrifugo 实时连接令牌
+  - name: Admin
+    description: 管理接口（运维 / 管理台使用）
+paths:
+  /healthz:
+    get:
+      operationId: healthz
+      summary: 健康检查
+      tags: [Meta]
+      responses:
+        '200':
+          description: 服务健康
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /.well-known/jwks.json:
+    get:
+      operationId: getJwks
+      summary: JWKS 公钥集（EdDSA access token 验签、密钥轮换）
+      tags: [Meta]
+      responses:
+        '200':
+          description: 当前有效公钥集
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JwksResponse'
+  /api/v1/auth/oauth/providers:
+    get:
+      operationId: listOAuthProviders
+      summary: 可用的第三方登录方式（按 region 与部署配置裁剪）
+      tags: [Auth]
+      parameters:
+        - name: region
+          in: query
+          required: false
+          description: 客户端所在地区（ISO 3166-1 alpha-2，如 CN / US），用于隐藏区域不可用的方式（如 Google 在国区）
+          schema:
+            type: string
+            pattern: '^[A-Z]{2}$'
+      responses:
+        '200':
+          description: 可用登录方式
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthProvidersResponse'
+  /api/v1/auth/sms/send:
+    post:
+      operationId: sendSmsCode
+      summary: 发送短信验证码
+      description: |
+        发送登录 / 绑定用短信验证码。同一手机号与同一 IP 均有限流；图形验证码由风控按需要求
+        （`captchaRequired=true` 时需带 `captchaToken` 重试）。
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SmsSendRequest'
+      responses:
+        '202':
+          description: 已受理发送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmsSendAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/auth/sms/verify:
+    post:
+      operationId: verifySmsCode
+      summary: 校验短信验证码并登录（不存在则注册）
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SmsVerifyRequest'
+      responses:
+        '200':
+          description: 登录成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPairResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/auth/oauth/{provider}/start:
+    post:
+      operationId: startOAuth
+      summary: 开始第三方登录（生成授权地址与流程）
+      description: |
+        桌面端使用 PKCE（`codeChallenge` + S256），回调地址为 loopback 或自定义 scheme；
+        Web / 移动端由服务端保管 verifier。`revoke` 等场景见设计文档。
+      tags: [Auth]
+      parameters:
+        - $ref: '#/components/parameters/OAuthProvider'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OAuthStartRequest'
+      responses:
+        '200':
+          description: 已创建登录流程
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthStartResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/auth/oauth/{provider}/callback:
+    post:
+      operationId: oauthCallback
+      summary: 提交第三方授权回调（桌面 loopback / Web SPA 共用）
+      description: |
+        客户端把第三方跳转回来的 `code` + `state` 提交给服务端；服务端换取第三方主体、校验 state
+        与 PKCE 绑定后，返回一次性 `exchangeCode`，再由 `/api/v1/auth/exchange` 换取令牌。
+      tags: [Auth]
+      parameters:
+        - $ref: '#/components/parameters/OAuthProvider'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OAuthCallbackRequest'
+      responses:
+        '200':
+          description: 回调已处理
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthCallbackResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/auth/exchange:
+    post:
+      operationId: exchangeAuthCode
+      summary: 用一次性 exchangeCode 换取令牌对
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExchangeRequest'
+      responses:
+        '200':
+          description: 换取成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPairResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/auth/refresh:
+    post:
+      operationId: refreshToken
+      summary: 刷新令牌（旋转 refresh token）
+      description: |
+        refresh token 30 天滑动、会话绝对上限 90 天。已使用过的 refresh token 再次提交视为重放，
+        整个会话家族立即吊销并返回 401。
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: 新的令牌对
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPairResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      summary: 登出（吊销当前会话或全部会话）
+      tags: [Auth]
+      security:
+        - {}
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequest'
+      responses:
+        '204':
+          description: 已登出
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/me:
+    get:
+      operationId: getMe
+      summary: 当前用户资料与已绑定身份
+      tags: [Account]
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: 当前用户
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    patch:
+      operationId: updateMe
+      summary: 更新当前用户资料
+      tags: [Account]
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMeRequest'
+      responses:
+        '200':
+          description: 更新后的用户
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/me/identities:
+    get:
+      operationId: listMyIdentities
+      summary: 当前用户已绑定的身份列表
+      tags: [Account]
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: 身份列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdentityListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/me/identities/{identityId}:
+    delete:
+      operationId: unlinkIdentity
+      summary: 解绑一个身份（至少保留一个可登录身份）
+      tags: [Account]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: identityId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: 已解绑
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/me/devices:
+    get:
+      operationId: listMyDevices
+      summary: 当前用户的设备列表
+      tags: [Account]
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: 设备列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/me/devices/{deviceId}:
+    delete:
+      operationId: revokeDevice
+      summary: 吊销设备（其全部会话与令牌失效）
+      tags: [Account]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: 已吊销
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/me/sessions:
+    get:
+      operationId: listMySessions
+      summary: 当前用户的登录会话列表
+      tags: [Account]
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: 会话列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/me/sessions/{sessionId}:
+    delete:
+      operationId: revokeSession
+      summary: 吊销单个会话（refresh 家族失效）
+      tags: [Account]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: 已吊销
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/realtime/token:
+    post:
+      operationId: issueRealtimeToken
+      summary: 签发 Centrifugo 连接令牌
+      description: |
+        阶段 1 先定死接口与频道命名（用户个人频道 `user:{userId}`）；阶段 2 的真人 IM 频道在此扩展。
+      tags: [Realtime]
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RealtimeTokenRequest'
+      responses:
+        '200':
+          description: 连接令牌
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RealtimeTokenResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/admin/users:
+    get:
+      operationId: adminListUsers
+      summary: 管理端：用户列表
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: query
+          in: query
+          required: false
+          description: 按显示名 / 邮箱 / 手机号模糊搜索
+          schema:
+            type: string
+            maxLength: 100
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/UserStatus'
+        - name: cursor
+          in: query
+          required: false
+          description: 分页游标（上一页返回的 nextCursor）
+          schema:
+            type: string
+            maxLength: 200
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: 用户分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/v1/admin/users/{userId}:
+    get:
+      operationId: adminGetUser
+      summary: 管理端：用户详情
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 用户详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: adminUpdateUser
+      summary: 管理端：修改用户状态 / 备注
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminUpdateUserRequest'
+      responses:
+        '200':
+          description: 更新后的用户详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/admin/users/{userId}/revoke-sessions:
+    post:
+      operationId: adminRevokeUserSessions
+      summary: 管理端：吊销某用户全部会话
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '204':
+          description: 已吊销
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: '15 分钟 EdDSA access token（`Authorization: Bearer <token>`）'
+    AdminBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 管理端 access token（独立签发主体，与用户令牌互不通用）
+  parameters:
+    OAuthProvider:
+      name: provider
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/OAuthProvider'
+    UserId:
+      name: userId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    BadRequest:
+      description: 请求参数 / 业务校验失败
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: 未认证 / 令牌无效或已吊销
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: 资源不存在
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: 状态冲突（如解绑最后一个可登录身份）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooManyRequests:
+      description: 触发限流（响应头 `Retry-After` 为建议重试秒数）
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorBody'
+    ErrorBody:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: 稳定错误码（如 INVALID_CODE / SMS_RATE_LIMITED / CAPTCHA_REQUIRED / UNAUTHORIZED / NOT_FOUND）
+          examples: [UNAUTHORIZED]
+        message:
+          type: string
+          description: 面向用户 / 日志的可读说明
+        requestId:
+          type: [string, 'null']
+          description: 请求追踪 ID（与响应头 x-request-id 一致）
+        details:
+          type: [object, 'null']
+          additionalProperties: true
+          description: 可选结构化细节（字段级错误等），不含敏感信息
+    HealthResponse:
+      type: object
+      required: [status, version, time]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        version:
+          type: string
+          description: 服务版本（构建时注入）
+        time:
+          type: string
+          format: date-time
+        database:
+          type: string
+          enum: [ok, unavailable, unknown]
+    JwksResponse:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/JwkKey'
+    JwkKey:
+      type: object
+      required: [kty, kid, alg, crv, x]
+      properties:
+        kty:
+          type: string
+          enum: [OKP]
+        kid:
+          type: string
+        alg:
+          type: string
+          enum: [EdDSA]
+        use:
+          type: string
+          enum: [sig]
+        crv:
+          type: string
+          enum: [Ed25519]
+        x:
+          type: string
+          description: 公钥 base64url（无 padding）
+    OAuthProvider:
+      type: string
+      enum: [wechat, github, microsoft, google, apple]
+    AuthProvider:
+      type: string
+      enum: [phone, wechat, github, microsoft, google, apple]
+    ClientType:
+      type: string
+      enum: [desktop, web, ios, android, cli]
+    DevicePlatform:
+      type: string
+      enum: [macos, windows, linux, ios, android, web, unknown]
+    UserStatus:
+      type: string
+      enum: [active, suspended, deleted]
+    OAuthProviderInfo:
+      type: object
+      required: [provider, enabled]
+      properties:
+        provider:
+          $ref: '#/components/schemas/OAuthProvider'
+        enabled:
+          type: boolean
+        displayName:
+          type: string
+        reason:
+          type: [string, 'null']
+          description: 不可用原因（未配置 / 区域限制等）
+    OAuthProvidersResponse:
+      type: object
+      required: [providers, smsEnabled]
+      properties:
+        providers:
+          type: array
+          items:
+            $ref: '#/components/schemas/OAuthProviderInfo'
+        smsEnabled:
+          type: boolean
+    DeviceInfo:
+      type: object
+      required: [platform, deviceName]
+      properties:
+        platform:
+          $ref: '#/components/schemas/DevicePlatform'
+        deviceName:
+          type: string
+          maxLength: 120
+          description: 用户可读的设备名（如「李鹏飞的 MacBook Pro」）
+        deviceModel:
+          type: [string, 'null']
+          maxLength: 120
+        osVersion:
+          type: [string, 'null']
+          maxLength: 60
+        appVersion:
+          type: [string, 'null']
+          maxLength: 40
+    SmsSendRequest:
+      type: object
+      required: [phone, clientType]
+      properties:
+        phone:
+          type: string
+          pattern: '^\+[1-9][0-9]{6,14}$'
+          description: E.164 手机号
+        purpose:
+          type: string
+          enum: [login, bind]
+          default: login
+        clientType:
+          $ref: '#/components/schemas/ClientType'
+        captchaToken:
+          type: [string, 'null']
+          description: 风控要求图形验证码时携带
+    SmsSendAccepted:
+      type: object
+      required: [requestId, expiresInSec, resendAfterSec]
+      properties:
+        requestId:
+          type: string
+        expiresInSec:
+          type: integer
+          description: 验证码有效期（秒）
+        resendAfterSec:
+          type: integer
+          description: 可再次发送的最短间隔（秒）
+    SmsVerifyRequest:
+      type: object
+      required: [phone, code, device]
+      properties:
+        phone:
+          type: string
+          pattern: '^\+[1-9][0-9]{6,14}$'
+        requestId:
+          type: [string, 'null']
+        code:
+          type: string
+          pattern: '^[0-9]{4,8}$'
+        device:
+          $ref: '#/components/schemas/DeviceInfo'
+    OAuthStartRequest:
+      type: object
+      required: [clientType, redirectUri]
+      properties:
+        clientType:
+          $ref: '#/components/schemas/ClientType'
+        redirectUri:
+          type: string
+          format: uri
+          description: 第三方登录成功后跳回的地址（桌面 loopback / 自定义 scheme / Web 地址）
+        codeChallenge:
+          type: [string, 'null']
+          description: PKCE code_challenge（桌面端必填，S256）
+        codeChallengeMethod:
+          type: [string, 'null']
+          enum: [S256, null]
+        scopes:
+          type: array
+          items:
+            type: string
+          description: 额外申请 scope（如 Apple 的 name/email）
+    OAuthStartResponse:
+      type: object
+      required: [flowId, state, authorizeUrl, expiresAt]
+      properties:
+        flowId:
+          type: string
+          format: uuid
+        state:
+          type: string
+        authorizeUrl:
+          type: string
+          format: uri
+        expiresAt:
+          type: string
+          format: date-time
+    OAuthCallbackRequest:
+      type: object
+      required: [state, code]
+      properties:
+        state:
+          type: string
+        code:
+          type: string
+        device:
+          $ref: '#/components/schemas/DeviceInfo'
+    OAuthCallbackResponse:
+      type: object
+      required: [flowId, exchangeCode, expiresInSec, isNewUser]
+      properties:
+        flowId:
+          type: string
+          format: uuid
+        exchangeCode:
+          type: string
+          description: 一次性换取令牌的短码（默认 60 秒有效，用后即焚）
+        expiresInSec:
+          type: integer
+        isNewUser:
+          type: boolean
+    ExchangeRequest:
+      type: object
+      required: [exchangeCode, device]
+      properties:
+        exchangeCode:
+          type: string
+        codeVerifier:
+          type: [string, 'null']
+          description: PKCE code_verifier（start 时带了 codeChallenge 则必填）
+        device:
+          $ref: '#/components/schemas/DeviceInfo'
+    RefreshRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+        deviceId:
+          type: [string, 'null']
+          format: uuid
+    LogoutRequest:
+      type: object
+      properties:
+        refreshToken:
+          type: [string, 'null']
+          description: 未带 access token 时用 refresh token 定位会话
+        allDevices:
+          type: boolean
+          default: false
+    TokenPairResponse:
+      type: object
+      required:
+        [
+          accessToken,
+          refreshToken,
+          tokenType,
+          expiresIn,
+          refreshExpiresIn,
+          sessionId,
+          deviceId,
+          user,
+        ]
+      properties:
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+        tokenType:
+          type: string
+          enum: [Bearer]
+        expiresIn:
+          type: integer
+          description: access token 有效秒数（15 分钟）
+        refreshExpiresIn:
+          type: integer
+          description: refresh token 有效秒数（滑动窗口）
+        sessionId:
+          type: string
+          format: uuid
+        deviceId:
+          type: string
+          format: uuid
+        isNewUser:
+          type: boolean
+        user:
+          $ref: '#/components/schemas/User'
+    User:
+      type: object
+      required: [id, displayName, status, locale, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+        avatarUrl:
+          type: [string, 'null']
+        bio:
+          type: [string, 'null']
+        status:
+          $ref: '#/components/schemas/UserStatus'
+        locale:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    Identity:
+      type: object
+      required: [id, provider, displayName, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        provider:
+          $ref: '#/components/schemas/AuthProvider'
+        displayName:
+          type: [string, 'null']
+        email:
+          type: [string, 'null']
+        phoneMasked:
+          type: [string, 'null']
+          description: 脱敏手机号（如 +86 138****5678）
+        avatarUrl:
+          type: [string, 'null']
+        isPrimary:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+    IdentityListResponse:
+      type: object
+      required: [identities]
+      properties:
+        identities:
+          type: array
+          items:
+            $ref: '#/components/schemas/Identity'
+    MeResponse:
+      type: object
+      required: [user, identities]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        identities:
+          type: array
+          items:
+            $ref: '#/components/schemas/Identity'
+    UpdateMeRequest:
+      type: object
+      properties:
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 60
+        avatarUrl:
+          type: [string, 'null']
+          format: uri
+          maxLength: 1024
+        bio:
+          type: [string, 'null']
+          maxLength: 500
+        locale:
+          type: string
+          maxLength: 20
+    Device:
+      type: object
+      required: [id, platform, deviceName, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        platform:
+          $ref: '#/components/schemas/DevicePlatform'
+        deviceName:
+          type: string
+        deviceModel:
+          type: [string, 'null']
+        osVersion:
+          type: [string, 'null']
+        appVersion:
+          type: [string, 'null']
+        lastSeenAt:
+          type: [string, 'null']
+          format: date-time
+        revokedAt:
+          type: [string, 'null']
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        current:
+          type: boolean
+    DeviceListResponse:
+      type: object
+      required: [devices]
+      properties:
+        devices:
+          type: array
+          items:
+            $ref: '#/components/schemas/Device'
+    SessionStatus:
+      type: string
+      enum: [active, revoked, expired]
+    Session:
+      type: object
+      required: [id, status, createdAt, expiresAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        deviceId:
+          type: [string, 'null']
+          format: uuid
+        deviceName:
+          type: [string, 'null']
+        status:
+          $ref: '#/components/schemas/SessionStatus'
+        ip:
+          type: [string, 'null']
+        createdAt:
+          type: string
+          format: date-time
+        lastUsedAt:
+          type: [string, 'null']
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+        revokedAt:
+          type: [string, 'null']
+          format: date-time
+        revokedReason:
+          type: [string, 'null']
+        current:
+          type: boolean
+    SessionListResponse:
+      type: object
+      required: [sessions]
+      properties:
+        sessions:
+          type: array
+          items:
+            $ref: '#/components/schemas/Session'
+    RealtimeTokenRequest:
+      type: object
+      required: [clientType]
+      properties:
+        clientType:
+          $ref: '#/components/schemas/ClientType'
+        deviceId:
+          type: [string, 'null']
+          format: uuid
+    RealtimeTokenResponse:
+      type: object
+      required: [token, wsUrl, expiresAt, channels]
+      properties:
+        token:
+          type: string
+          description: Centrifugo connect token（JWT，HS256/EdDSA 由服务器配置决定）
+        wsUrl:
+          type: string
+          format: uri
+        expiresAt:
+          type: string
+          format: date-time
+        channels:
+          type: array
+          items:
+            type: string
+          description: 当前允许订阅的频道名（阶段 1 仅 `user:{userId}`）
+    AdminUserSummary:
+      type: object
+      required: [id, displayName, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+        status:
+          $ref: '#/components/schemas/UserStatus'
+        providers:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuthProvider'
+        createdAt:
+          type: string
+          format: date-time
+        lastSeenAt:
+          type: [string, 'null']
+          format: date-time
+    AdminUserDetail:
+      type: object
+      required: [user, identities]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        identities:
+          type: array
+          items:
+            $ref: '#/components/schemas/Identity'
+        devices:
+          type: array
+          items:
+            $ref: '#/components/schemas/Device'
+        activeSessions:
+          type: integer
+        adminNote:
+          type: [string, 'null']
+    AdminUserListResponse:
+      type: object
+      required: [users, nextCursor]
+      properties:
+        users:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminUserSummary'
+        nextCursor:
+          type: [string, 'null']
+    AdminUpdateUserRequest:
+      type: object
+      properties:
+        status:
+          $ref: '#/components/schemas/UserStatus'
+        adminNote:
+          type: [string, 'null']
+          maxLength: 500

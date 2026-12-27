@@ -1,0 +1,291 @@
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { describe, expect, it, vi } from 'vitest';
+import { parse } from 'yaml';
+import { validateOpenApiDocument } from '../../scripts/lib/openapi-validator.js';
+import {
+  SERVER_GO_SPEC_COPY_PATH,
+  SERVER_OPENAPI_SPEC_PATH,
+} from '../../scripts/lib/spec-paths.js';
+import {
+  createServerClient,
+  SERVER_API_PREFIX,
+  ServerApiError,
+  ServerClient,
+  ServerNetworkError,
+  type ServerSchema,
+} from '../../src/server/index.js';
+
+async function loadSpec(): Promise<unknown> {
+  return parse(await readFile(SERVER_OPENAPI_SPEC_PATH, 'utf8')) as unknown;
+}
+
+describe('KepCup Server OpenAPI contract', () => {
+  it('validates as OpenAPI 3.1.0 with unique operationIds and resolvable refs', async () => {
+    const result = validateOpenApiDocument(await loadSpec());
+    expect(result.issues).toEqual([]);
+    expect(result.ok).toBe(true);
+    expect(result.summary.openapi).toBe('3.1.0');
+    expect(result.summary.version).toBe('1.0.0');
+    expect(result.summary.paths).toBeGreaterThanOrEqual(20);
+    expect(result.summary.operations).toBe(result.summary.operationIds);
+    expect(result.summary.schemas).toBeGreaterThanOrEqual(20);
+  });
+
+  it('covers the stage 1 account-center endpoints', async () => {
+    const doc = (await loadSpec()) as { paths: Record<string, Record<string, unknown>> };
+    const operationIds = Object.values(doc.paths).flatMap((item) =>
+      ['get', 'post', 'patch', 'delete', 'put'].flatMap((method) => {
+        const op = item[method] as { operationId?: string } | undefined;
+        return op?.operationId ? [op.operationId] : [];
+      }),
+    );
+    for (const required of [
+      'healthz',
+      'getJwks',
+      'listOAuthProviders',
+      'sendSmsCode',
+      'verifySmsCode',
+      'startOAuth',
+      'oauthCallback',
+      'exchangeAuthCode',
+      'refreshToken',
+      'logout',
+      'getMe',
+      'updateMe',
+      'listMyIdentities',
+      'unlinkIdentity',
+      'listMyDevices',
+      'revokeDevice',
+      'listMySessions',
+      'revokeSession',
+      'issueRealtimeToken',
+      'adminListUsers',
+      'adminGetUser',
+      'adminUpdateUser',
+      'adminRevokeUserSessions',
+    ]) {
+      expect(operationIds).toContain(required);
+    }
+  });
+
+  it('rejects a spec with duplicate operationIds and missing path params', () => {
+    const invalid = {
+      openapi: '3.1.0',
+      info: { title: 'x', version: '1.0.0' },
+      paths: {
+        '/a/{id}': {
+          get: { operationId: 'dup', summary: 'one', responses: { '200': { description: 'ok' } } },
+        },
+        '/b': {
+          get: { operationId: 'dup', summary: 'two', responses: { '200': { description: 'ok' } } },
+        },
+      },
+    };
+    const result = validateOpenApiDocument(invalid);
+    expect(result.ok).toBe(false);
+    const codes = result.issues.map((issue) => issue.code);
+    expect(codes).toContain('DUPLICATE_OPERATION_ID');
+    expect(codes).toContain('MISSING_PATH_PARAM');
+  });
+
+  it('keeps apps/server/api/openapi.yaml copy in sync when the nested repo is checked out', async () => {
+    if (!existsSync(SERVER_GO_SPEC_COPY_PATH)) {
+      return; // 公开仓 checkout 无私有嵌套仓
+    }
+    const [source, copy] = await Promise.all([
+      readFile(SERVER_OPENAPI_SPEC_PATH, 'utf8'),
+      readFile(SERVER_GO_SPEC_COPY_PATH, 'utf8'),
+    ]);
+    expect(copy).toBe(source);
+  });
+});
+
+function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json', ...headers },
+  });
+}
+
+describe('ServerClient', () => {
+  it('calls /healthz without auth and parses the response', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ status: 'ok', version: 'v1', time: '2026-12-27T00:00:00Z', database: 'ok' }),
+    );
+    const client = createServerClient({ baseUrl: 'https://api.example.test/', fetch: fetchMock });
+    const res = await client.healthz();
+    expect(res.status).toBe('ok');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('https://api.example.test/healthz');
+    expect(init?.method).toBe('GET');
+    expect((init?.headers as Record<string, string>).Authorization).toBeUndefined();
+  });
+
+  it('sends JSON bodies on unauthenticated endpoints without attaching a token', async () => {
+    const tokenPair: ServerSchema<'TokenPairResponse'> = {
+      accessToken: 'a',
+      refreshToken: 'r',
+      tokenType: 'Bearer',
+      expiresIn: 900,
+      refreshExpiresIn: 2592000,
+      sessionId: 's',
+      deviceId: 'd',
+      user: {
+        id: 'u',
+        displayName: '测试',
+        status: 'active',
+        locale: 'zh-CN',
+        createdAt: '2026-12-27T00:00:00Z',
+        updatedAt: '2026-12-27T00:00:00Z',
+      },
+    };
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(tokenPair));
+    const client = new ServerClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: async () => 'access-123',
+      headers: { 'X-Client-Version': '0.6.32' },
+    });
+    const res = await client.verifySmsCode({
+      phone: '+8613800000000',
+      code: '123456',
+      device: { platform: 'macos', deviceName: 'Mac' },
+    });
+    expect(res.accessToken).toBe('a');
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('https://api.example.test/api/v1/auth/sms/verify');
+    expect(init?.method).toBe('POST');
+    const headers = init?.headers as Record<string, string>;
+    expect(headers.Authorization).toBeUndefined();
+    expect(headers['Content-Type']).toBe('application/json');
+    expect(headers['X-Client-Version']).toBe('0.6.32');
+    expect(JSON.parse(init?.body as string)).toMatchObject({
+      phone: '+8613800000000',
+      code: '123456',
+    });
+  });
+
+  it('attaches the bearer token on authenticated endpoints', async () => {
+    const me: ServerSchema<'MeResponse'> = {
+      user: {
+        id: 'u',
+        displayName: '测试',
+        status: 'active',
+        locale: 'zh-CN',
+        createdAt: '2026-12-27T00:00:00Z',
+        updatedAt: '2026-12-27T00:00:00Z',
+      },
+      identities: [],
+    };
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(me));
+    const client = new ServerClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: () => 'access-123',
+    });
+    await client.getMe();
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('https://api.example.test/api/v1/me');
+    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer access-123');
+  });
+
+  it('encodes path segments and query params', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ flowId: 'f', state: 's', authorizeUrl: 'https://x', expiresAt: 't' }),
+    );
+    const client = createServerClient({ baseUrl: 'https://api.example.test', fetch: fetchMock });
+    await client.startOAuth('github', {
+      clientType: 'desktop',
+      redirectUri: 'http://127.0.0.1:53682/callback',
+      codeChallenge: 'abc',
+      codeChallengeMethod: 'S256',
+    });
+    expect(fetchMock.mock.calls[0]![0]).toBe(
+      'https://api.example.test/api/v1/auth/oauth/github/start',
+    );
+
+    const listFetch = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ providers: [], smsEnabled: true }),
+    );
+    const listClient = createServerClient({
+      baseUrl: 'https://api.example.test',
+      fetch: listFetch,
+    });
+    await listClient.listOAuthProviders({ region: 'CN' });
+    expect(listFetch.mock.calls[0]![0]).toBe(
+      `https://api.example.test${SERVER_API_PREFIX}/auth/oauth/providers?region=CN`,
+    );
+
+    const deleteFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    const deleteClient = createServerClient({
+      baseUrl: 'https://api.example.test',
+      fetch: deleteFetch,
+      getAccessToken: () => 'tok',
+    });
+    await expect(deleteClient.revokeSession('a/b c')).resolves.toBeUndefined();
+    expect(deleteFetch.mock.calls[0]![0]).toBe(
+      'https://api.example.test/api/v1/me/sessions/a%2Fb%20c',
+    );
+  });
+
+  it('maps contract error envelopes to ServerApiError', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(
+        {
+          error: {
+            code: 'SMS_RATE_LIMITED',
+            message: 'too many requests',
+            requestId: 'req-1',
+            details: { retryAfterSec: 60 },
+          },
+        },
+        429,
+        { 'x-request-id': 'req-1' },
+      ),
+    );
+    const client = createServerClient({ baseUrl: 'https://api.example.test', fetch: fetchMock });
+    const error = await client
+      .sendSmsCode({ phone: '+8613800000000', clientType: 'desktop' })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ServerApiError);
+    const apiError = error as ServerApiError;
+    expect(apiError.status).toBe(429);
+    expect(apiError.code).toBe('SMS_RATE_LIMITED');
+    expect(apiError.message).toBe('too many requests');
+    expect(apiError.requestId).toBe('req-1');
+    expect(apiError.details).toEqual({ retryAfterSec: 60 });
+  });
+
+  it('throws ServerNetworkError when an authenticated call has no token', async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    const client = createServerClient({ baseUrl: 'https://api.example.test', fetch: fetchMock });
+    await expect(client.getMe()).rejects.toBeInstanceOf(ServerNetworkError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('allows logout with or without an access token', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    const client = createServerClient({ baseUrl: 'https://api.example.test', fetch: fetchMock });
+    await expect(client.logout({ refreshToken: 'r', allDevices: true })).resolves.toBeUndefined();
+    const headers = fetchMock.mock.calls[0]![1]?.headers as Record<string, string>;
+    expect(headers.Authorization).toBeUndefined();
+  });
+
+  it('uses the admin token for admin endpoints', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ users: [], nextCursor: null }),
+    );
+    const client = createServerClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: () => 'user-token',
+      getAdminToken: () => 'admin-token',
+    });
+    await client.adminListUsers({ status: 'active', limit: 20 });
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('https://api.example.test/api/v1/admin/users?status=active&limit=20');
+    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer admin-token');
+  });
+});
