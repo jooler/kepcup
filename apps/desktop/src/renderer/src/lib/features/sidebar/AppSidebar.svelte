@@ -43,7 +43,6 @@
   import { ENDPOINT_KIND, IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import { teamContext } from '$lib/features/team/team-context.svelte';
   import TeamConversationsGroup from '$lib/features/team/TeamConversationsGroup.svelte';
-  import BotPairsSection from '$lib/features/bot-pairs/BotPairsSection.svelte';
   import { awayState } from '$lib/features/team/away-state.svelte';
   import MemberAvatar from '$lib/features/team/MemberAvatar.svelte';
   import AddFriendDialog from '$lib/features/team/AddFriendDialog.svelte';
@@ -66,7 +65,6 @@
   import { shell } from '$lib/stores/shell.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { chat, type ConversationView } from '$lib/stores/chat.svelte';
-  import { botPairs } from '$lib/stores/bot-pairs.svelte';
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
   import { permissions } from '$lib/stores/permissions.svelte';
@@ -245,7 +243,6 @@
   // 订阅 task.updated 增量维护，start() 自身幂等。
   $effect(() => {
     botActiveTasks.start();
-    botPairs.start();
   });
 
   // 扩展中心「待安装」角标：待安装记录从 localStorage 读入；启动时拉一次已安装
@@ -634,9 +631,7 @@
   const butlerConversations = $derived(sidebarPartition.butler);
   /** 左栏是否还有可见对话：只有管家且关闭显示时按空列表处理（不残留空组 / 分隔线）。 */
   const hasVisibleConversations = $derived(
-    butlerConversations.length > 0 ||
-      sidebarPartition.others.length > 0 ||
-      botPairs.pairs.length > 0,
+    butlerConversations.length > 0 || sidebarPartition.others.length > 0,
   );
   const sectionLayout = $derived(
     layoutSidebarSections(
@@ -1682,7 +1677,6 @@
                   {/each}
                 </Sidebar.Menu>
               {/each}
-              <BotPairsSection collapsed />
             {:else}
               {#if sectionLayout.showHeaders && butlerConversations.length > 0}
                 <!-- 管家不归属任何分组，固定在分组标题之上。 -->
@@ -1777,8 +1771,6 @@
                 {/each}
               </div>
             {/if}
-            <!-- D157：Bot↔Bot 持久配对会话分组（本机会话之下、团队分组之上）。 -->
-            <BotPairsSection />
             <!-- T7 融合视图：团队会话分组（本机分组之下；未融合时不渲染）。 -->
             <TeamConversationsGroup {collapsed} />
           {/if}

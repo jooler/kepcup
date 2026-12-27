@@ -14,7 +14,7 @@
 
 > **修订记录（2026-11-30，用户决定）**：**管家可接受委派**——`delegate_to_bot` 的 `to_bot_id` 为 butler 不再拒绝（原「禁止委派给管家」的拒收门移除，§3.3 相应修订）；防环由单跳执行时校验覆盖；管家被委派时按普通被委派 Bot 办事（`BUTLER_BASE_RULES` 增补：本轮给出完整结果、要动手派任务跟进、不在交换会话里出路由卡 / 提议卡）。
 >
-> **修订记录（2026-12-26，D157，分支 v0.6.31）**：**Bot 间对话改为单一、持久的消息列表**——`bot_direct` 从「一次委托新建一个单轮交换会话」改为「一对 Bot（同一 owner 下）一个持久配对会话」（`conversations.pair_key` + 唯一部分索引 `conversations_one_pair_per_bots`，`ConversationsService.openPair / findPair / listPairs`；迁移 main 0096）。委派的任务语义不变（一次委托 = 配对会话里一条委派消息 + 一条 `delegations` 行，状态机 / 药丸 / 审计照旧），但共享同一连续历史；B 忙时不再判失败，委派保持 `submitted` 按 FIFO 排队；结算通知额外带 `conversation_id` / `message_id`，A 可经 `get_messages_around` 回读全文（摘要仍截断 ≤ `DELEGATION_RESULT_MAX_CHARS`），B 被追问时也能读回上一轮自己的报告。新增自由对话工具 `message_bot`（不建委派行、无结果回执、无药丸；往返熔断 + 冷却，`bot_chat_state` / 触发原因 `bot_chat` / 系统事件 `bot_chat_paused`），普通最终回复不会自动唤醒对方。双方都进彼此记忆（对称反思 `pairReflection`）；审批按 run 解析归属（`bot_chat` 轮落执行方私聊）；授权级别按所属委派继承发起对话。存量独立交换会话由启动时一次性迁移合并（`bot-direct-migration.ts`，SQLite 先备份、幂等；v1 存量不搬）。左栏新增「Bot 对话」分组与只读完整历史视图，委派药丸打开同一配对会话。本文 §3 的「交换会话」自 D157 起即指持久配对会话，详见 §3.10。
+> **修订记录（2026-12-26，D157，分支 v0.6.31）**：**Bot 间对话改为单一、持久的消息列表**——`bot_direct` 从「一次委托新建一个单轮交换会话」改为「一对 Bot（同一 owner 下）一个持久配对会话」（`conversations.pair_key` + 唯一部分索引 `conversations_one_pair_per_bots`，`ConversationsService.openPair / findPair / listPairs`；迁移 main 0096）。委派的任务语义不变（一次委托 = 配对会话里一条委派消息 + 一条 `delegations` 行，状态机 / 药丸 / 审计照旧），但共享同一连续历史；B 忙时不再判失败，委派保持 `submitted` 按 FIFO 排队；结算通知额外带 `conversation_id` / `message_id`，A 可经 `get_messages_around` 回读全文（摘要仍截断 ≤ `DELEGATION_RESULT_MAX_CHARS`），B 被追问时也能读回上一轮自己的报告。新增自由对话工具 `message_bot`（不建委派行、无结果回执、无药丸；往返熔断 + 冷却，`bot_chat_state` / 触发原因 `bot_chat` / 系统事件 `bot_chat_paused`），普通最终回复不会自动唤醒对方。双方都进彼此记忆（对称反思 `pairReflection`）；审批按 run 解析归属（`bot_chat` 轮落执行方私聊）；授权级别按所属委派继承发起对话。存量独立交换会话由启动时一次性迁移合并（`bot-direct-migration.ts`，SQLite 先备份、幂等；v1 存量不搬）。~~左栏新增「Bot 对话」分组~~（2026-12-27 已移除：用户不需要主动查看 Bot 间对话，配对会话不出现在左栏任何入口；委派药丸打开的只读详情视图保留）。本文 §3 的「交换会话」自 D157 起即指持久配对会话，详见 §3.10。
 >
 > **修订记录（2026-12-22，用户实测补充）**：**被委托方私聊的完成回投**——委派到达终态（`completed` / `failed` / `cancelled`）时，如果 B 的用户私聊在接收药丸之后收到过用户发言（用户对这项委托留了后续交代，如「完成后核对、提交、推送、部署」），额外向 (B, `to_conversation_id`) 投递 internal 事件 `delegation_delegatee_result`（含终态与结果摘要），让 B 在自己的对话里续跑后续事务；用户没在 B 私聊发言时不额外唤醒（B 私聊仍保持只有药丸的执行隔离）。§3.2 / §3.7 同步。
 
@@ -125,7 +125,7 @@ Onboarding / 首次进入（新用户，尚无领域 Bot）
 | 触发 | A 的响应 loop 调用 `delegate_to_bot({ bot_id, task, intent? })`（`intent` 见 §3.6）；**异步**，工具返回「已委托」后 A 照常收尾，不在 loop 内等 B |
 | 取消 | `cancel_delegation({ delegation_id })` 或用户在 A 侧委派药丸上取消；`awaiting_tasks` 时一并取消 B 为此派出的任务（§3.6） |
 | 持久化 | `delegations` 表（main DB）：id、from_bot_id、to_bot_id、from_conversation_id（A 的用户私聊 = v2.3 起审批卡 / 提问卡的归属地，§3.7）、to_conversation_id（**B 的用户私聊**，投递时 `openDirect(B)` 解析——接收药丸的落点；不再是执行产物归属地）、exchange_conversation_id（**Bot↔Bot 持久配对会话**，D157 起指向 `pair_key` 那条共享会话，多条委派可指向同一会话；main 0067 增列、0096 加普通索引 `delegations_exchange`）、task、status、to_message_id（配对会话里的任务触发消息）、run_id（B 侧响应 run，投递时回填——settle 钩子与取消都靠它）、result_message_id、depth、created_at / updated_at、`intent`、`task_ids_json`（跟随中的任务，main 0021）… |
-| 配对会话 | `conversations.type='bot_direct'`，**一对 Bot（同一 owner 下）一个持久会话**（D157）：`pair_key = owner:<principalId>|<字典序较小 botId>:<字典序较大 botId>`（单用户 owner 为空时 `owner:` 后为空串；唯一部分索引 `conversations_one_pair_per_bots`），`from_bot_id` / `to_bot_id` 按字典序存储，成员 = 两个 Bot；`ConversationsService.openPair / findPair / listPairs` 幂等创建 / 复用 / 列举。所有委托与 `message_bot` 自由对话都写入这一条连续历史。**自身不绑定 workdir**：执行中的 Bot 按 (Bot, 同一 owner) 动态解析到自己的用户私聊（§3.7）。不进普通会话列表（`list` / `listVisible` 排除），只在左栏「Bot 对话」分组经 `conversations.listPairs` 列出；用户不可发言（`messages.send` 拒绝）；会话持久保留、不因委派结束删除 |
+| 配对会话 | `conversations.type='bot_direct'`，**一对 Bot（同一 owner 下）一个持久会话**（D157）：`pair_key = owner:<principalId>|<字典序较小 botId>:<字典序较大 botId>`（单用户 owner 为空时 `owner:` 后为空串；唯一部分索引 `conversations_one_pair_per_bots`），`from_bot_id` / `to_bot_id` 按字典序存储，成员 = 两个 Bot；`ConversationsService.openPair / findPair / listPairs` 幂等创建 / 复用 / 列举。所有委托与 `message_bot` 自由对话都写入这一条连续历史。**自身不绑定 workdir**：执行中的 Bot 按 (Bot, 同一 owner) 动态解析到自己的用户私聊（§3.7）。不进普通会话列表（`list` / `listVisible` 排除），也不在左栏任何入口展示（2026-12-27 起左栏「Bot 对话」分组已移除；`conversations.listPairs` 仅供内部 / 按需详情查询）；用户不可发言（`messages.send` 拒绝）；会话持久保留、不因委派结束删除 |
 | 状态 | `submitted`（行已写，**尚未向 B 投递**；quiet hours parked，或 D157 配对会话 mailbox 忙时排队）→ `working`（A 的任务消息已落配对会话——与状态翻转同事务，`run_id` 投递后回填；`working` 且无 run 即「投递前崩溃」，重启复用既有消息重投）→ `completed` \| `failed` \| `cancelled`；另有 `awaiting_tasks`（`request` 的委派轮派出了任务，等这些任务结算，§3.6）。B 的 run `failed` / `interrupted` → `failed`；B 的 run 被 `cancelled`（用户在 B 侧点停止、更新闸门等）→ `cancelled`；但 `request` 的委派轮已派出任务的，无论该轮完成、失败、中断还是被 B 侧取消，都转 `awaiting_tasks` 跟随任务（§3.6），只有没派任务的被取消轮才落 `cancelled`。启动恢复：`working` 且 run 已 `interrupted` 的委派按该 run 结算——派了任务的 `request` → `awaiting_tasks`，否则 → `failed`（对齐 D49 ephemeral 语义，不自动续跑）；`awaiting_tasks` 的委派在任务修复之后按修复后的任务状态重新检查（`dispatch/delegation.ts` `recover()` / `#settle`） |
 | UI | **停留在 A 的对话**；不自动切换到 B。药丸点击打开的详情视图替换**中间对话区**（同任务执行过程页范式；D116 修订：右栏 Bot 详情保持可见），关闭后返回 |
 | 生命周期 | 对话 / Bot 删除不改委派行的存在，只终态化：A 或 B 被删 / A 或 B 的用户私聊被删 → 活跃委派落 `cancelled`（并 abort B 的活动 run；B 侧删除一并停掉 B 为此派出的任务，A 侧删除不停这些任务，§3.6）；存量结果卡上的「查看原文」链在 B 对话不存在时降级为「对话已删除」 |
@@ -222,7 +222,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 - **workdir（D157 改）**：配对会话**自身不保存 workdir 绑定**，也不再复制 B 用户私聊的绑定；执行中的 Bot 按 (Bot, 同一 owner) 动态解析到自己的用户私聊（`WorkdirRuntime.#scopedConversation(conversationId, botId)`，无 `botId` 时配对会话无绑定），`boundWorkdir` / `boundBindings` / `promptSection` / `resolveCwd` 各调用点都传 `botId`。workspace 仍按配对会话分配（一对 Bot 一份，与 card 会话同范式）；
 - **capabilitiesOf**：非项目会话本就回落 Bot 自身插件集，无需改动；
 - **taint（design 29 §8.3）**：`working` 方向的继承目标是 (B, 配对会话)——A 的任务文本的实际落点与 B 的工作现场都在那里（v1 存量回落 B 的私聊）；完成方向 (A, A 的对话) 不变（结果经 follow-up 落 A 的对话）；
-- **界面**：`bot_direct` 不进普通会话列表——core 的 `conversations.list` / `listVisible` 排除该类型（与 `card` 同范式），渲染端普通侧栏的 `conversation.updated` upsert 同样过滤（v2.3）。D157 起左栏新增**独立的「Bot 对话」分组**（`BotPairsSection`，数据源 `conversations.listPairs`）：双 Bot 头像 / 名称、最近消息摘要与时间、有进行中的委托或正在执行的轮次时显示处理中标记；点击在对话区打开只读的 `BotPairView`（完整连续历史，无输入框；窄屏走蜂窝返回层）。委派药丸 / 「收到委托」药丸仍打开同一个配对会话（`DelegationDetailView` 按 `exchange_conversation_id` 展示完整连续历史）。
+- **界面**：`bot_direct` 不进普通会话列表——core 的 `conversations.list` / `listVisible` 排除该类型（与 `card` 同范式），渲染端普通侧栏的 `conversation.updated` upsert 同样过滤（v2.3）。D157 曾在左栏新增「Bot 对话」分组（`BotPairsSection`），2026-12-27 用户要求移除——Bot 间对话不出现在左栏，用户不需要主动查看。委派药丸 / 「收到委托」药丸仍打开同一个配对会话（`DelegationDetailView` 按 `exchange_conversation_id` 展示完整连续历史）；只读 `BotPairView` 组件保留但左栏不再有入口。
 
 ### 3.8 委派的追加与检索（v2.1，D114，2026-11-04；v2.2 审查修正）
 
@@ -271,7 +271,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 - 数据：`conversations.pair_key`（`owner:<principalId>|<字典序较小 botId>:<字典序较大 botId>`，单用户 owner 为空时前缀仍带 `owner:` 桶）+ 唯一部分索引 `conversations_one_pair_per_bots`（`type = 'bot_direct' AND pair_key IS NOT NULL`）；`from_bot_id` / `to_bot_id` 按字典序存，成员 = 两个 Bot。迁移 main `0096_bot_direct_pairs`（PG 8）另加 `delegations_exchange` 普通索引与 `bot_chat_state` 表。
 - 服务：`ConversationsService.openPair(fromBotId, toBotId, ownerPrincipalId)`（幂等；并发唯一键冲突时重读赢家）、`findPair`、`listPairs(principalId)`（按 `last_message_at` 倒序；无主体只返 owner 为空的单用户行，fail-closed）；旧 `openExchange` 降为 owner-null 的兼容别名。
-- 配对会话自身不绑定 workdir，也不复制执行方私聊的绑定（§3.7）。用户不可发言（`messages.send` 拒绝）；不进普通会话列表（`list` / `listVisible` 排除），由左栏「Bot 对话」分组经 `conversations.listPairs` 展示（返回 `{conversations: [{conversation, activeDelegationCount}]}`，按调用主体分桶）。
+- 配对会话自身不绑定 workdir，也不复制执行方私聊的绑定（§3.7）。用户不可发言（`messages.send` 拒绝）；不进普通会话列表（`list` / `listVisible` 排除），也不在左栏展示（2026-12-27 移除左栏「Bot 对话」分组；`conversations.listPairs` 仍返回 `{conversations: [{conversation, activeDelegationCount}]}` 按调用主体分桶，供内部 / 按需查询）。
 - 多条委派与 `message_bot` 均指向同一条会话；`delegations.exchange_conversation_id` 不再唯一，`byExchange` 降为 legacy 兑底（新代码一律经 `delegationOfRun` 按 run / 任务解析，`dispatch/delegation-lookup.ts`）。
 
 **投递与排队（FIFO）**
@@ -310,9 +310,9 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 **桌面端 UI**
 
-- 左栏新增「Bot 对话」分组（`BotPairsSection` + `stores/bot-pairs.svelte.ts`，数据源 `conversations.listPairs`）：每条显示两个 Bot 头像 / 名称、最近消息摘要与时间；有进行中的委派或运行中的轮次时显示处理中标记；点击在对话区打开只读的 `BotPairView`（完整连续历史，无输入框，复用 `MessageList` 后台会话模式；消息按 `senderBotId` 在固定两侧展示并显示发送 Bot 名称与头像；任务卡可点开任务详情；窄屏走返回层）。
-- 委派药丸 / 「收到委托」药丸仍打开同一配对会话（`DelegationDetailView` 按 `exchangeConversationId` 展示完整历史）；左栏普通会话列表仍不出现 `bot_direct`。
-- 顶部两个 Bot 药丸按钮右侧不再显示旧的委托状态徽标（`BotPairView` 的 `bot-pair-status` 与 `DelegationDetailView` 的 `delegation-detail-status` 移除）；「处理中」标记只在左栏「Bot 对话」列表保留。
+- 左栏不展示 Bot 间对话（2026-12-27 用户要求移除「Bot 对话」分组 `BotPairsSection`）：`AppSidebar` 不再挂载该分组、不再预热 `botPairs` store，左栏空态也不因配对会话而判定有可见对话；`AppSidebar` 普通会话列表与全局搜索本就不含 `bot_direct`。
+- 委派药丸 / 「收到委托」药丸仍打开同一配对会话（`DelegationDetailView` 按 `exchangeConversationId` 展示完整历史）；`BotPairView` 只读历史组件与 `stores/bot-pairs.svelte.ts`（数据源 `conversations.listPairs`）保留。
+- 顶部两个 Bot 药丸按钮右侧不再显示旧的委托状态徽标（`BotPairView` 的 `bot-pair-status` 与 `DelegationDetailView` 的 `delegation-detail-status` 移除）。
 
 ## 4 开放决策（推荐默认）
 

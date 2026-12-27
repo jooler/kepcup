@@ -9,7 +9,9 @@ interface BotPairWireItem {
 }
 
 /**
- * Bot↔Bot 持久配对会话（D157）的渲染端 store：左栏「Bot 对话」分组的数据源。
+ * Bot↔Bot 持久配对会话（D157）的渲染端 store：数据源 `conversations.listPairs`。
+ * 2026-12-27 起左栏不再展示「Bot 对话」分组（用户不需要主动查看 Bot 间对话），
+ * 该 store 仅保留给按需的配对会话详情入口使用。
  *
  * - 初次 / 重连后经 `conversations.listPairs` 拉取（服务端已按 owner 过滤并按
  *   最近活动倒序）；失败保持当前列表。
@@ -123,7 +125,7 @@ export class BotPairsState {
   }
 
   open(conversationId: string): void {
-    // 详情层会把对话区置 inert + aria-hidden：先把焦点从左栏 Bot 对话条目移走。
+    // 详情层会把对话区置 inert + aria-hidden：先把焦点从触发层移走。
     this.#focusReturn = releaseFocusBeforeHide();
     this.openConversationId = conversationId;
   }
