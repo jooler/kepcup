@@ -247,7 +247,8 @@
   });
 
   // 左栏 Bot 条目的「进行中任务数」徽标：一次性建台账（tasks.activeByBot）并
-  // 订阅 task.updated 增量维护，start() 自身幂等。
+  // 订阅 task.updated 增量维护；core 就绪 / 重连（core.status=ready）时由
+  // BotActiveTasksState 自身重新对账，不依赖右栏打开；start() 自身幂等。
   $effect(() => {
     botActiveTasks.start();
   });
