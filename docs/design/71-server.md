@@ -1,6 +1,10 @@
 # 71 KepCup Server（C 端公共平台）
 
-> 状态：**阶段 1 · 步骤 A 已实施（2026-12-27，分支 v0.6.32）**；步骤 B/C/D 待开始。
+> 状态：**阶段 1 · 步骤 A/B 已实施（2026-12-27，分支 v0.6.32）**；步骤 C/D 待开始。
+>
+> 命名决定（2026-12-27）：服务正式名为 **connect（连接服务）**——连接真人、连接其它实例、连接官方服务；
+> 阶段 1 开发完毕后再整体改名（目录 / 远端仓库 / Go module / 公开契约路径 / 环境变量前缀），
+> 阶段 1 期间仍沿用 `apps/server`、`github.com/jooler/kepcup-server`、`packages/shared/src/server`、`KEPCUP_SERVER_*`。
 > 定位：面向 C 端用户的公共平台（账号 + 真人 IM + 生态协作），Go + PostgreSQL + Centrifugo。
 > **私有仓库、不开源**：代码与部署工件在私有嵌套仓 `apps/server/`（远端 `jooler/kepcup-server`，必须保持 private），
 > 公开仓只保留占位 README 与客户端可见契约。
@@ -80,7 +84,7 @@
 
 ### 3.4 契约与生成链路
 
-- 权威源：`packages/shared/src/server/openapi.yaml`（21 paths / 23 operations，覆盖 health、JWKS、登录与令牌、
+- 权威源：`packages/shared/src/server/openapi.yaml`（22 paths / 24 operations，覆盖 health、JWKS、图形验证码、登录与令牌、
   me / identities / devices / sessions、realtime token、admin 用户管理）。
 - TS：`pnpm --filter @kepcup/shared generate:openapi` 生成 `src/server/generated/openapi.ts`；
   `check:openapi`（结构校验：OpenAPI 版本、operationId 唯一、路径参数声明、本地 $ref 可解析）、
@@ -105,4 +109,52 @@
 - 契约包 `packages/shared/src/server/`：`openapi.yaml`、生成类型、`ServerClient` + `ServerApiError` + 类型导出（子路径 `@kepcup/shared/server`）。
 - 验证：Go `vet/build/test` 通过；本地 PG 18 上迁移 up → down → up 往返与约束测试通过；`/healthz` 冒烟通过；
   shared typecheck、契约 checked（`check:openapi` / `check:generated` / `check:server-spec`）与 12 例单测通过。
-- 待办：sqlc 生成物（需安装 sqlc 二进制）；步骤 B 短信登录主链路；步骤 C 第三方登录；步骤 D 管理端、风控、Centrifugo token。
+- 待办：sqlc 生成物（步骤 B 已接入并提交 `internal/store`）；步骤 B 短信登录主链路（见 §6）；步骤 C 第三方登录；步骤 D 管理端、风控、Centrifugo token。
+
+## 6. 阶段 1 · 步骤 B 交付（2026-12-27）
+
+- **契约**（`packages/shared/src/server/openapi.yaml`，同步生成 TS 与 Go 绑定）：新增
+  `POST /api/v1/auth/captcha`（`createCaptcha` → `CaptchaChallenge`：captchaId / imageSvg / expiresInSec / provider）
+  解决图形验证码机制无法表达的问题；`captchaToken` 约定为 `<captchaId>:<answer>`；`sendSmsCode` 写清 400/429 错误码
+  （`INVALID_REQUEST` / `CAPTCHA_REQUIRED`+`details.captchaRequired` / `CAPTCHA_INVALID` / `SMS_RESEND_TOO_SOON` /
+  `SMS_RATE_LIMITED`，429 带 `Retry-After` 响应头与 `details.retryAfterSec`）；`verifySmsCode` 写清
+  `INVALID_CODE` / `CODE_EXPIRED` / `TOO_MANY_ATTEMPTS` / `ACCOUNT_SUSPENDED`。
+- **短信与风控**（`internal/sms` + `internal/auth`）：dev `log` 通道 + dev SVG 算术图形验证码生成器（生产配置校验
+  拒绝 `log` / `dev`，接口可插拔）；验证码 6 位密码学随机、HMAC-SHA256（域分隔 + 可选 `KEPCUP_SERVER_OTP_PEPPER`）
+  只存哈希、默认 5 分钟、限次 5 次、一次性消费；图形验证码答案同样只存 HMAC 哈希、一次性、默认 5 分钟。
+  限流：同手机号重发间隔 60s；手机号 / IP 各小时 / 日上限（默认 5 / 10 / 20 / 60）；同手机号 24 小时发送达到
+  `CAPTCHA_AFTER_SENDS`（默认 3）后要求图形验证码；图形验证码按 IP 每小时上限（默认 60，`CAPTCHA_RATE_LIMITED`）。
+- **令牌**（`internal/auth`）：access 15 分钟 EdDSA（Ed25519）JWT，header 带 `kid`，claim 含 `sub` / `sid` / `did` /
+  `sv` / `jti`；公钥经 `/.well-known/jwks.json` 发布，`KEPCUP_SERVER_JWT_ADDITIONAL_PUBLIC_KEYS=kid=path[,...]`
+  支持只验签旧公钥轮换；生产必须配置 PKCS#8 私钥 PEM（开发环境进程内临时密钥）。refresh 256-bit 不透明串
+  只存 SHA-256，30 天滑动 / 会话上限 90 天取小，每次刷新旋转（`used_at` + `replaced_by_id`）；已用 token 重放
+  → 吊销整个会话家族（`refresh_token_reuse`）并返回 401 `REFRESH_TOKEN_REUSED`；刷新校验账号状态、会话状态 /
+  绝对上限、设备吊销。
+- **鉴权中间件**：`/api/v1/me*` 强制 Bearer，`/api/v1/auth/logout` 可选 Bearer；验签 / kid / 过期 / iss / aud
+  后逐请求核对会话未吊销未过期、设备未吊销、账号 active、`sv == users.security_version`（401 错误码
+  `TOKEN_EXPIRED` / `INVALID_TOKEN` / `SESSION_REVOKED` / `SESSION_EXPIRED` / `DEVICE_REVOKED` /
+  `ACCOUNT_SUSPENDED` / `TOKEN_REVOKED`）。
+- **真实客户端 IP（P2-1）**：移除 chi `middleware.RealIP`；新增 `KEPCUP_SERVER_TRUSTED_PROXIES`（CIDR 列表，默认空）
+  与 `requestMetaMiddleware`——只有 TCP 来源命中可信代理时才解析 `X-Forwarded-For`（从右往左首个非可信地址）/
+  `X-Real-IP`，否则一律用 `RemoteAddr`，防止伪造 IP 绕过短信限流或污染审计日志 / 会话 IP。
+- **端点**：`/healthz`、`/.well-known/jwks.json`、`/auth/captcha`、`/auth/sms/send`、`/auth/sms/verify`、
+  `/auth/refresh`、`/auth/logout`、`/me`（GET/PATCH）、`/me/identities`（GET + DELETE，最后一个身份 409
+  `LAST_IDENTITY`）、`/me/devices`（GET + DELETE，吊销设备连带其会话与 refresh token）、`/me/sessions`
+  （GET + DELETE）；`audit_log` 记录验证码发送 / 校验失败 / 登录 / 刷新 / 重放吊销 / 登出 / 资料更新 /
+  身份解绑 / 设备与会话吊销（不含令牌与验证码明文）。
+- **迁移**：`0003_sms_rate_limits`（`captcha_challenges` 表 + `otp_codes(ip, created_at)` 等索引）；
+  未发布的 `0001_accounts` 补两条约束：`identities.phone` 仅允许 `provider='phone'` 写入（OAuth 身份不写该列）、
+  `sessions.family_id = id`；手机号统一 E.164 校验归一（`NormalizePhone`），避免同号异写绕过唯一索引。
+- **HTTP 加固（P3）**：请求体上限 1 MiB（超限 413 `PAYLOAD_TOO_LARGE`）；`RequestErrorHandlerFunc` 返回通用文案
+  「invalid request body or parameters」（不透出解码细节）；请求超时返回 504 `TIMEOUT`；`serve` 的 `http.Server`
+  补 `ReadTimeout` / `WriteTimeout` / `IdleTimeout`；`migrate` 改用 `ValidateForMigrate`（只要求 DB URL）；
+  迁移器在持锁连接上开事务执行迁移 SQL（避免 `MaxConns<=1` 自锁死），`migrate status` 标记 checksum 不一致。
+- **sqlc**：已安装 sqlc v1.30.0，`db/queries/*.sql` 生成 `internal/store/*.go` 一并提交。
+- **部署样例**：`docker-compose.yml` 的 `postgres:18` 卷挂 `/var/lib/postgresql`（PG18 镜像 PGDATA 变更）；
+  新增 `.dockerignore`；`server.env.example` 补齐新配置项。
+- **测试**：纯逻辑单测（JWT 签发 / 验签 / 过期 / kid 轮换 / JWKS、OTP 与 captcha 哈希 / 归一化、refresh token
+  生成与哈希、限流策略、客户端 IP 解析、请求体上限 / 超时 / 错误结构）+ 真实 PostgreSQL 集成测试
+  （独立 schema `httpapi_test`，`KEPCUP_SERVER_TEST_PG_DSN`）：短信发送 → 限流 → 校验 → 令牌 → me / 资料 /
+  身份 / 设备 / 会话 → refresh 旋转 → 重放吊销 → 登出（当前 / 全部 / 仅 refresh）→ 设备与会话吊销 →
+  图形验证码流程 → 手机 / IP 限流窗口 → OTP 过期与限次 → `sv` 吊销与冻结 → 滑动 / 会话上限 →
+  并发 refresh 重放 → 伪造 XFF 不生效 / 可信代理生效。

@@ -18,7 +18,7 @@ KepCup **C 端公共平台**（Go + PostgreSQL + Centrifugo）：面向 C 端用
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
 | 1 · 步骤 A | 仓骨架 + 契约与生成链路 + 迁移 0001/0002 + CI | 已完成 |
-| 1 · 步骤 B | 短信验证码登录主链路（otp、refresh 轮换、设备会话） | 待开始 |
+| 1 · 步骤 B | 短信验证码登录主链路（图形验证码、otp、EdDSA JWT/JWKS、refresh 轮换与重放吊销、设备会话、me、审计、IP 限流与可信代理） | 已完成 |
 | 1 · 步骤 C | 第三方登录（微信扫码、GitHub、Microsoft、Google、Apple） | 待开始 |
 | 1 · 步骤 D | 管理员与风控；Centrifugo connect token 签发 | 待开始 |
 | 2 | 真人 IM（Centrifugo + PG 消息表、多端同步、APNs、审核举报） | 未开始 |
@@ -30,19 +30,21 @@ KepCup **C 端公共平台**（Go + PostgreSQL + Centrifugo）：面向 C 端用
 apps/server/
   cmd/server/          入口：serve / migrate / admin / jobs purges / version
   internal/
-    config/            环境变量配置（KEPCUP_SERVER_*）+ 校验
+    config/            环境变量配置（KEPCUP_SERVER_*）+ 校验（含 TrustedProxies）
     httpapi/           chi 路由 + oapi-codegen strict-server 绑定（openapi.gen.go 为生成物）
+                       + 客户端 IP 解析（仅可信代理采信代理头）/ Bearer 鉴权中间件
     migrations/        嵌入式 SQL 迁移器（schema_migrations + advisory lock + sha256 checksum）
     account/           账号域（步骤 B/C 实现）
-    auth/              认证域：EdDSA JWT、refresh 轮换、OAuth（步骤 B/C 实现）
-    sms/               短信通道与风控（步骤 B 实现）
+    auth/              认证域：EdDSA JWT/JWKS、短信登录、refresh 轮换与重放吊销、设备会话、me
+    sms/               短信通道（log）、图形验证码生成器（dev SVG）、发送限流策略
     realtime/          Centrifugo connect token（步骤 D 实现）
     admin/             管理端（步骤 D 实现）
     storage/           pgxpool 连接池
-    store/             sqlc 生成目录（步骤 A 只放查询骨架）
+    store/             sqlc 生成物（sqlc generate 写入；不要手改）
   migrations/          0001_accounts（users/identities/devices/sessions/refresh_tokens）
                        0002_auth_flows（auth_flows/auth_codes/otp_codes/audit_log）
-  db/queries/          sqlc 查询骨架
+                       0003_sms_rate_limits（captcha_challenges + 短信风控索引）
+  db/queries/          sqlc 查询（users/identities/devices/sessions/refresh_tokens/otp/captcha/audit）
   api/openapi.yaml     契约副本（权威源在宿主仓 packages/shared/src/server/openapi.yaml）
   api/oapi-codegen.yaml  Go 代码生成配置
   deploy/              Dockerfile / docker-compose.yml / server.env.example
@@ -66,7 +68,8 @@ go run ./cmd/server migrate down --steps 1
 # 启动服务（-migrate 可先自动迁移；默认监听 :8080，GET /healthz 探活）
 go run ./cmd/server serve -migrate
 
-# 测试（迁移集成测试需 KEPCUP_SERVER_TEST_PG_DSN，未设置自动 skip）
+# 测试（迁移与 httpapi 集成测试需 KEPCUP_SERVER_TEST_PG_DSN，未设置自动 skip；
+# httpapi 集成测试使用独立 schema httpapi_test，不会与迁移测试冲突）
 go vet ./... && go build ./... && go test ./...
 KEPCUP_SERVER_TEST_PG_DSN=postgres://localhost:5432/kepcup_server_test?sslmode=disable go test ./...
 ```
@@ -79,8 +82,9 @@ KEPCUP_SERVER_TEST_PG_DSN=postgres://localhost:5432/kepcup_server_test?sslmode=d
   重新生成 `internal/httpapi/openapi.gen.go`）。
 - 校验：`scripts/sync-openapi.sh --check`（副本 / 生成物过期则非零退出）；CI 的 contract job 也会跑。
 - `oapi-codegen` 通过 Go 1.24+ 的 `tool` 指令固定在 `go.mod`（`go tool oapi-codegen -version`）。
-- `sqlc`：`sqlc.yaml` 与 `db/queries/` 已有骨架；生成需先安装 sqlc
-  （`go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0`，本机网络暂未拉到）再 `sqlc generate`。
+- `sqlc`：已用 `go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0`（`GOPROXY=https://goproxy.cn,direct`）安装；
+  改 `db/queries/*.sql` 或迁移后执行 `sqlc generate` 重新生成 `internal/store/*.go` 并一并提交。
+- 迁移 0003 起 `identities.phone` 仅允许 `provider='phone'` 写入（CHECK 约束），`sessions.family_id` 必须等于 `id`（CHECK 约束）。
 
 ## 约定与红线
 

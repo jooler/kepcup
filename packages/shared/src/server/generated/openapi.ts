@@ -56,6 +56,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/captcha": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 获取图形验证码挑战（短信发送风控要求时使用）
+         * @description 风控要求图形验证码时（`/api/v1/auth/sms/send` 返回 400 `CAPTCHA_REQUIRED`，`details.captchaRequired=true`），
+         *     客户端先调用本端点获取挑战；把用户输入的答案与 `captchaId` 拼成 `<captchaId>:<answer>` 作为
+         *     `captchaToken` 重新提交 `/api/v1/auth/sms/send`。挑战一次性消费，默认 5 分钟有效。
+         */
+        post: operations["createCaptcha"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/sms/send": {
         parameters: {
             query?: never;
@@ -69,6 +91,14 @@ export interface paths {
          * 发送短信验证码
          * @description 发送登录 / 绑定用短信验证码。同一手机号与同一 IP 均有限流；图形验证码由风控按需要求
          *     （`captchaRequired=true` 时需带 `captchaToken` 重试）。
+         *
+         *     错误约定：
+         *     - 400 `INVALID_REQUEST`：参数校验失败（手机号 E.164、clientType、purpose 等）。
+         *     - 400 `CAPTCHA_REQUIRED`：需要图形验证码，`details.captchaRequired=true`；先调用
+         *       `POST /api/v1/auth/captcha` 获取挑战，再以 `<captchaId>:<answer>` 作为 `captchaToken` 重试。
+         *     - 400 `CAPTCHA_INVALID`：图形验证码答案错误 / 过期 / 已使用。
+         *     - 429 `SMS_RESEND_TOO_SOON`：同手机号重发间隔未到；`details.retryAfterSec` 与响应头 `Retry-After` 为建议等待秒数。
+         *     - 429 `SMS_RATE_LIMITED`：手机号或 IP 维度的小时 / 日发送上限触发；同上带建议等待秒数。
          */
         post: operations["sendSmsCode"];
         delete?: never;
@@ -86,7 +116,17 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 校验短信验证码并登录（不存在则注册） */
+        /**
+         * 校验短信验证码并登录（不存在则注册）
+         * @description 校验短信验证码并登录；手机号首次登录自动注册。
+         *
+         *     错误约定：
+         *     - 400 `INVALID_REQUEST`：参数校验失败。
+         *     - 401 `INVALID_CODE`：验证码错误或不存在。
+         *     - 401 `CODE_EXPIRED`：验证码已过期或已使用。
+         *     - 401 `TOO_MANY_ATTEMPTS`：单条验证码尝试次数用尽，需重新发送。
+         *     - 401 `ACCOUNT_SUSPENDED`：账号被冻结 / 不可用。
+         */
         post: operations["verifySmsCode"];
         delete?: never;
         options?: never;
@@ -392,7 +432,7 @@ export interface components {
         };
         ErrorBody: {
             /**
-             * @description 稳定错误码（如 INVALID_CODE / SMS_RATE_LIMITED / CAPTCHA_REQUIRED / UNAUTHORIZED / NOT_FOUND）
+             * @description 稳定错误码（如 INVALID_CODE / SMS_RATE_LIMITED / CAPTCHA_REQUIRED / CAPTCHA_INVALID / UNAUTHORIZED / NOT_FOUND）
              * @example UNAUTHORIZED
              */
             code: string;
@@ -460,6 +500,16 @@ export interface components {
             osVersion?: string | null;
             appVersion?: string | null;
         };
+        CaptchaChallenge: {
+            /** Format: uuid */
+            captchaId: string;
+            /** @description SVG 图形验证码（直接内联展示；生产环境可替换为图片 URL / data URI） */
+            imageSvg: string;
+            /** @description 挑战有效期（秒） */
+            expiresInSec: number;
+            /** @description 验证码提供方标识（dev 等） */
+            provider?: string;
+        };
         SmsSendRequest: {
             /** @description E.164 手机号 */
             phone: string;
@@ -469,7 +519,7 @@ export interface components {
              */
             purpose: "login" | "bind";
             clientType: components["schemas"]["ClientType"];
-            /** @description 风控要求图形验证码时携带 */
+            /** @description 风控要求图形验证码时携带，格式 `<captchaId>:<answer>`（captchaId 来自 `POST /api/v1/auth/captcha`） */
             captchaToken?: string | null;
         };
         SmsSendAccepted: {
@@ -798,6 +848,27 @@ export interface operations {
                     "application/json": components["schemas"]["OAuthProvidersResponse"];
                 };
             };
+        };
+    };
+    createCaptcha: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 图形验证码挑战 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaptchaChallenge"];
+                };
+            };
+            429: components["responses"]["TooManyRequests"];
         };
     };
     sendSmsCode: {

@@ -44,6 +44,7 @@ describe('KepCup Server OpenAPI contract', () => {
       'healthz',
       'getJwks',
       'listOAuthProviders',
+      'createCaptcha',
       'sendSmsCode',
       'verifySmsCode',
       'startOAuth',
@@ -256,6 +257,27 @@ describe('ServerClient', () => {
     expect(apiError.message).toBe('too many requests');
     expect(apiError.requestId).toBe('req-1');
     expect(apiError.details).toEqual({ retryAfterSec: 60 });
+  });
+
+  it('fetches a captcha challenge without auth', async () => {
+    const challenge: ServerSchema<'CaptchaChallenge'> = {
+      captchaId: 'c1',
+      imageSvg: '<svg></svg>',
+      expiresInSec: 300,
+      provider: 'dev',
+    };
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(challenge));
+    const client = createServerClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: async () => 'access-123',
+    });
+    const res = await client.createCaptcha();
+    expect(res.captchaId).toBe('c1');
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('https://api.example.test/api/v1/auth/captcha');
+    expect(init?.method).toBe('POST');
+    expect((init?.headers as Record<string, string>).Authorization).toBeUndefined();
   });
 
   it('throws ServerNetworkError when an authenticated call has no token', async () => {

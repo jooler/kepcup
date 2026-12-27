@@ -212,6 +212,10 @@ export class ServerClient {
     });
   }
 
+  createCaptcha(signal?: AbortSignal): Promise<ServerSchema<'CaptchaChallenge'>> {
+    return this.request('POST', `${SERVER_API_PREFIX}/auth/captcha`, { signal });
+  }
+
   sendSmsCode(
     body: ServerSchema<'SmsSendRequest'>,
     signal?: AbortSignal,
