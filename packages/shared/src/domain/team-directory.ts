@@ -195,6 +195,12 @@ export type TeamDelegationInboundInput = z.infer<typeof teamDelegationInboundInp
 export const teamDelegationInboundOutputSchema = z.strictObject({
   ok: z.literal(true),
   delegationId: z.string().min(1),
+  /** 当前本地委派状态（幂等命中已有行时返回最新状态；新建时返回投递后的状态）。 */
+  status: delegationStatusSchema.optional(),
+  /** 终态结果摘要（completed 时）。 */
+  resultExcerpt: z.string().optional(),
+  /** 终态失败说明（failed / cancelled 时）。 */
+  errorText: z.string().optional(),
 });
 export type TeamDelegationInboundOutput = z.infer<typeof teamDelegationInboundOutputSchema>;
 

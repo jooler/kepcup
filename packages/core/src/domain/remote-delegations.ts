@@ -289,10 +289,11 @@ export class RemoteDelegationsService {
       sets.push('target_connection_id = ?');
       params.push(patch.targetConnectionId);
     }
-    const result = await db
+    await db
       .prepare(`update remote_delegations set ${sets.join(', ')} where id = ?`)
       .run(...params, id);
-    if (result.changes === 0) return null;
+    // 区分「未命中」（行不存在 → null）与「无变化」（行存在但本次写未命中任何
+    // 差异 → 返回当前行）：统一按存在性回读，不把幂等无变化当作不存在。
     return await this.getById(id, db);
   }
 
@@ -302,10 +303,10 @@ export class RemoteDelegationsService {
     requested = true,
     db: Database = this.db,
   ): Promise<RemoteDelegation | null> {
-    const result = await db
+    await db
       .prepare('update remote_delegations set cancel_requested = ?, updated_at = ? where id = ?')
       .run(requested ? 1 : 0, this.clock.now(), id);
-    if (result.changes === 0) return null;
+    // 未命中（行不存在）→ null；无变化（行存在）→ 返回当前行：按存在性回读。
     return await this.getById(id, db);
   }
 
@@ -315,10 +316,10 @@ export class RemoteDelegationsService {
     acked = true,
     db: Database = this.db,
   ): Promise<RemoteDelegation | null> {
-    const result = await db
+    await db
       .prepare('update remote_delegations set local_terminal_ack = ?, updated_at = ? where id = ?')
       .run(acked ? 1 : 0, this.clock.now(), id);
-    if (result.changes === 0) return null;
+    // 未命中（行不存在）→ null；无变化（行存在）→ 返回当前行：按存在性回读。
     return await this.getById(id, db);
   }
 

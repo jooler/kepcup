@@ -519,8 +519,28 @@ export class ConversationsService {
     const pairKey = pairConversationKey(fromBotId, toBotId, ownerPrincipalId, remoteScope);
     const existing = await this.#findPairByKey(pairKey, db);
     if (existing !== null) return existing;
+    let memberFrom = fromBotId;
+    let memberTo = toBotId;
+    let members = [...new Set([fromBotId, toBotId])];
+    if (remoteScope !== null) {
+      // 跨实例配对会话的远端 Bot id 可能不在本地 bots 表（conversations.from_bot_id /
+      // to_bot_id 与 conversation_members.bot_id 均有 bots FK）：真实 pair key 已在
+      // pair_key（含 remoteScope），行上的成员列只登记本机存在的一侧（两列都须指向
+      // 本机 Bot；缺失远端时退化成本机执行方）。
+      members = [];
+      for (const botId of new Set([fromBotId, toBotId])) {
+        const exists = await db
+          .prepare('select 1 as hit from bots where id = ? limit 1')
+          .get(botId);
+        if (exists !== undefined) members.push(botId);
+      }
+      const localFrom = members[0] ?? fromBotId;
+      const localTo = members[members.length - 1] ?? localFrom;
+      memberFrom = localFrom;
+      memberTo = localTo;
+    }
     const [a, b] =
-      fromBotId.localeCompare(toBotId) <= 0 ? [fromBotId, toBotId] : [toBotId, fromBotId];
+      memberFrom.localeCompare(memberTo) <= 0 ? [memberFrom, memberTo] : [memberTo, memberFrom];
     const id = newId('conv');
     const now = this.clock.now();
     try {
@@ -531,7 +551,7 @@ export class ConversationsService {
               'insert into conversations (id, type, from_bot_id, to_bot_id, owner_principal_id, pair_key, created_at) values (?, ?, ?, ?, ?, ?, ?)',
             )
             .run(id, 'bot_direct', a, b, ownerPrincipalId, pairKey, now);
-          for (const botId of new Set([fromBotId, toBotId])) {
+          for (const botId of members) {
             await tx
               .prepare(
                 'insert into conversation_members (conversation_id, bot_id, joined_at) values (?, ?, ?)',
@@ -564,7 +584,7 @@ export class ConversationsService {
   ): Promise<Conversation[]> {
     const rows = (await db
       .prepare(
-        "select * from conversations where type = 'bot_direct' and pair_key is not null and " +
+        "select * from conversations where type = 'bot_direct' and pair_key is not null and pair_key not like '%|remote:%' and " +
           (principalId === null ? 'owner_principal_id is null' : 'owner_principal_id = ?') +
           ' order by coalesce(last_message_at, created_at) desc, created_at desc, id asc',
       )

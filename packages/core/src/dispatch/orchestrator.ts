@@ -137,6 +137,7 @@ import type {
   HostPromptSectionProvider,
   HostToolsProvider,
   PrincipalDirectory,
+  RemoteDelegationSeam,
   ToolPolicy,
 } from '../principal/types.js';
 import type { Scheduler } from '../scheduler/scheduler.js';
@@ -705,6 +706,8 @@ export interface OrchestratorDeps {
   botVisibility?: BotVisibilityHook;
   /** 额外 Bot 来源（`CoreServicesOptions.extraBots`）：list_bots 合并的团队等来源名片。 */
   extraBots?: ExtraBotsProvider;
+  /** 跨实例委派缝（`CoreServicesOptions.remoteDelegation`）；缺省 = 远程不可用。 */
+  remoteDelegation?: RemoteDelegationSeam;
 }
 
 /** The slice of the wiki domain the response loop consumes (owner-based since
@@ -1318,6 +1321,7 @@ export class Orchestrator {
       logger: deps.logger,
       publish: (event, payload) => deps.publish(event as never, payload as never),
       ...(deps.botVisibility !== undefined ? { botVisibility: deps.botVisibility } : {}),
+      ...(deps.remoteDelegation !== undefined ? { remoteDelegation: deps.remoteDelegation } : {}),
       deliverToBot: async (input) => this.#deliverDelegationMessage(input),
       // D114: supplement deliveries only go out on an idle mailbox (a buffered
       // batch would be flushed by the release AND retried by the idle hook).
@@ -1375,7 +1379,13 @@ export class Orchestrator {
         { runs: deps.runs, delegations: deps.delegations },
         identity.runId,
       );
-      if (delegation !== null) return delegation.fromConversationId;
+      if (delegation !== null) {
+        // 反向入站：执行产物落在本地执行 Bot 的用户私聊（toConversationId）；
+        // fromConversationId 是远端会话 id，绝不能落到本地映射。
+        return delegation.remoteDirection === 'inbound'
+          ? delegation.toConversationId
+          : delegation.fromConversationId;
+      }
       // D157: a `bot_chat` wake (message_bot) owns no delegation. Its cards go
       // to the executing bot's own direct home (same owner bucket as the pair)
       // — never to the user-invisible pair conversation itself.
@@ -3445,6 +3455,54 @@ export class Orchestrator {
   /** Lifecycle: a bot is being deleted — delegations it sent or received end. */
   async delegationsOnBotDeleted(botId: string): Promise<void> {
     await this.#delegationHost.onBotDeleted(botId);
+  }
+
+  // --- 跨实例委派（本地 Bot ↔ 团队服务端 Bot） ---------------------------------
+
+  /** 平台方法 `teamDelegation.update`：正向远程委派结果 / 状态回写本地行。 */
+  async applyRemoteDelegationOutcome(input: {
+    requestId: string;
+    status: 'working' | 'awaiting_tasks' | 'completed' | 'failed' | 'cancelled';
+    serverHash?: string;
+    remoteRecordId?: string;
+    resultExcerpt?: string;
+    errorText?: string;
+  }): Promise<void> {
+    await this.#delegationHost.applyRemoteOutcome(input);
+  }
+
+  /** 平台方法 `teamDelegation.inbound`：反向入站委派在本机执行（幂等）。 */
+  async submitInboundRemoteDelegation(input: {
+    serverHash: string;
+    requestId: string;
+    targetBotId: string;
+    fromBotId: string;
+    fromBotName: string;
+    fromConversationId?: string;
+    task: string;
+    intent: 'request' | 'question' | 'fyi';
+  }): Promise<{
+    ok: true;
+    delegationId: string;
+    status: 'submitted' | 'working' | 'awaiting_tasks' | 'completed' | 'failed' | 'cancelled';
+    resultExcerpt?: string;
+    errorText?: string;
+  }> {
+    return await this.#delegationHost.submitInboundRemote(input);
+  }
+
+  /** 平台方法 `teamDelegation.inboundCancel`：远端取消入站委派（未知 requestId 静默）。 */
+  async cancelInboundRemoteDelegation(
+    serverHash: string,
+    requestId: string,
+    reason?: string,
+  ): Promise<void> {
+    const row = await this.#deps.delegations.findRemoteInbound(serverHash, requestId);
+    if (row === null) return;
+    if (row.status === 'completed' || row.status === 'failed' || row.status === 'cancelled') {
+      return;
+    }
+    await this.#delegationHost.cancel(row.id, reason ?? '远端取消');
   }
 
   /**

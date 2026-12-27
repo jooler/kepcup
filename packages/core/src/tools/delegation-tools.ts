@@ -32,6 +32,8 @@ export interface DelegationToolFacade {
       botId: string;
       task: string;
       intent?: DelegationIntent | undefined;
+      /** 目标来源（list_bots 输出的 server=…）；省略 = 本地优先，再按 id 匹配远程来源。 */
+      server?: string | undefined;
     },
   ): Promise<{ ok: boolean; message: string }>;
   /** D149: relays a user instruction into another bot's chat (no reply comes back). */
@@ -77,6 +79,7 @@ export function buildDelegationTools(input: {
     bot_id: string;
     task: string;
     intent?: DelegationIntent;
+    server?: string;
     continue_turn?: boolean;
   }> = {
     name: 'delegate_to_bot',
@@ -86,6 +89,7 @@ export function buildDelegationTools(input: {
       '需要对方动手、跑命令、查数据才有的结果一律用 request（哪怕表述成问题）；question 只用于对方看一眼就能直接回答的咨询。' +
       '适合：事情明显属于另一个员工的专长、用户希望留在当前对话看结果，或需要让它知道某件事。不适合：项目组里（直接 @ 成员）、你自己能做的事（用 start_task 派任务）。' +
       '在回复里写「我已经告诉 B 了」不会发给 B；要发给 B 必须调用 delegate_to_bot。' +
+      '如果目标员工来自团队服务器或其它来源（list_bots 输出里带 server=…），可以传 server 指定来源（如 server="local" 或团队服务器标识）；省略时优先本地 / 本服务器员工，再按 id 在可见来源中匹配，多个来源同 id 时必须指定 server。跨实例只支持 delegate_to_bot（relay_to_bot / message_bot 仅限本地员工）。' +
       '委派不会改变谁负责什么：要把邮箱、连接应用、定时任务等长期交给对方负责，是移交（管家用 propose_handover），不是委派。' +
       `task 要写成可以直接交给对方的完整内容（背景、要什么结果、约束），≤ ${DELEGATION_TASK_MAX_CHARS} 字。` +
       '这是异步的：调用前的状态句会临时显示，用来简短告诉用户要转给谁（不要复述委派全文、不要预告对方的计划；这句不留在对话里）。调用成功后本轮会自动结束、不再重复。同一条消息里还有要直接回答用户的内容，先用 send_message 说完再转交；同一条回复里只要还有不结束本轮的工具，本轮就不会结束。会分成前后多次调用、后面还有事要做时，把 continue_turn 填 true，否则先转交的这次会把后面的调用丢掉。不要等待、不要轮询、不要对同一件事重复委派，也不要自己另派任务做同样的事——对方的结果会自动回传。' +
@@ -98,6 +102,12 @@ export function buildDelegationTools(input: {
           Type.Union([Type.Literal('request'), Type.Literal('question'), Type.Literal('fyi')], {
             description:
               'request（默认）：请它办事并要结果；question：向它提问、要答复；fyi：只是告知，不需要回复',
+          }),
+        ),
+        server: Type.Optional(
+          Type.String({
+            description:
+              '目标员工所在来源（list_bots 输出里的 server=…）；省略时优先本地 / 本服务器员工，再按 id 匹配其它可见来源，多个来源同 id 时必须指定',
           }),
         ),
         continue_turn: Type.Optional(
@@ -114,6 +124,7 @@ export function buildDelegationTools(input: {
         botId: params.bot_id,
         task: params.task,
         intent: params.intent,
+        ...(params.server !== undefined ? { server: params.server } : {}),
       });
       // D148：转交成功即结束本轮（pi 原生 terminate，同 skip_reply）：没有第二次请求，
       // 也就没有「已经转交给 B 了」这类多余回复；委托药丸会即时出现在对话里。

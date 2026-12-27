@@ -27,6 +27,16 @@ import {
   remoteConfigSetOutputSchema,
   updateActiveRunsOutputSchema,
   updateCancelActiveInputSchema,
+  okOutputSchema,
+  teamDelegationInboundCancelInputSchema,
+  teamDelegationInboundInputSchema,
+  teamDelegationInboundOutputSchema,
+  teamDelegationLocalBotsOutputSchema,
+  teamDelegationPendingInputSchema,
+  teamDelegationPendingOutputSchema,
+  teamDelegationUpdateInputSchema,
+  LOCAL_BOTS_FIELD_MAX_CHARS,
+  LOCAL_BOTS_REPORT_MAX_BOTS,
   browserControlReturnedInputSchema,
   browserControlReturnedOutputSchema,
   updateCancelActiveOutputSchema,
@@ -59,8 +69,10 @@ import type {
   HostPromptSectionProvider,
   HostToolsProvider,
   PrincipalDirectory,
+  RemoteDelegationSeam,
   ToolPolicy,
 } from './principal/types.js';
+import { createDesktopRemoteDelegationSeam } from './principal/remote-delegation.js';
 import { readdirSync } from 'node:fs';
 import { directoryUsage, fileSizeOrNull } from './infra/disk-usage.js';
 import {
@@ -521,6 +533,13 @@ export interface CoreServicesOptions {
    * 注入。
    */
   extraBots?: ExtraBotsProvider;
+  /**
+   * 跨实例委派缝（本地 Bot ↔ 团队服务端 Bot）：桌面缺省用端口 B 团队目录门面
+   * （`teamDirectory.*` + `platform.teamDelegation`）；团队端 / 测试可注入自定
+   * 义实现（`createTeamRemoteDelegationSeam`）。缺省未注入时桌面门面未绑定时
+   * 远程不可用、本地委派行为不变。
+   */
+  remoteDelegation?: RemoteDelegationSeam;
   /**
    * D73 test hook: the system-shell capability hosted by the main process
    * (`shell.openExternal`). The Electron entry binds the deferred default to
@@ -1964,8 +1983,14 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
             // D157: a pair conversation is shared by many delegations — the
             // scope follows the delegation this run belongs to.
             const delegation = await delegationOfRun({ runs, delegations }, runId);
-            parent = delegation?.fromConversationId ?? null;
-            runId = delegation?.fromRunId ?? null;
+            if (delegation?.remoteDirection === 'inbound') {
+              // 反向入站：从本地执行 Bot 的私聊继承权限档，不沿远端发起会话上溯。
+              parent = delegation.toConversationId;
+              runId = null;
+            } else {
+              parent = delegation?.fromConversationId ?? null;
+              runId = delegation?.fromRunId ?? null;
+            }
           } else if (conversation.type === 'card') {
             parent = conversation.parentProjectId;
           }
@@ -3550,6 +3575,15 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         options.extraBots !== undefined
           ? options.extraBots
           : () => services.teamDirectoryRpc.listBots(),
+      // 跨实例委派缝：缺省 = 桌面实现（端口 B teamDirectory.* + 平台事件）；
+      // 团队端 / 测试可注入自定义实现；未绑定门面时远程不可用、本地不受影响。
+      remoteDelegation:
+        options.remoteDelegation !== undefined
+          ? options.remoteDelegation
+          : createDesktopRemoteDelegationSeam({
+              directory: services.teamDirectoryRpc,
+              onOutcome: (payload) => events.emit('platform.teamDelegation', payload),
+            }),
     });
     // W3（D78）: a user revocation interrupts the affected running tasks (turns are not).
     revocations.on(async (event) => orchestrator.tasks.interruptForRevocation(event));
@@ -5091,6 +5125,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // D94 §5.2: Bot / 项目 / 归档变化时通知主进程重写目标快照（主进程侧防抖）。
     events.on('bot.updated', () => events.emit('share.targets.changed', { reason: 'bot' }));
     events.on('bot.deleted', () => events.emit('share.targets.changed', { reason: 'bot' }));
+    // 跨实例委派：本机 Bot 名册变动时通知主进程防抖重报（team.bots.localBots.report）。
+    events.on('bot.updated', () => events.emit('platform.localBotsChanged', {}));
+    events.on('bot.deleted', () => events.emit('platform.localBotsChanged', {}));
     events.on('conversation.updated', (payload) => {
       const conversation = payload.conversation;
       if (conversation.type !== 'project') return;
@@ -5794,6 +5831,109 @@ function createPlatformMethods(services: CoreServices): Record<string, RpcMethod
           return { cancelled: [], failed: [] };
         }
         return services.orchestrator.cancelAllActive(reason);
+      },
+    },
+    // --- 跨实例委派平台方法（端口 B：主进程 → core）----------------------------
+    'teamDelegation.update': {
+      input: teamDelegationUpdateInputSchema,
+      output: okOutputSchema,
+      handle: async (input) => {
+        const payload = input as {
+          serverHash: string;
+          requestId: string;
+          status: 'working' | 'awaiting_tasks' | 'completed' | 'failed' | 'cancelled';
+          remoteRecordId?: string;
+          resultExcerpt?: string;
+          errorText?: string;
+        };
+        if (services.orchestrator !== null) {
+          await services.orchestrator.applyRemoteDelegationOutcome(payload);
+        }
+        return { ok: true as const };
+      },
+    },
+    'teamDelegation.pending': {
+      input: teamDelegationPendingInputSchema,
+      output: teamDelegationPendingOutputSchema,
+      handle: async (input) => {
+        const serverHash = (input as { serverHash?: string } | undefined)?.serverHash;
+        const delegationsService = services.domain?.delegations;
+        if (delegationsService === undefined) return { delegations: [] };
+        const rows = await delegationsService.listActiveRemoteOutbound(serverHash);
+        return {
+          delegations: rows.map((row) => ({
+            id: row.id,
+            remoteDelegationId: row.remoteDelegationId ?? row.id,
+            serverHash: row.remoteServerId ?? '',
+            status: row.status,
+          })),
+        };
+      },
+    },
+    'teamDelegation.inbound': {
+      input: teamDelegationInboundInputSchema,
+      output: teamDelegationInboundOutputSchema,
+      handle: async (input) => {
+        if (services.orchestrator === null) {
+          throw new AppError('NOT_IMPLEMENTED', 'core services not ready');
+        }
+        const result = await services.orchestrator.submitInboundRemoteDelegation(
+          input as {
+            serverHash: string;
+            requestId: string;
+            targetBotId: string;
+            fromBotId: string;
+            fromBotName: string;
+            fromConversationId?: string;
+            task: string;
+            intent: 'request' | 'question' | 'fyi';
+          },
+        );
+        return {
+          ok: true as const,
+          delegationId: result.delegationId,
+          status: result.status,
+          ...(result.resultExcerpt !== undefined ? { resultExcerpt: result.resultExcerpt } : {}),
+          ...(result.errorText !== undefined ? { errorText: result.errorText } : {}),
+        };
+      },
+    },
+    'teamDelegation.inboundCancel': {
+      input: teamDelegationInboundCancelInputSchema,
+      output: okOutputSchema,
+      handle: async (input) => {
+        const { serverHash, requestId, reason } = input as {
+          serverHash: string;
+          requestId: string;
+          reason?: string;
+        };
+        if (services.orchestrator !== null) {
+          await services.orchestrator.cancelInboundRemoteDelegation(serverHash, requestId, reason);
+        }
+        return { ok: true as const };
+      },
+    },
+    'teamDelegation.localBots': {
+      input: voidInput,
+      output: teamDelegationLocalBotsOutputSchema,
+      handle: async () => {
+        const botsService = services.domain?.bots;
+        if (botsService === undefined) return { bots: [] };
+        const active = await botsService.listActive();
+        const trim = (value: string): string => value.slice(0, LOCAL_BOTS_FIELD_MAX_CHARS);
+        return {
+          bots: active
+            .filter((bot) => bot.setupState !== 'interviewing')
+            .slice(0, LOCAL_BOTS_REPORT_MAX_BOTS)
+            .map((bot) => ({
+              id: trim(bot.id),
+              name: trim(bot.name.length > 0 ? bot.name : bot.id),
+              bio: trim(bot.bio),
+              expertise: trim(bot.profile.role.expertise),
+              responsibilities: trim(bot.profile.role.responsibilities),
+              butler: bot.systemRole === 'butler',
+            })),
+        };
       },
     },
   };

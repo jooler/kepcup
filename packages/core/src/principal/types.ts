@@ -1,3 +1,4 @@
+import type { DelegationIntent, RemoteDelegationStatus } from '@kepcup/shared';
 import type { ToolDefinition } from '../agent/types.js';
 import type { BotCardLine } from '../tools/butler-tools.js';
 
@@ -75,3 +76,90 @@ export type HostToolsProvider = (ctx: HostToolsContext) => ToolDefinition[];
  * 两条提示词路径逐字节现状。
  */
 export type HostPromptSectionProvider = (ctx: HostToolsContext) => string | null;
+
+// ---------------------------------------------------------------------------
+// 跨实例委派缝（本地 Bot ↔ 团队服务端 Bot）
+// ---------------------------------------------------------------------------
+
+/** 远端（跨实例）委派目标：对端 Bot 与寻址键。 */
+export interface RemoteDelegationPeer {
+  /** 寻址键：桌面端 = 团队服务器 serverHash；团队端 = `'local'`（成员本机名册）。 */
+  server: string;
+  /** 团队服务器显示名（团队端名册为本机设备名 / `本机`）。 */
+  serverName: string;
+  botId: string;
+  name: string;
+}
+
+/** `resolveTarget` 的判定结果（本地命中 / 远端目标 / 多来源歧义 / 不存在 / 报错）。 */
+export type RemoteTargetResolution =
+  | { kind: 'local' }
+  | { kind: 'remote'; peer: RemoteDelegationPeer }
+  | { kind: 'ambiguous'; peers: RemoteDelegationPeer[] }
+  | { kind: 'not_found' }
+  | { kind: 'error'; message: string };
+
+export interface RemoteTargetQuery {
+  botId: string;
+  /** 可选寻址键（`delegate_to_bot` 的 `server` 参数；桌面端 `'local'` = 只看本机）。 */
+  server?: string | undefined;
+  selfBotId: string;
+  principalId: string | null;
+  /**
+   * core 侧是否已命中本机 active、可见、非 interviewing 的 Bot。桌面 / 团队端
+   * 省略 server 时的规则都先看它（本地优先），再按各自名册解析远端。
+   */
+  localAvailable: boolean;
+}
+
+export interface RemoteDelegationSubmitInput {
+  peer: RemoteDelegationPeer;
+  /** 幂等键 = 本地 delegation id（= 远端账本 id）。 */
+  requestId: string;
+  from: { botId: string; name: string; conversationId: string };
+  task: string;
+  intent: DelegationIntent;
+}
+
+export interface RemoteDelegationSubmitResult {
+  /** 远端账本 id（团队端 = requestId）。 */
+  delegationId: string;
+  status: RemoteDelegationStatus;
+  botName?: string;
+}
+
+export interface RemoteDelegationCancelInput {
+  server: string;
+  requestId: string;
+  /** 远端账本 id；省略 = requestId。 */
+  remoteDelegationId?: string;
+}
+
+export interface RemoteDelegationOutcomeInput {
+  /** 远端寻址键（桌面端 = 团队服务器 serverHash；团队端 = `'local'`）。 */
+  server: string;
+  /** 远端请求 id（团队端账本 id）。 */
+  requestId: string;
+  status: RemoteDelegationStatus;
+  /** 本地 inbound 委派行 id。 */
+  localDelegationId?: string;
+  resultExcerpt?: string;
+  errorText?: string;
+}
+
+/**
+ * 跨实例委派宿主缝：core 的 DelegationHost 只负责本地行 / 药丸 / 结算语义，
+ * 远端寻址、投递、取消与 inbound 结果回传由宿主注入的实现承担。
+ *
+ * - 桌面默认实现：`createDesktopRemoteDelegationSeam`（经端口 B `teamDirectory.*`
+ *   与 `platform.teamDelegation` 事件）。
+ * - 团队端实现：`createTeamRemoteDelegationSeam`（`extraBots` 名册 + 团队注入的
+ *   submit / cancel / reportOutcome 钩子）。
+ * - 未注入时远程能力不可用（仅本地委派行为不变）。
+ */
+export interface RemoteDelegationSeam {
+  resolveTarget(query: RemoteTargetQuery): Promise<RemoteTargetResolution>;
+  submit(input: RemoteDelegationSubmitInput): Promise<RemoteDelegationSubmitResult>;
+  cancel(input: RemoteDelegationCancelInput): Promise<void>;
+  reportOutcome(input: RemoteDelegationOutcomeInput): Promise<void>;
+}

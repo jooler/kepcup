@@ -1,4 +1,18 @@
-import { AppError, teamDirectoryListBotsOutputSchema } from '@kepcup/shared';
+import {
+  AppError,
+  okOutputSchema,
+  teamDirectoryCancelInputSchema,
+  teamDirectoryDelegateInputSchema,
+  teamDirectoryDelegateOutputSchema,
+  teamDirectoryListBotsOutputSchema,
+  teamDirectoryStatusInputSchema,
+  teamDirectoryStatusOutputSchema,
+  type TeamDirectoryCancelInput,
+  type TeamDirectoryDelegateInput,
+  type TeamDirectoryDelegateOutput,
+  type TeamDirectoryStatusInput,
+  type TeamDirectoryStatusOutput,
+} from '@kepcup/shared';
 import type { BotCardLine } from '../tools/butler-tools.js';
 
 /**
@@ -18,6 +32,12 @@ export interface TeamDirectoryRpcClient {
 export interface TeamDirectoryHostRpc {
   /** 额外 Bot 名片（已带来源服务器标注）；无来源 / 未绑定 = []。 */
   listBots(): Promise<BotCardLine[]>;
+  /** 正向跨实例委派（省略 = 该宿主不支持，远程委派不可用）。 */
+  delegate?(input: TeamDirectoryDelegateInput): Promise<TeamDirectoryDelegateOutput>;
+  /** 取消正向跨实例委派。 */
+  cancelDelegation?(input: TeamDirectoryCancelInput): Promise<void>;
+  /** 正向委派状态对账。 */
+  delegationStatus?(input: TeamDirectoryStatusInput): Promise<TeamDirectoryStatusOutput>;
 }
 
 export interface DeferredTeamDirectoryHostRpc extends TeamDirectoryHostRpc {
@@ -68,6 +88,75 @@ class DeferredTeamDirectoryRpc implements DeferredTeamDirectoryHostRpc {
       source: bot.source,
       server: bot.server,
     }));
+  }
+
+  async #callHost<T>(method: string, input: unknown, parse: (raw: unknown) => T): Promise<T> {
+    const client = this.#client;
+    if (client === null) {
+      throw new AppError('TEAM_DIRECTORY_UNAVAILABLE', `${method}：团队目录宿主未连接。`);
+    }
+    let raw: unknown;
+    try {
+      raw = await client.call(method, input);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      if (message === HOST_DISCONNECTED) {
+        throw new AppError('TEAM_DIRECTORY_UNAVAILABLE', '团队目录宿主已断开。');
+      }
+      throw new AppError('TEAM_DIRECTORY_ERROR', message);
+    }
+    return parse(raw);
+  }
+
+  async delegate(input: TeamDirectoryDelegateInput): Promise<TeamDirectoryDelegateOutput> {
+    const parsedInput = teamDirectoryDelegateInputSchema.parse(input);
+    if (this.#facade !== null) {
+      if (this.#facade.delegate === undefined) {
+        throw new AppError('TEAM_DIRECTORY_UNAVAILABLE', '团队目录宿主不支持跨实例委派。');
+      }
+      return await this.#facade.delegate(parsedInput);
+    }
+    return await this.#callHost('teamDirectory.delegate', parsedInput, (raw) => {
+      const parsed = teamDirectoryDelegateOutputSchema.safeParse(raw);
+      if (!parsed.success) {
+        throw new AppError('TEAM_DIRECTORY_ERROR', '团队目录宿主返回了无效的委派结果。');
+      }
+      return parsed.data;
+    });
+  }
+
+  async cancelDelegation(input: TeamDirectoryCancelInput): Promise<void> {
+    const parsedInput = teamDirectoryCancelInputSchema.parse(input);
+    if (this.#facade !== null) {
+      if (this.#facade.cancelDelegation === undefined) {
+        throw new AppError('TEAM_DIRECTORY_UNAVAILABLE', '团队目录宿主不支持取消跨实例委派。');
+      }
+      await this.#facade.cancelDelegation(parsedInput);
+      return;
+    }
+    await this.#callHost('teamDirectory.cancelDelegation', parsedInput, (raw) => {
+      if (!okOutputSchema.safeParse(raw).success) {
+        throw new AppError('TEAM_DIRECTORY_ERROR', '团队目录宿主返回了无效的取消结果。');
+      }
+    });
+  }
+
+  async delegationStatus(input: TeamDirectoryStatusInput): Promise<TeamDirectoryStatusOutput> {
+    const parsedInput = teamDirectoryStatusInputSchema.parse(input);
+    if (this.#facade !== null) {
+      if (this.#facade.delegationStatus === undefined) {
+        throw new AppError('TEAM_DIRECTORY_UNAVAILABLE', '团队目录宿主不支持跨实例委派状态查询。');
+      }
+      return await this.#facade.delegationStatus(parsedInput);
+    }
+    return await this.#callHost('teamDirectory.delegationStatus', parsedInput, (raw) => {
+      const parsed = teamDirectoryStatusOutputSchema.safeParse(raw);
+      if (!parsed.success) {
+        throw new AppError('TEAM_DIRECTORY_ERROR', '团队目录宿主返回了无效的委派状态。');
+      }
+      return parsed.data;
+    });
   }
 }
 

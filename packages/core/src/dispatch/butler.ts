@@ -116,11 +116,14 @@ export class ButlerHost implements ButlerToolFacade {
           'extra bot source failed',
         );
       }
-      // 去重按（来源服务器 + id）：同 id 不同来源是不同服务器上的 Bot，都要保留
-      // 并用 source 标注区分；完全重复的条目只保留第一条。
-      const seen = new Set(cards.map((card) => `${card.source ?? ''}\u0000${card.id}`));
+      // 去重按（server + id）：同 id 不同来源是不同服务器上的 Bot，都要保留
+      // 并用 source 标注区分；完全重复的条目只保留第一条。server 缺省回退
+      // source（旧来源只带显示名）。
+      const dedupeKey = (card: BotCardLine): string =>
+        `${card.server ?? card.source ?? ''}\u0000${card.id}`;
+      const seen = new Set(cards.map(dedupeKey));
       for (const card of extraCards) {
-        const key = `${card.source ?? ''}\u0000${card.id}`;
+        const key = dedupeKey(card);
         if (seen.has(key)) continue;
         seen.add(key);
         cards.push(card);
