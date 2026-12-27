@@ -4098,6 +4098,8 @@ export const zhCN = {
   'botWidget.loading': '正在加载组件…',
   'botWidget.loadFailed': '无法加载这个组件',
   'botWidget.retry': '重试',
+  'botChatWindow.loading': '正在打开对话…',
+  'botChatWindow.loadFailed': '无法打开这个 Bot 的对话',
   'botWidget.reload': '重新加载组件',
   'botWidget.sourceTruncated': '源码过长，仅显示前 2 万字符；完整内容以运行组件为准',
   'present.untitled': '展示',

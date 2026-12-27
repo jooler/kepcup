@@ -19,11 +19,23 @@ import {
  */
 class SidebarLayoutState {
   width = $state(loadSidebarWidth(globalThis.localStorage ?? null));
+  /**
+   * 独立对话窗口没有左栏（BotChatWindowApp 启动时置起）：effectiveWidth 归零，
+   * 文件 / 组件查看器的 left 偏移铺满整窗。每个渲染窗口各一份 store 实例，
+   * 主窗口不受影响。
+   */
+  withoutSidebar = $state(false);
   /** 拖拽进行中：宽度不加过渡动画（逐帧跟手）。 */
   dragging = $state(false);
 
+  setWithoutSidebar(): void {
+    this.withoutSidebar = true;
+  }
+
   /** 按窗口宽度夹取后的实际宽度（偏好宽度 width 不被改写，窗口拉回去就恢复）。 */
-  effectiveWidth = $derived(effectiveSidebarWidth(this.width, narrowLayout.windowWidth));
+  effectiveWidth = $derived(
+    this.withoutSidebar ? 0 : effectiveSidebarWidth(this.width, narrowLayout.windowWidth),
+  );
 
   /**
    * 宽屏内右栏是否走覆盖抽屉（中窄窗口）：并排会把对话区挤到舒适宽以下（右栏按

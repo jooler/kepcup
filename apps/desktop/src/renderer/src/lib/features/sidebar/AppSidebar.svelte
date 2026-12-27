@@ -65,6 +65,7 @@
   import { shell } from '$lib/stores/shell.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { chat, type ConversationView } from '$lib/stores/chat.svelte';
+  import { detachedBotWindowRequest } from '$lib/features/chats/detached-bot-window';
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
   import { permissions } from '$lib/stores/permissions.svelte';
@@ -481,6 +482,20 @@
 
   async function selectConversation(id: string): Promise<void> {
     await chat.select(id);
+  }
+
+  /**
+   * 左栏 Bot 条目双击：把该 Bot 的对话摘出为独立窗口（只渲染对话组件，无左栏 / 右栏）。
+   * 同 Bot 已开时主进程聚焦现有窗口；不改变单击切会话的现有行为。
+   */
+  async function openBotInWindow(conversation: ConversationView): Promise<void> {
+    const request = detachedBotWindowRequest(conversation, ENDPOINT_KIND);
+    if (request === null) return;
+    try {
+      await window.kepcup.openBotChatWindow(request);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t('botChatWindow.loadFailed'));
+    }
   }
 
   /**
@@ -1257,6 +1272,11 @@
       class="app-no-drag group/conversation relative flex w-full items-center"
       role="presentation"
       oncontextmenu={(event) => openContextMenu(event, conversation.id)}
+      ondblclick={(event) => {
+        if (detachedBotWindowRequest(conversation, ENDPOINT_KIND) === null) return;
+        event.preventDefault();
+        void openBotInWindow(conversation);
+      }}
       data-testid={`conversation-row-${conversation.id}`}
     >
       <!-- [&_svg]:size-auto 解开 MenuButton 基础样式 [&_svg]:size-4 的钉死：
@@ -1620,6 +1640,12 @@
                             ? 'true'
                             : undefined}
                           onclick={() => void selectConversation(conversation.id)}
+                          ondblclick={(event) => {
+                            if (detachedBotWindowRequest(conversation, ENDPOINT_KIND) === null)
+                              return;
+                            event.preventDefault();
+                            void openBotInWindow(conversation);
+                          }}
                           oncontextmenu={(event) => openContextMenu(event, conversation.id)}
                           data-testid={`conversation-item-${conversation.id}`}
                         >

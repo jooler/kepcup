@@ -4302,6 +4302,8 @@ export const enUS = {
   'botWidget.loading': 'Loading widget…',
   'botWidget.loadFailed': "Couldn't load this widget",
   'botWidget.retry': 'Retry',
+  'botChatWindow.loading': 'Opening conversation…',
+  'botChatWindow.loadFailed': "Couldn't open this bot's conversation",
   'botWidget.reload': 'Reload widget',
   'botWidget.sourceTruncated':
     'Source is too long; only the first 20,000 characters are shown. The running widget is the source of truth.',

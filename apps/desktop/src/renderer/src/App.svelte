@@ -123,6 +123,18 @@
     window.kepcup.onOpenRemotePairing(() => {
       remotePair?.show();
     });
+    // 独立对话窗口里的设置深链（「去设置」等）由主进程转来，主窗口在这里打开对应
+    // 分区 / 锚点（对话窗口不渲染设置页）。
+    window.kepcup.onOpenSettings((payload) => {
+      if (payload.section === 'extension-center') {
+        shell.openExtensionCenter('installed', payload.anchor ?? undefined);
+        return;
+      }
+      shell.openSettings(
+        (payload.section ?? undefined) as Parameters<typeof shell.openSettings>[0],
+        payload.anchor ?? undefined,
+      );
+    });
   });
 
   // 团队来源停用 / 移除：当前正打开该来源的会话时退出到列表层，不留下仍可

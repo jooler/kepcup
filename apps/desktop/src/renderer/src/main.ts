@@ -2,15 +2,19 @@ import { mount } from 'svelte';
 import './app.css';
 import App from './App.svelte';
 import WidgetWindowApp from '$lib/features/widgets/WidgetWindowApp.svelte';
+import BotChatWindowApp from '$lib/features/chats/BotChatWindowApp.svelte';
 import { isWidgetWindowLocation } from '$lib/features/widgets/widget-window-mode';
+import { isBotChatWindowLocation } from '$lib/features/chats/bot-chat-window-mode';
 import { core } from '$lib/rpc/client.svelte';
 import { setupWindowControlsOverlay } from '$lib/features/shell/window-controls-overlay';
 import { CHAT_DISPLAY_TOGGLE_KEYS } from '$lib/features/chats/chat-display';
 import { chatDisplay } from '$lib/features/chats/chat-display.svelte';
 
-// macOS 毛玻璃（app.css「vibrancy」块）：主进程对 darwin 窗口开了 vibrancy，
+// macOS 毛玻璃（app.css「vibrancy」块）：主进程对 darwin 主窗口开了 vibrancy，
 // 渲染层据此把 html/body 透明、侧栏改半透明。必须在 mount 前打标，首帧即生效。
-if (/Mac/i.test(navigator.platform)) {
+// Bot 对话独立窗口没有 vibrancy（无侧栏），不能把 html/body 打成透明——否则
+// 不透明内容之外会透出窗口默认底色。
+if (!isBotChatWindowLocation() && /Mac/i.test(navigator.platform)) {
   document.documentElement.classList.add('platform-mac');
 }
 
@@ -49,7 +53,14 @@ if (__KEPCUP_TEST_HOOKS__) {
 // 组件「在新窗口打开」（widget-window.md §4.4）：`?kcWindow=widget` 的页面在挂载点
 // 直接分流到 WidgetWindowApp——主壳的模块图（chat / shell / settings 等 store 与
 // 全局浮层）整段不加载，组件窗口只有 MicroAppChrome + WidgetRuntime。
-const app = mount(isWidgetWindowLocation() ? WidgetWindowApp : App, {
+// Bot 对话独立窗口（`?kcWindow=bot&botId=…`）同理分流到 BotChatWindowApp：只挂
+// 该 Bot 的对话组件，无左栏 / 右栏 / 全局浮层。
+const rootComponent = isWidgetWindowLocation()
+  ? WidgetWindowApp
+  : isBotChatWindowLocation()
+    ? BotChatWindowApp
+    : App;
+const app = mount(rootComponent, {
   target: document.getElementById('app')!,
 });
 
