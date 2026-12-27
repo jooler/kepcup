@@ -28,9 +28,13 @@ import {
   type SourceId,
 } from '$lib/rpc/connections.svelte';
 import { contacts } from '$lib/stores/contacts.svelte';
-import { delegations } from '$lib/stores/delegations.svelte';
-import { botPairs } from '$lib/stores/bot-pairs.svelte';
 import { gitDiff } from '$lib/stores/git-diff.svelte';
+import {
+  clearChatPaneViewCache,
+  forgetChatPaneViewState,
+  parkChatPaneViewState,
+  restoreChatPaneViewState,
+} from '../features/chats/conversation-view-state';
 import { teamCacheSync } from '../features/team/cache-sync.svelte';
 import { teamContext } from '../features/team/team-context.svelte';
 import type { TeamBotCreateMode } from '../features/team/team-create-sources.svelte';
@@ -259,6 +263,8 @@ class ChatState {
     this.#started = true;
     // Clear list-derived state before the open session reapplies its safe preview.
     teamContext.onIdentityChanged(() => {
+      // 身份切换 / 退出登录：会话内二级视图的按会话缓存一并清掉。
+      clearChatPaneViewCache();
       this.#localRefreshGeneration += 1;
       this.conversations = [];
       this.lastMessageText = {};
@@ -282,7 +288,7 @@ class ChatState {
       this.conversations = this.conversations.filter((c) => c.id !== data.id);
       messageVisibility.forget('local', data.id);
       this.#forgetMentions(data.id);
-      tasks.forgetConversation(data.id);
+      forgetChatPaneViewState(data.id);
       if (this.currentId === data.id) this.close();
     });
     core.onEvent('bot.deleted', (payload) => {
@@ -290,7 +296,7 @@ class ChatState {
       // 已删除 Bot 的只读直聊不再进左栏（03-data-model 数据保留不变，UI 表现
       // 删除效果）；项目组历史里它经 botName 回退为其 id。
       for (const conversation of this.conversations) {
-        if (conversation.directBotId === data.id) tasks.forgetConversation(conversation.id);
+        if (conversation.directBotId === data.id) forgetChatPaneViewState(conversation.id);
       }
       this.conversations = this.conversations.filter((c) => c.directBotId !== data.id);
       if (this.main.conversation?.directBotId === data.id) this.close();
@@ -392,10 +398,8 @@ class ChatState {
     const ref = conversationRefOf(target);
     const conversationId = ref.id;
     const workbenchIntent = shell.workbenchIntent;
-    // 委派详情视图 / Bot 配对会话详情 / Git diff 详情是打开时的临时层：显式切换会话即退出。
-    delegations.closeDetail();
-    botPairs.close();
-    gitDiff.close();
+    // 委派详情 / 配对会话详情 / Git diff / 各类会话内浮层不在这里关闭：装上新视图时由
+    // ChatSession 按会话缓存（park 旧会话、restore 新会话，见 conversation-view-state）。
     // Filled when `conversations.get` (inside `open`) returns a card row.
     // Card rows are not in `this.conversations`, so the type check has to
     // happen on that fetched object. A thrown get does not fall through.
@@ -534,17 +538,21 @@ class ChatState {
   beginTeamBotCreate(mode: TeamBotCreateMode): void {
     shell.showChats();
     this.cancelProjectCompose();
-    // 任务执行过程页 / 委派详情会盖住对话区，选择页必须可见：先退出这两层
-    // （任务页记忆按会话保留，下次进入该会话仍可恢复）。
-    tasks.enterConversation(null);
-    delegations.closeDetail();
-    botPairs.close();
-    gitDiff.close();
+    // 任务执行过程页 / 委派详情等会盖住对话区，选择页必须可见：按会话收进缓存
+    // （切回该会话时恢复），空出主区给选择页。
+    const conversationId = this.main.conversationId;
+    if (conversationId !== null) parkChatPaneViewState(conversationId);
+    else tasks.enterConversation(null);
     this.teamBotCreate = { mode };
   }
 
   cancelTeamBotCreate(): void {
     this.teamBotCreate = null;
+    // 退出选择页（取消 / 打开失败）后回到当前会话离开时的视图；打开了别的会话时
+    // ChatSession 已经恢复过，这里 take 不到缓存（无副作用）。
+    if (this.main.conversationId !== null) {
+      restoreChatPaneViewState(this.main.conversationId, this.main.viewSource);
+    }
   }
 
   /** Round-1 pick: enter the members round (a bot picked from the members leaves them). */
@@ -699,7 +707,8 @@ class ChatState {
    * 任务执行过程页同样只退出可见层、保留记忆，重新进入该会话时恢复。
    */
   leaveCurrent(): void {
-    this.main.clear();
+    // keepPaneViews：窄屏返回列表只退出可见层，会话内视图按会话保留，重进时恢复。
+    this.main.clear({ keepPaneViews: true });
     this.cancelTeamBotCreate();
     gitDiff.close();
     tasks.enterConversation(null);
@@ -875,7 +884,7 @@ class ChatState {
     try {
       await core.call('conversations.delete', { id });
       this.conversations = this.conversations.filter((c) => c.id !== id);
-      tasks.forgetConversation(id);
+      forgetChatPaneViewState(id);
       if (this.currentId === id) this.close();
     } catch (error) {
       toast.error(errorText(errorCode(error), t('chats.errorCode.INTERNAL')));
@@ -889,6 +898,9 @@ class ChatState {
   async archiveConversation(id: string): Promise<void> {
     try {
       await core.call('conversations.archive', { id });
+      // 已归档（从对话列表移除）：它的会话内视图缓存一并丢弃；正在显示的就是它时
+      // 由随后的 conversation.updated / close() 收口。
+      forgetChatPaneViewState(id, this.main.conversationId === id);
     } catch (error) {
       toast.error(errorText(errorCode(error), t('chats.errorCode.INTERNAL')));
     }

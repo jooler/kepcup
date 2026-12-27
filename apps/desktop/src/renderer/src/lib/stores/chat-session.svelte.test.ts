@@ -157,6 +157,9 @@ const { shell } = await import('./shell.svelte');
 const { chat } = await import('./chat.svelte');
 const { tasks, taskViewKey } = await import('./tasks.svelte');
 const { permissions } = await import('./permissions.svelte');
+const { reportViewer } = await import('../features/present/report-viewer.svelte');
+const { delegations } = await import('./delegations.svelte');
+const { clearChatPaneViewCache } = await import('../features/chats/conversation-view-state');
 bridge.memberSnapshot = () => ({ mainView: shell.mainView, openTaskId: tasks.openTaskId });
 
 beforeEach(() => {
@@ -183,6 +186,8 @@ beforeEach(() => {
   settingsStore.settings = null;
   agentsStore.loaded = true;
   agentsStore.agents = [];
+  clearChatPaneViewCache();
+  tasks.closeDetail();
 });
 
 describe('ChatSession', () => {
@@ -572,6 +577,60 @@ describe('ChatSession', () => {
     expect(tasks.openTaskId).toBeNull();
     await chat.select('bot-gone');
     expect(tasks.openTaskId).toBeNull();
+    chat.close();
+  });
+
+  it('keeps each conversation on the in-pane viewer it was left on (report detail restores)', async () => {
+    chat.start();
+    await chat.select('bot-a');
+    reportViewer.show({
+      messageId: 'msg_a',
+      messageSeq: 1,
+      conversationId: 'bot-a',
+      session: chat.main,
+      host: 'chats',
+      report: { title: 'A 的报告', summary: '摘要', sections: [] },
+    });
+    expect(reportViewer.open).toBe(true);
+
+    // 切到 B：A 的报告收进缓存、B 没有自己的浮层。
+    await chat.select('bot-b');
+    expect(reportViewer.open).toBe(false);
+
+    // 切回 A：恢复离开时打开的报告详情，而不是退回消息列表。
+    await chat.select('bot-a');
+    expect(reportViewer.open).toBe(true);
+    expect(reportViewer.current).toMatchObject({
+      conversationId: 'bot-a',
+      report: { title: 'A 的报告' },
+    });
+
+    // 显式关闭后不再恢复。
+    reportViewer.close();
+    await chat.select('bot-b');
+    await chat.select('bot-a');
+    expect(reportViewer.open).toBe(false);
+    chat.close();
+  });
+
+  it('keeps delegation detail per conversation and forgets it on close / archive', async () => {
+    chat.start();
+    await chat.select('bot-a');
+    delegations.openDetail('dlg_a');
+    await chat.select('bot-b');
+    expect(delegations.openDetailId).toBeNull();
+    await chat.select('bot-a');
+    expect(delegations.openDetailId).toBe('dlg_a');
+
+    // 窄屏返回列表只退出可见层，重进恢复；close()（会话消失）丢弃。
+    chat.leaveCurrent();
+    expect(delegations.openDetailId).toBeNull();
+    await chat.select('bot-a');
+    expect(delegations.openDetailId).toBe('dlg_a');
+    chat.close();
+    expect(delegations.openDetailId).toBeNull();
+    await chat.select('bot-a');
+    expect(delegations.openDetailId).toBeNull();
     chat.close();
   });
 

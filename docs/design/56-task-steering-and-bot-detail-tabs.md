@@ -85,7 +85,7 @@ Bot 拉起的任务（D75）本质是一个 coding-agent session，但用户对�
   - **Commit 按钮**：蓝色主按钮 + 下拉箭头（提交 / 提交全部更改）；空消息、无更改、存在未解决冲突或提交中时禁用。主按钮在有暂存更改时提交暂存区；无暂存但有未暂存/未跟踪更改时弹出「没有已暂存的更改，是否暂存全部更改并直接提交？」确认（对应 VS Code suggestSmartCommit），确认后 `stageAll`。提交成功清空输入、恢复焦点、刷新 status 并重载 Graph 第一页；失败保留输入并在按钮下方展示 git stderr 摘要。
   - **资源分组**：合并更改 / 已暂存的更改 / 更改（未跟踪并入更改，`U`）；空组默认隐藏，存在其他更改时保留「更改 0」。分组头显示折叠箭头、名称、右侧蓝色圆形计数，hover/focus 出现行内动作（已暂存：取消暂存全部；更改：放弃全部已跟踪更改 / 暂存全部）。文件行 22px 紧凑高度、无圆角/行间距，文件类型图标（README/Svelte/TS/JSON/图片等）、文件名 + 灰色目录尾部省略、右侧状态字母（M/A/D/R/C/T/U/!，语义 token 上色，删除加删除线）；hover/focus 出现动作（已暂存：取消暂存；更改：放弃已跟踪文件 / 暂存；未跟踪只可暂存）。取消暂存带走条目的 `originalPath`，staged rename/copy 会把新旧两侧一并从 index 还原。放弃更改必须模态确认，只还原 tracked 文件的工作区到 index 版本（保留 staged 更改），未跟踪文件不删除。
   - 干净仓库不渲染自创空态卡片：保留输入框 + 禁用的 Commit 按钮，下方直接显示 Graph。超过 `GIT_STATUS_MAX_FILES` 时截断提示。
-  - **点击文件行**在主区打开全屏 diff 详情页（同任务详情页范式：宽屏右栏保持可见，窄屏/抽屉先收起覆盖层；返回 / Esc 回焦；切换/关闭会话即关闭），按 staged 取 index↔HEAD 或工作区↔index diff。
+  - **点击文件行**在主区打开全屏 diff 详情页（同任务详情页范式：宽屏右栏保持可见，窄屏/抽屉先收起覆盖层；返回 / Esc 回焦；按会话缓存，切回该会话恢复，返回或关闭会话才丢弃——见 [12](12-ui-layout.md)「会话内二级视图与状态缓存」），按 staged 取 index↔HEAD 或工作区↔index diff。
 - **Graph 视图**：
   - 标题栏：折叠、分支过滤（自动 = HEAD + upstream；全部 = 显式 `--branches --remotes --tags`，不包含 stash/notes 引用）、定位当前提交、刷新、更多菜单（复制 HEAD 哈希 / 当前分支名）。仓库根 workdir 不加 pathspec（避免 history simplification 隐藏 merge/空提交或改写父关系）；子目录 workdir 才用 `-- .` 限定子树。
   - **提交图**：纯函数 `buildGitGraphRows` 移植 VS Code `scmHistory` 泳道模型（行高 22、泳道宽 11、5 色循环 palette `--git-graph-1..5`）；第一父继承泳道颜色，其余父/新分支 tip 分配新泳道；多 lane 汇聚到同一提交时曲线并入；HEAD 双环、merge 环形节点；refs 胶囊随节点泳道色着色（当前本地分支 Target 图标、本地分支 GitBranch、远程 Cloud、tag Tag，当前行加粗，>2 个折叠 +N）。
@@ -117,7 +117,7 @@ Bot 拉起的任务（D75）本质是一个 coding-agent session，但用户对�
 ### 3.2 渲染端：组件卡片
 
 - 卡片：标题行（Blocks 图标 + 标题 + scope 徽标）+ **metadata 行**（`v{version}` · 版本数 · 体积 · 更新时间 · 查询模板数〔>0 时〕· 自检状态——2026-11-06 精简：原组件详情页的信息行移到卡片上）+ 底部说明 section（`description`，空则整段不渲染）+ 右上「…」下拉菜单。
-- 点击卡片主体 → `widgets.runCard` → `widgetViewer.show(messageId, card, conversationId)`（既有全局组件覆盖层，切会话自动关闭）。
+- 点击卡片主体 → `widgets.runCard` → `widgetViewer.show(messageId, card, conversationId)`（既有全局组件覆盖层，按会话缓存：切回该会话恢复、显式关闭或会话消失才丢弃）。
 - 「…」下拉只留**删除**（对话框确认后 `widgets.delete`；2026-11-06 精简：原「发到当前对话」「详情与管理」移除——组件详情页 `BotWidgetDetail` 仅比卡片多 metadata 与微应用管理段，随精简下线；发卡仍可由 Bot 经 `widget_publish` 工具发起，`widgets.publish` RPC 保留）。
 
 ## 4 实现位置

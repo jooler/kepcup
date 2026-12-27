@@ -79,7 +79,10 @@ describe('TableViewer mounting', () => {
     expect(area).toContain("tableViewer.current?.host === 'chats'");
     expect(area).toContain('<TableViewer />');
     expect(area).toContain('z-[35]');
-    expect(area).toContain("if (tableViewer.current?.host === 'chats') tableViewer.close();");
+    // 会话内浮层按会话缓存：离开主区时 park、回到主区时 restore（不再直接 close 丢掉）。
+    expect(area).toContain('parkChatPaneViewState');
+    expect(area).toContain('restoreChatPaneViewState');
+    expect(area).not.toContain("if (tableViewer.current?.host === 'chats') tableViewer.close();");
     // 下层各覆盖层在表格浮层打开时一并 inert / aria-hidden。
     expect(area).toMatch(/inert=\{gitDiffTarget !== null \|\| tableViewerOpen\}/);
     expect(area).toContain('inert={tableViewerOpen}');

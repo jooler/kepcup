@@ -11,6 +11,7 @@
   import ReportViewer from '$lib/features/present/ReportViewer.svelte';
   import { reportViewer } from '$lib/features/present/report-viewer.svelte';
   import { setMessageViewerHost } from './message-viewer-scope';
+  import { parkChatPaneViewState, restoreChatPaneViewState } from './conversation-view-state';
   import RightPanel from '$lib/features/right-panel/RightPanel.svelte';
   import TaskRunView from '$lib/features/tasks/TaskRunView.svelte';
   import DelegationDetailView from '$lib/features/delegations/DelegationDetailView.svelte';
@@ -137,6 +138,9 @@
   });
 
   onMount(() => {
+    // 主区重新挂载（从工作台 / 设置页回来、宽窄切换）时恢复当前会话的会话内二级视图。
+    const conversationId = chat.main.conversationId;
+    if (conversationId !== null) restoreChatPaneViewState(conversationId, chat.main.viewSource);
     const frame = requestAnimationFrame(() => {
       requestAnimationFrame(() => (motionReady = true));
     });
@@ -174,16 +178,14 @@
   );
   setMessageViewerHost('chats');
 
-  // 离开本主区（切工作台 / 窄屏换 tab / 宽窄切换重挂载）即退出任务执行过程页与
-  // 委派详情视图，但按会话保留任务记忆：重新进入该会话时恢复（切会话由 chat.select
-  // 处理关详情）。
+  // 离开本主区（切工作台 / 设置页 / 窄屏换 tab / 宽窄切换重挂载）：会话内二级视图（任务
+  // 执行过程页 / 委派详情 / 配对会话详情 / 各类会话内浮层）按会话收进缓存、不丢弃，本组件
+  // 挂载回来时恢复（docs/design/12-ui-layout.md「会话内二级视图与状态缓存」）。切会话由
+  // ChatSession 装上新视图时 park / restore；会话消失（chat.close）由 ChatSession.clear 忘掉。
   onDestroy(() => {
-    tasks.enterConversation(null);
-    delegations.closeDetail();
-    botPairs.close();
-    if (messageViewer.current?.host === 'chats') messageViewer.close();
-    if (reportViewer.current?.host === 'chats') reportViewer.close();
-    if (tableViewer.current?.host === 'chats') tableViewer.close();
+    const conversationId = chat.main.conversationId;
+    if (conversationId !== null) parkChatPaneViewState(conversationId);
+    else tasks.enterConversation(null);
   });
 </script>
 

@@ -43,6 +43,12 @@ import { composerDrafts } from '../features/chats/composer-drafts.svelte';
 import { isPreviewableMessage, latestPreviewMessage } from '../features/chats/message-preview';
 import { voiceMode } from '../features/chats/voice-mode.svelte';
 import { speechAudio } from '../features/chats/speech-audio.svelte';
+import {
+  clearChatPaneViewCache,
+  forgetChatPaneViewState,
+  parkChatPaneViewState,
+  restoreChatPaneViewState,
+} from '../features/chats/conversation-view-state';
 
 /**
  * One open conversation's view. The object is replaced on `open` / `clear`
@@ -467,6 +473,7 @@ export class ChatSession {
           this.#host.applyMessagePreview(ref.source, id, null);
         }
       }
+      const previousConversationId = this.view?.conversation.id ?? null;
       this.view = {
         conversation,
         messages,
@@ -480,6 +487,7 @@ export class ChatSession {
       this.replyTo = null;
       this.pendingSetup = null;
       this.composerInsertion = null;
+      this.#onViewInstalled(previousConversationId, id);
     }
     if (
       ref.source !== 'local' &&
@@ -549,6 +557,7 @@ export class ChatSession {
     const active = activeRunsOf(runs.runs, inFlight.runs, (run) => isActive(run.status));
     const failed = restoredFailedRun(runs.runs, this.#dismissedFailedRunIds);
     if (failed !== null) logFailedRun(failed);
+    const previousConversationId = this.view?.conversation.id ?? null;
     this.view = {
       conversation,
       messages,
@@ -569,6 +578,7 @@ export class ChatSession {
     this.replyTo = null;
     this.pendingSetup = null;
     this.composerInsertion = null;
+    this.#onViewInstalled(previousConversationId, id);
     this.#holdConversation(id);
     this.#recheckPendingLinkCards(messages);
     // Shell side effects (leave the workbench, close the task page) before
@@ -588,8 +598,22 @@ export class ChatSession {
     return isCurrent();
   }
 
+  /**
+   * 已安装视图切到另一个会话后，同步「会话内二级视图」的按会话缓存
+   * （docs/design/12-ui-layout.md「会话内二级视图与状态缓存」）：旧会话此刻打开的浮层 /
+   * 详情页收进缓存，新会话恢复它离开时的视图。只在主会话（foreground）生效；临时会话
+   * （看板卡片对话 / 委派交换会话）的浮层不缓存，仍由各自的会话守卫关闭。
+   */
+  #onViewInstalled(previousConversationId: string | null, nextConversationId: string): void {
+    if (!this.#foreground) return;
+    if (previousConversationId === nextConversationId) return;
+    if (previousConversationId !== null) parkChatPaneViewState(previousConversationId);
+    restoreChatPaneViewState(nextConversationId, this.#viewSource);
+  }
+
   /** Drop the view but keep the subscription. `main` uses this on close. */
-  clear(): void {
+  clear(options: { keepPaneViews?: boolean } = {}): void {
+    const conversationId = this.view?.conversation.id ?? null;
     this.#openGeneration += 1;
     this.#releaseConversation();
     this.view = null;
@@ -597,6 +621,12 @@ export class ChatSession {
     this.highlightMessageId = null;
     this.composerInsertion = null;
     this.pendingSetup = null;
+    if (this.#foreground && conversationId !== null) {
+      // 窄屏返回列表（leaveCurrent）只退出可见层，会话内视图按会话保留；关闭 / 会话消失
+      // （chat.close / dispose）则丢弃这个会话的缓存并关掉它的浮层。
+      if (options.keepPaneViews === true) parkChatPaneViewState(conversationId);
+      else forgetChatPaneViewState(conversationId, true);
+    }
   }
 
   /** Unsubscribe. Later events for this instance are ignored. */
@@ -933,6 +963,8 @@ export class ChatSession {
         .call('conversations.setVoiceMode', { conversationId: voiceOwner, active: false })
         .catch(() => undefined);
     }
+    // 身份切换 / 退出登录：所有会话的视图缓存一并清掉（避免跨账号串状态）。
+    clearChatPaneViewCache();
     this.clear();
   }
 

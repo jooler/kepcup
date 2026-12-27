@@ -72,7 +72,10 @@ describe('ReportViewer mounting', () => {
     expect(area).toContain('<ReportViewer />');
     expect(area).toContain('z-[15]');
     expect(area).toContain('inert={anyOverlayOpen}');
-    expect(area).toContain("if (reportViewer.current?.host === 'chats') reportViewer.close();");
+    // 会话内浮层按会话缓存：离开主区时 park、回到主区时 restore，不再直接 close 丢掉。
+    expect(area).toContain('parkChatPaneViewState');
+    expect(area).toContain('restoreChatPaneViewState');
+    expect(area).not.toContain("if (reportViewer.current?.host === 'chats') reportViewer.close();");
   });
 
   it('CardChat 在自己的对话列挂载 ReportViewer', () => {
