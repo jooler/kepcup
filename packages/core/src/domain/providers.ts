@@ -298,7 +298,7 @@ export class ProvidersService {
     }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-    // Never keep the process alive just for this guard (headless setup tests).
+    // Never keep the process alive just for this guard (setup tests).
     timer.unref?.();
     const startedAt = Date.now();
     let result;

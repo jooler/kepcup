@@ -227,7 +227,7 @@ const HISTORY_MAX = PLUGIN_RUNTIME_HISTORY_LIMIT;
  * Electron 宿主（desktop 的 utilityProcess）里 `process.execPath` 指向 Electron
  * 二进制：`fork` 出的子进程显式声明 `ELECTRON_RUN_AS_NODE=1` 才保证入口脚本按 Node
  * 执行（macOS 的 Helper 二进制实测可省略该标志；不同平台 / Electron 版本的 execPath
- * 行为并不一致，显式声明是跨平台安全的做法）。纯 Node 宿主（headless server）不加。
+ * 行为并不一致，显式声明是跨平台安全的做法）。纯 Node 宿主不加。
  */
 export function minimalPluginEnv(
   base: NodeJS.ProcessEnv,

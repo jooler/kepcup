@@ -17,7 +17,7 @@ import { startTestSshServer, type TestSshServer } from '../support/ssh-server.js
  * 2. 移除绑定时只断开该 `(Bot, 主机)` 的 broker 会话（同主机其它 Bot 的会话不受影响）；
  * 3. `ssh.grants.list` 只回 live（未撤销 / 未过期）展示行，不含 actionHash；撤销后
  *    不再返回、会话断开；不存在 / 已撤销的 grant → NOT_FOUND；
- * 4. `sshOps: false`（headless / team）四个 RPC 全部 SSH_UNSUPPORTED_HOST。
+ * 4. `sshOps: false`（非桌面装配）四个 RPC 全部 SSH_UNSUPPORTED_HOST。
  */
 
 const PLUGIN_ID = 'io.test/ssh-ops';

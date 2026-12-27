@@ -53,7 +53,7 @@ export {
   type SqliteDatabaseOptions,
   type SqliteProviderOptions,
 } from './data/index.js';
-export type { RelayClientLike, RemoteHubDeps, RemoteHostOptions } from './remote/hub.js';
+export type { RelayClientLike, RemoteHubDeps } from './remote/hub.js';
 export {
   LOCAL_ONLY_METHODS,
   REMOTE_BLOCKED_DRAFT_EVENTS,

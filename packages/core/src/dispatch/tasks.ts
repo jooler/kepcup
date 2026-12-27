@@ -3914,7 +3914,7 @@ export class TaskHost implements TaskToolFacade {
       seen.add(task.id);
       const reason = await this.#queueReason(task);
       // D123 ③: the queue trace is what the task itself reads later, so it must
-      // not depend on a UI publisher being wired (headless / test hosts).
+      // not depend on a UI publisher being wired (e.g. test hosts).
       this.#noteQueueReason(task, reason);
       if (!publish) continue;
       if (this.#publishedReasons.get(task.id) === reason) continue;

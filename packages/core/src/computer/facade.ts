@@ -16,7 +16,7 @@ import {
 /**
  * 计算机操控的 B 口客户端门面（D105，docs/design/52 §3）。镜像 browser 的
  * Deferred 模式：main 在端口 B serve `computer.*`（`COMPUTER_RPC_METHODS`），
- * core 侧未绑定时全部拒调（`COMPUTER_UNAVAILABLE`）——headless（D102）没有
+ * core 侧未绑定时全部拒调（`COMPUTER_UNAVAILABLE`）——无主进程宿主没有
  * 这个宿主能力，工具组不注册 / 调用即拒，表现与 browser 一致。
  */
 

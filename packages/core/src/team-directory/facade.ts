@@ -20,7 +20,7 @@ import type { BotCardLine } from '../tools/butler-tools.js';
  * `teamDirectory.listBots`（遍历已启用的团队连接、按当前成员调服务端 `bots.list`），
  * core 的 `list_bots` 把它作为额外 Bot 来源合并进本地通讯录。
  *
- * 未绑定（headless / 远程端点 / 测试宿主）时返回空列表——不报错、不改变现状；
+ * 未绑定（远程端点 / 无主进程宿主 / 测试宿主）时返回空列表——不报错、不改变现状；
  * 已绑定时调用失败抛错，由 `list_bots` 宿主降级为只返回本地名片并记日志。
  */
 

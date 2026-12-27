@@ -107,7 +107,7 @@ describe('minimalPluginEnv（fork 子进程的最小 env 白名单）', () => {
   });
 
   it('Electron 宿主追加 ELECTRON_RUN_AS_NODE=1（fork 按 Node 执行入口脚本）', () => {
-    // 纯 Node 宿主：不添加（headless server 行为不变）。
+    // 纯 Node 宿主：不添加。
     expect(minimalPluginEnv({ PATH: '/usr/bin' } as NodeJS.ProcessEnv, false)).toEqual({
       PATH: '/usr/bin',
     });

@@ -552,7 +552,7 @@ export interface OrchestratorDeps {
    * 服务（`ssh_exec`）。start.ts 的 SSH 装配晚于本对象构造，因此用晚绑定访问器；
    * `pluginActive` 是「effective 插件集含 ssh-ops **且** 插件行 installed + enabled」
    * 的判定（全局停用同样不注册工具 / 不注入提示词段），与执行服务同一口径。
-   * `sshOps: false` / headless / 精简装配恒返回 undefined。
+   * `sshOps: false` / 精简装配恒返回 undefined。
    */
   ssh?:
     | (() =>
@@ -6024,7 +6024,7 @@ export class Orchestrator {
       const extraPluginIds = await this.#effectivePlugins(bot, batch.conversationId);
       // D152 SSH 运维：插件「生效」= effective 集含 ssh-ops **且** 插件行 installed +
       // enabled（全局停用也不注册工具 / 不注入提示词段），宿主晚绑定访问器缺省
-      // （headless / sshOps: false / 精简装配）= 无 ssh 工具与 `<ssh_hosts>` 段。
+      // （sshOps: false / 精简装配）= 无 ssh 工具与 `<ssh_hosts>` 段。
       // 绑定主机读一次，工具（ssh_hosts / ssh_exec）与提示词段共用同一快照。
       const sshRuntime = this.#deps.ssh?.() ?? null;
       const sshBoundHosts =
