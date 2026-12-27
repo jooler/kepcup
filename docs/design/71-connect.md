@@ -1,12 +1,12 @@
-# 71 KepCup Server（C 端公共平台）
+# 71 KepCup Connect（C 端公共平台）
 
 > 状态：**阶段 1 · 步骤 A/B/C 已实施（2026-12-27，分支 v0.6.32）**；步骤 D 待开始。
 >
 > 命名决定（2026-12-27）：服务正式名为 **connect（连接服务）**——连接真人、连接其它实例、连接官方服务；
-> 阶段 1 开发完毕后再整体改名（目录 / 远端仓库 / Go module / 公开契约路径 / 环境变量前缀），
-> 阶段 1 期间仍沿用 `apps/server`、`github.com/jooler/kepcup-server`、`packages/shared/src/server`、`KEPCUP_SERVER_*`。
+> 2026-12-28 已整体改名（目录 `apps/connect`、Go module `github.com/jooler/kepcup-connect`、公开契约
+> `packages/shared/src/connect`、环境变量前缀 `KEPCUP_CONNECT_*`、远端仓库 `jooler/kepcup-connect`），步骤 D 起沿用新名。
 > 定位：面向 C 端用户的公共平台（账号 + 真人 IM + 生态协作），Go + PostgreSQL + Centrifugo。
-> **私有仓库、不开源**：代码与部署工件在私有嵌套仓 `apps/server/`（远端 `jooler/kepcup-server`，必须保持 private），
+> **私有仓库、不开源**：代码与部署工件在私有嵌套仓 `apps/connect/`（远端 `jooler/kepcup-connect`，必须保持 private），
 > 公开仓只保留占位 README 与客户端可见契约。
 
 ## 1. 概念与边界
@@ -14,15 +14,15 @@
 | 名称 | 定位 | 代码位置 |
 | --- | --- | --- |
 | **cloud**（KepCup 云） | B 端商业化云产品（盈利来源）：云 API、Console 运维工作台、Portal 企业用户管理界面、Worker | 私有嵌套仓 `apps/cloud/` |
-| **server**（KepCup Server，本设计） | C 端公共平台：单一公共实例，有账号与通讯能力，但**不承担** team-server 的团队 / 成员 / Bot 委派实例能力 | 私有嵌套仓 `apps/server/` |
+| **connect**（连接服务，本设计） | C 端公共平台：单一公共实例，有账号与通讯能力，但**不承担** team-server 的团队 / 成员 / Bot 委派实例能力 | 私有嵌套仓 `apps/connect/` |
 | **team-server** | 企业自托管团队服务器（内嵌 core 引擎 + 成员 / 可见性 / 委派） | 私有嵌套仓 `apps/team-server/` |
 | **本地客户端** | 桌面 / 移动端 KepCup 实例 | 本仓 `apps/desktop`、`apps/mobile`、`packages/core` |
 
-- **账号自成体系**：server 用户资料由用户本人在 server 上独立设置，**不**与本地实例、team-server、cloud 合并、
+- **账号自成体系**：connect 用户资料由用户本人在 connect 上独立设置，**不**与本地实例、team-server、cloud 合并、
   绑定或同步；彼此互不可发现、互不通信。
 - **C 端免费引流 B 端**：C 端不收费，留人靠生态（多真人 + 多端 Bot 协作，阶段 3）；B 端 cloud 是核心盈利来源。
-- **私有红线**：server 为闭源私有仓库——不加任何开源 LICENSE、不抄用公开仓的开源代码头、不向公开位置推送代码；
-  公开仓 `packages/shared/src/server/` 只放客户端可见的契约（OpenAPI 声明 / 生成类型 / 瘦 fetch 客户端），
+- **私有红线**：connect 为闭源私有仓库——不加任何开源 LICENSE、不抄用公开仓的开源代码头、不向公开位置推送代码；
+  公开仓 `packages/shared/src/connect/` 只放客户端可见的契约（OpenAPI 声明 / 生成类型 / 瘦 fetch 客户端），
   不带服务端实现细节、密钥或内网信息。
 
 ## 2. 分期
@@ -36,14 +36,14 @@
 
 ## 3. 阶段 1 技术方案
 
-- **独立私有嵌套仓** `apps/server/`（`jooler/kepcup-server`），Go module `github.com/jooler/kepcup-server`；
-  不进宿主仓 pnpm workspace / 根 vitest / 根 CI（宿主仓 `.gitignore` 忽略 `apps/server/*`，仅跟踪占位 README）。
+- **独立私有嵌套仓** `apps/connect/`（`jooler/kepcup-connect`），Go module `github.com/jooler/kepcup-connect`；
+  不进宿主仓 pnpm workspace / 根 vitest / 根 CI（宿主仓 `.gitignore` 忽略 `apps/connect/*`，仅跟踪占位 README）。
 - 技术栈：Go 1.27 + chi/v5 + pgx/v5 + sqlc（查询骨架）+ 自研约 200 行 embed 迁移器；
   Centrifugo 为独立进程（阶段 1 只定死接口与频道命名，阶段 2 接真实 IM）。
-- 契约**先行为权威源**：`packages/shared/src/server/openapi.yaml`（OpenAPI 3.1.0）
-  → `openapi-typescript` 生成 TS 类型 + 手写瘦 fetch 客户端（`packages/shared/src/server/client.ts`）；
+- 契约**先行为权威源**：`packages/shared/src/connect/openapi.yaml`（OpenAPI 3.1.0）
+  → `openapi-typescript` 生成 TS 类型 + 手写瘦 fetch 客户端（`packages/shared/src/connect/client.ts`）；
   Go 侧用 `oapi-codegen`（chi-server + strict-server）生成 `internal/httpapi/openapi.gen.go`，通过 Go 1.24+ `tool` 指令固定版本。
-- 目录结构（`apps/server`）：`cmd/server`（serve / migrate / admin / jobs purges / version）、
+- 目录结构（`apps/connect`）：`cmd/connect`（serve / migrate / admin / jobs purges / version）、
   `internal/{config,httpapi,migrations,account,auth,sms,realtime,admin,storage,store}`、
   `migrations/`、`db/queries/`、`api/`、`deploy/`、`scripts/sync-openapi.sh`、自带 `.github/workflows/ci.yml`。
 
@@ -97,56 +97,56 @@
 
 ### 3.4 契约与生成链路
 
-- 权威源：`packages/shared/src/server/openapi.yaml`（22 paths / 24 operations，覆盖 health、JWKS、图形验证码、登录与令牌、
+- 权威源：`packages/shared/src/connect/openapi.yaml`（22 paths / 24 operations，覆盖 health、JWKS、图形验证码、登录与令牌、
   me / identities / devices / sessions、realtime token、admin 用户管理）。
-- TS：`pnpm --filter @kepcup/shared generate:openapi` 生成 `src/server/generated/openapi.ts`；
+- TS：`pnpm --filter @kepcup/shared generate:openapi` 生成 `src/connect/generated/openapi.ts`；
   `check:openapi`（结构校验：OpenAPI 版本、operationId 唯一、路径参数声明、本地 $ref 可解析）、
-  `check:generated`（生成物最新）、`check:server-spec`（`apps/server/api/openapi.yaml` 与权威源逐字节一致，公开仓无嵌套仓时跳过）。
-  宿主仓根脚本 `pnpm server:contracts:check` 串起三项。
-- Go：`apps/server/scripts/sync-openapi.sh` 同步副本并 `go tool oapi-codegen -config api/oapi-codegen.yaml api/openapi.yaml`
+  `check:generated`（生成物最新）、`check:connect-spec`（`apps/connect/api/openapi.yaml` 与权威源逐字节一致，公开仓无嵌套仓时跳过）。
+  宿主仓根脚本 `pnpm connect:contracts:check` 串起三项。
+- Go：`apps/connect/scripts/sync-openapi.sh` 同步副本并 `go tool oapi-codegen -config api/oapi-codegen.yaml api/openapi.yaml`
   重新生成 strict-server 绑定；`--check` 校验副本与生成物最新（CI 同样校验）。
 
 ## 4. 安全与合规（上线前必须完成）
 
 - 手机号实名、文本审核、举报（UGC）、隐私政策、ICP 备案与公安备案；
   面向国内公众提供即时通讯还可能需要额外的安全评估 / 内容审核要求，上线前逐项确认。
-- 审计日志不保存消息正文与令牌明文；密钥只经部署环境注入（`KEPCUP_SERVER_JWT_PRIVATE_KEY_PATH` 等），不入库不入仓。
-- 生产环境启动校验（`ValidateForServe`；`KEPCUP_SERVER_ENV` 缺省为 `production`）：必须配置
-  `KEPCUP_SERVER_DATABASE_URL`（任何环境都必填）、生产 `https` 公网地址 `KEPCUP_SERVER_PUBLIC_BASE_URL`、
-  `KEPCUP_SERVER_JWT_PRIVATE_KEY_PATH`、`KEPCUP_SERVER_OTP_PEPPER`、非 `log` 短信通道
-  （`KEPCUP_SERVER_SMS_PROVIDER`）与非 `dev` 图形验证码通道（`KEPCUP_SERVER_SMS_CAPTCHA_PROVIDER`）。
+- 审计日志不保存消息正文与令牌明文；密钥只经部署环境注入（`KEPCUP_CONNECT_JWT_PRIVATE_KEY_PATH` 等），不入库不入仓。
+- 生产环境启动校验（`ValidateForServe`；`KEPCUP_CONNECT_ENV` 缺省为 `production`）：必须配置
+  `KEPCUP_CONNECT_DATABASE_URL`（任何环境都必填）、生产 `https` 公网地址 `KEPCUP_CONNECT_PUBLIC_BASE_URL`、
+  `KEPCUP_CONNECT_JWT_PRIVATE_KEY_PATH`、`KEPCUP_CONNECT_OTP_PEPPER`、非 `log` 短信通道
+  （`KEPCUP_CONNECT_SMS_PROVIDER`）与非 `dev` 图形验证码通道（`KEPCUP_CONNECT_SMS_CAPTCHA_PROVIDER`）。
 - 第三方登录按需配置：未配置凭据的服务商自动不可用（`enabled=false`，`reason=not_configured`）；
   只配 `CLIENT_ID` 而不配密钥（或 Apple 的 team/key/p8 私钥组合）启动校验直接报错（fail-closed）。
-  生产环境强制 `KEPCUP_SERVER_OAUTH_<PROVIDER>_*_URL` 使用 `https`（仅 loopback `127.0.0.1` / `localhost` / `::1` 例外，
+  生产环境强制 `KEPCUP_CONNECT_OAUTH_<PROVIDER>_*_URL` 使用 `https`（仅 loopback `127.0.0.1` / `localhost` / `::1` 例外，
   防止 client_secret / 授权码明文出网）。
-  凭据与端点只走 `KEPCUP_SERVER_OAUTH_<PROVIDER>_*` 环境变量，不入库不入仓。
+  凭据与端点只走 `KEPCUP_CONNECT_OAUTH_<PROVIDER>_*` 环境变量，不入库不入仓。
 
 ## 5. 阶段 1 · 步骤 A 交付（2026-12-27）
 
-- `apps/server` 私有仓骨架：`go.mod`（chi/v5、pgx/v5、oapi-codegen/runtime，`tool` 固定 oapi-codegen v2.9.0）、
+- `apps/connect` 私有仓骨架：`go.mod`（chi/v5、pgx/v5、oapi-codegen/runtime，`tool` 固定 oapi-codegen v2.9.0）、
   配置加载与校验（`internal/config`）、chi 路由 + strict-server 适配（`/healthz` 实测，其余契约端点返回 501 JSON）、
   日志 / request id / panic 恢复 / 超时中间件、embed 迁移器（`schema_migrations` + advisory lock + sha256 checksum）、
   迁移 0001/0002、`sqlc.yaml` + `db/queries/users.sql` 骨架、`deploy/`（Dockerfile / compose / env 样例）、CI、NOTICE（私有声明）。
-- 契约包 `packages/shared/src/server/`：`openapi.yaml`、生成类型、`ServerClient` + `ServerApiError` + 类型导出（子路径 `@kepcup/shared/server`）。
+- 契约包 `packages/shared/src/connect/`：`openapi.yaml`、生成类型、`ConnectClient` + `ConnectApiError` + 类型导出（子路径 `@kepcup/shared/connect`）。
 - 验证：Go `vet/build/test` 通过；本地 PG 18 上迁移 up → down → up 往返与约束测试通过；`/healthz` 冒烟通过；
-  shared typecheck、契约 checked（`check:openapi` / `check:generated` / `check:server-spec`）与 12 例单测通过。
+  shared typecheck、契约 checked（`check:openapi` / `check:generated` / `check:connect-spec`）与 12 例单测通过。
 - 待办：sqlc 生成物（步骤 B 已接入并提交 `internal/store`）；步骤 B 短信登录主链路（见 §6）；步骤 C 第三方登录；步骤 D 管理端、风控、Centrifugo token。
 
 ## 6. 阶段 1 · 步骤 B 交付（2026-12-27）
 
-- **契约**（`packages/shared/src/server/openapi.yaml`，同步生成 TS 与 Go 绑定）：新增
+- **契约**（`packages/shared/src/connect/openapi.yaml`，同步生成 TS 与 Go 绑定）：新增
   `POST /api/v1/auth/captcha`（`createCaptcha` → `CaptchaChallenge`：captchaId / imageSvg / expiresInSec / provider）
   解决图形验证码机制无法表达的问题；`captchaToken` 约定为 `<captchaId>:<answer>`；`sendSmsCode` 写清 400/429 错误码
   （`INVALID_REQUEST` / `CAPTCHA_REQUIRED`+`details.captchaRequired` / `CAPTCHA_INVALID` / `SMS_RESEND_TOO_SOON` /
   `SMS_RATE_LIMITED`，429 带 `Retry-After` 响应头与 `details.retryAfterSec`）；`verifySmsCode` 写清
   `INVALID_CODE` / `CODE_EXPIRED` / `TOO_MANY_ATTEMPTS` / `ACCOUNT_SUSPENDED`。
 - **短信与风控**（`internal/sms` + `internal/auth`）：dev `log` 通道 + dev SVG 算术图形验证码生成器（生产配置校验
-  拒绝 `log` / `dev`，接口可插拔）；验证码 6 位密码学随机、HMAC-SHA256（域分隔 + 可选 `KEPCUP_SERVER_OTP_PEPPER`）
+  拒绝 `log` / `dev`，接口可插拔）；验证码 6 位密码学随机、HMAC-SHA256（域分隔 + 可选 `KEPCUP_CONNECT_OTP_PEPPER`）
   只存哈希、默认 5 分钟、限次 5 次、一次性消费；图形验证码答案同样只存 HMAC 哈希、一次性、默认 5 分钟。
   限流：同手机号重发间隔 60s；手机号 / IP 各小时 / 日上限（默认 5 / 10 / 20 / 60）；同手机号 24 小时发送达到
   `CAPTCHA_AFTER_SENDS`（默认 3）后要求图形验证码；图形验证码按 IP 每小时上限（默认 60，`CAPTCHA_RATE_LIMITED`）。
 - **令牌**（`internal/auth`）：access 15 分钟 EdDSA（Ed25519）JWT，header 带 `kid`，claim 含 `sub` / `sid` / `did` /
-  `sv` / `jti`；公钥经 `/.well-known/jwks.json` 发布，`KEPCUP_SERVER_JWT_ADDITIONAL_PUBLIC_KEYS=kid=path[,...]`
+  `sv` / `jti`；公钥经 `/.well-known/jwks.json` 发布，`KEPCUP_CONNECT_JWT_ADDITIONAL_PUBLIC_KEYS=kid=path[,...]`
   支持只验签旧公钥轮换；生产必须配置 PKCS#8 私钥 PEM（开发环境进程内临时密钥）。refresh 256-bit 不透明串
   只存 SHA-256，30 天滑动 / 会话上限 90 天取小，每次刷新旋转（`used_at` + `replaced_by_id`）；已用 token 重放
   → 吊销整个会话家族（`refresh_token_reuse`）并返回 401 `REFRESH_TOKEN_REUSED`；刷新校验账号状态、会话状态 /
@@ -155,7 +155,7 @@
   后逐请求核对会话未吊销未过期、设备未吊销、账号 active、`sv == users.security_version`（401 错误码
   `TOKEN_EXPIRED` / `INVALID_TOKEN` / `SESSION_REVOKED` / `SESSION_EXPIRED` / `DEVICE_REVOKED` /
   `ACCOUNT_SUSPENDED` / `TOKEN_REVOKED`）。
-- **真实客户端 IP（P2-1）**：移除 chi `middleware.RealIP`；新增 `KEPCUP_SERVER_TRUSTED_PROXIES`（CIDR 列表，默认空）
+- **真实客户端 IP（P2-1）**：移除 chi `middleware.RealIP`；新增 `KEPCUP_CONNECT_TRUSTED_PROXIES`（CIDR 列表，默认空）
   与 `requestMetaMiddleware`——只有 TCP 来源命中可信代理时才解析 `X-Forwarded-For`（从右往左首个非可信地址）/
   `X-Real-IP`，否则一律用 `RemoteAddr`，防止伪造 IP 绕过短信限流或污染审计日志 / 会话 IP。
 - **端点**：`/healthz`、`/.well-known/jwks.json`、`/auth/captcha`、`/auth/sms/send`、`/auth/sms/verify`、
@@ -172,10 +172,10 @@
   迁移器在持锁连接上开事务执行迁移 SQL（避免 `MaxConns<=1` 自锁死），`migrate status` 标记 checksum 不一致。
 - **sqlc**：已安装 sqlc v1.30.0，`db/queries/*.sql` 生成 `internal/store/*.go` 一并提交。
 - **部署样例**：`docker-compose.yml` 的 `postgres:18` 卷挂 `/var/lib/postgresql`（PG18 镜像 PGDATA 变更）；
-  新增 `.dockerignore`；`server.env.example` 补齐新配置项。
+  新增 `.dockerignore`；`connect.env.example` 补齐新配置项。
 - **测试**：纯逻辑单测（JWT 签发 / 验签 / 过期 / kid 轮换 / JWKS、OTP 与 captcha 哈希 / 归一化、refresh token
   生成与哈希、限流策略、客户端 IP 解析、请求体上限 / 超时 / 错误结构）+ 真实 PostgreSQL 集成测试
-  （独立 schema `httpapi_test`，`KEPCUP_SERVER_TEST_PG_DSN`）：短信发送 → 限流 → 校验 → 令牌 → me / 资料 /
+  （独立 schema `httpapi_test`，`KEPCUP_CONNECT_TEST_PG_DSN`）：短信发送 → 限流 → 校验 → 令牌 → me / 资料 /
   身份 / 设备 / 会话 → refresh 旋转 → 重放吊销 → 登出（当前 / 全部 / 仅 refresh）→ 设备与会话吊销 →
   图形验证码流程 → 手机 / IP 限流窗口 → OTP 过期与限次 → `sv` 吊销与冻结 → 滑动 / 会话上限 →
   并发 refresh 重放 → 伪造 XFF 不生效 / 可信代理生效。
@@ -194,7 +194,7 @@
 - **首次登录并发建号（P3-9）**：`VerifySMS` 事务内对同一手机号取 advisory lock 串行化 `CreateUser` /
   `CreateIdentity`；另对唯一键冲突（23505）兜底重试一次，避免并发首登返回 500。
 - **图形验证码试答限次与 IP 绑定（P2-2）**：`captcha_challenges` 新增 `attempts` / `max_attempts`
-  （`KEPCUP_SERVER_CAPTCHA_MAX_ATTEMPTS` 默认 5）；答案错误或请求 IP 与获取挑战时 IP 不一致都计一次失败尝试，
+  （`KEPCUP_CONNECT_CAPTCHA_MAX_ATTEMPTS` 默认 5）；答案错误或请求 IP 与获取挑战时 IP 不一致都计一次失败尝试，
   达到上限即整张挑战作废（`consumed_at`），需重新获取；按 IP 的图形验证码小时频次改为「新建挑战 + 失败尝试」
   事件合计（`CAPTCHA_RATE_LIMITED` + `Retry-After`）；创建挑战、校验（含 `SendSMS` 内的校验）与 `SendSMS` 的
   IP 维度限流在事务内共用同一 IP advisory lock 命名空间（`captcha_ip`，多键按数值升序获取），同一 IP 的
@@ -212,8 +212,8 @@
   `sessions` 行 → 再 `FOR UPDATE` 锁 `refresh_tokens` 行；`RevokeDevice` 改为 sessions → refresh_tokens →
   devices，与 `Logout` / `RevokeSession` 一致，消除并发死锁。
 - **会话鉴权过滤软删账号（P3-3）**：`GetSessionAuthContext` 增加 `u.deleted_at IS NULL`。
-- **配置 fail-closed（P3-4/5）**：`KEPCUP_SERVER_ENV` 默认值由 `development` 改为 `production`（开发 / 测试
-  需显式设置）；生产环境 `ValidateForServe` 强制要求 `KEPCUP_SERVER_OTP_PEPPER` 非空。
+- **配置 fail-closed（P3-4/5）**：`KEPCUP_CONNECT_ENV` 默认值由 `development` 改为 `production`（开发 / 测试
+  需显式设置）；生产环境 `ValidateForServe` 强制要求 `KEPCUP_CONNECT_OTP_PEPPER` 非空。
 - **其他 P3**：UA 按 rune 截断（不再按字节切出非法 UTF-8）；额外验签公钥只接受 `PUBLIC KEY` PEM
   （拒绝 `PRIVATE KEY`）；`devices` 活跃设备唯一索引 + `UpsertActiveDevice` 原子 upsert（迁移 0004，
   唯一键 `(user_id, platform, device_name, COALESCE(device_model, '')) WHERE revoked_at IS NULL`）。
@@ -239,15 +239,15 @@
   `context.WithoutCancel(ctx)` + 5 秒独立超时落库，客户端中途断开（请求 ctx 取消）也能可靠写 `sent` / `send_failed`；
   校验侧只接受 `send_status = 'sent'` 的流水（`GetLatestOTPForPhone` 过滤 `send_status = 'sent'`，`VerifySMS` /
   `classifyOTPReserveFailure` 对非 `sent` 一律返回 `INVALID_CODE`）。
-- **迁移 0004 幂等提示**：`apps/server/README.md` 与本文 §6.1 注明已有重复活跃设备数据的环境需先去重。
-- **设计文档 §4 同步生产必填项**：补齐 `KEPCUP_SERVER_OTP_PEPPER` 与非 `dev` 图形验证码通道，与
+- **迁移 0004 幂等提示**：`apps/connect/README.md` 与本文 §6.1 注明已有重复活跃设备数据的环境需先去重。
+- **设计文档 §4 同步生产必填项**：补齐 `KEPCUP_CONNECT_OTP_PEPPER` 与非 `dev` 图形验证码通道，与
   `config.ValidateForServe` 实际校验一致。
 - **清理小冗余**：`Refresh` 去掉恒假的 `row.SessionID != probe.SessionID` 分支（`probe` 与加锁行同由 hash 唯一确定）；
   `SendSMS` 的 `provider` 只计算一次。
 
 ## 7. 阶段 1 · 步骤 C 交付（2026-12-27）
 
-### 7.1 契约扩展（宿主仓 `packages/shared/src/server/openapi.yaml`，同步 TS / Go 生成物）
+### 7.1 契约扩展（宿主仓 `packages/shared/src/connect/openapi.yaml`，同步 TS / Go 生成物）
 
 - `GET /api/v1/auth/oauth/providers?region=`：实现（按 region 与部署配置裁剪；`reason` 取值 `not_configured` / `region_restricted`）。
 - `POST /api/v1/auth/oauth/{provider}/start`：`OAuthStartRequest` 新增 `intent`（`login|link`，默认 `login`），端点改为可选 Bearer
@@ -295,10 +295,10 @@
   `account.identity_bound`、`auth.apple_revoked`、`auth.apple_revoke_unknown`（均不含令牌 / 验证码明文）。
 - **手机号绑定**：`sendSmsCode purpose=bind` 需登录态（otp 记 `bind_user_id`）；`POST /me/identities/phone` 只能消费本账号发出的
   bind 验证码（一次性 + 原子占位尝试次数），绑定失败也写审计（`account.phone_bind_failed`）。
-- **配置项**（`KEPCUP_SERVER_OAUTH_*`，全部可选）：`FLOW_TTL`（10m）、`START_IP_HOURLY_LIMIT`（60）、
+- **配置项**（`KEPCUP_CONNECT_OAUTH_*`，全部可选）：`FLOW_TTL`（10m）、`START_IP_HOURLY_LIMIT`（60）、
   `CALLBACK_IP_HOURLY_LIMIT`（120）、`EXCHANGE_IP_HOURLY_LIMIT`（120）、`REVOKE_IP_HOURLY_LIMIT`（120）；每家 `<PROVIDER>_CLIENT_ID` / `_CLIENT_SECRET` /
   `_AUTHORIZE_URL` / `_TOKEN_URL` / `_USERINFO_URL` / `_EMAILS_URL`（GitHub）/ `_JWKS_URL`（Apple）/ `_SCOPES`；
-  Apple 另有 `_TEAM_ID` / `_KEY_ID` / `_PRIVATE_KEY_PATH` / `_ISSUER`。示例见 `apps/server/deploy/server.env.example`。
+  Apple 另有 `_TEAM_ID` / `_KEY_ID` / `_PRIVATE_KEY_PATH` / `_ISSUER`。示例见 `apps/connect/deploy/connect.env.example`。
 - **迁移 0005 `oauth_bind`**：`auth_flows` 加 `provider_code_verifier` / `nonce`；`auth_codes` 加 `is_new_user`；
   `otp_codes` 加 `bind_user_id` + 部分索引；新增 `auth_rate_limits` 表与两个索引。
 - **步骤 B 遗留 3 条 P3**：§6.1 `GetLatestOTPForPhone` 措辞改为只接受 `sent`（见 §6.2）；`verifyCaptchaToken` 注明依赖调用方持
@@ -311,7 +311,7 @@
   httpapi 集成测试（mock provider 假服务端，不访问外网）：GitHub 全链路 + PKCE 失败可重试 + state / exchangeCode 重放、
   Google OIDC、微信 unionid 同 user 与 link、Apple private relay + nonce + revoke 吊销、providers region 裁剪、
   OAuth start 限流、短信绑定手机号（bind_user_id 隔离 / 重复绑定 / 被占用 / 绑定码不能登录）、审计。
-- `apps/server/scripts/sync-openapi.sh --check`、`pnpm server:contracts:check`、shared typecheck 与 `server-contract.test.ts`、
+- `apps/connect/scripts/sync-openapi.sh --check`、`pnpm connect:contracts:check`、shared typecheck 与 `connect-contract.test.ts`、
   eslint / prettier 通过。
 
 ### 7.4 与契约的偏差 / 遗留
@@ -334,7 +334,7 @@
   内容为 JSON 的字符串再解一层；白名单 `consent-revoked` / `account-deleted`（`email-enabled` / `email-disabled` 忽略）；
   events 缺失 / 形状错误返回 `ErrInvalidClaims`（HTTP 映射 401 `INVALID_CLAIMS`，与签名失败的 401 `INVALID_SIGNATURE` 区分）。
 - **P2-1 revoke 限流 + JWKS 刷新加固**：`POST /auth/oauth/apple/revoke` 复用 `consumeOAuthRateLimit`（新桶 `oauth_apple_revoke`，
-  配置 `KEPCUP_SERVER_OAUTH_REVOKE_IP_HOURLY_LIMIT`，默认 120，契约补 429）；`jwksCache` 强制刷新加 15 秒节流窗口
+  配置 `KEPCUP_CONNECT_OAUTH_REVOKE_IP_HOURLY_LIMIT`，默认 120，契约补 429）；`jwksCache` 强制刷新加 15 秒节流窗口
   （成功 / 失败都计入）、并发拉取 singleflight、网络请求不持 `sync.Mutex`（节流期内未知 kid 用已缓存公钥判定失败，
   窗口过后仍可刷新，不挡正常轮换）。
 - **P3 逐条**：
@@ -380,7 +380,7 @@
 
 对 5 条 P3 补齐提交（私有仓 `4256e6e` / 宿主仓 `280f52ca`）再复审后遗留 4 条非阻断观察项，逐条补实现（行为与错误码不变）：
 
-1. **README 同步行为**：`apps/server/README.md` 补写明 Apple S2S 通知兼容旧事件名 `account-delete`（归一为 `account-deleted`），
+1. **README 同步行为**：`apps/connect/README.md` 补写明 Apple S2S 通知兼容旧事件名 `account-delete`（归一为 `account-deleted`），
    以及 Apple JWKS 公钥拉取失败（含节流期内无缓存）→ 503 `SERVICE_UNAVAILABLE`（`apple/revoke` 与 `callback` 的 Apple `id_token` 验签；
    可重试的服务端依赖故障，不误报验签失败）。
 2. **`finishFetch` 的 `context.Canceled` 分支加注**：该分支是防御性代码——`fetchCtx` 由 `context.WithoutCancel` + 10s 超时构造，

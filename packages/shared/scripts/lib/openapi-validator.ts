@@ -1,5 +1,5 @@
 /**
- * KepCup Server OpenAPI 3.1.0 契约的最小结构校验器。
+ * KepCup Connect OpenAPI 3.1.0 契约的最小结构校验器。
  *
  * 校验项（都是契约演进中最容易踩坏的约束）：
  *   - openapi 版本、info.title / info.version 存在；

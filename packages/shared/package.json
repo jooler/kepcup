@@ -6,9 +6,9 @@
   "exports": {
     ".": "./dist/index.js",
     "./rpc": "./dist/rpc/index.js",
-    "./server": {
-      "types": "./dist/server/index.d.ts",
-      "import": "./dist/server/index.js"
+    "./connect": {
+      "types": "./dist/connect/index.d.ts",
+      "import": "./dist/connect/index.js"
     }
   },
   "main": "./dist/index.js",
@@ -20,7 +20,7 @@
     "generate:openapi": "tsx scripts/generate-openapi-types.ts",
     "check:openapi": "tsx scripts/check-openapi.ts",
     "check:generated": "tsx scripts/check-generated.ts",
-    "check:server-spec": "tsx scripts/check-server-sync.ts"
+    "check:connect-spec": "tsx scripts/check-connect-sync.ts"
   },
   "dependencies": {
     "birpc": "4.2.0",

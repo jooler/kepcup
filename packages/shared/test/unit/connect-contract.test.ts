@@ -4,23 +4,23 @@ import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
 import { validateOpenApiDocument } from '../../scripts/lib/openapi-validator.js';
 import {
-  SERVER_GO_SPEC_COPY_PATH,
-  SERVER_OPENAPI_SPEC_PATH,
+  CONNECT_GO_SPEC_COPY_PATH,
+  CONNECT_OPENAPI_SPEC_PATH,
 } from '../../scripts/lib/spec-paths.js';
 import {
-  createServerClient,
-  SERVER_API_PREFIX,
-  ServerApiError,
-  ServerClient,
-  ServerNetworkError,
-  type ServerSchema,
-} from '../../src/server/index.js';
+  createConnectClient,
+  CONNECT_API_PREFIX,
+  ConnectApiError,
+  ConnectClient,
+  ConnectNetworkError,
+  type ConnectSchema,
+} from '../../src/connect/index.js';
 
 async function loadSpec(): Promise<unknown> {
-  return parse(await readFile(SERVER_OPENAPI_SPEC_PATH, 'utf8')) as unknown;
+  return parse(await readFile(CONNECT_OPENAPI_SPEC_PATH, 'utf8')) as unknown;
 }
 
-describe('KepCup Server OpenAPI contract', () => {
+describe('KepCup Connect OpenAPI contract', () => {
   it('validates as OpenAPI 3.1.0 with unique operationIds and resolvable refs', async () => {
     const result = validateOpenApiDocument(await loadSpec());
     expect(result.issues).toEqual([]);
@@ -92,13 +92,13 @@ describe('KepCup Server OpenAPI contract', () => {
     expect(codes).toContain('MISSING_PATH_PARAM');
   });
 
-  it('keeps apps/server/api/openapi.yaml copy in sync when the nested repo is checked out', async () => {
-    if (!existsSync(SERVER_GO_SPEC_COPY_PATH)) {
+  it('keeps apps/connect/api/openapi.yaml copy in sync when the nested repo is checked out', async () => {
+    if (!existsSync(CONNECT_GO_SPEC_COPY_PATH)) {
       return; // 公开仓 checkout 无私有嵌套仓
     }
     const [source, copy] = await Promise.all([
-      readFile(SERVER_OPENAPI_SPEC_PATH, 'utf8'),
-      readFile(SERVER_GO_SPEC_COPY_PATH, 'utf8'),
+      readFile(CONNECT_OPENAPI_SPEC_PATH, 'utf8'),
+      readFile(CONNECT_GO_SPEC_COPY_PATH, 'utf8'),
     ]);
     expect(copy).toBe(source);
   });
@@ -111,12 +111,12 @@ function jsonResponse(body: unknown, status = 200, headers: Record<string, strin
   });
 }
 
-describe('ServerClient', () => {
+describe('ConnectClient', () => {
   it('calls /healthz without auth and parses the response', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () =>
       jsonResponse({ status: 'ok', version: 'v1', time: '2026-12-27T00:00:00Z', database: 'ok' }),
     );
-    const client = createServerClient({ baseUrl: 'https://api.example.test/', fetch: fetchMock });
+    const client = createConnectClient({ baseUrl: 'https://api.example.test/', fetch: fetchMock });
     const res = await client.healthz();
     expect(res.status).toBe('ok');
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -127,7 +127,7 @@ describe('ServerClient', () => {
   });
 
   it('sends JSON bodies on unauthenticated endpoints without attaching a token', async () => {
-    const tokenPair: ServerSchema<'TokenPairResponse'> = {
+    const tokenPair: ConnectSchema<'TokenPairResponse'> = {
       accessToken: 'a',
       refreshToken: 'r',
       tokenType: 'Bearer',
@@ -145,7 +145,7 @@ describe('ServerClient', () => {
       },
     };
     const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(tokenPair));
-    const client = new ServerClient({
+    const client = new ConnectClient({
       baseUrl: 'https://api.example.test',
       fetch: fetchMock,
       getAccessToken: async () => 'access-123',
@@ -171,7 +171,7 @@ describe('ServerClient', () => {
   });
 
   it('attaches the bearer token on authenticated endpoints', async () => {
-    const me: ServerSchema<'MeResponse'> = {
+    const me: ConnectSchema<'MeResponse'> = {
       user: {
         id: 'u',
         displayName: '测试',
@@ -183,7 +183,7 @@ describe('ServerClient', () => {
       identities: [],
     };
     const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(me));
-    const client = new ServerClient({
+    const client = new ConnectClient({
       baseUrl: 'https://api.example.test',
       fetch: fetchMock,
       getAccessToken: () => 'access-123',
@@ -198,7 +198,7 @@ describe('ServerClient', () => {
     const fetchMock = vi.fn<typeof fetch>(async () =>
       jsonResponse({ flowId: 'f', state: 's', authorizeUrl: 'https://x', expiresAt: 't' }),
     );
-    const client = createServerClient({ baseUrl: 'https://api.example.test', fetch: fetchMock });
+    const client = createConnectClient({ baseUrl: 'https://api.example.test', fetch: fetchMock });
     await client.startOAuth('github', {
       clientType: 'desktop',
       redirectUri: 'http://127.0.0.1:53682/callback',
@@ -212,17 +212,17 @@ describe('ServerClient', () => {
     const listFetch = vi.fn<typeof fetch>(async () =>
       jsonResponse({ providers: [], smsEnabled: true }),
     );
-    const listClient = createServerClient({
+    const listClient = createConnectClient({
       baseUrl: 'https://api.example.test',
       fetch: listFetch,
     });
     await listClient.listOAuthProviders({ region: 'CN' });
     expect(listFetch.mock.calls[0]![0]).toBe(
-      `https://api.example.test${SERVER_API_PREFIX}/auth/oauth/providers?region=CN`,
+      `https://api.example.test${CONNECT_API_PREFIX}/auth/oauth/providers?region=CN`,
     );
 
     const deleteFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
-    const deleteClient = createServerClient({
+    const deleteClient = createConnectClient({
       baseUrl: 'https://api.example.test',
       fetch: deleteFetch,
       getAccessToken: () => 'tok',
@@ -233,7 +233,7 @@ describe('ServerClient', () => {
     );
   });
 
-  it('maps contract error envelopes to ServerApiError', async () => {
+  it('maps contract error envelopes to ConnectApiError', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () =>
       jsonResponse(
         {
@@ -248,12 +248,12 @@ describe('ServerClient', () => {
         { 'x-request-id': 'req-1' },
       ),
     );
-    const client = createServerClient({ baseUrl: 'https://api.example.test', fetch: fetchMock });
+    const client = createConnectClient({ baseUrl: 'https://api.example.test', fetch: fetchMock });
     const error = await client
       .sendSmsCode({ phone: '+8613800000000', clientType: 'desktop' })
       .catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(ServerApiError);
-    const apiError = error as ServerApiError;
+    expect(error).toBeInstanceOf(ConnectApiError);
+    const apiError = error as ConnectApiError;
     expect(apiError.status).toBe(429);
     expect(apiError.code).toBe('SMS_RATE_LIMITED');
     expect(apiError.message).toBe('too many requests');
@@ -262,14 +262,14 @@ describe('ServerClient', () => {
   });
 
   it('fetches a captcha challenge without auth', async () => {
-    const challenge: ServerSchema<'CaptchaChallenge'> = {
+    const challenge: ConnectSchema<'CaptchaChallenge'> = {
       captchaId: 'c1',
       imageSvg: '<svg></svg>',
       expiresInSec: 300,
       provider: 'dev',
     };
     const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(challenge));
-    const client = createServerClient({
+    const client = createConnectClient({
       baseUrl: 'https://api.example.test',
       fetch: fetchMock,
       getAccessToken: async () => 'access-123',
@@ -282,10 +282,10 @@ describe('ServerClient', () => {
     expect((init?.headers as Record<string, string>).Authorization).toBeUndefined();
   });
 
-  it('throws ServerNetworkError when an authenticated call has no token', async () => {
+  it('throws ConnectNetworkError when an authenticated call has no token', async () => {
     const fetchMock = vi.fn<typeof fetch>();
-    const client = createServerClient({ baseUrl: 'https://api.example.test', fetch: fetchMock });
-    await expect(client.getMe()).rejects.toBeInstanceOf(ServerNetworkError);
+    const client = createConnectClient({ baseUrl: 'https://api.example.test', fetch: fetchMock });
+    await expect(client.getMe()).rejects.toBeInstanceOf(ConnectNetworkError);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -293,7 +293,7 @@ describe('ServerClient', () => {
     const fetchMock = vi.fn<typeof fetch>(async () =>
       jsonResponse({ requestId: 'r', expiresInSec: 300, resendAfterSec: 60 }),
     );
-    const client = createServerClient({
+    const client = createConnectClient({
       baseUrl: 'https://api.example.test',
       fetch: fetchMock,
       getAccessToken: () => 'bound-token',
@@ -309,7 +309,7 @@ describe('ServerClient', () => {
     const startFetch = vi.fn<typeof fetch>(async () =>
       jsonResponse({ flowId: 'f', state: 's', authorizeUrl: 'https://x', expiresAt: 't' }),
     );
-    const startClient = createServerClient({
+    const startClient = createConnectClient({
       baseUrl: 'https://api.example.test',
       fetch: startFetch,
       getAccessToken: () => 'bound-token',
@@ -337,7 +337,7 @@ describe('ServerClient', () => {
         identities: [],
       }),
     );
-    const bindClient = createServerClient({
+    const bindClient = createConnectClient({
       baseUrl: 'https://api.example.test',
       fetch: bindFetch,
       getAccessToken: () => 'tok',
@@ -350,7 +350,7 @@ describe('ServerClient', () => {
     );
 
     const revokeFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
-    const revokeClient = createServerClient({
+    const revokeClient = createConnectClient({
       baseUrl: 'https://api.example.test',
       fetch: revokeFetch,
     });
@@ -367,7 +367,7 @@ describe('ServerClient', () => {
 
   it('allows logout with or without an access token', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
-    const client = createServerClient({ baseUrl: 'https://api.example.test', fetch: fetchMock });
+    const client = createConnectClient({ baseUrl: 'https://api.example.test', fetch: fetchMock });
     await expect(client.logout({ refreshToken: 'r', allDevices: true })).resolves.toBeUndefined();
     const headers = fetchMock.mock.calls[0]![1]?.headers as Record<string, string>;
     expect(headers.Authorization).toBeUndefined();
@@ -377,7 +377,7 @@ describe('ServerClient', () => {
     const fetchMock = vi.fn<typeof fetch>(async () =>
       jsonResponse({ users: [], nextCursor: null }),
     );
-    const client = createServerClient({
+    const client = createConnectClient({
       baseUrl: 'https://api.example.test',
       fetch: fetchMock,
       getAccessToken: () => 'user-token',

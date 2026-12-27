@@ -79,5 +79,5 @@ export * from './browser/ref-fingerprint.js';
 export * from './update.js';
 export * from './schedule-describe.js';
 export * from './policy/index.js';
-// KepCup C 端公共平台（KepCup Server）客户端契约：OpenAPI 生成的类型 + 瘦 fetch 客户端。
-export * from './server/index.js';
+// KepCup C 端公共平台（KepCup Connect）客户端契约：OpenAPI 生成的类型 + 瘦 fetch 客户端。
+export * from './connect/index.js';

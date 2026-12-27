@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { parse } from 'yaml';
 import { validateOpenApiDocument, type OpenApiValidationIssue } from './lib/openapi-validator.js';
-import { SERVER_OPENAPI_SPEC_PATH } from './lib/spec-paths.js';
+import { CONNECT_OPENAPI_SPEC_PATH } from './lib/spec-paths.js';
 
 function printIssues(issues: readonly OpenApiValidationIssue[]): void {
   for (const issue of issues) {
@@ -10,7 +10,7 @@ function printIssues(issues: readonly OpenApiValidationIssue[]): void {
 }
 
 try {
-  const source = await readFile(SERVER_OPENAPI_SPEC_PATH, 'utf8');
+  const source = await readFile(CONNECT_OPENAPI_SPEC_PATH, 'utf8');
   // Strict YAML parsing (default uniqueKeys: true); duplicate mapping keys fail here.
   const document: unknown = parse(source);
   const result = validateOpenApiDocument(document);
@@ -21,11 +21,11 @@ try {
   }
   const summary = result.summary;
   process.stdout.write(
-    `Server OpenAPI ${summary.version} (${summary.openapi}) OK: ${summary.paths} paths, ${summary.operations} operations, ${summary.operationIds} unique operationIds, ${summary.schemas} schemas.\n`,
+    `Connect OpenAPI ${summary.version} (${summary.openapi}) OK: ${summary.paths} paths, ${summary.operations} operations, ${summary.operationIds} unique operationIds, ${summary.schemas} schemas.\n`,
   );
 } catch (error) {
   console.error(
-    `Failed to read/parse/validate server OpenAPI spec at ${SERVER_OPENAPI_SPEC_PATH}: ${
+    `Failed to read/parse/validate connect OpenAPI spec at ${CONNECT_OPENAPI_SPEC_PATH}: ${
       error instanceof Error ? error.message : String(error)
     }`,
   );

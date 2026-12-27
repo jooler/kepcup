@@ -1,17 +1,17 @@
-# KepCup Server（私有仓库，不开源）
+# KepCup Connect（连接服务，私有仓库，不开源）
 
-> 本 README 同时被宿主公开仓（`jooler/kepcup` 的 `apps/server/README.md` 占位）与本私有仓跟踪，改动需在两边各提交一次。
+> 本 README 同时被宿主公开仓（`jooler/kepcup` 的 `apps/connect/README.md` 占位）与本私有仓跟踪，改动需在两边各提交一次。
 
 > **私有，保留所有权利（Proprietary）**：本仓库为 KepCup 闭源组件，不对外分发，不含任何开源许可；
-> 远端仓库 `jooler/kepcup-server` 必须保持 **private**。详见 [NOTICE](NOTICE)。
-> 宿主仓（`jooler/kepcup`）`apps/server/` 只保留占位 README，本目录是嵌套挂载的私有仓。
+> 远端仓库 `jooler/kepcup-connect` 必须保持 **private**。详见 [NOTICE](NOTICE)。
+> 宿主仓（`jooler/kepcup`）`apps/connect/` 只保留占位 README，本目录是嵌套挂载的私有仓。
 
 KepCup **C 端公共平台**（Go + PostgreSQL + Centrifugo）：面向 C 端用户的账号、真人 IM 与
 生态协作服务。它类似一个公网的 team-server，但**不承担**团队 / 成员 / Bot 委派实例能力；
 账号自成体系，不与本地实例、team-server、cloud 合并或同步，彼此互不可发现、不互通。
 
-设计文档（宿主仓）：`docs/design/71-server.md`。契约权威源（宿主仓公开包）：
-`packages/shared/src/server/openapi.yaml`，本仓 `api/openapi.yaml` 是它的逐字节副本。
+设计文档（宿主仓）：`docs/design/71-connect.md`。契约权威源（宿主仓公开包）：
+`packages/shared/src/connect/openapi.yaml`，本仓 `api/openapi.yaml` 是它的逐字节副本。
 
 ## 阶段
 
@@ -27,10 +27,10 @@ KepCup **C 端公共平台**（Go + PostgreSQL + Centrifugo）：面向 C 端用
 ## 目录结构
 
 ```
-apps/server/
-  cmd/server/          入口：serve / migrate / admin / jobs purges / version
+apps/connect/
+  cmd/connect/          入口：serve / migrate / admin / jobs purges / version
   internal/
-    config/            环境变量配置（KEPCUP_SERVER_*）+ 校验（含 TrustedProxies）
+    config/            环境变量配置（KEPCUP_CONNECT_*）+ 校验（含 TrustedProxies）
     httpapi/           chi 路由 + oapi-codegen strict-server 绑定（openapi.gen.go 为生成物）
                        + 客户端 IP 解析（仅可信代理采信代理头）/ Bearer 鉴权中间件
     migrations/        嵌入式 SQL 迁移器（schema_migrations + advisory lock + sha256 checksum）
@@ -48,9 +48,9 @@ apps/server/
                        0004_auth_hardening（captcha attempts/max_attempts、otp send_status、devices 活跃唯一索引）
                        0005_oauth_bind（auth_flows PKCE verifier/nonce、auth_codes is_new_user、otp bind_user_id、auth_rate_limits）
   db/queries/          sqlc 查询（users/identities/devices/sessions/refresh_tokens/otp/captcha/audit/auth_flows/auth_codes/auth_rate_limits）
-  api/openapi.yaml     契约副本（权威源在宿主仓 packages/shared/src/server/openapi.yaml）
+  api/openapi.yaml     契约副本（权威源在宿主仓 packages/shared/src/connect/openapi.yaml）
   api/oapi-codegen.yaml  Go 代码生成配置
-  deploy/              Dockerfile / docker-compose.yml / server.env.example
+  deploy/              Dockerfile / docker-compose.yml / connect.env.example
   scripts/             sync-openapi.sh（同步契约副本 + 重新生成 Go 绑定）
   .github/workflows/   CI（go vet / build / test + 生成物一致性）
 ```
@@ -58,30 +58,30 @@ apps/server/
 ## 本地开发
 
 ```bash
-cd apps/server
+cd apps/connect
 
-# 环境变量（KEPCUP_SERVER_*），样例见 deploy/server.env.example
-# 注意：KEPCUP_SERVER_ENV 缺省为 production（fail-closed）；本地开发需显式 KEPCUP_SERVER_ENV=development。
-export KEPCUP_SERVER_ENV=development
-export KEPCUP_SERVER_DATABASE_URL=postgres://localhost:5432/kepcup_server_dev?sslmode=disable
+# 环境变量（KEPCUP_CONNECT_*），样例见 deploy/connect.env.example
+# 注意：KEPCUP_CONNECT_ENV 缺省为 production（fail-closed）；本地开发需显式 KEPCUP_CONNECT_ENV=development。
+export KEPCUP_CONNECT_ENV=development
+export KEPCUP_CONNECT_DATABASE_URL=postgres://localhost:5432/kepcup_connect_dev?sslmode=disable
 
 # 迁移（嵌入式 SQL；up / down / status）
-go run ./cmd/server migrate status
-go run ./cmd/server migrate up
-go run ./cmd/server migrate down --steps 1
+go run ./cmd/connect migrate status
+go run ./cmd/connect migrate up
+go run ./cmd/connect migrate down --steps 1
 
 # 启动服务（-migrate 可先自动迁移；默认监听 :8080，GET /healthz 探活）
-go run ./cmd/server serve -migrate
+go run ./cmd/connect serve -migrate
 
-# 测试（迁移与 httpapi 集成测试需 KEPCUP_SERVER_TEST_PG_DSN，未设置自动 skip；
+# 测试（迁移与 httpapi 集成测试需 KEPCUP_CONNECT_TEST_PG_DSN，未设置自动 skip；
 # httpapi 集成测试使用独立 schema httpapi_test，不会与迁移测试冲突）
 go vet ./... && go build ./... && go test ./...
-KEPCUP_SERVER_TEST_PG_DSN=postgres://localhost:5432/kepcup_server_test?sslmode=disable go test ./...
+KEPCUP_CONNECT_TEST_PG_DSN=postgres://localhost:5432/kepcup_connect_test?sslmode=disable go test ./...
 ```
 
 ## 契约与代码生成
 
-- 改契约：先改宿主仓 `packages/shared/src/server/openapi.yaml`（并跑宿主仓
+- 改契约：先改宿主仓 `packages/shared/src/connect/openapi.yaml`（并跑宿主仓
   `pnpm --filter @kepcup/shared check:openapi && pnpm --filter @kepcup/shared check:generated`），
   再在本仓执行 `scripts/sync-openapi.sh`（同步 `api/openapi.yaml` 并用 `go tool oapi-codegen`
   重新生成 `internal/httpapi/openapi.gen.go`）。
@@ -102,9 +102,9 @@ KEPCUP_SERVER_TEST_PG_DSN=postgres://localhost:5432/kepcup_server_test?sslmode=d
   （OAuth start / callback / exchange / Apple revoke 按 IP 限流，过期行由后续 `jobs purges` 清理）。
 - **第三方登录（步骤 C）**：未配置凭据的 provider 自动不可用（`GET /api/v1/auth/oauth/providers` 返回
   `enabled=false` + `reason=not_configured`；Google 在 `region=CN` 返回 `enabled=false` + `reason=region_restricted`，
-  仅为客户端展示提示，服务端不强制）。配置项全部可选，统一为 `KEPCUP_SERVER_OAUTH_<PROVIDER>_*`（`CLIENT_ID` /
+  仅为客户端展示提示，服务端不强制）。配置项全部可选，统一为 `KEPCUP_CONNECT_OAUTH_<PROVIDER>_*`（`CLIENT_ID` /
   `CLIENT_SECRET` / 端点覆写 / `SCOPES`；Apple 可用 `TEAM_ID` + `KEY_ID` + `PRIVATE_KEY_PATH` 生成 ES256 client_secret），
-  样例见 `deploy/server.env.example`。只配 `CLIENT_ID` 不配密钥会启动报错（fail-closed）。
+  样例见 `deploy/connect.env.example`。只配 `CLIENT_ID` 不配密钥会启动报错（fail-closed）。
   - 服务端↔第三方 PKCE 只对公开文档确认支持的 provider 发送（GitHub / Microsoft / Google；Apple 与微信不发送）。
   - Apple Server-to-Server 通知（`POST /api/v1/auth/oauth/apple/revoke`）：按 IP 限流；载荷 `events` 按 Apple 官方形状是单个对象
     （兼容数组 / JSON 字符串），处理 `consent-revoked` / `account-deleted`（兼容旧写法 `account-delete`，归一为 `account-deleted`）；
@@ -117,14 +117,14 @@ KEPCUP_SERVER_TEST_PG_DSN=postgres://localhost:5432/kepcup_server_test?sslmode=d
 - **身份绑定**：`POST /api/v1/me/identities/phone`（`sendSmsCode purpose=bind` 需 Bearer，用一次性绑定验证码）；
   OAuth 绑定用 `startOAuth` 的 `intent=link`（需 Bearer，callback 完成绑定，不返回 exchangeCode）；
   解绑最后一个可登录身份返回 409 `LAST_IDENTITY`；Apple 通知回调 `POST /api/v1/auth/oauth/apple/revoke` 会吊销关联账号全部会话。
-- 生产环境 `serve` 启动校验必填：`KEPCUP_SERVER_JWT_PRIVATE_KEY_PATH`、`KEPCUP_SERVER_OTP_PEPPER`、
-  非 `log` 短信通道、非 `dev` 图形验证码通道、`https` 公网地址（`KEPCUP_SERVER_PUBLIC_BASE_URL`）、
-  第三方登录端点全部 `https`（仅 loopback 例外）；`KEPCUP_SERVER_ENV` 缺省 `production`。
+- 生产环境 `serve` 启动校验必填：`KEPCUP_CONNECT_JWT_PRIVATE_KEY_PATH`、`KEPCUP_CONNECT_OTP_PEPPER`、
+  非 `log` 短信通道、非 `dev` 图形验证码通道、`https` 公网地址（`KEPCUP_CONNECT_PUBLIC_BASE_URL`）、
+  第三方登录端点全部 `https`（仅 loopback 例外）；`KEPCUP_CONNECT_ENV` 缺省 `production`。
 
 ## 约定与红线
 
 - **私有**：不添加开源 LICENSE、不抄用公开仓（宿主仓）的开源代码头；不把代码、密钥、内网地址推到公开位置。
-- 公开仓 `packages/shared/src/server/` 只放客户端可见的契约（OpenAPI 声明 / 类型 / 瘦客户端），
+- 公开仓 `packages/shared/src/connect/` 只放客户端可见的契约（OpenAPI 声明 / 类型 / 瘦客户端），
   不带服务端实现细节、密钥或内网信息。
 - 令牌：access = 15 分钟 EdDSA JWT（claim 带 `sv` 全局吊销版本）；refresh = 不透明随机串、
   只存 SHA-256、30 天滑动、会话绝对上限 90 天，重放即吊销整个会话家族。
