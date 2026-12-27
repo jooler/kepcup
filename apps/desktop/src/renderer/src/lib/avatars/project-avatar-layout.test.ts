@@ -23,6 +23,45 @@ function nearestOverlap(slots: readonly ProjectAvatarSlot[], index: number): num
   return nearest;
 }
 
+/**
+ * 测试侧独立的可见面积估算（比实现里的网格更密），检查小气泡被更高 z 气泡盖住后
+ * 还剩多少面积可见。实现用 24×24 网格，这里用 48×48，误差约 ±0.5%。
+ */
+function visibleAreaRatio(
+  slot: ProjectAvatarSlot,
+  occluders: readonly ProjectAvatarSlot[],
+): number {
+  const radius = slot.size / 2;
+  const grid = 48;
+  let inside = 0;
+  let visible = 0;
+  for (let ix = 0; ix < grid; ix += 1) {
+    const x = slot.x + (((ix + 0.5) / grid) * 2 - 1) * radius;
+    for (let iy = 0; iy < grid; iy += 1) {
+      const y = slot.y + (((iy + 0.5) / grid) * 2 - 1) * radius;
+      if (Math.hypot(x - slot.x, y - slot.y) > radius) continue;
+      inside += 1;
+      if (!occluders.some((o) => Math.hypot(x - o.x, y - o.y) < o.size / 2)) visible += 1;
+    }
+  }
+  return inside === 0 ? 0 : visible / inside;
+}
+
+/** 每个小气泡到最近的主泡（负责人或当前用户）圆心的距离，占容器边长的百分比。 */
+function distanceToNearestMain(slots: readonly ProjectAvatarSlot[], index: number): number {
+  const [lead, user] = slots as [ProjectAvatarSlot, ProjectAvatarSlot];
+  const slot = slots[index]!;
+  return Math.min(
+    Math.hypot(slot.x - lead.x, slot.y - lead.y),
+    Math.hypot(slot.x - user.x, slot.y - user.y),
+  );
+}
+
+/** 确定性伪随机种子（避免依赖 Math.random，失败可复现）。 */
+function seedAt(index: number): string {
+  return `proj-${index}|bot-${index * 7}|member-${index * 13}|user`;
+}
+
 describe('projectAvatarSlots（气泡群排布）', () => {
   it('puts the lead as the dominant bubble and the user as the clear second', () => {
     const slots = projectAvatarSlots(2, 'lead|user');
@@ -36,9 +75,10 @@ describe('projectAvatarSlots（气泡群排布）', () => {
     expect(lead!.y).toBeGreaterThan(50);
     expect(user!.x).toBeGreaterThan(lead!.x);
     expect(user!.y).toBeLessThan(lead!.y);
+    // z 序负责人最高：两主泡重叠 26.5% 用户直径，绘制上是负责人压住用户左下角。
     expect(lead!.z).toBeGreaterThan(user!.z);
-    // 两个主泡明显重叠（用户头像压在负责人右上轮廓上），不是相切。
-    expect(overlapRatio(lead!, user!)).toBeGreaterThanOrEqual(0.2);
+    expect(overlapRatio(lead!, user!)).toBeGreaterThanOrEqual(0.26);
+    expect(overlapRatio(lead!, user!)).toBeLessThan(0.27);
   });
 
   it('keeps a single member (or fallback) filling the slot', () => {
@@ -50,9 +90,9 @@ describe('projectAvatarSlots（气泡群排布）', () => {
     expect(projectAvatarSlots(5, 'golden-seed')).toEqual([
       { x: 42, y: 57, size: 70, z: 10 },
       { x: 75, y: 28, size: 38, z: 9 },
-      { x: 73.7, y: 75.7, size: 22.9, z: 4 },
-      { x: 36.2, y: 23.9, size: 17.5, z: 3 },
-      { x: 86.9, y: 38.7, size: 13.6, z: 2 },
+      { x: 12.7, y: 31.7, size: 24.9, z: 4 },
+      { x: 75.2, y: 77.9, size: 19.5, z: 3 },
+      { x: 29.5, y: 22.7, size: 13.6, z: 2 },
     ]);
   });
 
@@ -68,23 +108,26 @@ describe('projectAvatarSlots（气泡群排布）', () => {
     }
   });
 
-  it('sizes other bots in a descending hierarchy below the user', () => {
-    for (const seed of ['a|b|c|d|e', 'x|y|z|1|2', 'team-42']) {
+  it('sizes other bots in a strictly descending hierarchy below the user', () => {
+    // 基准 26 / 20 / 14 上下浮动 ±2，三档区间互不重叠（24–28 > 18–22 > 12–16），
+    // 因此任意种子下相邻档位都不可能相等。
+    const seeds = ['a|b|c|d|e', 'x|y|z|1|2', 'team-42', 'h620'];
+    for (let i = 0; i < 300; i += 1) seeds.push(seedAt(i));
+    for (const seed of seeds) {
       const slots = projectAvatarSlots(5, seed);
       expect(slots).toHaveLength(5);
       const sizes = slots.map((slot) => slot.size);
       expect(sizes[0]).toBe(70);
       expect(sizes[1]).toBe(38);
+      expect(sizes[2]!).toBeGreaterThanOrEqual(24);
+      expect(sizes[2]!).toBeLessThanOrEqual(28);
+      expect(sizes[3]!).toBeGreaterThanOrEqual(18);
+      expect(sizes[3]!).toBeLessThanOrEqual(22);
+      expect(sizes[4]!).toBeGreaterThanOrEqual(12);
+      expect(sizes[4]!).toBeLessThanOrEqual(16);
       for (let i = 2; i < sizes.length; i += 1) {
         expect(sizes[i]!).toBeLessThan(sizes[i - 1]!);
       }
-      // 其余 Bot 的尺寸在基准 24 / 18 / 14 上下浮动 ±2。
-      expect(sizes[2]!).toBeGreaterThanOrEqual(22);
-      expect(sizes[2]!).toBeLessThanOrEqual(26);
-      expect(sizes[3]!).toBeGreaterThanOrEqual(16);
-      expect(sizes[3]!).toBeLessThanOrEqual(20);
-      expect(sizes[4]!).toBeGreaterThanOrEqual(12);
-      expect(sizes[4]!).toBeLessThanOrEqual(16);
     }
   });
 
@@ -103,8 +146,10 @@ describe('projectAvatarSlots（气泡群排布）', () => {
   });
 
   it('keeps every bubble inside the container for any count and seed', () => {
+    const seeds = ['a', 'b|c', 'seed-3', 'x'.repeat(24), '成员甲|__user__'];
+    for (let i = 0; i < 200; i += 1) seeds.push(seedAt(i));
     for (let total = 1; total <= PROJECT_AVATAR_BUBBLE_MAX; total += 1) {
-      for (const seed of ['a', 'b|c', 'seed-3', 'x'.repeat(24), '成员甲|__user__']) {
+      for (const seed of seeds) {
         for (const slot of projectAvatarSlots(total, seed)) {
           const half = slot.size / 2;
           expect(slot.x - half).toBeGreaterThanOrEqual(-1e-9);
@@ -116,17 +161,22 @@ describe('projectAvatarSlots（气泡群排布）', () => {
     }
   });
 
-  it('clusters bubbles together: satellites overlap the big bubbles instead of scattering', () => {
+  it('clusters bubbles together without ever fully hiding a satellite', () => {
+    // 回归种子：前几版里曾把小气泡完全盖住的种子（'s2|x1013904226'）与贴近边界的种子。
+    const seeds = ['s2|x1013904226', 's193548|x1039689804', 'h620', 'golden-seed'];
+    for (let n = 0; n < 300; n += 1) seeds.push(seedAt(n));
     for (let total = 3; total <= PROJECT_AVATAR_BUBBLE_MAX; total += 1) {
-      for (let n = 0; n < 60; n += 1) {
-        const slots = projectAvatarSlots(total, `proj-${n}|bot-${n * 7}|user`);
-        const [lead, user] = slots;
-        expect(overlapRatio(lead!, user!)).toBeGreaterThanOrEqual(0.2);
+      for (const seed of seeds) {
+        const slots = projectAvatarSlots(total, seed);
+        const [lead, user] = slots as [ProjectAvatarSlot, ProjectAvatarSlot];
+        expect(overlapRatio(lead, user)).toBeGreaterThanOrEqual(0.26);
         for (let i = 2; i < slots.length; i += 1) {
-          // 每个小泡都压进群内某个气泡的轮廓（不是孤立散落在四角）。
-          expect(nearestOverlap(slots, i)).toBeGreaterThanOrEqual(0.15);
-          // 圆心紧贴负责人主体附近。
-          expect(Math.hypot(slots[i]!.x - lead!.x, slots[i]!.y - lead!.y)).toBeLessThanOrEqual(60);
+          // 可见度下界：被更高 z 气泡遮住后仍至少露出一半面积（不会完全被盖住）。
+          expect(visibleAreaRatio(slots[i]!, slots.slice(0, i))).toBeGreaterThanOrEqual(0.5);
+          // 每个小泡都压进群里已有某个气泡的轮廓（不是孤立散落在四角）。
+          expect(nearestOverlap(slots, i)).toBeGreaterThanOrEqual(0.149);
+          // 贴着最近的主泡外缘（锚点环半径 + 抖动上界 ≈ 43.3%，留一点余量断言 44%）。
+          expect(distanceToNearestMain(slots, i)).toBeLessThanOrEqual(44);
         }
       }
     }

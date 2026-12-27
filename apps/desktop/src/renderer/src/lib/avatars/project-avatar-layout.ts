@@ -18,14 +18,20 @@ export const PROJECT_AVATAR_BUBBLE_MAX = 5;
 
 /**
  * 气泡式排布（设计稿：大小悬殊的圆形气泡互相压叠、聚成一团）：
- * - 第 1 位 = 负责人：绝对主体（70%），落在偏左下的视觉重心（走位固定，避免项目间跳变）。
- * - 第 2 位 = 当前用户：明显次之（38%），压在负责人右上方，与大泡明显重叠。
- * - 其余 Bot：依次缩小（24 / 18 / 14 基准，各带种子随机浮动 ±2），圆心落在两个大泡的
- *   边缘上（部分压进大泡轮廓），按种子伪随机挑一个锚点再叠加 ±3 的抖动——不再刻意
- *   避开重叠，气泡之间允许互相覆盖，整个群始终收成一团。
+ * - 第 1 位 = 负责人：绝对主体（70%），圆心偏左下（走位固定，避免项目间跳变），
+ *   z 最高（10），画在最上层。
+ * - 第 2 位 = 当前用户：明显次之（38%），圆心在负责人右上方，两个主泡重叠约用户直径的
+ *   26%；但 z 序是负责人（10）高于用户（9），实际观感是负责人的轮廓盖住用户左下角。
+ * - 其余 Bot：依次缩小（基准 26 / 20 / 14，各带种子随机浮动 ±2；三档区间互不重叠，
+ *   始终严格递减），圆心从一个贴着两个主泡外缘的候选点位环上按种子伪随机取起点，再叠加
+ *   ±3 的抖动——允许互相覆盖，但选中前做可见度校验：被更高 z 气泡（负责人、用户、先排的
+ *   小泡）遮盖后剩余可见面积须 ≥52%，且须与群里某个已有气泡重叠 ≥15%；不满足就顺延取
+ *   下一个候选点位（不会落到「完全被盖住」或「散成一地」）。
  *
  * 所有气泡的圆心与半径都收在容器范围内（不裁切、不溢出）；种子相同则布局稳定，
- * 不会每次渲染跳动。count 超过 PROJECT_AVATAR_BUBBLE_MAX 时只取前这么多个位置。
+ * 不会每次渲染跳动。种子由成员 id 按顺序拼成，所以成员增减或负责人变更会让剩余小泡
+ * 一起换位置——这是可接受的取舍：布局按整组确定性重算，优先保证同一种子稳定可复现。
+ * count 超过 PROJECT_AVATAR_BUBBLE_MAX 时只取前这么多个位置。
  */
 export function projectAvatarSlots(total: number, seed: string): ProjectAvatarSlot[] {
   const count = Math.min(total, PROJECT_AVATAR_BUBBLE_MAX);
@@ -39,12 +45,38 @@ export function projectAvatarSlots(total: number, seed: string): ProjectAvatarSl
   for (let rank = 0; rank < count - 2; rank += 1) {
     const size = round1(SATELLITE_BASE_SIZES[rank]! + (rng() * 4 - 2));
     const anchors = SATELLITE_ANCHORS[rank]!;
-    // 按种子伪随机挑一个锚点：不同项目的气泡落在气泡群的哪条边缘各不相同。
-    const [ax, ay] = anchors[Math.floor(rng() * anchors.length)]!;
+    // 按种子伪随机挑一个起点锚点，再环形顺延：不同项目的气泡落在气泡群的哪条边缘各不相同。
+    const start = Math.floor(rng() * anchors.length);
     const half = size / 2;
-    const x = clamp(round1(ax + rng() * 6 - 3), half, 100 - half);
-    const y = clamp(round1(ay + rng() * 6 - 3), half, 100 - half);
-    slots.push({ x, y, size, z: 4 - rank });
+    let chosen: ProjectAvatarSlot | null = null;
+    let fallback: ProjectAvatarSlot | null = null;
+    let fallbackScore = -Infinity;
+    for (let offset = 0; offset < anchors.length; offset += 1) {
+      const [ax, ay] = anchors[(start + offset) % anchors.length]!;
+      const candidate: ProjectAvatarSlot = {
+        x: clamp(round1(ax + rng() * 6 - 3), half, 100 - half),
+        y: clamp(round1(ay + rng() * 6 - 3), half, 100 - half),
+        size,
+        z: 4 - rank,
+      };
+      const visible = visibleFraction(candidate, slots);
+      const neighborOverlap = slots.reduce(
+        (max, slot) => Math.max(max, overlapRatio(candidate, slot)),
+        0,
+      );
+      const overlapsCluster = neighborOverlap >= MIN_NEAREST_OVERLAP;
+      if (visible >= MIN_VISIBLE_FRACTION && overlapsCluster) {
+        chosen = candidate;
+        break;
+      }
+      // 理论上候选点位总能命中阈值；全部不满足时退而求其次，优先挑未完全被盖住且仍在群里的点。
+      const score = visible + (overlapsCluster ? 1 : 0);
+      if (score > fallbackScore) {
+        fallbackScore = score;
+        fallback = candidate;
+      }
+    }
+    slots.push(chosen ?? fallback!);
   }
   return slots;
 }
@@ -86,42 +118,122 @@ export function shadowOffsetTowardCenter(slot: Pick<ProjectAvatarSlot, 'x' | 'y'
   return { x: dx / len, y: dy / len };
 }
 
-/** 负责人气泡：绝对主体（70%），偏左下。 */
+/** 负责人气泡：绝对主体（70%），偏左下，z 最高（在用户和所有小泡之上）。 */
 const LEAD_SLOT: ProjectAvatarSlot = { x: 42, y: 57, size: 70, z: 10 };
-/** 当前用户气泡：明显次之（38%），压在负责人右上方。 */
-const USER_SLOT: ProjectAvatarSlot = { x: 75, y: 28, size: 38, z: 9 };
-/** 其余 Bot 的基准直径（按顺序依次缩小），各自再叠加 ±2 的种子随机抖动。 */
-const SATELLITE_BASE_SIZES = [24, 18, 14] as const;
 /**
- * 其余 Bot 的候选圆心点位（占容器边长的百分比）：都贴着负责人 / 用户两个主泡的边缘
- * （圆心距落在主泡半径附近，因此必然压进大泡轮廓），不往容器四角散开。
+ * 当前用户气泡：明显次之（38%），圆心在负责人右上方（两主泡重叠 26.5% 用户直径）。
+ * z=9 低于负责人，所以实际绘制时是负责人的轮廓压住用户左下角，而不是反过来。
+ */
+const USER_SLOT: ProjectAvatarSlot = { x: 75, y: 28, size: 38, z: 9 };
+/**
+ * 其余 Bot 的基准直径（按顺序依次缩小），各自再叠加 ±2 的种子随机抖动。
+ * 基准取 26 / 20 / 14 使三档波动区间（24–28 / 18–22 / 12–16）互不重叠，尺寸始终严格递减。
+ */
+const SATELLITE_BASE_SIZES = [26, 20, 14] as const;
+/**
+ * 其余 Bot 的候选圆心点位（占容器边长的百分比）：沿负责人 / 用户两个主泡的外缘
+ * （圆心距 ≈ 主泡半径 + 0.15 × 小泡直径，小泡仍有明显一部分压在主泡轮廓里），
+ * 绕一圈分布，不往容器四角散开。
  */
 const SATELLITE_ANCHORS: ReadonlyArray<ReadonlyArray<readonly [number, number]>> = [
   [
-    [20, 28],
-    [48, 20],
-    [76, 74],
-    [78, 62],
-    [20, 84],
+    [81, 57],
+    [80, 67],
+    [76, 76],
+    [70, 84],
+    [15, 84],
+    [15, 30],
+    [23, 23],
+    [32, 19],
+    [42, 18],
+    [56, 17],
+    [86, 48],
   ],
   [
-    [12, 42],
-    [36, 22],
-    [86, 40],
-    [74, 72],
-    [58, 90],
-    [42, 90],
+    [80, 57],
+    [79, 67],
+    [75, 76],
+    [69, 84],
+    [61, 90],
+    [23, 90],
+    [15, 84],
+    [15, 30],
+    [23, 24],
+    [32, 20],
+    [42, 19],
+    [52, 20],
+    [86, 47],
+    [56, 17],
+    [59, 12],
   ],
   [
-    [10, 58],
-    [20, 32],
-    [64, 16],
-    [88, 38],
-    [28, 88],
-    [72, 66],
-    [48, 90],
+    [79, 57],
+    [78, 67],
+    [74, 76],
+    [68, 83],
+    [61, 89],
+    [52, 93],
+    [32, 93],
+    [24, 89],
+    [16, 83],
+    [10, 76],
+    [10, 38],
+    [16, 31],
+    [23, 25],
+    [32, 21],
+    [42, 20],
+    [52, 21],
+    [90, 43],
+    [86, 46],
+    [81, 48],
+    [57, 17],
+    [60, 13],
+    [64, 10],
   ],
 ];
+
+/** 小气泡被更高 z 气泡遮盖后至少要保留的可见面积比例（实测下界 51%）。 */
+const MIN_VISIBLE_FRACTION = 0.52;
+/** 小气泡至少要与群内某个已有气泡重叠的比例（相对较小的那个气泡的直径），保持收成一团。 */
+const MIN_NEAREST_OVERLAP = 0.15;
+/** 可见度估算的均匀采样网格边长（网格点落在小气泡内才计入）。 */
+const VISIBILITY_GRID = 24;
+
+/**
+ * 估算气泡未被更高 z 气泡遮住的可见面积比例：在小气泡外接正方形上打均匀网格，
+ * 只统计落在小气泡内的点，再看其中有多少点不在任何一个遮挡气泡内。
+ * 误差约 1–2%，足够做「别被完全盖住」的门槛判断；结果完全确定（无随机采样）。
+ */
+function visibleFraction(
+  candidate: ProjectAvatarSlot,
+  occluders: readonly ProjectAvatarSlot[],
+): number {
+  const radius = candidate.size / 2;
+  let inside = 0;
+  let visible = 0;
+  for (let ix = 0; ix < VISIBILITY_GRID; ix += 1) {
+    const x = candidate.x + (((ix + 0.5) / VISIBILITY_GRID) * 2 - 1) * radius;
+    for (let iy = 0; iy < VISIBILITY_GRID; iy += 1) {
+      const y = candidate.y + (((iy + 0.5) / VISIBILITY_GRID) * 2 - 1) * radius;
+      if (Math.hypot(x - candidate.x, y - candidate.y) > radius) continue;
+      inside += 1;
+      if (
+        !occluders.some(
+          (occluder) => Math.hypot(x - occluder.x, y - occluder.y) < occluder.size / 2,
+        )
+      ) {
+        visible += 1;
+      }
+    }
+  }
+  return inside === 0 ? 0 : visible / inside;
+}
+
+/** 两个气泡的重叠深度占较小气泡直径的比例（相离 / 相切为 0）。 */
+function overlapRatio(a: ProjectAvatarSlot, b: ProjectAvatarSlot): number {
+  const overlap = (a.size + b.size) / 2 - Math.hypot(a.x - b.x, a.y - b.y);
+  return overlap <= 0 ? 0 : overlap / Math.min(a.size, b.size);
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
