@@ -446,6 +446,7 @@ describe('store.generic discipline (todo/settings-catalog-registry.md §4.2.4)',
       'power.control',
       'general.workbench',
       'general.show-butler',
+      'general.show-bot-pairs',
       'general.bot-home-trust',
       'general.conversation-compaction',
       'general.task-view-mode',
@@ -744,6 +745,38 @@ describe('general.show-butler catalog + update schema', () => {
     expect(
       settingsSchema.parse({ ...settingsSchema.parse({}), showButler: false }).showButler,
     ).toBe(false);
+  });
+});
+
+describe('general.show-bot-pairs catalog + update schema', () => {
+  it('showBotPairs defaults off and is a plain global boolean through settings.update', () => {
+    expect(settingsSchema.parse({}).showBotPairs).toBe(false);
+    expect(settingsSchema.parse({ showBotPairs: true }).showBotPairs).toBe(true);
+
+    const item = getSettingItem('general.show-bot-pairs');
+    expect(item).not.toBeNull();
+    expect(item?.group).toBe('general');
+    expect(item?.title).toBe('显示数字员工之间的对话');
+    expect(item?.fields.map((field) => [field.name, field.type, field.path])).toEqual([
+      ['enabled', 'toggle', 'showBotPairs'],
+    ]);
+    expect(item?.fields[0]?.hint).toBeTruthy();
+    expect(item?.store).toEqual({ kind: 'settings', paths: ['showBotPairs'], generic: true });
+    expect(item?.write.maxMode).toBe('confirm');
+    expect(item?.card).toBe('field-editor');
+    expect(item?.deepLink).toEqual({
+      surface: 'settings',
+      section: 'general',
+      anchor: 'general-show-bot-pairs',
+    });
+    expect(itemIdsForSettingsPaths(['showBotPairs'])).toContain('general.show-bot-pairs');
+
+    expect(settingsUpdateInputSchema.parse({ showBotPairs: true })).toEqual({ showBotPairs: true });
+    expect(settingsUpdateInputSchema.parse({}).showBotPairs).toBeUndefined();
+    expect(() => settingsUpdateInputSchema.parse({ showBotPairs: 'yes' })).toThrow();
+    expect(
+      settingsSchema.parse({ ...settingsSchema.parse({}), showBotPairs: true }).showBotPairs,
+    ).toBe(true);
   });
 });
 

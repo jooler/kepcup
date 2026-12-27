@@ -1415,6 +1415,13 @@ export const settingsSchema = z.object({
    */
   showButler: z.boolean().default(true),
   /**
+   * 侧栏「显示数字员工之间的对话」（设置 → 通用）：默认关闭；打开后左栏恢复显示
+   * Bot↔Bot 配对会话分组（bot_direct，数据源 conversations.listPairs）。
+   * 关闭时左栏不挂载该分组、不预热，配对会话本身与委派药丸入口不受影响。
+   * 旧配置无该字段时按默认关闭处理。
+   */
+  showBotPairs: z.boolean().default(false),
+  /**
    * 用户在「定时任务增多 → 启用工作台？」引导里点了「暂不启用」并确认「知道了」后为 true，
    * 之后不再弹出任一层引导。
    */

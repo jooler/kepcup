@@ -803,6 +803,8 @@ export const settingsUpdateInputSchema = z.object({
   workbenchEnabled: z.boolean().optional(),
   /** 侧栏「显示管家」开关（默认开启；旧配置无该字段按 true 处理）。 */
   showButler: z.boolean().optional(),
+  /** 侧栏「显示数字员工之间的对话」开关（默认关闭；旧配置无该字段按 false 处理）。 */
+  showBotPairs: z.boolean().optional(),
   /** 工作台引导已永久关闭。 */
   workbenchNudgeDismissed: z.boolean().optional(),
   /** 事项按自定义顺序（手动拖拽）排序；false = 按开始时间排序（D90 §5.2）。 */

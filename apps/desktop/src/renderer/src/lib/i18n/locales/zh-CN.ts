@@ -3090,6 +3090,7 @@ export const zhCN = {
     '在侧栏显示工作台入口，用来统筹事项与备忘。关闭后入口与分隔线一并隐藏。',
   'settings.workbenchEnabledPersistFailed': '工作台开关未能保存，请重启应用后再试',
   'settings.showButlerPersistFailed': '管家显示开关未能保存，请重启应用后再试',
+  'settings.showBotPairsPersistFailed': '数字员工对话显示开关未能保存，请重启应用后再试',
   'workbench.nudge.title': '定时任务在增多',
   'workbench.nudge.body':
     '数字员工的定时任务已经超过 3 个。打开工作台可以集中查看与安排，更高效。要启用工作台吗？',
@@ -4794,6 +4795,11 @@ export const zhCN = {
   'settingsItem.general.show-butler.field.enabled': '显示“管家”',
   'settingsItem.general.show-butler.field.enabled.hint':
     '在左侧边栏显示管家会话入口。关闭后只隐藏左栏条目，不影响管家对话、工作台与审批。',
+  'settingsItem.general.show-bot-pairs.title': '显示数字员工之间的对话',
+  'settingsItem.general.show-bot-pairs.summary': '在左侧边栏显示数字员工之间的对话分组；默认关闭',
+  'settingsItem.general.show-bot-pairs.field.enabled': '显示数字员工之间的对话',
+  'settingsItem.general.show-bot-pairs.field.enabled.hint':
+    '在左侧边栏显示数字员工之间的对话分组。只影响左栏入口，不影响委派、消息与对话记录。',
   'settingsItem.general.conversation-compaction.title': '对话上下文压缩',
   'settingsItem.general.conversation-compaction.summary':
     '长对话把较早内容自动汇总成一条滚动摘要，控制上下文长度并改善缓存命中',

@@ -13,6 +13,31 @@ export interface BotPairItem {
 
 export type BotPairViewState = 'unavailable' | 'loading' | 'empty' | 'messages';
 
+/**
+ * 设置 → 通用 →「显示数字员工之间的对话」的当前生效值：默认关闭，
+ * 旧配置没有该字段时按关闭处理；只有显式打开才在左栏显示 Bot↔Bot 对话分组。
+ */
+export function showBotPairsSetting(
+  settings: { showBotPairs?: boolean } | null | undefined,
+): boolean {
+  return settings?.showBotPairs === true;
+}
+
+/**
+ * 左栏空态判定：管家会话（开启显示时）、其它会话，以及「显示数字员工之间的对话」
+ * 打开时的配对会话——都不存在才按空列表处理（不残留空组 / 分隔线）。
+ */
+export function sidebarHasVisibleConversations(input: {
+  butlerCount: number;
+  otherCount: number;
+  showBotPairs: boolean;
+  pairCount: number;
+}): boolean {
+  return (
+    input.butlerCount > 0 || input.otherCount > 0 || (input.showBotPairs && input.pairCount > 0)
+  );
+}
+
 /** 最近活动时间：最后一条消息，没有消息时用创建时间。 */
 export function pairActivityOf(item: {
   conversation: Pick<Conversation, 'lastMessageAt' | 'createdAt'>;

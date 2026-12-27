@@ -1172,6 +1172,27 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
   }),
 
   item({
+    id: 'general.show-bot-pairs',
+    group: 'general',
+    title: '显示数字员工之间的对话',
+    summary: '在左侧边栏显示数字员工之间的对话分组；默认关闭',
+    enables: ['控制左栏是否显示数字员工之间的对话分组'],
+    keywords: ['数字员工', '配对', 'bot_direct', '侧栏', '左栏', '隐藏', 'pairs', 'sidebar'],
+    scope: 'global',
+    fields: [
+      field('enabled', '显示数字员工之间的对话', 'toggle', {
+        path: 'showBotPairs',
+        hint: '在左侧边栏显示数字员工之间的对话分组。只影响左栏入口，不影响委派、消息与对话记录。',
+      }),
+    ],
+    write: write('confirm'),
+    card: 'field-editor',
+    deepLink: { surface: 'settings', section: 'general', anchor: 'general-show-bot-pairs' },
+    // 简单顶层布尔：走通用标量适配器（generic-adapter.ts），不写自定义适配器。
+    store: { kind: 'settings', paths: ['showBotPairs'], generic: true },
+  }),
+
+  item({
     id: 'general.bot-home-trust',
     group: 'general',
     title: '员工文件夹内自由操作',

@@ -3236,6 +3236,8 @@ export const enUS = {
     "Couldn't save the workbench toggle. Restart the app and try again.",
   'settings.showButlerPersistFailed':
     "Couldn't save the butler display toggle. Restart the app and try again.",
+  'settings.showBotPairsPersistFailed':
+    "Couldn't save the digital-employee conversations toggle. Restart the app and try again.",
   'workbench.nudge.title': 'Scheduled tasks are piling up',
   'workbench.nudge.body':
     'The digital employee now has more than 3 scheduled tasks. Open the workbench to see and arrange them all in one place, more efficiently. Enable the workbench?',
@@ -5073,6 +5075,13 @@ export const enUS = {
   'settingsItem.general.show-butler.field.enabled': 'Show butler',
   'settingsItem.general.show-butler.field.enabled.hint':
     'Show the butler conversation in the left sidebar. Turning this off only hides the sidebar entry; butler chats, the workbench and approvals keep working.',
+  'settingsItem.general.show-bot-pairs.title': 'Show conversations between digital employees',
+  'settingsItem.general.show-bot-pairs.summary':
+    'Show the digital-employee conversations group in the left sidebar; off by default',
+  'settingsItem.general.show-bot-pairs.field.enabled':
+    'Show conversations between digital employees',
+  'settingsItem.general.show-bot-pairs.field.enabled.hint':
+    'Show the digital-employee conversations group in the left sidebar. This only affects the sidebar entry; delegations, messages and chat history keep working.',
   'settingsItem.general.conversation-compaction.title': 'Conversation context compaction',
   'settingsItem.general.conversation-compaction.summary':
     'Long conversations roll earlier content into one summary, keeping context bounded and cache hits high',

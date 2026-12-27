@@ -30,23 +30,37 @@ export class BotPairsState {
   #started = false;
   #pulling: Promise<void> | null = null;
   #refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * 是否处于活跃状态。左栏「Bot 对话」分组默认隐藏（设置 `showBotPairs` 关闭），
+   * 关闭时由 AppSidebar 调 `setActive(false)`：已建立的事件订阅不再触发重拉，
+   * `refresh()` 也直接跳过，避免后台发无谓请求；打开时再 `setActive(true)` 并刷新。
+   * 默认 true（单测与按需打开分组时不必显式开启）。
+   */
+  #active = true;
+
+  setActive(active: boolean): void {
+    this.#active = active;
+  }
 
   start(): void {
     if (this.#started) return;
     this.#started = true;
     core.onEvent('message.created', (payload) => {
+      if (!this.#active) return;
       const data = payload as { conversationId?: string; message?: Message };
       if (data.conversationId === undefined || data.message === undefined) return;
       if (!this.pairs.some((item) => item.conversation.id === data.conversationId)) return;
       this.#applyIncoming(data.conversationId, data.message);
     });
     core.onEvent('message.updated', (payload) => {
+      if (!this.#active) return;
       const data = payload as { conversationId?: string };
       if (data.conversationId === undefined) return;
       if (!this.pairs.some((item) => item.conversation.id === data.conversationId)) return;
       this.#scheduleRefresh();
     });
     core.onEvent('conversation.updated', (payload) => {
+      if (!this.#active) return;
       const conversation = (payload as { conversation?: Conversation }).conversation;
       if (conversation?.type !== 'bot_direct' || conversation.pairKey == null) return;
       const existing = this.pairs.find((item) => item.conversation.id === conversation.id);
@@ -63,6 +77,7 @@ export class BotPairsState {
       );
     });
     core.onEvent('delegation.updated', () => {
+      if (!this.#active) return;
       this.#scheduleRefresh();
     });
     if (typeof core.onConnected === 'function') {
@@ -98,8 +113,9 @@ export class BotPairsState {
     }, 150);
   }
 
-  /** 拉取配对会话列表；并发触发共享同一次在途拉取。 */
+  /** 拉取配对会话列表；并发触发共享同一次在途拉取。未激活（左栏分组隐藏）时跳过。 */
   refresh(): Promise<void> {
+    if (!this.#active) return Promise.resolve();
     if (this.#pulling !== null) return this.#pulling;
     const pulling = this.#pull().finally(() => {
       if (this.#pulling === pulling) this.#pulling = null;

@@ -43,6 +43,11 @@
   import { ENDPOINT_KIND, IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
   import { teamContext } from '$lib/features/team/team-context.svelte';
   import TeamConversationsGroup from '$lib/features/team/TeamConversationsGroup.svelte';
+  import BotPairsSection from '$lib/features/bot-pairs/BotPairsSection.svelte';
+  import {
+    showBotPairsSetting,
+    sidebarHasVisibleConversations,
+  } from '$lib/features/bot-pairs/bot-pairs-view';
   import { awayState } from '$lib/features/team/away-state.svelte';
   import MemberAvatar from '$lib/features/team/MemberAvatar.svelte';
   import AddFriendDialog from '$lib/features/team/AddFriendDialog.svelte';
@@ -65,6 +70,7 @@
   import { shell } from '$lib/stores/shell.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { chat, type ConversationView } from '$lib/stores/chat.svelte';
+  import { botPairs } from '$lib/stores/bot-pairs.svelte';
   import { detachedBotWindowRequest } from '$lib/features/chats/detached-bot-window';
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
@@ -644,9 +650,29 @@
     partitionSidebarConversations(sidebarConversations, showButler),
   );
   const butlerConversations = $derived(sidebarPartition.butler);
-  /** 左栏是否还有可见对话：只有管家且关闭显示时按空列表处理（不残留空组 / 分隔线）。 */
+  /** 设置 → 通用 →「显示数字员工之间的对话」（默认关闭）：打开才在左栏挂载 Bot 对话分组。 */
+  const showBotPairs = $derived(showBotPairsSetting(settingsStore.settings));
+  // 左栏「Bot 对话」分组默认隐藏：仅在开关打开时才激活并预热配对会话 store
+  // （start() 自身幂等；重新打开时补一次 refresh）；关闭时停掉后台事件重拉，
+  // 不预热、不发无谓请求。配对会话数据本身保留，重新打开即恢复显示。
+  $effect(() => {
+    if (showBotPairs) {
+      botPairs.setActive(true);
+      botPairs.start();
+      void botPairs.refresh();
+    } else {
+      botPairs.setActive(false);
+    }
+  });
+  /** 左栏是否还有可见对话：只有管家且关闭显示时按空列表处理（不残留空组 / 分隔线）；
+   *  配对会话仅在开关打开时计入。 */
   const hasVisibleConversations = $derived(
-    butlerConversations.length > 0 || sidebarPartition.others.length > 0,
+    sidebarHasVisibleConversations({
+      butlerCount: butlerConversations.length,
+      otherCount: sidebarPartition.others.length,
+      showBotPairs,
+      pairCount: botPairs.pairs.length,
+    }),
   );
   const sectionLayout = $derived(
     layoutSidebarSections(
@@ -1703,6 +1729,9 @@
                   {/each}
                 </Sidebar.Menu>
               {/each}
+              {#if showBotPairs}
+                <BotPairsSection collapsed />
+              {/if}
             {:else}
               {#if sectionLayout.showHeaders && butlerConversations.length > 0}
                 <!-- 管家不归属任何分组，固定在分组标题之上。 -->
@@ -1796,6 +1825,11 @@
                   {/if}
                 {/each}
               </div>
+            {/if}
+            {#if showBotPairs}
+              <!-- D157：Bot↔Bot 持久配对会话分组（本机会话之下、团队分组之上；
+                   默认隐藏，设置 → 通用 →「显示数字员工之间的对话」打开后显示）。 -->
+              <BotPairsSection />
             {/if}
             <!-- T7 融合视图：团队会话分组（本机分组之下；未融合时不渲染）。 -->
             <TeamConversationsGroup {collapsed} />

@@ -7,6 +7,8 @@ import {
   pairActivityOf,
   pairParticipantIds,
   pairViewState,
+  showBotPairsSetting,
+  sidebarHasVisibleConversations,
   sortBotPairs,
   type BotPairItem,
 } from './bot-pairs-view';
@@ -119,6 +121,65 @@ describe('pairViewState', () => {
         messageCount: 2,
       }),
     ).toBe('messages');
+  });
+});
+
+describe('showBotPairsSetting', () => {
+  it('默认关闭：缺字段 / null / 显式 false 都不显示，只有 true 才显示', () => {
+    expect(showBotPairsSetting(null)).toBe(false);
+    expect(showBotPairsSetting(undefined)).toBe(false);
+    expect(showBotPairsSetting({})).toBe(false);
+    expect(showBotPairsSetting({ showBotPairs: undefined })).toBe(false);
+    expect(showBotPairsSetting({ showBotPairs: false })).toBe(false);
+    expect(showBotPairsSetting({ showBotPairs: true })).toBe(true);
+  });
+});
+
+describe('sidebarHasVisibleConversations', () => {
+  it('配对会话只在 showBotPairs 打开时算作左栏可见对话', () => {
+    // 只有配对会话：关闭开关按空态处理，打开才算可见。
+    expect(
+      sidebarHasVisibleConversations({
+        butlerCount: 0,
+        otherCount: 0,
+        showBotPairs: false,
+        pairCount: 2,
+      }),
+    ).toBe(false);
+    expect(
+      sidebarHasVisibleConversations({
+        butlerCount: 0,
+        otherCount: 0,
+        showBotPairs: true,
+        pairCount: 2,
+      }),
+    ).toBe(true);
+    // 开关打开但没有配对会话仍是空态。
+    expect(
+      sidebarHasVisibleConversations({
+        butlerCount: 0,
+        otherCount: 0,
+        showBotPairs: true,
+        pairCount: 0,
+      }),
+    ).toBe(false);
+    // 其它可见会话 / 管家会话照旧让左栏非空，与开关无关。
+    expect(
+      sidebarHasVisibleConversations({
+        butlerCount: 1,
+        otherCount: 0,
+        showBotPairs: false,
+        pairCount: 0,
+      }),
+    ).toBe(true);
+    expect(
+      sidebarHasVisibleConversations({
+        butlerCount: 0,
+        otherCount: 1,
+        showBotPairs: false,
+        pairCount: 0,
+      }),
+    ).toBe(true);
   });
 });
 
