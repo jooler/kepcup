@@ -17,14 +17,15 @@ export const PROJECT_AVATAR_USER_ID = '__user__';
 export const PROJECT_AVATAR_BUBBLE_MAX = 5;
 
 /**
- * 气泡式排布（设计稿：大小不一的圆形气泡错落聚成一团）：
- * - 第 1 位 = 负责人：最大气泡，落在偏左下的视觉重心（走位固定，避免项目间跳变）。
- * - 第 2 位 = 当前用户：第二大，落在右上方，与最大气泡轻微相切。
- * - 其余 Bot：依次缩小（30 / 22 / 16 基准，各带种子随机浮动），从各自候选点位里
- *   按种子伪随机挑选；优先挑与已放气泡不重叠的点位，选不到时才取重叠最小的。
+ * 气泡式排布（设计稿：大小悬殊的圆形气泡互相压叠、聚成一团）：
+ * - 第 1 位 = 负责人：绝对主体（70%），落在偏左下的视觉重心（走位固定，避免项目间跳变）。
+ * - 第 2 位 = 当前用户：明显次之（38%），压在负责人右上方，与大泡明显重叠。
+ * - 其余 Bot：依次缩小（24 / 18 / 14 基准，各带种子随机浮动 ±2），圆心落在两个大泡的
+ *   边缘上（部分压进大泡轮廓），按种子伪随机挑一个锚点再叠加 ±3 的抖动——不再刻意
+ *   避开重叠，气泡之间允许互相覆盖，整个群始终收成一团。
  *
- * 所有气泡都收在容器范围内；种子相同则布局稳定，不会每次渲染跳动。count 超过
- * PROJECT_AVATAR_BUBBLE_MAX 时只取前这么多个位置。
+ * 所有气泡的圆心与半径都收在容器范围内（不裁切、不溢出）；种子相同则布局稳定，
+ * 不会每次渲染跳动。count 超过 PROJECT_AVATAR_BUBBLE_MAX 时只取前这么多个位置。
  */
 export function projectAvatarSlots(total: number, seed: string): ProjectAvatarSlot[] {
   const count = Math.min(total, PROJECT_AVATAR_BUBBLE_MAX);
@@ -38,31 +39,12 @@ export function projectAvatarSlots(total: number, seed: string): ProjectAvatarSl
   for (let rank = 0; rank < count - 2; rank += 1) {
     const size = round1(SATELLITE_BASE_SIZES[rank]! + (rng() * 4 - 2));
     const anchors = SATELLITE_ANCHORS[rank]!;
-    const order = anchors.map((_, index) => index);
-    for (let i = order.length - 1; i > 0; i -= 1) {
-      const j = Math.floor(rng() * (i + 1));
-      const swap = order[i]!;
-      order[i] = order[j]!;
-      order[j] = swap;
-    }
-
+    // 按种子伪随机挑一个锚点：不同项目的气泡落在气泡群的哪条边缘各不相同。
+    const [ax, ay] = anchors[Math.floor(rng() * anchors.length)]!;
     const half = size / 2;
-    let best: { penalty: number; x: number; y: number } | null = null;
-    for (const index of order) {
-      const [ax, ay] = anchors[index]!;
-      const x = clamp(round1(ax + rng() * 4 - 2), half, 100 - half);
-      const y = clamp(round1(ay + rng() * 4 - 2), half, 100 - half);
-      let penalty = 0;
-      for (const placed of slots) {
-        const distance = Math.hypot(x - placed.x, y - placed.y);
-        const overlap = (placed.size + size) / 2 - distance;
-        if (overlap > 0) penalty += overlap / size;
-      }
-      if (best === null || penalty < best.penalty - 1e-9) best = { penalty, x, y };
-      // 洗牌后第一个零重叠点位即命中：伪随机挑选仍保留，但不让气泡互相遮挡。
-      if (penalty <= 0) break;
-    }
-    slots.push({ x: best!.x, y: best!.y, size, z: 4 - rank });
+    const x = clamp(round1(ax + rng() * 6 - 3), half, 100 - half);
+    const y = clamp(round1(ay + rng() * 6 - 3), half, 100 - half);
+    slots.push({ x, y, size, z: 4 - rank });
   }
   return slots;
 }
@@ -104,42 +86,40 @@ export function shadowOffsetTowardCenter(slot: Pick<ProjectAvatarSlot, 'x' | 'y'
   return { x: dx / len, y: dy / len };
 }
 
-/** 负责人气泡：最大，偏左下。 */
-const LEAD_SLOT: ProjectAvatarSlot = { x: 40, y: 60, size: 58, z: 10 };
-/** 当前用户气泡：第二大，右上，与负责人轻微相切。 */
-const USER_SLOT: ProjectAvatarSlot = { x: 76, y: 26, size: 44, z: 9 };
+/** 负责人气泡：绝对主体（70%），偏左下。 */
+const LEAD_SLOT: ProjectAvatarSlot = { x: 42, y: 57, size: 70, z: 10 };
+/** 当前用户气泡：明显次之（38%），压在负责人右上方。 */
+const USER_SLOT: ProjectAvatarSlot = { x: 75, y: 28, size: 38, z: 9 };
 /** 其余 Bot 的基准直径（按顺序依次缩小），各自再叠加 ±2 的种子随机抖动。 */
-const SATELLITE_BASE_SIZES = [30, 22, 16] as const;
+const SATELLITE_BASE_SIZES = [24, 18, 14] as const;
 /**
- * 其余 Bot 的候选圆心点位（占容器边长的百分比）：按大小档位分组，避开负责人与
- * 用户大头像占据的左下 / 右上主体区域，留出四周的错落感。
+ * 其余 Bot 的候选圆心点位（占容器边长的百分比）：都贴着负责人 / 用户两个主泡的边缘
+ * （圆心距落在主泡半径附近，因此必然压进大泡轮廓），不往容器四角散开。
  */
 const SATELLITE_ANCHORS: ReadonlyArray<ReadonlyArray<readonly [number, number]>> = [
   [
-    [15, 16],
-    [33, 15],
-    [88, 60],
-    [78, 86],
+    [20, 28],
+    [48, 20],
+    [76, 74],
+    [78, 62],
+    [20, 84],
   ],
   [
-    [12, 16],
-    [35, 14],
-    [88, 62],
-    [80, 87],
-    [11, 88],
-    [10, 10],
-    [64, 89],
-    [91, 88],
+    [12, 42],
+    [36, 22],
+    [86, 40],
+    [74, 72],
+    [58, 90],
+    [42, 90],
   ],
   [
-    [10, 10],
-    [36, 10],
-    [92, 65],
-    [86, 90],
-    [8, 90],
-    [50, 93],
-    [8, 50],
-    [58, 7],
+    [10, 58],
+    [20, 32],
+    [64, 16],
+    [88, 38],
+    [28, 88],
+    [72, 66],
+    [48, 90],
   ],
 ];
 
