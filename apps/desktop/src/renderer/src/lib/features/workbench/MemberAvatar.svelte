@@ -15,15 +15,20 @@
   const bot = $derived(
     kind === 'bot' ? (contacts.bots.find((item) => item.id === id) ?? null) : null,
   );
-  const previews = $derived(
+  const projectConversation = $derived(
     kind === 'project'
-      ? (chat.conversations.find((conversation) => conversation.id === id)?.memberPreviews ?? [])
-      : [],
+      ? (chat.conversations.find((conversation) => conversation.id === id) ?? null)
+      : null,
   );
+  const previews = $derived(projectConversation?.memberPreviews ?? []);
 </script>
 
 {#if kind === 'project'}
-  <ProjectAvatarStack members={previews} class={klass} />
+  <ProjectAvatarStack
+    members={previews}
+    leadBotId={projectConversation?.leadBotId ?? null}
+    class={klass}
+  />
 {:else}
   <BotAvatar
     botId={id}

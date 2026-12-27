@@ -1155,7 +1155,11 @@
       />
     </span>
   {:else if conversation.type === 'project'}
-    <ProjectAvatarStack members={conversation.memberPreviews ?? []} class="size-11" />
+    <ProjectAvatarStack
+      members={conversation.memberPreviews ?? []}
+      leadBotId={conversation.leadBotId ?? null}
+      class="size-11"
+    />
   {:else}
     <BotAvatar
       botId={conversation.directBotId ?? conversation.id}

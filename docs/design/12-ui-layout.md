@@ -34,13 +34,14 @@
 
 #### 项目头像堆叠
 
-项目组的侧栏头像用成员头像**马赛克**堆叠（`avatars/ProjectAvatarStack.svelte`，布局 `avatars/project-avatar-layout.ts`），用在左栏对话行与工作台的成员头像（`MemberAvatar`）。
+项目组的侧栏头像用成员头像**气泡群**排布（`avatars/ProjectAvatarStack.svelte`，布局 `avatars/project-avatar-layout.ts`），用在左栏对话行、通讯录与工作台的成员头像（`MemberAvatar`）。
 
-- 布局：1 个居中占满；2 个并排；3 个品字（上一下二）；4 个田字；5 个及以上按成员 id 拼成的种子伪随机摆放与叠放，直径相差不超过 20%。种子相同布局就相同，不会每次渲染跳动。所有瓦片都收在容器范围内（容器不裁切）。
-- 始终把当前用户（`avatars/UserAvatar.svelte`，占位字母，尚无个人头像）排在第一个，其后才是 Bot，总数含用户封顶 9 个；`includeUser={false}` 可关掉。成员未知（没有任何 Bot）时显示占位图标，不会只画一个用户头像。
-- 重叠处不再描边，改为字影：每个头像的字形 / 字母带 1px 阴影，朝向马赛克中心，颜色与主题相反（`app.css` 的 `.project-avatar-*-shadow`），所以瓦片本身不裁圆，预置头像按形状显示。
-- 左栏用会话列表附带的 `memberPreviews`（按入组顺序取前 9 个，`PROJECT_MEMBER_PREVIEW_MAX`）。
-- 项目顶栏的重叠堆叠是另一套：`ProjectMembersMenu` 自建（后一个压前一个、负责人在最前带冠标、最多画 5 个 + `+N`），与侧栏马赛克语义不同，不复用。
+- 布局：项目负责人是最大气泡（偏左下），当前用户是第二大（右上，与最大气泡轻微相切），其它 Bot 依次缩小（基准 30 / 22 / 16，各带 ±2 抖动）并由成员 id 拼成的种子从候选点位里伪随机散布。种子相同布局就相同，不会每次渲染跳动；候选点位优先零重叠，所有气泡都收在容器范围内。1 个成员仍居中占满。
+- 直接使用原始头像，只按大小与位置绝对定位，不加圆形外框、描边、底色或容器阴影。
+- 负责人取自项目会话的 `leadBotId`（各渲染入口都传给 `ProjectAvatarStack`，缺省或不在预览成员里时退回首位的 Bot）。当前用户（`avatars/UserAvatar.svelte`）固定第二大；`includeUser={false}` 可关掉用户气泡。气泡群总数封顶 5 个（`PROJECT_AVATAR_BUBBLE_MAX`）。成员未知（没有任何 Bot）时显示占位图标，不会只画一个用户头像。
+- 字影：每个头像的字形 / 字母带 1px 阴影，朝向气泡群中心，颜色与主题相反（`app.css` 的 `.group-avatar-glyph-shadow` / `.group-avatar-letter-shadow`），所以瓦片本身不裁圆，预置头像按形状显示。
+- 左栏用会话列表附带的 `memberPreviews`（按入组顺序取前 9 个，`PROJECT_MEMBER_PREVIEW_MAX`），气泡群只画其中前 5 个。
+- 项目顶栏的重叠堆叠是另一套：`ProjectMembersMenu` 自建（后一个压前一个、负责人在最前带冠标、最多画 5 个 + `+N`），与侧栏气泡群语义不同，不复用。
 
 #### 新建项目组
 

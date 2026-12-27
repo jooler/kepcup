@@ -876,7 +876,11 @@
               data-testid={`team-project-card-${slice.serverHash}-${project.id}`}
             >
               <div class="flex items-center gap-3">
-                <ProjectAvatarStack members={project.memberPreviews ?? []} class="size-10" />
+                <ProjectAvatarStack
+                  members={project.memberPreviews ?? []}
+                  leadBotId={project.leadBotId ?? null}
+                  class="size-10"
+                />
                 <div class="min-w-0">
                   <p class="flex min-w-0 items-center gap-1 text-sm font-medium">
                     <span class="truncate">{project.title ?? t('project.untitled')}</span>
@@ -926,7 +930,11 @@
             data-testid={`project-card-${project.id}`}
           >
             <div class="flex items-center gap-3">
-              <ProjectAvatarStack members={project.memberPreviews ?? []} class="size-10" />
+              <ProjectAvatarStack
+                members={project.memberPreviews ?? []}
+                leadBotId={project.leadBotId ?? null}
+                class="size-10"
+              />
               <div class="min-w-0">
                 <p class="truncate text-sm font-medium" data-testid="project-card-name">
                   {project.title ?? t('project.untitled')}
@@ -958,7 +966,11 @@
             data-testid={`project-card-${project.id}`}
           >
             <div class="flex items-center gap-3">
-              <ProjectAvatarStack members={project.memberPreviews ?? []} class="size-10" />
+              <ProjectAvatarStack
+                members={project.memberPreviews ?? []}
+                leadBotId={project.leadBotId ?? null}
+                class="size-10"
+              />
               <div class="min-w-0">
                 <p class="truncate text-sm font-medium" data-testid="project-card-name">
                   {project.title ?? t('project.untitled')}

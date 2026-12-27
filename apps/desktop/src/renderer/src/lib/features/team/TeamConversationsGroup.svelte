@@ -302,7 +302,11 @@
         onclick={() => select(source, project.id)}
         data-testid={`team-roster-project-${project.id}`}
       >
-        <ProjectAvatarStack members={project.memberPreviews ?? []} class="size-11" />
+        <ProjectAvatarStack
+          members={project.memberPreviews ?? []}
+          leadBotId={project.leadBotId ?? null}
+          class="size-11"
+        />
       </button>
     </li>
   {:else}
@@ -314,7 +318,11 @@
         onclick={() => select(source, project.id)}
         data-testid={`team-roster-project-${project.id}`}
       >
-        <ProjectAvatarStack members={project.memberPreviews ?? []} class="size-10" />
+        <ProjectAvatarStack
+          members={project.memberPreviews ?? []}
+          leadBotId={project.leadBotId ?? null}
+          class="size-10"
+        />
         <span class="flex min-w-0 flex-1 items-center gap-1">
           <span class="truncate text-sm">{project.title ?? t('project.untitled')}</span>
           <span
@@ -398,7 +406,11 @@
                         />
                       </span>
                     {:else if view.type === 'project'}
-                      <ProjectAvatarStack members={view.memberPreviews ?? []} class="size-11" />
+                      <ProjectAvatarStack
+                        members={view.memberPreviews ?? []}
+                        leadBotId={view.leadBotId ?? null}
+                        class="size-11"
+                      />
                     {:else}
                       <BotAvatar
                         botId={view.directBotId ?? view.id}
@@ -446,7 +458,11 @@
                           />
                         </span>
                       {:else if view.type === 'project'}
-                        <ProjectAvatarStack members={view.memberPreviews ?? []} class="size-11" />
+                        <ProjectAvatarStack
+                          members={view.memberPreviews ?? []}
+                          leadBotId={view.leadBotId ?? null}
+                          class="size-11"
+                        />
                       {:else}
                         <BotAvatar
                           botId={view.directBotId ?? view.id}
