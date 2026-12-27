@@ -96,9 +96,12 @@ export interface paths {
          * @description 发送登录 / 绑定用短信验证码。同一手机号与同一 IP 均有限流；图形验证码由风控按需要求
          *     （`captchaRequired=true` 时需带 `captchaToken` 重试）。
          *
+         *     `purpose=bind` 需带有效 Bearer access token（登录态），验证码只能用于把该手机号绑定到当前账号
+         *     （见 `POST /api/v1/me/identities/phone`）。
+         *
          *     错误约定：
          *     - 400 `INVALID_REQUEST`：参数校验失败（手机号 E.164、clientType、purpose 等）。
-         *     - 400 `UNSUPPORTED_PURPOSE`：`purpose` 当前只支持 `login`；`bind` 为契约预留，随步骤 C 身份绑定实现。
+         *     - 401 `UNAUTHORIZED`：`purpose=bind` 但缺少 / 无效的 Bearer access token。
          *     - 400 `CAPTCHA_REQUIRED`：需要图形验证码，`details.captchaRequired=true`；先调用
          *       `POST /api/v1/auth/captcha` 获取挑战，再以 `<captchaId>:<answer>` 作为 `captchaToken` 重试。
          *     - 400 `CAPTCHA_INVALID`：图形验证码答案错误 / IP 不匹配 / 过期 / 已使用 / 试答次数用尽。
@@ -153,8 +156,17 @@ export interface paths {
         put?: never;
         /**
          * 开始第三方登录（生成授权地址与流程）
-         * @description 桌面端使用 PKCE（`codeChallenge` + S256），回调地址为 loopback 或自定义 scheme；
-         *     Web / 移动端由服务端保管 verifier。`revoke` 等场景见设计文档。
+         * @description 桌面端使用 PKCE（`codeChallenge` + S256，桌面端必填），回调地址为 loopback 或自定义 scheme；
+         *     Web / 移动端可选。服务端与第三方之间另用独立的 PKCE（服务端保管 verifier），并在 Apple 流程附加 nonce。
+         *
+         *     `intent=link`（需带有效 Bearer access token）用于登录态下把第三方身份绑定到当前账号：流程在
+         *     callback 完成绑定，不签发 `exchangeCode`（`exchangeAuthCode` 不适用）。
+         *
+         *     错误约定：
+         *     - 401 `UNAUTHORIZED`：`intent=link` 但缺少 / 无效的 Bearer access token，或 `intent=link` 的账号不可用。
+         *     - 404 `PROVIDER_NOT_AVAILABLE`：服务商未配置（`/auth/oauth/providers` 中 `enabled=false`）。
+         *     - 400 `INVALID_REQUEST`：参数校验失败（redirectUri、PKCE、clientType、intent 等）。
+         *     - 429 `OAUTH_RATE_LIMITED`：该 IP 的 start 频次超限（带 `Retry-After`）。
          */
         post: operations["startOAuth"];
         delete?: never;
@@ -176,6 +188,15 @@ export interface paths {
          * 提交第三方授权回调（桌面 loopback / Web SPA 共用）
          * @description 客户端把第三方跳转回来的 `code` + `state` 提交给服务端；服务端换取第三方主体、校验 state
          *     与 PKCE 绑定后，返回一次性 `exchangeCode`，再由 `/api/v1/auth/exchange` 换取令牌。
+         *     `state` 一次性消费（成功 / 失败后即不可重放）。
+         *
+         *     错误约定：
+         *     - 400 `INVALID_STATE`：state 不存在 / 已过期 / 已使用 / 与提供方不匹配。
+         *     - 401 `OAUTH_EXCHANGE_FAILED`：向第三方换取令牌或拉取用户信息失败。
+         *     - 401 `OAUTH_ID_TOKEN_INVALID`：第三方 id_token（Apple）验签或声明校验失败。
+         *     - 409 `IDENTITY_IN_USE`：`intent=link` 且该第三方身份已绑定到其它账号（不泄露归属信息）。
+         *     - 409 `IDENTITY_ALREADY_BOUND`：`intent=link` 且该第三方身份已绑定到当前账号。
+         *     - 429 `OAUTH_RATE_LIMITED`：该 IP 的 callback 频次超限（带 `Retry-After`）。
          */
         post: operations["oauthCallback"];
         delete?: never;
@@ -193,8 +214,49 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 用一次性 exchangeCode 换取令牌对 */
+        /**
+         * 用一次性 exchangeCode 换取令牌对
+         * @description 一次性消费 `exchangeCode`（默认 60 秒有效）并签发令牌对；若 start 时带了客户端 PKCE `codeChallenge`，
+         *     必须携带匹配的 `codeVerifier`（S256）。
+         *
+         *     错误约定：
+         *     - 401 `INVALID_EXCHANGE_CODE`：exchangeCode 不存在 / 已使用 / 非登录流程。
+         *     - 401 `EXCHANGE_CODE_EXPIRED`：exchangeCode 已过期。
+         *     - 401 `PKCE_VERIFICATION_FAILED`：缺少或错误的 `codeVerifier`。
+         *     - 401 `ACCOUNT_SUSPENDED` / `ACCOUNT_UNAVAILABLE`：账号不可用。
+         *     - 429 `OAUTH_RATE_LIMITED`：该 IP 的 exchange 频次超限（带 `Retry-After`）。
+         */
         post: operations["exchangeAuthCode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/oauth/apple/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apple 令牌吊销 / 账号删除通知回调
+         * @description Apple Server-to-Server 通知回调：请求体 `payload` 是 Apple 签名的 JWT（RS256，经 Apple JWKS 验签），
+         *     声明包含 `iss=https://appleid.apple.com`、`aud=<Apple client_id>` 与
+         *     `events: [{type: consent-revoked|account-delete, sub, event_time}]`。
+         *
+         *     服务端校验签名与 iss / aud / exp 后，吊销对应 Apple 身份所属账号的全部会话与 refresh token，
+         *     并递增 `security_version`（旧 access token 立即失效）。未知 `sub` 幂等返回 204（不泄露账号是否存在）。
+         *
+         *     错误约定：
+         *     - 400 `INVALID_REQUEST`：缺少 payload 或 payload 不是合法 JWT。
+         *     - 401 `INVALID_SIGNATURE`：JWT 验签失败或 iss / aud / exp 声明无效。
+         *     - 503 `SERVICE_UNAVAILABLE`：Apple 登录未配置。
+         */
+        post: operations["appleRevokeNotification"];
         delete?: never;
         options?: never;
         head?: never;
@@ -297,6 +359,33 @@ export interface paths {
         post?: never;
         /** 解绑一个身份（至少保留一个可登录身份） */
         delete: operations["unlinkIdentity"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/identities/phone": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 绑定手机号身份（校验短信绑定验证码）
+         * @description 登录态下校验 `purpose=bind` 的短信验证码，并把该手机号绑定为当前账号的一个登录身份。
+         *     验证码须由当前账号调用 `/api/v1/auth/sms/send`（`purpose=bind`）发送；一次性消费。
+         *
+         *     错误约定：
+         *     - 400 `INVALID_REQUEST`：参数校验失败（手机号 E.164、验证码格式等）。
+         *     - 401 `INVALID_CODE` / `CODE_EXPIRED` / `TOO_MANY_ATTEMPTS`：绑定验证码错误 / 已过期或已使用 / 尝试次数用尽。
+         *     - 409 `IDENTITY_IN_USE`：该手机号已绑定到其它账号（统一文案，不泄露归属信息）。
+         *     - 409 `IDENTITY_ALREADY_BOUND`：该手机号已绑定到当前账号。
+         */
+        post: operations["bindPhoneIdentity"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -496,6 +585,11 @@ export interface components {
         AuthProvider: "phone" | "wechat" | "github" | "microsoft" | "google" | "apple";
         /** @enum {string} */
         ClientType: "desktop" | "web" | "ios" | "android" | "cli";
+        /**
+         * @description 流程意图：`login` 登录 / 注册；`link` 登录态下绑定第三方身份到当前账号
+         * @enum {string}
+         */
+        OAuthFlowIntent: "login" | "link";
         /** @enum {string} */
         DevicePlatform: "macos" | "windows" | "linux" | "ios" | "android" | "web" | "unknown";
         /** @enum {string} */
@@ -504,7 +598,7 @@ export interface components {
             provider: components["schemas"]["OAuthProvider"];
             enabled: boolean;
             displayName?: string;
-            /** @description 不可用原因（未配置 / 区域限制等） */
+            /** @description 不可用原因：`not_configured`（未配置凭据）/ `region_restricted`（区域限制，如 Google 在 CN） */
             reason?: string | null;
         };
         OAuthProvidersResponse: {
@@ -533,7 +627,7 @@ export interface components {
             /** @description E.164 手机号 */
             phone: string;
             /**
-             * @description 验证码用途：`login`（登录，当前唯一已实现）；`bind`（绑定新身份，契约预留，步骤 C 实现前返回 400 `UNSUPPORTED_PURPOSE`）
+             * @description 验证码用途：`login`（登录）；`bind`（绑定手机号到当前账号，需带 Bearer access token）
              * @default login
              * @enum {string}
              */
@@ -548,6 +642,17 @@ export interface components {
             expiresInSec: number;
             /** @description 可再次发送的最短间隔（秒） */
             resendAfterSec: number;
+        };
+        PhoneBindRequest: {
+            /** @description E.164 手机号 */
+            phone: string;
+            /** @description sendSmsCode 返回的 requestId（可选；不传时取该账号最新一条 bind 验证码） */
+            requestId?: string | null;
+            code: string;
+        };
+        AppleRevokeRequest: {
+            /** @description Apple Server-to-Server 通知的签名 JWT（RS256） */
+            payload: string;
         };
         SmsVerifyRequest: {
             phone: string;
@@ -566,6 +671,7 @@ export interface components {
             codeChallenge?: string | null;
             /** @enum {string|null} */
             codeChallengeMethod?: "S256" | null;
+            intent?: components["schemas"]["OAuthFlowIntent"];
             /** @description 额外申请 scope（如 Apple 的 name/email） */
             scopes?: string[];
         };
@@ -586,8 +692,10 @@ export interface components {
         OAuthCallbackResponse: {
             /** Format: uuid */
             flowId: string;
-            /** @description 一次性换取令牌的短码（默认 60 秒有效，用后即焚） */
-            exchangeCode: string;
+            intent: components["schemas"]["OAuthFlowIntent"];
+            /** @description 一次性换取令牌的短码（默认 60 秒有效，用后即焚；仅 `intent=login` 返回，`intent=link` 时不返回） */
+            exchangeCode?: string;
+            /** @description exchangeCode 有效期（秒；`intent=link` 时为 0） */
             expiresInSec: number;
             isNewUser: boolean;
         };
@@ -959,6 +1067,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             413: components["responses"]["PayloadTooLarge"];
             429: components["responses"]["TooManyRequests"];
             502: components["responses"]["BadGateway"];
@@ -1020,8 +1129,10 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
         };
@@ -1052,7 +1163,9 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
         };
@@ -1078,6 +1191,34 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TokenPairResponse"];
                 };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    appleRevokeNotification: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppleRevokeRequest"];
+            };
+        };
+        responses: {
+            /** @description 已处理 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
@@ -1238,6 +1379,37 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    bindPhoneIdentity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PhoneBindRequest"];
+            };
+        };
+        responses: {
+            /** @description 绑定后的当前用户资料与身份列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
         };

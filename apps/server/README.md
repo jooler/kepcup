@@ -19,7 +19,7 @@ KepCup **C 端公共平台**（Go + PostgreSQL + Centrifugo）：面向 C 端用
 | --- | --- | --- |
 | 1 · 步骤 A | 仓骨架 + 契约与生成链路 + 迁移 0001/0002 + CI | 已完成 |
 | 1 · 步骤 B | 短信验证码登录主链路（图形验证码、otp、EdDSA JWT/JWKS、refresh 轮换与重放吊销、设备会话、me、审计、IP 限流与可信代理）+ 复审加固（限流/限次并发安全、迁移 0004） | 已完成 |
-| 1 · 步骤 C | 第三方登录（微信扫码、GitHub、Microsoft、Google、Apple） | 待开始 |
+| 1 · 步骤 C | 第三方登录（微信扫码、GitHub、Microsoft、Google、Apple：start / callback / exchange、PKCE、Apple id_token 验签与通知吊销）+ 身份绑定（link / 短信绑定手机号 / 解绑） | 已完成 |
 | 1 · 步骤 D | 管理员与风控；Centrifugo connect token 签发 | 待开始 |
 | 2 | 真人 IM（Centrifugo + PG 消息表、多端同步、APNs、审核举报） | 未开始 |
 | 3 | 生态协作（公开数字员工目录 + 多真人 + 多端 Bot 协作） | 未开始 |
@@ -35,7 +35,8 @@ apps/server/
                        + 客户端 IP 解析（仅可信代理采信代理头）/ Bearer 鉴权中间件
     migrations/        嵌入式 SQL 迁移器（schema_migrations + advisory lock + sha256 checksum）
     account/           账号域（步骤 B/C 实现）
-    auth/              认证域：EdDSA JWT/JWKS、短信登录、refresh 轮换与重放吊销、设备会话、me
+    auth/              认证域：EdDSA JWT/JWKS、短信登录、OAuth 流程 / 身份绑定、refresh 轮换与重放吊销、设备会话、me
+    oauth/             第三方 provider（授权地址 / 授权码交换 / 用户信息归一化 / PKCE / RS256 JWKS 验签 / Apple 通知）
     sms/               短信通道（log）、图形验证码生成器（dev SVG）、发送限流策略
     realtime/          Centrifugo connect token（步骤 D 实现）
     admin/             管理端（步骤 D 实现）
@@ -45,7 +46,8 @@ apps/server/
                        0002_auth_flows（auth_flows/auth_codes/otp_codes/audit_log）
                        0003_sms_rate_limits（captcha_challenges + 短信风控索引）
                        0004_auth_hardening（captcha attempts/max_attempts、otp send_status、devices 活跃唯一索引）
-  db/queries/          sqlc 查询（users/identities/devices/sessions/refresh_tokens/otp/captcha/audit）
+                       0005_oauth_bind（auth_flows PKCE verifier/nonce、auth_codes is_new_user、otp bind_user_id、auth_rate_limits）
+  db/queries/          sqlc 查询（users/identities/devices/sessions/refresh_tokens/otp/captcha/audit/auth_flows/auth_codes/auth_rate_limits）
   api/openapi.yaml     契约副本（权威源在宿主仓 packages/shared/src/server/openapi.yaml）
   api/oapi-codegen.yaml  Go 代码生成配置
   deploy/              Dockerfile / docker-compose.yml / server.env.example
@@ -95,6 +97,17 @@ KEPCUP_SERVER_TEST_PG_DSN=postgres://localhost:5432/kepcup_server_test?sslmode=d
 - **迁移 0004 对已有数据不幂等**：`CREATE UNIQUE INDEX devices_active_identity_key` 要求库中不存在重复的活跃设备行；
   已有数据的环境若存在同一用户 `(user_id, platform, device_name, COALESCE(device_model, ''))` 且
   `revoked_at IS NULL` 的重复设备，需先吊销 / 合并去重（保留最新一台）再执行迁移，否则建索引会失败。
+- **迁移 0005 `oauth_bind`**：`auth_flows` 加 `provider_code_verifier` / `nonce`；`auth_codes` 加 `is_new_user`；
+  `otp_codes` 加 `bind_user_id`（`purpose=bind` 验证码只能绑定到发送它的登录账号）；新增 `auth_rate_limits`
+  （OAuth start / callback / exchange 按 IP 限流，过期行由后续 `jobs purges` 清理）。
+- **第三方登录（步骤 C）**：未配置凭据的 provider 自动不可用（`GET /api/v1/auth/oauth/providers` 返回
+  `enabled=false` + `reason=not_configured`；Google 在 `region=CN` 返回 `enabled=false` + `reason=region_restricted`）。
+  配置项全部可选，统一为 `KEPCUP_SERVER_OAUTH_<PROVIDER>_*`（`CLIENT_ID` / `CLIENT_SECRET` / 端点覆写 / `SCOPES`；
+  Apple 可用 `TEAM_ID` + `KEY_ID` + `PRIVATE_KEY_PATH` 生成 ES256 client_secret），样例见 `deploy/server.env.example`。
+  只配 `CLIENT_ID` 不配密钥会启动报错（fail-closed）。
+- **身份绑定**：`POST /api/v1/me/identities/phone`（`sendSmsCode purpose=bind` 需 Bearer，用一次性绑定验证码）；
+  OAuth 绑定用 `startOAuth` 的 `intent=link`（需 Bearer，callback 完成绑定，不返回 exchangeCode）；
+  解绑最后一个可登录身份返回 409 `LAST_IDENTITY`；Apple 通知回调 `POST /api/v1/auth/oauth/apple/revoke` 会吊销关联账号全部会话。
 - 生产环境 `serve` 启动校验必填：`KEPCUP_SERVER_JWT_PRIVATE_KEY_PATH`、`KEPCUP_SERVER_OTP_PEPPER`、
   非 `log` 短信通道、非 `dev` 图形验证码通道、`https` 公网地址；`KEPCUP_SERVER_ENV` 缺省 `production`。
 

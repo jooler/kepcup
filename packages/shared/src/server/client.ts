@@ -220,7 +220,9 @@ export class ServerClient {
     body: ServerSchema<'SmsSendRequest'>,
     signal?: AbortSignal,
   ): Promise<ServerSchema<'SmsSendAccepted'>> {
+    // purpose=bind 需要 Bearer（登录态）；登录验证码不带 token 也可正常发送。
     return this.request('POST', `${SERVER_API_PREFIX}/auth/sms/send`, {
+      auth: 'bearerOptional',
       body,
       signal,
     });
@@ -241,10 +243,11 @@ export class ServerClient {
     body: ServerSchema<'OAuthStartRequest'>,
     signal?: AbortSignal,
   ): Promise<ServerSchema<'OAuthStartResponse'>> {
+    // intent=link（绑定第三方身份）需要 Bearer；intent=login 不要求。
     return this.request(
       'POST',
       `${SERVER_API_PREFIX}/auth/oauth/${encodeSegment(provider)}/start`,
-      { body, signal },
+      { auth: 'bearerOptional', body, signal },
     );
   }
 
@@ -265,6 +268,17 @@ export class ServerClient {
     signal?: AbortSignal,
   ): Promise<ServerSchema<'TokenPairResponse'>> {
     return this.request('POST', `${SERVER_API_PREFIX}/auth/exchange`, {
+      body,
+      signal,
+    });
+  }
+
+  /** Apple 令牌吊销 / 账号删除通知回调（Server-to-Server，payload 为 Apple 签名 JWT）。 */
+  appleRevokeNotification(
+    body: ServerSchema<'AppleRevokeRequest'>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return this.request('POST', `${SERVER_API_PREFIX}/auth/oauth/apple/revoke`, {
       body,
       signal,
     });
@@ -318,6 +332,18 @@ export class ServerClient {
       `${SERVER_API_PREFIX}/me/identities/${encodeSegment(identityId)}`,
       { auth: 'bearer', signal },
     );
+  }
+
+  /** 登录态下校验 purpose=bind 的短信验证码，把手机号绑定为当前账号的登录身份。 */
+  bindPhoneIdentity(
+    body: ServerSchema<'PhoneBindRequest'>,
+    signal?: AbortSignal,
+  ): Promise<ServerSchema<'MeResponse'>> {
+    return this.request('POST', `${SERVER_API_PREFIX}/me/identities/phone`, {
+      auth: 'bearer',
+      body,
+      signal,
+    });
   }
 
   listMyDevices(signal?: AbortSignal): Promise<ServerSchema<'DeviceListResponse'>> {

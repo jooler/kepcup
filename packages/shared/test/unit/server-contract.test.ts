@@ -49,6 +49,7 @@ describe('KepCup Server OpenAPI contract', () => {
       'verifySmsCode',
       'startOAuth',
       'oauthCallback',
+      'appleRevokeNotification',
       'exchangeAuthCode',
       'refreshToken',
       'logout',
@@ -56,6 +57,7 @@ describe('KepCup Server OpenAPI contract', () => {
       'updateMe',
       'listMyIdentities',
       'unlinkIdentity',
+      'bindPhoneIdentity',
       'listMyDevices',
       'revokeDevice',
       'listMySessions',
@@ -285,6 +287,82 @@ describe('ServerClient', () => {
     const client = createServerClient({ baseUrl: 'https://api.example.test', fetch: fetchMock });
     await expect(client.getMe()).rejects.toBeInstanceOf(ServerNetworkError);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('attaches the bearer token on optional-auth auth endpoints when available', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ requestId: 'r', expiresInSec: 300, resendAfterSec: 60 }),
+    );
+    const client = createServerClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: () => 'bound-token',
+    });
+    await client.sendSmsCode({
+      phone: '+8613800000000',
+      clientType: 'desktop',
+      purpose: 'bind',
+    });
+    const smsHeaders = fetchMock.mock.calls[0]![1]?.headers as Record<string, string>;
+    expect(smsHeaders.Authorization).toBe('Bearer bound-token');
+
+    const startFetch = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ flowId: 'f', state: 's', authorizeUrl: 'https://x', expiresAt: 't' }),
+    );
+    const startClient = createServerClient({
+      baseUrl: 'https://api.example.test',
+      fetch: startFetch,
+      getAccessToken: () => 'bound-token',
+    });
+    await startClient.startOAuth('github', {
+      clientType: 'web',
+      redirectUri: 'https://app.example.test/cb',
+      intent: 'link',
+    });
+    const startHeaders = startFetch.mock.calls[0]![1]?.headers as Record<string, string>;
+    expect(startHeaders.Authorization).toBe('Bearer bound-token');
+  });
+
+  it('calls phone bind and Apple revoke endpoints', async () => {
+    const bindFetch = vi.fn<typeof fetch>(async () =>
+      jsonResponse({
+        user: {
+          id: 'u',
+          displayName: '测试',
+          status: 'active',
+          locale: 'zh-CN',
+          createdAt: '2026-12-27T00:00:00Z',
+          updatedAt: '2026-12-27T00:00:00Z',
+        },
+        identities: [],
+      }),
+    );
+    const bindClient = createServerClient({
+      baseUrl: 'https://api.example.test',
+      fetch: bindFetch,
+      getAccessToken: () => 'tok',
+    });
+    await bindClient.bindPhoneIdentity({ phone: '+8613800000000', code: '123456' });
+    expect(bindFetch.mock.calls[0]![0]).toBe('https://api.example.test/api/v1/me/identities/phone');
+    expect(bindFetch.mock.calls[0]![1]?.method).toBe('POST');
+    expect((bindFetch.mock.calls[0]![1]?.headers as Record<string, string>).Authorization).toBe(
+      'Bearer tok',
+    );
+
+    const revokeFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    const revokeClient = createServerClient({
+      baseUrl: 'https://api.example.test',
+      fetch: revokeFetch,
+    });
+    await expect(
+      revokeClient.appleRevokeNotification({ payload: 'a.b.c' }),
+    ).resolves.toBeUndefined();
+    expect(revokeFetch.mock.calls[0]![0]).toBe(
+      'https://api.example.test/api/v1/auth/oauth/apple/revoke',
+    );
+    expect(
+      (revokeFetch.mock.calls[0]![1]?.headers as Record<string, string>).Authorization,
+    ).toBeUndefined();
   });
 
   it('allows logout with or without an access token', async () => {
