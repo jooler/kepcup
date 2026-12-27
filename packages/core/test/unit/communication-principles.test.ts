@@ -139,4 +139,52 @@ describe('<notes>', () => {
       expect(text.indexOf('<notes>')).toBeLessThan(text.indexOf('<identity>'));
     }
   });
+
+  it('跨 Bot 交接：两轮都要求交代已实现的部分，避免对方重新确认或重复执行', () => {
+    const turnBody = sectionBody(prompt('turn'), 'notes');
+    expect(turnBody).toContain('向其他 Bot 发出委派或消息时');
+    const taskBody = sectionBody(prompt('task'), 'notes');
+    // 任务轮不能委派（任务版 platform_rules 硬约束）：只说结果贴回委派方，不写「发出委派」。
+    expect(taskBody).toContain('你的最终回复 / 任务结果会贴回给委派方（其他 Bot）时');
+    expect(taskBody).not.toContain('发出委派');
+    for (const body of [turnBody, taskBody]) {
+      expect(body).toContain('如果对方需要在你已完成的工作基础上继续');
+      expect(body).toContain('准确交代自己已经实现的部分');
+      expect(body).toContain('改了哪些文件、做了什么、已验证了什么');
+      expect(body).toContain('避免对方重新确认或错误地重复执行');
+    }
+  });
+
+  it('跨 Bot 交接：Bot 间配对会话（bot_direct）两轮都可见，ACP 会话路径不注入', () => {
+    const botDirect: Conversation = {
+      ...conversation(),
+      id: 'conv_pair_1',
+      type: 'bot_direct',
+      title: null,
+      directBotId: null,
+      fromBotId: 'bot_a',
+      toBotId: 'bot_b',
+      pairKey: 'owner:|bot_a:bot_b',
+    } as Conversation;
+    for (const loop of ['turn', 'task'] as const) {
+      const text = buildSystemPrompt({
+        loop,
+        bot: bot(),
+        conversation: botDirect,
+        timeZone: 'Asia/Shanghai',
+        now: new Date(0),
+      });
+      expect(sectionBody(text, 'notes')).toContain('准确交代自己已经实现的部分');
+    }
+    const acp = buildAgentSessionPrompt({
+      bot: bot(),
+      conversation: conversation(),
+      tools: {
+        toolNames: ['send_message'],
+        nativeCapabilities: {},
+        toolName: (tool: string) => `mcp__kepcup__${tool}`,
+      },
+    });
+    expect(acp).not.toContain('准确交代自己已经实现的部分');
+  });
 });

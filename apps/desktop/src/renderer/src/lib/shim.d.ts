@@ -186,6 +186,24 @@ declare global {
       ): Promise<void>;
       /** 组件「在新窗口打开」（widget-window.md）：把 { messageId, card } 交给主进程开窗。 */
       openWidgetWindow(input: { messageId: string; card: unknown }): Promise<{ opened: boolean }>;
+      /**
+       * 左栏 Bot 双击「摘出独立对话窗口」：主进程按 botId 去重（已开则聚焦），窗口只
+       * 渲染该 Bot 的对话组件（`?kcWindow=bot&botId=…`）；入参在主进程重验。
+       */
+      openBotChatWindow(input: {
+        botId: string;
+        conversationId?: string;
+        title?: string;
+      }): Promise<{ opened: boolean }>;
+      /** 独立对话窗口：把设置深链交给主窗口打开设置页（本窗口不渲染设置页）。 */
+      openMainSettings(input: {
+        section?: string | null;
+        anchor?: string | null;
+      }): Promise<{ ok: boolean }>;
+      /** 主窗口：独立对话窗口请求打开设置页。 */
+      onOpenSettings(
+        callback: (payload: { section: string | null; anchor: string | null }) => void,
+      ): () => void;
       /** 组件窗口模式：主进程在 did-finish-load 后推送的启动载荷。 */
       onWidgetWindowPayload(
         callback: (payload: { messageId: string; card: unknown }) => void,

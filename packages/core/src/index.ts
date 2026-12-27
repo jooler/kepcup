@@ -76,7 +76,24 @@ export type {
   HostToolsContext,
   HostToolsProvider,
   HostPromptSectionProvider,
+  BotVisibilityHook,
+  ExtraBotsProvider,
+  RemoteDelegationPeer,
+  RemoteTargetResolution,
+  RemoteTargetQuery,
+  RemoteDelegationSubmitInput,
+  RemoteDelegationSubmitResult,
+  RemoteDelegationCancelInput,
+  RemoteDelegationOutcomeInput,
+  RemoteDelegationSeam,
 } from './principal/types.js';
+export {
+  createDesktopRemoteDelegationSeam,
+  createTeamRemoteDelegationSeam,
+  type DesktopRemoteDelegationSeamDeps,
+  type TeamRemoteDelegationHooks,
+  type TeamRemoteDelegationSeamDeps,
+} from './principal/remote-delegation.js';
 // C10 宿主贡献工具的宿主侧类型（团队层按它构造决议工具面）。
 export type { ToolDefinition, ToolResult } from './agent/types.js';
 // T9 只读缝（62.03 D137）：项目归属映射与账行形状（宿主分摊层用）。

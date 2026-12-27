@@ -66,9 +66,9 @@ describe('parseWindowState', () => {
 
 describe('windowVisibleOnDisplays', () => {
   test('accepts a window fully on the primary display', () => {
-    expect(
-      windowVisibleOnDisplays({ x: 100, y: 100, width: 800, height: 600 }, [PRIMARY]),
-    ).toBe(true);
+    expect(windowVisibleOnDisplays({ x: 100, y: 100, width: 800, height: 600 }, [PRIMARY])).toBe(
+      true,
+    );
   });
 
   test('accepts a window on a secondary display (multi-monitor)', () => {
@@ -84,15 +84,15 @@ describe('windowVisibleOnDisplays', () => {
   });
 
   test('rejects a window entirely off every display (unplugged monitor)', () => {
-    expect(
-      windowVisibleOnDisplays({ x: 5000, y: 5000, width: 800, height: 600 }, [PRIMARY]),
-    ).toBe(false);
+    expect(windowVisibleOnDisplays({ x: 5000, y: 5000, width: 800, height: 600 }, [PRIMARY])).toBe(
+      false,
+    );
   });
 
   test('rejects a tiny corner peek that leaves the title bar unreachable', () => {
-    expect(
-      windowVisibleOnDisplays({ x: 1900, y: 1060, width: 800, height: 600 }, [PRIMARY]),
-    ).toBe(false);
+    expect(windowVisibleOnDisplays({ x: 1900, y: 1060, width: 800, height: 600 }, [PRIMARY])).toBe(
+      false,
+    );
   });
 });
 
@@ -130,13 +130,30 @@ describe('resolveWindowOptions', () => {
       }),
     ).toEqual({ x: 10, y: 10, width: 375, height: 600, maximized: false });
 
-    expect(
-      resolveWindowOptions({ x: 9000, y: 9000, width: 800, height: 600 }, [PRIMARY]),
-    ).toEqual({
+    expect(resolveWindowOptions({ x: 9000, y: 9000, width: 800, height: 600 }, [PRIMARY])).toEqual({
       width: DEFAULT_WINDOW_WIDTH,
       height: DEFAULT_WINDOW_HEIGHT,
       maximized: false,
     });
+  });
+
+  test('custom default size (bot chat window) is honored and clamped to min', () => {
+    expect(
+      resolveWindowOptions(null, [PRIMARY], {
+        minWidth: 420,
+        minHeight: 480,
+        defaultWidth: 960,
+        defaultHeight: 760,
+      }),
+    ).toEqual({ width: 960, height: 760, maximized: false });
+    expect(
+      resolveWindowOptions(null, [PRIMARY], {
+        minWidth: 420,
+        minHeight: 480,
+        defaultWidth: 200,
+        defaultHeight: 300,
+      }),
+    ).toEqual({ width: 420, height: 480, maximized: false });
   });
 });
 

@@ -18,6 +18,7 @@
     type ChatDisplayToggleKey,
   } from '../chats/chat-display';
   import { hasNonButlerBot, showButlerSetting } from '../sidebar/butler';
+  import { showBotPairsSetting } from '../bot-pairs/bot-pairs-view';
   import { chatDisplay } from '../chats/chat-display.svelte';
 
   /**
@@ -86,6 +87,15 @@
   /** 行标签与提示以设置目录条目为单一来源（与设置卡 / 工具读同一份定义）。 */
   const showButlerEntry = getSettingItem('general.show-butler');
   const showButlerField = showButlerEntry?.fields[0];
+  /** 「显示数字员工之间的对话」行：始终可设置；打开后左栏显示 Bot↔Bot 对话分组。 */
+  let showBotPairsOverride = $state<boolean | null>(null);
+  const showBotPairs = $derived(
+    showBotPairsOverride !== null
+      ? showBotPairsOverride
+      : showBotPairsSetting(settingsStore.settings),
+  );
+  const showBotPairsEntry = getSettingItem('general.show-bot-pairs');
+  const showBotPairsField = showBotPairsEntry?.fields[0];
 
   $effect(() => {
     const settings = settingsStore.settings;
@@ -97,6 +107,9 @@
       }
       if (showButlerOverride !== null && showButlerSetting(settings) === showButlerOverride) {
         showButlerOverride = null;
+      }
+      if (showBotPairsOverride !== null && showBotPairsSetting(settings) === showBotPairsOverride) {
+        showBotPairsOverride = null;
       }
     }
   });
@@ -167,6 +180,27 @@
     }
   }
 
+  /**
+   * 「显示数字员工之间的对话」开关：保存到全局设置后，左栏据此显示 / 隐藏 Bot↔Bot 对话分组。
+   * 与「显示管家」同流程：写入后核对回读，core 未落库就提示并回滚乐观态。
+   */
+  async function toggleShowBotPairs(checked: boolean): Promise<void> {
+    showBotPairsOverride = checked;
+    try {
+      const next = await settingsStore.update({ showBotPairs: checked });
+      if (next.showBotPairs !== checked) {
+        showBotPairsOverride = null;
+        toast.error(t('settings.showBotPairsPersistFailed'));
+      }
+    } catch (error) {
+      showBotPairsOverride = null;
+      toast.error(
+        t('settings.showBotPairsPersistFailed') +
+          (error instanceof Error && error.message ? `（${error.message}）` : ''),
+      );
+    }
+  }
+
   function chatDisplayLabel(key: ChatDisplayLockedKey | ChatDisplayToggleKey): string {
     return t(`settings.chatDisplay.${key}` as MessageKey);
   }
@@ -219,10 +253,33 @@
             {settingFieldText(showButlerEntry.id, showButlerField.name, showButlerField.label)}
           </Label>
           <span class="text-xs text-muted-foreground">
+            {settingFieldHint(showButlerEntry.id, showButlerField.name, showButlerField.hint ?? '')}
+          </span>
+        </span>
+      </label>
+    {/if}
+    {#if showBotPairsEntry && showBotPairsField}
+      <!-- 显示数字员工之间的对话：默认关闭；打开后左栏显示 Bot↔Bot 对话分组，
+           不影响委派、消息与对话记录。 -->
+      <label class="flex items-start gap-3" data-settings-anchor="general-show-bot-pairs">
+        <Checkbox
+          checked={showBotPairs}
+          onCheckedChange={(checked) => void toggleShowBotPairs(checked === true)}
+          data-testid="settings-show-bot-pairs"
+        />
+        <span class="grid gap-0.5">
+          <Label class="font-medium">
+            {settingFieldText(
+              showBotPairsEntry.id,
+              showBotPairsField.name,
+              showBotPairsField.label,
+            )}
+          </Label>
+          <span class="text-xs text-muted-foreground">
             {settingFieldHint(
-              showButlerEntry.id,
-              showButlerField.name,
-              showButlerField.hint ?? '',
+              showBotPairsEntry.id,
+              showBotPairsField.name,
+              showBotPairsField.hint ?? '',
             )}
           </span>
         </span>

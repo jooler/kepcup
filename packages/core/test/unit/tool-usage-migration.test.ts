@@ -172,6 +172,17 @@ describe('0073 tool_usage_ledger migration', () => {
       db.exec('drop index if exists delegations_exchange;');
       db.exec('drop index if exists conversations_one_pair_per_bots;');
       db.exec('alter table conversations drop column pair_key;');
+      // 0097（跨实例委派）的新表 / 索引 / 增量列同位置摘除，否则回拨后重放 0097
+      // 会因表 / 索引 / 列已存在失败；0098 追加的 delegations.remote_principal_id 同理。
+      // 先删索引再删列（列被索引引用时 DROP COLUMN 会失败）。
+      db.exec('drop table if exists remote_delegations;');
+      db.exec('drop index if exists delegations_remote_ref;');
+      db.exec('alter table delegations drop column remote_direction;');
+      db.exec('alter table delegations drop column remote_server_id;');
+      db.exec('alter table delegations drop column remote_server_name;');
+      db.exec('alter table delegations drop column remote_peer_name;');
+      db.exec('alter table delegations drop column remote_delegation_id;');
+      db.exec('alter table delegations drop column remote_principal_id;');
       db.pragma('user_version = 72');
       db.prepare(
         `insert into usage_ledger (id, run_id, bot_id, conversation_id, loop_type, provider, model,

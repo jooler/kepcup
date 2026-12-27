@@ -970,6 +970,66 @@ html.wco [data-streamdown='table-fullscreen'] {
 }
 
 /*
+ * 表格 chrome 在「自定义底色」容器里跟着容器前景色走：
+ * streamdown 的 table theme 用页面主题语义 token（wrapper / container 的
+ * bg-background + border-border、thead 的 bg-muted/80、行悬停 hover:bg-muted/50、
+ * 工具条 bg-muted/80、按钮的 text-muted-foreground + hover:bg-muted）——这些描述的是
+ * 页面表面，不是容器自身的底色，落在下列两处就会撞色：
+ *
+ * - 用户气泡 / Bot↔Bot 交换会话的发起方气泡（[data-user-markdown]）：底色是 Bot
+ *   强调色、文字是对比色。亮色主题 +「黑白」强调色是深底浅字，浅色的 bg-background
+ *   表格卡片上再叠继承来的浅字（td/th 已收回 currentColor），表格内容几乎看不清。
+ * - 提问卡正文（[data-question-markdown]）：卡片明暗取反，.question-card-inverted
+ *   只换了 background / foreground 等变量、没换 --muted，thead / 工具条 / 行悬停
+ *   读到的仍是页面主题的 --muted，与卡片文字同样撞色。
+ *
+ * 统一按容器当前前景色（currentColor）混出边框 / 底色 / 悬停：任一主题、任一
+ * 强调色、任一取反方向下表格 chrome 都与文字同步取色，不写死色值、不用 !important。
+ */
+[data-user-markdown] [data-streamdown='table-wrapper'],
+[data-question-markdown] [data-streamdown='table-wrapper'] {
+  background: transparent;
+  border-color: color-mix(in oklab, currentColor 22%, transparent);
+}
+[data-user-markdown] [data-streamdown-table],
+[data-question-markdown] [data-streamdown-table] {
+  background: transparent;
+  border-color: color-mix(in oklab, currentColor 22%, transparent);
+}
+[data-user-markdown] [data-streamdown-table] thead,
+[data-question-markdown] [data-streamdown-table] thead {
+  background: color-mix(in oklab, currentColor 8%, transparent);
+}
+[data-user-markdown] [data-streamdown-table] tr,
+[data-question-markdown] [data-streamdown-table] tr {
+  border-color: color-mix(in oklab, currentColor 16%, transparent);
+}
+[data-user-markdown] [data-streamdown-table] tbody tr:hover,
+[data-question-markdown] [data-streamdown-table] tbody tr:hover {
+  background: color-mix(in oklab, currentColor 6%, transparent);
+}
+[data-user-markdown] [data-streamdown='table-toolbar'],
+[data-question-markdown] [data-streamdown='table-toolbar'] {
+  background: color-mix(in oklab, currentColor 7%, transparent);
+  border-color: color-mix(in oklab, currentColor 20%, transparent);
+}
+[data-user-markdown] [data-streamdown='table-toolbar'] button,
+[data-question-markdown] [data-streamdown='table-toolbar'] button {
+  color: inherit;
+  opacity: 0.7;
+}
+[data-user-markdown] [data-streamdown='table-toolbar'] button:hover,
+[data-question-markdown] [data-streamdown='table-toolbar'] button:hover {
+  color: inherit;
+  opacity: 1;
+  background: color-mix(in oklab, currentColor 14%, transparent);
+}
+[data-user-markdown] [data-streamdown='table-toolbar'] button:disabled,
+[data-question-markdown] [data-streamdown='table-toolbar'] button:disabled {
+  opacity: 0.4;
+}
+
+/*
  * 群头像马赛克字影：朝向中心 1px，颜色与主题相反（亮色用深影、暗色用浅影）。
  * 挂在字形 SVG / 字母上，不是瓦片容器的 box-shadow。偏移由 --group-avatar-sx/sy 注入。
  */

@@ -553,10 +553,15 @@ test('narrow layout: deep links in detail, Esc layering, focus containment, layo
     await expect(settingsPage).toHaveCount(0);
     // 宽屏设置弹框开着时拉窄：弹框不留在窄屏里。
     await resizeWindow(app, 1280, 840);
+    // sidebar-search-button 在窄屏 AppSidebar 里也挂载（Playwright 仍视为可见），不能当宽屏信号；
+    // 必须等窄屏外壳真正卸载，否则 Ctrl+K 可能先开窄屏层、切宽后再开宽屏弹框，出现两个输入框。
+    await expect(page.locator('[data-testid="narrow-shell"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="sidebar-search-button"]')).toBeVisible();
     await page.keyboard.press('ControlOrMeta+k');
-    await page.locator('[data-testid="global-search-input"]:visible').fill('默认模型');
-    await page.locator('[data-testid^="global-search-item-settings-"]').first().click();
+    const wideSearch = page.locator('[data-testid="global-search-dialog"]');
+    await expect(wideSearch).toBeVisible();
+    await wideSearch.locator('[data-testid="global-search-input"]').fill('默认模型');
+    await wideSearch.locator('[data-testid^="global-search-item-settings-"]').first().click();
     await expect(page.locator('[data-testid="settings-page"]')).toBeVisible();
     await page.locator('[data-testid="settings-nav-hardware"]').click();
     await resizeWindow(app, 375, 812);

@@ -88,6 +88,7 @@ beforeEach(() => {
   listResult = [];
   botPairs.pairs = [];
   botPairs.openConversationId = null;
+  botPairs.setActive(true);
 });
 
 describe('botPairs store（Bot 对话分组数据）', () => {
@@ -172,10 +173,51 @@ describe('botPairs store（Bot 对话分组数据）', () => {
     expect(botPairs.pairs.map((item) => item.conversation.id)).toEqual(['conv_2']);
   });
 
+  it('setActive(false) 后 refresh 与事件重拉跳过；重新激活并刷新可恢复', async () => {
+    botPairs.start();
+    botPairs.setActive(false);
+    calls.length = 0;
+    listResult = [
+      { conversation: conversation('conv_off', { lastMessageAt: 100 }), activeDelegationCount: 0 },
+    ];
+    await botPairs.refresh();
+    emit('delegation.updated', { delegation: {} });
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    expect(calls.filter((call) => call.method === 'conversations.listPairs')).toHaveLength(0);
+
+    botPairs.setActive(true);
+    await botPairs.refresh();
+    expect(calls.filter((call) => call.method === 'conversations.listPairs')).toHaveLength(1);
+    expect(botPairs.pairs.map((item) => item.conversation.id)).toEqual(['conv_off']);
+  });
+
   it('open / close 控制详情覆盖层开关', () => {
     botPairs.open('conv_1');
     expect(botPairs.openConversationId).toBe('conv_1');
     botPairs.close();
     expect(botPairs.openConversationId).toBeNull();
+  });
+
+  it('跨实例委派隐藏配对会话（pair_key 带 |remote:）不进列表且不触发事件重拉', async () => {
+    listResult = [
+      {
+        conversation: conversation('conv_remote', {
+          pairKey: 'owner:|bot_a:bot_b|remote:inbound:hash1',
+        }),
+        activeDelegationCount: 0,
+      },
+      { conversation: conversation('conv_local'), activeDelegationCount: 0 },
+    ];
+    botPairs.start();
+    await botPairs.refresh();
+    expect(botPairs.pairs.map((item) => item.conversation.id)).toEqual(['conv_local']);
+    calls.length = 0;
+    emit('conversation.updated', {
+      conversation: conversation('conv_remote2', {
+        pairKey: 'owner:|bot_a:bot_b|remote:inbound:hash1',
+      }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(calls.filter((call) => call.method === 'conversations.listPairs')).toHaveLength(0);
   });
 });

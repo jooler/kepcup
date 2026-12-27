@@ -178,6 +178,8 @@ export function startCoreProcess(options: StartCoreProcessOptions = {}): void {
         services.computerRpc.bind(platformServer);
         // 电源控制（docs/design/70-macos-power-helper.md）：端口 B powerControl.invoke。
         services.powerRpc.bind(platformServer);
+        // 跨实例 Bot 发现：端口 B teamDirectory.listBots（团队服务器可见 Bot）。
+        services.teamDirectoryRpc.bind(platformServer);
         // The main process creates the window once it sees a terminal status.
         services.pushStatusTo(platformServer);
         // P13 任务 3: the main process reconciles the OS login item with the

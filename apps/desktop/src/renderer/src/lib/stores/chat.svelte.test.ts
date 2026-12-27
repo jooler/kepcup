@@ -156,9 +156,16 @@ describe('团队切片侧栏绿点（D153）', () => {
 });
 
 describe('侧栏事件路径（v2.3）', () => {
-  it('bot_direct 交换会话的更新不进左栏', () => {
+  it('bot_direct 交换会话的更新不进左榜', () => {
     emit('conversation.updated', { conversation: conversationRow('bot_direct', 'conv_ex') });
     expect(chat.conversations.map((c) => c.id)).not.toContain('conv_ex');
+  });
+
+  it('跨实例委派隐藏会话（remote_delegation）的更新也不进左栏', () => {
+    emit('conversation.updated', {
+      conversation: conversationRow('remote_delegation', 'conv_remote'),
+    });
+    expect(chat.conversations.map((c) => c.id)).not.toContain('conv_remote');
   });
 
   it('普通直聊的更新照常进左栏（对照）', () => {

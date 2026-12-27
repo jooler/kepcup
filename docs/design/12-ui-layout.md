@@ -105,6 +105,15 @@
 >
 > **D116 修订（三 tab）**：头部资料卡之下新增手写 tab 条——**任务**（默认首个 tab；该 Bot 拉起的所有任务集中列表，进行中 / 已完成分组，行点击开主区任务详情页，tab 触发器显示进行中数）/ **组件**（卡片化条目，点击直接运行组件本体，D117）/ **配置**（原「详情」二级菜单；2026-12-17 改名并移至末位，首页只保留工作目录 / 模型与智能体 / 插件三项，其余配置收进「详情」入口行点击进入的二级页面）。深链（设置卡锚点、回执卡「全部定时任务」）归位配置 tab 再下钻。见 [56](56-task-steering-and-bot-detail-tabs.md) §2–§3。**后续修订**：第四个 tab「便签」（2026-11-12，仅私聊）与第五个 tab「文件夹」（D154，Bot Home，所有对话类型）见 56 §2.1 / §2.2。
 
+## 独立对话窗口（Bot 摘出）
+
+- **入口**：左栏单 Bot 直聊条目双击（仅桌面端；只接受 `direct` 会话，项目组 / dm / 卡片 / Bot 间配对、已删除 Bot 占位行不开窗）。单击切会话行为不变。
+- **窗口语义**：同一 Bot 只开一个窗口，再次双击聚焦现有窗口（最小化则先还原）。窗口只渲染该 Bot 的对话组件（`ChatView` + 消息列表 / 输入坞 / 附件 / 语音 / 审批 / 会话内二级浮层），**无左栏、无右栏、无设置页**；窗口自带一份 core 连接（端口 A 多客户端广播），与主窗口各自同步同一会话。
+- **自绘标题栏**：去掉系统默认标题栏，由 `ChatView` 的 detached 头部充当拖拽区（`app-drag`），保留现有药丸 / 权限按钮视觉：Bot 药丸按钮**移除点击行为**（不再开合右栏 / Bot 详情），macOS 水平居中；Windows / Linux 移到左侧。权限按钮（`PermissionModeMenu`）移到右侧，Windows / Linux 用 `wco-inset-end` 给原生 caption 三键让位。窗口保留系统原生圆角、边框、阴影与最小化 / 最大化 / 关闭三键：macOS 走 `titleBarStyle: 'hiddenInset'` 保留红绿灯；Windows / Linux 走 `titleBarStyle: 'hidden'` + 透明 `titleBarOverlay`（Window Controls Overlay，与主窗口同款）。
+- **尺寸记忆**：窗口位置 / 尺寸按 Bot 分别落 `<userData>/bot-chat-window-<hash>.json`（多显示器失效回退默认 960×760，最小 420×480）；关闭即销毁（不像主窗口收进托盘）。
+- **设置深链**：对话窗口不渲染设置页；会话内「去设置」等深链交给主进程让主窗口聚焦并打开对应分区 / 锚点（`window:openMainSettings` → 主窗口 `open-settings`）。
+- **接线**：主进程 `BotChatWindowHost`（`bot-chat-window.ts` 纯逻辑 + `bot-chat-window-electron.ts` 装配）；渲染入口 `?kcWindow=bot&botId=…[&conversationId=…]` 在 `main.ts` 分流到 `BotChatWindowApp`（不打 mac vibrancy 透明标）。
+
 ## 交互反馈
 
 > **D75 修订**：

@@ -4,6 +4,7 @@ import {
   botSchema,
   conversationSchema,
   delegationSchema,
+  remoteDelegationStatusSchema,
   envInstallSchema,
   episodeSchema,
   environmentProgressPayloadSchema,
@@ -648,12 +649,32 @@ export const platformRemoteStatePayloadSchema = remoteAnchorStatePayloadSchema.e
 });
 export type PlatformRemoteStatePayload = z.infer<typeof platformRemoteStatePayloadSchema>;
 
+/**
+ * 跨实例委派平台事件（core → 主进程）：反向委派在本机执行的状态 / 终态，经此事件
+ * 交主进程回传成员 RPC `team.bots.localDelegations.report`。
+ */
+export const platformTeamDelegationPayloadSchema = z.strictObject({
+  serverHash: z.string().min(1),
+  requestId: z.string().min(1),
+  status: remoteDelegationStatusSchema,
+  localDelegationId: z.string().min(1).optional(),
+  resultExcerpt: z.string().optional(),
+  errorText: z.string().optional(),
+});
+export type PlatformTeamDelegationPayload = z.infer<typeof platformTeamDelegationPayloadSchema>;
+
+/** 本地 Bot 名册有变动（主进程防抖 500ms 后重报 `localBots.report`）。 */
+export const platformLocalBotsChangedPayloadSchema = z.strictObject({});
+export type PlatformLocalBotsChangedPayload = z.infer<typeof platformLocalBotsChangedPayloadSchema>;
+
 export const platformEventSchemas = {
   'platform.notify': platformNotifyPayloadSchema,
   'platform.unattended': platformUnattendedPayloadSchema,
   'platform.autostart': platformAutostartPayloadSchema,
   'share.targets.changed': platformShareTargetsChangedPayloadSchema,
   'platform.remoteState': platformRemoteStatePayloadSchema,
+  'platform.teamDelegation': platformTeamDelegationPayloadSchema,
+  'platform.localBotsChanged': platformLocalBotsChangedPayloadSchema,
 } as const;
 export type PlatformEventName = keyof typeof platformEventSchemas;
 export const PLATFORM_EVENT_NAMES = Object.keys(platformEventSchemas) as PlatformEventName[];

@@ -24,6 +24,11 @@ export interface RpcCaller {
   principalId: string;
   /** Device the call originates from, when the host knows one. */
   deviceId?: string;
+  /**
+   * 连接 id（跨实例委派定向投递 / 名册归属用）：团队端成员连接一行一个，桌面端
+   * 由主进程在绑定连接时注入。调用方未提供时缺省。
+   */
+  connectionId?: string;
 }
 
 const storage = new AsyncLocalStorage<RpcCaller>();

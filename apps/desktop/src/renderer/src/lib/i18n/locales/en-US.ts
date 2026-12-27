@@ -2266,6 +2266,11 @@ export const enUS = {
   'relay.sentBy': 'Relayed by {name}',
   'delegation.openBotChat': 'Open chat with {name}',
   'delegation.closeExchange': 'Close chat',
+  'delegation.remoteTaskTitle': 'Delegated task',
+  'delegation.remoteStatusTitle': 'Status',
+  'delegation.remoteResultTitle': 'Result',
+  'delegation.remoteErrorTitle': 'Failure reason',
+  'delegation.remoteServerLabel': 'Server: {server}',
   'task.loading': 'Loading task history…',
   'task.title': 'Task “{title}”',
   'task.titleWithOwner': "{name}'s task “{title}”",
@@ -3236,6 +3241,8 @@ export const enUS = {
     "Couldn't save the workbench toggle. Restart the app and try again.",
   'settings.showButlerPersistFailed':
     "Couldn't save the butler display toggle. Restart the app and try again.",
+  'settings.showBotPairsPersistFailed':
+    "Couldn't save the digital-employee conversations toggle. Restart the app and try again.",
   'workbench.nudge.title': 'Scheduled tasks are piling up',
   'workbench.nudge.body':
     'The digital employee now has more than 3 scheduled tasks. Open the workbench to see and arrange them all in one place, more efficiently. Enable the workbench?',
@@ -3593,7 +3600,7 @@ export const enUS = {
   'browserReal.saveFailed': 'Save failed: {error}',
   'browserReal.installExtension': 'Download browser extension',
   'browserReal.installExtensionHint':
-    'Download the extension package (zip) and unzip it, open edge://extensions in Edge, turn on “Developer mode” → “Load unpacked” and pick the unzipped folder; then open the extension popup and paste the pairing code.',
+    'Download the extension package (zip) and unzip it, open the extensions page in Chrome or Edge (chrome://extensions / edge://extensions), turn on “Developer mode” → “Load unpacked” and pick the unzipped folder; then open the extension popup and paste the pairing code.',
   'browserReal.installExtensionFailed':
     'Could not open the extension download link. Download it manually: {url}',
   'browserReal.relay': 'Local relay (127.0.0.1 only)',
@@ -4302,6 +4309,8 @@ export const enUS = {
   'botWidget.loading': 'Loading widget…',
   'botWidget.loadFailed': "Couldn't load this widget",
   'botWidget.retry': 'Retry',
+  'botChatWindow.loading': 'Opening conversation…',
+  'botChatWindow.loadFailed': "Couldn't open this bot's conversation",
   'botWidget.reload': 'Reload widget',
   'botWidget.sourceTruncated':
     'Source is too long; only the first 20,000 characters are shown. The running widget is the source of truth.',
@@ -5071,6 +5080,13 @@ export const enUS = {
   'settingsItem.general.show-butler.field.enabled': 'Show butler',
   'settingsItem.general.show-butler.field.enabled.hint':
     'Show the butler conversation in the left sidebar. Turning this off only hides the sidebar entry; butler chats, the workbench and approvals keep working.',
+  'settingsItem.general.show-bot-pairs.title': 'Show conversations between digital employees',
+  'settingsItem.general.show-bot-pairs.summary':
+    'Show the digital-employee conversations group in the left sidebar; off by default',
+  'settingsItem.general.show-bot-pairs.field.enabled':
+    'Show conversations between digital employees',
+  'settingsItem.general.show-bot-pairs.field.enabled.hint':
+    'Show the digital-employee conversations group in the left sidebar. This only affects the sidebar entry; delegations, messages and chat history keep working.',
   'settingsItem.general.conversation-compaction.title': 'Conversation context compaction',
   'settingsItem.general.conversation-compaction.summary':
     'Long conversations roll earlier content into one summary, keeping context bounded and cache hits high',

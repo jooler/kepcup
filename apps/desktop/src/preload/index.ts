@@ -299,6 +299,37 @@ const api = {
   openWidgetWindow: (input: { messageId: string; card: unknown }): Promise<{ opened: boolean }> =>
     ipcRenderer.invoke('window:openWidget', input),
   /**
+   * 左栏 Bot 双击「摘出独立对话窗口」：主进程按 botId 去重（已开则聚焦），窗口只渲染该
+   * Bot 的对话组件（`?kcWindow=bot&botId=…`）；入参在主进程重验。
+   */
+  openBotChatWindow: (input: {
+    botId: string;
+    conversationId?: string;
+    title?: string;
+  }): Promise<{ opened: boolean }> => ipcRenderer.invoke('window:openBotChat', input),
+  /** 独立对话窗口里的设置深链交给主窗口打开设置页（对话窗口不渲染设置页）。 */
+  openMainSettings: (input: {
+    section?: string | null;
+    anchor?: string | null;
+  }): Promise<{ ok: boolean }> => ipcRenderer.invoke('window:openMainSettings', input),
+  /** 主窗口：独立对话窗口请求打开设置页（window:openMainSettings → 主进程转发）。 */
+  onOpenSettings: (
+    callback: (payload: { section: string | null; anchor: string | null }) => void,
+  ): (() => void) => {
+    const listener = (
+      _event: unknown,
+      payload: { section?: string | null; anchor?: string | null },
+    ) =>
+      callback({
+        section: payload?.section ?? null,
+        anchor: payload?.anchor ?? null,
+      });
+    ipcRenderer.on('open-settings', listener);
+    return () => {
+      ipcRenderer.removeListener('open-settings', listener);
+    };
+  },
+  /**
    * 组件窗口的启动载荷（主进程在 did-finish-load 后推送一次；窗口模式渲染层据此挂
    * WidgetRuntime）。只在该窗口模式页面上监听。
    */

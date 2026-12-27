@@ -86,6 +86,13 @@ export async function approvalAudienceOf(
       if (!isPair) delegation = await deps.delegations.byExchange(current);
     }
     if (delegation === null) break;
+    if (delegation.remoteDirection === 'inbound') {
+      // 反向入站委派：fromConversationId 是远端会话 id（不属于本地界面），
+      // 不加进可见受众，也不沿它继续上溯；只保留本地执行方 / 交换会话。
+      if (delegation.toConversationId !== null) ids.add(delegation.toConversationId);
+      if (delegation.exchangeConversationId !== null) ids.add(delegation.exchangeConversationId);
+      break;
+    }
     ids.add(delegation.fromConversationId);
     if (delegation.toConversationId !== null) ids.add(delegation.toConversationId);
     if (delegation.exchangeConversationId !== null) ids.add(delegation.exchangeConversationId);

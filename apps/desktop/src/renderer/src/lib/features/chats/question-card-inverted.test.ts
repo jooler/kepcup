@@ -73,6 +73,13 @@ describe('提问卡明暗取反样式', () => {
     // 原生控件（多选框 / 下拉 / 卡内滚动条）跟随卡片自身明暗，而不是应用主题。
     expect(base).toContain('color-scheme: dark');
     expect(dark).toContain('color-scheme: light');
+
+    // --muted 同样取反：streamdown 的表格 thead / 行悬停 / 工具条等用 bg-muted，
+    // 不随卡片翻转的话，亮色主题的深底卡上表头会落回页面主题的白色底（浅字看不清）。
+    const baseMuted = Number(/oklch\(\s*([\d.]+)/.exec(varValue(base, 'muted'))?.[1]);
+    const darkMuted = Number(/oklch\(\s*([\d.]+)/.exec(varValue(dark, 'muted'))?.[1]);
+    expect(baseMuted).toBeLessThan(0.4);
+    expect(darkMuted).toBeGreaterThan(0.9);
   });
 
   it('两张卡的取反样式逐字一致（防止只改一处导致主/对话卡观感漂移）', () => {

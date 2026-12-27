@@ -44,6 +44,10 @@
   import { teamContext } from '$lib/features/team/team-context.svelte';
   import TeamConversationsGroup from '$lib/features/team/TeamConversationsGroup.svelte';
   import BotPairsSection from '$lib/features/bot-pairs/BotPairsSection.svelte';
+  import {
+    showBotPairsSetting,
+    sidebarHasVisibleConversations,
+  } from '$lib/features/bot-pairs/bot-pairs-view';
   import { awayState } from '$lib/features/team/away-state.svelte';
   import MemberAvatar from '$lib/features/team/MemberAvatar.svelte';
   import AddFriendDialog from '$lib/features/team/AddFriendDialog.svelte';
@@ -67,6 +71,7 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { chat, type ConversationView } from '$lib/stores/chat.svelte';
   import { botPairs } from '$lib/stores/bot-pairs.svelte';
+  import { detachedBotWindowRequest } from '$lib/features/chats/detached-bot-window';
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
   import { permissions } from '$lib/stores/permissions.svelte';
@@ -245,7 +250,6 @@
   // 订阅 task.updated 增量维护，start() 自身幂等。
   $effect(() => {
     botActiveTasks.start();
-    botPairs.start();
   });
 
   // 扩展中心「待安装」角标：待安装记录从 localStorage 读入；启动时拉一次已安装
@@ -487,6 +491,20 @@
   }
 
   /**
+   * 左栏 Bot 条目双击：把该 Bot 的对话摘出为独立窗口（只渲染对话组件，无左栏 / 右栏）。
+   * 同 Bot 已开时主进程聚焦现有窗口；不改变单击切会话的现有行为。
+   */
+  async function openBotInWindow(conversation: ConversationView): Promise<void> {
+    const request = detachedBotWindowRequest(conversation, ENDPOINT_KIND);
+    if (request === null) return;
+    try {
+      await window.kepcup.openBotChatWindow(request);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t('botChatWindow.loadFailed'));
+    }
+  }
+
+  /**
    * 左栏「进行中任务数」徽标：先走条目正常的打开行为（选中该 Bot 对话），再展开
    * 右栏并激活「任务」tab——现成入口直接看这个 Bot 正在跑什么。请求带目标对话
    * id，RightPanel 等切换完成才消费（见 shell.openBotTasks）。
@@ -632,11 +650,29 @@
     partitionSidebarConversations(sidebarConversations, showButler),
   );
   const butlerConversations = $derived(sidebarPartition.butler);
-  /** 左栏是否还有可见对话：只有管家且关闭显示时按空列表处理（不残留空组 / 分隔线）。 */
+  /** 设置 → 通用 →「显示数字员工之间的对话」（默认关闭）：打开才在左栏挂载 Bot 对话分组。 */
+  const showBotPairs = $derived(showBotPairsSetting(settingsStore.settings));
+  // 左栏「Bot 对话」分组默认隐藏：仅在开关打开时才激活并预热配对会话 store
+  // （start() 自身幂等；重新打开时补一次 refresh）；关闭时停掉后台事件重拉，
+  // 不预热、不发无谓请求。配对会话数据本身保留，重新打开即恢复显示。
+  $effect(() => {
+    if (showBotPairs) {
+      botPairs.setActive(true);
+      botPairs.start();
+      void botPairs.refresh();
+    } else {
+      botPairs.setActive(false);
+    }
+  });
+  /** 左栏是否还有可见对话：只有管家且关闭显示时按空列表处理（不残留空组 / 分隔线）；
+   *  配对会话仅在开关打开时计入。 */
   const hasVisibleConversations = $derived(
-    butlerConversations.length > 0 ||
-      sidebarPartition.others.length > 0 ||
-      botPairs.pairs.length > 0,
+    sidebarHasVisibleConversations({
+      butlerCount: butlerConversations.length,
+      otherCount: sidebarPartition.others.length,
+      showBotPairs,
+      pairCount: botPairs.pairs.length,
+    }),
   );
   const sectionLayout = $derived(
     layoutSidebarSections(
@@ -1262,6 +1298,11 @@
       class="app-no-drag group/conversation relative flex w-full items-center"
       role="presentation"
       oncontextmenu={(event) => openContextMenu(event, conversation.id)}
+      ondblclick={(event) => {
+        if (detachedBotWindowRequest(conversation, ENDPOINT_KIND) === null) return;
+        event.preventDefault();
+        void openBotInWindow(conversation);
+      }}
       data-testid={`conversation-row-${conversation.id}`}
     >
       <!-- [&_svg]:size-auto 解开 MenuButton 基础样式 [&_svg]:size-4 的钉死：
@@ -1625,6 +1666,12 @@
                             ? 'true'
                             : undefined}
                           onclick={() => void selectConversation(conversation.id)}
+                          ondblclick={(event) => {
+                            if (detachedBotWindowRequest(conversation, ENDPOINT_KIND) === null)
+                              return;
+                            event.preventDefault();
+                            void openBotInWindow(conversation);
+                          }}
                           oncontextmenu={(event) => openContextMenu(event, conversation.id)}
                           data-testid={`conversation-item-${conversation.id}`}
                         >
@@ -1682,7 +1729,9 @@
                   {/each}
                 </Sidebar.Menu>
               {/each}
-              <BotPairsSection collapsed />
+              {#if showBotPairs}
+                <BotPairsSection collapsed />
+              {/if}
             {:else}
               {#if sectionLayout.showHeaders && butlerConversations.length > 0}
                 <!-- 管家不归属任何分组，固定在分组标题之上。 -->
@@ -1777,8 +1826,11 @@
                 {/each}
               </div>
             {/if}
-            <!-- D157：Bot↔Bot 持久配对会话分组（本机会话之下、团队分组之上）。 -->
-            <BotPairsSection />
+            {#if showBotPairs}
+              <!-- D157：Bot↔Bot 持久配对会话分组（本机会话之下、团队分组之上；
+                   默认隐藏，设置 → 通用 →「显示数字员工之间的对话」打开后显示）。 -->
+              <BotPairsSection />
+            {/if}
             <!-- T7 融合视图：团队会话分组（本机分组之下；未融合时不渲染）。 -->
             <TeamConversationsGroup {collapsed} />
           {/if}

@@ -5,6 +5,7 @@
   import { connections } from '$lib/rpc/connections.svelte';
   import { chat } from '$lib/stores/chat.svelte';
   import { getChatSession } from './chat-session-context';
+  import { detachedChatHeaderClasses, detachedChatHeaderLayout } from './chat-detached-header';
   import { isSingleBotConversation } from './single-bot-conversation';
   import { shell } from '$lib/stores/shell.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
@@ -39,6 +40,8 @@
    * 份 chatBody snippet，一份代码两处渲染。
    */
   const session = getChatSession();
+  /** 独立对话窗口（左栏 Bot 双击摘出）：无左栏 / 右栏，自绘标题栏，药丸去点击、权限按钮移右侧。 */
+  let { detached = false }: { detached?: boolean } = $props();
   const current = $derived(session.view);
   const hasMessages = $derived((current?.messages.length ?? 0) > 0);
   const isProject = $derived(current?.conversation.type === 'project');
@@ -130,10 +133,15 @@
   // 窄屏（33-narrow-layout）：无右栏分栏，药丸点击开 Bot 详情覆盖层；顶部
   // 左上角是「返回列表」按钮（macOS 让出红绿灯占位）。本组件只在已选中会话
   // 时被 NarrowShell 渲染，空态分支窄屏不可达。
-  const narrow = $derived(narrowLayout.narrow);
+  const narrow = $derived(!detached && narrowLayout.narrow);
   // Bot 详情走全屏覆盖层：窄屏，或宽屏但窗口放不下并排右栏（sidebar-layout.ts）。
   const panelOverlay = $derived(sidebarLayout.panelAsOverlay);
   const isMac = IS_MAC_DESKTOP;
+  const detachedHeader = $derived.by(() => {
+    if (!detached) return null;
+    const layout = detachedChatHeaderLayout({ isMac });
+    return { layout, classes: detachedChatHeaderClasses(layout) };
+  });
 
   /**
    * 父视图级文件拖拽附加（file-drop.svelte.ts）：单聊分支整片区域拖入文件即
@@ -221,6 +229,28 @@
   <MediaLightbox />
 {/snippet}
 
+<!-- 独立对话窗口标题栏里的 Bot 药丸：仅展示（点击行为已移除），落在拖拽区里，
+     视觉沿用主窗口药丸（圆角 / 毛玻璃 / 阴影 / 头像与名称）。 -->
+{#snippet detachedBotPill()}
+  <div
+    class="flex h-10 max-w-48 min-w-0 items-center gap-1.5 rounded-full border border-border/25 bg-background/75 py-0 pr-2.5 pl-1.5 text-sm font-medium shadow-xl backdrop-blur-xl backdrop-saturate-150 dark:border-input/25 dark:bg-background/75"
+    data-testid="detached-bot-pill"
+    data-interactive="false"
+  >
+    <BotAvatar
+      botId={current!.conversation.directBotId ?? ''}
+      name={headerTitle}
+      avatar={current!.conversation.bot?.avatar ?? null}
+      accentColor={current!.conversation.bot?.accentColor ?? null}
+      mask={current!.conversation.bot?.avatarMask ?? null}
+      padding={current!.conversation.bot?.avatarPadding ?? null}
+      class="size-7"
+      fallbackClass="text-[10px]"
+    />
+    <span class="min-w-0 truncate pr-1.5">{headerTitle}</span>
+  </div>
+{/snippet}
+
 {#if chat.composingProject}
   <!-- The whole compose view is a drag area (like the empty state); the compose
        bar and its candidate list are app-no-drag themselves, declared later so
@@ -256,139 +286,158 @@
     ondragleave={fileDropZone.onDragLeave}
     ondrop={fileDropZone.onDrop}
   >
-    <!-- 顶部 Bot 药丸：点击切换右栏；收起时右侧「>」提示可展开。
-         窄屏：左上角返回列表（chat.leaveCurrent），药丸跟在返回之后、可截断，
-         点击打开 Bot 详情覆盖层（NarrowShell）。 -->
-    <header
-      class="absolute inset-x-0 top-0 z-30 flex h-16 items-center gap-2
+    {#if detachedHeader !== null}
+      <!-- 独立对话窗口的自绘标题栏：药丸去掉点击行为（mac 居中 / Windows、Linux 靠左），
+           权限按钮移到右侧；整条头部即窗口拖拽区（app-drag），按钮各自 no-drag。
+           Windows / Linux 的 wco-inset-end 给原生 caption 三键让位。 -->
+      <header
+        class={detachedHeader.classes.header}
+        data-testid="detached-chat-header"
+        data-pill-placement={detachedHeader.layout.pillPlacement}
+      >
+        {@render detachedBotPill()}
+        <div class={detachedHeader.classes.permissionWrap}>
+          <PermissionModeMenu
+            conversationId={current.conversation.id}
+            source={session.viewSource}
+          />
+        </div>
+      </header>
+    {:else}
+      <!-- 顶部 Bot 药丸：点击切换右栏；收起时右侧「>」提示可展开。
+           窄屏：左上角返回列表（chat.leaveCurrent），药丸跟在返回之后、可截断，
+           点击打开 Bot 详情覆盖层（NarrowShell）。 -->
+      <header
+        class="absolute inset-x-0 top-0 z-30 flex h-16 items-center gap-2
         {ENDPOINT_KIND === 'remote'
-        ? 'bg-background'
-        : 'app-drag bg-gradient-to-b from-background to-background/0'} {narrow
-        ? 'wco-inset-end justify-start ' + (isMac ? 'pr-3 pl-20' : 'px-3')
-        : 'justify-center'}"
-    >
-      {#if narrow}
-        <Button
-          variant="ghost"
-          size="icon"
-          class="app-no-drag size-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
-          onclick={() => chat.leaveCurrent()}
-          aria-label={t('narrow.back')}
-          title={t('narrow.back')}
-          data-testid="narrow-back-button"
-        >
-          <ChevronLeft class="size-5" aria-hidden="true" />
-        </Button>
-      {/if}
-      {#if isDm}
-        <!-- dm 会话头（T5）：对端成员头像 + 名字 + 在线状态点。药丸可点击，
+          ? 'bg-background'
+          : 'app-drag bg-gradient-to-b from-background to-background/0'} {narrow
+          ? 'wco-inset-end justify-start ' + (isMac ? 'pr-3 pl-20' : 'px-3')
+          : 'justify-center'}"
+      >
+        {#if narrow}
+          <Button
+            variant="ghost"
+            size="icon"
+            class="app-no-drag size-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+            onclick={() => chat.leaveCurrent()}
+            aria-label={t('narrow.back')}
+            title={t('narrow.back')}
+            data-testid="narrow-back-button"
+          >
+            <ChevronLeft class="size-5" aria-hidden="true" />
+          </Button>
+        {/if}
+        {#if isDm}
+          <!-- dm 会话头（T5）：对端成员头像 + 名字 + 在线状态点。药丸可点击，
              与 Bot 药丸同款开合右栏（窄屏打开联系人详情覆盖层）——右栏展示
              对端资料与当前用户维护的私有备注（别名 / 标签等，2026-11）。 -->
-        <Button
-          variant="outline"
-          class="app-no-drag h-10 min-w-0 cursor-pointer gap-1.5 rounded-full border-border/25 bg-background/75 py-0 pr-2.5 pl-1.5 text-sm font-medium shadow-xl backdrop-blur-xl backdrop-saturate-150 transition-colors duration-200 hover:bg-background dark:border-input/25 dark:bg-background/75 dark:hover:bg-background"
-          onclick={panelOverlay
-            ? () => narrowLayout.openBotDetail()
-            : () => shell.toggleRightPanel()}
-          title={panelOverlay
-            ? t('memberProfile.panelTitle')
-            : panelCollapsed
-              ? t('memberProfile.panelExpand')
-              : t('memberProfile.panelCollapse')}
-          data-testid="dm-header"
-        >
-          <MemberAvatar
-            name={dmShowSkeleton ? '' : headerTitle}
-            avatar={dmHeader.avatar}
-            state={dmHeader.state}
-            class="size-7"
-            testId="dm-header-avatar"
-          />
-          <span class="max-w-48 truncate pr-1.5">
-            {#if dmShowSkeleton}
-              <span
-                class="inline-block h-3.5 w-24 animate-pulse rounded bg-muted align-middle"
-                aria-hidden="true"
-                data-testid="dm-header-name-loading"
-              ></span>
-            {:else}
-              {headerTitle}
-            {/if}
-          </span>
-          <!-- 离开态提示（T7，62.01 S10/S12）：月牙 + 「已离开，消息将积攒待回」；
+          <Button
+            variant="outline"
+            class="app-no-drag h-10 min-w-0 cursor-pointer gap-1.5 rounded-full border-border/25 bg-background/75 py-0 pr-2.5 pl-1.5 text-sm font-medium shadow-xl backdrop-blur-xl backdrop-saturate-150 transition-colors duration-200 hover:bg-background dark:border-input/25 dark:bg-background/75 dark:hover:bg-background"
+            onclick={panelOverlay
+              ? () => narrowLayout.openBotDetail()
+              : () => shell.toggleRightPanel()}
+            title={panelOverlay
+              ? t('memberProfile.panelTitle')
+              : panelCollapsed
+                ? t('memberProfile.panelExpand')
+                : t('memberProfile.panelCollapse')}
+            data-testid="dm-header"
+          >
+            <MemberAvatar
+              name={dmShowSkeleton ? '' : headerTitle}
+              avatar={dmHeader.avatar}
+              state={dmHeader.state}
+              class="size-7"
+              testId="dm-header-avatar"
+            />
+            <span class="max-w-48 truncate pr-1.5">
+              {#if dmShowSkeleton}
+                <span
+                  class="inline-block h-3.5 w-24 animate-pulse rounded bg-muted align-middle"
+                  aria-hidden="true"
+                  data-testid="dm-header-name-loading"
+                ></span>
+              {:else}
+                {headerTitle}
+              {/if}
+            </span>
+            <!-- 离开态提示（T7，62.01 S10/S12）：月牙 + 「已离开，消息将积攒待回」；
                分身开启时显示「将由其分身处理」。 -->
-          {#if dmHeader.state === 'away' && dmHeader.peerId !== null}
-            <span
-              class="flex shrink-0 items-center gap-1 pr-1 text-[10px] font-normal text-amber-600 dark:text-amber-400"
-              data-testid="dm-away-hint"
-              title={dmHeader.awayNote ?? t('team.dmAwayHint')}
-            >
-              <Moon class="size-3" aria-hidden="true" />
-              {dmHeader.awayNote ?? t('team.dmAwayHint')}
-            </span>
-          {/if}
-          {#if panelCollapsed && !panelOverlay}
-            <!-- 收起时的展开提示（与 Bot 药丸同款，hover 才占宽）。 -->
-            <span
-              class="-ml-1.5 flex w-0 overflow-hidden transition-[width] duration-200 ease-out group-hover/button:w-5"
-            >
-              <ChevronRight
-                class="ml-1.5 size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity duration-200 group-hover/button:opacity-100"
-                aria-hidden="true"
-                data-testid="dm-panel-expand-hint"
-              />
-            </span>
-          {/if}
-        </Button>
-      {:else}
-        <Button
-          variant="outline"
-          class="app-no-drag h-10 min-w-0 cursor-pointer gap-1.5 rounded-full border-border/25 bg-background/75 py-0 pr-2.5 pl-1.5 text-sm font-medium shadow-xl backdrop-blur-xl backdrop-saturate-150 transition-colors duration-200 hover:bg-background dark:border-input/25 dark:bg-background/75 dark:hover:bg-background"
-          onclick={panelOverlay
-            ? () => narrowLayout.openBotDetail()
-            : () => shell.toggleRightPanel()}
-          title={panelOverlay
-            ? t('rightPanel.title')
-            : panelCollapsed
-              ? t('chatHeader.expandPanel')
-              : t('chatHeader.collapsePanel')}
-          data-testid="right-panel-toggle"
-        >
-          <BotAvatar
-            botId={current.conversation.directBotId ?? ''}
-            name={headerTitle}
-            avatar={current.conversation.bot?.avatar ?? null}
-            accentColor={current.conversation.bot?.accentColor ?? null}
-            mask={current.conversation.bot?.avatarMask ?? null}
-            padding={current.conversation.bot?.avatarPadding ?? null}
-            class="size-7"
-            fallbackClass="text-[10px]"
-          />
-          <span class="max-w-48 truncate pr-1.5">{headerTitle}</span>
-          {#if panelCollapsed && !panelOverlay}
-            <!-- 展开提示只在 hover 时浮现（参考 Grok），展开态不再显示箭头。
+            {#if dmHeader.state === 'away' && dmHeader.peerId !== null}
+              <span
+                class="flex shrink-0 items-center gap-1 pr-1 text-[10px] font-normal text-amber-600 dark:text-amber-400"
+                data-testid="dm-away-hint"
+                title={dmHeader.awayNote ?? t('team.dmAwayHint')}
+              >
+                <Moon class="size-3" aria-hidden="true" />
+                {dmHeader.awayNote ?? t('team.dmAwayHint')}
+              </span>
+            {/if}
+            {#if panelCollapsed && !panelOverlay}
+              <!-- 收起时的展开提示（与 Bot 药丸同款，hover 才占宽）。 -->
+              <span
+                class="-ml-1.5 flex w-0 overflow-hidden transition-[width] duration-200 ease-out group-hover/button:w-5"
+              >
+                <ChevronRight
+                  class="ml-1.5 size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity duration-200 group-hover/button:opacity-100"
+                  aria-hidden="true"
+                  data-testid="dm-panel-expand-hint"
+                />
+              </span>
+            {/if}
+          </Button>
+        {:else}
+          <Button
+            variant="outline"
+            class="app-no-drag h-10 min-w-0 cursor-pointer gap-1.5 rounded-full border-border/25 bg-background/75 py-0 pr-2.5 pl-1.5 text-sm font-medium shadow-xl backdrop-blur-xl backdrop-saturate-150 transition-colors duration-200 hover:bg-background dark:border-input/25 dark:bg-background/75 dark:hover:bg-background"
+            onclick={panelOverlay
+              ? () => narrowLayout.openBotDetail()
+              : () => shell.toggleRightPanel()}
+            title={panelOverlay
+              ? t('rightPanel.title')
+              : panelCollapsed
+                ? t('chatHeader.expandPanel')
+                : t('chatHeader.collapsePanel')}
+            data-testid="right-panel-toggle"
+          >
+            <BotAvatar
+              botId={current.conversation.directBotId ?? ''}
+              name={headerTitle}
+              avatar={current.conversation.bot?.avatar ?? null}
+              accentColor={current.conversation.bot?.accentColor ?? null}
+              mask={current.conversation.bot?.avatarMask ?? null}
+              padding={current.conversation.bot?.avatarPadding ?? null}
+              class="size-7"
+              fallbackClass="text-[10px]"
+            />
+            <span class="max-w-48 truncate pr-1.5">{headerTitle}</span>
+            {#if panelCollapsed && !panelOverlay}
+              <!-- 展开提示只在 hover 时浮现（参考 Grok），展开态不再显示箭头。
                  外层宽度 0 → 内容宽（6px 间距 + 14px 图标）撑开按钮，-ml-1.5 抵消按钮自身的
                  gap-1.5，未 hover 时按钮宽度与没有提示时完全一致 -->
-            <span
-              class="-ml-1.5 flex w-0 overflow-hidden transition-[width] duration-200 ease-out group-hover/button:w-5"
-            >
-              <ChevronRight
-                class="ml-1.5 size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity duration-200 group-hover/button:opacity-100"
-                aria-hidden="true"
-                data-testid="panel-expand-hint"
-              />
-            </span>
-          {/if}
-        </Button>
-        <PermissionModeMenu
-          conversationId={current.conversation.id}
-          source={session.viewSource}
-          projectLeadBotId={current.conversation.type === 'project'
-            ? (current.conversation.leadBotId ?? null)
-            : undefined}
-        />
-      {/if}
-    </header>
+              <span
+                class="-ml-1.5 flex w-0 overflow-hidden transition-[width] duration-200 ease-out group-hover/button:w-5"
+              >
+                <ChevronRight
+                  class="ml-1.5 size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity duration-200 group-hover/button:opacity-100"
+                  aria-hidden="true"
+                  data-testid="panel-expand-hint"
+                />
+              </span>
+            {/if}
+          </Button>
+          <PermissionModeMenu
+            conversationId={current.conversation.id}
+            source={session.viewSource}
+            projectLeadBotId={current.conversation.type === 'project'
+              ? (current.conversation.leadBotId ?? null)
+              : undefined}
+          />
+        {/if}
+      </header>
+    {/if}
 
     {@render chatBody(56, 'top-14')}
     <!-- 拖拽提示浮层：文件拖到视图上方时整片加罩（pointer-events-none）。 -->

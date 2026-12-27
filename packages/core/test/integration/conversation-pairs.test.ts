@@ -162,3 +162,62 @@ describe('conversations.listPairs', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 });
+
+describe('pair conversations stay off the ordinary chat roster', () => {
+  it('list / listVisible / listForPrincipal / conversations.list / conversations.all exclude bot_direct while listPairs and messages keep working', async () => {
+    const { core } = await start();
+    const domain = core.services.domain!;
+    const aim = await makeBot(core, '小艾');
+    const ben = await makeBot(core, '小班');
+
+    const direct = await domain.conversations.openDirect(aim.id);
+    const singlePair = await domain.conversations.openPair(aim.id, ben.id, null);
+    const alicePair = await domain.conversations.openPair(aim.id, ben.id, 'mbr_A');
+    await domain.messages.append({
+      conversationId: singlePair.id,
+      senderType: 'bot',
+      senderBotId: aim.id,
+      kind: 'text',
+      text: '配对会话里的消息',
+      at: 1_000,
+    });
+
+    const ids = (rows: ReadonlyArray<{ id: string }>): string[] => rows.map((row) => row.id);
+    expect(ids(await domain.conversations.list())).not.toContain(singlePair.id);
+    expect(ids(await domain.conversations.list())).not.toContain(alicePair.id);
+    expect(ids(await domain.conversations.list())).toContain(direct.conversation.id);
+    expect(ids(await domain.conversations.listVisible())).not.toContain(singlePair.id);
+    expect(ids(await domain.conversations.listVisible())).not.toContain(alicePair.id);
+    expect(
+      ids(await domain.conversations.listForPrincipal('mbr_A', { visibleOnly: true })),
+    ).not.toContain(alicePair.id);
+
+    const listed = (
+      (await callAs(core, 'conversations.list')) as {
+        conversations: Array<{ id: string; type: string }>;
+      }
+    ).conversations;
+    expect(listed.some((row) => row.type === 'bot_direct')).toBe(false);
+    expect(listed.map((row) => row.id)).toContain(direct.conversation.id);
+
+    const all = (
+      (await callAs(core, 'conversations.all')) as {
+        conversations: Array<{ id: string; type: string }>;
+      }
+    ).conversations;
+    expect(all.some((row) => row.type === 'bot_direct')).toBe(false);
+
+    // Pair listing / pair message reading still work (DelegationDetailView & get_messages_around).
+    const pairs = (await callAs(core, 'conversations.listPairs')) as PairListResult;
+    expect(pairs.conversations.map((entry) => entry.conversation.id)).toEqual([singlePair.id]);
+    const alicePairs = (
+      (await callAs(core, 'conversations.listPairs', undefined, 'mbr_A')) as PairListResult
+    ).conversations;
+    expect(alicePairs.map((entry) => entry.conversation.id)).toEqual([alicePair.id]);
+    const messages = (await callAs(core, 'messages.list', {
+      conversationId: singlePair.id,
+      limit: 10,
+    })) as { messages: Array<{ text?: string }> };
+    expect(messages.messages).toHaveLength(1);
+  });
+});

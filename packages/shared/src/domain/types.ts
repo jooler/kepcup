@@ -1415,6 +1415,13 @@ export const settingsSchema = z.object({
    */
   showButler: z.boolean().default(true),
   /**
+   * 侧栏「显示数字员工之间的对话」（设置 → 通用）：默认关闭；打开后左栏恢复显示
+   * Bot↔Bot 配对会话分组（bot_direct，数据源 conversations.listPairs）。
+   * 关闭时左栏不挂载该分组、不预热，配对会话本身与委派药丸入口不受影响。
+   * 旧配置无该字段时按默认关闭处理。
+   */
+  showBotPairs: z.boolean().default(false),
+  /**
    * 用户在「定时任务增多 → 启用工作台？」引导里点了「暂不启用」并确认「知道了」后为 true，
    * 之后不再弹出任一层引导。
    */
@@ -1568,7 +1575,14 @@ export type Settings = z.infer<typeof settingsSchema>;
 // Conversation / message / attachment
 // ---------------------------------------------------------------------------
 
-export const conversationTypeSchema = z.enum(['direct', 'project', 'card', 'bot_direct', 'dm']);
+export const conversationTypeSchema = z.enum([
+  'direct',
+  'project',
+  'card',
+  'bot_direct',
+  'dm',
+  'remote_delegation',
+]);
 export type ConversationType = z.infer<typeof conversationTypeSchema>;
 
 /**
@@ -3537,6 +3551,60 @@ export type DelegationStatus = z.infer<typeof delegationStatusSchema>;
 export const delegationIntentSchema = z.enum(['request', 'question', 'fyi']);
 export type DelegationIntent = z.infer<typeof delegationIntentSchema>;
 
+/**
+ * 跨实例委派方向（delegations.remote_direction）：`outbound` = 本地 Bot 发起给
+ * 远程（团队服务器）Bot；`inbound` = 远程发起、本地 Bot 执行。本地委派为 null。
+ */
+export const delegationRemoteDirectionSchema = z.enum(['outbound', 'inbound']);
+export type DelegationRemoteDirection = z.infer<typeof delegationRemoteDirectionSchema>;
+
+/**
+ * 团队端跨实例委派账本 `remote_delegations.status`（双向共用）：团队端本地
+ * `delegations` 行对远程不落 `awaiting_tasks`，该状态只记在账本上。
+ */
+export const remoteDelegationStatusSchema = z.enum([
+  'working',
+  'awaiting_tasks',
+  'completed',
+  'failed',
+  'cancelled',
+]);
+export type RemoteDelegationStatus = z.infer<typeof remoteDelegationStatusSchema>;
+
+/**
+ * 团队端跨实例委派账本方向：`inbound` = 外部客户端发起、团队 Bot 执行（正向
+ * 本地→团队）；`outbound` = 团队 Bot 发起、外部客户端本机 Bot 执行（反向）。
+ */
+export const remoteDelegationDirectionSchema = z.enum(['inbound', 'outbound']);
+export type RemoteDelegationDirection = z.infer<typeof remoteDelegationDirectionSchema>;
+
+/** 团队端 `remote_delegations` 行（双向共用；桌面端库中空置）。 */
+export const remoteDelegationSchema = z.object({
+  id: z.string(),
+  direction: remoteDelegationDirectionSchema,
+  principalId: z.string(),
+  fromBotId: z.string(),
+  fromBotName: z.string(),
+  fromConversationId: z.string().nullable(),
+  toBotId: z.string(),
+  toBotName: z.string(),
+  taskText: z.string(),
+  intent: delegationIntentSchema,
+  status: remoteDelegationStatusSchema,
+  conversationId: z.string().nullable(),
+  runId: z.string().nullable(),
+  taskIds: z.array(z.string()),
+  resultExcerpt: z.string().nullable(),
+  errorText: z.string().nullable(),
+  cancelRequested: z.boolean(),
+  localTerminalAck: z.boolean(),
+  localDelegationId: z.string().nullable(),
+  targetConnectionId: z.string().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type RemoteDelegation = z.infer<typeof remoteDelegationSchema>;
+
 export const delegationSchema = z.object({
   id: z.string(),
   fromBotId: z.string(),
@@ -3575,6 +3643,21 @@ export const delegationSchema = z.object({
   intent: delegationIntentSchema,
   /** W6: the tasks the delegation follows (`awaiting_tasks`; latest link of each chain). */
   taskIds: z.array(z.string()),
+  /** 跨实例委派方向（main 0097）；本地委派为 null / 缺省。 */
+  remoteDirection: delegationRemoteDirectionSchema.nullable().optional(),
+  /** 远程对端团队服务器 hash（端口 B 寻址；main 0097）。 */
+  remoteServerId: z.string().nullable().optional(),
+  /** 远程对端团队服务器显示名（卡片 / 药丸展示）。 */
+  remoteServerName: z.string().nullable().optional(),
+  /** 远程对端 Bot 显示名。 */
+  remotePeerName: z.string().nullable().optional(),
+  /** 远程对端的委派 / request id（幂等键；inbound 行存团队端账本 id）。 */
+  remoteDelegationId: z.string().nullable().optional(),
+  /**
+   * 入站远程执行的归属主体（成员 id，main 0098；团队端入站委派传 caller）：
+   * 决定该子 run 的 principalId、home 私聊 owner 与记忆归属；本地行 / outbound 为 NULL。
+   */
+  remotePrincipalId: z.string().nullable().optional(),
   createdAt: z.number(),
   updatedAt: z.number(),
 });

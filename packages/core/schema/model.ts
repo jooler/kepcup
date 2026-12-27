@@ -139,7 +139,7 @@ const main: SchemaDef = {
           name: 'type',
           type: 'text',
           notNull: true,
-          check: "type IN ('direct', 'dm', 'project', 'card', 'bot_direct')",
+          check: "type IN ('direct', 'dm', 'project', 'card', 'bot_direct', 'remote_delegation')",
         },
         { name: 'title', type: 'text' },
         { name: 'goal', type: 'text' },
@@ -654,6 +654,12 @@ CREATE TRIGGER messages_touch_updated_at
           default: { kind: 'literal', value: '[]' },
         },
         { name: 'exchange_conversation_id', type: 'text' },
+        { name: 'remote_direction', type: 'text' },
+        { name: 'remote_server_id', type: 'text' },
+        { name: 'remote_server_name', type: 'text' },
+        { name: 'remote_peer_name', type: 'text' },
+        { name: 'remote_delegation_id', type: 'text' },
+        { name: 'remote_principal_id', type: 'text' },
       ],
       indexes: [
         { name: 'delegations_from_conversation', columns: ['from_conversation_id'] },
@@ -661,6 +667,12 @@ CREATE TRIGGER messages_touch_updated_at
         { name: 'delegations_status', columns: ['status'] },
         { name: 'delegations_to_bot_status', columns: ['to_bot_id', 'status'] },
         { name: 'delegations_exchange', columns: ['exchange_conversation_id'] },
+        {
+          name: 'delegations_remote_ref',
+          columns: ['remote_server_id', 'remote_direction', 'remote_delegation_id'],
+          unique: true,
+          where: 'remote_delegation_id IS NOT NULL',
+        },
       ],
     },
     {
@@ -2294,6 +2306,58 @@ CREATE TRIGGER messages_touch_updated_at
         { name: 'plugin_id', type: 'text', notNull: true },
       ],
       primaryKey: ['conversation_id', 'plugin_id'],
+    },
+    {
+      // 团队端跨实例委派账本（本地 Bot ↔ 团队服务端 Bot 双向共用；桌面端库中空置）。
+      // id = 发起侧 requestId；团队端 delegations 行对远程不落 awaiting_tasks，终端态
+      // 以本表 status 为准。
+      name: 'remote_delegations',
+      columns: [
+        { name: 'id', type: 'text', primaryKey: true },
+        { name: 'direction', type: 'text', notNull: true },
+        { name: 'principal_id', type: 'text', notNull: true },
+        { name: 'from_bot_id', type: 'text', notNull: true },
+        { name: 'from_bot_name', type: 'text', notNull: true },
+        { name: 'from_conversation_id', type: 'text' },
+        { name: 'to_bot_id', type: 'text', notNull: true },
+        { name: 'to_bot_name', type: 'text', notNull: true },
+        { name: 'task_text', type: 'text', notNull: true },
+        {
+          name: 'intent',
+          type: 'text',
+          notNull: true,
+          default: { kind: 'literal', value: 'request' },
+        },
+        { name: 'status', type: 'text', notNull: true },
+        { name: 'conversation_id', type: 'text' },
+        { name: 'run_id', type: 'text' },
+        { name: 'task_ids_json', type: 'text' },
+        { name: 'result_excerpt', type: 'text' },
+        { name: 'error_text', type: 'text' },
+        {
+          name: 'cancel_requested',
+          type: 'bool01',
+          notNull: true,
+          default: { kind: 'literal', value: 0 },
+        },
+        {
+          name: 'local_terminal_ack',
+          type: 'bool01',
+          notNull: true,
+          default: { kind: 'literal', value: 0 },
+        },
+        { name: 'local_delegation_id', type: 'text' },
+        { name: 'target_connection_id', type: 'text' },
+        { name: 'created_at', type: 'timestampMs', notNull: true },
+        { name: 'updated_at', type: 'timestampMs', notNull: true },
+      ],
+      indexes: [
+        {
+          name: 'remote_delegations_by_principal',
+          columns: ['principal_id', 'direction', 'status'],
+        },
+        { name: 'remote_delegations_by_status', columns: ['direction', 'status'] },
+      ],
     },
     {
       name: 'remote_devices',

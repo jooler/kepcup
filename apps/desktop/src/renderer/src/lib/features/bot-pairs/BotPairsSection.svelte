@@ -21,7 +21,8 @@
    * 左栏「Bot 对话」分组（D157）：列出当前用户可见的 Bot↔Bot 持久配对会话
    * （按最近活动倒序）。行内显示两个 Bot 的头像 / 名称、最近消息摘要与时间、
    * 有进行中的委托时显示处理中标记；点击在会话区打开只读的完整连续历史
-   * （BotPairView，见 ChatsArea）。
+   * （BotPairView，见 ChatsArea）。2026-12-27 起仅在设置 → 通用 →「显示数字员工
+   * 之间的对话」打开时由 AppSidebar 挂载（默认关闭）。
    */
   let { collapsed = false }: { collapsed?: boolean } = $props();
 

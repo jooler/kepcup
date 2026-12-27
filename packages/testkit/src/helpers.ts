@@ -77,6 +77,8 @@ export async function createTestStack(
     toolPolicy?: CreateTestCoreOptions['toolPolicy'];
     hostTools?: CreateTestCoreOptions['hostTools'];
     hostPromptSection?: CreateTestCoreOptions['hostPromptSection'];
+    botVisibility?: CreateTestCoreOptions['botVisibility'];
+    extraBots?: CreateTestCoreOptions['extraBots'];
     workdirRoots?: CreateTestCoreOptions['workdirRoots'];
     permissionCeiling?: CreateTestCoreOptions['permissionCeiling'];
     /** D152：SSH 运维装配开关（缺省不传 = fail closed）。 */
@@ -140,6 +142,8 @@ export async function createTestStack(
     ...(options.hostPromptSection !== undefined
       ? { hostPromptSection: options.hostPromptSection }
       : {}),
+    ...(options.botVisibility !== undefined ? { botVisibility: options.botVisibility } : {}),
+    ...(options.extraBots !== undefined ? { extraBots: options.extraBots } : {}),
     ...(options.workdirRoots !== undefined ? { workdirRoots: options.workdirRoots } : {}),
     ...(options.permissionCeiling !== undefined
       ? { permissionCeiling: options.permissionCeiling }

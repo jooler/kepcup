@@ -1845,7 +1845,11 @@ export async function buildResponseTools(input: {
   const butlerTools =
     deps.butler !== undefined
       ? [
-          buildListBotsTool({ identity, butler: deps.butler.host }),
+          buildListBotsTool({
+            identity,
+            butler: deps.butler.host,
+            principalId: deps.principalId ?? null,
+          }),
           ...(deps.butler.isButler ? buildButlerTools({ identity, butler: deps.butler.host }) : []),
           ...(deps.handover !== undefined
             ? buildHandoverTools({
@@ -2049,7 +2053,13 @@ export async function buildResponseTools(input: {
     // Tasks keep list_bots (read-only cards); routing to other bots, the
     // butler's proposals and handovers (D88) are the turn's (design 30 §1.2).
     ...(deps.butler !== undefined
-      ? [buildListBotsTool({ identity, butler: deps.butler.host })]
+      ? [
+          buildListBotsTool({
+            identity,
+            butler: deps.butler.host,
+            principalId: deps.principalId ?? null,
+          }),
+        ]
       : []),
     ...mcpTools,
     ...capabilityTools,

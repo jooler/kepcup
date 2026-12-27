@@ -154,6 +154,10 @@ export function installWebShim(version: string): void {
     // ——viewer 按钮按 opened=false 提示失败，不出第二个「窗口」。
     openWidgetWindow: () => Promise.resolve({ opened: false }),
     onWidgetWindowPayload: () => unbind,
+    // 独立对话窗口是桌面 Electron 能力：web 端点 no-op（不出第二个窗口）。
+    openBotChatWindow: () => Promise.resolve({ opened: false }),
+    openMainSettings: () => Promise.resolve({ ok: false }),
+    onOpenSettings: () => unbind,
     closeBotBrowser: noop,
     getBotBrowserPages: () => Promise.resolve([]),
     onBotBrowserPagesChanged: () => unbind,

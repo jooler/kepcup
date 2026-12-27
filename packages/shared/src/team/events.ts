@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { delegationIntentSchema, remoteDelegationStatusSchema } from '../domain/types.js';
 import { teamFriendRequestViewSchema, teamMemberStateSchema } from './domain.js';
 
 /**
@@ -23,6 +24,9 @@ export const TEAM_EVENT_NAMES = [
   // 被拉黑方收不到任何帧（不泄「被拉黑」语义）。
   'friend.blocked',
   'friend.unblocked',
+  // 跨实例委派（本地 Bot ↔ 团队服务器 Bot）：正向结果回程 / 反向请求与取消。
+  'team.remoteDelegation',
+  'team.localDelegation',
 ] as const satisfies readonly string[];
 export type TeamEventName = (typeof TEAM_EVENT_NAMES)[number];
 
@@ -82,4 +86,43 @@ export const teamEventSchemas = {
    */
   'friend.blocked': z.strictObject({ by: z.string().min(1), memberId: z.string().min(1) }),
   'friend.unblocked': z.strictObject({ by: z.string().min(1), memberId: z.string().min(1) }),
+
+  // --- 跨实例委派（本地 Bot ↔ 团队服务器 Bot）----------------------------------
+
+  /**
+   * 正向委派（本地 Bot → 团队 Bot）状态 / 终态回程：投递给发起成员连接
+   *（`memberId` 用于事件门控；`requestId` = 团队端账本 id = 本地 delegation id）。
+   */
+  'team.remoteDelegation': z.strictObject({
+    memberId: z.string().min(1),
+    requestId: z.string().min(1),
+    status: remoteDelegationStatusSchema,
+    resultExcerpt: z.string().optional(),
+    errorText: z.string().optional(),
+    remoteRecordId: z.string().min(1).optional(),
+  }),
+
+  /**
+   * 反向委派（团队 Bot → 本地 Bot）下行：`request` 只定向投给名册里拥有该本机
+   * Bot 的那条桌面连接；`cancel` 定向到同一成员连接（离线时由 pending 对账补达）。
+   */
+  'team.localDelegation': z.discriminatedUnion('kind', [
+    z.strictObject({
+      memberId: z.string().min(1),
+      kind: z.literal('request'),
+      requestId: z.string().min(1),
+      targetBotId: z.string().min(1),
+      fromBotId: z.string().min(1),
+      fromBotName: z.string().min(1),
+      fromConversationId: z.string().optional(),
+      task: z.string().min(1),
+      intent: delegationIntentSchema,
+    }),
+    z.strictObject({
+      memberId: z.string().min(1),
+      kind: z.literal('cancel'),
+      requestId: z.string().min(1),
+      reason: z.string(),
+    }),
+  ]),
 } satisfies Record<TeamEventName, z.ZodTypeAny>;

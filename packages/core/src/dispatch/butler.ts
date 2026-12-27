@@ -10,6 +10,7 @@ import {
 } from '@kepcup/shared';
 import type { RunIdentity } from '../agent/types.js';
 import type { CoreLogger } from '../infra/logger.js';
+import type { BotVisibilityHook, ExtraBotsProvider } from '../principal/types.js';
 import type { BotsService } from '../domain/bots.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import type { ProjectsService } from '../domain/projects.js';
@@ -46,6 +47,10 @@ export interface ButlerHostDeps {
    * the handover facade's model list, which reads the provider settings.
    */
   modelOptions?: (() => Promise<ChatModelOption[]>) | undefined;
+  /** Bot 可见性钩子（宿主注入；缺省 = 不做可见性过滤）。 */
+  botVisibility?: BotVisibilityHook | undefined;
+  /** 额外 Bot 来源（宿主注入；如团队服务器可见 Bot）。 */
+  extraBots?: ExtraBotsProvider | undefined;
   /** Direct-chat delivery through the setup gate (a user message in the butler's chat). */
   deliverDirect(conversationId: string, botId: string, message: Message): void | Promise<void>;
   publish: (event: string, payload: unknown) => void;
@@ -85,17 +90,60 @@ export class ButlerHost implements ButlerToolFacade {
       : `「${ref}」不在可用模型列表里（可用：${options.map((option) => option.ref).join('、')}）`;
   }
 
-  async listBots(selfBotId: string): Promise<BotCardLine[]> {
-    return (await this.#deps.bots.listActive())
-      .filter((bot) => bot.id !== selfBotId && bot.setupState !== 'interviewing')
-      .map((bot) => ({
+  async listBots(selfBotId: string, principalId: string | null): Promise<BotCardLine[]> {
+    const visibility = this.#deps.botVisibility;
+    const cards: BotCardLine[] = [];
+    for (const bot of await this.#deps.bots.listActive()) {
+      if (bot.id === selfBotId || bot.setupState === 'interviewing') continue;
+      if (visibility !== undefined && !(await this.#visible(bot.id, principalId))) continue;
+      cards.push({
         id: bot.id,
         name: bot.name,
         bio: bot.bio,
         expertise: bot.profile.role.expertise,
         responsibilities: bot.profile.role.responsibilities,
         butler: bot.systemRole === 'butler',
-      }));
+      });
+    }
+    const extraSource = this.#deps.extraBots;
+    if (extraSource !== undefined) {
+      let extraCards: BotCardLine[] = [];
+      try {
+        extraCards = await extraSource({ selfBotId, principalId });
+      } catch (error) {
+        this.#deps.logger.warn(
+          { error: error instanceof Error ? error.message : String(error) },
+          'extra bot source failed',
+        );
+      }
+      // 去重按（server + id）：同 id 不同来源是不同服务器上的 Bot，都要保留
+      // 并用 source 标注区分；完全重复的条目只保留第一条。server 缺省回退
+      // source（旧来源只带显示名）。
+      const dedupeKey = (card: BotCardLine): string =>
+        `${card.server ?? card.source ?? ''}\u0000${card.id}`;
+      const seen = new Set(cards.map(dedupeKey));
+      for (const card of extraCards) {
+        const key = dedupeKey(card);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        cards.push(card);
+      }
+    }
+    return cards;
+  }
+
+  async #visible(botId: string, principalId: string | null): Promise<boolean> {
+    const hook = this.#deps.botVisibility;
+    if (hook === undefined) return true;
+    try {
+      return await hook({ botId, principalId });
+    } catch (error) {
+      this.#deps.logger.warn(
+        { botId, error: error instanceof Error ? error.message : String(error) },
+        'bot visibility check failed',
+      );
+      return false;
+    }
   }
 
   async propose(

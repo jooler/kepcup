@@ -543,15 +543,30 @@ const COMMUNICATION_PRINCIPLES = [
 ].join('\n');
 
 /**
+ * 跨 Bot 交接（2026-12-27 用户要求）：向其他 Bot 发出委派 / 消息、或最终回复 / 任务结果
+ * 贴回给委派方前，若对方要在自己已完成的工作上继续，写出已实现的部分（文件 / 做了什么 /
+ * 验证了什么），免得对方重新确认或重复执行。放在两轮共用的 `<notes>`，措辞按循环面分开：
+ * 任务轮的工具面没有委派工具（任务版 `<platform_rules>` 明写「任务里不能再派任务，也不
+ * 转交或移交给其他员工」），任务轮只说「最终回复 / 任务结果贴回给委派方」，不说「发出
+ * 委派」，避免与本轮约束字面打架。
+ */
+const BOT_HANDOFF_NOTE_CORE =
+  '如果对方需要在你已完成的工作基础上继续，要准确交代自己已经实现的部分——改了哪些文件、做了什么、已验证了什么——避免对方重新确认或错误地重复执行。';
+const BOT_HANDOFF_NOTE_TURN = `向其他 Bot 发出委派或消息时，${BOT_HANDOFF_NOTE_CORE}`;
+const BOT_HANDOFF_NOTE_TASK = `你的最终回复 / 任务结果会贴回给委派方（其他 Bot）时，${BOT_HANDOFF_NOTE_CORE}`;
+
+/**
  * `<notes>`：注意事项，按对话轮 / 任务轮取不同版本（`notesRules(isTurn)`）。
  * 临时文件这条是成对存在的：对话轮在 start_task 的 instruction 里提要求，任务轮负责执行。
  * 逐条追加：往对应数组里加一行即可。
  */
 const NOTES_RULES_TURN = [
   '拉起任务（start_task）时，必须在任务说明 instruction 里明确要求：任务中如果生成临时文件（脚本、截图、日志、中间产物），任务结束后自行删除，不要留在仓库、workspace 或员工文件夹里。',
+  BOT_HANDOFF_NOTE_TURN,
 ].join('\n');
 const NOTES_RULES_TASK = [
   '自己生成的临时文件（脚本、截图、日志、中间产物）在任务结束前自行删除；确需保留的在结果里写明路径与原因。不要留在仓库、workspace 或员工文件夹里。',
+  BOT_HANDOFF_NOTE_TASK,
 ].join('\n');
 
 function notesRules(isTurn: boolean): string {

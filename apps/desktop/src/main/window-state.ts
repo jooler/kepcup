@@ -68,7 +68,8 @@ export function windowVisibleOnDisplays(
     const overlapW =
       Math.min(bounds.x + bounds.width, display.x + display.width) - Math.max(bounds.x, display.x);
     const overlapH =
-      Math.min(bounds.y + bounds.height, display.y + display.height) - Math.max(bounds.y, display.y);
+      Math.min(bounds.y + bounds.height, display.y + display.height) -
+      Math.max(bounds.y, display.y);
     if (overlapW >= MIN_VISIBLE_WIDTH && overlapH >= MIN_VISIBLE_HEIGHT) return true;
   }
   return false;
@@ -90,15 +91,21 @@ export interface ResolvedWindowOptions {
 export function resolveWindowOptions(
   saved: WindowBoundsState | null,
   displays: readonly DisplayRect[],
-  limits: { minWidth?: number; minHeight?: number } = {},
+  limits: {
+    minWidth?: number;
+    minHeight?: number;
+    /** 无保存状态 / 保存位置失效时的默认尺寸（缺省为主窗口默认 1280×840）。 */
+    defaultWidth?: number;
+    defaultHeight?: number;
+  } = {},
 ): ResolvedWindowOptions {
   const minWidth = limits.minWidth ?? MIN_WINDOW_WIDTH;
   const minHeight = limits.minHeight ?? MIN_WINDOW_HEIGHT;
 
   if (!saved || !windowVisibleOnDisplays(saved, displays)) {
     return {
-      width: DEFAULT_WINDOW_WIDTH,
-      height: DEFAULT_WINDOW_HEIGHT,
+      width: Math.max(minWidth, limits.defaultWidth ?? DEFAULT_WINDOW_WIDTH),
+      height: Math.max(minHeight, limits.defaultHeight ?? DEFAULT_WINDOW_HEIGHT),
       maximized: false,
     };
   }

@@ -99,9 +99,11 @@ export function pairConversationKey(
   botA: string,
   botB: string,
   ownerPrincipalId: string | null = null,
+  remoteScope: string | null = null,
 ): string {
   const [a, b] = botA.localeCompare(botB) <= 0 ? [botA, botB] : [botB, botA];
-  return `owner:${ownerPrincipalId ?? ''}|${a}:${b}`;
+  const scope = remoteScope !== null && remoteScope.length > 0 ? `|remote:${remoteScope}` : '';
+  return `owner:${ownerPrincipalId ?? ''}|${a}:${b}${scope}`;
 }
 
 export interface EnsureCardConversationInput {
@@ -168,7 +170,8 @@ export class ConversationsService {
       .prepare(
         // D113: `bot_direct` (per-delegation exchange conversations) stays off
         // the roster, same as `card` — the pill detail view reads it by id.
-        "select * from conversations where type not in ('card', 'bot_direct') order by coalesce(last_message_at, created_at) desc",
+        // 跨实例委派的隐藏 `remote_delegation` 会话同样不上名册。
+        "select * from conversations where type not in ('card', 'bot_direct', 'remote_delegation') order by coalesce(last_message_at, created_at) desc",
       )
       .all()) as ConversationRow[];
     return await this.#hydrate(rows, db);
@@ -181,7 +184,7 @@ export class ConversationsService {
   async listVisible(db: Database = this.db): Promise<Conversation[]> {
     const rows = (await db
       .prepare(
-        "select * from conversations where archived_at is null and type not in ('card', 'bot_direct') order by coalesce(last_message_at, created_at) desc",
+        "select * from conversations where archived_at is null and type not in ('card', 'bot_direct', 'remote_delegation') order by coalesce(last_message_at, created_at) desc",
       )
       .all()) as ConversationRow[];
     return await this.#hydrate(rows, db);
@@ -206,7 +209,7 @@ export class ConversationsService {
     const rows = (await db
       .prepare(
         `select * from conversations c
-          where c.type not in ('card', 'bot_direct')
+          where c.type not in ('card', 'bot_direct', 'remote_delegation')
             ${visibleOnly ? 'and c.archived_at is null' : ''}
             and (
               (c.type = 'direct' and c.owner_principal_id = ?)
@@ -258,9 +261,11 @@ export class ConversationsService {
         if (owner !== null) {
           return owner === principalId;
         }
+        // 只认本地委派：入站远程委派的 from_conversation_id 是调用方提供的远端 id，
+        // 若拿它去查本地会话会把成员自己的直聊当成来源、把隐藏配对会话放给它读。
         const rows = (await db
           .prepare(
-            'select from_conversation_id as id from delegations where exchange_conversation_id = ?',
+            'select from_conversation_id as id from delegations where exchange_conversation_id = ? and remote_direction is null',
           )
           .all(conversationId)) as Array<{ id: string }>;
         for (const row of rows) {
@@ -273,6 +278,9 @@ export class ConversationsService {
         }
         return false;
       }
+      case 'remote_delegation':
+        // 跨实例委派的隐藏会话只供系统内部执行，不对真人主体开放。
+        return false;
     }
   }
 
@@ -508,12 +516,28 @@ export class ConversationsService {
     toBotId: string,
     ownerPrincipalId: string | null = null,
     db: Database = this.db,
+    remoteScope: string | null = null,
   ): Promise<Conversation> {
-    const pairKey = pairConversationKey(fromBotId, toBotId, ownerPrincipalId);
+    const pairKey = pairConversationKey(fromBotId, toBotId, ownerPrincipalId, remoteScope);
     const existing = await this.#findPairByKey(pairKey, db);
     if (existing !== null) return existing;
+    let memberFrom = fromBotId;
+    let memberTo = toBotId;
+    let members = [...new Set([fromBotId, toBotId])];
+    if (remoteScope !== null) {
+      // 跨实例配对会话的远端 Bot id（fromBotId）来自调用方，可能与本地 Bot 撞名：
+      // 只登记本机执行方（toBotId）作为会话成员与成员列，绝不把远端 id 当本地 Bot
+      // 写进 conversations / conversation_members（两者均有 bots FK，撞名时会误把
+      // 无关本地 Bot 挂进隐藏会话）。真实 pair key 已在 pair_key（含 remoteScope）。
+      const exists = await db
+        .prepare('select 1 as hit from bots where id = ? limit 1')
+        .get(toBotId);
+      members = exists !== undefined ? [toBotId] : [];
+      memberFrom = toBotId;
+      memberTo = toBotId;
+    }
     const [a, b] =
-      fromBotId.localeCompare(toBotId) <= 0 ? [fromBotId, toBotId] : [toBotId, fromBotId];
+      memberFrom.localeCompare(memberTo) <= 0 ? [memberFrom, memberTo] : [memberTo, memberFrom];
     const id = newId('conv');
     const now = this.clock.now();
     try {
@@ -524,7 +548,7 @@ export class ConversationsService {
               'insert into conversations (id, type, from_bot_id, to_bot_id, owner_principal_id, pair_key, created_at) values (?, ?, ?, ?, ?, ?, ?)',
             )
             .run(id, 'bot_direct', a, b, ownerPrincipalId, pairKey, now);
-          for (const botId of new Set([fromBotId, toBotId])) {
+          for (const botId of members) {
             await tx
               .prepare(
                 'insert into conversation_members (conversation_id, bot_id, joined_at) values (?, ?, ?)',
@@ -557,7 +581,7 @@ export class ConversationsService {
   ): Promise<Conversation[]> {
     const rows = (await db
       .prepare(
-        "select * from conversations where type = 'bot_direct' and pair_key is not null and " +
+        "select * from conversations where type = 'bot_direct' and pair_key is not null and pair_key not like '%|remote:%' and " +
           (principalId === null ? 'owner_principal_id is null' : 'owner_principal_id = ?') +
           ' order by coalesce(last_message_at, created_at) desc, created_at desc, id asc',
       )
@@ -571,8 +595,12 @@ export class ConversationsService {
     toBotId: string,
     ownerPrincipalId: string | null = null,
     db: Database = this.db,
+    remoteScope: string | null = null,
   ): Promise<Conversation | null> {
-    return await this.#findPairByKey(pairConversationKey(fromBotId, toBotId, ownerPrincipalId), db);
+    return await this.#findPairByKey(
+      pairConversationKey(fromBotId, toBotId, ownerPrincipalId, remoteScope),
+      db,
+    );
   }
 
   async #findPairByKey(pairKey: string, db: Database): Promise<Conversation | null> {

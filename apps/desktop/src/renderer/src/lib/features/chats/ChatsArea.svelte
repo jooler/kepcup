@@ -228,7 +228,7 @@
       </div>
     {/if}
     {#if pairConversationId !== null}
-      <!-- Bot↔Bot 持久配对会话的只读完整历史（D157，左栏「Bot 对话」入口）。 -->
+      <!-- Bot↔Bot 持久配对会话的只读完整历史（D157；左栏不再提供入口）。 -->
       <div
         class="absolute inset-0 z-10 flex min-h-0 min-w-0"
         inert={taskId !== null ||

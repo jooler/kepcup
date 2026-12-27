@@ -412,7 +412,13 @@ class TeamChatsState {
       this.#unsubscribers.push(
         conn.onEvent('conversation.updated', (payload) => {
           const data = payload as { conversation: Conversation };
-          if (data.conversation.type === 'card' || data.conversation.type === 'bot_direct') return;
+          if (
+            data.conversation.type === 'card' ||
+            data.conversation.type === 'bot_direct' ||
+            data.conversation.type === 'remote_delegation'
+          ) {
+            return;
+          }
           this.upsertConversation(source, data.conversation as ConversationView);
         }),
       );
@@ -600,12 +606,14 @@ class TeamChatsState {
         return;
       }
       const slice = this.ensureSlice(serverHash);
-      // 与本机左栏同口径：已删除 Bot 的占位直聊、卡片 / bot_direct 不列。
+      // 与本机左栏同口径：已删除 Bot 的占位直聊、卡片 / bot_direct / 跨实例委派
+      // 隐藏会话（remote_delegation）不列。
       const rows = result.conversations
         .filter(
           (conversation) =>
             conversation.type !== 'card' &&
             conversation.type !== 'bot_direct' &&
+            conversation.type !== 'remote_delegation' &&
             !(
               conversation.type === 'direct' &&
               (conversation.bot == null || conversation.bot.status === 'deleted')

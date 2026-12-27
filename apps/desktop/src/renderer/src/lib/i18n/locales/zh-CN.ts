@@ -2181,6 +2181,11 @@ export const zhCN = {
   'relay.sentBy': '由 {name} 代发',
   'delegation.openBotChat': '打开与 {name} 的对话',
   'delegation.closeExchange': '关闭对话',
+  'delegation.remoteTaskTitle': '委托任务',
+  'delegation.remoteStatusTitle': '状态',
+  'delegation.remoteResultTitle': '结果',
+  'delegation.remoteErrorTitle': '失败原因',
+  'delegation.remoteServerLabel': '服务器：{server}',
   // --- 任务（D75，docs/design/30-supervisor-and-tasks.md §4.3 / §6）---------
   'task.loading': '任务记录加载中…',
   'task.title': '任务「{title}」',
@@ -3090,6 +3095,7 @@ export const zhCN = {
     '在侧栏显示工作台入口，用来统筹事项与备忘。关闭后入口与分隔线一并隐藏。',
   'settings.workbenchEnabledPersistFailed': '工作台开关未能保存，请重启应用后再试',
   'settings.showButlerPersistFailed': '管家显示开关未能保存，请重启应用后再试',
+  'settings.showBotPairsPersistFailed': '数字员工对话显示开关未能保存，请重启应用后再试',
   'workbench.nudge.title': '定时任务在增多',
   'workbench.nudge.body':
     '数字员工的定时任务已经超过 3 个。打开工作台可以集中查看与安排，更高效。要启用工作台吗？',
@@ -3439,7 +3445,7 @@ export const zhCN = {
   'browserReal.saveFailed': '保存失败：{error}',
   'browserReal.installExtension': '下载浏览器扩展',
   'browserReal.installExtensionHint':
-    '下载扩展包（zip）并解压，在 Edge 打开 edge://extensions 开启「开发人员模式」→「加载解压缩的扩展」选择解压后的文件夹；安装后打开扩展弹窗粘贴配对码完成配对。',
+    '下载扩展包（zip）并解压，在 Chrome 或 Edge 打开扩展管理页（chrome://extensions / edge://extensions）开启「开发人员模式」→「加载解压缩的扩展」选择解压后的文件夹；安装后打开扩展弹窗粘贴配对码完成配对。',
   'browserReal.installExtensionFailed': '无法打开扩展包下载链接，请手动下载：{url}',
   'browserReal.relay': '本地 relay（仅 127.0.0.1）',
   'browserReal.relayNotStarted': '未启动（首次配对或使用时才启动）',
@@ -4098,6 +4104,8 @@ export const zhCN = {
   'botWidget.loading': '正在加载组件…',
   'botWidget.loadFailed': '无法加载这个组件',
   'botWidget.retry': '重试',
+  'botChatWindow.loading': '正在打开对话…',
+  'botChatWindow.loadFailed': '无法打开这个 Bot 的对话',
   'botWidget.reload': '重新加载组件',
   'botWidget.sourceTruncated': '源码过长，仅显示前 2 万字符；完整内容以运行组件为准',
   'present.untitled': '展示',
@@ -4792,6 +4800,11 @@ export const zhCN = {
   'settingsItem.general.show-butler.field.enabled': '显示“管家”',
   'settingsItem.general.show-butler.field.enabled.hint':
     '在左侧边栏显示管家会话入口。关闭后只隐藏左栏条目，不影响管家对话、工作台与审批。',
+  'settingsItem.general.show-bot-pairs.title': '显示数字员工之间的对话',
+  'settingsItem.general.show-bot-pairs.summary': '在左侧边栏显示数字员工之间的对话分组；默认关闭',
+  'settingsItem.general.show-bot-pairs.field.enabled': '显示数字员工之间的对话',
+  'settingsItem.general.show-bot-pairs.field.enabled.hint':
+    '在左侧边栏显示数字员工之间的对话分组。只影响左栏入口，不影响委派、消息与对话记录。',
   'settingsItem.general.conversation-compaction.title': '对话上下文压缩',
   'settingsItem.general.conversation-compaction.summary':
     '长对话把较早内容自动汇总成一条滚动摘要，控制上下文长度并改善缓存命中',

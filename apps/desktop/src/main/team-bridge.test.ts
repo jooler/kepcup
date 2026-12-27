@@ -97,6 +97,7 @@ describe('TeamServerBridge 编排', () => {
     channels: Array<{ port1: FakePort; port2: FakePort }>;
     openLog: Array<{ url: string; headers: Record<string, string>; socket: FakeSocket }>;
     fetchMock: ReturnType<typeof vi.fn>;
+    teamEvents: Array<{ serverHash: string; name: string; payload: unknown }>;
   }
 
   function makeBridge(script: Array<'ok' | 'reject401' | 'fail'> = ['ok']): BridgeFixture {
@@ -106,6 +107,7 @@ describe('TeamServerBridge 编排', () => {
     const openLog: BridgeFixture['openLog'] = [];
     let index = 0;
     const fetchMock = vi.fn(async () => ({ status: 200 }) as unknown as Response);
+    const teamEvents: BridgeFixture['teamEvents'] = [];
     const bridge = new TeamServerBridge(
       {
         createChannel: () => {
@@ -127,12 +129,15 @@ describe('TeamServerBridge 编排', () => {
           return Promise.resolve(socket);
         },
         fetch: fetchMock as unknown as typeof fetch,
+        onTeamEvent: (serverHash, name, payload) => {
+          teamEvents.push({ serverHash, name, payload });
+        },
       },
       (serverHash, status) => {
         statuses.push([serverHash, status]);
       },
     );
-    return { bridge, statuses, postedPorts, channels, openLog, fetchMock };
+    return { bridge, statuses, postedPorts, channels, openLog, fetchMock, teamEvents };
   }
 
   beforeEach(() => {
@@ -191,6 +196,68 @@ describe('TeamServerBridge 编排', () => {
     socket.handlers?.onText('{"id":1,"result":"ok"}');
     socket.handlers?.onText('not-json');
     expect(port1.posted).toEqual([{ id: 1, result: 'ok' }]);
+  });
+
+  it('request：主进程侧发 birpc 请求并等握手；响应帧拦截回填、不转渲染层，其它帧照常转发', async () => {
+    const f = makeBridge();
+    f.bridge.connect(HASH, { url: URL_, token: 'tok-1' });
+    // WS 尚未 open 时发起 request：等握手完成后发送。
+    const pending = f.bridge.request(HASH, 'bots.list', undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = f.openLog[0]!.socket;
+    expect(socket.sent).toHaveLength(1);
+    const frame = JSON.parse(socket.sent[0]!) as { t: string; m: string; a: unknown[]; i: string };
+    expect(frame).toMatchObject({ t: 'q', m: 'bots.list', a: [] });
+    expect(frame.i.startsWith('main_')).toBe(true);
+
+    // 渲染层请求的响应（非 main id）照常转发给渲染层。
+    socket.handlers?.onText('{"t":"s","i":"renderer-1","r":{"ok":1}}');
+    expect(f.channels[0]!.port1.posted).toEqual([{ t: 's', i: 'renderer-1', r: { ok: 1 } }]);
+    // 主进程请求的响应被拦截，不再转发给渲染层。
+    socket.handlers?.onText(JSON.stringify({ t: 's', i: frame.i, r: { bots: [] } }));
+    await expect(pending).resolves.toEqual({ bots: [] });
+    expect(f.channels[0]!.port1.posted).toHaveLength(1);
+  });
+
+  it('request：错误响应 reject；超时 / 断开 / 未连接 / 401 均快速失败', async () => {
+    const f = makeBridge();
+    await expect(f.bridge.request(HASH, 'bots.list')).rejects.toThrow('not connected');
+    f.bridge.connect(HASH, { url: URL_, token: 'tok-1' });
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = f.openLog[0]!.socket;
+
+    const errored = f.bridge.request(HASH, 'bots.get', { id: 'bot_1' });
+    await vi.advanceTimersByTimeAsync(0);
+    const errorFrame = JSON.parse(socket.sent.at(-1)!) as { a: unknown[]; i: string };
+    expect(errorFrame.a).toEqual([{ id: 'bot_1' }]);
+    socket.handlers?.onText(
+      JSON.stringify({
+        t: 's',
+        i: errorFrame.i,
+        e: { __kepcupError: true, code: 'NOT_FOUND', message: '不存在' },
+      }),
+    );
+    await expect(errored).rejects.toMatchObject({ message: '不存在', code: 'NOT_FOUND' });
+
+    const timedOut = expect(
+      f.bridge.request(HASH, 'slow', undefined, { timeoutMs: 500 }),
+    ).rejects.toThrow('timed out');
+    await vi.advanceTimersByTimeAsync(500);
+    await timedOut;
+
+    const pending = f.bridge.request(HASH, 'pending');
+    const pendingRejection = expect(pending).rejects.toThrow('closed');
+    await vi.advanceTimersByTimeAsync(0);
+    f.bridge.disconnect(HASH);
+    await pendingRejection;
+
+    // 首次握手 401：等待连接的请求被快速拒绝，不挂到超时。
+    const g = makeBridge(['reject401']);
+    g.bridge.connect(HASH, { url: URL_, token: 'tok-1' });
+    const waiting = g.bridge.request(HASH, 'bots.list');
+    const waitingRejection = expect(waiting).rejects.toThrow('failed');
+    await vi.advanceTimersByTimeAsync(0);
+    await waitingRejection;
   });
 
   it('排队帧超龄（>60s）不被冲放：陈旧写不重放，open 后的新帧照发', async () => {
@@ -277,9 +344,9 @@ describe('TeamServerBridge 编排', () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(f.fetchMock).toHaveBeenCalledTimes(1);
     expect(f.fetchMock.mock.calls[0]![0]).toBe('http://127.0.0.1:8643/api/auth/whoami');
-    expect(
-      (f.fetchMock.mock.calls[0]![1] as RequestInit | undefined)?.headers,
-    ).toMatchObject({ authorization: 'Bearer tok-1' });
+    expect((f.fetchMock.mock.calls[0]![1] as RequestInit | undefined)?.headers).toMatchObject({
+      authorization: 'Bearer tok-1',
+    });
     expect(f.openLog).toHaveLength(2);
     expect(f.statuses.at(-1)?.[1]).toBe('connected');
     // 渲染层 port 不重发（同一条 MessagePort 承载重连后的帧流）。
@@ -380,6 +447,102 @@ describe('TeamServerBridge 编排', () => {
     // 新 port1 承接帧转发。
     f.channels[1]!.port1.deliver({ again: true });
     expect(f.openLog[0]!.socket.sent).toEqual(['{"again":true}']);
+  });
+
+  it('跨实例委派事件帧（team.localDelegation / team.remoteDelegation）被拦截回调，不转渲染层', async () => {
+    const f = makeBridge(['ok']);
+    f.bridge.connect(HASH, { url: URL_, token: 'tok-1' });
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = f.openLog[0]!.socket;
+    const localRequest = {
+      memberId: 'm1',
+      kind: 'request' as const,
+      requestId: 'req_1',
+      targetBotId: 'bot_local',
+      fromBotId: 'bot_team',
+      fromBotName: '团队甲',
+      fromConversationId: 'conv_team',
+      task: '整理周报',
+      intent: 'request' as const,
+    };
+    const localCancel = {
+      memberId: 'm1',
+      kind: 'cancel' as const,
+      requestId: 'req_1',
+      reason: '用户取消',
+    };
+    const remoteResult = {
+      memberId: 'm1',
+      requestId: 'dlg_1',
+      status: 'completed' as const,
+      resultExcerpt: '完成',
+      remoteRecordId: 'rec_1',
+    };
+    socket.handlers?.onText(
+      JSON.stringify({ m: 'team.localDelegation', a: [localRequest], t: 'q' }),
+    );
+    socket.handlers?.onText(
+      JSON.stringify({ m: 'team.localDelegation', a: [localCancel], t: 'q' }),
+    );
+    socket.handlers?.onText(
+      JSON.stringify({ m: 'team.remoteDelegation', a: [remoteResult], t: 'q' }),
+    );
+    expect(f.teamEvents).toEqual([
+      { serverHash: HASH, name: 'team.localDelegation', payload: localRequest },
+      { serverHash: HASH, name: 'team.localDelegation', payload: localCancel },
+      { serverHash: HASH, name: 'team.remoteDelegation', payload: remoteResult },
+    ]);
+    // 被主进程消费的事件帧不再转给渲染层。
+    expect(f.channels[0]!.port1.posted).toEqual([]);
+  });
+
+  it('委派事件帧载荷非法：丢弃不回调、不转渲染层', async () => {
+    const f = makeBridge(['ok']);
+    f.bridge.connect(HASH, { url: URL_, token: 'tok-1' });
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = f.openLog[0]!.socket;
+    // 缺字段 / 空载荷 / 非法 kind（discriminatedUnion 不命中）。
+    socket.handlers?.onText(
+      JSON.stringify({ m: 'team.localDelegation', a: [{ memberId: 'm1' }], t: 'q' }),
+    );
+    socket.handlers?.onText(JSON.stringify({ m: 'team.remoteDelegation', a: [], t: 'q' }));
+    socket.handlers?.onText(
+      JSON.stringify({
+        m: 'team.localDelegation',
+        a: [{ memberId: 'm1', kind: 'other', requestId: 'r1' }],
+        t: 'q',
+      }),
+    );
+    expect(f.teamEvents).toEqual([]);
+    expect(f.channels[0]!.port1.posted).toEqual([]);
+  });
+
+  it('其它事件帧与带请求 id 的同名响应帧仍按原行为转发渲染层', async () => {
+    const f = makeBridge(['ok']);
+    f.bridge.connect(HASH, { url: URL_, token: 'tok-1' });
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = f.openLog[0]!.socket;
+    const port1 = f.channels[0]!.port1;
+    const presence = { memberId: 'm1', state: 'online' };
+    socket.handlers?.onText(JSON.stringify({ m: 'member.presenceChanged', a: [presence], t: 'q' }));
+    expect(f.teamEvents).toEqual([]);
+    expect(port1.posted).toEqual([{ m: 'member.presenceChanged', a: [presence], t: 'q' }]);
+
+    // 带 i 的同名帧不是团队事件帧（t='q' 但 i 存在）：照常转给渲染层，不回调。
+    const oddFrame = {
+      m: 'team.localDelegation',
+      a: [{ memberId: 'm1', kind: 'cancel', requestId: 'r1', reason: '' }],
+      t: 'q',
+      i: 'renderer-1',
+    };
+    socket.handlers?.onText(JSON.stringify(oddFrame));
+    expect(f.teamEvents).toEqual([]);
+    expect(port1.posted.at(-1)).toEqual(oddFrame);
+
+    // 响应帧仍走 settle（非 main id 转渲染层）。
+    socket.handlers?.onText('{"t":"s","i":"renderer-2","r":{"ok":1}}');
+    expect(port1.posted.at(-1)).toEqual({ t: 's', i: 'renderer-2', r: { ok: 1 } });
+    expect(f.teamEvents).toEqual([]);
   });
 });
 
@@ -522,7 +685,9 @@ function writeServerFrame(socket: Duplex, opcode: number, payload: Buffer): void
 }
 
 /** 客户端→服务端帧解析（掩码解除）；数据不足返回 null。 */
-function parseClientFrame(buffer: Buffer): { opcode: number; payload: Buffer; rest: Buffer } | null {
+function parseClientFrame(
+  buffer: Buffer,
+): { opcode: number; payload: Buffer; rest: Buffer } | null {
   if (buffer.length < 2) return null;
   const opcode = buffer[0]! & 0x0f;
   const masked = (buffer[1]! & 0x80) !== 0;

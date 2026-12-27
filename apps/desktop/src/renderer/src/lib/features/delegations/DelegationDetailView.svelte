@@ -11,11 +11,20 @@
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
   import { setChatSession } from '$lib/features/chats/chat-session-context';
   import { contacts } from '$lib/stores/contacts.svelte';
+  import { connections } from '$lib/rpc/connections.svelte';
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import { resolveAccentColor } from '$lib/avatars/presets';
   import MessageList from '$lib/features/chats/MessageList.svelte';
+  import { lazyMarkdown } from '$lib/features/chats/markdown-lazy.svelte';
+  import Markdown from '$lib/features/chats/Markdown.svelte';
   import { Button } from '$lib/components/ui/button';
-  import { detailViewState } from './delegation-detail-view';
+  import {
+    delegationPartyLocalBot,
+    delegationPartyName,
+    delegationServerLabel,
+    isRemoteParty,
+  } from './delegation-party';
+  import { delegationStatusMessageKey, detailViewState } from './delegation-detail-view';
 
   /**
    * 委派交换会话详情视图（D71 v2 / D113，docs/design/27-butler-and-delegation.md
@@ -37,19 +46,39 @@
   onDestroy(() => session.dispose());
 
   const delegation = $derived(delegations.byId[delegationId] ?? null);
+  // 跨实例委派：远端一侧优先 remotePeerName（远端 Bot id 可能与本地同 id
+  // Bot 撞），本地一侧沿用 chat.botName；远端侧不借用本地同 id Bot 的头像。
   const fromName = $derived(
-    delegation !== null ? chat.botName(delegation.fromBotId) || delegation.fromBotId : '',
+    delegation !== null
+      ? delegationPartyName(delegation, 'from', (id) => chat.botName(id) || id)
+      : '',
   );
   const toName = $derived(
-    delegation !== null ? chat.botName(delegation.toBotId) || delegation.toBotId : '',
+    delegation !== null
+      ? delegationPartyName(delegation, 'to', (id) => chat.botName(id) || id)
+      : '',
+  );
+  const serverLabel = $derived(
+    delegation !== null
+      ? delegationServerLabel(delegation, (hash) => connections.serverOf(hash)?.name)
+      : null,
+  );
+  /** 远端发起侧（反向入站）：本地没有对应会话，药丸不可点击。 */
+  const fromIsRemote = $derived(delegation !== null && isRemoteParty(delegation, 'from'));
+  const statusText = $derived(
+    delegation === null
+      ? ''
+      : delegation.intent === 'fyi' && delegation.status === 'completed'
+        ? t('delegation.fyiDelivered')
+        : t(delegationStatusMessageKey(delegation.status)),
   );
   // BotAvatar 的头像（预置 / 上传）取自 bot 记录的 avatar 字段，只传 botId 会
   // 落到首字母占位——这里从通讯录解析出两个 Bot 对象，把头像字段一并传入。
   const fromBot = $derived(
-    delegation !== null ? (contacts.bots.find((b) => b.id === delegation.fromBotId) ?? null) : null,
+    delegation !== null ? delegationPartyLocalBot(delegation, 'from', contacts.bots) : null,
   );
   const toBot = $derived(
-    delegation !== null ? (contacts.bots.find((b) => b.id === delegation.toBotId) ?? null) : null,
+    delegation !== null ? delegationPartyLocalBot(delegation, 'to', contacts.bots) : null,
   );
   // 标题药丸里的名称文字取 Bot 自己的强调色，与 @提及（--mention-color）同一
   // 回退链：显式 accent_color → 预置头像内嵌色 → 默认黑白（随主题翻转）。
@@ -98,12 +127,17 @@
   const detailView = $derived(
     detailViewState({
       hasDelegation: delegation !== null,
+      remoteOutbound: delegation?.remoteDirection === 'outbound',
       exchangeConversationId: delegation?.exchangeConversationId ?? null,
       openSettled,
       openFailed,
       messageCount: session.view?.messages.length ?? 0,
     }),
   );
+  // 正向跨实例委派的结果摘要（markdown 源文本）与结果卡共用懒加载管线。
+  $effect(() => {
+    if (detailView === 'remote' && delegation?.status === 'completed') lazyMarkdown.start();
+  });
 </script>
 
 <div
@@ -138,10 +172,11 @@
     >
       <button
         type="button"
-        class="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-1.5 py-0.5 transition-colors hover:bg-accent/40"
+        class="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-1.5 py-0.5 transition-colors hover:bg-accent/40 disabled:pointer-events-none"
+        disabled={fromIsRemote || (delegation?.fromConversationId ?? '') === ''}
         onclick={() => void openBotChat(delegation?.fromConversationId)}
-        title={t('delegation.openBotChat', { name: fromName })}
-        aria-label={t('delegation.openBotChat', { name: fromName })}
+        title={fromIsRemote ? fromName : t('delegation.openBotChat', { name: fromName })}
+        aria-label={fromIsRemote ? fromName : t('delegation.openBotChat', { name: fromName })}
         data-testid="delegation-detail-open-from"
       >
         <BotAvatar
@@ -178,13 +213,76 @@
         />
         <span class="max-w-36 truncate" style:color={toAccentHex}>{toName}</span>
       </button>
+      {#if serverLabel !== null}
+        <span
+          class="max-w-40 shrink-0 truncate px-1 text-xs font-normal text-muted-foreground"
+          data-testid="delegation-detail-server"
+          title={t('delegation.remoteServerLabel', { server: serverLabel })}
+        >
+          {serverLabel}
+        </span>
+      {/if}
     </div>
     <span class="min-w-0 flex-1"></span>
     <!-- 与左侧返回按钮对称的占位：标题药丸居中不被长名称挤偏。 -->
     <span class="size-8 shrink-0" aria-hidden="true"></span>
   </header>
   <div class="relative min-h-0 flex-1">
-    {#if detailView === 'unavailable'}
+    {#if detailView === 'remote'}
+      <!-- 正向跨实例委派（remoteDirection === 'outbound'）没有本地交换会话：
+           详情展示任务文本、状态与结果摘要 / 错误信息。 -->
+      <div
+        class="mx-auto flex h-full w-full max-w-3xl flex-col gap-5 overflow-y-auto p-6"
+        data-testid="delegation-remote-detail"
+      >
+        <section>
+          <h3 class="mb-1.5 text-xs font-medium text-muted-foreground">
+            {t('delegation.remoteTaskTitle')}
+          </h3>
+          <p class="text-sm break-words whitespace-pre-wrap" data-testid="delegation-remote-task">
+            {delegation?.taskText ?? ''}
+          </p>
+        </section>
+        <section>
+          <h3 class="mb-1.5 text-xs font-medium text-muted-foreground">
+            {t('delegation.remoteStatusTitle')}
+          </h3>
+          <div class="flex flex-wrap items-center gap-2 text-sm">
+            <span data-testid="delegation-remote-status">{statusText}</span>
+            {#if serverLabel !== null}
+              <span class="text-xs text-muted-foreground" data-testid="delegation-remote-server">
+                {t('delegation.remoteServerLabel', { server: serverLabel })}
+              </span>
+            {/if}
+          </div>
+        </section>
+        {#if delegation?.status === 'completed'}
+          <section>
+            <h3 class="mb-1.5 text-xs font-medium text-muted-foreground">
+              {t('delegation.remoteResultTitle')}
+            </h3>
+            <div
+              class="streamdown-wrap min-w-0 text-sm [&_pre]:rounded-md"
+              data-testid="delegation-remote-result"
+            >
+              <Markdown content={delegation.resultExcerpt ?? ''} tableFullscreen="pane" />
+            </div>
+          </section>
+        {:else if delegation?.status === 'failed' || delegation?.status === 'cancelled'}
+          <section>
+            <h3 class="mb-1.5 text-xs font-medium text-muted-foreground">
+              {t('delegation.remoteErrorTitle')}
+            </h3>
+            <p
+              class="text-sm break-words whitespace-pre-wrap text-destructive"
+              data-testid="delegation-remote-error"
+            >
+              {delegation.errorText ?? ''}
+            </p>
+          </section>
+        {/if}
+      </div>
+    {:else if detailView === 'unavailable'}
       <div class="flex h-full items-center justify-center p-8 text-sm text-muted-foreground">
         {t('delegation.detailUnavailable')}
       </div>

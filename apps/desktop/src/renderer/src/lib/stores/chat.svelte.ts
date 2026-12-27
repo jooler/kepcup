@@ -1064,7 +1064,15 @@ class ChatState {
     // v2.3: bot_direct exchange conversations too — they only surface through
     // the delegation pill's detail view (its own dialog session); the startup
     // list is already filtered core-side, this keeps the event path out.
-    if (conversation.type === 'card' || conversation.type === 'bot_direct') return false;
+    // 跨实例委派的隐藏会话（remote_delegation）同样不进左栏（core 列表已排除，
+    // 事件路径同步过滤）。
+    if (
+      conversation.type === 'card' ||
+      conversation.type === 'bot_direct' ||
+      conversation.type === 'remote_delegation'
+    ) {
+      return false;
+    }
     const index = this.conversations.findIndex((c) => c.id === conversation.id);
     const unread = mergeUnreadCount(conversation, this.conversations[index]);
     // A conversation first seen through an event without a count (D75: seq

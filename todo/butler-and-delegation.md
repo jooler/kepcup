@@ -14,7 +14,7 @@
 >
 > **v2.3 修订（2026-11-04，用户实测修正）**：**执行完全隔离**——用户实测发现执行产物漏进 B 的用户对话、交换会话条目漏进左栏。修正：① §3.7 归属映射改向，审批卡 / `ask_user` 提问卡落**发起方 A** 的用户私聊（resolver 按 `byExchange` → `workingByRun` 查行、返回 `from_conversation_id`）；② B 派出的任务整体搬进交换会话（`TaskHost.#scope` 不再改向，任务行 / 任务卡 / task_event / 工作区全留交换会话；`#tasksOfB` 按 `exchange_conversation_id` 检索）；③ taint 继承目标改 (B, 交换会话)；④ 渲染端事件路径（`chat` / `contacts` 的 `conversation.updated` upsert）过滤 `bot_direct`，交换会话不再出现在左栏。⑤ **消息面样式二轮（同日实测反馈）**：A 居右用户样式气泡（`exchange-message.ts` 形态判定，发起方相当于对话里的用户；强调色回落 A 的 accent）、B 居左 Bot 气泡、双侧 Bot 头像（连排只首条带，占位对齐）、顶部标题药丸形（双 Bot 头像 + 名称 + 状态）+ 左侧圆形返回按钮（样式同任务详情页）、hover 与右键菜单隐藏「引用」（无输入组件可接收）。⑥ 委派结算与 follow-up 派发补观测日志（`delegation settled` / `delegation follow-up dispatched`），`deliverEventToBot` 拒投分支（只读 / Bot 非活跃 / 非成员）由静默 return 改 warn——「B 完成了但 A 没上报」这类断链可从日志定位（用户实测一次：当前 worktree 集成测试 15/15 覆盖同一场景全绿，疑似测试时运行中的 core 进程未载入最新构建）。详见 27 号 v2.3 修订记录。**三轮补充（同日）**：唤醒提示（`delegationWakeHint` request/question/update）与 `start_task` 工具描述明说工具面差距——本轮是只读对话轮（无 bash / 写入），任务有完整工具面、可按需申请权限（审批卡送发起方对话），做不了的就派任务，不要止步于「已派出」或自称做不了。
 
-> **v3 修订（2026-12-26，D157）**：**Bot↔Bot 对话改为单一、持久的消息列表**（设计见 27 §3.10）——一对 Bot（同一 owner 下）共用一条 `bot_direct` 持久配对会话（`conversations.pair_key` + 唯一部分索引 `conversations_one_pair_per_bots`，`ConversationsService.openPair / findPair / listPairs`，迁移 main 0096），委派与 `message_bot` 自由对话共享这条连续历史；委派的任务语义不变（一次委托 = 配对会话里一条委派消息 + 一条 `delegations` 行，状态机 / 药丸 / 审计照旧）；配对 mailbox 忙时委派保持 `submitted`，mailbox 空闲后按创建序 FIFO 补投；结算摘要仍截断 ≤2000 字，但通知附 `conversation_id` / `message_id`，A 可经 `get_messages_around` 回读全文（B 被追问时也能读回上一轮报告）；新增自由对话工具 `message_bot`（不建委派行、无药丸，带往返熔断 + 10 分钟冷却，`bot_chat_state`，普通最终回复不会唤醒对方）；双方对话轮结算后互相做对称反思（进彼此记忆 / Wiki）；左栏新增「Bot 对话」分组（`conversations.listPairs`），委派药丸打开同一配对会话；存量单轮交换会话在启动时一次性合并迁移（`bot-direct-migration.ts`，SQLite 先备份、幂等，v1 存量不搬）。以下 v2–v2.3a 的「单轮交换会话」「mailbox 忙不再排队」等口径均已被 D157 覆盖，§5 描述的是 v2 当时的实现，以 27 号 §3（尤其 §3.10）为准。
+> **v3 修订（2026-12-26，D157）**：**Bot↔Bot 对话改为单一、持久的消息列表**（设计见 27 §3.10）——一对 Bot（同一 owner 下）共用一条 `bot_direct` 持久配对会话（`conversations.pair_key` + 唯一部分索引 `conversations_one_pair_per_bots`，`ConversationsService.openPair / findPair / listPairs`，迁移 main 0096），委派与 `message_bot` 自由对话共享这条连续历史；委派的任务语义不变（一次委托 = 配对会话里一条委派消息 + 一条 `delegations` 行，状态机 / 药丸 / 审计照旧）；配对 mailbox 忙时委派保持 `submitted`，mailbox 空闲后按创建序 FIFO 补投；结算摘要仍截断 ≤2000 字，但通知附 `conversation_id` / `message_id`，A 可经 `get_messages_around` 回读全文（B 被追问时也能读回上一轮报告）；新增自由对话工具 `message_bot`（不建委派行、无药丸，带往返熔断 + 10 分钟冷却，`bot_chat_state`，普通最终回复不会唤醒对方）；双方对话轮结算后互相做对称反思（进彼此记忆 / Wiki）；~~左栏新增「Bot 对话」分组（`conversations.listPairs`）~~（2026-12-27 改为默认隐藏：设置 → 通用 →「显示数字员工之间的对话」`showBotPairs` 默认关闭，打开后左栏恢复该分组；委派药丸仍打开同一配对会话）；存量单轮交换会话在启动时一次性合并迁移（`bot-direct-migration.ts`，SQLite 先备份、幂等，v1 存量不搬）。以下 v2–v2.3a 的「单轮交换会话」「mailbox 忙不再排队」等口径均已被 D157 覆盖，§5 描述的是 v2 当时的实现，以 27 号 §3（尤其 §3.10）为准。
 >
 
 > **v2.3a 修订（2026-11-04，用户实测二轮）**：① **question 委派也跟随 B 派出的任务**（`#settle` 的 taskIds 分支从 `request` 扩到 `request | question`）——实测 B 被「提问」时派任务自查，「已派出核查任务」被当成最终答复转述给用户，真实结果回不来；B 侧 question 提示同步（不要只说「已派出」，派任务的结果自动汇入答复）。② A 侧纪律（`delegation-tools.ts` 工具说明）：要动手 / 跑命令 / 查数据的结果一律 `request`；委派后简短确认、不预告计划、不自行另派重复任务核对；收到结果只转述最终结论与关键信息，不叙述委派往来、中间轮次、delegation_id / run id。③ 详情视图顶部药丸内的头像补传 `avatar` / `accentColor` / `mask` / `padding`（此前只传 botId + name，BotAvatar 落首字母占位——`contacts.bots` 解析后传入）。实测反馈的「发起方对话出现任务卡」经核实是 **A 自己派的核验任务的卡**（A 的正常任务行为，非委派产物泄漏；B 的任务卡已隔离在交换会话）——通过 ①② 让流程收敛为「药丸 + 最终结果」，未隐藏 A 自派任务的卡。
@@ -269,3 +269,33 @@ P1 地基（schema + 管家身份约束 + 存量用户 ensure）
 - [x] 设计文档与实现无未记录的硬偏离（有则改 27）
 - [x] `docs/dev/03-data-model.md` / `04-agent-runtime.md` / `PROGRESS.md` 已同步
 - [ ] **未**执行 git commit / push / 创建 PR（用户本次明确要求提交，例外）
+
+## 10. 跨实例委派（v0.6.31）— 桌面主进程桥接（步骤 5/6）
+
+- [x] 正向成员 RPC 转发（端口 B `teamDirectory.*` → `team.bots.remoteDelegate*`）：桥未连接 / 401 自动重建连接，错误码透传（`team connection not ready` / `team rpc timed out` → `TIMEOUT`）
+- [x] 本机名册上报（connected / `handleCoreReady` 强报 + `localBotsChanged` 500ms debounce）、反向 pending 对账与 outbox 回传（永久错误丢弃、瞬态退避最多 10 次、终态单调性保护、换账号复核、disconnect/remove/shutdown 清理）
+- [x] 正向重连对账：`teamDelegation.pending` → `remoteDelegateStatus`（每批 ≤50）→ `teamDelegation.update`（缺失按 failed），接入 connected / `handleCoreReady` 串行链
+- [x] 串行链 core 平台调用 30s 超时；epoch 失效在途任务中止；定向单测覆盖（重连补达、分批、缺失 failed、epoch 作废、超时、单调性、重试上限、换账号）
+- [ ] **本阶段不做（需 core 配合）**：无 `remoteDelegationId`（提交超时 / 断线）时用同 `requestId` 重投——core 的 `teamDelegation.pending` 输出恒为 `remoteDelegationId ?? row.id`，且 `#delegateRemote` 提交失败直接落 `failed`，不持久化可重投的 `submitted` 行；桌面端当前只对已提交成功的在途行做状态对账。
+
+## 11. 跨实例委派（v0.6.31）— 渲染层收尾、文档与验证（步骤 6/6）
+
+- [x] 渲染层远端兜底：`delegation-party.ts` 统一解析委派双方——远端一侧优先 `remotePeerName`（远端 id 可能与本地同 id Bot 撞），不借用同 id 本地 Bot 头像；药丸 / 详情展示来源服务器名。`DelegationCard` / `DelegationDetailView` / `ChatMessageRow`（入站隐藏配对会话发送方）/ `BotPairView` 接入
+- [x] 正向跨实例「已委托」药丸详情：无本地交换会话 → `detailViewState` 判 `remote` 态，展示任务文本 / 状态 / 结果摘要 / 错误信息，不进配对会话；入站接收药丸照常展示，from 侧名用 `remotePeerName`、点击远端一侧禁用
+- [x] `remote_delegation` 隐藏会话过滤：`chat` / `contacts` / `chat-team` 事件与切片过滤；反向入站隐藏配对会话（`pair_key` 带 `|remote:`）在 `conversations.listPairs` / `bot-pairs` store / `BotPairView` 排除，不进左栏 Bot 对话分组
+- [x] 渲染层不新增通讯录名册条目；新增文案走 i18n（`delegation.remoteTaskTitle / remoteStatusTitle / remoteResultTitle / remoteErrorTitle / remoteServerLabel`，中英同步）
+- [x] 文档同步：主仓 `docs/design/27-butler-and-delegation.md` §3.11（双向链路 / 名册 / 寻址 / 下行事件与回传 / 状态机与对账 / 防环 / untrusted / 隐藏会话 / 渲染层）；`apps/team-server/docs/design/62-team-server/11-core-seams.md` §6 与 `04-contacts-and-messaging.md` §11
+- [x] 验证：渲染层定向单测 + `pnpm --filter @kepcup/desktop typecheck` + eslint / prettier + 全量 `pnpm test`（无关失败另列）
+
+
+## 11b. 跨实例委派（v0.6.31）— 步骤 4 独立复审意见修复
+
+- [x] P1-1：入站执行归属主体——main 0098 `delegations.remote_principal_id`（PG 0010），团队端 `submitInboundRemoteDelegation(principalId=caller)`；run 主体 = 发起成员、home 私聊 owner = 成员（可见、可处理审批）、隐藏配对会话 owner 仍 null 且 `accessibleBy` 只认 `remote_direction IS NULL` 本地委派、成员列只登记本机执行方
+- [x] P2-1：`RemoteDelegationsService` 新增条件转移 `transitionStatus`（活跃态 → 任意态，终态单向不可倒退）与纯 `patch()`（不碰 status）；团队端 `remote_delegation` 全部写点改为条件转移
+- [x] P2-2：名册收敛区分「成员在线」与「目标连接在线」（`MemberHub.hasConnection`）：目标连接在线且新上报移除 → 立即收敛；目标连接断线 → 5s 重连宽限（`LOCAL_BOT_RECONNECT_GRACE_MS`）；全离线不误杀
+- [x] P3：outbound submit 主体校验、report 连接级收口、pending 路由优先、requestId 与 core 同口径校验（shared schema 同步收紧）、`remoteScope` 配对不登记远端 botId / `accessibleBy` 防伪造、「bootstrap」查找表、入账 errorText 仅透传 AppError 文案
+- [x] 文档纠正：隐藏会话实际为 `bot_direct` + `|remote:inbound:<memberId>`（非 `remote_delegation` 类型）；`RemoteDelegationSeam` 仅 `submit / cancel / reportOutcome`
+
+## 12. 跨实例委派待办
+
+- [ ] 待 core 开始消费 `remoteRecordId` 时，再补 `teamRemoteDelegationStatusItemSchema` 的 `localDelegationId` 并在 `#reconcileRemoteOutbound` 透传。

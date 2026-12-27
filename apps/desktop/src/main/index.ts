@@ -37,6 +37,7 @@ import { widgetPreviewMethodSpecs } from './widget-preview-methods';
 import { createComputerHost, type ComputerHost } from './computer-host';
 import { computerMethodSpecs } from './computer-methods';
 import { powerControlMethodSpecs } from './power-methods';
+import { teamDirectoryMethodSpecs } from './team-directory-methods';
 import { createPowerHost, type PowerHost } from './power/power-host';
 import { markHostShuttingDown } from './computer/host-shutdown-state';
 import {
@@ -65,6 +66,12 @@ import { openTeamSocket } from './team-bridge';
 import { installProductionAppMenu } from './devtools';
 import { WidgetWindowHost } from './widget-window';
 import { createWidgetWindow } from './widget-window-electron';
+import {
+  BotChatWindowHost,
+  parseOpenMainSettingsInput,
+  type OpenMainSettingsRequest,
+} from './bot-chat-window';
+import { createBotChatWindow } from './bot-chat-window-electron';
 import { createTray } from './tray';
 import { applyLoginItem } from './login-item';
 import { createRemoteKeepAwake } from './remote-keep-awake';
@@ -109,6 +116,8 @@ let renderBridge: RenderBridge | null = null;
 let widgetPreviewHost: WidgetPreviewHost | null = null;
 /** 组件「在新窗口打开」（widget-window.md）：独立 Electron 窗口注册表。 */
 let widgetWindows: WidgetWindowHost | null = null;
+/** 左栏 Bot 双击摘出的独立对话窗口（按 botId 去重）。 */
+let botChatWindows: BotChatWindowHost | null = null;
 /** D105 / P-B2: computer-use orchestration host (CuaDriver daemon / sidecar lifecycle). */
 let computerHost: ComputerHost | null = null;
 /** 电源控制（docs/design/70-macos-power-helper.md）：IPC/设置页 + 端口 B 共用的宿主。 */
@@ -205,6 +214,8 @@ function beginQuit(): void {
   widgetPreviewHost?.dispose();
   // 组件窗口（widget-window.md §4.2）：退出即全部关闭（Runtime 卸载即停，无后台遗留）。
   widgetWindows?.closeAll();
+  // Bot 对话独立窗口：退出即全部关闭（普通查看面，无后台遗留）。
+  botChatWindows?.closeAll();
   // T7 融合视图：退出前断开全部团队连接（服务器侧收口 last_seen；不产生 UI 事件）。
   teamServersHost?.shutdown();
   // T8：退出前关掉打开的缓存分区（数据保留；WAL 收口）。
@@ -218,6 +229,23 @@ function beginQuit(): void {
 /** 窗口尚未建好时暂存的「连接手机」请求：did-finish-load 后补发（审查修复：
  * 原先新建分支立即 send 会落在 renderer 注册监听之前，事件丢失）。 */
 let pendingRemotePairingOpen = false;
+/** 独立对话窗口要求主窗口打开设置页（窗口加载中 / 尚未建好时暂存，加载完成后补发）。 */
+let pendingOpenSettings: OpenMainSettingsRequest | null = null;
+
+/** 让主窗口打开设置页（独立对话窗口里的设置深链交给主窗口，不自己渲染设置页）。 */
+function openMainSettings(payload: OpenMainSettingsRequest): void {
+  if (!window) {
+    pendingOpenSettings = payload;
+    ensureWindow();
+    return;
+  }
+  showWindow();
+  if (window.webContents.isLoading()) {
+    pendingOpenSettings = payload;
+    return;
+  }
+  window.webContents.send('open-settings', payload);
+}
 
 function showWindow(): void {
   if (!window) {
@@ -285,13 +313,20 @@ function ensureWindow(): BrowserWindow {
       pendingRemotePairingOpen = false;
       window?.webContents.send('open-remote-pairing');
     }
+    if (pendingOpenSettings !== null) {
+      const pending = pendingOpenSettings;
+      pendingOpenSettings = null;
+      window?.webContents.send('open-settings', pending);
+    }
   });
 
   coreHost?.onState((state) => {
-    // 组件窗口同样要看到 core 进程状态（重连横幅 / 错误页）与重启后的新端口 A。
-    widgetWindows?.eachWindow((win) => {
+    // 组件窗口 / 对话独立窗口同样要看到 core 进程状态（重连横幅 / 错误页）与重启后的新端口 A。
+    const forwardState = (win: BrowserWindow): void => {
       if (!win.isDestroyed()) win.webContents.send('core-process-state', state);
-    });
+    };
+    widgetWindows?.eachWindow((win) => forwardState(win as BrowserWindow));
+    botChatWindows?.eachWindow((win) => forwardState(win as BrowserWindow));
     if (!window) return;
     window.webContents.send('core-process-state', state);
     if (state === 'up') sendAppPort();
@@ -316,6 +351,9 @@ function sendAppPort(target?: BrowserWindow): void {
     if (window) targets.push(window);
     widgetWindows?.eachWindow((win) => {
       // 注册表拿到的是结构子集；这里的窗口都是真实 BrowserWindow。
+      if (!win.isDestroyed()) targets.push(win as BrowserWindow);
+    });
+    botChatWindows?.eachWindow((win) => {
       if (!win.isDestroyed()) targets.push(win as BrowserWindow);
     });
   }
@@ -614,6 +652,11 @@ function bootstrap(): void {
       const detail = error instanceof Error ? ` — ${error.message}` : (error ?? '');
       console.warn(`[team-servers] ${message}${detail}`);
     },
+    // 跨实例委派（步骤 5/6）：coreHost 在本函数稍后才创建，延迟取值。
+    callPlatform: (method, input) =>
+      coreHost === null
+        ? Promise.reject(new Error('core platform port not connected'))
+        : coreHost.callPlatform(method, input),
   });
   teamServersHost.registerIpc((channel, handler) => {
     ipcMain.handle(channel, handler);
@@ -653,14 +696,18 @@ function bootstrap(): void {
   // 返回。
   nativeTheme.on('updated', () => {
     if (process.platform !== 'win32') return;
-    if (window === null || window.isDestroyed()) return;
-    try {
-      window.setTitleBarOverlay({
-        symbolColor: nativeTheme.shouldUseDarkColors ? '#FFFFFF' : '#000000',
-      });
-    } catch {
-      // Overlay 未落下（理论上仅在构造期）/ 窗口正在销毁——等下一个事件再同步。
-    }
+    const symbolColor = nativeTheme.shouldUseDarkColors ? '#FFFFFF' : '#000000';
+    const syncOverlay = (target: BrowserWindow | null | undefined): void => {
+      if (target === null || target === undefined || target.isDestroyed()) return;
+      try {
+        target.setTitleBarOverlay({ symbolColor });
+      } catch {
+        // Overlay 未落下（理论上仅在构造期）/ 窗口正在销毁——等下一个事件再同步。
+      }
+    };
+    syncOverlay(window);
+    // 独立对话窗口同样有 WCO caption 三键（bot-chat-window-electron.ts）。
+    botChatWindows?.eachWindow((win) => syncOverlay(win as BrowserWindow));
   });
 
   // P13 任务 6 诊断页「日志目录：在文件管理器中打开」. The renderer never
@@ -993,6 +1040,27 @@ function bootstrap(): void {
     'window:openWidget',
     (_event, input: unknown) => widgetWindows?.open(input) ?? { opened: false },
   );
+  // 左栏 Bot 双击摘出独立对话窗口（bot-chat-window.ts）：入参校验与按 botId 去重
+  // 在 host 内；渲染入口带 `?kcWindow=bot&botId=…`，与主窗口同款装配。
+  botChatWindows = new BotChatWindowHost({
+    isPackaged: app.isPackaged,
+    preloadPath: join(__dirname, '../preload/index.cjs'),
+    rendererIndexPath: join(__dirname, '../renderer/index.html'),
+    devRendererUrl: !app.isPackaged ? process.env['ELECTRON_RENDERER_URL'] : undefined,
+    createWindow: createBotChatWindow,
+    onWindowDidLoad: (win) => sendAppPort(win as BrowserWindow),
+  });
+  ipcMain.handle(
+    'window:openBotChat',
+    (_event, input: unknown) => botChatWindows?.open(input) ?? { opened: false },
+  );
+  // 独立对话窗口里的设置深链（「去设置」等）不在对话窗口渲染设置页，交给主窗口打开。
+  ipcMain.handle('window:openMainSettings', (_event, input: unknown) => {
+    const parsed = parseOpenMainSettingsInput(input);
+    if (parsed === null) return { ok: false };
+    openMainSettings(parsed);
+    return { ok: true };
+  });
   // D94: 分享协调器。App Group 不可用（非 macOS / 未配置）时 groupDir = null，
   // 协调器只做无害的跳过。
   shareCoordinator = new ShareIntakeCoordinator({
@@ -1020,6 +1088,8 @@ function bootstrap(): void {
       ...computerMethodSpecs(computerHost),
       // 电源控制（docs/design/70-macos-power-helper.md）：powerControl.invoke。
       ...powerControlMethodSpecs(powerHost!),
+      // 跨实例 Bot 发现：teamDirectory.listBots（已连接团队服务器当前成员可见 Bot）。
+      ...teamDirectoryMethodSpecs(teamServersHost!),
     },
   });
   coreHost.onState((state: CoreProcessState) => {
@@ -1078,6 +1148,17 @@ function bootstrap(): void {
   // D94 §5.2: Bot / 项目 / 归档变了 → 重写 App Group 里的目标快照。
   coreHost.onShareTargetsChanged(() => {
     shareCoordinator?.scheduleTargetsRefresh();
+  });
+  // 跨实例委派（步骤 5/6）：core 平台事件 → 团队连接侧（名册重报 / 回传 outbox）。
+  coreHost.onTeamDelegation((payload) => {
+    teamServersHost?.handlePlatformTeamDelegation(payload);
+  });
+  coreHost.onLocalBotsChanged(() => {
+    teamServersHost?.handleLocalBotsChanged();
+  });
+  // core 重启就绪：已连接团队服务器重新对账（名册 + pending + outbox）。
+  coreHost.onState((state) => {
+    if (state === 'up') teamServersHost?.handleCoreReady();
   });
   coreHost.onNotify(({ conversationId, title, body }) => {
     // Focus rule (docs/design/13-permissions.md "系统通知"): never while the

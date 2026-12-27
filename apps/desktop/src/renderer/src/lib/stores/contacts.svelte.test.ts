@@ -127,7 +127,9 @@ describe('通讯录名册', () => {
         cardTodoId: 'todo_1',
       },
     });
-    expect(contacts.conversations.map((conversation) => conversation.id)).not.toContain('conv_card');
+    expect(contacts.conversations.map((conversation) => conversation.id)).not.toContain(
+      'conv_card',
+    );
   });
 
   it('ignores a bot_direct exchange conversation update（v2.3）', () => {
@@ -141,6 +143,19 @@ describe('通讯录名册', () => {
       },
     });
     expect(contacts.conversations.map((conversation) => conversation.id)).not.toContain('conv_ex');
+  });
+
+  it('ignores a remote_delegation hidden conversation update', () => {
+    contacts.start();
+    handlers.get('conversation.updated')?.({
+      conversation: {
+        ...directConversation('conv_remote', 'bot_a'),
+        type: 'remote_delegation',
+      },
+    });
+    expect(contacts.conversations.map((conversation) => conversation.id)).not.toContain(
+      'conv_remote',
+    );
   });
 
   it('归档事件即时更新名册', async () => {
