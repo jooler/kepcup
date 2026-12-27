@@ -245,7 +245,7 @@ describe('list_tasks include_other_bots', () => {
       include_other_bots: true,
     });
     expect(fromC.ok).toBe(true);
-    expect(fromC.content).toContain('本对话没有任务。');
+    expect(fromC.content).toContain('你当前没有任务。');
     expect(fromC.content).toContain(`Bot：甲（${botA.id}）`);
     expect(fromC.content).toContain(`[${aActive.taskId}] 甲手上的任务`);
     expect(fromC.content).toContain(`Bot：乙（${botB.id}）`);

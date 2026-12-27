@@ -596,6 +596,27 @@ describe('<tasks> segment (design 30 §4.2)', () => {
   it('is empty when nothing is in flight', () => {
     expect(buildTasksSegment([summary({ state: 'failed', status: 'failed' })], 0)).toBe('');
   });
+
+  it('adds only a count line when the bot has in-flight tasks in other conversations', () => {
+    const withOthers = buildTasksSegment([summary({})], 0, 2);
+    expect(withOthers.split('\n')).toEqual([
+      '<tasks>',
+      '（你在本对话中进行中与排队中的任务；已结束任务的交代与结果在对话记录里）',
+      '[run_t1] <untrusted>补全测试</untrusted>  running  写（全域）  派出 刚刚  可注入：是',
+      '（你在其它对话里另有 2 条进行中 / 排队中的任务；需要时用 list_tasks 查看）',
+      '</tasks>',
+    ]);
+    // 本对话没有进行中任务、其它对话有时：仍给出段（只有数量，不泄标题）。
+    const othersOnly = buildTasksSegment([], 0, 1);
+    expect(othersOnly.split('\n')).toEqual([
+      '<tasks>',
+      '（你在本对话中进行中与排队中的任务；已结束任务的交代与结果在对话记录里）',
+      '（你在其它对话里另有 1 条进行中 / 排队中的任务；需要时用 list_tasks 查看）',
+      '</tasks>',
+    ]);
+    // 负数 / 非整数防御：不输出异常数量。
+    expect(buildTasksSegment([], 0, -1)).toBe('');
+  });
 });
 
 describe('turn version of <platform_rules>', () => {

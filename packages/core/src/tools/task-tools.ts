@@ -199,6 +199,20 @@ export interface TaskSummary {
 }
 
 /**
+ * `list_tasks` 的自己的任务行：Bot 全域（跨全部对话）的视角，带来源对话信息。
+ * 不在当前对话里的任务只读（`injectable=false`，`inject_task` / `cancel_task` 的
+ * 归属校验仍只认本对话），并在输出里标注 `来源对话：…`。
+ */
+export interface OwnTaskSummary extends TaskSummary {
+  /** 任务所在的对话 id。 */
+  conversationId: string;
+  /** 是否调用方当前对话（false = 其它对话里的任务，只读，不可注入 / 取消）。 */
+  currentConversation: boolean;
+  /** 来源对话的单行标签（类型 + 标题 / 对方 Bot 名 + 对话 id）；当前对话为 null。 */
+  sourceConversation: string | null;
+}
+
+/**
  * `list_tasks({ include_other_bots: true })` 里其它 Bot 正在执行的任务行：只带
  * 纯工作状态（不加写域 / cwd / 认领路径 / 错误详情 / 进度），恒不可注入。
  */
@@ -228,6 +242,10 @@ interface TaskLineView {
   error?: string | null | undefined;
   capabilities?: string[] | undefined;
   injectable: boolean;
+  /** 其它对话里的任务才带：来源对话标签（当前对话 / 未标注 = 省略）。 */
+  sourceConversation?: string | null | undefined;
+  /** false = 其它对话里的任务（`可注入：否（其它对话）`）；省略 / true = 本对话。 */
+  currentConversation?: boolean | undefined;
 }
 
 /**
@@ -250,6 +268,12 @@ export interface TaskToolFacade {
   ): Promise<CancelTaskResult>;
   /** 本对话里调用者自己的任务（进行中 + 窗口内已结算）。 */
   list(identity: RunIdentity): Promise<TaskSummary[]>;
+  /**
+   * `list_tasks` 自己的任务视图：调用者 Bot 跨全部对话的任务（进行中 +
+   * 窗口内已结算），每条带来源对话信息；其它对话的任务只读（`injectable=false`）。
+   * 团队部署按调用方主体过滤其它对话（fail-closed）。
+   */
+  listAll(identity: RunIdentity): Promise<OwnTaskSummary[]>;
   /**
    * `list_tasks({ include_other_bots: true })` 的跨 Bot 视图：其它 Bot 正在执行
    * 的任务，只给工作状态。团队部署中调用方无主体时返回空列表（fail-closed）。
@@ -525,6 +549,7 @@ function nonEmpty(value: unknown, field: string, max: number): string {
 
 function stateLine(summary: TaskLineView): string {
   const parts = [`[${summary.taskId}] ${summary.title}`, summary.state];
+  if (summary.sourceConversation) parts.push(`来源对话：${summary.sourceConversation}`);
   if (summary.queueReason) parts.push(summary.queueReason);
   if (summary.awaitingInput) parts.push('等待用户输入');
   // In-flight progress stays off the model (status overlay only). Incomplete
@@ -540,7 +565,11 @@ function stateLine(summary: TaskLineView): string {
     parts.push(`能力：${summary.capabilities.join('、')}`);
   }
   if (summary.state === 'submitted' || summary.state === 'running') {
-    parts.push(`可注入：${summary.injectable ? '是' : '否'}`);
+    parts.push(
+      summary.currentConversation === false
+        ? '可注入：否（其它对话）'
+        : `可注入：${summary.injectable ? '是' : '否'}`,
+    );
   }
   return parts.join('  ');
 }
@@ -572,6 +601,28 @@ function otherBotStateLine(summary: OtherBotTaskSummary): string {
     injectable: false,
   })}`;
   return line.replace(UNSAFE_LINE_CHARS, ' ');
+}
+
+/** 自己的任务行（Bot 全域）：跨对话任务带来源对话并标明只读（不可注入）。 */
+function ownStateLine(summary: OwnTaskSummary): string {
+  // 标题 / 错误 / 进度 / 来源对话都可能是模型或其它对话里用户产出的文字：压成单行
+  // 并剔除控制符 / bidi 覆写，避免在 list_tasks 输出里伪造出额外的任务行或
+  // 「可注入」标记。
+  const source = summary.currentConversation ? '' : oneLine(summary.sourceConversation ?? '');
+  const crossConversation = !summary.currentConversation;
+  return stateLine({
+    taskId: summary.taskId,
+    title: oneLine(summary.title),
+    state: summary.state,
+    queueReason: summary.queueReason === null ? null : oneLine(summary.queueReason),
+    awaitingInput: summary.awaitingInput,
+    ...(summary.lastProgress !== null ? { lastProgress: oneLine(summary.lastProgress) } : {}),
+    ...(summary.error !== null ? { error: oneLine(summary.error) } : {}),
+    ...(summary.capabilities !== undefined ? { capabilities: summary.capabilities } : {}),
+    ...(source.length > 0 ? { sourceConversation: source } : {}),
+    ...(crossConversation ? { currentConversation: false } : {}),
+    injectable: crossConversation ? false : summary.injectable,
+  });
 }
 
 export function buildTaskTools(input: {
@@ -862,7 +913,9 @@ export function buildTaskTools(input: {
   const listTasks: ToolDefinition<{ include_other_bots?: boolean }> = {
     name: 'list_tasks',
     description:
-      '列出本对话中你的进行中、排队中与最近结束的任务（状态、排队原因、最近进度、是否可注入）。' +
+      '列出你（当前 Bot）在全部对话里的进行中、排队中与最近结束的任务（状态、排队原因、最近进度、是否可注入），不限于当前对话：' +
+      '你是一个独立主体，在别的对话里（与其它 Bot 或用户）执行的任务也会列出，并标注「来源对话」。' +
+      '其它对话里的任务只读（可注入：否（其它对话）），不能用 inject_task / cancel_task 操作——它们只作用于本对话里的任务。' +
       'include_other_bots=true 时还列出其它 Bot 正在执行（进行中 / 排队中）的任务，每条带所属 Bot 的名称与 bot_id，用来了解其它 Bot 的工作状态；' +
       '其它 Bot 的任务只返回当前工作状态，不能由你注入或取消。',
     parameters: Type.Object(
@@ -879,8 +932,11 @@ export function buildTaskTools(input: {
     execute: async (params) =>
       guarded(async () => {
         const includeOtherBots = params.include_other_bots === true;
-        const own = await tasks.list(identity);
-        const ownText = own.length === 0 ? '本对话没有任务。' : own.map(stateLine).join('\n');
+        const own = await tasks.listAll(identity);
+        const ownText =
+          own.length === 0
+            ? '你当前没有任务。'
+            : `你的任务（全部对话；标注「来源对话」的是你在其它对话里的任务，只读，不能用 inject_task / cancel_task 操作）：\n${own.map(ownStateLine).join('\n')}`;
         if (!includeOtherBots) return { ok: true, content: ownText };
         const others = await tasks.listOtherBots(identity);
         const othersText =

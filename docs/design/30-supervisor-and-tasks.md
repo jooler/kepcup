@@ -341,7 +341,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 | `start_task`  | `title`、`instruction`、`source_message_ids`、`writes`、`cwd?`、`continues_task_id?`、`engine?`、`capabilities?`（D91） | 本轮起数未超 `TASK_START_MAX_PER_TURN`；对话级并发未满；`source_message_ids` 属于本对话；`loop_type='turn'`（任务内调用一律拒绝） | `task_id` + 初始状态（`running` 或 `submitted` 及排队原因） |
 | `inject_task` | `task_id`、`text`、`source_message_ids?` | task 属于本（Bot, 对话）且在 `running` | `delivered`（已注入当前轮）/ `queued`（Agent 不支持 steering，任务结束后生效） |
 | `cancel_task` | `task_id`、`reason`                                                       | 同上，允许 `submitted` / `running`                                          | 取消确认；取消不提供改动摘要与整次回退                                           |
-| `list_tasks`  | `include_other_bots?`（`true` 时追加其它 Bot 正在执行的任务，带所属 Bot 名称与 `bot_id`）                                   | —                                                                      | 进行中 + 窗口内已结算的任务（id、标题、状态、启动时间、错误、是否可注入；进度不进模型）；跨 Bot 只列进行中 / 排队中、排除后台任务，不可注入、只给工作状态（无错误 / 进度 / 写域 / cwd / 认领路径），调用方有主体时只列其可访问会话里的任务；团队部署中无主体的调用（`card` / `bot_direct` 轮次等）不列任何其它 Bot 任务          |
+| `list_tasks`  | `include_other_bots?`（`true` 时追加其它 Bot 正在执行的任务，带所属 Bot 名称与 `bot_id`）                                   | —                                                                      | **自己的任务是 Bot 全域（跨全部对话）**：Bot 作为独立主体返回它在所有对话里的任务（进行中 + 窗口内已结算；id、标题、状态、启动时间、错误、是否可注入；进度不进模型）；不在当前对话里的任务标注 `来源对话：…`（类型 + 标题 / 对方 Bot 名 + conversation_id）且只读（`可注入：否（其它对话）`，`inject_task` / `cancel_task` 等写操作仍只认本对话）；标题 / 错误 / 进度 / 来源标签压成单行并剔除控制符与 bidi 覆写（不伪造额外任务行）；团队部署（`principalScoped`）下其它对话按调用方主体 `conversations.accessibleBy` 过滤（失败按不可见；无主体不列任何其它对话，本对话自身照旧），桌面单用户不过滤；空态「你当前没有任务。」。跨 Bot：只列进行中 / 排队中、排除后台任务，不可注入、只给工作状态（无错误 / 进度 / 写域 / cwd / 认领路径），调用方有主体时只列其可访问会话里的任务；团队部署中无主体的调用（`card` / `bot_direct` 轮次等）不列任何其它 Bot 任务          |
 
 
 > **D91 修订（`start_task.capabilities`）**：可选 `string[]`（取 `<capabilities>` 段里的能力 id，如 `app:github` / `mcp:{serverId}`；去重后 ≤ `TASK_CAPABILITIES_MAX`=8）。宿主按该 Bot 当前能力目录校验，不存在的 id → `INVALID_INPUT` 并列出可用 id；状态非 `ready` 的能力允许声明但结果里会说明不会挂上。校验通过后落库 `runs.task_capabilities`（JSON 数组，非任务为 NULL），任务简报（brief 事件）与 `TaskView` 带 `capabilities`，任务卡与 `<tasks>` 行可见；`continues_task_id` 取被接续任务能力与本次声明的并集；`runs.retry` 沿用行上已存的声明；宿主自己派的任务（§8.4 降级）不声明。任务启动时只解析、只挂「声明 ∩ 当前目录且 ready」的能力，未声明的能力仍可经任务面两件套取用。详见 [40](40-capability-mounting.md) §4。
@@ -363,6 +363,8 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 ```
 
 只列**进行中与排队**的任务——它们的状态是可变的，时间线里的条目是不可变的历史。已结算任务的交代与结果已经作为条目躺在时间线里（§2.4），不重复列。模型不必每轮先调 `list_tasks`；`list_tasks` 保留给需要更多细节的场景。
+
+跨对话（Bot 是独立主体）：本对话的进行中任务仍是明细；若该 Bot 在**其它对话**里还有进行中 / 排队中的任务，段尾只追加一行数量摘要（`（你在其它对话里另有 N 条进行中 / 排队中的任务；需要时用 list_tasks 查看）`）——不带其它对话任务的标题 / 对话名（群聊、项目组上下文不泄私聊细节），需要细节时由 Bot 自己调 `list_tasks`。本对话没有进行中任务、其它对话有时仍给出该段。`<peer_tasks>`（任务轮）不变。
 
 ### 4.3 路由留痕（强制）
 
