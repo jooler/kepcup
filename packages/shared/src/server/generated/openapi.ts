@@ -210,6 +210,7 @@ export interface paths {
          *     - 409 `IDENTITY_ALREADY_BOUND`：`intent=link` 且该第三方身份已绑定到当前账号。
          *     - 404 `PROVIDER_NOT_AVAILABLE`：服务商已停用（未配置）。
          *     - 429 `OAUTH_RATE_LIMITED`：该 IP 的 callback 频次超限（带 `Retry-After`）。
+         *     - 503 `SERVICE_UNAVAILABLE`：第三方 id_token（Apple）验签所需的 JWKS 公钥拉取失败（可重试的服务端依赖故障，不当作签名失败）。
          */
         post: operations["oauthCallback"];
         delete?: never;
@@ -261,7 +262,8 @@ export interface paths {
          *     声明包含 `iss=https://appleid.apple.com`、`aud=<Apple client_id>`、`exp` 与 `events`。
          *     `events` 按 Apple 官方解码载荷是单个事件对象（`{type, sub, event_time}`）；为兼容多事件形态，
          *     服务端同时接受事件对象数组以及内容为 JSON 的字符串。处理的事件类型为 `consent-revoked` 与
-         *     `account-deleted`（Apple 官方取值）；`email-enabled` / `email-disabled` 等其它事件忽略。
+         *     `account-deleted`（Apple 官方取值；同时兼容早期写法 `account-delete`，归一为 `account-deleted`）；
+         *     `email-enabled` / `email-disabled` 等其它事件忽略。
          *
          *     服务端校验签名与 iss / aud / exp 后，吊销对应 Apple 身份所属账号的全部会话与 refresh token，
          *     并递增 `security_version`（旧 access token 立即失效）。未知 `sub` 幂等返回 204（不泄露账号是否存在）。
@@ -272,7 +274,7 @@ export interface paths {
          *     - 401 `INVALID_SIGNATURE`：JWT 签名验证失败（含不支持的 alg / 未知 kid）。
          *     - 401 `INVALID_CLAIMS`：签名有效但声明无效（iss / aud / exp / nbf 不匹配，或 events 缺失 / 形状错误）。
          *     - 429 `OAUTH_RATE_LIMITED`：该 IP 的 revoke 通知频次超限（带 `Retry-After`）。
-         *     - 503 `SERVICE_UNAVAILABLE`：Apple 登录未配置。
+         *     - 503 `SERVICE_UNAVAILABLE`：Apple 登录未配置，或上游 Apple JWKS 公钥拉取失败（可重试的服务端依赖故障，不当作验签失败）。
          */
         post: operations["appleRevokeNotification"];
         delete?: never;

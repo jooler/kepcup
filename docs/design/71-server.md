@@ -80,7 +80,7 @@
 | 微信扫码 | openid + unionid 身份（`provider_union_id` 唯一索引）；同 unionid 登录同一 user（不重复建身份） |
 | GitHub / Microsoft / Google | OAuth2 标准授权码流程 + 服务端 PKCE（S256；三家公开文档均支持 code_challenge / code_verifier） |
 | Google | 国区不可用：`GET /auth/oauth/providers?region=CN` 返回 `enabled=false` + `reason=region_restricted`，客户端按 region 隐藏（仅展示提示：服务端不在 start / callback 强制校验 region） |
-| Apple | `id_token` RS256 验签（JWKS 缓存 5 分钟、强制刷新有节流窗口 + singleflight，见 §7.5）+ nonce；隐藏邮箱（private relay，`identities.profile.emailPrivateRelay=true`）；接受 Apple Server-to-Server 通知并吊销关联账号全部会话与令牌。通知载荷按 Apple 官方解码形状：`events` 为单个事件对象（同时兼容对象数组与 JSON 字符串），处理 `consent-revoked` / `account-deleted`，`email-enabled` / `email-disabled` 等忽略 |
+| Apple | `id_token` RS256 验签（JWKS 缓存 5 分钟、强制刷新有节流窗口 + singleflight，出站拉取与请求 ctx 解耦、失败归可重试 503，见 §7.5 / §7.6）+ nonce；隐藏邮箱（private relay，`identities.profile.emailPrivateRelay=true`）；接受 Apple Server-to-Server 通知并吊销关联账号全部会话与令牌。通知载荷按 Apple 官方解码形状：`events` 为单个事件对象（同时兼容对象数组与 JSON 字符串），处理 `consent-revoked` / `account-deleted`（兼容旧写法 `account-delete` 并归一），`email-enabled` / `email-disabled` 等忽略 |
 
 - 桌面端 OAuth 统一 **PKCE（S256）+ loopback / 自定义 scheme**；`POST /auth/oauth/{provider}/callback` 同时服务桌面与 Web SPA。
   服务端与第三方之间另用独立 PKCE（服务端保管 verifier；**仅 GitHub / Microsoft / Google 等支持 PKCE 的 provider 发送** `code_challenge` / `code_verifier`，微信与 Apple 不发送、走 client_secret 流程）；Apple 流程另带 nonce 并在 `id_token` 回显校验。
@@ -273,16 +273,20 @@
   GitHub（2025-07-14 起支持，仅 S256）、Microsoft identity platform v2.0、Google OAuth Web Server 流程支持；微信扫码与
   Sign in with Apple REST API 未声明支持 PKCE，既不发送 `code_challenge` 也不发送 `code_verifier`（走 client_secret 流程）。
 - **Apple**：`id_token` RS256 验签（JWKS 缓存 5 分钟；未知 kid 允许强制刷新，但同一 URL 两次出站尝试至少间隔 15 秒（失败也计入）、
-  并发合并为一次 singleflight，网络请求期间不持锁；校验 iss / aud / exp / nonce）；
+  并发合并为一次 singleflight，网络请求期间不持锁；出站拉取用 `context.WithoutCancel` + 独立超时（10s）在后台完成，
+  发起方 / 等待者取消不影响共享拉取与节流窗口；校验 iss / aud / exp / nonce）；
   `is_private_email` / `email_verified` 写入 `identities.profile`；`client_secret` 可用静态配置或 p8 私钥（ES256 JWT，
   配了 `PRIVATE_KEY_PATH` 时自动生成）；`POST /auth/oauth/apple/revoke` 按 IP 限流后验签，吊销该 Apple 身份所属账号全部会话 / refresh token
   并递增 `security_version`，未知 sub 幂等 204。错误语义：载荷非 JWT → 400 `INVALID_REQUEST`；签名失败 → 401 `INVALID_SIGNATURE`；
-  声明无效（iss / aud / exp 或 events 缺失 / 形状错误）→ 401 `INVALID_CLAIMS`。
+  声明无效（iss / aud / exp 或 events 缺失 / 形状错误）→ 401 `INVALID_CLAIMS`；上游 JWKS 拉取失败（`ErrKeyFetch`）→ 503 `SERVICE_UNAVAILABLE`
+  （可重试的服务端依赖故障，不误报验签失败）；事件类型兼容旧写法 `account-delete`（归一为 `account-deleted`）。
 - **微信 unionid**：登录顺序先 `(provider, provider_subject)` 再 `(provider, provider_union_id)`；同 unionid 不同 openid 登录同一 user
   （受 `identities_provider_union_id_key` 唯一索引约束，不重复建身份）。
 - **登录 / 建号 / 绑定**：callback 内按 `(provider, subject)` advisory lock 串行化，唯一键冲突重试一次；
   登录已有身份时刷新 profile（邮箱 / 昵称 / 头像）；新用户设置显示名与头像；绑定流程校验冲突后建身份并写审计。
   state 一次性：成功 → `completed` → exchange 后 `consumed`；provider 交换失败 → `failed`；过期 → `expired`；绑定冲突也置 `failed`。
+  flow 收尾写入（failed / expired）统一走 `failAuthFlow` / `expireAuthFlow`：`context.WithoutCancel` + 5s 超时，
+  客户端断开或 ctx 取消时仍能收尾并清空 verifier / nonce（不让 flow 停在 pending 直到 TTL）。
 - **exchangeCode**：256-bit 随机串只存 SHA-256（`auth_codes`），60 秒一次性；校验 PKCE 失败不消费 code（可重试正确 verifier），
   成功时原子消费 code + flow 并签发设备 / 会话 / refresh / access token（与短信登录共用 `issueSession`）。
 - **限流与审计**：`auth_rate_limits` 按 `bucket(oauth_start|oauth_callback|oauth_exchange|oauth_apple_revoke) + IP` 小时计数（advisory lock 串行化），
@@ -346,3 +350,28 @@
   8. callback 任意失败都把 flow 置 `failed`（不再停在 pending 直到过期；已非 pending 时是 no-op）。
   9. `CompleteAuthFlow` / `FailAuthFlow` / `ExpireAuthFlow` 同时清空 `provider_code_verifier` 与 `nonce`（sqlc 生成物同步）。
   10. provider PKCE 只对确认支持的 provider 发送（GitHub / Microsoft / Google；Apple 与微信不发）；见 §7.2 与 §7.4 的真实凭据冒烟清单。
+
+## 7.6 步骤 C 复审修复的独立复审遗留 5 条 P3（2026-12-28）
+
+对步骤 C 复审意见修复提交（私有仓 `0c57af5` / 宿主仓 `da527e83`）再复审后遗留 5 条 P3，逐条补实现：
+
+1. **JWKS 拉取失败不误报 401**：`internal/oauth` 新增哨兵 `ErrKeyFetch`，`jwksCache` 的拉取失败 / 节流期内无缓存都用它包住；
+   `VerifyAppleRevocation` 按哨兵分流（`ErrMalformedToken` → 400、`ErrInvalidClaims` → 401 `INVALID_CLAIMS`、
+   `ErrInvalidSignature` → 401 `INVALID_SIGNATURE`、`ErrKeyFetch` 与请求 ctx 取消 / 超时 → 503 `SERVICE_UNAVAILABLE`）；
+   `appleProfile` 不再把 `ErrKeyFetch` 包成 `OAUTH_ID_TOKEN_INVALID`，callback 的 `mapOAuthExchangeError` 对 `ErrKeyFetch`
+   同样返回 503 `SERVICE_UNAVAILABLE`（补 `TestOAuthAppleCallbackJWKSFetchFailureReturns503`）；契约同步（`callback` 与
+   `apple/revoke` 的 503 说明）。
+2. **JWKS 出站拉取与发起方 ctx 解耦**：`getKeys` 用 `context.WithoutCancel(ctx)` + 10s 超时在后台 goroutine 完成拉取，
+   发起方取消只让自己提前返回 `ctx.Err()`，不取消共享拉取（不毒化 singleflight 等待者）；不再在拉取开始前预占节流时间戳，
+   仅在成功或非 `context.Canceled` 失败时写入 `attempted`，取消不占 15s 节流窗口。补测试：
+   `TestJWKSInitiatorCancelDoesNotPoisonSharedFetchOrThrottle`、`TestJWKSFetchFailureWrapsErrKeyFetchAndThrottlesWithoutCache`、
+   `TestAppleRevokeJWKSFetchFailureReturns503`。
+3. **flow 收尾脱离请求 ctx**：`OAuthCallback` 的 4 处 `FailAuthFlow` / `ExpireAuthFlow` 改走 `failAuthFlow` / `expireAuthFlow`
+   （`context.WithoutCancel` + 5s 超时，失败记 warn 日志）。补测试：`internal/auth` 集成测试
+   `TestFailAndExpireAuthFlowSurviveCanceledContext`（已取消 ctx 仍收尾 + 幂等），以及 httpapi
+   `TestOAuthCallbackCanceledRequestStillFinalizesFlow`（第三方换取期间取消请求 ctx，flow 仍置 failed 并清空 verifier / nonce）。
+4. **兼容旧写法 `account-delete`**：`VerifyAppleNotification` 白名单同时接受 `account-delete` 并归一为官方 `account-deleted`
+   （未知类型仍 fail-closed 忽略）；补 oauth 单测与 httpapi 集成断言（审计 metadata `event=account-deleted`）。
+5. **测试细节**：`TestBindPhoneUniqueViolationMapsToConflict` 的子 goroutine 不再调用 `doJSON(t, ...)`（改为自行构造请求、只回传响应）；
+   等锁轮询改用 `query ILIKE '%INSERT INTO identities%'`（原 `'INSERT INTO identities%'` 因 sqlc 的 `-- name:` 注释前缀永远匹配不到），
+   并明确在约 3 秒内未观测到锁等待时 `t.Fatalf` 失败而非静默放行。
