@@ -90,7 +90,11 @@ KEPCUP_SERVER_TEST_PG_DSN=postgres://localhost:5432/kepcup_server_test?sslmode=d
 - 迁移 0003 起 `identities.phone` 仅允许 `provider='phone'` 写入（CHECK 约束），`sessions.family_id` 必须等于 `id`（CHECK 约束）。
 - 迁移 0004 起 `devices` 有活跃设备部分唯一索引 `devices_active_identity_key`（`(user_id, platform, device_name,
   COALESCE(device_model, '')) WHERE revoked_at IS NULL`），登录设备改为原子 upsert；`otp_codes.send_status` 区分
-  `pending/sent/send_failed`（发送失败保留流水）；`captcha_challenges` 带 `attempts/max_attempts`（默认 5，用尽作废）。
+  `pending/sent/send_failed`（发送失败保留流水，仅 `sent` 的流水可作为有效验证码）；`captcha_challenges` 带
+  `attempts/max_attempts`（默认 5，用尽作废）。
+- **迁移 0004 对已有数据不幂等**：`CREATE UNIQUE INDEX devices_active_identity_key` 要求库中不存在重复的活跃设备行；
+  已有数据的环境若存在同一用户 `(user_id, platform, device_name, COALESCE(device_model, ''))` 且
+  `revoked_at IS NULL` 的重复设备，需先吊销 / 合并去重（保留最新一台）再执行迁移，否则建索引会失败。
 - 生产环境 `serve` 启动校验必填：`KEPCUP_SERVER_JWT_PRIVATE_KEY_PATH`、`KEPCUP_SERVER_OTP_PEPPER`、
   非 `log` 短信通道、非 `dev` 图形验证码通道、`https` 公网地址；`KEPCUP_SERVER_ENV` 缺省 `production`。
 

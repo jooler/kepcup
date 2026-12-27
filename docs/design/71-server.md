@@ -98,7 +98,10 @@
 - 手机号实名、文本审核、举报（UGC）、隐私政策、ICP 备案与公安备案；
   面向国内公众提供即时通讯还可能需要额外的安全评估 / 内容审核要求，上线前逐项确认。
 - 审计日志不保存消息正文与令牌明文；密钥只经部署环境注入（`KEPCUP_SERVER_JWT_PRIVATE_KEY_PATH` 等），不入库不入仓。
-- 生产环境启动校验：必须配置数据库、https 公网地址、JWT 私钥路径与非 `log` 短信通道。
+- 生产环境启动校验（`ValidateForServe`；`KEPCUP_SERVER_ENV` 缺省为 `production`）：必须配置
+  `KEPCUP_SERVER_DATABASE_URL`（任何环境都必填）、生产 `https` 公网地址 `KEPCUP_SERVER_PUBLIC_BASE_URL`、
+  `KEPCUP_SERVER_JWT_PRIVATE_KEY_PATH`、`KEPCUP_SERVER_OTP_PEPPER`、非 `log` 短信通道
+  （`KEPCUP_SERVER_SMS_PROVIDER`）与非 `dev` 图形验证码通道（`KEPCUP_SERVER_SMS_CAPTCHA_PROVIDER`）。
 
 ## 5. 阶段 1 · 步骤 A 交付（2026-12-27）
 
@@ -175,7 +178,9 @@
 - **图形验证码试答限次与 IP 绑定（P2-2）**：`captcha_challenges` 新增 `attempts` / `max_attempts`
   （`KEPCUP_SERVER_CAPTCHA_MAX_ATTEMPTS` 默认 5）；答案错误或请求 IP 与获取挑战时 IP 不一致都计一次失败尝试，
   达到上限即整张挑战作废（`consumed_at`），需重新获取；按 IP 的图形验证码小时频次改为「新建挑战 + 失败尝试」
-  事件合计（`CAPTCHA_RATE_LIMITED` + `Retry-After`），校验与创建都在事务内用 IP advisory lock 串行化。
+  事件合计（`CAPTCHA_RATE_LIMITED` + `Retry-After`）；创建挑战、校验（含 `SendSMS` 内的校验）与 `SendSMS` 的
+  IP 维度限流在事务内共用同一 IP advisory lock 命名空间（`captcha_ip`，多键按数值升序获取），同一 IP 的
+  「新建挑战」与「校验失败尝试」并发时事件数不会超过 `CAPTCHA_IP_HOURLY_LIMIT`。
 - **契约偏差注明（P2-3）**：`SmsSendRequest.purpose` 的 `bind` 保留在 enum（契约稳定），但在 OpenAPI 描述、
   `sendSmsCode` 错误列表与 `UNSUPPORTED_PURPOSE` 中写明「步骤 C 实现前返回 400」；`UpdateMeRequest` 的
   `avatarUrl` / `bio` 注明当前 `null` 等价于「未传」、无法清空（清空语义待后续三态类型设计）。
@@ -196,7 +201,28 @@
   唯一键 `(user_id, platform, device_name, COALESCE(device_model, '')) WHERE revoked_at IS NULL`）。
 - **迁移 `0004_auth_hardening`**：`captcha_challenges` 加 `attempts/max_attempts`；`otp_codes` 加
   `send_status`（`pending/sent/send_failed`）；`devices_active_identity_key` 部分唯一索引。
+  该唯一索引不幂等：**已有数据的环境**若存在同一用户 `(platform, device_name, COALESCE(device_model, ''))`
+  重复且 `revoked_at IS NULL` 的活跃设备行，`CREATE UNIQUE INDEX` 会失败，需先吊销 / 合并去重后再执行迁移。
 - **测试补充**：并发发送限流（同手机号 10 并发仅 1 条通过、同 IP 并发受配额限制）、并发猜验证码不突破
   `max_attempts`、并发首登同号不重复建号 / 不 500、图形验证码失败限次 / IP 绑定 / 失败计入 IP 频次、
   短信通道失败保留流水并计入重发间隔、过期 access token 登出降级、软删账号拒绝、UA rune 截断、
   公钥 PEM 拒绝私钥、设备并发 upsert 唯一。
+
+### 6.2 步骤 B 复审修复的复审遗留 P3（2026-12-27）
+
+- **502 文案与实现对齐**：`sendSmsCode` 的 502 `SMS_SEND_FAILED` 不带 `Retry-After`（仅 429 带）；契约（`openapi.yaml`
+  与生成 TS）改为写明「该次发送流水保留并仍计入重发间隔与限流；重发间隔内再次请求返回 429 `SMS_RESEND_TOO_SOON`，
+  带 `Retry-After` 响应头与 `details.retryAfterSec`」，与实现一致。
+- **图形验证码与短信发送共用 IP 锁命名空间**：`SendSMS` 的 IP 锁键由 `sms_send_ip` 改为 `captcha_ip`，与
+  `CreateCaptcha` / `verifyCaptchaToken` 共用；多键仍按数值升序获取（`advisoryXactLock`），不引入死锁环
+  （`CreateCaptcha` 仅持该单键，`VerifySMS` 只持 `sms_verify_phone`）；补并发测试验证同 IP 新建挑战与校验失败
+  并发时事件数不超过 `CAPTCHA_IP_HOURLY_LIMIT`。
+- **`pending` 行不再被当作有效验证码**：`MarkOTPCodeSent` / `MarkOTPCodeSendFailed` 改用
+  `context.WithoutCancel(ctx)` + 5 秒独立超时落库，客户端中途断开（请求 ctx 取消）也能可靠写 `sent` / `send_failed`；
+  校验侧只接受 `send_status = 'sent'` 的流水（`GetLatestOTPForPhone` 过滤 `send_status = 'sent'`，`VerifySMS` /
+  `classifyOTPReserveFailure` 对非 `sent` 一律返回 `INVALID_CODE`）。
+- **迁移 0004 幂等提示**：`apps/server/README.md` 与本文 §6.1 注明已有重复活跃设备数据的环境需先去重。
+- **设计文档 §4 同步生产必填项**：补齐 `KEPCUP_SERVER_OTP_PEPPER` 与非 `dev` 图形验证码通道，与
+  `config.ValidateForServe` 实际校验一致。
+- **清理小冗余**：`Refresh` 去掉恒假的 `row.SessionID != probe.SessionID` 分支（`probe` 与加锁行同由 hash 唯一确定）；
+  `SendSMS` 的 `provider` 只计算一次。

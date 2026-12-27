@@ -105,7 +105,8 @@ export interface paths {
          *     - 429 `CAPTCHA_RATE_LIMITED`：该 IP 的图形验证码频次（新建挑战 + 失败尝试）超限；带建议等待秒数。
          *     - 429 `SMS_RESEND_TOO_SOON`：同手机号重发间隔未到；`details.retryAfterSec` 与响应头 `Retry-After` 为建议等待秒数。
          *     - 429 `SMS_RATE_LIMITED`：手机号或 IP 维度的小时 / 日发送上限触发；同上带建议等待秒数。
-         *     - 502 `SMS_SEND_FAILED`：短信通道发送失败；该次发送流水保留并仍计入重发间隔与限流，客户端按响应头等待后重试。
+         *     - 502 `SMS_SEND_FAILED`：短信通道发送失败；该次发送流水保留并仍计入重发间隔与限流（该响应不带
+         *       `Retry-After`；重发间隔内再次请求返回 429 `SMS_RESEND_TOO_SOON`，带 `Retry-After` 响应头与 `details.retryAfterSec`）。
          */
         post: operations["sendSmsCode"];
         delete?: never;
