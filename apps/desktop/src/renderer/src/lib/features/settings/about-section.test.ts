@@ -53,8 +53,8 @@ describe('关于页结构（静态守卫）', () => {
   });
 
   it('下载完成后右上角按钮是重启按钮（不再显示「更新到 vX」）', () => {
-    const start = about.indexOf("updateView.action === 'restart'");
-    const end = about.indexOf("updateView.action === 'interrupt'");
+    const start = about.indexOf("{#if updateView.action === 'restart'}");
+    const end = about.indexOf("{:else if updateView.action === 'interrupt'}");
     expect(start, 'restart 分支应存在').toBeGreaterThan(0);
     expect(end, 'restart 分支应在 interrupt 之前').toBeGreaterThan(start);
     const restartBlock = about.slice(start, end);

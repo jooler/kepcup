@@ -21,14 +21,11 @@ export type AboutUpdateLabelKey =
   | 'update.installAnyway'
   | 'update.downloadSkipped';
 
-export interface AboutUpdateView {
+interface AboutUpdateViewBase {
   /** false = 平台信息未到，整块更新状态不渲染（避免闪过误导性的检查按钮）。 */
   show: boolean;
   /** 非 null = 外部渠道（文字里的 {store} 取自该渠道）。 */
   managed: ExternalUpdateChannel | null;
-  action: AboutUpdateAction;
-  /** 与 action 一一对应的按钮文案 key（checking 相位为「正在检查更新…」）。 */
-  labelKey: AboutUpdateLabelKey | null;
   checking: boolean;
   phase: UpdateStatusPhase | 'managed';
   version: string | null;
@@ -37,72 +34,65 @@ export interface AboutUpdateView {
   message: string | null;
 }
 
+/**
+ * 动作与按钮文案 key 用判别联合绑定：`action === 'none'` 必无按钮（labelKey 为 null），
+ * 其余动作必带对应文案 key——`restart` 配 `null` 这类组合在类型层面就不成立。
+ */
+export type AboutUpdateView = AboutUpdateViewBase &
+  (
+    | { action: 'check'; labelKey: 'update.checkNow' | 'update.checking' }
+    | { action: 'restart'; labelKey: 'update.applyNow' }
+    | { action: 'interrupt'; labelKey: 'update.installAnyway' }
+    | { action: 'download-skipped'; labelKey: 'update.downloadSkipped' }
+    | { action: 'none'; labelKey: null }
+  );
+
 export function aboutUpdateView(
   channel: ExternalUpdateChannel | null | undefined,
   status: UpdateStatusPayload,
 ): AboutUpdateView {
-  const version = status.version ?? null;
-  const percent = status.percent ?? null;
-  const activeRuns = status.activeRuns ?? null;
-  const message = status.message ?? null;
+  const common: AboutUpdateViewBase = {
+    show: true,
+    managed: null,
+    checking: false,
+    phase: status.phase,
+    version: status.version ?? null,
+    percent: status.percent ?? null,
+    activeRuns: status.activeRuns ?? null,
+    message: status.message ?? null,
+  };
   if (channel === undefined) {
-    return {
-      show: false,
-      managed: null,
-      action: 'none',
-      labelKey: null,
-      checking: false,
-      phase: status.phase,
-      version,
-      percent,
-      activeRuns,
-      message,
-    };
+    return { ...common, show: false, action: 'none', labelKey: null };
   }
   if (channel !== null) {
     return {
-      show: true,
+      ...common,
       managed: channel,
-      action: 'none',
-      labelKey: null,
-      checking: false,
       phase: 'managed',
       version: null,
       percent: null,
       activeRuns: null,
       message: null,
+      action: 'none',
+      labelKey: null,
     };
   }
   const phase = status.phase;
-  let action: AboutUpdateAction = 'none';
-  let labelKey: AboutUpdateLabelKey | null = null;
   if (phase === 'idle' || phase === 'error') {
-    action = 'check';
-    labelKey = 'update.checkNow';
-  } else if (phase === 'checking') {
-    action = 'check';
-    labelKey = 'update.checking';
-  } else if (phase === 'ready-to-install') {
-    // 下载已完成：主按钮就地变成重启按钮，点击即安装并重启。
-    action = 'restart';
-    labelKey = 'update.applyNow';
-  } else if (phase === 'awaiting-user') {
-    action = 'interrupt';
-    labelKey = 'update.installAnyway';
-  } else if (phase === 'available-skipped') {
-    action = 'download-skipped';
-    labelKey = 'update.downloadSkipped';
+    return { ...common, action: 'check', labelKey: 'update.checkNow' };
   }
-  return {
-    show: true,
-    managed: null,
-    action,
-    labelKey,
-    checking: phase === 'checking',
-    phase,
-    version,
-    percent,
-    activeRuns,
-    message,
-  };
+  if (phase === 'checking') {
+    return { ...common, checking: true, action: 'check', labelKey: 'update.checking' };
+  }
+  if (phase === 'ready-to-install') {
+    // 下载已完成：主按钮就地变成重启按钮，点击即安装并重启。
+    return { ...common, action: 'restart', labelKey: 'update.applyNow' };
+  }
+  if (phase === 'awaiting-user') {
+    return { ...common, action: 'interrupt', labelKey: 'update.installAnyway' };
+  }
+  if (phase === 'available-skipped') {
+    return { ...common, action: 'download-skipped', labelKey: 'update.downloadSkipped' };
+  }
+  return { ...common, action: 'none', labelKey: null };
 }
