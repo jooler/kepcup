@@ -32,7 +32,7 @@
   /**
    * 设置「关于」页：应用图标 / 名称 / 版本、更新状态与操作（从原「通用」分区
    * 迁入，相位与门控语义保持不变）、官网 / 更新日志 / 近期更新三个外链，以及
-   * GitHub Star 引导横幅（关闭状态落 localStorage，设备级偏好）。
+   * GitHub Star 引导横幅（关闭状态仅当前应用实例内存态，应用重启后重新出现）。
    *
    * 不提供「自动下载更新」开关：更新流程目前始终在查到新版本后自动下载（取消
    * 即跳过该版本，见 updater.ts），仓库没有对应的可持久化设置，不凭空造一个
@@ -60,10 +60,12 @@
     if (updateView.phase !== 'awaiting-user') confirmInterrupt = false;
   });
 
-  let starDismissed = $state(isStarBannerDismissed(globalThis.localStorage));
+  // 关闭状态仅本应用实例内存态（见 about-links.ts）；旧持久化键在那里初始化时清理。
+  // `$state` 副本负责本组件内的响应式，模块变量不需具备响应性。
+  let starDismissed = $state(isStarBannerDismissed());
 
   function dismissStar(): void {
-    dismissStarBanner(globalThis.localStorage);
+    dismissStarBanner();
     starDismissed = true;
   }
 
@@ -319,7 +321,7 @@
       </Button>
     </div>
 
-    <!-- GitHub Star 引导：关闭后隐藏并落本机偏好（设备级一次性提示）。 -->
+    <!-- GitHub Star 引导：关闭后仅本应用实例内隐藏，应用重启后再次出现。 -->
     {#if !starDismissed}
       <div
         class="flex flex-wrap items-center gap-3 border-t bg-primary/5 px-5 py-3.5"

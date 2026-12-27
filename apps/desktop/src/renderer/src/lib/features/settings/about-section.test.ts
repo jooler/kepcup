@@ -26,6 +26,12 @@ describe('关于页结构（静态守卫）', () => {
     expect(about).toContain("openLink('recentUpdates')");
     expect(about).toContain("openLink('github')");
     expect(about).toContain('dismissStarBanner');
+    // Star 横幅关闭仅本应用实例内存态：组件不碰任何持久化存储（旧键清理在 about-links 模块初始化）。
+    expect(about).not.toContain('localStorage');
+    expect(about).not.toContain('.setItem');
+    expect(about).not.toContain('.getItem');
+    expect(about).toContain('isStarBannerDismissed()');
+    expect(about).toContain('dismissStarBanner()');
     // 暂无使用教程：不放使用教程入口按钮。
     expect(about).not.toMatch(/about\.(tutorial|guide)/i);
     expect(about).not.toContain('data-testid="about-link-tutorial"');

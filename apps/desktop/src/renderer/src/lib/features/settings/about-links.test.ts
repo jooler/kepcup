@@ -1,12 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
   ABOUT_LINKS,
-  STAR_BANNER_DISMISSED_KEY,
+  STAR_BANNER_LEGACY_STORAGE_KEY,
+  clearLegacyStarBannerPreference,
   dismissStarBanner,
   isStarBannerDismissed,
   openAboutLink,
-  type AboutPreferenceStorage,
+  resetStarBannerDismissal,
+  type AboutLegacyStorage,
 } from './about-links';
+
+const aboutLinksSource = readFileSync(new URL('./about-links.ts', import.meta.url), 'utf8');
 
 describe('关于页外链', () => {
   it('链接指向源码里的真实官网与 GitHub 仓库 / Releases', () => {
@@ -47,38 +52,50 @@ describe('关于页外链', () => {
   });
 });
 
-describe('GitHub Star 横幅关闭偏好', () => {
-  function memoryStorage(): AboutPreferenceStorage {
-    const map = new Map<string, string>();
-    return {
-      getItem: (key) => map.get(key) ?? null,
-      setItem: (key, value) => {
-        map.set(key, value);
-      },
-    };
-  }
-
-  it('关闭后持久化并读回；未关闭 / 空存储返回 false', () => {
-    const storage = memoryStorage();
-    expect(isStarBannerDismissed(storage)).toBe(false);
-    dismissStarBanner(storage);
-    expect(storage.getItem(STAR_BANNER_DISMISSED_KEY)).toBe('1');
-    expect(isStarBannerDismissed(storage)).toBe(true);
-    expect(isStarBannerDismissed(null)).toBe(false);
-    expect(isStarBannerDismissed(undefined)).toBe(false);
+describe('GitHub Star 横幅关闭状态（仅本应用实例内存态）', () => {
+  beforeEach(() => {
+    resetStarBannerDismissal();
   });
 
-  it('localStorage 抛错（隐私模式 / 配额满）时不崩且按未关闭处理', () => {
-    const broken: AboutPreferenceStorage = {
-      getItem: () => {
-        throw new Error('denied');
-      },
-      setItem: () => {
-        throw new Error('quota');
+  it('默认显示；关闭后本实例内保持关闭；复位（模拟应用重启）后重新显示', () => {
+    expect(isStarBannerDismissed()).toBe(false);
+    dismissStarBanner();
+    expect(isStarBannerDismissed()).toBe(true);
+    resetStarBannerDismissal();
+    expect(isStarBannerDismissed()).toBe(false);
+  });
+
+  it('关闭状态不落任何持久化存储（模块内无 getItem / setItem，dismiss 路径不碰存储）', () => {
+    expect(aboutLinksSource).not.toMatch(/\.(getItem|setItem)\b/);
+    expect(aboutLinksSource).not.toContain('localStorage.setItem');
+    // 只做删除、不写值：整个模块里唯一的存储副作用是 removeItem 旧键。
+    expect(aboutLinksSource.match(/\.removeItem\(/g)).toHaveLength(1);
+    const dismissBody = /export function dismissStarBanner\(\)[^}]*}/.exec(aboutLinksSource)?.[0];
+    expect(dismissBody, 'dismissStarBanner 应存在').toBeDefined();
+    expect(dismissBody).not.toMatch(/storage|Storage|localStorage|removeItem|setItem/);
+  });
+
+  it('初始化时移除旧 localStorage 键，且不读取旧标记', () => {
+    const removed: string[] = [];
+    const storage: AboutLegacyStorage = {
+      removeItem: (key) => {
+        removed.push(key);
       },
     };
-    expect(isStarBannerDismissed(broken)).toBe(false);
-    expect(() => dismissStarBanner(broken)).not.toThrow();
-    expect(() => dismissStarBanner(null)).not.toThrow();
+    clearLegacyStarBannerPreference(storage);
+    expect(removed).toEqual([STAR_BANNER_LEGACY_STORAGE_KEY]);
+    // 旧键即使用 '1' 残留也不影响本实例初始状态。
+    expect(isStarBannerDismissed()).toBe(false);
+  });
+
+  it('存储不可用 / 抛错时不崩', () => {
+    expect(() => clearLegacyStarBannerPreference(null)).not.toThrow();
+    expect(() => clearLegacyStarBannerPreference(undefined)).not.toThrow();
+    const broken: AboutLegacyStorage = {
+      removeItem: () => {
+        throw new Error('denied');
+      },
+    };
+    expect(() => clearLegacyStarBannerPreference(broken)).not.toThrow();
   });
 });
