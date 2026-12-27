@@ -3439,7 +3439,7 @@ export const zhCN = {
   'browserReal.saveFailed': '保存失败：{error}',
   'browserReal.installExtension': '下载浏览器扩展',
   'browserReal.installExtensionHint':
-    '下载扩展包（zip）并解压，在 Edge 打开 edge://extensions 开启「开发人员模式」→「加载解压缩的扩展」选择解压后的文件夹；安装后打开扩展弹窗粘贴配对码完成配对。',
+    '下载扩展包（zip）并解压，在 Chrome 或 Edge 打开扩展管理页（chrome://extensions / edge://extensions）开启「开发人员模式」→「加载解压缩的扩展」选择解压后的文件夹；安装后打开扩展弹窗粘贴配对码完成配对。',
   'browserReal.installExtensionFailed': '无法打开扩展包下载链接，请手动下载：{url}',
   'browserReal.relay': '本地 relay（仅 127.0.0.1）',
   'browserReal.relayNotStarted': '未启动（首次配对或使用时才启动）',

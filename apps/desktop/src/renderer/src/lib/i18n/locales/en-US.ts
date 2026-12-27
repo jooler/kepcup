@@ -3593,7 +3593,7 @@ export const enUS = {
   'browserReal.saveFailed': 'Save failed: {error}',
   'browserReal.installExtension': 'Download browser extension',
   'browserReal.installExtensionHint':
-    'Download the extension package (zip) and unzip it, open edge://extensions in Edge, turn on “Developer mode” → “Load unpacked” and pick the unzipped folder; then open the extension popup and paste the pairing code.',
+    'Download the extension package (zip) and unzip it, open the extensions page in Chrome or Edge (chrome://extensions / edge://extensions), turn on “Developer mode” → “Load unpacked” and pick the unzipped folder; then open the extension popup and paste the pairing code.',
   'browserReal.installExtensionFailed':
     'Could not open the extension download link. Download it manually: {url}',
   'browserReal.relay': 'Local relay (127.0.0.1 only)',
