@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { Socket as NetSocket } from 'node:net';
-import { MEMBER_RPC_MAX_FRAME_BYTES } from '@kepcup/shared';
+import { MEMBER_RPC_MAX_FRAME_BYTES, teamEventSchemas } from '@kepcup/shared';
 
 /**
  * T7 步骤 1（62.08 §3 / T7 §2「团队连接走主进程桥接」）：融合视图的团队 WS 桥。
@@ -473,6 +473,12 @@ function toRequestError(value: unknown): Error {
   return new Error(String(value));
 }
 
+/** 跨实例委派事件（主进程拦截消费，不转发渲染层）。 */
+export const BRIDGE_TEAM_EVENT_NAMES = ['team.localDelegation', 'team.remoteDelegation'] as const;
+export type BridgeTeamEventName = (typeof BRIDGE_TEAM_EVENT_NAMES)[number];
+
+const BRIDGE_TEAM_EVENT_SET: ReadonlySet<string> = new Set(BRIDGE_TEAM_EVENT_NAMES);
+
 export interface TeamBridgeDeps {
   createChannel(): BridgeChannel;
   /** port2 → 渲染层（index.ts 接到 webContents.postMessage('team-port', …)）。 */
@@ -481,6 +487,11 @@ export interface TeamBridgeDeps {
   fetch: typeof fetch;
   /** 主进程只允许 console.warn / console.error（BR-P13-008：无文案进程）。 */
   log?(message: string, error?: unknown): void;
+  /**
+   * 团队事件帧（`team.localDelegation` / `team.remoteDelegation`，已过 shared
+   * schema 校验）：主进程自行消费（跨实例委派），不再转发渲染层。
+   */
+  onTeamEvent?(serverHash: string, name: BridgeTeamEventName, payload: unknown): void;
 }
 
 export class TeamServerBridge {
@@ -637,6 +648,7 @@ export class TeamServerBridge {
                 try {
                   const frame: unknown = JSON.parse(text);
                   if (this.#settlePending(connection, frame)) return;
+                  if (this.#dispatchTeamEvent(connection, frame)) return;
                   connection.port1?.postMessage(frame);
                 } catch {
                   /* drop */
@@ -741,6 +753,34 @@ export class TeamServerBridge {
       };
       connection.waiters.add(waiter);
     });
+  }
+
+  /**
+   * 跨实例委派团队事件帧（{"m": name, "a": [payload], "t": "q"}，无 `i`）：主进程
+   * 拦截消费并返回 true（不转渲染层）；schema 校验失败丢弃记日志（同样不转）。
+   * 其余事件帧 / 响应帧返回 false，保持原转发行为。
+   */
+  #dispatchTeamEvent(connection: BridgeConnection, frame: unknown): boolean {
+    if (typeof frame !== 'object' || frame === null) return false;
+    const message = frame as { t?: unknown; m?: unknown; i?: unknown; a?: unknown };
+    if (message.t !== 'q' || message.i !== undefined) return false;
+    if (typeof message.m !== 'string' || !BRIDGE_TEAM_EVENT_SET.has(message.m)) return false;
+    const name = message.m as BridgeTeamEventName;
+    const rawPayload = Array.isArray(message.a) ? message.a[0] : undefined;
+    const parsed = teamEventSchemas[name].safeParse(rawPayload);
+    if (!parsed.success) {
+      this.#deps.log?.(`bridge dropped invalid team event ${name} (${connection.serverHash})`);
+      return true;
+    }
+    try {
+      this.#deps.onTeamEvent?.(connection.serverHash, name, parsed.data);
+    } catch (error) {
+      this.#deps.log?.(
+        `bridge onTeamEvent handler failed (${connection.serverHash}:${name})`,
+        error,
+      );
+    }
+    return true;
   }
 
   /** 若帧是对主进程 pending 请求的响应（t='s' 且 id 命中）则回填并返回 true。 */

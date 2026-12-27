@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { readFile as fsReadFile } from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppError, teamLocalBotsReportInputSchema } from '@kepcup/shared';
 import { remoteProfileHash, resolveRemoteMode } from './remote-mode';
 import {
   TeamServers,
@@ -99,10 +100,12 @@ function fakeSocket(): FakeSocketHandle {
 function scriptedOpenSocket(
   log: Array<{ url: string; headers: Record<string, string>; socket: FakeSocketHandle }>,
   script: Array<'ok' | 'reject401' | 'fail'> = ['ok'],
+  onSocket?: (socket: FakeSocketHandle) => void,
 ): OpenTeamSocket {
   let index = 0;
   return (url, headers) => {
     const socket = fakeSocket();
+    onSocket?.(socket);
     log.push({ url, headers, socket });
     const step = script[Math.min(index, script.length - 1)] ?? 'ok';
     index += 1;
@@ -195,6 +198,10 @@ function createHarness(options?: {
   statePath?: string;
   /** 覆盖写盘（失败回滚用例注入抛错）。 */
   writeFileImpl?: (path: string, contents: string) => Promise<void>;
+  /** 端口 B 调用 core 平台方法（跨实例委派用例注入）。 */
+  callPlatform?: (method: string, input?: unknown) => Promise<unknown>;
+  /** 每次握手成功前包装 fake socket（装自动应答等）。 */
+  onSocket?: (socket: FakeSocketHandle) => void;
 }): Harness {
   const dir =
     options?.statePath !== undefined
@@ -233,10 +240,11 @@ function createHarness(options?: {
     postPort: (serverHash, port, activeMemberId) => {
       postPortCalls.push({ serverHash, port: port as FakePort, activeMemberId });
     },
-    openSocket: scriptedOpenSocket(openLog, options?.openScript),
+    openSocket: scriptedOpenSocket(openLog, options?.openScript, options?.onSocket),
     onChanged: () => {
       changed += 1;
     },
+    ...(options?.callPlatform !== undefined ? { callPlatform: options.callPlatform } : {}),
   });
   return {
     host,
@@ -1070,6 +1078,782 @@ describe('listVisibleBots（跨实例 Bot 发现）', () => {
       expect(cards.map((card) => card.id)).toEqual(['bot_team_3']);
     } finally {
       h.dispose();
+    }
+  });
+});
+
+// --- 跨实例委派（步骤 5/6：桌面主进程桥接） ---------------------------------------
+
+const LOCAL_BOT_A = {
+  id: 'bot_local_a',
+  name: '本机甲',
+  bio: '本机甲简介',
+  expertise: '写作',
+  responsibilities: '起草',
+  butler: false,
+};
+const LOCAL_BOT_B = { ...LOCAL_BOT_A, id: 'bot_local_b', name: '本机乙' };
+
+interface ServedFrame {
+  method: string;
+  input: unknown;
+  i: string;
+  socket: FakeSocketHandle;
+}
+
+type ServedReply = { r?: unknown; e?: unknown };
+
+/** 在 fake socket 上装方法路由：主进程 request 帧按 method 自动回响应帧并记录。 */
+function serveSocket(
+  socket: FakeSocketHandle,
+  routes: Record<string, (input: unknown, frame: ServedFrame) => ServedReply | undefined>,
+  frames: ServedFrame[],
+): void {
+  const originalSend = socket.send;
+  socket.send = (text: string) => {
+    originalSend(text);
+    let parsed: { t?: unknown; m?: unknown; a?: unknown; i?: unknown };
+    try {
+      parsed = JSON.parse(text) as typeof parsed;
+    } catch {
+      return;
+    }
+    if (parsed.t !== 'q' || typeof parsed.m !== 'string' || typeof parsed.i !== 'string') return;
+    const frame: ServedFrame = {
+      method: parsed.m,
+      input: Array.isArray(parsed.a) ? parsed.a[0] : undefined,
+      i: parsed.i,
+      socket,
+    };
+    frames.push(frame);
+    const route = routes[parsed.m];
+    if (route === undefined) return;
+    const reply = route(frame.input, frame);
+    if (reply === undefined) return;
+    queueMicrotask(() => socket.handlers?.onText(JSON.stringify({ t: 's', i: frame.i, ...reply })));
+  };
+}
+
+function respondSocket(socket: FakeSocketHandle, i: string, reply: ServedReply): void {
+  socket.handlers?.onText(JSON.stringify({ t: 's', i, ...reply }));
+}
+
+async function waitFor(predicate: () => boolean, label: string, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (predicate()) return;
+    if (Date.now() > deadline) throw new Error(`waitFor 超时：${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+interface RemoteFixture {
+  harness: Harness;
+  serverHash: string;
+  platformCalls: Array<{ method: string; input: unknown }>;
+  frames: ServedFrame[];
+  socket(): FakeSocketHandle;
+  reportFrames(): ServedFrame[];
+  deliverEvent(socket: FakeSocketHandle, name: string, payload: unknown): void;
+  close(): void;
+}
+
+async function setupRemote(
+  options: {
+    platform?: Record<string, (input: unknown) => unknown>;
+    routes?: Record<string, (input: unknown, frame: ServedFrame) => ServedReply | undefined>;
+  } = {},
+): Promise<RemoteFixture> {
+  const platformCalls: Array<{ method: string; input: unknown }> = [];
+  const frames: ServedFrame[] = [];
+  const routes: Record<string, (input: unknown, frame: ServedFrame) => ServedReply | undefined> = {
+    'team.bots.localBots.report': () => ({ r: { ok: true } }),
+    'team.bots.localDelegations.pending': () => ({ r: { active: [], cancelled: [] } }),
+    'team.bots.localDelegations.report': () => ({ r: { ok: true } }),
+    ...options.routes,
+  };
+  const harness = createHarness({
+    callPlatform: async (method, input) => {
+      platformCalls.push({ method, input });
+      const handler = options.platform?.[method];
+      if (handler !== undefined) return handler(input);
+      if (method === 'teamDelegation.localBots') return { bots: [LOCAL_BOT_A] };
+      if (method === 'teamDelegation.inbound') {
+        return { ok: true, delegationId: 'local_1', status: 'working' };
+      }
+      if (method === 'teamDelegation.update' || method === 'teamDelegation.inboundCancel') {
+        return { ok: true };
+      }
+      throw new Error(`unexpected platform call: ${method}`);
+    },
+    onSocket: (socket) => {
+      serveSocket(socket, routes, frames);
+    },
+  });
+  const { serverHash } = await harness.host.add({ url: URL_A });
+  await loginOk(harness, serverHash, { id: 'm1', displayName: 'Alice' }, 'alice');
+  return {
+    harness,
+    serverHash,
+    platformCalls,
+    frames,
+    socket: () => harness.openLog.at(-1)!.socket,
+    reportFrames: () =>
+      frames.filter((frame) => frame.method === 'team.bots.localDelegations.report'),
+    deliverEvent: (socket, name, payload) => {
+      socket.handlers?.onText(JSON.stringify({ m: name, a: [payload], t: 'q' }));
+    },
+    close: () => {
+      harness.host.shutdown();
+      harness.dispose();
+    },
+  };
+}
+
+/** 连接并等首次对账链（名册 → pending）走完。 */
+async function connectAndReconcile(f: RemoteFixture): Promise<void> {
+  await f.harness.host.connect({ serverHash: f.serverHash });
+  await waitFor(
+    () => f.frames.some((frame) => frame.method === 'team.bots.localDelegations.pending'),
+    'pending 对账帧',
+  );
+  // 让对账链收尾（pending 应答后的收尾是微任务 + 少量 await）。
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
+describe('跨实例委派：本机名册上报（team.bots.localBots.report）', () => {
+  it('connected 触发上报：revision=1、字段符合 schema、先名册后 pending 对账', async () => {
+    const f = await setupRemote();
+    try {
+      await connectAndReconcile(f);
+      expect(f.frames.slice(0, 2).map((frame) => frame.method)).toEqual([
+        'team.bots.localBots.report',
+        'team.bots.localDelegations.pending',
+      ]);
+      const roster = teamLocalBotsReportInputSchema.parse(f.frames[0]!.input);
+      expect(roster.revision).toBe(1);
+      expect(roster.bots).toEqual([LOCAL_BOT_A]);
+      expect(typeof roster.deviceName).toBe('string');
+      // 快照来自 core 平台方法 teamDelegation.localBots。
+      // 入参 schema 是 z.void()：零参调用（input undefined）。
+      expect(f.platformCalls[0]).toEqual({
+        method: 'teamDelegation.localBots',
+        input: undefined,
+      });
+    } finally {
+      f.close();
+    }
+  });
+
+  it('platform.localBotsChanged → debounce 500ms 重报；相同快照跳过；变更后 revision 递增', async () => {
+    let snapshot = [LOCAL_BOT_A];
+    const f = await setupRemote({
+      platform: { 'teamDelegation.localBots': () => ({ bots: snapshot }) },
+    });
+    try {
+      await connectAndReconcile(f);
+      const reports = () =>
+        f.frames.filter((frame) => frame.method === 'team.bots.localBots.report');
+      expect(reports()).toHaveLength(1);
+
+      // 快照未变：debounce 后跳过，不重发。
+      f.harness.host.handleLocalBotsChanged();
+      expect(reports()).toHaveLength(1); // debounce 期间不发
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      expect(reports()).toHaveLength(1);
+
+      // 快照变化：连续触发合并为一次，debounce 后重报且 revision 递增。
+      snapshot = [LOCAL_BOT_A, LOCAL_BOT_B];
+      f.harness.host.handleLocalBotsChanged();
+      f.harness.host.handleLocalBotsChanged();
+      await waitFor(() => reports().length === 2, '名册重报');
+      const second = teamLocalBotsReportInputSchema.parse(reports()[1]!.input);
+      expect(second.revision).toBe(2);
+      expect(second.bots).toEqual([LOCAL_BOT_A, LOCAL_BOT_B]);
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      expect(reports()).toHaveLength(2);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('名册上报失败不阻塞连接（状态仍 connected，后续对账照常）', async () => {
+    const f = await setupRemote({
+      routes: {
+        'team.bots.localBots.report': () => ({
+          e: { __kepcupError: true, code: 'INTERNAL', message: 'boom' },
+        }),
+      },
+    });
+    try {
+      await connectAndReconcile(f);
+      expect((await f.harness.host.list())[0]!.status).toBe('connected');
+      expect(
+        f.frames.filter((frame) => frame.method === 'team.bots.localBots.report'),
+      ).toHaveLength(1);
+      expect(f.frames.some((frame) => frame.method === 'team.bots.localDelegations.pending')).toBe(
+        true,
+      );
+    } finally {
+      f.close();
+    }
+  });
+});
+
+describe('跨实例委派：团队事件分发', () => {
+  it('team.localDelegation request → teamDelegation.inbound（字段对齐；末态 working 不回传）', async () => {
+    const f = await setupRemote();
+    try {
+      await connectAndReconcile(f);
+      f.deliverEvent(f.socket(), 'team.localDelegation', {
+        memberId: 'm1',
+        kind: 'request',
+        requestId: 'req_1',
+        targetBotId: 'bot_local_a',
+        fromBotId: 'bot_team',
+        fromBotName: '团队甲',
+        fromConversationId: 'conv_team',
+        task: '整理周报',
+        intent: 'request',
+      });
+      await waitFor(
+        () => f.platformCalls.some((call) => call.method === 'teamDelegation.inbound'),
+        'inbound 调用',
+      );
+      const inbound = f.platformCalls.filter((call) => call.method === 'teamDelegation.inbound');
+      expect(inbound).toHaveLength(1);
+      expect(inbound[0]!.input).toEqual({
+        serverHash: f.serverHash,
+        requestId: 'req_1',
+        targetBotId: 'bot_local_a',
+        fromBotId: 'bot_team',
+        fromBotName: '团队甲',
+        fromConversationId: 'conv_team',
+        task: '整理周报',
+        intent: 'request',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(f.reportFrames()).toEqual([]);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('request 入站返回终态 → 回传 report（含 localDelegationId / resultExcerpt）', async () => {
+    const f = await setupRemote({
+      platform: {
+        'teamDelegation.inbound': () => ({
+          ok: true,
+          delegationId: 'local_9',
+          status: 'completed',
+          resultExcerpt: '已完成',
+        }),
+      },
+    });
+    try {
+      await connectAndReconcile(f);
+      f.deliverEvent(f.socket(), 'team.localDelegation', {
+        memberId: 'm1',
+        kind: 'request',
+        requestId: 'req_2',
+        targetBotId: 'bot_local_a',
+        fromBotId: 'bot_team',
+        fromBotName: '团队甲',
+        task: '做点事',
+        intent: 'request',
+      });
+      await waitFor(() => f.reportFrames().length === 1, '终态回传');
+      expect(f.reportFrames()[0]!.input).toEqual({
+        requestId: 'req_2',
+        status: 'completed',
+        localDelegationId: 'local_9',
+        resultExcerpt: '已完成',
+      });
+    } finally {
+      f.close();
+    }
+  });
+
+  it('request 入站失败（core 拒绝）→ 回传 failed + errorText', async () => {
+    const f = await setupRemote({
+      platform: {
+        'teamDelegation.inbound': () => {
+          throw new AppError('NOT_FOUND', '员工 bot_missing 不存在或已删除');
+        },
+      },
+    });
+    try {
+      await connectAndReconcile(f);
+      f.deliverEvent(f.socket(), 'team.localDelegation', {
+        memberId: 'm1',
+        kind: 'request',
+        requestId: 'req_3',
+        targetBotId: 'bot_missing',
+        fromBotId: 'bot_team',
+        fromBotName: '团队甲',
+        task: '做点事',
+        intent: 'request',
+      });
+      await waitFor(() => f.reportFrames().length === 1, '失败回传');
+      expect(f.reportFrames()[0]!.input).toEqual({
+        requestId: 'req_3',
+        status: 'failed',
+        errorText: '员工 bot_missing 不存在或已删除',
+      });
+    } finally {
+      f.close();
+    }
+  });
+
+  it('request 入站遇 core 平台端口不可用 → 不回报 failed（留待重连对账）', async () => {
+    const f = await setupRemote({
+      platform: {
+        'teamDelegation.inbound': () => {
+          throw new Error('core platform port not connected');
+        },
+      },
+    });
+    try {
+      await connectAndReconcile(f);
+      f.deliverEvent(f.socket(), 'team.localDelegation', {
+        memberId: 'm1',
+        kind: 'request',
+        requestId: 'req_core_down',
+        targetBotId: 'bot_local_a',
+        fromBotId: 'bot_team',
+        fromBotName: '团队甲',
+        task: '做点事',
+        intent: 'request',
+      });
+      await waitFor(
+        () => f.platformCalls.some((call) => call.method === 'teamDelegation.inbound'),
+        'inbound 调用',
+      );
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(f.reportFrames()).toEqual([]);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('team.localDelegation cancel → inboundCancel + 回传 cancelled ack', async () => {
+    const f = await setupRemote();
+    try {
+      await connectAndReconcile(f);
+      f.deliverEvent(f.socket(), 'team.localDelegation', {
+        memberId: 'm1',
+        kind: 'cancel',
+        requestId: 'req_4',
+        reason: '用户取消',
+      });
+      await waitFor(
+        () => f.platformCalls.some((call) => call.method === 'teamDelegation.inboundCancel'),
+        'inboundCancel 调用',
+      );
+      expect(
+        f.platformCalls.filter((call) => call.method === 'teamDelegation.inboundCancel'),
+      ).toEqual([
+        {
+          method: 'teamDelegation.inboundCancel',
+          input: { serverHash: f.serverHash, requestId: 'req_4', reason: '用户取消' },
+        },
+      ]);
+      await waitFor(() => f.reportFrames().length === 1, '取消 ack');
+      expect(f.reportFrames()[0]!.input).toEqual({
+        requestId: 'req_4',
+        status: 'cancelled',
+        errorText: '用户取消',
+      });
+    } finally {
+      f.close();
+    }
+  });
+
+  it('team.remoteDelegation → teamDelegation.update（字段对齐、截断在 schema 内）', async () => {
+    const f = await setupRemote();
+    try {
+      await connectAndReconcile(f);
+      f.deliverEvent(f.socket(), 'team.remoteDelegation', {
+        memberId: 'm1',
+        requestId: 'dlg_1',
+        status: 'completed',
+        resultExcerpt: '团队侧结果',
+        remoteRecordId: 'rec_1',
+      });
+      await waitFor(
+        () => f.platformCalls.some((call) => call.method === 'teamDelegation.update'),
+        'update 调用',
+      );
+      expect(f.platformCalls.filter((call) => call.method === 'teamDelegation.update')).toEqual([
+        {
+          method: 'teamDelegation.update',
+          input: {
+            serverHash: f.serverHash,
+            requestId: 'dlg_1',
+            status: 'completed',
+            resultExcerpt: '团队侧结果',
+            remoteRecordId: 'rec_1',
+          },
+        },
+      ]);
+      expect(f.reportFrames()).toEqual([]);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('memberId 与当前 active 成员不一致 → 丢弃（不调 core、不回传）', async () => {
+    const f = await setupRemote();
+    try {
+      await connectAndReconcile(f);
+      f.deliverEvent(f.socket(), 'team.localDelegation', {
+        memberId: 'm2',
+        kind: 'request',
+        requestId: 'req_other',
+        targetBotId: 'bot_local_a',
+        fromBotId: 'bot_team',
+        fromBotName: '团队甲',
+        task: '做点事',
+        intent: 'request',
+      });
+      f.deliverEvent(f.socket(), 'team.remoteDelegation', {
+        memberId: 'm2',
+        requestId: 'dlg_other',
+        status: 'completed',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(f.platformCalls.some((call) => call.method === 'teamDelegation.inbound')).toBe(false);
+      expect(f.platformCalls.some((call) => call.method === 'teamDelegation.update')).toBe(false);
+      expect(f.reportFrames()).toEqual([]);
+    } finally {
+      f.close();
+    }
+  });
+});
+
+describe('跨实例委派：回传 outbox（platform.teamDelegation → localDelegations.report）', () => {
+  it('platform.teamDelegation → 立即回传 report；成功后移除（不再重试）', async () => {
+    const f = await setupRemote();
+    try {
+      await connectAndReconcile(f);
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_out_1',
+        status: 'completed',
+        localDelegationId: 'local_1',
+        resultExcerpt: '完成',
+      });
+      await waitFor(() => f.reportFrames().length === 1, 'report 帧');
+      expect(f.reportFrames()[0]!.input).toEqual({
+        requestId: 'req_out_1',
+        status: 'completed',
+        localDelegationId: 'local_1',
+        resultExcerpt: '完成',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      expect(f.reportFrames()).toHaveLength(1);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('同 requestId 合并最新：在途期间的新状态在首次成功后补发最新一份', async () => {
+    let firstFrame: ServedFrame | undefined;
+    const f = await setupRemote({
+      routes: {
+        'team.bots.localDelegations.report': (_input, frame) => {
+          if (firstFrame === undefined) {
+            firstFrame = frame;
+            return undefined; // 首次不回（在途）
+          }
+          return { r: { ok: true } };
+        },
+      },
+    });
+    try {
+      await connectAndReconcile(f);
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_m',
+        status: 'working',
+      });
+      await waitFor(() => firstFrame !== undefined, '首次 report 帧');
+      // 在途期间同一 requestId 更新为终态：只更新 outbox，不并发再发。
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_m',
+        status: 'completed',
+        resultExcerpt: '好了',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(f.reportFrames()).toHaveLength(1);
+      respondSocket(firstFrame!.socket, firstFrame!.i, { r: { ok: true } });
+      await waitFor(() => f.reportFrames().length === 2, '补发最新');
+      expect(f.reportFrames()[1]!.input).toEqual({
+        requestId: 'req_m',
+        status: 'completed',
+        resultExcerpt: '好了',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(f.reportFrames()).toHaveLength(2);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('离线期间的回传留在 outbox，重连后冲刷', async () => {
+    let failReport = true;
+    const f = await setupRemote({
+      routes: {
+        'team.bots.localDelegations.report': () =>
+          failReport
+            ? { e: { __kepcupError: true, code: 'INTERNAL', message: 'offline' } }
+            : { r: { ok: true } },
+      },
+    });
+    try {
+      await connectAndReconcile(f);
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_off',
+        status: 'working',
+      });
+      await waitFor(() => f.reportFrames().length === 1, '首次失败');
+      // 模拟断线（重连退避 1s）；离线期间不丢 outbox。
+      f.socket().handlers?.onClose(1006, '');
+      failReport = false;
+      await waitFor(
+        () => f.harness.openLog.length === 2 && f.reportFrames().length >= 2,
+        '重连后冲刷',
+        6000,
+      );
+      expect(f.reportFrames().at(-1)!.input).toEqual({ requestId: 'req_off', status: 'working' });
+      expect(f.reportFrames().at(-1)!.socket).toBe(f.socket());
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      expect(f.reportFrames()).toHaveLength(2);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('重连对账：pending active 逐条幂等接入（终态补 report）；cancelled 走 inboundCancel + cancelled ack', async () => {
+    const f = await setupRemote({
+      routes: {
+        'team.bots.localDelegations.pending': () => ({
+          r: {
+            active: [
+              {
+                requestId: 'req_a',
+                targetBotId: 'bot_local_a',
+                fromBotId: 'bot_team',
+                fromBotName: '团队甲',
+                task: '任务A',
+                intent: 'request',
+                status: 'working',
+                createdAt: 1,
+                updatedAt: 2,
+              },
+              {
+                requestId: 'req_b',
+                targetBotId: 'bot_local_a',
+                fromBotId: 'bot_team',
+                fromBotName: '团队甲',
+                fromConversationId: 'conv_team',
+                task: '任务B',
+                intent: 'question',
+                status: 'working',
+              },
+            ],
+            cancelled: [{ requestId: 'req_c', reason: '用户取消' }],
+          },
+        }),
+      },
+      platform: {
+        'teamDelegation.inbound': (input) => {
+          if ((input as { requestId: string }).requestId === 'req_a') {
+            return { ok: true, delegationId: 'local_a', status: 'working' };
+          }
+          return {
+            ok: true,
+            delegationId: 'local_b',
+            status: 'completed',
+            resultExcerpt: 'B 的结果',
+          };
+        },
+      },
+    });
+    try {
+      await f.harness.host.connect({ serverHash: f.serverHash });
+      await waitFor(
+        () =>
+          f.frames.some(
+            (frame) =>
+              frame.method === 'team.bots.localDelegations.report' &&
+              (frame.input as { requestId?: string }).requestId === 'req_c',
+          ),
+        'cancelled ack',
+      );
+      // 帧序：名册 → pending → 逐条回传。
+      expect(f.frames.slice(0, 2).map((frame) => frame.method)).toEqual([
+        'team.bots.localBots.report',
+        'team.bots.localDelegations.pending',
+      ]);
+      const inbound = f.platformCalls.filter((call) => call.method === 'teamDelegation.inbound');
+      expect(inbound.map((call) => (call.input as { requestId: string }).requestId)).toEqual([
+        'req_a',
+        'req_b',
+      ]);
+      // 入站字段剥离 pending 的 status / createdAt / updatedAt（strict schema）。
+      expect(inbound[0]!.input).toEqual({
+        serverHash: f.serverHash,
+        requestId: 'req_a',
+        targetBotId: 'bot_local_a',
+        fromBotId: 'bot_team',
+        fromBotName: '团队甲',
+        task: '任务A',
+        intent: 'request',
+      });
+      expect(inbound[1]!.input).toEqual({
+        serverHash: f.serverHash,
+        requestId: 'req_b',
+        targetBotId: 'bot_local_a',
+        fromBotId: 'bot_team',
+        fromBotName: '团队甲',
+        fromConversationId: 'conv_team',
+        task: '任务B',
+        intent: 'question',
+      });
+      expect(
+        f.platformCalls.filter((call) => call.method === 'teamDelegation.inboundCancel'),
+      ).toEqual([
+        {
+          method: 'teamDelegation.inboundCancel',
+          input: { serverHash: f.serverHash, requestId: 'req_c', reason: '用户取消' },
+        },
+      ]);
+      await waitFor(
+        () =>
+          f
+            .reportFrames()
+            .some((frame) => (frame.input as { requestId: string }).requestId === 'req_b'),
+        'req_b 终态补报',
+      );
+      const reportInputs = f.reportFrames().map((frame) => frame.input);
+      expect(reportInputs).toContainEqual({
+        requestId: 'req_b',
+        status: 'completed',
+        localDelegationId: 'local_b',
+        resultExcerpt: 'B 的结果',
+      });
+      expect(reportInputs).toContainEqual({
+        requestId: 'req_c',
+        status: 'cancelled',
+        errorText: '用户取消',
+      });
+      // working 的 req_a 不回传。
+      expect(
+        reportInputs.some((input) => (input as { requestId: string }).requestId === 'req_a'),
+      ).toBe(false);
+    } finally {
+      f.close();
+    }
+  });
+});
+
+describe('跨实例委派：端口 B 转发成员 RPC', () => {
+  const DELEGATE_INPUT = {
+    botId: 'bot_team',
+    task: '帮我整理',
+    intent: 'request' as const,
+    from: { botId: 'bot_a', name: '本机甲', conversationId: 'conv_a' },
+    requestId: 'dlg_r1',
+  };
+
+  it('remoteDelegate → team.bots.remoteDelegate 并解析输出；未登记服务器 NOT_FOUND', async () => {
+    const f = await setupRemote({
+      routes: {
+        'team.bots.remoteDelegate': (input) => ({
+          r: {
+            delegationId: (input as { requestId: string }).requestId,
+            status: 'working',
+            botName: '团队甲',
+          },
+        }),
+      },
+    });
+    try {
+      await connectAndReconcile(f);
+      const out = await f.harness.host.remoteDelegate({
+        server: f.serverHash,
+        ...DELEGATE_INPUT,
+      });
+      expect(out).toEqual({
+        delegationId: 'dlg_r1',
+        status: 'working',
+        botName: '团队甲',
+      });
+      const call = f.frames.find((frame) => frame.method === 'team.bots.remoteDelegate');
+      expect(call?.input).toEqual(DELEGATE_INPUT);
+      await expect(
+        f.harness.host.remoteDelegate({ server: 'deadbeefdeadbeef', ...DELEGATE_INPUT }),
+      ).rejects.toThrow(/NOT_FOUND/);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('cancelRemoteDelegation / remoteDelegateStatus 映射成员 RPC 与输出', async () => {
+    const f = await setupRemote({
+      routes: {
+        'team.bots.remoteDelegateCancel': () => ({ r: { ok: true } }),
+        'team.bots.remoteDelegateStatus': () => ({
+          r: { delegations: [{ delegationId: 'd1', status: 'completed', resultExcerpt: 'ok' }] },
+        }),
+      },
+    });
+    try {
+      await connectAndReconcile(f);
+      await f.harness.host.cancelRemoteDelegation({ server: f.serverHash, delegationId: 'd1' });
+      expect(
+        f.frames.find((frame) => frame.method === 'team.bots.remoteDelegateCancel')?.input,
+      ).toEqual({ delegationId: 'd1' });
+      const status = await f.harness.host.remoteDelegateStatus({
+        server: f.serverHash,
+        delegationIds: ['d1'],
+      });
+      expect(status).toEqual({
+        delegations: [{ delegationId: 'd1', status: 'completed', resultExcerpt: 'ok' }],
+      });
+      expect(
+        f.frames.find((frame) => frame.method === 'team.bots.remoteDelegateStatus')?.input,
+      ).toEqual({ delegationIds: ['d1'] });
+    } finally {
+      f.close();
+    }
+  });
+
+  it('团队端错误码透传（JSON 错误约定保留 code / message）', async () => {
+    const f = await setupRemote({
+      routes: {
+        'team.bots.remoteDelegate': () => ({
+          e: { __kepcupError: true, code: 'FORBIDDEN', message: '该员工对你不可见' },
+        }),
+      },
+    });
+    try {
+      await connectAndReconcile(f);
+      let caught: unknown;
+      try {
+        await f.harness.host.remoteDelegate({ server: f.serverHash, ...DELEGATE_INPUT });
+      } catch (error) {
+        caught = error;
+      }
+      expect(JSON.parse((caught as Error).message)).toEqual({
+        code: 'FORBIDDEN',
+        message: '该员工对你不可见',
+      });
+    } finally {
+      f.close();
     }
   });
 });

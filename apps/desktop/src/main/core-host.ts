@@ -14,9 +14,13 @@ import {
   platformAutostartPayloadSchema,
   platformNotifyPayloadSchema,
   platformRemoteStatePayloadSchema,
+  platformLocalBotsChangedPayloadSchema,
   platformShareTargetsChangedPayloadSchema,
+  platformTeamDelegationPayloadSchema,
   platformUnattendedPayloadSchema,
+  type PlatformLocalBotsChangedPayload,
   type PlatformRemoteStatePayload,
+  type PlatformTeamDelegationPayload,
   type CoreStatusPayload,
   type RpcChannel,
   type RpcMethodSpec,
@@ -43,6 +47,13 @@ export interface CoreHostEvents {
   onShareTargetsChanged(listener: (payload: ShareTargetsChanged) => void): () => void;
   /** D96 远程遥控状态变化（托盘菜单与状态后缀）。 */
   onRemoteState(listener: (payload: PlatformRemoteStatePayload) => void): () => void;
+  /**
+   * 跨实例委派：反向委派在本机执行的状态 / 终态（主进程据此回传团队端
+   * `team.bots.localDelegations.report`）。
+   */
+  onTeamDelegation(listener: (payload: PlatformTeamDelegationPayload) => void): () => void;
+  /** 本地 Bot 名册有变动（主进程防抖 500ms 后重报 `team.bots.localBots.report`）。 */
+  onLocalBotsChanged(listener: (payload: PlatformLocalBotsChangedPayload) => void): () => void;
 }
 
 function portToTransport(port: MessagePortMain) {
@@ -89,6 +100,12 @@ export class CoreHost implements CoreHostEvents {
   private readonly autostartListeners = new Set<(payload: { enabled: boolean }) => void>();
   private readonly shareTargetsListeners = new Set<(payload: ShareTargetsChanged) => void>();
   private readonly remoteStateListeners = new Set<(payload: PlatformRemoteStatePayload) => void>();
+  private readonly teamDelegationListeners = new Set<
+    (payload: PlatformTeamDelegationPayload) => void
+  >();
+  private readonly localBotsChangedListeners = new Set<
+    (payload: PlatformLocalBotsChangedPayload) => void
+  >();
 
   constructor(
     private readonly appVersion: string,
@@ -170,6 +187,16 @@ export class CoreHost implements CoreHostEvents {
     return () => this.remoteStateListeners.delete(listener);
   }
 
+  onTeamDelegation(listener: (payload: PlatformTeamDelegationPayload) => void): () => void {
+    this.teamDelegationListeners.add(listener);
+    return () => this.teamDelegationListeners.delete(listener);
+  }
+
+  onLocalBotsChanged(listener: (payload: PlatformLocalBotsChangedPayload) => void): () => void {
+    this.localBotsChangedListeners.add(listener);
+    return () => this.localBotsChangedListeners.delete(listener);
+  }
+
   private fork(): void {
     const proc = utilityProcess.fork(join(__dirname, 'core-entry/index.js'), [], {
       serviceName: 'kepcup-core',
@@ -225,6 +252,16 @@ export class CoreHost implements CoreHostEvents {
           const parsed = platformRemoteStatePayloadSchema.safeParse(payload);
           if (!parsed.success) return;
           for (const listener of this.remoteStateListeners) listener(parsed.data);
+        },
+        'platform.teamDelegation': (payload) => {
+          const parsed = platformTeamDelegationPayloadSchema.safeParse(payload);
+          if (!parsed.success) return;
+          for (const listener of this.teamDelegationListeners) listener(parsed.data);
+        },
+        'platform.localBotsChanged': (payload) => {
+          const parsed = platformLocalBotsChangedPayloadSchema.safeParse(payload);
+          if (!parsed.success) return;
+          for (const listener of this.localBotsChangedListeners) listener(parsed.data);
         },
       },
     });

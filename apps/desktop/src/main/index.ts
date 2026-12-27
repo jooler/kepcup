@@ -652,6 +652,11 @@ function bootstrap(): void {
       const detail = error instanceof Error ? ` — ${error.message}` : (error ?? '');
       console.warn(`[team-servers] ${message}${detail}`);
     },
+    // 跨实例委派（步骤 5/6）：coreHost 在本函数稍后才创建，延迟取值。
+    callPlatform: (method, input) =>
+      coreHost === null
+        ? Promise.reject(new Error('core platform port not connected'))
+        : coreHost.callPlatform(method, input),
   });
   teamServersHost.registerIpc((channel, handler) => {
     ipcMain.handle(channel, handler);
@@ -1143,6 +1148,17 @@ function bootstrap(): void {
   // D94 §5.2: Bot / 项目 / 归档变了 → 重写 App Group 里的目标快照。
   coreHost.onShareTargetsChanged(() => {
     shareCoordinator?.scheduleTargetsRefresh();
+  });
+  // 跨实例委派（步骤 5/6）：core 平台事件 → 团队连接侧（名册重报 / 回传 outbox）。
+  coreHost.onTeamDelegation((payload) => {
+    teamServersHost?.handlePlatformTeamDelegation(payload);
+  });
+  coreHost.onLocalBotsChanged(() => {
+    teamServersHost?.handleLocalBotsChanged();
+  });
+  // core 重启就绪：已连接团队服务器重新对账（名册 + pending + outbox）。
+  coreHost.onState((state) => {
+    if (state === 'up') teamServersHost?.handleCoreReady();
   });
   coreHost.onNotify(({ conversationId, title, body }) => {
     // Focus rule (docs/design/13-permissions.md "系统通知"): never while the
