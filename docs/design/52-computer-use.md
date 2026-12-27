@@ -58,14 +58,14 @@ Bot 通过**无障碍树优先、截屏与键鼠兜底**读取并操作本机原
 > 会话有效）」；base64 照旧返回给有视觉能力的客户端。路径只在本次 provider 会话内
 > 有效——sidecar 停止时 socket 目录整体删除。见 DEV-090。
 
-相关：D75 任务分治（[30](30-supervisor-and-tasks.md)，工具只在任务面注册）、D89 设置目录（[38](38-conversational-settings.md)，开关条目）、D58 失败续跑与审批卡（[18](18-inline-setup.md)）、浏览器宿主（main serve `browser.*` 的 B 口先例）、D102 headless 服务端（[49](49-headless-server.md)，能力降级）、D96 host-capabilities（[46](46-remote-control.md)）。
+相关：D75 任务分治（[30](30-supervisor-and-tasks.md)，工具只在任务面注册）、D89 设置目录（[38](38-conversational-settings.md)，开关条目）、D58 失败续跑与审批卡（[18](18-inline-setup.md)）、浏览器宿主（main serve `browser.*` 的 B 口先例）、D96 host-capabilities（[46](46-remote-control.md)）。
 
 ## 决策
 
 - **D105 计算机操控**：
   1. **拆用 orca（MIT），三层对应搬运**：原生层 vendored 照搬（macOS Swift helper / Windows PowerShell / Linux Python，与宿主只有 unix socket / stdio JSON-line 协议边界，是 orca 全仓库里与宿主耦合最少、最可拆的部分）；TS 编排层移植进 `apps/desktop/src/main/computer/`（保持与 orca 相同的相对路径便于后续 diff 上游；解耦点仅 `@orca/process-host` 等少量工具函数）；orca 的 CLI 与 runtime RPC 层**不搬**（KepCup 用自己的 B 口 birpc 与工具体系）。上游以 vendored 快照固定，跟进走人工 diff 不自动同步；vendored 目录携带 `NOTICE.md`（来源、commit、MIT 声明，对齐插件 NOTICE 惯例）。**（2026-11-10 修订：不再 vendored；原生层改为 CuaDriver 上游二进制，TS 编排层与 core 工具面保留。）**
   2. **独立 helper .app 承载系统权限**（继承 orca 关键设计）：macOS 辅助功能（AX）与屏幕录制的 TCC 授权授给 `KepCup Computer Use.app`（bundle id `app.kepcup.desktop.computer-use`，G0 确认），不污染宿主应用；helper 无特殊 entitlement，经 Unix socket 与 main 通信，单会话互斥（并发第二个会话报 `CONTROLLER_BUSY`）。重命名、重签名，不直接复用 orca 产物。**（2026-11-10 修订：已删除独立 helper；CuaDriver embedded 模式的 TCC 归 KepCup 主应用。）**
-  3. **能力宿主在 main 进程，core 经 B 口调用 `computer.*`**：镜像 browser 的「平台能力由 main serve 给 core」模式。main 负责 CuaDriver / sidecar 生命周期、权限状态检测与引导（仿 `sensor-permission.ts`）；core 不直接 spawn。理由：权限引导是 main 职责、core 保持平台无关；截图经 B 口的量级与 browser_screenshot 相同，可接受。headless（D102）B 口无此能力 → 工具不可用即拒调（对齐 `DeferredBrowserHostRpc`），并进 host-capabilities（desktop-only）。
+  3. **能力宿主在 main 进程，core 经 B 口调用 `computer.*`**：镜像 browser 的「平台能力由 main serve 给 core」模式。main 负责 CuaDriver / sidecar 生命周期、权限状态检测与引导（仿 `sensor-permission.ts`）；core 不直接 spawn。理由：权限引导是 main 职责、core 保持平台无关；截图经 B 口的量级与 browser_screenshot 相同，可接受。B 口无此能力 → 工具不可用即拒调（对齐 `DeferredBrowserHostRpc`），并进 host-capabilities（desktop-only）。
   4. **工具面与 sidecar 方法一对一，粒度仿 browser 工具**：`computer_list_apps` / `computer_list_windows` / `computer_get_app_state` / `computer_click` / `computer_perform_action` / `computer_scroll` / `computer_drag` / `computer_type` / `computer_key` / `computer_paste` / `computer_set_value` / `computer_stop`（pressKey/hotkey 在工具层合一为 `computer_key`，sidecar 方法面不变；orca 的 selectText sidecar 未实现，P0 不暴露）。截图并入 `computer_get_app_state`（`screenshot` 参数）与各动作的可选返回，走 `ToolResult.images`；树文本复用输出截断。仅当「平台支持 + 设置开启 + helper 可用」时注册；**P0 仅任务 loop 注册**（重副作用能力，对话轮不需要），提示词规则进工具描述、不进常驻提示词、不新增技能。
   5. **审批与安全第一版做全**：新增 `ApprovalKind` `computer_control`，审批时长复用 once / conversation / bot 分档，**不设「永不问」档**；动作防重放对齐 orca / ZCode 验证过的语义——`ComputerActionVerification`（可能已下发）映射到 `ToolResult.outcome: 'uncertain'`，重试前必须先观察；`type` / `paste` / `set_value` 的文本参数标 `sensitiveParams`，不进审批卡明文与日志；粘贴走 orca 的剪贴板校验（防提示注入）；stop 三通道：模型 `computer_stop`、用户 renderer 常驻「停止操控」（main `ipcMain.handle` 直达 sidecar，不经 core）、sidecar 单会话互斥。**已知限制明示**：桌面级「用户正在手动操作」检测 v1 不做（技术上不可靠），靠审批档位与显式 stop 兜底；**权限被拒后绝不切换到 osascript / AppleScript / 系统事件等其他 UI 自动化技术**（写入工具描述与错误文案）。
   6. **设置目录一处开关 + 权限引导走设置页**：条目 `browser.computer-use`（group `browser`，anchor `computer-use`；条目增多再迁独立组），字段 toggle `enabled`，`store: { kind: 'settings', generic: true }`（顶层键 `computerUse.enabled`，默认关）+ `card: 'field-editor'`，`maxMode: 'user-only'`（安全开关，Bot 可出卡但宿主不采用 values，符合 D89 惯例），不进 `DIRECT_ITEM_IDS`。macOS 权限引导不做卡片：设置页 anchor 区块显示 helper 的 AX / 屏幕录制权限状态，一键打开对应系统设置 pane 并首次拉起 helper 注册 TCC（main 新增 `computer:permissions-status` / `computer:permissions-open` IPC，仿 sensor-permission）。
@@ -184,7 +184,7 @@ sidecar 方法面（`computer-sidecar.ts` dispatch，树 diff 基线在 sidecar 
 - **M1** helper + sidecar 独立冒烟（node 脚本直调 fork，不经 core）→ **M2** B 口 + core 工具端到端 → **M3** 审批 / 设置 / 权限引导 / stop UI → **M4** 打包公证 + 真机验收 + 收口。WP ↔ M 映射见执行文档。
 - **P0 范围**：macOS arm64 + x64；任务 loop；12 个工具；conversation 默认审批档。
 - **不做**（永不做或 P1+）：全屏自由坐标桌面操控；对话轮注册；「永不问」审批档；桌面级用户接管检测；AppleScript / 系统事件兜底路径；自动同步上游。
-- **风险**：① 签名 / 公证是最大非代码成本——helper 无有效公证时 TCC 授权在升级后可能反复丢失，体验回退（缓解：CI 公证 + 验收项）；② 上游漂移——orca 每日发版，vendored 快照 + 人工 diff，协议（socket / stdio JSON-line）稳定则跟进成本低；③ 树过大 —— max_elements + 截断 + diff 已是 orca 成熟方案，但真机要测大应用（浏览器 / IDE）；④ Windows / Linux 在 P1 / P2 才验证，工作量估计不含返工；⑤ headless 场景（D102）能力不可用，务必对齐 browser 的降级表现并写进文档。
+- **风险**：① 签名 / 公证是最大非代码成本——helper 无有效公证时 TCC 授权在升级后可能反复丢失，体验回退（缓解：CI 公证 + 验收项）；② 上游漂移——orca 每日发版，vendored 快照 + 人工 diff，协议（socket / stdio JSON-line）稳定则跟进成本低；③ 树过大 —— max_elements + 截断 + diff 已是 orca 成熟方案，但真机要测大应用（浏览器 / IDE）；④ Windows / Linux 在 P1 / P2 才验证，工作量估计不含返工。
 
 > **2026-11-10 修订**：风险①（独立 helper 签名 / 公证）随 helper 删除而消失；
 > 新增风险为 CuaDriver 上游签名 / AMFI、安装包体积（每架构约 +60MB）、TCC 归属变化

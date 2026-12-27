@@ -458,4 +458,4 @@ stateDiagram-v2
   - `team/`：`team.*` 方法实现（bootstrap / dm / presence / projects / profile / bots / memory / resolutions / usage 等）；
   - `admin/`：console API（`/api/console/*`）+ 环回 admin API（`/api/admin/*`，Bearer `admin-token`）；`cli.ts` 子命令与之共用 `createAdminActions` 一套动作。
 - **HTTP 面**：`/api/auth/*`（成员）、`/api/console/*`（管理员，`--console-bind` 之外一律 404）、`/api/admin/*`（环回）、`/console/`（`apps/team-console` 静态，vite `base: '/console/'`）、`/`（渲染层 web 构建 SPA）、`/rpc`（WS，cookie 校验同源 Origin、Bearer 跳过）。
-- **与个人版 `apps/server` 的关系**：并行存在、各自演进；个人版行为零改动（不传主体缝选项 = 运行时行为不变，T1–T10 每阶段以「apps/server 测试零改动全绿」为验收项）。团队服务端**不随 release.yml 发布**（见 [06-release.md](06-release.md)「团队服务端」节）；`apps/team-console` 为独立 React 19 + Astryx 新包（渲染层主体仍是 Svelte，管理台不进 KepCup 客户端）。
+- **发布边界**：团队服务端**不随 release.yml 发布**（见 [06-release.md](06-release.md)「团队服务端」节）；`apps/team-console` 为独立 React 19 + Astryx 新包（渲染层主体仍是 Svelte，管理台不进 KepCup 客户端）。

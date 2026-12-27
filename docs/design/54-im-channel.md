@@ -4,7 +4,7 @@
 >
 > 决策：**D107**（`im` 能力类型）、**D108**（首发个人微信）、**D109**（入站管线）、**D110**（出站自动转发，Bot 无感）、**D111**（同步开关与自动补勾）、**D156**（多 Bot 绑定 + 出站前缀 + 预置后台路由 Agent，2026-12-17）。
 >
-> 相关：D84（邮件通道——实例型通道的机制范本）、D104/D105（插件系统，[51](51-plugin-system.md) §15 能力类型注册表与 §15.7「短信 / 电话 / 传感器」路标）、D73（污点 / 外发台账 / 审批）、D75（对话轮 mailbox）、D80（定时与主动消息护栏）、D91（能力目录与挂载）、D96（远程端点——哑中转与保活参考）、D102（Headless：通道必须无窗口可用）。
+> 相关：D84（邮件通道——实例型通道的机制范本）、D104/D105（插件系统，[51](51-plugin-system.md) §15 能力类型注册表与 §15.7「短信 / 电话 / 传感器」路标）、D73（污点 / 外发台账 / 审批）、D75（对话轮 mailbox）、D80（定时与主动消息护栏）、D91（能力目录与挂载）、D96（远程端点——哑中转与保活参考）。
 
 ## 决策
 
@@ -149,7 +149,7 @@ ImSessionHub（每账号 1 条长轮询，指数退避重连；auth 失败停试
 
 ## 6 出站：自动转发（Bot → 微信，Bot 无感）
 
-**转发器（forwarder）**：core 内服务，订阅 EventBus `message.created`（与 D106 语音播报同一事件信号；**在 core 订阅而非渲染层**——窗口关闭、后台、headless（D102）都必须转发）。
+**转发器（forwarder）**：core 内服务，订阅 EventBus `message.created`（与 D106 语音播报同一事件信号；**在 core 订阅而非渲染层**——窗口关闭、后台都必须转发）。
 
 - **触发过滤**：`role = assistant` 的**最终**回复（不转发流式中间态 / internal 系统消息 / delegation 代发 / Bot 私有时间线）且会话为「用户 ↔ 该 Bot」的私聊。
 - **选账号**：该 Bot 名下 `forward_enabled=1` 且属主插件已启用的 im 账号 → 每账号入队一个持久作业 `im_forward`（dedupeKey `im_forward:{messageId}:{accountId}`，进程崩溃不丢不重）。
@@ -214,5 +214,5 @@ ImSessionHub（每账号 1 条长轮询，指数退避重连；auth 失败停试
 
 1. **PoC §4 的 5 项协议事实——已执行（2026-11-03，结果回填 §4 清单）**。**主动发送被拒（`ret:-2 prepare failed`）→ D110 降级生效**：转发走「无 context 发送失败 → 最近入站 `context_token` 重试」的保守模式（`im/service.ts#runForwardJob`）。**实机首测暴露的首个转发故障是宿主自身数据缺陷**：`config_json` 回写解析视图冲掉 `ilink_user_id`，`sendmessage` 带空 `to_user_id` 被 `ret:-2 invalid arguments` 打回（详见 §4 #1 补充；已改为 raw 合并写入 + legacy 键自愈）。同批把 `X-WECHAT-UIN` 提为每请求必带（对齐参考实现）。context_token 的复用窗口（单次 vs 多次、多久过期）随 #3/#4 实测定案；token 存活期多天观察继续（PoC 日志）。
 2. ~~转发是否需要 per-bot 自定义前缀~~ → 已由 **D156** 定案：统一 `[[bot::{名称}]]:` 前缀（总是加；同名追加 4 位 id 消歧），见决策 D156 与 §6。
-3. `wecom-app` transport 的入站形态（企业微信回调需要公网 URL，桌面端不成立；可能走轮询或经 headless 服务端，D102）——独立插件立项时另行设计。
+3. `wecom-app` transport 的入站形态（企业微信回调需要公网 URL，桌面端不成立；可能走轮询）——独立插件立项时另行设计。
 4. 媒体双向转发（Bot 生成图片 → 微信）在 P3 评估，取决于 iLink CDN 上传流程的稳定性。

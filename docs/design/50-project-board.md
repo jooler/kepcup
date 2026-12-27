@@ -183,7 +183,7 @@ CREATE UNIQUE INDEX conversations_one_open_per_card
 - 沿用 D90 的 `when` 口径：`'now'`（立即）/ ISO 8601（某时，单次）/ cron（周期）/ `null`（清除）。界面直接复用 `WhenPicker` + `when-presets.ts` + `describe.ts`：不定 / 立即 / 某时 / 重复（每天、工作日、每周几、每月几号 + 时刻），实时显示「下次：…」。
 - 一条排期 = 一行 `schedules`：`origin='workbench'`、`todo_id` = 卡片 id、`conversation_id` = **卡片对话**（于是回执卡「工作台安排：「标题」· 周五 09:00」落在卡片线程里、Bot 在该会话的 `<schedules>` 里看到「工作台派给你的」、卡片对话删除时排期随 FK 级联）。到点：`#fireWorkbench → dispatchScheduled`，不受主动消息开关 / 免打扰 / 每日上限约束（用户的指令，D90 §3.4）；错过补发、延迟标注沿用。
 - **看板专属守卫**（宿主，不靠 UI）：cron 最小间隔 1 小时（`BOARD_CRON_MIN_INTERVAL_MS`），更密的拒绝；ISO 时间不得在过去（`validateWhen` 已有）。
-- **时区**：事项 RPC 没有时区参数，cron 以核心进程时区计算；界面时间预设按本机时区编译。两者同机一致；若不一致（将来 headless），`describeScheduleWhen` 已能标出时区差异，沿用。
+- **时区**：事项 RPC 没有时区参数，cron 以核心进程时区计算；界面时间预设按本机时区编译。两者同机一致。
 - **周期触发时上一次未交付**：每次触发是新的 `todo_runs`，派发文本末尾由宿主附「（上一次执行尚未交付）」；不跳过、不去重。同一 Bot 在该会话的邮箱串行处理；任务并发上限按卡（3）计。
 - **深夜派发**：与 D90 一致，不拦截。免打扰时段记在 Bot 画像的 `behavior.quiet_hours`，不在设置目录里，时间弹层不在选中时预判；排期 RPC 返回的说明用 toast 显示。过密的 cron（`BOARD_CRON_TOO_FREQUENT`）在时间弹层里就地显示。
 
