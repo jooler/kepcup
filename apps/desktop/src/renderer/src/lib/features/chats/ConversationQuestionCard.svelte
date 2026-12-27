@@ -343,6 +343,7 @@
     color-scheme: dark;
     --background: oklch(0.215 0 0);
     --foreground: oklch(0.95 0 0);
+    --muted: oklch(0.28 0 0);
     --muted-foreground: oklch(0.74 0 0);
     --accent: oklch(0.3 0 0);
     --accent-foreground: oklch(0.97 0 0);
@@ -357,6 +358,7 @@
     color-scheme: light;
     --background: oklch(0.985 0 0);
     --foreground: oklch(0.235 0 0);
+    --muted: oklch(0.945 0 0);
     --muted-foreground: oklch(0.47 0 0);
     --accent: oklch(0.945 0 0);
     --accent-foreground: oklch(0.205 0 0);
