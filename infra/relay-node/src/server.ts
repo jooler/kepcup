@@ -483,7 +483,7 @@ export function createRelayServer(options: RelayServerOptions = {}): RelayServer
       return;
     }
     if (isApiNamespace(url.pathname)) {
-      // 与 apps/server 的配对模式宿主一致：/api、/admin 恒回 JSON 404（不落 SPA 回退）。
+      // /api、/admin 恒回 JSON 404（不落 SPA 回退）。
       sendJsonNotFound(res);
       return;
     }

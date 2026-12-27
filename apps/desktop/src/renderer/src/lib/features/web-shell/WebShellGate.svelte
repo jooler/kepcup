@@ -35,7 +35,7 @@
   };
   const rejectKey = $derived(REJECT_KEYS[webGate.rejectReason]);
 
-  // --- 账号密码登录（D102 修订）：headless 直连模式的门。表单状态是纯局部 UI
+  // --- 账号密码登录：密码模式服务器的门。表单状态是纯局部 UI
   // 态（不进 gate store 的响应式面），提交走 webGate.login。
   let loginUser = $state('');
   let loginPass = $state('');
@@ -252,7 +252,7 @@
         <!-- login-card 模板（astryx templates?preview=login-card）的 Svelte/Tailwind
              对应实现：品牌区（logo + 产品名）→ 登录卡（居中标题 + 副标题、大号输入、
              通栏主按钮）→ 卡下法务行。模板里「Or continue with」分隔、第三方登录与
-             注册入口不渲染——headless 直连只支持账号密码，无第三方登录与自主注册。
+             注册入口不渲染——密码模式只支持账号密码，无第三方登录与自主注册。
              法务行两个链接开新标签（服务条款 / 隐私政策，public/ 静态页）。 -->
         <div class="flex w-full max-w-sm flex-col items-center gap-5" data-testid="web-gate-login">
           <div class="flex flex-col items-center gap-2">

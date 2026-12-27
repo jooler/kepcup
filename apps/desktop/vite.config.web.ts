@@ -58,11 +58,11 @@ const cleanHashedAssets = {
 };
 
 /**
- * preview server 的路径语义对齐真实部署（2026-11-11）：真实宿主（apps/server
+ * preview server 的路径语义对齐真实部署（2026-11-11）：真实宿主（团队服务器
  * static.ts / relay Worker 的 SPA 回退）对 /api、/admin 返回 REST 语义、/ws 是
  * WS 升级——都不会回退到 SPA 的 index.html。vite preview 缺省把未知路径全部
  * 回退成 200+HTML，认证探测层（authed-transport probeServerAuth 只看状态码）
- * 会把 200 误判为「密码模式已登录」，冒烟停在 booting（D102 探测语义修订后
+ * 会把 200 误判为「密码模式已登录」，冒烟停在 booting（探测语义修订后
  * preview 环境回归；生产部署不受影响）。
  */
 const previewNoSpaFallback = {
@@ -84,7 +84,7 @@ const previewNoSpaFallback = {
  * dev 代理目标（server.proxy 只作用于 dev server——build:web 与 playwright 的
  * vite preview 完全不经过它，生产仍由宿主同源托管）。web 客户端与宿主服务器
  * 全同源：/api/auth/* 登录 Cookie（HttpOnly）+ /rpc WS 升级自动带 Cookie，dev
- * 下由 vite 把两路转发到本机 server（apps/server 与 apps/team-server 同一托管
+ * 下由 vite 把两路转发到本机 server（与 apps/team-server 同一托管
  * 约定；KEPCUP_TEAM_DEV_TARGET 可改指向，与团队管理台的 dev 代理同名同义）。
  */
 const devProxyTarget = process.env.KEPCUP_TEAM_DEV_TARGET || 'http://127.0.0.1:8643';
@@ -92,8 +92,8 @@ const devProxyTarget = process.env.KEPCUP_TEAM_DEV_TARGET || 'http://127.0.0.1:8
 /**
  * dev server 独有适配（build 与 preview 不经过 configureServer）：
  * - `/` 重写进 web 入口 index.web.html——web 入口与 Electron 的 index.html 同
- *   目录并存，vite dev 的 spa fallback 会把后者当根入口；生产（apps/server /
- *   team-server 的 static.ts）按根路径托管 web 构建，dev 对齐这一语义。
+ *   目录并存，vite dev 的 spa fallback 会把后者当根入口；生产（apps/team-server
+ *   的 static.ts）按根路径托管 web 构建，dev 对齐这一语义。
  * - /sw.js 回 404——dev 下 public/sw.js 会被静态服务，SW 注册成功会把 dev 资源
  *   缓存进 CacheStorage 干扰 HMR；注册侧本就 .catch(() => {}) 静默兜底
  *   （web-main.ts），404 即天然跳过，无需改渲染层源码。
@@ -161,8 +161,8 @@ export default defineConfig({
     __KEPCUP_WEB_VERSION__: JSON.stringify(pkg.version),
   },
   build: {
-    // D102 headless 服务端打包：KEPCUP_WEB_OUTDIR 把同一份 web 产物改投
-    // apps/server/web（pack-server.mjs 用）；缺省仍投中转 Worker 的 public。
+    // web 产物改投：KEPCUP_WEB_OUTDIR 把同一份 web 产物改投指定目录；
+    // 缺省仍投中转 Worker 的 public。
     outDir:
       process.env.KEPCUP_WEB_OUTDIR !== undefined && process.env.KEPCUP_WEB_OUTDIR !== ''
         ? resolve(__dirname, process.env.KEPCUP_WEB_OUTDIR)

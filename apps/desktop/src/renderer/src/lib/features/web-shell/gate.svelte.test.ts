@@ -2,7 +2,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import type * as gateModule from './gate.svelte';
 
 /**
- * WebGate 密码模式状态机（D102 修订，审查 P2：认证状态机原先零测试）：
+ * WebGate 密码模式状态机（审查 P2：认证状态机原先零测试）：
  * 探测 → 登录页/直连、登录成功/失败（401/429）、会话失效回登录页。
  * 三个依赖模块全 mock（endpoint 定死 remote、authed-transport 给假传输），
  * 每个用例 resetModules 重导 gate.svelte——模块加载即触发一次 #boot。

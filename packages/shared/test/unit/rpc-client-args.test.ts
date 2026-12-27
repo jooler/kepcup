@@ -4,7 +4,7 @@ import { createRpcClient } from '../../src/rpc/client.js';
 import type { RpcTransport } from '../../src/rpc/transport.js';
 
 /**
- * 无参调用的线上参数组（D102 修复）：birpc `$call(method, undefined)` 发出
+ * 无参调用的线上参数组（JSON 线修复）：birpc `$call(method, undefined)` 发出
  * `a: [undefined]`，JSON 线（WebSocket / 中转）序列化成 `[null]`，z.void() 拒绝
  * null——一切 JSON 传输上的 void 方法全部 INVALID_INPUT（桌面 MessagePort 结构
  * 化克隆保真 undefined，从未暴露）。修复：无参调用发空参数组。

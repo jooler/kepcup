@@ -4,10 +4,10 @@ import { parsePairingLink, type PairingLink } from '@kepcup/shared';
  * 连接目标解析与交接 URL 构建(D122 §3):首页把「扫码 / 输入」的结果规范化成
  * 连接目标,再拼出 WebView 交接地址 `<origin>/?shell=native&shellBack=<首页>`。
  *
- * 目标两类(D96 / D102 的三种连接方式归一):
+ * 目标两类(三种连接方式归一):
  * - `pairing`:配对链接(`<origin>/#pair=<relayUrl>,<sessionId>,<secret>`),交接后
  *   由 Gate 走 D96 配对流程;
- * - `server`:headless 服务地址(密码模式登录 / 配对模式门),交接后由 Gate 的
+ * - `server`:服务地址(密码模式登录 / 配对模式门),交接后由 Gate 的
  *   认证探测分流(probeServerAuth)。
  *
  * 纯函数、无 Capacitor 依赖(测试直接跑);首页 URL 由调用方传入(shellBack)。
@@ -47,7 +47,7 @@ export function resolveConnectTarget(raw: string): ConnectTarget | null {
 
 /**
  * 规范化手动输入的服务地址:补协议、校验 http(s)。补协议的启发式——裸 IP /
- * localhost / 带显式端口 / 局域网后缀按 http(自建 headless 直连常态),其余
+ * localhost / 带显式端口 / 局域网后缀按 http(自建服务直连常态),其余
  * 域名按 https(反代 TLS 是 README 推荐部署)。无法识别 → null。
  */
 export function normalizeAddressInput(raw: string): string | null {

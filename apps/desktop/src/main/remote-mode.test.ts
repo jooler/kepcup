@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { isHttpUrl, remoteProfileHash, resolveRemoteMode } from './remote-mode';
 
-/** 远程模式开关（design 49 §7）：只认 http(s)，配置错误必须显式失败。 */
+/** 远程模式开关：只认 http(s)，配置错误必须显式失败。 */
 describe('resolveRemoteMode', () => {
   it('returns null when the switch is absent or blank', () => {
     expect(resolveRemoteMode({})).toBeNull();

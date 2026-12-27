@@ -665,7 +665,7 @@ export class TeamServers {
    * 身份分类，通过才轮到渲染层登记（add）并出现登录表单。分类口径与
    * authed-transport 的 probeServerAuth 一致——团队服务器 whoami 只回 200
    * {member} 或 401 {error}，从不 404：401/403 + JSON = 密码模式未登录；
-   * 200 + member = 已认证；404 = 配对模式（headless 个人服务器，不是团队服务器）；
+   * 200 + member = 已认证；404 = 配对模式（个人服务器，不是团队服务器）；
    * 非 JSON / 其它状态 = unknown；网络错误按 reachable:false（不抛错——探测结果
    * 本身就是返回值）。
    */

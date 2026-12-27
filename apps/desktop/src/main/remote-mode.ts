@@ -1,8 +1,7 @@
 /**
- * 桌面远程模式（design 49 §7「桌面远程模式壳」）：`KEPCUP_REMOTE_URL` 指向一个
- * headless 服务端时，Electron 壳不启动本地 core，主窗口直接加载服务端托管的 web
- * 构建——与浏览器打开同一地址走同一条代码路径（`window.kepcup.isWeb` 由 web 垫片
- * 打标，渲染层因此走 WebSocket 传输）。
+ * 桌面远程模式：`KEPCUP_REMOTE_URL` 指向一个远端服务端时，Electron 壳不启动本地
+ * core，主窗口直接加载服务端托管的 web 构建——与浏览器打开同一地址走同一条代码
+ * 路径（`window.kepcup.isWeb` 由 web 垫片打标，渲染层因此走 WebSocket 传输）。
  *
  * 这里只做解析与校验：主进程的接线（跳过 core / 窗口不挂 preload）在 index.ts，
  * 窗口加载与导航策略在 window.ts。T5（62.08 §3）：`KEPCUP_REMOTE_PROFILE`（服务器

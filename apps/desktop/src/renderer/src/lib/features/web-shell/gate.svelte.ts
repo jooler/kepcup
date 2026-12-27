@@ -57,7 +57,7 @@ export type ChangePasswordError = 'invalid' | 'weak' | 'ratelimited' | 'error' |
 
 class WebGateState {
   view = $state<GateView>('unpaired');
-  /** D102 修订：服务器认证模型（probing 期间停在 booting 视图）。 */
+  /** 服务器认证模型（probing 期间停在 booting 视图）。 */
   authMode = $state<'probing' | 'password' | 'pairing'>('probing');
   loginError = $state<LoginError>(null);
   loginPending = $state(false);

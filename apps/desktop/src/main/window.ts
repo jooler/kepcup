@@ -28,7 +28,7 @@ export interface MainWindowOptions {
   /** 本地模式挂 preload（IPC / 端口交接）；远程模式为 null——页面自带 web 垫片。 */
   preloadPath: string | null;
   isQuitting: () => boolean;
-  /** 远程模式（design 49 §7）：加载该 URL，渲染层按 web 端点启动。 */
+  /** 远程模式：加载该 URL，渲染层按 web 端点启动。 */
   remoteUrl?: string;
   /** 远程模式：同源之外的 http(s) 跳转 / window.open 交给系统浏览器。 */
   openExternalLinks?: boolean;
@@ -215,7 +215,7 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     }
   });
 
-  // 本地内容只允许自身 URL。远程模式（design 49 §7）额外放行同源导航，跨源 http(s)
+  // 本地内容只允许自身 URL。远程模式额外放行同源导航，跨源 http(s)
   // 交给系统浏览器——web 端点没有 shell:openExternal 的 IPC，页面里的外链只能这样出去。
   const remoteOrigin =
     options.remoteUrl !== undefined ? new URL(options.remoteUrl).origin : null;

@@ -121,7 +121,7 @@ export function installWebShim(version: string): void {
     // web 端点没有商店渠道；应用内更新入口原本就按 capabilities 置灰
     // （endpoint.ts），这里不改变其行为。
     updateChannel: null,
-    // 首启引导对 web 端点开放（D102 修订）：headless 服务端的 web 客户端就是主
+    // 首启引导对 web 端点开放：服务端的 web 客户端就是主
     // 客户端，向导负责模型供应商引导与管家 Bot 创建（butler.ensure），否则新装
     // 服务端永远没有向导也没有管家。门控仍由 settings.onboarding.completed 决定
     // ——D96 手机遥控桌面时桌面已完成引导，web 端不会重复出现。向导里的桌面
@@ -130,7 +130,7 @@ export function installWebShim(version: string): void {
     onboardingVisible: true,
   };
   window.kepcup = {
-    // 非安全上下文（局域网 http://IP 直连 headless）没有 crypto.randomUUID——
+    // 非安全上下文（局域网 http://IP 直连服务端）没有 crypto.randomUUID——
     // 在这里裸调会让整个 web 启动炸掉。portNonce 在 web 里只是垫值（port 握手
     // 不会发生），时间+随机兜底足够（与 sidebar-sections 的 newSectionId 同型）。
     portNonce:

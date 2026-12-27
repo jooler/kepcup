@@ -207,8 +207,8 @@
   const isDesktop = ENDPOINT_KIND === 'desktop';
 
   async function finish(): Promise<void> {
-    // 跳过路径也先建管家（无访谈）：headless 7×24 常驻不等「下次重启」的启动
-    // 兜底（审查 P2——server 可能几周不重启）；ensure 幂等，桌面端只是把兜底
+    // 跳过路径也先建管家（无访谈）：常驻服务端不等「下次重启」的启动
+    // 兜底（审查 P2——服务端可能几周不重启）；ensure 幂等，桌面端只是把兜底
     // 提前。失败不阻塞完成：下次启动的 core 兜底仍会补建。
     try {
       await core.call('butler.ensure', { interview: false });

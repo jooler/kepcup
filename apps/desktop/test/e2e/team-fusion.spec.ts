@@ -56,7 +56,7 @@ async function startTeamServer(): Promise<TeamServer> {
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   await ctx.dispose();
-  // 管理员建成员（用户名 + 初始密码）走环回 admin API（62.03 §6，D102 模式，
+  // 管理员建成员（用户名 + 初始密码）走环回 admin API（62.03 §6，密码模式，
   // /api/admin/*）：Bearer token 是服务器首启写进数据目录的 admin-token 文件
   //（随机 32B、0600；apps/team-server/server/src/config.ts ADMIN_TOKEN_FILE），本机
   // 发起才被接受。console 面（/api/console/*）要管理员 cookie 会话，脚本化

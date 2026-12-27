@@ -607,7 +607,7 @@ export const platformTeamServersSwitchAccountInputSchema = z.object({
  * T5 连接流程（健康检查）：添加服务器时先探测 `GET /api/auth/whoami`（主进程
  * fetch，6s 超时）再登记——「确认服务可用，再出现登录表单」。分类口径与
  * authed-transport 的 probeServerAuth 一致：401/403 = 团队服务器密码模式未登录；
- * 200 + member = 已认证（携 token 场景）；404 = 配对模式（headless 个人服务器，
+ * 200 + member = 已认证（携 token 场景）；404 = 配对模式（个人服务器，
  * 不是团队服务器）；其它 / 非 JSON = unknown；网络错误 = unreachable。
  */
 export const platformTeamServersProbeInputSchema = z.object({
@@ -4632,7 +4632,7 @@ export const rpcMethodSchemas = {
   // 状态 / 安装 / 卸载仅走主进程 IPC。
   'powerControl.invoke': { input: powerInvokeInputSchema, output: powerInvokeOutputSchema },
   // 跨实例 Bot 发现（团队目录）：core 经端口 B 向主进程要「已连接团队服务器当前成员
-  // 可见」的 Bot 名片（list_bots 的额外来源）；headless / web 无此方法（未绑定既空）。
+  // 可见」的 Bot 名片（list_bots 的额外来源）；纯 web 端点无此方法（未绑定既空）。
   'teamDirectory.listBots': { input: voidInput, output: teamDirectoryListBotsOutputSchema },
   // 跨实例委派（本地 Bot ↔ 团队服务器 Bot）：正向端口 B 方法（core 经主进程找团队
   // 连接调成员 RPC），反向 / 状态由 core 侧平台方法 teamDelegation.* 承担。

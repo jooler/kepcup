@@ -88,8 +88,8 @@ describe('normalizeAddressInput', () => {
   });
 
   it('带协议原样保留(含路径)', () => {
-    expect(normalizeAddressInput('https://kepcup.example.com/headless/')).toBe(
-      'https://kepcup.example.com/headless/',
+    expect(normalizeAddressInput('https://kepcup.example.com/team/')).toBe(
+      'https://kepcup.example.com/team/',
     );
   });
 

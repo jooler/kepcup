@@ -34,8 +34,8 @@
   const t = {
     scan: zh ? '扫码连接' : 'Scan to Connect',
     scanHint: zh
-      ? '扫桌面端「连接手机」二维码,或 headless 终端里的二维码'
-      : "Scan the desktop's pairing QR or a headless server QR",
+      ? '扫桌面端「连接手机」二维码,或输入服务地址'
+      : "Scan the desktop's pairing QR or enter a server address",
     address: zh ? '服务地址' : 'Server Address',
     addressPlaceholder: zh ? '192.168.1.5:8642' : '192.168.1.5:8642',
     connect: zh ? '连接' : 'Connect',

@@ -3,7 +3,7 @@ import { ComputerProviderLifecycle } from './computer-provider-lifecycle'
 import { CuaDriverProviderClient } from './cua-driver-provider-client'
 
 // P-B2 + 2026-11 三端启用修订：计算机操控只使用 CuaDriver，darwin / win32 /
-// linux 都创建 provider；其它平台（headless / 未知系统）返回 null，由 sidecar
+// linux 都创建 provider；其它平台（非桌面系统 / 未知系统）返回 null，由 sidecar
 // 给出可行动原因。不再有 KEPCUP_COMPUTER_PROVIDER 开关。
 
 class FakeCuaDriverProviderClient extends CuaDriverProviderClient {
@@ -38,7 +38,7 @@ describe('ComputerProviderLifecycle（CuaDriver-only）', () => {
     expect(counts().created).toBe(1)
   })
 
-  it('unsupported 平台 → null（headless / 未知系统不创建 provider）', () => {
+  it('unsupported 平台 → null（非桌面系统 / 未知系统不创建 provider）', () => {
     const { lifecycle, counts } = makeLifecycle()
     expect(lifecycle.current('freebsd')).toBeNull()
     expect(counts().created).toBe(0)
