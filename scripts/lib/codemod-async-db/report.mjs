@@ -26,12 +26,7 @@ import {
 import { planEdits } from './transform.mjs';
 
 /** Directories whose call sites are counted for the public signature surface. */
-export const EXTERNAL_ROOTS = [
-  'packages/core/test',
-  'apps/server/src',
-  'apps/desktop/src',
-  'packages/testkit/src',
-];
+export const EXTERNAL_ROOTS = ['packages/core/test', 'apps/desktop/src', 'packages/testkit/src'];
 
 export function countBy(target, key, amount = 1) {
   // Own property only: a category called `constructor` must not hit the prototype.

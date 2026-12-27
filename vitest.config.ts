@@ -104,19 +104,10 @@ export default defineConfig({
         },
       },
       { test: { name: 'package-guard', include: ['packages/package-guard/test/**/*.test.ts'] } },
-      // D102 headless 服务端：直连监听层 / CLI 解析 / 全链路（临时目录 + memory keystore）。
-      {
-        test: {
-          name: 'server',
-          include: ['apps/server/test/**/*.test.ts'],
-          // Same as core: Windows is several times slower for scrypt / disk.
-          ...(process.platform === 'win32' ? { testTimeout: 30_000, hookTimeout: 60_000 } : {}),
-        },
-      },
       // D126 团队服务器 + 管理台（闭源组件，见 apps/team-server/README.md）：
       // apps/team-server 是嵌套私有仓的挂载根，公开仓 checkout 只有占位
       // README——按 server 包 package.json 的存在性条件注册，公开侧自动跳过，
-      // 私有内容 clone 就位后自动恢复。测试风格同 server 项目（临时目录 +
+      // 私有内容 clone 就位后自动恢复。测试风格同 core 项目（临时目录 +
       // memory keystore）；Windows 与 core 同口径放慢超时。
       ...(existsSync(new URL('./apps/team-server/server/package.json', import.meta.url))
         ? [
