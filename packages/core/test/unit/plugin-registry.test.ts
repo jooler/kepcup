@@ -596,6 +596,9 @@ describe('PluginRegistry', () => {
       'username',
       'password',
     ]);
+    expect(summary.instanceFields.find((field) => field.key === 'password')?.description).toContain(
+      '如果不知道如何获取授权码，可以向任意数字员工咨询',
+    );
     expect(
       summary.instanceFields.every(
         (field) => (field as { default?: unknown }).default === undefined,

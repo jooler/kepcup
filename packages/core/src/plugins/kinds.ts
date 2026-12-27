@@ -221,7 +221,8 @@ function mailInstanceFields(manifest: PluginManifest): PluginField[] {
       key: 'password',
       type: 'string',
       title: '授权码',
-      description: '在邮箱服务商设置里生成的授权码，不是网页登录密码',
+      description:
+        '在邮箱服务商设置里生成的授权码，不是网页登录密码。如果不知道如何获取授权码，可以向任意数字员工咨询。',
       required: true,
       sensitive: true,
       masked: false,
