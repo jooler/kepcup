@@ -24,6 +24,7 @@ import {
   teamDelegationInboundInputSchema,
   teamDelegationInboundOutputSchema,
   teamDelegationLocalBotsOutputSchema,
+  teamDelegationPendingOutputSchema,
   teamDelegationUpdateInputSchema,
   teamDirectoryStatusOutputSchema,
   teamLocalBotsReportInputSchema,
@@ -33,6 +34,7 @@ import {
   type PlatformTeamDelegationPayload,
   type PlatformTeamServersProbeOutput,
   type TeamDelegationInboundInput,
+  type TeamDelegationPendingItem,
   type TeamDirectoryBotCard,
   type TeamDirectoryCancelInput,
   type TeamDirectoryDelegateInput,
@@ -228,8 +230,20 @@ const PROBE_TIMEOUT_MS = 6_000;
 const MEMBER_RPC_TIMEOUT_MS = 20_000;
 const ROSTER_REPORT_TIMEOUT_MS = 15_000;
 const LOCAL_DELEGATION_REPORT_TIMEOUT_MS = 15_000;
+/** 串行链里 core 平台调用的超时上限（防单次挂住阻塞该服务器后续全部事件）。 */
+const PLATFORM_CALL_TIMEOUT_MS = 30_000;
+/** 正向对账单次 remoteDelegateStatus 的 id 上限（对齐 shared schema 的 max 50）。 */
+const REMOTE_STATUS_BATCH_MAX = 50;
 const ROSTER_DEBOUNCE_MS = 500;
 const OUTBOX_RETRY_BACKOFF_MS = [1_000, 2_000, 5_000] as const;
+/** outbox 单条回传的最大定时重试次数（超限后保留 entry，等下次重连重新冲刷）。 */
+const OUTBOX_MAX_RETRIES = 10;
+/** 团队端明确拒绝的永久错误码：重试也不会成功，直接丢弃该 entry。 */
+const OUTBOX_PERMANENT_ERROR_CODES: ReadonlySet<string> = new Set([
+  'FORBIDDEN',
+  'INVALID_INPUT',
+  'NOT_FOUND',
+]);
 const REPORT_ERROR_MAX_CHARS = 500;
 
 /** 每服务器的跨实例委派运行态（名册 revision / 去重指纹 / 串行链 / 连接代次）。 */
@@ -244,6 +258,8 @@ interface ServerRemoteState {
   rosterTimer: ReturnType<typeof setTimeout> | null;
   /** 同一服务器的远程任务串行链（重连对账 → 事件按到达顺序）。 */
   chain: Promise<void>;
+  /** 已进入终态的反向委派 requestId（单调性保护：忽略随后到达的非终态回传）。 */
+  terminalReports: Set<string>;
 }
 
 /** 待回传的 `team.bots.localDelegations.report`（同一 requestId 只保留最新一份）。 */
@@ -261,6 +277,40 @@ function isCoreUnavailableError(error: unknown): boolean {
   return /core (platform port not connected|process exited|platform port closed)|core not running/i.test(
     message,
   );
+}
+
+/** 终态集合（反向委派回传的单调性判定用）。 */
+function isTerminalReportStatus(status: TeamLocalDelegationReportInput['status']): boolean {
+  return status === 'completed' || status === 'failed' || status === 'cancelled';
+}
+
+/** 取出错误对象上的业务错误码（bridge 的 toRequestError 透传团队端 code）。 */
+function errorCodeOf(error: unknown): string | undefined {
+  if (error === null || typeof error !== 'object') return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+/**
+ * 给一次 async 调用加超时上限：串行链里任一调用挂住都只牺牲自己，不阻塞该服务器
+ * 后续全部任务。超时 reject 一个普通 Error（调用方按失败记日志并继续）。
+ */
+async function withTimeout<T>(run: () => Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(run),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${label} timed out after ${timeoutMs}ms`)),
+          timeoutMs,
+        );
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 export class TeamServers {
@@ -990,9 +1040,33 @@ export class TeamServers {
       const rawCode = (error as { code?: unknown } | null)?.code;
       let code = typeof rawCode === 'string' ? rawCode : 'INTERNAL';
       if (code === 'INTERNAL' && message.includes('unauthenticated')) code = 'FORBIDDEN';
-      else if (code === 'INTERNAL' && message.startsWith('team rpc timed out')) code = 'TIMEOUT';
+      else if (
+        code === 'INTERNAL' &&
+        (message.startsWith('team rpc timed out') || message === 'team connection not ready')
+      ) {
+        code = 'TIMEOUT';
+      }
       throw teamRpcError(code, message);
     }
+  }
+
+  /** 串行链里的 core 平台调用：带超时上限（超时按失败返回，不阻塞后续任务）。 */
+  #callPlatform(method: string, input?: unknown): Promise<unknown> {
+    const callPlatform = this.#deps.callPlatform;
+    if (callPlatform === undefined) {
+      return Promise.reject(new Error('core platform call unavailable'));
+    }
+    return withTimeout(
+      () => (input === undefined ? callPlatform(method) : callPlatform(method, input)),
+      PLATFORM_CALL_TIMEOUT_MS,
+      `core platform call ${method}`,
+    );
+  }
+
+  /** 当前 active 成员是否仍是 memberId（await 之后复核用；换账号 / 登出 / 停用 / 移除即失效）。 */
+  #isActiveMember(serverHash: string, memberId: string): boolean {
+    const server = this.#state?.servers[serverHash];
+    return server !== undefined && server.enabled && server.activeMemberId === memberId;
   }
 
   #remoteState(serverHash: string): ServerRemoteState {
@@ -1004,6 +1078,7 @@ export class TeamServers {
         lastRosterFingerprint: null,
         rosterTimer: null,
         chain: Promise.resolve(),
+        terminalReports: new Set(),
       };
       this.#remoteStates.set(serverHash, state);
     }
@@ -1018,7 +1093,10 @@ export class TeamServers {
     });
   }
 
-  /** 桥接进入 connected（含重连）：冲刷 outbox → 强报本机名册 → 拉 pending 对账。 */
+  /**
+   * 桥接进入 connected（含重连 / core 重启就绪）：冲刷 outbox → 强报本机名册 →
+   * 反向 pending 对账 → 正向 outbound 对账（断线窗口内丢失的终态经状态查询补达）。
+   */
   #beginConnectedSync(serverHash: string): void {
     const state = this.#remoteState(serverHash);
     this.#nextEpoch += 1;
@@ -1031,6 +1109,8 @@ export class TeamServers {
       await this.#syncRoster(serverHash, { force: true, epoch });
       if (this.#remoteState(serverHash).epoch !== epoch) return;
       await this.#reconcilePending(serverHash, epoch);
+      if (this.#remoteState(serverHash).epoch !== epoch) return;
+      await this.#reconcileRemoteOutbound(serverHash, epoch);
     });
   }
 
@@ -1054,7 +1134,7 @@ export class TeamServers {
     let raw: unknown;
     try {
       // 入参 schema 是 z.void()：必须真的零参调用（birpc 传 {} 会被判非法）。
-      raw = await callPlatform('teamDelegation.localBots');
+      raw = await this.#callPlatform('teamDelegation.localBots');
     } catch (error) {
       this.#deps.log?.(`team roster snapshot failed (${serverHash})`, error);
       return;
@@ -1097,6 +1177,8 @@ export class TeamServers {
 
   /** 重连对账：拉 `team.bots.localDelegations.pending`，逐条幂等接入 / 取消 ack。 */
   async #reconcilePending(serverHash: string, epoch: number): Promise<void> {
+    const activeMemberId = this.#state?.servers[serverHash]?.activeMemberId ?? null;
+    if (activeMemberId === null) return;
     let raw: unknown;
     try {
       raw = await this.#bridge.request(
@@ -1117,11 +1199,126 @@ export class TeamServers {
     }
     for (const entry of parsed.data.active) {
       if (this.#remoteState(serverHash).epoch !== epoch) return;
-      await this.#handleInboundRequest(serverHash, entry);
+      await this.#handleInboundRequest(serverHash, entry, activeMemberId);
     }
     for (const cancelled of parsed.data.cancelled) {
       if (this.#remoteState(serverHash).epoch !== epoch) return;
-      await this.#ackInboundCancel(serverHash, cancelled.requestId, cancelled.reason);
+      await this.#ackInboundCancel(
+        serverHash,
+        cancelled.requestId,
+        cancelled.reason,
+        activeMemberId,
+      );
+    }
+  }
+
+  /**
+   * 正向委派重连对账（断线窗口内 `team.remoteDelegation` 终态可能丢失）：
+   * core `teamDelegation.pending` 列出仍在途的 outbound 行 → 按 remoteDelegationId
+   * 每批 ≤50 查团队端 `team.bots.remoteDelegateStatus` → 逐条回写
+   * `teamDelegation.update`（成功响应里缺失的 id 按 failed 上报）。
+   */
+  async #reconcileRemoteOutbound(serverHash: string, epoch: number): Promise<void> {
+    if (this.#deps.callPlatform === undefined) return;
+    let raw: unknown;
+    try {
+      raw = await this.#callPlatform('teamDelegation.pending', { serverHash });
+    } catch (error) {
+      this.#deps.log?.(`team remote delegations pending failed (${serverHash})`, error);
+      return;
+    }
+    if (this.#remoteState(serverHash).epoch !== epoch) return;
+    const parsed = teamDelegationPendingOutputSchema.safeParse(raw);
+    if (!parsed.success) {
+      this.#deps.log?.(`team remote delegations pending invalid (${serverHash})`);
+      return;
+    }
+    const pending = parsed.data.delegations.filter((item) => item.serverHash === serverHash);
+    if (pending.length === 0) return;
+    const byRemoteId = new Map<string, TeamDelegationPendingItem[]>();
+    for (const item of pending) {
+      const list = byRemoteId.get(item.remoteDelegationId);
+      if (list === undefined) byRemoteId.set(item.remoteDelegationId, [item]);
+      else list.push(item);
+    }
+    const remoteIds = [...byRemoteId.keys()];
+    for (let offset = 0; offset < remoteIds.length; offset += REMOTE_STATUS_BATCH_MAX) {
+      if (this.#remoteState(serverHash).epoch !== epoch) return;
+      const batch = remoteIds.slice(offset, offset + REMOTE_STATUS_BATCH_MAX);
+      let statusRaw: unknown;
+      try {
+        statusRaw = await withTimeout(
+          () =>
+            this.#bridge.request(
+              serverHash,
+              'team.bots.remoteDelegateStatus',
+              { delegationIds: batch },
+              { timeoutMs: MEMBER_RPC_TIMEOUT_MS },
+            ),
+          MEMBER_RPC_TIMEOUT_MS + 5_000,
+          'team remote delegate status',
+        );
+      } catch (error) {
+        // 瞬态失败（断线 / 超时）不回落 failed——等下次重连再对账。
+        this.#deps.log?.(`team remote delegation status reconcile failed (${serverHash})`, error);
+        continue;
+      }
+      if (this.#remoteState(serverHash).epoch !== epoch) return;
+      const statusParsed = teamDirectoryStatusOutputSchema.safeParse(statusRaw);
+      if (!statusParsed.success) {
+        this.#deps.log?.(`team remote delegation status reconcile invalid (${serverHash})`);
+        continue;
+      }
+      const returned = new Map(
+        statusParsed.data.delegations.map((item) => [item.delegationId, item]),
+      );
+      for (const remoteId of batch) {
+        if (this.#remoteState(serverHash).epoch !== epoch) return;
+        const hit = returned.get(remoteId);
+        for (const item of byRemoteId.get(remoteId) ?? []) {
+          if (this.#remoteState(serverHash).epoch !== epoch) return;
+          if (hit === undefined) {
+            await this.#applyRemoteUpdate(serverHash, {
+              requestId: item.id,
+              status: 'failed',
+              errorText: '团队服务器未返回该委派的状态',
+            });
+          } else {
+            await this.#applyRemoteUpdate(serverHash, {
+              requestId: item.id,
+              status: hit.status,
+              ...(hit.resultExcerpt !== undefined
+                ? { resultExcerpt: hit.resultExcerpt.slice(0, DELEGATION_RESULT_MAX_CHARS) }
+                : {}),
+              ...(hit.errorText !== undefined
+                ? { errorText: hit.errorText.slice(0, REPORT_ERROR_MAX_CHARS) }
+                : {}),
+            });
+          }
+        }
+      }
+    }
+  }
+
+  /** 回写一条正向委派状态到 core（teamDelegation.update；失败只记日志）。 */
+  async #applyRemoteUpdate(
+    serverHash: string,
+    update: {
+      requestId: string;
+      status: TeamLocalDelegationReportInput['status'];
+      resultExcerpt?: string;
+      errorText?: string;
+    },
+  ): Promise<void> {
+    const input = teamDelegationUpdateInputSchema.safeParse({ serverHash, ...update });
+    if (!input.success) {
+      this.#deps.log?.(`team remote delegations update invalid (${serverHash})`);
+      return;
+    }
+    try {
+      await this.#callPlatform('teamDelegation.update', input.data);
+    } catch (error) {
+      this.#deps.log?.(`team delegation update failed (${serverHash})`, error);
     }
   }
 
@@ -1141,7 +1338,7 @@ export class TeamServers {
       if (name === 'team.remoteDelegation') {
         await this.#handleRemoteDelegationEvent(serverHash, payload);
       } else {
-        await this.#handleLocalDelegationEvent(serverHash, payload);
+        await this.#handleLocalDelegationEvent(serverHash, payload, activeMemberId);
       }
     });
   }
@@ -1174,14 +1371,18 @@ export class TeamServers {
       return;
     }
     try {
-      await callPlatform('teamDelegation.update', input.data);
+      await this.#callPlatform('teamDelegation.update', input.data);
     } catch (error) {
       this.#deps.log?.(`team delegation update failed (${serverHash})`, error);
     }
   }
 
   /** `team.localDelegation`（反向委派 request / cancel）→ core inbound / inboundCancel。 */
-  async #handleLocalDelegationEvent(serverHash: string, payload: unknown): Promise<void> {
+  async #handleLocalDelegationEvent(
+    serverHash: string,
+    payload: unknown,
+    activeMemberId: string,
+  ): Promise<void> {
     if (this.#deps.callPlatform === undefined) return;
     const event = payload as {
       kind: 'request' | 'cancel';
@@ -1195,20 +1396,24 @@ export class TeamServers {
       intent?: TeamDelegationInboundInput['intent'];
     };
     if (event.kind === 'cancel') {
-      await this.#ackInboundCancel(serverHash, event.requestId, event.reason);
+      await this.#ackInboundCancel(serverHash, event.requestId, event.reason, activeMemberId);
       return;
     }
-    await this.#handleInboundRequest(serverHash, {
-      requestId: event.requestId,
-      targetBotId: event.targetBotId ?? '',
-      fromBotId: event.fromBotId ?? '',
-      fromBotName: event.fromBotName ?? '',
-      ...(event.fromConversationId !== undefined
-        ? { fromConversationId: event.fromConversationId }
-        : {}),
-      task: event.task ?? '',
-      intent: event.intent ?? 'request',
-    });
+    await this.#handleInboundRequest(
+      serverHash,
+      {
+        requestId: event.requestId,
+        targetBotId: event.targetBotId ?? '',
+        fromBotId: event.fromBotId ?? '',
+        fromBotName: event.fromBotName ?? '',
+        ...(event.fromConversationId !== undefined
+          ? { fromConversationId: event.fromConversationId }
+          : {}),
+        task: event.task ?? '',
+        intent: event.intent ?? 'request',
+      },
+      activeMemberId,
+    );
   }
 
   /**
@@ -1226,9 +1431,11 @@ export class TeamServers {
       task: string;
       intent: TeamDelegationInboundInput['intent'];
     },
+    activeMemberId: string,
   ): Promise<void> {
     const callPlatform = this.#deps.callPlatform;
     if (callPlatform === undefined) return;
+    const memberStillActive = (): boolean => this.#isActiveMember(serverHash, activeMemberId);
     const input = teamDelegationInboundInputSchema.safeParse({
       serverHash,
       requestId: request.requestId,
@@ -1242,6 +1449,7 @@ export class TeamServers {
       intent: request.intent,
     });
     if (!input.success) {
+      if (!memberStillActive()) return;
       await this.#enqueueReport(serverHash, {
         requestId: request.requestId,
         status: 'failed',
@@ -1251,7 +1459,7 @@ export class TeamServers {
     }
     let raw: unknown;
     try {
-      raw = await callPlatform('teamDelegation.inbound', input.data);
+      raw = await this.#callPlatform('teamDelegation.inbound', input.data);
     } catch (error) {
       if (isCoreUnavailableError(error)) {
         this.#deps.log?.(
@@ -1260,12 +1468,22 @@ export class TeamServers {
         );
         return;
       }
+      if (!memberStillActive()) {
+        this.#deps.log?.(`team inbound delegation report skipped: member changed (${serverHash})`);
+        return;
+      }
       const message = error instanceof Error ? error.message : String(error);
       await this.#enqueueReport(serverHash, {
         requestId: request.requestId,
         status: 'failed',
         errorText: message.slice(0, REPORT_ERROR_MAX_CHARS),
       });
+      return;
+    }
+    // await 期间可能已换账号 / 登出：旧成员的终态不能用新成员的 token 回传，
+    // 留待该成员下次连接由 pending 对账补报。
+    if (!memberStillActive()) {
+      this.#deps.log?.(`team inbound delegation report skipped: member changed (${serverHash})`);
       return;
     }
     const output = teamDelegationInboundOutputSchema.safeParse(raw);
@@ -1287,9 +1505,13 @@ export class TeamServers {
   }
 
   /** 反向委派取消：core `teamDelegation.inboundCancel`，随后回报 cancelled 作 ack。 */
-  async #ackInboundCancel(serverHash: string, requestId: string, reason?: string): Promise<void> {
-    const callPlatform = this.#deps.callPlatform;
-    if (callPlatform === undefined) return;
+  async #ackInboundCancel(
+    serverHash: string,
+    requestId: string,
+    reason: string | undefined,
+    activeMemberId: string,
+  ): Promise<void> {
+    if (this.#deps.callPlatform === undefined) return;
     const trimmedReason =
       reason !== undefined && reason.length > 0
         ? reason.slice(0, REPORT_ERROR_MAX_CHARS)
@@ -1301,9 +1523,13 @@ export class TeamServers {
     });
     if (!input.success) return;
     try {
-      await callPlatform('teamDelegation.inboundCancel', input.data);
+      await this.#callPlatform('teamDelegation.inboundCancel', input.data);
     } catch (error) {
       this.#deps.log?.(`team inbound cancel failed (${serverHash})`, error);
+      return;
+    }
+    if (!this.#isActiveMember(serverHash, activeMemberId)) {
+      this.#deps.log?.(`team inbound cancel ack skipped: member changed (${serverHash})`);
       return;
     }
     // 取消 ack：离线 / 从未建行也回报 cancelled（团队端幂等收口）。
@@ -1330,6 +1556,16 @@ export class TeamServers {
     }
     const server = state.servers[serverHash];
     if (server === undefined || !server.enabled || server.activeMemberId === null) return;
+    // 状态单调性：已进入终态后忽略随后到达的非终态回传（同终态重复按最新一次覆盖）。
+    const remote = this.#remoteState(serverHash);
+    if (isTerminalReportStatus(parsed.data.status)) {
+      remote.terminalReports.add(parsed.data.requestId);
+    } else if (remote.terminalReports.has(parsed.data.requestId)) {
+      this.#deps.log?.(
+        `team delegation report ignored: already terminal (${serverHash}:${parsed.data.requestId})`,
+      );
+      return;
+    }
     const key = `${serverHash}\u0000${parsed.data.requestId}`;
     const existing = this.#outbox.get(key);
     if (existing !== undefined) {
@@ -1390,6 +1626,19 @@ export class TeamServers {
     } catch (error) {
       entry.inFlight = false;
       if (this.#outbox.get(key) !== entry) return;
+      const code = errorCodeOf(error);
+      if (code !== undefined && OUTBOX_PERMANENT_ERROR_CODES.has(code)) {
+        if (entry.timer !== null) {
+          clearTimeout(entry.timer);
+          entry.timer = null;
+        }
+        this.#outbox.delete(key);
+        this.#deps.log?.(
+          `team delegation report dropped: permanent error ${code} (${entry.serverHash})`,
+          error,
+        );
+        return;
+      }
       this.#deps.log?.(`team delegation report failed (${entry.serverHash})`, error);
       this.#scheduleOutboxRetry(key, entry);
     }
@@ -1397,6 +1646,17 @@ export class TeamServers {
 
   #scheduleOutboxRetry(key: string, entry: OutboxEntry): void {
     if (this.#statuses.get(entry.serverHash) !== 'connected') return; // 等重连冲刷
+    if (entry.attempts >= OUTBOX_MAX_RETRIES) {
+      // 重试预算耗尽：停止定时重试并保留 entry，等下次重连由 #beginConnectedSync 重新冲刷。
+      if (entry.timer !== null) {
+        clearTimeout(entry.timer);
+        entry.timer = null;
+      }
+      this.#deps.log?.(
+        `team delegation report retries exhausted (${entry.serverHash}); waiting for reconnect`,
+      );
+      return;
+    }
     const delay =
       OUTBOX_RETRY_BACKOFF_MS[Math.min(entry.attempts, OUTBOX_RETRY_BACKOFF_MS.length - 1)]!;
     entry.attempts += 1;
@@ -1411,6 +1671,8 @@ export class TeamServers {
   #flushOutboxFor(serverHash: string): void {
     for (const [key, entry] of [...this.#outbox]) {
       if (entry.serverHash !== serverHash) continue;
+      // 重连开启新一轮冲刷：重置重试预算（此前可能已耗尽并等待重连）。
+      entry.attempts = 0;
       this.#startFlush(key);
     }
   }

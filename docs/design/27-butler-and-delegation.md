@@ -314,6 +314,18 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 - 委派药丸 / 「收到委托」药丸仍打开同一配对会话（`DelegationDetailView` 按 `exchangeConversationId` 展示完整历史）；`BotPairView` 只读历史组件与 `stores/bot-pairs.svelte.ts`（数据源 `conversations.listPairs`）保留。
 - 顶部两个 Bot 药丸按钮右侧不再显示旧的委托状态徽标（`BotPairView` 的 `bot-pair-status` 与 `DelegationDetailView` 的 `delegation-detail-status` 移除）。
 
+### 3.11 跨实例委派：桌面主进程桥接（v0.6.31，步骤 5/6）
+
+桌面端主进程（`apps/desktop/src/main/team-servers.ts`）代持团队连接 token 承担两端桥接，token 永不出主进程：
+
+- **正向成员 RPC 转发**（端口 B `teamDirectory.delegate / cancelDelegation / delegationStatus` → 主进程 `TeamServers.remoteDelegate / cancelRemoteDelegation / remoteDelegateStatus`）：按 serverHash 找团队连接，发 `team.bots.remoteDelegate / remoteDelegateCancel / remoteDelegateStatus`；桥未连接 / 401 时按当前 token 自动重建连接；错误码透传（未认证 → `FORBIDDEN`；`team rpc timed out` / `team connection not ready` → `TIMEOUT`）。
+- **本机 Bot 名册上报**：桥接进入 `connected`（含重连、core 重启就绪 `handleCoreReady`）强制上报 `team.bots.localBots.report`（快照来自 core 平台方法 `teamDelegation.localBots`）；`platform.localBotsChanged` 经 500ms debounce 后重报（相同快照跳过，revision 单调递增）。
+- **反向委派回程（outbox）**：core `platform.teamDelegation` → 入 outbox 并回传 `team.bots.localDelegations.report`；离线留存、重连冲刷；`FORBIDDEN / INVALID_INPUT / NOT_FOUND` 永久错误直接丢弃，其余按 1s→2s→5s 退避最多 10 次，耗尽后保留 entry 等重连重新冲刷；同一 `requestId` 进入终态后忽略非终态覆盖（单调性保护）；换账号 / 断线 / 移除 / 退出时清该服务器的定时器与 outbox。
+- **反向入站**（core 平台 `teamDelegation.inbound / inboundCancel`）：由 `team.localDelegation` 事件与重连 `team.bots.localDelegations.pending` 对账驱动；await core 之后复核当前 active 成员，换账号即放弃回传（旧成员终态不用新成员 token 发送，留待该成员下次连接由 pending 对账补报）。
+- **正向重连对账**：连接进入 `connected` 时在串行链中追加：`teamDelegation.pending`（core 仍活跃的 outbound 行）→ 按 `remoteDelegationId` 每批 ≤50 调 `team.bots.remoteDelegateStatus` → 逐条 `teamDelegation.update` 回写（成功响应里缺失的 id 按 `failed` 上报）；瞬态失败（断线 / 超时）不回落 failed，等下次重连。断线窗口内丢失的 `team.remoteDelegation` 终态由此补达。
+- **串行链与超时**：同一服务器的远程任务串行执行（重连对账 → 事件按到达顺序）；串行链里的 core 平台调用设 30s 超时上限，单次挂住只记日志并继续后续任务；epoch 在 disconnect / remove / switchAccount 等状态切换时推进，在途对账任务在每次 await 前后自查 epoch 失效即退出。
+- **契约缺口（本阶段不做，需 core 配合）**：方案中「无 `remoteDelegationId`（提交超时 / 断线）→ 用同 `requestId` 重投」在现有 core 契约下做不了——`teamDelegation.pending` 输出恒为 `remoteDelegationId ?? row.id`，且 core 的 `#delegateRemote` 提交失败直接落 `failed`，不落可重投的 `submitted` 行。因此桌面主进程只能对「已提交成功」的在途行做状态对账；提交本身失败的委派不会自动重投，需后续 core 侧支持持久化可重投行。
+
 ## 4 开放决策（推荐默认）
 
 | # | 议题 | 状态 | 推荐默认 |

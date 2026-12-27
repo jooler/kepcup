@@ -202,6 +202,8 @@ function createHarness(options?: {
   callPlatform?: (method: string, input?: unknown) => Promise<unknown>;
   /** 每次握手成功前包装 fake socket（装自动应答等）。 */
   onSocket?: (socket: FakeSocketHandle) => void;
+  /** 覆盖 openSocket（不可达 / 永不就绪用例）。 */
+  openSocket?: OpenTeamSocket;
 }): Harness {
   const dir =
     options?.statePath !== undefined
@@ -240,7 +242,8 @@ function createHarness(options?: {
     postPort: (serverHash, port, activeMemberId) => {
       postPortCalls.push({ serverHash, port: port as FakePort, activeMemberId });
     },
-    openSocket: scriptedOpenSocket(openLog, options?.openScript, options?.onSocket),
+    openSocket:
+      options?.openSocket ?? scriptedOpenSocket(openLog, options?.openScript, options?.onSocket),
     onChanged: () => {
       changed += 1;
     },
@@ -1147,6 +1150,15 @@ async function waitFor(predicate: () => boolean, label: string, timeoutMs = 4000
   }
 }
 
+/** fake timers 版本的 waitFor：每次推进虚拟时钟 5ms 并刷微任务。 */
+async function waitForFake(predicate: () => boolean, label: string, steps = 2000): Promise<void> {
+  for (let i = 0; i < steps; i += 1) {
+    if (predicate()) return;
+    await vi.advanceTimersByTimeAsync(5);
+  }
+  throw new Error(`waitForFake 超时：${label}`);
+}
+
 interface RemoteFixture {
   harness: Harness;
   serverHash: string;
@@ -1170,6 +1182,7 @@ async function setupRemote(
     'team.bots.localBots.report': () => ({ r: { ok: true } }),
     'team.bots.localDelegations.pending': () => ({ r: { active: [], cancelled: [] } }),
     'team.bots.localDelegations.report': () => ({ r: { ok: true } }),
+    'team.bots.remoteDelegateStatus': () => ({ r: { delegations: [] } }),
     ...options.routes,
   };
   const harness = createHarness({
@@ -1184,6 +1197,7 @@ async function setupRemote(
       if (method === 'teamDelegation.update' || method === 'teamDelegation.inboundCancel') {
         return { ok: true };
       }
+      if (method === 'teamDelegation.pending') return { delegations: [] };
       throw new Error(`unexpected platform call: ${method}`);
     },
     onSocket: (socket) => {
@@ -1219,6 +1233,17 @@ async function connectAndReconcile(f: RemoteFixture): Promise<void> {
   );
   // 让对账链收尾（pending 应答后的收尾是微任务 + 少量 await）。
   await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
+/** 连接并等首次对账链走完（fake timers 版本）。 */
+async function connectAndReconcileFake(f: RemoteFixture): Promise<void> {
+  const connecting = f.harness.host.connect({ serverHash: f.serverHash });
+  await waitForFake(
+    () => f.frames.some((frame) => frame.method === 'team.bots.localDelegations.pending'),
+    'pending 对账帧（fake timers）',
+  );
+  await connecting;
+  await vi.advanceTimersByTimeAsync(20);
 }
 
 describe('跨实例委派：本机名册上报（team.bots.localBots.report）', () => {
@@ -1854,6 +1879,647 @@ describe('跨实例委派：端口 B 转发成员 RPC', () => {
       });
     } finally {
       f.close();
+    }
+  });
+});
+
+describe('跨实例委派：正向委派重连对账（teamDelegation.pending → remoteDelegateStatus → update）', () => {
+  it('connected 后查状态并回写终态；响应缺失的 id 按 failed 上报', async () => {
+    let serverHash = '';
+    const f = await setupRemote({
+      platform: {
+        'teamDelegation.pending': () => ({
+          delegations: [
+            { id: 'dlg_1', remoteDelegationId: 'dlg_1', serverHash, status: 'working' },
+            { id: 'dlg_2', remoteDelegationId: 'dlg_2', serverHash, status: 'working' },
+          ],
+        }),
+      },
+      routes: {
+        'team.bots.remoteDelegateStatus': (input) => {
+          const ids = (input as { delegationIds: string[] }).delegationIds;
+          return {
+            r: {
+              delegations: ids
+                .filter((id) => id === 'dlg_1')
+                .map(() => ({
+                  delegationId: 'dlg_1',
+                  status: 'completed',
+                  resultExcerpt: '对账补达',
+                })),
+            },
+          };
+        },
+      },
+    });
+    serverHash = f.serverHash;
+    try {
+      await f.harness.host.connect({ serverHash: f.serverHash });
+      await waitFor(
+        () =>
+          f.platformCalls.filter((call) => call.method === 'teamDelegation.update').length === 2,
+        '两条 update 回写',
+      );
+      const statusFrame = f.frames.find(
+        (frame) => frame.method === 'team.bots.remoteDelegateStatus',
+      );
+      expect(statusFrame?.input).toEqual({ delegationIds: ['dlg_1', 'dlg_2'] });
+      const updates = f.platformCalls.filter((call) => call.method === 'teamDelegation.update');
+      expect(updates.map((call) => call.input)).toEqual([
+        {
+          serverHash: f.serverHash,
+          requestId: 'dlg_1',
+          status: 'completed',
+          resultExcerpt: '对账补达',
+        },
+        {
+          serverHash: f.serverHash,
+          requestId: 'dlg_2',
+          status: 'failed',
+          errorText: '团队服务器未返回该委派的状态',
+        },
+      ]);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('断线重连后补达丢失的终态（重连对账回写 completed）', async () => {
+    vi.useFakeTimers();
+    let pendingItems: Array<Record<string, unknown>> = [];
+    const f = await setupRemote({
+      platform: { 'teamDelegation.pending': () => ({ delegations: pendingItems }) },
+      routes: {
+        'team.bots.remoteDelegateStatus': () => ({
+          r: {
+            delegations: [
+              { delegationId: 'dlg_lost', status: 'completed', resultExcerpt: '重连补达' },
+            ],
+          },
+        }),
+      },
+    });
+    try {
+      await connectAndReconcileFake(f);
+      expect(f.platformCalls.filter((call) => call.method === 'teamDelegation.update')).toEqual([]);
+      pendingItems = [
+        {
+          id: 'dlg_lost',
+          remoteDelegationId: 'dlg_lost',
+          serverHash: f.serverHash,
+          status: 'working',
+        },
+      ];
+      f.socket().handlers?.onClose(1006, '');
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitForFake(
+        () => f.platformCalls.some((call) => call.method === 'teamDelegation.update'),
+        '重连补达 update',
+      );
+      expect(f.platformCalls.filter((call) => call.method === 'teamDelegation.update')).toEqual([
+        {
+          method: 'teamDelegation.update',
+          input: {
+            serverHash: f.serverHash,
+            requestId: 'dlg_lost',
+            status: 'completed',
+            resultExcerpt: '重连补达',
+          },
+        },
+      ]);
+      expect(f.harness.openLog).toHaveLength(2);
+    } finally {
+      f.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('每批 ≤50 分组查询团队端状态', async () => {
+    let serverHash = '';
+    const items = Array.from({ length: 51 }, (_, index) => ({
+      id: `dlg_${index + 1}`,
+      remoteDelegationId: `dlg_${index + 1}`,
+      status: 'working',
+    }));
+    const f = await setupRemote({
+      platform: {
+        'teamDelegation.pending': () => ({
+          delegations: items.map((item) => ({ ...item, serverHash })),
+        }),
+      },
+    });
+    serverHash = f.serverHash;
+    try {
+      await f.harness.host.connect({ serverHash: f.serverHash });
+      await waitFor(
+        () =>
+          f.platformCalls.filter((call) => call.method === 'teamDelegation.update').length === 51,
+        '51 条 update 回写',
+      );
+      const statusFrames = f.frames.filter(
+        (frame) => frame.method === 'team.bots.remoteDelegateStatus',
+      );
+      expect(
+        statusFrames.map(
+          (frame) => (frame.input as { delegationIds: string[] }).delegationIds.length,
+        ),
+      ).toEqual([50, 1]);
+      expect(
+        statusFrames.map((frame) => (frame.input as { delegationIds: string[] }).delegationIds[0]),
+      ).toEqual(['dlg_1', 'dlg_51']);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('正向对账在途遇 disconnect（epoch 失效）后不再查状态 / 不再回写 core', async () => {
+    let resolvePending!: (value: unknown) => void;
+    const pendingPromise = new Promise((resolve) => {
+      resolvePending = resolve;
+    });
+    const f = await setupRemote({
+      platform: { 'teamDelegation.pending': () => pendingPromise },
+    });
+    try {
+      await f.harness.host.connect({ serverHash: f.serverHash });
+      await waitFor(
+        () => f.platformCalls.some((call) => call.method === 'teamDelegation.pending'),
+        '正向 pending 调用',
+      );
+      await f.harness.host.disconnect({ serverHash: f.serverHash });
+      resolvePending({
+        delegations: [
+          { id: 'dlg_x', remoteDelegationId: 'dlg_x', serverHash: f.serverHash, status: 'working' },
+        ],
+      });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(f.frames.some((frame) => frame.method === 'team.bots.remoteDelegateStatus')).toBe(
+        false,
+      );
+      expect(f.platformCalls.some((call) => call.method === 'teamDelegation.update')).toBe(false);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('正向对账在途遇 remove（epoch 失效）后不再查状态 / 不再回写 core', async () => {
+    let resolvePending!: (value: unknown) => void;
+    const pendingPromise = new Promise((resolve) => {
+      resolvePending = resolve;
+    });
+    const f = await setupRemote({
+      platform: { 'teamDelegation.pending': () => pendingPromise },
+    });
+    try {
+      await f.harness.host.connect({ serverHash: f.serverHash });
+      await waitFor(
+        () => f.platformCalls.some((call) => call.method === 'teamDelegation.pending'),
+        '正向 pending 调用',
+      );
+      await f.harness.host.remove({ serverHash: f.serverHash });
+      resolvePending({
+        delegations: [
+          { id: 'dlg_x', remoteDelegationId: 'dlg_x', serverHash: f.serverHash, status: 'working' },
+        ],
+      });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(f.frames.some((frame) => frame.method === 'team.bots.remoteDelegateStatus')).toBe(
+        false,
+      );
+      expect(f.platformCalls.some((call) => call.method === 'teamDelegation.update')).toBe(false);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('core 重启就绪（handleCoreReady）：已连接服务器重新执行名册 + 反向/正向对账', async () => {
+    let serverHash = '';
+    const f = await setupRemote({
+      platform: {
+        'teamDelegation.pending': () => ({
+          delegations: [
+            { id: 'dlg_core', remoteDelegationId: 'dlg_core', serverHash, status: 'working' },
+          ],
+        }),
+      },
+      routes: {
+        'team.bots.remoteDelegateStatus': () => ({
+          r: { delegations: [{ delegationId: 'dlg_core', status: 'working' }] },
+        }),
+      },
+    });
+    serverHash = f.serverHash;
+    try {
+      await connectAndReconcile(f);
+      await waitFor(
+        () =>
+          f.platformCalls.filter((call) => call.method === 'teamDelegation.update').length === 1,
+        '首次对账 update',
+      );
+      f.harness.host.handleCoreReady();
+      await waitFor(
+        () =>
+          f.platformCalls.filter((call) => call.method === 'teamDelegation.update').length === 2,
+        'handleCoreReady 后再对账',
+      );
+      expect(
+        f.platformCalls.filter((call) => call.method === 'teamDelegation.localBots'),
+      ).toHaveLength(2);
+      expect(
+        f.platformCalls.filter((call) => call.method === 'teamDelegation.pending'),
+      ).toHaveLength(2);
+      expect(
+        f.frames.filter((frame) => frame.method === 'team.bots.localBots.report'),
+      ).toHaveLength(2);
+      expect(
+        f.frames.filter((frame) => frame.method === 'team.bots.localDelegations.pending'),
+      ).toHaveLength(2);
+    } finally {
+      f.close();
+    }
+  });
+});
+
+describe('跨实例委派：outbox 错误分级 / 重试上限 / 单调性', () => {
+  it('永久错误（FORBIDDEN / INVALID_INPUT / NOT_FOUND）直接丢弃，不再定时重试', async () => {
+    vi.useFakeTimers();
+    for (const code of ['FORBIDDEN', 'INVALID_INPUT', 'NOT_FOUND']) {
+      const f = await setupRemote({
+        routes: {
+          'team.bots.localDelegations.report': () => ({
+            e: { __kepcupError: true, code, message: 'rejected' },
+          }),
+        },
+      });
+      try {
+        await connectAndReconcileFake(f);
+        f.harness.host.handlePlatformTeamDelegation({
+          serverHash: f.serverHash,
+          requestId: `req_${code}`,
+          status: 'completed',
+          resultExcerpt: '完成',
+        });
+        await waitForFake(() => f.reportFrames().length === 1, '首次回传（被永久拒绝）');
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(f.reportFrames()).toHaveLength(1);
+      } finally {
+        f.close();
+      }
+    }
+    vi.useRealTimers();
+  });
+
+  it('瞬态错误按退避重试最多 10 次；耗尽后停止定时重试，重连后重新冲刷成功', async () => {
+    vi.useFakeTimers();
+    let fail = true;
+    const f = await setupRemote({
+      routes: {
+        'team.bots.localDelegations.report': () =>
+          fail
+            ? { e: { __kepcupError: true, code: 'INTERNAL', message: 'boom' } }
+            : { r: { ok: true } },
+      },
+    });
+    try {
+      await connectAndReconcileFake(f);
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_retry',
+        status: 'working',
+      });
+      // 首次 + 10 次定时重试 = 11 帧（退避 1s + 2s + 5s×8 = 43s）。
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(f.reportFrames()).toHaveLength(11);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(f.reportFrames()).toHaveLength(11);
+      // 重连：重置重试预算并冲刷成功。
+      fail = false;
+      f.socket().handlers?.onClose(1006, '');
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitForFake(() => f.reportFrames().length >= 12, '重连后冲刷');
+      expect(f.reportFrames().at(-1)!.input).toEqual({
+        requestId: 'req_retry',
+        status: 'working',
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(f.reportFrames()).toHaveLength(12);
+    } finally {
+      f.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('#enqueueReport 单调性：终态后忽略非终态覆盖；终态→终态按最新覆盖', async () => {
+    const f = await setupRemote();
+    try {
+      await connectAndReconcile(f);
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_mono',
+        status: 'completed',
+        resultExcerpt: '完成',
+      });
+      await waitFor(() => f.reportFrames().length === 1, '终态回传');
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_mono',
+        status: 'working',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(f.reportFrames()).toHaveLength(1);
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_mono',
+        status: 'failed',
+        errorText: '后续失败',
+      });
+      await waitFor(() => f.reportFrames().length === 2, '同终态覆盖');
+      expect(f.reportFrames()[1]!.input).toEqual({
+        requestId: 'req_mono',
+        status: 'failed',
+        errorText: '后续失败',
+      });
+    } finally {
+      f.close();
+    }
+  });
+});
+
+describe('跨实例委派：换账号 / 超时 / epoch 与清理', () => {
+  it('反向入站 await 期间换账号：放弃回传（旧成员终态不用新成员 token 发送）', async () => {
+    let resolveInbound!: (value: unknown) => void;
+    const inboundPromise = new Promise((resolve) => {
+      resolveInbound = resolve;
+    });
+    const f = await setupRemote({
+      platform: { 'teamDelegation.inbound': () => inboundPromise },
+    });
+    try {
+      await loginOk(f.harness, f.serverHash, { id: 'm2', displayName: 'Bob' }, 'bob');
+      await f.harness.host.switchAccount({ serverHash: f.serverHash, memberId: 'm1' });
+      await connectAndReconcile(f);
+      f.deliverEvent(f.socket(), 'team.localDelegation', {
+        memberId: 'm1',
+        kind: 'request',
+        requestId: 'req_switch',
+        targetBotId: 'bot_local_a',
+        fromBotId: 'bot_team',
+        fromBotName: '团队甲',
+        task: '做点事',
+        intent: 'request',
+      });
+      await waitFor(
+        () => f.platformCalls.some((call) => call.method === 'teamDelegation.inbound'),
+        'inbound 调用',
+      );
+      await f.harness.host.switchAccount({ serverHash: f.serverHash, memberId: 'm2' });
+      resolveInbound({
+        ok: true,
+        delegationId: 'local_sw',
+        status: 'completed',
+        resultExcerpt: '好了',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(f.reportFrames()).toEqual([]);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('串行链里 core 平台调用超时（30s）：不阻塞后续 pending 对账', async () => {
+    vi.useFakeTimers();
+    let rosterCalls = 0;
+    const f = await setupRemote({
+      platform: {
+        'teamDelegation.localBots': () => {
+          rosterCalls += 1;
+          return new Promise(() => {});
+        },
+      },
+    });
+    try {
+      await f.harness.host.connect({ serverHash: f.serverHash });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(rosterCalls).toBe(1);
+      expect(f.frames.some((frame) => frame.method === 'team.bots.localDelegations.pending')).toBe(
+        false,
+      );
+      await vi.advanceTimersByTimeAsync(20_000);
+      await waitForFake(
+        () => f.frames.some((frame) => frame.method === 'team.bots.localDelegations.pending'),
+        '超时后继续 pending 对账',
+      );
+      expect(f.platformCalls.some((call) => call.method === 'teamDelegation.pending')).toBe(true);
+      expect(f.frames.some((frame) => frame.method === 'team.bots.localBots.report')).toBe(false);
+    } finally {
+      f.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('在途名册上报遇 disconnect（epoch 失效）后不再发帧', async () => {
+    let resolveSnapshot!: (value: unknown) => void;
+    const snapshotPromise = new Promise((resolve) => {
+      resolveSnapshot = resolve;
+    });
+    const f = await setupRemote({
+      platform: { 'teamDelegation.localBots': () => snapshotPromise },
+    });
+    try {
+      await f.harness.host.connect({ serverHash: f.serverHash });
+      await waitFor(
+        () => f.platformCalls.some((call) => call.method === 'teamDelegation.localBots'),
+        'localBots 调用',
+      );
+      await f.harness.host.disconnect({ serverHash: f.serverHash });
+      resolveSnapshot({ bots: [LOCAL_BOT_A] });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(f.frames.some((frame) => frame.method === 'team.bots.localBots.report')).toBe(false);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('在途名册上报遇 switchAccount（epoch 失效）后旧成员快照不再发帧', async () => {
+    const resolvers: Array<(value: unknown) => void> = [];
+    const f = await setupRemote({
+      platform: {
+        'teamDelegation.localBots': () =>
+          new Promise((resolve) => {
+            resolvers.push(resolve);
+          }),
+      },
+    });
+    try {
+      await loginOk(f.harness, f.serverHash, { id: 'm2', displayName: 'Bob' }, 'bob');
+      await f.harness.host.switchAccount({ serverHash: f.serverHash, memberId: 'm1' });
+      await f.harness.host.connect({ serverHash: f.serverHash });
+      await waitFor(() => resolvers.length === 1, 'm1 名册快照调用');
+      await f.harness.host.switchAccount({ serverHash: f.serverHash, memberId: 'm2' });
+      // 旧成员的在途快照返回：epoch 已推进，放弃该快照（不发帧）。
+      resolvers[0]!({ bots: [LOCAL_BOT_A] });
+      await waitFor(() => resolvers.length === 2, 'm2 名册快照调用');
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      const reportsBefore = f.frames.filter(
+        (frame) => frame.method === 'team.bots.localBots.report',
+      );
+      expect(reportsBefore).toHaveLength(0);
+      resolvers[1]!({ bots: [LOCAL_BOT_B] });
+      await waitFor(
+        () => f.frames.some((frame) => frame.method === 'team.bots.localBots.report'),
+        'm2 名册上报',
+      );
+      const roster = teamLocalBotsReportInputSchema.parse(
+        f.frames.find((frame) => frame.method === 'team.bots.localBots.report')!.input,
+      );
+      expect(roster.bots).toEqual([LOCAL_BOT_B]);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('shutdown 清 outbox 定时器与远程状态：重试不再触发', async () => {
+    vi.useFakeTimers();
+    const f = await setupRemote({
+      routes: {
+        'team.bots.localDelegations.report': () => ({
+          e: { __kepcupError: true, code: 'INTERNAL', message: 'boom' },
+        }),
+      },
+    });
+    try {
+      await connectAndReconcileFake(f);
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_shutdown',
+        status: 'working',
+      });
+      await waitForFake(() => f.reportFrames().length === 1, '首次失败');
+      f.harness.host.shutdown();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.reportFrames()).toHaveLength(1);
+    } finally {
+      f.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it('disconnect 清该服务器的 outbox 与定时器：重连后不再冲刷旧回传', async () => {
+    vi.useFakeTimers();
+    const f = await setupRemote({
+      routes: {
+        'team.bots.localDelegations.report': () => ({
+          e: { __kepcupError: true, code: 'INTERNAL', message: 'boom' },
+        }),
+      },
+    });
+    try {
+      await connectAndReconcileFake(f);
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_disc',
+        status: 'working',
+      });
+      await waitForFake(() => f.reportFrames().length === 1, '首次失败');
+      await f.harness.host.disconnect({ serverHash: f.serverHash });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.reportFrames()).toHaveLength(1);
+      await f.harness.host.connect({ serverHash: f.serverHash });
+      await waitForFake(
+        () => f.frames.some((frame) => frame.method === 'team.bots.localBots.report'),
+        '重连名册上报',
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(f.reportFrames()).toHaveLength(1);
+    } finally {
+      f.close();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('跨实例委派：remoteDelegate 连接与超时分支', () => {
+  const DELEGATE_INPUT = {
+    botId: 'bot_team',
+    task: '帮我整理',
+    intent: 'request' as const,
+    from: { botId: 'bot_a', name: '本机甲', conversationId: 'conv_a' },
+    requestId: 'dlg_branch',
+  };
+
+  it('桥未连接时自动 connect 后发送成员 RPC', async () => {
+    const f = await setupRemote({
+      routes: {
+        'team.bots.remoteDelegate': (input) => ({
+          r: {
+            delegationId: (input as { requestId: string }).requestId,
+            status: 'working',
+            botName: '团队甲',
+          },
+        }),
+      },
+    });
+    try {
+      const out = await f.harness.host.remoteDelegate({
+        server: f.serverHash,
+        ...DELEGATE_INPUT,
+      });
+      expect(out).toEqual({ delegationId: 'dlg_branch', status: 'working', botName: '团队甲' });
+      expect(f.frames.some((frame) => frame.method === 'team.bots.remoteDelegate')).toBe(true);
+      expect(f.harness.openLog).toHaveLength(1);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('服务器停用 / 未登录 → FORBIDDEN；握手始终未就绪（team connection not ready）→ TIMEOUT 码', async () => {
+    vi.useFakeTimers();
+    const h = createHarness({ openSocket: () => new Promise(() => {}) });
+    try {
+      const { serverHash } = await h.host.add({ url: URL_A });
+      await expect(
+        h.host.remoteDelegate({ server: serverHash, ...DELEGATE_INPUT }),
+      ).rejects.toThrow(/FORBIDDEN/);
+      await loginOk(h, serverHash, { id: 'm1', displayName: 'Alice' }, 'alice');
+      await h.host.setEnabled({ serverHash, enabled: false });
+      await expect(
+        h.host.remoteDelegate({ server: serverHash, ...DELEGATE_INPUT }),
+      ).rejects.toThrow(/FORBIDDEN/);
+      await h.host.setEnabled({ serverHash, enabled: true });
+      const settled = h.host.remoteDelegate({ server: serverHash, ...DELEGATE_INPUT }).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(25_000);
+      const error = await settled;
+      expect(error).toBeInstanceOf(Error);
+      expect(JSON.parse((error as Error).message)).toMatchObject({ code: 'TIMEOUT' });
+    } finally {
+      h.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('成员 RPC 超时（team rpc timed out）映射为 TIMEOUT 码', async () => {
+    vi.useFakeTimers();
+    const f = await setupRemote({
+      routes: { 'team.bots.remoteDelegate': () => undefined },
+    });
+    try {
+      await connectAndReconcileFake(f);
+      const settled = f.harness.host
+        .remoteDelegate({ server: f.serverHash, ...DELEGATE_INPUT })
+        .then(
+          () => null,
+          (error: unknown) => error,
+        );
+      await vi.advanceTimersByTimeAsync(20_000);
+      const error = await settled;
+      expect(error).toBeInstanceOf(Error);
+      expect(JSON.parse((error as Error).message)).toMatchObject({ code: 'TIMEOUT' });
+    } finally {
+      f.close();
+      vi.useRealTimers();
     }
   });
 });

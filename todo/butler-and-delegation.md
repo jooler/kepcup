@@ -269,3 +269,12 @@ P1 地基（schema + 管家身份约束 + 存量用户 ensure）
 - [x] 设计文档与实现无未记录的硬偏离（有则改 27）
 - [x] `docs/dev/03-data-model.md` / `04-agent-runtime.md` / `PROGRESS.md` 已同步
 - [ ] **未**执行 git commit / push / 创建 PR（用户本次明确要求提交，例外）
+
+## 10. 跨实例委派（v0.6.31）— 桌面主进程桥接（步骤 5/6）
+
+- [x] 正向成员 RPC 转发（端口 B `teamDirectory.*` → `team.bots.remoteDelegate*`）：桥未连接 / 401 自动重建连接，错误码透传（`team connection not ready` / `team rpc timed out` → `TIMEOUT`）
+- [x] 本机名册上报（connected / `handleCoreReady` 强报 + `localBotsChanged` 500ms debounce）、反向 pending 对账与 outbox 回传（永久错误丢弃、瞬态退避最多 10 次、终态单调性保护、换账号复核、disconnect/remove/shutdown 清理）
+- [x] 正向重连对账：`teamDelegation.pending` → `remoteDelegateStatus`（每批 ≤50）→ `teamDelegation.update`（缺失按 failed），接入 connected / `handleCoreReady` 串行链
+- [x] 串行链 core 平台调用 30s 超时；epoch 失效在途任务中止；定向单测覆盖（重连补达、分批、缺失 failed、epoch 作废、超时、单调性、重试上限、换账号）
+- [ ] **本阶段不做（需 core 配合）**：无 `remoteDelegationId`（提交超时 / 断线）时用同 `requestId` 重投——core 的 `teamDelegation.pending` 输出恒为 `remoteDelegationId ?? row.id`，且 `#delegateRemote` 提交失败直接落 `failed`，不持久化可重投的 `submitted` 行；桌面端当前只对已提交成功的在途行做状态对账。
+
