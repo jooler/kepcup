@@ -188,7 +188,7 @@ export const teamDelegationInboundInputSchema = z.strictObject({
   fromBotName: z.string().min(1),
   fromConversationId: z.string().optional(),
   /**
-   * 执行归属主体（成员 id；团队端入站委派传 caller）：落省主 `remote_principal_id`，
+   * 执行归属主体（成员 id；团队端入站委派传 caller）：落库 `remote_principal_id`，
    * 用于该子运行的记忆 / 可见性 / home 会话归属。单用户缺省（不传）沿用现状。
    */
   principalId: z.string().min(1).optional(),
