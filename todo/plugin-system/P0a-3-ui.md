@@ -5,7 +5,7 @@
 
 ## 1. 目标
 
-交付后：扩展中心多出**最前面**的「已安装」页签：列出本机已装插件（名 / 版本 / 来源 / 分级 / 内容计数），可启停、卸载（带确认）、打开所在目录、展开看内容并跳转到对应管理页签；页头有「从本地安装…」「从文件夹安装…」两个入口，走「选路径 → 检视 → 同意面板（含 MCPB 的 `user_config` 表单）→ 确认安装」；Skills / 连接 / MCP 三个管理页签里，插件来源的条目带「插件 · 名」徽标，技能的卸载按钮与 MCP 的编辑 / 删除按钮被替换为「由插件管理」。web / headless 外壳隐藏本地安装入口。
+交付后：扩展中心多出**最前面**的「已安装」页签：列出本机已装插件（名 / 版本 / 来源 / 分级 / 内容计数），可启停、卸载（带确认）、打开所在目录、展开看内容并跳转到对应管理页签；页头有「从本地安装…」「从文件夹安装…」两个入口，走「选路径 → 检视 → 同意面板（含 MCPB 的 `user_config` 表单）→ 确认安装」；Skills / 连接 / MCP 三个管理页签里，插件来源的条目带「插件 · 名」徽标，技能的卸载按钮与 MCP 的编辑 / 删除按钮被替换为「由插件管理」。web 外壳隐藏本地安装入口。
 
 ## 2. 范围
 
@@ -133,7 +133,7 @@ export const plugins = new PluginsState();
 
 位置 `features/extension-center/ExtensionInstalled.svelte`，根 `div` 仿 `ExtensionMcp.svelte`：`class="min-h-0 flex-1 overflow-y-auto pt-3 pr-0.5" data-testid="extension-installed"`。挂载时 `plugins.start(); void plugins.load(true)`。
 
-- 头部：标题 `plugins.title` + 说明 `plugins.hint`；右侧两个按钮 `plugins-install-file`（「从本地安装…」）、`plugins-install-folder`（「从文件夹安装…」），**仅在 `endpointSupports('local-file-dialog')` 为真时渲染**（web / headless 隐藏）；点击设置对话框的 `mode` 并打开。
+- 头部：标题 `plugins.title` + 说明 `plugins.hint`；右侧两个按钮 `plugins-install-file`（「从本地安装…」）、`plugins-install-folder`（「从文件夹安装…」），**仅在 `endpointSupports('local-file-dialog')` 为真时渲染**（web 隐藏）；点击设置对话框的 `mode` 并打开。
 - 列表：`plugins.plugins` 每项一张卡（`data-testid="plugins-card-{id}"`，`data-plugin-id={id}`）：
   - 标题行：名称、`plugins.version`、来源徽标（`plugins.origin.*`）、分级徽标（`plugins.tier.*`；`developer` 用红色 destructive 样式，`data-testid="plugins-tier-{id}"`）、内容计数（四类各自 `plugins.countItem`，计数为 0 的不显示）；
   - 右侧：启用开关（`plugins-toggle-{id}`，用既有 `Checkbox` 或 `Switch`——**以仓库里已有的为准，不新增组件**，`aria-label=plugins.toggleLabel`；`busy` 时禁用）、「打开所在目录」按钮（`plugins-reveal-{id}`，仅当 `plugin.dirPath !== null && window.kepcup?.showItemInFolder !== undefined`，调 `window.kepcup.showItemInFolder(dirPath)`）、「卸载」按钮（`plugins-uninstall-{id}`）；**`origin==='builtin'`（P0b 起 `plugins.list` 会返回内置插件）时启用开关与卸载按钮都不渲染**，只显示「内置」徽标；

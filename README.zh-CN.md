@@ -37,14 +37,7 @@ OpenMind 指的是开放*思考*——产品意图、难题本身，以及模块
 
 KepCup 是开源的**数字员工**应用（多员工团队形态）。你创建数字员工，赋予权限与工作目录，它们与你协作、彼此协作——**而无需把数据交给你无法掌控的主机**。作为由你端到端掌控的数字员工团队，它可以替代托管式队友产品（如 Grok Bot、Muse、Dot）。
 
-运行方式可以二选一——**本地运行**或**私有化部署**：
-
-| 场景 | 选择 | 具体怎么用 |
-| --- | --- | --- |
-| 主要在一台电脑上独立使用，能接受「要用时打开应用」 | **本地运行** | 安装桌面版（开发时用 `pnpm dev`）。数字员工、记忆、邮件与定时任务都在这台机器上。 |
-| 希望团队**一直在线**——笔记本合盖或人在手机旁时，定时、邮件、回复仍在跑 | **私有化部署** | 在 NAS 或云服务器上跑 headless 服务端；手机 / 任意浏览器登录同一实例。数据仍在**你掌控**的基础设施上，不必让桌面应用一直醒着。 |
-
-这是同一产品、同一套 core 的两种运行模式，不是另做一套「云端 KepCup」。常驻部署细节见下文 [Headless 服务端](#headless-服务端)，以及 [apps/server/README.md](apps/server/README.md)。
+KepCup 以**本地桌面应用**形态运行：安装桌面版（开发时用 `pnpm dev`），数字员工、记忆、邮件与定时任务都在这台机器上。需要团队协作时，可以接入团队服务器（见上文 [OpenMind](#openmind)）。
 
 数字员工按真人来设计。协作应当有人味：共享上下文、角色清晰、把事情真正做完——而不是没完没了的员工闲聊。
 
@@ -303,8 +296,7 @@ KepCup 站在许多开源项目与产品灵感之上。以下致谢**不暗示**
 
 ```text
 kepcup/
-├── apps/desktop/     # Electron 桌面应用（本地运行）
-├── apps/server/      # Headless 服务端（私有化部署 / 自托管常驻，D102）
+├── apps/desktop/     # Electron 桌面应用
 ├── apps/website/     # 官方营销站（kepcup.app）
 ├── packages/core/    # 业务逻辑与数据（独立进程）
 ├── packages/shared/  # 跨进程契约与类型
@@ -327,26 +319,6 @@ pnpm test:e2e     # Playwright e2e（@kepcup/desktop）
 ```
 
 编程代理约定见 [AGENTS.md](AGENTS.md)。
-
-### Headless 服务端
-
-当你选择**私有化部署**（见 [什么是 KepCup](#什么是-kepcup)）时，同一份 core（对话 / 调度 / 邮件 / MCP / 审批 / 记忆）以常驻服务跑在 NAS 或云服务器上（D102）。任意设备的浏览器直连同一数据源——没有多端同步折腾，也没有「桌面必须醒着」。登录是账号 + 密码（首启设置一次，无需逐台设备配对），不需要 Docker，只要 **Node.js ≥ 22.19**。
-
-源码运行：
-
-```bash
-pnpm install && pnpm -r build
-
-# 首次启动（交互终端）会提示设置管理员用户名与密码
-node apps/server/dist/cli.js
-
-# 局域网 / NAS 形态（其他设备可访问）：
-node apps/server/dist/cli.js --host 0.0.0.0 --public-url ws://<你的IP>:8642
-```
-
-然后用浏览器打开 `http://<主机>:8642`，登录并完成首启向导（模型供应商、管家员工）。常用子命令：`password`（改密，全部已登录会话失效）、`version`。常用参数：`--data-dir`（默认 `~/.kepcup-server`）、`--keystore file`（无系统钥匙串的主机）、`--auth pairing`（改用设备配对而非密码）、`--relay <url>`（中转出站模式，不开入站端口）。
-
-部署（systemd、TLS 反代）与打包安装——`node scripts/pack-server.mjs` 产出的单一自包含 tar.gz，随每个桌面版本一起附在 GitHub Release，既可 `npm i -g <tarball-url>` 也可解压直跑——见 [apps/server/README.md](apps/server/README.md) 与设计文档 [docs/design/49-headless-server.md](docs/design/49-headless-server.md)。
 
 ### 许可
 

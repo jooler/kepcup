@@ -1,20 +1,20 @@
 # 多客户端协作（D119–D121）— 执行方案
 
 > 状态：**P1 + P2 + P3 已实施（在线状态 / 共享草稿 / 远端光标 / 消息与审批归属 / 每客户端显示名，2026-11-09）**。设计见 [docs/design/57-multi-client-collaboration.md](../docs/design/57-multi-client-collaboration.md)（先读 §3 在线状态、§4 共享草稿、§6 冲突矩阵再开工）。
-> 相关：[46 远程遥控](../docs/design/46-remote-control.md)（多端点广播）、[49 headless](../docs/design/49-headless-server.md)（多客户端在线）、[01 对话](../docs/design/01-conversation.md)（输入与发送）、[12 界面](../docs/design/12-ui-layout.md)（输入区）。
+> 相关：[46 远程遥控](../docs/design/46-remote-control.md)（多端点广播）、[01 对话](../docs/design/01-conversation.md)（输入与发送）、[12 界面](../docs/design/12-ui-layout.md)（输入区）。
 > 约定：迭代中只跑定向测试（AGENTS.md）：`node scripts/run-tests.mjs run <测试文件或目录>`；涉及 shared 契约先 `pnpm --filter @kepcup/shared build`；收口跑一次全量 `pnpm test`。渲染层用例在 `desktop-svelte` 项目（`node scripts/run-tests.mjs run <文件>` 会自动按目录选项目）。
 
 ## P1 实施记录（2026-11-09）
 
-- **已落地**：`collab.presence.update/leave/list` + `collab.presenceChanged`；core 纯内存 `PresenceService`（按 clientId 聚合、多标签页连接集合、200ms 会话合流、90s TTL 清扫）；SessionHub / RemoteHub / app-port 断开清理；渲染层客户端身份、presence store（20s 心跳、typing 3s 降级、`visibilitychange` 报 away、`pagehide` 尽力 leave）、输入区头像行与「X 正在输入…」。
-- **测试**：`packages/shared/test/unit/collab-contracts.test.ts`、`packages/core/test/unit/collab-presence.test.ts`、`apps/desktop/src/renderer/src/lib/features/collab/presence.svelte.test.ts`；两条真实 `/rpc` 连接的多客户端用例并入 `apps/server/test/session-hub.test.ts`。typecheck（shared/core/server/desktop）与 eslint 干净；`build:web` 成功。全量 `pnpm test`：8081 passed / 49 skipped；2 例在 761 个 worker 满载下超时（`permission-bridge`、`delegation` 重启恢复），单跑均通过，符合 AGENTS.md 的偶发负载判定。
+- **已落地**：`collab.presence.update/leave/list` + `collab.presenceChanged`；core 纯内存 `PresenceService`（按 clientId 聚合、多标签页连接集合、200ms 会话合流、90s TTL 清扫）；RemoteHub / app-port 断开清理；渲染层客户端身份、presence store（20s 心跳、typing 3s 降级、`visibilitychange` 报 away、`pagehide` 尽力 leave）、输入区头像行与「X 正在输入…」。
+- **测试**：`packages/shared/test/unit/collab-contracts.test.ts`、`packages/core/test/unit/collab-presence.test.ts`、`apps/desktop/src/renderer/src/lib/features/collab/presence.svelte.test.ts`。typecheck（shared/core/desktop）与 eslint 干净；`build:web` 成功。全量 `pnpm test`：8081 passed / 49 skipped；2 例在 761 个 worker 满载下超时（`permission-bridge`、`delegation` 重启恢复），单跑均通过，符合 AGENTS.md 的偶发负载判定。
 - **未做（P2/P3）**：草稿 schema/RPC/表、远端光标、接管、消息与审批归属；`selection` 字段已进契约但 P1 不上报（租约校验随 P2 接入）。
-- **已知无关失败**：`test:web` 的两条配对门用例在 `vite preview` 下失败——preview 对 `/api/auth/whoami` 走 SPA 回退返回 200 HTML，web 客户端因此进密码登录门而非配对门；与 P1 改动无关（未改认证探测与 Gate），真机 / headless 同源托管路径不受影响。
+- **已知无关失败**：`test:web` 的两条配对门用例在 `vite preview` 下失败——preview 对 `/api/auth/whoami` 走 SPA 回退返回 200 HTML，web 客户端因此进密码登录门而非配对门；与 P1 改动无关（未改认证探测与 Gate）。
 
 ## P2 实施记录（2026-11-09）
 
 - **已落地**：迁移 `0072_composer_drafts`；`DraftService`（单写者租约 20s、版本化整份快照、300ms 会话合流、大草稿降频、发送原子清空、租约过期清扫）；`collab.draft.get/claim/update/release/send` + `collab.draftChanged/draftOwnerChanged/draftCleared`；渲染层 v3 草稿快照（version/dirty，v2 自动升级）、`sharedDraft` store（claim / 只读镜像 / 接管 / IME 组合期不广播 / 断线恢复）、只读 TipTap 镜像、远端光标 Decoration、输入区只读横幅与「接管」按钮；附件孤儿清扫跳过草稿仍引用的 id。
-- **测试**：`collab-drafts`（14 例：含 connectionId 租约、事务内清草稿、深度/mention 上限）、`collab-drafts-migration`（列 / 默认值 / FK CASCADE）、`attachments-sweep` 草稿引用与跨会话保护、shared 契约、`shared-draft.svelte.test`（12：含 stale 恢复、离线 pending 重推、接管降级、本地迁移）、`presence.svelte.test`（10：含心跳、visibility away、显式 null 光标）、`client-name`（4）、`remote-caret-model`（2）、`composer-draft-persist` v2→v3 键清理；`session-hub` 真实 WS 全链路（claim → update → 对方看到快照 → force 接管 → 发送 → 全端清空 + DRAFT_BUSY/身份冒用断言）。全量 `pnpm test`：**8128 passed / 49 skipped（exit 0）**。
+- **测试**：`collab-drafts`（14 例：含 connectionId 租约、事务内清草稿、深度/mention 上限）、`collab-drafts-migration`（列 / 默认值 / FK CASCADE）、`attachments-sweep` 草稿引用与跨会话保护、shared 契约、`shared-draft.svelte.test`（12：含 stale 恢复、离线 pending 重推、接管降级、本地迁移）、`presence.svelte.test`（10：含心跳、visibility away、显式 null 光标）、`client-name`（4）、`remote-caret-model`（2）、`composer-draft-persist` v2→v3 键清理。全量 `pnpm test`：**8128 passed / 49 skipped（exit 0）**。
 - **已知简化（留 P3）**：服务端草稿只存 `replyTo` id，另一台设备没有引用预览；跨设备旧草稿同时存在时服务端优先，未做「恢复本地内容」横幅；消息 / 审批归属（D121 归属部分）未做。
 
 ### 审查修复（2026-11-09，三路子代理审查）
@@ -65,15 +65,15 @@ WP1 shared 契约与常量
 
 ## WP2 core 在线状态（D119）
 
-文件：`packages/core/src/collab/presence.ts`（新）、`packages/core/src/collab/index.ts`（新）、`packages/core/src/start.ts`、`packages/core/src/rpc/bindings.ts`、`packages/core/src/process-entry.ts`、`packages/core/src/remote/hub.ts`、`apps/server/src/session-hub.ts`。
+文件：`packages/core/src/collab/presence.ts`（新）、`packages/core/src/collab/index.ts`（新）、`packages/core/src/start.ts`、`packages/core/src/rpc/bindings.ts`、`packages/core/src/process-entry.ts`、`packages/core/src/remote/hub.ts`。
 
 - [x] `PresenceService`：内存 `Map<clientId, Entry>`；`update` 合并（conversationId / state / selection / clientName / connectionId / updatedAt 用服务端时钟）；`leave` 幂等；`list(conversationId?)`；TTL 清扫定时器（5s，`unref`）；关闭时清表。
-- [x] 客户端身份绑定：同一传输连接首次 `presence.update` 的 `clientId` 绑定到该连接；后续同一连接换 `clientId` → `INVALID_INPUT`。SessionHub 用 `Map<SessionConnection, clientId>`；RemoteHub 端点强制 `clientId === deviceId`；app-port 用逐端口绑定集合。
+- [x] 客户端身份绑定：同一传输连接首次 `presence.update` 的 `clientId` 绑定到该连接；后续同一连接换 `clientId` → `INVALID_INPUT`。RemoteHub 端点强制 `clientId === deviceId`；app-port 用逐端口绑定集合。
 - [x] 事件：presence 集合变化时发布 `collab.presenceChanged`，按 `conversationId` 合流（200ms），全量 entries；presence 事件不进审计。
-- [x] 宿主断开清理：`SessionHub.#detach`、`RemoteHub.#dropEndpoint`、`process-entry` 的 app port `close` 调 `presence.leave`；没有绑定过身份的连接不调用。
+- [x] 宿主断开清理：`RemoteHub.#dropEndpoint`、`process-entry` 的 app port `close` 调 `presence.leave`；没有绑定过身份的连接不调用。
 - [x] `start.ts`：实例化并挂到 `services.collabPresence`；随 core 关闭 `close()`。
 - [x] `bindings.ts`：三个 RPC；`update` 的 `clientName` 清洗（控制字符、80 字符上限）。`selection` 的草稿租约校验随 P2 接入（P1 无草稿租约，字段保留但不上报）。
-- [x] 测试：`packages/core/test/unit/collab-presence.test.ts`（TestClock：合并 / TTL / leave / 合流 / 多标签页 / 名称清洗）；`apps/server/test/session-hub.test.ts` 新增真实 WS 多客户端用例（两条连接互见 presence → 断开后清理）。
+- [x] 测试：`packages/core/test/unit/collab-presence.test.ts`（TestClock：合并 / TTL / leave / 合流 / 多标签页 / 名称清洗）。
 - 验收：定向测试全绿；单客户端桌面不调用新 RPC 时无任何事件/写库。
 
 ## WP3 core 共享草稿（D120）
@@ -101,7 +101,7 @@ WP1 shared 契约与常量
 - [x] `messages.send` binding 透传 `client`；`collab.draft.send` 自动带上租约持有者。
 - [x] `ApprovalsService.decide` 入参增加可选 `client`；决定 JSON 记录 `decidedBy`；`approval.resolved` 事件带 `decidedBy`；非 pending 的冲突错误 details 增加 `decidedBy`（保持原错误码 `INVALID_INPUT`，避免破坏既有映射）。
 - [x] `runs.cancel` 的归属提示列为 P3 可选项，本期不做（幂等语义不变）。
-- [x] 测试：`packages/core/test/integration/approvals.test.ts`——`decidedBy` 落盘 + 首胜冲突 details；`apps/server/test/session-hub.test.ts` 用 `messages.list` 断言 `content.client`；shared 契约 round-trip。
+- [x] 测试：`packages/core/test/integration/approvals.test.ts`——`decidedBy` 落盘 + 首胜冲突 details；shared 契约 round-trip。
 - 验收：定向测试全绿；旧客户端不传 `client` 时输出与今天一致。
 
 ## WP5 渲染层
@@ -130,18 +130,16 @@ WP1 shared 契约与常量
 
 ## WP6 测试与收口
 
-- [x] 集成（P1）：真实 `SessionHub` 两条 WS 连接互相看到 presence、断开后清理——并入 `apps/server/test/session-hub.test.ts`。
-- [x] 集成（P2）：`apps/server/test/session-hub.test.ts` 的真实 WS 全链路——管家会话 → A claim → A update（B 收到 draftChanged v1）→ B force 接管（A 收到 ownerChanged）→ B send → 全端 draftCleared → `draft.get` 回到 version 0 / lease null。
-- [ ] e2e：`apps/desktop/test/e2e/collab.spec.ts`（需真实 headless 或测试内起服务）——两个浏览器上下文 + 一个 Electron 本地端点；覆盖输入镜像、远端光标、接管、发送清空、审批 `decidedBy`。若 e2e 起服务成本过高，至少保留集成测试并在真机清单里记录手测步骤。
+- [ ] e2e：`apps/desktop/test/e2e/collab.spec.ts`（测试内起服务）——两个浏览器上下文 + 一个 Electron 本地端点；覆盖输入镜像、远端光标、接管、发送清空、审批 `decidedBy`。若 e2e 起服务成本过高，在真机清单里记录手测步骤。
 - [ ] 真机验收清单（发布前）：
-  1. 同一 headless、Chrome + Safari 两个窗口登录同一账号：A 输入，B 只读并看到光标与「正在输入」。
+  1. 同一团队服务器、Chrome + Safari 两个窗口登录同一账号：A 输入，B 只读并看到光标与「正在输入」。
   2. B 点「接管」，A 立即只读；B 发送后两端清空。
   3. A 关闭浏览器，B 在 ≤20s 内可编辑；服务端重启后草稿仍在。
-  4. Electron 本地端点与 headless 客户端同时在线：消息显示「来自 X」；审批竞争失败方看到「已被 X 处理」。
+  4. Electron 本地端点与团队服务器 web 客户端同时在线：消息显示「来自 X」；审批竞争失败方看到「已被 X 处理」。
   5. 中文输入法：组合期间另一侧不出现拼音中间态，上屏后同步。
   6. 后台标签页：切走 5 分钟后回来，presence 不闪烁、不显示「正在输入」。
 - [ ] 回归：core remote / messages / approvals / attachments 定向测试；共享契约变更后跑一次 `pnpm --filter @kepcup/shared test`；收口跑一次全量 `pnpm test`。
-- [ ] 文档：设计 57 与执行文档互链；46 / 49 / 01 / 12 / 13 的修订按设计 §13 落地（已在本次文档变更中完成）。
+- [ ] 文档：设计 57 与执行文档互链；46 / 01 / 12 / 13 的修订按设计 §13 落地（已在本次文档变更中完成）。
 
 ## 风险与处理
 

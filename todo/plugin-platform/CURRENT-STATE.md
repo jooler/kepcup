@@ -72,7 +72,6 @@
   （预置目录已随商店化清空）；`presets.ts` 的注释仍写「当前 9 条」。
 - e2e：`extension-center.spec.ts` 头注释仍写「六个分组」；`skill-market.spec.ts` 测的是断链旧入口；
   工作区新 testid（`plugins-manage-*` / `plugins-content-*`）无 spec 覆盖。
-- `release-server/stage/package/plugins/com.kepcup/`：打包残渣（未跟踪）。
 
 ## 4. 关键事实速查
 

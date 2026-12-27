@@ -25,7 +25,7 @@ Report privately using either channel:
 
 Please include as much as you can:
 
-- Affected version (app release or commit) and platform (macOS / Windows / Linux / self-hosted)
+- Affected version (app release or commit) and platform (macOS / Windows / Linux)
 - Component (desktop app, host server, connectors, installer, update path, etc.)
 - Type of issue and impact (e.g. local data exposure, privilege escalation, remote code execution, auth bypass for a connector)
 - Steps to reproduce and a proof of concept if available
@@ -39,7 +39,7 @@ In scope examples:
 - Unauthorized access to local user data, credentials, or vault material
 - Sandbox / process isolation bypasses that let a Bot or tool escape intended boundaries
 - Remote or local code execution via crafted content, plugins, or updates
-- Flaws in self-hosted / headless deploy that expose the service beyond the intended trust boundary
+- Flaws in team server deploy that expose the service beyond the intended trust boundary
 - Supply-chain issues in our release artifacts or update signing verification
 
 Out of scope examples (unless they lead to a clear product vulnerability):

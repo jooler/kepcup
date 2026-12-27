@@ -100,12 +100,11 @@
   （`packages/testkit/src/fake-mail-server.ts`）。P4 新增 `plugins-manage.spec.ts`。
 - 已知基线内失败（勿追）：`user-avatar` 同毫秒内容寻址碰撞（负载敏感，单跑过）；
   `permission-bridge` 一例 5 秒超时（负载敏感，单跑过；P3/P4 全量各命中过 1–2 例）；
-  `apps/server/auth` 首启建号时序（负载敏感，单跑过——P4 全量命中 1 例，补入本清单）；
   本机沙箱类（bubblewrap 等）在 Linux 容器环境；e2e 全量里 `browser`/`sandbox`/`wiki`
   三条历史失败与 main 一致。
 - 全量：`node scripts/run-tests.mjs run --maxWorkers=8`（~7 分钟）。**P4 收口全量证据**：
-  6884 通过 / 3 失败 / 37 跳过（6924 例）——3 例失败均为负载敏感偶发并单跑复核全过
-  （permission-bridge ×2、auth ×1），详见 [P4-extension-center.md](P4-extension-center.md) §6。
+  6884 通过 / 3 失败 / 37 跳过（6924 例）——失败均为负载敏感偶发并单跑复核全过，
+  详见 [P4-extension-center.md](P4-extension-center.md) §6。
 - typecheck：shared / core / desktop（svelte-check 0 error）全过（P4 审查修复后复核）。
 - 提交规范 Conventional Commits；不 push、不合 main；阶段收尾更新 PROGRESS.md（P5 一起做）。
 - DEVIATIONS：P1 用掉 DEV-063…067，P2 用掉 DEV-068…070，P3 用掉 DEV-071…074，

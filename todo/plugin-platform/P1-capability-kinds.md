@@ -172,7 +172,7 @@ rg -n "^### DEV-" docs/dev/DEVIATIONS.md | tail -1
 ④ capabilitySummary 维持 zh（见 P1-6 处置）。
 
 **测试与全量证据**：定向——shared 39 文件 484 例、core 插件族（projector×5 + coverage + registry +
-store + loader + integration×5）全绿、app-validator plugin-validate 23 例、server plugin-cli 8 例、
+store + loader + integration×5）全绿、app-validator plugin-validate 23 例、
 renderer plugins/extension-center 4 文件 35 例。全量 `node scripts/run-tests.mjs run --maxWorkers=8`：
 **6850–6851 通过 / 16–17 失败**，失败集合 = 上述夹具对齐项（已修复，修复后定向复跑全绿）+
 `user-avatar` 内容寻址同毫秒碰撞（有记录的负载敏感偶发，单跑通过，与插件无关）。修复后未再跑第二次

@@ -120,7 +120,7 @@
    （直接 `settings.update` 改结构 → `PLUGIN_MANAGED`）；启用开关仍可改。
 4. 启动惰性迁移（一次性，core 例程非 SQL）：无 `source` 的手动 server → 生成实例行 + 回写 source。
 5. `McpSection` 全局视图退役：自定义 MCP 管理 = 插件卡「自定义工具」；`mcpb.inspect/install`
-   独立 RPC 保留（headless / CLI 使用），桌面入口移除。
+   独立 RPC 保留（CLI 使用），桌面入口移除。
 6. P2 语义对齐：手动 server 的 Bot 级勾选（`mcp_server_ids`）成为该插件展开区的实例细选。
 
 ## 5. 验收
@@ -247,9 +247,8 @@ e2e：`plugins` 9 + `plugins-market` 8 + `extension-center` 2 + `plugins-manage`
 `bot-plugins` 2 + `mail-plugins` 1 + `local-connectors` 2 + `skills` 3 全绿。
 
 **全量一次**（审查修复后，`node scripts/run-tests.mjs run --maxWorkers=8`）：
-**6884 通过 / 3 失败 / 37 跳过（6924 例）**。3 例失败均归因为负载敏感偶发并单跑复核全过：
-`permission-bridge` ×2（5 秒超时，HANDOFF 已记载的基线偶发）、`apps/server/auth` ×1
-（首启建号时序，单跑 10/10 过；本阶段未触碰 server/auth 面）。无基线外语义失败。
+**6884 通过 / 3 失败 / 37 跳过（6924 例）**。失败均为负载敏感偶发并单跑复核全过：
+`permission-bridge` ×2（5 秒超时，HANDOFF 已记载的基线偶发）等。无基线外语义失败。
 
 **lint**：本阶段新增 / 修改文件 0 新增报错（`registry.ts` 5 处未用 consent 类型导入与
 ExtensionInstalled 的 Map 提示为 P3 基线既有，单测核对过）。
