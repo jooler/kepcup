@@ -11,13 +11,13 @@ poster_generator 的账号、接口或素材。
 | 本插件路径 | 上游路径 | 内容 |
 |---|---|---|
 | `src/vendor/html-doc/` | `packages/html-doc/src/` | HTML DSL 解析 / 消毒 / 规范化 / 校验 / 序列化 |
-| `src/vendor/design/guide.js` | `apps/server/src/ai/design/guide.ts` | 海报设计指南 v2（`POSTER_GUIDE`） |
-| `src/vendor/design/directions.js` | `apps/server/src/ai/design/directions.ts` | 10 个风格方向库与确定性发牌 |
-| `src/vendor/design/size-guide.js` | `apps/server/src/ai/design/size-guide.ts` | 尺寸预算 |
-| `src/vendor/design/lint.js` + `lint/` | `apps/server/src/ai/design/lint.ts` + `lint/` | 确定性设计 lint |
+| `src/vendor/design/guide.js` | `design/guide.ts` | 海报设计指南 v2（`POSTER_GUIDE`） |
+| `src/vendor/design/directions.js` | `design/directions.ts` | 10 个风格方向库与确定性发牌 |
+| `src/vendor/design/size-guide.js` | `design/size-guide.ts` | 尺寸预算 |
+| `src/vendor/design/lint.js` + `lint/` | `design/lint.ts` + `lint/` | 确定性设计 lint |
 | `src/vendor/design/fonts.js` | `packages/fonts/src/index.ts` | 内置字体注册表（以上游 23 款为基础，本仓库补充 6 款 OFL 字体；移除运行时不再使用的 `cssSources` CDN 字段） |
-| `src/guidance/prompt-spec.js` | `apps/server/src/ai/prompt.ts` | `SYSTEM_SPEC` / `LAYOUT_RULES` 文本 |
-| `src/lib/poster.js` 中的 AI 规则 | `apps/server/src/ai/pipeline.ts` | 元素上限 / 无图片 / 字体硬校验 |
+| `src/guidance/prompt-spec.js` | `prompt.ts` | `SYSTEM_SPEC` / `LAYOUT_RULES` 文本 |
+| `src/lib/poster.js` 中的 AI 规则 | `pipeline.ts` | 元素上限 / 无图片 / 字体硬校验 |
 | `assets/fonts/` | `apps/editor/public/fonts/file/fonts/` | 上游 23 款字体的 CSS 与 woff2 分片（构建产物）；另补充 6 款来自 Fontsource / `@free-fonts` 的 OFL 字体资产 |
 
 `src/vendor/parse5.mjs` 是 parse5 7.3.0 的打包（MIT License，Copyright 2013-2019 Ivan Nikulin），

@@ -11,21 +11,20 @@
 
 ## 上架状态
 
-**当前只上架 Microsoft Edge 加载项商店**（Chrome 应用商店暂缓）。Edge 审核通过、拿到商店链接
-后，设置页「安装浏览器扩展」按钮会改为指向 Edge 商店地址；在那之前按钮打开 R2 上的扩展包
-下载地址（`@kepcup/shared` 的 `REAL_BROWSER_EXTENSION_DOWNLOAD_URL`，
-`https://updates.kepcup.com/browser-extension/kepcup-browser-extension-0.1.0.zip`）。
-该 zip 由 `scripts/pack-extension.mjs` 生成后手工上传到 R2 bucket `kepcup-updates` 的
-`browser-extension/kepcup-browser-extension-<version>.zip`；扩展升版时同步更新该常量。
+**已上架 Microsoft Edge 加载项商店**（Chrome 应用商店暂缓）：
+<https://microsoftedge.microsoft.com/addons/detail/kepcup-%E7%9C%9F%E5%AE%9E%E6%B5%8F%E8%A7%88%E5%99%A8%E6%A1%A5%E6%8E%A5/peaepahlajfkekkckhfpdmokmnaomnjg>。
+设置页「从 Edge 扩展商店安装」按钮打开该商店详情页（`@kepcup/shared` 的
+`REAL_BROWSER_EXTENSION_EDGE_STORE_URL`）。
+上架 zip 由 `scripts/pack-extension.mjs` 生成后上传到 Edge 加载项商店（扩展升版时同步更新商店提交）。
 
 ## 加载步骤
 
-1. 启动 KepCup 桌面端，打开 设置 → 浏览器 → 真实浏览器（可选），点「下载浏览器扩展」下载
-   zip 并解压（Edge 商店上架后改为直接打开商店详情页安装）。
+1. 启动 KepCup 桌面端，打开 设置 → 浏览器 → 真实浏览器（可选），点「从 Edge 扩展商店安装」
+   打开 Microsoft Edge 加载项商店详情页并「获取」安装扩展。
    扩展 ID 由 `manifest.json` 的 `key` 固定为 `dadnflioflaefjdeafmlbojpdpffojij`，与
    `infra/chrome-extension.pem` 打包出的 CRX 一致；上架时用同一 key 上传即可保持该 ID。
-2. 在 Edge 打开 `edge://extensions`（或 Chrome 的 `chrome://extensions`），开启「开发者模式」，
-   点「加载解压缩的扩展」，选择解压后的文件夹（或本目录 `infra/chrome-extension/`）。
+2. 本地开发 / 调试时，也可在 Edge 打开 `edge://extensions`（或 Chrome 的 `chrome://extensions`），
+   开启「开发者模式」，点「加载解压缩的扩展」，选择本目录 `infra/chrome-extension/`。
 3. 回到 KepCup 设置卡点「生成配对码」（5 分钟有效、仅一次有效），把配对码粘贴进扩展弹窗并点
    「配对」；状态变为「已连接」即可。
 4. 回到 KepCup 设置卡打开「启用真实浏览器」；之后 `browser_open` 等工具会驱动真实浏览器

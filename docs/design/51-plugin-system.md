@@ -1,6 +1,6 @@
 # 51 插件系统（Plugin System）
 
-> 状态：**已确认（2026-10-26：§14 的 Q1–Q9 与开放问题均按推荐；同日对照代码审查修订），按 §13 分期实施**；执行方案见 [todo/plugin-system/](../../todo/plugin-system/README.md)；决策 D104。上游：[29-connected-apps.md](29-connected-apps.md)（D73 连接应用 / D74 开放平台基座，§16 扩展中心）、[35-mail-channel.md](35-mail-channel.md)（D84）、[38-conversational-settings.md](38-conversational-settings.md)（D89 设置目录）、[40-capability-mounting.md](40-capability-mounting.md)（D91 能力挂载）、[28-external-agents-acp.md](28-external-agents-acp.md)（D72 外部智能体）、[22-file-skill-routing.md](22-file-skill-routing.md)（D63 技能升级阶梯）。应用处于早期开发阶段：**本方案不做向后兼容**，存量内容按 §12 一次性改造。审查中对原稿的修正见文末「审查修订记录」；§14 的决策均已按推荐确认。
+> 状态：**已确认（2026-10-26：§14 的 Q1–Q8 与开放问题均按推荐；同日对照代码审查修订），按 §13 分期实施**；执行方案见 [todo/plugin-system/](../../todo/plugin-system/README.md)；决策 D104。上游：[29-connected-apps.md](29-connected-apps.md)（D73 连接应用 / D74 开放平台基座，§16 扩展中心）、[35-mail-channel.md](35-mail-channel.md)（D84）、[38-conversational-settings.md](38-conversational-settings.md)（D89 设置目录）、[40-capability-mounting.md](40-capability-mounting.md)（D91 能力挂载）、[28-external-agents-acp.md](28-external-agents-acp.md)（D72 外部智能体）、[22-file-skill-routing.md](22-file-skill-routing.md)（D63 技能升级阶梯）。应用处于早期开发阶段：**本方案不做向后兼容**，存量内容按 §12 一次性改造。审查中对原稿的修正见文末「审查修订记录」；§14 的决策均已按推荐确认。
 >
 > **D105 现状注（2026-10-29）**：本文 §0–§14 描述 D104 第一期模型。其后 **D105 插件平台迭代**（[todo/plugin-platform/](../../todo/plugin-platform/README.md)）把插件升级为「应用一切能力的载体」——能力类型注册表、实例与插件配置、以插件为唯一注入单位、邮件插件化、安装引导。**现状事实见 §15；与 §0–§14 冲突处以 §15 为准**（各处历史叙述保留为决策记录）。
 
@@ -180,11 +180,11 @@ flowchart LR
 - **签名与公钥**：CI 离线签名、私钥不上云（新脚本 `scripts/sign-plugin-index.mjs`，对照 `sign-connector-index.mjs`）；公钥列表是**独立常量** `PLUGIN_INDEX_PUBLIC_KEYS`（形态同 `CONNECTOR_INDEX_PUBLIC_KEYS`：`keyId / publicKey / validFrom / validUntil / revoked`），不与连接器目录共用，轮换与吊销互不牵连；列表为空 = 市场关闭，只剩本地与内置。
 - **同步**：每日 + 打开市场页时拉取；校验失败 / 离线回落上一份已验签缓存；防回滚沿用现有规则（`generatedAt` 严格递增、超前当前时间一天以上拒绝），另加条目级「版本不降」。`revoked` 命中：`warn` = 显著标记并阻止**更新**（已装不动、卸载自由）；`disable` = 另自动停用该插件（恶意件可止血，卸载权仍归用户）。
 - **托管**：索引走 Workers Static Assets（同现有 `dl.kepcup.com/connectors/v1/`，新路径 `/plugins/v1/`）；**包放 R2 自定义域**（Static Assets 单文件上限 25 MiB，装不下 ≤200MB 的包；设计 29 §15 已把 `dl.kepcup.com` 的托管方式留为「Static Assets 或 R2」）。包不可变（内容寻址路径 `{sha256}.kepcup`）。
-- **endpoint 可配置，但信任根跟着走**：设置项 `pluginMarketplaceUrl`（默认官方）与 `pluginMarketplacePublicKey`（base64 原始 32 字节；空 = 用内置公钥）。自托管索引由其运营者自己的密钥签名，客户端**只用用户登记的公钥验签**；该市场的条目**最高 `community`**（`builtin` / `verified` 只认官方索引），且不进入 Bot 发起安装（§6.3）。该设置项写档位为 `user-only`（Bot 可出卡、宿主不采用其值）——它是供应链的信任根。切换 endpoint = 清空市场视图重同步，不影响已装插件（已装条目记住来源 endpoint，更新只从同源拉）。服务端只做「签名索引 + 静态包」，自托管成本极低，与 D102 自托管形态对齐。
+- **endpoint 可配置，但信任根跟着走**：设置项 `pluginMarketplaceUrl`（默认官方）与 `pluginMarketplacePublicKey`（base64 原始 32 字节；空 = 用内置公钥）。自托管索引由其运营者自己的密钥签名，客户端**只用用户登记的公钥验签**；该市场的条目**最高 `community`**（`builtin` / `verified` 只认官方索引），且不进入 Bot 发起安装（§6.3）。该设置项写档位为 `user-only`（Bot 可出卡、宿主不采用其值）——它是供应链的信任根。切换 endpoint = 清空市场视图重同步，不影响已装插件（已装条目记住来源 endpoint，更新只从同源拉）。服务端只做「签名索引 + 静态包」，自托管成本极低。
 
 ### 6.2 本地安装
 
-- **上传包**：「已安装」页头「从本地安装…」→ 文件选择器（`selectFile(['kepcup'])`）→ §5 管线；`origin='local'`、`tier='developer'`。**仅桌面**：web / headless 外壳的 `selectFile` 恒为 `null`（`.mcpb` 安装入口今天同样隐藏），入口随之隐藏；市场安装在 headless 上可用（core 在服务端下载）。headless 的本地安装另议（§14）。
+- **上传包**：「已安装」页头「从本地安装…」→ 文件选择器（`selectFile(['kepcup'])`）→ §5 管线；`origin='local'`、`tier='developer'`。**仅桌面**：web 外壳的 `selectFile` 恒为 `null`（`.mcpb` 安装入口同样隐藏），入口随之隐藏。
 - **开发目录安装**：「从文件夹安装…」→ 同一管线（目录遍历校验替代 zip 层，§5.1）；供开发者免打包迭代。不提供热重载（重启 core 生效，语义简单）。
 - **本地同 id 重装 = 更新流**：同 id 且 `origin='local'` 时，不要求版本升高，也允许同版本不同内容，按 §6.3 的更新语义执行（保留连接与配置），不是「先卸后装」。
 
@@ -254,7 +254,7 @@ CREATE TABLE plugin_items (
 - **市场页**：分类（技能 / 连接 / MCP / 邮件 / 综合）+ 检索 + 分级徽标（认证 / 社区默认折叠，对齐设计 29 §11.3 展示策略）；卡片 = 索引 summary；详情页 = README（按 digest 校验拉取）、贡献清单、分级与更新时间；「安装」走同意卡。
 - **已安装页**：插件卡片（名 / 版本 / 来源徽标 / 启停开关 / 更新按钮 / 卸载）；详情页列出每类贡献并深链到对应管理页签；页头「从本地安装…」「从文件夹安装…」（仅桌面）；插件设置折叠区复用 `SettingsCatalogFields`（市场 endpoint / 自动检查）。
 - 本地上传与市场安装共用同意卡组件；`developer` 来源红色「未审核」徽标常驻。
-- 窄屏（D82）与 Web / headless（D102）同构：全是既有 renderer 组件的数据源变化，**唯一例外是本地安装入口**（§6.2）。
+- 窄屏（D82）与 Web 同构：全是既有 renderer 组件的数据源变化，**唯一例外是本地安装入口**（§6.2）。
 
 ## 10. 安全与信任
 
@@ -290,7 +290,7 @@ CREATE TABLE plugin_items (
 | `resources/mcp-presets/` + `core/src/mcp/presets.ts` + `mcp-presets-catalog.test.ts` | **删除**（未接线，无调用方）。同步改：设计 29 §16.1 / §16.4、`todo/extension-center.md`、`ExtensionMcp.svelte` 的注释；README 里的防护清单已并入 §3 / §5 |
 | `apps/directory-sync.ts` / `directory-merge.ts`（连接器签名目录，实际路径 `packages/core/src/apps/`） | **保持不动**（已上线的独立通道，条目走 `directory` 来源，`apps.directory.status` 不变）；只抽出共享的 `signed-index.ts`（验签 / 防回滚 / 原子缓存）供 `plugins/marketplace-sync.ts` 复用 |
 | 已装用户 `skill_library.source_url = preset://{id}` | main.db 一次性迁移：改写为 `plugin://com.kepcup/starter-skills/{id}`（确定性映射；`PRESET_SOURCE_PREFIX` 常量改指新前缀；全新安装不受影响） |
-| 环境变量 `KEPCUP_PRESET_SKILLS` / `KEPCUP_CONNECTORS` | 合并为 `KEPCUP_BUILTIN_PLUGINS`（指向 `resources/plugins/`）。改动点：`core-host.ts`、`infra/paths.ts`（`resolvePresetSkillsDir`）、`apps/catalog.ts`（`resolveConnectorsDir`）、`electron-builder.yml` 三个平台块的 `extraResources`；e2e 的 `skill-market` / `connect-abort` / `extension-center` 三份 spec 与 `preset-skills-catalog` 等单测里的临时目录注入随之改写。**`kepcup-server` 今天不打包 preset-skills / connectors**（`pack-server.mjs` 没有对应拷贝，headless 的预置技能与连接目录为空）——改造时顺手拷入 `resources/plugins/` 就是一次行为补齐（Q9 已确认）。注意 server 是 tsc 产物、没有发行门禁的 esbuild `define`，所以**拷贝时必须按 `apps/desktop/connector-release-gates.json` 在打包阶段过滤连接器**（并剔除 `hidden` 条目），否则未放行的条目会泄进 headless 构建 |
+| 环境变量 `KEPCUP_PRESET_SKILLS` / `KEPCUP_CONNECTORS` | 合并为 `KEPCUP_BUILTIN_PLUGINS`（指向 `resources/plugins/`）。改动点：`core-host.ts`、`infra/paths.ts`（`resolvePresetSkillsDir`）、`apps/catalog.ts`（`resolveConnectorsDir`）、`electron-builder.yml` 三个平台块的 `extraResources`；e2e 的 `skill-market` / `connect-abort` / `extension-center` 三份 spec 与 `preset-skills-catalog` 等单测里的临时目录注入随之改写 |
 
 core 挂点：`packages/core/src/plugins/`（registry、package、marketplace-sync、builtin、贡献投影器），在 `createCoreServices()`（`start.ts`）里位于 skills / apps / mcp / mail 服务之后、`appMethods` 组装之前接入；投影器组织方式对齐 `settings/contributions/` 的 barrel + 覆盖率测试模式（每类贡献一个投影器，漏接的类别在测试里失败）。testkit：`createCore` harness 增加插件目录注入缝。
 
@@ -301,14 +301,14 @@ P0 拆成两步：先用「第三方式」的插件把管线跑通，再动已�
 | 期 | 内容 | 验收要点 |
 |---|---|---|
 | **P0a 管线与格式（不动存量）** | 清单 schema、`@kepcup/package-guard` 抽取、`plugins/package.ts`、`PluginRegistry` + 迁移（`plugins` / `plugin_items`）、本地包 / 开发目录安装、启停卸载、skills + connectors + mcp（mcpb / http）投影、`McpbInstaller` 拆分与 `mcpServerSourceSchema` 联合、`ConnectorOrigin` 增加 `plugin`、`attachHttpFetch` 谓词扩展、core 层「插件管理项单项删除」守卫、扩展中心「已安装」页 + 同意卡 + 来源徽标、RPC `plugins.list / inspect / install / setEnabled / uninstall`、审计、错误码 | 一个手工构造的 `.kepcup`（2 技能 + 1 内嵌 mcpb + 1 连接器）经本地上传安装后，Skills / 连接 / MCP 三个页签出现对应条目、Bot 能力挂载照旧；卸载级联干净（密钥 / 连接 / 引用计数 / 账本）；注入失败与崩溃恢复不留半成品；含符号链接或 `..` 的包与开发目录被拒 |
-| **P0b 内置插件化** | `resources/plugins/` 内置加载器、preset-skills / connectors 迁入、`KEPCUP_BUILTIN_PLUGINS`、打包（desktop 三平台块 + server）、`preset://` 迁移、e2e / 单测改读、`mcp-presets` 删除与文档同步 | 迁移后老库的预置技能来源为 `plugin://com.kepcup/…`，预置技能仍逐条可装、`install_skill(preset_id)` 行为不变；连接目录与发行门禁无回归 |
+| **P0b 内置插件化** | `resources/plugins/` 内置加载器、preset-skills / connectors 迁入、`KEPCUP_BUILTIN_PLUGINS`、打包（desktop 三平台块）、`preset://` 迁移、e2e / 单测改读、`mcp-presets` 删除与文档同步 | 迁移后老库的预置技能来源为 `plugin://com.kepcup/…`，预置技能仍逐条可装、`install_skill(preset_id)` 行为不变；连接目录与发行门禁无回归 |
 | **P1 市场** | `signed-index.ts` 抽取、`marketplace-sync`、R2 托管 + CI 签名脚本、更新流（权限差异再同意）、市场页 + 详情页、`plugin_search` / `plugin_request_install`、endpoint + 公钥设置、邮件预填模板贡献、撤销名单 | 官方索引（CI 签名）走通装 / 更新 / 撤销标记；篡改索引 / 包哈希拒绝；自托管 endpoint 须自带公钥且封顶 community；Bot 提议装插件 → 卡 → 续跑 |
-| **P2 生态工具** | `kepcup-app validate`（插件）、`init` / `pack` 脚手架、（评估）settings 贡献、智能体贡献、headless 本地安装、读取 Claude / Cursor 插件目录 | 第三方开发者不读源码即可产出可通过校验的包 |
+| **P2 生态工具** | `kepcup-app validate`（插件）、`init` / `pack` 脚手架、（评估）settings 贡献、智能体贡献、读取 Claude / Cursor 插件目录 | 第三方开发者不读源码即可产出可通过校验的包 |
 | **P3 服务端开放** | 提交 / 审核 / 分级状态机（需单独设计，见 §11）、遥测 | 一个外部开发者经门户上架 community 插件并在客户端装到 |
 
 ## 14. 待确认的决策与开放问题
 
-**已确认（2026-10-26，Q1–Q9 与下方开放问题均按推荐）**——每条保留推荐默认与备选代价作为决策记录：
+**已确认（2026-10-26，Q1–Q8 与下方开放问题均按推荐）**——每条保留推荐默认与备选代价作为决策记录：
 
 | # | 议题 | 推荐 | 备选与代价 |
 |---|---|---|---|
@@ -320,7 +320,6 @@ P0 拆成两步：先用「第三方式」的插件把管线跑通，再动已�
 | Q6 | Bot 发起安装的范围 | 仅官方索引的 `verified` 及以上 | 含 community：Bot 可推荐带可执行内容的社区插件，风险高 |
 | Q7 | 更新策略 | 用户点击；权限集扩大再同意 | 自动更新（VS Code 式）：体验好，但新代码继承旧信任 |
 | Q8 | 插件管理项的单项删除 | core 层拒绝，整体卸载 | 允许单项删并标「部分缺失」：账本漂移，需「修复」入口 |
-| Q9 | 内置插件随 headless 服务端分发 | 一并补齐（`pack-server.mjs` 拷入） | 维持 headless 空目录（与现状一致，但 headless 用户拿不到预置技能 / 连接目录） |
 
 **开放问题（暂缓，附推荐默认）**
 
@@ -330,7 +329,6 @@ P0 拆成两步：先用「第三方式」的插件把管线跑通，再动已�
 | 2 | settings 贡献（插件带设置项） | P2 评估：需要 settings-catalog 支持运行时条目（目录今天是与代码同构的静态 registry）；短期插件自身配置放插件详情页（mcpb `user_config` 已是先例） |
 | 3 | 多市场并列（同时挂官方 + 私有） | 单市场 + 可切换：并列引入条目冲突仲裁与「哪个市场」归属复杂度，私有场景用「自建索引聚合官方内容」解决 |
 | 4 | Bot 模板（设计 48）作为市场内容 | 后续评估：格式已是单文件，可低成本作为市场条目类型，但先让插件生态立住 |
-| 5 | headless 的市场下载出站策略与本地安装 | 下载默认允许（与目录同步同通道）；本地安装用 CLI 子命令（如 `kepcup-server plugin install <file>`），P2 随生态工具做 |
 | 6 | 读取 Claude Code / Cursor 现成插件目录（只取 `skills/` 与 `.mcp.json` 里的远端 http） | P2 评估，可降低冷启动；hooks / commands / agents 语义与 KepCup 不同，一律忽略 |
 | 7 | 校验器的 zip 层归属 | **已定**：把 `ZipArchive` 与路径守卫从 core 抽成无依赖的 node-only 包 `@kepcup/package-guard`，core 与 app-validator 共同依赖（`shared` 不放 Node 代码）；P0a 先抽、P2 补写入 |
 
@@ -375,18 +373,16 @@ P0 拆成两步：先用「第三方式」的插件把管线跑通，再动已�
 | 15 | §5 / §7 | 多步投影只有「原子落盘」 | 加账本 + 回滚 + 崩溃恢复 + 全局互斥锁 |
 | 16 | §6.1 | 「R2 + 对齐 dl.kepcup.com」；索引机制与现有不符；自托管 endpoint 无信任根 | 现状是 Static Assets 托管索引，包超 25 MiB 需 R2；对齐现有分离签名 / `generatedAt` 递增 / 公钥列表；自托管必须自带公钥并封顶 community（Q5） |
 | 17 | §6.1 / §12 | `directory-sync` 泛化并合并进市场；路径写作 `apps/directory-sync.ts` | 已上线通道不动，只抽共享验签；路径应为 `packages/core/src/apps/` |
-| 18 | §6.2 | Web / headless 同构 | `selectFile` 在 web 外壳恒为 null，本地安装仅桌面 |
+| 18 | §6.2 | Web 同构 | `selectFile` 在 web 外壳恒为 null，本地安装仅桌面 |
 | 19 | §6.3 | 更新只说「走完整管线」 | 补权限扩大再同意、端点变化断连、`autoApprove` 重置、server id 稳定；Bot 发起安装补 `plugin_search`（原稿 Bot 无从得知 pluginId）、仅 verified、频控、`<untrusted>` |
 | 20 | §8 | 设置键 `plugins.marketplace.url`；RPC `fromFile` / `fromFolder` / `fromMarketplace` 三件直装 | 设置目录 `path` 只指顶层键；改合并为 `inspect` + `install`（sha256 绑定，对齐 `mcpb.*`），并按 AGENTS.md 写明 generic 条目与 `user-only` |
 | 21 | §9 / §13 | P0 验收「五处管理页签」 | 一个含技能 / MCP / 连接器的插件只落在 Skills / 连接 / MCP 三处；并补页签职责划分 |
 | 22 | §10 | MCP 流量沿用 guarded fetch | `mcp.attachHttpFetch` 今天只对本机连接换守卫；plugin 来源需扩展谓词 |
 | 23 | §10 | 「唯一本地执行 = 内嵌 MCPB」 | 若开放 `agents` 贡献则不成立；首期不开放并写明 |
 | 24 | §11 | P3「消费对象扩为插件包即可」 | 与 developer-portal 的「先发布官方 Registry、不执行提交者代码」冲突，需单独设计 |
-| 25 | §12 / §13 | 内置插件化放在 P0；`pack-server.mjs` 「各加一条拷贝」 | 拆 P0a / P0b；`kepcup-server` 今天根本不打包这些资源，改为明示的行为补齐（Q9） |
 | 26 | §6.3 | Bot 发起安装「出确认卡」未说机制 | 编制执行方案时对照 `app_propose_local_connector` / `install_skill` 查实：对话轮不等审批、新增审批 kind 要重建 `approvals` 表，故改走设置需求 `confirm-plugin-install` + `runs.retry` |
 | 27 | §8 | `plugins.marketplace` 写 `user-only` + `widensPermission: true`；`plugins.reveal` RPC；设置页新分区 | generic 条目目录测试要求 `widensPermission === false`；已有 `window.kepcup.showItemInFolder` 故删 `plugins.reveal`；深链改指扩展中心「已安装」页签，不新增设置页分区；补 `PLUGIN_MANAGED` 错误码与远程端点的本地路径拒绝 |
 | 28 | §5 / §11 | zip 层泛化到 `infra/zip.ts`，校验器共用方式待定 | 开放问题 7 已定：抽 `@kepcup/package-guard`，P0a 先抽、P2 补写入 |
-| 29 | §12 | `pack-server` 拷入内置插件 | server 没有发行门禁的 `define`，拷贝时必须按 `connector-release-gates.json` 在打包阶段过滤连接器 |
 
 ## 15 现状（D105 插件平台迭代，2026-10-29 收口）
 

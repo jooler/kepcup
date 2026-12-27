@@ -34,6 +34,9 @@ jobs:
         run: node scripts/prune-lockfile-importers.mjs
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
+      # KepCup Connect（C 端公共平台）客户端契约：OpenAPI 结构校验、生成物最新、Go 私有仓副本一致
+      # （公开 checkout 无嵌套私有仓时 check:connect-spec 自动跳过）。
+      - run: pnpm connect:contracts:check
       # Root typecheck builds shared+core first so dependents resolve @kepcup/* dist types.
       - run: pnpm typecheck
       # Plan A schema workflow: immutable specs + generated SQL are in sync,

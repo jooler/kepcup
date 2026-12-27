@@ -36,15 +36,20 @@ describe('Bot↔Bot 头像列共享常量', () => {
 });
 
 describe('MessageBubble：非消息行元素让出头像列', () => {
-  it('头像占位只在 bot_direct 会话渲染，且使用共享占位类', () => {
+  it('左侧头像占位走 leftAvatarSpacerClass（bot_direct / 项目组），右对齐分支仍只镜像交换会话', () => {
+    expect(bubble).toContain('{#snippet avatarSpacer()}');
+    expect(bubble).toContain('{#if avatarSpacerClass !== null}');
+    expect(bubble).toContain('<div class={avatarSpacerClass} aria-hidden="true"></div>');
+    expect(bubble).toContain('leftAvatarSpacerClass(session.view?.conversation)');
     expect(bubble).toContain('{#snippet exchangeAvatarSpacer()}');
     expect(bubble).toContain('{#if exchangeChat}');
     expect(bubble).toContain('<div class={EXCHANGE_AVATAR_SPACER_CLASS} aria-hidden="true"></div>');
     expect(bubble).toContain('isExchangeConversation(session.view?.conversation)');
   });
 
-  it('所有卡片 / 系统提示分支都渲染头像占位（22 处）', () => {
-    expect(bubble.match(/\{@render exchangeAvatarSpacer\(\)\}/g)?.length).toBe(22);
+  it('所有卡片 / 系统提示分支都渲染头像占位（22 处：20 处左侧 + 2 处右对齐镜像）', () => {
+    expect(bubble.match(/\{@render avatarSpacer\(\)\}/g)?.length).toBe(20);
+    expect(bubble.match(/\{@render exchangeAvatarSpacer\(\)\}/g)?.length).toBe(2);
     // 旧的通栏左对齐 / 右对齐包装类不再残留。
     expect(bubble).not.toContain('class="flex py-1"');
     expect(bubble).not.toContain('class="flex w-full py-1"');
@@ -81,16 +86,17 @@ describe('ChatMessageRow / TaskStatusLine 复用同一头像列', () => {
       row.indexOf('{:else}', row.indexOf('{#if isHidden}')),
     );
     expect(hidden).toContain('{EXCHANGE_ROW_GAP_CLASS}');
-    expect(hidden).toContain('{EXCHANGE_AVATAR_SPACER_CLASS}');
+    expect(hidden).toContain('{rowAvatarSpacerClass}');
     expect(hidden).toContain("userSide ? 'flex-row-reverse' : 'flex-row'");
+    // 占位类由同一份派生决定：交换会话 40px、项目组 / 团队成员 28px。
+    expect(row).toContain('EXCHANGE_AVATAR_SPACER_CLASS');
+    expect(row).toContain('COMPACT_AVATAR_SPACER_CLASS');
   });
 
-  it('任务状态行在 bot_direct 里渲染同尺寸头像占位', () => {
-    expect(taskStatus).toContain('isExchangeConversation(session.view?.conversation)');
+  it('任务状态行按 leftAvatarSpacerClass 渲染同尺寸头像占位', () => {
+    expect(taskStatus).toContain('leftAvatarSpacerClass(session.view?.conversation)');
     expect(taskStatus).toContain('{EXCHANGE_ROW_GAP_CLASS}');
-    expect(taskStatus).toContain(
-      '<div class={EXCHANGE_AVATAR_SPACER_CLASS} aria-hidden="true"></div>',
-    );
+    expect(taskStatus).toContain('<div class={avatarSpacerClass} aria-hidden="true"></div>');
   });
 
   it('执行状态行的 bot_direct 头像尺寸也取自同一常量', () => {

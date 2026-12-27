@@ -26,11 +26,14 @@ import {
   teamDelegationLocalBotsOutputSchema,
   teamDelegationPendingOutputSchema,
   teamDelegationUpdateInputSchema,
+  teamDirectoryMessageBotOutputSchema,
   teamDirectoryStatusOutputSchema,
   teamLocalBotsReportInputSchema,
   teamLocalDelegationReportInputSchema,
   teamLocalDelegationsPendingOutputSchema,
+  teamMessageInboundInputSchema,
   teamRemoteDelegateOutputSchema,
+  teamRemoteMessageOutputSchema,
   type PlatformTeamDelegationPayload,
   type PlatformTeamServersProbeOutput,
   type TeamDelegationInboundInput,
@@ -39,6 +42,8 @@ import {
   type TeamDirectoryCancelInput,
   type TeamDirectoryDelegateInput,
   type TeamDirectoryDelegateOutput,
+  type TeamDirectoryMessageBotInput,
+  type TeamDirectoryMessageBotOutput,
   type TeamDirectoryStatusInput,
   type TeamDirectoryStatusOutput,
   type TeamLocalDelegationReportInput,
@@ -512,6 +517,31 @@ export class TeamServers {
     }
   }
 
+  /** 跨实例自由对话（本地 Bot → 团队 Bot）：调成员 RPC `team.bots.remoteMessage`。 */
+  async remoteMessageBot(
+    input: TeamDirectoryMessageBotInput,
+  ): Promise<TeamDirectoryMessageBotOutput> {
+    const raw = await this.#memberRpc(
+      input.server,
+      'team.bots.remoteMessage',
+      {
+        botId: input.botId,
+        message: input.message,
+        from: input.from,
+      },
+      MEMBER_RPC_TIMEOUT_MS,
+    );
+    const parsed = teamRemoteMessageOutputSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw teamRpcError('INTERNAL', '团队服务器返回了无效的消息结果');
+    }
+    const output = teamDirectoryMessageBotOutputSchema.safeParse({ botName: parsed.data.botName });
+    if (!output.success) {
+      throw teamRpcError('INTERNAL', '团队服务器返回了无效的消息结果');
+    }
+    return output.data;
+  }
+
   /** 正向跨实例委派状态对账：调成员 RPC `team.bots.remoteDelegateStatus`。 */
   async remoteDelegateStatus(input: TeamDirectoryStatusInput): Promise<TeamDirectoryStatusOutput> {
     const raw = await this.#memberRpc(
@@ -665,7 +695,7 @@ export class TeamServers {
    * 身份分类，通过才轮到渲染层登记（add）并出现登录表单。分类口径与
    * authed-transport 的 probeServerAuth 一致——团队服务器 whoami 只回 200
    * {member} 或 401 {error}，从不 404：401/403 + JSON = 密码模式未登录；
-   * 200 + member = 已认证；404 = 配对模式（headless 个人服务器，不是团队服务器）；
+   * 200 + member = 已认证；404 = 配对模式（个人服务器，不是团队服务器）；
    * 非 JSON / 其它状态 = unknown；网络错误按 reachable:false（不抛错——探测结果
    * 本身就是返回值）。
    */
@@ -1371,6 +1401,8 @@ export class TeamServers {
       }
       if (name === 'team.remoteDelegation') {
         await this.#handleRemoteDelegationEvent(serverHash, payload, activeMemberId);
+      } else if (name === 'team.localMessage') {
+        await this.#handleLocalMessageEvent(serverHash, payload, activeMemberId);
       } else {
         await this.#handleLocalDelegationEvent(serverHash, payload, activeMemberId);
       }
@@ -1425,6 +1457,41 @@ export class TeamServers {
       this.#deps.log?.(
         `team remote delegation update settled after member changed (${serverHash})`,
       );
+    }
+  }
+
+  /** `team.localMessage`（团队 Bot → 本机 Bot 的自由对话）→ core `teamMessage.inbound`。 */
+  async #handleLocalMessageEvent(
+    serverHash: string,
+    payload: unknown,
+    activeMemberId: string,
+  ): Promise<void> {
+    if (this.#deps.callPlatform === undefined) return;
+    const event = payload as {
+      targetBotId?: string;
+      fromBotId?: string;
+      fromBotName?: string;
+      message?: string;
+    };
+    const input = teamMessageInboundInputSchema.safeParse({
+      serverHash,
+      targetBotId: event.targetBotId ?? '',
+      fromBotId: event.fromBotId ?? '',
+      fromBotName: event.fromBotName ?? '',
+      message: event.message ?? '',
+    });
+    if (!input.success) {
+      this.#deps.log?.(`team local message event invalid (${serverHash})`);
+      return;
+    }
+    if (!this.#isActiveMember(serverHash, activeMemberId)) {
+      this.#deps.log?.(`team local message dropped: member changed (${serverHash})`);
+      return;
+    }
+    try {
+      await this.#callPlatform('teamMessage.inbound', input.data);
+    } catch (error) {
+      this.#deps.log?.(`team inbound message failed (${serverHash})`, error);
     }
   }
 

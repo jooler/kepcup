@@ -14,6 +14,7 @@
 
   let {
     members,
+    leadBotId = null,
     class: klass = 'size-10',
     includeUser = true,
   }: {
@@ -28,6 +29,8 @@
       /** 成员 Bot 的强调色（`bots.accent_color`）；缺省 = 回退预置头像内嵌色。 */
       accentColor?: string | null;
     }>;
+    /** 项目负责人 bot id：画成最大的气泡；缺省或不在预览里时退回第一个 Bot。 */
+    leadBotId?: string | null;
     class?: string;
     /** 项目组始终含当前用户；个别场景可关掉。 */
     includeUser?: boolean;
@@ -43,9 +46,10 @@
             avatar: null as string | null,
           }
         : null,
+      leadBotId,
     ),
   );
-  // 与 core 下发的成员预览同一上限（projectAvatarFaces 内封顶）：多了既看不清，也白渲染。
+  // 负责人最大、用户第二、其余 Bot 按种子伪随机排布；气泡总数在 projectAvatarFaces 内封顶。
   const seed = $derived(faces.map((member) => member.id).join('|'));
   const slots = $derived(projectAvatarSlots(faces.length, seed));
 </script>
@@ -69,9 +73,15 @@
       {@const slot = slots[index]}
       {#if slot}
         {@const shadow = shadowOffsetTowardCenter(slot)}
-        <!-- 不裁切瓦片：字影 drop-shadow / text-shadow 需要略微溢出；圆形由子头像自己裁。 -->
+        <!-- 不裁切瓦片：字影 drop-shadow / text-shadow 需要略微溢出；圆形由子头像自己裁。
+             不加外框 / 底色 / 阴影：直接按大小与位置摆原始头像，形成气泡聚集感。 -->
         <span
           class="absolute"
+          data-bubble-role={index === 0
+            ? 'lead'
+            : member.id === PROJECT_AVATAR_USER_ID
+              ? 'user'
+              : 'member'}
           style="left:{slot.x}%; top:{slot.y}%; width:{slot.size}%; height:{slot.size}%; transform:translate(-50%,-50%); z-index:{slot.z};"
         >
           {#if member.id === PROJECT_AVATAR_USER_ID}

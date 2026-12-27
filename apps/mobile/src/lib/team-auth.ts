@@ -8,7 +8,7 @@ import { joinServerUrl, normalizeTeamServerUrl } from './connect';
  * WebView 导航到同一 origin 时 `probeServerAuth` 直接识别为已登录，Gate 不再
  * 展示登录页。本模块只做协议与状态判定，HTTP 实现由调用方注入（纯 Node 可测）。
  *
- * 认证面（与 apps/team-server / apps/server 同一契约）：
+ * 认证面（与 apps/team-server 同一契约）：
  * - GET  /api/auth/whoami  200 {member} = 团队已登录；200 {mode,username} = 个人版
  *                          已登录；401 = 未登录（团队 401 body 无 mode，个人版带
  *                          mode:'password'）；404 = 配对模式（不提供认证面）。

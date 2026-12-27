@@ -176,7 +176,7 @@ let shareWakeLaunch = false;
 let coreReady = false;
 
 /**
- * 远程模式（design 49 §7）：`KEPCUP_REMOTE_URL` 指向一个 headless 服务端时，本次
+ * 远程模式：`KEPCUP_REMOTE_URL` 指向一个远端服务端时，本次
  * 启动不建本地 core，主窗口直接加载服务端托管的 web 构建——渲染层由 web 垫片打上
  * `isWeb`，RPC 走服务端 WebSocket，与浏览器客户端同一条路径。配置非法直接退出：
  * 静默回落到本地模式会让用户在不知情的情况下写另一份数据。
@@ -506,7 +506,7 @@ function installWindowPermissionPolicy(appUrl: () => string): void {
 }
 
 /**
- * 远程模式装配（design 49 §7）：不建 CoreHost / BrowserHost / 托盘 / 本地 IPC，只留
+ * 远程模式装配：不建 CoreHost / BrowserHost / 托盘 / 本地 IPC，只留
  * 一个加载远端 web 构建的窗口。页面的能力来自服务端，本地宿主能力（文件对话框、
  * 浏览器、计算机操控）一概不提供——这正是「大脑与数据在远端」的语义。
  */

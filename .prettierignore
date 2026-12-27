@@ -7,3 +7,5 @@ docs
 resources
 *.md
 packages/core/test/fixtures/connectors
+# openapi-typescript 生成物（由 check:generated 校验一致性，不参与格式化）
+packages/shared/src/connect/generated

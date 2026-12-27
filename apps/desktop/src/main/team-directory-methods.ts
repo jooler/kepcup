@@ -6,11 +6,14 @@ import {
   teamDirectoryDelegateInputSchema,
   teamDirectoryDelegateOutputSchema,
   teamDirectoryListBotsOutputSchema,
+  teamDirectoryMessageBotInputSchema,
+  teamDirectoryMessageBotOutputSchema,
   teamDirectoryStatusInputSchema,
   teamDirectoryStatusOutputSchema,
   voidInputSchema,
   type TeamDirectoryCancelInput,
   type TeamDirectoryDelegateInput,
+  type TeamDirectoryMessageBotInput,
   type TeamDirectoryStatusInput,
 } from '@kepcup/shared';
 import type { TeamServers } from './team-servers';
@@ -44,7 +47,11 @@ function toPortBError(error: unknown): AppError {
 
 export type TeamDirectoryMethodServers = Pick<
   TeamServers,
-  'listVisibleBots' | 'remoteDelegate' | 'cancelRemoteDelegation' | 'remoteDelegateStatus'
+  | 'listVisibleBots'
+  | 'remoteDelegate'
+  | 'cancelRemoteDelegation'
+  | 'remoteDelegateStatus'
+  | 'remoteMessageBot'
 >;
 
 export function teamDirectoryMethodSpecs(
@@ -85,6 +92,17 @@ export function teamDirectoryMethodSpecs(
       handle: async (input) => {
         try {
           return await servers.remoteDelegateStatus(input as TeamDirectoryStatusInput);
+        } catch (error) {
+          throw toPortBError(error);
+        }
+      },
+    },
+    'teamDirectory.messageBot': {
+      input: teamDirectoryMessageBotInputSchema,
+      output: teamDirectoryMessageBotOutputSchema,
+      handle: async (input) => {
+        try {
+          return await servers.remoteMessageBot(input as TeamDirectoryMessageBotInput);
         } catch (error) {
           throw toPortBError(error);
         }

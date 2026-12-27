@@ -9,11 +9,8 @@
   import { tasks } from '$lib/stores/tasks.svelte';
   import { toolVerb } from '../chats/tool-labels';
   import { getChatSession } from '../chats/chat-session-context';
-  import {
-    EXCHANGE_AVATAR_SPACER_CLASS,
-    EXCHANGE_ROW_GAP_CLASS,
-    isExchangeConversation,
-  } from '../chats/exchange-message';
+  import { EXCHANGE_ROW_GAP_CLASS } from '../chats/exchange-message';
+  import { leftAvatarSpacerClass } from '../chats/message-avatar-column';
   import LeaseWaitingText from '../workdirs/LeaseWaitingText.svelte';
   import { statusTextClass } from '../workdirs/lease-waiting';
   import { taskStatusLineVisible, taskStatusSummary, type TaskActivity } from './task-view';
@@ -32,8 +29,8 @@
   let { entries, source = 'local' }: { entries: ActiveRunView[]; source?: SourceId } = $props();
 
   const session = getChatSession();
-  /** Bot↔Bot 会话：状态行也要让出头像列，与上方气泡左缘对齐。 */
-  const exchangeChat = $derived(isExchangeConversation(session.view?.conversation));
+  /** 状态行也要让出左侧头像列（bot_direct 40px / 项目组 28px），与上方气泡左缘对齐。 */
+  const avatarSpacerClass = $derived(leftAvatarSpacerClass(session.view?.conversation));
 
   let expanded = $state(false);
 
@@ -98,8 +95,8 @@
 {#if visible && summary.latest !== null && !muted}
   {@const latest = summary.latest}
   <div class="chat-flow-width flex {EXCHANGE_ROW_GAP_CLASS} py-1 text-sm text-muted-foreground">
-    {#if exchangeChat}
-      <div class={EXCHANGE_AVATAR_SPACER_CLASS} aria-hidden="true"></div>
+    {#if avatarSpacerClass !== null}
+      <div class={avatarSpacerClass} aria-hidden="true"></div>
     {/if}
     <div class="flex min-w-0 flex-1 flex-col">
       <div

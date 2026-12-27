@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as authedTransport from './authed-transport';
 
 /**
- * 账号密码传输的状态机单测（D102 修订，审查 P2：认证状态机原先零测试）：
+ * 账号密码传输的状态机单测（审查 P2：认证状态机原先零测试）：
  * 探测分类（404/200/401/5xx/网络失败）、连接状态迁移（连上/断线重连/会话失效）、
  * NAT 半开的心跳自愈（fake timers 驱动静默阈值）。node 环境无 DOM，WebSocket /
  * location / fetch 全部打桩；探测有模块级记忆化，每个用例 resetModules 取新模块。

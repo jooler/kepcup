@@ -194,7 +194,7 @@ docker run --rm -v "$WT:$WT" -v "$NODE_DIR:$NODE_DIR:ro" -w "$WT" --user "$(id -
 
 - **隔离不变量专项**：`apps/team-server/test/isolation.test.ts`（62.08 §6 P0 口径全项：两成员两直聊互不串线、全读路径拒、事件逐帧零泄漏、记忆与画像按主体〔mock LLM 请求体断言〕、`PERMISSION_CEILING` 与无人值守失效、注入假方法缺省拒绝）；方法 / 事件全量归类枚举在 `policy.test.ts`（`APP_METHODS` 342 全量）与 `event-policy.test.ts`（57 个 `RPC_EVENT_NAMES` 全量）。
 - **core 缝测试**：`packages/core/test/unit/` 下 `rpc-caller` / `principal-labels` / `conversations-principal` / `messages-principal` / `collab-drafts-principal` / `usage-principal` / `profile-principal` / `memory-audience` / `tool-policy` / `workdir-roots` / `permission-ceiling` / `principal-ops` / `principal-migration` / `personal-domain-*` 等（清单见 [design/62-team-server/11-core-seams.md](../design/62-team-server/11-core-seams.md) §5 现状节）。
-- **休眠不变量**：core 不传主体缝选项 = 行为不变——`apps/server/test`（个人版 8 文件）每阶段作零改动对照跑；既有 core 测试零改动是合入门槛。桌面休眠面（未配置团队服务器 = 现状）在渲染层 `team-*` / `chat-session-cache` / `contacts-*` 测试断言。
+- **休眠不变量**：core 不传主体缝选项 = 行为不变——既有 core 测试零改动是合入门槛。桌面休眠面（未配置团队服务器 = 现状）在渲染层 `team-*` / `chat-session-cache` / `contacts-*` 测试断言。
 - **真机 e2e**：`apps/desktop/test/e2e/team-fusion.spec.ts`（`KEPCUP_TEAM_E2E=1` 门控，用户 Mac 上执行；清单见 PROGRESS「团队服务器 T5」节末）。
 
 ## CI 矩阵

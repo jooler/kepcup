@@ -133,7 +133,7 @@ plist、`/Library/PrivilegedHelperTools/kepcup-power-helper` 与 socket。取消
 | | `POWER_ALREADY_PENDING` | 已有待执行计划，需先 cancel |
 | | `POWER_NOT_CANCELLABLE` | 待执行计划已到执行时间 / 系统关机已在进行等无法取消的情形（不假装取消成功） |
 | | `POWER_HELPER_ERROR` | 执行器返回无效响应或命令失败 |
-| core 门面 | `POWER_UNAVAILABLE` | 无主进程宿主（headless / 远程端点未绑端口 B） |
+| core 门面 | `POWER_UNAVAILABLE` | 无主进程宿主（远程端点未绑端口 B） |
 | IPC 安装动作 | macOS：`POWER_UNSUPPORTED` / `POWER_HELPER_MISSING` / `POWER_HELPER_SIGNATURE_INVALID` / `POWER_INSTALL_CANCELLED` / `POWER_INSTALL_FAILED` / `POWER_HELPER_NOT_RUNNING` / `POWER_UNINSTALL_*`；Linux：`POWER_SYSTEMD_UNAVAILABLE` / `POWER_POLKIT_UNAVAILABLE` / `POWER_INSTALL_*` / `POWER_UNINSTALL_*`；Windows 安装 / 卸载返回 `POWER_UNSUPPORTED`（无需安装） | 设置页显示错误文本；不静默失败 |
 
 ## 5. 审批与权限语义

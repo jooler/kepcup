@@ -35,6 +35,8 @@ import {
   teamDelegationPendingInputSchema,
   teamDelegationPendingOutputSchema,
   teamDelegationUpdateInputSchema,
+  teamMessageInboundInputSchema,
+  teamMessageInboundOutputSchema,
   LOCAL_BOTS_FIELD_MAX_CHARS,
   LOCAL_BOTS_REPORT_MAX_BOTS,
   browserControlReturnedInputSchema,
@@ -330,7 +332,7 @@ import {
   type ShellHostRpc,
 } from './apps/shell-facade.js';
 import { bindAppMethods } from './rpc/bindings.js';
-import { RemoteHub, type RemoteHostOptions } from './remote/hub.js';
+import { RemoteHub } from './remote/hub.js';
 import { PresenceService } from './collab/presence.js';
 import { DraftService } from './collab/drafts.js';
 import type { CoreEventsMap } from './start-types.js';
@@ -646,12 +648,6 @@ export interface CoreServicesOptions {
   /** D72 test hook: in-process agents instead of child processes. */
   agentSpawn?: AgentSpawner;
   /**
-   * D102 远程宿主形态（headless 服务端）：注入直连监听适配层（替代默认的
-   * RelayClient 出站中连）并启用常驻连接语义。桌面 / 测试缺省 undefined，
-   * RemoteHub 走既有路径。
-   */
-  remote?: RemoteHostOptions;
-  /**
    * 62.11 主体缝（D138，docs/design/62-team-server/11-core-seams.md）。全部
    * 可选：不传任何一项 = 单用户运行时行为不变（工具面、提示词、workdir、
    * 权限、画像 / 记忆注入逐字节现状）。
@@ -679,7 +675,7 @@ export interface CoreServicesOptions {
   /**
    * D152 SSH 运维（桌面 only）：装配 `SshHostsService` / `SshKnownHostsService` /
    * `SshBroker` 与 `ssh-host` 实例 materializer，开放主机列表、测试连接与 host key
-   * 信任 RPC。缺省 false = fail closed：headless server / team server / 测试宿主不启用
+   * 信任 RPC。缺省 false = fail closed：team server / 测试宿主不启用
    * （实例 create / update 与 `ssh.hosts.*` 均报 SSH_UNSUPPORTED_HOST）。
    * `process-entry.ts`（Electron 桌面 core）显式传 true。
    */
@@ -858,32 +854,32 @@ export interface CoreServices {
   /** D107 IM 通道（54 号文档）(null while locked / errored). */
   im: ImService | null;
   /**
-   * D152 SSH 运维主机库存（桌面装配，`sshOps: true`）。headless / team / 测试宿主
+   * D152 SSH 运维主机库存（桌面装配，`sshOps: true`）。team / 测试宿主
    * 恒 null：`ssh.hosts.*` 与实例创建 / 编辑报 SSH_UNSUPPORTED_HOST（fail closed）。
    */
   sshHosts: SshHostsService | null;
   /**
    * D152 SSH 连接 broker（桌面装配，`sshOps: true`）：探测 / 建连 / 复用 / 执行。
-   * headless / team / 测试宿主恒 null（RPC 报 SSH_UNSUPPORTED_HOST）。
+   * team / 测试宿主恒 null（RPC 报 SSH_UNSUPPORTED_HOST）。
    */
   sshBroker: SshBroker | null;
   /** D152 host key 信任（pin / 校验 / 替换）；与 `sshBroker` 同生命周期。 */
   sshKnownHosts: SshKnownHostsService | null;
   /**
    * D152 命令级持续授权（`ssh_host_grants`）：创建 / 命中 / 使用记录 / 撤销。桌面装配
-   * （`sshOps: true`）才非 null；headless / team 恒 null（SSH 工具不装配）。
+   * （`sshOps: true`）才非 null；team 恒 null（SSH 工具不装配）。
    */
   sshHostGrants: SshHostGrants | null;
   /**
    * D152 远程执行服务（Phase 3B）：主机授权 → 例行门 / 污点 → 命令级 grant / 审批 →
    * 决策后复检 → broker.exec → 脱敏 / 截断 / 审计。与 `sshHosts` / `sshBroker` 同
-   * 生命周期；headless / team / 未启用 sshOps 恒 null（`ssh_*` 工具不注册）。
+   * 生命周期；team / 未启用 sshOps 恒 null（`ssh_*` 工具不注册）。
    */
   sshExec: SshExecService | null;
   /**
    * D152 SFTP 服务（Phase 5B）：`ssh_sftp_list`（只读免审批）/ `ssh_sftp_read` /
    * `ssh_sftp_write`（审批 + `sftp_read` / `sftp_write` grant）。与 `sshExec` 同
-   * 生命周期；headless / team / 未启用 sshOps 恒 null（SFTP 工具不注册）。
+   * 生命周期；team / 未启用 sshOps 恒 null（SFTP 工具不注册）。
    */
   sshSftp: SshSftpService | null;
   /** D88 Bot 资产移交 (null while locked / errored). */
@@ -2385,7 +2381,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           skills.readableDirs(botId, await effectivePluginSetFor(botId, conversationId)),
       },
       // D152 SSH 围栏：只看 effective 插件集（`plugin_ids ∪ 项目叠加`），与宿主是否
-      // 装配了 SSH 服务无关——`sshOps: false`（headless / team / 测试宿主）时围栏
+      // 装配了 SSH 服务无关——`sshOps: false`（team / 测试宿主）时围栏
       // 仍然生效（安全侧：Bot 启用了插件就按围栏处理，不因宿主没装配而放开直连）。
       sshFence: {
         activeFor: async (identity) =>
@@ -3531,7 +3527,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       },
       // D152 SSH 运维：服务在插件装配段（本对象之后）才构造，因此用晚绑定访问器。
       // pluginActive = effective 集 + installed/enabled（全局停用不注册工具 / 不注入段）；
-      // sshOps: false / headless / team / 精简装配 → undefined（围栏仍由 gateway 的
+      // sshOps: false / team / 精简装配 → undefined（围栏仍由 gateway 的
       // sshFence 生效，与是否装配服务无关）。
       ssh: () => {
         const hosts = services.sshHosts;
@@ -3570,7 +3566,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
         : {}),
       ...(options.botVisibility !== undefined ? { botVisibility: options.botVisibility } : {}),
       // 跨实例 Bot 发现：宿主可直注额外来源；缺省用端口 B 团队目录门面（未绑定
-      // 时返回 []，不改单用户 / headless 行为）。
+      // 时返回 []，不改单用户默认行为）。
       extraBots:
         options.extraBots !== undefined
           ? options.extraBots
@@ -3894,7 +3890,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     pluginInstances.registerMaterializer('im', createImMaterializer(im));
     await reconcileImInstanceRows(pluginInstances, im, logger);
     // D152 SSH 运维（Phase 2：库存 + materializer + broker / known hosts；审批 / 工具 /
-    // 围栏在 Phase 3）。桌面装配显式传 `sshOps: true`；headless / team 不传 →
+    // 围栏在 Phase 3）。桌面装配显式传 `sshOps: true`；team 不传 →
     // fail-closed stub，避免静默落实例（创建 / 编辑与 `ssh.hosts.*` 均报
     // SSH_UNSUPPORTED_HOST）。
     if (options.sshOps === true) {
@@ -4428,7 +4424,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
           },
         }),
         // D152 §9.6：SSH 主机绑定作为移交项（grant 不随行；两边会话断开）。
-        // `sshOps: false`（headless / team / 精简装配）不注册，盘点里不出现。
+        // `sshOps: false`（team / 精简装配）不注册，盘点里不出现。
         ...(services.sshHosts !== null
           ? [
               new SshAdapter({
@@ -5217,7 +5213,6 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       presence: collabPresence,
       releaseDrafts: (clientId) => collabDrafts.releaseClient(clientId),
       releaseVoiceMode: (connectionId) => orchestrator.releaseVoiceModeConnection(connectionId),
-      ...(options.remote ?? {}),
       pushInitialEventsTo: (server) => {
         services.pushStatusTo(server);
         services.pushPlatformStateTo(server);
@@ -5935,6 +5930,32 @@ function createPlatformMethods(services: CoreServices): Record<string, RpcMethod
               butler: bot.systemRole === 'butler',
             })),
         };
+      },
+    },
+    // --- 跨实例自由对话平台方法（端口 B：主进程 → core）--------------------
+    'teamMessage.inbound': {
+      input: teamMessageInboundInputSchema,
+      output: teamMessageInboundOutputSchema,
+      handle: async (input) => {
+        if (services.orchestrator === null) {
+          throw new AppError('NOT_IMPLEMENTED', 'core services not ready');
+        }
+        const payload = input as {
+          serverHash: string;
+          targetBotId: string;
+          fromBotId: string;
+          fromBotName: string;
+          message: string;
+        };
+        await services.orchestrator.submitInboundRemoteMessage({
+          server: payload.serverHash,
+          principalId: null,
+          fromBotId: payload.fromBotId,
+          fromBotName: payload.fromBotName,
+          targetBotId: payload.targetBotId,
+          message: payload.message,
+        });
+        return { ok: true as const };
       },
     },
   };

@@ -99,7 +99,7 @@ WP2 与 WP3 可并行（接口以设计文档 §2/§3 的方法面为准）；WP
 - [x] 门控：任务 loop 且 host 有 `computerUse` 能力且 `computerUse.enabled` 为真才注册；错误码透传 + 人话引导（`PERMISSION_DENIED` 指设置页 anchor）。
 - [x] 审批：run 内首个 computer 动作前 `ensureControlApproval`（once/conversation/bot 分档，默认 conversation）；`type`/`paste`/`set_value` 文本标 `sensitiveParams`；审批被拒发生在动作前 → 正常失败结果（不标 uncertain）。
 - [x] 工具描述承载用法规则（无障碍优先 / 观察-动作-再观察 / 索引寻址 / 坐标只取当前帧 / 权限被拒不换技术 / web 内容走 browser 工具 / 验证后才算完成），浓缩自 orca `skills/computer-use/SKILL.md`。
-- [x] headless 降级：`apps/server` 场景工具不注册或拒调，表现对齐 browser（`DeferredBrowserHostRpc` 模式）。
+- [x] 非桌面场景降级：宿主无电脑操控能力时工具不注册或拒调，表现对齐 browser（`DeferredBrowserHostRpc` 模式）。
 - 验收：真机任务端到端——「把备忘录里的一条笔记标题改成 X」→ 出审批卡 → 授权 → 观察 / 动作 / 再观察完成；未授权时任务得到结构化权限引导；并发第二个任务操控时报 `CONTROLLER_BUSY` 不重试。
 
 ## WP5 权限引导 UI、打包与收口（M4）
@@ -108,7 +108,7 @@ WP2 与 WP3 可并行（接口以设计文档 §2/§3 的方法面为准）；WP
 
 - [x] 权限引导：状态三态（已授权 / 未授权 / 未知）；「打开辅助功能设置」「打开屏幕录制设置」按钮（`x-apple.systempreferences:` 深链）+ 首次拉起 helper 注册 TCC（沿 orca permission-status 静置检测）。
 - [ ] 打包验证清单：dev（Apple Development）与 release（Developer ID + runtime + timestamp + notarize）各出一包；**真机验收**——新装包首次使用 TCC 弹窗指向 helper；升级重装后授权不丢（公证有效时）；无签名身份构建 → 打包 fail-fast（pack-hooks）。
-- [x] 平台门控回归（单测 + web 垫片 desktop-only 拒绝；真机 Windows/Linux 回归随 P1/P2）Windows / Linux 上工具组不出现；headless 场景不可用。
+- [x] 平台门控回归（单测 + web 垫片 desktop-only 拒绝；真机 Windows/Linux 回归随 P1/P2）Windows / Linux 上工具组不出现；非桌面场景不可用。
 - [x] 收口：跑一次全量 `pnpm test`；PROGRESS / DEVIATIONS 记录；本执行文档勾结。
 - 验收：发布级安装包在干净机器完成一次完整 computer use 任务（授权 → 使用 → stop）。
 

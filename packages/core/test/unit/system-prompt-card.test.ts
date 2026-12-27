@@ -54,9 +54,7 @@ function prompt(overrides: Record<string, unknown> = {}): string {
     timeZone: 'Asia/Shanghai',
     now: new Date(0),
     projectRole: 'lead',
-    members: [
-      { id: 'bot_lead', name: '负责人甲', bio: '简介', role: '职责', isLead: true },
-    ],
+    members: [{ id: 'bot_lead', name: '负责人甲', bio: '简介', role: '职责', isLead: true }],
     card: {
       projectName: '发布项目组',
       goal: '把每个版本按时发布',
@@ -151,6 +149,11 @@ describe('codemode guidance (D145 M2)', () => {
     expect(withCodemode).toContain('store/load');
     const without = buildSystemPrompt({ ...base });
     expect(without).not.toContain('Promise.allSettled');
-    expect(without).not.toContain('codemode');
+    // 任务 Loop 全局提示词（2026-12-27 起默认注入所有任务轮）里有一条条件式的
+    // 「优先使用 codemode」——没有该工具时忽略本条；完整的使用引导（CODEMODE_RULE）
+    // 仍只在 hasCodemodeTool 时出现。
+    expect(without).not.toContain('需要连续多次调用工具');
+    expect(without).not.toContain('store/load');
+    expect(without).toContain('没有 codemode 工具时忽略本条');
   });
 });

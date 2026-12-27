@@ -78,7 +78,7 @@ runtime: strictObject({
 
 ### 3.1 进程与生命周期
 
-- **一插件一进程**：`child_process.fork(entry, { serialization: 'advanced', execArgv: [] })`，工作目录指向插件**私有数据目录** `{home}/plugin-data/{ns}/{name}/`（DEV-131；不是安装目录——安装树随更新替换且语义只读）。该目录在安装执行型插件时创建（更新时确保存在，更新失败 / 补偿不删），builtin 执行型插件在首次拉起时按需创建，权限 0700；插件沿相对路径写入即落在自己的数据区。**包内相对资产不能再用 `process.cwd()` 读取**（cwd 已不是安装目录）：插件应通过 `import.meta.url` / 宿主上下文的绝对信息解析包内文件，相对路径写入则落在数据目录。desktop（core 为 utilityProcess）与 headless server 同构。
+- **一插件一进程**：`child_process.fork(entry, { serialization: 'advanced', execArgv: [] })`，工作目录指向插件**私有数据目录** `{home}/plugin-data/{ns}/{name}/`（DEV-131；不是安装目录——安装树随更新替换且语义只读）。该目录在安装执行型插件时创建（更新时确保存在，更新失败 / 补偿不删），builtin 执行型插件在首次拉起时按需创建，权限 0700；插件沿相对路径写入即落在自己的数据区。**包内相对资产不能再用 `process.cwd()` 读取**（cwd 已不是安装目录）：插件应通过 `import.meta.url` / 宿主上下文的绝对信息解析包内文件，相对路径写入则落在数据目录。desktop（core 为 utilityProcess）与团队服务器同构。
 - **状态机**：`stopped → starting → ready ⇄ busy → error`。懒启动（首次调用拉起）；`idle` 5 分钟无调用 → 优雅停（`shutdown` 请求 + 2s 强杀）；崩溃/看门狗击杀 → `error`（带原因）→ 下次调用自动重启。
 - **握手**：`init {hostApiVersion, manifestDigest, instances}` → 插件回 `ready {hostApiVersion, contracts: string[]}`；版本不匹配回错误并拒绝调用（`PLUGIN_UPGRADE_REQUIRED`）。
 - **看门狗**：每 15s ping，2 次无响应击杀；每次调用带能力级超时——**取值优先插件清单声明**

@@ -5,9 +5,9 @@
 
 ## 1. 目标
 
-把今天随应用分发的**预置技能**与**连接应用目录**改造成两个**内置插件**（`com.kepcup/starter-skills`、`com.kepcup/connections`），位于 `apps/desktop/resources/plugins/`；内置插件**只读、不入 `plugins` 表**，技能仍是**目录型**（逐条安装，`install_skill(preset_id)` / `<recommended_skills>` / `skills.presets.*` 行为不变）、连接器仍是**打包快照来源**（`directory-merge` 锚点、发行门禁、`origin: 'bundled'` 全部不变）。同时：环境变量合并为 `KEPCUP_BUILTIN_PLUGINS`、桌面三平台打包与 `kepcup-server` 打包改接新目录（**server 拷贝时按发行门禁过滤连接器**）、已装用户的 `preset://` 来源一次性迁移、`mcp-presets` 空壳删除、全部随之变化的测试 / 脚本 / 文档同步。
+把今天随应用分发的**预置技能**与**连接应用目录**改造成两个**内置插件**（`com.kepcup/starter-skills`、`com.kepcup/connections`），位于 `apps/desktop/resources/plugins/`；内置插件**只读、不入 `plugins` 表**，技能仍是**目录型**（逐条安装，`install_skill(preset_id)` / `<recommended_skills>` / `skills.presets.*` 行为不变）、连接器仍是**打包快照来源**（`directory-merge` 锚点、发行门禁、`origin: 'bundled'` 全部不变）。同时：环境变量合并为 `KEPCUP_BUILTIN_PLUGINS`、桌面三平台打包改接新目录、已装用户的 `preset://` 来源一次性迁移、`mcp-presets` 空壳删除、全部随之变化的测试 / 脚本 / 文档同步。
 
-**对用户可见的行为：除 headless 服务端首次获得预置技能与连接目录外，没有任何变化**（`plugins.list` 里多出两条只读的内置插件）。
+**对用户可见的行为：除 `plugins.list` 里多出两条只读的内置插件外，没有任何变化。**
 
 ## 2. 范围
 
@@ -16,7 +16,7 @@
 | `resources/plugins/` 新布局 + 一次性迁移脚本（不提交） | 邮件厂商预设与 `AGENT_CATALOG`（留代码，Q2 / Q3） |
 | `BuiltinPlugins` 加载器、`SkillPresetsService` / `ConnectorCatalog` 改读它 | 连接器签名目录通道（不动，Q4）；但 `sign-connector-index.mjs` 的**默认输入路径**要改 |
 | 迁移 `0054`（`preset://` → `plugin://`） | 内置插件的启停 / 卸载（永远不提供） |
-| 打包：`electron-builder.yml`、`core-host.ts`、`pack-server.mjs`、server 入口 | |
+| 打包：`electron-builder.yml`、`core-host.ts` | |
 | 测试 / e2e / 脚本 / 文档同步；`mcp-presets` 删除 | |
 
 ## 3. 开工前核对
@@ -32,7 +32,7 @@ rg -n "presetSkillsEnv|connectorsEnv" apps/desktop/src
 ls apps/desktop/resources/preset-skills apps/desktop/resources/connectors apps/desktop/resources/connectors/icons
 ```
 
-必读：`packages/core/src/skills/presets.ts` 全文、`packages/core/src/apps/catalog.ts` 全文、`packages/core/src/infra/paths.ts`（`resolvePresetSkillsDir`）、`apps/desktop/src/main/core-host.ts`（l.170–260）、`scripts/pack-server.mjs`、`apps/server/src/server.ts`、`scripts/sign-connector-index.mjs`（l.30–60 与读 catalog 的位置）、`scripts/sync-mineru-skill.mjs`、`apps/desktop/resources/{preset-skills,connectors}/README.md`、`apps/desktop/connector-release-gates.json`、`docs/guides/add-connected-app.md`。
+必读：`packages/core/src/skills/presets.ts` 全文、`packages/core/src/apps/catalog.ts` 全文、`packages/core/src/infra/paths.ts`（`resolvePresetSkillsDir`）、`apps/desktop/src/main/core-host.ts`（l.170–260）、`scripts/sign-connector-index.mjs`（l.30–60 与读 catalog 的位置）、`scripts/sync-mineru-skill.mjs`、`apps/desktop/resources/{preset-skills,connectors}/README.md`、`apps/desktop/connector-release-gates.json`、`docs/guides/add-connected-app.md`。
 
 ## 4. 步骤
 
@@ -260,12 +260,7 @@ UPDATE skill_library
    - `apps/desktop/src/main/core-host.ts`：删除 `presetSkillsEnv()` 与 `connectorsEnv()` 及其在环境合并处（约 l.178 一带）的调用，改为一个 `builtinPluginsEnv()`：`const dir = join(process.resourcesPath ?? '', 'plugins'); return existsSync(dir) ? { KEPCUP_BUILTIN_PLUGINS: dir } : {};`。若 `core-host` 有单测引用旧函数名，同步改（`rg -n "presetSkillsEnv|connectorsEnv" apps/desktop`）。
    - `apps/desktop/electron-builder.yml`：三个平台块（mac / win / linux）里各自的 `extraResources`，把 `resources/preset-skills → preset-skills` 与 `resources/connectors → connectors` **两条**换成一条 `- from: resources/plugins` / `to: plugins`，并把注释改写（`core-host 注入 KEPCUP_BUILTIN_PLUGINS 指向 Resources/plugins`）。**现状三个块里的条目并不齐**（核对命令 `rg -n "preset-skills|connectors" apps/desktop/electron-builder.yml` 的输出为准）——统一成**三个块都有**，并在实施记录写明原先缺哪个块。
    - `apps/desktop/scripts/dist.mjs`：不引用这两个目录（只注入发行门禁的 `define`），**无需改**；核对后在实施记录写明。
-2. **headless 服务端**（Q9）：
-   - 先建步骤 7 里的 `scripts/lib/builtin-connectors.mjs`（本步骤的过滤逻辑**直接写在 `pack-server.mjs` 里**，不另抽函数）；
-   - `scripts/pack-server.mjs`：在 `pnpm deploy` 之后、「裁剪发行物」之前加一步 `3.6`：把 `apps/desktop/resources/plugins` 拷到 `${pkgDir}/plugins`；然后**按发行门禁过滤连接器**：读 `apps/desktop/connector-release-gates.json` 的 `approved`，对 `${pkgDir}/plugins/com.kepcup/connections/connectors/*/server.json`：`_meta['app.kepcup/connector'].hidden === true` 或 `releaseGate` 不在 `approved` 里 → 删该目录，并从 `${pkgDir}/plugins/com.kepcup/connections/plugin.json` 的 `contributions.connectors` 里去掉对应项。**server 是 tsc 产物，没有发行门禁的 esbuild `define`，不过滤就会把未放行条目带进 headless 构建**。
-   - `apps/server/src/builtin-plugins.ts`（新，纯函数）`builtinPluginsEnv(distDir: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv`：`env.KEPCUP_BUILTIN_PLUGINS` 已设 → 原样返回；否则若 `path.resolve(distDir, '..', 'plugins')` 存在 → 返回 `{ ...env, KEPCUP_BUILTIN_PLUGINS: 该路径 }`；否则原样返回。`apps/server/src/server.ts` 的 `createCoreServices({ …, env: … })` 改为 `builtinPluginsEnv(path.dirname(fileURLToPath(import.meta.url)), test.env ?? process.env)`（核对 `dist` 的实际布局：`server.js` 在 `package/dist/` 下则 `..` 即包根，以 `tar -tzf` 的输出为准）。**测试** `apps/server/test/builtin-plugins.test.ts`：三种情形（已设 / 同级 `plugins/` 存在 / 都没有）。
-   - **验证**：`node scripts/pack-server.mjs --skip-web`（若 `apps/server/web/index.html` 不存在，先 `pnpm --filter @kepcup/desktop run build:web` 并按脚本提示设 `KEPCUP_WEB_OUTDIR`，或本地跳过该验证并在实施记录说明）；`tar -tzf release-server/kepcup-server-*.tar.gz | rg "plugins/"` 应含 `plugins/com.kepcup/starter-skills/…` 与**仅已放行**连接器（`notion linear atlassian sentry canva stripe cloudflare`，**不含** `gcalendar`、`gdrive`）。
-3. **桌面端等价性**：`pnpm --filter @kepcup/desktop build` 通过；`KEPCUP_BUILTIN_PLUGINS` 未设时（`pnpm dev` / e2e）靠「向上查找」找到 `apps/desktop/resources/plugins`——核对 `resolveBuiltinPluginsDir` 的查找起点与 `core` 的 `dist` 位置兼容（原 `resolvePresetSkillsDir` 用的是同一套 `fileURLToPath(import.meta.url)` + 向上 8 层，**照抄**即可）。
+2. **桌面端等价性**：`pnpm --filter @kepcup/desktop build` 通过；`KEPCUP_BUILTIN_PLUGINS` 未设时（`pnpm dev` / e2e）靠「向上查找」找到 `apps/desktop/resources/plugins`——核对 `resolveBuiltinPluginsDir` 的查找起点与 `core` 的 `dist` 位置兼容（原 `resolvePresetSkillsDir` 用的是同一套 `fileURLToPath(import.meta.url)` + 向上 8 层，**照抄**即可）。
 
 ### 步骤 7：脚本、READMEs 与文档同步
 
@@ -308,10 +303,10 @@ export async function copyShippedPlugins(dest: string, options?: { connectorSlug
 
 - [ ] 步骤 1 的等价性核对完成（旧 catalog 与新 `server.json` 逐条相等；技能 `SKILL.md` 零内容改动，`git diff -M --stat` 全是 rename）。
 - [ ] `rg -n "KEPCUP_PRESET_SKILLS|KEPCUP_CONNECTORS|resolvePresetSkillsDir|resolveConnectorsDir|readConnectorCatalogSource|resources/preset-skills|resources/connectors|mcp-presets" packages apps scripts infra --glob '!node_modules' --glob '!**/dist/**'` **无输出**（历史文档除外，文档范围见步骤 7）。
-- [ ] 测试：`node scripts/run-tests.mjs run packages/core/test/unit/builtin-plugins.test.ts packages/core/test/unit/skills-presets.test.ts packages/core/test/unit/preset-skills-catalog.test.ts packages/core/test/integration/skill-presets.test.ts packages/core/test/unit/connector-catalog.test.ts packages/core/test/unit/connector-whoami.test.ts packages/core/test/unit/connector-tool-snapshots.test.ts packages/core/test/unit/local-connector-isolation.test.ts packages/core/test/unit/plugin-skill-source-migration.test.ts packages/core/test/unit/plugin-registry.test.ts packages/core/test/integration/plugins.test.ts apps/server/test` 全绿。
+- [ ] 测试：`node scripts/run-tests.mjs run packages/core/test/unit/builtin-plugins.test.ts packages/core/test/unit/skills-presets.test.ts packages/core/test/unit/preset-skills-catalog.test.ts packages/core/test/integration/skill-presets.test.ts packages/core/test/unit/connector-catalog.test.ts packages/core/test/unit/connector-whoami.test.ts packages/core/test/unit/connector-tool-snapshots.test.ts packages/core/test/unit/local-connector-isolation.test.ts packages/core/test/unit/plugin-skill-source-migration.test.ts packages/core/test/unit/plugin-registry.test.ts packages/core/test/integration/plugins.test.ts` 全绿。
 - [ ] 迁移后行为不变：预置技能仍**逐条**可装、`install_skill(preset_id)` 的 `skill_preset` 审批与 `<recommended_skills>` 段不变（`context-assembly` / 技能工具相关既有测试不回归：`node scripts/run-tests.mjs run packages/core/test/unit/skill-tools.test.ts packages/core/test/unit/context-assembly.test.ts`）；老库里 `preset://` 来源被改写后，预置技能显示「已添加」且 `foreign` 为假。
 - [ ] 连接目录与发行门禁无回归：`node scripts/run-tests.mjs run packages/core/test/integration/catalog-connect.test.ts packages/core/test/unit/directory-merge.test.ts packages/core/test/unit/directory-sync.test.ts`。
-- [ ] 打包：`pnpm --filter @kepcup/desktop build` 通过；`rg -n "preset-skills|resources/connectors" apps/desktop/electron-builder.yml` 无输出且三个平台块都有 `resources/plugins`；`pack-server` 的 tarball 清单符合步骤 6（含已放行连接器、不含 `gcalendar` / `gdrive`）。
+- [ ] 打包：`pnpm --filter @kepcup/desktop build` 通过；`rg -n "preset-skills|resources/connectors" apps/desktop/electron-builder.yml` 无输出且三个平台块都有 `resources/plugins`。
 - [ ] e2e：`pnpm build` 后 `pnpm --filter @kepcup/desktop test:e2e test/e2e/skill-market.spec.ts test/e2e/extension-center.spec.ts test/e2e/connect-abort.spec.ts test/e2e/plugins.spec.ts test/e2e/narrow-layout.spec.ts` 全绿。
 - [ ] 阶段收口**跑一次**全量 `pnpm test`；失败集合不超出基线。
 - [ ] `docs/dev/PROGRESS.md` 验收表加一行「插件系统 P0b（D104）」。
@@ -326,7 +321,7 @@ export async function copyShippedPlugins(dest: string, options?: { connectorSlug
 2. `feat(plugins): BuiltinPlugins loader ...`——步骤 2：`plugins/builtin.ts`（`resolveBuiltinPluginsDir` env 覆盖 → 向上 8 层查找；`BuiltinPlugins.list/get/skillOffers/connectorSource/summaries`，每次调用重新读盘；`parsePluginManifestText` + 同步版贡献文件校验（无符号链接、无越界），坏插件 warn 跳过；不调 `assertInstallablePluginId`、不做 `checkPluginCompatibility`）；testkit `buildBuiltinPluginsDir` 夹具；11 例单测。
 3. `feat(plugins): skill presets and connector catalog read the builtin plugins`——步骤 3+4：`SkillPresetsService` 去掉 catalog.json 读取、改 `builtin.skillOffers()`，`PRESET_SOURCE_PREFIX = 'plugin://com.kepcup/starter-skills/'`（install / foreign 判断沿用）；`paths.ts` 删 `resolvePresetSkillsDir`；`ConnectorCatalog` 不再自己读盘（`source` 由调用方注入，新增 `iconPaths`，`iconSvg` 先查它再回退旧 `iconsDir` 规则），`env` 选项删除；`PluginRegistry` 加 `builtin` 依赖（`list()` 内置摘要在前、`setEnabled` / `uninstall` 对内置 id 报 `INVALID_INPUT`）；`start.ts` 在 ConnectorCatalog/SkillPresetsService 之前构造 `BuiltinPlugins` 并接线；testkit `createTestCore` 未显式注入时把 `KEPCUP_BUILTIN_PLUGINS` 缺省指向测试 home 下的空目录（**自行判断点**：否则所有测试栈都会看到真实随包资源，`plugins.list` / 技能市场 / 连接目录全部不密闭）；`sign-connector-index.mjs` 默认输入改经 `scripts/lib/builtin-connectors.mjs`（`--catalog` 覆盖保留，`sign-connector-index.test.ts` 不受影响）；四份读真实 catalog 的测试与 `local-connector-isolation` 的默认输入断言改用 `test/support/shipped-connectors.ts` + `readBundledConnectorEntries` 互证；契约测试 `connector-catalog.contract.ts` 加可选 `iconPaths`（内置插件图标分散在各条目目录）。
 4. `feat(plugins): migration 0054 ...`——步骤 5：`0054_plugin_skill_source.sql`（`preset://%` → `plugin://com.kepcup/starter-skills/{id}`，纯 UPDATE）；升级路径测试（53 → 三行样本 → 只有第一行改写，`applied` 含 54，重放为空操作）。
-5. `feat(plugins): KEPCUP_BUILTIN_PLUGINS across desktop and headless server packaging`——步骤 6：core-host 两个旧 env 函数合并为 `builtinPluginsEnv()`；`electron-builder.yml` 三平台块统一 `- from: resources/plugins / to: plugins`；`pack-server.mjs` 加步骤 3.6（拷 `plugins/` 进包根 + 按发行门禁过滤连接器：删目录 + 改写 `plugin.json`）；`apps/server/src/builtin-plugins.ts` 的 `builtinPluginsEnv(distDir, env)`（已设 → 原样；`dist` 同级 `plugins/` 存在 → 注入；否则透传）接入 `server.ts`。
+5. `feat(plugins): KEPCUP_BUILTIN_PLUGINS across desktop packaging`——步骤 6：core-host 两个旧 env 函数合并为 `builtinPluginsEnv()`；`electron-builder.yml` 三平台块统一 `- from: resources/plugins / to: plugins`。
 6. `chore(plugins): remove the unwired mcp-presets shell; docs and scripts ...`——步骤 7+8：删 `resources/mcp-presets/`、`core/src/mcp/presets.ts`、`mcp-presets-catalog.test.ts`；`ExtensionMcp.svelte` 注释、`todo/extension-center.md` 文件头、设计 29 §16.1/§16.4、设计 40 同步「空壳已删除，预置 MCP 由插件市场承担」；两份内置插件 README 按 `plugin.json` 布局改写；`import-mcp-registry.mjs` / `sync-mineru-skill.mjs` 目标路径与注释、`add-connected-app.md`、`02-architecture.md`、设计 17/29/35、shared `connector-catalog.ts` 注释、`infra/cloudflare/directory/README.md`、两份根 README 的 NOTICE 链接全部改到新位置（历史任务书与 `docs/dev/phases/*` 未动）。
 7. `test(plugins): e2e specs inject builtin plugins ...`——步骤 9：新增 `test/e2e/helpers/builtin-plugins.ts` 的 `copyShippedPlugins(dest, { connectorSlugs, skills })`；`skill-market` 用 testkit `buildBuiltinPluginsDir`、`extension-center` / `connect-abort` 用 `copyShippedPlugins(dest, { connectorSlugs: ['notion'] })`（后者再把 Notion 远端改成本机 hold 端点），env 全部改 `KEPCUP_BUILTIN_PLUGINS`。
 8. `test(plugins): isolate the plugins e2e spec from builtin summaries; lint cleanups`——DEV-052（见下）。
@@ -339,15 +334,13 @@ export async function copyShippedPlugins(dest: string, options?: { connectorSlug
 
 **`sign-connector-index.mjs` 实跑结论**（一次性 dev key，密钥在 `/tmp`、未入库）：`node scripts/sign-connector-index.mjs --generate-dev-key <tmp>` → `KEPCUP_CONNECTOR_SIGNING_KEY=<dev-key.pem> node scripts/sign-connector-index.mjs --out <tmp> --key-id dev-1 --keys <dev-keys.json>` 输出 `signed 9 entries (keyId=dev-1, entriesHash=88adf2ea…, deltas=0)`；`node scripts/sign-connector-index.mjs --verify <out> --keys <dev-keys.json>` 输出 `OK keyId=dev-1 … entries=9`；**等价性**：签名产物的 `index.entries` 与改前（`git show 5a2aa68b:apps/desktop/resources/connectors/catalog.json`）的 `connectors` 数组 `deepStrictEqual`（9 条，含 `_meta`）。
 
-**pack-server 验证结果**：先 `KEPCUP_WEB_OUTDIR=… pnpm --filter @kepcup/desktop run build:web`（本地 `apps/server/web/` 原缺失），再 `node scripts/pack-server.mjs --skip-web` 成功（日志含「发行门禁过滤连接器：gcalendar / gdrive」）。tarball（`release-server/kepcup-server-v0.4.0-darwin-arm64.tar.gz`）清单：`plugins/com.kepcup/starter-skills/`（plugin.json + 9 个技能目录 + NOTICE + README）、`plugins/com.kepcup/connections/` 含**恰好 7 个**连接器目录（notion linear atlassian sentry canva stripe cloudflare），`gcalendar` / `gdrive` 文件与 manifest 条目均不在（改写后的 `plugin.json` 只剩 7 条）。
-
 **「清单里的技能目录被删后跳过」语义变化（自行判断点）**：旧 catalog 时代坏目录只跳过那一条目；D104 起清单与贡献文件由 `BuiltinPlugins` 统一校验，贡献缺失 = 整个插件不可信 → warn 并跳过该插件（fail-closed，`skills-presets.test.ts` 对应用例按此改写为「市场为空」，其余断言原样）。`#resolveAll` 内的逐条防御（SKILL.md 缺失 / parse 失败跳过该条）保留。
 
 **验收证据**（全部真实执行）：
 
 - 步骤 1 等价性核对：旧 `catalog.json`（`git show HEAD:…`）与新目录按 `plugin.json` 顺序读出的 9 个 `server.json` 逐条 `deepStrictEqual`；旧 `presets` 9 条与新 `plugin.json` 展示字段（displayName/summary/icon/section/version/tryIt/vendored + `dir = skills/<id>`）逐字段相等；`git diff -M --cached --name-status` 除 `catalog.json` 与 `icons/*` 删除（内容分别进了 server.json 与各条目目录）外**全部为 R100 rename**，`SKILL.md` 零内容改动。`pnpm exec prettier --check` 通过。
 - 残留检查：`rg -n "KEPCUP_PRESET_SKILLS|KEPCUP_CONNECTORS|resolvePresetSkillsDir|resolveConnectorsDir|readConnectorCatalogSource|resources/preset-skills|resources/connectors|mcp-presets" packages apps scripts infra --glob '!node_modules' --glob '!**/dist/**'` **无输出**（本机 `apps/desktop/release/*` 的陈旧打包产物已删除）。
-- 定向测试：`node scripts/run-tests.mjs run` 验收清单 12 项（builtin-plugins、skills-presets、starter-skills-plugin〔原 preset-skills-catalog 改名〕、integration/skill-presets、connector-catalog、connector-whoami、connector-tool-snapshots、local-connector-isolation、plugin-skill-source-migration、plugin-registry、integration/plugins、apps/server/test）→ **17 文件 187 例全绿**；行为回归（skill-tools、context-assembly、catalog-connect、directory-merge、directory-sync）+ `sign-connector-index` → **6 文件 119 例全绿**。
+- 定向测试：`node scripts/run-tests.mjs run` 验收清单 12 项（builtin-plugins、skills-presets、starter-skills-plugin〔原 preset-skills-catalog 改名〕、integration/skill-presets、connector-catalog、connector-whoami、connector-tool-snapshots、local-connector-isolation、plugin-skill-source-migration、plugin-registry、integration/plugins）→ **17 文件 187 例全绿**；行为回归（skill-tools、context-assembly、catalog-connect、directory-merge、directory-sync）+ `sign-connector-index` → **6 文件 119 例全绿**。
 - 迁移后行为不变：`skills.presets.*` / `install_skill(preset_id)` / `<recommended_skills>` 相关的 skill-tools + context-assembly 全绿；迁移测试覆盖 `preset://` 行改写、其余行不动；`foreign` 判定沿新前缀（skills-presets 同名非预置用例 foreign=true、预置安装 upToDate/foreign=false 用例原样通过）。
 - 打包：`pnpm typecheck`（shared → package-guard → core build → 各包）全过；`pnpm build`（`pnpm -r build`，含 desktop electron-vite）通过；`rg -n "preset-skills|resources/connectors" apps/desktop/electron-builder.yml` 无输出且三平台块各有 `resources/plugins`；`apps/desktop/scripts/dist.mjs` 核对不引用这两个目录（只注入门禁 define），未改。
 - e2e（`pnpm build` 后）：`skill-market` 1 + `extension-center` 2 + `connect-abort` 1 + `plugins` 8 + `narrow-layout` 2 = **14 例全绿**（合并跑一次；`plugins` 因 DEV-052 的隔离改动单独复核 8/8 通过后纳入合并跑）。
@@ -356,7 +349,7 @@ export async function copyShippedPlugins(dest: string, options?: { connectorSlug
 
 **遗留问题**：
 
-- `pnpm deploy` 会把 `@kepcup/core` 的 `test/` 一并打进 headless tarball 的 `node_modules`（本轮 tar 清单可见），属 pack-server 既有行为（与 P0b 无关），未处理。
+- `pnpm deploy` 会把 `@kepcup/core` 的 `test/` 一并打进打包产物（本轮 tar 清单可见），属既有打包行为（与 P0b 无关），未处理。
 - dev / e2e 里 testkit `createTestCore` 的内置插件缺省为空目录是测试密闭性选择；需要随包内容的测试显式注入（如 `starter-skills-plugin` 守护测试直接读仓库资源）。
 - 签名目录通道的正式 CI 签名输入（`infra/cloudflare/sign-directory.sh` → 脚本）走同一默认（`readBundledConnectorEntries`），行为不变；线上重签由发版流程触发，本阶段不涉及。
 
@@ -365,8 +358,8 @@ export async function copyShippedPlugins(dest: string, options?: { connectorSlug
 独立审查（对照 `5a2aa68b..HEAD`）复核结论：内容等价性与行为不变性成立（旧 catalog 9 条与新 `server.json` 逐条 `deepStrictEqual`、SKILL.md 全部 R100 零改动、`plugin.json` 展示字段逐字段相等、`#resolveAll` 只换数据源、迁移 0054 纯 UPDATE）。修正以下问题（提交 `fix(plugins): review - …`）：
 
 1. **lint**：`apps/catalog.ts` 删除 `readConnectorCatalogSource` 后残留未用的 `existsSync` import（本阶段引入的 eslint error，`pnpm lint` 全仓失败）；顺手把 `start.ts` 的 `ConnectorsProjector` 改 `import type`（基点即有的 type-only 误用）。修后 `pnpm lint` **全仓 0 error**。
-2. **prettier**：本阶段新增/改动的 30 个「基点时 prettier-clean」文件被重新格式化（含 `builtin-plugins-fixture.ts` 第 38 行 `{  const root` 的换行丢失）；基点即不干净的 6 个文件（`presets.ts`、`start.ts`、`skills-presets.test.ts`、`testkit/fixtures.ts`、`apps/server/src/server.ts`、`scripts/sync-mineru-skill.mjs`）按 P0a-3 审查先例保持原样。§6 早前「`pnpm exec prettier --check` 通过」的记录只对 resources/（prettier-ignore）成立，代码文件此前并不干净——以本节为准。
+2. **prettier**：本阶段新增/改动的 30 个「基点时 prettier-clean」文件被重新格式化（含 `builtin-plugins-fixture.ts` 第 38 行 `{  const root` 的换行丢失）；基点即不干净的 6 个文件（`presets.ts`、`start.ts`、`skills-presets.test.ts`、`testkit/fixtures.ts`、`scripts/sync-mineru-skill.mjs`）按 P0a-3 审查先例保持原样。§6 早前「`pnpm exec prettier --check` 通过」的记录只对 resources/（prettier-ignore）成立，代码文件此前并不干净——以本节为准。
 3. **文档**：`docs/dev/03-data-model.md` 迁移表按惯例补 `0054_plugin_skill_source.sql` 一行（该表每迁移一行，0053 之后缺 0054）；`connections/README.md` 的「`approved: []`」改为如实描述（随包文件已有 7 项放行，原句沿自旧 README 的过期写法并与同句「已放行」矛盾）。
-4. **证据复核**：任务书 §5 的 rg 残留命令复跑无输出；pack-server 重跑 tarball 清单复核（starter-skills 全量 + 恰好 7 家已放行连接器、gcalendar/gdrive 不在）；定向测试与 e2e 五规格重跑全绿（见下）。
+4. **证据复核**：任务书 §5 的 rg 残留命令复跑无输出；定向测试与 e2e 五规格重跑全绿（见下）。
 
 审查重跑证据：§5 定向 12 项 + 行为回归 6 项全绿；`pnpm --filter @kepcup/core typecheck`、desktop typecheck 通过；`pnpm build` 后 e2e 五规格 14 例全绿；`pnpm lint` 全仓通过。

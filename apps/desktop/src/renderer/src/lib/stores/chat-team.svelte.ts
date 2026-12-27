@@ -18,6 +18,7 @@ import { messageVisibility } from './message-visibility.svelte';
 import { t } from '$lib/i18n';
 import { isPreviewableMessage, latestPreviewMessage } from '../features/chats/message-preview';
 import { teamContext } from '../features/team/team-context.svelte';
+import { forgetChatPaneViewState } from '../features/chats/conversation-view-state';
 
 /**
  * 聊天 store 的团队切片（T7 步骤 3，62.04 §7 多源化）：每个已融合团队来源
@@ -426,6 +427,8 @@ class TeamChatsState {
         conn.onEvent('conversation.deleted', (payload) => {
           const data = payload as { id: string };
           this.forgetConversation(source, data.id);
+          // 团队会话删除：它的会话内视图缓存一并丢弃。
+          forgetChatPaneViewState(data.id);
         }),
       );
       this.#unsubscribers.push(

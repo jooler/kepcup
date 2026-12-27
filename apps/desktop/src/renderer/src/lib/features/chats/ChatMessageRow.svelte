@@ -50,6 +50,7 @@
     isExchangeConversation,
     teamMessageSide,
   } from './exchange-message';
+  import { COMPACT_AVATAR_SIZE_CLASS, COMPACT_AVATAR_SPACER_CLASS } from './message-avatar-column';
   import { teamDirectChatOf, teamDirectCollabSemanticsOf } from './team-direct-chat';
   import { teamBotModeOf } from '$lib/features/team/team-bots.svelte';
   import MessageAttachments from './MessageAttachments.svelte';
@@ -223,6 +224,18 @@
     teamDirectSelfMember?.displayName ?? settingsStore.userDisplayName,
   );
   /**
+   * 消息行的头像槽位（占位）类：与模板里实际渲染头像的分支一一对应——交换
+   * 会话两侧 40px（size-10），团队对端成员 / 公共 Bot 直聊的自己 / 项目组 Bot
+   * 28px（size-7）。隐藏消息占位与提示行镜像共用它，列宽不会塌。
+   */
+  const rowAvatarSpacerClass = $derived(
+    exchangeChat
+      ? EXCHANGE_AVATAR_SPACER_CLASS
+      : teamPeer !== null || teamDirectSelfSenderId !== null || (!isUser && isProjectChat)
+        ? COMPACT_AVATAR_SPACER_CLASS
+        : null,
+  );
+  /**
    * 提示行镜像消息行的头像槽位：带头像的消息（交换会话 / 团队对端成员 /
    * 公共 Bot 直聊的自己 / 项目组 Bot）在提示行留同尺寸占位，使「来自 X」等
    * 提示与气泡列左右对齐保持一致（提示行列宽与气泡列同为 chat-flow-width /
@@ -231,8 +244,8 @@
   const hintsAvatarClass = $derived(
     exchangeChat
       ? EXCHANGE_AVATAR_SIZE_CLASS
-      : teamPeer !== null || teamDirectSelfSenderId !== null || (!isUser && isProjectChat)
-        ? 'size-7'
+      : rowAvatarSpacerClass !== null
+        ? COMPACT_AVATAR_SIZE_CLASS
         : null,
   );
   /** T10 预留：分身代回（origin='avatar'）的气泡徽标数据；非分身消息为 null。 */
@@ -613,8 +626,8 @@
 >
   {#if isHidden}
     <div class="flex w-full {EXCHANGE_ROW_GAP_CLASS} {userSide ? 'flex-row-reverse' : 'flex-row'}">
-      {#if exchangeChat}
-        <div class={EXCHANGE_AVATAR_SPACER_CLASS} aria-hidden="true"></div>
+      {#if rowAvatarSpacerClass !== null}
+        <div class={rowAvatarSpacerClass} aria-hidden="true"></div>
       {/if}
       <div
         class="w-full rounded-sm py-1 text-left opacity-50 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
@@ -662,13 +675,13 @@
       {:else if teamPeer !== null}
         <!-- 团队对端成员消息（T5）：左侧成员头像（连排只有第一条带，其余留占位对齐）。 -->
         {#if merge.above}
-          <div class="mt-0.5 size-7 shrink-0" aria-hidden="true"></div>
+          <div class="mt-0.5 {COMPACT_AVATAR_SPACER_CLASS}" aria-hidden="true"></div>
         {:else}
           <MemberAvatar
             name={teamPeerName}
             avatar={teamPeerMember?.avatar ?? null}
             state={teamPeerMember?.state ?? null}
-            class="mt-0.5 size-7"
+            class="mt-0.5 {COMPACT_AVATAR_SIZE_CLASS}"
             testId="member-avatar"
           />
         {/if}
@@ -676,13 +689,13 @@
         <!-- 团队公共 Bot 直聊的用户消息（2026-11）：右侧发送者（= 自己）头像
              做来源标记；连排只有第一条带，其余留占位对齐（与对端成员一致）。 -->
         {#if merge.above}
-          <div class="mt-0.5 size-7 shrink-0" aria-hidden="true"></div>
+          <div class="mt-0.5 {COMPACT_AVATAR_SPACER_CLASS}" aria-hidden="true"></div>
         {:else}
           <MemberAvatar
             name={teamDirectSelfName}
             avatar={teamDirectSelfMember?.avatar ?? null}
             state={teamDirectSelfMember?.state ?? null}
-            class="mt-0.5 size-7"
+            class="mt-0.5 {COMPACT_AVATAR_SIZE_CLASS}"
             testId="member-avatar-self"
           />
         {/if}
@@ -694,7 +707,7 @@
           accentColor={senderBot?.accentColor ?? null}
           mask={senderBot?.avatarMask ?? null}
           padding={senderBot?.avatarPadding ?? null}
-          class="mt-0.5 size-7 shrink-0"
+          class="mt-0.5 {COMPACT_AVATAR_SPACER_CLASS}"
           animated={false}
           testId="bot-avatar"
         />

@@ -1,6 +1,7 @@
 import { messagePreviewText, type Conversation, type Message } from '@kepcup/shared';
 import { releaseFocusBeforeHide, restoreFocusAfterOverlay } from '$lib/focus-release';
 import { core } from '$lib/rpc/client.svelte';
+import { ConversationViewStash } from './conversation-view-stash';
 import { sortBotPairs, type BotPairItem } from '../features/bot-pairs/bot-pairs-view';
 
 interface BotPairWireItem {
@@ -29,7 +30,8 @@ function isRemoteScopedPair(conversation: Pick<Conversation, 'pairKey'>): boolea
  * - `conversation.updated`（新配对会话建立 / 元数据变化）与 `delegation.updated`
  *   （进行中委托数变化）合并去抖后重拉。
  * - `openConversationId` 是主区详情覆盖层的开关（ChatsArea 渲染 BotPairView），
- *   与委派详情互斥由调用方 / chat.select 关闭。
+ *   与委派详情互斥由调用方处理；按会话缓存（park / restore）：切到别的会话再切回来
+ *   恢复，显式返回或会话消失才丢弃（docs/design/12-ui-layout.md「会话内二级视图与状态缓存」）。
  */
 export class BotPairsState {
   pairs = $state<BotPairItem[]>([]);
@@ -37,6 +39,8 @@ export class BotPairsState {
   openConversationId = $state<string | null>(null);
   /** 打开前持有焦点的元素（下层马上会被 inert + aria-hidden，已先移走），返回时归还。 */
   #focusReturn: HTMLElement | null = null;
+  /** 离开会话时正打开的配对会话详情（按会话缓存）。 */
+  readonly #parked = new ConversationViewStash<string>();
   #started = false;
   #pulling: Promise<void> | null = null;
   #refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -171,6 +175,44 @@ export class BotPairsState {
     const target = options.restoreFocus === true ? this.#focusReturn : null;
     this.#focusReturn = null;
     restoreFocusAfterOverlay(target);
+  }
+
+  /**
+   * 离开会话（切换会话 / 主区卸载）：打开着的配对会话详情收进缓存，切回该会话时恢复。
+   * 不归还焦点。
+   */
+  park(conversationId: string): void {
+    if (this.openConversationId === null) return;
+    this.#parked.put(conversationId, this.openConversationId);
+    this.openConversationId = null;
+    this.#focusReturn = null;
+  }
+
+  /** 回到某个会话：恢复它离开时打开的配对会话详情（若有）。 */
+  restore(conversationId: string | null): void {
+    if (conversationId === null || this.openConversationId !== null) return;
+    const id = this.#parked.take(conversationId);
+    if (id === null) return;
+    this.#focusReturn = null;
+    this.openConversationId = id;
+  }
+
+  /**
+   * 会话消失（删除 / 归档 / 关闭）：丢弃它的缓存。`active` 表示当前显示的就是这个会话
+   * （chat.close 清空当前会话）——它的详情层也一并关闭。
+   */
+  forgetConversation(conversationId: string, active = false): void {
+    this.#parked.forget(conversationId);
+    if (!active || this.openConversationId === null) return;
+    this.openConversationId = null;
+    this.#focusReturn = null;
+  }
+
+  /** 身份切换 / 登出：清空缓存并关掉当前详情层。 */
+  clear(): void {
+    this.#parked.clear();
+    this.openConversationId = null;
+    this.#focusReturn = null;
   }
 }
 

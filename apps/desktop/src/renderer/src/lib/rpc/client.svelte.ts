@@ -58,8 +58,8 @@ class CoreConnection {
   }
 
   /**
-   * Web 模式启动（D102 修订）：先探测服务器认证模型——账号密码模式（headless
-   * 直连默认）走 AuthedWsTransport（登录 Cookie 会话），配对模式（公共中转 /
+   * Web 模式启动：先探测服务器认证模型——账号密码模式（默认）走
+   * AuthedWsTransport（登录 Cookie 会话），配对模式（公共中转 /
    * --auth pairing）走既有 WsTransport。探测持续到有确定答案（审查 P2：原先
    * 两次失败就永久回退配对路径）；30s 仍不可达才回退，并后台重探自愈（一旦
    * 确定是密码服务器就刷新页面进正路）。

@@ -834,3 +834,32 @@ cd infra/cloudflare/directory && npx wrangler deploy
   版本均为 1.2.1。
 - 可见性：`engines.kepcup >=0.5.12`，0.5.12 及以上客户端可在市场看到并安装 1.2.1；待发布批次
   （dashscope / volcengine-ark / mcp-feishu / reference-media）未纳入。
+
+### 邮件插件启用说明补充授权码咨询指引（5 个，2026-12-27 发布）
+
+- 为 `mail-qq` / `mail-163` / `mail-126` / `mail-aliyun` / `mail-generic` 的 `usage`（扩展中心
+  插件卡片上显示的「启用说明」）末尾统一补充「如果不知道如何获取授权码，可以向任意数字员工
+  咨询。」——与宿主 `mailInstanceFields()` 里「授权码」字段描述的说明保持同一句口径；5 个
+  插件版本 1.2.1 → 1.2.2。另：该字段说明本身属宿主侧改动（core 提交 `0e1e6aef`，账号配置表单
+  里的「授权码」字段下方文案），随应用构建生效，不在插件包内。
+- 校验：5 个插件 `app-validator validate` 均 PASS（0 error / 0 warning）；各插件两次 `pack`
+  的 sha256 一致；仅改 `plugin.json` 的 `version` 与 `usage`，其余内容与 1.2.1 一致。
+- **engines 保持 `>=0.5.12`**：未新增宿主不认识的 strict 字段（只改文案与版本号），无需抬门槛。
+- 上架前对拍：线上 34 个其余包**直接从线上 R2 按索引 sha256 拉回**并逐字节校验通过
+  （sha256 / 大小 34/34 一致，R2 零重传），不重打包；发布集 = 线上 39 条中替换 5 个 mail
+  插件 1.2.1 → 1.2.2 = 39。新对象仅 5 个邮件包：
+  `mail-qq` `0df55d1fd50ca4ef01ea9450a9f36c3e1370560ec28983940ab95be13d7df8bc`（3,550 B）、
+  `mail-163` `e441e8e8e6c00dd568a841ff7d0386b9ad1c2037d47a5ca89c5a5c6a662c8f72`（3,529 B）、
+  `mail-126` `acdd3fc72732e670e38cb2e6c1c3dfc0d074a7ed176caee4462e6ba9751daeba`（3,527 B）、
+  `mail-aliyun` `2394e00805f798df74a9c4730936092e8a4bab5794fe5ec643c654cf432c6ff3`（4,567 B）、
+  `mail-generic` `df8a2edd504ef19d61a639abc8955be22aa11f6fa698fe223a6065d092b9f716`（3,479 B）。
+  1.2.1 旧对象保留在 R2 但不再入索引。其余条目仅 `updatedAt` 随签名集合文件 mtime 变化。
+- 签名索引 `generatedAt=2026-12-27T13:45:11.693Z`（严格递增、39 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 5 包后
+  `wrangler deploy`（`infra/cloudflare/directory`）上线：`Uploaded kepcup-directory`、
+  `dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker version
+  `fd25e953-f5dd-447e-9421-963e53f18faf`。线上索引与 `.sig` 拉回与签名产物逐字节一致、
+  `--verify` 通过；**39 个包逐一 sha256 / 大小复核通过**（39 ok / 0 fail），线上 5 个邮件插件
+  版本均为 1.2.2。
+- 可见性：`engines.kepcup >=0.5.12`，0.5.12 及以上客户端可在市场看到并安装 1.2.2；待发布批次
+  （dashscope / volcengine-ark / mcp-feishu / reference-media）未纳入。

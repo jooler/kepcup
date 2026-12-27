@@ -3,6 +3,8 @@ import {
   APP_RPC_METHODS,
   PLATFORM_EVENT_NAMES,
   PLATFORM_RPC_METHODS,
+  REMOTE_BOT_ID_MAX_CHARS,
+  REMOTE_BOT_NAME_MAX_CHARS,
   TEAM_DIRECTORY_RPC_METHODS,
   TEAM_EVENT_NAMES,
   TEAM_RPC_METHODS,
@@ -11,10 +13,13 @@ import {
   teamDirectoryBotCardSchema,
   teamDirectoryDelegateInputSchema,
   teamDirectoryListBotsOutputSchema,
+  teamDirectoryMessageBotInputSchema,
   teamDirectoryStatusInputSchema,
   teamDirectoryStatusOutputSchema,
   teamEventSchemas,
   teamLocalBotsReportInputSchema,
+  teamMessageInboundInputSchema,
+  teamRemoteMessageInputSchema,
   teamRpcMethodSchemas,
 } from '../../src/index.js';
 
@@ -47,6 +52,7 @@ describe('teamDirectory contracts（跨实例 Bot 发现）', () => {
       'teamDirectory.delegate',
       'teamDirectory.cancelDelegation',
       'teamDirectory.delegationStatus',
+      'teamDirectory.messageBot',
     ]);
     expect(rpcMethodSchemas['teamDirectory.listBots']).toBeDefined();
     expect(
@@ -112,6 +118,7 @@ describe('teamDirectory contracts（跨实例 Bot 发现）', () => {
       'team.bots.localBots.report',
       'team.bots.localDelegations.pending',
       'team.bots.localDelegations.report',
+      'team.bots.remoteMessage',
     ] as const) {
       expect(TEAM_RPC_METHODS).toContain(name);
       expect(teamRpcMethodSchemas[name]).toBeDefined();
@@ -122,13 +129,18 @@ describe('teamDirectory contracts（跨实例 Bot 发现）', () => {
       'teamDelegation.inbound',
       'teamDelegation.inboundCancel',
       'teamDelegation.localBots',
+      'teamMessage.inbound',
     ] as const) {
       expect(PLATFORM_RPC_METHODS).toContain(name);
       expect(rpcMethodSchemas[name]).toBeDefined();
       expect(APP_RPC_METHODS).not.toContain(name);
     }
     expect(TEAM_EVENT_NAMES).toEqual(
-      expect.arrayContaining(['team.remoteDelegation', 'team.localDelegation']),
+      expect.arrayContaining([
+        'team.remoteDelegation',
+        'team.localDelegation',
+        'team.localMessage',
+      ]),
     );
     expect(platformEventSchemas['platform.teamDelegation']).toBeDefined();
     expect(platformEventSchemas['platform.localBotsChanged']).toBeDefined();
@@ -163,6 +175,24 @@ describe('teamDirectory contracts（跨实例 Bot 发现）', () => {
         reason: '用户取消',
       }).success,
     ).toBe(true);
+    expect(
+      teamEventSchemas['team.localMessage'].safeParse({
+        memberId: 'mbr_1',
+        targetBotId: 'bot_local',
+        fromBotId: 'bot_team',
+        fromBotName: '团队乙',
+        message: '对齐一下',
+      }).success,
+    ).toBe(true);
+    expect(
+      teamEventSchemas['team.localMessage'].safeParse({
+        memberId: 'mbr_1',
+        targetBotId: 'bot_local',
+        fromBotId: 'bot_team',
+        fromBotName: '团队乙',
+        message: '',
+      }).success,
+    ).toBe(false);
   });
 
   it('localBots.report：不接受 memberId；200 个上限、单字段 1000、帧 256KB', () => {
@@ -210,5 +240,106 @@ describe('teamDirectory contracts（跨实例 Bot 发现）', () => {
     expect(teamLocalBotsReportInputSchema.safeParse({ revision: 1, bots: heavy }).success).toBe(
       false,
     );
+  });
+
+  it('跨实例消息来源字段：from.botId / fromBotId ≤ 200、from.name / fromBotName ≤ 100（契约层拒绝超长）', () => {
+    const maxId = 'b'.repeat(REMOTE_BOT_ID_MAX_CHARS);
+    const maxName = 'n'.repeat(REMOTE_BOT_NAME_MAX_CHARS);
+    const longId = 'b'.repeat(REMOTE_BOT_ID_MAX_CHARS + 1);
+    const longName = 'n'.repeat(REMOTE_BOT_NAME_MAX_CHARS + 1);
+
+    // 上限内通过。
+    expect(
+      teamRemoteMessageInputSchema.safeParse({
+        botId: 'bot_team',
+        message: '你好',
+        from: { botId: maxId, name: maxName },
+      }).success,
+    ).toBe(true);
+    expect(
+      teamDirectoryMessageBotInputSchema.safeParse({
+        server: 'srv_a',
+        botId: 'bot_team',
+        message: '你好',
+        from: { botId: maxId, name: maxName },
+      }).success,
+    ).toBe(true);
+    expect(
+      teamMessageInboundInputSchema.safeParse({
+        serverHash: 'srv_a',
+        targetBotId: 'bot_local',
+        fromBotId: maxId,
+        fromBotName: maxName,
+        message: '你好',
+      }).success,
+    ).toBe(true);
+
+    // 超出上限拒绝：成员 RPC / 端口 B / 平台方法 / 团队事件四处口径一致。
+    expect(
+      teamRemoteMessageInputSchema.safeParse({
+        botId: 'bot_team',
+        message: '你好',
+        from: { botId: longId, name: '甲' },
+      }).success,
+    ).toBe(false);
+    expect(
+      teamRemoteMessageInputSchema.safeParse({
+        botId: 'bot_team',
+        message: '你好',
+        from: { botId: 'local-1', name: longName },
+      }).success,
+    ).toBe(false);
+    expect(
+      teamDirectoryMessageBotInputSchema.safeParse({
+        server: 'srv_a',
+        botId: 'bot_team',
+        message: '你好',
+        from: { botId: longId, name: '甲' },
+      }).success,
+    ).toBe(false);
+    expect(
+      teamDirectoryMessageBotInputSchema.safeParse({
+        server: 'srv_a',
+        botId: 'bot_team',
+        message: '你好',
+        from: { botId: 'local-1', name: longName },
+      }).success,
+    ).toBe(false);
+    expect(
+      teamMessageInboundInputSchema.safeParse({
+        serverHash: 'srv_a',
+        targetBotId: 'bot_local',
+        fromBotId: longId,
+        fromBotName: '甲',
+        message: '你好',
+      }).success,
+    ).toBe(false);
+    expect(
+      teamMessageInboundInputSchema.safeParse({
+        serverHash: 'srv_a',
+        targetBotId: 'bot_local',
+        fromBotId: 'bot_team',
+        fromBotName: longName,
+        message: '你好',
+      }).success,
+    ).toBe(false);
+    expect(
+      teamEventSchemas['team.localMessage'].safeParse({
+        memberId: 'mbr_1',
+        targetBotId: 'bot_local',
+        fromBotId: 'bot_team',
+        fromBotName: longName,
+        message: '你好',
+      }).success,
+    ).toBe(false);
+    expect(
+      teamEventSchemas['team.localMessage'].safeParse({
+        memberId: 'mbr_1',
+        targetBotId: 'bot_local',
+        fromBotId: longId,
+        fromBotName: '团队乙',
+        message: '你好',
+      }).success,
+    ).toBe(false);
   });
 });

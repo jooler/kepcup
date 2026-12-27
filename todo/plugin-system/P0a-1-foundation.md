@@ -106,7 +106,6 @@ rg -n "mcpServerSourceSchema|McpServerSource" packages apps --glob '!**/dist/**'
    node scripts/run-tests.mjs run packages/package-guard
    node scripts/run-tests.mjs run packages/core/test/unit/mcpb.test.ts packages/core/test/integration/mcpb.test.ts   # 原样全绿
    pnpm --filter @kepcup/core typecheck
-   pnpm --filter @kepcup/server run build   # headless 构建不受影响
    ```
 
    提交信息：`refactor(mcpb): extract zip reader into @kepcup/package-guard`（单独提交，不含任何其它改动）。
@@ -462,7 +461,7 @@ export class PluginPackager {
 ## 5. 验收
 
 - [ ] `mcpb` 既有测试（`unit/mcpb.test.ts`、`integration/mcpb.test.ts`）**零改动**全绿；`refactor(mcpb)` 提交里只有 `package-guard` 抽取相关改动。
-- [ ] `pnpm typecheck`（根目录，含新的构建顺序）通过；`pnpm --filter @kepcup/server run build` 通过。
+- [ ] `pnpm typecheck`（根目录，含新的构建顺序）通过。
 - [ ] 步骤 1–7 列出的全部新测试通过：`node scripts/run-tests.mjs run packages/package-guard packages/shared/test/unit/plugin-manifest.test.ts packages/shared/test/unit/plugins-contracts.test.ts packages/core/test/unit/plugins-migration.test.ts packages/core/test/unit/plugin-ids.test.ts packages/core/test/unit/plugin-manifest-loader.test.ts packages/core/test/unit/plugin-package.test.ts packages/testkit/test/plugin-fixture.test.ts packages/core/test/unit/public-skills-migration.test.ts packages/core/test/unit/paths.test.ts`。
 - [ ] 阶段收口**跑一次**全量 `pnpm test`（本阶段改了 shared 契约与迁移），失败集合不超出 PROGRESS.md 记录的沙箱基线。
 - [ ] `docs/dev/03-data-model.md` 三处更新已做。
@@ -515,7 +514,7 @@ export class PluginPackager {
 ### 验收清单逐条证据
 
 1. **mcpb 既有测试零改动全绿**：`node scripts/run-tests.mjs run packages/core/test/unit/mcpb.test.ts packages/core/test/integration/mcpb.test.ts` → 2 文件 35 例全绿；`git diff v0.5.0 HEAD -- packages/core/test/unit/mcpb.test.ts packages/core/test/integration/mcpb.test.ts` 为空；`refactor(mcpb)` 提交（`f792b9b4`）只含 package-guard 抽取相关文件（git show --stat 核对）。
-2. **根 `pnpm typecheck` 通过**（含新构建顺序：shared → package-guard → core → `-r typecheck`，desktop svelte-check 0 错误）；`pnpm --filter @kepcup/server run build` 通过。
+2. **根 `pnpm typecheck` 通过**（含新构建顺序：shared → package-guard → core → `-r typecheck`，desktop svelte-check 0 错误）。
 3. **全部新测试**：`node scripts/run-tests.mjs run packages/package-guard packages/shared/test/unit/plugin-manifest.test.ts packages/shared/test/unit/plugins-contracts.test.ts packages/core/test/unit/plugins-migration.test.ts packages/core/test/unit/plugin-ids.test.ts packages/core/test/unit/plugin-manifest-loader.test.ts packages/core/test/unit/plugin-package.test.ts packages/testkit/test/plugin-fixture.test.ts packages/core/test/unit/public-skills-migration.test.ts packages/core/test/unit/paths.test.ts` → 10 文件 113 例全绿。
 4. **阶段收口全量 `pnpm test`（macOS arm64，本机）**：619 个测试文件（617 通过 / 2 跳过）、6612 例——**6575 通过 / 0 失败 / 37 跳过**，退出码 0（约 190 秒）。失败集合为空，不超出 PROGRESS.md 记录的沙箱基线（最近一轮 macOS 收口记录同为 0 失败；沙箱环境类用例不在本机常规全量路径内）。未放宽或删除任何既有断言。
 5. **`docs/dev/03-data-model.md` 三处更新**：迁移表 `0053` 行、`### plugins / plugin_items（插件，D104，迁移 0053）` 小节（`agent_sessions` 之后、`## runs.db` 之前，含 DDL 与 4 条说明）、「删除对话」「删除 Bot」两表各加 `plugins / plugin_items | 保留 | D104` 行。

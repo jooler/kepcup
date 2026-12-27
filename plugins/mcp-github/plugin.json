@@ -1,0 +1,65 @@
+{
+  "format_version": 1,
+  "id": "io.kepcup/mcp-github",
+  "name": "GitHub 连接",
+  "icon": "icon.svg",
+  "version": "0.1.0",
+  "description": "连接你的 GitHub 账号：通过本机 GitHub CLI（gh）读写仓库、Issue、Pull Request、Release、Actions 等，覆盖 REST / GraphQL 任意接口；支持添加多个 GitHub 连接条目（一个条目对应一个账号或主机）并分别绑定给不同 Bot。访问令牌只保存在本机密钥库，不写入设置或日志；能做什么由令牌的权限决定。",
+  "usage": "启用前请先在本机安装 GitHub CLI（macOS：brew install gh；Windows：winget install --id GitHub.cli；Linux：见官方文档 https://cli.github.com），插件不随包自带 gh。启用后还需要添加连接并勾选绑定：先在 GitHub 创建访问令牌（Personal access token，classic 或 fine-grained；常用只读 scope 为 repo、read:org，Actions 相关需要 workflow / actions:read，按需勾选），再到「扩展中心 → 已安装 → GitHub 连接 → 管理」添加连接条目（备注、主机选填默认 github.com、访问令牌）；最后在 Bot 详情展开本插件卡片勾选该 Bot 要使用的连接。可添加多个连接，分别绑定给不同 Bot。",
+  "author": {
+    "name": "KepCup",
+    "url": "https://kepcup.com"
+  },
+  "homepage": "https://kepcup.com",
+  "engines": {
+    "kepcup": ">=0.6.14"
+  },
+  "platforms": [
+    "darwin",
+    "win32",
+    "linux"
+  ],
+  "instances": [
+    "mcp"
+  ],
+  "contributions": {
+    "mcp": [
+      {
+        "kind": "mcpb",
+        "id": "github",
+        "name": "GitHub 连接",
+        "description": "访问指定的 GitHub 连接：查看仓库与用户信息、Issue、Pull Request、Release、Actions 运行、提交与分支，搜索仓库 / Issue / PR / 代码，并可通过通用接口调用其余 REST / GraphQL 能力；写入与删除类操作按你的确认执行。",
+        "file": "mcp/github.mcpb",
+        "instanceFields": [
+          {
+            "key": "note",
+            "type": "string",
+            "title": "备注",
+            "description": "选填。给这个连接起一个便于识别的备注（如「公司 GitHub」「个人账号」），Bot 会在工具描述里看到它，多连接时用于确认目标。",
+            "required": false
+          },
+          {
+            "key": "host",
+            "type": "string",
+            "title": "主机（选填）",
+            "description": "选填。GitHub 主机名，只有主机名、不带协议和路径。留空默认 github.com；GitHub Enterprise Cloud（*.ghe.com）填你的企业主机，如 acme.ghe.com；GitHub Enterprise Server 填自建主机，如 ghe.example.com。",
+            "required": false
+          },
+          {
+            "key": "token",
+            "type": "string",
+            "title": "访问令牌",
+            "description": "GitHub 访问令牌（Personal access token，classic 或 fine-grained），如 ghp_... 或 github_pat_...。只保存在本机密钥库，不写入设置或日志；插件不会读取或复用本机 gh 的登录状态。",
+            "required": true,
+            "sensitive": true
+          }
+        ]
+      }
+    ],
+    "skills": [
+      {
+        "dir": "skills/github"
+      }
+    ]
+  }
+}

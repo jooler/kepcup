@@ -59,7 +59,7 @@ export function createSshMaterializer(hosts: SshHostsService): InstanceMateriali
 }
 
 /**
- * Fail-closed stand-in for headless / team assemblies (no `sshOps`): instance creation
+ * Fail-closed stand-in for assemblies without `sshOps` (team / tests): instance creation
  * and edits report SSH_UNSUPPORTED_HOST instead of silently landing a plugin instance
  * that nothing can ever use. Removal is a no-op (nothing was ever landed; the generic
  * row / secret cleanup still runs).

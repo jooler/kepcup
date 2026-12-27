@@ -37,7 +37,7 @@ const APP_METHOD_NAMES_ARE_LITERAL: AppMethodName extends RpcMethodName
   : never = true;
 void APP_METHOD_NAMES_ARE_LITERAL;
 
-const METHOD_COUNT = 46; // README 固定契约清单逐项枚举（P0×5 + P1×6 + 好友层×7+拉黑×2 + P2×5）+ T7 名册读口 roster + 成员自助资料 updateSelf（2026-11 web 个人资料）+ 成员侧 Bot 面×8（B 方案 member-bots B1）+ 模板导入 templateImport（2026-11「+」菜单重构）+ 目录卡作答 answerSetupPath（2026-11 工作路径重构）+ 成员资料 profile / 备注列表 annotations / 私有备注 annotate（2026-11 dm 右栏）+ 跨实例委派×6（正向 3 + 反向 3）；名字不得再改动。
+const METHOD_COUNT = 47; // README 固定契约清单逐项枚举（P0×5 + P1×6 + 好友层×7+拉黑×2 + P2×5）+ T7 名册读口 roster + 成员自助资料 updateSelf（2026-11 web 个人资料）+ 成员侧 Bot 面×8（B 方案 member-bots B1）+ 模板导入 templateImport（2026-11「+」菜单重构）+ 目录卡作答 answerSetupPath（2026-11 工作路径重构）+ 成员资料 profile / 备注列表 annotations / 私有备注 annotate（2026-11 dm 右栏）+ 跨实例委派×6（正向 3 + 反向 3）；名字不得再改动。
 const EXPECTED_METHODS = [
   'team.bootstrap',
   'team.members.list',
@@ -87,6 +87,8 @@ const EXPECTED_METHODS = [
   'team.bots.localBots.report',
   'team.bots.localDelegations.pending',
   'team.bots.localDelegations.report',
+  // 跨实例自由对话（双向 message_bot）：本地 Bot → 团队 Bot 的成员 RPC。
+  'team.bots.remoteMessage',
 ];
 
 const MBR = 'mbr_01ARZ3NDEKTSV4RRFFQ69G5FAV';
@@ -356,6 +358,7 @@ describe('team event registry', () => {
       'friend.unblocked',
       'team.remoteDelegation',
       'team.localDelegation',
+      'team.localMessage',
     ]);
     const core = new Set<string>(Object.keys(rpcEventSchemas));
     for (const name of TEAM_EVENT_NAMES) expect(core.has(name), name).toBe(false);

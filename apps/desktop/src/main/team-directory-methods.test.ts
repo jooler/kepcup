@@ -37,6 +37,7 @@ function stubServers(
     }),
     cancelRemoteDelegation: async () => undefined,
     remoteDelegateStatus: async () => ({ delegations: [] }),
+    remoteMessageBot: async () => ({ botName: '团队甲' }),
     ...overrides,
   };
 }
@@ -55,6 +56,7 @@ describe('teamDirectory port B methods', () => {
       'teamDirectory.delegate',
       'teamDirectory.cancelDelegation',
       'teamDirectory.delegationStatus',
+      'teamDirectory.messageBot',
     ]);
     const spec = specs['teamDirectory.listBots'];
     await expect(spec.handle(undefined)).resolves.toEqual({ bots: [CARD] });
@@ -98,6 +100,20 @@ describe('teamDirectory port B methods', () => {
       delegations,
     });
     expect(remoteDelegateStatus).toHaveBeenCalledWith({ server: 'srv_a', delegationIds: ['d1'] });
+  });
+
+  it('messageBot maps to remoteMessageBot and returns botName', async () => {
+    const remoteMessageBot = vi.fn(async () => ({ botName: '团队甲' }));
+    const specs = teamDirectoryMethodSpecs(stubServers({ remoteMessageBot }));
+    const spec = specs['teamDirectory.messageBot'];
+    const input = {
+      server: 'srv_a',
+      botId: 'b1',
+      message: '对齐一下',
+      from: { botId: 'a1', name: '本机甲' },
+    };
+    await expect(spec.handle(input)).resolves.toEqual({ botName: '团队甲' });
+    expect(remoteMessageBot).toHaveBeenCalledWith(input);
   });
 
   it('converts TeamServers JSON errors to AppError (code preserved)', async () => {

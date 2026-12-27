@@ -33,7 +33,7 @@
 | `start_task` | 派出任务：`title`、`instruction`、`source_message_ids`、`writes`、`cwd?`、`continues_task_id?` | 先写 runs 行（`queued` = submitted）与私有 `brief` 条目、再按配额启动；返回 `running` 或 `submitted` + 排队原因；超过本轮起数报 `TASK_LIMIT_REACHED` |
 | `inject_task` | 把新指令转给进行中 / 排队中的任务 | 已在跑：经 steering 注入（`delivered`）；尚未启动：并入简报；引擎收不下（外部智能体不支持或异步拒绝 steering、执行已收尾）：条目记为 `queued`（「未送达」），对话轮可改为取消后接续重做 |
 | `cancel_task` | 取消 submitted / running 的任务 | 写 `cancel` 条目后当场结算为 `cancelled`；Bot 自己的取消不唤醒对话轮 |
-| `list_tasks` | 进行中 + `TASK_LIST_SETTLED_WINDOW_MS`（24 小时）内已结算的任务 | 平时不必调用，`<tasks>` 段已列出进行中的任务 |
+| `list_tasks` | **自己的任务是 Bot 全域（跨全部对话）**：进行中 + `TASK_LIST_SETTLED_WINDOW_MS`（24 小时）内已结算的任务；其它对话里的任务标注来源对话、只读（`可注入：否（其它对话）`）；`include_other_bots?` 追加其它 Bot 的活跃任务 | 平时不必调用，`<tasks>` 段已列出本对话进行中的任务（其它对话只给数量，要细节再调它） |
 
 - 「重新执行」= `cancel_task` + `start_task({continues_task_id})`，不设原子的 `restart`（取消在外部智能体上有时延）。
 - **路由必须留痕**：派出的任务在对话中有一张任务卡（`kind='card'`，`cardType='task'`），注入、取消、结算都会重绘它（`task.updated`）；对话轮的平台规则要求在回复里说明把消息交给了哪条任务。

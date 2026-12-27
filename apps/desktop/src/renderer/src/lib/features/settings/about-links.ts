@@ -24,30 +24,49 @@ export async function openAboutLink(key: AboutLinkKey, deps: OpenExternalLinkDep
   await openExternalLink(ABOUT_LINKS[key], deps);
 }
 
-/** GitHub Star 横幅关闭状态（设备级 UI 偏好，与其它一次性关闭提示同存 localStorage）。 */
-export const STAR_BANNER_DISMISSED_KEY = 'kepcup.about.star-banner-dismissed';
+/**
+ * Star 横幅关闭状态：仅当前应用实例的内存态（模块级），不落任何持久化存储。
+ * 实例内切换设置页仍保持已关闭；应用重启后横幅重新出现。
+ */
+let starBannerDismissed = false;
 
-export interface AboutPreferenceStorage {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
+/** 旧版本曾把关闭状态写在 localStorage 的键；现在只在初始化时清掉残留，不再读取。 */
+export const STAR_BANNER_LEGACY_STORAGE_KEY = 'kepcup.about.star-banner-dismissed';
+
+export interface AboutLegacyStorage {
+  removeItem(key: string): void;
 }
 
-/** 关闭过 Star 横幅则隐藏；localStorage 不可用 / 抛错时按未关闭处理。 */
-export function isStarBannerDismissed(storage: AboutPreferenceStorage | null | undefined): boolean {
-  if (storage === null || storage === undefined) return false;
-  try {
-    return storage.getItem(STAR_BANNER_DISMISSED_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-/** 关闭 Star 横幅并持久化；持久化失败不影响本次隐藏。 */
-export function dismissStarBanner(storage: AboutPreferenceStorage | null | undefined): void {
+/** 清理旧版本持久化的关闭标记（存储不可用 / 抛错时静默跳过）。 */
+export function clearLegacyStarBannerPreference(
+  storage: AboutLegacyStorage | null | undefined,
+): void {
   if (storage === null || storage === undefined) return;
   try {
-    storage.setItem(STAR_BANNER_DISMISSED_KEY, '1');
+    storage.removeItem(STAR_BANNER_LEGACY_STORAGE_KEY);
   } catch {
-    // 配额满 / 隐私模式：只在本会话隐藏，不阻塞关闭。
+    // 隐私模式 / 存储不可用：无残留可清。
   }
+}
+
+// 模块首次加载（渲染进程启动）时清一次旧键；之后不再碰任何存储。
+try {
+  clearLegacyStarBannerPreference(globalThis.localStorage);
+} catch {
+  // 非浏览器上下文 / 访问 localStorage 抛错：无残留可清。
+}
+
+/** 本应用实例内是否已关闭 Star 横幅（纯内存态，不读任何存储）。 */
+export function isStarBannerDismissed(): boolean {
+  return starBannerDismissed;
+}
+
+/** 关闭 Star 横幅：仅当前应用实例内生效，应用重启后恢复显示。 */
+export function dismissStarBanner(): void {
+  starBannerDismissed = true;
+}
+
+/** 复位内存态，仅供单测隔离用例（模拟应用重启）。 */
+export function resetStarBannerDismissal(): void {
+  starBannerDismissed = false;
 }

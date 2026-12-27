@@ -1,7 +1,7 @@
 import type { RpcTransport } from '@kepcup/shared';
 
 /**
- * 账号密码直连传输（D102 修订）：headless 服务端（--auth password，默认）的
+ * 账号密码直连传输：账号密码模式服务端（--auth password，默认）的
  * web 客户端通道。与 WsTransport（D96 配对 + E2E 帧）平行的另一条 web 传输：
  * 会话凭据是登录后的 HttpOnly Cookie（浏览器对同源 /rpc 升级自动携带），
  * birpc JSON 明文跑在（反代 TLS 的）WS 上。审计与 secrets 卫生规则在服务端

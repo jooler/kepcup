@@ -13,7 +13,6 @@ KepCup 怎么打包、发布到哪些渠道、用户怎么收到更新，以及�
 | Linux RHEL 9 / 10（x86_64 / aarch64） | GitHub Releases：rpm（`kepcup-<version>.x86_64.rpm`，AlmaLinux 9 基线） | 发版时手动触发 release 工作流，在 AlmaLinux 9 容器里构建，再分别在 RHEL 9/10 容器安装冒烟 | 应用内更新（electron-updater 按 rpm 安装类型更新；会弹 pkexec 要密码） |
 | Linux Flatpak（x64 / arm64） | GitHub Releases：`.flatpak` bundle（freedesktop 26.08 运行时） | 发版时手动触发 release 工作流构建；不上 Flathub（见下文） | 由 Flatpak 渠道更新（重新安装新 bundle）；应用内更新关闭 |
 | Linux Snap（x64 / arm64） | GitHub Releases：`.snap`（core24，classic） | 发版时手动触发 release 工作流用 snapcraft 构建；不自动上架 Snap Store | 由 snapd 更新（`snap refresh`）；应用内更新关闭 |
-| Linux x64 / arm64（headless 服务端） | GitHub Releases：`kepcup-server-v{v}-{platform}-{arch}.tar.gz`（`npm i -g <url>` 或解压 `./dist/cli.js` 直跑） | release.yml 的 `server` job（pack + 干净解压冒烟）随桌面版一起发；部署见 `apps/server/README.md` | 暂无自动更新：重新下载安装（数据目录不受影响） |
 
 **不做的渠道：**
 
@@ -208,7 +207,7 @@ GitHub Releases 是唯一写入口；publish job 在转正式后把 Release 资�
 
 ## 团队服务端（apps/team-server）
 
-**不随 release.yml 发布。** `scripts/pack-server.mjs` 写死只打包 `@kepcup/server`（个人版 headless），`apps/team-server` 与 `apps/team-console` 不进任何 GitHub Release 资产；两者也**不进 main**（只在 `team-server` 分支推进，首个商业发布前拆入闭源仓，见 [design/62-team-server/08-architecture-and-rollout.md](../design/62-team-server/08-architecture-and-rollout.md) §5）。注意 `release.yml` 各 build job 与 ci.yml 的 e2e 都会跑 `pnpm -r build`——team-server / team-console 只要进了被测分支就会被构建（依赖已进 `pnpm-lock.yaml`），不发布 ≠ 不构建。
+**不随 release.yml 发布。** `apps/team-server` 与 `apps/team-console` 不进任何 GitHub Release 资产；两者也**不进 main**（只在 `team-server` 分支推进，首个商业发布前拆入闭源仓，见 [design/62-team-server/08-architecture-and-rollout.md](../design/62-team-server/08-architecture-and-rollout.md) §5）。注意 `release.yml` 各 build job 与 ci.yml 的 e2e 都会跑 `pnpm -r build`——team-server / team-console 只要进了被测分支就会被构建（依赖已进 `pnpm-lock.yaml`），不发布 ≠ 不构建。
 
 - **部署产物**：宿主仓根 `pnpm build --team-server --target linux-x64|linux-arm64` 产出 `apps/team-server/deploy-out/`（自包含 `dist/` + `node_modules/` + `migrations/` + `web/` + `console/`）与 `apps/team-server/release/*.tar.gz`；Linux 手动运行见 `apps/team-server/server/DEPLOY.md`。
 - **Docker 镜像构建**：样例与要点在 `apps/team-server/server/deploy/Dockerfile`（node:22-slim、非 root `kepcup`、`/data` 卷、EXPOSE 8643、镜像内零安装——直接 COPY `deploy-out/`，含 `node_modules`）与 `apps/team-server/server/deploy/docker-compose.yml`（Caddy / Nginx 反代 TLS、管理台暴露两方案）。镜像构建不在本仓库 CI 流程内执行，由运维环境构建；构建顺序 = `pnpm build --team-server --target linux-<arch>`（跨平台时走 Docker）→ `docker build --platform linux/<arch> -f apps/team-server/server/deploy/Dockerfile apps/team-server`。运行、首启、备份与安全边界见 [`apps/team-server/server/README.md`](../../apps/team-server/server/README.md)。

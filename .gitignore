@@ -78,10 +78,6 @@ infra/chrome-extension.pem
 infra/chrome-extension.crx
 release-extension/
 
-# D102 headless 服务端：web 构建产物（pack-server.mjs 生成）
-apps/server/web/
-release-server/
-
 # D126 闭源组件：apps/team-server 是嵌套私有仓（jooler/kepcup-team-server）的
 # 挂载根——server/（团队服务器）+ console/（管理台）+ 文档，整体不入公开仓。
 # README.md 是先于私有仓 clone 提交的已跟踪文件（gitignore 不影响已跟踪文件），
@@ -92,3 +88,9 @@ apps/team-server/
 # README 占位。spec-kit 规格、阿里云/Jeepay 配置、资费与运营台代码不得进公开仓。
 apps/cloud/*
 !apps/cloud/README.md
+
+# 私有仓（71 号设计文档）：apps/connect 是 KepCup Connect（C 端公共平台，闭源私有仓
+# jooler/kepcup-connect）的嵌套挂载根——connect 代码、部署与内部文档整体不入公开仓；
+# README.md 是公开仓在该路径保留的唯一占位文件（同时由私有仓跟踪，改动两边各提交一次）。
+apps/connect/*
+!apps/connect/README.md

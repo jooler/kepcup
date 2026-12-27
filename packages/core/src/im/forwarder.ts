@@ -5,7 +5,7 @@ import type { ImService } from './service.js';
 
 /**
  * 出站转发器（D110，54 号文档 §6）：订阅 EventBus `message.created`（**core 内订阅**
- * ——窗口关闭、后台、headless（D102）都必须转发），把 Bot 私聊里的最终文本回复交给
+ * ——窗口关闭、后台都必须转发），把 Bot 私聊里的最终文本回复交给
  * ImService 排队。转发是通道镜像不是工具调用：不走网关审批（用户开启同步即持续授权），
  * Bot 与提示词全程无感（无 im_send 工具）。
  *

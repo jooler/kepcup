@@ -163,7 +163,7 @@
    * 手柄隐藏（扩展中心 / 我移到底部 tab），「+」面板定位改贴窗口左缘。
    */
   // 红绿灯让位只属于 Electron 桌面壳；web 端点（浏览器）没有系统窗控，一律
-  // 不做 macOS 适配——左上角 logo 恒显、无 pl-20 让位（D102 小修正）。
+  // 不做 macOS 适配——左上角 logo 恒显、无 pl-20 让位。
   const isMac = IS_MAC_DESKTOP;
 
   /** 图标模式（拖到最小宽 = 红绿灯占位）：顶部搜索隐藏、「+」落底部、对话只显示头像。 */
@@ -247,7 +247,8 @@
   });
 
   // 左栏 Bot 条目的「进行中任务数」徽标：一次性建台账（tasks.activeByBot）并
-  // 订阅 task.updated 增量维护，start() 自身幂等。
+  // 订阅 task.updated 增量维护；core 就绪 / 重连（core.status=ready）时由
+  // BotActiveTasksState 自身重新对账，不依赖右栏打开；start() 自身幂等。
   $effect(() => {
     botActiveTasks.start();
   });
@@ -1154,7 +1155,11 @@
       />
     </span>
   {:else if conversation.type === 'project'}
-    <ProjectAvatarStack members={conversation.memberPreviews ?? []} class="size-11" />
+    <ProjectAvatarStack
+      members={conversation.memberPreviews ?? []}
+      leadBotId={conversation.leadBotId ?? null}
+      class="size-11"
+    />
   {:else}
     <BotAvatar
       botId={conversation.directBotId ?? conversation.id}

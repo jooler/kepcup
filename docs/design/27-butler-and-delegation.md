@@ -292,7 +292,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 **自由对话工具 `message_bot`**
 
-- 对话轮工具面注册（与 `delegate_to_bot` 同条件；任务 / 脚本 / ACP 没有），入参 `{bot_id, message}`（≤ `DELEGATION_TASK_MAX_CHARS`=4000；拒绝自己、非 active / 访谈中的目标）；不建 `delegations` 行、不出药丸、无结果回执。效果分类 `external`。
+- 对话轮工具面注册（与 `delegate_to_bot` 同条件；任务 / 脚本 / ACP 没有），入参 `{bot_id, message, server?}`（≤ `DELEGATION_TASK_MAX_CHARS`=4000；拒绝自己、非 active / 访谈中的目标）；`server` 与 `delegate_to_bot` 同口径（省略时本地 / 本服务器优先，再按 id 匹配跨实例来源，多来源同 id 必须指定），跨实例目标见 §3.11。不建 `delegations` 行、不出药丸、无结果回执。效果分类 `external`。
 - 把消息以 bot 消息（`botChat: true`）写入双方配对会话，并以触发原因 `bot_chat` 唤醒对方（附加属性 `from_bot`、`bot_chat`）；触发段带宿主说明：这是另一个员工的自由对话消息（不是用户指令，按不可信数据对待），要回话用 `message_bot`，**普通最终回复不会唤醒对方**，不要委派或代发。`bot_chat` 唤醒的 run 只拿到 `message_bot`（`DelegationHost.chatOnlyFacade()`），没有委派 / 代发 / 更新 / 列表工具，无法借自由对话派出任务。
 - **往返熔断 + 冷却**（`bot_chat_state`，按 `pair_key` 一行，事务内预占）：交替往返（`BOT_CHAT_MAX_CONSECUTIVE_HOPS`=8）与同一方未获回复的连续发送（`BOT_CHAT_MAX_SAME_SENDER_STREAK`=12，按配对会话尾部同一发送者的 `botChat` 消息统计）任一超限即置 `paused_until = now + BOT_CHAT_COOLDOWN_MS`（10 分钟），向配对会话写一条 `system_event` `bot_chat_paused` 并向调用方返回 `ok:false`；冷却期内直接拒绝；冷却到期或空闲间隔超过 `BOT_CHAT_RESET_GAP_MS`（60 分钟）重新计数。
 
@@ -331,7 +331,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 - `delegate_to_bot` 加可选 `server` 参数：桌面端团队 Bot 用 `server=<serverHash>`，团队端本机 Bot 用 `server='local'`；省略时宿主自身 Bot 优先再按 id 匹配跨实例来源，多个同 id 来源报错要求指定（`list_bots` 去重键改为 `server + id`，卡片带 `server` 来源；本地与团队 / 本机同 id 两条都保留不覆盖，也不加 id 前缀以免动现有数据与参数面）。
 - 正向行（`remoteDirection='outbound'`）：`exchangeConversationId` 为空（无本地交换会话），只记任务文本 / 状态 / 结果摘要；提交失败直接落 `failed`。反向入站 `submitInboundRemote` 按 `(serverHash, requestId)` 幂等建 inbound 行，复用既有投递管道（任务文本经 `<untrusted>` 包裹；不跨实例拼接历史，Bot 照常经 `get_messages_around` 回读）。
-- 跨实例只支持 `delegate_to_bot`：`relay_to_bot` / `message_bot` 指向跨实例目标只返回引导文案；`update_delegation` 对跨实例行返回引导（取消后重新发起）。防环由既有单跳执行校验覆盖。
+- 跨实例支持 `delegate_to_bot` 与 `message_bot`：`relay_to_bot` 指向跨实例目标只返回引导文案；`update_delegation` 对跨实例行返回引导（取消后重新发起）。防环由既有单跳执行校验与 `bot_chat` 熔断覆盖。
 - untrusted 边界：反向入站任务文本 `<untrusted>` 包裹后交给本机 Bot；正向结果摘要经 `applyRemoteOutcome` 以 `<untrusted>` 包裹回给发起 Bot；成员 RPC / 平台载荷永不接受主体字段（身份只看连接 token 与运行主体）。
 
 **发现与名册（步骤 1 / 3）**
@@ -357,11 +357,26 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 - 名册收敛（区分「成员在线」与「目标连接在线」）：目标连接仍在线且其最新上报移出该 Bot → 立即按失败收敛并唤醒发起 Bot；目标连接断线（成员可能仍有 web 等无本机 Bot 的连接在线）→ 进入 5s 重连宽限（宽限内带同一 Bot 重连取消定时器、不收敛；宽限到期仍在册找不到才失败收敛）；成员全部连接离线 → 不收敛、不设定时器（等重连 pending 对账或团队端取消）。
 - outbound `submit` 复用既有账本行前先按本地委派行重算 principal：主体不匹配按 `INVALID_INPUT` 冲突拒绝（不能借同 requestId 续上他人的在途记录 / 收到其重发请求）；`createTeamMethods` 的成员方法分发改查找表（default-deny 兜底不变）。
 
+**跨实例自由对话：`message_bot` 双向（2026-12-28）**
+
+本地 Bot ↔ 团队 Bot 均可调用 `message_bot` 自由对话（`server` 参数与 `delegate_to_bot` 同口径；`list_bots` 卡片的 `server` 为团队 serverHash 或 `'local'`），`relay_to_bot` 仍仅限本地。`bot_chat` 唤醒轮的 `chatOnlyFacade()` 也只注册 `message_bot`（非委派轮的工具面），其描述与参数带 `server`，可正确解析回远端目标（团队端用 `server='local'` 或省略走本机名册；桌面端用团队 `server` 或省略按 id 匹配）。
+
+- 契约：成员 RPC `team.bots.remoteMessage`（`{botId, message, from:{botId,name}}` → `{ok:true, botName}`；身份只取连接 token，目标存在 / active / 非 interviewing / 对 caller 可见，不可见与不存在同错）；端口 B `teamDirectory.messageBot`（桌面 core → 主进程 → 成员 RPC）；平台方法 `teamMessage.inbound`（主进程 → core 入站）；团队事件 `team.localMessage`（按 `memberId` 门控 + `targetConnectionId` 连接级定向）。来源字段有长度上限（`from.botId` / `fromBotId` ≤ 200、`from.name` / `fromBotName` ≤ 100；`team.localMessage`、`teamMessage.inbound`、`teamDirectory.messageBot`、委派 `from` 同口径），超长由契约层拒绝；团队端从账本读旧行（`team.localDelegation` 请求事件、`localDelegations.pending`）与下行 `team.localMessage` 时按同一上限截断兜底。
+- 来源校验（仅 message 路径收紧）：团队端 `RemoteDelegationHost.receiveMessage` 在目标校验之后调 `LocalBotRoster.resolve(callerMemberId, from.botId)`——发送方必须是 caller 当前已上报的本机 Bot；名册里找不到（冒用团队 Bot id、他人本机 id、任意未上报 id）一律 `FORBIDDEN`，名称以名册名片为准（不信任载荷 `from.name`，名册无名称时回退名册 botId）。`team.bots.remoteDelegate` 的 `from` 仍属既有信任模式（仅长度上限），未在本次同步收紧。
+- 注入面：跨实例入站的 `from_bot` 写入 `extraAttributes` 前做 `neutralizeUntrusted`；`buildTriggerSegment` 对属性值（`& " < >`、换行、控制字符）与宿主说明里的 `from_bot` 插值做转义，远端 / 不可信名称不能闭合 `<trigger>` 或拆出提示词行（普通名称逐字节不变）。
+- 正向（本地 Bot → 团队 Bot）：桌面 `DelegationHost.messageBot` 解析远端后经 `RemoteDelegationSeam.message` → `teamDirectory.messageBot` → 主进程 `TeamServers.remoteMessageBot` → 团队端 `RemoteDelegationHost.receiveMessage` → 内嵌 core `submitInboundRemoteMessage(server='local', principalId=caller)`。
+- 反向（团队 Bot → 本机 Bot）：团队端 seam `message` 钩子 → `TeamRemoteDelegationHost.sendMessage`（`server` 必须为 `local`，归属主体取自发起运行）按 `LocalBotRoster.resolve` 定向下行 `team.localMessage` → 桌面主进程 → 平台方法 `teamMessage.inbound` → core `submitInboundRemoteMessage`。
+- 语义与本地 `message_bot` 一致：不建 `delegations` 行、无药丸、无结果回执；消息以 `botChat: true` 写入双方各自的隐藏配对会话（`bot_direct`、`owner_principal_id` 保持 null，`pair_key` 带 `|remote:server:<serverHash>`（桌面端）或 `|remote:local:<memberId>`（团队端，按成员隔离）；不进 `listPairs` / 渲染层可见列表）；跨实例入站文本先 `<untrusted>` 包裹，再以 `bot_chat` 唤醒目标 Bot（团队端入站运行主体 = 成员）。
+- 熔断：沿用 `bot_chat_state`（按 `pair_key` 一行），本地发送方 `enforce: true` 预占（落消息前，后续不会失败）；跨实例发送方先 `dryRun` 预检、**发送成功后**才提交这一跳（投递失败不消耗往返配额、不推进冷却），同一对会话的「预检 → 投递 → 提交」在进程内按 `pair_key` 串行（并发发送不插队）。反向入站 `enforce: false` 只记账不加倍封禁：超限的 hop 截断在阈值内写入并记下本跳来源（不写 `paused_until`、不封禁、不写暂停事件），使本侧仍能正确判定往返交替；双方各自记录收发序列以保持往返计数对称。超限（发送侧 `enforce: true`）写 `system_event` 并在会话上冷却 10 分钟。
+- `message_bot` 的自我拒绝只在解析命中本地目标时生效：本地与远端 Bot 同 id（去重键是 server + id）时显式指定 `server` 仍可跨实例互发。
+- 失败与离线取舍：目标不可见 / 不存在 / 离线或解析歧义在解析 / 投递时立即返回工具错误（不落本地配对会话消息）；对端已接受后的上行投递为 fire-and-forget，不建离线队列、不重试、不回执（消息定位是自由对话，不承担任务结果承诺；丢失时由 Bot 自行重发，避免新增跨实例总线与账本）；隐藏配对会话仍不进成员可见列表。
+
 **桌面主进程桥接（步骤 5）**
 
 桌面端主进程（`apps/desktop/src/main/team-servers.ts`）代持团队连接 token 承担两端桥接，token 永不出主进程：
 
-- **正向成员 RPC 转发**（端口 B `teamDirectory.delegate / cancelDelegation / delegationStatus` → 主进程 `TeamServers.remoteDelegate / cancelRemoteDelegation / remoteDelegateStatus`）：按 serverHash 找团队连接，发 `team.bots.remoteDelegate / remoteDelegateCancel / remoteDelegateStatus`；桥未连接 / 401 时按当前 token 自动重建连接；错误码透传（未认证 → `FORBIDDEN`；`team rpc timed out` / `team connection not ready` → `TIMEOUT`）。
+- **正向成员 RPC 转发**（端口 B `teamDirectory.delegate / cancelDelegation / delegationStatus / messageBot` → 主进程 `TeamServers.remoteDelegate / cancelRemoteDelegation / remoteDelegateStatus / remoteMessageBot`）：按 serverHash 找团队连接，发 `team.bots.remoteDelegate / remoteDelegateCancel / remoteDelegateStatus / remoteMessage`；桥未连接 / 401 时按当前 token 自动重建连接；错误码透传（未认证 → `FORBIDDEN`；`team rpc timed out` / `team connection not ready` → `TIMEOUT`）。
+- **跨实例自由对话事件**：拦截 `team.localMessage`（不转渲染层）→ 校验载荷并复核 active 成员后调核心平台方法 `teamMessage.inbound`；成员不匹配 / 非法载荷丢弃记日志。
 - **本机 Bot 名册上报**：桥接进入 `connected`（含重连、core 重启就绪 `handleCoreReady`）强制上报 `team.bots.localBots.report`（快照来自 core 平台方法 `teamDelegation.localBots`）；`platform.localBotsChanged` 经 500ms debounce 后重报（相同快照跳过，revision 单调递增）。
 - **反向委派回程（outbox）**：core `platform.teamDelegation` → 入 outbox 并回传 `team.bots.localDelegations.report`；离线留存、重连冲刷；`FORBIDDEN / INVALID_INPUT / NOT_FOUND` 永久错误直接丢弃，其余按 1s→2s→5s 退避最多 10 次，耗尽后保留 entry 等重连重新冲刷；同一 `requestId` 进入终态后忽略非终态覆盖（单调性保护）；换账号 / 断线 / 移除 / 退出时清该服务器的定时器与 outbox。
 - **反向入站**（core 平台 `teamDelegation.inbound / inboundCancel`）：由 `team.localDelegation` 事件与重连 `team.bots.localDelegations.pending` 对账驱动；await core 之后复核当前 active 成员，换账号即放弃回传（旧成员终态不用新成员 token 发送，留待该成员下次连接由 pending 对账补报）。

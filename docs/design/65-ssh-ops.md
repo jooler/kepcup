@@ -2,9 +2,9 @@
 
 > 状态：**已实施（2026-12-08）：P0 + P1 桌面版落地；P2 未做** · 决策：**D152** · 上游：[51 插件系统](51-plugin-system.md)（D104/D105）、[61 插件运行时平台](61-plugin-runtime-platform.md)（D125 Host API v1）、[13 访问授权](13-permissions.md)（无人值守 / `NEVER_AUTO_DECIDED` / `git_remote_grants`）、[10 沙箱](10-sandbox.md)（`git_remote` 凭据外置、`~/.ssh` 敏感路径、`NETWORK_PROGRAMS`）、[11 存储](11-storage.md)（`SecretsService` / 钥匙串）、[23 MCP 与子代理](23-mcp-and-subagent.md)（`mcp_server_ids` / `mcp.server_status`）、[35 邮件通道](35-mail-channel.md)（`mail_accounts` + `mail_account_bots` + `mail_send`）、[54 IM 通道](54-im-channel.md)（按 Bot 绑定）。
 >
-> **部署范围**：P0 只在桌面应用（macOS / Windows / Linux）启用。headless server（`apps/server`）与 team server（`apps/team-server`）在 P2 的主体 / 管理权限模型完成前不暴露 SSH 运维；RPC 返回 `SSH_UNSUPPORTED_HOST`，UI 不渲染入口。
+> **部署范围**：P0 只在桌面应用（macOS / Windows / Linux）启用。team server（`apps/team-server`）在 P2 的主体 / 管理权限模型完成前不暴露 SSH 运维；RPC 返回 `SSH_UNSUPPORTED_HOST`，UI 不渲染入口。
 >
-> **实施现状（2026-12-08，as-built）**：Phase 0–6 的 P0 + P1 已在桌面版落地（多主机 / Host key 设置页信任 / `ssh_exec` 审批与命令级 grant / 围栏 / ProxyJump / SFTP / ssh_config 导入 / 流式活动行 / 撤销与移交）。**2026-12-22 增补只读分级**：所有权限档（含 `manual`，以及 `auto` / `bypass` / 无人值守）对静态可证明的纯只读远程命令免审批自动放行（`sshReadOnlyCommandVerdict`，fail closed；污点期、写操作与歧义命令仍逐次卡），`ssh_exec` 仍 ∈ `NEVER_AUTO_DECIDED`（**2026-12-26 增补完全控制档**：bypass 且非无人值守时 `ssh_exec` / `ssh_sftp` 经内置判定免卡放行，硬命令守卫仍拦截灾难性命令）。实现比设计更严格的点：grant hash 额外绑定 `cwd`（exec）与 `overwrite`（SFTP write）；审批 payload `chain` 只含跳板（最终主机在顶层字段）；`SSH_MAX_JUMP_DEPTH=4` 指跳板数（不含最终主机）；插件停用保留跳板链、卸载先清 jump 边；SFTP 上限 32 MiB / 操作超时 120s。未做：每日 grant reaper（启动 sweep + lazy 过期）、对话删除主动断会话、per-Bot 移除但项目仍叠加时的精确收窄（保守全撤）、真实 macOS/Windows dist 取证（Phase 6 记录）。P2（agent 认证 / headless / team / Windows 远程目标 / TTY / 端口转发）不在本次。
+> **实施现状（2026-12-08，as-built）**：Phase 0–6 的 P0 + P1 已在桌面版落地（多主机 / Host key 设置页信任 / `ssh_exec` 审批与命令级 grant / 围栏 / ProxyJump / SFTP / ssh_config 导入 / 流式活动行 / 撤销与移交）。**2026-12-22 增补只读分级**：所有权限档（含 `manual`，以及 `auto` / `bypass` / 无人值守）对静态可证明的纯只读远程命令免审批自动放行（`sshReadOnlyCommandVerdict`，fail closed；污点期、写操作与歧义命令仍逐次卡），`ssh_exec` 仍 ∈ `NEVER_AUTO_DECIDED`（**2026-12-26 增补完全控制档**：bypass 且非无人值守时 `ssh_exec` / `ssh_sftp` 经内置判定免卡放行，硬命令守卫仍拦截灾难性命令）。实现比设计更严格的点：grant hash 额外绑定 `cwd`（exec）与 `overwrite`（SFTP write）；审批 payload `chain` 只含跳板（最终主机在顶层字段）；`SSH_MAX_JUMP_DEPTH=4` 指跳板数（不含最终主机）；插件停用保留跳板链、卸载先清 jump 边；SFTP 上限 32 MiB / 操作超时 120s。未做：每日 grant reaper（启动 sweep + lazy 过期）、对话删除主动断会话、per-Bot 移除但项目仍叠加时的精确收窄（保守全撤）、真实 macOS/Windows dist 取证（Phase 6 记录）。P2（agent 认证 / team / Windows 远程目标 / TTY / 端口转发）不在本次。
 >
 > **与 [46 远程遥控](46-remote-control.md)（D96）的分界**：46 是「手机当桌面应用的遥控器」——执行与密钥仍在本机桌面；本设计是「本地 Bot 经 SSH 运维用户已有的目标主机」——连接由宿主在本机打开，命令在**远程机**上执行。二者不可互换，也不互相替代。
 
@@ -13,14 +13,14 @@
 1. **官方第一方插件 + 宿主侧 SSH 连接代理（broker）**。插件 id：`io.kepcup/ssh-ops`（与 `io.kepcup/mcp-aliyun-ops` 等同命名空间惯例）。插件是**纯数据包**：只声明 `instances: ['ssh-host']`，不携带建连代码、不拿 Host API 子进程。主机表单字段由 core 的 `ssh-host` kind 适配器内置；主机库存、建连、会话保活、凭据取用、工具执行、审批与审计一律在 core。
 2. **Host API v1 边界不变（D125 决策 5）**：不向插件开放文件系统、子进程、环境变量。SSH 客户端能力是**内核新增域**（对标 `git_remote` / 邮件 IMAP·SMTP），不是「给插件放宽 Host API」。
 3. **多主机库存 + 按 Bot 勾选授权**：用户在扩展中心 → 已安装 → SSH 运维 →「管理」添加多台主机；在 Bot 的插件设置里勾选主机条目，勾中后该 Bot 才能对该主机调用工具。绑定用独立表 `ssh_host_bots`（对标 `mail_account_bots`），不把多台主机塞进一个共享 MCP 进程再靠提示词自律隔离。插件启用口径是 effective 集（`profile.runtime.plugin_ids ∪ 项目叠加`）；主机绑定仍只看 `ssh_host_bots`，项目叠加不会自动绑定主机。
-4. **凭据只进 `SecretsService`**：字段级 AES-256-GCM（`main.db`）+ 主密钥经 `@napi-rs/keyring` / Linux Secret Service。UI 只显示「已设置」，永不回显私钥 / 密码。Bot、模型上下文、沙箱、插件子进程、日志、审批卡明文均不得出现密钥材料。headless / NAS 的 `--keystore file`（0600 明文主密钥）不属于 P0 部署；P2 启用 headless 前单独评审。
+4. **凭据只进 `SecretsService`**：字段级 AES-256-GCM（`main.db`）+ 主密钥经 `@napi-rs/keyring` / Linux Secret Service。UI 只显示「已设置」，永不回显私钥 / 密码。Bot、模型上下文、沙箱、插件子进程、日志、审批卡明文均不得出现密钥材料。
 5. **工具面走工具网关内置工具（`git_remote` 范式）**，不走 MCP。Bot 只传 `host_id` + 命令（及可选超时、`cwd` 等非秘密参数）；私钥不进工具 schema。
 6. **远程执行默认视为写入 / 破坏性**：新增审批 kind `ssh_exec`，加入 `NEVER_AUTO_DECIDED`。写操作、变更、无法判定只读的命令与污点期在无人值守下不自动批准、不排空、不重放（2026-12-26 起完全控制 bypass 档经内置判定免卡放行，硬命令守卫仍拦截灾难性命令）；任务阻塞等待用户决定，30 分钟 TTL 到期后任务以 `SSH_APPROVAL_TIMEOUT` 失败。**纯只读命令分级**（2026-12-22）：静态可证明的只读远程查询在所有权限档（含 `manual`）下自动放行（§9.1.1），不建审批行、不创建 grant。持续授权**只允许「这条命令」**（command-scoped），不提供「该主机任意 exec」档；root 用户、`sudo` / `doas` / `su` / `pkexec`、明显破坏性命令永不落 grant。
 7. **Host key 必须校验，首次信任只在设置页发生**：主机创建不联网；用户在扩展中心点「测试连接」看到指纹并显式确认后才 pin（`ssh_known_hosts`）并置 `verified_at`。执行遇到未 pin 主机、指纹不匹配或 key type 未 pin 一律失败并提示回设置页处理；不存在「自动接受」「关闭校验」或隐藏开关。不读取、不写入用户家目录 `~/.ssh/known_hosts`。
 8. **跨平台客户端在 core Node**：broker 使用 `ssh2`（实施时 pin 版本，随应用发版），不依赖 Bot 沙箱里的 `ssh`/`scp`/`sftp`，不依赖 WSL 里的 OpenSSH，不要求用户本机预装 `ssh`。Windows / macOS / Linux 同一套会话语义。P0 远程目标限定 POSIX shell（Linux / macOS / NAS）；Windows 远程目标 P2。
 9. **远程执行围栏（fence）**：对 ssh-ops 生效的 Bot，宿主强制两条硬边界——`~/.ssh` 对 Bot 文件工具不可读 / 不可写；`bash` 内直连 `ssh` / `scp` / `sftp`、以及带远端目标或 `-e ssh` / `--rsh=ssh` 的 `rsync` 硬拒绝。它们与主机密钥、审批、grant 一起保证「受支持的远程执行只能走 broker」。任意沙箱外代码、`docker` / `kubectl` / 云 CLI、ACP 外部智能体自带 shell 不在围栏内，作为残余风险明确写出（§2.4），不伪装成完全封闭。
 10. **审批与授权语义固定**：`ssh_exec` 是阻塞式人工卡（`approvals.request`），30 分钟 TTL；写操作 / 变更 / 歧义命令在无人值守下也只建卡（完全控制 bypass 档例外，见 §9.1）。grant 在用户点击后由 core 创建，命令 hash + host + bot + conversation 作用域，7 天过期；每次执行仍重新过「例行门」。污点期（D140-3）无视 grant，强制逐次卡。所有权限档（含 `manual`）的纯只读命令走 §9.1.1 的只读分级，不经过审批卡，也不创建 grant。
-11. **部署与兼容**：P0 桌面 only；插件清单用 `engines.kepcup` 锁定最低应用版本；新审批 kind / instance kind 需要新版客户端，不承诺旧客户端可决定 `ssh_exec`。P2 再评估 headless / team / 移动端。
+11. **部署与兼容**：P0 桌面 only；插件清单用 `engines.kepcup` 锁定最低应用版本；新审批 kind / instance kind 需要新版客户端，不承诺旧客户端可决定 `ssh_exec`。P2 再评估 team / 移动端。
 12. **设置目录零新增**：主机与绑定是插件资源（与 MCP server / 邮箱同级），不进 `settings-catalog`。若后续增加全局开关，再按设置目录流程登记。
 
 ## 1. 目标与非目标
@@ -380,7 +380,6 @@
 ### 6.4 部署与 keystore
 
 - 桌面：系统钥匙串（`@napi-rs/keyring`；Linux 强制 Secret Service）。系统钥匙串不可用时 SSH 功能不可用，沿用 `KEYSTORE_UNAVAILABLE`。
-- headless / NAS：`apps/server` 支持 `--keystore file`（0600 明文主密钥）。P0 不在这些部署启用 SSH 运维；P2 启用前必须单独评审主密钥托管（文件 keystore 的明文风险）与主体权限。
 - team server：P2 前禁用；多 principal 下谁能添加主机、查看主机、审批、撤销需要单独模型。
 
 ## 7. 连接、会话与执行
@@ -638,7 +637,7 @@ Host key 的首次信任 / 替换全部在扩展中心设置页完成，使用 `
 ## 13. 部署、兼容与迁移
 
 - **桌面 P0**：macOS / Windows / Linux；Linux 需要 Secret Service；`ssh2` 随 Electron 主进程打包。Windows 上 `ssh2` 的可选 native 依赖（如 `cpu-features`）需要 asar / 打包验证；失败时回退纯 JS 路径。
-- **headless / team P0 禁用**：`apps/server` / `apps/team-server` 的 core 装配不启动 SSH 服务；RPC 返回 `SSH_UNSUPPORTED_HOST`；扩展中心不显示插件入口。P2 再补主体 / 管理权限 / keystore 评审。
+- **team P0 禁用**：`apps/team-server` 的 core 装配不启动 SSH 服务；RPC 返回 `SSH_UNSUPPORTED_HOST`；扩展中心不显示插件入口。P2 再补主体 / 管理权限 / keystore 评审。
 - **旧客户端**：`ssh_exec` / `ssh_sftp` 是新审批 kind；`ssh.host_status` 是新事件；`ssh-host` 是新 instance kind。P0 桌面随应用升级；不承诺旧版桌面或移动端能决定 `ssh_exec` 卡。未知事件按现有事件分发忽略；未知审批 kind 不崩溃。
 - **插件版本门槛**：`engines.kepcup` 指向首个包含 `ssh-host` 的版本；市场索引按版本过滤；老应用拒绝清单是预期行为。
 - **settings-catalog**：零新增。主机 / 绑定 / grant 是插件资源，挂扩展中心与 Bot 详情；若未来加全局开关，再登记目录条目、适配器与设置卡。
@@ -711,7 +710,7 @@ Host key 的首次信任 / 替换全部在扩展中心设置页完成，使用 `
 ### P2
 
 - Agent 认证（审计 / 平台差异方案单独立项）、证书 / PKCS11 / FIDO。
-- headless / team 部署（主体 / 管理权限 / keystore）。
+- team 部署（主体 / 管理权限 / keystore）。
 - 持久待决命令（任务结算后审批执行）。
 - 外部智能体 SSH 能力包。
 - Windows 远程目标、交互式 TTY、端口转发、Ansible 控制节点。
@@ -766,6 +765,6 @@ Host key 的首次信任 / 替换全部在扩展中心设置页完成，使用 `
 | 跳板配置环 / 误连 | 独立表 + DFS 环检测 + 深度上限；被引用跳板删除拦截 |
 | 多 Bot 共用连接串权 | 会话键含 botId；每次执行复检绑定；独立撤销 |
 | 插件 kind 固定契约遗漏 | §5.2 全量清单 + coverage 测试 |
-| 老客户端 / headless / team | 版本门槛；P0 桌面 only；P2 主体模型前禁用 |
+| 老客户端 / team | 版本门槛；P0 桌面 only；P2 主体模型前禁用 |
 | 远端输出提示注入 | `<untrusted>`；审批卡；系统提示；不把远端内容当指令 |
 | 与 D96 概念混淆 | 文档入口互链；设置文案「远程遥控」vs「SSH 运维」分开 |

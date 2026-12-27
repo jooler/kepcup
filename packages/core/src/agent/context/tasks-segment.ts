@@ -37,15 +37,29 @@ function taskLine(task: TaskSummary, now: number): string {
  * The turn's `<tasks>` segment (D75 design 30 §4.2): the bot's in-flight
  * (submitted / running) tasks in this conversation — their state is mutable;
  * settled tasks already sit in the timeline as private entries and are not
- * repeated. Deterministic, no model call. Empty when nothing is in flight.
+ * repeated. When the bot is also busy in other conversations, one summary
+ * line gives only the count (no titles / conversation names — a group or
+ * project context must not carry another conversation's details) and points
+ * to `list_tasks` for the bot-wide view. Deterministic, no model call. Empty
+ * when nothing is in flight in this conversation and nowhere else either.
  */
-export function buildTasksSegment(tasks: TaskSummary[], now: number): string {
+export function buildTasksSegment(
+  tasks: TaskSummary[],
+  now: number,
+  otherInFlightCount = 0,
+): string {
   const inFlight = tasks.filter((task) => task.state === 'submitted' || task.state === 'running');
-  if (inFlight.length === 0) return '';
+  const otherInFlight = Math.max(0, Math.floor(otherInFlightCount));
+  if (inFlight.length === 0 && otherInFlight === 0) return '';
   return [
     '<tasks>',
     '（你在本对话中进行中与排队中的任务；已结束任务的交代与结果在对话记录里）',
     ...inFlight.map((task) => taskLine(task, now)),
+    ...(otherInFlight > 0
+      ? [
+          `（你在其它对话里另有 ${otherInFlight} 条进行中 / 排队中的任务；需要时用 list_tasks 查看）`,
+        ]
+      : []),
     '</tasks>',
   ].join('\n');
 }

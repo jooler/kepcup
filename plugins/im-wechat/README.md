@@ -64,7 +64,7 @@
 
 ### P2 —— 转发器 + 同步开关 + 自动补勾
 
-- [x] core：`im/forwarder.ts` — 订阅 EventBus `message.created`（**core 内订阅**，窗口关闭 / headless 也要转发；只取 `role=assistant` 最终回复、私聊、非 internal / 非 delegation）→ 对 `forward_enabled=1` 且属主插件已启用的账号入队 `im_forward`（dedupeKey `im_forward:{messageId}:{accountId}`）→ Markdown 剥格式、截断（暂 2000 字）→ `sendmessage` → D78 外发台账（54 §6）
+- [x] core：`im/forwarder.ts` — 订阅 EventBus `message.created`（**core 内订阅**，窗口关闭也要转发；只取 `role=assistant` 最终回复、私聊、非 internal / 非 delegation）→ 对 `forward_enabled=1` 且属主插件已启用的账号入队 `im_forward`（dedupeKey `im_forward:{messageId}:{accountId}`）→ Markdown 剥格式、截断（暂 2000 字）→ `sendmessage` → D78 外发台账（54 §6）
 - [x] 失败退避 3 次放弃 + `app.notice`（连续失败才提示，恢复即清）；auth_failed / -14 暂停停转发并提示；每账号每小时转发上限（60，窗口存 config_json）；D110 降级路径内建（无 context → 最近 context_token 重试）；D78 台账走 `audit.recordSystem('im_forward')`
 - [x] 渲染层：Bot 详情 im 绑定行内「同步消息到此微信」开关（`BotImBindings`）；一次性提示文案（54 §7）
 - [x] **自动补勾**：ingest 事务内 `forward_enabled=0` → 置 1 + 对话内系统事件 + `app.notice`「检测到你从微信发来消息，已开启同步」；**永不自动取消**

@@ -552,7 +552,7 @@ export interface OrchestratorDeps {
    * 服务（`ssh_exec`）。start.ts 的 SSH 装配晚于本对象构造，因此用晚绑定访问器；
    * `pluginActive` 是「effective 插件集含 ssh-ops **且** 插件行 installed + enabled」
    * 的判定（全局停用同样不注册工具 / 不注入提示词段），与执行服务同一口径。
-   * `sshOps: false` / headless / 精简装配恒返回 undefined。
+   * `sshOps: false` / 精简装配恒返回 undefined。
    */
   ssh?:
     | (() =>
@@ -3493,6 +3493,21 @@ export class Orchestrator {
     return await this.#delegationHost.submitInboundRemote(input);
   }
 
+  /**
+   * 平台方法 `teamMessage.inbound` / 团队端成员 RPC 入站：跨实例自由对话消息
+   * （message_bot）写入隐藏配对会话并唤醒目标 Bot。
+   */
+  async submitInboundRemoteMessage(input: {
+    server: string;
+    principalId?: string | null;
+    fromBotId: string;
+    fromBotName: string;
+    targetBotId: string;
+    message: string;
+  }): Promise<{ ok: true; messageId: string }> {
+    return await this.#delegationHost.submitInboundRemoteMessage(input);
+  }
+
   /** 平台方法 `teamDelegation.inboundCancel`：远端取消入站委派（未知 requestId 静默）。 */
   async cancelInboundRemoteDelegation(
     serverHash: string,
@@ -6004,9 +6019,22 @@ export class Orchestrator {
       }
       // §4.2: the turn sees its in-flight tasks (state, queue reason) —
       // deterministic, no model call. Progress is UI-only (not in the segment).
-      const tasksSegment = isTask
-        ? buildPeerTasksSegment(await this.#taskHost.list(identity), identity.runId)
-        : buildTasksSegment(await this.#taskHost.list(identity), this.#deps.clock.now());
+      // The turn's own list is bot-wide (listAll): in-flight tasks of this
+      // conversation keep their detail rows, other conversations only add a
+      // count line (no titles). Task loops keep the same-conversation
+      // <peer_tasks> segment unchanged.
+      let tasksSegment: string;
+      if (isTask) {
+        tasksSegment = buildPeerTasksSegment(await this.#taskHost.list(identity), identity.runId);
+      } else {
+        const own = await this.#taskHost.listAll(identity);
+        const inConversation = own.filter((task) => task.currentConversation);
+        const otherInFlight = own.filter(
+          (task) =>
+            !task.currentConversation && (task.state === 'submitted' || task.state === 'running'),
+        ).length;
+        tasksSegment = buildTasksSegment(inConversation, this.#deps.clock.now(), otherInFlight);
+      }
 
       const workspacePath = workspacePathFor(this.#deps.paths, batch.botId, batch.conversationId);
       this.#deps.gateway.ensureWorkspace(identity);
@@ -6024,7 +6052,7 @@ export class Orchestrator {
       const extraPluginIds = await this.#effectivePlugins(bot, batch.conversationId);
       // D152 SSH 运维：插件「生效」= effective 集含 ssh-ops **且** 插件行 installed +
       // enabled（全局停用也不注册工具 / 不注入提示词段），宿主晚绑定访问器缺省
-      // （headless / sshOps: false / 精简装配）= 无 ssh 工具与 `<ssh_hosts>` 段。
+      // （sshOps: false / 精简装配）= 无 ssh 工具与 `<ssh_hosts>` 段。
       // 绑定主机读一次，工具（ssh_hosts / ssh_exec）与提示词段共用同一快照。
       const sshRuntime = this.#deps.ssh?.() ?? null;
       const sshBoundHosts =

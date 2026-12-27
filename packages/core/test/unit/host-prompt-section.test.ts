@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { botProfileSchema, type Bot, type Conversation } from '@kepcup/shared';
-import { buildAgentSessionPrompt, buildSystemPrompt } from '../../src/agent/context/system-prompt.js';
+import {
+  buildAgentSessionPrompt,
+  buildSystemPrompt,
+} from '../../src/agent/context/system-prompt.js';
 
 /**
  * T9（62.11 C10 提示词侧）：`CoreServicesOptions.hostPromptSection` 的两条
@@ -118,9 +121,15 @@ describe('hostPromptSection 休眠铁律（无选项 = 现状逐字节）', () =
     expect(baseline.includes('\n\n\n')).toBe(false);
     expect(baseline.startsWith('\n\n')).toBe(false);
 
+    // ACP 路径的固定段：</file_handling> 之后紧跟 <task_loop_rules>（任务 Loop
+    // 全局提示词，2026-12-27 起所有任务 Loop 默认注入），再到 <identity>。
     const acpBaseline = acpPrompt();
     const fhEnd = acpBaseline.indexOf('</file_handling>') + '</file_handling>'.length;
-    expect(acpBaseline.slice(fhEnd).startsWith('\n\n<identity>\n名字：助手')).toBe(true);
+    expect(acpBaseline.slice(fhEnd).startsWith('\n\n<task_loop_rules>\n优先使用 codemode')).toBe(
+      true,
+    );
+    const taskLoopEnd = acpBaseline.indexOf('</task_loop_rules>') + '</task_loop_rules>'.length;
+    expect(acpBaseline.slice(taskLoopEnd).startsWith('\n\n<identity>\n名字：助手')).toBe(true);
     expect(acpBaseline.includes('\n\n\n')).toBe(false);
   });
 

@@ -41,7 +41,7 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- D122 原生扫码(ML Kit)需要相机;headless 直连的局域网发现提示见
+    <!-- D122 原生扫码(ML Kit)需要相机;局域网直连提示见
          network_security_config.xml 的注释。 -->
     <uses-permission android:name="android.permission.CAMERA" />
 </manifest>

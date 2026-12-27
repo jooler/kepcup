@@ -24,7 +24,12 @@ export interface DelegationToolFacade {
   /** D157: free-form message into the persistent pair conversation. */
   messageBot(
     identity: RunIdentity,
-    input: { botId: string; message: string },
+    input: {
+      botId: string;
+      message: string;
+      /** 目标来源（list_bots 输出的 server=…）；省略 = 本地优先，再按 id 匹配远程来源。 */
+      server?: string | undefined;
+    },
   ): Promise<{ ok: boolean; message: string }>;
   delegate(
     identity: RunIdentity,
@@ -89,7 +94,7 @@ export function buildDelegationTools(input: {
       '需要对方动手、跑命令、查数据才有的结果一律用 request（哪怕表述成问题）；question 只用于对方看一眼就能直接回答的咨询。' +
       '适合：事情明显属于另一个员工的专长、用户希望留在当前对话看结果，或需要让它知道某件事。不适合：项目组里（直接 @ 成员）、你自己能做的事（用 start_task 派任务）。' +
       '在回复里写「我已经告诉 B 了」不会发给 B；要发给 B 必须调用 delegate_to_bot。' +
-      '如果目标员工来自团队服务器或其它来源（list_bots 输出里带 server=…），可以传 server 指定来源（如 server="local" 或团队服务器标识）；省略时优先本地 / 本服务器员工，再按 id 在可见来源中匹配，多个来源同 id 时必须指定 server。跨实例只支持 delegate_to_bot（relay_to_bot / message_bot 仅限本地员工）。' +
+      '如果目标员工来自团队服务器或其它来源（list_bots 输出里带 server=…），可以传 server 指定来源（如 server="local" 或团队服务器标识）；省略时优先本地 / 本服务器员工，再按 id 在可见来源中匹配，多个来源同 id 时必须指定 server。跨实例支持 delegate_to_bot 与 message_bot（relay_to_bot 仅限本地员工）。' +
       '委派不会改变谁负责什么：要把邮箱、连接应用、定时任务等长期交给对方负责，是移交（管家用 propose_handover），不是委派。' +
       `task 要写成可以直接交给对方的完整内容（背景、要什么结果、约束），≤ ${DELEGATION_TASK_MAX_CHARS} 字。` +
       '这是异步的：调用前的状态句会临时显示，用来简短告诉用户要转给谁（不要复述委派全文、不要预告对方的计划；这句不留在对话里）。调用成功后本轮会自动结束、不再重复。同一条消息里还有要直接回答用户的内容，先用 send_message 说完再转交；同一条回复里只要还有不结束本轮的工具，本轮就不会结束。会分成前后多次调用、后面还有事要做时，把 continue_turn 填 true，否则先转交的这次会把后面的调用丢掉。不要等待、不要轮询、不要对同一件事重复委派，也不要自己另派任务做同样的事——对方的结果会自动回传。' +
@@ -219,18 +224,25 @@ export function buildDelegationTools(input: {
       ),
   };
 
-  const messageBot: ToolDefinition<{ bot_id: string; message: string }> = {
+  const messageBot: ToolDefinition<{ bot_id: string; message: string; server?: string }> = {
     name: 'message_bot',
     description:
       '给通讯录里另一个员工发一条自由对话消息（用 list_bots 查 bot_id）：消息落在你们之间的持续对话里并唤醒对方。' +
       '与 delegate_to_bot 不同——不建委派任务、不出药丸、没有结果回执；适合对齐信息、补充上下文、追问或自由交流。' +
       '对方的普通最终回复不会自动唤醒你；它要回话也会用 message_bot。你本轮结束时的普通回复不会唤醒对方，需要让对方看到就调用本工具。' +
+      '如果目标员工来自团队服务器或其它来源（list_bots 输出里带 server=…），可以传 server 指定来源（如 server="local" 或团队服务器标识）；省略时优先本地 / 本服务器员工，再按 id 在可见来源中匹配，多个来源同 id 时必须指定 server。跨实例目标也可直接用本工具发消息。' +
       `message 写成对方能直接读懂的完整内容，≤ ${DELEGATION_TASK_MAX_CHARS} 字。` +
       '同一对员工之间连续往返过多会被自动暂停（冷却约 10 分钟）：不要用它来循环对刷，不要等待、不要轮询，发完本轮即可结束。',
     parameters: Type.Object(
       {
         bot_id: Type.String({ description: '收件员工的 id（list_bots 查到的 bot_…）' }),
         message: Type.String({ description: '要发给对方的内容（完整、可直接阅读）' }),
+        server: Type.Optional(
+          Type.String({
+            description:
+              '目标员工所在来源（list_bots 输出里的 server=…）；省略时优先本地 / 本服务器员工，再按 id 匹配其它可见来源，多个来源同 id 时必须指定',
+          }),
+        ),
       },
       { additionalProperties: false },
     ),
@@ -239,6 +251,7 @@ export function buildDelegationTools(input: {
         await delegation.messageBot(identity, {
           botId: params.bot_id,
           message: params.message,
+          ...(params.server !== undefined ? { server: params.server } : {}),
         }),
       ),
   };

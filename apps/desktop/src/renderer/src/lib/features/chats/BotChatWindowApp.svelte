@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ModeWatcher, userPrefersMode } from 'mode-watcher';
   import { Toaster } from 'svelte-sonner';
+  import * as Tooltip from '$lib/components/ui/tooltip/index.js';
   import { t } from '$lib/i18n';
   import { core } from '$lib/rpc/client.svelte';
   import { chat, type ConversationView } from '$lib/stores/chat.svelte';
@@ -49,6 +50,9 @@
    *   转交主进程让主窗口打开并定位对应分区。
    * - 窗口自绘标题栏的拖拽由 ChatView 的 detached 头部承担；加载 / 错误态补一条
    *   顶部拖拽区，避免窗口拖不动。
+   * - Tooltip.Provider：主窗口里由 Sidebar.Provider / NarrowShell 提供，本窗口两者都
+   *   不挂——消息行（ChatMessageRow）的复制 / 撤回 Tooltip.Root 需要这里的 provider，
+   *   否则取上下文直接抛错（Context "Tooltip.Provider" not found）。
    */
   setMessageViewerHost('chats');
   // 本窗口没有左栏：文件 / 组件查看器的 left 偏移归零（sidebarLayout 每窗口一份实例）。
@@ -170,112 +174,114 @@
   );
 </script>
 
-<div
-  class="flex h-screen min-h-0 flex-col overflow-hidden bg-background"
-  data-testid="bot-chat-window"
->
-  <ModeWatcher />
-  {#if phase === 'ready'}
-    <div class="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-      <!-- 下层对话内容：有二级浮层时隔离为独立叠放上下文并 inert（同 ChatsArea）。 -->
-      <div
-        class="relative flex min-h-0 min-w-0 flex-1 {anyOverlayOpen ? 'isolate' : ''}"
-        inert={anyOverlayOpen}
-        aria-hidden={anyOverlayOpen ? 'true' : undefined}
-      >
-        <ChatView detached />
-      </div>
-      {#if delegationId !== null}
+<Tooltip.Provider delayDuration={0}>
+  <div
+    class="flex h-screen min-h-0 flex-col overflow-hidden bg-background"
+    data-testid="bot-chat-window"
+  >
+    <ModeWatcher />
+    {#if phase === 'ready'}
+      <div class="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <!-- 下层对话内容：有二级浮层时隔离为独立叠放上下文并 inert（同 ChatsArea）。 -->
         <div
-          class="absolute inset-0 z-10 flex min-h-0 min-w-0"
-          inert={taskId !== null ||
+          class="relative flex min-h-0 min-w-0 flex-1 {anyOverlayOpen ? 'isolate' : ''}"
+          inert={anyOverlayOpen}
+          aria-hidden={anyOverlayOpen ? 'true' : undefined}
+        >
+          <ChatView detached />
+        </div>
+        {#if delegationId !== null}
+          <div
+            class="absolute inset-0 z-10 flex min-h-0 min-w-0"
+            inert={taskId !== null ||
+              gitDiffTarget !== null ||
+              messageViewerOpen ||
+              reportViewerOpen ||
+              tableViewerOpen}
+            aria-hidden={taskId !== null ||
             gitDiffTarget !== null ||
             messageViewerOpen ||
             reportViewerOpen ||
-            tableViewerOpen}
-          aria-hidden={taskId !== null ||
-          gitDiffTarget !== null ||
-          messageViewerOpen ||
-          reportViewerOpen ||
-          tableViewerOpen
-            ? 'true'
-            : undefined}
-        >
-          {#key delegationId}
-            <DelegationDetailView {delegationId} />
-          {/key}
-        </div>
-      {/if}
-      {#if messageViewerOpen}
-        <div
-          class="absolute inset-0 z-[15] flex min-h-0 min-w-0"
-          inert={taskId !== null || gitDiffTarget !== null || tableViewerOpen}
-          aria-hidden={taskId !== null || gitDiffTarget !== null || tableViewerOpen
-            ? 'true'
-            : undefined}
-        >
-          <MessageViewer />
-        </div>
-      {/if}
-      {#if reportViewerOpen}
-        <div
-          class="absolute inset-0 z-[15] flex min-h-0 min-w-0"
-          inert={taskId !== null || gitDiffTarget !== null || tableViewerOpen}
-          aria-hidden={taskId !== null || gitDiffTarget !== null || tableViewerOpen
-            ? 'true'
-            : undefined}
-        >
-          <ReportViewer />
-        </div>
-      {/if}
-      {#if taskId !== null}
-        <div
-          class="absolute inset-0 z-20 flex min-h-0 min-w-0"
-          inert={gitDiffTarget !== null || tableViewerOpen}
-          aria-hidden={gitDiffTarget !== null || tableViewerOpen ? 'true' : undefined}
-        >
-          {#key taskId}
-            <TaskRunView {taskId} />
-          {/key}
-        </div>
-      {/if}
-      {#if gitDiffTarget !== null}
-        {#key gitDiffTarget.kind === 'commit' ? `${gitDiffTarget.source}:${gitDiffTarget.conversationId}:commit:${gitDiffTarget.commit}:${gitDiffTarget.path}` : `${gitDiffTarget.source}:${gitDiffTarget.conversationId}:status:${gitDiffTarget.path}:${gitDiffTarget.staged ? 'staged' : 'unstaged'}`}
-          <div
-            class="absolute inset-0 z-30 flex min-h-0 min-w-0"
-            inert={tableViewerOpen}
-            aria-hidden={tableViewerOpen ? 'true' : undefined}
+            tableViewerOpen
+              ? 'true'
+              : undefined}
           >
-            <GitDiffView target={gitDiffTarget} />
+            {#key delegationId}
+              <DelegationDetailView {delegationId} />
+            {/key}
           </div>
-        {/key}
-      {/if}
-      {#if tableViewerOpen}
-        <div class="absolute inset-0 z-[35] flex min-h-0 min-w-0">
-          <TableViewer />
-        </div>
-      {/if}
-    </div>
-    <!-- 文件预览 / 组件运行覆盖层（同 App 根）：本窗口 sidebarLayout 宽度为 0，铺满整窗。 -->
-    <FileViewer />
-    <WidgetViewer />
-  {:else}
-    <!-- 加载 / 错误态：顶部留一条拖拽区（自绘标题栏缺位时窗口仍可拖动）。 -->
-    <div class="app-drag h-16 shrink-0" aria-hidden="true"></div>
-    <div
-      class="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
-      data-testid="bot-chat-window-state"
-      data-phase={phase}
-    >
-      {#if phase === 'error'}
-        <p class="text-sm text-foreground">{t('botChatWindow.loadFailed')}</p>
-        {#if errorMessage.length > 0}
-          <p class="max-w-md text-xs break-all text-muted-foreground">{errorMessage}</p>
         {/if}
-      {:else}
-        <p class="text-sm text-muted-foreground">{t('botChatWindow.loading')}</p>
-      {/if}
-    </div>
-  {/if}
-  <Toaster position="bottom-right" />
-</div>
+        {#if messageViewerOpen}
+          <div
+            class="absolute inset-0 z-[15] flex min-h-0 min-w-0"
+            inert={taskId !== null || gitDiffTarget !== null || tableViewerOpen}
+            aria-hidden={taskId !== null || gitDiffTarget !== null || tableViewerOpen
+              ? 'true'
+              : undefined}
+          >
+            <MessageViewer />
+          </div>
+        {/if}
+        {#if reportViewerOpen}
+          <div
+            class="absolute inset-0 z-[15] flex min-h-0 min-w-0"
+            inert={taskId !== null || gitDiffTarget !== null || tableViewerOpen}
+            aria-hidden={taskId !== null || gitDiffTarget !== null || tableViewerOpen
+              ? 'true'
+              : undefined}
+          >
+            <ReportViewer />
+          </div>
+        {/if}
+        {#if taskId !== null}
+          <div
+            class="absolute inset-0 z-20 flex min-h-0 min-w-0"
+            inert={gitDiffTarget !== null || tableViewerOpen}
+            aria-hidden={gitDiffTarget !== null || tableViewerOpen ? 'true' : undefined}
+          >
+            {#key taskId}
+              <TaskRunView {taskId} />
+            {/key}
+          </div>
+        {/if}
+        {#if gitDiffTarget !== null}
+          {#key gitDiffTarget.kind === 'commit' ? `${gitDiffTarget.source}:${gitDiffTarget.conversationId}:commit:${gitDiffTarget.commit}:${gitDiffTarget.path}` : `${gitDiffTarget.source}:${gitDiffTarget.conversationId}:status:${gitDiffTarget.path}:${gitDiffTarget.staged ? 'staged' : 'unstaged'}`}
+            <div
+              class="absolute inset-0 z-30 flex min-h-0 min-w-0"
+              inert={tableViewerOpen}
+              aria-hidden={tableViewerOpen ? 'true' : undefined}
+            >
+              <GitDiffView target={gitDiffTarget} />
+            </div>
+          {/key}
+        {/if}
+        {#if tableViewerOpen}
+          <div class="absolute inset-0 z-[35] flex min-h-0 min-w-0">
+            <TableViewer />
+          </div>
+        {/if}
+      </div>
+      <!-- 文件预览 / 组件运行覆盖层（同 App 根）：本窗口 sidebarLayout 宽度为 0，铺满整窗。 -->
+      <FileViewer />
+      <WidgetViewer />
+    {:else}
+      <!-- 加载 / 错误态：顶部留一条拖拽区（自绘标题栏缺位时窗口仍可拖动）。 -->
+      <div class="app-drag h-16 shrink-0" aria-hidden="true"></div>
+      <div
+        class="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
+        data-testid="bot-chat-window-state"
+        data-phase={phase}
+      >
+        {#if phase === 'error'}
+          <p class="text-sm text-foreground">{t('botChatWindow.loadFailed')}</p>
+          {#if errorMessage.length > 0}
+            <p class="max-w-md text-xs break-all text-muted-foreground">{errorMessage}</p>
+          {/if}
+        {:else}
+          <p class="text-sm text-muted-foreground">{t('botChatWindow.loading')}</p>
+        {/if}
+      </div>
+    {/if}
+    <Toaster position="bottom-right" />
+  </div>
+</Tooltip.Provider>

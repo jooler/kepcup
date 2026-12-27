@@ -120,7 +120,7 @@
     botActiveTasks.start();
     if (current.id === taskListBotId) return;
     taskListBotId = current.id;
-    // 换 Bot 时补一次全量快照（徽标平时靠 task.updated 增量与窗口聚焦重拉）。
+    // 换 Bot 时补一次全量快照（徽标平时靠 task.updated 增量、core 就绪/重连对账与窗口聚焦重拉）。
     void botActiveTasks.refresh();
     void botTasks.load(current.id);
   });

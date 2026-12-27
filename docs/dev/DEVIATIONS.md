@@ -946,20 +946,6 @@
 - 决定：方案 1（P2 实施记录 §6「自行判断点」）。
 - 已更新的文档：`todo/plugin-system/P2-ecosystem.md` §6。
 
-### DEV-059 服务端集成测试的远程来源守卫用 `withRemoteSource` 替代真实 `/ws` viewer
-
-- 状态：已落实
-- 阶段：插件系统 P2（D104）
-- 是否阻塞：否
-- 问题：P2 步骤 7.5 要求「经远程端点（`/ws` viewer）调同样的 `file` 来源仍被拒」。真实 viewer 需要完整的配对握手、codec 与 hello 自举；同一测试文件已有这套链路，但把「admin 安装」与「远程守卫」塞进同一条握手会显著拉长用例，且守卫本身由 `RemoteHub` 用 `withRemoteSource` 包裹每个 `spec.handle`（core 的 `plugins.test.ts` 已有同口径回归）。
-- 影响范围：`apps/server/test/server-integration.test.ts` 在 admin 安装后用 `withRemoteSource('dev_integration', () => inspect.handle({ source }))` 断言 `INVALID_INPUT`；没有改动生产代码或远程守卫。
-- 可选方案：
-  1. 直接用 `withRemoteSource`（当前实现）— 优点：准确覆盖 `currentRemoteSource()` 判定，测试稳定且快；缺点：没有经过真实 WS 帧。
-  2. 新起一套 viewer 握手再发 `plugins.inspect` RPC — 优点：端到端更完整；缺点：重复配对样板、测试时长与 flake 面变大。
-- 推荐：方案 1。
-- 决定：方案 1（P2 实施记录 §6）。
-- 已更新的文档：`todo/plugin-system/P2-ecosystem.md` §6。
-
 ### DEV-060 `kepcup-app pack` 校验的是打包后的归档，不再先对原目录跑 validate
 
 - 状态：已落实
@@ -974,27 +960,13 @@
 - 决定：方案 1。
 - 已更新的文档：`packages/app-validator/README.md`、`docs/guides/write-a-plugin.md`、`todo/plugin-system/P2-ecosystem.md` §6。
 
-### DEV-061 headless `plugin install` 对权限扩大的更新随确认带上 `acknowledgeDiff`
-
-- 状态：已落实
-- 阶段：插件系统 P2（D104）审查修复
-- 是否阻塞：否
-- 问题：P2 步骤 7.4 的 CLI 流程没有提到 `acknowledgeDiff`；P1-2 合入后本地同 id 重装 / 更新在权限扩大且未确认时被 core 以 `INVALID_INPUT` 拒绝。headless 的本地安装只有这条 CLI（设计 51 §6.2），于是「插件加了一个连接器主机再重装」成了死路。
-- 影响范围：`apps/server/src/cli.ts`。摘要已逐项列出新增权限；交互确认时提示语改为「此次更新新增了上述权限，继续安装？」，`--yes` 时打印一行提醒；随安装发送 `acknowledgeDiff: info.update?.permissionsExpanded === true`。与桌面端「勾选差异」等价（Q7「权限扩大再同意」的同意动作就是这次确认）。
-- 可选方案：
-  1. 确认即同意（当前实现）— 优点：脚本化更新不需要新旗标，摘要已给出知情前提；缺点：`--yes` 下没有第二道门。
-  2. 新增 `--ack-diff` 旗标 — 优点：显式；缺点：自动化更新必然要加这个旗标，否则在无人值守时失败。
-- 推荐：方案 1。
-- 决定：方案 1。
-- 已更新的文档：`apps/server/README.md`、`todo/plugin-system/P2-ecosystem.md` §6。
-
 ### DEV-062 更新路径的必填 `user_config` 判定接受字段默认值（与首装一致）
 
 - 状态：已落实
 - 阶段：插件系统 P1-2（D104）审查修复
 - 是否阻塞：否
 - 问题：首装的 `validateUserConfig` 把 `input[key] ?? field.default` 为空才算缺失；更新路径的 `PluginRegistry.#prevalidateUpdateUserConfig` 只看提交值与已存密钥，不看 `default`。新版本新增一个「必填但带默认值」的字段时，桌面端恰好因表单预填默认值而通过，而 CLI / `updateAll` 这类不预填的调用方会被拒；两条路径对同一清单给出不同结论。
-- 影响范围：`packages/core/src/plugins/registry.ts`（`#prevalidateUpdateUserConfig` 改为 `provided[key] ?? field.default` 为空才缺失）；`apps/server/src/plugin-cli.ts` 的 `missingRequiredUserConfig` 在 `info.update !== null` 时对必填敏感字段留空不报缺（core 保留已存密钥，与渲染端 `missingRequired(fields, form, updating)` 同规则）。
+- 影响范围：`packages/core/src/plugins/registry.ts`（`#prevalidateUpdateUserConfig` 改为 `provided[key] ?? field.default` 为空才缺失），与渲染端 `missingRequired(fields, form, updating)` 同规则（core 保留已存密钥）。
 - 可选方案：
   1. core 统一两条路径 + CLI 跟随渲染端规则（当前实现）。
   2. 只改 CLI 文案提示「重装可能要重传 --config」— 不解决根因。
@@ -2502,7 +2474,7 @@
 - 阶段：团队服务器 T7（分支 team-server，2026-11-20）
 - 是否阻塞：否
 - 问题：任务书指定主进程桥接用全局 `WebSocket` 连团队服务器 `/rpc`；实测 Node/Electron 的 `WebSocket`（undici）构造器不接受自定义头（第三参 options 被静默忽略、URL userinfo 不产生 `Authorization` 头），而 member-hub 鉴权只认 `Authorization: Bearer` 且拒绝 URL 查询串 token——Bearer 握手无法完成；任务书同时禁止新增 `ws` 依赖。
-- 影响范围：`apps/desktop/src/main/team-bridge.ts`（仅桌面主进程；core / apps/server 不受影响）。
+- 影响范围：`apps/desktop/src/main/team-bridge.ts`（仅桌面主进程；core 不受影响）。
 - 可选方案：a) 放宽 hub 接受查询串 token（扩大攻击面：token 进日志 / Referer，否决）；b) 新增 `ws` 依赖；c) 手写最小 RFC 6455 客户端。
 - 决定：c——约 250 行 http Upgrade + 帧编解码（只实现文本帧 + 控制帧）：客户端→服务端帧恒掩码、服务端帧带掩码或 RSV≠0 拒 1002、帧长与分片累积总量对齐 hub 侧 `RELAY_MAX_FRAME_BYTES`（超限 1009 不进缓冲）、close 握手回显 code（1 字节非法载荷回空）、错误路径全部收敛到重连；协议面测试覆盖（含 64 位超限 / 分片重组 / 分片中 ping 等 8 例）。与「不新增依赖」约束一致。
 - 已更新的文档：本条；PROGRESS.md T7 节。

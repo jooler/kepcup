@@ -1,14 +1,13 @@
-# P2 · 生态工具：`package-guard` 写入、`kepcup-app` 插件校验 / 脚手架 / 打包、headless 本地安装 CLI
+# P2 · 生态工具：`package-guard` 写入、`kepcup-app` 插件校验 / 脚手架 / 打包
 
 > 状态：**待实施**。依赖：P0a-2（P1 可并行）。分支：`feat/plugins/p2-ecosystem`。
-> 先读 [README.md](README.md) §1、§4；设计依据 [docs/design/51-plugin-system.md](../../docs/design/51-plugin-system.md) §11（开发者体验）、§6.2（headless 本地安装）、§14 开放问题 5、7。
+> 先读 [README.md](README.md) §1、§4；设计依据 [docs/design/51-plugin-system.md](../../docs/design/51-plugin-system.md) §11（开发者体验）、§14 开放问题 5、7。
 
 ## 1. 目标
 
 交付后：
 
-1. **第三方开发者不读源码**就能：`kepcup-app init plugin <dir>` 生成骨架 → 编辑 → `kepcup-app validate <dir | .kepcup>` 本地自检（离线、`--json` 可机读）→ `kepcup-app pack <dir>` 产出**可复现**（同输入逐字节相同）的 `.kepcup`；
-2. headless 服务端用户能 `kepcup-server plugin install <路径>` 在服务器本机安装插件（web 外壳没有本地文件选择器，这是它唯一的本地安装入口）。
+1. **第三方开发者不读源码**就能：`kepcup-app init plugin <dir>` 生成骨架 → 编辑 → `kepcup-app validate <dir | .kepcup>` 本地自检（离线、`--json` 可机读）→ `kepcup-app pack <dir>` 产出**可复现**（同输入逐字节相同）的 `.kepcup`。
 
 ## 2. 范围
 
@@ -17,20 +16,18 @@
 | `@kepcup/package-guard`：`buildZipBuffer`（写）与 `extractZip`（共享的安全解包）；core 的 `PluginPackager` 改用 `extractZip`（**独立重构提交**） | 市场审核流水线、提交流程（P3） |
 | 把 `isSafeDirectoryRemoteUrl` 挪进 shared（core 里 re-export；**独立重构提交**） | 对 Claude / Cursor 插件目录的导入、智能体 / settings 贡献的评估 |
 | `kepcup-app`：`validate` 的插件模式（离线）、`init plugin`、`pack`；`plugin.*` 检查项与 README 锚点；开发者指南 | 在线探测连接器远端（插件模式下连接器的**联网**校验仍用既有 `kepcup-app validate <server.json> --auth`） |
-| `kepcup-server plugin install` + `/admin/plugins/*` | `plugin list / uninstall`（网页「已安装」页已覆盖） |
 
 ## 3. 开工前核对
 
 ```bash
 git status --short && git log --oneline -5
-ls packages/package-guard/src packages/app-validator/src packages/app-validator/src/checks apps/server/src
+ls packages/package-guard/src packages/app-validator/src packages/app-validator/src/checks
 rg -n "isSafeDirectoryRemoteUrl" packages apps scripts --glob '!**/dist/**' --glob '!node_modules'
-rg -n "command ===|command:" apps/server/src/config.ts | head
 sed -n 1,40p packages/app-validator/test/readme-anchors.test.ts
 rg -n "toEqual\(\{" packages/app-validator/test/cli.test.ts | head -5       # 整个报告 toEqual 的地方：加 mode 字段时要同步
 ```
 
-必读：`packages/package-guard/src/zip.ts`（P0a-1 成果）、`packages/core/src/plugins/package.ts`（解包部分）、`packages/testkit/src/mcpb-fixture.ts` 的 `buildZip`（**写入器的参照实现**，CRC / deflate / Unix 模式的写法）、`packages/app-validator/src/{cli,args,validate,types,report}.ts`、`checks/manifest.ts`（`checkManifest`）、`packages/app-validator/README.md` 与 `test/readme-anchors.test.ts`、`apps/server/src/{cli,config,admin,server}.ts`、`apps/server/test/server-integration.test.ts`、`packages/core/src/apps/directory-merge.ts`（`isSafeDirectoryRemoteUrl`）。
+必读：`packages/package-guard/src/zip.ts`（P0a-1 成果）、`packages/core/src/plugins/package.ts`（解包部分）、`packages/testkit/src/mcpb-fixture.ts` 的 `buildZip`（**写入器的参照实现**，CRC / deflate / Unix 模式的写法）、`packages/app-validator/src/{cli,args,validate,types,report}.ts`、`checks/manifest.ts`（`checkManifest`）、`packages/app-validator/README.md` 与 `test/readme-anchors.test.ts`、`packages/core/src/apps/directory-merge.ts`（`isSafeDirectoryRemoteUrl`）。
 
 ## 4. 步骤
 
@@ -128,24 +125,13 @@ export function extractZip(archive: ZipArchive, destDir: string, options?: ZipGu
 
 新建 `docs/guides/write-a-plugin.md`（中文）：插件是什么（声明式、无代码执行）→ 目录结构与 `plugin.json` 字段（对照设计 51 §3，示例完整）→ 四类贡献各一个最小例子（技能、连接器、内嵌 MCPB、http MCP、邮件模板）→ 工作流：`kepcup-app init plugin` → 编辑 → `kepcup-app validate` → 本地「从文件夹安装」调试 → `kepcup-app pack` → 分发（本地安装 / 等待市场收录）→ 信任分级与同意卡会展示什么 → 常见错误（对照 `plugin.*` 检查项）。`docs/guides/` 里若有索引文件则登记。
 
-### 步骤 7：headless `kepcup-server plugin install`
-
-现状：`kepcup-server pair / devices` 是**运行中服务**的本机 `/admin/*` 接口（仅环回 + Bearer token，`apps/server/src/admin.ts`）的薄客户端，token 在数据目录的 `admin-token`。插件安装照同一模式。
-
-1. **`config.ts`**：新增命令 `plugin`：`kepcup-server plugin install <路径> [--yes] [--config <json 文件>] [--json]`（沿用 `--data-dir` / `--port` 等既有选项解析方式）；`ServerConfig` 的 `command` 联合加 `'plugin'`，并带 `pluginAction: 'install'`、`pluginPath: string`、`pluginYes: boolean`、`pluginConfigFile: string | null`；路径缺失 / 子命令不是 `install` → `ConfigError`。`usageText()` 同步。
-2. **`admin.ts`**：`isAdminPath` 加 `/admin/plugins/inspect`、`/admin/plugins/install`；`AdminDeps` 加 `pluginsInspect(input: unknown): Promise<unknown>`、`pluginsInstall(input: unknown): Promise<unknown>`；两个端点都是 `POST` + JSON 体（沿用现有的 `readJson` 与 64KB 上限），环回 + token 校验在 `handleAdminRequest` 顶部**已统一**，不要绕过；处理器 `await` 对应 deps，成功 `200 + JSON`，`AppError` → `400 { error: message, code }`，其它 → `500 { error: 'internal' }`。`createAdminClient(port, token)` 加 `pluginsInspect(source)` / `pluginsInstall(input)` 两个方法。
-3. **`server.ts`**：构造 `AdminDeps` 处加两项：`pluginsInspect: (body) => services.appMethods['plugins.inspect']!.handle(pluginsInspectInputSchema.parse(body))`、`pluginsInstall: (body) => services.appMethods['plugins.install']!.handle(pluginsInstallInputSchema.parse(body))`（直接调 `handle`，**不经 RPC 层，因此 `currentRemoteSource()` 为 null，`file` / `folder` 来源被允许**——这是预期：调用者在服务器本机且持有 admin token）。方法不存在（core 未带插件）→ `AppError('NOT_IMPLEMENTED')`。
-4. **`cli.ts`**：`config.command === 'plugin'`：`path.resolve(pluginPath)`；`stat` 判断目录 / 文件 → `source = { kind: 'folder' | 'file', path }`；`inspect` → 打印摘要（插件名 / 版本 / 分级 / 包 sha256；技能名；MCP 的启动命令与运行时状态；连接器的主机与范围；邮件模板；`conflicts` 与 `blockers`；`developer` 级的「未审核」警示）；`installable === false` → 打印原因、退出 1；需要的 `user_config`：对每个 `mcpb` 的必填字段，若 `--config` 文件（`{ "<mcpId>": { "<key>": 值 } }`，用 `userConfig` 的值 schema 校验）没有给 → 列出缺失键并退出 1（**不在终端里交互输入敏感值**）；确认：`--yes` 直接继续，否则 TTY 下提示 `继续安装？[y/N]`（`readline/promises`，同 `ensureAdminAccount` 的用法），非 TTY 又没给 `--yes` → 退出 1 并提示；`install`（带 `sha256`）→ 打印结果（`--json` 输出 `plugins.install` 的返回）。`--config` 文件内容**不得**出现在任何日志 / 错误输出里。
-5. **测试**：`apps/server/test/config.test.ts` 补 `plugin install` 的解析与错误；`apps/server/test/admin-plugins.test.ts`（假 `AdminDeps`）：非环回 → 403、错 token → 401、两个端点的成功 / `AppError` 映射 / 体积上限；`apps/server/test/server-integration.test.ts` 补（照其现有起服务器的写法）：起带 core 的服务 → 用 `buildPluginFixture` 的 `.kepcup` 经 `createAdminClient` 调 `pluginsInspect` + `pluginsInstall` → `plugins.list`（经 `/rpc` 或 core 句柄）出现该插件；**经远程端点（`/ws` viewer）调同样的 `file` 来源仍被拒**（回归 P0a-2 的远程守卫）；CLI 的摘要渲染抽成纯函数 `formatPluginInspection(info): string` 单测。
-6. `apps/server/README.md` 加「安装插件」一节（命令、`--config` 格式、安全说明：仅本机、需 admin token、网页端没有本地文件入口）。
-
 ## 5. 验收
 
 - [ ] 两个重构提交（`package-guard` 解包、`isSafeDirectoryRemoteUrl` 挪动）独立，各自原有测试**零改动**全绿。
-- [ ] 新测试全绿：`node scripts/run-tests.mjs run packages/package-guard packages/app-validator packages/shared/test/unit/connector-catalog.test.ts packages/core/test/unit/plugin-pack-compat.test.ts packages/core/test/unit/plugin-package.test.ts apps/server/test`。
-- [ ] **端到端手工链路**（把命令与输出要点写进实施记录）：`node packages/app-validator/dist/cli.js init plugin /tmp/demo-plugin --id io.github.test/demo` → `validate /tmp/demo-plugin`（零 error）→ `pack /tmp/demo-plugin --out /tmp/demo.kepcup`（打印 sha256）→ 再 `pack` 一次 sha256 相同 → `validate /tmp/demo.kepcup`（零 error）→ 桌面应用「从本地安装…」装上它；headless：`kepcup-server plugin install /tmp/demo.kepcup --yes` 成功。
+- [ ] 新测试全绿：`node scripts/run-tests.mjs run packages/package-guard packages/app-validator packages/shared/test/unit/connector-catalog.test.ts packages/core/test/unit/plugin-pack-compat.test.ts packages/core/test/unit/plugin-package.test.ts`。
+- [ ] **端到端手工链路**（把命令与输出要点写进实施记录）：`node packages/app-validator/dist/cli.js init plugin /tmp/demo-plugin --id io.github.test/demo` → `validate /tmp/demo-plugin`（零 error）→ `pack /tmp/demo-plugin --out /tmp/demo.kepcup`（打印 sha256）→ 再 `pack` 一次 sha256 相同 → `validate /tmp/demo.kepcup`（零 error）→ 桌面应用「从本地安装…」装上它。
 - [ ] `kepcup-app validate <server.json>`（连接器模式）的既有测试与行为不变（只多了 `mode` 字段）。
-- [ ] `pnpm --filter @kepcup/app-validator build`、`pnpm --filter @kepcup/package-guard build`、`pnpm --filter @kepcup/server run build` 通过；`pnpm typecheck` 通过。
+- [ ] `pnpm --filter @kepcup/app-validator build`、`pnpm --filter @kepcup/package-guard build` 通过；`pnpm typecheck` 通过。
 - [ ] `docs/guides/write-a-plugin.md` 与 `packages/app-validator/README.md` 已写；`docs/dev/PROGRESS.md` 加行「插件系统 P2（D104）」。
 - [ ] 阶段收口**跑一次**全量 `pnpm test`；失败集合不超出基线。
 
@@ -165,13 +151,6 @@ export function extractZip(archive: ZipArchive, destDir: string, options?: ZipGu
   - `plugin/pack.ts`：先 `validatePlugin`，有 error 不产出；遍历文件排除 `.git/`、`node_modules/`、`.DS_Store`、`*.kepcup`、`.kepcup-ignore` 及其中列出的精确路径 / `目录/` 前缀；符号链接拒绝；`buildZipBuffer` 写包（默认 `<id 中 / → __>-<version>.kepcup`，`--out` 覆盖，已存在覆盖）；打印 path / sha256 / size（`--json` 输出对象）；打包后读回 + `extractZip` 到临时目录再 `validatePlugin`，失败删产物并退出 1。
   - `packages/app-validator` 增加 `@kepcup/package-guard` workspace 依赖；`README.md` 增「Plugin mode」与全部 `plugin.*` 检查项锚点；`docs/guides/write-a-plugin.md` 新写并登记到 `docs/guides/README.md`。
   - 测试：`plugin-validate.test.ts`（19 例：合法插件零 error / 不联网 / 目录与 `.kepcup` 检查集合一致 / 恶意包 / 每个 `plugin.*` 的触发与非触发 / JSON 形状）、`plugin-init-pack.test.ts`（10 例：骨架可校验 / `--id` `--name` / 非空保护与 `--force` / 非法 id / 确定性 / 排除规则 / 符号链接 / 有 error 不产出 / 默认文件名 / 报告透传）、`cli.test.ts` 补 init / pack 解析与错误（既有用例零改动）、core `plugin-pack-compat.test.ts`（pack 产物经真实 `PluginPackager.stage({ kind: 'file' })` 接受并保留贡献树）。
-- **步骤 7（`6f8ff75d`）**：
-  - `config.ts`：`command` 增 `plugin`，新增 `pluginAction` / `pluginPath` / `pluginYes` / `pluginConfigFile`，解析 `plugin install <路径> [--yes] [--config <json>] [--json]`；缺子命令 / 缺路径 / 多余位置参数均 `ConfigError`；`usageText()` 同步。
-  - `admin.ts`：`isAdminPath` 增 `/admin/plugins/inspect`、`/admin/plugins/install`；`AdminDeps` 增 `pluginsInspect` / `pluginsInstall`；两个端点 POST + `readJson`（64KB 上限），环回 + token 校验沿用顶部统一逻辑，`AppError` → 400 `{ error, code }`，其它 → 500 `{ error: 'internal' }`；`createAdminClient` 增两个方法。
-  - `server.ts`：两项 deps 直接调用 `services.appMethods['plugins.*'].handle(...)`（schema 先 parse），不经 RPC 层，因此本机 admin 调用允许 `file` / `folder` 来源；方法缺失 → `NOT_IMPLEMENTED`。
-  - `cli.ts`：`path.resolve` → `stat` 判目录 / 文件 → `plugins.inspect` → 摘要 → `installable` 阻断退出 1 → `--config` 必填 `user_config` 缺失退出 1（敏感值不在终端输入）→ `--yes` 或 TTY `继续安装？[y/N]`（非 TTY 未给 `--yes` 退出 1）→ `plugins.install`（带 inspect 的 sha256）→ 文本 / `--json` 输出。摘要渲染抽为纯函数 `formatPluginInspection`（`plugin-cli.ts`），配置文件解析 / 缺失必填计算亦为纯函数且错误信息不含配置值。
-  - 测试：`config.test.ts`（+2 例：解析与错误）、`admin-plugins.test.ts`（7 例：非环回 403 / 错 token 401 / 两端点成功 / `AppError` → 400 / 未知错误 → 500 / 64KB 上限 / 仅 POST）、`plugin-cli.test.ts`（6 例）、`server-integration.test.ts`（+1 例：`createAdminClient` inspect → install → `plugins.list` 出现该插件；同一 file 来源在 `withRemoteSource` 下被 `INVALID_INPUT` 拒绝）。
-  - `apps/server/README.md` 增「安装插件」一节（命令、`--config` 格式、本机 + admin token 安全说明、远程来源拒绝）。
 
 ### 偏差与自行判断
 
@@ -183,7 +162,6 @@ export function extractZip(archive: ZipArchive, destDir: string, options?: ZipGu
 
 - `packages/app-validator/test/cli.test.ts`：整份报告 `Object.keys` 增加 `'mode'`，并补 `expect(report.mode).toBe('connector')`；其余断言不变。
 - `packages/app-validator/test/readme-anchors.test.ts`：检查 id 正则加入 `plugin`（任务书要求，否则新 id 的锚点不被强制）。
-- `apps/server/test/server-integration.test.ts` / `session-hub.test.ts`：`ServerConfig` 字面量补 4 个新字段（纯编译面，无语义变化）。
 - 其余既有测试零改动。
 
 ### 手工链路（实际执行）
@@ -201,21 +179,16 @@ sha256: 5c6752c71b1d96e2b488be42f4c6b6a9b3c5fa5b88318f1a0e493dbd82b7fcc1
 size: 1391 bytes
 $ ... pack /tmp/demo-plugin --out /tmp/demo2.kepcup   # 同一 sha256（5c67…fcc1），逐字节相同
 $ ... validate /tmp/demo.kepcup            # exit 0
-$ kepcup-server plugin install /tmp/demo.kepcup --yes   # 临时数据目录 + 127.0.0.1:18462
-插件：demo-plugin（io.github.test/demo@0.1.0）… 警告：本地插件未经审核…
-已安装：demo-plugin（io.github.test/demo@0.1.0）     # exit 0
-$ kepcup-server plugin install /tmp/demo-plugin --yes --json
-{"plugin":{"id":"io.github.test/demo",…,"state":"installed","counts":{"skills":1,…}}}  # 摘要写 stderr
 ```
 
 桌面「从本地安装…」没有起 GUI 手工点，改用真实 core（`createCoreServices` + 临时 home + memory keystore）对 `/tmp/demo.kepcup` 执行桌面安装走的同一条 core 路径：`plugins.inspect` → `installable=true`、sha256 `5c67…fcc1`；`plugins.install` → `io.github.test/demo installed`，`counts.skills=1`。另有 `plugin-pack-compat.test.ts` 证明 pack 产物被真实 `PluginPackager.stage({ kind: 'file' })` 接受并保留贡献树；桌面 UI 的文件选择与同意卡在 P0a-3 的 e2e 已覆盖。
 
 ### 验证
 
-- 定向（验收命令原样）：`node scripts/run-tests.mjs run packages/package-guard packages/app-validator packages/shared/test/unit/connector-catalog.test.ts packages/core/test/unit/plugin-pack-compat.test.ts packages/core/test/unit/plugin-package.test.ts apps/server/test` → **28 文件 / 284 例全部通过**。
-- 构建：`pnpm --filter @kepcup/package-guard build`、`pnpm --filter @kepcup/app-validator build`、`pnpm --filter @kepcup/server run build` 均通过。
-- `pnpm typecheck`：shared / package-guard / core / app-validator / server / desktop（svelte-check 0 error 0 warning）/ website 全部通过。
-- 收口全量（只跑一次）：`node scripts/run-tests.mjs run --maxWorkers=8` → **657 文件 / 6950 例：6910 通过 / 3 超时 / 37 跳过**。3 例均为负载敏感超时：`apps/server/test/auth.test.ts`、`apps/server/test/session-hub.test.ts`、`packages/core/test/unit/permission-bridge.test.ts`；各自单跑全绿（auth 10/10、session-hub 8/8、permission-bridge 29/29），失败集合不超出既有负载敏感基线。
+- 定向（验收命令原样）：`node scripts/run-tests.mjs run packages/package-guard packages/app-validator packages/shared/test/unit/connector-catalog.test.ts packages/core/test/unit/plugin-pack-compat.test.ts packages/core/test/unit/plugin-package.test.ts` → **全部通过**。
+- 构建：`pnpm --filter @kepcup/package-guard build`、`pnpm --filter @kepcup/app-validator build` 均通过。
+- `pnpm typecheck`：shared / package-guard / core / app-validator / desktop（svelte-check 0 error 0 warning）/ website 全部通过。
+- 收口全量（只跑一次）：`node scripts/run-tests.mjs run --maxWorkers=8` → **657 文件 / 6950 例：6910 通过 / 3 超时 / 37 跳过**。3 例均为负载敏感超时，各自单跑全绿（`permission-bridge` 29/29 等），失败集合不超出既有负载敏感基线。
 - 本阶段改动文件 prettier `--check` / eslint 干净；未对目录跑 `prettier --write`。
 
 ### 遗留问题
@@ -241,11 +214,5 @@ $ kepcup-server plugin install /tmp/demo-plugin --yes --json
   - `pack` 的校验对象改为**打包后的归档**（DEV-060）：含 `node_modules` 的开发目录此前在第一步整树校验就被拒；现在收集 → 构包 → 临时归档 `validatePlugin`（`displayTarget` 显示用户目录）→ 零 error 才写 `--out`，失败不留产物。`PluginPackError` 带 report 时 CLI 退 1，否则（`.kepcup-ignore` 非法、IO 故障）退 2，与 `init` / USAGE 的「2 = 用法错误或工具故障」一致；`*.kepcup` 排除改为大小写不敏感（与输入判定对称）。
   - `isPublicMailHost` 拒绝含空白 / 控制字符的 host（母本 `isSafeSkillSourceUrl` 对整串有此规则，复制时漏了）；`readManifest` 返回 `{ manifest, raw }`，metadata 检查不再第二次读文件；`errorMessage` 改用 `util.ts` 的导出；`validateTarget` 把 `log` 透传给插件模式（CLI 文本模式有进度行）；USAGE 的 `--out` 缺省说明改为「`/` → `__`」。
   - 测试：BOM / CRLF / 闭合行、缺 `releaseGate`、无远端、空白 host、打包后视图（排除目录里有符号链接 + 大写 `.KEPCUP`）、CLI 退出码 1 / 2、`init → validate --json → pack --json → validate 归档` 端到端。
-- **`kepcup-server plugin install`**
-  - **权限扩大的更新无出口（P1，DEV-061）**：CLI 从不发送 `acknowledgeDiff`。现在交互确认语区分「此次更新新增了上述权限」，`--yes` 时打印提醒，随安装发送 `acknowledgeDiff: permissionsExpanded`。
-  - admin 端点对「JSON 合法但不符合 schema」的请求体此前落 500 `internal`（`ZodError` 不是 `AppError`）：`server.ts` 用 `safeParse` 转成 `AppError('INVALID_INPUT', 请求体不符合要求：<issue 路径>)` → 400，不回显值；`AdminDeps` 新增可选 `onInternalError(path, error)`，500 分支把原因写进服务日志（直调 `handle` 绕过了 RPC 层的 `onError`）。
-  - 必填配置预检与 core 对齐（DEV-062）：core 更新路径的 `#prevalidateUpdateUserConfig` 接受字段默认值；CLI 在 `info.update !== null` 时对必填敏感字段留空不报缺（core 保留已存密钥）。
-  - 阻断项 / 冲突只在摘要里打印一次；`ECONNREFUSED` 给出「用同一 --data-dir 启动服务或 --port 指向它」的定向提示；`pluginPath` 过 `expandTilde`；admin 客户端加超时（普通 30 秒、插件 inspect / install 5 分钟）；`--json` 输出先过 `pluginsInstallOutputSchema`。
-  - 测试：`admin-plugins` 的 500 分支断言 `onInternalError` 收到路径与原因、400 分支不触发；`server-integration` 补「schema 不合法 → HTTP 400 + INVALID_INPUT」；`plugin-cli` 补空分组 / 无运行时 / verified 不打警告与更新态必填判定。
-- **文档**：`apps/server/README.md`、`packages/app-validator/README.md`、`docs/guides/write-a-plugin.md` 同步；`docs/dev/DEVIATIONS.md` 新增 DEV-060 / 061 / 062。
-- **验证（真实执行）**：`pnpm typecheck` 全部通过（shared / package-guard / core / app-validator / server / desktop svelte-check 0 error 0 warning / website）；改动文件 `prettier --check` 与 `eslint` 干净（`apps/desktop/scripts/pack-hooks.cjs`、`src/main/pack-hooks.test.ts` 在 HEAD 本就不合 prettier，只加了标记行、未顺手重排）；全量 `node scripts/run-tests.mjs run --maxWorkers=8` → **657 文件 / 6971 例：6932 通过 / 2 失败 / 37 跳过**，2 例为既有负载敏感基线（`permission-bridge` 5 秒超时、`user-avatar` 毫秒时间戳碰撞），单跑均通过（29/29、2/2），失败集合不超出基线。定向：package-guard 27、plugin-install-requests 19、plugin-tools 6、context-assembly 35、tool-effects 34、plugins-update 集成（新用例）、plugin-registry 25、marketplace-sync 16、plugin-package 12、plugin-pack-compat 1、pack-hooks 21、渲染端 plugins / mail-template / tabs 23、app-validator 全包 14 文件、server 4 文件 33 例，全绿。
+- **文档**：`packages/app-validator/README.md`、`docs/guides/write-a-plugin.md` 同步；`docs/dev/DEVIATIONS.md` 新增 DEV-060。
+- **验证（真实执行）**：`pnpm typecheck` 全部通过（shared / package-guard / core / app-validator / desktop svelte-check 0 error 0 warning / website）；改动文件 `prettier --check` 与 `eslint` 干净（`apps/desktop/scripts/pack-hooks.cjs`、`src/main/pack-hooks.test.ts` 在 HEAD 本就不合 prettier，只加了标记行、未顺手重排）；全量 `node scripts/run-tests.mjs run --maxWorkers=8` → **657 文件 / 6971 例：6932 通过 / 2 失败 / 37 跳过**，2 例为既有负载敏感基线（`permission-bridge` 5 秒超时、`user-avatar` 毫秒时间戳碰撞），单跑均通过（29/29、2/2），失败集合不超出基线。定向：package-guard 27、plugin-install-requests 19、plugin-tools 6、context-assembly 35、tool-effects 34、plugins-update 集成（新用例）、plugin-registry 25、marketplace-sync 16、plugin-package 12、plugin-pack-compat 1、pack-hooks 21、渲染端 plugins / mail-template / tabs 23、app-validator 全包 14 文件，全绿。

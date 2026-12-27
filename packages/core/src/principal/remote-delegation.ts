@@ -4,6 +4,8 @@ import {
   type TeamDirectoryCancelInput,
   type TeamDirectoryDelegateInput,
   type TeamDirectoryDelegateOutput,
+  type TeamDirectoryMessageBotInput,
+  type TeamDirectoryMessageBotOutput,
 } from '@kepcup/shared';
 import type {
   ExtraBotsProvider,
@@ -13,6 +15,8 @@ import type {
   RemoteDelegationSeam,
   RemoteDelegationSubmitInput,
   RemoteDelegationSubmitResult,
+  RemoteMessageInput,
+  RemoteMessageResult,
   RemoteTargetQuery,
   RemoteTargetResolution,
 } from './types.js';
@@ -31,7 +35,7 @@ import type { BotCardLine } from '../tools/butler-tools.js';
 
 export interface DesktopRemoteDelegationSeamDeps {
   directory: Pick<TeamDirectoryHostRpc, 'listBots'> &
-    Partial<Pick<TeamDirectoryHostRpc, 'delegate' | 'cancelDelegation'>>;
+    Partial<Pick<TeamDirectoryHostRpc, 'delegate' | 'cancelDelegation' | 'messageBot'>>;
   /** inbound 状态 / 终态的平台事件出口（`platform.teamDelegation`）。 */
   onOutcome?: (payload: PlatformTeamDelegationPayload) => void;
 }
@@ -96,8 +100,9 @@ export function createDesktopRemoteDelegationSeam(
     },
 
     async submit(input: RemoteDelegationSubmitInput): Promise<RemoteDelegationSubmitResult> {
-      const delegate = deps.directory.delegate;
-      if (delegate === undefined) {
+      // 必须成员调用：directory 可能是依赖 this（私有字段）的类实例，解构方法后裸调会丢 this。
+      const directory = deps.directory;
+      if (directory.delegate === undefined) {
         throw new AppError('TEAM_DIRECTORY_UNAVAILABLE', '团队目录宿主不支持跨实例委派。');
       }
       const request: TeamDirectoryDelegateInput = {
@@ -108,7 +113,7 @@ export function createDesktopRemoteDelegationSeam(
         from: input.from,
         requestId: input.requestId,
       };
-      const result: TeamDirectoryDelegateOutput = await delegate(request);
+      const result: TeamDirectoryDelegateOutput = await directory.delegate(request);
       return {
         delegationId: result.delegationId,
         status: result.status,
@@ -117,15 +122,16 @@ export function createDesktopRemoteDelegationSeam(
     },
 
     async cancel(input: RemoteDelegationCancelInput): Promise<void> {
-      const cancel = deps.directory.cancelDelegation;
-      if (cancel === undefined) {
+      // 同 submit：成员调用保留 this。
+      const directory = deps.directory;
+      if (directory.cancelDelegation === undefined) {
         throw new AppError('TEAM_DIRECTORY_UNAVAILABLE', '团队目录宿主不支持取消跨实例委派。');
       }
       const request: TeamDirectoryCancelInput = {
         server: input.server,
         delegationId: input.remoteDelegationId ?? input.requestId,
       };
-      await cancel(request);
+      await directory.cancelDelegation(request);
     },
 
     async reportOutcome(input: RemoteDelegationOutcomeInput): Promise<void> {
@@ -141,6 +147,22 @@ export function createDesktopRemoteDelegationSeam(
       };
       deps.onOutcome?.(payload);
     },
+
+    async message(input: RemoteMessageInput): Promise<RemoteMessageResult> {
+      // 成员调用保留 this（同 submit）。
+      const directory = deps.directory;
+      if (directory.messageBot === undefined) {
+        throw new AppError('TEAM_DIRECTORY_UNAVAILABLE', '团队目录宿主不支持跨实例消息。');
+      }
+      const request: TeamDirectoryMessageBotInput = {
+        server: input.peer.server,
+        botId: input.peer.botId,
+        message: input.message,
+        from: input.from,
+      };
+      const result: TeamDirectoryMessageBotOutput = await directory.messageBot(request);
+      return result.botName.length > 0 ? { botName: result.botName } : {};
+    },
   };
 }
 
@@ -149,6 +171,8 @@ export interface TeamRemoteDelegationHooks {
   submit(input: RemoteDelegationSubmitInput): Promise<RemoteDelegationSubmitResult>;
   cancel(input: RemoteDelegationCancelInput): Promise<void>;
   reportOutcome(input: RemoteDelegationOutcomeInput): Promise<void>;
+  /** 跨实例自由对话（团队 Bot → 成员本机 Bot 的定向下行）。 */
+  message?(input: RemoteMessageInput): Promise<RemoteMessageResult>;
 }
 
 export interface TeamRemoteDelegationSeamDeps {
@@ -194,5 +218,12 @@ export function createTeamRemoteDelegationSeam(
     submit: (input) => deps.hooks.submit(input),
     cancel: (input) => deps.hooks.cancel(input),
     reportOutcome: (input) => deps.hooks.reportOutcome(input),
+    message: async (input) => {
+      const message = deps.hooks.message;
+      if (message === undefined) {
+        throw new AppError('TEAM_DIRECTORY_UNAVAILABLE', '跨实例消息宿主尚未就绪');
+      }
+      return await message(input);
+    },
   };
 }

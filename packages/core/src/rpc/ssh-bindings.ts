@@ -73,7 +73,7 @@ function parseConfigFsError(error: unknown): AppError {
  * `trustKey` / `replaceKey` 不接收 publicKey，core 会重新探测后再落库。
  */
 export function bindSshMethods(services: CoreServices): Record<string, RpcMethodSpec> {
-  // headless / team 装配不启用 SSH 运维（fail closed，见 start.ts `sshOps`）。
+  // 非桌面装配不启用 SSH 运维（fail closed，见 start.ts `sshOps`）。
   const sshHosts = () => {
     if (services.sshHosts === null) {
       throw new AppError('SSH_UNSUPPORTED_HOST', 'SSH 运维未启用');
@@ -168,7 +168,7 @@ export function bindSshMethods(services: CoreServices): Record<string, RpcMethod
       sshHostParseConfigInputSchema,
       sshHostParseConfigOutputSchema,
       async (value) => {
-        // sshOps gate first: headless / team fail closed before touching the disk.
+        // sshOps gate first: non-desktop assemblies fail closed before touching the disk.
         sshHosts();
         let linkStats: Stats;
         try {
@@ -238,7 +238,7 @@ export function bindSshMethods(services: CoreServices): Record<string, RpcMethod
       sshBotHostsListInputSchema,
       sshBotHostsListOutputSchema,
       async (value) => {
-        // sshOps gate first: headless / team must answer SSH_UNSUPPORTED_HOST even
+        // sshOps gate first: non-desktop assemblies must answer SSH_UNSUPPORTED_HOST even
         // when the caller passes an unknown Bot id.
         const hosts = sshHosts();
         await assertActiveBot(value.botId);

@@ -1,35 +1,76 @@
+/* 明暗两套配色统一由变量管理（:root + prefers-color-scheme: dark），
+   基础规则只引用变量，避免层叠顺序让亮色规则覆盖暗色规则。
+   对比度基线：正文 / 按钮文字 / 禁用态 ≥ 4.5:1，边框与焦点环 ≥ 3:1（WCAG 1.4.3 / 1.4.11）。 */
 :root {
   color-scheme: light dark;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   font-size: 13px;
+
+  --bg: #f7f7f8;
+  --fg: #1c1c1e;
+  --card-bg: #ffffff;
+  --card-border: #8e8e93;
+  --input-bg: #ffffff;
+  --input-border: #8a8a8e;
+  --input-fg: #1c1c1e;
+  --placeholder: #6e6e73;
+  --secondary-bg: #e5e7eb;
+  --secondary-hover-bg: #d1d5db;
+  --secondary-active-bg: #c4c8cc;
+  --secondary-fg: #1c1c1e;
+  --item-border: #8e8e93;
+  --error: #c62828;
+  --primary-bg: #2563eb;
+  --primary-hover-bg: #1d4ed8;
+  --primary-active-bg: #1e40af;
+  --primary-fg: #ffffff;
+  --danger-bg: #b91c1c;
+  --danger-hover-bg: #991b1b;
+  --danger-active-bg: #7f1d1d;
+  --danger-fg: #ffffff;
+  --disabled-bg: #e5e7eb;
+  --disabled-fg: #5b5b61;
+  --focus-ring: #2563eb;
+  --scrollbar-thumb: rgba(60, 60, 67, 0.3);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1c1e;
+    --fg: #f2f2f7;
+    --card-bg: #2c2c2e;
+    --card-border: #7a7a80;
+    --input-bg: #1c1c1e;
+    --input-border: #7a7a80;
+    --input-fg: #f2f2f7;
+    --placeholder: #a1a1a6;
+    --secondary-bg: #3a3a3c;
+    --secondary-hover-bg: #48484a;
+    --secondary-active-bg: #545458;
+    --secondary-fg: #f2f2f7;
+    --item-border: #7a7a80;
+    --error: #ff6b6b;
+    --primary-bg: #2563eb;
+    --primary-hover-bg: #1d4ed8;
+    --primary-active-bg: #1e40af;
+    --primary-fg: #ffffff;
+    --danger-bg: #dc2626;
+    --danger-hover-bg: #b91c1c;
+    --danger-active-bg: #991b1b;
+    --danger-fg: #ffffff;
+    --disabled-bg: #3a3a3c;
+    --disabled-fg: #b0b0b5;
+    --focus-ring: #60a5fa;
+    --scrollbar-thumb: rgba(235, 235, 245, 0.28);
+  }
 }
 
 body {
   margin: 0;
   padding: 12px;
   width: 340px;
-  background: #f7f7f8;
-  color: #1c1c1e;
-}
-
-@media (prefers-color-scheme: dark) {
-  body {
-    background: #1c1c1e;
-    color: #f2f2f7;
-  }
-  .card {
-    background: #2c2c2e;
-    border-color: #3a3a3c;
-  }
-  input {
-    background: #1c1c1e;
-    border-color: #48484a;
-    color: #f2f2f7;
-  }
-  button.secondary {
-    background: #3a3a3c;
-    color: #f2f2f7;
-  }
+  background: var(--bg);
+  color: var(--fg);
 }
 
 .header h1 {
@@ -44,8 +85,8 @@ body {
 }
 
 .card {
-  background: #fff;
-  border: 1px solid #e2e2e4;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
   border-radius: 8px;
   padding: 10px;
   margin-bottom: 8px;
@@ -72,7 +113,7 @@ body {
 
 .error {
   margin: 6px 0 0;
-  color: #c62828;
+  color: var(--error);
   font-size: 12px;
 }
 
@@ -88,29 +129,32 @@ input[type='text'] {
   min-width: 0;
   padding: 6px 8px;
   border-radius: 6px;
-  border: 1px solid #cfcfd2;
+  border: 1px solid var(--input-border);
+  background: var(--input-bg);
+  color: var(--input-fg);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
+}
+
+input[type='text']::placeholder {
+  color: var(--placeholder);
+  opacity: 1;
 }
 
 button {
   border: none;
   border-radius: 6px;
   padding: 6px 10px;
-  background: #2563eb;
-  color: #fff;
+  background: var(--primary-bg);
+  color: var(--primary-fg);
   cursor: pointer;
   font-size: 12px;
   white-space: nowrap;
 }
 
-button:hover {
-  opacity: 0.92;
-}
-
 button.secondary {
-  background: #e5e7eb;
-  color: #1c1c1e;
+  background: var(--secondary-bg);
+  color: var(--secondary-fg);
 }
 
 button.small {
@@ -119,7 +163,46 @@ button.small {
 }
 
 button.danger {
-  background: #b91c1c;
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+}
+
+/* hover / active 只作用于可用按钮，并改用显式配色（不靠 opacity 叠加，避免对比度下降）。 */
+button:not(:disabled):hover {
+  background: var(--primary-hover-bg);
+}
+
+button:not(:disabled):active {
+  background: var(--primary-active-bg);
+}
+
+button.secondary:not(:disabled):hover {
+  background: var(--secondary-hover-bg);
+}
+
+button.secondary:not(:disabled):active {
+  background: var(--secondary-active-bg);
+}
+
+button.danger:not(:disabled):hover {
+  background: var(--danger-hover-bg);
+}
+
+button.danger:not(:disabled):active {
+  background: var(--danger-active-bg);
+}
+
+/* 禁用态放在各变体之后覆盖背景 / 前景，专用配色保证明暗两套都 ≥ 4.5:1。 */
+button:disabled {
+  background: var(--disabled-bg);
+  color: var(--disabled-fg);
+  cursor: default;
+}
+
+button:focus-visible,
+input[type='text']:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .bots {
@@ -132,7 +215,7 @@ button.danger {
 }
 
 .bot-item {
-  border: 1px solid rgba(127, 127, 127, 0.25);
+  border: 1px solid var(--item-border);
   border-radius: 6px;
   padding: 8px;
 }
@@ -149,4 +232,18 @@ button.danger {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 4px;
 }

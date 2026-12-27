@@ -31,6 +31,7 @@ import {
   type Message,
   type MessageArtifact,
   type Attachment,
+  type Conversation,
   type Run,
   type RunStatus,
   type RunStep,
@@ -75,6 +76,7 @@ import type {
   InjectTaskInput,
   InjectTaskResult,
   OtherBotTaskSummary,
+  OwnTaskSummary,
   PeerTaskStatus,
   ReleaseTaskInput,
   SendToTaskInput,
@@ -330,8 +332,10 @@ export interface TaskHostDeps {
    * 62.11 / D128：宿主装配了主体目录（团队多成员部署）时为 true。跨 Bot 任务
    * 视图（{@link TaskHost.listOtherBots}）在调用 run 没有主体
    * （`principal_id IS NULL`，如 `card` / `bot_direct` 轮次与后台轮）时 fail-closed
-   * 返回空列表，避免绕过 `accessibleBy` 泄漏其它成员私有对话里的任务；缺省 /
-   * false（桌面单用户）保持「无主体 = 不过滤」。
+   * 返回空列表，避免绕过 `accessibleBy` 泄漏其它成员私有对话里的任务；
+   * {@link TaskHost.listAll}（`list_tasks` 自己的任务）同样无主体时不列任何其它
+   * 对话里的任务（本对话自身照旧）。缺省 / false（桌面单用户）保持「无主体 =
+   * 不过滤」。
    */
   principalScoped?: boolean;
   clock: Clock;
@@ -2099,6 +2103,128 @@ export class TaskHost implements TaskToolFacade {
     );
     // #summary 读库（legacy 进度行），逐条取；Promise.all 保持列表顺序。
     return await Promise.all(tasks.map(async (task) => await this.#summary(task)));
+  }
+
+  /**
+   * `list_tasks` 的自己的任务视图：调用者 Bot 作为独立主体、跨全对话的任务
+   * （进行中 + `TASK_LIST_SETTLED_WINDOW_MS` 内已结算），而不是只看当前对话。
+   * `list()` 仍是「本对话」视图（`<tasks>` / `<peer_tasks>` 段用它，两者不混）。
+   * 每条带来源对话信息：是否当前对话；其它对话的任务标 `sourceConversation`
+   * 且 `injectable=false`（`inject_task` / `cancel_task` / `wait_for_task` /
+   * `send_to_task` 仍只认本对话的 `#ownTask`，这里只读展示）。
+   *
+   * 可见性（团队多成员 `principalScoped`）：本对话里的任务照旧可见（调用 run 就在
+   * 该对话里执行）；其它对话里的任务只保留调用方 run 的 `principal_id` 可访问的
+   * 会话（`conversations.accessibleBy`，查询失败按不可见 fail-closed）。
+   * `principalScoped` 下调用方无主体时其它对话一律不可见（fail-closed，与
+   * `listOtherBots` 同口径——不会退化成「不过滤」绕过 accessibleBy）。
+   * 桌面单用户（非主体化）不过滤（现状）。
+   */
+  async listAll(identity: RunIdentity): Promise<OwnTaskSummary[]> {
+    const { botId, conversationId: currentConversationId } = this.#scope(identity);
+    const now = this.#deps.clock.now();
+    const tasks = (await this.#deps.runs.listTasks({ botId })).filter(
+      (task) =>
+        task.conversationId !== null &&
+        (!isTerminalStatus(task.status) ||
+          (task.endedAt !== null && now - task.endedAt <= TASK_LIST_SETTLED_WINDOW_MS)),
+    );
+    let others = tasks.filter((task) => task.conversationId !== currentConversationId);
+    if (this.#deps.principalScoped === true) {
+      const callerPrincipal = await this.#deps.runs.principalOf(identity.runId);
+      others =
+        callerPrincipal === null
+          ? []
+          : await this.#visibleConversationTasks(others, callerPrincipal);
+    }
+    const visibleOtherIds = new Set(others.map((task) => task.id));
+    const rows = tasks.filter(
+      (task) => task.conversationId === currentConversationId || visibleOtherIds.has(task.id),
+    );
+    // 来源对话标签：只查其它对话（当前对话的任务不标）。
+    const sources = await this.#sourceConversations(botId, [
+      ...new Set(others.map((task) => task.conversationId as string)),
+    ]);
+    return await Promise.all(
+      rows.map(async (task) => {
+        const summary = await this.#summary(task);
+        const conversationId = task.conversationId as string;
+        const current = conversationId === currentConversationId;
+        return {
+          ...summary,
+          conversationId,
+          currentConversation: current,
+          sourceConversation: current
+            ? null
+            : (sources.get(conversationId) ?? `对话（${conversationId}）`),
+          injectable: current ? summary.injectable : false,
+        };
+      }),
+    );
+  }
+
+  /** `listAll` 的可见性过滤：只留主体可访问会话里的任务（查询失败按不可见）。 */
+  async #visibleConversationTasks(tasks: Run[], principalId: string): Promise<Run[]> {
+    const accessible = new Set<string>();
+    const conversationIds = [...new Set(tasks.map((task) => task.conversationId as string))];
+    await Promise.all(
+      conversationIds.map(async (conversationId) => {
+        try {
+          if (await this.#deps.conversations.accessibleBy(conversationId, principalId)) {
+            accessible.add(conversationId);
+          }
+        } catch (error) {
+          this.#deps.logger.warn(
+            { conversationId, error: error instanceof Error ? error.message : String(error) },
+            'own task conversation accessibility lookup failed',
+          );
+        }
+      }),
+    );
+    return tasks.filter(
+      (task) => task.conversationId !== null && accessible.has(task.conversationId),
+    );
+  }
+
+  /** 其它对话的来源标签（类型 + 标题 / 对方 Bot 名 + 对话 id）；读不到给兑底。 */
+  async #sourceConversations(
+    selfBotId: string,
+    conversationIds: string[],
+  ): Promise<Map<string, string>> {
+    const labels = new Map<string, string>();
+    if (conversationIds.length === 0) return labels;
+    const conversations = await Promise.all(
+      conversationIds.map(async (conversationId) => {
+        try {
+          return await this.#deps.conversations.get(conversationId);
+        } catch (error) {
+          this.#deps.logger.warn(
+            { conversationId, error: error instanceof Error ? error.message : String(error) },
+            'own task source conversation lookup failed',
+          );
+          return null;
+        }
+      }),
+    );
+    const botNames = new Map<string, string>();
+    if (conversations.some((conversation) => conversation?.type === 'bot_direct')) {
+      try {
+        for (const bot of await this.#deps.bots.listActive()) botNames.set(bot.id, bot.name);
+      } catch (error) {
+        this.#deps.logger.warn(
+          { error: error instanceof Error ? error.message : String(error) },
+          'own task source bot name lookup failed',
+        );
+      }
+    }
+    for (const [index, conversationId] of conversationIds.entries()) {
+      const conversation = conversations[index] ?? null;
+      labels.set(
+        conversationId,
+        describeSourceConversation(conversation, selfBotId, botNames, conversationId),
+      );
+    }
+    return labels;
   }
 
   /**
@@ -3914,7 +4040,7 @@ export class TaskHost implements TaskToolFacade {
       seen.add(task.id);
       const reason = await this.#queueReason(task);
       // D123 ③: the queue trace is what the task itself reads later, so it must
-      // not depend on a UI publisher being wired (headless / test hosts).
+      // not depend on a UI publisher being wired (e.g. test hosts).
       this.#noteQueueReason(task, reason);
       if (!publish) continue;
       if (this.#publishedReasons.get(task.id) === reason) continue;
@@ -4852,5 +4978,48 @@ export class TaskHost implements TaskToolFacade {
           claimedPaths: head,
           ...(paths.length > head.length ? { claimedPathsMore: true } : {}),
         };
+  }
+}
+
+/** 来源对话标题最多展示字数（超出加省略号）。 */
+const SOURCE_CONVERSATION_TITLE_MAX = 40;
+
+/**
+ * `listAll` 的来源对话标签：对话类型 + 标题（或 Bot 对话的对方名称）+ 对话 id。
+ * 标题是用户 / 模型文本，折叠空白并截短，保持单行；对话行读不到时只给 id。
+ */
+function describeSourceConversation(
+  conversation: Conversation | null,
+  selfBotId: string,
+  botNames: Map<string, string>,
+  conversationId: string,
+): string {
+  const withId = (text: string): string => `${text}（${conversationId}）`;
+  if (conversation === null) return withId('对话');
+  const rawTitle = (conversation.title ?? '').replace(/\s+/g, ' ').trim();
+  const title =
+    rawTitle.length === 0
+      ? ''
+      : `「${rawTitle.length > SOURCE_CONVERSATION_TITLE_MAX ? `${rawTitle.slice(0, SOURCE_CONVERSATION_TITLE_MAX)}…` : rawTitle}」`;
+  switch (conversation.type) {
+    case 'direct':
+      return withId('用户私聊');
+    case 'project':
+      return withId(`项目组${title}`);
+    case 'card':
+      return withId(`看板卡片${title}`);
+    case 'dm':
+      return withId(`私聊${title}`);
+    case 'bot_direct': {
+      const other = [conversation.fromBotId, conversation.toBotId].find(
+        (id): id is string => typeof id === 'string' && id.length > 0 && id !== selfBotId,
+      );
+      if (other === undefined) return withId('Bot 对话');
+      return withId(`与「${botNames.get(other) ?? other}」的 Bot 对话`);
+    }
+    case 'remote_delegation':
+      return withId('跨实例委派');
+    default:
+      return withId('对话');
   }
 }

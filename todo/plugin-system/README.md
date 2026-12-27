@@ -16,7 +16,7 @@
 | P1-1 | [P1-1-marketplace-core.md](P1-1-marketplace-core.md) | 签名索引共享模块（`SignedIndexSync` 抽取）、市场同步与下载、市场来源安装、撤销名单、自托管公钥、设置条目、签名脚本、基础设施交接 | P0a-2 |
 | P1-2 | [P1-2-updates.md](P1-2-updates.md) | 更新流（权限差异再同意、server id 稳定、`autoApprove` 重置、端点变化断连、崩溃回滚、本地同 id 重装 = 更新）、`McpbInstaller` 的替换模式 | P1-1 |
 | P1-3 | [P1-3-marketplace-ui-bot.md](P1-3-marketplace-ui-bot.md) | 「市场」页签与更新 UI、`plugin_search` / `plugin_request_install` + `confirm-plugin-install`、邮件预填模板 | P1-2、P0a-3 |
-| P2 | [P2-ecosystem.md](P2-ecosystem.md) | `package-guard` 写入、`kepcup-app` 的 `validate`（插件）/ `init plugin` / `pack`、headless `kepcup-server plugin install` | P0a-2（P1 可并行） |
+| P2 | [P2-ecosystem.md](P2-ecosystem.md) | `package-guard` 写入、`kepcup-app` 的 `validate`（插件）/ `init plugin` / `pack` | P0a-2（P1 可并行） |
 
 **P3（服务端提交 / 审核）不在本任务书范围**：设计 51 §11 已写明它与 developer-portal 的约束冲突，需先单独做设计。
 也**不做**：智能体贡献、settings 贡献、读取 Claude / Cursor 插件目录（设计 51 §14 开放问题 2、6，P2 仅「评估」，本任务书不含评估工作）。
@@ -39,7 +39,7 @@
 
 - **所有标识符名称**（表名、列名、RPC 方法名、事件名、错误码、常量名、文件名、类名、`data-testid`、i18n key）以 §4 与阶段文件为准，**一个字母都不要改**。没写到的新名字，按相邻已有命名风格取，并在你阶段末尾「实施记录」登记。
 - **行为**以阶段文件与设计 51 为准。阶段文件与设计 51 冲突 → 以阶段文件为准（更晚、更具体），同时在 [DEVIATIONS](../../docs/dev/DEVIATIONS.md) 记一条（编号 = 文件里最大的 `DEV-NNN` 加 1；开工时用 `rg -n "^### DEV-" docs/dev/DEVIATIONS.md | tail -1` 查）。
-- 设计 51 §14 的九项决策已定：内置插件只读 / 目录型 / 不入表（Q1）、邮件厂商预设留代码（Q2）、智能体贡献首期不做（Q3）、连接器签名目录通道不动（Q4）、自托管市场自带公钥且封顶 community（Q5）、Bot 只能发起官方 `verified` 及以上（Q6）、更新由用户点击且权限扩大再同意（Q7）、插件管理项在 core 层拒绝单项删除（Q8）、内置插件随 headless 服务端分发并按发行门禁过滤（Q9）。
+- 设计 51 §14 的九项决策已定：内置插件只读 / 目录型 / 不入表（Q1）、邮件厂商预设留代码（Q2）、智能体贡献首期不做（Q3）、连接器签名目录通道不动（Q4）、自托管市场自带公钥且封顶 community（Q5）、Bot 只能发起官方 `verified` 及以上（Q6）、更新由用户点击且权限扩大再同意（Q7）、插件管理项在 core 层拒绝单项删除（Q8）、内置插件随应用分发并按发行门禁过滤（Q9）。
 
 ### 1.3 你有自由度的地方
 
@@ -90,7 +90,7 @@ zod 校验所有边界输入；时间用 `infra/clock`，UTC 毫秒整数；错�
 | 插件包格式、安装管线、账本、启停卸载、技能 / MCP（内嵌 MCPB + 远端 http）/ 连接器投影、邮件预填模板（P1） | 智能体贡献、settings 贡献、插件依赖 / 合集、热重载、部分安装 |
 | 内置插件（preset-skills / connectors 迁入） | 邮件厂商预设与 `AGENT_CATALOG` 迁移（留代码） |
 | 市场（签名索引、R2 包托管、更新、撤销）、Bot 发起安装 | 站内发布流、账号体系、付费、服务端提交 / 审核（P3） |
-| `kepcup-app` 插件校验 / 脚手架 / 打包、headless 本地安装 CLI（P2） | 对 Claude Code / Cursor 插件目录的导入 |
+| `kepcup-app` 插件校验 / 脚手架 / 打包（P2） | 对 Claude Code / Cursor 插件目录的导入 |
 
 ## 3. 阶段依赖
 

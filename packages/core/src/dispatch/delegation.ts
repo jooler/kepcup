@@ -25,6 +25,8 @@ import type {
   BotVisibilityHook,
   RemoteDelegationPeer,
   RemoteDelegationSeam,
+  RemoteMessageInput,
+  RemoteMessageResult,
   RemoteTargetResolution,
 } from '../principal/types.js';
 import type { BotsService } from '../domain/bots.js';
@@ -207,6 +209,16 @@ function preview(text: string, max: number): string {
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 }
 
+/**
+ * 跨实例自由对话的隐藏配对会话作用域：与 `pairConversationKey(..., remoteScope)`
+ * 组合成 `...|remote:<scope>`（不进 listPairs / 渲染层可见列表）。
+ * - 桌面端（团队服务器 serverHash）：`server:<serverHash>`；
+ * - 团队端（成员本机名册，server='local'）：`local:<memberId>`（按成员隔离）。
+ */
+export function remoteChatScope(server: string, principalId: string | null): string {
+  return server === 'local' ? `local:${principalId ?? ''}` : `server:${server}`;
+}
+
 /** Truncates B's reply for the result card (character budget, not tokens). */
 export function truncateDelegationResult(text: string): string {
   const trimmed = text.trim();
@@ -301,9 +313,30 @@ type ResolvedDelegationTarget =
 export class DelegationHost implements DelegationToolFacade {
   readonly #deps: DelegationHostDeps;
   #chatOnly: DelegationToolFacade | null = null;
+  /**
+   * 跨实例自由对话熔断「预检 → 投递 → 提交」的按 pair_key 串行队列：同一对
+   * 会话的并发发送不插队（进程内单实例核心）。收尾后清理空队列项。
+   */
+  readonly #remoteChatLocks = new Map<string, Promise<void>>();
 
   constructor(deps: DelegationHostDeps) {
     this.#deps = deps;
+  }
+
+  /** 同一对会话的跨实例发送串行执行（fn 的异常照常抛回调用方，不阻塞队列）。 */
+  async #withRemoteChatLock<T>(pairKey: string, fn: () => Promise<T>): Promise<T> {
+    const previous = this.#remoteChatLocks.get(pairKey) ?? Promise.resolve();
+    const run = previous.then(fn);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#remoteChatLocks.set(pairKey, tail);
+    try {
+      return await run;
+    } finally {
+      if (this.#remoteChatLocks.get(pairKey) === tail) this.#remoteChatLocks.delete(pairKey);
+    }
   }
 
   /**
@@ -1069,7 +1102,7 @@ export class DelegationHost implements DelegationToolFacade {
    */
   async messageBot(
     identity: RunIdentity,
-    input: { botId: string; message: string },
+    input: { botId: string; message: string; server?: string | undefined },
   ): Promise<{ ok: boolean; message: string }> {
     const { botId: fromBotId, conversationId } = identity;
     if (fromBotId === null || conversationId === null) {
@@ -1084,8 +1117,9 @@ export class DelegationHost implements DelegationToolFacade {
       };
     }
     const toBotId = input.botId.trim();
-    if (toBotId === fromBotId) return { ok: false, message: '不能给自己发消息' };
-    const resolved = await this.#resolveTarget(identity, toBotId, undefined);
+    const serverRaw = input.server?.trim();
+    const server = serverRaw !== undefined && serverRaw.length > 0 ? serverRaw : undefined;
+    const resolved = await this.#resolveTarget(identity, toBotId, server);
     if (resolved.kind === 'not_found') {
       return { ok: false, message: `员工 ${toBotId} 不存在或已删除（先用 list_bots 查看通讯录）` };
     }
@@ -1093,11 +1127,17 @@ export class DelegationHost implements DelegationToolFacade {
       return { ok: false, message: `${resolved.name} 还在初始化访谈中，暂时不能接收消息` };
     }
     if (resolved.kind === 'error') return { ok: false, message: resolved.message };
+    // 「不能给自己发消息」只在解析命中本地目标时拒绝：本地与远端 Bot 同 id 时
+    // （去重键是 server + id）仍可跨实例互发。
+    if (resolved.kind === 'local' && resolved.bot.id === fromBotId) {
+      return { ok: false, message: '不能给自己发消息' };
+    }
     if (resolved.kind === 'remote') {
-      return {
-        ok: false,
-        message: this.#remoteToolGuidance('message_bot', toBotId, resolved.peer),
-      };
+      return await this.#messageBotRemote(identity, {
+        fromBotId,
+        text,
+        peer: resolved.peer,
+      });
     }
     const target = resolved.bot;
     const conversation = await this.#deps.conversations.get(conversationId);
@@ -1107,88 +1147,7 @@ export class DelegationHost implements DelegationToolFacade {
     const owner = conversation.ownerPrincipalId ?? null;
     const pairKey = pairConversationKey(fromBotId, toBotId, owner);
     const now = this.#deps.clock.now();
-    const dialect = this.#deps.db.dialect;
-    // Reserve the hop inside an immediate transaction so concurrent calls
-    // cannot slip past the breaker.
-    const gate = await this.#deps.db.transaction(
-      async (
-        tx,
-      ): Promise<{
-        blocked: 'paused' | 'alternating' | 'same_sender' | null;
-        pausedUntil: number | null;
-      }> => {
-        const row = (await tx
-          .prepare(
-            'select consecutive_hops, last_from_bot_id, last_at, paused_until from bot_chat_state where pair_key = ?',
-          )
-          .get(pairKey)) as
-          | {
-              consecutive_hops: number;
-              last_from_bot_id: string | null;
-              last_at: number | null;
-              paused_until: number | null;
-            }
-          | undefined;
-        let hops = row?.consecutive_hops ?? 0;
-        const lastFrom = row?.last_from_bot_id ?? null;
-        const lastAt = row?.last_at ?? null;
-        const pausedUntil = row?.paused_until ?? null;
-        if (pausedUntil !== null && pausedUntil > now) {
-          return { blocked: 'paused', pausedUntil };
-        }
-        // A cooldown that has passed — or an idle gap — starts a fresh window.
-        const fresh =
-          (pausedUntil !== null && pausedUntil <= now) ||
-          (lastAt !== null && now - lastAt > BOT_CHAT_RESET_GAP_MS);
-        if (fresh) hops = 0;
-        let blocked: 'alternating' | 'same_sender' | null = null;
-        if (!fresh && lastFrom === fromBotId) {
-          // Same sender as the last message: a burst of messages from one bot
-          // is not a bot↔bot loop, so the round-trip counter does not move.
-          // It has its own cap: consecutive free-chat messages from this bot
-          // at the tail of the pair conversation (the peer's reply, a
-          // delegation row, the pause notice — anything else breaks it).
-          const pairRow = (await tx
-            .prepare(
-              "select id from conversations where type = 'bot_direct' and pair_key = ? limit 1",
-            )
-            .get(pairKey)) as { id: string } | undefined;
-          let streak = 0;
-          if (pairRow !== undefined) {
-            const flag = sqlJsonFlag(dialect, 'content_json', '$.botChat');
-            const counted = (await tx
-              .prepare(
-                `select count(*) as n from messages where conversation_id = ? and coalesce(sender_bot_id, '') = ? and kind = 'text' and coalesce(${flag}, 0) = 1 and seq > coalesce((select max(seq) from messages where conversation_id = ? and not (coalesce(sender_bot_id, '') = ? and kind = 'text' and coalesce(${flag}, 0) = 1)), 0)`,
-              )
-              .get(pairRow.id, fromBotId, pairRow.id, fromBotId)) as { n: number } | undefined;
-            streak = counted?.n ?? 0;
-          }
-          if (streak >= BOT_CHAT_MAX_SAME_SENDER_STREAK) blocked = 'same_sender';
-        } else {
-          const next = hops + 1;
-          if (next > BOT_CHAT_MAX_CONSECUTIVE_HOPS) blocked = 'alternating';
-          else hops = next;
-        }
-        if (blocked !== null) {
-          const until = now + BOT_CHAT_COOLDOWN_MS;
-          await tx
-            .prepare(
-              'insert into bot_chat_state (pair_key, consecutive_hops, last_from_bot_id, last_at, paused_until) values (?, ?, ?, ?, ?) ' +
-                'on conflict(pair_key) do update set consecutive_hops = excluded.consecutive_hops, last_from_bot_id = excluded.last_from_bot_id, last_at = excluded.last_at, paused_until = excluded.paused_until',
-            )
-            .run(pairKey, 0, fromBotId, now, until);
-          return { blocked, pausedUntil: until };
-        }
-        await tx
-          .prepare(
-            'insert into bot_chat_state (pair_key, consecutive_hops, last_from_bot_id, last_at, paused_until) values (?, ?, ?, ?, null) ' +
-              'on conflict(pair_key) do update set consecutive_hops = excluded.consecutive_hops, last_from_bot_id = excluded.last_from_bot_id, last_at = excluded.last_at, paused_until = null',
-          )
-          .run(pairKey, hops, fromBotId, now);
-        return { blocked: null, pausedUntil: null };
-      },
-      { mode: 'immediate' },
-    );
+    const gate = await this.#reserveBotChatHop(pairKey, fromBotId, now, { enforce: true });
     if (gate.blocked === 'paused') {
       const minutes = Math.max(1, Math.ceil(((gate.pausedUntil ?? now) - now) / 60_000));
       return {
@@ -1247,6 +1206,313 @@ export class DelegationHost implements DelegationToolFacade {
       ok: true,
       message: `已发给 ${target.name}（消息 id：${message.id}）；它已被唤醒处理。不要等待、不要轮询，普通最终回复不会自动唤醒对方——还要补充就再调用 message_bot。`,
     };
+  }
+
+  /**
+   * 跨实例自由对话（本地 Bot → 团队 Bot，经跨实例缝送达）：与本地 message_bot
+   * 同语义（隐藏配对会话 + bot_chat 唤醒、熔断冷却），但无本地委派行 / 药丸。
+   * 隐藏配对会话按 `|remote:<scope>` 隔离，不进 listPairs。
+   */
+  async #messageBotRemote(
+    identity: RunIdentity,
+    input: { fromBotId: string; text: string; peer: RemoteDelegationPeer },
+  ): Promise<{ ok: boolean; message: string }> {
+    const seam = this.#deps.remoteDelegation;
+    const sendMessage = seam?.message;
+    if (seam === undefined || sendMessage === undefined) {
+      return { ok: false, message: '当前环境不支持跨实例消息' };
+    }
+    const { fromBotId, text, peer } = input;
+    const peerName = peer.name.length > 0 ? peer.name : peer.botId;
+    const principalId = await this.#principalFor(identity);
+    const scope = remoteChatScope(peer.server, principalId);
+    const pairKey = pairConversationKey(fromBotId, peer.botId, null, scope);
+    // 同一对会话的「预检 → 投递 → 提交」串行执行：并发调用不会各自通过预检后
+    // 在提交时越过熔断阈值（或漏写暂停事件）。
+    return await this.#withRemoteChatLock(pairKey, () =>
+      this.#sendRemoteBotChat({
+        seam,
+        sendMessage,
+        peer,
+        peerName,
+        fromBotId,
+        text,
+        principalId,
+        scope,
+        pairKey,
+      }),
+    );
+  }
+
+  /** `#messageBotRemote` 的串行段（调用方已持有 `#remoteChatLocks` 的 pair 锁）。 */
+  async #sendRemoteBotChat(input: {
+    seam: RemoteDelegationSeam;
+    sendMessage: (input: RemoteMessageInput) => Promise<RemoteMessageResult>;
+    peer: RemoteDelegationPeer;
+    peerName: string;
+    fromBotId: string;
+    text: string;
+    principalId: string | null;
+    scope: string;
+    pairKey: string;
+  }): Promise<{ ok: boolean; message: string }> {
+    const { seam, sendMessage, peer, peerName, fromBotId, text, principalId, scope, pairKey } =
+      input;
+    const now = this.#deps.clock.now();
+    // 先预检（不写状态）：暂停 / 超限就地处理；跨实例投递可能失败（离线、超时），
+    // 往返计数在发送成功后再提交，免得失败也白耗配额甚至推进冷却。
+    const gate = await this.#reserveBotChatHop(pairKey, fromBotId, now, {
+      enforce: true,
+      dryRun: true,
+    });
+    if (gate.blocked === 'paused') {
+      const minutes = Math.max(1, Math.ceil(((gate.pausedUntil ?? now) - now) / 60_000));
+      return {
+        ok: false,
+        message: `你和 ${peerName} 的自由对话已暂停（防无限往返），约 ${minutes} 分钟后自动恢复；现在不要继续发消息。`,
+      };
+    }
+    if (gate.blocked !== null) {
+      // 确认超限：落冷却状态（与本地路径同口径），再在隐藏配对会话里写暂停事件。
+      await this.#reserveBotChatHop(pairKey, fromBotId, now, { enforce: true });
+      // 隐藏配对会话：远端 Bot 在前、本机 Bot 在后（openPair 只把本机 id 登记为成员）。
+      const pausedPair = await this.#openPairConversation(peer.botId, fromBotId, null, scope);
+      const alternating = gate.blocked === 'alternating';
+      const cooldownMinutes = Math.round(BOT_CHAT_COOLDOWN_MS / 60_000);
+      const event = await this.#deps.messages.append({
+        conversationId: pausedPair.id,
+        senderType: 'system',
+        kind: 'system_event',
+        event: 'bot_chat_paused',
+        text: alternating
+          ? `两个员工之间的自由对话连续往返 ${BOT_CHAT_MAX_CONSECUTIVE_HOPS} 次，已自动暂停（防无限往返）；约 ${cooldownMinutes} 分钟后可恢复。`
+          : `同一员工连续发送自由对话消息 ${BOT_CHAT_MAX_SAME_SENDER_STREAK} 条（对方还没有回复），已自动暂停（防刷屏）；约 ${cooldownMinutes} 分钟后可恢复。`,
+      });
+      this.#deps.publish('message.created', { conversationId: pausedPair.id, message: event });
+      return {
+        ok: false,
+        message: alternating
+          ? `你和 ${peerName} 的自由对话连续往返次数已达上限，已自动暂停；请先结束本轮，冷却后再继续。`
+          : `你给 ${peerName} 连续发送的自由对话消息过多（对方还没有回复），已自动暂停；请先结束本轮，冷却后再继续。`,
+      };
+    }
+    const fromName = await this.#botName(fromBotId);
+    let sent: { botName?: string };
+    try {
+      sent = await sendMessage.call(seam, {
+        peer,
+        from: { botId: fromBotId, name: fromName },
+        message: text,
+        principalId,
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return { ok: false, message: `发给 ${peerName} 失败：${reason}` };
+    }
+    // 发送成功后才提交这一跳（失败不消耗往返配额、不推进冷却）。
+    await this.#reserveBotChatHop(pairKey, fromBotId, now, { enforce: true });
+    const pair = await this.#openPairConversation(peer.botId, fromBotId, null, scope);
+    const message = await this.#deps.messages.append({
+      conversationId: pair.id,
+      senderType: 'bot',
+      senderBotId: fromBotId,
+      kind: 'text',
+      text,
+      botChat: true,
+      batchId: `batch_${now}_${Math.random().toString(36).slice(2, 8)}`,
+    });
+    this.#deps.publish('message.created', { conversationId: pair.id, message });
+    const finalPeerName =
+      sent.botName !== undefined && sent.botName.length > 0 ? sent.botName : peerName;
+    const label =
+      peer.serverName.length > 0 ? `${finalPeerName}（${peer.serverName}）` : finalPeerName;
+    return {
+      ok: true,
+      message: `已发给 ${label}（消息 id：${message.id}）；它已被唤醒处理。它要回话会用 message_bot 发回来（会唤醒你）。不要等待、不要轮询，普通最终回复不会自动唤醒对方——还要补充就再调用 message_bot。`,
+    };
+  }
+
+  /**
+   * 跨实例自由对话入站（远端 Bot → 本机 / 本服务器 Bot）：桌面端由团队事件
+   * `team.localMessage` 经平台方法进入，团队端由成员 RPC `team.bots.remoteMessage`
+   * 进入。写入隐藏配对会话（owner=null + `|remote:<scope>`，不进 listPairs），
+   * 内容按 untrusted 包裹后以 `bot_chat` 唤醒目标 Bot；不建委派行、无回执。
+   */
+  async submitInboundRemoteMessage(input: {
+    server: string;
+    principalId?: string | null;
+    fromBotId: string;
+    fromBotName: string;
+    targetBotId: string;
+    message: string;
+  }): Promise<{ ok: true; messageId: string }> {
+    const server = input.server.trim();
+    const fromBotId = input.fromBotId.trim();
+    const fromBotName = input.fromBotName.trim();
+    const targetBotId = input.targetBotId.trim();
+    if (
+      server.length === 0 ||
+      fromBotId.length === 0 ||
+      fromBotName.length === 0 ||
+      targetBotId.length === 0
+    ) {
+      throw new AppError(
+        'INVALID_INPUT',
+        'server / fromBotId / fromBotName / targetBotId 不能为空',
+      );
+    }
+    const text = input.message.trim();
+    if (text.length === 0) throw new AppError('INVALID_INPUT', 'message 不能为空');
+    if (text.length > DELEGATION_TASK_MAX_CHARS) {
+      throw new AppError('INVALID_INPUT', `message 太长（≤ ${DELEGATION_TASK_MAX_CHARS} 字）`);
+    }
+    const rawPrincipal = input.principalId ?? null;
+    const principalId = rawPrincipal === null ? null : rawPrincipal.trim();
+    if (principalId !== null && (principalId.length === 0 || principalId.length > 200)) {
+      throw new AppError('INVALID_INPUT', 'principalId 非法：应为非空主体标识（≤ 200 字符）');
+    }
+    const target = await this.#deps.bots.get(targetBotId);
+    if (target === null || target.status !== 'active') {
+      throw new AppError('NOT_FOUND', `员工 ${targetBotId} 不存在或已删除`);
+    }
+    if (!(await this.#visibleTo(targetBotId, principalId))) {
+      throw new AppError('NOT_FOUND', `员工 ${targetBotId} 不存在或已删除`);
+    }
+    if (target.setupState === 'interviewing') {
+      throw new AppError('INVALID_INPUT', `${target.name} 还在初始化访谈中，暂时不能接收消息`);
+    }
+    const scope = remoteChatScope(server, principalId);
+    const pairKey = pairConversationKey(fromBotId, targetBotId, null, scope);
+    const now = this.#deps.clock.now();
+    await this.#reserveBotChatHop(pairKey, fromBotId, now, { enforce: false });
+    const pair = await this.#openPairConversation(fromBotId, targetBotId, null, scope);
+    const message = await this.#deps.messages.append({
+      conversationId: pair.id,
+      senderType: 'bot',
+      senderBotId: fromBotId,
+      kind: 'text',
+      text: untrustedBlock(text),
+      botChat: true,
+      batchId: `batch_${now}_${Math.random().toString(36).slice(2, 8)}`,
+    });
+    this.#deps.publish('message.created', { conversationId: pair.id, message });
+    await this.#deps.deliverToBot({
+      botId: targetBotId,
+      conversationId: pair.id,
+      messages: [message],
+      extraAttributes: { from_bot: neutralizeUntrusted(fromBotName), bot_chat: 'true' },
+      reason: 'bot_chat',
+      ...(principalId !== null ? { principalId } : {}),
+    });
+    return { ok: true, messageId: message.id };
+  }
+
+  /**
+   * Reserve one hop of a bot↔bot free-chat window inside an immediate transaction
+   * so concurrent calls cannot slip past the breaker. `enforce: false` only records
+   * the incoming hop (cross-instance inbound already passed the sender-side breaker):
+   * an over-cap hop is truncated at the cap (the counter never grows past it) and
+   * still records this sender as the last hop, without pausing the pair. `dryRun: true`
+   * only evaluates the decision (no write) so a cross-instance sender can commit its
+   * hop after the delivery succeeded.
+   */
+  async #reserveBotChatHop(
+    pairKey: string,
+    fromBotId: string,
+    now: number,
+    options: { enforce: boolean; dryRun?: boolean },
+  ): Promise<{
+    blocked: 'paused' | 'alternating' | 'same_sender' | null;
+    pausedUntil: number | null;
+  }> {
+    const dialect = this.#deps.db.dialect;
+    return await this.#deps.db.transaction(
+      async (tx) => {
+        const row = (await tx
+          .prepare(
+            'select consecutive_hops, last_from_bot_id, last_at, paused_until from bot_chat_state where pair_key = ?',
+          )
+          .get(pairKey)) as
+          | {
+              consecutive_hops: number;
+              last_from_bot_id: string | null;
+              last_at: number | null;
+              paused_until: number | null;
+            }
+          | undefined;
+        let hops = row?.consecutive_hops ?? 0;
+        const lastFrom = row?.last_from_bot_id ?? null;
+        const lastAt = row?.last_at ?? null;
+        const pausedUntil = row?.paused_until ?? null;
+        if (pausedUntil !== null && pausedUntil > now) {
+          return { blocked: 'paused', pausedUntil };
+        }
+        // A cooldown that has passed — or an idle gap — starts a fresh window.
+        const fresh =
+          (pausedUntil !== null && pausedUntil <= now) ||
+          (lastAt !== null && now - lastAt > BOT_CHAT_RESET_GAP_MS);
+        if (fresh) hops = 0;
+        let blocked: 'alternating' | 'same_sender' | null = null;
+        if (!fresh && lastFrom === fromBotId) {
+          // Same sender as the last message: a burst of messages from one bot
+          // is not a bot↔bot loop, so the round-trip counter does not move.
+          // It has its own cap: consecutive free-chat messages from this bot
+          // at the tail of the pair conversation (the peer's reply, a
+          // delegation row, the pause notice — anything else breaks it).
+          const pairRow = (await tx
+            .prepare(
+              "select id from conversations where type = 'bot_direct' and pair_key = ? limit 1",
+            )
+            .get(pairKey)) as { id: string } | undefined;
+          let streak = 0;
+          if (pairRow !== undefined) {
+            const flag = sqlJsonFlag(dialect, 'content_json', '$.botChat');
+            const counted = (await tx
+              .prepare(
+                `select count(*) as n from messages where conversation_id = ? and coalesce(sender_bot_id, '') = ? and kind = 'text' and coalesce(${flag}, 0) = 1 and seq > coalesce((select max(seq) from messages where conversation_id = ? and not (coalesce(sender_bot_id, '') = ? and kind = 'text' and coalesce(${flag}, 0) = 1)), 0)`,
+              )
+              .get(pairRow.id, fromBotId, pairRow.id, fromBotId)) as { n: number } | undefined;
+            streak = counted?.n ?? 0;
+          }
+          if (streak >= BOT_CHAT_MAX_SAME_SENDER_STREAK) blocked = 'same_sender';
+        } else {
+          const next = hops + 1;
+          if (next > BOT_CHAT_MAX_CONSECUTIVE_HOPS) blocked = 'alternating';
+          else hops = next;
+        }
+        if (blocked !== null) {
+          if (!options.enforce) {
+            // 对端已过发送侧熔断：只记账不加倍封禁——hop 截断在阈值内写入并记下
+            // 本跳来源（往返交替 / 冷却后的重新计数仍准确），不写 paused_until。
+            await tx
+              .prepare(
+                'insert into bot_chat_state (pair_key, consecutive_hops, last_from_bot_id, last_at, paused_until) values (?, ?, ?, ?, null) ' +
+                  'on conflict(pair_key) do update set consecutive_hops = excluded.consecutive_hops, last_from_bot_id = excluded.last_from_bot_id, last_at = excluded.last_at, paused_until = null',
+              )
+              .run(pairKey, Math.min(hops, BOT_CHAT_MAX_CONSECUTIVE_HOPS), fromBotId, now);
+            return { blocked: null, pausedUntil: null };
+          }
+          const until = now + BOT_CHAT_COOLDOWN_MS;
+          if (options.dryRun === true) return { blocked, pausedUntil: until };
+          await tx
+            .prepare(
+              'insert into bot_chat_state (pair_key, consecutive_hops, last_from_bot_id, last_at, paused_until) values (?, ?, ?, ?, ?) ' +
+                'on conflict(pair_key) do update set consecutive_hops = excluded.consecutive_hops, last_from_bot_id = excluded.last_from_bot_id, last_at = excluded.last_at, paused_until = excluded.paused_until',
+            )
+            .run(pairKey, 0, fromBotId, now, until);
+          return { blocked, pausedUntil: until };
+        }
+        if (options.dryRun === true) return { blocked: null, pausedUntil: null };
+        await tx
+          .prepare(
+            'insert into bot_chat_state (pair_key, consecutive_hops, last_from_bot_id, last_at, paused_until) values (?, ?, ?, ?, null) ' +
+              'on conflict(pair_key) do update set consecutive_hops = excluded.consecutive_hops, last_from_bot_id = excluded.last_from_bot_id, last_at = excluded.last_at, paused_until = null',
+          )
+          .run(pairKey, hops, fromBotId, now);
+        return { blocked: null, pausedUntil: null };
+      },
+      { mode: 'immediate' },
+    );
   }
 
   /** D157: open (or reuse) the persistent pair conversation, publishing when new. */
@@ -2746,7 +3012,7 @@ export class DelegationHost implements DelegationToolFacade {
     return bot?.name || botId;
   }
 
-  /** 跨实例目标上的 relay_to_bot / message_bot 引导（仅支持 delegate_to_bot）。 */
+  /** 跨实例目标上的 relay_to_bot 引导（仅 delegate_to_bot / message_bot 支持跨实例）。 */
   #remoteToolGuidance(tool: string, botId: string, peer: RemoteDelegationPeer): string {
     const where =
       peer.serverName.length > 0

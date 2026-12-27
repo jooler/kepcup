@@ -10,7 +10,7 @@ import { core } from '$lib/rpc/client.svelte';
  * - 事件只携带 `{pluginId, status, detail?}`；调用历史（recent）由 list 提供，事件
  *   到达时保留旧历史，只换状态。
  * - 初始拉取与事件并发时以事件为准（按单调序号判定，避免慢响应把新状态写回旧值）。
- * - 运行时未装配（headless / 测试夹具 / 旧 core）时 list 抛 NOT_IMPLEMENTED：记
+ * - 运行时未装配（web 端点 / 测试夹具 / 旧 core）时 list 抛 NOT_IMPLEMENTED：记
  *   loadError 但不打扰用户（徽标不出现，等同非执行型）。
  */
 class PluginRuntimeState {

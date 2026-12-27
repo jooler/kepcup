@@ -473,8 +473,12 @@ function toRequestError(value: unknown): Error {
   return new Error(String(value));
 }
 
-/** 跨实例委派事件（主进程拦截消费，不转发渲染层）。 */
-export const BRIDGE_TEAM_EVENT_NAMES = ['team.localDelegation', 'team.remoteDelegation'] as const;
+/** 跨实例委派 / 自由对话事件（主进程拦截消费，不转发渲染层）。 */
+export const BRIDGE_TEAM_EVENT_NAMES = [
+  'team.localDelegation',
+  'team.remoteDelegation',
+  'team.localMessage',
+] as const;
 export type BridgeTeamEventName = (typeof BRIDGE_TEAM_EVENT_NAMES)[number];
 
 const BRIDGE_TEAM_EVENT_SET: ReadonlySet<string> = new Set(BRIDGE_TEAM_EVENT_NAMES);

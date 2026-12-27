@@ -45,7 +45,7 @@ export async function scanOnce(): Promise<ScanResult> {
 /**
  * 服务地址连通性预检(D122 §3):`no-cors` fetch——服务有任何 HTTP 响应即 resolve
  * (opaque,不需要 CORS 头);网络不可达 / 端口不通才 reject。只做「通不通」的
- * 提示,不拦连接(headless 可能就是离线状态,用户可选择强行连)。
+ * 提示,不拦连接(服务器可能暂时离线,用户可选择强行连)。
  */
 export async function probeReachable(url: string, timeoutMs = 2500): Promise<boolean> {
   const controller = new AbortController();

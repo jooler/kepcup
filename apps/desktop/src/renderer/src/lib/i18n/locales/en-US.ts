@@ -3290,7 +3290,6 @@ export const enUS = {
   'about.version': 'Version v{version}',
   'about.newVersion': 'New version found: v{version}',
   'about.downloadingBackground': 'Downloading the new version in the background…',
-  'about.updateTo': 'Update to v{version}',
   'about.installing': 'Installing update…',
   'about.idleStatus': 'No update in progress',
   'about.website': 'Website',
@@ -3598,11 +3597,11 @@ export const enUS = {
   'browserReal.enableHint':
     'When enabled, browser_* tools run in your local Chromium browser (Chrome / Edge) via a local relay and extension, reusing your real sign-in state; off by default uses the built-in browser.',
   'browserReal.saveFailed': 'Save failed: {error}',
-  'browserReal.installExtension': 'Download browser extension',
+  'browserReal.installExtension': 'Install from Edge Add-ons',
   'browserReal.installExtensionHint':
-    'Download the extension package (zip) and unzip it, open the extensions page in Chrome or Edge (chrome://extensions / edge://extensions), turn on “Developer mode” → “Load unpacked” and pick the unzipped folder; then open the extension popup and paste the pairing code.',
+    'Install the extension from the Microsoft Edge Add-ons store; Chrome users can wait for the Chrome Web Store listing, or load the local extension in developer mode at chrome://extensions; then open the extension popup and paste the pairing code to pair.',
   'browserReal.installExtensionFailed':
-    'Could not open the extension download link. Download it manually: {url}',
+    'Could not open the extension store link. Open it manually: {url}',
   'browserReal.relay': 'Local relay (127.0.0.1 only)',
   'browserReal.relayNotStarted': 'Not started (starts on first pairing or use)',
   'browserReal.relayRunning': 'Listening on 127.0.0.1:{port}',

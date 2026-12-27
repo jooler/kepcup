@@ -8,7 +8,7 @@ import {
 /**
  * 电源控制的端口 B 客户端门面（docs/design/70-macos-power-helper.md）。
  * 镜像 computer 的 Deferred 模式：main 在端口 B serve `powerControl.invoke`，
- * core 侧未绑定（headless / 远程端点 / 服务端）时拒调（POWER_UNAVAILABLE）。
+ * core 侧未绑定（远程端点 / 无主进程宿主）时拒调（POWER_UNAVAILABLE）。
  */
 
 export interface PowerRpcClient {

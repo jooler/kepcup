@@ -5,7 +5,7 @@
 ## 1. core 进程结构与组装根
 
 - core 是独立 Node 进程：Electron main 经 `utilityProcess.fork` 拉起（`apps/desktop` 侧 `core-host.ts:174`，带重启退避 :291）；core 自身**不 import Electron**（`packages/core/src/process-entry.ts:14` 注释），宿主能力（browser/shell/widget/computer）以四个 host RPC 客户端身份注入（start.ts:992-995），platform-port 连上才 bind（process-entry.ts:160-166）。
-- 组装根：`packages/core/src/start.ts:773` `createCoreServices`（~3300 行，`CoreServices` 接口 :588 约 86 字段）；三个宿主复用同一根——desktop（process-entry.ts:63）、测试（create-core.ts:60）、headless（apps/server/src/server.ts）。
+- 组装根：`packages/core/src/start.ts:773` `createCoreServices`（~3300 行，`CoreServices` 接口 :588 约 86 字段）；两个宿主复用同一根——desktop（process-entry.ts:63）、测试（create-core.ts:60）。
 - 初始化靠位置顺序 + 前向闭包 + 约 65 处 `services.X = ...` late-wiring；无模块级单例，DB/keystore 全走参数传递。**本方案新增服务沿用「组装根构造 + 窄接口注入」模式，不做容器化改造。**
 
 ## 2. 插件系统接缝（D104/D105 落地现状）

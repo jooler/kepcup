@@ -43,14 +43,7 @@ This repository only carries a stub README at that path; the real code lives in 
 
 KepCup is an open-source **digital employee** app in multi-employee team form. You create digital employees, give them permissions and a working directory, and they collaborate with you—and with each other—**without handing your data to a host you do not control**. As a team of digital employees you own end to end, it can stand in for hosted teammate products such as Grok Bot, Muse, or Dot.
 
-You choose how it runs—**local run** or **private / self-hosted deploy**:
-
-| When… | Choose… | What that looks like |
-| --- | --- | --- |
-| You mainly use it on one computer, offline-friendly, and are fine opening the app when you need it | **Local run** | Install the desktop app (or `pnpm dev` while developing). Digital employees, memory, mail, and schedules live on that machine. |
-| You want the team **always online**—schedules, mail, and replies while the laptop is closed or you're on the phone | **Private deploy** | Run the headless server on your NAS or cloud VPS. Any browser / PWA signs in to that same instance. Data stays on infrastructure **you** control; the desktop does not need to stay awake. |
-
-These are two run modes of the same product and the same core—not a separate “cloud KepCup.” Details for the always-on path: [Headless server](#headless-server) below, plus [apps/server/README.md](apps/server/README.md).
+You run KepCup as a **local desktop app**: install the desktop app (or `pnpm dev` while developing). Digital employees, memory, mail, and schedules live on that machine. For team collaboration, connect it to the team server (see [OpenMind](#openmind) above).
 
 Digital employees are designed to be like real people. Collaboration should feel human: shared context, clear roles, and work that actually gets done—not endless employee small talk.
 
@@ -309,8 +302,7 @@ The default sandbox is Anthropic Sandbox Runtime. Platforms can also opt into en
 
 ```text
 kepcup/
-├── apps/desktop/     # Electron desktop app (local run)
-├── apps/server/      # Headless server (private / self-hosted deploy, D102)
+├── apps/desktop/     # Electron desktop app
 ├── apps/website/     # Official marketing site (kepcup.app)
 ├── packages/core/    # Business logic & data (separate process)
 ├── packages/shared/  # Cross-process contracts & types
@@ -333,26 +325,6 @@ pnpm test:e2e     # Playwright e2e (@kepcup/desktop)
 ```
 
 Agent conventions: [AGENTS.md](AGENTS.md).
-
-### Headless server
-
-When you pick **private / self-hosted deploy** (see [What is KepCup](#what-is-kepcup)), the same core (conversations, scheduler, mail, MCP, approvals, memory) runs as an always-on service on a NAS or cloud box (D102). Any device with a browser connects to that same data source—no multi-device sync dance, no “desktop must stay awake.” Sign-in is account + password (set once at first start; no per-device pairing), and there is no Docker—just **Node.js ≥ 22.19**.
-
-Run from source:
-
-```bash
-pnpm install && pnpm -r build
-
-# first run (interactive terminal) asks for an admin username & password
-node apps/server/dist/cli.js
-
-# LAN / NAS style (reachable from other devices):
-node apps/server/dist/cli.js --host 0.0.0.0 --public-url ws://<your-ip>:8642
-```
-
-Then open `http://<host>:8642` in any browser, sign in, and finish the first-run wizard (model provider, butler employee). Useful sub-commands: `password` (rotate — signs out all sessions), `version`. Common flags: `--data-dir` (default `~/.kepcup-server`), `--keystore file` (for hosts without a system keychain), `--auth pairing` (device pairing instead of passwords), `--relay <url>` (outbound relay mode, no inbound port).
-
-For deployment (systemd, TLS reverse proxy) and packaged installs — a single self-contained tarball from `node scripts/pack-server.mjs`, attached to GitHub Releases with every desktop release and usable both as `npm i -g <tarball-url>` and extract-and-run — see [apps/server/README.md](apps/server/README.md) and the design doc [docs/design/49-headless-server.md](docs/design/49-headless-server.md).
 
 ### License
 

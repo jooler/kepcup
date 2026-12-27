@@ -1,4 +1,4 @@
-/* Vendored from poster_generator@3519ec1 apps/server/src/ai/design/size-guide.ts; TS stripped by esbuild. Do not edit by hand. */
+/* Vendored from poster_generator@3519ec1 design/size-guide.ts; TS stripped by esbuild. Do not edit by hand. */
 const SIZE_BUDGETS = [
   {
     preset: "wechat-cover",

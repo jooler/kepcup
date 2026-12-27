@@ -140,16 +140,10 @@ export interface RelayClientLike {
   reconnectNow?(): void;
 }
 
-/** 远程宿主形态选项（D102）：`CoreServicesOptions.remote`，桌面缺省 undefined。 */
+/** 远程宿主形态选项：`RemoteHubDeps` 的可选注入项之一。 */
 export interface RemoteHostOptions {
-  /** 测试注入：不真连 WSS；headless 服务端（D102）注入直连监听适配层。 */
+  /** 测试注入：不真连 WSS，改用自定义的 `RelayClientLike` 适配层。 */
   relayClientFactory?: (options: RelayClientOptions) => RelayClientLike;
-  /**
-   * 常驻连接（D102 headless）：开启后只要 remoteEnabled 就保持连接，不进入按需
-   * 断线的 idle 驻留策略——常驻服务端的监听零边际成本，且 idle 拆线后入站帧会被
-   * `#relay === null` 直接丢弃，远程客户端将无法再连上。桌面路径缺省 false 不变。
-   */
-  alwaysOn?: boolean;
 }
 
 export interface RemoteHubDeps extends RemoteHostOptions {
@@ -242,10 +236,9 @@ export class RemoteHub {
   }
 
   /**
-   * 兜底调度 syncConfig（审查修复 P0）：headless 二次启动时 DB 里 remoteEnabled
-   * 已是 true，start() 在 createCoreServices 内部被调——此时宿主的
-   * relayClientFactory 目标（DirectRelayServer）尚未就绪，工厂 throw 会变成
-   * unhandledRejection 直接崩进程（宿主随后会显式 syncConfig 补建连接，功能自愈）。
+   * 兜底调度 syncConfig（审查修复 P0）：注入 relayClientFactory 时若工厂目标
+   * 尚未就绪，start() 在 createCoreServices 内部调用会让工厂 throw 变成
+   * unhandledRejection 直接崩进程（随后显式 syncConfig 补建连接即可自愈）。
    */
   #scheduleSync(): void {
     void this.syncConfig().catch((error) => {
@@ -294,8 +287,7 @@ export class RemoteHub {
     if (
       this.#endpoints.size > 0 ||
       this.pairing.hasActiveOffer() ||
-      (await this.pairing.hasPairedDevices()) ||
-      this.#deps.alwaysOn === true
+      (await this.pairing.hasPairedDevices())
     ) {
       this.#cancelLinger();
       await this.#ensureRelayConnection();
@@ -438,7 +430,7 @@ export class RemoteHub {
     this.#offerTimer = setTimeout(() => {
       this.#offerTimer = null;
       // 配对码窗口结束：无设备在线即断开（有设备走端点/驻留路径，不受影响）。
-      // 重估后补发状态：常驻连接（已配对设备 / alwaysOn）状态不变，但
+      // 重估后补发状态：常驻连接（已配对设备）状态不变，但
       // hasActiveOffer 已由 true → false，休眠抑制与托盘需要这一帧。
       void this.#evaluateRelay()
         .then(() => this.#publishAnchorState())

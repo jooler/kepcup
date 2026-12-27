@@ -1205,6 +1205,7 @@ async function setupRemote(
       if (method === 'teamDelegation.update' || method === 'teamDelegation.inboundCancel') {
         return { ok: true };
       }
+      if (method === 'teamMessage.inbound') return { ok: true };
       if (method === 'teamDelegation.pending') return { delegations: [] };
       throw new Error(`unexpected platform call: ${method}`);
     },
@@ -1368,6 +1369,55 @@ describe('跨实例委派：团队事件分发', () => {
       });
       await new Promise((resolve) => setTimeout(resolve, 30));
       expect(f.reportFrames()).toEqual([]);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('team.localMessage → teamMessage.inbound（字段对齐）；成员不匹配 / 非法载荷丢弃', async () => {
+    const f = await setupRemote();
+    try {
+      await connectAndReconcile(f);
+      f.deliverEvent(f.socket(), 'team.localMessage', {
+        memberId: 'm1',
+        targetBotId: 'bot_local_a',
+        fromBotId: 'bot_team',
+        fromBotName: '团队甲',
+        message: '对齐一下',
+      });
+      await waitFor(
+        () => f.platformCalls.some((call) => call.method === 'teamMessage.inbound'),
+        'inbound message 调用',
+      );
+      const calls = f.platformCalls.filter((call) => call.method === 'teamMessage.inbound');
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.input).toEqual({
+        serverHash: f.serverHash,
+        targetBotId: 'bot_local_a',
+        fromBotId: 'bot_team',
+        fromBotName: '团队甲',
+        message: '对齐一下',
+      });
+      // 成员不匹配：丢弃。
+      f.deliverEvent(f.socket(), 'team.localMessage', {
+        memberId: 'm2',
+        targetBotId: 'bot_local_a',
+        fromBotId: 'bot_team',
+        fromBotName: '团队甲',
+        message: '越权',
+      });
+      // 载荷非法（空 message）：bridge schema 直接丢弃，不进 core。
+      f.deliverEvent(f.socket(), 'team.localMessage', {
+        memberId: 'm1',
+        targetBotId: 'bot_local_a',
+        fromBotId: 'bot_team',
+        fromBotName: '团队甲',
+        message: '',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(f.platformCalls.filter((call) => call.method === 'teamMessage.inbound')).toHaveLength(
+        1,
+      );
     } finally {
       f.close();
     }
@@ -1830,6 +1880,35 @@ describe('跨实例委派：端口 B 转发成员 RPC', () => {
       expect(call?.input).toEqual(DELEGATE_INPUT);
       await expect(
         f.harness.host.remoteDelegate({ server: 'deadbeefdeadbeef', ...DELEGATE_INPUT }),
+      ).rejects.toThrow(/NOT_FOUND/);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('remoteMessageBot → team.bots.remoteMessage 并解析输出；未登记服务器 NOT_FOUND', async () => {
+    const f = await setupRemote({
+      routes: {
+        'team.bots.remoteMessage': () => ({ r: { ok: true, botName: '团队甲' } }),
+      },
+    });
+    try {
+      await connectAndReconcile(f);
+      const input = {
+        server: f.serverHash,
+        botId: 'bot_team',
+        message: '对齐一下',
+        from: { botId: 'bot_a', name: '本机甲' },
+      };
+      await expect(f.harness.host.remoteMessageBot(input)).resolves.toEqual({ botName: '团队甲' });
+      const call = f.frames.find((frame) => frame.method === 'team.bots.remoteMessage');
+      expect(call?.input).toEqual({
+        botId: 'bot_team',
+        message: '对齐一下',
+        from: { botId: 'bot_a', name: '本机甲' },
+      });
+      await expect(
+        f.harness.host.remoteMessageBot({ ...input, server: 'deadbeefdeadbeef' }),
       ).rejects.toThrow(/NOT_FOUND/);
     } finally {
       f.close();

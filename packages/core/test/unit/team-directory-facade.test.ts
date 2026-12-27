@@ -13,7 +13,7 @@ const CARD = {
 };
 
 describe('teamDirectory port-B facade', () => {
-  it('未绑定（headless / 测试宿主）返回空列表，不抛错', async () => {
+  it('未绑定（测试宿主）返回空列表，不抛错', async () => {
     const rpc = createTeamDirectoryHostRpc();
     await expect(rpc.listBots()).resolves.toEqual([]);
   });

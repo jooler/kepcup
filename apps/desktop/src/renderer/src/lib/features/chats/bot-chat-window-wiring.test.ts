@@ -150,6 +150,25 @@ describe('渲染端接线', () => {
     expect(app).toContain('shell.openExtensionCenter');
   });
 
+  test('BotChatWindowApp：根包 Tooltip.Provider（消息行 Tooltip.Root 的上下文来源）', () => {
+    // 主窗口由 Sidebar.Provider / NarrowShell 提供该上下文；独立窗口两者都不挂，
+    // 缺 provider 时 ChatMessageRow 的 Tooltip 取上下文直接抛错。
+    expect(botWindowApp).toContain(
+      "import * as Tooltip from '$lib/components/ui/tooltip/index.js';",
+    );
+    // 只看模板段（排除 <script> 内的注释），且要求唯一：删掉包裹或只留 import 都会失败。
+    const markup = botWindowApp.slice(botWindowApp.indexOf('</script>'));
+    expect(markup.match(/<Tooltip\.Provider delayDuration=\{0\}>/g)?.length ?? 0).toBe(1);
+    const start = markup.indexOf('<Tooltip.Provider delayDuration={0}>');
+    const end = markup.indexOf('</Tooltip.Provider>');
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const providerBody = markup.slice(start, end);
+    expect(providerBody).toContain('<ChatView detached />');
+    expect(providerBody).toContain('data-testid="bot-chat-window"');
+    expect(providerBody).toContain('<Toaster position="bottom-right" />');
+  });
+
   test('web 垫片提供 no-op 方法（不因桌面能力缺失抛错）', () => {
     const shim = repoFile('../web-shell/web-shim.ts');
     expect(shim).toContain('openBotChatWindow: () => Promise.resolve({ opened: false })');

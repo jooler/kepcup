@@ -5,11 +5,15 @@ import {
   teamDirectoryDelegateInputSchema,
   teamDirectoryDelegateOutputSchema,
   teamDirectoryListBotsOutputSchema,
+  teamDirectoryMessageBotInputSchema,
+  teamDirectoryMessageBotOutputSchema,
   teamDirectoryStatusInputSchema,
   teamDirectoryStatusOutputSchema,
   type TeamDirectoryCancelInput,
   type TeamDirectoryDelegateInput,
   type TeamDirectoryDelegateOutput,
+  type TeamDirectoryMessageBotInput,
+  type TeamDirectoryMessageBotOutput,
   type TeamDirectoryStatusInput,
   type TeamDirectoryStatusOutput,
 } from '@kepcup/shared';
@@ -20,7 +24,7 @@ import type { BotCardLine } from '../tools/butler-tools.js';
  * `teamDirectory.listBots`（遍历已启用的团队连接、按当前成员调服务端 `bots.list`），
  * core 的 `list_bots` 把它作为额外 Bot 来源合并进本地通讯录。
  *
- * 未绑定（headless / 远程端点 / 测试宿主）时返回空列表——不报错、不改变现状；
+ * 未绑定（远程端点 / 无主进程宿主 / 测试宿主）时返回空列表——不报错、不改变现状；
  * 已绑定时调用失败抛错，由 `list_bots` 宿主降级为只返回本地名片并记日志。
  */
 
@@ -38,6 +42,8 @@ export interface TeamDirectoryHostRpc {
   cancelDelegation?(input: TeamDirectoryCancelInput): Promise<void>;
   /** 正向委派状态对账。 */
   delegationStatus?(input: TeamDirectoryStatusInput): Promise<TeamDirectoryStatusOutput>;
+  /** 跨实例自由对话（本地 Bot → 团队 Bot）。 */
+  messageBot?(input: TeamDirectoryMessageBotInput): Promise<TeamDirectoryMessageBotOutput>;
 }
 
 export interface DeferredTeamDirectoryHostRpc extends TeamDirectoryHostRpc {
@@ -154,6 +160,23 @@ class DeferredTeamDirectoryRpc implements DeferredTeamDirectoryHostRpc {
       const parsed = teamDirectoryStatusOutputSchema.safeParse(raw);
       if (!parsed.success) {
         throw new AppError('TEAM_DIRECTORY_ERROR', '团队目录宿主返回了无效的委派状态。');
+      }
+      return parsed.data;
+    });
+  }
+
+  async messageBot(input: TeamDirectoryMessageBotInput): Promise<TeamDirectoryMessageBotOutput> {
+    const parsedInput = teamDirectoryMessageBotInputSchema.parse(input);
+    if (this.#facade !== null) {
+      if (this.#facade.messageBot === undefined) {
+        throw new AppError('TEAM_DIRECTORY_UNAVAILABLE', '团队目录宿主不支持跨实例消息。');
+      }
+      return await this.#facade.messageBot(parsedInput);
+    }
+    return await this.#callHost('teamDirectory.messageBot', parsedInput, (raw) => {
+      const parsed = teamDirectoryMessageBotOutputSchema.safeParse(raw);
+      if (!parsed.success) {
+        throw new AppError('TEAM_DIRECTORY_ERROR', '团队目录宿主返回了无效的消息结果。');
       }
       return parsed.data;
     });

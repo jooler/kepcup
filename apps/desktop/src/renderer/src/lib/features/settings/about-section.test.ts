@@ -26,6 +26,12 @@ describe('关于页结构（静态守卫）', () => {
     expect(about).toContain("openLink('recentUpdates')");
     expect(about).toContain("openLink('github')");
     expect(about).toContain('dismissStarBanner');
+    // Star 横幅关闭仅本应用实例内存态：组件不碰任何持久化存储（旧键清理在 about-links 模块初始化）。
+    expect(about).not.toContain('localStorage');
+    expect(about).not.toContain('.setItem');
+    expect(about).not.toContain('.getItem');
+    expect(about).toContain('isStarBannerDismissed()');
+    expect(about).toContain('dismissStarBanner()');
     // 暂无使用教程：不放使用教程入口按钮。
     expect(about).not.toMatch(/about\.(tutorial|guide)/i);
     expect(about).not.toContain('data-testid="about-link-tutorial"');
@@ -50,6 +56,22 @@ describe('关于页结构（静态守卫）', () => {
     expect(about).toContain('updateStore.downloadSkippedInteractive()');
     expect(about).toContain('updateStore.checkInteractive()');
     expect(about).toContain('updateStore.keepWaiting()');
+  });
+
+  it('下载完成后右上角按钮是重启按钮（不再显示「更新到 vX」）', () => {
+    const start = about.indexOf("{#if updateView.action === 'restart'}");
+    const end = about.indexOf("{:else if updateView.action === 'interrupt'}");
+    expect(start, 'restart 分支应存在').toBeGreaterThan(0);
+    expect(end, 'restart 分支应在 interrupt 之前').toBeGreaterThan(start);
+    const restartBlock = about.slice(start, end);
+    expect(restartBlock, '复用重启 / 安装更新逻辑').toContain(
+      'onclick={() => void updateStore.applyWithFeedback()}',
+    );
+    expect(restartBlock, '改为重启图标').toContain('<RefreshCw');
+    expect(restartBlock, '重启按钮不再用下载图标').not.toContain('<Download');
+    expect(restartBlock, '文案由 aboutUpdateView 的 labelKey 映射').toContain('{actionLabel}');
+    // 「更新到 vX」是下载前语义：关于页不再引用该文案键。
+    expect(about).not.toContain("'about.updateTo'");
   });
 
   it('更新设置已从「通用」迁出，不再保留旧入口与更新逻辑', () => {
