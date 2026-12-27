@@ -56,6 +56,9 @@ const UNREACHABLE_AFTER_ATTEMPTS = 3;
 const OUTBOUND_QUEUE_TTL_MS = 60_000;
 const OUTBOUND_QUEUE_MAX_FRAMES = 200;
 
+/** 主进程侧 request() 的默认超时（单服务器失败 / 无响应时尽快降级）。 */
+const REQUEST_TIMEOUT_MS = 8_000;
+
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
 // ---------------------------------------------------------------------------
@@ -131,7 +134,12 @@ export const openTeamSocket: OpenTeamSocket = (url, headers) =>
       // upgrade 回调的类型给 Duplex；运行时对象是 net.Socket（setTimeout 在其上）。
       const netSocket = socket as NetSocket;
       const accept = res.headers['sec-websocket-accept'];
-      if (accept !== createHash('sha1').update(key + WS_GUID).digest('base64')) {
+      if (
+        accept !==
+        createHash('sha1')
+          .update(key + WS_GUID)
+          .digest('base64')
+      ) {
         netSocket.destroy();
         reject(new Error('team socket handshake: bad Sec-WebSocket-Accept'));
         return;
@@ -210,7 +218,12 @@ function createSocket(socket: NetSocket, head: Buffer): TeamSocket {
     if (!open) return;
     if (!closeSent) {
       closeSent = true;
-      socket.write(encodeClientFrame(0x8, Buffer.concat([Buffer.from([code >> 8, code & 0xff]), Buffer.from(reason, 'utf8')])));
+      socket.write(
+        encodeClientFrame(
+          0x8,
+          Buffer.concat([Buffer.from([code >> 8, code & 0xff]), Buffer.from(reason, 'utf8')]),
+        ),
+      );
     }
     socket.destroy();
     emitClose(code, reason);
@@ -401,12 +414,7 @@ export interface BridgeChannel {
 }
 
 export type TeamConnectionStatus =
-  | 'idle'
-  | 'connecting'
-  | 'connected'
-  | 'unauthenticated'
-  | 'error'
-  | 'unreachable';
+  'idle' | 'connecting' | 'connected' | 'unauthenticated' | 'error' | 'unreachable';
 
 /** whoami 探测结果：ok = 继续；unauthenticated = 401/403，终态不再重试；error = 继续。 */
 type ProbeResult = 'ok' | 'unauthenticated' | 'error';
@@ -432,11 +440,37 @@ interface BridgeConnection {
   stopped: boolean;
   /** 上次上报的状态（相邻重复不重报，减少渲染层事件噪音）。 */
   lastStatus: TeamConnectionStatus | null;
+  /** 主进程侧在途请求：响应帧在 onText 拦截并回填，不再转给渲染层。 */
+  pending: Map<
+    string,
+    {
+      resolve(value: unknown): void;
+      reject(error: Error): void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >;
+  /** request() 等待 WS 就绪的等待者（握手成功 / 连接中止时唤醒）。 */
+  waiters: Set<{ resolve(): void; reject(error: Error): void }>;
 }
 
 /** 重连退避：1s 起步、×2、封顶 30s。 */
 function backoffDelayMs(attempts: number): number {
   return Math.min(1000 * 2 ** attempts, 30_000);
+}
+
+/** birpc 响应帧的 e 字段（团队服务的错误信封 / 普通字符串）→ Error。 */
+function toRequestError(value: unknown): Error {
+  if (value instanceof Error) return value;
+  if (typeof value === 'object' && value !== null) {
+    const record = value as { message?: unknown; code?: unknown };
+    const message = typeof record.message === 'string' ? record.message : 'team rpc failed';
+    const error = new Error(message);
+    if (typeof record.code === 'string') {
+      (error as Error & { code?: string }).code = record.code;
+    }
+    return error;
+  }
+  return new Error(String(value));
 }
 
 export interface TeamBridgeDeps {
@@ -479,6 +513,8 @@ export class TeamServerBridge {
       retryTimer: null,
       stopped: false,
       lastStatus: null,
+      pending: new Map(),
+      waiters: new Set(),
     };
     this.#connections.set(serverHash, connection);
     const { port1, port2 } = this.#deps.createChannel();
@@ -498,6 +534,7 @@ export class TeamServerBridge {
     const connection = this.#connections.get(serverHash);
     if (connection === undefined) return;
     connection.stopped = true;
+    this.#abortPending(connection, new Error('team connection closed'));
     if (connection.retryTimer !== null) clearTimeout(connection.retryTimer);
     connection.retryTimer = null;
     connection.socket?.close(1000, 'client disconnect');
@@ -549,7 +586,9 @@ export class TeamServerBridge {
     if (connection.outboundQueue.length > OUTBOUND_QUEUE_MAX_FRAMES) {
       // 丢最旧（调用方多为已放弃 / 已重试的陈旧请求），保证内存有界。
       connection.outboundQueue.shift();
-      this.#deps.log?.(`bridge outbound queue overflow (${connection.serverHash}): dropped oldest frame`);
+      this.#deps.log?.(
+        `bridge outbound queue overflow (${connection.serverHash}): dropped oldest frame`,
+      );
     }
   }
 
@@ -564,15 +603,14 @@ export class TeamServerBridge {
     // 首次连接直接握手（token 是刚验证过的）；重连前先 whoami 探测，避免对失效
     // token 无限重试（401 → unauthenticated 终态，等用户重新 login）。
     const probe: Promise<ProbeResult> =
-      connection.attempts === 0
-        ? Promise.resolve('ok' as const)
-        : this.#probeWhoami(connection);
+      connection.attempts === 0 ? Promise.resolve('ok' as const) : this.#probeWhoami(connection);
     // unreachable 稳态下的后台重试不再翻回 connecting（UI 不闪「连接中」）。
     if (connection.lastStatus !== 'unreachable') this.#setStatus(connection, 'connecting');
     probe
       .then((result) => {
         if (connection.stopped) return;
         if (result === 'unauthenticated') {
+          this.#abortPending(connection, new Error('team connection unauthenticated'));
           this.#setStatus(connection, 'unauthenticated');
           return;
         }
@@ -593,9 +631,13 @@ export class TeamServerBridge {
               onText: (text) => {
                 if (connection.stopped) return;
                 // 与 member-hub 的 transport 一致：非 JSON 帧忽略（birpc 请求缺 id
-                // 时对端自行超时）。
+                // 时对端自行超时）。主进程自己发出的请求（id 带 main_ 前缀）响应
+                // 帧在这里被拦截回填，不再转给渲染层；其余帧原样转发（渲染层
+                // birpc 对未知 id 的响应帧静默忽略）。
                 try {
-                  connection.port1?.postMessage(JSON.parse(text));
+                  const frame: unknown = JSON.parse(text);
+                  if (this.#settlePending(connection, frame)) return;
+                  connection.port1?.postMessage(frame);
                 } catch {
                   /* drop */
                 }
@@ -603,9 +645,13 @@ export class TeamServerBridge {
               onClose: (code, reason) => {
                 if (connection.stopped) return;
                 connection.socket = null;
+                this.#abortPending(connection, new Error('team connection closed'));
                 this.#scheduleRetry(connection, `ws closed ${utf8Text(code ?? 1006, reason)}`);
               },
             });
+            // 唤醒等待 WS 就绪的 request()。
+            for (const waiter of [...connection.waiters]) waiter.resolve();
+            connection.waiters.clear();
             this.#setStatus(connection, 'connected');
             const now = Date.now();
             const queued = connection.outboundQueue;
@@ -620,6 +666,7 @@ export class TeamServerBridge {
       .catch((error: unknown) => {
         if (connection.stopped) return;
         connection.socket = null;
+        this.#abortPending(connection, new Error('team connection failed'));
         // 握手被拒 401/403 = token 失效（member-hub 的认证复查路径）——终态。
         if (
           error instanceof TeamSocketHttpError &&
@@ -630,6 +677,97 @@ export class TeamServerBridge {
         }
         this.#scheduleRetry(connection, error instanceof Error ? error.message : String(error));
       });
+  }
+
+  /**
+   * 主进程侧向团队服务器发一个方法调用（与渲染层共用同一条 WS 与 birpc 帧协议）：
+   * 请求 id 带 `main_` 前缀不与渲染层 nanoid 撞；响应帧由 onText 拦截，不转发给
+   * 渲染层（渲染层 birpc 对未知 id 的响应帧本身静默忽略）。连接未就绪时等待握手
+   * （最多 timeoutMs），连接中止 / 超时抛错（调用方按来源降级）。
+   */
+  async request(
+    serverHash: string,
+    method: string,
+    input?: unknown,
+    options: { timeoutMs?: number } = {},
+  ): Promise<unknown> {
+    const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
+    const connection = this.#connections.get(serverHash);
+    if (connection === undefined || connection.stopped) {
+      throw new Error(`team bridge not connected (${serverHash})`);
+    }
+    const socket = await this.#waitForSocket(connection, timeoutMs);
+    if (connection.stopped || connection.socket !== socket) {
+      throw new Error('team connection closed');
+    }
+    const id = `main_${randomBytes(9).toString('hex')}`;
+    return await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        connection.pending.delete(id);
+        reject(new Error(`team rpc timed out: ${method}`));
+      }, timeoutMs);
+      timer.unref?.();
+      connection.pending.set(id, { resolve, reject, timer });
+      try {
+        socket.send(
+          JSON.stringify({ t: 'q', m: method, a: input === undefined ? [] : [input], i: id }),
+        );
+      } catch (error) {
+        clearTimeout(timer);
+        connection.pending.delete(id);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  #waitForSocket(connection: BridgeConnection, timeoutMs: number): Promise<TeamSocket> {
+    if (connection.socket !== null) return Promise.resolve(connection.socket);
+    return new Promise((resolve, reject) => {
+      let waiter: { resolve(): void; reject(error: Error): void } | null = null;
+      const timer = setTimeout(() => {
+        if (waiter !== null) connection.waiters.delete(waiter);
+        reject(new Error('team connection not ready'));
+      }, timeoutMs);
+      timer.unref?.();
+      waiter = {
+        resolve: () => {
+          clearTimeout(timer);
+          resolve(connection.socket as TeamSocket);
+        },
+        reject: (error: Error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      };
+      connection.waiters.add(waiter);
+    });
+  }
+
+  /** 若帧是对主进程 pending 请求的响应（t='s' 且 id 命中）则回填并返回 true。 */
+  #settlePending(connection: BridgeConnection, frame: unknown): boolean {
+    if (typeof frame !== 'object' || frame === null) return false;
+    const message = frame as { t?: unknown; i?: unknown; r?: unknown; e?: unknown };
+    if (message.t !== 's' || typeof message.i !== 'string') return false;
+    const pending = connection.pending.get(message.i);
+    if (pending === undefined) return false;
+    connection.pending.delete(message.i);
+    clearTimeout(pending.timer);
+    if (message.e !== undefined) {
+      pending.reject(toRequestError(message.e));
+    } else {
+      pending.resolve(message.r);
+    }
+    return true;
+  }
+
+  #abortPending(connection: BridgeConnection, error: Error): void {
+    for (const pending of connection.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
+    connection.pending.clear();
+    for (const waiter of [...connection.waiters]) waiter.reject(error);
+    connection.waiters.clear();
   }
 
   #scheduleRetry(connection: BridgeConnection, why: string): void {

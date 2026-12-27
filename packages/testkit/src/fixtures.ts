@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createCore, type CoreHarness, type Keystore } from '@kepcup/core';
 import type {
+  BotVisibilityHook,
   DatabaseProvider,
+  ExtraBotsProvider,
   HostPromptSectionProvider,
   HostToolsProvider,
   PrincipalDirectory,
@@ -168,6 +170,10 @@ export interface CreateTestCoreOptions {
   hostTools?: HostToolsProvider;
   /** T9（C10 提示词侧）：宿主 `<host_rules>` 段提供者（缺省 = 不注入）。 */
   hostPromptSection?: HostPromptSectionProvider;
+  /** Bot 可见性钩子（见 CoreServicesOptions.botVisibility）。 */
+  botVisibility?: BotVisibilityHook;
+  /** 额外 Bot 来源（见 CoreServicesOptions.extraBots）。 */
+  extraBots?: ExtraBotsProvider;
   workdirRoots?: string[];
   permissionCeiling?: PermissionMode;
 }
@@ -248,6 +254,8 @@ export async function createTestCore(options: CreateTestCoreOptions = {}): Promi
     ...(options.hostPromptSection !== undefined
       ? { hostPromptSection: options.hostPromptSection }
       : {}),
+    ...(options.botVisibility !== undefined ? { botVisibility: options.botVisibility } : {}),
+    ...(options.extraBots !== undefined ? { extraBots: options.extraBots } : {}),
     ...(options.workdirRoots !== undefined ? { workdirRoots: options.workdirRoots } : {}),
     ...(options.permissionCeiling !== undefined
       ? { permissionCeiling: options.permissionCeiling }

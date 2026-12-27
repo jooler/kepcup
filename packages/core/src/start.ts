@@ -54,6 +54,8 @@ import type {
 } from '@kepcup/shared';
 import { PrincipalOps } from './principal/ops.js';
 import type {
+  BotVisibilityHook,
+  ExtraBotsProvider,
   HostPromptSectionProvider,
   HostToolsProvider,
   PrincipalDirectory,
@@ -240,6 +242,11 @@ import {
   type DeferredPowerHostRpc,
   type PowerHostRpc,
 } from './power/facade.js';
+import {
+  createTeamDirectoryHostRpc,
+  type DeferredTeamDirectoryHostRpc,
+  type TeamDirectoryHostRpc,
+} from './team-directory/facade.js';
 import { createAppServices, type AppServices } from './apps/index.js';
 import { createAppRuntime, type AppRuntime } from './apps/runtime.js';
 import { McpbInstaller, envManagerRuntimeResolver } from './apps/mcpb/index.js';
@@ -503,6 +510,17 @@ export interface CoreServicesOptions {
    */
   powerRpc?: PowerHostRpc;
   /**
+   * 团队目录 test hook（跨实例 Bot 发现）：主进程端口 B `teamDirectory.listBots`
+   * 的测试替身；同 powerRpc 的 deferred 模式（Electron 入口绑定平台通道）。
+   */
+  teamDirectoryRpc?: TeamDirectoryHostRpc;
+  /**
+   * 额外 Bot 来源（`list_bots`）：宿主在本地通讯录外补充可见 Bot 名片（如团队
+   * 服务器）。缺省 = 桌面端走 `teamDirectoryRpc` 门面（未绑定回 []）；测试可直接
+   * 注入。
+   */
+  extraBots?: ExtraBotsProvider;
+  /**
    * D73 test hook: the system-shell capability hosted by the main process
    * (`shell.openExternal`). The Electron entry binds the deferred default to
    * the platform channel; tests inject a fake (typically driving testkit's
@@ -628,11 +646,14 @@ export interface CoreServicesOptions {
    * - `workdirRoots`（C9）：workdir 绑定与任务 cwd 只允许在这些根之下；
    *   `principalOps.provisionWorkdir` 在 roots[0] 建目录。
    * - `permissionCeiling`（C14）：授权级别上限（超过拒绝设置，如禁 bypass）。
+   * - `botVisibility`：Bot 可见性钩子（团队服务端发现与委派目标校验按当前主体
+   *   fail-closed）；缺省 = 不做可见性过滤（单用户现状）。
    */
   principals?: PrincipalDirectory;
   toolPolicy?: ToolPolicy;
   hostTools?: HostToolsProvider;
   hostPromptSection?: HostPromptSectionProvider;
+  botVisibility?: BotVisibilityHook;
   workdirRoots?: string[];
   permissionCeiling?: PermissionMode;
   /**
@@ -863,6 +884,8 @@ export interface CoreServices {
   computerRpc: DeferredComputerHostRpc;
   /** 电源控制（powerControl.invoke）；同 computerRpc 的 deferred 模式。 */
   powerRpc: DeferredPowerHostRpc;
+  /** 团队目录（teamDirectory.listBots）；同 powerRpc 的 deferred 模式。 */
+  teamDirectoryRpc: DeferredTeamDirectoryHostRpc;
   /** D87 P3b widget preview host (S2 of the authoring loop); same deferred pattern as shellRpc. */
   widgetPreviewRpc: DeferredWidgetPreviewRpc;
   /** D73 connected apps: Token Vault, connection rows, interactive auth flows (null while locked / errored). */
@@ -1264,6 +1287,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     widgetPreviewRpc: createWidgetPreviewRpc(),
     computerRpc: createComputerHostRpc(),
     powerRpc: createPowerHostRpc(),
+    teamDirectoryRpc: createTeamDirectoryHostRpc(),
     apps: null,
     appRuntime: null,
     mcpb: null,
@@ -1438,6 +1462,9 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
   // D105：同 browserRpc 的测试注入优先。
   if (options.computerRpc !== undefined) services.computerRpc.bindFacade(options.computerRpc);
   if (options.powerRpc !== undefined) services.powerRpc.bindFacade(options.powerRpc);
+  if (options.teamDirectoryRpc !== undefined) {
+    services.teamDirectoryRpc.bindFacade(options.teamDirectoryRpc);
+  }
 
   const systemMethods = createSystemMethods(services, options.appVersion, options.diskUsageBudget);
   const fail = (message: string, code?: string): CoreServices => {
@@ -3512,6 +3539,13 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       ...(options.hostPromptSection !== undefined
         ? { hostPromptSection: options.hostPromptSection }
         : {}),
+      ...(options.botVisibility !== undefined ? { botVisibility: options.botVisibility } : {}),
+      // 跨实例 Bot 发现：宿主可直注额外来源；缺省用端口 B 团队目录门面（未绑定
+      // 时返回 []，不改单用户 / headless 行为）。
+      extraBots:
+        options.extraBots !== undefined
+          ? options.extraBots
+          : () => services.teamDirectoryRpc.listBots(),
     });
     // W3（D78）: a user revocation interrupts the affected running tasks (turns are not).
     revocations.on(async (event) => orchestrator.tasks.interruptForRevocation(event));

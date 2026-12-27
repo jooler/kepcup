@@ -76,6 +76,8 @@ export type {
   HostToolsContext,
   HostToolsProvider,
   HostPromptSectionProvider,
+  BotVisibilityHook,
+  ExtraBotsProvider,
 } from './principal/types.js';
 // C10 宿主贡献工具的宿主侧类型（团队层按它构造决议工具面）。
 export type { ToolDefinition, ToolResult } from './agent/types.js';

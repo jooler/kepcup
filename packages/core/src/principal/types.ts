@@ -1,4 +1,5 @@
 import type { ToolDefinition } from '../agent/types.js';
+import type { BotCardLine } from '../tools/butler-tools.js';
 
 /**
  * Host-injected principal seams (62.11 C2 / C8 / C10, D138). A "principal" is
@@ -28,6 +29,26 @@ export interface PrincipalDirectory {
    */
   ownerForChannel?(kind: 'mail' | 'im', accountId: string): string | null;
 }
+
+/**
+ * Bot visibility seam（团队服务端发现 / 委派目标校验）：宿主按当前运行主体判定某个
+ * Bot 是否可见。缺省（不传）= 不做可见性过滤（单用户现状）。团队服务端注入
+ * `canSeeBotInRoster`；`principalId` 为空时由宿主 fail-closed。
+ */
+export type BotVisibilityHook = (ctx: {
+  botId: string;
+  principalId: string | null;
+}) => Promise<boolean> | boolean;
+
+/**
+ * 额外 Bot 来源（`CoreServicesOptions.extraBots`）：宿主在本地通讯录之外补充
+ * `list_bots` 可见的 Bot 名片（如桌面端主进程转递的团队服务器可见 Bot）。返回的
+ * 卡片可带 `source`（来源服务器名）；缺省 / 抛错由 core 降级为只返回本地名片。
+ */
+export type ExtraBotsProvider = (ctx: {
+  selfBotId: string;
+  principalId: string | null;
+}) => Promise<BotCardLine[]> | BotCardLine[];
 
 /** Context a tool decision is made in; `null` ids = no principal in scope. */
 export type ToolPolicyContext = {

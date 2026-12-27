@@ -16,6 +16,7 @@ import type { Database } from '../data/types.js';
 import { sqlJsonFlag, sqlJsonText } from '../domain/dialect.js';
 import { neutralizeUntrusted, untrustedBlock } from '../infra/data-boundary.js';
 import type { CoreLogger } from '../infra/logger.js';
+import type { BotVisibilityHook } from '../principal/types.js';
 import type { BotsService } from '../domain/bots.js';
 import { pairConversationKey, type ConversationsService } from '../domain/conversations.js';
 import type { DelegationsService } from '../domain/delegations.js';
@@ -82,6 +83,8 @@ export interface DelegationHostDeps {
   clock: Clock;
   timeZone: string;
   logger: CoreLogger;
+  /** Bot 可见性钩子（宿主注入；缺省 = 不做可见性过滤）。目标不可见按「不存在」拒。 */
+  botVisibility?: BotVisibilityHook | undefined;
   publish: (event: string, payload: unknown) => void;
   /**
    * Hands the trigger message(s) to B's mailbox (reason 'delegation');
@@ -286,6 +289,29 @@ export class DelegationHost implements DelegationToolFacade {
     return this.#chatOnly;
   }
 
+  /** 本次运行的归属主体：优先 run.principal_id，回退到源会话的 owner。 */
+  async #principalFor(identity: RunIdentity): Promise<string | null> {
+    const principalId = await this.#deps.runs.principalOf(identity.runId);
+    if (principalId !== null) return principalId;
+    if (identity.conversationId === null) return null;
+    const conversation = await this.#deps.conversations.get(identity.conversationId);
+    return conversation?.ownerPrincipalId ?? null;
+  }
+
+  async #visibleTo(botId: string, principalId: string | null): Promise<boolean> {
+    const hook = this.#deps.botVisibility;
+    if (hook === undefined) return true;
+    try {
+      return await hook({ botId, principalId });
+    } catch (error) {
+      this.#deps.logger.warn(
+        { botId, error: error instanceof Error ? error.message : String(error) },
+        'bot visibility check failed',
+      );
+      return false;
+    }
+  }
+
   // --- tools ------------------------------------------------------------------
 
   async delegate(
@@ -331,7 +357,11 @@ export class DelegationHost implements DelegationToolFacade {
     const toBotId = input.botId.trim();
     if (toBotId === fromBotId) return { ok: false, message: '不能委派给自己' };
     const target = await this.#deps.bots.get(toBotId);
-    if (target === null || target.status !== 'active') {
+    if (
+      target === null ||
+      target.status !== 'active' ||
+      !(await this.#visibleTo(toBotId, await this.#principalFor(identity)))
+    ) {
       return { ok: false, message: `员工 ${toBotId} 不存在或已删除（先用 list_bots 查看通讯录）` };
     }
     if (target.setupState === 'interviewing') {
@@ -484,7 +514,11 @@ export class DelegationHost implements DelegationToolFacade {
     const toBotId = input.botId.trim();
     if (toBotId === fromBotId) return { ok: false, message: '不能代发给自己' };
     const target = await this.#deps.bots.get(toBotId);
-    if (target === null || target.status !== 'active') {
+    if (
+      target === null ||
+      target.status !== 'active' ||
+      !(await this.#visibleTo(toBotId, await this.#principalFor(identity)))
+    ) {
       return { ok: false, message: `员工 ${toBotId} 不存在或已删除（先用 list_bots 查看通讯录）` };
     }
     if (target.setupState === 'interviewing') {
@@ -599,7 +633,11 @@ export class DelegationHost implements DelegationToolFacade {
     const toBotId = input.botId.trim();
     if (toBotId === fromBotId) return { ok: false, message: '不能给自己发消息' };
     const target = await this.#deps.bots.get(toBotId);
-    if (target === null || target.status !== 'active') {
+    if (
+      target === null ||
+      target.status !== 'active' ||
+      !(await this.#visibleTo(toBotId, await this.#principalFor(identity)))
+    ) {
       return { ok: false, message: `员工 ${toBotId} 不存在或已删除（先用 list_bots 查看通讯录）` };
     }
     if (target.setupState === 'interviewing') {
@@ -1156,7 +1194,16 @@ export class DelegationHost implements DelegationToolFacade {
 
   async #tryDeliver(delegation: Delegation): Promise<DeliveryOutcome> {
     const target = await this.#deps.bots.get(delegation.toBotId);
-    if (target === null || target.status !== 'active') {
+    // 62.11 C3 owner judgment: the executor's home chat represents the
+    // delegating conversation — its owner keeps the home (a B shared by two
+    // principals gets one home per principal). Null owner = single-user shape.
+    const sourceOwner =
+      (await this.#deps.conversations.get(delegation.fromConversationId))?.ownerPrincipalId ?? null;
+    if (
+      target === null ||
+      target.status !== 'active' ||
+      !(await this.#visibleTo(delegation.toBotId, sourceOwner))
+    ) {
       await this.#fail(delegation, `${target?.name || delegation.toBotId} 已不存在`);
       return 'failed';
     }
@@ -1175,11 +1222,6 @@ export class DelegationHost implements DelegationToolFacade {
       });
       return 'parked';
     }
-    // 62.11 C3 owner judgment: the executor's home chat represents the
-    // delegating conversation — its owner keeps the home (a B shared by two
-    // principals gets one home per principal). Null owner = single-user shape.
-    const sourceOwner =
-      (await this.#deps.conversations.get(delegation.fromConversationId))?.ownerPrincipalId ?? null;
     const home = await this.#deps.conversations.openDirect(
       delegation.toBotId,
       sourceOwner !== null ? { ownerPrincipalId: sourceOwner } : undefined,

@@ -132,6 +132,8 @@ import type {
   ToolDefinition,
 } from '../agent/types.js';
 import type {
+  BotVisibilityHook,
+  ExtraBotsProvider,
   HostPromptSectionProvider,
   HostToolsProvider,
   PrincipalDirectory,
@@ -696,6 +698,13 @@ export interface OrchestratorDeps {
    * 提示词路径逐字节现状）。
    */
   hostPromptSection?: HostPromptSectionProvider;
+  /**
+   * Bot 可见性钩子（`CoreServicesOptions.botVisibility`）：`list_bots` 过滤与
+   * 委派目标校验按当前运行主体判定；缺省 = 不做可见性过滤（单用户现状）。
+   */
+  botVisibility?: BotVisibilityHook;
+  /** 额外 Bot 来源（`CoreServicesOptions.extraBots`）：list_bots 合并的团队等来源名片。 */
+  extraBots?: ExtraBotsProvider;
 }
 
 /** The slice of the wiki domain the response loop consumes (owner-based since
@@ -1285,6 +1294,8 @@ export class Orchestrator {
       ...(deps.schedule !== undefined ? { schedule: deps.schedule } : {}),
       // D88: a proposed bot's model must be one of the available chat models.
       modelOptions: async () => (await deps.handover?.modelOptions()) ?? [],
+      ...(deps.botVisibility !== undefined ? { botVisibility: deps.botVisibility } : {}),
+      ...(deps.extraBots !== undefined ? { extraBots: deps.extraBots } : {}),
       publish: (event, payload) => deps.publish(event as never, payload as never),
       deliverDirect: async (conversationId, botId, message) => {
         const conversation = await deps.conversations.getOrThrow(conversationId);
@@ -1306,6 +1317,7 @@ export class Orchestrator {
       timeZone: deps.timeZone,
       logger: deps.logger,
       publish: (event, payload) => deps.publish(event as never, payload as never),
+      ...(deps.botVisibility !== undefined ? { botVisibility: deps.botVisibility } : {}),
       deliverToBot: async (input) => this.#deliverDelegationMessage(input),
       // D114: supplement deliveries only go out on an idle mailbox (a buffered
       // batch would be flushed by the release AND retried by the idle hook).

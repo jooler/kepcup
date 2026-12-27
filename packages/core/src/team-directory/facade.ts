@@ -1,0 +1,75 @@
+import { AppError, teamDirectoryListBotsOutputSchema } from '@kepcup/shared';
+import type { BotCardLine } from '../tools/butler-tools.js';
+
+/**
+ * 团队目录的端口 B 客户端门面（跨实例 Bot 发现）：桌面主进程在端口 B 提供
+ * `teamDirectory.listBots`（遍历已启用的团队连接、按当前成员调服务端 `bots.list`），
+ * core 的 `list_bots` 把它作为额外 Bot 来源合并进本地通讯录。
+ *
+ * 未绑定（headless / 远程端点 / 测试宿主）时返回空列表——不报错、不改变现状；
+ * 已绑定时调用失败抛错，由 `list_bots` 宿主降级为只返回本地名片并记日志。
+ */
+
+export interface TeamDirectoryRpcClient {
+  call(method: string, input?: unknown): Promise<unknown>;
+  rejectPending(reason: string): void;
+}
+
+export interface TeamDirectoryHostRpc {
+  /** 额外 Bot 名片（已带来源服务器标注）；无来源 / 未绑定 = []。 */
+  listBots(): Promise<BotCardLine[]>;
+}
+
+export interface DeferredTeamDirectoryHostRpc extends TeamDirectoryHostRpc {
+  bind(client: TeamDirectoryRpcClient | null): void;
+  bindFacade(facade: TeamDirectoryHostRpc | null): void;
+}
+
+const HOST_DISCONNECTED = 'team directory host disconnected';
+
+class DeferredTeamDirectoryRpc implements DeferredTeamDirectoryHostRpc {
+  #client: TeamDirectoryRpcClient | null = null;
+  #facade: TeamDirectoryHostRpc | null = null;
+
+  bind(client: TeamDirectoryRpcClient | null): void {
+    this.#client?.rejectPending(HOST_DISCONNECTED);
+    this.#client = client;
+  }
+
+  bindFacade(facade: TeamDirectoryHostRpc | null): void {
+    this.#facade = facade;
+  }
+
+  async listBots(): Promise<BotCardLine[]> {
+    if (this.#facade !== null) return await this.#facade.listBots();
+    if (this.#client === null) return [];
+    let raw: unknown;
+    try {
+      raw = await this.#client.call('teamDirectory.listBots', undefined);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      if (message === HOST_DISCONNECTED) {
+        throw new AppError('TEAM_DIRECTORY_UNAVAILABLE', '团队目录宿主已断开。');
+      }
+      throw new AppError('TEAM_DIRECTORY_ERROR', message);
+    }
+    const parsed = teamDirectoryListBotsOutputSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new AppError('TEAM_DIRECTORY_ERROR', '团队目录宿主返回了无效结果。');
+    }
+    return parsed.data.bots.map((bot) => ({
+      id: bot.id,
+      name: bot.name,
+      bio: bot.bio,
+      expertise: bot.expertise,
+      responsibilities: bot.responsibilities,
+      butler: bot.butler,
+      source: bot.source,
+    }));
+  }
+}
+
+export function createTeamDirectoryHostRpc(): DeferredTeamDirectoryHostRpc {
+  return new DeferredTeamDirectoryRpc();
+}

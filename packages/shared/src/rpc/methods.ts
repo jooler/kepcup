@@ -18,6 +18,7 @@ import {
 import { askUserValuesSchema } from '../domain/ask-user.js';
 import { COMPUTER_INVOKE_METHODS, computerProviderCapabilitiesSchema } from '../domain/computer.js';
 import { powerInvokeInputSchema, powerInvokeOutputSchema } from '../domain/power.js';
+import { teamDirectoryListBotsOutputSchema } from '../domain/team-directory.js';
 import { PROJECT_TITLE_MAX } from '../domain/project-title.js';
 import {
   widgetPreviewRunInputSchema,
@@ -4614,6 +4615,9 @@ export const rpcMethodSchemas = {
   // 白名单电源动作（macOS helper / Windows shutdown.exe / Linux systemd-logind）；
   // 状态 / 安装 / 卸载仅走主进程 IPC。
   'powerControl.invoke': { input: powerInvokeInputSchema, output: powerInvokeOutputSchema },
+  // 跨实例 Bot 发现（团队目录）：core 经端口 B 向主进程要「已连接团队服务器当前成员
+  // 可见」的 Bot 名片（list_bots 的额外来源）；headless / web 无此方法（未绑定既空）。
+  'teamDirectory.listBots': { input: voidInput, output: teamDirectoryListBotsOutputSchema },
 
   // W8 共享浏览器资料（renderer → core）。
   'browserProfiles.list': { input: voidInput, output: browserProfilesListOutputSchema },
@@ -4847,6 +4851,14 @@ export const COMPUTER_RPC_METHODS = [
  */
 export const POWER_CONTROL_RPC_METHODS = [
   'powerControl.invoke',
+] as const satisfies readonly RpcMethodName[];
+
+/**
+ * 团队目录（跨实例 Bot 发现）：主进程在端口 B 提供的唯一方法——遍历已启用的团队
+ * 连接，按当前成员调服务端 `bots.list`（服务端已按可见性过滤）后汇总变化名片。
+ */
+export const TEAM_DIRECTORY_RPC_METHODS = [
+  'teamDirectory.listBots',
 ] as const satisfies readonly RpcMethodName[];
 
 /** Methods the MAIN process serves on port B for core's use (D87): widget preview (S2). */

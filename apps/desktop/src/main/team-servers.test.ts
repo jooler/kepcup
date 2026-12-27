@@ -1,4 +1,12 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { readFile as fsReadFile } from 'node:fs/promises';
@@ -127,6 +135,44 @@ function jsonResponse(
 
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
+/** 团队目录测试：一个合法的团队 Bot（botsListOutputSchema）。 */
+function teamBotFixture(id: string, name: string, options: { butler?: boolean } = {}) {
+  return {
+    id,
+    name,
+    avatar: null,
+    bio: `${name} 简介`,
+    profile: {
+      identity: { name },
+      persona: {},
+      role: { expertise: '专长', responsibilities: '职责' },
+      runtime: {},
+      behavior: {},
+    },
+    status: 'active',
+    ...(options.butler === true ? { systemRole: 'butler' } : {}),
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
+
+function botsListFrame(
+  socket: FakeSocketHandle | undefined,
+): { i: string; m: string; a: unknown[] } | undefined {
+  if (socket === undefined) return undefined;
+  for (const text of socket.sent) {
+    try {
+      const parsed = JSON.parse(text) as { i?: unknown; m?: unknown; a?: unknown[] };
+      if (parsed.m === 'bots.list' && typeof parsed.i === 'string') {
+        return parsed as { i: string; m: string; a: unknown[] };
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return undefined;
+}
+
 // --- harness -----------------------------------------------------------------
 
 interface Harness {
@@ -150,7 +196,10 @@ function createHarness(options?: {
   /** 覆盖写盘（失败回滚用例注入抛错）。 */
   writeFileImpl?: (path: string, contents: string) => Promise<void>;
 }): Harness {
-  const dir = options?.statePath !== undefined ? '' : mkdtempSync(path.join(tmpdir(), 'kepcup-team-servers-'));
+  const dir =
+    options?.statePath !== undefined
+      ? ''
+      : mkdtempSync(path.join(tmpdir(), 'kepcup-team-servers-'));
   const statePath = options?.statePath ?? path.join(dir, 'team-servers.json');
   const writeFileCalls: string[] = [];
   const channels: Array<{ port1: FakePort; port2: FakePort }> = [];
@@ -213,9 +262,7 @@ async function loginOk(
   remember = true,
 ): Promise<string> {
   const token = `tok-${member.id}`;
-  h.fetchMock.mockResolvedValue(
-    jsonResponse(200, { token, member, mustChangePassword: false }),
-  );
+  h.fetchMock.mockResolvedValue(jsonResponse(200, { token, member, mustChangePassword: false }));
   await h.host.login({ serverHash, username, password: 'pw-123456', remember });
   return token;
 }
@@ -340,7 +387,7 @@ describe('服务器名称：rename（仅本机，左栏显示名称优先）', (
     expect(list.find((entry) => entry.serverHash === other.serverHash)?.name).toBe('');
   });
 
-  it('旧版本状态文件（无 name 字段）可读：list 回 \'\'，rename 后正常落盘', async () => {
+  it("旧版本状态文件（无 name 字段）可读：list 回 ''，rename 后正常落盘", async () => {
     // 手写一份旧版结构（version 1、无 name），模拟升级场景。
     const url = normalizeTeamServerUrl(URL_A);
     const legacy = {
@@ -365,7 +412,7 @@ describe('服务器名称：rename（仅本机，左栏显示名称优先）', (
     expect(reread.servers[list[0]!.serverHash]?.name).toBe('升级后命名');
   });
 
-  it('手改文件里的空白名加载时收敛为 \'\'（trim，回退地址语义不被绕过）', async () => {
+  it("手改文件里的空白名加载时收敛为 ''（trim，回退地址语义不被绕过）", async () => {
     const url = normalizeTeamServerUrl(URL_A);
     const handEdited = {
       version: 1,
@@ -506,7 +553,9 @@ describe('多账号：add / login / switch / logout', () => {
       ).rejects.toThrow(
         JSON.stringify({ code: 'INVALID_CREDENTIALS', message: '用户名或密码不正确' }),
       );
-      fetchImpl.mockResolvedValue(jsonResponse(429, { error: 'RATE_LIMITED' }, { 'retry-after': '30' }));
+      fetchImpl.mockResolvedValue(
+        jsonResponse(429, { error: 'RATE_LIMITED' }, { 'retry-after': '30' }),
+      );
       await expect(
         h.host.login({ serverHash, username: 'a', password: 'b', remember: false }),
       ).rejects.toThrow(
@@ -776,9 +825,9 @@ describe('remove / connect / disconnect', () => {
 
 describe('错误 JSON 约定', () => {
   it('teamRpcError 的 message 是可解析的 {code, message, details?}', () => {
-    expect(JSON.parse(teamRpcError('RATE_LIMITED', '慢一点', { retryAfterSec: 5 }).message)).toEqual(
-      { code: 'RATE_LIMITED', message: '慢一点', details: { retryAfterSec: 5 } },
-    );
+    expect(
+      JSON.parse(teamRpcError('RATE_LIMITED', '慢一点', { retryAfterSec: 5 }).message),
+    ).toEqual({ code: 'RATE_LIMITED', message: '慢一点', details: { retryAfterSec: 5 } });
     expect(JSON.parse(teamRpcError('INVALID_INPUT', 'x').message)).toEqual({
       code: 'INVALID_INPUT',
       message: 'x',
@@ -881,5 +930,144 @@ describe('健康检查 probe（添加流程第一步）', () => {
     const list = await harness.host.list();
     expect(list).toEqual([]);
     expect(harness.writeFileCalls).toEqual([]);
+  });
+});
+
+// --- 跨实例 Bot 发现（listVisibleBots） --------------------------------------
+
+async function waitForBotsListFrames(
+  entries: Array<{ url: string; socket: FakeSocketHandle }>,
+  urls: string[],
+): Promise<Map<string, { i: string; m: string; a: unknown[] }>> {
+  const found = new Map<string, { i: string; m: string; a: unknown[] }>();
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    for (const url of urls) {
+      if (found.has(url)) continue;
+      const frame = entries
+        .filter((item) => item.url.startsWith(url))
+        .map((entry) => botsListFrame(entry.socket))
+        .find((candidate) => candidate !== undefined);
+      if (frame !== undefined) found.set(url, frame);
+    }
+    if (found.size === urls.length) return found;
+    if (Date.now() > deadline) throw new Error(`bots.list 请求未发送：${urls.join(', ')}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+describe('listVisibleBots（跨实例 Bot 发现）', () => {
+  it('每次实时调各已启用已登录服务器的 bots.list；单服务器失败不阻塞其它来源；未启用 / 未登录跳过', async () => {
+    const { serverHash: aHash } = await harness.host.add({ url: URL_A });
+    const { serverHash: bHash } = await harness.host.add({ url: URL_B });
+    const { serverHash: cHash } = await harness.host.add({ url: 'http://127.0.0.1:8644' });
+    const { serverHash: dHash } = await harness.host.add({ url: 'http://127.0.0.1:8645' });
+    await loginOk(harness, aHash, { id: 'm1', displayName: 'Alice' }, 'alice');
+    await harness.host.rename({ serverHash: aHash, name: '团队A' });
+    await loginOk(harness, bHash, { id: 'm2', displayName: 'Bob' }, 'bob');
+    await harness.host.rename({ serverHash: bHash, name: '团队B' });
+    // cHash：已登记但无 active 账号（未登录）→ 跳过；dHash：已登录但停用 → 跳过。
+    await loginOk(harness, dHash, { id: 'm4', displayName: 'Dave' }, 'dave');
+    await harness.host.setEnabled({ serverHash: dHash, enabled: false });
+    void cHash;
+
+    const promise = harness.host.listVisibleBots();
+    const frames = await waitForBotsListFrames(harness.openLog, [URL_A, URL_B]);
+    // 未登录 / 停用的服务器不应建立连接。
+    expect(harness.openLog.some((e) => e.url.startsWith('http://127.0.0.1:8644'))).toBe(false);
+    expect(harness.openLog.some((e) => e.url.startsWith('http://127.0.0.1:8645'))).toBe(false);
+    expect(frames.get(URL_A)!.a).toEqual([]);
+    expect(frames.get(URL_B)!.a).toEqual([]);
+
+    const socketA = harness.openLog.find((e) => e.url.startsWith(URL_A))!.socket;
+    const socketB = harness.openLog.find((e) => e.url.startsWith(URL_B))!.socket;
+    socketA.handlers?.onText(
+      JSON.stringify({
+        t: 's',
+        i: frames.get(URL_A)!.i,
+        r: { bots: [teamBotFixture('bot_team_1', '团队甲')] },
+      }),
+    );
+    // B 服务器返回错误（如某方法不可用）→ 降级为空，不影响 A。
+    socketB.handlers?.onText(
+      JSON.stringify({
+        t: 's',
+        i: frames.get(URL_B)!.i,
+        e: { __kepcupError: true, code: 'INTERNAL', message: 'boom' },
+      }),
+    );
+    const cards = await promise;
+    expect(cards).toEqual([
+      {
+        id: 'bot_team_1',
+        name: '团队甲',
+        bio: '团队甲 简介',
+        expertise: '专长',
+        responsibilities: '职责',
+        butler: false,
+        source: '团队A',
+      },
+    ]);
+  });
+
+  it('未命名服务器回退显示地址；butler 角色保留；复用既有桥接连接（不重复握手）', async () => {
+    const { serverHash } = await harness.host.add({ url: URL_A });
+    await loginOk(harness, serverHash, { id: 'm1', displayName: 'Alice' }, 'alice');
+    await harness.host.connect({ serverHash });
+    await flush();
+    expect(harness.openLog).toHaveLength(1);
+
+    const promise = harness.host.listVisibleBots();
+    const frames = await waitForBotsListFrames(harness.openLog, [URL_A]);
+    const socket = harness.openLog[0]!.socket;
+    socket.handlers?.onText(
+      JSON.stringify({
+        t: 's',
+        i: frames.get(URL_A)!.i,
+        r: { bots: [teamBotFixture('bot_team_2', '管家Bot', { butler: true })] },
+      }),
+    );
+    const cards = await promise;
+    expect(cards).toEqual([
+      {
+        id: 'bot_team_2',
+        name: '管家Bot',
+        bio: '管家Bot 简介',
+        expertise: '专长',
+        responsibilities: '职责',
+        butler: true,
+        source: 'http://127.0.0.1:8643/',
+      },
+    ]);
+    expect(harness.openLog).toHaveLength(1);
+  });
+
+  it('上次 401 后重新登录：listVisibleBots 自动重建连接并返回可见 Bot', async () => {
+    const h = createHarness({ openScript: ['reject401', 'ok'] });
+    try {
+      const { serverHash } = await h.host.add({ url: URL_A });
+      await loginOk(h, serverHash, { id: 'm1', displayName: 'Alice' }, 'alice');
+      await h.host.connect({ serverHash });
+      await flush();
+      expect((await h.host.list())[0]!.status).toBe('unauthenticated');
+
+      // 重新登录后（状态仍是 unauthenticated）：下一次 list_bots 自动重建连接。
+      await loginOk(h, serverHash, { id: 'm1', displayName: 'Alice' }, 'alice');
+      const promise = h.host.listVisibleBots();
+      const frames = await waitForBotsListFrames(h.openLog, [URL_A]);
+      expect(h.openLog).toHaveLength(2);
+      const socket = h.openLog[1]!.socket;
+      socket.handlers?.onText(
+        JSON.stringify({
+          t: 's',
+          i: frames.get(URL_A)!.i,
+          r: { bots: [teamBotFixture('bot_team_3', '团队丙')] },
+        }),
+      );
+      const cards = await promise;
+      expect(cards.map((card) => card.id)).toEqual(['bot_team_3']);
+    } finally {
+      h.dispose();
+    }
   });
 });

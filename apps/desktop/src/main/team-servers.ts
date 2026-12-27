@@ -7,6 +7,7 @@ import {
 } from 'node:fs/promises';
 import type { ZodType } from 'zod';
 import {
+  botsListOutputSchema,
   platformTeamServersAddInputSchema,
   platformTeamServersLoginInputSchema,
   platformTeamServersProbeInputSchema,
@@ -15,6 +16,7 @@ import {
   platformTeamServersSetEnabledInputSchema,
   platformTeamServersSwitchAccountInputSchema,
   type PlatformTeamServersProbeOutput,
+  type TeamDirectoryBotCard,
   type TeamServerEntry,
   type TeamServerStatus,
 } from '@kepcup/shared';
@@ -113,8 +115,7 @@ interface StateFile {
 
 /** 错误约定（见文件头）：message 就是 JSON 载荷，渲染层直接 JSON.parse。 */
 export function teamRpcError(code: string, message: string, details?: unknown): Error {
-  const payload =
-    details === undefined ? { code, message } : { code, message, details };
+  const payload = details === undefined ? { code, message } : { code, message, details };
   const error = new Error(JSON.stringify(payload));
   error.name = 'TeamServersError';
   return error;
@@ -285,6 +286,55 @@ export class TeamServers {
   }
 
   /**
+   * 跨实例 Bot 发现（`list_bots` 的额外来源）：遍历已启用且已登录的团队服务器，
+   * 确保桥接连接后调服务端 `bots.list`（服务端按当前成员身份过滤可见性），汇总
+   * 带来源服务器名的名片。单个服务器失败 / 超时 / 未连接一律降级为空列表，不阻塞
+   * 其它来源；token 只在主进程内使用，不进日志。
+   */
+  async listVisibleBots(): Promise<TeamDirectoryBotCard[]> {
+    const state = await this.#load();
+    const results = await Promise.all(
+      Object.entries(state.servers).map(async ([serverHash, server]) => {
+        if (!server.enabled || server.activeMemberId === null) return [];
+        try {
+          const token = await this.#activeToken(state, serverHash);
+          if (token === null) return [];
+          // 未建桥或上次认证失败（unauthenticated）：按当前 token 重建 / 重试一次。
+          // 重试仍是 401 时桥会快速拒绝等待者，不会挂到超时；用户重新登录后
+          // 下一次 list_bots 即可自愈，无需等渲染层先发 connect。
+          if (
+            !this.#bridge.has(serverHash) ||
+            this.#statuses.get(serverHash) === 'unauthenticated'
+          ) {
+            await this.connect({ serverHash });
+          }
+          if (!this.#bridge.has(serverHash)) return [];
+          const raw = await this.#bridge.request(serverHash, 'bots.list', undefined);
+          const parsed = botsListOutputSchema.safeParse(raw);
+          if (!parsed.success) {
+            this.#deps.log?.(`team directory bots.list returned invalid output (${serverHash})`);
+            return [];
+          }
+          const source = server.name || server.url;
+          return parsed.data.bots.map((bot): TeamDirectoryBotCard => ({
+            id: bot.id,
+            name: bot.name,
+            bio: bot.bio,
+            expertise: bot.profile.role.expertise,
+            responsibilities: bot.profile.role.responsibilities,
+            butler: bot.systemRole === 'butler',
+            source,
+          }));
+        } catch (error) {
+          this.#deps.log?.(`team directory bots.list failed (${serverHash})`, error);
+          return [];
+        }
+      }),
+    );
+    return results.flat();
+  }
+
+  /**
    * 登记一台服务器。校验即规范化（同 resolveRemoteMode 规则）；重复 add（规范化后
    * 同址）幂等返回既有 serverHash，不重写文件。首个 add 即创建状态文件。
    */
@@ -411,7 +461,8 @@ export class TeamServers {
     const state = await this.#load();
     const server = this.#requireServer(state, input.serverHash);
     this.#bridge.disconnect(input.serverHash);
-    for (const account of server.accounts) this.#memoryTokens.delete(this.#tokenKey(input.serverHash, account.memberId));
+    for (const account of server.accounts)
+      this.#memoryTokens.delete(this.#tokenKey(input.serverHash, account.memberId));
     delete state.servers[input.serverHash];
     this.#statuses.delete(input.serverHash);
     await this.#persist();
@@ -638,7 +689,9 @@ export class TeamServers {
       throw teamRpcError('INTERNAL', 'team-servers.json 结构不识别');
     }
     const servers: Record<string, StoredServer> = {};
-    for (const [hash, raw] of Object.entries((parsed as { servers: Record<string, unknown> }).servers)) {
+    for (const [hash, raw] of Object.entries(
+      (parsed as { servers: Record<string, unknown> }).servers,
+    )) {
       if (raw === null || typeof raw !== 'object') {
         throw teamRpcError('INTERNAL', 'team-servers.json 结构不识别');
       }

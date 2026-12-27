@@ -1,0 +1,58 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createTeamDirectoryHostRpc } from '../../src/team-directory/facade.js';
+
+const CARD = {
+  id: 'bot_team_1',
+  name: '团队甲',
+  bio: '简介',
+  expertise: '写作',
+  responsibilities: '起草',
+  butler: false,
+  source: '团队A',
+};
+
+describe('teamDirectory port-B facade', () => {
+  it('未绑定（headless / 测试宿主）返回空列表，不抛错', async () => {
+    const rpc = createTeamDirectoryHostRpc();
+    await expect(rpc.listBots()).resolves.toEqual([]);
+  });
+
+  it('绑定客户端后调用 teamDirectory.listBots 并映射名片（保留来源）', async () => {
+    const rpc = createTeamDirectoryHostRpc();
+    const call = vi.fn(async () => ({ bots: [CARD] }));
+    rpc.bind({ call, rejectPending: vi.fn() });
+    await expect(rpc.listBots()).resolves.toEqual([CARD]);
+    expect(call).toHaveBeenCalledWith('teamDirectory.listBots', undefined);
+  });
+
+  it('输出不符合契约时抛 TEAM_DIRECTORY_ERROR', async () => {
+    const rpc = createTeamDirectoryHostRpc();
+    rpc.bind({
+      call: async () => ({ bots: [{ id: 'x' }] }),
+      rejectPending: vi.fn(),
+    });
+    await expect(rpc.listBots()).rejects.toMatchObject({ code: 'TEAM_DIRECTORY_ERROR' });
+  });
+
+  it('宿主断开（rejectPending 原因）映射为 TEAM_DIRECTORY_UNAVAILABLE', async () => {
+    const rpc = createTeamDirectoryHostRpc();
+    rpc.bind({
+      call: async () => {
+        throw new Error('team directory host disconnected');
+      },
+      rejectPending: vi.fn(),
+    });
+    await expect(rpc.listBots()).rejects.toMatchObject({ code: 'TEAM_DIRECTORY_UNAVAILABLE' });
+  });
+
+  it('重新 bind 会拒绝旧客户端的在途调用；bindFacade 优先于端口 B 客户端', async () => {
+    const rpc = createTeamDirectoryHostRpc();
+    const first = { call: vi.fn(), rejectPending: vi.fn() };
+    rpc.bind(first);
+    rpc.bind({ call: vi.fn(), rejectPending: vi.fn() });
+    expect(first.rejectPending).toHaveBeenCalledWith('team directory host disconnected');
+
+    rpc.bindFacade({ listBots: async () => [] });
+    await expect(rpc.listBots()).resolves.toEqual([]);
+  });
+});

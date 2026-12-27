@@ -37,6 +37,7 @@ import { widgetPreviewMethodSpecs } from './widget-preview-methods';
 import { createComputerHost, type ComputerHost } from './computer-host';
 import { computerMethodSpecs } from './computer-methods';
 import { powerControlMethodSpecs } from './power-methods';
+import { teamDirectoryMethodSpecs } from './team-directory-methods';
 import { createPowerHost, type PowerHost } from './power/power-host';
 import { markHostShuttingDown } from './computer/host-shutdown-state';
 import {
@@ -1020,6 +1021,8 @@ function bootstrap(): void {
       ...computerMethodSpecs(computerHost),
       // 电源控制（docs/design/70-macos-power-helper.md）：powerControl.invoke。
       ...powerControlMethodSpecs(powerHost!),
+      // 跨实例 Bot 发现：teamDirectory.listBots（已连接团队服务器当前成员可见 Bot）。
+      ...teamDirectoryMethodSpecs(teamServersHost!),
     },
   });
   coreHost.onState((state: CoreProcessState) => {
