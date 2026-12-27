@@ -11,7 +11,7 @@ import { runMigrations } from '../../src/infra/migrate.js';
 import { migrationsUrl } from '../../src/start.js';
 import { systemClock } from '../../src/infra/clock.js';
 import { BotsService } from '../../src/domain/bots.js';
-import { ConversationsService } from '../../src/domain/conversations.js';
+import { ConversationsService, pairConversationKey } from '../../src/domain/conversations.js';
 import { MessagesService } from '../../src/domain/messages.js';
 import { DelegationsService } from '../../src/domain/delegations.js';
 import { JobsService } from '../../src/domain/jobs.js';
@@ -1149,6 +1149,103 @@ describe('跨实例自由对话（message_bot 双向）', () => {
     const blocked = await outbound(100);
     expect(blocked.ok).toBe(false);
     expect(blocked.message).toContain('连续往返次数已达上限');
+  });
+
+  it('入站 enforce:false：same_sender 超限与过期冷却都只重置 / 截断记账，不封禁', async () => {
+    const rig = await makeRig();
+    const inbound = (i: number) =>
+      rig.host.submitInboundRemoteMessage({
+        server: 'srv_a',
+        principalId: null,
+        fromBotId: 'bot_team',
+        fromBotName: '团队甲',
+        targetBotId: rig.b.id,
+        message: `连续 ${i}`,
+      });
+    const state = () =>
+      rig.db
+        .prepare(
+          'select consecutive_hops, last_from_bot_id, last_at, paused_until from bot_chat_state',
+        )
+        .get() as
+        | {
+            consecutive_hops: number;
+            last_from_bot_id: string | null;
+            last_at: number | null;
+            paused_until: number | null;
+          }
+        | undefined;
+    // 同一方连续 13 条入站（streak 上限 12）：全部送达，不封禁、hops 不涨、不写暂停状态。
+    for (let i = 0; i < 13; i += 1) expect((await inbound(i)).ok).toBe(true);
+    expect(rig.delivered).toHaveLength(13);
+    expect(state()).toMatchObject({
+      consecutive_hops: 1,
+      last_from_bot_id: 'bot_team',
+      paused_until: null,
+    });
+
+    // 冷却已过期（paused_until <= now）：按窗口重置重新计数，并清掉过期的 paused_until。
+    const pairKey = pairConversationKey('bot_team', rig.b.id, null, 'server:srv_a');
+    const now = Date.now();
+    rig.db
+      .prepare(
+        'update bot_chat_state set consecutive_hops = ?, last_from_bot_id = ?, last_at = ?, paused_until = ? where pair_key = ?',
+      )
+      .run(BOT_CHAT_MAX_CONSECUTIVE_HOPS, rig.b.id, now - 60_000, now - 1_000, pairKey);
+    expect((await inbound(99)).ok).toBe(true);
+    expect(state()).toMatchObject({
+      consecutive_hops: 1,
+      last_from_bot_id: 'bot_team',
+      paused_until: null,
+    });
+  });
+
+  it('同一对会话的跨实例发送串行执行：预检 → 投递 → 提交不插队', async () => {
+    const rig = await makeRig();
+    rig.setResolveImpl(async (query) => {
+      if (query.botId === 'bot_team') return { kind: 'remote', peer: remotePeer };
+      return { kind: 'not_found' };
+    });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    rig.setMessageImpl(async (input) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      inFlight -= 1;
+      return { botName: input.peer.name };
+    });
+    const results = await Promise.all([
+      rig.host.messageBot(rig.identity('run_conc_1'), { botId: 'bot_team', message: '并发一' }),
+      rig.host.messageBot(rig.identity('run_conc_2'), { botId: 'bot_team', message: '并发二' }),
+    ]);
+    expect(results.every((r) => r.ok)).toBe(true);
+    expect(rig.messageCalls).toHaveLength(2);
+    expect(maxInFlight).toBe(1);
+    // 两条都落进同一隐藏配对会话；两次发送同源（same_sender 分支不计往返，hops 仍为 1）。
+    const pair = await rig.conversations.findPair(
+      'bot_team',
+      rig.a.id,
+      null,
+      rig.mainDb,
+      'server:srv_a',
+    );
+    expect(pair).not.toBeNull();
+    expect(await rig.messages.list(pair!.id)).toHaveLength(2);
+    const state = rig.db
+      .prepare('select consecutive_hops, last_from_bot_id, paused_until from bot_chat_state')
+      .get() as
+      | {
+          consecutive_hops: number;
+          last_from_bot_id: string | null;
+          paused_until: number | null;
+        }
+      | undefined;
+    expect(state).toMatchObject({
+      consecutive_hops: 1,
+      last_from_bot_id: rig.a.id,
+      paused_until: null,
+    });
   });
 
   it('入站 from_bot 写入 extraAttributes 前做 untrusted 闭合中和', async () => {

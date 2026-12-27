@@ -25,6 +25,8 @@ import type {
   BotVisibilityHook,
   RemoteDelegationPeer,
   RemoteDelegationSeam,
+  RemoteMessageInput,
+  RemoteMessageResult,
   RemoteTargetResolution,
 } from '../principal/types.js';
 import type { BotsService } from '../domain/bots.js';
@@ -311,9 +313,30 @@ type ResolvedDelegationTarget =
 export class DelegationHost implements DelegationToolFacade {
   readonly #deps: DelegationHostDeps;
   #chatOnly: DelegationToolFacade | null = null;
+  /**
+   * 跨实例自由对话熔断「预检 → 投递 → 提交」的按 pair_key 串行队列：同一对
+   * 会话的并发发送不插队（进程内单实例核心）。收尾后清理空队列项。
+   */
+  readonly #remoteChatLocks = new Map<string, Promise<void>>();
 
   constructor(deps: DelegationHostDeps) {
     this.#deps = deps;
+  }
+
+  /** 同一对会话的跨实例发送串行执行（fn 的异常照常抛回调用方，不阻塞队列）。 */
+  async #withRemoteChatLock<T>(pairKey: string, fn: () => Promise<T>): Promise<T> {
+    const previous = this.#remoteChatLocks.get(pairKey) ?? Promise.resolve();
+    const run = previous.then(fn);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#remoteChatLocks.set(pairKey, tail);
+    try {
+      return await run;
+    } finally {
+      if (this.#remoteChatLocks.get(pairKey) === tail) this.#remoteChatLocks.delete(pairKey);
+    }
   }
 
   /**
@@ -1204,6 +1227,37 @@ export class DelegationHost implements DelegationToolFacade {
     const principalId = await this.#principalFor(identity);
     const scope = remoteChatScope(peer.server, principalId);
     const pairKey = pairConversationKey(fromBotId, peer.botId, null, scope);
+    // 同一对会话的「预检 → 投递 → 提交」串行执行：并发调用不会各自通过预检后
+    // 在提交时越过熔断阈值（或漏写暂停事件）。
+    return await this.#withRemoteChatLock(pairKey, () =>
+      this.#sendRemoteBotChat({
+        seam,
+        sendMessage,
+        peer,
+        peerName,
+        fromBotId,
+        text,
+        principalId,
+        scope,
+        pairKey,
+      }),
+    );
+  }
+
+  /** `#messageBotRemote` 的串行段（调用方已持有 `#remoteChatLocks` 的 pair 锁）。 */
+  async #sendRemoteBotChat(input: {
+    seam: RemoteDelegationSeam;
+    sendMessage: (input: RemoteMessageInput) => Promise<RemoteMessageResult>;
+    peer: RemoteDelegationPeer;
+    peerName: string;
+    fromBotId: string;
+    text: string;
+    principalId: string | null;
+    scope: string;
+    pairKey: string;
+  }): Promise<{ ok: boolean; message: string }> {
+    const { seam, sendMessage, peer, peerName, fromBotId, text, principalId, scope, pairKey } =
+      input;
     const now = this.#deps.clock.now();
     // 先预检（不写状态）：暂停 / 超限就地处理；跨实例投递可能失败（离线、超时），
     // 往返计数在发送成功后再提交，免得失败也白耗配额甚至推进冷却。
