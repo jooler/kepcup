@@ -3144,7 +3144,6 @@ export const zhCN = {
   'about.version': '版本 v{version}',
   'about.newVersion': '检测到新版本：v{version}',
   'about.downloadingBackground': '正在后台下载新版本…',
-  'about.updateTo': '更新到 v{version}',
   'about.installing': '正在安装更新…',
   'about.idleStatus': '当前没有进行中的更新',
   'about.website': '官方网站',

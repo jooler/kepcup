@@ -11,6 +11,7 @@
     Download,
     Globe,
     LoaderCircle,
+    RefreshCw,
     ScrollText,
     Sparkles,
     Star,
@@ -40,6 +41,8 @@
 
   const updateStatus = $derived(updateStore.status);
   const updateView = $derived(aboutUpdateView(core.platform?.updateChannel, updateStatus));
+  /** 右上角主按钮文案（相位 → key 由 aboutUpdateView 决定；无按钮时为空串）。 */
+  const actionLabel = $derived(updateView.labelKey === null ? '' : t(updateView.labelKey));
   const canInstallUpdate = $derived(endpointSupports('install-update'));
   const managedStoreText = $derived(
     updateView.managed === null
@@ -105,7 +108,8 @@
         </div>
       </div>
       {#if updateView.show && updateView.managed === null}
-        {#if updateView.action === 'apply'}
+        {#if updateView.action === 'restart'}
+          <!-- ready-to-install：更新包已下载完成，主按钮就是「重启并应用更新」。 -->
           <Button
             size="sm"
             class={canInstallUpdate ? '' : 'opacity-50'}
@@ -114,10 +118,8 @@
             onclick={() => void updateStore.applyWithFeedback()}
             data-testid="settings-update-apply"
           >
-            <Download class="size-4" aria-hidden="true" />
-            {updateView.version === null
-              ? t('update.applyNow')
-              : t('about.updateTo', { version: updateView.version })}
+            <RefreshCw class="size-4" aria-hidden="true" />
+            {actionLabel}
           </Button>
         {:else if updateView.action === 'interrupt'}
           <Button
@@ -132,7 +134,7 @@
             data-testid="settings-update-apply"
           >
             <TriangleAlert class="size-4" aria-hidden="true" />
-            {t('update.installAnyway')}
+            {actionLabel}
           </Button>
         {:else if updateView.action === 'download-skipped'}
           <Button
@@ -145,7 +147,7 @@
             data-testid="settings-update-download-skipped"
           >
             <Download class="size-4" aria-hidden="true" />
-            {t('update.downloadSkipped')}
+            {actionLabel}
           </Button>
         {:else if updateView.action === 'check'}
           <Button
@@ -160,7 +162,7 @@
             {#if updateView.checking}
               <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
             {/if}
-            {updateView.checking ? t('update.checking') : t('update.checkNow')}
+            {actionLabel}
           </Button>
         {/if}
       {/if}

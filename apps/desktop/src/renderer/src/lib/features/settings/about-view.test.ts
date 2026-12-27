@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { zhCN } from '../../i18n/locales/zh-CN';
+import { enUS } from '../../i18n/locales/en-US';
 import { aboutUpdateView } from './about-view';
 
 describe('aboutUpdateView（关于页更新状态映射）', () => {
@@ -7,6 +9,7 @@ describe('aboutUpdateView（关于页更新状态映射）', () => {
       show: false,
       managed: null,
       action: 'none',
+      labelKey: null,
     });
     expect(aboutUpdateView(undefined, { phase: 'ready-to-install', version: '1.2.3' }).show).toBe(
       false,
@@ -19,6 +22,7 @@ describe('aboutUpdateView（关于页更新状态映射）', () => {
         show: true,
         managed: channel,
         action: 'none',
+        labelKey: null,
         checking: false,
         phase: 'managed',
         version: null,
@@ -35,12 +39,46 @@ describe('aboutUpdateView（关于页更新状态映射）', () => {
     expect(action('idle')).toBe('check');
     expect(action('checking')).toBe('check');
     expect(action('error')).toBe('check');
-    expect(action('ready-to-install')).toBe('apply');
+    // 已下载完成（ready-to-install）→ 重启按钮，不再是「更新到 vX」。
+    expect(action('ready-to-install')).toBe('restart');
     expect(action('awaiting-user')).toBe('interrupt');
     expect(action('available-skipped')).toBe('download-skipped');
     expect(action('downloading')).toBe('none');
     expect(action('waiting-runs')).toBe('none');
     expect(action('installing')).toBe('none');
+  });
+
+  it('右上角主按钮文案 key 随状态切换：下载完成 → 重启并应用更新', () => {
+    const labelKey = (phase: Parameters<typeof aboutUpdateView>[1]['phase']) =>
+      aboutUpdateView(null, { phase, version: '9.9.9' }).labelKey;
+    expect(labelKey('idle')).toBe('update.checkNow');
+    expect(labelKey('error')).toBe('update.checkNow');
+    expect(labelKey('checking')).toBe('update.checking');
+    expect(labelKey('ready-to-install')).toBe('update.applyNow');
+    expect(labelKey('awaiting-user')).toBe('update.installAnyway');
+    expect(labelKey('available-skipped')).toBe('update.downloadSkipped');
+    expect(labelKey('downloading')).toBeNull();
+    expect(labelKey('waiting-runs')).toBeNull();
+    expect(labelKey('installing')).toBeNull();
+  });
+
+  it('ready-to-install 无论是否带版本号都给出重启动作与重启文案', () => {
+    expect(aboutUpdateView(null, { phase: 'ready-to-install', version: '0.6.32' })).toMatchObject({
+      action: 'restart',
+      labelKey: 'update.applyNow',
+      phase: 'ready-to-install',
+      version: '0.6.32',
+    });
+    expect(aboutUpdateView(null, { phase: 'ready-to-install' })).toMatchObject({
+      action: 'restart',
+      labelKey: 'update.applyNow',
+      version: null,
+    });
+    // 文案必须是「重启」语义（中英文同步），不是「更新到 vX」。
+    const key = aboutUpdateView(null, { phase: 'ready-to-install', version: '0.6.32' }).labelKey;
+    if (key === null) throw new Error('ready-to-install 应带按钮文案 key');
+    expect(zhCN[key]).toContain('重启');
+    expect(enUS[key]).toMatch(/restart/i);
   });
 
   it('透传版本 / 进度 / 在途执行数 / 错误信息，checking 标记正确', () => {
@@ -50,6 +88,7 @@ describe('aboutUpdateView（关于页更新状态映射）', () => {
       show: true,
       managed: null,
       action: 'none',
+      labelKey: null,
       checking: false,
       phase: 'downloading',
       version: '9.9.9',
@@ -60,6 +99,7 @@ describe('aboutUpdateView（关于页更新状态映射）', () => {
     ).toMatchObject({ action: 'interrupt', activeRuns: 2, version: '9.9.9' });
     expect(aboutUpdateView(null, { phase: 'checking' })).toMatchObject({
       action: 'check',
+      labelKey: 'update.checking',
       checking: true,
       version: null,
       percent: null,
@@ -68,6 +108,7 @@ describe('aboutUpdateView（关于页更新状态映射）', () => {
     });
     expect(aboutUpdateView(null, { phase: 'error', message: 'offline' })).toMatchObject({
       action: 'check',
+      labelKey: 'update.checkNow',
       message: 'offline',
     });
   });

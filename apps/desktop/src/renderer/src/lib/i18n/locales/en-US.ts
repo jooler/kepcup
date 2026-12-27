@@ -3290,7 +3290,6 @@ export const enUS = {
   'about.version': 'Version v{version}',
   'about.newVersion': 'New version found: v{version}',
   'about.downloadingBackground': 'Downloading the new version in the background…',
-  'about.updateTo': 'Update to v{version}',
   'about.installing': 'Installing update…',
   'about.idleStatus': 'No update in progress',
   'about.website': 'Website',

@@ -144,7 +144,7 @@ test('update downloads silently; settings and sidebar expose progress and apply'
     await expect(progressCard).toBeHidden();
 
     // 经 dev/e2e seam 驱动【真实门控】走 evaluate()（无在途执行 → ready），
-    // 下载完成后不弹横幅，只在设置页出现绿色按钮、左栏底部出现圆形更新按钮。
+    // 下载完成后不弹横幅，只在设置页出现「重启并应用更新」按钮、左栏底部出现圆形更新按钮。
     await page.evaluate(
       (version) => (window as unknown as SeamWindow).kepcup.testGateEvaluate!(version),
       '9.9.9',
@@ -156,7 +156,7 @@ test('update downloads silently; settings and sidebar expose progress and apply'
 
     await openAboutSettings(page);
     await expect(page.locator('[data-testid="settings-update-apply"]')).toContainText(
-      '更新到 v9.9.9',
+      '重启并应用更新',
       { timeout: 15_000 },
     );
     await page.keyboard.press('Escape');
