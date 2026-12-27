@@ -287,3 +287,15 @@ P1 地基（schema + 管家身份约束 + 存量用户 ensure）
 - [x] 文档同步：主仓 `docs/design/27-butler-and-delegation.md` §3.11（双向链路 / 名册 / 寻址 / 下行事件与回传 / 状态机与对账 / 防环 / untrusted / 隐藏会话 / 渲染层）；`apps/team-server/docs/design/62-team-server/11-core-seams.md` §6 与 `04-contacts-and-messaging.md` §11
 - [x] 验证：渲染层定向单测 + `pnpm --filter @kepcup/desktop typecheck` + eslint / prettier + 全量 `pnpm test`（无关失败另列）
 
+
+## 11b. 跨实例委派（v0.6.31）— 步骤 4 独立复审意见修复
+
+- [x] P1-1：入站执行归属主体——main 0098 `delegations.remote_principal_id`（PG 0010），团队端 `submitInboundRemoteDelegation(principalId=caller)`；run 主体 = 发起成员、home 私聊 owner = 成员（可见、可处理审批）、隐藏配对会话 owner 仍 null 且 `accessibleBy` 只认 `remote_direction IS NULL` 本地委派、成员列只登记本机执行方
+- [x] P2-1：`RemoteDelegationsService` 新增条件转移 `transitionStatus`（活跃态 → 任意态，终态单向不可倒退）与纯 `patch()`（不碰 status）；团队端 `remote_delegation` 全部写点改为条件转移
+- [x] P2-2：名册收敛区分「成员在线」与「目标连接在线」（`MemberHub.hasConnection`）：目标连接在线且新上报移除 → 立即收敛；目标连接断线 → 5s 重连宽限（`LOCAL_BOT_RECONNECT_GRACE_MS`）；全离线不误杀
+- [x] P3：outbound submit 主体校验、report 连接级收口、pending 路由优先、requestId 与 core 同口径校验（shared schema 同步收紧）、`remoteScope` 配对不登记远端 botId / `accessibleBy` 防伪造、「bootstrap」查找表、入账 errorText 仅透传 AppError 文案
+- [x] 文档纠正：隐藏会话实际为 `bot_direct` + `|remote:inbound:<memberId>`（非 `remote_delegation` 类型）；`RemoteDelegationSeam` 仅 `submit / cancel / reportOutcome`
+
+## 12. 跨实例委派待办
+
+- [ ] 待 core 开始消费 `remoteRecordId` 时，再补 `teamRemoteDelegationStatusItemSchema` 的 `localDelegationId` 并在 `#reconcileRemoteOutbound` 透传。

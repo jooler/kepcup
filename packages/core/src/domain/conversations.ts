@@ -261,9 +261,11 @@ export class ConversationsService {
         if (owner !== null) {
           return owner === principalId;
         }
+        // 只认本地委派：入站远程委派的 from_conversation_id 是调用方提供的远端 id，
+        // 若拿它去查本地会话会把成员自己的直聊当成来源、把隐藏配对会话放给它读。
         const rows = (await db
           .prepare(
-            'select from_conversation_id as id from delegations where exchange_conversation_id = ?',
+            'select from_conversation_id as id from delegations where exchange_conversation_id = ? and remote_direction is null',
           )
           .all(conversationId)) as Array<{ id: string }>;
         for (const row of rows) {
@@ -523,21 +525,16 @@ export class ConversationsService {
     let memberTo = toBotId;
     let members = [...new Set([fromBotId, toBotId])];
     if (remoteScope !== null) {
-      // 跨实例配对会话的远端 Bot id 可能不在本地 bots 表（conversations.from_bot_id /
-      // to_bot_id 与 conversation_members.bot_id 均有 bots FK）：真实 pair key 已在
-      // pair_key（含 remoteScope），行上的成员列只登记本机存在的一侧（两列都须指向
-      // 本机 Bot；缺失远端时退化成本机执行方）。
-      members = [];
-      for (const botId of new Set([fromBotId, toBotId])) {
-        const exists = await db
-          .prepare('select 1 as hit from bots where id = ? limit 1')
-          .get(botId);
-        if (exists !== undefined) members.push(botId);
-      }
-      const localFrom = members[0] ?? fromBotId;
-      const localTo = members[members.length - 1] ?? localFrom;
-      memberFrom = localFrom;
-      memberTo = localTo;
+      // 跨实例配对会话的远端 Bot id（fromBotId）来自调用方，可能与本地 Bot 撞名：
+      // 只登记本机执行方（toBotId）作为会话成员与成员列，绝不把远端 id 当本地 Bot
+      // 写进 conversations / conversation_members（两者均有 bots FK，撞名时会误把
+      // 无关本地 Bot 挂进隐藏会话）。真实 pair key 已在 pair_key（含 remoteScope）。
+      const exists = await db
+        .prepare('select 1 as hit from bots where id = ? limit 1')
+        .get(toBotId);
+      members = exists !== undefined ? [toBotId] : [];
+      memberFrom = toBotId;
+      memberTo = toBotId;
     }
     const [a, b] =
       memberFrom.localeCompare(memberTo) <= 0 ? [memberFrom, memberTo] : [memberTo, memberFrom];

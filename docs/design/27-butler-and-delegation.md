@@ -18,7 +18,7 @@
 >
 > **修订记录（2026-12-22，用户实测补充）**：**被委托方私聊的完成回投**——委派到达终态（`completed` / `failed` / `cancelled`）时，如果 B 的用户私聊在接收药丸之后收到过用户发言（用户对这项委托留了后续交代，如「完成后核对、提交、推送、部署」），额外向 (B, `to_conversation_id`) 投递 internal 事件 `delegation_delegatee_result`（含终态与结果摘要），让 B 在自己的对话里续跑后续事务；用户没在 B 私聊发言时不额外唤醒（B 私聊仍保持只有药丸的执行隔离）。§3.2 / §3.7 同步。
 >
-> **修订记录（2026-12-27，跨实例委派，分支 v0.6.31）**：**本地 Bot ↔ 团队服务端 Bot 双向跨实例委派**（§3.11）——用户客户端可见范围内的 Bot 与团队 Bot 互相发现、互相委派；`delegations` 增 5 个 remote 列与 `remote_delegations` 账本（main 0097 / 团队端 PG 0009），`delegate_to_bot` 增 `server` 参数，`list_bots` 合并团队可见 Bot 与本机名册（去重键 `server + id`）；团队端 `LocalBotRoster` + `team.localDelegation` 连接级定向投递，桌面主进程桥接成员 RPC / 名册上报 / outbox / 重连对账；渲染层远端名称头像兜底、正向远程详情面板、`remote_delegation` 隐藏会话过滤。
+> **修订记录（2026-12-27，跨实例委派，分支 v0.6.31）**：**本地 Bot ↔ 团队服务端 Bot 双向跨实例委派**（§3.11）——用户客户端可见范围内的 Bot 与团队 Bot 互相发现、互相委派；`delegations` 增 6 个 remote 列（含 main 0098 `remote_principal_id`）与 `remote_delegations` 账本（main 0097–0098 / 团队端 PG 0009–0010），`delegate_to_bot` 增 `server` 参数，`list_bots` 合并团队可见 Bot 与本机名册（去重键 `server + id`）；团队端 `LocalBotRoster` + `team.localDelegation` 连接级定向投递，桌面主进程桥接成员 RPC / 名册上报 / outbox / 重连对账；渲染层远端名称头像兜底、正向远程详情面板、`remote_delegation` 隐藏会话过滤。
 
 决策：D70（Butler）、D71（A→B 委派；v2 消息面见 D113）。执行方案见 [todo/butler-and-delegation.md](../../todo/butler-and-delegation.md)。
 
@@ -322,7 +322,9 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 **数据与契约（步骤 1）**
 
-- main 0097：`delegations` 增 `remote_direction / remote_server_id / remote_server_name / remote_peer_name / remote_delegation_id`，新表 `remote_delegations`（团队端账本，桌面端空置；PG 0009 镜像）；`conversationTypeSchema` 增 `remote_delegation`（隐藏执行会话）。
+- main 0097：`delegations` 增 `remote_direction / remote_server_id / remote_server_name / remote_peer_name / remote_delegation_id`，新表 `remote_delegations`（团队端账本，桌面端空置；PG 0009 镜像）；`conversationTypeSchema` 增 `remote_delegation`（类型保留并在列表 / `accessibleBy` 对真人排除）。
+- main 0098：`delegations` 增可空 `remote_principal_id`（PG 0010 镜像）：入站远程执行的归属主体（团队端传 caller 成员 id），投递时据此设置 run 主体（`runs.principal_id`）、home 私聊 owner 与记忆来源主体；本地行 / outbound 行为 NULL。
+- 隐藏执行会话的**实际形态**：`bot_direct` 配对会话 + `pair_key` 带 `|remote:inbound:<memberId>` 作用域（owner 保持 null；成员列只登记本机执行方，远端 `from.botId` 撞本地 Bot 也不入库会话成员；不进 `listPairs`）。不要把隐藏配对会话的 `owner_principal_id` 设成成员——`accessibleBy` 的 `bot_direct` owner 分支会直接放行；其回退路径只认 `remote_direction IS NULL` 的本地委派，成员伪造 `from.conversationId` 指向自己的本地直聊也读不到隐藏会话。
 - shared 契约：`team.bots.remoteDelegate / remoteDelegateStatus / remoteDelegateCancel / localBots.report / localDelegations.pending / localDelegations.report` 六个成员 RPC，事件 `team.remoteDelegation`（按 `memberId` 投递）与 `team.localDelegation`（`request` / `cancel`，按 `targetConnectionId` 定向）。
 
 **核心引擎与寻址（步骤 2）**
@@ -340,17 +342,20 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 **正向链路：本地 Bot → 团队 Bot（步骤 4 / 5）**
 
-- 去程：desktop core `DelegationHost.#delegateRemote` → 平台方法 / 端口 B → 主进程 `TeamServers.remoteDelegate`（token 只在这）→ `team.bots.remoteDelegate`（`requestId` = 本地 delegation id 幂等键）→ 团队端 `RemoteDelegationHost` → 内嵌 core `orchestrator.submitInboundRemoteDelegation` 在隐藏 `remote_delegation` 会话里执行一次委派轮。
+- 去程：desktop core `DelegationHost.#delegateRemote` → 平台方法 / 端口 B → 主进程 `TeamServers.remoteDelegate`（token 只在这）→ `team.bots.remoteDelegate`（`requestId` = 本地 delegation id 幂等键，1~64 位 `[A-Za-z0-9_-]`，与 core 同口径校验）→ 团队端 `RemoteDelegationHost` → 内嵌 core `orchestrator.submitInboundRemoteDelegation(principalId=caller)` 在隐藏配对会话（`bot_direct` + `|remote:inbound:<memberId>`）里执行一次委派轮。执行归属发起成员：run 主体 = caller（记忆 / `list_bots` 可见性 / 审批卡按该成员收口），home 私聊用 `openDirect(toBotId, {ownerPrincipalId: memberId})`（成员与该团队 Bot 的正常私聊，可见、可处理审批）；隐藏会话 owner 仍为 null 且成员不可访问。
 - 回程：团队端 `reportOutcome` 写 `remote_delegations` 账本并广播 `team.remoteDelegation`（`awaiting_tasks` 只记账本、不广播、不结算）→ 主进程 → core `applyRemoteOutcome` 走既有结算管道（结果摘要 `<untrusted>` 包裹、唤起发起 Bot、药丸翻终态）。
 - 成员 RPC 身份只取连接 token 绑定的成员（`requireActiveCaller`，请求体不接受 `memberId`）：状态对账只返回本人行（他人 id 静默省略）、取消仅本人行且终态幂等；目标 Bot 校验存在、active、非 interviewing 且对 caller 可见（不可见与不存在同错）。
 - 状态机：本地行 `submitted → working → completed | failed | cancelled`（`awaiting_tasks` 只记账本不落本地行）；`working` 为幂等记账不重复通知；终态幂等，服务器 hash 不匹配时忽略（防御伪造）。
+- 账本并发：`remote_delegations` 的状态推进一律走条件转移 `transitionStatus(id, allowedFrom=活跃态, status, patch)`（`update ... where id = ? and status in (...)`），终态单调不可倒退；关联字段（会话 / 运行 / 跟随任务 / 路由）用纯 `patch()` 不碰 `status`；并发 `working / completed / cancel / reportOutcome / 名册收敛` 不再互相覆盖（取消兜底不会把已 completed 覆盖成 cancelled，结果摘要不丢）；回给成员的启动失败 `errorText` 只透传 `AppError` 文案。
 
 **反向链路：团队 Bot → 本机 Bot（步骤 4 / 5）**
 
 - 团队 Bot 调 `delegate_to_bot(server='local')` → core 缝 `submit` → `TeamRemoteDelegationHost` 写账本（`direction='outbound'`，仅允许 `server='local'`）→ `broadcastTeamEvent('team.localDelegation', {kind:'request'}, {targetConnectionId})` 定向投给名册里拥有该本机 Bot 的那条桌面连接（不做 server-initiated birpc 请求）。
 - 桌面主进程收到后交 core 平台方法 `teamDelegation.inbound`：按 `(serverHash, requestId)` 幂等建本地 inbound 行，复用本地投递管道执行本机 Bot（隐藏配对会话 `bot_direct`，`pair_key` 带 `|remote:inbound:<serverHash>` 作用域，防止与本地同 id Bot 共用配对会话；不进 `conversations.listPairs`）。
-- 状态 / 终态：core 平台事件 → 主进程 outbox 回传 `team.bots.localDelegations.report`（只允许本人行；`FORBIDDEN / INVALID_INPUT / NOT_FOUND` 直接丢弃，瞬态按 1s→2s→5s 退避最多 10 次，终态单调性保护，换账号复核）；取消：团队端取消 → 账本 `cancelled` + `team.localDelegation {kind:'cancel'}` 定向下发（离线等重连对账）。
-- 重连对账：桌面重连调 `team.bots.localDelegations.pending`（只回本连接的 active / cancelled 行），按 `requestId` 幂等补做；团队端在成员在线名册并集移出某本机 Bot 时把在途反向行按失败收敛，全成员离线不误杀。
+- 状态 / 终态：core 平台事件 → 主进程 outbox 回传 `team.bots.localDelegations.report`（只允许本人行且回执连接 = 当前路由连接，路由为空回退 `target_connection_id`，同成员其它设备代报 NOT_FOUND；`FORBIDDEN / INVALID_INPUT / NOT_FOUND` 直接丢弃，瞬态按 1s→2s→5s 退避最多 10 次，终态单调性保护，换账号复核）；取消：团队端取消 → 条件转移账本 `cancelled` + `team.localDelegation {kind:'cancel'}` 定向下发（离线等重连对账）。
+- 重连对账：桌面重连调 `team.bots.localDelegations.pending`（只回本连接归属的 active / cancelled 行：优先按当前名册路由判定，路由为空才回退 `target_connection_id`），按 `requestId` 幂等补做。
+- 名册收敛（区分「成员在线」与「目标连接在线」）：目标连接仍在线且其最新上报移出该 Bot → 立即按失败收敛并唤醒发起 Bot；目标连接断线（成员可能仍有 web 等无本机 Bot 的连接在线）→ 进入 5s 重连宽限（宽限内带同一 Bot 重连取消定时器、不收敛；宽限到期仍在册找不到才失败收敛）；成员全部连接离线 → 不收敛、不设定时器（等重连 pending 对账或团队端取消）。
+- outbound `submit` 复用既有账本行前先按本地委派行重算 principal：主体不匹配按 `INVALID_INPUT` 冲突拒绝（不能借同 requestId 续上他人的在途记录 / 收到其重发请求）；`createTeamMethods` 的成员方法分发改查找表（default-deny 兜底不变）。
 
 **桌面主进程桥接（步骤 5）**
 
@@ -368,7 +373,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 - 委派双方展示：`delegation-party.ts` 统一解析——远端一侧优先 `remotePeerName`（远端 Bot id 可能与本地同 id Bot 撞，不拿本地通讯录同 id 记录顶替），本地一侧照旧查通讯录；远端侧不借用本地 Bot 头像（`delegationPartyLocalBot` 返回 null → 通用首字母占位）；药丸 / 详情标题展示来源服务器名（`remoteServerName`，缺失时按 `remoteServerId` 查连接清单再回退 hash）。`DelegationCard` / `DelegationDetailView` / `ChatMessageRow`（入站隐藏配对会话的消息发送方）/ `BotPairView` 均接入。
 - 正向跨实例「已委托」药丸的详情：无本地交换会话（`exchangeConversationId` 为空）→ `detailViewState` 判 `remote` 态，展示委托任务文本、状态、结果摘要（markdown）/ 错误信息，不进配对会话；入站接收药丸在 B 的私聊照常展示，from 侧名用 `remotePeerName`，点击远端一侧禁用（远端会话不在本地）。
-- 隐藏会话过滤：`remote_delegation` 在 core 的 `conversations.list / all / listVisible` 与 `accessibleBy`（对真人恒 false）已排除；渲染层事件路径（`chat` 侧栏 upsert、`contacts`、`chat-team` 团队切片与事件）同样过滤 `remote_delegation`；反向入站隐藏配对会话 `pair_key` 带 `|remote:`，`conversations.listPairs` 与渲染端 `bot-pairs` store / `BotPairView` 均排除（不进左栏 Bot 对话分组）。
+- 隐藏会话过滤：`remote_delegation` 在 core 的 `conversations.list / all / listVisible` 与 `accessibleBy`（对真人恒 false）已排除；渲染层事件路径（`chat` 侧栏 upsert、`contacts`、`chat-team` 团队切片与事件）同样过滤 `remote_delegation`；隐藏配对会话（`bot_direct`，`pair_key` 带 `|remote:inbound:<memberId>`，owner null）不在任何成员可见列表 / `listForPrincipal` 出现，`accessibleBy` 不沿入站行的远端 `from_conversation_id` 放行，`conversations.listPairs` 与渲染端 `bot-pairs` store / `BotPairView` 均排除（不进左栏 Bot 对话分组）。
 - 渲染层不为本机名册新增通讯录条目；团队端 `list_bots` 卡片的 `server` / `source` 由 core 产出，渲染层不重复处理。
 
 ## 4 开放决策（推荐默认）

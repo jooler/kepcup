@@ -111,6 +111,8 @@ export interface DelegationHostDeps {
     extraAttributes: Record<string, string | number>;
     /** D157: 'bot_chat' for a free-form message_bot wake (default 'delegation'). */
     reason?: 'delegation' | 'bot_chat';
+    /** 显式归属主体（入站远程委派用它把 run 归到发起成员；缺省按会话 owner 推导）。 */
+    principalId?: string | null;
   }): Promise<string | null>;
   /**
    * True when a deliver() for this pair would start a fresh run right now.
@@ -755,7 +757,7 @@ export class DelegationHost implements DelegationToolFacade {
    * inbound 行后交既有 `deliverPending` 管道执行。
    */
   async submitInboundRemote(
-    input: TeamDelegationInboundInput,
+    input: Omit<TeamDelegationInboundInput, 'principalId'> & { principalId?: string | null },
   ): Promise<InboundRemoteDelegationResult> {
     const requestId = input.requestId.trim();
     if (requestId.length === 0 || requestId.length > 64 || !/^[A-Za-z0-9_-]+$/.test(requestId)) {
@@ -763,6 +765,15 @@ export class DelegationHost implements DelegationToolFacade {
         'INVALID_INPUT',
         'requestId 非法：仅允许 1~64 位的字母、数字、下划线或连字符',
       );
+    }
+    const rawPrincipalId = input.principalId;
+    const remotePrincipalId =
+      rawPrincipalId === undefined || rawPrincipalId === null ? null : rawPrincipalId.trim();
+    if (
+      remotePrincipalId !== null &&
+      (remotePrincipalId.length === 0 || remotePrincipalId.length > 200)
+    ) {
+      throw new AppError('INVALID_INPUT', 'principalId 非法：应为非空主体标识（≤ 200 字符）');
     }
     const task = input.task.trim();
     if (task.length === 0) throw new AppError('INVALID_INPUT', 'task 不能为空');
@@ -805,6 +816,7 @@ export class DelegationHost implements DelegationToolFacade {
         remoteServerName: null,
         remotePeerName: fromBotName,
         remoteDelegationId: requestId,
+        remotePrincipalId,
       });
     } catch (error) {
       // 并发重复请求：唯一索引兜底，回读已有行（幂等）。
@@ -1698,8 +1710,11 @@ export class DelegationHost implements DelegationToolFacade {
     // principals gets one home per principal). Null owner = single-user shape.
     // 入站远程行的 fromConversationId 是远端会话（不在本库）：不查本地 owner，
     // 也不把远端 fromBotId 当本地 Bot 做可见性校验（入站校验由 submit 完成）。
+    // 归属主体取行上落库的 remotePrincipalId（团队端入站 = 发起成员）：run 主体、
+    // home 私聊 owner、记忆来源都按它收口；缺省（单用户 / 旧行）沿用 null。
+    const inboundPrincipal = inboundRemote ? (delegation.remotePrincipalId ?? null) : null;
     const sourceOwner = inboundRemote
-      ? null
+      ? inboundPrincipal
       : ((await this.#deps.conversations.get(delegation.fromConversationId))?.ownerPrincipalId ??
         null);
     if (
@@ -1747,10 +1762,12 @@ export class DelegationHost implements DelegationToolFacade {
       // 入站远程行的隐藏配对会话按 serverHash 隔离（remoteScope）：远端 Bot 的
       // id 可能与本机同 id Bot 撞，不能共用本地配对会话。
       const remoteScope = inboundRemote ? `inbound:${delegation.remoteServerId ?? ''}` : null;
+      // 隐藏配对会话保持 owner=null：绝不能用成员主体做 owner（否则 accessibleBy
+      // 的 bot_direct 分支会按 owner 放行成员读取隐藏会话）。
       const exchange = await this.#openPairConversation(
         delegation.fromBotId,
         delegation.toBotId,
-        sourceOwner,
+        inboundRemote ? null : sourceOwner,
         remoteScope,
       );
       exchangeId = exchange.id;
@@ -1847,6 +1864,7 @@ export class DelegationHost implements DelegationToolFacade {
         delegation_id: delegation.id,
         intent: delegation.intent,
       },
+      ...(inboundRemote && inboundPrincipal !== null ? { principalId: inboundPrincipal } : {}),
     });
     if (runId === null) {
       // Another batch grabbed the mailbox between the check and delivery:

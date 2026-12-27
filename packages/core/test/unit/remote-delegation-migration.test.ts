@@ -124,11 +124,11 @@ describe('main 0097 remote_delegation 迁移', () => {
       }),
     ).toThrow(/UNIQUE/);
 
-    // delegations：旧行远程列为 NULL；新列可写。
+    // delegations：旧行远程列为 NULL；新列可写（含 0098 的 remote_principal_id）。
     expect(
       db
         .prepare(
-          'select remote_direction, remote_server_id, remote_server_name, remote_peer_name, remote_delegation_id from delegations where id = ?',
+          'select remote_direction, remote_server_id, remote_server_name, remote_peer_name, remote_delegation_id, remote_principal_id from delegations where id = ?',
         )
         .get('dlg_old'),
     ).toEqual({
@@ -137,6 +137,7 @@ describe('main 0097 remote_delegation 迁移', () => {
       remote_server_name: null,
       remote_peer_name: null,
       remote_delegation_id: null,
+      remote_principal_id: null,
     });
     db.prepare(
       `update delegations set remote_direction = 'outbound', remote_server_id = 'srv_a',

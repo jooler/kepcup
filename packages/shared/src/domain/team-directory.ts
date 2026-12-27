@@ -187,6 +187,11 @@ export const teamDelegationInboundInputSchema = z.strictObject({
   fromBotId: z.string().min(1),
   fromBotName: z.string().min(1),
   fromConversationId: z.string().optional(),
+  /**
+   * 执行归属主体（成员 id；团队端入站委派传 caller）：落省主 `remote_principal_id`，
+   * 用于该子运行的记忆 / 可见性 / home 会话归属。单用户缺省（不传）沿用现状。
+   */
+  principalId: z.string().min(1).optional(),
   task: z.string().min(1).max(DELEGATION_TASK_MAX_CHARS),
   intent: delegationIntentSchema,
 });
@@ -288,7 +293,12 @@ export const teamRemoteDelegateInputSchema = z.strictObject({
     name: z.string().min(1),
     conversationId: z.string().min(1),
   }),
-  requestId: z.string().min(1),
+  /** 幂等键（= 发起侧本地 delegation id）：与 core 入站校验同口径。 */
+  requestId: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[A-Za-z0-9_-]+$/, '仅允许 1~64 位的字母、数字、下划线或连字符'),
 });
 export type TeamRemoteDelegateInput = z.infer<typeof teamRemoteDelegateInputSchema>;
 

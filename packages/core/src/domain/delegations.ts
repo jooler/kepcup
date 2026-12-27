@@ -43,6 +43,7 @@ interface DelegationRow {
   remote_server_name: string | null;
   remote_peer_name: string | null;
   remote_delegation_id: string | null;
+  remote_principal_id: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -90,6 +91,7 @@ function rowToDelegation(row: DelegationRow): Delegation {
     remoteServerName: row.remote_server_name,
     remotePeerName: row.remote_peer_name,
     remoteDelegationId: row.remote_delegation_id,
+    remotePrincipalId: row.remote_principal_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -118,6 +120,7 @@ const PATCH_COLUMNS = {
   remoteServerName: 'remote_server_name',
   remotePeerName: 'remote_peer_name',
   remoteDelegationId: 'remote_delegation_id',
+  remotePrincipalId: 'remote_principal_id',
 } as const;
 
 export type DelegationPatch = Partial<Record<keyof typeof PATCH_COLUMNS, string | null>> & {
@@ -157,6 +160,8 @@ export class DelegationsService {
       remoteServerName?: string | null;
       remotePeerName?: string | null;
       remoteDelegationId?: string | null;
+      /** 入站远程执行的归属主体（main 0098）；本地 / outbound 省略。 */
+      remotePrincipalId?: string | null;
     },
     db: Database = this.db,
   ): Promise<Delegation> {
@@ -164,7 +169,7 @@ export class DelegationsService {
     const now = this.clock.now();
     await db
       .prepare(
-        "insert into delegations (id, from_bot_id, to_bot_id, from_conversation_id, task_text, status, depth, from_run_id, intent, remote_direction, remote_server_id, remote_server_name, remote_peer_name, remote_delegation_id, created_at, updated_at) values (?, ?, ?, ?, ?, 'submitted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "insert into delegations (id, from_bot_id, to_bot_id, from_conversation_id, task_text, status, depth, from_run_id, intent, remote_direction, remote_server_id, remote_server_name, remote_peer_name, remote_delegation_id, remote_principal_id, created_at, updated_at) values (?, ?, ?, ?, ?, 'submitted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         id,
@@ -180,6 +185,7 @@ export class DelegationsService {
         input.remoteServerName ?? null,
         input.remotePeerName ?? null,
         input.remoteDelegationId ?? null,
+        input.remotePrincipalId ?? null,
         now,
         now,
       );

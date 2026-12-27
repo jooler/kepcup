@@ -255,6 +255,57 @@ describe('RemoteDelegationsService（团队端跨实例账本）', () => {
   });
 });
 
+describe('remote_delegations 账本：条件转移与纯补丁列', () => {
+  it('transitionStatus 只在允许状态命中；并发终态只一个胜出；终态后不可倒退；patch 不碰 status', async () => {
+    const { remoteDelegations } = await setup();
+    await remoteDelegations.insert({
+      id: 'req_1',
+      direction: 'inbound',
+      principalId: 'mbr_1',
+      fromBotId: 'bot_local',
+      fromBotName: '本机甲',
+      fromConversationId: 'conv_user',
+      toBotId: 'bot_team',
+      toBotName: '团队乙',
+      taskText: '任务',
+    });
+
+    const patched = await remoteDelegations.patch('req_1', { runId: 'run_9', taskIds: ['t_1'] });
+    expect(patched).toMatchObject({ status: 'working', runId: 'run_9', taskIds: ['t_1'] });
+    expect(await remoteDelegations.patch('missing', { runId: 'x' })).toBeNull();
+
+    const results = await Promise.all([
+      remoteDelegations.transitionStatus('req_1', ['working', 'awaiting_tasks'], 'completed', {
+        resultExcerpt: 'done',
+      }),
+      remoteDelegations.transitionStatus('req_1', ['working', 'awaiting_tasks'], 'cancelled', {
+        errorText: 'cancel',
+      }),
+    ]);
+    const winners = results.filter((row) => row !== null);
+    expect(winners).toHaveLength(1);
+    const row = (await remoteDelegations.getById('req_1'))!;
+    expect(['completed', 'cancelled']).toContain(row.status);
+    if (row.status === 'completed') expect(row.resultExcerpt).toBe('done');
+    else expect(row.errorText).toBe('cancel');
+
+    // 终态后条件转移不再命中（不能 completed → cancelled 或 → failed）。
+    expect(
+      await remoteDelegations.transitionStatus('req_1', ['working', 'awaiting_tasks'], 'failed'),
+    ).toBeNull();
+    expect((await remoteDelegations.getById('req_1'))!.status).toBe(row.status);
+    // 允许从自身终态改写（团队端对账用）+ 空 from 直接 null。
+    expect(await remoteDelegations.transitionStatus('req_1', [], 'failed')).toBeNull();
+    expect(
+      await remoteDelegations.transitionStatus('missing', ['working'], 'completed'),
+    ).toBeNull();
+
+    // 纯补丁列不影响 status。
+    const after = await remoteDelegations.patch('req_1', { localTerminalAck: true });
+    expect(after).toMatchObject({ status: row.status, localTerminalAck: true });
+  });
+});
+
 describe('conversations：remoteScope 配对键与 remote_delegation 类型排除', () => {
   it('pairConversationKey 追加 |remote:<scope>；openPair / findPair 按 scope 隔离', async () => {
     const { bots, conversations } = await setup();
@@ -275,6 +326,27 @@ describe('conversations：remoteScope 配对键与 remote_delegation 类型排�
       scoped.id,
     );
     expect(await conversations.findPair(a.id, b.id, 'mbr_1', undefined, 'srv_2')).toBeNull();
+  });
+
+  it('remoteScope 配对只登记本地执行方：远端 fromBotId 撞本地 Bot id 也不进成员 / 成员列', async () => {
+    const { bots, conversations } = await setup();
+    const localA = await bots.create({ identity: { name: '本地甲', bio: '测试' } });
+    const localB = await bots.create({ identity: { name: '本地乙', bio: '测试' } });
+    const hidden = await conversations.openPair(
+      localA.id,
+      localB.id,
+      null,
+      undefined,
+      'inbound:mbr_7',
+    );
+    expect(hidden.ownerPrincipalId ?? null).toBeNull();
+    expect(await conversations.memberBotIds(hidden.id)).toEqual([localB.id]);
+    // 远端 id 撞本地 Bot 也不影响本地配对：按原 pair 打开（无 scope）是另一行。
+    const plain = await conversations.openPair(localA.id, localB.id, null);
+    expect(plain.id).not.toBe(hidden.id);
+    expect(await conversations.memberBotIds(plain.id)).toEqual(
+      [localA.id, localB.id].sort() as string[],
+    );
   });
 
   it('list / listVisible / listForPrincipal 排除 remote_delegation，accessibleBy 恒 false', async () => {

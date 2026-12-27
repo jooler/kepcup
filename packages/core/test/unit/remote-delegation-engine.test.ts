@@ -56,6 +56,7 @@ async function makeRig() {
     conversationId: string;
     messages: Message[];
     extraAttributes: Record<string, string | number>;
+    principalId?: string | null;
   }> = [];
   const notified: Array<{
     botId: string;
@@ -141,12 +142,14 @@ async function makeRig() {
       conversationId: string;
       messages: Message[];
       extraAttributes: Record<string, string | number>;
+      principalId?: string | null;
     }) => {
       delivered.push({
         botId: input.botId,
         conversationId: input.conversationId,
         messages: input.messages,
         extraAttributes: input.extraAttributes,
+        ...(input.principalId !== undefined ? { principalId: input.principalId } : {}),
       });
       runCounter += 1;
       const runId = `run_b${runCounter}`;
@@ -542,6 +545,55 @@ describe('跨实例委派：inbound（团队 Bot → 本机 Bot）', () => {
     expect(dup).toMatchObject({ ok: true, delegationId: row.id, status: 'working' });
     expect(rig.delivered).toHaveLength(1);
     expect(await rig.delegations.findRemoteInbound('srv_a', 'req_in_1')).not.toBeNull();
+  });
+
+  it('入站 principalId：run 主体传给 deliverToBot、home 私聊归该主体、隐藏配对会话 owner 仍为 null 且不因远端 id 别名泄漏', async () => {
+    const rig = await makeRig();
+    const ownedConv = (await rig.conversations.openDirect(rig.a.id, { ownerPrincipalId: 'mbr_7' }))
+      .conversation.id;
+    const result = await rig.host.submitInboundRemote({
+      serverHash: 'srv_a',
+      requestId: 'req_in_principal',
+      targetBotId: rig.b.id,
+      // 远端 fromBotId 撞本地 Bot id：不得把它写进隐藏会话成员。
+      fromBotId: rig.a.id,
+      fromBotName: '团队甲',
+      fromConversationId: ownedConv,
+      principalId: 'mbr_7',
+      task: '以成员身份执行',
+      intent: 'request',
+    });
+    const row = (await rig.delegations.get(result.delegationId))!;
+    expect(row.remotePrincipalId).toBe('mbr_7');
+    expect(row.remoteDirection).toBe('inbound');
+    expect(rig.delivered).toHaveLength(1);
+    expect(rig.delivered[0]!.principalId).toBe('mbr_7');
+    // home 私聊归属发起成员（成员与该团队 Bot 的正常私聊），不是原来的 null-owner 私聊。
+    expect(row.toConversationId).not.toBe(rig.bConv);
+    const home = await rig.conversations.getOrThrow(row.toConversationId!);
+    expect(home.type).toBe('direct');
+    expect(home.ownerPrincipalId).toBe('mbr_7');
+    expect(await rig.conversations.accessibleBy(home.id, 'mbr_7')).toBe(true);
+    // 隐藏配对会话 owner 保持 null（不能按 owner 让成员读到），且成员仅靠
+    // 远端 fromConversationId 指向自己的本地会话也不能访问它。
+    const exchange = await rig.conversations.getOrThrow(row.exchangeConversationId!);
+    expect(exchange.ownerPrincipalId ?? null).toBeNull();
+    expect(await rig.conversations.accessibleBy(exchange.id, 'mbr_7')).toBe(false);
+    expect(await rig.conversations.memberBotIds(exchange.id)).toEqual([rig.b.id]);
+    // principalId 非法（空白）拒绝，不建行。
+    await expect(
+      rig.host.submitInboundRemote({
+        serverHash: 'srv_a',
+        requestId: 'req_in_bad_principal',
+        targetBotId: rig.b.id,
+        fromBotId: 'bot_team',
+        fromBotName: '团队甲',
+        principalId: '   ',
+        task: 'x',
+        intent: 'request',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    expect(await rig.delegations.findRemoteInbound('srv_a', 'req_in_bad_principal')).toBeNull();
   });
 
   it('inbound 结算：本地执行完成 → reportOutcome(completed) 带结果摘要，不调用 notifyA；单跳仍拒绝', async () => {

@@ -659,6 +659,7 @@ CREATE TRIGGER messages_touch_updated_at
         { name: 'remote_server_name', type: 'text' },
         { name: 'remote_peer_name', type: 'text' },
         { name: 'remote_delegation_id', type: 'text' },
+        { name: 'remote_principal_id', type: 'text' },
       ],
       indexes: [
         { name: 'delegations_from_conversation', columns: ['from_conversation_id'] },

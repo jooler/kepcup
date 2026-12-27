@@ -244,15 +244,9 @@ export class RemoteDelegationsService {
     return (rows as RemoteDelegationRow[]).map(rowToRemoteDelegation);
   }
 
-  /** 更新状态并合并补丁列；行不存在时返回 null。 */
-  async updateStatus(
-    id: string,
-    status: RemoteDelegationStatus,
-    patch: RemoteDelegationPatch = {},
-    db: Database = this.db,
-  ): Promise<RemoteDelegation | null> {
-    const sets = ['status = ?', 'updated_at = ?'];
-    const params: unknown[] = [status, this.clock.now()];
+  #patchColumns(patch: RemoteDelegationPatch): { sets: string[]; params: unknown[] } {
+    const sets: string[] = [];
+    const params: unknown[] = [];
     if (patch.conversationId !== undefined) {
       sets.push('conversation_id = ?');
       params.push(patch.conversationId);
@@ -289,11 +283,69 @@ export class RemoteDelegationsService {
       sets.push('target_connection_id = ?');
       params.push(patch.targetConnectionId);
     }
+    return { sets, params };
+  }
+
+  /** 无条件更新状态并合并补丁列；行不存在时返回 null。 */
+  async updateStatus(
+    id: string,
+    status: RemoteDelegationStatus,
+    patch: RemoteDelegationPatch = {},
+    db: Database = this.db,
+  ): Promise<RemoteDelegation | null> {
+    const built = this.#patchColumns(patch);
+    const sets = ['status = ?', 'updated_at = ?', ...built.sets];
+    const params: unknown[] = [status, this.clock.now(), ...built.params];
     await db
       .prepare(`update remote_delegations set ${sets.join(', ')} where id = ?`)
       .run(...params, id);
     // 区分「未命中」（行不存在 → null）与「无变化」（行存在但本次写未命中任何
     // 差异 → 返回当前行）：统一按存在性回读，不把幂等无变化当作不存在。
+    return await this.getById(id, db);
+  }
+
+  /**
+   * 只更新补丁列（不碰 status / 终态不倒退）：并发推进与关联字段同步互不覆盖。
+   * 行不存在时返回 null。
+   */
+  async patch(
+    id: string,
+    patch: RemoteDelegationPatch,
+    db: Database = this.db,
+  ): Promise<RemoteDelegation | null> {
+    const built = this.#patchColumns(patch);
+    if (built.sets.length === 0) return await this.getById(id, db);
+    const sets = [...built.sets, 'updated_at = ?'];
+    const params: unknown[] = [...built.params, this.clock.now()];
+    await db
+      .prepare(`update remote_delegations set ${sets.join(', ')} where id = ?`)
+      .run(...params, id);
+    return await this.getById(id, db);
+  }
+
+  /**
+   * 条件状态转移（`where id = ? and status in (...)`）：只有当前状态在 `from`
+   * 里才写入，返回命中后的行；未命中（已终态 / 并发被推进 / 行不存在）返回 null。
+   * 团队端所有「读 → 判断 → 写」路径用它保证终态单向不可倒退、并发不互盖。
+   */
+  async transitionStatus(
+    id: string,
+    from: readonly RemoteDelegationStatus[],
+    status: RemoteDelegationStatus,
+    patch: RemoteDelegationPatch = {},
+    db: Database = this.db,
+  ): Promise<RemoteDelegation | null> {
+    if (from.length === 0) return null;
+    const built = this.#patchColumns(patch);
+    const sets = ['status = ?', 'updated_at = ?', ...built.sets];
+    const params: unknown[] = [status, this.clock.now(), ...built.params];
+    const placeholders = from.map(() => '?').join(', ');
+    const result = await db
+      .prepare(
+        `update remote_delegations set ${sets.join(', ')} where id = ? and status in (${placeholders})`,
+      )
+      .run(...params, id, ...from);
+    if (result.changes === 0) return null;
     return await this.getById(id, db);
   }
 

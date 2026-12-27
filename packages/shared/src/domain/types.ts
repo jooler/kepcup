@@ -3653,6 +3653,11 @@ export const delegationSchema = z.object({
   remotePeerName: z.string().nullable().optional(),
   /** 远程对端的委派 / request id（幂等键；inbound 行存团队端账本 id）。 */
   remoteDelegationId: z.string().nullable().optional(),
+  /**
+   * 入站远程执行的归属主体（成员 id，main 0098；团队端入站委派传 caller）：
+   * 决定该子 run 的 principalId、home 私聊 owner 与记忆归属；本地行 / outbound 为 NULL。
+   */
+  remotePrincipalId: z.string().nullable().optional(),
   createdAt: z.number(),
   updatedAt: z.number(),
 });

@@ -5885,6 +5885,7 @@ function createPlatformMethods(services: CoreServices): Record<string, RpcMethod
             fromBotId: string;
             fromBotName: string;
             fromConversationId?: string;
+            principalId?: string | null;
             task: string;
             intent: 'request' | 'question' | 'fyi';
           },

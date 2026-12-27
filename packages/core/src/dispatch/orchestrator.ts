@@ -3479,6 +3479,8 @@ export class Orchestrator {
     fromBotId: string;
     fromBotName: string;
     fromConversationId?: string;
+    /** 执行归属主体（团队端传发起成员；单用户缺省）。 */
+    principalId?: string | null;
     task: string;
     intent: 'request' | 'question' | 'fyi';
   }): Promise<{
@@ -3516,6 +3518,7 @@ export class Orchestrator {
     messages: Message[];
     extraAttributes: Record<string, string | number>;
     reason?: 'delegation' | 'bot_chat';
+    principalId?: string | null;
   }): Promise<string | null> {
     const conversation = await this.#deps.conversations.get(input.conversationId);
     if (!conversation || conversation.readOnly) return null;
@@ -3533,6 +3536,7 @@ export class Orchestrator {
       messages: input.messages,
       reason,
       extraAttributes: input.extraAttributes,
+      ...(input.principalId != null ? { principalId: input.principalId } : {}),
     });
   }
 
