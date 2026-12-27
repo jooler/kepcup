@@ -2685,6 +2685,177 @@ describe('跨实例委派：终态记录清理与来源成员复核（P3）', ()
     }
   });
 
+  it('login 换成员：拆旧桥接并清旧成员 outbox（旧回传不用新成员 token 冲刷）', async () => {
+    const f = await setupRemote({
+      // 回传永不答复：request 保持 in-flight，outbox entry 留在本地。
+      routes: { 'team.bots.localDelegations.report': () => undefined },
+    });
+    try {
+      await loginOk(f.harness, f.serverHash, { id: 'm2', displayName: 'Bob' }, 'bob');
+      await f.harness.host.switchAccount({ serverHash: f.serverHash, memberId: 'm1' });
+      await connectAndReconcile(f);
+      const oldSocket = f.socket();
+      // m1 终态回传在途（未送达）：entry 留在 outbox。
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_login_old',
+        status: 'completed',
+        resultExcerpt: '旧成员完成',
+      });
+      await waitFor(() => f.reportFrames().length === 1, 'm1 回传尝试');
+      // 另一成员登录（成员变化）：拆旧桥接 + 清远端态（outbox / 终态记录 / 名册指纹）。
+      await loginOk(f.harness, f.serverHash, { id: 'm2', displayName: 'Bob' }, 'bob');
+      expect(oldSocket.closedWith?.code).toBe(1000);
+      const entry = (await f.harness.host.list())[0]!;
+      expect(entry.activeMemberId).toBe('m2');
+      expect(entry.status).toBe('idle');
+      // 重新连接 m2：旧成员 outbox 已清，不会用 m2 token 补发。
+      await f.harness.host.connect({ serverHash: f.serverHash });
+      await waitFor(
+        () => f.frames.some((frame) => frame.method === 'team.bots.localDelegations.pending'),
+        'm2 重连对账',
+      );
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const oldFrames = f
+        .reportFrames()
+        .filter((frame) => (frame.input as { requestId?: string }).requestId === 'req_login_old');
+      // 仅 m1 当时那次在途尝试，换成员后没有用 m2 token 补发。
+      expect(oldFrames).toHaveLength(1);
+      expect(oldFrames[0]!.socket).toBe(oldSocket);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('同一成员重新登录不清空 outbox（仅成员变化时清理远端态）', async () => {
+    let reportAttempts = 0;
+    const f = await setupRemote({
+      routes: {
+        'team.bots.localDelegations.report': () => {
+          reportAttempts += 1;
+          return reportAttempts === 1
+            ? { e: { __kepcupError: true, code: 'INTERNAL', message: 'boom' } }
+            : { r: { ok: true } };
+        },
+      },
+    });
+    try {
+      await connectAndReconcile(f);
+      const socket = f.socket();
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_same_login',
+        status: 'completed',
+        resultExcerpt: '好',
+      });
+      await waitFor(
+        () => f.logs.some((line) => line.includes('team delegation report failed')),
+        '首次回传失败',
+      );
+      // 同成员重新登录（如 401 后重登）：不拆桥、不清 outbox，退避重试仍送达。
+      await loginOk(f.harness, f.serverHash, { id: 'm1', displayName: 'Alice' }, 'alice');
+      expect(socket.closedWith).toBe(null);
+      await waitFor(() => f.reportFrames().length === 2, '同成员重登后回传送达');
+      expect(f.reportFrames()[1]!.input).toMatchObject({
+        requestId: 'req_same_login',
+        status: 'completed',
+      });
+    } finally {
+      f.close();
+    }
+  });
+
+  it('无桥接时 switchAccount 也清空旧成员 outbox 与终态单调性记录', async () => {
+    const f = await setupRemote();
+    try {
+      await loginOk(f.harness, f.serverHash, { id: 'm2', displayName: 'Bob' }, 'bob');
+      await f.harness.host.switchAccount({ serverHash: f.serverHash, memberId: 'm1' });
+      // 无桥接：写入 m1 的 outbox 与终态单调性记录（无桥不冲刷）。
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_nobridge',
+        status: 'completed',
+        resultExcerpt: 'm1 完成',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(f.reportFrames()).toEqual([]);
+      // 换到 m2 后重连：旧成员 outbox 不会发出。
+      await f.harness.host.switchAccount({ serverHash: f.serverHash, memberId: 'm2' });
+      await connectAndReconcile(f);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(f.reportFrames()).toEqual([]);
+      // 终态记录已清：同一 requestId 的非终态不再被旧记录压制。
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_nobridge',
+        status: 'working',
+      });
+      await waitFor(() => f.reportFrames().length === 1, '换账号后非终态回传');
+      expect(f.reportFrames()[0]!.input).toEqual({
+        requestId: 'req_nobridge',
+        status: 'working',
+      });
+    } finally {
+      f.close();
+    }
+  });
+
+  it('终态回传送达并换账号后：旧成员重复终态平台事件仍按原成员丢弃', async () => {
+    const f = await setupRemote();
+    try {
+      await loginOk(f.harness, f.serverHash, { id: 'm2', displayName: 'Bob' }, 'bob');
+      await f.harness.host.switchAccount({ serverHash: f.serverHash, memberId: 'm1' });
+      await connectAndReconcile(f);
+      // m1 受理反向入站：记录来源成员。
+      f.deliverEvent(f.socket(), 'team.localDelegation', {
+        memberId: 'm1',
+        kind: 'request',
+        requestId: 'req_dup_term',
+        targetBotId: 'bot_local_a',
+        fromBotId: 'bot_team',
+        fromBotName: '团队甲',
+        task: '做点事',
+        intent: 'request',
+      });
+      await waitFor(
+        () => f.platformCalls.some((call) => call.method === 'teamDelegation.inbound'),
+        'inbound 调用',
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      // m1 终态回传已成功送达。
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_dup_term',
+        status: 'completed',
+        resultExcerpt: '好',
+      });
+      await waitFor(() => f.reportFrames().length === 1, '终态回传送达');
+      // 换到 m2 后，旧成员同 requestId 的重复终态事件到达：仍按原成员拦截丢弃。
+      await f.harness.host.switchAccount({ serverHash: f.serverHash, memberId: 'm2' });
+      await waitFor(
+        () =>
+          f.frames.filter((frame) => frame.method === 'team.bots.localDelegations.pending')
+            .length === 2,
+        'm2 重连对账',
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_dup_term',
+        status: 'completed',
+        resultExcerpt: '重复',
+      });
+      await waitFor(
+        () => f.logs.some((line) => line.includes('report dropped: member changed')),
+        '旧成员重复终态丢弃日志',
+      );
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(f.reportFrames()).toHaveLength(1);
+    } finally {
+      f.close();
+    }
+  });
+
   it('平台回传来源成员与 active 一致 → 正常回传', async () => {
     const f = await setupRemote();
     try {

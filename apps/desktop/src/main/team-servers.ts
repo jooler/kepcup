@@ -262,8 +262,9 @@ interface ServerRemoteState {
   terminalReports: Set<string>;
   /**
    * 反向入站 requestId → 受理该请求的成员（平台事件的来源成员复核用）：
-   * 换账号后保留旧成员记录，旧成员任务的平台事件据此在本地丢弃、不用新成员
-   * token 回传；终态回传落账后移除，remove / shutdown 随 remoteState 释放。
+   * 换账号后保留旧成员记录，旧成员任务的平台事件（含终态回传后到达的迟到 /
+   * 重复事件）据此在本地丢弃、不用新成员 token 回传；仅在 remove / shutdown
+   * 随 remoteState（drop: true）整体释放。
    */
   inboundMembers: Map<string, string>;
 }
@@ -790,6 +791,7 @@ export class TeamServers {
         this.#deps.log?.('safeStorage encrypt failed; token kept in memory only', error);
       }
     }
+    const memberChanged = server.activeMemberId !== memberId;
     const existing = server.accounts.find((account) => account.memberId === memberId);
     if (existing === undefined) {
       server.accounts.push({
@@ -804,6 +806,18 @@ export class TeamServers {
       existing.displayName = displayName;
       existing.remembered = tokenVault !== null;
       existing.tokenVault = tokenVault;
+    }
+    if (memberChanged) {
+      // 换成员（含 token 失效进入 unauthenticated 后重新登录另一成员）：与
+      // switchAccount 同款清理——拆掉旧成员桥接、清旧成员的远端态（终态单调性 /
+      // 名册指纹 / outbox），避免旧成员回传被新成员 token 冲刷。
+      if (this.#bridge.has(input.serverHash)) {
+        this.#bridge.disconnect(input.serverHash);
+        this.#clearRemoteState(input.serverHash, { drop: false });
+        this.#setStatus(input.serverHash, 'idle');
+      } else {
+        this.#clearRemoteState(input.serverHash, { drop: false });
+      }
     }
     server.activeMemberId = memberId;
     this.#memoryTokens.set(this.#tokenKey(input.serverHash, memberId), body.token);
@@ -1395,6 +1409,8 @@ export class TeamServers {
       return;
     }
     const memberStillActive = (): boolean => this.#isActiveMember(serverHash, activeMemberId);
+    // 防御性复核：调用链上的 `#handleTeamEvent` 刚校验过 memberId 且中间无 await，
+    // 当前实际不可达；保留以免未来在此前插入 await 后漏防。
     if (!memberStillActive()) {
       this.#deps.log?.(`team remote delegation event dropped: member changed (${serverHash})`);
       return;
@@ -1630,7 +1646,6 @@ export class TeamServers {
     const remote = this.#remoteState(serverHash);
     if (isTerminalReportStatus(parsed.data.status)) {
       remote.terminalReports.add(parsed.data.requestId);
-      remote.inboundMembers.delete(parsed.data.requestId);
     } else if (remote.terminalReports.has(parsed.data.requestId)) {
       this.#deps.log?.(
         `team delegation report ignored: already terminal (${serverHash}:${parsed.data.requestId})`,
