@@ -46,7 +46,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 可用的第三方登录方式（按 region 与部署配置裁剪） */
+        /**
+         * 可用的第三方登录方式（按 region 与部署配置裁剪）
+         * @description 返回客户端可展示的第三方登录方式。`region` 仅用于裁剪展示（如 Google 在 `CN` 返回 `enabled=false`
+         *     与 `reason=region_restricted`）；服务端不在 `startOAuth` / `oauthCallback` 强制校验 region，
+         *     该限制仅为客户端展示提示。
+         */
         get: operations["listOAuthProviders"];
         put?: never;
         post?: never;
@@ -97,7 +102,8 @@ export interface paths {
          *     （`captchaRequired=true` 时需带 `captchaToken` 重试）。
          *
          *     `purpose=bind` 需带有效 Bearer access token（登录态），验证码只能用于把该手机号绑定到当前账号
-         *     （见 `POST /api/v1/me/identities/phone`）。
+         *     （见 `POST /api/v1/me/identities/phone`）。其它 purpose（默认 `login`）不要求登录态：
+         *     即使携带了无效 / 过期的 Bearer 也按匿名处理（仅 `purpose=bind` 校验 token）。
          *
          *     错误约定：
          *     - 400 `INVALID_REQUEST`：参数校验失败（手机号 E.164、clientType、purpose 等）。
@@ -157,15 +163,21 @@ export interface paths {
         /**
          * 开始第三方登录（生成授权地址与流程）
          * @description 桌面端使用 PKCE（`codeChallenge` + S256，桌面端必填），回调地址为 loopback 或自定义 scheme；
-         *     Web / 移动端可选。服务端与第三方之间另用独立的 PKCE（服务端保管 verifier），并在 Apple 流程附加 nonce。
+         *     Web / 移动端可选。服务端与第三方之间另用独立的 PKCE（服务端保管 verifier；仅 GitHub / Microsoft /
+         *     Google 等支持 PKCE 的服务商发送 `code_challenge` / `code_verifier`，Apple 与微信不发送），
+         *     并在 Apple 流程附加 nonce。
          *
          *     `intent=link`（需带有效 Bearer access token）用于登录态下把第三方身份绑定到当前账号：流程在
-         *     callback 完成绑定，不签发 `exchangeCode`（`exchangeAuthCode` 不适用）。
+         *     callback 完成绑定，不签发 `exchangeCode`（`exchangeAuthCode` 不适用）。`intent=login`（默认）时
+         *     即使携带无效 / 过期的 Bearer 也按匿名处理。
+         *
+         *     `scopes` 只能申请该服务商已配置 scope 的子集（不会扩大授权范围）。服务商可用性中的区域限制
+         *     （如 Google 在 CN）仅为客户端展示提示，服务端不在本端点强制校验 region。
          *
          *     错误约定：
          *     - 401 `UNAUTHORIZED`：`intent=link` 但缺少 / 无效的 Bearer access token，或 `intent=link` 的账号不可用。
          *     - 404 `PROVIDER_NOT_AVAILABLE`：服务商未配置（`/auth/oauth/providers` 中 `enabled=false`）。
-         *     - 400 `INVALID_REQUEST`：参数校验失败（redirectUri、PKCE、clientType、intent 等）。
+         *     - 400 `INVALID_REQUEST`：参数校验失败（redirectUri、PKCE、clientType、intent、`scopes` 含未配置的 scope 等）。
          *     - 429 `OAUTH_RATE_LIMITED`：该 IP 的 start 频次超限（带 `Retry-After`）。
          */
         post: operations["startOAuth"];
@@ -196,6 +208,7 @@ export interface paths {
          *     - 401 `OAUTH_ID_TOKEN_INVALID`：第三方 id_token（Apple）验签或声明校验失败。
          *     - 409 `IDENTITY_IN_USE`：`intent=link` 且该第三方身份已绑定到其它账号（不泄露归属信息）。
          *     - 409 `IDENTITY_ALREADY_BOUND`：`intent=link` 且该第三方身份已绑定到当前账号。
+         *     - 404 `PROVIDER_NOT_AVAILABLE`：服务商已停用（未配置）。
          *     - 429 `OAUTH_RATE_LIMITED`：该 IP 的 callback 频次超限（带 `Retry-After`）。
          */
         post: operations["oauthCallback"];
@@ -245,15 +258,20 @@ export interface paths {
         /**
          * Apple 令牌吊销 / 账号删除通知回调
          * @description Apple Server-to-Server 通知回调：请求体 `payload` 是 Apple 签名的 JWT（RS256，经 Apple JWKS 验签），
-         *     声明包含 `iss=https://appleid.apple.com`、`aud=<Apple client_id>` 与
-         *     `events: [{type: consent-revoked|account-delete, sub, event_time}]`。
+         *     声明包含 `iss=https://appleid.apple.com`、`aud=<Apple client_id>`、`exp` 与 `events`。
+         *     `events` 按 Apple 官方解码载荷是单个事件对象（`{type, sub, event_time}`）；为兼容多事件形态，
+         *     服务端同时接受事件对象数组以及内容为 JSON 的字符串。处理的事件类型为 `consent-revoked` 与
+         *     `account-deleted`（Apple 官方取值）；`email-enabled` / `email-disabled` 等其它事件忽略。
          *
          *     服务端校验签名与 iss / aud / exp 后，吊销对应 Apple 身份所属账号的全部会话与 refresh token，
          *     并递增 `security_version`（旧 access token 立即失效）。未知 `sub` 幂等返回 204（不泄露账号是否存在）。
+         *     按 IP 小时限流（`OAUTH_RATE_LIMITED`）。
          *
          *     错误约定：
          *     - 400 `INVALID_REQUEST`：缺少 payload 或 payload 不是合法 JWT。
-         *     - 401 `INVALID_SIGNATURE`：JWT 验签失败或 iss / aud / exp 声明无效。
+         *     - 401 `INVALID_SIGNATURE`：JWT 签名验证失败（含不支持的 alg / 未知 kid）。
+         *     - 401 `INVALID_CLAIMS`：签名有效但声明无效（iss / aud / exp / nbf 不匹配，或 events 缺失 / 形状错误）。
+         *     - 429 `OAUTH_RATE_LIMITED`：该 IP 的 revoke 通知频次超限（带 `Retry-After`）。
          *     - 503 `SERVICE_UNAVAILABLE`：Apple 登录未配置。
          */
         post: operations["appleRevokeNotification"];
@@ -672,7 +690,7 @@ export interface components {
             /** @enum {string|null} */
             codeChallengeMethod?: "S256" | null;
             intent?: components["schemas"]["OAuthFlowIntent"];
-            /** @description 额外申请 scope（如 Apple 的 name/email） */
+            /** @description 可选：仅可申请该服务商已配置 scope 的子集（如 Apple 的 name/email）；包含未配置的 scope 时返回 400 `INVALID_REQUEST`（details.field=scopes） */
             scopes?: string[];
         };
         OAuthStartResponse: {
@@ -1163,6 +1181,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
             429: components["responses"]["TooManyRequests"];
@@ -1223,6 +1242,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
         };

@@ -78,19 +78,22 @@
 | --- | --- |
 | 短信验证码 | 图形验证码按风控触发 + 手机号 / IP 双重限流；同号码重发间隔 60 秒；验证码只存哈希、限次（默认 5 次）。开发环境走 `log` 通道不真发 |
 | 微信扫码 | openid + unionid 身份（`provider_union_id` 唯一索引）；同 unionid 登录同一 user（不重复建身份） |
-| GitHub / Microsoft | OAuth2 标准授权码流程 + 服务端 PKCE（S256） |
-| Google | 国区不可用：`GET /auth/oauth/providers?region=CN` 返回 `enabled=false` + `reason=region_restricted`，客户端按 region 隐藏 |
-| Apple | `id_token` RS256 验签（JWKS 缓存 + kid 轮换刷新）+ nonce；隐藏邮箱（private relay，`identities.profile.emailPrivateRelay=true`）；接受 Apple Server-to-Server 通知（`consent-revoked` / `account-delete`）并吊销关联账号全部会话与令牌 |
+| GitHub / Microsoft / Google | OAuth2 标准授权码流程 + 服务端 PKCE（S256；三家公开文档均支持 code_challenge / code_verifier） |
+| Google | 国区不可用：`GET /auth/oauth/providers?region=CN` 返回 `enabled=false` + `reason=region_restricted`，客户端按 region 隐藏（仅展示提示：服务端不在 start / callback 强制校验 region） |
+| Apple | `id_token` RS256 验签（JWKS 缓存 5 分钟、强制刷新有节流窗口 + singleflight，见 §7.5）+ nonce；隐藏邮箱（private relay，`identities.profile.emailPrivateRelay=true`）；接受 Apple Server-to-Server 通知并吊销关联账号全部会话与令牌。通知载荷按 Apple 官方解码形状：`events` 为单个事件对象（同时兼容对象数组与 JSON 字符串），处理 `consent-revoked` / `account-deleted`，`email-enabled` / `email-disabled` 等忽略 |
 
 - 桌面端 OAuth 统一 **PKCE（S256）+ loopback / 自定义 scheme**；`POST /auth/oauth/{provider}/callback` 同时服务桌面与 Web SPA。
-  服务端与第三方之间另用独立 PKCE（服务端保管 verifier）；Apple 流程另带 nonce 并在 `id_token` 回显校验。
+  服务端与第三方之间另用独立 PKCE（服务端保管 verifier；**仅 GitHub / Microsoft / Google 等支持 PKCE 的 provider 发送** `code_challenge` / `code_verifier`，微信与 Apple 不发送、走 client_secret 流程）；Apple 流程另带 nonce 并在 `id_token` 回显校验。
+- **客户端 scopes**：`start` 传入的 `scopes` 只能是该服务商已配置 scope 的子集（含未配置的 scope → 400 `details.field=scopes`）。
+- **可选鉴权**：`/auth/sms/send`、`/auth/oauth/{provider}/start` 只在 `purpose=bind` / `intent=link` 强制校验 Bearer access token；
+  其它用途（`purpose=login` / `intent=login`）携带无效 / 过期的 Bearer 按匿名处理（不拦已登录但 token 过期的客户端发起登录）。
 - 所有客户端（桌面 / Web / 移动）走同一套 `start → callback → exchange` 流程，服务端不接受载荷里的主体字段。
 - **身份绑定**（步骤 C）：
   - 第三方：`startOAuth` 带 `intent=link` + Bearer，callback 完成绑定（不签发 exchangeCode）；不能绑定已被其它账号占用的身份。
   - 手机号：`sendSmsCode` `purpose=bind`（需 Bearer）+ `POST /api/v1/me/identities/phone` 校验一次性绑定验证码。
   - 解绑：`DELETE /api/v1/me/identities/{identityId}`，最后一个可登录身份不可解绑（409 `LAST_IDENTITY`）。
-- **一次性与限流**：state 一次性消费（成功 / 失败 / 绑定冲突均作废）；exchangeCode 60 秒一次性只存 SHA-256；
-  OAuth start / callback / exchange 按 IP 小时限流（429 `OAUTH_RATE_LIMITED` + `Retry-After`）；回调 / 换取写审计（不含令牌明文）。
+- **一次性与限流**：state 一次性消费（成功 / 失败 / 绑定冲突 / 任意业务错误均置 `failed`，完成或失败时清空 `provider_code_verifier` / `nonce`）；exchangeCode 60 秒一次性只存 SHA-256；
+  OAuth start / callback / exchange 与 Apple 通知（revoke）各自按 IP 小时限流（429 `OAUTH_RATE_LIMITED` + `Retry-After`）；回调 / 换取写审计（不含令牌明文）。
 
 ### 3.4 契约与生成链路
 
@@ -114,6 +117,8 @@
   （`KEPCUP_SERVER_SMS_PROVIDER`）与非 `dev` 图形验证码通道（`KEPCUP_SERVER_SMS_CAPTCHA_PROVIDER`）。
 - 第三方登录按需配置：未配置凭据的服务商自动不可用（`enabled=false`，`reason=not_configured`）；
   只配 `CLIENT_ID` 而不配密钥（或 Apple 的 team/key/p8 私钥组合）启动校验直接报错（fail-closed）。
+  生产环境强制 `KEPCUP_SERVER_OAUTH_<PROVIDER>_*_URL` 使用 `https`（仅 loopback `127.0.0.1` / `localhost` / `::1` 例外，
+  防止 client_secret / 授权码明文出网）。
   凭据与端点只走 `KEPCUP_SERVER_OAUTH_<PROVIDER>_*` 环境变量，不入库不入仓。
 
 ## 5. 阶段 1 · 步骤 A 交付（2026-12-27）
@@ -264,11 +269,15 @@
   统一 `AuthorizeURL` + 授权码交换 + 用户信息归一化（`Profile{Subject, UnionID, Username, Email, EmailVerified,
   EmailPrivateRelay, DisplayName, AvatarURL}`）。未配置凭据即不可用；只配 client_id 不配 secret 启动报错。
 - **PKCE**：客户端↔服务端（桌面必填，callback 之后 `/auth/exchange` 校验 `codeVerifier`）与服务端↔第三方（服务端生成 verifier，
-  存 `auth_flows.provider_code_verifier`，授权地址带 S256 challenge；微信不支持 provider PKCE 除外）。
-- **Apple**：`id_token` RS256 验签（JWKS 缓存 5 分钟 + 未知 kid 强制刷新一次；校验 iss / aud / exp / nonce）；
+  存 `auth_flows.provider_code_verifier`，授权地址带 S256 challenge）。**是否发送 provider PKCE 按各家公开文档**（`oauth.SupportsPKCE`）：
+  GitHub（2025-07-14 起支持，仅 S256）、Microsoft identity platform v2.0、Google OAuth Web Server 流程支持；微信扫码与
+  Sign in with Apple REST API 未声明支持 PKCE，既不发送 `code_challenge` 也不发送 `code_verifier`（走 client_secret 流程）。
+- **Apple**：`id_token` RS256 验签（JWKS 缓存 5 分钟；未知 kid 允许强制刷新，但同一 URL 两次出站尝试至少间隔 15 秒（失败也计入）、
+  并发合并为一次 singleflight，网络请求期间不持锁；校验 iss / aud / exp / nonce）；
   `is_private_email` / `email_verified` 写入 `identities.profile`；`client_secret` 可用静态配置或 p8 私钥（ES256 JWT，
-  配了 `PRIVATE_KEY_PATH` 时自动生成）；`POST /auth/oauth/apple/revoke` 验签后吊销该 Apple 身份所属账号全部会话 / refresh token
-  并递增 `security_version`，未知 sub 幂等 204。
+  配了 `PRIVATE_KEY_PATH` 时自动生成）；`POST /auth/oauth/apple/revoke` 按 IP 限流后验签，吊销该 Apple 身份所属账号全部会话 / refresh token
+  并递增 `security_version`，未知 sub 幂等 204。错误语义：载荷非 JWT → 400 `INVALID_REQUEST`；签名失败 → 401 `INVALID_SIGNATURE`；
+  声明无效（iss / aud / exp 或 events 缺失 / 形状错误）→ 401 `INVALID_CLAIMS`。
 - **微信 unionid**：登录顺序先 `(provider, provider_subject)` 再 `(provider, provider_union_id)`；同 unionid 不同 openid 登录同一 user
   （受 `identities_provider_union_id_key` 唯一索引约束，不重复建身份）。
 - **登录 / 建号 / 绑定**：callback 内按 `(provider, subject)` advisory lock 串行化，唯一键冲突重试一次；
@@ -276,14 +285,14 @@
   state 一次性：成功 → `completed` → exchange 后 `consumed`；provider 交换失败 → `failed`；过期 → `expired`；绑定冲突也置 `failed`。
 - **exchangeCode**：256-bit 随机串只存 SHA-256（`auth_codes`），60 秒一次性；校验 PKCE 失败不消费 code（可重试正确 verifier），
   成功时原子消费 code + flow 并签发设备 / 会话 / refresh / access token（与短信登录共用 `issueSession`）。
-- **限流与审计**：`auth_rate_limits` 按 `bucket(oauth_start|oauth_callback|oauth_exchange) + IP` 小时计数（advisory lock 串行化），
+- **限流与审计**：`auth_rate_limits` 按 `bucket(oauth_start|oauth_callback|oauth_exchange|oauth_apple_revoke) + IP` 小时计数（advisory lock 串行化），
   超限 429 `OAUTH_RATE_LIMITED`（`Retry-After` + `details.retryAfterSec`）；写审计 `auth.oauth_started`、
   `auth.oauth_callback_completed`、`auth.oauth_callback_failed`、`auth.login_oauth`、`account.identity_linked`、
   `account.identity_bound`、`auth.apple_revoked`、`auth.apple_revoke_unknown`（均不含令牌 / 验证码明文）。
 - **手机号绑定**：`sendSmsCode purpose=bind` 需登录态（otp 记 `bind_user_id`）；`POST /me/identities/phone` 只能消费本账号发出的
   bind 验证码（一次性 + 原子占位尝试次数），绑定失败也写审计（`account.phone_bind_failed`）。
 - **配置项**（`KEPCUP_SERVER_OAUTH_*`，全部可选）：`FLOW_TTL`（10m）、`START_IP_HOURLY_LIMIT`（60）、
-  `CALLBACK_IP_HOURLY_LIMIT`（120）、`EXCHANGE_IP_HOURLY_LIMIT`（120）；每家 `<PROVIDER>_CLIENT_ID` / `_CLIENT_SECRET` /
+  `CALLBACK_IP_HOURLY_LIMIT`（120）、`EXCHANGE_IP_HOURLY_LIMIT`（120）、`REVOKE_IP_HOURLY_LIMIT`（120）；每家 `<PROVIDER>_CLIENT_ID` / `_CLIENT_SECRET` /
   `_AUTHORIZE_URL` / `_TOKEN_URL` / `_USERINFO_URL` / `_EMAILS_URL`（GitHub）/ `_JWKS_URL`（Apple）/ `_SCOPES`；
   Apple 另有 `_TEAM_ID` / `_KEY_ID` / `_PRIVATE_KEY_PATH` / `_ISSUER`。示例见 `apps/server/deploy/server.env.example`。
 - **迁移 0005 `oauth_bind`**：`auth_flows` 加 `provider_code_verifier` / `nonce`；`auth_codes` 加 `is_new_user`；
@@ -306,6 +315,34 @@
 - 契约偏差：无新增未声明行为；`OAuthCallbackResponse.exchangeCode` 在 `intent=link` 时不返回（已在契约注明）。
 - 真实短信 / 图形验证码供应商仍未接入（保持 dev 实现与 production fail-closed），见 §6。
 - OAuth 仅用 mock provider 假服务端验证，未对真实服务商凭据联调；上线前需为每家注册应用并配置回调地址
-  （回调地址由客户端发起 start 时传入，需在各 provider 控制台登记允许的 loopback / 自定义 scheme / Web 域名）。
+  （回调地址由客户端发起 start 时传入，需在各 provider 控制台登记允许的 loopback / 自定义 scheme / Web 域名），
+  并用真实凭据逐家冒烟（重点：GitHub / Microsoft / Google 的 provider PKCE 参数是否被接受、Apple Web 流程 `nonce` 是否在
+  `id_token` 回显、Apple S2S 通知的真实载荷回放、微信扫码 unionid 行为）。
 - `auth_rate_limits` 过期行清理（`DeleteAuthRateLimitEventsBefore` 查询已备）留给步骤 D 的 `jobs purges`。
 - `PATCH /me` 的 nullable 字段清空语义偏差仍在（见 §6.1）。
+
+## 7.5 步骤 C 独立复审意见修复（2026-12-28）
+
+对步骤 C 提交（私有仓 `fe3a246` / 宿主仓 `f254e057`）做独立只读复审后修复 1 个 P1 + 1 个 P2 + 10 条 P3：
+
+- **P1-1 Apple S2S 通知载荷形状**：按 Apple 官方文档《Processing changes for Sign in with Apple accounts》，`events` 是单个事件对象
+  （不是数组），账号删除事件为 `account-deleted`（带 d）。`VerifyAppleNotification` 改为对象按单事件、数组按多事件、
+  内容为 JSON 的字符串再解一层；白名单 `consent-revoked` / `account-deleted`（`email-enabled` / `email-disabled` 忽略）；
+  events 缺失 / 形状错误返回 `ErrInvalidClaims`（HTTP 映射 401 `INVALID_CLAIMS`，与签名失败的 401 `INVALID_SIGNATURE` 区分）。
+- **P2-1 revoke 限流 + JWKS 刷新加固**：`POST /auth/oauth/apple/revoke` 复用 `consumeOAuthRateLimit`（新桶 `oauth_apple_revoke`，
+  配置 `KEPCUP_SERVER_OAUTH_REVOKE_IP_HOURLY_LIMIT`，默认 120，契约补 429）；`jwksCache` 强制刷新加 15 秒节流窗口
+  （成功 / 失败都计入）、并发拉取 singleflight、网络请求不持 `sync.Mutex`（节流期内未知 kid 用已缓存公钥判定失败，
+  窗口过后仍可刷新，不挡正常轮换）。
+- **P3 逐条**：
+  1. 可选鉴权（`/auth/sms/send`、`/auth/oauth/{provider}/start`）只在 `purpose=bind` / `intent=link` 强制校验 Bearer；
+     其余携带无效 / 过期 token 时按匿名处理（中间件把错误记进上下文，由处理器决定是否返回 401）。
+  2. 契约补 `callback` 404 `PROVIDER_NOT_AVAILABLE`；Apple 声明类错误改 401 `INVALID_CLAIMS`（文案不再写 signature verification failed）。
+  3. Google 国区限制仅为客户端展示提示（契约 `listOAuthProviders` / `startOAuth` 与 §3.3 注明服务端不强制）。
+  4. `start` 传入的 `scopes` 必须为该服务商已配置 scope 的子集（否则 400 `details.field=scopes`）；授权地址 scope 不会被扩大。
+  5. 生产环境强制第三方登录端点 `https`（loopback `127.0.0.1` / `localhost` / `::1` 例外），`ValidateForServe` 校验。
+  6. 补测试：并发 exchangeCode 消费、同 state 并发 callback、并发 link 冲突、并发手机号绑定冲突、Microsoft provider 全链路、
+     callback / exchange / Apple revoke IP 限流、JWKS 未知 kid 强制刷新节流 / 失败计入节流 / 并发 singleflight / 不持锁。
+  7. `BindPhone` 创建身份撞唯一键（23505）映射 409 `IDENTITY_IN_USE`（不再落 500；补阻塞式并发测试）。
+  8. callback 任意失败都把 flow 置 `failed`（不再停在 pending 直到过期；已非 pending 时是 no-op）。
+  9. `CompleteAuthFlow` / `FailAuthFlow` / `ExpireAuthFlow` 同时清空 `provider_code_verifier` 与 `nonce`（sqlc 生成物同步）。
+  10. provider PKCE 只对确认支持的 provider 发送（GitHub / Microsoft / Google；Apple 与微信不发）；见 §7.2 与 §7.4 的真实凭据冒烟清单。

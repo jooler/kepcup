@@ -99,17 +99,23 @@ KEPCUP_SERVER_TEST_PG_DSN=postgres://localhost:5432/kepcup_server_test?sslmode=d
   `revoked_at IS NULL` 的重复设备，需先吊销 / 合并去重（保留最新一台）再执行迁移，否则建索引会失败。
 - **迁移 0005 `oauth_bind`**：`auth_flows` 加 `provider_code_verifier` / `nonce`；`auth_codes` 加 `is_new_user`；
   `otp_codes` 加 `bind_user_id`（`purpose=bind` 验证码只能绑定到发送它的登录账号）；新增 `auth_rate_limits`
-  （OAuth start / callback / exchange 按 IP 限流，过期行由后续 `jobs purges` 清理）。
+  （OAuth start / callback / exchange / Apple revoke 按 IP 限流，过期行由后续 `jobs purges` 清理）。
 - **第三方登录（步骤 C）**：未配置凭据的 provider 自动不可用（`GET /api/v1/auth/oauth/providers` 返回
-  `enabled=false` + `reason=not_configured`；Google 在 `region=CN` 返回 `enabled=false` + `reason=region_restricted`）。
-  配置项全部可选，统一为 `KEPCUP_SERVER_OAUTH_<PROVIDER>_*`（`CLIENT_ID` / `CLIENT_SECRET` / 端点覆写 / `SCOPES`；
-  Apple 可用 `TEAM_ID` + `KEY_ID` + `PRIVATE_KEY_PATH` 生成 ES256 client_secret），样例见 `deploy/server.env.example`。
-  只配 `CLIENT_ID` 不配密钥会启动报错（fail-closed）。
+  `enabled=false` + `reason=not_configured`；Google 在 `region=CN` 返回 `enabled=false` + `reason=region_restricted`，
+  仅为客户端展示提示，服务端不强制）。配置项全部可选，统一为 `KEPCUP_SERVER_OAUTH_<PROVIDER>_*`（`CLIENT_ID` /
+  `CLIENT_SECRET` / 端点覆写 / `SCOPES`；Apple 可用 `TEAM_ID` + `KEY_ID` + `PRIVATE_KEY_PATH` 生成 ES256 client_secret），
+  样例见 `deploy/server.env.example`。只配 `CLIENT_ID` 不配密钥会启动报错（fail-closed）。
+  - 服务端↔第三方 PKCE 只对公开文档确认支持的 provider 发送（GitHub / Microsoft / Google；Apple 与微信不发送）。
+  - Apple Server-to-Server 通知（`POST /api/v1/auth/oauth/apple/revoke`）：按 IP 限流；载荷 `events` 按 Apple 官方形状是单个对象
+    （兼容数组 / JSON 字符串），处理 `consent-revoked` / `account-deleted`；签名失败 401 `INVALID_SIGNATURE`，
+    声明无效（iss / aud / exp 或 events 缺失 / 形状错误）401 `INVALID_CLAIMS`。
+  - 可选鉴权（`/auth/sms/send`、`/auth/oauth/{provider}/start`）只在 `purpose=bind` / `intent=link` 强制校验 Bearer access token。
 - **身份绑定**：`POST /api/v1/me/identities/phone`（`sendSmsCode purpose=bind` 需 Bearer，用一次性绑定验证码）；
   OAuth 绑定用 `startOAuth` 的 `intent=link`（需 Bearer，callback 完成绑定，不返回 exchangeCode）；
   解绑最后一个可登录身份返回 409 `LAST_IDENTITY`；Apple 通知回调 `POST /api/v1/auth/oauth/apple/revoke` 会吊销关联账号全部会话。
 - 生产环境 `serve` 启动校验必填：`KEPCUP_SERVER_JWT_PRIVATE_KEY_PATH`、`KEPCUP_SERVER_OTP_PEPPER`、
-  非 `log` 短信通道、非 `dev` 图形验证码通道、`https` 公网地址；`KEPCUP_SERVER_ENV` 缺省 `production`。
+  非 `log` 短信通道、非 `dev` 图形验证码通道、`https` 公网地址（`KEPCUP_SERVER_PUBLIC_BASE_URL`）、
+  第三方登录端点全部 `https`（仅 loopback 例外）；`KEPCUP_SERVER_ENV` 缺省 `production`。
 
 ## 约定与红线
 
