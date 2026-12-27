@@ -18,7 +18,21 @@ import {
 import { askUserValuesSchema } from '../domain/ask-user.js';
 import { COMPUTER_INVOKE_METHODS, computerProviderCapabilitiesSchema } from '../domain/computer.js';
 import { powerInvokeInputSchema, powerInvokeOutputSchema } from '../domain/power.js';
-import { teamDirectoryListBotsOutputSchema } from '../domain/team-directory.js';
+import {
+  teamDelegationInboundCancelInputSchema,
+  teamDelegationInboundInputSchema,
+  teamDelegationInboundOutputSchema,
+  teamDelegationLocalBotsOutputSchema,
+  teamDelegationPendingInputSchema,
+  teamDelegationPendingOutputSchema,
+  teamDelegationUpdateInputSchema,
+  teamDirectoryCancelInputSchema,
+  teamDirectoryDelegateInputSchema,
+  teamDirectoryDelegateOutputSchema,
+  teamDirectoryStatusInputSchema,
+  teamDirectoryStatusOutputSchema,
+  teamDirectoryListBotsOutputSchema,
+} from '../domain/team-directory.js';
 import { PROJECT_TITLE_MAX } from '../domain/project-title.js';
 import {
   widgetPreviewRunInputSchema,
@@ -4618,6 +4632,39 @@ export const rpcMethodSchemas = {
   // 跨实例 Bot 发现（团队目录）：core 经端口 B 向主进程要「已连接团队服务器当前成员
   // 可见」的 Bot 名片（list_bots 的额外来源）；headless / web 无此方法（未绑定既空）。
   'teamDirectory.listBots': { input: voidInput, output: teamDirectoryListBotsOutputSchema },
+  // 跨实例委派（本地 Bot ↔ 团队服务器 Bot）：正向端口 B 方法（core 经主进程找团队
+  // 连接调成员 RPC），反向 / 状态由 core 侧平台方法 teamDelegation.* 承担。
+  'teamDirectory.delegate': {
+    input: teamDirectoryDelegateInputSchema,
+    output: teamDirectoryDelegateOutputSchema,
+  },
+  'teamDirectory.cancelDelegation': {
+    input: teamDirectoryCancelInputSchema,
+    output: okOutput,
+  },
+  'teamDirectory.delegationStatus': {
+    input: teamDirectoryStatusInputSchema,
+    output: teamDirectoryStatusOutputSchema,
+  },
+  // 跨实例委派平台方法（端口 B，主进程 → core）：团队事件结果回写 / 重连对账 /
+  // 反向请求执行与取消 / 本机 Bot 名册快照。
+  'teamDelegation.update': {
+    input: teamDelegationUpdateInputSchema,
+    output: okOutput,
+  },
+  'teamDelegation.pending': {
+    input: teamDelegationPendingInputSchema,
+    output: teamDelegationPendingOutputSchema,
+  },
+  'teamDelegation.inbound': {
+    input: teamDelegationInboundInputSchema,
+    output: teamDelegationInboundOutputSchema,
+  },
+  'teamDelegation.inboundCancel': {
+    input: teamDelegationInboundCancelInputSchema,
+    output: okOutput,
+  },
+  'teamDelegation.localBots': { input: voidInput, output: teamDelegationLocalBotsOutputSchema },
 
   // W8 共享浏览器资料（renderer → core）。
   'browserProfiles.list': { input: voidInput, output: browserProfilesListOutputSchema },
@@ -4859,6 +4906,9 @@ export const POWER_CONTROL_RPC_METHODS = [
  */
 export const TEAM_DIRECTORY_RPC_METHODS = [
   'teamDirectory.listBots',
+  'teamDirectory.delegate',
+  'teamDirectory.cancelDelegation',
+  'teamDirectory.delegationStatus',
 ] as const satisfies readonly RpcMethodName[];
 
 /** Methods the MAIN process serves on port B for core's use (D87): widget preview (S2). */
@@ -5344,4 +5394,10 @@ export const PLATFORM_RPC_METHODS: readonly RpcMethodName[] = [
   'remote.status',
   'remote.createPairing',
   'remote.config.set',
+  // 跨实例委派平台方法（core 在端口 B 实现，主进程调用）。
+  'teamDelegation.update',
+  'teamDelegation.pending',
+  'teamDelegation.inbound',
+  'teamDelegation.inboundCancel',
+  'teamDelegation.localBots',
 ];

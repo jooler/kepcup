@@ -29,6 +29,8 @@ export interface BotCardLine {
   butler: boolean;
   /** 团队来源显示名（宿主额外来源的卡片）；本地 Bot 不带。 */
   source?: string;
+  /** 寻址键（团队服务器 hash 或 `'local'`）；本地 Bot 不带。 */
+  server?: string;
 }
 
 /** The slice of the host the butler tools need. */

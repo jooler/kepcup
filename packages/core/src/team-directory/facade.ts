@@ -66,6 +66,7 @@ class DeferredTeamDirectoryRpc implements DeferredTeamDirectoryHostRpc {
       responsibilities: bot.responsibilities,
       butler: bot.butler,
       source: bot.source,
+      server: bot.server,
     }));
   }
 }

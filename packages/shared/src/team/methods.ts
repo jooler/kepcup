@@ -2,6 +2,15 @@ import { z } from 'zod';
 import { botTemplateSchema } from '../domain/bot-template.js';
 import { conversationSchema } from '../domain/types.js';
 import {
+  teamLocalBotsReportInputSchema,
+  teamLocalDelegationsPendingOutputSchema,
+  teamLocalDelegationReportInputSchema,
+  teamRemoteDelegateInputSchema,
+  teamRemoteDelegateOutputSchema,
+  teamRemoteDelegateStatusInputSchema,
+  teamRemoteDelegationStatusItemSchema,
+} from '../domain/team-directory.js';
+import {
   teamBootstrapSchema,
   teamBotPatchSchema,
   teamBotProfilePatchSchema,
@@ -127,6 +136,14 @@ export const TEAM_RPC_METHODS = [
   // 访谈目录卡作答（2026-11 工作路径重构）：key 经选项集解析，服务器真实路径
   // 不出服务端（B-10），transcript 只落展示名。
   'team.bots.answerSetupPath',
+  // 跨实例委派（本地 Bot ↔ 团队服务器 Bot）：正向 3 个 + 反向 3 个（仅成员连接 token
+  // 认证；请求体永不接受 memberId）。
+  'team.bots.remoteDelegate',
+  'team.bots.remoteDelegateStatus',
+  'team.bots.remoteDelegateCancel',
+  'team.bots.localBots.report',
+  'team.bots.localDelegations.pending',
+  'team.bots.localDelegations.report',
 ] as const satisfies readonly string[];
 export type TeamRpcMethodName = (typeof TEAM_RPC_METHODS)[number];
 
@@ -365,7 +382,10 @@ export const teamRpcMethodSchemas = {
   },
 
   /** Member-domain settings (62.03 §5): read / replace the caller's own settings object. */
-  'team.settings.get': { input: emptyInput, output: z.strictObject({ settings: teamSettingsSchema }) },
+  'team.settings.get': {
+    input: emptyInput,
+    output: z.strictObject({ settings: teamSettingsSchema }),
+  },
   'team.settings.update': {
     input: z.strictObject({ settings: teamSettingsSchema }),
     output: z.strictObject({ settings: teamSettingsSchema }),
@@ -492,7 +512,10 @@ export const teamRpcMethodSchemas = {
    * in the audit system message (62.09 §2 作废留痕).
    */
   'team.resolutions.withdraw': {
-    input: z.strictObject({ resolutionId: z.string().min(1), reason: z.string().max(500).optional() }),
+    input: z.strictObject({
+      resolutionId: z.string().min(1),
+      reason: z.string().max(500).optional(),
+    }),
     output: teamResolutionViewSchema,
   },
 
@@ -644,6 +667,58 @@ export const teamRpcMethodSchemas = {
         z.object({ name: z.string(), sourceUrl: z.string().nullable() }),
       ),
     }),
+  },
+
+  // --- 跨实例委派（本地 Bot ↔ 团队服务器 Bot）---------------------------------
+
+  /**
+   * 正向委派（本地 Bot → 团队 Bot）：在团队端创建隐藏的 remote_delegation 会话并
+   * 跑一次委派轮。身份只取连接 token 对应成员；目标 Bot 按阶段一的可见性过滤
+   *（不可见与不存在同错）。`requestId` 是幂等键（= 发起侧本地 delegation id）。
+   */
+  'team.bots.remoteDelegate': {
+    input: teamRemoteDelegateInputSchema,
+    output: teamRemoteDelegateOutputSchema,
+  },
+
+  /** 正向委派状态对账：只回调用成员本人的行（他人 id 静默省略）。 */
+  'team.bots.remoteDelegateStatus': {
+    input: teamRemoteDelegateStatusInputSchema,
+    output: z.strictObject({ delegations: z.array(teamRemoteDelegationStatusItemSchema) }),
+  },
+
+  /** 正向委派取消（只允许本人发起的行；终态幂等）。 */
+  'team.bots.remoteDelegateCancel': {
+    input: z.strictObject({ delegationId: z.string().min(1) }),
+    output: okOutput,
+  },
+
+  /**
+   * 本机 Bot 名册上报（反向委派发现）：桌面每次连上团队连接 / 本地 Bot 变动后上报
+   * active 名片；团队端只存进程内存（按 memberId + connectionId），断开即删。
+   * 字段截断与帧上限见 team-directory 常量；不含 memberId。
+   */
+  'team.bots.localBots.report': {
+    input: teamLocalBotsReportInputSchema,
+    output: okOutput,
+  },
+
+  /**
+   * 反向委派对账（桌面重连后幂等拉取）：active = 待执行 / 执行中的请求，
+   * cancelled = 离线期间团队端取消的请求（同一 requestId 桌面只建一行、只跑一次）。
+   */
+  'team.bots.localDelegations.pending': {
+    input: emptyInput,
+    output: teamLocalDelegationsPendingOutputSchema,
+  },
+
+  /**
+   * 反向委派状态 / 终态回传（桌面 → 团队端账本）：只允许本人行；终态后唤醒
+   * 发起委派的团队 Bot。
+   */
+  'team.bots.localDelegations.report': {
+    input: teamLocalDelegationReportInputSchema,
+    output: okOutput,
   },
 } satisfies Record<TeamRpcMethodName, TeamRpcIo>;
 

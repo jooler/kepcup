@@ -99,9 +99,11 @@ export function pairConversationKey(
   botA: string,
   botB: string,
   ownerPrincipalId: string | null = null,
+  remoteScope: string | null = null,
 ): string {
   const [a, b] = botA.localeCompare(botB) <= 0 ? [botA, botB] : [botB, botA];
-  return `owner:${ownerPrincipalId ?? ''}|${a}:${b}`;
+  const scope = remoteScope !== null && remoteScope.length > 0 ? `|remote:${remoteScope}` : '';
+  return `owner:${ownerPrincipalId ?? ''}|${a}:${b}${scope}`;
 }
 
 export interface EnsureCardConversationInput {
@@ -168,7 +170,8 @@ export class ConversationsService {
       .prepare(
         // D113: `bot_direct` (per-delegation exchange conversations) stays off
         // the roster, same as `card` — the pill detail view reads it by id.
-        "select * from conversations where type not in ('card', 'bot_direct') order by coalesce(last_message_at, created_at) desc",
+        // 跨实例委派的隐藏 `remote_delegation` 会话同样不上名册。
+        "select * from conversations where type not in ('card', 'bot_direct', 'remote_delegation') order by coalesce(last_message_at, created_at) desc",
       )
       .all()) as ConversationRow[];
     return await this.#hydrate(rows, db);
@@ -181,7 +184,7 @@ export class ConversationsService {
   async listVisible(db: Database = this.db): Promise<Conversation[]> {
     const rows = (await db
       .prepare(
-        "select * from conversations where archived_at is null and type not in ('card', 'bot_direct') order by coalesce(last_message_at, created_at) desc",
+        "select * from conversations where archived_at is null and type not in ('card', 'bot_direct', 'remote_delegation') order by coalesce(last_message_at, created_at) desc",
       )
       .all()) as ConversationRow[];
     return await this.#hydrate(rows, db);
@@ -206,7 +209,7 @@ export class ConversationsService {
     const rows = (await db
       .prepare(
         `select * from conversations c
-          where c.type not in ('card', 'bot_direct')
+          where c.type not in ('card', 'bot_direct', 'remote_delegation')
             ${visibleOnly ? 'and c.archived_at is null' : ''}
             and (
               (c.type = 'direct' and c.owner_principal_id = ?)
@@ -273,6 +276,9 @@ export class ConversationsService {
         }
         return false;
       }
+      case 'remote_delegation':
+        // 跨实例委派的隐藏会话只供系统内部执行，不对真人主体开放。
+        return false;
     }
   }
 
@@ -508,8 +514,9 @@ export class ConversationsService {
     toBotId: string,
     ownerPrincipalId: string | null = null,
     db: Database = this.db,
+    remoteScope: string | null = null,
   ): Promise<Conversation> {
-    const pairKey = pairConversationKey(fromBotId, toBotId, ownerPrincipalId);
+    const pairKey = pairConversationKey(fromBotId, toBotId, ownerPrincipalId, remoteScope);
     const existing = await this.#findPairByKey(pairKey, db);
     if (existing !== null) return existing;
     const [a, b] =
@@ -571,8 +578,12 @@ export class ConversationsService {
     toBotId: string,
     ownerPrincipalId: string | null = null,
     db: Database = this.db,
+    remoteScope: string | null = null,
   ): Promise<Conversation | null> {
-    return await this.#findPairByKey(pairConversationKey(fromBotId, toBotId, ownerPrincipalId), db);
+    return await this.#findPairByKey(
+      pairConversationKey(fromBotId, toBotId, ownerPrincipalId, remoteScope),
+      db,
+    );
   }
 
   async #findPairByKey(pairKey: string, db: Database): Promise<Conversation | null> {

@@ -1568,7 +1568,14 @@ export type Settings = z.infer<typeof settingsSchema>;
 // Conversation / message / attachment
 // ---------------------------------------------------------------------------
 
-export const conversationTypeSchema = z.enum(['direct', 'project', 'card', 'bot_direct', 'dm']);
+export const conversationTypeSchema = z.enum([
+  'direct',
+  'project',
+  'card',
+  'bot_direct',
+  'dm',
+  'remote_delegation',
+]);
 export type ConversationType = z.infer<typeof conversationTypeSchema>;
 
 /**
@@ -3537,6 +3544,60 @@ export type DelegationStatus = z.infer<typeof delegationStatusSchema>;
 export const delegationIntentSchema = z.enum(['request', 'question', 'fyi']);
 export type DelegationIntent = z.infer<typeof delegationIntentSchema>;
 
+/**
+ * 跨实例委派方向（delegations.remote_direction）：`outbound` = 本地 Bot 发起给
+ * 远程（团队服务器）Bot；`inbound` = 远程发起、本地 Bot 执行。本地委派为 null。
+ */
+export const delegationRemoteDirectionSchema = z.enum(['outbound', 'inbound']);
+export type DelegationRemoteDirection = z.infer<typeof delegationRemoteDirectionSchema>;
+
+/**
+ * 团队端跨实例委派账本 `remote_delegations.status`（双向共用）：团队端本地
+ * `delegations` 行对远程不落 `awaiting_tasks`，该状态只记在账本上。
+ */
+export const remoteDelegationStatusSchema = z.enum([
+  'working',
+  'awaiting_tasks',
+  'completed',
+  'failed',
+  'cancelled',
+]);
+export type RemoteDelegationStatus = z.infer<typeof remoteDelegationStatusSchema>;
+
+/**
+ * 团队端跨实例委派账本方向：`inbound` = 外部客户端发起、团队 Bot 执行（正向
+ * 本地→团队）；`outbound` = 团队 Bot 发起、外部客户端本机 Bot 执行（反向）。
+ */
+export const remoteDelegationDirectionSchema = z.enum(['inbound', 'outbound']);
+export type RemoteDelegationDirection = z.infer<typeof remoteDelegationDirectionSchema>;
+
+/** 团队端 `remote_delegations` 行（双向共用；桌面端库中空置）。 */
+export const remoteDelegationSchema = z.object({
+  id: z.string(),
+  direction: remoteDelegationDirectionSchema,
+  principalId: z.string(),
+  fromBotId: z.string(),
+  fromBotName: z.string(),
+  fromConversationId: z.string().nullable(),
+  toBotId: z.string(),
+  toBotName: z.string(),
+  taskText: z.string(),
+  intent: delegationIntentSchema,
+  status: remoteDelegationStatusSchema,
+  conversationId: z.string().nullable(),
+  runId: z.string().nullable(),
+  taskIds: z.array(z.string()),
+  resultExcerpt: z.string().nullable(),
+  errorText: z.string().nullable(),
+  cancelRequested: z.boolean(),
+  localTerminalAck: z.boolean(),
+  localDelegationId: z.string().nullable(),
+  targetConnectionId: z.string().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type RemoteDelegation = z.infer<typeof remoteDelegationSchema>;
+
 export const delegationSchema = z.object({
   id: z.string(),
   fromBotId: z.string(),
@@ -3575,6 +3636,16 @@ export const delegationSchema = z.object({
   intent: delegationIntentSchema,
   /** W6: the tasks the delegation follows (`awaiting_tasks`; latest link of each chain). */
   taskIds: z.array(z.string()),
+  /** 跨实例委派方向（main 0097）；本地委派为 null / 缺省。 */
+  remoteDirection: delegationRemoteDirectionSchema.nullable().optional(),
+  /** 远程对端团队服务器 hash（端口 B 寻址；main 0097）。 */
+  remoteServerId: z.string().nullable().optional(),
+  /** 远程对端团队服务器显示名（卡片 / 药丸展示）。 */
+  remoteServerName: z.string().nullable().optional(),
+  /** 远程对端 Bot 显示名。 */
+  remotePeerName: z.string().nullable().optional(),
+  /** 远程对端的委派 / request id（幂等键；inbound 行存团队端账本 id）。 */
+  remoteDelegationId: z.string().nullable().optional(),
   createdAt: z.number(),
   updatedAt: z.number(),
 });

@@ -108,6 +108,7 @@ import { UsageService } from './domain/usage.js';
 import { LifecycleService } from './domain/lifecycle.js';
 import { ProjectsService } from './domain/projects.js';
 import { DelegationsService } from './domain/delegations.js';
+import { RemoteDelegationsService } from './domain/remote-delegations.js';
 import { ProvidersService } from './domain/providers.js';
 import { AuditService } from './domain/audit.js';
 import { BotHomeService } from './domain/bot-home.js';
@@ -708,6 +709,8 @@ export interface CoreDomainServices {
   projects: ProjectsService;
   /** 跨 Bot 委派行（D71）。 */
   delegations: DelegationsService;
+  /** 团队端跨实例委派账本（main 0097 remote_delegations；桌面端空置）。 */
+  remoteDelegations: RemoteDelegationsService;
   providers: ProvidersService;
   grants: GrantsService;
   approvals: ApprovalsService;
@@ -1674,6 +1677,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     const conversationNotes = new ConversationNotesService(mainDb, clock);
     const sidebar = new SidebarService(mainDb, clock);
     const delegations = new DelegationsService(mainDb, clock);
+    const remoteDelegations = new RemoteDelegationsService(mainDb, clock);
     const attachments = new AttachmentsService({ db: mainDb, paths, clock });
     const jobs = new JobsService(mainDb, clock);
     // 本地文件引用只用于 SQLite 桌面/本机部署；PostgreSQL 等外部存储宿主保持
@@ -4978,6 +4982,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       lifecycle,
       projects,
       delegations,
+      remoteDelegations,
       providers,
       audit,
       grants,

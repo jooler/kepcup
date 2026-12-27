@@ -9,6 +9,7 @@ const CARD = {
   responsibilities: '起草',
   butler: false,
   source: '团队A',
+  server: 'srv_a',
 };
 
 describe('teamDirectory port-B facade', () => {

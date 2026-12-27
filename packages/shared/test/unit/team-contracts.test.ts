@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type {
-  AppMethodName,
-  RpcMethodName} from '../../src/index.js';
+import type { AppMethodName, RpcMethodName } from '../../src/index.js';
 import {
   APP_METHODS,
   APP_RPC_METHODS,
@@ -39,7 +37,7 @@ const APP_METHOD_NAMES_ARE_LITERAL: AppMethodName extends RpcMethodName
   : never = true;
 void APP_METHOD_NAMES_ARE_LITERAL;
 
-const METHOD_COUNT = 40; // README 固定契约清单逐项枚举（P0×5 + P1×6 + 好友层×7+拉黑×2 + P2×5）+ T7 名册读口 roster + 成员自助资料 updateSelf（2026-11 web 个人资料）+ 成员侧 Bot 面×8（B 方案 member-bots B1）+ 模板导入 templateImport（2026-11「+」菜单重构）+ 目录卡作答 answerSetupPath（2026-11 工作路径重构）+ 成员资料 profile / 备注列表 annotations / 私有备注 annotate（2026-11 dm 右栏）；名字不得再改动。
+const METHOD_COUNT = 46; // README 固定契约清单逐项枚举（P0×5 + P1×6 + 好友层×7+拉黑×2 + P2×5）+ T7 名册读口 roster + 成员自助资料 updateSelf（2026-11 web 个人资料）+ 成员侧 Bot 面×8（B 方案 member-bots B1）+ 模板导入 templateImport（2026-11「+」菜单重构）+ 目录卡作答 answerSetupPath（2026-11 工作路径重构）+ 成员资料 profile / 备注列表 annotations / 私有备注 annotate（2026-11 dm 右栏）+ 跨实例委派×6（正向 3 + 反向 3）；名字不得再改动。
 const EXPECTED_METHODS = [
   'team.bootstrap',
   'team.members.list',
@@ -82,6 +80,13 @@ const EXPECTED_METHODS = [
   'team.bots.templateImport',
   // 2026-11 工作路径重构：成员面访谈目录卡作答（key 经选项集解析，真实路径不出服务端）。
   'team.bots.answerSetupPath',
+  // 跨实例委派（本地 Bot ↔ 团队服务器 Bot）：正向 3 个 + 反向 3 个。
+  'team.bots.remoteDelegate',
+  'team.bots.remoteDelegateStatus',
+  'team.bots.remoteDelegateCancel',
+  'team.bots.localBots.report',
+  'team.bots.localDelegations.pending',
+  'team.bots.localDelegations.report',
 ];
 
 const MBR = 'mbr_01ARZ3NDEKTSV4RRFFQ69G5FAV';
@@ -111,7 +116,8 @@ describe('team rpc method registry', () => {
     expect(APP_METHODS.length).toBe(APP_RPC_METHODS.length);
     expect(APP_METHODS).toContain('messages.send');
     expect(APP_METHODS).not.toContain('team.bootstrap');
-    for (const name of APP_METHODS) expect(rpcMethodSchemas[name as keyof typeof rpcMethodSchemas]).toBeDefined();
+    for (const name of APP_METHODS)
+      expect(rpcMethodSchemas[name as keyof typeof rpcMethodSchemas]).toBeDefined();
   });
 
   it('every platform.* schema is registered in PLATFORM_RPC_METHODS', () => {
@@ -165,9 +171,9 @@ describe('team rpc method registry', () => {
       skipped: 1,
     });
     expect(pushed).toEqual({ added: 3, skipped: 1 });
-    expect(
-      teamRpcMethodSchemas['team.profile.push'].output.safeParse({ ok: true }).success,
-    ).toBe(false);
+    expect(teamRpcMethodSchemas['team.profile.push'].output.safeParse({ ok: true }).success).toBe(
+      false,
+    );
     // 整份画像一次上行：上限必须覆盖真实画像（2026-12 生产报告 178 条 > 旧上限 100）。
     expect(PROFILE_PUSH_MAX_ITEMS).toBeGreaterThan(100);
     const bulk = (count: number) => ({
@@ -212,8 +218,7 @@ describe('team rpc method registry', () => {
     expect(input.safeParse({ avatar: 'x'.repeat(200_001) }).success).toBe(false);
     // 输出是成员卡。
     expect(
-      teamRpcMethodSchemas['team.member.updateSelf'].output.safeParse({ member: member() })
-        .success,
+      teamRpcMethodSchemas['team.member.updateSelf'].output.safeParse({ member: member() }).success,
     ).toBe(true);
   });
 
@@ -238,12 +243,12 @@ describe('team rpc method registry', () => {
     };
     expect(profile.output.safeParse(profileView).success).toBe(true);
     expect(
-      profile.output.safeParse({ ...profileView, annotation: { ...profileView.annotation, sneaky: 1 } })
-        .success,
+      profile.output.safeParse({
+        ...profileView,
+        annotation: { ...profileView.annotation, sneaky: 1 },
+      }).success,
     ).toBe(false);
-    expect(
-      profile.output.safeParse({ ...profileView, joinedAt: 'yesterday' }).success,
-    ).toBe(false);
+    expect(profile.output.safeParse({ ...profileView, joinedAt: 'yesterday' }).success).toBe(false);
 
     const annotate = teamRpcMethodSchemas['team.members.annotate'];
     expect(
@@ -261,9 +266,9 @@ describe('team rpc method registry', () => {
         annotation: { tags: Array.from({ length: 21 }, (_, i) => `t${i}`) },
       }).success,
     ).toBe(false);
-    expect(
-      annotate.input.safeParse({ memberId: MBR2, annotation: { sneaky: 1 } }).success,
-    ).toBe(false);
+    expect(annotate.input.safeParse({ memberId: MBR2, annotation: { sneaky: 1 } }).success).toBe(
+      false,
+    );
     // 替代头像随批量 annotations 下发，单独用更小的 48k 上限。
     expect(
       annotate.input.safeParse({
@@ -301,7 +306,14 @@ describe('team rpc method registry', () => {
     const roster = teamRpcMethodSchemas['team.projects.roster'].output.parse({
       members: [
         { id: MBR, displayName: '阿李', state: 'online', role: 'lead' },
-        { id: MBR2, displayName: 'Bob', avatar: null, state: 'away', role: 'member', avatarBotName: '管家' },
+        {
+          id: MBR2,
+          displayName: 'Bob',
+          avatar: null,
+          state: 'away',
+          role: 'member',
+          avatarBotName: '管家',
+        },
       ],
       leadMemberId: MBR,
     });
@@ -342,6 +354,8 @@ describe('team event registry', () => {
       'friend.removed',
       'friend.blocked',
       'friend.unblocked',
+      'team.remoteDelegation',
+      'team.localDelegation',
     ]);
     const core = new Set<string>(Object.keys(rpcEventSchemas));
     for (const name of TEAM_EVENT_NAMES) expect(core.has(name), name).toBe(false);
@@ -592,9 +606,7 @@ describe('team domain schemas', () => {
     expect(full.projectShareTotal).toBe(0.5);
     expect(full.platformTotal).toBe(3);
     // 旧 shape（无新增字段）仍合法（additive）。
-    expect(
-      teamUsageSummarySchema.safeParse({ directTotal: 1.25, byBot: [] }).success,
-    ).toBe(true);
+    expect(teamUsageSummarySchema.safeParse({ directTotal: 1.25, byBot: [] }).success).toBe(true);
     expect(teamUsageSummarySchema.safeParse({ directTotal: 1, unknown: 1 }).success).toBe(false);
   });
 });
@@ -649,9 +661,9 @@ describe('member bots plane (B 方案 B1)', () => {
     ).toBe(true);
     // name ≤120；profile 是 teamBotPatch 的 profile 部分（不含 workdirKey）且外壳 strict。
     expect(create.input.safeParse({ mode: 'private', name: 'x'.repeat(121) }).success).toBe(false);
-    expect(create.input.safeParse({ mode: 'private', profile: { workdirKey: 'admin:x' } }).success).toBe(
-      false,
-    );
+    expect(
+      create.input.safeParse({ mode: 'private', profile: { workdirKey: 'admin:x' } }).success,
+    ).toBe(false);
     expect(create.input.safeParse({ mode: 'private', sneaky: 1 }).success).toBe(false);
     // 输出统一 { bot: teamBotView }。
     expect(create.output.safeParse({ bot: botView }).success).toBe(true);
@@ -672,8 +684,10 @@ describe('member bots plane (B 方案 B1)', () => {
       teamRpcMethodSchemas['team.bots.delete'].output.safeParse({ deleted: false }).success,
     ).toBe(false);
     expect(
-      teamRpcMethodSchemas['team.bots.transfer'].input.safeParse({ botId: 'bot_1', toMemberId: MBR2 })
-        .success,
+      teamRpcMethodSchemas['team.bots.transfer'].input.safeParse({
+        botId: 'bot_1',
+        toMemberId: MBR2,
+      }).success,
     ).toBe(true);
     expect(
       teamRpcMethodSchemas['team.bots.transfer'].output.safeParse({ bot: botView }).success,
@@ -709,16 +723,19 @@ describe('member bots plane (B 方案 B1)', () => {
     );
     // 输出 = 新目录的 opaque 选项（不再是服务器路径）。
     expect(
-      mkdir.output.safeParse({ option: { key: 'member:w1/n', name: 'n', source: 'member', parentKey: 'member:w1' } })
-        .success,
+      mkdir.output.safeParse({
+        option: { key: 'member:w1/n', name: 'n', source: 'member', parentKey: 'member:w1' },
+      }).success,
     ).toBe(true);
     expect(mkdir.output.safeParse({ path: '/srv/x/n' }).success).toBe(false);
     // answerSetupPath（2026-11）：key 上行、okOutput 下行。
     const answer = teamRpcMethodSchemas['team.bots.answerSetupPath'];
-    expect(answer.input.safeParse({ conversationId: 'conv_1', key: 'member:w1' }).success).toBe(true);
-    expect(answer.input.safeParse({ conversationId: 'conv_1', key: 'member:w1', sneaky: 1 }).success).toBe(
-      false,
+    expect(answer.input.safeParse({ conversationId: 'conv_1', key: 'member:w1' }).success).toBe(
+      true,
     );
+    expect(
+      answer.input.safeParse({ conversationId: 'conv_1', key: 'member:w1', sneaky: 1 }).success,
+    ).toBe(false);
     expect(answer.output.parse({ ok: true })).toEqual({ ok: true });
     const models = teamRpcMethodSchemas['team.bots.modelOptions'];
     expect(models.input.parse({})).toEqual({});
@@ -762,12 +779,14 @@ describe('member bots plane (B 方案 B1)', () => {
     // mode 只收 private/public；外壳 strict；模板必须通过 botTemplateSchema。
     expect(io.input.safeParse({ mode: 'restricted', template }).success).toBe(false);
     expect(io.input.safeParse({ mode: 'private', template, sneaky: 1 }).success).toBe(false);
-    expect(io.input.safeParse({ mode: 'private', template: { ...template, version: 99 } }).success).toBe(
-      false,
-    );
     expect(
-      io.input.safeParse({ mode: 'private', template: { ...template, profile: { identity: { name: '' } } } })
-        .success,
+      io.input.safeParse({ mode: 'private', template: { ...template, version: 99 } }).success,
+    ).toBe(false);
+    expect(
+      io.input.safeParse({
+        mode: 'private',
+        template: { ...template, profile: { identity: { name: '' } } },
+      }).success,
     ).toBe(false);
     // 输出：bot 视图 + 技能安装结果三件套（failed / skipped 明细）。
     expect(

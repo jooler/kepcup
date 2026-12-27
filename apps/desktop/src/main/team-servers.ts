@@ -324,6 +324,7 @@ export class TeamServers {
             responsibilities: bot.profile.role.responsibilities,
             butler: bot.systemRole === 'butler',
             source,
+            server: serverHash,
           }));
         } catch (error) {
           this.#deps.log?.(`team directory bots.list failed (${serverHash})`, error);

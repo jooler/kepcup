@@ -3,6 +3,7 @@ import {
   newId,
   type Delegation,
   type DelegationIntent,
+  type DelegationRemoteDirection,
   type DelegationStatus,
 } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
@@ -37,12 +38,21 @@ interface DelegationRow {
   error_text: string | null;
   intent: string;
   task_ids_json: string;
+  remote_direction: string | null;
+  remote_server_id: string | null;
+  remote_server_name: string | null;
+  remote_peer_name: string | null;
+  remote_delegation_id: string | null;
   created_at: number;
   updated_at: number;
 }
 
 function parseIntent(value: string): DelegationIntent {
   return value === 'question' || value === 'fyi' ? value : 'request';
+}
+
+function parseRemoteDirection(value: string | null): DelegationRemoteDirection | null {
+  return value === 'outbound' || value === 'inbound' ? value : null;
 }
 
 function parseTaskIds(json: string): string[] {
@@ -75,6 +85,11 @@ function rowToDelegation(row: DelegationRow): Delegation {
     errorText: row.error_text,
     intent: parseIntent(row.intent),
     taskIds: parseTaskIds(row.task_ids_json),
+    remoteDirection: parseRemoteDirection(row.remote_direction),
+    remoteServerId: row.remote_server_id,
+    remoteServerName: row.remote_server_name,
+    remotePeerName: row.remote_peer_name,
+    remoteDelegationId: row.remote_delegation_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -98,6 +113,11 @@ const PATCH_COLUMNS = {
   resultCardId: 'result_card_id',
   errorText: 'error_text',
   taskText: 'task_text',
+  remoteDirection: 'remote_direction',
+  remoteServerId: 'remote_server_id',
+  remoteServerName: 'remote_server_name',
+  remotePeerName: 'remote_peer_name',
+  remoteDelegationId: 'remote_delegation_id',
 } as const;
 
 export type DelegationPatch = Partial<Record<keyof typeof PATCH_COLUMNS, string | null>> & {
@@ -131,6 +151,12 @@ export class DelegationsService {
       depth: number;
       fromRunId: string | null;
       intent?: DelegationIntent;
+      /** 跨实例委派绑定字段（main 0097）；本地委派省略。 */
+      remoteDirection?: DelegationRemoteDirection | null;
+      remoteServerId?: string | null;
+      remoteServerName?: string | null;
+      remotePeerName?: string | null;
+      remoteDelegationId?: string | null;
     },
     db: Database = this.db,
   ): Promise<Delegation> {
@@ -138,7 +164,7 @@ export class DelegationsService {
     const now = this.clock.now();
     await db
       .prepare(
-        "insert into delegations (id, from_bot_id, to_bot_id, from_conversation_id, task_text, status, depth, from_run_id, intent, created_at, updated_at) values (?, ?, ?, ?, ?, 'submitted', ?, ?, ?, ?, ?)",
+        "insert into delegations (id, from_bot_id, to_bot_id, from_conversation_id, task_text, status, depth, from_run_id, intent, remote_direction, remote_server_id, remote_server_name, remote_peer_name, remote_delegation_id, created_at, updated_at) values (?, ?, ?, ?, ?, 'submitted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         id,
@@ -149,6 +175,11 @@ export class DelegationsService {
         input.depth,
         input.fromRunId,
         input.intent ?? 'request',
+        input.remoteDirection ?? null,
+        input.remoteServerId ?? null,
+        input.remoteServerName ?? null,
+        input.remotePeerName ?? null,
+        input.remoteDelegationId ?? null,
         now,
         now,
       );
@@ -315,6 +346,60 @@ export class DelegationsService {
         )
         .all(...params)) as DelegationRow[]
     ).map(rowToDelegation);
+  }
+
+  /**
+   * 跨实例委派：按服务端 + 远程 id 找本地 inbound 行（同一 requestId 只建一行、
+   * 只跑一次，重连对账的幂等依据）。
+   */
+  async findRemoteInbound(
+    serverId: string,
+    requestId: string,
+    db: Database = this.db,
+  ): Promise<Delegation | null> {
+    const row = (await db
+      .prepare(
+        "select * from delegations where remote_direction = 'inbound' and remote_server_id = ? and remote_delegation_id = ? limit 1",
+      )
+      .get(serverId, requestId)) as DelegationRow | undefined;
+    return row ? rowToDelegation(row) : null;
+  }
+
+  /** 跨实例委派：仍活跃的本地 outbound 行（重连对账；可按服务端过滤）。 */
+  async listActiveRemoteOutbound(serverId?: string, db: Database = this.db): Promise<Delegation[]> {
+    const rows =
+      serverId === undefined
+        ? await db
+            .prepare(
+              `select * from delegations where remote_direction = 'outbound' and status in ${ACTIVE_SQL} order by created_at, id`,
+            )
+            .all()
+        : await db
+            .prepare(
+              `select * from delegations where remote_direction = 'outbound' and remote_server_id = ? and status in ${ACTIVE_SQL} order by created_at, id`,
+            )
+            .all(serverId);
+    return (rows as DelegationRow[]).map(rowToDelegation);
+  }
+
+  /**
+   * 某个主体发起的活跃远程 outbound 行（按源会话 owner_principal_id 归属过滤）：
+   * 多客户端 / 团队端对账时只处理当前成员自己的远程委派，单用户（owner=NULL）不命中。
+   */
+  async listActiveRemoteOutboundForPrincipal(
+    principalId: string,
+    db: Database = this.db,
+  ): Promise<Delegation[]> {
+    const rows = (await db
+      .prepare(
+        `select d.* from delegations d
+           join conversations c on c.id = d.from_conversation_id
+          where d.remote_direction = 'outbound' and d.status in ${ACTIVE_SQL}
+            and c.owner_principal_id = ?
+          order by d.created_at, d.id`,
+      )
+      .all(principalId)) as DelegationRow[];
+    return rows.map(rowToDelegation);
   }
 
   /** Non-terminal delegations touching a conversation on either side (lifecycle). */

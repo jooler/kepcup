@@ -1006,6 +1006,7 @@ describe('listVisibleBots（跨实例 Bot 发现）', () => {
         responsibilities: '职责',
         butler: false,
         source: '团队A',
+        server: aHash,
       },
     ]);
   });
@@ -1037,6 +1038,7 @@ describe('listVisibleBots（跨实例 Bot 发现）', () => {
         responsibilities: '职责',
         butler: true,
         source: 'http://127.0.0.1:8643/',
+        server: serverHash,
       },
     ]);
     expect(harness.openLog).toHaveLength(1);
