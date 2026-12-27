@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { REAL_BROWSER_EXTENSION_ID } from '@kepcup/shared';
+import { REAL_BROWSER_EXTENSION_FALLBACK_VERSION } from './real-browser-relay.js';
 
 /**
  * Chrome MV3 扩展静态校验（docs/design/69-real-browser-driver.md）：
@@ -110,5 +111,56 @@ describe('Chrome MV3 extension', () => {
     expect(popup).toContain('kc.borrow');
     expect(popup).toContain('kc.release');
     expect(popup).toContain('kc.reset');
+  });
+
+  test('relay fallback extension version stays in sync with manifest.json', () => {
+    const manifest = JSON.parse(read('manifest.json')) as Record<string, unknown>;
+    expect(REAL_BROWSER_EXTENSION_FALLBACK_VERSION).toBe(manifest['version']);
+  });
+
+  test('popup.css defines every referenced color variable in both light and dark blocks', () => {
+    const css = read('popup.css');
+    const lightMatch = /:root\s*\{([^}]*)\}/u.exec(css);
+    expect(lightMatch, 'light :root block').not.toBeNull();
+    const darkMatch =
+      /@media\s*\(\s*prefers-color-scheme:\s*dark\s*\)\s*\{\s*:root\s*\{([^}]*)\}\s*\}/u.exec(css);
+    expect(darkMatch, 'dark :root block').not.toBeNull();
+    const lightBlock = lightMatch?.[0] ?? '';
+    const darkBlock = darkMatch?.[0] ?? '';
+
+    function parseVars(block: string): Map<string, string> {
+      const inner = /:root\s*\{([^}]*)\}/u.exec(block)?.[1] ?? '';
+      const vars = new Map<string, string>();
+      for (const part of inner.split(';')) {
+        const trimmed = part.trim();
+        if (!trimmed.startsWith('--')) continue; // 非自定义属性（color-scheme / font-*）不参与校验
+        const decl = /^(--[a-z0-9-]+)\s*:\s*(.+)$/iu.exec(trimmed);
+        expect(decl, `自定义属性声明：${trimmed}`).not.toBeNull();
+        expect(vars.has(decl?.[1] ?? ''), `重复声明 ${decl?.[1] ?? ''}`).toBe(false);
+        vars.set(decl?.[1] ?? '', (decl?.[2] ?? '').trim());
+      }
+      return vars;
+    }
+
+    const lightVars = parseVars(lightBlock);
+    const darkVars = parseVars(darkBlock);
+    expect(lightVars.size).toBeGreaterThan(0);
+    expect([...darkVars.keys()].sort()).toEqual([...lightVars.keys()].sort());
+
+    // 变量声明块之外：只能引用变量，不能出现字面量颜色。
+    const rest = css.replace(lightBlock, '').replace(darkBlock, '');
+    expect(rest).not.toMatch(/#[0-9a-f]{3,8}\b/iu);
+    expect(rest).not.toMatch(/\b(?:rgba?|hsla?)\s*\(/iu);
+
+    const used = new Set([...rest.matchAll(/var\((--[a-z0-9-]+)\)/giu)].map((m) => m[1] ?? ''));
+    expect(used.size).toBeGreaterThan(0);
+    for (const name of used) {
+      expect(lightVars.has(name), `亮色缺少 ${name}`).toBe(true);
+      expect(darkVars.has(name), `暗色缺少 ${name}`).toBe(true);
+    }
+    // 反向：已声明的变量都应被用到（避免留下死变量）。
+    for (const name of lightVars.keys()) {
+      expect(used.has(name), `${name} 未被引用`).toBe(true);
+    }
   });
 });

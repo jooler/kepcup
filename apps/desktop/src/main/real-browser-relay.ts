@@ -35,6 +35,12 @@ const AUTH_TIMEOUT_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 const PAIRING_CODE_PREFIX = 'kepcup';
 
+/**
+ * 扩展未上报 version 时的回退版本号：与 `infra/chrome-extension/manifest.json` 的
+ * `version` 保持一致（`real-browser-extension.test.ts` 有静态守卫比对两者）。
+ */
+export const REAL_BROWSER_EXTENSION_FALLBACK_VERSION = '0.1.1';
+
 interface PersistedToken {
   tokenHash: string;
 }
@@ -325,7 +331,7 @@ export class RealBrowserRelay {
     const version =
       typeof payload['version'] === 'string' && payload['version'].length > 0
         ? payload['version'].slice(0, 40)
-        : '0.1.0';
+        : REAL_BROWSER_EXTENSION_FALLBACK_VERSION;
     const code = typeof payload['code'] === 'string' ? payload['code'] : null;
     const token = typeof payload['token'] === 'string' ? payload['token'] : null;
 

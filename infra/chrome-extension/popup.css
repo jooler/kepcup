@@ -1,5 +1,6 @@
 /* 明暗两套配色统一由变量管理（:root + prefers-color-scheme: dark），
-   基础规则只引用变量，避免层叠顺序让亮色规则覆盖暗色规则。 */
+   基础规则只引用变量，避免层叠顺序让亮色规则覆盖暗色规则。
+   对比度基线：正文 / 按钮文字 / 禁用态 ≥ 4.5:1，边框与焦点环 ≥ 3:1（WCAG 1.4.3 / 1.4.11）。 */
 :root {
   color-scheme: light dark;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -8,19 +9,28 @@
   --bg: #f7f7f8;
   --fg: #1c1c1e;
   --card-bg: #ffffff;
-  --card-border: #e2e2e4;
+  --card-border: #8e8e93;
   --input-bg: #ffffff;
-  --input-border: #cfcfd2;
+  --input-border: #8a8a8e;
   --input-fg: #1c1c1e;
   --placeholder: #6e6e73;
   --secondary-bg: #e5e7eb;
+  --secondary-hover-bg: #d1d5db;
+  --secondary-active-bg: #c4c8cc;
   --secondary-fg: #1c1c1e;
-  --item-border: rgba(60, 60, 67, 0.25);
+  --item-border: #8e8e93;
   --error: #c62828;
   --primary-bg: #2563eb;
+  --primary-hover-bg: #1d4ed8;
+  --primary-active-bg: #1e40af;
   --primary-fg: #ffffff;
   --danger-bg: #b91c1c;
+  --danger-hover-bg: #991b1b;
+  --danger-active-bg: #7f1d1d;
   --danger-fg: #ffffff;
+  --disabled-bg: #e5e7eb;
+  --disabled-fg: #5b5b61;
+  --focus-ring: #2563eb;
   --scrollbar-thumb: rgba(60, 60, 67, 0.3);
 }
 
@@ -29,19 +39,28 @@
     --bg: #1c1c1e;
     --fg: #f2f2f7;
     --card-bg: #2c2c2e;
-    --card-border: #3a3a3c;
+    --card-border: #7a7a80;
     --input-bg: #1c1c1e;
-    --input-border: #48484a;
+    --input-border: #7a7a80;
     --input-fg: #f2f2f7;
-    --placeholder: #98989f;
+    --placeholder: #a1a1a6;
     --secondary-bg: #3a3a3c;
+    --secondary-hover-bg: #48484a;
+    --secondary-active-bg: #545458;
     --secondary-fg: #f2f2f7;
-    --item-border: rgba(235, 235, 245, 0.2);
+    --item-border: #7a7a80;
     --error: #ff6b6b;
     --primary-bg: #2563eb;
+    --primary-hover-bg: #1d4ed8;
+    --primary-active-bg: #1e40af;
     --primary-fg: #ffffff;
     --danger-bg: #dc2626;
+    --danger-hover-bg: #b91c1c;
+    --danger-active-bg: #991b1b;
     --danger-fg: #ffffff;
+    --disabled-bg: #3a3a3c;
+    --disabled-fg: #b0b0b5;
+    --focus-ring: #60a5fa;
     --scrollbar-thumb: rgba(235, 235, 245, 0.28);
   }
 }
@@ -133,15 +152,6 @@ button {
   white-space: nowrap;
 }
 
-button:hover {
-  opacity: 0.92;
-}
-
-button:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
 button.secondary {
   background: var(--secondary-bg);
   color: var(--secondary-fg);
@@ -155,6 +165,44 @@ button.small {
 button.danger {
   background: var(--danger-bg);
   color: var(--danger-fg);
+}
+
+/* hover / active 只作用于可用按钮，并改用显式配色（不靠 opacity 叠加，避免对比度下降）。 */
+button:not(:disabled):hover {
+  background: var(--primary-hover-bg);
+}
+
+button:not(:disabled):active {
+  background: var(--primary-active-bg);
+}
+
+button.secondary:not(:disabled):hover {
+  background: var(--secondary-hover-bg);
+}
+
+button.secondary:not(:disabled):active {
+  background: var(--secondary-active-bg);
+}
+
+button.danger:not(:disabled):hover {
+  background: var(--danger-hover-bg);
+}
+
+button.danger:not(:disabled):active {
+  background: var(--danger-active-bg);
+}
+
+/* 禁用态放在各变体之后覆盖背景 / 前景，专用配色保证明暗两套都 ≥ 4.5:1。 */
+button:disabled {
+  background: var(--disabled-bg);
+  color: var(--disabled-fg);
+  cursor: default;
+}
+
+button:focus-visible,
+input[type='text']:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .bots {
