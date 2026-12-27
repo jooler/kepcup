@@ -31,6 +31,7 @@
     EXCHANGE_ROW_GAP_CLASS,
     isExchangeConversation,
   } from './exchange-message';
+  import { leftAvatarSpacerClass } from './message-avatar-column';
   import { messageVisibility, type DisplayMessage } from '$lib/stores/message-visibility.svelte';
 
   /**
@@ -54,8 +55,13 @@
   } = $props();
 
   const session = getChatSession();
-  /** Bot↔Bot 会话：非消息行元素也要让出头像列（与 ChatMessageRow 同一 flex 结构）。 */
+  /** Bot↔Bot 会话：右侧头像列只属于交换会话（右对齐的 IM 卡 / 派发卡镜像用）。 */
   const exchangeChat = $derived(isExchangeConversation(session.view?.conversation));
+  /**
+   * 非消息行元素左侧要用的头像占位类（与 ChatMessageRow 同一 flex 结构 +
+   * gap-2）：Bot↔Bot 40px（size-10）、项目组 28px（size-7）；单聊 / 卡片为 null。
+   */
+  const avatarSpacerClass = $derived(leftAvatarSpacerClass(session.view?.conversation));
   const hiddenBot = $derived(
     message.senderType === 'bot' &&
       messageVisibility.isHidden(session.source, message.conversationId, message.id),
@@ -249,6 +255,12 @@
   );
 </script>
 
+{#snippet avatarSpacer()}
+  {#if avatarSpacerClass !== null}
+    <div class={avatarSpacerClass} aria-hidden="true"></div>
+  {/if}
+{/snippet}
+
 {#snippet exchangeAvatarSpacer()}
   {#if exchangeChat}
     <div class={EXCHANGE_AVATAR_SPACER_CLASS} aria-hidden="true"></div>
@@ -263,25 +275,25 @@
   <!-- 跨 Bot 委派卡（D71 v2）：药丸左对齐；点击「查看详情」打开交换会话详情。
        存量结果卡（v1）是宽卡，同样与其他信息卡一样左对齐。 -->
   <div class="flex {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="card-message">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <DelegationCard cardType={delegationCard.cardType} delegationId={delegationCard.delegationId} />
   </div>
 {:else if appUiCard !== null}
   <!-- D73 P3 MCP Apps 界面卡片：居中信息卡，内含沙箱 iframe -->
   <div class="flex {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="card-message">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <McpAppCard messageId={appUiCard.messageId} card={appUiCard.card} />
   </div>
 {:else if widgetCard !== null}
   <!-- D81 Bot 自制交互组件卡：居中信息卡，审查态 + 沙箱 iframe -->
   <div class="flex {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="card-message">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <BotWidgetCard messageId={widgetCard.messageId} card={widgetCard.card} />
   </div>
 {:else if presentCard !== null}
   <!-- D87 P4 L1 声明式展示卡：表格 / 图表 / 指标 / 步骤 / 时间线 / 对比 -->
   <div class="flex {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="card-message">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <PresentCard
       card={presentCard}
       messageId={message.id}
@@ -292,7 +304,7 @@
 {:else if watchCard !== null}
   <!-- W7 监看卡：信息卡；提醒卡带变化摘要 -->
   <div class="flex {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="card-message">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <WatchCard
       watchId={watchCard.watchId}
       watchEvent={watchCard.watchEvent}
@@ -303,7 +315,7 @@
   </div>
 {:else if mailCard !== null}
   <div class="flex {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="card-message">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <MailCard
       accountId={mailCard.accountId}
       summary={mailCard.summary}
@@ -324,19 +336,19 @@
 {:else if taskCardId !== null}
   <!-- D75 任务卡：信息卡，居中；进行中可取消，失败可重试，取消后附改动摘要 -->
   <div class="flex {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="card-message">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <TaskCard taskId={taskCardId} />
   </div>
 {:else if isResolutionCard}
   <!-- T9 决议卡（62.09）：宿主卡消息，宽卡；签署按钮按调用者身份显隐 -->
   <div class="flex {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="card-message">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <ResolutionCard {message} />
   </div>
 {:else if isCard}
   <!-- 留在消息流里的审批卡（导入、安装、移交等）。中途权限弹窗只在 dock。 -->
   <div class="flex {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="card-message">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     {#if cardApproval}
       <div class="chat-flow-width w-full">
         <ApprovalCard approval={cardApproval} variant="folded" />
@@ -350,40 +362,40 @@
 {:else if isSetupQuestion}
   <!-- 初始化访谈问题卡：与 bot 消息同一左缘（单聊无头像列） -->
   <div class="flex w-full {EXCHANGE_ROW_GAP_CLASS} py-1">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <SetupQuestionCard {message} {merge} />
   </div>
 {:else if isSetupPath}
   <!-- 访谈工作目录卡（19/D59）：与访谈卡同形同左缘 -->
   <div class="flex w-full {EXCHANGE_ROW_GAP_CLASS} py-1">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <SetupPathCard {message} />
   </div>
 {:else if isTaskQuestion}
   <div class="flex w-full {EXCHANGE_ROW_GAP_CLASS} py-1">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <TaskQuestionCard {message} />
   </div>
 {:else if isConversationQuestion}
   <!-- 对话提问：消息列表里的 Bot 侧条目（与初始化访谈卡同形，不是弹层） -->
   <div class="flex w-full {EXCHANGE_ROW_GAP_CLASS} py-1">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <ConversationQuestionCard {message} {merge} />
   </div>
 {:else if isRouteCard}
   <div class="flex w-full {EXCHANGE_ROW_GAP_CLASS} py-1">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <RouteCard {message} />
   </div>
 {:else if isTriggerCard}
   <!-- D146 触发器卡（cardType `trigger`）：信息卡，按触发器行实时重绘 -->
   <div class="flex {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="card-message">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <TriggerCard {message} />
   </div>
 {:else if isScheduleCard}
   <div class="flex w-full {EXCHANGE_ROW_GAP_CLASS} py-1">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <ScheduleCard {message} />
   </div>
 {:else if isWorkbenchDispatch}
@@ -397,25 +409,25 @@
   </div>
 {:else if isHandoverNote}
   <div class="flex w-full {EXCHANGE_ROW_GAP_CLASS} py-1">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <HandoverNoteCard {message} />
   </div>
 {:else if isSettingCard}
   <div class="flex w-full {EXCHANGE_ROW_GAP_CLASS} py-1">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <SettingCard {message} />
   </div>
 {:else if isEpisodePaused}
   <!-- 协作暂停卡：系统信息卡，与 Bot 消息同列左对齐，按钮在组件内 -->
   <div class="flex w-full {EXCHANGE_ROW_GAP_CLASS} py-1">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <EpisodePausedCard {message} />
   </div>
 {:else if isSettingResolved}
   <!-- setting_card_resolved：唤醒 Bot 的内部事件，不显示 -->
 {:else if isSystem}
   <div class="flex w-full items-start {EXCHANGE_ROW_GAP_CLASS} py-1" data-testid="system-message">
-    {@render exchangeAvatarSpacer()}
+    {@render avatarSpacer()}
     <span class="chat-flow-width rounded-full bg-muted px-3 py-0.5 text-xs text-muted-foreground">
       {'text' in message.content ? message.content.text : ''}
     </span>

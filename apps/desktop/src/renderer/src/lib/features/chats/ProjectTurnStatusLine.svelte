@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t, listSeparator } from '$lib/i18n';
   import { chat } from '$lib/stores/chat.svelte';
+  import { COMPACT_AVATAR_SPACER_CLASS } from './message-avatar-column';
 
   let { conversationId }: { conversationId: string } = $props();
 
@@ -27,10 +28,12 @@
 
 {#if visible}
   <div
-    class="flex chat-flow-width items-center gap-2 py-1 text-xs text-muted-foreground"
+    class="chat-flow-width flex items-center gap-2 py-1 text-xs text-muted-foreground"
     data-testid="project-turn-status"
     data-phase={turn?.phase}
   >
+    <!-- 项目组消息左侧都有 28px 头像列：状态行与上方气泡左缘对齐。 -->
+    <div class={COMPACT_AVATAR_SPACER_CLASS} aria-hidden="true"></div>
     {#if turn?.phase === 'routing'}
       <span class="animate-pulse">{t('turn.routing')}</span>
     {:else if queueNames.length > 0}
