@@ -574,6 +574,19 @@ function notesRules(isTurn: boolean): string {
 }
 
 /**
+ * 任务执行 Loop 专属的全局提示词（用户 2026-12-27 要求）：只在任务轮注入（对话轮
+ * 不注入），所有任务轮默认都带——代码中直接往数组里加一行即可追加一条，对所有 Bot /
+ * 所有任务生效，不需要改模板。ACP 外部智能体只跑任务，也注入同一份。
+ *
+ * 文案要自包含；点名某个不一定在工具面上的工具时必须写成条件式（例如 codemode 只在
+ * 内置引擎任务 run 且 Bot 开关 `runtime.codemode_enabled` 打开时注册，外部智能体任务、
+ * 关闭开关的 Bot 都没有该工具）。
+ */
+export const TASK_LOOP_GLOBAL_PROMPT = [
+  '优先使用 codemode：本轮工具面提供 codemode 工具时，需要调用工具的工作优先用 codemode 脚本批量 / 链式完成（一次脚本能做完的不要拆成多次单独的工具调用）；没有 codemode 工具时忽略本条，按常规方式调用工具。',
+].join('\n');
+
+/**
  * D151 P3「反查与提示词」：上下文被压缩过（有 `<summary>` / 压缩区间）时，回答
  * 历史细节先反查原文，不凭摘要编造。**静态文案**、对话轮与任务轮同一份（不随
  * 每轮变化，不进 `<run_context>`，不破坏 P0.5 的前缀稳定）；只在
@@ -1413,6 +1426,9 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     // 工具面不同（没有 present / create_skill 等）。
     section('communication_principles', COMMUNICATION_PRINCIPLES),
     section('notes', notesRules(isTurn)),
+    // 任务执行 Loop 专属全局提示词（用户 2026-12-27 要求）：只在任务轮注入，
+    // 所有任务轮默认都带；往 TASK_LOOP_GLOBAL_PROMPT 数组加一行即可追加。
+    section('task_loop_rules', isTurn ? '' : TASK_LOOP_GLOBAL_PROMPT),
     // D151 P3：压缩历史的反查规则（静态文案，两个 loop 同源；只在两个消息查询
     // 工具都注册时出现，工具被策略拒掉时不点名）。
     section(
@@ -1957,6 +1973,9 @@ export function buildAgentSessionPrompt(input: AgentSessionPromptInput): string 
     ),
     section('tool_policy', buildAgentToolPolicy(tools)),
     section('file_handling', map(agentFileHandling(tools.toolNames))),
+    // 任务执行 Loop 专属全局提示词（外部智能体只跑任务，同样注入；文案自带
+    // 「没有 codemode 工具时忽略」的条件式措辞）。
+    section('task_loop_rules', TASK_LOOP_GLOBAL_PROMPT),
     // D151 P3：压缩历史的反查规则（与内置路径同一份静态文案）。外部智能体的
     // 工具按能力包经宿主 MCP 桥注入，core 包必选；被宿主策略拒掉任一工具时
     // `toolNames` 里就没有它，规则整段不出现（工具名经 map 换成 Agent 的写法）。
