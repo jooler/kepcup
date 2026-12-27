@@ -9,6 +9,8 @@ import {
   teamRemoteDelegateOutputSchema,
   teamRemoteDelegateStatusInputSchema,
   teamRemoteDelegationStatusItemSchema,
+  teamRemoteMessageInputSchema,
+  teamRemoteMessageOutputSchema,
 } from '../domain/team-directory.js';
 import {
   teamBootstrapSchema,
@@ -144,6 +146,8 @@ export const TEAM_RPC_METHODS = [
   'team.bots.localBots.report',
   'team.bots.localDelegations.pending',
   'team.bots.localDelegations.report',
+  // 跨实例自由对话（双向 message_bot）：成员 RPC 把消息写入隐藏配对会话并唤醒团队 Bot。
+  'team.bots.remoteMessage',
 ] as const satisfies readonly string[];
 export type TeamRpcMethodName = (typeof TEAM_RPC_METHODS)[number];
 
@@ -719,6 +723,16 @@ export const teamRpcMethodSchemas = {
   'team.bots.localDelegations.report': {
     input: teamLocalDelegationReportInputSchema,
     output: okOutput,
+  },
+
+  /**
+   * 跨实例自由对话（本地 Bot → 团队 Bot，`message_bot`）：目标按 caller 可见性
+   * 校验（不可见与不存在同错），消息落在双方隐藏配对会话并按 `bot_chat` 唤醒团队
+   * Bot；不建委派行、无药丸、无结果回执。
+   */
+  'team.bots.remoteMessage': {
+    input: teamRemoteMessageInputSchema,
+    output: teamRemoteMessageOutputSchema,
   },
 } satisfies Record<TeamRpcMethodName, TeamRpcIo>;
 

@@ -35,6 +35,8 @@ import {
   teamDelegationPendingInputSchema,
   teamDelegationPendingOutputSchema,
   teamDelegationUpdateInputSchema,
+  teamMessageInboundInputSchema,
+  teamMessageInboundOutputSchema,
   LOCAL_BOTS_FIELD_MAX_CHARS,
   LOCAL_BOTS_REPORT_MAX_BOTS,
   browserControlReturnedInputSchema,
@@ -5928,6 +5930,32 @@ function createPlatformMethods(services: CoreServices): Record<string, RpcMethod
               butler: bot.systemRole === 'butler',
             })),
         };
+      },
+    },
+    // --- 跨实例自由对话平台方法（端口 B：主进程 → core）--------------------
+    'teamMessage.inbound': {
+      input: teamMessageInboundInputSchema,
+      output: teamMessageInboundOutputSchema,
+      handle: async (input) => {
+        if (services.orchestrator === null) {
+          throw new AppError('NOT_IMPLEMENTED', 'core services not ready');
+        }
+        const payload = input as {
+          serverHash: string;
+          targetBotId: string;
+          fromBotId: string;
+          fromBotName: string;
+          message: string;
+        };
+        await services.orchestrator.submitInboundRemoteMessage({
+          server: payload.serverHash,
+          principalId: null,
+          fromBotId: payload.fromBotId,
+          fromBotName: payload.fromBotName,
+          targetBotId: payload.targetBotId,
+          message: payload.message,
+        });
+        return { ok: true as const };
       },
     },
   };

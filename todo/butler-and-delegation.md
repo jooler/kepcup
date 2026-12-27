@@ -299,3 +299,14 @@ P1 地基（schema + 管家身份约束 + 存量用户 ensure）
 ## 12. 跨实例委派待办
 
 - [ ] 待 core 开始消费 `remoteRecordId` 时，再补 `teamRemoteDelegationStatusItemSchema` 的 `localDelegationId` 并在 `#reconcileRemoteOutbound` 透传。
+
+## 13. 跨实例自由对话（message_bot 双向，2026-12-28）
+
+- [x] 核实用途：跨实例只支持 `delegate_to_bot` 是跨实例委派一期的范围裁剪（27 号 §3.11），无安全 / 技术硬性禁用理由；放开 `message_bot` 双向，`relay_to_bot` 保持仅本地
+- [x] 契约：成员 RPC `team.bots.remoteMessage`、端口 B `teamDirectory.messageBot`、平台方法 `teamMessage.inbound`、团队事件 `team.localMessage`（memberId 门控 + targetConnectionId 定向）
+- [x] core：`message_bot` 加可选 `server` 参数与远端解析；`DelegationHost.messageBot` 远端分支（隐藏配对会话 `|remote:server:<hash>` / `|remote:local:<memberId>`、`bot_chat` 熔断冷却 `bot_chat_state`、fire-and-forget）；`submitInboundRemoteMessage`（untrusted 包裹、可见性 fail-closed、`bot_chat` 唤醒、主体透传）；`chatOnlyFacade` 回话带 `server`
+- [x] 团队端：`RemoteDelegationHost.receiveMessage`（可见性 / active / 非 interviewing）、`TeamRemoteDelegationHost.sendMessage`（`server='local'`、名册定向下行）、seam hooks `message` 与 late-bound 接线
+- [x] 桌面主进程：`TeamServers.remoteMessageBot` / `#handleLocalMessageEvent`、`team-directory-methods` 端口 B 方法、bridge 事件白名单加 `team.localMessage`
+- [x] 文档同步：设计 27 号 §3.10 / §3.11、发布说明 v0.6.32、本清单
+- [x] 测试：核心 outbound / inbound / 歧义指定 server / 可见性 fail-closed / untrusted / chatOnly 回话 / 熔断冷却 / listPairs 隐藏；团队端 RPC + 回话定向下行；桌面主进程事件与 RPC 转发；shared 契约
+- [x] 取舍：对端已接受后的上行投递为 fire-and-forget（无离线队列 / 重试 / 回执）；目标不可见 / 离线 / 不存在在解析或投递时立即返回工具错误

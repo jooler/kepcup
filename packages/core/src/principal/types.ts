@@ -135,6 +135,19 @@ export interface RemoteDelegationCancelInput {
   remoteDelegationId?: string;
 }
 
+/** 跨实例自由对话（`message_bot`）发送入参：无账本、无回执，只负责送达。 */
+export interface RemoteMessageInput {
+  peer: RemoteDelegationPeer;
+  from: { botId: string; name: string };
+  message: string;
+  /** 归属主体（团队端 = 发起成员；桌面端单用户为 null）。 */
+  principalId: string | null;
+}
+
+export interface RemoteMessageResult {
+  botName?: string;
+}
+
 export interface RemoteDelegationOutcomeInput {
   /** 远端寻址键（桌面端 = 团队服务器 serverHash；团队端 = `'local'`）。 */
   server: string;
@@ -162,4 +175,6 @@ export interface RemoteDelegationSeam {
   submit(input: RemoteDelegationSubmitInput): Promise<RemoteDelegationSubmitResult>;
   cancel(input: RemoteDelegationCancelInput): Promise<void>;
   reportOutcome(input: RemoteDelegationOutcomeInput): Promise<void>;
+  /** 跨实例自由对话（`message_bot`）；缺省 = 宿主不支持（仅本地可用）。 */
+  message?(input: RemoteMessageInput): Promise<RemoteMessageResult>;
 }

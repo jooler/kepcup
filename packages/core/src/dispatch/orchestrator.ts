@@ -3493,6 +3493,21 @@ export class Orchestrator {
     return await this.#delegationHost.submitInboundRemote(input);
   }
 
+  /**
+   * 平台方法 `teamMessage.inbound` / 团队端成员 RPC 入站：跨实例自由对话消息
+   * （message_bot）写入隐藏配对会话并唤醒目标 Bot。
+   */
+  async submitInboundRemoteMessage(input: {
+    server: string;
+    principalId?: string | null;
+    fromBotId: string;
+    fromBotName: string;
+    targetBotId: string;
+    message: string;
+  }): Promise<{ ok: true; messageId: string }> {
+    return await this.#delegationHost.submitInboundRemoteMessage(input);
+  }
+
   /** 平台方法 `teamDelegation.inboundCancel`：远端取消入站委派（未知 requestId 静默）。 */
   async cancelInboundRemoteDelegation(
     serverHash: string,
@@ -6004,9 +6019,22 @@ export class Orchestrator {
       }
       // §4.2: the turn sees its in-flight tasks (state, queue reason) —
       // deterministic, no model call. Progress is UI-only (not in the segment).
-      const tasksSegment = isTask
-        ? buildPeerTasksSegment(await this.#taskHost.list(identity), identity.runId)
-        : buildTasksSegment(await this.#taskHost.list(identity), this.#deps.clock.now());
+      // The turn's own list is bot-wide (listAll): in-flight tasks of this
+      // conversation keep their detail rows, other conversations only add a
+      // count line (no titles). Task loops keep the same-conversation
+      // <peer_tasks> segment unchanged.
+      let tasksSegment: string;
+      if (isTask) {
+        tasksSegment = buildPeerTasksSegment(await this.#taskHost.list(identity), identity.runId);
+      } else {
+        const own = await this.#taskHost.listAll(identity);
+        const inConversation = own.filter((task) => task.currentConversation);
+        const otherInFlight = own.filter(
+          (task) =>
+            !task.currentConversation && (task.state === 'submitted' || task.state === 'running'),
+        ).length;
+        tasksSegment = buildTasksSegment(inConversation, this.#deps.clock.now(), otherInFlight);
+      }
 
       const workspacePath = workspacePathFor(this.#deps.paths, batch.botId, batch.conversationId);
       this.#deps.gateway.ensureWorkspace(identity);

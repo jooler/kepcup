@@ -47,6 +47,7 @@ describe('teamDirectory contracts（跨实例 Bot 发现）', () => {
       'teamDirectory.delegate',
       'teamDirectory.cancelDelegation',
       'teamDirectory.delegationStatus',
+      'teamDirectory.messageBot',
     ]);
     expect(rpcMethodSchemas['teamDirectory.listBots']).toBeDefined();
     expect(
@@ -112,6 +113,7 @@ describe('teamDirectory contracts（跨实例 Bot 发现）', () => {
       'team.bots.localBots.report',
       'team.bots.localDelegations.pending',
       'team.bots.localDelegations.report',
+      'team.bots.remoteMessage',
     ] as const) {
       expect(TEAM_RPC_METHODS).toContain(name);
       expect(teamRpcMethodSchemas[name]).toBeDefined();
@@ -122,13 +124,18 @@ describe('teamDirectory contracts（跨实例 Bot 发现）', () => {
       'teamDelegation.inbound',
       'teamDelegation.inboundCancel',
       'teamDelegation.localBots',
+      'teamMessage.inbound',
     ] as const) {
       expect(PLATFORM_RPC_METHODS).toContain(name);
       expect(rpcMethodSchemas[name]).toBeDefined();
       expect(APP_RPC_METHODS).not.toContain(name);
     }
     expect(TEAM_EVENT_NAMES).toEqual(
-      expect.arrayContaining(['team.remoteDelegation', 'team.localDelegation']),
+      expect.arrayContaining([
+        'team.remoteDelegation',
+        'team.localDelegation',
+        'team.localMessage',
+      ]),
     );
     expect(platformEventSchemas['platform.teamDelegation']).toBeDefined();
     expect(platformEventSchemas['platform.localBotsChanged']).toBeDefined();
@@ -163,6 +170,24 @@ describe('teamDirectory contracts（跨实例 Bot 发现）', () => {
         reason: '用户取消',
       }).success,
     ).toBe(true);
+    expect(
+      teamEventSchemas['team.localMessage'].safeParse({
+        memberId: 'mbr_1',
+        targetBotId: 'bot_local',
+        fromBotId: 'bot_team',
+        fromBotName: '团队乙',
+        message: '对齐一下',
+      }).success,
+    ).toBe(true);
+    expect(
+      teamEventSchemas['team.localMessage'].safeParse({
+        memberId: 'mbr_1',
+        targetBotId: 'bot_local',
+        fromBotId: 'bot_team',
+        fromBotName: '团队乙',
+        message: '',
+      }).success,
+    ).toBe(false);
   });
 
   it('localBots.report：不接受 memberId；200 个上限、单字段 1000、帧 256KB', () => {

@@ -32,6 +32,10 @@ import {
   teamDirectoryStatusInputSchema,
   teamDirectoryStatusOutputSchema,
   teamDirectoryListBotsOutputSchema,
+  teamDirectoryMessageBotInputSchema,
+  teamDirectoryMessageBotOutputSchema,
+  teamMessageInboundInputSchema,
+  teamMessageInboundOutputSchema,
 } from '../domain/team-directory.js';
 import { PROJECT_TITLE_MAX } from '../domain/project-title.js';
 import {
@@ -4648,6 +4652,11 @@ export const rpcMethodSchemas = {
     input: teamDirectoryStatusInputSchema,
     output: teamDirectoryStatusOutputSchema,
   },
+  // 跨实例自由对话（双向 message_bot）：正向端口 B 方法（core 经主进程调成员 RPC）。
+  'teamDirectory.messageBot': {
+    input: teamDirectoryMessageBotInputSchema,
+    output: teamDirectoryMessageBotOutputSchema,
+  },
   // 跨实例委派平台方法（端口 B，主进程 → core）：团队事件结果回写 / 重连对账 /
   // 反向请求执行与取消 / 本机 Bot 名册快照。
   'teamDelegation.update': {
@@ -4667,6 +4676,11 @@ export const rpcMethodSchemas = {
     output: okOutput,
   },
   'teamDelegation.localBots': { input: voidInput, output: teamDelegationLocalBotsOutputSchema },
+  // 跨实例自由对话（端口 B，主进程 → core）：团队事件 team.localMessage 入站。
+  'teamMessage.inbound': {
+    input: teamMessageInboundInputSchema,
+    output: teamMessageInboundOutputSchema,
+  },
 
   // W8 共享浏览器资料（renderer → core）。
   'browserProfiles.list': { input: voidInput, output: browserProfilesListOutputSchema },
@@ -4911,6 +4925,7 @@ export const TEAM_DIRECTORY_RPC_METHODS = [
   'teamDirectory.delegate',
   'teamDirectory.cancelDelegation',
   'teamDirectory.delegationStatus',
+  'teamDirectory.messageBot',
 ] as const satisfies readonly RpcMethodName[];
 
 /** Methods the MAIN process serves on port B for core's use (D87): widget preview (S2). */
@@ -5402,4 +5417,6 @@ export const PLATFORM_RPC_METHODS: readonly RpcMethodName[] = [
   'teamDelegation.inbound',
   'teamDelegation.inboundCancel',
   'teamDelegation.localBots',
+  // 跨实例自由对话平台方法（主进程 → core，收到 team.localMessage 后入站）。
+  'teamMessage.inbound',
 ];

@@ -85,6 +85,8 @@ export type {
   RemoteDelegationSubmitResult,
   RemoteDelegationCancelInput,
   RemoteDelegationOutcomeInput,
+  RemoteMessageInput,
+  RemoteMessageResult,
   RemoteDelegationSeam,
 } from './principal/types.js';
 export {

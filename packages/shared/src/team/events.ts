@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DELEGATION_TASK_MAX_CHARS } from '../constants.js';
 import { delegationIntentSchema, remoteDelegationStatusSchema } from '../domain/types.js';
 import { teamFriendRequestViewSchema, teamMemberStateSchema } from './domain.js';
 
@@ -27,6 +28,8 @@ export const TEAM_EVENT_NAMES = [
   // 跨实例委派（本地 Bot ↔ 团队服务器 Bot）：正向结果回程 / 反向请求与取消。
   'team.remoteDelegation',
   'team.localDelegation',
+  // 跨实例自由对话（双向 message_bot）：团队 Bot → 成员本机 Bot 的下行消息。
+  'team.localMessage',
 ] as const satisfies readonly string[];
 export type TeamEventName = (typeof TEAM_EVENT_NAMES)[number];
 
@@ -125,4 +128,16 @@ export const teamEventSchemas = {
       reason: z.string(),
     }),
   ]),
+
+  /**
+   * 跨实例自由对话（团队 Bot → 成员本机 Bot）下行：只定向投给名册里拥有目标本机
+   * Bot 的那条桌面连接（memberId 同时用于事件门控）。
+   */
+  'team.localMessage': z.strictObject({
+    memberId: z.string().min(1),
+    targetBotId: z.string().min(1),
+    fromBotId: z.string().min(1),
+    fromBotName: z.string().min(1),
+    message: z.string().min(1).max(DELEGATION_TASK_MAX_CHARS),
+  }),
 } satisfies Record<TeamEventName, z.ZodTypeAny>;

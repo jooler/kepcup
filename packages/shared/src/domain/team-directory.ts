@@ -313,3 +313,62 @@ export const teamRemoteDelegateStatusInputSchema = z.strictObject({
   delegationIds: z.array(z.string().min(1)).max(50),
 });
 export type TeamRemoteDelegateStatusInput = z.infer<typeof teamRemoteDelegateStatusInputSchema>;
+
+// ---------------------------------------------------------------------------
+// 跨实例自由对话（message_bot：本地 Bot ↔ 团队 Bot，双向）
+// ---------------------------------------------------------------------------
+
+/** 主进程 `teamDirectory.messageBot` 入参（桌面 core → 主进程 → 团队成员 RPC）。 */
+export const teamDirectoryMessageBotInputSchema = z.strictObject({
+  /** 目标团队服务器的 serverHash。 */
+  server: z.string().min(1),
+  botId: z.string().min(1),
+  message: z.string().min(1).max(DELEGATION_TASK_MAX_CHARS),
+  from: z.strictObject({
+    botId: z.string().min(1),
+    name: z.string().min(1),
+  }),
+});
+export type TeamDirectoryMessageBotInput = z.infer<typeof teamDirectoryMessageBotInputSchema>;
+
+/** 主进程 `teamDirectory.messageBot` 出参（透传团队端 `remoteMessage` 结果）。 */
+export const teamDirectoryMessageBotOutputSchema = z.strictObject({
+  botName: z.string(),
+});
+export type TeamDirectoryMessageBotOutput = z.infer<typeof teamDirectoryMessageBotOutputSchema>;
+
+/** `team.bots.remoteMessage` 入参（成员 RPC 不接收 memberId，身份只取连接 token）。 */
+export const teamRemoteMessageInputSchema = z.strictObject({
+  botId: z.string().min(1),
+  message: z.string().min(1).max(DELEGATION_TASK_MAX_CHARS),
+  from: z.strictObject({
+    botId: z.string().min(1),
+    name: z.string().min(1),
+  }),
+});
+export type TeamRemoteMessageInput = z.infer<typeof teamRemoteMessageInputSchema>;
+
+export const teamRemoteMessageOutputSchema = z.strictObject({
+  ok: z.literal(true),
+  botName: z.string(),
+});
+export type TeamRemoteMessageOutput = z.infer<typeof teamRemoteMessageOutputSchema>;
+
+/**
+ * 主进程 `teamMessage.inbound` 入参（端口 B，主进程 → core）：收到团队事件
+ * `team.localMessage` 后交 core 把消息写入本机隐藏配对会话并唤醒目标 Bot。
+ */
+export const teamMessageInboundInputSchema = z.strictObject({
+  /** 来源团队服务器的 serverHash。 */
+  serverHash: z.string().min(1),
+  targetBotId: z.string().min(1),
+  fromBotId: z.string().min(1),
+  fromBotName: z.string().min(1),
+  message: z.string().min(1).max(DELEGATION_TASK_MAX_CHARS),
+});
+export type TeamMessageInboundInput = z.infer<typeof teamMessageInboundInputSchema>;
+
+export const teamMessageInboundOutputSchema = z.strictObject({
+  ok: z.literal(true),
+});
+export type TeamMessageInboundOutput = z.infer<typeof teamMessageInboundOutputSchema>;

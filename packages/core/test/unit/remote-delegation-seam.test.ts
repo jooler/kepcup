@@ -46,11 +46,18 @@ describe('createDesktopRemoteDelegationSeam', () => {
   let delegateCalls: DelegateInput[] = [];
   let cancelCalls: Array<{ server: string; delegationId: string }> = [];
   let outcomes: Outcome[] = [];
+  let messageCalls: Array<{
+    server: string;
+    botId: string;
+    message: string;
+    from: { botId: string; name: string };
+  }> = [];
 
   const make = () => {
     delegateCalls = [];
     cancelCalls = [];
     outcomes = [];
+    messageCalls = [];
     return createDesktopRemoteDelegationSeam({
       directory: {
         listBots,
@@ -64,6 +71,10 @@ describe('createDesktopRemoteDelegationSeam', () => {
         },
         cancelDelegation: async (input) => {
           cancelCalls.push(input);
+        },
+        messageBot: async (input) => {
+          messageCalls.push(input);
+          return { botName: '团队甲' };
         },
       },
       onOutcome: (payload) => outcomes.push(payload),
@@ -167,6 +178,22 @@ describe('createDesktopRemoteDelegationSeam', () => {
         resultExcerpt: '结果',
       },
     ]);
+
+    const messaged = await seam.message!({
+      peer: { server: 'srv_a', serverName: '团队A', botId: 'bot_x', name: '团队甲' },
+      from: { botId: 'bot_a', name: '甲' },
+      message: '对齐一下',
+      principalId: null,
+    });
+    expect(messaged).toEqual({ botName: '团队甲' });
+    expect(messageCalls).toEqual([
+      {
+        server: 'srv_a',
+        botId: 'bot_x',
+        message: '对齐一下',
+        from: { botId: 'bot_a', name: '甲' },
+      },
+    ]);
   });
 
   it('submit / cancel 以成员调用保留 this（类实例私有字段依赖）', async () => {
@@ -246,6 +273,14 @@ describe('createDesktopRemoteDelegationSeam', () => {
     await expect(seam.cancel({ server: 'srv_a', requestId: 'r' })).rejects.toMatchObject({
       code: 'TEAM_DIRECTORY_UNAVAILABLE',
     });
+    await expect(
+      seam.message!({
+        peer: { server: 'srv_a', serverName: '团队A', botId: 'bot_x', name: 'X' },
+        from: { botId: 'a', name: 'A' },
+        message: 'm',
+        principalId: null,
+      }),
+    ).rejects.toMatchObject({ code: 'TEAM_DIRECTORY_UNAVAILABLE' });
   });
 });
 
@@ -264,6 +299,10 @@ describe('createTeamRemoteDelegationSeam', () => {
         },
         reportOutcome: async (input) => {
           calls.push(['reportOutcome', input]);
+        },
+        message: async (input) => {
+          calls.push(['message', input]);
+          return { botName: '成员本机甲' };
         },
       },
     };
@@ -349,5 +388,13 @@ describe('createTeamRemoteDelegationSeam', () => {
         { server: 'local', requestId: 'req_1', status: 'failed', errorText: '本机 Bot 不存在' },
       ],
     ]);
+    const messageInput = {
+      peer: { server: 'local', serverName: '本机', botId: 'bot_member', name: '成员本机甲' },
+      from: { botId: 'bot_team', name: '团队乙' },
+      message: '对齐一下',
+      principalId: 'mbr_1',
+    };
+    await expect(seam.message!(messageInput)).resolves.toEqual({ botName: '成员本机甲' });
+    expect(calls.at(-1)).toEqual(['message', messageInput]);
   });
 });
