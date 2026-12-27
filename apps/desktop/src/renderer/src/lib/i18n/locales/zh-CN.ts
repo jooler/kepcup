@@ -3445,7 +3445,7 @@ export const zhCN = {
   'browserReal.saveFailed': '保存失败：{error}',
   'browserReal.installExtension': '从 Edge 扩展商店安装',
   'browserReal.installExtensionHint':
-    '打开 Microsoft Edge 加载项商店安装扩展；安装后打开扩展弹窗粘贴配对码完成配对。',
+    '打开 Microsoft Edge 加载项商店安装扩展；Chrome 用户可等待 Chrome 应用商店上架，或在 chrome://extensions 开启开发者模式加载本地扩展；安装后打开扩展弹窗粘贴配对码完成配对。',
   'browserReal.installExtensionFailed': '无法打开扩展商店链接，请手动访问：{url}',
   'browserReal.relay': '本地 relay（仅 127.0.0.1）',
   'browserReal.relayNotStarted': '未启动（首次配对或使用时才启动）',

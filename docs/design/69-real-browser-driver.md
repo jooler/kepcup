@@ -37,8 +37,8 @@ core 工具层 (packages/core/src/tools/browser.ts，9 个 browser_* 不变)
     内网 / 链路本地 / 云元数据拦截，loopback 仅绑定 workdir 的对话可访问）。
 - 卡片：`apps/desktop/src/renderer/src/lib/features/settings/BrowserRealSection.svelte`
   （设置页 `browser` 分区锚点 `browser-real` + 对话内设置卡 `card: 'browser-real'`），
-  含开关、安装浏览器扩展按钮、本地 relay 状态 / 扩展在线信息、生成一次性配对码、重置配对、风险提示。
-  「安装浏览器扩展」经系统浏览器打开 Microsoft Edge 加载项商店详情页（`REAL_BROWSER_EXTENSION_EDGE_STORE_URL`；扩展 ID 见 §2.4）。
+  含开关、「从 Edge 扩展商店安装」按钮、本地 relay 状态 / 扩展在线信息、生成一次性配对码、重置配对、风险提示。
+  「从 Edge 扩展商店安装」经系统浏览器打开 Microsoft Edge 加载项商店详情页（`REAL_BROWSER_EXTENSION_EDGE_STORE_URL`；扩展 ID 见 §2.4）。
 - 路由：core `start.ts` 在 settings 就绪后调用 `services.browserRpc.configureDriver(...)`；
   `DeferredRpc` 每次调用实时读设置：
   - 交互方法（ensurePage / navigate / snapshot / click / type / press / scroll / screenshot /

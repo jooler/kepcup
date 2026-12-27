@@ -3600,7 +3600,7 @@ export const enUS = {
   'browserReal.saveFailed': 'Save failed: {error}',
   'browserReal.installExtension': 'Install from Edge Add-ons',
   'browserReal.installExtensionHint':
-    'Install the extension from the Microsoft Edge Add-ons store; then open the extension popup and paste the pairing code to pair.',
+    'Install the extension from the Microsoft Edge Add-ons store; Chrome users can wait for the Chrome Web Store listing, or load the local extension in developer mode at chrome://extensions; then open the extension popup and paste the pairing code to pair.',
   'browserReal.installExtensionFailed':
     'Could not open the extension store link. Open it manually: {url}',
   'browserReal.relay': 'Local relay (127.0.0.1 only)',
