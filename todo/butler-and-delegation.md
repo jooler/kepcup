@@ -310,3 +310,4 @@ P1 地基（schema + 管家身份约束 + 存量用户 ensure）
 - [x] 文档同步：设计 27 号 §3.10 / §3.11、发布说明 v0.6.32、本清单
 - [x] 测试：核心 outbound / inbound / 歧义指定 server / 可见性 fail-closed / untrusted / chatOnly 回话 / 熔断冷却 / listPairs 隐藏；团队端 RPC + 回话定向下行；桌面主进程事件与 RPC 转发；shared 契约
 - [x] 取舍：对端已接受后的上行投递为 fire-and-forget（无离线队列 / 重试 / 回执）；目标不可见 / 离线 / 不存在在解析或投递时立即返回工具错误
+- [x] 复审修复（2 P2 + 6 P3）：团队端 `receiveMessage` 来源校验（发送方必须是 caller 已上报的本机 Bot，名称以名册名片为准，否则 `FORBIDDEN`）；来源字段长度上限（botId ≤ 200 / name ≤ 100）；`from_bot` neutralize + `buildTriggerSegment` 属性值与宿主说明转义；`enforce:false` 超限 hop 截断记账；跨实例发送成功后才提交熔断跳数（`dryRun` 预检）；同 id 跨实例互发放开（只在命中本地目标时拒绝「给自己发消息」）

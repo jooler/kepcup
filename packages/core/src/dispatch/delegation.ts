@@ -1094,7 +1094,6 @@ export class DelegationHost implements DelegationToolFacade {
       };
     }
     const toBotId = input.botId.trim();
-    if (toBotId === fromBotId) return { ok: false, message: '不能给自己发消息' };
     const serverRaw = input.server?.trim();
     const server = serverRaw !== undefined && serverRaw.length > 0 ? serverRaw : undefined;
     const resolved = await this.#resolveTarget(identity, toBotId, server);
@@ -1105,6 +1104,11 @@ export class DelegationHost implements DelegationToolFacade {
       return { ok: false, message: `${resolved.name} 还在初始化访谈中，暂时不能接收消息` };
     }
     if (resolved.kind === 'error') return { ok: false, message: resolved.message };
+    // 「不能给自己发消息」只在解析命中本地目标时拒绝：本地与远端 Bot 同 id 时
+    // （去重键是 server + id）仍可跨实例互发。
+    if (resolved.kind === 'local' && resolved.bot.id === fromBotId) {
+      return { ok: false, message: '不能给自己发消息' };
+    }
     if (resolved.kind === 'remote') {
       return await this.#messageBotRemote(identity, {
         fromBotId,
@@ -1201,7 +1205,12 @@ export class DelegationHost implements DelegationToolFacade {
     const scope = remoteChatScope(peer.server, principalId);
     const pairKey = pairConversationKey(fromBotId, peer.botId, null, scope);
     const now = this.#deps.clock.now();
-    const gate = await this.#reserveBotChatHop(pairKey, fromBotId, now, { enforce: true });
+    // 先预检（不写状态）：暂停 / 超限就地处理；跨实例投递可能失败（离线、超时），
+    // 往返计数在发送成功后再提交，免得失败也白耗配额甚至推进冷却。
+    const gate = await this.#reserveBotChatHop(pairKey, fromBotId, now, {
+      enforce: true,
+      dryRun: true,
+    });
     if (gate.blocked === 'paused') {
       const minutes = Math.max(1, Math.ceil(((gate.pausedUntil ?? now) - now) / 60_000));
       return {
@@ -1209,13 +1218,15 @@ export class DelegationHost implements DelegationToolFacade {
         message: `你和 ${peerName} 的自由对话已暂停（防无限往返），约 ${minutes} 分钟后自动恢复；现在不要继续发消息。`,
       };
     }
-    // 隐藏配对会话：远端 Bot 在前、本机 Bot 在后（openPair 只把本机 id 登记为成员）。
-    const pair = await this.#openPairConversation(peer.botId, fromBotId, null, scope);
     if (gate.blocked !== null) {
+      // 确认超限：落冷却状态（与本地路径同口径），再在隐藏配对会话里写暂停事件。
+      await this.#reserveBotChatHop(pairKey, fromBotId, now, { enforce: true });
+      // 隐藏配对会话：远端 Bot 在前、本机 Bot 在后（openPair 只把本机 id 登记为成员）。
+      const pausedPair = await this.#openPairConversation(peer.botId, fromBotId, null, scope);
       const alternating = gate.blocked === 'alternating';
       const cooldownMinutes = Math.round(BOT_CHAT_COOLDOWN_MS / 60_000);
       const event = await this.#deps.messages.append({
-        conversationId: pair.id,
+        conversationId: pausedPair.id,
         senderType: 'system',
         kind: 'system_event',
         event: 'bot_chat_paused',
@@ -1223,7 +1234,7 @@ export class DelegationHost implements DelegationToolFacade {
           ? `两个员工之间的自由对话连续往返 ${BOT_CHAT_MAX_CONSECUTIVE_HOPS} 次，已自动暂停（防无限往返）；约 ${cooldownMinutes} 分钟后可恢复。`
           : `同一员工连续发送自由对话消息 ${BOT_CHAT_MAX_SAME_SENDER_STREAK} 条（对方还没有回复），已自动暂停（防刷屏）；约 ${cooldownMinutes} 分钟后可恢复。`,
       });
-      this.#deps.publish('message.created', { conversationId: pair.id, message: event });
+      this.#deps.publish('message.created', { conversationId: pausedPair.id, message: event });
       return {
         ok: false,
         message: alternating
@@ -1244,6 +1255,9 @@ export class DelegationHost implements DelegationToolFacade {
       const reason = error instanceof Error ? error.message : String(error);
       return { ok: false, message: `发给 ${peerName} 失败：${reason}` };
     }
+    // 发送成功后才提交这一跳（失败不消耗往返配额、不推进冷却）。
+    await this.#reserveBotChatHop(pairKey, fromBotId, now, { enforce: true });
+    const pair = await this.#openPairConversation(peer.botId, fromBotId, null, scope);
     const message = await this.#deps.messages.append({
       conversationId: pair.id,
       senderType: 'bot',
@@ -1332,7 +1346,7 @@ export class DelegationHost implements DelegationToolFacade {
       botId: targetBotId,
       conversationId: pair.id,
       messages: [message],
-      extraAttributes: { from_bot: fromBotName, bot_chat: 'true' },
+      extraAttributes: { from_bot: neutralizeUntrusted(fromBotName), bot_chat: 'true' },
       reason: 'bot_chat',
       ...(principalId !== null ? { principalId } : {}),
     });
@@ -1342,13 +1356,17 @@ export class DelegationHost implements DelegationToolFacade {
   /**
    * Reserve one hop of a bot↔bot free-chat window inside an immediate transaction
    * so concurrent calls cannot slip past the breaker. `enforce: false` only records
-   * the incoming hop (cross-instance inbound already passed the sender-side breaker).
+   * the incoming hop (cross-instance inbound already passed the sender-side breaker):
+   * an over-cap hop is truncated at the cap (the counter never grows past it) and
+   * still records this sender as the last hop, without pausing the pair. `dryRun: true`
+   * only evaluates the decision (no write) so a cross-instance sender can commit its
+   * hop after the delivery succeeded.
    */
   async #reserveBotChatHop(
     pairKey: string,
     fromBotId: string,
     now: number,
-    options: { enforce: boolean },
+    options: { enforce: boolean; dryRun?: boolean },
   ): Promise<{
     blocked: 'paused' | 'alternating' | 'same_sender' | null;
     pausedUntil: number | null;
@@ -1409,8 +1427,19 @@ export class DelegationHost implements DelegationToolFacade {
           else hops = next;
         }
         if (blocked !== null) {
-          if (!options.enforce) return { blocked: null, pausedUntil: null };
+          if (!options.enforce) {
+            // 对端已过发送侧熔断：只记账不加倍封禁——hop 截断在阈值内写入并记下
+            // 本跳来源（往返交替 / 冷却后的重新计数仍准确），不写 paused_until。
+            await tx
+              .prepare(
+                'insert into bot_chat_state (pair_key, consecutive_hops, last_from_bot_id, last_at, paused_until) values (?, ?, ?, ?, null) ' +
+                  'on conflict(pair_key) do update set consecutive_hops = excluded.consecutive_hops, last_from_bot_id = excluded.last_from_bot_id, last_at = excluded.last_at, paused_until = null',
+              )
+              .run(pairKey, Math.min(hops, BOT_CHAT_MAX_CONSECUTIVE_HOPS), fromBotId, now);
+            return { blocked: null, pausedUntil: null };
+          }
           const until = now + BOT_CHAT_COOLDOWN_MS;
+          if (options.dryRun === true) return { blocked, pausedUntil: until };
           await tx
             .prepare(
               'insert into bot_chat_state (pair_key, consecutive_hops, last_from_bot_id, last_at, paused_until) values (?, ?, ?, ?, ?) ' +
@@ -1419,6 +1448,7 @@ export class DelegationHost implements DelegationToolFacade {
             .run(pairKey, 0, fromBotId, now, until);
           return { blocked, pausedUntil: until };
         }
+        if (options.dryRun === true) return { blocked: null, pausedUntil: null };
         await tx
           .prepare(
             'insert into bot_chat_state (pair_key, consecutive_hops, last_from_bot_id, last_at, paused_until) values (?, ?, ?, ?, null) ' +
@@ -1431,7 +1461,6 @@ export class DelegationHost implements DelegationToolFacade {
     );
   }
 
-  /** D157: open (or reuse) the persistent pair conversation, publishing when new. */
   /** D157: open (or reuse) the persistent pair conversation, publishing when new. */
   async #openPairConversation(
     fromBotId: string,

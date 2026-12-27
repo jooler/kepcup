@@ -43,6 +43,14 @@ export type TeamDirectoryListBotsOutput = z.infer<typeof teamDirectoryListBotsOu
 export const LOCAL_BOTS_REPORT_MAX_BOTS = 200;
 /** 名册单字段长度上限（超出由客户端截断）。 */
 export const LOCAL_BOTS_FIELD_MAX_CHARS = 1000;
+/**
+ * 跨实例消息 / 委派的来源 Bot 标识上限（`from.botId` / `fromBotId`）。
+ * 远端载荷里的来源字段会进隐藏配对会话与触发段：限定长度，避免被当作
+ * 任意长的「身份文本」注入（Bot id 实际约 30 字符）。
+ */
+export const REMOTE_BOT_ID_MAX_CHARS = 200;
+/** 跨实例消息 / 委派的来源 Bot 名称上限（Bot 名本身 ≤ 50，留余量）。 */
+export const REMOTE_BOT_NAME_MAX_CHARS = 100;
 /** `team.bots.localBots.report` 请求帧上限（字节）。 */
 export const LOCAL_BOTS_REPORT_MAX_FRAME_BYTES = 256 * 1024;
 
@@ -89,8 +97,8 @@ export const teamDirectoryDelegateInputSchema = z.strictObject({
   task: z.string().min(1).max(DELEGATION_TASK_MAX_CHARS),
   intent: delegationIntentSchema,
   from: z.strictObject({
-    botId: z.string().min(1),
-    name: z.string().min(1),
+    botId: z.string().min(1).max(REMOTE_BOT_ID_MAX_CHARS),
+    name: z.string().min(1).max(REMOTE_BOT_NAME_MAX_CHARS),
     conversationId: z.string().min(1),
   }),
   /** 幂等键 = 本地 delegation id。 */
@@ -246,8 +254,8 @@ export type TeamLocalBotsReportInput = z.infer<typeof teamLocalBotsReportInputSc
 export const teamLocalDelegationEntrySchema = z.strictObject({
   requestId: z.string().min(1),
   targetBotId: z.string().min(1),
-  fromBotId: z.string().min(1),
-  fromBotName: z.string().min(1),
+  fromBotId: z.string().min(1).max(REMOTE_BOT_ID_MAX_CHARS),
+  fromBotName: z.string().min(1).max(REMOTE_BOT_NAME_MAX_CHARS),
   fromConversationId: z.string().optional(),
   task: z.string().min(1).max(DELEGATION_TASK_MAX_CHARS),
   intent: delegationIntentSchema,
@@ -289,8 +297,8 @@ export const teamRemoteDelegateInputSchema = z.strictObject({
   task: z.string().min(1).max(DELEGATION_TASK_MAX_CHARS),
   intent: delegationIntentSchema,
   from: z.strictObject({
-    botId: z.string().min(1),
-    name: z.string().min(1),
+    botId: z.string().min(1).max(REMOTE_BOT_ID_MAX_CHARS),
+    name: z.string().min(1).max(REMOTE_BOT_NAME_MAX_CHARS),
     conversationId: z.string().min(1),
   }),
   /** 幂等键（= 发起侧本地 delegation id）：与 core 入站校验同口径。 */
@@ -325,8 +333,8 @@ export const teamDirectoryMessageBotInputSchema = z.strictObject({
   botId: z.string().min(1),
   message: z.string().min(1).max(DELEGATION_TASK_MAX_CHARS),
   from: z.strictObject({
-    botId: z.string().min(1),
-    name: z.string().min(1),
+    botId: z.string().min(1).max(REMOTE_BOT_ID_MAX_CHARS),
+    name: z.string().min(1).max(REMOTE_BOT_NAME_MAX_CHARS),
   }),
 });
 export type TeamDirectoryMessageBotInput = z.infer<typeof teamDirectoryMessageBotInputSchema>;
@@ -342,8 +350,8 @@ export const teamRemoteMessageInputSchema = z.strictObject({
   botId: z.string().min(1),
   message: z.string().min(1).max(DELEGATION_TASK_MAX_CHARS),
   from: z.strictObject({
-    botId: z.string().min(1),
-    name: z.string().min(1),
+    botId: z.string().min(1).max(REMOTE_BOT_ID_MAX_CHARS),
+    name: z.string().min(1).max(REMOTE_BOT_NAME_MAX_CHARS),
   }),
 });
 export type TeamRemoteMessageInput = z.infer<typeof teamRemoteMessageInputSchema>;
@@ -362,8 +370,8 @@ export const teamMessageInboundInputSchema = z.strictObject({
   /** 来源团队服务器的 serverHash。 */
   serverHash: z.string().min(1),
   targetBotId: z.string().min(1),
-  fromBotId: z.string().min(1),
-  fromBotName: z.string().min(1),
+  fromBotId: z.string().min(1).max(REMOTE_BOT_ID_MAX_CHARS),
+  fromBotName: z.string().min(1).max(REMOTE_BOT_NAME_MAX_CHARS),
   message: z.string().min(1).max(DELEGATION_TASK_MAX_CHARS),
 });
 export type TeamMessageInboundInput = z.infer<typeof teamMessageInboundInputSchema>;
