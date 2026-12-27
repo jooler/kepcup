@@ -67,7 +67,7 @@
   client_type / status / expires_at）、`auth_codes`（flow_id / user_id / `code_hash` 唯一 / consumed_at）、
   `otp_codes`（phone / purpose / `code_hash` / `request_id` 唯一 / attempts + max_attempts / expires_at）、
   `audit_log`（actor_type / actor_id / action / target / metadata / created_at）。
-- 管理端账号（独立体系）在步骤 D 以 `0003` 迁移补入。
+- 管理端账号（独立体系）在步骤 D 以 `0005` 迁移补入（0004 已被步骤 B 复审加固占用）。
 
 ### 3.3 登录方式
 
@@ -158,3 +158,45 @@
   身份 / 设备 / 会话 → refresh 旋转 → 重放吊销 → 登出（当前 / 全部 / 仅 refresh）→ 设备与会话吊销 →
   图形验证码流程 → 手机 / IP 限流窗口 → OTP 过期与限次 → `sv` 吊销与冻结 → 滑动 / 会话上限 →
   并发 refresh 重放 → 伪造 XFF 不生效 / 可信代理生效。
+
+### 6.1 步骤 B 复审加固（2026-12-27）
+
+- **短信发送限流并发安全（P1-1）**：`SendSMS` 把「读计数 → 判重发间隔 / 手机号与 IP 配额 / 图形验证码风控 →
+  写 `otp_codes`」放进同一事务，并对同一手机号与同一 IP 取事务级 advisory lock（按键值升序获取，避免死锁）
+  串行化；事务提交后才调用短信通道发送。发送失败（含未配置通道）时保留流水并把 `otp_codes.send_status`
+  标为 `send_failed`（成功标 `sent`），重发间隔与配额继续生效（不再删除行）。`GetLatestOTPForPhone` 排除
+  `send_failed` 行。
+- **OTP 尝试次数原子占位（P2-1）**：校验前先 `UPDATE ... SET attempts = attempts + 1 WHERE consumed_at IS NULL
+  AND expires_at > now AND attempts < max_attempts RETURNING attempts, max_attempts`（`ReserveOTPAttempt`），
+  占位失败按行现状返回 `CODE_EXPIRED` / `TOO_MANY_ATTEMPTS` / `INVALID_CODE`；并发猜测无法突破
+  `max_attempts`。`ConsumeOTPCode` 条件改为 `attempts <= max_attempts`（允许占位到上限的正确验证码完成登录）。
+- **首次登录并发建号（P3-9）**：`VerifySMS` 事务内对同一手机号取 advisory lock 串行化 `CreateUser` /
+  `CreateIdentity`；另对唯一键冲突（23505）兜底重试一次，避免并发首登返回 500。
+- **图形验证码试答限次与 IP 绑定（P2-2）**：`captcha_challenges` 新增 `attempts` / `max_attempts`
+  （`KEPCUP_SERVER_CAPTCHA_MAX_ATTEMPTS` 默认 5）；答案错误或请求 IP 与获取挑战时 IP 不一致都计一次失败尝试，
+  达到上限即整张挑战作废（`consumed_at`），需重新获取；按 IP 的图形验证码小时频次改为「新建挑战 + 失败尝试」
+  事件合计（`CAPTCHA_RATE_LIMITED` + `Retry-After`），校验与创建都在事务内用 IP advisory lock 串行化。
+- **契约偏差注明（P2-3）**：`SmsSendRequest.purpose` 的 `bind` 保留在 enum（契约稳定），但在 OpenAPI 描述、
+  `sendSmsCode` 错误列表与 `UNSUPPORTED_PURPOSE` 中写明「步骤 C 实现前返回 400」；`UpdateMeRequest` 的
+  `avatarUrl` / `bio` 注明当前 `null` 等价于「未传」、无法清空（清空语义待后续三态类型设计）。
+- **通用错误响应补入契约（P3-10）**：新增 component responses `PayloadTooLarge`（413 `PAYLOAD_TOO_LARGE`，
+  带请求体的端点）、`BadGateway`（502 `SMS_SEND_FAILED`，仅 `sendSmsCode`）、`ServiceUnavailable`
+  （503 `SERVICE_UNAVAILABLE`）、`GatewayTimeout`（504 `TIMEOUT`），并在 info.description 说明 500 `INTERNAL`；
+  `refreshToken` / `logout` 补 400 `BadRequest`。
+- **登出可选鉴权降级（P3-1）**：`/auth/logout` 带无效 / 过期 access token 时降级为匿名继续（仍可凭
+  `refreshToken` 登出），只有令牌有效才注入主体；Authorization 头格式非法仍 401。
+- **事务加锁顺序统一（P3-2）**：`Refresh` 先在事务内按 hash 查 refresh token（不加锁）→ `FOR UPDATE` 锁
+  `sessions` 行 → 再 `FOR UPDATE` 锁 `refresh_tokens` 行；`RevokeDevice` 改为 sessions → refresh_tokens →
+  devices，与 `Logout` / `RevokeSession` 一致，消除并发死锁。
+- **会话鉴权过滤软删账号（P3-3）**：`GetSessionAuthContext` 增加 `u.deleted_at IS NULL`。
+- **配置 fail-closed（P3-4/5）**：`KEPCUP_SERVER_ENV` 默认值由 `development` 改为 `production`（开发 / 测试
+  需显式设置）；生产环境 `ValidateForServe` 强制要求 `KEPCUP_SERVER_OTP_PEPPER` 非空。
+- **其他 P3**：UA 按 rune 截断（不再按字节切出非法 UTF-8）；额外验签公钥只接受 `PUBLIC KEY` PEM
+  （拒绝 `PRIVATE KEY`）；`devices` 活跃设备唯一索引 + `UpsertActiveDevice` 原子 upsert（迁移 0004，
+  唯一键 `(user_id, platform, device_name, COALESCE(device_model, '')) WHERE revoked_at IS NULL`）。
+- **迁移 `0004_auth_hardening`**：`captcha_challenges` 加 `attempts/max_attempts`；`otp_codes` 加
+  `send_status`（`pending/sent/send_failed`）；`devices_active_identity_key` 部分唯一索引。
+- **测试补充**：并发发送限流（同手机号 10 并发仅 1 条通过、同 IP 并发受配额限制）、并发猜验证码不突破
+  `max_attempts`、并发首登同号不重复建号 / 不 500、图形验证码失败限次 / IP 绑定 / 失败计入 IP 频次、
+  短信通道失败保留流水并计入重发间隔、过期 access token 登出降级、软删账号拒绝、UA rune 截断、
+  公钥 PEM 拒绝私钥、设备并发 upsert 唯一。

@@ -70,6 +70,10 @@ export interface paths {
          * @description 风控要求图形验证码时（`/api/v1/auth/sms/send` 返回 400 `CAPTCHA_REQUIRED`，`details.captchaRequired=true`），
          *     客户端先调用本端点获取挑战；把用户输入的答案与 `captchaId` 拼成 `<captchaId>:<answer>` 作为
          *     `captchaToken` 重新提交 `/api/v1/auth/sms/send`。挑战一次性消费，默认 5 分钟有效。
+         *
+         *     风控细则：答案错误或请求 IP 与获取挑战时的 IP 不一致都计为一次失败尝试（默认单张挑战最多 5 次，
+         *     用尽即整张作废，需重新获取）；失败尝试与新建挑战都计入按 IP 的小时频次，超限返回 429
+         *     `CAPTCHA_RATE_LIMITED`（带 `Retry-After`）。
          */
         post: operations["createCaptcha"];
         delete?: never;
@@ -94,11 +98,14 @@ export interface paths {
          *
          *     错误约定：
          *     - 400 `INVALID_REQUEST`：参数校验失败（手机号 E.164、clientType、purpose 等）。
+         *     - 400 `UNSUPPORTED_PURPOSE`：`purpose` 当前只支持 `login`；`bind` 为契约预留，随步骤 C 身份绑定实现。
          *     - 400 `CAPTCHA_REQUIRED`：需要图形验证码，`details.captchaRequired=true`；先调用
          *       `POST /api/v1/auth/captcha` 获取挑战，再以 `<captchaId>:<answer>` 作为 `captchaToken` 重试。
-         *     - 400 `CAPTCHA_INVALID`：图形验证码答案错误 / 过期 / 已使用。
+         *     - 400 `CAPTCHA_INVALID`：图形验证码答案错误 / IP 不匹配 / 过期 / 已使用 / 试答次数用尽。
+         *     - 429 `CAPTCHA_RATE_LIMITED`：该 IP 的图形验证码频次（新建挑战 + 失败尝试）超限；带建议等待秒数。
          *     - 429 `SMS_RESEND_TOO_SOON`：同手机号重发间隔未到；`details.retryAfterSec` 与响应头 `Retry-After` 为建议等待秒数。
          *     - 429 `SMS_RATE_LIMITED`：手机号或 IP 维度的小时 / 日发送上限触发；同上带建议等待秒数。
+         *     - 502 `SMS_SEND_FAILED`：短信通道发送失败；该次发送流水保留并仍计入重发间隔与限流，客户端按响应头等待后重试。
          */
         post: operations["sendSmsCode"];
         delete?: never;
@@ -223,7 +230,12 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 登出（吊销当前会话或全部会话） */
+        /**
+         * 登出（吊销当前会话或全部会话）
+         * @description 登出（吊销当前会话或全部会话）。可选 Bearer：未带 access token，或 access token 无效 / 已过期时，
+         *     按匿名继续并需用 `refreshToken` 定位会话；带有效 access token 时吊销该会话（`allDevices=true` 吊销全部会话
+         *     并递增 `securityVersion`）。未知 refresh token 幂等返回 204。
+         */
         post: operations["logout"];
         delete?: never;
         options?: never;
@@ -245,7 +257,13 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** 更新当前用户资料 */
+        /**
+         * 更新当前用户资料
+         * @description 更新当前用户资料（未传字段保持不变）。
+         *
+         *     已知偏差（阶段 1 步骤 B）：`avatarUrl` / `bio` 声明为 `[string, 'null']`，但服务端当前把 `null`
+         *     与「未传」等价处理（`COALESCE`），因此无法清空字段，只能改为非空值；清空语义待后续以三态类型单独设计。
+         */
         patch: operations["updateMe"];
         trace?: never;
     };
@@ -514,6 +532,7 @@ export interface components {
             /** @description E.164 手机号 */
             phone: string;
             /**
+             * @description 验证码用途：`login`（登录，当前唯一已实现）；`bind`（绑定新身份，契约预留，步骤 C 实现前返回 400 `UNSUPPORTED_PURPOSE`）
              * @default login
              * @enum {string}
              */
@@ -637,6 +656,13 @@ export interface components {
             user: components["schemas"]["User"];
             identities: components["schemas"]["Identity"][];
         };
+        /**
+         * @description 更新当前用户资料。
+         *
+         *     已知偏差（阶段 1 步骤 B）：`avatarUrl` / `bio` 声明为 `[string, 'null']`，但服务端当前把 `null`
+         *     与「未传」等价处理（`COALESCE`），因此无法清空字段，只能改为非空值；清空语义待后续以三态类型
+         *     （区分未传 / null / 值）单独设计。
+         */
         UpdateMeRequest: {
             displayName?: string;
             /** Format: uri */
@@ -776,6 +802,42 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
+        /** @description 请求体超过 1 MiB 上限（错误码 `PAYLOAD_TOO_LARGE`） */
+        PayloadTooLarge: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description 上游依赖失败（如短信通道发送失败，错误码 `SMS_SEND_FAILED`） */
+        BadGateway: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description 依赖服务未就绪或暂不可用（错误码 `SERVICE_UNAVAILABLE`） */
+        ServiceUnavailable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description 请求处理超过服务端超时预算（错误码 `TIMEOUT`） */
+        GatewayTimeout: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
     };
     parameters: {
         OAuthProvider: components["schemas"]["OAuthProvider"];
@@ -869,6 +931,8 @@ export interface operations {
                 };
             };
             429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     sendSmsCode: {
@@ -894,7 +958,11 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            413: components["responses"]["PayloadTooLarge"];
             429: components["responses"]["TooManyRequests"];
+            502: components["responses"]["BadGateway"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     verifySmsCode: {
@@ -921,6 +989,9 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     startOAuth: {
@@ -949,6 +1020,9 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     oauthCallback: {
@@ -977,6 +1051,9 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     exchangeAuthCode: {
@@ -1003,6 +1080,9 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     refreshToken: {
@@ -1027,7 +1107,11 @@ export interface operations {
                     "application/json": components["schemas"]["TokenPairResponse"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     logout: {
@@ -1050,7 +1134,11 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     getMe: {
@@ -1072,6 +1160,8 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     updateMe: {
@@ -1098,6 +1188,9 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     listMyIdentities: {
@@ -1119,6 +1212,8 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     unlinkIdentity: {
@@ -1142,6 +1237,8 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     listMyDevices: {
@@ -1163,6 +1260,8 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     revokeDevice: {
@@ -1185,6 +1284,8 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     listMySessions: {
@@ -1206,6 +1307,8 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     revokeSession: {
@@ -1228,6 +1331,8 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     issueRealtimeToken: {
@@ -1253,6 +1358,9 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     adminListUsers: {
@@ -1281,6 +1389,8 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     adminGetUser: {
@@ -1305,6 +1415,8 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     adminUpdateUser: {
@@ -1334,6 +1446,9 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
     adminRevokeUserSessions: {
@@ -1356,6 +1471,9 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
         };
     };
 }

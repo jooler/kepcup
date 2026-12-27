@@ -18,7 +18,7 @@ KepCup **C 端公共平台**（Go + PostgreSQL + Centrifugo）：面向 C 端用
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
 | 1 · 步骤 A | 仓骨架 + 契约与生成链路 + 迁移 0001/0002 + CI | 已完成 |
-| 1 · 步骤 B | 短信验证码登录主链路（图形验证码、otp、EdDSA JWT/JWKS、refresh 轮换与重放吊销、设备会话、me、审计、IP 限流与可信代理） | 已完成 |
+| 1 · 步骤 B | 短信验证码登录主链路（图形验证码、otp、EdDSA JWT/JWKS、refresh 轮换与重放吊销、设备会话、me、审计、IP 限流与可信代理）+ 复审加固（限流/限次并发安全、迁移 0004） | 已完成 |
 | 1 · 步骤 C | 第三方登录（微信扫码、GitHub、Microsoft、Google、Apple） | 待开始 |
 | 1 · 步骤 D | 管理员与风控；Centrifugo connect token 签发 | 待开始 |
 | 2 | 真人 IM（Centrifugo + PG 消息表、多端同步、APNs、审核举报） | 未开始 |
@@ -44,6 +44,7 @@ apps/server/
   migrations/          0001_accounts（users/identities/devices/sessions/refresh_tokens）
                        0002_auth_flows（auth_flows/auth_codes/otp_codes/audit_log）
                        0003_sms_rate_limits（captcha_challenges + 短信风控索引）
+                       0004_auth_hardening（captcha attempts/max_attempts、otp send_status、devices 活跃唯一索引）
   db/queries/          sqlc 查询（users/identities/devices/sessions/refresh_tokens/otp/captcha/audit）
   api/openapi.yaml     契约副本（权威源在宿主仓 packages/shared/src/server/openapi.yaml）
   api/oapi-codegen.yaml  Go 代码生成配置
@@ -58,6 +59,8 @@ apps/server/
 cd apps/server
 
 # 环境变量（KEPCUP_SERVER_*），样例见 deploy/server.env.example
+# 注意：KEPCUP_SERVER_ENV 缺省为 production（fail-closed）；本地开发需显式 KEPCUP_SERVER_ENV=development。
+export KEPCUP_SERVER_ENV=development
 export KEPCUP_SERVER_DATABASE_URL=postgres://localhost:5432/kepcup_server_dev?sslmode=disable
 
 # 迁移（嵌入式 SQL；up / down / status）
@@ -85,6 +88,11 @@ KEPCUP_SERVER_TEST_PG_DSN=postgres://localhost:5432/kepcup_server_test?sslmode=d
 - `sqlc`：已用 `go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0`（`GOPROXY=https://goproxy.cn,direct`）安装；
   改 `db/queries/*.sql` 或迁移后执行 `sqlc generate` 重新生成 `internal/store/*.go` 并一并提交。
 - 迁移 0003 起 `identities.phone` 仅允许 `provider='phone'` 写入（CHECK 约束），`sessions.family_id` 必须等于 `id`（CHECK 约束）。
+- 迁移 0004 起 `devices` 有活跃设备部分唯一索引 `devices_active_identity_key`（`(user_id, platform, device_name,
+  COALESCE(device_model, '')) WHERE revoked_at IS NULL`），登录设备改为原子 upsert；`otp_codes.send_status` 区分
+  `pending/sent/send_failed`（发送失败保留流水）；`captcha_challenges` 带 `attempts/max_attempts`（默认 5，用尽作废）。
+- 生产环境 `serve` 启动校验必填：`KEPCUP_SERVER_JWT_PRIVATE_KEY_PATH`、`KEPCUP_SERVER_OTP_PEPPER`、
+  非 `log` 短信通道、非 `dev` 图形验证码通道、`https` 公网地址；`KEPCUP_SERVER_ENV` 缺省 `production`。
 
 ## 约定与红线
 
