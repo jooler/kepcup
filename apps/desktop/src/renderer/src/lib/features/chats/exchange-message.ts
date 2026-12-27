@@ -1,4 +1,52 @@
-import type { Conversation, Message } from '@kepcup/shared';
+import type { Conversation, Delegation, Message } from '@kepcup/shared';
+
+/**
+ * 反向跨实例委派（团队 Bot → 本机 Bot）的隐藏配对会话：远端发起 Bot 不在
+ * 本地通讯录（且 id 可能与本地同 id Bot 撞），名字由委派行的 `remotePeerName`
+ * 兜底，头像回退通用占位。纯函数，node 环境直接单测。
+ */
+export interface ExchangeRemotePeer {
+  /** 远端发起 Bot 的 id（配对会话里该 Bot 发出的消息 senderBotId 就是它）。 */
+  botId: string;
+  /** 本机执行方 Bot 的 id（配对会话里本机一侧）。 */
+  localBotId: string;
+  name: string;
+  serverName: string | null;
+}
+
+/**
+ * 按配对会话 id 从委派行里找出该会话的远端发起 Bot（仅
+ * `remoteDirection === 'inbound'` 且 `exchangeConversationId` 命中）。
+ * 没有命中返回 null（本地配对会话走原路径）。
+ */
+export function exchangeRemotePeerOf(
+  rows: Iterable<
+    Pick<
+      Delegation,
+      | 'exchangeConversationId'
+      | 'remoteDirection'
+      | 'fromBotId'
+      | 'toBotId'
+      | 'remotePeerName'
+      | 'remoteServerName'
+    >
+  >,
+  conversationId: string,
+): ExchangeRemotePeer | null {
+  if (conversationId.length === 0) return null;
+  for (const row of rows) {
+    if (row.remoteDirection !== 'inbound' || row.exchangeConversationId !== conversationId)
+      continue;
+    const name = row.remotePeerName?.trim() ?? '';
+    return {
+      botId: row.fromBotId,
+      localBotId: row.toBotId,
+      name: name.length > 0 ? name : row.fromBotId,
+      serverName: row.remoteServerName ?? null,
+    };
+  }
+  return null;
+}
 
 /**
  * Bot↔Bot 会话（`bot_direct`）的消息形态（v2.3 / D157）：按每条消息的

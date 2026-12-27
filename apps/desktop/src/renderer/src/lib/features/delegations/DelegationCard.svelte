@@ -5,7 +5,13 @@
   import { chat } from '$lib/stores/chat.svelte';
   import { delegations } from '$lib/stores/delegations.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
+  import { connections } from '$lib/rpc/connections.svelte';
   import { Button } from '$lib/components/ui/button';
+  import {
+    delegationPartyLocalBot,
+    delegationPartyName,
+    delegationServerLabel,
+  } from './delegation-party';
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import { resolveAccentColor } from '$lib/avatars/presets';
   import { lazyMarkdown } from '../chats/markdown-lazy.svelte';
@@ -32,15 +38,26 @@
   });
 
   const delegation = $derived(delegations.byId[delegationId] ?? null);
-  const toName = $derived(delegation !== null ? chat.botName(delegation.toBotId) : '');
-  const fromName = $derived(delegation !== null ? chat.botName(delegation.fromBotId) : '');
+  // 跨实例委派：远端一侧优先 remotePeerName（远端 Bot id 可能与本地同 id
+  // Bot 撞），本地一侧沿用 chat.botName；远端侧不借用本地同 id Bot 的头像。
+  const toName = $derived(
+    delegation !== null ? delegationPartyName(delegation, 'to', (id) => chat.botName(id)) : '',
+  );
+  const fromName = $derived(
+    delegation !== null ? delegationPartyName(delegation, 'from', (id) => chat.botName(id)) : '',
+  );
+  const serverLabel = $derived(
+    delegation !== null
+      ? delegationServerLabel(delegation, (hash) => connections.serverOf(hash)?.name)
+      : null,
+  );
   // 交接行里渲染头像需要 bot 记录（预置/上传头像 + accent 色），从通讯录解析
   // （同 DelegationDetailView 标题药丸的取值链）。
   const toBot = $derived(
-    delegation !== null ? (contacts.bots.find((b) => b.id === delegation.toBotId) ?? null) : null,
+    delegation !== null ? delegationPartyLocalBot(delegation, 'to', contacts.bots) : null,
   );
   const fromBot = $derived(
-    delegation !== null ? (contacts.bots.find((b) => b.id === delegation.fromBotId) ?? null) : null,
+    delegation !== null ? delegationPartyLocalBot(delegation, 'from', contacts.bots) : null,
   );
   const toAccentHex = $derived(
     resolveAccentColor(toBot?.accentColor ?? null, toBot?.avatar ?? null).hex,
@@ -128,7 +145,7 @@
 {:else if cardType === 'delegation_result'}
   <!-- 存量（v1）结果卡：升级前的历史行仍以卡片形态展示原文与「查看原文」跳转。 -->
   <div
-    class="w-full chat-flow-width rounded-lg border p-3 text-sm {delegation.status === 'completed'
+    class="chat-flow-width w-full rounded-lg border p-3 text-sm {delegation.status === 'completed'
       ? 'bg-background/80'
       : 'border-destructive/40 bg-destructive/5'}"
     data-testid={`delegation-result-${delegationId}`}
@@ -192,7 +209,7 @@
        （hover 有背景）点击打开委托对话；外层已是 button，名称区只做展示。 -->
   <button
     type="button"
-    class="flex chat-flow-width cursor-pointer items-center gap-1.5 rounded-full border border-border/40 bg-background/80 px-3 py-1 text-xs shadow-sm transition-colors hover:bg-accent/40"
+    class="chat-flow-width flex cursor-pointer items-center gap-1.5 rounded-full border border-border/40 bg-background/80 px-3 py-1 text-xs shadow-sm transition-colors hover:bg-accent/40"
     onclick={openDetail}
     data-testid={`delegation-received-${delegationId}`}
     data-delegation-status={delegation.status}
@@ -211,6 +228,15 @@
         fallbackClass="text-[8px]"
       />
       <span class="max-w-36 truncate font-medium" style:color={fromAccentHex}>{fromName}</span>
+      {#if serverLabel !== null}
+        <span
+          class="max-w-28 shrink-0 truncate text-[10px] text-muted-foreground"
+          data-testid="delegation-remote-server"
+          title={serverLabel}
+        >
+          · {serverLabel}
+        </span>
+      {/if}
     </span>
     {#if receivedTitleParts.after}
       <span class="shrink-0 truncate font-medium">{receivedTitleParts.after}</span>
@@ -222,12 +248,14 @@
 {:else}
   <!-- A 侧发出药丸：已委托 {B} 处理 · 状态 · 查看详情（活动期可取消）。 -->
   <span
-    class="flex chat-flow-width items-center gap-1.5 rounded-full border border-border/40 bg-background/80 py-1 pr-1.5 pl-3 text-xs shadow-sm"
+    class="chat-flow-width flex items-center gap-1.5 rounded-full border border-border/40 bg-background/80 py-1 pr-1.5 pl-3 text-xs shadow-sm"
     data-testid={`delegation-sent-${delegationId}`}
     data-delegation-status={delegation.status}
     data-delegation-intent={delegation.intent}
     title={delegation.status === 'submitted'
-      ? (delegation.intent === 'fyi' ? t('delegation.fyiQueuedHint') : t('delegation.queuedHint'))
+      ? delegation.intent === 'fyi'
+        ? t('delegation.fyiQueuedHint')
+        : t('delegation.queuedHint')
       : delegation.taskText}
   >
     {#if delegation.status === 'working' || delegation.status === 'awaiting_tasks'}
@@ -237,10 +265,7 @@
     {:else if delegation.status === 'completed'}
       <CircleCheck class="size-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
     {:else}
-      <CircleX
-        class="size-3.5 shrink-0 text-destructive"
-        aria-hidden="true"
-      />
+      <CircleX class="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
     {/if}
     <span class="shrink-0 truncate font-medium">{sentTitleParts.before}</span>
     <!-- 名称槽：目标 Bot 头像 + 名称药丸，hover 显示药丸背景，点击打开委托对话。 -->
@@ -262,14 +287,22 @@
         fallbackClass="text-[8px]"
       />
       <span class="max-w-36 truncate" style:color={toAccentHex}>{toName}</span>
+      {#if serverLabel !== null}
+        <span
+          class="max-w-28 shrink-0 truncate text-[10px] text-muted-foreground"
+          data-testid="delegation-remote-server"
+          title={serverLabel}
+        >
+          · {serverLabel}
+        </span>
+      {/if}
     </button>
     {#if sentTitleParts.after}
       <span class="shrink-0 truncate font-medium">{sentTitleParts.after}</span>
     {/if}
     <span class="shrink-0 text-muted-foreground">·</span>
-    <span
-      class="shrink-0 text-muted-foreground"
-      data-testid="delegation-status-text">{statusText}</span
+    <span class="shrink-0 text-muted-foreground" data-testid="delegation-status-text"
+      >{statusText}</span
     >
     <button
       type="button"

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { detailViewState } from './delegation-detail-view';
+import { delegationStatusMessageKey, detailViewState } from './delegation-detail-view';
 
 /**
  * 委派详情视图的正文状态机（D113）：不可用 / 加载 / 空态 / 消息列表。
@@ -30,6 +30,42 @@ describe('detailViewState（委派详情正文状态）', () => {
     expect(detailViewState({ ...base, messageCount: 1 })).toBe('messages');
     expect(detailViewState({ ...base })).toBe('messages');
   });
+
+  it('正向跨实例委派（无本地交换会话）→ 远程详情面板，不进配对会话', () => {
+    expect(
+      detailViewState({
+        ...base,
+        remoteOutbound: true,
+        exchangeConversationId: null,
+        openSettled: false,
+        messageCount: 0,
+      }),
+    ).toBe('remote');
+    // 委派行未读到仍优先不可用
+    expect(
+      detailViewState({
+        ...base,
+        hasDelegation: false,
+        remoteOutbound: true,
+        exchangeConversationId: null,
+      }),
+    ).toBe('unavailable');
+    // 非 remoteOutbound 时保持原行为
+    expect(detailViewState({ ...base, remoteOutbound: false, exchangeConversationId: null })).toBe(
+      'unavailable',
+    );
+  });
+});
+
+describe('delegationStatusMessageKey', () => {
+  it('六种状态各自映射到对应 i18n key', () => {
+    expect(delegationStatusMessageKey('submitted')).toBe('delegation.status.submitted');
+    expect(delegationStatusMessageKey('working')).toBe('delegation.status.working');
+    expect(delegationStatusMessageKey('awaiting_tasks')).toBe('delegation.status.awaiting_tasks');
+    expect(delegationStatusMessageKey('completed')).toBe('delegation.status.completed');
+    expect(delegationStatusMessageKey('failed')).toBe('delegation.status.failed');
+    expect(delegationStatusMessageKey('cancelled')).toBe('delegation.status.cancelled');
+  });
 });
 
 describe('DelegationDetailView 顶部（D157 收尾：去掉旧的委托状态文案）', () => {
@@ -40,5 +76,15 @@ describe('DelegationDetailView 顶部（D157 收尾：去掉旧的委托状态�
     expect(view).toContain('data-testid="delegation-detail-open-to"');
     expect(view).not.toContain('delegation-detail-status');
     expect(view).not.toContain('delegation.status.');
+  });
+
+  it('远端一侧走 delegation-party 解析，正向远程行渲染远程详情面板', () => {
+    expect(view).toContain('delegationPartyName');
+    expect(view).toContain('delegationPartyLocalBot');
+    expect(view).toContain("remoteOutbound: delegation?.remoteDirection === 'outbound'");
+    expect(view).toContain('data-testid="delegation-remote-detail"');
+    expect(view).toContain('data-testid="delegation-remote-task"');
+    expect(view).toContain('data-testid="delegation-remote-result"');
+    expect(view).toContain('data-testid="delegation-remote-error"');
   });
 });

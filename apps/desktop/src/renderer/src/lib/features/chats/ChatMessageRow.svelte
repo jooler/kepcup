@@ -21,6 +21,7 @@
   import { toast } from 'svelte-sonner';
   import { errorText, t } from '$lib/i18n';
   import { chat } from '$lib/stores/chat.svelte';
+  import { delegations } from '$lib/stores/delegations.svelte';
   import { getChatSession } from './chat-session-context';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
@@ -45,6 +46,7 @@
     EXCHANGE_AVATAR_SPACER_CLASS,
     EXCHANGE_ROW_GAP_CLASS,
     exchangeMessageShape,
+    exchangeRemotePeerOf,
     isExchangeConversation,
     teamMessageSide,
   } from './exchange-message';
@@ -151,6 +153,18 @@
   const exchangeShape = $derived(exchangeMessageShape(session.view?.conversation, message));
   const exchangeChat = $derived(isExchangeConversation(session.view?.conversation));
   /**
+   * 反向跨实例委派的隐藏配对会话：远端发起 Bot 不在本地通讯录（id 可能撞本地
+   * 同 id Bot）——名字用委派行 remotePeerName，头像回退通用占位不借用本地记录。
+   */
+  const exchangeRemote = $derived(
+    exchangeChat
+      ? exchangeRemotePeerOf(Object.values(delegations.byId), session.view?.conversation.id ?? '')
+      : null,
+  );
+  const senderIsRemote = $derived(
+    exchangeRemote !== null && message.senderBotId === exchangeRemote.botId,
+  );
+  /**
    * 团队上下文的用户消息分侧（T5）：按 senderPrincipalId 判左右（自己在右）。
    * 非团队上下文恒 null——userSide 保持既有 senderType 判定，行为不变。
    * T7 桌面融合视图：团队来源会话用该来源的活跃成员判自己。
@@ -231,18 +245,26 @@
   });
   /** Sender's stored avatar (preset / upload), falling back to initials. */
   const senderBot = $derived(
-    message.senderBotId === null
+    message.senderBotId === null || senderIsRemote
       ? null
       : (session.view?.members.find((m) => m.bot.id === message.senderBotId)?.bot ??
           contacts.bots.find((b) => b.id === message.senderBotId) ??
           null),
   );
   const name = $derived(
-    isUser || message.senderBotId === null ? '' : chat.botName(message.senderBotId),
+    isUser || message.senderBotId === null
+      ? ''
+      : senderIsRemote
+        ? (exchangeRemote?.name ?? '')
+        : chat.botName(message.senderBotId),
   );
   /** 交换会话气泡两侧的头像名（A 的行 isUser 已翻转，不能用 name）。 */
   const avatarName = $derived(
-    message.senderBotId === null ? '' : chat.botName(message.senderBotId),
+    message.senderBotId === null
+      ? ''
+      : senderIsRemote
+        ? (exchangeRemote?.name ?? '')
+        : chat.botName(message.senderBotId),
   );
   /** Quoted message preview (引用回复): resolved from the loaded window. */
   const quoted = $derived(

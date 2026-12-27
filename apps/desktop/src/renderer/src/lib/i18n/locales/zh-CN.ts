@@ -2181,6 +2181,11 @@ export const zhCN = {
   'relay.sentBy': '由 {name} 代发',
   'delegation.openBotChat': '打开与 {name} 的对话',
   'delegation.closeExchange': '关闭对话',
+  'delegation.remoteTaskTitle': '委托任务',
+  'delegation.remoteStatusTitle': '状态',
+  'delegation.remoteResultTitle': '结果',
+  'delegation.remoteErrorTitle': '失败原因',
+  'delegation.remoteServerLabel': '服务器：{server}',
   // --- 任务（D75，docs/design/30-supervisor-and-tasks.md §4.3 / §6）---------
   'task.loading': '任务记录加载中…',
   'task.title': '任务「{title}」',

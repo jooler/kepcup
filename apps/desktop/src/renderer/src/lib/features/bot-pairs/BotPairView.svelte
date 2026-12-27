@@ -9,6 +9,7 @@
   import { chat } from '$lib/stores/chat.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
   import { botPairs } from '$lib/stores/bot-pairs.svelte';
+  import { delegations } from '$lib/stores/delegations.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
   import { setChatSession } from '$lib/features/chats/chat-session-context';
@@ -17,6 +18,7 @@
   import MessageList from '$lib/features/chats/MessageList.svelte';
   import { Button } from '$lib/components/ui/button';
   import { pairParticipantIds, pairViewState } from './bot-pairs-view';
+  import { exchangeRemotePeerOf } from '$lib/features/chats/exchange-message';
 
   /**
    * Bot↔Bot 持久配对会话的只读详情视图（D157）：与委派详情同一范式（复用
@@ -44,15 +46,23 @@
     session.view?.conversation ?? pairItem?.conversation ?? null,
   );
   const ids = $derived(conversation === null ? null : pairParticipantIds(conversation));
-  const fromId = $derived(ids?.[0] ?? '');
-  const toId = $derived(ids?.[1] ?? '');
+  // 反向跨实例委派（团队 Bot → 本机 Bot）的隐藏配对会话：远端发起 Bot 不在
+  // 本地通讯录（id 也可能与本地同 id Bot 撞），名字 / 头像由委派行
+  // remotePeerName 兜底（同 exchange-message 的消息发送方解析）。
+  const remotePeer = $derived(
+    exchangeRemotePeerOf(Object.values(delegations.byId), conversationId),
+  );
+  const fromId = $derived(remotePeer !== null ? remotePeer.botId : (ids?.[0] ?? ''));
+  const toId = $derived(remotePeer !== null ? remotePeer.localBotId : (ids?.[1] ?? ''));
   const fromBot = $derived(
-    fromId.length === 0 ? null : (contacts.bots.find((bot) => bot.id === fromId) ?? null),
+    remotePeer !== null || fromId.length === 0
+      ? null
+      : (contacts.bots.find((bot) => bot.id === fromId) ?? null),
   );
   const toBot = $derived(
     toId.length === 0 ? null : (contacts.bots.find((bot) => bot.id === toId) ?? null),
   );
-  const fromName = $derived(fromBot?.name || fromId);
+  const fromName = $derived(remotePeer !== null ? remotePeer.name : fromBot?.name || fromId);
   const toName = $derived(toBot?.name || toId);
   const fromAccentHex = $derived(
     resolveAccentColor(fromBot?.accentColor ?? null, fromBot?.avatar ?? null).hex,
@@ -124,10 +134,13 @@
     >
       <button
         type="button"
-        class="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-1.5 py-0.5 transition-colors hover:bg-accent/40"
+        class="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-1.5 py-0.5 transition-colors hover:bg-accent/40 disabled:pointer-events-none"
+        disabled={remotePeer !== null}
         onclick={() => void openBotChat(fromId)}
-        title={t('delegation.openBotChat', { name: fromName })}
-        aria-label={t('delegation.openBotChat', { name: fromName })}
+        title={remotePeer !== null ? fromName : t('delegation.openBotChat', { name: fromName })}
+        aria-label={remotePeer !== null
+          ? fromName
+          : t('delegation.openBotChat', { name: fromName })}
         data-testid="bot-pair-open-from"
       >
         <BotAvatar

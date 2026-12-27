@@ -9,6 +9,16 @@ interface BotPairWireItem {
 }
 
 /**
+ * 跨实例委派（反向入站）的隐藏配对会话在 pair_key 上带 `|remote:` 作用域
+ * 后缀（core `pairConversationKey`）：属于系统内部执行，不出现在「Bot 对话」
+ * 列表与详情入口。core 的 `conversations.listPairs` 已排除，这里对事件 / 拉取
+ * 双路径再做一层防御。
+ */
+function isRemoteScopedPair(conversation: Pick<Conversation, 'pairKey'>): boolean {
+  return (conversation.pairKey ?? '').includes('|remote:');
+}
+
+/**
  * Bot↔Bot 持久配对会话（D157）的渲染端 store：数据源 `conversations.listPairs`。
  * 2026-12-27 起左栏不再展示「Bot 对话」分组（用户不需要主动查看 Bot 间对话），
  * 该 store 仅保留给按需的配对会话详情入口使用。
@@ -62,7 +72,13 @@ export class BotPairsState {
     core.onEvent('conversation.updated', (payload) => {
       if (!this.#active) return;
       const conversation = (payload as { conversation?: Conversation }).conversation;
-      if (conversation?.type !== 'bot_direct' || conversation.pairKey == null) return;
+      if (
+        conversation?.type !== 'bot_direct' ||
+        conversation.pairKey == null ||
+        isRemoteScopedPair(conversation)
+      ) {
+        return;
+      }
       const existing = this.pairs.find((item) => item.conversation.id === conversation.id);
       if (existing === undefined) {
         this.#scheduleRefresh();
@@ -130,10 +146,12 @@ export class BotPairsState {
         conversations: BotPairWireItem[];
       };
       this.pairs = sortBotPairs(
-        result.conversations.map((entry) => ({
-          conversation: entry.conversation,
-          activeDelegationCount: entry.activeDelegationCount,
-        })),
+        result.conversations
+          .filter((entry) => !isRemoteScopedPair(entry.conversation))
+          .map((entry) => ({
+            conversation: entry.conversation,
+            activeDelegationCount: entry.activeDelegationCount,
+          })),
       );
     } catch {
       // Keep current list: reconnect / next event refreshes again.

@@ -278,3 +278,12 @@ P1 地基（schema + 管家身份约束 + 存量用户 ensure）
 - [x] 串行链 core 平台调用 30s 超时；epoch 失效在途任务中止；定向单测覆盖（重连补达、分批、缺失 failed、epoch 作废、超时、单调性、重试上限、换账号）
 - [ ] **本阶段不做（需 core 配合）**：无 `remoteDelegationId`（提交超时 / 断线）时用同 `requestId` 重投——core 的 `teamDelegation.pending` 输出恒为 `remoteDelegationId ?? row.id`，且 `#delegateRemote` 提交失败直接落 `failed`，不持久化可重投的 `submitted` 行；桌面端当前只对已提交成功的在途行做状态对账。
 
+## 11. 跨实例委派（v0.6.31）— 渲染层收尾、文档与验证（步骤 6/6）
+
+- [x] 渲染层远端兜底：`delegation-party.ts` 统一解析委派双方——远端一侧优先 `remotePeerName`（远端 id 可能与本地同 id Bot 撞），不借用同 id 本地 Bot 头像；药丸 / 详情展示来源服务器名。`DelegationCard` / `DelegationDetailView` / `ChatMessageRow`（入站隐藏配对会话发送方）/ `BotPairView` 接入
+- [x] 正向跨实例「已委托」药丸详情：无本地交换会话 → `detailViewState` 判 `remote` 态，展示任务文本 / 状态 / 结果摘要 / 错误信息，不进配对会话；入站接收药丸照常展示，from 侧名用 `remotePeerName`、点击远端一侧禁用
+- [x] `remote_delegation` 隐藏会话过滤：`chat` / `contacts` / `chat-team` 事件与切片过滤；反向入站隐藏配对会话（`pair_key` 带 `|remote:`）在 `conversations.listPairs` / `bot-pairs` store / `BotPairView` 排除，不进左栏 Bot 对话分组
+- [x] 渲染层不新增通讯录名册条目；新增文案走 i18n（`delegation.remoteTaskTitle / remoteStatusTitle / remoteResultTitle / remoteErrorTitle / remoteServerLabel`，中英同步）
+- [x] 文档同步：主仓 `docs/design/27-butler-and-delegation.md` §3.11（双向链路 / 名册 / 寻址 / 下行事件与回传 / 状态机与对账 / 防环 / untrusted / 隐藏会话 / 渲染层）；`apps/team-server/docs/design/62-team-server/11-core-seams.md` §6 与 `04-contacts-and-messaging.md` §11
+- [x] 验证：渲染层定向单测 + `pnpm --filter @kepcup/desktop typecheck` + eslint / prettier + 全量 `pnpm test`（无关失败另列）
+

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { avatarOriginBotName, exchangeMessageShape, teamMessageSide } from './exchange-message';
+import {
+  avatarOriginBotName,
+  exchangeMessageShape,
+  exchangeRemotePeerOf,
+  teamMessageSide,
+} from './exchange-message';
 import type { Conversation, Message } from '@kepcup/shared';
 
 /**
@@ -88,6 +93,50 @@ describe('exchangeMessageShape（v2.3 交换会话消息形态）', () => {
       content: { cardType: 'task' },
     } as unknown as Message;
     expect(exchangeMessageShape(exchange, card)).toBeNull();
+  });
+});
+
+describe('exchangeRemotePeerOf（反向跨实例委派的隐藏配对会话）', () => {
+  const inboundRow = {
+    exchangeConversationId: 'conv_remote',
+    remoteDirection: 'inbound' as const,
+    fromBotId: 'team_bot_a',
+    toBotId: 'bot_b',
+    remotePeerName: '团队甲',
+    remoteServerName: null,
+  };
+
+  it('按 exchangeConversationId 命中 inbound 行，返回远端 botId / remotePeerName', () => {
+    expect(exchangeRemotePeerOf([inboundRow], 'conv_remote')).toEqual({
+      botId: 'team_bot_a',
+      localBotId: 'bot_b',
+      name: '团队甲',
+      serverName: null,
+    });
+  });
+
+  it('缺 remotePeerName 时回退远端 botId；只认 inbound 行与匹配的会话 id', () => {
+    expect(
+      exchangeRemotePeerOf([{ ...inboundRow, remotePeerName: ' ' }], 'conv_remote')?.name,
+    ).toBe('team_bot_a');
+    expect(exchangeRemotePeerOf([inboundRow], 'conv_other')).toBeNull();
+    expect(
+      exchangeRemotePeerOf(
+        [{ ...inboundRow, remoteDirection: 'outbound' as const }],
+        'conv_remote',
+      ),
+    ).toBeNull();
+    expect(
+      exchangeRemotePeerOf([{ ...inboundRow, remoteDirection: null }], 'conv_remote'),
+    ).toBeNull();
+  });
+
+  it('从多行委派里找到对应会话那一行', () => {
+    const rows = [
+      { ...inboundRow, exchangeConversationId: 'conv_local', remoteDirection: null },
+      { ...inboundRow, fromBotId: 'team_bot_x', remotePeerName: '团队乙' },
+    ];
+    expect(exchangeRemotePeerOf(rows, 'conv_remote')?.name).toBe('团队乙');
   });
 });
 
