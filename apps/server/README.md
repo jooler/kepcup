@@ -107,8 +107,12 @@ KEPCUP_SERVER_TEST_PG_DSN=postgres://localhost:5432/kepcup_server_test?sslmode=d
   样例见 `deploy/server.env.example`。只配 `CLIENT_ID` 不配密钥会启动报错（fail-closed）。
   - 服务端↔第三方 PKCE 只对公开文档确认支持的 provider 发送（GitHub / Microsoft / Google；Apple 与微信不发送）。
   - Apple Server-to-Server 通知（`POST /api/v1/auth/oauth/apple/revoke`）：按 IP 限流；载荷 `events` 按 Apple 官方形状是单个对象
-    （兼容数组 / JSON 字符串），处理 `consent-revoked` / `account-deleted`；签名失败 401 `INVALID_SIGNATURE`，
-    声明无效（iss / aud / exp 或 events 缺失 / 形状错误）401 `INVALID_CLAIMS`。
+    （兼容数组 / JSON 字符串），处理 `consent-revoked` / `account-deleted`（兼容旧写法 `account-delete`，归一为 `account-deleted`）；
+    签名失败 401 `INVALID_SIGNATURE`，声明无效（iss / aud / exp 或 events 缺失 / 形状错误）401 `INVALID_CLAIMS`；
+    上游 Apple JWKS 公钥拉取失败（含节流期内无缓存）或请求 ctx 取消 / 超时 503 `SERVICE_UNAVAILABLE`
+    （可重试的服务端依赖故障，不误报验签失败）。
+  - `callback` 的 Apple `id_token` 验签在 JWKS 公钥拉取失败时同样返回 503 `SERVICE_UNAVAILABLE`
+    （可重试的服务端依赖故障，不误报 401 `OAUTH_ID_TOKEN_INVALID`）。
   - 可选鉴权（`/auth/sms/send`、`/auth/oauth/{provider}/start`）只在 `purpose=bind` / `intent=link` 强制校验 Bearer access token。
 - **身份绑定**：`POST /api/v1/me/identities/phone`（`sendSmsCode purpose=bind` 需 Bearer，用一次性绑定验证码）；
   OAuth 绑定用 `startOAuth` 的 `intent=link`（需 Bearer，callback 完成绑定，不返回 exchangeCode）；

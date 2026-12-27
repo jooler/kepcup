@@ -375,3 +375,19 @@
 5. **测试细节**：`TestBindPhoneUniqueViolationMapsToConflict` 的子 goroutine 不再调用 `doJSON(t, ...)`（改为自行构造请求、只回传响应）；
    等锁轮询改用 `query ILIKE '%INSERT INTO identities%'`（原 `'INSERT INTO identities%'` 因 sqlc 的 `-- name:` 注释前缀永远匹配不到），
    并明确在约 3 秒内未观测到锁等待时 `t.Fatalf` 失败而非静默放行。
+
+## 7.7 步骤 C 复审修复（P3 补充）再复审遗留 4 条非阻断观察项（2026-12-28）
+
+对 5 条 P3 补齐提交（私有仓 `4256e6e` / 宿主仓 `280f52ca`）再复审后遗留 4 条非阻断观察项，逐条补实现（行为与错误码不变）：
+
+1. **README 同步行为**：`apps/server/README.md` 补写明 Apple S2S 通知兼容旧事件名 `account-delete`（归一为 `account-deleted`），
+   以及 Apple JWKS 公钥拉取失败（含节流期内无缓存）→ 503 `SERVICE_UNAVAILABLE`（`apple/revoke` 与 `callback` 的 Apple `id_token` 验签；
+   可重试的服务端依赖故障，不误报验签失败）。
+2. **`finishFetch` 的 `context.Canceled` 分支加注**：该分支是防御性代码——`fetchCtx` 由 `context.WithoutCancel` + 10s 超时构造，
+   发起方取消不会传到出站拉取，正常只会以 `DeadlineExceeded` 失败；仅当 HTTP 客户端 / 传输层自身返回 `context.Canceled` 时命中，
+   保留不计入节流窗口的行为。
+3. **`ErrKeyFetch` 注释**：注明调用方 ctx 取消 / 超时错误由调用方单独处理、不包装为 `ErrKeyFetch`（`getKeys` 直接返回原始 `ctx.Err()`），
+   新增调用方需同时识别 `context.Canceled` / `context.DeadlineExceeded`。
+4. **`mapOAuthExchangeError` 兜底文案中性化**：默认分支（原始错误，如请求 ctx 取消 / 超时、传输层错误）仍返回 503 `SERVICE_UNAVAILABLE`，
+   文案改为 `oauth callback exchange is temporarily unavailable, please retry later`（不再误称认证服务未配置）；
+   属内部兜底文案，契约无需改动；补单测 `internal/auth` `TestMapOAuthExchangeError` 覆盖各分支。
