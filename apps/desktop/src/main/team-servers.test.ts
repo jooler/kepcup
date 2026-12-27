@@ -204,6 +204,8 @@ function createHarness(options?: {
   onSocket?: (socket: FakeSocketHandle) => void;
   /** 覆盖 openSocket（不可达 / 永不就绪用例）。 */
   openSocket?: OpenTeamSocket;
+  /** 收集主进程日志（换账号复核断言用）。 */
+  log?: (message: string, error?: unknown) => void;
 }): Harness {
   const dir =
     options?.statePath !== undefined
@@ -248,6 +250,7 @@ function createHarness(options?: {
       changed += 1;
     },
     ...(options?.callPlatform !== undefined ? { callPlatform: options.callPlatform } : {}),
+    ...(options?.log !== undefined ? { log: options.log } : {}),
   });
   return {
     host,
@@ -1164,6 +1167,7 @@ interface RemoteFixture {
   serverHash: string;
   platformCalls: Array<{ method: string; input: unknown }>;
   frames: ServedFrame[];
+  logs: string[];
   socket(): FakeSocketHandle;
   reportFrames(): ServedFrame[];
   deliverEvent(socket: FakeSocketHandle, name: string, payload: unknown): void;
@@ -1178,6 +1182,7 @@ async function setupRemote(
 ): Promise<RemoteFixture> {
   const platformCalls: Array<{ method: string; input: unknown }> = [];
   const frames: ServedFrame[] = [];
+  const logs: string[] = [];
   const routes: Record<string, (input: unknown, frame: ServedFrame) => ServedReply | undefined> = {
     'team.bots.localBots.report': () => ({ r: { ok: true } }),
     'team.bots.localDelegations.pending': () => ({ r: { active: [], cancelled: [] } }),
@@ -1186,6 +1191,9 @@ async function setupRemote(
     ...options.routes,
   };
   const harness = createHarness({
+    log: (message) => {
+      logs.push(message);
+    },
     callPlatform: async (method, input) => {
       platformCalls.push({ method, input });
       const handler = options.platform?.[method];
@@ -1211,6 +1219,7 @@ async function setupRemote(
     serverHash,
     platformCalls,
     frames,
+    logs,
     socket: () => harness.openLog.at(-1)!.socket,
     reportFrames: () =>
       frames.filter((frame) => frame.method === 'team.bots.localDelegations.report'),
@@ -2520,6 +2529,194 @@ describe('跨实例委派：remoteDelegate 连接与超时分支', () => {
     } finally {
       f.close();
       vi.useRealTimers();
+    }
+  });
+});
+
+describe('跨实例委派：终态记录清理与来源成员复核（P3）', () => {
+  it('断线重连后清空终态单调性记录（新连接的非终态不再被旧终态压制）', async () => {
+    const f = await setupRemote();
+    try {
+      await connectAndReconcile(f);
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_clear_disc',
+        status: 'completed',
+        resultExcerpt: '完成',
+      });
+      await waitFor(() => f.reportFrames().length === 1, '终态回传');
+      // 同一连接内：终态后到达的非终态被忽略。
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_clear_disc',
+        status: 'working',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(f.reportFrames()).toHaveLength(1);
+      // 断线（clearRemoteState 清空 terminalReports）后重连：旧记录不再压制。
+      await f.harness.host.disconnect({ serverHash: f.serverHash });
+      await connectAndReconcile(f);
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_clear_disc',
+        status: 'working',
+      });
+      await waitFor(() => f.reportFrames().length === 2, '清空后非终态回传');
+      expect(f.reportFrames()[1]!.input).toEqual({
+        requestId: 'req_clear_disc',
+        status: 'working',
+      });
+    } finally {
+      f.close();
+    }
+  });
+
+  it('换账号后清空旧成员的终态单调性记录', async () => {
+    const f = await setupRemote();
+    try {
+      await loginOk(f.harness, f.serverHash, { id: 'm2', displayName: 'Bob' }, 'bob');
+      await f.harness.host.switchAccount({ serverHash: f.serverHash, memberId: 'm1' });
+      await connectAndReconcile(f);
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_clear_sw',
+        status: 'completed',
+        resultExcerpt: 'm1 完成',
+      });
+      await waitFor(() => f.reportFrames().length === 1, 'm1 终态回传');
+      await f.harness.host.switchAccount({ serverHash: f.serverHash, memberId: 'm2' });
+      await waitFor(
+        () =>
+          f.frames.filter((frame) => frame.method === 'team.bots.localDelegations.pending')
+            .length === 2,
+        'm2 重连对账',
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_clear_sw',
+        status: 'working',
+      });
+      await waitFor(() => f.reportFrames().length === 2, '换账号后非终态回传');
+      expect(f.reportFrames()[1]!.input).toEqual({
+        requestId: 'req_clear_sw',
+        status: 'working',
+      });
+    } finally {
+      f.close();
+    }
+  });
+
+  it('正向事件在 await core 期间换账号：完成后复核 active 成员并记日志', async () => {
+    let resolveUpdate!: (value: unknown) => void;
+    const updatePromise = new Promise((resolve) => {
+      resolveUpdate = resolve;
+    });
+    const f = await setupRemote({
+      platform: { 'teamDelegation.update': () => updatePromise },
+    });
+    try {
+      await loginOk(f.harness, f.serverHash, { id: 'm2', displayName: 'Bob' }, 'bob');
+      await f.harness.host.switchAccount({ serverHash: f.serverHash, memberId: 'm1' });
+      await connectAndReconcile(f);
+      f.deliverEvent(f.socket(), 'team.remoteDelegation', {
+        memberId: 'm1',
+        requestId: 'dlg_await',
+        status: 'completed',
+        resultExcerpt: '完成',
+      });
+      await waitFor(
+        () => f.platformCalls.some((call) => call.method === 'teamDelegation.update'),
+        'update 调用',
+      );
+      await f.harness.host.switchAccount({ serverHash: f.serverHash, memberId: 'm2' });
+      resolveUpdate({ ok: true });
+      await waitFor(
+        () => f.logs.some((line) => line.includes('settled after member changed')),
+        'await 后复核成员日志',
+      );
+      expect(f.logs.some((line) => line.includes('dropped: member changed'))).toBe(false);
+      expect(
+        f.platformCalls.filter((call) => call.method === 'teamDelegation.update'),
+      ).toHaveLength(1);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('平台回传来源成员与当前 active 不一致 → 本地丢弃（不用新成员 token 发帧）', async () => {
+    const f = await setupRemote();
+    try {
+      await loginOk(f.harness, f.serverHash, { id: 'm2', displayName: 'Bob' }, 'bob');
+      await f.harness.host.switchAccount({ serverHash: f.serverHash, memberId: 'm1' });
+      await connectAndReconcile(f);
+      // m1 受理反向入站（末态 working）：记录来源成员。
+      f.deliverEvent(f.socket(), 'team.localDelegation', {
+        memberId: 'm1',
+        kind: 'request',
+        requestId: 'req_src',
+        targetBotId: 'bot_local_a',
+        fromBotId: 'bot_team',
+        fromBotName: '团队甲',
+        task: '做点事',
+        intent: 'request',
+      });
+      await waitFor(
+        () => f.platformCalls.some((call) => call.method === 'teamDelegation.inbound'),
+        'inbound 调用',
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await f.harness.host.switchAccount({ serverHash: f.serverHash, memberId: 'm2' });
+      // 换到 m2 后旧成员任务的平台事件到达：来源成员 m1 ≠ active m2 → 本地丢弃。
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_src',
+        status: 'completed',
+        resultExcerpt: '完成',
+      });
+      await waitFor(
+        () => f.logs.some((line) => line.includes('report dropped: member changed')),
+        '换账号丢弃日志',
+      );
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(f.reportFrames()).toEqual([]);
+    } finally {
+      f.close();
+    }
+  });
+
+  it('平台回传来源成员与 active 一致 → 正常回传', async () => {
+    const f = await setupRemote();
+    try {
+      await connectAndReconcile(f);
+      f.deliverEvent(f.socket(), 'team.localDelegation', {
+        memberId: 'm1',
+        kind: 'request',
+        requestId: 'req_same',
+        targetBotId: 'bot_local_a',
+        fromBotId: 'bot_team',
+        fromBotName: '团队甲',
+        task: '做点事',
+        intent: 'request',
+      });
+      await waitFor(
+        () => f.platformCalls.some((call) => call.method === 'teamDelegation.inbound'),
+        'inbound 调用',
+      );
+      f.harness.host.handlePlatformTeamDelegation({
+        serverHash: f.serverHash,
+        requestId: 'req_same',
+        status: 'completed',
+        resultExcerpt: '好',
+      });
+      await waitFor(() => f.reportFrames().length === 1, '同成员来源回传');
+      expect(f.reportFrames()[0]!.input).toMatchObject({
+        requestId: 'req_same',
+        status: 'completed',
+        resultExcerpt: '好',
+      });
+    } finally {
+      f.close();
     }
   });
 });

@@ -260,6 +260,12 @@ interface ServerRemoteState {
   chain: Promise<void>;
   /** 已进入终态的反向委派 requestId（单调性保护：忽略随后到达的非终态回传）。 */
   terminalReports: Set<string>;
+  /**
+   * 反向入站 requestId → 受理该请求的成员（平台事件的来源成员复核用）：
+   * 换账号后保留旧成员记录，旧成员任务的平台事件据此在本地丢弃、不用新成员
+   * token 回传；终态回传落账后移除，remove / shutdown 随 remoteState 释放。
+   */
+  inboundMembers: Map<string, string>;
 }
 
 /** 待回传的 `team.bots.localDelegations.report`（同一 requestId 只保留最新一份）。 */
@@ -527,19 +533,28 @@ export class TeamServers {
    * 并立即回传 `team.bots.localDelegations.report`；离线 / 失败留待重试与重连冲刷。
    */
   handlePlatformTeamDelegation(payload: PlatformTeamDelegationPayload): void {
-    void this.#enqueueReport(payload.serverHash, {
-      requestId: payload.requestId,
-      status: payload.status,
-      ...(payload.localDelegationId !== undefined
-        ? { localDelegationId: payload.localDelegationId }
-        : {}),
-      ...(payload.resultExcerpt !== undefined
-        ? { resultExcerpt: payload.resultExcerpt.slice(0, DELEGATION_RESULT_MAX_CHARS) }
-        : {}),
-      ...(payload.errorText !== undefined
-        ? { errorText: payload.errorText.slice(0, REPORT_ERROR_MAX_CHARS) }
-        : {}),
-    }).catch((error: unknown) => {
+    // 来源成员 = 受理该反向入站的成员（经本进程 inbound 流程记录）；未知时按当前
+    // 成员处理（`#enqueueReport` 仍校验 active 成员非空）。
+    const sourceMemberId = this.#remoteStates
+      .get(payload.serverHash)
+      ?.inboundMembers.get(payload.requestId);
+    void this.#enqueueReport(
+      payload.serverHash,
+      {
+        requestId: payload.requestId,
+        status: payload.status,
+        ...(payload.localDelegationId !== undefined
+          ? { localDelegationId: payload.localDelegationId }
+          : {}),
+        ...(payload.resultExcerpt !== undefined
+          ? { resultExcerpt: payload.resultExcerpt.slice(0, DELEGATION_RESULT_MAX_CHARS) }
+          : {}),
+        ...(payload.errorText !== undefined
+          ? { errorText: payload.errorText.slice(0, REPORT_ERROR_MAX_CHARS) }
+          : {}),
+      },
+      sourceMemberId,
+    ).catch((error: unknown) => {
       this.#deps.log?.(`team delegation report enqueue failed (${payload.serverHash})`, error);
     });
   }
@@ -835,10 +850,14 @@ export class TeamServers {
       throw teamRpcError('NOT_FOUND', '该成员账号不在本设备登录记录中');
     }
     const hadBridge = this.#bridge.has(input.serverHash);
+    const memberChanged = server.activeMemberId !== input.memberId;
     if (hadBridge) {
       this.#bridge.disconnect(input.serverHash);
       this.#clearRemoteState(input.serverHash, { drop: false });
       this.#setStatus(input.serverHash, 'idle');
+    } else if (memberChanged) {
+      // 没有桥接也要清旧成员的远端态（终态单调性记录 / 名册指纹 / outbox）。
+      this.#clearRemoteState(input.serverHash, { drop: false });
     }
     server.activeMemberId = input.memberId;
     await this.#persist();
@@ -1079,6 +1098,7 @@ export class TeamServers {
         rosterTimer: null,
         chain: Promise.resolve(),
         terminalReports: new Set(),
+        inboundMembers: new Map(),
       };
       this.#remoteStates.set(serverHash, state);
     }
@@ -1336,7 +1356,7 @@ export class TeamServers {
         return;
       }
       if (name === 'team.remoteDelegation') {
-        await this.#handleRemoteDelegationEvent(serverHash, payload);
+        await this.#handleRemoteDelegationEvent(serverHash, payload, activeMemberId);
       } else {
         await this.#handleLocalDelegationEvent(serverHash, payload, activeMemberId);
       }
@@ -1344,7 +1364,11 @@ export class TeamServers {
   }
 
   /** `team.remoteDelegation`（正向委派状态 / 终态回程）→ core `teamDelegation.update`。 */
-  async #handleRemoteDelegationEvent(serverHash: string, payload: unknown): Promise<void> {
+  async #handleRemoteDelegationEvent(
+    serverHash: string,
+    payload: unknown,
+    activeMemberId: string,
+  ): Promise<void> {
     const callPlatform = this.#deps.callPlatform;
     if (callPlatform === undefined) return;
     const event = payload as {
@@ -1370,10 +1394,21 @@ export class TeamServers {
       this.#deps.log?.(`team remote delegations event invalid (${serverHash})`);
       return;
     }
+    const memberStillActive = (): boolean => this.#isActiveMember(serverHash, activeMemberId);
+    if (!memberStillActive()) {
+      this.#deps.log?.(`team remote delegation event dropped: member changed (${serverHash})`);
+      return;
+    }
     try {
       await this.#callPlatform('teamDelegation.update', input.data);
     } catch (error) {
       this.#deps.log?.(`team delegation update failed (${serverHash})`, error);
+      return;
+    }
+    if (!memberStillActive()) {
+      this.#deps.log?.(
+        `team remote delegation update settled after member changed (${serverHash})`,
+      );
     }
   }
 
@@ -1450,13 +1485,19 @@ export class TeamServers {
     });
     if (!input.success) {
       if (!memberStillActive()) return;
-      await this.#enqueueReport(serverHash, {
-        requestId: request.requestId,
-        status: 'failed',
-        errorText: '入站委派参数不合法',
-      });
+      await this.#enqueueReport(
+        serverHash,
+        {
+          requestId: request.requestId,
+          status: 'failed',
+          errorText: '入站委派参数不合法',
+        },
+        activeMemberId,
+      );
       return;
     }
+    // 记录来源成员：后续平台事件的终态回传据此复核仍是同一成员受理。
+    this.#remoteState(serverHash).inboundMembers.set(request.requestId, activeMemberId);
     let raw: unknown;
     try {
       raw = await this.#callPlatform('teamDelegation.inbound', input.data);
@@ -1473,11 +1514,15 @@ export class TeamServers {
         return;
       }
       const message = error instanceof Error ? error.message : String(error);
-      await this.#enqueueReport(serverHash, {
-        requestId: request.requestId,
-        status: 'failed',
-        errorText: message.slice(0, REPORT_ERROR_MAX_CHARS),
-      });
+      await this.#enqueueReport(
+        serverHash,
+        {
+          requestId: request.requestId,
+          status: 'failed',
+          errorText: message.slice(0, REPORT_ERROR_MAX_CHARS),
+        },
+        activeMemberId,
+      );
       return;
     }
     // await 期间可能已换账号 / 登出：旧成员的终态不能用新成员的 token 回传，
@@ -1493,15 +1538,21 @@ export class TeamServers {
     }
     const { delegationId, status, resultExcerpt, errorText } = output.data;
     if (status !== 'completed' && status !== 'failed' && status !== 'cancelled') return;
-    await this.#enqueueReport(serverHash, {
-      requestId: request.requestId,
-      status,
-      localDelegationId: delegationId,
-      ...(status === 'completed' && resultExcerpt !== undefined
-        ? { resultExcerpt: resultExcerpt.slice(0, DELEGATION_RESULT_MAX_CHARS) }
-        : {}),
-      ...(errorText !== undefined ? { errorText: errorText.slice(0, REPORT_ERROR_MAX_CHARS) } : {}),
-    });
+    await this.#enqueueReport(
+      serverHash,
+      {
+        requestId: request.requestId,
+        status,
+        localDelegationId: delegationId,
+        ...(status === 'completed' && resultExcerpt !== undefined
+          ? { resultExcerpt: resultExcerpt.slice(0, DELEGATION_RESULT_MAX_CHARS) }
+          : {}),
+        ...(errorText !== undefined
+          ? { errorText: errorText.slice(0, REPORT_ERROR_MAX_CHARS) }
+          : {}),
+      },
+      activeMemberId,
+    );
   }
 
   /** 反向委派取消：core `teamDelegation.inboundCancel`，随后回报 cancelled 作 ack。 */
@@ -1533,15 +1584,28 @@ export class TeamServers {
       return;
     }
     // 取消 ack：离线 / 从未建行也回报 cancelled（团队端幂等收口）。
-    await this.#enqueueReport(serverHash, {
-      requestId,
-      status: 'cancelled',
-      ...(trimmedReason !== undefined ? { errorText: trimmedReason } : {}),
-    });
+    await this.#enqueueReport(
+      serverHash,
+      {
+        requestId,
+        status: 'cancelled',
+        ...(trimmedReason !== undefined ? { errorText: trimmedReason } : {}),
+      },
+      activeMemberId,
+    );
   }
 
-  /** 回传 outbox：同 requestId 保留最新；连接已就绪则立即发送，否则留待重连冲刷。 */
-  async #enqueueReport(serverHash: string, report: TeamLocalDelegationReportInput): Promise<void> {
+  /**
+   * 回传 outbox：同 requestId 保留最新；连接已就绪则立即发送，否则留待重连冲刷。
+   * `sourceMemberId` 为受理该反向委派的成员：`#load()` 之后复核仍是当前 active
+   * 成员才入队（换账号 / 登出后旧成员的回传不用新成员 token 发送）；未知来源
+   * （未经本进程受理的平台事件）按当前成员处理。
+   */
+  async #enqueueReport(
+    serverHash: string,
+    report: TeamLocalDelegationReportInput,
+    sourceMemberId?: string,
+  ): Promise<void> {
     const parsed = teamLocalDelegationReportInputSchema.safeParse(report);
     if (!parsed.success) {
       this.#deps.log?.(`team delegation report invalid (${serverHash})`);
@@ -1556,10 +1620,17 @@ export class TeamServers {
     }
     const server = state.servers[serverHash];
     if (server === undefined || !server.enabled || server.activeMemberId === null) return;
+    if (sourceMemberId !== undefined && server.activeMemberId !== sourceMemberId) {
+      this.#deps.log?.(
+        `team delegation report dropped: member changed (${serverHash}:${parsed.data.requestId})`,
+      );
+      return;
+    }
     // 状态单调性：已进入终态后忽略随后到达的非终态回传（同终态重复按最新一次覆盖）。
     const remote = this.#remoteState(serverHash);
     if (isTerminalReportStatus(parsed.data.status)) {
       remote.terminalReports.add(parsed.data.requestId);
+      remote.inboundMembers.delete(parsed.data.requestId);
     } else if (remote.terminalReports.has(parsed.data.requestId)) {
       this.#deps.log?.(
         `team delegation report ignored: already terminal (${serverHash}:${parsed.data.requestId})`,
@@ -1687,6 +1758,10 @@ export class TeamServers {
       if (state.rosterTimer !== null) clearTimeout(state.rosterTimer);
       state.rosterTimer = null;
       state.lastRosterFingerprint = null;
+      // 终态单调性记录只对当前连接有效：换账号 / 登出 / 断线后清空（outbox 同时已清，
+      // 单调性不依赖旧成员记录）；inboundMembers 保留，用于识别换账号后到达的旧成员
+      // 平台事件并在本地丢弃。
+      state.terminalReports.clear();
       if (options.drop) this.#remoteStates.delete(serverHash);
     }
     for (const [key, entry] of [...this.#outbox]) {
