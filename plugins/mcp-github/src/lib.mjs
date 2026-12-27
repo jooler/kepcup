@@ -193,27 +193,28 @@ function escapeRegExp(value) {
 
 /**
  * 单个令牌字符在回显里可能出现的形态：原字符、percent 编码（%XX，匹配不区分大小写）、
- * JSON 反斜杠转义（\"、\/、\\）、\uXXXX。用于拼装「部分 percent 编码」的组合正则。
+ * JSON / Unicode 转义（\uXXXX）、escape() 风格（%uXXXX）、以及引号 / 反斜杠 / 斜杠的 JSON 转义。
+ * 字母数字与 -_ 同样可被编码（如 g → %67、%u0067），用于命中只编码了部分字符的回显。
  */
-function secretCharPattern(ch) {
-  if (/[A-Za-z0-9_-]/.test(ch)) return escapeRegExp(ch);
+function secretCharAlternatives(ch) {
+  const hex = ch.codePointAt(0).toString(16).padStart(4, '0');
   const alternatives = new Set([escapeRegExp(ch)]);
   const utf8Hex = Buffer.from(ch, 'utf8').toString('hex');
   const percent = utf8Hex.match(/../g).map((pair) => '%' + pair).join('');
   alternatives.add(percent);
-  alternatives.add('\\\\u' + ch.codePointAt(0).toString(16).padStart(4, '0'));
+  alternatives.add('\\\\u' + hex); // JSON 风格 \uXXXX
+  alternatives.add('%u' + hex); // escape() 风格 %uXXXX（%u0067 / %u002f）
   if (ch === '"') alternatives.add('\\\\"');
   if (ch === '\\') alternatives.add('\\\\\\\\');
   if (ch === '/') alternatives.add('\\\\/');
-  return Array.from(alternatives).join('|');
+  return Array.from(alternatives);
 }
 
 /** 令牌的「逐字符可选编码」组合正则：原文、全编码、部分 percent 编码、混合转义回显都能整段命中。 */
 function secretCompositeSource(value) {
   let source = '';
   for (const ch of Array.from(value)) {
-    const alternatives = secretCharPattern(ch);
-    source += /[A-Za-z0-9_-]/.test(ch) ? alternatives : `(?:${alternatives})`;
+    source += `(?:${secretCharAlternatives(ch).join('|')})`;
   }
   return source;
 }
@@ -243,7 +244,18 @@ function secretVariants(value) {
       (ch) => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'),
     ),
   ); // 非字母数字下划线字符的 Unicode 转义
+  add(escapeStyle(value)); // escape() 风格：/ → %2F、± → %B1、非 ASCII → %uXXXX
   return variants;
+}
+
+/** escape() 风格的整串编码（保留 A-Za-z0-9@*_+-./，其余为 %XX 或 %uXXXX）。 */
+function escapeStyle(value) {
+  return value.replace(/[^A-Za-z0-9@*_+\-./]/g, (ch) => {
+    const code = ch.charCodeAt(0);
+    return code < 256
+      ? '%' + code.toString(16).toUpperCase().padStart(2, '0')
+      : '%u' + code.toString(16).toUpperCase().padStart(4, '0');
+  });
 }
 
 /**
@@ -255,7 +267,14 @@ export function redactSecrets(message, secrets) {
   for (const secret of secrets) {
     const value = text(secret);
     if (value.length < 4) continue;
-    // 组合形态优先：任一特殊字符可独立采用原文 / %XX / \uXXXX / JSON 转义。
+    // 编码 / 转义形态只会比原文更长：短于令牌的文本不可能命中。
+    if (output.length < value.length) continue;
+    // 没有 % 也没有反斜杠时，只可能是原文或大小写变体，走轻量路径（补丁输出大多是这种）。
+    if (!output.includes('%') && !output.includes('\\')) {
+      output = output.replace(new RegExp(escapeRegExp(value), 'gi'), '[REDACTED]');
+      continue;
+    }
+    // 组合形态优先：任一字符（含字母数字）可独立采用原文 / %XX / \uXXXX / %uXXXX / JSON 转义。
     output = output.replace(new RegExp(secretCompositeSource(value), 'gi'), '[REDACTED]');
     for (const variant of secretVariants(value)) {
       output = output.replace(new RegExp(escapeRegExp(variant), 'gi'), '[REDACTED]');

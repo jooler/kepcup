@@ -242,6 +242,66 @@ test('redactSecrets：部分 percent 编码 / 混合大小写 / 混合转义形�
   assert.equal(redactSecrets('github_pat_AB_CD+EF"GH1234', [token]), 'github_pat_AB_CD+EF"GH1234');
 });
 
+test('redactSecrets：字母数字被 percent 编码、%uXXXX / escape() 形态的令牌回显都被替换', () => {
+  const token = 'github_pat_AB/CD+EF"GH1234';
+  const percentChar = (ch, upper = true) => {
+    const hex = Buffer.from(ch, 'utf8').toString('hex');
+    return hex
+      .match(/../g)
+      .map((pair) => '%' + (upper ? pair.toUpperCase() : pair.toLowerCase()))
+      .join('');
+  };
+  const unicodeChar = (ch) => '\\u' + ch.codePointAt(0).toString(16).padStart(4, '0');
+  const escapeUnicodeChar = (ch) => '%u' + ch.codePointAt(0).toString(16).padStart(4, '0');
+  const variants = [
+    // 字母被 percent 编码（首字母 / 中间字母），其余保持原文。
+    percentChar('g') + token.slice(1),
+    'github_pat_' + percentChar('A') + 'B/CD+EF"GH1234',
+    'github_pat_A' + percentChar('B') + percentChar('/', false) + 'CD+EF%22GH1234',
+    // 下划线 / 斜杠 / 加号 / 引号被 percent 编码，大小写混合。
+    'github%5Fpat%5FAB%2FCD%2BEF%22GH1234',
+    'github%5fpat%5fAB%2fCD+EF"GH1234',
+    // escape() 风格 %uXXXX（含字母与斜杠），大小写两种。
+    escapeUnicodeChar('g') + token.slice(1),
+    'github_pat_AB%u002fCD+EF"GH1234',
+    'github_pat_AB%u002FCD+EF"GH1234',
+    Array.from(token).map(escapeUnicodeChar).join(''),
+    // 字母数字的 \uXXXX 形式与全字符 \uXXXX 形式。
+    unicodeChar('g') + token.slice(1),
+    Array.from(token).map(unicodeChar).join(''),
+    // escape() 整串（保留部分字符，其余 %XX）。
+    token.replace(/[^A-Za-z0-9@*_+\-./]/g, (ch) => {
+      const code = ch.charCodeAt(0);
+      return code < 256
+        ? '%' + code.toString(16).toUpperCase().padStart(2, '0')
+        : '%u' + code.toString(16).toUpperCase().padStart(4, '0');
+    }),
+  ];
+  for (const variant of variants) {
+    const out = redactSecrets(`before ${variant} after`, [token]);
+    assert.equal(out, 'before [REDACTED] after', variant);
+  }
+  // 不误伤：解码后与令牌差一个字符的编码串不应被替换。
+  const nearMiss = percentChar('g') + 'ithub_pat_AB_CD+EF"GH1234';
+  assert.equal(redactSecrets(nearMiss, [token]), nearMiss);
+  // 普通文本里含 % 或 \u 但并非令牌时不替换。
+  assert.equal(redactSecrets('100% done \\u0067 \\u002F', [token]), '100% done \\u0067 \\u002F');
+});
+
+test('redactSecrets：100KB 文本脱敏保持毫秒级', () => {
+  const token = 'github_pat_AB/CD+EF"GH1234';
+  const samples = [
+    ['plain', 'lorem ipsum dolor sit amet '.repeat(4000)],
+    ['percent', 'percent %2F %zz 100% \\n '.repeat(4000)],
+  ];
+  for (const [label, text] of samples) {
+    const start = process.hrtime.bigint();
+    for (let i = 0; i < 5; i += 1) redactSecrets(text, [token]);
+    const ms = Number(process.hrtime.bigint() - start) / 1e6 / 5;
+    assert.ok(ms < 100, `${label} 脱敏过慢：${ms.toFixed(2)}ms/次`);
+  }
+});
+
 test('redactValueDeep：__proto__ 键保留为自有属性不改原型，循环引用不栈溢出（N4）', () => {
   const token = 'ghp_nested_token_ABCD1234';
   const redact = (value) => redactSecrets(value, [token]);
