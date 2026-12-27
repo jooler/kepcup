@@ -491,7 +491,8 @@ export interface paths {
         /**
          * 签发 Centrifugo 连接令牌
          * @description 签发 Centrifugo connect token（HS256 JWT，与服务端 Centrifugo 的 `token_hmac_secret_key` 共享密钥）。
-         *     claims：`sub`=当前用户 id、`channels`=[`user:{userId}`]、`exp` / `iat` / `jti`。
+         *     claims：`sub`=当前用户 id、`channels`=[`user:{userId}`]、`exp` / `iat` / `jti`；请求带有效 `deviceId` 时额外写入
+         *     `device_id` claim（阶段 2 用于设备级吊销与订阅校验）。
          *     需要有效的用户 Bearer access token（会话 / 设备吊销、账号停用、`security_version` 递增后一律拒绝）；
          *     Centrifugo 密钥未配置时返回 503 `SERVICE_UNAVAILABLE`（fail-closed）。
          *     阶段 1 先定死接口与频道命名（用户个人频道 `user:{userId}`）；阶段 2 的真人 IM 频道在此扩展。
@@ -510,7 +511,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 管理端：用户列表 */
+        /**
+         * 管理端：用户列表
+         * @description 键集游标分页（按创建时间倒序）；`query` / `status` / `cursor` / `limit` 任一不合法时返回 400 `INVALID_REQUEST`
+         *     （`details.field` 为出错字段：`query` / `status` / `cursor` / `limit`）。`query` 对显示名 / 邮箱 / 手机号 / 第三方用户名
+         *     模糊匹配（`%` `_` `\` 按字面量处理，最多 100 字符）；`status` 过滤；`limit` 默认 20（1–100）。
+         */
         get: operations["adminListUsers"];
         put?: never;
         post?: never;
@@ -896,10 +902,14 @@ export interface components {
             users: components["schemas"]["AdminUserSummary"][];
             nextCursor: string | null;
         };
+        /**
+         * @description 至少需提供一个非 null 字段（`status` 或 `adminNote`），否则返回 400 `INVALID_REQUEST`；
+         *     省略或 `null` 的字段视为未提供（不修改）。
+         */
         AdminUpdateUserRequest: {
             /** @description 目标状态；改为 suspended / deleted 会吊销该用户全部会话并递增 security_version，使既有 access token 立即失效 */
             status?: components["schemas"]["UserStatus"];
-            /** @description 管理员备注（最多 500 字符）；省略或 null 表示不修改 */
+            /** @description 管理员备注（最多 500 字符）；省略或 null 视为未提供（不修改该字段）；单独传 null 且没有其他字段时返回 400 `INVALID_REQUEST` */
             adminNote?: string | null;
         };
     };
@@ -1603,6 +1613,7 @@ export interface operations {
                     "application/json": components["schemas"]["AdminUserListResponse"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];

@@ -54,10 +54,12 @@
 - **refresh token**：不透明随机串，服务端只存 SHA-256；**30 天滑动**有效期，**会话绝对上限 90 天**；
   每次刷新旋转（`used_at` / `replaced_by_id`），已用 token 再次提交视为重放 → **吊销整个会话家族**。
 - 第三方登录回调后签发**一次性 exchange code**（60 秒、用后即焚，只存哈希），由 `/api/v1/auth/exchange` 换令牌对。
-- 管理端 access token 使用独立签发主体（`AdminBearerAuth`）：与用户令牌共用 Ed25519 签名密钥材料，但 issuer / audience
-  追加 `-admin` 后缀、有效期取 `KEPCUP_CONNECT_ADMIN_TOKEN_TTL`（默认 8h）；claim `sid` = `admin_sessions.id`；
-  逐请求核对管理端会话未吊销未过期、管理员 active、`sv == admin_users.security_version`；与用户令牌互不通用，
-  也不参与用户 JWKS。由运维 CLI `kepcup-connect admin login` 签发（需要与 serve 同一把 `KEPCUP_CONNECT_JWT_PRIVATE_KEY_PATH`）。
+- 管理端 access token 使用独立签发主体（`AdminBearerAuth`）：与用户令牌共用同一把 Ed25519 签名密钥与 `kid`
+  （公钥同样出现在用户 `/.well-known/jwks.json` 中，**不是**独立管理端密钥），靠 issuer / audience 追加 `-admin` 后缀隔离、
+  有效期取 `KEPCUP_CONNECT_ADMIN_TOKEN_TTL`（默认 8h）；claim `sid` = `admin_sessions.id`；
+  逐请求核对管理端会话未吊销未过期、管理员 active、`sv == admin_users.security_version`；与用户令牌互不通用
+  （验证方必须同时校验 issuer 与 audience）；阶段 2 待办：为管理端使用独立密钥或独立 `kid`。
+  由运维 CLI `kepcup-connect admin login` 签发（需要与 serve 同一把 `KEPCUP_CONNECT_JWT_PRIVATE_KEY_PATH`）。
 
 ### 3.2 库表（迁移 0001 / 0002）
 
@@ -408,11 +410,14 @@
 
 - `POST /api/v1/realtime/token`：补 400 `BadRequest`（非法 `clientType` / `deviceId` 不属于当前用户或已吊销）；
   描述写明 HS256 connect token（与 Centrifugo `token_hmac_secret_key` 共享密钥）、claims（`sub` / `channels=[user:{userId}]` /
-  `exp` / `iat` / `jti`）、未配置密钥 503 `SERVICE_UNAVAILABLE`（fail-closed）。
+  `exp` / `iat` / `jti`；带有效 `deviceId` 时额外写入 `device_id`）、未配置密钥 503 `SERVICE_UNAVAILABLE`（fail-closed）。
 - `/api/v1/admin/*` 4 个端点：补 429 `TooManyRequests`（管理端独立限流，错误码 `ADMIN_RATE_LIMITED`，带 `Retry-After` 响应头与
-  `details.retryAfterSec`）；`AdminBearerAuth` 写明独立签发主体（issuer / audience 隔离、不参与用户 JWKS）；
+  `details.retryAfterSec`）；`adminListUsers` 补 400 `BadRequest`（`query` / `status` / `cursor` / `limit` 不合法，`details.field` 指出字段）；
+  `AdminBearerAuth` 写明独立签发主体（issuer / audience 追加 `-admin` 隔离；与用户令牌共用同一把签名密钥与 `kid`，
+  公钥同样出现在用户 JWKS 中，验证方必须同时校验 issuer 与 audience）；
   `adminUpdateUser` 的 `status` / `adminNote` 与 `adminRevokeUserSessions`、`AdminUserDetail` 的 `activeSessions` 等补语义描述；
-  已知偏差：`AdminUpdateUserRequest.adminNote` 的 `null` 与省略等价（无法清空备注，同 `PATCH /me` 的偏差）。
+  已知偏差：`AdminUpdateUserRequest.adminNote` 的 `null` 与省略等价（视为未提供、无法清空备注，同 `PATCH /me` 的偏差）；
+  请求体至少需一个非 null 字段（`status` 或 `adminNote`），单传 `null` 没有其他字段返回 400 `INVALID_REQUEST`。
 - 无新增 path / operation / schema（24 paths / 26 operations / 44 schemas）。
 
 ### 8.2 管理员账号与令牌（`internal/admin`）
@@ -421,8 +426,10 @@
 - **密码**：PBKDF2-HMAC-SHA256（Go 标准库 `crypto/pbkdf2`；600,000 次迭代、16 字节随机盐、32 字节派生密钥；
   格式 `pbkdf2_sha256$<iter>$<b64salt>$<b64key>`，校验常量时间比较）；用户名去空白后归一为小写并须匹配
   `^[a-z0-9][a-z0-9._-]{2,63}$`；密码 12–128 字符且不能全为空白；用户名不存在时做一次等价派生（等时，防耗时枚举用户名）。
-- **令牌**：与用户令牌共用 Ed25519 签名密钥材料，但 issuer / audience 追加 `-admin` 后缀、TTL 取
-  `KEPCUP_CONNECT_ADMIN_TOKEN_TTL`（默认 8h）；claim `sid` = `admin_sessions.id`、`sv` = 管理员 `security_version`；
+- **令牌**：与用户令牌共用同一把 Ed25519 签名密钥与 `kid`（公钥同样出现在用户 `/.well-known/jwks.json` 中，
+  **不是**独立的管理端密钥），但 issuer / audience 追加 `-admin` 后缀、TTL 取 `KEPCUP_CONNECT_ADMIN_TOKEN_TTL`（默认 8h）；
+  隔离完全依赖 issuer / audience（验证方必须两者都校验）；阶段 2 待办：为管理端使用独立密钥或独立 `kid`（见 §8.8）。
+  claim `sid` = `admin_sessions.id`、`sv` = 管理员 `security_version`；
   逐请求核对会话 active 未过期、管理员 active、`sv` 一致（错误码：`TOKEN_EXPIRED` / `INVALID_TOKEN` / `SESSION_REVOKED` /
   `SESSION_EXPIRED` / `ADMIN_DISABLED` / `TOKEN_REVOKED`），并 best-effort 更新 `admin_sessions.last_used_at`。
 - **生命周期**：停用 / 重置密码 / 吊销会话都会吊销该管理员全部管理端会话并递增 `security_version`；停用状态不能登录
@@ -435,24 +442,35 @@
   `admin.created` / `admin.password_reset` / `admin.disabled` / `admin.enabled` / `admin.sessions_revoked`（`actor_type=system`）。
 - **审计**：`admin.login`（`actor_type=admin`）、`admin.login_failed`（`actor_type=anonymous`，不含密码）、管理端 4 个端点写
   `admin.user_updated` / `admin.user_sessions_revoked`（`actor_type=admin`，metadata 不含备注正文、密码、令牌）。
+  HTTP 触发的管理员写操作会把请求元信息写入 `audit_log.ip`（可信代理判定后的客户端 IP）与 `user_agent`（经
+  `admin.Principal.ClientIP` / `UserAgent` 由 `adminMiddleware` 回填）；CLI 触发的 `admin.created` / `admin.password_reset` /
+  `admin.disabled` / `admin.enabled` / `admin.sessions_revoked` 没有 HTTP 客户端，`ip` / `user_agent` 留空。
 
 ### 8.3 管理端端点（4 个）与独立风控（`internal/httpapi`）
 
 - **`adminListUsers`**：键集分页（`created_at DESC, id DESC`；游标 = base64(`unixNano|uuid`)，非法游标 400 `details.field=cursor`）；
   `query` 对显示名 / 邮箱 / 手机号 / 第三方用户名 ILIKE 模糊匹配（`% _ \` 转义为字面量，≤100 字符）；`status` 过滤；
   `limit` 默认 20（1–100）；多取一条判断 `nextCursor`；`providers` 去重、`lastSeenAt` = `GREATEST(max(devices.last_seen_at), max(sessions.last_used_at))`。
+  参数不合法（`query` 超长 / `status` 非法 / `cursor` 无法解码 / `limit` 越界）一律 400 `INVALID_REQUEST`（`details.field` 指出字段），
+  契约已补 400；处理器与其余三个 admin 端点一致地做 `requireAdminPrincipal` 防御性校验（中间件已注入，缺主体则 401）。
 - **`adminGetUser`**：用户资料 + 身份（手机号掩码，复用与 `/me/identities` 相同的脱敏规则）+ 设备（`current=false`）+
   `activeSessions`（`status=active` 且未过期未吊销）+ `adminNote`；含软删账号可见（`status=deleted`）；不存在 404 `NOT_FOUND`。
-- **`adminUpdateUser`**：至少提供一个字段；`status` ∈ `active|suspended|deleted`；改为 `suspended` / `deleted` 时同事务吊销该用户
+- **`adminUpdateUser`**：至少提供一个非 null 字段（`status` 或 `adminNote`；JSON 的 `null` 与省略等价，都视为未提供，
+  单独 `{"adminNote": null}` 返回 400 `INVALID_REQUEST`）；`status` ∈ `active|suspended|deleted`；改为 `suspended` / `deleted` 时同事务吊销该用户
   全部会话与 refresh token 并 `security_version + 1`（既有 access token 立即失效）；`deleted` 写 `deleted_at`，恢复 `active` 清空；
   `adminNote` 去首尾空白且 ≤500 字符；审计 `admin.user_updated`（metadata 记状态迁移与会话吊销，不记备注正文）。
 - **`adminRevokeUserSessions`**：吊销全部活跃会话 + refresh token + `security_version + 1`；幂等返回 204；不存在 404；
   审计 `admin.user_sessions_revoked`（metadata 含吊销会话数与新 `security_version`）。
 - **中间件**（`adminMiddleware`，仅拦截 `/api/v1/admin` 与 `/api/v1/admin/*`）：① 鉴权失败计数按 IP 固定窗口
   （`KEPCUP_CONNECT_ADMIN_AUTH_FAILURE_LIMIT` 默认 20 / `KEPCUP_CONNECT_ADMIN_AUTH_FAILURE_WINDOW` 默认 5m），达到上限后该 IP
-  直接 429 `ADMIN_RATE_LIMITED`，成功鉴权清零；② 已认证管理员每分钟请求限流
-  （`KEPCUP_CONNECT_ADMIN_API_RATE_LIMIT_PER_MINUTE` 默认 240），超限 429 `ADMIN_RATE_LIMITED`（`Retry-After` + `details.retryAfterSec`）。
+  直接 429 `ADMIN_RATE_LIMITED`，成功鉴权清零；上限 `<= 0` 视为关闭该层风控（零值配置不会把全部管理端请求打成 429；正常加载的配置经 `Validate` 保证为正）；
+  计数维度保持 IP——鉴权失败时拿不到可信的管理员身份，若按令牌里未验签的 claim 分桶，攻击者换 claim 即可绕过；
+  ② 已认证管理员每分钟请求限流（`KEPCUP_CONNECT_ADMIN_API_RATE_LIMIT_PER_MINUTE` 默认 240），超限 429 `ADMIN_RATE_LIMITED`
+  （`Retry-After` + `details.retryAfterSec`）。
   计数为进程内固定窗口（单实例部署；多实例需换共享存储，见 §8.8）。
+  **反向代理部署必配 `KEPCUP_CONNECT_TRUSTED_PROXIES`**：默认为空时只信 TCP 来源地址，所有经反代转发的管理端请求会共用代理 IP
+  （出现 20 次坏令牌会让全员 429 五分钟，限流与审计 IP 也不准）；
+  鉴权通过后 `adminMiddleware` 把解析后的客户端 IP / User-Agent 回填到 `admin.Principal`，供审计使用。
 - 用户令牌访问管理端 / 管理端令牌访问用户端点都 401 `INVALID_TOKEN`（issuer / audience 隔离）。
 - `authMiddleware` 把 `POST /api/v1/realtime/token` 纳入强制用户 Bearer 的路径。
 
@@ -462,6 +480,7 @@
   `clientType` 必须合法；可选 `deviceId` 必须属于当前用户且未吊销（否则 400 `INVALID_REQUEST`，`details.field=deviceId`）。
 - 签发 HS256 JWT（`crypto/hmac` + SHA-256），与 Centrifugo `token_hmac_secret_key` 共享 `KEPCUP_CONNECT_CENTRIFUGO_TOKEN_SECRET`；
   claims：`sub`=userId、`channels`=[`user:{userId}`]、`exp`=now+`KEPCUP_CONNECT_CENTRIFUGO_TOKEN_TTL`（默认 1h）、`iat`、`jti` 随机 uuid；
+  请求带校验通过的 `deviceId` 时额外写入 `device_id` claim（不带则省略该字段）；
   响应 `token` / `wsUrl`（`KEPCUP_CONNECT_CENTRIFUGO_WS_URL`）/ `expiresAt` / `channels`。
 - fail-closed：WS 地址或密钥为空时不构造签发器 → 503 `SERVICE_UNAVAILABLE`；生产 `ValidateForServe` 要求密钥非空且 WS 地址以
   `wss://` 开头。`Issuer.Verify` 供测试与阶段 2 订阅校验复用。
@@ -474,12 +493,20 @@
 - `--retention` 下限 24h（OTP / 图形验证码的 24 小时限流窗口依赖这些流水）；`--batch` 1–10000；每批按主键子查询 `DELETE`
   固定行数、单条语句自动提交（短事务），循环至清空；条件走已有 `expires_at` / `created_at` 索引；幂等；任一批失败立即返回已完成
   统计与错误（已提交批次不回滚，重跑幂等）。输出每表删除行数、批次数与总数。
+- CLI 层显式校验 `--retention`（< 24h 拒绝）与 `--batch`（1–10000，`0` / 负数 / 超上限拒绝），不再依赖 `purge.Run` 的零值默认
+  （库层把 `0` 当默认值，会让 `--batch 0` / `--retention 0s` 静默变成默认值而不是报错），错误信息直接指出允许范围；
+  `purge.Run` 作为库仍拒绝越界值（`TestRunRejectsBadOptions`）。
+- 说明：`refresh_tokens` 清理后，已过保留期的旧 refresh token 重放只得到 401 `INVALID_REFRESH_TOKEN`，
+  不会再触发会话家族吊销（行已被删）；`admin_sessions` 与 `audit_log` 当前不在清理范围（体量小、审计需留痕），后续按需补。
 
 ### 8.6 配置项（`KEPCUP_CONNECT_*`）
 
 - 新增：`ADMIN_TOKEN_TTL`（默认 8h）、`ADMIN_API_RATE_LIMIT_PER_MINUTE`（240）、`ADMIN_AUTH_FAILURE_LIMIT`（20）、
   `ADMIN_AUTH_FAILURE_WINDOW`（5m）；已有的 `CENTRIFUGO_WS_URL` / `CENTRIFUGO_TOKEN_SECRET` / `CENTRIFUGO_TOKEN_TTL`（1h）
   在步骤 D 生效。示例见 `apps/connect/deploy/connect.env.example`。
+- `TRUSTED_PROXIES` 在反向代理后是**生产必配**（`apps/connect/deploy/connect.env.example`、README 与本节均已标明）：
+  默认空时忽略 `X-Forwarded-For` / `X-Real-IP`，所有经代理的请求共享代理 IP，会让短信 / OAuth / 管理端失败计数按代理 IP 合并，
+  且审计 / 会话记录写的是代理 IP；直连部署（无前置代理）保持为空即可。
 - `Validate` 校验上述新增项为正、非空的 `CENTRIFUGO_WS_URL` 必须是合法 `ws://` / `wss://` URL；生产 `ValidateForServe`
   新增 `CENTRIFUGO_TOKEN_SECRET` 非空与 `CENTRIFUGO_WS_URL` 必须 `wss://`。
 
@@ -500,5 +527,36 @@
 - 契约偏差：`AdminUpdateUserRequest.adminNote` 传 `null` 与省略等价（无法清空备注，已在契约注明）；管理端**没有**登录 HTTP 端点
   （步骤 D 的契约未包含），管理端 access token 由运维 CLI `admin login` 签发；后续若做管理后台再补登录 / 刷新端点。
 - 管理端限流与鉴权失败计数为进程内固定窗口（单实例部署）；多实例部署时每个实例独立计数，需换共享存储（Redis / PG），或以入口网关限流作为生产兜底。
+- 管理端令牌与用户令牌共用同一把 Ed25519 签名密钥与 `kid`，隔离依赖 issuer / audience（不是独立密钥，公钥同样出现在用户 JWKS 中）。
 - Centrifugo 仅签发连接令牌（HS256）并以单元测试校验签名 / claims，未部署真实 Centrifugo 进程联调；阶段 2 接入真实 IM 频道与订阅校验。
 - 真实短信 / 图形验证码供应商仍未接入（同 §6 遗留）；OAuth 仅 mock provider 验证（同 §7.4）。
+
+### 8.9 步骤 D 复审遗留 10 条 P3 补充（2026-12-28）
+
+步骤 D 的独立只读复审（由外层派发的独立复审任务完成）结论为「可提交，无 P0/P1/P2」，遗留 10 条 P3，逐条落实如下：
+
+1. **`adminListUsers` 防御性校验**：处理器补 `requireAdminPrincipal`（与其余三个 admin 端点一致；缺主体返回 401 `UNAUTHORIZED`）。
+2. **契约补 400**：`adminListUsers` 补 400 `BadRequest` 与 description（`query` / `status` / `cursor` / `limit` 不合法时返回 400
+   `INVALID_REQUEST`，`details.field` 指出字段），实现与契约对齐；TS / Go 生成物与副本同步。
+3. **`adminNote: null` 语义**：`{"adminNote": null}` 单独提交时与省略等价（视为未提供）→ 因缺少非 null 字段返回 400 `INVALID_REQUEST`；
+   契约 `AdminUpdateUserRequest` 写明「至少一个非空字段、省略或 null 视为未提供」；补集成测试。
+4. **管理端写操作审计带 IP / UA**：`admin.Principal` 新增 `ClientIP` / `UserAgent`，由 `adminMiddleware` 用可信代理解析后的
+   请求元信息回填；`admin.user_updated` 与 `admin.user_sessions_revoked` 的 `audit_log.ip` / `user_agent` 不再留空；
+   补集成断言。CLI 触发的 `admin.created` 等无 HTTP 客户端，保持留空（见 §8.2）。
+5. **`TRUSTED_PROXIES` 运营放大风险**：在 README、`deploy/connect.env.example`、本节 §8.6 明确反代后生产必配；
+   失败计数维度保持 IP 并写明理由（见 §8.3：鉴权失败拿不到可信身份，按未验签 claim 分桶可被绕过）。
+6. **零值配置 `AuthFailureLimit <= 0`**：`adminMiddleware` 改为仅当 `limit > 0` 时检查失败计数（零值配置不再全员 429）；
+   补单测（`limit=0` 时连续坏令牌均 401；`limit>0` 仍按上限 429）。
+7. **管理端令牌共用密钥的表述**：§8.1 / §8.2 / OpenAPI `info.description` 与 `AdminBearerAuth` 统一改为准确表述
+   （同一签名密钥与 `kid`、公钥同样出现在用户 JWKS、隔离靠 issuer / audience、验证方必须两者都校验）；
+   阶段 2 待办记入 §8.8（管理端独立密钥或独立 `kid`）。
+8. **realtime token 的 `deviceId`**：校验通过的设备 id 写入 connect token 的 `device_id` claim（未带则省略）；
+   契约 description 同步；阶段 2 待办记入 §8.8（基于设备 claim 的设备级吊销与订阅校验）。
+9. **CLI 与注释 / 文档收口**：`jobs purges --batch 0` / 越界与 `--retention < 24h` / `0s` 在 CLI 层显式拒绝并给出清晰报错
+   （`parsePurgeFlags` + 单测 `cmd/connect/main_test.go`）；`router.go` 清理「501 NOT_IMPLEMENTED」过时注释；
+   §8.5 补说明（refresh token 过保留期重放只 401、不触发家族吊销；`admin_sessions` / `audit_log` 不在清理范围）；
+   §8.8 阶段 2 待办补「Centrifugo connect token 订阅声明字段（`channels` 或新版 `subs`）需与真实 Centrifugo 版本联调确认」。
+10. **事实一致**：`docs/dev/PROGRESS.md` 与本条记录修正为「外层派发的独立只读复审任务」（非任务内子代理），并记录本次 P3 补充提交。
+
+阶段 2 待办（累计记入 §8.8）：① 管理端独立签名密钥或独立 `kid`；② connect token 订阅声明字段（`channels` / 新版 `subs`）与真实
+Centrifugo 版本联调确认；③ 把 `device_id` 用于设备级吊销与订阅校验；④ `admin_sessions` / `audit_log` 清理策略按需补。

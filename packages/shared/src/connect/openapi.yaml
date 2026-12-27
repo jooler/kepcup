@@ -13,14 +13,15 @@ info:
       认证服务未就绪返回 503 `SERVICE_UNAVAILABLE`；短信通道发送失败返回 502 `SMS_SEND_FAILED`（仅 `sendSmsCode`）；
       未预期错误返回 500 `INTERNAL`（不带内部细节）。
     - 已知偏差：`UpdateMeRequest.avatarUrl` / `bio` 当前把 `null` 与「未传」等价处理（无法清空字段）；
-      `AdminUpdateUserRequest.adminNote` 同样把 `null` 与「省略」等价处理（无法清空备注）。
+      `AdminUpdateUserRequest.adminNote` 同样把 `null` 与「省略」等价处理（无法清空备注），即 `null` 视为未提供。
     - 步骤 C（第三方登录与身份绑定）新增：`POST /api/v1/me/identities/phone`（登录态下短信验证绑定手机号）、
       `POST /api/v1/auth/oauth/apple/revoke`（Apple 令牌吊销 / 账号删除通知回调）；`startOAuth` 支持
       `intent=link`（需 Bearer，登录态下把第三方身份绑定到当前账号）；`sendSmsCode` 的 `purpose=bind` 已实现
       （需 Bearer，验证码仅可用于把该手机号绑定到当前账号）。
     - 步骤 D：`POST /api/v1/realtime/token`（Centrifugo connect token，HS256）与 `/api/v1/admin/*`（管理端用户管理）已实现。
-      管理端使用独立签发主体的 access token（与用户令牌互不通用，不参与用户 JWKS）；管理端接口有独立限流，
-      超限返回 429 `ADMIN_RATE_LIMITED`（带 `Retry-After` 响应头与 `details.retryAfterSec`）。
+      管理端使用独立签发主体的 access token（与用户令牌互不通用）：靠 issuer / audience 追加 `-admin` 后缀隔离，
+      当前与用户令牌共用同一把 Ed25519 签名密钥与 `kid`（公钥同样出现在用户 JWKS 中），验证方必须同时校验 issuer 与 audience；
+      管理端接口有独立限流，超限返回 429 `ADMIN_RATE_LIMITED`（带 `Retry-After` 响应头与 `details.retryAfterSec`）。
 servers:
   - url: /
     description: 当前服务器（同源部署）
@@ -692,7 +693,8 @@ paths:
       summary: 签发 Centrifugo 连接令牌
       description: |
         签发 Centrifugo connect token（HS256 JWT，与服务端 Centrifugo 的 `token_hmac_secret_key` 共享密钥）。
-        claims：`sub`=当前用户 id、`channels`=[`user:{userId}`]、`exp` / `iat` / `jti`。
+        claims：`sub`=当前用户 id、`channels`=[`user:{userId}`]、`exp` / `iat` / `jti`；请求带有效 `deviceId` 时额外写入
+        `device_id` claim（阶段 2 用于设备级吊销与订阅校验）。
         需要有效的用户 Bearer access token（会话 / 设备吊销、账号停用、`security_version` 递增后一律拒绝）；
         Centrifugo 密钥未配置时返回 503 `SERVICE_UNAVAILABLE`（fail-closed）。
         阶段 1 先定死接口与频道命名（用户个人频道 `user:{userId}`）；阶段 2 的真人 IM 频道在此扩展。
@@ -726,6 +728,10 @@ paths:
     get:
       operationId: adminListUsers
       summary: 管理端：用户列表
+      description: |
+        键集游标分页（按创建时间倒序）；`query` / `status` / `cursor` / `limit` 任一不合法时返回 400 `INVALID_REQUEST`
+        （`details.field` 为出错字段：`query` / `status` / `cursor` / `limit`）。`query` 对显示名 / 邮箱 / 手机号 / 第三方用户名
+        模糊匹配（`%` `_` `\` 按字面量处理，最多 100 字符）；`status` 过滤；`limit` 默认 20（1–100）。
       tags: [Admin]
       security:
         - AdminBearerAuth: []
@@ -764,6 +770,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AdminUserListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '429':
@@ -871,7 +879,9 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: 管理端 access token（独立签发主体：issuer / audience 与用户令牌隔离，不参与用户 JWKS，与用户令牌互不通用）
+      description: >-
+        管理端 access token（独立签发主体：issuer / audience 追加 `-admin` 后缀，与用户令牌靠 issuer / audience 隔离、
+        互不通用；当前与用户令牌共用同一把 Ed25519 签名密钥与 `kid`，不以独立管理端密钥发布——验证方必须同时校验 issuer 与 audience）
   parameters:
     OAuthProvider:
       name: provider
@@ -1537,6 +1547,9 @@ components:
           type: [string, 'null']
     AdminUpdateUserRequest:
       type: object
+      description: |
+        至少需提供一个非 null 字段（`status` 或 `adminNote`），否则返回 400 `INVALID_REQUEST`；
+        省略或 `null` 的字段视为未提供（不修改）。
       properties:
         status:
           $ref: '#/components/schemas/UserStatus'
@@ -1544,4 +1557,4 @@ components:
         adminNote:
           type: [string, 'null']
           maxLength: 500
-          description: 管理员备注（最多 500 字符）；省略或 null 表示不修改
+          description: 管理员备注（最多 500 字符）；省略或 null 视为未提供（不修改该字段）；单独传 null 且没有其他字段时返回 400 `INVALID_REQUEST`

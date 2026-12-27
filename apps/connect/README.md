@@ -114,20 +114,30 @@ KEPCUP_CONNECT_TEST_PG_DSN=postgres://localhost:5432/kepcup_connect_test?sslmode
   （OAuth start / callback / exchange / Apple revoke 按 IP 限流，过期行由后续 `jobs purges` 清理）。
 - **迁移 0006 `admin`（步骤 D）**：`admin_users` / `admin_sessions`（管理员独立账号体系，与 `users` 互不通用）；
   管理员令牌 issuer / audience 追加 `-admin` 后缀（不与用户令牌混用），`admin_sessions.id` 为 claim `sid` 可吊销。
-- **管理端（步骤 D）**：`/api/v1/admin/users`（列表：键集游标分页 + `query` 对显示名 / 邮箱 / 手机号模糊匹配 + `status` 过滤）、
+- **管理端（步骤 D）**：`/api/v1/admin/users`（列表：键集游标分页 + `query` 对显示名 / 邮箱 / 手机号模糊匹配 + `status` 过滤；
+  `query` / `status` / `cursor` / `limit` 不合法返回 400 `INVALID_REQUEST`，`details.field` 指出字段）、
   `/api/v1/admin/users/{userId}`（GET 详情 / PATCH 状态与备注）、`/api/v1/admin/users/{userId}/revoke-sessions`（吊销全部会话并
   `security_version + 1`，既有 access token 立即失效）。状态改为 `suspended` / `deleted` 会同时吊销全部会话与 refresh token；
-  管理动作以 `actor_type=admin` 写 `audit_log`。管理端独立风控：鉴权失败计数按 IP 固定窗口
-  （`KEPCUP_CONNECT_ADMIN_AUTH_FAILURE_LIMIT` 默认 20 / `KEPCUP_CONNECT_ADMIN_AUTH_FAILURE_WINDOW` 默认 5m）+ 已认证管理员
+  `PATCH` 体至少需一个非 null 字段（`status` 或 `adminNote`，`null` 与省略等价、视为未提供，单传 `null` 返回 400）。
+  管理动作以 `actor_type=admin` 写 `audit_log`，HTTP 触发的写操作带请求 IP 与 User-Agent（CLI 触发的 `admin.created` 等无 HTTP 客户端，留空）。
+  管理端独立风控：鉴权失败计数按 IP 固定窗口
+  （`KEPCUP_CONNECT_ADMIN_AUTH_FAILURE_LIMIT` 默认 20 / `KEPCUP_CONNECT_ADMIN_AUTH_FAILURE_WINDOW` 默认 5m；上限 `<= 0` 视为关闭该层）+ 已认证管理员
   每分钟请求限流（`KEPCUP_CONNECT_ADMIN_API_RATE_LIMIT_PER_MINUTE` 默认 240），超限 429 `ADMIN_RATE_LIMITED`（`Retry-After`）。
   计数为进程内固定窗口（单实例部署；多实例需换共享存储或以入口网关限流兜底）。管理端 token 由 `admin login` 签发（无 HTTP 登录端点，见设计文档 §8.8）。
+- **反向代理部署必配 `KEPCUP_CONNECT_TRUSTED_PROXIES`**：默认为空时忽略 `X-Forwarded-For` / `X-Real-IP`（只用 TCP 来源地址）；
+  经反代转发时若未配置，所有请求会共用代理 IP——管理端鉴权失败计数按 IP 合并（20 次坏令牌会让该代理后全部管理员 429 五分钟），
+  短信 / OAuth 限流与会话 / 审计日志的 IP 也会记成代理地址。直连部署（无前置代理）保持为空即可。
 - **Realtime token（步骤 D）**：`POST /api/v1/realtime/token`（强制用户 Bearer）签发 Centrifugo connect token
   （HS256，密钥 `KEPCUP_CONNECT_CENTRIFUGO_TOKEN_SECRET` 与 Centrifugo `token_hmac_secret_key` 共享；claims `sub` / `channels=[user:{userId}]` /
-  `exp` / `iat` / `jti`；`wsUrl` = `KEPCUP_CONNECT_CENTRIFUGO_WS_URL`，TTL 默认 1h）。可选 `deviceId` 必须属于当前用户且未吊销
+  `exp` / `iat` / `jti`，带有效 `deviceId` 时额外写入 `device_id`；`wsUrl` = `KEPCUP_CONNECT_CENTRIFUGO_WS_URL`，TTL 默认 1h）。
+  可选 `deviceId` 必须属于当前用户且未吊销
   （否则 400 `details.field=deviceId`）。未配置密钥或 WS 地址时 503 `SERVICE_UNAVAILABLE`（fail-closed）。
+  阶段 2 待办：订阅声明字段（当前 `channels`，新版 Centrifugo 为 `subs`）需与真实 Centrifugo 版本联调确认，并用 `device_id` 做设备级吊销 / 订阅校验。
 - **`jobs purges`（步骤 D）**：`kepcup-connect jobs purges [--retention 24h] [--batch 1000]` 清理 `auth_codes` / `auth_flows` /
   `otp_codes` / `captcha_challenges` / `refresh_tokens`（`expires_at < now - retention`）与 `auth_rate_limits`
-  （`created_at < now - retention`）；保留期下限 24h（保护 24 小时限流窗口），按主键分批删除（短事务）、幂等。
+  （`created_at < now - retention`）；保留期下限 24h（保护 24 小时限流窗口），`--batch` 1–10000，越界值（含 `0`）在 CLI 层直接拒绝；
+  按主键分批删除（短事务）、幂等。已过保留期的旧 refresh token 重放只得到 401 `INVALID_REFRESH_TOKEN`（不触发家族吊销）；
+  `admin_sessions` 与 `audit_log` 当前不在清理范围。
 - **第三方登录（步骤 C）**：未配置凭据的 provider 自动不可用（`GET /api/v1/auth/oauth/providers` 返回
   `enabled=false` + `reason=not_configured`；Google 在 `region=CN` 返回 `enabled=false` + `reason=region_restricted`，
   仅为客户端展示提示，服务端不强制）。配置项全部可选，统一为 `KEPCUP_CONNECT_OAUTH_<PROVIDER>_*`（`CLIENT_ID` /
@@ -157,5 +167,7 @@ KEPCUP_CONNECT_TEST_PG_DSN=postgres://localhost:5432/kepcup_connect_test?sslmode
   不带服务端实现细节、密钥或内网信息。
 - 令牌：用户 access = 15 分钟 EdDSA JWT（claim 带 `sv` 全局吊销版本）；refresh = 不透明随机串、
   只存 SHA-256、30 天滑动、会话绝对上限 90 天，重放即吊销整个会话家族；管理端 access = 独立 issuer / audience 的 EdDSA JWT
-  （`KEPCUP_CONNECT_ADMIN_TOKEN_TTL` 默认 8h，由 CLI `admin login` 签发），与用户令牌互不通用。
+  （`KEPCUP_CONNECT_ADMIN_TOKEN_TTL` 默认 8h，由 CLI `admin login` 签发），与用户令牌互不通用；
+  两套令牌共用同一把 Ed25519 签名密钥与 `kid`（公钥同样出现在用户 JWKS 中），隔离靠 issuer / audience，验证方必须两者都校验；
+  阶段 2 待办：为管理端使用独立密钥或独立 `kid`。
 - 上线前合规：手机号实名、文本审核、举报、隐私政策、ICP / 公安备案。
