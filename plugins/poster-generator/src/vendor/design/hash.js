@@ -1,4 +1,4 @@
-/* Vendored from poster_generator@3519ec1 apps/server/src/ai/design/hash.ts; TS stripped by esbuild. Do not edit by hand. */
+/* Vendored from poster_generator@3519ec1 design/hash.ts; TS stripped by esbuild. Do not edit by hand. */
 function fnv1a32(input) {
   let hash = 2166136261;
   for (let i = 0; i < input.length; i++) {

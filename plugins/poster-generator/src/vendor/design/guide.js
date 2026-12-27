@@ -1,4 +1,4 @@
-/* Vendored from poster_generator@3519ec1 apps/server/src/ai/design/guide.ts; TS stripped by esbuild. Do not edit by hand. */
+/* Vendored from poster_generator@3519ec1 design/guide.ts; TS stripped by esbuild. Do not edit by hand. */
 import { fnv1a32 } from "./hash.js";
 const GUIDE_VERSION = 2;
 const POSTER_GUIDE = `## \u6D77\u62A5\u8BBE\u8BA1\u6307\u5357\uFF08\u5EFA\u8BAE\uFF0C\u4E0D\u662F\u51B3\u8BAE\uFF09

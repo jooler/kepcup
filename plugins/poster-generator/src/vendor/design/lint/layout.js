@@ -1,4 +1,4 @@
-/* Vendored from poster_generator@3519ec1 apps/server/src/ai/design/lint/layout.ts; TS stripped by esbuild. Do not edit by hand. */
+/* Vendored from poster_generator@3519ec1 design/lint/layout.ts; TS stripped by esbuild. Do not edit by hand. */
 import { getAttr, parseDeclarations } from "../../html-doc/index.js";
 function resolveLen(value, full) {
   if (value === void 0) return void 0;

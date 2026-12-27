@@ -53,7 +53,7 @@ function elementText(el) {
   return out;
 }
 
-/** Strict font errors (ported from apps/server/src/ai/pipeline.ts). */
+/** Strict font errors (ported from poster_generator@3519ec1 pipeline.ts). */
 function fontDeclarations(el) {
   const decls = parseDeclarations(getAttr(el, 'style') ?? '');
   let family = '';

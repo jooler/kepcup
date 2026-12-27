@@ -1,4 +1,4 @@
-/* Vendored from poster_generator@3519ec1 apps/server/src/ai/design/lint/contrast.ts; TS stripped by esbuild. Do not edit by hand. */
+/* Vendored from poster_generator@3519ec1 design/lint/contrast.ts; TS stripped by esbuild. Do not edit by hand. */
 const NAMED = {
   black: "#000000",
   white: "#ffffff",

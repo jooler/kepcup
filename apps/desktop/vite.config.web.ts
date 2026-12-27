@@ -129,7 +129,7 @@ export default defineConfig({
       },
       '/rpc': {
         // WS 同源转发。CSWSH 纵深：cookie 握手校验 Origin.host === Host（升级
-        // 门，session-hub 同款），vite 代理 changeOrigin 只改 Host 不改 Origin
+        // 门，team-server member-hub 同款），vite 代理 changeOrigin 只改 Host 不改 Origin
         // ——不重写 Origin 的话 dev 下握手一律 403。改写后 Origin.host 与被
         // changeOrigin 改写过的 Host 一致，校验通过。
         target: devProxyTarget,

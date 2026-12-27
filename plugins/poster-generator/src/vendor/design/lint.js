@@ -1,4 +1,4 @@
-/* Vendored from poster_generator@3519ec1 apps/server/src/ai/design/lint.ts; TS stripped by esbuild. Do not edit by hand. */
+/* Vendored from poster_generator@3519ec1 design/lint.ts; TS stripped by esbuild. Do not edit by hand. */
 import { findStage, getAttr, parseDeclarations, parseDocument } from "../html-doc/index.js";
 import { composite, contrastRatio, isOpaque, parseCssColor } from "./lint/contrast.js";
 import {

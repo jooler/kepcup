@@ -9,7 +9,7 @@ host key 校验、审批与审计全部在宿主内核完成。
 D152 的 P0 + P1 已在桌面版（macOS / Windows / Linux）落地：主机管理、测试连接与 host key
 指纹 pin、按 Bot 勾选主机、`ssh_hosts` / `ssh_exec` 工具、命令级持续授权、ProxyJump
 跳板链、SFTP 列目录 / 下载 / 上传、`ssh_config` 只读导入、输出流式活动行、撤销与移交。
-P2（agent 认证、headless / team / 移动端、Windows 远程目标、交互式 TTY、端口转发等）
+P2（agent 认证、team / 移动端、Windows 远程目标、交互式 TTY、端口转发等）
 尚未实现。
 
 ## 安装与启用
@@ -88,12 +88,12 @@ P0/P1 远程目标限定 POSIX shell（Linux / macOS / NAS）。Windows 远程�
 
 ## 部署范围
 
-- 当前只在桌面应用（macOS / Windows / Linux）启用：桌面 core 提供 SSH 能力，headless
-  server 与 team server 关闭该能力（RPC 返回 `SSH_UNSUPPORTED_HOST`），界面不渲染入口。
+- 当前只在桌面应用（macOS / Windows / Linux）启用：桌面 core 提供 SSH 能力，team server
+  关闭该能力（RPC 返回 `SSH_UNSUPPORTED_HOST`），界面不渲染入口。
 - `engines.kepcup` 固定 `>=0.6.15`：`ssh-host` 实例与 `ssh_exec` 审批需要该版本起的
   内核支持。旧客户端读到未知 `instances` 值会拒绝清单，这是预期行为，不会以不完整的
   形态运行。
-- P2 才评估 headless / team / 移动端；团队多主体下「谁能添加主机、查看主机、审批、
+- P2 才评估 team / 移动端；团队多主体下「谁能添加主机、查看主机、审批、
   撤销」需要单独权限模型，届时另行评审。
 
 ## 与「远程遥控」的区别
