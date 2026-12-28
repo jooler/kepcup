@@ -1082,11 +1082,13 @@ describe('刷新重连（reconnect）', () => {
       enabled?: () => boolean;
       status?: () => EntryStatus;
       connect?: () => Promise<{ ok: true }>;
+      listImpl?: () => Promise<unknown[]>;
     } = {},
   ): PlatformStub {
     const calls: string[] = [];
     const list = vi.fn(async () => {
       calls.push('list');
+      if (options.listImpl) return options.listImpl();
       return [
         {
           serverHash: 'h1',
@@ -1209,6 +1211,165 @@ describe('刷新重连（reconnect）', () => {
       await pending;
       expect(conn.status).toBe('connected');
       expect(onlineCount).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('首刷遇到 idle 的已登录服务器时不会自动 connect 一次再显式 connect（只连一次）', async () => {
+    let status: EntryStatus = 'connected';
+    const platform = stubPlatform({ status: () => status });
+    try {
+      connections.reset();
+      connections.start();
+      await vi.waitFor(() => expect(connections.serverOf('h1')?.status).toBe('connected'));
+      status = 'idle';
+      await connections.reconnect('h1');
+      expect(platform.connect).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('重连时新端口先到、平台状态 connecting→connected：onTeamOnline 只在 connected 后触发一次', async () => {
+    let status: EntryStatus = 'connected';
+    const platform = stubPlatform({
+      status: () => status,
+      connect: async () => {
+        // 主进程 bridge.connect 的次序：先交新端口，再把状态报成 connecting。
+        const replacement = createTeamServer({});
+        connections.attachTeamPort('h1', replacement.clientPort as unknown as MessagePort);
+        status = 'connecting';
+        return { ok: true as const };
+      },
+    });
+    try {
+      connections.reset();
+      connections.start();
+      await vi.waitFor(() => expect(connections.serverOf('h1')?.status).toBe('connected'));
+      const conn = connections.get('team:h1');
+      const initial = createTeamServer({});
+      connections.attachTeamPort('h1', initial.clientPort as unknown as MessagePort);
+      expect(conn.status).toBe('connected');
+      let onlineCount = 0;
+      connections.onTeamOnline('h1', () => {
+        onlineCount += 1;
+      });
+
+      await connections.reconnect('h1');
+      // 新端口已交付但清单仍 connecting：不能提前触发（WS 还没握手）。
+      expect(platform.connect).toHaveBeenCalledWith({ serverHash: 'h1' });
+      expect(onlineCount).toBe(0);
+      expect(conn.status).toBe('reconnecting');
+
+      status = 'connected';
+      await connections.refreshServers();
+      expect(conn.status).toBe('connected');
+      expect(onlineCount).toBe(1);
+
+      await connections.refreshServers();
+      expect(onlineCount).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('末次清单刷新被新端口到达作废时，reconnect 等到有效清单落地才返回', async () => {
+    const row = (status: EntryStatus, name: string) => ({
+      serverHash: 'h1',
+      url: 'https://team.example.com',
+      name,
+      enabled: true,
+      accounts: [{ memberId: 'mbr_1', username: 'a', displayName: '甲', remembered: true }],
+      activeMemberId: 'mbr_1',
+      status,
+    });
+    let listCalls = 0;
+    const blocked: Array<(rows: unknown[]) => void> = [];
+    stubPlatform({
+      listImpl: () => {
+        listCalls += 1;
+        if (listCalls <= 2) return Promise.resolve([row('unreachable', 'stale')]);
+        if (listCalls === 3) {
+          // 末次刷新在途时新端口到达（attachTeamPort 会作废这次 api.list）。
+          const replacement = createTeamServer({});
+          connections.attachTeamPort('h1', replacement.clientPort as unknown as MessagePort);
+          return Promise.resolve([row('unreachable', 'stale')]);
+        }
+        // attachTeamPort 排度的补刷新与 reconnect 共享同一轮，挂起它验证 reconnect 会等。
+        return new Promise<unknown[]>((resolve) => {
+          blocked.push(resolve);
+        });
+      },
+    });
+    try {
+      connections.reset();
+      connections.start();
+      await vi.waitFor(() => expect(connections.serverOf('h1')?.name).toBe('stale'));
+      connections.get('team:h1');
+      let settled = false;
+      const pending = connections.reconnect('h1').then(() => {
+        settled = true;
+      });
+      await vi.waitFor(() => expect(blocked.length).toBeGreaterThan(0));
+      expect(settled).toBe(false);
+      for (const resolve of blocked.splice(0)) resolve([row('connected', 'fresh')]);
+      await pending;
+      expect(settled).toBe(true);
+      expect(connections.serverOf('h1')?.name).toBe('fresh');
+      expect(connections.serverOf('h1')?.status).toBe('connected');
+    } finally {
+      for (const resolve of blocked.splice(0)) resolve([row('unreachable', 'stale')]);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('两台服务器并发 reconnect 不会互相作废刷新结果而卡死', async () => {
+    const servers = ['h1', 'h2'];
+    const list = vi.fn(async () =>
+      servers.map((serverHash) => ({
+        serverHash,
+        url: `https://${serverHash}.example.com`,
+        name: '',
+        enabled: true,
+        accounts: [{ memberId: 'mbr_1', username: 'a', displayName: '甲', remembered: true }],
+        activeMemberId: 'mbr_1',
+        status: 'connected' as const,
+      })),
+    );
+    const connect = vi.fn(async () => ({ ok: true as const }));
+    vi.stubGlobal('window', {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      kepcup: {
+        isWeb: false,
+        portNonce: 'n',
+        platform: {
+          teamServers: {
+            list,
+            connect,
+            probe: async () => ({ reachable: true, kind: 'team' as const }),
+            disconnect: async () => ({ ok: true as const }),
+            add: async () => ({ serverHash: 'x' }),
+            remove: async () => ({ ok: true as const }),
+            login: async () => ({ member: { id: 'm', displayName: '' } }),
+            logout: async () => ({ ok: true as const }),
+            switchAccount: async () => ({ ok: true as const }),
+            rename: async () => ({ ok: true as const }),
+            setEnabled: async () => ({ ok: true as const }),
+            onChanged: () => () => undefined,
+          },
+        },
+      },
+    });
+    try {
+      connections.reset();
+      connections.start();
+      await vi.waitFor(() => expect(connections.serverOf('h2')?.status).toBe('connected'));
+      await Promise.all([connections.reconnect('h1'), connections.reconnect('h2')]);
+      expect(connect).toHaveBeenCalledTimes(2);
+      // 并发刷新被串行化合并，不会互相作废而无限重试。
+      expect(list.mock.calls.length).toBeLessThan(20);
     } finally {
       vi.unstubAllGlobals();
     }

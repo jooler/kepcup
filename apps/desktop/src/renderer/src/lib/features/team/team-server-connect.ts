@@ -46,9 +46,9 @@ export function probeFailureOf(result: TeamServerProbeResult): TeamServerProbeFa
 /**
  * 已保存条目「刷新」按钮的状态判定：
  * - 停用 → `disabled`（停用条目不提供重连入口；不因点击而启用）；
- * - 本地下发了刷新请求（pending）或平台仍在连接循环（connecting / error）→
- *   `loading`（按钮加载态并禁用，避免重复触发；error 只在快速重试之间瞬时
- *   存在，文案已按「连接中」处理）；
+ * - 本地有操作在途（`pending`：该服务器正在刷新或其它写操作占用）或平台仍在
+ *   连接循环（connecting / error）→ `loading`（按钮加载态并禁用，避免重复
+ *   触发；error 只在快速重试之间瞬时存在，文案已按「连接中」处理）；
  * - 其余（connected / unreachable / unauthenticated / idle）→ `ready`。
  */
 export function serverRefreshState(
@@ -58,4 +58,41 @@ export function serverRefreshState(
   if (!server.enabled) return 'disabled';
   if (pending || server.status === 'connecting' || server.status === 'error') return 'loading';
   return 'ready';
+}
+
+export type ServerRefreshOutcome =
+  { outcome: 'skipped' } | { outcome: 'done' } | { outcome: 'failed'; error: unknown };
+
+export type PendingHashes = {
+  has(hash: string): boolean;
+  add(hash: string): void;
+  delete(hash: string): boolean;
+};
+
+/**
+ * 执行条目「刷新 / 重连」：
+ * - `pending` 由调用方按 serverHash 维度维护在途集合（多服务器同时刷新互不覆盖）；
+ * - 状态非 `ready`（停用 / 平台 connecting·error / 本地其它操作 busy / 该 hash 已在
+ *   刷新）时直接跳过；
+ * - 失败捕获为 `failed` 交调用方 toast；无论成功失败都在 finally 清理该 hash。
+ */
+export async function runServerRefresh(
+  server: Pick<TeamServerEntry, 'serverHash' | 'enabled' | 'status'>,
+  pending: PendingHashes,
+  busy: boolean,
+  reconcile: (serverHash: string) => Promise<void>,
+): Promise<ServerRefreshOutcome> {
+  const { serverHash } = server;
+  if (serverRefreshState(server, busy || pending.has(serverHash)) !== 'ready') {
+    return { outcome: 'skipped' };
+  }
+  pending.add(serverHash);
+  try {
+    await reconcile(serverHash);
+    return { outcome: 'done' };
+  } catch (error) {
+    return { outcome: 'failed', error };
+  } finally {
+    pending.delete(serverHash);
+  }
 }

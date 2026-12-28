@@ -56,6 +56,8 @@ export function parseRefKey(key: string): ConversationRef | null {
   return { source, id };
 }
 
+type RefreshOutcome = 'applied' | 'discarded' | 'failed' | 'inactive';
+
 export type TeamConnectionState =
   | 'connecting'
   | 'connected'
@@ -325,6 +327,8 @@ class ConnectionsRegistry {
   #refreshGeneration = 0;
   /** A microtask-coalesced replacement refresh is already queued. */
   #refreshQueued = false;
+  /** 最近一次发起的刷新（#refreshSettled 用它等待更新的刷新落地，避免互相作废）。 */
+  #lastRefresh: Promise<RefreshOutcome> | null = null;
   #api: TeamServersApi | null = null;
   /** 本会话内已自动请求过 connect 的服务器（避免 onChanged 循环重连）。 */
   readonly #connectAttempted = new Set<string>();
@@ -427,14 +431,25 @@ class ConnectionsRegistry {
   async reconnect(serverHash: string): Promise<void> {
     const api = this.#api;
     if (api === null) return;
-    await this.#refresh();
-    const server = this.serverOf(serverHash);
-    if (server === null || !server.enabled) return;
-    // 显式重连也算本会话已尝试过连接：避免重连后的清单刷新又把 idle 当
-    // 「从未尝试」再自动发一次 connect（两次 connect 会互相拆桥）。
+    // 先记入本会话已尝试连接，再做首次刷新：否则清单里 enabled + 已登录 +
+    // idle 的服务器会先触发 #refresh 的自动 connect，随后本方法再显式 connect
+    // 一次（两次 connect 会互相拆桥）。停用 / 不存在时恢复原标记。
+    const previouslyAttempted = this.#connectAttempted.has(serverHash);
     this.#connectAttempted.add(serverHash);
+    await this.#refreshSettled();
+    const server = this.serverOf(serverHash);
+    if (server === null || !server.enabled) {
+      if (!previouslyAttempted) this.#connectAttempted.delete(serverHash);
+      return;
+    }
     // 在线边沿重新武装：重连成功后再触发一次 onTeamOnline。
     this.#onlineNotified.delete(serverHash);
+    // 主进程 connect 先交新端口、再报 connecting；新端口到达时若平台状态仍是
+    // 上一次连接的 connected，attachTeamPort 会立刻按「平台 connected + 端口
+    // 就绪」提前触发 onTeamOnline（WS 还没握手），随后真 connected 又触发一次。
+    // 这里先把平台状态置为 connecting，让新端口到达只按重连中收敛，等清单
+    // 刷新带回真实状态后再触发在线边沿。
+    this.#platformStatus.set(serverHash, 'connecting');
     // 旧连接先标「重连中」（保留端口 / 客户端——新端口到达时 bind 会替换）；
     // 若 connect 调用本身失败，下面的刷新会按主进程状态把标签拉回真相。
     const team = this.#teams.get(serverHash);
@@ -442,10 +457,10 @@ class ConnectionsRegistry {
     try {
       await api.connect({ serverHash });
     } catch (error) {
-      await this.#refresh();
+      await this.#refreshSettled();
       throw error;
     }
-    await this.#refresh();
+    await this.#refreshSettled();
   }
 
   /** 用户动作（登出 / 手动断开）：断开（服务器配置保留）。 */
@@ -638,6 +653,7 @@ class ConnectionsRegistry {
   reset(): void {
     this.#refreshGeneration += 1;
     this.#refreshQueued = false;
+    this.#lastRefresh = null;
     for (const team of this.#teams.values()) team.markOffline(false);
     this.#teams.clear();
     this.servers = [];
@@ -666,18 +682,48 @@ class ConnectionsRegistry {
     });
   }
 
-  async #refresh(): Promise<void> {
+  /**
+   * 发起一次清单刷新并记下为最近一次。仍然保留「最新发起者生效」语义（新
+   * 刷新递增 #refreshGeneration 作废旧的），但 #lastRefresh 让被作废的调用者
+   * 可以等待更新的那次刷新，而不是自己再起一次并发刷新。
+   */
+  #refresh(): Promise<RefreshOutcome> {
+    const promise = this.#runRefresh();
+    this.#lastRefresh = promise;
+    return promise;
+  }
+
+  /**
+   * 刷新直到一份清单真正落地：端口到达 / 账号切换会递增 #refreshGeneration
+   * 作废在途的 api.list，只 `await #refresh()` 一次可能在端口竞态下拿到「已作废、
+   * servers 仍是旧快照」的结果。遇到 discarded 时：若已有更新的刷新在途 / 已
+   * 落地就等它的结果（多个并发 reconnect 共享同一次刷新，不会互相踢回、无限
+   * 重试）；否则自己发起下一轮。直到 applied / failed / inactive。
+   */
+  async #refreshSettled(): Promise<RefreshOutcome> {
+    let current = this.#refresh();
+    let outcome = await current;
+    // 上限只防御外部持续变更把这里拖成无限循环；实际端口竞态 1~2 轮即收敛。
+    for (let retry = 0; outcome === 'discarded' && retry < 5; retry += 1) {
+      const latest = this.#lastRefresh;
+      current = latest !== null && latest !== current ? latest : this.#refresh();
+      outcome = await current;
+    }
+    return outcome;
+  }
+
+  async #runRefresh(): Promise<RefreshOutcome> {
     const api = this.#api;
-    if (api === null) return;
+    if (api === null) return 'inactive';
     const generation = ++this.#refreshGeneration;
     let list: TeamServerEntry[];
     try {
       list = await api.list();
     } catch {
       // 平台暂不可用：保留上次清单（onChanged 会再触发）。
-      return;
+      return 'failed';
     }
-    if (generation !== this.#refreshGeneration || api !== this.#api) return;
+    if (generation !== this.#refreshGeneration || api !== this.#api) return 'discarded';
     this.servers = list;
     this.#loaded = true;
     for (const server of list) {
@@ -712,6 +758,7 @@ class ConnectionsRegistry {
       if (!list.some((entry) => entry.serverHash === hash)) this.#removeTeam(hash);
     }
     this.#notifySourcesChanged();
+    return 'applied';
   }
 
   #markDisabled(serverHash: string, disabled: boolean): void {
