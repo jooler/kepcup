@@ -66,6 +66,7 @@ function parseArgs(argv) {
     local: null,
     dryRun: false,
     skipUpload: false,
+    force: false,
     out: null,
     manifestIn: null,
   };
@@ -99,6 +100,7 @@ function parseArgs(argv) {
     else if (arg === '--local') options.local = next();
     else if (arg === '--dry-run') options.dryRun = true;
     else if (arg === '--skip-upload') options.skipUpload = true;
+    else if (arg === '--force') options.force = true;
     else if (arg === '--out') options.out = next();
     else if (arg === '--manifest') options.manifestIn = next();
     else throw new ReleaseError(`未知参数 ${arg}`);
@@ -116,7 +118,7 @@ function usage() {
         [--max-node 24.x] [--abi 127] [--channel stable] [--min-supported 0.1.0]
         [--revoked 1.0.0,1.0.1] [--base-url https://releases.kepcup.com]
         [--bucket kepcup-team-server] [--manifest <local manifest.json>]
-        [--dry-run] [--skip-upload] [--out <dir>]
+        [--dry-run] [--skip-upload] [--out <dir>] [--force]
   ... --verify [--manifest-url <url>] [--local <tarball> --version <v> --target <t>]
 
 环境（或 .env.release）：
@@ -390,6 +392,15 @@ async function publish(options) {
     if (options.maxNode !== null) release.maxNode = options.maxNode;
     release.abi = options.abi;
     release.platforms = release.platforms ?? {};
+  }
+  // 已发布包不可变：自定义域按 immutable 长缓存，覆盖同名对象不会让 CDN 失效。
+  // 同版本同平台 + 不同内容时要求显式 --force（并先清 CDN 缓存），正常发布请升版本号。
+  const existingPkg = release.platforms?.[options.target];
+  if (existingPkg !== undefined && (existingPkg.sha256 !== sha256 || existingPkg.size !== size) && !options.force) {
+    throw new ReleaseError(
+      `版本 ${options.version} 的 ${options.target} 包已发布且内容不同：已发布包不可变（CDN 长缓存），` +
+        '请升版本号；确需覆盖请先清 releases.kepcup.com 缓存并加 --force',
+    );
   }
   release.platforms[options.target] = { url: pkgUrl, sha256, size };
   releases.sort((a, b) => compareSemver(a.version, b.version));
