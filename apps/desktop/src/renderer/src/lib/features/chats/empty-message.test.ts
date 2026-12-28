@@ -1,7 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { Message } from '@kepcup/shared';
-import { isBotEmptyTextMessage, isEmptyTranscriptMessage } from './empty-message';
+import {
+  isBotEmptyTextMessage,
+  isCompactArtifactsOnly,
+  isEmptyTranscriptMessage,
+  scheduleSourceTitleOf,
+  todoSourceOf,
+  type CompactArtifactsContext,
+} from './empty-message';
 
 /**
  * 空消息空行修复（2026-12）：正文为空的 Bot 文本消息判定，以及 ChatMessageRow 的
@@ -117,6 +124,129 @@ describe('isBotEmptyTextMessage / isEmptyTranscriptMessage', () => {
       ),
     ).toBe(false);
   });
+
+  it('来源附注与渲染层同一谓词：缺标题时那里不渲染，也不算「有内容」', () => {
+    // scheduleTitle / todoTitle 缺失时 ChatMessageRow 的 extrasColumn 不渲染，
+    // 空消息判定同样按空消息处理（不再只看 id 存在）。
+    expect(
+      isEmptyTranscriptMessage(
+        msg({
+          id: 'schedule-no-title',
+          kind: 'text',
+          senderType: 'bot',
+          content: { text: '', scheduleId: 'sch_1' },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isEmptyTranscriptMessage(
+        msg({
+          id: 'todo-no-title',
+          kind: 'text',
+          senderType: 'bot',
+          content: { text: '', todoId: 'todo_1' },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      scheduleSourceTitleOf(
+        msg({
+          id: 'sync',
+          kind: 'text',
+          senderType: 'user',
+          content: { text: '', scheduleId: 'sch', scheduleTitle: '每日' },
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      todoSourceOf(
+        msg({
+          id: 'todo2',
+          kind: 'text',
+          senderType: 'user',
+          content: { text: '', todoId: 't', todoTitle: '事项' },
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      scheduleSourceTitleOf(
+        msg({
+          id: 's3',
+          kind: 'text',
+          senderType: 'bot',
+          content: { text: '', scheduleId: 'sch', scheduleTitle: '每日' },
+        }),
+      ),
+    ).toBe('每日');
+    expect(
+      todoSourceOf(
+        msg({
+          id: 't3',
+          kind: 'text',
+          senderType: 'bot',
+          content: { text: '', todoId: 'todo_1', todoTitle: '事项' },
+        }),
+      ),
+    ).toEqual({ id: 'todo_1', title: '事项' });
+  });
+});
+
+describe('isCompactArtifactsOnly（紧凑附注区分支条件）', () => {
+  const base: CompactArtifactsContext = {
+    rendersAsUser: false,
+    hasShownAttachments: false,
+    hasQuoted: false,
+    isTeamPeer: false,
+    isDelegatedBy: false,
+    isProjectChat: false,
+  };
+  const emptyBot = () =>
+    msg({
+      id: 'm',
+      kind: 'text',
+      senderType: 'bot',
+      content: { text: '', artifacts: [{ path: '/tmp/a', name: 'a', change: 'created' }] },
+    });
+
+  it('单聊里正文为空只带附注的 Bot 消息走紧凑分支', () => {
+    expect(isCompactArtifactsOnly(emptyBot(), base)).toBe(true);
+    // 纯空消息（无任何附注）也走紧凑判定，由上层决定不渲染内容。
+    expect(
+      isCompactArtifactsOnly(
+        msg({ id: 'empty', kind: 'text', senderType: 'bot', content: { text: ' ' } }),
+        base,
+      ),
+    ).toBe(true);
+  });
+
+  it('项目组对话不走紧凑分支（保留头像作为发送者身份）', () => {
+    expect(isCompactArtifactsOnly(emptyBot(), { ...base, isProjectChat: true })).toBe(false);
+  });
+
+  it('渲染上下文命中任一常规行条件时回到常规消息行', () => {
+    for (const key of [
+      'rendersAsUser',
+      'hasShownAttachments',
+      'hasQuoted',
+      'isTeamPeer',
+      'isDelegatedBy',
+    ] as const) {
+      expect(isCompactArtifactsOnly(emptyBot(), { ...base, [key]: true }), key).toBe(false);
+    }
+    // 有正文 / 非 Bot / 非文本消息不走紧凑分支。
+    expect(
+      isCompactArtifactsOnly(
+        msg({ id: 'text', kind: 'text', senderType: 'bot', content: { text: '有内容' } }),
+        base,
+      ),
+    ).toBe(false);
+    expect(
+      isCompactArtifactsOnly(
+        msg({ id: 'card', kind: 'card', senderType: 'bot', content: { cardType: 'task' } }),
+        base,
+      ),
+    ).toBe(false);
+  });
 });
 
 describe('空消息渲染接线', () => {
@@ -134,17 +264,32 @@ describe('空消息渲染接线', () => {
     expect(badge).toContain('isVisibleInTranscript(message)');
   });
 
+  it('空消息不计未读（本机与团队到达消息同口径）', () => {
+    expect(readFileSync(new URL('../../stores/chat.svelte.ts', import.meta.url), 'utf8')).toContain(
+      'isEmptyTranscriptMessage(message)',
+    );
+    expect(
+      readFileSync(new URL('../../stores/chat-team.svelte.ts', import.meta.url), 'utf8'),
+    ).toContain('isEmptyTranscriptMessage(message)');
+  });
+
   it('ChatMessageRow 对空正文但有附注的消息只渲染紧凑附注区，不留空气泡行与操作栏占位', () => {
     const row = read('ChatMessageRow.svelte');
-    expect(row).toContain("import { isBotEmptyTextMessage } from './empty-message';");
+    expect(row).toContain('isCompactArtifactsOnly(message, {');
+    expect(row).toContain('isProjectChat,');
     expect(row).toContain('const compactArtifactsOnly = $derived(');
     expect(row).toContain('{:else if compactArtifactsOnly}');
-    // 紧凑分支渲染附注区但不渲染动作栏 / 气泡列 / 头像组件。
+    // 紧凑分支渲染附注区但不渲染动作栏 / 气泡列 / 头像组件；保留轻量「更多」按钮
+    // 供键盘 / 指针打开菜单；项目组对话经 isProjectChat 走常规消息行（P2-1）。
     const branchStart = row.indexOf('{:else if compactArtifactsOnly}');
     const branchEnd = row.indexOf('{:else}', branchStart);
     const branch = row.slice(branchStart, branchEnd);
     expect(branch).toContain('{@render extrasColumn()}');
     expect(branch).toContain('<MessageReactionChips {message} />');
+    expect(branch).toContain('data-testid="message-more"');
+    expect(branch).toContain('aria-haspopup="menu"');
+    expect(branch).toContain('onclick={openMenuFromControl}');
+    expect(branch).toContain('{#if compactHasContent}');
     expect(branch).not.toContain('bind:this={actionsEl}');
     expect(branch).not.toContain('<MessageBody');
     expect(branch).not.toContain('BotAvatar');

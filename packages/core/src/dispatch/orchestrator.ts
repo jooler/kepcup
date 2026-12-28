@@ -7609,11 +7609,23 @@ export class Orchestrator {
       // does not need an extra empty file-card-only message for them.
       const shownPaths = new Set<string>();
       const outputAttachmentNames = new Set<string>();
+      // 本轮是否已经通过 send_message / 媒体投递向对话交付过可见内容（终态兜底
+      // 判定用：已交付的前台任务不再补兜底说明、不产生多余唤醒轮次）。
+      let deliveredVisibleOutput = false;
       for (const id of (await runs.get(runId))?.outputMessageIds ?? []) {
         const output = await messages.getById(id);
         if (output === null) continue;
         for (const attachment of output.attachments) {
           outputAttachmentNames.add(artifactNameKey(attachment.fileName));
+        }
+        const content = output.content as { text?: unknown; interim?: unknown };
+        if (
+          output.status !== 'recalled' &&
+          content.interim !== true &&
+          ((typeof content.text === 'string' && content.text.trim().length > 0) ||
+            output.attachments.length > 0)
+        ) {
+          deliveredVisibleOutput = true;
         }
         if (!('artifacts' in output.content)) continue;
         for (const artifact of output.content.artifacts ?? []) shownPaths.add(artifact.path);
@@ -7763,13 +7775,16 @@ export class Orchestrator {
       // 总结就正常停止）：兜底一句确定性的结果说明（有文件产物时带数量与变更
       // 类型，并指向文件卡），避免宿主只看到「（任务结束，没有结果内容）」、
       // 消费轮落一条正文为空的消息。后台任务 / skip_reply / 对话轮保持原语义
-      // （resultText 对对话轮不使用）。
+      // （resultText 对对话轮不使用）；本轮已经用 send_message / 媒体投递交付过
+      // 可见内容的任务不写兜底（结果保持为空：无待露面文件产物即不唤醒，避免
+      // 多跑一轮转述）。
       const emptyTaskResult =
         isTask &&
         !backgroundRun &&
         outcome.status === 'completed' &&
         !skipReply &&
-        outcome.finalText.trim().length === 0;
+        outcome.finalText.trim().length === 0 &&
+        !deliveredVisibleOutput;
       const emptyTaskArtifacts = emptyTaskResult ? this.#fsState.artifactsOf(runId) : [];
       let settleResult: string | undefined =
         outcome.status === 'completed' && !skipReply

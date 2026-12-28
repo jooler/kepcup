@@ -68,8 +68,10 @@ export interface RunOutcome {
   finalText: string;
   /**
    * Set when the run ended silently: skip_reply / another terminate tool
-   * (`terminate: true` tool result → last assistant stops with toolUse), or an
-   * explicit `ctx.terminate`.
+   * (a tool result with `terminate: true`, recorded as an engine-level
+   * termination mark — not inferred from the last assistant stopReason, which
+   * also ends on toolUse when maxTurns is reached), or an explicit
+   * `ctx.terminate`.
    */
   skipReply: boolean;
   usage: EngineUsage[];

@@ -150,7 +150,11 @@ function stubFetch(log: FetchLog, answer: (url: string, call: number) => Respons
   });
 }
 
-function engine(modelRetry?: { maxRetries: number; baseDelayMs: number; maxDelayMs: number }): PiEngine {
+function engine(modelRetry?: {
+  maxRetries: number;
+  baseDelayMs: number;
+  maxDelayMs: number;
+}): PiEngine {
   return new PiEngine({
     settings: { get: () => settings() } as unknown as SettingsService,
     secrets: secrets(),
@@ -177,8 +181,13 @@ function collectEvents(handle: ReturnType<PiEngine['startRun']>): EngineEvent[] 
   return events;
 }
 
-const payloadsOf = (events: EngineEvent[], type: EngineEvent['type']): Array<Record<string, unknown>> =>
-  events.filter((event) => event.type === type).map((event) => event.payload as Record<string, unknown>);
+const payloadsOf = (
+  events: EngineEvent[],
+  type: EngineEvent['type'],
+): Array<Record<string, unknown>> =>
+  events
+    .filter((event) => event.type === type)
+    .map((event) => event.payload as Record<string, unknown>);
 
 const bodies = (log: FetchLog): Array<Record<string, unknown>> =>
   log.bodies.map((body) => JSON.parse(body) as Record<string, unknown>);
@@ -219,10 +228,9 @@ describe('PiEngine SDK session (D145 A1)', () => {
     expect(second.messages[0]).toEqual(first.messages[0]);
     // 工具声明：逐字节稳定（同一 run 不因请求轮次变化）。
     expect(JSON.stringify(requests[0]?.['tools'])).toEqual(JSON.stringify(requests[1]?.['tools']));
-    expect((requests[0]?.['tools'] as Array<{ function: { name: string } }>).map((t) => t.function.name)).toEqual([
-      'echo',
-      'other',
-    ]);
+    expect(
+      (requests[0]?.['tools'] as Array<{ function: { name: string } }>).map((t) => t.function.name),
+    ).toEqual(['echo', 'other']);
     // 后缀变化只发生在消息尾部（tool 结果追加在 user 之后）。
     expect(second.messages.length).toBeGreaterThan(first.messages.length);
   }, 30_000);
@@ -314,7 +322,9 @@ describe('PiEngine SDK session (D145 A1)', () => {
 
     // maxTurns=2：两轮 assistant 后正常结束（旧 finishTurn {action:'end'} 语义；
     // 换模型跟随 / 延迟 abortRetry 的矩阵由 pi-engine-route-restart.test.ts 锁定）。
+    // 最后一条停在 toolUse 但并非 terminate 工具结束：不得误判为 skipReply。
     expect(outcome.status).toBe('completed');
+    expect(outcome.skipReply).toBe(false);
     expect(log.urls).toHaveLength(2);
   }, 30_000);
 

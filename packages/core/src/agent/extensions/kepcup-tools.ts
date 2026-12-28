@@ -142,6 +142,12 @@ function registerKepcupTool(pi: ExtensionAPI, tool: ToolDefinition, wiring: Kepc
           (error) =>
             wiring.logger.warn({ error }, 'tool-call finalizer failed (once grant revocation)'),
         );
+        // terminate 工具（skip_reply / start_task / delegate_to_bot 等）以工具结果
+        // `terminate: true` 结束循环：这里记引擎级静默标记（同 ctx.terminate），
+        // 结算时据此判定 skipReply——不能靠最后一条 assistant 的 stopReason 反推
+        // （maxTurns 到点结束同样停在 toolUse，会被误判为静默结束）。嵌套脚本里
+        // 的调用不结束本轮 run，不记。
+        if (!nested && result.terminate) wiring.markTerminated(tool.name);
         wiring.executedResults.set(String(toolCallId), result);
         return {
           content: (nested

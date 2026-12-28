@@ -63,6 +63,7 @@ import { isSilentOnArrival, mergeUnreadCount, teamMessageArrival } from '../feat
 import { answerSetupPath, startSetupInterview } from '../features/chats/interview-routing';
 import { tasks } from '$lib/stores/tasks.svelte';
 import { isInterimMessage } from '../features/chats/run-status-mute';
+import { isEmptyTranscriptMessage } from '../features/chats/empty-message';
 import { shell } from '$lib/stores/shell.svelte';
 import { toast } from 'svelte-sonner';
 import { messageVisibility } from './message-visibility.svelte';
@@ -1043,7 +1044,13 @@ class ChatState {
 
   /** Sidebar row for a new message. The open transcript is the session's job. */
   #noteIncoming(conversationId: string, message: Message): void {
-    if (isInterimMessage(message) || isEphemeralApprovalCard(message)) return;
+    if (
+      isInterimMessage(message) ||
+      isEphemeralApprovalCard(message) ||
+      isEmptyTranscriptMessage(message)
+    ) {
+      return;
+    }
     const previewable = isPreviewableMessage(message);
     const currentPreviewSeq =
       this.conversations.find((conversation) => conversation.id === conversationId)
