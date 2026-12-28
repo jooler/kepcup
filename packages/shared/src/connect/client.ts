@@ -220,10 +220,6 @@ export class ConnectClient {
     });
   }
 
-  createCaptcha(signal?: AbortSignal): Promise<ConnectSchema<'CaptchaChallenge'>> {
-    return this.request('POST', `${CONNECT_API_PREFIX}/auth/captcha`, { signal });
-  }
-
   sendSmsCode(
     body: ConnectSchema<'SmsSendRequest'>,
     signal?: AbortSignal,
