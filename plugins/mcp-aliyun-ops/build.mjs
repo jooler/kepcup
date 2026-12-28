@@ -459,6 +459,9 @@ export function verifyInputs() {
     fail('instanceFields 不能再包含 safetyPolicy（安全策略设置已移除）');
   }
   if (fields.serverUrl?.required !== false) fail('user_config.serverUrl 必须是 optional');
+  if (!String(fields.serverUrl.description ?? '').includes('同一阿里云主账号下的 AccessKey 共用')) {
+    fail('user_config.serverUrl 必须说明 MCP Server Core 是账号级资源（同一阿里云主账号共用）');
+  }
   if (fields.region !== undefined) fail('region 配置无效（上游代理不读取），必须移除');
 
   const platforms = [...(manifest.compatibility?.platforms ?? [])].sort();
@@ -492,8 +495,11 @@ export function verifyInputs() {
     'urlsplit',
     'https',
     'v1 仅支持中国站',
+    'ListApiMcpServerCores returned no MCP server entries.',
+    'api.aliyun.com/mcp',
+    '_install_empty_core_guidance',
   ]) {
-    if (!entry.includes(fragment)) fail(`server/main.py 缺少安全校验片段：${fragment}`);
+    if (!entry.includes(fragment)) fail(`server/main.py 缺少安全校验或空 Core 指引片段：${fragment}`);
   }
   for (const forbidden of [
     '*:describe-*=allow',

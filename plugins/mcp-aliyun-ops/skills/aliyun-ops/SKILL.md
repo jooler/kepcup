@@ -102,9 +102,12 @@ camel 拼写（`ecs DescribeInstances`）用 `--RegionId`，例如
 - 如果仍提示连接超时，先看错误里附带的启动输出（宿主会带出 uv / Python 的 stderr 尾部），
   再让用户确认 Python 3.12 是否装好后重试一次。
 - 服务地址（可选）必须是 `https://` 开头；不要建议用户用 `http://` 或带用户名密码的 URL。
-- 如果错误是 `ListApiMcpServerCores returned no MCP server entries`：当前账号还没有
-  OpenAPI MCP Core。让用户到 `api.aliyun.com/mcp` 登录一次让平台分配 Core，或在对应账号的
-  「服务地址（可选）」里填写已有地址（以 `/mcp` 结尾），然后重试。
+- 如果错误是 `ListApiMcpServerCores returned no MCP server entries` 或中文提示
+  「当前 AccessKey 所属的阿里云账号尚未分配 OpenAPI MCP Server Core」：该 AccessKey 所属的
+  阿里云账号还没有 OpenAPI MCP Core（Core 是账号级资源，同一阿里云主账号下的 AccessKey 共用）。
+  让用户用该阿里云账号到 `api.aliyun.com/mcp` 登录一次让平台分配 Core，或在对应账号的
+  「服务地址（可选）」里填写已有地址（`https://` 开头、以 `/mcp` 结尾），然后重试。
+  不要反复重试或让用户重建 AccessKey（这是账号未分配 Core，不是凭据错误）。
 - 地域：优先使用用户指定的地域；用户没说时**先问**，不要用插件默认值猜。结论里注明本次使用的地域。
 
 ## 输出建议

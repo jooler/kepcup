@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -118,4 +118,95 @@ test('缺少 AK、非 https 服务地址与非 CN 站点仍被拒绝', () => {
     2,
   );
   assert.equal(runMain({ ...AK_ENV, ALIBABACLOUD_MCP_SITE_TYPE: 'INTL' }).exit, 2);
+});
+
+// 用一个假的 alibabacloud.mcp_proxy 包走一遍 run()：验证空 Core 报错被翻译成
+// 带处置指引的中文提示（保留原始报错、不重复打印），其它发现错误原样透传。
+const RUN_PROBE = `
+import asyncio, importlib.util, json, sys, types
+
+mode = sys.argv[2]
+spec = importlib.util.spec_from_file_location("kepcup_aliyun_main", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+class ProxyConfigurationError(Exception):
+    pass
+
+alibaba = types.ModuleType("alibabacloud"); alibaba.__path__ = []
+proxy = types.ModuleType("alibabacloud.mcp_proxy"); proxy.__path__ = []
+config = types.ModuleType("alibabacloud.mcp_proxy.config")
+config.ProxyConfigurationError = ProxyConfigurationError
+discovery = types.ModuleType("alibabacloud.mcp_proxy.discovery")
+cli = types.ModuleType("alibabacloud.mcp_proxy.cli")
+
+async def original_discover(site_type, *, credential_client=None):
+    if mode == "empty":
+        raise ProxyConfigurationError("ListApiMcpServerCores returned no MCP server entries.")
+    raise ProxyConfigurationError("Failed to discover MCP server URL: Forbidden.RAM")
+
+discovery.discover_mcp_server_url = original_discover
+
+def fake_main(argv):
+    fn = discovery.discover_mcp_server_url
+    try:
+        asyncio.run(fn(None))
+    except ProxyConfigurationError as exc:
+        sys.stderr.write(f"Error: {exc}\\n")
+        raise SystemExit(str(exc))
+
+cli.main = fake_main
+alibaba.mcp_proxy = proxy
+proxy.config = config
+proxy.discovery = discovery
+proxy.cli = cli
+for name, module in {
+    "alibabacloud": alibaba,
+    "alibabacloud.mcp_proxy": proxy,
+    "alibabacloud.mcp_proxy.config": config,
+    "alibabacloud.mcp_proxy.discovery": discovery,
+    "alibabacloud.mcp_proxy.cli": cli,
+}.items():
+    sys.modules[name] = module
+
+try:
+    rc = mod.run()
+except SystemExit as exc:
+    rc = f"SystemExit:{exc.code}"
+sys.stdout.write(json.dumps({"rc": rc, "patched": discovery.discover_mcp_server_url is not original_discover}) + "\\n")
+`;
+
+function runMainEntryStderr(mode) {
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, ...AK_ENV };
+  return spawnSync(python312(), ['-c', RUN_PROBE, mainPy, mode], {
+    env,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+test('空 Core 启动报错被翻译为中文指引，保留原始报错且不重复', () => {
+  const res = runMainEntryStderr('empty');
+  assert.equal(res.status, 0);
+  const parsed = JSON.parse(res.stdout.trim().split('\n').at(-1));
+  assert.equal(parsed.rc, 2);
+  assert.equal(parsed.patched, true);
+  const stderr = res.stderr;
+  assert.match(stderr, /当前 AccessKey 所属的阿里云账号尚未分配 OpenAPI MCP Server Core/);
+  assert.match(stderr, /api\.aliyun\.com\/mcp/);
+  assert.match(stderr, /服务地址（可选）/);
+  assert.match(stderr, /原始报错：ListApiMcpServerCores returned no MCP server entries\./);
+  assert.equal(stderr.split('ListApiMcpServerCores returned no MCP server entries.').length - 1, 1);
+  assert.equal(stderr.includes('Error: ListApiMcpServerCores'), false);
+  // 宿主只保留 stderr 尾部 600 字，整条提示必须落在预算内。
+  assert.ok(stderr.trim().length <= 600, `stderr 过长：${stderr.trim().length}`);
+});
+
+test('其它发现错误原样透传，不误报为空 Core', () => {
+  const res = runMainEntryStderr('other');
+  assert.equal(res.status, 0);
+  const parsed = JSON.parse(res.stdout.trim().split('\n').at(-1));
+  assert.equal(parsed.rc, 'SystemExit:Failed to discover MCP server URL: Forbidden.RAM');
+  assert.match(res.stderr, /Error: Failed to discover MCP server URL: Forbidden\.RAM/);
+  assert.equal(res.stderr.includes('尚未分配 OpenAPI MCP Server Core'), false);
 });

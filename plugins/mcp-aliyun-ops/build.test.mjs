@@ -82,6 +82,19 @@ test('manifest and main.py keep the security defaults', () => {
   assert.doesNotThrow(() => verifyInputs());
 });
 
+test('服务地址字段说明注明 Core 是账号级资源、同主账号 AccessKey 共用', () => {
+  const manifest = JSON.parse(
+    readFileSync(new URL('./mcp/manifest.json', import.meta.url), 'utf8'),
+  );
+  const plugin = JSON.parse(readFileSync(new URL('./plugin.json', import.meta.url), 'utf8'));
+  const field = plugin.contributions.mcp[0].instanceFields.find((f) => f.key === 'serverUrl');
+  assert.ok(field !== undefined);
+  for (const text of [manifest.user_config.serverUrl.description, field.description]) {
+    assert.match(text, /MCP Server Core 是账号级资源/);
+    assert.match(text, /同一阿里云主账号下的 AccessKey 共用/);
+  }
+});
+
 test('账号表单不再提供安全策略，manifest 显式清空继承的同名环境变量', () => {
   const manifest = JSON.parse(
     readFileSync(new URL('./mcp/manifest.json', import.meta.url), 'utf8'),
