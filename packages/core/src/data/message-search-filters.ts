@@ -13,8 +13,9 @@ import type { SqlDialect } from '../data/types.js';
 import {
   sqlJsonArrayLengthAt,
   sqlJsonFlag,
+  sqlJsonHasMember,
   sqlJsonText,
-  sqlTrimAsciiWhitespace,
+  sqlTrimWhitespace,
 } from '../domain/dialect.js';
 
 /**
@@ -75,17 +76,19 @@ export function emptyBotTextExcludeFilter(
   const scheduleId = sqlJsonText(dialect, content, '$.scheduleId');
   const scheduleTitle = sqlJsonText(dialect, content, '$.scheduleTitle');
   const todoId = sqlJsonText(dialect, content, '$.todoId');
-  const todoTitle = sqlJsonText(dialect, content, '$.todoTitle');
+  // 与 desktop `todoSourceOf` 同口径：todoTitle 成员存在即算已定义（JSON
+  // null 在渲染层也算已定义并保留图标附注），缺失才不算来源。
+  const todoTitlePresent = sqlJsonHasMember(dialect, content, '$.todoTitle');
   const emptyBotText =
     `${c('sender_type')} = 'bot' and ${c('kind')} = 'text' and ${c('status')} != 'recalled' ` +
     `and coalesce(${origin}, '') != 'voice' ` +
-    // trim 的字符集对齐 JS String#trim 的 ASCII 部分（与 latestPreview 同口径）。
-    `and coalesce(${sqlTrimAsciiWhitespace(dialect, text)}, '') = '' ` +
+    // trim 的字符集对齐 JS String#trim（与 latestPreview 同口径）。
+    `and coalesce(${sqlTrimWhitespace(dialect, text)}, '') = '' ` +
     `and not exists (select 1 from attachments a where a.message_id = ${outerId}) ` +
     `and ${sqlJsonArrayLengthAt(dialect, content, '$.artifacts')} = 0 ` +
     `and (${c('reply_to')} is null or ${c('reply_to')} = '') ` +
     `and not (coalesce(${scheduleId}, '') != '' and coalesce(${scheduleTitle}, '') != '') ` +
-    `and not (coalesce(${todoId}, '') != '' and ${todoTitle} is not null)`;
+    `and not (coalesce(${todoId}, '') != '' and ${todoTitlePresent})`;
   return { sql: `not (${emptyBotText})`, params: [] };
 }
 

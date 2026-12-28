@@ -171,6 +171,73 @@ describe('任务空正文兜底边界', () => {
     expect(llm.requestsFor('mock-main').filter(isWake)).toEqual([]);
   }, 40_000);
 
+  it('既有已露面又有未露面文件时仍唤醒消费轮（结果不写兜底）', async () => {
+    const stack = await createTestStack();
+    stacks.push(stack);
+    const { core, llm } = stack;
+    const bot = await makeBot(core, '混合交付者');
+    const conv = await openDirect(core, bot.id);
+    const workspace = workspacePathFor(core.services.paths, bot.id, conv.id);
+    mkdirSync(path.join(workspace, 'notes'), { recursive: true });
+    const shownDoc = path.join(workspace, 'notes', 'shown.md');
+    writeFileSync(shownDoc, '# shown\n');
+
+    llm.script('mock-main', [
+      step().inTurn().replyToolCall('start_task', {
+        title: '混合文件任务',
+        instruction: '先发一份文档，再写一份未露面的笔记',
+        source_message_ids: [],
+        writes: true,
+      }),
+      step().inTurn().replyText('ACK 我去做'),
+      step()
+        .inTask()
+        .replyTextAndToolCall('', 'send_message', {
+          text: '',
+          attachment_paths: [shownDoc],
+        }),
+      step().inTask().replyTextAndToolCall('', 'write', {
+        path: 'notes/unshown.md',
+        content: '# unshown\n',
+      }),
+      step().inTask().replyText(''),
+      step().inTurn().expect(isWake).replyText('已收到未露面文件，转入文件清单。'),
+    ]);
+
+    await sendBatch(core, conv.id, ['先发一份再写一份']);
+    const task = await waitFor(
+      async () =>
+        (await core.services.domain!.runs.listByConversation(conv.id, 50)).find(
+          (run) => run.loopType === 'task',
+        ) ?? null,
+      { label: 'task created', timeoutMs: 20_000 },
+    );
+    await waitTask(core, task.id);
+    const entry = await waitResultEntry(core, conv.id, task.id);
+    // 已交付过可见内容（附件气泡）：不写兜底，结果正文保持为空。
+    expect(textOf(entry)).toBe('');
+    const entryContent = entry.content as {
+      artifacts?: Array<{ name: string }>;
+      shownAttachments?: string[];
+    };
+    expect(entryContent.artifacts?.map((artifact) => artifact.name)).toEqual(
+      expect.arrayContaining(['shown.md', 'unshown.md']),
+    );
+    expect(entryContent.shownAttachments).toEqual(['shown.md']);
+
+    const reply = await waitFor(
+      async () =>
+        (await listMessages(core, conv.id)).find(
+          (m) => m.senderType === 'bot' && textOf(m).includes('转入文件清单'),
+        ) ?? null,
+      { label: 'wake reply for mixed shown/unshown artifacts', timeoutMs: 20_000 },
+    );
+    expect(textOf(reply)).toContain('转入文件清单');
+    expect(llm.requestsFor('mock-main').filter(isWake)).toHaveLength(1);
+    const visible = await listMessages(core, conv.id);
+    expect(visible.some((m) => m.attachments.some((a) => a.fileName === 'shown.md'))).toBe(true);
+  }, 40_000);
+
   it('任务 skip_reply 空结果：不写兜底、不唤醒', async () => {
     const stack = await createTestStack();
     stacks.push(stack);

@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3-multiple-ciphers';
 import { describe, expect, it } from 'vitest';
 
 import { isForeignKeyViolation, isUniqueViolation } from '../../src/data/sql-errors.js';
@@ -8,7 +9,9 @@ import {
   sqlIntSum,
   sqlIs,
   sqlJsonArrayLength,
+  sqlJsonArrayLengthAt,
   sqlJsonFlag,
+  sqlJsonHasMember,
   sqlJsonNumber,
   sqlJsonSet,
   sqlJsonSetJson,
@@ -18,7 +21,7 @@ import {
   sqlMax,
   sqlMin,
   sqlStrPos,
-  sqlTrimAsciiWhitespace,
+  sqlTrimWhitespace,
 } from '../../src/domain/dialect.js';
 
 /**
@@ -56,6 +59,70 @@ describe('dialect helpers: JSON reads', () => {
     expect(sqlJsonArrayLength('postgres', 'output_message_ids_json')).toBe(
       'jsonb_array_length(output_message_ids_json::jsonb)',
     );
+  });
+
+  it('sqlJsonArrayLengthAt guards PG scalars and coalesces missing members', () => {
+    expect(sqlJsonArrayLengthAt('sqlite', 'content_json', '$.artifacts')).toBe(
+      "coalesce(json_array_length(content_json, '$.artifacts'), 0)",
+    );
+    expect(sqlJsonArrayLengthAt('postgres', 'content_json', '$.artifacts')).toBe(
+      "case when jsonb_typeof(content_json::jsonb #> '{artifacts}') = 'array' " +
+        "then jsonb_array_length(content_json::jsonb #> '{artifacts}') else 0 end",
+    );
+    expect(sqlJsonArrayLengthAt('postgres', 'content_json', '$.a.b')).toBe(
+      "case when jsonb_typeof(content_json::jsonb #> '{a,b}') = 'array' " +
+        "then jsonb_array_length(content_json::jsonb #> '{a,b}') else 0 end",
+    );
+  });
+
+  it('sqlJsonArrayLengthAt SQLite execution: missing, JSON null, non-array and array', () => {
+    const db = new Database(':memory:');
+    try {
+      db.exec('create table docs (doc text)');
+      const stmt = db.prepare(
+        `select ${sqlJsonArrayLengthAt('sqlite', 'doc', '$.artifacts')} as n from docs`,
+      );
+      const count = (doc: string): number => {
+        db.prepare('delete from docs').run();
+        db.prepare('insert into docs (doc) values (?)').run(doc);
+        return (stmt.get() as { n: number }).n;
+      };
+      expect(count('{}')).toBe(0);
+      expect(count('{"artifacts":null}')).toBe(0);
+      expect(count('{"artifacts":{}}')).toBe(0);
+      expect(count('{"artifacts":"x"}')).toBe(0);
+      expect(count('{"artifacts":5}')).toBe(0);
+      expect(count('{"artifacts":[1,2]}')).toBe(2);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('sqlJsonHasMember reports presence, JSON null included', () => {
+    expect(sqlJsonHasMember('sqlite', 'content_json', '$.todoTitle')).toBe(
+      "(json_type(content_json, '$.todoTitle') is not null)",
+    );
+    expect(sqlJsonHasMember('postgres', 'content_json', '$.todoTitle')).toBe(
+      "(content_json::jsonb #> '{todoTitle}' is not null)",
+    );
+    const db = new Database(':memory:');
+    try {
+      db.exec('create table docs (doc text)');
+      const stmt = db.prepare(
+        `select ${sqlJsonHasMember('sqlite', 'doc', '$.todoTitle')} as present from docs`,
+      );
+      const has = (doc: string): number => {
+        db.prepare('delete from docs').run();
+        db.prepare('insert into docs (doc) values (?)').run(doc);
+        return (stmt.get() as { present: number }).present;
+      };
+      expect(has('{}')).toBe(0);
+      expect(has('{"todoTitle":null}')).toBe(1);
+      expect(has('{"todoTitle":""}')).toBe(1);
+      expect(has('{"todoTitle":"事项"}')).toBe(1);
+    } finally {
+      db.close();
+    }
   });
 
   it('sqlStrPos maps instr to strpos', () => {
@@ -281,11 +348,29 @@ describe('dialect helpers: existing fragments are unchanged', () => {
     expect(sqlInsertIgnore('sqlite', 'update x set a = 1')).toBe('update x set a = 1');
   });
 
-  it('sqlTrimAsciiWhitespace', () => {
-    // PostgreSQL: a btrim character set spelled as an E-string (backslash-t etc.).
-    expect(sqlTrimAsciiWhitespace('postgres', 'name')).toBe("btrim(name, E' \\t\\n\\r')");
-    // SQLite: the same characters literally inside a normal string.
-    expect(sqlTrimAsciiWhitespace('sqlite', 'name')).toBe("trim(name, ' \t\n\r')");
+  it('sqlTrimWhitespace trims the full JS String#trim character set', () => {
+    const jsTrimChars =
+      ' \t\n\v\f\r\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF';
+    // PostgreSQL: an E-string with C-style / octal / Unicode escapes
+    // (\013 is vertical tab; PostgreSQL has no \v escape).
+    expect(sqlTrimWhitespace('postgres', 'name')).toBe(
+      String.raw`btrim(name, E' \t\n\013\f\r\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF')`,
+    );
+    // SQLite: the literal characters inside a normal string.
+    expect(sqlTrimWhitespace('sqlite', 'name')).toBe(`trim(name, '${jsTrimChars}')`);
+
+    // SQLite execution: every JS whitespace character is trimmed from both ends,
+    // matching String.prototype.trim.
+    const db = new Database(':memory:');
+    try {
+      const stmt = db.prepare(`select ${sqlTrimWhitespace('sqlite', '?')} as t`);
+      for (const ch of jsTrimChars) {
+        expect((stmt.get(`${ch}x${ch}`) as { t: string }).t).toBe('x');
+      }
+      expect((stmt.get('x') as { t: string }).t).toBe('x');
+    } finally {
+      db.close();
+    }
   });
 });
 
