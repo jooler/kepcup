@@ -102,6 +102,7 @@ const absRoot = existsSync(path.join(repoRootCandidate, 'apps', 'desktop', 'pack
   : here;
 
 const buildDir = mkdtempSync(path.join(os.tmpdir(), 'shiyanpai-post-cli-build-'));
+let esbuild;
 try {
   process.stdout.write(
     `安装构建期依赖（npm ci：esbuild@${ESBUILD_VERSION} / marked@${MARKED_VERSION} / sanitize-html@${SANITIZE_HTML_VERSION}）…\n`,
@@ -131,7 +132,7 @@ try {
       throw new Error(`构建依赖版本漂移：${name} 期望 ${expected}，实际安装 ${actual}`);
     }
   }
-  const esbuild = requireFromBuild('esbuild');
+  esbuild = requireFromBuild('esbuild');
 
   const markedDir = path.join(buildDir, 'node_modules', 'marked');
   const markedPackageJson = JSON.parse(readFileSync(path.join(markedDir, 'package.json'), 'utf8'));
@@ -192,5 +193,8 @@ try {
     `CLI 构建完成：${outPath}（${(statSync(outPath).size / 1024).toFixed(1)} KB，版本 ${packageJson.version}）\n`,
   );
 } finally {
-  rmSync(buildDir, { recursive: true, force: true });
+  // esbuild 的常驻服务子进程在 Windows 上会锁住 node_modules 里的 esbuild.exe，
+  // 先停服务再删临时目录；maxRetries 兜底其它短暂句柄（npm 子进程刚退出等）。
+  await esbuild?.stop?.();
+  rmSync(buildDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
