@@ -681,3 +681,58 @@ Connect 是**管理 KepCup 注册用户与官方服务的运维控制台 + 服�
 - 契约：权威源 `packages/shared/src/connect/openapi.yaml` 移除 `/api/v1/auth/captcha`、`CaptchaChallenge` 与 `sendSmsCode` 的 `captchaToken` 字段（当前 23 paths / 25 operations / 43 schemas）；同步重新生成宿主 `generated/openapi.ts`、Go `internal/httpapi/openapi.gen.go` 与 Web `src/api/schema.d.ts`。
 - Web Console：登录页与身份绑定页移除图形验证码输入 / 图片 / 刷新 / 错误提示与 `captchaToken` 传参；删除 `CaptchaImage`、`lib/captcha.ts`、相关单测与样式；同步 `apps/connect/README.md`、`web/README.md`、`deploy/connect.env.example`。
 - 验证：`go build ./...`、`go vet ./...`、`go test ./...`（含临时 PostgreSQL 集成测试）、`scripts/sync-openapi.sh --check`、Web `check:api` / `typecheck` / `test` / `build` / `format:check` 通过；dev 环境应用迁移 0007 后 `POST /api/v1/auth/captcha` 返回 404、`POST /api/v1/auth/sms/send` 返回 202，Playwright 实测登录页 / 身份绑定页无图形验证码元素且短信发送流程正常。
+
+---
+
+## 阿里云短信通道（Aliyun Dysmsapi，2026-12-28）
+
+桌面端「设置 → 个人资料」新增 KepCup Connect 手机验证码登录入口（已存在账号即登录，不存在则创建后登录），
+验证码服务由阿里云短信服务提供；Connect 后端补齐 `KEPCUP_CONNECT_SMS_PROVIDER=aliyun` 通道
+（此前 `internal/sms` 只有开发用 `log` 通道）。
+
+### 配置（`internal/config`）
+
+- `KEPCUP_CONNECT_SMS_PROVIDER`：`log`（默认，开发）/ `aliyun`；其它值启动校验报错。生产环境不得为 `log`（既有约束不变）。
+- provider=`aliyun` 时必填（缺失直接启动校验报错，**所有环境 fail-closed**）：
+  - `KEPCUP_CONNECT_SMS_ALIYUN_ACCESS_KEY_ID`
+  - `KEPCUP_CONNECT_SMS_ALIYUN_ACCESS_KEY_SECRET`
+  - `KEPCUP_CONNECT_SMS_ALIYUN_SIGN_NAME`
+  - `KEPCUP_CONNECT_SMS_ALIYUN_TEMPLATE_CODE`
+- 可选：`KEPCUP_CONNECT_SMS_ALIYUN_REGION_ID`（默认 `cn-hangzhou`）、
+  `KEPCUP_CONNECT_SMS_ALIYUN_ENDPOINT`（默认 `https://dysmsapi.aliyuncs.com/`，仅测试 / 私有代理时覆写，须为 http(s) URL）。
+- 校验错误只列环境变量名，不回显密钥值。AK / Secret 只经部署环境变量注入，不入库、不入仓、不写入日志。
+
+### 账号内可用签名与模板（2026-12-28 只读查询）
+
+使用阿里云 OpenAPI 工具在 `cn-hangzhou` 只读查询 `QuerySmsSignList`（RequestId `01A2BD6D-0D8F-5DF1-BD1C-D6E30C59563B`）
+与 `QuerySmsTemplateList`（RequestId `01A2BD6D-10D9-5F04-B743-686A6AEBC7D5`）：
+
+- 签名（均 `AUDIT_STATE_PASS`，业务类型「通用类型」）：「上海万拓教育科技」、「万拓教育」。
+- 模板（均 `AUDIT_STATE_PASS`，`TemplateType=2` 验证码，变量统一为 `${code}`）：
+  - 登录 / 注册通用候选：`SMS_174880668`（登录确认验证码：`验证码${code}，您正在登录，若非本人操作，请勿泄露。`）、
+    `SMS_174880669`（身份验证验证码：`验证码${code}，您正在进行身份验证，打死不要告诉别人哦！`）、
+    `SMS_174880666`（用户注册验证码：`验证码${code}，您正在注册成为新用户，感谢您的支持！`）。
+  - 其它可用：`SMS_208640769`（绑定手机号）、`SMS_174880667`（登录异常）、`SMS_174880665`（修改密码）、`SMS_174880664`（信息变更）。
+- 配置示例（值仅为示例，密钥用环境注入）：
+  `KEPCUP_CONNECT_SMS_PROVIDER=aliyun`、`KEPCUP_CONNECT_SMS_ALIYUN_SIGN_NAME=上海万拓教育科技`、
+  `KEPCUP_CONNECT_SMS_ALIYUN_TEMPLATE_CODE=SMS_174880668`、`KEPCUP_CONNECT_SMS_ALIYUN_REGION_ID=cn-hangzhou`。
+
+### 请求参数映射与签名（`internal/sms/aliyun.go`）
+
+- `AliyunSender` 实现 `Sender` 接口，`Name()` 返回 `aliyun`；`sms.NewSender(Options)` 按 provider 构造（`log` / `aliyun`）。
+- 调用 `SendSms`（Dysmsapi `2017-05-25`，RPC 风格，`POST` 到端点，`application/x-www-form-urlencoded`）：
+  `Action=SendSms`、`Version=2017-05-25`、`Format=JSON`、`AccessKeyId`、`SignatureMethod=HMAC-SHA1`、
+  `SignatureNonce`（随机）、`Timestamp`（UTC `2006-01-02T15:04:05Z`）、`SignatureVersion=1.0`、`RegionId`、
+  `PhoneNumbers`、`SignName`、`TemplateCode`、`TemplateParam={"code":"<验证码>"}`、`Signature`。
+- 签名：Go 标准库实现 HMAC-SHA1（不引入新依赖）。参数按 key 升序，key / value 按阿里云 RFC 3986 规则编码
+  （仅 `A-Z a-z 0-9 - _ . ~` 不编码，空格编码 `%20`，UTF-8 字节 `%XX` 大写）；`StringToSign = POST&%2F&percentEncode(canonicalQuery)`，
+  `Signature = Base64(HMAC-SHA1(AccessKeySecret + "&", StringToSign))`。
+- **手机号格式转换**：Connect 内部手机号为 E.164（`+8613800000000`）；按官方 `PhoneNumbers` 文档（国内接受 `+`/`+86`/`0086`/`86`/无前缀，
+  国际为区号+号码），发送前去掉前导 `+` 并校验纯数字 6–15 位，国内 / 国际统一为 `8613800000000` / `85212345678`。
+- 响应判定：HTTP 200 且 JSON `Code == "OK"` 为成功（读取 `BizId` / `RequestId`）；否则返回错误，包含
+  HTTP 状态、`Code` / `Message` / `RequestId`，不含 AccessKey、Secret 与签名。HTTP 超时默认 10s，可注入 `http.Client` / 端点便于测试。
+- **日志与脱敏**：成功日志只记脱敏手机号（`MaskPhone`，如 `+86 138****0000`）、用途、签名、模板、`BizId`、`RequestId`，
+  不记验证码明文、完整手机号、AccessKey / Secret / 签名；请求错误清洗掉带 URL 查询的 `*url.Error` 外层，避免泄露凭据。
+- 测试：`internal/sms` 覆盖签名 / 编码确定性断言、httptest 假端点入参（含 `TemplateParam`、手机号转换、`Signature`）、
+  成功 / `Code != OK` / HTTP 500 / 非法 JSON / 超时 / 构造期配置缺失；`internal/config` 覆盖默认值、覆盖项、缺项 fail-closed、
+  未知 provider、非法端点、生产 `SMS_PROVIDER` 规则。
