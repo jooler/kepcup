@@ -630,3 +630,15 @@ Centrifugo 版本联调确认；③ 把 `device_id` 用于设备级吊销与订�
 - CI 的 `astryx doctor` 步骤需在 `apps/connect/.github/workflows/ci.yml` 补上（本次写域不含该文件；本包
   `package.json` 已提供 `npm run doctor`）。
 - 阶段 1 服务端已知限制同 §8.8；控制台仅为阶段 1 能力验证与运维使用，阶段 2 再补真人 IM 相关页面。
+
+---
+
+## 图形验证码移除（2026-12-28）
+
+阶段 1 复核确认：短信登录 / 手机号绑定链路已有手机短信验证码，图形验证码属于重复校验，整条链路移除。
+
+- 后端：删除 `/api/v1/auth/captcha`、`CAPTCHA_REQUIRED` / `CAPTCHA_INVALID` / `CAPTCHA_RATE_LIMITED` 错误码与 `details.captchaRequired`、`CaptchaGenerator` / `DevCaptchaGenerator`、captcha 相关配置项（`KEPCUP_CONNECT_SMS_CAPTCHA_PROVIDER`、`KEPCUP_CONNECT_CAPTCHA_TTL`、`KEPCUP_CONNECT_CAPTCHA_MAX_ATTEMPTS`、`KEPCUP_CONNECT_SMS_CAPTCHA_AFTER_SENDS`、`KEPCUP_CONNECT_CAPTCHA_IP_HOURLY_LIMIT`）与 `captcha_challenges` 清理任务；`SendSMS` 只受重发间隔、手机号 / IP 小时与日配额约束，IP advisory lock 命名空间改为 `sms_send_ip`（与 `sms_send_phone` 多键按数值升序获取）。
+- 迁移：新增 `0007_drop_captcha` 删除 `captcha_challenges` 表及其索引（`down` 恢复 0004 之后的结构）；0003 / 0004 历史迁移不改。
+- 契约：权威源 `packages/shared/src/connect/openapi.yaml` 移除 `/api/v1/auth/captcha`、`CaptchaChallenge` 与 `sendSmsCode` 的 `captchaToken` 字段（当前 23 paths / 25 operations / 43 schemas）；同步重新生成宿主 `generated/openapi.ts`、Go `internal/httpapi/openapi.gen.go` 与 Web `src/api/schema.d.ts`。
+- Web Console：登录页与身份绑定页移除图形验证码输入 / 图片 / 刷新 / 错误提示与 `captchaToken` 传参；删除 `CaptchaImage`、`lib/captcha.ts`、相关单测与样式；同步 `apps/connect/README.md`、`web/README.md`、`deploy/connect.env.example`。
+- 验证：`go build ./...`、`go vet ./...`、`go test ./...`（含临时 PostgreSQL 集成测试）、`scripts/sync-openapi.sh --check`、Web `check:api` / `typecheck` / `test` / `build` / `format:check` 通过；dev 环境应用迁移 0007 后 `POST /api/v1/auth/captcha` 返回 404、`POST /api/v1/auth/sms/send` 返回 202，Playwright 实测登录页 / 身份绑定页无图形验证码元素且短信发送流程正常。
