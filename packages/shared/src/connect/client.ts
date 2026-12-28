@@ -101,7 +101,13 @@ export class ConnectClient {
   constructor(options: ConnectClientOptions) {
     this.options = options;
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
-    const fetchImpl = options.fetch ?? globalThis.fetch;
+    // 原生 fetch 必须以 Window / globalThis 为 this 调用；包一层箭头函数作为默认值，
+    // 避免后续把它当实例方法调用时在浏览器中抛 TypeError: Illegal invocation。
+    const fetchImpl: typeof globalThis.fetch =
+      options.fetch ??
+      (typeof globalThis.fetch === 'function'
+        ? (input, init) => globalThis.fetch(input, init)
+        : globalThis.fetch);
     if (typeof fetchImpl !== 'function') {
       throw new TypeError('ConnectClient: no fetch implementation available');
     }
@@ -147,7 +153,9 @@ export class ConnectClient {
 
     let response: Response;
     try {
-      response = await this.fetchImpl(url, { method, headers, body, signal });
+      // 即使注入的是原生 fetch，也以普通函数（而非实例方法）方式调用，避免 this 被绑成客户端对象。
+      const fetchImpl = this.fetchImpl;
+      response = await fetchImpl(url, { method, headers, body, signal });
     } catch (error) {
       throw new ConnectNetworkError(
         `ConnectClient: ${method} ${path} failed: ${error instanceof Error ? error.message : String(error)}`,

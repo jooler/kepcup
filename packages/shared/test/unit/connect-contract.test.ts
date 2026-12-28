@@ -282,6 +282,44 @@ describe('ConnectClient', () => {
     expect((init?.headers as Record<string, string>).Authorization).toBeUndefined();
   });
 
+  it('invokes global fetch without binding it to the client instance', async () => {
+    const originalFetch = globalThis.fetch;
+    const seenThis: unknown[] = [];
+    const strictFetch = function (this: unknown) {
+      seenThis.push(this);
+      if (this !== undefined && this !== globalThis) {
+        throw new TypeError('Illegal invocation');
+      }
+      return Promise.resolve(
+        jsonResponse({
+          status: 'ok',
+          version: 'v1',
+          time: '2026-12-27T00:00:00Z',
+          database: 'ok',
+        }),
+      );
+    };
+    globalThis.fetch = strictFetch as unknown as typeof fetch;
+    try {
+      const defaultClient = createConnectClient({ baseUrl: 'https://api.example.test' });
+      await expect(defaultClient.healthz()).resolves.toMatchObject({ status: 'ok' });
+      expect(seenThis).toHaveLength(1);
+      expect(seenThis[0]).not.toBe(defaultClient);
+      expect(seenThis[0] === undefined || seenThis[0] === globalThis).toBe(true);
+
+      // 注入的原生风格 fetch 也不能被绑定到客户端实例上。
+      const injectedClient = createConnectClient({
+        baseUrl: 'https://api.example.test',
+        fetch: strictFetch as unknown as typeof fetch,
+      });
+      await expect(injectedClient.healthz()).resolves.toMatchObject({ status: 'ok' });
+      expect(seenThis).toHaveLength(2);
+      expect(seenThis[1]).not.toBe(injectedClient);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('throws ConnectNetworkError when an authenticated call has no token', async () => {
     const fetchMock = vi.fn<typeof fetch>();
     const client = createConnectClient({ baseUrl: 'https://api.example.test', fetch: fetchMock });
