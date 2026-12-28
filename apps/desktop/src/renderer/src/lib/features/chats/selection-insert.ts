@@ -55,12 +55,28 @@ export function cursorInsertRange(
 }
 
 /**
- * 把一段纯文本插入输入框当前光标处（有选区则替换选区），插入后焦点落到
- * 输入框、光标停在新插入内容之后；作为一条普通编辑事务进撤销栈，Cmd+Z 可撤回。
+ * 实际插入范围：输入框聚焦时沿用「有选区则替换选区」（用户主动在输入框里选中
+ * 一段，再插入就是替换它）；失焦时 ProseMirror 会保留上一次在输入框内的选区，
+ * 那是用户先在输入框选中草稿、再去消息列表选文字点「插入」留下的陈旧选区——
+ * 此时折叠到原选区末尾（to）插入，按「插入到光标位置」的语义不静默替换草稿。
+ */
+export function composerInsertRange(
+  selection: { from: number; to: number },
+  docSize: number,
+  focused: boolean,
+): { from: number; to: number } {
+  const base = focused ? selection : { from: selection.to, to: selection.to };
+  return cursorInsertRange(base, docSize);
+}
+
+/**
+ * 把一段纯文本插入输入框光标处（聚焦时若有选区则替换选区，失焦时忽略陈旧
+ * 选区、折叠到原选区末尾插入，见 composerInsertRange），插入后焦点落到输入框、
+ * 光标停在新插入内容之后；作为一条普通编辑事务进撤销栈，Cmd+Z 可撤回。
  */
 export function insertSelectionIntoComposer(ed: Editor, text: string): void {
   const content = selectionInsertContent(text);
   if (content.length === 0) return;
-  const range = cursorInsertRange(ed.state.selection, ed.state.doc.content.size);
+  const range = composerInsertRange(ed.state.selection, ed.state.doc.content.size, ed.isFocused);
   ed.chain().focus().insertContentAt(range, content).run();
 }

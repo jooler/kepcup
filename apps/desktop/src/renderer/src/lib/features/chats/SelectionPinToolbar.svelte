@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Copy, Pin, StickyNotePlus, TextCursorInput } from '@lucide/svelte';
+  import { untrack } from 'svelte';
   import { Portal } from 'bits-ui';
   import { errorText, t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
@@ -10,6 +11,7 @@
     selectionToolbarWidth,
   } from './selection-pin';
   import { prepareSelectionInsert } from './selection-insert';
+  import { voiceMode } from './voice-mode.svelte';
   import { stickies } from './stickies.svelte';
   import { shell } from '$lib/stores/shell.svelte';
   import { appendConversationNote, notesAppendTarget } from '$lib/features/right-panel/note-append';
@@ -20,7 +22,8 @@
    * StickiesLayer），copy 按钮把选中文本写入剪贴板；私聊里另有
    * 「追加到便签」按钮，把选中文本写成右栏便签 tab 的一条新便签；
    * 「插入到输入框」把选中文字插进当前会话输入框的光标处（纯逻辑见
-   * selection-insert.ts），宿主没有可写入输入框时隐藏（composerInsertable）。
+   * selection-insert.ts），宿主没有可写入输入框（composerInsertable 为假）
+   * 或语音模式接管该对话（编辑器被语音条替换卸载）时隐藏。
    * 浮层 portal 到 body 末尾 + app-no-drag（app.css：no-drag 矩形沿
    * DOM 顺序覆盖 header 的 drag 矩形，原地挂会被顶部拖拽区吞掉点击）。
    * fixed 定位由选区矩形推导，滚动/选区变化时跟随。
@@ -36,9 +39,17 @@
     notesAppendTarget(session.source, session.view?.conversation ?? null),
   );
 
-  // size-6 按钮 + gap-0.5 + p-1 的宽度计算在 selection-pin.ts，供定位居中用。
+  /**
+   * 是否显示「插入到输入框」：语音模式接管本对话时 Composer 渲染语音条并卸载
+   * 编辑器（ed 为 null），插入请求没有落点，按钮必须一起隐藏。
+   */
+  const insertAvailable = $derived(
+    composerInsertable && !voiceMode.owns(session.view?.conversation.id ?? null),
+  );
+
+  // size-6 按钮 + gap-0.5 + p-1 + 边框的宽度计算在 selection-pin.ts，供定位居中用。
   const toolbarWidth = $derived(
-    selectionToolbarWidth({ notes: notesTarget !== null, insert: composerInsertable }),
+    selectionToolbarWidth({ notes: notesTarget !== null, insert: insertAvailable }),
   );
 
   let toolbar = $state<{ x: number; y: number; text: string } | null>(null);
@@ -56,7 +67,7 @@
     return { text, rect: range.getBoundingClientRect() };
   }
 
-  function update(): void {
+  function updateAt(width: number): void {
     const hit = selectionHit();
     if (hit === null) {
       toolbar = null;
@@ -68,10 +79,14 @@
         hit.rect,
         window.innerWidth,
         window.innerHeight,
-        toolbarWidth,
+        width,
         SELECTION_TOOLBAR_HEIGHT,
       ),
     };
+  }
+
+  function update(): void {
+    updateAt(toolbarWidth);
   }
 
   // selectionchange 同步更新：rAF 在失焦/遮挡的窗口会被节流，工具栏会
@@ -104,6 +119,14 @@
   $effect(() => {
     void session.view?.conversation.id;
     toolbar = null;
+  });
+
+  // 显示期间按钮增减（追加便签 / 插入按钮的出现与消失、语音模式切换）会改变
+  // 工具栏宽度：按新宽度重新居中，避免仍按旧宽度偏移约半个按钮。
+  $effect(() => {
+    const width = toolbarWidth;
+    if (untrack(() => toolbar) === null) return;
+    untrack(() => updateAt(width));
   });
 
   function pin(): void {
@@ -194,7 +217,7 @@
           <StickyNotePlus class="size-3.5" aria-hidden="true" />
         </button>
       {/if}
-      {#if composerInsertable}
+      {#if insertAvailable}
         <button
           type="button"
           class="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"

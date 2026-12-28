@@ -1688,6 +1688,7 @@ export const zhCN = {
   'messages.appendToNotes': '追加到便签',
   'messages.insertToComposer': '插入到输入框',
   'messages.selectionInsertTooLong': '选中的文本过长，无法插入输入框',
+  'messages.selectionInsertUnavailable': '输入框不可用，无法插入文本',
   'messages.quotedLine': '引用 {name}：{text}',
   'messages.quotedDeleted': '引用的消息已撤回或删除',
   'messages.hidden': '该消息已被您隐藏',

@@ -1772,6 +1772,7 @@ export const enUS = {
   'messages.appendToNotes': 'Add to notes',
   'messages.insertToComposer': 'Insert into message box',
   'messages.selectionInsertTooLong': 'Selected text is too long to insert into the message box',
+  'messages.selectionInsertUnavailable': 'Message box is unavailable; text was not inserted',
   'messages.quotedLine': 'Quoting {name}: {text}',
   'messages.quotedDeleted': 'The quoted message was recalled or deleted',
   'messages.hidden': 'This message has been hidden by you',

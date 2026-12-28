@@ -1390,14 +1390,24 @@
    *   把撤回消息的正文交回输入框，语义与语音转写回填一致——已有内容则空格
    *   追加，焦点落到结尾；
    * - at='cursor'：消息选区「插入到输入框」（SelectionPinToolbar 经
-   *   session.requestComposerInsertAtCursor 请求），插到输入框当前光标处
-   *   （有选区则替换），插入后焦点回到输入框（见 selection-insert.ts）。
-   * 消费即清引用；nonce 让同文本的两次请求也会各触发一次。
+   *   session.requestComposerInsertAtCursor 请求），插到输入框光标处（聚焦且
+   *   有选区时替换选区，失焦时忽略陈旧选区折叠到末尾），插入后焦点回到输入
+   *   框（见 selection-insert.ts）。
+   * 消费即清引用；nonce 让同文本的两次请求也会各触发一次。编辑器不可用
+   * （语音模式卸载编辑器等）时 cursor 请求也要消费掉并提示，不能挂起等编辑器
+   * 重建后突然插入或跨会话残留；end 回填仍等编辑器就绪。
    */
   $effect(() => {
     const insertion = chatSession.composerInsertion;
     const ed = editor;
-    if (injectMode || insertion === null || ed === null) return;
+    if (injectMode || insertion === null) return;
+    if (ed === null) {
+      if (insertion.at === 'cursor') {
+        chatSession.composerInsertion = null;
+        toast.error(t('messages.selectionInsertUnavailable'));
+      }
+      return;
+    }
     chatSession.composerInsertion = null;
     if (insertion.at === 'cursor') {
       insertSelectionIntoComposer(ed, insertion.text);
