@@ -84,7 +84,7 @@
                       accentColor={bot?.accentColor ?? null}
                       mask={bot?.avatarMask ?? null}
                       padding={bot?.avatarPadding ?? null}
-                      class="size-7 {index === 0 ? 'z-10' : ''} ring-2 ring-sidebar"
+                      class="size-7 {index === 0 ? 'z-10' : 'ring-2 ring-sidebar'}"
                       fallbackClass="text-[10px]"
                       animated={false}
                       testId="bot-pair-avatar"
@@ -164,7 +164,7 @@
                             accentColor={bot?.accentColor ?? null}
                             mask={bot?.avatarMask ?? null}
                             padding={bot?.avatarPadding ?? null}
-                            class="size-8 {index === 0 ? 'z-10' : ''} ring-2 ring-sidebar"
+                            class="size-8 {index === 0 ? 'z-10' : 'ring-2 ring-sidebar'}"
                             fallbackClass="text-[10px]"
                             animated={false}
                             testId="bot-pair-avatar"
