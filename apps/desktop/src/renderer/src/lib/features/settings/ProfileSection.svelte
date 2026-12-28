@@ -42,6 +42,12 @@
     DialogTitle,
   } from '$lib/components/ui/dialog';
 
+  /**
+   * KepCup Connect 入口临时开关：阶段 2 本地开发测试通过、部署生产后再改为 true 开启。
+   * 关闭时设置 → 个人资料不显示该条目，其余实现保持不变。
+   */
+  const ENABLE_KEPCUP_CONNECT_ENTRY = false;
+
   const CATEGORY_ORDER: ProfileCategory[] = [
     'basic',
     'communication',
@@ -139,7 +145,7 @@
       });
     }
     // KepCup Connect 登录只在桌面端点（preload 提供 platform.connectAccount）可见。
-    if (ENDPOINT_KIND === 'desktop' && getConnectAccountApi() !== null) {
+    if (ENABLE_KEPCUP_CONNECT_ENTRY && ENDPOINT_KIND === 'desktop' && getConnectAccountApi() !== null) {
       entries.push({ view: 'connect', label: t('settings.profileMenuConnect'), count: null });
     }
     return entries;
