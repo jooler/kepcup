@@ -1,7 +1,7 @@
 import { ChatAccountManager, ChatStoreOpenRequiredError } from './account-manager.js';
 import { asApiError, ChatStoreError, isChatStoreError } from './errors.js';
 import type { ChatStore, ChatStoreOptions } from './store.js';
-import type { ChatApi } from './types.js';
+import type { ChatApi, CreateConversationInput } from './types.js';
 import type { ChatKeyStore } from './key-store.js';
 
 /** ipcMain.handle 的最小结构面（桌面主进程注入）。 */
@@ -158,6 +158,22 @@ export class ChatIpcHost {
       wrap((input) => this.getConversation(input)),
     );
     register(
+      'platform:chat:refreshConversation',
+      wrap((input) => this.refreshConversation(input)),
+    );
+    register(
+      'platform:chat:createConversation',
+      wrap((input) => this.createConversation(input)),
+    );
+    register(
+      'platform:chat:getAttachment',
+      wrap((input) => this.getAttachment(input)),
+    );
+    register(
+      'platform:chat:readAttachment',
+      wrap((input) => this.readAttachment(input)),
+    );
+    register(
       'platform:chat:getMessages',
       wrap((input) => this.getMessages(input)),
     );
@@ -274,6 +290,69 @@ export class ChatIpcHost {
       conversation: this.#store().getConversation(conversationId),
       members: this.#store().getMembers(conversationId),
     };
+  }
+
+  async refreshConversation(
+    input: unknown,
+  ): Promise<{ conversation: unknown; members: unknown[] }> {
+    const obj = expectObject(input);
+    const conversationId = requireString(obj, 'conversationId');
+    const result = await this.#store().refreshConversation(
+      await this.#apiForCurrent(),
+      conversationId,
+    );
+    return { conversation: result.conversation, members: result.members };
+  }
+
+  async createConversation(input: unknown): Promise<{ created: boolean; conversation: unknown }> {
+    const obj = expectObject(input);
+    const type = requireString(obj, 'type');
+    if (type !== 'direct' && type !== 'group') {
+      throw invalidInput('type 必须是 direct 或 group');
+    }
+    const targetUserId = expectString(obj, 'targetUserId', true);
+    const title = expectString(obj, 'title', true);
+    const rawMemberIds = obj.memberUserIds;
+    let memberUserIds: string[] | undefined;
+    if (rawMemberIds !== undefined && rawMemberIds !== null) {
+      if (
+        !Array.isArray(rawMemberIds) ||
+        !rawMemberIds.every((value): value is string => typeof value === 'string' && value !== '')
+      ) {
+        throw invalidInput('memberUserIds 必须是字符串数组');
+      }
+      memberUserIds = rawMemberIds;
+    }
+    const api = await this.#apiForCurrent();
+    if (api.createConversation === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持创建会话');
+    }
+    const body: CreateConversationInput = {
+      type,
+      ...(targetUserId === null ? {} : { targetUserId }),
+      ...(title === null ? {} : { title }),
+      ...(memberUserIds === undefined ? {} : { memberUserIds }),
+    };
+    const result = await api.createConversation(body);
+    const store = this.#store();
+    store.upsertConversation(result.conversation);
+    const stored = store.getConversation(result.conversation.id);
+    return { created: result.created, conversation: stored ?? result.conversation };
+  }
+
+  getAttachment(input: unknown): { attachment: unknown } {
+    const obj = expectObject(input);
+    const attachmentId = requireString(obj, 'attachmentId');
+    return { attachment: this.#store().getAttachment(attachmentId) };
+  }
+
+  readAttachment(input: unknown): unknown {
+    const obj = expectObject(input);
+    const attachmentId = requireString(obj, 'attachmentId');
+    const maxBytes = optionalNumber(obj, 'maxBytes');
+    return this.#store().readLocalAttachment(attachmentId, {
+      ...(maxBytes === undefined ? {} : { maxBytes }),
+    });
   }
 
   getMessages(input: unknown): { items: unknown[]; hasMore: boolean } {

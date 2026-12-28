@@ -178,6 +178,85 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
     }
   });
 
+  it('createConversation / refreshConversation / attachment read via IPC', async () => {
+    const { host, api, invoke, cleanup } = setupHost();
+    try {
+      await invoke('platform:chat:open', { accountId: 'u-ipc-new' });
+      api.createConversationImpl = async (body) => ({
+        created: true,
+        conversation: serverConversation('conv-new', {
+          type: body.type,
+          title: body.title ?? '',
+          lastSeq: 0,
+        }),
+      });
+      const created = (await invoke('platform:chat:createConversation', {
+        type: 'group',
+        title: '新群',
+        memberUserIds: ['u-2'],
+      })) as { created: boolean; conversation: { conversationId: string; title: string } };
+      expect(created.created).toBe(true);
+      expect(created.conversation.conversationId).toBe('conv-new');
+      expect(created.conversation.title).toBe('新群');
+      expect(api.calls.createConversation).toEqual([
+        { type: 'group', title: '新群', memberUserIds: ['u-2'] },
+      ]);
+
+      api.getConversationImpl = async (conversationId) =>
+        serverConversation(conversationId, {
+          type: 'direct',
+          title: '',
+          members: [
+            {
+              userId: 'u-1',
+              displayName: '甲',
+              avatarUrl: null,
+              role: 'member',
+              lastReadSeq: 0,
+              joinedAt: FIXED_ISO,
+            },
+            {
+              userId: 'u-2',
+              displayName: '乙',
+              avatarUrl: null,
+              role: 'member',
+              lastReadSeq: 0,
+              joinedAt: FIXED_ISO,
+            },
+          ],
+        });
+      const refreshed = (await invoke('platform:chat:refreshConversation', {
+        conversationId: 'conv-new',
+      })) as { members: Array<{ displayName: string }> };
+      expect(refreshed.members.map((member) => member.displayName)).toEqual(['甲', '乙']);
+
+      const sent = invoke('platform:chat:sendAttachment', {
+        conversationId: 'conv-new',
+        fileName: 'note.txt',
+        messageType: 'file',
+        bytesBase64: Buffer.from('hello attachment').toString('base64'),
+      }) as { attachment: { attachmentId: string } };
+      const attachmentId = sent.attachment.attachmentId;
+      const got = invoke('platform:chat:getAttachment', { attachmentId }) as {
+        attachment: { fileName: string; localStatus: string };
+      };
+      expect(got.attachment.fileName).toBe('note.txt');
+      expect(got.attachment.localStatus).toBe('ready');
+      const content = invoke('platform:chat:readAttachment', { attachmentId }) as {
+        fileName: string;
+        dataBase64: string;
+      };
+      expect(Buffer.from(content.dataBase64, 'base64').toString()).toBe('hello attachment');
+      await expectIpcCode(
+        () => invoke('platform:chat:readAttachment', { attachmentId: 'missing' }),
+        'CHAT_ATTACHMENT_NOT_FOUND',
+      );
+    } finally {
+      await host.close();
+      cleanup();
+    }
+  });
+
   it('reports missing Connect API as CHAT_NO_API without touching local cache', async () => {
     const temp = makeTempDir();
     const handlers = new Map<string, (event: unknown, input: unknown) => unknown>();

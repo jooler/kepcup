@@ -1,6 +1,8 @@
 import { asApiError } from './errors.js';
 import type {
   ChatApi,
+  CreateConversationInput,
+  CreateConversationResult,
   ImAttachmentDownloadUrl,
   ImConversationListResult,
   ImMessageListResult,
@@ -50,6 +52,10 @@ export interface ConnectImClientLike {
     body: { seq: number },
     signal?: AbortSignal,
   ): Promise<void>;
+  createConversation(
+    body: CreateConversationInput,
+    signal?: AbortSignal,
+  ): Promise<CreateConversationResult>;
   recallMessage(conversationId: string, messageId: string, signal?: AbortSignal): Promise<void>;
   createReport(
     body: { messageId: string; category: string; description?: string },
@@ -81,6 +87,7 @@ export function createChatApiFromConnectClient(client: ConnectImClientLike): Cha
     syncImEvents: (query, signal) => client.syncImEvents(query, signal),
     markConversationRead: (conversationId, body, signal) =>
       client.markConversationRead(conversationId, body, signal),
+    createConversation: (body, signal) => client.createConversation(body, signal),
     recallMessage: (conversationId, messageId, signal) =>
       client.recallMessage(conversationId, messageId, signal),
     createReport: (body, signal) => client.createReport(body, signal),
@@ -121,6 +128,12 @@ export function withRetryOnUnauthorized(
     syncImEvents: (query, signal) => retry(() => api.syncImEvents(query, signal)),
     markConversationRead: (conversationId, body, signal) =>
       retry(() => api.markConversationRead(conversationId, body, signal)),
+    ...(api.createConversation === undefined
+      ? {}
+      : {
+          createConversation: (body: CreateConversationInput, signal?: AbortSignal) =>
+            retry(() => api.createConversation!(body, signal)),
+        }),
     ...(api.recallMessage === undefined
       ? {}
       : {

@@ -10,6 +10,7 @@
     Plus,
     Users,
     MessagesSquare,
+    MessageCircle,
     Settings2,
     BookUser,
     Blocks,
@@ -42,6 +43,7 @@
   import { parseConversationPreview } from '$lib/conversation-preview';
   import { logoDarkUrl, logoLightUrl } from './sidebar-icons';
   import { ENDPOINT_KIND, IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
+  import { connectEntryVisible } from '$lib/features/connect-account/feature-flag';
   import { teamContext } from '$lib/features/team/team-context.svelte';
   import TeamConversationsGroup from '$lib/features/team/TeamConversationsGroup.svelte';
   import BotPairsSection from '$lib/features/bot-pairs/BotPairsSection.svelte';
@@ -183,6 +185,8 @@
   /** 高亮的对话行：只在对话视图里有（`mainView === 'chats' && id === currentId`，组群输入时无）。 */
   const activeConversationId = $derived(shell.workbenchShown ? null : chat.activeId);
   const workbenchActive = $derived(shell.workbenchShown);
+  /** 阶段 2 步骤 7：KepCup Connect 聊天入口（默认受 feature flag 隐藏，仅桌面端点）。 */
+  const connectImVisible = $derived(ENDPOINT_KIND === 'desktop' && connectEntryVisible());
   /** 设置 → 通用「显示工作台」；未加载快照前按默认关闭，避免闪一下。 */
   const workbenchNavVisible = $derived(settingsStore.settings?.workbenchEnabled === true);
 
@@ -196,6 +200,7 @@
 
   /** 设置页是否接管左栏：窄屏没有整页设置（NarrowSettings 全屏页），恒为 false。 */
   const settingsPage = $derived(!narrow && shell.settingsOpen);
+  const connectImActive = $derived(!settingsPage && shell.imOpen);
 
   interface SettingsNavEntry {
     id: SettingsPageSection;
@@ -1621,6 +1626,43 @@
             <!-- 设置页接管左栏：分类列表替换对话列表（工作台入口一并隐藏）。 -->
             {@render settingsNav(collapsed)}
           {:else}
+            {#if !narrow && connectImVisible}
+              {#if collapsed}
+                <Sidebar.Menu class="items-center">
+                  <Sidebar.MenuItem class="w-auto">
+                    <Tooltip.Root>
+                      <Tooltip.Trigger
+                        class="relative flex size-[52px] cursor-pointer items-center justify-center rounded-xl
+                      transition-colors hover:bg-sidebar-accent {SIDEBAR_ICON_ACTIVE_CLASS}"
+                        data-active={connectImActive ? 'true' : undefined}
+                        aria-label={t('connectIm.title')}
+                        onclick={() => shell.openConnectIm()}
+                        data-testid="connect-im-nav"
+                      >
+                        <MessageCircle class="size-5" aria-hidden="true" />
+                      </Tooltip.Trigger>
+                      <Tooltip.Content side="right">{t('connectIm.title')}</Tooltip.Content>
+                    </Tooltip.Root>
+                  </Sidebar.MenuItem>
+                </Sidebar.Menu>
+              {:else}
+                <Sidebar.Menu>
+                  <Sidebar.MenuItem>
+                    <Sidebar.MenuButton
+                      class="h-auto min-w-0 flex-1 cursor-pointer gap-2 rounded-lg px-2 py-1 {SIDEBAR_ROW_ACTIVE_CLASS}"
+                      isActive={connectImActive}
+                      onclick={() => shell.openConnectIm()}
+                      data-testid="connect-im-nav"
+                    >
+                      <MessageCircle class="size-4" aria-hidden="true" />
+                      <span class="min-w-0 flex-1 truncate text-left text-sm">
+                        {t('connectIm.title')}
+                      </span>
+                    </Sidebar.MenuButton>
+                  </Sidebar.MenuItem>
+                </Sidebar.Menu>
+              {/if}
+            {/if}
             {#if !narrow && workbenchNavVisible}
               <!-- 工作台入口（D90）：管家之上，不参与分组；图标模式只剩图标。关闭时入口与分隔线一并隐藏。 -->
               {#if collapsed}

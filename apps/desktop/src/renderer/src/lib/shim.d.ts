@@ -225,6 +225,17 @@ declare global {
           getConversation(input: {
             conversationId: string;
           }): Promise<{ conversation: unknown; members: unknown[] }>;
+          refreshConversation(input: {
+            conversationId: string;
+          }): Promise<{ conversation: unknown; members: unknown[] }>;
+          createConversation(input: {
+            type: 'direct' | 'group';
+            targetUserId?: string;
+            title?: string;
+            memberUserIds?: string[];
+          }): Promise<{ created: boolean; conversation: unknown }>;
+          getAttachment(input: { attachmentId: string }): Promise<{ attachment: unknown }>;
+          readAttachment(input: { attachmentId: string; maxBytes?: number }): Promise<unknown>;
           getMessages(input: {
             conversationId: string;
             limit?: number;
@@ -273,6 +284,12 @@ declare global {
             limitBytes: number;
           }): Promise<{ evicted: string[]; freedBytes: number }>;
           usage(): Promise<unknown>;
+          realtimeStart(): Promise<{ ok: true }>;
+          realtimeStop(): Promise<{ ok: true }>;
+          onSyncHint(callback: (hint: { cursor: number | null }) => void): () => void;
+          onRealtimeStatus(
+            callback: (payload: { status: string; detail: string | null }) => void,
+          ): () => void;
         };
       };
       /** Syncs nativeTheme.themeSource (macOS vibrancy material follows the app theme). */

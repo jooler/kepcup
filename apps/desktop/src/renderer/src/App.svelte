@@ -47,6 +47,7 @@
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
   import { loadLastMainView } from '$lib/features/shell/last-main-view-persist';
   import ChatsArea from '$lib/features/chats/ChatsArea.svelte';
+  import ConnectImView from '$lib/features/connect-im/ConnectImView.svelte';
   import WorkbenchView from '$lib/features/workbench/WorkbenchView.svelte';
   import { composerDrafts } from '$lib/features/chats/composer-drafts.svelte';
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
@@ -388,6 +389,8 @@
                  （chat.select）后重新水合。 -->
               {#if shell.settingsOpen}
                 <SettingsPage />
+              {:else if shell.imOpen}
+                <ConnectImView />
               {:else if shell.mainView === 'workbench'}
                 <WorkbenchView />
               {:else}

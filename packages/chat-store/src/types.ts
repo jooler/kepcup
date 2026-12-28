@@ -93,6 +93,18 @@ export interface ImAttachmentDownloadUrl {
   sha256: string;
 }
 
+export interface CreateConversationInput {
+  type: 'direct' | 'group';
+  targetUserId?: string;
+  title?: string;
+  memberUserIds?: string[];
+}
+
+export interface CreateConversationResult {
+  created: boolean;
+  conversation: ServerConversation;
+}
+
 export interface SendMessageBody {
   clientMessageId: string;
   messageType?: 'text' | 'image' | 'file';
@@ -144,6 +156,10 @@ export interface ChatApi {
     body: { seq: number },
     signal?: AbortSignal,
   ): Promise<void>;
+  createConversation?(
+    body: CreateConversationInput,
+    signal?: AbortSignal,
+  ): Promise<CreateConversationResult>;
   recallMessage?(conversationId: string, messageId: string, signal?: AbortSignal): Promise<void>;
   createReport?(
     body: { messageId: string; category: string; description?: string },

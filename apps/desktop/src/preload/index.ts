@@ -284,6 +284,21 @@ const api = {
         conversationId: string;
       }): Promise<{ conversation: unknown; members: unknown[] }> =>
         ipcRenderer.invoke('platform:chat:getConversation', input),
+      refreshConversation: (input: {
+        conversationId: string;
+      }): Promise<{ conversation: unknown; members: unknown[] }> =>
+        ipcRenderer.invoke('platform:chat:refreshConversation', input),
+      createConversation: (input: {
+        type: 'direct' | 'group';
+        targetUserId?: string;
+        title?: string;
+        memberUserIds?: string[];
+      }): Promise<{ created: boolean; conversation: unknown }> =>
+        ipcRenderer.invoke('platform:chat:createConversation', input),
+      getAttachment: (input: { attachmentId: string }): Promise<{ attachment: unknown }> =>
+        ipcRenderer.invoke('platform:chat:getAttachment', input),
+      readAttachment: (input: { attachmentId: string; maxBytes?: number }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:chat:readAttachment', input),
       getMessages: (input: {
         conversationId: string;
         limit?: number;
@@ -344,6 +359,34 @@ const api = {
       }): Promise<{ evicted: string[]; freedBytes: number }> =>
         ipcRenderer.invoke('platform:chat:setAttachmentLimit', input),
       usage: (): Promise<unknown> => ipcRenderer.invoke('platform:chat:usage'),
+      realtimeStart: (): Promise<{ ok: true }> => ipcRenderer.invoke('platform:chat:realtimeStart'),
+      realtimeStop: (): Promise<{ ok: true }> => ipcRenderer.invoke('platform:chat:realtimeStop'),
+      onSyncHint: (callback: (hint: { cursor: number | null }) => void): (() => void) => {
+        const listener = (_event: unknown, hint: { cursor?: unknown }) => {
+          callback({ cursor: typeof hint?.cursor === 'number' ? hint.cursor : null });
+        };
+        ipcRenderer.on('chat:sync-hint', listener);
+        return () => {
+          ipcRenderer.removeListener('chat:sync-hint', listener);
+        };
+      },
+      onRealtimeStatus: (
+        callback: (payload: { status: string; detail: string | null }) => void,
+      ): (() => void) => {
+        const listener = (
+          _event: unknown,
+          payload: { status?: unknown; detail?: unknown } | undefined,
+        ) => {
+          callback({
+            status: typeof payload?.status === 'string' ? payload.status : 'idle',
+            detail: typeof payload?.detail === 'string' ? payload.detail : null,
+          });
+        };
+        ipcRenderer.on('chat:realtime-status', listener);
+        return () => {
+          ipcRenderer.removeListener('chat:realtime-status', listener);
+        };
+      },
     },
   },
   /**

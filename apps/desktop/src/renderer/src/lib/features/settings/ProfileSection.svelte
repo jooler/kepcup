@@ -28,6 +28,10 @@
   import AvatarCropper from '$lib/avatars/AvatarCropper.svelte';
   import ConnectAccountPanel from '$lib/features/settings/ConnectAccountPanel.svelte';
   import { getConnectAccountApi } from '$lib/features/connect-account/platform-connect-account';
+  import {
+    connectEntryVisible,
+    ENABLE_KEPCUP_CONNECT_ENTRY,
+  } from '$lib/features/connect-account/feature-flag';
   import { ENDPOINT_KIND } from '$lib/features/web-shell/endpoint';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
@@ -43,10 +47,10 @@
   } from '$lib/components/ui/dialog';
 
   /**
-   * KepCup Connect 入口临时开关：阶段 2 本地开发测试通过、部署生产后再改为 true 开启。
-   * 关闭时设置 → 个人资料不显示该条目，其余实现保持不变。
+   * KepCup Connect 入口临时开关（见 feature-flag.ts）：阶段 2 本地开发测试通过、部署生产后
+   * 再改为 true 开启；默认隐藏设置 → 个人资料条目，本地联调可由 localStorage 临时打开。
    */
-  const ENABLE_KEPCUP_CONNECT_ENTRY = false;
+  void ENABLE_KEPCUP_CONNECT_ENTRY;
 
   const CATEGORY_ORDER: ProfileCategory[] = [
     'basic',
@@ -145,7 +149,7 @@
       });
     }
     // KepCup Connect 登录只在桌面端点（preload 提供 platform.connectAccount）可见。
-    if (ENABLE_KEPCUP_CONNECT_ENTRY && ENDPOINT_KIND === 'desktop' && getConnectAccountApi() !== null) {
+    if (connectEntryVisible() && ENDPOINT_KIND === 'desktop' && getConnectAccountApi() !== null) {
       entries.push({ view: 'connect', label: t('settings.profileMenuConnect'), count: null });
     }
     return entries;
@@ -476,7 +480,7 @@
             >
               <span class="flex-1">{entry.label}</span>
               {#if entry.count !== null}
-                <span class="tabular-nums text-xs text-muted-foreground">{entry.count}</span>
+                <span class="text-xs text-muted-foreground tabular-nums">{entry.count}</span>
               {/if}
               <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             </button>
@@ -518,12 +522,14 @@
       {:else if personaView === 'card'}
         <div class="rounded-md border p-3" data-testid="profile-card-preview">
           {#if profileStore.card?.content}
-            <p class="whitespace-pre-wrap text-sm" data-testid="profile-card-content">
+            <p class="text-sm whitespace-pre-wrap" data-testid="profile-card-content">
               {profileStore.card.content}
             </p>
             {#if profileStore.card.compiledAt !== null}
               <p class="mt-1 text-xs text-muted-foreground">
-                {t('settings.profileCardCompiled', { time: new Date(profileStore.card.compiledAt).toLocaleString() })}
+                {t('settings.profileCardCompiled', {
+                  time: new Date(profileStore.card.compiledAt).toLocaleString(),
+                })}
               </p>
             {/if}
           {:else}
@@ -534,7 +540,9 @@
         </div>
       {:else}
         {#if detailEntries.length === 0}
-          <p class="text-sm text-muted-foreground" data-testid="profile-empty">{t('settings.profileEmpty')}</p>
+          <p class="text-sm text-muted-foreground" data-testid="profile-empty">
+            {t('settings.profileEmpty')}
+          </p>
         {:else}
           <ul class="space-y-2" data-testid="profile-groups">
             {#each detailEntries as item (item.id)}
@@ -543,10 +551,12 @@
                   <div class="grid gap-2">
                     <Textarea bind:value={editText} rows={3} data-testid="profile-edit-input" />
                     <div class="grid gap-1.5">
-                      <Label for={`profile-category-${item.id}`}>{t('settings.profileCategoryLabel')}</Label>
+                      <Label for={`profile-category-${item.id}`}
+                        >{t('settings.profileCategoryLabel')}</Label
+                      >
                       <select
                         id={`profile-category-${item.id}`}
-                        class="border-input bg-background flex h-9 w-full rounded-md border px-3 py-1 text-sm"
+                        class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
                         bind:value={editCategory}
                         data-testid="profile-edit-category"
                       >
@@ -556,26 +566,51 @@
                       </select>
                     </div>
                     <div class="flex justify-end gap-2">
-                      <Button size="sm" variant="ghost" onclick={() => (editingId = null)} data-testid="profile-edit-cancel">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onclick={() => (editingId = null)}
+                        data-testid="profile-edit-cancel"
+                      >
                         {t('common.cancel')}
                       </Button>
-                      <Button size="sm" onclick={() => void saveEdit(item)} data-testid="profile-edit-save">
+                      <Button
+                        size="sm"
+                        onclick={() => void saveEdit(item)}
+                        data-testid="profile-edit-save"
+                      >
                         {t('common.save')}
                       </Button>
                     </div>
                   </div>
                 {:else}
-                  <p class="whitespace-pre-wrap break-words" data-testid="profile-item-content">{item.content}</p>
-                  <div class="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <p class="break-words whitespace-pre-wrap" data-testid="profile-item-content">
+                    {item.content}
+                  </p>
+                  <div
+                    class="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+                  >
                     <Badge variant="outline">{t(CATEGORY_KEYS[item.category])}</Badge>
                     <span data-testid="profile-item-contributed">
                       {item.contributedBy !== null
                         ? t('settings.profileContributedBy', { name: botName(item.contributedBy) })
                         : t('settings.profileContributedUnknown')}
                     </span>
-                    <span>{t(item.source === 'explicit' ? 'settings.profileSourceExplicit' : 'settings.profileSourceInferred')}</span>
+                    <span
+                      >{t(
+                        item.source === 'explicit'
+                          ? 'settings.profileSourceExplicit'
+                          : 'settings.profileSourceInferred',
+                      )}</span
+                    >
                     <div class="ml-auto flex gap-1">
-                      <Button size="sm" variant="ghost" class="h-6 px-2 text-xs" onclick={() => startEdit(item)} data-testid={`profile-edit-${item.id}`}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        class="h-6 px-2 text-xs"
+                        onclick={() => startEdit(item)}
+                        data-testid={`profile-edit-${item.id}`}
+                      >
                         {t('common.edit')}
                       </Button>
                       <Button
@@ -603,7 +638,12 @@
 </section>
 
 {#if cropFile !== null}
-  <AvatarCropper file={cropFile} busy={avatarBusy} onconfirm={onCropConfirm} oncancel={() => (cropFile = null)} />
+  <AvatarCropper
+    file={cropFile}
+    busy={avatarBusy}
+    onconfirm={onCropConfirm}
+    oncancel={() => (cropFile = null)}
+  />
 {/if}
 
 <Dialog bind:open={deleteDialogOpen}>
@@ -613,8 +653,15 @@
       <DialogDescription>{t('settings.profileDeleteBody')}</DialogDescription>
     </DialogHeader>
     <DialogFooter>
-      <Button variant="outline" onclick={() => (deleteDialogOpen = false)}>{t('common.cancel')}</Button>
-      <Button variant="destructive" disabled={deleting} onclick={() => void remove()} data-testid="profile-delete-confirm">
+      <Button variant="outline" onclick={() => (deleteDialogOpen = false)}
+        >{t('common.cancel')}</Button
+      >
+      <Button
+        variant="destructive"
+        disabled={deleting}
+        onclick={() => void remove()}
+        data-testid="profile-delete-confirm"
+      >
         {t('common.delete')}
       </Button>
     </DialogFooter>

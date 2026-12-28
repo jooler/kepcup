@@ -641,6 +641,24 @@ export class ChatStore {
     ).run(conversationId, timestamp, timestamp);
   }
 
+  /**
+   * 从服务端拉取会话详情（含 active 成员昵称 / 头像）并 upsert 本地库。
+   * 1:1 会话服务端 title 为空，需要靠 members 解析对端显示名。
+   */
+  async refreshConversation(
+    api: ChatApi,
+    conversationId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<{ conversation: ConversationRecord; members: MemberRecord[] }> {
+    const snapshot = await api.getConversation(conversationId, options.signal);
+    this.upsertConversation(snapshot);
+    const conversation = this.getConversation(conversationId);
+    if (conversation === null) {
+      throw new ChatStoreError('CHAT_CONVERSATION_NOT_FOUND', '本地会话不存在');
+    }
+    return { conversation, members: this.getMembers(conversationId) };
+  }
+
   /** 应用服务端会话快照（会话列表 / getConversation / conversation.updated 事件）。 */
   upsertConversation(
     raw: ServerConversation | (Partial<ServerConversation> & { id: string }),
@@ -2080,6 +2098,42 @@ export class ChatStore {
   }
 
   // --- 附件下载 / LRU / 清空 ------------------------------------------------
+
+  /**
+   * 读取已下载到本地的附件内容（base64）：仅供图片预览等小文件展示；超过 maxBytes 拒绝。
+   * 较新访问时间（与 getLocalAttachmentPath 同口径，刷新 LRU）。
+   */
+  readLocalAttachment(
+    attachmentId: string,
+    options: { maxBytes?: number } = {},
+  ): {
+    attachmentId: string;
+    fileName: string;
+    mime: string;
+    sizeBytes: number;
+    dataBase64: string;
+  } {
+    const maxBytes = options.maxBytes ?? 16 * 1024 * 1024;
+    const attachment = this.getAttachment(attachmentId);
+    if (attachment === null) {
+      throw new ChatStoreError('CHAT_ATTACHMENT_NOT_FOUND', '附件元数据不存在');
+    }
+    const local = this.getLocalAttachmentPath(attachmentId);
+    if (local === null) {
+      throw new ChatStoreError('CHAT_ATTACHMENT_NOT_READY', '附件尚未下载到本地');
+    }
+    const bytes = readFileSync(local.absolutePath);
+    if (bytes.byteLength > maxBytes) {
+      throw new ChatStoreError('CHAT_ATTACHMENT_TOO_LARGE', '附件过大，无法在应用内预览');
+    }
+    return {
+      attachmentId,
+      fileName: attachment.fileName,
+      mime: attachment.mime,
+      sizeBytes: bytes.byteLength,
+      dataBase64: bytes.toString('base64'),
+    };
+  }
 
   getLocalAttachmentPath(
     attachmentId: string,

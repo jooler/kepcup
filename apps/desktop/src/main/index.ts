@@ -75,6 +75,7 @@ import {
   removeConnectAccountState,
   writeConnectAccountState,
 } from './connect-account';
+import { ConnectRealtime } from './connect-realtime';
 import { TeamCacheService } from './team-cache/service';
 import { openTeamSocket } from './team-bridge';
 import { installProductionAppMenu } from './devtools';
@@ -185,6 +186,8 @@ let teamCacheHost: TeamCacheService | null = null;
  * 加密落 `<userData>/kepcup-chat-keys/`。构造零副作用，打开账号库时才建目录。
  */
 let chatIpcHost: ChatIpcHost | null = null;
+/** 阶段 2 步骤 7：Connect IM 实时提示连接（主进程独占令牌与 WebSocket）。 */
+let connectRealtime: ConnectRealtime | null = null;
 /** 冷启动时先到的 `kepcup://` URL：core 就绪后再消费。 */
 const pendingShareUrls: string[] = [];
 /**
@@ -241,6 +244,8 @@ function beginQuit(): void {
   // T8：退出前关掉打开的缓存分区（数据保留；WAL 收口）。
   teamCacheHost?.closeAll();
   // 阶段 2 步骤 6：关闭当前聊天库句柄（本地数据与密钥保留；WAL 收口）。
+  connectRealtime?.stop();
+  connectRealtime = null;
   void chatIpcHost?.close().catch(() => {});
   chatIpcHost = null;
   // D105 / P-B2：计算机操控 sidecar 回收（其 disconnect 处理会终止 CuaDriver
@@ -765,6 +770,27 @@ function bootstrap(): void {
   });
   chatIpcHost.registerIpc((channel, handler) => {
     ipcMain.handle(channel, handler);
+  });
+  connectRealtime = new ConnectRealtime({
+    getToken: () => connectAccountHost.mainProcessRealtimeToken(),
+    onSyncHint: (hint) => {
+      window?.webContents.send('chat:sync-hint', hint);
+    },
+    onStatus: (status, detail) => {
+      window?.webContents.send('chat:realtime-status', { status, detail: detail ?? null });
+    },
+    log: (message, error) => {
+      const detail = error instanceof Error ? ` — ${error.message}` : (error ?? '');
+      console.warn(`[connect-realtime] ${message}${detail}`);
+    },
+  });
+  ipcMain.handle('platform:chat:realtimeStart', () => {
+    void connectRealtime?.start();
+    return { ok: true };
+  });
+  ipcMain.handle('platform:chat:realtimeStop', () => {
+    connectRealtime?.stop();
+    return { ok: true };
   });
 
   // macOS 毛玻璃（window.ts 的 vibrancy）：原生材质跟着 nativeTheme 走，

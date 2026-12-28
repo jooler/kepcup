@@ -1,5 +1,7 @@
 import type {
   ChatApi,
+  CreateConversationInput,
+  CreateConversationResult,
   ImAttachmentDownloadUrl,
   ImConversationListResult,
   ImMessageListResult,
@@ -22,6 +24,10 @@ export class FakeChatApi implements ChatApi {
   syncCursor = 0;
   resyncRequired = false;
 
+  getConversationImpl?: (conversationId: string) => MaybePromise<ServerConversation>;
+  createConversationImpl?: (
+    body: CreateConversationInput,
+  ) => MaybePromise<CreateConversationResult>;
   listConversationsImpl?: (query?: {
     cursor?: string;
     limit?: number;
@@ -46,6 +52,8 @@ export class FakeChatApi implements ChatApi {
   }) => MaybePromise<{ id: string; status: string }>;
 
   readonly calls = {
+    getConversation: [] as string[],
+    createConversation: [] as CreateConversationInput[],
     listConversations: [] as Array<{ cursor?: string; limit?: number } | undefined>,
     listMessages: [] as Array<{
       conversationId: string;
@@ -59,6 +67,26 @@ export class FakeChatApi implements ChatApi {
     recall: [] as Array<{ conversationId: string; messageId: string }>,
     report: [] as Array<{ messageId: string; category: string; description?: string }>,
   };
+
+  async getConversation(
+    conversationId: string,
+    _signal?: AbortSignal,
+  ): Promise<ServerConversation> {
+    this.calls.getConversation.push(conversationId);
+    if (this.getConversationImpl !== undefined) return this.getConversationImpl(conversationId);
+    const found = this.conversations.find((c) => c.id === conversationId);
+    if (found === undefined) throw new Error(`conversation ${conversationId} not found`);
+    return found;
+  }
+
+  async createConversation(
+    body: CreateConversationInput,
+    _signal?: AbortSignal,
+  ): Promise<CreateConversationResult> {
+    this.calls.createConversation.push(body);
+    if (this.createConversationImpl !== undefined) return this.createConversationImpl(body);
+    throw new Error('createConversationImpl not configured');
+  }
 
   async listConversations(
     query?: { cursor?: string; limit?: number },
