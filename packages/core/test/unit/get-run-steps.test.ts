@@ -158,13 +158,15 @@ describe('get_run_steps 读取范围', () => {
     expect(result.ok).toBe(true);
   });
 
-  it('其他 Bot / 其他对话的 run 一律 RUN_NOT_FOUND', async () => {
+  it('其他 Bot / 不存在的 run 一律 RUN_NOT_FOUND；自己的跨对话 run 可读', async () => {
     const tool = toolFor(task, runs, steps);
-    for (const runId of ['run_other_bot', 'run_other_conv', 'run_missing']) {
+    for (const runId of ['run_other_bot', 'run_missing']) {
       const result = await tool.execute({ run_id: runId }, ctxFor(task));
       expect(result.ok).toBe(false);
       expect(result.errorCode).toBe('RUN_NOT_FOUND');
     }
+    const crossConversation = await tool.execute({ run_id: 'run_other_conv' }, ctxFor(task));
+    expect(crossConversation.ok).toBe(true);
   });
 
   it('from_seq / limit 分页并给出继续位置', async () => {

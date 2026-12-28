@@ -910,7 +910,22 @@ export function buildTaskTools(input: {
       }),
   };
 
-  const listTasks: ToolDefinition<{ include_other_bots?: boolean }> = {
+  const listTasks = buildListTasksTool({ identity, tasks });
+
+  return [startTask, injectTask, cancelTask, listTasks] as ToolDefinition[];
+}
+
+/**
+ * `list_tasks`：对话轮与任务轮共用的只读查看工具（任务轮只注册它，不注册
+ * start/inject/cancel 写操作）。自己的任务是 Bot 全域（跨全部对话）；
+ * `include_other_bots=true` 时追加其它 Bot 正在执行的工作状态。
+ */
+export function buildListTasksTool(input: {
+  identity: RunIdentity;
+  tasks: TaskToolFacade;
+}): ToolDefinition<{ include_other_bots?: boolean }> {
+  const { identity, tasks } = input;
+  return {
     name: 'list_tasks',
     description:
       '列出你（当前 Bot）在全部对话里的进行中、排队中与最近结束的任务（状态、排队原因、最近进度、是否可注入），不限于当前对话：' +
@@ -946,8 +961,6 @@ export function buildTaskTools(input: {
         return { ok: true, content: `${ownText}\n${othersText}` };
       }),
   };
-
-  return [startTask, injectTask, cancelTask, listTasks] as ToolDefinition[];
 }
 
 function describeWait(result: WaitForTaskResult): string {

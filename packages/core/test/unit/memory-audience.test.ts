@@ -437,6 +437,19 @@ describe('MemoryService audience scoping (C12)', () => {
     expect(await memory.myStateSection(bot.id, convB.id, PR_B)).not.toContain('周五前交付周报');
     // Status quo: without a principal the commitment stays visible everywhere.
     expect(await memory.myStateSection(bot.id, convSingle.id)).toContain('周五前交付周报');
+
+    // list_commitments（工具路径）：与 <my_state> 同一 audience 规则过滤；无会话的
+    // 调用（如移交拷贝）保持全量（现状）。
+    const listFor = async (conversationId: string, principalId?: string) =>
+      (await memory.listCommitments(bot.id, { conversationId, principalId })).map(
+        (item) => item.content,
+      );
+    expect(await listFor(convA.id, PR_A)).toContain('周五前交付周报');
+    expect(await listFor(convB.id, PR_B)).not.toContain('周五前交付周报');
+    expect(await listFor(convSingle.id)).toContain('周五前交付周报');
+    expect((await memory.listCommitments(bot.id)).map((item) => item.content)).toContain(
+      '周五前交付周报',
+    );
   });
 
   it('项目记忆只在该项目内可见（含卡片会话映射）；my_state 只列受众内的进行中 run', async () => {

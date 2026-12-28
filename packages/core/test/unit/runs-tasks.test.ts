@@ -381,6 +381,26 @@ describe('listByBotInConversation（list_my_runs 的窗口）', () => {
   });
 });
 
+describe('listByBot（list_my_runs all 的 SQL 窗口）', () => {
+  it('按 Bot 与 loop_type 跨全部对话取最近执行记录；别人的 run 不占窗口', () => {
+    withRuns(async (runs) => {
+      const mineA = await createTask(runs, { botId: 'bot_x', conversationId: 'conv_a' });
+      const mineB = await runs.create({
+        botId: 'bot_x',
+        conversationId: 'conv_b',
+        loopType: 'turn',
+        triggerReason: 'direct',
+        triggerMessageIds: [],
+      });
+      await createTask(runs, { botId: 'bot_y', conversationId: 'conv_a' });
+      const listed = await runs.listByBot('bot_x', ['turn', 'task'], 20);
+      expect(listed.map((run) => run.id).sort()).toEqual([mineA.id, mineB.id].sort());
+      expect(await runs.listByBot('bot_x', [], 20)).toEqual([]);
+      expect(await runs.listByBot('bot_x', ['turn', 'task'], 1)).toHaveLength(1);
+    });
+  });
+});
+
 describe('turnBotIdsTriggeredBy（D90：群里谁接了那条派发）', () => {
   const turn = async (
     runs: RunsService,

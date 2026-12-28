@@ -132,7 +132,7 @@ describe('D157: get_messages_around cross-conversation readback', () => {
     expect(privateAnchor.errorCode).toBe('NOT_FOUND');
   });
 
-  it('rejects non-members, non-bot_direct conversations, and has no cross read without membership', async () => {
+  it('rejects non-members; 本 Bot 参与的用户私聊 / 项目组等任意对话可跨读', async () => {
     const rig = await setup();
     const outsiderIdentity: RunIdentity = {
       runId: 'run_2',
@@ -144,6 +144,10 @@ describe('D157: get_messages_around cross-conversation readback', () => {
     const forbidden = await outsiderTool.execute({ conversation_id: rig.pair.id }, {} as never);
     expect(forbidden.ok).toBe(false);
     expect(forbidden.errorCode).toBe('NOT_FOUND');
+    // 别的 Bot 的用户私聊不是本 Bot 参与的对话：同样按不存在。
+    const outsiderDirect = await outsiderTool.execute({ conversation_id: rig.aConv }, {} as never);
+    expect(outsiderDirect.ok).toBe(false);
+    expect(outsiderDirect.errorCode).toBe('NOT_FOUND');
 
     const memberIdentity: RunIdentity = {
       runId: 'run_3',
@@ -153,8 +157,8 @@ describe('D157: get_messages_around cross-conversation readback', () => {
     };
     const memberTool = await getMessagesAroundTool(memberIdentity, rig);
     const direct = await memberTool.execute({ conversation_id: rig.aConv }, {} as never);
-    expect(direct.ok).toBe(false);
-    expect(direct.errorCode).toBe('NOT_FOUND');
+    expect(direct.ok).toBe(true);
+    expect(direct.content).toContain('没有可用的消息');
   });
 
   it('B 在配对会话里（被委派的对话轮 / 任务轮）传 conversation_id 可回读双方历史，不能读其它对话', async () => {

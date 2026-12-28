@@ -62,6 +62,20 @@ import {
 import { extractWikiTopics, formatWikiTopics, pageTitleOf } from './topics.js';
 import { projectScopeOf } from '../domain/project-scope.js';
 
+/**
+ * Bot wiki 没有来源台账（raw 原件匿名）：`wiki_remove_source` 的 `source_id`
+ * 接受 raw 文件名（`20261001-abcdef123456-name.md` 或 `raw/<文件名>`），拒绝目录
+ * 遍历与内部目录（`_assets` / `_derived`）。
+ */
+export function botRawSourceRelPath(sourceId: string): string | null {
+  const trimmed = sourceId.trim();
+  if (trimmed.length === 0) return null;
+  const name = trimmed.startsWith('raw/') ? trimmed.slice(4) : trimmed;
+  if (name.length === 0 || name === '.' || name === '..') return null;
+  if (name.includes('/') || name.includes('\\') || name.startsWith('_')) return null;
+  return `raw/${name}`;
+}
+
 export interface WikiServiceDeps {
   paths: AppPaths;
   clock: Clock;
@@ -642,8 +656,42 @@ export class WikiService {
     actor: { role: WikiActorRole; botId?: string };
   }): Promise<void> {
     const { owner, sourceId, actor } = input;
-    if (owner.kind !== 'project') {
-      throw new AppError('NOT_SUPPORTED', '员工 Wiki 没有来源台账');
+    if (owner.kind === 'bot') {
+      // 白己的 wiki 没有来源台账（raw 原件匿名）：按 raw 文件名删原件。
+      const root = this.wikiRoot(owner);
+      if (!existsSync(path.join(root, '.git'))) {
+        throw new AppError('NOT_FOUND', '该员工还没有 Wiki');
+      }
+      const rawRelPath = botRawSourceRelPath(sourceId);
+      if (rawRelPath === null) {
+        throw new AppError('INVALID_INPUT', '来源 id 必须是白己 Wiki 里的 raw 文件名');
+      }
+      await this.#mutex.run(wikiOwnerKey(owner), async () => {
+        const rawPath = resolveInside(root, rawRelPath);
+        if (rawPath === null || !existsSync(rawPath) || !statSync(rawPath).isFile()) {
+          throw new AppError('NOT_FOUND', '来源不存在或已删除');
+        }
+        rmSync(rawPath);
+        const logPath = path.join(root, 'log.md');
+        const logBefore = existsSync(logPath) ? readFileSync(logPath, 'utf8') : '';
+        const date = new Date(this.#deps.clock.now())
+          .toISOString()
+          .slice(0, 10)
+          .replaceAll('-', '');
+        const operator = actor.botId ? `Bot ${actor.botId}` : 'Bot';
+        writeFileSync(
+          logPath,
+          `${logBefore}${logBefore.endsWith('\n') || logBefore.length === 0 ? '' : '\n'}- ${date} | 删除来源 | ${path.basename(rawPath)} | ${operator}\n`,
+          'utf8',
+        );
+        await commitWikiTree(root, `wiki: remove source ${path.basename(rawPath)}`);
+        this.#deps.publish('wiki_changed', { owner });
+        this.#deps.logger.info(
+          { owner: wikiOwnerKey(owner), sourceId, actor: actor.role },
+          'bot wiki source removed',
+        );
+      });
+      return;
     }
     const root = this.wikiRoot(owner);
     if (!existsSync(path.join(root, '.git'))) {
@@ -709,8 +757,29 @@ export class WikiService {
     conversationId: string;
   }): Promise<void> {
     const { owner, sourceId, actor } = input;
-    if (owner.kind !== 'project') {
-      throw new AppError('NOT_SUPPORTED', '员工 Wiki 没有来源台账');
+    if (owner.kind === 'bot') {
+      // 白己的 wiki：快败校验 raw 原件存在后入队（job 内锁内再校验并删除）。
+      const root = this.wikiRoot(owner);
+      if (!existsSync(path.join(root, '.git'))) {
+        throw new AppError('NOT_FOUND', '该员工还没有 Wiki');
+      }
+      const rawRelPath = botRawSourceRelPath(sourceId);
+      if (rawRelPath === null) {
+        throw new AppError('INVALID_INPUT', '来源 id 必须是白己 Wiki 里的 raw 文件名');
+      }
+      const rawPath = resolveInside(root, rawRelPath);
+      if (rawPath === null || !existsSync(rawPath) || !statSync(rawPath).isFile()) {
+        throw new AppError('NOT_FOUND', '来源不存在或已删除');
+      }
+      await this.#deps.jobs.enqueue({
+        type: 'wiki_remove_source',
+        botId: input.leadBotId,
+        conversationId: input.conversationId,
+        payload: { owner, sourceId, actor },
+        priority: 2,
+        dedupeKey: `wiki_remove_source:${wikiOwnerKey(owner)}:${sourceId}`,
+      });
+      return;
     }
     if (!(await this.#inProjectScope(input.conversationId, owner.id))) {
       throw new AppError('INVALID_INPUT', '来源删除必须登记在项目会话里');

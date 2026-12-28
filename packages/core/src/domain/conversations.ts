@@ -868,6 +868,66 @@ export class ConversationsService {
     return rows.map(conversationRowToConversation);
   }
 
+  /**
+   * Conversations the bot participates in (any type: direct chats where it is
+   * the direct bot, plus every conversation whose member roster includes it —
+   * project groups, dm? no, cards, bot_direct pairs and hidden remote pairs).
+   * Newest activity first, capped at `limit`.
+   *
+   * Principal scoping (team deployment) is applied by the caller via
+   * {@link accessibleByForBotRead}; this method only answers membership.
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
+   */
+  async listForBot(botId: string, limit = 200, db: Database = this.db): Promise<Conversation[]> {
+    const rows = (await db
+      .prepare(
+        `select c.* from conversations c
+          where (c.type = 'direct' and c.direct_bot_id = ?)
+             or exists (
+               select 1 from conversation_members m
+                where m.conversation_id = c.id and m.bot_id = ?
+             )
+          order by coalesce(c.last_message_at, c.created_at) desc, c.created_at desc, c.id asc
+          limit ?`,
+      )
+      .all(botId, botId, limit)) as ConversationRow[];
+    return await this.#hydrate(rows, db);
+  }
+
+  /**
+   * Whether a bot-scoped reader speaking for `principalId` may read another
+   * conversation (team deployment): the existing principal accessibility rule,
+   * plus hidden remote-pair conversations the principal owns:
+   * - a team-side hidden pair with a member's local bot (`|remote:local:<id>`);
+   * - an inbound/outbound remote delegation hidden pair tied to the principal via
+   *   a delegation row (`remote_principal_id`).
+   * The bot-membership check stays with the caller (fail-closed).
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
+   */
+  async accessibleByForBotRead(
+    conversationId: string,
+    principalId: string,
+    db: Database = this.db,
+  ): Promise<boolean> {
+    const conversation = await this.get(conversationId, db);
+    if (conversation === null) return false;
+    if (await this.accessibleBy(conversationId, principalId, db)) return true;
+    if (conversation.type !== 'bot_direct') return false;
+    const pairKey = conversation.pairKey ?? '';
+    if (pairKey.endsWith(`|remote:local:${principalId}`)) return true;
+    if ((conversation.ownerPrincipalId ?? null) === null) {
+      const row = (await db
+        .prepare(
+          'select 1 as hit from delegations where exchange_conversation_id = ? and remote_principal_id = ? limit 1',
+        )
+        .get(conversationId, principalId)) as { hit: number } | undefined;
+      if (row !== undefined) return true;
+    }
+    return false;
+  }
+
   /** Member bot ids of a conversation. */
   /** @param db Handle to run on; pass the transaction's tx to join it. */
   async memberBotIds(conversationId: string, db: Database = this.db): Promise<string[]> {

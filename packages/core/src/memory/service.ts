@@ -42,7 +42,15 @@ import { ProfileStore } from './profile-store.js';
 import { EMBEDDING_MODEL_ID, GatewayEmbedder, LocalEmbedder, type Embedder } from './embedder.js';
 import { EMBEDDING_MODEL_VERSION } from '../env/catalog.js';
 import { executionProvidersFor } from '../env/gpu.js';
-import { retrieveRelevant, type RetrievedMemories, type RetrievalAudience } from './retrieve.js';
+import {
+  passesAudience,
+  prefetchProjectScopes,
+  projectScopeIdsOf,
+  retrieveRelevant,
+  type ProjectScopeLookup,
+  type RetrievedMemories,
+  type RetrievalAudience,
+} from './retrieve.js';
 import { collectHardConstraints } from './constraints.js';
 import { buildMyState, formatMyState } from './my-state.js';
 import { checkMemoryCandidate, checkProfileCandidate, type WriteCheckContext } from './validate.js';
@@ -1157,9 +1165,26 @@ export class MemoryService {
     return await this.#profileStore.list('active', opts?.category, opts?.principalKey ?? '');
   }
 
-  async listCommitments(botId: string): Promise<MemoryItem[]> {
+  /**
+   * Active commitments (due-date order). 独立主体：工具传入当前会话与运行主体后
+   * 按同一 audience 规则（与 <my_state> 相同）过滤，团队部署不列出其他成员的
+   * 承诺；缺省（无会话上下文，如移交拷贝）保持全量（现状）。
+   */
+  async listCommitments(
+    botId: string,
+    opts?: { conversationId?: string | null; principalId?: string | null },
+  ): Promise<MemoryItem[]> {
     if (!(await this.#manager.exists(botId))) return [];
-    return (await await this.storeFor(botId)).commitments();
+    const items = await (await await this.storeFor(botId)).commitments();
+    const conversationId = opts?.conversationId ?? null;
+    if (conversationId === null) return items;
+    const audience = await this.#audienceFor(conversationId, opts?.principalId);
+    if (audience === undefined) return items;
+    const lookup: ProjectScopeLookup = await prefetchProjectScopes(
+      projectScopeIdsOf(items),
+      this.#projectScopeResolver(),
+    );
+    return items.filter((item) => passesAudience(item, audience, lookup));
   }
 
   /** One memory item (schedule service looks up commitment content/status). */

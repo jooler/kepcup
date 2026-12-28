@@ -308,7 +308,7 @@ describe('inspect_task_process 读取', () => {
     expect(result.content).toContain('最近进度：等待用户回答');
   });
 
-  it('越权 / 不存在 / 非任务一律拒绝', async () => {
+  it('其他 Bot / 不存在 / 非任务一律拒绝；自己的跨对话任务可读', async () => {
     const runs = [
       runOf('run_task'),
       runOf('run_other_bot', { botId: 'bot_y' }),
@@ -316,20 +316,23 @@ describe('inspect_task_process 读取', () => {
       runOf('run_turn_owned', { loopType: 'turn' }),
     ];
     const tool = toolFor(turn, runs, steps);
-    for (const runId of ['run_other_bot', 'run_other_conv', 'run_missing']) {
+    for (const runId of ['run_other_bot', 'run_missing']) {
       const result = await tool.execute({ task_id: runId }, ctxFor(turn));
       expect(result).toMatchObject({ ok: false, errorCode: 'RUN_NOT_FOUND' });
     }
+    const crossConversation = await tool.execute({ task_id: 'run_other_conv' }, ctxFor(turn));
+    expect(crossConversation.ok).toBe(true);
     const notTask = await tool.execute({ task_id: 'run_turn_owned' }, ctxFor(turn));
     expect(notTask).toMatchObject({ ok: false, errorCode: 'INVALID_INPUT' });
   });
 
-  it('其他 Bot / 其他对话的 turn 身份也读不到任务', async () => {
-    for (const identity of [otherBotTurn, otherConvTurn]) {
-      const tool = toolFor(identity, [runOf('run_task')], steps);
-      const result = await tool.execute({ task_id: 'run_task' }, ctxFor(identity));
-      expect(result).toMatchObject({ ok: false, errorCode: 'RUN_NOT_FOUND' });
-    }
+  it('其他 Bot 的 turn 身份读不到本 Bot 的任务；同 Bot 跨对话可读', async () => {
+    const otherBot = toolFor(otherBotTurn, [runOf('run_task')], steps);
+    const denied = await otherBot.execute({ task_id: 'run_task' }, ctxFor(otherBotTurn));
+    expect(denied).toMatchObject({ ok: false, errorCode: 'RUN_NOT_FOUND' });
+    const otherConv = toolFor(otherConvTurn, [runOf('run_task')], steps);
+    const allowed = await otherConv.execute({ task_id: 'run_task' }, ctxFor(otherConvTurn));
+    expect(allowed.ok).toBe(true);
   });
 
   it('非法 from_seq / limit 返回 INVALID_INPUT', async () => {

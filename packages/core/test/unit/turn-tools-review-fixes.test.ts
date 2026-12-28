@@ -252,8 +252,8 @@ describe('tasks never @-mention group members (审查 L1)', () => {
   });
 });
 
-describe('get_run is scoped to the bot (审查 L2)', () => {
-  it("another member's run in the same conversation answers like a missing one", async () => {
+describe('get_run is scoped to the bot (审查 L2 / 独立主体)', () => {
+  it("another bot's run answers like a missing one; the bot's own runs across conversations are readable", async () => {
     const runs = [
       { id: 'run_mine', botId: BOT, conversationId: CONV },
       { id: 'run_theirs', botId: OTHER, conversationId: CONV },
@@ -262,10 +262,11 @@ describe('get_run is scoped to the bot (审查 L2)', () => {
     const { tools } = await responseTools(turn, runs);
     const getRun = tools.get('get_run')!;
     expect((await executeToolSafely(getRun, { run_id: 'run_mine' }, ctxFor(turn))).ok).toBe(true);
-    for (const id of ['run_theirs', 'run_elsewhere']) {
-      const result = await executeToolSafely(getRun, { run_id: id }, ctxFor(turn));
-      expect(result).toMatchObject({ ok: false, errorCode: 'RUN_NOT_FOUND' });
-    }
+    expect((await executeToolSafely(getRun, { run_id: 'run_elsewhere' }, ctxFor(turn))).ok).toBe(
+      true,
+    );
+    const result = await executeToolSafely(getRun, { run_id: 'run_theirs' }, ctxFor(turn));
+    expect(result).toMatchObject({ ok: false, errorCode: 'RUN_NOT_FOUND' });
   });
 });
 

@@ -139,6 +139,7 @@ const BUILTIN_EFFECTS: Readonly<Record<string, Rule>> = {
   skip_reply: 'none',
   search_messages: 'none',
   get_messages_around: 'none',
+  list_my_conversations: 'none',
   /** 非文本附件会复制进 workspace。 */
   get_attachment: 'local',
   list_my_runs: 'none',

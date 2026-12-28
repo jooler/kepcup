@@ -658,6 +658,20 @@ export class RunsService {
     return rows.map(rowToRun);
   }
 
+  /**
+   * One bot's newest runs of the given loop types across ALL conversations
+   * (独立主体跨对话执行记录). Team principal scoping is applied by the caller.
+   */
+  async listByBot(botId: string, loopTypes: LoopType[], limit = 20): Promise<Run[]> {
+    if (loopTypes.length === 0) return [];
+    const rows = (await this.db
+      .prepare(
+        `select * from runs where bot_id = ? and loop_type in (${loopTypes.map(() => '?').join(', ')}) order by created_at desc, id desc limit ?`,
+      )
+      .all(botId, ...loopTypes, limit)) as RunRow[];
+    return rows.map(rowToRun);
+  }
+
   async listActiveByConversation(conversationId: string): Promise<Run[]> {
     const rows = (await this.db
       .prepare(

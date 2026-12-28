@@ -6238,7 +6238,7 @@ export class Orchestrator {
               memoryFacade.recall(botId, conversationId, query, kind, principalId),
             getUserProfile: (opts) => memoryFacade.getUserProfile(opts),
             profileCard: (principalKey) => memoryFacade.profileCard(principalKey),
-            listCommitments: async (botId) => memoryFacade.listCommitments(botId),
+            listCommitments: async (botId, opts) => memoryFacade.listCommitments(botId, opts),
             feedback: (botId, itemId, reason, principalKey) =>
               memoryFacade.feedback(botId, itemId, reason, principalKey),
             forget: (botId, itemIds, principalKey) =>
@@ -6497,6 +6497,8 @@ export class Orchestrator {
         // D75 §4.1: the turn's task management (buildResponseTools registers
         // the task tools for turns only).
         tasks: this.#taskHost,
+        // 62.11 / D128：团队多成员部署的跨对话可见性过滤（缺省 false = 桌面单用户）。
+        ...(this.#deps.principals !== undefined ? { principalScoped: true } : {}),
         // D90: a turn that only read 「事项更新」 notices — host-side guards (no second task for a
         // todo that already has one running; inject_task carries the notice's text as provenance;
         // the executor cannot re-edit the todo it was just told about).

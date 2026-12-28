@@ -283,7 +283,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 **结果回读与跨会话读取**
 
 - 结算通知（`delegation_result`）的摘要仍截断 ≤ `DELEGATION_RESULT_MAX_CHARS`（2000 字符），但附上 `conversation_id`（终回复还带 `message_id`），提示 A 用 `get_messages_around` 读全文；任务跟随型结算给 `conversation_id` 读最近消息。
-- `get_messages_around` 扩为可选 `message_id` + `conversation_id`：传 `conversation_id` 且无 `message_id` → 该对话最近 `n` 条共享消息（默认 20、上限 50）；带 `message_id` → 前后各 `n` 条（默认 5，≤ 20）。跨会话读只允许调用方 Bot 自己参与的 `bot_direct` 会话，且复核配对会话的 owner 与调用方主体一致（团队部署 fail-closed），只返回共享行（不含其他 Bot 的私有任务条目）。这让 A 不必依赖 2000 字截断即可引用完整报告，也让 B 被追问时能读回自己上一轮的完整报告。
+- `get_messages_around` 扩为可选 `message_id` + `conversation_id`：传 `conversation_id` 且无 `message_id` → 该对话最近 `n` 条共享消息（默认 20、上限 50）；带 `message_id` → 前后各 `n` 条（默认 5，≤ 20）。跨会话读允许**调用方 Bot 参与的任意对话**（用户私聊 / 项目组 / 卡片 / `bot_direct` 配对 / 隐藏远端配对 `owner=null`，2026-12-28 起由 `conversation-access.ts` 统一判定；`search_messages` 同样支持 `conversation_id`，另有 `list_my_conversations` 发现对话 id）；团队部署叠主体可访问性过滤（`accessibleBy` + 该主体名下的隐藏远端配对 `|remote:local:<principalId>` / `remote_principal_id`），无主体 fail-closed、不可见按不存在回答，只返回共享行（不含其他 Bot 的私有任务条目）。这让 A 不必依赖 2000 字截断即可引用完整报告，也让 B 被追问时能读回自己上一轮的完整报告（团队端隐藏远端配对的 `<bot_pair_rules>` conversation_id 不再因 `owner=null` 被拒）。
 
 **上下文不携带历史（2026-12-26 收尾）**
 

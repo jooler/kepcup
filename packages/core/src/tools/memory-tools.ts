@@ -47,7 +47,10 @@ export interface MemoryToolFacade {
   }): Promise<ProfileItem[]>;
   /** C11: the compiled card of one principal domain (memberId lookups). */
   profileCard(principalKey: string): Promise<{ content: string | null; compiledAt: number | null }>;
-  listCommitments(botId: string): Promise<MemoryItem[]>;
+  listCommitments(
+    botId: string,
+    opts?: { conversationId?: string | null; principalId?: string | null },
+  ): Promise<MemoryItem[]>;
   feedback(
     botId: string,
     itemId: string,
@@ -165,7 +168,7 @@ export function buildMemoryTools(input: {
   }> = {
     name: 'remember',
     description:
-      '用户明确要求记住时使用；立即写入你的长期记忆（证据为本次触发消息）。kind=commitment（承诺）且带 due_at（ISO 8601，如 2026-10-08）时，除写入记忆外，还会在本对话自动创建一条一次性定时任务；due_at 必须是与用户明确约定的截止时间，没有明确约定就不要填，不要自行编造默认时间。关于用户本人的事实会同时生成画像提案，由系统的画像整理任务统一处理。敏感类别（健康、财务、感情、他人隐私）即使用户要求记住，也只会留在你的私有记忆，不会进入共享画像。',
+      '用户或协作对象（其他 Bot、项目组）明确要求记住，或对长期协作有价值时使用；立即写入你的长期记忆（证据为本次触发消息）。kind=commitment（承诺）且带 due_at（ISO 8601，如 2026-10-08）时，除写入记忆外，还会在本对话自动创建一条一次性定时任务；due_at 必须是与用户明确约定的截止时间，没有明确约定就不要填，不要自行编造默认时间。关于用户本人的事实会同时生成画像提案，由系统的画像整理任务统一处理。敏感类别（健康、财务、感情、他人隐私）即使用户要求记住，也只会留在你的私有记忆，不会进入共享画像。',
     parameters: Type.Object({
       content: Type.String({ description: '要记住的一句自然语言陈述' }),
       kind: Type.Union(
@@ -307,7 +310,10 @@ export function buildMemoryTools(input: {
     execute: async () => {
       const ctx = requireConversation();
       if (ctx === null) return noConversation();
-      const items = await memory.listCommitments(ctx.botId);
+      const items = await memory.listCommitments(ctx.botId, {
+        conversationId: ctx.conversationId,
+        principalId: principalId ?? null,
+      });
       if (items.length === 0) return { ok: true, content: '当前没有未完成的承诺。' };
       const lines = items.map((item) => {
         const due =

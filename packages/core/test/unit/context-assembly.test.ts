@@ -380,11 +380,11 @@ describe('system prompt assembly', () => {
     // 每加一条平台规则都要改编号的测试只会制造无意义的红。
     const ruleLine = (text: string): RegExp =>
       new RegExp(`\\n\\d+\\. ${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
-    expect(prompt).toMatch(ruleLine('记忆：用户明确要求记住时调用 remember'));
+    expect(prompt).toMatch(ruleLine('记忆：用户或协作对象（其他 Bot、项目组）明确要求记住'));
     expect(prompt).toMatch(ruleLine('用户可以要求你更新你自己的 Profile'));
     expect(prompt).toContain('propose_profile_change');
     expect(prompt).toMatch(ruleLine('注入的记忆可能已过时'));
-    expect(prompt.indexOf('记忆：用户明确要求记住时调用 remember')).toBeLessThan(
+    expect(prompt.indexOf('记忆：用户或协作对象（其他 Bot、项目组）明确要求记住')).toBeLessThan(
       prompt.indexOf('用户可以要求你更新你自己的 Profile'),
     );
     expect(prompt.indexOf('用户可以要求你更新你自己的 Profile')).toBeLessThan(

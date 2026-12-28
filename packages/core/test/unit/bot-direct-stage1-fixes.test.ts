@@ -61,6 +61,7 @@ function toolDeps(
   messages: MessagesService,
   conversations: ConversationsService,
   principalId?: string | null,
+  principalScoped = false,
 ): ResponseToolDeps {
   return {
     messages,
@@ -78,6 +79,7 @@ function toolDeps(
     onBotMessage: () => {},
     environment: {} as never,
     ...(principalId !== undefined ? { principalId } : {}),
+    ...(principalScoped ? { principalScoped: true } : {}),
   } as unknown as ResponseToolDeps;
 }
 
@@ -91,8 +93,8 @@ async function readTool(
   return tool as never;
 }
 
-describe('D157 P1: get_messages_around owner-principal check', () => {
-  it('team pair conversations are readable only by a caller speaking for the pair owner (fail-closed)', async () => {
+describe('独立主体跨对话读取：Bot 参与的任意对话，团队部署叠主体可访问性（fail-closed）', () => {
+  it('单用户桌面：本 Bot 成员的配对会话都能读；团队成员只有本人可读自己的配对会话', async () => {
     const d = await makeDomain();
     const alicePair = await d.conversations.openPair(d.a.id, d.b.id, 'mbr_A');
     const singleUserPair = await d.conversations.openPair(d.a.id, d.b.id, null);
@@ -115,8 +117,22 @@ describe('D157 P1: get_messages_around owner-principal check', () => {
       loopType: 'turn',
     };
 
-    // Same principal (pair owner) → allowed.
-    const asAlice = await readTool(identity, toolDeps(d.messages, d.conversations, 'mbr_A'));
+    // 桌面单用户（无主体过滤）：本 Bot 参与的配对会话可读（含 owner-null）。
+    const desktop = await readTool(identity, toolDeps(d.messages, d.conversations));
+    for (const [pair, text] of [
+      [alicePair, '爱丽丝的配对消息'],
+      [singleUserPair, '单用户的配对消息'],
+    ] as const) {
+      const result = (await desktop.execute({ conversation_id: pair.id }, {} as never)) as {
+        ok: boolean;
+        content: string;
+      };
+      expect(result.ok).toBe(true);
+      expect(result.content).toContain(text);
+    }
+
+    // 团队部署：同 principal（配对 owner）→ 允许。
+    const asAlice = await readTool(identity, toolDeps(d.messages, d.conversations, 'mbr_A', true));
     const own = (await asAlice.execute({ conversation_id: alicePair.id }, {} as never)) as {
       ok: boolean;
       content: string;
@@ -124,8 +140,8 @@ describe('D157 P1: get_messages_around owner-principal check', () => {
     expect(own.ok).toBe(true);
     expect(own.content).toContain('爱丽丝的配对消息');
 
-    // Another principal sharing the same bot → denied.
-    const asBob = await readTool(identity, toolDeps(d.messages, d.conversations, 'mbr_B'));
+    // 团队部署：同一 Bot 的另一主体 → 拒绝。
+    const asBob = await readTool(identity, toolDeps(d.messages, d.conversations, 'mbr_B', true));
     const foreign = (await asBob.execute({ conversation_id: alicePair.id }, {} as never)) as {
       ok: boolean;
       errorCode?: string;
@@ -133,22 +149,21 @@ describe('D157 P1: get_messages_around owner-principal check', () => {
     expect(foreign.ok).toBe(false);
     expect(foreign.errorCode).toBe('NOT_FOUND');
 
-    // No principal (single-user / team caller-less) → only owner-null pairs.
-    const anonymous = await readTool(identity, toolDeps(d.messages, d.conversations));
-    const teamPair = (await anonymous.execute({ conversation_id: alicePair.id }, {} as never)) as {
-      ok: boolean;
-      errorCode?: string;
-    };
-    expect(teamPair.ok).toBe(false);
-    expect(teamPair.errorCode).toBe('NOT_FOUND');
-    const single = (await anonymous.execute(
-      { conversation_id: singleUserPair.id },
-      {} as never,
-    )) as { ok: boolean; content: string };
-    expect(single.ok).toBe(true);
-    expect(single.content).toContain('单用户的配对消息');
+    // 团队部署：无主体的调用 fail-closed，配对会话一律不读。
+    const anonymous = await readTool(
+      identity,
+      toolDeps(d.messages, d.conversations, undefined, true),
+    );
+    for (const pair of [alicePair, singleUserPair]) {
+      const result = (await anonymous.execute({ conversation_id: pair.id }, {} as never)) as {
+        ok: boolean;
+        errorCode?: string;
+      };
+      expect(result.ok).toBe(false);
+      expect(result.errorCode).toBe('NOT_FOUND');
+    }
 
-    // A principal cannot read the single-user pair either.
+    // 团队部署：主体不能读 owner-null 的单用户配对会话。
     const aliceSingle = (await asAlice.execute(
       { conversation_id: singleUserPair.id },
       {} as never,

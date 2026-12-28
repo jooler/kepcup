@@ -155,6 +155,7 @@ export const UNTRUSTED_TOOLS: ReadonlySet<string> = new Set([
   'git_remote',
   'search_messages',
   'get_messages_around',
+  'list_my_conversations',
   'list_my_runs',
   'get_run',
   'get_run_steps',
