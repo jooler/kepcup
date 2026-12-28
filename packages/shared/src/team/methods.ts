@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { botTemplateSchema } from '../domain/bot-template.js';
+import { SIDEBAR_SECTION_NAME_MAX_CHARS } from '../domain/sidebar.js';
 import { conversationSchema } from '../domain/types.js';
 import {
   teamLocalBotsReportInputSchema,
@@ -25,7 +26,11 @@ import {
   teamMemberProfileSchema,
   teamMemberSchema,
   teamModelOptionSchema,
+  teamBotGroupPlacementSchema,
+  teamBotGroupViewSchema,
+  teamBotGroupsLayoutSchema,
   teamSettingsSchema,
+  teamTaskEngineOptionSchema,
   teamUsageRangeSchema,
   teamUsageSummarySchema,
   teamWorkdirOptionSchema,
@@ -148,6 +153,15 @@ export const TEAM_RPC_METHODS = [
   'team.bots.localDelegations.report',
   // 跨实例自由对话（双向 message_bot）：成员 RPC 把消息写入隐藏配对会话并唤醒团队 Bot。
   'team.bots.remoteMessage',
+  // 成员侧私有 Bot 分组 + 分组负责人（2026-12；公共 / 受限 Bot 不可入组）。
+  'team.bots.groups.list',
+  'team.bots.groups.create',
+  'team.bots.groups.rename',
+  'team.bots.groups.delete',
+  'team.bots.groups.move',
+  'team.bots.groups.assign',
+  'team.bots.groups.setLeader',
+  'team.bots.groupOf',
 ] as const satisfies readonly string[];
 export type TeamRpcMethodName = (typeof TEAM_RPC_METHODS)[number];
 
@@ -637,10 +651,95 @@ export const teamRpcMethodSchemas = {
     output: okOutput,
   },
 
-  /** Models the server enables for member bots (B-2: `runtime.model` values). */
+  /**
+   * Models the server enables for member bots (B-2: `runtime.model` values)
+   * plus the server's selectable task engines (additive optional, 2026-12):
+   * `taskEngines` = enabled external agents (ready / needs_auth /
+   * update_available) from the server's agent catalog; `defaultTaskEngine` =
+   * the server settings `defaultTaskAgentId` (`''` = builtin). Legacy clients
+   * ignore the optional fields.
+   */
   'team.bots.modelOptions': {
     input: emptyInput,
-    output: z.strictObject({ models: z.array(teamModelOptionSchema) }),
+    output: z.strictObject({
+      models: z.array(teamModelOptionSchema),
+      taskEngines: z.array(teamTaskEngineOptionSchema).optional(),
+      defaultTaskEngine: z.string().optional(),
+    }),
+  },
+
+  // --- 成员侧私有 Bot 分组 + 分组负责人（2026-12）-------------------------------
+
+  /** Bot 分组布局：目录 + 按调用者可见范围过滤的归属 / 负责人。 */
+  'team.bots.groups.list': {
+    input: emptyInput,
+    output: z.strictObject({ layout: teamBotGroupsLayoutSchema }),
+  },
+
+  /** 新建分组（name trim 1..40；重名 ALREADY_EXISTS）。 */
+  'team.bots.groups.create': {
+    input: z.strictObject({
+      name: z.string().trim().min(1).max(SIDEBAR_SECTION_NAME_MAX_CHARS),
+    }),
+    output: z.strictObject({ group: teamBotGroupViewSchema }),
+  },
+
+  /** 重命名分组。 */
+  'team.bots.groups.rename': {
+    input: z.strictObject({
+      groupId: z.string().min(1),
+      name: z.string().trim().min(1).max(SIDEBAR_SECTION_NAME_MAX_CHARS),
+    }),
+    output: z.strictObject({ group: teamBotGroupViewSchema }),
+  },
+
+  /** 删除分组（归属行级联清；分组负责人随之清空）。 */
+  'team.bots.groups.delete': {
+    input: z.strictObject({ groupId: z.string().min(1) }),
+    output: okOutput,
+  },
+
+  /** 排序：把 groupId 移到 beforeId 之前（null = 末尾）。 */
+  'team.bots.groups.move': {
+    input: z.strictObject({
+      groupId: z.string().min(1),
+      beforeId: z.string().min(1).nullable(),
+    }),
+    output: okOutput,
+  },
+
+  /**
+   * 把私有 Bot 归入分组（groupId null = 移出分组）。公共 / 受限 Bot 一律
+   * FORBIDDEN；负责人被移出 / 移到别组时清旧组负责人（不跟组跳）。
+   */
+  'team.bots.groups.assign': {
+    input: z.strictObject({
+      botId: z.string().min(1),
+      groupId: z.string().min(1).nullable(),
+    }),
+    output: z.strictObject({ layout: teamBotGroupsLayoutSchema }),
+  },
+
+  /**
+   * 设为 / 取消分组负责人（只允许已归属分组的私有 Bot；同组已有负责人则替换，
+   * 原负责人不可见时只返回 replaced:true 不回 id）。
+   */
+  'team.bots.groups.setLeader': {
+    input: z.strictObject({
+      botId: z.string().min(1),
+      enabled: z.boolean(),
+    }),
+    output: z.strictObject({
+      layout: teamBotGroupsLayoutSchema,
+      replacedBotId: z.string().min(1).optional(),
+      replaced: z.boolean().optional(),
+    }),
+  },
+
+  /** 某个 Bot 的分组归属（不可见 / 未分组 → null）。 */
+  'team.bots.groupOf': {
+    input: z.strictObject({ botId: z.string().min(1) }),
+    output: teamBotGroupPlacementSchema,
   },
 
   /**
