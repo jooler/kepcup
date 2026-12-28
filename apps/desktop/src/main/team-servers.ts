@@ -11,6 +11,7 @@ import {
   DELEGATION_RESULT_MAX_CHARS,
   LOCAL_BOTS_FIELD_MAX_CHARS,
   LOCAL_BOTS_REPORT_MAX_BOTS,
+  parseBotKind,
   botsListOutputSchema,
   okOutputSchema,
   platformTeamServersAddInputSchema,
@@ -46,6 +47,7 @@ import {
   type TeamDirectoryMessageBotOutput,
   type TeamDirectoryStatusInput,
   type TeamDirectoryStatusOutput,
+  type TeamLocalBotCard,
   type TeamLocalDelegationReportInput,
   type TeamServerEntry,
   type TeamServerStatus,
@@ -257,6 +259,12 @@ interface ServerRemoteState {
   epoch: number;
   /** 名册上报版本，单调递增。 */
   rosterRevision: number;
+  /**
+   * 该服务器是否已拒绝过 `kind`（旧版团队端 strict 名册契约）：true 时后续名册
+   * 上报直接去掉 `kind`，不再先试错一次；断开 / 重连 / 换账号时由
+   * `#clearRemoteState` 重置，重连后再试一次（服务器可能已升级）。
+   */
+  rosterKindDowngrade: boolean;
   /** 上次成功上报的 `{deviceName, bots}` 指纹（debounce 重报去重用）。 */
   lastRosterFingerprint: string | null;
   /** platform.localBotsChanged 的 debounce 定时器。 */
@@ -301,6 +309,22 @@ function errorCodeOf(error: unknown): string | undefined {
   if (error === null || typeof error !== 'object') return undefined;
   const code = (error as { code?: unknown }).code;
   return typeof code === 'string' ? code : undefined;
+}
+
+/** 去掉本机 Bot 名片上的可选 `kind`（兼容旧团队端 strict 名册契约）。 */
+function stripBotKinds(bots: TeamLocalBotCard[]): TeamLocalBotCard[] {
+  return bots.map((bot) =>
+    bot.kind === undefined
+      ? bot
+      : {
+          id: bot.id,
+          name: bot.name,
+          bio: bot.bio,
+          expertise: bot.expertise,
+          responsibilities: bot.responsibilities,
+          butler: bot.butler,
+        },
+  );
 }
 
 /**
@@ -462,19 +486,20 @@ export class TeamServers {
             return [];
           }
           const source = server.name || server.url;
-          return parsed.data.bots.map((bot): TeamDirectoryBotCard => ({
-            id: bot.id,
-            name: bot.name,
-            bio: bot.bio,
-            expertise: bot.profile.role.expertise,
-            responsibilities: bot.profile.role.responsibilities,
-            butler: bot.systemRole === 'butler',
-            ...(bot.kind !== null && bot.kind !== undefined && bot.kind.length > 0
-              ? { kind: bot.kind }
-              : {}),
-            source,
-            server: serverHash,
-          }));
+          return parsed.data.bots.map((bot): TeamDirectoryBotCard => {
+            const kind = parseBotKind(bot.kind);
+            return {
+              id: bot.id,
+              name: bot.name,
+              bio: bot.bio,
+              expertise: bot.profile.role.expertise,
+              responsibilities: bot.profile.role.responsibilities,
+              butler: bot.systemRole === 'butler',
+              ...(kind !== null ? { kind } : {}),
+              source,
+              server: serverHash,
+            };
+          });
         } catch (error) {
           this.#deps.log?.(`team directory bots.list failed (${serverHash})`, error);
           return [];
@@ -1141,6 +1166,7 @@ export class TeamServers {
       state = {
         epoch: 0,
         rosterRevision: 0,
+        rosterKindDowngrade: false,
         lastRosterFingerprint: null,
         rosterTimer: null,
         chain: Promise.resolve(),
@@ -1217,16 +1243,22 @@ export class TeamServers {
       this.#deps.log?.(`team roster snapshot invalid (${serverHash})`);
       return;
     }
+    const activeMemberId = latest.activeMemberId;
     const deviceName = hostname().slice(0, LOCAL_BOTS_FIELD_MAX_CHARS);
     const bots = snapshot.data.bots.slice(0, LOCAL_BOTS_REPORT_MAX_BOTS);
-    const fingerprint = JSON.stringify({ deviceName, bots });
     const remote = this.#remoteState(serverHash);
+    const hasKind = bots.some((bot) => bot.kind !== undefined);
+    const sendBots = remote.rosterKindDowngrade ? stripBotKinds(bots) : bots;
+    const fingerprint = JSON.stringify({ deviceName, bots: sendBots });
     if (!options.force && fingerprint === remote.lastRosterFingerprint) return;
-    const payloadCheck = teamLocalBotsReportInputSchema.safeParse({
-      revision: remote.rosterRevision + 1,
-      ...(deviceName.length > 0 ? { deviceName } : {}),
-      bots,
-    });
+    const revision = remote.rosterRevision + 1;
+    const buildPayload = (cards: TeamLocalBotCard[]) =>
+      teamLocalBotsReportInputSchema.safeParse({
+        revision,
+        ...(deviceName.length > 0 ? { deviceName } : {}),
+        bots: cards,
+      });
+    const payloadCheck = buildPayload(sendBots);
     if (!payloadCheck.success) {
       this.#deps.log?.(`team roster report payload invalid (${serverHash})`);
       return;
@@ -1237,7 +1269,41 @@ export class TeamServers {
         timeoutMs: ROSTER_REPORT_TIMEOUT_MS,
       });
       remote.lastRosterFingerprint = fingerprint;
+      return;
     } catch (error) {
+      // 兼容旧团队端（< 名片 kind）：旧端 `teamLocalBotCardSchema` 是 strictObject，
+      // 携带 `kind` 会整包 INVALID_INPUT。此时去掉 kind 重试一次并记住该服务器
+      // 降级（后续直接发无 kind 的名册，直到断开 / 重连重置）。
+      if (!remote.rosterKindDowngrade && hasKind && errorCodeOf(error) === 'INVALID_INPUT') {
+        const downgraded = stripBotKinds(bots);
+        const retryCheck = buildPayload(downgraded);
+        const current = this.#remoteStates.get(serverHash);
+        const currentServer = this.#state?.servers[serverHash];
+        if (
+          retryCheck.success &&
+          current === remote &&
+          (options.epoch === undefined || current.epoch === options.epoch) &&
+          currentServer !== undefined &&
+          currentServer.enabled &&
+          currentServer.activeMemberId === activeMemberId &&
+          this.#bridge.has(serverHash)
+        ) {
+          try {
+            await this.#bridge.request(serverHash, 'team.bots.localBots.report', retryCheck.data, {
+              timeoutMs: ROSTER_REPORT_TIMEOUT_MS,
+            });
+            current.rosterKindDowngrade = true;
+            current.lastRosterFingerprint = JSON.stringify({ deviceName, bots: downgraded });
+            this.#deps.log?.(
+              `team roster report downgraded without bot kind (${serverHash}): server rejected kind`,
+            );
+            return;
+          } catch (retryError) {
+            this.#deps.log?.(`team roster report failed (${serverHash})`, retryError);
+            return;
+          }
+        }
+      }
       this.#deps.log?.(`team roster report failed (${serverHash})`, error);
     }
   }
@@ -1842,6 +1908,7 @@ export class TeamServers {
       state.epoch = this.#nextEpoch;
       if (state.rosterTimer !== null) clearTimeout(state.rosterTimer);
       state.rosterTimer = null;
+      state.rosterKindDowngrade = false;
       state.lastRosterFingerprint = null;
       // 终态单调性记录只对当前连接有效：换账号 / 登出 / 断线后清空（outbox 同时已清，
       // 单调性不依赖旧成员记录）；inboundMembers 保留，用于识别换账号后到达的旧成员

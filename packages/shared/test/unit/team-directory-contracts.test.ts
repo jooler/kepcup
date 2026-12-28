@@ -46,10 +46,12 @@ describe('teamDirectory contracts（跨实例 Bot 发现）', () => {
     expect(teamDirectoryListBotsOutputSchema.safeParse({ bots: 'nope' }).success).toBe(false);
   });
 
-  it('名片 kind：可选透传；旧载荷（无 kind）合法；超 32 字符拒绝', () => {
+  it('名片 kind：可选透传；旧载荷（无 kind）合法；按 botKindSchema 归一（trim / 1~32 字符）', () => {
     expect(teamDirectoryBotCardSchema.safeParse(CARD).success).toBe(true);
     expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, kind: 'coding' }).success).toBe(true);
     expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, kind: null }).success).toBe(true);
+    expect(teamDirectoryBotCardSchema.parse({ ...CARD, kind: '  coding  ' }).kind).toBe('coding');
+    expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, kind: '   ' }).success).toBe(false);
     expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, kind: 'x'.repeat(33) }).success).toBe(
       false,
     );
@@ -223,6 +225,18 @@ describe('teamDirectory contracts（跨实例 Bot 发现）', () => {
         bots: [{ ...bot, kind: 'coding' }],
       }).success,
     ).toBe(true);
+    expect(
+      teamLocalBotsReportInputSchema.parse({
+        revision: 1,
+        bots: [{ ...bot, kind: '  coding  ' }],
+      }).bots[0]!.kind,
+    ).toBe('coding');
+    expect(
+      teamLocalBotsReportInputSchema.safeParse({
+        revision: 1,
+        bots: [{ ...bot, kind: '   ' }],
+      }).success,
+    ).toBe(false);
     expect(
       teamLocalBotsReportInputSchema.safeParse({
         revision: 1,

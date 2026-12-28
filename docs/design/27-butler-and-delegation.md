@@ -339,7 +339,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 - 阶段一可见性（安全必修）：core 新增通用窄缝 `botVisibility(botId, principalId)`——团队端注入 `canSeeBotInRoster`，`list_bots` 与 `delegate_to_bot / relay_to_bot / message_bot` 目标校验、投递前读取按运行 `principalId` 过滤；不可见与「不存在」同错，主体为空 fail-closed。
 - 桌面端 `list_bots` 实时拉取各已启用团队连接的可见 Bot 合并（端口 B `teamDirectory.listBots` → 主进程调 `bots.list`，服务端已按成员过滤），卡片带来源服务器名。
 - 反向发现：桌面主进程在团队连接连上（及本地 Bot 增删改 debounce 500ms）调 `team.bots.localBots.report` 上报 active 名片（≤200 个，仅公开字段含 `kind`）；团队端 `LocalBotRoster` 只存进程内存，按 `memberId + connectionId` 隔离，连接断开即删，单连接上报 1s 节流；`extraBots` 缝只按当前 run 的 `principalId` 返回该成员名册（主体为空 fail-closed），卡片 `source='本机'` / `server='local'`；同成员多连接同一 botId 去重展示一条、路由到最近上报连接。
-- 名片分类透传（2026-12-28）：`kind` 随名片贯穿全链路——本机 `list_bots` 与项目组成员名片 / lead-gate 名册直接读 `bot.kind`；团队目录 `teamDirectoryBotCardSchema` 与上报契约 `teamLocalBotCardSchema`（strictObject）均加可选 `kind`（旧载荷不带仍合法），`start.ts` 上报快照、团队端 `toDirectoryCard` / `sameCard`（`kind` 变化触发 onChange）、桌面 `team-servers.ts` 映射、`facade.ts` 映射均拷贝 `kind`。
+- 名片分类透传（2026-12-28）：`kind` 随名片贯穿全链路——本机 `list_bots` 与项目组成员名片 / lead-gate 名册直接读 `bot.kind`；团队目录 `teamDirectoryBotCardSchema` 与上报契约 `teamLocalBotCardSchema`（strictObject）均加可选 `kind`（按 `botKindSchema` trim / 1~32 字符，旧载荷不带仍合法），映射层统一 `parseBotKind` 归一；`start.ts` 上报快照、团队端 `toDirectoryCard` / `sameCard`（`kind` 变化触发 onChange）与 `createLocalBotsExtraSource`（显式映射成 core `BotCardLine`）、桌面 `team-servers.ts` 映射、`facade.ts` 映射均拷贝 `kind`。兼容旧团队端：新桌面端上报收到 `INVALID_INPUT`（旧端 strict 契约不认识 `kind`）时去掉 `kind` 重试一次并记住该服务器降级（后续直接发无 `kind` 名册，断开 / 重连后重置）。
 
 **正向链路：本地 Bot → 团队 Bot（步骤 4 / 5）**
 

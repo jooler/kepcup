@@ -39,6 +39,7 @@ import {
   teamMessageInboundOutputSchema,
   LOCAL_BOTS_FIELD_MAX_CHARS,
   LOCAL_BOTS_REPORT_MAX_BOTS,
+  parseBotKind,
   browserControlReturnedInputSchema,
   browserControlReturnedOutputSchema,
   updateCancelActiveOutputSchema,
@@ -5924,17 +5925,18 @@ function createPlatformMethods(services: CoreServices): Record<string, RpcMethod
           bots: active
             .filter((bot) => bot.setupState !== 'interviewing')
             .slice(0, LOCAL_BOTS_REPORT_MAX_BOTS)
-            .map((bot) => ({
-              id: trim(bot.id),
-              name: trim(bot.name.length > 0 ? bot.name : bot.id),
-              bio: trim(bot.bio),
-              expertise: trim(bot.profile.role.expertise),
-              responsibilities: trim(bot.profile.role.responsibilities),
-              butler: bot.systemRole === 'butler',
-              ...(bot.kind !== null && bot.kind !== undefined && bot.kind.length > 0
-                ? { kind: bot.kind }
-                : {}),
-            })),
+            .map((bot) => {
+              const kind = parseBotKind(bot.kind);
+              return {
+                id: trim(bot.id),
+                name: trim(bot.name.length > 0 ? bot.name : bot.id),
+                bio: trim(bot.bio),
+                expertise: trim(bot.profile.role.expertise),
+                responsibilities: trim(bot.profile.role.responsibilities),
+                butler: bot.systemRole === 'butler',
+                ...(kind !== null ? { kind } : {}),
+              };
+            }),
         };
       },
     },

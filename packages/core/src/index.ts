@@ -68,6 +68,7 @@ export { sanitizeClientName } from './collab/client-name.js';
 export type { RelayClientOptions } from './remote/relay-client.js';
 export { withRemoteSource } from './remote/audit.js';
 export { withCaller, currentCaller, type RpcCaller } from './rpc/caller.js';
+export type { BotCardLine } from './tools/butler-tools.js';
 export type {
   PrincipalDescription,
   PrincipalDirectory,

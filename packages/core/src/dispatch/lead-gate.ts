@@ -4,6 +4,7 @@ import {
   ROUTING_ROUTE_TARGETS_MAX,
   botKindLabel,
   isBotKindPresetId,
+  parseBotKind,
   type Bot,
   type Message,
 } from '@kepcup/shared';
@@ -236,10 +237,10 @@ async function buildGateUserMessage(input: {
       .map((m) => renderMessageLine(m, options))
       .filter((line): line is string => line !== null)
       .join('\n');
-  const rosterLines = input.roster.map(
-    (bot) =>
-      `- ${bot.id} ${bot.profile.identity.name || bot.name}${bot.kind ? `；分类：${botKindLabel(bot.kind)}${isBotKindPresetId(bot.kind) ? `（${bot.kind}）` : ''}` : ''}；擅长：${bot.profile.role.expertise || '（未填写）'}；职责：${bot.profile.role.responsibilities || '（未填写）'}`,
-  );
+  const rosterLines = input.roster.map((bot) => {
+    const kind = parseBotKind(bot.kind);
+    return `- ${bot.id} ${bot.profile.identity.name || bot.name}${kind !== null ? `；分类：${botKindLabel(kind)}${isBotKindPresetId(kind) ? `（${kind}）` : ''}` : ''}；擅长：${bot.profile.role.expertise || '（未填写）'}；职责：${bot.profile.role.responsibilities || '（未填写）'}`;
+  });
   const continuationLine =
     input.continuation === null
       ? '上一位回话者的判断：（没有，或超出连续窗口）'

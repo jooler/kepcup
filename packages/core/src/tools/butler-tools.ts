@@ -5,6 +5,7 @@ import {
   PROPOSE_BOTS_MIN,
   botKindLabel,
   isBotKindPresetId,
+  parseBotKind,
   type ButlerProposalPayload,
   type ButlerProposedBot,
   type ButlerProposedRoutine,
@@ -204,10 +205,12 @@ function submitted(result: { ok: boolean; message: string }): ToolResult {
     : { ok: false, content: result.message, errorCode: 'INVALID_INPUT' };
 }
 
-/** 名片分类文案：内置分类给标签 + id，自定义分类原样，空 = 未分类。 */
-function formatCardKind(kind: string | undefined): string {
-  if (kind === undefined || kind.length === 0) return '未分类';
-  return `${botKindLabel(kind)}${isBotKindPresetId(kind) ? `（${kind}）` : ''}`;
+/** 名片分类文案：内置分类给标签 + id，自定义分类原样，空 / 非法 = 未分类。 */
+function formatCardKind(kind: string | null | undefined): string {
+  // 与本地读侧 / 跨实例契约同一口径：trim、内置大小写归一、非法（空白 / 超长）按未分类。
+  const normalized = parseBotKind(kind);
+  if (normalized === null) return '未分类';
+  return `${botKindLabel(normalized)}${isBotKindPresetId(normalized) ? `（${normalized}）` : ''}`;
 }
 
 /** `list_bots`：所有 Bot 都注册（只读名片）。 */

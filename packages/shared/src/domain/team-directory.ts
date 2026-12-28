@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { DELEGATION_RESULT_MAX_CHARS, DELEGATION_TASK_MAX_CHARS } from '../constants.js';
-import { BOT_KIND_MAX_CHARS } from './bot-kind.js';
+import { botKindSchema } from './bot-kind.js';
 import {
   delegationIntentSchema,
   delegationStatusSchema,
@@ -23,8 +23,8 @@ export const teamDirectoryBotCardSchema = z.object({
   expertise: z.string(),
   responsibilities: z.string(),
   butler: z.boolean(),
-  /** Bot 分类（bot.kind）；缺省 / null = 未分类 / 旧宿主未发送。 */
-  kind: z.string().max(BOT_KIND_MAX_CHARS).nullable().optional(),
+  /** Bot 分类（bot.kind）；缺省 / null = 未分类 / 旧宿主未发送；按本地 botKindSchema 口径归一（trim / 1~32 字符）。 */
+  kind: botKindSchema.nullable().optional(),
   /** 来源服务器显示名（已连接的团队服务器）。 */
   source: z.string(),
   /** 寻址键：团队服务器 hash；本机上报的名册统一为 `'local'`。 */
@@ -65,8 +65,8 @@ export const teamLocalBotCardSchema = z.strictObject({
   expertise: z.string().max(LOCAL_BOTS_FIELD_MAX_CHARS),
   responsibilities: z.string().max(LOCAL_BOTS_FIELD_MAX_CHARS),
   butler: z.boolean(),
-  /** Bot 分类（bot.kind）；缺省 = 未分类 / 旧客户端未发送（strictObject 可选兼容）。 */
-  kind: z.string().max(BOT_KIND_MAX_CHARS).optional(),
+  /** Bot 分类（bot.kind）；缺省 = 未分类 / 旧客户端未发送（strictObject 可选兼容）；按本地 botKindSchema 口径归一。 */
+  kind: botKindSchema.optional(),
 });
 export type TeamLocalBotCard = z.infer<typeof teamLocalBotCardSchema>;
 

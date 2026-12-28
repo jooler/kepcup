@@ -1339,6 +1339,61 @@ describe('跨实例委派：本机名册上报（team.bots.localBots.report）',
       f.close();
     }
   });
+
+  it('旧团队端拒绝 kind（INVALID_INPUT）：去 kind 重试一次并记住降级；重连后重置再试', async () => {
+    const withKindA = { ...LOCAL_BOT_A, kind: 'coding' };
+    const withKindB = { ...LOCAL_BOT_B, kind: 'writing' };
+    let snapshot = [withKindA];
+    let rejected = 0;
+    const f = await setupRemote({
+      platform: { 'teamDelegation.localBots': () => ({ bots: snapshot }) },
+      routes: {
+        'team.bots.localBots.report': (input) => {
+          const bots = (input as { bots?: Array<{ kind?: string }> } | undefined)?.bots ?? [];
+          if (bots.some((bot) => bot.kind !== undefined)) {
+            rejected += 1;
+            return { e: { __kepcupError: true, code: 'INVALID_INPUT', message: 'Invalid input' } };
+          }
+          return { r: { ok: true } };
+        },
+      },
+    });
+    try {
+      await connectAndReconcile(f);
+      const reports = () =>
+        f.frames
+          .filter((frame) => frame.method === 'team.bots.localBots.report')
+          .map((frame) => teamLocalBotsReportInputSchema.parse(frame.input));
+      // 首次带 kind 被拒 → 同 revision 去掉 kind 重试成功。
+      expect(rejected).toBe(1);
+      expect(reports()).toHaveLength(2);
+      expect(reports()[0]!.bots[0]).toMatchObject({ id: LOCAL_BOT_A.id, kind: 'coding' });
+      expect(reports()[1]!.bots[0]).not.toHaveProperty('kind');
+      expect(reports()[1]!.revision).toBe(reports()[0]!.revision);
+
+      // 已记住降级：后续快照变化直接发无 kind 名册，不再触发 INVALID_INPUT。
+      snapshot = [withKindA, withKindB];
+      f.harness.host.handleLocalBotsChanged();
+      await waitFor(
+        () =>
+          f.frames.filter((frame) => frame.method === 'team.bots.localBots.report').length === 3,
+        '降级后的名册重报',
+      );
+      expect(rejected).toBe(1);
+      expect(reports()[2]!.bots.map((bot) => bot.id)).toEqual([LOCAL_BOT_A.id, LOCAL_BOT_B.id]);
+      for (const bot of reports()[2]!.bots) expect(bot).not.toHaveProperty('kind');
+
+      // 断开重连后重置降级标记：先带 kind 试一次，被拒后再降级重试。
+      await f.harness.host.disconnect({ serverHash: f.serverHash });
+      await connectAndReconcile(f);
+      expect(rejected).toBe(2);
+      expect(reports()).toHaveLength(5);
+      expect(reports()[3]!.bots[0]).toMatchObject({ kind: 'coding' });
+      expect(reports()[4]!.bots[0]).not.toHaveProperty('kind');
+    } finally {
+      f.close();
+    }
+  });
 });
 
 describe('跨实例委派：团队事件分发', () => {

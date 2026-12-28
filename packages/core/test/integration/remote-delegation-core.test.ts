@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createTestStack, makeBot, type TestStack } from '@kepcup/testkit';
+import { rawMain } from '../support/raw-db.js';
 
 /**
  * 跨实例委派 core 侧接线：平台方法 `teamDelegation.*`、平台事件
@@ -38,6 +39,7 @@ describe('跨实例委派 core 平台方法与路由', () => {
     const { core } = stack;
     const a = await makeBot(core, '甲');
     const b = await makeBot(core, '乙');
+    rawMain(core.services).prepare('update bots set kind = ? where id = ?').run('coding', a.id);
     const c = await core.services.domain!.bots.create(
       { identity: { name: '访谈中', bio: '新建' } },
       { interview: true },
@@ -50,6 +52,7 @@ describe('跨实例委派 core 平台方法与路由', () => {
         expertise: string;
         responsibilities: string;
         butler: boolean;
+        kind?: string;
       }>;
     }>(stack, 'teamDelegation.localBots');
     expect(out.bots.map((bot) => bot.id).sort()).toEqual([a.id, b.id].sort());
@@ -57,7 +60,9 @@ describe('跨实例委派 core 平台方法与路由', () => {
       id: a.id,
       name: '甲',
       butler: false,
+      kind: 'coding',
     });
+    expect(out.bots.find((bot) => bot.id === b.id)).not.toHaveProperty('kind');
     expect(out.bots.some((bot) => bot.id === c.id)).toBe(false);
 
     let changed = 0;

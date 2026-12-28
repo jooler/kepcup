@@ -70,7 +70,7 @@ runtime:     { model, light_model, network_policy, budget,
 - 顶层字段（0059），与 Profile、`system_role` 都不是同一层：初始化访谈中由 LLM 根据用户回答通过 `save_profile` 的 `kind` 参数设置。
 - 内置分类是稳定 id（`shared/domain/bot-kind.ts`）：`coding`（编程与开发）、`writing`、`data`、`marketing`、`research`、`design`、`operations`、`life`、`general`；内置都不合适时允许一个自定义短分类（如「法务」「招聘」）。
 - `NULL` = 未分类（旧数据、管家提议等非访谈路径；模板导入保留模板带来的 `kind`，旧模板缺项仍为 `NULL`）。消费方优先看 `kind`，未分类时回退画像关键词（例如 `<coding_rules>` 的注入判断）。
-- 名片透出（2026-12-28）：`list_bots`、项目组成员名片（`<conversation_info>` 成员名片与 lead-gate 成员名册）、跨实例团队目录（`teamDirectoryBotCardSchema`）与本机名册上报（`teamLocalBotCardSchema`，`kind` 可选以兼容旧载荷）都带 `kind`。`list_bots` 对每行输出 `分类：标签（id）`（内置）/ 原样（自定义）/ `未分类`；成员名片与名册仅在非空时拼 `；分类：…`。
+- 名片透出（2026-12-28）：`list_bots`、项目组成员名片（`<conversation_info>` 成员名片与 lead-gate 成员名册）、跨实例团队目录（`teamDirectoryBotCardSchema`）与本机名册上报（`teamLocalBotCardSchema`，`kind` 可选以兼容旧载荷）都带 `kind`；跨实例契约按 `botKindSchema` 归一（trim / 1~32 字符），映射层统一 `parseBotKind`。`list_bots` 对每行输出 `分类：标签（id）`（内置）/ 原样（自定义）/ `未分类`；成员名片与名册仅在非空时拼 `；分类：…`。兼容旧团队端：桌面端名册上报遇 `INVALID_INPUT` 时去 `kind` 重试一次并记住降级（重连后重置）。
 - 访谈结束后模型不再改 `kind`；删除 Bot 时清空。
 
 ### 删除 Bot 时的数据处理

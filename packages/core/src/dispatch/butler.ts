@@ -3,6 +3,7 @@ import {
   BUTLER_PROPOSAL_FOLLOWUP_EVENT,
   ROUTE_SUGGESTION_EVENT,
   butlerProposalPayloadSchema,
+  parseBotKind,
   type Bot,
   type ButlerProposalPayload,
   type ChatModelOption,
@@ -96,6 +97,7 @@ export class ButlerHost implements ButlerToolFacade {
     for (const bot of await this.#deps.bots.listActive()) {
       if (bot.id === selfBotId || bot.setupState === 'interviewing') continue;
       if (visibility !== undefined && !(await this.#visible(bot.id, principalId))) continue;
+      const kind = parseBotKind(bot.kind);
       cards.push({
         id: bot.id,
         name: bot.name,
@@ -103,9 +105,7 @@ export class ButlerHost implements ButlerToolFacade {
         expertise: bot.profile.role.expertise,
         responsibilities: bot.profile.role.responsibilities,
         butler: bot.systemRole === 'butler',
-        ...(bot.kind !== null && bot.kind !== undefined && bot.kind.length > 0
-          ? { kind: bot.kind }
-          : {}),
+        ...(kind !== null ? { kind } : {}),
       });
     }
     const extraSource = this.#deps.extraBots;
