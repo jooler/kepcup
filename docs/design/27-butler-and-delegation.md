@@ -96,7 +96,7 @@ Onboarding / 首次进入（新用户，尚无领域 Bot）
 
 | 工具 | 作用 |
 |---|---|
-| `list_bots` | 列出用户 Bot 名片（id / name / bio / 职责摘要），只读；与 `delegate_to_bot` 同注册范围（所有 Bot） |
+| `list_bots` | 列出用户 Bot 名片（id / name / 分类 / bio / 职责摘要），只读；与 `delegate_to_bot` 同注册范围（所有 Bot） |
 | `propose_bot` | 提议新建一个领域 Bot → 审批卡（D88 起每个 Bot 可带可选 `model`：可用模型列表里的 ref，不填 = 跟随设置默认） |
 | `propose_bots` | 提议一组（3–5 个）领域 Bot → 批量审批卡（同上可带 `model`） |
 | `propose_project` | 提议建项目组（名、目标、负责人、成员）→ 审批卡（卡上可改负责人） |
@@ -105,7 +105,7 @@ Onboarding / 首次进入（新用户，尚无领域 Bot）
 | `inspect_bot_assets` | D88：只读盘点某个 Bot 名下的资产（模型 / 连接应用 / MCP / 邮箱 / 定时任务）与可用模型列表，见 [37 §4.1](37-bot-asset-handover.md#41-inspect_bot_assets只读) |
 | `propose_handover` | D88：把 A 的资产与职责长期交给已有或新建的 B → 移交卡（`bot_handover`），用户逐项勾选确认后宿主确定性执行，见 [37 §4.2](37-bot-asset-handover.md#42-propose_handover)。P0 仅管家注册；P1 起普通 Bot 的对话轮也注册（只能交出自己的、目标只能是已有 Bot） |
 
-普通领域 Bot **默认不**暴露 `propose_*` / `suggest_route`（避免人人建队）；`delegate_to_bot` 首期：**管家与普通 Bot 默认都开，且都是单跳**。委派目标从哪来：非项目组对话的提示词里目前没有任何其他 Bot 的名单（成员名片只在项目组注入），普通 Bot 不知道 B 的 `bot_id`——所以**只读的 `list_bots` 与 `delegate_to_bot` 一起注册**给所有 Bot（返回名片：id / name / bio / 职责摘要，不含 Profile 其它内容），不往每个 Bot 的系统提示里塞通讯录。
+普通领域 Bot **默认不**暴露 `propose_*` / `suggest_route`（避免人人建队）；`delegate_to_bot` 首期：**管家与普通 Bot 默认都开，且都是单跳**。委派目标从哪来：非项目组对话的提示词里目前没有任何其他 Bot 的名单（成员名片只在项目组注入），普通 Bot 不知道 B 的 `bot_id`——所以**只读的 `list_bots` 与 `delegate_to_bot` 一起注册**给所有 Bot（返回名片：id / name / 分类 / bio / 职责摘要，不含 Profile 其它内容），不往每个 Bot 的系统提示里塞通讯录。
 
 ### 2.4 路由策略
 
@@ -338,7 +338,8 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 - 阶段一可见性（安全必修）：core 新增通用窄缝 `botVisibility(botId, principalId)`——团队端注入 `canSeeBotInRoster`，`list_bots` 与 `delegate_to_bot / relay_to_bot / message_bot` 目标校验、投递前读取按运行 `principalId` 过滤；不可见与「不存在」同错，主体为空 fail-closed。
 - 桌面端 `list_bots` 实时拉取各已启用团队连接的可见 Bot 合并（端口 B `teamDirectory.listBots` → 主进程调 `bots.list`，服务端已按成员过滤），卡片带来源服务器名。
-- 反向发现：桌面主进程在团队连接连上（及本地 Bot 增删改 debounce 500ms）调 `team.bots.localBots.report` 上报 active 名片（≤200 个，仅公开字段）；团队端 `LocalBotRoster` 只存进程内存，按 `memberId + connectionId` 隔离，连接断开即删，单连接上报 1s 节流；`extraBots` 缝只按当前 run 的 `principalId` 返回该成员名册（主体为空 fail-closed），卡片 `source='本机'` / `server='local'`；同成员多连接同一 botId 去重展示一条、路由到最近上报连接。
+- 反向发现：桌面主进程在团队连接连上（及本地 Bot 增删改 debounce 500ms）调 `team.bots.localBots.report` 上报 active 名片（≤200 个，仅公开字段含 `kind`）；团队端 `LocalBotRoster` 只存进程内存，按 `memberId + connectionId` 隔离，连接断开即删，单连接上报 1s 节流；`extraBots` 缝只按当前 run 的 `principalId` 返回该成员名册（主体为空 fail-closed），卡片 `source='本机'` / `server='local'`；同成员多连接同一 botId 去重展示一条、路由到最近上报连接。
+- 名片分类透传（2026-12-28）：`kind` 随名片贯穿全链路——本机 `list_bots` 与项目组成员名片 / lead-gate 名册直接读 `bot.kind`；团队目录 `teamDirectoryBotCardSchema` 与上报契约 `teamLocalBotCardSchema`（strictObject）均加可选 `kind`（旧载荷不带仍合法），`start.ts` 上报快照、团队端 `toDirectoryCard` / `sameCard`（`kind` 变化触发 onChange）、桌面 `team-servers.ts` 映射、`facade.ts` 映射均拷贝 `kind`。
 
 **正向链路：本地 Bot → 团队 Bot（步骤 4 / 5）**
 

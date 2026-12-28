@@ -3575,6 +3575,7 @@ export class Orchestrator {
         name: bot.profile.identity.name || bot.name,
         bio: bot.bio,
         role: bot.profile.role.responsibilities,
+        kind: bot.kind ?? null,
         ...(botId === leadBotId ? { isLead: true } : {}),
       });
     }

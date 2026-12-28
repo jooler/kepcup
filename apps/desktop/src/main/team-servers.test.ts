@@ -139,7 +139,11 @@ function jsonResponse(
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** 团队目录测试：一个合法的团队 Bot（botsListOutputSchema）。 */
-function teamBotFixture(id: string, name: string, options: { butler?: boolean } = {}) {
+function teamBotFixture(
+  id: string,
+  name: string,
+  options: { butler?: boolean; kind?: string } = {},
+) {
   return {
     id,
     name,
@@ -154,6 +158,7 @@ function teamBotFixture(id: string, name: string, options: { butler?: boolean } 
     },
     status: 'active',
     ...(options.butler === true ? { systemRole: 'butler' } : {}),
+    ...(options.kind !== undefined ? { kind: options.kind } : {}),
     createdAt: 1,
     updatedAt: 1,
   };
@@ -999,7 +1004,7 @@ describe('listVisibleBots（跨实例 Bot 发现）', () => {
       JSON.stringify({
         t: 's',
         i: frames.get(URL_A)!.i,
-        r: { bots: [teamBotFixture('bot_team_1', '团队甲')] },
+        r: { bots: [teamBotFixture('bot_team_1', '团队甲', { kind: 'coding' })] },
       }),
     );
     // B 服务器返回错误（如某方法不可用）→ 降级为空，不影响 A。
@@ -1019,6 +1024,7 @@ describe('listVisibleBots（跨实例 Bot 发现）', () => {
         expertise: '专长',
         responsibilities: '职责',
         butler: false,
+        kind: 'coding',
         source: '团队A',
         server: aHash,
       },

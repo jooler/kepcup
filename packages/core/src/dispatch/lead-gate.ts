@@ -1,6 +1,12 @@
 import { Type } from 'typebox';
 import { z } from 'zod';
-import { ROUTING_ROUTE_TARGETS_MAX, type Bot, type Message } from '@kepcup/shared';
+import {
+  ROUTING_ROUTE_TARGETS_MAX,
+  botKindLabel,
+  isBotKindPresetId,
+  type Bot,
+  type Message,
+} from '@kepcup/shared';
 import { isTaskInterimProgress, renderMessageLine } from '../agent/context/conversation.js';
 import type { LlmRouter } from '../agent/llm-router.js';
 import type { AgentEngine } from '../agent/types.js';
@@ -232,7 +238,7 @@ async function buildGateUserMessage(input: {
       .join('\n');
   const rosterLines = input.roster.map(
     (bot) =>
-      `- ${bot.id} ${bot.profile.identity.name || bot.name}；擅长：${bot.profile.role.expertise || '（未填写）'}；职责：${bot.profile.role.responsibilities || '（未填写）'}`,
+      `- ${bot.id} ${bot.profile.identity.name || bot.name}${bot.kind ? `；分类：${botKindLabel(bot.kind)}${isBotKindPresetId(bot.kind) ? `（${bot.kind}）` : ''}` : ''}；擅长：${bot.profile.role.expertise || '（未填写）'}；职责：${bot.profile.role.responsibilities || '（未填写）'}`,
   );
   const continuationLine =
     input.continuation === null

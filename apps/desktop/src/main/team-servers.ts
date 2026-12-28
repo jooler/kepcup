@@ -469,6 +469,9 @@ export class TeamServers {
             expertise: bot.profile.role.expertise,
             responsibilities: bot.profile.role.responsibilities,
             butler: bot.systemRole === 'butler',
+            ...(bot.kind !== null && bot.kind !== undefined && bot.kind.length > 0
+              ? { kind: bot.kind }
+              : {}),
             source,
             server: serverHash,
           }));

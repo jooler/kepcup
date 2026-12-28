@@ -26,6 +26,24 @@ describe('teamDirectory port-B facade', () => {
     expect(call).toHaveBeenCalledWith('teamDirectory.listBots', undefined);
   });
 
+  it('映射拷贝可选 kind（有则带、缺省省略）', async () => {
+    const rpc = createTeamDirectoryHostRpc();
+    rpc.bind({
+      call: vi.fn(async () => ({
+        bots: [
+          { ...CARD, id: 'bot_a', kind: 'coding' },
+          { ...CARD, id: 'bot_b' },
+          { ...CARD, id: 'bot_c', kind: null },
+        ],
+      })),
+      rejectPending: vi.fn(),
+    });
+    const cards = await rpc.listBots();
+    expect(cards[0]).toMatchObject({ id: 'bot_a', kind: 'coding' });
+    expect(cards[1]).not.toHaveProperty('kind');
+    expect(cards[2]).not.toHaveProperty('kind');
+  });
+
   it('输出不符合契约时抛 TEAM_DIRECTORY_ERROR', async () => {
     const rpc = createTeamDirectoryHostRpc();
     rpc.bind({

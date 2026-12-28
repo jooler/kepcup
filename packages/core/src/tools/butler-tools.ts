@@ -3,6 +3,8 @@ import {
   BUTLER_ROUTINES_PER_BOT_MAX,
   PROPOSE_BOTS_MAX,
   PROPOSE_BOTS_MIN,
+  botKindLabel,
+  isBotKindPresetId,
   type ButlerProposalPayload,
   type ButlerProposedBot,
   type ButlerProposedRoutine,
@@ -27,6 +29,8 @@ export interface BotCardLine {
   expertise: string;
   responsibilities: string;
   butler: boolean;
+  /** Bot 分类（bot.kind）；缺省 / 空 = 未分类（旧夹具兼容）。 */
+  kind?: string;
   /** 团队来源显示名（宿主额外来源的卡片）；本地 Bot 不带。 */
   source?: string;
   /** 寻址键（团队服务器 hash 或 `'local'`）；本地 Bot 不带。 */
@@ -200,6 +204,12 @@ function submitted(result: { ok: boolean; message: string }): ToolResult {
     : { ok: false, content: result.message, errorCode: 'INVALID_INPUT' };
 }
 
+/** 名片分类文案：内置分类给标签 + id，自定义分类原样，空 = 未分类。 */
+function formatCardKind(kind: string | undefined): string {
+  if (kind === undefined || kind.length === 0) return '未分类';
+  return `${botKindLabel(kind)}${isBotKindPresetId(kind) ? `（${kind}）` : ''}`;
+}
+
 /** `list_bots`：所有 Bot 都注册（只读名片）。 */
 export function buildListBotsTool(input: {
   identity: RunIdentity;
@@ -212,14 +222,14 @@ export function buildListBotsTool(input: {
   const listBots: ToolDefinition<Record<string, never>> = {
     name: 'list_bots',
     description:
-      '列出用户通讯录里的其他员工名片（id、名字、简介、擅长、职责），只读。需要知道某个员工的 bot_id、或判断某件事该交给谁时使用；不要凭记忆编造 bot_id。',
+      '列出用户通讯录里的其他员工名片（id、名字、分类、简介、擅长、职责），只读。需要知道某个员工的 bot_id、或按分类 / 专长判断某件事该交给谁时使用；不要凭记忆编造 bot_id。',
     parameters: Type.Object({}, { additionalProperties: false }),
     execute: async () => {
       const cards = await butler.listBots(identity.botId ?? '', principalId);
       if (cards.length === 0) return { ok: true, content: '通讯录里还没有其他员工。' };
       const lines = cards.map(
         (card) =>
-          `- ${card.id} | ${card.name}${card.butler ? '（管家）' : ''}${card.source ? `（来源：${card.source}）` : ''}${card.server ? ` | server=${card.server}` : ''} | ${card.bio || '（无简介）'} | 擅长：${card.expertise || '（未填写）'} | 职责：${card.responsibilities || '（未填写）'}`,
+          `- ${card.id} | ${card.name}${card.butler ? '（管家）' : ''}${card.source ? `（来源：${card.source}）` : ''}${card.server ? ` | server=${card.server}` : ''} | 分类：${formatCardKind(card.kind)} | ${card.bio || '（无简介）'} | 擅长：${card.expertise || '（未填写）'} | 职责：${card.responsibilities || '（未填写）'}`,
       );
       return { ok: true, content: `通讯录（${cards.length} 个员工）：\n${lines.join('\n')}` };
     },

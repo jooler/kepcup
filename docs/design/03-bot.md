@@ -49,7 +49,7 @@ runtime:     { model, light_model, network_policy, budget,
 - Bot 对自己的新认识写入自己记忆中的“自我笔记”。
 - Bot 可以提出 Profile 修改建议（`propose_profile_change` 提交审批卡，非阻塞；字段限白名单 `PROFILE_CHANGE_FIELDS`，用户批准后自动写入生效）。
 - 用户明确纠正 Bot 的语气、职责、专长或性格时（如「你太啰嗦了」「这不是你该管的事」「你懂这个」），Bot 应**主动**提议对应字段的修改（D98）：提议必须引用用户原话作为依据（reason 里写出处），一次只提议被纠正涉及的字段、不趁机改别的；用户没有纠正就不要提，同一话题只提议一次，被拒绝或未响应后不再重提。白名单与审批卡路径不变，不新增任何能改平台规则的工具。这条只写在**对话轮**的平台规则里（用户在对话轮发话、提交非阻塞）；任务 / 外部智能体里用户不在场、提交会阻塞到用户决定，仍是被动措辞。
-- 其他 Bot 只能看到名片：`name`、`bio`、职责。
+- 其他 Bot 只能看到名片：`name`、`bio`、职责、分类（`kind`）。
 
 ## 生命周期
 
@@ -70,6 +70,7 @@ runtime:     { model, light_model, network_policy, budget,
 - 顶层字段（0059），与 Profile、`system_role` 都不是同一层：初始化访谈中由 LLM 根据用户回答通过 `save_profile` 的 `kind` 参数设置。
 - 内置分类是稳定 id（`shared/domain/bot-kind.ts`）：`coding`（编程与开发）、`writing`、`data`、`marketing`、`research`、`design`、`operations`、`life`、`general`；内置都不合适时允许一个自定义短分类（如「法务」「招聘」）。
 - `NULL` = 未分类（旧数据、管家提议等非访谈路径；模板导入保留模板带来的 `kind`，旧模板缺项仍为 `NULL`）。消费方优先看 `kind`，未分类时回退画像关键词（例如 `<coding_rules>` 的注入判断）。
+- 名片透出（2026-12-28）：`list_bots`、项目组成员名片（`<conversation_info>` 成员名片与 lead-gate 成员名册）、跨实例团队目录（`teamDirectoryBotCardSchema`）与本机名册上报（`teamLocalBotCardSchema`，`kind` 可选以兼容旧载荷）都带 `kind`。`list_bots` 对每行输出 `分类：标签（id）`（内置）/ 原样（自定义）/ `未分类`；成员名片与名册仅在非空时拼 `；分类：…`。
 - 访谈结束后模型不再改 `kind`；删除 Bot 时清空。
 
 ### 删除 Bot 时的数据处理

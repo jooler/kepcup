@@ -91,6 +91,7 @@ class DeferredTeamDirectoryRpc implements DeferredTeamDirectoryHostRpc {
       expertise: bot.expertise,
       responsibilities: bot.responsibilities,
       butler: bot.butler,
+      ...(bot.kind !== null && bot.kind !== undefined ? { kind: bot.kind } : {}),
       source: bot.source,
       server: bot.server,
     }));

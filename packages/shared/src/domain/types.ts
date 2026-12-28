@@ -417,6 +417,8 @@ export interface BotCard {
   name: string;
   bio: string;
   role: string;
+  /** Bot 分类（domain/bot-kind.ts）；null / 缺省 = 未分类。 */
+  kind?: string | null;
   /** D92 T1a: true on the project lead's card inside a project conversation. */
   isLead?: boolean;
 }

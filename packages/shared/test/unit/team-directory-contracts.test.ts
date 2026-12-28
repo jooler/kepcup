@@ -46,6 +46,15 @@ describe('teamDirectory contracts（跨实例 Bot 发现）', () => {
     expect(teamDirectoryListBotsOutputSchema.safeParse({ bots: 'nope' }).success).toBe(false);
   });
 
+  it('名片 kind：可选透传；旧载荷（无 kind）合法；超 32 字符拒绝', () => {
+    expect(teamDirectoryBotCardSchema.safeParse(CARD).success).toBe(true);
+    expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, kind: 'coding' }).success).toBe(true);
+    expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, kind: null }).success).toBe(true);
+    expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, kind: 'x'.repeat(33) }).success).toBe(
+      false,
+    );
+  });
+
   it('端口 B 方法已注册：名称在 TEAM_DIRECTORY_RPC_METHODS / rpcMethodSchemas，不进渲染层 APP_METHODS', () => {
     expect(TEAM_DIRECTORY_RPC_METHODS).toEqual([
       'teamDirectory.listBots',
@@ -207,6 +216,19 @@ describe('teamDirectory contracts（跨实例 Bot 发现）', () => {
     expect(teamLocalBotsReportInputSchema.safeParse({ revision: 1, bots: [bot] }).success).toBe(
       true,
     );
+    // kind 可选：带 kind 合法，旧载荷不带仍合法（strictObject 兼容）；超 32 字符拒绝。
+    expect(
+      teamLocalBotsReportInputSchema.safeParse({
+        revision: 1,
+        bots: [{ ...bot, kind: 'coding' }],
+      }).success,
+    ).toBe(true);
+    expect(
+      teamLocalBotsReportInputSchema.safeParse({
+        revision: 1,
+        bots: [{ ...bot, kind: 'x'.repeat(33) }],
+      }).success,
+    ).toBe(false);
     expect(
       teamLocalBotsReportInputSchema.safeParse({ revision: 1, bots: [bot], memberId: 'mbr_1' })
         .success,

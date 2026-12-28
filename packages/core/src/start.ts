@@ -5931,6 +5931,9 @@ function createPlatformMethods(services: CoreServices): Record<string, RpcMethod
               expertise: trim(bot.profile.role.expertise),
               responsibilities: trim(bot.profile.role.responsibilities),
               butler: bot.systemRole === 'butler',
+              ...(bot.kind !== null && bot.kind !== undefined && bot.kind.length > 0
+                ? { kind: bot.kind }
+                : {}),
             })),
         };
       },
