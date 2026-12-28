@@ -118,6 +118,11 @@ export interface SettingsRunContext {
   triggerFromUser: boolean;
   isProject: boolean;
   isButler: boolean;
+  /**
+   * 分组负责人（分组大管家）能否管理某个目标 Bot（同 `kind`、两侧 active、非管家…）：
+   * 与 `BotsService.canManageGroupMember` 同口径。缺省 = 不能（非负责人 / 精简测试夹具）。
+   */
+  canManageGroupMember?: ((targetBotId: string) => boolean | Promise<boolean>) | undefined;
   /** 本 run 已调用过读取不可信内容的工具（随 run 推进而变；触发批带附件时一开始就为真）。 */
   touchedUntrusted: () => boolean;
   /**
@@ -262,14 +267,21 @@ export class SettingsCatalogHost {
       adapter.needsSensitiveInput !== undefined
         ? await adapter.needsSensitiveInput(item, proposed ?? {}, snapshot)
         : sensitiveFieldNames(item).some((name) => snapshot.secrets[name] !== true);
+    const targetsOtherBot = item.scope === 'bot' && target.botId !== null && target.botId !== botId;
+    const isGroupLeaderForTarget =
+      targetsOtherBot &&
+      target.botId !== null &&
+      ctx.canManageGroupMember !== undefined &&
+      (await ctx.canManageGroupMember(target.botId)) === true;
     const modeCtx: SettingModeContext = {
       triggerReason: ctx.triggerReason,
       triggerFromUser: ctx.triggerFromUser,
       runTouchedUntrusted: ctx.externalEngine === true || ctx.touchedUntrusted(),
       tainted,
       isProject: ctx.isProject,
-      targetsOtherBot: item.scope === 'bot' && target.botId !== null && target.botId !== botId,
+      targetsOtherBot,
       isButler: ctx.isButler,
+      isGroupLeaderForTarget,
       loopType: ctx.identity.loopType as SharedLoopType,
       needsSensitiveInput,
       ...(proposed !== null && adapter.valuesWiden !== undefined
@@ -349,9 +361,14 @@ export class SettingsCatalogHost {
     }
     const target = await this.#targetFor(item, ctx, botId);
     if (item.scope === 'bot' && target.botId !== ctx.identity.botId) {
-      // 别的 Bot 的配置：普通 Bot 不能看（同 settings_change 的 other-bot-refused）；管家能看的
-      // 与它能出的卡一致（脱敏后的当前值）。
-      if (!ctx.isButler) {
+      // 别的 Bot 的配置：普通 Bot 不能看（同 settings_change 的 other-bot-refused）；管家与
+      // 同组分组负责人能看的与它们能出的卡一致（脱敏后的当前值）。
+      const canReadOther =
+        ctx.isButler ||
+        (target.botId !== null &&
+          ctx.canManageGroupMember !== undefined &&
+          (await ctx.canManageGroupMember(target.botId)) === true);
+      if (!canReadOther) {
         return {
           ok: false,
           content: '只能查看你自己的配置；别的员工的配置请交给管家或用户。',

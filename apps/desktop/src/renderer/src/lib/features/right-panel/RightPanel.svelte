@@ -15,6 +15,7 @@
   import type { BotProfile, GitStatusResult } from '@kepcup/shared';
   import { t, errorText, type MessageKey } from '$lib/i18n';
   import { connections } from '$lib/rpc/connections.svelte';
+  import { core } from '$lib/rpc/client.svelte';
   import { motionMs, MOTION } from '$lib/motion';
   import { toast } from 'svelte-sonner';
   import { shell } from '$lib/stores/shell.svelte';
@@ -437,6 +438,57 @@
    * 之外，客户端也按同一规则隐藏整行（B-3 惯例）。
    */
   const teamConversation = $derived(teamContext.active || chat.currentSource !== 'local');
+  /**
+   * 同分组（同 `kind`）里另一个正在生效的分组负责人名字：非空时右栏开关旁提示
+   * 「开启将替换它」。数据来自通讯录（`bot.updated` 维护）。
+   */
+  const otherGroupLeaderName = $derived.by(() => {
+    if (bot === null || bot.groupLeader === true) return null;
+    const kind = bot.kind ?? null;
+    if (kind === null) return null;
+    const other = contacts.bots.find(
+      (entry) =>
+        entry.id !== bot.id &&
+        entry.status === 'active' &&
+        entry.groupLeader === true &&
+        (entry.kind ?? null) === kind,
+    );
+    return other?.name ?? null;
+  });
+
+  async function setGroupLeader(enabled: boolean): Promise<void> {
+    if (bot === null) return;
+    try {
+      await core.call('bots.setGroupLeader', { id: bot.id, enabled });
+      toast.success(
+        enabled
+          ? t('rightPanel.groupLeader.toastOn', { name: bot.name })
+          : t('rightPanel.groupLeader.toastOff', { name: bot.name }),
+      );
+    } catch (error) {
+      toast.error(
+        errorText(
+          (error as { code?: string } | undefined)?.code,
+          t('rightPanel.groupLeader.toastFailed'),
+        ),
+      );
+    }
+  }
+
+  async function setBotKind(kind: string | null): Promise<void> {
+    if (bot === null) return;
+    try {
+      await core.call('bots.kind.set', { id: bot.id, kind });
+      toast.success(t('rightPanel.botKind.saved'));
+    } catch (error) {
+      toast.error(
+        errorText(
+          (error as { code?: string } | undefined)?.code,
+          t('rightPanel.botKind.saveFailed'),
+        ),
+      );
+    }
+  }
   // 成员面 Bot 清单自足加载：键只取对话身份与团队态（不依赖切片内容，避免
   // 「加载 → 切片更新 → 重触发」回环）。
   $effect(() => {
@@ -1061,6 +1113,12 @@
                 teamWorkdir={teamWorkdirRow}
                 onOpenTeamWorkdir={openTeamWorkdir}
                 deletable={removeAction.kind !== 'hidden'}
+                kind={bot?.kind ?? null}
+                groupLeader={bot?.groupLeader === true}
+                isButler={bot?.systemRole === 'butler'}
+                {otherGroupLeaderName}
+                onSetGroupLeader={setGroupLeader}
+                onChangeKind={setBotKind}
                 view={detail === null ? 'home' : 'details'}
                 onOpenDetails={() => {
                   detailReturnToDetails = false;

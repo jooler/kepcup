@@ -79,6 +79,8 @@ export interface MemoryToolFacade {
     changes: Array<{ field: string; value: string }>,
     reason: string,
     signal: AbortSignal,
+    /** 分组负责人 / 管家代成员提议时的目标 Bot id；缺省 = 自己。 */
+    targetBotId?: string,
   ): Promise<{ approved: boolean; note: string }>;
   /**
    * Non-blocking `profile_change` for supervisor turns (D75 审查 M4): submits
@@ -89,6 +91,8 @@ export interface MemoryToolFacade {
     identity: RunIdentity,
     changes: Array<{ field: string; value: string }>,
     reason: string,
+    /** 分组负责人 / 管家代成员提议时的目标 Bot id；缺省 = 自己。 */
+    targetBotId?: string,
   ): void;
   /** Trigger messages of the current run (evidence for explicit writes). */
   triggerMessages(): Message[];
@@ -391,17 +395,24 @@ export function buildMemoryTools(input: {
   const proposeProfileChange: ToolDefinition<{
     changes: Array<{ field: string; value: string }>;
     reason: string;
+    bot_id?: string;
   }> = {
     name: 'propose_profile_change',
     description:
       identity.loopType === 'turn'
-        ? `向用户提出修改你自己 Profile 的建议（名字、简介、性格、语气、职责等），用户批准后写入。field 只能是：${PROFILE_CHANGE_FIELD_LIST}。提交后立即返回，不等待用户决定；用户决定后宿主会通知你结果。`
-        : `向用户提出修改你自己 Profile 的建议（名字、简介、性格、语气、职责等），用户批准后写入。field 只能是：${PROFILE_CHANGE_FIELD_LIST}。执行会等待用户决定。`,
+        ? `向用户提出修改 Profile 的建议（名字、简介、性格、语气、职责等），用户批准后写入。field 只能是：${PROFILE_CHANGE_FIELD_LIST}。缺省改的是你自己；分组负责人 / 管家可带 bot_id 修改本分区成员 / 其他成员的 Profile（同组负责人、管家可用，其他人传 bot_id 会被拒）。提交后立即返回，不等待用户决定；用户决定后宿主会通知你结果。`
+        : `向用户提出修改 Profile 的建议（名字、简介、性格、语气、职责等），用户批准后写入。field 只能是：${PROFILE_CHANGE_FIELD_LIST}。缺省改的是你自己；分组负责人 / 管家可带 bot_id 修改本分区成员 / 其他成员的 Profile（同组负责人、管家可用，其他人传 bot_id 会被拒）。执行会等待用户决定。`,
     parameters: Type.Object({
       changes: Type.Array(Type.Object({ field: Type.String(), value: Type.String() }), {
         description: '要修改的字段与新值',
       }),
       reason: Type.String({ description: '建议原因，会展示给用户' }),
+      bot_id: Type.Optional(
+        Type.String({
+          description:
+            '要修改的员工 bot_id（分组负责人修改本组成员 / 管家修改其他成员时填；缺省 = 你自己）',
+        }),
+      ),
     }),
     execute: async (params, toolCtx) => {
       const ctx = requireConversation();
@@ -421,6 +432,7 @@ export function buildMemoryTools(input: {
         return { ok: false, content: normalized.content, errorCode: 'INVALID_INPUT' };
       }
       const changes = normalized.changes;
+      const targetBotId = params.bot_id?.trim() || undefined;
       // D75 审查 M4: a turn never parks on the user's decision — that would
       // hold the (bot, conversation) mailbox. Submit and move on.
       if (identity.loopType === 'turn') {
@@ -431,7 +443,17 @@ export function buildMemoryTools(input: {
             errorCode: 'NOT_SUPPORTED',
           };
         }
-        memory.submitProfileChange(identity, changes, params.reason);
+        try {
+          memory.submitProfileChange(identity, changes, params.reason, targetBotId);
+        } catch (error) {
+          if (error instanceof AppError && error.code === 'INVALID_INPUT') {
+            return { ok: false, content: error.message, errorCode: 'INVALID_INPUT' };
+          }
+          if (error instanceof AppError && error.code === 'NOT_FOUND') {
+            return { ok: false, content: error.message, errorCode: 'NOT_FOUND' };
+          }
+          throw error;
+        }
         return {
           ok: true,
           content:
@@ -444,6 +466,7 @@ export function buildMemoryTools(input: {
           changes,
           params.reason,
           toolCtx.signal,
+          targetBotId,
         );
         if (outcome.approved) {
           return { ok: true, content: `用户已批准 Profile 修改并写入。${outcome.note}` };
@@ -456,6 +479,12 @@ export function buildMemoryTools(input: {
       } catch (error) {
         if (error instanceof AppError && error.code === 'APPROVAL_DENIED') {
           return { ok: false, content: '用户拒绝或取消了该建议。', errorCode: 'APPROVAL_DENIED' };
+        }
+        if (error instanceof AppError && error.code === 'INVALID_INPUT') {
+          return { ok: false, content: error.message, errorCode: 'INVALID_INPUT' };
+        }
+        if (error instanceof AppError && error.code === 'NOT_FOUND') {
+          return { ok: false, content: error.message, errorCode: 'NOT_FOUND' };
         }
         throw error;
       }

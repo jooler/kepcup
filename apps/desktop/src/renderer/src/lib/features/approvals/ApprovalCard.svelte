@@ -7,6 +7,7 @@
     computerControlApprovalPayloadSchema,
     describeScheduleWhen,
     egressApprovalPayloadSchema,
+    groupLeaderActionApprovalPayloadSchema,
     mailSendApprovalPayloadSchema,
     skillImportApprovalPayloadSchema,
     skillPresetApprovalPayloadSchema,
@@ -28,6 +29,7 @@
     Plug,
     AlertTriangle,
     Users,
+    Crown,
     Bot,
     Globe,
   } from '@lucide/svelte';
@@ -603,6 +605,13 @@
     return `${Math.max(1, Math.round(bytes / 1024))}KB`;
   }
 
+  // 分组负责人（分组大管家）跨成员写操作的确认卡。
+  const groupLeaderAction = $derived.by(() => {
+    if (approval.kind !== 'group_leader_action') return null;
+    const parsed = groupLeaderActionApprovalPayloadSchema.safeParse(approval.payload);
+    return parsed.success ? parsed.data : null;
+  });
+
   // P08 skill_import payload: source / commit / scan results (兼容性、依赖、风险).
   const skillImport = $derived.by(() => {
     if (approval.kind !== 'skill_import') return null;
@@ -673,7 +682,9 @@
                                   : t('approvals.butlerTeamTitle')
                               : approval.kind === 'worktree_apply'
                                 ? t('approvals.worktreeApplyTitle')
-                                : t('approvals.commandTitle'),
+                                : approval.kind === 'group_leader_action'
+                                  ? t('approvals.groupLeaderTitle')
+                                  : t('approvals.commandTitle'),
   );
 </script>
 
@@ -846,6 +857,8 @@
         {:else}<Bot class="size-4 text-amber-600" aria-hidden="true" />{/if}
       {:else if approval.kind === 'worktree_apply'}
         <ShieldAlert class="size-4 text-amber-600" aria-hidden="true" />
+      {:else if approval.kind === 'group_leader_action'}
+        <Crown class="size-4 text-amber-600" aria-hidden="true" />
       {:else}
         <TerminalSquare class="size-4 text-amber-600" aria-hidden="true" />
       {/if}
@@ -1796,6 +1809,32 @@
       >
         {t('ssh.approval.sftpPending')}
       </p>
+    {:else if approval.kind === 'group_leader_action' && groupLeaderAction !== null}
+      <!-- 分组负责人跨成员写操作（建 / 删成员、改工作目录 / 插件）：仅展示载荷摘要，
+           批准后由 core 确定性执行。 -->
+      <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1" data-testid="approval-group-leader">
+        <span class="text-muted-foreground">{t('approvals.groupLeaderAction')}</span>
+        <span class="break-all" data-testid="approval-group-leader-summary">
+          {groupLeaderAction.summary}
+        </span>
+        {#if groupLeaderAction.targetBotName.length > 0}
+          <span class="text-muted-foreground">{t('approvals.groupLeaderTarget')}</span>
+          <span class="break-all" data-testid="approval-group-leader-target">
+            {groupLeaderAction.targetBotName}{#if groupLeaderAction.targetBotId !== undefined}
+              （{groupLeaderAction.targetBotId}）{/if}
+          </span>
+        {/if}
+      </div>
+      {#if groupLeaderAction.details.length > 0}
+        <ul
+          class="mt-2 max-h-40 list-inside list-disc overflow-auto rounded bg-muted/50 px-2 py-1 text-xs"
+          data-testid="approval-group-leader-details"
+        >
+          {#each groupLeaderAction.details as line (line)}
+            <li class="break-all">{line}</li>
+          {/each}
+        </ul>
+      {/if}
     {:else}
       <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
         <span class="text-muted-foreground">{t('approvals.command')}</span>

@@ -41,6 +41,12 @@ const main: SchemaDef = {
         { name: 'avatar_mask', type: 'text' },
         { name: 'avatar_padding', type: 'int' },
         { name: 'accent_color', type: 'text' },
+        {
+          name: 'group_leader',
+          type: 'bool01',
+          notNull: true,
+          default: { kind: 'literal', value: 0 },
+        },
       ],
       indexes: [
         {
@@ -48,6 +54,12 @@ const main: SchemaDef = {
           columns: ['system_role'],
           unique: true,
           where: "system_role = 'butler' AND status = 'active'",
+        },
+        {
+          name: 'bots_one_active_group_leader',
+          columns: ['kind'],
+          unique: true,
+          where: "group_leader = 1 AND status = 'active'",
         },
       ],
     },
@@ -573,7 +585,7 @@ CREATE TRIGGER messages_touch_updated_at
           type: 'text',
           notNull: true,
           check:
-            "kind IN ('access', 'unsandboxed', 'command', 'git_remote', 'environment', 'skill_import', 'profile_change', 'skill_preset', 'mcp_tool', 'butler_proposal', 'agent_tool', 'egress', 'mail_send', 'bot_handover', 'computer_control', 'worktree_apply', 'ssh_exec', 'ssh_sftp')",
+            "kind IN ('access', 'unsandboxed', 'command', 'git_remote', 'environment', 'skill_import', 'profile_change', 'skill_preset', 'mcp_tool', 'butler_proposal', 'agent_tool', 'egress', 'mail_send', 'bot_handover', 'computer_control', 'worktree_apply', 'ssh_exec', 'ssh_sftp', 'group_leader_action')",
         },
         { name: 'bot_id', type: 'text' },
         { name: 'conversation_id', type: 'text' },

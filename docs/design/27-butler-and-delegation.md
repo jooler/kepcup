@@ -22,6 +22,8 @@
 
 决策：D70（Butler）、D71（A→B 委派；v2 消息面见 D113）。执行方案见 [todo/butler-and-delegation.md](../../todo/butler-and-delegation.md)。
 
+> **与分组负责人（分组大管家）的区别**（2026-12-28，见 [03](03-bot.md#分组负责人分组大管家)）：分组负责人是 `bot.kind` 分类内的维护角色（`bots.group_leader`），不是 `system_role`、也不是项目负责人；不能用管家工具（`propose_*` / `suggest_route` 仍仅管家），也没有任何设置 / 更换负责人的工具（负责人只能用户在右栏开关操作）。两者都可对成员的 Profile 提议修改（`propose_profile_change` 带 `bot_id` 仅允许管家或同组负责人）与用 `settings_*` 读 / 改成员级设置；分组负责人额外有本组成员的新建 / 删除 / 工作目录 / 插件工具（均 `group_leader_action` 确认卡）。
+
 相关：D4（Bot 间 `@` 触发 / 协作回合，[02-execution.md](02-execution.md)）、D48/D54（消息可见性）、D58（对话内设置 / 审批卡范式，[18-inline-setup.md](18-inline-setup.md)）、D59/D60（访谈与群创建，[19-work-path-and-group-setup.md](19-work-path-and-group-setup.md)）、D66（同 Bot `delegate_task`，[23-mcp-and-subagent.md](23-mcp-and-subagent.md)）、D67（durable journal，[24-durable-execution.md](24-durable-execution.md)）、[01-conversation.md](01-conversation.md)、[03-bot.md](03-bot.md)。
 
 ## 决策

@@ -65,6 +65,7 @@ import { buildDelegateTools } from './delegate-tools.js';
 import { buildButlerTools, buildListBotsTool, type ButlerToolFacade } from './butler-tools.js';
 import { buildWorkbenchTools, type WorkbenchToolFacade } from './workbench-tools.js';
 import { buildHandoverTools, type HandoverToolFacade } from './handover-tools.js';
+import { buildGroupLeaderTools, type GroupLeaderToolFacade } from './group-leader-tools.js';
 import { buildDelegationTools, type DelegationToolFacade } from './delegation-tools.js';
 import {
   buildAskUserTool,
@@ -341,6 +342,12 @@ export interface ResponseToolDeps {
    * propose_bot / propose_project。
    */
   butler?: { host: ButlerToolFacade; isButler: boolean } | undefined;
+  /**
+   * 分组负责人（分组大管家）：present 时（且发起 Bot 是分组负责人）任务面注册
+   * create_group_member / delete_group_member / set_member_workdir /
+   * set_member_plugins / enable_member_plugin（确认卡阻塞等用户，仅任务面）。
+   */
+  groupLeader?: GroupLeaderToolFacade | undefined;
   /**
    * 工作台（D90 §6）：present 且 `butler.isButler` 时对话轮注册事项 / 备忘工具；任务与普通 Bot
    * 没有。`triggerFromUser` 是本轮的触发是否来自用户本人（settings/context.ts 同一口径，run 开始
@@ -2078,6 +2085,12 @@ export async function buildResponseTools(input: {
         ]
       : [];
 
+  // 分组负责人工具（仅任务面：确认卡阻塞等用户；没有指定 / 更换负责人的工具）
+  const groupLeaderTools =
+    deps.groupLeader !== undefined && identity.loopType === 'task'
+      ? buildGroupLeaderTools({ identity, groupLeader: deps.groupLeader })
+      : [];
+
   // 工作台工具（D90）：只给管家，只在对话轮工具面。62.11 C13：创建 / 读写
   // 的事项与备忘按当前运行主体归属；缺省（单用户）= 不带归属，行为不变。
   const workbenchTools =
@@ -2239,6 +2252,7 @@ export async function buildResponseTools(input: {
     requestEnvironment,
     ...coding,
     ...memoryTools,
+    ...groupLeaderTools,
     ...(deps.skills !== undefined ? [createSkill] : []),
     ...wikiTools,
     ...scheduleTools,

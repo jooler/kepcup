@@ -24,7 +24,7 @@ import type { CoreLogger } from '../infra/logger.js';
 import type { AppPaths } from '../infra/paths.js';
 import { estimateTokens, truncateToBudget } from '../agent/tokens.js';
 import type { MediaService, MediaUsageContext } from '../media/service.js';
-import type { BotsService } from '../domain/bots.js';
+import { canManageGroupMemberPair, type BotsService } from '../domain/bots.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import { projectScopeOf } from '../domain/project-scope.js';
 import type { MessagesService } from '../domain/messages.js';
@@ -1304,6 +1304,17 @@ export class MemoryService {
     return { retracted, proposed };
   }
 
+  /** 目标 Bot 的 Profile 修改权限（管家或同组分组负责人）。 */
+  private async canManageProfileTarget(actorId: string, targetId: string): Promise<boolean> {
+    const [actor, target] = await Promise.all([
+      this.#deps.bots.get(actorId),
+      this.#deps.bots.get(targetId),
+    ]);
+    if (actor === null || target === null) return false;
+    if (actor.status !== 'active' || target.status !== 'active') return false;
+    return actor.systemRole === 'butler' || canManageGroupMemberPair(actor, target);
+  }
+
   /**
    * Profile-domain ownership (C11): the acting principal must match the item's
    * bucket; without a principal in play the single-user bucket applies.
@@ -1314,21 +1325,60 @@ export class MemoryService {
   }
 
   /**
+   * 解析 `propose_profile_change` 的目标 Bot：缺省（未传或就是自己）= 自己；
+   * 传了别的 Bot 时要求发起者是管家，或是该目标同组的分组负责人。
+   */
+  async #resolveProfileChangeTarget(
+    identity: RunIdentity,
+    targetBotId: string | undefined,
+  ): Promise<{ targetBotId: string; targetBotName: string; crossBot: boolean }> {
+    const self = identity.botId;
+    if (self === null) throw new AppError('INVALID_INPUT', '当前执行没有 Bot 身份');
+    const trimmed = targetBotId?.trim();
+    if (trimmed === undefined || trimmed.length === 0 || trimmed === self) {
+      return { targetBotId: self, targetBotName: '', crossBot: false };
+    }
+    const actor = await this.#deps.bots.get(self);
+    if (actor === null || actor.status !== 'active') {
+      throw new AppError('INVALID_INPUT', '发起修改的员工不存在或已删除');
+    }
+    const target = await this.#deps.bots.get(trimmed);
+    if (target === null || target.status !== 'active') {
+      throw new AppError('NOT_FOUND', `员工 ${trimmed} 不存在或已删除`);
+    }
+    const allowed = actor.systemRole === 'butler' || canManageGroupMemberPair(actor, target);
+    if (!allowed) {
+      throw new AppError(
+        'INVALID_INPUT',
+        '只能修改自己的 Profile，或管理本分组成员（分组负责人 / 管家）',
+      );
+    }
+    return { targetBotId: target.id, targetBotName: target.name, crossBot: true };
+  }
+
+  /**
    * propose_profile_change (阻塞审批，docs/design/03-bot.md "以消息形式请用户
    * 确认"): parks the run until the user decides; an approved proposal is
-   * applied to the bot's own Profile immediately.
+   * applied to the target bot's Profile immediately（缺省自己；分组负责人 / 管家可传
+   * targetBotId 修改成员）。
    */
   async requestProfileChange(
     identity: RunIdentity,
     changes: Array<{ field: string; value: string }>,
     reason: string,
     signal?: AbortSignal | undefined,
+    targetBotId?: string | undefined,
   ): Promise<{ approved: boolean; note: string }> {
     const approvals = this.#deps.approvals;
     if (approvals === undefined) {
       throw new AppError('INTERNAL', '审批服务未就绪');
     }
-    const payload = profileChangeApprovalPayloadSchema.parse({ changes, reason });
+    const target = await this.#resolveProfileChangeTarget(identity, targetBotId);
+    const payload = profileChangeApprovalPayloadSchema.parse({
+      changes,
+      reason,
+      ...(target.crossBot ? { botId: target.targetBotId } : {}),
+    });
     const outcome = await approvals.request(
       identity,
       'profile_change',
@@ -1340,16 +1390,24 @@ export class MemoryService {
     if (outcome.decision !== 'approved') {
       return { approved: false, note: outcome.decision === 'denied' ? '已拒绝' : '已取消' };
     }
-    const botId = identity.botId;
-    if (botId !== null) {
-      const bot = await this.#deps.bots.get(botId);
+    const botId = target.targetBotId;
+    const applyId = botId !== null ? botId : identity.botId;
+    if (applyId !== null) {
+      const bot = await this.#deps.bots.get(applyId);
       if (bot !== null) {
         const nextProfile = applyProfileChanges(bot.profile, changes);
-        const updated = await this.#deps.bots.update(botId, nextProfile);
+        const updated = await this.#deps.bots.update(applyId, nextProfile);
         this.#deps.publish?.('bot.updated', { bot: updated });
+      } else if (target.crossBot) {
+        return { approved: true, note: `（员工 ${target.targetBotId} 已不存在，未写入）` };
       }
     }
-    return { approved: true, note: '' };
+    return {
+      approved: true,
+      note: target.crossBot
+        ? `（已写入成员「${target.targetBotName || target.targetBotId}」的 Profile）`
+        : '',
+    };
   }
 
   /**
@@ -1364,16 +1422,31 @@ export class MemoryService {
     changes: Array<{ field: string; value: string }>,
     reason: string,
     onDecided: (outcome: { approved: boolean; note: string }) => void | Promise<void>,
+    targetBotId?: string | undefined,
   ): void {
     const approvals = this.#deps.approvals;
     if (approvals?.submitNonBlocking === undefined) {
       throw new AppError('INTERNAL', '审批服务未就绪');
     }
-    const payload = profileChangeApprovalPayloadSchema.parse({ changes, reason });
+    // The target check is synchronous-safe only when it needs no DB read; do
+    // the resolution up front but throw asynchronously is NOT possible here,
+    // so run it synchronously via a pre-resolved value: callers in turns pass
+    // the already-resolved target id (or undefined). The approval handler
+    // re-checks permission below before writing.
+    const parsed = profileChangeApprovalPayloadSchema.parse({
+      changes,
+      reason,
+      ...(targetBotId !== undefined &&
+      targetBotId.trim().length > 0 &&
+      targetBotId !== identity.botId
+        ? { botId: targetBotId.trim() }
+        : {}),
+    });
+    const targetId = parsed.botId;
     approvals.submitNonBlocking(
       identity,
       'profile_change',
-      payload as Record<string, unknown>,
+      parsed as Record<string, unknown>,
       (outcome) => {
         // The approvals service hands this callback to the card and moves on
         // (the turn must not park), so the write below is detached and needs
@@ -1385,17 +1458,27 @@ export class MemoryService {
             return;
           }
           let note = '';
-          const botId = identity.botId;
+          const applyId = targetId ?? identity.botId;
           try {
-            const bot = botId !== null ? await this.#deps.bots.get(botId) : null;
-            if (bot !== null && botId !== null) {
-              const updated = await this.#deps.bots.update(
-                botId,
-                applyProfileChanges(bot.profile, changes),
-              );
-              this.#deps.publish?.('bot.updated', { bot: updated });
-            } else {
+            let allowed = true;
+            if (targetId !== undefined && identity.botId !== null) {
+              allowed = await this.canManageProfileTarget(identity.botId, targetId);
+            }
+            if (!allowed) {
+              note = '无权修改该成员的 Profile';
+            } else if (applyId === null) {
               note = '员工已不存在，未写入';
+            } else {
+              const bot = await this.#deps.bots.get(applyId);
+              if (bot !== null) {
+                const updated = await this.#deps.bots.update(
+                  applyId,
+                  applyProfileChanges(bot.profile, changes),
+                );
+                this.#deps.publish?.('bot.updated', { bot: updated });
+              } else {
+                note = '员工已不存在，未写入';
+              }
             }
           } catch (error) {
             note = `写入失败：${error instanceof Error ? error.message : String(error)}`;

@@ -283,6 +283,7 @@ import {
   butlerWelcomeText,
 } from '../domain/butler.js';
 import { ButlerHost } from './butler.js';
+import { GroupLeaderHost, type GroupLeaderLifecycle } from './group-leader.js';
 import type { HandoverToolFacade } from '../tools/handover-tools.js';
 import {
   buildEffectsBeforeInterruptSegment,
@@ -706,8 +707,15 @@ export interface OrchestratorDeps {
   botVisibility?: BotVisibilityHook;
   /** 额外 Bot 来源（`CoreServicesOptions.extraBots`）：list_bots 合并的团队等来源名片。 */
   extraBots?: ExtraBotsProvider;
-  /** 跨实例委派缝（`CoreServicesOptions.remoteDelegation`）；缺省 = 远程不可用。 */
+  /**
+   * 跨实例委派缝（`CoreServicesOptions.remoteDelegation`）；缺省 = 远程不可用。
+   */
   remoteDelegation?: RemoteDelegationSeam;
+  /**
+   * 分组负责人跨成员操作（删除成员 / 项目会话枚举）的 lifecycle 子集：start.ts 的
+   * lifecycle 在 orchestrator 之后构造，故为晚绑定访问器；缺省 = 删除操作不可用。
+   */
+  lifecycle?: (() => GroupLeaderLifecycle | undefined) | undefined;
 }
 
 /** The slice of the wiki domain the response loop consumes (owner-based since
@@ -787,6 +795,7 @@ export type OrchestratorMemoryFacade = Omit<
     changes: Array<{ field: string; value: string }>,
     reason: string,
     onDecided: (outcome: { approved: boolean; note: string }) => void,
+    targetBotId?: string,
   ): void;
   /** Compiled profile card of `principalKey` (C11; null = single-user bucket). */
   profileCardSection(
@@ -1002,6 +1011,8 @@ export class Orchestrator {
   readonly #worktreeApplySubmitted = new Set<string>();
   /** 管家提议的宿主侧（D70）：提议卡提交、确认后确定性创建 Bot / 项目组。 */
   readonly #butlerHost: ButlerHost;
+  /** 分组负责人（分组大管家）跨成员操作宿主；仅分组负责人任务面挂工具。 */
+  readonly #groupLeaderHost: GroupLeaderHost;
   /** 跨 Bot 委派的宿主侧（D71）：投递闸门、结算、取消、恢复。 */
   readonly #delegationHost: DelegationHost;
   /** D72 P5 外部 Agent 会话复用记录（agent_sessions）。 */
@@ -1313,6 +1324,18 @@ export class Orchestrator {
       },
       deliverEvent: async (botId, conversationId, event, text, options) =>
         this.deliverEventToBot(botId, conversationId, event, text, options),
+    });
+    this.#groupLeaderHost = new GroupLeaderHost({
+      bots: deps.bots,
+      conversations: deps.conversations,
+      workdirs: deps.workdirs,
+      approvals: deps.approvals,
+      logger: deps.logger,
+      publish: (event, payload) => deps.publish(event as never, payload as never),
+      lifecycle: () => deps.lifecycle?.(),
+      revokeSshForBot: async (botId) => {
+        await deps.ssh?.()?.hosts.revokeForBotCapability(botId);
+      },
     });
     this.#delegationHost = new DelegationHost({
       delegations: deps.delegations,
@@ -6257,22 +6280,28 @@ export class Orchestrator {
               memoryFacade.feedback(botId, itemId, reason, principalKey),
             forget: (botId, itemIds, principalKey) =>
               memoryFacade.forget(botId, itemIds, principalKey),
-            requestProfileChange: (ident, changes, reason, signal) =>
-              memoryFacade.requestProfileChange(ident, changes, reason, signal),
+            requestProfileChange: (ident, changes, reason, signal, targetBotId) =>
+              memoryFacade.requestProfileChange(ident, changes, reason, signal, targetBotId),
             // D75 审查 M4: a turn's proposal never waits — the user's decision
             // reaches the bot later as an internal event (next turn).
-            submitProfileChange: (ident, changes, reason) =>
-              memoryFacade.submitProfileChange(ident, changes, reason, async (outcome) => {
-                await this.deliverEventToBot(
-                  batch.botId,
-                  batch.conversationId,
-                  PROFILE_CHANGE_FOLLOWUP_EVENT,
-                  outcome.approved
-                    ? 'Profile 修改处理结果（宿主系统注入，不是用户消息）：用户批准了你的 Profile 修改建议，已写入生效。可以简短告诉用户。'
-                    : `Profile 修改处理结果（宿主系统注入，不是用户消息）：${outcome.note === '已拒绝' ? '用户没有批准你的 Profile 修改建议' : `用户批准了修改，但没能写入（${outcome.note}）`}。不要原样重复同一个提议，可以在自我笔记（self_note）里记下你的想法。`,
-                  { internal: true },
-                );
-              }),
+            submitProfileChange: (ident, changes, reason, targetBotId) =>
+              memoryFacade.submitProfileChange(
+                ident,
+                changes,
+                reason,
+                async (outcome) => {
+                  await this.deliverEventToBot(
+                    batch.botId,
+                    batch.conversationId,
+                    PROFILE_CHANGE_FOLLOWUP_EVENT,
+                    outcome.approved
+                      ? 'Profile 修改处理结果（宿主系统注入，不是用户消息）：用户批准了你的 Profile 修改建议，已写入生效。可以简短告诉用户。'
+                      : `Profile 修改处理结果（宿主系统注入，不是用户消息）：${outcome.note === '已拒绝' ? '用户没有批准你的 Profile 修改建议' : `用户批准了修改，但没能写入（${outcome.note}）`}。不要原样重复同一个提议，可以在自我笔记（self_note）里记下你的想法。`,
+                    { internal: true },
+                  );
+                },
+                targetBotId,
+              ),
             triggerMessages: () => batch.messages,
           }
         : undefined;
@@ -6316,6 +6345,9 @@ export class Orchestrator {
               triggerFromUser: fromUser,
               isProject: conv.type === 'project',
               isButler: bot.systemRole === 'butler',
+              canManageGroupMember: async (targetBotId: string) =>
+                bot.groupLeader === true &&
+                (await this.#deps.bots.canManageGroupMember(bot.id, targetBotId)),
               touchedUntrusted: () => untrusted.touched,
               // 外部智能体的原生工具不经宿主分类、会话跨 run 保留：整个 run 按不可信处理。
               externalEngine: agentId.length > 0,
@@ -6913,6 +6945,8 @@ export class Orchestrator {
               }),
           // 管家（D70）：list_bots 人人可用，提议类工具仅管家。
           butler: { host: this.#butlerHost, isButler: bot.systemRole === 'butler' },
+          // 分组负责人（分组大管家）：仅分组负责人的任务面挂分组负责人工具（确认卡阻塞）。
+          ...(bot.groupLeader === true ? { groupLeader: this.#groupLeaderHost } : {}),
           ...(inkcopFacade !== undefined ? { inkcop: inkcopFacade } : {}),
           // D90 工作台：事项 / 备忘工具（仅管家、仅对话轮；权限边界看 fromUser）。
           ...(this.#deps.workbench !== undefined
@@ -7293,6 +7327,7 @@ export class Orchestrator {
             ...(backgroundRun ? { background: true } : {}),
             language: runSettings.appLanguage,
             bot,
+            ...(bot.groupLeader === true ? { groupLeader: true } : {}),
             conversation: conv,
             timeZone: this.#deps.timeZone,
             now: new Date(this.#deps.clock.now()),

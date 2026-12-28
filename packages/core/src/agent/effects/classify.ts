@@ -253,6 +253,12 @@ const BUILTIN_EFFECTS: Readonly<Record<string, Rule>> = {
   /** D88：只读盘点；移交卡只提交审批，执行在用户确认后由宿主完成。 */
   inspect_bot_assets: 'none',
   propose_handover: 'local',
+  // 分组负责人（分组大管家）：跨成员写操作（确认卡后由宿主确定性执行）——应用内状态。
+  create_group_member: 'local',
+  delete_group_member: 'local',
+  set_member_workdir: 'local',
+  set_member_plugins: 'local',
+  enable_member_plugin: 'local',
 
   /**
    * D90 工作台（仅管家、仅对话轮）：事项 / 备忘都是应用内状态且可撤销（事项「已取消」可重新打开、

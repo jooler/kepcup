@@ -1428,6 +1428,28 @@ export const botsAccentColorInputSchema = z.object({
   color: botAccentColorSchema,
 });
 /**
+ * 设置 / 取消 Bot 的分组负责人（分组大管家）。一个分组（`bot.kind`）至多一个 active
+ * 负责人：`enabled: true` 时同组旧负责人被替换（`replaced` 返回被替换的 Bot）；
+ * `enabled: false` 只取消该 Bot。未分类 / 管家 / 非 active 拒绝。
+ */
+export const botsSetGroupLeaderInputSchema = z.object({
+  id: z.string().min(1),
+  enabled: z.boolean(),
+});
+export const botsSetGroupLeaderOutputSchema = z.object({
+  bot: botSchema,
+  replaced: z.array(botSchema).optional(),
+});
+/**
+ * 设置 / 清除 Bot 分类（`bot.kind`）；`kind: null` = 未分类。若该 Bot 是分组负责人，
+ * 改分类会同时清除其负责人标记。
+ */
+export const botsKindSetInputSchema = z.object({
+  id: z.string().min(1),
+  kind: z.string().nullable(),
+});
+export const botsKindSetOutputSchema = z.object({ bot: botSchema });
+/**
  * Upload the user's own avatar (Profile settings). Core writes the file under
  * `user/avatar/`, keeps only the latest upload, points
  * `settings.userProfileAvatar` at it (`upload:{fileName}`) and publishes
@@ -3863,6 +3885,11 @@ export const rpcMethodSchemas = {
   'bots.avatar.mask': { input: botsAvatarMaskInputSchema, output: botGetOutputSchema },
   'bots.avatar.padding': { input: botsAvatarPaddingInputSchema, output: botGetOutputSchema },
   'bots.accent.color': { input: botsAccentColorInputSchema, output: botGetOutputSchema },
+  'bots.setGroupLeader': {
+    input: botsSetGroupLeaderInputSchema,
+    output: botsSetGroupLeaderOutputSchema,
+  },
+  'bots.kind.set': { input: botsKindSetInputSchema, output: botsKindSetOutputSchema },
   'user.avatar.upload': {
     input: userAvatarUploadInputSchema,
     output: userAvatarUploadOutputSchema,
@@ -5085,6 +5112,8 @@ export const APP_METHODS = [
   'bots.avatar.mask',
   'bots.avatar.padding',
   'bots.accent.color',
+  'bots.setGroupLeader',
+  'bots.kind.set',
   'bots.delete',
   'bots.deletionPreview',
   'bots.home.info',

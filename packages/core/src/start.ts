@@ -217,6 +217,7 @@ import { ImForwarder } from './im/forwarder.js';
 import { createImRoutingAdapter } from './im/routing-adapter.js';
 import { ChannelRoutingService } from './routing/service.js';
 import { HandoverHost } from './dispatch/handover.js';
+import type { GroupLeaderLifecycle } from './dispatch/group-leader.js';
 import { SettingsCatalogHost } from './settings/host.js';
 import { applyBotProfileUpdate, createPermissionEffects } from './settings/bot-profile-update.js';
 import { SettingsWriteLock } from './settings/write-lock.js';
@@ -2635,6 +2636,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     let todoService: TodoService | null = null;
     let boardService: BoardService | null = null;
     let lifecycleForBoard: { deleteConversation(id: string): Promise<void> } | null = null;
+    // 分组负责人跨成员操作（删除成员）：lifecycle 晚绑定（orchestrator 先构造）。
+    const groupLeaderLifecycleRef: { current: GroupLeaderLifecycle | undefined } = {
+      current: undefined,
+    };
     const todoFacade: OrchestratorTodoFacade = {
       titleOf: async (todoId) => (await todoService?.titleOf(todoId)) ?? null,
       settleDelivered: async (todoRunId, resultMessageId) => {
@@ -3432,6 +3437,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // D140-3：task / once 网络放行的 run 终态清理。
       taint,
       workdirs: workdirRuntime,
+      lifecycle: () => groupLeaderLifecycleRef.current,
       worktrees,
       sandbox,
       clock,
@@ -4680,6 +4686,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     });
 
     lifecycleForBoard = lifecycle;
+    groupLeaderLifecycleRef.current = {
+      deleteBot: (botId) => lifecycle.deleteBot(botId),
+      projectConversationIdsOf: (botId) => lifecycle.projectConversationIdsOf(botId),
+    };
     await jobs.resetRunningToPending();
     // Provider limits apply before recovery launches anything (re-queued
     // tasks, wake runs — D75 审查 LOW-5).

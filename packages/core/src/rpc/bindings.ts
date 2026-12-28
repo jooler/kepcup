@@ -69,6 +69,10 @@ import {
   botsAvatarMaskInputSchema,
   botsAvatarPaddingInputSchema,
   botsAccentColorInputSchema,
+  botsSetGroupLeaderInputSchema,
+  botsSetGroupLeaderOutputSchema,
+  botsKindSetInputSchema,
+  botsKindSetOutputSchema,
   userAvatarUploadInputSchema,
   userAvatarUploadOutputSchema,
   userAvatarDataInputSchema,
@@ -1345,6 +1349,25 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     // bot.updated。与上传头像解耦——上传 / 裁切 / 遮罩 / 内边距都不改它。
     'bots.accent.color': method(botsAccentColorInputSchema, botGetOutputSchema, async (input) => {
       const bot = await domain.bots.setAccentColor(input.id, input.color);
+      publish('bot.updated', { bot });
+      return { bot };
+    }),
+    // 分组负责人（分组大管家）：一个分组（bot.kind）至多一个 active 负责人；
+    // 替换时新旧负责人两个都广播 bot.updated（旧负责人徽标要即时消失）。
+    'bots.setGroupLeader': method(
+      botsSetGroupLeaderInputSchema,
+      botsSetGroupLeaderOutputSchema,
+      async (input) => {
+        const { bot, replaced } = await domain.bots.setGroupLeader(input.id, input.enabled);
+        for (const old of replaced) publish('bot.updated', { bot: old });
+        publish('bot.updated', { bot });
+        return replaced.length > 0 ? { bot, replaced } : { bot };
+      },
+    ),
+    // 用户侧设置 / 清除 Bot 分类（bot.kind）；改分类会清掉该 Bot 的分组负责人标记，
+    // 两个字段同一次 UPDATE、只广播一次 bot.updated。
+    'bots.kind.set': method(botsKindSetInputSchema, botsKindSetOutputSchema, async (input) => {
+      const bot = await domain.bots.setKind(input.id, input.kind);
       publish('bot.updated', { bot });
       return { bot };
     }),

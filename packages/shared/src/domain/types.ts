@@ -372,6 +372,13 @@ export const botSchema = z.object({
   setupState: z.literal('interviewing').nullable().optional(),
   /** 系统角色（D70）：'butler' = 管家（唯一、置顶、不可删）；null/缺省 = 普通 Bot。 */
   systemRole: botSystemRoleSchema.nullable().optional(),
+  /**
+   * 分组负责人（分组大管家）：该 Bot 是其 `kind` 分类（分组）的负责人。
+   * 一个分组（kind）至多一个 active 负责人（`bots_one_active_group_leader` 兜底）；
+   * 缺省 / 旧行 = false（未开启）。变更只能由用户在右栏「安全与授权」开关操作，
+   * Bot 侧没有任何设置或更换负责人的工具。
+   */
+  groupLeader: z.boolean().optional(),
 });
 export type Bot = z.infer<typeof botSchema>;
 
@@ -1874,6 +1881,16 @@ export const textContentSchema = z.object({
    * delegated task message (which carries `origin: 'delegation'`).
    */
   botChat: z.boolean().optional(),
+  /**
+   * D157 回传：发这条自由对话消息时所在的对话（origin）与触发那一轮的消息 id。
+   * 对方回复时宿主把回复回传到 origin 对话并唤醒发送方（bot_reply 事件）。
+   */
+  botChatOrigin: z
+    .object({
+      conversationId: z.string(),
+      messageId: z.string().nullable().optional(),
+    })
+    .optional(),
   /** origin = 'task' 时发出该消息的任务（run id）。 */
   taskId: z.string().optional(),
   /**
@@ -2936,6 +2953,11 @@ export const approvalKindSchema = z.enum([
    */
   'ssh_exec',
   'ssh_sftp',
+  /**
+   * 分组负责人跨 Bot 写操作的确认卡（分组大管家）：建 / 删本组成员、改成员工作目录 /
+   * 插件。无人值守永不自动批准；Bot 侧没有设置或更换负责人的能力。
+   */
+  'group_leader_action',
 ]);
 export type ApprovalKind = z.infer<typeof approvalKindSchema>;
 
@@ -3232,8 +3254,56 @@ export type EnvironmentApprovalPayload = z.infer<typeof environmentApprovalPaylo
 export const profileChangeApprovalPayloadSchema = z.object({
   changes: z.array(z.object({ field: z.string().min(1), value: z.string() })).min(1),
   reason: z.string().default(''),
+  /**
+   * 目标 Bot（分组负责人 / 管家代成员提议修改 Profile）；缺省 = 提议者自己。
+   * 审批通过后写入的是这个 Bot 的 Profile。
+   */
+  botId: z.string().min(1).optional(),
 });
 export type ProfileChangeApprovalPayload = z.infer<typeof profileChangeApprovalPayloadSchema>;
+
+/** 分组负责人跨 Bot 写操作的种类（`group_leader_action` 审批载荷）。 */
+export const groupLeaderActionKindSchema = z.enum([
+  'create_member',
+  'delete_member',
+  'set_workdir',
+  'set_plugins',
+  'enable_plugin',
+]);
+export type GroupLeaderActionKind = z.infer<typeof groupLeaderActionKindSchema>;
+
+/**
+ * 分组负责人跨 Bot 写操作的确认卡载荷：至少在确认后由宿主确定性执行,
+ * 载荷只含展示与执行所需的字段（不含密钥材料）。
+ */
+export const groupLeaderActionApprovalPayloadSchema = z.object({
+  action: groupLeaderActionKindSchema,
+  /** 发起操作的分组负责人 id（与审批行 bot_id 一致）。 */
+  actorBotId: z.string(),
+  /** 目标成员 id（create_member 时缺省）。 */
+  targetBotId: z.string().optional(),
+  targetBotName: z.string().default(''),
+  /** 给用户看的一句话摘要（展示在审批卡标题下方）。 */
+  summary: z.string(),
+  /** 展示用详情行（路径 / 插件 id / 字段摘要等）。 */
+  details: z.array(z.string()).default([]),
+  /** create_member：待创建成员资料（确认后以负责人所在分组创建）。 */
+  newMember: z
+    .object({
+      name: z.string(),
+      bio: z.string().default(''),
+      expertise: z.string().default(''),
+      responsibilities: z.string().default(''),
+    })
+    .optional(),
+  /** set_workdir：目标目录路径。 */
+  path: z.string().optional(),
+  /** set_plugins / enable_plugin：插件 id 列表。 */
+  pluginIds: z.array(z.string()).optional(),
+});
+export type GroupLeaderActionApprovalPayload = z.infer<
+  typeof groupLeaderActionApprovalPayloadSchema
+>;
 
 /**
  * Payload of an `mcp_tool` approval（D65）：参数摘要做截断 + 脱敏，完整参数

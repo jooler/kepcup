@@ -114,6 +114,12 @@ export const TRUSTED_TOOLS: ReadonlySet<string> = new Set([
   'app_propose_local_connector',
   // 插件安装请求只记下确认卡需求（宿主校验，不读外部内容）
   'plugin_request_install',
+  // 分组负责人（分组大管家）：跨成员写操作只回确认卡 / 宿主回执，不读外部内容。
+  'create_group_member',
+  'delete_group_member',
+  'set_member_workdir',
+  'set_member_plugins',
+  'enable_member_plugin',
 ]);
 
 /**

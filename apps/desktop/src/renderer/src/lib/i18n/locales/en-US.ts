@@ -1196,6 +1196,28 @@ export const enUS = {
   'rightPanel.configSectionWidgets': 'Widgets',
   'rightPanel.configSectionPersona': 'Persona & engine',
   'rightPanel.configSectionSecurity': 'Safety & access',
+  'rightPanel.groupLeader.label': 'Group leader',
+  'rightPanel.groupLeader.onHint':
+    'This bot is the group leader: it can manage members’ profile, working directory, plugins and create / delete members in this group.',
+  'rightPanel.groupLeader.offHint':
+    'Turn on to make this bot the leader of its group (by category).',
+  'rightPanel.groupLeader.replaceHint':
+    'The current group leader is “{name}”; turning this on will replace it.',
+  'rightPanel.groupLeader.teamDisabled': 'Setting a group leader is desktop-only for now.',
+  'rightPanel.groupLeader.butlerDisabled': 'The butler cannot be a group leader.',
+  'rightPanel.groupLeader.noKind': 'Set a category (group) first, then make it the group leader.',
+  'rightPanel.groupLeader.toastOn': '“{name}” is now the group leader.',
+  'rightPanel.groupLeader.toastOff': 'Removed “{name}” as group leader.',
+  'rightPanel.groupLeader.toastFailed': 'Failed to update the group leader',
+  'rightPanel.botKind.label': 'Category (group)',
+  'rightPanel.botKind.unclassified': 'Uncategorized',
+  'rightPanel.botKind.custom': 'Custom category…',
+  'rightPanel.botKind.customPlaceholder': 'Short category (≤ 32 chars)',
+  'rightPanel.botKind.save': 'Save',
+  'rightPanel.botKind.saved': 'Category updated.',
+  'rightPanel.botKind.saveFailed': 'Failed to update the category',
+  'rightPanel.botKind.clearsLeaderHint':
+    'Changing the category also removes this bot’s group leader role.',
   'rightPanel.configRowPersona': 'Persona & tone',
   'rightPanel.configRowRole': 'Role & boundaries',
   'rightPanel.configRowModel': 'Model & agent',
@@ -1407,6 +1429,8 @@ export const enUS = {
   'chats.confirmModeBanner':
     'Sandbox unavailable ({reason}): allowlisted read-only commands and safe commands confined to the working path run directly; everything else runs outside the sandbox after your approval.',
   'sidebar.pendingBadge': '{count} permission requests awaiting approval',
+  'sidebar.groupLeaderBadge': 'Group leader',
+  'sidebar.groupLeaderBadgeTitle': 'Group leader',
   'rightPanel.tabAccess': 'Access',
   'rightPanel.grantsEmpty': 'This chat has no active access grants.',
   'rightPanel.grantsHint':
@@ -2156,6 +2180,9 @@ export const enUS = {
   'approvals.agentToolConfigNote':
     'These files are read by the agent itself (they may contain instructions, hooks, or permission rules); KepCup cannot disable this. After you confirm, you will not be asked again in this conversation.',
   'approvals.butlerTeamTitle': 'Butler suggestion: create employees in bulk',
+  'approvals.groupLeaderTitle': 'Group leader action confirmation',
+  'approvals.groupLeaderAction': 'Action',
+  'approvals.groupLeaderTarget': 'Target member',
   'approvals.butlerBotTitle': 'Butler suggestion: create an employee',
   'approvals.butlerProjectTitle': 'Butler suggestion: create project group',
   'approvals.butlerProjectName': 'Project group name',

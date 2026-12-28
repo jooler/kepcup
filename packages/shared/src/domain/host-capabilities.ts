@@ -358,6 +358,12 @@ export const NEVER_INJECTED_TOOLS: readonly string[] = [
   'delegate_task',
   // D66 后台分支的取回（D75 §1.2）：与 delegate_task 成对，外部 Agent 无分支可取。
   'collect_delegate_results',
+  // 分组负责人（分组大管家）：确认卡阻塞式跨成员写操作，不开放给外部智能体。
+  'create_group_member',
+  'delete_group_member',
+  'set_member_workdir',
+  'set_member_plugins',
+  'enable_member_plugin',
 ];
 
 /**

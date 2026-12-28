@@ -457,6 +457,7 @@ P0 拆成两步：先用「第三方式」的插件把管线跑通，再动已�
   开关 + 展开实例细选；InkCop 是宿主能力，独立于插件）；项目组设置新增「插件」分区
   （`projectSettings.plugins`）。协议不可见：`mcp` kind 显示名「工具」，OAuth / MCP / IMAP 等
   词只在同意面板与开发文档。
+- 分组负责人（分组大管家，2026-12-28）另可通过 `set_member_plugins` / `enable_member_plugin` 调整本组成员启用的插件（仅已安装插件，写前走 `group_leader_action` 确认卡；写后广播 `bot.updated` + `plugins.changed`，移除 ssh-ops 时同样撤销该成员的 SSH 能力）。
 
 ### 15.4 邮件插件化（实例型能力首个落地）
 
