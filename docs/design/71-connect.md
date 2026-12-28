@@ -1,11 +1,13 @@
-# 71 KepCup Connect（C 端公共平台）
+# 71 KepCup Connect（注册用户与官方服务的运维控制台 + 服务后台）
 
-> 状态：**阶段 1 · 步骤 A–D 已实施（2026-12-27/28，分支 v0.6.32）**；阶段 1 账号中心收口，阶段 2 真人 IM 待开始。
+> 状态：**阶段 1 · 步骤 A–D 已实施（2026-12-27/28，分支 v0.6.32）**；阶段 1 收尾按 2026-12-28 定位纠偏调整（见 §10）——控制台去 C 端化、只给运维使用；阶段 2 官方 IM 服务 + 运营管理面待开始。
 >
 > 命名决定（2026-12-27）：服务正式名为 **connect（连接服务）**——连接真人、连接其它实例、连接官方服务；
 > 2026-12-28 已整体改名（目录 `apps/connect`、Go module `github.com/jooler/kepcup-connect`、公开契约
 > `packages/shared/src/connect`、环境变量前缀 `KEPCUP_CONNECT_*`、远端仓库 `jooler/kepcup-connect`），步骤 D 起沿用新名。
-> 定位：面向 C 端用户的公共平台（账号 + 真人 IM + 生态协作），Go + PostgreSQL + Centrifugo。
+> 定位：KepCup 注册用户与官方服务的服务后台 + 运维控制台——对 KepCup 客户端提供注册 / 登录（短信验证码、OAuth 5 家、令牌）
+> 与后续官方服务 API（IM、生态协作、同步等）；Web Console 只给运维人员使用（管理注册用户、官方服务运营与审计），不做 C 端 Web 界面。
+> 技术栈：Go + PostgreSQL + Centrifugo。
 > **私有仓库、不开源**：代码与部署工件在私有嵌套仓 `apps/connect/`（远端 `jooler/kepcup-connect`，必须保持 private），
 > 公开仓只保留占位 README 与客户端可见契约。
 
@@ -14,13 +16,15 @@
 | 名称 | 定位 | 代码位置 |
 | --- | --- | --- |
 | **cloud**（KepCup 云） | B 端商业化云产品（盈利来源）：云 API、Console 运维工作台、Portal 企业用户管理界面、Worker | 私有嵌套仓 `apps/cloud/` |
-| **connect**（连接服务，本设计） | C 端公共平台：单一公共实例，有账号与通讯能力，但**不承担** team-server 的团队 / 成员 / Bot 委派实例能力 | 私有嵌套仓 `apps/connect/` |
+| **connect**（连接服务，本设计） | KepCup 注册用户与官方服务的服务后台 + 运维控制台：单一公共实例，对 KepCup 客户端提供注册 / 登录与官方服务 API，Web Console 只给运维人员使用；**不承担** team-server 的团队 / 成员 / Bot 委派实例能力 | 私有嵌套仓 `apps/connect/` |
 | **team-server** | 企业自托管团队服务器（内嵌 core 引擎 + 成员 / 可见性 / 委派） | 私有嵌套仓 `apps/team-server/` |
 | **本地客户端** | 桌面 / 移动端 KepCup 实例 | 本仓 `apps/desktop`、`apps/mobile`、`packages/core` |
 
-- **账号自成体系**：connect 用户资料由用户本人在 connect 上独立设置，**不**与本地实例、team-server、cloud 合并、
-  绑定或同步；彼此互不可发现、互不通信。
-- **C 端免费引流 B 端**：C 端不收费，留人靠生态（多真人 + 多端 Bot 协作，阶段 3）；B 端 cloud 是核心盈利来源。
+- **账号自成体系**：connect 用户资料由用户经 KepCup 客户端调用 API 独立设置，**不**与本地实例、team-server、cloud 合并、
+  绑定或同步；管理端账号（`admin_users`）与普通用户账号独立、互不互通。
+- **控制台只给运维**：Web Console 仅用于管理 KepCup 注册用户、官方服务运营与审计，不提供普通用户注册 / 登录 / 个人资料等
+  C 端页面；普通用户只在 KepCup 客户端内通过后端 API 注册 / 登录。
+- **C 端免费引流 B 端**：C 端用户不收费，留人靠生态（多真人 + 多端 Bot 协作，阶段 3）；B 端 cloud 是核心盈利来源。
 - **私有红线**：connect 为闭源私有仓库——不加任何开源 LICENSE、不抄用公开仓的开源代码头、不向公开位置推送代码；
   公开仓 `packages/shared/src/connect/` 只放客户端可见的契约（OpenAPI 声明 / 生成类型 / 瘦 fetch 客户端），
   不带服务端实现细节、密钥或内网信息。
@@ -29,10 +33,10 @@
 
 | 阶段 | 内容 |
 | --- | --- |
-| **1 · 账号中心** | 6 种登录（短信验证码、微信扫码、GitHub、Microsoft、Google、Apple）、设备 / 会话、refresh 轮换、管理员与风控。步骤 A 仓骨架与契约 / 步骤 B 短信登录主链路 / 步骤 C 第三方登录 / 步骤 D 管理员与风控 + Centrifugo connect token |
-| **2 · 真人 IM** | 1:1、群聊、PG 持久化 + 每账号单调游标、Centrifugo 实时投递、多端同步、离线推送（APNs）、文本审核、举报 |
-| **3 · 生态协作** | 公开数字员工目录 + 多真人 + 多端 Bot 协作（需单独出方案） |
-| **4 · 增值与同步（按需）** | 配置同步、数据同步、配额计量与商业化探索 |
+| **1 · 账号中心与运维控制台** | 用户侧后端 API：6 种登录（短信验证码、微信扫码、GitHub、Microsoft、Google、Apple）、设备 / 会话、refresh 轮换、管理员与风控；运维侧 Web Console：管理员账号密码登录、注册用户管理（列表 / 详情 / 状态 / 备注 / 吊销会话）、审计日志查看、管理员账号管理。步骤 A 仓骨架与契约 / 步骤 B 短信登录主链路 / 步骤 C 第三方登录 / 步骤 D 管理员与风控 + Centrifugo connect token / 收尾：控制台去 C 端化 + 管理端登录 / 管理员 / 审计 API（见 §10） |
+| **2 · 官方 IM 服务 + 运营管理面** | 服务端即时通讯能力供 KepCup 客户端使用：1:1、群聊、PG 持久化 + 每账号单调游标、Centrifugo 实时投递、多端同步、离线推送（APNs）、文本审核、举报；控制台做 IM 运营页（会话 / 消息查询、禁言 / 封禁、举报与内容审核、官方账号、服务开关与配额），不做 C 端聊天界面 |
+| **3 · 生态协作（运维侧）** | 公开数字员工目录与多真人 + 多端 Bot 协作的服务端能力（需单独出方案）；控制台做目录审核与运营管理（审核、上架 / 下架、运营配置） |
+| **4 · 增值与同步（按需）** | 配置同步、数据同步等服务端能力；配额计量以控制台展示与配置为主 |
 
 ## 3. 阶段 1 技术方案
 
@@ -59,7 +63,8 @@
   有效期取 `KEPCUP_CONNECT_ADMIN_TOKEN_TTL`（默认 8h）；claim `sid` = `admin_sessions.id`；
   逐请求核对管理端会话未吊销未过期、管理员 active、`sv == admin_users.security_version`；与用户令牌互不通用
   （验证方必须同时校验 issuer 与 audience）；阶段 2 待办：为管理端使用独立密钥或独立 `kid`。
-  由运维 CLI `kepcup-connect admin login` 签发（需要与 serve 同一把 `KEPCUP_CONNECT_JWT_PRIVATE_KEY_PATH`）。
+  阶段 1 收尾新增管理端登录会话端点 `POST /api/v1/admin/session`（用户名密码换 admin token，见 §10），控制台走 HTTP 登录；
+  运维 CLI `kepcup-connect admin login` 保留用于初始化 / 应急（需要与 serve 同一把 `KEPCUP_CONNECT_JWT_PRIVATE_KEY_PATH`）。
 
 ### 3.2 库表（迁移 0001 / 0002）
 
@@ -85,7 +90,7 @@
 
 | 方式 | 要点 |
 | --- | --- |
-| 短信验证码 | 图形验证码按风控触发 + 手机号 / IP 双重限流；同号码重发间隔 60 秒；验证码只存哈希、限次（默认 5 次）。开发环境走 `log` 通道不真发 |
+| 短信验证码 | 手机号 / IP 双重限流；同号码重发间隔 60 秒；验证码只存哈希、限次（默认 5 次）。开发环境走 `log` 通道不真发（图形验证码已于 2026-12-28 移除，见文末） |
 | 微信扫码 | openid + unionid 身份（`provider_union_id` 唯一索引）；同 unionid 登录同一 user（不重复建身份） |
 | GitHub / Microsoft / Google | OAuth2 标准授权码流程 + 服务端 PKCE（S256；三家公开文档均支持 code_challenge / code_verifier） |
 | Google | 国区不可用：`GET /auth/oauth/providers?region=CN` 返回 `enabled=false` + `reason=region_restricted`，客户端按 region 隐藏（仅展示提示：服务端不在 start / callback 强制校验 region） |
@@ -106,8 +111,8 @@
 
 ### 3.4 契约与生成链路
 
-- 权威源：`packages/shared/src/connect/openapi.yaml`（24 paths / 26 operations / 44 schemas，覆盖 health、JWKS、图形验证码、登录与令牌、
-  me / identities / devices / sessions、realtime token、admin 用户管理）。
+- 权威源：`packages/shared/src/connect/openapi.yaml`（覆盖 health、JWKS、登录与令牌、me / identities / devices / sessions、
+  realtime token、admin 用户管理，以及阶段 1 收尾新增的管理端会话 / 管理员账号 / 审计日志端点，见 §10；契约规模以该文件为准）。
 - TS：`pnpm --filter @kepcup/shared generate:openapi` 生成 `src/connect/generated/openapi.ts`；
   `check:openapi`（结构校验：OpenAPI 版本、operationId 唯一、路径参数声明、本地 $ref 可解析）、
   `check:generated`（生成物最新）、`check:connect-spec`（`apps/connect/api/openapi.yaml` 与权威源逐字节一致，公开仓无嵌套仓时跳过）。
@@ -123,7 +128,7 @@
 - 生产环境启动校验（`ValidateForServe`；`KEPCUP_CONNECT_ENV` 缺省为 `production`）：必须配置
   `KEPCUP_CONNECT_DATABASE_URL`（任何环境都必填）、生产 `https` 公网地址 `KEPCUP_CONNECT_PUBLIC_BASE_URL`、
   `KEPCUP_CONNECT_JWT_PRIVATE_KEY_PATH`、`KEPCUP_CONNECT_OTP_PEPPER`、非 `log` 短信通道
-  （`KEPCUP_CONNECT_SMS_PROVIDER`）与非 `dev` 图形验证码通道（`KEPCUP_CONNECT_SMS_CAPTCHA_PROVIDER`）、
+  （`KEPCUP_CONNECT_SMS_PROVIDER`）、
   `KEPCUP_CONNECT_CENTRIFUGO_TOKEN_SECRET` 非空与 `wss://` 的 `KEPCUP_CONNECT_CENTRIFUGO_WS_URL`（步骤 D，realtime token fail-closed）。
 - 第三方登录按需配置：未配置凭据的服务商自动不可用（`enabled=false`，`reason=not_configured`）；
   只配 `CLIENT_ID` 而不配密钥（或 Apple 的 team/key/p8 私钥组合）启动校验直接报错（fail-closed）。
@@ -525,7 +530,7 @@
 ### 8.8 与契约的偏差 / 遗留
 
 - 契约偏差：`AdminUpdateUserRequest.adminNote` 传 `null` 与省略等价（无法清空备注，已在契约注明）；管理端**没有**登录 HTTP 端点
-  （步骤 D 的契约未包含），管理端 access token 由运维 CLI `admin login` 签发；后续若做管理后台再补登录 / 刷新端点。
+  （步骤 D 的契约未包含），管理端 access token 由运维 CLI `admin login` 签发（阶段 1 收尾已补管理端登录会话 / 管理员账号 / 审计日志端点，见 §10；CLI 保留）。
 - 管理端限流与鉴权失败计数为进程内固定窗口（单实例部署）；多实例部署时每个实例独立计数，需换共享存储（Redis / PG），或以入口网关限流作为生产兜底。
 - 管理端令牌与用户令牌共用同一把 Ed25519 签名密钥与 `kid`，隔离依赖 issuer / audience（不是独立密钥，公钥同样出现在用户 JWKS 中）。
 - Centrifugo 仅签发连接令牌（HS256）并以单元测试校验签名 / claims，未部署真实 Centrifugo 进程联调；阶段 2 接入真实 IM 频道与订阅校验。
@@ -561,10 +566,11 @@
 阶段 2 待办（累计记入 §8.8）：① 管理端独立签名密钥或独立 `kid`；② connect token 订阅声明字段（`channels` / 新版 `subs`）与真实
 Centrifugo 版本联调确认；③ 把 `device_id` 用于设备级吊销与订阅校验；④ `admin_sessions` / `audit_log` 清理策略按需补。
 
-## 9. 阶段 1 · Web Console（2026-12-28）
+## 9. 阶段 1 · Web Console（运维控制台，2026-12-28）
 
-阶段 1 账号中心的内部测试与操作控制台，位于私有嵌套仓 `apps/connect/web/`（随私有仓管理，不对外分发）；
-完整使用与部署说明见 `apps/connect/web/README.md`。宿主仓仅通过本设计文档与占位 README 说明其存在。
+阶段 1 收尾（见 §10）后为纯运维控制台：只给运维人员使用，不提供普通用户注册 / 登录 / 个人资料等 C 端界面；
+位于私有嵌套仓 `apps/connect/web/`（随私有仓管理，不对外分发），完整使用与部署说明见 `apps/connect/web/README.md`。
+宿主仓仅通过本设计文档与占位 README 说明其存在。
 
 ### 9.1 技术与形态
 
@@ -572,37 +578,26 @@ Centrifugo 版本联调确认；③ 把 `device_id` 用于设备级吊销与订�
   扩展为 `connectTheme`）+ lucide-react；契约类型由 `openapi-typescript` 从 `apps/connect/api/openapi.yaml` 生成
   `src/api/schema.d.ts`（`npm run check:api` 校验同步）。
 - 布局参考 Cloudflare Dash：左栏分组导航（⌘K / Ctrl+K 导航搜索、可折叠、移动端抽屉）+ 细顶栏（健康状态轮询、主题切换、
-  用户 / 退出）+ 卡片内容区；完整适配浅色 / 深色 / 跟随系统。
-- 会话与令牌：用户令牌存 `localStorage`（`kepcup.connect.console.session.v1`），管理员令牌只存当前标签页
-  `sessionStorage`（`kepcup.connect.console.admin-token.v1`，与用户令牌分离）。
-  - access token 临期（30 秒内）先刷新；带用户 Bearer 的请求收到 401 时，若 access token 已被其它请求 / 标签页更新则
-    直接重试，否则刷新一次并重试一次（只重试一次）。
-  - 刷新同标签页单飞 + 跨标签页串行：优先 `navigator.locks`，不可用时降级 `localStorage` 租约锁；刷新前重读
-    `localStorage`，若其它标签页已轮换则直接采用新令牌，避免 refresh 重放吊销整个会话家族；`storage` 事件同步其它
-    标签页的登录 / 退出；退出登录与在途刷新的竞态通过会话身份与共享存储校验丢弃迟到响应。
-  - `REFRESH_TOKEN_REUSED` 映射为明确的重新登录提示；退出登录 / 清空会话一并清除管理员令牌。
-- 图形验证码以 `<img src="data:image/svg+xml;base64,...">` 渲染（不使用 `dangerouslySetInnerHTML`），`<img>` 加载 SVG
-  时浏览器不执行其脚本。
-- OAuth：回调上的 `error` / `error_description` 经已知错误码映射、去控制字符与长度截断后展示；失败路径清理 pending
-  流程并区分登录 / 绑定失败文案；登录成功回跳被 `RequireAuth` 拦截前的站内路径（仅接受站内路径，拒绝 `//host`、反斜杠
-  与登录 / 回调自身）。第三方登录展示区域默认按浏览器语言推断（`zh-CN` → `CN`，Google 展示为区域不可用；其它语言
-  不限制、海外可用 Google），可用 `VITE_CONNECT_OAUTH_REGION` 显式覆盖。
+  当前管理员 / 退出）+ 卡片内容区；完整适配浅色 / 深色 / 跟随系统。
+- 会话与令牌：只使用管理端令牌（admin token），存当前标签页 `sessionStorage`
+  （`kepcup.connect.console.admin-token.v1`）；不保存任何用户令牌、不做用户 token 刷新。`/login` 为运维管理员账号密码登录
+  （`POST /api/v1/admin/session`），收到 401（令牌过期 / 会话被吊销 / 管理员被停用）时清理令牌并回登录页；退出调用
+  `DELETE /api/v1/admin/session`。
+- 阶段 1 收尾删除：全部普通用户页面（短信 / OAuth 登录、第三方 OAuth 回调、账号资料、身份与绑定、设备、会话、实时令牌、
+  用户概览）及前端用户令牌会话 / refresh 轮换 / 跨标签锁逻辑；OAuth 区域判定随之删除。
+- 图形验证码已移除（见文末「图形验证码移除」）。
 
-### 9.2 能力覆盖（阶段 1 全部端点）
+### 9.2 能力覆盖（运维面）
 
 | 路由 | 页面 | 覆盖能力 |
 | --- | --- | --- |
-| `/login` | 登录 | 图形验证码、短信验证码发送 / 校验（倒计时）、第三方登录 5 家（微信扫码 / GitHub / Microsoft / Google / Apple）、登录后回跳 |
-| `/oauth/callback/:provider` | 第三方回调 | `oauthCallback` + `exchangeAuthCode`（PKCE S256，verifier 与回跳路径存 sessionStorage）；绑定流程回跳身份页 |
-| `/` | 概览 | `GET /me`、`/me/identities`、`/me/devices`、`/me/sessions`、`/healthz` |
-| `/account` | 账号资料 | `GET /me`、`PATCH /me` |
-| `/identities` | 身份与绑定 | 身份列表 / 解绑、手机号绑定（purpose=bind + 图形验证码）、第三方绑定（intent=link） |
-| `/devices` | 设备 | `GET /me/devices`、`DELETE /me/devices/{id}` |
-| `/sessions` | 会话 | `GET /me/sessions`、`DELETE /me/sessions/{id}` |
-| `/realtime` | 实时令牌 | `POST /api/v1/realtime/token` |
-| `/admin` | 管理员 | 管理员令牌粘贴 / 清除、用户列表（搜索 / 状态过滤 / 游标分页；请求带 `AbortController` 与序号防竞态） |
-| `/admin/users/:userId` | 管理员 · 用户详情 | `GET` / `PATCH`（状态与备注）/ `revoke-sessions`；`activeSessions` 缺省按 0 兜底 |
-| `/settings` | 设置 | 主题模式、令牌手动刷新 / 退出（单设备 / 全部设备）、管理员令牌清除、接口基址与本地联调提示 |
+| `/login` | 管理员登录 | 用户名 + 密码登录（`POST /api/v1/admin/session`），登录后进入控制台 |
+| `/` | 概览 | `GET /healthz`、当前管理员信息（`GET /api/v1/admin/me`）与常用入口 |
+| `/users` | 用户管理 | 注册用户列表（搜索 / 状态过滤 / 游标分页；请求带 `AbortController` 与序号防竞态） |
+| `/users/:userId` | 用户详情 | `GET` / `PATCH`（状态 active / suspended / deleted 与备注）/ `revoke-sessions`；`activeSessions` 缺省按 0 兜底 |
+| `/audit-logs` | 审计日志 | `GET /api/v1/admin/audit-logs`（游标分页 + 过滤，具体字段以契约为准） |
+| `/admins` | 管理员账号 | 管理员列表 / 创建 / 禁用 / 启用 / 重置密码 / 吊销会话（`/api/v1/admin/admins` 系列） |
+| `/settings` | 设置 | 主题模式、接口基址与本地联调提示、退出登录 |
 
 可访问性：移动端侧栏抽屉支持 Esc 关闭、打开时焦点移入抽屉并圈定 Tab 焦点、遮罩为可聚焦语义的关闭按钮（`aria-label`）；
 折叠侧栏时快捷键先展开再聚焦搜索框；快捷键标签按平台显示 ⌘K / Ctrl+K。
@@ -611,25 +606,69 @@ Centrifugo 版本联调确认；③ 把 `device_id` 用于设备级吊销与订�
 
 - **必须同源部署**：Go connect 服务未实现 CORS。静态站点与 `/api/`、`/.well-known/`、`/healthz` 置于同一 origin，
   由反向代理（Nginx / Caddy 等）转发到 connect 服务；SPA 未命中路由回退到 `index.html`。
-- 构建期环境变量：`VITE_CONNECT_API_BASE`（默认留空表示同源，不可指向跨源地址）、`VITE_CONNECT_OAUTH_REGION`
-  （默认 `auto`）。开发 / 预览由 Vite 代理到 `KEPCUP_CONNECT_DEV_TARGET`（默认 `http://localhost:8080`）。
-- 第三方 OAuth 服务商后台登记的回调地址需与站点 origin 一致：`https://<console-host>/oauth/callback/<provider>`。
+- 构建期环境变量：`VITE_CONNECT_API_BASE`（默认留空表示同源，不可指向跨源地址）。开发 / 预览由 Vite 代理到
+  `KEPCUP_CONNECT_DEV_TARGET`（默认 `http://localhost:8080`）。
+- 控制台只服务运维人员：建议置于内网或加访问控制（IP 白名单 / 反代鉴权），不直接对公网开放；无普通用户注册入口。
 
 ### 9.4 验证
 
-- `npm run check:api`、`npx tsc --noEmit`、`npm test`（12 个测试文件 / 58 例）、`npx prettier --check .`、
-  `npx astryx doctor`（15 pass / 0 fail / 12 info）、`npm run build` 全绿。
-- 单元测试覆盖：多标签页共享 storage 只发生一次 refresh 轮换、跨标签锁降级、退出 / 跨标签退出与在途刷新竞态、
-  `withAuth` 30 秒提前刷新 / 401 单次重试 / 单飞 / 刷新 401 清会话、管理员令牌存取与退出清理、验证码 data URL 与
-  源文件静态断言、OAuth 回调错误清洗与回跳路径、区域判定、客户端副本 parity、`CONSOLE_APP_VERSION` 与
-  `package.json` 一致性。
+- 收尾调整完成后需跑：`npm run check:api`、`npx tsc --noEmit`、`npm test`、`npx prettier --check .`、
+  `npx astryx doctor`、`npm run build` 全绿。
+- 单元测试覆盖：管理员登录 / 登出 / 401 清理令牌、用户列表与详情操作、审计日志分页过滤、管理员账号管理、客户端副本
+  parity、`CONSOLE_APP_VERSION` 与 `package.json` 一致性。
 
 ### 9.5 遗留 / 待办
 
 - 多标签页与移动端抽屉焦点行为尚未做真机浏览器实测（单测在 Node 环境以 fake storage / 手动触发 `storage` 事件覆盖）。
-- CI 的 `astryx doctor` 步骤需在 `apps/connect/.github/workflows/ci.yml` 补上（本次写域不含该文件；本包
-  `package.json` 已提供 `npm run doctor`）。
-- 阶段 1 服务端已知限制同 §8.8；控制台仅为阶段 1 能力验证与运维使用，阶段 2 再补真人 IM 相关页面。
+- CI 的 `astryx doctor` 步骤需在 `apps/connect/.github/workflows/ci.yml` 补上（本包 `package.json` 已提供
+  `npm run doctor`）。
+- 阶段 1 服务端已知限制同 §8.8；阶段 2 再补官方 IM 服务运营管理页面（见 §10）。
+
+---
+
+## 10. 阶段 1 收尾：定位纠偏与去 C 端化（2026-12-28）
+
+阶段 1 复核发现偏差：Connect 原设计为「C 端公共平台」，控制台做成了任何人都能注册登录的用户中心。按用户明确目标修正：
+Connect 是**管理 KepCup 注册用户与官方服务的运维控制台 + 服务后台**；控制台只给运维人员使用，不需要普通用户登录；
+普通用户的注册 / 登录 API 保留，供 KepCup 客户端注册登录（用户已拍板）。
+
+### 10.1 边界
+
+- **保留**：普通用户侧后端 API 全部保留（`/api/v1/auth/*` 短信验证码、OAuth 5 家、令牌交换 / 刷新 / 登出，
+  `/api/v1/me/*` 资料 / 身份绑定 / 设备 / 会话，`/api/v1/realtime/token`），供 KepCup 客户端调用；用户侧契约不变。
+- **移除**：Web Console 中全部普通用户界面（短信 / OAuth 登录、OAuth 回调、账号资料、身份绑定、设备、会话、实时令牌、
+  用户概览）及前端用户令牌会话逻辑。
+- **新增 / 强化**：控制台只走管理端令牌（admin token）；`/login` 改为运维管理员账号密码登录；控制台补审计日志查看与
+  管理员账号管理。
+- **不做**：不做 C 端 Web 界面、不做普通用户自助门户；图形验证码已整条移除（见文末），用户登录只保留短信验证码 /
+  OAuth / 令牌。
+
+### 10.2 后端管理端 HTTP 端点（补齐，与契约同步）
+
+- `POST /api/v1/admin/session`：用户名 + 密码换 admin access token（写 `admin.login` / `admin.login_failed` 审计，
+  纳入管理端限流）。
+- `GET /api/v1/admin/me`：当前管理员信息（用户名、显示名、会话过期时间等，不含密码哈希）。
+- `DELETE /api/v1/admin/session`：登出并撤销当前管理端会话（`admin_sessions` 置 revoked）。
+- `GET /api/v1/admin/audit-logs`：审计日志查询，游标分页 + 过滤（动作 / 操作者 / 时间范围等，具体字段以契约为准）。
+- `/api/v1/admin/admins` 系列：管理员列表、创建、禁用、启用、重置密码、吊销会话（需已认证管理员；权限边界以契约为准）。
+- 既有 4 个用户管理端点（`adminListUsers` / `adminGetUser` / `adminUpdateUser` / `adminRevokeUserSessions`）保留。
+- 运维 CLI `kepcup-connect admin ...` 保留，用于首次初始化管理员（无管理员时无法经 HTTP 登录）与应急操作。
+
+### 10.3 Web Console 去 C 端化
+
+- 删除普通用户相关页面、路由、组件与 hooks；删除前端用户令牌存储 / 刷新 / 跨标签锁与 OAuth 区域判定逻辑；
+  契约生成类型仍保留用户侧 schema（供客户端使用，控制台不引用）。
+- 保留并强化运维能力：管理员登录（`/login`）、注册用户管理（列表 / 详情 / 状态 / 备注 / 吊销会话）、审计日志、
+  管理员账号管理、设置。页面与能力见 §9.2。
+- 仍同源部署、无 CORS；建议内网或加访问控制，不直接对公网开放。
+
+### 10.4 后续阶段重定
+
+- **阶段 2 官方 IM 服务 + 运营管理面**：消息 / 投递 / 群聊 / 多端同步 / 离线推送 / 审核举报等服务端能力保留给
+  KepCup 客户端；控制台做 IM 运营页（会话 / 消息查询、禁言 / 封禁、举报与内容审核、官方账号、服务开关与配额），
+  不做 C 端聊天界面。
+- **阶段 3 生态协作**：改为运维侧的目录审核与运营管理（公开数字员工目录的审核、上架 / 下架、运营配置）。
+- **阶段 4 增值与同步**：配额计量以控制台展示与配置为主；同步能力仍为服务端 API + 控制台配置。
 
 ---
 
