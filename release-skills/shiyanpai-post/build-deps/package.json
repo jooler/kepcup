@@ -1,0 +1,11 @@
+{
+  "name": "shiyanpai-post-skill-build-deps",
+  "version": "1.0.0",
+  "private": true,
+  "description": "构建 shiyanpai-post CLI 单文件产物所需的固定版本依赖（仅构建期使用，产物运行时不依赖）。",
+  "dependencies": {
+    "esbuild": "0.28.2",
+    "marked": "18.0.11",
+    "sanitize-html": "2.17.0"
+  }
+}
