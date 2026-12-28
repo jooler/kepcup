@@ -1770,6 +1770,8 @@ export const enUS = {
   'messages.copyFailed': 'Copy failed. Select the text and copy it manually.',
   'messages.pinMessage': 'Pin entire message',
   'messages.appendToNotes': 'Add to notes',
+  'messages.insertToComposer': 'Insert into message box',
+  'messages.selectionInsertTooLong': 'Selected text is too long to insert into the message box',
   'messages.quotedLine': 'Quoting {name}: {text}',
   'messages.quotedDeleted': 'The quoted message was recalled or deleted',
   'messages.hidden': 'This message has been hidden by you',

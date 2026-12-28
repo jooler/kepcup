@@ -1,7 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { placeSelectionToolbar } from './selection-pin';
+import {
+  SELECTION_TOOLBAR_BUTTON_STEP,
+  SELECTION_TOOLBAR_WIDTH,
+  placeSelectionToolbar,
+  selectionToolbarWidth,
+} from './selection-pin';
 
 const TOOLBAR = { width: 88, height: 32 };
+
+describe('selectionToolbarWidth', () => {
+  it('counts the base pair (pin + copy) plus each optional button', () => {
+    // 2 个 size-6 按钮 + gap-0.5 + p-1 = 48 + 2 + 8。
+    expect(SELECTION_TOOLBAR_WIDTH).toBe(58);
+    expect(selectionToolbarWidth({ notes: false, insert: false })).toBe(58);
+    expect(selectionToolbarWidth({ notes: true, insert: false })).toBe(84);
+    expect(selectionToolbarWidth({ notes: false, insert: true })).toBe(84);
+    expect(selectionToolbarWidth({ notes: true, insert: true })).toBe(110);
+    expect(SELECTION_TOOLBAR_BUTTON_STEP).toBe(26);
+  });
+});
 
 describe('placeSelectionToolbar', () => {
   it('centers on the selection and floats above it', () => {

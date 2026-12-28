@@ -157,7 +157,11 @@
       {#if view}
         <ChatBanners topClass="top-2" />
         {#if hasMessages}
-          <MessageList topInset={8} bottomInset={dockHeight} />
+          <MessageList
+            topInset={8}
+            bottomInset={dockHeight}
+            composerInsertable={!view.conversation.readOnly}
+          />
         {/if}
         <div
           class="absolute inset-x-0 z-30 {hasMessages ? 'bottom-0' : 'top-1/2 -translate-y-1/2'}"

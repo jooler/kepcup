@@ -1054,4 +1054,22 @@ describe('ChatSession', () => {
     expect(state.calls.filter((call) => call.method === 'conversations.get')).toHaveLength(1);
     session.dispose();
   });
+
+  it('requestComposerInsertAtCursor tags cursor mode; open / clear reset the pending insertion', async () => {
+    const session = new ChatSession();
+    session.requestComposerInsertAtCursor('选中的文字');
+    expect(session.composerInsertion).toEqual({ text: '选中的文字', nonce: 1, at: 'cursor' });
+    session.requestComposerInsert('撤回的文字');
+    expect(session.composerInsertion).toEqual({ text: '撤回的文字', nonce: 2, at: 'end' });
+    session.requestComposerInsertAtCursor('再来一次');
+    expect(session.composerInsertion).toEqual({ text: '再来一次', nonce: 3, at: 'cursor' });
+
+    await session.open('c1');
+    expect(session.composerInsertion).toBeNull();
+
+    session.requestComposerInsertAtCursor('待插入');
+    session.clear();
+    expect(session.composerInsertion).toBeNull();
+    session.dispose();
+  });
 });

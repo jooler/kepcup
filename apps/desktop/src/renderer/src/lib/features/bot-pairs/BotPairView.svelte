@@ -194,7 +194,7 @@
         {t('botPair.detailEmpty')}
       </div>
     {:else}
-      <MessageList topInset={4} showAllNotices />
+      <MessageList topInset={4} showAllNotices composerInsertable={false} />
     {/if}
   </div>
   <div class="flex shrink-0 items-center justify-center pb-3" data-testid="bot-pair-footer">

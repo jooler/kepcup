@@ -43,6 +43,7 @@
     replaceComposerContent,
   } from './composer-history';
   import { decideSharedSnapshot } from './composer-shared-snapshot';
+  import { insertSelectionIntoComposer } from './selection-insert';
   import {
     MENTION_OPTION_BADGE_CLASS,
     MENTION_OPTION_NAME_CLASS,
@@ -1384,16 +1385,24 @@
   });
 
   /**
-   * 撤回回填（ChatMessageRow 经 session.requestComposerInsert 请求）：把撤回
-   * 消息的正文交回输入框，语义与语音转写回填一致——已有内容则空格追加，
-   * 焦点落到结尾。消费即清引用；nonce 让同文本的两次撤回也会各触发一次。
+   * 输入框回填（两条会话行为，任务直注没有这条通路）：
+   * - at='end'：撤回回填（ChatMessageRow 经 session.requestComposerInsert 请求），
+   *   把撤回消息的正文交回输入框，语义与语音转写回填一致——已有内容则空格
+   *   追加，焦点落到结尾；
+   * - at='cursor'：消息选区「插入到输入框」（SelectionPinToolbar 经
+   *   session.requestComposerInsertAtCursor 请求），插到输入框当前光标处
+   *   （有选区则替换），插入后焦点回到输入框（见 selection-insert.ts）。
+   * 消费即清引用；nonce 让同文本的两次请求也会各触发一次。
    */
   $effect(() => {
     const insertion = chatSession.composerInsertion;
     const ed = editor;
-    // 撤回回填是会话行为（头像行菜单发起），任务直注没有这条通路。
     if (injectMode || insertion === null || ed === null) return;
     chatSession.composerInsertion = null;
+    if (insertion.at === 'cursor') {
+      insertSelectionIntoComposer(ed, insertion.text);
+      return;
+    }
     ed.commands.insertContent(!composerEmpty ? ` ${insertion.text}` : insertion.text);
     ed.commands.focus('end');
   });

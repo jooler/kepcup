@@ -170,7 +170,11 @@
   <ChatBanners topClass={bannerTopClass} {teamOffline} />
 
   {#if hasMessages}
-    <MessageList {topInset} bottomInset={composerDockHeight} />
+    <MessageList
+      {topInset}
+      bottomInset={composerDockHeight}
+      composerInsertable={!composerReadOnly}
+    />
   {/if}
 
   <!--

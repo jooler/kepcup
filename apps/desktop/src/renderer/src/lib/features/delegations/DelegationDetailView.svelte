@@ -296,7 +296,7 @@
         {t('delegation.detailEmpty')}
       </div>
     {:else}
-      <MessageList topInset={4} showAllNotices />
+      <MessageList topInset={4} showAllNotices composerInsertable={false} />
     {/if}
   </div>
   <!-- 底部关闭按钮：交换会话不可发言（无 composer），关闭即退出详情层——

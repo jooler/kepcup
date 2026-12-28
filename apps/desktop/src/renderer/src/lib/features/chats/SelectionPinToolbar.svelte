@@ -1,10 +1,15 @@
 <script lang="ts">
-  import { Copy, Pin, StickyNotePlus } from '@lucide/svelte';
+  import { Copy, Pin, StickyNotePlus, TextCursorInput } from '@lucide/svelte';
   import { Portal } from 'bits-ui';
   import { errorText, t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { getChatSession } from './chat-session-context';
-  import { placeSelectionToolbar } from './selection-pin';
+  import {
+    SELECTION_TOOLBAR_HEIGHT,
+    placeSelectionToolbar,
+    selectionToolbarWidth,
+  } from './selection-pin';
+  import { prepareSelectionInsert } from './selection-insert';
   import { stickies } from './stickies.svelte';
   import { shell } from '$lib/stores/shell.svelte';
   import { appendConversationNote, notesAppendTarget } from '$lib/features/right-panel/note-append';
@@ -13,22 +18,27 @@
    * 消息选中文本的浮动工具栏：列表内选中非空文本时浮出，pin 按钮
    * 把选中文本钉成当前对话的便签（改全局在便签卡片上切换，见
    * StickiesLayer），copy 按钮把选中文本写入剪贴板；私聊里另有
-   * 「追加到便签」按钮，把选中文本写成右栏便签 tab 的一条新便签。
+   * 「追加到便签」按钮，把选中文本写成右栏便签 tab 的一条新便签；
+   * 「插入到输入框」把选中文字插进当前会话输入框的光标处（纯逻辑见
+   * selection-insert.ts），宿主没有可写入输入框时隐藏（composerInsertable）。
    * 浮层 portal 到 body 末尾 + app-no-drag（app.css：no-drag 矩形沿
    * DOM 顺序覆盖 header 的 drag 矩形，原地挂会被顶部拖拽区吞掉点击）。
    * fixed 定位由选区矩形推导，滚动/选区变化时跟随。
    */
-  let { container }: { container: HTMLElement | null } = $props();
+  let {
+    container,
+    composerInsertable = true,
+  }: { container: HTMLElement | null; composerInsertable?: boolean } = $props();
   const session = getChatSession();
-
-  // 两个 / 三个 size-6 按钮 + gap-0.5 + p-1，供定位居中计算用。
-  const TOOLBAR_WIDTH = 58;
-  const TOOLBAR_WIDTH_WITH_NOTES = 84;
-  const TOOLBAR_HEIGHT = 32;
 
   /** 「追加到便签」的目标对话：仅本机私聊有便签 tab，其余对话不显示该按钮。 */
   const notesTarget = $derived(
     notesAppendTarget(session.source, session.view?.conversation ?? null),
+  );
+
+  // size-6 按钮 + gap-0.5 + p-1 的宽度计算在 selection-pin.ts，供定位居中用。
+  const toolbarWidth = $derived(
+    selectionToolbarWidth({ notes: notesTarget !== null, insert: composerInsertable }),
   );
 
   let toolbar = $state<{ x: number; y: number; text: string } | null>(null);
@@ -58,8 +68,8 @@
         hit.rect,
         window.innerWidth,
         window.innerHeight,
-        notesTarget === null ? TOOLBAR_WIDTH : TOOLBAR_WIDTH_WITH_NOTES,
-        TOOLBAR_HEIGHT,
+        toolbarWidth,
+        SELECTION_TOOLBAR_HEIGHT,
       ),
     };
   }
@@ -121,6 +131,20 @@
     }
   }
 
+  /** 选中文字插入当前会话输入框光标处：空 / 超长文本安全拒绝，插入后收起工具栏与选区。 */
+  function insertIntoComposer(): void {
+    const text = toolbar?.text;
+    if (text === undefined) return;
+    const prepared = prepareSelectionInsert(text);
+    window.getSelection()?.removeAllRanges();
+    toolbar = null;
+    if (!prepared.ok) {
+      if (prepared.reason === 'too_long') toast.error(t('messages.selectionInsertTooLong'));
+      return;
+    }
+    session.requestComposerInsertAtCursor(prepared.text);
+  }
+
   function codeOf(error: unknown): string | undefined {
     return (error as { code?: string } | undefined)?.code;
   }
@@ -168,6 +192,19 @@
           data-testid="append-selection-to-notes"
         >
           <StickyNotePlus class="size-3.5" aria-hidden="true" />
+        </button>
+      {/if}
+      {#if composerInsertable}
+        <button
+          type="button"
+          class="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          title={t('messages.insertToComposer')}
+          aria-label={t('messages.insertToComposer')}
+          onmousedown={(event) => event.preventDefault()}
+          onclick={() => insertIntoComposer()}
+          data-testid="insert-selection-to-composer"
+        >
+          <TextCursorInput class="size-3.5" aria-hidden="true" />
         </button>
       {/if}
       <button

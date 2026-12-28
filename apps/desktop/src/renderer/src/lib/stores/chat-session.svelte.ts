@@ -180,10 +180,11 @@ export class ChatSession {
   replyTo = $state<ComposerReplyRef | null>(null);
   highlightMessageId = $state<string | null>(null);
   /**
-   * 待回填输入框的文本（消息撤回后把原文交回 Composer，Composer 消费即清）。
-   * nonce 区分两次相同文本的撤回，保证 effect 一定重跑。
+   * 待写入输入框的文本（Composer 消费即清）：at='end' 为撤回回填（追加末尾），
+   * at='cursor' 为消息选区「插入到输入框」（插到当前光标处）。
+   * nonce 区分两次相同文本的请求，保证 effect 一定重跑。
    */
-  composerInsertion = $state<{ text: string; nonce: number } | null>(null);
+  composerInsertion = $state<{ text: string; nonce: number; at: 'end' | 'cursor' } | null>(null);
   #composerNonce = 0;
   /** Send-gate setup card for this session. Not shared across instances. */
   pendingSetup = $state<{ requirement: SetupRequirement; fromVoice: boolean } | null>(null);
@@ -1059,9 +1060,14 @@ export class ChatSession {
     return true;
   }
 
-  /** 请求把一段文本回填进输入框（撤回回填；Composer 消费后清空）。 */
+  /** 请求把一段文本回填进输入框末尾（撤回回填；Composer 消费后清空）。 */
   requestComposerInsert(text: string): void {
-    this.composerInsertion = { text, nonce: (this.#composerNonce += 1) };
+    this.composerInsertion = { text, nonce: (this.#composerNonce += 1), at: 'end' };
+  }
+
+  /** 请求把选中的消息文字插入输入框光标处（消息选区工具栏；Composer 消费后清空）。 */
+  requestComposerInsertAtCursor(text: string): void {
+    this.composerInsertion = { text, nonce: (this.#composerNonce += 1), at: 'cursor' };
   }
 
   #holdConversation(id: string): void {
