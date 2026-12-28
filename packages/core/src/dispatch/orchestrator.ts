@@ -920,6 +920,19 @@ function batchHasPlainTextUserMessage(messages: readonly Message[]): boolean {
 }
 
 /**
+ * 触发消息是否用户本人在单聊里直接发出的文本：允许普通输入、语音输入
+ * （origin 'voice'）与访谈 / 提问卡作答（setupAnswer / questionAnswer）——这些
+ * 都是用户本人的话；排除其他 Bot 代发（relay）、工作台 / 组件回传、委派消息、
+ * 头像 Bot 代发等宿主或他人写入的用户侧消息（它们 senderType 也是 user）。
+ */
+function isDirectUserTextMessage(message: Message): boolean {
+  if (message.senderType !== 'user' || message.kind !== 'text') return false;
+  const content = message.content as { origin?: unknown; relay?: unknown };
+  if (content.relay !== undefined) return false;
+  return content.origin === undefined || content.origin === 'voice';
+}
+
+/**
  * How one execution of the shared run skeleton (`#executeRun`) is used:
  * - `turn` (D75 design 30 §2.1): the mailbox-driven supervisor turn —
  *   built-in engine only (an external agent is the bot's TASK engine, §8.1),
@@ -9073,15 +9086,21 @@ export class Orchestrator {
   }
 
   /**
-   * 访谈收口兜底：非管家 Bot 在单聊的对话轮正常完成、画像已非空壳（有效
-   * profile）、本轮没有新发 setup 问题卡、且有可见的最终 Bot 文本回复时，
-   * 视为访谈已完成，确定性清除 `setup_state` 并广播 `bot.updated`（覆盖模型
-   * 只输出总结却漏调 finish_setup 的情况）。没有触发消息无法判定本轮边界时
-   * 保守不处理；失败只 warn，不影响 run 结算。
+   * 访谈收口兜底：非管家 Bot 在单聊的对话轮正常完成、本轮由用户本人的直聊
+   * 消息触发、画像已非空壳（有效 profile）、本轮没有新发 setup 问题卡、且有
+   * 可见的最终 Bot 文本回复时，视为访谈已完成，确定性清除 `setup_state` 并
+   * 广播 `bot.updated`（覆盖模型只输出总结却漏调 finish_setup 的情况）。
+   *
+   * 触发来源必须全部是用户本人的直聊文本（{@link isDirectUserTextMessage}）：
+   * 其他 Bot 代发（relay_to_bot）、系统事件 / bot_reply、任务结算唤醒等非访谈
+   * 轮即使 Bot 正常回了文字也不能结束访谈，否则未作答的访谈问题卡会被静默
+   * 作废。合并批里只要夹带任一非直聊部分保守不处理；没有触发消息无法判定
+   * 本轮边界时同样不处理；失败只 warn，不影响 run 结算。
    */
   async #maybeAutoFinishSetup(run: Run): Promise<void> {
     if (run.status !== 'completed' || run.loopType !== 'turn') return;
     if (run.botId === null || run.conversationId === null) return;
+    if (run.triggerReason !== 'direct') return;
     if (run.triggerMessageIds.length === 0) return;
     try {
       const bot = await this.#deps.bots.get(run.botId);
@@ -9090,10 +9109,15 @@ export class Orchestrator {
       if (!hasValidBotProfile(bot.profile)) return;
       const conversation = await this.#deps.conversations.get(run.conversationId);
       if (conversation === null || conversation.type !== 'direct') return;
+      // 合并批可能夹带其他来源（如与 relay / 事件合并）：只认整批都是 direct。
+      const storedParts = await this.#deps.runs.triggerPartsOf(run.id);
+      if (storedParts !== null && storedParts.some((part) => part.reason !== 'direct')) return;
       let maxTriggerSeq: number | null = null;
       for (const id of run.triggerMessageIds) {
         const trigger = await this.#deps.messages.getById(id);
-        if (trigger !== null && (maxTriggerSeq === null || trigger.seq > maxTriggerSeq)) {
+        if (trigger === null) continue;
+        if (!isDirectUserTextMessage(trigger)) return;
+        if (maxTriggerSeq === null || trigger.seq > maxTriggerSeq) {
           maxTriggerSeq = trigger.seq;
         }
       }

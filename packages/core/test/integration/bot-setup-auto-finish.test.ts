@@ -2,10 +2,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Bot, Message } from '@kepcup/shared';
 import {
   createTestStack,
+  listRuns,
   makeBot,
   makeProject,
+  openDirect,
+  sendBatch,
   sendDrafts,
   step,
+  waitFor,
   waitForEvent,
   waitForMessage,
   waitForRun,
@@ -58,6 +62,10 @@ async function skipSetupPath(core: TestStack['core'], conversationId: string): P
 async function getBot(core: TestStack['core'], id: string): Promise<Bot> {
   const result = (await core.rpc.call('bots.get', { id })) as { bot: Bot };
   return result.bot;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 describe('bot setup 自动收口守卫', () => {
@@ -130,6 +138,98 @@ describe('bot setup 自动收口守卫', () => {
         m.content.event === 'bot_setup_question',
     );
     expect(questions).toHaveLength(2);
+  }, 30_000);
+
+  it('其他 Bot 代发（relay_to_bot）触发的轮有可见回复：不自动收口', async () => {
+    const { core, llm } = await start();
+    const { bot, conversationId } = await createInterviewBot(core);
+    // 访谈进行到第二问：画像已有效，问题卡未作答。
+    llm.script('mock-main', [
+      step().replyToolCall('save_profile', {
+        changes: [{ field: 'role.responsibilities', value: '整理每日资讯' }],
+      }),
+      step().replyToolCall('ask_question', {
+        acknowledgement: '明白。',
+        question: '你偏好什么语气？',
+        options: ['简洁', '轻松'],
+      }),
+    ]);
+    await answerInterview(core, conversationId, '负责整理资讯');
+    await skipSetupPath(core, conversationId);
+    await waitForRun(core, conversationId, 'completed');
+    expect((await getBot(core, bot.id)).setupState).toBe('interviewing');
+
+    const relayer = await makeBot(core, '小甲');
+    const relayerConv = await openDirect(core, relayer.id);
+    llm.script('mock-main', [
+      step()
+        .expect((req) => req.lastUserText().includes('把资料转给小乙'))
+        .replyToolCall('relay_to_bot', { bot_id: bot.id, message: '请帮忙查一下资料' }),
+      step()
+        .expect((req) => req.lastUserText().includes('请帮忙查一下资料'))
+        .replyText('收到，我马上处理。'),
+      step()
+        .expect((req) => req.lastUserText().includes('把资料转给小乙'))
+        .replyText('已转告小乙。'),
+    ]);
+    await sendBatch(core, relayerConv.id, ['把资料转给小乙']);
+    await waitFor(
+      async () =>
+        (await listRuns(core, conversationId)).find(
+          (run) =>
+            run.loopType === 'turn' && run.triggerReason === 'relay' && run.status === 'completed',
+        ) ?? null,
+      { label: 'relay turn completed', timeoutMs: 20_000 },
+    );
+    await waitForMessage(
+      core,
+      conversationId,
+      (m) =>
+        m.senderBotId === bot.id &&
+        m.kind === 'text' &&
+        'text' in m.content &&
+        m.content.text.includes('马上处理'),
+    );
+    // 收口在结算里紧跟 run.status 广播执行：留出结算尾部时间再断言未被清掉。
+    await delay(300);
+    expect((await getBot(core, bot.id)).setupState).toBe('interviewing');
+  }, 30_000);
+
+  it('系统事件（event）触发的轮有可见回复：不自动收口', async () => {
+    const { core, llm } = await start();
+    const created = (await core.rpc.call('bots.create', {
+      profile: { identity: { name: '小乙', bio: '整理资料的助手' } },
+      interview: true,
+    })) as { bot: Bot };
+    const bot = created.bot;
+    expect(bot.setupState).toBe('interviewing');
+    const conv = await openDirect(core, bot.id);
+    llm.script('mock-main', [step().inTurn().replyText('事件已处理。')]);
+    await core.services.orchestrator!.deliverEventToBot(
+      bot.id,
+      conv.id,
+      'test_event',
+      '有新的系统事件',
+    );
+    await waitFor(
+      async () =>
+        (await listRuns(core, conv.id)).find(
+          (run) =>
+            run.loopType === 'turn' && run.triggerReason === 'event' && run.status === 'completed',
+        ) ?? null,
+      { label: 'event turn completed', timeoutMs: 20_000 },
+    );
+    await waitForMessage(
+      core,
+      conv.id,
+      (m) =>
+        m.senderBotId === bot.id &&
+        m.kind === 'text' &&
+        'text' in m.content &&
+        m.content.text.includes('事件已处理'),
+    );
+    await delay(300);
+    expect((await getBot(core, bot.id)).setupState).toBe('interviewing');
   }, 30_000);
 
   it('画像仍为空壳（未 save_profile）：可见回复也不自动收口', async () => {
