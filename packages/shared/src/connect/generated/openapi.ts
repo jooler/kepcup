@@ -847,10 +847,10 @@ export interface paths {
         /**
          * 发送消息（clientMessageId 幂等）
          * @description 体 `{clientMessageId (uuid, 幂等), messageType?: text|image|file（默认 text，不可为 system）, text?, attachmentId?, replyToId?}`。
-         *     text 消息 `text` 1–2000 字符；成功 201 返回 `Message`（重复 `clientMessageId` 返回既有消息 200）。
-         *     步骤 1 中 `image` / `file` 附件消息返回 400 `INVALID_REQUEST`（附件在步骤 2 接入）。
+         *     text 消息 `text` 1–2000 字符；image / file 消息必带 `attachmentId`（由上传接口获得，须属于当前会话且未被其他消息绑定），
+         *     `text` 可作 caption（≤500 字符）；成功 201 返回 `Message`（含 `attachment?` 元数据；重复 `clientMessageId` 返回既有消息 200）。
          *     错误：400 `INVALID_REQUEST` / `MESSAGE_BLOCKED`、403 `IM_MUTED` / `IM_BANNED` / `NOT_CONVERSATION_MEMBER`、
-         *     404 `CONVERSATION_NOT_FOUND`、409 `CONVERSATION_DISSOLVED`、413、429 `IM_RATE_LIMITED`（带 `Retry-After` 与
+         *     404 `CONVERSATION_NOT_FOUND`、409 `CONVERSATION_DISSOLVED` / `ATTACHMENT_ALREADY_BOUND`、413、429 `IM_RATE_LIMITED`（带 `Retry-After` 与
          *     `details.retryAfterSec`）/ `IM_QUOTA_EXCEEDED`、503 `IM_DISABLED`。
          */
         post: operations["sendMessage"];
@@ -955,6 +955,54 @@ export interface paths {
          * @description 仅举报人本人可查（否则 404 `REPORT_NOT_FOUND`）；返回状态与结论（不含内部备注）。
          */
         get: operations["getMyReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/conversations/{conversationId}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 上传会话附件（multipart/form-data，经 connect 中转写入对象存储）
+         * @description 字段 `file`（multipart 文件）。图片按 `ATTACHMENT_ALLOWED_IMAGE_MIME` + 内容嗅探一致校验并解析宽高；
+         *     文件按扩展名白名单校验；流式读取并计算 SHA-256；受单文件大小、单用户日上传字节与未绑定附件数配额约束。
+         *     成功 201 返回附件元数据 `{id, fileName, mime, sizeBytes, width?, height?, sha256}`（不含对象存储 key）。
+         *     错误：400 `INVALID_REQUEST`、403 `NOT_CONVERSATION_MEMBER` / `IM_MUTED` / `IM_BANNED`、404 `CONVERSATION_NOT_FOUND`、
+         *     409 `CONVERSATION_DISSOLVED`、413 `ATTACHMENT_TOO_LARGE`、415 `ATTACHMENT_TYPE_NOT_ALLOWED`、
+         *     429 `ATTACHMENT_QUOTA_EXCEEDED` / `IM_RATE_LIMITED`、503 `ATTACHMENT_STORE_UNAVAILABLE` / `IM_DISABLED`。
+         */
+        post: operations["uploadImAttachment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/attachments/{attachmentId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 换取附件短时效预签名下载 URL（不代理二进制）
+         * @description 会话 active 成员或上传者本人（可预览自己刚上传未发送的附件）可换取短时效预签名 GET URL（TTL 默认 300s，可配）；
+         *     返回 `{url, expiresAt, fileName, mime, sizeBytes, sha256}`，客户端凭 URL 直连 OSS 下载（支持 Range，过期后重新换取）。
+         *     `deleted` 与不存在统一 404 `ATTACHMENT_NOT_FOUND`；非成员 403 `NOT_CONVERSATION_MEMBER`；
+         *     存储不支持预签名（local）时 503 `ATTACHMENT_STORE_UNAVAILABLE`。
+         */
+        get: operations["downloadImAttachment"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1418,6 +1466,17 @@ export interface components {
             height?: number | null;
             sha256: string;
         };
+        ImAttachmentDownloadUrl: {
+            /** @description 短时效预签名 GET URL（直连对象存储，不经过 connect） */
+            url: string;
+            /** Format: date-time */
+            expiresAt: string;
+            fileName: string;
+            mime: string;
+            /** Format: int64 */
+            sizeBytes: number;
+            sha256: string;
+        };
         ImMessage: {
             /** Format: uuid */
             id: string;
@@ -1533,7 +1592,7 @@ export interface components {
             text?: string;
             /**
              * Format: uuid
-             * @description image / file 必填（步骤 2 接入附件上传后生效）
+             * @description image / file 必填（引用上传接口返回的附件 id，须属于同一会话且未被其他消息绑定）
              */
             attachmentId?: string;
             /** Format: uuid */
@@ -1662,6 +1721,24 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
+        /** @description 上传附件超过大小限制或请求体过大（错误码 `ATTACHMENT_TOO_LARGE` / `PAYLOAD_TOO_LARGE`） */
+        AttachmentTooLarge: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description 附件类型 / MIME 不在白名单或内容嗅探不一致（错误码 `ATTACHMENT_TYPE_NOT_ALLOWED`） */
+        UnsupportedMediaType: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
         /** @description 上游依赖失败（如短信通道发送失败，错误码 `SMS_SEND_FAILED`） */
         BadGateway: {
             headers: {
@@ -1698,6 +1775,7 @@ export interface components {
         ConversationId: string;
         MessageId: string;
         ReportId: string;
+        AttachmentId: string;
     };
     requestBodies: never;
     headers: never;
@@ -3128,6 +3206,72 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    uploadImAttachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 上传成功（附件元数据） */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImAttachment"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["AttachmentTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    downloadImAttachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attachmentId: components["parameters"]["AttachmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 预签名下载 URL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImAttachmentDownloadUrl"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];

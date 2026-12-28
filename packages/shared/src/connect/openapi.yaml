@@ -30,7 +30,10 @@ info:
       普通用户侧 `/api/v1/auth/*`、`/api/v1/me/*`、`/api/v1/realtime/token` 保持不变，供 KepCup 客户端注册登录使用。
     - 阶段 2 步骤 1（IM 核心）：新增用户侧 `/api/v1/im/*`（会话 / 群聊与成员角色 / 消息发送与撤回 / 已读位 / 账号级增量同步 / 举报）
       与 `PUT /api/v1/me/devices/{deviceId}/push-token`（设备推送令牌）；`/api/v1/im` 前缀纳入强制 Bearer 鉴权。
-      步骤 1 中 `image` / `file` 附件消息暂返回 400 `INVALID_REQUEST`（附件上传 / 预签名下载在步骤 2 接入）；文本审核默认放行（步骤 3 接入本地规则）。
+      文本审核默认放行（步骤 3 接入本地规则）。
+    - 阶段 2 步骤 2（附件）：新增 `POST /api/v1/im/conversations/{conversationId}/attachments`（multipart/form-data 上传，经 connect 中转写入对象存储）
+      与 `GET /api/v1/im/attachments/{attachmentId}`（鉴权换取短时效预签名下载 URL，直连 OSS，不代理二进制）；
+      `sendMessage` 支持 `image` / `file` 附件消息（引用 `attachmentId` 绑定，一条附件只被一条消息引用）。
 servers:
   - url: /
     description: 当前服务器（同源部署）
@@ -1476,10 +1479,10 @@ paths:
       summary: 发送消息（clientMessageId 幂等）
       description: |
         体 `{clientMessageId (uuid, 幂等), messageType?: text|image|file（默认 text，不可为 system）, text?, attachmentId?, replyToId?}`。
-        text 消息 `text` 1–2000 字符；成功 201 返回 `Message`（重复 `clientMessageId` 返回既有消息 200）。
-        步骤 1 中 `image` / `file` 附件消息返回 400 `INVALID_REQUEST`（附件在步骤 2 接入）。
+        text 消息 `text` 1–2000 字符；image / file 消息必带 `attachmentId`（由上传接口获得，须属于当前会话且未被其他消息绑定），
+        `text` 可作 caption（≤500 字符）；成功 201 返回 `Message`（含 `attachment?` 元数据；重复 `clientMessageId` 返回既有消息 200）。
         错误：400 `INVALID_REQUEST` / `MESSAGE_BLOCKED`、403 `IM_MUTED` / `IM_BANNED` / `NOT_CONVERSATION_MEMBER`、
-        404 `CONVERSATION_NOT_FOUND`、409 `CONVERSATION_DISSOLVED`、413、429 `IM_RATE_LIMITED`（带 `Retry-After` 与
+        404 `CONVERSATION_NOT_FOUND`、409 `CONVERSATION_DISSOLVED` / `ATTACHMENT_ALREADY_BOUND`、413、429 `IM_RATE_LIMITED`（带 `Retry-After` 与
         `details.retryAfterSec`）/ `IM_QUOTA_EXCEEDED`、503 `IM_DISABLED`。
       tags: [IM]
       security:
@@ -1738,6 +1741,91 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/im/conversations/{conversationId}/attachments:
+    post:
+      operationId: uploadImAttachment
+      summary: 上传会话附件（multipart/form-data，经 connect 中转写入对象存储）
+      description: |
+        字段 `file`（multipart 文件）。图片按 `ATTACHMENT_ALLOWED_IMAGE_MIME` + 内容嗅探一致校验并解析宽高；
+        文件按扩展名白名单校验；流式读取并计算 SHA-256；受单文件大小、单用户日上传字节与未绑定附件数配额约束。
+        成功 201 返回附件元数据 `{id, fileName, mime, sizeBytes, width?, height?, sha256}`（不含对象存储 key）。
+        错误：400 `INVALID_REQUEST`、403 `NOT_CONVERSATION_MEMBER` / `IM_MUTED` / `IM_BANNED`、404 `CONVERSATION_NOT_FOUND`、
+        409 `CONVERSATION_DISSOLVED`、413 `ATTACHMENT_TOO_LARGE`、415 `ATTACHMENT_TYPE_NOT_ALLOWED`、
+        429 `ATTACHMENT_QUOTA_EXCEEDED` / `IM_RATE_LIMITED`、503 `ATTACHMENT_STORE_UNAVAILABLE` / `IM_DISABLED`。
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: 上传成功（附件元数据）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImAttachment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/AttachmentTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/im/attachments/{attachmentId}:
+    get:
+      operationId: downloadImAttachment
+      summary: 换取附件短时效预签名下载 URL（不代理二进制）
+      description: |
+        会话 active 成员或上传者本人（可预览自己刚上传未发送的附件）可换取短时效预签名 GET URL（TTL 默认 300s，可配）；
+        返回 `{url, expiresAt, fileName, mime, sizeBytes, sha256}`，客户端凭 URL 直连 OSS 下载（支持 Range，过期后重新换取）。
+        `deleted` 与不存在统一 404 `ATTACHMENT_NOT_FOUND`；非成员 403 `NOT_CONVERSATION_MEMBER`；
+        存储不支持预签名（local）时 503 `ATTACHMENT_STORE_UNAVAILABLE`。
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AttachmentId'
+      responses:
+        '200':
+          description: 预签名下载 URL
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImAttachmentDownloadUrl'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
   /api/v1/me/devices/{deviceId}/push-token:
     put:
       operationId: updatePushToken
@@ -1832,6 +1920,13 @@ components:
       schema:
         type: string
         format: uuid
+    AttachmentId:
+      name: attachmentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
   responses:
     BadRequest:
       description: 请求参数 / 业务校验失败
@@ -1875,6 +1970,18 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     PayloadTooLarge:
       description: 请求体超过 1 MiB 上限（错误码 `PAYLOAD_TOO_LARGE`）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    AttachmentTooLarge:
+      description: 上传附件超过大小限制或请求体过大（错误码 `ATTACHMENT_TOO_LARGE` / `PAYLOAD_TOO_LARGE`）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    UnsupportedMediaType:
+      description: 附件类型 / MIME 不在白名单或内容嗅探不一致（错误码 `ATTACHMENT_TYPE_NOT_ALLOWED`）
       content:
         application/json:
           schema:
@@ -2665,6 +2772,25 @@ components:
           type: [integer, 'null']
         sha256:
           type: string
+    ImAttachmentDownloadUrl:
+      type: object
+      required: [url, expiresAt, fileName, mime, sizeBytes, sha256]
+      properties:
+        url:
+          type: string
+          description: 短时效预签名 GET URL（直连对象存储，不经过 connect）
+        expiresAt:
+          type: string
+          format: date-time
+        fileName:
+          type: string
+        mime:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        sha256:
+          type: string
     ImMessage:
       type: object
       required:
@@ -2894,7 +3020,7 @@ components:
         attachmentId:
           type: string
           format: uuid
-          description: image / file 必填（步骤 2 接入附件上传后生效）
+          description: image / file 必填（引用上传接口返回的附件 id，须属于同一会话且未被其他消息绑定）
         replyToId:
           type: string
           format: uuid

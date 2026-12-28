@@ -73,6 +73,8 @@ type AuthMode = 'none' | 'bearer' | 'bearerOptional' | 'admin';
 interface RequestOptions {
   auth?: AuthMode;
   body?: unknown;
+  /** multipart/form-data 请求体（与 body 互斥；不自动设置 Content-Type，由 fetch 补 boundary）。 */
+  formData?: FormData;
   query?: Record<string, string | number | boolean | null | undefined>;
   signal?: AbortSignal;
   headers?: Record<string, string>;
@@ -130,8 +132,10 @@ export class ConnectClient {
         );
       }
     }
-    let body: string | undefined;
-    if (options.body !== undefined) {
+    let body: string | FormData | undefined;
+    if (options.formData !== undefined) {
+      body = options.formData;
+    } else if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json';
       body = JSON.stringify(options.body);
     }
@@ -376,6 +380,39 @@ export class ConnectClient {
       auth: 'bearer',
       signal,
     });
+  }
+
+  // ---- IM ----------------------------------------------------------------
+
+  /** 上传会话附件（multipart/form-data 字段 `file`，经 connect 中转写对象存储）。 */
+  uploadImAttachment(
+    conversationId: string,
+    file: Blob,
+    options: { fileName?: string; signal?: AbortSignal } = {},
+  ): Promise<ConnectSchema<'ImAttachment'>> {
+    const form = new FormData();
+    if (options.fileName !== undefined) {
+      form.append('file', file, options.fileName);
+    } else {
+      form.append('file', file);
+    }
+    return this.request(
+      'POST',
+      `${CONNECT_API_PREFIX}/im/conversations/${encodeSegment(conversationId)}/attachments`,
+      { auth: 'bearer', formData: form, signal: options.signal },
+    );
+  }
+
+  /** 换取附件短时效预签名下载 URL（客户端凭 URL 直连对象存储）。 */
+  downloadImAttachment(
+    attachmentId: string,
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'ImAttachmentDownloadUrl'>> {
+    return this.request(
+      'GET',
+      `${CONNECT_API_PREFIX}/im/attachments/${encodeSegment(attachmentId)}`,
+      { auth: 'bearer', signal },
+    );
   }
 
   // ---- Realtime ------------------------------------------------------------
