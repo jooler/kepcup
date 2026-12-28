@@ -388,7 +388,13 @@ describe('list_tasks include_other_bots', () => {
     const { core } = stack;
     const botA = await makeBot(core, '甲');
     const botB = await makeBot(core, '乙');
-    const botInterview = await makeBot(core, '访谈中');
+    // 空壳 interviewing 占位：仍不可发现。
+    const botInterview = await domain(stack).bots.create(
+      { identity: { name: '访谈中', bio: '' } },
+      { interview: true },
+    );
+    // 已有有效 profile 的 interviewing Bot：同等可发现。
+    const botInterviewValid = await makeBot(core, '访谈有画像');
     const botDeleted = await makeBot(core, '已删除');
     const convB = await openDirect(core, botB.id);
 
@@ -422,22 +428,32 @@ describe('list_tasks include_other_bots', () => {
     const p3TaskId = await activeTask(botB.id, pThrows.id, '抛错项目任务');
     const privateTaskId = await activeTask(botB.id, convB.id, '乙私聊任务');
 
-    // 访谈中的 Bot 与已删除（非 active）Bot 的活跃任务即使在可见会话里也不列出。
+    // 空壳访谈占位与已删除（非 active）Bot 的活跃任务即使在可见会话里也不列出；
+    // 已写有效 profile 的 interviewing Bot 与普通 Bot 同等列出。
     const interviewTaskId = await activeTask(botInterview.id, pAccess.id, '访谈中的任务');
+    const validInterviewTaskId = await activeTask(
+      botInterviewValid.id,
+      pAccess.id,
+      '有效画像访谈中的任务',
+    );
     const deletedTaskId = await activeTask(botDeleted.id, pAccess.id, '已删除 Bot 的任务');
-    raw.prepare("update bots set setup_state = 'interviewing' where id = ?").run(botInterview.id);
+    raw
+      .prepare("update bots set setup_state = 'interviewing' where id = ?")
+      .run(botInterviewValid.id);
     raw.prepare("update bots set status = 'deleted' where id = ?").run(botDeleted.id);
 
     const turnA = await makeTurn(stack, botA.id, pAccess.id, 'mbr_A');
     const visible = await host(stack).listOtherBots(turnA);
-    expect(visible.map((row) => row.taskId)).toEqual([p1TaskId, p3TaskId]);
-    expect(visible[0]).toMatchObject({
+    const visibleIds = visible.map((row) => row.taskId);
+    expect(visibleIds).toHaveLength(3);
+    expect(visibleIds).toEqual(expect.arrayContaining([p1TaskId, p3TaskId, validInterviewTaskId]));
+    expect(visible.find((row) => row.taskId === p1TaskId)).toMatchObject({
       botId: botB.id,
       botName: '乙',
       injectable: false,
     });
     for (const hiddenId of [p2TaskId, privateTaskId, interviewTaskId, deletedTaskId]) {
-      expect(visible.map((row) => row.taskId)).not.toContain(hiddenId);
+      expect(visibleIds).not.toContain(hiddenId);
     }
 
     // accessibleBy 抛错：该会话隐藏（warn 后 fail-closed），其余会话正常。

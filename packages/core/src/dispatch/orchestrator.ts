@@ -162,6 +162,7 @@ import {
 import type { InkcopAgentInfo } from '../inkcop/client.js';
 import type { InkcopToolFacade } from '../tools/inkcop-tools.js';
 import type { BotsService } from '../domain/bots.js';
+import { hasValidBotProfile, isBotDiscoverable } from '../domain/bot-readiness.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import { delegationOfRun } from './delegation-lookup.js';
 import { projectScopeOf } from '../domain/project-scope.js';
@@ -4998,7 +4999,7 @@ export class Orchestrator {
     const candidates: TextMentionCandidate[] = [];
     for (const botId of await this.#deps.conversations.memberBotIds(conversationId)) {
       const bot = await this.#deps.bots.get(botId);
-      if (bot === null || bot.status !== 'active' || bot.setupState === 'interviewing') continue;
+      if (bot === null || bot.status !== 'active' || !isBotDiscoverable(bot)) continue;
       const name = (bot.profile.identity.name || bot.name).trim();
       if (name.length === 0) continue;
       candidates.push({ id: bot.id, name });
@@ -9047,6 +9048,9 @@ export class Orchestrator {
       this.#clearToolOutputSpill(runId, run.botId, run.conversationId);
     }
     this.#deps.publish('run.status', { run });
+    if (status === 'completed' && run.loopType === 'turn') {
+      await this.#maybeAutoFinishSetup(run);
+    }
     // 本轮自己的任务清单只为它的 tool 调用期间的同步守卫服务：结算即释放。
     if (isTerminal(status) && run.loopType !== 'task') this.#tasksByOrigin.delete(run.id);
     // Group turns advance on any terminal state (cancelled/failed included)
@@ -9066,6 +9070,71 @@ export class Orchestrator {
       }
     }
     return run;
+  }
+
+  /**
+   * 访谈收口兜底：非管家 Bot 在单聊的对话轮正常完成、画像已非空壳（有效
+   * profile）、本轮没有新发 setup 问题卡、且有可见的最终 Bot 文本回复时，
+   * 视为访谈已完成，确定性清除 `setup_state` 并广播 `bot.updated`（覆盖模型
+   * 只输出总结却漏调 finish_setup 的情况）。没有触发消息无法判定本轮边界时
+   * 保守不处理；失败只 warn，不影响 run 结算。
+   */
+  async #maybeAutoFinishSetup(run: Run): Promise<void> {
+    if (run.status !== 'completed' || run.loopType !== 'turn') return;
+    if (run.botId === null || run.conversationId === null) return;
+    if (run.triggerMessageIds.length === 0) return;
+    try {
+      const bot = await this.#deps.bots.get(run.botId);
+      if (bot === null || bot.status !== 'active') return;
+      if (bot.setupState !== 'interviewing' || bot.systemRole === 'butler') return;
+      if (!hasValidBotProfile(bot.profile)) return;
+      const conversation = await this.#deps.conversations.get(run.conversationId);
+      if (conversation === null || conversation.type !== 'direct') return;
+      let maxTriggerSeq: number | null = null;
+      for (const id of run.triggerMessageIds) {
+        const trigger = await this.#deps.messages.getById(id);
+        if (trigger !== null && (maxTriggerSeq === null || trigger.seq > maxTriggerSeq)) {
+          maxTriggerSeq = trigger.seq;
+        }
+      }
+      if (maxTriggerSeq === null) return;
+      const lastQuestionSeq = await this.#deps.messages.systemEventSeq(
+        run.conversationId,
+        SETUP_QUESTION_EVENT,
+        'last',
+      );
+      if (lastQuestionSeq !== null && lastQuestionSeq > maxTriggerSeq) return;
+      let hasVisibleReply = false;
+      for (const id of run.outputMessageIds) {
+        const message = await this.#deps.messages.getById(id);
+        if (message === null || message.senderType !== 'bot' || message.senderBotId !== run.botId) {
+          continue;
+        }
+        if (message.status === 'recalled') continue;
+        const content = message.content as { text?: unknown; interim?: unknown };
+        if (content.interim === true) continue;
+        if (typeof content.text === 'string' && content.text.trim().length > 0) {
+          hasVisibleReply = true;
+          break;
+        }
+      }
+      if (!hasVisibleReply) return;
+      const updated = await this.#deps.bots.finishSetup(run.botId);
+      this.#deps.publish('bot.updated', { bot: updated });
+      this.#deps.logger.info(
+        { runId: run.id, botId: run.botId },
+        'setup interview auto-finished after visible reply',
+      );
+    } catch (error) {
+      this.#deps.logger.warn(
+        {
+          runId: run.id,
+          botId: run.botId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'setup interview auto-finish failed',
+      );
+    }
   }
 
   async #latestRunId(conversationId: string, botId: string | null): Promise<string | null> {

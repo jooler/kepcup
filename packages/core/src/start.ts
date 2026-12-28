@@ -105,6 +105,7 @@ import type { RpcMethodSpec, RpcServerHandle } from './rpc/server.js';
 import { SettingsService } from './domain/settings.js';
 import { SecretsService } from './domain/secrets.js';
 import { BotsService } from './domain/bots.js';
+import { isBotDiscoverable } from './domain/bot-readiness.js';
 import { BotAvatarService } from './domain/avatars.js';
 import { UserProfileAvatarService } from './domain/user-profile.js';
 import { BotTemplateService } from './domain/bot-templates.js';
@@ -5933,7 +5934,7 @@ function createPlatformMethods(services: CoreServices): Record<string, RpcMethod
         const trim = (value: string): string => value.slice(0, LOCAL_BOTS_FIELD_MAX_CHARS);
         return {
           bots: active
-            .filter((bot) => bot.setupState !== 'interviewing')
+            .filter((bot) => isBotDiscoverable(bot))
             .slice(0, LOCAL_BOTS_REPORT_MAX_BOTS)
             .map((bot) => {
               const kind = parseBotKind(bot.kind);

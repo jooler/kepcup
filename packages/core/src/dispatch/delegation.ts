@@ -31,6 +31,7 @@ import type {
   RemoteTargetResolution,
 } from '../principal/types.js';
 import type { BotsService } from '../domain/bots.js';
+import { isBotDiscoverable } from '../domain/bot-readiness.js';
 import { pairConversationKey, type ConversationsService } from '../domain/conversations.js';
 import type { DelegationsService } from '../domain/delegations.js';
 import type { JobRow, JobsService } from '../domain/jobs.js';
@@ -536,7 +537,7 @@ export class DelegationHost implements DelegationToolFacade {
   // --- tools ------------------------------------------------------------------
 
   /**
-   * 解析委派目标：本地命中优先（active、可见、非 interviewing），否则交由宿主
+   * 解析委派目标：本地命中优先（active、可见、可发现：非 interviewing 或 interviewing 但已有有效 profile），否则交由宿主
    * 注入的跨实例缝按 `server` / 名册判断远端目标（桌面 vs 团队端规则见各自
    * `RemoteDelegationSeam` 实现）；未注入缝时远程不可用、仅本地规则。
    */
@@ -551,8 +552,7 @@ export class DelegationHost implements DelegationToolFacade {
       localBot !== null &&
       localBot.status === 'active' &&
       (await this.#visibleTo(botId, principalId));
-    const localEligible =
-      localVisible && localBot !== null && localBot.setupState !== 'interviewing';
+    const localEligible = localVisible && localBot !== null && isBotDiscoverable(localBot);
     const seam = this.#deps.remoteDelegation;
     if (seam === undefined) {
       if (server !== undefined && server !== 'local') {
@@ -926,7 +926,7 @@ export class DelegationHost implements DelegationToolFacade {
   /**
    * 反向委派入站执行（团队 Bot → 本机 Bot）：同一 `(serverHash, requestId)` 幂等
    * （已有行返回当前状态，终态带结果 / 失败说明，不重复建行 / 重投）；校验
-   * requestId / task / intent 与目标 Bot（本机 active 非 interviewing），建
+   * requestId / task / intent 与目标 Bot（本机 active 可发现），建
    * inbound 行后交既有 `deliverPending` 管道执行。
    */
   async submitInboundRemote(
@@ -971,7 +971,7 @@ export class DelegationHost implements DelegationToolFacade {
     if (target === null || target.status !== 'active') {
       throw new AppError('NOT_FOUND', `员工 ${targetBotId} 不存在或已删除`);
     }
-    if (target.setupState === 'interviewing') {
+    if (!isBotDiscoverable(target)) {
       throw new AppError('INVALID_INPUT', `${target.name} 还在初始化访谈中，暂时不能接收任务`);
     }
     let created: Delegation;
@@ -1573,7 +1573,7 @@ export class DelegationHost implements DelegationToolFacade {
     if (!(await this.#visibleTo(targetBotId, principalId))) {
       throw new AppError('NOT_FOUND', `员工 ${targetBotId} 不存在或已删除`);
     }
-    if (target.setupState === 'interviewing') {
+    if (!isBotDiscoverable(target)) {
       throw new AppError('INVALID_INPUT', `${target.name} 还在初始化访谈中，暂时不能接收消息`);
     }
     const scope = remoteChatScope(server, principalId);

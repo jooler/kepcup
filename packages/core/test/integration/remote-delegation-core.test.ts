@@ -34,14 +34,18 @@ function platform<T>(stack: TestStack, method: string, input?: unknown): Promise
 }
 
 describe('跨实例委派 core 平台方法与路由', () => {
-  it('teamDelegation.localBots：只返回 active 非 interviewing 的名片；bot.updated/deleted 发 platform.localBotsChanged', async () => {
+  it('teamDelegation.localBots：上报 active 可发现 Bot（空壳 interviewing 排除，有有效 profile 的 interviewing 同样上报）；bot.updated/deleted 发 platform.localBotsChanged', async () => {
     const stack = await start();
     const { core } = stack;
     const a = await makeBot(core, '甲');
     const b = await makeBot(core, '乙');
     rawMain(core.services).prepare('update bots set kind = ? where id = ?').run('coding', a.id);
-    const c = await core.services.domain!.bots.create(
-      { identity: { name: '访谈中', bio: '新建' } },
+    const sparseInterview = await core.services.domain!.bots.create(
+      { identity: { name: '访谈空壳', bio: '' } },
+      { interview: true },
+    );
+    const validInterview = await core.services.domain!.bots.create(
+      { identity: { name: '访谈中有画像', bio: '整理每日资讯' } },
       { interview: true },
     );
     const out = await platform<{
@@ -55,7 +59,7 @@ describe('跨实例委派 core 平台方法与路由', () => {
         kind?: string;
       }>;
     }>(stack, 'teamDelegation.localBots');
-    expect(out.bots.map((bot) => bot.id).sort()).toEqual([a.id, b.id].sort());
+    expect(out.bots.map((bot) => bot.id).sort()).toEqual([a.id, b.id, validInterview.id].sort());
     expect(out.bots.find((bot) => bot.id === a.id)).toMatchObject({
       id: a.id,
       name: '甲',
@@ -63,7 +67,11 @@ describe('跨实例委派 core 平台方法与路由', () => {
       kind: 'coding',
     });
     expect(out.bots.find((bot) => bot.id === b.id)).not.toHaveProperty('kind');
-    expect(out.bots.some((bot) => bot.id === c.id)).toBe(false);
+    expect(out.bots.find((bot) => bot.id === validInterview.id)).toMatchObject({
+      name: '访谈中有画像',
+      bio: '整理每日资讯',
+    });
+    expect(out.bots.some((bot) => bot.id === sparseInterview.id)).toBe(false);
 
     let changed = 0;
     const off = core.services.events.on('platform.localBotsChanged', () => {

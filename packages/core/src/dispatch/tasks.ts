@@ -62,7 +62,8 @@ import {
   type RenderMessageOptions,
 } from '../agent/context/conversation.js';
 import type { EngineEvent, RunIdentity } from '../agent/types.js';
-import { BOT_SETUP_INTERVIEWING, type BotsService } from '../domain/bots.js';
+import type { BotsService } from '../domain/bots.js';
+import { isBotDiscoverable } from '../domain/bot-readiness.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import type { MessagesService } from '../domain/messages.js';
 import type { RunsService } from '../domain/runs.js';
@@ -2256,7 +2257,7 @@ export class TaskHost implements TaskToolFacade {
     ]);
     const names = new Map(
       bots
-        .filter((bot) => bot.id !== selfBotId && bot.setupState !== BOT_SETUP_INTERVIEWING)
+        .filter((bot) => bot.id !== selfBotId && isBotDiscoverable(bot))
         .map((bot) => [bot.id, bot.name]),
     );
     let rows = active.filter(

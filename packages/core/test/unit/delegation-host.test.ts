@@ -388,6 +388,44 @@ describe('DelegationHost (D71 v2)', () => {
     expect(await rig.delegations.listActive()).toHaveLength(1);
   });
 
+  it('可发现性：有效 profile 的 interviewing 目标可委派 / 代发 / message_bot；空壳仍拒绝', async () => {
+    const rig = await makeRig();
+    const sparse = await rig.bots.create({ identity: { name: '', bio: '' } }, { interview: true });
+    const valid = await rig.bots.create({ identity: { name: '', bio: '' } }, { interview: true });
+    await rig.bots.updateDuringSetup(valid.id, {
+      identity: { name: '新同事', bio: '整理每日资讯' },
+    });
+    // 空壳 interviewing 仍拒绝（保持既有口径）。
+    expect(
+      (await rig.host.delegate(rig.identity('run_ready_0'), { botId: sparse.id, task: 'x' }))
+        .message,
+    ).toContain('访谈');
+    expect(
+      (await rig.host.relay(rig.identity('run_ready_1'), { botId: sparse.id, message: 'hi' })).ok,
+    ).toBe(false);
+    expect(
+      (await rig.host.messageBot(rig.identity('run_ready_2'), { botId: sparse.id, message: 'hi' }))
+        .ok,
+    ).toBe(false);
+    // 有效 profile 的 interviewing 同等放行。
+    expect(
+      (await rig.host.delegate(rig.identity('run_ready_3'), { botId: valid.id, task: '帮我整理' }))
+        .ok,
+    ).toBe(true);
+    expect(
+      (await rig.host.relay(rig.identity('run_ready_4'), { botId: valid.id, message: '代发一句' }))
+        .ok,
+    ).toBe(true);
+    expect(
+      (
+        await rig.host.messageBot(rig.identity('run_ready_5'), {
+          botId: valid.id,
+          message: '聊一句',
+        })
+      ).ok,
+    ).toBe(true);
+  });
+
   it('管家可接受委派：delegate 到 butler 不再拒收，照常落委派行与投递', async () => {
     const rig = await makeRig();
     const butler = await rig.bots.create({ identity: { name: '管家' } }, { systemRole: 'butler' });

@@ -158,6 +158,48 @@ function toolNames(request: { body: Record<string, unknown> }): string[] {
 }
 
 describe('bot asset handover (D88 P0)', () => {
+  it('移交目标可发现性：有效 profile 的 interviewing Bot 可接收；空壳访谈占位仍拒绝', async () => {
+    const stack = await start();
+    const { core } = stack;
+    const { butler, conversationId } = await ensureButler(stack);
+    const from = await makeBot(core, '阿尔法');
+    const domain = core.services.domain!;
+    // 空壳 interviewing：仍拒绝。
+    const sparseTarget = await domain.bots.create(
+      { identity: { name: '访谈空壳', bio: '' } },
+      { interview: true },
+    );
+    // 有有效 profile 的 interviewing：同等可移交。
+    const validTarget = await domain.bots.create(
+      { identity: { name: '访谈有画像', bio: '整理资料' } },
+      { interview: true },
+    );
+    const host = core.services.handover!;
+    const identity = {
+      botId: butler.id,
+      conversationId,
+      runId: 'run_handover_readiness',
+      loopType: 'turn',
+    } as Parameters<typeof host.propose>[0];
+    const rejected = await host.propose(identity, {
+      fromBotId: from.id,
+      target: { kind: 'existing', botId: sparseTarget.id },
+      items: [{ key: 'model:inherit' }],
+      handoverNote: '',
+      note: '',
+    });
+    expect(rejected.ok).toBe(false);
+    expect(rejected.message).toContain('访谈');
+    const accepted = await host.propose(identity, {
+      fromBotId: from.id,
+      target: { kind: 'existing', botId: validTarget.id },
+      items: [{ key: 'model:inherit' }],
+      handoverNote: '',
+      note: '',
+    });
+    expect(accepted, accepted.message).toMatchObject({ ok: true });
+  });
+
   it('触发事件：管家把邮箱交给新建的员工——一张卡确认后 M 只绑新员工，两侧留痕，管家收到结果，新信只提醒新员工', async () => {
     const stack = await start();
     const { core, llm } = stack;

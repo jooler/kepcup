@@ -24,6 +24,7 @@ import type { CoreLogger } from '../infra/logger.js';
 import type { Database } from '../data/types.js';
 import { sqlJsonText } from '../domain/dialect.js';
 import type { BotsService } from '../domain/bots.js';
+import { isBotDiscoverable } from '../domain/bot-readiness.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import { projectScopeOf } from '../domain/project-scope.js';
 import type { MessagesService } from '../domain/messages.js';
@@ -353,7 +354,8 @@ export class HandoverHost implements HandoverToolFacade {
           message: `目标员工 ${input.target.botId} 不存在或已删除（先用 list_bots 查看通讯录）`,
         };
       }
-      if (toBot.setupState === 'interviewing') {
+      // 有效 profile 的 interviewing Bot 也同等可移交；仅空壳访谈占位拒绝。
+      if (!isBotDiscoverable(toBot)) {
         return { ok: false, message: `${toBot.name} 还在初始化访谈中，等它完成后再移交` };
       }
       if (toBot.id === from.id) return { ok: false, message: '来源和目标是同一个员工' };

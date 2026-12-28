@@ -13,6 +13,7 @@ import type { RunIdentity } from '../agent/types.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { BotVisibilityHook, ExtraBotsProvider } from '../principal/types.js';
 import type { BotsService } from '../domain/bots.js';
+import { isBotDiscoverable } from '../domain/bot-readiness.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import type { ProjectsService } from '../domain/projects.js';
 import type { MessagesService } from '../domain/messages.js';
@@ -95,7 +96,9 @@ export class ButlerHost implements ButlerToolFacade {
     const visibility = this.#deps.botVisibility;
     const cards: BotCardLine[] = [];
     for (const bot of await this.#deps.bots.listActive()) {
-      if (bot.id === selfBotId || bot.setupState === 'interviewing') continue;
+      // 结束访谈的照旧；仍在访谈中的只要已有有效 profile 也同等可发现，
+      // 只隐藏尚未产出任何画像的空壳占位。
+      if (bot.id === selfBotId || !isBotDiscoverable(bot)) continue;
       if (visibility !== undefined && !(await this.#visible(bot.id, principalId))) continue;
       const kind = parseBotKind(bot.kind);
       cards.push({
