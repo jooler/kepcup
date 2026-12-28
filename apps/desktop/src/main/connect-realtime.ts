@@ -17,11 +17,19 @@ export interface ConnectRealtimeHint {
   cursor: number | null;
 }
 
+/** centrifuge 订阅最小结构面（测试可注入 fake）。 */
+export interface CentrifugeSubscriptionLike {
+  on(event: string, listener: (ctx: unknown) => void): unknown;
+  subscribe(): void;
+  unsubscribe(): void;
+}
+
 /** centrifuge 客户端最小结构面（测试可注入 fake）。 */
 export interface CentrifugeClientLike {
   on(event: string, listener: (ctx: unknown) => void): unknown;
   connect(): void;
   disconnect(): void;
+  newSubscription?(channel: string): CentrifugeSubscriptionLike;
 }
 
 export interface ConnectRealtimeDeps {
@@ -62,6 +70,7 @@ function parseSyncHint(data: unknown): ConnectRealtimeHint | null {
 export class ConnectRealtime {
   readonly #deps: ConnectRealtimeDeps;
   #client: CentrifugeClientLike | null = null;
+  #subscriptions: CentrifugeSubscriptionLike[] = [];
   #status: ConnectRealtimeStatus = 'idle';
   #startToken = 0;
 
@@ -144,13 +153,30 @@ export class ConnectRealtime {
         error instanceof Error ? error.message : error === undefined ? undefined : String(error);
       this.#deps.log?.('实时连接错误', detail);
     });
-    // connect token 的 `subs` 声明会让 Centrifugo 建立 server-side subscription；
-    // 出版物从 client 级 `publication` 事件到达（再订阅同一频道会得到 105 already subscribed）。
-    client.on('publication', (ctx: unknown) => {
+    const handlePublication = (ctx: unknown): void => {
       if (startToken !== this.#startToken) return;
       const hint = parseSyncHint(recordOf(ctx)?.data);
       if (hint !== null) this.#deps.onSyncHint?.(hint);
-    });
+    };
+    // 连接 token 不再声明 channels / subs（Centrifugo 的 subscribe proxy 不代理 token 声明的订阅），
+    // 由客户端显式订阅个人频道 `user:{userId}`：Centrifugo 会先回调 Connect 的订阅校验端点
+    // （核对设备未吊销 / security_version / 会话有效），通过后才建立订阅并投递 sync 提示。
+    for (const channel of channels) {
+      if (typeof client.newSubscription !== 'function') break;
+      const sub = client.newSubscription(channel);
+      sub.on('publication', handlePublication);
+      sub.on('error', (ctx: unknown) => {
+        if (startToken !== this.#startToken) return;
+        const error = recordOf(ctx)?.error;
+        const detail =
+          error instanceof Error ? error.message : error === undefined ? undefined : String(error);
+        this.#deps.log?.('实时频道订阅错误', detail);
+      });
+      this.#subscriptions.push(sub);
+      sub.subscribe();
+    }
+    // 兼容旧版连接 token（带 subs / channels 声明时出版物从 client 级 publication 事件到达）。
+    client.on('publication', handlePublication);
     client.on('unsubscribed', (ctx: unknown) => {
       if (startToken !== this.#startToken) return;
       const reason = recordOf(ctx)?.reason;
@@ -163,6 +189,15 @@ export class ConnectRealtime {
     this.#startToken += 1;
     const client = this.#client;
     this.#client = null;
+    const subscriptions = this.#subscriptions;
+    this.#subscriptions = [];
+    for (const sub of subscriptions) {
+      try {
+        sub.unsubscribe();
+      } catch {
+        // 退订过程中忽略。
+      }
+    }
     if (client !== null) {
       try {
         client.disconnect();

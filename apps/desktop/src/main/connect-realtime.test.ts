@@ -1,8 +1,43 @@
 import { describe, expect, it } from 'vitest';
-import { ConnectRealtime, type CentrifugeClientLike } from './connect-realtime';
+import {
+  ConnectRealtime,
+  type CentrifugeClientLike,
+  type CentrifugeSubscriptionLike,
+} from './connect-realtime';
+
+interface FakeSubscription extends CentrifugeSubscriptionLike {
+  channel: string;
+  handlers: Map<string, Array<(ctx: unknown) => void>>;
+  subscribed: boolean;
+  emit(event: string, ctx?: unknown): void;
+}
+
+function fakeSubscription(channel: string): FakeSubscription {
+  const handlers = new Map<string, Array<(ctx: unknown) => void>>();
+  return {
+    channel,
+    handlers,
+    subscribed: false,
+    on(event, listener) {
+      const list = handlers.get(event) ?? [];
+      list.push(listener);
+      handlers.set(event, list);
+    },
+    subscribe() {
+      this.subscribed = true;
+    },
+    unsubscribe() {
+      this.subscribed = false;
+    },
+    emit(event, ctx) {
+      for (const listener of handlers.get(event) ?? []) listener(ctx);
+    },
+  };
+}
 
 interface FakeClient extends CentrifugeClientLike {
   handlers: Map<string, Array<(ctx: unknown) => void>>;
+  subscriptions: FakeSubscription[];
   connected: boolean;
   emit(event: string, ctx?: unknown): void;
 }
@@ -11,6 +46,7 @@ function fakeClient(): FakeClient {
   const handlers = new Map<string, Array<(ctx: unknown) => void>>();
   return {
     handlers,
+    subscriptions: [],
     connected: false,
     on(event, listener) {
       const list = handlers.get(event) ?? [];
@@ -22,6 +58,11 @@ function fakeClient(): FakeClient {
     },
     disconnect() {
       this.connected = false;
+    },
+    newSubscription(channel) {
+      const sub = fakeSubscription(channel);
+      this.subscriptions.push(sub);
+      return sub;
     },
     emit(event, ctx) {
       for (const listener of handlers.get(event) ?? []) listener(ctx);
@@ -61,14 +102,23 @@ describe('ConnectRealtime', () => {
     expect(client?.connected).toBe(true);
     client!.emit('connected');
     expect(realtime.status).toBe('connected');
+    // token 不再声明 channels/subs：客户端显式订阅个人频道（走 Centrifugo subscribe proxy 校验）。
+    expect(client?.subscriptions.map((sub) => sub.channel)).toEqual(['user:u-1']);
+    expect(client?.subscriptions[0]?.subscribed).toBe(true);
+    // 订阅上的 publication 到达（真实 Centrifugo 路径）与旧 client 级 publication 都能处理。
+    client!.subscriptions[0]!.emit('publication', {
+      channel: 'user:u-1',
+      data: { type: 'sync', cursor: 7 },
+    });
     client!.emit('publication', { channel: 'user:u-1', data: { type: 'sync', cursor: 42 } });
     client!.emit('publication', { channel: 'user:u-1', data: { type: 'other' } });
     client!.emit('publication', { data: { type: 'sync' } });
-    expect(hints).toEqual([{ cursor: 42 }, { cursor: null }]);
+    expect(hints).toEqual([{ cursor: 7 }, { cursor: 42 }, { cursor: null }]);
     client!.emit('disconnected', { code: 1, reason: 'transport closed' });
     expect(realtime.status).toBe('disconnected');
     realtime.stop();
     expect(realtime.status).toBe('idle');
+    expect(client?.subscriptions[0]?.subscribed).toBe(false);
     expect(statuses).toContain('connecting');
     expect(statuses).toContain('connected');
     expect(statuses).toContain('disconnected');
