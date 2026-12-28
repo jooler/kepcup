@@ -220,7 +220,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 **委派执行与双方的用户对话完全隔离**：B 的委派 run、它派出的任务、全部执行产物（任务卡、`task_event` 私有往返、B 的回复）都留在配对会话里，点药丸详情即可看全程；A、B 与用户的对话各自只有一枚药丸。唯一例外是执行中**需要用户操作**的产物——审批卡与 `ask_user` 提问卡——落在**发起方 A** 与用户的私聊：谁发出委派，用户就在谁的对话里操作（用户不必知道、也不必打开 A⇄B 的对话）。orchestrator 注入同一个 resolver（`executionUserHomeOf`）：D157 起配对会话被多条委派共享，不再按会话反查，改由 `delegationOfRun` 按 run / 任务解析所属委派（`dispatch/delegation-lookup.ts`：① `run_id` = 本 run（委派轮 / 更新轮）；② 任务的 `originRunId`；③ 任务 id 在 `task_ids_json` 里；`anyByRun` / `byTaskId`），命中委派 → 返回 `from_conversation_id`（A 的用户对话）；未命中（`bot_chat` 自由对话轮）但会话是 `bot_direct` 时，归到**执行方 B 自己的用户私聊**（同 owner 分桶，卡片永不落进用户看不到的配对会话）；其余原样返回 run 自己的会话：
 
-- **审批卡 / 中途权限弹窗 / 审批通知**：`approvals.#insert` 的 `conversation_id` 经 resolver 路由 → 卡片、`ApprovalDock`、`approval.created` 事件、平台通知全部落在 A 的私聊；任务详情页的审批条 / 提问条同源取数——`TaskView.userConversationId`（`TaskHost.view` 走同一 resolver，v2.3a）给出归属会话，委派任务在详情页内同样可见、可批准 / 可作答；
+- **审批卡 / 中途权限弹窗 / 审批通知**：`approvals.#insert` 的 `conversation_id` 经 resolver 路由 → 卡片、`ApprovalDock`、`approval.created` 事件、平台通知全部落在 A 的私聊；审批可见范围（`approvalAudienceOf`）同时把 B 与用户的私聊、配对会话本身加入 `visibleConversationIds`，同一条审批在这些界面都显示同一张卡（配对会话视图 `BotPairView` / 委派详情 `DelegationDetailView` 也挂 `ApprovalDock`，用户可在那里直接确认 / 拒绝；一行、一次决定，任一处处理后其余界面同步收起）；任务详情页的审批条 / 提问条同源取数——`TaskView.userConversationId`（`TaskHost.view` 走同一 resolver，v2.3a）给出归属会话，委派任务在详情页内同样可见、可批准 / 可作答；
 - **`ask_user` 提问卡**：`TaskHost.ask` 的卡会话经同一 resolver（dep `userHomeOf`）→ 提问卡落 A 的私聊，用户在 A 的对话里作答（`tasks.answer` 按卡 id 操作，与卡所在会话无关；回答以 inject 进入任务，`#voidQuestionCard` 就地作废卡片）；
 - **B 派出的任务**：`TaskHost.#scope` **不再改向**（v2.3 起）——任务行的 `conversation_id` = run 自己的会话（配对会话），任务卡、`task_event` 私有往返、任务工作区全部留在配对会话；`#tasksOfB` / `#rootTasks` / `#linkedTasks`（委派跟随与取消）按 `exchange_conversation_id` 检索（v1 存量回落 `to_conversation_id`）；委派轮里的 `inject_task` 源消息校验（`#sourceMessages`）随之对得上配对会话；
 - **任务终态唤醒**：wake 发往 (B, 任务所在会话) = 配对会话（B 是配对会话成员，`#canWake` 经成员判定通过）；失败 / 中断任务由该轮消费（`resultConsumedAt`），`onConsumed` 重新检查委派——消费链与任务在用户私聊时同构，只是现场搬进了配对会话；
@@ -307,7 +307,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 **审批与授权级别归属**
 
-- 审批归属由 `delegationOfRun` 按 run / 任务解析：委派轮与委派任务仍落 A 的私聊（§3.7）；`bot_chat` 自由对话轮不属于任何委派，卡片落执行方 B 自己的用户私聊（同 owner 分桶）。审批可见范围（`approvalAudienceOf`）不再对配对会话做 `byExchange` 兜底（旧单轮交换会话仍保留）。
+- 审批归属由 `delegationOfRun` 按 run / 任务解析：委派轮与委派任务仍落 A 的私聊（§3.7）；`bot_chat` 自由对话轮不属于任何委派，卡片落执行方 B 自己的用户私聊（同 owner 分桶）。审批可见范围（`approvalAudienceOf`）不再对配对会话做 `byExchange` 兜底（旧单轮交换会话仍保留）；**本地配对会话（`pair_key` 存在且不含 `|remote:`）出现在推导链路上时（含嵌套委派任一跳落到配对会话、或 `bot_chat` 唤醒 run 就在配对会话），把会话双方 Bot 各自与同一 owner 分桶的用户私聊加入可见集**（只读查询 `listDirectByBot`，找不到 / 对方已删 / 该 owner 从未直聊则跳过，不创建会话、不发布事件；单用户桌面 owner 为空时匹配 owner 为空的直聊分桶；团队部署按会话的 `owner_principal_id` 取同一主体的直聊，不跨主体放宽）。**配对会话本身保留可见**（用户查看二者对话时同样看到卡）；远端 / 入站隐藏配对会话（`|remote:`）保持安全默认不向本地直聊扩容。桌面端 `BotPairView` 与 `DelegationDetailView` 挂 `ApprovalDock`（取当前配对会话 id），让待确认卡在这两个视图里也能直接批准 / 拒绝；仍是一条审批记录、一个 `approvals.decide` 入口。
 - 授权级别（design 13）同样按 run 解析所属委派并沿 `fromConversationId` 继承发起对话；`bot_chat` 自由对话轮不继承任何发起对话（落回对话默认档，全局无人值守照旧），`bot_direct` 自身不写 `permission_modes` 行。
 
 **存量迁移（启动时一次性、幂等）**
@@ -318,7 +318,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 **桌面端 UI**
 
 - 左栏默认不展示 Bot 间对话（2026-12-27）：设置 → 通用 →「显示数字员工之间的对话」（`general.show-bot-pairs`，全局布尔 `showBotPairs`，默认关闭）打开后，`AppSidebar` 才挂载「Bot 对话」分组 `BotPairsSection`（图标模式与展开模式两处）、预热 `botPairs` store（`start()` + `refresh()`），并在左栏空态判定中把配对会话计为可见对话；关闭时不挂载、不预热、不计入空态。开关写入走 `settings.update` 与设置目录通用标量适配器。`AppSidebar` 普通会话列表与全局搜索的会话 / 标题结果不含 `bot_direct`；全局搜索的**消息内容**检索仍按调用主体覆盖本人可访问的 Bot 配对会话（返回 `bot_direct` 类型标签，跳转打开该配对会话）。
-- 委派药丸 / 「收到委托」药丸仍打开同一配对会话（`DelegationDetailView` 按 `exchangeConversationId` 展示完整历史）；`BotPairView` 只读历史组件与 `stores/bot-pairs.svelte.ts`（数据源 `conversations.listPairs`）保留。
+- 委派药丸 / 「收到委托」药丸仍打开同一配对会话（`DelegationDetailView` 按 `exchangeConversationId` 展示完整历史，底部挂该配对会话的 `ApprovalDock`）；`BotPairView` 只读历史组件（同样挂 `ApprovalDock`）与 `stores/bot-pairs.svelte.ts`（数据源 `conversations.listPairs`）保留。
 - 顶部两个 Bot 药丸按钮右侧不再显示旧的委托状态徽标（`BotPairView` 的 `bot-pair-status` 与 `DelegationDetailView` 的 `delegation-detail-status` 移除）。
 
 ### 3.11 跨实例委派：本地 Bot ↔ 团队服务端 Bot（v0.6.31）
