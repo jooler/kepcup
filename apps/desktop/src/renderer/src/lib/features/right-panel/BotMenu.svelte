@@ -23,14 +23,11 @@
     Puzzle,
     ShieldCheck,
     SlidersHorizontal,
-    Tags,
     Trash2,
     Zap,
   } from '@lucide/svelte';
-  import { BOT_KIND_PRESETS, type BotProfile } from '@kepcup/shared';
+  import type { BotProfile } from '@kepcup/shared';
   import { Switch } from '$lib/components/ui/switch';
-  import { Input } from '$lib/components/ui/input';
-  import { Button } from '$lib/components/ui/button';
   import { t } from '$lib/i18n';
   import { chat } from '$lib/stores/chat.svelte';
   import { workdirs } from '$lib/stores/workdirs.svelte';
@@ -48,6 +45,7 @@
     BOT_CONFIG_PRIMARY_ROWS,
     visibleBotConfigDetailRows,
   } from './bot-config-menu';
+  import { groupLeaderRowState } from './group-leader-config';
   import ConfigMenuGroup from './ConfigMenuGroup.svelte';
   import DetailHeader from './DetailHeader.svelte';
   import MenuRow from './MenuRow.svelte';
@@ -73,18 +71,24 @@
     onOpenTeamWorkdir,
     /** 管家（D70）不可删除：不渲染「移除 Bot」行。 */
     deletable = true,
-    /** Bot 分类（bot.kind）；null / 缺省 = 未分类。 */
-    kind = null,
-    /** 是否分组负责人（bot.groupLeader）。 */
+    /** Bot 所在左栏分组名（`sidebar.botGroup.sectionName`）；null = 未指定。 */
+    groupName = null,
+    /** 是否已读到左栏分组归属（未读完时开关禁用并提示，不误报「未指定」）。 */
+    groupLoaded = true,
+    /** 读取左栏分组归属是否失败。 */
+    groupFailed = false,
+    /** 是否分组负责人（`sidebar.botGroup.leaderBotId === bot.id`）。 */
     groupLeader = false,
     /** 是否管家：管家不能设为分组负责人。 */
     isButler = false,
+    /** 是否处于初始化访谈：访谈未完成不能设为分组负责人。 */
+    interviewing = false,
+    /** Bot 是否为 active（已删除 / 非 active 不能设为分组负责人）。 */
+    botActive = true,
     /** 同组已有另一个负责人时的名字（非空 = 开启将替换它）。 */
     otherGroupLeaderName = null,
-    /** 设置 / 取消分组负责人（右栏开关，仅桌面单用户）。 */
+    /** 设置 / 取消分组负责人（右栏开关，仅桌面单用户；走 `sidebar.setBotLeader`）。 */
     onSetGroupLeader,
-    /** 修改 Bot 分类（null = 未分类）。 */
-    onChangeKind,
     /** 当前页面：home = 配置首页（高频三项 + 详情入口）；details = 详情二级页面。 */
     view = 'home',
     onOpenDetails,
@@ -109,12 +113,15 @@
     teamWorkdir?: { summary: string };
     onOpenTeamWorkdir?: () => void;
     deletable?: boolean;
-    kind?: string | null;
+    groupName?: string | null;
+    groupLoaded?: boolean;
+    groupFailed?: boolean;
     groupLeader?: boolean;
     isButler?: boolean;
+    interviewing?: boolean;
+    botActive?: boolean;
     otherGroupLeaderName?: string | null;
     onSetGroupLeader?: (enabled: boolean) => void | Promise<void>;
-    onChangeKind?: (kind: string | null) => void | Promise<void>;
     view?: 'home' | 'details';
     onOpenDetails?: () => void;
     onBackHome?: () => void;
@@ -144,29 +151,24 @@
     void skillsStore.load(botId);
   });
 
-  // --- 分组负责人 / 分类编辑（安全与授权） --------------------------------------
+  // --- 分组负责人（安全与授权；挂在 Bot 所在左栏命名分组上） --------------------
   let groupLeaderBusy = $state(false);
-  let kindBusy = $state(false);
-  let customKindOpen = $state(false);
-  let customKind = $state('');
-  const currentKind = $derived(kind ?? '');
-  const currentKindIsPreset = $derived(
-    BOT_KIND_PRESETS.some((preset) => preset.id === currentKind),
+  const groupLeaderRow = $derived(
+    groupLeaderRowState({
+      teamConversation,
+      isButler,
+      botActive,
+      interviewing,
+      groupLoaded,
+      groupFailed,
+      groupName,
+      groupLeader,
+      otherGroupLeaderName,
+    }),
   );
-  // 自定义分类值本身就是下拉的一个 <option value={currentKind}>（见模板），
-  // 选中时显示实际分类名而不是「自定义分类…」。
-  const kindSelectValue = $derived(currentKind);
-  const groupLeaderDisabled = $derived(teamConversation || isButler || currentKind === '');
-  const groupLeaderHint = $derived.by(() => {
-    if (teamConversation) return t('rightPanel.groupLeader.teamDisabled');
-    if (isButler) return t('rightPanel.groupLeader.butlerDisabled');
-    if (currentKind === '') return t('rightPanel.groupLeader.noKind');
-    if (groupLeader) return t('rightPanel.groupLeader.onHint');
-    if (otherGroupLeaderName !== null && otherGroupLeaderName.length > 0) {
-      return t('rightPanel.groupLeader.replaceHint', { name: otherGroupLeaderName });
-    }
-    return t('rightPanel.groupLeader.offHint');
-  });
+  const groupLabel = $derived(
+    groupName ?? (groupLoaded ? t('rightPanel.groupLeader.unassignedGroup') : '…'),
+  );
 
   async function onToggleGroupLeader(checked: boolean): Promise<void> {
     if (groupLeaderBusy) return;
@@ -175,34 +177,6 @@
       await onSetGroupLeader?.(checked);
     } finally {
       groupLeaderBusy = false;
-    }
-  }
-
-  async function onPickKind(value: string): Promise<void> {
-    if (value === '__custom') {
-      customKind = currentKindIsPreset ? '' : currentKind;
-      customKindOpen = true;
-      return;
-    }
-    customKindOpen = false;
-    if (kindBusy || value === currentKind) return;
-    kindBusy = true;
-    try {
-      await onChangeKind?.(value === '' ? null : value);
-    } finally {
-      kindBusy = false;
-    }
-  }
-
-  async function onSaveCustomKind(): Promise<void> {
-    const value = customKind.trim();
-    if (value.length === 0 || kindBusy) return;
-    kindBusy = true;
-    try {
-      await onChangeKind?.(value);
-      customKindOpen = false;
-    } finally {
-      kindBusy = false;
     }
   }
 
@@ -408,66 +382,25 @@
                         <Crown class="size-3.5 shrink-0 text-muted-foreground" />
                         <span>{t('rightPanel.groupLeader.label')}</span>
                       </div>
+                      {#if !teamConversation}
+                        <p
+                          class="mt-0.5 text-[11px] text-muted-foreground"
+                          data-testid="bot-group-leader-group"
+                        >
+                          {t('rightPanel.groupLeader.currentGroup', { group: groupLabel })}
+                        </p>
+                      {/if}
                       <p class="mt-0.5 text-[11px] text-muted-foreground">
-                        {groupLeaderHint}
+                        {t(groupLeaderRow.hintKey, groupLeaderRow.hintParams)}
                       </p>
                     </div>
                     <Switch
                       checked={groupLeader}
-                      disabled={groupLeaderDisabled || groupLeaderBusy}
+                      disabled={groupLeaderRow.disabled || groupLeaderBusy}
                       onCheckedChange={(checked) => void onToggleGroupLeader(checked === true)}
                       aria-label={t('rightPanel.groupLeader.label')}
                       data-testid="bot-group-leader-switch"
                     />
-                  </div>
-                {:else if row === 'kind'}
-                  <div class="space-y-2 px-3 py-2" data-testid="bot-kind-row">
-                    <div class="flex items-center gap-1.5 text-sm">
-                      <Tags class="size-3.5 shrink-0 text-muted-foreground" />
-                      <span>{t('rightPanel.botKind.label')}</span>
-                    </div>
-                    <select
-                      class="h-8 w-full rounded-md border border-input bg-background px-2 text-sm disabled:opacity-50"
-                      value={kindSelectValue}
-                      disabled={teamConversation || kindBusy}
-                      aria-label={t('rightPanel.botKind.label')}
-                      data-testid="bot-kind-select"
-                      onchange={(event) => void onPickKind(event.currentTarget.value)}
-                    >
-                      <option value="">{t('rightPanel.botKind.unclassified')}</option>
-                      {#if currentKind !== '' && !currentKindIsPreset}
-                        <option value={currentKind}>{currentKind}</option>
-                      {/if}
-                      {#each BOT_KIND_PRESETS as preset (preset.id)}
-                        <option value={preset.id}>{preset.label}</option>
-                      {/each}
-                      <option value="__custom">{t('rightPanel.botKind.custom')}</option>
-                    </select>
-                    {#if customKindOpen}
-                      <div class="flex items-center gap-1.5">
-                        <Input
-                          class="h-8 text-sm"
-                          value={customKind}
-                          maxlength={32}
-                          placeholder={t('rightPanel.botKind.customPlaceholder')}
-                          data-testid="bot-kind-custom-input"
-                          oninput={(event) => (customKind = event.currentTarget.value)}
-                        />
-                        <Button
-                          size="sm"
-                          disabled={kindBusy || customKind.trim().length === 0}
-                          data-testid="bot-kind-custom-save"
-                          onclick={() => void onSaveCustomKind()}
-                        >
-                          {t('rightPanel.botKind.save')}
-                        </Button>
-                      </div>
-                    {/if}
-                    {#if groupLeader && teamConversation === false}
-                      <p class="text-[11px] text-muted-foreground">
-                        {t('rightPanel.botKind.clearsLeaderHint')}
-                      </p>
-                    {/if}
                   </div>
                 {:else if row === 'remove'}
                   <MenuRow

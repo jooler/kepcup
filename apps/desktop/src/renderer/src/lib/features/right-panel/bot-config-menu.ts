@@ -25,7 +25,6 @@ export type BotConfigDetailRow =
   | 'browser'
   | 'access'
   | 'groupLeader'
-  | 'kind'
   | 'remove';
 
 export type BotConfigDetailGroupId = 'persona' | 'knowledge' | 'tasks' | 'security' | 'other';
@@ -64,7 +63,7 @@ export const BOT_CONFIG_DETAIL_GROUPS: readonly BotConfigDetailGroup[] = [
   {
     id: 'security',
     labelKey: 'rightPanel.configSectionSecurity',
-    rows: ['network', 'browser', 'access', 'groupLeader', 'kind'],
+    rows: ['network', 'browser', 'access', 'groupLeader'],
   },
   {
     id: 'other',

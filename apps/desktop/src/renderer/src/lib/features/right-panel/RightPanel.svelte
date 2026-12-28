@@ -12,7 +12,12 @@
     StickyNote,
     GitBranch,
   } from '@lucide/svelte';
-  import type { BotProfile, GitStatusResult } from '@kepcup/shared';
+  import {
+    sidebarBotGroupSchema,
+    type BotProfile,
+    type GitStatusResult,
+    type SidebarBotGroup,
+  } from '@kepcup/shared';
   import { t, errorText, type MessageKey } from '$lib/i18n';
   import { connections } from '$lib/rpc/connections.svelte';
   import { core } from '$lib/rpc/client.svelte';
@@ -21,6 +26,7 @@
   import { shell } from '$lib/stores/shell.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
   import { sidebarLayout } from '$lib/features/sidebar/sidebar-layout.svelte';
+  import { sidebarSections } from '$lib/features/sidebar/sidebar-sections.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
   import { chat } from '$lib/stores/chat.svelte';
   import { permissions } from '$lib/stores/permissions.svelte';
@@ -439,52 +445,80 @@
    */
   const teamConversation = $derived(teamContext.active || chat.currentSource !== 'local');
   /**
-   * 同分组（同 `kind`）里另一个正在生效的分组负责人名字：非空时右栏开关旁提示
-   * 「开启将替换它」。数据来自通讯录（`bot.updated` 维护）。
+   * 该 Bot 所在左栏分组与负责人（`sidebar.botGroup`）：负责人挂在 Bot 单聊所在的
+   * 左栏命名分组上（不是 `bot.kind` 领域分类）。`sidebarSections.state` 随
+   * `sidebar.changed` 刷新，效果依赖它，在分组归属 / 负责人变化后重拉。
+   */
+  let botGroup = $state<SidebarBotGroup | null>(null);
+  let botGroupBotId = $state<string | null>(null);
+  let botGroupFailed = $state(false);
+  $effect(() => {
+    const botId = bot?.id ?? null;
+    const isTeam = teamConversation;
+    // 跟踪左栏布局变化（分配分组 / 设置负责人 / 删 Bot 内部清理都走 sidebar.changed）。
+    void sidebarSections.state;
+    if (botId === null || isTeam) {
+      botGroup = null;
+      botGroupBotId = null;
+      botGroupFailed = false;
+      return;
+    }
+    let cancelled = false;
+    void core
+      .call('sidebar.botGroup', { botId })
+      .then((raw) => {
+        const parsed = sidebarBotGroupSchema.safeParse(raw);
+        if (cancelled || !parsed.success) return;
+        botGroup = parsed.data;
+        botGroupFailed = false;
+        botGroupBotId = botId;
+      })
+      .catch(() => {
+        if (cancelled) return;
+        // 读取失败：开关禁用并提示重试，不误判为「未指定」。
+        botGroup = null;
+        botGroupFailed = true;
+        botGroupBotId = botId;
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+  const botGroupLoaded = $derived(bot !== null && !teamConversation && botGroupBotId === bot.id);
+  const groupLeader = $derived(
+    botGroup !== null && bot !== null && botGroup.leaderBotId === bot.id,
+  );
+  /**
+   * 同一左栏分组里另一个正在生效的负责人名字：非空时右栏开关旁提示「开启将替换它」。
+   * 负责人 id 来自 `sidebar.botGroup.leaderBotId`，名字从通讯录（`bot.updated` 维护）查。
    */
   const otherGroupLeaderName = $derived.by(() => {
-    if (bot === null || bot.groupLeader === true) return null;
-    const kind = bot.kind ?? null;
-    if (kind === null) return null;
-    const other = contacts.bots.find(
-      (entry) =>
-        entry.id !== bot.id &&
-        entry.status === 'active' &&
-        entry.groupLeader === true &&
-        (entry.kind ?? null) === kind,
-    );
-    return other?.name ?? null;
+    const leaderId = botGroup?.leaderBotId ?? null;
+    if (bot === null || leaderId === null || leaderId === bot.id) return null;
+    return contacts.bots.find((entry) => entry.id === leaderId)?.name ?? leaderId;
   });
 
   async function setGroupLeader(enabled: boolean): Promise<void> {
     if (bot === null) return;
     try {
-      await core.call('bots.setGroupLeader', { id: bot.id, enabled });
-      toast.success(
-        enabled
-          ? t('rightPanel.groupLeader.toastOn', { name: bot.name })
-          : t('rightPanel.groupLeader.toastOff', { name: bot.name }),
-      );
+      const result = await sidebarSections.setBotLeader(bot.id, enabled);
+      if (enabled && result.replacedBotId !== undefined) {
+        const replaced =
+          contacts.bots.find((entry) => entry.id === result.replacedBotId)?.name ??
+          result.replacedBotId;
+        toast.success(t('rightPanel.groupLeader.toastReplaced', { name: bot.name, replaced }));
+      } else {
+        toast.success(
+          enabled
+            ? t('rightPanel.groupLeader.toastOn', { name: bot.name })
+            : t('rightPanel.groupLeader.toastOff', { name: bot.name }),
+        );
+      }
     } catch (error) {
       toast.error(
         errorText(
           (error as { code?: string } | undefined)?.code,
           t('rightPanel.groupLeader.toastFailed'),
-        ),
-      );
-    }
-  }
-
-  async function setBotKind(kind: string | null): Promise<void> {
-    if (bot === null) return;
-    try {
-      await core.call('bots.kind.set', { id: bot.id, kind });
-      toast.success(t('rightPanel.botKind.saved'));
-    } catch (error) {
-      toast.error(
-        errorText(
-          (error as { code?: string } | undefined)?.code,
-          t('rightPanel.botKind.saveFailed'),
         ),
       );
     }
@@ -1113,12 +1147,15 @@
                 teamWorkdir={teamWorkdirRow}
                 onOpenTeamWorkdir={openTeamWorkdir}
                 deletable={removeAction.kind !== 'hidden'}
-                kind={bot?.kind ?? null}
-                groupLeader={bot?.groupLeader === true}
+                groupName={botGroup?.sectionName ?? null}
+                groupLoaded={botGroupLoaded}
+                groupFailed={botGroupFailed}
+                {groupLeader}
                 isButler={bot?.systemRole === 'butler'}
+                interviewing={bot?.setupState === 'interviewing'}
+                botActive={bot?.status === 'active'}
                 {otherGroupLeaderName}
                 onSetGroupLeader={setGroupLeader}
-                onChangeKind={setBotKind}
                 view={detail === null ? 'home' : 'details'}
                 onOpenDetails={() => {
                   detailReturnToDetails = false;

@@ -18,7 +18,9 @@ const projects: MemberInfo[] = [
   { id: 'g2', name: '只读项目组' },
 ];
 
-function conv(partial: Partial<AssigneeConversation> & Pick<AssigneeConversation, 'id' | 'type'>): AssigneeConversation {
+function conv(
+  partial: Partial<AssigneeConversation> & Pick<AssigneeConversation, 'id' | 'type'>,
+): AssigneeConversation {
   return {
     title: partial.title ?? partial.id,
     directBotId: partial.directBotId ?? null,
@@ -66,6 +68,7 @@ describe('buildAssigneeSections', () => {
       assignments: { 'c-a': 'sec_work', g1: 'sec_work' },
       collapsed: {},
       pinned: {},
+      leaders: {},
     };
     const conversations: AssigneeConversation[] = [
       conv({
@@ -86,7 +89,10 @@ describe('buildAssigneeSections', () => {
     });
     expect(layout.showHeaders).toBe(true);
     expect(layout.butler.map((item) => item.key)).toEqual(['bot:butler']);
-    expect(layout.sections.map((section) => section.id)).toEqual(['sec_work', UNASSIGNED_SECTION_ID]);
+    expect(layout.sections.map((section) => section.id)).toEqual([
+      'sec_work',
+      UNASSIGNED_SECTION_ID,
+    ]);
     expect(layout.sections[0]!.items.map((item) => item.key)).toEqual(['bot:a', 'project:g1']);
     expect(layout.sections[1]!.items.map((item) => item.key)).toEqual(['bot:b', 'bot:orphan']);
   });

@@ -1197,27 +1197,27 @@ export const enUS = {
   'rightPanel.configSectionPersona': 'Persona & engine',
   'rightPanel.configSectionSecurity': 'Safety & access',
   'rightPanel.groupLeader.label': 'Group leader',
+  'rightPanel.groupLeader.currentGroup': 'Group: {group}',
+  'rightPanel.groupLeader.unassignedGroup': 'Unassigned',
   'rightPanel.groupLeader.onHint':
-    'This bot is the group leader: it can manage members’ profile, working directory, plugins and create / delete members in this group.',
-  'rightPanel.groupLeader.offHint':
-    'Turn on to make this bot the leader of its group (by category).',
+    'This bot leads the group “{group}”: it can manage the profile, working directory and plugins of members in this group, and create / delete members.',
+  'rightPanel.groupLeader.offHint': 'Turn on to make this bot the leader of the group “{group}”.',
   'rightPanel.groupLeader.replaceHint':
-    'The current group leader is “{name}”; turning this on will replace it.',
+    'The current leader of “{group}” is “{name}”; turning this on will replace it.',
   'rightPanel.groupLeader.teamDisabled': 'Setting a group leader is desktop-only for now.',
   'rightPanel.groupLeader.butlerDisabled': 'The butler cannot be a group leader.',
-  'rightPanel.groupLeader.noKind': 'Set a category (group) first, then make it the group leader.',
+  'rightPanel.groupLeader.inactiveDisabled': 'Deleted bots cannot be group leaders.',
+  'rightPanel.groupLeader.interviewingDisabled':
+    'The setup interview is not finished yet; this bot cannot be a group leader for now.',
+  'rightPanel.groupLeader.loading': 'Loading current group…',
+  'rightPanel.groupLeader.loadFailed': 'Failed to load the current group. Please try again.',
+  'rightPanel.groupLeader.noGroup':
+    'This bot is in the sidebar “Unassigned” group. Move its conversation into a group first, then make it the group leader.',
   'rightPanel.groupLeader.toastOn': '“{name}” is now the group leader.',
   'rightPanel.groupLeader.toastOff': 'Removed “{name}” as group leader.',
+  'rightPanel.groupLeader.toastReplaced':
+    '“{name}” is now the group leader, replacing “{replaced}”.',
   'rightPanel.groupLeader.toastFailed': 'Failed to update the group leader',
-  'rightPanel.botKind.label': 'Category (group)',
-  'rightPanel.botKind.unclassified': 'Uncategorized',
-  'rightPanel.botKind.custom': 'Custom category…',
-  'rightPanel.botKind.customPlaceholder': 'Short category (≤ 32 chars)',
-  'rightPanel.botKind.save': 'Save',
-  'rightPanel.botKind.saved': 'Category updated.',
-  'rightPanel.botKind.saveFailed': 'Failed to update the category',
-  'rightPanel.botKind.clearsLeaderHint':
-    'Changing the category also removes this bot’s group leader role.',
   'rightPanel.configRowPersona': 'Persona & tone',
   'rightPanel.configRowRole': 'Role & boundaries',
   'rightPanel.configRowModel': 'Model & agent',

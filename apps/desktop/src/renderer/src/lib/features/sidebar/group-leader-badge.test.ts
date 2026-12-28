@@ -1,14 +1,52 @@
 import { describe, expect, it } from 'vitest';
-import { groupLeaderBadgePlacement, isGroupLeaderBot } from './group-leader-badge';
+import type { SidebarLayout } from '@kepcup/shared';
+import { groupLeaderBadgePlacement, isConversationGroupLeader } from './group-leader-badge';
+
+function layout(overrides: Partial<SidebarLayout> = {}): SidebarLayout {
+  return {
+    sections: [{ id: 'sec_a', name: '研发' }],
+    order: ['sec_a', 'unassigned'],
+    assignments: { conv_a: 'sec_a' },
+    collapsed: {},
+    pinned: {},
+    leaders: { sec_a: 'bot_a' },
+    ...overrides,
+  };
+}
+
+const direct = {
+  id: 'conv_a',
+  type: 'direct',
+  readOnly: false,
+  directBotId: 'bot_a',
+  bot: { id: 'bot_a', status: 'active' },
+};
 
 describe('group leader sidebar badge', () => {
-  it('only shows for active bots flagged as group leader', () => {
-    expect(isGroupLeaderBot({ status: 'active', groupLeader: true })).toBe(true);
-    expect(isGroupLeaderBot({ status: 'deleted', groupLeader: true })).toBe(false);
-    expect(isGroupLeaderBot({ status: 'active', groupLeader: false })).toBe(false);
-    expect(isGroupLeaderBot({ status: 'active' })).toBe(false);
-    expect(isGroupLeaderBot(null)).toBe(false);
-    expect(isGroupLeaderBot(undefined)).toBe(false);
+  it('shows only when the bot leads its direct conversation’s named sidebar group', () => {
+    expect(isConversationGroupLeader(layout(), direct)).toBe(true);
+    // 同组负责人换成别的 Bot → 当前 Bot 不显示。
+    expect(isConversationGroupLeader(layout({ leaders: { sec_a: 'bot_other' } }), direct)).toBe(
+      false,
+    );
+    // 「未指定」分组不显示负责人。
+    expect(isConversationGroupLeader(layout({ assignments: {} }), direct)).toBe(false);
+    expect(isConversationGroupLeader(layout({ leaders: {} }), direct)).toBe(false);
+  });
+
+  it('ignores deleted bots, non-direct conversations and read-only conversations', () => {
+    expect(
+      isConversationGroupLeader(layout(), {
+        ...direct,
+        bot: { id: 'bot_a', status: 'deleted' },
+      }),
+    ).toBe(false);
+    expect(isConversationGroupLeader(layout(), { ...direct, bot: null })).toBe(false);
+    expect(isConversationGroupLeader(layout(), { ...direct, type: 'project' })).toBe(false);
+    expect(isConversationGroupLeader(layout(), { ...direct, type: 'bot_direct' })).toBe(false);
+    expect(isConversationGroupLeader(layout(), { ...direct, readOnly: true })).toBe(false);
+    expect(isConversationGroupLeader(null, direct)).toBe(false);
+    expect(isConversationGroupLeader(layout(), null)).toBe(false);
   });
 
   it('hides placement when the bot is not a leader', () => {

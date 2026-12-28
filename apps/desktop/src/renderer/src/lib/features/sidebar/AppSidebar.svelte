@@ -84,7 +84,7 @@
   import UserAvatar from '$lib/avatars/UserAvatar.svelte';
   import { activeTaskBadgePaint } from './active-task-badge';
   import { pendingCardCountLabel } from './pending-card-badge';
-  import { groupLeaderBadgePlacement, isGroupLeaderBot } from './group-leader-badge';
+  import { groupLeaderBadgePlacement, isConversationGroupLeader } from './group-leader-badge';
   import SidebarUpdateButton from './SidebarUpdateButton.svelte';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import * as Sidebar from '$lib/components/ui/sidebar';
@@ -1314,7 +1314,7 @@
   {@const leaderBadge = groupLeaderBadgePlacement({
     expanded: true,
     hasPendingCard: pendingCount > 0,
-    groupLeader: isGroupLeaderBot(conversation.bot),
+    groupLeader: isConversationGroupLeader(sidebarSections.state, conversation),
   })}
   <Sidebar.MenuItem>
     <!-- relative：任务徽标在 MenuButton 之外绝对定位（<button> 不能嵌 <button>）。
@@ -1689,7 +1689,7 @@
                     {@const leaderBadge = groupLeaderBadgePlacement({
                       expanded: false,
                       hasPendingCard: pendingCount > 0,
-                      groupLeader: isGroupLeaderBot(conversation.bot),
+                      groupLeader: isConversationGroupLeader(sidebarSections.state, conversation),
                     })}
                     <Sidebar.MenuItem class="w-auto">
                       <Tooltip.Root>

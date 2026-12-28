@@ -49,6 +49,7 @@ export function emptySidebarSections(): SidebarSectionsState {
     assignments: {},
     collapsed: {},
     pinned: {},
+    leaders: {},
   };
 }
 
@@ -135,7 +136,21 @@ export function normalizeSidebarSections(input: unknown): SidebarSectionsState {
     }
   }
 
-  return { sections, order, assignments, collapsed, pinned };
+  // 分组负责人（sectionId → leaderBotId）：只保留命名分组，且一个 Bot 至多负责一组
+  // （与核心 `sidebar_sections_leader` 部分唯一索引同口径；重复时先到先得）。
+  const leaders: Record<string, string> = {};
+  const leaderBots = new Set<string>();
+  if (raw.leaders !== null && typeof raw.leaders === 'object' && !Array.isArray(raw.leaders)) {
+    for (const [sectionId, botId] of Object.entries(raw.leaders)) {
+      if (!known.has(sectionId) || typeof botId !== 'string') continue;
+      const trimmed = botId.trim();
+      if (trimmed.length === 0 || leaderBots.has(trimmed)) continue;
+      leaderBots.add(trimmed);
+      leaders[sectionId] = trimmed;
+    }
+  }
+
+  return { sections, order, assignments, collapsed, pinned, leaders };
 }
 
 /**
@@ -173,7 +188,10 @@ export function hasSidebarState(state: SidebarSectionsState): boolean {
   );
 }
 
-export function sectionIdOf(state: SidebarSectionsState, conversationId: string): string {
+export function sectionIdOf(
+  state: Pick<SidebarSectionsState, 'sections' | 'assignments'>,
+  conversationId: string,
+): string {
   const assigned = state.assignments[conversationId];
   if (assigned !== undefined && state.sections.some((section) => section.id === assigned)) {
     return assigned;

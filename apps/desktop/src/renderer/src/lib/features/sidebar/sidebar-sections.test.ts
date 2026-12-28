@@ -101,10 +101,7 @@ describe('visibleSectionGroups', () => {
     const layout = layoutSidebarSections([{ id: 'a' }], assigned);
     const visible = visibleSectionGroups(layout.groups);
     expect(visible.map((group) => group.id)).toEqual(['sec_projects']);
-    expect(layout.groups.map((group) => group.id)).toEqual([
-      'sec_projects',
-      UNASSIGNED_SECTION_ID,
-    ]);
+    expect(layout.groups.map((group) => group.id)).toEqual(['sec_projects', UNASSIGNED_SECTION_ID]);
     expect(visibleSectionGroups([])).toEqual([]);
   });
 
@@ -430,5 +427,38 @@ describe('旧版 localStorage 导入', () => {
     expect(hasSidebarState(togglePinned(emptySidebarSections(), 'a'))).toBe(true);
     clearLegacySidebarSections(storage);
     expect(storage.store.has(SIDEBAR_SECTIONS_STORAGE_KEY)).toBe(false);
+  });
+});
+
+describe('分组负责人（leaders）归一与清理', () => {
+  test('缺省为空对象；只保留已知命名分组的合法负责人，去空白并按 Bot 去重', () => {
+    expect(emptySidebarSections().leaders).toEqual({});
+    const state = normalizeSidebarSections({
+      sections: [
+        { id: 'sec_a', name: '甲' },
+        { id: 'sec_b', name: '乙' },
+      ],
+      leaders: {
+        sec_a: ' bot_1 ',
+        sec_b: 'bot_1',
+        ghost: 'bot_2',
+        [UNASSIGNED_SECTION_ID]: 'bot_3',
+        sec_missing: 7,
+      },
+    });
+    expect(state.leaders).toEqual({ sec_a: 'bot_1' });
+  });
+
+  test('删除分组时一并丢掉该分组负责人', () => {
+    const created = createSection(emptySidebarSections(), '甲', 'sec_a')!;
+    const withLeader = normalizeSidebarSections({
+      ...created.state,
+      assignments: { a: 'sec_a' },
+      leaders: { sec_a: 'bot_1' },
+    });
+    expect(withLeader.leaders).toEqual({ sec_a: 'bot_1' });
+    const removed = deleteSection(withLeader, 'sec_a');
+    expect(removed.leaders).toEqual({});
+    expect(removed.assignments).toEqual({});
   });
 });
