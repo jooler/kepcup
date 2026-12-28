@@ -65,6 +65,7 @@
   import { stickies } from './stickies.svelte';
   import { appendConversationNote, notesAppendTarget } from '$lib/features/right-panel/note-append';
   import { voiceRecordingOf } from './voice-message';
+  import { isBotEmptyTextMessage } from './empty-message';
   import { clientIdentity } from '$lib/features/collab/client-identity';
   import { messageVisibility, type DisplayMessage } from '$lib/stores/message-visibility.svelte';
 
@@ -485,6 +486,23 @@
       scheduleTitle !== null ||
       todoSource !== null,
   );
+  /**
+   * 只有附注区可渲染的 Bot 消息（2026-12 空消息空行修复）：例如正文为空、只带
+   * 文件卡的纯文件卡回答。MessageBody 不渲染任何气泡，历史实现仍渲染整行（头像 +
+   * 空气泡列 + 常驻 invisible 操作栏占位），把空消息撑成一条空白行。这类消息只
+   * 渲染附注区（文件卡 / 来源提示），不再渲染空气泡行、头像与操作栏占位；外层
+   * `message-<id>` 锚点保留（搜索跳转与高亮依赖）。带附件 / 引用 / 成员名 /
+   * 转交标注的消息仍走常规消息行（附件行即消息体）。
+   */
+  const compactArtifactsOnly = $derived(
+    !rendersAsUser &&
+      isBotEmptyTextMessage(message) &&
+      shownAttachments.length === 0 &&
+      quoted === null &&
+      !quotedHidden &&
+      teamPeer === null &&
+      delegatedBy === null,
+  );
 
   /** 撤回最后一条用户消息：正文交回输入框，改写后可重发；失败 toast 不回填。 */
   async function recallMessage(): Promise<void> {
@@ -601,6 +619,71 @@
   </button>
 {/snippet}
 
+{#snippet extrasColumn()}
+  {#if avatarBadgeName !== null}
+    <!-- 分身代回徽标（T10 预留，本阶段只渲染；62.06）。 -->
+    <span class="mt-0.5 text-[11px] text-muted-foreground" data-testid="avatar-origin-badge">
+      {t('chats.avatarOriginBadge', { name: avatarBadgeName })}
+    </span>
+  {/if}
+
+  {#if clientSourceLabel !== null}
+    <span class="mt-0.5 text-[11px] text-muted-foreground" data-testid="message-client-source"
+      >{clientSourceLabel}</span
+    >
+  {/if}
+
+  {#if relayedBy !== null}
+    <span class="mt-0.5 text-[11px] text-muted-foreground" data-testid="relay-source"
+      >{t('relay.sentBy', { name: relayedBy })}</span
+    >
+  {/if}
+
+  {#if artifacts.length > 0}
+    <FileArtifacts {artifacts} conversationId={message.conversationId} />
+  {/if}
+
+  {#if isShareImport}
+    <span class="mt-0.5 text-[11px] text-muted-foreground" data-testid="share-source"
+      >{t('share.imported')}</span
+    >
+  {/if}
+
+  {#if scheduleTitle !== null}
+    <button
+      type="button"
+      class="mt-0.5 inline-flex max-w-full items-start gap-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
+      title={t('schedules.sourceHint')}
+      onclick={() => shell.openSchedules()}
+      data-testid="schedule-source"
+    >
+      <AlarmClock class="mt-0.5 size-3 shrink-0" aria-hidden="true" />{scheduleTitle}
+    </button>
+  {/if}
+
+  {#if todoSource !== null}
+    <!-- 窄屏暂无工作台入口（P1）：标签只读。 -->
+    {#if narrowLayout.narrow}
+      <span
+        class="mt-0.5 inline-flex max-w-full items-start gap-1 text-left text-[11px] text-muted-foreground"
+        data-testid="todo-source"
+      >
+        <ClipboardList class="mt-0.5 size-3 shrink-0" aria-hidden="true" />{todoSource.title}
+      </span>
+    {:else}
+      <button
+        type="button"
+        class="mt-0.5 inline-flex max-w-full items-start gap-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
+        title={t('workbench.todoSource.hint')}
+        onclick={() => workbench.focusTodo(todoSource.id)}
+        data-testid="todo-source"
+      >
+        <ClipboardList class="mt-0.5 size-3 shrink-0" aria-hidden="true" />{todoSource.title}
+      </button>
+    {/if}
+  {/if}
+{/snippet}
+
 <div
   class={isHidden
     ? 'w-full'
@@ -643,6 +726,28 @@
           <EyeClosed class="size-3.5 shrink-0" aria-hidden="true" />
           {t('messages.hidden')}
         </span>
+      </div>
+    </div>
+  {:else if compactArtifactsOnly}
+    <!-- 正文为空的 Bot 文本消息（如只带文件卡的纯文件卡回答）：不渲染空气泡行、
+         头像与 hover 操作栏占位（它们会把空消息撑成一条空白行），只渲染附注区
+         （文件卡 / 来源提示）。外层 message-<id> 锚点保留，搜索跳转与高亮照常定位。 -->
+    <div class="flex w-full {EXCHANGE_ROW_GAP_CLASS} {userSide ? 'flex-row-reverse' : 'flex-row'}">
+      {#if hintsAvatarClass !== null}
+        <div class="{hintsAvatarClass} shrink-0" aria-hidden="true"></div>
+      {/if}
+      <div
+        class="flex min-w-0 flex-col {compact
+          ? 'max-w-[calc(100%-48px)]'
+          : 'chat-flow-width'} {userSide ? 'items-end' : 'items-start'}"
+      >
+        {#if exchangeChat && !merge.above && avatarName.length > 0}
+          <span class="mb-0.5 text-[11px] text-muted-foreground" data-testid="exchange-sender-name">
+            {avatarName}
+          </span>
+        {/if}
+        {@render extrasColumn()}
+        <MessageReactionChips {message} />
       </div>
     </div>
   {:else}
@@ -898,78 +1003,7 @@
             ? 'max-w-[calc(100%-48px)]'
             : 'chat-flow-width'} {userSide ? 'items-end' : 'items-start'}"
         >
-          {#if avatarBadgeName !== null}
-            <!-- 分身代回徽标（T10 预留，本阶段只渲染；62.06）。 -->
-            <span
-              class="mt-0.5 text-[11px] text-muted-foreground"
-              data-testid="avatar-origin-badge"
-            >
-              {t('chats.avatarOriginBadge', { name: avatarBadgeName })}
-            </span>
-          {/if}
-
-          {#if clientSourceLabel !== null}
-            <span
-              class="mt-0.5 text-[11px] text-muted-foreground"
-              data-testid="message-client-source">{clientSourceLabel}</span
-            >
-          {/if}
-
-          {#if relayedBy !== null}
-            <span class="mt-0.5 text-[11px] text-muted-foreground" data-testid="relay-source"
-              >{t('relay.sentBy', { name: relayedBy })}</span
-            >
-          {/if}
-
-          {#if artifacts.length > 0}
-            <FileArtifacts {artifacts} conversationId={message.conversationId} />
-          {/if}
-
-          {#if isShareImport}
-            <span class="mt-0.5 text-[11px] text-muted-foreground" data-testid="share-source"
-              >{t('share.imported')}</span
-            >
-          {/if}
-
-          {#if scheduleTitle !== null}
-            <button
-              type="button"
-              class="mt-0.5 inline-flex max-w-full items-start gap-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
-              title={t('schedules.sourceHint')}
-              onclick={() => shell.openSchedules()}
-              data-testid="schedule-source"
-            >
-              <AlarmClock class="mt-0.5 size-3 shrink-0" aria-hidden="true" />{scheduleTitle}
-            </button>
-          {/if}
-
-          {#if todoSource !== null}
-            <!-- 窄屏暂无工作台入口（P1）：标签只读。 -->
-            {#if narrowLayout.narrow}
-              <span
-                class="mt-0.5 inline-flex max-w-full items-start gap-1 text-left text-[11px] text-muted-foreground"
-                data-testid="todo-source"
-              >
-                <ClipboardList
-                  class="mt-0.5 size-3 shrink-0"
-                  aria-hidden="true"
-                />{todoSource.title}
-              </span>
-            {:else}
-              <button
-                type="button"
-                class="mt-0.5 inline-flex max-w-full items-start gap-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
-                title={t('workbench.todoSource.hint')}
-                onclick={() => workbench.focusTodo(todoSource.id)}
-                data-testid="todo-source"
-              >
-                <ClipboardList
-                  class="mt-0.5 size-3 shrink-0"
-                  aria-hidden="true"
-                />{todoSource.title}
-              </button>
-            {/if}
-          {/if}
+          {@render extrasColumn()}
         </div>
       </div>
     {/if}

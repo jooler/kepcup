@@ -66,7 +66,11 @@ export interface RunOutcome {
   status: RunStatus;
   /** The model's final text (empty for skip_reply / failures). */
   finalText: string;
-  /** Set when skip_reply terminated the run. */
+  /**
+   * Set when the run ended silently: skip_reply / another terminate tool
+   * (`terminate: true` tool result → last assistant stops with toolUse), or an
+   * explicit `ctx.terminate`.
+   */
   skipReply: boolean;
   usage: EngineUsage[];
   error?: { code: string; message: string };

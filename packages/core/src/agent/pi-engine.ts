@@ -1339,10 +1339,16 @@ class RunHandleImpl implements RunHandle {
       return;
     }
 
+    // terminate 工具（skip_reply / start_task / delegate_to_bot / inject_task 等）
+    // 以工具结果 `terminate: true` 结束循环：pi 不再发起下一次请求，最后一条
+    // assistant 停在 stopReason='toolUse'（带工具调用）。这类结束同样是「静默
+    // 结束本轮」（skip_reply 语义）：不落最终回复、任务不写兜底结果文本。
+    const endedByTerminateTool =
+      last !== null && last.stopReason === 'toolUse' && last.hasToolCall === true;
     this.#resolveDone({
       status: 'completed',
       finalText,
-      skipReply: terminated,
+      skipReply: terminated || endedByTerminateTool,
       usage: this.#usage,
     });
     dispose();

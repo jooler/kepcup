@@ -585,6 +585,7 @@ function notesRules(isTurn: boolean): string {
  */
 export const TASK_LOOP_GLOBAL_PROMPT = [
   '优先使用 codemode：本轮工具面提供 codemode 工具时，需要调用工具的工作优先用 codemode 脚本批量 / 链式完成（一次脚本能做完的不要拆成多次单独的工具调用）；没有 codemode 工具时忽略本条，按常规方式调用工具。',
+  '用工具（含 codemode）完成后，最终回复必须用文字写出结论与产出（做了什么、结果如何、产出在哪里、还有什么未完成）；不要在调用工具后以空正文结束，有内容要交回时也不要调用 skip_reply——空正文或 skip_reply 会让任务结果为空，派单方收不到你的报告。',
 ].join('\n');
 
 /**

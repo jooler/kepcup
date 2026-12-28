@@ -304,7 +304,7 @@ import {
 import { EpisodesService } from './episodes.js';
 import { createInterimTexts, formatNarrationText } from './interim-texts.js';
 import { computeSpeechRunMetrics } from './speech-metrics.js';
-import { artifactNameKey, needsFinalReply } from './final-reply.js';
+import { artifactNameKey, fallbackTaskResultText, needsFinalReply } from './final-reply.js';
 import { detectSilenceControlTag } from '../agent/silence-control-tag.js';
 import { ensureShareAttachmentCopy } from '../share/materialize.js';
 import { ProjectTurnCoordinator, type ProjectRoundEnd } from './project-turn.js';
@@ -7759,8 +7759,36 @@ export class Orchestrator {
       let settleError: string | null = outcome.error?.message ?? null;
       let settleSetup: SetupRequirement | undefined;
       // skip_reply → an empty result (no wake, §3.3).
+      // 前台任务 completed 但最终文本为空（纯文件产出，或模型调用工具后没写文字
+      // 总结就正常停止）：兜底一句确定性的结果说明（有文件产物时带数量与变更
+      // 类型，并指向文件卡），避免宿主只看到「（任务结束，没有结果内容）」、
+      // 消费轮落一条正文为空的消息。后台任务 / skip_reply / 对话轮保持原语义
+      // （resultText 对对话轮不使用）。
+      const emptyTaskResult =
+        isTask &&
+        !backgroundRun &&
+        outcome.status === 'completed' &&
+        !skipReply &&
+        outcome.finalText.trim().length === 0;
+      const emptyTaskArtifacts = emptyTaskResult ? this.#fsState.artifactsOf(runId) : [];
       let settleResult: string | undefined =
-        outcome.status === 'completed' && !skipReply ? outcome.finalText.trim() : undefined;
+        outcome.status === 'completed' && !skipReply
+          ? outcome.finalText.trim().length > 0
+            ? outcome.finalText.trim()
+            : emptyTaskResult
+              ? fallbackTaskResultText(emptyTaskArtifacts)
+              : ''
+          : undefined;
+      if (emptyTaskResult) {
+        this.#deps.logger.info(
+          {
+            event: 'task_empty_result_fallback',
+            runId,
+            artifacts: emptyTaskArtifacts.length,
+          },
+          'task completed without final text; injected fallback result text',
+        );
+      }
       let failedSetup = false;
       if (setupHit.requirement !== null && outcome.status !== 'completed') {
         this.#commitStepUp(batch.conversationId, setupHit.requirement);
