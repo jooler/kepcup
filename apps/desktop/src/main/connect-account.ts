@@ -462,7 +462,7 @@ export class ConnectAccount {
     try {
       body = await res.json();
     } catch {
-      body = null;
+      // 响应体不是 JSON 时保持为 null
     }
     const errorBody = asRecord(asRecord(body)?.error);
     const code = errorBody?.code;

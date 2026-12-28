@@ -29,7 +29,7 @@ describe('agent capability packs (Bot runtime form)', () => {
       prerequisiteReady: (prerequisite) => prerequisite.kind !== 'web-search',
     });
     const byId = Object.fromEntries(rows.map((row) => [row.id, row]));
-    expect(byId.core).toMatchObject({ required: true, checked: true, toolCount: 7 });
+    expect(byId.core).toMatchObject({ required: true, checked: true, toolCount: 8 });
     expect(byId.web).toMatchObject({
       checked: false,
       nativeTools: ['web_search'],
