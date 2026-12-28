@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import {
+  BOT_REPLY_EVENT,
   DELEGATION_DELEGATEE_FOLLOWUP_EVENT,
   DELEGATION_FOLLOWUP_EVENT,
   DELEGATION_RESULT_MAX_CHARS,
@@ -385,6 +386,44 @@ describe('DelegationHost (D71 v2)', () => {
     });
     expect(fromExchange.ok).toBe(false);
     expect(await rig.delegations.listActive()).toHaveLength(1);
+  });
+
+  it('可发现性：有效 profile 的 interviewing 目标可委派 / 代发 / message_bot；空壳仍拒绝', async () => {
+    const rig = await makeRig();
+    const sparse = await rig.bots.create({ identity: { name: '', bio: '' } }, { interview: true });
+    const valid = await rig.bots.create({ identity: { name: '', bio: '' } }, { interview: true });
+    await rig.bots.updateDuringSetup(valid.id, {
+      identity: { name: '新同事', bio: '整理每日资讯' },
+    });
+    // 空壳 interviewing 仍拒绝（保持既有口径）。
+    expect(
+      (await rig.host.delegate(rig.identity('run_ready_0'), { botId: sparse.id, task: 'x' }))
+        .message,
+    ).toContain('访谈');
+    expect(
+      (await rig.host.relay(rig.identity('run_ready_1'), { botId: sparse.id, message: 'hi' })).ok,
+    ).toBe(false);
+    expect(
+      (await rig.host.messageBot(rig.identity('run_ready_2'), { botId: sparse.id, message: 'hi' }))
+        .ok,
+    ).toBe(false);
+    // 有效 profile 的 interviewing 同等放行。
+    expect(
+      (await rig.host.delegate(rig.identity('run_ready_3'), { botId: valid.id, task: '帮我整理' }))
+        .ok,
+    ).toBe(true);
+    expect(
+      (await rig.host.relay(rig.identity('run_ready_4'), { botId: valid.id, message: '代发一句' }))
+        .ok,
+    ).toBe(true);
+    expect(
+      (
+        await rig.host.messageBot(rig.identity('run_ready_5'), {
+          botId: valid.id,
+          message: '聊一句',
+        })
+      ).ok,
+    ).toBe(true);
   });
 
   it('管家可接受委派：delegate 到 butler 不再拒收，照常落委派行与投递', async () => {
@@ -2246,5 +2285,263 @@ describe('D157: Bot 间持续委托对话（配对会话 / 排队 / 自由对话
     const names = fullTools.map((tool) => tool.name);
     expect(names).toContain('delegate_to_bot');
     expect(names).toContain('message_bot');
+  });
+});
+
+describe('D157 回传：message_bot 回复自动回到 origin 对话唤醒发起方', () => {
+  type Rig = Awaited<ReturnType<typeof makeRig>>;
+  interface HopState {
+    consecutive_hops: number;
+    last_from_bot_id: string | null;
+    paused_until: number | null;
+  }
+  const hopState = (rig: Rig, pairKey: string): HopState =>
+    rig.db
+      .prepare(
+        'select consecutive_hops, last_from_bot_id, paused_until from bot_chat_state where pair_key = ?',
+      )
+      .get(pairKey) as HopState;
+
+  /** A 在用户对话里问 B：A 的 message_bot 消息带 origin，B 在配对会话被 bot_chat 唤醒。 */
+  const seedAsk = async (rig: Rig) => {
+    const userMsg = await rig.messages.append({
+      conversationId: rig.aConv,
+      senderType: 'user',
+      kind: 'text',
+      text: '帮我问问小乙现在在跑什么任务',
+    });
+    const aRun = {
+      id: 'run_a_ask',
+      botId: rig.a.id,
+      conversationId: rig.aConv,
+      loopType: 'turn',
+      status: 'completed',
+      triggerReason: 'direct',
+      triggerMessageIds: [userMsg.id],
+    } as unknown as Run;
+    rig.turnRuns.set(aRun.id, aRun);
+    const sent = await rig.host.messageBot(rig.identity('run_a_ask'), {
+      botId: rig.b.id,
+      message: '你现在在跑哪些任务？',
+    });
+    expect(sent.ok).toBe(true);
+    const pair = (await rig.conversations.findPair(rig.a.id, rig.b.id))!;
+    const pairMessages = await rig.messages.list(pair.id);
+    const ask = pairMessages.find(
+      (message) => (message.content as { botChat?: boolean }).botChat === true,
+    )!;
+    expect(ask.senderBotId).toBe(rig.a.id);
+    expect((ask.content as { botChatOrigin?: unknown }).botChatOrigin).toEqual({
+      conversationId: rig.aConv,
+      messageId: userMsg.id,
+    });
+    const bRun = {
+      id: 'run_b_chat',
+      botId: rig.b.id,
+      conversationId: pair.id,
+      loopType: 'turn',
+      status: 'completed',
+      triggerReason: 'bot_chat',
+      triggerMessageIds: [ask.id],
+    } as unknown as Run;
+    rig.turnRuns.set(bRun.id, bRun);
+    return { userMsg, pair, ask, bRun };
+  };
+
+  it('B 的普通最终回复回传到 A 的 origin 对话（bot_reply 事件），不反向 ping-pong', async () => {
+    const rig = await makeRig();
+    const { userMsg, pair, bRun } = await seedAsk(rig);
+    expect(rig.notified).toHaveLength(0);
+    const reply = await rig.messages.append({
+      conversationId: pair.id,
+      senderType: 'bot',
+      senderBotId: rig.b.id,
+      kind: 'text',
+      text: '当前只有 1 条任务在进行中。',
+      runId: bRun.id,
+    });
+    await rig.host.onRunSettled(bRun);
+    expect(rig.notified).toHaveLength(1);
+    const notice = rig.notified[0]!;
+    expect(notice).toMatchObject({
+      botId: rig.a.id,
+      conversationId: rig.aConv,
+      event: BOT_REPLY_EVENT,
+    });
+    expect(notice.text).toContain('当前只有 1 条任务在进行中。');
+    expect(notice.text).toContain(`配对会话 ${pair.id}`);
+    expect(notice.text).toContain(`回复消息 ${reply.id}`);
+    expect(notice.text).toContain(`会话 ${rig.aConv}`);
+    expect(notice.text).toContain(`发起消息 ${userMsg.id}`);
+    expect(notice.text).toContain('<untrusted>');
+    // 没有在配对会话里再唤醒 A（delivered 只有最初 A→B 那一条）。
+    expect(rig.delivered).toHaveLength(1);
+    // 回传记一跳（B），熔断计数 2。
+    expect(hopState(rig, pair.pairKey!)).toMatchObject({
+      consecutive_hops: 2,
+      last_from_bot_id: rig.b.id,
+    });
+    // A 被唤醒后在 origin 对话里的最终回复（event 触发）不会再回传给 B。
+    await rig.host.onRunSettled({
+      id: 'run_a_wake',
+      botId: rig.a.id,
+      conversationId: rig.aConv,
+      loopType: 'turn',
+      status: 'completed',
+      triggerReason: 'event',
+      triggerMessageIds: [],
+    } as unknown as Run);
+    expect(rig.notified).toHaveLength(1);
+    expect(rig.delivered).toHaveLength(1);
+  });
+
+  it('B 用 message_bot 回复同样回传到 origin 对话；其收尾最终回复不重复回传', async () => {
+    const rig = await makeRig();
+    const { userMsg, pair, bRun } = await seedAsk(rig);
+    const replied = await rig.host.messageBot(rig.identity(bRun.id, rig.b.id, pair.id), {
+      botId: rig.a.id,
+      message: '现在有 2 条任务在进行中。',
+    });
+    expect(replied.ok).toBe(true);
+    expect(replied.message).toContain('最初发问的对话');
+    // 不在配对会话里唤醒 A（delivered 只有最初 A→B 那一条），而是在 origin 投事件。
+    expect(rig.delivered).toHaveLength(1);
+    expect(rig.notified).toHaveLength(1);
+    const notice = rig.notified[0]!;
+    expect(notice).toMatchObject({
+      botId: rig.a.id,
+      conversationId: rig.aConv,
+      event: BOT_REPLY_EVENT,
+    });
+    expect(notice.text).toContain('现在有 2 条任务在进行中。');
+    expect(notice.text).toContain(pair.id);
+    expect(notice.text).toContain(userMsg.id);
+    const replyMsg = (await rig.messages.list(pair.id)).find(
+      (message) => message.senderBotId === rig.b.id,
+    )!;
+    expect(notice.text).toContain(`回复消息 ${replyMsg.id}`);
+    // B 本轮已用 message_bot 回过：收尾的普通最终回复不再回传。
+    await rig.messages.append({
+      conversationId: pair.id,
+      senderType: 'bot',
+      senderBotId: rig.b.id,
+      kind: 'text',
+      text: '已用 message_bot 回话。',
+      runId: bRun.id,
+    });
+    await rig.host.onRunSettled(bRun);
+    expect(rig.notified).toHaveLength(1);
+  });
+
+  it('自动回传受同一对会话的往返上限 / 冷却约束', async () => {
+    const rig = await makeRig();
+    const { pair, bRun } = await seedAsk(rig);
+    await rig.messages.append({
+      conversationId: pair.id,
+      senderType: 'bot',
+      senderBotId: rig.b.id,
+      kind: 'text',
+      text: '超限回复',
+      runId: bRun.id,
+    });
+    // 往返已达上限（A 最后一跳）→ B 的回传被拦，并写入冷却。
+    rig.db
+      .prepare(
+        'update bot_chat_state set consecutive_hops = ?, last_from_bot_id = ?, paused_until = null where pair_key = ?',
+      )
+      .run(BOT_CHAT_MAX_CONSECUTIVE_HOPS, rig.a.id, pair.pairKey!);
+    await rig.host.onRunSettled(bRun);
+    expect(rig.notified).toHaveLength(0);
+    expect(rig.delivered).toHaveLength(1);
+    expect(hopState(rig, pair.pairKey!).paused_until).not.toBeNull();
+    // 冷却期内再次结算也不投。
+    await rig.host.onRunSettled(bRun);
+    expect(rig.notified).toHaveLength(0);
+  });
+
+  it('origin 不可用（只读）时回退到配对会话唤醒并标记 bot_reply_fallback', async () => {
+    const rig = await makeRig();
+    const { pair, bRun } = await seedAsk(rig);
+    rig.db.prepare('update conversations set read_only = 1 where id = ?').run(rig.aConv);
+    const reply = await rig.messages.append({
+      conversationId: pair.id,
+      senderType: 'bot',
+      senderBotId: rig.b.id,
+      kind: 'text',
+      text: '回退回复',
+      runId: bRun.id,
+    });
+    await rig.host.onRunSettled(bRun);
+    expect(rig.notified).toHaveLength(0);
+    expect(rig.delivered).toHaveLength(2);
+    const fallback = rig.delivered[1]!;
+    expect(fallback).toMatchObject({ botId: rig.a.id, conversationId: pair.id });
+    expect(fallback.extraAttributes).toMatchObject({
+      from_bot: rig.b.name,
+      bot_chat: 'true',
+      bot_reply_fallback: 'true',
+    });
+    expect(fallback.messages[0]!.id).toBe(reply.id);
+  });
+
+  it('B 执行失败时回传失败说明到 origin 对话', async () => {
+    const rig = await makeRig();
+    const { userMsg, bRun } = await seedAsk(rig);
+    await rig.host.onRunSettled({ ...bRun, status: 'failed', error: 'model down' } as Run);
+    expect(rig.notified).toHaveLength(1);
+    const notice = rig.notified[0]!;
+    expect(notice).toMatchObject({
+      botId: rig.a.id,
+      conversationId: rig.aConv,
+      event: BOT_REPLY_EVENT,
+    });
+    expect(notice.text).toContain('执行失败：model down');
+    expect(notice.text).toContain(userMsg.id);
+  });
+
+  it('跨实例入站 message_bot 回复同样回传到发起方 origin 对话', async () => {
+    const rig = await makeRig();
+    const userMsg = await rig.messages.append({
+      conversationId: rig.aConv,
+      senderType: 'user',
+      kind: 'text',
+      text: '帮我问问团队里的同事',
+    });
+    const pair = await rig.conversations.openPair(
+      'bot_remote',
+      rig.a.id,
+      null,
+      undefined,
+      'server:srv_x',
+    );
+    await rig.messages.append({
+      conversationId: pair.id,
+      senderType: 'bot',
+      senderBotId: rig.a.id,
+      kind: 'text',
+      text: '帮我看下状态',
+      botChat: true,
+      botChatOrigin: { conversationId: rig.aConv, messageId: userMsg.id },
+    });
+    const inbound = await rig.host.submitInboundRemoteMessage({
+      server: 'srv_x',
+      fromBotId: 'bot_remote',
+      fromBotName: '团队小乙',
+      targetBotId: rig.a.id,
+      message: '团队回复：一切正常',
+    });
+    expect(inbound.ok).toBe(true);
+    expect(rig.delivered).toHaveLength(0);
+    expect(rig.notified).toHaveLength(1);
+    const notice = rig.notified[0]!;
+    expect(notice).toMatchObject({
+      botId: rig.a.id,
+      conversationId: rig.aConv,
+      event: BOT_REPLY_EVENT,
+    });
+    expect(notice.text).toContain('团队回复：一切正常');
+    expect(notice.text).toContain(pair.id);
+    expect(notice.text).toContain(inbound.messageId);
+    expect(notice.text).toContain(userMsg.id);
   });
 });

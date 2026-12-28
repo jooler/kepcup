@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Conversation } from '@kepcup/shared';
 import { createTestStack, makeBot, waitFor, waitForEvent, type TestStack } from '@kepcup/testkit';
 import { commitWikiTree } from '../../src/wiki/git.js';
+import { wikiRoot } from '../../src/infra/paths.js';
 import { initWiki } from '../../src/wiki/init.js';
 import {
   assetIdOf,
@@ -148,10 +149,20 @@ beforeAll(async () => {
     '# 已有页面\n\nSeededPageKeyword：删除来源不动 FTS 的对照页。',
   );
   await commitWikiTree(root, 'seed');
+  // 自己的 wiki（Bot owner）：无来源台账，按 raw 文件名删原件。
+  await initWiki(stack.core.services.paths, { kind: 'bot', id: memberM }, {
+    info() {},
+    warn() {},
+    error() {},
+    debug() {},
+  } as never);
+  const botRoot = wikiRoot(stack.core.services.paths, { kind: 'bot', id: memberM });
+  writeFileSync(path.join(botRoot, 'raw/20261017-abcdef123456-self.md'), '自己的资料', 'utf8');
+  await commitWikiTree(botRoot, 'seed bot wiki');
 });
 
 describe('D92 T1b WP9：项目 wiki 来源删除（removeSource）', () => {
-  it('ACL 全表：成员删自己成功；成员删他人 / 用户来源被拒；Bot owner → NOT_SUPPORTED', async () => {
+  it('ACL 全表：成员删自己成功；成员删他人 / 用户来源被拒；自己的 wiki 按 raw 文件名删原件', async () => {
     const mEntry = seedSource(project.id, 'm-doc', { kind: 'bot', id: memberM });
     const nEntry = seedSource(project.id, 'n-doc', { kind: 'bot', id: memberN });
     const userEntry = seedSource(project.id, 'user-doc', { kind: 'user' });
@@ -185,14 +196,74 @@ describe('D92 T1b WP9：项目 wiki 来源删除（removeSource）', () => {
     expect(existsSync(path.join(wikiRootOf(project.id), nEntry.rawRelPath))).toBe(false);
     expect(existsSync(ledgerPath(wikiRootOf(project.id), nEntry.id))).toBe(false);
 
-    // Bot owner → NOT_SUPPORTED。
+    // Bot 自己的 wiki：source_id 必须是 raw 文件名；目录遍历 / 不存在均拒绝。
     await expect(
       stack.core.services.wiki!.removeSource({
         owner: { kind: 'bot', id: memberM },
-        sourceId: mEntry.id,
-        actor: { role: 'member', botId: memberM },
+        sourceId: '../outside.md',
+        actor: { role: 'lead', botId: memberM },
       }),
-    ).rejects.toMatchObject({ code: 'NOT_SUPPORTED' });
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(
+      stack.core.services.wiki!.removeSource({
+        owner: { kind: 'bot', id: memberM },
+        sourceId: 'missing.md',
+        actor: { role: 'lead', botId: memberM },
+      }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await stack.core.services.wiki!.removeSource({
+      owner: { kind: 'bot', id: memberM },
+      sourceId: '20261017-abcdef123456-self.md',
+      actor: { role: 'lead', botId: memberM },
+    });
+    expect(
+      existsSync(
+        path.join(
+          wikiRoot(stack.core.services.paths, { kind: 'bot', id: memberM }),
+          'raw/20261017-abcdef123456-self.md',
+        ),
+      ),
+    ).toBe(false);
+    // P3-1：自己 wiki 删除 raw 来源后同样登记 source_removed 体检（不依赖周级）。
+    const botLintJob = rawMain(stack.core.services)
+      .prepare(
+        'select type, bot_id, status, payload_json from jobs where dedupe_key = ? order by created_at desc limit 1',
+      )
+      .get(`wiki_lint:bot:${memberM}:source_removed`) as
+      { type: string; bot_id: string; status: string; payload_json: string } | undefined;
+    expect(botLintJob?.type).toBe('wiki_lint');
+    expect(botLintJob?.bot_id).toBe(memberM);
+    expect(JSON.parse(botLintJob!.payload_json)).toMatchObject({
+      owner: { kind: 'bot', id: memberM },
+      trigger: 'source_removed',
+    });
+    // P3-5：裸名之外的非法来源 id 一律 INVALID_INPUT（raw/ 前缀可剥，目录 / 反斜杠 / _assets / 绝对路径拒绝）。
+    for (const bad of [
+      'raw/_assets/x.json',
+      '_assets/x.json',
+      '/etc/passwd',
+      'raw\\x.md',
+      'raw/nested/x.md',
+    ]) {
+      await expect(
+        stack.core.services.wiki!.removeSource({
+          owner: { kind: 'bot', id: memberM },
+          sourceId: bad,
+          actor: { role: 'lead', botId: memberM },
+        }),
+      ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    }
+    // raw/ 前缀：剥掉前缀后定位 raw 原件并删除。
+    const prefixedName = '20261017-abcdef123456-prefixed.md';
+    const botRoot = wikiRoot(stack.core.services.paths, { kind: 'bot', id: memberM });
+    writeFileSync(path.join(botRoot, 'raw', prefixedName), '前缀来源', 'utf8');
+    await commitWikiTree(botRoot, 'seed prefixed source');
+    await stack.core.services.wiki!.removeSource({
+      owner: { kind: 'bot', id: memberM },
+      sourceId: `raw/${prefixedName}`,
+      actor: { role: 'lead', botId: memberM },
+    });
+    expect(existsSync(path.join(botRoot, 'raw', prefixedName))).toBe(false);
     // 不存在的来源 → NOT_FOUND。
     await expect(
       stack.core.services.wiki!.removeSource({

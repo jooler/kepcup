@@ -18,6 +18,7 @@
   import { lazyMarkdown } from '$lib/features/chats/markdown-lazy.svelte';
   import Markdown from '$lib/features/chats/Markdown.svelte';
   import { Button } from '$lib/components/ui/button';
+  import ApprovalDock from '$lib/features/approvals/ApprovalDock.svelte';
   import {
     delegationPartyLocalBot,
     delegationPartyName,
@@ -124,6 +125,7 @@
     });
   });
 
+  const exchangeConversationId = $derived(delegation?.exchangeConversationId ?? null);
   const detailView = $derived(
     detailViewState({
       hasDelegation: delegation !== null,
@@ -296,9 +298,13 @@
         {t('delegation.detailEmpty')}
       </div>
     {:else}
-      <MessageList topInset={4} showAllNotices />
+      <MessageList topInset={4} showAllNotices composerInsertable={false} />
     {/if}
   </div>
+  <!-- 配对会话里产生的审批卡：与双方各自与用户的对话共用同一行、同一个 decide。 -->
+  {#if exchangeConversationId !== null}
+    <ApprovalDock conversationId={exchangeConversationId} />
+  {/if}
   <!-- 底部关闭按钮：交换会话不可发言（无 composer），关闭即退出详情层——
        原对话组件保活，从哪个 Bot 的对话打开就回到哪个。 -->
   <div

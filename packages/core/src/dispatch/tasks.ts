@@ -50,6 +50,7 @@ import type { WorktreeService } from '../workdir/worktree.js';
 import { formatWriteDomain, inspectDeclaredDomains, type AbsDomain } from '../workdir/domains.js';
 import { buildRunDigest, type DigestEffect } from '../agent/context/continuation.js';
 import { shownAttachmentsNote } from '../agent/context/conversation.js';
+import { artifactNameKey } from './final-reply.js';
 import type { ToolEffectsStore } from '../agent/effects/store.js';
 import { neutralizeUntrusted } from '../infra/data-boundary.js';
 import { canonicalPath } from '../infra/paths.js';
@@ -61,7 +62,8 @@ import {
   type RenderMessageOptions,
 } from '../agent/context/conversation.js';
 import type { EngineEvent, RunIdentity } from '../agent/types.js';
-import { BOT_SETUP_INTERVIEWING, type BotsService } from '../domain/bots.js';
+import type { BotsService } from '../domain/bots.js';
+import { isBotDiscoverable } from '../domain/bot-readiness.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import type { MessagesService } from '../domain/messages.js';
 import type { RunsService } from '../domain/runs.js';
@@ -2255,7 +2257,7 @@ export class TaskHost implements TaskToolFacade {
     ]);
     const names = new Map(
       bots
-        .filter((bot) => bot.id !== selfBotId && bot.setupState !== BOT_SETUP_INTERVIEWING)
+        .filter((bot) => bot.id !== selfBotId && isBotDiscoverable(bot))
         .map((bot) => [bot.id, bot.name]),
     );
     let rows = active.filter(
@@ -4597,12 +4599,17 @@ export class TaskHost implements TaskToolFacade {
       const content = taskEventOf(entry);
       if (content === null) return false;
       // 纯文件产出也要唤醒前台任务：任务交付的文件必须在对话末尾的文件清单
-      // 里露面（报告文本为空时由消费轮补一条只带文件卡的消息）。后台事务
-      // （D153）不进对话、也不渲染文件卡，唤醒了也放不出文件，徒增模型轮次。
-      return (
-        content.text.trim().length > 0 ||
-        (run.background !== true && (content.artifacts?.length ?? 0) > 0)
+      // 里露面（报告文本为空时由消费轮补一条只带文件卡的消息）。已在任务发出的
+      // 消息（send_message 附件 / 媒体投递）里露过面的文件不再触发唤醒——与
+      // needsFinalReply 同口径用 artifactNameKey 归一化比较；否则已交付可见内容
+      // 的任务被抑制兜底后又因 artifacts 被唤醒，消费轮只看到空结果再落一条空
+      // 正文文件卡消息。后台事务（D153）不进对话、也不渲染文件卡，唤醒了也放
+      // 不出文件，徒增模型轮次。
+      const shown = new Set((content.shownAttachments ?? []).map(artifactNameKey));
+      const hasUnshownArtifacts = (content.artifacts ?? []).some(
+        (artifact) => !shown.has(artifactNameKey(artifact.name)),
       );
+      return content.text.trim().length > 0 || (run.background !== true && hasUnshownArtifacts);
     }
     // Cancelled by the bot itself: it already knows, no relay turn. Cancelled
     // by the user from the task card (D93 feedback loop): wake with the reason

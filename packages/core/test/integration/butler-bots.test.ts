@@ -308,6 +308,42 @@ describe('butler interview + team proposal (D70 P2)', () => {
     expect(toolResult).not.toContain(`${bot.id} |`);
   }, 30_000);
 
+  it('list_bots 名片带分组：命名分组名原样、未指定显式标注', async () => {
+    const stack = await start();
+    const { core, llm } = stack;
+    await stack.core.rpc.call('butler.ensure', {});
+    const dev = await makeBot(core, '码农');
+    const legal = await makeBot(core, '法务');
+    const plain = await makeBot(core, '助理');
+    const self = await makeBot(core, '自己');
+    const devConv = await openDirect(core, dev.id);
+    const legalConv = await openDirect(core, legal.id);
+    const devSection = (await core.rpc.call('sidebar.sections.create', { name: '研发' })) as {
+      sectionId: string;
+    };
+    const legalSection = (await core.rpc.call('sidebar.sections.create', { name: '法务组' })) as {
+      sectionId: string;
+    };
+    await core.rpc.call('sidebar.assign', {
+      conversationId: devConv.id,
+      sectionId: devSection.sectionId,
+    });
+    await core.rpc.call('sidebar.assign', {
+      conversationId: legalConv.id,
+      sectionId: legalSection.sectionId,
+    });
+    const conv = await openDirect(core, self.id);
+    llm.script('mock-main', [step().replyToolCall('list_bots', {}), step().replyText('查到了。')]);
+    await sendBatch(core, conv.id, ['通讯录里都有谁？']);
+    await waitForRun(core, conv.id, 'completed');
+    const requests = llm.requestsFor('mock-main');
+    const toolResult = JSON.stringify(requests[1]!.body.messages);
+    expect(toolResult).toContain(`- ${dev.id} | 码农 | 分组：研发 |`);
+    expect(toolResult).toContain(`- ${legal.id} | 法务 | 分组：法务组 |`);
+    expect(toolResult).toContain(`- ${plain.id} | 助理 | 分组：未指定 |`);
+    expect(toolResult).not.toContain(`- ${self.id} |`);
+  }, 30_000);
+
   it('普通对话要求建 Bot（D75 分工回归）：任务里没有 propose 工具、提示词是任务版；结果回轮后由对话轮提交提议卡', async () => {
     const stack = await start();
     const { core, llm } = stack;

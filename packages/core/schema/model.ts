@@ -367,9 +367,18 @@ const main: SchemaDef = {
         },
         { name: 'created_at', type: 'timestampMs', notNull: true },
         { name: 'updated_at', type: 'timestampMs', notNull: true },
+        { name: 'leader_bot_id', type: 'text' },
       ],
       checks: [{ expression: "(id = 'unassigned') = (name IS NULL)" }],
-      indexes: [{ name: 'sidebar_sections_order', columns: ['position'] }],
+      indexes: [
+        { name: 'sidebar_sections_order', columns: ['position'] },
+        {
+          name: 'sidebar_sections_leader',
+          columns: ['leader_bot_id'],
+          unique: true,
+          where: 'leader_bot_id IS NOT NULL',
+        },
+      ],
     },
     {
       name: 'conversation_sidebar',
@@ -573,7 +582,7 @@ CREATE TRIGGER messages_touch_updated_at
           type: 'text',
           notNull: true,
           check:
-            "kind IN ('access', 'unsandboxed', 'command', 'git_remote', 'environment', 'skill_import', 'profile_change', 'skill_preset', 'mcp_tool', 'butler_proposal', 'agent_tool', 'egress', 'mail_send', 'bot_handover', 'computer_control', 'worktree_apply', 'ssh_exec', 'ssh_sftp')",
+            "kind IN ('access', 'unsandboxed', 'command', 'git_remote', 'environment', 'skill_import', 'profile_change', 'skill_preset', 'mcp_tool', 'butler_proposal', 'agent_tool', 'egress', 'mail_send', 'bot_handover', 'computer_control', 'worktree_apply', 'ssh_exec', 'ssh_sftp', 'group_leader_action')",
         },
         { name: 'bot_id', type: 'text' },
         { name: 'conversation_id', type: 'text' },

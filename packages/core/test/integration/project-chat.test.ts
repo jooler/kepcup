@@ -1,4 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -298,6 +305,42 @@ describe('project conversations', () => {
     expect(bRun.triggerMessageIds).toContain(message.id);
   }, 30_000);
 
+  it('mention 候选：有效 profile 的 interviewing 成员可被 @ 解析；空壳 interviewing 成员不进候选', async () => {
+    const { core, llm } = await start();
+    const a = await makeBot(core, '阿甲');
+    const validInterview = (await core.rpc.call('bots.create', {
+      profile: { identity: { name: '阿新', bio: '整理资料' } },
+      interview: true,
+    })) as { bot: Bot };
+    const sparseInterview = (await core.rpc.call('bots.create', {
+      profile: { identity: { name: '阿空', bio: '' } },
+      interview: true,
+    })) as { bot: Bot };
+    const lead = await makeBot(core, '阿领');
+    const conv = await makeProject(
+      core,
+      '访谈成员候选',
+      [a.id, validInterview.bot.id, sparseInterview.bot.id, lead.id],
+      { leadBotId: lead.id },
+    );
+    llm.script('mock-main', [
+      step().replyText('这个问题 @阿新 看一下，@阿空 暂时不算'),
+      step()
+        .expect((r) => JSON.stringify(r.body.messages).includes('名字：阿新'))
+        .replyText('阿新来了'),
+    ]);
+    await sendDrafts(core, conv.id, [{ text: '随便说说', mentions: [a.id] }]);
+    await waitForBotRun(core, conv.id, a.id, 'completed');
+    const message = await waitForMessage(
+      core,
+      conv.id,
+      (m) => m.senderBotId === a.id && m.mentions.includes(validInterview.bot.id),
+    );
+    expect(message.mentions).not.toContain(sparseInterview.bot.id);
+    await waitForBotRun(core, conv.id, validInterview.bot.id, 'completed');
+    expect(await botRuns(core, conv.id, sparseInterview.bot.id)).toHaveLength(0);
+  }, 30_000);
+
   it('an @ in the final text never triggers the sender itself or a non-member', async () => {
     const { core, llm } = await start();
     const { a, b, conv } = await threeBots(core);
@@ -319,9 +362,7 @@ describe('project conversations', () => {
   it('an @ inside a code block or a quote line does not trigger anyone', async () => {
     const { core, llm } = await start();
     const { a, b, conv } = await threeBots(core);
-    llm.script('mock-main', [
-      step().replyText('示例：\n```\n@阿乙 这样写\n```\n> @阿乙 之前说过'),
-    ]);
+    llm.script('mock-main', [step().replyText('示例：\n```\n@阿乙 这样写\n```\n> @阿乙 之前说过')]);
 
     await sendDrafts(core, conv.id, [{ text: '随便说说', mentions: [a.id] }]);
     const aRun = await waitForBotRun(core, conv.id, a.id, 'completed');
@@ -644,13 +685,9 @@ describe('project conversations', () => {
     const [bStart, bAck, bClaimed, bOwn, bFinal, bRelay] = viaTask({
       taskSteps: [
         // Same path as A's live auto-claim → WRITE_CLAIMED, not a queue wait.
-        step()
-          .expect(isB)
-          .replyToolCall('write', { path: 'from-group.txt', content: '乙覆盖' }),
+        step().expect(isB).replyToolCall('write', { path: 'from-group.txt', content: '乙覆盖' }),
         // Another path is free: the claim is per file, not the whole root.
-        step()
-          .expect(isB)
-          .replyToolCall('write', { path: 'from-direct.txt', content: '乙写入' }),
+        step().expect(isB).replyToolCall('write', { path: 'from-direct.txt', content: '乙写入' }),
         step().expect(isB).replyText('乙完成'),
       ],
       relay: '乙：写好了',
@@ -694,9 +731,7 @@ describe('project conversations', () => {
     );
     // Proof of parallelism: B finished while A (held on its second model turn)
     // is still running — the old semantics queued B until A released the lease.
-    expect((await listRuns(core, conv.id)).find((r) => r.id === aTask.id)!.status).toBe(
-      'running',
-    );
+    expect((await listRuns(core, conv.id)).find((r) => r.id === aTask.id)!.status).toBe('running');
 
     // The claim refused B's write of A's file and named the holder — a task of
     // ANOTHER conversation: claims span conversations, not just group members.

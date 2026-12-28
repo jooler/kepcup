@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { artifactNameKey, needsFinalReply } from '../../src/dispatch/final-reply.js';
+import {
+  artifactNameKey,
+  fallbackTaskResultText,
+  needsFinalReply,
+  suppressPairFinalReply,
+} from '../../src/dispatch/final-reply.js';
 
 /**
  * D95 / 2026-12 审查：结算时是否落一条可见消息。纯函数单测覆盖
@@ -62,5 +67,52 @@ describe('needsFinalReply', () => {
         outputAttachmentNames: new Set(),
       }),
     ).toBe(true);
+  });
+});
+
+describe('suppressPairFinalReply（Bot 间配对会话不落重复的「我已回复…」最终回复）', () => {
+  it('配对会话里本轮已发过回复时，最终回复不再落库', () => {
+    expect(
+      suppressPairFinalReply({ conversationType: 'bot_direct', replySentThisTurn: true }),
+    ).toBe(true);
+  });
+
+  it('配对会话里本轮尚未发过回复时，最终回复照常落库', () => {
+    expect(
+      suppressPairFinalReply({ conversationType: 'bot_direct', replySentThisTurn: false }),
+    ).toBe(false);
+  });
+
+  it('用户私聊 / 项目组 / 卡片不受影响（send_message 后仍可追加最终回复）', () => {
+    for (const type of ['direct', 'project', 'card', 'dm']) {
+      expect(suppressPairFinalReply({ conversationType: type, replySentThisTurn: true })).toBe(
+        false,
+      );
+    }
+  });
+});
+
+describe('fallbackTaskResultText（任务空文本兜底结果）', () => {
+  it('没有产物时也给出一句确定性的完成说明', () => {
+    expect(fallbackTaskResultText([])).toBe('任务已完成，但模型没有输出文字总结。');
+  });
+
+  it('有产物时按变更类型汇总数量并指向文件卡', () => {
+    const text = fallbackTaskResultText([
+      { change: 'created' },
+      { change: 'modified' },
+      { change: 'modified' },
+      { change: 'deleted' },
+    ]);
+    expect(text).toContain('没有输出文字总结');
+    expect(text).toContain('共产出 4 个文件');
+    expect(text).toContain('新增 1 个');
+    expect(text).toContain('修改 2 个');
+    expect(text).toContain('删除 1 个');
+    expect(text).toContain('文件卡');
+    // 没有的变更类型不出现。
+    expect(fallbackTaskResultText([{ change: 'created' }])).not.toContain('删除');
+    // 未知变更类型归入「修改」。
+    expect(fallbackTaskResultText([{}])).toContain('修改 1 个');
   });
 });

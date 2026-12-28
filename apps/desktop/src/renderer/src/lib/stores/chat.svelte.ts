@@ -6,7 +6,12 @@ import {
   messagePreviewText,
 } from '@kepcup/shared';
 import type { ComposerReplyRef } from '../features/chats/composer-draft-persist';
-import { ChatSession, type ConversationView, type ProjectMemberView } from './chat-session.svelte';
+import {
+  ChatSession,
+  type ConversationView,
+  type ProjectMemberView,
+  type RevealMessageResult,
+} from './chat-session.svelte';
 import { memberPreviewsOf, withUpdatedBot } from './member-preview';
 
 export type { ActiveRunView, ConversationView, ProjectMemberView } from './chat-session.svelte';
@@ -58,6 +63,7 @@ import { isSilentOnArrival, mergeUnreadCount, teamMessageArrival } from '../feat
 import { answerSetupPath, startSetupInterview } from '../features/chats/interview-routing';
 import { tasks } from '$lib/stores/tasks.svelte';
 import { isInterimMessage } from '../features/chats/run-status-mute';
+import { isEmptyTranscriptMessage } from '../features/chats/empty-message';
 import { shell } from '$lib/stores/shell.svelte';
 import { toast } from 'svelte-sonner';
 import { messageVisibility } from './message-visibility.svelte';
@@ -723,14 +729,46 @@ class ChatState {
    * highlights the message. Returns false when the conversation is deleted —
    * the caller then shows 「来源对话已删除」.
    */
-  async jumpToMessage(conversationId: string, messageId: string): Promise<boolean> {
-    const result = (await core.call('conversations.get', { id: conversationId })) as {
+  async jumpToMessage(
+    conversationId: string,
+    messageId: string,
+    options: { seq?: number; source?: SourceId } = {},
+  ): Promise<boolean> {
+    return (await this.jumpToMessageResult(conversationId, messageId, options)) === 'ok';
+  }
+
+  /**
+   * `jumpToMessage` with the outcome distinction the search dialog needs:
+   * `'stale'` means a newer jump / conversation switch superseded this one
+   * (no error toast); `'not-found'` means the target is gone / hidden.
+   */
+  async jumpToMessageResult(
+    conversationId: string,
+    messageId: string,
+    options: { seq?: number; source?: SourceId } = {},
+  ): Promise<RevealMessageResult> {
+    const source = options.source ?? 'local';
+    const result = (await connections.get(source).call('conversations.get', {
+      id: conversationId,
+    })) as {
       conversation: ConversationView | null;
     };
-    if (!result.conversation) return false;
-    await this.select(conversationId);
+    if (!result.conversation) return 'not-found';
+    await this.select({ source, id: conversationId });
+    if (
+      this.main.source !== source ||
+      this.main.conversationId !== conversationId ||
+      this.main.viewSource !== source
+    ) {
+      return 'stale';
+    }
+    // 搜索命中的消息可能不在最新一页：带 seq 时先按分页窗口把目标上下文装上，再高亮定位。
+    if (options.seq !== undefined) {
+      const found = await this.main.revealMessage(messageId, options.seq);
+      if (found !== 'ok') return found;
+    }
     this.highlightMessageId = messageId;
-    return true;
+    return 'ok';
   }
 
   startReply(message: Message): void {
@@ -1006,7 +1044,13 @@ class ChatState {
 
   /** Sidebar row for a new message. The open transcript is the session's job. */
   #noteIncoming(conversationId: string, message: Message): void {
-    if (isInterimMessage(message) || isEphemeralApprovalCard(message)) return;
+    if (
+      isInterimMessage(message) ||
+      isEphemeralApprovalCard(message) ||
+      isEmptyTranscriptMessage(message)
+    ) {
+      return;
+    }
     const previewable = isPreviewableMessage(message);
     const currentPreviewSeq =
       this.conversations.find((conversation) => conversation.id === conversationId)

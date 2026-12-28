@@ -117,9 +117,7 @@ async function fresh(
   local.tools = await buildWikiTools({
     identity: identity(botId, conversationId),
     wiki: facade,
-    ...(options.fileSourceCheck !== undefined
-      ? { fileSourceCheck: options.fileSourceCheck }
-      : {}),
+    ...(options.fileSourceCheck !== undefined ? { fileSourceCheck: options.fileSourceCheck } : {}),
   });
   harness.tools = local.tools;
   harness.wiki = local.wiki;
@@ -139,13 +137,25 @@ const DELETED_BOT_ASSET: WikiSourceStub = {
 };
 
 describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiTools）', () => {
-  it('非项目会话：传 project / all → 工具失败；wiki_remove_source 未注册', async () => {
+  it('非项目会话：传 project / all → 工具失败；wiki_remove_source 注册（默认 mine）', async () => {
     await fresh({ project: null }, BOT, DIRECT);
     expect(harness.tools.map((tool) => tool.name)).toEqual([
       'wiki_search',
       'wiki_read',
       'wiki_enqueue',
+      'wiki_remove_source',
     ]);
+    const removal = (await toolOf('wiki_remove_source').execute({
+      source_id: '20261001-abcdef123456-doc.md',
+    })) as { ok: boolean; content: string };
+    expect(removal.ok).toBe(true);
+    expect(harness.wiki.removals[0]).toMatchObject({
+      owner: { kind: 'bot', id: BOT },
+      sourceId: '20261001-abcdef123456-doc.md',
+      actor: { role: 'lead', botId: BOT },
+      leadBotId: BOT,
+      conversationId: DIRECT,
+    });
     const search = toolOf('wiki_search');
     const failed = (await search.execute({ query: 'x', scope: 'project' })) as {
       ok: boolean;
@@ -447,6 +457,21 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
       .properties.ref.description;
     expect(refDescription).toContain('单个文件的路径');
     expect(refDescription).toContain('先 ls 列出再逐文件登记');
+  });
+
+  it('wiki_remove_source scope=mine 显式指定时按自己的 wiki 登记（raw/ 前缀原样交给服务层处理）', async () => {
+    await fresh({ project: projectContext() }, MEMBER, PROJECT);
+    const res = (await toolOf('wiki_remove_source').execute({
+      source_id: 'raw/20261001-abcdef123456-doc.md',
+      scope: 'mine',
+    })) as { ok: boolean; content: string };
+    expect(res.ok).toBe(true);
+    expect(harness.wiki.removals[0]).toMatchObject({
+      owner: { kind: 'bot', id: MEMBER },
+      sourceId: 'raw/20261001-abcdef123456-doc.md',
+      actor: { role: 'lead', botId: MEMBER },
+      leadBotId: MEMBER,
+    });
   });
 
   it('wiki_remove_source 的 ACL：成员删他人失败；负责人删他人入队；成员删自己入队', async () => {

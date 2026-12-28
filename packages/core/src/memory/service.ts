@@ -42,7 +42,15 @@ import { ProfileStore } from './profile-store.js';
 import { EMBEDDING_MODEL_ID, GatewayEmbedder, LocalEmbedder, type Embedder } from './embedder.js';
 import { EMBEDDING_MODEL_VERSION } from '../env/catalog.js';
 import { executionProvidersFor } from '../env/gpu.js';
-import { retrieveRelevant, type RetrievedMemories, type RetrievalAudience } from './retrieve.js';
+import {
+  passesAudience,
+  prefetchProjectScopes,
+  projectScopeIdsOf,
+  retrieveRelevant,
+  type ProjectScopeLookup,
+  type RetrievedMemories,
+  type RetrievalAudience,
+} from './retrieve.js';
 import { collectHardConstraints } from './constraints.js';
 import { buildMyState, formatMyState } from './my-state.js';
 import { checkMemoryCandidate, checkProfileCandidate, type WriteCheckContext } from './validate.js';
@@ -97,6 +105,11 @@ export interface MemoryServiceDeps {
    */
   reflectionDebounceMs?: number | undefined;
   /**
+   * 团队多成员部署（宿主配置了主体目录）：写入校验只接受运行主体可访问对话里
+   * 的证据（主体存在时按可访问对话过滤）；缺省 false = 桌面单用户现状。
+   */
+  principalScoped?: boolean | undefined;
+  /**
    * P10 commitment linkage: internal event bus emissions (commitment created
    * / invalidated) consumed by the schedule service. Not an RPC event.
    */
@@ -117,7 +130,7 @@ export interface ApprovalsFacade {
     kind: 'profile_change',
     payload: Record<string, unknown>,
     onDecided: (outcome: { decision: 'approved' | 'denied' | 'cancelled' }) => void,
-  ): unknown;
+  ): Promise<unknown>;
 }
 
 export interface RememberInput {
@@ -141,6 +154,8 @@ export interface RememberResult {
   deduped: boolean;
   /** False when validation dropped the candidate (credential, evidence…). */
   reason: string;
+  /** True when a fact/preference also produced a pending profile proposal. */
+  profileProposed?: boolean;
 }
 
 /** Default page size of `memory.snapshot` (M4.5 P3). */
@@ -743,7 +758,7 @@ export class MemoryService {
     const verdict = await checkMemoryCandidate(
       candidate,
       botId,
-      this.#checkContext(sourcePrincipalId),
+      this.#checkContext(sourcePrincipalId, botId),
     );
     if (verdict.verdict === 'drop') {
       return { ok: false, item: null, deduped: false, reason: verdict.reason };
@@ -783,8 +798,9 @@ export class MemoryService {
     // 明确要求记住，提案也会被降级为该 Bot 私有记忆（design/04：默认不进共
     // 享层；BR-P07-011 的词面初筛 + checkProfileCandidate 的既有强制）。
     // C11: the proposal lands in the writing principal's own profile domain.
+    let profileProposed = false;
     if (input.kind === 'fact' || input.kind === 'preference') {
-      await this.submitProfileProposal(
+      const proposal = await this.submitProfileProposal(
         botId,
         {
           category: input.kind === 'preference' ? 'communication' : 'basic',
@@ -797,8 +813,10 @@ export class MemoryService {
         },
         sourcePrincipalId,
       );
+      // 敏感内容走 private-only 降级写入：ok 为 true 但没有生成画像提案。
+      profileProposed = proposal.proposed === true;
     }
-    return { ok: true, item, deduped: false, reason: '' };
+    return { ok: true, item, deduped: false, reason: '', profileProposed };
   }
 
   /**
@@ -840,7 +858,7 @@ export class MemoryService {
         sensitivity: candidate.sensitivity,
       },
       botId,
-      this.#checkContext(sourcePrincipalId),
+      this.#checkContext(sourcePrincipalId, botId),
     );
     if (verdict.verdict === 'drop') {
       return { ok: false, item: null, reason: verdict.reason };
@@ -999,8 +1017,9 @@ export class MemoryService {
       immediate?: boolean | undefined;
     },
     principalKey?: string | null,
-  ): Promise<{ ok: boolean; reason: string }> {
-    if (botId === null) return { ok: false, reason: 'global loops cannot propose' };
+  ): Promise<{ ok: boolean; proposed: boolean; reason: string }> {
+    if (botId === null)
+      return { ok: false, proposed: false, reason: 'global loops cannot propose' };
     const key = principalKey ?? '';
     const verdict = await checkProfileCandidate(
       {
@@ -1011,9 +1030,9 @@ export class MemoryService {
         sensitivity: candidate.sensitivity,
       },
       botId,
-      this.#checkContext(key),
+      this.#checkContext(key, botId),
     );
-    if (verdict.verdict === 'drop') return { ok: false, reason: verdict.reason };
+    if (verdict.verdict === 'drop') return { ok: false, proposed: false, reason: verdict.reason };
     if (verdict.verdict === 'private-only') {
       // 敏感：留在该 Bot 的私有记忆，不进入共享层；C12 之下受众仍是提议主体
       // 自己的会话（降级不改变来源归属）。Awaited: `ok: true` is reported only
@@ -1031,7 +1050,8 @@ export class MemoryService {
         evidenceRunId: null,
         sourcePrincipalId: key.length > 0 ? key : null,
       });
-      return { ok: true, reason: 'kept as bot-private memory' };
+      // ok: 私有记忆已写入；proposed: 没有进入共享画像提案队列。
+      return { ok: true, proposed: false, reason: 'kept as bot-private memory' };
     }
     await this.#profileStore.insertProposal(
       {
@@ -1051,7 +1071,7 @@ export class MemoryService {
       key,
     );
     await this.scheduleCuration(candidate.immediate === true, key);
-    return { ok: true, reason: '' };
+    return { ok: true, proposed: true, reason: '' };
   }
 
   /**
@@ -1117,9 +1137,10 @@ export class MemoryService {
     query: string,
     kind?: MemoryKind | undefined,
     principalId?: string | null,
+    principalScoped?: boolean,
   ): Promise<RetrievedMemories> {
     const conversation = await this.#deps.conversations.get(conversationId);
-    const audience = await this.#audienceFor(conversationId, principalId);
+    const audience = await this.#audienceFor(conversationId, principalId, principalScoped === true);
     const result = await retrieveRelevant({
       store: await this.storeFor(botId),
       refreshStore: () => this.storeFor(botId),
@@ -1153,13 +1174,46 @@ export class MemoryService {
   async getUserProfile(opts?: {
     principalKey?: string | null;
     category?: ProfileCategory | undefined;
+    /** 团队多成员部署：主体为空 fail-closed（不回退单用户 '' 桶）。 */
+    principalScoped?: boolean;
   }): Promise<ProfileItem[]> {
-    return await this.#profileStore.list('active', opts?.category, opts?.principalKey ?? '');
+    const scoped = opts?.principalScoped === true || this.#deps.principalScoped === true;
+    const key = opts?.principalKey ?? null;
+    if (scoped && (key === null || key.length === 0)) return [];
+    return await this.#profileStore.list('active', opts?.category, key ?? '');
   }
 
-  async listCommitments(botId: string): Promise<MemoryItem[]> {
+  /**
+   * Active commitments (due-date order). 独立主体：工具传入当前会话与运行主体后
+   * 按同一 audience 规则（与 <my_state> 相同）过滤，团队部署不列出其他成员的
+   * 承诺；缺省（无会话上下文，如移交拷贝）保持全量（现状）。
+   */
+  async listCommitments(
+    botId: string,
+    opts?: {
+      conversationId?: string | null;
+      principalId?: string | null;
+      /** 团队多成员部署：主体为空 fail-closed（不回退全量）。 */
+      principalScoped?: boolean;
+    },
+  ): Promise<MemoryItem[]> {
     if (!(await this.#manager.exists(botId))) return [];
-    return (await await this.storeFor(botId)).commitments();
+    const items = await (await await this.storeFor(botId)).commitments();
+    const conversationId = opts?.conversationId ?? null;
+    const scoped = opts?.principalScoped === true;
+    if (conversationId === null && !scoped) return items;
+    const audience =
+      conversationId !== null
+        ? await this.#audienceFor(conversationId, opts?.principalId, scoped)
+        : scoped
+          ? { principalId: '', conversationId: '', projectConversationId: null }
+          : undefined;
+    if (audience === undefined) return items;
+    const lookup: ProjectScopeLookup = await prefetchProjectScopes(
+      projectScopeIdsOf(items),
+      this.#projectScopeResolver(),
+    );
+    return items.filter((item) => passesAudience(item, audience, lookup));
   }
 
   /** One memory item (schedule service looks up commitment content/status). */
@@ -1250,6 +1304,18 @@ export class MemoryService {
     return { retracted, proposed };
   }
 
+  /** 目标 Bot 的 Profile 修改权限（管家或同分组的分组负责人）。 */
+  private async canManageProfileTarget(actorId: string, targetId: string): Promise<boolean> {
+    const [actor, target] = await Promise.all([
+      this.#deps.bots.get(actorId),
+      this.#deps.bots.get(targetId),
+    ]);
+    if (actor === null || target === null) return false;
+    if (actor.status !== 'active' || target.status !== 'active') return false;
+    if (actor.systemRole === 'butler') return true;
+    return await this.#deps.bots.canManageGroupMember(actorId, targetId);
+  }
+
   /**
    * Profile-domain ownership (C11): the acting principal must match the item's
    * bucket; without a principal in play the single-user bucket applies.
@@ -1260,21 +1326,66 @@ export class MemoryService {
   }
 
   /**
+   * 解析 `propose_profile_change` 的目标 Bot：缺省（未传或就是自己）= 自己；
+   * 传了别的 Bot 时要求发起者是管家，或是该目标同分组的分组负责人。
+   */
+  async #resolveProfileChangeTarget(
+    identity: RunIdentity,
+    targetBotId: string | undefined,
+  ): Promise<{ targetBotId: string; targetBotName: string; crossBot: boolean }> {
+    const self = identity.botId;
+    if (self === null) throw new AppError('INVALID_INPUT', '当前执行没有 Bot 身份');
+    const trimmed = targetBotId?.trim();
+    if (trimmed === undefined || trimmed.length === 0 || trimmed === self) {
+      return { targetBotId: self, targetBotName: '', crossBot: false };
+    }
+    const actor = await this.#deps.bots.get(self);
+    if (actor === null || actor.status !== 'active') {
+      throw new AppError('INVALID_INPUT', '发起修改的员工不存在或已删除');
+    }
+    const target = await this.#deps.bots.get(trimmed);
+    if (target === null || target.status !== 'active') {
+      throw new AppError('NOT_FOUND', `员工 ${trimmed} 不存在或已删除`);
+    }
+    const allowed =
+      actor.systemRole === 'butler' || (await this.#deps.bots.canManageGroupMember(self, trimmed));
+    if (!allowed) {
+      throw new AppError(
+        'INVALID_INPUT',
+        '只能修改自己的 Profile，或管理本分组成员（分组负责人 / 管家）',
+      );
+    }
+    return { targetBotId: target.id, targetBotName: target.name, crossBot: true };
+  }
+
+  /**
    * propose_profile_change (阻塞审批，docs/design/03-bot.md "以消息形式请用户
    * 确认"): parks the run until the user decides; an approved proposal is
-   * applied to the bot's own Profile immediately.
+   * applied to the target bot's Profile immediately（缺省自己；分组负责人 / 管家可传
+   * targetBotId 修改成员）。
    */
   async requestProfileChange(
     identity: RunIdentity,
     changes: Array<{ field: string; value: string }>,
     reason: string,
     signal?: AbortSignal | undefined,
+    targetBotId?: string | undefined,
   ): Promise<{ approved: boolean; note: string }> {
     const approvals = this.#deps.approvals;
     if (approvals === undefined) {
       throw new AppError('INTERNAL', '审批服务未就绪');
     }
-    const payload = profileChangeApprovalPayloadSchema.parse({ changes, reason });
+    const target = await this.#resolveProfileChangeTarget(identity, targetBotId);
+    const payload = profileChangeApprovalPayloadSchema.parse({
+      changes,
+      reason,
+      ...(target.crossBot
+        ? {
+            botId: target.targetBotId,
+            ...(target.targetBotName ? { botName: target.targetBotName } : {}),
+          }
+        : {}),
+    });
     const outcome = await approvals.request(
       identity,
       'profile_change',
@@ -1286,16 +1397,43 @@ export class MemoryService {
     if (outcome.decision !== 'approved') {
       return { approved: false, note: outcome.decision === 'denied' ? '已拒绝' : '已取消' };
     }
-    const botId = identity.botId;
-    if (botId !== null) {
-      const bot = await this.#deps.bots.get(botId);
-      if (bot !== null) {
-        const nextProfile = applyProfileChanges(bot.profile, changes);
-        const updated = await this.#deps.bots.update(botId, nextProfile);
-        this.#deps.publish?.('bot.updated', { bot: updated });
+    // 跨成员修改（crossBot）在批准后写回前再复核一次权限与目标存在性：等待决定
+    // 期间负责人可能已被撤换、目标可能已被删除；与 submitProfileChange 的非阻塞
+    // 路径保持同一结果语义（未写入 → approved:false + note 说明）。
+    let note = '';
+    try {
+      let allowed = true;
+      if (target.crossBot) {
+        allowed =
+          identity.botId !== null &&
+          (await this.canManageProfileTarget(identity.botId, target.targetBotId));
       }
+      if (!allowed) {
+        note = '无权修改该成员的 Profile';
+      } else {
+        const bot = await this.#deps.bots.get(target.targetBotId);
+        if (bot !== null) {
+          const nextProfile = applyProfileChanges(bot.profile, changes);
+          const updated = await this.#deps.bots.update(target.targetBotId, nextProfile);
+          this.#deps.publish?.('bot.updated', { bot: updated });
+        } else {
+          note = target.crossBot
+            ? `员工「${target.targetBotName || target.targetBotId}」已不存在，未写入`
+            : '员工已不存在，未写入';
+        }
+      }
+    } catch (error) {
+      note = `写入失败：${error instanceof Error ? error.message : String(error)}`;
     }
-    return { approved: true, note: '' };
+    if (note.length > 0) {
+      return { approved: false, note };
+    }
+    return {
+      approved: true,
+      note: target.crossBot
+        ? `（已写入成员「${target.targetBotName || target.targetBotId}」的 Profile）`
+        : '',
+    };
   }
 
   /**
@@ -1305,21 +1443,37 @@ export class MemoryService {
    * `onDecided` reports approved / denied (never a cancellation) so the bot
    * hears about it in a later turn.
    */
-  submitProfileChange(
+  async submitProfileChange(
     identity: RunIdentity,
     changes: Array<{ field: string; value: string }>,
     reason: string,
     onDecided: (outcome: { approved: boolean; note: string }) => void | Promise<void>,
-  ): void {
+    targetBotId?: string | undefined,
+  ): Promise<void> {
     const approvals = this.#deps.approvals;
     if (approvals?.submitNonBlocking === undefined) {
       throw new AppError('INTERNAL', '审批服务未就绪');
     }
-    const payload = profileChangeApprovalPayloadSchema.parse({ changes, reason });
-    approvals.submitNonBlocking(
+    // 提交前按与阻塞路径同一口径解析并校验目标（存在性 / 管家或同组负责人权限；
+    // 无 Bot 身份 fail-closed）：未授权直接拒绝，不出卡。
+    // 批准后写回前会再校验一次权限与目标存在性——只对跨成员（crossBot）生效；
+    // 改自己不再复核（负责人身份与此无关，只看目标 Bot 是否还在）。
+    const target = await this.#resolveProfileChangeTarget(identity, targetBotId);
+    const parsed = profileChangeApprovalPayloadSchema.parse({
+      changes,
+      reason,
+      ...(target.crossBot
+        ? {
+            botId: target.targetBotId,
+            ...(target.targetBotName ? { botName: target.targetBotName } : {}),
+          }
+        : {}),
+    });
+    // 只等待「目标已校验 + 卡片已提交」；不等待用户决定（回调另行上报）。
+    await approvals.submitNonBlocking(
       identity,
       'profile_change',
-      payload as Record<string, unknown>,
+      parsed as Record<string, unknown>,
       (outcome) => {
         // The approvals service hands this callback to the card and moves on
         // (the turn must not park), so the write below is detached and needs
@@ -1331,22 +1485,40 @@ export class MemoryService {
             return;
           }
           let note = '';
-          const botId = identity.botId;
           try {
-            const bot = botId !== null ? await this.#deps.bots.get(botId) : null;
-            if (bot !== null && botId !== null) {
-              const updated = await this.#deps.bots.update(
-                botId,
-                applyProfileChanges(bot.profile, changes),
-              );
-              this.#deps.publish?.('bot.updated', { bot: updated });
+            let allowed = true;
+            if (target.crossBot) {
+              allowed =
+                identity.botId !== null &&
+                (await this.canManageProfileTarget(identity.botId, target.targetBotId));
+            }
+            if (!allowed) {
+              note = '无权修改该成员的 Profile';
             } else {
-              note = '员工已不存在，未写入';
+              const bot = await this.#deps.bots.get(target.targetBotId);
+              if (bot !== null) {
+                const updated = await this.#deps.bots.update(
+                  target.targetBotId,
+                  applyProfileChanges(bot.profile, changes),
+                );
+                this.#deps.publish?.('bot.updated', { bot: updated });
+              } else {
+                note = target.crossBot
+                  ? `员工「${target.targetBotName || target.targetBotId}」已不存在，未写入`
+                  : '员工已不存在，未写入';
+              }
             }
           } catch (error) {
             note = `写入失败：${error instanceof Error ? error.message : String(error)}`;
           }
-          await onDecided({ approved: note.length === 0, note });
+          const successNote =
+            note.length === 0 && target.crossBot
+              ? `已写入成员「${target.targetBotName || target.targetBotId}」的 Profile`
+              : '';
+          await onDecided({
+            approved: note.length === 0,
+            note: note.length > 0 ? note : successNote,
+          });
         })().catch((error: unknown) => {
           this.#deps.logger.warn(
             { error: error instanceof Error ? error.message : String(error) },
@@ -1363,7 +1535,17 @@ export class MemoryService {
    * <user_profile> body: the compiled card of ONE principal domain (C11),
    * truncated to its budget. `principalKey` omitted = the single-user bucket.
    */
-  async profileCardSection(principalKey?: string | null): Promise<string> {
+  async profileCardSection(
+    principalKey?: string | null,
+    opts?: { principalScoped?: boolean },
+  ): Promise<string> {
+    const scoped = opts?.principalScoped === true || this.#deps.principalScoped === true;
+    if (
+      scoped &&
+      (principalKey === null || principalKey === undefined || principalKey.length === 0)
+    ) {
+      return '';
+    }
     const card = await this.#profileStore.getCard(principalKey ?? '');
     if (card.content === null || card.content.length === 0) return '';
     return truncateToBudget(card.content, PROFILE_CARD_TOKEN_BUDGET).text;
@@ -1396,15 +1578,26 @@ export class MemoryService {
     botId: string,
     conversationId: string,
     principalKey?: string | null,
-    opts?: { speakerName?: string },
+    opts?: { speakerName?: string; principalScoped?: boolean },
   ): Promise<string> {
     if ((await this.#deps.bots.get(botId)) === null) return '';
     const conversation = await this.#deps.conversations.get(conversationId);
-    const privateItems = (await this.#manager.exists(botId))
+    const scoped = opts?.principalScoped === true || this.#deps.principalScoped === true;
+    const effectivePrincipal = principalKey ?? conversation?.ownerPrincipalId ?? null;
+    if (scoped && (effectivePrincipal === null || effectivePrincipal.length === 0)) return '';
+    let privateItems = (await this.#manager.exists(botId))
       ? await (await await this.storeFor(botId)).activeItems()
       : [];
+    const audience = await this.#audienceFor(conversationId, effectivePrincipal, scoped);
+    if (audience !== undefined) {
+      const lookup: ProjectScopeLookup = await prefetchProjectScopes(
+        projectScopeIdsOf(privateItems),
+        this.#projectScopeResolver(),
+      );
+      privateItems = privateItems.filter((item) => passesAudience(item, audience, lookup));
+    }
     const constraints = collectHardConstraints({
-      profileItems: await this.#profileStore.list('active', undefined, principalKey ?? ''),
+      profileItems: await this.#profileStore.list('active', undefined, effectivePrincipal ?? ''),
       privateItems,
       isProject: projectScopeOf(conversation) !== null,
       now: this.#deps.clock.now(),
@@ -1444,12 +1637,16 @@ export class MemoryService {
     botId: string,
     currentConversationId: string | null,
     principalId?: string | null,
+    opts?: { principalScoped?: boolean },
   ): Promise<string> {
     if (!(await this.#manager.exists(botId))) return '';
+    const scoped = opts?.principalScoped === true;
     const audience =
       currentConversationId !== null
-        ? await this.#audienceFor(currentConversationId, principalId)
-        : undefined;
+        ? await this.#audienceFor(currentConversationId, principalId, scoped)
+        : scoped
+          ? { principalId: '', conversationId: '', projectConversationId: null }
+          : undefined;
     const activeRuns = await this.#runsActive(botId);
     const lines = await buildMyState({
       botId,
@@ -1473,13 +1670,20 @@ export class MemoryService {
     queryText: string;
     /** C12: the speaking run's principal (audience derived when present). */
     principalId?: string | null;
+    /** 团队多成员部署：主体为空 fail-closed（只检索共享条目）。 */
+    principalScoped?: boolean;
     /** Optional precomputed audience override (host-provided). */
     audience?: RetrievalAudience;
   }): Promise<string> {
     if (!(await this.#manager.exists(input.botId))) return '';
     const conversation = await this.#deps.conversations.get(input.conversationId);
     const audience =
-      input.audience ?? (await this.#audienceFor(input.conversationId, input.principalId));
+      input.audience ??
+      (await this.#audienceFor(
+        input.conversationId,
+        input.principalId,
+        input.principalScoped === true,
+      ));
     const result = await retrieveRelevant({
       store: await this.storeFor(input.botId),
       refreshStore: () => this.storeFor(input.botId),
@@ -1971,26 +2175,75 @@ export class MemoryService {
    * single-user status quo (always a match). Mismatched evidence falls back to
    * 'bot' so fact/preference/profile candidates lose their user-evidence base.
    */
-  #checkContext(principalKey?: string | null): WriteCheckContext {
+  #checkContext(principalKey?: string | null, botId?: string | null): WriteCheckContext {
     const expected = principalKey !== null && principalKey !== undefined ? principalKey : null;
+    const principalScoped = this.#deps.principalScoped === true;
     return {
       getMessage: async (id) => {
         const message = await this.#deps.messages.getById(id);
-        return message === null
-          ? null
-          : {
-              id: message.id,
-              conversationId: message.conversationId,
-              // D71 / D149：委派、代发消息虽是 user 发送者，文本却是另一个 Bot
-              // 组织后交给用户的——不能作为「关于用户」的证据，按 Bot 内容对待。
-              // D87 P4 L3 组件回传同理（文字由组件代码生成，用户只是确认发送）。
-              senderType: isProxiedUserText(message)
-                ? 'bot'
-                : this.#userEvidenceSenderType(message, expected),
-              status: message.status,
-            };
+        if (message === null) return null;
+        const proxied = isProxiedUserText(message);
+        const text = messageTextOf(message);
+        // 带 `<untrusted>` 边界标记的内容（远端 / 外部数据块）不得作为任何记忆
+        // 证据——包括用户消息：能力写入（remember）也只能引用真实对话文本。
+        const untrusted = isUntrustedTagged(text);
+        const nonTextBot = message.senderType === 'bot' && message.kind !== 'text';
+        // 协作 Bot 证据（P2-3 口径）：同实例里其他 Bot 的文本发言（Bot 间对话、
+        // 项目组其他 Bot 发言）可以沉淀进本 Bot 自己的私有记忆；远端 / 跨实例
+        // Bot 写入隐藏配对会话、带 `<untrusted>` 包裹或非文本（card / system_event
+        // 等）的 Bot 消息一律 fail-closed 不可作证据；代发 / 委派转述的用户文本
+        // （isProxiedUserText）同样不得作记忆证据。
+        let remoteBot = false;
+        let collaborationBot = false;
+        if (message.senderType === 'bot' || proxied) {
+          const conversation = await this.#deps.conversations.get(message.conversationId);
+          const remoteConversation =
+            conversation !== null &&
+            (conversation.type === 'remote_delegation' ||
+              (conversation.pairKey ?? '').includes('|remote:'));
+          remoteBot = message.senderType === 'bot' && remoteConversation;
+          if (
+            message.senderType === 'bot' &&
+            !proxied &&
+            !nonTextBot &&
+            message.senderBotId !== null &&
+            message.senderBotId.length > 0 &&
+            message.senderBotId !== botId &&
+            text.trim().length > 0 &&
+            !untrusted &&
+            !remoteBot
+          ) {
+            collaborationBot = true;
+          }
+        }
+        return {
+          id: message.id,
+          conversationId: message.conversationId,
+          // D71 / D149：委派、代发消息虽是 user 发送者，文本却是另一个 Bot
+          // 组织后交给用户的——不能作为「关于用户」的证据，按 Bot 内容对待。
+          // D87 P4 L3 组件回传同理（文字由组件代码生成，用户只是确认发送）。
+          senderType: proxied ? 'bot' : this.#userEvidenceSenderType(message, expected),
+          status: message.status,
+          collaborationBot,
+          ...(untrusted ? { untrusted: true } : {}),
+          ...(nonTextBot ? { nonTextBot: true } : {}),
+          ...(remoteBot ? { remoteBot: true } : {}),
+          ...(proxied ? { proxied: true } : {}),
+        };
       },
       botConversationIds: async (id) => {
+        // 团队多成员部署：主体为空 fail-closed（空集，证据一律拒绝）；主体在场
+        // 时证据必须来自该主体可访问的对话（与工具侧跨对话读取同一判定）。
+        if (principalScoped) {
+          if (expected === null || expected.length === 0) return new Set<string>();
+          try {
+            return new Set(
+              await this.#deps.conversations.readableConversationIdsForBot(id, expected),
+            );
+          } catch {
+            return new Set<string>();
+          }
+        }
         const ids = new Set<string>();
         // The bot's direct conversation + every group it is currently in.
         for (const conv of await this.#deps.conversations.listDirectByBot(id)) ids.add(conv.id);
@@ -2014,6 +2267,8 @@ export class MemoryService {
   ): Message['senderType'] {
     if (message.senderType !== 'user') return message.senderType;
     if (expectedPrincipalKey === null || expectedPrincipalKey.length === 0) {
+      // 团队多成员部署主体为空 fail-closed：任何用户消息都不升级为用户证据。
+      if (this.#deps.principalScoped === true) return 'bot';
       return message.senderType; // dormant / single-user: no principal gate
     }
     return (message.senderPrincipalId ?? '') === expectedPrincipalKey ? 'user' : 'bot';
@@ -2028,13 +2283,21 @@ export class MemoryService {
   async #audienceFor(
     conversationId: string | null,
     principalId?: string | null,
+    principalScoped = false,
   ): Promise<RetrievalAudience | undefined> {
     const conversation =
       conversationId !== null
         ? ((await this.#deps.conversations.get(conversationId)) ?? null)
         : null;
     const resolved = principalId ?? conversation?.ownerPrincipalId ?? null;
-    if (resolved === null || resolved.length === 0) return undefined;
+    if (resolved === null || resolved.length === 0) {
+      // 团队多成员部署：运行主体与对话 owner 都为空时 fail-closed——只保留无
+      // 来源的共享条目（passesAudience 对 source=null 恒放行；private / project
+      // 来源条目一律过滤），单用户部署保持 undefined 的全量现状。
+      return principalScoped
+        ? { principalId: '', conversationId: conversationId ?? '', projectConversationId: null }
+        : undefined;
+    }
     return {
       principalId: resolved,
       conversationId: conversationId ?? '',
@@ -2122,6 +2385,24 @@ export function applyProfileChanges(
     if (setter !== undefined) setter(next, change.value);
   }
   return next;
+}
+
+/** 消息的可检索文本：text 消息取 content.text，其它类型序列化内容便于识别边界标记。 */
+function messageTextOf(message: Message): string {
+  if (message.kind === 'text' && typeof message.content === 'object' && message.content !== null) {
+    const text = (message.content as { text?: unknown }).text;
+    return typeof text === 'string' ? text : '';
+  }
+  try {
+    return JSON.stringify(message.content) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** 内容是否带 `<untrusted>` 数据边界标记（fail-closed 识别）。 */
+function isUntrustedTagged(text: string): boolean {
+  return /<\/?untrusted\b/i.test(text);
 }
 
 /**

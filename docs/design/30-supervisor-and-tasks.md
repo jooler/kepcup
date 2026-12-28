@@ -187,7 +187,7 @@ UX / GX(X) = 对话中对用户可见的消息（用户发言、Bot 回复、任
 | 追加（`inject`） | X → 任务 | `inject_task` | 文本、`source_message_ids`、`delivered` / `queued` |
 | 取消（`cancel`） | X → 任务 | `cancel_task` | 理由；取消不提供改动摘要与整次回退 |
 | 提问（`question`） | 任务 → X | 任务需要用户输入（提问、凭据、setup） | 问题、对应可见问题卡的消息 id |
-| 结果（`result`） | 任务 → X | 任务 `completed`，**先于**终态写入（§3.2） | 最终结果全文（`skip_reply` 时为空） |
+| 结果（`result`） | 任务 → X | 任务 `completed`，**先于**终态写入（§3.2） | 最终结果全文（`skip_reply` 时为空；前台任务正文为空时写入兜底说明，见 §3.3） |
 | 失败（`failure`） | 任务 → X | 任务 `failed` / `cancelled` / `interrupted`，先于终态写入 | 状态、错误、最后几步的摘要（`buildRunDigest`） |
 
 **不写入**：任务内部的工具调用与模型往返——那是过程，留在 `run_steps`，需要时经 `get_run` 查；任务的中间说明——它在状态行 / 任务卡上覆盖更新（§6.1），不进消息表。
@@ -256,7 +256,7 @@ Bot X 的上下文里，三类与任务相关的行分别渲染为：
 ```text
 submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 Agent 进程）
   → running
-      → completed    正常结束（结果已写入私有时间线；skip_reply 时结果为空）
+      → completed    正常结束（结果已写入私有时间线；skip_reply 时结果为空；前台任务空正文写兜底说明）
       → failed       执行失败（含结构化 setup 失败，D58）
       → cancelled    对话轮 cancel_task / 用户在卡片上取消 / 关对话 / 删 Bot
       → interrupted  进程退出或崩溃（D49）；运行中用户收紧授权或切换浏览器资料（D78 / D77，§7.4）
@@ -305,7 +305,10 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 | 任务 `cancelled`（用户在卡片上取消，`runs.cancel`） | **是（D93）**——写 `failure` 条目（`errorReason='user_cancelled'`）并唤醒 Bot，明确告知不要自行重派。委派取消 / 更新闸门取消不算用户任务卡取消，不唤醒 |
 | 任务 `cancelled`（关对话 / 删 Bot / 移出群） | 否——没有可唤醒的对象 |
 | 任务写入 `question` | 否——可见问题卡已出现，用户的回答才触发下一步（§2.4.6） |
-| 任务 `completed` 且结果为空（`skip_reply`） | 否，直接标记消费 |
+| 任务 `completed` 且正文为空、有未露面文件产物（不在条目 `shownAttachments` 里，文件名按 `artifactNameKey` 归一化比较） | **是**——纯文件产出唤醒对话轮落文件卡；前台任务的结果条目写兜底说明（「任务已完成，但模型没有输出文字总结；共产出 N 个文件…」），后台任务除外（不写兜底、不因纯文件产出唤醒）；本轮已用 `send_message` / 媒体投递向对话交付过可见内容时不写兜底，且文件已全部露面（都在 `shownAttachments` 里）时不再唤醒（避免消费轮只看到空结果又落一条空正文文件卡消息） |
+| 任务 `completed` 且正文为空、无文件产物（正常 stop） | **是**——前台任务结果条目写兜底说明（「任务已完成，但模型没有输出文字总结。」）后按「结果非空」唤醒；后台任务除外；本轮已交付过可见内容（`send_message` / 媒体投递）时不写兜底、不唤醒（避免多跑一轮转述） |
+| 任务 `completed` 且结果为空（`skip_reply` 等 terminate 工具 / 控制标记） | 否，直接标记消费（terminate 工具由引擎级静默标记判定 `skipReply`，不靠最后一条 assistant 的 `stopReason` 反推——`maxTurns` 到点结束不是 `skip_reply`） |
+| 任务无工具调用、正常 stop 但没有任何输出 | 不产生 `completed`：引擎零输出守卫按 `failed`（`AGENT_FAILED`）结算并唤醒（§3.2） |
 | 对话已只读 / 删除，Bot 已停用 / 不在对话中 | 否，直接标记消费 |
 
 成本：每个产出结果的任务多一次对话轮（「对话轮 + 任务 + 转述轮」三次调用），这是「正式交付统一出口」的代价，已接受。缓解：同一时刻结算的多个任务合并成一轮；长报告留在任务卡里由用户点开查看，对话轮按结论口径只写一句结论（成功时；§6.1），不占对话上下文。
@@ -341,7 +344,7 @@ submitted   行已落盘，尚未启动（等写租约 / 等并发额度 / 等 A
 | `start_task`  | `title`、`instruction`、`source_message_ids`、`writes`、`cwd?`、`continues_task_id?`、`engine?`、`capabilities?`（D91） | 本轮起数未超 `TASK_START_MAX_PER_TURN`；对话级并发未满；`source_message_ids` 属于本对话；`loop_type='turn'`（任务内调用一律拒绝） | `task_id` + 初始状态（`running` 或 `submitted` 及排队原因） |
 | `inject_task` | `task_id`、`text`、`source_message_ids?` | task 属于本（Bot, 对话）且在 `running` | `delivered`（已注入当前轮）/ `queued`（Agent 不支持 steering，任务结束后生效） |
 | `cancel_task` | `task_id`、`reason`                                                       | 同上，允许 `submitted` / `running`                                          | 取消确认；取消不提供改动摘要与整次回退                                           |
-| `list_tasks`  | `include_other_bots?`（`true` 时追加其它 Bot 正在执行的任务，带所属 Bot 名称与 `bot_id`）                                   | —                                                                      | **自己的任务是 Bot 全域（跨全部对话）**：Bot 作为独立主体返回它在所有对话里的任务（进行中 + 窗口内已结算；id、标题、状态、启动时间、错误、是否可注入；进度不进模型）；不在当前对话里的任务标注 `来源对话：…`（类型 + 标题 / 对方 Bot 名 + conversation_id）且只读（`可注入：否（其它对话）`，`inject_task` / `cancel_task` 等写操作仍只认本对话）；标题 / 错误 / 进度 / 来源标签压成单行并剔除控制符与 bidi 覆写（不伪造额外任务行）；团队部署（`principalScoped`）下其它对话按调用方主体 `conversations.accessibleBy` 过滤（失败按不可见；无主体不列任何其它对话，本对话自身照旧），桌面单用户不过滤；空态「你当前没有任务。」。跨 Bot：只列进行中 / 排队中、排除后台任务，不可注入、只给工作状态（无错误 / 进度 / 写域 / cwd / 认领路径），调用方有主体时只列其可访问会话里的任务；团队部署中无主体的调用（`card` / `bot_direct` 轮次等）不列任何其它 Bot 任务          |
+| `list_tasks`  | `include_other_bots?`（`true` 时追加其它 Bot 正在执行的任务，带所属 Bot 名称与 `bot_id`）                                   | —                                                                      | **自己的任务是 Bot 全域（跨全部对话）**：Bot 作为独立主体返回它在所有对话里的任务（进行中 + 窗口内已结算；id、标题、状态、启动时间、错误、是否可注入；进度不进模型）；不在当前对话里的任务标注 `来源对话：…`（类型 + 标题 / 对方 Bot 名 + conversation_id）且只读（`可注入：否（其它对话）`，`inject_task` / `cancel_task` 等写操作仍只认本对话）；标题 / 错误 / 进度 / 来源标签压成单行并剔除控制符与 bidi 覆写（不伪造额外任务行）；团队部署（`principalScoped`）下其它对话按调用方主体 `conversations.accessibleBy` 过滤（失败按不可见；无主体不列任何其它对话，本对话自身照旧），桌面单用户不过滤；空态「你当前没有任务。」。跨 Bot：只列进行中 / 排队中、排除后台任务，不可注入、只给工作状态（无错误 / 进度 / 写域 / cwd / 认领路径），调用方有主体时只列其可访问会话里的任务；团队部署中无主体的调用（`card` / `bot_direct` 轮次等）不列任何其它 Bot 任务。**任务轮也注册 `list_tasks`（只读、同一跨对话语义，不注册 start / inject / cancel 写操作）**          |
 
 
 > **D91 修订（`start_task.capabilities`）**：可选 `string[]`（取 `<capabilities>` 段里的能力 id，如 `app:github` / `mcp:{serverId}`；去重后 ≤ `TASK_CAPABILITIES_MAX`=8）。宿主按该 Bot 当前能力目录校验，不存在的 id → `INVALID_INPUT` 并列出可用 id；状态非 `ready` 的能力允许声明但结果里会说明不会挂上。校验通过后落库 `runs.task_capabilities`（JSON 数组，非任务为 NULL），任务简报（brief 事件）与 `TaskView` 带 `capabilities`，任务卡与 `<tasks>` 行可见；`continues_task_id` 取被接续任务能力与本次声明的并集；`runs.retry` 沿用行上已存的声明；宿主自己派的任务（§8.4 降级）不声明。任务启动时只解析、只挂「声明 ∩ 当前目录且 ready」的能力，未声明的能力仍可经任务面两件套取用。详见 [40](40-capability-mounting.md) §4。

@@ -1,11 +1,13 @@
-# 71 KepCup Connect（C 端公共平台）
+# 71 KepCup Connect（注册用户与官方服务的运维控制台 + 服务后台）
 
-> 状态：**阶段 1 · 步骤 A–D 已实施（2026-12-27/28，分支 v0.6.32）**；阶段 1 账号中心收口，阶段 2 真人 IM 待开始。
+> 状态：**阶段 1 · 步骤 A–D 已实施（2026-12-27/28，分支 v0.6.32）**；阶段 1 收尾按 2026-12-28 定位纠偏调整（见 §10）——控制台去 C 端化、只给运维使用；阶段 2 官方 IM 服务 + 客户端聊天与本地缓存 + 运营管理面待实施（详细方案见 §11）。
 >
 > 命名决定（2026-12-27）：服务正式名为 **connect（连接服务）**——连接真人、连接其它实例、连接官方服务；
 > 2026-12-28 已整体改名（目录 `apps/connect`、Go module `github.com/jooler/kepcup-connect`、公开契约
 > `packages/shared/src/connect`、环境变量前缀 `KEPCUP_CONNECT_*`、远端仓库 `jooler/kepcup-connect`），步骤 D 起沿用新名。
-> 定位：面向 C 端用户的公共平台（账号 + 真人 IM + 生态协作），Go + PostgreSQL + Centrifugo。
+> 定位：KepCup 注册用户与官方服务的服务后台 + 运维控制台——对 KepCup 客户端提供注册 / 登录（短信验证码、OAuth 5 家、令牌）
+> 与官方服务 API（阶段 2 官方 IM 服务：单聊 / 群聊 / 图片文件消息，见 §11）；Web Console 只给运维人员使用（管理注册用户、官方服务运营与审计），不做 C 端 Web 界面。
+> 技术栈：Go + PostgreSQL + Centrifugo。
 > **私有仓库、不开源**：代码与部署工件在私有嵌套仓 `apps/connect/`（远端 `jooler/kepcup-connect`，必须保持 private），
 > 公开仓只保留占位 README 与客户端可见契约。
 
@@ -14,13 +16,15 @@
 | 名称 | 定位 | 代码位置 |
 | --- | --- | --- |
 | **cloud**（KepCup 云） | B 端商业化云产品（盈利来源）：云 API、Console 运维工作台、Portal 企业用户管理界面、Worker | 私有嵌套仓 `apps/cloud/` |
-| **connect**（连接服务，本设计） | C 端公共平台：单一公共实例，有账号与通讯能力，但**不承担** team-server 的团队 / 成员 / Bot 委派实例能力 | 私有嵌套仓 `apps/connect/` |
+| **connect**（连接服务，本设计） | KepCup 注册用户与官方服务的服务后台 + 运维控制台：单一公共实例，对 KepCup 客户端提供注册 / 登录与官方服务 API，Web Console 只给运维人员使用；**不承担** team-server 的团队 / 成员 / Bot 委派实例能力 | 私有嵌套仓 `apps/connect/` |
 | **team-server** | 企业自托管团队服务器（内嵌 core 引擎 + 成员 / 可见性 / 委派） | 私有嵌套仓 `apps/team-server/` |
 | **本地客户端** | 桌面 / 移动端 KepCup 实例 | 本仓 `apps/desktop`、`apps/mobile`、`packages/core` |
 
-- **账号自成体系**：connect 用户资料由用户本人在 connect 上独立设置，**不**与本地实例、team-server、cloud 合并、
-  绑定或同步；彼此互不可发现、互不通信。
-- **C 端免费引流 B 端**：C 端不收费，留人靠生态（多真人 + 多端 Bot 协作，阶段 3）；B 端 cloud 是核心盈利来源。
+- **账号自成体系**：connect 用户资料由用户经 KepCup 客户端调用 API 独立设置，**不**与本地实例、team-server、cloud 合并、
+  绑定或同步；管理端账号（`admin_users`）与普通用户账号独立、互不互通。
+- **控制台只给运维**：Web Console 仅用于管理 KepCup 注册用户、官方服务运营与审计，不提供普通用户注册 / 登录 / 个人资料等
+  C 端页面；普通用户只在 KepCup 客户端内通过后端 API 注册 / 登录。
+- **C 端免费引流 B 端**：C 端用户不收费，留人靠官方服务与客户端体验（阶段 2 官方 IM 等）；B 端 cloud 是核心盈利来源。
 - **私有红线**：connect 为闭源私有仓库——不加任何开源 LICENSE、不抄用公开仓的开源代码头、不向公开位置推送代码；
   公开仓 `packages/shared/src/connect/` 只放客户端可见的契约（OpenAPI 声明 / 生成类型 / 瘦 fetch 客户端），
   不带服务端实现细节、密钥或内网信息。
@@ -29,10 +33,10 @@
 
 | 阶段 | 内容 |
 | --- | --- |
-| **1 · 账号中心** | 6 种登录（短信验证码、微信扫码、GitHub、Microsoft、Google、Apple）、设备 / 会话、refresh 轮换、管理员与风控。步骤 A 仓骨架与契约 / 步骤 B 短信登录主链路 / 步骤 C 第三方登录 / 步骤 D 管理员与风控 + Centrifugo connect token |
-| **2 · 真人 IM** | 1:1、群聊、PG 持久化 + 每账号单调游标、Centrifugo 实时投递、多端同步、离线推送（APNs）、文本审核、举报 |
-| **3 · 生态协作** | 公开数字员工目录 + 多真人 + 多端 Bot 协作（需单独出方案） |
-| **4 · 增值与同步（按需）** | 配置同步、数据同步、配额计量与商业化探索 |
+| **1 · 账号中心与运维控制台** | 用户侧后端 API：6 种登录（短信验证码、微信扫码、GitHub、Microsoft、Google、Apple）、设备 / 会话、refresh 轮换、管理员与风控；运维侧 Web Console：管理员账号密码登录、注册用户管理（列表 / 详情 / 状态 / 备注 / 吊销会话）、审计日志查看、管理员账号管理。步骤 A 仓骨架与契约 / 步骤 B 短信登录主链路 / 步骤 C 第三方登录 / 步骤 D 管理员与风控 + Centrifugo connect token / 收尾：控制台去 C 端化 + 管理端登录 / 管理员 / 审计 API（见 §10） |
+| **2 · 官方 IM 服务 + 客户端聊天 + 运营管理面** | 服务端即时通讯能力供 KepCup 客户端使用：单聊、群聊（成员 / 角色 / 公告 / 系统消息）、文本 / 图片 / 文件消息、附件上传与预签名 URL 直连 OSS 下载、PG 持久化 + 每账号单调游标、Centrifugo 实时提示、多端同步、离线推送（APNs）、审核与举报；KepCup 客户端（宿主仓）实现聊天界面与本地缓存（SQLite 存消息文本与元数据，图片 / 文件落盘保存路径、不进数据库）；控制台做 IM 运营页（会话 / 消息查询、附件查看、禁言 / 封禁、举报与内容审核、官方账号、服务开关与配额），不做 C 端聊天界面（详细方案见 §11） |
+
+后续阶段不再预设：遇到具体需求时再单独出方案立项。
 
 ## 3. 阶段 1 技术方案
 
@@ -59,7 +63,8 @@
   有效期取 `KEPCUP_CONNECT_ADMIN_TOKEN_TTL`（默认 8h）；claim `sid` = `admin_sessions.id`；
   逐请求核对管理端会话未吊销未过期、管理员 active、`sv == admin_users.security_version`；与用户令牌互不通用
   （验证方必须同时校验 issuer 与 audience）；阶段 2 待办：为管理端使用独立密钥或独立 `kid`。
-  由运维 CLI `kepcup-connect admin login` 签发（需要与 serve 同一把 `KEPCUP_CONNECT_JWT_PRIVATE_KEY_PATH`）。
+  阶段 1 收尾新增管理端登录会话端点 `POST /api/v1/admin/session`（用户名密码换 admin token，见 §10），控制台走 HTTP 登录；
+  运维 CLI `kepcup-connect admin login` 保留用于初始化 / 应急（需要与 serve 同一把 `KEPCUP_CONNECT_JWT_PRIVATE_KEY_PATH`）。
 
 ### 3.2 库表（迁移 0001 / 0002）
 
@@ -85,7 +90,7 @@
 
 | 方式 | 要点 |
 | --- | --- |
-| 短信验证码 | 图形验证码按风控触发 + 手机号 / IP 双重限流；同号码重发间隔 60 秒；验证码只存哈希、限次（默认 5 次）。开发环境走 `log` 通道不真发 |
+| 短信验证码 | 手机号 / IP 双重限流；同号码重发间隔 60 秒；验证码只存哈希、限次（默认 5 次）。开发环境走 `log` 通道不真发（图形验证码已于 2026-12-28 移除，见文末） |
 | 微信扫码 | openid + unionid 身份（`provider_union_id` 唯一索引）；同 unionid 登录同一 user（不重复建身份） |
 | GitHub / Microsoft / Google | OAuth2 标准授权码流程 + 服务端 PKCE（S256；三家公开文档均支持 code_challenge / code_verifier） |
 | Google | 国区不可用：`GET /auth/oauth/providers?region=CN` 返回 `enabled=false` + `reason=region_restricted`，客户端按 region 隐藏（仅展示提示：服务端不在 start / callback 强制校验 region） |
@@ -106,8 +111,8 @@
 
 ### 3.4 契约与生成链路
 
-- 权威源：`packages/shared/src/connect/openapi.yaml`（24 paths / 26 operations / 44 schemas，覆盖 health、JWKS、图形验证码、登录与令牌、
-  me / identities / devices / sessions、realtime token、admin 用户管理）。
+- 权威源：`packages/shared/src/connect/openapi.yaml`（覆盖 health、JWKS、登录与令牌、me / identities / devices / sessions、
+  realtime token、admin 用户管理，以及阶段 1 收尾新增的管理端会话 / 管理员账号 / 审计日志端点，见 §10；契约规模以该文件为准）。
 - TS：`pnpm --filter @kepcup/shared generate:openapi` 生成 `src/connect/generated/openapi.ts`；
   `check:openapi`（结构校验：OpenAPI 版本、operationId 唯一、路径参数声明、本地 $ref 可解析）、
   `check:generated`（生成物最新）、`check:connect-spec`（`apps/connect/api/openapi.yaml` 与权威源逐字节一致，公开仓无嵌套仓时跳过）。
@@ -123,7 +128,7 @@
 - 生产环境启动校验（`ValidateForServe`；`KEPCUP_CONNECT_ENV` 缺省为 `production`）：必须配置
   `KEPCUP_CONNECT_DATABASE_URL`（任何环境都必填）、生产 `https` 公网地址 `KEPCUP_CONNECT_PUBLIC_BASE_URL`、
   `KEPCUP_CONNECT_JWT_PRIVATE_KEY_PATH`、`KEPCUP_CONNECT_OTP_PEPPER`、非 `log` 短信通道
-  （`KEPCUP_CONNECT_SMS_PROVIDER`）与非 `dev` 图形验证码通道（`KEPCUP_CONNECT_SMS_CAPTCHA_PROVIDER`）、
+  （`KEPCUP_CONNECT_SMS_PROVIDER`）、
   `KEPCUP_CONNECT_CENTRIFUGO_TOKEN_SECRET` 非空与 `wss://` 的 `KEPCUP_CONNECT_CENTRIFUGO_WS_URL`（步骤 D，realtime token fail-closed）。
 - 第三方登录按需配置：未配置凭据的服务商自动不可用（`enabled=false`，`reason=not_configured`）；
   只配 `CLIENT_ID` 而不配密钥（或 Apple 的 team/key/p8 私钥组合）启动校验直接报错（fail-closed）。
@@ -525,7 +530,7 @@
 ### 8.8 与契约的偏差 / 遗留
 
 - 契约偏差：`AdminUpdateUserRequest.adminNote` 传 `null` 与省略等价（无法清空备注，已在契约注明）；管理端**没有**登录 HTTP 端点
-  （步骤 D 的契约未包含），管理端 access token 由运维 CLI `admin login` 签发；后续若做管理后台再补登录 / 刷新端点。
+  （步骤 D 的契约未包含），管理端 access token 由运维 CLI `admin login` 签发（阶段 1 收尾已补管理端登录会话 / 管理员账号 / 审计日志端点，见 §10；CLI 保留）。
 - 管理端限流与鉴权失败计数为进程内固定窗口（单实例部署）；多实例部署时每个实例独立计数，需换共享存储（Redis / PG），或以入口网关限流作为生产兜底。
 - 管理端令牌与用户令牌共用同一把 Ed25519 签名密钥与 `kid`，隔离依赖 issuer / audience（不是独立密钥，公钥同样出现在用户 JWKS 中）。
 - Centrifugo 仅签发连接令牌（HS256）并以单元测试校验签名 / claims，未部署真实 Centrifugo 进程联调；阶段 2 接入真实 IM 频道与订阅校验。
@@ -560,3 +565,560 @@
 
 阶段 2 待办（累计记入 §8.8）：① 管理端独立签名密钥或独立 `kid`；② connect token 订阅声明字段（`channels` / 新版 `subs`）与真实
 Centrifugo 版本联调确认；③ 把 `device_id` 用于设备级吊销与订阅校验；④ `admin_sessions` / `audit_log` 清理策略按需补。
+
+## 9. 阶段 1 · Web Console（运维控制台，2026-12-28）
+
+阶段 1 收尾（见 §10）后为纯运维控制台：只给运维人员使用，不提供普通用户注册 / 登录 / 个人资料等 C 端界面；
+位于私有嵌套仓 `apps/connect/web/`（随私有仓管理，不对外分发），完整使用与部署说明见 `apps/connect/web/README.md`。
+宿主仓仅通过本设计文档与占位 README 说明其存在。
+
+### 9.1 技术与形态
+
+- React 19 + TypeScript 5.9 + Vite 8 + React Router 7 + `@astryxdesign/core` 0.7.36（`theme-neutral` 经 `defineTheme`
+  扩展为 `connectTheme`）+ lucide-react；契约类型由 `openapi-typescript` 从 `apps/connect/api/openapi.yaml` 生成
+  `src/api/schema.d.ts`（`npm run check:api` 校验同步）。
+- 布局参考 Cloudflare Dash：左栏分组导航（⌘K / Ctrl+K 导航搜索、可折叠、移动端抽屉）+ 细顶栏（健康状态轮询、主题切换、
+  当前管理员 / 退出）+ 卡片内容区；完整适配浅色 / 深色 / 跟随系统。
+- 会话与令牌：只使用管理端令牌（admin token），存当前标签页 `sessionStorage`
+  （`kepcup.connect.console.admin-token.v1`）；不保存任何用户令牌、不做用户 token 刷新。`/login` 为运维管理员账号密码登录
+  （`POST /api/v1/admin/session`），收到 401（令牌过期 / 会话被吊销 / 管理员被停用）时清理令牌并回登录页；退出调用
+  `DELETE /api/v1/admin/session`。
+- 阶段 1 收尾删除：全部普通用户页面（短信 / OAuth 登录、第三方 OAuth 回调、账号资料、身份与绑定、设备、会话、实时令牌、
+  用户概览）及前端用户令牌会话 / refresh 轮换 / 跨标签锁逻辑；OAuth 区域判定随之删除。
+- 图形验证码已移除（见文末「图形验证码移除」）。
+
+### 9.2 能力覆盖（运维面）
+
+| 路由 | 页面 | 覆盖能力 |
+| --- | --- | --- |
+| `/login` | 管理员登录 | 用户名 + 密码登录（`POST /api/v1/admin/session`），登录后进入控制台 |
+| `/` | 概览 | `GET /healthz`、当前管理员信息（`GET /api/v1/admin/me`）与常用入口 |
+| `/users` | 用户管理 | 注册用户列表（搜索 / 状态过滤 / 游标分页；请求带 `AbortController` 与序号防竞态） |
+| `/users/:userId` | 用户详情 | `GET` / `PATCH`（状态 active / suspended / deleted 与备注）/ `revoke-sessions`；`activeSessions` 缺省按 0 兜底 |
+| `/audit-logs` | 审计日志 | `GET /api/v1/admin/audit-logs`（游标分页 + 过滤，具体字段以契约为准） |
+| `/admins` | 管理员账号 | 管理员列表 / 创建 / 禁用 / 启用 / 重置密码 / 吊销会话（`/api/v1/admin/admins` 系列） |
+| `/settings` | 设置 | 主题模式、接口基址与本地联调提示、退出登录 |
+
+可访问性：移动端侧栏抽屉支持 Esc 关闭、打开时焦点移入抽屉并圈定 Tab 焦点、遮罩为可聚焦语义的关闭按钮（`aria-label`）；
+折叠侧栏时快捷键先展开再聚焦搜索框；快捷键标签按平台显示 ⌘K / Ctrl+K。
+
+### 9.3 部署约束
+
+- **必须同源部署**：Go connect 服务未实现 CORS。静态站点与 `/api/`、`/.well-known/`、`/healthz` 置于同一 origin，
+  由反向代理（Nginx / Caddy 等）转发到 connect 服务；SPA 未命中路由回退到 `index.html`。
+- 构建期环境变量：`VITE_CONNECT_API_BASE`（默认留空表示同源，不可指向跨源地址）。开发 / 预览由 Vite 代理到
+  `KEPCUP_CONNECT_DEV_TARGET`（默认 `http://localhost:8080`）。
+- 控制台只服务运维人员：建议置于内网或加访问控制（IP 白名单 / 反代鉴权），不直接对公网开放；无普通用户注册入口。
+
+### 9.4 验证
+
+- 收尾调整完成后需跑：`npm run check:api`、`npx tsc --noEmit`、`npm test`、`npx prettier --check .`、
+  `npx astryx doctor`、`npm run build` 全绿。
+- 单元测试覆盖：管理员登录 / 登出 / 401 清理令牌、用户列表与详情操作、审计日志分页过滤、管理员账号管理、客户端副本
+  parity、`CONSOLE_APP_VERSION` 与 `package.json` 一致性。
+
+### 9.5 遗留 / 待办
+
+- 多标签页与移动端抽屉焦点行为尚未做真机浏览器实测（单测在 Node 环境以 fake storage / 手动触发 `storage` 事件覆盖）。
+- CI 的 `astryx doctor` 步骤需在 `apps/connect/.github/workflows/ci.yml` 补上（本包 `package.json` 已提供
+  `npm run doctor`）。
+- 阶段 1 服务端已知限制同 §8.8；阶段 2 再补官方 IM 服务运营管理页面（见 §11）。
+
+---
+
+## 10. 阶段 1 收尾：定位纠偏与去 C 端化（2026-12-28）
+
+阶段 1 复核发现偏差：Connect 原设计为「C 端公共平台」，控制台做成了任何人都能注册登录的用户中心。按用户明确目标修正：
+Connect 是**管理 KepCup 注册用户与官方服务的运维控制台 + 服务后台**；控制台只给运维人员使用，不需要普通用户登录；
+普通用户的注册 / 登录 API 保留，供 KepCup 客户端注册登录（用户已拍板）。
+
+### 10.1 边界
+
+- **保留**：普通用户侧后端 API 全部保留（`/api/v1/auth/*` 短信验证码、OAuth 5 家、令牌交换 / 刷新 / 登出，
+  `/api/v1/me/*` 资料 / 身份绑定 / 设备 / 会话，`/api/v1/realtime/token`），供 KepCup 客户端调用；用户侧契约不变。
+- **移除**：Web Console 中全部普通用户界面（短信 / OAuth 登录、OAuth 回调、账号资料、身份绑定、设备、会话、实时令牌、
+  用户概览）及前端用户令牌会话逻辑。
+- **新增 / 强化**：控制台只走管理端令牌（admin token）；`/login` 改为运维管理员账号密码登录；控制台补审计日志查看与
+  管理员账号管理。
+- **不做**：不做 C 端 Web 界面、不做普通用户自助门户；图形验证码已整条移除（见文末），用户登录只保留短信验证码 /
+  OAuth / 令牌。
+
+### 10.2 后端管理端 HTTP 端点（补齐，与契约同步）
+
+- `POST /api/v1/admin/session`：用户名 + 密码换 admin access token（写 `admin.login` / `admin.login_failed` 审计，
+  纳入管理端限流）。
+- `GET /api/v1/admin/me`：当前管理员信息（用户名、显示名、会话过期时间等，不含密码哈希）。
+- `DELETE /api/v1/admin/session`：登出并撤销当前管理端会话（`admin_sessions` 置 revoked）。
+- `GET /api/v1/admin/audit-logs`：审计日志查询，游标分页 + 过滤（动作 / 操作者 / 时间范围等，具体字段以契约为准）。
+- `/api/v1/admin/admins` 系列：管理员列表、创建、禁用、启用、重置密码、吊销会话（需已认证管理员；权限边界以契约为准）。
+- 既有 4 个用户管理端点（`adminListUsers` / `adminGetUser` / `adminUpdateUser` / `adminRevokeUserSessions`）保留。
+- 运维 CLI `kepcup-connect admin ...` 保留，用于首次初始化管理员（无管理员时无法经 HTTP 登录）与应急操作。
+
+### 10.3 Web Console 去 C 端化
+
+- 删除普通用户相关页面、路由、组件与 hooks；删除前端用户令牌存储 / 刷新 / 跨标签锁与 OAuth 区域判定逻辑；
+  契约生成类型仍保留用户侧 schema（供客户端使用，控制台不引用）。
+- 保留并强化运维能力：管理员登录（`/login`）、注册用户管理（列表 / 详情 / 状态 / 备注 / 吊销会话）、审计日志、
+  管理员账号管理、设置。页面与能力见 §9.2。
+- 仍同源部署、无 CORS；建议内网或加访问控制，不直接对公网开放。
+
+### 10.4 后续阶段重定
+
+- **阶段 2 官方 IM 服务 + 客户端聊天 + 运营管理面**：服务端提供单聊 / 群聊（成员、角色、公告、系统消息）/ 图片文件附件 /
+  投递 / 多端同步 / 离线推送 / 审核举报；KepCup 客户端（宿主仓）实现聊天界面与本地缓存（SQLite 存消息文本与元数据、
+  附件落盘）；控制台只做 IM 运营页（会话 / 消息查询、附件查看、禁言 / 封禁、举报与内容审核、官方账号、服务开关与配额），
+  不做 C 端聊天界面；详细方案见 §11。
+- **后续阶段按具体需求再立项**：本轮起不再预设其它阶段；遇到具体需求时再单独出方案（数据模型、契约与实施拆分）。
+
+---
+
+## 图形验证码移除（2026-12-28）
+
+阶段 1 复核确认：短信登录 / 手机号绑定链路已有手机短信验证码，图形验证码属于重复校验，整条链路移除。
+
+- 后端：删除 `/api/v1/auth/captcha`、`CAPTCHA_REQUIRED` / `CAPTCHA_INVALID` / `CAPTCHA_RATE_LIMITED` 错误码与 `details.captchaRequired`、`CaptchaGenerator` / `DevCaptchaGenerator`、captcha 相关配置项（`KEPCUP_CONNECT_SMS_CAPTCHA_PROVIDER`、`KEPCUP_CONNECT_CAPTCHA_TTL`、`KEPCUP_CONNECT_CAPTCHA_MAX_ATTEMPTS`、`KEPCUP_CONNECT_SMS_CAPTCHA_AFTER_SENDS`、`KEPCUP_CONNECT_CAPTCHA_IP_HOURLY_LIMIT`）与 `captcha_challenges` 清理任务；`SendSMS` 只受重发间隔、手机号 / IP 小时与日配额约束，IP advisory lock 命名空间改为 `sms_send_ip`（与 `sms_send_phone` 多键按数值升序获取）。
+- 迁移：新增 `0007_drop_captcha` 删除 `captcha_challenges` 表及其索引（`down` 恢复 0004 之后的结构）；0003 / 0004 历史迁移不改。
+- 契约：权威源 `packages/shared/src/connect/openapi.yaml` 移除 `/api/v1/auth/captcha`、`CaptchaChallenge` 与 `sendSmsCode` 的 `captchaToken` 字段（当前 23 paths / 25 operations / 43 schemas）；同步重新生成宿主 `generated/openapi.ts`、Go `internal/httpapi/openapi.gen.go` 与 Web `src/api/schema.d.ts`。
+- Web Console：登录页与身份绑定页移除图形验证码输入 / 图片 / 刷新 / 错误提示与 `captchaToken` 传参；删除 `CaptchaImage`、`lib/captcha.ts`、相关单测与样式；同步 `apps/connect/README.md`、`web/README.md`、`deploy/connect.env.example`。
+- 验证：`go build ./...`、`go vet ./...`、`go test ./...`（含临时 PostgreSQL 集成测试）、`scripts/sync-openapi.sh --check`、Web `check:api` / `typecheck` / `test` / `build` / `format:check` 通过；dev 环境应用迁移 0007 后 `POST /api/v1/auth/captcha` 返回 404、`POST /api/v1/auth/sms/send` 返回 202，Playwright 实测登录页 / 身份绑定页无图形验证码元素且短信发送流程正常。
+
+---
+
+## 阿里云短信通道（Aliyun Dysmsapi，2026-12-28）
+
+桌面端「设置 → 个人资料」新增 KepCup Connect 手机验证码登录入口（已存在账号即登录，不存在则创建后登录），
+验证码服务由阿里云短信服务提供；Connect 后端补齐 `KEPCUP_CONNECT_SMS_PROVIDER=aliyun` 通道
+（此前 `internal/sms` 只有开发用 `log` 通道）。
+
+### 配置（`internal/config`）
+
+- `KEPCUP_CONNECT_SMS_PROVIDER`：`log`（默认，开发）/ `aliyun`；其它值启动校验报错。生产环境不得为 `log`（既有约束不变）。
+- provider=`aliyun` 时必填（缺失直接启动校验报错，**所有环境 fail-closed**）：
+  - `KEPCUP_CONNECT_SMS_ALIYUN_ACCESS_KEY_ID`
+  - `KEPCUP_CONNECT_SMS_ALIYUN_ACCESS_KEY_SECRET`
+  - `KEPCUP_CONNECT_SMS_ALIYUN_SIGN_NAME`
+  - `KEPCUP_CONNECT_SMS_ALIYUN_TEMPLATE_CODE`
+- 可选：`KEPCUP_CONNECT_SMS_ALIYUN_REGION_ID`（默认 `cn-hangzhou`）、
+  `KEPCUP_CONNECT_SMS_ALIYUN_ENDPOINT`（默认 `https://dysmsapi.aliyuncs.com/`，仅测试 / 私有代理时覆写，须为 http(s) URL）。
+- 校验错误只列环境变量名，不回显密钥值。AK / Secret 只经部署环境变量注入，不入库、不入仓、不写入日志。
+
+### 账号内可用签名与模板（2026-12-28 只读查询）
+
+使用阿里云 OpenAPI 工具在 `cn-hangzhou` 只读查询 `QuerySmsSignList`（RequestId `01A2BD6D-0D8F-5DF1-BD1C-D6E30C59563B`）
+与 `QuerySmsTemplateList`（RequestId `01A2BD6D-10D9-5F04-B743-686A6AEBC7D5`）：
+
+- 签名（均 `AUDIT_STATE_PASS`，业务类型「通用类型」）：「上海万拓教育科技」、「万拓教育」。
+- 模板（均 `AUDIT_STATE_PASS`，`TemplateType=2` 验证码，变量统一为 `${code}`）：
+  - 登录 / 注册通用候选：`SMS_174880668`（登录确认验证码：`验证码${code}，您正在登录，若非本人操作，请勿泄露。`）、
+    `SMS_174880669`（身份验证验证码：`验证码${code}，您正在进行身份验证，打死不要告诉别人哦！`）、
+    `SMS_174880666`（用户注册验证码：`验证码${code}，您正在注册成为新用户，感谢您的支持！`）。
+  - 其它可用：`SMS_208640769`（绑定手机号）、`SMS_174880667`（登录异常）、`SMS_174880665`（修改密码）、`SMS_174880664`（信息变更）。
+- 配置示例（值仅为示例，密钥用环境注入）：
+  `KEPCUP_CONNECT_SMS_PROVIDER=aliyun`、`KEPCUP_CONNECT_SMS_ALIYUN_SIGN_NAME=上海万拓教育科技`、
+  `KEPCUP_CONNECT_SMS_ALIYUN_TEMPLATE_CODE=SMS_174880668`、`KEPCUP_CONNECT_SMS_ALIYUN_REGION_ID=cn-hangzhou`。
+
+### 请求参数映射与签名（`internal/sms/aliyun.go`）
+
+- `AliyunSender` 实现 `Sender` 接口，`Name()` 返回 `aliyun`；`sms.NewSender(Options)` 按 provider 构造（`log` / `aliyun`）。
+- 调用 `SendSms`（Dysmsapi `2017-05-25`，RPC 风格，`POST` 到端点，`application/x-www-form-urlencoded`）：
+  `Action=SendSms`、`Version=2017-05-25`、`Format=JSON`、`AccessKeyId`、`SignatureMethod=HMAC-SHA1`、
+  `SignatureNonce`（随机）、`Timestamp`（UTC `2006-01-02T15:04:05Z`）、`SignatureVersion=1.0`、`RegionId`、
+  `PhoneNumbers`、`SignName`、`TemplateCode`、`TemplateParam={"code":"<验证码>"}`、`Signature`。
+- 签名：Go 标准库实现 HMAC-SHA1（不引入新依赖）。参数按 key 升序，key / value 按阿里云 RFC 3986 规则编码
+  （仅 `A-Z a-z 0-9 - _ . ~` 不编码，空格编码 `%20`，UTF-8 字节 `%XX` 大写）；`StringToSign = POST&%2F&percentEncode(canonicalQuery)`，
+  `Signature = Base64(HMAC-SHA1(AccessKeySecret + "&", StringToSign))`。
+- **手机号格式转换**：Connect 内部手机号为 E.164（`+8613800000000`）；按官方 `PhoneNumbers` 文档（国内接受 `+`/`+86`/`0086`/`86`/无前缀，
+  国际为区号+号码），发送前去掉前导 `+` 并校验纯数字 6–15 位，国内 / 国际统一为 `8613800000000` / `85212345678`。
+- 响应判定：HTTP 200 且 JSON `Code == "OK"` 为成功（读取 `BizId` / `RequestId`）；否则返回错误，包含
+  HTTP 状态、`Code` / `Message` / `RequestId`，不含 AccessKey、Secret 与签名。HTTP 超时默认 10s，可注入 `http.Client` / 端点便于测试。
+- **日志与脱敏**：成功日志只记脱敏手机号（`MaskPhone`，如 `+86 138****0000`）、用途、签名、模板、`BizId`、`RequestId`，
+  不记验证码明文、完整手机号、AccessKey / Secret / 签名；请求错误清洗掉带 URL 查询的 `*url.Error` 外层，避免泄露凭据。
+- 测试：`internal/sms` 覆盖签名 / 编码确定性断言、httptest 假端点入参（含 `TemplateParam`、手机号转换、`Signature`）、
+  成功 / `Code != OK` / HTTP 500 / 非法 JSON / 超时 / 构造期配置缺失；`internal/config` 覆盖默认值、覆盖项、缺项 fail-closed、
+  未知 provider、非法端点、生产 `SMS_PROVIDER` 规则。
+
+---
+
+## 11. 阶段 2 设计：官方 IM 服务 + 客户端聊天与本地缓存 + 运营管理面（待实施）
+
+> 目标：在阶段 1 用户账号管理的基础上，提供类似微信的即时通讯能力——单聊 + 群聊、文本 / 图片 / 文件消息；聊天数据权威保存在服务端，KepCup 客户端本地缓存消息并保存文件（SQLite 管理消息文本与元数据，图片 / 文件存本地路径、不进数据库）；Web Console 提供只给运维人员使用的 IM 运营管理面。
+> 交付范围：① 服务端（`apps/connect`）IM 全套 API 与存储（含附件、实时提示、推送、审核举报、运营 API）；② KepCup 客户端（宿主仓 `apps/desktop` / `apps/mobile` + 共享包）聊天界面与本地存储 / 同步层——本文档只定服务端契约与客户端本地存储 / 同步约定，聊天 UI 交互细则另出设计；③ Web Console 运营页。
+> 方案基于阶段 1 现状（迁移 0001–0007、`internal/{httpapi,auth,admin,realtime,config,purge,store}`、`api/openapi.yaml`、`web/src` 路由 `/admin*` 与 `/settings`）细化。
+
+### 11.1 边界与复用
+
+**服务端交付（`apps/connect`）**
+
+- 用户侧 IM API `/api/v1/im/*`（Bearer 用户令牌，纳入 `authMiddleware` 强制鉴权路径）：单聊（direct）、群聊（group，含建群 / 邀请与移除成员 / 退群 / 群主与管理员角色 / 群主转让 / 改群名头像公告 / 系统消息）、文本 / 图片 / 文件消息、附件上传与鉴权换取预签名下载 URL、撤回、已读位、多端同步、举报、设备推送令牌。
+- 管理侧 IM API `/api/v1/admin/im/*`（管理端令牌，纳入 `adminMiddleware` 的鉴权 / 限流 / 审计 IP·UA）：会话与消息查询 / 下架、附件元数据查看与鉴权换取预签名下载 URL、举报审核、审核记录、禁言 / 封禁、官方账号、服务开关与配额。
+- 实时：复用 `internal/realtime`（HS256 connect token）与 Centrifugo 作为**同步提示**投递通道；权威状态（消息正文、会话、成员、游标）永远在 PostgreSQL，附件二进制在阿里云 OSS（`local` 仅本地 dev / 测试），**绝不入 PostgreSQL**。
+- 复用阶段 1：`users` / `devices`（已有 `push_token` / `push_token_updated_at` 列与活跃设备唯一索引 `devices_push_token_key`）/ `audit_log` / `admin_users` / `admin_sessions`、access token 的 `did` claim（发送设备）、可信代理解析后的 IP 与审计 actor 体系。
+- 新增模块：`internal/im`（会话 / 成员 / 群聊 / 消息 / 同步 / 限流配额服务）、`internal/blob`（附件二进制存储抽象，正式实现为阿里云 OSS，本地目录仅用于 dev / 测试）、`internal/moderation`（文本审核 provider，一期仅 `local` 关键词规则）、`internal/push`（推送 provider 与 worker）；`db/queries/im_*.sql` + `sqlc generate`。
+
+**客户端交付（宿主仓 KepCup 桌面端 / 移动端，不在 `apps/connect`）**
+
+- 聊天 UI（会话列表、聊天窗口、图片 / 文件消息、系统消息、撤回 / 已读 / 失败重试、下载进度等）另行设计；本方案只约定客户端本地存储结构、缓存与同步协议、发送 / 接收 / 附件下载流程（见 §11.11）。
+- 本地以 SQLite 管理会话 / 消息 / 游标 / outbox（只存文本与元数据）；图片 / 文件落盘到应用数据目录，SQLite 只存相对路径与元数据，**不存 BLOB**（2026-12-29 用户明确要求）。
+- 客户端只调用 Connect 公开 API 与 Centrifugo 提示通道，不直连数据库；附件下载凭 Connect 鉴权签发的短时效预签名 URL 直连阿里云 OSS（见 §11.3）。
+
+**Web Console**：只做运维页面（见 §11.10），不提供任何 C 端聊天界面，也不能以普通用户身份发消息。
+
+**本期不做**：音视频 / 语音消息、端到端加密、全员广播、多租户 / 团队角色、消息编辑 / 转发 / 朋友圈、客户端直传对象存储（上传仍经 connect 中转；预签名 URL 仅用于下载）；后续按具体需求再立项。
+
+**IM 与账号状态的关系**：IM 封禁 / 禁言只作用于 IM 写操作，不改变 `users.status`、不影响登录与令牌；管理员仍可另行 `suspended` 账号（阶段 1 能力，会吊销会话使 IM 的 Bearer API 一并失效）。IM 读取与 `GET /im/sync` 在封禁 / 禁言时仍可用（历史可读、可同步）；发送消息、上传附件、创建会话、拉人入群、改群信息被拒（举报与附件下载保留可用）。
+
+### 11.2 数据模型（迁移从 `0008` 起）
+
+约定沿用 0001–0007：uuid 主键 `gen_random_uuid()`、`timestamptz`、`text` 状态列 + CHECK、`set_updated_at()` 触发器、部分唯一索引、每张表配 `.down.sql`；改库后跑 `sqlc generate` 并提交 `internal/store`。
+
+**迁移 `0008_im_core`**（步骤 1）
+
+| 表 | 关键字段 | 约束 / 索引 | 说明 |
+| --- | --- | --- | --- |
+| `im_conversations` | `id`, `type` ∈ direct/group/official, `direct_key`, `title`, `avatar_url`, `announcement text`（群公告，≤500 字符，可空）, `owner_user_id`, `status` ∈ active/dissolved, `last_seq bigint`, `last_message_at`, `last_message_id`, `member_count` | 部分唯一索引 `(direct_key) WHERE type IN ('direct','official')`；索引 `(status, last_message_at DESC)` | `direct_key`：direct 为 `min(uuid):max(uuid)`，official 为 `official:{accountId}:{userId}`；会话内消息序号由事务内 `UPDATE ... SET last_seq = last_seq + 1 RETURNING` 分配；群聊 `title` / `avatar_url` / `announcement` 由 owner / admin 修改并产生 system 消息（见 §11.2 群聊规则） |
+| `im_conversation_members` | `conversation_id`, `user_id`, `role` ∈ owner/admin/member, `status` ∈ active/left/removed, `last_read_seq bigint NOT NULL DEFAULT 0`, `last_read_at`, `joined_at`, `left_at`, `muted_until` | PK `(conversation_id, user_id)`；索引 `(user_id, status)` | 未读数 = `GREATEST(last_seq - last_read_seq, 0)`；入群时 `last_read_seq` 置为当前 `last_seq` |
+| `im_messages` | `id`, `conversation_id`, `seq bigint`, `sender_type` ∈ user/official/system, `sender_user_id`, `sender_official_account_id`, `message_type` ∈ text/image/file/system, `body text`（text 正文；image/file 可选 caption），`attachment_id uuid`（image/file 必填，FK `im_attachments`），`payload jsonb`（仅 system：`{event, ...}` 结构化字段，body 为空）, `client_msg_id`, `sender_device_id`, `reply_to_id`, `audit_status` ∈ pending/passed/blocked/rejected, `recalled_at`, `recalled_by`, `deleted_at`, `deleted_by_admin_id`, `created_at` | 唯一 `(conversation_id, seq)`；部分唯一 `(conversation_id, sender_user_id, client_msg_id) WHERE client_msg_id IS NOT NULL`；部分唯一 `(attachment_id) WHERE attachment_id IS NOT NULL`（一条附件只被一条消息引用）；索引 `(conversation_id, seq DESC)`、`(sender_user_id, created_at DESC)`、`(created_at)` | 发送幂等靠 `client_msg_id`；`system` 只能服务端生成（不能经用户 API 发送）；`audit_status=blocked` 的行只给运维看、不扇出；`deleted_at` 为管理员下架 / 用户撤回软删；撤回 / 下架时同步将附件置 `deleted`（见 §11.3） |
+| `im_user_cursors` | `user_id PK`, `last_seq bigint NOT NULL DEFAULT 0`, `updated_at` | — | 每账号单调游标（同步事件序号分配器，事务内 `UPDATE ... RETURNING`） |
+| `im_user_events` | `user_id`, `seq bigint`, `event_type` ∈ message.created / message.recalled / conversation.updated / conversation.member_changed / conversation.read, `conversation_id`, `message_id`, `payload jsonb`, `created_at` | PK `(user_id, seq)`；索引 `(user_id, seq)`、`(created_at)` | 每账号按序事件流（多端同步源）；消息扇出时在同一发送事务内为全部 active 成员（含发送者本人账号）各分配一条；多成员分配按 `user_id` 升序加锁避免死锁 |
+| `im_user_restrictions` | `user_id PK`, `mute_until`, `mute_reason`, `banned_at`, `banned_until`（NULL 且 `banned_at` 非空 = 永久）, `ban_reason`, `updated_by_admin_id`, `updated_at` | FK `users(id) ON DELETE CASCADE` | 账号级禁言 / 封禁；到期按时间即时失效，不需定时任务 |
+| `im_user_usage_daily` | `user_id`, `day date`, `sent_count`, `group_created_count`, `uploaded_bytes bigint NOT NULL DEFAULT 0`, `attachment_count int NOT NULL DEFAULT 0`, `updated_at` | PK `(user_id, day)` | 日配额计数（发送、建群、附件上传字节数与附件数），发送 / 上传事务内 upsert 原子递增 |
+
+- 并发约束：1:1 / official 会话创建靠 `direct_key` 部分唯一索引 + 23505 冲突回查（与阶段 1 同号建号兜底一致）。
+
+**群聊能力（服务端规则，步骤 1 落地）**
+
+- 建群：`POST /im/conversations {type:group, title, memberUserIds}`，创建者为 `owner`，初始成员（含创建者）≤ 成员上限（默认 200）；写入一条 `system` 消息（`payload.event=group_created`）；受日建群配额与 `im.group_create_enabled` 约束。
+- 成员：`POST .../members` 邀请（owner / admin；受成员上限与目标账号状态 / 封禁校验，成功写 `member_joined` system 消息并初始化入群者 `last_read_seq = 当前 last_seq`）；`DELETE .../members/{userId}` 移除（owner / admin，不能移除 owner；成功写 `member_removed` system 消息并给被移除者扇出 `conversation.member_changed`）；`DELETE /conversations/{id}` 退群（owner 退群时自动把 owner 转给最早加入的 active 成员并写 `owner_transferred` + `member_left` system 消息；无其它成员则会话 `dissolved` 并写 `conversation_dissolved`）。
+- 角色：`owner` / `admin` / `member`；群主可任命 / 撤销管理员、转让群主（`PUT .../members/{userId}/role {role}`，转让 owner 同事务将原 owner 降为 member）；owner / admin 才能改群名 / 头像 / 公告、拉人、移除成员；管理员不能撤消群主、不能操作其它管理员（仅 owner 可）。角色变更写 `role_changed` system 消息。
+- 群信息：`PATCH /conversations/{id}` 可改 `title`（1–64）/ `avatarUrl` / `announcement`（≤500，可置空），每次修改写对应 system 消息（`group_renamed` / `group_avatar_updated` / `group_announcement_updated`）。
+- 系统消息：`message_type=system`、`sender_type=system`，`body` 为空，`payload` 存结构化字段（事件类型与必要参数），与业务变更同事务分配会话 `seq`、写入 `im_messages`、扇出 `im_user_events`（事件 type `message.created`）；默认不写离线推送 job（避免入口 / 退群类噪声，客户端前台拉取即可）；不可撤回、不参与文本审核。
+
+**迁移 `0009_im_attachments`**（步骤 2）
+
+| 表 | 关键字段 | 约束 / 索引 | 说明 |
+| --- | --- | --- | --- |
+| `im_attachments` | `id`, `uploader_user_id` FK users, `conversation_id` FK im_conversations, `message_id` FK im_messages（可空，绑定时回填）, `object_key text NOT NULL`, `file_name text NOT NULL`（去路径，≤255）, `mime text NOT NULL`, `size_bytes bigint NOT NULL CHECK (size_bytes > 0)`, `sha256 text NOT NULL`, `width int`, `height int`（图片可选）, `status` ∈ uploaded/bound/deleted, `created_at`, `bound_at`, `deleted_at` | 唯一 `(object_key)`；部分唯一 `(message_id) WHERE message_id IS NOT NULL`；索引 `(conversation_id, created_at DESC)`、`(uploader_user_id, created_at DESC)`、`(status, created_at)` | 二进制绝不入 PostgreSQL，只存对象 key 与元数据；上传时即绑定会话（校验成员资格与禁言）；发送消息时置 `bound` 并回填 `message_id`（消息侧写 `attachment_id`）；超过 `ATTACHMENT_ORPHAN_TTL`（默认 24h）未绑定为孤儿由 `jobs purges` 清理；`deleted` 先删对象再删行（失败下轮重试） |
+
+**迁移 `0010_im_moderation`**（步骤 3）
+
+- `im_reports`：`id`, `reporter_user_id`, `conversation_id`, `message_id`, `target_user_id`, `category` ∈ spam/porn/violence/fraud/harassment/other, `description`, `message_snapshot jsonb`（举报时快照，防撤回 / 删除后无法判定；附件消息快照含 `attachmentId` / `fileName` / `mime` / `sizeBytes`）, `status` ∈ pending/reviewing/action_taken/dismissed, `resolution_note`, `resolved_by_admin_id`, `resolved_at`, `created_at`, `updated_at`；索引 `(status, created_at)`、`(target_user_id, created_at DESC)`；部分唯一索引 `(reporter_user_id, message_id) WHERE status IN ('pending','reviewing')` 防重复待处理举报。
+- `im_moderation_records`：`id`, `message_id`, `conversation_id`, `provider`（一期仅 `local`，字段保留供未来自建审核 provider 使用）, `phase` ∈ pre/post, `decision` ∈ pass/review/block, `labels text[]`, `reason`, `latency_ms`, `raw jsonb`（脱敏）, `created_at`；索引 `(message_id)`、`(decision, created_at DESC)`、`(created_at)`。
+
+**迁移 `0011_im_official_settings`**（步骤 3）
+
+- `im_official_accounts`：`id`, `name`（唯一）, `avatar_url`, `description`, `status` ∈ active/disabled, `created_by_admin_id`, `created_at`, `updated_at`。
+- `im_settings`：`key text PK`, `value jsonb`, `updated_by_admin_id`, `updated_at`——运行期开关与配额覆盖（`im.enabled`、`im.group_create_enabled`、`im.official_messaging_enabled`、`im.push_enabled`、`im.moderation.pre_check_enabled`、`im.quota.*` 等）；生效值 = DB 覆盖 ?? 环境变量默认，读路径 5 秒本地缓存。
+
+**迁移 `0012_im_push`**（步骤 4）
+
+- `im_push_jobs`（推送 outbox）：`id`, `user_id`, `device_id`, `message_id`, `conversation_id`, `payload jsonb`, `status` ∈ pending/sent/failed/dropped, `attempts int`, `next_attempt_at`, `last_error`, `created_at`, `sent_at`；索引 `(status, next_attempt_at)`、`(created_at)`。发送事务提交后落表，worker 用 `FOR UPDATE SKIP LOCKED` 取批（多实例可并行）。
+- 设备推送令牌复用 `devices.push_token` / `push_token_updated_at`，不新增表。
+
+**迁移 `0013_ops_hardening`**（步骤 8）
+
+- `audit_log (created_at)` 索引（按时间清理与时间范围查询）；`admin_sessions` 已有 `expires_at` 索引可直接复用。
+
+### 11.3 附件（图片 / 文件）存储与分发
+
+**存储抽象（`internal/blob`）**：现有 `internal/storage` 只有 PostgreSQL 连接池（pgxpool），无对象 / 文件存储抽象；本期新增 `internal/blob`：
+
+```go
+type Store interface {
+    Put(ctx context.Context, key string, r io.Reader, size int64) error
+    Open(ctx context.Context, key string) (io.ReadSeekCloser, int64, error) // 供读取与 Range（本地测试 / 校验用）
+    Delete(ctx context.Context, key string) error
+    Check(ctx context.Context) error // 启动 / 健康检查根目录或桶可访问
+    PresignGet(ctx context.Context, key string, ttl time.Duration, opts PresignOptions) (url string, expiresAt time.Time, err error) // 短时效预签名下载 URL
+}
+
+type PresignOptions struct {
+    FileName    string
+    Mime        string
+    Disposition string // inline | attachment
+}
+```
+
+> `PresignOptions` 映射到 OSS `GetObject` 的 `response-content-disposition` / `response-content-type` 覆写参数（图片 `inline`，其它文件强制 `attachment`，并带 `filename*=UTF-8''...`）。
+
+- `oss`（正式 / 生产实现）：阿里云 OSS，Go 官方 SDK `github.com/aliyun/aliyun-oss-go-sdk/oss`；配置 `KEPCUP_CONNECT_ATTACHMENT_OSS_ENDPOINT` / `_BUCKET` / `_REGION` / `_ACCESS_KEY_ID` / `_ACCESS_KEY_SECRET` / `_PREFIX`（凭据只经部署环境注入，不入库不入仓）；`store=oss` 时缺项构造期 fail-closed；Bucket 必须私有读写（不开放公共读、不配置公开访问），`Check` 校验桶可访问；对象 key 为 `im/<yyyy>/<MM>/<attachmentId>`（不含扩展名，配置 `_PREFIX` 时加前缀，展示名仅存元数据）。
+- `local`（仅本地 dev 与自动化测试）：根目录 `KEPCUP_CONNECT_ATTACHMENT_LOCAL_DIR`（默认 `./data/attachments`）；对象 key 同上；写入先落同目录临时文件 `.tmp-<uuid>` → fsync → rename 原子落地，文件 0600、目录 0700；启动校验根目录可写（`Check` 失败则 fail-closed）；`local` 不提供预签名 URL（`PresignGet` 返回 `ErrPresignUnsupported`，下载端点据此返回 503 `ATTACHMENT_STORE_UNAVAILABLE`），下载链路的自动化测试用 `local` 存储验证上传 / 清理 + mock presigner / OSS 适配器单测覆盖签名参数。
+
+**配置项**（`KEPCUP_CONNECT_ATTACHMENT_*`，`internal/config` 校验为正数 / 合法时长）：
+
+- `ATTACHMENT_STORE=oss|local`（默认 `oss`；生产与本地 dev 均用 `oss`，`local` 仅自动化测试 / 无桶调试）；`ATTACHMENT_LOCAL_DIR`（默认 `./data/attachments`，仅 `local`）。
+- OSS：`KEPCUP_CONNECT_ATTACHMENT_OSS_ENDPOINT` / `_BUCKET` / `_REGION` / `_ACCESS_KEY_ID` / `_ACCESS_KEY_SECRET` / `_PREFIX`（可空）；`ATTACHMENT_STORE=oss` 时缺任一必填项构造期 fail-closed；Bucket 必须私有读写。
+- `KEPCUP_CONNECT_ATTACHMENT_DOWNLOAD_URL_TTL`（默认 300s，校验 30s–3600s）。
+- `ATTACHMENT_MAX_IMAGE_BYTES`（默认 10 MiB = 10485760）、`ATTACHMENT_MAX_FILE_BYTES`（默认 50 MiB = 52428800）。
+- `ATTACHMENT_ALLOWED_IMAGE_MIME`（默认 `image/jpeg,image/png,image/webp,image/gif`）；`ATTACHMENT_ALLOWED_FILE_EXTENSIONS`（默认 `pdf,doc,docx,xls,xlsx,ppt,pptx,txt,md,csv,zip,rar,7z,mp3,mp4,mov`，不区分大小写；可执行 / 脚本 / 网页类不在白名单内）。
+- `ATTACHMENT_DAILY_BYTES_PER_USER`（默认 100 MiB）、`ATTACHMENT_MAX_PENDING_PER_USER`（默认 20，未绑定附件数上限）、`ATTACHMENT_ORPHAN_TTL`（默认 24h）。
+
+**上传**：`POST /api/v1/im/conversations/{conversationId}/attachments`，`multipart/form-data`（字段 `file`，文件名取 `filename`）。
+
+- 校验顺序：`im.enabled` → 成员资格（`active`）→ 禁言 / 封禁 / 会话状态 → 声明类型与大小 → 流式读取（路由层对该路径禁用常规 JSON `maxRequestBodyBytes`，改用 `http.MaxBytesReader` 按类型上限封顶；超限立即 413 并清理临时文件）→ 边写边算 SHA-256 与字节数。
+- 类型校验：图片按 `ATTACHMENT_ALLOWED_IMAGE_MIME` + `http.DetectContentType` 嗅探一致，并解析宽高（JPEG / PNG / GIF / WebP 头，解析失败不阻断但宽高留空）；文件按扩展名白名单，`mime` 仅作元数据记录；下载时（预签名参数）统一 `application/octet-stream` + `Content-Disposition: attachment`（防 HTML / 脚本在浏览器执行）。
+- 配额：每用户日上传字节数（`im_user_usage_daily.uploaded_bytes`）与未绑定附件数（`attachment_count`）原子校验与递增，超限 429 `ATTACHMENT_QUOTA_EXCEEDED`。
+- 上传仍经 connect 中转（multipart 流式校验 → 写 OSS `PutObject` → 落库 `im_attachments`），**不做客户端直传 OSS**：类型嗅探 / 宽高解析 / SHA-256 / 配额 / 成员资格与禁言校验 / 孤儿清理集中在 connect，避免直传绕过校验或产生未登记对象。
+- 落对象成功后插 `im_attachments`（`status=uploaded`，`conversation_id` 已绑定）；DB 写入失败尽力删除已上传 OSS 对象；返回元数据（不含 `object_key` 等服务端存储细节）：`{id, fileName, mime, sizeBytes, width?, height?, sha256}`。
+
+**下载（鉴权换取预签名 URL，直连 OSS）**：`GET /api/v1/im/attachments/{attachmentId}`，Bearer 用户令牌。
+
+- 该端点保留为**鉴权换签名接口**，不代理二进制流量：鉴权通过后返回短时效预签名 GET URL，JSON：`{url, expiresAt, fileName, mime, sizeBytes, sha256}`。
+- 鉴权：附件存在且 `status ∈ uploaded/bound`（`deleted` 与不存在均 404 `ATTACHMENT_NOT_FOUND`，避免泄露存在性）；请求者是该会话 `conversation_members.status='active'` 成员，或为上传者本人（可预览自己刚上传未发送的附件）；否则 403 `NOT_CONVERSATION_MEMBER`。被移出群聊后不可再换取历史附件 URL（与微信一致），但已落盘到本地的附件不受影响。
+- 预签名参数：TTL 默认 300s（`KEPCUP_CONNECT_ATTACHMENT_DOWNLOAD_URL_TTL`，可配 30s–3600s）；签名带 `response-content-disposition`（图片 `inline; filename*=UTF-8''...`，其它文件强制 `attachment`，防 HTML / 脚本在浏览器执行）与 `response-content-type`（图片为校验后的 mime，其它文件 `application/octet-stream`）；`expiresAt = 签发时间 + TTL`（ISO 8601）。
+- 客户端拿到 URL 后**直连 OSS 下载**（支持 `Range` 续传，下载完成后校验 `sizeBytes` 与 `sha256`）；URL 过期（OSS 403）时重新调用本接口换取新 URL 续传。connect 不代理下载二进制流量。
+- 安全边界：非成员 / 已撤回 / 已下架 / 已删除仍由本接口签发前返回 403/404；OSS Bucket 私有读写、对象不公开，已签发 URL 的泄露窗口 = TTL；撤回 / 下架后不再签发新 URL，已签发的 URL 最迟在 TTL 内失效（如需即时失效，后续在 OSS 侧删除对象或改 ACL）。
+- 管理端：`GET /api/v1/admin/im/attachments/{attachmentId}` 同样经鉴权换取预签名 URL（响应结构同上），写审计 `admin.im_attachment_downloaded`（metadata 记录 attachmentId / conversationId / messageId / urlExpiresAt）；消息详情返回附件元数据。
+
+**消息引用与清理**
+
+- `POST .../messages` 发 `image` / `file` 消息时体带 `attachmentId`：校验附件存在、属于同一会话、`uploader_user_id` 为发送者、`status=uploaded`（幂等重试同一 `clientMessageId` 返回既有消息，不重复绑定）；同事务将附件置 `bound`、回填 `message_id`，消息写 `attachment_id`；`attachmentId` 已被其它消息绑定返回 409 `ATTACHMENT_ALREADY_BOUND`。
+- 撤回 / 管理员下架 / 审核拒绝时：附件行置 `deleted`，后续换取下载 URL 404；OSS 对象由 `jobs purges` 异步物理删除（先删对象成功再删行，失败下轮重试）。
+- 孤儿清理（`jobs purges` 新增）：删除 `status='uploaded'` 且 `created_at < now - ATTACHMENT_ORPHAN_TTL` 的附件；删除 `status='deleted'` 超过 24h 的行与对象。
+- 审核：一期文本审核覆盖 text 正文与 image / file 的 caption 文案，图片 / 文件内容靠举报人工处置；`moderation.Provider` 预留可选 `CheckImage`（后续按需接入自建审核服务）。
+
+**错误码（附件）**：`ATTACHMENT_TOO_LARGE`（413）、`ATTACHMENT_TYPE_NOT_ALLOWED`（415）、`ATTACHMENT_QUOTA_EXCEEDED`（429，`details.quota` / `resetAt`）、`ATTACHMENT_NOT_FOUND`（404）、`ATTACHMENT_ALREADY_BOUND`（409）、`ATTACHMENT_STORE_UNAVAILABLE`（503）。
+
+### 11.4 契约（`packages/shared/src/connect/openapi.yaml`）
+
+同步链路不变：改权威源 → 宿主 `generated/openapi.ts` → `apps/connect/scripts/sync-openapi.sh`（副本 + oapi-codegen）→ Web `check:api` 更新 `schema.d.ts`。新增 tag `IM`（用户侧）并扩展 `Admin` tag；`authMiddleware` 强制 Bearer 路径加入 `/api/v1/im` 前缀，`adminMiddleware` 覆盖 `/api/v1/admin/im`；沿用 `{code, message, details}` 错误结构与 401/403/404/409/413/415/429/503 通用响应。
+
+**用户侧 API（Bearer 用户令牌）**
+
+| 方法 路径 | operationId | 请求 / 响应要点与错误码 |
+| --- | --- | --- |
+| `POST /api/v1/im/conversations` | `createConversation` | 体 `{type: direct\|group, targetUserId?, title?, memberUserIds?}`；direct 幂等（已存在返回 200 + `created=false`，新建 201）；group 需 title（1–64 字符）且成员 ≤ 上限；返回会话摘要。错误 400 `INVALID_REQUEST`、403 `IM_MUTED`(`details.muteUntil`) / `IM_BANNED` / `IM_GROUP_DISABLED` / `TARGET_RESTRICTED`、404 `USER_NOT_FOUND`、429 `IM_RATE_LIMITED` / `IM_QUOTA_EXCEEDED` |
+| `GET /api/v1/im/conversations` | `listConversations` | 键集分页（`last_message_at DESC, id DESC`），`cursor` / `limit`（默认 20，1–100）；项含 `type` / `title` / `lastMessage` 摘要 / `lastSeq` / `lastReadSeq` / `unreadCount` / `mutedUntil` / `status` |
+| `GET /api/v1/im/conversations/{conversationId}` | `getConversation` | 会话详情 + active 成员（`role` / `lastReadSeq`；不返回手机号等敏感字段）；非成员 403 `NOT_CONVERSATION_MEMBER`，不存在 404 `CONVERSATION_NOT_FOUND` |
+| `PATCH /api/v1/im/conversations/{conversationId}` | `updateConversation` | 群聊改 `title`（1–64）/ `avatarUrl` / `announcement`（≤500，可置空）（owner / admin），写对应 system 消息；1:1 与 official 不允许（400 `INVALID_REQUEST` / 403 `NOT_GROUP_ADMIN`） |
+| `DELETE /api/v1/im/conversations/{conversationId}` | `leaveConversation` | 退出群聊（1:1 不可退，400）；owner 退出自动转给最早加入的 active 成员（写 `owner_transferred` + `member_left` system 消息），无其他成员则会话 `dissolved` |
+| `POST /api/v1/im/conversations/{conversationId}/members` | `addConversationMembers` | 体 `{userIds[]}`；owner / admin；超上限 409 `CONVERSATION_FULL`；拉入被封禁用户 403 `TARGET_RESTRICTED`；成功写 `member_joined` system 消息 |
+| `DELETE /api/v1/im/conversations/{conversationId}/members/{userId}` | `removeConversationMember` | owner / admin 移除成员（不能移除 owner；成员可移除自己，owner 需先转让）；写 `member_removed` system 消息与 `conversation.member_changed` 事件 |
+| `PUT /api/v1/im/conversations/{conversationId}/members/{userId}/role` | `updateConversationMemberRole` | 体 `{role: owner\|admin\|member}`；owner 可任命 / 撤销 admin、转让 owner（原 owner 同事务降为 member）；admin 不可调角色；非法 400 `INVALID_REQUEST`、非群主 403 `NOT_GROUP_OWNER`、目标非成员 404；写 `role_changed` / `owner_transferred` system 消息 |
+| `POST /api/v1/im/conversations/{conversationId}/attachments` | `uploadImAttachment` | `multipart/form-data` 字段 `file`；返回 201 `Attachment` 元数据 `{id, fileName, mime, sizeBytes, width?, height?, sha256}`；错误 413 `ATTACHMENT_TOO_LARGE`、415 `ATTACHMENT_TYPE_NOT_ALLOWED`、429 `ATTACHMENT_QUOTA_EXCEEDED` / `IM_RATE_LIMITED`、403 `NOT_CONVERSATION_MEMBER` / `IM_MUTED` / `IM_BANNED`、409 `CONVERSATION_DISSOLVED`、503 `ATTACHMENT_STORE_UNAVAILABLE` / `IM_DISABLED` |
+| `GET /api/v1/im/attachments/{attachmentId}` | `downloadImAttachment` | 鉴权换取短时效预签名下载 URL（不代理二进制）：会话 active 成员或上传者本人；返回 200 `ImAttachmentDownloadUrl {url, expiresAt, fileName, mime, sizeBytes, sha256}`（TTL 默认 300s，客户端凭 URL 直连 OSS 下载，过期后重新换取）；错误 404 `ATTACHMENT_NOT_FOUND`、403 `NOT_CONVERSATION_MEMBER`、503 `ATTACHMENT_STORE_UNAVAILABLE` |
+| `POST /api/v1/im/conversations/{conversationId}/messages` | `sendMessage` | 体 `{clientMessageId (uuid, 幂等), messageType?: text\|image\|file（默认 text，不可为 system）, text?, attachmentId?, replyToId?}`；text 消息 `text` 1–2000 字符；image/file 必带 `attachmentId`，`text` 可作 caption（≤500 字符）；成功 201 `Message`（重复 `clientMessageId` 返回既有消息 200；`Message` 含 `attachment?` 元数据）；发送前审核；错误 400 `INVALID_REQUEST` / `MESSAGE_BLOCKED`(`details.labels` / `recordId`)、403 `IM_MUTED` / `IM_BANNED` / `NOT_CONVERSATION_MEMBER`、409 `CONVERSATION_DISSOLVED` / `ATTACHMENT_ALREADY_BOUND`、429 `IM_RATE_LIMITED`(`Retry-After` + `details.retryAfterSec`) / `IM_QUOTA_EXCEEDED`、503 `IM_DISABLED` |
+| `GET /api/v1/im/conversations/{conversationId}/messages` | `listMessages` | `beforeSeq` / `afterSeq` 二选一（都缺按最新）+ `limit`（默认 50，1–100）；按 seq 返回（消息含 `attachment?` 元数据）；普通用户看不到 `audit_status='blocked'` 与已删除正文 |
+| `POST /api/v1/im/conversations/{conversationId}/messages/{messageId}/recall` | `recallMessage` | 发送者 2 分钟内（可配）撤回：保留行、清空正文、写 `recalled_at`、发 `message.recalled` 事件；超时 409 `RECALL_WINDOW_EXPIRED` |
+| `POST /api/v1/im/conversations/{conversationId}/read` | `markConversationRead` | 体 `{seq}`；`last_read_seq = GREATEST(last_read_seq, seq)` 且不超过会话 `lastSeq`；向本人账号发 `conversation.read` 事件（多端同步）；204 |
+| `GET /api/v1/im/sync` | `syncImEvents` | `cursor`（缺省只返回当前游标与空事件） + `limit`（默认 100，1–200）；返回 `{events[], cursor, hasMore, resyncRequired}`，事件按 `seq` 升序；`cursor` 早于事件保留期下限时 `resyncRequired=true`（客户端回退会话列表 + 消息分页全量重建） |
+| `POST /api/v1/im/reports` | `createReport` | 体 `{messageId, category, description?}`；只能举报自己可见的消息；重复待处理 409 `REPORT_DUPLICATE`；201 返回举报 id 与状态 |
+| `GET /api/v1/im/reports/{reportId}` | `getMyReport` | 仅举报人本人可查（否则 404）；返回状态与结论（不含内部备注） |
+| `PUT /api/v1/me/devices/{deviceId}/push-token` | `updatePushToken` | 体 `{token}`；设备须属于当前用户且未吊销；一个 token 只绑一台活跃设备（同事务清旧绑定）；204；错误 400 `INVALID_REQUEST`、404 `NOT_FOUND` |
+
+**管理侧 API（Bearer 管理端令牌，写操作带 IP / UA 审计）**
+
+| 方法 路径 | operationId | 请求 / 响应要点 |
+| --- | --- | --- |
+| `GET /api/v1/admin/im/conversations` | `adminListImConversations` | 过滤 `query`（会话 id / title）、`type`、`status`；游标分页（默认 20，1–100） |
+| `GET /api/v1/admin/im/conversations/{conversationId}` | `adminGetImConversation` | 会话 + 成员 + 最近 N 条消息 + 状态；不存在 404 |
+| `GET /api/v1/admin/im/messages` | `adminListImMessages` | 过滤 `conversationId`、`senderUserId`、`auditStatus`、`query`（正文 ILIKE，转义同 `adminListUsers`）、`from` / `to`、游标分页 |
+| `GET /api/v1/admin/im/messages/{messageId}` | `adminGetImMessage` | 消息详情（含附件元数据）+ 审核记录 + 关联举报数 |
+| `DELETE /api/v1/admin/im/messages/{messageId}` | `adminDeleteImMessage` | 体 `{reason}`；软删（`deleted_at`）+ 关联附件置 `deleted` + `message.recalled` 事件 + 审计 `admin.im_message_deleted`（metadata 不含正文） |
+| `GET /api/v1/admin/im/attachments/{attachmentId}` | `adminDownloadImAttachment` | 运维查看 / 下载附件：同样换取短时效预签名 URL（响应结构同上），写审计 `admin.im_attachment_downloaded`（metadata 记 attachmentId / conversationId / messageId / urlExpiresAt）；不存在或已删 404 `ATTACHMENT_NOT_FOUND`、503 `ATTACHMENT_STORE_UNAVAILABLE` |
+| `GET /api/v1/admin/im/reports`、`GET .../{reportId}` | `adminListImReports` / `adminGetImReport` | 过滤 `status` / `category` / `targetUserId` / 时间；详情含 `message_snapshot` 与审核记录 |
+| `POST /api/v1/admin/im/reports/{reportId}/resolve` | `adminResolveImReport` | 体 `{result: action_taken\|dismissed, note, deleteMessage?, restriction?: {muteMinutes? \| ban?: {until?}}}`；单事务完成状态、可选下架、可选限制、审计 `admin.im_report_resolved`；已终结 409 `REPORT_ALREADY_RESOLVED` |
+| `GET /api/v1/admin/im/moderation-records` | `adminListImModerationRecords` | 过滤 `decision` / `provider` / `messageId` / `conversationId` / 时间；游标分页 |
+| `GET /api/v1/admin/im/restrictions` | `adminListImRestrictions` | 当前与历史限制（含用户显示名、脱敏手机号）；过滤 `active` / `userId` |
+| `POST /api/v1/admin/im/users/{userId}/mute`、`DELETE .../mute` | `adminMuteImUser` / `adminUnmuteImUser` | 禁言体 `{durationMinutes (1–43200), reason}` → 写 `mute_until`；解除幂等 204 |
+| `POST /api/v1/admin/im/users/{userId}/ban`、`DELETE .../ban` | `adminBanImUser` / `adminUnbanImUser` | 封禁体 `{reason, until?}`（缺省永久）；解除幂等 204 |
+| `GET /api/v1/admin/im/official-accounts`、`POST`、`PATCH .../{officialAccountId}` | `adminListImOfficialAccounts` / `adminCreateImOfficialAccount` / `adminUpdateImOfficialAccount` | 列表 / 创建（name 唯一）/ 更新（名称、头像、描述、启停） |
+| `POST /api/v1/admin/im/official-accounts/{officialAccountId}/messages` | `adminSendImOfficialMessage` | 体 `{targetUserIds[] (1–500), text}`；逐目标懒建 official 会话并写入官方消息、扇出事件、推送；返回逐目标结果；受 `im.official_messaging_enabled` 约束；账号停用 403 `OFFICIAL_ACCOUNT_DISABLED` |
+| `GET /api/v1/admin/im/settings`、`PATCH .../settings` | `adminGetImSettings` / `adminUpdateImSettings` | 返回生效值 + 来源（env / db）；PATCH 写 `im_settings` 覆盖并审计 `admin.im_settings_updated` |
+
+错误码统一：`INVALID_REQUEST` / `UNAUTHORIZED` / `NOT_FOUND` / `ADMIN_RATE_LIMITED`（沿用）；新增 `IM_DISABLED`（503）、`IM_MUTED` / `IM_BANNED` / `TARGET_RESTRICTED` / `NOT_CONVERSATION_MEMBER` / `NOT_GROUP_ADMIN` / `NOT_GROUP_OWNER`（403）、`CONVERSATION_NOT_FOUND` / `REPORT_NOT_FOUND` / `ATTACHMENT_NOT_FOUND`（404）、`CONVERSATION_FULL` / `CONVERSATION_DISSOLVED` / `RECALL_WINDOW_EXPIRED` / `REPORT_DUPLICATE` / `REPORT_ALREADY_RESOLVED` / `ATTACHMENT_ALREADY_BOUND`（409）、`MESSAGE_BLOCKED`（400）、`IM_RATE_LIMITED` / `IM_QUOTA_EXCEEDED` / `ATTACHMENT_QUOTA_EXCEEDED`（429）、`IM_GROUP_DISABLED`（403）、`ATTACHMENT_TOO_LARGE`（413）、`ATTACHMENT_TYPE_NOT_ALLOWED`（415）、`ATTACHMENT_STORE_UNAVAILABLE`（503）。
+
+### 11.5 实时（Centrifugo）
+
+**部署环境**：当前本地 dev 用 `deploy/docker-compose.yml` 起 `centrifugo/centrifugo:v6` 调试（含 HTTP API key）；生产计划部署在阿里云轻量应用主机（单机）上，Centrifugo 配置与 `KEPCUP_CONNECT_CENTRIFUGO_HTTP_API_URL` / `_HTTP_API_KEY` 仍走部署环境变量注入，不引入额外托管服务。
+
+**频道与连接令牌**
+
+- 频道命名：只用个人频道 `user:{userId}`（阶段 1 既有命名），不建按会话的频道——群聊事件扇出到成员各自个人频道，避免 token 订阅列表随群数量膨胀；群成员上限（默认 200）使扇出可控。
+- 订阅声明字段：Centrifugo v6 推荐 `subs`（如 `subs: {"user:{userId}": {}}`），`channels` 为旧字段；步骤 5 用真实 Centrifugo v6 进程联调确认后定稿（`Claims` 同时支持 `subs` 与 `channels` 解析，单测覆盖两字段；对外契约为 connect token 不透明串，切换不影响客户端）。
+- 阶段 1 遗留 `device_id` 落地：
+  - `POST /api/v1/realtime/token` 的 `deviceId` 仍为可选（兼容阶段 1），但**IM 订阅要求 token 带 `device_id`**；无 `device_id` 的 token 不能通过 IM 提示频道订阅校验（fail-closed）。
+  - 订阅校验：connect token 增加 `sv`（`users.security_version`）与 `sid`（`sessions.id`）claim（阶段 2 扩展，`Issuer` 签发时写入）；Centrifugo 配置 `proxy_subscribe`（或 `connect_proxy`）回调 connect 的新内部端点 `POST /internal/centrifugo/subscribe-check`（共享密钥鉴权，不入 OpenAPI 公开契约），核对：① 频道归属 `sub`（只允许 `user:{sub}`）；② token 的 `device_id` 对应设备属于该用户且 `revoked_at IS NULL`；③ 用户 `status='active'` 且当前 `security_version` 等于 `sv`；④ `sid` 对应会话 `status='active'` 且未过期。拒绝即拒绝订阅。
+  - 设备级吊销即时生效：`DELETE /api/v1/me/devices/{deviceId}`、`DELETE /api/v1/me/sessions/{sessionId}`、`POST /admin/users/{userId}/revoke-sessions`、账号 `suspended` 时，除现有 DB 吊销外，若配置了 Centrifugo HTTP API（`KEPCUP_CONNECT_CENTRIFUGO_HTTP_API_URL` + `_HTTP_API_KEY`）调用 `disconnect` 断开该用户连接；未配置时靠订阅校验 DB 查询与短 TTL（1h）令牌兜底。
+
+**消息投递流程**（权威状态在 PG，Centrifugo 只发提示）
+
+1. `POST /api/v1/im/conversations/{id}/messages` → Bearer 鉴权（阶段 1 已校验会话 / 设备 / `sv` / `users.status`）→ IM 服务：`im.enabled` 开关 → 成员与权限 → 禁言 / 封禁 → 限流与日配额 → 长度校验与发送前审核。
+2. 同一 PG 事务：会话 `last_seq` 递增 → 插入 `im_messages` → 为全部 active 成员（含发送者账号）按 `user_id` 升序分配 `im_user_events` 序号并插入事件 → COMMIT。
+3. 提交后 best-effort（`context.WithoutCancel` + 短超时，失败只记日志，不影响响应）：向各成员 `user:{id}` 发布 Centrifugo 消息 `{"type":"sync","cursor":<该用户最新 seq>}`（配置了 HTTP API 时）；写 `im_push_jobs`（跳过发送者发起设备、无 `push_token` 或已吊销设备）；若启用发送后审核则异步执行。
+4. 客户端收到提示后调 `GET /api/v1/im/sync?cursor=` 增量拉取；没有提示时在前台 / 重连 / 定时兜底拉取（Centrifugo 不可用时 IM 仍可用，只是降级为轮询）。
+5. 提示 payload 不含消息正文（仅 cursor），正文只经 API 拉取，避免正文经过实时通道与第三方推送服务留存。
+
+### 11.6 多端同步与已读位
+
+- **每账号单调游标**：`im_user_cursors.last_seq` 为账号级严格递增序号，分配与 `im_user_events` 插入同事务；事件对所有 active 成员扇出（含发送者本人账号，供同账号其它设备同步；事件 payload 带 `senderDeviceId`，发起设备可按 message id 去重）。
+- **增量拉取**：`GET /api/v1/im/sync?cursor=N&limit=100` 返回 `seq > N` 的事件（升序）与下一 `cursor`（无更多时为当前最大序号）；`cursor` 缺省只回当前游标与空事件——新设备历史通过会话列表 + 消息分页拉取，不重放全量事件。事件保留 `IM_EVENT_RETENTION`（默认 30 天）；`cursor` 早于保留期下限时返回 `resyncRequired=true`（客户端回退「会话列表 + 每会话最近消息」全量重建）。消息类事件 payload 含消息快照（含 `messageType` 与附件元数据摘要，不含二进制），客户端无需再拉详情即可展示占位。
+- **两套序号**：`im_messages.seq`（会话内）与 `im_user_events.seq`（账号内）互不混用，客户端各自维护；一致性以 `im_messages` 为准，事件 payload 尽量放完整消息 / 会话快照，减少额外查询。
+- **已读回执**：只做成员级已读位（`im_conversation_members.last_read_seq`）。`POST /read {seq}` 单调推进（`GREATEST`，不超过会话 `lastSeq`），并向本人账号发 `conversation.read` 事件同步其它设备；会话列表 `unreadCount = GREATEST(last_seq - last_read_seq, 0)`。不做群聊逐条已读 / 「谁已读」列表（后续按需）；1:1 会话详情可返回对方 `lastReadSeq` 作为已读回执。
+
+### 11.7 离线推送（APNs）
+
+- **Provider 接口**（`internal/push`）：`type Provider interface { Name() string; Send(ctx, Notification) error }`；`Notification{DeviceToken, Platform, Title, Body, Badge, CollapseID, ThreadID, Payload map[string]any}`；哨兵错误 `ErrUnregistered`（APNs 410 / BadDeviceToken / Unregistered → 清除 `devices.push_token` 并丢弃任务）。
+- **实现**：`noop`（默认，只记 debug 日志）+ `apns`（HTTP/2 + ES256 JWT：p8 私钥、Key ID、Team ID、topic=bundle id、`production|sandbox`；可注入 `http.Client` / 端点用于单测，与 `internal/oauth` 的 Apple p8 实现同思路）。构造期缺凭据即报错（fail-closed）。
+- **配置**：`KEPCUP_CONNECT_PUSH_PROVIDER=none|apns`（默认 `none`）；`KEPCUP_CONNECT_APNS_KEY_ID` / `_TEAM_ID` / `_PRIVATE_KEY_PATH` / `_TOPIC` / `_ENVIRONMENT`（默认 production）/ `_ENDPOINT`（可选，测试 / 私有代理覆写）；`KEPCUP_CONNECT_PUSH_PREVIEW`（默认 `false`，推送只带「你收到一条新消息」，payload 仅含 `conversationId` / `messageId` / `cursor` 供点击跳转；为 `true` 时摘要截断并脱敏）；`KEPCUP_CONNECT_PUSH_WORKER_ENABLED`（默认 true）、`KEPCUP_CONNECT_PUSH_MAX_ATTEMPTS`（默认 5）。
+- **无凭据时禁用降级**：`PUSH_PROVIDER=none`（或未配置）时启动不报错、不写 `im_push_jobs`，IM 离线仅靠实时 + 拉取；`PUSH_PROVIDER=apns` 时四项凭据缺失在 `ValidateForServe` / 构造期直接报错。
+- **投递**：消息提交后为每个接收者（排除发送者发起设备；群聊为其他成员）的活跃且带 `push_token` 的设备写 `im_push_jobs`（`system` 消息默认不写）；worker 每 2 秒批量取 `status='pending' AND next_attempt_at <= now()`（`FOR UPDATE SKIP LOCKED`，批 100），成功置 `sent`，失败按指数退避（2^n 秒）重试到 `PUSH_MAX_ATTEMPTS`，超限置 `failed`；`ErrUnregistered` 置 `dropped` 并清空该设备 `push_token`。已终态记录保留 24h 由 `jobs purges` 清理。
+- **附件消息的推送文案**：`PUSH_PREVIEW=false`（默认）统一「你收到一条新消息」；为 `true` 时图片显示 `[图片]`、文件显示 `[文件] <fileName 截断/脱敏>`（不推送文件内容与图片 URL）。
+
+### 11.8 文本审核与举报
+
+- **审核 Provider**（`internal/moderation`）：`type Provider interface { Name() string; Check(ctx, Input) (Result, error) }`；`Input{Text, SenderUserID, ConversationID, MessageID}`；`Result{Decision pass|review|block, Labels []string, Reason string, Raw jsonb}`。
+- **默认本地规则**（`local`）：关键词 / 正则规则集，配置 `KEPCUP_CONNECT_MODERATION_LOCAL_KEYWORDS`（逗号分隔）或 `_KEYWORDS_FILE`（每行 `动作:词`，动作 pass/review/block，默认 block）；文本先归一化（全角转半角、大小写折叠、去空白 / 变体符号）再匹配。命中 `review` 的消息可见但进审核记录待复核，命中 `block` 直接拦截。默认内置一组基础占位规则，上线前由运营配置并复核。
+- **不使用阿里云内容安全（2026-12-29 已确认）**：不做 `aliyun` 适配器；`KEPCUP_CONNECT_MODERATION_PROVIDER` 一期只实现 `local`（其它值构造期报错）。`moderation.Provider` 接口保持开放，未来按需接入自建审核服务；超时 `KEPCUP_CONNECT_MODERATION_TIMEOUT`（默认 3s）与调用失败降级开关 `KEPCUP_CONNECT_MODERATION_FAIL_OPEN`（默认 `true` 降级到本地规则并记 warn；设 `false` 则 503 `MODERATION_UNAVAILABLE`）保留供未来 provider 使用。
+- **发送前 / 发送后与处置**：
+  - 发送前（同步，开关 `im.moderation.pre_check_enabled`，默认开）：审核输入为 text 消息正文或 image/file 消息的 caption（无 caption 则不送审）；`block` → 不扇出，写 `im_messages`（`audit_status='blocked'`、`deleted_at` 置位，仅运维可见）、关联附件置 `deleted`，写 `im_moderation_records(phase=pre)`，返回 400 `MESSAGE_BLOCKED`（details 只给 labels / reason，不透出规则明细）；`review` / `pass` 正常发送，`review` 另记审核记录并标待复核。图片 / 文件内容审核一期不做，靠举报人工处置（`Provider` 预留可选 `CheckImage`）。
+  - 发送后（异步，可选）：对 `review`（或全量）消息复核；判定违规则置 `audit_status='rejected'`、软删、向成员发 `message.recalled` 事件（reason=audit），并写 `im_moderation_records(phase=post)`。
+  - 审核记录只存脱敏判定字段，不存凭据、不存 AccessKey / Secret；自动处罚本期不做（命中只拦截 / 标记，由举报处置或管理员操作）。
+- **举报状态机**：`pending`（用户提交，固化 `message_snapshot`）→ `reviewing`（管理端认领，可选）→ `action_taken` | `dismissed`（终态）；`pending` 可直接到终态。管理端 `POST /admin/im/reports/{id}/resolve` 在单事务内更新举报、可选下架消息（软删 + 事件）、可选禁言 / 封禁目标用户，并写审计 `admin.im_report_resolved`（metadata 含 reportId / result / 是否下架 / 限制类型，不含正文）。终态后重复处理 409 `REPORT_ALREADY_RESOLVED`。
+
+### 11.9 运营能力
+
+**禁言 / 封禁状态机**（账号级，`im_user_restrictions`）
+
+- 正常 → 禁言（`mute_until`，到期自动恢复）→ 正常（管理员解除）；正常 → 封禁（`banned_at`，`banned_until` 可空 = 永久，到期自动恢复）→ 正常（管理员解除）。禁言与封禁可并存，封禁优先。
+- 执行点：发消息、建会话、加成员、改群信息；读、`sync`、举报仍允许。错误 403 `IM_MUTED`（`details.muteUntil`）/ `IM_BANNED`（`details.bannedUntil`）/ `TARGET_RESTRICTED`（拉被封禁用户入群）。
+- 每次操作必须带 `reason`（≤500 字符），写 `audit_log`：`admin.im_user_muted` / `admin.im_user_unmuted` / `admin.im_user_banned` / `admin.im_user_unbanned`（metadata 含 userId / reason / until）。
+- IM 封禁不改 `users.status`；需同时禁止登录时管理员另行 `suspended` 账号（阶段 1 能力）。
+
+**官方账号**
+
+- `im_official_accounts` 为独立于 `users` 的官方身份（消息 `sender_type=official`，`sender_official_account_id`），只能经 `POST /api/v1/admin/im/official-accounts/{id}/messages` 由管理员发起。
+- 发送方式：给定 `targetUserIds`（1–500 / 次），为每个目标懒创建 `type=official` 会话（`direct_key = official:{accountId}:{userId}`），同样走会话 `last_seq`、`im_messages`、`im_user_events`、实时提示与推送；官方消息默认记审核记录但不拦截（`im.moderation.official_strict` 可切换为同样拦截）。不做官方群聊 / 频道、不做全员广播（后续按需另设计）。
+- 官方账号停用后历史会话可读，不可再发新消息（403 `OFFICIAL_ACCOUNT_DISABLED`）。
+
+**服务开关与配额**
+
+- 环境变量默认（`KEPCUP_CONNECT_IM_*`，`internal/config` 校验为正数 / 合法时长）：`IM_ENABLED`（默认 `false`，上线时显式打开，或 DB 开关覆盖）、`IM_MAX_GROUP_MEMBERS`（200）、`IM_MESSAGE_MAX_LENGTH`（2000）、`IM_SEND_RATE_PER_MINUTE`（30）、`IM_SEND_RATE_PER_HOUR`（500）、`IM_DAILY_MESSAGE_LIMIT`（2000）、`IM_GROUP_CREATE_PER_DAY`（10）、`IM_RECALL_WINDOW`（2m）、`IM_SYNC_LIMIT_DEFAULT`（100）/ `IM_SYNC_LIMIT_MAX`（200）、`IM_HISTORY_LIMIT_MAX`（100）、`IM_EVENT_RETENTION`（720h = 30 天）、`IM_OFFICIAL_MAX_TARGETS`（500）；附件配置见 §11.3（`KEPCUP_CONNECT_ATTACHMENT_*`）；另新增 `KEPCUP_CONNECT_CENTRIFUGO_HTTP_API_URL` / `_HTTP_API_KEY`（可选，未配置时实时提示降级为轮询）。
+- 运行期覆盖（`im_settings`，管理端 `/admin/im/settings`）：`im.enabled`、`im.group_create_enabled`、`im.official_messaging_enabled`、`im.push_enabled`、`im.moderation.pre_check_enabled`、`im.quota.*`；生效值 = DB 覆盖 ?? env 默认，5 秒缓存；写审计 `admin.im_settings_updated`。`im.enabled=false` 时用户侧 IM API 统一 503 `IM_DISABLED`（管理端查询与开关仍可用）。
+- 限流实现：分钟 / 小时级用进程内固定窗口（与 §8.3 管理端一致，单实例；多实例需共享存储）；日配额用 `im_user_usage_daily` 事务内原子递增；超限 429 `IM_RATE_LIMITED`（`Retry-After` + `details.retryAfterSec`）或 `IM_QUOTA_EXCEEDED`（`details.quota` / `resetAt`）。
+
+**清理策略（扩展 `jobs purges`）**
+
+- 既有 5 张表逻辑不变（`--retention` 默认 24h、下限 24h）。
+- 新增 `admin_sessions`：按 `expires_at < now - retention` 分批删除（阶段 1 遗留项，随 `--retention` 清理）。
+- 新增 `audit_log`：单独保留期 `--audit-retention`（默认 180 天，下限 30 天；不随 24h `--retention` 清空）；按 `created_at`（走 0013 索引）分批删除。
+- 新增 IM 表：`im_user_events`（`created_at < now - IM_EVENT_RETENTION`，默认 30 天）、`im_push_jobs`（终态且 `created_at < now - 24h`）、`im_moderation_records`（按 `audit-retention`）、`im_user_usage_daily`（`day < current_date - 90` 可选）、`im_attachments`（未绑定孤儿超 `ATTACHMENT_ORPHAN_TTL`（默认 24h）、`status='deleted'` 超 24h：先删 OSS 对象（`local` 删本地文件）成功再删行，失败下轮重试）；`im_messages` / `im_reports` 默认不清理（留证，后续按合规策略定）。
+
+**审计动作**（`audit_log`，`actor_type=admin`，带 IP / UA，metadata 不含消息正文与令牌）：`admin.im_message_deleted`、`admin.im_attachment_downloaded`、`admin.im_report_resolved`、`admin.im_user_muted` / `unmuted` / `banned` / `unbanned`、`admin.im_official_account_created` / `updated`、`admin.im_official_message_sent`、`admin.im_settings_updated`；用户侧 `im.report_created`（`actor_type=user`）、`im.message_blocked`（`actor_type=user` / `system`，只记 messageId / labels，不记正文）。消息本体存 `im_messages`，不逐条写 `audit_log`。
+
+### 11.10 Web Console 运营页（`apps/connect/web`）
+
+沿用 React 19 + `@astryxdesign/core` + React Router 7 + `src/api` 瘦客户端与 `schema.d.ts`（`npm run check:api`）、明暗主题、`AbortController` + 序号防竞态、确认弹窗、游标分页、移动端抽屉；只使用管理端令牌。
+
+| 路由 | 页面 | 能力（对应 API） |
+| --- | --- | --- |
+| `/im/conversations`、`/im/conversations/:conversationId` | 会话查询 | 列表（类型 / 状态 / 关键词过滤）与详情（成员与角色、公告、最近消息含 system 消息、状态、跳转消息查询） |
+| `/im/messages` | 消息查询 | 按会话 / 发送者 / 消息类型（text/image/file/system）/ 审核状态 / 时间 / 正文关键词过滤；详情；下架（原因 + 确认弹窗）；附件消息展示附件元数据，经管理端换取预签名 URL 后直连 OSS 查看 / 下载并记审计 |
+| `/im/reports`、`/im/reports/:reportId` | 举报审核 | 队列（状态 / 分类过滤）；消息快照、举报人与被举报人；处置（`action_taken` / `dismissed`，可勾选删除消息、禁言时长、封禁与备注） |
+| `/im/moderation` | 审核记录 | `adminListImModerationRecords` 过滤（decision / provider / 会话 / 时间）与详情 |
+| `/im/restrictions` | 禁言与封禁 | 当前与历史限制列表；从用户详情或举报处置跳转；解除操作 |
+| `/im/official` | 官方账号 | 列表 / 创建 / 编辑 / 启停；按用户列表发官方消息（目标、正文、确认与逐目标结果） |
+| `/im/settings` | 服务开关与配额 | 生效值（标注 env / db 来源）、开关切换与配额覆盖表单、保存确认 |
+| `/admin/users/:userId`（扩展） | 用户详情 | 新增「IM 限制」区块：当前禁言 / 封禁状态、快捷禁言 / 解禁 / 封禁 / 解封（写原因） |
+
+- 左栏导航新增「IM 运营」分组（会话 / 消息 / 举报 / 审核记录 / 禁言与封禁 / 官方账号 / IM 设置）；沿用 `AppShellLayout` 分组与 ⌘K 搜索。
+- 不新增聊天界面、不以普通用户身份调用 `/api/v1/im/*`；所有写操作走确认弹窗并展示结果。
+
+### 11.11 客户端本地存储与同步（KepCup 客户端约定，宿主仓实施）
+
+> 客户端代码在宿主仓（`apps/desktop` / `apps/mobile` + 共享包），不在 `apps/connect`；本节只定本地存储结构、缓存与同步协议、发送 / 接收 / 附件下载约定，聊天 UI 交互细则另出设计。
+
+**存储布局与账号隔离**
+
+- 应用数据目录下按账号隔离：`<appData>/kepcup-chat/<userId>/`（桌面端 Electron `app.getPath('userData')`，移动端沙盒应用数据目录），其下：
+  - `chat.db`（SQLite + SQLCipher 加密，WAL 模式，`foreign_keys=ON`，`user_version` 管理 schema 版本；`chat.db` 明文不落盘，首次创建即加密）；
+  - `attachments/<yyyy>/<MM>/<attachmentId>.<ext>`（图片 / 文件原文件，扩展名取自服务端 `fileName` 并白名单化，无扩展名则省略）。
+- **本地 SQLite 必须加密（2026-12-29 用户已确认）**：使用 SQLCipher 4 / SQLite3 Multiple Ciphers 兼容的加密实现（具体依赖在步骤 6 选定，需覆盖桌面 Electron 与 iOS / Android）；每账号一个 32 字节随机库密钥，打开库必带 `PRAGMA key`，WAL / 临时文件同样加密（不留明文 `chat.db-wal` / `chat.db-shm`）；密钥由操作系统安全存储保管（桌面 Electron `safeStorage` / iOS Keychain / Android Keystore），不以明文落盘、不进日志；迁移 / 升级沿用同一密钥；「清除本地聊天记录」时连密钥一起删除，下次登录重新生成新库。
+- SQLite 只存文本、元数据与附件**相对路径**（相对账号目录，不存绝对路径，避免路径迁移 / 沙盒容器变化失效）；**不存 BLOB / 图片 / 文件二进制**（2026-12-29 用户明确要求）。
+- 账号间物理隔离：切换账号只打开对应 `userId` 目录的库与附件目录，不跨库查询；**退出登录不清理本地聊天数据（2026-12-29 用户已确认）**：保留该账号本地缓存（重新登录同账号复用），退出仅清除内存态与令牌（令牌仍由主进程 `safeStorage` 保管，沿用桌面端现有实现）；设置提供手动「清除本地聊天记录」（删该账号目录下 `chat.db*`、`attachments/`，并删除安全存储中的库密钥）。本地库文件权限 0600、目录 0700。
+- 若重装 / 清数据 / 库损坏：丢弃目录并删除安全存储中的库密钥即可，重新登录后生成新密钥与新库并从服务端重建（见下「接收与同步」）。
+
+**SQLite 表设计草案**（字段可按实现微调，约束与索引保留）
+
+| 表 | 关键字段 | 约束 / 索引 | 说明 |
+| --- | --- | --- | --- |
+| `local_meta` | `key text PK`, `value text`, `updated_at` | — | `schema_version`、`user_id`、`account_cursor`（账号级 `im_user_events.seq`）、`last_sync_at` |
+| `conversations` | `conversation_id text PK`, `type`, `title`, `avatar_url`, `owner_user_id`, `announcement`, `status`, `last_seq`, `last_message_at`, `last_message_id`, `last_read_seq`, `unread_count`, `muted_until`, `synced_seq`, `updated_at` | 索引 `(last_message_at DESC)`、`(status)` | 会话列表与未读数；`synced_seq` 为该会话最近一次消息分页 / 增量拉取到的 `im_messages.seq` |
+| `members` | `conversation_id`, `user_id`, `role`, `status`, `last_read_seq`, `joined_at` | PK `(conversation_id, user_id)` | 成员快照（用于展示昵称 / 头像，只存非敏感字段） |
+| `messages` | `local_id text PK`（客户端生成 UUID）, `message_id text UNIQUE`（服务端 id，发送中 / 失败为空）, `client_msg_id text`, `conversation_id`, `seq integer`（服务端会话内序号，回执前为空）, `sender_type`, `sender_user_id`, `sender_official_account_id`, `message_type` ∈ text/image/file/system, `body text`, `payload_json text`（system 事件）, `reply_to_id`, `attachment_id`, `status` ∈ pending/sending/sent/failed, `error_code`, `created_at_client`, `created_at_server`, `recalled_at`, `deleted_at`, `updated_at` | 唯一部分索引 `(conversation_id, seq) WHERE seq IS NOT NULL`；唯一部分索引 `(sender_user_id, client_msg_id) WHERE client_msg_id IS NOT NULL`；索引 `(conversation_id, seq DESC)`、`(conversation_id, created_at_client DESC)`、`(status) WHERE status IN ('pending','sending','failed')` | 本地权威缓存；`message_id` 用于服务端 upsert 去重，`client_msg_id` 用于发送幂等与回执关联；`status` 只有本账号发出的消息会处于 pending/sending/failed |
+| `attachments` | `attachment_id text PK`, `conversation_id`, `message_id`, `file_name`, `mime`, `size_bytes`, `width`, `height`, `sha256`, `remote_status` ∈ none/uploading/uploaded/failed, `local_status` ∈ none/downloading/ready/failed, `local_rel_path`（相对 `<userId>/`）, `downloaded_bytes`, `last_access_at`, `created_at` | 索引 `(conversation_id)`、`(local_status, last_access_at)` | 上传 / 下载状态与本地路径；`local_status=ready` 才把 `local_rel_path` 交给 UI 展示；不存二进制 |
+| `outbox` | `client_msg_id text PK`, `conversation_id`, `message_type`, `body text`, `reply_to_id`, `attachment_id`, `attempt_count`, `next_attempt_at`, `last_error`, `created_at` | 索引 `(next_attempt_at)` | 待发送队列（文本 / 图片 / 文件），断网离线或失败重试；成功即删除 |
+| `pending_actions` | `id text PK`, `action_type` ∈ read/recall/report, `conversation_id`, `payload_json`, `attempt_count`, `next_attempt_at`, `last_error`, `created_at` | 索引 `(next_attempt_at)` | 离线已读上报、撤回、举报等幂等操作的待发队列（最小实现可先只落 read 位） |
+
+- 桌面端由主进程（或专用 utilityProcess）独占 SQLite 与附件文件读写，renderer 经 IPC 调仓储接口（与阶段 1 主进程保管令牌一致）；移动端同一仓储层单进程使用；仓储层放宿主共享包供两端复用。
+- 迁移：线性 `PRAGMA user_version` 迁移脚本；升级前备份 `chat.db.bak`（仍为同密钥加密库，不落明文）；版本高于客户端支持的库拒绝打开并提示升级 App。
+
+**发送流程（先本地可见，后服务端确认）**
+
+1. 文本消息：生成 `clientMsgId`（UUID v4）→ 事务内插入 `messages(status=pending)` 并写 `outbox` → UI 立即展示「发送中」。
+2. 图片 / 文件：选文件后落盘到 `attachments/<yyyy>/<MM>/<本地临时名>`（记录 `local_rel_path`，`local_status=ready`）→ 插 `attachments(remote_status=none)` 与 `messages(status=pending)`、`outbox`；UI 用本地路径立即预览 / 展示文件卡片与进度。
+3. 网络线程取 `outbox` 按 `next_attempt_at <= now` 顺序发送：有附件先 `POST .../attachments` 上传（拿到 `attachmentId` 回填 `attachments` 与 `messages`，`remote_status=uploaded`），再 `POST /conversations/{id}/messages` 带 `clientMsgId`、`messageType`、`text` / `attachmentId`、`replyToId`；服务端以 `clientMsgId` 幂等，重试不产生重复消息。
+4. 收到 201 / 200 回执：事务内按 `client_msg_id` 更新为 `status=sent`、写 `message_id`、`seq`、`created_at_server`，删除 `outbox` 行，更新会话 `last_seq` / `last_message_at` / `last_message_id`。
+5. 失败：4xx 业务错误（`MESSAGE_BLOCKED` / `IM_MUTED` / `ATTACHMENT_TYPE_NOT_ALLOWED` 等）置 `failed` 并记 `error_code`，UI 提示可重试或删除；5xx / 断网 / 超时保持 `pending`，指数退避（1s → 2s → … 上限 60s），前台恢复 / 网络恢复立即重试。
+6. 离线：`outbox` 持久化，断网期间可读历史、可继续写待发消息，联网后自动补发；撤回 2 分钟窗口以服务端 `created_at` 为准，本地时间仅展示。
+
+**接收与同步（服务端为准，本地可丢弃重建）**
+
+- 权威序号：会话内 `im_messages.seq` + 账号级 `im_user_events.seq`（`account_cursor`），两套互不混用。
+- 实时提示：Centrifugo 只用于提示（payload 仅 cursor，不含正文）；客户端收到提示或处于前台 / 重连 / 每 30s 定时兜底时调 `GET /api/v1/im/sync?cursor=<account_cursor>&limit=100` 增量拉取事件，循环直到 `hasMore=false` 并推进 `account_cursor`。事件 payload 带会话 / 消息快照的，按 `message_id`（无则按 `conversation_id + seq`）upsert 到 `messages`（本地同一 `client_msg_id` 的 pending / failed 行先合并回执再更新）；`message.recalled` / `conversation.updated` / `conversation.member_changed` / `conversation.read` 分别更新对应行与会话摘要。
+- 会话列表与历史：登录 / 新设备 / 本地为空时先 `GET /im/conversations` 分页拉会话列表 upsert；进入会话按 `GET /im/conversations/{id}/messages?beforeSeq=` 向上翻页缓存；本地有缺口时按 `afterSeq = synced_seq` 补拉。
+- 超期回退：`/im/sync` 返回 `resyncRequired=true` 时，清空会话消息缓存（保留本地 `failed` / `pending` 与 `outbox`），按「会话列表 + 每会话最新 N 条（默认 50）分页」全量重建。
+- 撤回 / 删除：按事件把 `recalled_at` / `deleted_at` 置位并清空正文，UI 显示「已撤回」或隐藏；本地缓存不保留已撤回正文。
+- 幂等与并发：所有 upsert 在单 SQLite 写事务内按主键 / 唯一索引 `ON CONFLICT DO UPDATE`；消息到达与发送回执竞争时以 `message_id` / `client_msg_id` 合并，不产生重复行。
+- 已读：进入会话 / 看到最新消息后更新本地 `last_read_seq`（`GREATEST`）、清零本地未读，异步 `POST /read {seq}`，失败进 `pending_actions` 重试；其它设备通过 `conversation.read` 事件同步。
+
+**附件下载（懒下载 + 预签名 URL 直连 OSS + 本地缓存）**
+
+- 收到图片 / 文件消息时只在 `attachments` 插一行（`local_status=none`），UI 显示占位（图片灰块 / 文件卡片名称与大小）；进入可视区域或用户点开时按 `attachmentId` 调 `GET /api/v1/im/attachments/{attachmentId}`（Bearer 令牌，鉴权换取短时效预签名 URL，`{url, expiresAt, fileName, mime, sizeBytes, sha256}`），随后**客户端直连 OSS 下载**（支持 `Range` 续传）写入 `attachments/<yyyy>/<MM>/<attachmentId>.<ext>.part`，校验 `sizeBytes` 与 `sha256` 通过后原子 rename 到正式路径，回填 `local_rel_path`、`local_status=ready`、`last_access_at`。
+- URL 过期（OSS 403）时重新调用换取接口拿新 URL，从已下载字节数续传；同一 `attachmentId` 并发请求去重（单飞）；下载失败置 `failed` 可重试；换取接口 404（已撤回 / 已删除 / 已非成员）标为不可用并提示「文件已失效」；预签名 URL 与 sha256 不写日志。
+- 打开：图片读本地路径展示（大图可选本地生成缩略图缓存，不与 SQLite 混存）；文件用系统默认应用打开本地路径，不经过服务端。
+
+**容量与清理**
+
+- 附件本地缓存上限默认 2 GiB / 设备（设置项可调），按 `last_access_at` LRU 淘汰 `local_status=ready` 且未被 outbox / pending 引用的文件；淘汰后 `local_status=none`、保留元数据，再次查看重新下载。启动时清理 `attachments/.tmp/` 未完成 `.part` 文件。
+- 消息本地保留：默认不自动删除（与微信一致，用户可手动「清空该会话本地记录」）；服务端仍是权威，本地删除不影响其它设备。清空会话只删该会话消息与未被其它会话引用的附件文件。
+- 附件不计入 `chat.db`（只存路径），`chat.db` 可按需手动 / 启动低峰 `VACUUM`。
+
+**版本与兼容**
+
+- 服务端消息 schema 以 OpenAPI 为准；客户端遇到未知 `messageType` 或 system `event` 按占位（「不支持的消息类型」）渲染，不丢弃行。
+- 本地 schema 只增不改字段语义；升级脚本幂等；支持旧库升级与无库新建两条路径。
+
+### 11.12 实施拆分与验证标准
+
+| 步骤 | 内容 | 验证标准 |
+| --- | --- | --- |
+| **1 · 服务端核心数据 + 用户侧 IM 核心 API** | 迁移 `0008_im_core`（含群公告字段、`message_type` ∈ text/image/file/system、`payload`、usage 表附件列）+ `db/queries/im_*.sql` + `sqlc generate`；`internal/im`（会话、群聊完整能力：建群 / 邀请 / 移除 / 退群 / 角色与群主转让 / 改群名头像公告 / 系统消息；消息、撤回、已读、sync、限流 / 日配额）；契约用户侧端点（会话 / 群成员与角色 / 消息 / 撤回 / 已读 / sync / 举报 / push-token；附件消息在步骤 2 接入前返回 400，审核先默认放行、举报落表）；`authMiddleware` 纳入 `/api/v1/im` | `gofmt -l .` 空；`go vet ./...`、`go build ./...`、`go test ./...`（真实 PG 集成：1:1 幂等、群权限与群主转让 / 成员上限 / 系统消息、并发同会话 `seq` 不重复、`clientMessageId` 幂等、游标增量与多端、已读位单调、日配额）；`sqlc generate` 后 `git diff --exit-code internal/store`；`scripts/sync-openapi.sh --check`；宿主 `pnpm --filter @kepcup/shared check:openapi && pnpm --filter @kepcup/shared check:generated`；Web `npm run check:api && npm run typecheck` |
+| **2 · 服务端附件存储与上传下载** | 迁移 `0009_im_attachments`；`internal/blob`（`oss` 正式实现，SDK `github.com/aliyun/aliyun-oss-go-sdk/oss`；`local` 仅本地 dev / 测试）与 `KEPCUP_CONNECT_ATTACHMENT_*` 配置（OSS endpoint / bucket / region / prefix / 凭据、下载 URL TTL 默认 300s；`store=oss` 缺项构造期 fail-closed）；上传端点经 connect 中转（multipart 流式校验 → OSS `PutObject` → 落库 `im_attachments`；大小 / 类型 / 嗅探 / 宽高 / SHA-256 / 配额）；鉴权换预签名 URL 端点（成员校验 → 短时效预签名 GET URL，带 `response-content-disposition` / `response-content-type`，返回 `{url, expiresAt, fileName, mime, sizeBytes, sha256}`）；发送消息引用 `attachmentId` 绑定、撤回 / 下架联动、`jobs purges` 孤儿清理；错误码 | 集成测试（`local` 存储 + mock presigner）：上传 → 发送绑定 → 成员换取 URL 200（校验 URL / TTL / disposition）/ 非成员 403 / 上传者本人可预览 / 超限 413 / 类型 415 / 配额 429 / 重复绑定 409 / 撤回或下架后换取 404；`oss` 适配器单测（mock OSS：Put / Delete / Check / PresignGet 参数与签名字段、缺配置 fail-closed）；`jobs purges` 孤儿超期清理且 OSS 对象被删；断言 PostgreSQL 不含二进制（对象在 blob 存储，非数据库）；`go vet ./... && go build ./... && go test ./...`；`scripts/sync-openapi.sh --check`；Web `check:api && typecheck` |
+| **3 · 审核 / 举报 / 官方账号 / 运营 admin API** | 迁移 `0010_im_moderation`、`0011_im_official_settings`；`internal/moderation`（仅 `local` 关键词规则，不做 `aliyun` 内容安全适配器）；发送前 / 后审核（含 caption）；举报状态机与处置；禁言 / 封禁；官方账号与发送；`/api/v1/admin/im/*` 全部端点（含附件查看：换取预签名 URL 并审计）；开关 / 配额生效值与缓存 | 集成测试：审核 block / review / post 复核（含附件消息 caption）、举报状态机与重复举报、禁言封禁到期与 403 错误码、官方账号懒建会话与发送、settings 开关与审计、管理端附件下载换取预签名 URL 与审计（metadata 含 urlExpiresAt）、用户令牌与管理端令牌互不通用；`go vet ./... && go build ./... && go test ./...`；`scripts/sync-openapi.sh --check`；宿主契约检查；Web `check:api && typecheck && npm test && npm run build` |
+| **4 · 实时投递 + 多端同步 + 离线推送** | 迁移 `0012_im_push`；Centrifugo HTTP API 客户端（publish 提示 / disconnect，未配置降级）、订阅校验端点 `POST /internal/centrifugo/subscribe-check` 与 token `sv` / `sid` claim、订阅声明字段兼容（`subs` / `channels`）；推送 provider 接口 + `noop` / `apns` + worker（附件消息文案）；设备吊销触发断开；`updatePushToken` 落地 | `go test -race ./internal/im ./internal/push ./internal/httpapi ./internal/realtime`；httptest 假 Centrifugo / 假 APNs（发布失败不阻断、提示 payload 不含正文与附件 URL、推送指数退避、410 清 token、无凭据 noop、system 消息不推送）；`go vet ./... && go build ./... && go test ./...`；`scripts/sync-openapi.sh --check`；Web `check:api && typecheck` |
+| **5 · Web Console 运营页** | §11.10 路由 / 页面 / API 封装 / 单测 / 导航（含消息附件元数据查看下载）；`npm run check:api` 同步 schema | Web `npm run check:api`、`typecheck`、`npm test`、`npm run format:check`、`npx astryx doctor`、`npm run build` 全绿；本地 dev（15173 / 后端 8080）实测会话查询、消息与附件查看下载、下架、举报处置、禁言封禁、官方账号发送、开关保存 |
+| **6 · 客户端 SQLite 缓存与同步层（宿主仓）** | 共享仓储包（如 `packages/chat-store`）：加密 `chat.db`（SQLCipher 4 / SQLite3 Multiple Ciphers 兼容实现，打开必带 `PRAGMA key`、WAL 加密、明文库不落盘；每账号 32 字节随机密钥由 `safeStorage` / Keychain / Keystore 保管，清除本地聊天记录时连密钥一起删）与 `user_version` 迁移、conversations / members / messages / attachments / outbox / pending_actions、发送与重试幂等流水线、`/im/sync` 增量拉取与超期全量重建、附件下载（调换取接口拿预签名 URL → 直连 OSS 下载 / 校验 / 续传 / URL 过期重换）/ LRU、账号目录隔离与清除；退出登录不清理本地聊天数据（仅清内存态与令牌）；桌面主进程 IPC 接口与移动端接入 | 宿主 `typecheck` / `lint` / `test` 全绿；单测用临时目录 + 真实加密 SQLite：迁移幂等、库密钥不以明文落盘 / 进日志、磁盘文件非明文（无 SQLite 明文头）、WAL 加密、无密钥打不开、清除本地记录后密钥一并删除；离线发送重试与幂等回执、回执与同步竞争去重、事件增量与 `resyncRequired` 全量重建、预签名 URL 过期重换与 Range 续传校验、LRU 淘汰、账号切换隔离、退出登录保留本地缓存、断言库内无 BLOB（表结构 / 文件大小） |
+| **7 · 客户端聊天 UI 与联调（宿主仓）** | 会话列表、聊天窗口、文本 / 图片 / 文件发送与预览下载、system 消息、撤回 / 已读 / 失败重试、离线与重连提示；对本地 connect dev（web 15173 / 后端 8080，附件配 OSS 测试桶）+ Centrifugo 联调 | 桌面 / 移动端端到端实测：两账号单聊与群聊发文本 / 图片 / 文件（预签名 URL 直连 OSS 下载与过期重换）、断网发送重连补发、多设备同步、附件落盘路径正确且 `chat.db` 无 BLOB 且为加密库、清本地缓存后从服务端重建；宿主构建与现有测试全绿 |
+| **8 · 阶段 1 遗留硬化 + 真实 Centrifugo 联调** | 管理端独立签名密钥或独立 `kid`（`KEPCUP_CONNECT_ADMIN_JWT_PRIVATE_KEY_PATH` / `_KEY_ID`，生产必填）；真实 Centrifugo v6 进程联调（本地 `deploy/docker-compose.yml` 启用 `centrifugo/centrifugo:v6` + `centrifugo/config.json` 样例；生产计划部署在阿里云轻量应用主机单机，Centrifugo 配置与 `KEPCUP_CONNECT_CENTRIFUGO_HTTP_API_URL` / `_HTTP_API_KEY` 走部署环境变量，补充轻量主机部署说明）；订阅校验端点与 `disconnect` 联调；迁移 `0013_ops_hardening` + `jobs purges` 清理 `admin_sessions` / `audit_log`（`--audit-retention`）/ `im_user_events` / `im_push_jobs` / `im_attachments` 孤儿与 deleted 对象 | 真实 Centrifugo 进程联调（签发 token → ws 连接 → 订阅 `user:{id}` → 发消息收到 `sync` 提示 → 拉取增量；吊销设备 / 移除成员后连接被断开或订阅被拒；附件消息端到端：换取预签名 URL → 直连 OSS 下载校验）；`go test -race ./...` 全绿；`scripts/sync-openapi.sh --check`；宿主 `check:openapi`；Web `check:api` |
+
+每步结束同步更新 `apps/connect/README.md`、`deploy/connect.env.example`（新配置项）与本文对应小节；契约改动先改宿主仓权威源再 `sync-openapi.sh`。
+
+### 11.13 待确认 / 需要用户提供
+
+| # | 事项 | 推荐默认 / 已确认结论 | 需要你决定 / 提供 |
+| --- | --- | --- | --- |
+| 1 | 真实 Centrifugo 部署与联调环境 | **已确认（2026-12-29）**：当前本地用 docker compose 调试 `centrifugo/centrifugo:v6`；未来生产部署在阿里云轻量应用主机（单机）；配置与 `KEPCUP_CONNECT_CENTRIFUGO_HTTP_API_URL` / `_HTTP_API_KEY` 仍走部署环境变量注入，不引入额外托管服务 | 已确认，无需再提供（轻量主机部署说明在步骤 8 补齐） |
+| 2 | 管理端独立签名密钥 | **尚未确认**，按推荐默认继续：新增 `KEPCUP_CONNECT_ADMIN_JWT_PRIVATE_KEY_PATH`（Ed25519 PKCS#8 PEM）与 `_KEY_ID`；生产 `ValidateForServe` 必填；密钥由部署环境注入（与 `JWT_PRIVATE_KEY_PATH` 同方式），不入库不入仓 | 生产部署时生成并注入（本地 dev 可自动临时密钥） |
+| 3 | 文本审核服务 | **已确认（2026-12-29）**：不使用阿里云内容安全（不做 `aliyun` 适配器）；一期只用 `local` 关键词规则（覆盖文本正文与图片 / 文件 caption，图片 / 文件内容靠举报人工处置）；`moderation.Provider` 接口保持开放，未来按需接入自建审核服务 | 已确认；后续需要自建审核服务时另行立项 |
+| 4 | APNs 推送凭据 | **尚未确认**，按推荐默认继续：无凭据时 `PUSH_PROVIDER=none` 禁用降级（实时 + 拉取正常）；提供 `.p8` + Key ID + Team ID + bundle topic 后启用 `apns` | 是否有现成 APNs Auth Key 与 iOS bundle id；凭据注入方式 |
+| 5 | 官方账号语义 | **尚未确认**，按推荐默认继续：运维创建的独立官方身份，仅支持按用户列表（≤500 / 次）发 1:1 官方消息；不做群聊内官方账号、不做全员广播 | 是否需要官方群 / 频道 / 全员广播（需要则另行扩展模型） |
+| 6 | 参数与保留策略默认 | **尚未确认**，按推荐默认继续：群成员上限 200、单条文本 ≤2000 字符、事件 30 天、审计 180 天、消息默认永久保留、举报与审核记录随审计保留期、`IM_ENABLED` 默认关闭上线时开启；附件：图片 10 MiB / 文件 50 MiB、单用户日上传 100 MiB、未绑定附件 20 个、孤儿 24h 清理 | 如需调整（群上限、消息清理、审核保留期、附件大小 / 配额等）直接告知 |
+| 7 | 服务端附件存储 | **已确认（2026-12-29）**：使用阿里云 OSS 为正式实现（`ATTACHMENT_STORE=oss`，Go SDK `github.com/aliyun/aliyun-oss-go-sdk/oss`），`local` 仅本地 dev / 自动化测试；Bucket 私有读写；对象 key `im/<yyyy>/<MM>/<attachmentId>`；上传仍经 connect 中转校验；附件二进制不入 PostgreSQL | 步骤 2 开始前提供 OSS 桶名、endpoint、region、前缀（可选）与具备该桶读写权限的 RAM AccessKey（部署环境注入，不发聊天） |
+| 8 | 附件下载鉴权方式 | **已确认（2026-12-29）**：下载直连 OSS——`GET /api/v1/im/attachments/{id}` 鉴权后返回短时效预签名 GET URL（TTL 默认 300s，可配），带 `response-content-disposition` / `response-content-type`；客户端直连 OSS 下载（支持 Range、校验 sha256），URL 过期重新换取；connect 不代理二进制流量 | 已确认，无需再提供 |
+| 9 | 每条消息附件数与单条限制 | **尚未确认**，按推荐默认继续：一期每条消息 1 个附件（图片或文件），多图连发多条；image/file 支持 caption ≤500 字符 | 是否需要单条多附件（如最多 9 张图片）；需要则改为 `attachmentIds[]` |
+| 10 | 客户端本地附件缓存与清理 | **尚未确认**，按推荐默认继续：默认 2 GiB / 设备，按最近访问 LRU 淘汰已下载附件（淘汰后可重新下载）；消息默认不自动删除，用户可手动清空会话本地记录；附件文件落 `<appData>/kepcup-chat/<userId>/attachments/<yyyy>/<MM>/`，SQLite 只存相对路径与元数据 | 缓存上限是否调整；是否需要消息本地保留期 / 自动清理 |
+| 11 | 客户端本地库是否加密 | **已确认（2026-12-29）**：本地 SQLite 必须加密——采用 SQLCipher 4 / SQLite3 Multiple Ciphers 兼容实现（步骤 6 选定依赖）；每账号 32 字节随机库密钥由系统安全存储（桌面 `safeStorage` / iOS Keychain / Android Keystore）保管，不以明文落盘、不进日志；打开必带 `PRAGMA key`、WAL 加密、明文库不落盘；清除本地聊天记录时连密钥一起删除 | 已确认，无需再提供 |
+| 12 | 客户端本地缓存与退出登录策略 | **已确认（2026-12-29）**：账号目录按 `userId` 隔离；退出登录不清理本地聊天数据（重新登录同账号复用本地缓存），仅清内存态与令牌；设置提供手动「清除本地聊天记录」入口 | 已确认，无需再提供 |
+| 13 | OSS 桶与凭据 | OSS 桶名、endpoint、region、前缀（可选）与具备该桶读写权限的 RAM AccessKey 需由用户提供；只经部署环境注入（可写入 `home/connect-web-dev/connect.env` 或部署环境），不写入仓库与聊天 | 步骤 2 开始前提供 |
+
+已确认项（#1、#3、#7、#8、#11、#12）已写入 §11.3 / §11.5 / §11.8 / §11.11；未确认项（#2、#4、#5、#6、#9、#10）按推荐默认继续，不阻塞实施；需用户提供的 OSS 桶名 / endpoint / RAM 凭据（#13）在步骤 2 开始前补齐，不阻塞步骤 1 实施。

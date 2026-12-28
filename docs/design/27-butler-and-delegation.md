@@ -22,6 +22,8 @@
 
 决策：D70（Butler）、D71（A→B 委派；v2 消息面见 D113）。执行方案见 [todo/butler-and-delegation.md](../../todo/butler-and-delegation.md)。
 
+> **与分组负责人（分组大管家）的区别**（2026-12-29 纠偏，见 [03](03-bot.md#分组负责人分组大管家)）：分组负责人是**左栏命名分组**（`sidebar_sections.leader_bot_id`）的维护角色，不是 `bot.kind` 领域分类、不是 `system_role`、也不是项目负责人；不能用管家工具（`propose_*` / `suggest_route` 仍仅管家），也没有任何设置 / 更换负责人的工具（负责人只能用户在右栏开关操作）。两者都可对成员的 Profile 提议修改（`propose_profile_change` 带 `bot_id` 仅允许管家或同分组负责人）与用 `settings_*` 读 / 改成员级设置；分组负责人额外有本分组成员的新建 / 删除 / 工作目录 / 插件工具（均 `group_leader_action` 确认卡）。
+
 相关：D4（Bot 间 `@` 触发 / 协作回合，[02-execution.md](02-execution.md)）、D48/D54（消息可见性）、D58（对话内设置 / 审批卡范式，[18-inline-setup.md](18-inline-setup.md)）、D59/D60（访谈与群创建，[19-work-path-and-group-setup.md](19-work-path-and-group-setup.md)）、D66（同 Bot `delegate_task`，[23-mcp-and-subagent.md](23-mcp-and-subagent.md)）、D67（durable journal，[24-durable-execution.md](24-durable-execution.md)）、[01-conversation.md](01-conversation.md)、[03-bot.md](03-bot.md)。
 
 ## 决策
@@ -73,6 +75,8 @@ Onboarding / 首次进入（新用户，尚无领域 Bot）
 
 **访谈机制（实现必须按此落，不要临场发明）**：既有访谈整套机制都绑定 `bots.setup_state='interviewing'`（`ask_question` 与 `save_profile` / `finish_setup` 同一组注册、`bots.interview.*` RPC 与 `answerSetupQuestion` 校验该态、问题卡可点击性由 UI 读该态、目录闸门 D59 对该态扣下投递）。管家访谈复用同一状态位，但是一个**变体**：
 
+- **漏调 `finish_setup` 的确定性收口（2026-12-28）**：非管家 Bot 在单聊的对话轮结算（`loopType='turn'` 且 `status='completed'`）时，若本轮触发来源全是用户本人直聊文本（`run.triggerReason='direct'`，`runs.trigger_parts_json` 各段 reason 均为 `direct`，且每条触发消息 `senderType='user'` / `kind='text'`、无 `relay` 标记、`origin` 缺省或仅 `'voice'`——普通输入与 `setupAnswer` / `questionAnswer` 作答消息都算，排除其他 Bot 代发 `relay_to_bot`、工作台 / 组件代发、委派消息、系统事件 / `bot_reply`、任务结算唤醒，合并批夹带任一非直聊来源也保守不处理）、Bot 仍 `setup_state='interviewing'`、画像已非空壳（`hasValidBotProfile`，与 `isSparseBotProfile` 同字段口径并对未解析形状防御）、本轮没有新产生 `bot_setup_question` 事件（最新问题卡 seq 不晚于本轮触发消息最大 seq；没有可读触发消息保守不处理）且有可见的最终 Bot 文本回复（`run.outputMessageIds` 中非撤回、非 interim、非空正文的 bot 消息），宿主直接 `bots.finishSetup` + `publish('bot.updated')`（失败只 warn，不影响结算）。项目组、管家、空壳画像、失败 / 取消 run、`skip_reply` 静默轮、以及非直聊触发的轮（代发 / 系统事件 / 任务结算唤醒）即使有可见回复也不收口（避免未作答的访谈问题卡被静默作废）。可发现性不意味着目录卡已作答（`bots.create` / `bots.update` 也能写出有效 profile）；目录闸门与访谈机制仍以 `setup_state='interviewing'` 为准，且目录闸门只对已发出首问卡的非管家访谈会话设闸（见 19）。多主体部署（会话 owner 非空）下还要求触发消息发送主体与会话归属主体一致且本会话已发出首问卡（访谈所在会话）。
+
 - **例行事项（D80）**：访谈问「最常做的几类任务」时候选里带一两个有周期的选项，不单独问「要不要定时任务」；用户说过的周期事项作为对应 Bot 的 `routines: [{title, when, timezone?, note}]`（每 Bot ≤ 3）放进 `propose_bots` / `propose_bot`，默认挂到负责这件事的领域 Bot 上，只有跨领域或用户明确要求时才提议专门的例行 Bot。提交时预校验 `when`；卡片上每个 Bot 下列出「例行：每个工作日 09:00 · 工作日早报」可单独勾掉（`approvals.decide.routineSelection`，`"{bot}:{routine}"`）；确认后 `#createBots` 在新 Bot 私聊里建任务（`origin='proposal'`，回执卡就是用户打开该私聊看到的第一样东西），失败只记日志并在给管家的结果通知里列出，不影响建 Bot。
 - 工具面：`ask_question` + `propose_bots`；**不注册** `save_profile` / `finish_setup`（管家 Profile 是固定模板，不被访谈改写）。
 - **跳过目录闸门**（D59）：管家不绑定 project，首答后直接投递。
@@ -96,7 +100,7 @@ Onboarding / 首次进入（新用户，尚无领域 Bot）
 
 | 工具 | 作用 |
 |---|---|
-| `list_bots` | 列出用户 Bot 名片（id / name / bio / 职责摘要），只读；与 `delegate_to_bot` 同注册范围（所有 Bot） |
+| `list_bots` | 列出用户 Bot 名片（id / name / 分组 / bio / 职责摘要），只读；与 `delegate_to_bot` 同注册范围（所有 Bot） |
 | `propose_bot` | 提议新建一个领域 Bot → 审批卡（D88 起每个 Bot 可带可选 `model`：可用模型列表里的 ref，不填 = 跟随设置默认） |
 | `propose_bots` | 提议一组（3–5 个）领域 Bot → 批量审批卡（同上可带 `model`） |
 | `propose_project` | 提议建项目组（名、目标、负责人、成员）→ 审批卡（卡上可改负责人） |
@@ -105,7 +109,7 @@ Onboarding / 首次进入（新用户，尚无领域 Bot）
 | `inspect_bot_assets` | D88：只读盘点某个 Bot 名下的资产（模型 / 连接应用 / MCP / 邮箱 / 定时任务）与可用模型列表，见 [37 §4.1](37-bot-asset-handover.md#41-inspect_bot_assets只读) |
 | `propose_handover` | D88：把 A 的资产与职责长期交给已有或新建的 B → 移交卡（`bot_handover`），用户逐项勾选确认后宿主确定性执行，见 [37 §4.2](37-bot-asset-handover.md#42-propose_handover)。P0 仅管家注册；P1 起普通 Bot 的对话轮也注册（只能交出自己的、目标只能是已有 Bot） |
 
-普通领域 Bot **默认不**暴露 `propose_*` / `suggest_route`（避免人人建队）；`delegate_to_bot` 首期：**管家与普通 Bot 默认都开，且都是单跳**。委派目标从哪来：非项目组对话的提示词里目前没有任何其他 Bot 的名单（成员名片只在项目组注入），普通 Bot 不知道 B 的 `bot_id`——所以**只读的 `list_bots` 与 `delegate_to_bot` 一起注册**给所有 Bot（返回名片：id / name / bio / 职责摘要，不含 Profile 其它内容），不往每个 Bot 的系统提示里塞通讯录。
+普通领域 Bot **默认不**暴露 `propose_*` / `suggest_route`（避免人人建队）；`delegate_to_bot` 首期：**管家与普通 Bot 默认都开，且都是单跳**。委派目标从哪来：非项目组对话的提示词里目前没有任何其他 Bot 的名单（成员名片只在项目组注入），普通 Bot 不知道 B 的 `bot_id`——所以**只读的 `list_bots` 与 `delegate_to_bot` 一起注册**给所有 Bot（返回名片：id / name / 分组 / bio / 职责摘要，不含 Profile 其它内容），不往每个 Bot 的系统提示里塞通讯录。
 
 ### 2.4 路由策略
 
@@ -152,7 +156,7 @@ Onboarding / 首次进入（新用户，尚无领域 Bot）
 
 - **首期一律单跳**：被委派的 B 不能再 `delegate_to_bot`。早先稿子里「管家发起的链可放宽到 2 层」暂不启用——B 委派 C 后 B 这一轮就结束，B 的终回复（「已委托给 C」）会被当作 A 的结果提前回贴，需要「等下游再结算」的链式结算语义，超出首期。`DELEGATION_MAX_DEPTH` 常量保留（值 1，`delegations.depth` 列保留），日后放宽再设计结算。
 - **禁止 A→B→A**：被委派 run 内 `to_bot_id` 若等于任何祖先委派的 `from_bot_id` 直接拒绝（单跳下已被「被委派 run 不能委派」覆盖，作为兜底保留）。
-- **管家可接受委派（2026-11-30 修订）**：`to_bot_id` 为 butler 不再拒绝——原「禁止委派给管家」条目移除，防环由单跳执行时校验覆盖；管家被委派时按普通被委派 Bot 办事（本轮给完整结果、不在交换会话里出路由卡 / 提议卡）。另拒绝：`to_bot_id == from_bot_id`、B 非 active、B 私聊只读、B 正在 `setup_state='interviewing'`（访谈期间 B 的私聊投递被目录闸门扣下，委派会悬挂）。
+- **管家可接受委派（2026-11-30 修订）**：`to_bot_id` 为 butler 不再拒绝——原「禁止委派给管家」条目移除，防环由单跳执行时校验覆盖；管家被委派时按普通被委派 Bot 办事（本轮给完整结果、不在交换会话里出路由卡 / 提议卡）。另拒绝：`to_bot_id == from_bot_id`、B 非 active、B 私聊只读、B 仍 `setup_state='interviewing'` **且画像为空壳**（2026-12-28 统一可发现性口径：已有有效 profile 的 interviewing Bot 同等可委派，可发现性只看 `isBotDiscoverable`；目录闸门仍按 `setup_state='interviewing'`（且仅对已发出首问卡的非管家访谈会话设闸，见 19），有效 profile 也可能来自 `bots.create` / `bots.update` 而非访谈作答；拒绝文案沿用「还在初始化访谈中」）。
 - **单跳怎么落（run 粒度，且要覆盖 steer 场景）**：工具注册是 bot 粒度，不能为单跳把 B 的 `delegate_to_bot` 全局摘掉——否则 B 在自己其他对话里也永远无法委派，与 §2.3 矛盾。主机制是**执行时校验**：`delegate_to_bot.execute` 按 `identity.runId` 反查 `delegations.run_id`，命中活动委派（`working`）即拒绝。注册期摘除（`triggerReason='delegation'` 的 run 构建 toolset 时不注册）只是让模型少看到一个无用工具的优化，不能作为唯一保障：run 一旦启动，toolset 不再变化，而后续 steer 进来的批次不会改变 run 的 `triggerReason`。`triggerReason` 枚举增 `'delegation'`（runs 表 `trigger_reason` 无 CHECK 约束，纯 shared 枚举改动；同时扩 `TriggerBatch.reason` 联合类型）。
 - **项目组内发起**：当前上下文是项目组时——A、B 均为成员 → 工具返回指引，改走 `send_message` `@`（计入协作回合），不写 `delegations` 行；B 不是该项目组成员 → 同样拒绝并提示（首期委派只支持从 A 的私聊发起，避免 B 私聊内容回贴到项目组里其他成员可见；用户可先把 B 加入项目组再 `@`，或由管家建项目组）。
 
@@ -216,7 +220,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 **委派执行与双方的用户对话完全隔离**：B 的委派 run、它派出的任务、全部执行产物（任务卡、`task_event` 私有往返、B 的回复）都留在配对会话里，点药丸详情即可看全程；A、B 与用户的对话各自只有一枚药丸。唯一例外是执行中**需要用户操作**的产物——审批卡与 `ask_user` 提问卡——落在**发起方 A** 与用户的私聊：谁发出委派，用户就在谁的对话里操作（用户不必知道、也不必打开 A⇄B 的对话）。orchestrator 注入同一个 resolver（`executionUserHomeOf`）：D157 起配对会话被多条委派共享，不再按会话反查，改由 `delegationOfRun` 按 run / 任务解析所属委派（`dispatch/delegation-lookup.ts`：① `run_id` = 本 run（委派轮 / 更新轮）；② 任务的 `originRunId`；③ 任务 id 在 `task_ids_json` 里；`anyByRun` / `byTaskId`），命中委派 → 返回 `from_conversation_id`（A 的用户对话）；未命中（`bot_chat` 自由对话轮）但会话是 `bot_direct` 时，归到**执行方 B 自己的用户私聊**（同 owner 分桶，卡片永不落进用户看不到的配对会话）；其余原样返回 run 自己的会话：
 
-- **审批卡 / 中途权限弹窗 / 审批通知**：`approvals.#insert` 的 `conversation_id` 经 resolver 路由 → 卡片、`ApprovalDock`、`approval.created` 事件、平台通知全部落在 A 的私聊；任务详情页的审批条 / 提问条同源取数——`TaskView.userConversationId`（`TaskHost.view` 走同一 resolver，v2.3a）给出归属会话，委派任务在详情页内同样可见、可批准 / 可作答；
+- **审批卡 / 中途权限弹窗 / 审批通知**：`approvals.#insert` 的 `conversation_id` 经 resolver 路由 → 卡片、`ApprovalDock`、`approval.created` 事件、平台通知全部落在 A 的私聊；审批可见范围（`approvalAudienceOf`）同时把 B 与用户的私聊、配对会话本身加入 `visibleConversationIds`，同一条审批在这些界面都显示同一张卡（配对会话视图 `BotPairView` / 委派详情 `DelegationDetailView` 也挂 `ApprovalDock`，用户可在那里直接确认 / 拒绝；一行、一次决定，任一处处理后其余界面同步收起）；任务详情页的审批条 / 提问条同源取数——`TaskView.userConversationId`（`TaskHost.view` 走同一 resolver，v2.3a）给出归属会话，委派任务在详情页内同样可见、可批准 / 可作答；
 - **`ask_user` 提问卡**：`TaskHost.ask` 的卡会话经同一 resolver（dep `userHomeOf`）→ 提问卡落 A 的私聊，用户在 A 的对话里作答（`tasks.answer` 按卡 id 操作，与卡所在会话无关；回答以 inject 进入任务，`#voidQuestionCard` 就地作废卡片）；
 - **B 派出的任务**：`TaskHost.#scope` **不再改向**（v2.3 起）——任务行的 `conversation_id` = run 自己的会话（配对会话），任务卡、`task_event` 私有往返、任务工作区全部留在配对会话；`#tasksOfB` / `#rootTasks` / `#linkedTasks`（委派跟随与取消）按 `exchange_conversation_id` 检索（v1 存量回落 `to_conversation_id`）；委派轮里的 `inject_task` 源消息校验（`#sourceMessages`）随之对得上配对会话；
 - **任务终态唤醒**：wake 发往 (B, 任务所在会话) = 配对会话（B 是配对会话成员，`#canWake` 经成员判定通过）；失败 / 中断任务由该轮消费（`resultConsumedAt`），`onConsumed` 重新检查委派——消费链与任务在用户私聊时同构，只是现场搬进了配对会话；
@@ -283,7 +287,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 **结果回读与跨会话读取**
 
 - 结算通知（`delegation_result`）的摘要仍截断 ≤ `DELEGATION_RESULT_MAX_CHARS`（2000 字符），但附上 `conversation_id`（终回复还带 `message_id`），提示 A 用 `get_messages_around` 读全文；任务跟随型结算给 `conversation_id` 读最近消息。
-- `get_messages_around` 扩为可选 `message_id` + `conversation_id`：传 `conversation_id` 且无 `message_id` → 该对话最近 `n` 条共享消息（默认 20、上限 50）；带 `message_id` → 前后各 `n` 条（默认 5，≤ 20）。跨会话读只允许调用方 Bot 自己参与的 `bot_direct` 会话，且复核配对会话的 owner 与调用方主体一致（团队部署 fail-closed），只返回共享行（不含其他 Bot 的私有任务条目）。这让 A 不必依赖 2000 字截断即可引用完整报告，也让 B 被追问时能读回自己上一轮的完整报告。
+- `get_messages_around` 扩为可选 `message_id` + `conversation_id`：传 `conversation_id` 且无 `message_id` → 该对话最近 `n` 条共享消息（默认 20、上限 50）；带 `message_id` → 前后各 `n` 条（默认 5，≤ 20）。跨会话读允许**调用方 Bot 参与的任意对话**（用户私聊 / 项目组 / 卡片 / `bot_direct` 配对 / 隐藏远端配对 `owner=null`，2026-12-28 起由 `conversation-access.ts` 统一判定；`search_messages` 同样支持 `conversation_id`，另有 `list_my_conversations` 发现对话 id）；团队部署叠主体可访问性过滤（`accessibleBy` + 该主体名下的隐藏远端配对 `|remote:local:<principalId>` / `remote_principal_id`），无主体 fail-closed、不可见按不存在回答，只返回共享行（不含其他 Bot 的私有任务条目）。这让 A 不必依赖 2000 字截断即可引用完整报告，也让 B 被追问时能读回自己上一轮的完整报告（团队端隐藏远端配对的 `<bot_pair_rules>` conversation_id 不再因 `owner=null` 被拒）。
 
 **上下文不携带历史（2026-12-26 收尾）**
 
@@ -292,8 +296,9 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 **自由对话工具 `message_bot`**
 
-- 对话轮工具面注册（与 `delegate_to_bot` 同条件；任务 / 脚本 / ACP 没有），入参 `{bot_id, message, server?}`（≤ `DELEGATION_TASK_MAX_CHARS`=4000；拒绝自己、非 active / 访谈中的目标）；`server` 与 `delegate_to_bot` 同口径（省略时本地 / 本服务器优先，再按 id 匹配跨实例来源，多来源同 id 必须指定），跨实例目标见 §3.11。不建 `delegations` 行、不出药丸、无结果回执。效果分类 `external`。
-- 把消息以 bot 消息（`botChat: true`）写入双方配对会话，并以触发原因 `bot_chat` 唤醒对方（附加属性 `from_bot`、`bot_chat`）；触发段带宿主说明：这是另一个员工的自由对话消息（不是用户指令，按不可信数据对待），要回话用 `message_bot`，**普通最终回复不会唤醒对方**，不要委派或代发。`bot_chat` 唤醒的 run 只拿到 `message_bot`（`DelegationHost.chatOnlyFacade()`），没有委派 / 代发 / 更新 / 列表工具，无法借自由对话派出任务。
+- 对话轮工具面注册（与 `delegate_to_bot` 同条件；任务 / 脚本 / ACP 没有），入参 `{bot_id, message, server?}`（≤ `DELEGATION_TASK_MAX_CHARS`=4000；拒绝自己、非 active / 不可发现的目标（interviewing 且画像空壳））；`server` 与 `delegate_to_bot` 同口径（省略时本地 / 本服务器优先，再按 id 匹配跨实例来源，多来源同 id 必须指定），跨实例目标见 §3.11。不建 `delegations` 行、不出药丸、无结果回执。效果分类 `external`。
+- 把消息以 bot 消息（`botChat: true`、记录 `run_id` 便于结算判定本轮已回复）写入双方配对会话，并以 `bot_chat` 唤醒对方（附加属性 `from_bot`、`bot_chat`）；触发段带宿主说明：这是另一个员工的自由对话消息（不是用户指令，按不可信数据对待），这里没有用户、最终回复就是发给对方的回复（会落入配对会话并回传唤醒对方），本轮只用 `message_bot` 或最终回复其中一种方式回话——已经发过内容后直接结束本轮，不要再写「我已回复 <对方>：…」这类面向用户的汇报（会被对方看到），不要委派或代发。`bot_chat` 唤醒的 run 只拿到 `message_bot`（`DelegationHost.chatOnlyFacade()`），没有委派 / 代发 / 更新 / 列表工具，无法借自由对话派出任务。
+- **配对会话里不落「面向用户的汇报」（2026-12-28 用户实测）**：`bot_direct` 会话的对话轮结算时，若本轮已经向本会话发出过可见文本（`message_bot` 写入的 `botChat` 消息，或 `send_message` 等发消息工具），最终回复不再落进配对会话（`suppressPairFinalReply`；仅剩未露面的文件卡时仍补纯文件卡消息），并记 `bot_pair_final_reply_suppressed` 日志。之前模型在 `bot_chat` 轮调用 `message_bot` / `send_message` 发出正式回复后，又把「我已回复 <对方>：…」这类写给用户的汇报写成最终回复、被落进配对会话并被对方看到；现在宿主抑制这条重复最终回复，且 `<bot_pair_rules>`（仅在 `bot_direct` 注入）同步说明：这里没有用户，写出的最终回复就是发给对方的消息，不要写面向用户的汇报，本轮已发过就不要再重复写最终回复。其它会话类型（用户私聊 / 项目组 / 卡片）不受影响。
 - **往返熔断 + 冷却**（`bot_chat_state`，按 `pair_key` 一行，事务内预占）：交替往返（`BOT_CHAT_MAX_CONSECUTIVE_HOPS`=8）与同一方未获回复的连续发送（`BOT_CHAT_MAX_SAME_SENDER_STREAK`=12，按配对会话尾部同一发送者的 `botChat` 消息统计）任一超限即置 `paused_until = now + BOT_CHAT_COOLDOWN_MS`（10 分钟），向配对会话写一条 `system_event` `bot_chat_paused` 并向调用方返回 `ok:false`；冷却期内直接拒绝；冷却到期或空闲间隔超过 `BOT_CHAT_RESET_GAP_MS`（60 分钟）重新计数。
 
 **记忆 / Wiki 反思**
@@ -302,7 +307,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 **审批与授权级别归属**
 
-- 审批归属由 `delegationOfRun` 按 run / 任务解析：委派轮与委派任务仍落 A 的私聊（§3.7）；`bot_chat` 自由对话轮不属于任何委派，卡片落执行方 B 自己的用户私聊（同 owner 分桶）。审批可见范围（`approvalAudienceOf`）不再对配对会话做 `byExchange` 兜底（旧单轮交换会话仍保留）。
+- 审批归属由 `delegationOfRun` 按 run / 任务解析：委派轮与委派任务仍落 A 的私聊（§3.7）；`bot_chat` 自由对话轮不属于任何委派，卡片落执行方 B 自己的用户私聊（同 owner 分桶）。审批可见范围（`approvalAudienceOf`）不再对配对会话做 `byExchange` 兜底（旧单轮交换会话仍保留）；**本地配对会话（`pair_key` 存在且不含 `|remote:`）出现在推导链路上时（含嵌套委派任一跳落到配对会话、或 `bot_chat` 唤醒 run 就在配对会话），把会话双方 Bot 各自与同一 owner 分桶的用户私聊加入可见集**（只读查询 `listDirectByBot`，找不到 / 对方已删 / 该 owner 从未直聊则跳过，不创建会话、不发布事件；单用户桌面 owner 为空时匹配 owner 为空的直聊分桶；团队部署按会话的 `owner_principal_id` 取同一主体的直聊，不跨主体放宽）。**配对会话本身保留可见**（用户查看二者对话时同样看到卡）；远端 / 入站隐藏配对会话（`|remote:`）保持安全默认不向本地直聊扩容。桌面端 `BotPairView` 与 `DelegationDetailView` 挂 `ApprovalDock`（取当前配对会话 id），让待确认卡在这两个视图里也能直接批准 / 拒绝；仍是一条审批记录、一个 `approvals.decide` 入口。
 - 授权级别（design 13）同样按 run 解析所属委派并沿 `fromConversationId` 继承发起对话；`bot_chat` 自由对话轮不继承任何发起对话（落回对话默认档，全局无人值守照旧），`bot_direct` 自身不写 `permission_modes` 行。
 
 **存量迁移（启动时一次性、幂等）**
@@ -312,8 +317,8 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 **桌面端 UI**
 
-- 左栏默认不展示 Bot 间对话（2026-12-27）：设置 → 通用 →「显示数字员工之间的对话」（`general.show-bot-pairs`，全局布尔 `showBotPairs`，默认关闭）打开后，`AppSidebar` 才挂载「Bot 对话」分组 `BotPairsSection`（图标模式与展开模式两处）、预热 `botPairs` store（`start()` + `refresh()`），并在左栏空态判定中把配对会话计为可见对话；关闭时不挂载、不预热、不计入空态。开关写入走 `settings.update` 与设置目录通用标量适配器。`AppSidebar` 普通会话列表与全局搜索本就不含 `bot_direct`。
-- 委派药丸 / 「收到委托」药丸仍打开同一配对会话（`DelegationDetailView` 按 `exchangeConversationId` 展示完整历史）；`BotPairView` 只读历史组件与 `stores/bot-pairs.svelte.ts`（数据源 `conversations.listPairs`）保留。
+- 左栏默认不展示 Bot 间对话（2026-12-27）：设置 → 通用 →「显示数字员工之间的对话」（`general.show-bot-pairs`，全局布尔 `showBotPairs`，默认关闭）打开后，`AppSidebar` 才挂载「Bot 对话」分组 `BotPairsSection`（图标模式与展开模式两处）、预热 `botPairs` store（`start()` + `refresh()`），并在左栏空态判定中把配对会话计为可见对话；关闭时不挂载、不预热、不计入空态。开关写入走 `settings.update` 与设置目录通用标量适配器。`AppSidebar` 普通会话列表与全局搜索的会话 / 标题结果不含 `bot_direct`；全局搜索的**消息内容**检索仍按调用主体覆盖本人可访问的 Bot 配对会话（返回 `bot_direct` 类型标签，跳转打开该配对会话）。
+- 委派药丸 / 「收到委托」药丸仍打开同一配对会话（`DelegationDetailView` 按 `exchangeConversationId` 展示完整历史，底部挂该配对会话的 `ApprovalDock`）；`BotPairView` 只读历史组件（同样挂 `ApprovalDock`）与 `stores/bot-pairs.svelte.ts`（数据源 `conversations.listPairs`）保留。
 - 顶部两个 Bot 药丸按钮右侧不再显示旧的委托状态徽标（`BotPairView` 的 `bot-pair-status` 与 `DelegationDetailView` 的 `delegation-detail-status` 移除）。
 
 ### 3.11 跨实例委派：本地 Bot ↔ 团队服务端 Bot（v0.6.31）
@@ -337,14 +342,16 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 **发现与名册（步骤 1 / 3）**
 
 - 阶段一可见性（安全必修）：core 新增通用窄缝 `botVisibility(botId, principalId)`——团队端注入 `canSeeBotInRoster`，`list_bots` 与 `delegate_to_bot / relay_to_bot / message_bot` 目标校验、投递前读取按运行 `principalId` 过滤；不可见与「不存在」同错，主体为空 fail-closed。
+- 可发现性统一口径（2026-12-28）：`isBotDiscoverable(bot)` = 非 `interviewing`，或 `interviewing` 但画像非空壳（`hasValidBotProfile`，与 `isSparseBotProfile` 同字段口径；对未经 zod 解析的残缺形状缺字段按空壳防御）。`list_bots`、`delegate_to_bot` / `relay_to_bot` / `message_bot` 的本地目标解析与入站校验、`propose_handover` 目标校验、项目组 @ 提及候选、`list_tasks(include_other_bots)`、`teamDelegation.localBots` 上报与团队端 `remoteDelegate` / `remoteMessage` 目标校验统一按此判定：有效 profile 的 interviewing Bot 同等可发现 / 可被委派 / 可移交 / 被上报 / 作为团队端目标；只有 interviewing 空壳占位继续隐藏 / 拒绝。访谈机制本身（setup 工具注册、`bots.interview.*`、`answerSetupQuestion` / `answerSetupPath`、访谈提示词、目录闸门）仍以 `setupState === 'interviewing'` 为准；因此被委派 / 代发 / 发消息的 interviewing Bot 执行轮仍带访谈指引提示词与 setup 工具面（无委派类工具），直到访谈结束（`docs/design/19-work-path-and-group-setup.md`）。
 - 桌面端 `list_bots` 实时拉取各已启用团队连接的可见 Bot 合并（端口 B `teamDirectory.listBots` → 主进程调 `bots.list`，服务端已按成员过滤），卡片带来源服务器名。
-- 反向发现：桌面主进程在团队连接连上（及本地 Bot 增删改 debounce 500ms）调 `team.bots.localBots.report` 上报 active 名片（≤200 个，仅公开字段）；团队端 `LocalBotRoster` 只存进程内存，按 `memberId + connectionId` 隔离，连接断开即删，单连接上报 1s 节流；`extraBots` 缝只按当前 run 的 `principalId` 返回该成员名册（主体为空 fail-closed），卡片 `source='本机'` / `server='local'`；同成员多连接同一 botId 去重展示一条、路由到最近上报连接。
+- 反向发现：桌面主进程在团队连接连上（及本地 Bot 增删改 debounce 500ms）调 `team.bots.localBots.report` 上报 active 名片（≤200 个，仅公开字段含 `kind`）；团队端 `LocalBotRoster` 只存进程内存，按 `memberId + connectionId` 隔离，连接断开即删，单连接上报 1s 节流；`extraBots` 缝只按当前 run 的 `principalId` 返回该成员名册（主体为空 fail-closed），卡片 `source='本机'` / `server='local'`；同成员多连接同一 botId 去重展示一条、路由到最近上报连接。
+- 名片分组透传（2026-12-29 纠偏）：透出的是**左栏对话分组名** `group`（不是 `bot.kind`）——本机 `list_bots` 与项目组成员名片 / lead-gate 名册从 `SidebarService.botGroupsOf` 取命名分组名（未指定不带）；团队目录 `teamDirectoryBotCardSchema` 与上报契约 `teamLocalBotCardSchema`（strictObject）均带可选 `group`（trim，1~40 字符，nullable optional；旧载荷不带仍合法），映射层统一 `normalizeBotGroupName` 归一；`start.ts` 上报快照、团队端 `toDirectoryCard` / `sameCard`（`group` 变化触发 onChange）与 `createLocalBotsExtraSource`（显式映射成 core `BotCardLine`）、桌面 `team-servers.ts` 映射、`facade.ts` 映射均拷贝 `group`。兼容旧团队端：新桌面端上报收到 `INVALID_INPUT`（旧端 strict 契约不认识 `group`）时去掉 `group` 重试一次并记住该服务器降级（后续直接发无 `group` 名册，断开 / 重连后重置）。
 
 **正向链路：本地 Bot → 团队 Bot（步骤 4 / 5）**
 
 - 去程：desktop core `DelegationHost.#delegateRemote` → 平台方法 / 端口 B → 主进程 `TeamServers.remoteDelegate`（token 只在这）→ `team.bots.remoteDelegate`（`requestId` = 本地 delegation id 幂等键，1~64 位 `[A-Za-z0-9_-]`，与 core 同口径校验）→ 团队端 `RemoteDelegationHost` → 内嵌 core `orchestrator.submitInboundRemoteDelegation(principalId=caller)` 在隐藏配对会话（`bot_direct` + `|remote:inbound:<memberId>`）里执行一次委派轮。执行归属发起成员：run 主体 = caller（记忆 / `list_bots` 可见性 / 审批卡按该成员收口），home 私聊用 `openDirect(toBotId, {ownerPrincipalId: memberId})`（成员与该团队 Bot 的正常私聊，可见、可处理审批）；隐藏会话 owner 仍为 null 且成员不可访问。
 - 回程：团队端 `reportOutcome` 写 `remote_delegations` 账本并广播 `team.remoteDelegation`（`awaiting_tasks` 只记账本、不广播、不结算）→ 主进程 → core `applyRemoteOutcome` 走既有结算管道（结果摘要 `<untrusted>` 包裹、唤起发起 Bot、药丸翻终态）。
-- 成员 RPC 身份只取连接 token 绑定的成员（`requireActiveCaller`，请求体不接受 `memberId`）：状态对账只返回本人行（他人 id 静默省略）、取消仅本人行且终态幂等；目标 Bot 校验存在、active、非 interviewing 且对 caller 可见（不可见与不存在同错）。
+- 成员 RPC 身份只取连接 token 绑定的成员（`requireActiveCaller`，请求体不接受 `memberId`）：状态对账只返回本人行（他人 id 静默省略）、取消仅本人行且终态幂等；目标 Bot 校验存在、active、可发现（非 interviewing，或 interviewing 但已有有效 profile）且对 caller 可见（不可见与不存在同错）。
 - 状态机：本地行 `submitted → working → completed | failed | cancelled`（`awaiting_tasks` 只记账本不落本地行）；`working` 为幂等记账不重复通知；终态幂等，服务器 hash 不匹配时忽略（防御伪造）。
 - 账本并发：`remote_delegations` 的状态推进一律走条件转移 `transitionStatus(id, allowedFrom=活跃态, status, patch)`（`update ... where id = ? and status in (...)`），终态单调不可倒退；关联字段（会话 / 运行 / 跟随任务 / 路由）用纯 `patch()` 不碰 `status`；并发 `working / completed / cancel / reportOutcome / 名册收敛` 不再互相覆盖（取消兜底不会把已 completed 覆盖成 cancelled，结果摘要不丢）；回给成员的启动失败 `errorText` 只透传 `AppError` 文案。
 
@@ -361,7 +368,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 本地 Bot ↔ 团队 Bot 均可调用 `message_bot` 自由对话（`server` 参数与 `delegate_to_bot` 同口径；`list_bots` 卡片的 `server` 为团队 serverHash 或 `'local'`），`relay_to_bot` 仍仅限本地。`bot_chat` 唤醒轮的 `chatOnlyFacade()` 也只注册 `message_bot`（非委派轮的工具面），其描述与参数带 `server`，可正确解析回远端目标（团队端用 `server='local'` 或省略走本机名册；桌面端用团队 `server` 或省略按 id 匹配）。
 
-- 契约：成员 RPC `team.bots.remoteMessage`（`{botId, message, from:{botId,name}}` → `{ok:true, botName}`；身份只取连接 token，目标存在 / active / 非 interviewing / 对 caller 可见，不可见与不存在同错）；端口 B `teamDirectory.messageBot`（桌面 core → 主进程 → 成员 RPC）；平台方法 `teamMessage.inbound`（主进程 → core 入站）；团队事件 `team.localMessage`（按 `memberId` 门控 + `targetConnectionId` 连接级定向）。来源字段有长度上限（`from.botId` / `fromBotId` ≤ 200、`from.name` / `fromBotName` ≤ 100；`team.localMessage`、`teamMessage.inbound`、`teamDirectory.messageBot`、委派 `from` 同口径），超长由契约层拒绝；团队端从账本读旧行（`team.localDelegation` 请求事件、`localDelegations.pending`）与下行 `team.localMessage` 时按同一上限截断兜底。
+- 契约：成员 RPC `team.bots.remoteMessage`（`{botId, message, from:{botId,name}}` → `{ok:true, botName}`；身份只取连接 token，目标存在 / active / 可发现（非 interviewing，或 interviewing 但已有有效 profile）/ 对 caller 可见，不可见与不存在同错）；端口 B `teamDirectory.messageBot`（桌面 core → 主进程 → 成员 RPC）；平台方法 `teamMessage.inbound`（主进程 → core 入站）；团队事件 `team.localMessage`（按 `memberId` 门控 + `targetConnectionId` 连接级定向）。来源字段有长度上限（`from.botId` / `fromBotId` ≤ 200、`from.name` / `fromBotName` ≤ 100；`team.localMessage`、`teamMessage.inbound`、`teamDirectory.messageBot`、委派 `from` 同口径），超长由契约层拒绝；团队端从账本读旧行（`team.localDelegation` 请求事件、`localDelegations.pending`）与下行 `team.localMessage` 时按同一上限截断兜底。
 - 来源校验（仅 message 路径收紧）：团队端 `RemoteDelegationHost.receiveMessage` 在目标校验之后调 `LocalBotRoster.resolve(callerMemberId, from.botId)`——发送方必须是 caller 当前已上报的本机 Bot；名册里找不到（冒用团队 Bot id、他人本机 id、任意未上报 id）一律 `FORBIDDEN`，名称以名册名片为准（不信任载荷 `from.name`，名册无名称时回退名册 botId）。`team.bots.remoteDelegate` 的 `from` 仍属既有信任模式（仅长度上限），未在本次同步收紧。
 - 注入面：跨实例入站的 `from_bot` 写入 `extraAttributes` 前做 `neutralizeUntrusted`；`buildTriggerSegment` 对属性值（`& " < >`、换行、控制字符）与宿主说明里的 `from_bot` 插值做转义，远端 / 不可信名称不能闭合 `<trigger>` 或拆出提示词行（普通名称逐字节不变）。
 - 正向（本地 Bot → 团队 Bot）：桌面 `DelegationHost.messageBot` 解析远端后经 `RemoteDelegationSeam.message` → `teamDirectory.messageBot` → 主进程 `TeamServers.remoteMessageBot` → 团队端 `RemoteDelegationHost.receiveMessage` → 内嵌 core `submitInboundRemoteMessage(server='local', principalId=caller)`。

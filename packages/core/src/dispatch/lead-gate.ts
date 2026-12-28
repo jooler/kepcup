@@ -1,12 +1,18 @@
 import { Type } from 'typebox';
 import { z } from 'zod';
-import { ROUTING_ROUTE_TARGETS_MAX, type Bot, type Message } from '@kepcup/shared';
+import {
+  ROUTING_ROUTE_TARGETS_MAX,
+  type Bot,
+  type Message,
+  type SidebarBotGroup,
+} from '@kepcup/shared';
 import { isTaskInterimProgress, renderMessageLine } from '../agent/context/conversation.js';
 import type { LlmRouter } from '../agent/llm-router.js';
 import type { AgentEngine } from '../agent/types.js';
 import type { Scheduler } from '../scheduler/scheduler.js';
 import type { BotsService } from '../domain/bots.js';
 import type { ConversationsService } from '../domain/conversations.js';
+import type { SidebarService } from '../domain/sidebar.js';
 import type { MessagesService } from '../domain/messages.js';
 import type { RunsService } from '../domain/runs.js';
 import type { SettingsService } from '../domain/settings.js';
@@ -40,6 +46,8 @@ export interface LeadGateInput {
   bots: BotsService;
   messages: MessagesService;
   conversations: ConversationsService;
+  /** 左栏分组（负责人名册里显示成员所属分组名）。 */
+  sidebar?: Pick<SidebarService, 'botGroupsOf'> | undefined;
   logger: CoreLogger;
   timeZone: string;
   conversationId: string;
@@ -170,12 +178,17 @@ export async function leadGate(input: LeadGateInput): Promise<LeadGateDecision> 
         const member = await input.bots.get(id);
         if (member !== null) rosterBots.push(member);
       }
+      const groups =
+        input.sidebar !== undefined
+          ? await input.sidebar.botGroupsOf(rosterBots.map((member) => member.id))
+          : null;
       return await buildGateUserMessage({
         bot,
         recent,
         batch: input.batchMessages,
         goal: (await input.conversations.get(input.conversationId))?.goal ?? null,
         roster: rosterBots,
+        groups,
         continuation: input.continuation,
         timeZone: input.timeZone,
         leadBotId: input.leadBotId,
@@ -201,6 +214,7 @@ async function buildGateUserMessage(input: {
   batch: Message[];
   goal: string | null;
   roster: Bot[];
+  groups?: ReadonlyMap<string, SidebarBotGroup> | null;
   continuation: ContinuationDecision | null;
   timeZone: string;
   leadBotId: string;
@@ -230,10 +244,10 @@ async function buildGateUserMessage(input: {
       .map((m) => renderMessageLine(m, options))
       .filter((line): line is string => line !== null)
       .join('\n');
-  const rosterLines = input.roster.map(
-    (bot) =>
-      `- ${bot.id} ${bot.profile.identity.name || bot.name}；擅长：${bot.profile.role.expertise || '（未填写）'}；职责：${bot.profile.role.responsibilities || '（未填写）'}`,
-  );
+  const rosterLines = input.roster.map((bot) => {
+    const groupName = input.groups?.get(bot.id)?.sectionName ?? null;
+    return `- ${bot.id} ${bot.profile.identity.name || bot.name}${groupName !== null ? `；分组：${groupName}` : ''}；擅长：${bot.profile.role.expertise || '（未填写）'}；职责：${bot.profile.role.responsibilities || '（未填写）'}`;
+  });
   const continuationLine =
     input.continuation === null
       ? '上一位回话者的判断：（没有，或超出连续窗口）'

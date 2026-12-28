@@ -129,7 +129,28 @@ describe('PiEngine task empty completion', () => {
     expect(outcome.error?.message).toContain('未给出任何结果');
   });
 
-  it('keeps skip_reply (pi terminate tool result) completed with an empty result', async () => {
+  it('keeps a task that ends after tool calls with empty final text completed', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(sseToolCall('write', { path: 'notes/a.md' }))
+        .mockResolvedValueOnce(sseThinkingOnly()),
+    );
+    const writeTool: ToolDefinition = {
+      name: 'write',
+      description: 'write',
+      parameters: { type: 'object', properties: {} },
+      execute: async () => ({ ok: true, content: 'written' }),
+    };
+    const outcome = await engine().startRun(spec([writeTool])).done;
+    expect(outcome.status).toBe('completed');
+    expect(outcome.finalText).toBe('');
+    expect(outcome.skipReply).toBe(false);
+    expect(outcome.error).toBeUndefined();
+  });
+
+  it('keeps skip_reply (pi terminate tool result) completed with an empty result and skipReply set', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => sseToolCall('skip_reply', { reason: '无需交回' })),
@@ -143,6 +164,7 @@ describe('PiEngine task empty completion', () => {
     const outcome = await engine().startRun(spec([skipReply])).done;
     expect(outcome.status).toBe('completed');
     expect(outcome.finalText).toBe('');
+    expect(outcome.skipReply).toBe(true);
     expect(outcome.error).toBeUndefined();
   });
 

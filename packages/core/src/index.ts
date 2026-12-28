@@ -68,6 +68,7 @@ export { sanitizeClientName } from './collab/client-name.js';
 export type { RelayClientOptions } from './remote/relay-client.js';
 export { withRemoteSource } from './remote/audit.js';
 export { withCaller, currentCaller, type RpcCaller } from './rpc/caller.js';
+export type { BotCardLine } from './tools/butler-tools.js';
 export type {
   PrincipalDescription,
   PrincipalDirectory,
@@ -100,6 +101,8 @@ export {
 export type { ToolDefinition, ToolResult } from './agent/types.js';
 // T9 只读缝（62.03 D137）：项目归属映射与账行形状（宿主分摊层用）。
 export { projectScopeOf } from './domain/project-scope.js';
+// Bot 可发现性判定：有效 profile（画像非空壳）即同等可发现 / 可协作。
+export { hasValidBotProfile, isBotDiscoverable } from './domain/bot-readiness.js';
 // C12 受众判定（62.05 §3，T10 memory-share 测试用）：单条目 × 会话受众的放行规则。
 export { passesAudience, formatMemoryLine, RELEVANT_MEMORY_HEADER } from './memory/retrieve.js';
 // M4 记忆桥接（Go pgvector 检索回退）：预算裁剪复用 core 的检索口径。

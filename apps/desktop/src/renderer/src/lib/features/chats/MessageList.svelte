@@ -27,7 +27,15 @@
     /** 只读详情（BotPairView）：不套用「对话信息展示设置」的未勾选类目过滤，
      *  系统事件（含 bot_chat_paused）等完整历史都展示。 */
     showAllNotices = false,
-  }: { topInset?: number; bottomInset?: number; showAllNotices?: boolean } = $props();
+    /** 本视图是否挂了可写入的输入框：只读 / 无输入框的详情视图传 false，
+     *  浮动工具栏据此隐藏「插入到输入框」按钮。 */
+    composerInsertable = true,
+  }: {
+    topInset?: number;
+    bottomInset?: number;
+    showAllNotices?: boolean;
+    composerInsertable?: boolean;
+  } = $props();
 
   const session = getChatSession();
 
@@ -270,6 +278,16 @@
         {/each}
         <TaskStatusLine entries={taskEntries} source={session.viewSource} />
       {/if}
+      {#if session.view?.hasLater}
+        <button
+          type="button"
+          class="mx-auto my-2 rounded-md border px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent"
+          onclick={() => void session.loadLater()}
+          data-testid="load-later"
+        >
+          {session.view.loadingLater ? '…' : t('chats.loadLater')}
+        </button>
+      {/if}
     </div>
   </div>
 
@@ -286,5 +304,5 @@
   {/if}
 
   <!-- 选中文本的浮动工具栏（浮层自身 portal 到 body）：container 限定只在消息列表内触发 -->
-  <SelectionPinToolbar container={scrollContainer ?? null} />
+  <SelectionPinToolbar container={scrollContainer ?? null} {composerInsertable} />
 </div>

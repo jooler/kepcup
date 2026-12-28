@@ -26,6 +26,9 @@
   } from '$lib/features/team/self-profile';
   import { avatarImages } from '$lib/avatars/avatar-images.svelte';
   import AvatarCropper from '$lib/avatars/AvatarCropper.svelte';
+  import ConnectAccountPanel from '$lib/features/settings/ConnectAccountPanel.svelte';
+  import { getConnectAccountApi } from '$lib/features/connect-account/platform-connect-account';
+  import { ENDPOINT_KIND } from '$lib/features/web-shell/endpoint';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
   import { Label } from '$lib/components/ui/label';
@@ -38,6 +41,12 @@
     DialogHeader,
     DialogTitle,
   } from '$lib/components/ui/dialog';
+
+  /**
+   * KepCup Connect 入口临时开关：阶段 2 本地开发测试通过、部署生产后再改为 true 开启。
+   * 关闭时设置 → 个人资料不显示该条目，其余实现保持不变。
+   */
+  const ENABLE_KEPCUP_CONNECT_ENTRY = false;
 
   const CATEGORY_ORDER: ProfileCategory[] = [
     'basic',
@@ -56,10 +65,14 @@
     recent: 'settings.profileCategory.recent',
   };
 
-  /** 画像的二级视图：'card' = 画像卡片预览，其余 = 分类条目列表。 */
+  /**
+   * 二级视图：'card' = 画像卡片预览，其余 = 分类条目列表；桌面端点另有
+   * 'connect' = KepCup Connect 手机验证码登录。
+   */
   type PersonaView = 'card' | ProfileCategory;
+  type ProfileView = PersonaView | 'connect';
 
-  let personaView = $state<PersonaView | null>(null);
+  let personaView = $state<ProfileView | null>(null);
   let refreshing = $state(false);
   let editingId = $state<string | null>(null);
   let editText = $state('');
@@ -121,7 +134,7 @@
   });
 
   const menuEntries = $derived.by(() => {
-    const entries: Array<{ view: PersonaView; label: string; count: number | null }> = [
+    const entries: Array<{ view: ProfileView; label: string; count: number | null }> = [
       { view: 'card', label: t('settings.profileMenuCard'), count: null },
     ];
     for (const category of CATEGORY_ORDER) {
@@ -131,6 +144,10 @@
         count: profileStore.items.filter((item) => item.category === category).length,
       });
     }
+    // KepCup Connect 登录只在桌面端点（preload 提供 platform.connectAccount）可见。
+    if (ENABLE_KEPCUP_CONNECT_ENTRY && ENDPOINT_KIND === 'desktop' && getConnectAccountApi() !== null) {
+      entries.push({ view: 'connect', label: t('settings.profileMenuConnect'), count: null });
+    }
     return entries;
   });
 
@@ -139,10 +156,12 @@
       ? ''
       : personaView === 'card'
         ? t('settings.profileCardTitle')
-        : t(CATEGORY_KEYS[personaView]),
+        : personaView === 'connect'
+          ? t('settings.profileConnectTitle')
+          : t(CATEGORY_KEYS[personaView]),
   );
   const detailEntries = $derived(
-    personaView === null || personaView === 'card'
+    personaView === null || personaView === 'card' || personaView === 'connect'
       ? []
       : profileStore.items.filter((item) => item.category === personaView),
   );
@@ -479,20 +498,24 @@
           <ArrowLeft class="size-3.5" aria-hidden="true" />
           {t('common.back')}
         </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          class="ml-auto h-7 px-2 text-xs"
-          disabled={refreshing}
-          onclick={() => void refresh()}
-          data-testid="profile-refresh"
-        >
-          {t('common.refresh')}
-        </Button>
+        {#if personaView !== 'connect'}
+          <Button
+            size="sm"
+            variant="ghost"
+            class="ml-auto h-7 px-2 text-xs"
+            disabled={refreshing}
+            onclick={() => void refresh()}
+            data-testid="profile-refresh"
+          >
+            {t('common.refresh')}
+          </Button>
+        {/if}
       </div>
       <h3 class="text-sm font-medium">{detailTitle}</h3>
 
-      {#if personaView === 'card'}
+      {#if personaView === 'connect'}
+        <ConnectAccountPanel />
+      {:else if personaView === 'card'}
         <div class="rounded-md border p-3" data-testid="profile-card-preview">
           {#if profileStore.card?.content}
             <p class="whitespace-pre-wrap text-sm" data-testid="profile-card-content">

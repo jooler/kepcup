@@ -100,6 +100,8 @@ export interface JobsRunnerDeps {
   attachments?: AttachmentsService | undefined;
   clock: Clock;
   timeZone?: string | undefined;
+  /** 团队多成员部署（宿主配置了主体目录）：反思等后台循环的受众按主体隔离。 */
+  principalScoped?: boolean | undefined;
 }
 
 /**
@@ -317,8 +319,7 @@ export class JobsRunner {
               gateway: this.#deps.gateway,
               identity: {
                 runId:
-                  typeof payload.responseRunId === 'string' &&
-                  payload.responseRunId.length > 0
+                  typeof payload.responseRunId === 'string' && payload.responseRunId.length > 0
                     ? payload.responseRunId
                     : `wiki_${this.#deps.clock.now()}`,
                 botId: job.bot_id,

@@ -76,12 +76,21 @@ describe('bot visibility hook', () => {
     const a = await makeBot(core, '小甲');
     const b = await makeBot(core, '小乙');
     const conv = await openDirect(core, a.id);
+    const bConv = await openDirect(core, b.id);
+    const created = (await core.rpc.call('sidebar.sections.create', { name: '研发' })) as {
+      sectionId: string;
+    };
+    await core.rpc.call('sidebar.assign', {
+      conversationId: bConv.id,
+      sectionId: created.sectionId,
+    });
     llm.script('mock-main', [step().replyToolCall('list_bots', {}), step().replyText('查到了')]);
     await sendBatch(core, conv.id, ['通讯录里都有谁？']);
     await waitForRun(core, conv.id, 'completed');
     const requests = llm.requestsFor('mock-main');
     const toolResult = JSON.stringify(requests[1]!.body.messages);
     expect(toolResult).toContain(b.id);
+    expect(toolResult).toContain('分组：研发');
     expect(toolResult).not.toContain(`${a.id} |`);
   }, 30_000);
 
@@ -170,13 +179,14 @@ describe('bot visibility hook', () => {
 });
 
 describe('list_bots extra bot source', () => {
-  const card = (overrides: { id: string; name: string; source?: string }) => ({
+  const card = (overrides: { id: string; name: string; source?: string; group?: string }) => ({
     id: overrides.id,
     name: overrides.name,
     bio: `${overrides.name} 简介`,
     expertise: '专长',
     responsibilities: '职责',
     butler: false,
+    ...(overrides.group !== undefined ? { group: overrides.group } : {}),
     ...(overrides.source !== undefined ? { source: overrides.source } : {}),
   });
 
@@ -184,7 +194,7 @@ describe('list_bots extra bot source', () => {
     let localBotId = '';
     const stack = await start({
       extraBots: () => [
-        card({ id: 'bot_ext_1', name: '团队甲', source: '团队A' }),
+        card({ id: 'bot_ext_1', name: '团队甲', source: '团队A', group: '研发' }),
         card({ id: 'bot_ext_1', name: '团队甲', source: '团队A' }),
         card({ id: localBotId, name: '团队乙', source: '团队A' }),
         card({ id: 'bot_ext_1', name: '团队丙', source: '团队B' }),
@@ -195,13 +205,21 @@ describe('list_bots extra bot source', () => {
     const b = await makeBot(core, '小乙');
     localBotId = b.id;
     const conv = await openDirect(core, a.id);
+    const bConv = await openDirect(core, b.id);
+    const created = (await core.rpc.call('sidebar.sections.create', { name: '写作' })) as {
+      sectionId: string;
+    };
+    await core.rpc.call('sidebar.assign', {
+      conversationId: bConv.id,
+      sectionId: created.sectionId,
+    });
     llm.script('mock-main', [step().replyToolCall('list_bots', {}), step().replyText('查到了')]);
     await sendBatch(core, conv.id, ['通讯录里都有谁？']);
     await waitForRun(core, conv.id, 'completed');
     const requests = llm.requestsFor('mock-main');
     const toolResult = JSON.stringify(requests[1]!.body.messages);
-    expect(toolResult).toContain(`- ${b.id} | 小乙 |`);
-    expect(toolResult).toContain('- bot_ext_1 | 团队甲（来源：团队A） |');
+    expect(toolResult).toContain(`- ${b.id} | 小乙 | 分组：写作 |`);
+    expect(toolResult).toContain('- bot_ext_1 | 团队甲（来源：团队A） | 分组：研发 |');
     // 团队 Bot 与本地 Bot 同 id：两条都在、不互相覆盖，靠名称 + 来源标注区分。
     expect(toolResult).toContain(`- ${b.id} | 团队乙（来源：团队A） |`);
     expect(toolResult).toContain('- bot_ext_1 | 团队丙（来源：团队B） |');

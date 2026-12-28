@@ -616,6 +616,12 @@ class RunHandleImpl implements RunHandle {
       }
       if (event.type === 'message_start' && event.message.role === 'assistant') {
         this.#toolCallStarted = false;
+        // terminate 工具只在「同一 assistant 消息的全部工具都 terminate」时才让 pi
+        // 结束循环；混合并行批次（如 skip_reply + update_plan）或终止后跟进
+        // steering / follow-up 时循环会继续，新 assistant 消息一到就清掉上一批
+        // 记下的静默标记（否则下一轮正常最终回复 / 任务结果会被当成 skipReply
+        // 丢弃）。终止确实结束循环时不会再有新的 assistant 消息，标记保留。
+        this.#terminatedReason = null;
       }
       if (event.type === 'message_update') {
         // 工具要等整条消息写完（message_end）才执行；start_task 这类参数很长的
@@ -1301,8 +1307,8 @@ class RunHandleImpl implements RunHandle {
     // 零输出空完成：任务以正常 stop 结束，但最后一条 assistant 既没有正文也没有
     // 工具调用（常见于只输出 thinking 后停止），会被静默结算成 completed + 空结果，
     // 派单方收不到任何汇报。任务侧必须显式失败并给出可观测原因，让派单方收到
-    // 失败并重试。skip_reply 等 terminate 工具结束在最后一条 assistant 上是
-    // stopReason='toolUse'（带工具调用）或走 #terminatedReason，不在此列；对话轮
+    // 失败并重试。skip_reply 等 terminate 工具结束走 #terminatedReason（kepcup-tools
+    // 在工具结果 terminate:true 时记标记），或本来就带工具调用，不在此列；对话轮
     // / 子代理等保持原语义。
     if (
       this.#spec.identity.loopType === 'task' &&
@@ -1339,6 +1345,11 @@ class RunHandleImpl implements RunHandle {
       return;
     }
 
+    // terminate 工具（skip_reply / start_task / delegate_to_bot / inject_task 等）
+    // 以工具结果 `terminate: true` 结束循环：kepcup-tools 在返回该结果时经
+    // wiring.markTerminated 记下 #terminatedReason（与 ctx.terminate 同一标记），
+    // 据此判定静默结束（skipReply）——不靠最后一条 assistant 的 stopReason 反推：
+    // maxTurns 到点结束同样停在 toolUse，那不是 skip_reply。
     this.#resolveDone({
       status: 'completed',
       finalText,

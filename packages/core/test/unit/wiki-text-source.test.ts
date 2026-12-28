@@ -180,7 +180,7 @@ describe('D92 T1b WP10：enqueueRemoveSource 的入队快速失败', () => {
     writeLedgerEntry(rig.wiki.wikiRoot(projectOwner), entry);
   }
 
-  it('Bot owner → NOT_SUPPORTED；会话不符 → INVALID_INPUT', async () => {
+  it('Bot owner 无 Wiki → NOT_FOUND；会话不符 → INVALID_INPUT', async () => {
     const rig = makeRig();
     await expect(
       rig.wiki.enqueueRemoveSource({
@@ -190,7 +190,7 @@ describe('D92 T1b WP10：enqueueRemoveSource 的入队快速失败', () => {
         leadBotId: 'bot_lead',
         conversationId: 'conv_direct',
       }),
-    ).rejects.toThrowError(/没有来源台账/);
+    ).rejects.toThrowError(/还没有 Wiki/);
     await expect(
       rig.wiki.enqueueRemoveSource({
         owner: projectOwner,

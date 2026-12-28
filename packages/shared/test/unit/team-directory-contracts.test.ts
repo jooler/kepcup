@@ -46,6 +46,17 @@ describe('teamDirectory contracts（跨实例 Bot 发现）', () => {
     expect(teamDirectoryListBotsOutputSchema.safeParse({ bots: 'nope' }).success).toBe(false);
   });
 
+  it('名片 group（左栏分组名）：可选透传；旧载荷（无 group）合法；trim 后 1~40 字符', () => {
+    expect(teamDirectoryBotCardSchema.safeParse(CARD).success).toBe(true);
+    expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, group: '工作' }).success).toBe(true);
+    expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, group: null }).success).toBe(true);
+    expect(teamDirectoryBotCardSchema.parse({ ...CARD, group: '  工作  ' }).group).toBe('工作');
+    expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, group: '   ' }).success).toBe(false);
+    expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, group: 'x'.repeat(41) }).success).toBe(
+      false,
+    );
+  });
+
   it('端口 B 方法已注册：名称在 TEAM_DIRECTORY_RPC_METHODS / rpcMethodSchemas，不进渲染层 APP_METHODS', () => {
     expect(TEAM_DIRECTORY_RPC_METHODS).toEqual([
       'teamDirectory.listBots',
@@ -207,6 +218,31 @@ describe('teamDirectory contracts（跨实例 Bot 发现）', () => {
     expect(teamLocalBotsReportInputSchema.safeParse({ revision: 1, bots: [bot] }).success).toBe(
       true,
     );
+    // group 可选：带 group 合法，旧载荷不带仍合法（strictObject 兼容）；超 40 字符拒绝。
+    expect(
+      teamLocalBotsReportInputSchema.safeParse({
+        revision: 1,
+        bots: [{ ...bot, group: '工作' }],
+      }).success,
+    ).toBe(true);
+    expect(
+      teamLocalBotsReportInputSchema.parse({
+        revision: 1,
+        bots: [{ ...bot, group: '  工作  ' }],
+      }).bots[0]!.group,
+    ).toBe('工作');
+    expect(
+      teamLocalBotsReportInputSchema.safeParse({
+        revision: 1,
+        bots: [{ ...bot, group: '   ' }],
+      }).success,
+    ).toBe(false);
+    expect(
+      teamLocalBotsReportInputSchema.safeParse({
+        revision: 1,
+        bots: [{ ...bot, group: 'x'.repeat(41) }],
+      }).success,
+    ).toBe(false);
     expect(
       teamLocalBotsReportInputSchema.safeParse({ revision: 1, bots: [bot], memberId: 'mbr_1' })
         .success,

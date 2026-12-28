@@ -437,6 +437,19 @@ describe('MemoryService audience scoping (C12)', () => {
     expect(await memory.myStateSection(bot.id, convB.id, PR_B)).not.toContain('周五前交付周报');
     // Status quo: without a principal the commitment stays visible everywhere.
     expect(await memory.myStateSection(bot.id, convSingle.id)).toContain('周五前交付周报');
+
+    // list_commitments（工具路径）：与 <my_state> 同一 audience 规则过滤；无会话的
+    // 调用（如移交拷贝）保持全量（现状）。
+    const listFor = async (conversationId: string, principalId?: string) =>
+      (await memory.listCommitments(bot.id, { conversationId, principalId })).map(
+        (item) => item.content,
+      );
+    expect(await listFor(convA.id, PR_A)).toContain('周五前交付周报');
+    expect(await listFor(convB.id, PR_B)).not.toContain('周五前交付周报');
+    expect(await listFor(convSingle.id)).toContain('周五前交付周报');
+    expect((await memory.listCommitments(bot.id)).map((item) => item.content)).toContain(
+      '周五前交付周报',
+    );
   });
 
   it('项目记忆只在该项目内可见（含卡片会话映射）；my_state 只列受众内的进行中 run', async () => {
@@ -723,6 +736,281 @@ describe('memory.* bindings with a caller (C12 Bot 详情判定)', () => {
       [shared.id, ownedB.id, inP.id, inQ.id].sort(),
     );
   });
+});
+
+describe('团队部署无主体运行 fail-closed（P2-2）', () => {
+  it('list_commitments / <my_state> / recall / relevant_memories 在无主体时不回退全库', async () => {
+    const stack = await start();
+    const core = stack.core;
+    const bot = await makeBot(core, '阿闭');
+    const memory = core.services.memory!;
+    const conversations = core.services.domain!.conversations;
+    const convA = (await conversations.openDirect(bot.id, { ownerPrincipalId: PR_A })).conversation;
+    const convSingle = (await conversations.openDirect(bot.id)).conversation;
+    const store = await memory.storeFor(bot.id);
+    const dueAt = Date.now() + 86_400_000;
+    await store.insert({
+      kind: 'commitment',
+      content: '共享承诺 SHARED_COMMIT_1',
+      source: 'explicit',
+      evidence: [],
+      origin: 'private',
+      confidence: 1,
+      sensitivity: 'normal',
+      dueAt,
+    });
+    await store.insert({
+      kind: 'commitment',
+      content: 'A 私有承诺 PRIVATE_COMMIT_A',
+      source: 'explicit',
+      evidence: [],
+      origin: 'private',
+      originConversationId: convA.id,
+      sourcePrincipalId: PR_A,
+      confidence: 1,
+      sensitivity: 'normal',
+      dueAt,
+    });
+    await store.insert({
+      kind: 'fact',
+      content: '共享事实 SHARED_FACT_1',
+      source: 'explicit',
+      evidence: [],
+      origin: 'private',
+      confidence: 1,
+      sensitivity: 'normal',
+    });
+    await store.insert({
+      kind: 'fact',
+      content: 'A 私有事实 PRIVATE_FACT_A',
+      source: 'explicit',
+      evidence: [],
+      origin: 'private',
+      originConversationId: convA.id,
+      sourcePrincipalId: PR_A,
+      confidence: 1,
+      sensitivity: 'normal',
+    });
+    await startRunningRun(core, bot.id, convA.id);
+
+    // 有主体：本人私有 + 共享可见。
+    const forA = await memory.listCommitments(bot.id, {
+      conversationId: convA.id,
+      principalId: PR_A,
+      principalScoped: true,
+    });
+    expect(forA.map((item) => item.content)).toEqual(
+      expect.arrayContaining(['共享承诺 SHARED_COMMIT_1', 'A 私有承诺 PRIVATE_COMMIT_A']),
+    );
+
+    // 主体为空（团队无主体的 card / bot_direct / 后台轮）：只保留无来源共享条目。
+    const noPrincipal = await memory.listCommitments(bot.id, {
+      conversationId: convSingle.id,
+      principalId: null,
+      principalScoped: true,
+    });
+    expect(noPrincipal.map((item) => item.content)).toEqual(['共享承诺 SHARED_COMMIT_1']);
+
+    const state = await memory.myStateSection(bot.id, convSingle.id, null, {
+      principalScoped: true,
+    });
+    expect(state).toContain('共享承诺 SHARED_COMMIT_1');
+    expect(state).not.toContain('PRIVATE_COMMIT_A');
+    expect(state).not.toContain('与用户的单聊');
+
+    const recalled = await memory.recall(bot.id, convSingle.id, '事实', undefined, null, true);
+    expect(recalled.items.map((item) => item.content)).toContain('共享事实 SHARED_FACT_1');
+    expect(recalled.items.map((item) => item.content)).not.toContain('A 私有事实 PRIVATE_FACT_A');
+
+    const section = await memory.relevantMemoriesSection({
+      botId: bot.id,
+      conversationId: convSingle.id,
+      queryText: '事实',
+      principalId: null,
+      principalScoped: true,
+    });
+    expect(section).toContain('共享事实 SHARED_FACT_1');
+    expect(section).not.toContain('PRIVATE_FACT_A');
+  }, 30_000);
+});
+
+describe('团队部署无主体画像 / 硬约束 fail-closed（P2-3）与硬约束主体隔离（P2-4）', () => {
+  it('无主体时 profileCardSection / hardConstraintsSection / getUserProfile 不回退单用户桶', async () => {
+    const stack = await start();
+    const core = stack.core;
+    const bot = await makeBot(core, '阿界');
+    const memory = core.services.memory!;
+    const conversations = core.services.domain!.conversations;
+    const convSingle = (await conversations.openDirect(bot.id)).conversation;
+    const convA = (await conversations.openDirect(bot.id, { ownerPrincipalId: PR_A })).conversation;
+    const convB = (await conversations.openDirect(bot.id, { ownerPrincipalId: PR_B })).conversation;
+
+    await memory.profileStore.setCard('SINGLE_PROFILE_CARD_P23', '');
+    await memory.profileStore.setCard('A_PROFILE_CARD_P23', PR_A);
+    await memory.profileStore.setCard('B_PROFILE_CARD_P23', PR_B);
+    await memory.profileStore.insert(
+      {
+        category: 'boundaries',
+        content: '单用户边界 SINGLE_BOUNDARY_P23',
+        source: 'explicit',
+        evidence: [],
+        contributedBy: null,
+        confidence: 1,
+      },
+      '',
+    );
+    await memory.profileStore.insert(
+      {
+        category: 'boundaries',
+        content: 'A 的边界 A_BOUNDARY_P23',
+        source: 'explicit',
+        evidence: [],
+        contributedBy: null,
+        confidence: 1,
+      },
+      PR_A,
+    );
+    await memory.profileStore.insert(
+      {
+        category: 'boundaries',
+        content: 'B 的边界 B_BOUNDARY_P23',
+        source: 'explicit',
+        evidence: [],
+        contributedBy: null,
+        confidence: 1,
+      },
+      PR_B,
+    );
+
+    // profileCardSection：团队无主体返回空；有主体只读该主体桶；单用户保持 '' 桶现状。
+    expect(await memory.profileCardSection(null, { principalScoped: true })).toBe('');
+    expect(await memory.profileCardSection('', { principalScoped: true })).toBe('');
+    expect(await memory.profileCardSection(PR_A, { principalScoped: true })).toContain(
+      'A_PROFILE_CARD_P23',
+    );
+    expect(await memory.profileCardSection(null)).toContain('SINGLE_PROFILE_CARD_P23');
+
+    // getUserProfile：团队无主体返回空数组；有主体只读该主体桶。
+    expect(await memory.getUserProfile({ principalScoped: true })).toEqual([]);
+    expect(await memory.getUserProfile({ principalKey: null, principalScoped: true })).toEqual([]);
+    expect(
+      (await memory.getUserProfile({ principalKey: PR_A, principalScoped: true })).map(
+        (item) => item.content,
+      ),
+    ).toEqual(['A 的边界 A_BOUNDARY_P23']);
+    expect((await memory.getUserProfile()).map((item) => item.content)).toEqual([
+      '单用户边界 SINGLE_BOUNDARY_P23',
+    ]);
+
+    // 私有硬约束：A / B 各自私聊 + 无来源共享；各主体只能看到自己 + 共享。
+    const store = await memory.storeFor(bot.id);
+    await store.insert({
+      kind: 'fact',
+      content: '我对花生过敏 A_HARD_P24',
+      source: 'explicit',
+      evidence: [],
+      origin: 'private',
+      originConversationId: convA.id,
+      sourcePrincipalId: PR_A,
+      confidence: 1,
+      sensitivity: 'normal',
+    });
+    await store.insert({
+      kind: 'fact',
+      content: '我不吃香菜 B_HARD_P24',
+      source: 'explicit',
+      evidence: [],
+      origin: 'private',
+      originConversationId: convB.id,
+      sourcePrincipalId: PR_B,
+      confidence: 1,
+      sensitivity: 'normal',
+    });
+    await store.insert({
+      kind: 'fact',
+      content: '务必提前提醒 SHARED_HARD_P24',
+      source: 'explicit',
+      evidence: [],
+      origin: 'private',
+      confidence: 1,
+      sensitivity: 'normal',
+    });
+
+    const forA = await memory.hardConstraintsSection(bot.id, convA.id, PR_A, {
+      principalScoped: true,
+    });
+    expect(forA).toContain('A_HARD_P24');
+    expect(forA).toContain('A_BOUNDARY_P23');
+    expect(forA).toContain('SHARED_HARD_P24');
+    expect(forA).not.toContain('B_HARD_P24');
+    expect(forA).not.toContain('B_BOUNDARY_P23');
+    expect(forA).not.toContain('SINGLE_BOUNDARY_P23');
+
+    const forB = await memory.hardConstraintsSection(bot.id, convB.id, PR_B, {
+      principalScoped: true,
+    });
+    expect(forB).toContain('B_HARD_P24');
+    expect(forB).toContain('B_BOUNDARY_P23');
+    expect(forB).toContain('SHARED_HARD_P24');
+    expect(forB).not.toContain('A_HARD_P24');
+    expect(forB).not.toContain('A_BOUNDARY_P23');
+    expect(forB).not.toContain('SINGLE_BOUNDARY_P23');
+
+    // 团队部署主体为空：硬约束整段 fail-closed。
+    expect(
+      await memory.hardConstraintsSection(bot.id, convSingle.id, null, { principalScoped: true }),
+    ).toBe('');
+
+    // 单用户（未启用 principalScoped）保持全量现状：'' 桶约束可见。
+    const single = await memory.hardConstraintsSection(bot.id, convSingle.id, null);
+    expect(single).toContain('SINGLE_BOUNDARY_P23');
+    expect(single).toContain('SHARED_HARD_P24');
+  });
+
+  it('团队部署证据校验主体为空 fail-closed（P3-1）', async () => {
+    const stack = await createTestStack({
+      env: { KEPCUP_REFLECTION_DEBOUNCE_MS: '0' },
+      principals: { describe: (id) => ({ name: id }) },
+    });
+    stacks.push(stack);
+    const bot = await makeBot(stack.core, '阿证空');
+    const memory = stack.core.services.memory!;
+    const conversations = stack.core.services.domain!.conversations;
+    const messages = stack.core.services.domain!.messages;
+    const conv = (await conversations.openDirect(bot.id, { ownerPrincipalId: PR_A })).conversation;
+    const msg = await messages.append({
+      conversationId: conv.id,
+      senderType: 'user',
+      kind: 'text',
+      text: '我偏好邮件沟通',
+      senderPrincipalId: PR_A,
+    });
+    for (const kind of [
+      'fact',
+      'preference',
+      'lesson',
+      'self_note',
+      'commitment',
+      'episode',
+      'feedback',
+    ] as const) {
+      const result = await memory.writeMemory(bot.id, conv.id, {
+        content: `空主体不应写入 ${kind}`,
+        kind,
+        sourcePrincipalId: null,
+        triggerMessages: [msg],
+      });
+      expect(result.ok).toBe(false);
+    }
+    // 主体在场时同一证据可正常写入（对照）。
+    const ok = await memory.writeMemory(bot.id, conv.id, {
+      content: 'A 偏好邮件沟通',
+      kind: 'fact',
+      sourcePrincipalId: PR_A,
+      triggerMessages: [msg],
+    });
+    expect(ok.ok).toBe(true);
+  }, 30_000);
 });
 
 /** B's direct conversation id for one bot (owner-scoped direct lookup). */

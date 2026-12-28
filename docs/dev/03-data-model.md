@@ -73,6 +73,7 @@
 | main | `0084_ai_reporting.sql` | Microsoft Store 11.16：新表 `report_outbox`、`message_reactions` |
 | main | `0085_bot_triggers.sql` | D146：新表 `triggers`、`host_boots`（Bot 条件触发器 + 进程启动记录） |
 | main | `0096_bot_direct_pairs.ts`（SQLite 96 / PG 8） | D157：`conversations` 增 `pair_key` + 唯一部分索引 `conversations_one_pair_per_bots`（`type='bot_direct' AND pair_key IS NOT NULL`）；`delegations` 增普通索引 `delegations_exchange`；新表 `bot_chat_state`（自由对话往返熔断 / 冷却，按配对键一行）。存量独立交换会话的合并由启动时一次性 JS 迁移 `domain/bot-direct-migration.ts` 完成（marker `__data_migration:bot_direct_pairs_v1`） |
+| main | `0099_sidebar_group_leader.ts`（SQLite 99 / PG 11） | 分组负责人（分组大管家）挂在左栏命名分组上：`sidebar_sections` 增可空 `leader_bot_id` + 部分唯一索引 `sidebar_sections_leader`（`leader_bot_id IS NOT NULL`，一个 Bot 至多负责一组）；重建 `approvals`：kind CHECK 追加 `group_leader_action`（跨成员写操作确认卡）。应用未分发，不写旧数据迁移；此前误按 `bot.kind` 做的 `bots.group_leader` / `bots_one_active_group_leader` 已从迁移与模型中移除 |
 | runs | `0017_run_principal.sql` | T1（C7）：`runs` 增 `principal_id` + 索引 `(principal_id, created_at)` |
 | runs | `0018_task_worktree.sql` | D140-4：`runs` 增 `task_isolation`（NULL \| 'worktree'）、`task_worktree_path`、`task_worktree_base`（创建起点 oid，应用回工作目录时作三方合并 base） |
 | memory | `0005_source_principal.sql` | T2（C12）：`memory_items` 增可空 `source_principal_id` |
@@ -145,7 +146,8 @@ CREATE TABLE bots (
 - 头像遮罩 `avatar_mask TEXT`（0060）：只影响 `upload:` 头像的外形——`'circle'` 圆形（默认）/ `'rounded'` 圆角正方形；NULL = circle（旧行不回填，读侧 `normalizeBotAvatarMask` 兜底）。预置头像与首字母占位恒为圆形。写入口是 `bots.avatar.mask`（单独一列，不进 Profile 的三方合并）；删除 Bot 时一并清空。
 - 头像内边距 `avatar_padding INTEGER`（0061）：只影响 `upload:` 头像的视觉大小——容器尺寸不变，图片内缩 N 像素后填充剩余空间，用来把自带留白不一的图片调到视觉大小一致；整数 0–16，NULL = 0（旧行不回填，读侧 `normalizeBotAvatarPadding` 兜底，越界同样归 0）。写入口是 `bots.avatar.padding`（同遮罩：单独一列、不进 Profile 三方合并）；删除 Bot 时一并清空。遮罩圆角类打在图片自身（BotAvatar），任意边距下形状比例不丢。
 - Bot 强调色 `accent_color TEXT`（0064）：该 Bot 在应用各处的「腔调色」，取值是渲染端色板 id（shared `BOT_ACCENT_COLOR_IDS`：mono / brown / red / orange / amber / green / teal / blue / purple / pink / gray）；NULL = 未显式设置（旧行不回填）。与头像形状、是否上传头像完全解耦：预置头像填充、Bot 名字 / @ 提及、输入框发送键、看板脸、工作台执行者色、用户气泡着色都读它。写入口是 `bots.accent.color`（同遮罩：单独一列、不进 Profile 三方合并），写入时同步改写预置头像串 `preset:{shape}:{color}` 的颜色段（只认内嵌色的旧版本客户端也跟着变）；新建 Bot 时若 avatar 是预置串，把内嵌色落成显式列——这是「上传头像后颜色回退成第一个自动色」的根因修复。读侧回退链：显式列 → 预置串内嵌色 → mono（`normalizeBotAccentColor` 返回 null 表示未设置，渲染端 `resolveAccentColor` 兜底）。删除 Bot 时一并清空。
-- 删除 Bot 后保留这一行作为 id 占位：清空 `name`、`bio`、`avatar`、`avatar_mask`、`avatar_padding`、`accent_color`、`profile_json`（写入 `{}`）、`kind`，`status = 'deleted'`。界面对已删除 Bot 显示其 id。
+- 删除 Bot 后保留这一行作为 id 占位：清空 `name`、`bio`、`avatar`、`avatar_mask`、`avatar_padding`、`accent_color`、`profile_json`（写入 `{}`）、`kind`，并把 `sidebar_sections.leader_bot_id = id` 置空（清负责人标记），`status = 'deleted'`。界面对已删除 Bot 显示其 id。
+- 分组负责人不在 `bots` 表上：位于 `sidebar_sections.leader_bot_id`（0099，可空；`sidebar_sections_leader` partial unique on `leader_bot_id` where `leader_bot_id IS NOT NULL`，一个 Bot 至多负责一组）。「分组」= 左栏对话分组（`sidebar_sections` / `conversation_sidebar`），不是 `bot.kind`。Bot 所在分组看它与用户的单聊（`type='direct' AND read_only=0 AND owner_principal_id IS NULL`）在 `conversation_sidebar.section_id`；无行 / `unassigned` = 未指定。写入口是本机 RPC `sidebar.setBotLeader({botId, enabled})`（在本机 RPC 表与 bindings，不进 `APP_METHODS`）：开启要求 Bot active、非管家、不在初始化访谈中、其单聊在命名分组里；同组旧负责人同一事务 UPDATE 替换并返回 `replacedBotId`；「未指定」拒绝。`sidebar.botGroup({botId})` 返回 `{sectionId, sectionName, leaderBotId}`。清理：`sidebar.assign`/`unassign` 移出负责人的单聊清旧组 `leader_bot_id`（不跟组跳）；`BotsService.markDeleted`、`Lifecycle.deleteConversation`（删该 Bot 与用户的单聊）、删分组同样清；归档保留。权限判定 `BotsService.canManageGroupMember(actorId, targetId)`（`canManageGroupMemberPair` 纯规则，入参带双方分组归属）：两侧 active、均不在初始化访谈中、非管家、非自己，actor 是其所在命名分组的 `leader_bot_id`，target 单聊在同一分组。负责人**没有**任何设置 / 更换负责人的工具或 RPC 参数（只能用户在右栏「安全与授权」开关操作）。
 
 ### conversations（P01）
 
@@ -212,17 +214,20 @@ CREATE TABLE conversation_members (
 
 ```sql
 CREATE TABLE sidebar_sections (
-  id         TEXT PRIMARY KEY,             -- ssc_...；内置「未指定」固定 id = 'unassigned'
-  name       TEXT CHECK (                   -- NULL 只允许内置组（显示名由界面本地化）
-               name IS NULL OR (length(name) BETWEEN 1 AND 40 AND instr(name, char(0)) = 0)
-             ),
-  position   REAL NOT NULL,                -- 显示顺序（升序，分数排序键）
-  collapsed  INTEGER NOT NULL DEFAULT 0 CHECK (collapsed IN (0, 1)),
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
+  id            TEXT PRIMARY KEY,          -- ssc_...；内置「未指定」固定 id = 'unassigned'
+  name          TEXT CHECK (                -- NULL 只允许内置组（显示名由界面本地化）
+                  name IS NULL OR (length(name) BETWEEN 1 AND 40 AND instr(name, char(0)) = 0)
+                ),
+  position      REAL NOT NULL,             -- 显示顺序（升序，分数排序键）
+  collapsed     INTEGER NOT NULL DEFAULT 0 CHECK (collapsed IN (0, 1)),
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  leader_bot_id TEXT,                      -- 0099：该命名分组的负责人 Bot id（未指定恒 NULL）
   CHECK ((id = 'unassigned') = (name IS NULL))
 );
 CREATE INDEX sidebar_sections_order ON sidebar_sections(position);
+CREATE UNIQUE INDEX sidebar_sections_leader
+  ON sidebar_sections(leader_bot_id) WHERE leader_bot_id IS NOT NULL;
 
 CREATE TABLE conversation_sidebar (
   conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
@@ -242,6 +247,7 @@ CREATE INDEX conversation_sidebar_section ON conversation_sidebar(section_id);
 - **删分组**：`conversation_sidebar.section_id` 的 `ON DELETE SET DEFAULT` 把组内会话落回「未指定」，与界面「组内对话回到未指定」一致。
 - **删会话**：物理删除会话时偏好行随 `ON DELETE CASCADE` 清掉；归档（`archived_at` 非空）的会话保留偏好，恢复后回到原分组。
 - **旧数据**：渲染层 localStorage 键 `kepcup.sidebar.sections.v1` 只在库为空时经 `sidebar.import` 迁入一次（未知会话 / 分组丢弃），成功后渲染层删键。
+- **分组负责人**（0099）：`sidebar_sections.leader_bot_id` 指向负责该命名分组的 Bot（`sidebar_sections_leader` partial unique 保证一个 Bot 至多负责一组）；`sidebar_layout.leaders` 恒输出 `{sectionId: botId}` 映射。移出负责人单聊 / 删除 Bot / 删除其单聊 / 删除分组会清掉标记；归档保留。写入与清理见下文 `bots` 的说明。
 
 ### messages（P01；D75 迁移 0018 重建：增 task_event、owner_bot_id、task_id）
 
@@ -292,7 +298,7 @@ CREATE VIRTUAL TABLE messages_fts USING fts5(
 - 结果放弃提示：共享的 `system_event` 行，`event = 'task_result_undelivered'`，`task_id` / `run_id` = 任务；用户可见，Bot 上下文渲染为固定文案（不含任务标题）。
 - 设置卡（D89，无迁移）：共享的 `system_event` 行，`event = 'setting_card'`，`sender_type = 'system'`，`run_id` = 出卡的 run；`content_json = { event, text, setting }`，`setting` 为 `SettingCardContent`：`botId`、`runId`、`itemId`（设置目录条目 id）、`mode`（`direct` / `confirm` / `form` / `user-only` / `link`）、`target{botId?, conversationId?, workdirId}`、`proposed`（user-only / link 恒 null）、`before`（出卡时的当前值，也是 `settings.items.apply` 的 `expected`）、`beforeText` / `proposedText`、`reason`、`modeReason?`、`state`（`pending` / `applied` / `dismissed` / `superseded` / `expired` / `reverted`）、`applied?`（direct 回执卡 = 新值，撤销用）、`undoUntil?`（回执 24 小时撤销窗口）、`decidedAt?`。状态写回同 `schedule_offer`：core 用 `json_set` 改 `$.setting` 与 `$.text` 并发 `message.updated`；防刷屏（每 run ≤3 张、拒绝退避）直接对 `run_id` / `$.setting.botId` / `$.setting.itemId` / `$.setting.state` 做 json_extract 查询，不另建表。上下文渲染为一行系统消息，值与理由包 `<untrusted>`。
 - 设置卡落定通知（D89）：共享的 `system_event` 行，`event = 'setting_card_resolved'`，`internal = true`（用户界面不显示），`content_json` 带 `text`（给 Bot 的人话）与 `settingResolved{cardMessageId, itemId, outcome: 'applied' | 'dismissed', before, after}`；用户应用 / 不用了时写一次，唤醒出卡 Bot 的对话轮；superseded / expired / reverted 与撤销不写。
-- `MessagesService` 的读法（D75 W1-B）：`listForBot(conversationId, botId)`（共享行 + 该 Bot 的私有行，Bot 上下文）、`listShared`（只共享行：任务的对话层、摘要）、`search(…, viewerBotId)`（FTS join `messages` 按 owner 过滤）、`around`（前后各 N 条可见行）、`unsummarized`（只摘共享行）、`countVisibleAfter`（未读只数用户可见行）；`terminalTaskEvent(taskId)` / `taskEvents(taskId)` 只查 `kind = 'task_event'`。私有行推进对话的 `last_seq`，不推进 `last_message_at`。
+- `MessagesService` 的读法（D75 W1-B）：`listForBot(conversationId, botId)`（共享行 + 该 Bot 的私有行，Bot 上下文）、`listShared`（只共享行：任务的对话层、摘要）、`search(…, viewerBotId)`（FTS join `messages` 按 owner 过滤）、`searchAcrossConversations(query, { conversationIds })`（全局搜索 `messages.search` 的跨会话用户可见检索：过滤在 SQL 内、先于 `limit`，最新优先；FTS 无命中时 LIKE 子串回退并转义通配符）、`around`（前后各 N 条可见行）、`unsummarized`（只摘共享行）、`countVisibleAfter`（未读只数用户可见行）；`terminalTaskEvent(taskId)` / `taskEvents(taskId)` 只查 `kind = 'task_event'`。私有行推进对话的 `last_seq`，不推进 `last_message_at`。
 - 0018 重建方式：`messages` 被 `attachments.message_id`（`ON DELETE CASCADE`）引用，迁移又在 `foreign_keys=ON` 的事务内执行，直接 `DROP TABLE messages` 会级联删光附件；因此 `attachments` 一并重建（先建两张新表并复制，先删旧 `attachments` 再删旧 `messages`，再改名——外键开启时改名会同步改写引用）。表结构与本节 / 下节一致。
 
 ### attachments（P01；D75 迁移 0018 随 messages 重建，结构不变）

@@ -1,6 +1,7 @@
 import {
   AppError,
   okOutputSchema,
+  normalizeBotGroupName,
   teamDirectoryCancelInputSchema,
   teamDirectoryDelegateInputSchema,
   teamDirectoryDelegateOutputSchema,
@@ -84,16 +85,20 @@ class DeferredTeamDirectoryRpc implements DeferredTeamDirectoryHostRpc {
     if (!parsed.success) {
       throw new AppError('TEAM_DIRECTORY_ERROR', '团队目录宿主返回了无效结果。');
     }
-    return parsed.data.bots.map((bot) => ({
-      id: bot.id,
-      name: bot.name,
-      bio: bot.bio,
-      expertise: bot.expertise,
-      responsibilities: bot.responsibilities,
-      butler: bot.butler,
-      source: bot.source,
-      server: bot.server,
-    }));
+    return parsed.data.bots.map((bot) => {
+      const group = normalizeBotGroupName(bot.group);
+      return {
+        id: bot.id,
+        name: bot.name,
+        bio: bot.bio,
+        expertise: bot.expertise,
+        responsibilities: bot.responsibilities,
+        butler: bot.butler,
+        ...(group !== null ? { group } : {}),
+        source: bot.source,
+        server: bot.server,
+      };
+    });
   }
 
   async #callHost<T>(method: string, input: unknown, parse: (raw: unknown) => T): Promise<T> {

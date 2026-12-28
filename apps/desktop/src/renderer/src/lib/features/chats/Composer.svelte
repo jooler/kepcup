@@ -42,7 +42,11 @@
     insertComposerContentQuietly,
     replaceComposerContent,
   } from './composer-history';
-  import { decideSharedSnapshot } from './composer-shared-snapshot';
+  import {
+    decideSharedSnapshot,
+    shouldProtectEditorFromEmptySnapshot,
+  } from './composer-shared-snapshot';
+  import { insertSelectionIntoComposer } from './selection-insert';
   import {
     MENTION_OPTION_BADGE_CLASS,
     MENTION_OPTION_NAME_CLASS,
@@ -1315,9 +1319,17 @@
     }
     // 空服务端快照不要盖掉编辑器里已恢复的本地正文。不能依赖 hasContent：
     // #apply → applyServerDraft 会先把 runtime 清成空，再推 revision，届时
-    // hasContent 已是 false，旧守卫形同虚设。发送清空会先 clearComposerContent
-    // 把编辑器也清掉，两端皆空时上面的空文档等价分支会直接 return。
-    if (isComposerDocEmpty(doc) && !isComposerDocEmpty(current)) {
+    // hasContent 已是 false，旧守卫形同虚设。但发送 / 远端发送清空是权威空：
+    // 即使编辑器被迟到快照回填过也必须清掉（否则已发送正文残留在输入框）。
+    if (
+      shouldProtectEditorFromEmptySnapshot({
+        docEmpty: isComposerDocEmpty(doc),
+        editorEmpty: isComposerDocEmpty(current),
+        authoritativeClear:
+          sharedDraft.clearedRevision === revision &&
+          sharedDraft.clearedConversationId === conversationId,
+      })
+    ) {
       return;
     }
     untrack(() => {
@@ -1384,16 +1396,34 @@
   });
 
   /**
-   * 撤回回填（ChatMessageRow 经 session.requestComposerInsert 请求）：把撤回
-   * 消息的正文交回输入框，语义与语音转写回填一致——已有内容则空格追加，
-   * 焦点落到结尾。消费即清引用；nonce 让同文本的两次撤回也会各触发一次。
+   * 输入框回填（两条会话行为，任务直注没有这条通路）：
+   * - at='end'：撤回回填（ChatMessageRow 经 session.requestComposerInsert 请求），
+   *   把撤回消息的正文交回输入框，语义与语音转写回填一致——已有内容则空格
+   *   追加，焦点落到结尾；
+   * - at='cursor'：消息选区「插入到输入框」（SelectionPinToolbar 经
+   *   session.requestComposerInsertAtCursor 请求），插到输入框光标处（聚焦且
+   *   有选区时替换选区，失焦时忽略陈旧选区折叠到末尾），插入后焦点回到输入
+   *   框（见 selection-insert.ts）。
+   * 消费即清引用；nonce 让同文本的两次请求也会各触发一次。编辑器不可用
+   * （语音模式卸载编辑器等）时 cursor 请求也要消费掉并提示，不能挂起等编辑器
+   * 重建后突然插入或跨会话残留；end 回填仍等编辑器就绪。
    */
   $effect(() => {
     const insertion = chatSession.composerInsertion;
     const ed = editor;
-    // 撤回回填是会话行为（头像行菜单发起），任务直注没有这条通路。
-    if (injectMode || insertion === null || ed === null) return;
+    if (injectMode || insertion === null) return;
+    if (ed === null) {
+      if (insertion.at === 'cursor') {
+        chatSession.composerInsertion = null;
+        toast.error(t('messages.selectionInsertUnavailable'));
+      }
+      return;
+    }
     chatSession.composerInsertion = null;
+    if (insertion.at === 'cursor') {
+      insertSelectionIntoComposer(ed, insertion.text);
+      return;
+    }
     ed.commands.insertContent(!composerEmpty ? ` ${insertion.text}` : insertion.text);
     ed.commands.focus('end');
   });

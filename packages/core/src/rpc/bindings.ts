@@ -4,6 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import {
   AppError,
+  messagePreviewText,
   agentSettingSchema,
   settingsGetOutputSchema,
   browserProfilesListOutputSchema,
@@ -152,6 +153,8 @@ import {
   episodesStopOutputSchema,
   messagesListInputSchema,
   messagesListOutputSchema,
+  messagesSearchInputSchema,
+  messagesSearchOutputSchema,
   messagesEditInputSchema,
   messagesRecallInputSchema,
   messagesSendInputSchema,
@@ -457,6 +460,10 @@ import {
   sidebarPinInputSchema,
   sidebarImportInputSchema,
   sidebarImportOutputSchema,
+  sidebarSetBotLeaderInputSchema,
+  sidebarSetBotLeaderOutputSchema,
+  sidebarBotGroupInputSchema,
+  sidebarBotGroupOutputSchema,
   mediaSynthesizeSpeechInputSchema,
   mediaSynthesizeSpeechOutputSchema,
   mediaTranscribeSpeechInputSchema,
@@ -489,6 +496,7 @@ import type { WslStatusReport } from '../sandbox/wsl/setup.js';
 import type { LimaStatusReport } from '../sandbox/lima/setup.js';
 import { localDateKey, localDateStart } from '../memory/local-date.js';
 import { addLocalDays, buildUsageStats } from '../domain/usage-stats.js';
+import { buildMessageSearchSnippet } from '../domain/message-search-snippet.js';
 import { assertAgentSelectable } from '../agent/external/catalog.js';
 import { bindAgentMethods } from './agents-bindings.js';
 import { oauthBindingChanged } from '../apps/disconnect.js';
@@ -1270,7 +1278,12 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       interviewAnswerInputSchema,
       interviewAnswerOutputSchema,
       async (input) => {
-        const message = await orchestrator.answerSetupQuestion(input.conversationId, input.text);
+        const principalId = callerPrincipal();
+        const message = await orchestrator.answerSetupQuestion(
+          input.conversationId,
+          input.text,
+          principalId !== null ? { id: principalId, name: null } : undefined,
+        );
         return { message };
       },
     ),
@@ -1282,7 +1295,12 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       interviewAnswerPathInputSchema,
       interviewAnswerPathOutputSchema,
       async (input) => {
-        const message = await orchestrator.answerSetupPath(input.conversationId, input.path);
+        const principalId = callerPrincipal();
+        const message = await orchestrator.answerSetupPath(
+          input.conversationId,
+          input.path,
+          principalId !== null ? { principal: { id: principalId, name: null } } : undefined,
+        );
         return { message };
       },
     ),
@@ -1381,6 +1399,8 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         const conversation = await domain.conversations.get(conversationId);
         if (conversation) publish('conversation.updated', { conversation });
       }
+      // 删除 Bot 会清掉它的分组负责人标记（layout.leaders 变化）。
+      publish('sidebar.changed', { layout: await domain.sidebar.layout() });
       return { ok: true as const };
     }),
     'bots.deletionPreview': method(
@@ -1811,6 +1831,95 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         }),
       };
     }),
+    'messages.search': method(
+      messagesSearchInputSchema,
+      messagesSearchOutputSchema,
+      async (input) => {
+        const principalId = callerPrincipal();
+        // 可见性口径与左栏一致：可见会话（已归档不进侧栏）+ 当前用户的 Bot 配对会话；
+        // 团队部署按调用主体过滤（本人直聊 / 参与的项目组与 dm / 本人配对会话）。
+        const visible =
+          principalId !== null
+            ? await domain.conversations.listForPrincipal(principalId, { visibleOnly: true })
+            : await domain.conversations.listVisible();
+        const pairs = await domain.conversations.listPairs(principalId);
+        const conversations = new Map<string, (typeof visible)[number]>();
+        for (const conversation of [...visible, ...pairs]) {
+          if (conversation.lastSeq > 0) conversations.set(conversation.id, conversation);
+        }
+        const messages = await domain.messages.searchAcrossConversations(input.query, {
+          conversationIds: [...conversations.keys()],
+          limit: input.limit,
+        });
+        if (messages.length === 0) return { hits: [] };
+        // 仅解析命中会话与发件 Bot 的名字（项目组 / 配对会话标题与发送者文案）。
+        const botIds = new Set<string>();
+        for (const message of messages) {
+          if (message.senderType === 'bot' && message.senderBotId !== null) {
+            botIds.add(message.senderBotId);
+          }
+          const conversation = conversations.get(message.conversationId);
+          if (conversation === undefined) continue;
+          if (conversation.directBotId !== null) botIds.add(conversation.directBotId);
+          if (conversation.fromBotId !== null) botIds.add(conversation.fromBotId);
+          if (conversation.toBotId !== null) botIds.add(conversation.toBotId);
+        }
+        const botNames = new Map<string, string>();
+        await Promise.all(
+          [...botIds].map(async (id) => {
+            const bot = await domain.bots.get(id);
+            if (bot !== null) botNames.set(id, bot.name);
+          }),
+        );
+        const titleOf = (conversation: (typeof visible)[number]): string | null => {
+          switch (conversation.type) {
+            case 'project':
+              return conversation.title ?? null;
+            case 'direct':
+              return conversation.directBotId === null
+                ? null
+                : (botNames.get(conversation.directBotId) ?? null);
+            case 'bot_direct': {
+              const from =
+                conversation.fromBotId === null
+                  ? null
+                  : (botNames.get(conversation.fromBotId) ?? null);
+              const to =
+                conversation.toBotId === null ? null : (botNames.get(conversation.toBotId) ?? null);
+              return from !== null && to !== null ? `${from} ⇄ ${to}` : null;
+            }
+            default:
+              return null;
+          }
+        };
+        return {
+          hits: messages.flatMap((message) => {
+            const conversation = conversations.get(message.conversationId);
+            if (conversation === undefined) return [];
+            const senderName =
+              message.senderType === 'bot' && message.senderBotId !== null
+                ? (botNames.get(message.senderBotId) ?? null)
+                : message.senderType === 'user'
+                  ? (message.senderName ?? null)
+                  : null;
+            return [
+              {
+                messageId: message.id,
+                conversationId: message.conversationId,
+                conversationType: conversation.type,
+                conversationTitle: titleOf(conversation),
+                seq: message.seq,
+                senderType: message.senderType,
+                senderBotId: message.senderBotId,
+                senderName,
+                createdAt: message.createdAt,
+                snippet: buildMessageSearchSnippet(messagePreviewText(message) ?? '', input.query),
+              },
+            ];
+          }),
+        };
+      },
+    ),
     'messages.edit': method(messagesEditInputSchema, messagesListOutputSchema, async (input) => {
       // 62.11 C4：有调用者时透传 principalId（领域层校验「本人才能改」）。
       const principalId = callerPrincipal();
@@ -3310,51 +3419,97 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     }),
 
     // --- 左栏对话分组（main.db sidebar_sections / conversation_sidebar） ---
+    // 每次写入后广播 sidebar.changed（完整投影）：负责人徽标 / 侧栏分组可能在内部
+    // 清理中被改变（移出分组、删 Bot / 会话），渲染层按事件整体替换最稳。
     'sidebar.get': method(sidebarGetInputSchema, sidebarLayoutOutputSchema, async () => ({
       layout: await domain.sidebar.layout(),
     })),
     'sidebar.sections.create': method(
       sidebarSectionsCreateInputSchema,
       sidebarSectionsCreateOutputSchema,
-      async (input) => domain.sidebar.create(input),
+      async (input) => {
+        const result = await domain.sidebar.create(input);
+        publish('sidebar.changed', { layout: result.layout });
+        return result;
+      },
     ),
     'sidebar.sections.rename': method(
       sidebarSectionsRenameInputSchema,
       sidebarLayoutOutputSchema,
-      async (input) => ({ layout: await domain.sidebar.rename(input.id, input.name) }),
+      async (input) => {
+        const layout = await domain.sidebar.rename(input.id, input.name);
+        publish('sidebar.changed', { layout });
+        return { layout };
+      },
     ),
     'sidebar.sections.delete': method(
       sidebarSectionsDeleteInputSchema,
       sidebarLayoutOutputSchema,
-      async (input) => ({ layout: await domain.sidebar.remove(input.id) }),
+      async (input) => {
+        const layout = await domain.sidebar.remove(input.id);
+        publish('sidebar.changed', { layout });
+        return { layout };
+      },
     ),
     'sidebar.sections.move': method(
       sidebarSectionsMoveInputSchema,
       sidebarLayoutOutputSchema,
-      async (input) => ({ layout: await domain.sidebar.move(input.id, input.beforeId) }),
+      async (input) => {
+        const layout = await domain.sidebar.move(input.id, input.beforeId);
+        publish('sidebar.changed', { layout });
+        return { layout };
+      },
     ),
     'sidebar.sections.collapse': method(
       sidebarSectionsCollapseInputSchema,
       sidebarLayoutOutputSchema,
-      async (input) => ({ layout: await domain.sidebar.setCollapsed(input.id, input.collapsed) }),
+      async (input) => {
+        const layout = await domain.sidebar.setCollapsed(input.id, input.collapsed);
+        publish('sidebar.changed', { layout });
+        return { layout };
+      },
     ),
-    'sidebar.assign': method(
-      sidebarAssignInputSchema,
-      sidebarLayoutOutputSchema,
-      async (input) => ({
-        layout: await domain.sidebar.assign(input.conversationId, input.sectionId),
-      }),
-    ),
+    'sidebar.assign': method(sidebarAssignInputSchema, sidebarLayoutOutputSchema, async (input) => {
+      const layout = await domain.sidebar.assign(input.conversationId, input.sectionId);
+      publish('sidebar.changed', { layout });
+      return { layout };
+    }),
     'sidebar.unassign': method(
       sidebarUnassignInputSchema,
       sidebarLayoutOutputSchema,
-      async (input) => ({ layout: await domain.sidebar.unassign(input.conversationId) }),
+      async (input) => {
+        const layout = await domain.sidebar.unassign(input.conversationId);
+        publish('sidebar.changed', { layout });
+        return { layout };
+      },
     ),
-    'sidebar.pin': method(sidebarPinInputSchema, sidebarLayoutOutputSchema, async (input) => ({
-      layout: await domain.sidebar.setPinned(input.conversationId, input.pinned),
-    })),
-    'sidebar.import': method(sidebarImportInputSchema, sidebarImportOutputSchema, async (input) =>
-      domain.sidebar.importLayout(input.layout),
+    'sidebar.pin': method(sidebarPinInputSchema, sidebarLayoutOutputSchema, async (input) => {
+      const layout = await domain.sidebar.setPinned(input.conversationId, input.pinned);
+      publish('sidebar.changed', { layout });
+      return { layout };
+    }),
+    'sidebar.import': method(sidebarImportInputSchema, sidebarImportOutputSchema, async (input) => {
+      const result = await domain.sidebar.importLayout(input.layout);
+      publish('sidebar.changed', { layout: result.layout });
+      return result;
+    }),
+    // 分组负责人挂在左栏命名分组上：设置 / 取消（替换同组旧负责人返回 replacedBotId）。
+    'sidebar.setBotLeader': method(
+      sidebarSetBotLeaderInputSchema,
+      sidebarSetBotLeaderOutputSchema,
+      async (input) => {
+        const result = await domain.sidebar.setBotLeader(input.botId, input.enabled);
+        publish('sidebar.changed', { layout: result.layout });
+        return result;
+      },
+    ),
+    'sidebar.botGroup': method(
+      sidebarBotGroupInputSchema,
+      sidebarBotGroupOutputSchema,
+      async (input) => {
+        await domain.bots.getOrThrow(input.botId);
+        return await domain.sidebar.botGroup(input.botId);
+      },
     ),
 
     // --- watches (W7)。62.11 C13：监看按调用者归属（同 todos 注释口径）。 ---

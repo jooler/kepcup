@@ -132,6 +132,14 @@ export const DELEGATION_TASK_MAX_CHARS = 4000;
  */
 export const DELEGATION_FOLLOWUP_EVENT = 'delegation_result';
 /**
+ * D157 follow-up: system_event name of the internal event delivered back into
+ * the asker's origin conversation when the peer replies to a `message_bot`
+ * chat (its ordinary final reply or a `message_bot` reply). Carries the reply
+ * text, the pair conversation id / reply message id and the origin
+ * (conversation + triggering message id).
+ */
+export const BOT_REPLY_EVENT = 'bot_reply';
+/**
  * system_event name of the internal follow-up injected into the delegatee's
  * home chat when a delegation it received reaches a terminal state and the
  * user has spoken there since the received pill (so follow-up instructions
@@ -427,6 +435,9 @@ export const INTERNAL_SYSTEM_EVENTS: ReadonlySet<string> = new Set([
   // D92 T1a：用户停止了协作回合（episode_stopped）——只进 Bot 的上下文，
   // 用户看到的是自己点过的停止按钮，不再需要一条消息。
   'episode_stopped',
+  // D157 回传：配对会话里的回复回到发起方最初发问的对话（内部事件，用户不直接看到，
+  // 发起方据此在用户对话里反馈）。
+  BOT_REPLY_EVENT,
   // 插件激活变化（51 号文档 §15.8）：用户在 Bot 详情 / 账号绑定 / 扩展中心操作插件，
   // 30 秒合并后把「启用集 + 各插件启用说明 + 就绪状态」发给 Bot；全部就绪时 Bot
   // 应 skip_reply 静默，存在遗漏时才主动提醒。

@@ -1,11 +1,11 @@
 ---
 name: kepcup-cloud-portal
-description: KepCup Cloud Portal（用户门户 portal API）：通过用户绑定的门户 API Key 查询与处理当前用户所在组织的业务——组织与成员、邀请、注销与隐私合规、审计与数据导出、订阅与订单、发票、部署与运维动作、快照保留与恢复、支持工单、站内通知；支持多个账号分别绑定不同 Bot。用户提到 KepCup Cloud 用户门户 / portal、我的组织、成员与邀请、订阅 / 订单 / 发票、部署 / 恢复 / 快照、工单时使用。
+description: KepCup Cloud Portal（用户门户 portal API）：通过用户绑定的门户 API Key 查询与处理当前用户所在组织的业务——组织与成员、邀请、注销与隐私合规、审计与数据导出、订阅与订单、发票、部署与运维动作、快照保留与恢复、支持工单、站内通知；支持多个账号分别绑定不同 Bot。用户提到 KepCup Cloud 用户门户 / portal、我的组织、成员与邀请、订阅 / 订单 / 发票、部署 / 恢复 / 快照、私有部署（自托管）授权（机器码绑定、license 生成与下载）、工单时使用。
 ---
 
 # KepCup Cloud Portal（用户门户 API）
 
-通过插件内置的用户门户端点目录调用 `/api/portal/*` 接口。**portal API Key 是用户级的**：Key 不绑定组织，每次调用按创建者当前对目标组织的成员身份与角色实时鉴权（例如 `PATCH /api/portal/orgs/{orgId}` 要求 owner / admin，`viewer` 角色的 Key 调用返回 `403 FORBIDDEN`；非成员返回 `404 ORG_NOT_FOUND`；成员被移除或降权后权限立即收敛）。**API Key 的权限还受创建 Key 时勾选的端点白名单限制**——内置目录里的 86 个端点都可能可调，但只有该 Key 勾选过的端点才会成功，未勾选返回 `403 API_KEY_ENDPOINT_NOT_ALLOWED`。
+通过插件内置的用户门户端点目录调用 `/api/portal/*` 接口。**portal API Key 是用户级的**：Key 不绑定组织，每次调用按创建者当前对目标组织的成员身份与角色实时鉴权（例如 `PATCH /api/portal/orgs/{orgId}` 要求 owner / admin，`viewer` 角色的 Key 调用返回 `403 FORBIDDEN`；非成员返回 `404 ORG_NOT_FOUND`；成员被移除或降权后权限立即收敛）。**API Key 的权限还受创建 Key 时勾选的端点白名单限制**——内置目录里的 90 个端点都可能可调，但只有该 Key 勾选过的端点才会成功，未勾选返回 `403 API_KEY_ENDPOINT_NOT_ALLOWED`。
 
 ## 多账号：先确认目标
 
@@ -35,6 +35,7 @@ description: KepCup Cloud Portal（用户门户 portal API）：通过用户绑�
 - **403 `FORBIDDEN` / 404 `ORG_NOT_FOUND`**：创建该 Key 的用户当前角色不足（如 viewer）或已不是该组织成员。请确认 `orgId`，并确认用户在目标组织中的成员身份与角色（owner / admin / 编辑等）。
 - **403 `EMAIL_NOT_VERIFIED`**：创建该 Key 的用户邮箱尚未验证，请先在门户完成邮箱验证。
 - **403 `API_KEY_REAUTH_UNSUPPORTED` / 页面上的二次确认类操作**：需要二次认证的操作不支持 API Key，请到网页端人工操作。
+- **私有部署（自托管）授权办理流程**：先 `read_endpoint` 查 `GET /api/portal/deployments/{deploymentId}/self-host` 看资格与机器码状态（不可生成时看返回的可读原因，如订阅 / 席位 / 到期）；未绑定机器码时用 `call_endpoint` 调 `POST /api/portal/deployments/{deploymentId}/self-host/machine-code` 提交 team-server 机器码（确认后执行；409 `MACHINE_CODE_ALREADY_BOUND` 表示已绑定其他码，409 `MACHINE_CODE_IN_USE` 表示机器码被占用）；再用 `call_endpoint` 调 `POST /api/portal/deployments/{deploymentId}/self-host/license/generate` 生成 / 重签 license（已有匹配 active license 时复用），最后用 `read_endpoint` 调 `GET /api/portal/deployments/{deploymentId}/license/download` 下载 `.lic`；查最新 team-server 发行包用 `read_endpoint` 调 `GET /api/portal/team-server/releases/latest`。新购私有部署下单时 `POST /api/portal/orgs/{orgId}/orders` 可传 `deploymentMode: "self_host"`（可选同时传 `machineCode`）。
 - **429 `RATE_LIMITED`**：每个 Key 限流 600 次/分钟。插件会按响应头 `Retry-After` 自动退避重试（默认最多 2 次，单次等待超过 15 秒则直接提示稍后重试）；仍失败就稍后再试，不要连续猛调。
 - **400 / 422 参数错误**：按服务端说明修正参数（看 `details`）；400 `IDEMPOTENCY_*` 按提示换新的 `idempotency_key` 或重试。
 - **超时 / 网络错误**：插件固定连接 `https://portal.inkcop.com`，请检查本机网络或代理后重试；不要原地连续重试。

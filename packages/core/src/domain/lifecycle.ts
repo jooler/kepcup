@@ -391,6 +391,17 @@ export class LifecycleService {
     // Run-change records (P04) have no FK on conversation_id; the workdir's
     // files and shadow repository are untouched (docs/dev/03-data-model.md).
     await mainDb.prepare('delete from run_changes where conversation_id = ?').run(conversationId);
+    // 分组负责人挂在 Bot 与用户的单聊所在左栏分组：删掉这条单聊 → 清该 Bot 的负责人标记。
+    if (
+      conv.type === 'direct' &&
+      conv.directBotId !== null &&
+      !conv.readOnly &&
+      conv.ownerPrincipalId === undefined
+    ) {
+      await mainDb
+        .prepare('update sidebar_sections set leader_bot_id = null where leader_bot_id = ?')
+        .run(conv.directBotId);
+    }
     // Episodes and the rest of the conversation-scoped rows cascade via FK
     // (D92 T1a WP2: episodes.conversation_id ON DELETE CASCADE).
     await mainDb.prepare('delete from conversations where id = ?').run(conversationId);

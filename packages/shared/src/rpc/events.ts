@@ -50,6 +50,7 @@ import {
   pluginsPackageProgressPayloadSchema,
 } from '../domain/plugins.js';
 import { sshHostStatusSchema } from '../domain/ssh.js';
+import { sidebarLayoutSchema } from '../domain/sidebar.js';
 
 export const coreStatusSchema = z.enum(['starting', 'ready', 'locked', 'error']);
 export type CoreStatus = z.infer<typeof coreStatusSchema>;
@@ -525,12 +526,17 @@ export const sshHostStatusPayloadSchema = z.object({
 });
 export type SshHostStatusPayload = z.infer<typeof sshHostStatusPayloadSchema>;
 
+/** 左栏分组布局变化（归属 / 负责人 / 折叠等，含内部清理）：完整投影供渲染层替换。 */
+export const sidebarChangedPayloadSchema = z.object({ layout: sidebarLayoutSchema });
+export type SidebarChangedPayload = z.infer<typeof sidebarChangedPayloadSchema>;
+
 export const rpcEventSchemas = {
   'core.status': coreStatusPayloadSchema,
   'message.created': messageCreatedPayloadSchema,
   'message.updated': messageUpdatedPayloadSchema,
   'conversation.updated': conversationUpdatedPayloadSchema,
   'conversation.deleted': conversationDeletedPayloadSchema,
+  'sidebar.changed': sidebarChangedPayloadSchema,
   'run.status': runStatusPayloadSchema,
   'episode.updated': episodeUpdatedPayloadSchema,
   'run.progress': runProgressPayloadSchema,

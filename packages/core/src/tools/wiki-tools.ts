@@ -412,55 +412,92 @@ export async function buildWikiTools(input: {
     },
   };
 
-  // Registered only in a project conversation (WP10 §4 步骤 2); membership and
-  // the entry-level ACL are enforced at execute time and again in the job.
-  const wikiRemoveSource: ToolDefinition<{ source_id: string }> | null =
-    project === null
-      ? null
-      : {
-          name: 'wiki_remove_source',
-          description:
-            '删除项目 Wiki 里的一份来源（异步托管动作，登记后稍后生效，不需要等待）。只能删除自己添加的来源；负责人可以删除任意来源。删除后，引用它的页面会在下一次体检时被整理。',
-          parameters: Type.Object({
-            source_id: Type.String({ description: '来源 id（ast_…，见台账或维护 loop 的反馈）' }),
-          }),
-          execute: async (params): Promise<ToolResult> => {
-            const noBot = requireBot();
-            if (noBot !== null) return noBot;
-            const botId = identity.botId!;
-            const resolved = resolveWikiScope({ botId }, 'project', { project });
-            if (!resolved.ok || resolved.scope === 'mine') {
-              return scopeFailure(resolved.ok ? '只有项目组对话里才有项目 wiki' : resolved.message);
-            }
-            if (project!.leadBotId === null) {
-              return scopeFailure('项目组没有负责人，无法登记删除');
-            }
-            try {
-              await wiki.enqueueRemoveSource({
-                owner: resolved.owner,
-                sourceId: params.source_id,
-                actor: { role: resolved.role, botId },
-                leadBotId: project!.leadBotId,
-                conversationId: project!.conversationId,
-              });
-              return {
-                ok: true,
-                content:
-                  '已登记删除，稍后生效；删除完成后，引用它的页面会在下一次体检时被整理，无需等待或播报进度。',
-              };
-            } catch (error) {
-              const message =
-                error instanceof AppError
-                  ? error.message
-                  : error instanceof Error
-                    ? error.message
-                    : String(error);
-              return { ok: false, content: message, errorCode: 'INVALID_INPUT' };
-            }
-          },
+  // 自己的 wiki（任何对话）与项目组共享 wiki 都可以删来源（异步托管动作）。
+  // 项目组里默认删项目 wiki 来源；其它对话或显式 scope=mine 删自己 wiki 里的 raw 原件。
+  const wikiRemoveSource: ToolDefinition<{
+    source_id: string;
+    scope?: 'mine' | 'project';
+  }> = {
+    name: 'wiki_remove_source',
+    description:
+      '删除 Wiki 里的一份来源（异步托管动作，登记后稍后生效，不需要等待）。' +
+      'scope=project（项目组对话默认）：删除项目 Wiki 来源，source_id 为台账里的 ast_…；只能删除自己添加的，负责人可以删除任意。' +
+      'scope=mine（其它对话默认）：删除你自己 Wiki 里的 raw 来源原件，source_id 为该 raw 文件名（如 20261001-abcdef123456-name.md）。' +
+      '删除后，引用它的页面会在下一次体检时被整理。',
+    parameters: Type.Object({
+      source_id: Type.String({
+        description: '来源 id：项目 Wiki 为 ast_…；自己 Wiki 为 raw 文件名',
+      }),
+      scope: Type.Optional(
+        Type.Union([Type.Literal('mine'), Type.Literal('project')], {
+          description: '删除范围：项目组对话里默认 project，其它对话默认 mine',
+        }),
+      ),
+    }),
+    execute: async (params): Promise<ToolResult> => {
+      const noBot = requireBot();
+      if (noBot !== null) return noBot;
+      const botId = identity.botId!;
+      const scope = params.scope ?? defaultWikiScope(project);
+      if (scope === 'mine') {
+        if (identity.conversationId === null) {
+          return scopeFailure('当前执行没有对话上下文，无法登记删除');
+        }
+        try {
+          await wiki.enqueueRemoveSource({
+            owner: { kind: 'bot', id: botId },
+            sourceId: params.source_id,
+            actor: { role: 'lead', botId },
+            leadBotId: botId,
+            conversationId: identity.conversationId,
+          });
+          return {
+            ok: true,
+            content:
+              '已登记删除，稍后生效；删除完成后，引用它的页面会在下一次体检时被整理，无需等待或播报进度。',
+          };
+        } catch (error) {
+          const message =
+            error instanceof AppError
+              ? error.message
+              : error instanceof Error
+                ? error.message
+                : String(error);
+          return { ok: false, content: message, errorCode: 'INVALID_INPUT' };
+        }
+      }
+      const resolved = resolveWikiScope({ botId }, 'project', { project });
+      if (!resolved.ok || resolved.scope === 'mine') {
+        return scopeFailure(resolved.ok ? '只有项目组对话里才有项目 wiki' : resolved.message);
+      }
+      if (project!.leadBotId === null) {
+        return scopeFailure('项目组没有负责人，无法登记删除');
+      }
+      try {
+        await wiki.enqueueRemoveSource({
+          owner: resolved.owner,
+          sourceId: params.source_id,
+          actor: { role: resolved.role, botId },
+          leadBotId: project!.leadBotId,
+          conversationId: project!.conversationId,
+        });
+        return {
+          ok: true,
+          content:
+            '已登记删除，稍后生效；删除完成后，引用它的页面会在下一次体检时被整理，无需等待或播报进度。',
         };
+      } catch (error) {
+        const message =
+          error instanceof AppError
+            ? error.message
+            : error instanceof Error
+              ? error.message
+              : String(error);
+        return { ok: false, content: message, errorCode: 'INVALID_INPUT' };
+      }
+    },
+  };
 
-  const tools: ToolDefinition[] = [wikiSearch, wikiRead, wikiEnqueue];
-  if (wikiRemoveSource !== null) tools.push(wikiRemoveSource);
+  const tools: ToolDefinition[] = [wikiSearch, wikiRead, wikiEnqueue, wikiRemoveSource];
   return tools;
 }

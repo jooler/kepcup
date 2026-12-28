@@ -20,6 +20,7 @@ const h = vi.hoisted(() => ({
   teamHandlers: {} as Record<string, (input: unknown) => unknown>,
   teamCalls: [] as string[],
   activeMemberId: 'mbr_self' as string | null,
+  localGetHandler: null as ((params: unknown) => unknown) | null,
 }));
 
 function emitLocal(event: string, payload: unknown): void {
@@ -40,10 +41,11 @@ vi.mock('$lib/rpc/client.svelte', () => ({
       return () => set?.delete(handler);
     },
     onConnected: () => () => undefined,
-    call: async (method: string) => {
+    call: async (method: string, params?: unknown) => {
       h.localCalls.push(method);
       if (method === 'conversations.list') return { conversations: localState.conversations };
       if (method === 'conversations.get') {
+        if (h.localGetHandler !== null) return await h.localGetHandler(params);
         return { conversation: localState.conversations[0] ?? null };
       }
       if (method === 'messages.list') return { messages: [] };
@@ -193,6 +195,7 @@ beforeEach(() => {
   h.localCalls = [];
   h.teamCalls = [];
   h.activeMemberId = 'mbr_self';
+  h.localGetHandler = null;
   // Hidden-overlay state is process-global; clear the ids these tests use so a
   // failed assertion cannot leak a mask into the next test.
   messageVisibility.forget('local', 'c1');
@@ -266,6 +269,57 @@ describe('团队会话取数与收发', () => {
     const send = h.teamCalls.filter((method) => method === 'messages.send');
     expect(send).toHaveLength(1);
     expect(h.localCalls).toEqual([]);
+  });
+
+  it('jumpToMessageResult 在 select 在途切到团队来源时返回 stale 且不向错误来源取消息', async () => {
+    attachTeam();
+    localState.conversations = [teamConversation('jump-race', 'direct')];
+    await chat.refresh();
+    await chat.select('jump-race');
+    expect(chat.currentSource).toBe('local');
+
+    // 第 1 次 conversations.get 是 jumpToMessageResult 的存在性校验；第 2 次是
+    // select 内 open 的取数，挂起以制造「select 在途」窗口。
+    let localGetCount = 0;
+    let releaseOpenGet!: () => void;
+    const openGet = new Promise<void>((resolve) => {
+      releaseOpenGet = resolve;
+    });
+    h.localGetHandler = () => {
+      localGetCount += 1;
+      if (localGetCount === 2) {
+        return openGet.then(() => ({ conversation: localState.conversations[0] }));
+      }
+      return { conversation: localState.conversations[0] };
+    };
+
+    let releaseTeamGet!: () => void;
+    const teamGet = new Promise<void>((resolve) => {
+      releaseTeamGet = resolve;
+    });
+    h.teamHandlers['conversations.get'] = () =>
+      teamGet.then(() => ({ conversation: teamConversation('team-target', 'direct') }));
+
+    const jump = chat.jumpToMessageResult('jump-race', 'target', {
+      seq: 1,
+      source: 'local',
+    });
+    await vi.waitFor(() => expect(localGetCount).toBe(2));
+    const switchToTeam = chat.select({ source: 'team:h1', id: 'team-target' });
+    await vi.waitFor(() => expect(chat.main.source).toBe('team:h1'));
+    // 团队视图尚未安装：已安装视图仍是本机会话。
+    expect(chat.main.conversationId).toBe('jump-race');
+    expect(chat.main.viewSource).toBe('local');
+
+    releaseOpenGet();
+    await expect(jump).resolves.toBe('stale');
+    expect(h.teamCalls).not.toContain('messages.list');
+
+    releaseTeamGet();
+    await switchToTeam;
+    expect(chat.main.conversationId).toBe('team-target');
+    expect(chat.main.source).toBe('team:h1');
+    expect(chat.main.viewSource).toBe('team:h1');
   });
 
   it('停用后重新启用复用同一连接实例：打开的会话仍收到实时事件', async () => {

@@ -122,6 +122,44 @@ declare global {
           onChanged(cb: () => void): () => void;
         };
         /**
+         * KepCup Connect 账号（`platform.connectAccount.*`，主进程 connect-account.ts
+         * 实现）：设置 → 个人资料 → KepCup Connect 的手机验证码登录 / 状态 / 退出。
+         * token 永不出主进程（返回值只有 userId / displayName / avatarUrl /
+         * phoneMasked）；错误约定同 teamServers（reject Error.message 是 JSON 载荷
+         * `{ code, message, details?, retryAfterSec? }`）；可选字段——web 垫片不提供。
+         */
+        connectAccount?: {
+          status(): Promise<
+            | {
+                authenticated: false;
+                user: null;
+              }
+            | {
+                authenticated: true;
+                user: {
+                  userId: string;
+                  displayName: string;
+                  avatarUrl: string | null;
+                  phoneMasked: string | null;
+                };
+              }
+          >;
+          sendCode(input: {
+            phone: string;
+          }): Promise<{ requestId: string; expiresInSec: number; resendAfterSec: number }>;
+          login(input: { phone: string; code: string; requestId?: string }): Promise<{
+            authenticated: true;
+            user: {
+              userId: string;
+              displayName: string;
+              avatarUrl: string | null;
+              phoneMasked: string | null;
+            };
+            isNewUser: boolean;
+          }>;
+          logout(): Promise<{ ok: true }>;
+        };
+        /**
          * T8 客户端本地缓存（platform.teamCache.*，README 固定契约）：分区整库加密的
          * 只读镜像（主进程 team-cache/ 实现）。会话 / 消息视图字段与
          * team.bootstrap / messages.list 完全一致（shared conversationCacheSchema /

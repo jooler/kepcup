@@ -1,11 +1,11 @@
 ---
 name: kepcup-cloud-console
-description: KepCup Cloud Console（运营台 ops API）：通过用户绑定的运营 API Key 查询与处理云平台运营事务——值班概览、租户、部署与作业（重试/取消）、订单支付与对账、发票退款、工单与异常队列、套餐资费、云资源、审计与合规、审批、通知模板、运营账号等；支持多个账号分别绑定不同 Bot。用户提到 KepCup Cloud 运营台 / console / ops、查租户或订单、重试作业、处理异常队列或工单、对账、看运营概览时使用。
+description: KepCup Cloud Console（运营台 ops API）：通过用户绑定的运营 API Key 查询与处理云平台运营事务——值班概览、租户、部署与作业（重试/取消）、订单支付与对账、发票退款、工单与异常队列、套餐资费、云资源、审计与合规、审批、通知模板、运营账号等；支持多个账号分别绑定不同 Bot。用户提到 KepCup Cloud 运营台 / console / ops、查租户或订单、重试作业、处理异常队列或工单、对账、看运营概览、查自托管（私有部署）授权状态时使用。
 ---
 
 # KepCup Cloud Console（运营台 API）
 
-通过插件内置的运营台端点目录调用 `/api/ops/*` 接口。**API Key 的权限由用户在 console「运营与治理 → API Keys」创建 Key 时勾选的端点白名单决定**：内置目录里的 70 个端点都可能可调，但只有该 Key 勾选过的端点才会成功，未勾选会返回 `403 API_KEY_ENDPOINT_NOT_ALLOWED`。
+通过插件内置的运营台端点目录调用 `/api/ops/*` 接口。**API Key 的权限由用户在 console「运营与治理 → API Keys」创建 Key 时勾选的端点白名单决定**：内置目录里的 71 个端点都可能可调，但只有该 Key 勾选过的端点才会成功，未勾选会返回 `403 API_KEY_ENDPOINT_NOT_ALLOWED`。
 
 ## 多账号：先确认目标
 
@@ -34,7 +34,8 @@ description: KepCup Cloud Console（运营台 ops API）：通过用户绑定的
 - **403 `API_KEY_SCOPE_MISMATCH`**：用错了端（把 portal Key 填进了 Console 插件，或反之）。Console 插件只能用 `kcp_ops_` 开头的运营 API Key；portal 的 Key 应改用 KepCup Cloud Portal 插件。
 - **403 `FORBIDDEN` / 404 `ORG_NOT_FOUND`**：创建该 Key 的运营账号当前角色不足，或目标组织 / 资源不存在。按错误提示确认角色与 orgId。
 - **403 `IP_NOT_ALLOWED`**：当前出口 IP 不在该运营账号的 IP 白名单内。
-- **403 `API_KEY_REAUTH_UNSUPPORTED`**：需要二次认证（reauth）的危险运营操作（如租户状态变更、审批通过、退款执行等）**不在可勾选目录里**，不能用 API Key 调用，请到运营台人工操作；不要反复重试。
+- **403 `API_KEY_REAUTH_UNSUPPORTED`**：需要二次认证（reauth）的危险运营操作（如租户状态变更、审批通过、退款执行，以及自托管机器码绑定 / license 生成、吊销、恢复等）**不在可勾选目录里**，不能用 API Key 调用，请到运营台人工操作；不要反复重试。
+- **自托管（私有部署）授权查询**：只能查状态——用 `read_endpoint` 调 `GET /api/ops/deployments/{deploymentId}/self-host` 看资格判定、机器码绑定与最新 / active license；机器码绑定与 license 处置属二次认证操作，本插件不能调用，需引导用户到运营台人工操作。
 - **429 `RATE_LIMITED`**：每个 Key 限流 600 次/分钟。插件会按响应头 `Retry-After` 自动退避重试（默认最多 2 次，单次等待超过 15 秒则直接提示稍后重试）；仍失败就稍后再试，不要连续猛调。
 - **400 / 422 参数错误**：按服务端说明修正参数（看 `details`）；400 `IDEMPOTENCY_*` 按提示换新的 `idempotency_key` 或重试。
 - **超时 / 网络错误**：插件固定连接 `https://console.inkcop.com`，请检查本机网络或代理后重试；不要原地连续重试。

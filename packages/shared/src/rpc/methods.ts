@@ -84,7 +84,11 @@ import {
   collabPresenceUpdateInputSchema,
 } from '../domain/collab.js';
 import { handoverViewSchema } from '../domain/handover.js';
-import { SIDEBAR_SECTION_NAME_MAX_CHARS, sidebarLayoutSchema } from '../domain/sidebar.js';
+import {
+  SIDEBAR_SECTION_NAME_MAX_CHARS,
+  sidebarBotGroupSchema,
+  sidebarLayoutSchema,
+} from '../domain/sidebar.js';
 import {
   settingCardStateSchema,
   settingTargetSchema,
@@ -240,6 +244,7 @@ import {
   toolEffectSchema,
   effectStatusSchema,
   conversationSchema,
+  conversationTypeSchema,
   providerInstanceSchema,
   // T8 缓存视图类型（镜像 conversation/message 的服务端形状）。
   type Conversation,
@@ -1770,6 +1775,36 @@ export const messagesSendOutputSchema = z.object({
 });
 
 /**
+ * 全局消息搜索（左栏搜索框：按关键词跨对话检索消息内容）。范围限定为调用者
+ * 可访问的会话（团队部署按主体过滤，桌面单用户为本机可见会话 + 本人配对会话），
+ * 只返回用户可见的文本消息（不含私有 task_event / 内部事件 / 已撤回 / 中途权限卡）。
+ * `snippet` 是服务端截取的纯文本命中片段，渲染层只做纯文本高亮。
+ */
+export const messagesSearchInputSchema = z.object({
+  query: z.string().trim().min(1).max(200),
+  /** 返回条数上限（默认 20，最多 50）。 */
+  limit: z.number().int().min(1).max(50).default(20),
+});
+export const messageSearchHitSchema = z.object({
+  messageId: z.string(),
+  conversationId: z.string(),
+  conversationType: conversationTypeSchema,
+  /** 所属对话展示名（direct = Bot 名，project = 项目名，bot_direct = A ⇄ B）；dm 可能为空，由渲染层解析。 */
+  conversationTitle: z.string().nullable(),
+  seq: z.number(),
+  senderType: z.enum(['user', 'bot', 'system']),
+  senderBotId: z.string().nullable(),
+  senderName: z.string().nullable(),
+  createdAt: z.number(),
+  snippet: z.string(),
+});
+export type MessageSearchHit = z.infer<typeof messageSearchHitSchema>;
+export const messagesSearchOutputSchema = z.object({
+  hits: z.array(messageSearchHitSchema),
+});
+export type MessagesSearchOutput = z.infer<typeof messagesSearchOutputSchema>;
+
+/**
  * 消息 reaction（AI 内容举报 §5.6）：只存本机 main.db，不进消息内容、不进
  * Bot 上下文、不参与团队同步。`scope` 隔离本机与团队会话 id（`local` 或
  * `team:<serverHash>`）；emoji 只接受固定集合（reportReactionEmojiSchema），
@@ -3192,6 +3227,22 @@ export const sidebarImportOutputSchema = z.object({
   layout: sidebarLayoutSchema,
   imported: z.boolean(),
 });
+/**
+ * 设置 / 取消 Bot 的分组负责人：负责人挂在左栏命名分组上（`sidebar_sections.leader_bot_id`），
+ * 一个分组至多一个 active 负责人。`botId` 的单聊会话必须在该命名分组内；同组已有负责人时被替换
+ * （`replacedBotId` 返回旧负责人 id）。「未指定」/ 管家 / 访谈中 / 非 active 拒绝。
+ */
+export const sidebarSetBotLeaderInputSchema = z.object({
+  botId: z.string().min(1),
+  enabled: z.boolean(),
+});
+export const sidebarSetBotLeaderOutputSchema = z.object({
+  layout: sidebarLayoutSchema,
+  replacedBotId: z.string().min(1).optional(),
+});
+/** 查询某个 Bot 的左栏分组归属与负责人（`sidebar.botGroup`）。 */
+export const sidebarBotGroupInputSchema = z.object({ botId: z.string().min(1) });
+export const sidebarBotGroupOutputSchema = sidebarBotGroupSchema;
 
 // --- share（D94，macOS Share Extension 分享接收） ------------------------------
 // 平台方法（port B，主进程调 core）：share.targets / share.consume。
@@ -3939,6 +3990,7 @@ export const rpcMethodSchemas = {
   'episodes.stop': { input: episodesStopInputSchema, output: episodesStopOutputSchema },
 
   'messages.list': { input: messagesListInputSchema, output: messagesListOutputSchema },
+  'messages.search': { input: messagesSearchInputSchema, output: messagesSearchOutputSchema },
   'messages.edit': { input: messagesEditInputSchema, output: messagesListOutputSchema },
   'messages.recall': { input: messagesRecallInputSchema, output: messagesListOutputSchema },
 
@@ -4306,6 +4358,14 @@ export const rpcMethodSchemas = {
   'sidebar.unassign': { input: sidebarUnassignInputSchema, output: sidebarLayoutOutputSchema },
   'sidebar.pin': { input: sidebarPinInputSchema, output: sidebarLayoutOutputSchema },
   'sidebar.import': { input: sidebarImportInputSchema, output: sidebarImportOutputSchema },
+  'sidebar.setBotLeader': {
+    input: sidebarSetBotLeaderInputSchema,
+    output: sidebarSetBotLeaderOutputSchema,
+  },
+  'sidebar.botGroup': {
+    input: sidebarBotGroupInputSchema,
+    output: sidebarBotGroupOutputSchema,
+  },
   // D94: share.targets / share.consume are platform methods (port B, main → core);
   // share.failed.* are app methods (port A, renderer → core).
   'share.targets': { input: voidInput, output: shareTargetsOutputSchema },
@@ -5086,6 +5146,7 @@ export const APP_METHODS = [
   'projects.plugins.set',
   'projects.plugins.setConnections',
   'messages.list',
+  'messages.search',
   'messages.edit',
   'messages.recall',
   'messages.send',

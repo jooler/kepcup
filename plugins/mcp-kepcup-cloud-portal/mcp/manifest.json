@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "kepcup-cloud-portal",
   "display_name": "KepCup Cloud Portal",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "调用 KepCup Cloud 用户门户 API：组织与成员、注销与隐私合规、审计与导出、订阅与订单、发票、部署与运维、保留与恢复、支持工单、站内通知。API Key 只保存在本机。",
   "author": {
     "name": "KepCup"

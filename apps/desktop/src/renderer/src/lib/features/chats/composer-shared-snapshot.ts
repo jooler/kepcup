@@ -55,3 +55,17 @@ export function decideSharedSnapshot(input: SharedSnapshotInput): SharedSnapshot
   // 成功后以本地内容为准，不能让同一份旧快照在下次组合结束时又灌回编辑器。
   return { apply: !input.dirty, seenRevision: input.revision };
 }
+
+/**
+ * 空服务端快照是否应让位给编辑器里的现有内容（本地已恢复的正文 / 刚键入
+ * 尚未推送的草稿）。发送或远端发送的清空（authoritativeClear）是权威空：
+ * 必须清掉编辑器——否则迟到的旧快照把已发送正文灌回编辑器后，清空会被
+ * 这条保护挡下，输入框残留刚发送的内容。
+ */
+export function shouldProtectEditorFromEmptySnapshot(input: {
+  docEmpty: boolean;
+  editorEmpty: boolean;
+  authoritativeClear: boolean;
+}): boolean {
+  return input.docEmpty && !input.editorEmpty && !input.authoritativeClear;
+}

@@ -41,7 +41,8 @@ aliyun ecs describe-instances --biz-region-id cn-hangzhou --page-size 20
      `AliyunOpenAPIMCPServerStaticCredentialAccess` 以及实际业务需要的 API 权限
      （读写范围完全由你在阿里云 RAM 侧给这个 AccessKey 的权限策略决定，插件不再额外限制）；
    - **站点**：当前 v1 仅支持中国站 `CN`；国际站 `INTL` 尚未验证，暂不支持；
-   - **服务地址（可选）**：仅在自动发现失败时填写，必须是 `https://`。
+   - **服务地址（可选）**：仅在自动发现失败时填写，必须是 `https://` 开头、以 `/mcp` 结尾的服务地址。
+     MCP Server Core 是账号级资源，同一阿里云主账号下的 AccessKey 共用同一个 Core。
    新建账号不再有「安全策略」字段；0.2.0 及更早版本保存的账号里若还残留 `safetyPolicy`，
    读取时直接忽略，不会报错也不会再限制操作。
    每个账号会生成一个独立的工具服务，凭据只保存在本机密钥库。
@@ -72,20 +73,22 @@ aliyun ecs describe-instances --biz-region-id cn-hangzhou --page-size 20
 
 ### 账号前置：OpenAPI MCP Core
 
-代理通过 `ListApiMcpServerCores` 自动发现当前账号的 Core 服务地址。若账号从未使用过
-OpenAPI MCP Core，该接口会返回空列表，代理启动时报：
+代理通过 `ListApiMcpServerCores` 自动发现当前账号的 Core 服务地址。若该 AccessKey 所属的
+阿里云账号从未分配过 OpenAPI MCP Core，该接口会返回 200 + 空列表，代理启动时会立即退出。
+0.2.2 起入口会把它翻译成带处置步骤的中文提示（末尾保留上游原始报错便于排查）：
 
 ```text
-ListApiMcpServerCores returned no MCP server entries.
+Error: 当前 AccessKey 所属的阿里云账号尚未分配 OpenAPI MCP Server Core（自动发现返回空列表）。解决办法（二选一）：① 用该阿里云账号登录 https://api.aliyun.com/mcp 初始化 OpenAPI MCP Server Core；② 或在「扩展中心 → 已安装 → 阿里云运维 → 管理」编辑该账号，在「服务地址（可选）」填入已分配的 Core 地址（https:// 开头、以 /mcp 结尾）。原始报错：ListApiMcpServerCores returned no MCP server entries.
 ```
 
 此时二选一：
 
-- 到 [api.aliyun.com/mcp](https://api.aliyun.com/mcp) 登录一次，让平台为账号分配 Core；
-- 或在账号的「服务地址（可选）」里填入控制台里已有的服务地址（以 `/mcp` 结尾）。
+- 用该阿里云账号登录 [api.aliyun.com/mcp](https://api.aliyun.com/mcp) 初始化一次，让平台为账号分配 Core；
+- 或在账号的「服务地址（可选）」里填入控制台里已有的 Core 地址（`https://` 开头、以 `/mcp` 结尾）。
   该地址不是密钥，但仍只保存在本机。
 
-Core 本身是账号级资源；插件不会替用户创建或删除它。
+Core 是**账号级资源**：同一阿里云主账号下的多个 AccessKey 共用同一个 Core；插件不会替用户
+创建或删除它。
 
 ## 安全模型
 
@@ -144,6 +147,10 @@ MCPB 的 `ALIBABACLOUD_MCP_ALLOW_TOOLS` 只暴露 11 个发现 / 文档 / CLI �
 - **从 0.2.0 及更早版本升级**：旧账号配置里残留的 `safetyPolicy` 字段会被静默忽略，
   保存时自动丢弃，不需要手动清理；已有账号若要切到 0.2.1 的默认放开行为，在
   「扩展中心 → 已安装 → 阿里云运维 → 管理」里**编辑并保存一次**即可（或删除后重新添加）。
+- **0.2.2 起**：入口把上游「未分配 OpenAPI MCP Core」的启动报错翻译成中文指引（保留原始
+  报错）；「服务地址（可选）」字段说明补充了「Core 是账号级资源，同一阿里云主账号下的
+  AccessKey 共用」。旧账号若无需新提示，不用改配置；已有账号要看新字段说明需在「管理」
+  里打开编辑页。
 - **重装 / 更新**：运行时不在解包目录创建 `.venv`，同版本重装通常复用解包树与 uv 缓存；
   缓存被清理时会从本地 wheelhouse 重装（约几秒，不联网）。
 - **Python 3.12 前置**：wheelhouse 是 cp312 轮子，运行时固定 `--python 3.12`。启动器优先
@@ -160,8 +167,8 @@ MCPB 的 `ALIBABACLOUD_MCP_ALLOW_TOOLS` 只暴露 11 个发现 / 文档 / CLI �
 - **平台**：Linux musl（Alpine）与 32 位系统未覆盖；这些平台会在安装 / 首次启动阶段失败。
 - **工具名由上游决定**：白名单写的是当前 Core 的工具名（`AlibabaCloud___...`）。如果上游改名，
   白名单会隐藏对应工具；需要随上游更新插件。
-- **Core / 站点前置**：账号没有 Core 时自动发现会失败；见上文兜底。v1 仅支持中国站 CN，
-  INTL 未验证、暂不支持。
+- **Core / 站点前置**：账号没有 Core 时自动发现会失败（0.2.2 起提示带中文指引与原始报错）；
+  见上文兜底。v1 仅支持中国站 CN，INTL 未验证、暂不支持。
 - **卸载**：会删除 server、密钥与解包目录；uv 的共享缓存（`~/.cache/uv`）保留，便于重装。
 - **权限收紧**：需要限制操作范围时，请在阿里云 RAM 侧编辑该 AccessKey 的权限策略；
   插件已不提供安全策略输入项。
@@ -175,14 +182,14 @@ plugin.json                  插件清单（instances: ['mcp'] + 实例化 mcpb 
 icon.svg                     插件图标
 mcp/manifest.json            MCPB v0.3 清单（node 启动器、per-account user_config、启动 env）
 mcp/server/launcher.mjs      Node 启动器：查找 uv / 选择 Python 3.12 / 以继承 stdio 启动 main.py
-mcp/server/main.py           极小入口：环境隔离/HTTPS 校验/默认值，调用 proxy_main([])
+mcp/server/main.py           极小入口：环境隔离 / HTTPS 校验 / 默认值 / 空 Core 报错翻译，调用 proxy_main([])
 mcp/pyproject.toml           固定 alibabacloud.mcp-proxy==0.2.17（构建 / uv.lock 用）
 mcp/requirements.txt         从 uv.lock 导出的精确版本（运行时关闭项目锁，用本地 wheelhouse）
 mcp/uv.lock                  依赖锁（含 PyPI 哈希；wheelhouse 的来源）
 mcp/aliyun.mcpb              构建产物（入库，内含 wheels/）
 build.mjs                    确定性构建 + wheelhouse 下载/校验 + 两次 sha256 对拍
 build.test.mjs               wheel 选择/覆盖/安全断言单测（node --test）
-main.test.mjs                main.py 环境隔离与默认权限单测（node --test）
+main.test.mjs                main.py 环境隔离、默认权限与空 Core 报错翻译单测（node --test）
 LICENSES/Apache-2.0.txt      上游 Apache-2.0 许可文本
 .wheelhouse-cache/           wheel 下载缓存（不提交；首次构建约 60 MB）
 skills/aliyun-ops/SKILL.md   Bot 运维流程与安全约束
@@ -264,10 +271,13 @@ universal2 轮子覆盖。上游代理只通过阿里云 SDK 使用它的标准�
   `uv python find 3.12` 命中 `~/.local/share/uv/python/cpython-3.12-...`，
   `uv run` 36ms 完成本地 wheelhouse 安装后进入 `main.py`；
 - 子进程提前退出时，`mcp.test` 的错误会附上 stderr 尾部（已脱敏），不再是
-  「MCP connection closed」。
+  「MCP connection closed」；
+- 账号未分配 OpenAPI MCP Core 时，入口把上游 `ListApiMcpServerCores returned no MCP server
+  entries.` 翻译为 280 字中文指引（含两条处置步骤与原始报错），整条 stderr 落在宿主 600 字
+  预算内且不重复打印；其它 discovery 错误（如 `Forbidden.RAM`）原样透传（0.2.2）。
 
 体积与耗时：本地 wheelhouse + Python 3.12 下首次 `initialize` 约 3–6 秒、
 `initialize + tools/list` 约 4–7 秒；冷 PyPI 安装约 131 秒（这就是改用离线 wheelhouse 的原因）。
 MCPB 因内含六平台 cp312 wheel，体积 59.7 MB，sha256
-`da96a6a618cf494bff92701ca336d1deb5095b3eac465f21a95abbe515bac146`（0.2.1）；
-打包后的 `.kepcup` 约 61.96 MB（59.1 MiB），sha256 与大小见 `plugins/README.md` 发布记录。
+`a489821baa66154a49e2b0969b45097e299dcdddba8f14090fedff616a55beae`（0.2.2）；
+打包后的 `.kepcup` 约 61.97 MB（59.1 MiB），sha256 与大小见 `plugins/README.md` 发布记录。

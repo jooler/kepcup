@@ -9,6 +9,7 @@ import {
   environmentApprovalPayloadSchema,
   isEphemeralApprovalCardType,
   profileChangeApprovalPayloadSchema,
+  groupLeaderActionApprovalPayloadSchema,
   skillImportApprovalPayloadSchema,
   mcpToolApprovalPayloadSchema,
   mcpToolRiskSchema,
@@ -229,6 +230,8 @@ type Resolver = (outcome: ApprovalOutcome) => void;
  *   unattended — SSH requests are auto-approved without a card after the same
  *   static hard command guard as local commands (see `request`). Other levels and
  *   unattended keep the human-only card.
+ * - group_leader_action: 分组负责人建 / 删本组成员、改成员工作目录 / 插件 — 跨 Bot 写操作，
+ *   至少 confirm；永不自动批准。
  */
 const NEVER_AUTO_DECIDED: ReadonlySet<ApprovalKind> = new Set([
   'butler_proposal',
@@ -245,6 +248,8 @@ const NEVER_AUTO_DECIDED: ReadonlySet<ApprovalKind> = new Set([
   // 无人值守 / bypass 永不自动批准（设计 65 §9.1 / §16.1-1）。
   'ssh_exec',
   'ssh_sftp',
+  // 分组负责人跨 Bot 写操作（建删成员 / 改工作目录 / 改插件）：始终由用户确认。
+  'group_leader_action',
 ]);
 
 /** Which level produced an automatic decision (audit / folded-record wording). */
@@ -1734,7 +1739,17 @@ export class ApprovalsService {
         const payload = profileChangeApprovalPayloadSchema.safeParse(approval.payload);
         if (!payload.success) return `${botName} 建议修改自己的 Profile`;
         const fields = payload.data.changes.map((change) => change.field).join('、');
-        return `${botName} 建议修改自己的 Profile（${fields}）：${payload.data.reason || '未说明原因'}`;
+        const targetName = payload.data.botName ?? payload.data.botId;
+        const target =
+          targetName !== undefined
+            ? `${botName} 建议修改成员「${targetName}」的 Profile`
+            : `${botName} 建议修改自己的 Profile`;
+        return `${target}（${fields}）：${payload.data.reason || '未说明原因'}`;
+      }
+      case 'group_leader_action': {
+        const payload = groupLeaderActionApprovalPayloadSchema.safeParse(approval.payload);
+        if (!payload.success) return `${botName} 申请管理本组成员`;
+        return `${botName}（分组负责人）申请${payload.data.summary}`;
       }
       case 'skill_import': {
         const payload = skillImportApprovalPayloadSchema.safeParse(approval.payload);
@@ -1882,7 +1897,14 @@ export class ApprovalsService {
       const fields = parsed.success
         ? parsed.data.changes.map((c) => c.field).join('、')
         : 'Profile';
-      const label = `修改自己的 Profile（${fields}）`;
+      const targetName =
+        parsed.success && parsed.data.botId !== undefined
+          ? (parsed.data.botName ?? parsed.data.botId)
+          : null;
+      const label =
+        targetName !== null
+          ? `修改成员「${targetName}」的 Profile（${fields}）`
+          : `修改自己的 Profile（${fields}）`;
       switch (approval.status) {
         case 'pending':
           return `[系统] 等待用户确认：${botName} 建议${label}`;
@@ -1896,6 +1918,22 @@ export class ApprovalsService {
           return `[系统] 已取消：${botName} 建议${label}`;
         case 'failed':
           return `[系统] 处理失败：${botName} 建议${label}${failureSuffix(approval)}`;
+      }
+    }
+    if (approval.kind === 'group_leader_action') {
+      const parsed = groupLeaderActionApprovalPayloadSchema.safeParse(approval.payload);
+      const label = parsed.success ? parsed.data.summary : '管理本组成员';
+      switch (approval.status) {
+        case 'pending':
+          return `[系统] 等待用户确认：${botName} 申请${label}`;
+        case 'approved':
+          return `[系统] 用户批准：${botName} 申请${label}`;
+        case 'denied':
+          return `[系统] 用户拒绝：${botName} 申请${label}`;
+        case 'cancelled':
+          return `[系统] 已取消：${botName} 申请${label}`;
+        case 'failed':
+          return `[系统] 处理失败：${botName} 申请${label}${failureSuffix(approval)}`;
       }
     }
     if (approval.kind === 'skill_import') {

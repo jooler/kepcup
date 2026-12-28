@@ -178,7 +178,10 @@ function stageSourceDir(name: string, source: string, files: string[]): string {
 interface RigOptions {
   fetchImpl?: typeof fetch;
   lookup?: (hostname: string) => Promise<Array<{ address: string }>>;
-  /** 调用级超时覆盖（探针默认把 generateImage 调小到 300ms；参考插件 e2e 用契约默认）。 */
+  /**
+   * 调用级超时覆盖（探针默认给 generateImage 留 2s 余量：Windows CI 高负载下 300ms 会偶发
+   * PLUGIN_TIMEOUT；需要快速验证超时的用例显式传更小值）。参考插件 e2e 用契约默认。
+   */
   callTimeoutOverride?: Record<string, number>;
   /** 空闲回收阈值（测试调小；缺省 60s）。 */
   idleStopMs?: number;
@@ -263,7 +266,7 @@ async function makeRig(options: RigOptions = {}) {
       killGraceMs: 100,
       outputLinesPerMinute: 20,
       // 调用级超时注入调小（61 §3.1 media 默认 image/tts 120s / asr 300s / video 900s）。
-      callTimeoutOverride: options.callTimeoutOverride ?? { 'media.generateImage': 300 },
+      callTimeoutOverride: options.callTimeoutOverride ?? { 'media.generateImage': 2_000 },
     },
     ...(options.baseEnv !== undefined ? { baseEnv: options.baseEnv } : {}),
     ...(options.rssWarnBytes !== undefined ? { rssWarnBytes: options.rssWarnBytes } : {}),
@@ -1198,7 +1201,9 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
   });
 
   it('调用级超时：hang 插件被击杀 → PLUGIN_TIMEOUT；下次调用自动重启进程', async () => {
-    const { rig, instanceId } = await withProbe();
+    const { rig, instanceId } = await withProbe({
+      callTimeoutOverride: { 'media.generateImage': 300 },
+    });
     await expect(callProbe(rig, instanceId, 'hang')).rejects.toMatchObject({
       code: 'PLUGIN_TIMEOUT',
     });
@@ -1212,8 +1217,8 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
   });
 
   it('清单声明的调用超时生效：runtime.timeouts 1.5s → hang 在 1.5s 被杀（不是契约 120s）', async () => {
-    // 不传 callTimeoutOverride：验证 manifest `runtime.timeouts` 是 host 的取值来源。
-    const rig = await makeRig();
+    // 显式传空覆盖表：验证 manifest `runtime.timeouts` 是 host 的取值来源（不被测试默认覆盖）。
+    const rig = await makeRig({ callTimeoutOverride: {} });
     await rig.installSource(probeSourceWithDeclaredTimeout(1_500));
     const instance = await rig.pluginInstances.create(PROBE_ID, {}, 'capability-model');
     const startedAt = Date.now();
@@ -1300,7 +1305,7 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
       details: { pluginId: PROBE_ID, code: 'PLUGIN_TIMEOUT' },
     });
     rig.host.disposeAll();
-  });
+  }, 20_000);
 
   it('Host API 白名单：白名单外域名 → PLUGIN_NETWORK_DENIED；SSRF 私网地址被拒', async () => {
     // 拒绝路径不需要网络：未命中白名单在 DNS 之前拦截。
@@ -1437,7 +1442,7 @@ describe('PluginHost 真实子进程（D125 P2）', () => {
     const after = await callProbe(rig, instanceId, 'ok');
     expect((after as { images: unknown[] }).images).toHaveLength(1);
     rig.host.disposeAll();
-  });
+  }, 20_000);
 
   it('plugins.runtime.list：全部已装执行型插件的状态机行；非执行型插件不出现', async () => {
     const { rig, instanceId } = await withProbe();

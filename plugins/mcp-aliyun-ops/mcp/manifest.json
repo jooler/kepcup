@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "kepcup-aliyun-ops",
   "display_name": "阿里云 OpenAPI",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "通过阿里云 OpenAPI 执行资源查询、API 检索与文档查询；凭据仅在本机。",
   "author": {
     "name": "KepCup"
@@ -74,7 +74,7 @@
     "serverUrl": {
       "type": "string",
       "title": "服务地址（可选）",
-      "description": "仅在自动发现失败时填写；必须是 https:// 开头的服务地址（以 /mcp 结尾），默认留空。更新时该字段不会回填，若使用自定义地址请重新填写。",
+      "description": "仅在自动发现失败时填写；必须是 https:// 开头的服务地址（以 /mcp 结尾），默认留空。MCP Server Core 是账号级资源，同一阿里云主账号下的 AccessKey 共用。更新时该字段不会回填，若使用自定义地址请重新填写。",
       "required": false
     }
   },

@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
+  import { RefreshCw } from '@lucide/svelte';
   import { errorText, t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { Button } from '$lib/components/ui/button';
@@ -22,6 +24,8 @@
   import {
     normalizeTeamServerAddress,
     probeFailureOf,
+    runServerRefresh,
+    serverRefreshState,
     type TeamServerProbeFailure,
   } from '$lib/features/team/team-server-connect';
   import { ENDPOINT_KIND } from '$lib/features/web-shell/endpoint';
@@ -68,6 +72,13 @@
 
   let removeTarget = $state<TeamServerEntry | null>(null);
   let busyHash = $state<string | null>(null);
+  /** 正在执行「刷新 / 重连」的服务器（按 hash 记录：多服务器可并行、互不覆盖）。 */
+  const refreshingHashes = new SvelteSet<string>();
+
+  /** 该服务器是否有本地操作在途（刷新重连与其他写操作互斥）。 */
+  function isServerBusy(serverHash: string): boolean {
+    return busyHash === serverHash || refreshingHashes.has(serverHash);
+  }
 
   /** 内联重命名（null = 未在编辑）；草稿为空保存 = 清除名称（回退显示地址）。 */
   let renamingHash = $state<string | null>(null);
@@ -209,7 +220,7 @@
 
   async function logout(server: TeamServerEntry): Promise<void> {
     const api = getTeamServersApi();
-    if (api === null) return;
+    if (api === null || isServerBusy(server.serverHash)) return;
     busyHash = server.serverHash;
     try {
       await api.logout({ serverHash: server.serverHash });
@@ -225,6 +236,7 @@
   async function switchAccount(server: TeamServerEntry, memberId: string): Promise<void> {
     const api = getTeamServersApi();
     if (api === null || memberId === server.activeMemberId) return;
+    if (isServerBusy(server.serverHash)) return;
     busyHash = server.serverHash;
     try {
       await api.switchAccount({ serverHash: server.serverHash, memberId });
@@ -239,7 +251,7 @@
 
   /** 启用开关：主进程落盘并立即建 / 断连接；停用后该来源从全部团队面消失。 */
   async function toggleEnabled(server: TeamServerEntry, enabled: boolean): Promise<void> {
-    if (busyHash === server.serverHash) return;
+    if (isServerBusy(server.serverHash)) return;
     if (!enabled && loginServerHash === server.serverHash) cancelLogin();
     busyHash = server.serverHash;
     try {
@@ -262,6 +274,7 @@
    * 换编辑对象、丢弃未保存草稿——列表场景下不做二次确认。
    */
   function startRename(server: TeamServerEntry): void {
+    if (isServerBusy(server.serverHash)) return;
     renamingHash = server.serverHash;
     nameDraft = server.name;
   }
@@ -273,7 +286,7 @@
 
   async function saveRename(server: TeamServerEntry): Promise<void> {
     const api = getTeamServersApi();
-    if (api === null || busyHash === server.serverHash) return;
+    if (api === null || isServerBusy(server.serverHash)) return;
     busyHash = server.serverHash;
     try {
       await api.rename({ serverHash: server.serverHash, name: nameDraft });
@@ -306,13 +319,28 @@
   }
 
   async function retryConnect(server: TeamServerEntry): Promise<void> {
+    if (isServerBusy(server.serverHash)) return;
     await connections.requestConnect(server.serverHash);
+  }
+
+  /**
+   * 条目「刷新」：刷新清单状态并尝试重新连接（store.reconnect 内部先刷新再
+   * 显式 connect）。停用条目 / 正在连接中 / 该服务器有其它操作在途时不动作。
+   */
+  async function refreshServer(server: TeamServerEntry): Promise<void> {
+    const result = await runServerRefresh(
+      server,
+      refreshingHashes,
+      busyHash === server.serverHash,
+      (serverHash) => connections.reconnect(serverHash),
+    );
+    if (result.outcome === 'failed') toast.error(errorTextOf(result.error));
   }
 
   async function confirmRemove(): Promise<void> {
     const api = getTeamServersApi();
     const server = removeTarget;
-    if (api === null || server === null) return;
+    if (api === null || server === null || isServerBusy(server.serverHash)) return;
     busyHash = server.serverHash;
     try {
       await api.remove({ serverHash: server.serverHash });
@@ -494,6 +522,7 @@
       <ul class="mt-3 space-y-2" data-testid="team-server-list">
         {#each servers as server (server.serverHash)}
           {@const activeName = activeAccountName(server)}
+          {@const refreshState = serverRefreshState(server, isServerBusy(server.serverHash))}
           <li
             class="rounded-lg border p-3"
             data-testid={`team-server-item-${server.serverHash}`}
@@ -524,7 +553,7 @@
                   variant="outline"
                   size="sm"
                   class="h-7 px-2 text-xs"
-                  disabled={busyHash === server.serverHash}
+                  disabled={isServerBusy(server.serverHash)}
                   onclick={() => void saveRename(server)}
                   data-testid={`team-server-name-save-${server.serverHash}`}
                 >
@@ -534,7 +563,7 @@
                   variant="ghost"
                   size="sm"
                   class="h-7 px-2 text-xs"
-                  disabled={busyHash === server.serverHash}
+                  disabled={isServerBusy(server.serverHash)}
                   onclick={cancelRename}
                   data-testid={`team-server-name-cancel-${server.serverHash}`}
                 >
@@ -561,7 +590,8 @@
 
             {#if !server.enabled}
               <!-- 停用：只保留本机配置（名称 / 地址 / 账号记录 / token），不展示
-                   任何连接或登录动作——启用后才恢复交互。 -->
+                   任何连接或登录动作（下方刷新按钮仍渲染但为禁用态，点不了也不会
+                   因此启用）——启用后才恢复交互。 -->
             {:else if server.status === 'connected'}
               {#if server.accounts.length > 1}
                 <!-- 多账号选择器（微信式）。 -->
@@ -571,7 +601,7 @@
                       variant={account.memberId === server.activeMemberId ? 'default' : 'outline'}
                       size="sm"
                       class="h-7 px-2 text-xs"
-                      disabled={busyHash === server.serverHash}
+                      disabled={isServerBusy(server.serverHash)}
                       onclick={() => void switchAccount(server, account.memberId)}
                       data-testid={`team-server-account-${account.memberId}`}
                     >
@@ -591,7 +621,7 @@
                         variant="outline"
                         size="sm"
                         class="h-7 px-2 text-xs"
-                        disabled={busyHash === server.serverHash}
+                        disabled={isServerBusy(server.serverHash)}
                         onclick={() => void switchAccount(server, account.memberId)}
                         data-testid={`team-server-account-${account.memberId}`}
                       >
@@ -613,7 +643,7 @@
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={busyHash === server.serverHash}
+                      disabled={isServerBusy(server.serverHash)}
                       onclick={() => void retryConnect(server)}
                       data-testid="team-server-retry"
                     >
@@ -628,7 +658,7 @@
               <span class="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <Switch
                   checked={server.enabled}
-                  disabled={busyHash === server.serverHash}
+                  disabled={isServerBusy(server.serverHash)}
                   onCheckedChange={(checked) => void toggleEnabled(server, checked)}
                   aria-label={t('team.serverEnableToggle')}
                   data-testid={`team-server-enabled-${server.serverHash}`}
@@ -636,12 +666,38 @@
                 <span>{t('team.serverEnableToggle')}</span>
               </span>
               <span class="flex-1"></span>
+              <span
+                class="inline-flex"
+                title={refreshState === 'disabled'
+                  ? t('team.serverRefreshDisabledHint')
+                  : t('team.serverRefreshHint')}
+              >
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="h-7 px-2 text-xs"
+                  disabled={refreshState !== 'ready'}
+                  aria-busy={refreshState === 'loading'}
+                  aria-label={refreshState === 'disabled'
+                    ? `${t('team.serverRefresh')} — ${t('team.serverRefreshDisabledHint')}`
+                    : t('team.serverRefresh')}
+                  onclick={() => void refreshServer(server)}
+                  data-testid={`team-server-refresh-${server.serverHash}`}
+                  data-refresh-state={refreshState}
+                >
+                  <RefreshCw
+                    class="size-3 {refreshState === 'loading' ? 'animate-spin' : ''}"
+                    aria-hidden="true"
+                  />
+                  {t('team.serverRefresh')}
+                </Button>
+              </span>
               {#if renamingHash !== server.serverHash}
                 <Button
                   variant="ghost"
                   size="sm"
                   class="h-7 px-2 text-xs"
-                  disabled={busyHash === server.serverHash}
+                  disabled={isServerBusy(server.serverHash)}
                   onclick={() => startRename(server)}
                   data-testid={`team-server-rename-${server.serverHash}`}
                 >
@@ -653,7 +709,7 @@
                   variant="ghost"
                   size="sm"
                   class="h-7 px-2 text-xs"
-                  disabled={busyHash === server.serverHash}
+                  disabled={isServerBusy(server.serverHash)}
                   onclick={() => void logout(server)}
                   data-testid={`team-server-logout-${server.serverHash}`}
                 >
@@ -664,7 +720,7 @@
                 variant="ghost"
                 size="sm"
                 class="h-7 px-2 text-xs text-destructive hover:text-destructive"
-                disabled={busyHash === server.serverHash}
+                disabled={isServerBusy(server.serverHash)}
                 onclick={() => (removeTarget = server)}
                 data-testid={`team-server-remove-${server.serverHash}`}
               >
@@ -688,7 +744,13 @@
       >
         <p class="text-sm">{t('team.removeServerConfirm', { url: removeTarget.url })}</p>
         <div class="mt-2 flex gap-1.5">
-          <Button variant="destructive" size="sm" onclick={() => void confirmRemove()} data-testid="team-server-remove-confirm-ok">
+          <Button
+            variant="destructive"
+            size="sm"
+            disabled={isServerBusy(removeTarget.serverHash)}
+            onclick={() => void confirmRemove()}
+            data-testid="team-server-remove-confirm-ok"
+          >
             {t('team.removeServer')}
           </Button>
           <Button variant="outline" size="sm" onclick={() => (removeTarget = null)} data-testid="team-server-remove-confirm-cancel">

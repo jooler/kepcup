@@ -139,6 +139,115 @@ export interface ConversationsHooks {
   onUpdated?: ((conversation: Conversation) => void) | undefined;
 }
 
+/**
+ * SQL predicate for team-scoped bot conversation reads (alias default `c`):
+ * bot membership AND principal accessibility (mirrors `accessibleBy` +
+ * `accessibleByForBotRead`; see `listReadableForBot`). Returns `?` placeholders
+ * + params in order.
+ */
+export function principalScopedBotConversationWhere(
+  botId: string,
+  principalId: string,
+  alias = 'c',
+): { sql: string; params: string[] } {
+  const a = alias;
+  // 与 TS 侧 listForBot + accessibleByForBotRead 同口径：
+  // - 参与关系：direct 只认 direct_bot_id；其它类型看 conversation_members；
+  // - 可访问性：direct owner / dm·project 在册 / card 所属项目在册 / bot_direct
+  //   的 pair_key 远程后缀（owner 非空也放行，与 TS 一致）或 owner / 委派来源；
+  // - pair_key 后缀用双方言可移植的 length + substr 写法（SQLite 的负起点 substr
+  //   在 PostgreSQL 语义不同，不能用）。
+  const sql = `(
+    (
+      (${a}.type = 'direct' and ${a}.direct_bot_id = ?)
+      or (
+        ${a}.type <> 'direct'
+        and exists (
+          select 1 from conversation_members m
+           where m.conversation_id = ${a}.id and m.bot_id = ?
+        )
+      )
+    )
+    and (
+      (${a}.type = 'direct' and ${a}.owner_principal_id = ?)
+      or (
+        ${a}.type in ('dm', 'project')
+        and exists (
+          select 1 from conversation_principals p
+           where p.conversation_id = ${a}.id
+             and p.principal_id = ?
+             and p.left_at is null
+        )
+      )
+      or (
+        ${a}.type = 'card'
+        and ${a}.parent_project_id is not null
+        and exists (
+          select 1 from conversation_principals p
+           where p.conversation_id = ${a}.parent_project_id
+             and p.principal_id = ?
+             and p.left_at is null
+        )
+      )
+      or (
+        ${a}.type = 'bot_direct'
+        and (
+          (
+            ${a}.pair_key is not null
+            and length(${a}.pair_key) >= length(?)
+            and substr(${a}.pair_key, length(${a}.pair_key) - length(?) + 1) = ?
+          )
+          or (${a}.owner_principal_id is not null and ${a}.owner_principal_id = ?)
+          or (
+            ${a}.owner_principal_id is null
+            and (
+              exists (
+                select 1 from delegations d
+                join conversations s on s.id = d.from_conversation_id
+                 where d.exchange_conversation_id = ${a}.id
+                   and d.remote_direction is null
+                   and (
+                     (s.type = 'direct' and s.owner_principal_id = ?)
+                     or (
+                       s.type = 'project'
+                       and exists (
+                         select 1 from conversation_principals sp
+                          where sp.conversation_id = s.id
+                            and sp.principal_id = ?
+                            and sp.left_at is null
+                       )
+                     )
+                   )
+              )
+              or exists (
+                select 1 from delegations d
+                 where d.exchange_conversation_id = ${a}.id
+                   and d.remote_principal_id = ?
+              )
+            )
+          )
+        )
+      )
+    )
+  )`;
+  const remoteLocalSuffix = `|remote:local:${principalId}`;
+  const params = [
+    botId,
+    botId,
+    principalId,
+    principalId,
+    principalId,
+    remoteLocalSuffix,
+    remoteLocalSuffix,
+    remoteLocalSuffix,
+    principalId,
+    principalId,
+    principalId,
+    principalId,
+  ];
+  return { sql, params };
+}
+
 export class ConversationsService {
   constructor(
     private readonly db: Database,
@@ -866,6 +975,114 @@ export class ConversationsService {
       .prepare("select * from conversations where type = 'direct' and direct_bot_id = ?")
       .all(botId)) as ConversationRow[];
     return rows.map(conversationRowToConversation);
+  }
+
+  /**
+   * Conversations the bot participates in (any type: direct chats where it is
+   * the direct bot, plus every conversation whose member roster includes it —
+   * project groups, dm? no, cards, bot_direct pairs and hidden remote pairs).
+   * Newest activity first, capped at `limit`.
+   *
+   * Principal scoping (team deployment) is applied by the caller via
+   * {@link accessibleByForBotRead}; this method only answers membership.
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
+   */
+  async listForBot(botId: string, limit = 200, db: Database = this.db): Promise<Conversation[]> {
+    const rows = (await db
+      .prepare(
+        `select c.* from conversations c
+          where (c.type = 'direct' and c.direct_bot_id = ?)
+             or exists (
+               select 1 from conversation_members m
+                where m.conversation_id = c.id and m.bot_id = ?
+             )
+          order by coalesce(c.last_message_at, c.created_at) desc, c.created_at desc, c.id asc
+          limit ?`,
+      )
+      .all(botId, botId, limit)) as ConversationRow[];
+    return await this.#hydrate(rows, db);
+  }
+
+  /**
+   * 团队多成员部署下的「本 Bot 参与且当前主体可访问」对话列表（P3-3 查询下推）：
+   * 成员资格与主体可访问性在 SQL 里一次过滤后再 `limit`，避免固定前窗截断把当前
+   * 成员自己的对话挤掉，也避免逐条 N+1 读取。主体为空 fail-closed 返回 []。
+   * 判定与 {@link accessibleBy} + {@link accessibleByForBotRead} 一致。
+   */
+  async listReadableForBot(
+    botId: string,
+    principalId: string | null | undefined,
+    limit = 200,
+    db: Database = this.db,
+  ): Promise<Conversation[]> {
+    if (principalId === null || principalId === undefined || principalId.length === 0) return [];
+    const filter = principalScopedBotConversationWhere(botId, principalId);
+    const rows = (await db
+      .prepare(
+        `select c.* from conversations c
+          where ${filter.sql}
+          order by coalesce(c.last_message_at, c.created_at) desc, c.created_at desc, c.id asc
+          limit ?`,
+      )
+      .all(...filter.params, limit)) as ConversationRow[];
+    return await this.#hydrate(rows, db);
+  }
+
+  /**
+   * 团队多成员部署下「本 Bot 参与且当前主体可访问」的对话 id 列表（P3-3）：
+   * 与 {@link listReadableForBot} 同一 SQL 判定，供跨库的 runs 查询做两步过滤
+   * （conversations 在 main.db，runs 在 runs.db，无法跨库 JOIN）。主体为空
+   * fail-closed 返回 []。
+   */
+  async readableConversationIdsForBot(
+    botId: string,
+    principalId: string | null | undefined,
+    db: Database = this.db,
+  ): Promise<string[]> {
+    if (principalId === null || principalId === undefined || principalId.length === 0) return [];
+    const filter = principalScopedBotConversationWhere(botId, principalId);
+    const rows = (await db
+      .prepare(
+        `select c.id as id from conversations c
+          where ${filter.sql}
+          order by coalesce(c.last_message_at, c.created_at) desc, c.created_at desc, c.id asc`,
+      )
+      .all(...filter.params)) as Array<{ id: string }>;
+    return rows.map((row) => row.id);
+  }
+
+  /**
+   * Whether a bot-scoped reader speaking for `principalId` may read another
+   * conversation (team deployment): the existing principal accessibility rule,
+   * plus hidden remote-pair conversations the principal owns:
+   * - a team-side hidden pair with a member's local bot (`|remote:local:<id>`);
+   * - an inbound/outbound remote delegation hidden pair tied to the principal via
+   *   a delegation row (`remote_principal_id`).
+   * The bot-membership check stays with the caller (fail-closed).
+   *
+   * @param db Handle to run on; pass the transaction's tx to join it.
+   */
+  async accessibleByForBotRead(
+    conversationId: string,
+    principalId: string,
+    db: Database = this.db,
+  ): Promise<boolean> {
+    const conversation = await this.get(conversationId, db);
+    if (conversation === null) return false;
+    if (await this.accessibleBy(conversationId, principalId, db)) return true;
+    if (conversation.type !== 'bot_direct') return false;
+    const pairKey = conversation.pairKey ?? '';
+    if (pairKey.endsWith(`|remote:local:${principalId}`)) return true;
+    if ((conversation.ownerPrincipalId ?? null) === null) {
+      const row = (await db
+        .prepare(
+          'select 1 as hit from delegations where exchange_conversation_id = ? and remote_principal_id = ? limit 1',
+        )
+        .get(conversationId, principalId)) as { hit: number } | undefined;
+      if (row !== undefined) return true;
+    }
+    return false;
   }
 
   /** Member bot ids of a conversation. */

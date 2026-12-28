@@ -101,11 +101,16 @@ describe('D153 background tool surface', () => {
     );
     expect([...BACKGROUND_DENIED_TASK_TOOLS].sort()).toEqual(
       [
+        'create_group_member',
+        'delete_group_member',
+        'enable_member_plugin',
         'offer_schedule',
         'present',
         'propose_handover',
         'schedule',
         'send_message',
+        'set_member_plugins',
+        'set_member_workdir',
         'settings_change',
         'widget_craft',
         'widget_publish',

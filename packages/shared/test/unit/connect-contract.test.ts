@@ -44,7 +44,6 @@ describe('KepCup Connect OpenAPI contract', () => {
       'healthz',
       'getJwks',
       'listOAuthProviders',
-      'createCaptcha',
       'sendSmsCode',
       'verifySmsCode',
       'startOAuth',
@@ -67,6 +66,16 @@ describe('KepCup Connect OpenAPI contract', () => {
       'adminGetUser',
       'adminUpdateUser',
       'adminRevokeUserSessions',
+      'adminLogin',
+      'adminLogout',
+      'adminGetMe',
+      'adminListAuditLogs',
+      'adminListAdmins',
+      'adminCreateAdmin',
+      'adminDisableAdmin',
+      'adminEnableAdmin',
+      'adminResetAdminPassword',
+      'adminRevokeAdminSessions',
     ]) {
       expect(operationIds).toContain(required);
     }
@@ -261,25 +270,42 @@ describe('ConnectClient', () => {
     expect(apiError.details).toEqual({ retryAfterSec: 60 });
   });
 
-  it('fetches a captcha challenge without auth', async () => {
-    const challenge: ConnectSchema<'CaptchaChallenge'> = {
-      captchaId: 'c1',
-      imageSvg: '<svg></svg>',
-      expiresInSec: 300,
-      provider: 'dev',
+  it('invokes global fetch without binding it to the client instance', async () => {
+    const originalFetch = globalThis.fetch;
+    const seenThis: unknown[] = [];
+    const strictFetch = function (this: unknown) {
+      seenThis.push(this);
+      if (this !== undefined && this !== globalThis) {
+        throw new TypeError('Illegal invocation');
+      }
+      return Promise.resolve(
+        jsonResponse({
+          status: 'ok',
+          version: 'v1',
+          time: '2026-12-27T00:00:00Z',
+          database: 'ok',
+        }),
+      );
     };
-    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(challenge));
-    const client = createConnectClient({
-      baseUrl: 'https://api.example.test',
-      fetch: fetchMock,
-      getAccessToken: async () => 'access-123',
-    });
-    const res = await client.createCaptcha();
-    expect(res.captchaId).toBe('c1');
-    const [url, init] = fetchMock.mock.calls[0]!;
-    expect(url).toBe('https://api.example.test/api/v1/auth/captcha');
-    expect(init?.method).toBe('POST');
-    expect((init?.headers as Record<string, string>).Authorization).toBeUndefined();
+    globalThis.fetch = strictFetch as unknown as typeof fetch;
+    try {
+      const defaultClient = createConnectClient({ baseUrl: 'https://api.example.test' });
+      await expect(defaultClient.healthz()).resolves.toMatchObject({ status: 'ok' });
+      expect(seenThis).toHaveLength(1);
+      expect(seenThis[0]).not.toBe(defaultClient);
+      expect(seenThis[0] === undefined || seenThis[0] === globalThis).toBe(true);
+
+      // 注入的原生风格 fetch 也不能被绑定到客户端实例上。
+      const injectedClient = createConnectClient({
+        baseUrl: 'https://api.example.test',
+        fetch: strictFetch as unknown as typeof fetch,
+      });
+      await expect(injectedClient.healthz()).resolves.toMatchObject({ status: 'ok' });
+      expect(seenThis).toHaveLength(2);
+      expect(seenThis[1]).not.toBe(injectedClient);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it('throws ConnectNetworkError when an authenticated call has no token', async () => {
@@ -387,5 +413,26 @@ describe('ConnectClient', () => {
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe('https://api.example.test/api/v1/admin/users?status=active&limit=20');
     expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer admin-token');
+  });
+
+  it('logs in via /admin/session without auth', async () => {
+    const session = {
+      token: 'admin-token',
+      tokenType: 'Bearer' as const,
+      expiresAt: '2026-12-28T00:00:00Z',
+      admin: { id: '00000000-0000-0000-0000-000000000001', username: 'root', displayName: 'Root' },
+    };
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(session));
+    const client = createConnectClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAdminToken: () => 'old-admin-token',
+    });
+    const res = await client.adminLogin({ username: 'root', password: 'correct-horse-battery' });
+    expect(res.token).toBe('admin-token');
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('https://api.example.test/api/v1/admin/session');
+    expect(init?.method).toBe('POST');
+    expect((init?.headers as Record<string, string>).Authorization).toBeUndefined();
   });
 });

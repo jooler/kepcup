@@ -97,6 +97,10 @@ jobs:
       # poster-generator 另含 MCPB 版本 / 无 CDN 的产物检查（Windows 跳过 unzip）。
       - name: Plugin tests
         run: pnpm test:plugins
+      # release-skills（独立分发的标准 Agent Skill）自带 node:test 用例；bundle.test.mjs
+      # 会重新构建单文件 CLI 并与入库产物比对 sha256（需要联网 npm ci 锁定的构建依赖）。
+      - name: Release skill tests
+        run: pnpm test:skills
 
   e2e:
     name: E2E (${{ matrix.os }})

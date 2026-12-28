@@ -13,18 +13,22 @@ import {
   normalizeBotKind,
   parseBotKind,
   newId,
+  SIDEBAR_UNASSIGNED_ID,
   type Bot,
   type BotAvatarMask,
   type BotAccentColor,
   type BotProfile,
   type BotSystemRole,
   type CapabilityEntryRef,
+  type SidebarBotGroup,
+  unassignedBotGroup,
 } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
 import { isUniqueViolation } from '../data/sql-errors.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { PluginDirectory } from './projects.js';
+import { queryBotGroups } from './sidebar.js';
 
 /** 对话式新建（setup interview）期间 bots.setup_state 的唯一取值。 */
 export const BOT_SETUP_INTERVIEWING = 'interviewing';
@@ -151,6 +155,30 @@ function rowToBot(row: BotRow): Bot {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+/**
+ * 分组负责人能否管理目标成员（纯规则，不读库）：
+ * - 负责人本人 active、是其所在命名分组的 leader、不是管家、不在初始化访谈中；
+ * - 目标 active、不是管家、不是负责人自己、不在初始化访谈中、单聊就在同一分组。
+ * 跨组 / 未指定 / 已删除 / 自己 / 管家 / 访谈中一律无权限。
+ */
+export function canManageGroupMemberPair(
+  actor: Bot,
+  target: Bot,
+  groups: { actor: SidebarBotGroup; target: SidebarBotGroup },
+): boolean {
+  if (actor.id === target.id) return false;
+  if (actor.status !== 'active' || target.status !== 'active') return false;
+  if (actor.setupState === BOT_SETUP_INTERVIEWING || target.setupState === BOT_SETUP_INTERVIEWING) {
+    return false;
+  }
+  if (actor.systemRole === 'butler' || target.systemRole === 'butler') return false;
+  if (groups.actor.sectionId === SIDEBAR_UNASSIGNED_ID || groups.actor.sectionName === null) {
+    return false;
+  }
+  if (groups.actor.leaderBotId !== actor.id) return false;
+  return groups.target.sectionId === groups.actor.sectionId && groups.target.sectionName !== null;
 }
 
 /** `app_connection_ids` 校验所需的连接目录（`AppConnectionStore` 的子集）。 */
@@ -556,6 +584,22 @@ export class BotsService {
   }
 
   /**
+   * 分组负责人能否管理目标成员：从库里读两行 + 两人单聊所在的左栏分组
+   * （负责人挂在 `sidebar_sections.leader_bot_id`）。躺下 / 跨组 / 未指定均无权限。
+   */
+  async canManageGroupMember(actorId: string, targetId: string): Promise<boolean> {
+    if (actorId === targetId) return false;
+    const [actor, target] = await Promise.all([this.get(actorId), this.get(targetId)]);
+    if (actor === null || target === null) return false;
+    if (actor.status !== 'active' || target.status !== 'active') return false;
+    const groups = await queryBotGroups(this.db, [actorId, targetId]);
+    return canManageGroupMemberPair(actor, target, {
+      actor: groups.get(actorId) ?? unassignedBotGroup(),
+      target: groups.get(targetId) ?? unassignedBotGroup(),
+    });
+  }
+
+  /**
    * @param db Handle to run on; pass the transaction's tx to join it.
    */
   async get(id: string, db: Database = this.db): Promise<Bot | null> {
@@ -777,6 +821,11 @@ export class BotsService {
       );
     }
     const now = this.clock.now();
+    await this.db
+      .prepare(
+        'update sidebar_sections set leader_bot_id = null, updated_at = ? where leader_bot_id = ?',
+      )
+      .run(now, id);
     await this.db
       .prepare(
         "update bots set name = '', avatar = NULL, avatar_mask = NULL, avatar_padding = NULL, accent_color = NULL, bio = '', profile_json = '{}', kind = NULL, status = 'deleted', setup_state = NULL, updated_at = ?, deleted_at = ? where id = ?",

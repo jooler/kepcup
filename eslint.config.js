@@ -8,6 +8,9 @@ export default tseslint.config(
     ignores: [
       '**/dist/**',
       '**/out/**',
+      // release-skills 随技能分发的 scripts/** 是 esbuild 打包的单文件产物（含第三方库），
+      // 不参与 lint；它与 src/ 的一致性由 release-skills/*/test/bundle.test.mjs 校验。
+      'release-skills/**/scripts/**',
       '**/.astro/**',
       '**/node_modules/**',
       '**/*.svelte-check/**',

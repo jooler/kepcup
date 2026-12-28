@@ -65,6 +65,7 @@
   import { stickies } from './stickies.svelte';
   import { appendConversationNote, notesAppendTarget } from '$lib/features/right-panel/note-append';
   import { voiceRecordingOf } from './voice-message';
+  import { isCompactArtifactsOnly, scheduleSourceTitleOf, todoSourceOf } from './empty-message';
   import { clientIdentity } from '$lib/features/collab/client-identity';
   import { messageVisibility, type DisplayMessage } from '$lib/stores/message-visibility.svelte';
 
@@ -99,11 +100,7 @@
       : null,
   );
   /** D80：定时触发的对话轮发出的回复——气泡下方「⏰ 标题」，点开定时任务列表。 */
-  const scheduleTitle = $derived.by(() => {
-    if (isUser || !('scheduleId' in message.content) || !message.content.scheduleId) return null;
-    const title = message.content.scheduleTitle;
-    return typeof title === 'string' && title.length > 0 ? title : null;
-  });
+  const scheduleTitle = $derived(scheduleSourceTitleOf(message));
   /**
    * D94：系统分享导入的用户消息——气泡下方一个只读标签「通过系统分享导入」。
    * 不生成用户口吻的默认文案，正文只有用户自己写的附言（可能为空）。
@@ -127,14 +124,7 @@
       : null,
   );
   /** D90：工作台事项派发引出的回复——气泡下方「📋 标题」，点开工作台该事项。 */
-  const todoSource = $derived(
-    !isUser &&
-      'todoId' in message.content &&
-      message.content.todoId &&
-      message.content.todoTitle !== undefined
-      ? { id: message.content.todoId, title: message.content.todoTitle }
-      : null,
-  );
+  const todoSource = $derived(todoSourceOf(message));
   // 头像：项目组里非用户消息带头像（头像即发送者身份，不渲染名字/时间行）；
   // v2.3 交换会话双侧都是 Bot——两边都带头像，同一 Bot 连续消息只有第一条
   // 带（merge.above 为真时留同尺寸占位，保持对齐不塌）。
@@ -485,6 +475,35 @@
       scheduleTitle !== null ||
       todoSource !== null,
   );
+  /**
+   * 只有附注区可渲染的 Bot 消息（2026-12 空消息空行修复）：例如正文为空、只带
+   * 文件卡的纯文件卡回答。MessageBody 不渲染任何气泡，历史实现仍渲染整行（头像 +
+   * 空气泡列 + 常驻 invisible 操作栏占位），把空消息撑成一条空白行。这类消息只
+   * 渲染附注区（文件卡 / 来源提示），不再渲染空气泡行、头像与操作栏占位；外层
+   * `message-<id>` 锚点保留（搜索跳转与高亮依赖）。带附件 / 引用 / 成员名 /
+   * 转交标注的消息、以及项目组对话（头像即发送者身份）仍走常规消息行；
+   * 紧凑分支无附注且无 reaction 时整行留空（判定见 `empty-message.ts`）。
+   */
+  const compactArtifactsOnly = $derived(
+    isCompactArtifactsOnly(message, {
+      rendersAsUser,
+      hasShownAttachments: shownAttachments.length > 0,
+      hasQuoted: quoted !== null || quotedHidden,
+      isTeamPeer: teamPeer !== null,
+      isDelegatedBy: delegatedBy !== null,
+      isProjectChat,
+    }),
+  );
+  /** 紧凑分支可渲染的附注（提示行 / reaction / 交换会话发送者名）；都无时整行留空。 */
+  const compactReactionSummaries = $derived(
+    messageReactions.summariesOf(session.source, message.conversationId, message.id),
+  );
+  const compactHasContent = $derived(
+    hasHints ||
+      compactReactionSummaries.length > 0 ||
+      (exchangeChat && !merge.above && avatarName.length > 0),
+  );
+  const compactBlank = $derived(compactArtifactsOnly && !compactHasContent);
 
   /** 撤回最后一条用户消息：正文交回输入框，改写后可重发；失败 toast 不回填。 */
   async function recallMessage(): Promise<void> {
@@ -573,7 +592,15 @@
     openMenuAt(event.clientX, event.clientY);
   }
 
-  function openHiddenMenuFromKeyboard(event: KeyboardEvent): void {
+  /** 紧凑附注区的「更多」按钮：键盘 / 指针点击都按按钮位置展开同一操作菜单。 */
+  function openMenuFromControl(event: MouseEvent): void {
+    if (!canAct && !isHidden) return;
+    event.preventDefault();
+    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    openMenuAt(rect.left, rect.bottom);
+  }
+
+  function openMenuFromKeyboard(event: KeyboardEvent): void {
     if (
       event.key !== 'Enter' &&
       event.key !== ' ' &&
@@ -601,8 +628,73 @@
   </button>
 {/snippet}
 
+{#snippet extrasColumn()}
+  {#if avatarBadgeName !== null}
+    <!-- 分身代回徽标（T10 预留，本阶段只渲染；62.06）。 -->
+    <span class="mt-0.5 text-[11px] text-muted-foreground" data-testid="avatar-origin-badge">
+      {t('chats.avatarOriginBadge', { name: avatarBadgeName })}
+    </span>
+  {/if}
+
+  {#if clientSourceLabel !== null}
+    <span class="mt-0.5 text-[11px] text-muted-foreground" data-testid="message-client-source"
+      >{clientSourceLabel}</span
+    >
+  {/if}
+
+  {#if relayedBy !== null}
+    <span class="mt-0.5 text-[11px] text-muted-foreground" data-testid="relay-source"
+      >{t('relay.sentBy', { name: relayedBy })}</span
+    >
+  {/if}
+
+  {#if artifacts.length > 0}
+    <FileArtifacts {artifacts} conversationId={message.conversationId} />
+  {/if}
+
+  {#if isShareImport}
+    <span class="mt-0.5 text-[11px] text-muted-foreground" data-testid="share-source"
+      >{t('share.imported')}</span
+    >
+  {/if}
+
+  {#if scheduleTitle !== null}
+    <button
+      type="button"
+      class="mt-0.5 inline-flex max-w-full items-start gap-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
+      title={t('schedules.sourceHint')}
+      onclick={() => shell.openSchedules()}
+      data-testid="schedule-source"
+    >
+      <AlarmClock class="mt-0.5 size-3 shrink-0" aria-hidden="true" />{scheduleTitle}
+    </button>
+  {/if}
+
+  {#if todoSource !== null}
+    <!-- 窄屏暂无工作台入口（P1）：标签只读。 -->
+    {#if narrowLayout.narrow}
+      <span
+        class="mt-0.5 inline-flex max-w-full items-start gap-1 text-left text-[11px] text-muted-foreground"
+        data-testid="todo-source"
+      >
+        <ClipboardList class="mt-0.5 size-3 shrink-0" aria-hidden="true" />{todoSource.title}
+      </span>
+    {:else}
+      <button
+        type="button"
+        class="mt-0.5 inline-flex max-w-full items-start gap-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
+        title={t('workbench.todoSource.hint')}
+        onclick={() => workbench.focusTodo(todoSource.id)}
+        data-testid="todo-source"
+      >
+        <ClipboardList class="mt-0.5 size-3 shrink-0" aria-hidden="true" />{todoSource.title}
+      </button>
+    {/if}
+  {/if}
+{/snippet}
+
 <div
-  class={isHidden
+  class={isHidden || compactBlank
     ? 'w-full'
     : `group w-full rounded-md py-0.5 ${
         session.highlightMessageId === message.id
@@ -637,7 +729,7 @@
         tabindex="0"
         aria-haspopup="menu"
         aria-label={t('messages.hidden')}
-        onkeydown={openHiddenMenuFromKeyboard}
+        onkeydown={openMenuFromKeyboard}
       >
         <span class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
           <EyeClosed class="size-3.5 shrink-0" aria-hidden="true" />
@@ -645,6 +737,49 @@
         </span>
       </div>
     </div>
+  {:else if compactArtifactsOnly}
+    <!-- 正文为空的 Bot 文本消息（如只带文件卡的纯文件卡回答）：不渲染空气泡行、
+         头像与 hover 操作栏占位（它们会把空消息撑成一条空白行），只渲染附注区
+         （文件卡 / 来源提示）。外层 message-<id> 锚点保留，搜索跳转与高亮照常定位；
+         项目组对话不走本分支（头像即发送者身份，常规消息行见下）。紧凑附注区保留
+         轻量「更多」按钮供键盘 / 指针打开与右键相同的操作菜单。 -->
+    {#if compactHasContent}
+      <div
+        class="flex w-full {EXCHANGE_ROW_GAP_CLASS} {userSide ? 'flex-row-reverse' : 'flex-row'}"
+      >
+        {#if hintsAvatarClass !== null}
+          <div class="{hintsAvatarClass} shrink-0" aria-hidden="true"></div>
+        {/if}
+        <div
+          class="flex min-w-0 flex-col {compact
+            ? 'max-w-[calc(100%-48px)]'
+            : 'chat-flow-width'} {userSide ? 'items-end' : 'items-start'}"
+        >
+          {#if exchangeChat && !merge.above && avatarName.length > 0}
+            <span
+              class="mb-0.5 text-[11px] text-muted-foreground"
+              data-testid="exchange-sender-name"
+            >
+              {avatarName}
+            </span>
+          {/if}
+          {@render extrasColumn()}
+          <MessageReactionChips {message} />
+        </div>
+        <!-- 去掉常驻操作栏占位后键盘用户仍需入口：紧凑附注区保留一个轻量「更多」按钮
+             （可 Tab 聚焦），点击 / Enter / 空格展开与右键相同的操作菜单。 -->
+        <button
+          type="button"
+          class="ml-1 size-7 shrink-0 self-start rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+          aria-label={t('messages.more')}
+          aria-haspopup="menu"
+          data-testid="message-more"
+          onclick={openMenuFromControl}
+        >
+          <MoreHorizontal class="size-3.5" aria-hidden="true" />
+        </button>
+      </div>
+    {/if}
   {:else}
     <!-- 消息行：头像 + 气泡列 + hover 操作钮。操作钮的垂直位置由上面的
        actionsOffset 对准消息体本身（气泡 / 语音 / 撤回文案；纯附件消息对准
@@ -898,78 +1033,7 @@
             ? 'max-w-[calc(100%-48px)]'
             : 'chat-flow-width'} {userSide ? 'items-end' : 'items-start'}"
         >
-          {#if avatarBadgeName !== null}
-            <!-- 分身代回徽标（T10 预留，本阶段只渲染；62.06）。 -->
-            <span
-              class="mt-0.5 text-[11px] text-muted-foreground"
-              data-testid="avatar-origin-badge"
-            >
-              {t('chats.avatarOriginBadge', { name: avatarBadgeName })}
-            </span>
-          {/if}
-
-          {#if clientSourceLabel !== null}
-            <span
-              class="mt-0.5 text-[11px] text-muted-foreground"
-              data-testid="message-client-source">{clientSourceLabel}</span
-            >
-          {/if}
-
-          {#if relayedBy !== null}
-            <span class="mt-0.5 text-[11px] text-muted-foreground" data-testid="relay-source"
-              >{t('relay.sentBy', { name: relayedBy })}</span
-            >
-          {/if}
-
-          {#if artifacts.length > 0}
-            <FileArtifacts {artifacts} conversationId={message.conversationId} />
-          {/if}
-
-          {#if isShareImport}
-            <span class="mt-0.5 text-[11px] text-muted-foreground" data-testid="share-source"
-              >{t('share.imported')}</span
-            >
-          {/if}
-
-          {#if scheduleTitle !== null}
-            <button
-              type="button"
-              class="mt-0.5 inline-flex max-w-full items-start gap-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
-              title={t('schedules.sourceHint')}
-              onclick={() => shell.openSchedules()}
-              data-testid="schedule-source"
-            >
-              <AlarmClock class="mt-0.5 size-3 shrink-0" aria-hidden="true" />{scheduleTitle}
-            </button>
-          {/if}
-
-          {#if todoSource !== null}
-            <!-- 窄屏暂无工作台入口（P1）：标签只读。 -->
-            {#if narrowLayout.narrow}
-              <span
-                class="mt-0.5 inline-flex max-w-full items-start gap-1 text-left text-[11px] text-muted-foreground"
-                data-testid="todo-source"
-              >
-                <ClipboardList
-                  class="mt-0.5 size-3 shrink-0"
-                  aria-hidden="true"
-                />{todoSource.title}
-              </span>
-            {:else}
-              <button
-                type="button"
-                class="mt-0.5 inline-flex max-w-full items-start gap-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
-                title={t('workbench.todoSource.hint')}
-                onclick={() => workbench.focusTodo(todoSource.id)}
-                data-testid="todo-source"
-              >
-                <ClipboardList
-                  class="mt-0.5 size-3 shrink-0"
-                  aria-hidden="true"
-                />{todoSource.title}
-              </button>
-            {/if}
-          {/if}
+          {@render extrasColumn()}
         </div>
       </div>
     {/if}

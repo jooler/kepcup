@@ -3,9 +3,9 @@
   import { tick } from 'svelte';
   import { fly } from 'svelte/transition';
   import type { Component } from 'svelte';
-  import { ChevronLeft, Search } from '@lucide/svelte';
+  import { ChevronLeft, MessageSquare, Search } from '@lucide/svelte';
   import { motionMs, MOTION } from '$lib/motion';
-  import type { Bot } from '@kepcup/shared';
+  import type { Bot, MessageSearchHit } from '@kepcup/shared';
   import {
     Activity,
     BarChart3,
@@ -27,8 +27,9 @@
     type LucideIcon,
   } from '@lucide/svelte';
   import { userPrefersMode } from 'mode-watcher';
-  import { t } from '$lib/i18n';
+  import { i18n, t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
+  import { connections, serverHashOf, type SourceId } from '$lib/rpc/connections.svelte';
   import { shell, type SettingsSectionId } from '$lib/stores/shell.svelte';
   import { chat, type ConversationView } from '$lib/stores/chat.svelte';
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
@@ -44,11 +45,19 @@
   import * as Avatar from '$lib/components/ui/avatar';
   import * as Dialog from '$lib/components/ui/dialog';
   import { matchesConversationSearch, safeConversationPreview } from './conversation-search';
+  import {
+    formatSearchHitTime,
+    highlightParts,
+    jumpToSearchHit,
+    MessageSearchController,
+    MESSAGE_SEARCH_RESULT_CAP,
+  } from './message-search';
 
   /**
-   * 全局搜索弹框（侧栏搜索按钮 / Cmd+K）：检索 Bot、会话与设置条目。
+   * 全局搜索弹框（侧栏搜索按钮 / Cmd+K）：检索 Bot、会话、消息内容与设置条目。
    * 空查询时展示快捷入口——Bots 列表与高频设置；有查询时按
-   * Bot → 对话 → 设置排序平铺（同参考截图），前 9 条带 ⌘N 直达。
+   * 员工 → 对话 → 消息 → 设置分组展示，前 9 条带 ⌘N 直达。
+   * 消息内容检索带防抖与竞态丢弃，点击结果跳转到对应对话并定位/高亮该消息。
    * 外观三条（自动风格/亮色/暗色）不跳设置，选中即生效。
    *
    * 窄屏（33-narrow-layout）不用弹框：全屏浮层带背景色把底层盖住（像打开
@@ -73,6 +82,43 @@
   let activeIndex = $state(0);
   let inputEl = $state<HTMLInputElement | null>(null);
   let listEl = $state<HTMLElement | null>(null);
+
+  // --- 消息内容检索（防抖 + 竞态丢弃） -----------------------------------------
+  type SourcedMessageHit = MessageSearchHit & { source: SourceId };
+  let messageHits = $state<SourcedMessageHit[]>([]);
+  let messageHitsQuery = $state('');
+  let messageSearchPending = $state(false);
+  const messageSearch = new MessageSearchController<SourcedMessageHit>({
+    search: async (q, limit) => {
+      // 本机 + 已连接团队来源（各自按会话主体过滤）；离线 / 旧服务端不支持该方法时跳过。
+      const sources = connections
+        .sources()
+        .filter((source) => source === 'local' || connections.get(source).status === 'connected');
+      const settled = await Promise.allSettled(
+        sources.map(async (source) => {
+          const result = (await connections.get(source).call('messages.search', {
+            query: q,
+            limit,
+          })) as { hits: MessageSearchHit[] };
+          // 隐藏消息是本地 UI 遮罩：命中的隐藏消息不展示，避免泄漏其片段。
+          return result.hits
+            .filter((hit) => !messageVisibility.isHidden(source, hit.conversationId, hit.messageId))
+            .map((hit): SourcedMessageHit => ({ ...hit, source }));
+        }),
+      );
+      return settled
+        .flatMap((result) => (result.status === 'fulfilled' ? result.value : []))
+        .sort((left, right) => right.createdAt - left.createdAt)
+        .slice(0, limit);
+    },
+    onResult: ({ query: doneQuery, hits }) => {
+      messageHits = hits;
+      messageHitsQuery = doneQuery;
+    },
+    onPendingChange: (pending) => {
+      messageSearchPending = pending;
+    },
+  });
 
   // --- 设置条目 ---------------------------------------------------------------
 
@@ -287,7 +333,14 @@
   type Row =
     | { kind: 'bot'; key: string; bot: Bot }
     | { kind: 'conversation'; key: string; conversation: ConversationView }
+    | { kind: 'message'; key: string; hit: SourcedMessageHit }
     | { kind: 'settings'; key: string; target: SettingsTarget };
+
+  interface SearchGroup {
+    key: string;
+    heading: string;
+    rows: Row[];
+  }
 
   const BOT_CAP = 6;
   const CONVERSATION_CAP = 6;
@@ -322,6 +375,42 @@
     });
   }
 
+  function conversationTypeLabel(type: MessageSearchHit['conversationType']): string {
+    switch (type) {
+      case 'direct':
+        return t('search.typeDirect');
+      case 'project':
+        return t('search.typeProject');
+      case 'dm':
+        return t('search.typeDm');
+      case 'bot_direct':
+        return t('search.typeBotDirect');
+      default:
+        return t('search.typeConversation');
+    }
+  }
+
+  /** 所属对话展示名：优先取服务端解析的标题，其次对应来源的会话列表，最后退到类型名。 */
+  function messageConversationTitle(hit: SourcedMessageHit): string {
+    if (hit.conversationTitle !== null && hit.conversationTitle.length > 0) {
+      return hit.conversationTitle;
+    }
+    const hash = serverHashOf(hit.source);
+    const conversation =
+      hash === null
+        ? chat.conversations.find((item) => item.id === hit.conversationId)
+        : chat.team.sliceOf(hash)?.conversations.find((item) => item.id === hit.conversationId);
+    if (conversation !== undefined) return conversationTitle(conversation);
+    return conversationTypeLabel(hit.conversationType);
+  }
+
+  function messageSenderLabel(hit: MessageSearchHit): string {
+    if (hit.senderName !== null && hit.senderName.length > 0) return hit.senderName;
+    if (hit.senderType === 'user') return t('search.senderUser');
+    if (hit.senderType === 'bot') return hit.senderBotId ?? t('search.senderSystem');
+    return t('search.senderSystem');
+  }
+
   const quickBotRows = $derived(
     contacts.bots
       .slice(0, QUICK_BOT_CAP)
@@ -336,8 +425,11 @@
     })),
   );
 
-  /** 有查询：Bot → 对话（与已匹配 Bot 的直聊去重）→ 设置，平铺。 */
-  const searchRows = $derived.by<Row[]>(() => {
+  /** 当前查询对应的消息命中（旧查询的命中在输入变化后立即隐藏，不拿旧片段配新词高亮）。 */
+  const currentMessageHits = $derived(messageHitsQuery === query.trim() ? messageHits : []);
+
+  /** 有查询：按 员工 → 对话（与已匹配 Bot 的直聊去重）→ 消息 → 设置 分组，空组不展示。 */
+  const searchGroups = $derived.by<SearchGroup[]>(() => {
     const q = query.trim().toLowerCase();
     if (q.length === 0) return [];
     const matches = (texts: string[]): boolean =>
@@ -364,37 +456,70 @@
       )
       .slice(0, CONVERSATION_CAP);
 
+    const messages = currentMessageHits.slice(0, MESSAGE_SEARCH_RESULT_CAP).map((hit): Row => ({
+      kind: 'message',
+      key: `message-${hit.source}-${hit.conversationId}-${hit.messageId}`,
+      hit,
+    }));
+
     const settings = settingsTargets
       .filter((target) => matches([target.label, target.keywords]))
       .slice(0, SETTINGS_CAP);
 
-    return [
-      ...bots.map((bot): Row => ({ kind: 'bot', key: `bot-${bot.id}`, bot })),
-      ...conversations.map((conversation): Row => ({
-        kind: 'conversation',
-        key: `conversation-${conversation.id}`,
-        conversation,
-      })),
-      ...settings.map((target): Row => ({
-        kind: 'settings',
-        key: `settings-${target.id}`,
-        target,
-      })),
-    ];
+    const groups: SearchGroup[] = [];
+    if (bots.length > 0) {
+      groups.push({
+        key: 'bots',
+        heading: t('search.groupBots'),
+        rows: bots.map((bot): Row => ({ kind: 'bot', key: `bot-${bot.id}`, bot })),
+      });
+    }
+    if (conversations.length > 0) {
+      groups.push({
+        key: 'conversations',
+        heading: t('search.groupConversations'),
+        rows: conversations.map((conversation): Row => ({
+          kind: 'conversation',
+          key: `conversation-${conversation.id}`,
+          conversation,
+        })),
+      });
+    }
+    if (messages.length > 0) {
+      groups.push({ key: 'messages', heading: t('search.groupMessages'), rows: messages });
+    }
+    if (settings.length > 0) {
+      groups.push({
+        key: 'settings',
+        heading: t('search.groupSettings'),
+        rows: settings.map((target): Row => ({
+          kind: 'settings',
+          key: `settings-${target.id}`,
+          target,
+        })),
+      });
+    }
+    return groups;
   });
 
-  /** 键盘/⌘N 定位的可激活行：搜索态是平铺结果，快捷态是两组入口串联。 */
+  const searchRows = $derived(searchGroups.flatMap((group) => group.rows));
+
+  /** 键盘/⌘N 定位的可激活行：搜索态是分组展开后的平铺结果，快捷态是两组入口串联。 */
   const rows = $derived(
     query.trim().length > 0 ? searchRows : [...quickBotRows, ...quickSettingRows],
   );
 
   const isSearching = $derived(query.trim().length > 0);
 
-  // 查询变化：高亮回到第一条；打开时清空上次输入并聚焦输入框。
+  // 查询变化：高亮回到第一条；消息内容检索按防抖发起（空查询立即清空）。
   $effect(() => {
     void query;
     activeIndex = 0;
   });
+  $effect(() => {
+    messageSearch.update(query);
+  });
+  $effect(() => () => messageSearch.dispose());
   $effect(() => {
     if (!open) return;
     query = '';
@@ -430,6 +555,18 @@
     }
     if (row.kind === 'conversation') {
       void chat.select(row.conversation.id);
+      return;
+    }
+    if (row.kind === 'message') {
+      void jumpToSearchHit(row.hit, (conversationId, messageId, options) =>
+        chat.jumpToMessageResult(conversationId, messageId, {
+          ...options,
+          source: row.hit.source,
+        }),
+      ).then((result) => {
+        // 'stale'：被更新的跳转 / 切换会话取代，不误报失败。
+        if (result === 'not-found') toast.error(t('search.messageJumpFailed'));
+      });
       return;
     }
     if (row.target.apply) {
@@ -554,6 +691,32 @@
             </span>
           {/if}
         </span>
+      {:else if row.kind === 'message'}
+        {@const parts = highlightParts(row.hit.snippet, messageHitsQuery)}
+        <span
+          class="flex size-10 shrink-0 items-center justify-center rounded-lg border bg-muted/40 text-foreground/80"
+        >
+          <MessageSquare class="size-4.5" aria-hidden="true" />
+        </span>
+        <span class="grid min-w-0 flex-1 gap-0.5">
+          <span class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+            <span class="truncate text-sm font-medium text-foreground">
+              {messageConversationTitle(row.hit)}
+            </span>
+            <span class="shrink-0 rounded border px-1 text-[10px]">
+              {conversationTypeLabel(row.hit.conversationType)}
+            </span>
+            <span class="truncate">{messageSenderLabel(row.hit)}</span>
+            <span class="ml-auto shrink-0 tabular-nums">
+              {formatSearchHitTime(row.hit.createdAt, Date.now(), i18n.locale)}
+            </span>
+          </span>
+          <span class="line-clamp-2 text-xs break-words text-muted-foreground">
+            {#each parts as part, partIndex (partIndex)}{#if part.match}<mark
+                  class="rounded-xs bg-primary/15 px-0.5 text-foreground">{part.text}</mark
+                >{:else}{part.text}{/if}{/each}
+          </span>
+        </span>
       {:else}
         {@const Icon = row.target.icon as unknown as Component<{ class?: string }>}
         <span
@@ -577,12 +740,21 @@
   {/snippet}
 
   {#if rows.length === 0}
-    <p class="p-6 text-center text-sm text-muted-foreground" data-testid="global-search-empty">
-      {t('search.noResults')}
-    </p>
+    {#if isSearching && messageSearchPending}
+      <p class="p-6 text-center text-sm text-muted-foreground" data-testid="global-search-loading">
+        {t('search.loading')}
+      </p>
+    {:else}
+      <p class="p-6 text-center text-sm text-muted-foreground" data-testid="global-search-empty">
+        {t('search.noResults')}
+      </p>
+    {/if}
   {:else if isSearching}
-    {#each searchRows as row, index (row.key)}
-      {@render rowButton(row, index)}
+    {#each searchGroups as group (group.key)}
+      <p class="px-2 pt-2 pb-1 text-[11px] font-medium text-muted-foreground">{group.heading}</p>
+      {#each group.rows as row (row.key)}
+        {@render rowButton(row, searchRows.indexOf(row))}
+      {/each}
     {/each}
   {:else}
     {#if quickBotRows.length > 0}
@@ -634,6 +806,7 @@
         <input
           bind:this={inputEl}
           bind:value={query}
+          maxlength="200"
           placeholder={t('search.placeholder')}
           class="app-no-drag h-10 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
           data-testid="global-search-input"
@@ -661,6 +834,7 @@
         <input
           bind:this={inputEl}
           bind:value={query}
+          maxlength="200"
           placeholder={t('search.placeholder')}
           class="h-14 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
           data-testid="global-search-input"

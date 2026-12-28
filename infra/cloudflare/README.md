@@ -89,6 +89,7 @@ infra/cloudflare/with-env.sh check
 
 | 日期 | 动作 | 结果 |
 | ---- | ---- | ---- |
+| 2026-12-28 | 建 R2 bucket `kepcup-team-server`，挂自定义域 `releases.kepcup.com`（`releases.inkcop.com` 不可挂：inkcop.com NS 在阿里云 hichina，不在 Cloudflare 账号下）；用 `scripts/release/publish-team-server-release.mjs` 发布 team-server v0.1.0（Ed25519 签名清单 + 包） | bucket WNAM；自定义域 enabled（minTLS 1.2）；线上复核 `https://releases.kepcup.com/team-server/v1/manifest.json` 验签通过、包 sha256/大小一致；见 §8 |
 | 2026-11-27 | `kepcup-reports` 升级：反滥用 5A（PoW 挑战 + 全局日上限，commit `88ce53c5`）与管理端 Web UI 5B（`/admin/` 单页，commit `72112ee3`）上线；D1 `kepcup-reports` 幂等加两表 `report_pow_used` / `report_daily`（schema.sql 全 IF NOT EXISTS，已有三表无影响，远程核 5 表齐）；新增 secret `REPORT_POW_SECRET`（openssl 生成管道直入，只进 secret）；部署新版本 | 已上线，版本 `d1bd0277…`；`reports/verify.mjs` 冒烟 14/14 PASS（healthz、坏 JSON 400、合法 201、同内容 200 duplicate、异内容 429 带 Retry-After、admin 无 token 401、list/PATCH/stats/delete-client 及删除后为空；PoW 段按脚本内建降级模式：本地自检 + challenge 200 + 无 proof 201）；secret 写入后手工补测启用态 PoW 三步：challenge（difficulty 20）→ solve → 201、同 proof 换 reportId → 400 `challenge_reused`、无 proof → 400 `missing_proof`（不带 Retry-After）；`/admin/` 冒烟：页面 200、`/admin` 308 → `/admin/`、GET 带 CSP `default-src 'none'`（HEAD 405 系 GET-only 门控，非缺陷）、登录 Set-Cookie `__Host-` 前缀 + HttpOnly + Secure + SameSite=Strict + Path=/ + Max-Age 12h、Cookie GET `/v1/admin/reports?limit=1` 200、错 token 401；冒烟行清零（reports / report_rate / report_pow_used 按 `verify-%` / `rep_verify%` 前缀核 0；report_daily 为 UTC 日聚合，含 4 次冒烟受理，cron 7 天自清）。**部署顺序说明**：`REPORT_POW_SECRET` 后置于部署写入——先部署时 PoW 按 secret 缺失逃生语义自动关闭（行为与旧版一致），避免 verify.mjs 主段第 3/4/5 步（合法 201 / duplicate / 429，不带 proof）在 PoW 启用后拿 400 `missing_proof` 而无法全 PASS。**已知限制（后续跟进）**：verify.mjs 主段三步尚未随 5A 统一携带 proof，且成功路径 7d 步置 `cleanupDone` 会短路 finally 清理、漏删 PoW 段 powClientId 的行（本次已手工补删）——统一修正前，跑完 verify 需按 `verify-pow-` 前缀手工核对/补删 |
 | 2026-11-27 | 部署 `kepcup-reports`（AI 生成内容举报接收端，Store 11.16，`infra/cloudflare/reports/`：Worker + 新 D1 `kepcup-reports`，id `1e63e07f-bd54-40b3-852f-7b4665bdc7d1`，WNAM + Cron `23 4 * * *` 保留期清理），custom domain `reports.kepcup.com`（DNS 与证书由 wrangler 自动创建）；写入 secrets `REPORT_ADMIN_TOKEN`（admin bearer，同值放 `.env` 的 `KEPCUP_REPORT_ADMIN_TOKEN` 供 CLI/冒烟）与 `IP_HASH_SALT`（只进 secret，不进 `.env`/仓库） | 已上线，版本 `ed171fe7…`；`reports/verify.mjs` 冒烟 11/11 PASS（healthz、坏 JSON 400、合法 201、同内容 200 duplicate 不占限流、异内容立即重发 429 带 Retry-After、admin 无 token 401、list/PATCH/stats/delete-client 及删除后为空）；限流在 Worker+D1 内实现（1/min/client + 100/h/IP + 时间桶去重），**不依赖 WAF、不占免费套餐仅有的 1 条 zone 限速规则名额（registry 已占用）**；日常处置 CLI `scripts/report-triage.mjs` 已对线上 API 实测（list/show/set/delete-client，测试行已按 clientId 删除） |
 | 2026-10-23 | 部署 `kepcup-relay`（D96 远程遥控中转，`infra/cloudflare/relay/`：Worker + RelaySession DO SQLite 型 migration v1 + PWA 静态资产 434 文件），custom domain `remote.kepcup.com`（DNS 与证书由 wrangler 自动创建） | 已上线，版本 `31229d6e…`；`relay/verify.mjs` 通过（/healthz、静态资产 200、WSS 握手）；补充冒烟：跨源 Origin viewer 403（CSWSH 防护生效）、无效 sid 400、`/` 与 manifest 200。用 `apps/website` 依赖带入的 wrangler 4.151.1 部署（本机无全局 wrangler；`with-env.sh` 已修到 stock bash 3.2 可用——`declare -A` 换白名单直接导出） |
@@ -108,3 +109,24 @@ infra/cloudflare/with-env.sh check
 ### 等你放行的
 
 暂无。D96 中转已上线（`remote.kepcup.com`，2026-10-23），待真机验收（手机扫码 → 配对 → 遥控 → 撤销）与首周用量观察（免费额度 10 万次 WS 请求/天，见 `relay/README.md`「部署」）。
+
+## 8. team-server 更新源（R2 `kepcup-team-server` + `releases.kepcup.com`）
+
+- R2 bucket `kepcup-team-server`（账号 `37918f50…`，WNAM），自定义域 `releases.kepcup.com`（与 `pkg.kepcup.com` 同 zone `kepcup.com`）。
+- 布局：`team-server/v1/manifest.json` + `manifest.json.sig` + `packages/kepcup-team-server-v<ver>-<target>.tar.gz`（公开只读）。
+- 发布与复核（主仓根目录，读 `.env.release` 的 `KEPCUP_TEAM_RELEASE_SIGNING_KEY` 与 `R2_*` 凭据，私钥不回显、不入库）：
+
+  ```bash
+  node apps/team-server/scripts/pack-server.mjs --target linux-x64 --version 0.1.1
+  node scripts/release/publish-team-server-release.mjs --publish \
+    --tarball apps/team-server/release/kepcup-team-server-v0.1.1-linux-x64.tar.gz \
+    --version 0.1.1 --target linux-x64 --notes-file notes.md --bucket kepcup-team-server
+  node scripts/release/publish-team-server-release.mjs --verify \
+    --manifest-url https://releases.kepcup.com/team-server/v1/manifest.json
+  ```
+
+- 签名密钥：kid `team-release-2026-01`，公钥登记在 `apps/team-server/server/src/update/keys.ts` 的
+  `TEAM_RELEASE_PUBLIC_KEYS`；私钥只在发布机 `.env.release` 的 `KEPCUP_TEAM_RELEASE_SIGNING_KEY`。轮换步骤见
+  `apps/team-server/docs/self-update.md` §8。
+- `releases.inkcop.com` 若要启用：需把 `inkcop.com` 域名接入 Cloudflare（或改在阿里云侧做代理转发），再把该 host 追加到
+  bucket 自定义域并纳入 `TEAM_RELEASE_PUBLIC_KEYS` 之外的 URL 允许列表（`DEFAULT_ALLOWED_UPDATE_HOSTS` 已预留）。

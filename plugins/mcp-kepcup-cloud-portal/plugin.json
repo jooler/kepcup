@@ -3,8 +3,8 @@
   "id": "io.kepcup/mcp-kepcup-cloud-portal",
   "name": "KepCup Cloud Portal",
   "icon": "icon.svg",
-  "version": "0.1.0",
-  "description": "连接 KepCup Cloud 用户门户（portal）：支持添加多个账号（每个账号一条门户 API Key），为 Bot 提供用户门户 86 个可勾选 API 端点（组织与成员、注销与隐私合规、审计与导出、计费与订单、发票、订阅、部署与运维、保留与恢复、支持工单、站内通知）。API Key 只保存在本机密钥库，不写入设置或日志；Key 是用户级的，按创建者当前的组织成员身份与角色实时鉴权。",
+  "version": "0.1.1",
+  "description": "连接 KepCup Cloud 用户门户（portal）：支持添加多个账号（每个账号一条门户 API Key），为 Bot 提供用户门户 90 个可勾选 API 端点（组织与成员、注销与隐私合规、审计与导出、计费与订单、发票、订阅、部署与运维、私有部署（自托管）授权、保留与恢复、支持工单、站内通知）。API Key 只保存在本机密钥库，不写入设置或日志；Key 是用户级的，按创建者当前的组织成员身份与角色实时鉴权。",
   "usage": "启用后还需要添加账号并勾选绑定：先到 KepCup Cloud 用户门户（https://portal.inkcop.com）顶部导航「API Keys」创建一个门户 API Key（需邮箱已验证，按需勾选端点），再到「扩展中心 → 已安装 → KepCup Cloud Portal → 管理」添加账号（账号名称、API Key）；最后在 Bot 详情展开本插件卡片勾选该 Bot 要使用的账号。可添加多个账号（每个账号一条 API Key），分别绑定给不同 Bot。",
   "author": {
     "name": "KepCup",

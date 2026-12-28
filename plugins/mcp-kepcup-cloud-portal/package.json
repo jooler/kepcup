@@ -1,6 +1,6 @@
 {
   "name": "kepcup-plugin-mcp-kepcup-cloud-portal",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "KepCup Cloud Portal 插件的开发脚本（不发布到插件包）。",

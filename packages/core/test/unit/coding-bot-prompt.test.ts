@@ -128,7 +128,7 @@ describe('bot.kind 优先于画像关键词', () => {
   it('分类写进 <identity>，内置分类带稳定 id', () => {
     const bot = makeBot({ kind: 'coding' });
     const text = prompt(bot, 'task');
-    expect(text).toContain('分类：编程与开发（coding）');
+    expect(text).toContain('领域分类：编程与开发（coding）');
   });
 });
 

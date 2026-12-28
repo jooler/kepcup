@@ -8,6 +8,7 @@ import { workspacePathFor } from '../../src/infra/paths.js';
 import {
   createTestStack,
   isTaskRequest,
+  listAllMessages,
   listMessages,
   makeBot,
   openDirect,
@@ -148,6 +149,56 @@ describe('Bot file artifacts', () => {
     expect(textOf(reply)).toBe('');
     const artifacts = 'artifacts' in reply.content ? (reply.content.artifacts ?? []) : [];
     expect(artifacts[0]).toMatchObject({ name: 'quiet.md', change: 'created', size: 8 });
+    // 任务结果条目不再是无正文的空结果：空文本兜底一句说明，宿主据此转述。
+    const internal = await listAllMessages(core, conv.id);
+    const resultEntry = internal.find(
+      (m) => m.kind === 'task_event' && 'phase' in m.content && m.content.phase === 'result',
+    );
+    expect(resultEntry).toBeDefined();
+    expect(textOf(resultEntry!)).toContain('没有输出文字总结');
+    expect(textOf(resultEntry!)).toContain('共产出 1 个文件');
+  });
+
+  it('gives an empty-text task without files the fallback result and wakes the bot', async () => {
+    const stack = await createTestStack();
+    stacks.push(stack);
+    const { core, llm } = stack;
+    const bot = await makeBot(core, '写手');
+    const conv = await openDirect(core, bot.id);
+
+    llm.script('mock-main', [
+      step().inTurn().replyToolCall('start_task', {
+        title: '空文本任务',
+        instruction: '跑一下就结束，不写文件也不写报告',
+        source_message_ids: [],
+        writes: true,
+      }),
+      step().inTurn().replyText('ACK 我去做'),
+      step().inTask().replyTextAndToolCall('PROGRESS 查一下', 'bash', { command: 'true' }),
+      step().inTask().replyText(''),
+      step().inTurn().expect(isWake).replyText('任务已完成，但没有文字总结。'),
+    ]);
+
+    await sendBatch(core, conv.id, ['跑个任务']);
+    const resultEntry = await waitFor(
+      async () =>
+        (await listAllMessages(core, conv.id)).find(
+          (m) =>
+            m.kind === 'task_event' &&
+            'phase' in m.content &&
+            m.content.phase === 'result' &&
+            m.taskId !== null,
+        ) ?? null,
+      { label: 'fallback result entry for empty task', timeoutMs: 20_000 },
+    );
+    expect(textOf(resultEntry)).toBe('任务已完成，但模型没有输出文字总结。');
+    const reply = await waitFor(
+      async () =>
+        (await listMessages(core, conv.id)).find((m) => textOf(m).includes('没有文字总结')) ?? null,
+      { label: 'wake reply after empty task fallback', timeoutMs: 20_000 },
+    );
+    expect(textOf(reply)).toContain('没有文字总结');
+    expect('artifacts' in reply.content).toBe(false);
   });
 
   it('previews artifacts surfaced in a bot_direct exchange conversation without widening the delegating chat scope', async () => {
@@ -213,10 +264,12 @@ describe('Bot file artifacts', () => {
         writes: true,
       }),
       step().inTurn().replyText('ACK 我去发'),
-      step().inTask().replyTextAndToolCall('已发送', 'send_message', {
-        text: '文档在这里',
-        attachment_paths: [doc],
-      }),
+      step()
+        .inTask()
+        .replyTextAndToolCall('已发送', 'send_message', {
+          text: '文档在这里',
+          attachment_paths: [doc],
+        }),
       step().inTask().replyText('DONE 已交付'),
       step().inTurn().expect(isWake).replyText('文档在文件列表里。'),
     ]);

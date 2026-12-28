@@ -604,7 +604,8 @@ describe('PiEngine native tool hooks (D145 A0)', () => {
     // （afterResult.terminate ?? result.terminate），批次照常提前结束——
     // 若 override 把 terminate 写成 false，会有第三次请求。
     expect(log.urls).toHaveLength(2);
-    expect(outcome).toMatchObject({ status: 'completed', finalText: '', skipReply: false });
+    // terminate 工具批次结束：最后一条 assistant 停在 toolUse，按静默结束（skipReply）结算。
+    expect(outcome).toMatchObject({ status: 'completed', finalText: '', skipReply: true });
     const warned = payloadsOf(events, 'tool_result').filter((payload) =>
       String(payload['content']).includes('[空转提醒]'),
     );

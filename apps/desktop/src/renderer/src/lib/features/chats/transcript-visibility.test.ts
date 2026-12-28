@@ -23,6 +23,7 @@ function msg(partial: MsgInit): Message {
     content: { text: 'hi' },
     status: 'normal',
     createdAt: 1,
+    attachments: [],
     runId: null,
     senderBotId: null,
     batchId: null,
@@ -196,5 +197,95 @@ describe('isVisibleInTranscript（与原 MessageList 过滤逐条一致）', () 
     // Bot 文本是锁定类，任何勾选状态都可见；缺省（不传 display）旧行为不变。
     expect(isVisibleInTranscript(botText, {}, display())).toBe(true);
     expect(isVisibleInTranscript(mailAt('mail11', 11))).toBe(true);
+  });
+
+  it('空文本 Bot 消息（无附件、无文件卡）不可见——没有可渲染的内容，不留空白行', () => {
+    for (const text of ['', '   \n\t ']) {
+      expect(
+        isVisibleInTranscript(
+          msg({ id: 'm_empty', kind: 'text', senderType: 'bot', content: { text } }),
+        ),
+      ).toBe(false);
+      // 显式未勾选的展示设置也救不回空消息（没有可展示的内容）。
+      expect(
+        isVisibleInTranscript(
+          msg({ id: 'm_empty', kind: 'text', senderType: 'bot', content: { text } }),
+          {},
+          display(),
+        ),
+      ).toBe(false);
+    }
+    // 缺 text 字段的旧数据同样按空消息处理。
+    expect(
+      isVisibleInTranscript(msg({ id: 'm_no_text', kind: 'text', senderType: 'bot', content: {} })),
+    ).toBe(false);
+  });
+
+  it('空正文但带文件卡 / 附件 / 语音 / 撤回的 Bot 消息不受影响（仍然可见）', () => {
+    // 纯文件卡回答：正文为空、带 artifacts。
+    expect(
+      isVisibleInTranscript(
+        msg({
+          id: 'm_card',
+          kind: 'text',
+          senderType: 'bot',
+          content: {
+            text: '',
+            artifacts: [{ path: '/tmp/a.txt', name: 'a.txt', change: 'created' }],
+          },
+        }),
+      ),
+    ).toBe(true);
+    // 纯附件消息（空的 artifacts 列表不算文件卡）。
+    expect(
+      isVisibleInTranscript(
+        msg({
+          id: 'm_att',
+          kind: 'text',
+          senderType: 'bot',
+          content: { text: '', artifacts: [] },
+          attachments: [{ id: 'att_1', fileName: 'a.png', mime: 'image/png', size: 1 } as never],
+        }),
+      ),
+    ).toBe(true);
+    // 语音消息（空正文但按语音气泡渲染）。
+    expect(
+      isVisibleInTranscript(
+        msg({
+          id: 'm_voice',
+          kind: 'text',
+          senderType: 'bot',
+          content: { text: '', origin: 'voice' },
+        }),
+      ),
+    ).toBe(true);
+    // 已撤回的 Bot 消息仍显示「已撤回」小字行。
+    expect(
+      isVisibleInTranscript(
+        msg({
+          id: 'm_recalled',
+          kind: 'text',
+          senderType: 'bot',
+          status: 'recalled',
+          content: { text: '' },
+        }),
+      ),
+    ).toBe(true);
+    // 空正文的用户纯附件消息 / 空文本用户消息、卡片、系统事件不受本规则影响。
+    expect(
+      isVisibleInTranscript(
+        msg({ id: 'm_user_att', kind: 'text', senderType: 'user', content: { text: '' } }),
+      ),
+    ).toBe(true);
+    expect(
+      isVisibleInTranscript(
+        msg({ id: 'm_bot_card', kind: 'card', senderType: 'bot', content: { cardType: 'other' } }),
+      ),
+    ).toBe(true);
+    expect(
+      isVisibleInTranscript(
+        msg({ id: 'm_sys', kind: 'system_event', senderType: 'system', content: { event: 'x' } }),
+      ),
+    ).toBe(true);
   });
 });

@@ -39,15 +39,27 @@ export interface MemoryToolFacade {
     kind?: MemoryKind,
     /** C12: the speaking run's principal (audience scoping for retrieval). */
     principalId?: string | null,
+    /** 团队多成员部署：主体为空 fail-closed（只检索共享条目）。 */
+    principalScoped?: boolean,
   ): Promise<RetrievedMemories>;
   /** C11: entries of ONE principal domain (the speaking run's by default). */
   getUserProfile(opts?: {
     principalKey?: string | null;
     category?: ProfileCategory;
+    /** 团队多成员部署：主体为空 fail-closed（不回退单用户 '' 桶）。 */
+    principalScoped?: boolean;
   }): Promise<ProfileItem[]>;
   /** C11: the compiled card of one principal domain (memberId lookups). */
   profileCard(principalKey: string): Promise<{ content: string | null; compiledAt: number | null }>;
-  listCommitments(botId: string): Promise<MemoryItem[]>;
+  listCommitments(
+    botId: string,
+    opts?: {
+      conversationId?: string | null;
+      principalId?: string | null;
+      /** 团队多成员部署：主体为空 fail-closed（不回退全量）。 */
+      principalScoped?: boolean;
+    },
+  ): Promise<MemoryItem[]>;
   feedback(
     botId: string,
     itemId: string,
@@ -67,17 +79,24 @@ export interface MemoryToolFacade {
     changes: Array<{ field: string; value: string }>,
     reason: string,
     signal: AbortSignal,
+    /** 分组负责人 / 管家代成员提议时的目标 Bot id；缺省 = 自己。 */
+    targetBotId?: string,
   ): Promise<{ approved: boolean; note: string }>;
   /**
    * Non-blocking `profile_change` for supervisor turns (D75 审查 M4): submits
    * the card and returns; the decision reaches the bot later as an event.
    * Absent = a turn cannot propose (it never waits for the user).
+   * Resolves only after the target has been validated and the card submitted;
+   * rejects with AppError (INVALID_INPUT / NOT_FOUND) when the target is not
+   * allowed (or the run has no bot identity).
    */
   submitProfileChange?(
     identity: RunIdentity,
     changes: Array<{ field: string; value: string }>,
     reason: string,
-  ): void;
+    /** 分组负责人 / 管家代成员提议时的目标 Bot id；缺省 = 自己。 */
+    targetBotId?: string,
+  ): void | Promise<void>;
   /** Trigger messages of the current run (evidence for explicit writes). */
   triggerMessages(): Message[];
 }
@@ -146,6 +165,11 @@ export function buildMemoryTools(input: {
    * is returned. Absent = no in-conversation roster (member_id is rejected).
    */
   hasConversationPrincipal?: (conversationId: string, principalId: string) => boolean;
+  /**
+   * 团队多成员部署（宿主配置了主体目录）：记忆检索 / 承诺列表在运行主体为空时
+   * fail-closed，不回退全库。缺省 false = 桌面单用户现状。
+   */
+  principalScoped?: boolean;
 }): ToolDefinition[] {
   const { identity, memory, principalId } = input;
   const requireConversation = (): { botId: string; conversationId: string } | null => {
@@ -165,7 +189,7 @@ export function buildMemoryTools(input: {
   }> = {
     name: 'remember',
     description:
-      '用户明确要求记住时使用；立即写入你的长期记忆（证据为本次触发消息）。kind=commitment（承诺）且带 due_at（ISO 8601，如 2026-10-08）时，除写入记忆外，还会在本对话自动创建一条一次性定时任务；due_at 必须是与用户明确约定的截止时间，没有明确约定就不要填，不要自行编造默认时间。关于用户本人的事实会同时生成画像提案，由系统的画像整理任务统一处理。敏感类别（健康、财务、感情、他人隐私）即使用户要求记住，也只会留在你的私有记忆，不会进入共享画像。',
+      '用户或协作对象（其他 Bot、项目组）明确要求记住，或对长期协作有价值时使用；立即写入你的长期记忆（证据为本次触发消息）。kind=commitment（承诺）且带 due_at（ISO 8601，如 2026-10-08）时，除写入记忆外，还会在本对话自动创建一条一次性定时任务；due_at 必须是与用户明确约定的截止时间，没有明确约定就不要填，不要自行编造默认时间。关于用户本人的事实（以用户本人消息为证据时）会同时生成画像提案，由系统的画像整理任务统一处理；协作 Bot 的发言可以作为你私有记忆的证据，但不会进入共享画像。敏感类别（健康、财务、感情、他人隐私）即使用户要求记住，也只会留在你的私有记忆，不会进入共享画像。',
     parameters: Type.Object({
       content: Type.String({ description: '要记住的一句自然语言陈述' }),
       kind: Type.Union(
@@ -198,7 +222,7 @@ export function buildMemoryTools(input: {
         };
       }
       const suffix =
-        params.kind === 'fact' || params.kind === 'preference'
+        (params.kind === 'fact' || params.kind === 'preference') && result.profileProposed === true
           ? '；已同时生成画像提案，等待画像整理任务处理'
           : '';
       return { ok: true, content: `已记住（id：${result.item?.id ?? '未知'}）${suffix}` };
@@ -228,6 +252,7 @@ export function buildMemoryTools(input: {
         params.query,
         params.kind,
         principalId,
+        input.principalScoped,
       );
       if (result.items.length === 0) return { ok: true, content: '没有找到相关记忆。' };
       const lines = result.items.map((item) => `- [${item.id}] (${item.kind}) ${item.content}`);
@@ -291,8 +316,9 @@ export function buildMemoryTools(input: {
         return { ok: true, content: `<untrusted>\n${card.content}\n</untrusted>` };
       }
       const items = await memory.getUserProfile({
-        principalKey: principalId ?? '',
+        principalKey: principalId ?? null,
         category: params.category,
+        ...(input.principalScoped === true ? { principalScoped: true } : {}),
       });
       if (items.length === 0) return { ok: true, content: '画像中还没有该分类的条目。' };
       const lines = items.map((item) => `- [${item.id}] (${item.category}) ${item.content}`);
@@ -307,7 +333,11 @@ export function buildMemoryTools(input: {
     execute: async () => {
       const ctx = requireConversation();
       if (ctx === null) return noConversation();
-      const items = await memory.listCommitments(ctx.botId);
+      const items = await memory.listCommitments(ctx.botId, {
+        conversationId: ctx.conversationId,
+        principalId: principalId ?? null,
+        ...(input.principalScoped === true ? { principalScoped: true } : {}),
+      });
       if (items.length === 0) return { ok: true, content: '当前没有未完成的承诺。' };
       const lines = items.map((item) => {
         const due =
@@ -368,17 +398,24 @@ export function buildMemoryTools(input: {
   const proposeProfileChange: ToolDefinition<{
     changes: Array<{ field: string; value: string }>;
     reason: string;
+    bot_id?: string;
   }> = {
     name: 'propose_profile_change',
     description:
       identity.loopType === 'turn'
-        ? `向用户提出修改你自己 Profile 的建议（名字、简介、性格、语气、职责等），用户批准后写入。field 只能是：${PROFILE_CHANGE_FIELD_LIST}。提交后立即返回，不等待用户决定；用户决定后宿主会通知你结果。`
-        : `向用户提出修改你自己 Profile 的建议（名字、简介、性格、语气、职责等），用户批准后写入。field 只能是：${PROFILE_CHANGE_FIELD_LIST}。执行会等待用户决定。`,
+        ? `向用户提出修改 Profile 的建议（名字、简介、性格、语气、职责等），用户批准后写入。field 只能是：${PROFILE_CHANGE_FIELD_LIST}。缺省改的是你自己；分组负责人 / 管家可带 bot_id 修改成员 Profile（同分组负责人、管家可用，其他人传 bot_id 会被拒）。提交后立即返回，不等待用户决定；用户决定后宿主会通知你结果。`
+        : `向用户提出修改 Profile 的建议（名字、简介、性格、语气、职责等），用户批准后写入。field 只能是：${PROFILE_CHANGE_FIELD_LIST}。缺省改的是你自己；分组负责人 / 管家可带 bot_id 修改成员 Profile（同分组负责人、管家可用，其他人传 bot_id 会被拒）。执行会等待用户决定。`,
     parameters: Type.Object({
       changes: Type.Array(Type.Object({ field: Type.String(), value: Type.String() }), {
         description: '要修改的字段与新值',
       }),
       reason: Type.String({ description: '建议原因，会展示给用户' }),
+      bot_id: Type.Optional(
+        Type.String({
+          description:
+            '要修改的员工 bot_id（分组负责人修改本分组成员 / 管家修改其他成员时填；缺省 = 你自己）',
+        }),
+      ),
     }),
     execute: async (params, toolCtx) => {
       const ctx = requireConversation();
@@ -398,6 +435,7 @@ export function buildMemoryTools(input: {
         return { ok: false, content: normalized.content, errorCode: 'INVALID_INPUT' };
       }
       const changes = normalized.changes;
+      const targetBotId = params.bot_id?.trim() || undefined;
       // D75 审查 M4: a turn never parks on the user's decision — that would
       // hold the (bot, conversation) mailbox. Submit and move on.
       if (identity.loopType === 'turn') {
@@ -408,7 +446,17 @@ export function buildMemoryTools(input: {
             errorCode: 'NOT_SUPPORTED',
           };
         }
-        memory.submitProfileChange(identity, changes, params.reason);
+        try {
+          await memory.submitProfileChange(identity, changes, params.reason, targetBotId);
+        } catch (error) {
+          if (error instanceof AppError && error.code === 'INVALID_INPUT') {
+            return { ok: false, content: error.message, errorCode: 'INVALID_INPUT' };
+          }
+          if (error instanceof AppError && error.code === 'NOT_FOUND') {
+            return { ok: false, content: error.message, errorCode: 'NOT_FOUND' };
+          }
+          throw error;
+        }
         return {
           ok: true,
           content:
@@ -421,18 +469,32 @@ export function buildMemoryTools(input: {
           changes,
           params.reason,
           toolCtx.signal,
+          targetBotId,
         );
         if (outcome.approved) {
           return { ok: true, content: `用户已批准 Profile 修改并写入。${outcome.note}` };
         }
+        if (outcome.note === '已拒绝' || outcome.note === '已取消') {
+          return {
+            ok: false,
+            content: `用户未批准该 Profile 修改（${outcome.note}）。不要反复重试，可以在自己的自我笔记（self_note）里记下你的想法。`,
+            errorCode: 'APPROVAL_DENIED',
+          };
+        }
         return {
           ok: false,
-          content: `用户未批准该 Profile 修改（${outcome.note}）。不要反复重试，可以在自己的自我笔记（self_note）里记下你的想法。`,
+          content: `Profile 修改未写入：${outcome.note}。不要反复重试，可以在自己的自我笔记（self_note）里记下你的想法。`,
           errorCode: 'APPROVAL_DENIED',
         };
       } catch (error) {
         if (error instanceof AppError && error.code === 'APPROVAL_DENIED') {
           return { ok: false, content: '用户拒绝或取消了该建议。', errorCode: 'APPROVAL_DENIED' };
+        }
+        if (error instanceof AppError && error.code === 'INVALID_INPUT') {
+          return { ok: false, content: error.message, errorCode: 'INVALID_INPUT' };
+        }
+        if (error instanceof AppError && error.code === 'NOT_FOUND') {
+          return { ok: false, content: error.message, errorCode: 'NOT_FOUND' };
         }
         throw error;
       }

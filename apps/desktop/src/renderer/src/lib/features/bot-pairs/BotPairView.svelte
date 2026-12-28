@@ -17,6 +17,7 @@
   import { resolveAccentColor } from '$lib/avatars/presets';
   import MessageList from '$lib/features/chats/MessageList.svelte';
   import { Button } from '$lib/components/ui/button';
+  import ApprovalDock from '$lib/features/approvals/ApprovalDock.svelte';
   import { pairParticipantIds, pairViewState } from './bot-pairs-view';
   import { exchangeRemotePeerOf } from '$lib/features/chats/exchange-message';
 
@@ -194,9 +195,12 @@
         {t('botPair.detailEmpty')}
       </div>
     {:else}
-      <MessageList topInset={4} showAllNotices />
+      <MessageList topInset={4} showAllNotices composerInsertable={false} />
     {/if}
   </div>
+  <!-- 配对会话里产生的审批卡：同一行、同一个 decide 入口，与双方各自与用户的
+       对话里看到的是同一张卡（approvalAudienceOf 把配对会话纳入可见集）。 -->
+  <ApprovalDock {conversationId} />
   <div class="flex shrink-0 items-center justify-center pb-3" data-testid="bot-pair-footer">
     <button
       type="button"

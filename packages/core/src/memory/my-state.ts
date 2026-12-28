@@ -75,9 +75,10 @@ export async function buildMyState(input: MyStateInput): Promise<string[]> {
   // carries a principal id) — otherwise the cross-conversation listing stays
   // exactly as before (dormancy).
   const inAudience = async (conversationId: string): Promise<boolean> => {
-    if (audience === undefined || audience.principalId === null || audience.principalId === '') {
-      return true;
-    }
+    if (audience === undefined) return true;
+    // fail-closed（团队无主体运行）：#audienceFor 返回 principalId === '' 的
+    // 共享态，不再跨对话列出其它会话的进行中 run。
+    if (audience.principalId === null || audience.principalId === '') return false;
     if (audience.projectConversationId !== null) {
       const scope = (await input.resolveProjectScope?.(conversationId)) ?? conversationId;
       return scope === audience.projectConversationId;

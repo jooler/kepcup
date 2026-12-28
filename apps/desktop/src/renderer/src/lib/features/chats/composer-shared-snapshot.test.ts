@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { decideSharedSnapshot, type SharedSnapshotInput } from './composer-shared-snapshot.js';
+import {
+  decideSharedSnapshot,
+  shouldProtectEditorFromEmptySnapshot,
+  type SharedSnapshotInput,
+} from './composer-shared-snapshot.js';
 
 const base: SharedSnapshotInput = {
   revision: 3,
@@ -72,5 +76,44 @@ describe('共享草稿快照写回判定', () => {
       apply: false,
       seenRevision: 2,
     });
+  });
+});
+
+describe('空服务端快照保护', () => {
+  it('普通空快照不覆盖编辑器里已恢复的本地正文', () => {
+    expect(
+      shouldProtectEditorFromEmptySnapshot({
+        docEmpty: true,
+        editorEmpty: false,
+        authoritativeClear: false,
+      }),
+    ).toBe(true);
+  });
+
+  it('发送 / 远端发送清空是权威空：编辑器即使有迟到的旧正文也要清掉', () => {
+    expect(
+      shouldProtectEditorFromEmptySnapshot({
+        docEmpty: true,
+        editorEmpty: false,
+        authoritativeClear: true,
+      }),
+    ).toBe(false);
+  });
+
+  it('编辑器已空或快照非空时不需要保护', () => {
+    expect(
+      shouldProtectEditorFromEmptySnapshot({
+        docEmpty: true,
+        editorEmpty: true,
+        authoritativeClear: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldProtectEditorFromEmptySnapshot({
+        docEmpty: false,
+        editorEmpty: false,
+        authoritativeClear: false,
+      }),
+    ).toBe(false);
   });
 });

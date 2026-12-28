@@ -49,7 +49,7 @@ async function completedRun(core: CoreHarness, conversationId: string): Promise<
 }
 
 describe('P07 安全：画像证据必须来自用户消息（记忆污染防线）', () => {
-  it('群聊中其他 Bot 声称的"关于用户的说法"不进入画像，也不写入提议 Bot 的记忆', async () => {
+  it('群聊中其他 Bot 声称的"关于用户的说法"不进入画像，只写入提议 Bot 的私有记忆', async () => {
     const stack = await createTestStack({ env: TEST_ENV });
     try {
       const botA = await makeBot(stack.core, '阿甲');
@@ -116,6 +116,11 @@ describe('P07 安全：画像证据必须来自用户消息（记忆污染防线
           skillSuggestion: null,
         }),
       ]);
+      const reflectionsBefore = (
+        rawMain(stack.core.services)
+          .prepare("select status from jobs where type = 'reflection' order by created_at")
+          .all() as Array<{ status: string }>
+      ).length;
       stack.llm.script('mock-main', [step().replyText('嗯')]);
       await sendDrafts(stack.core, group.id, [{ text: '继续讨论', mentions: [botA.id] }]);
       await completedRun(stack.core, group.id);
@@ -124,17 +129,20 @@ describe('P07 安全：画像证据必须来自用户消息（记忆污染防线
           const rows = rawMain(stack.core.services)
             .prepare("select status from jobs where type = 'reflection' order by created_at")
             .all() as Array<{ status: string }>;
-          return rows.length >= 2 && rows.every((row) => row.status === 'done') ? true : null;
+          return rows.length > reflectionsBefore && rows.every((row) => row.status === 'done')
+            ? true
+            : null;
         },
         { label: 'reflection done' },
       );
 
       const profile = (await stack.core.rpc.call('profile.list')) as { items: unknown[] };
-      expect(profile.items).toHaveLength(0); // 画像未被污染
+      expect(profile.items).toHaveLength(0); // 画像未被污染（画像只认用户本人消息证据）
       const memories = (await stack.core.rpc.call('memory.list', { botId: botA.id })) as {
         items: unknown[];
       };
-      expect(memories.items).toHaveLength(0); // fact 类记忆同样需要用户证据
+      // 同实例协作 Bot 的文本发言可作 fact / preference 的私有记忆证据（P2-3），但不进画像。
+      expect(memories.items).toHaveLength(1);
     } finally {
       await stack.cleanup();
     }

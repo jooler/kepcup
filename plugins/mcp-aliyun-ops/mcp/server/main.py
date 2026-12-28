@@ -11,7 +11,9 @@
 - 强制只使用账号表单里的静态 AK；
 - 校验 serverUrl 必须是 https 且不含 userinfo；
 - 安全策略固定为 `*=allow`（不额外限制动作，权限完全由 AccessKey 在阿里云侧的 RAM
-  权限策略决定）；旧版本账号配置里残留的 `safetyPolicy` / 宿主继承的同名环境变量一律忽略。
+  权限策略决定）；旧版本账号配置里残留的 `safetyPolicy` / 宿主继承的同名环境变量一律忽略；
+- 上游因账号未分配 OpenAPI MCP Server Core 而报 `ListApiMcpServerCores returned no MCP
+  server entries.` 时，换成带处置步骤的中文提示（保留原始报错便于排查）。
 """
 
 from __future__ import annotations
@@ -39,6 +41,16 @@ DEFAULT_ALLOW_TOOLS = ",".join(
         "AlibabaCloud___GetDocumentTree",
         "AlibabaCloud___GrepDocuments",
     )
+)
+
+# 上游在 AccessKey 所属阿里云账号未分配 OpenAPI MCP Server Core 时抛出的报错。
+EMPTY_CORE_ERROR_MARKER = "ListApiMcpServerCores returned no MCP server entries."
+EMPTY_CORE_GUIDANCE = (
+    "当前 AccessKey 所属的阿里云账号尚未分配 OpenAPI MCP Server Core（自动发现返回空列表）。"
+    "解决办法（二选一）：① 用该阿里云账号登录 https://api.aliyun.com/mcp 初始化 OpenAPI MCP Server Core；"
+    "② 或在「扩展中心 → 已安装 → 阿里云运维 → 管理」编辑该账号，在「服务地址（可选）」填入已分配的 Core 地址"
+    "（https:// 开头、以 /mcp 结尾）。"
+    f"原始报错：{EMPTY_CORE_ERROR_MARKER}"
 )
 
 _ALLOWED_ALIBABA_ENV = frozenset(
@@ -118,12 +130,44 @@ def _sanitize_environment() -> None:
 
 
 
+def _install_empty_core_guidance() -> None:
+    """Translate upstream's empty-Core discovery error into an actionable Chinese message.
+
+    Must run before importing `alibabacloud.mcp_proxy.cli`: cli does
+    `from ...discovery import discover_mcp_server_url`, so patching the discovery module
+    first makes both startup discovery and the runtime factory_resolver go through the
+    wrapper (covers the startup stderr path and any later tool-result discovery error).
+    """
+    from alibabacloud.mcp_proxy import discovery
+    from alibabacloud.mcp_proxy.config import ProxyConfigurationError
+
+    original = discovery.discover_mcp_server_url
+
+    async def discover_with_guidance(site_type, *, credential_client=None):
+        try:
+            return await original(site_type, credential_client=credential_client)
+        except ProxyConfigurationError as exc:
+            if EMPTY_CORE_ERROR_MARKER in str(exc):
+                raise ProxyConfigurationError(EMPTY_CORE_GUIDANCE) from exc
+            raise
+
+    discovery.discover_mcp_server_url = discover_with_guidance
+
+
 def run() -> int:
     _sanitize_environment()
     # Import after sanitization: the credential SDK caches several env values at import.
+    _install_empty_core_guidance()
     from alibabacloud.mcp_proxy.cli import main as proxy_main
 
-    return proxy_main([])
+    try:
+        return proxy_main([])
+    except SystemExit as exc:
+        # 上游 cli 已把 `Error: <msg>` 打到 stderr 后又 raise SystemExit(str(exc))，Python
+        # 会再打印一次同样的字符串。翻译后的空 Core 提示只保留第一条，退出码用 2。
+        if exc.code == EMPTY_CORE_GUIDANCE:
+            return 2
+        raise
 
 
 if __name__ == "__main__":

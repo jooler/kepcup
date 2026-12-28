@@ -163,3 +163,27 @@ test('内置目录可以按端点详情展开（必填字段 / 嵌套 schema 定
   assert.ok(refund.body.definitions.RefundAdjustments, '应包含嵌套引用的 schema');
   assert.deepEqual(refund.body.required_fields.sort(), ['adjustments', 'confirm', 'reason']);
 });
+
+test('0.1.1 快照：端点总数 71（写 23 / 读 48）且包含自托管授权视图', () => {
+  assert.equal(CATALOG_META.endpoint_count, 71);
+  assert.equal(CATALOG_META.write_endpoint_count, 23);
+  assert.equal(CATALOG_META.read_endpoint_count, 48);
+  const ids = new Set(ENDPOINTS.map((ep) => ep.id));
+  const selfHostId = 'GET /api/ops/deployments/{deploymentId}/self-host';
+  assert.ok(ids.has(selfHostId), `新增端点缺失：${selfHostId}`);
+  const selfHost = ENDPOINTS.find((ep) => ep.id === selfHostId);
+  assert.equal(selfHost.group, 'deployments');
+  assert.equal(selfHost.subgroup, 'deployment-read');
+  assert.equal(selfHost.write, false);
+  // 机器码绑定 / license 处置需要 X-Ops-Reauth 二次认证，平台目录已排除，不能进可勾选目录
+  for (const excluded of [
+    'POST /api/ops/deployments/{deploymentId}/self-host/machine-code',
+    'POST /api/ops/deployments/{deploymentId}/self-host/license/actions',
+  ]) {
+    assert.ok(!ids.has(excluded), `不应包含二次认证端点：${excluded}`);
+    assert.ok(
+      contracts.API_KEY_EXCLUDED_ENDPOINT_IDS.has(excluded),
+      `平台排除清单缺失：${excluded}`,
+    );
+  }
+});

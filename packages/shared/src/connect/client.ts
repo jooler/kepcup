@@ -1,5 +1,5 @@
 /**
- * KepCup Connect（C 端公共平台）瘦 fetch 客户端。
+ * KepCup Connect（注册用户与官方服务的服务后台 + 运维控制台后端）瘦 fetch 客户端。
  *
  * 只做三件事：拼 URL / 附 Bearer 令牌、解 JSON、把契约错误
  * `{error: {code, message, requestId?, details?}}` 转成 `ConnectApiError`。
@@ -101,7 +101,13 @@ export class ConnectClient {
   constructor(options: ConnectClientOptions) {
     this.options = options;
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
-    const fetchImpl = options.fetch ?? globalThis.fetch;
+    // 原生 fetch 必须以 Window / globalThis 为 this 调用；包一层箭头函数作为默认值，
+    // 避免后续把它当实例方法调用时在浏览器中抛 TypeError: Illegal invocation。
+    const fetchImpl: typeof globalThis.fetch =
+      options.fetch ??
+      (typeof globalThis.fetch === 'function'
+        ? (input, init) => globalThis.fetch(input, init)
+        : globalThis.fetch);
     if (typeof fetchImpl !== 'function') {
       throw new TypeError('ConnectClient: no fetch implementation available');
     }
@@ -147,7 +153,9 @@ export class ConnectClient {
 
     let response: Response;
     try {
-      response = await this.fetchImpl(url, { method, headers, body, signal });
+      // 即使注入的是原生 fetch，也以普通函数（而非实例方法）方式调用，避免 this 被绑成客户端对象。
+      const fetchImpl = this.fetchImpl;
+      response = await fetchImpl(url, { method, headers, body, signal });
     } catch (error) {
       throw new ConnectNetworkError(
         `ConnectClient: ${method} ${path} failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -210,10 +218,6 @@ export class ConnectClient {
       query,
       signal,
     });
-  }
-
-  createCaptcha(signal?: AbortSignal): Promise<ConnectSchema<'CaptchaChallenge'>> {
-    return this.request('POST', `${CONNECT_API_PREFIX}/auth/captcha`, { signal });
   }
 
   sendSmsCode(
@@ -388,6 +392,104 @@ export class ConnectClient {
   }
 
   // ---- Admin ---------------------------------------------------------------
+
+  /** 管理员用户名密码登录，换取管理端 access token（免 Bearer）。 */
+  adminLogin(
+    body: ConnectSchema<'AdminLoginRequest'>,
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'AdminSessionResponse'>> {
+    return this.request('POST', `${CONNECT_API_PREFIX}/admin/session`, {
+      body,
+      signal,
+    });
+  }
+
+  /** 退出当前管理端会话（仅吊销当前会话）。 */
+  adminLogout(signal?: AbortSignal): Promise<void> {
+    return this.request('DELETE', `${CONNECT_API_PREFIX}/admin/session`, {
+      auth: 'admin',
+      signal,
+    });
+  }
+
+  adminGetMe(signal?: AbortSignal): Promise<ConnectSchema<'AdminAccount'>> {
+    return this.request('GET', `${CONNECT_API_PREFIX}/admin/me`, {
+      auth: 'admin',
+      signal,
+    });
+  }
+
+  adminListAuditLogs(
+    query: {
+      limit?: number;
+      cursor?: string;
+      action?: string;
+      actorType?: ConnectSchema<'AuditActorType'>;
+      targetType?: string;
+      targetId?: string;
+    } = {},
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'AdminAuditLogListResponse'>> {
+    return this.request('GET', `${CONNECT_API_PREFIX}/admin/audit-logs`, {
+      auth: 'admin',
+      query,
+      signal,
+    });
+  }
+
+  adminListAdmins(signal?: AbortSignal): Promise<ConnectSchema<'AdminListResponse'>> {
+    return this.request('GET', `${CONNECT_API_PREFIX}/admin/admins`, {
+      auth: 'admin',
+      signal,
+    });
+  }
+
+  adminCreateAdmin(
+    body: ConnectSchema<'AdminCreateRequest'>,
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'Admin'>> {
+    return this.request('POST', `${CONNECT_API_PREFIX}/admin/admins`, {
+      auth: 'admin',
+      body,
+      signal,
+    });
+  }
+
+  adminDisableAdmin(username: string, signal?: AbortSignal): Promise<ConnectSchema<'Admin'>> {
+    return this.request(
+      'POST',
+      `${CONNECT_API_PREFIX}/admin/admins/${encodeSegment(username)}/disable`,
+      { auth: 'admin', signal },
+    );
+  }
+
+  adminEnableAdmin(username: string, signal?: AbortSignal): Promise<ConnectSchema<'Admin'>> {
+    return this.request(
+      'POST',
+      `${CONNECT_API_PREFIX}/admin/admins/${encodeSegment(username)}/enable`,
+      { auth: 'admin', signal },
+    );
+  }
+
+  adminResetAdminPassword(
+    username: string,
+    body: ConnectSchema<'AdminResetPasswordRequest'>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return this.request(
+      'POST',
+      `${CONNECT_API_PREFIX}/admin/admins/${encodeSegment(username)}/reset-password`,
+      { auth: 'admin', body, signal },
+    );
+  }
+
+  adminRevokeAdminSessions(username: string, signal?: AbortSignal): Promise<void> {
+    return this.request(
+      'POST',
+      `${CONNECT_API_PREFIX}/admin/admins/${encodeSegment(username)}/revoke-sessions`,
+      { auth: 'admin', signal },
+    );
+  }
 
   adminListUsers(
     query: {

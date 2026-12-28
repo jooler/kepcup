@@ -37,7 +37,7 @@ import {
 } from './lib.mjs';
 import { createTools } from './tools.mjs';
 
-const SERVER_VERSION = '0.1.0';
+const SERVER_VERSION = '0.1.1';
 const PLUGIN_LABEL = 'KepCup Cloud Portal';
 const PROTOCOL_FALLBACK = '2025-06-18';
 const SUPPORTED_PROTOCOL_VERSIONS = new Set([

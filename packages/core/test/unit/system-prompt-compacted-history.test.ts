@@ -295,14 +295,17 @@ describe('工具面未变化（D151 P3 验收）', () => {
       expect(names.filter((name) => name === 'get_messages_around')).toHaveLength(1);
       expect(names.filter((name) => /compaction/i.test(name))).toEqual([]);
       expect(names).not.toContain('list_conversation_compactions');
-      // 工具面只做提示词侧引导：两个反查工具的描述必须保持原样（改描述同样
-      // 会改 tools 段、破坏一次缓存，P3 不做）。
+      // 2026-12-28：独立主体跨对话读取上线后，两个反查工具的描述改为说明
+      // `conversation_id` 可读本 Bot 参与的其他对话（仍不新增压缩 / 反查工具）。
       const descriptions = new Map(tools.map((tool) => [tool.name, tool.description]));
-      expect(descriptions.get('search_messages')).toBe('按关键词搜索当前对话中的历史消息。');
-      // D157: the description now documents the read-only bot_direct pair readback.
+      const searchDescription = descriptions.get('search_messages') ?? '';
+      expect(searchDescription).toContain('按关键词搜索');
+      expect(searchDescription).toContain('conversation_id');
+      expect(searchDescription).toContain('list_my_conversations');
       const aroundDescription = descriptions.get('get_messages_around') ?? '';
       expect(aroundDescription).toContain('获取某条消息前后各 N 条消息（N ≤ 20），用于了解上下文');
       expect(aroundDescription).toContain('conversation_id');
+      expect(aroundDescription).toContain('你参与');
     }
   });
 });

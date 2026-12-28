@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { DELEGATION_RESULT_MAX_CHARS, DELEGATION_TASK_MAX_CHARS } from '../constants.js';
+import { SIDEBAR_SECTION_NAME_MAX_CHARS } from './sidebar.js';
 import {
   delegationIntentSchema,
   delegationStatusSchema,
@@ -22,6 +23,8 @@ export const teamDirectoryBotCardSchema = z.object({
   expertise: z.string(),
   responsibilities: z.string(),
   butler: z.boolean(),
+  /** 左栏分组名；缺省 / null = 未指定 / 旧宿主未发送；trim 后 1~40 字符。 */
+  group: z.string().trim().min(1).max(SIDEBAR_SECTION_NAME_MAX_CHARS).nullable().optional(),
   /** 来源服务器显示名（已连接的团队服务器）。 */
   source: z.string(),
   /** 寻址键：团队服务器 hash；本机上报的名册统一为 `'local'`。 */
@@ -62,6 +65,8 @@ export const teamLocalBotCardSchema = z.strictObject({
   expertise: z.string().max(LOCAL_BOTS_FIELD_MAX_CHARS),
   responsibilities: z.string().max(LOCAL_BOTS_FIELD_MAX_CHARS),
   butler: z.boolean(),
+  /** 左栏分组名；缺省 = 未指定 / 旧客户端未发送（strictObject 可选兼容）；trim 后 1~40 字符。 */
+  group: z.string().trim().min(1).max(SIDEBAR_SECTION_NAME_MAX_CHARS).optional(),
 });
 export type TeamLocalBotCard = z.infer<typeof teamLocalBotCardSchema>;
 

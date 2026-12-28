@@ -3,7 +3,7 @@
   "id": "io.kepcup/mcp-aliyun-ops",
   "name": "阿里云运维",
   "icon": "icon.svg",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "让 Bot 通过阿里云 OpenAPI 运维账号：检索 API 与官方文档、查看参数、执行 CLI 命令。支持多个阿里云账号，每个账号可单独分配给不同 Bot；操作权限由该账号 AccessKey 在阿里云侧的权限策略决定，凭据只保存在本机。需要 uv 与 Python 3.12（macOS/Linux 用「设置 → 环境」；Windows 需原生 Python 3.12）。",
   "usage": "安装后不需要填写凭据。到扩展中心 → 已安装 → 阿里云运维 →「管理」逐个添加账号：填写 RAM 用户的 AccessKey ID / Secret（需要 AliyunOpenAPIMCPServerStaticCredentialAccess；能执行哪些操作由该 AccessKey 在阿里云侧的权限策略决定）和备注，保存后每个账号会生成独立的工具服务。再到 Bot 详情展开插件卡片，勾选该 Bot 可使用的账号。需要 uv 与 Python 3.12：macOS/Linux 在「设置 → 环境」安装；Windows 上 KepCup 的 Python 可能装在 WSL，插件需要原生 Windows Python 3.12（python.org 或 uv 安装）。依赖已随插件打包，首次启动约几秒。",
   "author": {
@@ -60,7 +60,7 @@
             "key": "serverUrl",
             "type": "string",
             "title": "服务地址（可选）",
-            "description": "仅在自动发现失败时填写；必须是 https:// 开头、以 /mcp 结尾的服务地址。",
+            "description": "仅在自动发现失败时填写；必须是 https:// 开头、以 /mcp 结尾的服务地址。MCP Server Core 是账号级资源，同一阿里云主账号下的 AccessKey 共用。",
             "required": false,
             "sensitive": false
           }

@@ -1,4 +1,9 @@
-import type { RpcMethodName, SidebarLayout } from '@kepcup/shared';
+import {
+  sidebarChangedPayloadSchema,
+  sidebarSetBotLeaderOutputSchema,
+  type RpcMethodName,
+  type SidebarLayout,
+} from '@kepcup/shared';
 import { toast } from 'svelte-sonner';
 import { errorText, t } from '$lib/i18n';
 import { core } from '$lib/rpc/client.svelte';
@@ -11,6 +16,7 @@ import {
   hasSidebarState,
   loadSidebarSections,
   moveSectionBefore,
+  normalizeSidebarSections,
   renameSection,
   isConversationPinned,
   togglePinned,
@@ -26,8 +32,11 @@ interface SidebarMutation {
 }
 
 function layoutOf(raw: unknown): SidebarLayout | null {
-  const layout = (raw as { layout?: SidebarLayout } | null)?.layout;
-  return layout ?? null;
+  const layout = (raw as { layout?: unknown } | null)?.layout;
+  if (layout === null || layout === undefined) return null;
+  // 统一归一（兼容旧 core / 旧载荷缺 `leaders` 等新字段）：保证 state 字段恒为完整
+  // 形状，徽标 / 分组展示不会因只读字段缺失而抛错。
+  return normalizeSidebarSections(layout);
 }
 
 /**
@@ -38,19 +47,31 @@ function layoutOf(raw: unknown): SidebarLayout | null {
  * 串行排队；任何一次写入失败就从服务端重读，界面不会停在假状态上。升级时
  * 旧键 `kepcup.sidebar.sections.v1` 读一次、`sidebar.import` 成功后删掉。
  */
-class SidebarSectionsStore {
+export class SidebarSectionsStore {
   state = $state<SidebarSectionsState>(emptySidebarSections());
 
   #started = false;
   /** 乐观状态的版本号：迟到的写入响应不能盖掉更新的本地状态。 */
   #version = 0;
+  /** 在途写入数：有本地乐观写入时忽略服务端广播，避免被旧事件回退一步。 */
+  #pending = 0;
   /** 写入串行化：保证服务端按用户操作顺序落库。 */
   #writes: Promise<void> = Promise.resolve();
 
   async start(): Promise<void> {
     if (this.#started) return;
     this.#started = true;
+    // 左栏布局的服务端广播（含移出分组 / 删 Bot / 删会话引起的内部清理）：
+    // 没有本地写入在途时整体替换为最新完整投影。
+    core.onEvent('sidebar.changed', (payload) => {
+      if (this.#pending > 0) return;
+      const parsed = sidebarChangedPayloadSchema.safeParse(payload);
+      if (!parsed.success) return;
+      this.#version += 1;
+      this.state = normalizeSidebarSections(parsed.data.layout);
+    });
     const storage = globalThis.localStorage ?? null;
+    const startVersion = this.#version;
     try {
       const initial = layoutOf(await core.call('sidebar.get', {}));
       if (initial === null) return;
@@ -64,7 +85,8 @@ class SidebarSectionsStore {
       } else {
         clearLegacySidebarSections(storage);
       }
-      this.state = layout;
+      // 启动读期间收到过 sidebar.changed（更新投影）时不回退。
+      if (this.#version === startVersion) this.state = layout;
     } catch {
       // 读取失败保持缺省（全部「未指定」）；旧键留着，下次启动再试。
     }
@@ -153,6 +175,48 @@ class SidebarSectionsStore {
     });
   }
 
+  /**
+   * 设置 / 取消 Bot 的分组负责人（`sidebar.setBotLeader`）。负责人挂在 Bot 所在
+   * 左栏命名分组上；返回新 layout 与可选被替换的旧负责人 id。成功后就地更新左栏状态。
+   * 与其它左栏写入共用串行队列（计入 `#pending`），避免并发写入 / 广播被丢弃；
+   * 失败时先从服务端重读再抛出，由调用方提示错误。
+   */
+  async setBotLeader(
+    botId: string,
+    enabled: boolean,
+  ): Promise<{ layout: SidebarLayout; replacedBotId?: string }> {
+    this.#pending += 1;
+    const run = this.#writes.then(async () => {
+      // 串行队尾即权威：在轮到本次写入时再取版本（入队前取值会让连续两次
+      // setBotLeader 共享同一版本，第二次响应因版本已递增被丢弃、状态停在第一次）。
+      const version = this.#version;
+      try {
+        const result = sidebarSetBotLeaderOutputSchema.parse(
+          await core.call('sidebar.setBotLeader', { botId, enabled }),
+        );
+        const layout = normalizeSidebarSections(result.layout);
+        if (version === this.#version) {
+          this.#version += 1;
+          this.state = layout;
+        }
+        return {
+          layout,
+          ...(result.replacedBotId !== undefined ? { replacedBotId: result.replacedBotId } : {}),
+        };
+      } catch (error) {
+        await this.reload();
+        throw error;
+      } finally {
+        this.#pending -= 1;
+      }
+    });
+    this.#writes = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return await run;
+  }
+
   /** 写入失败后从服务端重读（期间没有更新的本地写入才应用）。 */
   async reload(): Promise<void> {
     const version = this.#version;
@@ -167,15 +231,21 @@ class SidebarSectionsStore {
   #commit(next: SidebarSectionsState, mutation: SidebarMutation): void {
     this.state = next;
     const version = ++this.#version;
-    this.#writes = this.#writes.then(async () => {
-      const layout = layoutOf(await core.call(mutation.method, mutation.input));
-      if (layout !== null && version === this.#version) this.state = layout;
-    });
-    this.#writes = this.#writes.catch(async (error: unknown) => {
-      const code = (error as { code?: string } | null)?.code;
-      toast.error(errorText(code, t('sidebar.sectionSaveFailed')));
-      await this.reload();
-    });
+    this.#pending += 1;
+    this.#writes = this.#writes
+      .then(async () => {
+        try {
+          const layout = layoutOf(await core.call(mutation.method, mutation.input));
+          if (layout !== null && version === this.#version) this.state = layout;
+        } catch (error) {
+          const code = (error as { code?: string } | null)?.code;
+          toast.error(errorText(code, t('sidebar.sectionSaveFailed')));
+          await this.reload();
+        } finally {
+          this.#pending -= 1;
+        }
+      })
+      .catch(() => undefined);
   }
 }
 

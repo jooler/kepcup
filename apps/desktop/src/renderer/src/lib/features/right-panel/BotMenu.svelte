@@ -13,6 +13,7 @@
     Brain,
     CalendarClock,
     Cpu,
+    Crown,
     Eye,
     FolderOpen,
     Globe,
@@ -26,6 +27,7 @@
     Zap,
   } from '@lucide/svelte';
   import type { BotProfile } from '@kepcup/shared';
+  import { Switch } from '$lib/components/ui/switch';
   import { t } from '$lib/i18n';
   import { chat } from '$lib/stores/chat.svelte';
   import { workdirs } from '$lib/stores/workdirs.svelte';
@@ -43,6 +45,11 @@
     BOT_CONFIG_PRIMARY_ROWS,
     visibleBotConfigDetailRows,
   } from './bot-config-menu';
+  import {
+    groupLeaderGroupLabel,
+    groupLeaderRowState,
+    shouldShowGroupLeaderRetry,
+  } from './group-leader-config';
   import ConfigMenuGroup from './ConfigMenuGroup.svelte';
   import DetailHeader from './DetailHeader.svelte';
   import MenuRow from './MenuRow.svelte';
@@ -68,6 +75,28 @@
     onOpenTeamWorkdir,
     /** 管家（D70）不可删除：不渲染「移除 Bot」行。 */
     deletable = true,
+    /** Bot 所在左栏分组名（`sidebar.botGroup.sectionName`）；null = 未指定。 */
+    groupName = null,
+    /** 是否已读到左栏分组归属（未读完时开关禁用并提示，不误报「未指定」）。 */
+    groupLoaded = true,
+    /** 读取左栏分组归属是否失败。 */
+    groupFailed = false,
+    /** 失败原因是运行中的 core 缺少该 RPC（旧构建，提示重启应用，不显示重试）。 */
+    groupStaleCore = false,
+    /** 是否分组负责人（`sidebar.botGroup.leaderBotId === bot.id`）。 */
+    groupLeader = false,
+    /** 是否管家：管家不能设为分组负责人。 */
+    isButler = false,
+    /** 是否处于初始化访谈：访谈未完成不能设为分组负责人。 */
+    interviewing = false,
+    /** Bot 是否为 active（已删除 / 非 active 不能设为分组负责人）。 */
+    botActive = true,
+    /** 同组已有另一个负责人时的名字（非空 = 开启将替换它）。 */
+    otherGroupLeaderName = null,
+    /** 设置 / 取消分组负责人（右栏开关，仅桌面单用户；走 `sidebar.setBotLeader`）。 */
+    onSetGroupLeader,
+    /** 读取左栏分组归属失败后的重试入口。 */
+    onRetryGroupLeader,
     /** 当前页面：home = 配置首页（高频三项 + 详情入口）；details = 详情二级页面。 */
     view = 'home',
     onOpenDetails,
@@ -92,6 +121,17 @@
     teamWorkdir?: { summary: string };
     onOpenTeamWorkdir?: () => void;
     deletable?: boolean;
+    groupName?: string | null;
+    groupLoaded?: boolean;
+    groupFailed?: boolean;
+    groupStaleCore?: boolean;
+    groupLeader?: boolean;
+    isButler?: boolean;
+    interviewing?: boolean;
+    botActive?: boolean;
+    otherGroupLeaderName?: string | null;
+    onSetGroupLeader?: (enabled: boolean) => void | Promise<void>;
+    onRetryGroupLeader?: () => void;
     view?: 'home' | 'details';
     onOpenDetails?: () => void;
     onBackHome?: () => void;
@@ -120,6 +160,46 @@
     skillsStore.start();
     void skillsStore.load(botId);
   });
+
+  // --- 分组负责人（安全与授权；挂在 Bot 所在左栏命名分组上） --------------------
+  let groupLeaderBusy = $state(false);
+  const groupLeaderRow = $derived(
+    groupLeaderRowState({
+      teamConversation,
+      isButler,
+      botActive,
+      interviewing,
+      groupLoaded,
+      groupFailed,
+      groupStaleCore,
+      groupName,
+      groupLeader,
+      otherGroupLeaderName,
+    }),
+  );
+  const showGroupLeaderRetry = $derived(
+    shouldShowGroupLeaderRetry({
+      groupFailed,
+      groupStaleCore,
+      hasRetryHandler: onRetryGroupLeader !== undefined,
+    }),
+  );
+  const groupLabel = $derived.by(() => {
+    const label = groupLeaderGroupLabel({ groupName, groupLoaded, groupFailed });
+    if (label.kind === 'named') return label.name;
+    if (label.kind === 'unassigned') return t('rightPanel.groupLeader.unassignedGroup');
+    return '…';
+  });
+
+  async function onToggleGroupLeader(checked: boolean): Promise<void> {
+    if (groupLeaderBusy) return;
+    groupLeaderBusy = true;
+    try {
+      await onSetGroupLeader?.(checked);
+    } finally {
+      groupLeaderBusy = false;
+    }
+  }
 
   // --- 行摘要 ---------------------------------------------------------------
   const firstLine = (value: string): string => {
@@ -313,6 +393,46 @@
                     testid="bot-menu-row-access"
                     onclick={onOpenAccess}
                   />
+                {:else if row === 'groupLeader'}
+                  <div
+                    class="flex items-start justify-between gap-3 px-3 py-2"
+                    data-testid="bot-group-leader-row"
+                  >
+                    <div class="min-w-0">
+                      <div class="flex items-center gap-1.5 text-sm">
+                        <Crown class="size-3.5 shrink-0 text-muted-foreground" />
+                        <span>{t('rightPanel.groupLeader.label')}</span>
+                      </div>
+                      {#if !teamConversation}
+                        <p
+                          class="mt-0.5 text-[11px] text-muted-foreground"
+                          data-testid="bot-group-leader-group"
+                        >
+                          {t('rightPanel.groupLeader.currentGroup', { group: groupLabel })}
+                        </p>
+                      {/if}
+                      <p class="mt-0.5 text-[11px] text-muted-foreground">
+                        {t(groupLeaderRow.hintKey, groupLeaderRow.hintParams)}
+                      </p>
+                      {#if showGroupLeaderRetry}
+                        <button
+                          type="button"
+                          class="mt-0.5 text-[11px] font-medium text-primary underline-offset-2 hover:underline"
+                          data-testid="bot-group-leader-retry"
+                          onclick={onRetryGroupLeader}
+                        >
+                          {t('rightPanel.groupLeader.retry')}
+                        </button>
+                      {/if}
+                    </div>
+                    <Switch
+                      checked={groupLeader}
+                      disabled={groupLeaderRow.disabled || groupLeaderBusy}
+                      onCheckedChange={(checked) => void onToggleGroupLeader(checked === true)}
+                      aria-label={t('rightPanel.groupLeader.label')}
+                      data-testid="bot-group-leader-switch"
+                    />
+                  </div>
                 {:else if row === 'remove'}
                   <MenuRow
                     icon={Trash2}

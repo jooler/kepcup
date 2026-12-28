@@ -20,6 +20,8 @@ function msg(partial: MsgInit): Message {
     kind: 'text',
     content: { text: 'hi' },
     status: 'normal',
+    attachments: [],
+    replyTo: null,
     createdAt: FRESH,
     runId: null,
     senderBotId: null,
@@ -91,9 +93,42 @@ describe('chatTabBadge unread', () => {
     expect(badge.unread).toBe(1);
   });
 
+  it('空文本 Bot 消息（无附件、无文件卡）不计未读——不渲染也就没有可看的', () => {
+    expect(
+      chatTabBadge({
+        messages: [
+          msg({ id: 'm1', senderType: 'bot', content: { text: '' } }),
+          msg({ id: 'm2', senderType: 'bot', content: { text: '  ' } }),
+        ],
+        seenSeq: 0,
+        pendingApprovals: 0,
+      }).unread,
+    ).toBe(0);
+    // 空正文但带文件卡的（纯文件卡回答）仍计入未读。
+    expect(
+      chatTabBadge({
+        messages: [
+          msg({
+            id: 'm3',
+            senderType: 'bot',
+            content: {
+              text: '',
+              artifacts: [{ path: '/tmp/a.txt', name: 'a.txt', change: 'created' }],
+            },
+          }),
+        ],
+        seenSeq: 0,
+        pendingApprovals: 0,
+      }).unread,
+    ).toBe(1);
+  });
+
   it('seq ≤ seenSeq 不计（已看过的）', () => {
     const badge = chatTabBadge({
-      messages: [msg({ id: 'm1', senderType: 'bot', seq: 10 }), msg({ id: 'm2', senderType: 'bot', seq: 11 })],
+      messages: [
+        msg({ id: 'm1', senderType: 'bot', seq: 10 }),
+        msg({ id: 'm2', senderType: 'bot', seq: 11 }),
+      ],
       seenSeq: 10,
       pendingApprovals: 0,
     });

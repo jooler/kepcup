@@ -94,7 +94,7 @@ import {
 } from '../agent/external/permission-bridge.js';
 import { isInsidePath } from '../sandbox/sensitive-paths.js';
 import type { Database } from '../data/types.js';
-import { sqlJsonText } from '../domain/dialect.js';
+import { sqlJsonFlag, sqlJsonText, sqlTrimWhitespace } from '../domain/dialect.js';
 import { persistEngineSteps } from '../agent/step-persistence.js';
 import { ToolUsageTracker } from '../agent/tool-usage.js';
 import { clearToolOutputSpill, ToolOutputSpill } from '../agent/tool-output-spill.js';
@@ -162,6 +162,12 @@ import {
 import type { InkcopAgentInfo } from '../inkcop/client.js';
 import type { InkcopToolFacade } from '../tools/inkcop-tools.js';
 import type { BotsService } from '../domain/bots.js';
+import type { SidebarService } from '../domain/sidebar.js';
+import {
+  hasValidBotProfile,
+  isBotDiscoverable,
+  isSetupAutoFinishTriggerMessage,
+} from '../domain/bot-readiness.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import { delegationOfRun } from './delegation-lookup.js';
 import { projectScopeOf } from '../domain/project-scope.js';
@@ -283,6 +289,7 @@ import {
   butlerWelcomeText,
 } from '../domain/butler.js';
 import { ButlerHost } from './butler.js';
+import { GroupLeaderHost, type GroupLeaderLifecycle } from './group-leader.js';
 import type { HandoverToolFacade } from '../tools/handover-tools.js';
 import {
   buildEffectsBeforeInterruptSegment,
@@ -304,7 +311,12 @@ import {
 import { EpisodesService } from './episodes.js';
 import { createInterimTexts, formatNarrationText } from './interim-texts.js';
 import { computeSpeechRunMetrics } from './speech-metrics.js';
-import { artifactNameKey, needsFinalReply } from './final-reply.js';
+import {
+  artifactNameKey,
+  fallbackTaskResultText,
+  needsFinalReply,
+  suppressPairFinalReply,
+} from './final-reply.js';
 import { detectSilenceControlTag } from '../agent/silence-control-tag.js';
 import { ensureShareAttachmentCopy } from '../share/materialize.js';
 import { ProjectTurnCoordinator, type ProjectRoundEnd } from './project-turn.js';
@@ -706,8 +718,17 @@ export interface OrchestratorDeps {
   botVisibility?: BotVisibilityHook;
   /** 额外 Bot 来源（`CoreServicesOptions.extraBots`）：list_bots 合并的团队等来源名片。 */
   extraBots?: ExtraBotsProvider;
-  /** 跨实例委派缝（`CoreServicesOptions.remoteDelegation`）；缺省 = 远程不可用。 */
+  /**
+   * 跨实例委派缝（`CoreServicesOptions.remoteDelegation`）；缺省 = 远程不可用。
+   */
   remoteDelegation?: RemoteDelegationSeam;
+  /** 左栏对话分组（分组负责人挂在 `sidebar_sections.leader_bot_id`）。 */
+  sidebar: SidebarService;
+  /**
+   * 分组负责人跨成员操作（删除成员 / 项目会话枚举）的 lifecycle 子集：start.ts 的
+   * lifecycle 在 orchestrator 之后构造，故为晚绑定访问器；缺省 = 删除操作不可用。
+   */
+  lifecycle?: (() => GroupLeaderLifecycle | undefined) | undefined;
 }
 
 /** The slice of the wiki domain the response loop consumes (owner-based since
@@ -787,21 +808,26 @@ export type OrchestratorMemoryFacade = Omit<
     changes: Array<{ field: string; value: string }>,
     reason: string,
     onDecided: (outcome: { approved: boolean; note: string }) => void,
-  ): void;
+    targetBotId?: string,
+  ): Promise<void>;
   /** Compiled profile card of `principalKey` (C11; null = single-user bucket). */
-  profileCardSection(principalKey?: string | null): Promise<string>;
+  profileCardSection(
+    principalKey?: string | null,
+    opts?: { principalScoped?: boolean },
+  ): Promise<string>;
   /** C11 项目组发言人名片一行（~40 token，从编译卡截取）。 */
   speakerProfileLine(principalKey: string, speakerName: string): Promise<string | null>;
   hardConstraintsSection(
     botId: string,
     conversationId: string,
     principalKey?: string | null,
-    opts?: { speakerName?: string },
+    opts?: { speakerName?: string; principalScoped?: boolean },
   ): Promise<string>;
   myStateSection(
     botId: string,
     currentConversationId: string | null,
     principalId?: string | null,
+    opts?: { principalScoped?: boolean },
   ): Promise<string>;
   relevantMemoriesSection(input: {
     botId: string;
@@ -809,6 +835,8 @@ export type OrchestratorMemoryFacade = Omit<
     queryText: string;
     /** C12: the speaking run's principal (audience derived, owner fallback). */
     principalId?: string | null;
+    /** 团队多成员部署：主体为空 fail-closed（只检索共享条目）。 */
+    principalScoped?: boolean;
     /** Optional precomputed audience override (host-provided). */
     audience?: RetrievalAudience;
   }): Promise<string>;
@@ -996,6 +1024,8 @@ export class Orchestrator {
   readonly #worktreeApplySubmitted = new Set<string>();
   /** 管家提议的宿主侧（D70）：提议卡提交、确认后确定性创建 Bot / 项目组。 */
   readonly #butlerHost: ButlerHost;
+  /** 分组负责人（分组大管家）跨成员操作宿主；仅分组负责人任务面挂工具。 */
+  readonly #groupLeaderHost: GroupLeaderHost;
   /** 跨 Bot 委派的宿主侧（D71）：投递闸门、结算、取消、恢复。 */
   readonly #delegationHost: DelegationHost;
   /** D72 P5 外部 Agent 会话复用记录（agent_sessions）。 */
@@ -1292,6 +1322,7 @@ export class Orchestrator {
       projects: deps.projects,
       approvals: deps.approvals,
       messages: deps.messages,
+      sidebar: deps.sidebar,
       logger: deps.logger,
       // D80: proposal routines are created through the schedule domain.
       ...(deps.schedule !== undefined ? { schedule: deps.schedule } : {}),
@@ -1307,6 +1338,22 @@ export class Orchestrator {
       },
       deliverEvent: async (botId, conversationId, event, text, options) =>
         this.deliverEventToBot(botId, conversationId, event, text, options),
+    });
+    this.#groupLeaderHost = new GroupLeaderHost({
+      bots: deps.bots,
+      conversations: deps.conversations,
+      workdirs: deps.workdirs,
+      approvals: deps.approvals,
+      sidebar: deps.sidebar,
+      logger: deps.logger,
+      publish: (event, payload) => deps.publish(event as never, payload as never),
+      lifecycle: () => deps.lifecycle?.(),
+      ownerPrincipalOf: async (identity) => await deps.runs.principalOf(identity.runId),
+      // 团队多成员部署：主体解析失败时 fail-closed（不建 owner=NULL 的孤儿直聊）。
+      ...(deps.principals !== undefined ? { principalScoped: true } : {}),
+      revokeSshForBot: async (botId) => {
+        await deps.ssh?.()?.hosts.revokeForBotCapability(botId);
+      },
     });
     this.#delegationHost = new DelegationHost({
       delegations: deps.delegations,
@@ -1496,6 +1543,7 @@ export class Orchestrator {
           bots: deps.bots,
           messages: deps.messages,
           conversations: deps.conversations,
+          sidebar: deps.sidebar,
           // 62.11 C2：负责人网关提示里的人类发言人经目录出名字（62.04 §4）。
           ...(deps.principals !== undefined ? { describePrincipal: deps.principals.describe } : {}),
           leadBotId: input.leadBotId,
@@ -2225,7 +2273,14 @@ export class Orchestrator {
   async answerSetupPath(
     conversationId: string,
     path: string | null,
-    opts?: { display?: string | null; displayPath?: string | null } | undefined,
+    opts?:
+      | {
+          display?: string | null;
+          displayPath?: string | null;
+          /** 作答主体（团队部署成员面传入；缺省 = 单用户 / 无主体）。 */
+          principal?: MessagePrincipal | null;
+        }
+      | undefined,
   ): Promise<Message> {
     const conv = await this.#deps.conversations.getOrThrow(conversationId);
     if (conv.readOnly) {
@@ -2264,6 +2319,7 @@ export class Orchestrator {
       );
     }
     const display = opts?.display;
+    const attributedPrincipal = this.#cleanPrincipal(opts?.principal ?? undefined);
     const message = await this.#deps.messages.append({
       conversationId,
       senderType: 'user',
@@ -2276,6 +2332,9 @@ export class Orchestrator {
             : path,
       setupAnswer: true,
       batchId: `batch_${this.#deps.clock.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      ...(attributedPrincipal !== undefined
+        ? { senderPrincipalId: attributedPrincipal.id, senderName: attributedPrincipal.name }
+        : {}),
     });
     this.#deps.publish('message.created', { conversationId, message });
     await this.#publishConversation(conversationId);
@@ -3561,15 +3620,22 @@ export class Orchestrator {
   async #memberCards(conversationId: string): Promise<BotCard[]> {
     const cards: BotCard[] = [];
     const leadBotId = (await this.#deps.conversations.get(conversationId))?.leadBotId ?? null;
-    for (const botId of await this.#deps.conversations.memberBotIds(conversationId)) {
+    const memberIds = await this.#deps.conversations.memberBotIds(conversationId);
+    const bots: Bot[] = [];
+    for (const botId of memberIds) {
       const bot = await this.#deps.bots.get(botId);
-      if (!bot || bot.status !== 'active') continue;
+      if (bot && bot.status === 'active') bots.push(bot);
+    }
+    const groups = await this.#deps.sidebar.botGroupsOf(bots.map((bot) => bot.id));
+    for (const bot of bots) {
+      const groupName = groups.get(bot.id)?.sectionName ?? null;
       cards.push({
         id: bot.id,
         name: bot.profile.identity.name || bot.name,
         bio: bot.bio,
         role: bot.profile.role.responsibilities,
-        ...(botId === leadBotId ? { isLead: true } : {}),
+        ...(groupName !== null ? { group: groupName } : {}),
+        ...(bot.id === leadBotId ? { isLead: true } : {}),
       });
     }
     return cards;
@@ -4968,7 +5034,7 @@ export class Orchestrator {
     const candidates: TextMentionCandidate[] = [];
     for (const botId of await this.#deps.conversations.memberBotIds(conversationId)) {
       const bot = await this.#deps.bots.get(botId);
-      if (bot === null || bot.status !== 'active' || bot.setupState === 'interviewing') continue;
+      if (bot === null || bot.status !== 'active' || !isBotDiscoverable(bot)) continue;
       const name = (bot.profile.identity.name || bot.name).trim();
       if (name.length === 0) continue;
       candidates.push({ id: bot.id, name });
@@ -5714,6 +5780,9 @@ export class Orchestrator {
         await settle('cancelled', null);
         return;
       }
+      // 左栏分组（独立于 bot.kind 领域分类）：本次运行 Bot 的单聊所在分组与负责人身份。
+      const botGroup = await this.#deps.sidebar.botGroup(bot.id);
+      const botIsGroupLeader = botGroup.sectionName !== null && botGroup.leaderBotId === bot.id;
 
       // 62.11 C8 / C10 / C2 主缝（全部缺省 = 现状逐字节）：本次运行主体
       // （runs.principal_id，C7）驱动宿主策略 ctx、工具策略过滤、`<user_identity>`
@@ -6235,30 +6304,43 @@ export class Orchestrator {
             // C11 / C12：工具链路把本次运行主体带下去（检索受众、写入归属、
             // 画像桶）；单用户（无主体）= 旧行为。
             recall: (botId, conversationId, query, kind, principalId) =>
-              memoryFacade.recall(botId, conversationId, query, kind, principalId),
+              memoryFacade.recall(
+                botId,
+                conversationId,
+                query,
+                kind,
+                principalId,
+                this.#deps.principals !== undefined,
+              ),
             getUserProfile: (opts) => memoryFacade.getUserProfile(opts),
             profileCard: (principalKey) => memoryFacade.profileCard(principalKey),
-            listCommitments: async (botId) => memoryFacade.listCommitments(botId),
+            listCommitments: async (botId, opts) => memoryFacade.listCommitments(botId, opts),
             feedback: (botId, itemId, reason, principalKey) =>
               memoryFacade.feedback(botId, itemId, reason, principalKey),
             forget: (botId, itemIds, principalKey) =>
               memoryFacade.forget(botId, itemIds, principalKey),
-            requestProfileChange: (ident, changes, reason, signal) =>
-              memoryFacade.requestProfileChange(ident, changes, reason, signal),
+            requestProfileChange: (ident, changes, reason, signal, targetBotId) =>
+              memoryFacade.requestProfileChange(ident, changes, reason, signal, targetBotId),
             // D75 审查 M4: a turn's proposal never waits — the user's decision
             // reaches the bot later as an internal event (next turn).
-            submitProfileChange: (ident, changes, reason) =>
-              memoryFacade.submitProfileChange(ident, changes, reason, async (outcome) => {
-                await this.deliverEventToBot(
-                  batch.botId,
-                  batch.conversationId,
-                  PROFILE_CHANGE_FOLLOWUP_EVENT,
-                  outcome.approved
-                    ? 'Profile 修改处理结果（宿主系统注入，不是用户消息）：用户批准了你的 Profile 修改建议，已写入生效。可以简短告诉用户。'
-                    : `Profile 修改处理结果（宿主系统注入，不是用户消息）：${outcome.note === '已拒绝' ? '用户没有批准你的 Profile 修改建议' : `用户批准了修改，但没能写入（${outcome.note}）`}。不要原样重复同一个提议，可以在自我笔记（self_note）里记下你的想法。`,
-                  { internal: true },
-                );
-              }),
+            submitProfileChange: (ident, changes, reason, targetBotId) =>
+              memoryFacade.submitProfileChange(
+                ident,
+                changes,
+                reason,
+                async (outcome) => {
+                  await this.deliverEventToBot(
+                    batch.botId,
+                    batch.conversationId,
+                    PROFILE_CHANGE_FOLLOWUP_EVENT,
+                    outcome.approved
+                      ? `Profile 修改处理结果（宿主系统注入，不是用户消息）：用户批准了你的 Profile 修改建议，${outcome.note.length > 0 ? outcome.note : '已写入生效'}。可以简短告诉用户。`
+                      : `Profile 修改处理结果（宿主系统注入，不是用户消息）：${outcome.note === '已拒绝' ? '用户没有批准你的 Profile 修改建议' : `用户批准了修改，但没能写入（${outcome.note}）`}。不要原样重复同一个提议，可以在自我笔记（self_note）里记下你的想法。`,
+                    { internal: true },
+                  );
+                },
+                targetBotId,
+              ),
             triggerMessages: () => batch.messages,
           }
         : undefined;
@@ -6302,6 +6384,9 @@ export class Orchestrator {
               triggerFromUser: fromUser,
               isProject: conv.type === 'project',
               isButler: bot.systemRole === 'butler',
+              canManageGroupMember: async (targetBotId: string) =>
+                botIsGroupLeader &&
+                (await this.#deps.bots.canManageGroupMember(bot.id, targetBotId)),
               touchedUntrusted: () => untrusted.touched,
               // 外部智能体的原生工具不经宿主分类、会话跨 run 保留：整个 run 按不可信处理。
               externalEngine: agentId.length > 0,
@@ -6497,6 +6582,8 @@ export class Orchestrator {
         // D75 §4.1: the turn's task management (buildResponseTools registers
         // the task tools for turns only).
         tasks: this.#taskHost,
+        // 62.11 / D128：团队多成员部署的跨对话可见性过滤（缺省 false = 桌面单用户）。
+        ...(this.#deps.principals !== undefined ? { principalScoped: true } : {}),
         // D90: a turn that only read 「事项更新」 notices — host-side guards (no second task for a
         // todo that already has one running; inject_task carries the notice's text as provenance;
         // the executor cannot re-edit the todo it was just told about).
@@ -6568,6 +6655,7 @@ export class Orchestrator {
                 buildSubagentResearchTools({
                   identity: subIdentity,
                   ...(runPrincipalId !== null ? { principalId: runPrincipalId } : {}),
+                  ...(this.#deps.principals !== undefined ? { principalScoped: true } : {}),
                   ...(this.#deps.toolPolicy !== undefined
                     ? { toolPolicy: this.#deps.toolPolicy }
                     : {}),
@@ -6687,19 +6775,26 @@ export class Orchestrator {
               conv.type === 'project' && runPrincipalId !== null && speakerName !== null
                 ? // 项目组：发言人名片一行，不注入整卡（62.05 §4）。
                   ((await memoryFacade.speakerProfileLine(runPrincipalId, speakerName)) ?? '')
-                : // 直聊 / 看板卡：运行主体的编译卡（null = 单用户 '' 桶，现状）。
-                  await memoryFacade.profileCardSection(runPrincipalId),
+                : // 直聊 / 看板卡：运行主体的编译卡（团队部署无主体时 fail-closed）。
+                  await memoryFacade.profileCardSection(
+                    runPrincipalId,
+                    this.#deps.principals !== undefined ? { principalScoped: true } : undefined,
+                  ),
             hardConstraints: await memoryFacade.hardConstraintsSection(
               batch.botId,
               batch.conversationId,
               runPrincipalId,
-              // C11 项目口径：约束行内标注发言人归属（单用户不带）。
-              runPrincipalId !== null && speakerName !== null ? { speakerName } : undefined,
+              {
+                // C11 项目口径：约束行内标注发言人归属（单用户不带）。
+                ...(runPrincipalId !== null && speakerName !== null ? { speakerName } : {}),
+                ...(this.#deps.principals !== undefined ? { principalScoped: true } : {}),
+              },
             ),
             myState: await memoryFacade.myStateSection(
               batch.botId,
               batch.conversationId,
               runPrincipalId,
+              this.#deps.principals !== undefined ? { principalScoped: true } : undefined,
             ),
             ...(schedulesSection.length > 0 ? { schedules: schedulesSection } : {}),
             ...(workbenchSection.length > 0 ? { workbench: workbenchSection } : {}),
@@ -6716,6 +6811,7 @@ export class Orchestrator {
                 .join('\n'),
               // C12：受众由 service 从运行主体推导（owner 兜底；null = 现状全量）。
               principalId: runPrincipalId,
+              ...(this.#deps.principals !== undefined ? { principalScoped: true } : {}),
             }),
           }
         : {
@@ -6888,6 +6984,8 @@ export class Orchestrator {
               }),
           // 管家（D70）：list_bots 人人可用，提议类工具仅管家。
           butler: { host: this.#butlerHost, isButler: bot.systemRole === 'butler' },
+          // 分组负责人（分组大管家）：仅分组负责人的任务面挂分组负责人工具（确认卡阻塞）。
+          ...(botIsGroupLeader ? { groupLeader: this.#groupLeaderHost } : {}),
           ...(inkcopFacade !== undefined ? { inkcop: inkcopFacade } : {}),
           // D90 工作台：事项 / 备忘工具（仅管家、仅对话轮；权限边界看 fromUser）。
           ...(this.#deps.workbench !== undefined
@@ -7268,6 +7366,9 @@ export class Orchestrator {
             ...(backgroundRun ? { background: true } : {}),
             language: runSettings.appLanguage,
             bot,
+            ...(botIsGroupLeader && botGroup.sectionName !== null
+              ? { groupLeaderGroupName: botGroup.sectionName }
+              : {}),
             conversation: conv,
             timeZone: this.#deps.timeZone,
             now: new Date(this.#deps.clock.now()),
@@ -7584,11 +7685,39 @@ export class Orchestrator {
       // does not need an extra empty file-card-only message for them.
       const shownPaths = new Set<string>();
       const outputAttachmentNames = new Set<string>();
+      // 本轮是否已经通过 send_message / 媒体投递向对话交付过可见内容（终态兜底
+      // 判定用：已交付的前台任务不再补兜底说明、不产生多余唤醒轮次）。
+      let deliveredVisibleOutput = false;
+      // Bot 间配对会话：本轮是否已通过 send_message 等向本会话发出过可见文本
+      //（message_bot 直接写入配对会话的消息另由 #pairConversationReplySent 判定）。
+      let pairReplySentByOutput = false;
       for (const id of (await runs.get(runId))?.outputMessageIds ?? []) {
         const output = await messages.getById(id);
         if (output === null) continue;
         for (const attachment of output.attachments) {
           outputAttachmentNames.add(artifactNameKey(attachment.fileName));
+        }
+        const content = output.content as { text?: unknown; interim?: unknown };
+        const visibleTextOutput =
+          output.status !== 'recalled' &&
+          content.interim !== true &&
+          typeof content.text === 'string' &&
+          content.text.trim().length > 0;
+        if (
+          output.status !== 'recalled' &&
+          content.interim !== true &&
+          (visibleTextOutput || output.attachments.length > 0)
+        ) {
+          deliveredVisibleOutput = true;
+        }
+        if (
+          visibleTextOutput &&
+          !isTask &&
+          conv.type === 'bot_direct' &&
+          output.senderType === 'bot' &&
+          output.senderBotId === batch.botId
+        ) {
+          pairReplySentByOutput = true;
         }
         if (!('artifacts' in output.content)) continue;
         for (const artifact of output.content.artifacts ?? []) shownPaths.add(artifact.path);
@@ -7620,10 +7749,35 @@ export class Orchestrator {
         );
       }
       const skipReply = outcome.skipReply || silenceTag !== null;
+      // Bot 间配对会话（bot_direct）里没有用户，最终回复就是发给对方的消息：
+      // 本轮若已向这个配对会话发过可见文本（message_bot 写入的 botChat 消息，或
+      // send_message 等发消息工具），结算时的最终回复通常是模型写给用户的汇报
+      //（「我已回复 <对方>：…」）——不再把它落进配对会话（对方不该看到）。
+      // 本轮已发出的那条就是回复；尚有未露面的文件卡时仍按 skip_reply 口径补纯文件卡。
+      const pairReplySent =
+        !isTask && conv.type === 'bot_direct'
+          ? pairReplySentByOutput ||
+            (await this.#pairConversationReplySent(runId, batch.conversationId))
+          : false;
+      const pairFinalSuppressed = suppressPairFinalReply({
+        conversationType: conv.type,
+        replySentThisTurn: pairReplySent,
+      });
+      if (pairFinalSuppressed && visibleText.trim().length > 0 && outcome.status === 'completed') {
+        this.#deps.logger.info(
+          {
+            event: 'bot_pair_final_reply_suppressed',
+            runId,
+            conversationId: batch.conversationId,
+            chars: visibleText.trim().length,
+          },
+          'bot pair final reply suppressed: this turn already sent a message in the pair conversation',
+        );
+      }
       // skip_reply 时只有在还存在「消息里没露过面」的文件时才补一条纯文件卡
       // 消息；只发了附件的情况附件气泡已可见，不再多一条空气泡。
       const finalReplyNeeded = needsFinalReply({
-        skipReply,
+        skipReply: skipReply || pairFinalSuppressed,
         text: visibleText,
         pendingArtifacts,
         outputAttachmentNames,
@@ -7654,7 +7808,7 @@ export class Orchestrator {
         // 文件卡不能随 skip_reply 一起丢；附件气泡已露过面的文件不再重复补空气泡。
         finalReplyNeeded
       ) {
-        const replyText = skipReply ? '' : visibleText;
+        const replyText = skipReply || pairFinalSuppressed ? '' : visibleText;
         // 没有正文（纯附件）时不解析 @：否则会为一条没有正文的消息多投递一次。
         const resolvedMentions =
           isTask || replyText.trim().length === 0
@@ -7734,8 +7888,39 @@ export class Orchestrator {
       let settleError: string | null = outcome.error?.message ?? null;
       let settleSetup: SetupRequirement | undefined;
       // skip_reply → an empty result (no wake, §3.3).
+      // 前台任务 completed 但最终文本为空（纯文件产出，或模型调用工具后没写文字
+      // 总结就正常停止）：兜底一句确定性的结果说明（有文件产物时带数量与变更
+      // 类型，并指向文件卡），避免宿主只看到「（任务结束，没有结果内容）」、
+      // 消费轮落一条正文为空的消息。后台任务 / skip_reply / 对话轮保持原语义
+      // （resultText 对对话轮不使用）；本轮已经用 send_message / 媒体投递交付过
+      // 可见内容的任务不写兜底（结果保持为空：无待露面文件产物即不唤醒，避免
+      // 多跑一轮转述）。
+      const emptyTaskResult =
+        isTask &&
+        !backgroundRun &&
+        outcome.status === 'completed' &&
+        !skipReply &&
+        outcome.finalText.trim().length === 0 &&
+        !deliveredVisibleOutput;
+      const emptyTaskArtifacts = emptyTaskResult ? this.#fsState.artifactsOf(runId) : [];
       let settleResult: string | undefined =
-        outcome.status === 'completed' && !skipReply ? outcome.finalText.trim() : undefined;
+        outcome.status === 'completed' && !skipReply
+          ? outcome.finalText.trim().length > 0
+            ? outcome.finalText.trim()
+            : emptyTaskResult
+              ? fallbackTaskResultText(emptyTaskArtifacts)
+              : ''
+          : undefined;
+      if (emptyTaskResult) {
+        this.#deps.logger.info(
+          {
+            event: 'task_empty_result_fallback',
+            runId,
+            artifacts: emptyTaskArtifacts.length,
+          },
+          'task completed without final text; injected fallback result text',
+        );
+      }
       let failedSetup = false;
       if (setupHit.requirement !== null && outcome.status !== 'completed') {
         this.#commitStepUp(batch.conversationId, setupHit.requirement);
@@ -8708,6 +8893,24 @@ export class Orchestrator {
   }
 
   /**
+   * 本轮是否已通过 `message_bot` 向这个 Bot 间配对会话发过可见文本（写入的消息
+   * 带发起它的 run_id；send_message 等 outputMessageIds 里的消息由调用方先查）。
+   * 用于结算时判断配对会话里的最终回复是否该被当作重复的「我已回复…」汇报抑制。
+   */
+  async #pairConversationReplySent(runId: string, conversationId: string): Promise<boolean> {
+    const dialect = this.#deps.db.dialect;
+    const textExpr = sqlJsonText(dialect, 'content_json', '$.text');
+    const interimExpr = sqlJsonFlag(dialect, 'content_json', '$.interim');
+    const trimmed = sqlTrimWhitespace(dialect, `coalesce(${textExpr}, '')`);
+    const row = (await this.#deps.db
+      .prepare(
+        `select 1 as hit from messages where conversation_id = ? and run_id = ? and sender_type = 'bot' and kind = 'text' and status <> 'recalled' and coalesce(${interimExpr}, 0) = 0 and length(${trimmed}) > 0 limit 1`,
+      )
+      .get(conversationId, runId)) as { hit: number } | undefined;
+    return row !== undefined;
+  }
+
+  /**
    * 这个对话轮是否已经接过话（D148）。状态句不落库，派出 / 转交 / 转入成功的轮最终回复常为
    * 空，对话里可见的是任务卡、委托药丸或任务卡上的注入行——「有没有回应」要把它算上，
    * 否则项目组会把这一轮当成沉默，让负责人再答一遍。
@@ -8944,6 +9147,9 @@ export class Orchestrator {
       this.#clearToolOutputSpill(runId, run.botId, run.conversationId);
     }
     this.#deps.publish('run.status', { run });
+    if (status === 'completed' && run.loopType === 'turn') {
+      await this.#maybeAutoFinishSetup(run);
+    }
     // 本轮自己的任务清单只为它的 tool 调用期间的同步守卫服务：结算即释放。
     if (isTerminal(status) && run.loopType !== 'task') this.#tasksByOrigin.delete(run.id);
     // Group turns advance on any terminal state (cancelled/failed included)
@@ -8963,6 +9169,89 @@ export class Orchestrator {
       }
     }
     return run;
+  }
+
+  /**
+   * 访谈收口兜底：非管家 Bot 在单聊的对话轮正常完成、本轮由用户本人的直聊
+   * 消息触发、画像已非空壳（有效 profile）、本轮没有新发 setup 问题卡、且有
+   * 可见的最终 Bot 文本回复时，视为访谈已完成，确定性清除 `setup_state` 并
+   * 广播 `bot.updated`（覆盖模型只输出总结却漏调 finish_setup 的情况）。
+   *
+   * 触发来源必须全部是用户本人的直聊文本（{@link isSetupAutoFinishTriggerMessage}）：
+   * 其他 Bot 代发（relay_to_bot）、系统事件 / bot_reply、任务结算唤醒等非访谈
+   * 轮即使 Bot 正常回了文字也不能结束访谈，否则未作答的访谈问题卡会被静默
+   * 作废；发送主体须与会话归属主体一致（多主体部署下发消息的不是会话本人时
+   * 不处理，缺失主体保守跳过）。多主体部署（会话 owner 非空）还要求本会话已
+   * 发出过首问卡（访谈所在会话）——其他成员与共享 Bot 的直聊不替发起者结束
+   * 访谈。合并批里只要夹带任一非直聊部分保守不处理；没有触发消息无法判定
+   * 本轮边界时同样不处理；失败只 warn，不影响 run 结算。
+   */
+  async #maybeAutoFinishSetup(run: Run): Promise<void> {
+    if (run.status !== 'completed' || run.loopType !== 'turn') return;
+    if (run.botId === null || run.conversationId === null) return;
+    if (run.triggerReason !== 'direct') return;
+    if (run.triggerMessageIds.length === 0) return;
+    try {
+      const bot = await this.#deps.bots.get(run.botId);
+      if (bot === null || bot.status !== 'active') return;
+      if (bot.setupState !== 'interviewing' || bot.systemRole === 'butler') return;
+      if (!hasValidBotProfile(bot.profile)) return;
+      const conversation = await this.#deps.conversations.get(run.conversationId);
+      if (conversation === null || conversation.type !== 'direct') return;
+      const ownerPrincipalId = conversation.ownerPrincipalId ?? null;
+      // 合并批可能夹带其他来源（如与 relay / 事件合并）：只认整批都是 direct。
+      const storedParts = await this.#deps.runs.triggerPartsOf(run.id);
+      if (storedParts !== null && storedParts.some((part) => part.reason !== 'direct')) return;
+      let maxTriggerSeq: number | null = null;
+      for (const id of run.triggerMessageIds) {
+        const trigger = await this.#deps.messages.getById(id);
+        if (trigger === null) continue;
+        if (!isSetupAutoFinishTriggerMessage(trigger, ownerPrincipalId)) return;
+        if (maxTriggerSeq === null || trigger.seq > maxTriggerSeq) {
+          maxTriggerSeq = trigger.seq;
+        }
+      }
+      if (maxTriggerSeq === null) return;
+      const lastQuestionSeq = await this.#deps.messages.systemEventSeq(
+        run.conversationId,
+        SETUP_QUESTION_EVENT,
+        'last',
+      );
+      if (lastQuestionSeq !== null && lastQuestionSeq > maxTriggerSeq) return;
+      // 多主体部署：只认访谈实际开始的会话（首问卡落在本会话）。`bots.create` /
+      // `bots.update` 写出的有效 profile 在单用户桌面（owner 为空）仍可直接收口。
+      if (ownerPrincipalId !== null && lastQuestionSeq === null) return;
+      let hasVisibleReply = false;
+      for (const id of run.outputMessageIds) {
+        const message = await this.#deps.messages.getById(id);
+        if (message === null || message.senderType !== 'bot' || message.senderBotId !== run.botId) {
+          continue;
+        }
+        if (message.status === 'recalled') continue;
+        const content = message.content as { text?: unknown; interim?: unknown };
+        if (content.interim === true) continue;
+        if (typeof content.text === 'string' && content.text.trim().length > 0) {
+          hasVisibleReply = true;
+          break;
+        }
+      }
+      if (!hasVisibleReply) return;
+      const updated = await this.#deps.bots.finishSetup(run.botId);
+      this.#deps.publish('bot.updated', { bot: updated });
+      this.#deps.logger.info(
+        { runId: run.id, botId: run.botId },
+        'setup interview auto-finished after visible reply',
+      );
+    } catch (error) {
+      this.#deps.logger.warn(
+        {
+          runId: run.id,
+          botId: run.botId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'setup interview auto-finish failed',
+      );
+    }
   }
 
   async #latestRunId(conversationId: string, botId: string | null): Promise<string | null> {

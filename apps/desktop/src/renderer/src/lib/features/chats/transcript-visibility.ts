@@ -2,6 +2,7 @@ import type { Approval, Message } from '@kepcup/shared';
 // 相对导入：本模块被纯逻辑单测（desktop 项目）直接引入，那边没有 $lib 别名。
 import { hiddenFromTranscript } from '../approvals/ephemeral-approval';
 import { isVisibleWithChatDisplay, type ChatDisplayPrefs } from './chat-display';
+import { isEmptyTranscriptMessage } from './empty-message';
 import { isInterimMessage } from './run-status-mute';
 
 /**
@@ -53,6 +54,9 @@ export function isVisibleInTranscript(
   }
   // Task interim is a single status overlay (task card / status line), not bubbles.
   if (isInterimMessage(message)) return false;
+  // 空文本 Bot 消息（无正文、无附件、无文件卡、非语音、未撤回，如历史数据里残留的
+  // 空回答）：没有任何可渲染内容，不渲染消息容器，也不计入未读徽标。
+  if (isEmptyTranscriptMessage(message)) return false;
   // Retired: local change summary / diff / revert cards are not shown or kept in view.
   if (
     message.kind === 'card' &&

@@ -1,0 +1,93 @@
+/**
+ * `window.kepcup.platform.connectAccount` 的渲染层访问口（主进程
+ * `src/main/connect-account.ts` 实现）。token 永不出主进程：这里只拿到
+ * userId / displayName / avatarUrl / phoneMasked 等展示信息。
+ *
+ * 错误约定同 teamServers：主进程 reject 的 Error.message 是
+ * `JSON.stringify({ code, message, details?, retryAfterSec? })`；非 JSON 包装按
+ * 普通错误文本透出。
+ */
+
+export interface ConnectAccountUser {
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+  /** 服务端返回的脱敏手机号（如 `+86 138****0000`）；没有手机号身份时为 null。 */
+  phoneMasked: string | null;
+}
+
+export type ConnectAccountStatus =
+  { authenticated: false; user: null } | { authenticated: true; user: ConnectAccountUser };
+
+export interface ConnectSmsSendResult {
+  requestId: string;
+  expiresInSec: number;
+  resendAfterSec: number;
+}
+
+export interface ConnectLoginResult {
+  authenticated: true;
+  user: ConnectAccountUser;
+  isNewUser: boolean;
+}
+
+export interface ConnectAccountApi {
+  status(): Promise<ConnectAccountStatus>;
+  sendCode(input: { phone: string }): Promise<ConnectSmsSendResult>;
+  login(input: { phone: string; code: string; requestId?: string }): Promise<ConnectLoginResult>;
+  logout(): Promise<{ ok: true }>;
+}
+
+export interface ConnectAccountErrorInfo {
+  code: string | null;
+  message: string;
+  /** 限流建议等待秒数（429 `retryAfterSec`）；无则为 null。 */
+  retryAfterSec: number | null;
+}
+
+/** 平台方法是否可用（桌面 preload 提供；web 垫片没有）。 */
+export function getConnectAccountApi(): ConnectAccountApi | null {
+  if (typeof window === 'undefined') return null;
+  const platform = (window as unknown as { kepcup?: { platform?: { connectAccount?: unknown } } })
+    .kepcup?.platform;
+  const api = platform?.connectAccount;
+  if (api === null || api === undefined || typeof api !== 'object') return null;
+  const candidate = api as Record<string, unknown>;
+  const required = ['status', 'sendCode', 'login', 'logout'];
+  return required.every((name) => typeof candidate[name] === 'function')
+    ? (candidate as unknown as ConnectAccountApi)
+    : null;
+}
+
+function asPositiveNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return Math.ceil(value);
+  return null;
+}
+
+export function parseConnectAccountError(error: unknown): ConnectAccountErrorInfo {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed !== null && typeof parsed === 'object' && 'code' in parsed) {
+      const data = parsed as {
+        code?: unknown;
+        message?: unknown;
+        retryAfterSec?: unknown;
+        details?: unknown;
+      };
+      const details = data.details;
+      const detailRetry =
+        details !== null && typeof details === 'object'
+          ? asPositiveNumber((details as Record<string, unknown>).retryAfterSec)
+          : null;
+      return {
+        code: typeof data.code === 'string' ? data.code : null,
+        message: typeof data.message === 'string' && data.message !== '' ? data.message : raw,
+        retryAfterSec: asPositiveNumber(data.retryAfterSec) ?? detailRetry,
+      };
+    }
+  } catch {
+    // 非 JSON 包装（本地垫片抛的普通 Error 等）：原样透出文本。
+  }
+  return { code: null, message: raw, retryAfterSec: null };
+}

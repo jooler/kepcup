@@ -193,6 +193,13 @@ describe('BotPairView 顶部（D157 收尾：去掉旧的委托状态徽标）',
     expect(view).not.toContain('sidebar.botPairsActive');
     expect(view).not.toContain('isPairProcessing');
   });
+
+  it('挂载 ApprovalDock：配对会话里的待审批卡可在该视图就地确认/拒绝', () => {
+    expect(view).toContain(
+      "import ApprovalDock from '$lib/features/approvals/ApprovalDock.svelte';",
+    );
+    expect(view).toContain('<ApprovalDock {conversationId} />');
+  });
 });
 
 describe('formatPairTime', () => {

@@ -87,4 +87,14 @@ describe('DelegationDetailView 顶部（D157 收尾：去掉旧的委托状态�
     expect(view).toContain('data-testid="delegation-remote-result"');
     expect(view).toContain('data-testid="delegation-remote-error"');
   });
+
+  it('挂载 ApprovalDock 到配对会话 id：审批卡在委派详情里同样可确认/拒绝', () => {
+    expect(view).toContain(
+      "import ApprovalDock from '$lib/features/approvals/ApprovalDock.svelte';",
+    );
+    expect(view).toContain(
+      'const exchangeConversationId = $derived(delegation?.exchangeConversationId ?? null);',
+    );
+    expect(view).toContain('<ApprovalDock conversationId={exchangeConversationId} />');
+  });
 });

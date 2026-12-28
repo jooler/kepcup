@@ -8,6 +8,7 @@ import {
   type SourceId,
 } from '$lib/rpc/connections.svelte';
 import { isInterimMessage } from '../features/chats/run-status-mute';
+import { isEmptyTranscriptMessage } from '../features/chats/empty-message';
 import { isEphemeralApprovalCard } from '../features/approvals/ephemeral-approval';
 import { teamMessageArrival } from '../features/chats/unread';
 import { notifyTeamMessage } from '$lib/features/team/team-notify';
@@ -153,7 +154,13 @@ class TeamChatsState {
     const hash = serverHashOf(source);
     const slice = hash === null ? null : this.slices[hash];
     if (!slice) return;
-    if (isInterimMessage(message) || isEphemeralApprovalCard(message)) return;
+    if (
+      isInterimMessage(message) ||
+      isEphemeralApprovalCard(message) ||
+      isEmptyTranscriptMessage(message)
+    ) {
+      return;
+    }
     const display = messageVisibility.apply(source, conversationId, message);
     const row = slice.conversations.find((entry) => entry.id === conversationId);
     const previewable = isPreviewableMessage(display);

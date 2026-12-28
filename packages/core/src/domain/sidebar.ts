@@ -5,10 +5,13 @@ import {
   SIDEBAR_SECTION_NAME_MAX_CHARS,
   SIDEBAR_UNASSIGNED_ID,
   newId,
+  type SidebarBotGroup,
   type SidebarLayout,
   type SidebarSection,
+  unassignedBotGroup,
 } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
+import { isUniqueViolation } from '../data/sql-errors.js';
 import type { Clock } from '../infra/clock.js';
 import { placeItem } from '../board/positions.js';
 
@@ -23,8 +26,77 @@ interface SidebarSectionRow {
   name: string | null;
   position: number;
   collapsed: 0 | 1;
+  /** 0099 新增列：该命名分组的负责人 Bot id（未指定恒为 NULL）。 */
+  leader_bot_id?: string | null;
   created_at: number;
   updated_at: number;
+}
+
+interface BotLeaderRow {
+  id: string;
+  status: string;
+  system_role: string | null;
+  setup_state: string | null;
+}
+
+interface SidebarConversationRow {
+  type: string;
+  direct_bot_id: string | null;
+  read_only: 0 | 1;
+  owner_principal_id: string | null;
+}
+
+/**
+ * 批量查询 Bot 的左栏分组归属（单用户直聊：`type='direct'`、`read_only=0`、
+ * `owner_principal_id IS NULL` 的对话在 `conversation_sidebar.section_id`）。
+ * 无直聊 / 未指定 → 「未指定」；其他会话拖进分组不改变 Bot 归属。
+ * 返回值对每个请求的 botId 都有条目（缺省为未指定）。
+ */
+export async function queryBotGroups(
+  db: Database,
+  botIds: readonly string[],
+): Promise<Map<string, SidebarBotGroup>> {
+  const unique = [...new Set(botIds.filter((id) => id.length > 0))];
+  const groups = new Map<string, SidebarBotGroup>();
+  for (const id of unique) groups.set(id, unassignedBotGroup());
+  const filled = new Set<string>();
+  const CHUNK = 200;
+  for (let offset = 0; offset < unique.length; offset += CHUNK) {
+    const chunk = unique.slice(offset, offset + CHUNK);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = (await db
+      .prepare(
+        `select c.direct_bot_id as bot_id,
+                coalesce(cs.section_id, ?) as section_id,
+                ss.name as section_name,
+                ss.leader_bot_id as leader_bot_id
+           from conversations c
+           left join conversation_sidebar cs on cs.conversation_id = c.id
+           left join sidebar_sections ss on ss.id = coalesce(cs.section_id, ?)
+          where c.type = 'direct'
+            and c.read_only = 0
+            and c.owner_principal_id is null
+            and c.direct_bot_id in (${placeholders})
+          order by c.created_at asc, c.id asc`,
+      )
+      .all(SIDEBAR_UNASSIGNED_ID, SIDEBAR_UNASSIGNED_ID, ...chunk)) as Array<{
+      bot_id: string;
+      section_id: string;
+      section_name: string | null;
+      leader_bot_id: string | null;
+    }>;
+    for (const row of rows) {
+      if (row.bot_id === null || filled.has(row.bot_id)) continue;
+      filled.add(row.bot_id);
+      if (row.section_id === SIDEBAR_UNASSIGNED_ID) continue;
+      groups.set(row.bot_id, {
+        sectionId: row.section_id,
+        sectionName: row.section_name ?? null,
+        leaderBotId: row.leader_bot_id ?? null,
+      });
+    }
+  }
+  return groups;
 }
 
 interface ConversationSidebarRow {
@@ -65,7 +137,7 @@ export class SidebarService {
     private readonly clock: Clock,
   ) {}
 
-  /** 完整投影：分组目录、顺序、归属、折叠、置顶。 */
+  /** 完整投影：分组目录、顺序、归属、折叠、置顶、分组负责人。 */
   async layout(): Promise<SidebarLayout> {
     const sections = await this.#sections();
     const prefs = (await this.db
@@ -79,8 +151,17 @@ export class SidebarService {
       if (row.pinned === 1) pinned[row.conversation_id] = true;
     }
     const collapsed: Record<string, boolean> = {};
+    const leaders: Record<string, string> = {};
     for (const row of sections) {
       if (row.collapsed === 1) collapsed[row.id] = true;
+      if (
+        row.id !== SIDEBAR_UNASSIGNED_ID &&
+        row.name !== null &&
+        typeof row.leader_bot_id === 'string' &&
+        row.leader_bot_id.length > 0
+      ) {
+        leaders[row.id] = row.leader_bot_id;
+      }
     }
     return {
       sections: sections
@@ -90,7 +171,90 @@ export class SidebarService {
       assignments,
       collapsed,
       pinned,
+      leaders,
     };
+  }
+
+  /** 某个 Bot 的左栏分组归属与负责人（无直聊 / 未指定 → 「未指定」）。 */
+  async botGroup(botId: string): Promise<SidebarBotGroup> {
+    const groups = await queryBotGroups(this.db, [botId]);
+    return groups.get(botId) ?? unassignedBotGroup();
+  }
+
+  /** 批量查询 Bot 的左栏分组归属（`list_bots` / 成员名片等列表用）。 */
+  async botGroupsOf(botIds: readonly string[]): Promise<Map<string, SidebarBotGroup>> {
+    return await queryBotGroups(this.db, botIds);
+  }
+
+  /**
+   * 设置 / 取消 Bot 的分组负责人（负责人挂在左栏命名分组上）：
+   * - 开启：要求 Bot active、非管家、不在初始化访谈中、其单聊就在一个命名分组里；
+   *   同组已有负责人时直接替换（返回 replacedBotId）；一个 Bot 至多负责一组。
+   * - 关闭：清除该 Bot 任何分组的负责人标记。
+   */
+  async setBotLeader(
+    botId: string,
+    enabled: boolean,
+  ): Promise<{ layout: SidebarLayout; replacedBotId?: string }> {
+    const bot = (await this.db
+      .prepare('select id, status, system_role, setup_state from bots where id = ?')
+      .get(botId)) as BotLeaderRow | undefined;
+    if (bot === undefined) throw new AppError('NOT_FOUND', `员工 ${botId} 不存在`);
+    const now = this.clock.now();
+    if (!enabled) {
+      await this.db.transaction(async (tx) => {
+        await tx
+          .prepare(
+            'update sidebar_sections set leader_bot_id = null, updated_at = ? where leader_bot_id = ?',
+          )
+          .run(now, botId);
+      });
+      return { layout: await this.layout() };
+    }
+    if (bot.status !== 'active') {
+      throw new AppError('CONVERSATION_READ_ONLY', `员工 ${botId} 已删除`);
+    }
+    if (bot.system_role === 'butler') {
+      throw new AppError('INVALID_INPUT', '管家不能设为分组负责人');
+    }
+    if (bot.setup_state === 'interviewing') {
+      throw new AppError('INVALID_INPUT', '访谈尚未完成的员工不能设为分组负责人');
+    }
+    const group = await this.botGroup(botId);
+    if (group.sectionId === SIDEBAR_UNASSIGNED_ID || group.sectionName === null) {
+      throw new AppError('INVALID_INPUT', '「未指定」分组不能设负责人，请先把该员工移入一个分组');
+    }
+    let replacedBotId: string | undefined;
+    try {
+      await this.db.transaction(async (tx) => {
+        const section = (await tx
+          .prepare('select id, name, leader_bot_id from sidebar_sections where id = ?')
+          .get(group.sectionId)) as
+          { id: string; name: string | null; leader_bot_id?: string | null } | undefined;
+        if (section === undefined || section.name === null) {
+          throw new AppError('INVALID_INPUT', '目标分组不存在');
+        }
+        const current = section.leader_bot_id ?? null;
+        if (current === botId) return;
+        if (current !== null) replacedBotId = current;
+        // 一个 Bot 至多负责一组：清掉它在别组的历史标记（正常不会存在）。
+        await tx
+          .prepare(
+            'update sidebar_sections set leader_bot_id = null, updated_at = ? where leader_bot_id = ? and id <> ?',
+          )
+          .run(now, botId, group.sectionId);
+        await tx
+          .prepare('update sidebar_sections set leader_bot_id = ?, updated_at = ? where id = ?')
+          .run(botId, now, group.sectionId);
+      });
+    } catch (error) {
+      if (isUniqueViolation(error, this.db.dialect)) {
+        throw new AppError('ALREADY_EXISTS', '该分组已有负责人，请重试');
+      }
+      throw error;
+    }
+    const layout = await this.layout();
+    return replacedBotId !== undefined ? { layout, replacedBotId } : { layout };
   }
 
   /** 新建分组并排到最前；给了 conversationId 时同事务把会话移进去。 */
@@ -360,6 +524,28 @@ export class SidebarService {
   async #assign(conversationId: string, target: string, db: Database = this.db): Promise<void> {
     const existing = await this.#prefRow(conversationId, db);
     const now = this.clock.now();
+    // 负责人的私聊被移出所在分组 → 清该组负责人（不跟着跳组）；其他会话移动不影响。
+    const oldSection = existing?.section_id ?? SIDEBAR_UNASSIGNED_ID;
+    if (oldSection !== target) {
+      const conv = (await db
+        .prepare(
+          'select type, direct_bot_id, read_only, owner_principal_id from conversations where id = ?',
+        )
+        .get(conversationId)) as SidebarConversationRow | undefined;
+      if (
+        conv !== undefined &&
+        conv.type === 'direct' &&
+        conv.read_only === 0 &&
+        conv.owner_principal_id === null &&
+        conv.direct_bot_id !== null
+      ) {
+        await db
+          .prepare(
+            'update sidebar_sections set leader_bot_id = null, updated_at = ? where id = ? and leader_bot_id = ?',
+          )
+          .run(now, oldSection, conv.direct_bot_id);
+      }
+    }
     if (existing === null) {
       if (target === SIDEBAR_UNASSIGNED_ID) return;
       await db

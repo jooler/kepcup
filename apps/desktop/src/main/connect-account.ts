@@ -1,0 +1,655 @@
+import { randomUUID } from 'node:crypto';
+import {
+  chmod as fsChmod,
+  rename as fsRename,
+  unlink as fsUnlink,
+  writeFile as fsWriteFile,
+} from 'node:fs/promises';
+import type { SafeStorageLike } from './team-servers';
+
+/**
+ * KepCup Connect 账号（设置 → 个人资料 → KepCup Connect）：手机验证码登录 /
+ * 已有账号登录、首次手机号自动注册（由 Connect 后端 `POST /api/v1/auth/sms/verify`
+ * 完成），会话令牌只在主进程持有。
+ *
+ * - 网络请求由主进程代持（渲染层 CSP 不放宽 connect-src）。
+ * - token 经 safeStorage.encryptString 加密落 `<userData>/connect-account.json`
+ *   （0600 + 原子替换）；safeStorage 不可用时只在内存持有、不落盘，不做明文 / 自制
+ *   加密兜底。
+ * - token 永不出主进程：IPC 返回值只有 userId / displayName / avatarUrl /
+ *   phoneMasked 等展示信息，日志也只记录说明文本，绝不记录 token。
+ * - 错误约定同 team-servers：ipc invoke 失败 reject 的 `Error.message` 是
+ *   `JSON.stringify({ code, message, details?, retryAfterSec? })`；网络失败 /
+ *   超时分别映射为 `NETWORK_ERROR` / `NETWORK_TIMEOUT`。
+ *
+ * 本模块不 import electron：safeStorage / fetch / 设备信息 / 文件读写均经构造注入
+ * （测试用 fake），便于单测。
+ */
+
+export const DEFAULT_CONNECT_API_URL = 'http://localhost:8080';
+export const CONNECT_REQUEST_TIMEOUT_MS = 15_000;
+const CONNECT_STATE_VERSION = 1;
+
+export interface ConnectAccountDeps {
+  /** 状态文件完整路径（`<userData>/connect-account.json`）。 */
+  statePath(): string;
+  /** 读取状态文件；文件不存在返回 null（不抛）。 */
+  readFile(path: string): Promise<string | null>;
+  writeFile(path: string, contents: string): Promise<void>;
+  /** 删除状态文件（不存在不抛）。 */
+  removeFile(path: string): Promise<void>;
+  safeStorage: SafeStorageLike;
+  fetch: typeof fetch;
+  /**
+   * 设备信息（`POST /api/v1/auth/sms/verify` 的 `device` 字段）：主进程用
+   * `process.platform` / `os.hostname()` / `os.release()` / `app.getVersion()` 生成。
+   */
+  deviceInfo(): ConnectDeviceInfo;
+  /** 环境变量来源（默认 `process.env`）：`KEPCUP_CONNECT_API_URL` 覆盖 API base URL。 */
+  env?: Record<string, string | undefined>;
+  /** 主进程只允许 console.warn / console.error（BR-P13-008：无文案进程）。 */
+  log?(message: string, error?: unknown): void;
+  /** 请求超时（毫秒），默认 15s（测试可缩短）。 */
+  requestTimeoutMs?: number;
+}
+
+/** ipcMain.handle 的最小结构面（测试注入用）。 */
+export type IpcRegistrar = (
+  channel: string,
+  handler: (event: unknown, input: unknown) => unknown,
+) => void;
+
+export type ConnectDevicePlatform = 'macos' | 'windows' | 'linux' | 'unknown';
+
+export interface ConnectDeviceInfo {
+  platform: ConnectDevicePlatform;
+  deviceName: string;
+  deviceModel?: string | null;
+  osVersion?: string | null;
+  appVersion?: string | null;
+}
+
+/** 渲染层可见的 Connect 账号信息（不含任何令牌）。 */
+export interface ConnectPublicUser {
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+  /** 服务端返回的脱敏手机号（如 `+86 138****0000`）。 */
+  phoneMasked: string | null;
+}
+
+export type ConnectAccountStatus =
+  { authenticated: false; user: null } | { authenticated: true; user: ConnectPublicUser };
+
+export interface ConnectSmsSendResult {
+  requestId: string;
+  expiresInSec: number;
+  resendAfterSec: number;
+}
+
+export interface ConnectLoginResult {
+  authenticated: true;
+  user: ConnectPublicUser;
+  /** 手机号首次登录时服务端自动创建账号并返回 true。 */
+  isNewUser: boolean;
+}
+
+interface ConnectSession {
+  accessToken: string;
+  refreshToken: string;
+}
+
+interface ConnectTokenPair {
+  accessToken: string;
+  refreshToken: string;
+  isNewUser: boolean;
+  user: {
+    id: string;
+    displayName: string;
+    avatarUrl: string | null;
+  };
+}
+
+/** 错误约定（见文件头）：message 就是 JSON 载荷，渲染层直接 JSON.parse。 */
+export function connectRpcError(
+  code: string,
+  message: string,
+  extra?: { details?: unknown; retryAfterSec?: number },
+): Error {
+  const payload: Record<string, unknown> = { code, message };
+  if (extra?.details !== undefined && extra.details !== null) payload.details = extra.details;
+  if (extra?.retryAfterSec !== undefined) payload.retryAfterSec = extra.retryAfterSec;
+  const error = new Error(JSON.stringify(payload));
+  error.name = 'ConnectAccountError';
+  return error;
+}
+
+/** `process.platform` → Connect DeviceInfo.platform 枚举。 */
+export function mapConnectDevicePlatform(platform: string): ConnectDevicePlatform {
+  switch (platform) {
+    case 'darwin':
+      return 'macos';
+    case 'win32':
+      return 'windows';
+    case 'linux':
+      return 'linux';
+    default:
+      return 'unknown';
+  }
+}
+
+/**
+ * Connect API base URL 规范化：未设置 / 空串 → 默认 `http://localhost:8080`；
+ * 只允许 http / https（非法值抛可读错误）；去掉尾部斜杠。
+ */
+export function normalizeConnectApiUrl(raw: string | undefined): string {
+  const value = (raw ?? '').trim();
+  if (value === '') return DEFAULT_CONNECT_API_URL;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`KEPCUP_CONNECT_API_URL 不是合法 URL：${value}`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`KEPCUP_CONNECT_API_URL 只支持 http / https：${value}`);
+  }
+  const pathname = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${pathname}`;
+}
+
+/** 与 Connect 后端 `sms.MaskPhone` 一致的手机号脱敏（如 `+86 138****0000`）。 */
+export function maskConnectPhone(phone: string): string {
+  const p = phone.trim();
+  if (p.length < 5) return '****';
+  if (p.startsWith('+86') && p.length === 14) {
+    return `+86 ${p.slice(3, 6)}****${p.slice(10)}`;
+  }
+  const keep = p.length < 8 ? 1 : 3;
+  return `${p.slice(0, keep)}****${p.slice(-4)}`;
+}
+
+/**
+ * 状态文件落盘（0600 + 原子替换），与 `writeTeamServersState` 同一做法：内容
+ * 是 safeStorage 密文，权限面仍最小化为 owner-only。
+ */
+export async function writeConnectAccountState(path: string, contents: string): Promise<void> {
+  const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await fsWriteFile(temp, contents, { encoding: 'utf8', mode: 0o600 });
+    await fsChmod(temp, 0o600);
+    await fsRename(temp, path);
+  } catch (error) {
+    await fsUnlink(temp).catch(() => undefined);
+    throw error;
+  }
+}
+
+/** 删除状态文件（不存在视为成功）。 */
+export async function removeConnectAccountState(path: string): Promise<void> {
+  try {
+    await fsUnlink(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+}
+
+const E164_PATTERN = /^\+[1-9][0-9]{6,14}$/;
+const OTP_PATTERN = /^[0-9]{4,8}$/;
+
+function requireObject(input: unknown): Record<string, unknown> {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    throw connectRpcError('INVALID_INPUT', '参数不合法');
+  }
+  return input as Record<string, unknown>;
+}
+
+function parsePhone(input: unknown): string {
+  const obj = requireObject(input);
+  const raw = obj.phone;
+  if (typeof raw !== 'string') throw connectRpcError('INVALID_INPUT', '手机号不能为空');
+  const phone = raw.trim();
+  if (!E164_PATTERN.test(phone)) {
+    throw connectRpcError('INVALID_INPUT', '手机号格式不正确（需为 E.164，如 +8613800000000）');
+  }
+  return phone;
+}
+
+function parseLoginInput(input: unknown): { phone: string; code: string; requestId?: string } {
+  const obj = requireObject(input);
+  const phone = parsePhone(obj);
+  const rawCode = obj.code;
+  if (typeof rawCode !== 'string' || !OTP_PATTERN.test(rawCode.trim())) {
+    throw connectRpcError('INVALID_INPUT', '验证码格式不正确');
+  }
+  const code = rawCode.trim();
+  let requestId: string | undefined;
+  if (obj.requestId !== undefined && obj.requestId !== null) {
+    if (typeof obj.requestId !== 'string') {
+      throw connectRpcError('INVALID_INPUT', 'requestId 不合法');
+    }
+    const trimmed = obj.requestId.trim();
+    if (trimmed !== '') requestId = trimmed;
+  }
+  return requestId === undefined ? { phone, code } : { phone, code, requestId };
+}
+
+function parseRetryAfterHeader(headers: Headers | undefined): number | null {
+  if (headers === undefined) return null;
+  const raw = headers.get('retry-after');
+  if (raw === null) return null;
+  const value = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return value;
+}
+
+function extractRetryAfterSec(details: unknown, headers: Headers | undefined): number | null {
+  if (details !== null && typeof details === 'object' && !Array.isArray(details)) {
+    const candidate = (details as Record<string, unknown>).retryAfterSec;
+    if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
+      return Math.ceil(candidate);
+    }
+  }
+  return parseRetryAfterHeader(headers);
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+/**
+ * 解析 Connect 的 `TokenPairResponse`；字段不齐视为无效响应（不把残缺令牌当成功）。
+ */
+function parseTokenPair(body: unknown): ConnectTokenPair {
+  const obj = asRecord(body);
+  const user = asRecord(obj?.user);
+  const accessToken = obj?.accessToken;
+  const refreshToken = obj?.refreshToken;
+  const id = user?.id;
+  const displayName = user?.displayName;
+  if (
+    typeof accessToken !== 'string' ||
+    accessToken === '' ||
+    typeof refreshToken !== 'string' ||
+    refreshToken === '' ||
+    typeof id !== 'string' ||
+    id === '' ||
+    typeof displayName !== 'string'
+  ) {
+    throw connectRpcError('INVALID_RESPONSE', 'KepCup Connect 返回了不完整的登录响应');
+  }
+  const avatarUrl = typeof user?.avatarUrl === 'string' ? user.avatarUrl : null;
+  return {
+    accessToken,
+    refreshToken,
+    isNewUser: obj?.isNewUser === true,
+    user: { id, displayName, avatarUrl },
+  };
+}
+
+/** 解析 `/api/v1/me`：user + identities（取手机号身份上的 phoneMasked）。 */
+function parseMeResponse(body: unknown): ConnectPublicUser {
+  const obj = asRecord(body);
+  const user = asRecord(obj?.user);
+  const id = user?.id;
+  const displayName = user?.displayName;
+  if (typeof id !== 'string' || id === '' || typeof displayName !== 'string') {
+    throw connectRpcError('INVALID_RESPONSE', 'KepCup Connect 返回了不完整的账号信息');
+  }
+  let phoneMasked: string | null = null;
+  const identities = obj?.identities;
+  if (Array.isArray(identities)) {
+    for (const entry of identities) {
+      const identity = asRecord(entry);
+      if (
+        identity !== null &&
+        identity.provider === 'phone' &&
+        typeof identity.phoneMasked === 'string' &&
+        identity.phoneMasked !== ''
+      ) {
+        phoneMasked = identity.phoneMasked;
+        break;
+      }
+    }
+  }
+  return {
+    userId: id,
+    displayName,
+    avatarUrl: typeof user?.avatarUrl === 'string' ? user.avatarUrl : null,
+    phoneMasked,
+  };
+}
+
+export class ConnectAccount {
+  readonly #deps: ConnectAccountDeps;
+  #session: ConnectSession | null = null;
+  #loaded = false;
+
+  constructor(deps: ConnectAccountDeps) {
+    this.#deps = deps;
+  }
+
+  /** 注册 ipcMain handlers（channel：`platform:connectAccount:<verb>`）。 */
+  registerIpc(register: IpcRegistrar): void {
+    register('platform:connectAccount:status', () => this.status());
+    register('platform:connectAccount:sendCode', (_event, input) => this.sendCode(input));
+    register('platform:connectAccount:login', (_event, input) => this.login(input));
+    register('platform:connectAccount:logout', () => this.logout());
+  }
+
+  #baseUrl(): string {
+    const env = this.#deps.env ?? process.env;
+    try {
+      return normalizeConnectApiUrl(env.KEPCUP_CONNECT_API_URL);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error ?? '');
+      throw connectRpcError('INVALID_CONFIG', message);
+    }
+  }
+
+  #timeoutMs(): number {
+    return this.#deps.requestTimeoutMs ?? CONNECT_REQUEST_TIMEOUT_MS;
+  }
+
+  async #ensureLoaded(): Promise<void> {
+    if (this.#loaded) return;
+    this.#loaded = true;
+    let raw: string | null;
+    try {
+      raw = await this.#deps.readFile(this.#deps.statePath());
+    } catch (error) {
+      this.#deps.log?.('读取 Connect 会话文件失败，按未登录处理', error);
+      return;
+    }
+    if (raw === null || raw.trim() === '') return;
+    let parsed: Record<string, unknown> | null;
+    try {
+      parsed = asRecord(JSON.parse(raw));
+    } catch (error) {
+      this.#deps.log?.('Connect 会话文件内容无效，按未登录处理', error);
+      return;
+    }
+    const accessVault = parsed?.accessTokenVault;
+    const refreshVault = parsed?.refreshTokenVault;
+    if (typeof accessVault !== 'string' || typeof refreshVault !== 'string') return;
+    if (!this.#deps.safeStorage.isEncryptionAvailable()) {
+      this.#deps.log?.('safeStorage 不可用，忽略已落盘的 Connect 会话');
+      return;
+    }
+    try {
+      const accessToken = this.#deps.safeStorage.decryptString(Buffer.from(accessVault, 'base64'));
+      const refreshToken = this.#deps.safeStorage.decryptString(
+        Buffer.from(refreshVault, 'base64'),
+      );
+      if (accessToken !== '' && refreshToken !== '') {
+        this.#session = { accessToken, refreshToken };
+      }
+    } catch (error) {
+      this.#deps.log?.('解密 Connect 会话失败，按未登录处理', error);
+    }
+  }
+
+  async #persistSession(): Promise<void> {
+    const session = this.#session;
+    if (session === null) return;
+    if (!this.#deps.safeStorage.isEncryptionAvailable()) {
+      // DEV-143 口径：safeStorage 不可用时不落盘、仅内存持有，不写明文。
+      this.#deps.log?.('safeStorage 不可用，Connect 会话仅在内存持有');
+      return;
+    }
+    try {
+      const contents = JSON.stringify({
+        version: CONNECT_STATE_VERSION,
+        accessTokenVault: this.#deps.safeStorage
+          .encryptString(session.accessToken)
+          .toString('base64'),
+        refreshTokenVault: this.#deps.safeStorage
+          .encryptString(session.refreshToken)
+          .toString('base64'),
+      });
+      await this.#deps.writeFile(this.#deps.statePath(), contents);
+    } catch (error) {
+      this.#deps.log?.('保存 Connect 会话失败（本次仍在内存中有效）', error);
+    }
+  }
+
+  async #clearSession(): Promise<void> {
+    this.#session = null;
+    try {
+      await this.#deps.removeFile(this.#deps.statePath());
+    } catch (error) {
+      this.#deps.log?.('删除 Connect 会话文件失败', error);
+    }
+  }
+
+  async #rawFetch(baseUrl: string, path: string, init: RequestInit): Promise<Response> {
+    const url = `${baseUrl}${path}`;
+    try {
+      return await this.#deps.fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(this.#timeoutMs()),
+      });
+    } catch (error) {
+      const name = error instanceof Error ? error.name : '';
+      if (name === 'TimeoutError' || name === 'AbortError') {
+        throw connectRpcError(
+          'NETWORK_TIMEOUT',
+          `连接 KepCup Connect 服务超时（${baseUrl}，${Math.round(this.#timeoutMs() / 1000)} 秒）`,
+        );
+      }
+      const detail = error instanceof Error ? error.message : String(error ?? '');
+      this.#deps.log?.('Connect 请求失败', detail === '' ? undefined : detail);
+      throw connectRpcError(
+        'NETWORK_ERROR',
+        `无法连接 KepCup Connect 服务（${baseUrl}）${detail === '' ? '' : `：${detail}`}`,
+      );
+    }
+  }
+
+  async #readJson(res: Response): Promise<unknown> {
+    try {
+      return await res.json();
+    } catch {
+      throw connectRpcError('INVALID_RESPONSE', 'KepCup Connect 返回了无法解析的响应');
+    }
+  }
+
+  /** 把 Connect 错误体 `{ error: { code, message, requestId?, details? } }` 映射成 IPC 错误。 */
+  async #errorFromResponse(res: Response): Promise<Error> {
+    let body: unknown = null;
+    try {
+      body = await res.json();
+    } catch {
+      // 响应体不是 JSON 时保持为 null
+    }
+    const errorBody = asRecord(asRecord(body)?.error);
+    const code = errorBody?.code;
+    const message = errorBody?.message;
+    if (typeof code === 'string' && code !== '' && typeof message === 'string') {
+      const details = errorBody?.details;
+      const extra: { details?: unknown; retryAfterSec?: number } = {};
+      if (details !== undefined && details !== null) extra.details = details;
+      const retryAfterSec =
+        res.status === 429 || code === 'SMS_RESEND_TOO_SOON' || code === 'SMS_RATE_LIMITED'
+          ? extractRetryAfterSec(details, res.headers)
+          : null;
+      if (retryAfterSec !== null) extra.retryAfterSec = retryAfterSec;
+      return connectRpcError(code, message, extra);
+    }
+    return connectRpcError(`HTTP_${res.status}`, `KepCup Connect 服务返回 HTTP ${res.status}`);
+  }
+
+  #jsonHeaders(bearer?: string): Record<string, string> {
+    return {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      ...(bearer === undefined ? {} : { authorization: `Bearer ${bearer}` }),
+    };
+  }
+
+  /**
+   * 查询当前登录态（进入条目时调用）：有令牌先 `GET /api/v1/me`；401 时用
+   * refresh token 轮换（保存新令牌对）后再取 me；刷新失败 / 仍 401 清除会话回到
+   * 未登录。网络失败抛出可读错误（`NETWORK_ERROR` / `NETWORK_TIMEOUT`），保留
+   * 本地会话供下次重试。
+   */
+  async status(): Promise<ConnectAccountStatus> {
+    await this.#ensureLoaded();
+    if (this.#session === null) return { authenticated: false, user: null };
+    const base = this.#baseUrl();
+    const me = await this.#fetchMe(base, this.#session.accessToken);
+    if (me.ok) return { authenticated: true, user: me.user };
+    // #fetchMe 只把 401 作为结果返回，其余非 2xx 直接抛出。
+    const refreshed = await this.#refreshSession(base);
+    if (!refreshed) {
+      await this.#clearSession();
+      return { authenticated: false, user: null };
+    }
+    const session = this.#session;
+    if (session === null) {
+      await this.#clearSession();
+      return { authenticated: false, user: null };
+    }
+    const meAfterRefresh = await this.#fetchMe(base, session.accessToken);
+    if (meAfterRefresh.ok) return { authenticated: true, user: meAfterRefresh.user };
+    await this.#clearSession();
+    return { authenticated: false, user: null };
+  }
+
+  async #fetchMe(
+    baseUrl: string,
+    accessToken: string,
+  ): Promise<{ ok: true; user: ConnectPublicUser } | { ok: false; unauthorized: true }> {
+    const res = await this.#rawFetch(baseUrl, '/api/v1/me', {
+      method: 'GET',
+      headers: this.#jsonHeaders(accessToken),
+    });
+    if (res.status === 401) return { ok: false, unauthorized: true };
+    if (res.status !== 200) throw await this.#errorFromResponse(res);
+    const body = await this.#readJson(res);
+    return { ok: true, user: parseMeResponse(body) };
+  }
+
+  /**
+   * 用 refresh token 换新令牌对（Connect 每次轮换，旧 refresh token 重放会吊销
+   * 会话）。任何非 200 响应都视为刷新失败返回 false（由调用方清会话）；fetch
+   * 层的网络 / 超时错误向上抛（可读错误，避免短暂断网就把本地会话清掉）。
+   */
+  async #refreshSession(baseUrl: string): Promise<boolean> {
+    const session = this.#session;
+    if (session === null) return false;
+    const res = await this.#rawFetch(baseUrl, '/api/v1/auth/refresh', {
+      method: 'POST',
+      headers: this.#jsonHeaders(),
+      body: JSON.stringify({ refreshToken: session.refreshToken }),
+    });
+    if (res.status !== 200) return false;
+    let pair: ConnectTokenPair;
+    try {
+      pair = parseTokenPair(await this.#readJson(res));
+    } catch (error) {
+      this.#deps.log?.('刷新 Connect 会话响应无效', error instanceof Error ? error.message : error);
+      return false;
+    }
+    this.#session = { accessToken: pair.accessToken, refreshToken: pair.refreshToken };
+    await this.#persistSession();
+    return true;
+  }
+
+  /** 发送登录验证码（`POST /api/v1/auth/sms/send`，clientType=desktop，purpose=login）。 */
+  async sendCode(input: unknown): Promise<ConnectSmsSendResult> {
+    const phone = parsePhone(input);
+    const base = this.#baseUrl();
+    const res = await this.#rawFetch(base, '/api/v1/auth/sms/send', {
+      method: 'POST',
+      headers: this.#jsonHeaders(),
+      body: JSON.stringify({ phone, clientType: 'desktop', purpose: 'login' }),
+    });
+    if (res.status !== 200 && res.status !== 202) {
+      throw await this.#errorFromResponse(res);
+    }
+    const body = asRecord(await this.#readJson(res));
+    const requestId = body?.requestId;
+    const expiresInSec = body?.expiresInSec;
+    const resendAfterSec = body?.resendAfterSec;
+    if (
+      typeof requestId !== 'string' ||
+      requestId === '' ||
+      typeof expiresInSec !== 'number' ||
+      typeof resendAfterSec !== 'number'
+    ) {
+      throw connectRpcError('INVALID_RESPONSE', 'KepCup Connect 返回了不完整的验证码响应');
+    }
+    return { requestId, expiresInSec, resendAfterSec };
+  }
+
+  /**
+   * 校验验证码并登录（不存在则创建账号后登录）：保存轮换得到的令牌对后取
+   * `/api/v1/me` 组装展示信息；`/me` 失败不影响已完成的登录（用手机号脱敏兜底）。
+   */
+  async login(input: unknown): Promise<ConnectLoginResult> {
+    const { phone, code, requestId } = parseLoginInput(input);
+    const base = this.#baseUrl();
+    const payload: Record<string, unknown> = {
+      phone,
+      code,
+      device: this.#deps.deviceInfo(),
+    };
+    if (requestId !== undefined) payload.requestId = requestId;
+    const res = await this.#rawFetch(base, '/api/v1/auth/sms/verify', {
+      method: 'POST',
+      headers: this.#jsonHeaders(),
+      body: JSON.stringify(payload),
+    });
+    if (res.status !== 200) throw await this.#errorFromResponse(res);
+    const pair = parseTokenPair(await this.#readJson(res));
+    this.#session = { accessToken: pair.accessToken, refreshToken: pair.refreshToken };
+    await this.#persistSession();
+
+    let user: ConnectPublicUser = {
+      userId: pair.user.id,
+      displayName: pair.user.displayName,
+      avatarUrl: pair.user.avatarUrl,
+      phoneMasked: maskConnectPhone(phone),
+    };
+    try {
+      const me = await this.#fetchMe(base, pair.accessToken);
+      if (me.ok) user = me.user;
+    } catch (error) {
+      // 登录已成功（令牌已保存），/me 只用于补全脱敏手机号等展示信息。
+      this.#deps.log?.(
+        '登录后获取 Connect 账号信息失败，使用登录响应兜底',
+        error instanceof Error ? error.message : error,
+      );
+    }
+    return { authenticated: true, user, isNewUser: pair.isNewUser };
+  }
+
+  /**
+   * 退出登录：通知服务端吊销会话（`POST /api/v1/auth/logout`，带 refreshToken /
+   * Bearer），无论服务端结果如何都清本地会话与落盘文件。
+   */
+  async logout(): Promise<{ ok: true }> {
+    await this.#ensureLoaded();
+    const session = this.#session;
+    if (session !== null) {
+      try {
+        const base = this.#baseUrl();
+        await this.#rawFetch(base, '/api/v1/auth/logout', {
+          method: 'POST',
+          headers: this.#jsonHeaders(session.accessToken),
+          body: JSON.stringify({ refreshToken: session.refreshToken }),
+        });
+      } catch (error) {
+        this.#deps.log?.(
+          'Connect 服务端登出请求失败（仍清理本地会话）',
+          error instanceof Error ? error.message : error,
+        );
+      }
+    }
+    await this.#clearSession();
+    return { ok: true };
+  }
+}

@@ -22,6 +22,10 @@ const h = vi.hoisted(() => ({
   busy: false,
   draftForbidden: false,
   updateError: null as (Error & { code?: string }) | null,
+  /** 模拟真实 core：update / send 校验 baseVersion，不一致回 DRAFT_STALE。 */
+  enforceVersion: false,
+  /** 下一次 collab.draft.update 在写入（推进版本）之后延迟回应，模拟在途推送。 */
+  updateGate: null as Promise<void> | null,
   composer: {
     hasContent: false,
     dirtyNow: false,
@@ -77,14 +81,36 @@ vi.mock('$lib/rpc/client.svelte', () => ({
           }
           throw error;
         }
+        if (h.enforceVersion && input?.baseVersion !== h.draft.version) {
+          const error = new Error('stale') as Error & { code: string };
+          error.code = 'DRAFT_STALE';
+          throw error;
+        }
         h.draft = {
           ...h.draft,
           doc: input?.doc as CollabDraft['doc'],
           version: h.draft.version + 1,
         };
+        if (h.updateGate !== null) {
+          const gate = h.updateGate;
+          h.updateGate = null;
+          await gate;
+        }
         return { version: h.draft.version, updatedAt: 1 };
       }
       if (method === 'collab.draft.send') {
+        if (h.enforceVersion && input?.baseVersion !== h.draft.version) {
+          const error = new Error('stale') as Error & { code: string };
+          error.code = 'DRAFT_STALE';
+          throw error;
+        }
+        if (h.enforceVersion) {
+          h.draft = {
+            ...h.draft,
+            doc: { type: 'doc', content: [{ type: 'paragraph' }] },
+            version: 0,
+          };
+        }
         return { message: {}, runId: null };
       }
       return { ok: true };
@@ -138,6 +164,8 @@ beforeEach(() => {
   h.lease = null;
   h.busy = false;
   h.draftForbidden = false;
+  h.enforceVersion = false;
+  h.updateGate = null;
   h.composer.hasContent = false;
   h.composer.dirtyNow = false;
   h.composer.localVersion = 0;
@@ -563,6 +591,178 @@ describe('shared draft store', () => {
     expect(calls('collab.draft.send')).toHaveLength(1);
     expect(sharedDraft.state).toBe('no-owner');
     expect(h.composer.cleared).toContain('conv-1');
+  });
+
+  it('发送前补推与在途防抖推送串行化，不会触发 DRAFT_STALE 把旧正文回填编辑器', async () => {
+    h.enforceVersion = true;
+    await sharedDraft.enter('conv-1', Symbol('composer'));
+    h.calls.length = 0;
+    h.composer.applied.length = 0;
+    h.composer.cleared.length = 0;
+    const helloDoc = {
+      type: 'doc' as const,
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hello' }] }],
+    };
+    const emptyDoc = { type: 'doc' as const, content: [{ type: 'paragraph' }] };
+    h.composer.localDoc = emptyDoc;
+    let release!: () => void;
+    h.updateGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    // 键入后的防抖推送已经发出（在途，版本已写但响应未回）。
+    sharedDraft.noteLocalChange({ doc: helloDoc, mentions: [], replyTo: null, attachments: [] });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(calls('collab.draft.update')).toHaveLength(1);
+
+    // 按 Enter：编辑器先清空，随后 sharedDraft.send 补推空草稿。
+    sharedDraft.noteLocalChange({ doc: emptyDoc, mentions: [], replyTo: null, attachments: [] });
+    const sending = sharedDraft.send({ conversationId: 'conv-1', text: 'hello' });
+    release();
+    expect(await sending).toEqual({ ok: true });
+
+    const updates = calls('collab.draft.update');
+    expect(updates).toHaveLength(2);
+    // 第二次补推排在在途推送之后，用推进后的 baseVersion（1）而不是旧版本。
+    expect(updates[1]?.input).toMatchObject({ baseVersion: 1, doc: emptyDoc });
+    // 旧正文绝不能被 #load 回填编辑器；清空收尾照常执行。
+    expect(h.composer.applied).toHaveLength(0);
+    expect(h.composer.cleared).toContain('conv-1');
+    expect(sharedDraft.clearedRevision).toBe(sharedDraft.revision);
+    expect(sharedDraft.clearedConversationId).toBe('conv-1');
+    expect(sharedDraft.doc).toEqual(emptyDoc);
+  });
+
+  it('发送中预推送遇到 DRAFT_STALE：只对齐版本/租约并继续发送，不把服务端旧草稿回填编辑器', async () => {
+    h.enforceVersion = true;
+    await sharedDraft.enter('conv-1', Symbol('composer'));
+    h.calls.length = 0;
+    h.composer.applied.length = 0;
+    h.composer.cleared.length = 0;
+    // 另一处把服务端草稿推进到 v1（仍是发送前的旧正文）。
+    h.draft = {
+      ...h.draft,
+      version: 1,
+      doc: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hello' }] }],
+      },
+    };
+    const emptyDoc = { type: 'doc' as const, content: [{ type: 'paragraph' }] };
+    h.composer.localDoc = emptyDoc;
+    sharedDraft.noteLocalChange({ doc: emptyDoc, mentions: [], replyTo: null, attachments: [] });
+
+    expect(await sharedDraft.send({ conversationId: 'conv-1', text: 'hello' })).toEqual({
+      ok: true,
+    });
+    expect(h.composer.applied).toHaveLength(0);
+    expect(calls('collab.draft.send')[0]?.input).toMatchObject({ baseVersion: 1 });
+    expect(h.composer.cleared).toContain('conv-1');
+    expect(sharedDraft.doc).toEqual(emptyDoc);
+  });
+
+  it('发送清空后迟到的 draftChanged 旧广播不会把已发送正文灌回', async () => {
+    await sharedDraft.enter('conv-1', Symbol('composer'));
+    h.composer.applied.length = 0;
+    expect(await sharedDraft.send({ conversationId: 'conv-1', text: 'hello' })).toEqual({
+      ok: true,
+    });
+    expect(sharedDraft.state).toBe('no-owner');
+    const revision = sharedDraft.revision;
+    h.handlers.get('collab.draftChanged')?.({
+      conversationId: 'conv-1',
+      draft: {
+        ...h.draft,
+        version: 9,
+        doc: {
+          type: 'doc',
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hello' }] }],
+        },
+      },
+    });
+    expect(h.composer.applied).toHaveLength(0);
+    expect(sharedDraft.revision).toBe(revision);
+  });
+
+  it('前一次推送长时间不回包时不无限阻塞发送补推，且迟到响应不会回填或改状态', async () => {
+    h.enforceVersion = true;
+    await sharedDraft.enter('conv-1', Symbol('composer'));
+    h.calls.length = 0;
+    h.composer.applied.length = 0;
+    h.composer.cleared.length = 0;
+    const helloDoc = {
+      type: 'doc' as const,
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hello' }] }],
+    };
+    const emptyDoc = { type: 'doc' as const, content: [{ type: 'paragraph' }] };
+    h.composer.localDoc = emptyDoc;
+    // 第一次 update 写入推进后永不回包（连接假死）。
+    h.updateGate = new Promise<void>(() => undefined);
+
+    sharedDraft.noteLocalChange({ doc: helloDoc, mentions: [], replyTo: null, attachments: [] });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(calls('collab.draft.update')).toHaveLength(1);
+
+    sharedDraft.noteLocalChange({ doc: emptyDoc, mentions: [], replyTo: null, attachments: [] });
+    const sending = sharedDraft.send({ conversationId: 'conv-1', text: 'hello' });
+    // 等待超时后不再等前一次；第二次 update 拿旧 version 被拒 → #load 对齐版本
+    // 并继续发送（发送中不回填旧草稿）。
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await sending).toEqual({ ok: true });
+    expect(calls('collab.draft.update')).toHaveLength(2);
+    expect(h.composer.applied).toHaveLength(0);
+    expect(h.composer.cleared).toContain('conv-1');
+    expect(sharedDraft.state).toBe('no-owner');
+    expect(sharedDraft.doc).toEqual(emptyDoc);
+  });
+
+  it('切会话后丢弃旧的推送排队：新会话推送不被旧会话挂起请求阻塞', async () => {
+    await sharedDraft.enter('conv-1', Symbol('composer-1'));
+    h.updateGate = new Promise<void>(() => undefined);
+    sharedDraft.noteLocalChange({
+      doc: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'a' }] }],
+      },
+      mentions: [],
+      replyTo: null,
+      attachments: [],
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(calls('collab.draft.update')).toHaveLength(1);
+
+    await sharedDraft.enter('conv-2', Symbol('composer-2'));
+    h.calls.length = 0;
+    sharedDraft.noteLocalChange({
+      doc: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'b' }] }],
+      },
+      mentions: [],
+      replyTo: null,
+      attachments: [],
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(calls('collab.draft.update')).toHaveLength(1);
+    expect(calls('collab.draft.update')[0]?.input).toMatchObject({ conversationId: 'conv-2' });
+  });
+
+  it('发送清空后出现本地新输入时作废旧「权威清空」标记', async () => {
+    await sharedDraft.enter('conv-1', Symbol('composer'));
+    expect(await sharedDraft.send({ conversationId: 'conv-1', text: 'hello' })).toEqual({
+      ok: true,
+    });
+    expect(sharedDraft.clearedConversationId).toBe('conv-1');
+    sharedDraft.noteLocalChange({
+      doc: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'next' }] }],
+      },
+      mentions: [],
+      replyTo: null,
+      attachments: [],
+    });
+    expect(sharedDraft.clearedConversationId).toBeNull();
   });
 
   it('FORBIDDEN draft RPCs stay local-only: no retries and remote draft events never applied', async () => {

@@ -1,6 +1,6 @@
 # KepCup Cloud Portal
 
-连接 **KepCup Cloud 用户门户**（portal，`/api/portal/*`）的插件：支持在同一个插件里添加**多个账号**（每个账号 = 一条门户 API Key），分别绑定给不同 Bot；覆盖用户门户 **86 个可勾选 API 端点**（6 大类 / 14 小类）。API Key 只保存在本机密钥库，经环境变量注入工具进程，任何工具输出与错误消息都不回显 Key。
+连接 **KepCup Cloud 用户门户**（portal，`/api/portal/*`）的插件：支持在同一个插件里添加**多个账号**（每个账号 = 一条门户 API Key），分别绑定给不同 Bot；覆盖用户门户 **90 个可勾选 API 端点**（6 大类 / 14 小类）。API Key 只保存在本机密钥库，经环境变量注入工具进程，任何工具输出与错误消息都不回显 Key。
 
 - 一条账号 = 一个门户用户创建的 API Key（`kcp_portal_` 开头）；服务地址固定为 `https://portal.inkcop.com`（不提供账号配置，如需变更随插件更新）；
 - 端点目录内置在插件里（由仓库 `api-key-catalog.ts` 与 `openapi.yaml` 生成，与平台保持一致），不依赖运行时拉目录；
@@ -34,20 +34,28 @@
 | `read_endpoint` | 只读（免确认） | 调用只读（GET）端点：`endpoint_id` + `path_params` + `query` |
 | `call_endpoint` | 写操作（每次确认） | 调用写端点（POST / PUT / PATCH / DELETE）：`endpoint_id` + `path_params` + `query` + `body` + 可选 `idempotency_key`；自动生成并携带 `Idempotency-Key` |
 
-工具数量固定为 6（156 个端点不逐个建工具），端点能力通过内置目录完整覆盖；两插件（Console / Portal）完全同构。
+工具数量固定为 6（161 个端点不逐个建工具），端点能力通过内置目录完整覆盖；两插件（Console / Portal）完全同构。
 
-### 覆盖的端点（86 个可勾选端点，按大类）
+### 覆盖的端点（90 个可勾选端点，按大类）
 
 | 大类 | 小类（端点数） |
 |---|---|
 | `org` 组织与成员 | `org-read` 组织查询（7）、`org-write` 组织设置与成员管理（14）、`org-lifecycle` 注销与隐私合规（8）、`org-audit-export` 审计查询与数据导出（5） |
 | `billing` 计费与订单 | `plans` 套餐与价格（1）、`subscriptions` 订阅管理（5）、`orders` 订单与支付（10）、`invoices` 发票与账单（4） |
-| `deployments` 部署与运维 | `deployment-read` 部署查询与诊断（9）、`deployment-write` 部署生命周期与运维动作（6） |
+| `deployments` 部署与运维 | `deployment-read` 部署查询与诊断（11）、`deployment-write` 部署生命周期与运维动作（8） |
 | `retention` 保留与恢复 | `retention-read` 快照与保留查询（2）、`retention-write` 保留购买、恢复与彻底删除（7） |
 | `support` 支持工单 | `support` 支持工单（5） |
 | `notifications` 通知 | `notifications` 站内通知（3） |
 
 精确清单以插件内置目录（`search_endpoints`）为准，逐端点与 `apps/cloud/packages/contracts/src/api-key-catalog.ts` 对齐（有测试对账）。
+
+**私有部署（自托管）授权**（0.1.1 起，均属 `deployments` 大类）：
+
+- `GET /api/portal/deployments/{deploymentId}/self-host`（`deployment-read`）：自托管授权资格与机器码状态（是否可生成 license 及可读原因）；
+- `GET /api/portal/team-server/releases/latest`（`deployment-read`）：最新版 team-server Linux 发行产物信息（更新源 manifestUrl，供私有部署下载安装）；
+- `POST /api/portal/deployments/{deploymentId}/self-host/machine-code`（`deployment-write`）：提交并绑定 team-server 机器码（同码重复提交幂等；已绑定其他码 `409 MACHINE_CODE_ALREADY_BOUND`；被占用 `409 MACHINE_CODE_IN_USE`）；
+- `POST /api/portal/deployments/{deploymentId}/self-host/license/generate`（`deployment-write`）：按当前订阅资格生成 / 重签自托管 license（已有匹配 active license 时复用），返回后可用 `GET /api/portal/deployments/{deploymentId}/license/download` 下载 `.lic`；
+- 下单（`POST /api/portal/orgs/{orgId}/orders`，`CreateOrderRequest` 新增字段）：`deploymentMode`（`managed` 默认 / `self_host` 私有部署，不创建云资源）与 `machineCode`（self_host 购买时可选提交的机器码）。
 
 **不包含**：API Key 管理与目录端点（`/api/portal/api-keys*`、`/api/portal/api-key-catalog`，仅交互式会话可调）、认证类端点（登录 / 注册 / 邮箱验证 / MFA 等）、支付回调与运行时路由（平台目录已排除，无法用 API Key 勾选或调用）。
 
@@ -83,7 +91,7 @@ node --test test/catalog.test.js test/lib.test.js test/integration.test.js   # �
 ```sh
 node packages/app-validator/dist/cli.js validate plugins/mcp-kepcup-cloud-portal
 node packages/app-validator/dist/cli.js pack plugins/mcp-kepcup-cloud-portal \
-  --out plugins/mcp-kepcup-cloud-portal/dist/kepcup-cloud-portal-0.1.0.kepcup
+  --out plugins/mcp-kepcup-cloud-portal/dist/kepcup-cloud-portal-0.1.1.kepcup
 ```
 
 本地安装：KepCup → 扩展中心 → 从本地文件安装 → 选择 `.kepcup`（本地开发者包会有「未审核」提示）。

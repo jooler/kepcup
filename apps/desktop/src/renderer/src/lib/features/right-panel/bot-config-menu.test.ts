@@ -19,6 +19,7 @@ const ALL_DETAIL_ROWS: BotConfigDetailRow[] = [
   'network',
   'browser',
   'access',
+  'groupLeader',
   'remove',
 ];
 
@@ -64,6 +65,13 @@ describe('配置 tab 菜单结构（bot-config-menu）', () => {
     ]);
     expect(visibleBotConfigDetailRows(other, { inkcopEnabled: false, deletable: false })).toEqual(
       [],
+    );
+  });
+
+  it('安全与授权分组只保留分组负责人开关，不再有分类编辑行', () => {
+    const security = BOT_CONFIG_DETAIL_GROUPS.find((group) => group.id === 'security')!;
+    expect(visibleBotConfigDetailRows(security, { inkcopEnabled: false, deletable: true })).toEqual(
+      ['network', 'browser', 'access', 'groupLeader'],
     );
   });
 });

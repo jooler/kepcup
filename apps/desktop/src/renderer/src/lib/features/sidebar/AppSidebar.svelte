@@ -29,6 +29,7 @@
     MonitorSmartphone,
     Server,
     ShieldAlert,
+    Crown,
     Globe,
     FileUp,
     Moon,
@@ -83,6 +84,7 @@
   import UserAvatar from '$lib/avatars/UserAvatar.svelte';
   import { activeTaskBadgePaint } from './active-task-badge';
   import { pendingCardCountLabel } from './pending-card-badge';
+  import { groupLeaderBadgePlacement, isConversationGroupLeader } from './group-leader-badge';
   import SidebarUpdateButton from './SidebarUpdateButton.svelte';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import * as Sidebar from '$lib/components/ui/sidebar';
@@ -1175,6 +1177,20 @@
   {/if}
 {/snippet}
 
+<!-- 分组负责人徽标（头像右上角；与待确认权限卡片同时出现时让到其左侧）。
+     只用非交互 span（不嵌 button，点它仍触发外层行按钮）。 -->
+{#snippet groupLeaderBadge(positionClass: string)}
+  <span
+    class="absolute {positionClass} z-10 inline-flex size-4 items-center justify-center rounded-full border border-amber-500 bg-amber-400 text-amber-950 shadow-sm ring-2 ring-sidebar"
+    role="img"
+    title={t('sidebar.groupLeaderBadgeTitle')}
+    aria-label={t('sidebar.groupLeaderBadge')}
+    data-testid="group-leader-badge"
+  >
+    <Crown size={10} strokeWidth={2.5} aria-hidden="true" />
+  </span>
+{/snippet}
+
 <!-- 待确认权限卡片（头像右上角）：区别于第二行 meta 的小圆点与右上角任务 chip，
      做成带琥珀底色 / 描边 / ShieldAlert 图标的紧凑卡片，一眼可认作待审批；
      只用非交互 span（不嵌 button，点它仍触发外层行按钮）。positionClass 由调用方给
@@ -1295,6 +1311,11 @@
       ? null
       : (conversation.bot?.id ?? conversation.directBotId ?? null)}
   {@const activeTaskCount = taskBotId === null ? 0 : botActiveTasks.countFor(taskBotId)}
+  {@const leaderBadge = groupLeaderBadgePlacement({
+    expanded: true,
+    hasPendingCard: pendingCount > 0,
+    groupLeader: isConversationGroupLeader(sidebarSections.state, conversation),
+  })}
   <Sidebar.MenuItem>
     <!-- relative：任务徽标在 MenuButton 之外绝对定位（<button> 不能嵌 <button>）。
          app-no-drag：整栏是窗口拖拽区（见 Sidebar.Root），这层带 oncontextmenu，
@@ -1325,6 +1346,9 @@
           {@render conversationAvatar(conversation)}
           {#if pendingCount > 0}
             {@render pendingPermissionCard(pendingCount, '-top-px -right-px')}
+          {/if}
+          {#if leaderBadge.visible}
+            {@render groupLeaderBadge(leaderBadge.positionClass)}
           {/if}
         </span>
         <span class="grid min-w-0 flex-1 gap-0.5 text-left leading-tight">
@@ -1662,6 +1686,11 @@
                 <Sidebar.Menu class="items-center">
                   {#each group.conversations as conversation (conversation.id)}
                     {@const pendingCount = permissions.pendingCountOf(conversation.id)}
+                    {@const leaderBadge = groupLeaderBadgePlacement({
+                      expanded: false,
+                      hasPendingCard: pendingCount > 0,
+                      groupLeader: isConversationGroupLeader(sidebarSections.state, conversation),
+                    })}
                     <Sidebar.MenuItem class="w-auto">
                       <Tooltip.Root>
                         <Tooltip.Trigger
@@ -1706,6 +1735,9 @@
                             >
                               {conversation.unreadCount}
                             </span>
+                          {/if}
+                          {#if leaderBadge.visible}
+                            {@render groupLeaderBadge(leaderBadge.positionClass)}
                           {/if}
                         </Tooltip.Trigger>
                         <!-- 套件浮层基类是 inline-flex（横排）：这里改列方向，

@@ -104,6 +104,7 @@ import type { RpcMethodSpec, RpcServerHandle } from './rpc/server.js';
 import { SettingsService } from './domain/settings.js';
 import { SecretsService } from './domain/secrets.js';
 import { BotsService } from './domain/bots.js';
+import { isBotDiscoverable } from './domain/bot-readiness.js';
 import { BotAvatarService } from './domain/avatars.js';
 import { UserProfileAvatarService } from './domain/user-profile.js';
 import { BotTemplateService } from './domain/bot-templates.js';
@@ -216,6 +217,7 @@ import { ImForwarder } from './im/forwarder.js';
 import { createImRoutingAdapter } from './im/routing-adapter.js';
 import { ChannelRoutingService } from './routing/service.js';
 import { HandoverHost } from './dispatch/handover.js';
+import type { GroupLeaderLifecycle } from './dispatch/group-leader.js';
 import { SettingsCatalogHost } from './settings/host.js';
 import { applyBotProfileUpdate, createPermissionEffects } from './settings/bot-profile-update.js';
 import { SettingsWriteLock } from './settings/write-lock.js';
@@ -969,6 +971,12 @@ export interface CoreServices {
   pushPlatformStateTo(server: RpcServerHandle): void;
   /** P12: re-probes the enhanced backend for the skills verdict cache. */
   refreshEnhancedAvailability: () => void;
+  /**
+   * Test seam (`__KEPCUP_TEST_HOOKS__` builds only): resolves once all queued
+   * sidebar-roster signature recomputations (and their
+   * `platform.localBotsChanged` emissions) have settled; absent in packaged builds.
+   */
+  sidebarRosterSignatureSettled?: () => Promise<void>;
   close(): Promise<void>;
 }
 
@@ -2236,6 +2244,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       ...(parseReflectionDebounceMs(env) !== undefined
         ? { reflectionDebounceMs: parseReflectionDebounceMs(env) }
         : {}),
+      // 团队多成员部署（主体目录在场）：记忆写入校验按主体过滤可访问对话。
+      ...(options.principals !== undefined ? { principalScoped: true } : {}),
       // P10 commitment linkage rides the internal event bus (start-types.ts).
       publish: (event, payload) => events.emit(event as never, payload as never),
     });
@@ -2632,6 +2642,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     let todoService: TodoService | null = null;
     let boardService: BoardService | null = null;
     let lifecycleForBoard: { deleteConversation(id: string): Promise<void> } | null = null;
+    // 分组负责人跨成员操作（删除成员）：lifecycle 晚绑定（orchestrator 先构造）。
+    const groupLeaderLifecycleRef: { current: GroupLeaderLifecycle | undefined } = {
+      current: undefined,
+    };
     const todoFacade: OrchestratorTodoFacade = {
       titleOf: async (todoId) => (await todoService?.titleOf(todoId)) ?? null,
       settleDelivered: async (todoRunId, resultMessageId) => {
@@ -3405,6 +3419,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       bots,
       conversations,
       projects,
+      sidebar,
       delegations,
       messages,
       attachments,
@@ -3429,6 +3444,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       // D140-3：task / once 网络放行的 run 终态清理。
       taint,
       workdirs: workdirRuntime,
+      lifecycle: () => groupLeaderLifecycleRef.current,
       worktrees,
       sandbox,
       clock,
@@ -4655,6 +4671,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       memory,
       clock,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      ...(options.principals !== undefined ? { principalScoped: true } : {}),
       skills,
       sandbox,
       paths,
@@ -4676,6 +4693,10 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     });
 
     lifecycleForBoard = lifecycle;
+    groupLeaderLifecycleRef.current = {
+      deleteBot: (botId) => lifecycle.deleteBot(botId),
+      projectConversationIdsOf: (botId) => lifecycle.projectConversationIdsOf(botId),
+    };
     await jobs.resetRunningToPending();
     // Provider limits apply before recovery launches anything (re-queued
     // tasks, wake runs — D75 审查 LOW-5).
@@ -5122,8 +5143,68 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     events.on('bot.updated', () => events.emit('share.targets.changed', { reason: 'bot' }));
     events.on('bot.deleted', () => events.emit('share.targets.changed', { reason: 'bot' }));
     // 跨实例委派：本机 Bot 名册变动时通知主进程防抖重报（team.bots.localBots.report）。
-    events.on('bot.updated', () => events.emit('platform.localBotsChanged', {}));
-    events.on('bot.deleted', () => events.emit('platform.localBotsChanged', {}));
+    // 本机名册名片带左栏分组名（`group`，来自 Bot 单聊所在会话的归属与分组名）：
+    // 只有进入名册的 active 可发现 Bot 的集合 / 分组归属 / 分组名变化才会改变名册。
+    // `bot.updated` / `bot.deleted` 与 `sidebar.changed` 全部走同一条串行签名刷新链：
+    // 每条触发都先重算签名并更新 `lastSidebarRosterSignature`，只有名册实际变化才发
+    // 事件——`bot.updated` 后紧接着的置顶 / 折叠 / 负责人 / 空分组重命名不会再多发一次，
+    // 删除 Bot 时 `bot.deleted` 与随后的 `sidebar.changed` 也只发一次。
+    // 重算串行排队（每次读取当时的 DB 快照，天然 latest-wins）；主进程侧另有
+    // 500ms 防抖与快照指纹去重。
+    let lastSidebarRosterSignature: string | null = null;
+    let sidebarRosterSignatureChain: Promise<void> = Promise.resolve();
+    // 基线完成前到达的真实变化先记下，基线落地后由排队的 emit 任务补发一次
+    // （避免基线读到已变化的快照后把首次真实事件当成「与基线相同」吞掉）。
+    let sidebarRosterBaselineReady = false;
+    let sidebarRosterPendingEmit = false;
+    const refreshSidebarRosterSignature = (emit: boolean): void => {
+      if (emit && !sidebarRosterBaselineReady) sidebarRosterPendingEmit = true;
+      sidebarRosterSignatureChain = sidebarRosterSignatureChain
+        .then(async () => {
+          const domain = services.domain;
+          if (domain === null) return;
+          const active = (await domain.bots.listActive()).filter((bot) => isBotDiscoverable(bot));
+          const groups = await domain.sidebar.botGroupsOf(active.map((bot) => bot.id));
+          const signature = JSON.stringify(
+            active
+              .map((bot) => {
+                const group = groups.get(bot.id);
+                return [bot.id, group?.sectionId ?? null, group?.sectionName ?? null] as const;
+              })
+              .sort((a, b) => a[0].localeCompare(b[0])),
+          );
+          if (!sidebarRosterBaselineReady) {
+            sidebarRosterBaselineReady = true;
+            lastSidebarRosterSignature = signature;
+            // 基线本身不发事件；基线完成前到达的真实变化由排队的 emit 任务补发。
+            return;
+          }
+          const changed = signature !== lastSidebarRosterSignature;
+          lastSidebarRosterSignature = signature;
+          if (!emit) return;
+          if (changed || sidebarRosterPendingEmit) {
+            sidebarRosterPendingEmit = false;
+            events.emit('platform.localBotsChanged', {});
+          }
+        })
+        .catch((error: unknown) => {
+          warnQuietly('sidebar roster signature failed', error);
+        });
+    };
+    if (__KEPCUP_TEST_HOOKS__ === true && env.NODE_ENV === 'test') {
+      services.sidebarRosterSignatureSettled = () => sidebarRosterSignatureChain;
+    }
+    // 启动时取一份基线：首次与名册无关的 sidebar.changed 不误报。
+    refreshSidebarRosterSignature(false);
+    events.on('bot.updated', () => {
+      refreshSidebarRosterSignature(true);
+    });
+    events.on('bot.deleted', () => {
+      refreshSidebarRosterSignature(true);
+    });
+    events.on('sidebar.changed', () => {
+      refreshSidebarRosterSignature(true);
+    });
     events.on('conversation.updated', (payload) => {
       const conversation = payload.conversation;
       if (conversation.type !== 'project') return;
@@ -5915,20 +5996,24 @@ function createPlatformMethods(services: CoreServices): Record<string, RpcMethod
       handle: async () => {
         const botsService = services.domain?.bots;
         if (botsService === undefined) return { bots: [] };
-        const active = await botsService.listActive();
+        const active = (await botsService.listActive())
+          .filter((bot) => isBotDiscoverable(bot))
+          .slice(0, LOCAL_BOTS_REPORT_MAX_BOTS);
         const trim = (value: string): string => value.slice(0, LOCAL_BOTS_FIELD_MAX_CHARS);
+        const groups = await services.domain?.sidebar.botGroupsOf(active.map((bot) => bot.id));
         return {
-          bots: active
-            .filter((bot) => bot.setupState !== 'interviewing')
-            .slice(0, LOCAL_BOTS_REPORT_MAX_BOTS)
-            .map((bot) => ({
+          bots: active.map((bot) => {
+            const groupName = groups?.get(bot.id)?.sectionName ?? null;
+            return {
               id: trim(bot.id),
               name: trim(bot.name.length > 0 ? bot.name : bot.id),
               bio: trim(bot.bio),
               expertise: trim(bot.profile.role.expertise),
               responsibilities: trim(bot.profile.role.responsibilities),
               butler: bot.systemRole === 'butler',
-            })),
+              ...(groupName !== null ? { group: groupName } : {}),
+            };
+          }),
         };
       },
     },

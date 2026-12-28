@@ -82,6 +82,7 @@ function toolFor(
   steps: RunStep[],
   options: {
     principalId?: string | null;
+    principalScoped?: boolean;
     principalOf?: (runId: string) => Promise<string | null>;
     redact?: (text: string) => string;
   } = {},
@@ -90,6 +91,7 @@ function toolFor(
     identity,
     timeZone: 'Asia/Shanghai',
     ...(options.principalId !== undefined ? { principalId: options.principalId } : {}),
+    ...(options.principalScoped === true ? { principalScoped: true } : {}),
     ...(options.redact !== undefined ? { redact: options.redact } : {}),
     runs: {
       get: async (id: string) => runs.find((run) => run.id === id) ?? null,
@@ -308,7 +310,7 @@ describe('inspect_task_process 读取', () => {
     expect(result.content).toContain('最近进度：等待用户回答');
   });
 
-  it('越权 / 不存在 / 非任务一律拒绝', async () => {
+  it('其他 Bot / 不存在 / 非任务一律拒绝；自己的跨对话任务可读', async () => {
     const runs = [
       runOf('run_task'),
       runOf('run_other_bot', { botId: 'bot_y' }),
@@ -316,20 +318,23 @@ describe('inspect_task_process 读取', () => {
       runOf('run_turn_owned', { loopType: 'turn' }),
     ];
     const tool = toolFor(turn, runs, steps);
-    for (const runId of ['run_other_bot', 'run_other_conv', 'run_missing']) {
+    for (const runId of ['run_other_bot', 'run_missing']) {
       const result = await tool.execute({ task_id: runId }, ctxFor(turn));
       expect(result).toMatchObject({ ok: false, errorCode: 'RUN_NOT_FOUND' });
     }
+    const crossConversation = await tool.execute({ task_id: 'run_other_conv' }, ctxFor(turn));
+    expect(crossConversation.ok).toBe(true);
     const notTask = await tool.execute({ task_id: 'run_turn_owned' }, ctxFor(turn));
     expect(notTask).toMatchObject({ ok: false, errorCode: 'INVALID_INPUT' });
   });
 
-  it('其他 Bot / 其他对话的 turn 身份也读不到任务', async () => {
-    for (const identity of [otherBotTurn, otherConvTurn]) {
-      const tool = toolFor(identity, [runOf('run_task')], steps);
-      const result = await tool.execute({ task_id: 'run_task' }, ctxFor(identity));
-      expect(result).toMatchObject({ ok: false, errorCode: 'RUN_NOT_FOUND' });
-    }
+  it('其他 Bot 的 turn 身份读不到本 Bot 的任务；同 Bot 跨对话可读', async () => {
+    const otherBot = toolFor(otherBotTurn, [runOf('run_task')], steps);
+    const denied = await otherBot.execute({ task_id: 'run_task' }, ctxFor(otherBotTurn));
+    expect(denied).toMatchObject({ ok: false, errorCode: 'RUN_NOT_FOUND' });
+    const otherConv = toolFor(otherConvTurn, [runOf('run_task')], steps);
+    const allowed = await otherConv.execute({ task_id: 'run_task' }, ctxFor(otherConvTurn));
+    expect(allowed.ok).toBe(true);
   });
 
   it('非法 from_seq / limit 返回 INVALID_INPUT', async () => {
@@ -567,5 +572,87 @@ describe('inspect_task_process 读取', () => {
       'tool_result read（失败 BROWSER_REF_STALE；outcome=uncertain；images=1）',
     );
     expect(result.content).toContain('失败正文');
+  });
+});
+
+describe('inspect_task_process 团队多成员主体隔离（P2-1 / P3-4）', () => {
+  const runs = [
+    runOf('run_task'),
+    runOf('run_other_conv', { conversationId: 'conv_y' }),
+    runOf('run_owner_me', { conversationId: 'conv_other' }),
+    runOf('run_owner_other', { conversationId: 'conv_other' }),
+  ];
+  const owners: Record<string, string | null> = {
+    run_task: null,
+    run_other_conv: null,
+    run_owner_me: 'm1',
+    run_owner_other: 'm2',
+  };
+
+  it('principalScoped 且主体为空：只允许当前对话里的任务（fail-closed）', async () => {
+    const tool = toolFor(turn, runs, [], {
+      principalId: null,
+      principalScoped: true,
+      principalOf: async (id) => owners[id] ?? null,
+    });
+    expect((await tool.execute({ task_id: 'run_task' }, ctxFor(turn))).ok).toBe(true);
+    expect(await tool.execute({ task_id: 'run_other_conv' }, ctxFor(turn))).toMatchObject({
+      ok: false,
+      errorCode: 'RUN_NOT_FOUND',
+    });
+    expect(await tool.execute({ task_id: 'run_owner_me' }, ctxFor(turn))).toMatchObject({
+      ok: false,
+      errorCode: 'RUN_NOT_FOUND',
+    });
+  });
+
+  it('principalScoped 且有主体：同主体放行；无主体旧行仅同对话放行；他人任务拒绝', async () => {
+    const tool = toolFor(turn, runs, [], {
+      principalId: 'm1',
+      principalScoped: true,
+      principalOf: async (id) => owners[id] ?? null,
+    });
+    expect((await tool.execute({ task_id: 'run_task' }, ctxFor(turn))).ok).toBe(true);
+    expect((await tool.execute({ task_id: 'run_owner_me' }, ctxFor(turn))).ok).toBe(true);
+    expect(await tool.execute({ task_id: 'run_owner_other' }, ctxFor(turn))).toMatchObject({
+      ok: false,
+      errorCode: 'RUN_NOT_FOUND',
+    });
+    expect(await tool.execute({ task_id: 'run_other_conv' }, ctxFor(turn))).toMatchObject({
+      ok: false,
+      errorCode: 'RUN_NOT_FOUND',
+    });
+  });
+
+  it('子代理研究工具集的 get_run_steps 继承 principalScoped（主体为空只允许当前对话）', async () => {
+    const tools = buildSubagentResearchTools({
+      identity: { ...turn, loopType: 'subagent', runId: 'run_sub' },
+      principalId: null,
+      principalScoped: true,
+      deps: {
+        runs: {
+          get: async (id: string) => runs.find((run) => run.id === id) ?? null,
+          stepsFor: async () => [],
+          principalOf: async (id: string) => owners[id] ?? null,
+        } as never,
+        gateway: {} as never,
+        workspacePath: '/ws',
+        workdirPath: null,
+        network: { mode: 'none', allowDomains: [] },
+        secrets: { redact: (text: string) => text } as never,
+        fsState: new FileReadState(),
+      },
+    });
+    const getRunSteps = tools.find((tool) => tool.name === 'get_run_steps')!;
+    const current = await getRunSteps.execute(
+      { run_id: 'run_task' },
+      ctxFor({ ...turn, loopType: 'subagent', runId: 'run_sub' }),
+    );
+    expect(current.ok).toBe(true);
+    const otherConv = await getRunSteps.execute(
+      { run_id: 'run_other_conv' },
+      ctxFor({ ...turn, loopType: 'subagent', runId: 'run_sub' }),
+    );
+    expect(otherConv).toMatchObject({ ok: false, errorCode: 'RUN_NOT_FOUND' });
   });
 });

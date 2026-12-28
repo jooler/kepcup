@@ -39,6 +39,21 @@ export function sqlJsonText(dialect: SqlDialect, column: string, path: string): 
 }
 
 /**
+ * Whether a JSON member at `path` exists in the document, as a 0/1-style SQL
+ * boolean expression: SQLite's `json_type(column, path) is not null`,
+ * PostgreSQL's `(column::jsonb #> '{...}') is not null`. A missing member is
+ * false; a present member with JSON `null` is true on both dialects (matching
+ * JavaScript's `key !== undefined` on the parsed object).
+ */
+export function sqlJsonHasMember(dialect: SqlDialect, column: string, path: string): string {
+  if (dialect === 'postgres') {
+    const members = jsonMembers(path);
+    return `(${column}::jsonb #> '{${members.join(',')}}' is not null)`;
+  }
+  return `(json_type(${column}, '${path}') is not null)`;
+}
+
+/**
  * JSON boolean member as SQLite's `json_extract` reports it: `1` / `0`, NULL
  * when the member is absent. PostgreSQL compares the JSON value against
  * `true` / `1`, so a boolean or a numeric flag both work.
@@ -52,13 +67,35 @@ export function sqlJsonFlag(dialect: SqlDialect, column: string, path: string): 
 }
 
 /**
- * Trims ASCII whitespace from a text expression: SQLite's `trim(expr, chars)`
- * is PostgreSQL's `btrim(expr, chars)` (PostgreSQL's `trim` takes no character
- * set as a second argument).
+ * The characters JavaScript's `String.prototype.trim` strips: WhiteSpace
+ * (space, tab, NBSP and other Zs, BOM) plus the line terminators / control
+ * whitespace (LF, CR, VT, FF, LS, PS). Core's SQL filters must trim the same
+ * set so "blank" means the same thing to the UI and to the read predicates.
  */
-export function sqlTrimAsciiWhitespace(dialect: SqlDialect, expr: string): string {
-  return dialect === 'postgres' ? `btrim(${expr}, E' \\t\\n\\r')` : `trim(${expr}, ' \t\n\r')`;
+const JS_TRIM_CHARS =
+  ' \t\n\v\f\r\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF';
+/**
+ * {@link JS_TRIM_CHARS} spelled for a PostgreSQL E-string: PostgreSQL has no
+ * `\v` escape (so vertical tab is the octal `\013`), and the non-ASCII
+ * members use \uXXXX Unicode escapes.
+ */
+const JS_TRIM_CHARS_POSTGRES =
+  ' \\t\\n\\013\\f\\r\\u00A0\\u1680\\u2000\\u2001\\u2002\\u2003\\u2004\\u2005\\u2006\\u2007\\u2008\\u2009\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF';
+
+/**
+ * Trims the characters JavaScript's `String.prototype.trim` strips from a text
+ * expression: SQLite's `trim(expr, chars)` is PostgreSQL's
+ * `btrim(expr, chars)` (PostgreSQL's `trim` takes no character set as a second
+ * argument).
+ */
+export function sqlTrimWhitespace(dialect: SqlDialect, expr: string): string {
+  return dialect === 'postgres'
+    ? `btrim(${expr}, E'${JS_TRIM_CHARS_POSTGRES}')`
+    : `trim(${expr}, '${JS_TRIM_CHARS}')`;
 }
+
+/** @deprecated Use {@link sqlTrimWhitespace}; alias kept for callers still importing the old name. */
+export const sqlTrimAsciiWhitespace = sqlTrimWhitespace;
 
 function jsonMembers(path: string): string[] {
   return path
@@ -116,6 +153,23 @@ export function sqlJsonArrayLength(dialect: SqlDialect, column: string): string 
   return dialect === 'postgres'
     ? `jsonb_array_length(${column}::jsonb)`
     : `json_array_length(${column})`;
+}
+
+/**
+ * Number of elements in a JSON array member at `path`: SQLite's
+ * `json_array_length(column, path)` / PostgreSQL's `jsonb_array_length` over
+ * the `#>` member. A missing, JSON null, or non-array member counts as 0 on
+ * both dialects. PostgreSQL's `jsonb_array_length` raises on a scalar, so the
+ * member is guarded by `jsonb_typeof(...) = 'array'` (SQLite already returns 0
+ * for scalars and only needs the coalesce for a missing member).
+ */
+export function sqlJsonArrayLengthAt(dialect: SqlDialect, column: string, path: string): string {
+  if (dialect === 'postgres') {
+    const members = jsonMembers(path);
+    const member = `${column}::jsonb #> '{${members.join(',')}}'`;
+    return `case when jsonb_typeof(${member}) = 'array' then jsonb_array_length(${member}) else 0 end`;
+  }
+  return `coalesce(json_array_length(${column}, '${path}'), 0)`;
 }
 
 /**

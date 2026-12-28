@@ -20,8 +20,8 @@ plugins/
   volcengine-ark/      火山方舟（D124）：instances: ['capability-model'] + 3 条模型条目
   dashscope-t2i/       Qwen-Image 3.0 文生图（D125 执行型，1.2.1 起去试点命名）：runtime 段 + 自带代码 + 1 条 image 条目
   mcp-aliyun-ops/      阿里云运维（mcpb 实例模版 + 技能）：多账号 AK，默认全部动作权限（由 AccessKey 的 RAM 策略决定），固定 11 个 OpenAPI / CLI 工具
-  mcp-kepcup-cloud-console/  KepCup Cloud 运营台（mcpb 实例模版 + 技能）：多账号运营 API Key，固定地址 console.inkcop.com，内置 70 个可勾选运营端点目录
-  mcp-kepcup-cloud-portal/   KepCup Cloud 用户门户（mcpb 实例模版 + 技能）：多账号门户 API Key，固定地址 portal.inkcop.com，内置 86 个可勾选门户端点目录
+  mcp-kepcup-cloud-console/  KepCup Cloud 运营台（mcpb 实例模版 + 技能）：多账号运营 API Key，固定地址 console.inkcop.com，内置 71 个可勾选运营端点目录
+  mcp-kepcup-cloud-portal/   KepCup Cloud 用户门户（mcpb 实例模版 + 技能）：多账号门户 API Key，固定地址 portal.inkcop.com，内置 90 个可勾选门户端点目录
   mcp-nocobase/        NocoBase（http 实例模版 + 技能）：数据 CRUD/聚合 + 核心与已启用插件接口
   poster-generator/    海报生成（技能 + 固定 mcpb）：Bot 按内置设计指导写 HTML，应用内置 Electron 浏览器渲染并保存到 Bot Home（无需账号 / 配置）
   shiyanpai-post/      实研派投稿（mcpb 实例模版）：手机号验证码登录，以当前用户身份投稿
@@ -863,3 +863,79 @@ cd infra/cloudflare/directory && npx wrangler deploy
   版本均为 1.2.2。
 - 可见性：`engines.kepcup >=0.5.12`，0.5.12 及以上客户端可在市场看到并安装 1.2.2；待发布批次
   （dashscope / volcengine-ark / mcp-feishu / reference-media）未纳入。
+
+### KepCup Cloud Console / Portal 0.1.1 升版：私有部署（Self-Host）授权（2 个，2026-12-28 发布）
+
+- 依 apps/cloud 本地提交 `c5379e1`（Self-Host 私有部署授权闭环）同步契约，重新生成两插件
+  `src/generated/catalog.mjs`：Console 端点 70 → 71（+1 只读：`GET /api/ops/deployments/{deploymentId}/self-host`，
+  `deployments / deployment-read`；需 `X-Ops-Reauth` 的 `POST .../self-host/machine-code` 与
+  `POST .../self-host/license/actions` 属平台排除项，不进可勾选目录，排除项数 40 → 42）；
+  Portal 端点 86 → 90（+4：`GET /api/portal/deployments/{deploymentId}/self-host`、
+  `GET /api/portal/team-server/releases/latest`、`POST /api/portal/deployments/{deploymentId}/self-host/machine-code`、
+  `POST /api/portal/deployments/{deploymentId}/self-host/license/generate`，均属 `deployments` 大类；
+  `CreateOrderRequest` 新增 `deploymentMode`（managed / self_host）与 `machineCode` 字段）。两插件版本
+  0.1.0 → 0.1.1（`plugin.json` / `mcp/manifest.json` / `src/main.mjs` 的 `SERVER_VERSION` / README /
+  SKILL / 对账测试同步；实例字段仍为账号名称 + API Key，instanceFields ↔ user_config ↔ env 三向一致未变）。
+- 校验：`app-validator validate` 两个插件均 PASS（0 error / 0 warning）；定向测试（node --test）Console
+  34/34、Portal 33/33 通过；`generate-catalog --check` 一致；`eslint` 0 问题；两次 `pack` sha256 一致
+  （Console `e7e2a5c0…`，99,094 B；Portal `4da20c3f…`，104,136 B）；MCPB 重建与清单一致性检查通过
+  （内置目录 71 / 90 端点）。
+- **engines 保持 `>=0.6.14`**：清单未新增宿主不认识的 strict 字段（仅内容与版本变更），无需抬门槛。
+- 上架前对拍：线上 39 个既有包**直接从线上 R2 按索引 sha256 拉回**并逐字节校验通过（sha256 / 大小
+  39/39 一致），不重打包；发布集 = 线上 39 条中替换 2 个插件 0.1.0 → 0.1.1 = 39（其余 37 条
+  sha256 / size 不变，R2 零重传；条目数 39 → 39，非新增插件）。新对象仅
+  `mcp-kepcup-cloud-console`
+  （`e7e2a5c06506029b8b1f7e17675d1366d6a695a9e1fe0265c3469a597a02c985`，99,094 B）与
+  `mcp-kepcup-cloud-portal`
+  （`4da20c3f28f1697463d3e6e3b7c054eeb173bdc4e4206bfb40494cbad6fb3878`，104,136 B）。
+  0.1.0 旧对象（`5c6d7438…` / `e548284d…`）保留在 R2 但不再入索引。其余条目仅 `updatedAt`
+  随签名集合文件 mtime 变化。
+- 签名索引 `generatedAt=2026-12-28T10:51:25.017Z`（严格递增、39 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 2 包后
+  `wrangler deploy`（`infra/cloudflare/directory`）上线：`Uploaded kepcup-directory`、
+  `dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker version
+  `6f5d03c0-66b5-4da4-81f8-acfc89079455`。线上索引与 `.sig` 拉回与签名产物逐字节一致、
+  `--verify` 通过；**39 个包逐一 sha256 / 大小复核通过**（39 ok / 0 fail），线上两插件版本均为 0.1.1。
+- 可见性：`engines.kepcup >=0.6.14`，0.6.14 及以上客户端可在市场看到并安装 0.1.1；待发布批次
+  （dashscope / volcengine-ark / mcp-feishu / reference-media）未纳入。
+
+### 阿里云运维 0.2.2 升版：空 Core 报错中文指引 + 服务地址字段说明（1 个，2026-12-28 发布）
+
+- 根因：第二个账号报 `MCP 服务启动后立即退出；启动输出：Error: ListApiMcpServerCores
+  returned no MCP server entries.`——上游 `alibabacloud.mcp-proxy` 自动发现时
+  `ListApiMcpServerCores` 返回 200 + 空列表，即该 AccessKey 所属阿里云账号未分配 OpenAPI MCP
+  Server Core（不是插件或凭据故障）。解法：用该阿里云账号登录 https://api.aliyun.com/mcp
+  初始化一次，或在「管理」编辑该账号填「服务地址（可选）」。
+- `mcp-aliyun-ops` 0.2.1 → **0.2.2**（`io.kepcup` 命名空间，tier `verified`）：
+  - `mcp/server/main.py` 在导入上游 cli 前包装 `discovery.discover_mcp_server_url`：命中空列表
+    报错时转成 280 字中文指引（两条处置步骤 + 保留原始报错），并捕获 cli 的
+    `SystemExit(str)` 只输出一条 `Error: ...`（不再重复打印），退出码 2；其它 discovery 错误
+    原样透传（启动发现与运行时 `factory_resolver` 两条路径都覆盖）。
+  - `plugin.json` / `mcp/manifest.json` 的「服务地址（可选）」说明补充「MCP Server Core 是账号级
+    资源，同一阿里云主账号下的 AccessKey 共用」；README / SKILL 排障段落同步（含升级路径说明）。
+  - 生产代码改动 64 行（`main.py` 48 / `build.mjs` 8 / 两清单各 4）≤ 80，按约定自审，
+    不另送独立审查；本地提交 `a7ab8fe5`。
+- 校验：`app-validator validate plugins/mcp-aliyun-ops` PASS（0 error / 0 warning）；
+  `node --test build.test.mjs main.test.mjs` 13/13 通过（新增空 Core 翻译 / 其它错误透传
+  用例与字段说明断言；另以真实上游包核对 cli 绑定的 wrapper 生效）。MCPB 重建 sha256
+  `a489821baa66154a49e2b0969b45097e299dcdddba8f14090fedff616a55beae`（62,572,951 B，59.7 MB）；
+  两次 `pack` sha256 一致（`925c16885643cb52383d633a8b86d67bbaf91f0f3711287cea039676cda30c00`，
+  61,967,167 B）；`dist/` 只留 0.2.2。
+- **engines 保持 `>=0.6.8`**：未新增宿主不认识的 strict 字段（仅改文案与版本号），
+  0.6.8 及以上客户端可在市场看到并安装 0.2.2。
+- 上架前对拍：线上 39 个既有包（含旧 `mcp-aliyun-ops` 0.2.1 `6d991bf5…`）直接从线上 R2
+  按索引 sha256 拉回并逐字节校验通过（sha256 / 大小 39/39 一致，R2 零重传），不重打包；
+  发布集 = 线上 39 条中替换 `mcp-aliyun-ops` 0.2.1 → 0.2.2 = 39。新对象仅 `mcp-aliyun-ops`
+  （`925c16885643cb52383d633a8b86d67bbaf91f0f3711287cea039676cda30c00`，61,967,167 B）；
+  0.2.1 旧对象保留在 R2 但不再入索引。其余条目仅 `updatedAt` 随签名集合文件 mtime 变化。
+- 签名索引 `generatedAt=2026-12-28T14:57:27.360Z`（严格递增、39 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 1 包后
+  `wrangler deploy`（`infra/cloudflare/directory`）上线：`Uploaded kepcup-directory`、
+  `dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker version
+  `cdb96957-de04-4867-8f51-f3f4a7d9cfb4`。线上索引与 `.sig` 拉回与签名产物逐字节一致、
+  `--verify` 通过；**39 个包逐一 sha256 / 大小复核通过**（39 ok / 0 fail），线上 `mcp-aliyun-ops`
+  版本 0.2.2。
+- 可见性：`engines.kepcup >=0.6.8`，0.6.8 及以上客户端可在市场看到并安装 0.2.2；待发布批次
+  （dashscope / volcengine-ark / mcp-feishu / reference-media）未纳入。
+- 升级提示：已有账号要看新的「服务地址（可选）」字段说明，在「扩展中心 → 已安装 → 阿里云运维 →
+  管理」重新打开编辑页即可；空 Core 报错翻译随 0.2.2 包在该账号下次启动 / 重建 MCP 服务时生效。

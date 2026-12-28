@@ -293,6 +293,116 @@ describe('摘要、预览、未读', () => {
       expect(await rig.messages.countVisibleAfter(rig.conversationId, 8)).toBe(0);
     });
   });
+
+  it('countVisibleAfter 不计无任何可渲染内容的空白 Bot 文本消息（与 UI 同口径），有附注的仍计', async () => {
+    await withRig(async (rig) => {
+      const { messages, conversationId } = rig;
+      // 空白 Bot 文本、无附件 / 文件卡 / 引用 / 来源：不计未读。
+      await messages.append({
+        conversationId,
+        senderType: 'bot',
+        senderBotId: 'bot_x',
+        kind: 'text',
+        text: '',
+      });
+      await messages.append({
+        conversationId,
+        senderType: 'bot',
+        senderBotId: 'bot_x',
+        kind: 'text',
+        text: '  \n\t ',
+      });
+      expect(await messages.countVisibleAfter(conversationId, 0)).toBe(0);
+
+      // 带文件卡的空正文消息仍可见、计未读。
+      await messages.append({
+        conversationId,
+        senderType: 'bot',
+        senderBotId: 'bot_x',
+        kind: 'text',
+        text: '',
+        artifacts: [{ path: '/tmp/a.md', name: 'a.md', change: 'created' }],
+      });
+      expect(await messages.countVisibleAfter(conversationId, 0)).toBe(1);
+
+      // 带附件的空正文消息仍计未读。
+      const withAttachment = await messages.append({
+        conversationId,
+        senderType: 'bot',
+        senderBotId: 'bot_x',
+        kind: 'text',
+        text: '',
+      });
+      rig.db
+        .prepare(
+          "insert into attachments (id, conversation_id, message_id, file_name, mime, size, sha256, rel_path, created_at) values ('att_empty', ?, ?, 'a.txt', 'text/plain', 1, 'x', 'attachments/att_empty', 1)",
+        )
+        .run(conversationId, withAttachment.id);
+      expect(await messages.countVisibleAfter(conversationId, 0)).toBe(2);
+
+      // 带引用 / 定时来源 / 语音标记的空正文消息同样保留（有附注可渲染）。
+      await messages.append({
+        conversationId,
+        senderType: 'bot',
+        senderBotId: 'bot_x',
+        kind: 'text',
+        text: '',
+        replyTo: withAttachment.id,
+      });
+      await messages.append({
+        conversationId,
+        senderType: 'bot',
+        senderBotId: 'bot_x',
+        kind: 'text',
+        text: '',
+        scheduleSource: { scheduleId: 'sch_1', scheduleTitle: '早报' },
+      });
+      await messages.append({
+        conversationId,
+        senderType: 'bot',
+        senderBotId: 'bot_x',
+        kind: 'text',
+        text: '',
+        voiceMode: true,
+      });
+      expect(await messages.countVisibleAfter(conversationId, 0)).toBe(5);
+    });
+  });
+
+  it('countVisibleAfter 事项来源按 todoTitle 成员是否存在判定，显式 null 与渲染层同为已定义', async () => {
+    await withRig(async (rig) => {
+      const { messages, conversationId } = rig;
+      const appendEmpty = async (content: Record<string, unknown>): Promise<void> => {
+        const message = await messages.append({
+          conversationId,
+          senderType: 'bot',
+          senderBotId: 'bot_x',
+          kind: 'text',
+          text: '',
+        });
+        rig.db
+          .prepare('update messages set content_json = ? where id = ?')
+          .run(JSON.stringify({ text: '', ...content }), message.id);
+      };
+
+      // 正常事项来源：保留并计未读。
+      await appendEmpty({ todoId: 'todo_1', todoRunId: 'run_1', todoTitle: '事项' });
+      expect(await messages.countVisibleAfter(conversationId, 0)).toBe(1);
+
+      // 缺 todoTitle 成员：渲染层不渲染来源附注，SQL 同样不计未读。
+      await appendEmpty({ todoId: 'todo_2', todoRunId: 'run_2' });
+      expect(await messages.countVisibleAfter(conversationId, 0)).toBe(1);
+
+      // 显式 JSON null：desktop todoSourceOf 按 todoTitle !== undefined 算已定义
+      // （保留图标附注），SQL 按成员存在判定，与渲染层同口径。
+      await appendEmpty({ todoId: 'todo_3', todoRunId: 'run_3', todoTitle: null });
+      expect(await messages.countVisibleAfter(conversationId, 0)).toBe(2);
+
+      // 空字符串标题同样算已定义（两侧一致）。
+      await appendEmpty({ todoId: 'todo_4', todoRunId: 'run_4', todoTitle: '' });
+      expect(await messages.countVisibleAfter(conversationId, 0)).toBe(3);
+    });
+  });
 });
 
 describe('转发的任务结果只供用户阅读（D75 §6.1，2026-11 修订）', () => {

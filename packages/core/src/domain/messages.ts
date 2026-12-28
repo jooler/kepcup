@@ -31,7 +31,12 @@ import { segmentForFts, segmentTerms } from '../infra/text-segment.js';
 import type { Database, SqlDialect } from '../data/types.js';
 import type { DatabaseIndexFactory, SearchIndex } from '../data/search.js';
 import { resolveSearchIndex } from '../data/search-index.js';
-import { forwardedResultExcludeFilter, viewerFilter } from '../data/message-search-filters.js';
+import {
+  emptyBotTextExcludeFilter,
+  forwardedResultExcludeFilter,
+  userVisibleFilter,
+  viewerFilter,
+} from '../data/message-search-filters.js';
 import type { Clock } from '../infra/clock.js';
 import { sqlJsonFlag, sqlJsonText, sqlMax, sqlStrPos, sqlTrimAsciiWhitespace } from './dialect.js';
 import { isUniqueViolation } from '../data/sql-errors.js';
@@ -105,6 +110,13 @@ export interface AppendMessageInput {
    * in the persistent pair conversation — marks the wake as `bot_chat`.
    */
   botChat?: boolean | undefined;
+  /**
+   * text messages only (D157 follow-up): where the sender was when it invoked
+   * `message_bot` — the origin conversation (user chat) and the message that
+   * triggered that turn. The receiver's reply is delivered back there as a
+   * `bot_reply` event instead of only waking in the pair chat.
+   */
+  botChatOrigin?: { conversationId: string; messageId?: string | null } | undefined;
   /**
    * text messages only (D149): another bot relays a user instruction into this
    * chat — `origin: 'relay'` + the sending bot's id / name snapshot (and the
@@ -487,35 +499,6 @@ function systemEventFilter(dialect: SqlDialect, event: string): { sql: string; n
 }
 
 /**
- * 用户视角（`isVisibleToUser` 的 SQL 镜像）：非 task_event、非私有，且不是
- * 内部事务事件（带 internal 标记或属于 INTERNAL_SYSTEM_EVENTS）。中途权限
- * 卡（含 record 折叠记录）一律不在此列：它们是发到当前会话界面的内存态
- * 提示，从不落库，切对话 / 重启后自然消失。
- */
-function userVisibleFilter(dialect: SqlDialect): { sql: string; params: string[] } {
-  const eventNames = [...INTERNAL_SYSTEM_EVENTS];
-  const ephemeralCards = [...EPHEMERAL_APPROVAL_CARD_TYPES];
-  const interim = sqlJsonFlag(dialect, 'content_json', '$.interim');
-  const internal = sqlJsonFlag(dialect, 'content_json', '$.internal');
-  const event = sqlJsonText(dialect, 'content_json', '$.event');
-  const cardType = sqlJsonText(dialect, 'content_json', '$.cardType');
-  return {
-    sql:
-      "kind != 'task_event' and owner_bot_id is null and " +
-      // Task interim status is a single overlay (task card / status line), not chat bubbles.
-      `not (kind = 'text' and coalesce(${interim}, 0) = 1) and ` +
-      `not (sender_type = 'system' and kind = 'system_event' and (` +
-      `coalesce(${internal}, 0) = 1 or ` +
-      `coalesce(${event}, '') in (${eventNames.map(() => '?').join(', ')}))) and ` +
-      // Mid-turn permission cards (dock popup + in-session folded records):
-      // never conversation content, even legacy `record` rows from older
-      // versions.
-      `not (kind = 'card' and coalesce(${cardType}, '') in (${ephemeralCards.map(() => '?').join(', ')}))`,
-    params: [...eventNames, ...ephemeralCards],
-  };
-}
-
-/**
  * 用户可见性（docs/design/01-conversation.md 消息原则）：Bot 的内部事务——
  * wiki 入库、环境安装、技能导入、调度触发、凭据处理——不是对话内容。带
  * `internal` 标记或属于 INTERNAL_SYSTEM_EVENTS（历史存量行没有标记）的
@@ -607,6 +590,14 @@ export class MessagesService {
                   }
                 : {}),
               ...(input.botChat === true ? { botChat: true } : {}),
+              ...(input.botChatOrigin !== undefined
+                ? {
+                    botChatOrigin: {
+                      conversationId: input.botChatOrigin.conversationId,
+                      messageId: input.botChatOrigin.messageId ?? null,
+                    },
+                  }
+                : {}),
               ...(input.taskOrigin !== undefined
                 ? {
                     origin: 'task',
@@ -1379,9 +1370,10 @@ export class MessagesService {
     db: Database = this.db,
   ): Promise<number> {
     const filter = userVisibleFilter(db.dialect);
+    const empty = emptyBotTextExcludeFilter(db.dialect);
     const row = (await db
       .prepare(
-        `select count(*) as n from messages where conversation_id = ? and seq > ? and ${filter.sql} and ` +
+        `select count(*) as n from messages where conversation_id = ? and seq > ? and ${filter.sql} and ${empty.sql} and ` +
           // D90: the receipt card of a workbench schedule is the user's own action (or the butler's,
           // explained in its chat): visible, but not "unread".
           `not (kind = 'system_event' and coalesce(${sqlJsonText(db.dialect, 'content_json', '$.event')}, '') = 'schedule_created' ` +
@@ -1565,6 +1557,96 @@ export class MessagesService {
       if (row !== undefined) ordered.push(row);
     }
     return ordered.map(messageRowToMessage);
+  }
+
+  /**
+   * Cross-conversation search for the user-facing global search (left sidebar):
+   * hits are user-visible text messages from the given accessible conversations,
+   * newest first, capped at `limit` after every filter. The conversation set is
+   * resolved by the caller (single-user: visible + pair conversations; team
+   * deployment: the caller principal's accessible conversations). Chinese and
+   * punctuation queries that the word-segmented FTS misses fall back to a
+   * case-insensitive substring match (LIKE with escaped wildcards), so a
+   * partial Chinese phrase still finds the message.
+   */
+  async searchAcrossConversations(
+    query: string,
+    options: { conversationIds: readonly string[]; limit?: number },
+    db: Database = this.db,
+  ): Promise<Message[]> {
+    const text = query.trim();
+    if (text.length === 0 || options.conversationIds.length === 0) return [];
+    const limit = Math.max(1, Math.min(50, options.limit ?? 20));
+    const hits = await this.#search.search(
+      {
+        kind: 'messages',
+        text,
+        terms: segmentTerms(text),
+        mode: 'and',
+        limit,
+        conversationIds: options.conversationIds,
+        viewerBotId: null,
+        userVisibleOnly: true,
+      },
+      db,
+    );
+    if (hits.length > 0) {
+      return await this.#hydrateByIds(
+        hits.map((hit) => hit.id),
+        db,
+      );
+    }
+    return await this.#searchAcrossConversationsLike(text, options.conversationIds, limit, db);
+  }
+
+  /**
+   * Chinese substring fallback: FTS matches whole segmented words, so a query
+   * like「优化方」can miss「优化方案」. Only runs when FTS found nothing, with
+   * `%` / `_` / the escape character itself escaped (`ESCAPE '!'`), so user
+   * input can neither widen the match nor change the SQL.
+   */
+  async #searchAcrossConversationsLike(
+    text: string,
+    conversationIds: readonly string[],
+    limit: number,
+    db: Database,
+  ): Promise<Message[]> {
+    const visible = userVisibleFilter(db.dialect);
+    const forwarded = forwardedResultExcludeFilter(db.dialect);
+    const placeholders = conversationIds.map(() => '?').join(', ');
+    const textColumn = sqlJsonText(db.dialect, 'content_json', '$.text');
+    const pattern = `%${text.replace(/[!%_]/g, '!$&')}%`;
+    const rows = (await db
+      .prepare(
+        `select * from messages where kind = 'text' and conversation_id in (${placeholders}) ` +
+          `and status != 'recalled' and ${visible.sql} and ${forwarded.sql} ` +
+          `and lower(${textColumn}) like lower(?) escape '!' ` +
+          'order by coalesce(created_at, 0) desc, seq desc, conversation_id desc, id desc limit ?',
+      )
+      .all(
+        ...conversationIds,
+        ...visible.params,
+        ...forwarded.params,
+        pattern,
+        limit,
+      )) as MessageRow[];
+    return await this.#withAttachments(rows, db);
+  }
+
+  /** Hydrates message rows by id, preserving the index hit order. */
+  async #hydrateByIds(ids: readonly string[], db: Database): Promise<Message[]> {
+    if (ids.length === 0) return [];
+    const placeholders = ids.map(() => '?').join(', ');
+    const rows = (await db
+      .prepare(`select * from messages where id in (${placeholders})`)
+      .all(...ids)) as MessageRow[];
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const ordered: MessageRow[] = [];
+    for (const id of ids) {
+      const row = byId.get(id);
+      if (row !== undefined) ordered.push(row);
+    }
+    return await this.#withAttachments(ordered, db);
   }
 
   /** Messages of one flush batch, in seq order (group re-dispatch, P05). */

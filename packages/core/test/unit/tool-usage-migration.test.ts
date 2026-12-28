@@ -183,6 +183,9 @@ describe('0073 tool_usage_ledger migration', () => {
       db.exec('alter table delegations drop column remote_peer_name;');
       db.exec('alter table delegations drop column remote_delegation_id;');
       db.exec('alter table delegations drop column remote_principal_id;');
+      // 0099（分组负责人）挂在左栏分组的负责人列与唯一索引同位置摘除，否则回拨重放 0099 会因列已存在失败。
+      db.exec('drop index if exists sidebar_sections_leader;');
+      db.exec('alter table sidebar_sections drop column leader_bot_id;');
       db.pragma('user_version = 72');
       db.prepare(
         `insert into usage_ledger (id, run_id, bot_id, conversation_id, loop_type, provider, model,

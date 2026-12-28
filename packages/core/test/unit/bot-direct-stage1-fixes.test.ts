@@ -61,6 +61,7 @@ function toolDeps(
   messages: MessagesService,
   conversations: ConversationsService,
   principalId?: string | null,
+  principalScoped = false,
 ): ResponseToolDeps {
   return {
     messages,
@@ -78,6 +79,7 @@ function toolDeps(
     onBotMessage: () => {},
     environment: {} as never,
     ...(principalId !== undefined ? { principalId } : {}),
+    ...(principalScoped ? { principalScoped: true } : {}),
   } as unknown as ResponseToolDeps;
 }
 
@@ -91,8 +93,8 @@ async function readTool(
   return tool as never;
 }
 
-describe('D157 P1: get_messages_around owner-principal check', () => {
-  it('team pair conversations are readable only by a caller speaking for the pair owner (fail-closed)', async () => {
+describe('独立主体跨对话读取：Bot 参与的任意对话，团队部署叠主体可访问性（fail-closed）', () => {
+  it('单用户桌面：本 Bot 成员的配对会话都能读；团队成员只有本人可读自己的配对会话', async () => {
     const d = await makeDomain();
     const alicePair = await d.conversations.openPair(d.a.id, d.b.id, 'mbr_A');
     const singleUserPair = await d.conversations.openPair(d.a.id, d.b.id, null);
@@ -115,8 +117,22 @@ describe('D157 P1: get_messages_around owner-principal check', () => {
       loopType: 'turn',
     };
 
-    // Same principal (pair owner) → allowed.
-    const asAlice = await readTool(identity, toolDeps(d.messages, d.conversations, 'mbr_A'));
+    // 桌面单用户（无主体过滤）：本 Bot 参与的配对会话可读（含 owner-null）。
+    const desktop = await readTool(identity, toolDeps(d.messages, d.conversations));
+    for (const [pair, text] of [
+      [alicePair, '爱丽丝的配对消息'],
+      [singleUserPair, '单用户的配对消息'],
+    ] as const) {
+      const result = (await desktop.execute({ conversation_id: pair.id }, {} as never)) as {
+        ok: boolean;
+        content: string;
+      };
+      expect(result.ok).toBe(true);
+      expect(result.content).toContain(text);
+    }
+
+    // 团队部署：同 principal（配对 owner）→ 允许。
+    const asAlice = await readTool(identity, toolDeps(d.messages, d.conversations, 'mbr_A', true));
     const own = (await asAlice.execute({ conversation_id: alicePair.id }, {} as never)) as {
       ok: boolean;
       content: string;
@@ -124,8 +140,8 @@ describe('D157 P1: get_messages_around owner-principal check', () => {
     expect(own.ok).toBe(true);
     expect(own.content).toContain('爱丽丝的配对消息');
 
-    // Another principal sharing the same bot → denied.
-    const asBob = await readTool(identity, toolDeps(d.messages, d.conversations, 'mbr_B'));
+    // 团队部署：同一 Bot 的另一主体 → 拒绝。
+    const asBob = await readTool(identity, toolDeps(d.messages, d.conversations, 'mbr_B', true));
     const foreign = (await asBob.execute({ conversation_id: alicePair.id }, {} as never)) as {
       ok: boolean;
       errorCode?: string;
@@ -133,22 +149,21 @@ describe('D157 P1: get_messages_around owner-principal check', () => {
     expect(foreign.ok).toBe(false);
     expect(foreign.errorCode).toBe('NOT_FOUND');
 
-    // No principal (single-user / team caller-less) → only owner-null pairs.
-    const anonymous = await readTool(identity, toolDeps(d.messages, d.conversations));
-    const teamPair = (await anonymous.execute({ conversation_id: alicePair.id }, {} as never)) as {
-      ok: boolean;
-      errorCode?: string;
-    };
-    expect(teamPair.ok).toBe(false);
-    expect(teamPair.errorCode).toBe('NOT_FOUND');
-    const single = (await anonymous.execute(
-      { conversation_id: singleUserPair.id },
-      {} as never,
-    )) as { ok: boolean; content: string };
-    expect(single.ok).toBe(true);
-    expect(single.content).toContain('单用户的配对消息');
+    // 团队部署：无主体的调用 fail-closed，配对会话一律不读。
+    const anonymous = await readTool(
+      identity,
+      toolDeps(d.messages, d.conversations, undefined, true),
+    );
+    for (const pair of [alicePair, singleUserPair]) {
+      const result = (await anonymous.execute({ conversation_id: pair.id }, {} as never)) as {
+        ok: boolean;
+        errorCode?: string;
+      };
+      expect(result.ok).toBe(false);
+      expect(result.errorCode).toBe('NOT_FOUND');
+    }
 
-    // A principal cannot read the single-user pair either.
+    // 团队部署：主体不能读 owner-null 的单用户配对会话。
     const aliceSingle = (await asAlice.execute(
       { conversation_id: singleUserPair.id },
       {} as never,
@@ -158,8 +173,10 @@ describe('D157 P1: get_messages_around owner-principal check', () => {
 });
 
 describe('D157 P2.1: approval audience for pair conversations', () => {
-  it('a run in a pair conversation without a delegation does not borrow an unrelated delegation', async () => {
+  it('a bot_chat run in a pair conversation widens to both participant direct chats and the pair', async () => {
     const d = await makeDomain();
+    const c = await d.bots.create({ identity: { name: '丙', bio: '' } });
+    const cConv = (await d.conversations.openDirect(c.id)).conversation.id;
     const pair = await d.conversations.openPair(d.a.id, d.b.id, null);
     const delegation = await d.delegations.create({
       fromBotId: d.a.id,
@@ -174,6 +191,17 @@ describe('D157 P2.1: approval audience for pair conversations', () => {
       toConversationId: d.bConv,
       runId: 'run_delegated',
     });
+    // Another delegation on the same shared pair: its issuer chat is unrelated
+    // to the bot_chat wake and must stay out of the audience.
+    const unrelated = await d.delegations.create({
+      fromBotId: c.id,
+      toBotId: d.b.id,
+      fromConversationId: cConv,
+      taskText: '丙的委派',
+      depth: 1,
+      fromRunId: null,
+    });
+    await d.delegations.patch(unrelated.id, { exchangeConversationId: pair.id });
     const runConversations = new Map<string, string>([
       ['run_delegated', pair.id],
       ['run_bot_chat', pair.id],
@@ -190,10 +218,10 @@ describe('D157 P2.1: approval audience for pair conversations', () => {
       // lives in the pair conversation and owns no delegation.
       { runId: 'run_bot_chat', conversationId: d.bConv },
     );
-    expect(audience).toContain(d.bConv);
-    expect(audience).toContain(pair.id);
-    // Never widened to the unrelated delegation's issuer / executor chats.
-    expect(audience).not.toContain(d.aConv);
+    // Both participants' user chats + the pair itself are visible.
+    expect(audience).toEqual(expect.arrayContaining([d.aConv, d.bConv, pair.id]));
+    // Never widened to an unrelated delegation's issuer / other chats.
+    expect(audience).not.toContain(cConv);
 
     // Delegation-owned run still resolves its issuer chats.
     const delegated = await approvalAudienceOf(
@@ -201,6 +229,142 @@ describe('D157 P2.1: approval audience for pair conversations', () => {
       { runId: 'run_delegated', conversationId: d.aConv },
     );
     expect(delegated).toEqual(expect.arrayContaining([d.aConv, d.bConv, pair.id]));
+  });
+
+  it('pair audience is owner-bucketed and skips bots without a direct chat of their own', async () => {
+    const d = await makeDomain();
+    const c = await d.bots.create({ identity: { name: '丙', bio: '' } });
+    // Owner P1: pair AB + both direct chats; owner P2: same pair in its own
+    // bucket and its own direct chats (must never leak into P1's audience).
+    const p1Pair = await d.conversations.openPair(d.a.id, d.b.id, 'mbr_p1');
+    const p1A = (await d.conversations.openDirect(d.a.id, { ownerPrincipalId: 'mbr_p1' }))
+      .conversation.id;
+    const p1B = (await d.conversations.openDirect(d.b.id, { ownerPrincipalId: 'mbr_p1' }))
+      .conversation.id;
+    const p2Pair = await d.conversations.openPair(d.a.id, d.b.id, 'mbr_p2');
+    const p2A = (await d.conversations.openDirect(d.a.id, { ownerPrincipalId: 'mbr_p2' }))
+      .conversation.id;
+    const p2B = (await d.conversations.openDirect(d.b.id, { ownerPrincipalId: 'mbr_p2' }))
+      .conversation.id;
+    const runs = {
+      get: async (id: string) =>
+        id === 'run_p1' ? ({ conversationId: p1Pair.id, originRunId: null } as never) : null,
+    };
+    const audience = await approvalAudienceOf(
+      { runs, delegations: d.delegations, conversations: d.conversations },
+      { runId: 'run_p1', conversationId: p1B },
+    );
+    expect(audience).toEqual(expect.arrayContaining([p1A, p1B, p1Pair.id]));
+    expect(audience).not.toContain(p2Pair.id);
+    expect(audience).not.toContain(p2A);
+    expect(audience).not.toContain(p2B);
+
+    // Pair B↔C under owner null (desktop bucket): C never chatted with the user
+    // — no direct chat is created, the audience just keeps B + the pair.
+    const pairBC = await d.conversations.openPair(d.b.id, c.id, null);
+    const before = (await d.conversations.listDirectByBot(c.id)).length;
+    const bcAudience = await approvalAudienceOf(
+      {
+        runs: {
+          get: async (id: string) =>
+            id === 'run_bc' ? ({ conversationId: pairBC.id, originRunId: null } as never) : null,
+        },
+        delegations: d.delegations,
+        conversations: d.conversations,
+      },
+      { runId: 'run_bc', conversationId: d.bConv },
+    );
+    expect(bcAudience).toEqual(expect.arrayContaining([d.bConv, pairBC.id]));
+    expect((await d.conversations.listDirectByBot(c.id)).length).toBe(before);
+  });
+
+  it('remote (hidden) pair conversations do not widen to local direct chats', async () => {
+    const d = await makeDomain();
+    const remotePair = await d.conversations.openPair(
+      d.a.id,
+      d.b.id,
+      null,
+      d.mainDb,
+      'inbound:mbr',
+    );
+    const audience = await approvalAudienceOf(
+      {
+        runs: {
+          get: async (id: string) =>
+            id === 'run_remote'
+              ? ({ conversationId: remotePair.id, originRunId: null } as never)
+              : null,
+        },
+        delegations: d.delegations,
+        conversations: d.conversations,
+      },
+      { runId: 'run_remote', conversationId: d.bConv },
+    );
+    expect(audience).toEqual(expect.arrayContaining([d.bConv, remotePair.id]));
+    expect(audience).not.toContain(d.aConv);
+  });
+
+  it('nested delegation chain landing on a pair conversation widens to both participants direct chats', async () => {
+    const d = await makeDomain();
+    const c = await d.bots.create({ identity: { name: '丙', bio: '' } });
+    const cConv = (await d.conversations.openDirect(c.id)).conversation.id;
+    const pairAB = await d.conversations.openPair(d.a.id, d.b.id, null);
+    const pairBC = await d.conversations.openPair(d.b.id, c.id, null);
+    // B's run lives in pair AB (nested chain: C's approval reaches pair AB).
+    const bc = await d.delegations.create({
+      fromBotId: d.b.id,
+      toBotId: c.id,
+      fromConversationId: pairAB.id,
+      taskText: 'B 交给 C',
+      depth: 2,
+      fromRunId: 'run_b',
+    });
+    await d.delegations.patch(bc.id, { exchangeConversationId: pairBC.id });
+    await d.delegations.transition(bc.id, ['submitted'], 'working', {
+      toConversationId: cConv,
+      runId: 'run_c',
+    });
+    const runConversations = new Map<string, string>([
+      ['run_c', pairBC.id],
+      ['run_b', pairAB.id],
+    ]);
+    const runs = {
+      get: async (id: string) =>
+        runConversations.has(id)
+          ? ({ conversationId: runConversations.get(id)!, originRunId: null } as never)
+          : null,
+    };
+    const audience = await approvalAudienceOf(
+      { runs, delegations: d.delegations, conversations: d.conversations },
+      { runId: 'run_c', conversationId: cConv },
+    );
+    expect(audience).toEqual(
+      expect.arrayContaining([d.aConv, d.bConv, cConv, pairAB.id, pairBC.id]),
+    );
+  });
+
+  it('a plain direct-chat approval keeps the legacy audience and never queries direct chats', async () => {
+    const d = await makeDomain();
+    let listCalls = 0;
+    const audience = await approvalAudienceOf(
+      {
+        runs: {
+          get: async (id: string) =>
+            id === 'run_plain' ? ({ conversationId: d.aConv, originRunId: null } as never) : null,
+        },
+        delegations: d.delegations,
+        conversations: {
+          get: (id: string) => d.conversations.get(id),
+          listDirectByBot: async (botId: string) => {
+            listCalls += 1;
+            return d.conversations.listDirectByBot(botId);
+          },
+        },
+      },
+      { runId: 'run_plain', conversationId: d.aConv },
+    );
+    expect(audience).toEqual([d.aConv]);
+    expect(listCalls).toBe(0);
   });
 
   it('legacy (non-pair) exchange conversations still fall back to byExchange when the run is gone', async () => {

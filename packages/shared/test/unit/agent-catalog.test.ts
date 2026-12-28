@@ -73,6 +73,14 @@ describe('host capability packs', () => {
     }
   });
 
+  it('core pack exposes list_my_conversations for external agents (P2-4)', () => {
+    const core = HOST_CAPABILITIES.find((capability) => capability.id === 'core')!;
+    expect(core.tools).toEqual(
+      expect.arrayContaining(['list_my_conversations', 'search_messages', 'get_messages_around']),
+    );
+    expect(capabilityOfTool('list_my_conversations')?.id).toBe('core');
+  });
+
   it('never lists a never-injected tool in any pack', () => {
     // The host SubAgent pair (D66) never reaches an external agent (D75 §1.2).
     expect(NEVER_INJECTED_TOOLS).toEqual(
