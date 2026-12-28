@@ -560,3 +560,73 @@
 
 阶段 2 待办（累计记入 §8.8）：① 管理端独立签名密钥或独立 `kid`；② connect token 订阅声明字段（`channels` / 新版 `subs`）与真实
 Centrifugo 版本联调确认；③ 把 `device_id` 用于设备级吊销与订阅校验；④ `admin_sessions` / `audit_log` 清理策略按需补。
+
+## 9. 阶段 1 · Web Console（2026-12-28）
+
+阶段 1 账号中心的内部测试与操作控制台，位于私有嵌套仓 `apps/connect/web/`（随私有仓管理，不对外分发）；
+完整使用与部署说明见 `apps/connect/web/README.md`。宿主仓仅通过本设计文档与占位 README 说明其存在。
+
+### 9.1 技术与形态
+
+- React 19 + TypeScript 5.9 + Vite 8 + React Router 7 + `@astryxdesign/core` 0.7.36（`theme-neutral` 经 `defineTheme`
+  扩展为 `connectTheme`）+ lucide-react；契约类型由 `openapi-typescript` 从 `apps/connect/api/openapi.yaml` 生成
+  `src/api/schema.d.ts`（`npm run check:api` 校验同步）。
+- 布局参考 Cloudflare Dash：左栏分组导航（⌘K / Ctrl+K 导航搜索、可折叠、移动端抽屉）+ 细顶栏（健康状态轮询、主题切换、
+  用户 / 退出）+ 卡片内容区；完整适配浅色 / 深色 / 跟随系统。
+- 会话与令牌：用户令牌存 `localStorage`（`kepcup.connect.console.session.v1`），管理员令牌只存当前标签页
+  `sessionStorage`（`kepcup.connect.console.admin-token.v1`，与用户令牌分离）。
+  - access token 临期（30 秒内）先刷新；带用户 Bearer 的请求收到 401 时，若 access token 已被其它请求 / 标签页更新则
+    直接重试，否则刷新一次并重试一次（只重试一次）。
+  - 刷新同标签页单飞 + 跨标签页串行：优先 `navigator.locks`，不可用时降级 `localStorage` 租约锁；刷新前重读
+    `localStorage`，若其它标签页已轮换则直接采用新令牌，避免 refresh 重放吊销整个会话家族；`storage` 事件同步其它
+    标签页的登录 / 退出；退出登录与在途刷新的竞态通过会话身份与共享存储校验丢弃迟到响应。
+  - `REFRESH_TOKEN_REUSED` 映射为明确的重新登录提示；退出登录 / 清空会话一并清除管理员令牌。
+- 图形验证码以 `<img src="data:image/svg+xml;base64,...">` 渲染（不使用 `dangerouslySetInnerHTML`），`<img>` 加载 SVG
+  时浏览器不执行其脚本。
+- OAuth：回调上的 `error` / `error_description` 经已知错误码映射、去控制字符与长度截断后展示；失败路径清理 pending
+  流程并区分登录 / 绑定失败文案；登录成功回跳被 `RequireAuth` 拦截前的站内路径（仅接受站内路径，拒绝 `//host`、反斜杠
+  与登录 / 回调自身）。第三方登录展示区域默认按浏览器语言推断（`zh-CN` → `CN`，Google 展示为区域不可用；其它语言
+  不限制、海外可用 Google），可用 `VITE_CONNECT_OAUTH_REGION` 显式覆盖。
+
+### 9.2 能力覆盖（阶段 1 全部端点）
+
+| 路由 | 页面 | 覆盖能力 |
+| --- | --- | --- |
+| `/login` | 登录 | 图形验证码、短信验证码发送 / 校验（倒计时）、第三方登录 5 家（微信扫码 / GitHub / Microsoft / Google / Apple）、登录后回跳 |
+| `/oauth/callback/:provider` | 第三方回调 | `oauthCallback` + `exchangeAuthCode`（PKCE S256，verifier 与回跳路径存 sessionStorage）；绑定流程回跳身份页 |
+| `/` | 概览 | `GET /me`、`/me/identities`、`/me/devices`、`/me/sessions`、`/healthz` |
+| `/account` | 账号资料 | `GET /me`、`PATCH /me` |
+| `/identities` | 身份与绑定 | 身份列表 / 解绑、手机号绑定（purpose=bind + 图形验证码）、第三方绑定（intent=link） |
+| `/devices` | 设备 | `GET /me/devices`、`DELETE /me/devices/{id}` |
+| `/sessions` | 会话 | `GET /me/sessions`、`DELETE /me/sessions/{id}` |
+| `/realtime` | 实时令牌 | `POST /api/v1/realtime/token` |
+| `/admin` | 管理员 | 管理员令牌粘贴 / 清除、用户列表（搜索 / 状态过滤 / 游标分页；请求带 `AbortController` 与序号防竞态） |
+| `/admin/users/:userId` | 管理员 · 用户详情 | `GET` / `PATCH`（状态与备注）/ `revoke-sessions`；`activeSessions` 缺省按 0 兜底 |
+| `/settings` | 设置 | 主题模式、令牌手动刷新 / 退出（单设备 / 全部设备）、管理员令牌清除、接口基址与本地联调提示 |
+
+可访问性：移动端侧栏抽屉支持 Esc 关闭、打开时焦点移入抽屉并圈定 Tab 焦点、遮罩为可聚焦语义的关闭按钮（`aria-label`）；
+折叠侧栏时快捷键先展开再聚焦搜索框；快捷键标签按平台显示 ⌘K / Ctrl+K。
+
+### 9.3 部署约束
+
+- **必须同源部署**：Go connect 服务未实现 CORS。静态站点与 `/api/`、`/.well-known/`、`/healthz` 置于同一 origin，
+  由反向代理（Nginx / Caddy 等）转发到 connect 服务；SPA 未命中路由回退到 `index.html`。
+- 构建期环境变量：`VITE_CONNECT_API_BASE`（默认留空表示同源，不可指向跨源地址）、`VITE_CONNECT_OAUTH_REGION`
+  （默认 `auto`）。开发 / 预览由 Vite 代理到 `KEPCUP_CONNECT_DEV_TARGET`（默认 `http://localhost:8080`）。
+- 第三方 OAuth 服务商后台登记的回调地址需与站点 origin 一致：`https://<console-host>/oauth/callback/<provider>`。
+
+### 9.4 验证
+
+- `npm run check:api`、`npx tsc --noEmit`、`npm test`（12 个测试文件 / 58 例）、`npx prettier --check .`、
+  `npx astryx doctor`（15 pass / 0 fail / 12 info）、`npm run build` 全绿。
+- 单元测试覆盖：多标签页共享 storage 只发生一次 refresh 轮换、跨标签锁降级、退出 / 跨标签退出与在途刷新竞态、
+  `withAuth` 30 秒提前刷新 / 401 单次重试 / 单飞 / 刷新 401 清会话、管理员令牌存取与退出清理、验证码 data URL 与
+  源文件静态断言、OAuth 回调错误清洗与回跳路径、区域判定、客户端副本 parity、`CONSOLE_APP_VERSION` 与
+  `package.json` 一致性。
+
+### 9.5 遗留 / 待办
+
+- 多标签页与移动端抽屉焦点行为尚未做真机浏览器实测（单测在 Node 环境以 fake storage / 手动触发 `storage` 事件覆盖）。
+- CI 的 `astryx doctor` 步骤需在 `apps/connect/.github/workflows/ci.yml` 补上（本次写域不含该文件；本包
+  `package.json` 已提供 `npm run doctor`）。
+- 阶段 1 服务端已知限制同 §8.8；控制台仅为阶段 1 能力验证与运维使用，阶段 2 再补真人 IM 相关页面。

@@ -15,14 +15,15 @@ KepCup **C 端公共平台**（Go + PostgreSQL + Centrifugo）：面向 C 端用
 
 ## 阶段
 
-| 阶段 | 内容 | 状态 |
-| --- | --- | --- |
-| 1 · 步骤 A | 仓骨架 + 契约与生成链路 + 迁移 0001/0002 + CI | 已完成 |
-| 1 · 步骤 B | 短信验证码登录主链路（图形验证码、otp、EdDSA JWT/JWKS、refresh 轮换与重放吊销、设备会话、me、审计、IP 限流与可信代理）+ 复审加固（限流/限次并发安全、迁移 0004） | 已完成 |
-| 1 · 步骤 C | 第三方登录（微信扫码、GitHub、Microsoft、Google、Apple：start / callback / exchange、PKCE、Apple id_token 验签与通知吊销）+ 身份绑定（link / 短信绑定手机号 / 解绑） | 已完成 |
-| 1 · 步骤 D | 管理员独立账号体系（迁移 0006、CLI 令牌、`admin/*` 4 端点、独立限流）+ Centrifugo connect token + `jobs purges` | 已完成 |
-| 2 | 真人 IM（Centrifugo + PG 消息表、多端同步、APNs、审核举报） | 未开始 |
-| 3 | 生态协作（公开数字员工目录 + 多真人 + 多端 Bot 协作） | 未开始 |
+| 阶段            | 内容                                                                                                                                                                 | 状态   |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| 1 · 步骤 A      | 仓骨架 + 契约与生成链路 + 迁移 0001/0002 + CI                                                                                                                        | 已完成 |
+| 1 · 步骤 B      | 短信验证码登录主链路（图形验证码、otp、EdDSA JWT/JWKS、refresh 轮换与重放吊销、设备会话、me、审计、IP 限流与可信代理）+ 复审加固（限流/限次并发安全、迁移 0004）     | 已完成 |
+| 1 · 步骤 C      | 第三方登录（微信扫码、GitHub、Microsoft、Google、Apple：start / callback / exchange、PKCE、Apple id_token 验签与通知吊销）+ 身份绑定（link / 短信绑定手机号 / 解绑） | 已完成 |
+| 1 · 步骤 D      | 管理员独立账号体系（迁移 0006、CLI 令牌、`admin/*` 4 端点、独立限流）+ Centrifugo connect token + `jobs purges`                                                      | 已完成 |
+| 1 · Web Console | `web/`：React 19 + Astryx + Vite 控制台（Cloudflare Dash 风格，明暗双主题），覆盖登录 / 身份绑定 / 设备会话 / 实时令牌 / 管理端 / 设置                               | 已完成 |
+| 2               | 真人 IM（Centrifugo + PG 消息表、多端同步、APNs、审核举报）                                                                                                          | 未开始 |
+| 3               | 生态协作（公开数字员工目录 + 多真人 + 多端 Bot 协作）                                                                                                                | 未开始 |
 
 ## 目录结构
 
@@ -54,7 +55,8 @@ apps/connect/
   api/oapi-codegen.yaml  Go 代码生成配置
   deploy/              Dockerfile / docker-compose.yml / connect.env.example
   scripts/             sync-openapi.sh（同步契约副本 + 重新生成 Go 绑定）
-  .github/workflows/   CI（go vet / build / test + 生成物一致性）
+  web/                 Web Console（独立 npm 工程：React 19 + Astryx + Vite，见 web/README.md）
+  .github/workflows/   CI（go vet / build / test + 生成物一致性 + web typecheck / test / build）
 ```
 
 ## 本地开发
@@ -85,6 +87,9 @@ go run ./cmd/connect admin reset-password root | disable root | enable root | re
 # 过期数据清理（可放 cron；保留期下限 24h，按主键分批删除，幂等）
 go run ./cmd/connect jobs purges --retention 24h --batch 1000
 
+# Web Console（另开终端；开发服务器 :5173 代理到 :8080，详见 web/README.md）
+cd web && npm ci && npm run dev
+
 # 测试（迁移与 httpapi 集成测试需 KEPCUP_CONNECT_TEST_PG_DSN，未设置自动 skip；
 # httpapi 集成测试使用独立 schema httpapi_test，不会与迁移测试冲突）
 go vet ./... && go build ./... && go test ./...
@@ -103,7 +108,7 @@ KEPCUP_CONNECT_TEST_PG_DSN=postgres://localhost:5432/kepcup_connect_test?sslmode
   改 `db/queries/*.sql` 或迁移后执行 `sqlc generate` 重新生成 `internal/store/*.go` 并一并提交。
 - 迁移 0003 起 `identities.phone` 仅允许 `provider='phone'` 写入（CHECK 约束），`sessions.family_id` 必须等于 `id`（CHECK 约束）。
 - 迁移 0004 起 `devices` 有活跃设备部分唯一索引 `devices_active_identity_key`（`(user_id, platform, device_name,
-  COALESCE(device_model, '')) WHERE revoked_at IS NULL`），登录设备改为原子 upsert；`otp_codes.send_status` 区分
+COALESCE(device_model, '')) WHERE revoked_at IS NULL`），登录设备改为原子 upsert；`otp_codes.send_status` 区分
   `pending/sent/send_failed`（发送失败保留流水，仅 `sent` 的流水可作为有效验证码）；`captcha_challenges` 带
   `attempts/max_attempts`（默认 5，用尽作废）。
 - **迁移 0004 对已有数据不幂等**：`CREATE UNIQUE INDEX devices_active_identity_key` 要求库中不存在重复的活跃设备行；
