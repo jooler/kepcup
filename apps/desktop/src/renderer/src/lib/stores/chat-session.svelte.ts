@@ -867,12 +867,13 @@ export class ChatSession {
     return view.windowGeneration;
   }
 
-  /** await 之后校验：同一打开视图、同一来源、代际号未被更新的窗口操作取代。 */
+  /** await 之后校验：同一打开视图、同一已安装来源、代际号未被更新的窗口操作取代。 */
   #isWindowOpCurrent(view: ChatSessionView, generation: number, source: SourceId): boolean {
     return (
       !this.#disposed &&
       this.view === view &&
       this.#source === source &&
+      this.#viewSource === source &&
       view.windowGeneration === generation
     );
   }
@@ -880,7 +881,9 @@ export class ChatSession {
   async loadEarlier(): Promise<void> {
     const view = this.view;
     if (!view || view.loadingEarlier || view.messages.length === 0) return;
-    const source = this.#source;
+    // 窗口取数跟随已安装视图来源；跨来源切换在途时旧视图不再发起窗口请求。
+    const source = this.#viewSource;
+    if (this.#source !== source) return;
     const generation = this.#beginWindowOp(view);
     view.loadingEarlier = true;
     try {
@@ -948,6 +951,7 @@ export class ChatSession {
    * loadLater 补拉中间的页；代际号使仍在途的窗口操作作废。
    */
   async #reloadLatest(view: ChatSessionView, source: SourceId): Promise<void> {
+    if (this.#source !== source || this.#viewSource !== source) return;
     const conversationId = view.conversation.id;
     const generation = this.#beginWindowOp(view);
     try {
@@ -976,8 +980,15 @@ export class ChatSession {
   async revealMessage(messageId: string, seq: number): Promise<RevealMessageResult> {
     const view = this.view;
     if (view === null) return 'not-found';
-    if (view.messages.some((message) => message.id === messageId)) return 'ok';
-    const source = this.#source;
+    const source = this.#viewSource;
+    if (this.#source !== source) return 'stale';
+    const existing = view.messages.find((message) => message.id === messageId);
+    if (existing !== undefined) {
+      if (existing.hidden === true) return 'not-found';
+      // 目标已在窗口内：本次高亮取代仍在途的旧窗口操作，避免旧结果把目标挤出窗口。
+      this.#beginWindowOp(view);
+      return 'ok';
+    }
     const conversationId = view.conversation.id;
     const rpc = connections.get(source);
     const generation = this.#beginWindowOp(view);
@@ -1014,7 +1025,8 @@ export class ChatSession {
     if (view === null || !view.hasLater || view.loadingLater || view.messages.length === 0) return;
     const lastSeq = view.messages[view.messages.length - 1]?.seq;
     if (lastSeq === undefined) return;
-    const source = this.#source;
+    const source = this.#viewSource;
+    if (this.#source !== source) return;
     const generation = this.#beginWindowOp(view);
     view.loadingLater = true;
     try {

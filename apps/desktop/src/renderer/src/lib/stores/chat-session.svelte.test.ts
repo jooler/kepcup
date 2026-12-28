@@ -1169,6 +1169,52 @@ describe('ChatSession', () => {
     session.dispose();
   });
 
+  it('revealMessage returns not-found for an already-loaded hidden target', async () => {
+    const conversationId = 'reveal-loaded-hidden';
+    state.messages = [textMessage({ id: 'm100', conversationId, seq: 100 })];
+    messageVisibility.setHidden('local', conversationId, 'm100', true);
+    const session = new ChatSession();
+    try {
+      await session.open(conversationId);
+      expect(session.view?.messages[0]?.hidden).toBe(true);
+      await expect(session.revealMessage('m100', 100)).resolves.toBe('not-found');
+    } finally {
+      messageVisibility.forget('local', conversationId);
+      session.dispose();
+    }
+  });
+
+  it('revealMessage on an already-loaded target invalidates in-flight window operations', async () => {
+    const conversationId = 'reveal-loaded-race';
+    const page = (from: number, count: number): Message[] =>
+      Array.from({ length: count }, (_, index) =>
+        textMessage({ id: `m${from + index}`, conversationId, seq: from + index }),
+      );
+    let releaseEarlier!: (messages: Message[]) => void;
+    const earlier = new Promise<Message[]>((resolve) => {
+      releaseEarlier = resolve;
+    });
+    state.messages = [textMessage({ id: 'm100', conversationId, seq: 100 })];
+    state.messagesListHandler = (raw) => {
+      const params = raw as { beforeSeq?: number; limit: number };
+      if (params.beforeSeq === 100) return earlier;
+      return state.messages;
+    };
+    const session = new ChatSession();
+    await session.open(conversationId);
+    const earlierLoad = session.loadEarlier();
+    expect(session.view?.loadingEarlier).toBe(true);
+
+    await expect(session.revealMessage('m100', 100)).resolves.toBe('ok');
+    expect(session.view?.loadingEarlier).toBe(false);
+
+    releaseEarlier(page(40, 60));
+    await earlierLoad;
+    expect(session.messages.map((message) => message.id)).toEqual(['m100']);
+    expect(session.view?.loadingEarlier).toBe(false);
+    session.dispose();
+  });
+
   it('a new message beyond a history window (hasLater) returns to the latest page', async () => {
     const conversationId = 'reveal-has-later-ingest';
     const page = (from: number, count: number): Message[] =>

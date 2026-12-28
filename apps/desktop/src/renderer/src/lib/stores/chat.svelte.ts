@@ -754,7 +754,11 @@ class ChatState {
     };
     if (!result.conversation) return 'not-found';
     await this.select({ source, id: conversationId });
-    if (this.main.conversationId !== conversationId || this.main.viewSource !== source) {
+    if (
+      this.main.source !== source ||
+      this.main.conversationId !== conversationId ||
+      this.main.viewSource !== source
+    ) {
       return 'stale';
     }
     // 搜索命中的消息可能不在最新一页：带 seq 时先按分页窗口把目标上下文装上，再高亮定位。
