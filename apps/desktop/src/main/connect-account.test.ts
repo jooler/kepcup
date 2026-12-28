@@ -1,0 +1,654 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  ConnectAccount,
+  maskConnectPhone,
+  mapConnectDevicePlatform,
+  normalizeConnectApiUrl,
+  removeConnectAccountState,
+  writeConnectAccountState,
+  type ConnectAccountDeps,
+  type ConnectAccountStatus,
+  type ConnectLoginResult,
+  type ConnectSmsSendResult,
+  type ConnectDeviceInfo,
+} from './connect-account';
+import type { SafeStorageLike } from './team-servers';
+
+/**
+ * connect-account.ts 单测：注入 fake fetch / safeStorage / 设备信息，状态文件用
+ * tmpdir 真 fs（0600 + 原子写）。重点断言：请求体与返回、错误 / retryAfter 映射、
+ * 令牌轮换与落盘、刷新失败清会话、登出清本地、token 永不出现在返回值与日志 / 文件。
+ */
+
+const ACCESS_1 = 'access-token-one-secret';
+const REFRESH_1 = 'refresh-token-one-secret';
+const ACCESS_2 = 'access-token-two-secret';
+const REFRESH_2 = 'refresh-token-two-secret';
+
+interface FakeSafeStorage extends SafeStorageLike {
+  available: boolean;
+}
+
+function createSafeStorage(available = true): FakeSafeStorage {
+  const storage: FakeSafeStorage = {
+    available,
+    isEncryptionAvailable: () => storage.available,
+    encryptString: (plain: string) =>
+      Buffer.from(`vault:${Buffer.from(plain, 'utf8').toString('base64')}`, 'utf8'),
+    decryptString: (encrypted: Buffer) => {
+      const text = encrypted.toString('utf8');
+      if (!text.startsWith('vault:')) throw new Error('not a fake vault payload');
+      return Buffer.from(text.slice('vault:'.length), 'base64').toString('utf8');
+    },
+  };
+  return storage;
+}
+
+interface CallRecord {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: unknown;
+}
+
+function createFetch(handler: (call: CallRecord) => Response | Promise<Response>): {
+  fetch: typeof fetch;
+  calls: CallRecord[];
+} {
+  const calls: CallRecord[] = [];
+  const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const headers: Record<string, string> = {};
+    new Headers(init?.headers).forEach((value, key) => {
+      headers[key.toLowerCase()] = value;
+    });
+    let body: unknown = null;
+    if (typeof init?.body === 'string') {
+      try {
+        body = JSON.parse(init.body);
+      } catch {
+        body = init.body;
+      }
+    }
+    const call: CallRecord = {
+      url,
+      method: (init?.method ?? 'GET').toUpperCase(),
+      headers,
+      body,
+    };
+    calls.push(call);
+    return handler(call);
+  }) as typeof fetch;
+  return { fetch: fakeFetch, calls };
+}
+
+function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json', ...headers },
+  });
+}
+
+const DEVICE: ConnectDeviceInfo = {
+  platform: 'macos',
+  deviceName: 'test-host',
+  osVersion: '24.1.0',
+  appVersion: '0.6.33',
+};
+
+const DEFAULT_ENV = { KEPCUP_CONNECT_API_URL: undefined };
+
+function tokenPair(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    accessToken: ACCESS_1,
+    refreshToken: REFRESH_1,
+    tokenType: 'Bearer',
+    expiresIn: 900,
+    refreshExpiresIn: 2592000,
+    sessionId: 'session-1',
+    deviceId: 'device-1',
+    isNewUser: false,
+    user: {
+      id: 'user-1',
+      displayName: 'Connector',
+      avatarUrl: null,
+      bio: null,
+      status: 'active',
+      locale: 'zh-CN',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+    ...overrides,
+  };
+}
+
+function meResponse(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    user: {
+      id: 'user-1',
+      displayName: 'Connector',
+      avatarUrl: null,
+      bio: null,
+      status: 'active',
+      locale: 'zh-CN',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+    identities: [
+      {
+        id: 'identity-1',
+        provider: 'phone',
+        displayName: null,
+        phoneMasked: '+86 138****0000',
+        isPrimary: true,
+        createdAt: '2026-01-01T00:00:00Z',
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function errorResponse(
+  status: number,
+  code: string,
+  message: string,
+  extra: { details?: unknown; headers?: Record<string, string> } = {},
+): Response {
+  const body: Record<string, unknown> = { code, message };
+  if (extra.details !== undefined) body.details = extra.details;
+  return jsonResponse({ error: body }, status, extra.headers);
+}
+
+function parseErrorPayload(error: unknown): Record<string, unknown> {
+  const message = error instanceof Error ? error.message : String(error);
+  return JSON.parse(message) as Record<string, unknown>;
+}
+
+function collectTokenLeaks(value: unknown, tokens: string[]): string[] {
+  const text = JSON.stringify(value);
+  return tokens.filter((token) => text.includes(token));
+}
+
+describe('connect-account main process', () => {
+  let dir: string;
+  let statePath: string;
+  let logs: string[];
+  let defaultDevice: ConnectDeviceInfo;
+
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), 'kepcup-connect-account-'));
+    statePath = path.join(dir, 'connect-account.json');
+    logs = [];
+    defaultDevice = { ...DEVICE };
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function makeAccount(options: {
+    fetch: typeof fetch;
+    env?: Record<string, string | undefined>;
+    safeStorage?: FakeSafeStorage;
+    deviceInfo?: ConnectDeviceInfo;
+    requestTimeoutMs?: number;
+  }): ConnectAccount {
+    const deps: ConnectAccountDeps = {
+      statePath: () => statePath,
+      readFile: async (target) => {
+        try {
+          return await readFile(target, 'utf8');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+          throw error;
+        }
+      },
+      writeFile: writeConnectAccountState,
+      removeFile: removeConnectAccountState,
+      safeStorage: options.safeStorage ?? createSafeStorage(),
+      fetch: options.fetch,
+      deviceInfo: () => options.deviceInfo ?? defaultDevice,
+      env: options.env ?? DEFAULT_ENV,
+      log: (message, error) => {
+        const detail = error instanceof Error ? error.message : (error ?? '');
+        logs.push(`${message}${detail === '' ? '' : ` — ${String(detail)}`}`);
+      },
+      requestTimeoutMs: options.requestTimeoutMs,
+    };
+    return new ConnectAccount(deps);
+  }
+
+  async function seedSession(fetchFn: typeof fetch, storage = createSafeStorage()): Promise<void> {
+    const seedAccount = makeAccount({ fetch: fetchFn, safeStorage: storage });
+    await seedAccount.login({ phone: '+8613800000000', code: '123456' });
+  }
+
+  describe('base URL 与纯函数', () => {
+    it('默认 http://localhost:8080，去掉尾部斜杠，仅允许 http/https', () => {
+      expect(normalizeConnectApiUrl(undefined)).toBe('http://localhost:8080');
+      expect(normalizeConnectApiUrl('   ')).toBe('http://localhost:8080');
+      expect(normalizeConnectApiUrl('http://127.0.0.1:8080/')).toBe('http://127.0.0.1:8080');
+      expect(normalizeConnectApiUrl('https://connect.example.com/base///')).toBe(
+        'https://connect.example.com/base',
+      );
+      expect(() => normalizeConnectApiUrl('ftp://connect.example.com')).toThrow(/http/);
+      expect(() => normalizeConnectApiUrl('not a url')).toThrow(/KEPCUP_CONNECT_API_URL/);
+    });
+
+    it('KEPCUP_CONNECT_API_URL 覆盖生效；非法值在调用时报 INVALID_CONFIG', async () => {
+      const { fetch, calls } = createFetch(() =>
+        jsonResponse({ requestId: 'r1', expiresInSec: 300, resendAfterSec: 60 }, 202),
+      );
+      const account = makeAccount({
+        fetch,
+        env: { KEPCUP_CONNECT_API_URL: 'https://connect.example.com///' },
+      });
+      await account.sendCode({ phone: '+8613800000000' });
+      expect(calls[0]?.url).toBe('https://connect.example.com/api/v1/auth/sms/send');
+
+      const bad = makeAccount({
+        fetch,
+        env: { KEPCUP_CONNECT_API_URL: 'ws://connect.example.com' },
+      });
+      const error = await bad.sendCode({ phone: '+8613800000000' }).catch((e: unknown) => e);
+      const payload = parseErrorPayload(error);
+      expect(payload.code).toBe('INVALID_CONFIG');
+      expect(String(payload.message)).toContain('KEPCUP_CONNECT_API_URL');
+    });
+
+    it('设备平台映射与手机号脱敏与 Connect 后端一致', () => {
+      expect(mapConnectDevicePlatform('darwin')).toBe('macos');
+      expect(mapConnectDevicePlatform('win32')).toBe('windows');
+      expect(mapConnectDevicePlatform('linux')).toBe('linux');
+      expect(mapConnectDevicePlatform('freebsd')).toBe('unknown');
+      expect(maskConnectPhone('+8613800000000')).toBe('+86 138****0000');
+      expect(maskConnectPhone('+14155550123')).toBe('+14****0123');
+      expect(maskConnectPhone('1234')).toBe('****');
+    });
+  });
+
+  describe('sendCode', () => {
+    it('请求体含 phone / clientType=desktop / purpose=login，并返回发送结果', async () => {
+      const { fetch, calls } = createFetch(() =>
+        jsonResponse({ requestId: 'req-1', expiresInSec: 300, resendAfterSec: 45 }, 202),
+      );
+      const account = makeAccount({ fetch });
+      const result: ConnectSmsSendResult = await account.sendCode({ phone: '+8613800000000' });
+      expect(result).toEqual({ requestId: 'req-1', expiresInSec: 300, resendAfterSec: 45 });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.url).toBe('http://localhost:8080/api/v1/auth/sms/send');
+      expect(calls[0]?.method).toBe('POST');
+      expect(calls[0]?.headers['content-type']).toBe('application/json');
+      expect(calls[0]?.body).toEqual({
+        phone: '+8613800000000',
+        clientType: 'desktop',
+        purpose: 'login',
+      });
+    });
+
+    it('手机号非法直接报 INVALID_INPUT，不发请求', async () => {
+      const { fetch, calls } = createFetch(() => jsonResponse({}, 202));
+      const account = makeAccount({ fetch });
+      const error = await account.sendCode({ phone: '13800000000' }).catch((e: unknown) => e);
+      expect(parseErrorPayload(error).code).toBe('INVALID_INPUT');
+      expect(calls).toHaveLength(0);
+    });
+
+    it('429 映射 code / message / details 与 retryAfterSec（details 与 Retry-After 头）', async () => {
+      const { fetch } = createFetch(() =>
+        errorResponse(429, 'SMS_RESEND_TOO_SOON', 'resend too soon', {
+          details: { retryAfterSec: 42 },
+          headers: { 'Retry-After': '42' },
+        }),
+      );
+      const account = makeAccount({ fetch });
+      const error = await account.sendCode({ phone: '+8613800000000' }).catch((e: unknown) => e);
+      const payload = parseErrorPayload(error);
+      expect(payload.code).toBe('SMS_RESEND_TOO_SOON');
+      expect(payload.message).toBe('resend too soon');
+      expect(payload.retryAfterSec).toBe(42);
+      expect(payload.details).toEqual({ retryAfterSec: 42 });
+    });
+
+    it('429 无 details 时从 Retry-After 头取 retryAfterSec；400 错误体原样映射', async () => {
+      const rateLimited = createFetch(() =>
+        errorResponse(429, 'SMS_RATE_LIMITED', 'rate limited', {
+          headers: { 'Retry-After': '17' },
+        }),
+      );
+      const account = makeAccount({ fetch: rateLimited.fetch });
+      const payload = parseErrorPayload(
+        await account.sendCode({ phone: '+8613800000000' }).catch((e: unknown) => e),
+      );
+      expect(payload.code).toBe('SMS_RATE_LIMITED');
+      expect(payload.retryAfterSec).toBe(17);
+
+      const badRequest = createFetch(() => errorResponse(400, 'INVALID_REQUEST', 'invalid phone'));
+      const account2 = makeAccount({ fetch: badRequest.fetch });
+      const payload2 = parseErrorPayload(
+        await account2.sendCode({ phone: '+8613800000000' }).catch((e: unknown) => e),
+      );
+      expect(payload2.code).toBe('INVALID_REQUEST');
+      expect(payload2.retryAfterSec).toBeUndefined();
+    });
+  });
+
+  describe('login 与令牌落盘', () => {
+    it('校验验证码（带设备信息），保存令牌并返回展示信息；令牌不出现在返回值/文件/日志', async () => {
+      const { fetch, calls } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) {
+          return jsonResponse(
+            tokenPair({
+              isNewUser: true,
+              user: {
+                ...(tokenPair().user as Record<string, unknown>),
+                displayName: 'New User',
+              },
+            }),
+          );
+        }
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch });
+      const result: ConnectLoginResult = await account.login({
+        phone: '+8613800000000',
+        code: '123456',
+        requestId: 'req-1',
+      });
+
+      expect(result).toEqual({
+        authenticated: true,
+        user: {
+          userId: 'user-1',
+          displayName: 'Connector',
+          avatarUrl: null,
+          phoneMasked: '+86 138****0000',
+        },
+        isNewUser: true,
+      });
+      expect(calls).toHaveLength(2);
+      expect(calls[0]?.url).toBe('http://localhost:8080/api/v1/auth/sms/verify');
+      expect(calls[0]?.body).toEqual({
+        phone: '+8613800000000',
+        code: '123456',
+        requestId: 'req-1',
+        device: DEVICE,
+      });
+      expect(calls[1]?.headers.authorization).toBe(`Bearer ${ACCESS_1}`);
+
+      // 返回值、日志、落盘文件（safeStorage 密文）都不得出现明文 token。
+      const tokens = [ACCESS_1, REFRESH_1];
+      expect(collectTokenLeaks(result, tokens)).toEqual([]);
+      expect(collectTokenLeaks(logs, tokens)).toEqual([]);
+      expect(existsSync(statePath)).toBe(true);
+      const rawFile = readFileSync(statePath, 'utf8');
+      expect(collectTokenLeaks(rawFile, tokens)).toEqual([]);
+      const parsed = JSON.parse(rawFile) as Record<string, unknown>;
+      expect(parsed.version).toBe(1);
+      expect(typeof parsed.accessTokenVault).toBe('string');
+      expect(typeof parsed.refreshTokenVault).toBe('string');
+    });
+
+    it('/me 失败时用登录响应与手机号脱敏兜底，登录本身仍成功', async () => {
+      const { fetch } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) {
+          return jsonResponse(
+            tokenPair({
+              isNewUser: false,
+              user: {
+                ...(tokenPair().user as Record<string, unknown>),
+                id: 'user-fallback',
+                displayName: 'Fallback Name',
+              },
+            }),
+          );
+        }
+        if (call.url.endsWith('/api/v1/me')) return new Response(null, { status: 500 });
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch });
+      const result = await account.login({ phone: '+8613912345678', code: '654321' });
+      expect(result).toEqual({
+        authenticated: true,
+        user: {
+          userId: 'user-fallback',
+          displayName: 'Fallback Name',
+          avatarUrl: null,
+          phoneMasked: '+86 139****5678',
+        },
+        isNewUser: false,
+      });
+      expect(collectTokenLeaks(result, [ACCESS_1, REFRESH_1])).toEqual([]);
+    });
+
+    it('safeStorage 不可用时不落盘、仅内存持有', async () => {
+      const storage = createSafeStorage(false);
+      const { fetch } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const result = await account.login({ phone: '+8613800000000', code: '123456' });
+      expect(result.authenticated).toBe(true);
+      expect(existsSync(statePath)).toBe(false);
+
+      const status = await account.status();
+      expect(status.authenticated).toBe(true);
+
+      // 新实例（进程重启）没有落盘文件 → 未登录。
+      const restarted = makeAccount({ fetch, safeStorage: storage });
+      expect(await restarted.status()).toEqual({ authenticated: false, user: null });
+    });
+  });
+
+  describe('status 会话恢复与刷新', () => {
+    it('无令牌时直接返回未登录且不发请求', async () => {
+      const { fetch, calls } = createFetch(() => new Response(null, { status: 500 }));
+      const account = makeAccount({ fetch });
+      const status: ConnectAccountStatus = await account.status();
+      expect(status).toEqual({ authenticated: false, user: null });
+      expect(calls).toHaveLength(0);
+    });
+
+    it('读取已落盘的加密会话并调用 GET /api/v1/me', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+
+      const { fetch, calls } = createFetch(() => jsonResponse(meResponse()));
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const status = await account.status();
+      expect(status).toEqual({
+        authenticated: true,
+        user: {
+          userId: 'user-1',
+          displayName: 'Connector',
+          avatarUrl: null,
+          phoneMasked: '+86 138****0000',
+        },
+      });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.url).toBe('http://localhost:8080/api/v1/me');
+      expect(calls[0]?.method).toBe('GET');
+      expect(calls[0]?.headers.authorization).toBe(`Bearer ${ACCESS_1}`);
+    });
+
+    it('/me 401 时用 refresh 轮换令牌并保存新令牌对，再取 me', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+
+      const { fetch, calls } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/me')) {
+          if (call.headers.authorization === `Bearer ${ACCESS_2}`)
+            return jsonResponse(meResponse());
+          return errorResponse(401, 'UNAUTHORIZED', 'token expired');
+        }
+        if (call.url.endsWith('/api/v1/auth/refresh')) {
+          return jsonResponse(
+            tokenPair({
+              accessToken: ACCESS_2,
+              refreshToken: REFRESH_2,
+              user: {
+                ...(tokenPair().user as Record<string, unknown>),
+                displayName: 'Refreshed',
+              },
+            }),
+          );
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const status = await account.status();
+      expect(status).toEqual({
+        authenticated: true,
+        user: {
+          userId: 'user-1',
+          displayName: 'Connector',
+          avatarUrl: null,
+          phoneMasked: '+86 138****0000',
+        },
+      });
+      expect(calls.map((call) => call.url)).toEqual([
+        'http://localhost:8080/api/v1/me',
+        'http://localhost:8080/api/v1/auth/refresh',
+        'http://localhost:8080/api/v1/me',
+      ]);
+      expect(calls[0]?.headers.authorization).toBe(`Bearer ${ACCESS_1}`);
+      expect(calls[1]?.method).toBe('POST');
+      expect(calls[1]?.body).toEqual({ refreshToken: REFRESH_1 });
+      expect(calls[2]?.headers.authorization).toBe(`Bearer ${ACCESS_2}`);
+
+      // 落盘文件已替换为旋转后的新令牌（旧令牌不在文件里，新令牌以密文存在）。
+      const rawFile = readFileSync(statePath, 'utf8');
+      expect(collectTokenLeaks(rawFile, [ACCESS_1, REFRESH_1, ACCESS_2, REFRESH_2])).toEqual([]);
+      const parsed = JSON.parse(rawFile) as { accessTokenVault: string; refreshTokenVault: string };
+      expect(storage.decryptString(Buffer.from(parsed.accessTokenVault, 'base64'))).toBe(ACCESS_2);
+      expect(storage.decryptString(Buffer.from(parsed.refreshTokenVault, 'base64'))).toBe(
+        REFRESH_2,
+      );
+      expect(collectTokenLeaks(logs, [ACCESS_1, REFRESH_1, ACCESS_2, REFRESH_2])).toEqual([]);
+    });
+
+    it('刷新失败时清除本地会话与落盘文件并回到未登录', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+      expect(existsSync(statePath)).toBe(true);
+
+      const { fetch, calls } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/me')) return errorResponse(401, 'UNAUTHORIZED', 'expired');
+        if (call.url.endsWith('/api/v1/auth/refresh')) {
+          return errorResponse(401, 'UNAUTHORIZED', 'refresh invalid');
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      expect(await account.status()).toEqual({ authenticated: false, user: null });
+      expect(existsSync(statePath)).toBe(false);
+      expect(calls).toHaveLength(2);
+
+      // 会话清空后再查询不发任何请求。
+      const callsBefore = calls.length;
+      expect(await account.status()).toEqual({ authenticated: false, user: null });
+      expect(calls).toHaveLength(callsBefore);
+    });
+
+    it('网络失败返回可读 NETWORK_ERROR 且保留本地会话，超时映射 NETWORK_TIMEOUT', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+
+      const offline = (async () => {
+        throw new TypeError('fetch failed: ECONNREFUSED');
+      }) as typeof fetch;
+      const account = makeAccount({ fetch: offline, safeStorage: storage });
+      const error = await account.status().catch((e: unknown) => e);
+      const payload = parseErrorPayload(error);
+      expect(payload.code).toBe('NETWORK_ERROR');
+      expect(String(payload.message)).toContain('http://localhost:8080');
+      expect(existsSync(statePath)).toBe(true);
+
+      const timeoutFetch = (async () => {
+        const error = new Error('The operation was aborted due to timeout');
+        error.name = 'TimeoutError';
+        throw error;
+      }) as typeof fetch;
+      const account2 = makeAccount({ fetch: timeoutFetch, safeStorage: storage });
+      const timeoutPayload = parseErrorPayload(await account2.status().catch((e: unknown) => e));
+      expect(timeoutPayload.code).toBe('NETWORK_TIMEOUT');
+      expect(String(timeoutPayload.message)).toContain('15 秒');
+    });
+  });
+
+  describe('logout', () => {
+    it('带 refreshToken 调服务端登出，并清除本地会话与落盘文件', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+      expect(existsSync(statePath)).toBe(true);
+
+      const { fetch, calls } = createFetch(() => new Response(null, { status: 204 }));
+      const account = makeAccount({ fetch, safeStorage: storage });
+      expect(await account.logout()).toEqual({ ok: true });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.url).toBe('http://localhost:8080/api/v1/auth/logout');
+      expect(calls[0]?.method).toBe('POST');
+      expect(calls[0]?.body).toEqual({ refreshToken: REFRESH_1 });
+      expect(calls[0]?.headers.authorization).toBe(`Bearer ${ACCESS_1}`);
+      expect(existsSync(statePath)).toBe(false);
+      expect(collectTokenLeaks(logs, [ACCESS_1, REFRESH_1])).toEqual([]);
+
+      const status = await account.status();
+      expect(status).toEqual({ authenticated: false, user: null });
+      expect(calls).toHaveLength(1);
+    });
+
+    it('服务端登出失败（HTTP 500 或网络错误）仍清本地会话并返回成功', async () => {
+      for (const mode of ['http', 'network'] as const) {
+        const storage = createSafeStorage();
+        const seed = createFetch((call) => {
+          if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+          if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+          return new Response(null, { status: 404 });
+        });
+        await seedSession(seed.fetch, storage);
+        logs = [];
+        const failingFetch = (async () => {
+          if (mode === 'network') throw new TypeError('fetch failed');
+          return new Response(null, { status: 500 });
+        }) as typeof fetch;
+        const account = makeAccount({ fetch: failingFetch, safeStorage: storage });
+        expect(await account.logout()).toEqual({ ok: true });
+        expect(existsSync(statePath)).toBe(false);
+        expect(collectTokenLeaks(logs, [ACCESS_1, REFRESH_1])).toEqual([]);
+      }
+    });
+  });
+});

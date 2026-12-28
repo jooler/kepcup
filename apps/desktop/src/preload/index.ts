@@ -163,6 +163,49 @@ const api = {
       },
     },
     /**
+     * KepCup Connect 账号（主进程 connect-account.ts 实现）：设置 → 个人资料 →
+     * KepCup Connect 的手机验证码登录 / 状态查询 / 退出。token 永不出主进程，
+     * 返回值只有 userId / displayName / avatarUrl / phoneMasked 等展示信息。
+     * 错误约定同 teamServers：reject 的 Error.message 是
+     * `JSON.stringify({ code, message, details?, retryAfterSec? })`。
+     */
+    connectAccount: {
+      status: (): Promise<
+        | {
+            authenticated: false;
+            user: null;
+          }
+        | {
+            authenticated: true;
+            user: {
+              userId: string;
+              displayName: string;
+              avatarUrl: string | null;
+              phoneMasked: string | null;
+            };
+          }
+      > => ipcRenderer.invoke('platform:connectAccount:status'),
+      sendCode: (input: {
+        phone: string;
+      }): Promise<{ requestId: string; expiresInSec: number; resendAfterSec: number }> =>
+        ipcRenderer.invoke('platform:connectAccount:sendCode', input),
+      login: (input: {
+        phone: string;
+        code: string;
+        requestId?: string;
+      }): Promise<{
+        authenticated: true;
+        user: {
+          userId: string;
+          displayName: string;
+          avatarUrl: string | null;
+          phoneMasked: string | null;
+        };
+        isNewUser: boolean;
+      }> => ipcRenderer.invoke('platform:connectAccount:login', input),
+      logout: (): Promise<{ ok: true }> => ipcRenderer.invoke('platform:connectAccount:logout'),
+    },
+    /**
      * T8 客户端本地缓存（platform.teamCache.*，主进程 team-cache/ 实现）：分区整库
      * 加密的只读镜像。会话 / 消息视图字段与 team.bootstrap / messages.list 一致
      * （shared conversationCacheSchema / messageCacheSchema）。错误约定同 teamServers

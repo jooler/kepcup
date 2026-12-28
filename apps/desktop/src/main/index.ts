@@ -1,7 +1,7 @@
 import { isAbsolute, join, resolve } from 'node:path';
 import { mkdirSync, statSync } from 'node:fs';
 import { readFile as fsReadFile, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, hostname, release } from 'node:os';
 import {
   app,
   dialog,
@@ -61,6 +61,12 @@ import { CoreHost, type CoreProcessState } from './core-host';
 import { createMainWindow } from './window';
 import { resolveRemoteMode, type RemoteModeTarget } from './remote-mode';
 import { TeamServers, writeTeamServersState } from './team-servers';
+import {
+  ConnectAccount,
+  mapConnectDevicePlatform,
+  removeConnectAccountState,
+  writeConnectAccountState,
+} from './connect-account';
 import { TeamCacheService } from './team-cache/service';
 import { openTeamSocket } from './team-bridge';
 import { installProductionAppMenu } from './devtools';
@@ -659,6 +665,39 @@ function bootstrap(): void {
         : coreHost.callPlatform(method, input),
   });
   teamServersHost.registerIpc((channel, handler) => {
+    ipcMain.handle(channel, handler);
+  });
+
+  // KepCup Connect 账号（设置 → 个人资料 → KepCup Connect）：手机验证码登录，令牌
+  // 经 safeStorage 加密落 <userData>/connect-account.json，永不出主进程（返回值只有
+  // userId / displayName / phoneMasked 等展示信息）。API base URL 默认
+  // http://localhost:8080，可用 KEPCUP_CONNECT_API_URL 覆盖（非法值在调用时报错）。
+  const connectAccountHost = new ConnectAccount({
+    statePath: () => join(app.getPath('userData'), 'connect-account.json'),
+    readFile: async (path) => {
+      try {
+        return await fsReadFile(path, 'utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+      }
+    },
+    writeFile: writeConnectAccountState,
+    removeFile: removeConnectAccountState,
+    safeStorage,
+    fetch,
+    deviceInfo: () => ({
+      platform: mapConnectDevicePlatform(process.platform),
+      deviceName: hostname(),
+      osVersion: release(),
+      appVersion: app.getVersion(),
+    }),
+    log: (message, error) => {
+      const detail = error instanceof Error ? ` — ${error.message}` : (error ?? '');
+      console.warn(`[connect-account] ${message}${detail}`);
+    },
+  });
+  connectAccountHost.registerIpc((channel, handler) => {
     ipcMain.handle(channel, handler);
   });
 
