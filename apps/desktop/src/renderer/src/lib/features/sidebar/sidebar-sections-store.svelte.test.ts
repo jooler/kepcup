@@ -123,6 +123,44 @@ describe('SidebarSectionsStore', () => {
     expect(store.state.leaders).toEqual({ sec_a: 'bot_event' });
   });
 
+  it('只有 setBotLeader 在途时也计入 #pending，并忽略 sidebar.changed 广播', async () => {
+    mocks.responses.push({ layout: layout() });
+    const store = new SidebarSectionsStore();
+    await store.start();
+
+    let resolveLeader!: (value: unknown) => void;
+    mocks.responses.push(
+      new Promise((resolve) => {
+        resolveLeader = resolve;
+      }),
+    );
+    const pending = store.setBotLeader('bot_b', true);
+    await flush();
+    mocks.handlers.get('sidebar.changed')!({
+      layout: layout({ leaders: { sec_a: 'bot_stale' } }),
+    });
+    expect(store.state.leaders).toEqual({ sec_a: 'bot_a' });
+
+    resolveLeader({ layout: layout({ leaders: { sec_a: 'bot_b' } }) });
+    await pending;
+    expect(store.state.leaders).toEqual({ sec_a: 'bot_b' });
+  });
+
+  it('连续两次 setBotLeader 排队时，第二次的 layout 也应用到状态', async () => {
+    mocks.responses.push({ layout: layout() });
+    const store = new SidebarSectionsStore();
+    await store.start();
+
+    mocks.responses.push(
+      { layout: layout({ leaders: { sec_a: 'bot_b' } }) },
+      { layout: layout({ leaders: { sec_a: 'bot_c' } }) },
+    );
+    const first = store.setBotLeader('bot_b', true);
+    const second = store.setBotLeader('bot_c', true);
+    await Promise.all([first, second]);
+    expect(store.state.leaders).toEqual({ sec_a: 'bot_c' });
+  });
+
   it('setBotLeader 失败时重读 layout、递减在途计数并向上抛错', async () => {
     mocks.responses.push({ layout: layout() });
     const store = new SidebarSectionsStore();

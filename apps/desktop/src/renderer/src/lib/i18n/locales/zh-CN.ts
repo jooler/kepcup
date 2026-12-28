@@ -1157,6 +1157,8 @@ export const zhCN = {
   'rightPanel.groupLeader.interviewingDisabled': '访谈尚未完成，暂不能设为分组负责人。',
   'rightPanel.groupLeader.loading': '正在读取所在分组…',
   'rightPanel.groupLeader.loadFailed': '读取所在分组失败，请稍后重试。',
+  'rightPanel.groupLeader.loadFailedRestart':
+    '当前运行的核心仍是旧版本（未加载该功能），请完全退出并重新打开应用后再试。',
   'rightPanel.groupLeader.retry': '重试',
   'rightPanel.groupLeader.noGroup':
     '该员工在左栏「未指定」分组中，请先把它的对话移入一个分组，再设为分组负责人。',

@@ -185,9 +185,11 @@ export class SidebarSectionsStore {
     botId: string,
     enabled: boolean,
   ): Promise<{ layout: SidebarLayout; replacedBotId?: string }> {
-    const version = this.#version;
     this.#pending += 1;
     const run = this.#writes.then(async () => {
+      // 串行队尾即权威：在轮到本次写入时再取版本（入队前取值会让连续两次
+      // setBotLeader 共享同一版本，第二次响应因版本已递增被丢弃、状态停在第一次）。
+      const version = this.#version;
       try {
         const result = sidebarSetBotLeaderOutputSchema.parse(
           await core.call('sidebar.setBotLeader', { botId, enabled }),

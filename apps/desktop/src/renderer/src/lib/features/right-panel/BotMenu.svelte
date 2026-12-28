@@ -77,6 +77,8 @@
     groupLoaded = true,
     /** 读取左栏分组归属是否失败。 */
     groupFailed = false,
+    /** 失败原因是运行中的 core 缺少该 RPC（旧构建，提示重启应用，不显示重试）。 */
+    groupStaleCore = false,
     /** 是否分组负责人（`sidebar.botGroup.leaderBotId === bot.id`）。 */
     groupLeader = false,
     /** 是否管家：管家不能设为分组负责人。 */
@@ -118,6 +120,7 @@
     groupName?: string | null;
     groupLoaded?: boolean;
     groupFailed?: boolean;
+    groupStaleCore?: boolean;
     groupLeader?: boolean;
     isButler?: boolean;
     interviewing?: boolean;
@@ -164,6 +167,7 @@
       interviewing,
       groupLoaded,
       groupFailed,
+      groupStaleCore,
       groupName,
       groupLeader,
       otherGroupLeaderName,
@@ -399,7 +403,7 @@
                       <p class="mt-0.5 text-[11px] text-muted-foreground">
                         {t(groupLeaderRow.hintKey, groupLeaderRow.hintParams)}
                       </p>
-                      {#if groupFailed && onRetryGroupLeader !== undefined}
+                      {#if groupFailed && !groupStaleCore && onRetryGroupLeader !== undefined}
                         <button
                           type="button"
                           class="mt-0.5 text-[11px] font-medium text-primary underline-offset-2 hover:underline"

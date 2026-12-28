@@ -20,12 +20,46 @@ export interface GroupLeaderRowInput {
   groupLoaded: boolean;
   /** 读取左栏分组归属失败（开关禁用，提示稍后重试）。 */
   groupFailed?: boolean;
+  /** 读取失败是因为运行中的 core 缺少该方法（旧构建，需重启应用加载新版本）。 */
+  groupStaleCore?: boolean;
   /** Bot 所在左栏命名分组名；null = 「未指定」/ 无命名分组。 */
   groupName: string | null;
   /** 该 Bot 是否已是所在分组负责人。 */
   groupLeader: boolean;
   /** 同一分组里另一个负责人的名字；null = 无。 */
   otherGroupLeaderName: string | null;
+}
+
+/**
+ * 渲染端 `core.call` 在核心（或远端服务端）没有该 RPC 方法时收到的错误形状：
+ * birpc 4 在远端找不到 handler 时抛 `Error('[birpc] function "<method>" not found')`，
+ * `createRpcClient` 再把它包成 `AppError('INTERNAL', <message>)`（或结构化克隆后只剩
+ * `{ message }` 的对象）。匹配已核实的精确文案，不猜其它字符串。
+ */
+export function isUnknownRpcMethodError(error: unknown): boolean {
+  const message =
+    typeof error === 'string'
+      ? error
+      : error !== null &&
+          typeof error === 'object' &&
+          typeof (error as { message?: unknown }).message === 'string'
+        ? (error as { message: string }).message
+        : null;
+  if (message === null) return false;
+  return /\[birpc\] function "[^"]+" not found/.test(message);
+}
+
+/**
+ * 切换分组负责人失败后是否需要手动重拉 `sidebar.botGroup`：
+ * store 的 `setBotLeader` 失败时会先 `reload()` 替换左栏 layout（新对象）触发 effect
+ * 自动重拉；只有 layout 引用未变（reload 失败或被并发写入挡下）才显式重试，避免
+ * 同一失败路径发两次 RPC。
+ */
+export function shouldRefetchBotGroupAfterFailure(
+  layoutBefore: unknown,
+  layoutAfter: unknown,
+): boolean {
+  return layoutBefore === layoutAfter;
 }
 
 export type GroupLeaderHintKey =
@@ -35,6 +69,7 @@ export type GroupLeaderHintKey =
   | 'rightPanel.groupLeader.interviewingDisabled'
   | 'rightPanel.groupLeader.loading'
   | 'rightPanel.groupLeader.loadFailed'
+  | 'rightPanel.groupLeader.loadFailedRestart'
   | 'rightPanel.groupLeader.noGroup'
   | 'rightPanel.groupLeader.onHint'
   | 'rightPanel.groupLeader.replaceHint'
@@ -64,7 +99,14 @@ export function groupLeaderRowState(input: GroupLeaderRowInput): GroupLeaderRowS
     };
   }
   if (input.groupFailed === true) {
-    return { disabled: true, hintKey: 'rightPanel.groupLeader.loadFailed', hintParams: {} };
+    return {
+      disabled: true,
+      hintKey:
+        input.groupStaleCore === true
+          ? 'rightPanel.groupLeader.loadFailedRestart'
+          : 'rightPanel.groupLeader.loadFailed',
+      hintParams: {},
+    };
   }
   if (!input.groupLoaded) {
     return { disabled: true, hintKey: 'rightPanel.groupLeader.loading', hintParams: {} };

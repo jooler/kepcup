@@ -5,6 +5,8 @@ import {
   groupLeaderGroupLabel,
   groupLeaderRowState,
   groupLeaderToggleToast,
+  isUnknownRpcMethodError,
+  shouldRefetchBotGroupAfterFailure,
   type GroupLeaderRowInput,
 } from './group-leader-config';
 
@@ -59,6 +61,19 @@ describe('groupLeaderRowState（右栏设为分组负责人开关）', () => {
     ).toMatchObject({
       disabled: true,
       hintKey: 'rightPanel.groupLeader.loadFailed',
+    });
+  });
+
+  it('旧 core 缺 RPC 方法导致读取失败时提示重启应用，其它失败仍提示稍后重试', () => {
+    expect(groupLeaderRowState({ ...base, groupFailed: true, groupStaleCore: true })).toEqual({
+      disabled: true,
+      hintKey: 'rightPanel.groupLeader.loadFailedRestart',
+      hintParams: {},
+    });
+    expect(groupLeaderRowState({ ...base, groupFailed: true, groupStaleCore: false })).toEqual({
+      disabled: true,
+      hintKey: 'rightPanel.groupLeader.loadFailed',
+      hintParams: {},
     });
   });
 
@@ -145,6 +160,42 @@ describe('botGroupAfterLeaderToggle（开关成功后即时回填）', () => {
       ...current,
       leaderBotId: 'bot_a',
     });
+  });
+});
+
+describe('isUnknownRpcMethodError（旧 core 缺 RPC 方法的识别）', () => {
+  it('匹配 birpc 的 function not found 错误（Error / AppError / 结构化克隆对象 / 字符串）', () => {
+    const message = '[birpc] function "sidebar.botGroup" not found';
+    expect(isUnknownRpcMethodError(new Error(message))).toBe(true);
+    expect(isUnknownRpcMethodError(Object.assign(new Error(message), { code: 'INTERNAL' }))).toBe(
+      true,
+    );
+    expect(isUnknownRpcMethodError({ message })).toBe(true);
+    expect(isUnknownRpcMethodError(message)).toBe(true);
+  });
+
+  it('不误判其它错误', () => {
+    expect(
+      isUnknownRpcMethodError(new Error('[birpc] timeout on calling "sidebar.botGroup"')),
+    ).toBe(false);
+    expect(isUnknownRpcMethodError(new Error('Invalid input for sidebar.botGroup'))).toBe(false);
+    expect(isUnknownRpcMethodError(Object.assign(new Error('boom'), { code: 'INTERNAL' }))).toBe(
+      false,
+    );
+    expect(isUnknownRpcMethodError(new Error('sidebar.botGroup not found'))).toBe(false);
+    expect(isUnknownRpcMethodError(null)).toBe(false);
+    expect(isUnknownRpcMethodError(undefined)).toBe(false);
+    expect(isUnknownRpcMethodError({ code: 'INTERNAL' })).toBe(false);
+  });
+});
+
+describe('shouldRefetchBotGroupAfterFailure（失败后是否需显式重试）', () => {
+  it('layout 引用变化时由 effect 自动重拉，不再手动重试；引用未变才重试', () => {
+    const before = { sections: [] };
+    expect(shouldRefetchBotGroupAfterFailure(before, before)).toBe(true);
+    expect(shouldRefetchBotGroupAfterFailure(before, { sections: [] })).toBe(false);
+    expect(shouldRefetchBotGroupAfterFailure(null, { sections: [] })).toBe(false);
+    expect(shouldRefetchBotGroupAfterFailure(null, null)).toBe(true);
   });
 });
 

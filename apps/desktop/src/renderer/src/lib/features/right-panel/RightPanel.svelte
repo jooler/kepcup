@@ -12,15 +12,9 @@
     StickyNote,
     GitBranch,
   } from '@lucide/svelte';
-  import {
-    sidebarBotGroupSchema,
-    type BotProfile,
-    type GitStatusResult,
-    type SidebarBotGroup,
-  } from '@kepcup/shared';
+  import type { BotProfile, GitStatusResult } from '@kepcup/shared';
   import { t, errorText, type MessageKey } from '$lib/i18n';
   import { connections } from '$lib/rpc/connections.svelte';
-  import { core } from '$lib/rpc/client.svelte';
   import { motionMs, MOTION } from '$lib/motion';
   import { toast } from 'svelte-sonner';
   import { shell } from '$lib/stores/shell.svelte';
@@ -94,7 +88,12 @@
   } from './panel-tab-persist';
   import { resolvePanelTabRequest } from './panel-tab-request';
   import { deletePreviewHomeLabel } from '../contacts/delete-preview-home';
-  import { botGroupAfterLeaderToggle, groupLeaderToggleToast } from './group-leader-config';
+  import { BotGroupLoader } from './bot-group.svelte';
+  import {
+    botGroupAfterLeaderToggle,
+    groupLeaderToggleToast,
+    shouldRefetchBotGroupAfterFailure,
+  } from './group-leader-config';
 
   const conversation = $derived(chat.current?.conversation ?? null);
   const bot = $derived(chat.current?.conversation.bot ?? null);
@@ -450,65 +449,30 @@
    * 左栏命名分组上（不是 `bot.kind` 领域分类）。`sidebarSections.state` 随
    * `sidebar.changed` 刷新，效果依赖它，在分组归属 / 负责人变化后重拉。
    */
-  let botGroup = $state<SidebarBotGroup | null>(null);
-  let botGroupBotId = $state<string | null>(null);
-  let botGroupFailed = $state(false);
-  /** 重试计数器：递增触发下面的 effect 重拉 `sidebar.botGroup`。 */
-  let botGroupReloadTick = $state(0);
-  /** 上一次发起查询的 Bot 归一键（非响应式）：切换 Bot / 团队态时即时清掉旧值。 */
-  let lastBotGroupKey: string | null = null;
+  const botGroupLoader = new BotGroupLoader();
   $effect(() => {
-    const botId = bot?.id ?? null;
-    const isTeam = teamConversation;
-    // 跟踪左栏布局变化（分配分组 / 设置负责人 / 删 Bot 内部清理都走 sidebar.changed）。
-    void sidebarSections.state;
-    void botGroupReloadTick;
-    const key = botId !== null && !isTeam ? botId : null;
-    if (key !== lastBotGroupKey) {
-      lastBotGroupKey = key;
-      botGroup = null;
-      botGroupBotId = null;
-      botGroupFailed = false;
-    }
-    if (key === null) return;
-    let cancelled = false;
-    botGroupFailed = false;
-    void core
-      .call('sidebar.botGroup', { botId: key })
-      .then((raw) => {
-        if (cancelled) return;
-        const parsed = sidebarBotGroupSchema.safeParse(raw);
-        if (!parsed.success) {
-          botGroup = null;
-          botGroupFailed = true;
-          botGroupBotId = key;
-          return;
-        }
-        botGroup = parsed.data;
-        botGroupFailed = false;
-        botGroupBotId = key;
-      })
-      .catch(() => {
-        if (cancelled) return;
-        // 读取失败：开关禁用并提示重试，不误判为「未指定」。
-        botGroup = null;
-        botGroupFailed = true;
-        botGroupBotId = key;
-      });
-    return () => {
-      cancelled = true;
-    };
+    botGroupLoader.sync(bot?.id ?? null, teamConversation, sidebarSections.state);
   });
   const botGroupLoaded = $derived(
-    bot !== null && !teamConversation && botGroupBotId === bot.id && !botGroupFailed,
+    bot !== null &&
+      !teamConversation &&
+      botGroupLoader.ownerBotId === bot.id &&
+      !botGroupLoader.failed,
   );
   const botGroupReadFailed = $derived(
-    bot !== null && !teamConversation && botGroupBotId === bot.id && botGroupFailed,
+    bot !== null &&
+      !teamConversation &&
+      botGroupLoader.ownerBotId === bot.id &&
+      botGroupLoader.failed,
   );
+  const botGroupStaleCore = $derived(botGroupReadFailed && botGroupLoader.staleCore);
   /** 仅当已读成功且属于当前 Bot 时才采用，切换 Bot / 失败时不会沿用上一个 Bot 的分组名。 */
   const currentBotGroup = $derived(
-    bot !== null && !teamConversation && botGroupBotId === bot.id && !botGroupFailed
-      ? botGroup
+    bot !== null &&
+      !teamConversation &&
+      botGroupLoader.ownerBotId === bot.id &&
+      !botGroupLoader.failed
+      ? botGroupLoader.group
       : null,
   );
   const groupLeader = $derived(
@@ -525,21 +489,24 @@
   });
 
   function retryBotGroup(): void {
-    botGroup = null;
-    botGroupBotId = null;
-    botGroupFailed = false;
-    botGroupReloadTick += 1;
+    botGroupLoader.retry();
   }
 
   async function setGroupLeader(enabled: boolean): Promise<void> {
     const currentBot = bot;
     if (currentBot === null) return;
+    const layoutBeforeCall = sidebarSections.state;
     try {
       const result = await sidebarSections.setBotLeader(currentBot.id, enabled);
       // 用返回的新 layout 立即回填开关状态，不等 sidebar.changed 触发重拉。
-      if (botGroupBotId === currentBot.id) {
-        const next = botGroupAfterLeaderToggle(botGroup, currentBot.id, enabled, result.layout);
-        if (next !== null) botGroup = next;
+      if (botGroupLoader.ownerBotId === currentBot.id) {
+        const next = botGroupAfterLeaderToggle(
+          botGroupLoader.group,
+          currentBot.id,
+          enabled,
+          result.layout,
+        );
+        if (next !== null) botGroupLoader.group = next;
       }
       const notice = groupLeaderToggleToast({
         enabled,
@@ -555,8 +522,15 @@
           t('rightPanel.groupLeader.toastFailed'),
         ),
       );
-      // 可能因分组漂移失败：重拉左栏分组归属，不让界面停在旧状态。
-      if (bot?.id === currentBot.id) retryBotGroup();
+      // 可能因分组漂移失败：重拉左栏分组归属，不让界面停在旧状态。store 失败时
+      // 已 reload() 替换 layout（effect 会随 layout 变化重拉一次），只有引用未变
+      // 时才在这里显式重试，避免同一失败路径发两次 `sidebar.botGroup`。
+      if (
+        bot?.id === currentBot.id &&
+        shouldRefetchBotGroupAfterFailure(layoutBeforeCall, sidebarSections.state)
+      ) {
+        retryBotGroup();
+      }
     }
   }
   // 成员面 Bot 清单自足加载：键只取对话身份与团队态（不依赖切片内容，避免
@@ -1186,6 +1160,7 @@
                 groupName={currentBotGroup?.sectionName ?? null}
                 groupLoaded={botGroupLoaded}
                 groupFailed={botGroupReadFailed}
+                groupStaleCore={botGroupStaleCore}
                 {groupLeader}
                 onRetryGroupLeader={retryBotGroup}
                 isButler={bot?.systemRole === 'butler'}

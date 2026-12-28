@@ -5139,21 +5139,41 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // 跨实例委派：本机 Bot 名册变动时通知主进程防抖重报（team.bots.localBots.report）。
     events.on('bot.updated', () => events.emit('platform.localBotsChanged', {}));
     events.on('bot.deleted', () => events.emit('platform.localBotsChanged', {}));
-    // 本机名册名片带左栏分组名（`group`）：移动对话分组 / 重命名分组也会改变它。
-    // 仅当分组名或会话归属变化时发（置顶 / 折叠 / 顺序 / 负责人变化不影响名册）；
-    // 主进程侧另有 500ms 防抖与快照指纹去重，与 bot.updated 路径重叠也无多余的网络上报。
+    // 本机名册名片带左栏分组名（`group`，来自 Bot 单聊所在会话的归属与分组名）：
+    // 只有进入名册的 active 可发现 Bot 的分组归属 / 分组名变化才会改变名册。
+    // `sidebar.changed` 的置顶 / 折叠 / 顺序 / 负责人变化、项目组等非 Bot 会话的
+    // 移动、空分组的创建 / 重命名都不影响名册——按实际 `botGroupsOf` 结果重算签名。
+    // 重算串行排队（每次读取当时的 DB 快照，天然 latest-wins）；主进程侧另有
+    // 500ms 防抖与快照指纹去重，与 bot.updated 路径重叠也不会产生多余的网络上报。
     let lastSidebarRosterSignature: string | null = null;
-    events.on('sidebar.changed', ({ layout }) => {
-      const sections = layout.sections
-        .map((section) => [section.id, section.name] as const)
-        .sort((a, b) => a[0].localeCompare(b[0]));
-      const assignments = Object.keys(layout.assignments)
-        .sort()
-        .map((id) => [id, layout.assignments[id]] as const);
-      const signature = JSON.stringify([sections, assignments]);
-      if (signature === lastSidebarRosterSignature) return;
-      lastSidebarRosterSignature = signature;
-      events.emit('platform.localBotsChanged', {});
+    let sidebarRosterSignatureChain: Promise<void> = Promise.resolve();
+    const refreshSidebarRosterSignature = (emit: boolean): void => {
+      sidebarRosterSignatureChain = sidebarRosterSignatureChain
+        .then(async () => {
+          const domain = services.domain;
+          if (domain === null) return;
+          const active = (await domain.bots.listActive()).filter((bot) => isBotDiscoverable(bot));
+          const groups = await domain.sidebar.botGroupsOf(active.map((bot) => bot.id));
+          const signature = JSON.stringify(
+            active
+              .map((bot) => {
+                const group = groups.get(bot.id);
+                return [bot.id, group?.sectionId ?? null, group?.sectionName ?? null] as const;
+              })
+              .sort((a, b) => a[0].localeCompare(b[0])),
+          );
+          if (signature === lastSidebarRosterSignature) return;
+          lastSidebarRosterSignature = signature;
+          if (emit) events.emit('platform.localBotsChanged', {});
+        })
+        .catch((error: unknown) => {
+          warnQuietly('sidebar roster signature failed', error);
+        });
+    };
+    // 启动时取一份基线：首次与名册无关的 sidebar.changed 不误报。
+    refreshSidebarRosterSignature(false);
+    events.on('sidebar.changed', () => {
+      refreshSidebarRosterSignature(true);
     });
     events.on('conversation.updated', (payload) => {
       const conversation = payload.conversation;

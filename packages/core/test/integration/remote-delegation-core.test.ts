@@ -89,7 +89,7 @@ describe('跨实例委派 core 平台方法与路由', () => {
     expect(changed).toBe(2);
   });
 
-  it('左栏分组变化（移动 / 重命名）发 platform.localBotsChanged；置顶 / 折叠 / 负责人变化不发', async () => {
+  it('左栏分组变化（Bot 单聊移动 / 分组重命名）发 platform.localBotsChanged；置顶 / 折叠 / 负责人 / 空分组 / 项目组会话变化不发', async () => {
     const stack = await start();
     const { core } = stack;
     const a = await makeBot(core, '甲');
@@ -101,17 +101,46 @@ describe('跨实例委派 core 平台方法与路由', () => {
     const off = core.services.events.on('platform.localBotsChanged', () => {
       changed += 1;
     });
+    // 签名异步重算（串行读 DB 快照）：等待事件或固定 flush，避免依赖微任务时序。
+    const waitForCount = async (expected: number): Promise<void> => {
+      for (let i = 0; i < 100 && changed < expected; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    };
+    const flush = async (): Promise<void> => {
+      for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    };
     await core.rpc.call('sidebar.assign', {
       conversationId: conv.id,
       sectionId: created.sectionId,
     });
+    await waitForCount(1);
     expect(changed).toBe(1);
     await core.rpc.call('sidebar.sections.rename', { id: created.sectionId, name: '研发二' });
+    await waitForCount(2);
     expect(changed).toBe(2);
-    // 与名册 `group` 无关的布局变化不发（主进程侧另有防抖 + 快照指纹去重）。
+    // 与名册 `group` 无关的布局变化不发（主进程侧另有防抖 + 快照指纹去重）：
+    // 置顶 / 折叠 / 负责人、新建并重命名不含 Bot 单聊的空分组、项目组会话的归属。
     await core.rpc.call('sidebar.pin', { conversationId: conv.id, pinned: true });
     await core.rpc.call('sidebar.sections.collapse', { id: created.sectionId, collapsed: true });
     await core.rpc.call('sidebar.setBotLeader', { botId: a.id, enabled: true });
+    const empty = (await core.rpc.call('sidebar.sections.create', { name: '空分组' })) as {
+      sectionId: string;
+    };
+    await core.rpc.call('sidebar.sections.rename', { id: empty.sectionId, name: '空分组二' });
+    const project = (
+      (await core.rpc.call('projects.create', {
+        title: '项目组',
+        leadBotId: a.id,
+        memberBotIds: [a.id],
+        principalIds: ['mbr_test'],
+      })) as { conversation: { id: string } }
+    ).conversation;
+    await core.rpc.call('sidebar.assign', {
+      conversationId: project.id,
+      sectionId: created.sectionId,
+    });
+    await flush();
     expect(changed).toBe(2);
     off();
     // 无团队连接时这些 RPC 本身不报错，且名册快照取到的是重命名后的分组名。
