@@ -72,6 +72,12 @@ export const MODEL_ONLY_TOOLS: ReadonlySet<string> = new Set([
   // 移交类，脚本不可调（call_inkcop_agent 在对话轮面，防御性登记同 delegate_to_bot）。
   'ask_question',
   'call_inkcop_agent',
+  // 分组负责人（分组大管家）跨成员写操作：全部出阻塞确认卡 / 等用户决定，脚本不可调。
+  'create_group_member',
+  'delete_group_member',
+  'set_member_workdir',
+  'set_member_plugins',
+  'enable_member_plugin',
 ]);
 
 /** AgentToolResult 形态（details 为必填字段，kepcup 工具不使用）。 */

@@ -562,6 +562,12 @@ export const BACKGROUND_DENIED_TASK_TOOLS = [
   'widget_craft',
   'settings_change',
   'propose_handover',
+  // 分组负责人跨成员写操作：全部是阻塞确认卡 / 用户可见副作用，后台任务不得触达（D153）。
+  'create_group_member',
+  'delete_group_member',
+  'set_member_workdir',
+  'set_member_plugins',
+  'enable_member_plugin',
 ] as const;
 
 /**

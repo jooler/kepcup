@@ -51,8 +51,12 @@ export interface GroupLeaderHostDeps {
   lifecycle?: (() => GroupLeaderLifecycle | undefined) | GroupLeaderLifecycle | undefined;
   /** 移除成员的 ssh-ops 插件时撤销其 SSH 能力（可选）。 */
   revokeSshForBot?: ((botId: string) => Promise<unknown> | void) | undefined;
-  /** 成员直聊（openDirect）的 owner 主体；单用户为 null / undefined。 */
-  ownerPrincipalId?: string | null | undefined;
+  /**
+   * 本次运行所属成员主体（团队部署下成员直聊 / 新建成员直聊的 owner 主体）：
+   * 取 run 的 `principal_id`（单用户 / 无主体返回 null）。
+   */
+  ownerPrincipalOf?:
+    ((identity: RunIdentity) => string | null | Promise<string | null>) | undefined;
 }
 
 type Resolved =
@@ -74,11 +78,12 @@ export class GroupLeaderHost implements GroupLeaderToolFacade {
     return typeof value === 'function' ? value() : value;
   }
 
-  /** 发起者（active 分组负责人）与目标成员（同组 active、非管家、非自己）。 */
+  /** 发起者（active 分组负责人）与目标成员（同组 active、非管家、非自己、不在访谈中）。 */
   async #resolve(actorId: string | null, targetBotId: string): Promise<Resolved> {
     if (actorId === null) return fail('当前执行没有 Bot 身份');
     const actor = await this.#deps.bots.get(actorId);
     if (actor === null || actor.status !== 'active') return fail('发起操作的员工不存在或已删除');
+    if (actor.setupState === 'interviewing') return fail('发起操作的员工仍在初始化访谈中');
     if (actor.groupLeader !== true) return fail('只有分组负责人可以管理本组成员');
     if (actor.systemRole === 'butler') return fail('管家不能作为分组负责人管理成员');
     const kind = parseBotKind(actor.kind ?? null);
@@ -87,6 +92,9 @@ export class GroupLeaderHost implements GroupLeaderToolFacade {
     const target = await this.#deps.bots.get(targetBotId);
     if (target === null || target.status !== 'active')
       return fail(`员工 ${targetBotId} 不存在或已删除`);
+    if (target.setupState === 'interviewing') {
+      return fail(`员工「${target.name}」仍在初始化访谈中，暂不能管理`);
+    }
     if (target.systemRole === 'butler') return fail('不能操作管家');
     if (!canManageGroupMemberPair(actor, target)) {
       return fail(`员工「${target.name}」不在你负责的分组（${botKindLabel(kind, 'zh-CN')}）里`);
@@ -101,6 +109,7 @@ export class GroupLeaderHost implements GroupLeaderToolFacade {
     if (actorId === null) return fail('当前执行没有 Bot 身份');
     const actor = await this.#deps.bots.get(actorId);
     if (actor === null || actor.status !== 'active') return fail('发起操作的员工不存在或已删除');
+    if (actor.setupState === 'interviewing') return fail('发起操作的员工仍在初始化访谈中');
     if (actor.groupLeader !== true) return fail('只有分组负责人可以管理本组成员');
     if (actor.systemRole === 'butler') return fail('管家不能作为分组负责人管理成员');
     const kind = parseBotKind(actor.kind ?? null);
@@ -255,17 +264,34 @@ export class GroupLeaderHost implements GroupLeaderToolFacade {
         ? { ok: false, message: '用户拒绝了这个操作，未做任何修改。' }
         : { ok: false, message: '操作已取消（未获得确认），未做任何修改。' };
     }
-    return await this.#execute(payload);
+    return await this.#execute(payload, await this.#ownerPrincipalOf(identity));
+  }
+
+  /** 本次 run 的主体（团队部署下成员直聊的 owner）；缺省 / 失败返回 null（单用户）。 */
+  async #ownerPrincipalOf(identity: RunIdentity): Promise<string | null> {
+    const resolver = this.#deps.ownerPrincipalOf;
+    if (resolver === undefined) return null;
+    try {
+      const value = await resolver(identity);
+      return typeof value === 'string' && value.length > 0 ? value : null;
+    } catch (error) {
+      this.#deps.logger.warn(
+        { error: error instanceof Error ? error.message : String(error) },
+        'group leader owner principal lookup failed',
+      );
+      return null;
+    }
   }
 
   async #execute(
     payload: GroupLeaderActionApprovalPayload,
+    ownerPrincipalId: string | null = null,
   ): Promise<{ ok: boolean; message: string }> {
     const { actorBotId } = payload;
     try {
       switch (payload.action) {
         case 'create_member':
-          return await this.#createMember(actorBotId, payload);
+          return await this.#createMember(actorBotId, payload, ownerPrincipalId);
         case 'delete_member':
         case 'set_workdir':
         case 'set_plugins':
@@ -276,7 +302,7 @@ export class GroupLeaderHost implements GroupLeaderToolFacade {
           if (!resolved.ok) return resolved;
           if (payload.action === 'delete_member') return await this.#deleteMember(resolved.target);
           if (payload.action === 'set_workdir') {
-            return await this.#setWorkdir(resolved.target, payload.path ?? '');
+            return await this.#setWorkdir(resolved.target, payload.path ?? '', ownerPrincipalId);
           }
           if (payload.action === 'set_plugins') {
             return await this.#setPlugins(resolved.target, payload.pluginIds ?? []);
@@ -303,6 +329,7 @@ export class GroupLeaderHost implements GroupLeaderToolFacade {
   async #createMember(
     actorBotId: string,
     payload: GroupLeaderActionApprovalPayload,
+    ownerPrincipalId: string | null = null,
   ): Promise<{ ok: boolean; message: string }> {
     const actor = await this.#resolveActor(actorBotId);
     if (!actor.ok) return actor;
@@ -320,7 +347,10 @@ export class GroupLeaderHost implements GroupLeaderToolFacade {
       },
       { kind: actor.kind },
     );
-    const opened = await this.#deps.conversations.openDirect(bot.id);
+    const opened = await this.#deps.conversations.openDirect(
+      bot.id,
+      ownerPrincipalId !== null ? { ownerPrincipalId } : undefined,
+    );
     announceCreatedBot(
       { publish: this.#deps.publish },
       { bot, conversation: opened.conversation, opened: opened.created },
@@ -350,13 +380,15 @@ export class GroupLeaderHost implements GroupLeaderToolFacade {
     return { ok: true, message: `已删除成员「${target.name}」（${target.id}）。` };
   }
 
-  async #setWorkdir(target: Bot, path: string): Promise<{ ok: boolean; message: string }> {
+  async #setWorkdir(
+    target: Bot,
+    path: string,
+    ownerPrincipalId: string | null = null,
+  ): Promise<{ ok: boolean; message: string }> {
     if (path.trim().length === 0) return fail('工作目录路径不能为空');
     const { conversation, created } = await this.#deps.conversations.openDirect(
       target.id,
-      this.#deps.ownerPrincipalId != null
-        ? { ownerPrincipalId: this.#deps.ownerPrincipalId }
-        : undefined,
+      ownerPrincipalId !== null ? { ownerPrincipalId } : undefined,
     );
     if (created) {
       this.#deps.publish('conversation.updated', {

@@ -83,14 +83,14 @@ runtime:     { model, light_model, network_policy, budget,
 ### 分组负责人（分组大管家）
 
 - **分组** = `bot.kind`（`NULL` = 未分类，不是侧栏分组 / 团队端 `member_groups`）。每个分组至多一个 active 负责人（`bots.group_leader`，0099，`bots_one_active_group_leader` 部分唯一索引按 `kind` 唯一）。
-- 设置入口：用户右键 Bot 详情 →「配置 → 详情 → 安全与授权」的「设为分组负责人」开关（`bots.setGroupLeader`）；开启要求 `kind` 非空、非管家；同组已有负责人时直接替换（返回 `replaced`，新旧负责人都广播 `bot.updated`）。负责人徽标在左栏头像右上角（`group-leader-badge`；与待确认权限卡同屏时让到其左侧）。团队端 RPC 显式 deny（一期仅桌面单用户）。
-- 职责：负责本分组的维护工作。对同分组成员（同 `kind`、active、非管家、非自己）：
+- 设置入口：用户右键 Bot 详情 →「配置 → 详情 → 安全与授权」的「设为分组负责人」开关（`bots.setGroupLeader`）；开启要求 `kind` 非空、非管家、不在初始化访谈中；同组已有负责人时直接替换（返回 `replaced`，新旧负责人都广播 `bot.updated`）。负责人徽标在左栏头像右上角（`group-leader-badge`；与待确认权限卡同屏时让到其左侧）。团队端 RPC 显式 deny（一期仅桌面单用户）。
+- 职责：负责本分组的维护工作。对同分组成员（同 `kind`、active、非管家、非自己、均不在初始化访谈中）：
   - 修改 Profile：`propose_profile_change` 支持可选 `bot_id`（仍走 `profile_change` 审批卡；负责人 / 管家可用，其他人传 `bot_id` 被拒）；
   - 设置类设置：`settings_read` / `settings_change` 带 `bot_id` 指向成员（同组负责人与管家同样放行；仍至少 confirm，放宽 / user-only 项不放开）；
   - 指定工作目录：`set_member_workdir`（任务面；成员有进行中任务时失败）；
   - 启用 / 调整插件：`set_member_plugins` / `enable_member_plugin`（仅已安装插件）；
   - 新建本组成员：`create_group_member`（自动归入负责人当前分组）；删除本组成员：`delete_group_member`（不能删自己 / 管家 / 项目负责人）。
-  - 所有跨成员写操作都提交 `group_leader_action` 确认卡（`NEVER_AUTO_DECIDED`，永不被无人值守自动批准），批准后由宿主确定性执行；工具面只在分组负责人的**任务** loop 注册。
+  - 确认方式按操作类型分：组员管理（建 / 删成员、指定工作目录、改插件）提交 `group_leader_action` 确认卡（阻塞等待用户决定；`NEVER_AUTO_DECIDED`，永不被无人值守 / 自动档批准），批准后由宿主确定性执行；改 Profile 走 `profile_change` 审批卡（任务里阻塞、对话轮非阻塞，同样 `NEVER_AUTO_DECIDED`；提交前先按目标校验权限，跨成员载荷带目标 `botId` / `botName`，卡片与上下文行显示目标成员）；设置类走设置目录的设置卡（非阻塞，跨 Bot 至少 confirm）。`group_leader_action` 工具面只在分组负责人的**任务** loop 注册；后台任务面不注册这五个工具。
 - 边界：负责人**不能**指定 / 更换分组负责人（没有任何相关工具或参数）；不能修改成员的分组（`kind`）；不能跨组；不能创建 / 删除管家；不能删除项目负责人；不能创建管家。负责人身份只能由用户在右栏开关操作。
 - 提示词：`<group_leader_rules>`（按 `bot.kind` 注入，非管家，访谈期间不注入）；与 `<project_lead_rules>` 的「不能改其他员工的设置」冲突以 `<group_leader_rules>` 为准。
 

@@ -797,7 +797,7 @@ export type OrchestratorMemoryFacade = Omit<
     reason: string,
     onDecided: (outcome: { approved: boolean; note: string }) => void,
     targetBotId?: string,
-  ): void;
+  ): Promise<void>;
   /** Compiled profile card of `principalKey` (C11; null = single-user bucket). */
   profileCardSection(
     principalKey?: string | null,
@@ -1347,6 +1347,7 @@ export class Orchestrator {
       logger: deps.logger,
       publish: (event, payload) => deps.publish(event as never, payload as never),
       lifecycle: () => deps.lifecycle?.(),
+      ownerPrincipalOf: async (identity) => await deps.runs.principalOf(identity.runId),
       revokeSshForBot: async (botId) => {
         await deps.ssh?.()?.hosts.revokeForBotCapability(botId);
       },
@@ -6309,7 +6310,7 @@ export class Orchestrator {
                     batch.conversationId,
                     PROFILE_CHANGE_FOLLOWUP_EVENT,
                     outcome.approved
-                      ? 'Profile 修改处理结果（宿主系统注入，不是用户消息）：用户批准了你的 Profile 修改建议，已写入生效。可以简短告诉用户。'
+                      ? `Profile 修改处理结果（宿主系统注入，不是用户消息）：用户批准了你的 Profile 修改建议，${outcome.note.length > 0 ? outcome.note : '已写入生效'}。可以简短告诉用户。`
                       : `Profile 修改处理结果（宿主系统注入，不是用户消息）：${outcome.note === '已拒绝' ? '用户没有批准你的 Profile 修改建议' : `用户批准了修改，但没能写入（${outcome.note}）`}。不要原样重复同一个提议，可以在自我笔记（self_note）里记下你的想法。`,
                     { internal: true },
                   );

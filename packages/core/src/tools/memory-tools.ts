@@ -86,6 +86,9 @@ export interface MemoryToolFacade {
    * Non-blocking `profile_change` for supervisor turns (D75 审查 M4): submits
    * the card and returns; the decision reaches the bot later as an event.
    * Absent = a turn cannot propose (it never waits for the user).
+   * Resolves only after the target has been validated and the card submitted;
+   * rejects with AppError (INVALID_INPUT / NOT_FOUND) when the target is not
+   * allowed (or the run has no bot identity).
    */
   submitProfileChange?(
     identity: RunIdentity,
@@ -93,7 +96,7 @@ export interface MemoryToolFacade {
     reason: string,
     /** 分组负责人 / 管家代成员提议时的目标 Bot id；缺省 = 自己。 */
     targetBotId?: string,
-  ): void;
+  ): void | Promise<void>;
   /** Trigger messages of the current run (evidence for explicit writes). */
   triggerMessages(): Message[];
 }
@@ -444,7 +447,7 @@ export function buildMemoryTools(input: {
           };
         }
         try {
-          memory.submitProfileChange(identity, changes, params.reason, targetBotId);
+          await memory.submitProfileChange(identity, changes, params.reason, targetBotId);
         } catch (error) {
           if (error instanceof AppError && error.code === 'INVALID_INPUT') {
             return { ok: false, content: error.message, errorCode: 'INVALID_INPUT' };

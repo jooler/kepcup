@@ -160,13 +160,16 @@ function rowToBot(row: BotRow): Bot {
 
 /**
  * 分组负责人能否管理目标成员（纯规则，不读库）：
- * - 负责人本人 active、`groupLeader === true`、不是管家、kind 非空；
- * - 目标 active、不是管家、不是负责人自己、kind 与负责人相同。
- * 跨组 / 未分类 / 已删除 / 自己 / 管家一律无权限。
+ * - 负责人本人 active、`groupLeader === true`、不是管家、kind 非空、不在初始化访谈中；
+ * - 目标 active、不是管家、不是负责人自己、不在初始化访谈中、kind 与负责人相同。
+ * 跨组 / 未分类 / 已删除 / 自己 / 管家 / 访谈中一律无权限。
  */
 export function canManageGroupMemberPair(actor: Bot, target: Bot): boolean {
   if (actor.id === target.id) return false;
   if (actor.status !== 'active' || target.status !== 'active') return false;
+  if (actor.setupState === BOT_SETUP_INTERVIEWING || target.setupState === BOT_SETUP_INTERVIEWING) {
+    return false;
+  }
   if (actor.groupLeader !== true) return false;
   if (actor.systemRole === 'butler') return false;
   const kind = parseBotKind(actor.kind ?? null);
@@ -580,8 +583,8 @@ export class BotsService {
 
   /**
    * 分组负责人能否管理目标成员（纯规则，不读库，便于单测与复用）：
-   * - 负责人本人 active、`groupLeader === true`、不是管家、kind 非空；
-   * - 目标 active、不是管家、不是负责人自己、kind 与负责人相同。
+   * - 负责人本人 active、`groupLeader === true`、不是管家、kind 非空、不在初始化访谈中；
+   * - 目标 active、不是管家、不是负责人自己、不在初始化访谈中、kind 与负责人相同。
    * （读库版本见 {@link BotsService.canManageGroupMember}。）
    */
   static canManage(actor: Bot, target: Bot): boolean {
@@ -618,6 +621,9 @@ export class BotsService {
     }
     if (existing.systemRole === 'butler') {
       throw new AppError('INVALID_INPUT', '管家不能设为分组负责人');
+    }
+    if (existing.setupState === BOT_SETUP_INTERVIEWING) {
+      throw new AppError('INVALID_INPUT', '访谈尚未完成的员工不能设为分组负责人');
     }
     const kind = parseBotKind(existing.kind ?? null);
     if (kind === null) {

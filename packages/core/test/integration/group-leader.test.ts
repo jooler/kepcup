@@ -1,0 +1,637 @@
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  buildPluginFixture,
+  createTestStack,
+  makeBot,
+  openDirect,
+  sendDrafts,
+  step,
+  waitFor,
+  waitForEvent,
+  type TestStack,
+} from '@kepcup/testkit';
+import {
+  AppError,
+  type Approval,
+  type Bot,
+  type Run,
+  type SettingCardContent,
+} from '@kepcup/shared';
+import type { CoreHarness } from '@kepcup/core';
+import { GroupLeaderHost } from '../../src/dispatch/group-leader.js';
+import type { RunIdentity } from '../../src/agent/types.js';
+
+/**
+ * 分组负责人（分组大管家）集成：宿主审批流（载荷 / 批准后执行 / 执行前复核）、
+ * 访谈中排除、RPC（bots.setGroupLeader / bots.kind.set）、NEVER_AUTO_DECIDED、
+ * 跨 Bot profile_change（提交前鉴权 / 目标名透传 / 通知文案）、设置宿主
+ * canManageGroupMember 接入。
+ */
+
+const stacks: TestStack[] = [];
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  for (const stack of stacks.splice(0)) await stack.cleanup();
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+async function start(env?: NodeJS.ProcessEnv): Promise<TestStack> {
+  const stack = await createTestStack(env !== undefined ? { env } : {});
+  stacks.push(stack);
+  return stack;
+}
+
+function domainOf(core: CoreHarness) {
+  const domain = core.services.domain;
+  if (domain === null) throw new Error('domain services unavailable');
+  return domain;
+}
+
+async function newBot(
+  core: CoreHarness,
+  name: string,
+  kind: string | null,
+  options: { interview?: boolean } = {},
+): Promise<Bot> {
+  return await domainOf(core).bots.create(
+    { identity: { name, bio: '测试成员' } },
+    {
+      ...(kind !== null ? { kind } : {}),
+      ...(options.interview === true ? { interview: true } : {}),
+    },
+  );
+}
+
+function hostOf(stack: TestStack): GroupLeaderHost {
+  const services = stack.core.services;
+  const domain = domainOf(stack.core);
+  const workdirs = services.workdirRuntime;
+  if (workdirs === null) throw new Error('workdir runtime unavailable');
+  return new GroupLeaderHost({
+    bots: domain.bots,
+    conversations: domain.conversations,
+    workdirs,
+    approvals: domain.approvals,
+    logger: services.logger,
+    publish: (event, payload) => services.events.emit(event as never, payload as never),
+  });
+}
+
+async function pendingApproval(core: CoreHarness, conversationId: string): Promise<Approval> {
+  return waitFor(
+    async () =>
+      (await domainOf(core).approvals.list(conversationId)).find(
+        (approval) => approval.status === 'pending',
+      ) ?? null,
+    { label: 'pending approval' },
+  );
+}
+
+function emptyReflection() {
+  return {
+    runSummary: '无新记忆',
+    memories: [],
+    profileProposals: [],
+    wikiSuggestions: [],
+    skillSuggestion: null,
+  };
+}
+
+async function completedRun(core: CoreHarness, conversationId: string): Promise<Run> {
+  return waitFor(
+    async () => {
+      const result = (await core.rpc.call('runs.list', { conversationId, limit: 20 })) as {
+        runs: Run[];
+      };
+      return (
+        result.runs.find((run) => run.status === 'completed' && run.loopType === 'turn') ?? null
+      );
+    },
+    { label: 'completed turn run' },
+  );
+}
+
+describe('GroupLeaderHost: approval flow and execution', () => {
+  it('create_member: payload / describe / context line, executes after approval, joins leader kind', async () => {
+    const stack = await start();
+    const { core } = stack;
+    const domain = domainOf(core);
+    const leader = await newBot(core, '组长', 'coding');
+    await domain.bots.setGroupLeader(leader.id, true);
+    const conv = await openDirect(core, leader.id);
+    const host = hostOf(stack);
+    const identity: RunIdentity = {
+      runId: 'run_gl_create',
+      botId: leader.id,
+      conversationId: conv.id,
+      loopType: 'task',
+    };
+
+    const pending = host.request(identity, {
+      action: 'create_member',
+      name: '资料员',
+      bio: '整理资料',
+      expertise: '检索',
+      responsibilities: '归档',
+    });
+    const approval = await pendingApproval(core, conv.id);
+    expect(approval.kind).toBe('group_leader_action');
+    expect(approval.payload).toMatchObject({
+      action: 'create_member',
+      actorBotId: leader.id,
+      targetBotName: '资料员',
+    });
+    const payload = approval.payload as { summary: string; details: string[] };
+    expect(payload.summary).toContain('编程与开发');
+    expect(payload.summary).toContain('资料员');
+    expect(payload.details).toContain('自动归入分组：编程与开发（coding）');
+
+    const described = await domain.approvals.describe(approval);
+    expect(described).toContain('组长');
+    expect(described).toContain('分组负责人');
+    expect(described).toContain('资料员');
+    expect(await domain.approvals.renderContextLine(approval)).toContain('等待用户确认');
+
+    await domain.approvals.decide(approval.id, true);
+    const result = await pending;
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain('资料员');
+
+    const created = (await domain.bots.listActive()).find((bot) => bot.name === '资料员');
+    expect(created).toBeDefined();
+    expect(created!.kind).toBe('coding');
+    expect(created!.profile.identity.name).toBe('资料员');
+  });
+
+  it('rejects a cross-group target before a card; re-checks authority at execute time', async () => {
+    const stack = await start();
+    const { core } = stack;
+    const domain = domainOf(core);
+    const leader = await newBot(core, '组长', 'coding');
+    await domain.bots.setGroupLeader(leader.id, true);
+    const peer = await newBot(core, '组员', 'coding');
+    const outsider = await newBot(core, '写作组', 'writing');
+    const conv = await openDirect(core, leader.id);
+    const host = hostOf(stack);
+    const identity: RunIdentity = {
+      runId: 'run_gl_recheck',
+      botId: leader.id,
+      conversationId: conv.id,
+      loopType: 'task',
+    };
+
+    const crossGroup = await host.request(identity, {
+      action: 'delete_member',
+      botId: outsider.id,
+    });
+    expect(crossGroup.ok).toBe(false);
+    expect(crossGroup.message).toContain('不在你负责的分组');
+    expect(
+      (await domain.approvals.list(conv.id)).filter((a) => a.kind === 'group_leader_action'),
+    ).toHaveLength(0);
+
+    const pending = host.request(identity, { action: 'delete_member', botId: peer.id });
+    const approval = await pendingApproval(core, conv.id);
+    expect(approval.payload).toMatchObject({
+      action: 'delete_member',
+      actorBotId: leader.id,
+      targetBotId: peer.id,
+      targetBotName: '组员',
+    });
+    // 批准前负责人身份被取消：批准后执行时复核失败，成员不被删除。
+    await domain.bots.setGroupLeader(leader.id, false);
+    await domain.approvals.decide(approval.id, true);
+    const result = await pending;
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain('只有分组负责人');
+    expect(await domain.bots.get(peer.id)).not.toBeNull();
+  });
+
+  it('set_workdir binds the member direct conversation and set_plugins replaces plugin_ids', async () => {
+    const stack = await start();
+    const { core } = stack;
+    const domain = domainOf(core);
+    const leader = await newBot(core, '组长', 'coding');
+    await domain.bots.setGroupLeader(leader.id, true);
+    const peer = await newBot(core, '组员', 'coding');
+    const conv = await openDirect(core, leader.id);
+    const host = hostOf(stack);
+    const identity: RunIdentity = {
+      runId: 'run_gl_set',
+      botId: leader.id,
+      conversationId: conv.id,
+      loopType: 'task',
+    };
+
+    const workdir = mkdtempSync(path.join(tmpdir(), 'kepcup-gl-'));
+    tempDirs.push(workdir);
+    const workdirPending = host.request(identity, {
+      action: 'set_workdir',
+      botId: peer.id,
+      path: workdir,
+    });
+    const workdirApproval = await pendingApproval(core, conv.id);
+    expect(workdirApproval.payload).toMatchObject({
+      action: 'set_workdir',
+      targetBotId: peer.id,
+      path: workdir,
+    });
+    await domain.approvals.decide(workdirApproval.id, true);
+    expect((await workdirPending).ok).toBe(true);
+    const peerDirect = await domain.conversations.openDirect(peer.id);
+    const bound = await core.services.workdirRuntime!.boundWorkdir(
+      peerDirect.conversation.id,
+      peer.id,
+    );
+    expect(bound?.path).toBe(realpathSync(workdir));
+
+    const fixtureDir = mkdtempSync(path.join(tmpdir(), 'kepcup-gl-plugin-'));
+    tempDirs.push(fixtureDir);
+    const fixture = await buildPluginFixture({
+      dir: path.join(fixtureDir, 'fixture'),
+      manifest: { id: 'io.test/group-leader-demo' },
+      skills: [{ name: 'gl-demo', description: 'demo skill' }],
+    });
+    await core.rpc.call('plugins.install', {
+      source: { kind: 'file', path: fixture.path },
+      sha256: fixture.sha256,
+      userConfig: {},
+    });
+
+    const pluginPending = host.request(identity, {
+      action: 'set_plugins',
+      botId: peer.id,
+      pluginIds: ['io.test/group-leader-demo'],
+    });
+    const pluginApproval = await pendingApproval(core, conv.id);
+    expect(pluginApproval.payload).toMatchObject({
+      action: 'set_plugins',
+      targetBotId: peer.id,
+      pluginIds: ['io.test/group-leader-demo'],
+    });
+    await domain.approvals.decide(pluginApproval.id, true);
+    expect((await pluginPending).ok).toBe(true);
+    const updated = await domain.bots.get(peer.id);
+    expect(updated?.profile.runtime.plugin_ids).toEqual(['io.test/group-leader-demo']);
+  });
+
+  it('excludes bots still in the setup interview (setGroupLeader, canManageGroupMember, host)', async () => {
+    const stack = await start();
+    const { core } = stack;
+    const domain = domainOf(core);
+    const leader = await newBot(core, '组长', 'coding');
+    await domain.bots.setGroupLeader(leader.id, true);
+    const interviewing = await newBot(core, '访谈中', 'coding', { interview: true });
+
+    await expect(domain.bots.setGroupLeader(interviewing.id, true)).rejects.toThrow(/访谈/);
+    expect(await domain.bots.canManageGroupMember(leader.id, interviewing.id)).toBe(false);
+
+    const conv = await openDirect(core, leader.id);
+    const host = hostOf(stack);
+    const identity: RunIdentity = {
+      runId: 'run_gl_interview',
+      botId: leader.id,
+      conversationId: conv.id,
+      loopType: 'task',
+    };
+    const refused = await host.request(identity, {
+      action: 'delete_member',
+      botId: interviewing.id,
+    });
+    expect(refused.ok).toBe(false);
+    expect(refused.message).toContain('访谈');
+    expect(
+      (await domain.approvals.list(conv.id)).filter((a) => a.kind === 'group_leader_action'),
+    ).toHaveLength(0);
+  });
+
+  it('group_leader_action is NEVER_AUTO_DECIDED: unattended mode keeps the card pending', async () => {
+    const stack = await start();
+    const { core } = stack;
+    const domain = domainOf(core);
+    const leader = await newBot(core, '组长', 'coding');
+    await domain.bots.setGroupLeader(leader.id, true);
+    const peer = await newBot(core, '组员', 'coding');
+    const conv = await openDirect(core, leader.id);
+    await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
+
+    const host = hostOf(stack);
+    const identity: RunIdentity = {
+      runId: 'run_gl_unattended',
+      botId: leader.id,
+      conversationId: conv.id,
+      loopType: 'task',
+    };
+    const pending = host.request(identity, { action: 'delete_member', botId: peer.id });
+    const approval = await pendingApproval(core, conv.id);
+    expect(approval.kind).toBe('group_leader_action');
+    expect(approval.autoApproved).toBe(false);
+    expect(approval.status).toBe('pending');
+    expect(
+      (await domain.approvals.summary()).some((entry) => entry.approvalId === approval.id),
+    ).toBe(false);
+    await domain.approvals.decide(approval.id, false);
+    const refused = await pending;
+    expect(refused.ok).toBe(false);
+    expect(await domain.bots.get(peer.id)).not.toBeNull();
+  });
+});
+
+describe('bots.setGroupLeader / bots.kind.set RPC', () => {
+  it('sets / replaces leaders, broadcasts bot.updated, and kind change clears the flag', async () => {
+    const stack = await start();
+    const { core } = stack;
+    const domain = domainOf(core);
+    const first = await newBot(core, '一号', 'coding');
+    const second = await newBot(core, '二号', 'coding');
+
+    const firstEvent = waitForEvent<{ bot: Bot }>(
+      core,
+      'bot.updated',
+      (payload) => payload.bot.id === first.id && payload.bot.groupLeader === true,
+    );
+    const firstSet = (await core.rpc.call('bots.setGroupLeader', {
+      id: first.id,
+      enabled: true,
+    })) as { bot: Bot; replaced?: Bot[] };
+    expect(firstSet.bot.groupLeader).toBe(true);
+    expect(firstSet.replaced).toBeUndefined();
+    await firstEvent;
+
+    const replacedEvent = waitForEvent<{ bot: Bot }>(
+      core,
+      'bot.updated',
+      (payload) => payload.bot.id === first.id && payload.bot.groupLeader === false,
+    );
+    const secondSet = (await core.rpc.call('bots.setGroupLeader', {
+      id: second.id,
+      enabled: true,
+    })) as { bot: Bot; replaced?: Bot[] };
+    expect(secondSet.bot.groupLeader).toBe(true);
+    expect(secondSet.replaced?.map((bot) => bot.id)).toEqual([first.id]);
+    await replacedEvent;
+
+    const kindEvent = waitForEvent<{ bot: Bot }>(
+      core,
+      'bot.updated',
+      (payload) => payload.bot.id === second.id && payload.bot.kind === 'writing',
+    );
+    const reclassified = (await core.rpc.call('bots.kind.set', {
+      id: second.id,
+      kind: 'writing',
+    })) as { bot: Bot };
+    expect(reclassified.bot).toMatchObject({ kind: 'writing', groupLeader: false });
+    await kindEvent;
+    expect((await domain.bots.get(second.id))?.groupLeader).toBe(false);
+
+    await expect(
+      core.rpc.call('bots.kind.set', { id: second.id, kind: 'x'.repeat(33) }),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    const bare = await newBot(core, '未分类', null);
+    await expect(
+      core.rpc.call('bots.setGroupLeader', { id: bare.id, enabled: true }),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+  });
+});
+
+describe('cross-bot profile_change (P2-1 / P2-2 / P3-7)', () => {
+  it('task-loop blocking request: validates target, carries botId + botName, shows target in describe/context, writes target only', async () => {
+    const stack = await start();
+    const { core } = stack;
+    const domain = domainOf(core);
+    const memory = core.services.memory!;
+    const leader = await newBot(core, '组长', 'coding');
+    await domain.bots.setGroupLeader(leader.id, true);
+    const peer = await newBot(core, '组员', 'coding');
+    const outsider = await newBot(core, '写作组', 'writing');
+    const conv = await openDirect(core, leader.id);
+    const identity: RunIdentity = {
+      runId: 'run_pc_task',
+      botId: leader.id,
+      conversationId: conv.id,
+      loopType: 'task',
+    };
+    const changes = [{ field: 'persona.tone', value: '更沉稳' }];
+
+    const pending = memory.requestProfileChange(identity, changes, '统一语气', undefined, peer.id);
+    const approval = await pendingApproval(core, conv.id);
+    expect(approval.kind).toBe('profile_change');
+    expect(approval.payload).toMatchObject({ botId: peer.id, botName: '组员' });
+
+    const described = await domain.approvals.describe(approval);
+    expect(described).toContain('组长');
+    expect(described).toContain('修改成员「组员」');
+    const contextLine = await domain.approvals.renderContextLine(approval);
+    expect(contextLine).toContain('修改成员「组员」的 Profile');
+    expect(contextLine).not.toContain('修改自己的 Profile');
+
+    await domain.approvals.decide(approval.id, true);
+    const outcome = await pending;
+    expect(outcome.approved).toBe(true);
+    expect(outcome.note).toContain('组员');
+    expect((await domain.bots.get(peer.id))?.profile.persona.tone).toBe('更沉稳');
+    expect((await domain.bots.get(leader.id))?.profile.persona.tone).not.toBe('更沉稳');
+
+    // 非本组成员：提交前即拒绝，不出卡。
+    const before = (await domain.approvals.list(conv.id)).length;
+    await expect(
+      memory.requestProfileChange(identity, changes, '跨组', undefined, outsider.id),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    expect((await domain.approvals.list(conv.id)).length).toBe(before);
+  });
+
+  it('turn-loop submit validates before creating a card; no identity is fail-closed; cross-bot note carries the target', async () => {
+    const stack = await start();
+    const { core } = stack;
+    const domain = domainOf(core);
+    const memory = core.services.memory!;
+    const leader = await newBot(core, '组长', 'coding');
+    await domain.bots.setGroupLeader(leader.id, true);
+    const peer = await newBot(core, '组员', 'coding');
+    const outsider = await newBot(core, '写作组', 'writing');
+    const plain = await newBot(core, '普通成员', 'coding');
+    const conv = await openDirect(core, leader.id);
+    const turn = (botId: string | null): RunIdentity => ({
+      runId: 'run_pc_turn',
+      botId,
+      conversationId: conv.id,
+      loopType: 'turn',
+    });
+    const changes = [{ field: 'persona.style', value: '简洁' }];
+    const noop = () => undefined;
+
+    // 普通成员 / 跨组 / 已删除 / 无 Bot 身份：提交前拒绝，均不出卡。
+    const before = (await domain.approvals.list(conv.id)).length;
+    await expect(
+      memory.submitProfileChange(turn(plain.id), changes, '越权', noop, peer.id),
+    ).rejects.toBeInstanceOf(AppError);
+    await expect(
+      memory.submitProfileChange(turn(leader.id), changes, '跨组', noop, outsider.id),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    await expect(
+      memory.submitProfileChange(turn(leader.id), changes, '不存在', noop, 'bot_missing'),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(
+      memory.submitProfileChange(turn(null), changes, '无身份', noop, peer.id),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    expect((await domain.approvals.list(conv.id)).length).toBe(before);
+
+    // 合法跨成员：载荷带 botId/botName；批准后写入目标并回调通知带目标成员。
+    const decided = new Promise<{ approved: boolean; note: string }>((resolve) => {
+      void memory.submitProfileChange(turn(leader.id), changes, '统一风格', resolve, peer.id);
+    });
+    const approval = await pendingApproval(core, conv.id);
+    expect(approval.payload).toMatchObject({ botId: peer.id, botName: '组员' });
+    await domain.approvals.decide(approval.id, true);
+    const outcome = await decided;
+    expect(outcome).toMatchObject({ approved: true });
+    expect(outcome.note).toContain('组员');
+    expect((await domain.bots.get(peer.id))?.profile.persona.style).toBe('简洁');
+  });
+
+  it('turn tool path: unauthorized bot_id returns INVALID_INPUT without creating a card; leader target is accepted', async () => {
+    const stack = await start({
+      KEPCUP_PROFILE_CURATION_DELAY_MS: '50',
+      KEPCUP_REFLECTION_DEBOUNCE_MS: '0',
+    });
+    const { core, llm } = stack;
+    const domain = domainOf(core);
+    const leader = await newBot(core, '组长', 'coding');
+    await domain.bots.setGroupLeader(leader.id, true);
+    const peer = await newBot(core, '组员', 'coding');
+    const plain = await makeBot(core, '普通成员');
+    const conv = await openDirect(core, plain.id);
+
+    llm.script('mock-main', [
+      step().replyToolCall('propose_profile_change', {
+        changes: [{ field: 'persona.tone', value: '更正式' }],
+        reason: '越权改别人',
+        bot_id: peer.id,
+      }),
+      step()
+        .expect((req) =>
+          JSON.stringify(req.body.messages).includes('只能修改自己的 Profile，或管理本分组成员'),
+        )
+        .replyText('没有权限修改别的成员'),
+    ]);
+    llm.script('mock-light', [
+      step().replyJson(emptyReflection()),
+      step().replyJson(emptyReflection()),
+    ]);
+    await sendDrafts(core, conv.id, [{ text: '把组员的语气改成正式' }]);
+    await completedRun(core, conv.id);
+    expect(
+      (await domain.approvals.list(conv.id)).filter((a) => a.kind === 'profile_change'),
+    ).toHaveLength(0);
+
+    // 分组负责人跨成员提交：出卡带目标成员名。
+    const leaderConv = await openDirect(core, leader.id);
+    llm.script('mock-main', [
+      step().replyToolCall('propose_profile_change', {
+        changes: [{ field: 'persona.tone', value: '更正式' }],
+        reason: '统一组内语气',
+        bot_id: peer.id,
+      }),
+      step()
+        .expect((req) => JSON.stringify(req.body.messages).includes('修改建议已作为审批卡发给用户'))
+        .replyText('已提交成员资料修改建议'),
+    ]);
+    llm.script('mock-light', [
+      step().replyJson(emptyReflection()),
+      step().replyJson(emptyReflection()),
+    ]);
+    await sendDrafts(core, leaderConv.id, [{ text: '帮组员把语气调正式' }]);
+    await completedRun(core, leaderConv.id);
+    const approval = (await domain.approvals.list(leaderConv.id)).find(
+      (a) => a.kind === 'profile_change',
+    );
+    expect(approval?.payload).toMatchObject({ botId: peer.id, botName: '组员' });
+  }, 60_000);
+});
+
+describe('SettingsCatalogHost: canManageGroupMember wiring', () => {
+  it('group leader may read / propose settings for same-group members; others refused', async () => {
+    const stack = await start();
+    const { core } = stack;
+    await core.rpc.call('providers.setKey', { provider: 'custom:mock', key: 'sk-test' });
+    const domain = domainOf(core);
+    const settings = core.services.settingsCatalog!;
+    const leader = await newBot(core, '组长', 'coding');
+    await domain.bots.setGroupLeader(leader.id, true);
+    const peer = await newBot(core, '组员', 'coding');
+    const outsider = await newBot(core, '写作组', 'writing');
+    const plain = await newBot(core, '普通成员', 'coding');
+    const conv = await openDirect(core, leader.id);
+
+    const facadeFor = (actor: Bot) =>
+      settings.forRun({
+        identity: {
+          runId: 'run_gl_settings',
+          botId: actor.id,
+          conversationId: conv.id,
+          loopType: 'task',
+        },
+        triggerReason: 'direct',
+        triggerFromUser: true,
+        isProject: false,
+        isButler: false,
+        canManageGroupMember: async (targetBotId) =>
+          await domain.bots.canManageGroupMember(actor.id, targetBotId),
+        touchedUntrusted: () => false,
+      });
+
+    // 普通成员看 / 改别人的设置：拒绝。
+    const plainFacade = facadeFor(plain);
+    const plainRead = await plainFacade.read('bot.model', peer.id);
+    expect(plainRead.ok).toBe(false);
+    expect(plainRead.content).toContain('只能查看你自己的配置');
+    const plainChange = await plainFacade.change({
+      id: 'bot.model',
+      botId: peer.id,
+      values: { model: 'custom:mock/mock-light' },
+      reason: '换模型',
+    });
+    expect(plainChange.ok).toBe(false);
+    expect(plainChange.content).toContain('不能修改');
+
+    // 负责人：同组成员可读、可提议（至少 confirm → 设置卡，不直接改）。
+    const leaderFacade = facadeFor(leader);
+    const leaderRead = await leaderFacade.read('bot.model', peer.id);
+    expect(leaderRead.ok).toBe(true);
+    const leaderChange = await leaderFacade.change({
+      id: 'bot.model',
+      botId: peer.id,
+      values: { model: 'custom:mock/mock-light' },
+      reason: '同组统一模型',
+    });
+    expect(leaderChange.ok).toBe(true);
+    expect(leaderChange.content).toContain('设置卡');
+    expect((await domain.bots.get(peer.id))?.profile.runtime.model).not.toBe(
+      'custom:mock/mock-light',
+    );
+
+    // 跨组成员：连读都不行。
+    const outsideRead = await leaderFacade.read('bot.model', outsider.id);
+    expect(outsideRead.ok).toBe(false);
+    const outsideChange = await leaderFacade.change({
+      id: 'bot.model',
+      botId: outsider.id,
+      values: { model: 'custom:mock/mock-light' },
+      reason: '跨组',
+    });
+    expect(outsideChange.ok).toBe(false);
+
+    // 卡片落在负责人对话里，目标是成员。
+    const messages = (await core.rpc.call('messages.list', {
+      conversationId: conv.id,
+      limit: 50,
+    })) as { messages: Array<{ content: { event?: string; setting?: SettingCardContent } }> };
+    const card = messages.messages.find((m) => m.content.event === 'setting_card')?.content.setting;
+    expect(card).toMatchObject({ itemId: 'bot.model', botId: leader.id, mode: 'confirm' });
+    expect(card?.target?.botId).toBe(peer.id);
+  }, 60_000);
+});

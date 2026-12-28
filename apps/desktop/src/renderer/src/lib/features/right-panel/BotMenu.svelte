@@ -153,9 +153,9 @@
   const currentKindIsPreset = $derived(
     BOT_KIND_PRESETS.some((preset) => preset.id === currentKind),
   );
-  const kindSelectValue = $derived(
-    currentKind === '' ? '' : currentKindIsPreset ? currentKind : '__custom',
-  );
+  // 自定义分类值本身就是下拉的一个 <option value={currentKind}>（见模板），
+  // 选中时显示实际分类名而不是「自定义分类…」。
+  const kindSelectValue = $derived(currentKind);
   const groupLeaderDisabled = $derived(teamConversation || isButler || currentKind === '');
   const groupLeaderHint = $derived.by(() => {
     if (teamConversation) return t('rightPanel.groupLeader.teamDisabled');
@@ -435,6 +435,9 @@
                       onchange={(event) => void onPickKind(event.currentTarget.value)}
                     >
                       <option value="">{t('rightPanel.botKind.unclassified')}</option>
+                      {#if currentKind !== '' && !currentKindIsPreset}
+                        <option value={currentKind}>{currentKind}</option>
+                      {/if}
                       {#each BOT_KIND_PRESETS as preset (preset.id)}
                         <option value={preset.id}>{preset.label}</option>
                       {/each}

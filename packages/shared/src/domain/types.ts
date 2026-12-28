@@ -3259,6 +3259,8 @@ export const profileChangeApprovalPayloadSchema = z.object({
    * 审批通过后写入的是这个 Bot 的 Profile。
    */
   botId: z.string().min(1).optional(),
+  /** 目标 Bot 的展示名（跨成员提议时写入，审批文案 / 卡片显示目标成员；旧载荷缺省回退 botId）。 */
+  botName: z.string().min(1).optional(),
 });
 export type ProfileChangeApprovalPayload = z.infer<typeof profileChangeApprovalPayloadSchema>;
 

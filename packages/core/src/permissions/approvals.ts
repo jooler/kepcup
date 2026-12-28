@@ -1739,9 +1739,10 @@ export class ApprovalsService {
         const payload = profileChangeApprovalPayloadSchema.safeParse(approval.payload);
         if (!payload.success) return `${botName} 建议修改自己的 Profile`;
         const fields = payload.data.changes.map((change) => change.field).join('、');
+        const targetName = payload.data.botName ?? payload.data.botId;
         const target =
-          payload.data.botId !== undefined
-            ? `${botName} 建议修改成员 ${payload.data.botId} 的 Profile`
+          targetName !== undefined
+            ? `${botName} 建议修改成员「${targetName}」的 Profile`
             : `${botName} 建议修改自己的 Profile`;
         return `${target}（${fields}）：${payload.data.reason || '未说明原因'}`;
       }
@@ -1896,7 +1897,14 @@ export class ApprovalsService {
       const fields = parsed.success
         ? parsed.data.changes.map((c) => c.field).join('、')
         : 'Profile';
-      const label = `修改自己的 Profile（${fields}）`;
+      const targetName =
+        parsed.success && parsed.data.botId !== undefined
+          ? (parsed.data.botName ?? parsed.data.botId)
+          : null;
+      const label =
+        targetName !== null
+          ? `修改成员「${targetName}」的 Profile（${fields}）`
+          : `修改自己的 Profile（${fields}）`;
       switch (approval.status) {
         case 'pending':
           return `[系统] 等待用户确认：${botName} 建议${label}`;

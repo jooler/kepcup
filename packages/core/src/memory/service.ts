@@ -1377,7 +1377,12 @@ export class MemoryService {
     const payload = profileChangeApprovalPayloadSchema.parse({
       changes,
       reason,
-      ...(target.crossBot ? { botId: target.targetBotId } : {}),
+      ...(target.crossBot
+        ? {
+            botId: target.targetBotId,
+            ...(target.targetBotName ? { botName: target.targetBotName } : {}),
+          }
+        : {}),
     });
     const outcome = await approvals.request(
       identity,
@@ -1417,32 +1422,30 @@ export class MemoryService {
    * `onDecided` reports approved / denied (never a cancellation) so the bot
    * hears about it in a later turn.
    */
-  submitProfileChange(
+  async submitProfileChange(
     identity: RunIdentity,
     changes: Array<{ field: string; value: string }>,
     reason: string,
     onDecided: (outcome: { approved: boolean; note: string }) => void | Promise<void>,
     targetBotId?: string | undefined,
-  ): void {
+  ): Promise<void> {
     const approvals = this.#deps.approvals;
     if (approvals?.submitNonBlocking === undefined) {
       throw new AppError('INTERNAL', '审批服务未就绪');
     }
-    // The target check is synchronous-safe only when it needs no DB read; do
-    // the resolution up front but throw asynchronously is NOT possible here,
-    // so run it synchronously via a pre-resolved value: callers in turns pass
-    // the already-resolved target id (or undefined). The approval handler
-    // re-checks permission below before writing.
+    // 提交前按与阻塞路径同一口径解析并校验目标（存在性 / 管家或同组负责人权限；
+    // 无 Bot 身份 fail-closed）：未授权直接拒绝，不出卡。批准后写回前会再校验一次。
+    const target = await this.#resolveProfileChangeTarget(identity, targetBotId);
     const parsed = profileChangeApprovalPayloadSchema.parse({
       changes,
       reason,
-      ...(targetBotId !== undefined &&
-      targetBotId.trim().length > 0 &&
-      targetBotId !== identity.botId
-        ? { botId: targetBotId.trim() }
+      ...(target.crossBot
+        ? {
+            botId: target.targetBotId,
+            ...(target.targetBotName ? { botName: target.targetBotName } : {}),
+          }
         : {}),
     });
-    const targetId = parsed.botId;
     approvals.submitNonBlocking(
       identity,
       'profile_change',
@@ -1458,32 +1461,40 @@ export class MemoryService {
             return;
           }
           let note = '';
-          const applyId = targetId ?? identity.botId;
           try {
             let allowed = true;
-            if (targetId !== undefined && identity.botId !== null) {
-              allowed = await this.canManageProfileTarget(identity.botId, targetId);
+            if (target.crossBot) {
+              allowed =
+                identity.botId !== null &&
+                (await this.canManageProfileTarget(identity.botId, target.targetBotId));
             }
             if (!allowed) {
               note = '无权修改该成员的 Profile';
-            } else if (applyId === null) {
-              note = '员工已不存在，未写入';
             } else {
-              const bot = await this.#deps.bots.get(applyId);
+              const bot = await this.#deps.bots.get(target.targetBotId);
               if (bot !== null) {
                 const updated = await this.#deps.bots.update(
-                  applyId,
+                  target.targetBotId,
                   applyProfileChanges(bot.profile, changes),
                 );
                 this.#deps.publish?.('bot.updated', { bot: updated });
               } else {
-                note = '员工已不存在，未写入';
+                note = target.crossBot
+                  ? `员工「${target.targetBotName || target.targetBotId}」已不存在，未写入`
+                  : '员工已不存在，未写入';
               }
             }
           } catch (error) {
             note = `写入失败：${error instanceof Error ? error.message : String(error)}`;
           }
-          await onDecided({ approved: note.length === 0, note });
+          const successNote =
+            note.length === 0 && target.crossBot
+              ? `已写入成员「${target.targetBotName || target.targetBotId}」的 Profile`
+              : '';
+          await onDecided({
+            approved: note.length === 0,
+            note: note.length > 0 ? note : successNote,
+          });
         })().catch((error: unknown) => {
           this.#deps.logger.warn(
             { error: error instanceof Error ? error.message : String(error) },
