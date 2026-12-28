@@ -1,8 +1,10 @@
+import type { SidebarBotGroup, SidebarLayout } from '@kepcup/shared';
+
 /**
  * 右栏「安全与授权 → 设为分组负责人」行的纯判定（无 Svelte / DOM，便于单测）：
  * 负责人挂在 Bot 与用户单聊所在的左栏命名分组上（`sidebar.botGroup`）。
  * - 「未指定」分组、团队会话、管家、已删除 / 非 active、访谈未完成、分组未加载完
- *   时开关禁用并给出原因；
+ *   或读取失败时开关禁用并给出原因；
  * - 可开启时：已是负责人 → onHint；同组已有其他负责人 → 提示将替换它；否则 offHint。
  */
 export interface GroupLeaderRowInput {
@@ -61,10 +63,10 @@ export function groupLeaderRowState(input: GroupLeaderRowInput): GroupLeaderRowS
       hintParams: {},
     };
   }
+  if (input.groupFailed === true) {
+    return { disabled: true, hintKey: 'rightPanel.groupLeader.loadFailed', hintParams: {} };
+  }
   if (!input.groupLoaded) {
-    if (input.groupFailed === true) {
-      return { disabled: true, hintKey: 'rightPanel.groupLeader.loadFailed', hintParams: {} };
-    }
     return { disabled: true, hintKey: 'rightPanel.groupLeader.loading', hintParams: {} };
   }
   if (input.groupName === null) {
@@ -82,4 +84,74 @@ export function groupLeaderRowState(input: GroupLeaderRowInput): GroupLeaderRowS
     };
   }
   return { disabled: false, hintKey: 'rightPanel.groupLeader.offHint', hintParams: { group } };
+}
+
+/** 「所在分组」文案的数据来源：读取中 / 失败一律显示省略号，不误报「未指定」。 */
+export type GroupLeaderGroupLabel =
+  | { kind: 'loading' }
+  | { kind: 'failed' }
+  | { kind: 'unassigned' }
+  | { kind: 'named'; name: string };
+
+export function groupLeaderGroupLabel(input: {
+  groupName: string | null;
+  groupLoaded: boolean;
+  groupFailed: boolean;
+}): GroupLeaderGroupLabel {
+  if (input.groupFailed) return { kind: 'failed' };
+  if (!input.groupLoaded) return { kind: 'loading' };
+  if (input.groupName === null || input.groupName.length === 0) return { kind: 'unassigned' };
+  return { kind: 'named', name: input.groupName };
+}
+
+/**
+ * 开关成功后用 `sidebar.setBotLeader` 返回的新 layout 直接回填右栏的 `botGroup`，
+ * 不等 `sidebar.changed` 触发重拉（避免开关闪回旧值 / 重复点击窗口）。
+ * - 开启：按 `layout.leaders` 找出该 Bot 负责的命名分组（分组名取最新值）；
+ * - 关闭：保留当前分组，仅清掉负责人。
+ */
+export function botGroupAfterLeaderToggle(
+  current: SidebarBotGroup | null,
+  botId: string,
+  enabled: boolean,
+  layout: Pick<SidebarLayout, 'sections' | 'leaders'> | null | undefined,
+): SidebarBotGroup | null {
+  if (current === null) return null;
+  if (!enabled) return { ...current, leaderBotId: null };
+  const sections = Array.isArray(layout?.sections) ? layout.sections : [];
+  const leaders =
+    layout?.leaders !== null && typeof layout?.leaders === 'object' ? layout.leaders : {};
+  const section = sections.find((entry) => leaders[entry.id] === botId);
+  if (section === undefined) return { ...current, leaderBotId: botId };
+  return { sectionId: section.id, sectionName: section.name, leaderBotId: botId };
+}
+
+/** 设置 / 取消分组负责人成功后的 toast 文案（含替换原负责人提示）。 */
+export interface GroupLeaderToggleToast {
+  key:
+    | 'rightPanel.groupLeader.toastReplaced'
+    | 'rightPanel.groupLeader.toastOn'
+    | 'rightPanel.groupLeader.toastOff';
+  params: Record<string, string>;
+}
+
+export function groupLeaderToggleToast(input: {
+  enabled: boolean;
+  botName: string;
+  replacedBotId?: string;
+  lookupBotName: (botId: string) => string | undefined;
+}): GroupLeaderToggleToast {
+  if (input.enabled && input.replacedBotId !== undefined) {
+    return {
+      key: 'rightPanel.groupLeader.toastReplaced',
+      params: {
+        name: input.botName,
+        replaced: input.lookupBotName(input.replacedBotId) ?? input.replacedBotId,
+      },
+    };
+  }
+  return {
+    key: input.enabled ? 'rightPanel.groupLeader.toastOn' : 'rightPanel.groupLeader.toastOff',
+    params: { name: input.botName },
+  };
 }

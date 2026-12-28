@@ -433,6 +433,9 @@ describe('旧版 localStorage 导入', () => {
 describe('分组负责人（leaders）归一与清理', () => {
   test('缺省为空对象；只保留已知命名分组的合法负责人，去空白并按 Bot 去重', () => {
     expect(emptySidebarSections().leaders).toEqual({});
+    expect(normalizeSidebarSections({ sections: [{ id: 'sec_a', name: '甲' }] }).leaders).toEqual(
+      {},
+    );
     const state = normalizeSidebarSections({
       sections: [
         { id: 'sec_a', name: '甲' },

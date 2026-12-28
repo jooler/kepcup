@@ -94,6 +94,7 @@
   } from './panel-tab-persist';
   import { resolvePanelTabRequest } from './panel-tab-request';
   import { deletePreviewHomeLabel } from '../contacts/delete-preview-home';
+  import { botGroupAfterLeaderToggle, groupLeaderToggleToast } from './group-leader-config';
 
   const conversation = $derived(chat.current?.conversation ?? null);
   const bot = $derived(chat.current?.conversation.bot ?? null);
@@ -452,68 +453,101 @@
   let botGroup = $state<SidebarBotGroup | null>(null);
   let botGroupBotId = $state<string | null>(null);
   let botGroupFailed = $state(false);
+  /** 重试计数器：递增触发下面的 effect 重拉 `sidebar.botGroup`。 */
+  let botGroupReloadTick = $state(0);
+  /** 上一次发起查询的 Bot 归一键（非响应式）：切换 Bot / 团队态时即时清掉旧值。 */
+  let lastBotGroupKey: string | null = null;
   $effect(() => {
     const botId = bot?.id ?? null;
     const isTeam = teamConversation;
     // 跟踪左栏布局变化（分配分组 / 设置负责人 / 删 Bot 内部清理都走 sidebar.changed）。
     void sidebarSections.state;
-    if (botId === null || isTeam) {
+    void botGroupReloadTick;
+    const key = botId !== null && !isTeam ? botId : null;
+    if (key !== lastBotGroupKey) {
+      lastBotGroupKey = key;
       botGroup = null;
       botGroupBotId = null;
       botGroupFailed = false;
-      return;
     }
+    if (key === null) return;
     let cancelled = false;
+    botGroupFailed = false;
     void core
-      .call('sidebar.botGroup', { botId })
+      .call('sidebar.botGroup', { botId: key })
       .then((raw) => {
+        if (cancelled) return;
         const parsed = sidebarBotGroupSchema.safeParse(raw);
-        if (cancelled || !parsed.success) return;
+        if (!parsed.success) {
+          botGroup = null;
+          botGroupFailed = true;
+          botGroupBotId = key;
+          return;
+        }
         botGroup = parsed.data;
         botGroupFailed = false;
-        botGroupBotId = botId;
+        botGroupBotId = key;
       })
       .catch(() => {
         if (cancelled) return;
         // 读取失败：开关禁用并提示重试，不误判为「未指定」。
         botGroup = null;
         botGroupFailed = true;
-        botGroupBotId = botId;
+        botGroupBotId = key;
       });
     return () => {
       cancelled = true;
     };
   });
-  const botGroupLoaded = $derived(bot !== null && !teamConversation && botGroupBotId === bot.id);
+  const botGroupLoaded = $derived(
+    bot !== null && !teamConversation && botGroupBotId === bot.id && !botGroupFailed,
+  );
+  const botGroupReadFailed = $derived(
+    bot !== null && !teamConversation && botGroupBotId === bot.id && botGroupFailed,
+  );
+  /** 仅当已读成功且属于当前 Bot 时才采用，切换 Bot / 失败时不会沿用上一个 Bot 的分组名。 */
+  const currentBotGroup = $derived(
+    bot !== null && !teamConversation && botGroupBotId === bot.id && !botGroupFailed
+      ? botGroup
+      : null,
+  );
   const groupLeader = $derived(
-    botGroup !== null && bot !== null && botGroup.leaderBotId === bot.id,
+    currentBotGroup !== null && bot !== null && currentBotGroup.leaderBotId === bot.id,
   );
   /**
    * 同一左栏分组里另一个正在生效的负责人名字：非空时右栏开关旁提示「开启将替换它」。
    * 负责人 id 来自 `sidebar.botGroup.leaderBotId`，名字从通讯录（`bot.updated` 维护）查。
    */
   const otherGroupLeaderName = $derived.by(() => {
-    const leaderId = botGroup?.leaderBotId ?? null;
+    const leaderId = currentBotGroup?.leaderBotId ?? null;
     if (bot === null || leaderId === null || leaderId === bot.id) return null;
     return contacts.bots.find((entry) => entry.id === leaderId)?.name ?? leaderId;
   });
 
+  function retryBotGroup(): void {
+    botGroup = null;
+    botGroupBotId = null;
+    botGroupFailed = false;
+    botGroupReloadTick += 1;
+  }
+
   async function setGroupLeader(enabled: boolean): Promise<void> {
-    if (bot === null) return;
+    const currentBot = bot;
+    if (currentBot === null) return;
     try {
-      const result = await sidebarSections.setBotLeader(bot.id, enabled);
-      if (enabled && result.replacedBotId !== undefined) {
-        const replaced =
-          contacts.bots.find((entry) => entry.id === result.replacedBotId)?.name ??
-          result.replacedBotId;
-        toast.success(t('rightPanel.groupLeader.toastReplaced', { name: bot.name, replaced }));
-      } else {
-        toast.success(
-          enabled
-            ? t('rightPanel.groupLeader.toastOn', { name: bot.name })
-            : t('rightPanel.groupLeader.toastOff', { name: bot.name }),
-        );
+      const result = await sidebarSections.setBotLeader(currentBot.id, enabled);
+      // 用返回的新 layout 立即回填开关状态，不等 sidebar.changed 触发重拉。
+      if (botGroupBotId === currentBot.id) {
+        const next = botGroupAfterLeaderToggle(botGroup, currentBot.id, enabled, result.layout);
+        if (next !== null) botGroup = next;
       }
+      const notice = groupLeaderToggleToast({
+        enabled,
+        botName: currentBot.name,
+        ...(result.replacedBotId !== undefined ? { replacedBotId: result.replacedBotId } : {}),
+        lookupBotName: (id) => contacts.bots.find((entry) => entry.id === id)?.name,
+      });
+      toast.success(t(notice.key, notice.params));
     } catch (error) {
       toast.error(
         errorText(
@@ -521,6 +555,8 @@
           t('rightPanel.groupLeader.toastFailed'),
         ),
       );
+      // 可能因分组漂移失败：重拉左栏分组归属，不让界面停在旧状态。
+      if (bot?.id === currentBot.id) retryBotGroup();
     }
   }
   // 成员面 Bot 清单自足加载：键只取对话身份与团队态（不依赖切片内容，避免
@@ -1147,10 +1183,11 @@
                 teamWorkdir={teamWorkdirRow}
                 onOpenTeamWorkdir={openTeamWorkdir}
                 deletable={removeAction.kind !== 'hidden'}
-                groupName={botGroup?.sectionName ?? null}
+                groupName={currentBotGroup?.sectionName ?? null}
                 groupLoaded={botGroupLoaded}
-                groupFailed={botGroupFailed}
+                groupFailed={botGroupReadFailed}
                 {groupLeader}
+                onRetryGroupLeader={retryBotGroup}
                 isButler={bot?.systemRole === 'butler'}
                 interviewing={bot?.setupState === 'interviewing'}
                 botActive={bot?.status === 'active'}

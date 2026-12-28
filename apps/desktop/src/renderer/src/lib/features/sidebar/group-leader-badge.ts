@@ -28,9 +28,17 @@ export function isConversationGroupLeader(
   if (conversation.type !== 'direct' || conversation.readOnly === true) return false;
   const bot = conversation.bot;
   if (bot === null || bot === undefined || bot.status !== 'active') return false;
-  const sectionId = sectionIdOf(layout, conversation.id);
+  // 该行必须确实是这个 Bot 的单聊，避免附带的 Bot 与对话不匹配时报出错误徽标。
+  if (conversation.directBotId !== undefined && conversation.directBotId !== bot.id) return false;
+  // 旧 core / 旧载荷可能缺新字段（leaders 等）：按「无负责人 / 无归属」容错，不能抛错崩掉侧栏。
+  const sections = Array.isArray(layout.sections) ? layout.sections : [];
+  const assignments =
+    layout.assignments !== null && typeof layout.assignments === 'object' ? layout.assignments : {};
+  const leaders =
+    layout.leaders !== null && typeof layout.leaders === 'object' ? layout.leaders : {};
+  const sectionId = sectionIdOf({ sections, assignments }, conversation.id);
   if (sectionId === UNASSIGNED_SECTION_ID) return false;
-  return layout.leaders[sectionId] === bot.id;
+  return leaders[sectionId] === bot.id;
 }
 
 export interface GroupLeaderBadgePlacement {

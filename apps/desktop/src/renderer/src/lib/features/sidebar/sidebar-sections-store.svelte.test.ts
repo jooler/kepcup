@@ -67,19 +67,81 @@ describe('SidebarSectionsStore', () => {
     expect(store.state.assignments).toEqual({});
   });
 
-  it('setBotLeader 走 sidebar.setBotLeader RPC，返回 replacedBotId 并更新 layout', async () => {
+  it('setBotLeader 走 sidebar.setBotLeader RPC，返回 replacedBotId 与 layout 并更新 layout', async () => {
     mocks.responses.push({ layout: layout({ leaders: {} }) });
     const store = new SidebarSectionsStore();
     await store.start();
 
+    const nextLayout = layout({ leaders: { sec_a: 'bot_b' } });
     mocks.responses.push({
-      layout: layout({ leaders: { sec_a: 'bot_b' } }),
+      layout: nextLayout,
       replacedBotId: 'bot_a',
     });
     const result = await store.setBotLeader('bot_b', true);
     expect(mocks.calls.at(-1)).toEqual(['sidebar.setBotLeader', { botId: 'bot_b', enabled: true }]);
-    expect(result).toEqual({ replacedBotId: 'bot_a' });
+    expect(result).toEqual({ replacedBotId: 'bot_a', layout: nextLayout });
     expect(store.state.leaders).toEqual({ sec_a: 'bot_b' });
+  });
+
+  it('setBotLeader 与本地写入共用串行队列，在途期间忽略广播', async () => {
+    mocks.responses.push({ layout: layout() });
+    const store = new SidebarSectionsStore();
+    await store.start();
+
+    let resolveAssign!: (value: unknown) => void;
+    mocks.responses.push(
+      new Promise((resolve) => {
+        resolveAssign = resolve;
+      }),
+    );
+    const nextLayout = layout({ leaders: { sec_a: 'bot_b' } });
+    mocks.responses.push({ layout: nextLayout });
+    store.assign('conv_a', 'sec_a');
+    const pendingLeader = store.setBotLeader('bot_b', true);
+    await flush();
+    // 前一个写入还没返回，setBotLeader 不得提前发出。
+    expect(mocks.calls.map((call) => call[0])).toEqual(['sidebar.get', 'sidebar.assign']);
+    mocks.handlers.get('sidebar.changed')!({
+      layout: layout({ leaders: { sec_a: 'bot_stale' } }),
+    });
+    expect(store.state.leaders).toEqual({ sec_a: 'bot_a' });
+
+    resolveAssign({ layout: layout({ leaders: { sec_a: 'bot_a' } }) });
+    const result = await pendingLeader;
+    expect(mocks.calls.map((call) => call[0])).toEqual([
+      'sidebar.get',
+      'sidebar.assign',
+      'sidebar.setBotLeader',
+    ]);
+    expect(result.layout).toEqual(nextLayout);
+    expect(store.state.leaders).toEqual({ sec_a: 'bot_b' });
+
+    // 队列清空后广播恢复生效。
+    mocks.handlers.get('sidebar.changed')!({
+      layout: layout({ leaders: { sec_a: 'bot_event' } }),
+    });
+    expect(store.state.leaders).toEqual({ sec_a: 'bot_event' });
+  });
+
+  it('setBotLeader 失败时重读 layout、递减在途计数并向上抛错', async () => {
+    mocks.responses.push({ layout: layout() });
+    const store = new SidebarSectionsStore();
+    await store.start();
+
+    mocks.responses.push(Object.assign(new Error('group drift'), { code: 'INVALID_INPUT' }));
+    mocks.responses.push({ layout: layout({ leaders: { sec_a: 'bot_b' } }) });
+    await expect(store.setBotLeader('bot_b', true)).rejects.toThrow('group drift');
+    expect(mocks.calls.map((call) => call[0])).toEqual([
+      'sidebar.get',
+      'sidebar.setBotLeader',
+      'sidebar.get',
+    ]);
+    expect(store.state.leaders).toEqual({ sec_a: 'bot_b' });
+
+    mocks.handlers.get('sidebar.changed')!({
+      layout: layout({ leaders: { sec_a: 'bot_event' } }),
+    });
+    expect(store.state.leaders).toEqual({ sec_a: 'bot_event' });
   });
 
   it('本地写入在途时忽略广播；写入完成后的广播恢复生效', async () => {
@@ -108,5 +170,50 @@ describe('SidebarSectionsStore', () => {
       layout: layout({ leaders: { sec_a: 'bot_event' } }),
     });
     expect(store.state.leaders).toEqual({ sec_a: 'bot_event' });
+  });
+
+  it('sidebar.get 返回缺 leaders 的旧 layout 时归一为 leaders: {}，不崩', async () => {
+    const legacyLayout = {
+      sections: [{ id: 'sec_a', name: '研发' }],
+      order: ['sec_a', 'unassigned'],
+      assignments: { conv_a: 'sec_a' },
+      collapsed: {},
+      pinned: {},
+    };
+    mocks.responses.push({ layout: legacyLayout });
+    const store = new SidebarSectionsStore();
+    await store.start();
+    expect(store.state.leaders).toEqual({});
+    expect(store.state.sections).toEqual([{ id: 'sec_a', name: '研发' }]);
+    expect(store.state.assignments).toEqual({ conv_a: 'sec_a' });
+  });
+
+  it('sidebar.changed / 写入响应 / setBotLeader 缺 leaders 时都归一，不崩', async () => {
+    mocks.responses.push({ layout: layout() });
+    const store = new SidebarSectionsStore();
+    await store.start();
+
+    const legacyLayout = {
+      sections: [{ id: 'sec_a', name: '研发' }],
+      order: ['sec_a', 'unassigned'],
+      assignments: {},
+      collapsed: {},
+      pinned: {},
+    };
+    // 广播缺 leaders
+    mocks.handlers.get('sidebar.changed')!({ layout: legacyLayout });
+    expect(store.state.leaders).toEqual({});
+
+    // 写入响应缺 leaders（sidebar.assign）
+    mocks.responses.push({ layout: legacyLayout });
+    store.assign('conv_a', 'sec_a');
+    await flush();
+    expect(store.state.leaders).toEqual({});
+
+    // setBotLeader 响应缺 leaders
+    mocks.responses.push({ layout: legacyLayout });
+    const result = await store.setBotLeader('bot_a', false);
+    expect(result.layout.leaders).toEqual({});
+    expect(store.state.leaders).toEqual({});
   });
 });

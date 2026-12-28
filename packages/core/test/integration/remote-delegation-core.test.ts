@@ -89,6 +89,39 @@ describe('跨实例委派 core 平台方法与路由', () => {
     expect(changed).toBe(2);
   });
 
+  it('左栏分组变化（移动 / 重命名）发 platform.localBotsChanged；置顶 / 折叠 / 负责人变化不发', async () => {
+    const stack = await start();
+    const { core } = stack;
+    const a = await makeBot(core, '甲');
+    const conv = await openDirect(core, a.id);
+    const created = (await core.rpc.call('sidebar.sections.create', { name: '研发' })) as {
+      sectionId: string;
+    };
+    let changed = 0;
+    const off = core.services.events.on('platform.localBotsChanged', () => {
+      changed += 1;
+    });
+    await core.rpc.call('sidebar.assign', {
+      conversationId: conv.id,
+      sectionId: created.sectionId,
+    });
+    expect(changed).toBe(1);
+    await core.rpc.call('sidebar.sections.rename', { id: created.sectionId, name: '研发二' });
+    expect(changed).toBe(2);
+    // 与名册 `group` 无关的布局变化不发（主进程侧另有防抖 + 快照指纹去重）。
+    await core.rpc.call('sidebar.pin', { conversationId: conv.id, pinned: true });
+    await core.rpc.call('sidebar.sections.collapse', { id: created.sectionId, collapsed: true });
+    await core.rpc.call('sidebar.setBotLeader', { botId: a.id, enabled: true });
+    expect(changed).toBe(2);
+    off();
+    // 无团队连接时这些 RPC 本身不报错，且名册快照取到的是重命名后的分组名。
+    const out = await platform<{ bots: Array<{ id: string; group?: string }> }>(
+      stack,
+      'teamDelegation.localBots',
+    );
+    expect(out.bots.find((bot) => bot.id === a.id)?.group).toBe('研发二');
+  });
+
   it('teamDelegation.pending / update / inbound 校验 / inboundCancel 幂等', async () => {
     const stack = await start();
     const { core } = stack;

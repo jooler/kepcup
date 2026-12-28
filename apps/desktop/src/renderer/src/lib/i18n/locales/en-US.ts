@@ -1211,6 +1211,7 @@ export const enUS = {
     'The setup interview is not finished yet; this bot cannot be a group leader for now.',
   'rightPanel.groupLeader.loading': 'Loading current group…',
   'rightPanel.groupLeader.loadFailed': 'Failed to load the current group. Please try again.',
+  'rightPanel.groupLeader.retry': 'Retry',
   'rightPanel.groupLeader.noGroup':
     'This bot is in the sidebar “Unassigned” group. Move its conversation into a group first, then make it the group leader.',
   'rightPanel.groupLeader.toastOn': '“{name}” is now the group leader.',

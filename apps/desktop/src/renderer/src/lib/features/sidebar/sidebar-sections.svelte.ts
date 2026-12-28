@@ -16,6 +16,7 @@ import {
   hasSidebarState,
   loadSidebarSections,
   moveSectionBefore,
+  normalizeSidebarSections,
   renameSection,
   isConversationPinned,
   togglePinned,
@@ -31,8 +32,11 @@ interface SidebarMutation {
 }
 
 function layoutOf(raw: unknown): SidebarLayout | null {
-  const layout = (raw as { layout?: SidebarLayout } | null)?.layout;
-  return layout ?? null;
+  const layout = (raw as { layout?: unknown } | null)?.layout;
+  if (layout === null || layout === undefined) return null;
+  // 统一归一（兼容旧 core / 旧载荷缺 `leaders` 等新字段）：保证 state 字段恒为完整
+  // 形状，徽标 / 分组展示不会因只读字段缺失而抛错。
+  return normalizeSidebarSections(layout);
 }
 
 /**
@@ -64,7 +68,7 @@ export class SidebarSectionsStore {
       const parsed = sidebarChangedPayloadSchema.safeParse(payload);
       if (!parsed.success) return;
       this.#version += 1;
-      this.state = parsed.data.layout;
+      this.state = normalizeSidebarSections(parsed.data.layout);
     });
     const storage = globalThis.localStorage ?? null;
     const startVersion = this.#version;
@@ -174,17 +178,41 @@ export class SidebarSectionsStore {
   /**
    * 设置 / 取消 Bot 的分组负责人（`sidebar.setBotLeader`）。负责人挂在 Bot 所在
    * 左栏命名分组上；返回新 layout 与可选被替换的旧负责人 id。成功后就地更新左栏状态。
+   * 与其它左栏写入共用串行队列（计入 `#pending`），避免并发写入 / 广播被丢弃；
+   * 失败时先从服务端重读再抛出，由调用方提示错误。
    */
-  async setBotLeader(botId: string, enabled: boolean): Promise<{ replacedBotId?: string }> {
+  async setBotLeader(
+    botId: string,
+    enabled: boolean,
+  ): Promise<{ layout: SidebarLayout; replacedBotId?: string }> {
     const version = this.#version;
-    const result = sidebarSetBotLeaderOutputSchema.parse(
-      await core.call('sidebar.setBotLeader', { botId, enabled }),
+    this.#pending += 1;
+    const run = this.#writes.then(async () => {
+      try {
+        const result = sidebarSetBotLeaderOutputSchema.parse(
+          await core.call('sidebar.setBotLeader', { botId, enabled }),
+        );
+        const layout = normalizeSidebarSections(result.layout);
+        if (version === this.#version) {
+          this.#version += 1;
+          this.state = layout;
+        }
+        return {
+          layout,
+          ...(result.replacedBotId !== undefined ? { replacedBotId: result.replacedBotId } : {}),
+        };
+      } catch (error) {
+        await this.reload();
+        throw error;
+      } finally {
+        this.#pending -= 1;
+      }
+    });
+    this.#writes = run.then(
+      () => undefined,
+      () => undefined,
     );
-    if (version === this.#version) {
-      this.#version += 1;
-      this.state = result.layout;
-    }
-    return result.replacedBotId !== undefined ? { replacedBotId: result.replacedBotId } : {};
+    return await run;
   }
 
   /** 写入失败后从服务端重读（期间没有更新的本地写入才应用）。 */

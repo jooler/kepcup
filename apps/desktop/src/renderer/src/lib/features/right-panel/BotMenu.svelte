@@ -45,7 +45,7 @@
     BOT_CONFIG_PRIMARY_ROWS,
     visibleBotConfigDetailRows,
   } from './bot-config-menu';
-  import { groupLeaderRowState } from './group-leader-config';
+  import { groupLeaderGroupLabel, groupLeaderRowState } from './group-leader-config';
   import ConfigMenuGroup from './ConfigMenuGroup.svelte';
   import DetailHeader from './DetailHeader.svelte';
   import MenuRow from './MenuRow.svelte';
@@ -89,6 +89,8 @@
     otherGroupLeaderName = null,
     /** 设置 / 取消分组负责人（右栏开关，仅桌面单用户；走 `sidebar.setBotLeader`）。 */
     onSetGroupLeader,
+    /** 读取左栏分组归属失败后的重试入口。 */
+    onRetryGroupLeader,
     /** 当前页面：home = 配置首页（高频三项 + 详情入口）；details = 详情二级页面。 */
     view = 'home',
     onOpenDetails,
@@ -122,6 +124,7 @@
     botActive?: boolean;
     otherGroupLeaderName?: string | null;
     onSetGroupLeader?: (enabled: boolean) => void | Promise<void>;
+    onRetryGroupLeader?: () => void;
     view?: 'home' | 'details';
     onOpenDetails?: () => void;
     onBackHome?: () => void;
@@ -166,9 +169,12 @@
       otherGroupLeaderName,
     }),
   );
-  const groupLabel = $derived(
-    groupName ?? (groupLoaded ? t('rightPanel.groupLeader.unassignedGroup') : '…'),
-  );
+  const groupLabel = $derived.by(() => {
+    const label = groupLeaderGroupLabel({ groupName, groupLoaded, groupFailed });
+    if (label.kind === 'named') return label.name;
+    if (label.kind === 'unassigned') return t('rightPanel.groupLeader.unassignedGroup');
+    return '…';
+  });
 
   async function onToggleGroupLeader(checked: boolean): Promise<void> {
     if (groupLeaderBusy) return;
@@ -393,6 +399,16 @@
                       <p class="mt-0.5 text-[11px] text-muted-foreground">
                         {t(groupLeaderRow.hintKey, groupLeaderRow.hintParams)}
                       </p>
+                      {#if groupFailed && onRetryGroupLeader !== undefined}
+                        <button
+                          type="button"
+                          class="mt-0.5 text-[11px] font-medium text-primary underline-offset-2 hover:underline"
+                          data-testid="bot-group-leader-retry"
+                          onclick={onRetryGroupLeader}
+                        >
+                          {t('rightPanel.groupLeader.retry')}
+                        </button>
+                      {/if}
                     </div>
                     <Switch
                       checked={groupLeader}

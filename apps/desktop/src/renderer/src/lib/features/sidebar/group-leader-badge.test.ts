@@ -42,11 +42,26 @@ describe('group leader sidebar badge', () => {
       }),
     ).toBe(false);
     expect(isConversationGroupLeader(layout(), { ...direct, bot: null })).toBe(false);
+    // 附带 Bot 与对话的 directBotId 不匹配时不显示徽标。
+    expect(isConversationGroupLeader(layout(), { ...direct, directBotId: 'bot_other' })).toBe(
+      false,
+    );
+    expect(isConversationGroupLeader(layout(), { ...direct, directBotId: null })).toBe(false);
     expect(isConversationGroupLeader(layout(), { ...direct, type: 'project' })).toBe(false);
     expect(isConversationGroupLeader(layout(), { ...direct, type: 'bot_direct' })).toBe(false);
     expect(isConversationGroupLeader(layout(), { ...direct, readOnly: true })).toBe(false);
     expect(isConversationGroupLeader(null, direct)).toBe(false);
     expect(isConversationGroupLeader(layout(), null)).toBe(false);
+  });
+
+  it('tolerates layouts missing leaders / assignments / sections (old core payloads)', () => {
+    const noLeaders = {
+      sections: [{ id: 'sec_a', name: '研发' }],
+      assignments: { conv_a: 'sec_a' },
+    } as unknown as SidebarLayout;
+    expect(isConversationGroupLeader(noLeaders, direct)).toBe(false);
+    const noFields = {} as unknown as SidebarLayout;
+    expect(isConversationGroupLeader(noFields, direct)).toBe(false);
   });
 
   it('hides placement when the bot is not a leader', () => {

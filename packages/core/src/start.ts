@@ -5139,6 +5139,22 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     // 跨实例委派：本机 Bot 名册变动时通知主进程防抖重报（team.bots.localBots.report）。
     events.on('bot.updated', () => events.emit('platform.localBotsChanged', {}));
     events.on('bot.deleted', () => events.emit('platform.localBotsChanged', {}));
+    // 本机名册名片带左栏分组名（`group`）：移动对话分组 / 重命名分组也会改变它。
+    // 仅当分组名或会话归属变化时发（置顶 / 折叠 / 顺序 / 负责人变化不影响名册）；
+    // 主进程侧另有 500ms 防抖与快照指纹去重，与 bot.updated 路径重叠也无多余的网络上报。
+    let lastSidebarRosterSignature: string | null = null;
+    events.on('sidebar.changed', ({ layout }) => {
+      const sections = layout.sections
+        .map((section) => [section.id, section.name] as const)
+        .sort((a, b) => a[0].localeCompare(b[0]));
+      const assignments = Object.keys(layout.assignments)
+        .sort()
+        .map((id) => [id, layout.assignments[id]] as const);
+      const signature = JSON.stringify([sections, assignments]);
+      if (signature === lastSidebarRosterSignature) return;
+      lastSidebarRosterSignature = signature;
+      events.emit('platform.localBotsChanged', {});
+    });
     events.on('conversation.updated', (payload) => {
       const conversation = payload.conversation;
       if (conversation.type !== 'project') return;
