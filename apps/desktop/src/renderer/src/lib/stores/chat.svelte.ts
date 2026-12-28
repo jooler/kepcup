@@ -6,7 +6,12 @@ import {
   messagePreviewText,
 } from '@kepcup/shared';
 import type { ComposerReplyRef } from '../features/chats/composer-draft-persist';
-import { ChatSession, type ConversationView, type ProjectMemberView } from './chat-session.svelte';
+import {
+  ChatSession,
+  type ConversationView,
+  type ProjectMemberView,
+  type RevealMessageResult,
+} from './chat-session.svelte';
 import { memberPreviewsOf, withUpdatedBot } from './member-preview';
 
 export type { ActiveRunView, ConversationView, ProjectMemberView } from './chat-session.svelte';
@@ -728,21 +733,37 @@ class ChatState {
     messageId: string,
     options: { seq?: number; source?: SourceId } = {},
   ): Promise<boolean> {
+    return (await this.jumpToMessageResult(conversationId, messageId, options)) === 'ok';
+  }
+
+  /**
+   * `jumpToMessage` with the outcome distinction the search dialog needs:
+   * `'stale'` means a newer jump / conversation switch superseded this one
+   * (no error toast); `'not-found'` means the target is gone / hidden.
+   */
+  async jumpToMessageResult(
+    conversationId: string,
+    messageId: string,
+    options: { seq?: number; source?: SourceId } = {},
+  ): Promise<RevealMessageResult> {
     const source = options.source ?? 'local';
     const result = (await connections.get(source).call('conversations.get', {
       id: conversationId,
     })) as {
       conversation: ConversationView | null;
     };
-    if (!result.conversation) return false;
+    if (!result.conversation) return 'not-found';
     await this.select({ source, id: conversationId });
+    if (this.main.conversationId !== conversationId || this.main.viewSource !== source) {
+      return 'stale';
+    }
     // 搜索命中的消息可能不在最新一页：带 seq 时先按分页窗口把目标上下文装上，再高亮定位。
     if (options.seq !== undefined) {
       const found = await this.main.revealMessage(messageId, options.seq);
-      if (!found) return false;
+      if (found !== 'ok') return found;
     }
     this.highlightMessageId = messageId;
-    return true;
+    return 'ok';
   }
 
   startReply(message: Message): void {

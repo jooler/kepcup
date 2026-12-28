@@ -201,7 +201,7 @@ export class SqliteSearchIndex implements SearchIndex {
       .prepare(
         'select m.id as id, m.seq as score from messages_fts f join messages m on m.id = f.message_id ' +
           `where f.conversation_id in (${placeholders}) and messages_fts match ? and m.status != 'recalled' ` +
-          `${filterSql} order by coalesce(m.created_at, 0) desc, m.seq desc limit ?`,
+          `${filterSql} order by coalesce(m.created_at, 0) desc, m.seq desc, m.conversation_id desc, m.id desc limit ?`,
       )
       .all(...conversationIds, match, ...filterParams, query.limit)) as Array<{
       id: string;

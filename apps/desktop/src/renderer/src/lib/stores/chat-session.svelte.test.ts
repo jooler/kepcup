@@ -22,6 +22,14 @@ const bridge = vi.hoisted(() => ({
   }),
 }));
 
+const toastMock = vi.hoisted(() => ({
+  error: vi.fn(),
+  success: vi.fn(),
+  info: vi.fn(),
+  warning: vi.fn(),
+}));
+vi.mock('svelte-sonner', () => ({ toast: toastMock }));
+
 const state = {
   model: '',
   agentId: '',
@@ -31,7 +39,7 @@ const state = {
   membersSnapshot: null as { mainView: string; openTaskId: string | null } | null,
   conversationMetadata: {} as Record<string, { lastSeq?: number }>,
   delayGet: null as Promise<void> | null,
-  messagesListHandler: null as ((params: unknown) => Message[]) | null,
+  messagesListHandler: null as ((params: unknown) => Message[] | Promise<Message[]>) | null,
 };
 
 function textMessage(
@@ -117,7 +125,7 @@ vi.mock('$lib/rpc/client.svelte', () => ({
         case 'messages.list':
           return {
             messages: state.messagesListHandler
-              ? state.messagesListHandler(params)
+              ? await state.messagesListHandler(params)
               : state.messages,
           };
         case 'runs.list':
@@ -178,6 +186,7 @@ beforeEach(() => {
   state.conversationMetadata = {};
   state.delayGet = null;
   state.messagesListHandler = null;
+  toastMock.error.mockClear();
   // Hidden-overlay state is process-global: clear every conversation these tests
   // touch so an early assertion failure cannot leak a mask into later tests.
   for (const conversationId of [
@@ -1081,7 +1090,7 @@ describe('ChatSession', () => {
     session.dispose();
   });
 
-  it('revealMessage loads a pagination window for an unloaded target, and hasLater gates appended events until loadLater', async () => {
+  it('revealMessage loads a pagination window and loadLater continues it', async () => {
     const conversationId = 'reveal-window';
     const page = (from: number, count: number): Message[] =>
       Array.from({ length: count }, (_, index) =>
@@ -1105,7 +1114,7 @@ describe('ChatSession', () => {
     await session.open(conversationId);
     expect(session.messages.map((message) => message.seq)).toEqual([100]);
 
-    await expect(session.revealMessage('m70', 70)).resolves.toBe(true);
+    await expect(session.revealMessage('m70', 70)).resolves.toBe('ok');
     const revealed = session.messages.map((message) => message.seq);
     expect(revealed.length).toBe(30 + 60);
     expect(revealed).toContain(70);
@@ -1114,21 +1123,215 @@ describe('ChatSession', () => {
     expect(session.view?.hasEarlier).toBe(true);
     expect(session.view?.hasLater).toBe(true);
 
-    // Without loadLater, an incoming event must not jump over the unloaded gap.
-    emit('message.created', {
-      conversationId,
-      message: textMessage({ id: 'm200', conversationId, seq: 200 }),
-    });
-    expect(session.messages.some((message) => message.id === 'm200')).toBe(false);
-
     await session.loadLater();
     expect(session.messages.at(-1)?.seq).toBe(132);
     expect(session.view?.hasLater).toBe(false);
+    expect(session.view?.hasEarlier).toBe(true);
     emit('message.created', {
       conversationId,
       message: textMessage({ id: 'm133', conversationId, seq: 133 }),
     });
     expect(session.messages.at(-1)?.id).toBe('m133');
+    session.dispose();
+  });
+
+  it('revealMessage reports not-found for missing/recalled and hidden targets without replacing the window', async () => {
+    const conversationId = 'reveal-missing';
+    const page = (from: number, count: number): Message[] =>
+      Array.from({ length: count }, (_, index) =>
+        textMessage({ id: `m${from + index}`, conversationId, seq: from + index }),
+      );
+    state.messages = [textMessage({ id: 'm100', conversationId, seq: 100 })];
+    // Window ending at 70 omits m70 (as if recalled / deleted server-side).
+    state.messagesListHandler = (raw) => {
+      const params = raw as { beforeSeq?: number; afterSeq?: number; limit: number };
+      if (params.beforeSeq !== undefined) return page(41, 29);
+      if (params.afterSeq !== undefined) return page(71, 60);
+      return state.messages;
+    };
+    const session = new ChatSession();
+    await session.open(conversationId);
+    await expect(session.revealMessage('m70', 70)).resolves.toBe('not-found');
+    expect(session.messages.map((message) => message.id)).toEqual(['m100']);
+    expect(session.view?.hasLater).toBe(false);
+
+    // Target present in the raw window but hidden by the renderer overlay.
+    messageVisibility.setHidden('local', conversationId, 'm70', true);
+    state.messagesListHandler = (raw) => {
+      const params = raw as { beforeSeq?: number; afterSeq?: number; limit: number };
+      if (params.beforeSeq !== undefined) return page(41, 30);
+      if (params.afterSeq !== undefined) return page(71, 60);
+      return state.messages;
+    };
+    await expect(session.revealMessage('m70', 70)).resolves.toBe('not-found');
+    expect(session.messages.map((message) => message.id)).toEqual(['m100']);
+    messageVisibility.forget('local', conversationId);
+    session.dispose();
+  });
+
+  it('a new message beyond a history window (hasLater) returns to the latest page', async () => {
+    const conversationId = 'reveal-has-later-ingest';
+    const page = (from: number, count: number): Message[] =>
+      Array.from({ length: count }, (_, index) =>
+        textMessage({ id: `m${from + index}`, conversationId, seq: from + index }),
+      );
+    let latest = [textMessage({ id: 'm100', conversationId, seq: 100 })];
+    state.messagesListHandler = (raw) => {
+      const params = raw as { beforeSeq?: number; afterSeq?: number; limit: number };
+      if (params.beforeSeq !== undefined) {
+        return page(params.beforeSeq - params.limit, params.limit);
+      }
+      if (params.afterSeq !== undefined) {
+        if (params.afterSeq === 70) return page(71, params.limit);
+        return page(params.afterSeq + 1, 2);
+      }
+      return latest;
+    };
+    const session = new ChatSession();
+    await session.open(conversationId);
+    await expect(session.revealMessage('m70', 70)).resolves.toBe('ok');
+    expect(session.view?.hasLater).toBe(true);
+
+    latest = page(141, 60);
+    emit('message.created', {
+      conversationId,
+      message: textMessage({ id: 'm200', conversationId, seq: 200 }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(session.view?.hasLater).toBe(false);
+    expect(session.view?.hasEarlier).toBe(true);
+    expect(session.messages[0]?.seq).toBe(141);
+    expect(session.messages.at(-1)?.seq).toBe(200);
+    session.dispose();
+  });
+
+  it('send() while hasLater returns the view to the latest page', async () => {
+    const conversationId = 'reveal-has-later-send';
+    const page = (from: number, count: number): Message[] =>
+      Array.from({ length: count }, (_, index) =>
+        textMessage({ id: `m${from + index}`, conversationId, seq: from + index }),
+      );
+    let latest = [textMessage({ id: 'm100', conversationId, seq: 100 })];
+    state.messagesListHandler = (raw) => {
+      const params = raw as { beforeSeq?: number; afterSeq?: number; limit: number };
+      if (params.beforeSeq !== undefined) {
+        return page(params.beforeSeq - params.limit, params.limit);
+      }
+      if (params.afterSeq !== undefined) {
+        if (params.afterSeq === 70) return page(71, params.limit);
+        return page(params.afterSeq + 1, 2);
+      }
+      return latest;
+    };
+    const session = new ChatSession();
+    await session.open(conversationId);
+    await expect(session.revealMessage('m70', 70)).resolves.toBe('ok');
+    expect(session.view?.hasLater).toBe(true);
+
+    latest = page(141, 60);
+    await expect(session.send(conversationId, 'hello')).resolves.toEqual({ ok: true });
+    expect(state.calls.filter((call) => call.method === 'messages.send')).toHaveLength(1);
+    expect(session.view?.hasLater).toBe(false);
+    expect(session.view?.hasEarlier).toBe(true);
+    expect(session.messages.at(-1)?.seq).toBe(200);
+    session.dispose();
+  });
+
+  it('loadEarlier and revealMessage share a window generation so a stale prepend is dropped', async () => {
+    const conversationId = 'reveal-earlier-race';
+    const page = (from: number, count: number): Message[] =>
+      Array.from({ length: count }, (_, index) =>
+        textMessage({ id: `m${from + index}`, conversationId, seq: from + index }),
+      );
+    let releaseEarlier!: (messages: Message[]) => void;
+    const earlier = new Promise<Message[]>((resolve) => {
+      releaseEarlier = resolve;
+    });
+    state.messages = [textMessage({ id: 'm100', conversationId, seq: 100 })];
+    state.messagesListHandler = (raw) => {
+      const params = raw as { beforeSeq?: number; afterSeq?: number; limit: number };
+      if (params.beforeSeq === 100) return earlier;
+      if (params.beforeSeq === 71) return page(41, 30);
+      if (params.afterSeq === 70) return page(71, 60);
+      return state.messages;
+    };
+    const session = new ChatSession();
+    await session.open(conversationId);
+    const earlierLoad = session.loadEarlier();
+    expect(session.view?.loadingEarlier).toBe(true);
+
+    await expect(session.revealMessage('m70', 70)).resolves.toBe('ok');
+    const revealedSeqs = session.messages.map((message) => message.seq);
+    expect(revealedSeqs[0]).toBe(41);
+    expect(revealedSeqs.at(-1)).toBe(130);
+    expect(session.view?.loadingEarlier).toBe(false);
+
+    releaseEarlier(page(40, 60));
+    await earlierLoad;
+    expect(session.messages.map((message) => message.seq)).toEqual(revealedSeqs);
+    expect(session.view?.loadingEarlier).toBe(false);
+    session.dispose();
+  });
+
+  it('a superseded revealMessage returns stale and does not overwrite the newer window', async () => {
+    const conversationId = 'reveal-race';
+    const page = (from: number, count: number): Message[] =>
+      Array.from({ length: count }, (_, index) =>
+        textMessage({ id: `m${from + index}`, conversationId, seq: from + index }),
+      );
+    let releaseFirst!: (messages: Message[]) => void;
+    const firstBefore = new Promise<Message[]>((resolve) => {
+      releaseFirst = resolve;
+    });
+    state.messages = [textMessage({ id: 'm100', conversationId, seq: 100 })];
+    state.messagesListHandler = (raw) => {
+      const params = raw as { beforeSeq?: number; afterSeq?: number; limit: number };
+      if (params.beforeSeq === 61) return firstBefore;
+      if (params.afterSeq === 60) return page(61, 10);
+      if (params.beforeSeq === 71) return page(41, 30);
+      if (params.afterSeq === 70) return page(71, 60);
+      return state.messages;
+    };
+    const session = new ChatSession();
+    await session.open(conversationId);
+    const firstReveal = session.revealMessage('m60', 60);
+    await expect(session.revealMessage('m70', 70)).resolves.toBe('ok');
+    releaseFirst(page(31, 30));
+    await expect(firstReveal).resolves.toBe('stale');
+    expect(session.messages[0]?.seq).toBe(41);
+    expect(session.messages.at(-1)?.seq).toBe(130);
+    session.dispose();
+  });
+
+  it('loadLater reports failures with a toast and keeps hasLater retryable', async () => {
+    const conversationId = 'reveal-load-later-fail';
+    const page = (from: number, count: number): Message[] =>
+      Array.from({ length: count }, (_, index) =>
+        textMessage({ id: `m${from + index}`, conversationId, seq: from + index }),
+      );
+    state.messages = [textMessage({ id: 'm100', conversationId, seq: 100 })];
+    state.messagesListHandler = (raw) => {
+      const params = raw as { beforeSeq?: number; afterSeq?: number; limit: number };
+      if (params.beforeSeq !== undefined) {
+        return page(params.beforeSeq - params.limit, params.limit);
+      }
+      if (params.afterSeq !== undefined) {
+        if (params.afterSeq === 70) return page(71, params.limit);
+        throw new Error('network down');
+      }
+      return state.messages;
+    };
+    const session = new ChatSession();
+    await session.open(conversationId);
+    await expect(session.revealMessage('m70', 70)).resolves.toBe('ok');
+    expect(session.view?.hasLater).toBe(true);
+    const before = session.messages.map((message) => message.id);
+
+    await expect(session.loadLater()).resolves.toBeUndefined();
+    expect(session.messages.map((message) => message.id)).toEqual(before);
+    expect(session.view?.hasLater).toBe(true);
+    expect(session.view?.loadingLater).toBe(false);
+    expect(toastMock.error).toHaveBeenCalledTimes(1);
     session.dispose();
   });
 
@@ -1151,5 +1354,12 @@ describe('ChatSession', () => {
     expect(chat.main.messages.map((message) => message.id)).toEqual(['target', 'after']);
     expect(chat.highlightMessageId).toBe('target');
     chat.highlightMessageId = null;
+
+    // A missing target keeps jumpToMessage boolean semantics while the detailed
+    // entry point tells the search dialog not to confuse it with a stale jump.
+    await expect(chat.jumpToMessageResult(conversationId, 'missing', { seq: 40 })).resolves.toBe(
+      'not-found',
+    );
+    await expect(chat.jumpToMessage(conversationId, 'missing', { seq: 40 })).resolves.toBe(false);
   });
 });

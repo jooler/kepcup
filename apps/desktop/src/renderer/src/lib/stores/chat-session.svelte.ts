@@ -63,6 +63,11 @@ export interface ChatSessionView {
   /** 跳到历史消息后，当前窗口之后还有未加载的更新消息（loadLater 续拉）。 */
   loadingLater: boolean;
   hasLater: boolean;
+  /**
+   * 消息窗口代际号：loadEarlier / revealMessage / loadLater / 回最新页四个
+   * 窗口改写入口共享；每次开始改写递增，await 后只有代际号未变才落盘。
+   */
+  windowGeneration: number;
   members: ProjectMemberView[];
   /**
    * 本次查看期间已显示过的未勾选类目通知条目（对话信息展示设置）。这些条目
@@ -73,6 +78,8 @@ export interface ChatSessionView {
    */
   noticeKeepIds?: ReadonlySet<string>;
 }
+
+export type RevealMessageResult = 'ok' | 'stale' | 'not-found';
 
 export interface ProjectMemberView {
   bot: Bot;
@@ -485,6 +492,7 @@ export class ChatSession {
         hasEarlier,
         loadingLater: false,
         hasLater: false,
+        windowGeneration: 0,
         members: [],
       };
       this.#viewSource = ref.source;
@@ -578,6 +586,7 @@ export class ChatSession {
       hasEarlier,
       loadingLater: false,
       hasLater: false,
+      windowGeneration: 0,
       members: [],
     };
     this.#viewSource = ref.source;
@@ -718,7 +727,15 @@ export class ChatSession {
           : {}),
         ...(identity === null && options.client !== undefined ? { client: options.client } : {}),
       });
-      if (this.view?.conversation.id === conversationId) this.replyTo = null;
+      const current = this.view;
+      if (current !== null && current.conversation.id === conversationId) {
+        this.replyTo = null;
+        // 历史窗口（hasLater）期间发出的消息会被实时事件跳过（避免跳段），
+        // 发送成功后直接回到最新页，让用户看到自己刚发的消息与后续回复。
+        if (current.hasLater && this.#source === source) {
+          await this.#reloadLatest(current, source);
+        }
+      }
       return { ok: true };
     } catch (error) {
       return { ok: false, code: errorCode(error) };
@@ -842,40 +859,62 @@ export class ChatSession {
     this.#commitNoticeRead(view, lastSeq);
   }
 
+  /** 开始一次消息窗口改写：使旧的窗口请求作废，并清掉它们的 loading 状态。 */
+  #beginWindowOp(view: ChatSessionView): number {
+    view.windowGeneration += 1;
+    view.loadingEarlier = false;
+    view.loadingLater = false;
+    return view.windowGeneration;
+  }
+
+  /** await 之后校验：同一打开视图、同一来源、代际号未被更新的窗口操作取代。 */
+  #isWindowOpCurrent(view: ChatSessionView, generation: number, source: SourceId): boolean {
+    return (
+      !this.#disposed &&
+      this.view === view &&
+      this.#source === source &&
+      view.windowGeneration === generation
+    );
+  }
+
   async loadEarlier(): Promise<void> {
     const view = this.view;
     if (!view || view.loadingEarlier || view.messages.length === 0) return;
+    const source = this.#source;
+    const generation = this.#beginWindowOp(view);
     view.loadingEarlier = true;
     try {
       const oldestSeq = view.messages[0]?.seq ?? 1;
       // T8 读路径（团队来源）：先试缓存（离线可翻更早历史）；缓存无更早时在线
       // 向服务端补并把结果回写缓存，离线则止于缓存（hasEarlier=false）。
-      if (this.#source !== 'local') {
-        const cached = await teamCacheSync.getMessagesFromCache(
-          this.#source,
-          view.conversation.id,
-          {
-            beforeSeq: oldestSeq,
-            limit: PAGE_SIZE,
-          },
-        );
+      if (source !== 'local') {
+        const cached = await teamCacheSync.getMessagesFromCache(source, view.conversation.id, {
+          beforeSeq: oldestSeq,
+          limit: PAGE_SIZE,
+        });
+        if (!this.#isWindowOpCurrent(view, generation, source)) return;
         if (cached !== null) {
           if (cached.length > 0) {
             view.messages = [
-              ...messageVisibility.applyMany(this.#source, view.conversation.id, cached),
+              ...messageVisibility.applyMany(source, view.conversation.id, cached),
               ...view.messages,
             ];
             view.hasEarlier = cached.length >= PAGE_SIZE;
             this.#recheckPendingLinkCards(cached);
-          } else if (connections.get(this.#source).status === 'connected') {
-            const fetched = await this.#fetchEarlierFromServer(view.conversation.id, oldestSeq);
+          } else if (connections.get(source).status === 'connected') {
+            const fetched = await this.#fetchEarlierFromServer(
+              view.conversation.id,
+              oldestSeq,
+              source,
+            );
+            if (!this.#isWindowOpCurrent(view, generation, source)) return;
             view.messages = [
-              ...messageVisibility.applyMany(this.#source, view.conversation.id, fetched),
+              ...messageVisibility.applyMany(source, view.conversation.id, fetched),
               ...view.messages,
             ];
             view.hasEarlier = fetched.length >= PAGE_SIZE;
             this.#recheckPendingLinkCards(fetched);
-            void teamCacheSync.rememberMessages(this.#source, view.conversation.id, fetched);
+            void teamCacheSync.rememberMessages(source, view.conversation.id, fetched);
           } else {
             view.hasEarlier = false;
           }
@@ -883,39 +922,65 @@ export class ChatSession {
         }
         // 缓存禁用（null）：走既有服务端路径。
       }
-      const result = (await this.#rpc().call('messages.list', {
+      const result = (await connections.get(source).call('messages.list', {
         conversationId: view.conversation.id,
         beforeSeq: oldestSeq,
         limit: PAGE_SIZE,
       })) as { messages: Message[] };
-      if (this.#source !== 'local') {
-        void teamCacheSync.rememberMessages(this.#source, view.conversation.id, result.messages);
+      if (!this.#isWindowOpCurrent(view, generation, source)) return;
+      if (source !== 'local') {
+        void teamCacheSync.rememberMessages(source, view.conversation.id, result.messages);
       }
       view.messages = [
-        ...messageVisibility.applyMany(this.#source, view.conversation.id, result.messages),
+        ...messageVisibility.applyMany(source, view.conversation.id, result.messages),
         ...view.messages,
       ];
       view.hasEarlier = result.messages.length >= PAGE_SIZE;
       this.#recheckPendingLinkCards(result.messages);
     } finally {
-      view.loadingEarlier = false;
+      if (this.#isWindowOpCurrent(view, generation, source)) view.loadingEarlier = false;
+    }
+  }
+
+  /**
+   * 历史窗口（hasLater）期间用户发送消息或有新消息到达：放弃当前窗口，重新拉取
+   * 最新一页并回到最新（hasLater=false，hasEarlier 按返回条数重算）。不逐页
+   * loadLater 补拉中间的页；代际号使仍在途的窗口操作作废。
+   */
+  async #reloadLatest(view: ChatSessionView, source: SourceId): Promise<void> {
+    const conversationId = view.conversation.id;
+    const generation = this.#beginWindowOp(view);
+    try {
+      const loaded = await this.#loadLatest(conversationId, connections.get(source));
+      if (!this.#isWindowOpCurrent(view, generation, source)) return;
+      if (source !== 'local') {
+        void teamCacheSync.rememberMessages(source, conversationId, loaded);
+      }
+      const messages = messageVisibility.applyMany(source, conversationId, loaded);
+      view.messages = messages;
+      view.hasLater = false;
+      view.hasEarlier = messages.length >= PAGE_SIZE;
+      this.#recheckPendingLinkCards(loaded);
+    } catch {
+      // 发送已成功 / 实时消息已落库：回最新页失败保留原窗口（hasLater 仍在），
+      // 不额外打扰用户。
     }
   }
 
   /**
    * 跳转定位到一条尚未加载的消息（全局搜索命中）：按 seq 拉取目标前后的分页窗口并替换当前
    * 消息列表（hasEarlier / hasLater 标记窗口两端是否还可继续翻页）。目标已被撤回 / 不可见时
-   * 返回 false，由调用方提示；不移动滚动，滚动与高亮由 MessageList 的 highlightMessageId
-   * effect 统一完成。
+   * 返回 'not-found'；被更新的窗口操作 / 切换会话打断时返回 'stale'；不移动滚动，滚动与高亮由
+   * MessageList 的 highlightMessageId effect 统一完成。
    */
-  async revealMessage(messageId: string, seq: number): Promise<boolean> {
+  async revealMessage(messageId: string, seq: number): Promise<RevealMessageResult> {
     const view = this.view;
-    if (view === null) return false;
-    if (view.messages.some((message) => message.id === messageId)) return true;
+    if (view === null) return 'not-found';
+    if (view.messages.some((message) => message.id === messageId)) return 'ok';
     const source = this.#source;
-    const generation = this.#openGeneration;
     const conversationId = view.conversation.id;
     const rpc = connections.get(source);
+    const generation = this.#beginWindowOp(view);
     let loaded: Awaited<ReturnType<typeof loadMessageContextWindow>>;
     try {
       loaded = await loadMessageContextWindow(
@@ -925,21 +990,22 @@ export class ChatSession {
         seq,
       );
     } catch {
-      return false;
+      return this.#isWindowOpCurrent(view, generation, source) ? 'not-found' : 'stale';
     }
-    if (this.#disposed || generation !== this.#openGeneration || source !== this.#source) {
-      return false;
-    }
+    if (!this.#isWindowOpCurrent(view, generation, source)) return 'stale';
     const current = this.view;
-    if (current === null || current.conversation.id !== conversationId) return false;
-    if (!loaded.containsTarget) return false;
-    current.messages = messageVisibility.applyMany(source, conversationId, loaded.messages);
+    if (current === null || current.conversation.id !== conversationId) return 'stale';
+    if (!loaded.containsTarget) return 'not-found';
+    const displayed = messageVisibility.applyMany(source, conversationId, loaded.messages);
+    const target = displayed.find((message) => message.id === messageId);
+    if (target === undefined || target.hidden === true) return 'not-found';
+    current.messages = displayed;
     current.hasEarlier = loaded.hasEarlier;
     current.hasLater = loaded.hasLater;
     current.loadingEarlier = false;
     current.loadingLater = false;
     this.#recheckPendingLinkCards(loaded.messages);
-    return current.messages.some((message) => message.id === messageId);
+    return 'ok';
   }
 
   /** 续拉当前窗口之后的一页（revealMessage 留下 hasLater 时）：追加并更新 hasLater。 */
@@ -948,16 +1014,16 @@ export class ChatSession {
     if (view === null || !view.hasLater || view.loadingLater || view.messages.length === 0) return;
     const lastSeq = view.messages[view.messages.length - 1]?.seq;
     if (lastSeq === undefined) return;
-    view.loadingLater = true;
     const source = this.#source;
-    const generation = this.#openGeneration;
+    const generation = this.#beginWindowOp(view);
+    view.loadingLater = true;
     try {
       const result = (await connections.get(source).call('messages.list', {
         conversationId: view.conversation.id,
         afterSeq: lastSeq,
         limit: PAGE_SIZE,
       })) as { messages: Message[] };
-      if (this.#disposed || generation !== this.#openGeneration || source !== this.#source) return;
+      if (!this.#isWindowOpCurrent(view, generation, source)) return;
       const current = this.view;
       if (current === null || current.conversation.id !== view.conversation.id) return;
       if (source !== 'local') {
@@ -970,14 +1036,22 @@ export class ChatSession {
       if (fresh.length > 0) current.messages = [...current.messages, ...fresh];
       current.hasLater = result.messages.length >= PAGE_SIZE;
       this.#recheckPendingLinkCards(result.messages);
+    } catch (error) {
+      if (this.#isWindowOpCurrent(view, generation, source)) {
+        toast.error(errorText(errorCode(error), t('chats.errorCode.INTERNAL')));
+      }
     } finally {
-      if (this.view === view) view.loadingLater = false;
+      if (this.#isWindowOpCurrent(view, generation, source)) view.loadingLater = false;
     }
   }
 
   /** 服务端的更早一页（loadEarlier 的在线补拉路径；报错原样抛出）。 */
-  async #fetchEarlierFromServer(conversationId: string, oldestSeq: number): Promise<Message[]> {
-    const result = (await this.#rpc().call('messages.list', {
+  async #fetchEarlierFromServer(
+    conversationId: string,
+    oldestSeq: number,
+    source: SourceId,
+  ): Promise<Message[]> {
+    const result = (await connections.get(source).call('messages.list', {
       conversationId,
       beforeSeq: oldestSeq,
       limit: PAGE_SIZE,
@@ -1251,9 +1325,13 @@ export class ChatSession {
     }
     const view = this.view;
     if (!mutatesCurrentView || !view || view.conversation.id !== conversationId) return;
-    // hasLater = 当前窗口之后还有未加载的页（跳到历史消息后）；此时新消息若直接追加会
-    // 跳过中间消息，留在 loadLater 续拉后再收，避免列表出现断档。
-    if (!view.hasLater && !view.messages.some((item) => item.id === display.id)) {
+    // hasLater = 当前窗口之后还有未加载的页（跳到历史消息后）；直接尾插会跳过
+    // 中间消息。新消息落在窗口末尾之后时改为回到最新页（重新拉最新一页），
+    // 窗口内更早的到达仍留给 loadLater。
+    if (view.hasLater) {
+      const lastSeqInWindow = view.messages.at(-1)?.seq ?? 0;
+      if (display.seq > lastSeqInWindow) void this.#reloadLatest(view, source);
+    } else if (!view.messages.some((item) => item.id === display.id)) {
       view.messages = [...view.messages, display];
     }
     if (display.senderType === 'bot' && display.runId) {

@@ -2,6 +2,8 @@ import type { MessageSearchHit } from '@kepcup/shared';
 
 /** Debounce window for message-content searches while typing. */
 export const MESSAGE_SEARCH_DEBOUNCE_MS = 180;
+/** RPC `messages.search` hard limit for the query length; longer input is clamped. */
+export const MESSAGE_SEARCH_MAX_QUERY = 200;
 /** Max hits requested from `messages.search` (RPC hard cap is 50). */
 export const MESSAGE_SEARCH_LIMIT = 20;
 /** Max message rows rendered in the search dialog. */
@@ -42,7 +44,7 @@ export class MessageSearchController<T extends MessageSearchHit = MessageSearchH
   }
 
   update(rawQuery: string): void {
-    const query = rawQuery.trim();
+    const query = rawQuery.trim().slice(0, MESSAGE_SEARCH_MAX_QUERY);
     const generation = (this.#generation += 1);
     if (this.#timer !== null) {
       clearTimeout(this.#timer);
@@ -157,20 +159,30 @@ export function formatSearchHitTime(at: number, now: number, locale: string): st
   return `${day} ${time}`;
 }
 
+export type SearchHitJumpResult = 'ok' | 'stale' | 'not-found';
+
 export type SearchHitJump = (
   conversationId: string,
   messageId: string,
   options: { seq: number },
-) => Promise<boolean>;
+) => Promise<boolean | SearchHitJumpResult>;
 
-/** Activates a message hit: jumps to the conversation/message; errors report failure. */
+/**
+ * Activates a message hit: jumps to the conversation/message. `'stale'` (the
+ * jump was superseded by a newer jump / conversation switch) passes through so
+ * callers do not show an error toast; legacy boolean `false` and errors are
+ * reported as `'not-found'`.
+ */
 export async function jumpToSearchHit(
   hit: Pick<MessageSearchHit, 'conversationId' | 'messageId' | 'seq'>,
   jump: SearchHitJump,
-): Promise<boolean> {
+): Promise<SearchHitJumpResult> {
   try {
-    return await jump(hit.conversationId, hit.messageId, { seq: hit.seq });
+    const result = await jump(hit.conversationId, hit.messageId, { seq: hit.seq });
+    if (result === true) return 'ok';
+    if (result === false) return 'not-found';
+    return result;
   } catch {
-    return false;
+    return 'not-found';
   }
 }

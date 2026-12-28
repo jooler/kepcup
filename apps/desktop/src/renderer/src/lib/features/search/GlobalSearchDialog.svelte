@@ -559,9 +559,13 @@
     }
     if (row.kind === 'message') {
       void jumpToSearchHit(row.hit, (conversationId, messageId, options) =>
-        chat.jumpToMessage(conversationId, messageId, { ...options, source: row.hit.source }),
-      ).then((ok) => {
-        if (!ok) toast.error(t('search.messageJumpFailed'));
+        chat.jumpToMessageResult(conversationId, messageId, {
+          ...options,
+          source: row.hit.source,
+        }),
+      ).then((result) => {
+        // 'stale'：被更新的跳转 / 切换会话取代，不误报失败。
+        if (result === 'not-found') toast.error(t('search.messageJumpFailed'));
       });
       return;
     }
@@ -802,6 +806,7 @@
         <input
           bind:this={inputEl}
           bind:value={query}
+          maxlength="200"
           placeholder={t('search.placeholder')}
           class="app-no-drag h-10 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
           data-testid="global-search-input"
@@ -829,6 +834,7 @@
         <input
           bind:this={inputEl}
           bind:value={query}
+          maxlength="200"
           placeholder={t('search.placeholder')}
           class="h-14 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
           data-testid="global-search-input"

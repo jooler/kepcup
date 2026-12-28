@@ -26,8 +26,11 @@ describe('GlobalSearchDialog 消息检索接线', () => {
     expect(SOURCE).toContain('messageSenderLabel(row.hit)');
     expect(SOURCE).toContain('formatSearchHitTime(row.hit.createdAt');
     expect(SOURCE).toContain('jumpToSearchHit(row.hit');
-    expect(SOURCE).toContain('chat.jumpToMessage(conversationId, messageId');
-    expect(SOURCE).toContain("t('search.messageJumpFailed')");
+    expect(SOURCE).toContain('chat.jumpToMessageResult(conversationId, messageId');
+    expect(SOURCE).toContain(
+      "if (result === 'not-found') toast.error(t('search.messageJumpFailed'))",
+    );
+    expect(SOURCE).toContain('maxlength="200"');
   });
 
   it('shows grouped results and a loading/empty state', () => {

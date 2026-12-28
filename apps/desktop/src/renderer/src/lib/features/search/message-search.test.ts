@@ -118,6 +118,26 @@ describe('MessageSearchController', () => {
     expect(results.at(-1)).toEqual({ query: 'boom', hits: [] });
   });
 
+  it('clamps queries to the RPC max length before searching', async () => {
+    const calls: Array<{ query: string; limit: number }> = [];
+    const results: MessageSearchResult[] = [];
+    const controller = new MessageSearchController({
+      search: async (query, limit) => {
+        calls.push({ query, limit });
+        return [hit(query)];
+      },
+      onResult: (result) => results.push(result),
+      debounceMs: 5,
+    });
+    const tooLong = `  ${'长'.repeat(250)}  `;
+    controller.update(tooLong);
+    await vi.advanceTimersByTimeAsync(5);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.query).toHaveLength(200);
+    expect(calls[0]?.query).toBe('长'.repeat(200));
+    expect(results.at(-1)?.query).toBe('长'.repeat(200));
+  });
+
   it('dispose cancels the pending timer and ignores in-flight results', async () => {
     const pending = deferred<MessageSearchHit[]>();
     const results: MessageSearchResult[] = [];
@@ -170,19 +190,29 @@ describe('highlightParts', () => {
 });
 
 describe('jumpToSearchHit', () => {
-  it('jumps with the hit seq and reports failures as false', async () => {
+  it('jumps with the hit seq and preserves stale / not-found outcomes', async () => {
     const jump = vi.fn(async () => true);
     await expect(
       jumpToSearchHit({ conversationId: 'c1', messageId: 'm1', seq: 7 }, jump),
-    ).resolves.toBe(true);
+    ).resolves.toBe('ok');
     expect(jump).toHaveBeenCalledWith('c1', 'm1', { seq: 7 });
+
+    await expect(
+      jumpToSearchHit({ conversationId: 'c1', messageId: 'm1', seq: 7 }, async () => 'stale'),
+    ).resolves.toBe('stale');
+    await expect(
+      jumpToSearchHit({ conversationId: 'c1', messageId: 'm1', seq: 7 }, async () => 'not-found'),
+    ).resolves.toBe('not-found');
+    await expect(
+      jumpToSearchHit({ conversationId: 'c1', messageId: 'm1', seq: 7 }, async () => false),
+    ).resolves.toBe('not-found');
 
     const failing = vi.fn(async () => {
       throw new Error('gone');
     });
     await expect(
       jumpToSearchHit({ conversationId: 'c1', messageId: 'm1', seq: 7 }, failing),
-    ).resolves.toBe(false);
+    ).resolves.toBe('not-found');
   });
 });
 

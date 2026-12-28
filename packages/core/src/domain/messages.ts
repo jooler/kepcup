@@ -1595,16 +1595,24 @@ export class MessagesService {
     db: Database,
   ): Promise<Message[]> {
     const visible = userVisibleFilter(db.dialect);
+    const forwarded = forwardedResultExcludeFilter(db.dialect);
     const placeholders = conversationIds.map(() => '?').join(', ');
     const textColumn = sqlJsonText(db.dialect, 'content_json', '$.text');
     const pattern = `%${text.replace(/[!%_]/g, '!$&')}%`;
     const rows = (await db
       .prepare(
         `select * from messages where kind = 'text' and conversation_id in (${placeholders}) ` +
-          `and ${visible.sql} and lower(${textColumn}) like lower(?) escape '!' ` +
-          'order by coalesce(created_at, 0) desc, seq desc limit ?',
+          `and status != 'recalled' and ${visible.sql} and ${forwarded.sql} ` +
+          `and lower(${textColumn}) like lower(?) escape '!' ` +
+          'order by coalesce(created_at, 0) desc, seq desc, conversation_id desc, id desc limit ?',
       )
-      .all(...conversationIds, ...visible.params, pattern, limit)) as MessageRow[];
+      .all(
+        ...conversationIds,
+        ...visible.params,
+        ...forwarded.params,
+        pattern,
+        limit,
+      )) as MessageRow[];
     return await this.#withAttachments(rows, db);
   }
 

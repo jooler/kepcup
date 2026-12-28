@@ -224,6 +224,88 @@ describe('MessagesService.searchAcrossConversations', () => {
     ).resolves.toEqual([]);
   });
 
+  it('LIKE fallback excludes recalled and forwarded-result rows and caps after filters', async () => {
+    const raw = mainDb();
+    const db = createSqliteDatabase(raw);
+    addBot(raw, 'bot_a', '小艾');
+    addBot(raw, 'bot_b', '小贝');
+    addConversation(raw, 'conv_a', 'bot_a');
+    addConversation(raw, 'conv_b', 'bot_b');
+
+    let tick = 5_000_000;
+    const messages = new MessagesService(db, { now: () => (tick += 1_000) });
+    // 「优化方」 segment misses the stored 「优化 方案」 tokens → LIKE fallback path.
+    const visible = await messages.append({
+      conversationId: 'conv_a',
+      senderType: 'user',
+      kind: 'text',
+      text: '优化方案 可见',
+    });
+    const recalled = await messages.append({
+      conversationId: 'conv_b',
+      senderType: 'user',
+      kind: 'text',
+      text: '优化方案 已撤回',
+    });
+    await messages.recall(recalled.id);
+    await messages.append({
+      conversationId: 'conv_b',
+      senderType: 'bot',
+      senderBotId: 'bot_b',
+      kind: 'text',
+      text: '优化方案 转发结果',
+      taskOrigin: { taskId: 'task_f' },
+      runId: 'run_forwarder',
+    });
+
+    const hits = await messages.searchAcrossConversations('优化方', {
+      conversationIds: ['conv_a', 'conv_b'],
+      limit: 10,
+    });
+    expect(hits.map((message) => message.id)).toEqual([visible.id]);
+
+    // The newer invisible rows (recalled / forwarded) must not consume the single slot.
+    const limited = await messages.searchAcrossConversations('优化方', {
+      conversationIds: ['conv_a', 'conv_b'],
+      limit: 1,
+    });
+    expect(limited.map((message) => message.id)).toEqual([visible.id]);
+  });
+
+  it('orders equal created_at and seq hits deterministically across conversations (FTS and LIKE)', async () => {
+    const raw = mainDb();
+    const db = createSqliteDatabase(raw);
+    addBot(raw, 'bot_a', '小艾');
+    addBot(raw, 'bot_b', '小贝');
+    addConversation(raw, 'conv_a', 'bot_a');
+    addConversation(raw, 'conv_b', 'bot_b');
+
+    const messages = new MessagesService(db, { now: () => 6_000_000 });
+    const first = await messages.append({
+      conversationId: 'conv_a',
+      senderType: 'user',
+      kind: 'text',
+      text: '优化方案 并列',
+    });
+    const second = await messages.append({
+      conversationId: 'conv_b',
+      senderType: 'user',
+      kind: 'text',
+      text: '优化方案 并列',
+    });
+    expect(first.seq).toBe(second.seq);
+    expect(first.createdAt).toBe(second.createdAt);
+
+    // FTS path (exact tokens) and LIKE fallback path both break ties by conversation_id desc.
+    for (const query of ['优化方案 并列', '优化方']) {
+      const hits = await messages.searchAcrossConversations(query, {
+        conversationIds: ['conv_a', 'conv_b'],
+        limit: 10,
+      });
+      expect(hits.map((message) => message.id)).toEqual([second.id, first.id]);
+    }
+  });
+
   it('returns nothing for empty queries or an empty conversation set', async () => {
     const raw = mainDb();
     const db = createSqliteDatabase(raw);
