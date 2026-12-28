@@ -8,12 +8,23 @@ function read(relative: string): string {
 }
 
 /**
- * 分组负责人右栏接线的守卫（无 DOM 环境，渲染分支以源码断言 + 纯函数 / store 测试覆盖）：
- * - BotMenu：读取失败且有重试回调时渲染 `bot-group-leader-retry` 按钮，点击调用重试；
- *   旧 core 缺 RPC（需要重启应用）的提示不显示重试按钮；开关由 busy 防重入。
+ * 分组负责人右栏接线的守卫。
+ *
+ * 覆盖边界（仓库没有 DOM / 组件挂载测试设施，不引入 jsdom）：
+ * - 这里的源码字符串断言只保证模板与脚本之间「接线没被改断」（条件表达式、回调名、
+ *   loader 方法被调用）；判断逻辑本身不在这里验证。
+ * - 纯判断一律由真实单测覆盖：`group-leader-config.test.ts`（行状态 / 分组文案 /
+ *   开关回填 / 旧 core 识别 / 失败后是否重试 / 重试按钮可见性 / toast）与
+ *   `bot-group.svelte.test.ts`（BotGroupLoader 的切换清空、布局重拉、失败重试、
+ *   staleCore）。
+ * - 不能声称这里验证了 DOM 渲染结果或真实的用户交互。
+ *
+ * 守卫要点：
+ * - BotMenu：重试按钮可见性走 `shouldShowGroupLeaderRetry`，点击调用重试；旧 core 缺
+ *   RPC（需要重启应用）的提示不显示重试按钮；开关由 busy 防重入。
  * - RightPanel：`sidebar.botGroup` 读取交给 BotGroupLoader（切换 Bot 清空旧值、布局变化
- *   重拉、旧 core 走 staleCore 提示）；负责人切换失败时只在布局引用未变才显式重试，
- *   避免与 store reload 触发的 effect 重拉造成两次 RPC。
+ *   重拉、旧 core 走 staleCore 提示）；负责人切换失败时只在仍停在原 Bot 且布局引用未变
+ *   才显式重试，避免与 store reload 触发的 effect 重拉造成两次 RPC。
  */
 describe('分组负责人右栏接线', () => {
   const botMenu = read('./BotMenu.svelte');
@@ -23,10 +34,10 @@ describe('分组负责人右栏接线', () => {
     const start = botMenu.indexOf('data-testid="bot-group-leader-retry"');
     expect(start).toBeGreaterThan(-1);
     const before = botMenu.slice(0, start);
-    // 重试按钮的条件：失败且不是旧 core（staleCore）且有回调。
-    expect(before).toContain(
-      '{#if groupFailed && !groupStaleCore && onRetryGroupLeader !== undefined}',
-    );
+    // 重试按钮可见性由纯函数判定（条件分支的语义见 group-leader-config.test.ts）。
+    expect(before).toContain('{#if showGroupLeaderRetry}');
+    expect(botMenu).toContain('shouldShowGroupLeaderRetry({');
+    expect(botMenu).toContain('hasRetryHandler: onRetryGroupLeader !== undefined,');
     const button = botMenu.slice(start, botMenu.indexOf('</button>', start) + '</button>'.length);
     expect(button).toContain('onclick={onRetryGroupLeader}');
     expect(button).toContain("t('rightPanel.groupLeader.retry')");
@@ -69,16 +80,17 @@ describe('分组负责人右栏接线', () => {
     expect(rightPanel).toContain('botGroupLoader.group = next;');
   });
 
-  it('负责人切换失败只在 store reload 未替换 layout 时显式重试（避免重复 RPC）', () => {
+  it('负责人切换失败只在仍停在原 Bot 且 store reload 未替换 layout 时显式重试（避免重复 RPC）', () => {
     const catchStart = rightPanel.indexOf('function setGroupLeader');
     const catchSlice = rightPanel.slice(catchStart, rightPanel.indexOf('\n  }\n', catchStart));
     expect(rightPanel).toContain('const layoutBeforeCall = sidebarSections.state;');
-    expect(catchSlice).toContain(
-      'shouldRefetchBotGroupAfterFailure(layoutBeforeCall, sidebarSections.state)',
-    );
+    expect(catchSlice).toContain('shouldRetryBotGroupAfterFailure({');
+    expect(catchSlice).toContain('currentBotId: currentBot.id,');
+    expect(catchSlice).toContain('activeBotId: bot?.id ?? null,');
+    expect(catchSlice).toContain('layoutBefore: layoutBeforeCall,');
+    expect(catchSlice).toContain('layoutAfter: sidebarSections.state,');
     // 失败分支不是无条件 retryBotGroup()。
     const retryCount = catchSlice.split('retryBotGroup()').length - 1;
     expect(retryCount).toBe(1);
-    expect(catchSlice).toMatch(/if \(\s*bot\?\.id === currentBot\.id &&/);
   });
 });

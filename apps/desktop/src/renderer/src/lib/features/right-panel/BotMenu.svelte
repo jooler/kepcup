@@ -45,7 +45,11 @@
     BOT_CONFIG_PRIMARY_ROWS,
     visibleBotConfigDetailRows,
   } from './bot-config-menu';
-  import { groupLeaderGroupLabel, groupLeaderRowState } from './group-leader-config';
+  import {
+    groupLeaderGroupLabel,
+    groupLeaderRowState,
+    shouldShowGroupLeaderRetry,
+  } from './group-leader-config';
   import ConfigMenuGroup from './ConfigMenuGroup.svelte';
   import DetailHeader from './DetailHeader.svelte';
   import MenuRow from './MenuRow.svelte';
@@ -171,6 +175,13 @@
       groupName,
       groupLeader,
       otherGroupLeaderName,
+    }),
+  );
+  const showGroupLeaderRetry = $derived(
+    shouldShowGroupLeaderRetry({
+      groupFailed,
+      groupStaleCore,
+      hasRetryHandler: onRetryGroupLeader !== undefined,
     }),
   );
   const groupLabel = $derived.by(() => {
@@ -403,7 +414,7 @@
                       <p class="mt-0.5 text-[11px] text-muted-foreground">
                         {t(groupLeaderRow.hintKey, groupLeaderRow.hintParams)}
                       </p>
-                      {#if groupFailed && !groupStaleCore && onRetryGroupLeader !== undefined}
+                      {#if showGroupLeaderRetry}
                         <button
                           type="button"
                           class="mt-0.5 text-[11px] font-medium text-primary underline-offset-2 hover:underline"

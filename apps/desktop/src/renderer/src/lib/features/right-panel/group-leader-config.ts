@@ -34,8 +34,16 @@ export interface GroupLeaderRowInput {
  * 渲染端 `core.call` 在核心（或远端服务端）没有该 RPC 方法时收到的错误形状：
  * birpc 4 在远端找不到 handler 时抛 `Error('[birpc] function "<method>" not found')`，
  * `createRpcClient` 再把它包成 `AppError('INTERNAL', <message>)`（或结构化克隆后只剩
- * `{ message }` 的对象）。匹配已核实的精确文案，不猜其它字符串。
+ * `{ message }` 的对象）。只匹配方法名恰为 `sidebar.botGroup` 的精确文案（允许单 /
+ * 双引号与前置前缀，如 `INTERNAL: [birpc] ...`），不把别的未知方法误判成「旧 core 缺
+ * sidebar.botGroup」。
+ *
+ * 已知限制：Web / 远程的 JSON 链路不携带 `Error.message`（只剩通用错误信封），
+ * 拿不到这段文案；那条链路上服务端缺该 RPC 只会按通用「读取失败，可重试」提示，
+ * 不会提示「重启应用」。要覆盖需要跨传输传可机读错误码，且旧服务端无法修改。
  */
+const BOT_GROUP_METHOD_NOT_FOUND = /\[birpc\] function ["']sidebar\.botGroup["'] not found/;
+
 export function isUnknownRpcMethodError(error: unknown): boolean {
   const message =
     typeof error === 'string'
@@ -46,7 +54,7 @@ export function isUnknownRpcMethodError(error: unknown): boolean {
         ? (error as { message: string }).message
         : null;
   if (message === null) return false;
-  return /\[birpc\] function "[^"]+" not found/.test(message);
+  return BOT_GROUP_METHOD_NOT_FOUND.test(message);
 }
 
 /**
@@ -60,6 +68,34 @@ export function shouldRefetchBotGroupAfterFailure(
   layoutAfter: unknown,
 ): boolean {
   return layoutBefore === layoutAfter;
+}
+
+/**
+ * 负责人切换失败后是否在右栏显式重试 `sidebar.botGroup`：当前仍停在发起请求的 Bot，
+ * 且 store 的 reload 没有替换 layout（未被 effect 自动重拉）。
+ */
+export function shouldRetryBotGroupAfterFailure(input: {
+  currentBotId: string;
+  activeBotId: string | null | undefined;
+  layoutBefore: unknown;
+  layoutAfter: unknown;
+}): boolean {
+  return (
+    input.activeBotId === input.currentBotId &&
+    shouldRefetchBotGroupAfterFailure(input.layoutBefore, input.layoutAfter)
+  );
+}
+
+/**
+ * 右栏「所在分组读取失败」后是否渲染重试按钮：
+ * 确实读取失败、不是旧 core 缺 RPC（旧 core 重试也没用，应提示重启应用）且有重试回调。
+ */
+export function shouldShowGroupLeaderRetry(input: {
+  groupFailed: boolean;
+  groupStaleCore: boolean;
+  hasRetryHandler: boolean;
+}): boolean {
+  return input.groupFailed && !input.groupStaleCore && input.hasRetryHandler;
 }
 
 export type GroupLeaderHintKey =

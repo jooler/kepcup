@@ -92,7 +92,7 @@
   import {
     botGroupAfterLeaderToggle,
     groupLeaderToggleToast,
-    shouldRefetchBotGroupAfterFailure,
+    shouldRetryBotGroupAfterFailure,
   } from './group-leader-config';
 
   const conversation = $derived(chat.current?.conversation ?? null);
@@ -526,8 +526,12 @@
       // 已 reload() 替换 layout（effect 会随 layout 变化重拉一次），只有引用未变
       // 时才在这里显式重试，避免同一失败路径发两次 `sidebar.botGroup`。
       if (
-        bot?.id === currentBot.id &&
-        shouldRefetchBotGroupAfterFailure(layoutBeforeCall, sidebarSections.state)
+        shouldRetryBotGroupAfterFailure({
+          currentBotId: currentBot.id,
+          activeBotId: bot?.id ?? null,
+          layoutBefore: layoutBeforeCall,
+          layoutAfter: sidebarSections.state,
+        })
       ) {
         retryBotGroup();
       }

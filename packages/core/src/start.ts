@@ -971,6 +971,12 @@ export interface CoreServices {
   pushPlatformStateTo(server: RpcServerHandle): void;
   /** P12: re-probes the enhanced backend for the skills verdict cache. */
   refreshEnhancedAvailability: () => void;
+  /**
+   * Test seam (`__KEPCUP_TEST_HOOKS__` builds only): resolves once all queued
+   * sidebar-roster signature recomputations (and their
+   * `platform.localBotsChanged` emissions) have settled; absent in packaged builds.
+   */
+  sidebarRosterSignatureSettled?: () => Promise<void>;
   close(): Promise<void>;
 }
 
@@ -5137,17 +5143,22 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
     events.on('bot.updated', () => events.emit('share.targets.changed', { reason: 'bot' }));
     events.on('bot.deleted', () => events.emit('share.targets.changed', { reason: 'bot' }));
     // 跨实例委派：本机 Bot 名册变动时通知主进程防抖重报（team.bots.localBots.report）。
-    events.on('bot.updated', () => events.emit('platform.localBotsChanged', {}));
-    events.on('bot.deleted', () => events.emit('platform.localBotsChanged', {}));
     // 本机名册名片带左栏分组名（`group`，来自 Bot 单聊所在会话的归属与分组名）：
-    // 只有进入名册的 active 可发现 Bot 的分组归属 / 分组名变化才会改变名册。
-    // `sidebar.changed` 的置顶 / 折叠 / 顺序 / 负责人变化、项目组等非 Bot 会话的
-    // 移动、空分组的创建 / 重命名都不影响名册——按实际 `botGroupsOf` 结果重算签名。
+    // 只有进入名册的 active 可发现 Bot 的集合 / 分组归属 / 分组名变化才会改变名册。
+    // `bot.updated` / `bot.deleted` 与 `sidebar.changed` 全部走同一条串行签名刷新链：
+    // 每条触发都先重算签名并更新 `lastSidebarRosterSignature`，只有名册实际变化才发
+    // 事件——`bot.updated` 后紧接着的置顶 / 折叠 / 负责人 / 空分组重命名不会再多发一次，
+    // 删除 Bot 时 `bot.deleted` 与随后的 `sidebar.changed` 也只发一次。
     // 重算串行排队（每次读取当时的 DB 快照，天然 latest-wins）；主进程侧另有
-    // 500ms 防抖与快照指纹去重，与 bot.updated 路径重叠也不会产生多余的网络上报。
+    // 500ms 防抖与快照指纹去重。
     let lastSidebarRosterSignature: string | null = null;
     let sidebarRosterSignatureChain: Promise<void> = Promise.resolve();
+    // 基线完成前到达的真实变化先记下，基线落地后由排队的 emit 任务补发一次
+    // （避免基线读到已变化的快照后把首次真实事件当成「与基线相同」吞掉）。
+    let sidebarRosterBaselineReady = false;
+    let sidebarRosterPendingEmit = false;
     const refreshSidebarRosterSignature = (emit: boolean): void => {
+      if (emit && !sidebarRosterBaselineReady) sidebarRosterPendingEmit = true;
       sidebarRosterSignatureChain = sidebarRosterSignatureChain
         .then(async () => {
           const domain = services.domain;
@@ -5162,16 +5173,35 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
               })
               .sort((a, b) => a[0].localeCompare(b[0])),
           );
-          if (signature === lastSidebarRosterSignature) return;
+          if (!sidebarRosterBaselineReady) {
+            sidebarRosterBaselineReady = true;
+            lastSidebarRosterSignature = signature;
+            // 基线本身不发事件；基线完成前到达的真实变化由排队的 emit 任务补发。
+            return;
+          }
+          const changed = signature !== lastSidebarRosterSignature;
           lastSidebarRosterSignature = signature;
-          if (emit) events.emit('platform.localBotsChanged', {});
+          if (!emit) return;
+          if (changed || sidebarRosterPendingEmit) {
+            sidebarRosterPendingEmit = false;
+            events.emit('platform.localBotsChanged', {});
+          }
         })
         .catch((error: unknown) => {
           warnQuietly('sidebar roster signature failed', error);
         });
     };
+    if (__KEPCUP_TEST_HOOKS__ === true && env.NODE_ENV === 'test') {
+      services.sidebarRosterSignatureSettled = () => sidebarRosterSignatureChain;
+    }
     // 启动时取一份基线：首次与名册无关的 sidebar.changed 不误报。
     refreshSidebarRosterSignature(false);
+    events.on('bot.updated', () => {
+      refreshSidebarRosterSignature(true);
+    });
+    events.on('bot.deleted', () => {
+      refreshSidebarRosterSignature(true);
+    });
     events.on('sidebar.changed', () => {
       refreshSidebarRosterSignature(true);
     });

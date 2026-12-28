@@ -7,6 +7,8 @@ import {
   groupLeaderToggleToast,
   isUnknownRpcMethodError,
   shouldRefetchBotGroupAfterFailure,
+  shouldRetryBotGroupAfterFailure,
+  shouldShowGroupLeaderRetry,
   type GroupLeaderRowInput,
 } from './group-leader-config';
 
@@ -164,7 +166,7 @@ describe('botGroupAfterLeaderToggle（开关成功后即时回填）', () => {
 });
 
 describe('isUnknownRpcMethodError（旧 core 缺 RPC 方法的识别）', () => {
-  it('匹配 birpc 的 function not found 错误（Error / AppError / 结构化克隆对象 / 字符串）', () => {
+  it('匹配 sidebar.botGroup 的 birpc function not found 错误（Error / AppError / 结构化克隆对象 / 字符串）', () => {
     const message = '[birpc] function "sidebar.botGroup" not found';
     expect(isUnknownRpcMethodError(new Error(message))).toBe(true);
     expect(isUnknownRpcMethodError(Object.assign(new Error(message), { code: 'INTERNAL' }))).toBe(
@@ -172,9 +174,13 @@ describe('isUnknownRpcMethodError（旧 core 缺 RPC 方法的识别）', () => 
     );
     expect(isUnknownRpcMethodError({ message })).toBe(true);
     expect(isUnknownRpcMethodError(message)).toBe(true);
+    // 允许单引号与前置前缀（不同封装 / 序列化实现）。
+    expect(
+      isUnknownRpcMethodError(new Error("INTERNAL: [birpc] function 'sidebar.botGroup' not found")),
+    ).toBe(true);
   });
 
-  it('不误判其它错误', () => {
+  it('不误判其它错误、也不把别的方法名当成旧 core 缺 sidebar.botGroup', () => {
     expect(
       isUnknownRpcMethodError(new Error('[birpc] timeout on calling "sidebar.botGroup"')),
     ).toBe(false);
@@ -183,6 +189,12 @@ describe('isUnknownRpcMethodError（旧 core 缺 RPC 方法的识别）', () => 
       false,
     );
     expect(isUnknownRpcMethodError(new Error('sidebar.botGroup not found'))).toBe(false);
+    expect(isUnknownRpcMethodError(new Error('[birpc] function "sidebar.other" not found'))).toBe(
+      false,
+    );
+    expect(
+      isUnknownRpcMethodError(new Error('[birpc] function "sidebar.botGroupExtra" not found')),
+    ).toBe(false);
     expect(isUnknownRpcMethodError(null)).toBe(false);
     expect(isUnknownRpcMethodError(undefined)).toBe(false);
     expect(isUnknownRpcMethodError({ code: 'INTERNAL' })).toBe(false);
@@ -196,6 +208,77 @@ describe('shouldRefetchBotGroupAfterFailure（失败后是否需显式重试）'
     expect(shouldRefetchBotGroupAfterFailure(before, { sections: [] })).toBe(false);
     expect(shouldRefetchBotGroupAfterFailure(null, { sections: [] })).toBe(false);
     expect(shouldRefetchBotGroupAfterFailure(null, null)).toBe(true);
+  });
+});
+
+describe('shouldRetryBotGroupAfterFailure（切换 Bot 后不替新 Bot 重试）', () => {
+  it('仍停在发起请求的 Bot 且 layout 未替换才重试', () => {
+    const layout = { sections: [] };
+    expect(
+      shouldRetryBotGroupAfterFailure({
+        currentBotId: 'bot_a',
+        activeBotId: 'bot_a',
+        layoutBefore: layout,
+        layoutAfter: layout,
+      }),
+    ).toBe(true);
+    expect(
+      shouldRetryBotGroupAfterFailure({
+        currentBotId: 'bot_a',
+        activeBotId: 'bot_b',
+        layoutBefore: layout,
+        layoutAfter: layout,
+      }),
+    ).toBe(false);
+    expect(
+      shouldRetryBotGroupAfterFailure({
+        currentBotId: 'bot_a',
+        activeBotId: null,
+        layoutBefore: layout,
+        layoutAfter: layout,
+      }),
+    ).toBe(false);
+    expect(
+      shouldRetryBotGroupAfterFailure({
+        currentBotId: 'bot_a',
+        activeBotId: 'bot_a',
+        layoutBefore: layout,
+        layoutAfter: { sections: [] },
+      }),
+    ).toBe(false);
+  });
+});
+
+describe('shouldShowGroupLeaderRetry（重试按钮可见性）', () => {
+  it('失败且不是旧 core、且有重试回调才显示', () => {
+    expect(
+      shouldShowGroupLeaderRetry({
+        groupFailed: true,
+        groupStaleCore: false,
+        hasRetryHandler: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowGroupLeaderRetry({
+        groupFailed: true,
+        groupStaleCore: true,
+        hasRetryHandler: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowGroupLeaderRetry({
+        groupFailed: false,
+        groupStaleCore: false,
+        hasRetryHandler: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowGroupLeaderRetry({
+        groupFailed: true,
+        groupStaleCore: false,
+        hasRetryHandler: false,
+      }),
+    ).toBe(false);
   });
 });
 
