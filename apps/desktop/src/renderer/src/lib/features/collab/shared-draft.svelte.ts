@@ -51,6 +51,11 @@ interface DraftClaimResult {
 }
 
 const PUSH_DEBOUNCE_MS = 200;
+/**
+ * 排队等待前一次在途推送的上限：超过后不再等它（连接假死 / 旧连接不回包），
+ * 直接按当前 pending 继续推。串行等待不能无限阻塞后续推送与发送。
+ */
+const PUSH_SERIALIZE_WAIT_MS = 5_000;
 const RETRY_MS = 250;
 /** 抢编辑权被限流 / 短暂占用后的重试间隔。 */
 const CLAIM_RETRY_MS = 500;
@@ -97,6 +102,12 @@ export class SharedDraftStore {
   version = $state(0);
   /** 每次把服务端草稿应用到本地 +1；Composer 据此切换编辑器内容。 */
   revision = $state(0);
+  /**
+   * 最近一次「发送 / 远端发送清空」对应的 revision 与会话。清空快照是权威空：
+   * Composer 据此把编辑器清掉，不能按「空服务端快照不覆盖本地正文」保留残留。
+   */
+  clearedRevision = $state(0);
+  clearedConversationId = $state<string | null>(null);
   doc = $state<JSONContent | null>(null);
   /** true = doc 是当前会话的服务端快照（空草稿也是权威空，不是“未加载”）。 */
   loaded = $state(false);
@@ -143,6 +154,18 @@ export class SharedDraftStore {
     /** cleared 事件先到时已经保留 / 重建过新草稿，send 响应不再重复处理。 */
     preserved: boolean;
   } | null = null;
+  /**
+   * 正在发送的会话及嵌套层数（抢编辑权 / 发送前补推 / send RPC / 收尾全程）：
+   * 期间到达的服务端草稿快照都属于发送前的旧状态，绝不能回填编辑器（否则
+   * 随后清空会被「空快照保护」挡下，已发送正文残留在输入框）。按会话计数，
+   * 多个会话 / 同会话并发发送互不干扰。
+   */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- 非 UI 状态的并发计数，无需响应式。
+  readonly #sendingCounts = new Map<string, number>();
+  /** 串行化推送：同一时刻只允许一个 collab.draft.update 在途。 */
+  #pushInFlight: Promise<void> | null = null;
+  /** 推送代际：切会话 / 发送清空后递增，使旧的在途 update 响应失效。 */
+  #pushSeq = 0;
   #renew: ReturnType<typeof setInterval> | null = null;
   #unsubscribers: Array<() => void> = [];
   #ready: Promise<void> = Promise.resolve();
@@ -202,7 +225,10 @@ export class SharedDraftStore {
     this.loaded = false;
     this.doc = null;
     this.docConversationId = null;
+    this.clearedConversationId = null;
     this.#pending = null;
+    this.#pushInFlight = null;
+    this.#pushSeq += 1;
     if (conversationId === null) {
       this.state = 'idle';
       this.#resolveReady();
@@ -279,6 +305,11 @@ export class SharedDraftStore {
     // loading 期间编辑器往往还没水合：空 update 不能占住 pending，否则 claim
     // 后会推空草稿并跳过应用服务端 / 本地已恢复的内容（重启后输入框空白）。
     if (this.state === 'loading' && isLocalPayloadEmpty(input)) return;
+    // 本地出现新的非空草稿后，上一次发送清空的「权威空」标记不再适用：
+    // 同一 revision 的迟到空快照不得把用户刚键入的内容清掉。
+    if (this.clearedConversationId === conversationId && !isLocalPayloadEmpty(input)) {
+      this.clearedConversationId = null;
+    }
     this.#pending = input;
     composerDrafts.markDirty(conversationId);
     // loading：get + claim 在途，落定后会把 pending 一起推上去。
@@ -481,79 +512,98 @@ export class SharedDraftStore {
     if (input.conversationId !== undefined && input.conversationId !== conversationId) {
       return { ok: false, code: 'DRAFT_NOT_OWNER' };
     }
-    // 自动交接：只读 / 空闲端发送前先拿编辑权，拿到才清草稿并落消息。
-    if (this.state !== 'owner') {
-      const claimed = await this.claimForEdit();
-      if (!claimed) {
-        return {
-          ok: false,
-          code: this.state === 'offline' ? 'OFFLINE' : 'DRAFT_NOT_OWNER',
-        };
-      }
-    }
-    // 先把防抖窗口里的最新内容推到 core，避免发送的是旧版本。
-    if (this.#pending !== null) {
-      this.#clearDebounce();
-      await this.#push();
-      if (this.#conversationId !== conversationId || this.state !== 'owner') {
-        return { ok: false, code: 'DRAFT_NOT_OWNER' };
-      }
-    }
-    const identity = this.#identity();
-    const sentAttachmentIds = input.attachmentIds ?? [];
-    this.#sendInFlight = {
-      conversationId,
-      sentAttachmentIds,
-      sentReplyToId: input.replyTo ?? null,
-      keepLocalDraft: options?.keepLocalDraft === true,
-      preserved: false,
-    };
+    this.#beginSending(conversationId);
     try {
-      await this.#conn().call('collab.draft.send', {
-        conversationId,
-        clientId: identity.id,
-        connectionId: identity.connectionId,
-        baseVersion: this.version,
-        text: input.text,
-        ...(input.mentions !== undefined && input.mentions.length > 0
-          ? { mentions: input.mentions }
-          : {}),
-        ...(input.replyTo !== undefined ? { replyTo: input.replyTo } : {}),
-        ...(input.attachmentIds !== undefined && input.attachmentIds.length > 0
-          ? { attachmentIds: input.attachmentIds }
-          : {}),
-        ...(input.voiceMode === true ? { voiceMode: true } : {}),
-        client: { id: identity.id, name: identity.name },
-      });
-    } catch (error) {
-      this.#sendInFlight = null;
-      const code = codeOf(error);
-      if (
-        this.#conversationId === conversationId &&
-        (code === 'DRAFT_STALE' || code === 'DRAFT_NOT_OWNER')
-      ) {
-        await this.#load(conversationId);
+      // 自动交接：只读 / 空闲端发送前先拿编辑权，拿到才清草稿并落消息。
+      if (this.state !== 'owner') {
+        const claimed = await this.claimForEdit();
+        if (!claimed) {
+          return {
+            ok: false,
+            code: this.state === 'offline' ? 'OFFLINE' : 'DRAFT_NOT_OWNER',
+          };
+        }
       }
-      return { ok: false, code };
-    }
-    // 发送期间切走了会话：store 现在归新会话所有，不能拿旧会话的清空结果
-    // 覆盖它的状态（消息本身已按发起时的 conversationId 落库）。
-    if (this.#conversationId !== conversationId) {
+      // 先把防抖窗口里的最新内容推到 core，避免发送的是旧版本。
+      if (this.#pending !== null) {
+        this.#clearDebounce();
+        await this.#push();
+        if (this.#conversationId !== conversationId || this.state !== 'owner') {
+          return { ok: false, code: 'DRAFT_NOT_OWNER' };
+        }
+      }
+      const identity = this.#identity();
+      const sentAttachmentIds = input.attachmentIds ?? [];
+      this.#sendInFlight = {
+        conversationId,
+        sentAttachmentIds,
+        sentReplyToId: input.replyTo ?? null,
+        keepLocalDraft: options?.keepLocalDraft === true,
+        preserved: false,
+      };
+      try {
+        await this.#conn().call('collab.draft.send', {
+          conversationId,
+          clientId: identity.id,
+          connectionId: identity.connectionId,
+          baseVersion: this.version,
+          text: input.text,
+          ...(input.mentions !== undefined && input.mentions.length > 0
+            ? { mentions: input.mentions }
+            : {}),
+          ...(input.replyTo !== undefined ? { replyTo: input.replyTo } : {}),
+          ...(input.attachmentIds !== undefined && input.attachmentIds.length > 0
+            ? { attachmentIds: input.attachmentIds }
+            : {}),
+          ...(input.voiceMode === true ? { voiceMode: true } : {}),
+          client: { id: identity.id, name: identity.name },
+        });
+      } catch (error) {
+        this.#sendInFlight = null;
+        const code = codeOf(error);
+        if (
+          this.#conversationId === conversationId &&
+          (code === 'DRAFT_STALE' || code === 'DRAFT_NOT_OWNER')
+        ) {
+          await this.#load(conversationId);
+        }
+        return { ok: false, code };
+      }
+      // 发送期间切走了会话：store 现在归新会话所有，不能拿旧会话的清空结果
+      // 覆盖它的状态（消息本身已按发起时的 conversationId 落库）。
+      if (this.#conversationId !== conversationId) {
+        this.#sendInFlight = null;
+        return { ok: true };
+      }
+      const context = this.#sendInFlight;
       this.#sendInFlight = null;
+      // `draftCleared` 可能先于 send 响应到达并已保留了新草稿；不要重复处理。
+      if (context?.preserved === true) return { ok: true };
+      if (
+        (context?.keepLocalDraft === true || this.#pending !== null) &&
+        this.#preserveLocalDraft(conversationId, sentAttachmentIds, context?.sentReplyToId ?? null)
+      ) {
+        return { ok: true };
+      }
+      this.#clearAfterSend(conversationId);
       return { ok: true };
+    } finally {
+      this.#endSending(conversationId);
     }
-    const context = this.#sendInFlight;
-    this.#sendInFlight = null;
-    // `draftCleared` 可能先于 send 响应到达并已保留了新草稿；不要重复处理。
-    if (context?.preserved === true) return { ok: true };
-    if (
-      (context?.keepLocalDraft === true || this.#pending !== null) &&
-      this.#preserveLocalDraft(conversationId, sentAttachmentIds, context?.sentReplyToId ?? null)
-    ) {
-      return { ok: true };
-    }
-    this.#clearAfterSend(conversationId);
-    return { ok: true };
+  }
+
+  #beginSending(conversationId: string): void {
+    this.#sendingCounts.set(conversationId, (this.#sendingCounts.get(conversationId) ?? 0) + 1);
+  }
+
+  #endSending(conversationId: string): void {
+    const remaining = (this.#sendingCounts.get(conversationId) ?? 0) - 1;
+    if (remaining > 0) this.#sendingCounts.set(conversationId, remaining);
+    else this.#sendingCounts.delete(conversationId);
+  }
+
+  #isSending(conversationId: string): boolean {
+    return this.#sendingCounts.has(conversationId);
   }
 
   /**
@@ -581,12 +631,14 @@ export class SharedDraftStore {
         attachments.length > 0;
       if (!hasContent) return false;
       const replyTo = local.reply?.id ?? null;
-      this.#pending = {
+      const next: LocalDraftPayload = {
         doc: local.doc,
         mentions: local.mentions,
         replyTo: replyTo === (sentReplyToId ?? null) ? null : replyTo,
         attachments,
       };
+      if (isLocalPayloadEmpty(next)) return false;
+      this.#pending = next;
     } else {
       // 发送期间键入的 pending 可能还挂着刚发出的附件 chip / 引用：先在本地
       // 剔除，避免重建的草稿引用已绑定到消息的附件或同一条被引用消息。
@@ -596,11 +648,15 @@ export class SharedDraftStore {
           : this.#pending.attachments.filter(
               (attachment) => !sentAttachmentIds.includes(attachment.attachmentId),
             );
-      this.#pending = {
+      const next: LocalDraftPayload = {
         ...this.#pending,
         replyTo: this.#pending.replyTo === (sentReplyToId ?? null) ? null : this.#pending.replyTo,
         attachments,
       };
+      // 发送清空 / 预推送残留的空 pending 不是「下一条草稿」：不能因此保留
+      // 草稿、跳过清空收尾。
+      if (isLocalPayloadEmpty(next)) return false;
+      this.#pending = next;
     }
     this.#stopRenew();
     this.#stopTimers();
@@ -625,6 +681,9 @@ export class SharedDraftStore {
     this.docConversationId = conversationId;
     this.state = 'no-owner';
     this.revision += 1;
+    this.clearedRevision = this.revision;
+    this.clearedConversationId = conversationId;
+    this.#pushSeq += 1;
     composerDrafts.clearDocState(conversationId);
     // 读端的附件 chip 是发送者的镜像；发送者自己由 commitSent 处理。
     if (byClientId !== undefined && byClientId !== this.#identity().id) {
@@ -682,6 +741,10 @@ export class SharedDraftStore {
       }
       this.#becomeOwner(claimed.lease);
       this.version = claimed.draft.version;
+      // 发送中（发送前补推撞上 DRAFT_STALE / claim 刷新）：编辑器已为本次发送
+      // 清空、正文已由 Composer 捕获；服务端此刻的快照都是发送前的旧草稿，
+      // 绝不能回填，也不能丢/改本地 pending。租约与版本已对齐，发送流程直接继续。
+      if (this.#isSending(conversationId)) return;
       // 水合前空编辑器留下的空 pending：丢掉，让下面能应用服务端快照或推本地正文。
       if (
         this.#pending !== null &&
@@ -773,8 +836,45 @@ export class SharedDraftStore {
 
   async #push(): Promise<void> {
     const conversationId = this.#conversationId;
+    if (conversationId === null) return;
+    // 串行化：防抖推送与发送前补推可能撞车。并发 update 拿同一个 baseVersion，
+    // 后到的必被 core 判 DRAFT_STALE 并触发 #load；若 #load 把旧草稿应用回
+    // 编辑器，随后发送成功的清空会被空快照保护挡下，已发送正文就残留在输入框。
+    // 排队等前一次推进 version，再用最新 baseVersion 推当前 pending；等待有上限，
+    // 前一次迟迟不回包（连接假死）时不无限阻塞后续推送与发送。
+    while (this.#pushInFlight !== null) {
+      const inFlight = this.#pushInFlight;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let timedOut = false;
+      await Promise.race([
+        inFlight,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            resolve();
+          }, PUSH_SERIALIZE_WAIT_MS);
+        }),
+      ]);
+      if (timer !== null) clearTimeout(timer);
+      if (this.#conversationId !== conversationId) return;
+      if (timedOut && this.#pushInFlight === inFlight) break;
+    }
+    if (this.#conversationId !== conversationId) return;
+    const run = this.#pushNow(conversationId);
+    this.#pushInFlight = run;
+    try {
+      await run;
+    } finally {
+      if (this.#pushInFlight === run) this.#pushInFlight = null;
+    }
+  }
+
+  async #pushNow(conversationId: string): Promise<void> {
     const pending = this.#pending;
-    if (conversationId === null || pending === null || this.state !== 'owner') return;
+    if (this.#conversationId !== conversationId || pending === null || this.state !== 'owner') {
+      return;
+    }
+    const seq = ++this.#pushSeq;
     // 超限草稿（含 claim 后 / 重连后的补推路径）：本地保留 pending，但绝不
     // 发送（服务端还会拒绝），避免 snapshot / 端口传输卡死界面。
     if (exceedsCollabDraftLimits(pending)) return;
@@ -790,13 +890,21 @@ export class SharedDraftStore {
         replyTo: pending.replyTo,
         attachments: pending.attachments,
       })) as { version: number; updatedAt: number };
-      if (this.#conversationId !== conversationId) return;
+      if (
+        this.#conversationId !== conversationId ||
+        seq !== this.#pushSeq ||
+        this.state !== 'owner'
+      ) {
+        return;
+      }
       if (this.#pending === pending) this.#pending = null;
-      this.version = result.version;
-      this.leaseExpiresAt = Date.now() + 20_000;
-      composerDrafts.setSyncState(conversationId, { version: result.version, dirty: false });
+      if (result.version >= this.version) {
+        this.version = result.version;
+        this.leaseExpiresAt = Date.now() + 20_000;
+        composerDrafts.setSyncState(conversationId, { version: result.version, dirty: false });
+      }
     } catch (error) {
-      if (this.#conversationId !== conversationId) return;
+      if (this.#conversationId !== conversationId || seq !== this.#pushSeq) return;
       const code = codeOf(error);
       if (code === 'DRAFT_STALE' || code === 'DRAFT_NOT_OWNER') {
         composerDrafts.markDirty(conversationId);
@@ -827,6 +935,8 @@ export class SharedDraftStore {
   #apply(draft: CollabDraft): void {
     const conversationId = this.#conversationId;
     if (conversationId === null) return;
+    // 发送期间的快照都是旧草稿：回填会把已发送正文灌回输入框。
+    if (this.#isSending(conversationId)) return;
     // 空服务端快照绝不能经 applyServerDraft 先清掉本地 hasContent，否则
     // Composer 的「空快照保护」会因 hasContent 已变 false 而失效。
     if (isCollabDraftEmpty(draft) && composerDrafts.hasContent(conversationId)) {
@@ -946,6 +1056,9 @@ export class SharedDraftStore {
     this.#claimGeneration += 1;
     this.#claimInFlight = null;
     this.#sendInFlight = null;
+    this.#sendingCounts.clear();
+    this.#pushInFlight = null;
+    this.#pushSeq += 1;
     this.state = 'idle';
     this.owner = null;
     this.leaseExpiresAt = null;
@@ -953,6 +1066,7 @@ export class SharedDraftStore {
     this.loaded = false;
     this.doc = null;
     this.docConversationId = null;
+    this.clearedConversationId = null;
     this.#resolveReady();
   }
 
@@ -964,7 +1078,9 @@ export class SharedDraftStore {
     if (this.#draftSyncDisabled()) return;
     if (payload.conversationId !== this.#conversationId) return;
     // 持有者忽略自己的回声；offline 时保留本地未同步内容，等重连后推。
-    if (this.state === 'owner' || this.state === 'offline') return;
+    // no-owner（刚发送清空 / 无人持租）时到达的 draftChanged 只能是乱序迟到的
+    // 旧广播（正常流程先有 ownerChanged）；应用它会把已发送正文灌回刚清空的输入框。
+    if (this.state === 'owner' || this.state === 'offline' || this.state === 'no-owner') return;
     if (payload.draft.version <= this.version) return;
     // 读端有本地未同步文本时不覆盖（接管后推本地）。
     if (this.#pending !== null || composerDrafts.isDirty(payload.conversationId)) return;
