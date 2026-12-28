@@ -403,8 +403,8 @@ export function buildMemoryTools(input: {
     name: 'propose_profile_change',
     description:
       identity.loopType === 'turn'
-        ? `向用户提出修改 Profile 的建议（名字、简介、性格、语气、职责等），用户批准后写入。field 只能是：${PROFILE_CHANGE_FIELD_LIST}。缺省改的是你自己；分组负责人 / 管家可带 bot_id 修改本分区成员 / 其他成员的 Profile（同组负责人、管家可用，其他人传 bot_id 会被拒）。提交后立即返回，不等待用户决定；用户决定后宿主会通知你结果。`
-        : `向用户提出修改 Profile 的建议（名字、简介、性格、语气、职责等），用户批准后写入。field 只能是：${PROFILE_CHANGE_FIELD_LIST}。缺省改的是你自己；分组负责人 / 管家可带 bot_id 修改本分区成员 / 其他成员的 Profile（同组负责人、管家可用，其他人传 bot_id 会被拒）。执行会等待用户决定。`,
+        ? `向用户提出修改 Profile 的建议（名字、简介、性格、语气、职责等），用户批准后写入。field 只能是：${PROFILE_CHANGE_FIELD_LIST}。缺省改的是你自己；分组负责人 / 管家可带 bot_id 修改本分组 / 其他成员的 Profile（同组负责人、管家可用，其他人传 bot_id 会被拒）。提交后立即返回，不等待用户决定；用户决定后宿主会通知你结果。`
+        : `向用户提出修改 Profile 的建议（名字、简介、性格、语气、职责等），用户批准后写入。field 只能是：${PROFILE_CHANGE_FIELD_LIST}。缺省改的是你自己；分组负责人 / 管家可带 bot_id 修改本分组 / 其他成员的 Profile（同组负责人、管家可用，其他人传 bot_id 会被拒）。执行会等待用户决定。`,
     parameters: Type.Object({
       changes: Type.Array(Type.Object({ field: Type.String(), value: Type.String() }), {
         description: '要修改的字段与新值',
@@ -474,9 +474,16 @@ export function buildMemoryTools(input: {
         if (outcome.approved) {
           return { ok: true, content: `用户已批准 Profile 修改并写入。${outcome.note}` };
         }
+        if (outcome.note === '已拒绝' || outcome.note === '已取消') {
+          return {
+            ok: false,
+            content: `用户未批准该 Profile 修改（${outcome.note}）。不要反复重试，可以在自己的自我笔记（self_note）里记下你的想法。`,
+            errorCode: 'APPROVAL_DENIED',
+          };
+        }
         return {
           ok: false,
-          content: `用户未批准该 Profile 修改（${outcome.note}）。不要反复重试，可以在自己的自我笔记（self_note）里记下你的想法。`,
+          content: `Profile 修改未写入：${outcome.note}。不要反复重试，可以在自己的自我笔记（self_note）里记下你的想法。`,
           errorCode: 'APPROVAL_DENIED',
         };
       } catch (error) {

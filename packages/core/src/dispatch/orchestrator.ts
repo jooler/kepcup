@@ -1353,6 +1353,8 @@ export class Orchestrator {
       publish: (event, payload) => deps.publish(event as never, payload as never),
       lifecycle: () => deps.lifecycle?.(),
       ownerPrincipalOf: async (identity) => await deps.runs.principalOf(identity.runId),
+      // 团队多成员部署：主体解析失败时 fail-closed（不建 owner=NULL 的孤儿直聊）。
+      ...(deps.principals !== undefined ? { principalScoped: true } : {}),
       revokeSshForBot: async (botId) => {
         await deps.ssh?.()?.hosts.revokeForBotCapability(botId);
       },

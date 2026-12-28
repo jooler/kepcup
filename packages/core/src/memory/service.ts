@@ -130,7 +130,7 @@ export interface ApprovalsFacade {
     kind: 'profile_change',
     payload: Record<string, unknown>,
     onDecided: (outcome: { decision: 'approved' | 'denied' | 'cancelled' }) => void,
-  ): unknown;
+  ): Promise<unknown>;
 }
 
 export interface RememberInput {
@@ -1395,17 +1395,36 @@ export class MemoryService {
     if (outcome.decision !== 'approved') {
       return { approved: false, note: outcome.decision === 'denied' ? '已拒绝' : '已取消' };
     }
-    const botId = target.targetBotId;
-    const applyId = botId !== null ? botId : identity.botId;
-    if (applyId !== null) {
-      const bot = await this.#deps.bots.get(applyId);
-      if (bot !== null) {
-        const nextProfile = applyProfileChanges(bot.profile, changes);
-        const updated = await this.#deps.bots.update(applyId, nextProfile);
-        this.#deps.publish?.('bot.updated', { bot: updated });
-      } else if (target.crossBot) {
-        return { approved: true, note: `（员工 ${target.targetBotId} 已不存在，未写入）` };
+    // 跨成员修改（crossBot）在批准后写回前再复核一次权限与目标存在性：等待决定
+    // 期间负责人可能已被撤换、目标可能已被删除；与 submitProfileChange 的非阻塞
+    // 路径保持同一结果语义（未写入 → approved:false + note 说明）。
+    let note = '';
+    try {
+      let allowed = true;
+      if (target.crossBot) {
+        allowed =
+          identity.botId !== null &&
+          (await this.canManageProfileTarget(identity.botId, target.targetBotId));
       }
+      if (!allowed) {
+        note = '无权修改该成员的 Profile';
+      } else {
+        const bot = await this.#deps.bots.get(target.targetBotId);
+        if (bot !== null) {
+          const nextProfile = applyProfileChanges(bot.profile, changes);
+          const updated = await this.#deps.bots.update(target.targetBotId, nextProfile);
+          this.#deps.publish?.('bot.updated', { bot: updated });
+        } else {
+          note = target.crossBot
+            ? `员工「${target.targetBotName || target.targetBotId}」已不存在，未写入`
+            : '员工已不存在，未写入';
+        }
+      }
+    } catch (error) {
+      note = `写入失败：${error instanceof Error ? error.message : String(error)}`;
+    }
+    if (note.length > 0) {
+      return { approved: false, note };
     }
     return {
       approved: true,
@@ -1434,7 +1453,9 @@ export class MemoryService {
       throw new AppError('INTERNAL', '审批服务未就绪');
     }
     // 提交前按与阻塞路径同一口径解析并校验目标（存在性 / 管家或同组负责人权限；
-    // 无 Bot 身份 fail-closed）：未授权直接拒绝，不出卡。批准后写回前会再校验一次。
+    // 无 Bot 身份 fail-closed）：未授权直接拒绝，不出卡。
+    // 批准后写回前会再校验一次权限与目标存在性——只对跨成员（crossBot）生效；
+    // 改自己不再复核（负责人身份与此无关，只看目标 Bot 是否还在）。
     const target = await this.#resolveProfileChangeTarget(identity, targetBotId);
     const parsed = profileChangeApprovalPayloadSchema.parse({
       changes,
@@ -1446,7 +1467,8 @@ export class MemoryService {
           }
         : {}),
     });
-    approvals.submitNonBlocking(
+    // 只等待「目标已校验 + 卡片已提交」；不等待用户决定（回调另行上报）。
+    await approvals.submitNonBlocking(
       identity,
       'profile_change',
       parsed as Record<string, unknown>,

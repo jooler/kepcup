@@ -57,10 +57,17 @@ export interface GroupLeaderHostDeps {
    */
   ownerPrincipalOf?:
     ((identity: RunIdentity) => string | null | Promise<string | null>) | undefined;
+  /**
+   * 团队多成员部署（宿主配置了主体目录）：owner 主体缺失 / 查询失败时 fail-closed，
+   * 不再以 owner=NULL 建直聊（会生成孤儿直聊）；缺省 / 单用户保持 null 行为。
+   */
+  principalScoped?: boolean | undefined;
 }
 
 type Resolved =
   { ok: true; target: Bot; actor: Bot; kind: string } | { ok: false; message: string };
+
+type OwnerPrincipalResult = { ok: true; principal: string | null } | { ok: false; message: string };
 
 function fail(message: string): { ok: false; message: string } {
   return { ok: false, message };
@@ -245,6 +252,12 @@ export class GroupLeaderHost implements GroupLeaderToolFacade {
       return { ok: false, message: '操作参数不合法，未发送确认' };
     }
     const payload = parsed.data;
+    // create_member / set_workdir 需要 owner 主体（开成员直聊）。在出确认卡之前解析：
+    // 多主体部署下解析不到就 fail-closed，不出卡也不执行（单用户保持 null 行为）。
+    const owner = this.#needsOwner(payload.action)
+      ? await this.#ownerPrincipalOf(identity)
+      : ({ ok: true, principal: null } as const);
+    if (!owner.ok) return { ok: false, message: owner.message };
     let outcome;
     try {
       outcome = await this.#deps.approvals.request(
@@ -264,22 +277,38 @@ export class GroupLeaderHost implements GroupLeaderToolFacade {
         ? { ok: false, message: '用户拒绝了这个操作，未做任何修改。' }
         : { ok: false, message: '操作已取消（未获得确认），未做任何修改。' };
     }
-    return await this.#execute(payload, await this.#ownerPrincipalOf(identity));
+    return await this.#execute(payload, owner.principal);
   }
 
-  /** 本次 run 的主体（团队部署下成员直聊的 owner）；缺省 / 失败返回 null（单用户）。 */
-  async #ownerPrincipalOf(identity: RunIdentity): Promise<string | null> {
+  #needsOwner(action: GroupLeaderActionApprovalPayload['action']): boolean {
+    return action === 'create_member' || action === 'set_workdir';
+  }
+
+  /**
+   * 本次 run 的主体（团队部署下成员直聊的 owner）：
+   * - 有主体（非空字符串）→ 透传；
+   * - 缺失 / 解析异常：单用户（未配置 principalScoped）降级为 null（旧行为）；
+   *   多主体部署 fail-closed（不以 owner=NULL 建孤儿直聊）。
+   */
+  async #ownerPrincipalOf(identity: RunIdentity): Promise<OwnerPrincipalResult> {
+    const scoped = this.#deps.principalScoped === true;
+    const missing = (): OwnerPrincipalResult =>
+      scoped
+        ? { ok: false, message: '无法确认本次操作所属的成员主体，未执行。' }
+        : { ok: true, principal: null };
     const resolver = this.#deps.ownerPrincipalOf;
-    if (resolver === undefined) return null;
+    if (resolver === undefined) return missing();
     try {
       const value = await resolver(identity);
-      return typeof value === 'string' && value.length > 0 ? value : null;
+      return typeof value === 'string' && value.length > 0
+        ? { ok: true, principal: value }
+        : missing();
     } catch (error) {
       this.#deps.logger.warn(
         { error: error instanceof Error ? error.message : String(error) },
         'group leader owner principal lookup failed',
       );
-      return null;
+      return missing();
     }
   }
 

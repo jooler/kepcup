@@ -240,5 +240,15 @@ describe('BotsService group leader', () => {
       canManageGroupMemberPair(base({ groupLeader: true, kind: null }), base({ id: 'peer' })),
     ).toBe(false);
     expect(canManageGroupMemberPair(actor, base({ id: 'peer', kind: null }))).toBe(false);
+    // 访谈中的负责人 / 目标成员一律无权限（负责人身份不能绕过访谈门禁）。
+    expect(
+      canManageGroupMemberPair(
+        base({ id: 'leader', groupLeader: true, setupState: 'interviewing' }),
+        base({ id: 'peer' }),
+      ),
+    ).toBe(false);
+    expect(canManageGroupMemberPair(actor, base({ id: 'peer', setupState: 'interviewing' }))).toBe(
+      false,
+    );
   });
 });
