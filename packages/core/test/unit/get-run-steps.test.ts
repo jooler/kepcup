@@ -36,13 +36,25 @@ function ctxFor(identity: RunIdentity): ToolContext {
   };
 }
 
-function toolFor(identity: RunIdentity, runs: Run[], steps: RunStep[]) {
+function toolFor(
+  identity: RunIdentity,
+  runs: Run[],
+  steps: RunStep[],
+  options: {
+    principalId?: string | null;
+    principalScoped?: boolean;
+    principalOf?: (runId: string) => Promise<string | null>;
+  } = {},
+) {
   return buildGetRunStepsTool({
     identity,
     runs: {
       get: async (id: string) => runs.find((run) => run.id === id) ?? null,
       stepsFor: async (id: string) => (id === 'run_task' ? steps : []),
+      ...(options.principalOf !== undefined ? { principalOf: options.principalOf } : {}),
     },
+    ...(options.principalId !== undefined ? { principalId: options.principalId } : {}),
+    ...(options.principalScoped === true ? { principalScoped: true } : {}),
   });
 }
 
@@ -189,5 +201,61 @@ describe('get_run_steps 读取范围', () => {
       expect(result.ok).toBe(false);
       expect(result.errorCode).toBe('INVALID_INPUT');
     }
+  });
+});
+
+describe('get_run_steps 团队多成员主体隔离（P2-1 / P3-4）', () => {
+  const runs = [
+    runOf('run_task'),
+    runOf('run_other_conv', BOT, 'conv_y'),
+    runOf('run_owned_other_conv', BOT, 'conv_z'),
+  ];
+  const owners: Record<string, string | null> = {
+    run_task: null,
+    run_other_conv: null,
+    run_owned_other_conv: 'm1',
+  };
+
+  it('principalScoped 且主体为空：只允许当前对话里的 run', async () => {
+    const tool = toolFor(task, runs, [], {
+      principalId: null,
+      principalScoped: true,
+      principalOf: async (id) => owners[id] ?? null,
+    });
+    expect((await tool.execute({ run_id: 'run_task' }, ctxFor(task))).ok).toBe(true);
+    expect(await tool.execute({ run_id: 'run_other_conv' }, ctxFor(task))).toMatchObject({
+      ok: false,
+      errorCode: 'RUN_NOT_FOUND',
+    });
+    expect(await tool.execute({ run_id: 'run_owned_other_conv' }, ctxFor(task))).toMatchObject({
+      ok: false,
+      errorCode: 'RUN_NOT_FOUND',
+    });
+  });
+
+  it('principalScoped 且有主体：同主体放行，无主体旧行仅同对话放行，他人拒绝', async () => {
+    const tool = toolFor(task, runs, [], {
+      principalId: 'm1',
+      principalScoped: true,
+      principalOf: async (id) => owners[id] ?? null,
+    });
+    expect((await tool.execute({ run_id: 'run_task' }, ctxFor(task))).ok).toBe(true);
+    expect((await tool.execute({ run_id: 'run_owned_other_conv' }, ctxFor(task))).ok).toBe(true);
+    expect(await tool.execute({ run_id: 'run_other_conv' }, ctxFor(task))).toMatchObject({
+      ok: false,
+      errorCode: 'RUN_NOT_FOUND',
+    });
+
+    const otherPrincipal = toolFor(task, runs, [], {
+      principalId: 'm2',
+      principalScoped: true,
+      principalOf: async (id) => owners[id] ?? null,
+    });
+    expect(
+      await otherPrincipal.execute({ run_id: 'run_owned_other_conv' }, ctxFor(task)),
+    ).toMatchObject({
+      ok: false,
+      errorCode: 'RUN_NOT_FOUND',
+    });
   });
 });

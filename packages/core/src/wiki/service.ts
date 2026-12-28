@@ -657,14 +657,14 @@ export class WikiService {
   }): Promise<void> {
     const { owner, sourceId, actor } = input;
     if (owner.kind === 'bot') {
-      // 白己的 wiki 没有来源台账（raw 原件匿名）：按 raw 文件名删原件。
+      // 自己的 wiki 没有来源台账（raw 原件匿名）：按 raw 文件名删原件。
       const root = this.wikiRoot(owner);
       if (!existsSync(path.join(root, '.git'))) {
         throw new AppError('NOT_FOUND', '该员工还没有 Wiki');
       }
       const rawRelPath = botRawSourceRelPath(sourceId);
       if (rawRelPath === null) {
-        throw new AppError('INVALID_INPUT', '来源 id 必须是白己 Wiki 里的 raw 文件名');
+        throw new AppError('INVALID_INPUT', '来源 id 必须是自己 Wiki 里的 raw 文件名');
       }
       await this.#mutex.run(wikiOwnerKey(owner), async () => {
         const rawPath = resolveInside(root, rawRelPath);
@@ -685,6 +685,16 @@ export class WikiService {
           'utf8',
         );
         await commitWikiTree(root, `wiki: remove source ${path.basename(rawPath)}`);
+        // P3-1：删掉 raw 原件后登记一次体检，让引用它的页面及时整理（与项目 wiki
+        // 分支一致；dedupeKey 合并同一 Bot 的待处理 source_removed 体检，不频繁跑）。
+        await this.#deps.jobs.enqueue({
+          type: 'wiki_lint',
+          botId: actor.botId ?? owner.id,
+          conversationId: null,
+          payload: { owner, trigger: 'source_removed' },
+          priority: 2,
+          dedupeKey: `wiki_lint:bot:${owner.id}:source_removed`,
+        });
         this.#deps.publish('wiki_changed', { owner });
         this.#deps.logger.info(
           { owner: wikiOwnerKey(owner), sourceId, actor: actor.role },
@@ -758,14 +768,14 @@ export class WikiService {
   }): Promise<void> {
     const { owner, sourceId, actor } = input;
     if (owner.kind === 'bot') {
-      // 白己的 wiki：快败校验 raw 原件存在后入队（job 内锁内再校验并删除）。
+      // 自己的 wiki：快败校验 raw 原件存在后入队（job 内锁内再校验并删除）。
       const root = this.wikiRoot(owner);
       if (!existsSync(path.join(root, '.git'))) {
         throw new AppError('NOT_FOUND', '该员工还没有 Wiki');
       }
       const rawRelPath = botRawSourceRelPath(sourceId);
       if (rawRelPath === null) {
-        throw new AppError('INVALID_INPUT', '来源 id 必须是白己 Wiki 里的 raw 文件名');
+        throw new AppError('INVALID_INPUT', '来源 id 必须是自己 Wiki 里的 raw 文件名');
       }
       const rawPath = resolveInside(root, rawRelPath);
       if (rawPath === null || !existsSync(rawPath) || !statSync(rawPath).isFile()) {

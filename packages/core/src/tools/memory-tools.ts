@@ -39,6 +39,8 @@ export interface MemoryToolFacade {
     kind?: MemoryKind,
     /** C12: the speaking run's principal (audience scoping for retrieval). */
     principalId?: string | null,
+    /** 团队多成员部署：主体为空 fail-closed（只检索共享条目）。 */
+    principalScoped?: boolean,
   ): Promise<RetrievedMemories>;
   /** C11: entries of ONE principal domain (the speaking run's by default). */
   getUserProfile(opts?: {
@@ -49,7 +51,12 @@ export interface MemoryToolFacade {
   profileCard(principalKey: string): Promise<{ content: string | null; compiledAt: number | null }>;
   listCommitments(
     botId: string,
-    opts?: { conversationId?: string | null; principalId?: string | null },
+    opts?: {
+      conversationId?: string | null;
+      principalId?: string | null;
+      /** 团队多成员部署：主体为空 fail-closed（不回退全量）。 */
+      principalScoped?: boolean;
+    },
   ): Promise<MemoryItem[]>;
   feedback(
     botId: string,
@@ -149,6 +156,11 @@ export function buildMemoryTools(input: {
    * is returned. Absent = no in-conversation roster (member_id is rejected).
    */
   hasConversationPrincipal?: (conversationId: string, principalId: string) => boolean;
+  /**
+   * 团队多成员部署（宿主配置了主体目录）：记忆检索 / 承诺列表在运行主体为空时
+   * fail-closed，不回退全库。缺省 false = 桌面单用户现状。
+   */
+  principalScoped?: boolean;
 }): ToolDefinition[] {
   const { identity, memory, principalId } = input;
   const requireConversation = (): { botId: string; conversationId: string } | null => {
@@ -168,7 +180,7 @@ export function buildMemoryTools(input: {
   }> = {
     name: 'remember',
     description:
-      '用户或协作对象（其他 Bot、项目组）明确要求记住，或对长期协作有价值时使用；立即写入你的长期记忆（证据为本次触发消息）。kind=commitment（承诺）且带 due_at（ISO 8601，如 2026-10-08）时，除写入记忆外，还会在本对话自动创建一条一次性定时任务；due_at 必须是与用户明确约定的截止时间，没有明确约定就不要填，不要自行编造默认时间。关于用户本人的事实会同时生成画像提案，由系统的画像整理任务统一处理。敏感类别（健康、财务、感情、他人隐私）即使用户要求记住，也只会留在你的私有记忆，不会进入共享画像。',
+      '用户或协作对象（其他 Bot、项目组）明确要求记住，或对长期协作有价值时使用；立即写入你的长期记忆（证据为本次触发消息）。kind=commitment（承诺）且带 due_at（ISO 8601，如 2026-10-08）时，除写入记忆外，还会在本对话自动创建一条一次性定时任务；due_at 必须是与用户明确约定的截止时间，没有明确约定就不要填，不要自行编造默认时间。关于用户本人的事实（以用户本人消息为证据时）会同时生成画像提案，由系统的画像整理任务统一处理；协作 Bot 的发言可以作为你私有记忆的证据，但不会进入共享画像。敏感类别（健康、财务、感情、他人隐私）即使用户要求记住，也只会留在你的私有记忆，不会进入共享画像。',
     parameters: Type.Object({
       content: Type.String({ description: '要记住的一句自然语言陈述' }),
       kind: Type.Union(
@@ -201,7 +213,7 @@ export function buildMemoryTools(input: {
         };
       }
       const suffix =
-        params.kind === 'fact' || params.kind === 'preference'
+        (params.kind === 'fact' || params.kind === 'preference') && result.profileProposed === true
           ? '；已同时生成画像提案，等待画像整理任务处理'
           : '';
       return { ok: true, content: `已记住（id：${result.item?.id ?? '未知'}）${suffix}` };
@@ -231,6 +243,7 @@ export function buildMemoryTools(input: {
         params.query,
         params.kind,
         principalId,
+        input.principalScoped,
       );
       if (result.items.length === 0) return { ok: true, content: '没有找到相关记忆。' };
       const lines = result.items.map((item) => `- [${item.id}] (${item.kind}) ${item.content}`);
@@ -313,6 +326,7 @@ export function buildMemoryTools(input: {
       const items = await memory.listCommitments(ctx.botId, {
         conversationId: ctx.conversationId,
         principalId: principalId ?? null,
+        ...(input.principalScoped === true ? { principalScoped: true } : {}),
       });
       if (items.length === 0) return { ok: true, content: '当前没有未完成的承诺。' };
       const lines = items.map((item) => {

@@ -305,6 +305,22 @@ describe('Bot 独立主体：list_my_runs / get_run 跨对话', () => {
           .filter((run) => run.botId === botId && loopTypes.includes(run.loopType))
           .sort((left, right) => right.createdAt - left.createdAt)
           .slice(0, limit),
+      listByBotInConversations: async (
+        botId: string,
+        loopTypes: string[],
+        conversationIds: readonly string[],
+        limit: number,
+      ) =>
+        runs
+          .filter(
+            (run) =>
+              run.botId === botId &&
+              loopTypes.includes(run.loopType) &&
+              run.conversationId !== null &&
+              conversationIds.includes(run.conversationId),
+          )
+          .sort((left, right) => right.createdAt - left.createdAt)
+          .slice(0, limit),
       principalOf: async (runId: string) => principal[runId] ?? null,
       stepsFor: async () => [],
     };

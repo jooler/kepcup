@@ -154,6 +154,7 @@ export const HOST_CAPABILITIES: readonly HostCapabilityDescriptor[] = [
       'search_messages',
       'get_messages_around',
       'get_attachment',
+      'list_my_conversations',
       'list_my_runs',
       'get_run',
     ],

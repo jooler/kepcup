@@ -5,6 +5,7 @@ import {
   GET_RUN_STEPS_MAX_LIMIT,
   TOOL_OUTPUT_MAX_CHARS,
   registerHostToolNames,
+  type Conversation,
   type Message,
   type Run,
   type RunStep,
@@ -89,11 +90,7 @@ import type { BrowserHostRpc } from '../browser/facade.js';
 import type { BrowserTaskLeasePort } from '../browser/leases.js';
 import type { FileReadState } from './fs-state.js';
 import { ensureShareAttachmentCopy, shareAttachmentCopyPath } from '../share/materialize.js';
-import {
-  describeBotConversation,
-  filterBotReadableConversations,
-  resolveBotReadableConversation,
-} from './conversation-access.js';
+import { describeBotConversation, resolveBotReadableConversation } from './conversation-access.js';
 
 /** D105 计算机操控的工具门（orchestrator 预查通过后提供；见 ResponseToolDeps.computer）。 */
 export interface ComputerToolGate {
@@ -109,7 +106,15 @@ export interface ResponseToolDeps {
    * 缺省（精简单测）时跨对话读取一律不可用。
    */
   conversations?:
-    | Pick<ConversationsService, 'get' | 'memberBotIds' | 'listForBot' | 'accessibleByForBotRead'>
+    | Pick<
+        ConversationsService,
+        | 'get'
+        | 'memberBotIds'
+        | 'listForBot'
+        | 'listReadableForBot'
+        | 'readableConversationIdsForBot'
+        | 'accessibleByForBotRead'
+      >
     | undefined;
   attachments: AttachmentsService;
   runs: RunsService;
@@ -856,22 +861,16 @@ export async function buildResponseTools(input: {
     principalScoped: deps.principalScoped === true,
   };
   /** 本 Bot 的 run 能否读取：只看自己的；团队部署按主体过滤（当前对话保底）。 */
-  const canReadOwnRun = async (run: Run): Promise<boolean> => {
-    if (identity.botId === null || run.botId !== identity.botId) return false;
-    if (run.id === identity.runId) return true;
-    if (conversationAccess.principalScoped !== true) return true;
-    const principal = conversationAccess.principalId ?? null;
-    if (principal === null) {
-      return run.conversationId !== null && run.conversationId === identity.conversationId;
-    }
-    const ownerOf = deps.runs.principalOf?.bind(deps.runs);
-    if (ownerOf === undefined) return false;
-    try {
-      return (await ownerOf(run.id)) === principal;
-    } catch {
-      return false;
-    }
-  };
+  const canReadOwnRun = (run: Run): Promise<boolean> =>
+    canReadOwnBotRun({
+      identity,
+      run,
+      principalId: conversationAccess.principalId,
+      principalScoped: conversationAccess.principalScoped,
+      ...(deps.runs.principalOf !== undefined
+        ? { principalOf: deps.runs.principalOf.bind(deps.runs) }
+        : {}),
+    });
 
   const searchMessages: ToolDefinition<{
     query: string;
@@ -1075,6 +1074,35 @@ export async function buildResponseTools(input: {
     },
   };
 
+  /**
+   * 兼容路径（P3-3）：仅在极简测试替身缺少 listByBotReadable 时使用，语义与旧版
+   * 逐条主体过滤一致；生产 RunsService 始终走 SQL 下推。
+   */
+  const legacyScopedRunFilter = async (): Promise<Run[]> => {
+    const allRuns = await deps.runs.listByBot(identity.botId!, ['turn', 'task'], 150);
+    const kept: Run[] = [];
+    const readableCache = new Map<string, boolean>();
+    for (const run of allRuns) {
+      if (run.conversationId === null) continue;
+      if (run.conversationId === identity.conversationId) {
+        kept.push(run);
+        continue;
+      }
+      let readable = readableCache.get(run.conversationId);
+      if (readable === undefined) {
+        readable =
+          (await resolveBotReadableConversation({
+            conversationId: run.conversationId,
+            botId: identity.botId,
+            deps: conversationAccess,
+          })) !== null;
+        readableCache.set(run.conversationId, readable);
+      }
+      if (readable) kept.push(run);
+    }
+    return kept.slice(0, 50);
+  };
+
   const listMyConversations: ToolDefinition<{ limit?: number }> = {
     name: 'list_my_conversations',
     description:
@@ -1093,13 +1121,21 @@ export async function buildResponseTools(input: {
         return { ok: false, content: '没有可用的对话列表', errorCode: 'INVALID_INPUT' };
       }
       const limit = Math.max(1, Math.min(50, Math.floor(params.limit ?? 20)));
-      const all = await deps.conversations.listForBot(identity.botId, 200);
-      const readable = await filterBotReadableConversations({
-        conversations: all,
-        botId: identity.botId,
-        deps: conversationAccess,
-      });
-      const rows = readable.slice(0, limit);
+      let rows: Conversation[];
+      if (conversationAccess.principalScoped === true) {
+        // 团队部署：成员资格 + 主体可访问性在 SQL 里一次过滤后再 limit（P3-3）。
+        if (typeof deps.conversations.listReadableForBot !== 'function') {
+          return { ok: false, content: '没有可用的对话列表', errorCode: 'INVALID_INPUT' };
+        }
+        rows = await deps.conversations.listReadableForBot(
+          identity.botId,
+          conversationAccess.principalId,
+          limit,
+        );
+      } else {
+        // 桌面单用户：listForBot 已按本 Bot 成员身份过滤，无需逐条二次读取。
+        rows = await deps.conversations.listForBot(identity.botId, limit);
+      }
       if (rows.length === 0) return { ok: true, content: '没有可用的对话。' };
       const botNames = deps.renderOptions.botNames ?? new Map<string, string>();
       const lines = rows.map((conversation) => {
@@ -1131,32 +1167,46 @@ export async function buildResponseTools(input: {
       let runs: Run[];
       let showConversation = false;
       if (params.all === true) {
-        const allRuns = await deps.runs.listByBot(identity.botId, loopTypes, 150);
-        const kept: Run[] = [];
-        const readableCache = new Map<string, boolean>();
-        for (const run of allRuns) {
-          if (run.conversationId === null) continue;
-          if (conversationAccess.principalScoped !== true) {
-            kept.push(run);
-            continue;
-          }
-          if (run.conversationId === identity.conversationId) {
-            kept.push(run);
-            continue;
-          }
-          let readable = readableCache.get(run.conversationId);
-          if (readable === undefined) {
-            readable =
-              (await resolveBotReadableConversation({
-                conversationId: run.conversationId,
-                botId: identity.botId,
-                deps: conversationAccess,
-              })) !== null;
-            readableCache.set(run.conversationId, readable);
-          }
-          if (readable) kept.push(run);
+        if (conversationAccess.principalScoped !== true) {
+          const allRuns = await deps.runs.listByBot(identity.botId, loopTypes, 50);
+          runs = allRuns.filter((run) => run.conversationId !== null);
+        } else if (
+          conversationAccess.principalId === null ||
+          conversationAccess.principalId.length === 0
+        ) {
+          // 主体为空 fail-closed：只保留当前对话里的执行记录（与既有过滤口径一致）。
+          runs =
+            identity.conversationId === null
+              ? []
+              : await deps.runs.listByBotInConversation(
+                  identity.conversationId,
+                  identity.botId,
+                  loopTypes,
+                  50,
+                );
+        } else if (
+          deps.conversations !== undefined &&
+          typeof deps.conversations.readableConversationIdsForBot === 'function' &&
+          typeof deps.runs.listByBotInConversations === 'function'
+        ) {
+          // 团队部署（P3-3）：main.db 一次 SQL 取主体可访问对话 id，runs.db 按 id 集合
+          // 过滤后分页（两库分离无法跨库 JOIN；无 N+1，limit 在过滤之后）。
+          const readableIds = new Set<string>(
+            await deps.conversations.readableConversationIdsForBot(
+              identity.botId,
+              conversationAccess.principalId,
+            ),
+          );
+          if (identity.conversationId !== null) readableIds.add(identity.conversationId);
+          runs = await deps.runs.listByBotInConversations(
+            identity.botId,
+            loopTypes,
+            [...readableIds],
+            50,
+          );
+        } else {
+          runs = await legacyScopedRunFilter();
         }
-        runs = kept.slice(0, 50);
         showConversation = true;
       } else {
         const target = requested.length > 0 ? requested : identity.conversationId;
@@ -1695,6 +1745,7 @@ export async function buildResponseTools(input: {
           ...(deps.hasConversationPrincipal !== undefined
             ? { hasConversationPrincipal: deps.hasConversationPrincipal }
             : {}),
+          ...(deps.principalScoped === true ? { principalScoped: true } : {}),
         })
       : [];
 
@@ -2123,6 +2174,7 @@ export async function buildResponseTools(input: {
         redact: (text) => deps.secrets.redact(text),
         timeZone: deps.renderOptions?.timeZone,
         principalId: deps.principalId ?? null,
+        principalScoped: deps.principalScoped === true,
       }),
       ...coding.filter((tool) => TURN_FILE_TOOLS.has(tool.name)),
       ...taskTools,
@@ -2283,6 +2335,45 @@ export function emptyToolResult(): ToolResult {
  * （another member's process is private）；团队部署按运行主体过滤。
  * Result text is still capped at TOOL_OUTPUT_MAX_CHARS and wrapped as data.
  */
+/**
+ * Bot 独立主体：本 Bot 的 run 是否可读（get_run / get_run_steps /
+ * inspect_task_process 共用）。
+ *
+ * - 桌面单用户（principalScoped !== true）：只看是否本 Bot 自己的 run（可跨对话）。
+ * - 团队多成员（principalScoped === true）：运行主体为空只允许当前对话
+ *   （fail-closed）；有主体时要求 run 的 principal 一致。
+ * - 旧 / 系统 run（runs.principal_id 为 NULL）在当前对话内放行：当前 run 本身
+ *   已由宿主限定在该主体与该对话里，同对话同 Bot 的旧行不会跨成员泄漏（P3-4
+ *   复审口径）；其它对话的 NULL 主体旧行仍拒绝。
+ */
+export async function canReadOwnBotRun(input: {
+  identity: RunIdentity;
+  run: Run;
+  principalId?: string | null;
+  principalScoped?: boolean;
+  principalOf?: ((runId: string) => Promise<string | null>) | undefined;
+}): Promise<boolean> {
+  const { identity, run } = input;
+  if (identity.botId === null || run.botId !== identity.botId) return false;
+  if (run.id === identity.runId) return true;
+  if (input.principalScoped !== true) return true;
+  const sameConversation =
+    run.conversationId !== null && run.conversationId === identity.conversationId;
+  const principal =
+    input.principalId !== null && input.principalId !== undefined && input.principalId.length > 0
+      ? input.principalId
+      : null;
+  if (principal === null) return sameConversation;
+  if (input.principalOf === undefined) return false;
+  try {
+    const owner = await input.principalOf(run.id);
+    if (owner === principal) return true;
+    return owner === null && sameConversation;
+  } catch {
+    return false;
+  }
+}
+
 export function buildGetRunStepsTool(input: {
   identity: RunIdentity;
   runs: Pick<RunsService, 'get' | 'stepsFor'> & Partial<Pick<RunsService, 'principalOf'>>;
@@ -2293,20 +2384,16 @@ export function buildGetRunStepsTool(input: {
 }): ToolDefinition<{ run_id: string; from_seq?: number; limit?: number }> {
   const { identity, runs } = input;
   const readOwnRun = async (run: Run | null): Promise<boolean> => {
-    if (run === null || identity.botId === null) return false;
-    if (run.id === identity.runId) return true;
-    if (run.botId !== identity.botId) return false;
-    if (input.principalScoped !== true) return true;
-    const principal = input.principalId ?? null;
-    if (principal === null) {
-      return run.conversationId !== null && run.conversationId === identity.conversationId;
-    }
-    if (runs.principalOf === undefined) return false;
-    try {
-      return (await runs.principalOf(run.id)) === principal;
-    } catch {
-      return false;
-    }
+    if (run === null) return false;
+    return await canReadOwnBotRun({
+      identity,
+      run,
+      principalId: input.principalId ?? null,
+      principalScoped: input.principalScoped === true,
+      ...(runs.principalOf !== undefined
+        ? { principalOf: (runId: string) => runs.principalOf!(runId) }
+        : {}),
+    });
   };
   return {
     name: 'get_run_steps',
@@ -2601,6 +2688,11 @@ export function buildInspectTaskProcessTool(input: {
    * null / 缺省 = 单用户语义，不做额外过滤。
    */
   principalId?: string | null;
+  /**
+   * 团队多成员部署时为 true：主体为空 fail-closed（只允许当前对话内本 Bot
+   * 的任务），与 get_run / get_run_steps 共用同一判定。
+   */
+  principalScoped?: boolean;
 }): ToolDefinition<{ task_id: string; from_seq?: number; limit?: number }> {
   const { identity, runs } = input;
   const redact = input.redact ?? ((text: string) => text);
@@ -2648,11 +2740,20 @@ export function buildInspectTaskProcessTool(input: {
           errorCode: 'INVALID_INPUT',
         };
       }
-      if (input.principalId !== undefined && input.principalId !== null) {
-        const owner = await runs.principalOf(run.id);
-        if (owner !== input.principalId) {
-          return { ok: false, content: '任务不存在', errorCode: 'RUN_NOT_FOUND' };
-        }
+      if (
+        !(await canReadOwnBotRun({
+          identity,
+          run,
+          principalId: input.principalId ?? null,
+          principalScoped:
+            input.principalScoped === true ||
+            (input.principalId !== undefined &&
+              input.principalId !== null &&
+              input.principalId.length > 0),
+          principalOf: (runId) => runs.principalOf(runId),
+        }))
+      ) {
+        return { ok: false, content: '任务不存在', errorCode: 'RUN_NOT_FOUND' };
       }
 
       const fromSeq = params.from_seq ?? 0;
@@ -2816,6 +2917,8 @@ export function buildSubagentResearchTools(input: {
    * 最终名单过同一判定；缺省 = 不过滤（现状）。
    */
   principalId?: string | null;
+  /** 团队多成员部署（父 run 的 principalScoped）：子 run 的 get_run_steps 同口径。 */
+  principalScoped?: boolean;
   toolPolicy?: ToolPolicy;
 }): ToolDefinition[] {
   const coding = buildCodingTools(
@@ -2846,6 +2949,7 @@ export function buildSubagentResearchTools(input: {
     identity: input.identity,
     runs: input.deps.runs,
     principalId: input.principalId ?? null,
+    principalScoped: input.principalScoped === true,
   });
   const list = dropBuiltinNameConflicts(
     [...coding, runHistory, ...web, ...mcpTools, ...capabilityTools],

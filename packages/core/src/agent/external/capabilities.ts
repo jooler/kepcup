@@ -88,6 +88,7 @@ export function fitToolName(name: string, max: number): string {
 export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'search_messages',
   'get_messages_around',
+  'list_my_conversations',
   'list_my_runs',
   'get_run',
   'recall_memory',

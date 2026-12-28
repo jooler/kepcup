@@ -224,6 +224,46 @@ describe('D92 T1b WP9：项目 wiki 来源删除（removeSource）', () => {
         ),
       ),
     ).toBe(false);
+    // P3-1：自己 wiki 删除 raw 来源后同样登记 source_removed 体检（不依赖周级）。
+    const botLintJob = rawMain(stack.core.services)
+      .prepare(
+        'select type, bot_id, status, payload_json from jobs where dedupe_key = ? order by created_at desc limit 1',
+      )
+      .get(`wiki_lint:bot:${memberM}:source_removed`) as
+      { type: string; bot_id: string; status: string; payload_json: string } | undefined;
+    expect(botLintJob?.type).toBe('wiki_lint');
+    expect(botLintJob?.bot_id).toBe(memberM);
+    expect(JSON.parse(botLintJob!.payload_json)).toMatchObject({
+      owner: { kind: 'bot', id: memberM },
+      trigger: 'source_removed',
+    });
+    // P3-5：裸名之外的非法来源 id 一律 INVALID_INPUT（raw/ 前缀可剥，目录 / 反斜杠 / _assets / 绝对路径拒绝）。
+    for (const bad of [
+      'raw/_assets/x.json',
+      '_assets/x.json',
+      '/etc/passwd',
+      'raw\\x.md',
+      'raw/nested/x.md',
+    ]) {
+      await expect(
+        stack.core.services.wiki!.removeSource({
+          owner: { kind: 'bot', id: memberM },
+          sourceId: bad,
+          actor: { role: 'lead', botId: memberM },
+        }),
+      ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    }
+    // raw/ 前缀：剥掉前缀后定位 raw 原件并删除。
+    const prefixedName = '20261017-abcdef123456-prefixed.md';
+    const botRoot = wikiRoot(stack.core.services.paths, { kind: 'bot', id: memberM });
+    writeFileSync(path.join(botRoot, 'raw', prefixedName), '前缀来源', 'utf8');
+    await commitWikiTree(botRoot, 'seed prefixed source');
+    await stack.core.services.wiki!.removeSource({
+      owner: { kind: 'bot', id: memberM },
+      sourceId: `raw/${prefixedName}`,
+      actor: { role: 'lead', botId: memberM },
+    });
+    expect(existsSync(path.join(botRoot, 'raw', prefixedName))).toBe(false);
     // 不存在的来源 → NOT_FOUND。
     await expect(
       stack.core.services.wiki!.removeSource({

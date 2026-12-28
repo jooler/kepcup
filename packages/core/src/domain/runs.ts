@@ -672,6 +672,45 @@ export class RunsService {
     return rows.map(rowToRun);
   }
 
+  /**
+   * 团队多成员部署下的一页执行记录（P3-3）：由调用方先经 main.db 取出主体
+   * 可访问的对话 id（`ConversationsService.readableConversationIdsForBot`），再在
+   * runs.db 按对话 id 集合过滤并分页（两库分离，不能跨库 JOIN）；limit 在过滤
+   * 之后生效。按 500 id 分块查询并合并取全局前 limit 条。主体 / 会话为空返回 []。
+   */
+  async listByBotInConversations(
+    botId: string,
+    loopTypes: LoopType[],
+    conversationIds: readonly string[],
+    limit = 50,
+  ): Promise<Run[]> {
+    if (loopTypes.length === 0 || conversationIds.length === 0) return [];
+    const ids = [...new Set(conversationIds)];
+    const merged: Run[] = [];
+    const CHUNK_SIZE = 500;
+    for (let offset = 0; offset < ids.length; offset += CHUNK_SIZE) {
+      const chunk = ids.slice(offset, offset + CHUNK_SIZE);
+      const rows = (await this.db
+        .prepare(
+          `select * from runs
+            where bot_id = ?
+              and loop_type in (${loopTypes.map(() => '?').join(', ')})
+              and conversation_id in (${chunk.map(() => '?').join(', ')})
+            order by created_at desc, id desc
+            limit ?`,
+        )
+        .all(botId, ...loopTypes, ...chunk, limit)) as RunRow[];
+      merged.push(...rows.map(rowToRun));
+    }
+    return merged
+      .sort((left, right) =>
+        right.createdAt !== left.createdAt
+          ? right.createdAt - left.createdAt
+          : right.id.localeCompare(left.id),
+      )
+      .slice(0, limit);
+  }
+
   async listActiveByConversation(conversationId: string): Promise<Run[]> {
     const rows = (await this.db
       .prepare(

@@ -139,6 +139,104 @@ export interface ConversationsHooks {
   onUpdated?: ((conversation: Conversation) => void) | undefined;
 }
 
+/**
+ * SQL predicate for team-scoped bot conversation reads (alias default `c`):
+ * bot membership AND principal accessibility (mirrors `accessibleBy` +
+ * `accessibleByForBotRead`; see `listReadableForBot`). Returns `?` placeholders
+ * + params in order.
+ */
+export function principalScopedBotConversationWhere(
+  botId: string,
+  principalId: string,
+  alias = 'c',
+): { sql: string; params: string[] } {
+  const a = alias;
+  const sql = `(
+    (
+      (${a}.type = 'direct' and ${a}.direct_bot_id = ?)
+      or exists (
+        select 1 from conversation_members m
+         where m.conversation_id = ${a}.id and m.bot_id = ?
+      )
+    )
+    and (
+      (${a}.type = 'direct' and ${a}.owner_principal_id = ?)
+      or (
+        ${a}.type in ('dm', 'project')
+        and exists (
+          select 1 from conversation_principals p
+           where p.conversation_id = ${a}.id
+             and p.principal_id = ?
+             and p.left_at is null
+        )
+      )
+      or (
+        ${a}.type = 'card'
+        and ${a}.parent_project_id is not null
+        and exists (
+          select 1 from conversation_principals p
+           where p.conversation_id = ${a}.parent_project_id
+             and p.principal_id = ?
+             and p.left_at is null
+        )
+      )
+      or (
+        ${a}.type = 'bot_direct'
+        and (
+          (${a}.owner_principal_id is not null and ${a}.owner_principal_id = ?)
+          or (
+            ${a}.owner_principal_id is null
+            and (
+              exists (
+                select 1 from delegations d
+                join conversations s on s.id = d.from_conversation_id
+                 where d.exchange_conversation_id = ${a}.id
+                   and d.remote_direction is null
+                   and (
+                     (s.type = 'direct' and s.owner_principal_id = ?)
+                     or (
+                       s.type = 'project'
+                       and exists (
+                         select 1 from conversation_principals sp
+                          where sp.conversation_id = s.id
+                            and sp.principal_id = ?
+                            and sp.left_at is null
+                       )
+                     )
+                   )
+              )
+              or exists (
+                select 1 from delegations d
+                 where d.exchange_conversation_id = ${a}.id
+                   and d.remote_principal_id = ?
+              )
+              or (
+                ${a}.pair_key is not null
+                and substr(${a}.pair_key, -length(?)) = ?
+              )
+            )
+          )
+        )
+      )
+    )
+  )`;
+  const remoteLocalSuffix = `|remote:local:${principalId}`;
+  const params = [
+    botId,
+    botId,
+    principalId,
+    principalId,
+    principalId,
+    principalId,
+    principalId,
+    principalId,
+    principalId,
+    remoteLocalSuffix,
+    remoteLocalSuffix,
+  ];
+  return { sql, params };
+}
+
 export class ConversationsService {
   constructor(
     private readonly db: Database,
@@ -893,6 +991,54 @@ export class ConversationsService {
       )
       .all(botId, botId, limit)) as ConversationRow[];
     return await this.#hydrate(rows, db);
+  }
+
+  /**
+   * 团队多成员部署下的「本 Bot 参与且当前主体可访问」对话列表（P3-3 查询下推）：
+   * 成员资格与主体可访问性在 SQL 里一次过滤后再 `limit`，避免固定前窗截断把当前
+   * 成员自己的对话挤掉，也避免逐条 N+1 读取。主体为空 fail-closed 返回 []。
+   * 判定与 {@link accessibleBy} + {@link accessibleByForBotRead} 一致。
+   */
+  async listReadableForBot(
+    botId: string,
+    principalId: string | null | undefined,
+    limit = 200,
+    db: Database = this.db,
+  ): Promise<Conversation[]> {
+    if (principalId === null || principalId === undefined || principalId.length === 0) return [];
+    const filter = principalScopedBotConversationWhere(botId, principalId);
+    const rows = (await db
+      .prepare(
+        `select c.* from conversations c
+          where ${filter.sql}
+          order by coalesce(c.last_message_at, c.created_at) desc, c.created_at desc, c.id asc
+          limit ?`,
+      )
+      .all(...filter.params, limit)) as ConversationRow[];
+    return await this.#hydrate(rows, db);
+  }
+
+  /**
+   * 团队多成员部署下「本 Bot 参与且当前主体可访问」的对话 id 列表（P3-3）：
+   * 与 {@link listReadableForBot} 同一 SQL 判定，供跨库的 runs 查询做两步过滤
+   * （conversations 在 main.db，runs 在 runs.db，无法跨库 JOIN）。主体为空
+   * fail-closed 返回 []。
+   */
+  async readableConversationIdsForBot(
+    botId: string,
+    principalId: string | null | undefined,
+    db: Database = this.db,
+  ): Promise<string[]> {
+    if (principalId === null || principalId === undefined || principalId.length === 0) return [];
+    const filter = principalScopedBotConversationWhere(botId, principalId);
+    const rows = (await db
+      .prepare(
+        `select c.id as id from conversations c
+          where ${filter.sql}
+          order by coalesce(c.last_message_at, c.created_at) desc, c.created_at desc, c.id asc`,
+      )
+      .all(...filter.params)) as Array<{ id: string }>;
+    return rows.map((row) => row.id);
   }
 
   /**

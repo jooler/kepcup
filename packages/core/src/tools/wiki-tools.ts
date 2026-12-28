@@ -412,8 +412,8 @@ export async function buildWikiTools(input: {
     },
   };
 
-  // 白己的 wiki（任何对话）与项目组共享 wiki 都可以删来源（异步托管动作）。
-  // 项目组里默认删项目 wiki 来源；其它对话或显式 scope=mine 删白己 wiki 里的 raw 原件。
+  // 自己的 wiki（任何对话）与项目组共享 wiki 都可以删来源（异步托管动作）。
+  // 项目组里默认删项目 wiki 来源；其它对话或显式 scope=mine 删自己 wiki 里的 raw 原件。
   const wikiRemoveSource: ToolDefinition<{
     source_id: string;
     scope?: 'mine' | 'project';

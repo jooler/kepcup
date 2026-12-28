@@ -61,6 +61,7 @@ const RESPONSE_TOOL_NAMES = [
   'search_messages',
   'get_messages_around',
   'get_attachment',
+  'list_my_conversations',
   'list_my_runs',
   'get_run',
   'request_access',
@@ -150,6 +151,12 @@ describe('capability packs (buildExternalAgentTools)', () => {
     const names = tools.map((tool) => tool.name);
     for (const never of NEVER_INJECTED_TOOLS) expect(names).not.toContain(never);
     expect(names).not.toContain('save_profile');
+    // P2-4: list_my_conversations rides in the core pack and is annotated read-only.
+    expect(names).toContain('list_my_conversations');
+    expect(toolAnnotations('list_my_conversations')).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+    });
     // Claude covers web natively: not injected by default.
     expect(names).not.toContain('web_search');
     expect(names).not.toContain('understand_image');

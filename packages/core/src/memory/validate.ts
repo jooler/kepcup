@@ -13,6 +13,12 @@ export interface EvidenceMessage {
   conversationId: string;
   senderType: 'user' | 'bot' | 'system';
   status: 'normal' | 'recalled' | 'edited';
+  /**
+   * 协作 Bot 证据（P2-3）：同实例里另一个 Bot 的真实发言（非代发的用户文本、
+   * 非远端 / 外部 `<untrusted>` 包裹）。可作为 fact / preference 写入本 Bot
+   * 私有记忆的证据，但永远不能成为用户画像证据。
+   */
+  collaborationBot?: boolean;
 }
 
 export interface WriteCheckContext {
@@ -96,6 +102,21 @@ export async function hasUserEvidence(
   return false;
 }
 
+/**
+ * 协作 Bot 证据（P2-3）：同实例协作 Bot 的真实发言可以支撑本 Bot 的
+ * fact / preference 写入私有记忆，但画像仍只认用户证据。
+ */
+export async function hasCollaborationBotEvidence(
+  evidenceMessageIds: string[],
+  ctx: WriteCheckContext,
+): Promise<boolean> {
+  for (const id of evidenceMessageIds) {
+    const message = await ctx.getMessage(id);
+    if (message?.senderType === 'bot' && message.collaborationBot === true) return true;
+  }
+  return false;
+}
+
 export async function checkMemoryCandidate(
   candidate: MemoryCandidate,
   botId: string,
@@ -111,8 +132,13 @@ export async function checkMemoryCandidate(
   );
   if (base.verdict === 'drop') return base;
   if (candidate.kind === 'fact' || candidate.kind === 'preference') {
-    if (!(await hasUserEvidence(candidate.evidenceMessageIds, ctx))) {
-      return DROPPED(`${candidate.kind} memories require at least one user message as evidence`);
+    if (
+      !(await hasUserEvidence(candidate.evidenceMessageIds, ctx)) &&
+      !(await hasCollaborationBotEvidence(candidate.evidenceMessageIds, ctx))
+    ) {
+      return DROPPED(
+        `${candidate.kind} memories require at least one user message or collaborating bot message as evidence`,
+      );
     }
   }
   return WRITE;

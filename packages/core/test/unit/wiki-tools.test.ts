@@ -459,6 +459,21 @@ describe('D92 T1b WP10：scope 解析与注册（resolveWikiScope / buildWikiToo
     expect(refDescription).toContain('先 ls 列出再逐文件登记');
   });
 
+  it('wiki_remove_source scope=mine 显式指定时按自己的 wiki 登记（raw/ 前缀原样交给服务层处理）', async () => {
+    await fresh({ project: projectContext() }, MEMBER, PROJECT);
+    const res = (await toolOf('wiki_remove_source').execute({
+      source_id: 'raw/20261001-abcdef123456-doc.md',
+      scope: 'mine',
+    })) as { ok: boolean; content: string };
+    expect(res.ok).toBe(true);
+    expect(harness.wiki.removals[0]).toMatchObject({
+      owner: { kind: 'bot', id: MEMBER },
+      sourceId: 'raw/20261001-abcdef123456-doc.md',
+      actor: { role: 'lead', botId: MEMBER },
+      leadBotId: MEMBER,
+    });
+  });
+
   it('wiki_remove_source 的 ACL：成员删他人失败；负责人删他人入队；成员删自己入队', async () => {
     // 成员删他人 → 服务端快速失败 → 工具失败结果（带人话原因）。
     await fresh({

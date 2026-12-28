@@ -149,6 +149,8 @@ export interface RememberResult {
   deduped: boolean;
   /** False when validation dropped the candidate (credential, evidence…). */
   reason: string;
+  /** True when a fact/preference also produced a pending profile proposal. */
+  profileProposed?: boolean;
 }
 
 /** Default page size of `memory.snapshot` (M4.5 P3). */
@@ -751,7 +753,7 @@ export class MemoryService {
     const verdict = await checkMemoryCandidate(
       candidate,
       botId,
-      this.#checkContext(sourcePrincipalId),
+      this.#checkContext(sourcePrincipalId, botId),
     );
     if (verdict.verdict === 'drop') {
       return { ok: false, item: null, deduped: false, reason: verdict.reason };
@@ -791,8 +793,9 @@ export class MemoryService {
     // 明确要求记住，提案也会被降级为该 Bot 私有记忆（design/04：默认不进共
     // 享层；BR-P07-011 的词面初筛 + checkProfileCandidate 的既有强制）。
     // C11: the proposal lands in the writing principal's own profile domain.
+    let profileProposed = false;
     if (input.kind === 'fact' || input.kind === 'preference') {
-      await this.submitProfileProposal(
+      const proposal = await this.submitProfileProposal(
         botId,
         {
           category: input.kind === 'preference' ? 'communication' : 'basic',
@@ -805,8 +808,9 @@ export class MemoryService {
         },
         sourcePrincipalId,
       );
+      profileProposed = proposal.ok;
     }
-    return { ok: true, item, deduped: false, reason: '' };
+    return { ok: true, item, deduped: false, reason: '', profileProposed };
   }
 
   /**
@@ -848,7 +852,7 @@ export class MemoryService {
         sensitivity: candidate.sensitivity,
       },
       botId,
-      this.#checkContext(sourcePrincipalId),
+      this.#checkContext(sourcePrincipalId, botId),
     );
     if (verdict.verdict === 'drop') {
       return { ok: false, item: null, reason: verdict.reason };
@@ -1019,7 +1023,7 @@ export class MemoryService {
         sensitivity: candidate.sensitivity,
       },
       botId,
-      this.#checkContext(key),
+      this.#checkContext(key, botId),
     );
     if (verdict.verdict === 'drop') return { ok: false, reason: verdict.reason };
     if (verdict.verdict === 'private-only') {
@@ -1125,9 +1129,10 @@ export class MemoryService {
     query: string,
     kind?: MemoryKind | undefined,
     principalId?: string | null,
+    principalScoped?: boolean,
   ): Promise<RetrievedMemories> {
     const conversation = await this.#deps.conversations.get(conversationId);
-    const audience = await this.#audienceFor(conversationId, principalId);
+    const audience = await this.#audienceFor(conversationId, principalId, principalScoped === true);
     const result = await retrieveRelevant({
       store: await this.storeFor(botId),
       refreshStore: () => this.storeFor(botId),
@@ -1172,13 +1177,24 @@ export class MemoryService {
    */
   async listCommitments(
     botId: string,
-    opts?: { conversationId?: string | null; principalId?: string | null },
+    opts?: {
+      conversationId?: string | null;
+      principalId?: string | null;
+      /** 团队多成员部署：主体为空 fail-closed（不回退全量）。 */
+      principalScoped?: boolean;
+    },
   ): Promise<MemoryItem[]> {
     if (!(await this.#manager.exists(botId))) return [];
     const items = await (await await this.storeFor(botId)).commitments();
     const conversationId = opts?.conversationId ?? null;
-    if (conversationId === null) return items;
-    const audience = await this.#audienceFor(conversationId, opts?.principalId);
+    const scoped = opts?.principalScoped === true;
+    if (conversationId === null && !scoped) return items;
+    const audience =
+      conversationId !== null
+        ? await this.#audienceFor(conversationId, opts?.principalId, scoped)
+        : scoped
+          ? { principalId: '', conversationId: '', projectConversationId: null }
+          : undefined;
     if (audience === undefined) return items;
     const lookup: ProjectScopeLookup = await prefetchProjectScopes(
       projectScopeIdsOf(items),
@@ -1469,12 +1485,16 @@ export class MemoryService {
     botId: string,
     currentConversationId: string | null,
     principalId?: string | null,
+    opts?: { principalScoped?: boolean },
   ): Promise<string> {
     if (!(await this.#manager.exists(botId))) return '';
+    const scoped = opts?.principalScoped === true;
     const audience =
       currentConversationId !== null
-        ? await this.#audienceFor(currentConversationId, principalId)
-        : undefined;
+        ? await this.#audienceFor(currentConversationId, principalId, scoped)
+        : scoped
+          ? { principalId: '', conversationId: '', projectConversationId: null }
+          : undefined;
     const activeRuns = await this.#runsActive(botId);
     const lines = await buildMyState({
       botId,
@@ -1498,13 +1518,20 @@ export class MemoryService {
     queryText: string;
     /** C12: the speaking run's principal (audience derived when present). */
     principalId?: string | null;
+    /** 团队多成员部署：主体为空 fail-closed（只检索共享条目）。 */
+    principalScoped?: boolean;
     /** Optional precomputed audience override (host-provided). */
     audience?: RetrievalAudience;
   }): Promise<string> {
     if (!(await this.#manager.exists(input.botId))) return '';
     const conversation = await this.#deps.conversations.get(input.conversationId);
     const audience =
-      input.audience ?? (await this.#audienceFor(input.conversationId, input.principalId));
+      input.audience ??
+      (await this.#audienceFor(
+        input.conversationId,
+        input.principalId,
+        input.principalScoped === true,
+      ));
     const result = await retrieveRelevant({
       store: await this.storeFor(input.botId),
       refreshStore: () => this.storeFor(input.botId),
@@ -1996,24 +2023,50 @@ export class MemoryService {
    * single-user status quo (always a match). Mismatched evidence falls back to
    * 'bot' so fact/preference/profile candidates lose their user-evidence base.
    */
-  #checkContext(principalKey?: string | null): WriteCheckContext {
+  #checkContext(principalKey?: string | null, botId?: string | null): WriteCheckContext {
     const expected = principalKey !== null && principalKey !== undefined ? principalKey : null;
     return {
       getMessage: async (id) => {
         const message = await this.#deps.messages.getById(id);
-        return message === null
-          ? null
-          : {
-              id: message.id,
-              conversationId: message.conversationId,
-              // D71 / D149：委派、代发消息虽是 user 发送者，文本却是另一个 Bot
-              // 组织后交给用户的——不能作为「关于用户」的证据，按 Bot 内容对待。
-              // D87 P4 L3 组件回传同理（文字由组件代码生成，用户只是确认发送）。
-              senderType: isProxiedUserText(message)
-                ? 'bot'
-                : this.#userEvidenceSenderType(message, expected),
-              status: message.status,
-            };
+        if (message === null) return null;
+        const proxied = isProxiedUserText(message);
+        // 协作 Bot 证据（P2-3 口径）：同实例里其他 Bot 的发言（Bot 间对话、项目组
+        // 其他 Bot 发言）可以沉淀进本 Bot 自己的私有记忆；远端 / 跨实例 Bot 写入
+        // 隐藏配对会话或带 `<untrusted>` 包裹的内容不可作为记忆证据；代发 / 委派
+        // 转述的用户文本（isProxiedUserText）仍按 Bot 内容降级，不升级为用户证据。
+        let collaborationBot = false;
+        if (
+          message.senderType === 'bot' &&
+          !proxied &&
+          message.senderBotId !== null &&
+          message.senderBotId.length > 0 &&
+          message.senderBotId !== botId
+        ) {
+          const conversation = await this.#deps.conversations.get(message.conversationId);
+          const remoteConversation =
+            conversation !== null &&
+            (conversation.type === 'remote_delegation' ||
+              (conversation.pairKey ?? '').includes('|remote:'));
+          const text =
+            message.kind === 'text' &&
+            typeof message.content === 'object' &&
+            message.content !== null
+              ? ((message.content as { text?: unknown }).text ?? '')
+              : '';
+          const wrapped =
+            typeof text === 'string' && /^<untrusted>\n[\s\S]*\n<\/untrusted>$/.test(text.trim());
+          collaborationBot = !remoteConversation && !wrapped;
+        }
+        return {
+          id: message.id,
+          conversationId: message.conversationId,
+          // D71 / D149：委派、代发消息虽是 user 发送者，文本却是另一个 Bot
+          // 组织后交给用户的——不能作为「关于用户」的证据，按 Bot 内容对待。
+          // D87 P4 L3 组件回传同理（文字由组件代码生成，用户只是确认发送）。
+          senderType: proxied ? 'bot' : this.#userEvidenceSenderType(message, expected),
+          status: message.status,
+          collaborationBot,
+        };
       },
       botConversationIds: async (id) => {
         const ids = new Set<string>();
@@ -2053,13 +2106,21 @@ export class MemoryService {
   async #audienceFor(
     conversationId: string | null,
     principalId?: string | null,
+    principalScoped = false,
   ): Promise<RetrievalAudience | undefined> {
     const conversation =
       conversationId !== null
         ? ((await this.#deps.conversations.get(conversationId)) ?? null)
         : null;
     const resolved = principalId ?? conversation?.ownerPrincipalId ?? null;
-    if (resolved === null || resolved.length === 0) return undefined;
+    if (resolved === null || resolved.length === 0) {
+      // 团队多成员部署：运行主体与对话 owner 都为空时 fail-closed——只保留无
+      // 来源的共享条目（passesAudience 对 source=null 恒放行；private / project
+      // 来源条目一律过滤），单用户部署保持 undefined 的全量现状。
+      return principalScoped
+        ? { principalId: '', conversationId: conversationId ?? '', projectConversationId: null }
+        : undefined;
+    }
     return {
       principalId: resolved,
       conversationId: conversationId ?? '',

@@ -738,6 +738,102 @@ describe('memory.* bindings with a caller (C12 Bot 详情判定)', () => {
   });
 });
 
+describe('团队部署无主体运行 fail-closed（P2-2）', () => {
+  it('list_commitments / <my_state> / recall / relevant_memories 在无主体时不回退全库', async () => {
+    const stack = await start();
+    const core = stack.core;
+    const bot = await makeBot(core, '阿闭');
+    const memory = core.services.memory!;
+    const conversations = core.services.domain!.conversations;
+    const convA = (await conversations.openDirect(bot.id, { ownerPrincipalId: PR_A })).conversation;
+    const convSingle = (await conversations.openDirect(bot.id)).conversation;
+    const store = await memory.storeFor(bot.id);
+    const dueAt = Date.now() + 86_400_000;
+    await store.insert({
+      kind: 'commitment',
+      content: '共享承诺 SHARED_COMMIT_1',
+      source: 'explicit',
+      evidence: [],
+      origin: 'private',
+      confidence: 1,
+      sensitivity: 'normal',
+      dueAt,
+    });
+    await store.insert({
+      kind: 'commitment',
+      content: 'A 私有承诺 PRIVATE_COMMIT_A',
+      source: 'explicit',
+      evidence: [],
+      origin: 'private',
+      originConversationId: convA.id,
+      sourcePrincipalId: PR_A,
+      confidence: 1,
+      sensitivity: 'normal',
+      dueAt,
+    });
+    await store.insert({
+      kind: 'fact',
+      content: '共享事实 SHARED_FACT_1',
+      source: 'explicit',
+      evidence: [],
+      origin: 'private',
+      confidence: 1,
+      sensitivity: 'normal',
+    });
+    await store.insert({
+      kind: 'fact',
+      content: 'A 私有事实 PRIVATE_FACT_A',
+      source: 'explicit',
+      evidence: [],
+      origin: 'private',
+      originConversationId: convA.id,
+      sourcePrincipalId: PR_A,
+      confidence: 1,
+      sensitivity: 'normal',
+    });
+    await startRunningRun(core, bot.id, convA.id);
+
+    // 有主体：本人私有 + 共享可见。
+    const forA = await memory.listCommitments(bot.id, {
+      conversationId: convA.id,
+      principalId: PR_A,
+      principalScoped: true,
+    });
+    expect(forA.map((item) => item.content)).toEqual(
+      expect.arrayContaining(['共享承诺 SHARED_COMMIT_1', 'A 私有承诺 PRIVATE_COMMIT_A']),
+    );
+
+    // 主体为空（团队无主体的 card / bot_direct / 后台轮）：只保留无来源共享条目。
+    const noPrincipal = await memory.listCommitments(bot.id, {
+      conversationId: convSingle.id,
+      principalId: null,
+      principalScoped: true,
+    });
+    expect(noPrincipal.map((item) => item.content)).toEqual(['共享承诺 SHARED_COMMIT_1']);
+
+    const state = await memory.myStateSection(bot.id, convSingle.id, null, {
+      principalScoped: true,
+    });
+    expect(state).toContain('共享承诺 SHARED_COMMIT_1');
+    expect(state).not.toContain('PRIVATE_COMMIT_A');
+    expect(state).not.toContain('与用户的单聊');
+
+    const recalled = await memory.recall(bot.id, convSingle.id, '事实', undefined, null, true);
+    expect(recalled.items.map((item) => item.content)).toContain('共享事实 SHARED_FACT_1');
+    expect(recalled.items.map((item) => item.content)).not.toContain('A 私有事实 PRIVATE_FACT_A');
+
+    const section = await memory.relevantMemoriesSection({
+      botId: bot.id,
+      conversationId: convSingle.id,
+      queryText: '事实',
+      principalId: null,
+      principalScoped: true,
+    });
+    expect(section).toContain('共享事实 SHARED_FACT_1');
+    expect(section).not.toContain('PRIVATE_FACT_A');
+  }, 30_000);
+});
+
 /** B's direct conversation id for one bot (owner-scoped direct lookup). */
 async function convBId(core: CoreHarness, botId: string): Promise<string> {
   const conversation = (

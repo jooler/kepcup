@@ -802,6 +802,7 @@ export type OrchestratorMemoryFacade = Omit<
     botId: string,
     currentConversationId: string | null,
     principalId?: string | null,
+    opts?: { principalScoped?: boolean },
   ): Promise<string>;
   relevantMemoriesSection(input: {
     botId: string;
@@ -809,6 +810,8 @@ export type OrchestratorMemoryFacade = Omit<
     queryText: string;
     /** C12: the speaking run's principal (audience derived, owner fallback). */
     principalId?: string | null;
+    /** 团队多成员部署：主体为空 fail-closed（只检索共享条目）。 */
+    principalScoped?: boolean;
     /** Optional precomputed audience override (host-provided). */
     audience?: RetrievalAudience;
   }): Promise<string>;
@@ -6235,7 +6238,14 @@ export class Orchestrator {
             // C11 / C12：工具链路把本次运行主体带下去（检索受众、写入归属、
             // 画像桶）；单用户（无主体）= 旧行为。
             recall: (botId, conversationId, query, kind, principalId) =>
-              memoryFacade.recall(botId, conversationId, query, kind, principalId),
+              memoryFacade.recall(
+                botId,
+                conversationId,
+                query,
+                kind,
+                principalId,
+                this.#deps.principals !== undefined,
+              ),
             getUserProfile: (opts) => memoryFacade.getUserProfile(opts),
             profileCard: (principalKey) => memoryFacade.profileCard(principalKey),
             listCommitments: async (botId, opts) => memoryFacade.listCommitments(botId, opts),
@@ -6570,6 +6580,7 @@ export class Orchestrator {
                 buildSubagentResearchTools({
                   identity: subIdentity,
                   ...(runPrincipalId !== null ? { principalId: runPrincipalId } : {}),
+                  ...(this.#deps.principals !== undefined ? { principalScoped: true } : {}),
                   ...(this.#deps.toolPolicy !== undefined
                     ? { toolPolicy: this.#deps.toolPolicy }
                     : {}),
@@ -6702,6 +6713,7 @@ export class Orchestrator {
               batch.botId,
               batch.conversationId,
               runPrincipalId,
+              this.#deps.principals !== undefined ? { principalScoped: true } : undefined,
             ),
             ...(schedulesSection.length > 0 ? { schedules: schedulesSection } : {}),
             ...(workbenchSection.length > 0 ? { workbench: workbenchSection } : {}),
@@ -6718,6 +6730,7 @@ export class Orchestrator {
                 .join('\n'),
               // C12：受众由 service 从运行主体推导（owner 兜底；null = 现状全量）。
               principalId: runPrincipalId,
+              ...(this.#deps.principals !== undefined ? { principalScoped: true } : {}),
             }),
           }
         : {
