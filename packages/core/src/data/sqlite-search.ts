@@ -17,7 +17,11 @@
  * a SQLite index is one file, already scoped to its Bot or project. The
  * PostgreSQL implementation must apply them.
  */
-import { forwardedResultExcludeFilter, viewerFilter } from './message-search-filters.js';
+import {
+  forwardedResultExcludeFilter,
+  userVisibleFilter,
+  viewerFilter,
+} from './message-search-filters.js';
 import type {
   MessageSearchRow,
   MemorySearchRow,
@@ -171,16 +175,35 @@ export class SqliteSearchIndex implements SearchIndex {
   }
 
   async #searchMessages(query: SearchQuery, match: string, db: Database): Promise<SearchHit[]> {
-    if (query.conversationId === undefined) return [];
     const viewer = viewerFilter(query.viewerBotId ?? null, 'm.');
     const forwarded = forwardedResultExcludeFilter('sqlite', 'm.');
+    const visible = query.userVisibleOnly === true ? userVisibleFilter('sqlite', 'm.') : null;
+    const filters = visible === null ? [viewer, forwarded] : [viewer, forwarded, visible];
+    const filterSql = filters.map((part) => `and ${part.sql}`).join(' ');
+    const filterParams = filters.flatMap((part) => part.params);
+    if (query.conversationId !== undefined) {
+      const rows = (await db
+        .prepare(
+          'select m.id as id, m.seq as score from messages_fts f join messages m on m.id = f.message_id ' +
+            "where f.conversation_id = ? and messages_fts match ? and m.status != 'recalled' " +
+            `${filterSql} order by m.seq limit ?`,
+        )
+        .all(query.conversationId, match, ...filterParams, query.limit)) as Array<{
+        id: string;
+        score: number;
+      }>;
+      return rows.map((row) => ({ id: row.id, score: row.score }));
+    }
+    const conversationIds = query.conversationIds;
+    if (conversationIds === undefined || conversationIds.length === 0) return [];
+    const placeholders = conversationIds.map(() => '?').join(', ');
     const rows = (await db
       .prepare(
         'select m.id as id, m.seq as score from messages_fts f join messages m on m.id = f.message_id ' +
-          "where f.conversation_id = ? and messages_fts match ? and m.status != 'recalled' " +
-          `and ${viewer.sql} and ${forwarded.sql} order by m.seq limit ?`,
+          `where f.conversation_id in (${placeholders}) and messages_fts match ? and m.status != 'recalled' ` +
+          `${filterSql} order by coalesce(m.created_at, 0) desc, m.seq desc limit ?`,
       )
-      .all(query.conversationId, match, ...viewer.params, query.limit)) as Array<{
+      .all(...conversationIds, match, ...filterParams, query.limit)) as Array<{
       id: string;
       score: number;
     }>;

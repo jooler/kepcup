@@ -4,6 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import {
   AppError,
+  messagePreviewText,
   agentSettingSchema,
   settingsGetOutputSchema,
   browserProfilesListOutputSchema,
@@ -152,6 +153,8 @@ import {
   episodesStopOutputSchema,
   messagesListInputSchema,
   messagesListOutputSchema,
+  messagesSearchInputSchema,
+  messagesSearchOutputSchema,
   messagesEditInputSchema,
   messagesRecallInputSchema,
   messagesSendInputSchema,
@@ -489,6 +492,7 @@ import type { WslStatusReport } from '../sandbox/wsl/setup.js';
 import type { LimaStatusReport } from '../sandbox/lima/setup.js';
 import { localDateKey, localDateStart } from '../memory/local-date.js';
 import { addLocalDays, buildUsageStats } from '../domain/usage-stats.js';
+import { buildMessageSearchSnippet } from '../domain/message-search-snippet.js';
 import { assertAgentSelectable } from '../agent/external/catalog.js';
 import { bindAgentMethods } from './agents-bindings.js';
 import { oauthBindingChanged } from '../apps/disconnect.js';
@@ -1811,6 +1815,95 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         }),
       };
     }),
+    'messages.search': method(
+      messagesSearchInputSchema,
+      messagesSearchOutputSchema,
+      async (input) => {
+        const principalId = callerPrincipal();
+        // 可见性口径与左栏一致：可见会话（已归档不进侧栏）+ 当前用户的 Bot 配对会话；
+        // 团队部署按调用主体过滤（本人直聊 / 参与的项目组与 dm / 本人配对会话）。
+        const visible =
+          principalId !== null
+            ? await domain.conversations.listForPrincipal(principalId, { visibleOnly: true })
+            : await domain.conversations.listVisible();
+        const pairs = await domain.conversations.listPairs(principalId);
+        const conversations = new Map<string, (typeof visible)[number]>();
+        for (const conversation of [...visible, ...pairs]) {
+          if (conversation.lastSeq > 0) conversations.set(conversation.id, conversation);
+        }
+        const messages = await domain.messages.searchAcrossConversations(input.query, {
+          conversationIds: [...conversations.keys()],
+          limit: input.limit,
+        });
+        if (messages.length === 0) return { hits: [] };
+        // 仅解析命中会话与发件 Bot 的名字（项目组 / 配对会话标题与发送者文案）。
+        const botIds = new Set<string>();
+        for (const message of messages) {
+          if (message.senderType === 'bot' && message.senderBotId !== null) {
+            botIds.add(message.senderBotId);
+          }
+          const conversation = conversations.get(message.conversationId);
+          if (conversation === undefined) continue;
+          if (conversation.directBotId !== null) botIds.add(conversation.directBotId);
+          if (conversation.fromBotId !== null) botIds.add(conversation.fromBotId);
+          if (conversation.toBotId !== null) botIds.add(conversation.toBotId);
+        }
+        const botNames = new Map<string, string>();
+        await Promise.all(
+          [...botIds].map(async (id) => {
+            const bot = await domain.bots.get(id);
+            if (bot !== null) botNames.set(id, bot.name);
+          }),
+        );
+        const titleOf = (conversation: (typeof visible)[number]): string | null => {
+          switch (conversation.type) {
+            case 'project':
+              return conversation.title ?? null;
+            case 'direct':
+              return conversation.directBotId === null
+                ? null
+                : (botNames.get(conversation.directBotId) ?? null);
+            case 'bot_direct': {
+              const from =
+                conversation.fromBotId === null
+                  ? null
+                  : (botNames.get(conversation.fromBotId) ?? null);
+              const to =
+                conversation.toBotId === null ? null : (botNames.get(conversation.toBotId) ?? null);
+              return from !== null && to !== null ? `${from} ⇄ ${to}` : null;
+            }
+            default:
+              return null;
+          }
+        };
+        return {
+          hits: messages.flatMap((message) => {
+            const conversation = conversations.get(message.conversationId);
+            if (conversation === undefined) return [];
+            const senderName =
+              message.senderType === 'bot' && message.senderBotId !== null
+                ? (botNames.get(message.senderBotId) ?? null)
+                : message.senderType === 'user'
+                  ? (message.senderName ?? null)
+                  : null;
+            return [
+              {
+                messageId: message.id,
+                conversationId: message.conversationId,
+                conversationType: conversation.type,
+                conversationTitle: titleOf(conversation),
+                seq: message.seq,
+                senderType: message.senderType,
+                senderBotId: message.senderBotId,
+                senderName,
+                createdAt: message.createdAt,
+                snippet: buildMessageSearchSnippet(messagePreviewText(message) ?? '', input.query),
+              },
+            ];
+          }),
+        };
+      },
+    ),
     'messages.edit': method(messagesEditInputSchema, messagesListOutputSchema, async (input) => {
       // 62.11 C4：有调用者时透传 principalId（领域层校验「本人才能改」）。
       const principalId = callerPrincipal();

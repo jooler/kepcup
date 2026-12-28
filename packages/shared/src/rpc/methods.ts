@@ -240,6 +240,7 @@ import {
   toolEffectSchema,
   effectStatusSchema,
   conversationSchema,
+  conversationTypeSchema,
   providerInstanceSchema,
   // T8 缓存视图类型（镜像 conversation/message 的服务端形状）。
   type Conversation,
@@ -1768,6 +1769,36 @@ export const messagesSendOutputSchema = z.object({
   message: messageSchema,
   runId: z.string().nullable(),
 });
+
+/**
+ * 全局消息搜索（左栏搜索框：按关键词跨对话检索消息内容）。范围限定为调用者
+ * 可访问的会话（团队部署按主体过滤，桌面单用户为本机可见会话 + 本人配对会话），
+ * 只返回用户可见的文本消息（不含私有 task_event / 内部事件 / 已撤回 / 中途权限卡）。
+ * `snippet` 是服务端截取的纯文本命中片段，渲染层只做纯文本高亮。
+ */
+export const messagesSearchInputSchema = z.object({
+  query: z.string().trim().min(1).max(200),
+  /** 返回条数上限（默认 20，最多 50）。 */
+  limit: z.number().int().min(1).max(50).default(20),
+});
+export const messageSearchHitSchema = z.object({
+  messageId: z.string(),
+  conversationId: z.string(),
+  conversationType: conversationTypeSchema,
+  /** 所属对话展示名（direct = Bot 名，project = 项目名，bot_direct = A ⇄ B）；dm 可能为空，由渲染层解析。 */
+  conversationTitle: z.string().nullable(),
+  seq: z.number(),
+  senderType: z.enum(['user', 'bot', 'system']),
+  senderBotId: z.string().nullable(),
+  senderName: z.string().nullable(),
+  createdAt: z.number(),
+  snippet: z.string(),
+});
+export type MessageSearchHit = z.infer<typeof messageSearchHitSchema>;
+export const messagesSearchOutputSchema = z.object({
+  hits: z.array(messageSearchHitSchema),
+});
+export type MessagesSearchOutput = z.infer<typeof messagesSearchOutputSchema>;
 
 /**
  * 消息 reaction（AI 内容举报 §5.6）：只存本机 main.db，不进消息内容、不进
@@ -3939,6 +3970,7 @@ export const rpcMethodSchemas = {
   'episodes.stop': { input: episodesStopInputSchema, output: episodesStopOutputSchema },
 
   'messages.list': { input: messagesListInputSchema, output: messagesListOutputSchema },
+  'messages.search': { input: messagesSearchInputSchema, output: messagesSearchOutputSchema },
   'messages.edit': { input: messagesEditInputSchema, output: messagesListOutputSchema },
   'messages.recall': { input: messagesRecallInputSchema, output: messagesListOutputSchema },
 
@@ -5086,6 +5118,7 @@ export const APP_METHODS = [
   'projects.plugins.set',
   'projects.plugins.setConnections',
   'messages.list',
+  'messages.search',
   'messages.edit',
   'messages.recall',
   'messages.send',

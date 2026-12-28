@@ -112,10 +112,23 @@ export interface SearchQuery {
   /** Conversation message search: the conversation to search in. */
   conversationId?: string | undefined;
   /**
+   * Cross-conversation message search: restrict hits to these conversations
+   * (the caller resolves the accessible set). Used when `conversationId` is
+   * absent; ordering switches to newest first (`created_at desc, seq desc`).
+   */
+  conversationIds?: readonly string[] | undefined;
+  /**
    * Conversation message search: shared rows plus this Bot's private ones;
    * `null` = shared rows only. Same rule as the message read paths (D75).
    */
   viewerBotId?: string | null | undefined;
+  /**
+   * Conversation message search: apply the user-facing visibility filter
+   * (`userVisibleFilter`) in the index query, so internal system events /
+   * interim bubbles / ephemeral cards are excluded before `limit` applies.
+   * Bot-facing tool search keeps the default (false).
+   */
+  userVisibleOnly?: boolean | undefined;
   /** Memory search: the Bot whose memory is searched (PostgreSQL scope). */
   botId?: string | undefined;
   /** Profile search: the principal bucket (PostgreSQL scope). */
