@@ -1,7 +1,5 @@
 import {
-  botKindLabel,
   groupLeaderActionApprovalPayloadSchema,
-  parseBotKind,
   type Bot,
   type GroupLeaderActionApprovalPayload,
 } from '@kepcup/shared';
@@ -10,6 +8,7 @@ import type { CoreLogger } from '../infra/logger.js';
 import type { ApprovalsService } from '../permissions/approvals.js';
 import type { BotsService } from '../domain/bots.js';
 import { canManageGroupMemberPair } from '../domain/bots.js';
+import type { SidebarService } from '../domain/sidebar.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import type { WorkdirRuntime } from '../workdir/service.js';
 import { SSH_OPS_PLUGIN_ID } from '../ssh/fence.js';
@@ -19,11 +18,12 @@ import { announceCreatedBot, proposedBotAvatar } from './bot-creation.js';
 /**
  * 分组负责人（分组大管家）宿主侧：
  *
- * 所有跨成员写操作都先校验「发起者是该目标同组的分组负责人（Active / kind 非空 /
- * 非管家）」→ 提交 `group_leader_action` 审批卡（阻塞等用户决定，`NEVER_AUTO_DECIDED`
- * 保证永不被无人值守 / bypass 自动批准）→ 批准后在执行时**再次校验**并确定性执行：
+ * 所有跨成员写操作都先校验「发起者是该目标同分组的分组负责人（Active / 在左栏
+ * 命名分组里担任 leader / 非管家）」→ 提交 `group_leader_action` 审批卡（阻塞等
+ * 用户决定，`NEVER_AUTO_DECIDED` 保证永不被无人值守 / bypass 自动批准）→ 批准后
+ * 在执行时**再次校验**并确定性执行：
  *
- * - `create_member`：新建 active 成员，自动归入负责人当前分组（`kind`）；
+ * - `create_member`：新建 active 成员，并把新单聊归入负责人的左栏分组；
  * - `delete_member`：`lifecycle.deleteBot`（自身 / 管家 / 项目负责人 / 跨组均拒）；
  * - `set_workdir`：成员直聊 `conversations.openDirect` + `workdirs.select`（路径校验与
  *   active run 拒绝沿用 WorkdirRuntime）；
@@ -45,6 +45,8 @@ export interface GroupLeaderHostDeps {
   conversations: ConversationsService;
   workdirs: WorkdirRuntime;
   approvals: ApprovalsService;
+  /** 左栏分组（负责人挂在 `sidebar_sections.leader_bot_id`）。 */
+  sidebar: Pick<SidebarService, 'botGroup' | 'assign' | 'layout'>;
   logger: CoreLogger;
   publish: (event: string, payload: unknown) => void;
   /** 删除成员走 lifecycle（晚绑定）；缺省 = 删除操作不可用（测试夹具）。 */
@@ -65,7 +67,8 @@ export interface GroupLeaderHostDeps {
 }
 
 type Resolved =
-  { ok: true; target: Bot; actor: Bot; kind: string } | { ok: false; message: string };
+  | { ok: true; target: Bot; actor: Bot; sectionId: string; sectionName: string }
+  | { ok: false; message: string };
 
 type OwnerPrincipalResult = { ok: true; principal: string | null } | { ok: false; message: string };
 
@@ -85,16 +88,16 @@ export class GroupLeaderHost implements GroupLeaderToolFacade {
     return typeof value === 'function' ? value() : value;
   }
 
-  /** 发起者（active 分组负责人）与目标成员（同组 active、非管家、非自己、不在访谈中）。 */
+  /** 发起者（active 分组负责人）与目标成员（同分组 active、非管家、非自己、不在访谈中）。 */
   async #resolve(actorId: string | null, targetBotId: string): Promise<Resolved> {
     if (actorId === null) return fail('当前执行没有 Bot 身份');
     const actor = await this.#deps.bots.get(actorId);
     if (actor === null || actor.status !== 'active') return fail('发起操作的员工不存在或已删除');
     if (actor.setupState === 'interviewing') return fail('发起操作的员工仍在初始化访谈中');
-    if (actor.groupLeader !== true) return fail('只有分组负责人可以管理本组成员');
     if (actor.systemRole === 'butler') return fail('管家不能作为分组负责人管理成员');
-    const kind = parseBotKind(actor.kind ?? null);
-    if (kind === null) return fail('你还没有分类（分组），不能管理成员');
+    const actorGroup = await this.#deps.sidebar.botGroup(actor.id);
+    if (actorGroup.sectionName === null) return fail('你还没有分组，不能管理成员');
+    if (actorGroup.leaderBotId !== actor.id) return fail('只有分组负责人可以管理本组成员');
     if (targetBotId === actor.id) return fail('不能对自己执行这个操作');
     const target = await this.#deps.bots.get(targetBotId);
     if (target === null || target.status !== 'active')
@@ -103,25 +106,40 @@ export class GroupLeaderHost implements GroupLeaderToolFacade {
       return fail(`员工「${target.name}」仍在初始化访谈中，暂不能管理`);
     }
     if (target.systemRole === 'butler') return fail('不能操作管家');
-    if (!canManageGroupMemberPair(actor, target)) {
-      return fail(`员工「${target.name}」不在你负责的分组（${botKindLabel(kind, 'zh-CN')}）里`);
+    const targetGroup = await this.#deps.sidebar.botGroup(target.id);
+    if (!canManageGroupMemberPair(actor, target, { actor: actorGroup, target: targetGroup })) {
+      return fail(`员工「${target.name}」不在你负责的分组（${actorGroup.sectionName}）里`);
     }
-    return { ok: true, target, actor, kind };
+    return {
+      ok: true,
+      target,
+      actor,
+      sectionId: actorGroup.sectionId,
+      sectionName: actorGroup.sectionName,
+    };
   }
 
   /** 发起者自身的 active 负责人资格（create_member 用）。 */
   async #resolveActor(
     actorId: string | null,
-  ): Promise<{ ok: true; actor: Bot; kind: string } | { ok: false; message: string }> {
+  ): Promise<
+    | { ok: true; actor: Bot; sectionId: string; sectionName: string }
+    | { ok: false; message: string }
+  > {
     if (actorId === null) return fail('当前执行没有 Bot 身份');
     const actor = await this.#deps.bots.get(actorId);
     if (actor === null || actor.status !== 'active') return fail('发起操作的员工不存在或已删除');
     if (actor.setupState === 'interviewing') return fail('发起操作的员工仍在初始化访谈中');
-    if (actor.groupLeader !== true) return fail('只有分组负责人可以管理本组成员');
     if (actor.systemRole === 'butler') return fail('管家不能作为分组负责人管理成员');
-    const kind = parseBotKind(actor.kind ?? null);
-    if (kind === null) return fail('你还没有分类（分组），不能创建组内成员');
-    return { ok: true, actor, kind };
+    const actorGroup = await this.#deps.sidebar.botGroup(actor.id);
+    if (actorGroup.sectionName === null) return fail('你还没有分组，不能创建组内成员');
+    if (actorGroup.leaderBotId !== actor.id) return fail('只有分组负责人可以管理本组成员');
+    return {
+      ok: true,
+      actor,
+      sectionId: actorGroup.sectionId,
+      sectionName: actorGroup.sectionName,
+    };
   }
 
   async #buildPayload(
@@ -135,14 +153,14 @@ export class GroupLeaderHost implements GroupLeaderToolFacade {
       case 'create_member': {
         const actor = await this.#resolveActor(botId);
         if (!actor.ok) return actor;
-        const label = botKindLabel(actor.kind, 'zh-CN');
+        const label = actor.sectionName;
         const details = [
           input.bio.length > 0 ? `简介：${input.bio}` : '简介：（未填写）',
           input.expertise.length > 0 ? `擅长：${input.expertise}` : '擅长：（未填写）',
           input.responsibilities.length > 0
             ? `职责：${input.responsibilities}`
             : '职责：（未填写）',
-          `自动归入分组：${label}（${actor.kind}）`,
+          `自动归入分组：${label}`,
         ];
         return {
           ok: true,
@@ -365,28 +383,28 @@ export class GroupLeaderHost implements GroupLeaderToolFacade {
     const member = payload.newMember;
     if (member === undefined || member.name.trim().length === 0) return fail('缺少新成员名字');
     const active = await this.#deps.bots.listActive();
-    const bot = await this.#deps.bots.create(
-      {
-        identity: {
-          name: member.name.trim(),
-          bio: member.bio,
-          avatar: proposedBotAvatar(active.length),
-        },
-        role: { expertise: member.expertise, responsibilities: member.responsibilities },
+    const bot = await this.#deps.bots.create({
+      identity: {
+        name: member.name.trim(),
+        bio: member.bio,
+        avatar: proposedBotAvatar(active.length),
       },
-      { kind: actor.kind },
-    );
+      role: { expertise: member.expertise, responsibilities: member.responsibilities },
+    });
     const opened = await this.#deps.conversations.openDirect(
       bot.id,
       ownerPrincipalId !== null ? { ownerPrincipalId } : undefined,
     );
+    // 新成员的单聊归入负责人的左栏分组（不改 bot.kind 领域分类）。
+    await this.#deps.sidebar.assign(opened.conversation.id, actor.sectionId);
     announceCreatedBot(
       { publish: this.#deps.publish },
       { bot, conversation: opened.conversation, opened: opened.created },
     );
+    this.#deps.publish('sidebar.changed', { layout: await this.#deps.sidebar.layout() });
     return {
       ok: true,
-      message: `已创建成员「${bot.name}」（${bot.id}），归入分组 ${botKindLabel(actor.kind, 'zh-CN')}（${actor.kind}）。`,
+      message: `已创建成员「${bot.name}」（${bot.id}），归入分组「${actor.sectionName}」。`,
     };
   }
 

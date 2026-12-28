@@ -19,6 +19,18 @@ export const SIDEBAR_POSITION_STEP = 1024;
 /** 相邻顺序键小于该值时整表重排，避免中点塌缩。 */
 export const SIDEBAR_POSITION_MIN_GAP = 1e-3;
 
+/**
+ * 读侧归一一个分组名（跨实例名片 / 旧数据）：trim 后为空或超过上限按未分组处理。
+ */
+export function normalizeBotGroupName(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  const chars = [...trimmed];
+  if (chars.length > SIDEBAR_SECTION_NAME_MAX_CHARS) return null;
+  return chars.join('');
+}
+
 export const sidebarSectionSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1).max(SIDEBAR_SECTION_NAME_MAX_CHARS),
@@ -41,5 +53,26 @@ export const sidebarLayoutSchema = z.object({
   collapsed: z.record(z.string(), z.boolean()),
   /** 置顶的 conversationId（true = 置顶）；缺省 = 未置顶。 */
   pinned: z.record(z.string(), z.boolean()),
+  /**
+   * 分组负责人：sectionId → leaderBotId（只含命名分组；输出恒带，空 = 无负责人）。
+   * 缺省补 `{}` 容忍旧调用方（`sidebar.import` 旧数据不带该字段）。
+   */
+  leaders: z.record(z.string(), z.string().min(1)).default({}),
 });
 export type SidebarLayout = z.infer<typeof sidebarLayoutSchema>;
+
+/**
+ * 某个 Bot 的左栏分组归属（`sidebar.botGroup` 出参 / 内部查询）：
+ * sectionId 缺省为内置「未指定」；sectionName / leaderBotId 未指定或无负责人时为 null。
+ */
+export const sidebarBotGroupSchema = z.object({
+  sectionId: z.string().min(1),
+  sectionName: z.string().nullable(),
+  leaderBotId: z.string().nullable(),
+});
+export type SidebarBotGroup = z.infer<typeof sidebarBotGroupSchema>;
+
+/** 「未指定」分组的归属缺省值。 */
+export function unassignedBotGroup(): SidebarBotGroup {
+  return { sectionId: SIDEBAR_UNASSIGNED_ID, sectionName: null, leaderBotId: null };
+}

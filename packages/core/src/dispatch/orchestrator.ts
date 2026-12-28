@@ -162,6 +162,7 @@ import {
 import type { InkcopAgentInfo } from '../inkcop/client.js';
 import type { InkcopToolFacade } from '../tools/inkcop-tools.js';
 import type { BotsService } from '../domain/bots.js';
+import type { SidebarService } from '../domain/sidebar.js';
 import {
   hasValidBotProfile,
   isBotDiscoverable,
@@ -721,6 +722,8 @@ export interface OrchestratorDeps {
    * 跨实例委派缝（`CoreServicesOptions.remoteDelegation`）；缺省 = 远程不可用。
    */
   remoteDelegation?: RemoteDelegationSeam;
+  /** 左栏对话分组（分组负责人挂在 `sidebar_sections.leader_bot_id`）。 */
+  sidebar: SidebarService;
   /**
    * 分组负责人跨成员操作（删除成员 / 项目会话枚举）的 lifecycle 子集：start.ts 的
    * lifecycle 在 orchestrator 之后构造，故为晚绑定访问器；缺省 = 删除操作不可用。
@@ -1319,6 +1322,7 @@ export class Orchestrator {
       projects: deps.projects,
       approvals: deps.approvals,
       messages: deps.messages,
+      sidebar: deps.sidebar,
       logger: deps.logger,
       // D80: proposal routines are created through the schedule domain.
       ...(deps.schedule !== undefined ? { schedule: deps.schedule } : {}),
@@ -1340,6 +1344,7 @@ export class Orchestrator {
       conversations: deps.conversations,
       workdirs: deps.workdirs,
       approvals: deps.approvals,
+      sidebar: deps.sidebar,
       logger: deps.logger,
       publish: (event, payload) => deps.publish(event as never, payload as never),
       lifecycle: () => deps.lifecycle?.(),
@@ -1538,6 +1543,7 @@ export class Orchestrator {
           bots: deps.bots,
           messages: deps.messages,
           conversations: deps.conversations,
+          sidebar: deps.sidebar,
           // 62.11 C2：负责人网关提示里的人类发言人经目录出名字（62.04 §4）。
           ...(deps.principals !== undefined ? { describePrincipal: deps.principals.describe } : {}),
           leadBotId: input.leadBotId,
@@ -3614,16 +3620,22 @@ export class Orchestrator {
   async #memberCards(conversationId: string): Promise<BotCard[]> {
     const cards: BotCard[] = [];
     const leadBotId = (await this.#deps.conversations.get(conversationId))?.leadBotId ?? null;
-    for (const botId of await this.#deps.conversations.memberBotIds(conversationId)) {
+    const memberIds = await this.#deps.conversations.memberBotIds(conversationId);
+    const bots: Bot[] = [];
+    for (const botId of memberIds) {
       const bot = await this.#deps.bots.get(botId);
-      if (!bot || bot.status !== 'active') continue;
+      if (bot && bot.status === 'active') bots.push(bot);
+    }
+    const groups = await this.#deps.sidebar.botGroupsOf(bots.map((bot) => bot.id));
+    for (const bot of bots) {
+      const groupName = groups.get(bot.id)?.sectionName ?? null;
       cards.push({
         id: bot.id,
         name: bot.profile.identity.name || bot.name,
         bio: bot.bio,
         role: bot.profile.role.responsibilities,
-        kind: parseBotKind(bot.kind),
-        ...(botId === leadBotId ? { isLead: true } : {}),
+        ...(groupName !== null ? { group: groupName } : {}),
+        ...(bot.id === leadBotId ? { isLead: true } : {}),
       });
     }
     return cards;
@@ -5768,6 +5780,9 @@ export class Orchestrator {
         await settle('cancelled', null);
         return;
       }
+      // 左栏分组（独立于 bot.kind 领域分类）：本次运行 Bot 的单聊所在分组与负责人身份。
+      const botGroup = await this.#deps.sidebar.botGroup(bot.id);
+      const botIsGroupLeader = botGroup.sectionName !== null && botGroup.leaderBotId === bot.id;
 
       // 62.11 C8 / C10 / C2 主缝（全部缺省 = 现状逐字节）：本次运行主体
       // （runs.principal_id，C7）驱动宿主策略 ctx、工具策略过滤、`<user_identity>`
@@ -6370,7 +6385,7 @@ export class Orchestrator {
               isProject: conv.type === 'project',
               isButler: bot.systemRole === 'butler',
               canManageGroupMember: async (targetBotId: string) =>
-                bot.groupLeader === true &&
+                botIsGroupLeader &&
                 (await this.#deps.bots.canManageGroupMember(bot.id, targetBotId)),
               touchedUntrusted: () => untrusted.touched,
               // 外部智能体的原生工具不经宿主分类、会话跨 run 保留：整个 run 按不可信处理。
@@ -6970,7 +6985,7 @@ export class Orchestrator {
           // 管家（D70）：list_bots 人人可用，提议类工具仅管家。
           butler: { host: this.#butlerHost, isButler: bot.systemRole === 'butler' },
           // 分组负责人（分组大管家）：仅分组负责人的任务面挂分组负责人工具（确认卡阻塞）。
-          ...(bot.groupLeader === true ? { groupLeader: this.#groupLeaderHost } : {}),
+          ...(botIsGroupLeader ? { groupLeader: this.#groupLeaderHost } : {}),
           ...(inkcopFacade !== undefined ? { inkcop: inkcopFacade } : {}),
           // D90 工作台：事项 / 备忘工具（仅管家、仅对话轮；权限边界看 fromUser）。
           ...(this.#deps.workbench !== undefined
@@ -7351,7 +7366,9 @@ export class Orchestrator {
             ...(backgroundRun ? { background: true } : {}),
             language: runSettings.appLanguage,
             bot,
-            ...(bot.groupLeader === true ? { groupLeader: true } : {}),
+            ...(botIsGroupLeader && botGroup.sectionName !== null
+              ? { groupLeaderGroupName: botGroup.sectionName }
+              : {}),
             conversation: conv,
             timeZone: this.#deps.timeZone,
             now: new Date(this.#deps.clock.now()),

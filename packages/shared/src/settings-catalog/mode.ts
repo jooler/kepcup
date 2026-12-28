@@ -38,12 +38,12 @@ export interface SettingModeContext {
   tainted: boolean;
   /** 项目组会话（§5.3 第 3 条）。 */
   isProject: boolean;
-  /** 改的是别的 Bot 的配置（§5.3 第 4 条）：普通 Bot 拒绝，管家 / 同组分组负责人最多出卡。 */
+  /** 改的是别的 Bot 的配置（§5.3 第 4 条）：普通 Bot 拒绝，管家 / 同分组的分组负责人最多出卡。 */
   targetsOtherBot: boolean;
   /** 管家（D70）。 */
   isButler: boolean;
   /**
-   * 分组负责人（分组大管家）：目标 Bot 同组（同 `kind`）且可管理。仅在
+   * 分组负责人（分组大管家）：目标 Bot 与发起者同属一个左栏分组且可管理。仅在
    * `targetsOtherBot` 为真时有意义；只放宽「拒绝」那条（普通 Bot → refused），
    * 仍至少 confirm（`other-bot` 下限与 widening / user-only 不变）。
    */

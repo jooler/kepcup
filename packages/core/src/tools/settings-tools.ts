@@ -26,7 +26,7 @@ export interface SettingsToolFacade {
 }
 
 const BOT_ID_DESCRIPTION =
-  '只对「这个员工的…」类设置项有意义：默认是你自己；管家或同组分组负责人可填别的员工的 id';
+  '只对「这个员工的…」类设置项有意义：默认是你自己；管家或同分组的分组负责人可填别的员工的 id';
 
 export function buildSettingsTools(input: { settings: SettingsToolFacade }): ToolDefinition[] {
   const { settings } = input;

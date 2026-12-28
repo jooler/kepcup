@@ -44,6 +44,8 @@ describe('sidebar RPC', () => {
       'sidebar.unassign',
       'sidebar.pin',
       'sidebar.import',
+      'sidebar.setBotLeader',
+      'sidebar.botGroup',
     ]) {
       expect(methods[name]).toBeDefined();
     }

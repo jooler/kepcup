@@ -22,7 +22,7 @@
 
 决策：D70（Butler）、D71（A→B 委派；v2 消息面见 D113）。执行方案见 [todo/butler-and-delegation.md](../../todo/butler-and-delegation.md)。
 
-> **与分组负责人（分组大管家）的区别**（2026-12-28，见 [03](03-bot.md#分组负责人分组大管家)）：分组负责人是 `bot.kind` 分类内的维护角色（`bots.group_leader`），不是 `system_role`、也不是项目负责人；不能用管家工具（`propose_*` / `suggest_route` 仍仅管家），也没有任何设置 / 更换负责人的工具（负责人只能用户在右栏开关操作）。两者都可对成员的 Profile 提议修改（`propose_profile_change` 带 `bot_id` 仅允许管家或同组负责人）与用 `settings_*` 读 / 改成员级设置；分组负责人额外有本组成员的新建 / 删除 / 工作目录 / 插件工具（均 `group_leader_action` 确认卡）。
+> **与分组负责人（分组大管家）的区别**（2026-12-29 纠偏，见 [03](03-bot.md#分组负责人分组大管家)）：分组负责人是**左栏命名分组**（`sidebar_sections.leader_bot_id`）的维护角色，不是 `bot.kind` 领域分类、不是 `system_role`、也不是项目负责人；不能用管家工具（`propose_*` / `suggest_route` 仍仅管家），也没有任何设置 / 更换负责人的工具（负责人只能用户在右栏开关操作）。两者都可对成员的 Profile 提议修改（`propose_profile_change` 带 `bot_id` 仅允许管家或同分组负责人）与用 `settings_*` 读 / 改成员级设置；分组负责人额外有本分组成员的新建 / 删除 / 工作目录 / 插件工具（均 `group_leader_action` 确认卡）。
 
 相关：D4（Bot 间 `@` 触发 / 协作回合，[02-execution.md](02-execution.md)）、D48/D54（消息可见性）、D58（对话内设置 / 审批卡范式，[18-inline-setup.md](18-inline-setup.md)）、D59/D60（访谈与群创建，[19-work-path-and-group-setup.md](19-work-path-and-group-setup.md)）、D66（同 Bot `delegate_task`，[23-mcp-and-subagent.md](23-mcp-and-subagent.md)）、D67（durable journal，[24-durable-execution.md](24-durable-execution.md)）、[01-conversation.md](01-conversation.md)、[03-bot.md](03-bot.md)。
 
@@ -100,7 +100,7 @@ Onboarding / 首次进入（新用户，尚无领域 Bot）
 
 | 工具 | 作用 |
 |---|---|
-| `list_bots` | 列出用户 Bot 名片（id / name / 分类 / bio / 职责摘要），只读；与 `delegate_to_bot` 同注册范围（所有 Bot） |
+| `list_bots` | 列出用户 Bot 名片（id / name / 分组 / bio / 职责摘要），只读；与 `delegate_to_bot` 同注册范围（所有 Bot） |
 | `propose_bot` | 提议新建一个领域 Bot → 审批卡（D88 起每个 Bot 可带可选 `model`：可用模型列表里的 ref，不填 = 跟随设置默认） |
 | `propose_bots` | 提议一组（3–5 个）领域 Bot → 批量审批卡（同上可带 `model`） |
 | `propose_project` | 提议建项目组（名、目标、负责人、成员）→ 审批卡（卡上可改负责人） |
@@ -109,7 +109,7 @@ Onboarding / 首次进入（新用户，尚无领域 Bot）
 | `inspect_bot_assets` | D88：只读盘点某个 Bot 名下的资产（模型 / 连接应用 / MCP / 邮箱 / 定时任务）与可用模型列表，见 [37 §4.1](37-bot-asset-handover.md#41-inspect_bot_assets只读) |
 | `propose_handover` | D88：把 A 的资产与职责长期交给已有或新建的 B → 移交卡（`bot_handover`），用户逐项勾选确认后宿主确定性执行，见 [37 §4.2](37-bot-asset-handover.md#42-propose_handover)。P0 仅管家注册；P1 起普通 Bot 的对话轮也注册（只能交出自己的、目标只能是已有 Bot） |
 
-普通领域 Bot **默认不**暴露 `propose_*` / `suggest_route`（避免人人建队）；`delegate_to_bot` 首期：**管家与普通 Bot 默认都开，且都是单跳**。委派目标从哪来：非项目组对话的提示词里目前没有任何其他 Bot 的名单（成员名片只在项目组注入），普通 Bot 不知道 B 的 `bot_id`——所以**只读的 `list_bots` 与 `delegate_to_bot` 一起注册**给所有 Bot（返回名片：id / name / 分类 / bio / 职责摘要，不含 Profile 其它内容），不往每个 Bot 的系统提示里塞通讯录。
+普通领域 Bot **默认不**暴露 `propose_*` / `suggest_route`（避免人人建队）；`delegate_to_bot` 首期：**管家与普通 Bot 默认都开，且都是单跳**。委派目标从哪来：非项目组对话的提示词里目前没有任何其他 Bot 的名单（成员名片只在项目组注入），普通 Bot 不知道 B 的 `bot_id`——所以**只读的 `list_bots` 与 `delegate_to_bot` 一起注册**给所有 Bot（返回名片：id / name / 分组 / bio / 职责摘要，不含 Profile 其它内容），不往每个 Bot 的系统提示里塞通讯录。
 
 ### 2.4 路由策略
 
@@ -345,7 +345,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 - 可发现性统一口径（2026-12-28）：`isBotDiscoverable(bot)` = 非 `interviewing`，或 `interviewing` 但画像非空壳（`hasValidBotProfile`，与 `isSparseBotProfile` 同字段口径；对未经 zod 解析的残缺形状缺字段按空壳防御）。`list_bots`、`delegate_to_bot` / `relay_to_bot` / `message_bot` 的本地目标解析与入站校验、`propose_handover` 目标校验、项目组 @ 提及候选、`list_tasks(include_other_bots)`、`teamDelegation.localBots` 上报与团队端 `remoteDelegate` / `remoteMessage` 目标校验统一按此判定：有效 profile 的 interviewing Bot 同等可发现 / 可被委派 / 可移交 / 被上报 / 作为团队端目标；只有 interviewing 空壳占位继续隐藏 / 拒绝。访谈机制本身（setup 工具注册、`bots.interview.*`、`answerSetupQuestion` / `answerSetupPath`、访谈提示词、目录闸门）仍以 `setupState === 'interviewing'` 为准；因此被委派 / 代发 / 发消息的 interviewing Bot 执行轮仍带访谈指引提示词与 setup 工具面（无委派类工具），直到访谈结束（`docs/design/19-work-path-and-group-setup.md`）。
 - 桌面端 `list_bots` 实时拉取各已启用团队连接的可见 Bot 合并（端口 B `teamDirectory.listBots` → 主进程调 `bots.list`，服务端已按成员过滤），卡片带来源服务器名。
 - 反向发现：桌面主进程在团队连接连上（及本地 Bot 增删改 debounce 500ms）调 `team.bots.localBots.report` 上报 active 名片（≤200 个，仅公开字段含 `kind`）；团队端 `LocalBotRoster` 只存进程内存，按 `memberId + connectionId` 隔离，连接断开即删，单连接上报 1s 节流；`extraBots` 缝只按当前 run 的 `principalId` 返回该成员名册（主体为空 fail-closed），卡片 `source='本机'` / `server='local'`；同成员多连接同一 botId 去重展示一条、路由到最近上报连接。
-- 名片分类透传（2026-12-28）：`kind` 随名片贯穿全链路——本机 `list_bots` 与项目组成员名片 / lead-gate 名册直接读 `bot.kind`；团队目录 `teamDirectoryBotCardSchema` 与上报契约 `teamLocalBotCardSchema`（strictObject）均加可选 `kind`（按 `botKindSchema` trim / 1~32 字符，旧载荷不带仍合法），映射层统一 `parseBotKind` 归一；`start.ts` 上报快照、团队端 `toDirectoryCard` / `sameCard`（`kind` 变化触发 onChange）与 `createLocalBotsExtraSource`（显式映射成 core `BotCardLine`）、桌面 `team-servers.ts` 映射、`facade.ts` 映射均拷贝 `kind`。兼容旧团队端：新桌面端上报收到 `INVALID_INPUT`（旧端 strict 契约不认识 `kind`）时去掉 `kind` 重试一次并记住该服务器降级（后续直接发无 `kind` 名册，断开 / 重连后重置）。
+- 名片分组透传（2026-12-29 纠偏）：透出的是**左栏对话分组名** `group`（不是 `bot.kind`）——本机 `list_bots` 与项目组成员名片 / lead-gate 名册从 `SidebarService.botGroupsOf` 取命名分组名（未指定不带）；团队目录 `teamDirectoryBotCardSchema` 与上报契约 `teamLocalBotCardSchema`（strictObject）均带可选 `group`（trim，1~40 字符，nullable optional；旧载荷不带仍合法），映射层统一 `normalizeBotGroupName` 归一；`start.ts` 上报快照、团队端 `toDirectoryCard` / `sameCard`（`group` 变化触发 onChange）与 `createLocalBotsExtraSource`（显式映射成 core `BotCardLine`）、桌面 `team-servers.ts` 映射、`facade.ts` 映射均拷贝 `group`。兼容旧团队端：新桌面端上报收到 `INVALID_INPUT`（旧端 strict 契约不认识 `group`）时去掉 `group` 重试一次并记住该服务器降级（后续直接发无 `group` 名册，断开 / 重连后重置）。
 
 **正向链路：本地 Bot → 团队 Bot（步骤 4 / 5）**
 

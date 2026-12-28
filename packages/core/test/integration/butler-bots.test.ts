@@ -19,7 +19,6 @@ import {
   waitForRun,
   type TestStack,
 } from '@kepcup/testkit';
-import { rawMain } from '../support/raw-db.js';
 import {
   BUTLER_SETUP_FIRST_QUESTION,
   butlerSetupFirstOptions,
@@ -309,26 +308,39 @@ describe('butler interview + team proposal (D70 P2)', () => {
     expect(toolResult).not.toContain(`${bot.id} |`);
   }, 30_000);
 
-  it('list_bots 名片带分类：内置给标签+id、自定义原样、未分类显式标注', async () => {
+  it('list_bots 名片带分组：命名分组名原样、未指定显式标注', async () => {
     const stack = await start();
     const { core, llm } = stack;
     await stack.core.rpc.call('butler.ensure', {});
-    const coding = await makeBot(core, '码农');
+    const dev = await makeBot(core, '码农');
     const legal = await makeBot(core, '法务');
     const plain = await makeBot(core, '助理');
     const self = await makeBot(core, '自己');
-    const db = rawMain(core.services);
-    db.prepare('update bots set kind = ? where id = ?').run('coding', coding.id);
-    db.prepare('update bots set kind = ? where id = ?').run('法务', legal.id);
+    const devConv = await openDirect(core, dev.id);
+    const legalConv = await openDirect(core, legal.id);
+    const devSection = (await core.rpc.call('sidebar.sections.create', { name: '研发' })) as {
+      sectionId: string;
+    };
+    const legalSection = (await core.rpc.call('sidebar.sections.create', { name: '法务组' })) as {
+      sectionId: string;
+    };
+    await core.rpc.call('sidebar.assign', {
+      conversationId: devConv.id,
+      sectionId: devSection.sectionId,
+    });
+    await core.rpc.call('sidebar.assign', {
+      conversationId: legalConv.id,
+      sectionId: legalSection.sectionId,
+    });
     const conv = await openDirect(core, self.id);
     llm.script('mock-main', [step().replyToolCall('list_bots', {}), step().replyText('查到了。')]);
     await sendBatch(core, conv.id, ['通讯录里都有谁？']);
     await waitForRun(core, conv.id, 'completed');
     const requests = llm.requestsFor('mock-main');
     const toolResult = JSON.stringify(requests[1]!.body.messages);
-    expect(toolResult).toContain(`- ${coding.id} | 码农 | 分类：编程与开发（coding） |`);
-    expect(toolResult).toContain(`- ${legal.id} | 法务 | 分类：法务 |`);
-    expect(toolResult).toContain(`- ${plain.id} | 助理 | 分类：未分类 |`);
+    expect(toolResult).toContain(`- ${dev.id} | 码农 | 分组：研发 |`);
+    expect(toolResult).toContain(`- ${legal.id} | 法务 | 分组：法务组 |`);
+    expect(toolResult).toContain(`- ${plain.id} | 助理 | 分组：未指定 |`);
     expect(toolResult).not.toContain(`- ${self.id} |`);
   }, 30_000);
 

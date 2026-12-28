@@ -3,7 +3,6 @@ import {
   BUTLER_PROPOSAL_FOLLOWUP_EVENT,
   ROUTE_SUGGESTION_EVENT,
   butlerProposalPayloadSchema,
-  parseBotKind,
   type Bot,
   type ButlerProposalPayload,
   type ChatModelOption,
@@ -16,6 +15,7 @@ import type { BotsService } from '../domain/bots.js';
 import { isBotDiscoverable } from '../domain/bot-readiness.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import type { ProjectsService } from '../domain/projects.js';
+import type { SidebarService } from '../domain/sidebar.js';
 import type { MessagesService } from '../domain/messages.js';
 import type { ApprovalOutcome, ApprovalsService } from '../permissions/approvals.js';
 import type { BotCardLine, ButlerToolFacade, RouteSuggestion } from '../tools/butler-tools.js';
@@ -53,6 +53,8 @@ export interface ButlerHostDeps {
   botVisibility?: BotVisibilityHook | undefined;
   /** 额外 Bot 来源（宿主注入；如团队服务器可见 Bot）。 */
   extraBots?: ExtraBotsProvider | undefined;
+  /** 左栏对话分组（list_bots 名片的 group 字段：命名分组名，未指定省略）。 */
+  sidebar?: Pick<SidebarService, 'botGroupsOf'> | undefined;
   /** Direct-chat delivery through the setup gate (a user message in the butler's chat). */
   deliverDirect(conversationId: string, botId: string, message: Message): void | Promise<void>;
   publish: (event: string, payload: unknown) => void;
@@ -95,12 +97,17 @@ export class ButlerHost implements ButlerToolFacade {
   async listBots(selfBotId: string, principalId: string | null): Promise<BotCardLine[]> {
     const visibility = this.#deps.botVisibility;
     const cards: BotCardLine[] = [];
-    for (const bot of await this.#deps.bots.listActive()) {
+    const active = await this.#deps.bots.listActive();
+    const groups =
+      this.#deps.sidebar !== undefined
+        ? await this.#deps.sidebar.botGroupsOf(active.map((bot) => bot.id))
+        : null;
+    for (const bot of active) {
       // 结束访谈的照旧；仍在访谈中的只要已有有效 profile 也同等可发现，
       // 只隐藏尚未产出任何画像的空壳占位。
       if (bot.id === selfBotId || !isBotDiscoverable(bot)) continue;
       if (visibility !== undefined && !(await this.#visible(bot.id, principalId))) continue;
-      const kind = parseBotKind(bot.kind);
+      const groupName = groups?.get(bot.id)?.sectionName ?? null;
       cards.push({
         id: bot.id,
         name: bot.name,
@@ -108,7 +115,7 @@ export class ButlerHost implements ButlerToolFacade {
         expertise: bot.profile.role.expertise,
         responsibilities: bot.profile.role.responsibilities,
         butler: bot.systemRole === 'butler',
-        ...(kind !== null ? { kind } : {}),
+        ...(groupName !== null ? { group: groupName } : {}),
       });
     }
     const extraSource = this.#deps.extraBots;

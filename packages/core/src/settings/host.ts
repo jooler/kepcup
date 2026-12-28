@@ -119,7 +119,7 @@ export interface SettingsRunContext {
   isProject: boolean;
   isButler: boolean;
   /**
-   * 分组负责人（分组大管家）能否管理某个目标 Bot（同 `kind`、两侧 active、非管家…）：
+   * 分组负责人（分组大管家）能否管理某个目标 Bot（同属一个左栏命名分组、两侧 active、非管家…）：
    * 与 `BotsService.canManageGroupMember` 同口径。缺省 = 不能（非负责人 / 精简测试夹具）。
    */
   canManageGroupMember?: ((targetBotId: string) => boolean | Promise<boolean>) | undefined;
@@ -362,7 +362,7 @@ export class SettingsCatalogHost {
     const target = await this.#targetFor(item, ctx, botId);
     if (item.scope === 'bot' && target.botId !== ctx.identity.botId) {
       // 别的 Bot 的配置：普通 Bot 不能看（同 settings_change 的 other-bot-refused）；管家与
-      // 同组分组负责人能看的与它们能出的卡一致（脱敏后的当前值）。
+      // 同分组的分组负责人能看的与它们能出的卡一致（脱敏后的当前值）。
       const canReadOther =
         ctx.isButler ||
         (target.botId !== null &&

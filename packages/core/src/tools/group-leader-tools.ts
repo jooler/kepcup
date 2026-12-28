@@ -4,14 +4,14 @@ import type { RunIdentity, ToolDefinition, ToolResult } from '../agent/types.js'
 /**
  * 分组负责人（分组大管家）工具：
  *
- * - `create_group_member`：在负责人所在分组（同 `bot.kind`）新建成员；
+ * - `create_group_member`：在负责人所在左栏分组新建成员；
  * - `delete_group_member`：删除本组 active 成员（不能删自己 / 管家 / 项目负责人）；
  * - `set_member_workdir`：指定本组成员私聊对话的工作目录；
  * - `set_member_plugins` / `enable_member_plugin`：为本组成员整体替换 / 追加启用插件。
  *
  * 所有写操作都经校验后提交 `group_leader_action` 确认卡（阻塞等用户决定，永不自动批准），
  * 批准后由宿主确定性执行。**没有任何设置 / 更换分组负责人的工具或参数**——负责人变更
- * 只能由用户在右栏「安全与治理」开关操作；也不能改成员的分组（kind）。
+ * 只能由用户在右栏「安全与治理」开关操作；也不能改成员的分组归属。
  *
  * 仅分组负责人（任务 loop）注册：工具面前置由 orchestrator 判定。
  */
@@ -102,7 +102,7 @@ export function buildGroupLeaderTools(input: {
     description:
       '删除本分组的一个成员（仅本组 active 成员；不能删自己、管家、项目负责人），提交确认卡由用户确认后删除。删除不可恢复：先确认该成员不是任何项目组的负责人。',
     parameters: Type.Object({
-      bot_id: Type.String({ description: '要删除的成员 bot_id（用 list_bots 按分类查找）' }),
+      bot_id: Type.String({ description: '要删除的成员 bot_id（用 list_bots 按分组查找）' }),
     }),
     execute: async (params, ctx) => {
       const botId = params.bot_id.trim();

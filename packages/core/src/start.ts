@@ -39,7 +39,6 @@ import {
   teamMessageInboundOutputSchema,
   LOCAL_BOTS_FIELD_MAX_CHARS,
   LOCAL_BOTS_REPORT_MAX_BOTS,
-  parseBotKind,
   browserControlReturnedInputSchema,
   browserControlReturnedOutputSchema,
   updateCancelActiveOutputSchema,
@@ -3414,6 +3413,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       bots,
       conversations,
       projects,
+      sidebar,
       delegations,
       messages,
       attachments,
@@ -5930,24 +5930,24 @@ function createPlatformMethods(services: CoreServices): Record<string, RpcMethod
       handle: async () => {
         const botsService = services.domain?.bots;
         if (botsService === undefined) return { bots: [] };
-        const active = await botsService.listActive();
+        const active = (await botsService.listActive())
+          .filter((bot) => isBotDiscoverable(bot))
+          .slice(0, LOCAL_BOTS_REPORT_MAX_BOTS);
         const trim = (value: string): string => value.slice(0, LOCAL_BOTS_FIELD_MAX_CHARS);
+        const groups = await services.domain?.sidebar.botGroupsOf(active.map((bot) => bot.id));
         return {
-          bots: active
-            .filter((bot) => isBotDiscoverable(bot))
-            .slice(0, LOCAL_BOTS_REPORT_MAX_BOTS)
-            .map((bot) => {
-              const kind = parseBotKind(bot.kind);
-              return {
-                id: trim(bot.id),
-                name: trim(bot.name.length > 0 ? bot.name : bot.id),
-                bio: trim(bot.bio),
-                expertise: trim(bot.profile.role.expertise),
-                responsibilities: trim(bot.profile.role.responsibilities),
-                butler: bot.systemRole === 'butler',
-                ...(kind !== null ? { kind } : {}),
-              };
-            }),
+          bots: active.map((bot) => {
+            const groupName = groups?.get(bot.id)?.sectionName ?? null;
+            return {
+              id: trim(bot.id),
+              name: trim(bot.name.length > 0 ? bot.name : bot.id),
+              bio: trim(bot.bio),
+              expertise: trim(bot.profile.role.expertise),
+              responsibilities: trim(bot.profile.role.responsibilities),
+              butler: bot.systemRole === 'butler',
+              ...(groupName !== null ? { group: groupName } : {}),
+            };
+          }),
         };
       },
     },

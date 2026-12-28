@@ -1,7 +1,7 @@
 import {
   AppError,
   okOutputSchema,
-  parseBotKind,
+  normalizeBotGroupName,
   teamDirectoryCancelInputSchema,
   teamDirectoryDelegateInputSchema,
   teamDirectoryDelegateOutputSchema,
@@ -86,7 +86,7 @@ class DeferredTeamDirectoryRpc implements DeferredTeamDirectoryHostRpc {
       throw new AppError('TEAM_DIRECTORY_ERROR', '团队目录宿主返回了无效结果。');
     }
     return parsed.data.bots.map((bot) => {
-      const kind = parseBotKind(bot.kind);
+      const group = normalizeBotGroupName(bot.group);
       return {
         id: bot.id,
         name: bot.name,
@@ -94,7 +94,7 @@ class DeferredTeamDirectoryRpc implements DeferredTeamDirectoryHostRpc {
         expertise: bot.expertise,
         responsibilities: bot.responsibilities,
         butler: bot.butler,
-        ...(kind !== null ? { kind } : {}),
+        ...(group !== null ? { group } : {}),
         source: bot.source,
         server: bot.server,
       };

@@ -372,13 +372,6 @@ export const botSchema = z.object({
   setupState: z.literal('interviewing').nullable().optional(),
   /** 系统角色（D70）：'butler' = 管家（唯一、置顶、不可删）；null/缺省 = 普通 Bot。 */
   systemRole: botSystemRoleSchema.nullable().optional(),
-  /**
-   * 分组负责人（分组大管家）：该 Bot 是其 `kind` 分类（分组）的负责人。
-   * 一个分组（kind）至多一个 active 负责人（`bots_one_active_group_leader` 兜底）；
-   * 缺省 / 旧行 = false（未开启）。变更只能由用户在右栏「安全与授权」开关操作，
-   * Bot 侧没有任何设置或更换负责人的工具。
-   */
-  groupLeader: z.boolean().optional(),
 });
 export type Bot = z.infer<typeof botSchema>;
 
@@ -424,8 +417,8 @@ export interface BotCard {
   name: string;
   bio: string;
   role: string;
-  /** Bot 分类（domain/bot-kind.ts）；null / 缺省 = 未分类。 */
-  kind?: string | null;
+  /** 左栏分组名（`sidebar_sections.name`）；null / 缺省 = 未指定（没有命名分组）。 */
+  group?: string | null;
   /** D92 T1a: true on the project lead's card inside a project conversation. */
   isLead?: boolean;
 }

@@ -13,18 +13,22 @@ import {
   normalizeBotKind,
   parseBotKind,
   newId,
+  SIDEBAR_UNASSIGNED_ID,
   type Bot,
   type BotAvatarMask,
   type BotAccentColor,
   type BotProfile,
   type BotSystemRole,
   type CapabilityEntryRef,
+  type SidebarBotGroup,
+  unassignedBotGroup,
 } from '@kepcup/shared';
 import type { Database } from '../data/types.js';
 import { isUniqueViolation } from '../data/sql-errors.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import type { PluginDirectory } from './projects.js';
+import { queryBotGroups } from './sidebar.js';
 
 /** 对话式新建（setup interview）期间 bots.setup_state 的唯一取值。 */
 export const BOT_SETUP_INTERVIEWING = 'interviewing';
@@ -58,10 +62,6 @@ interface BotRow {
   kind?: string | null;
   setup_state: string | null;
   system_role: string | null;
-  /**
-   * 0099 新增列（分组负责人）。可选：旧库 `select *` 可能出现缺列，读侧按 0 兜底。
-   */
-  group_leader?: number | null;
   created_at: number;
   updated_at: number;
   deleted_at: number | null;
@@ -152,7 +152,6 @@ function rowToBot(row: BotRow): Bot {
     kind,
     setupState: row.setup_state === BOT_SETUP_INTERVIEWING ? BOT_SETUP_INTERVIEWING : null,
     systemRole: row.system_role === 'butler' ? 'butler' : null,
-    groupLeader: row.group_leader === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -160,23 +159,26 @@ function rowToBot(row: BotRow): Bot {
 
 /**
  * 分组负责人能否管理目标成员（纯规则，不读库）：
- * - 负责人本人 active、`groupLeader === true`、不是管家、kind 非空、不在初始化访谈中；
- * - 目标 active、不是管家、不是负责人自己、不在初始化访谈中、kind 与负责人相同。
- * 跨组 / 未分类 / 已删除 / 自己 / 管家 / 访谈中一律无权限。
+ * - 负责人本人 active、是其所在命名分组的 leader、不是管家、不在初始化访谈中；
+ * - 目标 active、不是管家、不是负责人自己、不在初始化访谈中、单聊就在同一分组。
+ * 跨组 / 未指定 / 已删除 / 自己 / 管家 / 访谈中一律无权限。
  */
-export function canManageGroupMemberPair(actor: Bot, target: Bot): boolean {
+export function canManageGroupMemberPair(
+  actor: Bot,
+  target: Bot,
+  groups: { actor: SidebarBotGroup; target: SidebarBotGroup },
+): boolean {
   if (actor.id === target.id) return false;
   if (actor.status !== 'active' || target.status !== 'active') return false;
   if (actor.setupState === BOT_SETUP_INTERVIEWING || target.setupState === BOT_SETUP_INTERVIEWING) {
     return false;
   }
-  if (actor.groupLeader !== true) return false;
-  if (actor.systemRole === 'butler') return false;
-  const kind = parseBotKind(actor.kind ?? null);
-  if (kind === null) return false;
-  if (target.systemRole === 'butler') return false;
-  const targetKind = parseBotKind(target.kind ?? null);
-  return targetKind !== null && targetKind === kind;
+  if (actor.systemRole === 'butler' || target.systemRole === 'butler') return false;
+  if (groups.actor.sectionId === SIDEBAR_UNASSIGNED_ID || groups.actor.sectionName === null) {
+    return false;
+  }
+  if (groups.actor.leaderBotId !== actor.id) return false;
+  return groups.target.sectionId === groups.actor.sectionId && groups.target.sectionName !== null;
 }
 
 /** `app_connection_ids` 校验所需的连接目录（`AppConnectionStore` 的子集）。 */
@@ -582,117 +584,19 @@ export class BotsService {
   }
 
   /**
-   * 分组负责人能否管理目标成员（纯规则，不读库，便于单测与复用）：
-   * - 负责人本人 active、`groupLeader === true`、不是管家、kind 非空、不在初始化访谈中；
-   * - 目标 active、不是管家、不是负责人自己、不在初始化访谈中、kind 与负责人相同。
-   * （读库版本见 {@link BotsService.canManageGroupMember}。）
+   * 分组负责人能否管理目标成员：从库里读两行 + 两人单聊所在的左栏分组
+   * （负责人挂在 `sidebar_sections.leader_bot_id`）。躺下 / 跨组 / 未指定均无权限。
    */
-  static canManage(actor: Bot, target: Bot): boolean {
-    return canManageGroupMemberPair(actor, target);
-  }
-
-  /** 同 `canManageGroupMemberPair`，从库里读两行。躺下 / 跨组 / 不可见均无权限。 */
   async canManageGroupMember(actorId: string, targetId: string): Promise<boolean> {
     if (actorId === targetId) return false;
     const [actor, target] = await Promise.all([this.get(actorId), this.get(targetId)]);
     if (actor === null || target === null) return false;
-    return canManageGroupMemberPair(actor, target);
-  }
-
-  /**
-   * 设置 / 取消分组负责人（`bots.group_leader`）：一个分组（`kind`）至多一个 active 负责人。
-   * - 开启：要求 active、kind 非空、不是管家；事务内清除同组旧负责人（返回被替换者），
-   *   再置新负责人（`bots_one_active_group_leader` 唯一索引是并发后盾）。
-   * - 关闭：只清除该 Bot 自己的标记。
-   */
-  async setGroupLeader(id: string, enabled: boolean): Promise<{ bot: Bot; replaced: Bot[] }> {
-    const existing = await this.getOrThrow(id);
-    if (existing.status !== 'active') {
-      throw new AppError('CONVERSATION_READ_ONLY', `员工 ${id} 已删除`);
-    }
-    const now = this.clock.now();
-    if (!enabled) {
-      if (existing.groupLeader === true) {
-        await this.db
-          .prepare('update bots set group_leader = 0, updated_at = ? where id = ?')
-          .run(now, id);
-      }
-      return { bot: await this.getOrThrow(id), replaced: [] };
-    }
-    if (existing.systemRole === 'butler') {
-      throw new AppError('INVALID_INPUT', '管家不能设为分组负责人');
-    }
-    if (existing.setupState === BOT_SETUP_INTERVIEWING) {
-      throw new AppError('INVALID_INPUT', '访谈尚未完成的员工不能设为分组负责人');
-    }
-    const kind = parseBotKind(existing.kind ?? null);
-    if (kind === null) {
-      throw new AppError('INVALID_INPUT', '未分类的员工不能设为分组负责人，请先设置分类');
-    }
-    if (existing.groupLeader === true) {
-      return { bot: existing, replaced: [] };
-    }
-    let replacedIds: string[] = [];
-    try {
-      await this.db.transaction(async (tx) => {
-        const others = (await tx
-          .prepare(
-            "select id from bots where group_leader = 1 and status = 'active' and kind = ? and id <> ?",
-          )
-          .all(kind, id)) as Array<{ id: string }>;
-        replacedIds = others.map((row) => row.id);
-        if (replacedIds.length > 0) {
-          await tx
-            .prepare(
-              "update bots set group_leader = 0, updated_at = ? where group_leader = 1 and status = 'active' and kind = ? and id <> ?",
-            )
-            .run(now, kind, id);
-        }
-        await tx
-          .prepare('update bots set group_leader = 1, updated_at = ? where id = ?')
-          .run(now, id);
-      });
-    } catch (error) {
-      if (isUniqueViolation(error, this.db.dialect)) {
-        throw new AppError('ALREADY_EXISTS', '该分组已有负责人，请重试');
-      }
-      throw error;
-    }
-    const replaced: Bot[] = [];
-    for (const replacedId of replacedIds) {
-      const bot = await this.get(replacedId);
-      if (bot !== null) replaced.push(bot);
-    }
-    return { bot: await this.getOrThrow(id), replaced };
-  }
-
-  /**
-   * 用户侧设置 / 清除 Bot 分类（`bots.kind.set`）。`rawKind` 为 null / 空白 = 未分类；
-   * 其余按 `normalizeBotKind` 归一（内置 id 大小写 / 标签映射到稳定 id）并校验长度。
-   * 若该 Bot 是分组负责人，改分类会同时清除其负责人标记（它不再属于原来的分组）。
-   */
-  async setKind(id: string, rawKind: string | null): Promise<Bot> {
-    const existing = await this.getOrThrow(id);
-    if (existing.status !== 'active') {
-      throw new AppError('CONVERSATION_READ_ONLY', `员工 ${id} 已删除`);
-    }
-    let kind: string | null = null;
-    if (rawKind !== null) {
-      const trimmed = rawKind.trim();
-      if (trimmed.length > 0) {
-        const parsed = botKindSchema.safeParse(normalizeBotKind(trimmed));
-        if (!parsed.success) {
-          throw new AppError('INVALID_INPUT', parsed.error.issues[0]?.message ?? '分类不合法');
-        }
-        kind = parsed.data;
-      }
-    }
-    const changedKind = (parseBotKind(existing.kind ?? null) ?? null) !== kind;
-    const clearLeader = existing.groupLeader === true && changedKind ? ', group_leader = 0' : '';
-    await this.db
-      .prepare(`update bots set kind = ?, updated_at = ?${clearLeader} where id = ?`)
-      .run(kind, this.clock.now(), id);
-    return await this.getOrThrow(id);
+    if (actor.status !== 'active' || target.status !== 'active') return false;
+    const groups = await queryBotGroups(this.db, [actorId, targetId]);
+    return canManageGroupMemberPair(actor, target, {
+      actor: groups.get(actorId) ?? unassignedBotGroup(),
+      target: groups.get(targetId) ?? unassignedBotGroup(),
+    });
   }
 
   /**
@@ -919,7 +823,12 @@ export class BotsService {
     const now = this.clock.now();
     await this.db
       .prepare(
-        "update bots set name = '', avatar = NULL, avatar_mask = NULL, avatar_padding = NULL, accent_color = NULL, bio = '', profile_json = '{}', kind = NULL, group_leader = 0, status = 'deleted', setup_state = NULL, updated_at = ?, deleted_at = ? where id = ?",
+        'update sidebar_sections set leader_bot_id = null, updated_at = ? where leader_bot_id = ?',
+      )
+      .run(now, id);
+    await this.db
+      .prepare(
+        "update bots set name = '', avatar = NULL, avatar_mask = NULL, avatar_padding = NULL, accent_color = NULL, bio = '', profile_json = '{}', kind = NULL, status = 'deleted', setup_state = NULL, updated_at = ?, deleted_at = ? where id = ?",
       )
       .run(now, now, id);
   }

@@ -76,23 +76,27 @@ runtime:     { model, light_model, network_policy, budget,
 - 顶层字段（0059），与 Profile、`system_role` 都不是同一层：初始化访谈中由 LLM 根据用户回答通过 `save_profile` 的 `kind` 参数设置。
 - 内置分类是稳定 id（`shared/domain/bot-kind.ts`）：`coding`（编程与开发）、`writing`、`data`、`marketing`、`research`、`design`、`operations`、`life`、`general`；内置都不合适时允许一个自定义短分类（如「法务」「招聘」）。
 - `NULL` = 未分类（旧数据、管家提议等非访谈路径；模板导入保留模板带来的 `kind`，旧模板缺项仍为 `NULL`）。消费方优先看 `kind`，未分类时回退画像关键词（例如 `<coding_rules>` 的注入判断）。
-- 名片透出（2026-12-28）：`list_bots`、项目组成员名片（`<conversation_info>` 成员名片与 lead-gate 成员名册）、跨实例团队目录（`teamDirectoryBotCardSchema`）与本机名册上报（`teamLocalBotCardSchema`，`kind` 可选以兼容旧载荷）都带 `kind`；跨实例契约按 `botKindSchema` 归一（trim / 1~32 字符），映射层统一 `parseBotKind`。`list_bots` 对每行输出 `分类：标签（id）`（内置）/ 原样（自定义）/ `未分类`；成员名片与名册仅在非空时拼 `；分类：…`。兼容旧团队端：桌面端名册上报遇 `INVALID_INPUT` 时去 `kind` 重试一次并记住降级（重连后重置）。
-- 访谈结束后模型不再改 `kind`；删除 Bot 时清空。
-- 用户侧编辑：右栏「配置 → 详情 → 安全与授权」的「所属分类（分组）」行（下拉内置 `BOT_KIND_PRESETS` + 自定义），调用 `bots.kind.set`；改分类会同时清除该 Bot 的分组负责人标记（若它原本是该分组负责人）。
+- `bot.kind` 是**领域分类**（用于提示词 / 能力判断，`<identity>` 里写「领域分类」），与**左栏对话分组**（`sidebar_sections`，见下）是两套独立概念，不互相读写；`list_bots` / 成员名片 / 团队目录透出的不是 `kind`，而是左栏分组（`group`）。
+- 访谈结束后模型不再改 `kind`；删除 Bot 时清空。用户侧不提供 `kind` 编辑入口（此前误加的 `bots.kind.set` 与右栏分类编辑行已移除）。
 
 ### 分组负责人（分组大管家）
 
-- **分组** = `bot.kind`（`NULL` = 未分类，不是侧栏分组 / 团队端 `member_groups`）。每个分组至多一个 active 负责人（`bots.group_leader`，0099，`bots_one_active_group_leader` 部分唯一索引按 `kind` 唯一）。
-- 设置入口：用户右键 Bot 详情 →「配置 → 详情 → 安全与授权」的「设为分组负责人」开关（`bots.setGroupLeader`）；开启要求 `kind` 非空、非管家、不在初始化访谈中；同组已有负责人时直接替换（返回 `replaced`，新旧负责人都广播 `bot.updated`）。负责人徽标在左栏头像右上角（`group-leader-badge`；与待确认权限卡同屏时让到其左侧）。团队端 RPC 显式 deny（一期仅桌面单用户）。
-- 职责：负责本分组的维护工作。对同分组成员（同 `kind`、active、非管家、非自己、均不在初始化访谈中）：
-  - 修改 Profile：`propose_profile_change` 支持可选 `bot_id`（仍走 `profile_change` 审批卡；负责人 / 管家可用，其他人传 `bot_id` 被拒）；
-  - 设置类设置：`settings_read` / `settings_change` 带 `bot_id` 指向成员（同组负责人与管家同样放行；仍至少 confirm，放宽 / user-only 项不放开）；
+- **分组 = 左栏对话分组**（`sidebar_sections` / `conversation_sidebar`，design/12「对话分组」），**不是** `bot.kind`（领域分类）、也不是团队端 `member_groups`。旧实现误按 `bot.kind` 做，2026-12-29 整体纠偏并从旧迁移移除 `bots.group_leader` / `bots_one_active_group_leader`。
+- **Bot 所在分组** = 它与用户的单聊（`conversations.type='direct' AND direct_bot_id=bot.id AND read_only=0 AND owner_principal_id IS NULL`）在 `conversation_sidebar.section_id`；无行或 `unassigned` → 「未指定」。其他会话拖进分组不改变 Bot 归属。
+- **数据**：`sidebar_sections.leader_bot_id`（可空；main 0099）+ 部分唯一索引 `sidebar_sections_leader`（`leader_bot_id IS NOT NULL`，一个 Bot 至多负责一组）。只有命名分组（`id != 'unassigned'`）可设负责人；一个命名分组至多一个负责人，指定新人即替换旧人（同事务 UPDATE，返回 `replacedBotId`）。
+- **设置入口**：右栏「配置 → 详情 → 安全与授权」的「设为分组负责人」开关 → `sidebar.setBotLeader({botId, enabled}) → {layout, replacedBotId?}`（本机 RPC，不进 `APP_METHODS`；`sidebar.botGroup({botId})` 查归属）。开启要求：Bot 是 active、非管家、不在初始化访谈中、其单聊就在一个命名分组里；未指定 / 管家 / 访谈中 / 已删除 / 不存在的 Bot 拒绝并给中文原因。负责人徽标在左栏头像右上角（`group-leader-badge`；与待确认权限卡同屏时让到其左侧），渲染层读 `sidebar_layout.leaders`（sectionId → botId）或 `sidebar.botGroup`。
+- **清理规则**：`sidebar.assign` / `sidebar.unassign` 把负责人的单聊移出所在分组 → 清旧分组 `leader_bot_id`（不跟组跳，也不会自动成为新组负责人）；删除该 Bot（`BotsService.markDeleted`）或删除其与用户的单聊（`Lifecycle.deleteConversation`）同样清掉；删除分组删行即可；归档会话保留负责人。
+- **职责**：负责本分组（左栏命名分组）的维护工作。对**同一分组的成员**（两人单聊在同一命名分组、两侧 active、非管家、非自己、均不在初始化访谈中）：
+  - 修改 Profile：`propose_profile_change` 支持可选 `bot_id`（仍走 `profile_change` 审批卡；同分组负责人 / 管家可用，其他人传 `bot_id` 被拒）；
+  - 设置类设置：`settings_read` / `settings_change` 带 `bot_id` 指向成员（同分组负责人与管家同样放行；仍至少 confirm，放宽 / user-only 项不放开）；
   - 指定工作目录：`set_member_workdir`（任务面；成员有进行中任务时失败）；
   - 启用 / 调整插件：`set_member_plugins` / `enable_member_plugin`（仅已安装插件）；
-  - 新建本组成员：`create_group_member`（自动归入负责人当前分组）；删除本组成员：`delete_group_member`（不能删自己 / 管家 / 项目负责人）。
+  - 新建本组成员：`create_group_member`（新建成员不改 `kind`，其单聊自动归入负责人所在分组）；删除本组成员：`delete_group_member`（不能删自己 / 管家 / 项目负责人）。
   - 确认方式按操作类型分：组员管理（建 / 删成员、指定工作目录、改插件）提交 `group_leader_action` 确认卡（阻塞等待用户决定；`NEVER_AUTO_DECIDED`，永不被无人值守 / 自动档批准），批准后由宿主确定性执行；改 Profile 走 `profile_change` 审批卡（任务里阻塞、对话轮非阻塞，同样 `NEVER_AUTO_DECIDED`；提交前先按目标校验权限，跨成员载荷带目标 `botId` / `botName`，卡片与上下文行显示目标成员）；设置类走设置目录的设置卡（非阻塞，跨 Bot 至少 confirm）。`group_leader_action` 工具面只在分组负责人的**任务** loop 注册；后台任务面不注册这五个工具。
-- 边界：负责人**不能**指定 / 更换分组负责人（没有任何相关工具或参数）；不能修改成员的分组（`kind`）；不能跨组；不能创建 / 删除管家；不能删除项目负责人；不能创建管家。负责人身份只能由用户在右栏开关操作。
-- 提示词：`<group_leader_rules>`（按 `bot.kind` 注入，非管家，访谈期间不注入）；与 `<project_lead_rules>` 的「不能改其他员工的设置」冲突以 `<group_leader_rules>` 为准。
+- **边界**：负责人**不能**指定 / 更换分组负责人（没有任何相关工具或参数）；不能修改成员的分组归属；不能跨组；不能创建 / 删除管家；不能删除项目负责人。负责人身份只能由用户在右栏开关操作。
+- **分组透出（名片）**：`list_bots`、项目组成员名片（`<conversation_info>` 成员名片与 lead-gate 成员名册）、跨实例团队目录（`teamDirectoryBotCardSchema.group`，nullable optional，trim 1~40）与本机名册上报（`teamLocalBotCardSchema.group`，optional strict 兼容旧客户端）都带左栏分组名 `group`；未指定不带（团队契约可 null）。`list_bots` 每行输出 `分组：{名|未指定}`；成员名片 / lead-gate 名册仅在命名分组时拼 `；分组：…`。兼容旧团队端：桌面端名册上报遇 `INVALID_INPUT` 时去掉 `group` 重试一次并记住降级（重连后重置）。
+- **提示词**：`<group_leader_rules>` 按负责人所在左栏分组名注入（非管家，访谈期间不注入）；与 `<project_lead_rules>` 的「不能改其他员工的设置」冲突以 `<group_leader_rules>` 为准。
+- 本机 `sidebar.*` 写入（含 `setBotLeader` / 内部清理）广播 `sidebar.changed`（`{ layout }`，完整投影）。
 
 ### 删除 Bot 时的数据处理
 

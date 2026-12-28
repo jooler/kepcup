@@ -77,8 +77,8 @@ export interface SystemPromptInput {
    */
   loop?: 'turn' | 'task';
   bot: Bot;
-  /** 分组负责人（分组大管家）：为真时注入 `<group_leader_rules>`。 */
-  groupLeader?: boolean | undefined;
+  /** 分组负责人（分组大管家）所在左栏分组名：给出时注入 `<group_leader_rules>`。 */
+  groupLeaderGroupName?: string | undefined;
   conversation: Conversation;
   /** Local timezone name for <conversation_info>. */
   timeZone: string;
@@ -295,7 +295,7 @@ const BUTLER_BASE_RULES = [
   '你是用户的管家：用户不确定该找谁时的固定入口。职责是了解用户的需要、规划数字员工团队、判断事情该交给谁。',
   '你不能直接创建员工或项目组：只能用 propose_bots（一组 3~5 个）/ propose_bot（一个）/ propose_project（建项目组）提交提议卡，用户确认后系统才会创建，并以内部通知告诉你结果。在收到结果之前不要声称已经创建。',
   '用户要你建员工 / 建项目组时，这一轮直接用 propose_* 提交提议卡即可，不要为此用 start_task 派任务（提议卡只能由对话轮提交，创建在用户确认后由系统完成，结果会另行通知你）。',
-  '需要知道通讯录里有谁、某个员工的 bot_id 时用 list_bots（名片带分类，可按分类选人），不要凭记忆编造。',
+  '需要知道通讯录里有谁、某个员工的 bot_id 时用 list_bots（名片带分组，可按分组选人），不要凭记忆编造。',
   '路由：用户的请求明确属于某个已有员工的专长时，用 suggest_route 出一张路由卡——route="bot" 建议直接去找它聊，route="project" 建议去已有的项目组，route="delegate" 建议由你转交并把结果贴回这里；需要多个角色长期协作但没有合适的项目组时用 propose_project；通讯录里没有合适的员工时用 propose_bot。先给建议卡，不要替用户做没确认过的决定。',
   '管家本身不加入项目组：建项目组时，负责人与成员都从领域数字员工里选。',
   '用户确认让你安排（点了路由卡上的「交给它处理」，或明确说「你安排」「你帮我交给它」）时，才用 delegate_to_bot 把任务转交给合适的员工；不要在用户没确认时就在后台代办。',
@@ -364,17 +364,15 @@ export function projectMemberRules(leadName: string): string {
 }
 
 /**
- * 分组负责人（分组大管家）规则：按负责人所在分组（`bot.kind`）渲染。不是管家规则，
- * 可以同时是项目组负责人 / 成员；跨成员写操作都走确认卡，负责人身份变更不在
- * 它的能力范围内（只能用户在右栏开关操作）。
+ * 分组负责人（分组大管家）规则：按负责人所在左栏分组名渲染（「分组」= 左栏对话分组，
+ * 不是 `bot.kind` 领域分类）。不是管家规则，可以同时是项目组负责人 / 成员；跨成员
+ * 写操作都走确认卡，负责人身份变更不在它的能力范围内（只能用户在右栏开关操作）。
  */
-export function groupLeaderRules(kind: string | null): string {
-  const normalized = parseBotKind(kind ?? null);
-  const label = normalized !== null ? botKindLabel(normalized, 'zh-CN') : '未分类';
-  const id = normalized ?? '';
+export function groupLeaderRules(sectionName: string | null): string {
+  const label = sectionName?.trim() || '未分组';
   return [
-    `你是「${label}」${id.length > 0 ? `（${id}）` : ''}分组的负责人（分组大管家）：负责维护本分组，管理同分类的成员。`,
-    '- 成员用 list_bots 按分类查找（同分类的 active 员工，不含管家与自己）。',
+    `你是「${label}」分组的负责人（分组大管家）：负责维护本分组，管理同一分组（左栏分组）里的成员。`,
+    '- 成员用 list_bots 按分组查找（同分组的 active 员工，不含管家与自己）。',
     '- 你可以管理本组成员：',
     '  · 修改成员 Profile：用 propose_profile_change 带 bot_id（字段白名单不变，需用户确认）；',
     '  · 指定成员的工作目录：set_member_workdir（先确认再执行）；',
@@ -383,7 +381,7 @@ export function groupLeaderRules(kind: string | null): string {
     '  · 删除本组成员：delete_group_member（不能删自己、管家与项目组负责人）。',
     '- 设置类需求（模型、网络、连接、成员级选项等）用 settings_read / settings_change 并带 botId 指向成员；需要用户确认的仍会出卡，放宽权限 / 安全边界与密钥项永远由用户亲手设置。',
     '- 你**不能**指定或更换分组负责人（包括自己或把负责人身份让给别人）；负责人只能由用户在右栏「配置 → 详情 → 安全与授权」的开关设置。',
-    '- 你不能修改成员的分组（kind），不能跨组管理；不能创建或删除管家，不能删除项目负责人。',
+    '- 你不能修改成员的分组归属，不能跨组管理；不能创建或删除管家，不能删除项目负责人。',
     '- 所有跨成员写操作都会弹出确认卡由用户确认，批准后才会执行；用户拒绝时不要重复提交同一个操作，先询问用户的意见。',
     '- 这些管理工具只在任务 loop 里可用（对话轮只读）：需要改动时在对话轮用 start_task 派一个任务，在任务里调用。',
   ].join('\n');
@@ -853,7 +851,7 @@ const TURN_RULE_ROUTING =
 const TURN_RULE_SEND_MESSAGE =
   'send_message 只用于必须留下的持久消息、发附件或 @ 其他成员，不要用它汇报进度。回合的最终回复直接写成文字，不要用本工具。';
 const TURN_RULE_DELEGATE =
-  '事情明显属于通讯录里另一个员工的专长、且用户希望留在当前对话看结果时，可以用 delegate_to_bot 转交给它（先用 list_bots 查 bot_id，名片带分类 / 擅长，可按分类选人）；intent 填 request（请它办事、要结果，默认）、question（向它提问）或 fyi（只是告知，不需要回复）。这是异步的：在调用前的状态句里简短说明要转给谁、大概要多久、有结果会告诉用户（这句只临时显示、不留在对话里），调用成功后本轮会自动结束、不再重复（还要继续做别的事时把 continue_turn 填 true；同一条回复里还有不结束本轮的工具时，本轮不会结束）；request / question 的结果会通知你（用户对话里没有结果卡，只有委托药丸），届时把实质结果转述给用户，不要只说「它已完成」，也不要整段复述原文。在回复里写「我已经告诉 B 了」不会发给 B；要发给 B 必须调用 delegate_to_bot。项目组里让成员参与用 @；你自己能做的事用 start_task。' +
+  '事情明显属于通讯录里另一个员工的专长、且用户希望留在当前对话看结果时，可以用 delegate_to_bot 转交给它（先用 list_bots 查 bot_id，名片带分组 / 擅长，可按分组选人）；intent 填 request（请它办事、要结果，默认）、question（向它提问）或 fyi（只是告知，不需要回复）。这是异步的：在调用前的状态句里简短说明要转给谁、大概要多久、有结果会告诉用户（这句只临时显示、不留在对话里），调用成功后本轮会自动结束、不再重复（还要继续做别的事时把 continue_turn 填 true；同一条回复里还有不结束本轮的工具时，本轮不会结束）；request / question 的结果会通知你（用户对话里没有结果卡，只有委托药丸），届时把实质结果转述给用户，不要只说「它已完成」，也不要整段复述原文。在回复里写「我已经告诉 B 了」不会发给 B；要发给 B 必须调用 delegate_to_bot。项目组里让成员参与用 @；你自己能做的事用 start_task。' +
   '要区分转交（delegate_to_bot）与代发（relay_to_bot）：结果要回到当前对话、成为后续对话的依据 → 委托；只是让 B 去办、用户自己到 B 的对话里看结果 → 代发（消息落在 B 的私聊里，外观与用户自己发的一致，底部标「由你代发」——用户看到的是你的名字，结果不回传）。代发前提：用户明确要求你转告 / 让 B 去办，或内容明确属于对方职责；不要自作主张替用户给别人派活。代发后用一句话告诉用户「已代您转发给 B，请您在 B 的对话中继续处理」，不要等待、不要轮询、不要复述内容。';
 
 function buildTurnPlatformRules(trusted = false): readonly string[] {
@@ -1005,7 +1003,7 @@ function identityAndPersona(bot: Bot): { identity: string; persona: string } {
   const identityLines = [
     `名字：${bot.profile.identity.name || bot.name}`,
     bot.kind &&
-      `分类：${botKindLabel(bot.kind)}${isBotKindPresetId(bot.kind) ? `（${bot.kind}）` : ''}`,
+      `领域分类：${botKindLabel(bot.kind)}${isBotKindPresetId(bot.kind) ? `（${bot.kind}）` : ''}`,
     bot.bio && `简介：${bot.bio}`,
     bot.profile.role.expertise && `擅长：${bot.profile.role.expertise}`,
     bot.profile.role.responsibilities && `职责：${bot.profile.role.responsibilities}`,
@@ -1076,7 +1074,7 @@ function conversationInfoLines(
           '成员名片：',
           ...members.map(
             (member) =>
-              `- ${member.name}（${member.id}）：${member.bio || '（无简介）'}；职责：${member.role || '（未填写）'}${member.kind ? `；分类：${botKindLabel(member.kind)}${isBotKindPresetId(member.kind) ? `（${member.kind}）` : ''}` : ''}${member.isLead === true ? ' [负责人]' : ''}`,
+              `- ${member.name}（${member.id}）：${member.bio || '（无简介）'}；职责：${member.role || '（未填写）'}${member.group ? `；分组：${member.group}` : ''}${member.isLead === true ? ' [负责人]' : ''}`,
           ),
         ]
       : []),
@@ -1507,8 +1505,11 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     ),
     section(
       'group_leader_rules',
-      !isButler && input.groupLeader === true && bot.setupState !== 'interviewing'
-        ? groupLeaderRules(bot.kind ?? null)
+      !isButler &&
+        input.groupLeaderGroupName !== undefined &&
+        input.groupLeaderGroupName.trim().length > 0 &&
+        bot.setupState !== 'interviewing'
+        ? groupLeaderRules(input.groupLeaderGroupName)
         : '',
     ),
     section('setup_interview', setupSection),

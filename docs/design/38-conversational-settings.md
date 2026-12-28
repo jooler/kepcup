@@ -99,8 +99,8 @@
 | `settings_read` | `id`、`bot_id?` | 字段（敏感字段只说已配置 / 未配置）、当前值（脱敏）、可选值（≤30）、**本次上下文里实际可用的档位与原因**（如「项目组中只能出卡」）；`via` 项直接说改用哪个工具；未知 id 给最接近的 3 个候选。≤4KB，字段与值放进 `<untrusted>` |
 | `settings_change` | `id`、`values?`（只含非敏感字段）、`reason`（≤200 字，显示在卡上）、`required?`（仅任务）、`bot_id?` | 结果档位与人话（「已改为 X，用户可在回执卡上撤销」/「已出设置卡，处理后你会收到通知」/「这一项由用户亲手设置，已出空白卡」） |
 
-- 三个描述加起来约 600 字，只写用法。`bot_id` 只对 Bot 范围条目有意义：默认自己，管家及同组分组负责人可填别的 Bot。
-- `settings_change` 直接拒绝：`values` 含敏感字段或目录没有的字段（报可用字段）；`via` 专门工具的项（`redirect`）；`reason` 为空；改别的 Bot 而自己既不是管家也不是该成员同组的分组负责人；loop 不是 turn / task。
+- 三个描述加起来约 600 字，只写用法。`bot_id` 只对 Bot 范围条目有意义：默认自己，管家及同分组的分组负责人可填别的 Bot。
+- `settings_change` 直接拒绝：`values` 含敏感字段或目录没有的字段（报可用字段）；`via` 专门工具的项（`redirect`）；`reason` 为空；改别的 Bot 而自己既不是管家也不是该成员同分组的分组负责人；loop 不是 turn / task。
 - **已经是想要的值**不出卡（返回「无需修改」）；任务里 `required:true` 且条目已配好，返回「可以继续」。
 - 常驻提示词（`settings/prompt.ts` 的 `SETTINGS_RULE`，只此一条，追加到 `TURN_PLATFORM_RULES` / `PLATFORM_RULES`）：用户需求要调整设置才能实现、或不确定应用现在能不能做时，先 search、再 read、最后 change 或请用户在卡片里完成；不要让用户自己去设置页找，也不要让用户把密钥贴进聊天。输入标志 `hasSettingsTools` 与工具是否注册同源（orchestrator 按 `settingsCatalog` 是否装配），为假整条不出现。
 
@@ -108,13 +108,13 @@
 
 纯函数在 `shared/settings-catalog/mode.ts`，上下文 `SettingModeContext` 由 core 计算传入。依次：
 
-0. **终止规则**：条目只读 → `link`；`via` 专门工具 → `redirect`；loop 不是 turn / task（后台 loop）→ `refused`；改别人 Bot 的配置而自己既不是管家也不是同组分组负责人（`isGroupLeaderForTarget`，与 `BotsService.canManageGroupMember` 同口径）→ `refused`。
+0. **终止规则**：条目只读 → `link`；`via` 专门工具 → `redirect`；loop 不是 turn / task（后台 loop）→ `refused`；改别人 Bot 的配置而自己既不是管家也不是同分组的分组负责人（`isGroupLeaderForTarget`，与 `BotsService.canManageGroupMember` 同口径）→ `refused`。
 1. **起点** = `maxMode`；`direct` 但不在 `DIRECT_ITEM_IDS` → 降为 `confirm`。
 2. **下限（逐条取最严）**：
    - **触发源**：只有 `triggerReason ∈ {direct, mention, reply}` 且**触发批的发送者是用户本人**才允许 direct，其余至少 confirm。用户本人 = 批里每条消息都是 `senderType = user` 的普通文本、不带 `origin`（组件回传 `widget`、跨 Bot 代发 `delegation` 都不算），合并批各部分的触发原因也都在白名单内；任务的触发是 `task`，不在白名单；scheduled / event / watch / mail / chain / broadcast / background / 其他 Bot 的 mention / reply 都被排除。
    - **不可信内容**：本 run 读过不可信内容 → 至少 confirm。判定是**可信白名单**（`settings/context.ts` 的 `TRUSTED_TOOLS`：发消息、出卡 / 提议、设置、定时、记忆写入、任务与委派的管理动作、宿主侧的写与申请等只回执不回外部内容的工具）——**不在白名单里的工具一律按不可信**，含 `mcp_*` / `app_*` 动态工具与以后新增的工具；显式登记为不可信的有网页、邮件、浏览器、附件、`read` / `grep` / `ls` / `find` 与命令输出、历史消息、记忆、知识库、任务 / 子代理结果（`list_tasks`、`get_run`、`delegate_task` …）。每个内置工具都必须在两个集合之一显式登记（单测对照效果分类的全部工具名），新工具不登记过不了测试。`tool_call` 一发生就置位（同步并行的调用，模型决定它们时还没看到返回内容）。另外两种情况本 run **一开始就算不可信**：触发批带附件（图片进视觉通道、附件正文随时可读）；本 run 由**外部智能体（ACP）**执行（它的原生工具——抓网页、读文件、命令、自带 MCP——不经宿主分类，会话还跨 run 保留，所以整个 run 最多 confirm）。与 D73 污点（按（Bot, 对话）计，目前只有 `app_*` 读取置位）取**并集**——污点单独防不住网页、邮件里的注入。
    - **项目组** → 至少 confirm（项目组里只能出卡）。
-   - **别的 Bot 的配置**（管家 / 同组分组负责人能走到这一步）→ 至少 confirm，不允许直改；分组负责人同样受 widening / `wideningMode: 'user-only'` 约束（不放宽权限）。
+   - **别的 Bot 的配置**（管家 / 同分组的分组负责人能走到这一步）→ 至少 confirm，不允许直改；分组负责人同样受 widening / `wideningMode: 'user-only'` 约束（不放宽权限）。
    - **`widensPermission`** → 至少 confirm（永不 direct）。
    - **`owner = renderer`** → 至少 confirm（core 写不了，由渲染层的卡写）。
    - **缺密钥 / 要登录**（适配器 `needsSensitiveInput`）→ 至少 form。

@@ -69,10 +69,6 @@ import {
   botsAvatarMaskInputSchema,
   botsAvatarPaddingInputSchema,
   botsAccentColorInputSchema,
-  botsSetGroupLeaderInputSchema,
-  botsSetGroupLeaderOutputSchema,
-  botsKindSetInputSchema,
-  botsKindSetOutputSchema,
   userAvatarUploadInputSchema,
   userAvatarUploadOutputSchema,
   userAvatarDataInputSchema,
@@ -464,6 +460,10 @@ import {
   sidebarPinInputSchema,
   sidebarImportInputSchema,
   sidebarImportOutputSchema,
+  sidebarSetBotLeaderInputSchema,
+  sidebarSetBotLeaderOutputSchema,
+  sidebarBotGroupInputSchema,
+  sidebarBotGroupOutputSchema,
   mediaSynthesizeSpeechInputSchema,
   mediaSynthesizeSpeechOutputSchema,
   mediaTranscribeSpeechInputSchema,
@@ -1362,25 +1362,6 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       publish('bot.updated', { bot });
       return { bot };
     }),
-    // 分组负责人（分组大管家）：一个分组（bot.kind）至多一个 active 负责人；
-    // 替换时新旧负责人两个都广播 bot.updated（旧负责人徽标要即时消失）。
-    'bots.setGroupLeader': method(
-      botsSetGroupLeaderInputSchema,
-      botsSetGroupLeaderOutputSchema,
-      async (input) => {
-        const { bot, replaced } = await domain.bots.setGroupLeader(input.id, input.enabled);
-        for (const old of replaced) publish('bot.updated', { bot: old });
-        publish('bot.updated', { bot });
-        return replaced.length > 0 ? { bot, replaced } : { bot };
-      },
-    ),
-    // 用户侧设置 / 清除 Bot 分类（bot.kind）；改分类会清掉该 Bot 的分组负责人标记，
-    // 两个字段同一次 UPDATE、只广播一次 bot.updated。
-    'bots.kind.set': method(botsKindSetInputSchema, botsKindSetOutputSchema, async (input) => {
-      const bot = await domain.bots.setKind(input.id, input.kind);
-      publish('bot.updated', { bot });
-      return { bot };
-    }),
     // 用户头像：落盘 + 写 settings.userProfileAvatar 在同一把设置写锁里；发布
     // settings.changed 让设置页 / 侧栏头像即时刷新。
     'user.avatar.upload': method(
@@ -1418,6 +1399,8 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
         const conversation = await domain.conversations.get(conversationId);
         if (conversation) publish('conversation.updated', { conversation });
       }
+      // 删除 Bot 会清掉它的分组负责人标记（layout.leaders 变化）。
+      publish('sidebar.changed', { layout: await domain.sidebar.layout() });
       return { ok: true as const };
     }),
     'bots.deletionPreview': method(
@@ -3436,51 +3419,97 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
     }),
 
     // --- 左栏对话分组（main.db sidebar_sections / conversation_sidebar） ---
+    // 每次写入后广播 sidebar.changed（完整投影）：负责人徽标 / 侧栏分组可能在内部
+    // 清理中被改变（移出分组、删 Bot / 会话），渲染层按事件整体替换最稳。
     'sidebar.get': method(sidebarGetInputSchema, sidebarLayoutOutputSchema, async () => ({
       layout: await domain.sidebar.layout(),
     })),
     'sidebar.sections.create': method(
       sidebarSectionsCreateInputSchema,
       sidebarSectionsCreateOutputSchema,
-      async (input) => domain.sidebar.create(input),
+      async (input) => {
+        const result = await domain.sidebar.create(input);
+        publish('sidebar.changed', { layout: result.layout });
+        return result;
+      },
     ),
     'sidebar.sections.rename': method(
       sidebarSectionsRenameInputSchema,
       sidebarLayoutOutputSchema,
-      async (input) => ({ layout: await domain.sidebar.rename(input.id, input.name) }),
+      async (input) => {
+        const layout = await domain.sidebar.rename(input.id, input.name);
+        publish('sidebar.changed', { layout });
+        return { layout };
+      },
     ),
     'sidebar.sections.delete': method(
       sidebarSectionsDeleteInputSchema,
       sidebarLayoutOutputSchema,
-      async (input) => ({ layout: await domain.sidebar.remove(input.id) }),
+      async (input) => {
+        const layout = await domain.sidebar.remove(input.id);
+        publish('sidebar.changed', { layout });
+        return { layout };
+      },
     ),
     'sidebar.sections.move': method(
       sidebarSectionsMoveInputSchema,
       sidebarLayoutOutputSchema,
-      async (input) => ({ layout: await domain.sidebar.move(input.id, input.beforeId) }),
+      async (input) => {
+        const layout = await domain.sidebar.move(input.id, input.beforeId);
+        publish('sidebar.changed', { layout });
+        return { layout };
+      },
     ),
     'sidebar.sections.collapse': method(
       sidebarSectionsCollapseInputSchema,
       sidebarLayoutOutputSchema,
-      async (input) => ({ layout: await domain.sidebar.setCollapsed(input.id, input.collapsed) }),
+      async (input) => {
+        const layout = await domain.sidebar.setCollapsed(input.id, input.collapsed);
+        publish('sidebar.changed', { layout });
+        return { layout };
+      },
     ),
-    'sidebar.assign': method(
-      sidebarAssignInputSchema,
-      sidebarLayoutOutputSchema,
-      async (input) => ({
-        layout: await domain.sidebar.assign(input.conversationId, input.sectionId),
-      }),
-    ),
+    'sidebar.assign': method(sidebarAssignInputSchema, sidebarLayoutOutputSchema, async (input) => {
+      const layout = await domain.sidebar.assign(input.conversationId, input.sectionId);
+      publish('sidebar.changed', { layout });
+      return { layout };
+    }),
     'sidebar.unassign': method(
       sidebarUnassignInputSchema,
       sidebarLayoutOutputSchema,
-      async (input) => ({ layout: await domain.sidebar.unassign(input.conversationId) }),
+      async (input) => {
+        const layout = await domain.sidebar.unassign(input.conversationId);
+        publish('sidebar.changed', { layout });
+        return { layout };
+      },
     ),
-    'sidebar.pin': method(sidebarPinInputSchema, sidebarLayoutOutputSchema, async (input) => ({
-      layout: await domain.sidebar.setPinned(input.conversationId, input.pinned),
-    })),
-    'sidebar.import': method(sidebarImportInputSchema, sidebarImportOutputSchema, async (input) =>
-      domain.sidebar.importLayout(input.layout),
+    'sidebar.pin': method(sidebarPinInputSchema, sidebarLayoutOutputSchema, async (input) => {
+      const layout = await domain.sidebar.setPinned(input.conversationId, input.pinned);
+      publish('sidebar.changed', { layout });
+      return { layout };
+    }),
+    'sidebar.import': method(sidebarImportInputSchema, sidebarImportOutputSchema, async (input) => {
+      const result = await domain.sidebar.importLayout(input.layout);
+      publish('sidebar.changed', { layout: result.layout });
+      return result;
+    }),
+    // 分组负责人挂在左栏命名分组上：设置 / 取消（替换同组旧负责人返回 replacedBotId）。
+    'sidebar.setBotLeader': method(
+      sidebarSetBotLeaderInputSchema,
+      sidebarSetBotLeaderOutputSchema,
+      async (input) => {
+        const result = await domain.sidebar.setBotLeader(input.botId, input.enabled);
+        publish('sidebar.changed', { layout: result.layout });
+        return result;
+      },
+    ),
+    'sidebar.botGroup': method(
+      sidebarBotGroupInputSchema,
+      sidebarBotGroupOutputSchema,
+      async (input) => {
+        await domain.bots.getOrThrow(input.botId);
+        return await domain.sidebar.botGroup(input.botId);
+      },
     ),
 
     // --- watches (W7)。62.11 C13：监看按调用者归属（同 todos 注释口径）。 ---

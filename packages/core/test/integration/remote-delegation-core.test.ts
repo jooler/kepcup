@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { createTestStack, makeBot, type TestStack } from '@kepcup/testkit';
-import { rawMain } from '../support/raw-db.js';
+import { createTestStack, makeBot, openDirect, type TestStack } from '@kepcup/testkit';
 
 /**
  * 跨实例委派 core 侧接线：平台方法 `teamDelegation.*`、平台事件
@@ -39,7 +38,14 @@ describe('跨实例委派 core 平台方法与路由', () => {
     const { core } = stack;
     const a = await makeBot(core, '甲');
     const b = await makeBot(core, '乙');
-    rawMain(core.services).prepare('update bots set kind = ? where id = ?').run('coding', a.id);
+    const aConv = await openDirect(core, a.id);
+    const created = (await core.rpc.call('sidebar.sections.create', { name: '研发' })) as {
+      sectionId: string;
+    };
+    await core.rpc.call('sidebar.assign', {
+      conversationId: aConv.id,
+      sectionId: created.sectionId,
+    });
     const sparseInterview = await core.services.domain!.bots.create(
       { identity: { name: '访谈空壳', bio: '' } },
       { interview: true },
@@ -56,7 +62,7 @@ describe('跨实例委派 core 平台方法与路由', () => {
         expertise: string;
         responsibilities: string;
         butler: boolean;
-        kind?: string;
+        group?: string;
       }>;
     }>(stack, 'teamDelegation.localBots');
     expect(out.bots.map((bot) => bot.id).sort()).toEqual([a.id, b.id, validInterview.id].sort());
@@ -64,9 +70,9 @@ describe('跨实例委派 core 平台方法与路由', () => {
       id: a.id,
       name: '甲',
       butler: false,
-      kind: 'coding',
+      group: '研发',
     });
-    expect(out.bots.find((bot) => bot.id === b.id)).not.toHaveProperty('kind');
+    expect(out.bots.find((bot) => bot.id === b.id)).not.toHaveProperty('group');
     expect(out.bots.find((bot) => bot.id === validInterview.id)).toMatchObject({
       name: '访谈中有画像',
       bio: '整理每日资讯',

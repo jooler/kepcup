@@ -84,7 +84,11 @@ import {
   collabPresenceUpdateInputSchema,
 } from '../domain/collab.js';
 import { handoverViewSchema } from '../domain/handover.js';
-import { SIDEBAR_SECTION_NAME_MAX_CHARS, sidebarLayoutSchema } from '../domain/sidebar.js';
+import {
+  SIDEBAR_SECTION_NAME_MAX_CHARS,
+  sidebarBotGroupSchema,
+  sidebarLayoutSchema,
+} from '../domain/sidebar.js';
 import {
   settingCardStateSchema,
   settingTargetSchema,
@@ -1427,28 +1431,6 @@ export const botsAccentColorInputSchema = z.object({
   id: z.string().min(1),
   color: botAccentColorSchema,
 });
-/**
- * 设置 / 取消 Bot 的分组负责人（分组大管家）。一个分组（`bot.kind`）至多一个 active
- * 负责人：`enabled: true` 时同组旧负责人被替换（`replaced` 返回被替换的 Bot）；
- * `enabled: false` 只取消该 Bot。未分类 / 管家 / 非 active 拒绝。
- */
-export const botsSetGroupLeaderInputSchema = z.object({
-  id: z.string().min(1),
-  enabled: z.boolean(),
-});
-export const botsSetGroupLeaderOutputSchema = z.object({
-  bot: botSchema,
-  replaced: z.array(botSchema).optional(),
-});
-/**
- * 设置 / 清除 Bot 分类（`bot.kind`）；`kind: null` = 未分类。若该 Bot 是分组负责人，
- * 改分类会同时清除其负责人标记。
- */
-export const botsKindSetInputSchema = z.object({
-  id: z.string().min(1),
-  kind: z.string().nullable(),
-});
-export const botsKindSetOutputSchema = z.object({ bot: botSchema });
 /**
  * Upload the user's own avatar (Profile settings). Core writes the file under
  * `user/avatar/`, keeps only the latest upload, points
@@ -3245,6 +3227,22 @@ export const sidebarImportOutputSchema = z.object({
   layout: sidebarLayoutSchema,
   imported: z.boolean(),
 });
+/**
+ * 设置 / 取消 Bot 的分组负责人：负责人挂在左栏命名分组上（`sidebar_sections.leader_bot_id`），
+ * 一个分组至多一个 active 负责人。`botId` 的单聊会话必须在该命名分组内；同组已有负责人时被替换
+ * （`replacedBotId` 返回旧负责人 id）。「未指定」/ 管家 / 访谈中 / 非 active 拒绝。
+ */
+export const sidebarSetBotLeaderInputSchema = z.object({
+  botId: z.string().min(1),
+  enabled: z.boolean(),
+});
+export const sidebarSetBotLeaderOutputSchema = z.object({
+  layout: sidebarLayoutSchema,
+  replacedBotId: z.string().min(1).optional(),
+});
+/** 查询某个 Bot 的左栏分组归属与负责人（`sidebar.botGroup`）。 */
+export const sidebarBotGroupInputSchema = z.object({ botId: z.string().min(1) });
+export const sidebarBotGroupOutputSchema = sidebarBotGroupSchema;
 
 // --- share（D94，macOS Share Extension 分享接收） ------------------------------
 // 平台方法（port B，主进程调 core）：share.targets / share.consume。
@@ -3885,11 +3883,6 @@ export const rpcMethodSchemas = {
   'bots.avatar.mask': { input: botsAvatarMaskInputSchema, output: botGetOutputSchema },
   'bots.avatar.padding': { input: botsAvatarPaddingInputSchema, output: botGetOutputSchema },
   'bots.accent.color': { input: botsAccentColorInputSchema, output: botGetOutputSchema },
-  'bots.setGroupLeader': {
-    input: botsSetGroupLeaderInputSchema,
-    output: botsSetGroupLeaderOutputSchema,
-  },
-  'bots.kind.set': { input: botsKindSetInputSchema, output: botsKindSetOutputSchema },
   'user.avatar.upload': {
     input: userAvatarUploadInputSchema,
     output: userAvatarUploadOutputSchema,
@@ -4365,6 +4358,14 @@ export const rpcMethodSchemas = {
   'sidebar.unassign': { input: sidebarUnassignInputSchema, output: sidebarLayoutOutputSchema },
   'sidebar.pin': { input: sidebarPinInputSchema, output: sidebarLayoutOutputSchema },
   'sidebar.import': { input: sidebarImportInputSchema, output: sidebarImportOutputSchema },
+  'sidebar.setBotLeader': {
+    input: sidebarSetBotLeaderInputSchema,
+    output: sidebarSetBotLeaderOutputSchema,
+  },
+  'sidebar.botGroup': {
+    input: sidebarBotGroupInputSchema,
+    output: sidebarBotGroupOutputSchema,
+  },
   // D94: share.targets / share.consume are platform methods (port B, main → core);
   // share.failed.* are app methods (port A, renderer → core).
   'share.targets': { input: voidInput, output: shareTargetsOutputSchema },
@@ -5112,8 +5113,6 @@ export const APP_METHODS = [
   'bots.avatar.mask',
   'bots.avatar.padding',
   'bots.accent.color',
-  'bots.setGroupLeader',
-  'bots.kind.set',
   'bots.delete',
   'bots.deletionPreview',
   'bots.home.info',

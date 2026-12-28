@@ -6,13 +6,13 @@ import {
   listRuns,
   makeBot,
   makeProject,
+  openDirect,
   sendDrafts,
   step,
   waitFor,
   waitForMessage,
   type TestStack,
 } from '@kepcup/testkit';
-import { rawMain } from '../support/raw-db.js';
 
 /**
  * D92 T1a silent routing end to end (WP3 §5.6): one project team — lead L
@@ -118,7 +118,14 @@ describe('project silent routing (D92 T1a WP3)', () => {
         .replyText('阿甲来答'),
     ]);
 
-    rawMain(core.services).prepare('update bots set kind = ? where id = ?').run('coding', m.id);
+    const mConv = await openDirect(core, m.id);
+    const section = (await core.rpc.call('sidebar.sections.create', { name: '研发' })) as {
+      sectionId: string;
+    };
+    await core.rpc.call('sidebar.assign', {
+      conversationId: mConv.id,
+      sectionId: section.sectionId,
+    });
     await sendDrafts(core, conv.id, [{ text: '这个谁来处理' }]);
     const run = await waitForBotRun(core, conv.id, m.id, 'completed');
     expect(run.triggerReason).toBe('routed');
@@ -134,9 +141,7 @@ describe('project silent routing (D92 T1a WP3)', () => {
     // never got a supervisor turn.
     const gateRun = (await listRuns(core, conv.id)).find((r) => r.loopType === 'triage');
     expect(gateRun).toMatchObject({ botId: lead.id, triggerReason: 'routing_gate' });
-    expect(gateRequests(llm)[0]!.lastUserText()).toContain(
-      `- ${m.id} 阿甲；分类：编程与开发（coding）；`,
-    );
+    expect(gateRequests(llm)[0]!.lastUserText()).toContain(`- ${m.id} 阿甲；分组：研发；`);
     expect((await turnRuns(core, conv.id)).map((r) => r.botId)).toEqual([m.id]);
 
     // The phase walked routing -> running.

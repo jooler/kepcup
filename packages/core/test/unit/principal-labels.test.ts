@@ -293,23 +293,23 @@ describe('62.11 C2 休眠铁律：无目录 / 无新字段 = 现状逐字节', (
     expect(prompt).not.toContain('当前发言人');
   });
 
-  it('成员名片带 kind 时拼「分类：…」：内置标签+id、自定义原样、null/缺省不拼', () => {
+  it('成员名片带 group 时拼「分组：…」：有则拼、null/缺省不拼', () => {
     const members: BotCard[] = [
-      { id: 'bot_a', name: '甲', bio: '甲简介', role: '甲职责', kind: 'coding' },
-      { id: 'bot_b', name: '乙', bio: '乙简介', role: '乙职责', kind: '法务' },
-      { id: 'bot_c', name: '丙', bio: '丙简介', role: '丙职责', kind: null },
+      { id: 'bot_a', name: '甲', bio: '甲简介', role: '甲职责', group: '研发' },
+      { id: 'bot_b', name: '乙', bio: '乙简介', role: '乙职责', group: '法务组' },
+      { id: 'bot_c', name: '丙', bio: '丙简介', role: '丙职责', group: null },
       { id: 'bot_d', name: '丁', bio: '丁简介', role: '丁职责' },
     ];
     const prompt = buildSystemPrompt({ ...projectPromptInput(), members });
     expect(conversationInfoBody(prompt)).toContain(
-      '- 甲（bot_a）：甲简介；职责：甲职责；分类：编程与开发（coding）',
+      '- 甲（bot_a）：甲简介；职责：甲职责；分组：研发',
     );
     expect(conversationInfoBody(prompt)).toContain(
-      '- 乙（bot_b）：乙简介；职责：乙职责；分类：法务',
+      '- 乙（bot_b）：乙简介；职责：乙职责；分组：法务组',
     );
     expect(conversationInfoBody(prompt)).toContain('- 丙（bot_c）：丙简介；职责：丙职责\n');
-    expect(conversationInfoBody(prompt)).not.toContain('- 丙（bot_c）：丙简介；职责：丙职责；分类');
-    expect(conversationInfoBody(prompt)).not.toContain('- 丁（bot_d）：丁简介；职责：丁职责；分类');
+    expect(conversationInfoBody(prompt)).not.toContain('- 丙（bot_c）：丙简介；职责：丙职责；分组');
+    expect(conversationInfoBody(prompt)).not.toContain('- 丁（bot_d）：丁简介；职责：丁职责；分组');
   });
 
   it('ACP 会话提示词在无新字段时同样无 <user_identity> 与人类成员行', () => {

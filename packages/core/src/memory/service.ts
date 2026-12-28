@@ -24,7 +24,7 @@ import type { CoreLogger } from '../infra/logger.js';
 import type { AppPaths } from '../infra/paths.js';
 import { estimateTokens, truncateToBudget } from '../agent/tokens.js';
 import type { MediaService, MediaUsageContext } from '../media/service.js';
-import { canManageGroupMemberPair, type BotsService } from '../domain/bots.js';
+import type { BotsService } from '../domain/bots.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import { projectScopeOf } from '../domain/project-scope.js';
 import type { MessagesService } from '../domain/messages.js';
@@ -1304,7 +1304,7 @@ export class MemoryService {
     return { retracted, proposed };
   }
 
-  /** 目标 Bot 的 Profile 修改权限（管家或同组分组负责人）。 */
+  /** 目标 Bot 的 Profile 修改权限（管家或同分组的分组负责人）。 */
   private async canManageProfileTarget(actorId: string, targetId: string): Promise<boolean> {
     const [actor, target] = await Promise.all([
       this.#deps.bots.get(actorId),
@@ -1312,7 +1312,8 @@ export class MemoryService {
     ]);
     if (actor === null || target === null) return false;
     if (actor.status !== 'active' || target.status !== 'active') return false;
-    return actor.systemRole === 'butler' || canManageGroupMemberPair(actor, target);
+    if (actor.systemRole === 'butler') return true;
+    return await this.#deps.bots.canManageGroupMember(actorId, targetId);
   }
 
   /**
@@ -1326,7 +1327,7 @@ export class MemoryService {
 
   /**
    * 解析 `propose_profile_change` 的目标 Bot：缺省（未传或就是自己）= 自己；
-   * 传了别的 Bot 时要求发起者是管家，或是该目标同组的分组负责人。
+   * 传了别的 Bot 时要求发起者是管家，或是该目标同分组的分组负责人。
    */
   async #resolveProfileChangeTarget(
     identity: RunIdentity,
@@ -1346,7 +1347,8 @@ export class MemoryService {
     if (target === null || target.status !== 'active') {
       throw new AppError('NOT_FOUND', `员工 ${trimmed} 不存在或已删除`);
     }
-    const allowed = actor.systemRole === 'butler' || canManageGroupMemberPair(actor, target);
+    const allowed =
+      actor.systemRole === 'butler' || (await this.#deps.bots.canManageGroupMember(self, trimmed));
     if (!allowed) {
       throw new AppError(
         'INVALID_INPUT',

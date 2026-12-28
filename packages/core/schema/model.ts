@@ -41,12 +41,6 @@ const main: SchemaDef = {
         { name: 'avatar_mask', type: 'text' },
         { name: 'avatar_padding', type: 'int' },
         { name: 'accent_color', type: 'text' },
-        {
-          name: 'group_leader',
-          type: 'bool01',
-          notNull: true,
-          default: { kind: 'literal', value: 0 },
-        },
       ],
       indexes: [
         {
@@ -54,12 +48,6 @@ const main: SchemaDef = {
           columns: ['system_role'],
           unique: true,
           where: "system_role = 'butler' AND status = 'active'",
-        },
-        {
-          name: 'bots_one_active_group_leader',
-          columns: ['kind'],
-          unique: true,
-          where: "group_leader = 1 AND status = 'active'",
         },
       ],
     },
@@ -379,9 +367,18 @@ const main: SchemaDef = {
         },
         { name: 'created_at', type: 'timestampMs', notNull: true },
         { name: 'updated_at', type: 'timestampMs', notNull: true },
+        { name: 'leader_bot_id', type: 'text' },
       ],
       checks: [{ expression: "(id = 'unassigned') = (name IS NULL)" }],
-      indexes: [{ name: 'sidebar_sections_order', columns: ['position'] }],
+      indexes: [
+        { name: 'sidebar_sections_order', columns: ['position'] },
+        {
+          name: 'sidebar_sections_leader',
+          columns: ['leader_bot_id'],
+          unique: true,
+          where: 'leader_bot_id IS NOT NULL',
+        },
+      ],
     },
     {
       name: 'conversation_sidebar',

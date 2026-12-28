@@ -57,6 +57,7 @@ describe('SidebarService', () => {
     expect(layout.assignments).toEqual({});
     expect(layout.collapsed).toEqual({});
     expect(layout.pinned).toEqual({});
+    expect(layout.leaders).toEqual({});
   });
 
   it('新建分组排到最前，并可在同一次调用里归类', async () => {
@@ -190,6 +191,7 @@ describe('SidebarService', () => {
       assignments: { conv_1: 'sec_old', conv_2: 'sec_ghost', conv_missing: 'sec_old' },
       collapsed: { sec_old: true, sec_ghost: true, [SIDEBAR_UNASSIGNED_ID]: true },
       pinned: { conv_2: true, conv_missing: true },
+      leaders: {},
     });
 
     expect(imported.imported).toBe(true);
@@ -210,6 +212,7 @@ describe('SidebarService', () => {
       assignments: {},
       collapsed: {},
       pinned: {},
+      leaders: {},
     });
     expect(again.imported).toBe(false);
     expect(again.layout.sections).toEqual([{ id: 'sec_old', name: '旧分组' }]);

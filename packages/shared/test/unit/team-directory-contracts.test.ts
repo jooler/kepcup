@@ -46,13 +46,13 @@ describe('teamDirectory contracts（跨实例 Bot 发现）', () => {
     expect(teamDirectoryListBotsOutputSchema.safeParse({ bots: 'nope' }).success).toBe(false);
   });
 
-  it('名片 kind：可选透传；旧载荷（无 kind）合法；按 botKindSchema 归一（trim / 1~32 字符）', () => {
+  it('名片 group（左栏分组名）：可选透传；旧载荷（无 group）合法；trim 后 1~40 字符', () => {
     expect(teamDirectoryBotCardSchema.safeParse(CARD).success).toBe(true);
-    expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, kind: 'coding' }).success).toBe(true);
-    expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, kind: null }).success).toBe(true);
-    expect(teamDirectoryBotCardSchema.parse({ ...CARD, kind: '  coding  ' }).kind).toBe('coding');
-    expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, kind: '   ' }).success).toBe(false);
-    expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, kind: 'x'.repeat(33) }).success).toBe(
+    expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, group: '工作' }).success).toBe(true);
+    expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, group: null }).success).toBe(true);
+    expect(teamDirectoryBotCardSchema.parse({ ...CARD, group: '  工作  ' }).group).toBe('工作');
+    expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, group: '   ' }).success).toBe(false);
+    expect(teamDirectoryBotCardSchema.safeParse({ ...CARD, group: 'x'.repeat(41) }).success).toBe(
       false,
     );
   });
@@ -218,29 +218,29 @@ describe('teamDirectory contracts（跨实例 Bot 发现）', () => {
     expect(teamLocalBotsReportInputSchema.safeParse({ revision: 1, bots: [bot] }).success).toBe(
       true,
     );
-    // kind 可选：带 kind 合法，旧载荷不带仍合法（strictObject 兼容）；超 32 字符拒绝。
+    // group 可选：带 group 合法，旧载荷不带仍合法（strictObject 兼容）；超 40 字符拒绝。
     expect(
       teamLocalBotsReportInputSchema.safeParse({
         revision: 1,
-        bots: [{ ...bot, kind: 'coding' }],
+        bots: [{ ...bot, group: '工作' }],
       }).success,
     ).toBe(true);
     expect(
       teamLocalBotsReportInputSchema.parse({
         revision: 1,
-        bots: [{ ...bot, kind: '  coding  ' }],
-      }).bots[0]!.kind,
-    ).toBe('coding');
+        bots: [{ ...bot, group: '  工作  ' }],
+      }).bots[0]!.group,
+    ).toBe('工作');
     expect(
       teamLocalBotsReportInputSchema.safeParse({
         revision: 1,
-        bots: [{ ...bot, kind: '   ' }],
+        bots: [{ ...bot, group: '   ' }],
       }).success,
     ).toBe(false);
     expect(
       teamLocalBotsReportInputSchema.safeParse({
         revision: 1,
-        bots: [{ ...bot, kind: 'x'.repeat(33) }],
+        bots: [{ ...bot, group: 'x'.repeat(41) }],
       }).success,
     ).toBe(false);
     expect(

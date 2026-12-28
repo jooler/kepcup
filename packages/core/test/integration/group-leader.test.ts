@@ -26,7 +26,7 @@ import type { RunIdentity } from '../../src/agent/types.js';
 
 /**
  * 分组负责人（分组大管家）集成：宿主审批流（载荷 / 批准后执行 / 执行前复核）、
- * 访谈中排除、RPC（bots.setGroupLeader / bots.kind.set）、NEVER_AUTO_DECIDED、
+ * 访谈中排除、RPC（sidebar.setBotLeader / sidebar.botGroup）、NEVER_AUTO_DECIDED、
  * 跨 Bot profile_change（提交前鉴权 / 目标名透传 / 通知文案）、设置宿主
  * canManageGroupMember 接入。
  */
@@ -66,6 +66,31 @@ async function newBot(
   );
 }
 
+/** 建一个左栏命名分组，把成员的单聊归入其中，并可选指定负责人。 */
+async function formGroup(
+  core: CoreHarness,
+  name: string,
+  members: Bot[],
+  leader?: Bot,
+): Promise<{ sectionId: string; conversations: Map<string, string> }> {
+  const created = (await core.rpc.call('sidebar.sections.create', { name })) as {
+    sectionId: string;
+  };
+  const conversations = new Map<string, string>();
+  for (const member of members) {
+    const conv = await openDirect(core, member.id);
+    conversations.set(member.id, conv.id);
+    await core.rpc.call('sidebar.assign', {
+      conversationId: conv.id,
+      sectionId: created.sectionId,
+    });
+  }
+  if (leader !== undefined) {
+    await core.rpc.call('sidebar.setBotLeader', { botId: leader.id, enabled: true });
+  }
+  return { sectionId: created.sectionId, conversations };
+}
+
 function hostOf(stack: TestStack, overrides: Partial<GroupLeaderHostDeps> = {}): GroupLeaderHost {
   const services = stack.core.services;
   const domain = domainOf(stack.core);
@@ -76,6 +101,7 @@ function hostOf(stack: TestStack, overrides: Partial<GroupLeaderHostDeps> = {}):
     conversations: domain.conversations,
     workdirs,
     approvals: domain.approvals,
+    sidebar: domain.sidebar,
     logger: services.logger,
     publish: (event, payload) => services.events.emit(event as never, payload as never),
     ...overrides,
@@ -117,12 +143,12 @@ async function completedRun(core: CoreHarness, conversationId: string): Promise<
 }
 
 describe('GroupLeaderHost: approval flow and execution', () => {
-  it('create_member: payload / describe / context line, executes after approval, joins leader kind', async () => {
+  it('create_member: payload / describe / context line, executes after approval, joins leader sidebar group', async () => {
     const stack = await start();
     const { core } = stack;
     const domain = domainOf(core);
     const leader = await newBot(core, '组长', 'coding');
-    await domain.bots.setGroupLeader(leader.id, true);
+    await formGroup(core, '研发', [leader], leader);
     const conv = await openDirect(core, leader.id);
     const host = hostOf(stack);
     const identity: RunIdentity = {
@@ -147,9 +173,9 @@ describe('GroupLeaderHost: approval flow and execution', () => {
       targetBotName: '资料员',
     });
     const payload = approval.payload as { summary: string; details: string[] };
-    expect(payload.summary).toContain('编程与开发');
+    expect(payload.summary).toContain('研发');
     expect(payload.summary).toContain('资料员');
-    expect(payload.details).toContain('自动归入分组：编程与开发（coding）');
+    expect(payload.details).toContain('自动归入分组：研发');
 
     const described = await domain.approvals.describe(approval);
     expect(described).toContain('组长');
@@ -164,7 +190,9 @@ describe('GroupLeaderHost: approval flow and execution', () => {
 
     const created = (await domain.bots.listActive()).find((bot) => bot.name === '资料员');
     expect(created).toBeDefined();
-    expect(created!.kind).toBe('coding');
+    // 新成员不改领域分类（bot.kind）；归属由左栏分组决定。
+    expect(created!.kind ?? null).toBeNull();
+    expect((await domain.sidebar.botGroup(created!.id)).sectionName).toBe('研发');
     expect(created!.profile.identity.name).toBe('资料员');
   });
 
@@ -173,9 +201,10 @@ describe('GroupLeaderHost: approval flow and execution', () => {
     const { core } = stack;
     const domain = domainOf(core);
     const leader = await newBot(core, '组长', 'coding');
-    await domain.bots.setGroupLeader(leader.id, true);
     const peer = await newBot(core, '组员', 'coding');
     const outsider = await newBot(core, '写作组', 'writing');
+    await formGroup(core, '研发', [leader, peer], leader);
+    await formGroup(core, '写作', [outsider]);
     const conv = await openDirect(core, leader.id);
     const host = hostOf(stack);
     const identity: RunIdentity = {
@@ -204,7 +233,7 @@ describe('GroupLeaderHost: approval flow and execution', () => {
       targetBotName: '组员',
     });
     // 批准前负责人身份被取消：批准后执行时复核失败，成员不被删除。
-    await domain.bots.setGroupLeader(leader.id, false);
+    await domain.sidebar.setBotLeader(leader.id, false);
     await domain.approvals.decide(approval.id, true);
     const result = await pending;
     expect(result.ok).toBe(false);
@@ -217,8 +246,8 @@ describe('GroupLeaderHost: approval flow and execution', () => {
     const { core } = stack;
     const domain = domainOf(core);
     const leader = await newBot(core, '组长', 'coding');
-    await domain.bots.setGroupLeader(leader.id, true);
     const peer = await newBot(core, '组员', 'coding');
+    await formGroup(core, '研发', [leader, peer], leader);
     const conv = await openDirect(core, leader.id);
     const host = hostOf(stack);
     const identity: RunIdentity = {
@@ -285,10 +314,10 @@ describe('GroupLeaderHost: approval flow and execution', () => {
     const { core } = stack;
     const domain = domainOf(core);
     const leader = await newBot(core, '组长', 'coding');
-    await domain.bots.setGroupLeader(leader.id, true);
     const interviewing = await newBot(core, '访谈中', 'coding', { interview: true });
+    await formGroup(core, '研发', [leader, interviewing], leader);
 
-    await expect(domain.bots.setGroupLeader(interviewing.id, true)).rejects.toThrow(/访谈/);
+    await expect(domain.sidebar.setBotLeader(interviewing.id, true)).rejects.toThrow(/访谈/);
     expect(await domain.bots.canManageGroupMember(leader.id, interviewing.id)).toBe(false);
 
     const conv = await openDirect(core, leader.id);
@@ -315,8 +344,8 @@ describe('GroupLeaderHost: approval flow and execution', () => {
     const { core } = stack;
     const domain = domainOf(core);
     const leader = await newBot(core, '组长', 'coding');
-    await domain.bots.setGroupLeader(leader.id, true);
     const peer = await newBot(core, '组员', 'coding');
+    await formGroup(core, '研发', [leader, peer], leader);
     const conv = await openDirect(core, leader.id);
     await core.rpc.call('unattended.enable', { hours: 1, acknowledgeRisk: true });
 
@@ -342,62 +371,80 @@ describe('GroupLeaderHost: approval flow and execution', () => {
   });
 });
 
-describe('bots.setGroupLeader / bots.kind.set RPC', () => {
-  it('sets / replaces leaders, broadcasts bot.updated, and kind change clears the flag', async () => {
+describe('sidebar.setBotLeader / sidebar.botGroup RPC', () => {
+  it('sets / replaces leaders in the named sidebar section and broadcasts sidebar.changed', async () => {
+    const stack = await start();
+    const { core } = stack;
+    const first = await newBot(core, '一号', 'coding');
+    const second = await newBot(core, '二号', 'coding');
+    const { sectionId } = await formGroup(core, '研发', [first, second]);
+    // formGroup 未指定负责人：先清掉 leader，再测替换流程。
+    const firstEvent = waitForEvent<{ layout: { leaders: Record<string, string> } }>(
+      core,
+      'sidebar.changed',
+      (payload) => payload.layout.leaders[sectionId] === first.id,
+    );
+    const firstSet = (await core.rpc.call('sidebar.setBotLeader', {
+      botId: first.id,
+      enabled: true,
+    })) as { layout: { leaders: Record<string, string> }; replacedBotId?: string };
+    expect(firstSet.layout.leaders[sectionId]).toBe(first.id);
+    expect(firstSet.replacedBotId).toBeUndefined();
+    await firstEvent;
+
+    const secondSet = (await core.rpc.call('sidebar.setBotLeader', {
+      botId: second.id,
+      enabled: true,
+    })) as { layout: { leaders: Record<string, string> }; replacedBotId?: string };
+    expect(secondSet.layout.leaders[sectionId]).toBe(second.id);
+    expect(secondSet.replacedBotId).toBe(first.id);
+
+    const group = (await core.rpc.call('sidebar.botGroup', { botId: second.id })) as {
+      sectionId: string;
+      sectionName: string | null;
+      leaderBotId: string | null;
+    };
+    expect(group).toEqual({ sectionId, sectionName: '研发', leaderBotId: second.id });
+
+    const off = (await core.rpc.call('sidebar.setBotLeader', {
+      botId: second.id,
+      enabled: false,
+    })) as { layout: { leaders: Record<string, string> } };
+    expect(off.layout.leaders[sectionId]).toBeUndefined();
+
+    // 未指定分组的 Bot 不能设负责人；旧的 bots.setGroupLeader / bots.kind.set 方法已移除。
+    const bare = await newBot(core, '未入组', null);
+    await expect(
+      core.rpc.call('sidebar.setBotLeader', { botId: bare.id, enabled: true }),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    expect('bots.setGroupLeader' in core.services.appMethods).toBe(false);
+    expect('bots.kind.set' in core.services.appMethods).toBe(false);
+    await expect(core.rpc.call('sidebar.botGroup', { botId: 'bot_missing' })).rejects.toMatchObject(
+      { code: 'NOT_FOUND' },
+    );
+  });
+
+  it('deleting the bot direct conversation clears the leader', async () => {
     const stack = await start();
     const { core } = stack;
     const domain = domainOf(core);
-    const first = await newBot(core, '一号', 'coding');
-    const second = await newBot(core, '二号', 'coding');
-
-    const firstEvent = waitForEvent<{ bot: Bot }>(
-      core,
-      'bot.updated',
-      (payload) => payload.bot.id === first.id && payload.bot.groupLeader === true,
-    );
-    const firstSet = (await core.rpc.call('bots.setGroupLeader', {
-      id: first.id,
-      enabled: true,
-    })) as { bot: Bot; replaced?: Bot[] };
-    expect(firstSet.bot.groupLeader).toBe(true);
-    expect(firstSet.replaced).toBeUndefined();
-    await firstEvent;
-
-    const replacedEvent = waitForEvent<{ bot: Bot }>(
-      core,
-      'bot.updated',
-      (payload) => payload.bot.id === first.id && payload.bot.groupLeader === false,
-    );
-    const secondSet = (await core.rpc.call('bots.setGroupLeader', {
-      id: second.id,
-      enabled: true,
-    })) as { bot: Bot; replaced?: Bot[] };
-    expect(secondSet.bot.groupLeader).toBe(true);
-    expect(secondSet.replaced?.map((bot) => bot.id)).toEqual([first.id]);
-    await replacedEvent;
-
-    const kindEvent = waitForEvent<{ bot: Bot }>(
-      core,
-      'bot.updated',
-      (payload) => payload.bot.id === second.id && payload.bot.kind === 'writing',
-    );
-    const reclassified = (await core.rpc.call('bots.kind.set', {
-      id: second.id,
-      kind: 'writing',
-    })) as { bot: Bot };
-    expect(reclassified.bot).toMatchObject({ kind: 'writing', groupLeader: false });
-    await kindEvent;
-    expect((await domain.bots.get(second.id))?.groupLeader).toBe(false);
-
-    await expect(
-      core.rpc.call('bots.kind.set', { id: second.id, kind: 'x'.repeat(33) }),
-    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
-    const bare = await newBot(core, '未分类', null);
-    await expect(
-      core.rpc.call('bots.setGroupLeader', { id: bare.id, enabled: true }),
-    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    const leader = await newBot(core, '组长', 'coding');
+    const { conversations } = await formGroup(core, '研发', [leader], leader);
+    const convId = conversations.get(leader.id)!;
+    expect((await domain.sidebar.layout()).leaders).toMatchObject({
+      [await sectionIdOf(domain, leader.id)]: leader.id,
+    });
+    await core.rpc.call('conversations.delete', { id: convId });
+    expect(Object.values((await domain.sidebar.layout()).leaders)).not.toContain(leader.id);
   });
 });
+
+async function sectionIdOf(
+  domain: { sidebar: { botGroup(id: string): Promise<{ sectionId: string }> } },
+  botId: string,
+): Promise<string> {
+  return (await domain.sidebar.botGroup(botId)).sectionId;
+}
 
 describe('cross-bot profile_change (P2-1 / P2-2 / P3-7)', () => {
   it('task-loop blocking request: validates target, carries botId + botName, shows target in describe/context, writes target only', async () => {
@@ -406,9 +453,10 @@ describe('cross-bot profile_change (P2-1 / P2-2 / P3-7)', () => {
     const domain = domainOf(core);
     const memory = core.services.memory!;
     const leader = await newBot(core, '组长', 'coding');
-    await domain.bots.setGroupLeader(leader.id, true);
     const peer = await newBot(core, '组员', 'coding');
     const outsider = await newBot(core, '写作组', 'writing');
+    await formGroup(core, '研发', [leader, peer], leader);
+    await formGroup(core, '写作', [outsider]);
     const conv = await openDirect(core, leader.id);
     const identity: RunIdentity = {
       runId: 'run_pc_task',
@@ -451,10 +499,11 @@ describe('cross-bot profile_change (P2-1 / P2-2 / P3-7)', () => {
     const domain = domainOf(core);
     const memory = core.services.memory!;
     const leader = await newBot(core, '组长', 'coding');
-    await domain.bots.setGroupLeader(leader.id, true);
     const peer = await newBot(core, '组员', 'coding');
     const outsider = await newBot(core, '写作组', 'writing');
     const plain = await newBot(core, '普通成员', 'coding');
+    await formGroup(core, '研发', [leader, peer, plain], leader);
+    await formGroup(core, '写作', [outsider]);
     const conv = await openDirect(core, leader.id);
     const turn = (botId: string | null): RunIdentity => ({
       runId: 'run_pc_turn',
@@ -502,9 +551,9 @@ describe('cross-bot profile_change (P2-1 / P2-2 / P3-7)', () => {
     const { core, llm } = stack;
     const domain = domainOf(core);
     const leader = await newBot(core, '组长', 'coding');
-    await domain.bots.setGroupLeader(leader.id, true);
     const peer = await newBot(core, '组员', 'coding');
     const plain = await makeBot(core, '普通成员');
+    await formGroup(core, '研发', [leader, peer, plain], leader);
     const conv = await openDirect(core, plain.id);
 
     llm.script('mock-main', [
@@ -559,8 +608,8 @@ describe('cross-bot profile_change (P2-1 / P2-2 / P3-7)', () => {
     const domain = domainOf(core);
     const memory = core.services.memory!;
     const leader = await newBot(core, '组长', 'coding');
-    await domain.bots.setGroupLeader(leader.id, true);
     const peer = await newBot(core, '组员', 'coding');
+    await formGroup(core, '研发', [leader, peer], leader);
     const conv = await openDirect(core, leader.id);
     const identity: RunIdentity = {
       runId: 'run_pc_recheck_auth',
@@ -579,14 +628,14 @@ describe('cross-bot profile_change (P2-1 / P2-2 / P3-7)', () => {
       peer.id,
     );
     const approval = await pendingApproval(core, conv.id);
-    await domain.bots.setGroupLeader(leader.id, false);
+    await domain.sidebar.setBotLeader(leader.id, false);
     await domain.approvals.decide(approval.id, true);
     const blocked = await pending;
     expect(blocked).toEqual({ approved: false, note: '无权修改该成员的 Profile' });
     expect((await domain.bots.get(peer.id))?.profile.persona.tone).not.toBe('被撤换后的修改');
 
     // 非阻塞路径（turn）：同样在等待决定期间被撤换 → 回调收到 approved:false。
-    await domain.bots.setGroupLeader(leader.id, true);
+    await domain.sidebar.setBotLeader(leader.id, true);
     const decided = new Promise<{ approved: boolean; note: string }>((resolve) => {
       void memory.submitProfileChange(
         { ...identity, loopType: 'turn' },
@@ -597,13 +646,13 @@ describe('cross-bot profile_change (P2-1 / P2-2 / P3-7)', () => {
       );
     });
     const turnCard = await pendingApproval(core, conv.id);
-    await domain.bots.setGroupLeader(leader.id, false);
+    await domain.sidebar.setBotLeader(leader.id, false);
     await domain.approvals.decide(turnCard.id, true);
     expect(await decided).toEqual({ approved: false, note: '无权修改该成员的 Profile' });
     expect((await domain.bots.get(peer.id))?.profile.persona.tone).not.toBe('被撤换后的修改');
 
     // 目标成员在批准前被删除：approved:false + note 说明未写入（不是 approved:true）。
-    await domain.bots.setGroupLeader(leader.id, true);
+    await domain.sidebar.setBotLeader(leader.id, true);
     const deletedPending = memory.requestProfileChange(
       identity,
       changes,
@@ -625,8 +674,8 @@ describe('cross-bot profile_change (P2-1 / P2-2 / P3-7)', () => {
     const domain = domainOf(core);
     const memory = core.services.memory!;
     const leader = await newBot(core, '组长', 'coding');
-    await domain.bots.setGroupLeader(leader.id, true);
     const peer = await newBot(core, '组员', 'coding');
+    await formGroup(core, '研发', [leader, peer], leader);
     const conv = await openDirect(core, leader.id);
     const mainDb = core.services.mainDb;
     if (mainDb === null) throw new Error('main db unavailable');
@@ -671,7 +720,7 @@ describe('cross-bot profile_change (P2-1 / P2-2 / P3-7)', () => {
     const domain = domainOf(core);
     const memory = core.services.memory!;
     const leader = await newBot(core, '组长', 'coding');
-    await domain.bots.setGroupLeader(leader.id, true);
+    await formGroup(core, '研发', [leader], leader);
     const conv = await openDirect(core, leader.id);
     const identity: RunIdentity = {
       runId: 'run_pc_card_fail',
@@ -710,8 +759,8 @@ describe('GroupLeaderHost: ownerPrincipalOf resolution', () => {
     const { core } = stack;
     const domain = domainOf(core);
     const leader = await newBot(core, '组长', 'coding');
-    await domain.bots.setGroupLeader(leader.id, true);
     const peer = await newBot(core, '组员', 'coding');
+    await formGroup(core, '研发', [leader, peer], leader);
     const conv = await openDirect(core, leader.id);
     const workdir = mkdtempSync(path.join(tmpdir(), 'kepcup-gl-owner-'));
     tempDirs.push(workdir);
@@ -745,8 +794,8 @@ describe('GroupLeaderHost: ownerPrincipalOf resolution', () => {
     const { core } = stack;
     const domain = domainOf(core);
     const leader = await newBot(core, '组长', 'coding');
-    await domain.bots.setGroupLeader(leader.id, true);
     const peer = await newBot(core, '组员', 'coding');
+    await formGroup(core, '研发', [leader, peer], leader);
     const conv = await openDirect(core, leader.id);
     const identity: RunIdentity = {
       runId: 'run_gl_owner_fail',
@@ -777,6 +826,11 @@ describe('GroupLeaderHost: ownerPrincipalOf resolution', () => {
 
     // 多主体部署（principalScoped）：查找异常 fail-closed——不出卡、不建孤儿直聊。
     const peer2 = await newBot(core, '组员二', 'coding');
+    const peer2Conv = await openDirect(core, peer2.id);
+    await core.rpc.call('sidebar.assign', {
+      conversationId: peer2Conv.id,
+      sectionId: (await domain.sidebar.botGroup(leader.id)).sectionId,
+    });
     const scopedDir = mkdtempSync(path.join(tmpdir(), 'kepcup-gl-owner-scoped-'));
     tempDirs.push(scopedDir);
     const scopedHost = hostOf(stack, {
@@ -794,7 +848,7 @@ describe('GroupLeaderHost: ownerPrincipalOf resolution', () => {
     expect(refused.ok).toBe(false);
     expect(refused.message).toContain('成员主体');
     expect((await domain.approvals.list(conv.id)).length).toBe(before);
-    expect(await domain.conversations.listDirectByBot(peer2.id)).toHaveLength(0);
+    expect(await core.services.workdirRuntime!.boundWorkdir(peer2Conv.id, peer2.id)).toBeNull();
 
     // 多主体部署下解析出空主体同样 fail-closed。
     const emptyHost = hostOf(stack, { principalScoped: true, ownerPrincipalOf: () => null });
@@ -805,7 +859,7 @@ describe('GroupLeaderHost: ownerPrincipalOf resolution', () => {
     });
     expect(emptyRefused.ok).toBe(false);
     expect((await domain.approvals.list(conv.id)).length).toBe(before);
-    expect(await domain.conversations.listDirectByBot(peer2.id)).toHaveLength(0);
+    expect(await core.services.workdirRuntime!.boundWorkdir(peer2Conv.id, peer2.id)).toBeNull();
   });
 });
 
@@ -817,10 +871,11 @@ describe('SettingsCatalogHost: canManageGroupMember wiring', () => {
     const domain = domainOf(core);
     const settings = core.services.settingsCatalog!;
     const leader = await newBot(core, '组长', 'coding');
-    await domain.bots.setGroupLeader(leader.id, true);
     const peer = await newBot(core, '组员', 'coding');
     const outsider = await newBot(core, '写作组', 'writing');
     const plain = await newBot(core, '普通成员', 'coding');
+    await formGroup(core, '研发', [leader, peer, plain], leader);
+    await formGroup(core, '写作', [outsider]);
     const conv = await openDirect(core, leader.id);
 
     const facadeFor = (actor: Bot) =>
