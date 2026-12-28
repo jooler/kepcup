@@ -1,4 +1,6 @@
 node_modules/
+# pnpm 本地 store 缓存目录（本机包管理器生成，不入库）
+.pnpm-store/
 dist/
 .astro/
 out/
