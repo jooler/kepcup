@@ -263,10 +263,9 @@ export async function runReflectionJob(deps: ReflectionJobDeps): Promise<void> {
       primaryPrincipalId,
       principalScoped,
     );
-    const profileCard =
-      principalScoped && (primaryPrincipalId === null || primaryPrincipalId.length === 0)
-        ? ''
-        : await deps.memory.profileCardSection(primaryPrincipalId);
+    const profileCard = await deps.memory.profileCardSection(primaryPrincipalId, {
+      principalScoped,
+    });
     const output = await completeStructured<ReflectionOutput>({
       complete: (req) => route.engine.complete(req),
       resolveRoute: async () => routeFor(deps, 'reflection', botId),

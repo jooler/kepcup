@@ -662,11 +662,18 @@ export class RunsService {
    * One bot's newest runs of the given loop types across ALL conversations
    * (独立主体跨对话执行记录). Team principal scoping is applied by the caller.
    */
-  async listByBot(botId: string, loopTypes: LoopType[], limit = 20): Promise<Run[]> {
+  async listByBot(
+    botId: string,
+    loopTypes: LoopType[],
+    limit = 20,
+    opts?: { excludeNullConversation?: boolean },
+  ): Promise<Run[]> {
     if (loopTypes.length === 0) return [];
+    const conversationClause =
+      opts?.excludeNullConversation === true ? ' and conversation_id is not null' : '';
     const rows = (await this.db
       .prepare(
-        `select * from runs where bot_id = ? and loop_type in (${loopTypes.map(() => '?').join(', ')}) order by created_at desc, id desc limit ?`,
+        `select * from runs where bot_id = ? and loop_type in (${loopTypes.map(() => '?').join(', ')})${conversationClause} order by created_at desc, id desc limit ?`,
       )
       .all(botId, ...loopTypes, limit)) as RunRow[];
     return rows.map(rowToRun);
@@ -706,9 +713,9 @@ export class RunsService {
       .sort((left, right) =>
         right.createdAt !== left.createdAt
           ? right.createdAt - left.createdAt
-          : right.id < left.id
+          : left.id < right.id
             ? 1
-            : right.id > left.id
+            : left.id > right.id
               ? -1
               : 0,
       )

@@ -46,6 +46,8 @@ export interface MemoryToolFacade {
   getUserProfile(opts?: {
     principalKey?: string | null;
     category?: ProfileCategory;
+    /** 团队多成员部署：主体为空 fail-closed（不回退单用户 '' 桶）。 */
+    principalScoped?: boolean;
   }): Promise<ProfileItem[]>;
   /** C11: the compiled card of one principal domain (memberId lookups). */
   profileCard(principalKey: string): Promise<{ content: string | null; compiledAt: number | null }>;
@@ -307,8 +309,9 @@ export function buildMemoryTools(input: {
         return { ok: true, content: `<untrusted>\n${card.content}\n</untrusted>` };
       }
       const items = await memory.getUserProfile({
-        principalKey: principalId ?? '',
+        principalKey: principalId ?? null,
         category: params.category,
+        ...(input.principalScoped === true ? { principalScoped: true } : {}),
       });
       if (items.length === 0) return { ok: true, content: '画像中还没有该分类的条目。' };
       const lines = items.map((item) => `- [${item.id}] (${item.category}) ${item.content}`);

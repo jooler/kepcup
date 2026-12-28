@@ -789,14 +789,17 @@ export type OrchestratorMemoryFacade = Omit<
     onDecided: (outcome: { approved: boolean; note: string }) => void,
   ): void;
   /** Compiled profile card of `principalKey` (C11; null = single-user bucket). */
-  profileCardSection(principalKey?: string | null): Promise<string>;
+  profileCardSection(
+    principalKey?: string | null,
+    opts?: { principalScoped?: boolean },
+  ): Promise<string>;
   /** C11 项目组发言人名片一行（~40 token，从编译卡截取）。 */
   speakerProfileLine(principalKey: string, speakerName: string): Promise<string | null>;
   hardConstraintsSection(
     botId: string,
     conversationId: string,
     principalKey?: string | null,
-    opts?: { speakerName?: string },
+    opts?: { speakerName?: string; principalScoped?: boolean },
   ): Promise<string>;
   myStateSection(
     botId: string,
@@ -6700,14 +6703,20 @@ export class Orchestrator {
               conv.type === 'project' && runPrincipalId !== null && speakerName !== null
                 ? // 项目组：发言人名片一行，不注入整卡（62.05 §4）。
                   ((await memoryFacade.speakerProfileLine(runPrincipalId, speakerName)) ?? '')
-                : // 直聊 / 看板卡：运行主体的编译卡（null = 单用户 '' 桶，现状）。
-                  await memoryFacade.profileCardSection(runPrincipalId),
+                : // 直聊 / 看板卡：运行主体的编译卡（团队部署无主体时 fail-closed）。
+                  await memoryFacade.profileCardSection(
+                    runPrincipalId,
+                    this.#deps.principals !== undefined ? { principalScoped: true } : undefined,
+                  ),
             hardConstraints: await memoryFacade.hardConstraintsSection(
               batch.botId,
               batch.conversationId,
               runPrincipalId,
-              // C11 项目口径：约束行内标注发言人归属（单用户不带）。
-              runPrincipalId !== null && speakerName !== null ? { speakerName } : undefined,
+              {
+                // C11 项目口径：约束行内标注发言人归属（单用户不带）。
+                ...(runPrincipalId !== null && speakerName !== null ? { speakerName } : {}),
+                ...(this.#deps.principals !== undefined ? { principalScoped: true } : {}),
+              },
             ),
             myState: await memoryFacade.myStateSection(
               batch.botId,

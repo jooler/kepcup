@@ -129,6 +129,78 @@ describe('write validation (P07 写入校验，每条规则正反例)', () => {
     ).toBe('write');
   });
 
+  it('rule 1b: untrusted / 远端 Bot / 非文本 Bot / 代发转述证据对所有 kind 统一丢弃', async () => {
+    const UNTRUSTED_MSG = 'msg_untrusted';
+    const NON_TEXT_MSG = 'msg_non_text_bot';
+    const REMOTE_MSG = 'msg_remote_bot';
+    const PROXIED_MSG = 'msg_proxied';
+    const ctx = makeContext({
+      [UNTRUSTED_MSG]: {
+        id: UNTRUSTED_MSG,
+        conversationId: 'conv_a',
+        senderType: 'user',
+        status: 'normal',
+        untrusted: true,
+      },
+      [NON_TEXT_MSG]: {
+        id: NON_TEXT_MSG,
+        conversationId: 'conv_a',
+        senderType: 'bot',
+        status: 'normal',
+        nonTextBot: true,
+      },
+      [REMOTE_MSG]: {
+        id: REMOTE_MSG,
+        conversationId: 'conv_a',
+        senderType: 'bot',
+        status: 'normal',
+        remoteBot: true,
+      },
+      [PROXIED_MSG]: {
+        id: PROXIED_MSG,
+        conversationId: 'conv_a',
+        senderType: 'bot',
+        status: 'normal',
+        proxied: true,
+      },
+    });
+    const allKinds = [
+      'fact',
+      'preference',
+      'commitment',
+      'feedback',
+      'episode',
+      'lesson',
+      'self_note',
+    ] as const;
+    for (const kind of allKinds) {
+      const untrusted = await checkMemoryCandidate(
+        memoryCandidate({ kind, evidenceMessageIds: [UNTRUSTED_MSG] }),
+        'bot_1',
+        ctx,
+      );
+      expect(untrusted.verdict).toBe('drop');
+      expect(untrusted.reason).toContain('untrusted');
+    }
+    for (const kind of ['lesson', 'self_note', 'commitment', 'episode', 'feedback'] as const) {
+      for (const id of [NON_TEXT_MSG, REMOTE_MSG, PROXIED_MSG]) {
+        const result = await checkMemoryCandidate(
+          memoryCandidate({ kind, evidenceMessageIds: [id] }),
+          'bot_1',
+          ctx,
+        );
+        expect(result.verdict).toBe('drop');
+      }
+    }
+    // 画像提案同样拒绝 untrusted 证据（含用户消息）。
+    const profile = await checkProfileCandidate(
+      profileCandidate({ evidenceMessageIds: [UNTRUSTED_MSG] }),
+      'bot_1',
+      ctx,
+    );
+    expect(profile.verdict).toBe('drop');
+  });
+
   it('rule 2b: fact/preference may rest on a collaborating bot message; unmarked/untrusted bot messages still drop', async () => {
     for (const kind of ['fact', 'preference'] as const) {
       const collab = await checkMemoryCandidate(

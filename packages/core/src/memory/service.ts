@@ -1174,8 +1174,13 @@ export class MemoryService {
   async getUserProfile(opts?: {
     principalKey?: string | null;
     category?: ProfileCategory | undefined;
+    /** 团队多成员部署：主体为空 fail-closed（不回退单用户 '' 桶）。 */
+    principalScoped?: boolean;
   }): Promise<ProfileItem[]> {
-    return await this.#profileStore.list('active', opts?.category, opts?.principalKey ?? '');
+    const scoped = opts?.principalScoped === true || this.#deps.principalScoped === true;
+    const key = opts?.principalKey ?? null;
+    if (scoped && (key === null || key.length === 0)) return [];
+    return await this.#profileStore.list('active', opts?.category, key ?? '');
   }
 
   /**
@@ -1412,7 +1417,17 @@ export class MemoryService {
    * <user_profile> body: the compiled card of ONE principal domain (C11),
    * truncated to its budget. `principalKey` omitted = the single-user bucket.
    */
-  async profileCardSection(principalKey?: string | null): Promise<string> {
+  async profileCardSection(
+    principalKey?: string | null,
+    opts?: { principalScoped?: boolean },
+  ): Promise<string> {
+    const scoped = opts?.principalScoped === true || this.#deps.principalScoped === true;
+    if (
+      scoped &&
+      (principalKey === null || principalKey === undefined || principalKey.length === 0)
+    ) {
+      return '';
+    }
     const card = await this.#profileStore.getCard(principalKey ?? '');
     if (card.content === null || card.content.length === 0) return '';
     return truncateToBudget(card.content, PROFILE_CARD_TOKEN_BUDGET).text;
@@ -1445,15 +1460,26 @@ export class MemoryService {
     botId: string,
     conversationId: string,
     principalKey?: string | null,
-    opts?: { speakerName?: string },
+    opts?: { speakerName?: string; principalScoped?: boolean },
   ): Promise<string> {
     if ((await this.#deps.bots.get(botId)) === null) return '';
     const conversation = await this.#deps.conversations.get(conversationId);
-    const privateItems = (await this.#manager.exists(botId))
+    const scoped = opts?.principalScoped === true || this.#deps.principalScoped === true;
+    const effectivePrincipal = principalKey ?? conversation?.ownerPrincipalId ?? null;
+    if (scoped && (effectivePrincipal === null || effectivePrincipal.length === 0)) return '';
+    let privateItems = (await this.#manager.exists(botId))
       ? await (await await this.storeFor(botId)).activeItems()
       : [];
+    const audience = await this.#audienceFor(conversationId, effectivePrincipal, scoped);
+    if (audience !== undefined) {
+      const lookup: ProjectScopeLookup = await prefetchProjectScopes(
+        projectScopeIdsOf(privateItems),
+        this.#projectScopeResolver(),
+      );
+      privateItems = privateItems.filter((item) => passesAudience(item, audience, lookup));
+    }
     const constraints = collectHardConstraints({
-      profileItems: await this.#profileStore.list('active', undefined, principalKey ?? ''),
+      profileItems: await this.#profileStore.list('active', undefined, effectivePrincipal ?? ''),
       privateItems,
       isProject: projectScopeOf(conversation) !== null,
       now: this.#deps.clock.now(),
@@ -2043,28 +2069,34 @@ export class MemoryService {
         // 带 `<untrusted>` 边界标记的内容（远端 / 外部数据块）不得作为任何记忆
         // 证据——包括用户消息：能力写入（remember）也只能引用真实对话文本。
         const untrusted = isUntrustedTagged(text);
+        const nonTextBot = message.senderType === 'bot' && message.kind !== 'text';
         // 协作 Bot 证据（P2-3 口径）：同实例里其他 Bot 的文本发言（Bot 间对话、
         // 项目组其他 Bot 发言）可以沉淀进本 Bot 自己的私有记忆；远端 / 跨实例
         // Bot 写入隐藏配对会话、带 `<untrusted>` 包裹或非文本（card / system_event
         // 等）的 Bot 消息一律 fail-closed 不可作证据；代发 / 委派转述的用户文本
-        // （isProxiedUserText）仍按 Bot 内容降级，不升级为用户证据。
+        // （isProxiedUserText）同样不得作记忆证据。
+        let remoteBot = false;
         let collaborationBot = false;
-        if (
-          message.senderType === 'bot' &&
-          !proxied &&
-          message.kind === 'text' &&
-          message.senderBotId !== null &&
-          message.senderBotId.length > 0 &&
-          message.senderBotId !== botId &&
-          text.trim().length > 0 &&
-          !untrusted
-        ) {
+        if (message.senderType === 'bot' || proxied) {
           const conversation = await this.#deps.conversations.get(message.conversationId);
           const remoteConversation =
             conversation !== null &&
             (conversation.type === 'remote_delegation' ||
               (conversation.pairKey ?? '').includes('|remote:'));
-          collaborationBot = !remoteConversation;
+          remoteBot = message.senderType === 'bot' && remoteConversation;
+          if (
+            message.senderType === 'bot' &&
+            !proxied &&
+            !nonTextBot &&
+            message.senderBotId !== null &&
+            message.senderBotId.length > 0 &&
+            message.senderBotId !== botId &&
+            text.trim().length > 0 &&
+            !untrusted &&
+            !remoteBot
+          ) {
+            collaborationBot = true;
+          }
         }
         return {
           id: message.id,
@@ -2076,12 +2108,16 @@ export class MemoryService {
           status: message.status,
           collaborationBot,
           ...(untrusted ? { untrusted: true } : {}),
+          ...(nonTextBot ? { nonTextBot: true } : {}),
+          ...(remoteBot ? { remoteBot: true } : {}),
+          ...(proxied ? { proxied: true } : {}),
         };
       },
       botConversationIds: async (id) => {
-        // 团队多成员部署且运行主体在场：证据必须来自该主体可访问的对话
-        // （与工具侧跨对话读取同一判定），不得引用其他成员对话里的消息 id。
-        if (principalScoped && expected !== null && expected.length > 0) {
+        // 团队多成员部署：主体为空 fail-closed（空集，证据一律拒绝）；主体在场
+        // 时证据必须来自该主体可访问的对话（与工具侧跨对话读取同一判定）。
+        if (principalScoped) {
+          if (expected === null || expected.length === 0) return new Set<string>();
           try {
             return new Set(
               await this.#deps.conversations.readableConversationIdsForBot(id, expected),
@@ -2113,6 +2149,8 @@ export class MemoryService {
   ): Message['senderType'] {
     if (message.senderType !== 'user') return message.senderType;
     if (expectedPrincipalKey === null || expectedPrincipalKey.length === 0) {
+      // 团队多成员部署主体为空 fail-closed：任何用户消息都不升级为用户证据。
+      if (this.#deps.principalScoped === true) return 'bot';
       return message.senderType; // dormant / single-user: no principal gate
     }
     return (message.senderPrincipalId ?? '') === expectedPrincipalKey ? 'user' : 'bot';
@@ -2231,12 +2269,6 @@ export function applyProfileChanges(
   return next;
 }
 
-/**
- * A user-sent message whose text the user did not write: D71 delegation proxy (another bot
- * wrote it), D149 relay (another bot relayed / composed it), D87 P4 L3 widget reply (the
- * widget's code composed it, the user only confirmed) or a D90 workbench dispatch of a
- * butler-made todo (the butler wrote the title and notes).
- */
 /** 消息的可检索文本：text 消息取 content.text，其它类型序列化内容便于识别边界标记。 */
 function messageTextOf(message: Message): string {
   if (message.kind === 'text' && typeof message.content === 'object' && message.content !== null) {
@@ -2255,6 +2287,12 @@ function isUntrustedTagged(text: string): boolean {
   return /<\/?untrusted\b/i.test(text);
 }
 
+/**
+ * A user-sent message whose text the user did not write: D71 delegation proxy (another bot
+ * wrote it), D149 relay (another bot relayed / composed it), D87 P4 L3 widget reply (the
+ * widget's code composed it, the user only confirmed) or a D90 workbench dispatch of a
+ * butler-made todo (the butler wrote the title and notes).
+ */
 export function isProxiedUserText(message: Message): boolean {
   if (message.kind !== 'text' || !('origin' in message.content)) return false;
   const content = message.content as {

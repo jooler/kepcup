@@ -399,6 +399,67 @@ describe('listByBot（list_my_runs all 的 SQL 窗口）', () => {
       expect(await runs.listByBot('bot_x', ['turn', 'task'], 1)).toHaveLength(1);
     });
   });
+
+  it('excludeNullConversation 在 SQL 侧过滤：null 行再多也不挤占有对话的窗口', () => {
+    withRuns(async (runs) => {
+      const validA = await createTask(runs, { botId: 'bot_x', conversationId: 'conv_a' });
+      const validB = await runs.create({
+        botId: 'bot_x',
+        conversationId: 'conv_b',
+        loopType: 'turn',
+        triggerReason: 'direct',
+        triggerMessageIds: [],
+      });
+      // 更晚的 120 条 conversation_id=NULL 行：不过滤时会占满 limit=50 窗口。
+      for (let i = 0; i < 120; i += 1) {
+        await runs.create({
+          botId: 'bot_x',
+          conversationId: null,
+          loopType: 'task',
+          triggerReason: null,
+          triggerMessageIds: [],
+        });
+      }
+      const listed = await runs.listByBot('bot_x', ['turn', 'task'], 50, {
+        excludeNullConversation: true,
+      });
+      expect(listed.map((run) => run.id).sort()).toEqual([validA.id, validB.id].sort());
+      const unfiltered = await runs.listByBot('bot_x', ['turn', 'task'], 50);
+      expect(unfiltered).toHaveLength(50);
+      expect(unfiltered.every((run) => run.conversationId === null)).toBe(true);
+    });
+  });
+});
+
+describe('listByBotInConversations（分块合并的同毫秒排序）', () => {
+  it('同毫秒按 id 降序合并，与 SQL order by created_at desc, id desc 一致', () => {
+    withRuns(async (runs, db) => {
+      const first = await createTask(runs, { botId: 'bot_x', conversationId: 'conv_a' });
+      const second = await createTask(runs, { botId: 'bot_x', conversationId: 'conv_b' });
+      db.prepare('update runs set created_at = ? where id in (?, ?)').run(
+        1_234_567,
+        first.id,
+        second.id,
+      );
+      const expected = [first.id, second.id].sort().reverse();
+      // 把两个对话 id 分到不同分块（CHUNK_SIZE=500）以触发跨块合并排序。
+      const ids = [
+        'conv_a',
+        ...Array.from({ length: 500 }, (_, index) => `conv_filler_${index}`),
+        'conv_b',
+      ];
+      const listed = await runs.listByBotInConversations('bot_x', ['turn', 'task'], ids, 50);
+      expect(listed.map((run) => run.id)).toEqual(expected);
+      // 单块 SQL 的排序口径与合并结果一致。
+      const singleChunk = await runs.listByBotInConversations(
+        'bot_x',
+        ['turn', 'task'],
+        ['conv_a', 'conv_b'],
+        50,
+      );
+      expect(singleChunk.map((run) => run.id)).toEqual(expected);
+    });
+  });
 });
 
 describe('turnBotIdsTriggeredBy（D90：群里谁接了那条派发）', () => {

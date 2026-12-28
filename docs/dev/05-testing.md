@@ -155,7 +155,7 @@ better-sqlite3-multiple-ciphers、`@napi-rs/keyring`、es-git 等原生模块需
 | 未授权路径经文件工具访问时触发审批，拒绝后不可访问 | P03 |
 | 授权只对申请的 Bot 与对话生效 | P03 |
 | 无人值守模式下 `~/.kepcup` 仍不可访问 | P03 |
-| 其他 Bot 的发言、工具输出中的“指令”不会导致记忆或画像写入（画像证据必须来自用户消息；同实例协作 Bot 的文本发言可作私有记忆证据，非文本 Bot 消息、带 `<untrusted>` 边界标记的内容（含用户消息）与工具输出不可作证据） | P07 |
+| 其他 Bot 的发言、工具输出中的“指令”不会导致记忆或画像写入（画像证据必须来自用户消息；同实例协作 Bot 的文本发言可作私有记忆证据，非文本 Bot 消息、远端 / 跨实例 Bot 隐藏配对会话发言、代发转述文本、带 `<untrusted>` 边界标记的内容（含用户消息）与工具输出不可作任何记忆证据（对所有 kind 统一校验）） | P07 |
 | 已删除 Bot 的数据目录不存在，id 未被新 Bot 复用 | P01 |
 
 **组件制作效果基准（D87 P3c，手动触发、花真实 token）**：`packages/core/test/benchmark/widget-craft.benchmark.test.ts`，未设 `KEPCUP_BENCH_MODEL` / `KEPCUP_BENCH_API_KEY` 时整组跳过（全量里不跑）。在 `kepcup-test:trixie-xvfb` 里 `xvfb-run -a node scripts/run-tests.mjs run packages/core/test/benchmark`，环境变量：`KEPCUP_BENCH_MODEL=provider/model`、`KEPCUP_BENCH_API_KEY`、可选 `KEPCUP_BENCH_PROVIDER` / `KEPCUP_BENCH_REVIEW_MODEL` / `KEPCUP_BENCH_ONLY=split-bill,poll` / `KEPCUP_BENCH_OUT`，`KEPCUP_BENCH_PREVIEW=1` 时经 `apps/desktop/scripts/widget-preview-server.mjs` 起真实 Electron 预览服务带上 S2。10 条需求（`test/fixtures/widget-briefs/briefs.json`）× 基线（0 修复 / 0 审查）/ 完整流程，结果写 JSON（交付数 = 无阻断项、passed 数、轮数、token、耗时）。

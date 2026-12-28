@@ -1079,7 +1079,9 @@ export async function buildResponseTools(input: {
    * 逐条主体过滤一致；生产 RunsService 始终走 SQL 下推。
    */
   const legacyScopedRunFilter = async (): Promise<Run[]> => {
-    const allRuns = await deps.runs.listByBot(identity.botId!, ['turn', 'task'], 150);
+    const allRuns = await deps.runs.listByBot(identity.botId!, ['turn', 'task'], 150, {
+      excludeNullConversation: true,
+    });
     const kept: Run[] = [];
     const readableCache = new Map<string, boolean>();
     for (const run of allRuns) {
@@ -1168,8 +1170,11 @@ export async function buildResponseTools(input: {
       let showConversation = false;
       if (params.all === true) {
         if (conversationAccess.principalScoped !== true) {
-          // 多取一些再过滤 conversationId=null 的 run，保证过滤后仍有 50 条窗口。
-          const allRuns = await deps.runs.listByBot(identity.botId, loopTypes, 100);
+          // SQL 侧过滤 conversationId=null 的 run（真正的硬保证：窗口不会被 null 行
+          // 挤占）；仍保留内存过滤兜底极简测试替身。
+          const allRuns = await deps.runs.listByBot(identity.botId, loopTypes, 100, {
+            excludeNullConversation: true,
+          });
           runs = allRuns.filter((run) => run.conversationId !== null).slice(0, 50);
         } else if (
           conversationAccess.principalId === null ||

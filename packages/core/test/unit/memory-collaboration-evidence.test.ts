@@ -160,6 +160,16 @@ describe('协作 Bot 证据通道（P2-3）', () => {
       );
       expect(wrappedProposal.ok).toBe(false);
 
+      // untrusted 证据对全部 kind 统一生效（含 lesson / commitment 等非 fact 类型）。
+      for (const kind of ['lesson', 'self_note', 'commitment', 'episode', 'feedback'] as const) {
+        const wrappedKind = await memory.writeMemory(b.id, conv.id, {
+          content: `不应写入的 ${kind}`,
+          kind,
+          triggerMessages: [wrappedUser],
+        });
+        expect(wrappedKind.ok).toBe(false);
+      }
+
       // 非文本 Bot 消息（card）：fail-closed，不可作协作 Bot 证据。
       const pair = await domain.conversations.openPair(a.id, b.id, null);
       const cardMsg = await domain.messages.append({
@@ -175,6 +185,50 @@ describe('协作 Bot 证据通道（P2-3）', () => {
         triggerMessages: [cardMsg],
       });
       expect(cardWrite.ok).toBe(false);
+      const cardLesson = await memory.writeMemory(b.id, pair.id, {
+        content: '卡片不可作经验教训证据',
+        kind: 'lesson',
+        triggerMessages: [cardMsg],
+      });
+      expect(cardLesson.ok).toBe(false);
+
+      // 远端 / 跨实例隐藏配对会话里的 Bot 文本（即便没带 <untrusted>）也不可作证据。
+      const remotePair = await domain.conversations.openPair(
+        a.id,
+        b.id,
+        null,
+        undefined,
+        'remote:test',
+      );
+      const remoteRaw = await domain.messages.append({
+        conversationId: remotePair.id,
+        senderType: 'bot',
+        senderBotId: a.id,
+        kind: 'text',
+        text: '远端文本但不带边界标记',
+      });
+      const remoteLesson = await memory.writeMemory(b.id, remotePair.id, {
+        content: '远端文本不可作证据',
+        kind: 'lesson',
+        triggerMessages: [remoteRaw],
+      });
+      expect(remoteLesson.ok).toBe(false);
+
+      // 代发 / 委派转述文本对非 fact 类型同样不可作证据。
+      const proxiedLesson = await memory.writeMemory(b.id, pair.id, {
+        content: '代发文本不可作经验教训证据',
+        kind: 'lesson',
+        triggerMessages: [
+          await domain.messages.append({
+            conversationId: pair.id,
+            senderType: 'user',
+            kind: 'text',
+            text: '代发的教训',
+            delegation: { delegationId: 'dlg_y', delegatedBy: a.id },
+          }),
+        ],
+      });
+      expect(proxiedLesson.ok).toBe(false);
     } finally {
       await stack.cleanup();
     }

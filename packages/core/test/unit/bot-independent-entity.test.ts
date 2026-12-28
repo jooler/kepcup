@@ -501,11 +501,18 @@ describe('Bot 独立主体：list_my_runs(all) 桌面窗口先过滤再截断', 
       createdAt: 1_000 - i,
     }));
     let seenLimit = -1;
+    let seenOptions: { excludeNullConversation?: boolean } | undefined;
     const runs = {
       get: async () => null,
       listByBotInConversation: async () => [],
-      listByBot: async (botId: string, loopTypes: string[], limit: number) => {
+      listByBot: async (
+        botId: string,
+        loopTypes: string[],
+        limit: number,
+        options?: { excludeNullConversation?: boolean },
+      ) => {
         seenLimit = limit;
+        seenOptions = options;
         return [...nullRuns, ...validRuns]
           .filter((run) => run.botId === botId && loopTypes.includes(run.loopType))
           .sort((left, right) => right.createdAt - left.createdAt)
@@ -522,6 +529,7 @@ describe('Bot 独立主体：list_my_runs(all) 桌面窗口先过滤再截断', 
     };
     expect(result.ok).toBe(true);
     expect(seenLimit).toBeGreaterThanOrEqual(100);
+    expect(seenOptions).toEqual({ excludeNullConversation: true });
     expect((result.content.match(/\| 对话 /g) ?? []).length).toBe(50);
   });
 });

@@ -24,6 +24,12 @@ export interface EvidenceMessage {
    * 或用户画像证据（含用户消息）。
    */
   untrusted?: boolean;
+  /** 非文本 Bot 消息（卡片 / 系统事件等）：不得作为任何记忆证据。 */
+  nonTextBot?: boolean;
+  /** 远端 / 跨实例 Bot 写入隐藏配对会话的发言：不得作为任何记忆证据。 */
+  remoteBot?: boolean;
+  /** 代发 / 委派转述的用户文本（isProxiedUserText）：不得作为任何记忆证据。 */
+  proxied?: boolean;
 }
 
 export interface WriteCheckContext {
@@ -83,6 +89,18 @@ async function baseChecks(
     if (message.status === 'recalled') return DROPPED(`evidence message ${id} was recalled`);
     if (!conversations.has(message.conversationId)) {
       return DROPPED(`evidence message ${id} is outside this bot's conversations`);
+    }
+    if (message.untrusted === true) {
+      return DROPPED(`evidence message ${id} carries untrusted boundary content`);
+    }
+    if (message.nonTextBot === true) {
+      return DROPPED(`evidence message ${id} is a non-text bot message`);
+    }
+    if (message.remoteBot === true) {
+      return DROPPED(`evidence message ${id} is a remote bot message`);
+    }
+    if (message.proxied === true) {
+      return DROPPED(`evidence message ${id} is proxied user text`);
     }
   }
   return WRITE;

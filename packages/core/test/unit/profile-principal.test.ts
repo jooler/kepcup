@@ -443,12 +443,14 @@ describe('get_user_profile tool per principal (C11)', () => {
   it('reads the speaking principal’s entries; member_id returns the card only', async () => {
     const seenKeys: Array<string | null> = [];
     const seenCategories: Array<string | undefined> = [];
+    const seenScoped: Array<boolean | undefined> = [];
     const facade: MemoryToolFacade = {
       writeMemory: async () => ({ ok: false, item: null, deduped: false, reason: '' }),
       recall: async () => ({ items: [], text: '', truncated: false }),
       getUserProfile: async (opts) => {
         seenKeys.push(opts?.principalKey ?? null);
         seenCategories.push(opts?.category);
+        seenScoped.push(opts?.principalScoped);
         return opts?.principalKey === PR_A
           ? [
               { id: 'prf_1', category: 'work', content: 'A 从事大模型' } as ProfileItem,
@@ -473,6 +475,7 @@ describe('get_user_profile tool per principal (C11)', () => {
       // In-conversation roster: only pr_B (and the speaker) is present.
       hasConversationPrincipal: (_conversationId, principalId) =>
         principalId === PR_A || principalId === PR_B,
+      principalScoped: true,
     });
     const tool = tools.find((definition) => definition.name === 'get_user_profile')!;
     const ctx = toolContext('conv_1');
@@ -480,6 +483,7 @@ describe('get_user_profile tool per principal (C11)', () => {
     // Default: the speaking principal's full entries, category passthrough.
     const all = await tool.execute({}, ctx);
     expect(seenKeys.at(-1)).toBe(PR_A);
+    expect(seenScoped.at(-1)).toBe(true);
     expect(all.ok).toBe(true);
     expect(all.content).toContain('A 从事大模型');
     await tool.execute({ category: 'work' }, ctx);
@@ -504,5 +508,18 @@ describe('get_user_profile tool per principal (C11)', () => {
     });
     const bareTool = bare.find((definition) => definition.name === 'get_user_profile')!;
     expect((await bareTool.execute({ member_id: PR_B }, ctx)).ok).toBe(false);
+
+    // 团队部署无主体：仍把 principalScoped 透传下去（由服务层 fail-closed 返回空，
+    // 不回退单用户 '' 桶）。
+    const unprefixed = buildMemoryTools({
+      identity: { runId: 'run_1', botId: 'bot_1', conversationId: 'conv_1', loopType: 'turn' },
+      memory: facade,
+      principalScoped: true,
+    });
+    const scopedTool = unprefixed.find((definition) => definition.name === 'get_user_profile')!;
+    const scopedResult = await scopedTool.execute({}, ctx);
+    expect(scopedResult.ok).toBe(true);
+    expect(seenKeys.at(-1)).toBeNull();
+    expect(seenScoped.at(-1)).toBe(true);
   });
 });
