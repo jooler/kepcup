@@ -161,3 +161,53 @@ test('内置目录可以按端点详情展开（必填字段 / 可选请求体�
   assert.equal(payDescribed.body.required, false);
   assert.equal(payDescribed.body.schema, 'PayRequest');
 });
+
+test('0.1.1 快照：端点总数 90（写 53 / 读 37）且包含私有部署（自托管）授权端点', () => {
+  assert.equal(CATALOG_META.endpoint_count, 90);
+  assert.equal(CATALOG_META.write_endpoint_count, 53);
+  assert.equal(CATALOG_META.read_endpoint_count, 37);
+  const added = [
+    ['GET /api/portal/deployments/{deploymentId}/self-host', 'deployment-read', false],
+    ['GET /api/portal/team-server/releases/latest', 'deployment-read', false],
+    ['POST /api/portal/deployments/{deploymentId}/self-host/machine-code', 'deployment-write', true],
+    ['POST /api/portal/deployments/{deploymentId}/self-host/license/generate', 'deployment-write', true],
+  ];
+  for (const [id, subgroup, write] of added) {
+    const ep = ENDPOINTS.find((item) => item.id === id);
+    assert.ok(ep, `新增端点缺失：${id}`);
+    assert.equal(ep.group, 'deployments');
+    assert.equal(ep.subgroup, subgroup);
+    assert.equal(ep.write, write);
+  }
+
+  const runtimeCatalog = createCatalog({
+    meta: CATALOG_META,
+    groups: GROUPS,
+    endpoints: ENDPOINTS,
+    schemas: SCHEMAS,
+  });
+  const bind = describeEndpoint(
+    findEndpoint(runtimeCatalog, 'POST /api/portal/deployments/{deploymentId}/self-host/machine-code'),
+    SCHEMAS,
+  );
+  assert.equal(bind.call_tool, 'call_endpoint');
+  assert.equal(bind.body.required, true);
+  assert.equal(bind.body.schema, 'BindSelfHostMachineCodeRequest');
+  assert.deepEqual(bind.body.required_fields, ['machineCode']);
+
+  const generate = describeEndpoint(
+    findEndpoint(
+      runtimeCatalog,
+      'POST /api/portal/deployments/{deploymentId}/self-host/license/generate',
+    ),
+    SCHEMAS,
+  );
+  assert.equal(generate.call_tool, 'call_endpoint');
+  assert.equal(generate.body.required, false);
+  assert.equal(generate.body.schema, 'GenerateSelfHostLicenseRequest');
+  assert.deepEqual(generate.body.required_fields, []);
+
+  const orderFields = SCHEMAS.CreateOrderRequest.properties.map((prop) => prop.name);
+  assert.ok(orderFields.includes('deploymentMode'), 'CreateOrderRequest 应包含 deploymentMode');
+  assert.ok(orderFields.includes('machineCode'), 'CreateOrderRequest 应包含 machineCode');
+});

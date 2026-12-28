@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "kepcup-cloud-console",
   "display_name": "KepCup Cloud Console",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "调用 KepCup Cloud 运营台 API：值班概览、租户、部署与作业、订单支付与对账、工单与异常队列、套餐资费、云资源、治理与合规。API Key 只保存在本机。",
   "author": {
     "name": "KepCup"

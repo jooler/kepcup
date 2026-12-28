@@ -1,6 +1,6 @@
 # KepCup Cloud Console
 
-连接 **KepCup Cloud 运营台**（console，`/api/ops/*`）的插件：支持在同一个插件里添加**多个账号**（每个账号 = 一条运营 API Key），分别绑定给不同 Bot；覆盖运营台 **70 个可勾选 API 端点**（8 大类 / 21 小类）。API Key 只保存在本机密钥库，经环境变量注入工具进程，任何工具输出与错误消息都不回显 Key。
+连接 **KepCup Cloud 运营台**（console，`/api/ops/*`）的插件：支持在同一个插件里添加**多个账号**（每个账号 = 一条运营 API Key），分别绑定给不同 Bot；覆盖运营台 **71 个可勾选 API 端点**（8 大类 / 21 小类）。API Key 只保存在本机密钥库，经环境变量注入工具进程，任何工具输出与错误消息都不回显 Key。
 
 - 一条账号 = 一个运营 API Key（`kcp_ops_` 开头）；服务地址固定为 `https://console.inkcop.com`（不提供账号配置，如需变更随插件更新）；
 - 端点目录内置在插件里（由仓库 `api-key-catalog.ts` 与 `openapi.yaml` 生成，与平台保持一致），不依赖运行时拉目录；
@@ -34,15 +34,15 @@
 | `read_endpoint` | 只读（免确认） | 调用只读（GET）端点：`endpoint_id` + `path_params` + `query` |
 | `call_endpoint` | 写操作（每次确认） | 调用写端点（POST / PUT / PATCH / DELETE）：`endpoint_id` + `path_params` + `query` + `body` + 可选 `idempotency_key`；自动生成并携带 `Idempotency-Key` |
 
-工具数量固定为 6（156 个端点不逐个建工具），端点能力通过内置目录完整覆盖；两插件（Console / Portal）完全同构。
+工具数量固定为 6（161 个端点不逐个建工具），端点能力通过内置目录完整覆盖；两插件（Console / Portal）完全同构。
 
-### 覆盖的端点（70 个可勾选端点，按大类）
+### 覆盖的端点（71 个可勾选端点，按大类）
 
 | 大类 | 小类（端点数） |
 |---|---|
 | `overview` 值班概览 | `dashboard` 值班概览（1） |
 | `tenants` 租户 | `tenant-read` 租户查询（3） |
-| `deployments` 部署与作业 | `deployment-read` 部署查询与诊断（6）、`job-ops` 作业与队列（11） |
+| `deployments` 部署与作业 | `deployment-read` 部署查询与诊断（7）、`job-ops` 作业与队列（11） |
 | `finance` 订单、支付与对账 | `orders-payments` 订单与支付查询（3）、`invoices` 发票（3）、`refunds` 退款查询与重试（3）、`webhook-events` 支付回调事件（1）、`reconciliation` 对账（4） |
 | `cases` 工单与异常队列 | `cases` 异常队列 / 异常项（4）、`tickets` 客户支持工单（4） |
 | `catalog` 套餐、资费与台账 | `catalog-read` 套餐资费 / 镜像 / 发布查询（5） |
@@ -51,7 +51,9 @@
 
 精确清单以插件内置目录（`search_endpoints`）为准，逐端点与 `apps/cloud/packages/contracts/src/api-key-catalog.ts` 对齐（有测试对账）。
 
-**不包含**：API Key 管理与目录端点（`/api/ops/api-keys*`、`/api/ops/api-key-catalog`，仅交互式会话可调）、需要 `X-Ops-Reauth` 二次认证的 40 个危险运营操作（平台目录已排除，无法用 API Key 勾选或调用）、认证类 / 支付回调 / 运行时路由。
+**自托管（私有部署）授权视图**（0.1.1 起）：`GET /api/ops/deployments/{deploymentId}/self-host`（小类 `deployment-read`）可查看该部署的自托管授权状态：资格判定结果、机器码绑定情况与最新 / active license。机器码绑定与 license 生成 / 吊销 / 恢复属于需 `X-Ops-Reauth` 二次认证的危险运营操作，**不在**可勾选目录里，请到运营台人工操作。
+
+**不包含**：API Key 管理与目录端点（`/api/ops/api-keys*`、`/api/ops/api-key-catalog`，仅交互式会话可调）、需要 `X-Ops-Reauth` 二次认证的 42 个危险运营操作（平台目录已排除，无法用 API Key 勾选或调用；含自托管机器码绑定 `POST /api/ops/deployments/{deploymentId}/self-host/machine-code` 与 license 处置 `POST /api/ops/deployments/{deploymentId}/self-host/license/actions`）、认证类 / 支付回调 / 运行时路由。
 
 ## 调用约定
 
@@ -86,7 +88,7 @@ node --test test/catalog.test.js test/lib.test.js test/integration.test.js   # �
 ```sh
 node packages/app-validator/dist/cli.js validate plugins/mcp-kepcup-cloud-console
 node packages/app-validator/dist/cli.js pack plugins/mcp-kepcup-cloud-console \
-  --out plugins/mcp-kepcup-cloud-console/dist/kepcup-cloud-console-0.1.0.kepcup
+  --out plugins/mcp-kepcup-cloud-console/dist/kepcup-cloud-console-0.1.1.kepcup
 ```
 
 本地安装：KepCup → 扩展中心 → 从本地文件安装 → 选择 `.kepcup`（本地开发者包会有「未审核」提示）。
