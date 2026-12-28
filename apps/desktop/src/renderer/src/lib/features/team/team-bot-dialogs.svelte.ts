@@ -50,9 +50,7 @@ export const teamBotEditDeps: TeamBotEditDeps = {
 
 /** 面板删除行的判定结果（RightPanel 的「移除 Bot」入口按 kind 分派）。 */
 export type BotPanelRemoveAction =
-  | { kind: 'team'; source: SourceId; view: TeamBotView }
-  | { kind: 'local' }
-  | { kind: 'hidden' };
+  { kind: 'team'; source: SourceId; view: TeamBotView } | { kind: 'local' } | { kind: 'hidden' };
 
 /**
  * Bot 详情面板「移除 Bot」行的成员面判定（sidebar-team-group `botRowMenuAction`
@@ -80,7 +78,9 @@ export function botPanelRemoveAction(input: {
   // 融合看团队对话时为该来源；本机对话（非团队上下文）为 null → 本地链路。
   const source = input.teamActive
     ? 'local'
-    : (input.conversationSource !== 'local' ? input.conversationSource : null);
+    : input.conversationSource !== 'local'
+      ? input.conversationSource
+      : null;
   if (source === null) return { kind: 'local' };
   const slice = input.resolveSlice(source);
   if (!slice.loaded) return { kind: 'hidden' };
@@ -94,15 +94,24 @@ export function botPanelRemoveAction(input: {
 /** 面板保存分派的判定结果（RightPanel 的 Profile 写入按 kind 分派）。 */
 export type BotPanelEditAction =
   | { kind: 'team'; source: SourceId; view: TeamBotView }
+  /** 团队来源但不可编辑（清单未加载 / 加载失败 / 非所有者）：只读，绝不回落本机 core。 */
+  | { kind: 'team-readonly'; source: SourceId }
   | { kind: 'local' };
 
 /**
- * Bot 详情面板「参数编辑」的成员面判定（botPanelRemoveAction 的姊妹函数，同
- * 「resolved 才判定」口径）：团队服务器上 core `bots.update` / `bots.avatar.*`
- * 对成员一律 deny（method-policy 的 bot-edit 拒绝面）——右栏旧链路「改了参数
- * 静默 403」即源于此。所有者 Bot（canEdit）→ `{ kind: 'team' }`，右栏的保存
- * 与工作路径改绑改走 `team.bots.update`；其余回退 `{ kind: 'local' }`（本机
- * Bot 的既有链路；团队上的非所有者 / butler 由服务端拒绝面兜底）。
+ * Bot 详情面板「参数编辑」的成员面判定（botPanelRemoveAction 的姊妹函数）：
+ * 团队服务器上 core `bots.update` / `bots.avatar.*` 对成员一律 deny（method-policy
+ * 的 bot-edit 拒绝面）——右栏旧链路「改了参数静默 403」即源于此。
+ *
+ * 来源是团队时（web 团队端点的 source 为 'local'，桌面融合为当前对话的
+ * team:<hash>）：
+ * - 所有者 Bot（`canEdit`）→ `{ kind: 'team' }`，右栏的保存与工作路径改绑改走
+ *   `team.bots.update`；
+ * - 清单未加载 / 加载失败 / 非所有者 / 非成员面 Bot → `{ kind: 'team-readonly' }`：
+ *   表单只读，**永不回落** `contacts.update` / 本机 `bots.update`（旧行为会写到
+ *   本机同 id 的 Bot 或静默失败）。
+ *
+ * 非团队上下文 → `{ kind: 'local' }`，本机 Bot 链路保持现状。
  */
 export function botPanelEditAction(input: {
   teamActive: boolean;
@@ -117,12 +126,14 @@ export function botPanelEditAction(input: {
   // 融合看团队对话时为该来源；本机对话（非团队上下文）为 null → 本地链路。
   const source = input.teamActive
     ? 'local'
-    : (input.conversationSource !== 'local' ? input.conversationSource : null);
+    : input.conversationSource !== 'local'
+      ? input.conversationSource
+      : null;
   if (source === null) return { kind: 'local' };
   const slice = input.resolveSlice(source);
-  if (!slice.loaded) return { kind: 'local' };
+  if (!slice.loaded) return { kind: 'team-readonly', source };
   const view = slice.bots.find((bot) => bot.id === input.botId);
-  if (view === undefined || !view.canEdit) return { kind: 'local' };
+  if (view === undefined || !view.canEdit) return { kind: 'team-readonly', source };
   return { kind: 'team', source, view };
 }
 
@@ -154,7 +165,11 @@ interface BotProfileForm {
   };
   role: { expertise: string; responsibilities: string };
   boundaries: string[];
-  behavior: { proactive: boolean; quiet_hours: [string, string] | null; max_proactive_per_day: number | null };
+  behavior: {
+    proactive: boolean;
+    quiet_hours: [string, string] | null;
+    max_proactive_per_day: number | null;
+  };
   runtime: Record<string, unknown>;
 }
 
@@ -254,17 +269,12 @@ export class TeamBotEditState {
       this.responsibilities = this.#form.role.responsibilities;
       this.boundariesText = this.#form.boundaries.join('\n');
       this.proactive = this.#form.behavior.proactive;
-      this.model = typeof this.#form.runtime['model'] === 'string' ? this.#form.runtime['model'] : '';
+      this.model =
+        typeof this.#form.runtime['model'] === 'string' ? this.#form.runtime['model'] : '';
       this.modelOptions = models;
       // 当前模型不在服务器启用列表：保留一项标记不可用（值仍可显示与清除）。
-      if (
-        this.model.length > 0 &&
-        !models.some((option) => option.id === this.model)
-      ) {
-        this.modelOptions = [
-          ...models,
-          { id: this.model, label: this.model },
-        ];
+      if (this.model.length > 0 && !models.some((option) => option.id === this.model)) {
+        this.modelOptions = [...models, { id: this.model, label: this.model }];
       }
       const selfId = teamBots.selfMemberIdOf(this.source);
       this.members = members.filter((member) => member.id !== selfId);
@@ -298,9 +308,7 @@ export class TeamBotEditState {
 
   get transferDisabled(): boolean {
     return (
-      this.transferring ||
-      this.transferMemberId === null ||
-      this.transferMemberId.length === 0
+      this.transferring || this.transferMemberId === null || this.transferMemberId.length === 0
     );
   }
 

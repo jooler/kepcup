@@ -446,23 +446,27 @@ describe('botPanelEditAction（Bot 详情面板参数编辑的成员面判定）
     });
   });
 
-  it('非所有者（canEdit=false）回退本地链路——服务端 bot-edit 拒绝面兜底', () => {
+  it('非所有者（canEdit=false）：团队来源只读，绝不回落本机链路', () => {
     const resolveSlice = sliceOf({ local: { loaded: true, bots: [OTHER_PUBLIC] } });
     expect(dialogs.botPanelEditAction({ ...base, botId: 'bot_pub', resolveSlice })).toEqual({
-      kind: 'local',
+      kind: 'team-readonly',
+      source: 'local',
     });
   });
 
-  it('清单未解析 / 非团队成员面 Bot / 无 botId：回退本地链路（面板行为不变）', () => {
+  it('清单未解析 / 加载失败 / 非团队成员面 Bot：团队来源只读；无 botId 用本地链路', () => {
     const resolveSlice = sliceOf({});
-    expect(dialogs.botPanelEditAction({ ...base, resolveSlice })).toEqual({ kind: 'local' });
+    expect(dialogs.botPanelEditAction({ ...base, resolveSlice })).toEqual({
+      kind: 'team-readonly',
+      source: 'local',
+    });
     expect(
       dialogs.botPanelEditAction({
         ...base,
         botId: 'bot_local_only',
         resolveSlice: sliceOf({ local: { loaded: true, bots: [OWNER_BOT] } }),
       }),
-    ).toEqual({ kind: 'local' });
+    ).toEqual({ kind: 'team-readonly', source: 'local' });
     expect(dialogs.botPanelEditAction({ ...base, botId: null, resolveSlice })).toEqual({
       kind: 'local',
     });
@@ -481,6 +485,15 @@ describe('botPanelEditAction（Bot 详情面板参数编辑的成员面判定）
         resolveSlice,
       }),
     ).toEqual({ kind: 'team', source: 'team:h1', view: OWNER_BOT });
+    // 融合来源清单未解析：只读态也必须指向该来源（不回落 local）。
+    expect(
+      dialogs.botPanelEditAction({
+        ...base,
+        teamActive: false,
+        conversationSource: 'team:h2',
+        resolveSlice,
+      }),
+    ).toEqual({ kind: 'team-readonly', source: 'team:h2' });
   });
 });
 

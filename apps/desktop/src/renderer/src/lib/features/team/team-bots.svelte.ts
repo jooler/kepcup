@@ -1,9 +1,4 @@
-import type {
-  TeamBotMode,
-  TeamBotView,
-  TeamModelOption,
-  TeamWorkdirOption,
-} from '@kepcup/shared';
+import type { TeamBotMode, TeamBotView, TeamModelOption, TeamWorkdirOption } from '@kepcup/shared';
 import {
   connections,
   serverHashOf,
@@ -56,6 +51,25 @@ export interface TeamBotPatchInput {
   behavior?: Record<string, unknown>;
   runtime?: Record<string, unknown>;
   workdirKey?: string;
+}
+
+/**
+ * 服务端返回的任务执行引擎选项（`team.bots.modelOptions` 的可选扩展字段）：
+ * 服务端已启用 / 可用的外部智能体目录（无凭据 / 路径）。并行服务端契约的
+ * 追加字段——旧服务端不返回时按缺省（无引擎）处理，客户端不回落本机目录。
+ */
+export interface TeamTaskEngineOption {
+  id: string;
+  name: string;
+  status?: string;
+  defaultModel?: string;
+}
+
+/** `team.bots.modelOptions` 的完整负载（模型 + 可选任务引擎信息）。 */
+export interface TeamModelOptionsPayload {
+  models: TeamModelOption[];
+  taskEngines?: TeamTaskEngineOption[];
+  defaultTaskEngine?: string;
 }
 
 function emptySlice(): TeamBotsSlice {
@@ -181,7 +195,10 @@ class TeamBotsState {
   }
 
   /** 成员面 Bot 的完整 Profile（编辑对话框的表单基线；可见性由服务端判定）。 */
-  async loadTeamBotProfile(source: SourceId, botId: string): Promise<{
+  async loadTeamBotProfile(
+    source: SourceId,
+    botId: string,
+  ): Promise<{
     profile: Record<string, unknown>;
     view: TeamBotView;
   }> {
@@ -234,9 +251,9 @@ class TeamBotsState {
   }
 
   async workdirOptions(source: SourceId): Promise<TeamWorkdirOption[]> {
-    const result = (await connections
-      .get(source)
-      .callTeam('team.bots.workdirOptions')) as { options: TeamWorkdirOption[] };
+    const result = (await connections.get(source).callTeam('team.bots.workdirOptions')) as {
+      options: TeamWorkdirOption[];
+    };
     return result.options;
   }
 
@@ -268,14 +285,34 @@ class TeamBotsState {
   }
 
   async modelOptions(source: SourceId): Promise<TeamModelOption[]> {
-    const result = (await connections
-      .get(source)
-      .callTeam('team.bots.modelOptions')) as { models: TeamModelOption[] };
-    return result.models;
+    const payload = await this.modelOptionsPayload(source);
+    return payload.models;
+  }
+
+  /**
+   * 成员面模型 + 任务引擎选项（`team.bots.modelOptions`）：`taskEngines` /
+   * `defaultTaskEngine` 是服务端契约的可选追加字段，缺省时原样缺省（调用方
+   * 隐藏 / 只读任务引擎区块，不回落本机 agentsStore）。
+   */
+  async modelOptionsPayload(source: SourceId): Promise<TeamModelOptionsPayload> {
+    const result = (await connections.get(source).callTeam('team.bots.modelOptions')) as {
+      models?: TeamModelOption[];
+      taskEngines?: TeamTaskEngineOption[];
+      defaultTaskEngine?: unknown;
+    };
+    return {
+      models: Array.isArray(result.models) ? result.models : [],
+      ...(Array.isArray(result.taskEngines) ? { taskEngines: result.taskEngines } : {}),
+      ...(typeof result.defaultTaskEngine === 'string'
+        ? { defaultTaskEngine: result.defaultTaskEngine }
+        : {}),
+    };
   }
 
   /** 成员名册（转交选择器 / 项目组建人流的数据源；失败回空数组）。 */
-  async listMembers(source: SourceId): Promise<Array<{ id: string; displayName: string; state: string }>> {
+  async listMembers(
+    source: SourceId,
+  ): Promise<Array<{ id: string; displayName: string; state: string }>> {
     try {
       const result = (await connections.get(source).callTeam('team.members.list')) as {
         members: Array<{ id: string; displayName: string; state: string }>;
@@ -353,10 +390,7 @@ export function botCapabilitiesOf(source: SourceId): TeamBotCapabilities | null 
   return teamBots.botCapabilitiesOf(source);
 }
 
-export function setTeamBotCapabilities(
-  source: SourceId,
-  caps: TeamBotCapabilities | null,
-): void {
+export function setTeamBotCapabilities(source: SourceId, caps: TeamBotCapabilities | null): void {
   teamBots.setTeamBotCapabilities(source, caps);
 }
 

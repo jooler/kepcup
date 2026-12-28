@@ -27,6 +27,8 @@
   import { settingsStore, type ModelOption } from '$lib/stores/settings.svelte';
   import { agentsStore } from '$lib/stores/agents.svelte';
   import { appsStore } from '$lib/stores/apps.svelte';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
+  import type { TeamTaskEngineOption } from '$lib/features/team/team-bots.svelte';
   import { appToolEstimate, shouldShowAcpAppsNotice } from './bot-apps';
   import BotPluginsSection from './BotPluginsSection.svelte';
   import BotPluginsTeamView from './BotPluginsTeamView.svelte';
@@ -64,10 +66,22 @@
      */
     modelOptions: modelOptionsOverride,
     /**
-     * 团队端点（成员面）Bot：插件由管理员在管理台绑定，成员侧只读展示
-     * （渲染 BotPluginsTeamView，不调用被 deny 的 plugins.* 管理面）。
+     * 团队来源（成员面）Bot：模型 / 任务引擎 / 插件等一律以服务端数据为准，
+     * 插件由管理员在管理台绑定、成员侧只读展示（渲染 BotPluginsTeamView）；
+     * 不触碰本机 agentsStore / appsStore / settings（providers、浏览器资料、
+     * InkCop 协作都是本机能力，服务端成员面无对应数据或方法被拒）。
      */
     teamManaged = false,
+    /** 当前对话来源（'local' 或 team:<hash>）：团队来源用于按来源取插件目录等。 */
+    source = 'local' as SourceId,
+    /** 团队来源只读（非所有者 / 清单未加载 / 加载失败）：整个表单禁用。 */
+    teamReadOnly = false,
+    /** 团队来源的服务端任务执行引擎（team.bots.modelOptions 可选字段）。 */
+    teamTaskEngines = [] as TeamTaskEngineOption[],
+    /** 服务端默认任务执行引擎 id（'' / 'builtin' = 内置；缺省 null = 服务端未提供）。 */
+    teamDefaultTaskEngine = null as string | null,
+    /** 服务端模型 / 引擎选项加载失败文案（团队来源展示，不回落本机清单）。 */
+    teamModelOptionsError = null as string | null,
   }: {
     profile: BotProfile;
     showIdentity?: boolean;
@@ -76,8 +90,13 @@
     botId?: string;
     section?: BotConfigSection;
     modelOptions?: ModelOption[];
-    /** 团队端点（成员面）：插件区块只读（BotPluginsTeamView）。 */
+    /** 团队来源（成员面）：插件区块只读（BotPluginsTeamView），所有可选项以服务端为准。 */
     teamManaged?: boolean;
+    source?: SourceId;
+    teamReadOnly?: boolean;
+    teamTaskEngines?: TeamTaskEngineOption[];
+    teamDefaultTaskEngine?: string | null;
+    teamModelOptionsError?: string | null;
   } = $props();
 
   /** 整表渲染（section 缺省）时所有条目都出；下钻模式只出该条目。 */
@@ -89,20 +108,26 @@
    * so the current value still renders (and can be consciously cleared).
    */
   const modelOptions = $derived.by(() => {
-    const options = modelOptionsOverride ?? settingsStore.availableModelOptions;
+    // 团队来源只用服务端 override（加载中 / 失败为空数组）：绝不回落本机 settings 的模型清单。
+    const options =
+      modelOptionsOverride ?? (teamManaged ? [] : settingsStore.availableModelOptions);
     const stale = [
       profile.runtime.model,
       profile.runtime.light_model,
       profile.runtime.background_model,
       ...(profile.runtime.agent.id === 'builtin' ? [profile.runtime.agent.model] : []),
-    ].filter((ref) => ref !== undefined && ref.length > 0 && !options.some((option) => option.ref === ref));
+    ].filter(
+      (ref) => ref !== undefined && ref.length > 0 && !options.some((option) => option.ref === ref),
+    );
     return [
       ...options,
       ...stale.map((ref) => ({ ref, label: t('contacts.modelUnavailable', { ref }) })),
     ];
   });
-  // W8 共享浏览器资料：'' = 私有（默认）。
-  const browserProfiles = $derived(settingsStore.settings?.browserProfiles ?? []);
+  // W8 共享浏览器资料：'' = 私有（默认）。团队来源无此能力（服务端投影剥掉 browserProfiles）。
+  const browserProfiles = $derived(
+    teamManaged ? [] : (settingsStore.settings?.browserProfiles ?? []),
+  );
   /** W8：下拉里选中但还没确认的资料（null = 没有待确认的切换）。 */
   let pendingBrowserProfile = $state<string | null>(null);
   let browserProfileSaving = $state(false);
@@ -141,12 +166,16 @@
   // 列表 / 选择器 / 无人值守提示已随 P2 注入模型移入「插件」区块
   // （BotPluginsSection）；这里保留 agent 区摘要依赖的派生。
   $effect(() => {
+    // 团队来源不拉本机连接应用目录（apps.* 在服务端是成员拒绝面，也不代表服务端）。
+    if (teamManaged) return;
     appsStore.start();
   });
   const selectedAppConnections = $derived(
-    appsStore.connections.filter((connection) =>
-      profile.runtime.app_connection_ids.includes(connection.id),
-    ),
+    teamManaged
+      ? []
+      : appsStore.connections.filter((connection) =>
+          profile.runtime.app_connection_ids.includes(connection.id),
+        ),
   );
   /**
    * 拉所选连接的工具清单——查询会连到服务端，所以只在选中集合（id）变化、或缓存被清
@@ -156,6 +185,7 @@
    */
   const selectedAppKey = $derived(selectedAppConnections.map((c) => c.id).join(','));
   $effect(() => {
+    if (teamManaged) return;
     const key = selectedAppKey;
     if (key.length === 0) return;
     const cache = appsStore.toolsByConnection;
@@ -213,6 +243,9 @@
   const SWITCH_ACK_KEY = 'kepcup.agentSwitchAcknowledged';
 
   $effect(() => {
+    // 团队来源不读本机外部智能体目录（agents.* 在服务端是 admin plane deny）；
+    // 任务引擎候选只来自服务端的 teamTaskEngines。
+    if (teamManaged) return;
     agentsStore.start();
     if (!agentsStore.loaded) void agentsStore.refresh().catch(() => undefined);
   });
@@ -221,23 +254,39 @@
     const id = profile.runtime.agent.id;
     return id.length > 0 && id !== 'builtin' ? id : '';
   });
+  /** 团队来源的服务端引擎条目（仅服务端返回的目录，缺省时为空）。 */
+  const teamEngine = $derived(
+    teamManaged && selectedAgentId.length > 0
+      ? (teamTaskEngines.find((entry) => entry.id === selectedAgentId) ?? null)
+      : null,
+  );
+  /** 本机外部智能体（团队来源恒 null：不读本机 agentsStore）。 */
   const selectedAgent = $derived(
-    selectedAgentId.length > 0 ? agentsStore.get(selectedAgentId) : null,
+    !teamManaged && selectedAgentId.length > 0 ? agentsStore.get(selectedAgentId) : null,
   );
   /** 智能体组：列已启用的 Agent；当前值不在其中时仍保留一项以便显示。 */
   const agentOptions = $derived.by(() => {
-    const list = agentsStore.selectable;
-    const options = list.map((agent) => ({
-      id: agent.id,
-      label:
-        agent.status === 'needs_auth'
-          ? `${agent.name}（${t('contacts.agentNeedsAuthTag')}）`
-          : agent.name,
-    }));
+    const options = teamManaged
+      ? teamTaskEngines.map((entry) => ({
+          id: entry.id,
+          label:
+            entry.status === 'needs_auth'
+              ? `${entry.name}（${t('contacts.agentNeedsAuthTag')}）`
+              : entry.name,
+        }))
+      : agentsStore.selectable.map((agent) => ({
+          id: agent.id,
+          label:
+            agent.status === 'needs_auth'
+              ? `${agent.name}（${t('contacts.agentNeedsAuthTag')}）`
+              : agent.name,
+        }));
     if (selectedAgentId.length > 0 && !options.some((option) => option.id === selectedAgentId)) {
       options.push({
         id: selectedAgentId,
-        label: t('contacts.agentUnavailable', { id: selectedAgent?.name ?? selectedAgentId }),
+        label: t('contacts.agentUnavailable', {
+          id: (teamManaged ? teamEngine?.name : selectedAgent?.name) ?? selectedAgentId,
+        }),
       });
     }
     return options;
@@ -249,14 +298,26 @@
     const id = profile.runtime.agent.id;
     if (id === 'builtin') return true;
     if (id.length > 0) return false;
+    if (teamManaged) {
+      // 团队来源：默认引擎取服务端 defaultTaskEngine（空 / builtin = 内置）。
+      const teamDefault = teamDefaultTaskEngine ?? '';
+      return teamDefault.length === 0 || teamDefault === 'builtin';
+    }
     return (settingsStore.settings?.defaultTaskAgentId ?? '').length === 0;
   });
 
   const showLightModel = $derived(
-    settingsStore.availableModelOptions.length > 0 || profile.runtime.light_model.length > 0,
+    (teamManaged
+      ? (modelOptionsOverride?.length ?? 0) > 0
+      : settingsStore.availableModelOptions.length > 0) || profile.runtime.light_model.length > 0,
   );
   /** 应用默认任务执行引擎的显示名（「跟随应用默认」选项的副标签）。 */
   const defaultEngineLabel = $derived.by(() => {
+    if (teamManaged) {
+      const id = teamDefaultTaskEngine ?? '';
+      if (id.length === 0 || id === 'builtin') return t('contacts.taskEngineBuiltin');
+      return teamTaskEngines.find((entry) => entry.id === id)?.name ?? id;
+    }
     const id = settingsStore.settings?.defaultTaskAgentId ?? '';
     if (id.length === 0) return t('contacts.taskEngineBuiltin');
     return agentsStore.get(id)?.name ?? id;
@@ -279,7 +340,14 @@
 
   function applyAgent(agentId: string): void {
     const sameAgent = profile.runtime.agent.id === agentId;
-    const agent = agentsStore.get(agentId);
+    const agent = teamManaged
+      ? (() => {
+          const entry = teamTaskEngines.find((item) => item.id === agentId);
+          return entry === undefined
+            ? undefined
+            : { defaultModel: entry.defaultModel ?? '', tier: 'stable' };
+        })()
+      : agentsStore.get(agentId);
     customModel = false;
     profile.runtime.agent = {
       ...profile.runtime.agent,
@@ -343,15 +411,22 @@
 
   // Model / effort choices come from the agent's session config options (cached).
   $effect(() => {
+    if (teamManaged) return;
     const id = selectedAgentId;
     if (id.length === 0 || agentsStore.options[id] !== undefined) return;
     void agentsStore.loadOptions(id).catch(() => undefined);
   });
   const agentChoices = $derived(
-    selectedAgentId.length > 0 ? agentsStore.options[selectedAgentId] : undefined,
+    teamManaged
+      ? undefined
+      : selectedAgentId.length > 0
+        ? agentsStore.options[selectedAgentId]
+        : undefined,
   );
   const modelChoices = $derived(agentChoices?.models ?? []);
-  const agentDefaultModel = $derived(selectedAgent?.defaultModel ?? '');
+  const agentDefaultModel = $derived(
+    teamManaged ? (teamEngine?.defaultModel ?? '') : (selectedAgent?.defaultModel ?? ''),
+  );
   /** Bot 留空时实际会用的模型：设置的默认模型，否则 Agent 自己的默认。 */
   const effectiveModel = $derived(
     profile.runtime.agent.model.length > 0 ? profile.runtime.agent.model : agentDefaultModel,
@@ -365,6 +440,7 @@
 
   // 模型变化后按模型探测 thought_level（输入自定义模型时防抖）。
   $effect(() => {
+    if (teamManaged) return;
     const id = selectedAgentId;
     const model = effectiveModel;
     if (id.length === 0 || model.length === 0) return;
@@ -394,7 +470,7 @@
   }
 
   async function detectAgentOptions(): Promise<void> {
-    if (selectedAgentId.length === 0) return;
+    if (teamManaged || selectedAgentId.length === 0) return;
     optionsBusy = true;
     try {
       await agentsStore.loadOptions(selectedAgentId, true);
@@ -409,6 +485,8 @@
   }
 
   function prerequisiteReady(prerequisite: HostCapabilityPrerequisite): boolean {
+    // 团队来源读不到服务端的能力包前提配置（settings.get 投影剥掉了）：按未就绪处理。
+    if (teamManaged) return false;
     if (prerequisite.kind === 'web-search') {
       return (settingsStore.settings?.webSearch.provider ?? null) !== null;
     }
@@ -423,7 +501,7 @@
    * 能力包默认值取决于该 Agent 的原生能力声明：目录视图未加载前不允许勾选，
    * 免得按空声明算出的默认值被存成显式数组。
    */
-  const capabilitiesReady = $derived(agentsStore.loaded && selectedAgent !== null);
+  const capabilitiesReady = $derived(!teamManaged && agentsStore.loaded && selectedAgent !== null);
   const capabilityList = $derived(
     capabilityRows(profile.runtime.agent.capabilities, capabilityContext),
   );
@@ -469,14 +547,15 @@
   }
 
   // --- InkCop 同机智能体关联（契约 v0.2） ---------------------------------
-  const inkcopCollabOn = $derived(inkcopCollabEnabled(settingsStore.settings));
+  // 团队来源没有本机 InkCop 协作（inkcop.listAgents 在服务端被拒）：恒关闭并隐藏区块。
+  const inkcopCollabOn = $derived(!teamManaged && inkcopCollabEnabled(settingsStore.settings));
   let inkcopAgents = $state<InkcopAgent[]>([]);
   let inkcopAgentsLoading = $state(false);
   let inkcopAgentsOnline = $state<boolean | null>(null);
   let inkcopAgentsTip = $state<string | null>(null);
 
   async function refreshInkcopAgents(): Promise<void> {
-    if (!inkcopCollabOn) {
+    if (!inkcopCollabOn || teamManaged) {
       inkcopAgents = [];
       inkcopAgentsOnline = null;
       inkcopAgentsTip = null;
@@ -502,6 +581,7 @@
   }
 
   $effect(() => {
+    if (teamManaged) return;
     void inkcopCollabOn;
     void refreshInkcopAgents();
   });
@@ -521,7 +601,27 @@
   }
 </script>
 
-<div class="space-y-4">
+<!-- 团队来源只读（非所有者 / 清单未加载）：整表禁用（fieldset disabled 覆盖原生控件与
+     按钮），不复用本机写入链路。 -->
+<fieldset
+  class="m-0 min-w-0 space-y-4 border-0 p-0"
+  disabled={teamReadOnly}
+  data-testid="bot-profile-form"
+  data-team-readonly={teamReadOnly ? 'true' : undefined}
+>
+  {#if teamReadOnly}
+    <p
+      class="rounded-md bg-muted px-2 py-1.5 text-xs text-muted-foreground"
+      data-testid="bot-profile-team-readonly"
+    >
+      {t('teamBot.readOnlyHint')}
+    </p>
+  {/if}
+  {#if teamManaged && teamModelOptionsError !== null}
+    <p class="text-xs text-amber-700 dark:text-amber-400" data-testid="bot-model-options-error">
+      {teamModelOptionsError}
+    </p>
+  {/if}
   {#if section === undefined && showIdentity}
     <div class="grid gap-1.5">
       <Label for="bot-name">{t('contacts.name')}</Label>
@@ -614,8 +714,8 @@
       </div>
     {/if}
   {/if}
-  <!-- 浏览器资料 -->
-  {#if show('browser')}
+  <!-- 浏览器资料（团队来源无此能力：服务端投影剥掉 browserProfiles） -->
+  {#if show('browser') && !teamManaged}
     <div class="grid gap-1.5" data-settings-anchor="bot-browser-profile">
       <Label for="bot-browser-profile">{t('contacts.browserProfile')}</Label>
       <select
@@ -715,7 +815,9 @@
           onchange={(event) => onTaskEngineChange(event.currentTarget.value)}
           data-testid="bot-task-engine-select"
         >
-          <option value="default">{t('contacts.taskEngineFollowDefault', { engine: defaultEngineLabel })}</option>
+          <option value="default"
+            >{t('contacts.taskEngineFollowDefault', { engine: defaultEngineLabel })}</option
+          >
           <option value="builtin">{t('contacts.taskEngineBuiltin')}</option>
           {#if agentOptions.length > 0}
             <optgroup label={t('contacts.engineGroupAgents')}>
@@ -744,7 +846,10 @@
         </label>
         <p class="text-xs text-muted-foreground">{t('settingCard.botConfig.codemodeHint')}</p>
         {#if !builtinEngineEffective}
-          <p class="text-xs text-amber-600 dark:text-amber-400" data-testid="bot-codemode-engine-note">
+          <p
+            class="text-xs text-amber-600 dark:text-amber-400"
+            data-testid="bot-codemode-engine-note"
+          >
             {t('settingCard.botConfig.codemodeEngineNote')}
           </p>
         {/if}
@@ -782,7 +887,9 @@
         </div>
       {/if}
     </div>
-    {#if selectedAgentId.length > 0}
+    <!-- 外部智能体明细（模型 / 推理强度 / 权限 / 能力包）依赖本机 agentsStore 的
+         session 配置探测与本机设置前提：团队来源不展示（引擎只读服务端目录）。 -->
+    {#if selectedAgentId.length > 0 && !teamManaged}
       <div
         class="space-y-3 rounded-lg border px-3 py-3"
         data-testid="bot-agent-settings"
@@ -968,7 +1075,7 @@
        深链锚点 bot-plugins（bot-apps / bot-mcp 别名见 BotPluginsSection）。 -->
   {#if show('plugins')}
     {#if teamManaged}
-      <BotPluginsTeamView {profile} />
+      <BotPluginsTeamView {profile} {source} />
     {:else}
       <BotPluginsSection {profile} {botId} onConnectionSelected={maybeShowAcpAppsNotice} />
     {/if}
@@ -1035,7 +1142,7 @@
       {/if}
     </div>
   {/if}
-</div>
+</fieldset>
 
 <!-- §5.10：外部智能体自带的 shell / fetch 不经 KepCup 网关——首次（每台设备一次）说明 -->
 <Dialog bind:open={acpNoticeOpen}>

@@ -9,6 +9,7 @@
   import { shell } from '$lib/stores/shell.svelte';
   import { Button } from '$lib/components/ui/button';
   import { botTasks } from './bot-tasks.svelte';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import { shouldLoadMore } from './bot-tasks-pagination';
 
   /**
@@ -20,19 +21,23 @@
   let {
     botId,
     testid = 'bot-tasks-panel',
+    source = 'local',
   }: {
     botId: string;
     testid?: string;
+    /** 数据来源（'local' 或 team:<hash>）：列表与 task.updated 都走该来源连接。 */
+    source?: SourceId;
   } = $props();
 
-  const items = $derived(botTasks.botId === botId ? botTasks.items : []);
-  const loading = $derived(botTasks.loading);
+  const slice = $derived(botTasks.sliceOf(source));
+  const items = $derived(slice.botId === botId ? slice.items : []);
+  const loading = $derived(slice.loading);
   const activeItems = $derived(items.filter((entry) => isActiveTask(entry)));
   const doneItems = $derived(items.filter((entry) => !isActiveTask(entry)));
 
-  const loadingMore = $derived(botTasks.botId === botId ? botTasks.loadingMore : false);
-  const hasMore = $derived(botTasks.botId === botId ? botTasks.hasMore : false);
-  const loadMoreFailed = $derived(botTasks.botId === botId ? botTasks.loadMoreFailed : false);
+  const loadingMore = $derived(slice.botId === botId ? slice.loadingMore : false);
+  const hasMore = $derived(slice.botId === botId ? slice.hasMore : false);
+  const loadMoreFailed = $derived(slice.botId === botId ? slice.loadMoreFailed : false);
 
   /** 列表滚动容器与末尾哨兵（IntersectionObserver 的 root / target）。 */
   let listEl = $state<HTMLUListElement | null>(null);
@@ -46,7 +51,7 @@
     const root = listEl;
     const target = sentinelEl;
     if (root === null || target === null || typeof IntersectionObserver === 'undefined') return;
-    if (botTasks.botId !== targetBot) return;
+    if (botTasks.sliceOf(source).botId !== targetBot) return;
     const observer = new IntersectionObserver(
       (entries) => {
         sentinelVisible = entries.some((entry) => entry.isIntersecting);
@@ -62,19 +67,19 @@
   $effect(() => {
     if (!sentinelVisible) {
       // 上一次追加失败：离开底部后才允许重试（避免断网时 effect 死循环）。
-      botTasks.clearLoadMoreFailure();
+      botTasks.clearLoadMoreFailure(source);
       return;
     }
     if (
       shouldLoadMore({
-        botLoaded: botTasks.botId === botId,
-        hasMore: botTasks.hasMore,
-        loading: botTasks.loading,
-        loadingMore: botTasks.loadingMore,
-        failed: botTasks.loadMoreFailed,
+        botLoaded: slice.botId === botId,
+        hasMore: slice.hasMore,
+        loading: slice.loading,
+        loadingMore: slice.loadingMore,
+        failed: slice.loadMoreFailed,
       })
     ) {
-      void botTasks.loadMore();
+      void botTasks.loadMore(source);
     }
   });
 
@@ -83,7 +88,7 @@
   $effect(() => {
     if (listEl !== null) return;
     sentinelVisible = false;
-    botTasks.clearLoadMoreFailure();
+    botTasks.clearLoadMoreFailure(source);
   });
 
   function open(task: TaskView, event: Event): void {
@@ -94,7 +99,7 @@
     else if (sidebarLayout.panelAsDrawer) shell.rightPanelCollapsed = true;
     const trigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
     // 台账记任务自己的会话：切回该会话时任务页原位恢复（与任务卡打开同语义）。
-    tasks.openDetail(task.taskId, trigger, task.conversationId);
+    tasks.openDetail(task.taskId, trigger, task.conversationId, source);
   }
 
   function whenText(task: TaskView): string {
@@ -126,7 +131,7 @@
       size="sm"
       variant="outline"
       disabled={loading}
-      onclick={() => void botTasks.load(botId)}
+      onclick={() => void botTasks.load(botId, source)}
       data-testid={`${testid}-refresh`}
     >
       {t('common.refresh')}

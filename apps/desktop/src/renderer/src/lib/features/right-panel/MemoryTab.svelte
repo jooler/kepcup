@@ -11,6 +11,7 @@
   import { toast } from 'svelte-sonner';
   import { ChevronRight } from '@lucide/svelte';
   import { memoryStore } from '$lib/stores/memory.svelte';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import { chat } from '$lib/stores/chat.svelte';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
@@ -34,7 +35,16 @@
     type MemoryCategoryNode,
   } from './memory-categories.svelte';
 
-  let { botId, active }: { botId: string; active: boolean } = $props();
+  let {
+    botId,
+    active,
+    source = 'local',
+  }: {
+    botId: string;
+    active: boolean;
+    /** 数据来源（'local' 或 team:<hash>）：列表与写回都走该来源连接，状态按 (source,botId) 分区。 */
+    source?: SourceId;
+  } = $props();
 
   const STATUS_KEYS: Record<MemoryItem['status'], MessageKey> = {
     active: 'memory.status.active',
@@ -57,7 +67,7 @@
   // tab is visible, and refetch on every activation so the list is never a
   // stale hidden-mount snapshot.
   $effect(() => {
-    if (active) void memoryStore.load(botId, true);
+    if (active) void memoryStore.load(botId, true, source);
   });
 
   // 离开记忆详情即归位顶层目录（面包屑状态不跨 Bot / 跨下次打开残留）。
@@ -71,7 +81,8 @@
     outdatedOpen = false;
   });
 
-  const items = $derived(memoryStore.items);
+  const items = $derived(memoryStore.itemsOf(source, botId));
+  const loading = $derived(memoryStore.loadingOf(source, botId));
   const searching = $derived(search.trim().length > 0);
   const filtered = $derived.by(() => {
     const needle = search.trim().toLowerCase();
@@ -82,7 +93,9 @@
   /** 当前层级要展示的子分类：没有任何条目的分类不进菜单。 */
   const visibleNodes = $derived.by(() => {
     const pool =
-      memoryNav.id === null ? [...CATEGORY_TREE, OTHER_NODE] : (findNode(memoryNav.id)?.children ?? []);
+      memoryNav.id === null
+        ? [...CATEGORY_TREE, OTHER_NODE]
+        : (findNode(memoryNav.id)?.children ?? []);
     return pool.filter((node) => nodeEntries(node, items).length > 0);
   });
   const selectedNode = $derived(memoryNav.id === null ? null : findNode(memoryNav.id));
@@ -118,7 +131,7 @@
       return;
     }
     try {
-      await memoryStore.update(botId, item.id, { content });
+      await memoryStore.update(botId, item.id, { content }, source);
       editingId = null;
       toast.success(t('memory.saved'));
     } catch {
@@ -131,7 +144,7 @@
     if (target === null) return;
     deleting = true;
     try {
-      await memoryStore.retract(botId, target.id);
+      await memoryStore.retract(botId, target.id, source);
       toast.success(t('memory.deleted'));
       deleteDialogOpen = false;
       confirmTarget = null;
@@ -165,7 +178,7 @@
       data-testid={`memory-menu-${node.id}`}
     >
       <span class="flex-1">{t(node.labelKey)}</span>
-      <span class="tabular-nums text-xs text-muted-foreground">
+      <span class="text-xs text-muted-foreground tabular-nums">
         {nodeEntries(node, items).length}
       </span>
       <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -200,9 +213,7 @@
       <p class="break-words whitespace-pre-wrap" data-testid="memory-item-content">
         {item.content}
       </p>
-      <div
-        class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground"
-      >
+      <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
         {#if showKind}
           <span data-testid="memory-item-kind">{t(KIND_KEYS[item.kind])}</span>
         {/if}
@@ -276,7 +287,7 @@
     data-testid="memory-search"
   />
 
-  {#if memoryStore.loading && items.length === 0}
+  {#if loading && items.length === 0}
     <p class="text-sm text-muted-foreground" data-testid="memory-loading">…</p>
   {:else if items.length === 0}
     <p class="text-sm text-muted-foreground" data-testid="memory-empty">{t('memory.empty')}</p>

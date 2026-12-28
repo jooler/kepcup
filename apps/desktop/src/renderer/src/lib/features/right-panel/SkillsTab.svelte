@@ -11,6 +11,7 @@
   import { toast } from 'svelte-sonner';
   import { ChevronLeft, ChevronRight, Check, X, Minus } from '@lucide/svelte';
   import { skillsStore } from '$lib/stores/skills.svelte';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import { shell } from '$lib/stores/shell.svelte';
   import { parseSkillDraftChecks } from './skill-draft-checks';
   import { skillNav } from './skills-nav.svelte';
@@ -38,7 +39,14 @@
     botId,
     active,
     teamManaged = false,
-  }: { botId: string; active: boolean; teamManaged?: boolean } = $props();
+    source = 'local',
+  }: {
+    botId: string;
+    active: boolean;
+    teamManaged?: boolean;
+    /** 数据来源（'local' 或 team:<hash>）：列表与读取走该来源连接，状态按 (source,botId) 分区。 */
+    source?: SourceId;
+  } = $props();
 
   const KIND_KEYS: Record<SkillEntry['kind'], MessageKey> = {
     builtin: 'skills.kind.builtin',
@@ -75,8 +83,8 @@
   // bits-ui keeps inactive tab content mounted (hidden): fetch only while the
   // tab is visible, and refetch on every activation (same as MemoryTab).
   $effect(() => {
-    skillsStore.start();
-    if (active) void skillsStore.load(botId, true);
+    skillsStore.start(source);
+    if (active) void skillsStore.load(botId, true, source);
   });
 
   // 离开技能 Tab 即回落列表态（与 MemoryTab 的面包屑归位同理，不跨打开残留）。
@@ -87,7 +95,8 @@
     };
   });
 
-  const skills = $derived(skillsStore.skills);
+  const skills = $derived(skillsStore.skillsOf(source, botId));
+  const loading = $derived(skillsStore.loadingOf(source, botId));
   const mainSkills = $derived(skills.filter((skill) => skill.status !== 'draft'));
   const draftSkills = $derived(skills.filter((skill) => skill.status === 'draft'));
   const selected = $derived(
@@ -98,7 +107,7 @@
 
   async function setEnabled(skill: SkillEntry, enabled: boolean): Promise<void> {
     try {
-      await skillsStore.setEnabled(botId, skill.name, enabled);
+      await skillsStore.setEnabled(botId, skill.name, enabled, source);
     } catch (error) {
       toast.error(
         errorText((error as { code?: string } | undefined)?.code, t('skills.actionFailed')),
@@ -111,7 +120,7 @@
     if (target === null) return;
     uninstalling = true;
     try {
-      await skillsStore.uninstall(botId, target.name);
+      await skillsStore.uninstall(botId, target.name, source);
       toast.success(t('skills.uninstalled'));
       uninstallTarget = null;
     } catch (error) {
@@ -127,7 +136,7 @@
     readLoading = true;
     reading = { name: skill.name, content: '' };
     try {
-      const result = await skillsStore.read(botId, skill.name);
+      const result = await skillsStore.read(botId, skill.name, source);
       reading = { name: result.name, content: result.content };
     } catch (error) {
       toast.error(
@@ -144,7 +153,7 @@
     historyLoading = true;
     rollbackTarget = null;
     try {
-      history = await skillsStore.history(botId, skill.name);
+      history = await skillsStore.history(botId, skill.name, source);
     } catch (error) {
       toast.error(
         errorText((error as { code?: string } | undefined)?.code, t('skills.actionFailed')),
@@ -160,10 +169,10 @@
     if (target === null || historyFor === null) return;
     rollingBack = true;
     try {
-      await skillsStore.rollback(botId, historyFor, target.oid);
+      await skillsStore.rollback(botId, historyFor, target.oid, source);
       toast.success(t('skills.rollbackDone'));
       rollbackTarget = null;
-      history = await skillsStore.history(botId, historyFor);
+      history = await skillsStore.history(botId, historyFor, source);
     } catch (error) {
       toast.error(
         errorText((error as { code?: string } | undefined)?.code, t('skills.actionFailed')),
@@ -465,7 +474,7 @@
       </div>
     {/if}
 
-    {#if skillsStore.loading && skills.length === 0}
+    {#if loading && skills.length === 0}
       <p class="text-sm text-muted-foreground" data-testid="skills-loading">…</p>
     {:else if skills.length === 0}
       <p class="text-sm text-muted-foreground" data-testid="skills-empty">{t('skills.empty')}</p>

@@ -2,7 +2,8 @@
   import { describeScheduleWhen, scheduleDisplayTitle, type ScheduleEntry } from '@kepcup/shared';
   import { errorText, t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
-  import { core } from '$lib/rpc/client.svelte';
+  import { callSource, onSourceEvent } from '$lib/rpc/source-call';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import { chat } from '$lib/stores/chat.svelte';
   import { Button } from '$lib/components/ui/button';
 
@@ -16,12 +17,15 @@
     conversationId = undefined,
     active = true,
     testid = 'schedules-panel',
+    source = 'local',
   }: {
     /** Omitted = every schedule (settings overview, schedules.list 全局口径). */
     conversationId?: string | undefined;
     /** bits-ui keeps inactive tab content mounted (hidden): fetch only when visible. */
     active?: boolean;
     testid?: string;
+    /** 数据来源（'local' 或 team:<hash>）：调用与事件订阅都走该来源连接。 */
+    source?: SourceId;
   } = $props();
 
   let entries = $state<ScheduleEntry[]>([]);
@@ -37,7 +41,8 @@
   });
   $effect(() => {
     if (!active) return;
-    return core.onEvent('schedules.changed', (payload) => {
+    const target = source;
+    return onSourceEvent(target, 'schedules.changed', (payload) => {
       const changed = (payload as { conversationId?: string }).conversationId;
       if (conversationId === undefined || changed === conversationId) void refresh();
     });
@@ -47,7 +52,8 @@
   $effect(() => {
     if (!active || conversationId === undefined) return;
     const projectId = conversationId;
-    return core.onEvent('board.changed', (payload) => {
+    const target = source;
+    return onSourceEvent(target, 'board.changed', (payload) => {
       if ((payload as { projectId?: string }).projectId === projectId) void refresh();
     });
   });
@@ -59,9 +65,11 @@
     try {
       // Plain object literal — $state Proxy values never cross postMessage.
       const input = conversationId === undefined ? {} : { conversationId };
-      const result = (await core.call('schedules.list', input)) as {
-        schedules: ScheduleEntry[];
-      };
+      const result = await callSource<{ schedules: ScheduleEntry[] }>(
+        source,
+        'schedules.list',
+        input,
+      );
       entries = result.schedules;
     } catch (error) {
       toast.error(
@@ -77,7 +85,7 @@
     if (id === null) return;
     cancelling = true;
     try {
-      await core.call('schedules.cancel', { id });
+      await callSource(source, 'schedules.cancel', { id });
       toast.success(t('schedules.cancelled'));
       cancelTarget = null;
       await refresh();

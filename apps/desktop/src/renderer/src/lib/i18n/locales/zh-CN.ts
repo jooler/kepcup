@@ -5439,6 +5439,8 @@ export const zhCN = {
   'teamBot.editDescription': '修改后立即对服务器上的这个数字员工生效。',
   'teamBot.editLoadFailed': '员工信息加载失败',
   'teamBot.editSaveFailed': '保存失败，请稍后重试',
+  'teamBot.readOnlyHint': '仅该员工的所有者可修改配置，当前为只读',
+  'teamBot.modelOptionsFailed': '服务端可选模型加载失败，请稍后重试',
   'teamBot.behaviorProactive': '允许员工主动发消息',
   'teamBot.saving': '保存中…',
   'teamBot.editAction': '编辑',

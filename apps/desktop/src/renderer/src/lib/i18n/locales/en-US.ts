@@ -5779,6 +5779,9 @@ export const enUS = {
   'teamBot.editDescription': 'Changes apply to this digital employee on the server immediately.',
   'teamBot.editLoadFailed': 'Failed to load the digital employee',
   'teamBot.editSaveFailed': 'Save failed — try again later',
+  'teamBot.readOnlyHint': 'Only the owner of this employee can change its settings — read-only',
+  'teamBot.modelOptionsFailed':
+    'Failed to load the models available on the server — try again later',
   'teamBot.behaviorProactive': 'Allow the employee to message proactively',
   'teamBot.saving': 'Saving…',
   'teamBot.editAction': 'Edit',

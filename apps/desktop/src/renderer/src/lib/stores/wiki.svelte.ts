@@ -6,7 +6,8 @@ import type {
   WikiSourceView,
 } from '@kepcup/shared';
 import { wikiOwnerKey } from '@kepcup/shared';
-import { core } from '$lib/rpc/client.svelte';
+import { callSource, onSourceEvent } from '$lib/rpc/source-call';
+import type { SourceId } from '$lib/rpc/connections.svelte';
 import { t } from '$lib/i18n';
 import { dirOfPage } from '$lib/features/wiki/wiki-browse';
 
@@ -16,6 +17,10 @@ import { dirOfPage } from '$lib/features/wiki/wiki-browse';
  * page-tree slot per `wikiOwnerKey(owner)`, loaded on demand; `wiki_changed`
  * events refresh every loaded owner (ingest completions, dedupe skips, lint
  * commits and source removals all publish it, BR-P09-012).
+ *
+ * 多来源（62.08 桌面融合）：分区键再带来源维度——`'local'` 保持旧键
+ * `wikiOwnerKey(owner)`（本机缓存不丢），团队来源用 `${source}::${ownerKey}`；
+ * 所有调用与事件订阅走 `callSource` / `onSourceEvent`。
  */
 
 /** 浏览位置（面包屑与下屏内容都由它推导）：列表 / 目录下钻 / 页面 / 历史。 */
@@ -49,49 +54,54 @@ export interface WikiCrumb {
   onJump?: () => void;
 }
 
+function keyOf(source: SourceId, owner: WikiOwner): string {
+  const ownerKey = wikiOwnerKey(owner);
+  return source === 'local' ? ownerKey : `${source}::${ownerKey}`;
+}
+
 class WikiState {
   pages = $state<Record<string, WikiPage[]>>({});
   loading = $state<Record<string, boolean>>({});
-  /** 浏览位置（per owner）：WikiBrowser 渲染下屏，右栏 DetailHeader 画面包屑。 */
+  /** 浏览位置（per source + owner）：WikiBrowser 渲染下屏，右栏 DetailHeader 画面包屑。 */
   nav = $state<Record<string, WikiNav>>({});
   history = $state<Record<string, WikiHistoryEntry[]>>({});
   historyLoading = $state<Record<string, boolean>>({});
   #loaded = new Set<string>();
   #historyLoaded = new Set<string>();
-  #started = false;
+  readonly #started = new Set<SourceId>();
 
-  start(): void {
-    if (this.#started) return;
-    this.#started = true;
-    core.onEvent('wiki_changed', (payload) => {
+  start(source: SourceId = 'local'): void {
+    if (this.#started.has(source)) return;
+    this.#started.add(source);
+    onSourceEvent(source, 'wiki_changed', (payload) => {
       const data = payload as { owner?: { kind: 'bot' | 'project'; id: string } };
       if (data.owner === undefined) return;
-      const key = wikiOwnerKey(data.owner);
-      if (this.#loaded.has(key)) void this.load(data.owner, true);
+      const key = keyOf(source, data.owner);
+      if (this.#loaded.has(key)) void this.load(data.owner, true, source);
     });
   }
 
-  pagesOf(owner: WikiOwner): WikiPage[] {
-    return this.pages[wikiOwnerKey(owner)] ?? [];
+  pagesOf(owner: WikiOwner, source: SourceId = 'local'): WikiPage[] {
+    return this.pages[keyOf(source, owner)] ?? [];
   }
 
-  loadingOf(owner: WikiOwner): boolean {
-    return this.loading[wikiOwnerKey(owner)] === true;
+  loadingOf(owner: WikiOwner, source: SourceId = 'local'): boolean {
+    return this.loading[keyOf(source, owner)] === true;
   }
 
-  navOf(owner: WikiOwner): WikiNav {
-    return this.nav[wikiOwnerKey(owner)] ?? EMPTY_NAV;
+  navOf(owner: WikiOwner, source: SourceId = 'local'): WikiNav {
+    return this.nav[keyOf(source, owner)] ?? EMPTY_NAV;
   }
 
-  #setNav(owner: WikiOwner, nav: WikiNav): void {
-    this.nav[wikiOwnerKey(owner)] = nav;
+  #setNav(owner: WikiOwner, source: SourceId, nav: WikiNav): void {
+    this.nav[keyOf(source, owner)] = nav;
   }
 
   // --- 浏览位置（目录 / 页面） -------------------------------------------------
 
   /** 进入某目录（空串 = 根），同时离开页面与历史视图。 */
-  openDir(owner: WikiOwner, dir: string): void {
-    this.#setNav(owner, {
+  openDir(owner: WikiOwner, dir: string, source: SourceId = 'local'): void {
+    this.#setNav(owner, source, {
       dir,
       pagePath: null,
       mode: 'list',
@@ -102,8 +112,8 @@ class WikiState {
   }
 
   /** 打开页面：所在目录成为当前目录（返回列表时落在页面这一层）。 */
-  openPage(owner: WikiOwner, path: string): void {
-    this.#setNav(owner, {
+  openPage(owner: WikiOwner, path: string, source: SourceId = 'local'): void {
+    this.#setNav(owner, source, {
       dir: dirOfPage(path),
       pagePath: path,
       mode: 'list',
@@ -113,15 +123,15 @@ class WikiState {
     });
   }
 
-  closePage(owner: WikiOwner): void {
-    this.#setNav(owner, { ...this.navOf(owner), pagePath: null });
+  closePage(owner: WikiOwner, source: SourceId = 'local'): void {
+    this.#setNav(owner, source, { ...this.navOf(owner, source), pagePath: null });
   }
 
   // --- 浏览位置（历史视图） ----------------------------------------------------
 
-  openHistory(owner: WikiOwner): void {
-    this.#setNav(owner, {
-      ...this.navOf(owner),
+  openHistory(owner: WikiOwner, source: SourceId = 'local'): void {
+    this.#setNav(owner, source, {
+      ...this.navOf(owner, source),
       mode: 'history',
       historyCommit: null,
       historyDir: '',
@@ -129,9 +139,9 @@ class WikiState {
     });
   }
 
-  closeHistory(owner: WikiOwner): void {
-    this.#setNav(owner, {
-      ...this.navOf(owner),
+  closeHistory(owner: WikiOwner, source: SourceId = 'local'): void {
+    this.#setNav(owner, source, {
+      ...this.navOf(owner, source),
       mode: 'list',
       historyCommit: null,
       historyDir: '',
@@ -139,18 +149,18 @@ class WikiState {
     });
   }
 
-  openHistoryCommit(owner: WikiOwner, oid: string): void {
-    this.#setNav(owner, {
-      ...this.navOf(owner),
+  openHistoryCommit(owner: WikiOwner, oid: string, source: SourceId = 'local'): void {
+    this.#setNav(owner, source, {
+      ...this.navOf(owner, source),
       historyCommit: oid,
       historyDir: '',
       historyPagePath: null,
     });
   }
 
-  closeHistoryCommit(owner: WikiOwner): void {
-    this.#setNav(owner, {
-      ...this.navOf(owner),
+  closeHistoryCommit(owner: WikiOwner, source: SourceId = 'local'): void {
+    this.#setNav(owner, source, {
+      ...this.navOf(owner, source),
       historyCommit: null,
       historyDir: '',
       historyPagePath: null,
@@ -158,30 +168,34 @@ class WikiState {
   }
 
   /** 快照内进入某目录（空串 = 快照根），同时离开快照页面。 */
-  openHistoryDir(owner: WikiOwner, dir: string): void {
-    this.#setNav(owner, { ...this.navOf(owner), historyDir: dir, historyPagePath: null });
+  openHistoryDir(owner: WikiOwner, dir: string, source: SourceId = 'local'): void {
+    this.#setNav(owner, source, {
+      ...this.navOf(owner, source),
+      historyDir: dir,
+      historyPagePath: null,
+    });
   }
 
-  openHistoryPage(owner: WikiOwner, path: string): void {
-    this.#setNav(owner, {
-      ...this.navOf(owner),
+  openHistoryPage(owner: WikiOwner, path: string, source: SourceId = 'local'): void {
+    this.#setNav(owner, source, {
+      ...this.navOf(owner, source),
       historyDir: dirOfPage(path),
       historyPagePath: path,
     });
   }
 
-  closeHistoryPage(owner: WikiOwner): void {
-    this.#setNav(owner, { ...this.navOf(owner), historyPagePath: null });
+  closeHistoryPage(owner: WikiOwner, source: SourceId = 'local'): void {
+    this.#setNav(owner, source, { ...this.navOf(owner, source), historyPagePath: null });
   }
 
   // --- 数据 -------------------------------------------------------------------
 
-  async load(owner: WikiOwner, force = false): Promise<void> {
-    const key = wikiOwnerKey(owner);
+  async load(owner: WikiOwner, force = false, source: SourceId = 'local'): Promise<void> {
+    const key = keyOf(source, owner);
     if (!force && this.#loaded.has(key)) return;
     this.loading[key] = true;
     try {
-      const result = (await core.call('wiki.tree', { owner })) as { pages: WikiPage[] };
+      const result = await callSource<{ pages: WikiPage[] }>(source, 'wiki.tree', { owner });
       this.pages[key] = result.pages;
       this.#loaded.add(key);
     } finally {
@@ -192,37 +206,42 @@ class WikiState {
   async page(
     owner: WikiOwner,
     path: string,
+    source: SourceId = 'local',
   ): Promise<{ path: string; title: string; content: string }> {
-    return (await core.call('wiki.page', { owner, path })) as {
-      path: string;
-      title: string;
-      content: string;
-    };
+    return callSource<{ path: string; title: string; content: string }>(source, 'wiki.page', {
+      owner,
+      path,
+    });
   }
 
-  async search(owner: WikiOwner, query: string): Promise<WikiSearchHit[]> {
-    const result = (await core.call('wiki.search', { owner, query })) as {
-      hits: WikiSearchHit[];
-    };
+  async search(
+    owner: WikiOwner,
+    query: string,
+    source: SourceId = 'local',
+  ): Promise<WikiSearchHit[]> {
+    const result = await callSource<{ hits: WikiSearchHit[] }>(source, 'wiki.search', {
+      owner,
+      query,
+    });
     return result.hits;
   }
 
-  historyOf(owner: WikiOwner): WikiHistoryEntry[] {
-    return this.history[wikiOwnerKey(owner)] ?? [];
+  historyOf(owner: WikiOwner, source: SourceId = 'local'): WikiHistoryEntry[] {
+    return this.history[keyOf(source, owner)] ?? [];
   }
 
-  historyLoadingOf(owner: WikiOwner): boolean {
-    return this.historyLoading[wikiOwnerKey(owner)] === true;
+  historyLoadingOf(owner: WikiOwner, source: SourceId = 'local'): boolean {
+    return this.historyLoading[keyOf(source, owner)] === true;
   }
 
-  async loadHistory(owner: WikiOwner, force = false): Promise<void> {
-    const key = wikiOwnerKey(owner);
+  async loadHistory(owner: WikiOwner, force = false, source: SourceId = 'local'): Promise<void> {
+    const key = keyOf(source, owner);
     if (!force && this.#historyLoaded.has(key)) return;
     this.historyLoading[key] = true;
     try {
-      const result = (await core.call('wiki.history', { owner })) as {
-        history: WikiHistoryEntry[];
-      };
+      const result = await callSource<{ history: WikiHistoryEntry[] }>(source, 'wiki.history', {
+        owner,
+      });
       this.history[key] = result.history;
       this.#historyLoaded.add(key);
     } finally {
@@ -231,10 +250,15 @@ class WikiState {
   }
 
   /** 历史快照：某次提交时的页面列表（wiki.commitTree，只读 git 对象）。 */
-  async commitTree(owner: WikiOwner, commitOid: string): Promise<WikiPage[]> {
-    const result = (await core.call('wiki.commitTree', { owner, commitOid })) as {
-      pages: WikiPage[];
-    };
+  async commitTree(
+    owner: WikiOwner,
+    commitOid: string,
+    source: SourceId = 'local',
+  ): Promise<WikiPage[]> {
+    const result = await callSource<{ pages: WikiPage[] }>(source, 'wiki.commitTree', {
+      owner,
+      commitOid,
+    });
     return result.pages;
   }
 
@@ -243,30 +267,33 @@ class WikiState {
     owner: WikiOwner,
     commitOid: string,
     path: string,
+    source: SourceId = 'local',
   ): Promise<{ path: string; title: string; content: string }> {
-    return (await core.call('wiki.commitPage', { owner, commitOid, path })) as {
-      path: string;
-      title: string;
-      content: string;
-    };
+    return callSource<{ path: string; title: string; content: string }>(source, 'wiki.commitPage', {
+      owner,
+      commitOid,
+      path,
+    });
   }
 
   /** Rollback creates a NEW commit (history grows); the tree reloads after. */
-  async rollback(owner: WikiOwner, commitOid: string): Promise<void> {
-    await core.call('wiki.rollback', { owner, commitOid });
-    await this.load(owner, true);
+  async rollback(owner: WikiOwner, commitOid: string, source: SourceId = 'local'): Promise<void> {
+    await callSource(source, 'wiki.rollback', { owner, commitOid });
+    await this.load(owner, true, source);
   }
 
   /** Delete creates a NEW commit too (recoverable via rollback); reload after. */
-  async deletePage(owner: WikiOwner, path: string): Promise<void> {
-    await core.call('wiki.deletePage', { owner, path });
-    await this.load(owner, true);
+  async deletePage(owner: WikiOwner, path: string, source: SourceId = 'local'): Promise<void> {
+    await callSource(source, 'wiki.deletePage', { owner, path });
+    await this.load(owner, true, source);
   }
 
   // --- project source ledger (D92 T1b WP10) -----------------------------------
 
-  async sources(owner: WikiOwner): Promise<WikiSourceView[]> {
-    const result = (await core.call('wiki.sources', { owner })) as { sources: WikiSourceView[] };
+  async sources(owner: WikiOwner, source: SourceId = 'local'): Promise<WikiSourceView[]> {
+    const result = await callSource<{ sources: WikiSourceView[] }>(source, 'wiki.sources', {
+      owner,
+    });
     return result.sources;
   }
 
@@ -274,22 +301,27 @@ class WikiState {
   async addSource(
     owner: WikiOwner,
     input: { sourceType: 'url' | 'text'; ref: string; note?: string },
+    source: SourceId = 'local',
   ): Promise<void> {
-    await core.call('wiki.addSource', { owner, ...input });
+    await callSource(source, 'wiki.addSource', { owner, ...input });
   }
 
   /** Registers the async removal; the row disappears on wiki_changed. */
-  async deleteSource(owner: WikiOwner, sourceId: string): Promise<void> {
-    await core.call('wiki.deleteSource', { owner, sourceId });
+  async deleteSource(
+    owner: WikiOwner,
+    sourceId: string,
+    source: SourceId = 'local',
+  ): Promise<void> {
+    await callSource(source, 'wiki.deleteSource', { owner, sourceId });
   }
 }
 
 export const wikiStore = new WikiState();
 
 /** 页面标题（面包屑末段）：树里有就用树标题；index.md 即目录；否则退回文件名。 */
-function crumbTitle(owner: WikiOwner, path: string): string {
+function crumbTitle(owner: WikiOwner, path: string, source: SourceId): string {
   if (path === 'index.md') return t('wiki.index');
-  const found = wikiStore.pagesOf(owner).find((page) => page.path === path);
+  const found = wikiStore.pagesOf(owner, source).find((page) => page.path === path);
   if (found !== undefined) return found.title;
   return (path.split('/').pop() ?? path).replace(/\.md$/i, '');
 }
@@ -300,11 +332,11 @@ function crumbTitle(owner: WikiOwner, path: string): string {
  * 恒为可点按钮——样式不随是否为当前位置切换（避免文字跳动）：点击进入该目录
  * 并重载树，点在当前位置即刷新。末段（页面标题）为当前位置，不可点。
  */
-export function wikiCrumbs(owner: WikiOwner): WikiCrumb[] {
-  const nav = wikiStore.navOf(owner);
+export function wikiCrumbs(owner: WikiOwner, source: SourceId = 'local'): WikiCrumb[] {
+  const nav = wikiStore.navOf(owner, source);
   const jumpToDir = (target: string): void => {
-    wikiStore.openDir(owner, target);
-    void wikiStore.load(owner, true);
+    wikiStore.openDir(owner, target, source);
+    void wikiStore.load(owner, true, source);
   };
   const crumbs: WikiCrumb[] = [{ label: t('rightPanel.tabWiki'), onJump: () => jumpToDir('') }];
   const segments = nav.dir.split('/').filter((segment) => segment.length > 0);
@@ -312,6 +344,6 @@ export function wikiCrumbs(owner: WikiOwner): WikiCrumb[] {
     const target = segments.slice(0, index + 1).join('/');
     crumbs.push({ label: segment, onJump: () => jumpToDir(target) });
   });
-  if (nav.pagePath !== null) crumbs.push({ label: crumbTitle(owner, nav.pagePath) });
+  if (nav.pagePath !== null) crumbs.push({ label: crumbTitle(owner, nav.pagePath, source) });
   return crumbs;
 }
