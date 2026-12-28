@@ -119,6 +119,20 @@ export function sqlJsonArrayLength(dialect: SqlDialect, column: string): string 
 }
 
 /**
+ * Number of elements in a JSON array member at `path`: SQLite's
+ * `json_array_length(column, path)` / PostgreSQL's `jsonb_array_length` over
+ * the `#>` member. A missing (or JSON null) member counts as 0; the member is
+ * expected to be an array when present.
+ */
+export function sqlJsonArrayLengthAt(dialect: SqlDialect, column: string, path: string): string {
+  if (dialect === 'postgres') {
+    const members = jsonMembers(path);
+    return `jsonb_array_length(coalesce(${column}::jsonb #> '{${members.join(',')}}', '[]'::jsonb))`;
+  }
+  return `coalesce(json_array_length(${column}, '${path}'), 0)`;
+}
+
+/**
  * Position of `needle` in `haystack`: SQLite's `instr(haystack, needle)`,
  * PostgreSQL's `strpos(haystack, needle)`. Both count from 1 and return 0 when
  * the needle is absent; NULL propagates.

@@ -86,19 +86,21 @@ const sseText = (text: string, model: string): Response =>
   sseChunks(model, [{ role: 'assistant', content: text }], 'stop');
 
 function sseToolCall(model: string, name: string, args: object): Response {
+  return sseToolCalls(model, [{ name, args }]);
+}
+
+function sseToolCalls(model: string, calls: Array<{ name: string; args: object }>): Response {
   return sseChunks(
     model,
     [
       {
         role: 'assistant',
-        tool_calls: [
-          {
-            index: 0,
-            id: 'call_1',
-            type: 'function',
-            function: { name, arguments: JSON.stringify(args) },
-          },
-        ],
+        tool_calls: calls.map((call, index) => ({
+          index,
+          id: `call_${index + 1}`,
+          type: 'function',
+          function: { name: call.name, arguments: JSON.stringify(call.args) },
+        })),
       },
     ],
     'tool_calls',
@@ -326,6 +328,50 @@ describe('PiEngine SDK session (D145 A1)', () => {
     expect(outcome.status).toBe('completed');
     expect(outcome.skipReply).toBe(false);
     expect(log.urls).toHaveLength(2);
+  }, 30_000);
+
+  it('keeps the final reply of a mixed terminate/tool batch (terminate flag resets on the next assistant message)', async () => {
+    const log: FetchLog = { urls: [], bodies: [] };
+    // 第 1 轮同一个 assistant 消息并行调用 [terminate 工具, echo]：pi 只在全部
+    // 工具都 terminate 时才结束循环，混合批次继续下一轮；下一轮的最终回复必须
+    // 正常结算（skipReply=false、finalText 保留），不能被上一批的静默标记丢掉。
+    stubFetch(log, (_url, call) =>
+      call === 1
+        ? sseToolCalls('alpha', [
+            { name: 'quiet', args: {} },
+            { name: 'echo', args: {} },
+          ])
+        : sseText('最终回复', 'alpha'),
+    );
+    const quiet: ToolDefinition = {
+      name: 'quiet',
+      description: 'terminate the loop',
+      parameters: { type: 'object', properties: {}, required: [] },
+      execute: async () => ({ ok: true, content: '', terminate: true }),
+    };
+    const echo: ToolDefinition = {
+      name: 'echo',
+      description: 'echo back',
+      parameters: { type: 'object', properties: {}, required: [] },
+      execute: async () => ({ ok: true, content: 'echo' }),
+    };
+
+    const handle = engine().startRun(spec({ tools: [quiet, echo] }));
+    const outcome = await handle.done;
+
+    expect(outcome).toMatchObject({
+      status: 'completed',
+      skipReply: false,
+      finalText: '最终回复',
+    });
+    expect(log.urls).toHaveLength(2);
+
+    // 对照组：只调用 terminate 工具时循环真正结束，保持 skipReply。
+    const pureLog: FetchLog = { urls: [], bodies: [] };
+    stubFetch(pureLog, () => sseToolCall('alpha', 'quiet', {}));
+    const pure = await engine().startRun(spec({ tools: [quiet] })).done;
+    expect(pure).toMatchObject({ status: 'completed', skipReply: true, finalText: '' });
+    expect(pureLog.urls).toHaveLength(1);
   }, 30_000);
 
   it('keeps pure-image trigger and steer messages free of empty text blocks (P2-1)', async () => {

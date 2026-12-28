@@ -10,7 +10,12 @@
  */
 import { EPHEMERAL_APPROVAL_CARD_TYPES, INTERNAL_SYSTEM_EVENTS } from '@kepcup/shared';
 import type { SqlDialect } from '../data/types.js';
-import { sqlJsonFlag, sqlJsonText } from '../domain/dialect.js';
+import {
+  sqlJsonArrayLengthAt,
+  sqlJsonFlag,
+  sqlJsonText,
+  sqlTrimAsciiWhitespace,
+} from '../domain/dialect.js';
 
 /**
  * Bot 视角的行过滤（D75 设计 30 §2.4.3）：`viewerBotId` 为某个 Bot 时 = 共享行
@@ -48,6 +53,40 @@ export function forwardedResultExcludeFilter(
       `and ${c('run_id')} is not null and ${c('run_id')} != ${taskId})`,
     params: [],
   };
+}
+
+/**
+ * 完全没有任何可渲染内容的空 Bot 文本消息的排除（2026-12 空消息修复）：
+ * 与 desktop `isEmptyTranscriptMessage` 同一口径——Bot 发、文本消息、未撤回、
+ * 非语音、正文缺失或纯空白，且没有附件、文件卡（`content.artifacts`）、引用、
+ * 定时来源标题、事项来源。这类行在 UI 不渲染，也不计入未读。带附件 / 文件卡 /
+ * 来源 / 引用的空正文消息仍保留（有可渲染的附注）。
+ */
+export function emptyBotTextExcludeFilter(
+  dialect: SqlDialect,
+  alias = '',
+): { sql: string; params: string[] } {
+  const c = (expr: string) => `${alias}${expr}`;
+  // 子查询内 attachments 也有 id 列：外层主键必须带表名 / 别名限定。
+  const outerId = `${alias.length > 0 ? alias : 'messages.'}id`;
+  const content = c('content_json');
+  const text = sqlJsonText(dialect, content, '$.text');
+  const origin = sqlJsonText(dialect, content, '$.origin');
+  const scheduleId = sqlJsonText(dialect, content, '$.scheduleId');
+  const scheduleTitle = sqlJsonText(dialect, content, '$.scheduleTitle');
+  const todoId = sqlJsonText(dialect, content, '$.todoId');
+  const todoTitle = sqlJsonText(dialect, content, '$.todoTitle');
+  const emptyBotText =
+    `${c('sender_type')} = 'bot' and ${c('kind')} = 'text' and ${c('status')} != 'recalled' ` +
+    `and coalesce(${origin}, '') != 'voice' ` +
+    // trim 的字符集对齐 JS String#trim 的 ASCII 部分（与 latestPreview 同口径）。
+    `and coalesce(${sqlTrimAsciiWhitespace(dialect, text)}, '') = '' ` +
+    `and not exists (select 1 from attachments a where a.message_id = ${outerId}) ` +
+    `and ${sqlJsonArrayLengthAt(dialect, content, '$.artifacts')} = 0 ` +
+    `and (${c('reply_to')} is null or ${c('reply_to')} = '') ` +
+    `and not (coalesce(${scheduleId}, '') != '' and coalesce(${scheduleTitle}, '') != '') ` +
+    `and not (coalesce(${todoId}, '') != '' and ${todoTitle} is not null)`;
+  return { sql: `not (${emptyBotText})`, params: [] };
 }
 
 /**

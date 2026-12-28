@@ -616,6 +616,12 @@ class RunHandleImpl implements RunHandle {
       }
       if (event.type === 'message_start' && event.message.role === 'assistant') {
         this.#toolCallStarted = false;
+        // terminate 工具只在「同一 assistant 消息的全部工具都 terminate」时才让 pi
+        // 结束循环；混合并行批次（如 skip_reply + update_plan）或终止后跟进
+        // steering / follow-up 时循环会继续，新 assistant 消息一到就清掉上一批
+        // 记下的静默标记（否则下一轮正常最终回复 / 任务结果会被当成 skipReply
+        // 丢弃）。终止确实结束循环时不会再有新的 assistant 消息，标记保留。
+        this.#terminatedReason = null;
       }
       if (event.type === 'message_update') {
         // 工具要等整条消息写完（message_end）才执行；start_task 这类参数很长的

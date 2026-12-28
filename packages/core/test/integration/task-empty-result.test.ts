@@ -1,5 +1,8 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Message, Run } from '@kepcup/shared';
+import { workspacePathFor } from '../../src/infra/paths.js';
 import {
   createTestStack,
   isTaskRequest,
@@ -18,8 +21,8 @@ import type { RunIdentity } from '../../src/agent/types.js';
 
 /**
  * 任务空正文兜底（2026-12 空消息修复）的边界：
- * - 已用 send_message 交付过可见内容的前台任务、skip_reply 静默结束、后台任务
- *   都不写兜底结果、不额外唤醒对话轮；
+ * - 已用 send_message（纯文本或带附件）交付过可见内容的前台任务、skip_reply
+ *   静默结束、后台任务都不写兜底结果、不额外唤醒对话轮；
  * - terminate 工具（start_task 等）在对话轮中按 skipReply 静默结算，needsFinalReply
  *   不落多余的空消息。
  */
@@ -112,6 +115,59 @@ describe('任务空正文兜底边界', () => {
     const visible = await listMessages(core, conv.id);
     expect(visible.some((m) => textOf(m).includes('DELIVERED 结论就在消息里'))).toBe(true);
     await sleep(200);
+    expect(llm.requestsFor('mock-main').filter(isWake)).toEqual([]);
+  }, 40_000);
+
+  it('已用 send_message 带附件交付后空正文结束：不写兜底、不因已露面文件额外唤醒', async () => {
+    const stack = await createTestStack();
+    stacks.push(stack);
+    const { core, llm } = stack;
+    const bot = await makeBot(core, '附件交付者');
+    const conv = await openDirect(core, bot.id);
+    const workspace = workspacePathFor(core.services.paths, bot.id, conv.id);
+    mkdirSync(path.join(workspace, 'notes'), { recursive: true });
+    const doc = path.join(workspace, 'notes', 'delivered.md');
+    writeFileSync(doc, '# delivered\n');
+
+    llm.script('mock-main', [
+      step().inTurn().replyToolCall('start_task', {
+        title: '发附件任务',
+        instruction: '把文档发给用户',
+        source_message_ids: [],
+        writes: true,
+      }),
+      step().inTurn().replyText('ACK 我去发'),
+      step()
+        .inTask()
+        .replyTextAndToolCall('', 'send_message', {
+          text: '',
+          attachment_paths: [doc],
+        }),
+      step().inTask().replyText(''),
+    ]);
+
+    await sendBatch(core, conv.id, ['把文档发我']);
+    const task = await waitFor(
+      async () =>
+        (await core.services.domain!.runs.listByConversation(conv.id, 50)).find(
+          (run) => run.loopType === 'task',
+        ) ?? null,
+      { label: 'task created', timeoutMs: 20_000 },
+    );
+    await waitTask(core, task.id);
+    const entry = await waitResultEntry(core, conv.id, task.id);
+    // 已交付可见内容：不写兜底，结果保持为空。
+    expect(textOf(entry)).toBe('');
+    // 附件消息已经在对话里露面。
+    const visible = await listMessages(core, conv.id);
+    expect(
+      visible.some(
+        (m) => m.attachments.length > 0 && m.attachments.some((a) => a.fileName === 'delivered.md'),
+      ),
+    ).toBe(true);
+    await sleep(200);
+    // 文件已经通过附件气泡露过面：不再因终态条目的 artifacts 唤醒消费轮，
+    // 避免消费轮只看到空结果又落一条空正文文件卡消息。
     expect(llm.requestsFor('mock-main').filter(isWake)).toEqual([]);
   }, 40_000);
 

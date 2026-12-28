@@ -32,6 +32,7 @@ import type { Database, SqlDialect } from '../data/types.js';
 import type { DatabaseIndexFactory, SearchIndex } from '../data/search.js';
 import { resolveSearchIndex } from '../data/search-index.js';
 import {
+  emptyBotTextExcludeFilter,
   forwardedResultExcludeFilter,
   userVisibleFilter,
   viewerFilter,
@@ -1354,9 +1355,10 @@ export class MessagesService {
     db: Database = this.db,
   ): Promise<number> {
     const filter = userVisibleFilter(db.dialect);
+    const empty = emptyBotTextExcludeFilter(db.dialect);
     const row = (await db
       .prepare(
-        `select count(*) as n from messages where conversation_id = ? and seq > ? and ${filter.sql} and ` +
+        `select count(*) as n from messages where conversation_id = ? and seq > ? and ${filter.sql} and ${empty.sql} and ` +
           // D90: the receipt card of a workbench schedule is the user's own action (or the butler's,
           // explained in its chat): visible, but not "unread".
           `not (kind = 'system_event' and coalesce(${sqlJsonText(db.dialect, 'content_json', '$.event')}, '') = 'schedule_created' ` +

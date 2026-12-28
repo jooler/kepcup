@@ -44,7 +44,7 @@ Bot 在任务里写完文件后，用户不必去 Finder 找：回答下方直�
 
 - 空消息不占行（2026-12 空消息修复）：正文为空的 Bot 文本消息分两类处理——
   - 完全没有任何渲染内容（无正文、无附件、无文件卡、无引用、无定时 / 事项来源标题、非语音、未撤回）：不入会话记录（`isVisibleInTranscript` 过滤；本地与团队到达消息的未读计数 `#noteIncoming`、项目组 `project-chat-badge` 同口径不计未读），不渲染任何容器。来源附注的判定与渲染层同一谓词（`scheduleSourceTitleOf` / `todoSourceOf`：缺标题时不渲染、也不算有内容）；
-  - 正文为空但有文件卡 / 来源提示 / reaction：`ChatMessageRow` 走紧凑附注区，不再渲染空气泡列、头像与常驻 `invisible` 操作栏占位（它们会把空消息撑成一条空白行），只渲染附注内容，外层 `data-testid="message-<id>"` 锚点保留（搜索跳转与高亮依赖）；保留轻量「更多」按钮供键盘 / 指针打开与右键相同的操作菜单；无任何附注且无 reaction 时不渲染内容。**项目组对话例外**：头像即发送者身份（多 Bot 场景要看出文件由谁产出），正文为空的 Bot 消息仍走常规消息行，保留 `BotAvatar`。
+  - 正文为空但有文件卡 / 来源提示：`ChatMessageRow` 走紧凑附注区，不再渲染空气泡列、头像与常驻 `invisible` 操作栏占位（它们会把空消息撑成一条空白行），只渲染附注内容，外层 `data-testid="message-<id>"` 锚点保留（搜索跳转与高亮依赖）；保留轻量「更多」按钮供键盘 / 指针打开与右键相同的操作菜单；无任何附注时不渲染内容。reaction 不作为保留空消息的依据：`isEmptyTranscriptMessage` 不感知 reaction，纯 reaction 的空白 Bot 消息会先被会话记录过滤掉；紧凑附注区里的 reaction 只在消息因其他附注保留时随附注渲染。**项目组对话例外**：头像即发送者身份（多 Bot 场景要看出文件由谁产出），正文为空的 Bot 消息仍走常规消息行，保留 `BotAvatar`。
 - 回答下方卡片列表：默认收成一行变更摘要（「新增了 N 个文件、修改了 M 个文件」），点开展开为一行一个文件的列表——图标按扩展名分类，显示文件名、类型、新建 / 修改、大小与右侧动作。任务卡只承载状态与控制，不渲染任何文件 / 附件内容（2026-12 定稿：D115 注入附件 chip 已移除，注入文本行保留）。对话里的文件卡入口只在这份列表里（任务详情页的 `run_changes` 改动清单、消息内联媒体与 `send_message` 附件气泡不受影响）。
 - 每行右侧（D95 扩展，2026-12）：文件夹按钮（`showItemInFolder`）+ 带下拉的打开按钮——主按钮用系统默认程序打开（`shell.openPath`），下拉列出本机已安装、能打开该文件的应用：
   - **macOS**：LaunchServices（`NSWorkspace.URLsForApplicationsToOpenURL`），启动 `open -a <bundle> -- <file>`；
