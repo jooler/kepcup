@@ -417,6 +417,37 @@ class ConnectionsRegistry {
     await this.#refresh();
   }
 
+  /**
+   * 用户动作（设置卡「刷新」）：先刷新服务器清单，再对该服务器显式发起一次
+   * 重连。主进程 `connect` 会先拆旧桥再重建并下发新端口（等价于换凭据重连），
+   * 所以 connected / error / unreachable 都能借此重新拉起；停用 / 已移除的
+   * 服务器不动作（绝不因刷新而启用）。失败向上抛出（调用方 toast），并再刷新
+   * 一次把清单拉回主进程真相。
+   */
+  async reconnect(serverHash: string): Promise<void> {
+    const api = this.#api;
+    if (api === null) return;
+    await this.#refresh();
+    const server = this.serverOf(serverHash);
+    if (server === null || !server.enabled) return;
+    // 显式重连也算本会话已尝试过连接：避免重连后的清单刷新又把 idle 当
+    // 「从未尝试」再自动发一次 connect（两次 connect 会互相拆桥）。
+    this.#connectAttempted.add(serverHash);
+    // 在线边沿重新武装：重连成功后再触发一次 onTeamOnline。
+    this.#onlineNotified.delete(serverHash);
+    // 旧连接先标「重连中」（保留端口 / 客户端——新端口到达时 bind 会替换）；
+    // 若 connect 调用本身失败，下面的刷新会按主进程状态把标签拉回真相。
+    const team = this.#teams.get(serverHash);
+    if (team !== undefined) team.markOffline(true);
+    try {
+      await api.connect({ serverHash });
+    } catch (error) {
+      await this.#refresh();
+      throw error;
+    }
+    await this.#refresh();
+  }
+
   /** 用户动作（登出 / 手动断开）：断开（服务器配置保留）。 */
   async requestDisconnect(serverHash: string): Promise<void> {
     if (this.#api === null) return;

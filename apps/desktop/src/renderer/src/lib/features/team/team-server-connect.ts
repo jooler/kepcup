@@ -5,7 +5,7 @@
  * node 环境可直接单测（不加载 Svelte / DOM）。
  */
 
-import type { TeamServerProbeResult } from './platform-team-servers';
+import type { TeamServerEntry, TeamServerProbeResult } from './platform-team-servers';
 
 /**
  * 地址校验（与主进程 normalizeTeamServerUrl 同口径的轻量前端预检）：trim、
@@ -41,4 +41,21 @@ export function probeFailureOf(result: TeamServerProbeResult): TeamServerProbeFa
   if (result.kind === 'personal') return { kind: 'personal', detail: result.detail ?? null };
   if (result.kind !== 'team') return { kind: 'unknown', detail: result.detail ?? null };
   return null;
+}
+
+/**
+ * 已保存条目「刷新」按钮的状态判定：
+ * - 停用 → `disabled`（停用条目不提供重连入口；不因点击而启用）；
+ * - 本地下发了刷新请求（pending）或平台仍在连接循环（connecting / error）→
+ *   `loading`（按钮加载态并禁用，避免重复触发；error 只在快速重试之间瞬时
+ *   存在，文案已按「连接中」处理）；
+ * - 其余（connected / unreachable / unauthenticated / idle）→ `ready`。
+ */
+export function serverRefreshState(
+  server: Pick<TeamServerEntry, 'enabled' | 'status'>,
+  pending: boolean,
+): 'disabled' | 'loading' | 'ready' {
+  if (!server.enabled) return 'disabled';
+  if (pending || server.status === 'connecting' || server.status === 'error') return 'loading';
+  return 'ready';
 }

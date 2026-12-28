@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { RefreshCw } from '@lucide/svelte';
   import { errorText, t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { Button } from '$lib/components/ui/button';
@@ -22,6 +23,7 @@
   import {
     normalizeTeamServerAddress,
     probeFailureOf,
+    serverRefreshState,
     type TeamServerProbeFailure,
   } from '$lib/features/team/team-server-connect';
   import { ENDPOINT_KIND } from '$lib/features/web-shell/endpoint';
@@ -68,6 +70,8 @@
 
   let removeTarget = $state<TeamServerEntry | null>(null);
   let busyHash = $state<string | null>(null);
+  /** 正在执行「刷新 / 重连」的服务器（加载态 + 防重复触发）。 */
+  let refreshingHash = $state<string | null>(null);
 
   /** 内联重命名（null = 未在编辑）；草稿为空保存 = 清除名称（回退显示地址）。 */
   let renamingHash = $state<string | null>(null);
@@ -309,6 +313,22 @@
     await connections.requestConnect(server.serverHash);
   }
 
+  /**
+   * 条目「刷新」：刷新清单状态并尝试重新连接（store.reconnect 内部先刷新再
+   * 显式 connect）。停用条目 / 正在连接中不动作，避免重复触发。
+   */
+  async function refreshServer(server: TeamServerEntry): Promise<void> {
+    if (serverRefreshState(server, refreshingHash === server.serverHash) !== 'ready') return;
+    refreshingHash = server.serverHash;
+    try {
+      await connections.reconnect(server.serverHash);
+    } catch (error) {
+      toast.error(errorTextOf(error));
+    } finally {
+      if (refreshingHash === server.serverHash) refreshingHash = null;
+    }
+  }
+
   async function confirmRemove(): Promise<void> {
     const api = getTeamServersApi();
     const server = removeTarget;
@@ -494,6 +514,7 @@
       <ul class="mt-3 space-y-2" data-testid="team-server-list">
         {#each servers as server (server.serverHash)}
           {@const activeName = activeAccountName(server)}
+          {@const refreshState = serverRefreshState(server, refreshingHash === server.serverHash)}
           <li
             class="rounded-lg border p-3"
             data-testid={`team-server-item-${server.serverHash}`}
@@ -636,6 +657,24 @@
                 <span>{t('team.serverEnableToggle')}</span>
               </span>
               <span class="flex-1"></span>
+              <Button
+                variant="ghost"
+                size="sm"
+                class="h-7 px-2 text-xs"
+                disabled={refreshState !== 'ready' || busyHash === server.serverHash}
+                title={refreshState === 'disabled'
+                  ? t('team.serverRefreshDisabledHint')
+                  : t('team.serverRefreshHint')}
+                onclick={() => void refreshServer(server)}
+                data-testid={`team-server-refresh-${server.serverHash}`}
+                data-refresh-state={refreshState}
+              >
+                <RefreshCw
+                  class="size-3 {refreshState === 'loading' ? 'animate-spin' : ''}"
+                  aria-hidden="true"
+                />
+                {t('team.serverRefresh')}
+              </Button>
               {#if renamingHash !== server.serverHash}
                 <Button
                   variant="ghost"

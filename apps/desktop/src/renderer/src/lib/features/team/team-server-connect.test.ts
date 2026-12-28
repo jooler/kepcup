@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   normalizeTeamServerAddress,
   probeFailureOf,
+  serverRefreshState,
   type TeamServerProbeFailure,
 } from './team-server-connect';
 
@@ -72,5 +73,27 @@ describe('probeFailureOf', () => {
       kind: 'unknown',
       detail: null,
     });
+  });
+});
+
+describe('serverRefreshState（条目「刷新」按钮状态）', () => {
+  it('停用条目恒为 disabled（不提供重连入口，不会因点击而启用）', () => {
+    expect(serverRefreshState({ enabled: false, status: 'idle' }, false)).toBe('disabled');
+    expect(serverRefreshState({ enabled: false, status: 'connected' }, false)).toBe('disabled');
+    expect(serverRefreshState({ enabled: false, status: 'unreachable' }, true)).toBe('disabled');
+  });
+
+  it('本地刷新请求在途或平台正在连接中 → loading（防重复触发）', () => {
+    expect(serverRefreshState({ enabled: true, status: 'connected' }, true)).toBe('loading');
+    expect(serverRefreshState({ enabled: true, status: 'unreachable' }, true)).toBe('loading');
+    expect(serverRefreshState({ enabled: true, status: 'connecting' }, false)).toBe('loading');
+    // error 只在前几次快速重试之间瞬时存在，与文案「连接中」同口径。
+    expect(serverRefreshState({ enabled: true, status: 'error' }, false)).toBe('loading');
+  });
+
+  it('启用且空闲 / 已连接 / 不可用 / 未登录时可用', () => {
+    for (const status of ['connected', 'unreachable', 'unauthenticated', 'idle'] as const) {
+      expect(serverRefreshState({ enabled: true, status }, false), status).toBe('ready');
+    }
   });
 });

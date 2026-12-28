@@ -5584,6 +5584,10 @@ export const enUS = {
   'team.serverActiveAccount': 'Account: {name}',
   'team.serverKnownAccounts': 'Accounts used on this device:',
   'team.serverRetry': 'Retry connection',
+  'team.serverRefresh': 'Refresh',
+  'team.serverRefreshHint': 'Refresh status and try to reconnect',
+  'team.serverRefreshDisabledHint':
+    'The server is disabled. Enable it before refreshing the connection.',
   'team.logout': 'Sign out',
   'team.removeServer': 'Remove server',
   'team.renameServer': 'Rename',

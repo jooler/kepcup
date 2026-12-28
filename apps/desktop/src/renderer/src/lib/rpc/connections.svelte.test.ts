@@ -1066,3 +1066,151 @@ describe('桌面清单与启用开关', () => {
     }
   });
 });
+
+describe('刷新重连（reconnect）', () => {
+  type EntryStatus =
+    'idle' | 'connecting' | 'connected' | 'unauthenticated' | 'error' | 'unreachable';
+
+  interface PlatformStub {
+    calls: string[];
+    connect: ReturnType<typeof vi.fn>;
+    list: ReturnType<typeof vi.fn>;
+  }
+
+  function stubPlatform(
+    options: {
+      enabled?: () => boolean;
+      status?: () => EntryStatus;
+      connect?: () => Promise<{ ok: true }>;
+    } = {},
+  ): PlatformStub {
+    const calls: string[] = [];
+    const list = vi.fn(async () => {
+      calls.push('list');
+      return [
+        {
+          serverHash: 'h1',
+          url: 'https://team.example.com',
+          name: '',
+          enabled: options.enabled ? options.enabled() : true,
+          accounts: [{ memberId: 'mbr_1', username: 'a', displayName: '甲', remembered: true }],
+          activeMemberId: 'mbr_1',
+          status: options.status ? options.status() : 'connected',
+        },
+      ];
+    });
+    const connect = vi.fn(async () => {
+      calls.push('connect');
+      return options.connect ? await options.connect() : { ok: true as const };
+    });
+    vi.stubGlobal('window', {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      kepcup: {
+        isWeb: false,
+        portNonce: 'n',
+        platform: {
+          teamServers: {
+            list,
+            connect,
+            probe: async () => ({ reachable: true, kind: 'team' as const }),
+            disconnect: async () => ({ ok: true as const }),
+            add: async () => ({ serverHash: 'x' }),
+            remove: async () => ({ ok: true as const }),
+            login: async () => ({ member: { id: 'm', displayName: '' } }),
+            logout: async () => ({ ok: true as const }),
+            switchAccount: async () => ({ ok: true as const }),
+            rename: async () => ({ ok: true as const }),
+            setEnabled: async () => ({ ok: true as const }),
+            onChanged: () => () => undefined,
+          },
+        },
+      },
+    });
+    return { calls, connect, list };
+  }
+
+  it('先刷新清单，再显式 connect 该服务器，最后再刷新状态', async () => {
+    const platform = stubPlatform({ status: () => 'unreachable' });
+    try {
+      connections.reset();
+      connections.start();
+      await vi.waitFor(() => expect(connections.serverOf('h1')?.status).toBe('unreachable'));
+      platform.calls.length = 0;
+      await connections.reconnect('h1');
+      expect(platform.calls).toEqual(['list', 'connect', 'list']);
+      expect(platform.connect).toHaveBeenCalledWith({ serverHash: 'h1' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('停用的服务器只刷新清单，不调用 connect（刷新不会启用服务器）', async () => {
+    const platform = stubPlatform({ enabled: () => false, status: () => 'idle' });
+    try {
+      connections.reset();
+      connections.start();
+      await vi.waitFor(() => expect(connections.serverOf('h1')?.enabled).toBe(false));
+      platform.calls.length = 0;
+      await connections.reconnect('h1');
+      expect(platform.calls).toEqual(['list']);
+      expect(platform.connect).not.toHaveBeenCalled();
+      expect(connections.serverOf('h1')?.enabled).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('connect 抛错时向上抛出，并仍刷新清单拉回主进程状态', async () => {
+    const platform = stubPlatform({
+      status: () => 'unreachable',
+      connect: async () => {
+        throw new Error('bridge failed');
+      },
+    });
+    try {
+      connections.reset();
+      connections.start();
+      await vi.waitFor(() => expect(connections.serverOf('h1')?.status).toBe('unreachable'));
+      platform.calls.length = 0;
+      await expect(connections.reconnect('h1')).rejects.toThrow('bridge failed');
+      expect(platform.calls).toEqual(['list', 'connect', 'list']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('重连期间连接标为重连中，完成后重新触发 onTeamOnline 边沿', async () => {
+    let resolveConnect: (() => void) | null = null;
+    const platform = stubPlatform({
+      status: () => 'connected',
+      connect: () =>
+        new Promise<{ ok: true }>((resolve) => {
+          resolveConnect = () => resolve({ ok: true as const });
+        }),
+    });
+    try {
+      connections.reset();
+      connections.start();
+      await vi.waitFor(() => expect(connections.serverOf('h1')?.status).toBe('connected'));
+      const conn = connections.get('team:h1');
+      const server = createTeamServer({});
+      connections.attachTeamPort('h1', server.clientPort as unknown as MessagePort);
+      expect(conn.status).toBe('connected');
+      let onlineCount = 0;
+      connections.onTeamOnline('h1', () => {
+        onlineCount += 1;
+      });
+
+      const pending = connections.reconnect('h1');
+      await vi.waitFor(() => expect(platform.connect).toHaveBeenCalledWith({ serverHash: 'h1' }));
+      expect(conn.status).toBe('reconnecting');
+      resolveConnect!();
+      await pending;
+      expect(conn.status).toBe('connected');
+      expect(onlineCount).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
