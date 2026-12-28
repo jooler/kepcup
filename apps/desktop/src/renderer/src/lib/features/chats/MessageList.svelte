@@ -278,6 +278,16 @@
         {/each}
         <TaskStatusLine entries={taskEntries} source={session.viewSource} />
       {/if}
+      {#if session.view?.hasLater}
+        <button
+          type="button"
+          class="mx-auto my-2 rounded-md border px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent"
+          onclick={() => void session.loadLater()}
+          data-testid="load-later"
+        >
+          {session.view.loadingLater ? '…' : t('chats.loadLater')}
+        </button>
+      {/if}
     </div>
   </div>
 

@@ -723,12 +723,24 @@ class ChatState {
    * highlights the message. Returns false when the conversation is deleted —
    * the caller then shows 「来源对话已删除」.
    */
-  async jumpToMessage(conversationId: string, messageId: string): Promise<boolean> {
-    const result = (await core.call('conversations.get', { id: conversationId })) as {
+  async jumpToMessage(
+    conversationId: string,
+    messageId: string,
+    options: { seq?: number; source?: SourceId } = {},
+  ): Promise<boolean> {
+    const source = options.source ?? 'local';
+    const result = (await connections.get(source).call('conversations.get', {
+      id: conversationId,
+    })) as {
       conversation: ConversationView | null;
     };
     if (!result.conversation) return false;
-    await this.select(conversationId);
+    await this.select({ source, id: conversationId });
+    // 搜索命中的消息可能不在最新一页：带 seq 时先按分页窗口把目标上下文装上，再高亮定位。
+    if (options.seq !== undefined) {
+      const found = await this.main.revealMessage(messageId, options.seq);
+      if (!found) return false;
+    }
     this.highlightMessageId = messageId;
     return true;
   }

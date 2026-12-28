@@ -31,6 +31,7 @@ const state = {
   membersSnapshot: null as { mainView: string; openTaskId: string | null } | null,
   conversationMetadata: {} as Record<string, { lastSeq?: number }>,
   delayGet: null as Promise<void> | null,
+  messagesListHandler: null as ((params: unknown) => Message[]) | null,
 };
 
 function textMessage(
@@ -114,7 +115,11 @@ vi.mock('$lib/rpc/client.svelte', () => ({
           if (state.delayGet) await state.delayGet;
           return { conversation: conversation((params as { id: string }).id) };
         case 'messages.list':
-          return { messages: state.messages };
+          return {
+            messages: state.messagesListHandler
+              ? state.messagesListHandler(params)
+              : state.messages,
+          };
         case 'runs.list':
           return { runs: state.runs };
         case 'tasks.active':
@@ -172,6 +177,7 @@ beforeEach(() => {
   state.membersSnapshot = null;
   state.conversationMetadata = {};
   state.delayGet = null;
+  state.messagesListHandler = null;
   // Hidden-overlay state is process-global: clear every conversation these tests
   // touch so an early assertion failure cannot leak a mask into later tests.
   for (const conversationId of [
@@ -458,13 +464,14 @@ describe('ChatSession', () => {
   it('通知已读游标：keep 随本次查看建立、切换会话丢弃、重开不再收进', async () => {
     // 会话 id 本测试专用（通知游标单例跨用例共享）。
     const convA = 'notice-keep-a';
-    const mailCard = (id: string, seq: number): Message => ({
-      ...textMessage({ id, conversationId: convA, seq }),
-      senderType: 'bot',
-      kind: 'card',
-      createdAt: Date.now(),
-      content: { cardType: 'mail' },
-    } as Message);
+    const mailCard = (id: string, seq: number): Message =>
+      ({
+        ...textMessage({ id, conversationId: convA, seq }),
+        senderType: 'bot',
+        kind: 'card',
+        createdAt: Date.now(),
+        content: { cardType: 'mail' },
+      }) as Message;
     const messagesOfA = (): Message[] => [
       textMessage({ id: 't1', conversationId: convA, seq: 1 }),
       mailCard('mail1', 2),
@@ -492,13 +499,14 @@ describe('ChatSession', () => {
     // 读取 noticeKeepIds：若 markRead 无条件赋新 Set 引用，写会重新触发读，
     // 形成 effect_update_depth_exceeded 死循环（回归防护）。
     const convId = 'notice-keep-idempotent';
-    const mailCard = (id: string, seq: number): Message => ({
-      ...textMessage({ id, conversationId: convId, seq }),
-      senderType: 'bot',
-      kind: 'card',
-      createdAt: Date.now(),
-      content: { cardType: 'mail' },
-    } as Message);
+    const mailCard = (id: string, seq: number): Message =>
+      ({
+        ...textMessage({ id, conversationId: convId, seq }),
+        senderType: 'bot',
+        kind: 'card',
+        createdAt: Date.now(),
+        content: { cardType: 'mail' },
+      }) as Message;
     state.messages = [
       textMessage({ id: 't1', conversationId: convId, seq: 1 }),
       mailCard('mail1', 2),
@@ -1071,5 +1079,77 @@ describe('ChatSession', () => {
     session.clear();
     expect(session.composerInsertion).toBeNull();
     session.dispose();
+  });
+
+  it('revealMessage loads a pagination window for an unloaded target, and hasLater gates appended events until loadLater', async () => {
+    const conversationId = 'reveal-window';
+    const page = (from: number, count: number): Message[] =>
+      Array.from({ length: count }, (_, index) =>
+        textMessage({ id: `m${from + index}`, conversationId, seq: from + index }),
+      );
+    // Initial open gets only the latest page (seq 100); the target (seq 70) is not loaded.
+    state.messages = [textMessage({ id: 'm100', conversationId, seq: 100 })];
+    state.messagesListHandler = (raw) => {
+      const params = raw as { beforeSeq?: number; afterSeq?: number; limit: number };
+      if (params.beforeSeq !== undefined) {
+        return page(params.beforeSeq - params.limit, params.limit);
+      }
+      if (params.afterSeq !== undefined) {
+        if (params.afterSeq === 70) return page(71, params.limit);
+        return page(params.afterSeq + 1, 2);
+      }
+      return state.messages;
+    };
+
+    const session = new ChatSession();
+    await session.open(conversationId);
+    expect(session.messages.map((message) => message.seq)).toEqual([100]);
+
+    await expect(session.revealMessage('m70', 70)).resolves.toBe(true);
+    const revealed = session.messages.map((message) => message.seq);
+    expect(revealed.length).toBe(30 + 60);
+    expect(revealed).toContain(70);
+    expect(revealed[0]).toBe(41);
+    expect(revealed.at(-1)).toBe(130);
+    expect(session.view?.hasEarlier).toBe(true);
+    expect(session.view?.hasLater).toBe(true);
+
+    // Without loadLater, an incoming event must not jump over the unloaded gap.
+    emit('message.created', {
+      conversationId,
+      message: textMessage({ id: 'm200', conversationId, seq: 200 }),
+    });
+    expect(session.messages.some((message) => message.id === 'm200')).toBe(false);
+
+    await session.loadLater();
+    expect(session.messages.at(-1)?.seq).toBe(132);
+    expect(session.view?.hasLater).toBe(false);
+    emit('message.created', {
+      conversationId,
+      message: textMessage({ id: 'm133', conversationId, seq: 133 }),
+    });
+    expect(session.messages.at(-1)?.id).toBe('m133');
+    session.dispose();
+  });
+
+  it('chat.jumpToMessage with seq selects the conversation, loads the context window and highlights', async () => {
+    chat.start();
+    const conversationId = 'jump-window';
+    state.messages = [textMessage({ id: 'latest', conversationId, seq: 100 })];
+    state.messagesListHandler = (raw) => {
+      const params = raw as { beforeSeq?: number; afterSeq?: number; limit: number };
+      if (params.beforeSeq !== undefined) {
+        return [textMessage({ id: 'target', conversationId, seq: 40 })];
+      }
+      if (params.afterSeq !== undefined) {
+        return [textMessage({ id: 'after', conversationId, seq: 41 })];
+      }
+      return state.messages;
+    };
+    await expect(chat.jumpToMessage(conversationId, 'target', { seq: 40 })).resolves.toBe(true);
+    expect(chat.currentId).toBe(conversationId);
+    expect(chat.main.messages.map((message) => message.id)).toEqual(['target', 'after']);
+    expect(chat.highlightMessageId).toBe('target');
+    chat.highlightMessageId = null;
   });
 });

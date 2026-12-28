@@ -312,7 +312,7 @@ A 侧工具说明写明 intent 选择纪律：**需要对方动手、跑命令�
 
 **桌面端 UI**
 
-- 左栏默认不展示 Bot 间对话（2026-12-27）：设置 → 通用 →「显示数字员工之间的对话」（`general.show-bot-pairs`，全局布尔 `showBotPairs`，默认关闭）打开后，`AppSidebar` 才挂载「Bot 对话」分组 `BotPairsSection`（图标模式与展开模式两处）、预热 `botPairs` store（`start()` + `refresh()`），并在左栏空态判定中把配对会话计为可见对话；关闭时不挂载、不预热、不计入空态。开关写入走 `settings.update` 与设置目录通用标量适配器。`AppSidebar` 普通会话列表与全局搜索本就不含 `bot_direct`。
+- 左栏默认不展示 Bot 间对话（2026-12-27）：设置 → 通用 →「显示数字员工之间的对话」（`general.show-bot-pairs`，全局布尔 `showBotPairs`，默认关闭）打开后，`AppSidebar` 才挂载「Bot 对话」分组 `BotPairsSection`（图标模式与展开模式两处）、预热 `botPairs` store（`start()` + `refresh()`），并在左栏空态判定中把配对会话计为可见对话；关闭时不挂载、不预热、不计入空态。开关写入走 `settings.update` 与设置目录通用标量适配器。`AppSidebar` 普通会话列表与全局搜索的会话 / 标题结果不含 `bot_direct`；全局搜索的**消息内容**检索仍按调用主体覆盖本人可访问的 Bot 配对会话（返回 `bot_direct` 类型标签，跳转打开该配对会话）。
 - 委派药丸 / 「收到委托」药丸仍打开同一配对会话（`DelegationDetailView` 按 `exchangeConversationId` 展示完整历史）；`BotPairView` 只读历史组件与 `stores/bot-pairs.svelte.ts`（数据源 `conversations.listPairs`）保留。
 - 顶部两个 Bot 药丸按钮右侧不再显示旧的委托状态徽标（`BotPairView` 的 `bot-pair-status` 与 `DelegationDetailView` 的 `delegation-detail-status` 移除）。
 
