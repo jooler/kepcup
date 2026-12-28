@@ -1,0 +1,139 @@
+import { asApiError } from './errors.js';
+import type {
+  ChatApi,
+  ImAttachmentDownloadUrl,
+  ImConversationListResult,
+  ImMessageListResult,
+  ImSyncResult,
+  SendMessageBody,
+  ServerAttachment,
+  ServerConversation,
+  ServerMessage,
+  UploadAttachmentInput,
+} from './types.js';
+
+/**
+ * 与 `@kepcup/shared` 的 ConnectClient 用户侧 IM 方法结构兼容的最小面。
+ * 采用结构类型避免本包对 shared 的运行时依赖；桌面主进程直接把 ConnectClient 传进来。
+ */
+export interface ConnectImClientLike {
+  listConversations(
+    query?: { cursor?: string; limit?: number },
+    signal?: AbortSignal,
+  ): Promise<ImConversationListResult>;
+  getConversation(conversationId: string, signal?: AbortSignal): Promise<ServerConversation>;
+  listMessages(
+    conversationId: string,
+    query?: { beforeSeq?: number; afterSeq?: number; limit?: number },
+    signal?: AbortSignal,
+  ): Promise<ImMessageListResult>;
+  sendMessage(
+    conversationId: string,
+    body: SendMessageBody,
+    signal?: AbortSignal,
+  ): Promise<ServerMessage>;
+  uploadImAttachment(
+    conversationId: string,
+    file: Blob,
+    options?: { fileName?: string; signal?: AbortSignal },
+  ): Promise<ServerAttachment>;
+  downloadImAttachment(
+    attachmentId: string,
+    signal?: AbortSignal,
+  ): Promise<ImAttachmentDownloadUrl>;
+  syncImEvents(
+    query?: { cursor?: number; limit?: number },
+    signal?: AbortSignal,
+  ): Promise<ImSyncResult>;
+  markConversationRead(
+    conversationId: string,
+    body: { seq: number },
+    signal?: AbortSignal,
+  ): Promise<void>;
+  recallMessage(conversationId: string, messageId: string, signal?: AbortSignal): Promise<void>;
+  createReport(
+    body: { messageId: string; category: string; description?: string },
+    signal?: AbortSignal,
+  ): Promise<{ id: string; status: string }>;
+}
+
+/** 把 ConnectClient（token 由主进程注入）适配为仓储层使用的 ChatApi。 */
+export function createChatApiFromConnectClient(client: ConnectImClientLike): ChatApi {
+  return {
+    listConversations: (query, signal) => client.listConversations(query, signal),
+    getConversation: (conversationId, signal) => client.getConversation(conversationId, signal),
+    listMessages: (conversationId, query, signal) =>
+      client.listMessages(conversationId, query, signal),
+    sendMessage: (conversationId, body, signal) => client.sendMessage(conversationId, body, signal),
+    uploadImAttachment: (
+      conversationId: string,
+      file: UploadAttachmentInput,
+      signal?: AbortSignal,
+    ) => {
+      const blob = new Blob([Buffer.from(file.bytes)], { type: 'application/octet-stream' });
+      return client.uploadImAttachment(conversationId, blob, {
+        fileName: file.fileName,
+        ...(signal === undefined ? {} : { signal }),
+      });
+    },
+    downloadImAttachment: (attachmentId, signal) =>
+      client.downloadImAttachment(attachmentId, signal),
+    syncImEvents: (query, signal) => client.syncImEvents(query, signal),
+    markConversationRead: (conversationId, body, signal) =>
+      client.markConversationRead(conversationId, body, signal),
+    recallMessage: (conversationId, messageId, signal) =>
+      client.recallMessage(conversationId, messageId, signal),
+    createReport: (body, signal) => client.createReport(body, signal),
+  };
+}
+
+/**
+ * 401 时刷新一次令牌并重试（Connect 令牌轮换；refresh 返回 false 时原样抛出）。
+ * 用于桌面主进程持有令牌的 ConnectClient 适配。
+ */
+export function withRetryOnUnauthorized(
+  api: ChatApi,
+  refresh: () => Promise<boolean> | boolean,
+): ChatApi {
+  const retry = async <T>(fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (error) {
+      const apiError = asApiError(error);
+      if (apiError?.status !== 401) throw error;
+      const refreshed = await refresh();
+      if (!refreshed) throw error;
+      return fn();
+    }
+  };
+  return {
+    listConversations: (query, signal) => retry(() => api.listConversations(query, signal)),
+    getConversation: (conversationId, signal) =>
+      retry(() => api.getConversation(conversationId, signal)),
+    listMessages: (conversationId, query, signal) =>
+      retry(() => api.listMessages(conversationId, query, signal)),
+    sendMessage: (conversationId, body, signal) =>
+      retry(() => api.sendMessage(conversationId, body, signal)),
+    uploadImAttachment: (conversationId, file, signal) =>
+      retry(() => api.uploadImAttachment(conversationId, file, signal)),
+    downloadImAttachment: (attachmentId, signal) =>
+      retry(() => api.downloadImAttachment(attachmentId, signal)),
+    syncImEvents: (query, signal) => retry(() => api.syncImEvents(query, signal)),
+    markConversationRead: (conversationId, body, signal) =>
+      retry(() => api.markConversationRead(conversationId, body, signal)),
+    ...(api.recallMessage === undefined
+      ? {}
+      : {
+          recallMessage: (conversationId: string, messageId: string, signal?: AbortSignal) =>
+            retry(() => api.recallMessage!(conversationId, messageId, signal)),
+        }),
+    ...(api.createReport === undefined
+      ? {}
+      : {
+          createReport: (
+            body: { messageId: string; category: string; description?: string },
+            signal?: AbortSignal,
+          ) => retry(() => api.createReport!(body, signal)),
+        }),
+  };
+}

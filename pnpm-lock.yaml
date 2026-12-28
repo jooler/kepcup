@@ -92,6 +92,9 @@ importers:
       '@humanspeak/svelte-virtual-list':
         specifier: 0.5.14
         version: 0.5.14(svelte@5.57.1(@typescript-eslint/types@8.76.0))
+      '@kepcup/chat-store':
+        specifier: workspace:*
+        version: link:../../packages/chat-store
       '@kepcup/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -431,6 +434,12 @@ importers:
       '@kepcup/shared':
         specifier: workspace:*
         version: link:../shared
+
+  packages/chat-store:
+    dependencies:
+      better-sqlite3-multiple-ciphers:
+        specifier: 13.2.0
+        version: 13.2.0
 
   packages/core:
     dependencies:

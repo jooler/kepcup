@@ -25,6 +25,7 @@
   "dependencies": {
     "@humanspeak/svelte-virtual-list": "0.5.14",
     "@kepcup/core": "workspace:*",
+    "@kepcup/chat-store": "workspace:*",
     "@kepcup/shared": "workspace:*",
     "@lucide/svelte": "1.48.0",
     "@pierre/diffs": "1.5.1",

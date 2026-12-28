@@ -462,7 +462,7 @@ export class ConnectAccount {
     try {
       body = await res.json();
     } catch {
-      body = null;
+      // 响应体不是 JSON：按空对象处理（body 保持 null）。
     }
     const errorBody = asRecord(asRecord(body)?.error);
     const code = errorBody?.code;
@@ -628,7 +628,33 @@ export class ConnectAccount {
   }
 
   /**
-   * 退出登录：通知服务端吊销会话（`POST /api/v1/auth/logout`，带 refreshToken /
+   * 主进程内部模块（聊天仓储 IPC / ConnectClient 适配）专用：当前账号 access token。
+   * 未登录返回 null；绝不暴露给渲染层 IPC 返回值。
+   */
+  async mainProcessAccessToken(): Promise<string | null> {
+    await this.#ensureLoaded();
+    return this.#session?.accessToken ?? null;
+  }
+
+  /** 主进程内部模块：Connect API base URL（配置非法时抛可读错误）。 */
+  mainProcessApiBaseUrl(): string {
+    return this.#baseUrl();
+  }
+
+  /** 主进程内部模块：401 时轮换令牌对并持久化；失败返回 false。 */
+  async mainProcessRefreshAccessToken(): Promise<boolean> {
+    await this.#ensureLoaded();
+    if (this.#session === null) return false;
+    try {
+      return await this.#refreshSession(this.#baseUrl());
+    } catch (error) {
+      this.#deps.log?.('刷新 Connect 会话失败', error instanceof Error ? error.message : error);
+      return false;
+    }
+  }
+
+  /**
+   * 退出登录：通知服务端吊销令牌（`POST /api/v1/auth/logout`，带 refreshToken /
    * Bearer），无论服务端结果如何都清本地会话与落盘文件。
    */
   async logout(): Promise<{ ok: true }> {

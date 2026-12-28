@@ -415,6 +415,181 @@ export class ConnectClient {
     );
   }
 
+  createConversation(
+    body: ConnectSchema<'CreateConversationRequest'>,
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'CreateConversationResponse'>> {
+    return this.request('POST', `${CONNECT_API_PREFIX}/im/conversations`, {
+      auth: 'bearer',
+      body,
+      signal,
+    });
+  }
+
+  listConversations(
+    query: { cursor?: string; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'ImConversationListResponse'>> {
+    return this.request('GET', `${CONNECT_API_PREFIX}/im/conversations`, {
+      auth: 'bearer',
+      query,
+      signal,
+    });
+  }
+
+  getConversation(
+    conversationId: string,
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'ImConversation'>> {
+    return this.request(
+      'GET',
+      `${CONNECT_API_PREFIX}/im/conversations/${encodeSegment(conversationId)}`,
+      { auth: 'bearer', signal },
+    );
+  }
+
+  updateConversation(
+    conversationId: string,
+    body: ConnectSchema<'UpdateConversationRequest'>,
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'ImConversation'>> {
+    return this.request(
+      'PATCH',
+      `${CONNECT_API_PREFIX}/im/conversations/${encodeSegment(conversationId)}`,
+      { auth: 'bearer', body, signal },
+    );
+  }
+
+  leaveConversation(conversationId: string, signal?: AbortSignal): Promise<void> {
+    return this.request(
+      'DELETE',
+      `${CONNECT_API_PREFIX}/im/conversations/${encodeSegment(conversationId)}`,
+      { auth: 'bearer', signal },
+    );
+  }
+
+  addConversationMembers(
+    conversationId: string,
+    body: ConnectSchema<'AddConversationMembersRequest'>,
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'ImConversation'>> {
+    return this.request(
+      'POST',
+      `${CONNECT_API_PREFIX}/im/conversations/${encodeSegment(conversationId)}/members`,
+      { auth: 'bearer', body, signal },
+    );
+  }
+
+  removeConversationMember(
+    conversationId: string,
+    userId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return this.request(
+      'DELETE',
+      `${CONNECT_API_PREFIX}/im/conversations/${encodeSegment(conversationId)}/members/${encodeSegment(userId)}`,
+      { auth: 'bearer', signal },
+    );
+  }
+
+  updateConversationMemberRole(
+    conversationId: string,
+    userId: string,
+    body: ConnectSchema<'UpdateConversationMemberRoleRequest'>,
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'ImConversation'>> {
+    return this.request(
+      'PUT',
+      `${CONNECT_API_PREFIX}/im/conversations/${encodeSegment(conversationId)}/members/${encodeSegment(userId)}/role`,
+      { auth: 'bearer', body, signal },
+    );
+  }
+
+  sendMessage(
+    conversationId: string,
+    body: ConnectSchema<'SendMessageRequest'>,
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'ImMessage'>> {
+    return this.request(
+      'POST',
+      `${CONNECT_API_PREFIX}/im/conversations/${encodeSegment(conversationId)}/messages`,
+      { auth: 'bearer', body, signal },
+    );
+  }
+
+  listMessages(
+    conversationId: string,
+    query: { beforeSeq?: number; afterSeq?: number; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'ImMessageListResponse'>> {
+    return this.request(
+      'GET',
+      `${CONNECT_API_PREFIX}/im/conversations/${encodeSegment(conversationId)}/messages`,
+      { auth: 'bearer', query, signal },
+    );
+  }
+
+  recallMessage(conversationId: string, messageId: string, signal?: AbortSignal): Promise<void> {
+    return this.request(
+      'POST',
+      `${CONNECT_API_PREFIX}/im/conversations/${encodeSegment(conversationId)}/messages/${encodeSegment(messageId)}/recall`,
+      { auth: 'bearer', signal },
+    );
+  }
+
+  markConversationRead(
+    conversationId: string,
+    body: ConnectSchema<'MarkConversationReadRequest'>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return this.request(
+      'POST',
+      `${CONNECT_API_PREFIX}/im/conversations/${encodeSegment(conversationId)}/read`,
+      { auth: 'bearer', body, signal },
+    );
+  }
+
+  syncImEvents(
+    query: { cursor?: number; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'ImSyncResponse'>> {
+    return this.request('GET', `${CONNECT_API_PREFIX}/im/sync`, {
+      auth: 'bearer',
+      query,
+      signal,
+    });
+  }
+
+  createReport(
+    body: ConnectSchema<'CreateReportRequest'>,
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'ImReport'>> {
+    return this.request('POST', `${CONNECT_API_PREFIX}/im/reports`, {
+      auth: 'bearer',
+      body,
+      signal,
+    });
+  }
+
+  getMyReport(reportId: string, signal?: AbortSignal): Promise<ConnectSchema<'ImReport'>> {
+    return this.request('GET', `${CONNECT_API_PREFIX}/im/reports/${encodeSegment(reportId)}`, {
+      auth: 'bearer',
+      signal,
+    });
+  }
+
+  updatePushToken(
+    deviceId: string,
+    body: ConnectSchema<'UpdatePushTokenRequest'>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return this.request(
+      'PUT',
+      `${CONNECT_API_PREFIX}/me/devices/${encodeSegment(deviceId)}/push-token`,
+      { auth: 'bearer', body, signal },
+    );
+  }
+
   // ---- Realtime ------------------------------------------------------------
 
   issueRealtimeToken(
@@ -832,9 +1007,7 @@ export class ConnectClient {
     );
   }
 
-  adminGetImSettings(
-    signal?: AbortSignal,
-  ): Promise<ConnectSchema<'AdminImSettingsResponse'>> {
+  adminGetImSettings(signal?: AbortSignal): Promise<ConnectSchema<'AdminImSettingsResponse'>> {
     return this.request('GET', `${CONNECT_API_PREFIX}/admin/im/settings`, {
       auth: 'admin',
       signal,

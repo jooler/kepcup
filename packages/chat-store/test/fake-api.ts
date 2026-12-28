@@ -1,0 +1,177 @@
+import type {
+  ChatApi,
+  ImAttachmentDownloadUrl,
+  ImConversationListResult,
+  ImMessageListResult,
+  ImSyncResult,
+  SendMessageBody,
+  ServerAttachment,
+  ServerConversation,
+  ServerEvent,
+  ServerMessage,
+  UploadAttachmentInput,
+} from '../src/index.js';
+
+type MaybePromise<T> = T | Promise<T>;
+
+/** 可编排行为的 Connect IM API 假实现（测试用）。 */
+export class FakeChatApi implements ChatApi {
+  conversations: ServerConversation[] = [];
+  messagesByConversation = new Map<string, ServerMessage[]>();
+  events: ServerEvent[] = [];
+  syncCursor = 0;
+  resyncRequired = false;
+
+  listConversationsImpl?: (query?: {
+    cursor?: string;
+    limit?: number;
+  }) => MaybePromise<ImConversationListResult>;
+  listMessagesImpl?: (
+    conversationId: string,
+    query?: { beforeSeq?: number; afterSeq?: number; limit?: number },
+  ) => MaybePromise<ImMessageListResult>;
+  sendMessageImpl?: (conversationId: string, body: SendMessageBody) => MaybePromise<ServerMessage>;
+  uploadImpl?: (
+    conversationId: string,
+    file: UploadAttachmentInput,
+  ) => MaybePromise<ServerAttachment>;
+  downloadImpl?: (attachmentId: string) => MaybePromise<ImAttachmentDownloadUrl>;
+  syncImpl?: (query?: { cursor?: number; limit?: number }) => MaybePromise<ImSyncResult>;
+  markReadImpl?: (conversationId: string, body: { seq: number }) => MaybePromise<void>;
+  recallImpl?: (conversationId: string, messageId: string) => MaybePromise<void>;
+  reportImpl?: (body: {
+    messageId: string;
+    category: string;
+    description?: string;
+  }) => MaybePromise<{ id: string; status: string }>;
+
+  readonly calls = {
+    listConversations: [] as Array<{ cursor?: string; limit?: number } | undefined>,
+    listMessages: [] as Array<{
+      conversationId: string;
+      query?: { beforeSeq?: number; afterSeq?: number; limit?: number };
+    }>,
+    sendMessage: [] as Array<{ conversationId: string; body: SendMessageBody }>,
+    upload: [] as Array<{ conversationId: string; file: UploadAttachmentInput }>,
+    download: [] as string[],
+    sync: [] as Array<{ cursor?: number; limit?: number } | undefined>,
+    markRead: [] as Array<{ conversationId: string; seq: number }>,
+    recall: [] as Array<{ conversationId: string; messageId: string }>,
+    report: [] as Array<{ messageId: string; category: string; description?: string }>,
+  };
+
+  async listConversations(
+    query?: { cursor?: string; limit?: number },
+    _signal?: AbortSignal,
+  ): Promise<ImConversationListResult> {
+    this.calls.listConversations.push(query);
+    if (this.listConversationsImpl !== undefined) return this.listConversationsImpl(query);
+    return { items: this.conversations, nextCursor: null };
+  }
+
+  async listMessages(
+    conversationId: string,
+    query?: { beforeSeq?: number; afterSeq?: number; limit?: number },
+    _signal?: AbortSignal,
+  ): Promise<ImMessageListResult> {
+    this.calls.listMessages.push(
+      query === undefined ? { conversationId } : { conversationId, query },
+    );
+    if (this.listMessagesImpl !== undefined) return this.listMessagesImpl(conversationId, query);
+    const items = this.messagesByConversation.get(conversationId) ?? [];
+    const limit = query?.limit ?? 50;
+    if (query?.beforeSeq !== undefined) {
+      const filtered = items.filter((m) => m.seq < query.beforeSeq!).sort((a, b) => a.seq - b.seq);
+      return { items: filtered.slice(-limit), hasMore: filtered.length > limit };
+    }
+    if (query?.afterSeq !== undefined) {
+      const filtered = items.filter((m) => m.seq > query.afterSeq!).sort((a, b) => a.seq - b.seq);
+      return { items: filtered.slice(0, limit), hasMore: filtered.length > limit };
+    }
+    return {
+      items: items
+        .slice()
+        .sort((a, b) => a.seq - b.seq)
+        .slice(-limit),
+      hasMore: items.length > limit,
+    };
+  }
+
+  async sendMessage(
+    conversationId: string,
+    body: SendMessageBody,
+    _signal?: AbortSignal,
+  ): Promise<ServerMessage> {
+    this.calls.sendMessage.push({ conversationId, body });
+    if (this.sendMessageImpl !== undefined) return this.sendMessageImpl(conversationId, body);
+    throw new Error('sendMessageImpl not configured');
+  }
+
+  async uploadImAttachment(
+    conversationId: string,
+    file: UploadAttachmentInput,
+    _signal?: AbortSignal,
+  ): Promise<ServerAttachment> {
+    this.calls.upload.push({ conversationId, file });
+    if (this.uploadImpl !== undefined) return this.uploadImpl(conversationId, file);
+    throw new Error('uploadImpl not configured');
+  }
+
+  async downloadImAttachment(
+    attachmentId: string,
+    _signal?: AbortSignal,
+  ): Promise<ImAttachmentDownloadUrl> {
+    this.calls.download.push(attachmentId);
+    if (this.downloadImpl !== undefined) return this.downloadImpl(attachmentId);
+    throw new Error('downloadImpl not configured');
+  }
+
+  async syncImEvents(
+    query?: { cursor?: number; limit?: number },
+    _signal?: AbortSignal,
+  ): Promise<ImSyncResult> {
+    this.calls.sync.push(query);
+    if (this.syncImpl !== undefined) return this.syncImpl(query);
+    if (query?.cursor === undefined) {
+      return { events: [], cursor: this.syncCursor, hasMore: false, resyncRequired: false };
+    }
+    if (this.resyncRequired) {
+      return { events: [], cursor: this.syncCursor, hasMore: false, resyncRequired: true };
+    }
+    const pending = this.events
+      .filter((event) => event.seq > query.cursor!)
+      .sort((a, b) => a.seq - b.seq);
+    const limit = query.limit ?? 100;
+    const events = pending.slice(0, limit);
+    const hasMore = pending.length > events.length;
+    const cursor = events.length > 0 ? events[events.length - 1]!.seq : this.syncCursor;
+    return { events, cursor, hasMore, resyncRequired: false };
+  }
+
+  async markConversationRead(
+    conversationId: string,
+    body: { seq: number },
+    _signal?: AbortSignal,
+  ): Promise<void> {
+    this.calls.markRead.push({ conversationId, seq: body.seq });
+    if (this.markReadImpl !== undefined) await this.markReadImpl(conversationId, body);
+  }
+
+  async recallMessage(
+    conversationId: string,
+    messageId: string,
+    _signal?: AbortSignal,
+  ): Promise<void> {
+    this.calls.recall.push({ conversationId, messageId });
+    if (this.recallImpl !== undefined) await this.recallImpl(conversationId, messageId);
+  }
+
+  async createReport(
+    body: { messageId: string; category: string; description?: string },
+    _signal?: AbortSignal,
+  ): Promise<{ id: string; status: string }> {
+    this.calls.report.push(body);
+    if (this.reportImpl !== undefined) return this.reportImpl(body);
+    return { id: 'report-1', status: 'pending' };
+  }
+}
