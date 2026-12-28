@@ -534,6 +534,183 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 管理端：管理员登录（用户名密码换取管理端令牌）
+         * @description 校验管理员用户名 / 密码，创建管理端会话并签发管理端 access token（独立签发主体，与用户令牌互不通用）。
+         *     本端点不需要 Bearer；同一 IP 的管理端鉴权失败计数达到 `KEPCUP_CONNECT_ADMIN_AUTH_FAILURE_LIMIT` 后返回
+         *     429 `ADMIN_RATE_LIMITED`（带 `Retry-After` 与 `details.retryAfterSec`），登录失败计入该计数。
+         *
+         *     错误约定：
+         *     - 400 `INVALID_REQUEST`：参数校验失败。
+         *     - 401 `INVALID_CREDENTIALS`：用户名不存在或密码错误（统一语义，不区分用户名是否存在）。
+         *     - 401 `ADMIN_DISABLED`：管理员账号已停用。
+         *     - 429 `ADMIN_RATE_LIMITED`：登录失败次数达到上限（单实例进程内计数）。
+         */
+        post: operations["adminLogin"];
+        /**
+         * 管理端：退出当前管理端会话
+         * @description 吊销当前请求所携带管理端令牌对应的管理端会话（仅当前会话；同一管理员其它会话不受影响），并写 `admin.logout` 审计。
+         *     幂等：会话已吊销或已过期也返回 204。
+         */
+        delete: operations["adminLogout"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 管理端：当前管理员信息 */
+        get: operations["adminGetMe"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/audit-logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：审计日志查询
+         * @description 按 `id` 倒序键集游标分页。`limit` 默认 50（1–200），`cursor` 为上一页返回的 `nextCursor`；
+         *     `action` / `actorType` / `targetType` / `targetId` 为精确过滤（可选）。
+         *     任一参数不合法返回 400 `INVALID_REQUEST`（`details.field` 为出错字段：`limit` / `cursor` / `action` / `actorType` / `targetType` / `targetId`）。
+         */
+        get: operations["adminListAuditLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/admins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 管理端：管理员账号列表 */
+        get: operations["adminListAdmins"];
+        put?: never;
+        /**
+         * 管理端：创建管理员账号
+         * @description 创建管理员账号（用户名小写归一，格式 `^[a-z0-9][a-z0-9._-]{2,63}$`；密码策略 12–128 字符且不能全为空白）。
+         *     用户名已存在返回 409 `ADMIN_EXISTS`。写 `admin.created` 审计（actor 为当前管理员）。
+         */
+        post: operations["adminCreateAdmin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/admins/{username}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 管理端：停用管理员账号
+         * @description 停用管理员账号：吊销该管理员全部管理端会话并递增 `security_version`，使其既有管理端令牌立即失效。
+         *     禁止停用自己（返回 409 `SELF_ACTION_FORBIDDEN`）；目标不存在返回 404 `NOT_FOUND`。写 `admin.disabled` 审计。
+         */
+        post: operations["adminDisableAdmin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/admins/{username}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 管理端：启用管理员账号
+         * @description 启用已停用的管理员账号（幂等）。目标不存在返回 404 `NOT_FOUND`。写 `admin.enabled` 审计。
+         */
+        post: operations["adminEnableAdmin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/admins/{username}/reset-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 管理端：重置管理员密码
+         * @description 重置管理员密码（密码策略复用管理员密码校验）：吊销该管理员全部管理端会话并递增 `security_version`，旧密码与旧令牌立即失效。
+         *     目标不存在返回 404 `NOT_FOUND`。写 `admin.password_reset` 审计。
+         */
+        post: operations["adminResetAdminPassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/admins/{username}/revoke-sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 管理端：吊销某管理员的全部管理端会话
+         * @description 吊销指定管理员的全部活跃管理端会话并递增 `security_version`（幂等；目标不存在返回 404）。
+         *     写 `admin.sessions_revoked` 审计。也允许管理员吊销自己的会话（等同退出全部会话）。
+         */
+        post: operations["adminRevokeAdminSessions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -869,6 +1046,83 @@ export interface components {
             /** @description 管理员备注（最多 500 字符）；省略或 null 视为未提供（不修改该字段）；单独传 null 且没有其他字段时返回 400 `INVALID_REQUEST` */
             adminNote?: string | null;
         };
+        AdminAccount: {
+            /** Format: uuid */
+            id: string;
+            username: string;
+            displayName: string;
+        };
+        /** @enum {string} */
+        AdminStatus: "active" | "disabled";
+        Admin: {
+            /** Format: uuid */
+            id: string;
+            username: string;
+            displayName: string;
+            status: components["schemas"]["AdminStatus"];
+            /** @description 管理员安全版本（重置密码 / 停用 / 吊销会话时递增，旧管理端令牌立即失效） */
+            securityVersion: number;
+            /** Format: date-time */
+            lastLoginAt?: string | null;
+            /** Format: date-time */
+            disabledAt?: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        AdminListResponse: {
+            admins: components["schemas"]["Admin"][];
+        };
+        AdminLoginRequest: {
+            username: string;
+            password: string;
+        };
+        AdminSessionResponse: {
+            /** @description 管理端 access token（EdDSA JWT，独立 issuer / audience） */
+            token: string;
+            /** @enum {string} */
+            tokenType: "Bearer";
+            /** Format: date-time */
+            expiresAt: string;
+            admin: components["schemas"]["AdminAccount"];
+        };
+        AdminCreateRequest: {
+            /** @description 管理员用户名（小写字母 / 数字 / . _ -，3-64 字符，字母或数字开头；服务端会小写归一） */
+            username: string;
+            /** @description 显示名（可选，默认同用户名，最多 60 字符） */
+            displayName?: string | null;
+            /** @description 初始密码（12-128 字符，不能全为空白） */
+            password: string;
+        };
+        AdminResetPasswordRequest: {
+            /** @description 新密码（12-128 字符，不能全为空白） */
+            password: string;
+        };
+        /** @enum {string} */
+        AuditActorType: "user" | "admin" | "system" | "anonymous";
+        AdminAuditLog: {
+            /** Format: int64 */
+            id: number;
+            actorType: components["schemas"]["AuditActorType"];
+            /** Format: uuid */
+            actorId?: string | null;
+            action: string;
+            targetType?: string | null;
+            targetId?: string | null;
+            ip?: string | null;
+            userAgent?: string | null;
+            /** @description 审计附加信息（不含密码 / 令牌明文） */
+            metadata: {
+                [key: string]: unknown;
+            };
+            /** Format: date-time */
+            createdAt: string;
+        };
+        AdminAuditLogListResponse: {
+            items: components["schemas"]["AdminAuditLog"][];
+            nextCursor: string | null;
+        };
     };
     responses: {
         /** @description 请求参数 / 业务校验失败 */
@@ -957,6 +1211,8 @@ export interface components {
     parameters: {
         OAuthProvider: components["schemas"]["OAuthProvider"];
         UserId: string;
+        /** @description 管理员用户名（小写归一；3-64 字符） */
+        AdminUsername: string;
     };
     requestBodies: never;
     headers: never;
@@ -1635,6 +1891,285 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminLogin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminLoginRequest"];
+            };
+        };
+        responses: {
+            /** @description 登录成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminSessionResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminLogout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已登出 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminGetMe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前管理员 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminAccount"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminListAuditLogs: {
+        parameters: {
+            query?: {
+                limit?: number;
+                /** @description 分页游标（上一页返回的 nextCursor） */
+                cursor?: string;
+                action?: string;
+                actorType?: components["schemas"]["AuditActorType"];
+                targetType?: string;
+                targetId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 审计日志分页 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminAuditLogListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminListAdmins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 管理员账号列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminListResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminCreateAdmin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description 已创建 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Admin"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminDisableAdmin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 管理员用户名（小写归一；3-64 字符） */
+                username: components["parameters"]["AdminUsername"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 更新后的管理员账号 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Admin"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminEnableAdmin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 管理员用户名（小写归一；3-64 字符） */
+                username: components["parameters"]["AdminUsername"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 更新后的管理员账号 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Admin"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminResetAdminPassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 管理员用户名（小写归一；3-64 字符） */
+                username: components["parameters"]["AdminUsername"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminResetPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description 已重置 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminRevokeAdminSessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 管理员用户名（小写归一；3-64 字符） */
+                username: components["parameters"]["AdminUsername"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已吊销 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
