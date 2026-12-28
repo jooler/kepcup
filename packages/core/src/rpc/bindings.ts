@@ -1278,7 +1278,12 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       interviewAnswerInputSchema,
       interviewAnswerOutputSchema,
       async (input) => {
-        const message = await orchestrator.answerSetupQuestion(input.conversationId, input.text);
+        const principalId = callerPrincipal();
+        const message = await orchestrator.answerSetupQuestion(
+          input.conversationId,
+          input.text,
+          principalId !== null ? { id: principalId, name: null } : undefined,
+        );
         return { message };
       },
     ),
@@ -1290,7 +1295,12 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       interviewAnswerPathInputSchema,
       interviewAnswerPathOutputSchema,
       async (input) => {
-        const message = await orchestrator.answerSetupPath(input.conversationId, input.path);
+        const principalId = callerPrincipal();
+        const message = await orchestrator.answerSetupPath(
+          input.conversationId,
+          input.path,
+          principalId !== null ? { principal: { id: principalId, name: null } } : undefined,
+        );
         return { message };
       },
     ),

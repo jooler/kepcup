@@ -64,8 +64,72 @@ async function getBot(core: TestStack['core'], id: string): Promise<Bot> {
   return result.bot;
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function orchestratorOf(core: TestStack['core']) {
+  const orchestrator = core.services.orchestrator;
+  if (orchestrator === null) throw new Error('orchestrator unavailable');
+  return orchestrator;
+}
+
+/**
+ * 结算确定性屏障：邮箱释放（`#releaseTurnMailbox`）发生在 `#settleRun` 之后，
+ * 等邮箱空闲即可确认包括自动收口在内的整个结算尾部已经执行完，不依赖固定延时。
+ */
+async function waitMailboxIdle(
+  core: TestStack['core'],
+  botId: string,
+  conversationId: string,
+): Promise<void> {
+  await waitFor(() => (orchestratorOf(core).isMailboxIdle(botId, conversationId) ? true : null), {
+    label: 'mailbox idle after turn settle',
+    timeoutMs: 20_000,
+  });
+}
+
+/** 访谈进行到第二问：画像已有效、问题卡未作答（Bot 仍 interviewing）。 */
+async function createInterviewBotWithQuestion(
+  core: TestStack['core'],
+  llm: TestStack['llm'],
+): Promise<{ bot: Bot; conversationId: string }> {
+  const { bot, conversationId } = await createInterviewBot(core);
+  llm.script('mock-main', [
+    step().replyToolCall('save_profile', {
+      changes: [{ field: 'role.responsibilities', value: '整理每日资讯' }],
+    }),
+    step().replyToolCall('ask_question', {
+      acknowledgement: '明白。',
+      question: '你偏好什么语气？',
+      options: ['简洁', '轻松'],
+    }),
+  ]);
+  await answerInterview(core, conversationId, '负责整理资讯');
+  await skipSetupPath(core, conversationId);
+  await waitForRun(core, conversationId, 'completed');
+  await waitMailboxIdle(core, bot.id, conversationId);
+  expect((await getBot(core, bot.id)).setupState).toBe('interviewing');
+  return { bot, conversationId };
+}
+
+async function startTeam(): Promise<TestStack> {
+  const stack = await createTestStack({
+    principals: { describe: (id) => ({ name: `成员 ${id}` }) },
+  });
+  stacks.push(stack);
+  return stack;
+}
+
+async function createTeamInterviewBot(
+  core: TestStack['core'],
+  ownerPrincipalId: string,
+): Promise<{ bot: Bot; conversationId: string }> {
+  const created = (await core.rpc.call('bots.create', {
+    profile: {},
+    interview: true,
+  })) as { bot: Bot };
+  const opened = await core.services.domain!.conversations.openDirect(created.bot.id, {
+    ownerPrincipalId,
+  });
+  await orchestratorOf(core).beginSetupInterview(created.bot.id, opened.conversation.id);
+  return { bot: created.bot, conversationId: opened.conversation.id };
 }
 
 describe('bot setup 自动收口守卫', () => {
@@ -190,8 +254,7 @@ describe('bot setup 自动收口守卫', () => {
         'text' in m.content &&
         m.content.text.includes('马上处理'),
     );
-    // 收口在结算里紧跟 run.status 广播执行：留出结算尾部时间再断言未被清掉。
-    await delay(300);
+    await waitMailboxIdle(core, bot.id, conversationId);
     expect((await getBot(core, bot.id)).setupState).toBe('interviewing');
   }, 30_000);
 
@@ -228,7 +291,7 @@ describe('bot setup 自动收口守卫', () => {
         'text' in m.content &&
         m.content.text.includes('事件已处理'),
     );
-    await delay(300);
+    await waitMailboxIdle(core, bot.id, conv.id);
     expect((await getBot(core, bot.id)).setupState).toBe('interviewing');
   }, 30_000);
 
@@ -334,5 +397,258 @@ describe('bot setup 自动收口守卫', () => {
         m.content.text.includes('安排'),
     );
     expect((await getBot(core, ensured.bot.id)).setupState).toBe('interviewing');
+  }, 30_000);
+
+  it('组件回传（origin: widget）触发的 direct 轮有可见回复：不自动收口', async () => {
+    const { core, llm } = await start();
+    const created = (await core.rpc.call('bots.create', {
+      profile: { identity: { name: '小丙', bio: '整理资料的助手' } },
+      interview: true,
+    })) as { bot: Bot };
+    const bot = created.bot;
+    expect(bot.setupState).toBe('interviewing');
+    const conv = await openDirect(core, bot.id);
+    const widgets = core.services.widgets;
+    if (widgets === null) throw new Error('widget service unavailable');
+    const widget = await widgets.create({
+      botId: bot.id,
+      conversationId: conv.id,
+      title: '快捷回传',
+      description: '',
+      html: '<!DOCTYPE html><p>回传</p>',
+      scope: 'conversation',
+      runId: 'run_widget_test',
+      check: {
+        status: 'passed',
+        summary: {
+          craftId: 'wcf_t',
+          gateRounds: 1,
+          reviewRounds: 1,
+          reviewSkipped: false,
+          previewed: true,
+          knownIssues: [],
+        },
+      },
+    });
+    if (!widget.ok || widget.cardMessageId === null) throw new Error(JSON.stringify(widget));
+    llm.script('mock-main', [
+      step()
+        .inTurn()
+        .expect((req) => req.lastUserText().includes('组件传回的内容'))
+        .replyText('收到组件回传。'),
+    ]);
+    const opened = (await core.rpc.call('widgets.ui.open', {
+      messageId: widget.cardMessageId,
+    })) as { resourceId: string };
+    const sent = (await core.rpc.call('widgets.ui.reply', {
+      resourceId: opened.resourceId,
+      text: '组件传回的内容',
+    })) as { ok: boolean; messageId?: string };
+    expect(sent.ok).toBe(true);
+    await waitForMessage(
+      core,
+      conv.id,
+      (m) =>
+        m.senderBotId === bot.id &&
+        m.kind === 'text' &&
+        'text' in m.content &&
+        m.content.text.includes('收到组件回传'),
+    );
+    await waitMailboxIdle(core, bot.id, conv.id);
+    expect((await getBot(core, bot.id)).setupState).toBe('interviewing');
+  }, 30_000);
+
+  it('direct 与 relay 合并批触发的轮有可见回复：不自动收口', async () => {
+    const { core, llm } = await start();
+    const { bot, conversationId } = await createInterviewBotWithQuestion(core, llm);
+    const relayer = await makeBot(core, '小甲');
+    const relayerConv = await openDirect(core, relayer.id);
+    const held = step()
+      .inTurn()
+      .expect((req) => req.lastUserText().includes('第一轮'))
+      .hold()
+      .replyToolCall('skip_reply', { reason: '等待后续合并批' });
+    llm.script('mock-main', [
+      held,
+      step()
+        .inTurn()
+        .expect((req) => req.lastUserText().includes('缓冲直聊消息'))
+        .replyText('合并批回复。'),
+      step()
+        .inTurn()
+        .expect((req) => req.lastUserText().includes('把资料转给小乙'))
+        .replyToolCall('relay_to_bot', { bot_id: bot.id, message: '请帮忙查一下资料' }),
+      step()
+        .inTurn()
+        .expect((req) => req.lastUserText().includes('把资料转给小乙'))
+        .replyText('已转告小乙。'),
+    ]);
+    await sendBatch(core, conversationId, ['第一轮']);
+    await waitFor(() => (held.consumed ? true : null), {
+      label: 'held turn request',
+      timeoutMs: 20_000,
+    });
+    await sendBatch(core, conversationId, ['缓冲直聊消息']);
+    await sendBatch(core, relayerConv.id, ['把资料转给小乙']);
+    await waitForMessage(
+      core,
+      conversationId,
+      (m) =>
+        m.senderType === 'user' &&
+        m.kind === 'text' &&
+        'text' in m.content &&
+        m.content.text.includes('请帮忙查一下资料'),
+    );
+    held.release();
+    await waitForMessage(
+      core,
+      conversationId,
+      (m) =>
+        m.senderBotId === bot.id &&
+        m.kind === 'text' &&
+        'text' in m.content &&
+        m.content.text.includes('合并批回复'),
+    );
+    await waitMailboxIdle(core, bot.id, conversationId);
+    const runs = await listRuns(core, conversationId);
+    const merged = runs.find(
+      (run) =>
+        run.loopType === 'turn' &&
+        run.triggerReason === 'direct' &&
+        run.triggerMessageIds.length >= 2,
+    );
+    expect(merged).toBeDefined();
+    const parts = await core.services.domain!.runs.triggerPartsOf(merged!.id);
+    expect(parts?.map((part) => part.reason).sort()).toEqual(['direct', 'relay']);
+    expect((await getBot(core, bot.id)).setupState).toBe('interviewing');
+  }, 30_000);
+
+  it('direct 与编辑事件（event）合并批触发的轮有可见回复：不自动收口', async () => {
+    const { core, llm } = await start();
+    const { bot, conversationId } = await createInterviewBotWithQuestion(core, llm);
+    const held = step()
+      .inTurn()
+      .expect((req) => req.lastUserText().includes('第一轮原文'))
+      .hold()
+      .replyToolCall('skip_reply', { reason: '等待后续合并批' });
+    llm.script('mock-main', [
+      held,
+      step()
+        .inTurn()
+        .expect((req) => req.lastUserText().includes('缓冲直聊消息'))
+        .replyText('编辑合并批回复。'),
+    ]);
+    const sent = await sendBatch(core, conversationId, ['第一轮原文']);
+    const first = sent[0]!;
+    await waitFor(() => (held.consumed ? true : null), {
+      label: 'held turn request',
+      timeoutMs: 20_000,
+    });
+    await core.rpc.call('messages.edit', { id: first.id, text: '第一轮改写后' });
+    await sendBatch(core, conversationId, ['缓冲直聊消息']);
+    held.release();
+    await waitForMessage(
+      core,
+      conversationId,
+      (m) =>
+        m.senderBotId === bot.id &&
+        m.kind === 'text' &&
+        'text' in m.content &&
+        m.content.text.includes('编辑合并批回复'),
+    );
+    await waitMailboxIdle(core, bot.id, conversationId);
+    const runs = await listRuns(core, conversationId);
+    const merged = runs.find(
+      (run) =>
+        run.loopType === 'turn' &&
+        run.triggerReason === 'direct' &&
+        run.triggerMessageIds.length >= 2 &&
+        run.triggerMessageIds.includes(first.id),
+    );
+    expect(merged).toBeDefined();
+    const parts = await core.services.domain!.runs.triggerPartsOf(merged!.id);
+    expect(parts?.map((part) => part.reason).sort()).toEqual(['direct', 'event']);
+    expect((await getBot(core, bot.id)).setupState).toBe('interviewing');
+  }, 30_000);
+
+  it('团队多主体：触发消息发送主体与会话归属主体不一致：不自动收口', async () => {
+    const { core, llm } = await startTeam();
+    const { bot, conversationId } = await createTeamInterviewBot(core, 'mbr_a');
+    llm.script('mock-main', [
+      step().replyToolCall('save_profile', {
+        changes: [{ field: 'role.responsibilities', value: '整理每日资讯' }],
+      }),
+      step().replyText('好的，我会整理每日资讯。'),
+    ]);
+    const other = { id: 'mbr_b', name: '成员B' };
+    await orchestratorOf(core).answerSetupQuestion(conversationId, '负责整理资讯', other);
+    await orchestratorOf(core).answerSetupPath(conversationId, null, { principal: other });
+    await waitForMessage(
+      core,
+      conversationId,
+      (m) =>
+        m.senderBotId === bot.id &&
+        m.kind === 'text' &&
+        'text' in m.content &&
+        m.content.text.includes('我会整理'),
+    );
+    await waitMailboxIdle(core, bot.id, conversationId);
+    expect((await getBot(core, bot.id)).setupState).toBe('interviewing');
+  }, 30_000);
+
+  it('团队多主体：发送主体与会话归属主体一致且本会话已发首问卡：自动收口', async () => {
+    const { core, llm } = await startTeam();
+    const { bot, conversationId } = await createTeamInterviewBot(core, 'mbr_a');
+    llm.script('mock-main', [
+      step().replyToolCall('save_profile', {
+        changes: [{ field: 'role.responsibilities', value: '整理每日资讯' }],
+      }),
+      step().replyText('好的，我会整理每日资讯。'),
+    ]);
+    const owner = { id: 'mbr_a', name: '成员A' };
+    await orchestratorOf(core).answerSetupQuestion(conversationId, '负责整理资讯', owner);
+    await orchestratorOf(core).answerSetupPath(conversationId, null, { principal: owner });
+    await waitForMessage(
+      core,
+      conversationId,
+      (m) =>
+        m.senderBotId === bot.id &&
+        m.kind === 'text' &&
+        'text' in m.content &&
+        m.content.text.includes('我会整理'),
+    );
+    await waitMailboxIdle(core, bot.id, conversationId);
+    const after = await getBot(core, bot.id);
+    expect(after.setupState ?? null).toBeNull();
+    expect(after.profile.role.responsibilities).toBe('整理每日资讯');
+  }, 30_000);
+
+  it('团队多主体：会话未发出首问卡（非访谈所在会话）即使主体一致也不自动收口', async () => {
+    const { core, llm } = await startTeam();
+    const created = (await core.rpc.call('bots.create', {
+      profile: { identity: { name: '小丙', bio: '整理资料的助手' } },
+      interview: true,
+    })) as { bot: Bot };
+    const bot = created.bot;
+    expect(bot.setupState).toBe('interviewing');
+    const opened = await core.services.domain!.conversations.openDirect(bot.id, {
+      ownerPrincipalId: 'mbr_a',
+    });
+    llm.script('mock-main', [step().replyText('我可以帮忙整理资料。')]);
+    await orchestratorOf(core).sendMessage(opened.conversation.id, {
+      text: '你好',
+      principal: { id: 'mbr_a', name: '成员A' },
+    });
+    await waitForMessage(
+      core,
+      opened.conversation.id,
+      (m) =>
+        m.senderBotId === bot.id &&
+        m.kind === 'text' &&
+        'text' in m.content &&
+        m.content.text.includes('整理资料'),
+    );
+    await waitMailboxIdle(core, bot.id, opened.conversation.id);
+    expect((await getBot(core, bot.id)).setupState).toBe('interviewing');
   }, 30_000);
 });

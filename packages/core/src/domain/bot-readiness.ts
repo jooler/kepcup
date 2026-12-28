@@ -1,4 +1,4 @@
-import type { Bot, BotProfile } from '@kepcup/shared';
+import type { Bot, BotProfile, Message } from '@kepcup/shared';
 import { BOT_SETUP_INTERVIEWING } from './bots.js';
 
 /**
@@ -54,4 +54,23 @@ export function isBotDiscoverable(
 ): boolean {
   if (bot === null || bot === undefined) return false;
   return bot.setupState !== BOT_SETUP_INTERVIEWING || hasValidBotProfile(bot.profile);
+}
+
+/**
+ * 访谈漏调 `finish_setup` 自动收口的触发消息判定：必须是用户本人直接发出的
+ * 文本（普通输入、语音 `origin:'voice'`、访谈 / 提问卡作答 `setupAnswer` /
+ * `questionAnswer`），且发送主体与会话归属主体一致（都为空 = 单用户桌面；
+ * 缺失时保守判否）。其他 Bot 代发（`origin:'relay'` 或 `relay` 标记）、工作台 /
+ * 组件回传、委派消息、头像 Bot 代发虽然 `senderType='user'`，但不属于用户
+ * 本人的直聊输入。
+ */
+export function isSetupAutoFinishTriggerMessage(
+  message: Pick<Message, 'senderType' | 'kind' | 'content' | 'senderPrincipalId'>,
+  ownerPrincipalId: string | null,
+): boolean {
+  if (message.senderType !== 'user' || message.kind !== 'text') return false;
+  const content = message.content as { origin?: unknown; relay?: unknown };
+  if (content.relay !== undefined) return false;
+  if (content.origin !== undefined && content.origin !== 'voice') return false;
+  return (message.senderPrincipalId ?? null) === ownerPrincipalId;
 }

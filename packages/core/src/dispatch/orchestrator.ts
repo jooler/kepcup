@@ -162,7 +162,11 @@ import {
 import type { InkcopAgentInfo } from '../inkcop/client.js';
 import type { InkcopToolFacade } from '../tools/inkcop-tools.js';
 import type { BotsService } from '../domain/bots.js';
-import { hasValidBotProfile, isBotDiscoverable } from '../domain/bot-readiness.js';
+import {
+  hasValidBotProfile,
+  isBotDiscoverable,
+  isSetupAutoFinishTriggerMessage,
+} from '../domain/bot-readiness.js';
 import type { ConversationsService } from '../domain/conversations.js';
 import { delegationOfRun } from './delegation-lookup.js';
 import { projectScopeOf } from '../domain/project-scope.js';
@@ -922,19 +926,6 @@ function batchHasPlainTextUserMessage(messages: readonly Message[]): boolean {
     if (content.questionAnswer === true || content.setupAnswer === true) return false;
     return true;
   });
-}
-
-/**
- * 触发消息是否用户本人在单聊里直接发出的文本：允许普通输入、语音输入
- * （origin 'voice'）与访谈 / 提问卡作答（setupAnswer / questionAnswer）——这些
- * 都是用户本人的话；排除其他 Bot 代发（relay）、工作台 / 组件回传、委派消息、
- * 头像 Bot 代发等宿主或他人写入的用户侧消息（它们 senderType 也是 user）。
- */
-function isDirectUserTextMessage(message: Message): boolean {
-  if (message.senderType !== 'user' || message.kind !== 'text') return false;
-  const content = message.content as { origin?: unknown; relay?: unknown };
-  if (content.relay !== undefined) return false;
-  return content.origin === undefined || content.origin === 'voice';
 }
 
 /**
@@ -2276,7 +2267,14 @@ export class Orchestrator {
   async answerSetupPath(
     conversationId: string,
     path: string | null,
-    opts?: { display?: string | null; displayPath?: string | null } | undefined,
+    opts?:
+      | {
+          display?: string | null;
+          displayPath?: string | null;
+          /** 作答主体（团队部署成员面传入；缺省 = 单用户 / 无主体）。 */
+          principal?: MessagePrincipal | null;
+        }
+      | undefined,
   ): Promise<Message> {
     const conv = await this.#deps.conversations.getOrThrow(conversationId);
     if (conv.readOnly) {
@@ -2315,6 +2313,7 @@ export class Orchestrator {
       );
     }
     const display = opts?.display;
+    const attributedPrincipal = this.#cleanPrincipal(opts?.principal ?? undefined);
     const message = await this.#deps.messages.append({
       conversationId,
       senderType: 'user',
@@ -2327,6 +2326,9 @@ export class Orchestrator {
             : path,
       setupAnswer: true,
       batchId: `batch_${this.#deps.clock.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      ...(attributedPrincipal !== undefined
+        ? { senderPrincipalId: attributedPrincipal.id, senderName: attributedPrincipal.name }
+        : {}),
     });
     this.#deps.publish('message.created', { conversationId, message });
     await this.#publishConversation(conversationId);
@@ -9158,10 +9160,13 @@ export class Orchestrator {
    * 可见的最终 Bot 文本回复时，视为访谈已完成，确定性清除 `setup_state` 并
    * 广播 `bot.updated`（覆盖模型只输出总结却漏调 finish_setup 的情况）。
    *
-   * 触发来源必须全部是用户本人的直聊文本（{@link isDirectUserTextMessage}）：
+   * 触发来源必须全部是用户本人的直聊文本（{@link isSetupAutoFinishTriggerMessage}）：
    * 其他 Bot 代发（relay_to_bot）、系统事件 / bot_reply、任务结算唤醒等非访谈
    * 轮即使 Bot 正常回了文字也不能结束访谈，否则未作答的访谈问题卡会被静默
-   * 作废。合并批里只要夹带任一非直聊部分保守不处理；没有触发消息无法判定
+   * 作废；发送主体须与会话归属主体一致（多主体部署下发消息的不是会话本人时
+   * 不处理，缺失主体保守跳过）。多主体部署（会话 owner 非空）还要求本会话已
+   * 发出过首问卡（访谈所在会话）——其他成员与共享 Bot 的直聊不替发起者结束
+   * 访谈。合并批里只要夹带任一非直聊部分保守不处理；没有触发消息无法判定
    * 本轮边界时同样不处理；失败只 warn，不影响 run 结算。
    */
   async #maybeAutoFinishSetup(run: Run): Promise<void> {
@@ -9176,6 +9181,7 @@ export class Orchestrator {
       if (!hasValidBotProfile(bot.profile)) return;
       const conversation = await this.#deps.conversations.get(run.conversationId);
       if (conversation === null || conversation.type !== 'direct') return;
+      const ownerPrincipalId = conversation.ownerPrincipalId ?? null;
       // 合并批可能夹带其他来源（如与 relay / 事件合并）：只认整批都是 direct。
       const storedParts = await this.#deps.runs.triggerPartsOf(run.id);
       if (storedParts !== null && storedParts.some((part) => part.reason !== 'direct')) return;
@@ -9183,7 +9189,7 @@ export class Orchestrator {
       for (const id of run.triggerMessageIds) {
         const trigger = await this.#deps.messages.getById(id);
         if (trigger === null) continue;
-        if (!isDirectUserTextMessage(trigger)) return;
+        if (!isSetupAutoFinishTriggerMessage(trigger, ownerPrincipalId)) return;
         if (maxTriggerSeq === null || trigger.seq > maxTriggerSeq) {
           maxTriggerSeq = trigger.seq;
         }
@@ -9195,6 +9201,9 @@ export class Orchestrator {
         'last',
       );
       if (lastQuestionSeq !== null && lastQuestionSeq > maxTriggerSeq) return;
+      // 多主体部署：只认访谈实际开始的会话（首问卡落在本会话）。`bots.create` /
+      // `bots.update` 写出的有效 profile 在单用户桌面（owner 为空）仍可直接收口。
+      if (ownerPrincipalId !== null && lastQuestionSeq === null) return;
       let hasVisibleReply = false;
       for (const id of run.outputMessageIds) {
         const message = await this.#deps.messages.getById(id);

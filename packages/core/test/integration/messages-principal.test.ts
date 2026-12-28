@@ -1,8 +1,16 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { Conversation, Message } from '@kepcup/shared';
+import type { Bot, Conversation, Message } from '@kepcup/shared';
 import { AppError } from '@kepcup/shared';
 import { withCaller, type CoreHarness } from '@kepcup/core';
-import { createTestStack, listRuns, makeBot, waitFor, type TestStack } from '@kepcup/testkit';
+import {
+  createTestStack,
+  listRuns,
+  makeBot,
+  step,
+  waitFor,
+  waitForRun,
+  type TestStack,
+} from '@kepcup/testkit';
 
 /**
  * Principalized messages bindings (62.11 C4 / C6): sender attribution from the
@@ -82,6 +90,34 @@ describe('messages bindings with a caller principal', () => {
     expect(message.senderName ?? null).toBeNull();
     expect(message.senderType).toBe('user');
   });
+
+  it('stamps setup interview answer / path answer with the caller principal', async () => {
+    const { core, llm } = await start();
+    const created = (await core.rpc.call('bots.create', {
+      profile: {},
+      interview: true,
+    })) as { bot: Bot };
+    const conv = await openDirectAs(core, created.bot.id, 'mbr_A');
+    await core.services.orchestrator!.beginSetupInterview(created.bot.id, conv.id);
+
+    const answer = (await callAs(
+      core,
+      'bots.interview.answer',
+      { conversationId: conv.id, text: '负责整理资讯' },
+      'mbr_A',
+    )) as { message: Message };
+    expect(answer.message.senderPrincipalId).toBe('mbr_A');
+
+    llm.script('mock-main', [step().replyText('好。')]);
+    const pathAnswer = (await callAs(
+      core,
+      'bots.interview.answerPath',
+      { conversationId: conv.id, path: null },
+      'mbr_A',
+    )) as { message: Message };
+    expect(pathAnswer.message.senderPrincipalId).toBe('mbr_A');
+    await waitForRun(core, conv.id, 'completed');
+  }, 20_000);
 
   it('enforces send eligibility on direct / dm / project conversations', async () => {
     const { core } = await start();

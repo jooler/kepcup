@@ -61,9 +61,9 @@ runtime:     { model, light_model, network_policy, budget,
 
 ### 可发现性与访谈收口（2026-12-28）
 
-- **发现 / 协作资格**：`isBotDiscoverable(bot)` = `setupState !== 'interviewing'`，或 `interviewing` 但画像非空壳（`hasValidBotProfile(profile)`，与 `isSparseBotProfile` 同字段口径；对未经 zod 解析的残缺形状缺字段按空壳防御）。`list_bots`、委派 / 代发 / 跨实例委派与 `message_bot` 目标解析、`propose_handover` 目标校验、项目组 @ 提及候选、`list_tasks(include_other_bots)`、`teamDelegation.localBots` 上报与团队端 `remoteDelegate` / `remoteMessage` 目标校验统一按此判定——有效 profile 的 interviewing Bot 同等可发现 / 可协作，仅 interviewing 空壳占位隐藏 / 拒绝（拒绝文案沿用「还在初始化访谈中」）。可发现性不绕过目录闸门（仍只看 `setup_state`），`bots.create` / `bots.update` 也能在目录卡作答前写出有效 profile。
+- **发现 / 协作资格**：`isBotDiscoverable(bot)` = `setupState !== 'interviewing'`，或 `interviewing` 但画像非空壳（`hasValidBotProfile(profile)`，与 `isSparseBotProfile` 同字段口径；对未经 zod 解析的残缺形状缺字段按空壳防御）。`list_bots`、委派 / 代发 / 跨实例委派与 `message_bot` 目标解析、`propose_handover` 目标校验、项目组 @ 提及候选、`list_tasks(include_other_bots)`、`teamDelegation.localBots` 上报与团队端 `remoteDelegate` / `remoteMessage` 目标校验统一按此判定——有效 profile 的 interviewing Bot 同等可发现 / 可协作，仅 interviewing 空壳占位隐藏 / 拒绝（拒绝文案沿用「还在初始化访谈中」）。可发现性不绕过目录闸门：闸门仅对 `setup_state='interviewing'` 且非管家、且本会话已发出首问卡（`interview.start` / `beginSetupInterview`）的会话生效；未发出首问卡的会话（如 `bots.create` / `bots.update` 在目录卡作答前写出有效 profile）与管家访谈不设闸（详见 19）。
 - **访谈机制本体不变**：`bots.setup_state='interviewing'` 仍是 setup 工具注册、`bots.interview.*`、`answerSetupQuestion` / `answerSetupPath`、访谈提示词与目录闸门的唯一依据。
-- **漏调 `finish_setup` 的确定性收口**：非管家 Bot 在单聊的对话轮正常完成（`turn` + `completed`）、由用户本人的直聊文本触发（`triggerReason='direct'` 且触发批各段均为 `direct`、每条触发消息是用户文本，不含代发 `relay` / 事件 / 任务唤醒等其他来源）、画像已非空壳、本轮没有新发 `bot_setup_question` 卡且有可见的最终文本回复时，宿主直接 `bots.finishSetup` 并广播 `bot.updated`（失败只 warn，不影响结算）。项目组、管家、空壳画像、失败 / 取消 run、静默结束（`skip_reply`）不触发；没有触发消息无法判定本轮边界时保守不处理。
+- **漏调 `finish_setup` 的确定性收口**：非管家 Bot 在单聊的对话轮正常完成（`turn` + `completed`）、由用户本人的直聊文本触发（`triggerReason='direct'` 且触发批各段均为 `direct`、每条触发消息是用户文本，不含代发 `relay` / 事件 / 任务唤醒等其他来源）、画像已非空壳、本轮没有新发 `bot_setup_question` 卡且有可见的最终文本回复时，宿主直接 `bots.finishSetup` 并广播 `bot.updated`（失败只 warn，不影响结算）。多主体部署（会话归属主体 `ownerPrincipalId` 非空）下还要求每条触发消息的 `senderPrincipalId` 与会话 `ownerPrincipalId` 一致（都为空 = 单用户桌面；发送主体缺失按不一致保守跳过），且本会话已发出过首问卡（即访谈所在会话）——其他成员与共享 Bot 的直聊不替发起者结束访谈。项目组、管家、空壳画像、失败 / 取消 run、静默结束（`skip_reply`）不触发；没有触发消息无法判定本轮边界时保守不处理。
 
 ### Bot id
 
