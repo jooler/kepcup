@@ -31,6 +31,23 @@ export function needsFinalReply(input: FinalReplyDecision): boolean {
 }
 
 /**
+ * Bot 间配对会话（`bot_direct`）的对话轮：本轮已经向该会话发出过可见文本
+ * （`message_bot` 写入配对会话，或 `send_message` 等发消息工具），例如「收到，
+ * 两点都同意…」；此时结算时的最终回复通常是模型写给用户的汇报（「我已回复
+ * <对方>：…」）。配对会话里没有用户，它不应该再落进对话被对方看到——本轮
+ * 已发出的那条就是回复，结算按静默处理（只保留尚未露面的文件卡）。
+ *
+ * 其它会话（用户私聊 / 项目组 / 卡片）不受影响：send_message 之后仍可追加
+ * 最终回复（分条发送、附件说明等）。
+ */
+export function suppressPairFinalReply(input: {
+  conversationType: string;
+  replySentThisTurn: boolean;
+}): boolean {
+  return input.conversationType === 'bot_direct' && input.replySentThisTurn;
+}
+
+/**
  * 任务 completed 但最终回复正文为空（如模型调用工具后以空文本正常停止、只留下
  * 文件产物）时的兜底结果文本（2026-12 空消息修复）。
  *

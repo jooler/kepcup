@@ -1286,6 +1286,7 @@ export class DelegationHost implements DelegationToolFacade {
         text,
         peer: resolved.peer,
         origin,
+        runId: identity.runId,
       });
     }
     const target = resolved.bot;
@@ -1331,6 +1332,7 @@ export class DelegationHost implements DelegationToolFacade {
       senderBotId: fromBotId,
       kind: 'text',
       text,
+      runId: identity.runId,
       botChat: true,
       ...(origin !== null ? { botChatOrigin: origin } : {}),
       batchId: `batch_${now}_${Math.random().toString(36).slice(2, 8)}`,
@@ -1397,6 +1399,7 @@ export class DelegationHost implements DelegationToolFacade {
       text: string;
       peer: RemoteDelegationPeer;
       origin: BotChatOrigin | null;
+      runId: string;
     },
   ): Promise<{ ok: boolean; message: string }> {
     const seam = this.#deps.remoteDelegation;
@@ -1404,7 +1407,7 @@ export class DelegationHost implements DelegationToolFacade {
     if (seam === undefined || sendMessage === undefined) {
       return { ok: false, message: '当前环境不支持跨实例消息' };
     }
-    const { fromBotId, text, peer, origin } = input;
+    const { fromBotId, text, peer, origin, runId } = input;
     const peerName = peer.name.length > 0 ? peer.name : peer.botId;
     const principalId = await this.#principalFor(identity);
     const scope = remoteChatScope(peer.server, principalId);
@@ -1423,6 +1426,7 @@ export class DelegationHost implements DelegationToolFacade {
         scope,
         pairKey,
         origin,
+        runId,
       }),
     );
   }
@@ -1439,6 +1443,7 @@ export class DelegationHost implements DelegationToolFacade {
     scope: string;
     pairKey: string;
     origin: BotChatOrigin | null;
+    runId: string;
   }): Promise<{ ok: boolean; message: string }> {
     const {
       seam,
@@ -1451,6 +1456,7 @@ export class DelegationHost implements DelegationToolFacade {
       scope,
       pairKey,
       origin,
+      runId,
     } = input;
     const now = this.#deps.clock.now();
     // 先预检（不写状态）：暂停 / 超限就地处理；跨实例投递可能失败（离线、超时），
@@ -1512,6 +1518,7 @@ export class DelegationHost implements DelegationToolFacade {
       senderBotId: fromBotId,
       kind: 'text',
       text,
+      runId,
       botChat: true,
       ...(origin !== null ? { botChatOrigin: origin } : {}),
       batchId: `batch_${now}_${Math.random().toString(36).slice(2, 8)}`,
@@ -2548,7 +2555,8 @@ export class DelegationHost implements DelegationToolFacade {
         (message.content as { botChat?: boolean }).botChat === true,
     );
     if (repliedViaChat) return;
-    // The final reply the orchestrator appended for this run (lands before settle).
+    // 本轮发给对方的回复（配对会话里的最终回复，或本轮用 send_message 发出、
+    // 已按 same-run 匹配的可见消息；本轮发过消息时 orchestrator 已抑制重复的最终回复）。
     let reply: Message | null = null;
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index]!;

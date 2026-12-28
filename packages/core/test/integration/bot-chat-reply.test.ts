@@ -252,6 +252,17 @@ describe('D157: bot_chat 回复自动回传并唤醒发起方（origin 对话）
     expect((bReply!.content as { text?: string }).text).toBe(
       'B_BOTCHAT_ANSWER 现在有 2 条任务在进行中。',
     );
+    // 收尾的最终回复「已用 message_bot 回给甲。」是面向用户的汇报，不再落进配对会话（对方不该看到）。
+    const bTexts = pairMessages.filter(
+      (message) =>
+        message.senderType === 'bot' && message.senderBotId === b.id && message.kind === 'text',
+    );
+    expect(bTexts).toHaveLength(1);
+    expect(
+      pairMessages.some((message) =>
+        (message.content as { text?: string }).text?.includes('已用 message_bot 回给甲。'),
+      ),
+    ).toBe(false);
 
     const allMessages = await listAllMessages(core, aConv.id);
     const events = allMessages.filter(
@@ -284,5 +295,87 @@ describe('D157: bot_chat 回复自动回传并唤醒发起方（origin 对话）
         .requestsFor('mock-main')
         .filter((req) => req.lastUserText().includes('event="bot_reply"')),
     ).toHaveLength(1);
+  }, 60_000);
+
+  it('B 用 send_message 在配对会话里回复后，收尾最终回复不再落库；回复自动回传给发起方', async () => {
+    const rig = await makeRig();
+    const { core, llm } = rig.stack;
+    const { a, b, aConv } = rig;
+
+    llm.script('mock-main', [
+      step()
+        .expect(
+          (req) =>
+            req.lastUserText().includes('ASK_TAG_3') &&
+            req.lastUserText().includes('<trigger reason="direct"'),
+        )
+        .replyToolCall('message_bot', { bot_id: b.id, message: 'ASK_TO_B_3 帮我看下任务状态' }),
+      step()
+        .expect(
+          (req) =>
+            req.lastUserText().includes('ASK_TAG_3') &&
+            req.lastUserText().includes('<trigger reason="direct"'),
+        )
+        .replyText('已去问小乙。'),
+      step()
+        .expect((req) => req.lastUserText().includes('<trigger reason="bot_chat"'))
+        .replyToolCall('send_message', { text: 'B_SEND_ANSWER 任务正常。' }),
+      step()
+        .expect((req) => req.lastUserText().includes('<trigger reason="bot_chat"'))
+        .replyText('我已回复小甲：任务正常。'),
+      step()
+        .expect((req) => req.lastUserText().includes('event="bot_reply"'))
+        .replyText('小乙回我了：任务正常。'),
+    ]);
+
+    const [userMsg] = await sendBatch(core, aConv.id, ['ASK_TAG_3 帮我问问小乙任务状态']);
+    expect(userMsg).toBeDefined();
+
+    const wakeRun = await waitForTurnRun(
+      rig,
+      aConv.id,
+      (run) => run.triggerReason === 'event',
+      'A 在 origin 对话里被 B 的 send_message 回复唤醒',
+    );
+    expect(wakeRun.botId).toBe(a.id);
+
+    const pair = await pairOf(rig);
+    await waitForTurnRun(rig, pair.id, (run) => run.botId === b.id, 'B 的 bot_chat 轮完成');
+    await delay(400);
+
+    // 配对会话里 B 的可见文本只有 send_message 那一条；没有「我已回复…」的汇报。
+    const pairMessages = await listAllMessages(core, pair.id);
+    const bTexts = pairMessages.filter(
+      (message) =>
+        message.senderType === 'bot' && message.senderBotId === b.id && message.kind === 'text',
+    );
+    expect(bTexts).toHaveLength(1);
+    expect((bTexts[0]!.content as { text?: string }).text).toBe('B_SEND_ANSWER 任务正常。');
+    expect(
+      pairMessages.some((message) =>
+        (message.content as { text?: string }).text?.includes('我已回复小甲'),
+      ),
+    ).toBe(false);
+
+    // B 的 send_message 回复被当作本轮回复回传到 A 的 origin 对话。
+    const allMessages = await listAllMessages(core, aConv.id);
+    const events = allMessages.filter(
+      (message) =>
+        message.kind === 'system_event' &&
+        (message.content as { event?: string }).event === 'bot_reply',
+    );
+    expect(events).toHaveLength(1);
+    expect((events[0]!.content as { text?: string }).text ?? '').toContain(
+      'B_SEND_ANSWER 任务正常。',
+    );
+    const visible = await listMessages(core, aConv.id);
+    expect(
+      visible.some(
+        (message) =>
+          message.senderType === 'bot' &&
+          message.senderBotId === a.id &&
+          (message.content as { text?: string }).text === '小乙回我了：任务正常。',
+      ),
+    ).toBe(true);
   }, 60_000);
 });

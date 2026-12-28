@@ -94,7 +94,7 @@ import {
 } from '../agent/external/permission-bridge.js';
 import { isInsidePath } from '../sandbox/sensitive-paths.js';
 import type { Database } from '../data/types.js';
-import { sqlJsonText } from '../domain/dialect.js';
+import { sqlJsonFlag, sqlJsonText, sqlTrimWhitespace } from '../domain/dialect.js';
 import { persistEngineSteps } from '../agent/step-persistence.js';
 import { ToolUsageTracker } from '../agent/tool-usage.js';
 import { clearToolOutputSpill, ToolOutputSpill } from '../agent/tool-output-spill.js';
@@ -306,7 +306,12 @@ import {
 import { EpisodesService } from './episodes.js';
 import { createInterimTexts, formatNarrationText } from './interim-texts.js';
 import { computeSpeechRunMetrics } from './speech-metrics.js';
-import { artifactNameKey, fallbackTaskResultText, needsFinalReply } from './final-reply.js';
+import {
+  artifactNameKey,
+  fallbackTaskResultText,
+  needsFinalReply,
+  suppressPairFinalReply,
+} from './final-reply.js';
 import { detectSilenceControlTag } from '../agent/silence-control-tag.js';
 import { ensureShareAttachmentCopy } from '../share/materialize.js';
 import { ProjectTurnCoordinator, type ProjectRoundEnd } from './project-turn.js';
@@ -7662,6 +7667,9 @@ export class Orchestrator {
       // 本轮是否已经通过 send_message / 媒体投递向对话交付过可见内容（终态兜底
       // 判定用：已交付的前台任务不再补兜底说明、不产生多余唤醒轮次）。
       let deliveredVisibleOutput = false;
+      // Bot 间配对会话：本轮是否已通过 send_message 等向本会话发出过可见文本
+      //（message_bot 直接写入配对会话的消息另由 #pairConversationReplySent 判定）。
+      let pairReplySentByOutput = false;
       for (const id of (await runs.get(runId))?.outputMessageIds ?? []) {
         const output = await messages.getById(id);
         if (output === null) continue;
@@ -7669,13 +7677,26 @@ export class Orchestrator {
           outputAttachmentNames.add(artifactNameKey(attachment.fileName));
         }
         const content = output.content as { text?: unknown; interim?: unknown };
+        const visibleTextOutput =
+          output.status !== 'recalled' &&
+          content.interim !== true &&
+          typeof content.text === 'string' &&
+          content.text.trim().length > 0;
         if (
           output.status !== 'recalled' &&
           content.interim !== true &&
-          ((typeof content.text === 'string' && content.text.trim().length > 0) ||
-            output.attachments.length > 0)
+          (visibleTextOutput || output.attachments.length > 0)
         ) {
           deliveredVisibleOutput = true;
+        }
+        if (
+          visibleTextOutput &&
+          !isTask &&
+          conv.type === 'bot_direct' &&
+          output.senderType === 'bot' &&
+          output.senderBotId === batch.botId
+        ) {
+          pairReplySentByOutput = true;
         }
         if (!('artifacts' in output.content)) continue;
         for (const artifact of output.content.artifacts ?? []) shownPaths.add(artifact.path);
@@ -7707,10 +7728,35 @@ export class Orchestrator {
         );
       }
       const skipReply = outcome.skipReply || silenceTag !== null;
+      // Bot 间配对会话（bot_direct）里没有用户，最终回复就是发给对方的消息：
+      // 本轮若已向这个配对会话发过可见文本（message_bot 写入的 botChat 消息，或
+      // send_message 等发消息工具），结算时的最终回复通常是模型写给用户的汇报
+      //（「我已回复 <对方>：…」）——不再把它落进配对会话（对方不该看到）。
+      // 本轮已发出的那条就是回复；尚有未露面的文件卡时仍按 skip_reply 口径补纯文件卡。
+      const pairReplySent =
+        !isTask && conv.type === 'bot_direct'
+          ? pairReplySentByOutput ||
+            (await this.#pairConversationReplySent(runId, batch.conversationId))
+          : false;
+      const pairFinalSuppressed = suppressPairFinalReply({
+        conversationType: conv.type,
+        replySentThisTurn: pairReplySent,
+      });
+      if (pairFinalSuppressed && visibleText.trim().length > 0 && outcome.status === 'completed') {
+        this.#deps.logger.info(
+          {
+            event: 'bot_pair_final_reply_suppressed',
+            runId,
+            conversationId: batch.conversationId,
+            chars: visibleText.trim().length,
+          },
+          'bot pair final reply suppressed: this turn already sent a message in the pair conversation',
+        );
+      }
       // skip_reply 时只有在还存在「消息里没露过面」的文件时才补一条纯文件卡
       // 消息；只发了附件的情况附件气泡已可见，不再多一条空气泡。
       const finalReplyNeeded = needsFinalReply({
-        skipReply,
+        skipReply: skipReply || pairFinalSuppressed,
         text: visibleText,
         pendingArtifacts,
         outputAttachmentNames,
@@ -7741,7 +7787,7 @@ export class Orchestrator {
         // 文件卡不能随 skip_reply 一起丢；附件气泡已露过面的文件不再重复补空气泡。
         finalReplyNeeded
       ) {
-        const replyText = skipReply ? '' : visibleText;
+        const replyText = skipReply || pairFinalSuppressed ? '' : visibleText;
         // 没有正文（纯附件）时不解析 @：否则会为一条没有正文的消息多投递一次。
         const resolvedMentions =
           isTask || replyText.trim().length === 0
@@ -8823,6 +8869,24 @@ export class Orchestrator {
       outputMessageIds: [...(current?.outputMessageIds ?? []), message.id],
     });
     await this.#publishMessageCreated(message);
+  }
+
+  /**
+   * 本轮是否已通过 `message_bot` 向这个 Bot 间配对会话发过可见文本（写入的消息
+   * 带发起它的 run_id；send_message 等 outputMessageIds 里的消息由调用方先查）。
+   * 用于结算时判断配对会话里的最终回复是否该被当作重复的「我已回复…」汇报抑制。
+   */
+  async #pairConversationReplySent(runId: string, conversationId: string): Promise<boolean> {
+    const dialect = this.#deps.db.dialect;
+    const textExpr = sqlJsonText(dialect, 'content_json', '$.text');
+    const interimExpr = sqlJsonFlag(dialect, 'content_json', '$.interim');
+    const trimmed = sqlTrimWhitespace(dialect, `coalesce(${textExpr}, '')`);
+    const row = (await this.#deps.db
+      .prepare(
+        `select 1 as hit from messages where conversation_id = ? and run_id = ? and sender_type = 'bot' and kind = 'text' and status <> 'recalled' and coalesce(${interimExpr}, 0) = 0 and length(${trimmed}) > 0 limit 1`,
+      )
+      .get(conversationId, runId)) as { hit: number } | undefined;
+    return row !== undefined;
   }
 
   /**

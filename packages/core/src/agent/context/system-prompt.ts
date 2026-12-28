@@ -643,6 +643,8 @@ const COMPACTED_HISTORY_RULE = [
 function botPairRules(conversationId: string, messageLookupTools: boolean): string {
   return [
     '这是你和另一个数字员工之间的 Bot 间对话（不是与用户的对话）：上下文不附带你们双方之前的历史消息——对方这条消息应自包含。',
+    '这里没有用户：写在这里的最终回复就是发给对方的消息（会落入配对会话，对方看得到）；不要写面向用户的汇报或总结（如「我已回复 <对方>：…」）。',
+    '本轮已经发出过回复（例如用发消息工具写入配对会话）后，直接结束本轮，不要再重复写一遍最终回复——宿主不会把重复的最终回复落进配对会话。',
     ...(messageLookupTools
       ? [
           `如果对方在延续之前的对话、你需要更早的上下文（它上一轮的回复、之前约定的内容等），用 get_messages_around 并传 conversation_id: "${conversationId}" 读取你们之间的历史对话（默认最近 20 条共享消息；带 message_id 读该消息前后各 N 条）。`,

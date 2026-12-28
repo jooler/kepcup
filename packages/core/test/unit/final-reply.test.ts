@@ -3,6 +3,7 @@ import {
   artifactNameKey,
   fallbackTaskResultText,
   needsFinalReply,
+  suppressPairFinalReply,
 } from '../../src/dispatch/final-reply.js';
 
 /**
@@ -66,6 +67,28 @@ describe('needsFinalReply', () => {
         outputAttachmentNames: new Set(),
       }),
     ).toBe(true);
+  });
+});
+
+describe('suppressPairFinalReply（Bot 间配对会话不落重复的「我已回复…」最终回复）', () => {
+  it('配对会话里本轮已发过回复时，最终回复不再落库', () => {
+    expect(
+      suppressPairFinalReply({ conversationType: 'bot_direct', replySentThisTurn: true }),
+    ).toBe(true);
+  });
+
+  it('配对会话里本轮尚未发过回复时，最终回复照常落库', () => {
+    expect(
+      suppressPairFinalReply({ conversationType: 'bot_direct', replySentThisTurn: false }),
+    ).toBe(false);
+  });
+
+  it('用户私聊 / 项目组 / 卡片不受影响（send_message 后仍可追加最终回复）', () => {
+    for (const type of ['direct', 'project', 'card', 'dm']) {
+      expect(suppressPairFinalReply({ conversationType: type, replySentThisTurn: true })).toBe(
+        false,
+      );
+    }
   });
 });
 
