@@ -105,6 +105,11 @@ export interface MemoryServiceDeps {
    */
   reflectionDebounceMs?: number | undefined;
   /**
+   * 团队多成员部署（宿主配置了主体目录）：写入校验只接受运行主体可访问对话里
+   * 的证据（主体存在时按可访问对话过滤）；缺省 false = 桌面单用户现状。
+   */
+  principalScoped?: boolean | undefined;
+  /**
    * P10 commitment linkage: internal event bus emissions (commitment created
    * / invalidated) consumed by the schedule service. Not an RPC event.
    */
@@ -808,7 +813,8 @@ export class MemoryService {
         },
         sourcePrincipalId,
       );
-      profileProposed = proposal.ok;
+      // 敏感内容走 private-only 降级写入：ok 为 true 但没有生成画像提案。
+      profileProposed = proposal.proposed === true;
     }
     return { ok: true, item, deduped: false, reason: '', profileProposed };
   }
@@ -1011,8 +1017,9 @@ export class MemoryService {
       immediate?: boolean | undefined;
     },
     principalKey?: string | null,
-  ): Promise<{ ok: boolean; reason: string }> {
-    if (botId === null) return { ok: false, reason: 'global loops cannot propose' };
+  ): Promise<{ ok: boolean; proposed: boolean; reason: string }> {
+    if (botId === null)
+      return { ok: false, proposed: false, reason: 'global loops cannot propose' };
     const key = principalKey ?? '';
     const verdict = await checkProfileCandidate(
       {
@@ -1025,7 +1032,7 @@ export class MemoryService {
       botId,
       this.#checkContext(key, botId),
     );
-    if (verdict.verdict === 'drop') return { ok: false, reason: verdict.reason };
+    if (verdict.verdict === 'drop') return { ok: false, proposed: false, reason: verdict.reason };
     if (verdict.verdict === 'private-only') {
       // 敏感：留在该 Bot 的私有记忆，不进入共享层；C12 之下受众仍是提议主体
       // 自己的会话（降级不改变来源归属）。Awaited: `ok: true` is reported only
@@ -1043,7 +1050,8 @@ export class MemoryService {
         evidenceRunId: null,
         sourcePrincipalId: key.length > 0 ? key : null,
       });
-      return { ok: true, reason: 'kept as bot-private memory' };
+      // ok: 私有记忆已写入；proposed: 没有进入共享画像提案队列。
+      return { ok: true, proposed: false, reason: 'kept as bot-private memory' };
     }
     await this.#profileStore.insertProposal(
       {
@@ -1063,7 +1071,7 @@ export class MemoryService {
       key,
     );
     await this.scheduleCuration(candidate.immediate === true, key);
-    return { ok: true, reason: '' };
+    return { ok: true, proposed: true, reason: '' };
   }
 
   /**
@@ -2025,37 +2033,38 @@ export class MemoryService {
    */
   #checkContext(principalKey?: string | null, botId?: string | null): WriteCheckContext {
     const expected = principalKey !== null && principalKey !== undefined ? principalKey : null;
+    const principalScoped = this.#deps.principalScoped === true;
     return {
       getMessage: async (id) => {
         const message = await this.#deps.messages.getById(id);
         if (message === null) return null;
         const proxied = isProxiedUserText(message);
-        // 协作 Bot 证据（P2-3 口径）：同实例里其他 Bot 的发言（Bot 间对话、项目组
-        // 其他 Bot 发言）可以沉淀进本 Bot 自己的私有记忆；远端 / 跨实例 Bot 写入
-        // 隐藏配对会话或带 `<untrusted>` 包裹的内容不可作为记忆证据；代发 / 委派
-        // 转述的用户文本（isProxiedUserText）仍按 Bot 内容降级，不升级为用户证据。
+        const text = messageTextOf(message);
+        // 带 `<untrusted>` 边界标记的内容（远端 / 外部数据块）不得作为任何记忆
+        // 证据——包括用户消息：能力写入（remember）也只能引用真实对话文本。
+        const untrusted = isUntrustedTagged(text);
+        // 协作 Bot 证据（P2-3 口径）：同实例里其他 Bot 的文本发言（Bot 间对话、
+        // 项目组其他 Bot 发言）可以沉淀进本 Bot 自己的私有记忆；远端 / 跨实例
+        // Bot 写入隐藏配对会话、带 `<untrusted>` 包裹或非文本（card / system_event
+        // 等）的 Bot 消息一律 fail-closed 不可作证据；代发 / 委派转述的用户文本
+        // （isProxiedUserText）仍按 Bot 内容降级，不升级为用户证据。
         let collaborationBot = false;
         if (
           message.senderType === 'bot' &&
           !proxied &&
+          message.kind === 'text' &&
           message.senderBotId !== null &&
           message.senderBotId.length > 0 &&
-          message.senderBotId !== botId
+          message.senderBotId !== botId &&
+          text.trim().length > 0 &&
+          !untrusted
         ) {
           const conversation = await this.#deps.conversations.get(message.conversationId);
           const remoteConversation =
             conversation !== null &&
             (conversation.type === 'remote_delegation' ||
               (conversation.pairKey ?? '').includes('|remote:'));
-          const text =
-            message.kind === 'text' &&
-            typeof message.content === 'object' &&
-            message.content !== null
-              ? ((message.content as { text?: unknown }).text ?? '')
-              : '';
-          const wrapped =
-            typeof text === 'string' && /^<untrusted>\n[\s\S]*\n<\/untrusted>$/.test(text.trim());
-          collaborationBot = !remoteConversation && !wrapped;
+          collaborationBot = !remoteConversation;
         }
         return {
           id: message.id,
@@ -2066,9 +2075,21 @@ export class MemoryService {
           senderType: proxied ? 'bot' : this.#userEvidenceSenderType(message, expected),
           status: message.status,
           collaborationBot,
+          ...(untrusted ? { untrusted: true } : {}),
         };
       },
       botConversationIds: async (id) => {
+        // 团队多成员部署且运行主体在场：证据必须来自该主体可访问的对话
+        // （与工具侧跨对话读取同一判定），不得引用其他成员对话里的消息 id。
+        if (principalScoped && expected !== null && expected.length > 0) {
+          try {
+            return new Set(
+              await this.#deps.conversations.readableConversationIdsForBot(id, expected),
+            );
+          } catch {
+            return new Set<string>();
+          }
+        }
         const ids = new Set<string>();
         // The bot's direct conversation + every group it is currently in.
         for (const conv of await this.#deps.conversations.listDirectByBot(id)) ids.add(conv.id);
@@ -2216,6 +2237,24 @@ export function applyProfileChanges(
  * widget's code composed it, the user only confirmed) or a D90 workbench dispatch of a
  * butler-made todo (the butler wrote the title and notes).
  */
+/** 消息的可检索文本：text 消息取 content.text，其它类型序列化内容便于识别边界标记。 */
+function messageTextOf(message: Message): string {
+  if (message.kind === 'text' && typeof message.content === 'object' && message.content !== null) {
+    const text = (message.content as { text?: unknown }).text;
+    return typeof text === 'string' ? text : '';
+  }
+  try {
+    return JSON.stringify(message.content) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** 内容是否带 `<untrusted>` 数据边界标记（fail-closed 识别）。 */
+function isUntrustedTagged(text: string): boolean {
+  return /<\/?untrusted\b/i.test(text);
+}
+
 export function isProxiedUserText(message: Message): boolean {
   if (message.kind !== 'text' || !('origin' in message.content)) return false;
   const content = message.content as {

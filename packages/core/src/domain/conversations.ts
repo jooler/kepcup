@@ -151,12 +151,21 @@ export function principalScopedBotConversationWhere(
   alias = 'c',
 ): { sql: string; params: string[] } {
   const a = alias;
+  // 与 TS 侧 listForBot + accessibleByForBotRead 同口径：
+  // - 参与关系：direct 只认 direct_bot_id；其它类型看 conversation_members；
+  // - 可访问性：direct owner / dm·project 在册 / card 所属项目在册 / bot_direct
+  //   的 pair_key 远程后缀（owner 非空也放行，与 TS 一致）或 owner / 委派来源；
+  // - pair_key 后缀用双方言可移植的 length + substr 写法（SQLite 的负起点 substr
+  //   在 PostgreSQL 语义不同，不能用）。
   const sql = `(
     (
       (${a}.type = 'direct' and ${a}.direct_bot_id = ?)
-      or exists (
-        select 1 from conversation_members m
-         where m.conversation_id = ${a}.id and m.bot_id = ?
+      or (
+        ${a}.type <> 'direct'
+        and exists (
+          select 1 from conversation_members m
+           where m.conversation_id = ${a}.id and m.bot_id = ?
+        )
       )
     )
     and (
@@ -183,7 +192,12 @@ export function principalScopedBotConversationWhere(
       or (
         ${a}.type = 'bot_direct'
         and (
-          (${a}.owner_principal_id is not null and ${a}.owner_principal_id = ?)
+          (
+            ${a}.pair_key is not null
+            and length(${a}.pair_key) >= length(?)
+            and substr(${a}.pair_key, length(${a}.pair_key) - length(?) + 1) = ?
+          )
+          or (${a}.owner_principal_id is not null and ${a}.owner_principal_id = ?)
           or (
             ${a}.owner_principal_id is null
             and (
@@ -210,10 +224,6 @@ export function principalScopedBotConversationWhere(
                  where d.exchange_conversation_id = ${a}.id
                    and d.remote_principal_id = ?
               )
-              or (
-                ${a}.pair_key is not null
-                and substr(${a}.pair_key, -length(?)) = ?
-              )
             )
           )
         )
@@ -227,12 +237,13 @@ export function principalScopedBotConversationWhere(
     principalId,
     principalId,
     principalId,
-    principalId,
-    principalId,
-    principalId,
-    principalId,
     remoteLocalSuffix,
     remoteLocalSuffix,
+    remoteLocalSuffix,
+    principalId,
+    principalId,
+    principalId,
+    principalId,
   ];
   return { sql, params };
 }

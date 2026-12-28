@@ -1168,8 +1168,9 @@ export async function buildResponseTools(input: {
       let showConversation = false;
       if (params.all === true) {
         if (conversationAccess.principalScoped !== true) {
-          const allRuns = await deps.runs.listByBot(identity.botId, loopTypes, 50);
-          runs = allRuns.filter((run) => run.conversationId !== null);
+          // 多取一些再过滤 conversationId=null 的 run，保证过滤后仍有 50 条窗口。
+          const allRuns = await deps.runs.listByBot(identity.botId, loopTypes, 100);
+          runs = allRuns.filter((run) => run.conversationId !== null).slice(0, 50);
         } else if (
           conversationAccess.principalId === null ||
           conversationAccess.principalId.length === 0

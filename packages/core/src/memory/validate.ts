@@ -19,6 +19,11 @@ export interface EvidenceMessage {
    * 私有记忆的证据，但永远不能成为用户画像证据。
    */
   collaborationBot?: boolean;
+  /**
+   * 带 `<untrusted>` 边界标记的内容（远端 / 外部数据块）：不得作为任何记忆
+   * 或用户画像证据（含用户消息）。
+   */
+  untrusted?: boolean;
 }
 
 export interface WriteCheckContext {
@@ -97,7 +102,8 @@ export async function hasUserEvidence(
   ctx: WriteCheckContext,
 ): Promise<boolean> {
   for (const id of evidenceMessageIds) {
-    if ((await ctx.getMessage(id))?.senderType === 'user') return true;
+    const message = await ctx.getMessage(id);
+    if (message?.senderType === 'user' && message.untrusted !== true) return true;
   }
   return false;
 }
@@ -112,7 +118,13 @@ export async function hasCollaborationBotEvidence(
 ): Promise<boolean> {
   for (const id of evidenceMessageIds) {
     const message = await ctx.getMessage(id);
-    if (message?.senderType === 'bot' && message.collaborationBot === true) return true;
+    if (
+      message?.senderType === 'bot' &&
+      message.collaborationBot === true &&
+      message.untrusted !== true
+    ) {
+      return true;
+    }
   }
   return false;
 }

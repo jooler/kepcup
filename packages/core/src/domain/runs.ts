@@ -706,7 +706,11 @@ export class RunsService {
       .sort((left, right) =>
         right.createdAt !== left.createdAt
           ? right.createdAt - left.createdAt
-          : right.id.localeCompare(left.id),
+          : right.id < left.id
+            ? 1
+            : right.id > left.id
+              ? -1
+              : 0,
       )
       .slice(0, limit);
   }

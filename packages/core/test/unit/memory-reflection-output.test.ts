@@ -103,7 +103,7 @@ describe('reflection output (omitted confidence)', () => {
           },
           submitProfileProposal: (_botId, input) => {
             proposed.push({ content: input.content, confidence: input.confidence });
-            return { ok: true };
+            return { ok: true, proposed: true, reason: '' };
           },
         },
         jobs: { enqueue() {} },
@@ -198,7 +198,7 @@ describe('skillSuggestion evidence gate (P0.1: the model cites, the code resolve
           written.push(input.content);
           return { ok: true, item: null, reason: '' };
         },
-        submitProfileProposal: () => ({ ok: true }),
+        submitProfileProposal: () => ({ ok: true, proposed: true, reason: '' }),
       },
       jobs: {
         enqueue: (input: { type: string; payload: Record<string, unknown> }) => {

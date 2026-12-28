@@ -2236,6 +2236,8 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       ...(parseReflectionDebounceMs(env) !== undefined
         ? { reflectionDebounceMs: parseReflectionDebounceMs(env) }
         : {}),
+      // 团队多成员部署（主体目录在场）：记忆写入校验按主体过滤可访问对话。
+      ...(options.principals !== undefined ? { principalScoped: true } : {}),
       // P10 commitment linkage rides the internal event bus (start-types.ts).
       publish: (event, payload) => events.emit(event as never, payload as never),
     });
@@ -4655,6 +4657,7 @@ export async function createCoreServices(options: CoreServicesOptions = {}): Pro
       memory,
       clock,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      ...(options.principals !== undefined ? { principalScoped: true } : {}),
       skills,
       sandbox,
       paths,

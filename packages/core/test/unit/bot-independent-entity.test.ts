@@ -440,3 +440,88 @@ describe('Bot 独立主体：任务轮注册只读 list_tasks', () => {
     expect(result.content).toContain('来源对话');
   });
 });
+
+describe('Bot 独立主体：principalScoped 查询与 TS 判定一致', () => {
+  it('direct 不认 conversation_members；pair_key 远程后缀不受 owner 限制', async () => {
+    const rig = await setup();
+    const d = await rig.bots.create({ identity: { name: '丁' } });
+    const convM1 = (await rig.conversations.openDirect(d.id, { ownerPrincipalId: 'm1' }))
+      .conversation.id;
+    // 给 A 塞一条 direct 会话的成员行：TS 侧 direct 只认 direct_bot_id，不应命中。
+    await rig.mainDb
+      .prepare(
+        'insert into conversation_members (conversation_id, bot_id, joined_at) values (?, ?, ?)',
+      )
+      .run(convM1, rig.a.id, 1_000);
+    // 隐藏远程配对会话：pair_key 以 |remote:local:m1 结尾，owner 是别人。
+    const remotePair = await rig.conversations.openPair(
+      rig.b.id,
+      rig.a.id,
+      'm_other',
+      undefined,
+      'local:m1',
+    );
+    expect(remotePair.pairKey?.endsWith('|remote:local:m1')).toBe(true);
+    expect(remotePair.ownerPrincipalId).toBe('m_other');
+
+    const idsM1 = await rig.conversations.readableConversationIdsForBot(rig.a.id, 'm1');
+    expect(idsM1).not.toContain(convM1);
+    expect(idsM1).toContain(remotePair.id);
+    const listM1 = (await rig.conversations.listReadableForBot(rig.a.id, 'm1')).map((c) => c.id);
+    expect(listM1).not.toContain(convM1);
+    expect(listM1).toContain(remotePair.id);
+    expect(await rig.conversations.accessibleByForBotRead(remotePair.id, 'm1')).toBe(true);
+
+    // 其它主体：paired 后缀不匹配、owner 也不是它 → 不可读。
+    expect(await rig.conversations.accessibleByForBotRead(remotePair.id, 'm2')).toBe(false);
+    expect(await rig.conversations.readableConversationIdsForBot(rig.a.id, 'm2')).not.toContain(
+      remotePair.id,
+    );
+  });
+});
+
+describe('Bot 独立主体：list_my_runs(all) 桌面窗口先过滤再截断', () => {
+  it('请求更宽的候选窗口，过滤 conversationId=null 后仍保留 50 条', async () => {
+    const rig = await setup();
+    const now = 5_000;
+    const nullRuns: FakeRun[] = Array.from({ length: 20 }, (_, i) => ({
+      id: `run_null_${String(i).padStart(2, '0')}`,
+      botId: rig.a.id,
+      conversationId: null,
+      loopType: 'turn',
+      status: 'completed',
+      createdAt: now + i,
+    }));
+    const validRuns: FakeRun[] = Array.from({ length: 60 }, (_, i) => ({
+      id: `run_v_${String(i).padStart(2, '0')}`,
+      botId: rig.a.id,
+      conversationId: rig.aConv,
+      loopType: 'turn',
+      status: 'completed',
+      createdAt: 1_000 - i,
+    }));
+    let seenLimit = -1;
+    const runs = {
+      get: async () => null,
+      listByBotInConversation: async () => [],
+      listByBot: async (botId: string, loopTypes: string[], limit: number) => {
+        seenLimit = limit;
+        return [...nullRuns, ...validRuns]
+          .filter((run) => run.botId === botId && loopTypes.includes(run.loopType))
+          .sort((left, right) => right.createdAt - left.createdAt)
+          .slice(0, limit);
+      },
+      listByBotInConversations: async () => [],
+      principalOf: async () => null,
+      stepsFor: async () => [],
+    };
+    const tools = await toolsByIdentity(identityOf(rig.a.id, rig.aConv), depsFor(rig, { runs }));
+    const result = (await tools.get('list_my_runs')!.execute({ all: true }, {})) as {
+      ok: boolean;
+      content: string;
+    };
+    expect(result.ok).toBe(true);
+    expect(seenLimit).toBeGreaterThanOrEqual(100);
+    expect((result.content.match(/\| 对话 /g) ?? []).length).toBe(50);
+  });
+});
