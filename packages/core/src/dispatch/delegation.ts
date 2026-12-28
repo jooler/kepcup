@@ -1,5 +1,6 @@
 import {
   AppError,
+  BOT_REPLY_EVENT,
   DELEGATION_DELEGATEE_FOLLOWUP_EVENT,
   DELEGATION_FOLLOWUP_EVENT,
   DELEGATION_MAX_DEPTH,
@@ -310,6 +311,29 @@ type ResolvedDelegationTarget =
   | { kind: 'not_found' }
   | { kind: 'error'; message: string };
 
+/**
+ * D157 follow-up: where a `message_bot` ask was made from — the user-facing
+ * conversation the asker was in and the message that triggered that turn. The
+ * peer's reply is delivered back there as a `bot_reply` event (so the asker can
+ * report to the user in that conversation).
+ */
+export interface BotChatOrigin {
+  conversationId: string;
+  messageId: string | null;
+}
+
+/** Parses a stored `botChatOrigin` content field; null when missing or malformed. */
+export function parseBotChatOrigin(raw: unknown): BotChatOrigin | null {
+  if (raw === null || raw === undefined || typeof raw !== 'object') return null;
+  const record = raw as { conversationId?: unknown; messageId?: unknown };
+  if (typeof record.conversationId !== 'string' || record.conversationId.length === 0) return null;
+  return {
+    conversationId: record.conversationId,
+    messageId:
+      typeof record.messageId === 'string' && record.messageId.length > 0 ? record.messageId : null,
+  };
+}
+
 export class DelegationHost implements DelegationToolFacade {
   readonly #deps: DelegationHostDeps;
   #chatOnly: DelegationToolFacade | null = null;
@@ -363,6 +387,122 @@ export class DelegationHost implements DelegationToolFacade {
       };
     }
     return this.#chatOnly;
+  }
+
+  /**
+   * D157 follow-up: the origin of a `message_bot` ask made from the caller's
+   * current run — its conversation (only when it is a user-facing chat, never
+   * a `bot_direct` pair / exchange) plus the message that triggered the run
+   * (preferring a user message). Null inside a pair conversation.
+   */
+  async #botChatOriginFor(identity: RunIdentity): Promise<BotChatOrigin | null> {
+    if (identity.conversationId === null) return null;
+    const conversation = await this.#deps.conversations.get(identity.conversationId);
+    if (conversation === null || conversation.readOnly) return null;
+    if (conversation.type === 'bot_direct') return null;
+    const run = await this.#deps.runs.get(identity.runId);
+    const ids = run?.triggerMessageIds ?? [];
+    let messageId: string | null = null;
+    for (const id of ids) {
+      const message = await this.#deps.messages.getById(id);
+      if (message !== null && message.senderType === 'user') {
+        messageId = id;
+        break;
+      }
+    }
+    return { conversationId: conversation.id, messageId: messageId ?? ids[0] ?? null };
+  }
+
+  /**
+   * True when the calling run is a `bot_chat` wake inside this pair conversation
+   * — i.e. the message being sent is a reply to the peer's ask (and not a new
+   * ask the caller initiated from its own user conversation).
+   */
+  async #isInBotChat(identity: RunIdentity, pairId: string): Promise<boolean> {
+    if (identity.conversationId !== pairId) return false;
+    const run = await this.#deps.runs.get(identity.runId);
+    if (run === null) return false;
+    if (run.triggerReason === 'bot_chat') return true;
+    for (const id of run.triggerMessageIds ?? []) {
+      const message = await this.#deps.messages.getById(id);
+      const content = message?.content as { botChat?: boolean } | undefined;
+      if (content?.botChat === true) return true;
+    }
+    return false;
+  }
+
+  /**
+   * The origin recorded on the latest `message_bot` message the initiator sent
+   * in this pair conversation — what a reply from the other bot answers. Null
+   * when that latest ask carried none (e.g. it was sent from inside a pair).
+   */
+  async #pairChatOrigin(pairId: string, initiatorBotId: string): Promise<BotChatOrigin | null> {
+    const messages = await this.#deps.messages.listShared(pairId, { limit: 200 });
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index]!;
+      if (message.senderType !== 'bot' || message.senderBotId !== initiatorBotId) continue;
+      if (message.kind !== 'text') continue;
+      const content = message.content as { botChat?: boolean; botChatOrigin?: unknown };
+      if (content.botChat !== true) continue;
+      return parseBotChatOrigin(content.botChatOrigin);
+    }
+    return null;
+  }
+
+  /**
+   * An origin is usable only while it is a live, user-facing conversation the
+   * woken bot belongs to (never a `bot_direct` pair / exchange, never deleted
+   * or read-only). Unusable = the reply falls back to a `bot_chat` pair wake.
+   */
+  async #usableOrigin(origin: BotChatOrigin | null, botId: string): Promise<BotChatOrigin | null> {
+    if (origin === null) return null;
+    const conversation = await this.#deps.conversations.get(origin.conversationId);
+    if (conversation === null || conversation.readOnly) return null;
+    if (conversation.type === 'bot_direct') return null;
+    const members = await this.#deps.conversations.memberBotIds(conversation.id);
+    return members.includes(botId) ? origin : null;
+  }
+
+  /**
+   * D157 follow-up: wakes the asker back in its origin conversation with an
+   * internal `bot_reply` event carrying the replier's full text, the pair /
+   * reply message id and the origin (conversation + triggering message id).
+   * Returns false (caller wakes the asker in the pair chat instead) when the
+   * origin is missing or unusable.
+   */
+  async #deliverBotReplyEvent(input: {
+    toBotId: string;
+    fromBotId: string;
+    fromName: string;
+    pairId: string;
+    replyMessageId: string | null;
+    body: string;
+    origin: BotChatOrigin | null;
+  }): Promise<boolean> {
+    const origin = await this.#usableOrigin(input.origin, input.toBotId);
+    if (origin === null) return false;
+    const fromName = input.fromName.replace(/[\r\n]+/g, ' ').trim() || input.fromBotId;
+    const where = [
+      `配对会话 ${input.pairId}`,
+      ...(input.replyMessageId !== null ? [`回复消息 ${input.replyMessageId}`] : []),
+      `origin：会话 ${origin.conversationId}${
+        origin.messageId !== null ? `，发起消息 ${origin.messageId}` : ''
+      }`,
+    ].join('，');
+    const text = `来自 ${fromName} 的回复（${where}）：\n${untrustedBlock(input.body)}`;
+    await this.#deps.deliverEvent(input.toBotId, origin.conversationId, BOT_REPLY_EVENT, text, {
+      internal: true,
+    });
+    this.#deps.logger.info(
+      {
+        fromBotId: input.fromBotId,
+        toBotId: input.toBotId,
+        pairId: input.pairId,
+        originConversationId: origin.conversationId,
+      },
+      'bot chat reply delivered to origin conversation',
+    );
+    return true;
   }
 
   /** 本次运行的归属主体：优先 run.principal_id，回退到源会话的 owner。 */
@@ -1096,9 +1236,16 @@ export class DelegationHost implements DelegationToolFacade {
   /**
    * D157: free-form bot-to-bot message (`message_bot`). Appends a bot message
    * to the persistent pair conversation and wakes the peer with a `bot_chat`
-   * trigger batch — no delegation row, no pills, no automatic result notice.
-   * A normal final reply never wakes the peer; only this tool does. Guarded by
-   * a per-pair consecutive-hop breaker with cooldown (row in `bot_chat_state`).
+   * trigger batch — no delegation row, no pills, no delegation result notice.
+   * Guarded by a per-pair consecutive-hop breaker with cooldown (row in
+   * `bot_chat_state`).
+   *
+   * D157 follow-up: the message records its origin (the user conversation +
+   * triggering message the caller was in). When the peer replies — either via
+   * `message_bot` from its `bot_chat` run, or with its ordinary final reply
+   * (`onRunSettled`) — the reply is delivered back into that origin conversation
+   * as a `bot_reply` event and wakes the asker there (falling back to a pair
+   * wake when the origin is missing / unusable).
    */
   async messageBot(
     identity: RunIdentity,
@@ -1132,11 +1279,13 @@ export class DelegationHost implements DelegationToolFacade {
     if (resolved.kind === 'local' && resolved.bot.id === fromBotId) {
       return { ok: false, message: '不能给自己发消息' };
     }
+    const origin = await this.#botChatOriginFor(identity);
     if (resolved.kind === 'remote') {
       return await this.#messageBotRemote(identity, {
         fromBotId,
         text,
         peer: resolved.peer,
+        origin,
       });
     }
     const target = resolved.bot;
@@ -1183,15 +1332,43 @@ export class DelegationHost implements DelegationToolFacade {
       kind: 'text',
       text,
       botChat: true,
+      ...(origin !== null ? { botChatOrigin: origin } : {}),
       batchId: `batch_${now}_${Math.random().toString(36).slice(2, 8)}`,
     });
     this.#deps.publish('message.created', { conversationId: pair.id, message });
     const fromName = await this.#botName(fromBotId);
+    // D157 follow-up：如果 caller 是在某个配对会话的 bot_chat 轮里发的这条消息，
+    // 它就是回答对方（toBotId）在用户对话里的提问——把对方唤回它当初发问的对话
+    // （在那边向用户反馈），而不是只在配对会话里唤醒它。
+    const replyOrigin = (await this.#isInBotChat(identity, pair.id))
+      ? await this.#pairChatOrigin(pair.id, toBotId)
+      : null;
+    const wokenAtOrigin =
+      replyOrigin !== null &&
+      (await this.#deliverBotReplyEvent({
+        toBotId,
+        fromBotId,
+        fromName,
+        pairId: pair.id,
+        replyMessageId: message.id,
+        body: text,
+        origin: replyOrigin,
+      }));
+    if (wokenAtOrigin) {
+      return {
+        ok: true,
+        message: `已发给 ${target.name}（消息 id：${message.id}）；它已在最初发问的对话里被唤醒处理。不要等待、不要轮询。`,
+      };
+    }
     const runId = await this.#deps.deliverToBot({
       botId: toBotId,
       conversationId: pair.id,
       messages: [message],
-      extraAttributes: { from_bot: fromName, bot_chat: 'true' },
+      extraAttributes: {
+        from_bot: fromName,
+        bot_chat: 'true',
+        ...(replyOrigin !== null ? { bot_reply_fallback: 'true' } : {}),
+      },
       reason: 'bot_chat',
     });
     if (runId === null) {
@@ -1204,7 +1381,7 @@ export class DelegationHost implements DelegationToolFacade {
     }
     return {
       ok: true,
-      message: `已发给 ${target.name}（消息 id：${message.id}）；它已被唤醒处理。不要等待、不要轮询，普通最终回复不会自动唤醒对方——还要补充就再调用 message_bot。`,
+      message: `已发给 ${target.name}（消息 id：${message.id}）；它已被唤醒处理。它的回复会自动回传并唤醒你。不要等待、不要轮询；还要补充就再调用 message_bot。`,
     };
   }
 
@@ -1215,14 +1392,19 @@ export class DelegationHost implements DelegationToolFacade {
    */
   async #messageBotRemote(
     identity: RunIdentity,
-    input: { fromBotId: string; text: string; peer: RemoteDelegationPeer },
+    input: {
+      fromBotId: string;
+      text: string;
+      peer: RemoteDelegationPeer;
+      origin: BotChatOrigin | null;
+    },
   ): Promise<{ ok: boolean; message: string }> {
     const seam = this.#deps.remoteDelegation;
     const sendMessage = seam?.message;
     if (seam === undefined || sendMessage === undefined) {
       return { ok: false, message: '当前环境不支持跨实例消息' };
     }
-    const { fromBotId, text, peer } = input;
+    const { fromBotId, text, peer, origin } = input;
     const peerName = peer.name.length > 0 ? peer.name : peer.botId;
     const principalId = await this.#principalFor(identity);
     const scope = remoteChatScope(peer.server, principalId);
@@ -1240,6 +1422,7 @@ export class DelegationHost implements DelegationToolFacade {
         principalId,
         scope,
         pairKey,
+        origin,
       }),
     );
   }
@@ -1255,9 +1438,20 @@ export class DelegationHost implements DelegationToolFacade {
     principalId: string | null;
     scope: string;
     pairKey: string;
+    origin: BotChatOrigin | null;
   }): Promise<{ ok: boolean; message: string }> {
-    const { seam, sendMessage, peer, peerName, fromBotId, text, principalId, scope, pairKey } =
-      input;
+    const {
+      seam,
+      sendMessage,
+      peer,
+      peerName,
+      fromBotId,
+      text,
+      principalId,
+      scope,
+      pairKey,
+      origin,
+    } = input;
     const now = this.#deps.clock.now();
     // 先预检（不写状态）：暂停 / 超限就地处理；跨实例投递可能失败（离线、超时），
     // 往返计数在发送成功后再提交，免得失败也白耗配额甚至推进冷却。
@@ -1319,6 +1513,7 @@ export class DelegationHost implements DelegationToolFacade {
       kind: 'text',
       text,
       botChat: true,
+      ...(origin !== null ? { botChatOrigin: origin } : {}),
       batchId: `batch_${now}_${Math.random().toString(36).slice(2, 8)}`,
     });
     this.#deps.publish('message.created', { conversationId: pair.id, message });
@@ -1328,7 +1523,7 @@ export class DelegationHost implements DelegationToolFacade {
       peer.serverName.length > 0 ? `${finalPeerName}（${peer.serverName}）` : finalPeerName;
     return {
       ok: true,
-      message: `已发给 ${label}（消息 id：${message.id}）；它已被唤醒处理。它要回话会用 message_bot 发回来（会唤醒你）。不要等待、不要轮询，普通最终回复不会自动唤醒对方——还要补充就再调用 message_bot。`,
+      message: `已发给 ${label}（消息 id：${message.id}）；它已被唤醒处理。它的回复会用 message_bot 发回来并唤醒你（跨实例时对方普通最终回复不会自动回传）。不要等待、不要轮询；还要补充就再调用 message_bot。`,
     };
   }
 
@@ -1396,11 +1591,31 @@ export class DelegationHost implements DelegationToolFacade {
       batchId: `batch_${now}_${Math.random().toString(36).slice(2, 8)}`,
     });
     this.#deps.publish('message.created', { conversationId: pair.id, message });
+    // D157 follow-up：目标 Bot 若之前从用户对话里用 message_bot 发过消息，这条入站回复
+    // 同样带回那个对话唤醒它（跨实例仅 message_bot 回复能这样回传；对方普通最终回复
+    // 不经远端协议回传）。
+    const replyOrigin = await this.#pairChatOrigin(pair.id, targetBotId);
+    const wokenAtOrigin =
+      replyOrigin !== null &&
+      (await this.#deliverBotReplyEvent({
+        toBotId: targetBotId,
+        fromBotId,
+        fromName: input.fromBotName,
+        pairId: pair.id,
+        replyMessageId: message.id,
+        body: text,
+        origin: replyOrigin,
+      }));
+    if (wokenAtOrigin) return { ok: true, messageId: message.id };
     await this.#deps.deliverToBot({
       botId: targetBotId,
       conversationId: pair.id,
       messages: [message],
-      extraAttributes: { from_bot: neutralizeUntrusted(fromBotName), bot_chat: 'true' },
+      extraAttributes: {
+        from_bot: neutralizeUntrusted(fromBotName),
+        bot_chat: 'true',
+        ...(replyOrigin !== null ? { bot_reply_fallback: 'true' } : {}),
+      },
       reason: 'bot_chat',
       ...(principalId !== null ? { principalId } : {}),
     });
@@ -2280,7 +2495,127 @@ export class DelegationHost implements DelegationToolFacade {
   async onRunSettled(run: Run): Promise<void> {
     if (run.loopType !== 'turn') return;
     const delegation = await this.#deps.delegations.workingByRun(run.id);
-    if (delegation !== null) await this.#settle(delegation, run);
+    if (delegation !== null) {
+      await this.#settle(delegation, run);
+      return;
+    }
+    await this.#forwardBotChatFinalReply(run);
+  }
+
+  /**
+   * D157 follow-up: a `bot_chat` wake run's ordinary final reply is handed back
+   * to the asking bot once (one-way) — delivered as an internal `bot_reply`
+   * event in the asker's origin conversation when usable, else as a `bot_chat`
+   * wake in the pair conversation. Runs woken by a delivered reply (`event`) or
+   * by the user never carry a `botChat` trigger message, so nothing bounces
+   * back (no ping-pong). The hand-back counts as a hop from the replier in the
+   * pair's round-trip breaker (same cap / cooldown as an explicit message_bot).
+   * When the replier already answered with `message_bot` during the run, that
+   * message was delivered back already and the closing final reply is skipped.
+   */
+  async #forwardBotChatFinalReply(run: Run): Promise<void> {
+    if (run.loopType !== 'turn' || run.botId === null || run.conversationId === null) return;
+    const conversation = await this.#deps.conversations.get(run.conversationId);
+    if (conversation === null || conversation.type !== 'bot_direct') return;
+    // The ask this run answers: a botChat text message from the other bot in the pair.
+    let trigger: Message | null = null;
+    for (const id of run.triggerMessageIds ?? []) {
+      const message = await this.#deps.messages.getById(id);
+      if (message === null || message.kind !== 'text') continue;
+      const content = message.content as { botChat?: boolean };
+      if (content.botChat !== true) continue;
+      if (message.senderType !== 'bot' || message.senderBotId === null) continue;
+      if (message.senderBotId === run.botId) continue;
+      trigger = message;
+      break;
+    }
+    if (trigger === null) return;
+    const askerBotId = trigger.senderBotId!;
+    // 跨实例发问方不在本机名册：普通最终回复不经远端协议回传（降级；对方用
+    // message_bot 回复时由接收侧带回）。
+    if ((await this.#deps.bots.get(askerBotId)) === null) return;
+    const origin = parseBotChatOrigin(
+      (trigger.content as { botChatOrigin?: unknown }).botChatOrigin,
+    );
+    const messages = await this.#deps.messages.listShared(conversation.id, { limit: 200 });
+    // 本轮已用 message_bot 回过（那条消息已经回传并唤醒对方）：不再把收尾的最终回复当第二条回复发出。
+    const repliedViaChat = messages.some(
+      (message) =>
+        message.seq > trigger.seq &&
+        message.senderType === 'bot' &&
+        message.senderBotId === run.botId &&
+        message.kind === 'text' &&
+        (message.content as { botChat?: boolean }).botChat === true,
+    );
+    if (repliedViaChat) return;
+    // The final reply the orchestrator appended for this run (lands before settle).
+    let reply: Message | null = null;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index]!;
+      if (
+        message.runId === run.id &&
+        message.senderType === 'bot' &&
+        message.senderBotId === run.botId &&
+        message.kind === 'text' &&
+        message.status !== 'recalled' &&
+        textOf(message).trim().length > 0
+      ) {
+        reply = message;
+        break;
+      }
+    }
+    if (reply === null && run.status === 'completed') return;
+    // 自动回传也是一次「来自回复方」的跳：同一对会话的往返上限 / 冷却同样生效。
+    if (conversation.pairKey !== undefined && conversation.pairKey !== null) {
+      const gate = await this.#reserveBotChatHop(
+        conversation.pairKey,
+        run.botId,
+        this.#deps.clock.now(),
+        { enforce: true },
+      );
+      if (gate.blocked !== null) {
+        this.#deps.logger.info(
+          { pairKey: conversation.pairKey, runId: run.id, blocked: gate.blocked },
+          'bot chat reply forward blocked by circuit breaker',
+        );
+        return;
+      }
+    }
+    const fromName = await this.#botName(run.botId);
+    const body =
+      reply !== null
+        ? textOf(reply)
+        : `（${fromName} 本轮没有给出文字回复：${
+            run.status === 'cancelled'
+              ? '执行被取消'
+              : run.status === 'interrupted'
+                ? '执行被中断'
+                : `执行失败${run.error ? `：${preview(run.error, 200)}` : ''}`
+          }）`;
+    const delivered = await this.#deliverBotReplyEvent({
+      toBotId: askerBotId,
+      fromBotId: run.botId,
+      fromName,
+      pairId: conversation.id,
+      replyMessageId: reply?.id ?? null,
+      body,
+      origin,
+    });
+    if (delivered) return;
+    // 回退：origin 缺失或不可用 → 在配对会话里唤醒发问方（bot_chat）。
+    // 失败轮没有可携带的可见回复消息，不唤醒。
+    if (reply === null) return;
+    await this.#deps.deliverToBot({
+      botId: askerBotId,
+      conversationId: conversation.id,
+      messages: [reply],
+      extraAttributes: {
+        from_bot: fromName,
+        bot_chat: 'true',
+        ...(origin !== null ? { bot_reply_fallback: 'true' } : {}),
+      },
+      reason: 'bot_chat',
+    });
   }
 
   /**

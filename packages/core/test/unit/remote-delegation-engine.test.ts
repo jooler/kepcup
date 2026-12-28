@@ -3,7 +3,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { DELEGATION_FOLLOWUP_EVENT, type Message, type Run, type RunStatus } from '@kepcup/shared';
+import {
+  BOT_REPLY_EVENT,
+  DELEGATION_FOLLOWUP_EVENT,
+  type Message,
+  type Run,
+  type RunStatus,
+} from '@kepcup/shared';
 import { openDatabase } from '../../src/infra/db.js';
 import { createSqliteDatabase } from '../../src/data/index.js';
 import { deriveKey, KEY_INFO } from '../../src/infra/crypto.js';
@@ -1116,10 +1122,15 @@ describe('跨实例自由对话（message_bot 双向）', () => {
     });
 
     // 再来一条反向入站（会超出阈值）：仍然送达（不封禁），但本跳截断记账、来源更新为团队 Bot。
-    const before = rig.delivered.length;
+    // b 上一跳是从自己的对话（bConv，带 origin）发问的：回复按 origin 回传到 bConv 的事件唤醒。
+    const beforeNotified = rig.notified.length;
     expect((await inbound(99)).ok).toBe(true);
-    expect(rig.delivered).toHaveLength(before + 1);
-    expect(rig.delivered.at(-1)).toMatchObject({ botId: rig.b.id, reason: 'bot_chat' });
+    expect(rig.notified).toHaveLength(beforeNotified + 1);
+    expect(rig.notified.at(-1)).toMatchObject({
+      botId: rig.b.id,
+      conversationId: rig.bConv,
+      event: BOT_REPLY_EVENT,
+    });
     const after = rig.db
       .prepare('select consecutive_hops, last_from_bot_id, paused_until from bot_chat_state')
       .get() as {

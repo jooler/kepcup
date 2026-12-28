@@ -111,6 +111,13 @@ export interface AppendMessageInput {
    */
   botChat?: boolean | undefined;
   /**
+   * text messages only (D157 follow-up): where the sender was when it invoked
+   * `message_bot` — the origin conversation (user chat) and the message that
+   * triggered that turn. The receiver's reply is delivered back there as a
+   * `bot_reply` event instead of only waking in the pair chat.
+   */
+  botChatOrigin?: { conversationId: string; messageId?: string | null } | undefined;
+  /**
    * text messages only (D149): another bot relays a user instruction into this
    * chat — `origin: 'relay'` + the sending bot's id / name snapshot (and the
    * sending run id for host-side rate limiting and dedupe).
@@ -583,6 +590,14 @@ export class MessagesService {
                   }
                 : {}),
               ...(input.botChat === true ? { botChat: true } : {}),
+              ...(input.botChatOrigin !== undefined
+                ? {
+                    botChatOrigin: {
+                      conversationId: input.botChatOrigin.conversationId,
+                      messageId: input.botChatOrigin.messageId ?? null,
+                    },
+                  }
+                : {}),
               ...(input.taskOrigin !== undefined
                 ? {
                     origin: 'task',
