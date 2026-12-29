@@ -1,4 +1,5 @@
 import type { PluginSummary } from '@kepcup/shared';
+import { untrack } from 'svelte';
 import { callSource, onSourceConnected, onSourceEvent } from '$lib/rpc/source-call';
 import type { SourceId } from '$lib/rpc/connections.svelte';
 
@@ -47,20 +48,24 @@ class SourcePluginsState {
 
   async load(source: SourceId, force = false): Promise<void> {
     this.start(source);
-    const current = this.slices[source];
+    // 同 memoryStore.load：自身簿记状态不进调用方 effect 的依赖追踪（在 $effect 里
+    // 直接 load 不会因同步写回 slices 而无限重跑）。
+    const current = untrack(() => this.slices[source]);
     if (!force && current?.loaded === true) return;
     const inflight = this.#inflight.get(source);
     if (inflight !== undefined && !force) return inflight;
     const request = (async () => {
-      this.slices = {
-        ...this.slices,
-        [source]: {
-          plugins: current?.plugins ?? [],
-          loading: true,
-          loaded: current?.loaded === true,
-          error: null,
-        },
-      };
+      untrack(() => {
+        this.slices = {
+          ...this.slices,
+          [source]: {
+            plugins: current?.plugins ?? [],
+            loading: true,
+            loaded: current?.loaded === true,
+            error: null,
+          },
+        };
+      });
       try {
         const result = await callSource<{ plugins: PluginSummary[] }>(source, 'plugins.list');
         this.slices = {

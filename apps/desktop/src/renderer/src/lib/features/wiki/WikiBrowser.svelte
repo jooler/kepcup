@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { WikiHistoryEntry, WikiOwner, WikiPage, WikiSearchHit } from '@kepcup/shared';
+  import { untrack } from 'svelte';
   import { BookOpen, ArrowLeft, History, Trash2, Folder, ChevronLeft } from '@lucide/svelte';
   import { errorText, t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
@@ -120,8 +121,13 @@
   // bits-ui keeps inactive tab content mounted (hidden): fetch only while the
   // tab is visible, and refetch on every activation (MemoryTab precedent).
   $effect(() => {
-    wikiStore.start(source);
-    if (active) void wikiStore.load(owner, true, source);
+    const src = source;
+    const currentOwner = owner;
+    const open = active;
+    untrack(() => {
+      wikiStore.start(src);
+      if (open) void wikiStore.load(currentOwner, true, src);
+    });
   });
 
   // P13 任务 7: markdown pipeline loads on first page view (startup cost).

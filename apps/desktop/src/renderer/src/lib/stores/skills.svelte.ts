@@ -5,6 +5,7 @@ import type {
   SkillsImportOutput,
   SkillsMissingPayload,
 } from '@kepcup/shared';
+import { untrack } from 'svelte';
 import { callSource, onSourceEvent } from '$lib/rpc/source-call';
 import type { SourceId } from '$lib/rpc/connections.svelte';
 
@@ -83,17 +84,21 @@ class SkillsState {
 
   async load(botId: string, force = false, source: SourceId = 'local'): Promise<void> {
     const key = skillsKey(source, botId);
-    const current = this.slices[key];
+    // 同 memoryStore.load：`slices` 的读写不进入调用方 effect 的依赖追踪，否则在
+    // `$effect` 里直接 load 会读写同一份 state 无限重跑（effect_update_depth_exceeded）。
+    const current = untrack(() => this.slices[key]);
     if (!force && current?.loaded === true) return;
-    this.slices = {
-      ...this.slices,
-      [key]: {
-        botId,
-        skills: current?.skills ?? [],
-        loading: true,
-        loaded: current?.loaded === true,
-      },
-    };
+    untrack(() => {
+      this.slices = {
+        ...this.slices,
+        [key]: {
+          botId,
+          skills: current?.skills ?? [],
+          loading: true,
+          loaded: current?.loaded === true,
+        },
+      };
+    });
     try {
       const result = await callSource<{ skills: SkillEntry[] }>(source, 'skills.list', { botId });
       this.slices = {

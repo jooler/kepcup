@@ -7,6 +7,7 @@
    * （行翻 active 而内容不可达 = 幽灵启用），详情只展示失败原因。
    */
   import type { SkillEntry, SkillHistoryEntry } from '@kepcup/shared';
+  import { untrack } from 'svelte';
   import { errorText, t, listSeparator, type MessageKey } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { ChevronLeft, ChevronRight, Check, X, Minus } from '@lucide/svelte';
@@ -83,8 +84,13 @@
   // bits-ui keeps inactive tab content mounted (hidden): fetch only while the
   // tab is visible, and refetch on every activation (same as MemoryTab).
   $effect(() => {
-    skillsStore.start(source);
-    if (active) void skillsStore.load(botId, true, source);
+    const src = source;
+    untrack(() => skillsStore.start(src));
+    if (!active) return;
+    const id = botId;
+    untrack(() => {
+      void skillsStore.load(id, true, src);
+    });
   });
 
   // 离开技能 Tab 即回落列表态（与 MemoryTab 的面包屑归位同理，不跨打开残留）。

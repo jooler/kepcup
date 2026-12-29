@@ -39,8 +39,11 @@
   let busy = $state(false);
 
   $effect(() => {
-    skillsStore.start();
-    void skillsStore.load(botId, true).catch(() => undefined);
+    const id = botId;
+    untrack(() => {
+      skillsStore.start();
+      void skillsStore.load(id, true).catch(() => undefined);
+    });
   });
 
   const skills = $derived(skillsStore.skillsOf('local', botId));

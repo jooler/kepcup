@@ -7,6 +7,7 @@
    * 分类平铺结果。
    */
   import type { MemoryEvidence, MemoryItem } from '@kepcup/shared';
+  import { untrack } from 'svelte';
   import { t, type MessageKey } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { ChevronRight } from '@lucide/svelte';
@@ -67,7 +68,12 @@
   // tab is visible, and refetch on every activation so the list is never a
   // stale hidden-mount snapshot.
   $effect(() => {
-    if (active) void memoryStore.load(botId, true, source);
+    if (!active) return;
+    const id = botId;
+    const src = source;
+    untrack(() => {
+      void memoryStore.load(id, true, src);
+    });
   });
 
   // 离开记忆详情即归位顶层目录（面包屑状态不跨 Bot / 跨下次打开残留）。

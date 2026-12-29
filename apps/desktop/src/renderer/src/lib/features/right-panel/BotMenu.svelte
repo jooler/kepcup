@@ -6,6 +6,7 @@
    * 行尾展示当前值摘要，点行由 RightPanel 下钻到对应详情，返回回本页；组件条目
    * 在「组件」tab（BotWidgetsTab，卡片直运行），这里不再列组件。
    */
+  import { untrack } from 'svelte';
   import {
     AppWindow,
     BookOpen,
@@ -160,22 +161,36 @@
   // 团队来源：插件目录读该来源的 `plugins.list`（服务端成员只读投影），
   // 记忆 / 技能按 (source, botId) 分区——**不**触碰本机 plugins / memory / skills 的
   // 本机拉取（团队端点上这些是本机数据，会串源）。本地来源保持原逻辑。
+  // 只追踪入参（source / teamConversation / botId）；store 内部的 slices / loading
+  // 簿记状态不能进入依赖，否则 load 的同步写回会让 effect 读写同一份 state 无限重跑
+  // （effect_update_depth_exceeded）。
   $effect(() => {
     const target = source;
-    if (teamConversation) {
-      sourcePlugins.start(target);
-      void sourcePlugins.load(target).catch(() => undefined);
-    } else {
-      plugins.start();
-      void plugins.load().catch(() => undefined);
-    }
+    const team = teamConversation;
+    untrack(() => {
+      if (team) {
+        sourcePlugins.start(target);
+        void sourcePlugins.load(target).catch(() => undefined);
+      } else {
+        plugins.start();
+        void plugins.load().catch(() => undefined);
+      }
+    });
   });
   $effect(() => {
-    void memoryStore.load(botId, false, source).catch(() => undefined);
+    const id = botId;
+    const src = source;
+    untrack(() => {
+      void memoryStore.load(id, false, src).catch(() => undefined);
+    });
   });
   $effect(() => {
-    skillsStore.start(source);
-    void skillsStore.load(botId, false, source);
+    const id = botId;
+    const src = source;
+    untrack(() => {
+      skillsStore.start(src);
+      void skillsStore.load(id, false, src);
+    });
   });
 
   // --- 分组负责人（安全与授权；挂在 Bot 所在左栏命名分组上） --------------------

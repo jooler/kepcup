@@ -1,4 +1,5 @@
 import type { MemoryItem } from '@kepcup/shared';
+import { untrack } from 'svelte';
 import { callSource } from '$lib/rpc/source-call';
 import type { SourceId } from '$lib/rpc/connections.svelte';
 
@@ -45,17 +46,22 @@ class MemoryState {
 
   async load(botId: string, force = false, source: SourceId = 'local'): Promise<void> {
     const key = memoryKey(source, botId);
-    const current = this.slices[key];
+    // 自身簿记状态（slices / loading）不能成为调用方 effect 的依赖：load 常在
+    // `$effect` 里直接调用，同步段读 `slices[key]` 又整体写回 `slices` 会让该 effect
+    // 读写同一份 state（effect_update_depth_exceeded）。入参 botId / source 仍由调用方追踪。
+    const current = untrack(() => this.slices[key]);
     if (!force && current?.loaded === true) return;
-    this.slices = {
-      ...this.slices,
-      [key]: {
-        botId,
-        items: current?.items ?? [],
-        loading: true,
-        loaded: current?.loaded === true,
-      },
-    };
+    untrack(() => {
+      this.slices = {
+        ...this.slices,
+        [key]: {
+          botId,
+          items: current?.items ?? [],
+          loading: true,
+          loaded: current?.loaded === true,
+        },
+      };
+    });
     try {
       const result = await callSource<{ items: MemoryItem[] }>(source, 'memory.list', { botId });
       this.slices = {

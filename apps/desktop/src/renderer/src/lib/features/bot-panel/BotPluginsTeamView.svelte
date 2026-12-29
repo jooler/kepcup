@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { BotProfile } from '@kepcup/shared';
+  import { untrack } from 'svelte';
   import { t } from '$lib/i18n';
   import type { SourceId } from '$lib/rpc/connections.svelte';
   import { sourcePlugins } from '$lib/features/plugins/source-plugins.svelte';
@@ -25,8 +26,10 @@
 
   $effect(() => {
     const target = source;
-    sourcePlugins.start(target);
-    void sourcePlugins.load(target);
+    untrack(() => {
+      sourcePlugins.start(target);
+      void sourcePlugins.load(target);
+    });
   });
 
   const slice = $derived(sourcePlugins.sliceOf(source));
