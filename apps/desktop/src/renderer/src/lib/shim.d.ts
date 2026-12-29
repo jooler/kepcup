@@ -140,6 +140,7 @@ declare global {
                   userId: string;
                   displayName: string;
                   avatarUrl: string | null;
+                  bio: string | null;
                   phoneMasked: string | null;
                 };
               }
@@ -153,11 +154,33 @@ declare global {
               userId: string;
               displayName: string;
               avatarUrl: string | null;
+              bio: string | null;
               phoneMasked: string | null;
             };
             isNewUser: boolean;
           }>;
           logout(): Promise<{ ok: true }>;
+          getProfile(): Promise<{
+            userId: string;
+            displayName: string;
+            avatarUrl: string | null;
+            bio: string | null;
+            phoneMasked: string | null;
+          } | null>;
+          updateProfile(input: { displayName?: string; bio?: string }): Promise<{
+            userId: string;
+            displayName: string;
+            avatarUrl: string | null;
+            bio: string | null;
+            phoneMasked: string | null;
+          }>;
+          uploadAvatar(input: { mime: string; bytesBase64: string }): Promise<{
+            userId: string;
+            displayName: string;
+            avatarUrl: string | null;
+            bio: string | null;
+            phoneMasked: string | null;
+          }>;
         };
         /**
          * T8 客户端本地缓存（platform.teamCache.*，README 固定契约）：分区整库加密的

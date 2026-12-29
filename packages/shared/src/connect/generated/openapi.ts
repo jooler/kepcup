@@ -313,10 +313,55 @@ export interface paths {
          * 更新当前用户资料
          * @description 更新当前用户资料（未传字段保持不变）。
          *
-         *     已知偏差（阶段 1 步骤 B）：`avatarUrl` / `bio` 声明为 `[string, 'null']`，但服务端当前把 `null`
-         *     与「未传」等价处理（`COALESCE`），因此无法清空字段，只能改为非空值；清空语义待后续以三态类型单独设计。
+         *     `avatarUrl` 传 `null` 与「未传」等价（视为未提供）；`bio` 传空串（或纯空白）表示清空（服务端置为 `null`），
+         *     传 `null` 或未传表示不改。昵称 1-60 字符，简介最多 500 字符。
          */
         patch: operations["updateMe"];
+        trace?: never;
+    };
+    "/api/v1/me/avatar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 上传当前用户头像（multipart/form-data，服务端存入对象存储并更新 avatarUrl）
+         * @description 字段 `file`（multipart 文件），仅接受 PNG / JPEG（按内容嗅探并解析图片头；不接受 SVG / GIF / WebP），
+         *     单文件上限 2 MiB。头像存入独立前缀 `avatars/{userId}/avatar`（覆盖旧对象），并更新 `users.avatar_url` 为
+         *     公开可访问地址 `GET /api/v1/avatars/{userId}?v=<版本>`；返回最新用户资料（同 `GET /api/v1/me`）。
+         *     错误：400 `INVALID_REQUEST`（缺文件 / 空文件 / 非法图片 / 尺寸超限）、401 `UNAUTHORIZED`、
+         *     413 `AVATAR_TOO_LARGE`、415 `AVATAR_TYPE_NOT_ALLOWED`、503 `ATTACHMENT_STORE_UNAVAILABLE` / `SERVICE_UNAVAILABLE`。
+         */
+        post: operations["uploadMyAvatar"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/avatars/{userId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 获取用户头像图片（公开）
+         * @description 公开读取用户头像二进制（经 connect 从对象存储读取并回填正确的 `Content-Type`），
+         *     不需要 Bearer 令牌，供客户端 `<img>` 直接加载；未上传头像返回 404 `NOT_FOUND`。
+         */
+        get: operations["getAvatar"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/me/identities": {
@@ -1690,16 +1735,19 @@ export interface components {
             identities: components["schemas"]["Identity"][];
         };
         /**
-         * @description 更新当前用户资料。
+         * @description 更新当前用户资料（未传字段保持不变）。
          *
-         *     已知偏差（阶段 1 步骤 B）：`avatarUrl` / `bio` 声明为 `[string, 'null']`，但服务端当前把 `null`
-         *     与「未传」等价处理（`COALESCE`），因此无法清空字段，只能改为非空值；清空语义待后续以三态类型
-         *     （区分未传 / null / 值）单独设计。
+         *     `avatarUrl` 传 `null` 与「未传」等价（视为未提供，无法通过本字段清空）；`bio` 传空串（或纯空白）
+         *     表示清空（服务端置为 `null`），传 `null` 或未传表示不改。头像上传请使用 `POST /api/v1/me/avatar`。
          */
         UpdateMeRequest: {
             displayName?: string;
-            /** Format: uri */
+            /**
+             * Format: uri
+             * @description 头像 URL（http/https，最多 1024 字符）；`null` / 未传表示不改
+             */
             avatarUrl?: string | null;
+            /** @description 个人简介（最多 500 字符）；空串表示清空，`null` / 未传表示不改 */
             bio?: string | null;
             locale?: string;
         };
@@ -2542,6 +2590,24 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
+        /** @description 头像超过大小限制（错误码 `AVATAR_TOO_LARGE`） */
+        AvatarTooLarge: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description 头像类型不支持或图片内容无效（错误码 `AVATAR_TYPE_NOT_ALLOWED`） */
+        AvatarTypeNotAllowed: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
         /** @description 上游依赖失败（如短信通道发送失败，错误码 `SMS_SEND_FAILED`） */
         BadGateway: {
             headers: {
@@ -2939,6 +3005,66 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    uploadMyAvatar: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 更新后的用户资料（含最新 avatarUrl） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MeResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            413: components["responses"]["AvatarTooLarge"];
+            415: components["responses"]["AvatarTypeNotAllowed"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    getAvatar: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 头像图片（PNG / JPEG） */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": string;
+                    "image/jpeg": string;
+                };
+            };
+            404: components["responses"]["NotFound"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
         };

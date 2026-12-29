@@ -32,6 +32,13 @@ describe('个人资料 → KepCup Connect（静态守卫）', () => {
       'profile-connect-code-error',
       'profile-connect-send-code',
       'profile-connect-submit',
+      'profile-connect-avatar',
+      'profile-connect-avatar-pick',
+      'profile-connect-avatar-input',
+      'profile-connect-bio',
+      'profile-connect-profile-form',
+      'profile-connect-profile-save',
+      'profile-connect-profile-error',
     ]) {
       expect(panel, testId).toContain(`data-testid="${testId}"`);
     }
@@ -52,6 +59,20 @@ describe('个人资料 → KepCup Connect（静态守卫）', () => {
     expect(panel).toContain('api.login');
     expect(panel).toContain('api.status');
     expect(panel).toContain('api.logout');
+    expect(panel).toContain('api.updateProfile');
+    expect(panel).toContain('api.uploadAvatar');
+  });
+
+  it('登录后复用 AvatarCropper 裁切头像再上传，展示头像 / 昵称 / 简介编辑', () => {
+    expect(panel).toContain("import AvatarCropper from '$lib/avatars/AvatarCropper.svelte'");
+    expect(panel).toContain('<AvatarCropper');
+    expect(panel).toContain('onCropConfirm');
+    expect(panel).toContain('api.uploadAvatar');
+    expect(panel).toContain('api.updateProfile');
+    expect(panel).toContain('profile-connect-avatar-image');
+    expect(panel).toContain('profile-connect-avatar-placeholder');
+    expect(panel).toContain('MAX_DISPLAY_NAME_LENGTH = 60');
+    expect(panel).toContain('MAX_BIO_LENGTH = 500');
   });
 
   it('面板用到的文案 key 在 zh-CN / en-US 都存在', () => {

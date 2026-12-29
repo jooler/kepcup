@@ -46,20 +46,46 @@ describe('platform.connectAccount 访问口', () => {
       scope.window = { kepcup: { platform: {} } };
       expect(getConnectAccountApi()).toBeNull();
 
+      const user = {
+        userId: 'u',
+        displayName: 'U',
+        avatarUrl: null,
+        bio: null,
+        phoneMasked: null,
+      };
       const api: ConnectAccountApi = {
         status: async () => ({ authenticated: false, user: null }),
         sendCode: async () => ({ requestId: 'r', expiresInSec: 300, resendAfterSec: 60 }),
         login: async () => ({
           authenticated: true,
-          user: { userId: 'u', displayName: 'U', avatarUrl: null, phoneMasked: null },
+          user,
           isNewUser: false,
         }),
         logout: async () => ({ ok: true }),
+        getProfile: async () => user,
+        updateProfile: async () => user,
+        uploadAvatar: async () => user,
       };
       scope.window = { kepcup: { platform: { connectAccount: api } } };
       expect(getConnectAccountApi()).toBe(api);
 
       scope.window = { kepcup: { platform: { connectAccount: { status: api.status } } } };
+      expect(getConnectAccountApi()).toBeNull();
+
+      scope.window = {
+        kepcup: {
+          platform: {
+            connectAccount: {
+              status: api.status,
+              sendCode: api.sendCode,
+              login: api.login,
+              logout: api.logout,
+              getProfile: api.getProfile,
+              updateProfile: api.updateProfile,
+            },
+          },
+        },
+      };
       expect(getConnectAccountApi()).toBeNull();
     } finally {
       if (previous === undefined) {

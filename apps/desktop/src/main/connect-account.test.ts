@@ -73,6 +73,8 @@ function createFetch(handler: (call: CallRecord) => Response | Promise<Response>
       } catch {
         body = init.body;
       }
+    } else if (init?.body instanceof FormData) {
+      body = init.body;
     }
     const call: CallRecord = {
       url,
@@ -401,6 +403,7 @@ describe('connect-account main process', () => {
           userId: 'user-1',
           displayName: 'Connector',
           avatarUrl: null,
+          bio: null,
           phoneMasked: '+86 138****0000',
         },
         isNewUser: true,
@@ -453,6 +456,7 @@ describe('connect-account main process', () => {
           userId: 'user-fallback',
           displayName: 'Fallback Name',
           avatarUrl: null,
+          bio: null,
           phoneMasked: '+86 139****5678',
         },
         isNewUser: false,
@@ -508,6 +512,7 @@ describe('connect-account main process', () => {
           userId: 'user-1',
           displayName: 'Connector',
           avatarUrl: null,
+          bio: null,
           phoneMasked: '+86 138****0000',
         },
       });
@@ -554,6 +559,7 @@ describe('connect-account main process', () => {
           userId: 'user-1',
           displayName: 'Connector',
           avatarUrl: null,
+          bio: null,
           phoneMasked: '+86 138****0000',
         },
       });
@@ -964,7 +970,9 @@ describe('connect-account main process', () => {
       const login = await account.login({ phone: '+8613800000000', code: '123456' });
       expect(login.user.userId).toBe('user-new');
       // 旧 refresh 在登录完成后才返回：不得覆盖新会话。
-      refreshGate.resolve(jsonResponse(tokenPair({ accessToken: ACCESS_2, refreshToken: REFRESH_2 })));
+      refreshGate.resolve(
+        jsonResponse(tokenPair({ accessToken: ACCESS_2, refreshToken: REFRESH_2 })),
+      );
       const status = await statusPromise;
       expect(status.authenticated).toBe(true);
       if (status.authenticated) expect(status.user.userId).toBe('user-new');
@@ -1005,7 +1013,9 @@ describe('connect-account main process', () => {
       await refreshStarted.promise;
       await account.logout();
       expect(existsSync(statePath)).toBe(false);
-      refreshGate.resolve(jsonResponse(tokenPair({ accessToken: ACCESS_2, refreshToken: REFRESH_2 })));
+      refreshGate.resolve(
+        jsonResponse(tokenPair({ accessToken: ACCESS_2, refreshToken: REFRESH_2 })),
+      );
       expect(await statusPromise).toEqual({ authenticated: false, user: null });
       expect(existsSync(statePath)).toBe(false);
       expect(await account.mainProcessAccessToken()).toBeNull();
@@ -1146,7 +1156,11 @@ describe('connect-account main process', () => {
         tokenPair({
           accessToken: ACCESS_B,
           refreshToken: REFRESH_B,
-          user: { ...(tokenPair().user as Record<string, unknown>), id: 'user-b', displayName: 'BUser' },
+          user: {
+            ...(tokenPair().user as Record<string, unknown>),
+            id: 'user-b',
+            displayName: 'BUser',
+          },
         }),
       );
     }
@@ -1257,7 +1271,10 @@ describe('connect-account main process', () => {
       const { fetch } = createFetch(async (call) => {
         if (call.url.endsWith('/api/v1/auth/logout')) return new Response(null, { status: 204 });
         if (call.url.endsWith('/api/v1/auth/sms/verify')) return loginBResponse();
-        if (call.url.endsWith('/api/v1/me') && call.headers.authorization === `Bearer ${ACCESS_B}`) {
+        if (
+          call.url.endsWith('/api/v1/me') &&
+          call.headers.authorization === `Bearer ${ACCESS_B}`
+        ) {
           return jsonResponse(USER_B_ME);
         }
         return new Response(null, { status: 404 });
@@ -1356,7 +1373,10 @@ describe('connect-account main process', () => {
           return errorResponse(401, 'UNAUTHORIZED', 'unexpected token');
         }
         if (call.url.endsWith('/api/v1/auth/sms/verify')) return loginBResponse();
-        if (call.url.endsWith('/api/v1/me') && call.headers.authorization === `Bearer ${ACCESS_B}`) {
+        if (
+          call.url.endsWith('/api/v1/me') &&
+          call.headers.authorization === `Bearer ${ACCESS_B}`
+        ) {
           return jsonResponse(USER_B_ME);
         }
         return new Response(null, { status: 404 });
@@ -1579,7 +1599,10 @@ describe('connect-account main process', () => {
           delete body.sessionId;
           return jsonResponse(body);
         }
-        if (call.url.endsWith('/api/v1/me') && call.headers.authorization === `Bearer ${ACCESS_B}`) {
+        if (
+          call.url.endsWith('/api/v1/me') &&
+          call.headers.authorization === `Bearer ${ACCESS_B}`
+        ) {
           return jsonResponse(USER_B_ME);
         }
         return new Response(null, { status: 404 });
@@ -1594,6 +1617,224 @@ describe('connect-account main process', () => {
       // 切号后丢弃旧刷新会话的设备补全结果，下一轮先为 B 补全设备上下文再签发令牌。
       expect(sessionsCalls).toEqual([`Bearer ${ACCESS_2}`, `Bearer ${ACCESS_B}`]);
       expect(realtimeTokens).toEqual([`Bearer ${ACCESS_1}`, `Bearer ${ACCESS_B}`]);
+    });
+  });
+
+  describe('个人资料编辑与头像上传', () => {
+    it('getProfile 未登录返回 null；登录后返回含 bio / avatarUrl 的资料', async () => {
+      const { fetch, calls } = createFetch(() => new Response(null, { status: 500 }));
+      const account = makeAccount({ fetch });
+      expect(await account.getProfile()).toBeNull();
+      expect(calls).toHaveLength(0);
+
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) {
+          return jsonResponse(
+            meResponse({
+              user: {
+                ...(meResponse().user as Record<string, unknown>),
+                bio: 'hello bio',
+                avatarUrl: 'https://connect.yihu.team/api/v1/avatars/user-1?v=1',
+              },
+            }),
+          );
+        }
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+      const { fetch: meFetch } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/me')) {
+          return jsonResponse(
+            meResponse({
+              user: {
+                ...(meResponse().user as Record<string, unknown>),
+                bio: 'hello bio',
+                avatarUrl: 'https://connect.yihu.team/api/v1/avatars/user-1?v=1',
+              },
+            }),
+          );
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account2 = makeAccount({ fetch: meFetch, safeStorage: storage });
+      expect(await account2.getProfile()).toEqual({
+        userId: 'user-1',
+        displayName: 'Connector',
+        avatarUrl: 'https://connect.yihu.team/api/v1/avatars/user-1?v=1',
+        bio: 'hello bio',
+        phoneMasked: '+86 138****0000',
+      });
+    });
+
+    it('updateProfile 发送 PATCH /me（trim、空 bio 清空），校验长度与空字段', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+
+      const { fetch, calls } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/me') && call.method === 'PATCH') {
+          const body = call.body as Record<string, unknown>;
+          return jsonResponse(
+            meResponse({
+              user: {
+                ...(meResponse().user as Record<string, unknown>),
+                displayName: typeof body.displayName === 'string' ? body.displayName : 'Connector',
+                bio: typeof body.bio === 'string' && body.bio !== '' ? body.bio : null,
+              },
+            }),
+          );
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const updated = await account.updateProfile({
+        displayName: '  新昵称  ',
+        bio: '  新简介  ',
+      });
+      expect(updated.displayName).toBe('新昵称');
+      expect(updated.bio).toBe('新简介');
+      expect(calls[0]?.url).toBe('https://connect.yihu.team/api/v1/me');
+      expect(calls[0]?.method).toBe('PATCH');
+      expect(calls[0]?.headers.authorization).toBe(`Bearer ${ACCESS_1}`);
+      expect(calls[0]?.body).toEqual({ displayName: '新昵称', bio: '新简介' });
+
+      const cleared = await account.updateProfile({ bio: '' });
+      expect(cleared.bio).toBeNull();
+      expect(calls[1]?.body).toEqual({ bio: '' });
+
+      for (const bad of [
+        { displayName: '   ' },
+        { displayName: 'a'.repeat(61) },
+        { bio: 'b'.repeat(501) },
+        {},
+        { displayName: 123 },
+      ]) {
+        const error = await account.updateProfile(bad).catch((e: unknown) => e);
+        expect(parseErrorPayload(error).code).toBe('INVALID_INPUT');
+      }
+      expect(calls).toHaveLength(2);
+    });
+
+    it('updateProfile 401 时刷新令牌重试；刷新失效清会话并抛 UNAUTHORIZED', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+
+      const { fetch, calls } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/me') && call.method === 'PATCH') {
+          if (call.headers.authorization === `Bearer ${ACCESS_2}`) {
+            return jsonResponse(
+              meResponse({
+                user: {
+                  ...(meResponse().user as Record<string, unknown>),
+                  displayName: 'Retried',
+                },
+              }),
+            );
+          }
+          return errorResponse(401, 'UNAUTHORIZED', 'expired');
+        }
+        if (call.url.endsWith('/api/v1/auth/refresh')) {
+          return jsonResponse(tokenPair({ accessToken: ACCESS_2, refreshToken: REFRESH_2 }));
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const updated = await account.updateProfile({ displayName: 'Retried' });
+      expect(updated.displayName).toBe('Retried');
+      expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+        'PATCH https://connect.yihu.team/api/v1/me',
+        'POST https://connect.yihu.team/api/v1/auth/refresh',
+        'PATCH https://connect.yihu.team/api/v1/me',
+      ]);
+      expect(calls[2]?.headers.authorization).toBe(`Bearer ${ACCESS_2}`);
+
+      // 刷新也失效：清理本地会话并抛 UNAUTHORIZED。
+      const { fetch: deadFetch } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/me') && call.method === 'PATCH') {
+          return errorResponse(401, 'UNAUTHORIZED', 'expired');
+        }
+        if (call.url.endsWith('/api/v1/auth/refresh')) {
+          return errorResponse(401, 'UNAUTHORIZED', 'refresh invalid');
+        }
+        return new Response(null, { status: 404 });
+      });
+      const dead = makeAccount({ fetch: deadFetch, safeStorage: storage });
+      const error = await dead.updateProfile({ displayName: 'Nope' }).catch((e: unknown) => e);
+      expect(parseErrorPayload(error).code).toBe('UNAUTHORIZED');
+      expect(existsSync(statePath)).toBe(false);
+    });
+
+    it('uploadAvatar 以 multipart 上传图片并返回新头像 URL；校验类型与大小', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+
+      const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const newAvatarUrl = 'https://connect.yihu.team/api/v1/avatars/user-1?v=1767000000000';
+      const { fetch, calls } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/me/avatar')) {
+          return jsonResponse(
+            meResponse({
+              user: {
+                ...(meResponse().user as Record<string, unknown>),
+                avatarUrl: newAvatarUrl,
+              },
+            }),
+          );
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const updated = await account.uploadAvatar({
+        mime: 'image/png',
+        bytesBase64: Buffer.from(pngBytes).toString('base64'),
+      });
+      expect(updated.avatarUrl).toBe(newAvatarUrl);
+      expect(calls[0]?.url).toBe('https://connect.yihu.team/api/v1/me/avatar');
+      expect(calls[0]?.method).toBe('POST');
+      expect(calls[0]?.headers.authorization).toBe(`Bearer ${ACCESS_1}`);
+      expect(calls[0]?.headers.accept).toBe('application/json');
+      const form = calls[0]?.body as FormData;
+      expect(form).toBeInstanceOf(FormData);
+      const file = form.get('file');
+      expect(file).toBeInstanceOf(Blob);
+      expect((file as File).type).toBe('image/png');
+      expect((file as File).name).toBe('avatar.png');
+      expect(new Uint8Array(await (file as Blob).arrayBuffer())).toEqual(pngBytes);
+
+      const noCalls = createFetch(() => new Response(null, { status: 500 }));
+      const checkAccount = makeAccount({ fetch: noCalls.fetch, safeStorage: storage });
+      for (const [bad, expectedCode] of [
+        [{ mime: 'image/gif', bytesBase64: 'AAAA' }, 'INVALID_INPUT'],
+        [{ mime: 'image/png', bytesBase64: '' }, 'INVALID_INPUT'],
+        [{ mime: 'image/png', bytesBase64: 'x'.repeat(5 * 1024 * 1024) }, 'AVATAR_TOO_LARGE'],
+      ] as const) {
+        const error = await checkAccount.uploadAvatar(bad).catch((e: unknown) => e);
+        expect(parseErrorPayload(error).code).toBe(expectedCode);
+      }
+      const tooLarge = await checkAccount
+        .uploadAvatar({
+          mime: 'image/png',
+          bytesBase64: Buffer.alloc(2 * 1024 * 1024 + 1).toString('base64'),
+        })
+        .catch((e: unknown) => e);
+      expect(parseErrorPayload(tooLarge).code).toBe('AVATAR_TOO_LARGE');
+      expect(noCalls.calls).toHaveLength(0);
     });
   });
 });

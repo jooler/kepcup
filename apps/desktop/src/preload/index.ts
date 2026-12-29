@@ -181,6 +181,7 @@ const api = {
               userId: string;
               displayName: string;
               avatarUrl: string | null;
+              bio: string | null;
               phoneMasked: string | null;
             };
           }
@@ -199,11 +200,39 @@ const api = {
           userId: string;
           displayName: string;
           avatarUrl: string | null;
+          bio: string | null;
           phoneMasked: string | null;
         };
         isNewUser: boolean;
       }> => ipcRenderer.invoke('platform:connectAccount:login', input),
       logout: (): Promise<{ ok: true }> => ipcRenderer.invoke('platform:connectAccount:logout'),
+      getProfile: (): Promise<{
+        userId: string;
+        displayName: string;
+        avatarUrl: string | null;
+        bio: string | null;
+        phoneMasked: string | null;
+      } | null> => ipcRenderer.invoke('platform:connectAccount:getProfile'),
+      updateProfile: (input: {
+        displayName?: string;
+        bio?: string;
+      }): Promise<{
+        userId: string;
+        displayName: string;
+        avatarUrl: string | null;
+        bio: string | null;
+        phoneMasked: string | null;
+      }> => ipcRenderer.invoke('platform:connectAccount:updateProfile', input),
+      uploadAvatar: (input: {
+        mime: string;
+        bytesBase64: string;
+      }): Promise<{
+        userId: string;
+        displayName: string;
+        avatarUrl: string | null;
+        bio: string | null;
+        phoneMasked: string | null;
+      }> => ipcRenderer.invoke('platform:connectAccount:uploadAvatar', input),
     },
     /**
      * T8 客户端本地缓存（platform.teamCache.*，主进程 team-cache/ 实现）：分区整库

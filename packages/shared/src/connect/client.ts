@@ -327,6 +327,24 @@ export class ConnectClient {
     });
   }
 
+  /** 上传当前用户头像（multipart/form-data 字段 `file`，PNG / JPEG，≤2 MiB），返回最新用户资料。 */
+  uploadMyAvatar(
+    file: Blob,
+    options: { fileName?: string; signal?: AbortSignal } = {},
+  ): Promise<ConnectSchema<'MeResponse'>> {
+    const form = new FormData();
+    if (options.fileName !== undefined) {
+      form.append('file', file, options.fileName);
+    } else {
+      form.append('file', file);
+    }
+    return this.request('POST', `${CONNECT_API_PREFIX}/me/avatar`, {
+      auth: 'bearer',
+      formData: form,
+      signal: options.signal,
+    });
+  }
+
   listMyIdentities(signal?: AbortSignal): Promise<ConnectSchema<'IdentityListResponse'>> {
     return this.request('GET', `${CONNECT_API_PREFIX}/me/identities`, {
       auth: 'bearer',

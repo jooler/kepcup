@@ -74,6 +74,7 @@ export interface ConnectPublicUser {
   userId: string;
   displayName: string;
   avatarUrl: string | null;
+  bio: string | null;
   /** 服务端返回的脱敏手机号（如 `+86 138****0000`）。 */
   phoneMasked: string | null;
 }
@@ -104,10 +105,7 @@ interface ConnectSession {
 }
 
 type RefreshResult =
-  | { kind: 'ok' }
-  | { kind: 'invalid' }
-  | { kind: 'superseded' }
-  | { kind: 'error'; error: Error };
+  { kind: 'ok' } | { kind: 'invalid' } | { kind: 'superseded' } | { kind: 'error'; error: Error };
 
 interface ConnectTokenPair {
   accessToken: string;
@@ -119,6 +117,7 @@ interface ConnectTokenPair {
     id: string;
     displayName: string;
     avatarUrl: string | null;
+    bio: string | null;
   };
 }
 
@@ -319,13 +318,14 @@ function parseTokenPair(body: unknown): ConnectTokenPair {
     throw connectRpcError('INVALID_RESPONSE', 'KepCup Connect 返回了不完整的登录响应');
   }
   const avatarUrl = typeof user?.avatarUrl === 'string' ? user.avatarUrl : null;
+  const bio = typeof user?.bio === 'string' ? user.bio : null;
   return {
     accessToken,
     refreshToken,
     isNewUser: obj?.isNewUser === true,
     deviceId: typeof obj?.deviceId === 'string' && obj.deviceId !== '' ? obj.deviceId : null,
     sessionId: typeof obj?.sessionId === 'string' && obj.sessionId !== '' ? obj.sessionId : null,
-    user: { id, displayName, avatarUrl },
+    user: { id, displayName, avatarUrl, bio },
   };
 }
 
@@ -358,6 +358,7 @@ function parseMeResponse(body: unknown): ConnectPublicUser {
     userId: id,
     displayName,
     avatarUrl: typeof user?.avatarUrl === 'string' ? user.avatarUrl : null,
+    bio: typeof user?.bio === 'string' ? user.bio : null,
     phoneMasked,
   };
 }
@@ -382,6 +383,9 @@ export class ConnectAccount {
     register('platform:connectAccount:sendCode', (_event, input) => this.sendCode(input));
     register('platform:connectAccount:login', (_event, input) => this.login(input));
     register('platform:connectAccount:logout', () => this.logout());
+    register('platform:connectAccount:getProfile', () => this.getProfile());
+    register('platform:connectAccount:updateProfile', (_event, input) => this.updateProfile(input));
+    register('platform:connectAccount:uploadAvatar', (_event, input) => this.uploadAvatar(input));
   }
 
   #baseUrl(): string {
@@ -826,6 +830,7 @@ export class ConnectAccount {
       userId: pair.user.id,
       displayName: pair.user.displayName,
       avatarUrl: pair.user.avatarUrl,
+      bio: pair.user.bio,
       phoneMasked: maskConnectPhone(phone),
     };
     if (this.#session === loginSession) {
@@ -852,6 +857,129 @@ export class ConnectAccount {
       return { authenticated: true, user: current.user, isNewUser: pair.isNewUser };
     }
     return { authenticated: true, user, isNewUser: pair.isNewUser };
+  }
+
+  /**
+   * 带鉴权的请求：用当前会话 access token 发请求；401 时轮换令牌重试一次。
+   * 刷新不可恢复时将当前会话清理并抛出 `UNAUTHORIZED`（不把原始响应交给调用方）。
+   */
+  async #withAuthRetry(
+    buildRequest: (baseUrl: string, accessToken: string) => Promise<Response>,
+  ): Promise<Response> {
+    await this.#ensureLoaded();
+    const base = this.#baseUrl();
+    const initial = this.#session;
+    if (initial === null) {
+      throw connectRpcError('UNAUTHORIZED', '未登录 KepCup Connect');
+    }
+    let res = await buildRequest(base, initial.accessToken);
+    if (res.status !== 401) return res;
+
+    const refreshed = await this.#refreshSession(base, initial.accessToken);
+    if (refreshed.kind === 'error') throw refreshed.error;
+    if (refreshed.kind === 'invalid') {
+      if (this.#session === initial) await this.#clearSession();
+      throw connectRpcError('UNAUTHORIZED', '登录状态已失效，请重新登录');
+    }
+    const current = this.#session;
+    if (current === null) {
+      throw connectRpcError('UNAUTHORIZED', '登录状态已失效，请重新登录');
+    }
+    res = await buildRequest(base, current.accessToken);
+    if (res.status === 401) {
+      if (this.#session === current) await this.#clearSession();
+      throw connectRpcError('UNAUTHORIZED', '登录状态已失效，请重新登录');
+    }
+    return res;
+  }
+
+  /** 读取当前用户资料（未登录返回 null；与 status 共用 GET /api/v1/me 与刷新逻辑）。 */
+  async getProfile(): Promise<ConnectPublicUser | null> {
+    const current = await this.status();
+    return current.authenticated ? current.user : null;
+  }
+
+  /**
+   * 更新当前用户资料（昵称 / 简介）：`displayName` 1-60 字符；`bio` 最多 500 字符，
+   * 空串表示清空，未传表示不改。返回服务端最新用户资料。
+   */
+  async updateProfile(input: unknown): Promise<ConnectPublicUser> {
+    const obj = requireObject(input);
+    const body: Record<string, unknown> = {};
+    if (obj.displayName !== undefined) {
+      if (typeof obj.displayName !== 'string') {
+        throw connectRpcError('INVALID_INPUT', '昵称不合法');
+      }
+      const displayName = obj.displayName.trim();
+      const length = Array.from(displayName).length;
+      if (length < 1 || length > 60) {
+        throw connectRpcError('INVALID_INPUT', '昵称需为 1-60 个字符');
+      }
+      body.displayName = displayName;
+    }
+    if (obj.bio !== undefined && obj.bio !== null) {
+      if (typeof obj.bio !== 'string') {
+        throw connectRpcError('INVALID_INPUT', '简介不合法');
+      }
+      const bio = obj.bio.trim();
+      if (Array.from(bio).length > 500) {
+        throw connectRpcError('INVALID_INPUT', '简介最多 500 个字符');
+      }
+      body.bio = bio;
+    }
+    if (Object.keys(body).length === 0) {
+      throw connectRpcError('INVALID_INPUT', '没有需要更新的资料');
+    }
+    const res = await this.#withAuthRetry((base, accessToken) =>
+      this.#rawFetch(base, '/api/v1/me', {
+        method: 'PATCH',
+        headers: this.#jsonHeaders(accessToken),
+        body: JSON.stringify(body),
+      }),
+    );
+    if (res.status !== 200) throw await this.#errorFromResponse(res);
+    return parseMeResponse(await this.#readJson(res));
+  }
+
+  /**
+   * 上传裁切后的头像（PNG / JPEG，≤2 MiB）：以 multipart/form-data 字段 `file` 上传，
+   * 服务端存入对象存储并返回最新用户资料（含 avatarUrl）。
+   */
+  async uploadAvatar(input: unknown): Promise<ConnectPublicUser> {
+    const obj = requireObject(input);
+    const mime = obj.mime;
+    const bytesBase64 = obj.bytesBase64;
+    if (mime !== 'image/png' && mime !== 'image/jpeg') {
+      throw connectRpcError('INVALID_INPUT', '头像仅支持 PNG 或 JPEG');
+    }
+    if (typeof bytesBase64 !== 'string' || bytesBase64.trim() === '') {
+      throw connectRpcError('INVALID_INPUT', '头像数据不能为空');
+    }
+    if (bytesBase64.length > 4 * 1024 * 1024) {
+      throw connectRpcError('AVATAR_TOO_LARGE', '头像不能超过 2 MiB');
+    }
+    const bytes = Buffer.from(bytesBase64, 'base64');
+    if (bytes.length === 0) {
+      throw connectRpcError('INVALID_INPUT', '头像数据不能为空');
+    }
+    if (bytes.length > 2 * 1024 * 1024) {
+      throw connectRpcError('AVATAR_TOO_LARGE', '头像不能超过 2 MiB');
+    }
+    const form = new FormData();
+    form.append(
+      'file',
+      new Blob([bytes], { type: mime }),
+      mime === 'image/png' ? 'avatar.png' : 'avatar.jpg',
+    );
+    const res = await this.#withAuthRetry((base, accessToken) =>
+      this.#rawFetch(base, '/api/v1/me/avatar', {
+        method: 'POST',
+        headers: { accept: 'application/json', authorization: `Bearer ${accessToken}` },
+        body: form,
+      }),
+    );
+    if (res.status !== 200) throw await this.#errorFromResponse(res);
+    return parseMeResponse(await this.#readJson(res));
   }
 
   /**
