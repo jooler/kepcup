@@ -103,6 +103,24 @@ describe('个人资料 → KepCup Connect（静态守卫）', () => {
     expect(panel).toContain('disabled={avatarUploading}');
   });
 
+  it('头像区不加说明文案：移除头像上方「已登录账号」与右侧提示，并删除对应 i18n key', () => {
+    expect(panel).not.toContain('profileConnectAccountTitle');
+    expect(panel).not.toContain('profileConnectAvatarHint');
+    expect(panel).not.toContain('已登录账号');
+    expect(panel).not.toContain('裁成正方形后上传');
+    // 头像区是账号卡片的第一个内容，上方不再有标题行
+    expect(panel).toMatch(
+      /data-testid="profile-connect-account">\s*<div class="flex items-center gap-3">\s*<div class="group relative size-16/,
+    );
+    for (const key of [
+      'settings.profileConnectAccountTitle',
+      'settings.profileConnectAvatarHint',
+    ]) {
+      expect(Object.keys(zhCN), `zh-CN still has ${key}`).not.toContain(key);
+      expect(Object.keys(enUS), `en-US still has ${key}`).not.toContain(key);
+    }
+  });
+
   it('面板用到的文案 key 在 zh-CN / en-US 都存在', () => {
     const keys = new Set<string>();
     for (const match of panel.matchAll(/\bt\('([^']+)'/g)) {

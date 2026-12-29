@@ -341,8 +341,6 @@
     </div>
   {:else if account !== null}
     <div class="space-y-4 rounded-md border p-3" data-testid="profile-connect-account">
-      <p class="text-xs text-muted-foreground">{t('settings.profileConnectAccountTitle')}</p>
-
       <div class="flex items-center gap-3">
         <div class="group relative size-16 shrink-0" data-testid="profile-connect-avatar">
           <div
@@ -390,9 +388,6 @@
             {/if}
           </button>
         </div>
-        <p class="min-w-0 text-xs text-muted-foreground">
-          {t('settings.profileConnectAvatarHint')}
-        </p>
         <input
           bind:this={avatarInput}
           type="file"
