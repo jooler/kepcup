@@ -57,13 +57,16 @@ export const VIDEO_SPEED_ICON_PATHS: readonly string[] = [
 ];
 
 /**
- * 控制条两个自定义图标的渲染尺寸（px）。两者虽然共用 1024 viewBox，但路径内容占比不同：
- * 速表约 75% × 60%，窗口全屏对角箭头约 98% × 99%；速表按 24px 渲染视觉宽约 18px
- * （~18×14.4）。全屏图标初版 18px 后用户目测仍偏大，要求再缩小为当前的 0.85 倍，
- * 即 15.3px（视觉宽约 15px，~15×15.2）。
+ * 控制条三个自定义图标的渲染尺寸（px）。三者虽然共用 1024 viewBox，但路径内容占比不同：
+ * - 速表约 75% × 60%，按 24px 渲染视觉宽约 18px（~18×14.4）；
+ * - 窗口全屏「进入」态（向外展开的对角箭头）约 98.2% × 99.4%，初版 18px 后用户目测
+ *   仍偏大，要求缩小为当前的 0.85 倍，即 15.3px（视觉宽约 15px）；
+ * - 窗口全屏「退出」态（向内收缩的四角箭头）约 82.9% × 82.9%，为与进入态视觉尺寸
+ *   一致、切换不跳动，按同一视觉宽 15.3×0.982 反推：15.3×0.982 / 0.829 ≈ 18.1px。
  */
 export const VIDEO_SPEED_ICON_SIZE_PX = 24;
-export const VIDEO_WINDOW_FULLSCREEN_ICON_SIZE_PX = 15.3;
+export const VIDEO_WINDOW_FULLSCREEN_ENTER_ICON_SIZE_PX = 15.3;
+export const VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_SIZE_PX = 18.1;
 
 /** 创建 1x 档速表图标的内联 SVG（注入 document 便于在无 DOM 环境按真实节点结构单测）。 */
 export function createVideoSpeedIcon(doc: Document): SVGSVGElement {
@@ -82,20 +85,34 @@ export function createVideoSpeedIcon(doc: Document): SVGSVGElement {
 }
 
 /**
- * 窗口全屏（fullscreenWeb）控制条按钮图标：用户提供的对角箭头内联 SVG
+ * 窗口全屏（fullscreenWeb）控制条按钮的两态图标：用户提供的内联 SVG
  * （viewBox 0 0 1024 1024）。fill 走 currentColor 跟随控制条前景色，不要写死白色。
- * ArtPlayer 内置控制项在进入 / 退出两态各用一个图标（fullscreenWebOn /
- * fullscreenWebOff），这里统一替换为同一图标；点击切换全屏与 tooltip 文案不变。
+ * ArtPlayer 在进入 / 退出两态各用一次图标：fullscreenWebOn 是未全屏时显示的
+ * 「向外展开的对角箭头」，fullscreenWebOff 是全屏后显示的「向内收缩的四角箭头」。
+ * 两态内容占比不同，分别配不同 class 与渲染尺寸（见上方尺寸常量），视觉尺寸一致。
  */
 export const VIDEO_WINDOW_FULLSCREEN_ICON_VIEWBOX = '0 0 1024 1024';
 export const VIDEO_WINDOW_FULLSCREEN_ICON_PATH =
   'M460.8 940.8h-320l262.4-262.4c12.8-12.8 12.8-38.4 0-51.2-12.8-19.2-38.4-19.2-57.6 0l-262.4 262.4v-345.6c0-19.2-19.2-38.4-38.4-38.4s-38.4 19.2-38.4 38.4v364.8c0 51.2 38.4 115.2 96 115.2h358.4c19.2 0 38.4-19.2 38.4-38.4 0-25.6-19.2-44.8-38.4-44.8zM940.8 6.4h-377.6c-19.2 0-38.4 19.2-38.4 38.4s19.2 38.4 38.4 38.4h320l-268.8 262.4c-12.8 12.8-12.8 38.4 0 57.6 19.2 12.8 44.8 12.8 57.6 0l262.4-262.4v320c0 19.2 19.2 38.4 38.4 38.4s38.4-19.2 38.4-38.4v-352c6.4-64-25.6-102.4-70.4-102.4z';
+export const VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_PATH =
+  'M428.224 564.608l0.64 0.064 1.024 0.064 0.832 0.128 0.64 0.064a32.064 32.064 0 0 1 1.28 0.192l0.192 0.064a33.408 33.408 0 0 1 1.152 0.256l0.384 0.064a32 32 0 0 1 0.96 0.256l0.64 0.192 0.96 0.32 0.448 0.128 0.768 0.32a33.792 33.792 0 0 1 0.832 0.32l0.512 0.256 0.832 0.32 0.768 0.384 0.64 0.384 0.576 0.256 0.896 0.512 0.256 0.192a31.488 31.488 0 0 1 1.088 0.64l0.192 0.192 1.024 0.704 0.32 0.32 0.896 0.64 0.576 0.512 0.64 0.512a32.256 32.256 0 0 1 2.176 2.24l0.576 0.64 0.448 0.512 0.64 0.896 0.32 0.32a32 32 0 0 1 1.536 2.304l0.192 0.32 0.512 0.896 0.32 0.512 0.32 0.64 0.384 0.768 0.384 0.832c0 0.192 0.128 0.32 0.192 0.512a31.424 31.424 0 0 1 0.32 0.832l0.32 0.768 0.128 0.448 0.32 1.024 0.192 0.64 0.256 0.896v0.128l0.32 1.152 0.256 1.792 0.128 0.64 0.064 0.832 0.064 0.96 0.128 2.24v307.2a32 32 0 1 1-64 0v-229.952l-221.056 221.056a32 32 0 0 1-45.248-45.312L349.44 628.608H119.488a32 32 0 0 1 0-64H428.16z m169.088-477.888a32 32 0 0 1 32 32v229.952l221.056-221.056a32 32 0 0 1 45.248 45.248L674.56 393.92h229.952a32 32 0 0 1 0 64H595.84l-0.64-0.064-0.96-0.064-0.896-0.128-0.64-0.064a32.064 32.064 0 0 1-1.28-0.256h-0.192l-0.256-0.064-1.216-0.256h-0.064a32 32 0 0 1-0.96-0.32l-0.64-0.128a31.744 31.744 0 0 1-0.96-0.32l-0.448-0.192a28.352 28.352 0 0 1-1.6-0.64c-0.192 0-0.384-0.128-0.512-0.192l-0.832-0.384-0.704-0.32-0.768-0.384a36.096 36.096 0 0 1-1.408-0.832l-0.256-0.128a31.552 31.552 0 0 1-1.088-0.704l-0.192-0.128a31.872 31.872 0 0 1-1.024-0.768l-0.32-0.256a30.912 30.912 0 0 1-0.896-0.64l-0.512-0.512-0.64-0.512a32.256 32.256 0 0 1-2.24-2.304l-0.576-0.64-0.448-0.512a32 32 0 0 1-0.64-0.832l-0.32-0.384a31.552 31.552 0 0 1-2.56-3.968l-0.32-0.704-0.384-0.768-0.384-0.768c0-0.192-0.128-0.384-0.192-0.512a32.832 32.832 0 0 1-0.32-0.832l-0.32-0.832-0.128-0.448a30.08 30.08 0 0 1-0.32-0.96l-0.192-0.64-0.256-0.896-0.064-0.384a31.936 31.936 0 0 1-0.512-2.688l-0.128-0.64-0.064-0.832-0.064-0.96a32.32 32.32 0 0 1-0.128-2.24v-307.2a32 32 0 0 1 32-32z';
 
-export const VIDEO_WINDOW_FULLSCREEN_ICON_HTML = `<svg class="kepcup-art-fullscreen-icon-svg" xmlns="http://www.w3.org/2000/svg" viewBox="${VIDEO_WINDOW_FULLSCREEN_ICON_VIEWBOX}" aria-hidden="true" focusable="false"><path d="${VIDEO_WINDOW_FULLSCREEN_ICON_PATH}" fill="currentColor"></path></svg>`;
+function windowFullscreenIconHtml(className: string, path: string): string {
+  return `<svg class="kepcup-art-fullscreen-icon-svg ${className}" xmlns="http://www.w3.org/2000/svg" viewBox="${VIDEO_WINDOW_FULLSCREEN_ICON_VIEWBOX}" aria-hidden="true" focusable="false"><path d="${path}" fill="currentColor"></path></svg>`;
+}
+
+export const VIDEO_WINDOW_FULLSCREEN_ICON_HTML = windowFullscreenIconHtml(
+  'kepcup-art-fullscreen-icon-enter',
+  VIDEO_WINDOW_FULLSCREEN_ICON_PATH,
+);
+export const VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_HTML = windowFullscreenIconHtml(
+  'kepcup-art-fullscreen-icon-exit',
+  VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_PATH,
+);
 
 export const VIDEO_WINDOW_FULLSCREEN_ICONS = {
   fullscreenWebOn: VIDEO_WINDOW_FULLSCREEN_ICON_HTML,
-  fullscreenWebOff: VIDEO_WINDOW_FULLSCREEN_ICON_HTML,
+  fullscreenWebOff: VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_HTML,
 } satisfies Partial<NonNullable<Option['icons']>>;
 
 /** 窗口全屏浮层 z-index 9999，视觉上压过媒体灯箱（z-50），Esc 仲裁优先级相应更高。 */

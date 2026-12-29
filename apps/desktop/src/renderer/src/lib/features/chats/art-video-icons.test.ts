@@ -5,9 +5,12 @@ import {
   VIDEO_SPEED_ICON_PATHS,
   VIDEO_SPEED_ICON_SIZE_PX,
   VIDEO_SPEED_ICON_VIEWBOX,
+  VIDEO_WINDOW_FULLSCREEN_ENTER_ICON_SIZE_PX,
+  VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_HTML,
+  VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_PATH,
+  VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_SIZE_PX,
   VIDEO_WINDOW_FULLSCREEN_ICON_HTML,
   VIDEO_WINDOW_FULLSCREEN_ICON_PATH,
-  VIDEO_WINDOW_FULLSCREEN_ICON_SIZE_PX,
   createVideoSpeedIcon,
 } from './art-video-options';
 
@@ -100,15 +103,34 @@ describe('控制条图标 DOM 结构（createVideoSpeedIcon）', () => {
     expect(serialized.some((value) => /#fff/i.test(value))).toBe(false);
   });
 
-  it('窗口全屏图标 HTML 同样只带 currentColor 与 1024 viewBox，不带写死颜色 / 冗余属性', () => {
-    expect(VIDEO_WINDOW_FULLSCREEN_ICON_HTML).toContain('xmlns="http://www.w3.org/2000/svg"');
-    expect(VIDEO_WINDOW_FULLSCREEN_ICON_HTML).toContain('viewBox="0 0 1024 1024"');
-    expect(VIDEO_WINDOW_FULLSCREEN_ICON_HTML).toContain(`d="${VIDEO_WINDOW_FULLSCREEN_ICON_PATH}"`);
-    expect(VIDEO_WINDOW_FULLSCREEN_ICON_HTML).toContain('fill="currentColor"');
-    expect(VIDEO_WINDOW_FULLSCREEN_ICON_HTML).not.toMatch(/#fff/i);
+  it('窗口全屏两态图标 HTML：分别用对角展开与四角收缩路径，都只带 currentColor 与 1024 viewBox', () => {
+    for (const [html, path, modifier] of [
+      [
+        VIDEO_WINDOW_FULLSCREEN_ICON_HTML,
+        VIDEO_WINDOW_FULLSCREEN_ICON_PATH,
+        'kepcup-art-fullscreen-icon-enter',
+      ],
+      [
+        VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_HTML,
+        VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_PATH,
+        'kepcup-art-fullscreen-icon-exit',
+      ],
+    ] as const) {
+      expect(html).toContain('xmlns="http://www.w3.org/2000/svg"');
+      expect(html).toContain('viewBox="0 0 1024 1024"');
+      expect(html).toContain(`class="kepcup-art-fullscreen-icon-svg ${modifier}"`);
+      expect(html).toContain(`d="${path}"`);
+      expect(html).toContain('fill="currentColor"');
+      expect(html).not.toMatch(/#fff/i);
+      expect(html).not.toContain('p-id');
+      expect(html).not.toContain('class="icon"');
+      expect(html).not.toContain('width="200"');
+      expect(html).not.toContain('height="200"');
+    }
+    expect(VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_PATH).not.toBe(VIDEO_WINDOW_FULLSCREEN_ICON_PATH);
     expect(ART_VIDEO_BASE_OPTIONS.icons).toEqual({
       fullscreenWebOn: VIDEO_WINDOW_FULLSCREEN_ICON_HTML,
-      fullscreenWebOff: VIDEO_WINDOW_FULLSCREEN_ICON_HTML,
+      fullscreenWebOff: VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_HTML,
     });
   });
 });
@@ -136,32 +158,51 @@ describe('控制条图标样式规则（ArtVideoPlayer <style>）', () => {
     expect(declaration(rule(rules, '.kepcup-art-speed-label'), 'white-space')).toBe('nowrap');
   });
 
-  it('图标尺寸：速表 24px、全屏 15.3px（18px 的 0.85 倍），全屏视觉宽小于速表', () => {
+  it('图标尺寸：速表 24px、全屏进入 15.3px、全屏退出 18.1px，两态视觉尺寸一致且全屏小于速表', () => {
     const speedRule = rule(rules, '.kepcup-art-speed-icon .kepcup-art-speed-icon-svg');
     expect(declaration(speedRule, 'display')).toBe('block');
     expect(declaration(speedRule, 'width')).toBe(`${VIDEO_SPEED_ICON_SIZE_PX}px`);
     expect(declaration(speedRule, 'height')).toBe(`${VIDEO_SPEED_ICON_SIZE_PX}px`);
     expect(declaration(speedRule, 'fill')).toBe('currentColor');
 
-    const fullscreenRule = rule(rules, '.art-icon .kepcup-art-fullscreen-icon-svg');
-    expect(declaration(fullscreenRule, 'display')).toBe('block');
-    expect(declaration(fullscreenRule, 'width')).toBe(`${VIDEO_WINDOW_FULLSCREEN_ICON_SIZE_PX}px`);
-    expect(declaration(fullscreenRule, 'height')).toBe(`${VIDEO_WINDOW_FULLSCREEN_ICON_SIZE_PX}px`);
-    expect(declaration(fullscreenRule, 'fill')).toBe('currentColor');
+    const fullscreenBaseRule = rule(rules, '.art-icon .kepcup-art-fullscreen-icon-svg');
+    expect(declaration(fullscreenBaseRule, 'display')).toBe('block');
+    expect(declaration(fullscreenBaseRule, 'fill')).toBe('currentColor');
+    expect(declaration(fullscreenBaseRule, 'width')).toBeNull();
 
-    // 速表路径内容约占 viewBox 75%×60%，全屏箭头约 98%×99%。
-    // 全屏图标在初版 18px 基础上按用户目测要求缩小为 0.85 倍（15.3px），视觉宽约 15px，
-    // 小于速表视觉宽约 18px。
-    expect(VIDEO_WINDOW_FULLSCREEN_ICON_SIZE_PX).toBeCloseTo(18 * 0.85, 5);
+    for (const [selector, size] of [
+      ['.art-icon .kepcup-art-fullscreen-icon-enter', VIDEO_WINDOW_FULLSCREEN_ENTER_ICON_SIZE_PX],
+      ['.art-icon .kepcup-art-fullscreen-icon-exit', VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_SIZE_PX],
+    ] as const) {
+      const body = rule(rules, selector);
+      expect(declaration(body, 'width')).toBe(`${size}px`);
+      expect(declaration(body, 'height')).toBe(`${size}px`);
+    }
+
+    // 路径内容占 viewBox 的宽高占比：速表约 75%×60%，进入态对角箭头约 98.2%×99.4%，
+    // 退出态四角箭头约 82.9%×82.9%。全屏进入态在初版 18px 基础上按用户目测要求
+    // 缩小为 0.85 倍（15.3px）；退出态按同一视觉尺寸反推为约 18.1px，切换不跳动。
+    expect(VIDEO_WINDOW_FULLSCREEN_ENTER_ICON_SIZE_PX).toBeCloseTo(18 * 0.85, 5);
+    expect(VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_SIZE_PX).toBeCloseTo(
+      (VIDEO_WINDOW_FULLSCREEN_ENTER_ICON_SIZE_PX * 0.982) / 0.829,
+      1,
+    );
     const speedVisualWidth = VIDEO_SPEED_ICON_SIZE_PX * 0.751;
-    const fullscreenVisualWidth = VIDEO_WINDOW_FULLSCREEN_ICON_SIZE_PX * 0.982;
-    expect(fullscreenVisualWidth).toBeLessThan(speedVisualWidth);
-    expect(VIDEO_WINDOW_FULLSCREEN_ICON_SIZE_PX).toBeLessThan(VIDEO_SPEED_ICON_SIZE_PX);
+    const enterVisualWidth = VIDEO_WINDOW_FULLSCREEN_ENTER_ICON_SIZE_PX * 0.982;
+    const exitVisualWidth = VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_SIZE_PX * 0.829;
+    expect(enterVisualWidth).toBeCloseTo(exitVisualWidth, 1);
+    expect(Math.abs(enterVisualWidth - exitVisualWidth)).toBeLessThan(0.05);
+    expect(enterVisualWidth).toBeLessThan(speedVisualWidth);
+    expect(exitVisualWidth).toBeLessThan(speedVisualWidth);
+    expect(VIDEO_WINDOW_FULLSCREEN_ENTER_ICON_SIZE_PX).toBeLessThan(VIDEO_SPEED_ICON_SIZE_PX);
+    expect(VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_SIZE_PX).toBeLessThan(VIDEO_SPEED_ICON_SIZE_PX);
 
-    // 两个选择器都是两个类（压过 ArtPlayer 自带的 `.art-video-player svg`）且走 currentColor。
+    // 三个选择器都是两个类（压过 ArtPlayer 自带的 `.art-video-player svg`）且走 currentColor。
     for (const selector of [
       '.kepcup-art-speed-icon .kepcup-art-speed-icon-svg',
       '.art-icon .kepcup-art-fullscreen-icon-svg',
+      '.art-icon .kepcup-art-fullscreen-icon-enter',
+      '.art-icon .kepcup-art-fullscreen-icon-exit',
     ]) {
       expect(selector.split('.').filter(Boolean)).toHaveLength(2);
       expect(rule(rules, selector)).not.toMatch(/#fff/i);

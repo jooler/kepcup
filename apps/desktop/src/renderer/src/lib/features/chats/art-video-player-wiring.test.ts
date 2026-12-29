@@ -13,6 +13,8 @@ import {
   VIDEO_SPEED_ICON_PATHS,
   VIDEO_SPEED_ICON_VIEWBOX,
   VIDEO_SPEED_MENU_ESCAPE_PRIORITY,
+  VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_HTML,
+  VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_PATH,
   VIDEO_WINDOW_FULLSCREEN_ICON_HTML,
   VIDEO_WINDOW_FULLSCREEN_ICON_PATH,
   VIDEO_WINDOW_FULLSCREEN_ICON_VIEWBOX,
@@ -102,24 +104,38 @@ describe('ArtVideoPlayer 接线', () => {
     expect(player).not.toContain('setting.toggle');
     // 行为（开合 / 键盘焦点 / 外部点击 / 指针移出 / Esc 优先级 / 销毁清理）见
     // art-video-speed-menu.test.ts，直接驱动 VideoSpeedMenuController。
-    // 窗口全屏按钮图标：改用用户提供的对角箭头 SVG（进入 / 退出两态共用），
+    // 窗口全屏按钮图标：进入态用向外展开的对角箭头 SVG，退出态用向内收缩的四角箭头 SVG；
     // fill 走 currentColor，不写死 #ffffff，也不保留 width/height/t/p-id 等冗余属性。
     expect(VIDEO_WINDOW_FULLSCREEN_ICON_VIEWBOX).toBe('0 0 1024 1024');
     expect(VIDEO_WINDOW_FULLSCREEN_ICON_PATH.startsWith('M460.8 940.8')).toBe(true);
     expect(VIDEO_WINDOW_FULLSCREEN_ICON_PATH).toContain('M940.8 6.4');
-    expect(VIDEO_WINDOW_FULLSCREEN_ICON_HTML).toContain('class="kepcup-art-fullscreen-icon-svg"');
-    expect(VIDEO_WINDOW_FULLSCREEN_ICON_HTML).toContain('viewBox="0 0 1024 1024"');
-    expect(VIDEO_WINDOW_FULLSCREEN_ICON_HTML).toContain('fill="currentColor"');
-    expect(VIDEO_WINDOW_FULLSCREEN_ICON_HTML).not.toContain('#ffffff');
-    expect(VIDEO_WINDOW_FULLSCREEN_ICON_HTML).not.toContain('width="200"');
-    expect(VIDEO_WINDOW_FULLSCREEN_ICON_HTML).not.toContain('p-id');
-    expect(VIDEO_WINDOW_FULLSCREEN_ICON_HTML).not.toContain('class="icon"');
+    expect(VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_PATH.startsWith('M428.224 564.608')).toBe(true);
+    expect(VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_PATH).not.toBe(VIDEO_WINDOW_FULLSCREEN_ICON_PATH);
+    for (const html of [
+      VIDEO_WINDOW_FULLSCREEN_ICON_HTML,
+      VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_HTML,
+    ]) {
+      expect(html).toContain('kepcup-art-fullscreen-icon-svg');
+      expect(html).toContain('viewBox="0 0 1024 1024"');
+      expect(html).toContain('fill="currentColor"');
+      expect(html).not.toContain('#ffffff');
+      expect(html).not.toContain('width="200"');
+      expect(html).not.toContain('p-id');
+      expect(html).not.toContain('class="icon"');
+    }
+    expect(VIDEO_WINDOW_FULLSCREEN_ICON_HTML).toContain('kepcup-art-fullscreen-icon-enter');
+    expect(VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_HTML).toContain('kepcup-art-fullscreen-icon-exit');
     expect(ART_VIDEO_BASE_OPTIONS.icons).toEqual({
       fullscreenWebOn: VIDEO_WINDOW_FULLSCREEN_ICON_HTML,
-      fullscreenWebOff: VIDEO_WINDOW_FULLSCREEN_ICON_HTML,
+      fullscreenWebOff: VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_HTML,
     });
     expect(VIDEO_WINDOW_FULLSCREEN_ICONS.fullscreenWebOn).toBe(VIDEO_WINDOW_FULLSCREEN_ICON_HTML);
+    expect(VIDEO_WINDOW_FULLSCREEN_ICONS.fullscreenWebOff).toBe(
+      VIDEO_WINDOW_FULLSCREEN_EXIT_ICON_HTML,
+    );
     expect(player).toContain('.kepcup-art-fullscreen-icon-svg');
+    expect(player).toContain('.kepcup-art-fullscreen-icon-enter');
+    expect(player).toContain('.kepcup-art-fullscreen-icon-exit');
     expect(player).toContain('fill: currentColor');
     expect(player).toContain("art.on('fullscreenWeb'");
     expect(player).toContain('registerEscapeLayer');

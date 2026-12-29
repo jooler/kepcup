@@ -308,12 +308,21 @@
 
   /* 窗口全屏控制条图标（ArtPlayer icons 覆盖后的内联 SVG）：与 1x 倍速图标同口径，
      fill 走 currentColor 跟随控制条前景色；两个类选择器压过 ArtPlayer 自带的
-     `.art-video-player svg { fill: var(--art-font-color) }`。 */
+     `.art-video-player svg { fill: var(--art-font-color) }`。两态图标内容占比不同、
+     渲染尺寸分别取 15.3px / 18.1px，使展开与收缩图标在控制条上视觉尺寸一致。 */
   :global(.art-icon .kepcup-art-fullscreen-icon-svg) {
     display: block;
+    fill: currentColor;
+  }
+
+  :global(.art-icon .kepcup-art-fullscreen-icon-enter) {
     width: 15.3px;
     height: 15.3px;
-    fill: currentColor;
+  }
+
+  :global(.art-icon .kepcup-art-fullscreen-icon-exit) {
+    width: 18.1px;
+    height: 18.1px;
   }
 
   :global(.kepcup-art-speed-label) {
