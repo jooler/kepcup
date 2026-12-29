@@ -9,6 +9,8 @@ const section = read('ContactsSection.svelte');
 const letterNav = read('ContactsLetterNav.svelte');
 const editView = read('ContactEditView.svelte');
 const indexSource = read('contacts-index.ts');
+const letterNavModel = read('contacts-letter-nav.ts');
+const controller = read('connect-contacts.svelte.ts');
 const tabsSource = read('contacts-tabs.ts');
 const actionsSource = read('contacts-actions.ts');
 
@@ -42,18 +44,31 @@ describe('通讯录改造（静态守卫）', () => {
     expect(tabsSource).toContain('teamActiveLabel');
   });
 
-  it('列表右侧字母导航：A–Z + #、点击与拖动跳转、当前分组高亮', () => {
+  it('列表右侧字母导航：A–Z + #、按下即选中（pointerdown）、拖动与键盘触发、当前分组高亮', () => {
     expect(section).toContain('ContactsLetterNav');
     expect(section).toContain('data-contact-letter={group.letter}');
     expect(section).toContain('onpick={jumpToLetter}');
     expect(section).toContain('contactLetterRail(');
     expect(section).toContain('presentContactLetters(');
+    // 分组内同名按 key 兜底排序；高亮 effect 依赖分组集合（切 tab / 删末条不残留）。
+    expect(section).toContain('(entry) => entry.key');
+    expect(section).toContain('const letters = presentLetters');
     expect(letterNav).toContain('data-testid="contacts-letter-nav"');
     expect(letterNav).toContain('onpointerdown={onPointerDown}');
     expect(letterNav).toContain('onpointermove={onPointerMove}');
     expect(letterNav).toContain('setPointerCapture');
+    // 按下即选中：pointerdown 直接交给交互状态机（不依赖会被 pointer capture 吞掉的 onclick）；
+    // 按钮 onclick 只处理键盘 / 辅助技术触发（event.detail === 0）。
+    expect(letterNav).toContain('nav.pointerDown({');
+    expect(letterNav).toContain('nav.pointerMove(event.clientY)');
+    expect(letterNav).toContain('nav.click(event.detail, entry.letter)');
+    expect(letterNav).not.toContain('onpick(entry.letter)');
     expect(letterNav).toContain('activeLetter ===');
     expect(letterNav).toContain('disabled={entry.disabled}');
+    expect(letterNavModel).toContain('pointerDown(');
+    expect(letterNavModel).toContain('if (input.button !== 0) return false');
+    expect(letterNavModel).toContain('if (letter !== null) this.#host.onpick(letter)');
+    expect(letterNavModel).toContain('if (detail !== 0) return');
     expect(indexSource).toContain('GB2312_BOUNDARIES');
     expect(indexSource).toContain('contactLetterRank');
   });
@@ -83,6 +98,25 @@ describe('通讯录改造（静态守卫）', () => {
     // 删除 / 拉黑都要二次确认（Dialog）。
     expect(editView).toContain('confirmAction');
     expect(editView).toContain('contact-confirm-dialog');
+    // 备注按码点校验（去掉 UTF-16 maxlength）；标签草稿未改时保留原标签；保存在途禁用输入。
+    expect(editView).not.toContain('maxlength=');
+    expect(editView).toContain('parseContactRemarkInput');
+    expect(editView).toContain('resolveContactTagsDraft');
+    expect(editView).toContain('disabled={busy}');
+    // 未登录态给重试按钮；切回 tab 时未就绪会重新拉取。
+    const unauth = section.indexOf('contacts-people-unauthenticated');
+    const unauthBlock = section.slice(unauth, section.indexOf('{:else', unauth));
+    expect(unauthBlock).toContain('contacts-people-retry');
+    expect(section).toContain(
+      "else if (connectContacts.status !== 'loading') void connectContacts.load()",
+    );
+    // 请求时序保护：load 序号 + 写操作成功使在途 load 失效；自保兜底 selfUserId。
+    expect(controller).toContain('#loadSeq');
+    expect(controller).toContain('if (seq !== this.#loadSeq) return');
+    expect(controller).toContain('#invalidateInflightLoad');
+    expect(controller).toContain('selfUserId');
+    // 团队 Bot 条目点进编辑界面：打开会话后展开右栏详情（复用 RightPanel）。
+    expect(section).toContain("shell.openBotPanel('detail', undefined, chat.currentId)");
   });
 
   it('自己的联系人条目：没有备注 / 标签 / 删除 / 拉黑入口（isSelf 分支只展示资料与提示）', () => {
@@ -101,7 +135,6 @@ describe('通讯录改造（静态守卫）', () => {
       expect(position).toBeGreaterThan(elseBranch);
     }
     // 控制器层再加一道闸：自己的条目 canAct 为 false（不会误删 / 误拉黑自己）。
-    const controller = read('connect-contacts.svelte.ts');
     expect(controller).toContain('contact.isSelf');
     expect(controller).toContain('canAct');
   });
@@ -127,6 +160,8 @@ describe('通讯录改造（静态守卫）', () => {
       'contacts.saved',
       'contacts.tagsTooLong',
       'contacts.tagsTooMany',
+      'contacts.remarkTooLong',
+      'contacts.errUnauthorized',
       'contacts.selfContactHint',
       'contacts.deleteContact',
       'contacts.deleteContactTitle',

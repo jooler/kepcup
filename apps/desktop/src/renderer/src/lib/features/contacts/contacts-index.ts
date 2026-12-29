@@ -172,7 +172,7 @@ export function contactLetter(name: string): string {
   return contactCharLetter(first);
 }
 
-/** 名字排序（拼音序，与字母索引一致；同序由调用方按 id 兜底）。 */
+/** 名字排序（拼音序，与字母索引一致；同序由 groupContactsByLetter 的 idOf 兜底）。 */
 export function compareContactNames(a: string, b: string): number {
   return collator.compare(a, b);
 }
@@ -183,11 +183,13 @@ export interface ContactLetterGroup<T> {
 }
 
 /**
- * 按字母索引分组：组内按名字拼音序排序，组按 A–Z 后 # 排序；不产出空分组。
+ * 按字母索引分组：组内按名字拼音序排序（同名时按 idOf 稳定兜底，缺省保持原顺序），
+ * 组按 A–Z 后 # 排序；不产出空分组。
  */
 export function groupContactsByLetter<T>(
   items: readonly T[],
   nameOf: (item: T) => string,
+  idOf?: (item: T) => string,
 ): Array<ContactLetterGroup<T>> {
   const buckets = new Map<string, T[]>();
   for (const item of items) {
@@ -201,9 +203,13 @@ export function groupContactsByLetter<T>(
   );
   return letters.map((letter) => ({
     letter,
-    items: [...buckets.get(letter)!].sort((left, right) =>
-      compareContactNames(nameOf(left), nameOf(right)),
-    ),
+    items: [...buckets.get(letter)!].sort((left, right) => {
+      const byName = compareContactNames(nameOf(left), nameOf(right));
+      if (byName !== 0 || idOf === undefined) return byName;
+      const leftId = idOf(left);
+      const rightId = idOf(right);
+      return leftId < rightId ? -1 : leftId > rightId ? 1 : 0;
+    }),
   }));
 }
 

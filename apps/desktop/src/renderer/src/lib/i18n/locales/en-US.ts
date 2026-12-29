@@ -723,6 +723,7 @@ export const enUS = {
   'contacts.saved': 'Saved',
   'contacts.tagsTooLong': 'Each tag must be at most 20 characters',
   'contacts.tagsTooMany': 'At most 20 tags are allowed',
+  'contacts.remarkTooLong': 'The remark can be at most 64 characters',
   'contacts.selfContactHint':
     'This is you: you can view your own profile here, but you cannot add a remark or tags to yourself, nor delete or block yourself.',
   'contacts.deleteContact': 'Delete contact',
@@ -753,6 +754,7 @@ export const enUS = {
   'contacts.errImDisabled': 'Messaging service is disabled',
   'contacts.errNotConnected': 'Not signed in to KepCup Connect',
   'contacts.errInvalidInput': 'Invalid input',
+  'contacts.errUnauthorized': 'Your Connect session has expired. Please sign in again.',
   // Friends lane (62.04 D129v2, WeChat-style contacts).
   'contacts.friendsTitle': 'Friends · {server}',
   'friends.addFriend': 'Add friend',

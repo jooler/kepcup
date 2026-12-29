@@ -4,7 +4,9 @@ import {
   contactMetaDraftOf,
   formatContactTagsInput,
   normalizeContactRemarkInput,
+  parseContactRemarkInput,
   parseContactTagsInput,
+  resolveContactTagsDraft,
 } from './contact-edit';
 
 describe('contact-edit：备注名 / 标签输入处理', () => {
@@ -48,5 +50,40 @@ describe('contact-edit：备注名 / 标签输入处理', () => {
     ).toEqual({ remark: ' 老张 ', tags: '同事，设计' });
     expect(formatContactTagsInput(['a', 'b'])).toBe('a，b');
     expect(normalizeContactRemarkInput('  老张  ')).toBe('老张');
+  });
+
+  it('备注按码点计长度：64 个汉字 / emoji 通过，65 个报错（不靠 UTF-16 maxlength）', () => {
+    expect(parseContactRemarkInput('  老张  ')).toEqual({ remark: '老张', error: null });
+    expect(parseContactRemarkInput('张'.repeat(64))).toEqual({
+      remark: '张'.repeat(64),
+      error: null,
+    });
+    expect(parseContactRemarkInput('张'.repeat(65)).error).toBe('tooLong');
+    // emoji 是代理对：UTF-16 length=128，但码点只有 64 个，应通过。
+    const emoji64 = '😀'.repeat(64);
+    expect(emoji64.length).toBe(128);
+    expect(parseContactRemarkInput(emoji64)).toEqual({ remark: emoji64, error: null });
+    expect(parseContactRemarkInput('😀'.repeat(65)).error).toBe('tooLong');
+    // trim 后再计数。
+    expect(parseContactRemarkInput(`  ${'张'.repeat(64)}  `).error).toBeNull();
+  });
+
+  it('标签草稿未改动时保留服务端原标签（含逗号的标签不被拆分）；改动后才重新拆分', () => {
+    const baseline = ['a,b', '同事'];
+    const draft = formatContactTagsInput(baseline);
+    expect(resolveContactTagsDraft(draft, draft, baseline)).toEqual({
+      tags: ['a,b', '同事'],
+      error: null,
+    });
+    expect(resolveContactTagsDraft('a,b，同事', 'a，同事', ['a', '同事'])).toEqual({
+      tags: ['a', 'b', '同事'],
+      error: null,
+    });
+    expect(resolveContactTagsDraft('a,b', 'a,b', baseline).tags).toEqual(['a,b', '同事']);
+    // 改过的草稿仍走校验。
+    expect(resolveContactTagsDraft('x'.repeat(21), draft, baseline)).toEqual({
+      tags: [],
+      error: 'tooLong',
+    });
   });
 });

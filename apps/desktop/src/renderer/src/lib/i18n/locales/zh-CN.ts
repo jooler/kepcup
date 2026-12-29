@@ -679,6 +679,7 @@ export const zhCN = {
   'contacts.saved': '已保存',
   'contacts.tagsTooLong': '单个标签不能超过 20 个字',
   'contacts.tagsTooMany': '标签最多 20 个',
+  'contacts.remarkTooLong': '备注名不能超过 64 个字',
   'contacts.selfContactHint':
     '这是你自己：可以在这里查看自己的资料；不能给自己加备注、标签，也不能删除或拉黑自己。',
   'contacts.deleteContact': '删除联系人',
@@ -709,6 +710,7 @@ export const zhCN = {
   'contacts.errImDisabled': '即时通讯服务未启用',
   'contacts.errNotConnected': '尚未登录 KepCup Connect',
   'contacts.errInvalidInput': '输入不合法',
+  'contacts.errUnauthorized': 'Connect 登录已失效，请重新登录',
   // 好友栏（62.04 D129v2 微信式通讯录）。
   'contacts.friendsTitle': '好友 · {server}',
   'friends.addFriend': '添加好友',

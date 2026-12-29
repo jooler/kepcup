@@ -160,15 +160,26 @@
   const editingContact = $derived(
     editingContactId === null ? null : connectContacts.contactOf(editingContactId),
   );
+  // 静默重拉后正在编辑的联系人已不在列表里（在别处被删除）：退出编辑页回到列表。
+  $effect(() => {
+    if (
+      editingContactId !== null &&
+      connectContacts.status === 'ready' &&
+      editingContact === null
+    ) {
+      editingContactId = null;
+    }
+  });
 
   function selectTab(id: string): void {
     if (activeTabId === id) return;
     activeTabId = id;
     editingContactId = null;
-    // 进入真人联系人 tab：首次拉取；已就绪时静默重拉（列表不闪、失败保留旧列表）。
+    // 进入真人联系人 tab：已就绪时静默重拉（列表不闪、失败保留旧列表）；未登录 /
+    // 失败 / 空闲时重新拉取（登录 Connect 后切回本 tab 即可恢复，不必重启应用）。
     if (tabs.find((item) => item.id === id)?.kind === 'people') {
-      if (connectContacts.status === 'idle') void connectContacts.load();
-      else if (connectContacts.status === 'ready') void connectContacts.load({ silent: true });
+      if (connectContacts.status === 'ready') void connectContacts.load({ silent: true });
+      else if (connectContacts.status !== 'loading') void connectContacts.load();
     }
     // 切 tab 后回到列表顶部（滚动容器可能是设置页 / 窄屏页的内容区）。
     void tick().then(() => {
@@ -227,8 +238,15 @@
     }
     return [];
   });
-  const listGroups = $derived(groupContactsByLetter(listEntries, (entry) => entry.name));
-  const railEntries = $derived(contactLetterRail(presentContactLetters(listGroups)));
+  const listGroups = $derived(
+    groupContactsByLetter(
+      listEntries,
+      (entry) => entry.name,
+      (entry) => entry.key,
+    ),
+  );
+  const presentLetters = $derived(presentContactLetters(listGroups));
+  const railEntries = $derived(contactLetterRail(presentLetters));
   let activeLetter = $state<string | null>(null);
   let listRoot = $state<HTMLUListElement | undefined>();
 
@@ -258,8 +276,10 @@
   }
 
   // 滚动时高亮当前可见分组：最后一个已经滚到可视区顶部（含一点余量）的分组。
+  // 依赖分组集合（切 tab / 增删条目后重算），避免残留高亮已被禁用的字母。
   $effect(() => {
     const root = listRoot;
+    const letters = presentLetters;
     if (root === undefined) return;
     const scroller = scrollParentOf(root);
     const update = (): void => {
@@ -274,7 +294,8 @@
         const relative = header.getBoundingClientRect().top - top;
         if (relative <= 28) current = header.dataset.contactLetter ?? null;
       }
-      activeLetter = current ?? headers[0]?.dataset.contactLetter ?? null;
+      const next = current ?? headers[0]?.dataset.contactLetter ?? null;
+      activeLetter = next !== null && letters.includes(next) ? next : null;
     };
     update();
     if (scroller === null) {
@@ -484,11 +505,17 @@
   // 通讯录的团队 tab 不只有好友：可见服务端 Bot 与团队项目组也要与成员并列。
   // 团队会话必须经该来源连接打开（conversations.openDirect / chat.select ref）。
 
+  /**
+   * 团队 Bot 条目 → 打开与它的会话并展开右栏 Bot 详情（复用 RightPanel，团队来源
+   * 下它按当前会话 source 只读 / 所有者可编辑，不回落本机写入链路）。
+   */
   async function openTeamBotCard(source: SourceId, bot: Bot): Promise<void> {
     shell.closeSettings();
     if (!(await openTeamBotChat(source, bot.id))) {
       toast.error(t('team.rosterOpenFailed'));
+      return;
     }
+    shell.openBotPanel('detail', undefined, chat.currentId);
   }
 
   async function openTeamProjectCard(source: SourceId, project: Conversation): Promise<void> {
@@ -980,7 +1007,7 @@
       <li
         class="contacts-card flex items-center gap-1 rounded-lg border px-3 py-2 transition-colors hover:bg-accent/40"
         data-testid={`contact-card-${contact.userId}`}
-        data-is-self={contact.isSelf ? 'true' : 'false'}
+        data-is-self={connectContacts.isSelfContact(contact) ? 'true' : 'false'}
       >
         <button
           type="button"
@@ -997,7 +1024,7 @@
               <span class="truncate text-sm font-medium" data-testid="contact-card-name"
                 >{entry.name}</span
               >
-              {#if contact.isSelf}
+              {#if connectContacts.isSelfContact(contact)}
                 <span
                   class="shrink-0 rounded-full bg-primary/10 px-1.5 text-[10px] text-primary"
                   data-testid="contact-self-badge">{t('contacts.selfBadge')}</span
@@ -1093,10 +1120,16 @@
       </div>
     {:else if connectContacts.status === 'unauthenticated'}
       <div
-        class="flex h-24 items-center justify-center px-4 text-center text-sm text-muted-foreground"
+        class="flex h-24 flex-col items-center justify-center gap-2 px-4 text-center text-sm text-muted-foreground"
         data-testid="contacts-people-unauthenticated"
       >
-        {t('contacts.peopleUnauthenticated')}
+        <p>{t('contacts.peopleUnauthenticated')}</p>
+        <Button
+          variant="outline"
+          size="sm"
+          onclick={() => void connectContacts.load()}
+          data-testid="contacts-people-retry">{t('contacts.peopleRetry')}</Button
+        >
       </div>
     {:else if connectContacts.status === 'unavailable'}
       <div

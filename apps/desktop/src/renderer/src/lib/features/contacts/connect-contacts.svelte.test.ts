@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ImContact } from '@kepcup/chat-store';
+import type { ImContact, ImContactListResult } from '@kepcup/chat-store';
 import { i18n } from '$lib/i18n';
 import type { PlatformChatApi } from '$lib/features/connect-im/platform-chat';
 import { ConnectContactsState, type ConnectContactsDeps } from './connect-contacts.svelte';
@@ -60,8 +60,14 @@ function makeApi(overrides: Partial<Record<string, unknown>> = {}): PlatformChat
 function makeDeps(
   api: PlatformChatApi | null,
   prepare: ConnectContactsDeps['prepare'] = async () => 'ready',
+  selfUserId?: () => string | null,
 ): ConnectContactsDeps {
-  return { api: () => api, prepare };
+  return { api: () => api, prepare, ...(selfUserId === undefined ? {} : { selfUserId }) };
+}
+
+/** 等待当前微任务队列排空（load 内部的 prepare / listImContacts await）。 */
+async function flush(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 beforeEach(() => {
@@ -221,6 +227,212 @@ describe('ConnectContactsState（真人联系人 tab 数据）', () => {
     await state.load({ silent: true });
     expect(state.status).toBe('ready');
     expect(state.contacts).toHaveLength(2);
+  });
+
+  it('乱序 load：先发出的旧请求晚返回不覆盖新结果', async () => {
+    const first = deferred<ImContactListResult>();
+    const second = deferred<ImContactListResult>();
+    const list = vi
+      .fn<() => Promise<ImContactListResult>>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const state = new ConnectContactsState(makeDeps(makeApi({ listImContacts: list })));
+
+    const load1 = state.load();
+    await flush();
+    const load2 = state.load();
+    await flush();
+    second.resolve({ items: [SELF, contact({ remark: '新' })] });
+    await load2;
+    expect(state.status).toBe('ready');
+    expect(state.contactOf('u-peer')?.remark).toBe('新');
+
+    // 旧请求后返回（旧数据）：不能覆盖新列表。
+    first.resolve({ items: [SELF, contact({ remark: '旧' }), contact({ userId: 'u-old' })] });
+    await load1;
+    expect(state.contacts.map((item) => item.userId)).toEqual(['u-me', 'u-peer']);
+    expect(state.contactOf('u-peer')?.remark).toBe('新');
+  });
+
+  it('乱序 load：旧请求失败不清空列表也不翻错误态（静默与非静默都成立）', async () => {
+    const silent1 = deferred<ImContactListResult>();
+    const list = vi
+      .fn<() => Promise<ImContactListResult>>()
+      .mockResolvedValueOnce({ items: [SELF, contact()] })
+      .mockReturnValueOnce(silent1.promise)
+      .mockResolvedValueOnce({ items: [SELF, contact({ remark: '刷新' })] });
+    const state = new ConnectContactsState(makeDeps(makeApi({ listImContacts: list })));
+    await state.load();
+    expect(state.status).toBe('ready');
+
+    const stale = state.load({ silent: true });
+    await flush();
+    await state.load({ silent: true });
+    expect(state.contactOf('u-peer')?.remark).toBe('刷新');
+
+    silent1.reject(new Error(JSON.stringify({ code: 'SERVER_DOWN', message: 'boom' })));
+    await stale;
+    expect(state.status).toBe('ready');
+    expect(state.error).toBeNull();
+    expect(state.lastError).toBeNull();
+    expect(state.contacts.map((item) => item.userId)).toEqual(['u-me', 'u-peer']);
+    expect(state.contactOf('u-peer')?.remark).toBe('刷新');
+  });
+
+  it('乱序 load：非静默的旧失败也不翻错误态', async () => {
+    const stale = deferred<ImContactListResult>();
+    const list = vi
+      .fn<() => Promise<ImContactListResult>>()
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce({ items: [SELF, contact()] });
+    const state = new ConnectContactsState(makeDeps(makeApi({ listImContacts: list })));
+    const load1 = state.load();
+    await flush();
+    const load2 = state.load();
+    await flush();
+    await load2;
+    expect(state.status).toBe('ready');
+    stale.reject(new Error(JSON.stringify({ code: 'SERVER_DOWN', message: 'boom' })));
+    await load1;
+    expect(state.status).toBe('ready');
+    expect(state.error).toBeNull();
+    expect(state.contacts.map((item) => item.userId)).toEqual(['u-me', 'u-peer']);
+  });
+
+  it('写操作成功使在途 load 失效：过期 GET 不会让刚删除的联系人复活', async () => {
+    const stale = deferred<ImContactListResult>();
+    const list = vi
+      .fn<() => Promise<ImContactListResult>>()
+      .mockResolvedValueOnce({ items: [SELF, contact()] })
+      .mockReturnValueOnce(stale.promise);
+    const api = makeApi({ listImContacts: list });
+    const state = new ConnectContactsState(makeDeps(api));
+    await state.load();
+
+    const inflight = state.load({ silent: true });
+    await flush();
+    expect(await state.deleteContact('u-peer')).toBe(true);
+    expect(state.contactOf('u-peer')).toBeNull();
+
+    // 删除之前发出的 GET 晚回来，带着已删联系人：必须被丢弃。
+    stale.resolve({ items: [SELF, contact()] });
+    await inflight;
+    expect(state.contactOf('u-peer')).toBeNull();
+    expect(state.contacts.map((item) => item.userId)).toEqual(['u-me']);
+    expect(state.status).toBe('ready');
+  });
+
+  it('写操作成功使在途 load 失效：备注 / 拉黑不被过期 GET 回退', async () => {
+    const stale = deferred<ImContactListResult>();
+    const list = vi
+      .fn<() => Promise<ImContactListResult>>()
+      .mockResolvedValueOnce({ items: [SELF, contact()] })
+      .mockReturnValueOnce(stale.promise);
+    const api = makeApi({
+      listImContacts: list,
+      blockImContact: vi.fn(async (input: { userId: string }) =>
+        contact({ userId: input.userId, remark: '老张', tags: ['同事'], blocked: true }),
+      ),
+    });
+    const state = new ConnectContactsState(makeDeps(api));
+    await state.load();
+
+    const inflight = state.load({ silent: true });
+    await flush();
+    expect(await state.saveMeta('u-peer', { remark: '老张', tags: ['同事'] })).toBe(true);
+    expect(await state.blockContact('u-peer')).toBe(true);
+    stale.resolve({ items: [SELF, contact()] });
+    await inflight;
+    expect(state.contactOf('u-peer')?.remark).toBe('老张');
+    expect(state.contactOf('u-peer')?.blocked).toBe(true);
+  });
+
+  it('自保兜底：服务端没标 isSelf 时按登录用户 selfUserId 仍不允许对自己动作', async () => {
+    const api = makeApi({
+      listImContacts: vi.fn(async () => ({
+        items: [contact({ userId: 'u-me', displayName: '我自己', isSelf: false }), contact()],
+      })),
+    });
+    const state = new ConnectContactsState(
+      makeDeps(
+        api,
+        async () => 'ready',
+        () => 'u-me',
+      ),
+    );
+    await state.load();
+    expect(state.isSelfContact(state.contactOf('u-me')!)).toBe(true);
+    expect(state.canAct('u-me')).toBe(false);
+    expect(await state.deleteContact('u-me')).toBe(false);
+    expect(await state.saveMeta('u-me', { remark: 'x', tags: [] })).toBe(false);
+    expect(api.deleteImContact).not.toHaveBeenCalled();
+    expect(api.updateImContactMeta).not.toHaveBeenCalled();
+    expect(state.canAct('u-peer')).toBe(true);
+  });
+
+  it('错误码映射：CHAT_NO_API 归 unavailable、UNAUTHORIZED 归未登录；INVALID_REQUEST 给可读错误', async () => {
+    const noApi = makeApi({
+      listImContacts: vi.fn(async () => {
+        throw new Error(JSON.stringify({ code: 'CHAT_NO_API', message: 'no api' }));
+      }),
+    });
+    const s1 = new ConnectContactsState(makeDeps(noApi));
+    await s1.load();
+    expect(s1.status).toBe('unavailable');
+
+    const unauthorized = makeApi({
+      listImContacts: vi.fn(async () => {
+        throw new Error(JSON.stringify({ code: 'UNAUTHORIZED', status: 401, message: 'expired' }));
+      }),
+    });
+    const s2 = new ConnectContactsState(makeDeps(unauthorized));
+    await s2.load();
+    expect(s2.status).toBe('unauthenticated');
+
+    const invalid = makeApi({
+      updateImContactMeta: vi.fn(async () => {
+        throw new Error(JSON.stringify({ code: 'INVALID_REQUEST', message: 'bad tags' }));
+      }),
+    });
+    const s3 = new ConnectContactsState(makeDeps(invalid));
+    await s3.load();
+    expect(await s3.saveMeta('u-peer', { remark: '', tags: [] })).toBe(false);
+    expect(s3.lastError).toBe('输入不合法');
+
+    const staleAuth = makeApi({
+      deleteImContact: vi.fn(async () => {
+        throw new Error(JSON.stringify({ code: 'UNAUTHORIZED', message: 'expired' }));
+      }),
+    });
+    const s4 = new ConnectContactsState(makeDeps(staleAuth));
+    await s4.load();
+    expect(await s4.deleteContact('u-peer')).toBe(false);
+    expect(s4.lastError).toBe('Connect 登录已失效，请重新登录');
+  });
+
+  it('规范化：displayName 缺失兜底为空串、tags 去重并去空白，视图不会 TypeError', async () => {
+    const api = makeApi({
+      listImContacts: vi.fn(async () => ({
+        items: [
+          {
+            userId: 'u-raw',
+            avatarUrl: null,
+            remark: '老张',
+            tags: [' 同事 ', '同事', '', 42 as unknown as string, '设计'],
+            blocked: false,
+            isSelf: false,
+            updatedAt: null,
+          },
+          SELF,
+        ],
+      })),
+    });
+    const state = new ConnectContactsState(makeDeps(api));
+    await state.load();
+    const raw = state.contactOf('u-raw')!;
+    expect(raw.displayName).toBe('');
+    expect(raw.tags).toEqual(['同事', '设计']);
+    expect(() => raw.displayName.trim()).not.toThrow();
   });
 
   it('在途动作防重复点击（loading）：同一联系人并发的第二次调用直接拒绝', async () => {

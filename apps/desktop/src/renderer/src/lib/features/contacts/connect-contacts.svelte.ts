@@ -26,6 +26,8 @@ export interface ConnectContactsDeps {
   api(): PlatformChatApi | null;
   /** 确保 Connect 聊天库可用（对应平台 preload / 主进程就绪）；未登录 / 不支持不算错误。 */
   prepare(): Promise<'ready' | 'unauthenticated' | 'unavailable'>;
+  /** 当前登录用户的 userId（自保兜底：即使服务端漏标 isSelf 也不允许对自己动作）。 */
+  selfUserId?(): string | null;
 }
 
 export interface ContactMetaPatch {
@@ -34,10 +36,21 @@ export interface ContactMetaPatch {
 }
 
 function normalizeContact(raw: ImContact): ImContact {
+  const tags: string[] = [];
+  if (Array.isArray(raw.tags)) {
+    for (const tag of raw.tags) {
+      if (typeof tag !== 'string') continue;
+      const trimmed = tag.trim();
+      if (trimmed.length > 0 && !tags.includes(trimmed)) tags.push(trimmed);
+    }
+  }
   return {
     ...raw,
+    // 服务端字段缺失 / 非字符串时兜底成空串（视图多处 trim / Array.from，不能是 undefined）。
+    displayName: typeof raw.displayName === 'string' ? raw.displayName : '',
+    avatarUrl: typeof raw.avatarUrl === 'string' ? raw.avatarUrl : null,
     remark: typeof raw.remark === 'string' ? raw.remark : '',
-    tags: Array.isArray(raw.tags) ? raw.tags.filter((tag) => typeof tag === 'string') : [],
+    tags,
     blocked: raw.blocked === true,
     isSelf: raw.isSelf === true,
   };
@@ -62,7 +75,10 @@ export function contactMetaErrorText(error: unknown, fallbackKey: MessageKey): s
     case 'CHAT_NO_API':
     case 'CHAT_NOT_OPEN':
       return t('contacts.errNotConnected');
+    case 'UNAUTHORIZED':
+      return t('contacts.errUnauthorized');
     case 'CHAT_INVALID_INPUT':
+    case 'INVALID_REQUEST':
       return t('contacts.errInvalidInput');
     default:
       return t(fallbackKey);
@@ -79,6 +95,8 @@ export class ConnectContactsState {
   lastError = $state<string | null>(null);
 
   readonly #deps: ConnectContactsDeps;
+  /** 加载时序序号：每次 load 自增；只有仍是当前序号的响应才允许写状态。 */
+  #loadSeq = 0;
 
   constructor(deps?: ConnectContactsDeps) {
     this.#deps = deps ?? defaultConnectContactsDeps();
@@ -92,11 +110,36 @@ export class ConnectContactsState {
     return this.contacts.find((contact) => contact.userId === userId) ?? null;
   }
 
+  /** 当前登录用户 userId（自保兜底；未知时 null）。 */
+  get selfUserId(): string | null {
+    return this.#deps.selfUserId?.() ?? connectIm.selfUserId;
+  }
+
+  /** 该条目是否是当前登录用户自己（isSelf 标记，或 userId 与服务端登录用户一致）。 */
+  isSelfContact(contact: ImContact): boolean {
+    if (contact.isSelf) return true;
+    const selfId = this.selfUserId;
+    return selfId !== null && contact.userId === selfId;
+  }
+
   /** 当前是否允许对该联系人发起动作（自己 / 列表外 / 已有动作在途都不允许）。 */
   canAct(userId: string): boolean {
     if (this.pending[userId] !== undefined && this.pending[userId] !== null) return false;
     const contact = this.contactOf(userId);
-    return contact !== null && !contact.isSelf;
+    return contact !== null && !this.isSelfContact(contact);
+  }
+
+  /**
+   * 写操作成功后让在途 load 作废：更早发出的 GET 晚回来不能覆盖刚写入的结果
+   * （已删联系人复活 / 备注回退）。非静默 load 被作废时落回就绪态（写操作成功
+   * 说明列表此前已就绪）。
+   */
+  #invalidateInflightLoad(): void {
+    this.#loadSeq += 1;
+    if (this.status === 'loading') {
+      this.status = 'ready';
+      this.error = null;
+    }
   }
 
   isPending(userId: string, action?: ConnectContactAction): boolean {
@@ -126,6 +169,7 @@ export class ConnectContactsState {
    */
   async load(options: { silent?: boolean } = {}): Promise<void> {
     const api = this.#deps.api();
+    const seq = ++this.#loadSeq;
     if (api === null || typeof api.listImContacts !== 'function') {
       this.status = 'unavailable';
       this.contacts = [];
@@ -138,6 +182,8 @@ export class ConnectContactsState {
     }
     try {
       const outcome = await this.#deps.prepare();
+      // 过期响应（更新的 load 或写操作已经发生）一律丢弃，不覆盖当前状态。
+      if (seq !== this.#loadSeq) return;
       if (outcome === 'unauthenticated') {
         this.status = 'unauthenticated';
         this.contacts = [];
@@ -149,13 +195,20 @@ export class ConnectContactsState {
         return;
       }
       const result = await api.listImContacts();
+      if (seq !== this.#loadSeq) return;
       this.contacts = normalizeContacts(result);
       this.status = 'ready';
       this.error = null;
     } catch (error) {
+      if (seq !== this.#loadSeq) return;
       const info = parseChatError(error);
-      if (info.code === 'CHAT_NOT_OPEN' || info.code === 'CHAT_NO_API') {
+      if (info.code === 'CHAT_NOT_OPEN' || info.code === 'UNAUTHORIZED' || info.status === 401) {
         this.status = 'unauthenticated';
+        this.contacts = [];
+        return;
+      }
+      if (info.code === 'CHAT_NO_API') {
+        this.status = 'unavailable';
         this.contacts = [];
         return;
       }
@@ -183,6 +236,7 @@ export class ConnectContactsState {
         remark: patch.remark,
         tags: patch.tags,
       });
+      this.#invalidateInflightLoad();
       this.#replaceContact(updated);
       return true;
     } catch (error) {
@@ -202,6 +256,7 @@ export class ConnectContactsState {
     this.lastError = null;
     try {
       await api.deleteImContact({ userId });
+      this.#invalidateInflightLoad();
       this.contacts = this.contacts.filter((contact) => contact.userId !== userId);
       return true;
     } catch (error) {
@@ -221,6 +276,7 @@ export class ConnectContactsState {
     this.lastError = null;
     try {
       const updated = await api.blockImContact({ userId });
+      this.#invalidateInflightLoad();
       this.#replaceContact({ ...(this.contactOf(userId) ?? updated), ...updated, blocked: true });
       return true;
     } catch (error) {
@@ -240,6 +296,7 @@ export class ConnectContactsState {
     this.lastError = null;
     try {
       const updated = await api.unblockImContact({ userId });
+      this.#invalidateInflightLoad();
       this.#replaceContact({ ...(this.contactOf(userId) ?? updated), ...updated, blocked: false });
       return true;
     } catch (error) {
@@ -273,6 +330,7 @@ function waitForConnectImReady(timeoutMs = 5000): Promise<void> {
 export function defaultConnectContactsDeps(): ConnectContactsDeps {
   return {
     api: () => getPlatformChatApi(),
+    selfUserId: () => connectIm.selfUserId,
     prepare: async () => {
       const api = getPlatformChatApi();
       if (api === null || typeof api.listImContacts !== 'function') return 'unavailable';

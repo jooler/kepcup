@@ -13,12 +13,11 @@
   } from '$lib/components/ui/dialog';
   import { connectContacts } from './connect-contacts.svelte';
   import {
-    CONTACT_REMARK_MAX_LENGTH,
     contactDisplayName,
     contactMetaDraftOf,
     formatContactTagsInput,
-    normalizeContactRemarkInput,
-    parseContactTagsInput,
+    parseContactRemarkInput,
+    resolveContactTagsDraft,
   } from './contact-edit';
 
   /**
@@ -42,7 +41,8 @@
     onSelfMessage?: () => void;
   } = $props();
 
-  const isSelf = $derived(contact.isSelf === true);
+  // isSelf 标记缺失时按登录用户 userId 兜底（不给自己的条目开备注 / 删除 / 拉黑入口）。
+  const isSelf = $derived(connectContacts.isSelfContact(contact));
   const shownName = $derived(contactDisplayName(contact) || contact.userId);
   const remarkShown = $derived(contact.remark.trim());
   const realName = $derived(
@@ -52,6 +52,9 @@
   let remarkDraft = $state('');
   let tagsDraft = $state('');
   let draftContactId: string | null = null;
+  /** 草稿基线：标签文本没改就保留服务端原标签（可能含逗号），见 resolveContactTagsDraft。 */
+  let tagsBaselineDraft = $state('');
+  let tagsBaseline: string[] = [];
 
   // 切换联系人时（或首次）重置草稿；同一联系人的远端更新不覆盖正在编辑的草稿。
   $effect(() => {
@@ -61,7 +64,16 @@
     const draft = contactMetaDraftOf(contact);
     remarkDraft = draft.remark;
     tagsDraft = draft.tags;
+    tagsBaselineDraft = draft.tags;
+    tagsBaseline = [...contact.tags];
   });
+
+  function resetDraftBaseline(nextRemark: string, nextTags: readonly string[]): void {
+    remarkDraft = nextRemark;
+    tagsDraft = formatContactTagsInput(nextTags);
+    tagsBaselineDraft = tagsDraft;
+    tagsBaseline = [...nextTags];
+  }
 
   type ConfirmAction = 'delete' | 'block' | 'unblock';
   let confirmAction = $state<ConfirmAction | null>(null);
@@ -80,7 +92,12 @@
 
   async function saveMeta(): Promise<void> {
     if (isSelf || busy) return;
-    const parsed = parseContactTagsInput(tagsDraft);
+    const remark = parseContactRemarkInput(remarkDraft);
+    if (remark.error === 'tooLong') {
+      toast.error(t('contacts.remarkTooLong'));
+      return;
+    }
+    const parsed = resolveContactTagsDraft(tagsDraft, tagsBaselineDraft, tagsBaseline);
     if (parsed.error === 'tooLong') {
       toast.error(t('contacts.tagsTooLong'));
       return;
@@ -90,7 +107,7 @@
       return;
     }
     const ok = await connectContacts.saveMeta(contact.userId, {
-      remark: normalizeContactRemarkInput(remarkDraft),
+      remark: remark.remark,
       tags: parsed.tags,
     });
     if (!ok) {
@@ -98,10 +115,7 @@
       return;
     }
     const updated = connectContacts.contactOf(contact.userId);
-    if (updated !== null) {
-      remarkDraft = updated.remark;
-      tagsDraft = formatContactTagsInput(updated.tags);
-    }
+    if (updated !== null) resetDraftBaseline(updated.remark, updated.tags);
     toast.success(t('contacts.saved'));
   }
 
@@ -241,8 +255,8 @@
         <input
           class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
           type="text"
-          maxlength={CONTACT_REMARK_MAX_LENGTH}
           placeholder={t('contacts.remarkPlaceholder')}
+          disabled={busy}
           bind:value={remarkDraft}
           data-testid="contact-edit-remark-input"
         />
@@ -253,6 +267,7 @@
           class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
           type="text"
           placeholder={t('contacts.tagsPlaceholder')}
+          disabled={busy}
           bind:value={tagsDraft}
           data-testid="contact-edit-tags-input"
         />

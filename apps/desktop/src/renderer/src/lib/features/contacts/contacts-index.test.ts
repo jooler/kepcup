@@ -82,6 +82,22 @@ describe('contacts-index：字母索引规则（手机通讯录）', () => {
     expect(withHash.find((entry) => entry.letter === 'M')?.disabled).toBe(false);
   });
 
+  it('分组内同名条目按 idOf 兜底排序（无 idOf 时保持原顺序）', () => {
+    const items = [
+      { id: 'c', name: '张三' },
+      { id: 'a', name: '张三' },
+      { id: 'b', name: '张三' },
+    ];
+    const withId = groupContactsByLetter(
+      items,
+      (item) => item.name,
+      (item) => item.id,
+    );
+    expect(withId[0]!.items.map((item) => item.id)).toEqual(['a', 'b', 'c']);
+    const withoutId = groupContactsByLetter(items, (item) => item.name);
+    expect(withoutId[0]!.items.map((item) => item.id)).toEqual(['c', 'a', 'b']);
+  });
+
   it('空列表：分组为空、导航字母全部禁用', () => {
     const groups = groupContactsByLetter([], (item: { name: string }) => item.name);
     expect(groups).toEqual([]);
