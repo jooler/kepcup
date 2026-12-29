@@ -799,6 +799,27 @@ export class ChatStore {
     return rows.map(rowToMember);
   }
 
+  /**
+   * 本地标记本人已退出 / 被移出群聊（与 `conversation.member_changed` 事件同语义）：
+   * 成员状态置 `left`、会话状态置 `left`（从会话列表隐藏，避免点开后再发送报 403）。
+   */
+  markConversationLeft(conversationId: string, userId: string = this.#paths.accountId): void {
+    const db = this.#requireDb();
+    this.transaction(() => {
+      db.prepare('update members set status = ? where conversation_id = ? and user_id = ?').run(
+        'left',
+        conversationId,
+        userId,
+      );
+      if (userId === this.#paths.accountId) {
+        db.prepare(
+          'update conversations set status = ?, updated_at = ? where conversation_id = ?',
+        ).run('left', this.#now(), conversationId);
+      }
+    });
+    this.#afterWrite();
+  }
+
   #ensureConversationPlaceholder(conversationId: string, timestamp = this.#now()): void {
     const db = this.#requireDb();
     db.prepare(

@@ -1,12 +1,15 @@
 <script lang="ts">
+  import type { ImUserSummary } from '@kepcup/chat-store';
   import { onDestroy, onMount } from 'svelte';
-  import { Plus, RefreshCw, Trash2, Users } from '@lucide/svelte';
+  import { Check, Plus, RefreshCw, Trash2, Users, X } from '@lucide/svelte';
   import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
   import { shell } from '$lib/stores/shell.svelte';
   import { connectIm } from './connect-im.svelte';
   import ConnectChatWindow from './ConnectChatWindow.svelte';
+  import ConnectUserSearch from './ConnectUserSearch.svelte';
+  import { mergeSelectedUserIds, removeSelectedUser, toggleSelectedUser } from './connect-im-users';
   import {
     conversationTitle,
     formatClock,
@@ -47,42 +50,61 @@
 
   type NewMode = 'direct' | 'group' | null;
   let newMode = $state<NewMode>(null);
+  let directUser = $state<ImUserSummary | null>(null);
   let directUserId = $state('');
+  let directManualOpen = $state(false);
   let groupTitle = $state('');
+  let groupSelected = $state<ImUserSummary[]>([]);
   let groupMembers = $state('');
+  let groupManualOpen = $state(false);
   let creating = $state(false);
   let confirmClear = $state(false);
   let clearing = $state(false);
 
+  function resetNewForm(): void {
+    directUser = null;
+    directUserId = '';
+    directManualOpen = false;
+    groupTitle = '';
+    groupSelected = [];
+    groupMembers = '';
+    groupManualOpen = false;
+  }
+
   function openNew(mode: Exclude<NewMode, null>): void {
     newMode = newMode === mode ? null : mode;
-    if (mode === 'direct') {
-      groupTitle = '';
-      groupMembers = '';
-    } else {
-      directUserId = '';
-    }
+    resetNewForm();
   }
 
   function closeNew(): void {
     newMode = null;
-    directUserId = '';
-    groupTitle = '';
-    groupMembers = '';
+    resetNewForm();
   }
+
+  function pickDirectUser(user: ImUserSummary): void {
+    directUser = user;
+    directUserId = '';
+  }
+
+  function toggleGroupUser(user: ImUserSummary): void {
+    groupSelected = toggleSelectedUser(groupSelected, user);
+  }
+
+  function removeGroupUser(userId: string): void {
+    groupSelected = removeSelectedUser(groupSelected, userId);
+  }
+
+  const directTargetId = $derived(directUser?.userId ?? directUserId.trim());
+  const groupMemberIds = $derived(mergeSelectedUserIds(groupSelected, groupMembers));
 
   async function submitNew(): Promise<void> {
     if (creating || newMode === null) return;
     creating = true;
     try {
       if (newMode === 'direct') {
-        await connectIm.createDirect(directUserId);
+        await connectIm.createDirect(directTargetId);
       } else {
-        const ids = groupMembers
-          .split(/[\s,，;；]+/)
-          .map((item) => item.trim())
-          .filter((item) => item !== '');
-        await connectIm.createGroup(groupTitle, ids);
+        await connectIm.createGroup(groupTitle, groupMemberIds);
       }
       closeNew();
     } catch (error) {
@@ -224,16 +246,57 @@
           data-mode={newMode}
         >
           {#if newMode === 'direct'}
-            <label class="block space-y-1 text-xs">
-              <span class="text-muted-foreground">{t('connectIm.targetUserIdLabel')}</span>
-              <input
-                class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring"
-                placeholder={t('connectIm.targetUserIdPlaceholder')}
-                bind:value={directUserId}
-                spellcheck="false"
-                data-testid="connect-im-direct-user-id"
+            <div class="space-y-1 text-xs">
+              <span class="text-muted-foreground">{t('connectIm.findUserLabel')}</span>
+              <ConnectUserSearch
+                multiple={false}
+                selected={directUser === null ? [] : [directUser]}
+                onselect={pickDirectUser}
+                testidPrefix="connect-im-direct-user-search"
               />
-            </label>
+            </div>
+            {#if directUser !== null}
+              <div
+                class="flex items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5 text-xs"
+                data-testid="connect-im-direct-selected"
+              >
+                <Check class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                <span class="min-w-0 flex-1 truncate font-medium">{directUser.displayName}</span>
+                {#if directUser.phoneMasked}
+                  <span class="shrink-0 text-[10px] text-muted-foreground">
+                    {directUser.phoneMasked}
+                  </span>
+                {/if}
+                <button
+                  type="button"
+                  class="shrink-0 rounded p-0.5 hover:bg-accent"
+                  aria-label={t('connectIm.removeSelectedUser', { name: directUser.displayName })}
+                  onclick={() => (directUser = null)}
+                >
+                  <X class="size-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            {/if}
+            <button
+              type="button"
+              class="text-[11px] text-muted-foreground underline-offset-2 hover:underline"
+              onclick={() => (directManualOpen = !directManualOpen)}
+              data-testid="connect-im-direct-manual-toggle"
+            >
+              {t('connectIm.manualUserIdToggle')}
+            </button>
+            {#if directManualOpen}
+              <label class="block space-y-1 text-xs">
+                <span class="text-muted-foreground">{t('connectIm.targetUserIdLabel')}</span>
+                <input
+                  class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring"
+                  placeholder={t('connectIm.targetUserIdPlaceholder')}
+                  bind:value={directUserId}
+                  spellcheck="false"
+                  data-testid="connect-im-direct-user-id"
+                />
+              </label>
+            {/if}
           {:else}
             <label class="block space-y-1 text-xs">
               <span class="text-muted-foreground">{t('connectIm.groupTitleLabel')}</span>
@@ -243,14 +306,55 @@
                 data-testid="connect-im-group-title"
               />
             </label>
-            <label class="block space-y-1 text-xs">
-              <span class="text-muted-foreground">{t('connectIm.groupMembersLabel')}</span>
-              <textarea
-                class="min-h-14 w-full resize-none rounded-md border border-input bg-background px-2 py-1.5 text-xs outline-none focus-visible:border-ring"
-                bind:value={groupMembers}
-                spellcheck="false"
-                data-testid="connect-im-group-members"></textarea>
-            </label>
+            <div class="space-y-1 text-xs">
+              <span class="text-muted-foreground">{t('connectIm.groupMembersSearchLabel')}</span>
+              <ConnectUserSearch
+                multiple
+                selected={groupSelected}
+                onselect={toggleGroupUser}
+                testidPrefix="connect-im-group-member-search"
+              />
+            </div>
+            {#if groupSelected.length > 0}
+              <div class="flex flex-wrap gap-1" data-testid="connect-im-group-selected">
+                {#each groupSelected as user (user.userId)}
+                  <span
+                    class="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px]"
+                    data-testid="connect-im-group-selected-item"
+                    data-user-id={user.userId}
+                  >
+                    {user.displayName}
+                    <button
+                      type="button"
+                      class="rounded-full p-0.5 hover:bg-accent"
+                      aria-label={t('connectIm.removeSelectedUser', { name: user.displayName })}
+                      onclick={() => removeGroupUser(user.userId)}
+                      data-testid="connect-im-group-selected-remove"
+                    >
+                      <X class="size-3" aria-hidden="true" />
+                    </button>
+                  </span>
+                {/each}
+              </div>
+            {/if}
+            <button
+              type="button"
+              class="text-[11px] text-muted-foreground underline-offset-2 hover:underline"
+              onclick={() => (groupManualOpen = !groupManualOpen)}
+              data-testid="connect-im-group-manual-toggle"
+            >
+              {t('connectIm.manualUserIdToggle')}
+            </button>
+            {#if groupManualOpen}
+              <label class="block space-y-1 text-xs">
+                <span class="text-muted-foreground">{t('connectIm.groupMembersLabel')}</span>
+                <textarea
+                  class="min-h-14 w-full resize-none rounded-md border border-input bg-background px-2 py-1.5 text-xs outline-none focus-visible:border-ring"
+                  bind:value={groupMembers}
+                  spellcheck="false"
+                  data-testid="connect-im-group-members"></textarea>
+              </label>
+            {/if}
           {/if}
           <div class="flex items-center justify-end gap-1.5">
             <Button size="xs" type="button" variant="ghost" onclick={closeNew}>
@@ -260,7 +364,7 @@
               size="xs"
               type="submit"
               disabled={creating ||
-                (newMode === 'direct' ? directUserId.trim() === '' : groupTitle.trim() === '')}
+                (newMode === 'direct' ? directTargetId === '' : groupTitle.trim() === '')}
               data-testid="connect-im-create-submit"
             >
               {t('connectIm.create')}

@@ -12,10 +12,26 @@ const attachment = read('ConnectAttachment.svelte');
 const state = read('connect-im.svelte.ts');
 const voiceMessage = read('ConnectVoiceMessage.svelte');
 const media = read('connect-im-media.ts');
+const userSearch = read('ConnectUserSearch.svelte');
+const userSearchState = read('connect-im-user-search.svelte.ts');
+const users = read('connect-im-users.ts');
+const groupPanel = read('ConnectGroupPanel.svelte');
 
 describe('Connect IM UI（静态守卫）', () => {
   it('全部经 platform.chat.* 访问仓储，不直连 SQLite / Connect API', () => {
-    for (const source of [state, view, chatWindow, messageItem, attachment, voiceMessage, media]) {
+    for (const source of [
+      state,
+      view,
+      chatWindow,
+      messageItem,
+      attachment,
+      voiceMessage,
+      media,
+      userSearch,
+      userSearchState,
+      users,
+      groupPanel,
+    ]) {
       expect(source).not.toMatch(/better-sqlite3|fetch\(|new WebSocket/);
     }
     expect(state).toContain('getPlatformChatApi');
@@ -57,6 +73,14 @@ describe('Connect IM UI（静态守卫）', () => {
       'connect-im-clear-local',
       'connect-im-clear-confirm',
       'connect-im-go-settings',
+      'connect-im-new-form',
+      'connect-im-direct-manual-toggle',
+      'connect-im-direct-user-id',
+      'connect-im-group-title',
+      'connect-im-group-selected',
+      'connect-im-group-manual-toggle',
+      'connect-im-group-members',
+      'connect-im-create-submit',
     ]) {
       expect(view, id).toContain(`data-testid="${id}"`);
     }
@@ -82,9 +106,44 @@ describe('Connect IM UI（静态守卫）', () => {
       'connect-im-recording-bar',
       'connect-im-recording-cancel',
       'connect-im-recording-stop',
+      'connect-im-group-manage-button',
     ]) {
       expect(chatWindow, id).toContain(`data-testid="${id}"`);
     }
+    for (const suffix of [
+      '-input',
+      '-hint',
+      '-searching',
+      '-error',
+      '-retry',
+      '-empty',
+      '-results',
+      '-item',
+      '-load-more',
+    ]) {
+      expect(userSearch, suffix).toContain('${testidPrefix}' + suffix);
+    }
+    for (const id of [
+      'connect-im-group-panel',
+      'connect-im-group-close',
+      'connect-im-group-info-title',
+      'connect-im-group-info-announcement',
+      'connect-im-group-info-save',
+      'connect-im-group-members',
+      'connect-im-group-member',
+      'connect-im-group-member-role',
+      'connect-im-group-member-role-toggle',
+      'connect-im-group-member-transfer',
+      'connect-im-group-member-remove',
+      'connect-im-group-invite-submit',
+      'connect-im-group-confirm',
+      'connect-im-group-confirm-cancel',
+      'connect-im-group-confirm-submit',
+      'connect-im-group-leave',
+    ]) {
+      expect(groupPanel, id).toContain(`data-testid="${id}"`);
+    }
+    expect(groupPanel).toContain('testidPrefix="connect-im-group-invite-search"');
     for (const id of [
       'connect-im-message',
       'connect-im-system-message',
@@ -132,6 +191,35 @@ describe('Connect IM UI（静态守卫）', () => {
     }
   });
 
+  it('阶段 C：用户搜索开聊与群管理 UI 接线齐全', () => {
+    expect(state).toContain('searchImUsers');
+    expect(state).toContain('getImUserProfile');
+    expect(state).toContain('updateConversation');
+    expect(state).toContain('addConversationMembers');
+    expect(state).toContain('removeConversationMember');
+    expect(state).toContain('updateConversationMemberRole');
+    expect(state).toContain('leaveConversation');
+    expect(view).toContain('ConnectUserSearch');
+    expect(view).toContain('mergeSelectedUserIds');
+    expect(view).toContain('toggleSelectedUser');
+    expect(view).toContain('connect-im-direct-user-search');
+    expect(view).toContain('connect-im-group-member-search');
+    expect(userSearch).toContain('UserSearchController');
+    expect(userSearch).toContain('connectIm.searchUsers');
+    expect(userSearch).toContain('controller.loadMore');
+    expect(userSearch).toContain('controller.retry');
+    expect(userSearchState).toContain('USER_SEARCH_DEBOUNCE_MS');
+    expect(chatWindow).toContain('ConnectGroupPanel');
+    expect(chatWindow).toContain('connect-im-group-manage-button');
+    expect(groupPanel).toContain('groupPermissions');
+    expect(groupPanel).toContain('connectIm.updateGroupInfo');
+    expect(groupPanel).toContain('connectIm.addGroupMembers');
+    expect(groupPanel).toContain('connectIm.removeGroupMember');
+    expect(groupPanel).toContain('connectIm.setMemberRole');
+    expect(groupPanel).toContain('connectIm.transferGroupOwner');
+    expect(groupPanel).toContain('connectIm.leaveGroup');
+  });
+
   it('阶段 B 复审修复：媒体代理协议 URL、blob 语音与本轮 UI 修正的接线守卫', () => {
     expect(state).toContain('isSupportedAttachmentFile');
     expect(state).toContain('readLocalMediaBlobUrl');
@@ -153,7 +241,16 @@ describe('Connect IM UI（静态守卫）', () => {
 
   it('组件用到的文案 key 在 zh-CN / en-US 都存在', () => {
     const keys = new Set<string>();
-    for (const source of [view, chatWindow, messageItem, attachment, state, voiceMessage]) {
+    for (const source of [
+      view,
+      chatWindow,
+      messageItem,
+      attachment,
+      state,
+      voiceMessage,
+      userSearch,
+      groupPanel,
+    ]) {
       for (const match of source.matchAll(/\bt\('([^']+)'/g)) {
         if (match[1] !== undefined) keys.add(match[1]);
       }

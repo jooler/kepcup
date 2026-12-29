@@ -5,6 +5,7 @@
     Mic,
     Paperclip,
     SendHorizontal,
+    Settings2,
     Smile,
     WifiOff,
   } from '@lucide/svelte';
@@ -17,6 +18,7 @@
   import { sensors } from '$lib/sensors/sensors.svelte';
   import { SensorDisabledError } from '$lib/sensors/types';
   import { connectIm } from './connect-im.svelte';
+  import ConnectGroupPanel from './ConnectGroupPanel.svelte';
   import ConnectMessageItem from './ConnectMessageItem.svelte';
   import { conversationTitle } from './connect-im-format';
   import { BASIC_EMOJIS, MAX_VOICE_BYTES, insertTextAtCursor } from './connect-im-media';
@@ -50,6 +52,7 @@
   let lastScrollKey = '';
 
   let emojiOpen = $state(false);
+  let groupPanelOpen = $state(false);
 
   type RecordingMode = 'input' | 'message';
   let recordingMode = $state<RecordingMode | null>(null);
@@ -76,11 +79,12 @@
     }
   });
 
-  // 切换会话时取消进行中的录音，避免录到别的会话里。
+  // 切换会话时取消进行中的录音、关闭群管理面板，避免把操作带到别的会话。
   $effect(() => {
     const id = connectIm.selectedConversationId;
     if (id !== lastConversationId) {
       lastConversationId = id;
+      groupPanelOpen = false;
       if (recordingMode !== null) cancelRecording();
     }
   });
@@ -309,7 +313,7 @@
 </script>
 
 <section
-  class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
+  class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
   data-testid="connect-im-chat"
 >
   {#if conversation === null}
@@ -337,18 +341,33 @@
           >
         {/if}
       </div>
-      <span
-        class={[
-          'shrink-0 rounded-full border px-2 py-0.5 text-[11px]',
-          connectIm.realtimeStatus === 'connected'
-            ? 'border-primary/30 text-primary'
-            : 'text-muted-foreground',
-        ]}
-        data-testid="connect-im-realtime-status"
-        data-status={connectIm.realtimeStatus}
-      >
-        {realtimeLabel}
-      </span>
+      <div class="flex shrink-0 items-center gap-1.5">
+        {#if conversation.type === 'group' && conversation.status === 'active'}
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label={t('connectIm.groupManage')}
+            title={t('connectIm.groupManage')}
+            aria-expanded={groupPanelOpen}
+            onclick={() => (groupPanelOpen = !groupPanelOpen)}
+            data-testid="connect-im-group-manage-button"
+          >
+            <Settings2 class="size-4" aria-hidden="true" />
+          </Button>
+        {/if}
+        <span
+          class={[
+            'shrink-0 rounded-full border px-2 py-0.5 text-[11px]',
+            connectIm.realtimeStatus === 'connected'
+              ? 'border-primary/30 text-primary'
+              : 'text-muted-foreground',
+          ]}
+          data-testid="connect-im-realtime-status"
+          data-status={connectIm.realtimeStatus}
+        >
+          {realtimeLabel}
+        </span>
+      </div>
     </header>
 
     {#if !connectIm.online}
@@ -600,5 +619,14 @@
         </Button>
       </div>
     </footer>
+
+    {#if groupPanelOpen && conversation.type === 'group'}
+      <ConnectGroupPanel
+        {conversation}
+        {members}
+        selfUserId={connectIm.selfUserId}
+        onclose={() => (groupPanelOpen = false)}
+      />
+    {/if}
   {/if}
 </section>

@@ -585,6 +585,26 @@ export class ConnectClient {
     });
   }
 
+  /** 按昵称（子串）或手机号（E.164 精确 / 至少 4 位后缀）搜索可开聊用户（公开资料 + 脱敏手机号）。 */
+  searchImUsers(
+    query: { q: string; limit?: number; cursor?: string },
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'ImUserSearchResponse'>> {
+    return this.request('GET', `${CONNECT_API_PREFIX}/im/users/search`, {
+      auth: 'bearer',
+      query,
+      signal,
+    });
+  }
+
+  /** 查看用户公开名片（精确 userId）。 */
+  getImUserProfile(userId: string, signal?: AbortSignal): Promise<ConnectSchema<'ImUserSummary'>> {
+    return this.request('GET', `${CONNECT_API_PREFIX}/im/users/${encodeSegment(userId)}`, {
+      auth: 'bearer',
+      signal,
+    });
+  }
+
   createReport(
     body: ConnectSchema<'CreateReportRequest'>,
     signal?: AbortSignal,

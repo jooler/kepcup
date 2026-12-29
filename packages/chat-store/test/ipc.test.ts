@@ -5,6 +5,7 @@ import {
   MemoryChatKeyStore,
   chatAccountPaths,
   type IpcRegistrar,
+  type ServerConversationMember,
 } from '../src/index.js';
 import { FakeChatApi } from './fake-api.js';
 import {
@@ -279,6 +280,218 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
         () => invoke('platform:chat:readAttachment', { attachmentId: 'missing' }),
         'CHAT_ATTACHMENT_NOT_FOUND',
       );
+    } finally {
+      await host.close();
+      cleanup();
+    }
+  });
+
+  it('searches users and manages group info / members / roles / leave via IPC', async () => {
+    const { host, api, invoke, setCurrentAccount, cleanup } = setupHost();
+    try {
+      setCurrentAccount('u-self');
+      await invoke('platform:chat:open', { accountId: 'u-self' });
+
+      // 1) 用户搜索与公开名片
+      api.searchImUsersImpl = async (query) => ({
+        items: [
+          {
+            userId: 'u-peer',
+            displayName: `命中:${query.q}`,
+            avatarUrl: null,
+            phoneMasked: '+86 138****1234',
+          },
+        ],
+        nextCursor: 'cursor-2',
+      });
+      const search = await invoke('platform:chat:searchImUsers', {
+        q: '张',
+        limit: 10,
+        cursor: 'c1',
+      });
+      expect(search).toEqual({
+        items: [
+          {
+            userId: 'u-peer',
+            displayName: '命中:张',
+            avatarUrl: null,
+            phoneMasked: '+86 138****1234',
+          },
+        ],
+        nextCursor: 'cursor-2',
+      });
+      expect(api.calls.searchImUsers).toEqual([{ q: '张', limit: 10, cursor: 'c1' }]);
+      await expectIpcCode(
+        () => invoke('platform:chat:searchImUsers', { q: '' }),
+        'CHAT_INVALID_INPUT',
+      );
+      api.getImUserProfileImpl = async (userId) => ({
+        userId,
+        displayName: '李四',
+        avatarUrl: null,
+      });
+      expect(await invoke('platform:chat:getImUserProfile', { userId: 'u-peer' })).toEqual({
+        user: { userId: 'u-peer', displayName: '李四', avatarUrl: null },
+      });
+
+      // 2) 群聊信息与成员管理
+      let members: ServerConversationMember[] = [
+        {
+          userId: 'u-self',
+          displayName: '我',
+          avatarUrl: null,
+          role: 'owner',
+          lastReadSeq: 0,
+          joinedAt: FIXED_ISO,
+        },
+        {
+          userId: 'u-2',
+          displayName: '乙',
+          avatarUrl: null,
+          role: 'member',
+          lastReadSeq: 0,
+          joinedAt: FIXED_ISO,
+        },
+      ];
+      let title = '测试群';
+      let announcement: string | null = null;
+      let ownerUserId = 'u-self';
+      let status = 'active';
+      const snapshot = () =>
+        serverConversation('conv-group', {
+          type: 'group',
+          title,
+          announcement,
+          ownerUserId,
+          status,
+          memberCount: members.length,
+          members,
+        });
+      api.getConversationImpl = async () => snapshot();
+      api.createConversationImpl = async () => ({ created: true, conversation: snapshot() });
+      await invoke('platform:chat:createConversation', {
+        type: 'group',
+        title: '测试群',
+        memberUserIds: ['u-2'],
+      });
+      await invoke('platform:chat:refreshConversation', { conversationId: 'conv-group' });
+
+      api.updateConversationImpl = async (_id, body) => {
+        if (body.title !== undefined) title = body.title;
+        if (body.announcement !== undefined) announcement = body.announcement;
+        return snapshot();
+      };
+      const updated = (await invoke('platform:chat:updateConversation', {
+        conversationId: 'conv-group',
+        title: '新群名',
+        announcement: '群公告',
+      })) as {
+        conversation: { title: string; announcement: string | null };
+        members: unknown[];
+      };
+      expect(api.calls.updateConversation).toEqual([
+        { conversationId: 'conv-group', body: { title: '新群名', announcement: '群公告' } },
+      ]);
+      expect(updated.conversation.title).toBe('新群名');
+      expect(updated.conversation.announcement).toBe('群公告');
+      expect(updated.members).toHaveLength(2);
+      await expectIpcCode(
+        () => invoke('platform:chat:updateConversation', { conversationId: 'conv-group' }),
+        'CHAT_INVALID_INPUT',
+      );
+
+      api.addConversationMembersImpl = async (_id, body) => {
+        for (const userId of body.userIds) {
+          if (!members.some((member) => member.userId === userId)) {
+            members = [
+              ...members,
+              {
+                userId,
+                displayName: userId,
+                avatarUrl: null,
+                role: 'member',
+                lastReadSeq: 0,
+                joinedAt: FIXED_ISO,
+              },
+            ];
+          }
+        }
+        return snapshot();
+      };
+      const invited = (await invoke('platform:chat:addConversationMembers', {
+        conversationId: 'conv-group',
+        userIds: ['u-3'],
+      })) as { members: Array<{ userId: string }> };
+      expect(api.calls.addConversationMembers).toEqual([
+        { conversationId: 'conv-group', userIds: ['u-3'] },
+      ]);
+      // store.getMembers 按 joined_at asc, user_id asc 排序（快照成员 joined_at 相同，按 user_id 排）。
+      expect(invited.members.map((m) => m.userId)).toEqual(['u-2', 'u-3', 'u-self']);
+      await expectIpcCode(
+        () =>
+          invoke('platform:chat:addConversationMembers', {
+            conversationId: 'conv-group',
+            userIds: [],
+          }),
+        'CHAT_INVALID_INPUT',
+      );
+
+      api.updateConversationMemberRoleImpl = async (_id, userId, body) => {
+        members = members.map((member) =>
+          member.userId === userId
+            ? { ...member, role: body.role }
+            : body.role === 'owner' && member.role === 'owner'
+              ? { ...member, role: 'member' }
+              : member,
+        );
+        if (body.role === 'owner') ownerUserId = userId;
+        return snapshot();
+      };
+      const roleUpdated = (await invoke('platform:chat:updateConversationMemberRole', {
+        conversationId: 'conv-group',
+        userId: 'u-2',
+        role: 'admin',
+      })) as { members: Array<{ userId: string; role: string }> };
+      expect(api.calls.updateConversationMemberRole).toEqual([
+        { conversationId: 'conv-group', userId: 'u-2', role: 'admin' },
+      ]);
+      expect(roleUpdated.members.find((m) => m.userId === 'u-2')?.role).toBe('admin');
+      await expectIpcCode(
+        () =>
+          invoke('platform:chat:updateConversationMemberRole', {
+            conversationId: 'conv-group',
+            userId: 'u-2',
+            role: 'superuser',
+          }),
+        'CHAT_INVALID_INPUT',
+      );
+
+      api.removeConversationMemberImpl = async (_id, userId) => {
+        members = members.filter((member) => member.userId !== userId);
+      };
+      const afterRemove = (await invoke('platform:chat:removeConversationMember', {
+        conversationId: 'conv-group',
+        userId: 'u-3',
+      })) as { members: Array<{ userId: string }> };
+      expect(api.calls.removeConversationMember).toEqual([
+        { conversationId: 'conv-group', userId: 'u-3' },
+      ]);
+      expect(afterRemove.members.map((m) => m.userId)).toEqual(['u-2', 'u-self']);
+
+      // 3) 退出群聊：本地标记 left 并从会话列表隐藏
+      api.leaveConversationImpl = async () => {
+        status = 'dissolved';
+      };
+      expect(
+        await invoke('platform:chat:leaveConversation', { conversationId: 'conv-group' }),
+      ).toEqual({
+        ok: true,
+      });
+      expect(api.calls.leaveConversation).toEqual(['conv-group']);
+      const list = (await invoke('platform:chat:getConversations')) as {
+        conversations: Array<{ conversationId: string }>;
+      };
+      expect(list.conversations.find((c) => c.conversationId === 'conv-group')).toBeUndefined();
     } finally {
       await host.close();
       cleanup();

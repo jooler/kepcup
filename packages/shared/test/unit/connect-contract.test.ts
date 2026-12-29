@@ -415,6 +415,54 @@ describe('ConnectClient', () => {
     expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer admin-token');
   });
 
+  it('searches IM users with query params and bearer auth', async () => {
+    const payload = {
+      items: [
+        {
+          userId: '00000000-0000-0000-0000-000000000002',
+          displayName: '张三',
+          avatarUrl: null,
+          phoneMasked: '+86 138****1234',
+        },
+      ],
+      nextCursor: 'next-1',
+    };
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(payload));
+    const client = createConnectClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: () => 'user-token',
+    });
+    const res = await client.searchImUsers({ q: '张 三', limit: 10, cursor: 'cur/1' });
+    expect(res).toEqual(payload);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe(
+      'https://api.example.test/api/v1/im/users/search?q=%E5%BC%A0+%E4%B8%89&limit=10&cursor=cur%2F1',
+    );
+    expect(init?.method).toBe('GET');
+    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer user-token');
+  });
+
+  it('gets an IM user profile with encoded path segment and bearer auth', async () => {
+    const card = {
+      userId: '00000000-0000-0000-0000-000000000003',
+      displayName: '李四',
+      avatarUrl: 'https://cdn.example.test/a.png',
+    };
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(card));
+    const client = createConnectClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: () => 'user-token',
+    });
+    const res = await client.getImUserProfile('a/b c');
+    expect(res).toEqual(card);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('https://api.example.test/api/v1/im/users/a%2Fb%20c');
+    expect(init?.method).toBe('GET');
+    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer user-token');
+  });
+
   it('logs in via /admin/session without auth', async () => {
     const session = {
       token: 'admin-token',

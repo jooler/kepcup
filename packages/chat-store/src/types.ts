@@ -147,6 +147,27 @@ export interface CreateConversationResult {
   conversation: ServerConversation;
 }
 
+/** 用户公开资料（OpenAPI `ImUserSummary`）：不含手机号原文、邮箱、bio 等敏感字段。 */
+export interface ImUserSummary {
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+  phoneMasked?: string;
+}
+
+export interface ImUserSearchResult {
+  items: ImUserSummary[];
+  nextCursor: string | null;
+}
+
+export type ImGroupMemberRole = 'owner' | 'admin' | 'member';
+
+export interface UpdateConversationInput {
+  title?: string;
+  avatarUrl?: string;
+  announcement?: string;
+}
+
 export type SendableMessageType = 'text' | 'image' | 'video' | 'voice' | 'file';
 export type AttachmentMessageType = Exclude<SendableMessageType, 'text'>;
 
@@ -213,6 +234,33 @@ export interface ChatApi {
     body: { messageId: string; category: string; description?: string },
     signal?: AbortSignal,
   ): Promise<{ id: string; status: string }>;
+  searchImUsers?(
+    query: { q: string; limit?: number; cursor?: string },
+    signal?: AbortSignal,
+  ): Promise<ImUserSearchResult>;
+  getImUserProfile?(userId: string, signal?: AbortSignal): Promise<ImUserSummary>;
+  updateConversation?(
+    conversationId: string,
+    body: UpdateConversationInput,
+    signal?: AbortSignal,
+  ): Promise<ServerConversation>;
+  leaveConversation?(conversationId: string, signal?: AbortSignal): Promise<void>;
+  addConversationMembers?(
+    conversationId: string,
+    body: { userIds: string[] },
+    signal?: AbortSignal,
+  ): Promise<ServerConversation>;
+  removeConversationMember?(
+    conversationId: string,
+    userId: string,
+    signal?: AbortSignal,
+  ): Promise<void>;
+  updateConversationMemberRole?(
+    conversationId: string,
+    userId: string,
+    body: { role: ImGroupMemberRole },
+    signal?: AbortSignal,
+  ): Promise<ServerConversation>;
 }
 
 export type ConversationStatus = string;

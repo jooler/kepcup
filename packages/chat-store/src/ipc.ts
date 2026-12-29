@@ -2,7 +2,14 @@ import { ChatAccountManager, ChatStoreOpenRequiredError } from './account-manage
 import { asApiError, ChatStoreError, isChatStoreError } from './errors.js';
 import type { ChatStore, ChatStoreOptions } from './store.js';
 import { buildChatMediaUrl } from './media-url.js';
-import type { AttachmentVariant, ChatApi, CreateConversationInput } from './types.js';
+import type {
+  AttachmentVariant,
+  ChatApi,
+  CreateConversationInput,
+  ImUserSearchResult,
+  ImUserSummary,
+  ServerConversation,
+} from './types.js';
 import type { ChatKeyStore } from './key-store.js';
 
 /** ipcMain.handle 的最小结构面（桌面主进程注入）。 */
@@ -72,6 +79,18 @@ function optionalNumber(obj: Record<string, unknown>, key: string): number | und
 function requireNumber(obj: Record<string, unknown>, key: string): number {
   const value = optionalNumber(obj, key);
   if (value === undefined) throw invalidInput(`${key} 不能为空`);
+  return value;
+}
+
+function requireStringArray(obj: Record<string, unknown>, key: string): string[] {
+  const value = obj[key];
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    !value.every((item): item is string => typeof item === 'string' && item.trim() !== '')
+  ) {
+    throw invalidInput(`${key} 必须是非空字符串数组`);
+  }
   return value;
 }
 
@@ -181,6 +200,34 @@ export class ChatIpcHost {
     register(
       'platform:chat:createConversation',
       wrap((input) => this.createConversation(input)),
+    );
+    register(
+      'platform:chat:searchImUsers',
+      wrap((input) => this.searchImUsers(input)),
+    );
+    register(
+      'platform:chat:getImUserProfile',
+      wrap((input) => this.getImUserProfile(input)),
+    );
+    register(
+      'platform:chat:updateConversation',
+      wrap((input) => this.updateConversation(input)),
+    );
+    register(
+      'platform:chat:addConversationMembers',
+      wrap((input) => this.addConversationMembers(input)),
+    );
+    register(
+      'platform:chat:removeConversationMember',
+      wrap((input) => this.removeConversationMember(input)),
+    );
+    register(
+      'platform:chat:updateConversationMemberRole',
+      wrap((input) => this.updateConversationMemberRole(input)),
+    );
+    register(
+      'platform:chat:leaveConversation',
+      wrap((input) => this.leaveConversation(input)),
     );
     register(
       'platform:chat:getAttachment',
@@ -387,6 +434,137 @@ export class ChatIpcHost {
     store.upsertConversation(result.conversation);
     const stored = store.getConversation(result.conversation.id);
     return { created: result.created, conversation: stored ?? result.conversation };
+  }
+
+  async searchImUsers(input: unknown): Promise<ImUserSearchResult> {
+    const obj = expectObject(input);
+    const q = requireString(obj, 'q');
+    const limit = optionalNumber(obj, 'limit');
+    const cursor = expectString(obj, 'cursor', true);
+    const api = await this.#apiForCurrent();
+    if (api.searchImUsers === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持用户搜索');
+    }
+    const result = await api.searchImUsers({
+      q,
+      ...(limit === undefined ? {} : { limit }),
+      ...(cursor === null ? {} : { cursor }),
+    });
+    return { items: result.items, nextCursor: result.nextCursor };
+  }
+
+  async getImUserProfile(input: unknown): Promise<{ user: ImUserSummary }> {
+    const obj = expectObject(input);
+    const userId = requireString(obj, 'userId');
+    const api = await this.#apiForCurrent();
+    if (api.getImUserProfile === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持用户名片查询');
+    }
+    return { user: await api.getImUserProfile(userId) };
+  }
+
+  async #syncConversationAfterMutation(
+    api: ChatApi,
+    conversationId: string,
+    snapshot?: ServerConversation,
+  ): Promise<{ conversation: unknown; members: unknown[] }> {
+    const store = await this.#store();
+    if (snapshot !== undefined) store.upsertConversation(snapshot);
+    try {
+      const result = await store.refreshConversation(api, conversationId);
+      return { conversation: result.conversation, members: result.members };
+    } catch (error) {
+      // 变更已成功时，拉取详情失败不把整个操作报告为失败：返回已 upsert / 本地已有快照。
+      const conversation = store.getConversation(conversationId);
+      if (conversation === null) throw error;
+      return { conversation, members: store.getMembers(conversationId) };
+    }
+  }
+
+  async updateConversation(input: unknown): Promise<{ conversation: unknown; members: unknown[] }> {
+    const obj = expectObject(input);
+    const conversationId = requireString(obj, 'conversationId');
+    const title = expectString(obj, 'title', true);
+    const avatarUrl = expectString(obj, 'avatarUrl', true);
+    const announcement = expectString(obj, 'announcement', true);
+    if (title === null && avatarUrl === null && announcement === null) {
+      throw invalidInput('至少提供 title / avatarUrl / announcement 之一');
+    }
+    const api = await this.#apiForCurrent();
+    if (api.updateConversation === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持修改群聊信息');
+    }
+    const snapshot = await api.updateConversation(conversationId, {
+      ...(title === null ? {} : { title }),
+      ...(avatarUrl === null ? {} : { avatarUrl }),
+      ...(announcement === null ? {} : { announcement }),
+    });
+    return this.#syncConversationAfterMutation(api, conversationId, snapshot);
+  }
+
+  async addConversationMembers(
+    input: unknown,
+  ): Promise<{ conversation: unknown; members: unknown[] }> {
+    const obj = expectObject(input);
+    const conversationId = requireString(obj, 'conversationId');
+    const userIds = requireStringArray(obj, 'userIds');
+    const api = await this.#apiForCurrent();
+    if (api.addConversationMembers === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持邀请群成员');
+    }
+    const snapshot = await api.addConversationMembers(conversationId, { userIds });
+    return this.#syncConversationAfterMutation(api, conversationId, snapshot);
+  }
+
+  async removeConversationMember(
+    input: unknown,
+  ): Promise<{ conversation: unknown | null; members: unknown[] }> {
+    const obj = expectObject(input);
+    const conversationId = requireString(obj, 'conversationId');
+    const userId = requireString(obj, 'userId');
+    const api = await this.#apiForCurrent();
+    if (api.removeConversationMember === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持移除群成员');
+    }
+    const store = await this.#store();
+    await api.removeConversationMember(conversationId, userId);
+    if (userId === store.accountId) {
+      // 自己被移出 / 自行移除：本地标记 left，不再拉取详情（已非成员会被拒绝）。
+      store.markConversationLeft(conversationId, userId);
+      return { conversation: null, members: store.getMembers(conversationId) };
+    }
+    return this.#syncConversationAfterMutation(api, conversationId);
+  }
+
+  async updateConversationMemberRole(
+    input: unknown,
+  ): Promise<{ conversation: unknown; members: unknown[] }> {
+    const obj = expectObject(input);
+    const conversationId = requireString(obj, 'conversationId');
+    const userId = requireString(obj, 'userId');
+    const role = requireString(obj, 'role');
+    if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+      throw invalidInput('role 必须是 owner / admin / member');
+    }
+    const api = await this.#apiForCurrent();
+    if (api.updateConversationMemberRole === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持调整成员角色');
+    }
+    const snapshot = await api.updateConversationMemberRole(conversationId, userId, { role });
+    return this.#syncConversationAfterMutation(api, conversationId, snapshot);
+  }
+
+  async leaveConversation(input: unknown): Promise<{ ok: true }> {
+    const obj = expectObject(input);
+    const conversationId = requireString(obj, 'conversationId');
+    const api = await this.#apiForCurrent();
+    if (api.leaveConversation === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持退出群聊');
+    }
+    const store = await this.#store();
+    await api.leaveConversation(conversationId);
+    store.markConversationLeft(conversationId);
+    return { ok: true };
   }
 
   async getAttachment(input: unknown): Promise<{ attachment: unknown }> {

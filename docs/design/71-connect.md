@@ -1248,3 +1248,59 @@ type PresignOptions struct {
 - 本地缓存容量 LRU 已把原图与缩略图 / 预览图变体合并统计与淘汰（任一类别落盘后触发，不新增按时间自动清理）；
 - `kepcup-chat:` 协议处理器挂在默认 session，未按请求方 frame 区分：当前靠 `corsEnabled: false` + 渲染层 CSP（`connect-src` 不放行 `kepcup-chat:`）兜底，后续若有其它预览 origin 放开 CSP 需重新评估；
 - 真实 OSS 图片变体（OSS 处理）与视频首帧封面的端到端联调依赖真实 OSS 桶凭据（阶段 A 遗留同项）。
+
+### 11.16 阶段 C：服务端用户搜索 / 公开名片与群管理对齐（2026-12-29，apps/connect + 宿主契约）
+
+**范围**：为真人 1v1 开聊提供用户搜索与公开名片能力，并把群管理接口 / 契约说明与既有实现对齐；不改消息与附件管线。
+
+**提交**：`apps/connect` 私有仓 `693e3a8`（`internal/im/users.go`、`db/queries/im_users.sql`、`internal/httpapi/im_handlers.go`、`router.go`、`config.go`、`api/openapi.yaml` 等）；宿主仓 `de3a6e3c`（`packages/shared/src/connect/openapi.yaml` + `generated/openapi.ts`）。
+
+**用户搜索与名片**
+
+- `GET /api/v1/im/users/search?q=&limit=&cursor=`（`searchImUsers`，Bearer）：`q` trim 后 2–32 个 Unicode 码点；`limit` 1–50（默认 20）；键集分页（`(lower(display_name), id)` 不透明游标）。
+- 匹配规则：昵称不区分大小写子串；手机号支持 `+` 开头 E.164 精确匹配，或纯数字（允许空格 / 连字符 / 括号 / 点分隔）且数字 ≥ 4 位时按后缀匹配；只返回 active 用户、排除请求者本人；结果仅含公开字段 `{userId, displayName, avatarUrl, phoneMasked?}`（手机号脱敏）。
+- 限流：每用户每分钟 `KEPCUP_CONNECT_IM_SEARCH_RATE_PER_MINUTE`（默认 30）次，超限 429 `IM_RATE_LIMITED`。
+- `GET /api/v1/im/users/{userId}`（`getImUserProfile`）：精确 userId 公开名片，不存在 / 非 active / 已删除返回 404 `USER_NOT_FOUND`。
+- 联系人口径：**搜索即可开聊，不建好友关系模型**；1v1 仍用 `POST /api/v1/im/conversations {type:direct, targetUserId}` 的 `direct_key` 幂等创建。
+
+**群管理契约对齐（服务端已具备能力）**
+
+- 建群 / 成员 / 角色 / 退群端点保持不变：`POST/PATCH/DELETE /im/conversations/{id}`、`POST /members`、`DELETE /members/{userId}`、`PUT /members/{userId}/role`；成员列表随会话详情 `members[]` 返回（含 `displayName` / `avatarUrl` / `role`），无独立成员列表端点。
+- 权限语义：owner / admin 可改群名 / 头像 / 公告、邀请、移除成员（owner 不能移除自己需先转让，admin 只能移除普通成员）；仅 owner 可任命 / 撤销管理员、转让群主（原 owner 同事务降为 member）；owner 退群自动转给最早加入的 active 成员，无其他成员则会话 `dissolved`；1v1 不可退群。
+- 群头像本期仅 `PATCH` 的 `avatarUrl` 字符串（≤1024），无独立群头像上传端点（如后续需要另行新增）。
+
+**验证**：`apps/connect` 随提交新增 `im_users_integration_test.go`（搜索匹配 / 掩码 / 排除本人 / 游标分页 / 限流 / 名片 404 等）；宿主 `packages/shared` 的 `check:openapi` / `check:generated` 通过。
+
+### 11.17 阶段 C 桌面端：用户搜索开聊与群管理 UI（2026-12-29，宿主仓）
+
+**范围**：把阶段 C 服务端的用户搜索 / 名片接入桌面端，新建单聊与建群改为搜索选人，并补齐群聊管理面板；不动左栏混排与媒体渲染。
+
+**数据通道**
+
+- `packages/shared/src/connect/client.ts`：`ConnectClient` 新增 `searchImUsers(query)`、`getImUserProfile(userId)`（沿用箭头函数包装，避免浏览器 `Illegal invocation`）。
+- `packages/chat-store`：`ConnectImClientLike` / `ChatApi` 新增 `searchImUsers`、`getImUserProfile`、`updateConversation`、`leaveConversation`、`addConversationMembers`、`removeConversationMember`、`updateConversationMemberRole`（均带 401 重试包装）；`ChatStore.markConversationLeft` 在本人退群 / 被移出时本地标记成员与会话为 `left` 并从列表隐藏。
+- `ChatIpcHost` 新增 IPC：`platform:chat:searchImUsers`、`getImUserProfile`、`updateConversation`、`addConversationMembers`、`removeConversationMember`、`updateConversationMemberRole`、`leaveConversation`；变更成功后刷新会话详情（失败时回落本地快照），本人被移出 / 退群直接标记本地 `left` 不再拉详情；preload / `shim.d.ts` / `platform-chat.ts` 同步。
+
+**渲染层（`apps/desktop/src/renderer/src/lib/features/connect-im/`）**
+
+- `connect-im-users.ts`：搜索词 trim / 码点长度校验（2–32）、手动 UUID 解析与合并去重、多选切换 / 移除，以及 `groupPermissions` 群管理权限矩阵（owner / admin / member / 非群聊 / 非 active 成员）。
+- `connect-im-user-search.svelte.ts`：`UserSearchController` 状态机（idle / too-short / too-long / searching / results / empty / error），输入 300ms 防抖、代次号丢弃过期响应、`retry`、`loadMore` 去重追加、`dispose` 释放定时器与迟到结果。
+- `ConnectUserSearch.svelte`：可复用用户搜索选择器（单选 / 多选），展示昵称、头像占位、脱敏手机号与已选标记，支持错误重试、加载更多、排除已在群成员。
+- `ConnectImView.svelte`：新建单聊 / 建群改为搜索选人（单聊单选或手动 UUID 兜底；群聊多选 + 已选标签 + 手动 UUID 兜底，`memberUserIds` 去重合并）；保留原手动输入入口并折叠为「或直接输入用户 ID」。
+- `ConnectGroupPanel.svelte` + `ConnectChatWindow.svelte` 群聊头部「群聊管理」按钮（仅 active 群聊）：编辑群名（1–64 码点）/ 群公告（≤500 码点，owner / admin）、成员列表与角色徽标、设为 / 取消管理员、转让群主、移除成员、搜索邀请成员（排除已在群内）、确认条、退出群聊；切换会话自动关闭面板。
+- `connect-im.svelte.ts`：`searchUsers` / `getUserProfile` / `updateGroupInfo` / `addGroupMembers`（去重校验）/ `removeGroupMember`（移除自己走退群）/ `setMemberRole` / `transferGroupOwner` / `leaveGroup`，错误码映射中文提示（限流 / 未找到 / 非管理员 / 非群主 / 群满等）；变更后重载本地会话与当前消息并触发同步。
+- 文案：`zh-CN.ts` / `en-US.ts` 补齐用户搜索、选择器状态、群管理、角色与确认提示等 key。
+
+**验证**
+
+- `packages/shared/test/unit/connect-contract.test.ts`：用户搜索查询参数 / 加密路径段与 Bearer 鉴权。
+- `packages/chat-store/test/ipc.test.ts` + `fake-api.ts`：搜索 / 名片、修改群信息、邀请（空数组拒绝）、角色调整（非法角色拒绝）、移除成员、退群后本地隐藏。
+- 桌面：`connect-im-users.test.ts`（词长 / UUID 合并 / 多选 / 权限矩阵）、`connect-im-user-search.svelte.test.ts`（防抖 / 过期响应 / 错误重试 / 分页去重 / dispose）、`connect-im.svelte.test.ts`（搜索与名片、群信息校验与错误码映射、邀请去重、移除自己走退群、角色 / 转让 / 退群）、`platform-chat.test.ts`（新通道）、`connect-im-ui.test.ts`（静态接线与双语文案 key 守卫）。
+- `pnpm --filter @kepcup/shared typecheck`、`@kepcup/chat-store typecheck/build`、`@kepcup/desktop typecheck`（含 svelte-check 0 错 0 警告）、eslint、prettier 通过。
+
+**遗留 / 风险**
+
+- 群头像暂只能经 `updateGroupInfo` 的 `avatarUrl` 写入 URL，面板未提供头像上传；
+- 用户搜索结果未渲染远端 `avatarUrl`（渲染层 CSP `img-src` 未放开远端域名，当前统一用昵称首字占位）；
+- 真实多账号端到端联调与截图原生小应用（阶段 E）仍待后续轮次。
+

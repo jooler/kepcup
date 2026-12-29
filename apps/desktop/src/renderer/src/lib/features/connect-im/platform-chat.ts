@@ -5,6 +5,8 @@ import type {
   AttachmentVariant,
   ConversationRecord,
   DownloadAttachmentResult,
+  ImUserSearchResult,
+  ImUserSummary,
   MessageRecord,
   MemberRecord,
 } from '@kepcup/chat-store';
@@ -40,6 +42,28 @@ export interface PlatformChatApi {
     title?: string;
     memberUserIds?: string[];
   }): Promise<{ created: boolean; conversation: ConversationRecord }>;
+  searchImUsers(input: { q: string; limit?: number; cursor?: string }): Promise<ImUserSearchResult>;
+  getImUserProfile(input: { userId: string }): Promise<{ user: ImUserSummary }>;
+  updateConversation(input: {
+    conversationId: string;
+    title?: string;
+    avatarUrl?: string;
+    announcement?: string;
+  }): Promise<{ conversation: ConversationRecord; members: MemberRecord[] }>;
+  addConversationMembers(input: {
+    conversationId: string;
+    userIds: string[];
+  }): Promise<{ conversation: ConversationRecord; members: MemberRecord[] }>;
+  removeConversationMember(input: {
+    conversationId: string;
+    userId: string;
+  }): Promise<{ conversation: ConversationRecord | null; members: MemberRecord[] }>;
+  updateConversationMemberRole(input: {
+    conversationId: string;
+    userId: string;
+    role: 'owner' | 'admin' | 'member';
+  }): Promise<{ conversation: ConversationRecord; members: MemberRecord[] }>;
+  leaveConversation(input: { conversationId: string }): Promise<{ ok: true }>;
   getMessages(input: {
     conversationId: string;
     limit?: number;
@@ -134,6 +158,13 @@ export function getPlatformChatApi(): PlatformChatApi | null {
     'getConversation',
     'refreshConversation',
     'createConversation',
+    'searchImUsers',
+    'getImUserProfile',
+    'updateConversation',
+    'addConversationMembers',
+    'removeConversationMember',
+    'updateConversationMemberRole',
+    'leaveConversation',
     'getMessages',
     'sendText',
     'sendAttachment',

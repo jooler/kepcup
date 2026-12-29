@@ -5,13 +5,17 @@ import type {
   CreateConversationResult,
   ImAttachmentDownloadUrl,
   ImConversationListResult,
+  ImGroupMemberRole,
   ImMessageListResult,
   ImSyncResult,
+  ImUserSearchResult,
+  ImUserSummary,
   SendMessageBody,
   ServerAttachment,
   ServerConversation,
   ServerEvent,
   ServerMessage,
+  UpdateConversationInput,
   UploadAttachmentInput,
 } from '../src/index.js';
 
@@ -54,6 +58,27 @@ export class FakeChatApi implements ChatApi {
     category: string;
     description?: string;
   }) => MaybePromise<{ id: string; status: string }>;
+  searchImUsersImpl?: (query: {
+    q: string;
+    limit?: number;
+    cursor?: string;
+  }) => MaybePromise<ImUserSearchResult>;
+  getImUserProfileImpl?: (userId: string) => MaybePromise<ImUserSummary>;
+  updateConversationImpl?: (
+    conversationId: string,
+    body: UpdateConversationInput,
+  ) => MaybePromise<ServerConversation>;
+  leaveConversationImpl?: (conversationId: string) => MaybePromise<void>;
+  addConversationMembersImpl?: (
+    conversationId: string,
+    body: { userIds: string[] },
+  ) => MaybePromise<ServerConversation>;
+  removeConversationMemberImpl?: (conversationId: string, userId: string) => MaybePromise<void>;
+  updateConversationMemberRoleImpl?: (
+    conversationId: string,
+    userId: string,
+    body: { role: ImGroupMemberRole },
+  ) => MaybePromise<ServerConversation>;
 
   readonly calls = {
     getConversation: [] as string[],
@@ -70,6 +95,17 @@ export class FakeChatApi implements ChatApi {
     markRead: [] as Array<{ conversationId: string; seq: number }>,
     recall: [] as Array<{ conversationId: string; messageId: string }>,
     report: [] as Array<{ messageId: string; category: string; description?: string }>,
+    searchImUsers: [] as Array<{ q: string; limit?: number; cursor?: string }>,
+    getImUserProfile: [] as string[],
+    updateConversation: [] as Array<{ conversationId: string; body: UpdateConversationInput }>,
+    leaveConversation: [] as string[],
+    addConversationMembers: [] as Array<{ conversationId: string; userIds: string[] }>,
+    removeConversationMember: [] as Array<{ conversationId: string; userId: string }>,
+    updateConversationMemberRole: [] as Array<{
+      conversationId: string;
+      userId: string;
+      role: ImGroupMemberRole;
+    }>,
   };
 
   async getConversation(
@@ -209,5 +245,133 @@ export class FakeChatApi implements ChatApi {
     this.calls.report.push(body);
     if (this.reportImpl !== undefined) return this.reportImpl(body);
     return { id: 'report-1', status: 'pending' };
+  }
+
+  async searchImUsers(
+    query: { q: string; limit?: number; cursor?: string },
+    _signal?: AbortSignal,
+  ): Promise<ImUserSearchResult> {
+    this.calls.searchImUsers.push(query);
+    if (this.searchImUsersImpl !== undefined) return this.searchImUsersImpl(query);
+    return { items: [], nextCursor: null };
+  }
+
+  async getImUserProfile(userId: string, _signal?: AbortSignal): Promise<ImUserSummary> {
+    this.calls.getImUserProfile.push(userId);
+    if (this.getImUserProfileImpl !== undefined) return this.getImUserProfileImpl(userId);
+    throw new Error(`user ${userId} not found`);
+  }
+
+  #findConversation(conversationId: string): ServerConversation {
+    const found = this.conversations.find((c) => c.id === conversationId);
+    if (found === undefined) throw new Error(`conversation ${conversationId} not found`);
+    return found;
+  }
+
+  async updateConversation(
+    conversationId: string,
+    body: UpdateConversationInput,
+    _signal?: AbortSignal,
+  ): Promise<ServerConversation> {
+    this.calls.updateConversation.push({ conversationId, body });
+    if (this.updateConversationImpl !== undefined) {
+      return this.updateConversationImpl(conversationId, body);
+    }
+    const found = this.#findConversation(conversationId);
+    const updated: ServerConversation = {
+      ...found,
+      ...(body.title === undefined ? {} : { title: body.title }),
+      ...(body.avatarUrl === undefined ? {} : { avatarUrl: body.avatarUrl }),
+      ...(body.announcement === undefined ? {} : { announcement: body.announcement }),
+    };
+    this.conversations = this.conversations.map((c) => (c.id === conversationId ? updated : c));
+    return updated;
+  }
+
+  async leaveConversation(conversationId: string, _signal?: AbortSignal): Promise<void> {
+    this.calls.leaveConversation.push(conversationId);
+    if (this.leaveConversationImpl !== undefined) {
+      await this.leaveConversationImpl(conversationId);
+      return;
+    }
+    this.#findConversation(conversationId);
+  }
+
+  async addConversationMembers(
+    conversationId: string,
+    body: { userIds: string[] },
+    _signal?: AbortSignal,
+  ): Promise<ServerConversation> {
+    this.calls.addConversationMembers.push({ conversationId, userIds: body.userIds });
+    if (this.addConversationMembersImpl !== undefined) {
+      return this.addConversationMembersImpl(conversationId, body);
+    }
+    const found = this.#findConversation(conversationId);
+    const members = found.members ?? [];
+    const existing = new Set(members.map((m) => m.userId));
+    const added = body.userIds
+      .filter((userId) => !existing.has(userId))
+      .map((userId) => ({
+        userId,
+        displayName: userId,
+        avatarUrl: null,
+        role: 'member',
+        lastReadSeq: 0,
+        joinedAt: '2026-12-29T00:00:00.000Z',
+      }));
+    const updated = {
+      ...found,
+      members: [...members, ...added],
+      memberCount: found.memberCount + added.length,
+    };
+    this.conversations = this.conversations.map((c) => (c.id === conversationId ? updated : c));
+    return updated;
+  }
+
+  async removeConversationMember(
+    conversationId: string,
+    userId: string,
+    _signal?: AbortSignal,
+  ): Promise<void> {
+    this.calls.removeConversationMember.push({ conversationId, userId });
+    if (this.removeConversationMemberImpl !== undefined) {
+      await this.removeConversationMemberImpl(conversationId, userId);
+      return;
+    }
+    const found = this.#findConversation(conversationId);
+    const updated = {
+      ...found,
+      members: (found.members ?? []).filter((m) => m.userId !== userId),
+      memberCount: Math.max(0, found.memberCount - 1),
+    };
+    this.conversations = this.conversations.map((c) => (c.id === conversationId ? updated : c));
+  }
+
+  async updateConversationMemberRole(
+    conversationId: string,
+    userId: string,
+    body: { role: ImGroupMemberRole },
+    _signal?: AbortSignal,
+  ): Promise<ServerConversation> {
+    this.calls.updateConversationMemberRole.push({ conversationId, userId, role: body.role });
+    if (this.updateConversationMemberRoleImpl !== undefined) {
+      return this.updateConversationMemberRoleImpl(conversationId, userId, body);
+    }
+    const found = this.#findConversation(conversationId);
+    const previousOwner = found.ownerUserId;
+    const members = (found.members ?? []).map((member) => {
+      if (member.userId === userId) return { ...member, role: body.role };
+      if (body.role === 'owner' && member.userId === previousOwner) {
+        return { ...member, role: 'member' as const };
+      }
+      return member;
+    });
+    const updated: ServerConversation = {
+      ...found,
+      ownerUserId: body.role === 'owner' ? userId : found.ownerUserId,
+      members,
+    };
+    this.conversations = this.conversations.map((c) => (c.id === conversationId ? updated : c));
+    return updated;
   }
 }

@@ -3,6 +3,9 @@ import type {
   AttachmentUrlResult,
   AttachmentVariant,
   ConversationRecord,
+  ImGroupMemberRole,
+  ImUserSearchResult,
+  ImUserSummary,
   MemberRecord,
   MessageRecord,
 } from '@kepcup/chat-store';
@@ -145,6 +148,15 @@ export class ConnectImState {
     if (parsed.code === 'IM_DISABLED') return 'IM 服务未开启';
     if (parsed.code === 'IM_BANNED') return '当前账号已被禁止使用 IM 发送';
     if (parsed.code === 'IM_MUTED') return '当前账号已被禁言';
+    if (parsed.code === 'IM_RATE_LIMITED') return '操作过于频繁，请稍后再试';
+    if (parsed.code === 'USER_NOT_FOUND') return '未找到该用户';
+    if (parsed.code === 'CONVERSATION_NOT_FOUND') return '会话不存在';
+    if (parsed.code === 'CONVERSATION_DISSOLVED') return '群聊已解散';
+    if (parsed.code === 'NOT_CONVERSATION_MEMBER') return '你不是该会话成员';
+    if (parsed.code === 'NOT_GROUP_ADMIN') return '需要群主或管理员权限';
+    if (parsed.code === 'NOT_GROUP_OWNER') return '仅群主可以执行此操作';
+    if (parsed.code === 'CONVERSATION_FULL') return '群成员已达上限';
+    if (parsed.code === 'TARGET_RESTRICTED') return '目标用户已被限制，无法加入群聊';
     return parsed.message;
   }
 
@@ -765,6 +777,147 @@ export class ConnectImState {
     } catch (error) {
       throw new Error(this.#errorText(error), { cause: error });
     }
+  }
+
+  /** 搜索可开聊用户（昵称 / 手机号；由服务端校验 2–32 字符与限流）。 */
+  async searchUsers(query: string, cursor?: string): Promise<ImUserSearchResult> {
+    const chat = this.#chat;
+    if (chat === null) throw new Error('当前未连接 KepCup Connect');
+    const q = query.trim();
+    if (q === '') return { items: [], nextCursor: null };
+    try {
+      return await chat.searchImUsers({
+        q,
+        limit: 20,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+    } catch (error) {
+      throw new Error(this.#errorText(error), { cause: error });
+    }
+  }
+
+  /** 按精确 userId 查询用户公开名片。 */
+  async getUserProfile(userId: string): Promise<ImUserSummary> {
+    const chat = this.#chat;
+    if (chat === null) throw new Error('当前未连接 KepCup Connect');
+    const trimmed = userId.trim();
+    if (trimmed === '') throw new Error('请输入用户 ID');
+    try {
+      const result = await chat.getImUserProfile({ userId: trimmed });
+      return result.user;
+    } catch (error) {
+      throw new Error(this.#errorText(error), { cause: error });
+    }
+  }
+
+  async #afterConversationMutation(conversationId: string): Promise<void> {
+    await this.loadLocal();
+    if (this.selectedConversationId === conversationId) {
+      await this.loadCurrentMessages();
+    }
+    // 群变更会在服务端写 system 消息（成员/角色/群名公告），拉一次增量同步把新消息拉回来。
+    void this.triggerSync();
+  }
+
+  /** 修改群聊信息（标题 / 头像 / 公告；群公告传空串表示清空）。 */
+  async updateGroupInfo(
+    conversationId: string,
+    patch: { title?: string; announcement?: string; avatarUrl?: string },
+  ): Promise<void> {
+    const chat = this.#chat;
+    if (chat === null) throw new Error('当前未连接 KepCup Connect');
+    const body: { title?: string; announcement?: string; avatarUrl?: string } = {};
+    if (patch.title !== undefined) {
+      const title = patch.title.trim();
+      const titleLength = Array.from(title).length;
+      if (titleLength === 0 || titleLength > 64) throw new Error('群聊名称需为 1–64 个字符');
+      body.title = title;
+    }
+    if (patch.announcement !== undefined) {
+      const announcement = patch.announcement.trim();
+      if (Array.from(announcement).length > 500) throw new Error('群公告不能超过 500 个字符');
+      body.announcement = announcement;
+    }
+    if (patch.avatarUrl !== undefined) {
+      const avatarUrl = patch.avatarUrl.trim();
+      if (Array.from(avatarUrl).length > 1024) throw new Error('群头像地址不能超过 1024 个字符');
+      body.avatarUrl = avatarUrl;
+    }
+    if (Object.keys(body).length === 0) return;
+    try {
+      await chat.updateConversation({ conversationId, ...body });
+    } catch (error) {
+      throw new Error(this.#errorText(error), { cause: error });
+    }
+    await this.#afterConversationMutation(conversationId);
+  }
+
+  async addGroupMembers(conversationId: string, userIds: readonly string[]): Promise<void> {
+    const chat = this.#chat;
+    if (chat === null) throw new Error('当前未连接 KepCup Connect');
+    const unique: string[] = [];
+    for (const raw of userIds) {
+      const id = raw.trim();
+      if (id !== '' && !unique.includes(id)) unique.push(id);
+    }
+    if (unique.length === 0) throw new Error('请选择要邀请的成员');
+    try {
+      await chat.addConversationMembers({ conversationId, userIds: unique });
+    } catch (error) {
+      throw new Error(this.#errorText(error), { cause: error });
+    }
+    await this.#afterConversationMutation(conversationId);
+  }
+
+  async removeGroupMember(conversationId: string, userId: string): Promise<void> {
+    if (userId === this.selfUserId) {
+      await this.leaveGroup(conversationId);
+      return;
+    }
+    const chat = this.#chat;
+    if (chat === null) throw new Error('当前未连接 KepCup Connect');
+    try {
+      await chat.removeConversationMember({ conversationId, userId });
+    } catch (error) {
+      throw new Error(this.#errorText(error), { cause: error });
+    }
+    await this.#afterConversationMutation(conversationId);
+  }
+
+  async setMemberRole(
+    conversationId: string,
+    userId: string,
+    role: ImGroupMemberRole,
+  ): Promise<void> {
+    const chat = this.#chat;
+    if (chat === null) throw new Error('当前未连接 KepCup Connect');
+    try {
+      await chat.updateConversationMemberRole({ conversationId, userId, role });
+    } catch (error) {
+      throw new Error(this.#errorText(error), { cause: error });
+    }
+    await this.#afterConversationMutation(conversationId);
+  }
+
+  async transferGroupOwner(conversationId: string, userId: string): Promise<void> {
+    await this.setMemberRole(conversationId, userId, 'owner');
+  }
+
+  async leaveGroup(conversationId: string): Promise<void> {
+    const chat = this.#chat;
+    if (chat === null) throw new Error('当前未连接 KepCup Connect');
+    try {
+      await chat.leaveConversation({ conversationId });
+    } catch (error) {
+      throw new Error(this.#errorText(error), { cause: error });
+    }
+    if (this.selectedConversationId === conversationId) {
+      this.selectedConversationId = null;
+      this.messages = [];
+      this.messagesHasMore = false;
+    }
+    await this.loadLocal();
+    void this.triggerSync();
   }
 
   findAttachment(attachmentId: string): AttachmentRecord | null {

@@ -5,12 +5,16 @@ import type {
   CreateConversationResult,
   ImAttachmentDownloadUrl,
   ImConversationListResult,
+  ImGroupMemberRole,
   ImMessageListResult,
   ImSyncResult,
+  ImUserSearchResult,
+  ImUserSummary,
   SendMessageBody,
   ServerAttachment,
   ServerConversation,
   ServerMessage,
+  UpdateConversationInput,
   UploadAttachmentInput,
 } from './types.js';
 
@@ -61,6 +65,33 @@ export interface ConnectImClientLike {
     body: { messageId: string; category: string; description?: string },
     signal?: AbortSignal,
   ): Promise<{ id: string; status: string }>;
+  searchImUsers(
+    query: { q: string; limit?: number; cursor?: string },
+    signal?: AbortSignal,
+  ): Promise<ImUserSearchResult>;
+  getImUserProfile(userId: string, signal?: AbortSignal): Promise<ImUserSummary>;
+  updateConversation(
+    conversationId: string,
+    body: UpdateConversationInput,
+    signal?: AbortSignal,
+  ): Promise<ServerConversation>;
+  leaveConversation(conversationId: string, signal?: AbortSignal): Promise<void>;
+  addConversationMembers(
+    conversationId: string,
+    body: { userIds: string[] },
+    signal?: AbortSignal,
+  ): Promise<ServerConversation>;
+  removeConversationMember(
+    conversationId: string,
+    userId: string,
+    signal?: AbortSignal,
+  ): Promise<void>;
+  updateConversationMemberRole(
+    conversationId: string,
+    userId: string,
+    body: { role: ImGroupMemberRole },
+    signal?: AbortSignal,
+  ): Promise<ServerConversation>;
 }
 
 /** 把 ConnectClient（token 由主进程注入）适配为仓储层使用的 ChatApi。 */
@@ -94,6 +125,17 @@ export function createChatApiFromConnectClient(client: ConnectImClientLike): Cha
     recallMessage: (conversationId, messageId, signal) =>
       client.recallMessage(conversationId, messageId, signal),
     createReport: (body, signal) => client.createReport(body, signal),
+    searchImUsers: (query, signal) => client.searchImUsers(query, signal),
+    getImUserProfile: (userId, signal) => client.getImUserProfile(userId, signal),
+    updateConversation: (conversationId, body, signal) =>
+      client.updateConversation(conversationId, body, signal),
+    leaveConversation: (conversationId, signal) => client.leaveConversation(conversationId, signal),
+    addConversationMembers: (conversationId, body, signal) =>
+      client.addConversationMembers(conversationId, body, signal),
+    removeConversationMember: (conversationId, userId, signal) =>
+      client.removeConversationMember(conversationId, userId, signal),
+    updateConversationMemberRole: (conversationId, userId, body, signal) =>
+      client.updateConversationMemberRole(conversationId, userId, body, signal),
   };
 }
 
@@ -150,6 +192,63 @@ export function withRetryOnUnauthorized(
             body: { messageId: string; category: string; description?: string },
             signal?: AbortSignal,
           ) => retry(() => api.createReport!(body, signal)),
+        }),
+    ...(api.searchImUsers === undefined
+      ? {}
+      : {
+          searchImUsers: (
+            query: { q: string; limit?: number; cursor?: string },
+            signal?: AbortSignal,
+          ) => retry(() => api.searchImUsers!(query, signal)),
+        }),
+    ...(api.getImUserProfile === undefined
+      ? {}
+      : {
+          getImUserProfile: (userId: string, signal?: AbortSignal) =>
+            retry(() => api.getImUserProfile!(userId, signal)),
+        }),
+    ...(api.updateConversation === undefined
+      ? {}
+      : {
+          updateConversation: (
+            conversationId: string,
+            body: UpdateConversationInput,
+            signal?: AbortSignal,
+          ) => retry(() => api.updateConversation!(conversationId, body, signal)),
+        }),
+    ...(api.leaveConversation === undefined
+      ? {}
+      : {
+          leaveConversation: (conversationId: string, signal?: AbortSignal) =>
+            retry(() => api.leaveConversation!(conversationId, signal)),
+        }),
+    ...(api.addConversationMembers === undefined
+      ? {}
+      : {
+          addConversationMembers: (
+            conversationId: string,
+            body: { userIds: string[] },
+            signal?: AbortSignal,
+          ) => retry(() => api.addConversationMembers!(conversationId, body, signal)),
+        }),
+    ...(api.removeConversationMember === undefined
+      ? {}
+      : {
+          removeConversationMember: (
+            conversationId: string,
+            userId: string,
+            signal?: AbortSignal,
+          ) => retry(() => api.removeConversationMember!(conversationId, userId, signal)),
+        }),
+    ...(api.updateConversationMemberRole === undefined
+      ? {}
+      : {
+          updateConversationMemberRole: (
+            conversationId: string,
+            userId: string,
+            body: { role: ImGroupMemberRole },
+            signal?: AbortSignal,
+          ) => retry(() => api.updateConversationMemberRole!(conversationId, userId, body, signal)),
         }),
   };
 }

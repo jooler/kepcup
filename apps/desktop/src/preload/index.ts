@@ -324,6 +324,39 @@ const api = {
         memberUserIds?: string[];
       }): Promise<{ created: boolean; conversation: unknown }> =>
         ipcRenderer.invoke('platform:chat:createConversation', input),
+      searchImUsers: (input: {
+        q: string;
+        limit?: number;
+        cursor?: string;
+      }): Promise<{ items: unknown[]; nextCursor: string | null }> =>
+        ipcRenderer.invoke('platform:chat:searchImUsers', input),
+      getImUserProfile: (input: { userId: string }): Promise<{ user: unknown }> =>
+        ipcRenderer.invoke('platform:chat:getImUserProfile', input),
+      updateConversation: (input: {
+        conversationId: string;
+        title?: string;
+        avatarUrl?: string;
+        announcement?: string;
+      }): Promise<{ conversation: unknown; members: unknown[] }> =>
+        ipcRenderer.invoke('platform:chat:updateConversation', input),
+      addConversationMembers: (input: {
+        conversationId: string;
+        userIds: string[];
+      }): Promise<{ conversation: unknown; members: unknown[] }> =>
+        ipcRenderer.invoke('platform:chat:addConversationMembers', input),
+      removeConversationMember: (input: {
+        conversationId: string;
+        userId: string;
+      }): Promise<{ conversation: unknown | null; members: unknown[] }> =>
+        ipcRenderer.invoke('platform:chat:removeConversationMember', input),
+      updateConversationMemberRole: (input: {
+        conversationId: string;
+        userId: string;
+        role: 'owner' | 'admin' | 'member';
+      }): Promise<{ conversation: unknown; members: unknown[] }> =>
+        ipcRenderer.invoke('platform:chat:updateConversationMemberRole', input),
+      leaveConversation: (input: { conversationId: string }): Promise<{ ok: true }> =>
+        ipcRenderer.invoke('platform:chat:leaveConversation', input),
       getAttachment: (input: { attachmentId: string }): Promise<{ attachment: unknown }> =>
         ipcRenderer.invoke('platform:chat:getAttachment', input),
       readAttachment: (input: {

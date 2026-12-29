@@ -257,6 +257,32 @@ declare global {
             title?: string;
             memberUserIds?: string[];
           }): Promise<{ created: boolean; conversation: unknown }>;
+          searchImUsers(input: {
+            q: string;
+            limit?: number;
+            cursor?: string;
+          }): Promise<{ items: unknown[]; nextCursor: string | null }>;
+          getImUserProfile(input: { userId: string }): Promise<{ user: unknown }>;
+          updateConversation(input: {
+            conversationId: string;
+            title?: string;
+            avatarUrl?: string;
+            announcement?: string;
+          }): Promise<{ conversation: unknown; members: unknown[] }>;
+          addConversationMembers(input: {
+            conversationId: string;
+            userIds: string[];
+          }): Promise<{ conversation: unknown; members: unknown[] }>;
+          removeConversationMember(input: {
+            conversationId: string;
+            userId: string;
+          }): Promise<{ conversation: unknown | null; members: unknown[] }>;
+          updateConversationMemberRole(input: {
+            conversationId: string;
+            userId: string;
+            role: 'owner' | 'admin' | 'member';
+          }): Promise<{ conversation: unknown; members: unknown[] }>;
+          leaveConversation(input: { conversationId: string }): Promise<{ ok: true }>;
           getAttachment(input: { attachmentId: string }): Promise<{ attachment: unknown }>;
           readAttachment(input: {
             attachmentId: string;
