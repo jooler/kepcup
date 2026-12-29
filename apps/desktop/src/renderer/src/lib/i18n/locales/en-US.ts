@@ -36,6 +36,7 @@ export const enUS = {
   'narrow.back': 'Back',
   'chats.empty': 'Select or start a conversation',
   'chats.loadEarlier': 'Load earlier messages',
+  'chats.loadingEarlier': 'Loading earlier messages',
   'chats.loadLater': 'Load newer messages',
   'chats.recalled': 'Message recalled',
   'chats.recall': 'Recall',

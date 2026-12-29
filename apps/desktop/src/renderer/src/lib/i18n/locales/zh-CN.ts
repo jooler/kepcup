@@ -35,6 +35,7 @@ export const zhCN = {
   'narrow.back': '返回',
   'chats.empty': '选择或开始一个对话',
   'chats.loadEarlier': '加载更早消息',
+  'chats.loadingEarlier': '正在加载更早消息',
   'chats.loadLater': '加载更新消息',
   'chats.recalled': '消息已撤回',
   'chats.recall': '撤回',

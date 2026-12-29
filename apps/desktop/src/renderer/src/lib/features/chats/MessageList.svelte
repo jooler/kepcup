@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { ChevronDown } from '@lucide/svelte';
   import { t } from '$lib/i18n';
   import { getChatSession } from './chat-session-context';
@@ -16,6 +17,12 @@
     taskProgressIdOf,
   } from './task-attachments';
   import { messageVisibility, type DisplayMessage } from '$lib/stores/message-visibility.svelte';
+  import type { ChatSessionView } from '$lib/stores/chat-session.svelte';
+  import {
+    anchoredScrollTop,
+    firstVisibleRowIndex,
+    shouldAutoLoadEarlier,
+  } from './earlier-autoload';
 
   /**
    * topInset：顶部浮层（单聊药丸 56px / 项目组顶栏下的留白 12px）让出的空间，
@@ -57,9 +64,17 @@
   );
 
   let scrollContainer: HTMLElement | undefined = $state();
+  let messageColumn: HTMLElement | undefined = $state();
   let pinnedToBottom = $state(true);
   let showNewMessages = $state(false);
   let suppressScrollHandler = false;
+  /** 最近一次加载更早消息失败的视图：只在该视图显示重试入口，切走会话自动失效。 */
+  let failedEarlierView: ChatSessionView | null = $state(null);
+  /** 正在为哪个视图加载更早消息（含锚点补偿阶段）：防止滚动事件重复触发。 */
+  let loadingEarlierView: ChatSessionView | null = null;
+  const earlierLoadFailed = $derived(
+    failedEarlierView !== null && failedEarlierView === session.view,
+  );
 
   // 会话记录可见性：与沟通 tab 徽标共用 isVisibleInTranscript（WP6 步骤 2）。
   // 第三参是对话信息展示设置（设置 → 通用）的过滤上下文：勾选类目常驻；
@@ -155,15 +170,48 @@
     session.visibleActiveRuns.filter((entry) => entry.run.loopType === 'task'),
   );
 
+  // 消息列表首尾签名：基本类型派生，只在首尾/数量变化时驱动下方 effect。
+  const transcriptKey = $derived(
+    session.view ? `${session.source}:${session.view.conversation.id}` : '',
+  );
+  const transcriptCount = $derived(messages.length);
+  const transcriptHeadId = $derived(messages.at(0)?.id ?? null);
+  const transcriptTailId = $derived(messages.at(-1)?.id ?? null);
+  let previousTranscript: {
+    key: string;
+    headId: string | null;
+    tailId: string | null;
+    count: number;
+  } = { key: '', headId: null, tailId: null, count: 0 };
+
   // New message handling: follow when pinned, otherwise surface a hint.
   $effect(() => {
-    void messages.length;
+    const key = transcriptKey;
+    const headId = transcriptHeadId;
+    const tailId = transcriptTailId;
+    const count = transcriptCount;
+    const previous = previousTranscript;
+    previousTranscript = { key, headId, tailId, count };
     if (suppressScrollHandler) {
       suppressScrollHandler = false;
       return;
     }
+    // 前插更早消息（loadEarlier）只改头部：不是新消息，不贴底、不弹新消息提示、
+    // 不重复 markRead；滚动位置由 loadEarlierPage 的锚点补偿保持。
+    if (
+      previous.key === key &&
+      count > previous.count &&
+      previous.headId !== headId &&
+      previous.tailId === tailId
+    ) {
+      return;
+    }
     if (pinnedToBottom) {
-      queueMicrotask(() => scrollToBottom());
+      queueMicrotask(() => {
+        scrollToBottom();
+        // 消息不足一屏（无法滚动）时停在顶部，也应当自动拉更早一页填满。
+        maybeAutoLoadEarlier();
+      });
     } else {
       showNewMessages = true;
     }
@@ -201,6 +249,97 @@
     } else if (wasPinned && distance > 40) {
       showNewMessages = true;
     }
+    maybeAutoLoadEarlier();
+  }
+
+  interface ScrollAnchor {
+    node: Element;
+    top: number;
+  }
+
+  /** 前插前取列内第一条与视口相交的消息行作为锚点（keyed each 复用同一 DOM 节点）。 */
+  function captureScrollAnchor(el: HTMLElement): ScrollAnchor | null {
+    const column = messageColumn;
+    if (!column) return null;
+    const children = Array.from(column.children);
+    if (children.length === 0) return null;
+    const rows = children.map((child) => {
+      const rect = child.getBoundingClientRect();
+      return { top: rect.top, bottom: rect.bottom };
+    });
+    const index = firstVisibleRowIndex(rows, el.getBoundingClientRect().top);
+    if (index === null) return null;
+    const node = children[index];
+    const row = rows[index];
+    if (node === undefined || row === undefined) return null;
+    return { node, top: row.top };
+  }
+
+  function maybeAutoLoadEarlier(): void {
+    const view = session.view;
+    const el = scrollContainer;
+    if (view === null || el === undefined || view.messages.length === 0) return;
+    if (
+      !shouldAutoLoadEarlier({
+        scrollTop: el.scrollTop,
+        hasEarlier: view.hasEarlier,
+        loadingEarlier: view.loadingEarlier,
+        failed: failedEarlierView === view,
+        loadingThisView: loadingEarlierView === view,
+      })
+    ) {
+      return;
+    }
+    void loadEarlierPage();
+  }
+
+  /**
+   * 加载更早消息并保持视口锚点不动：前插前记录列内第一条可见消息及其屏幕位置，
+   * RPC 返回、Svelte 把新消息刷进 DOM 之后（同一任务内的微任务，浏览器尚未绘制）
+   * 按该元素的下移量补偿 scrollTop。这样原来可见的消息停在原位，不会因前插
+   * 内容跳动或闪烁；加载中 / 空闲 / 失败重试共用固定高度的顶部槽位，也不会因
+   * 占位行出现消失造成二次跳动。
+   */
+  async function loadEarlierPage(): Promise<void> {
+    const view = session.view;
+    const el = scrollContainer;
+    if (view === null || el === undefined || view.messages.length === 0) return;
+    if (!view.hasEarlier || view.loadingEarlier || loadingEarlierView === view) return;
+    loadingEarlierView = view;
+    failedEarlierView = null;
+    const generationBefore = view.windowGeneration;
+    const anchor = captureScrollAnchor(el);
+    try {
+      let failed = false;
+      try {
+        await session.loadEarlier();
+      } catch {
+        failed = true;
+      }
+      await tick();
+      // loadEarlier 自己会使代际号 +1；被 revealMessage / 回最新页等窗口操作
+      // 接管时代际号会继续变化，此时不补偿、不续拉，避免干扰新的窗口定位。
+      if (session.view !== view || view.windowGeneration !== generationBefore + 1) return;
+      if (failed) failedEarlierView = view;
+      if (scrollContainer === el && anchor !== null) {
+        // 锚点节点被移除（窗口被替换）时不补偿、不续拉。
+        if (!anchor.node.isConnected) return;
+        const shift = anchor.node.getBoundingClientRect().top - anchor.top;
+        const nextScrollTop = anchoredScrollTop(el.scrollTop, shift);
+        if (nextScrollTop !== el.scrollTop) el.scrollTop = nextScrollTop;
+      }
+    } finally {
+      if (loadingEarlierView === view) loadingEarlierView = null;
+    }
+    // 正常完成（未因窗口代际变化 / 锚点失效提前 return）后：仍在顶部附近
+    // （内容不足一屏、滚动位置无法再上移）且还有更早消息时继续加载；
+    // hasEarlier 变 false 或失败后会被 shouldAutoLoadEarlier 拦住，不会无限循环。
+    if (session.view === view && scrollContainer === el) maybeAutoLoadEarlier();
+  }
+
+  function retryLoadEarlier(): void {
+    failedEarlierView = null;
+    void loadEarlierPage();
   }
 
   function jumpToBottom(): void {
@@ -242,19 +381,34 @@
       12}px;"
     data-testid="message-list"
   >
-    {#if session.view?.hasEarlier}
-      <button
-        type="button"
-        class="mx-auto mb-2 rounded-md border px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent"
-        onclick={() => void session.loadEarlier()}
-        data-testid="load-earlier"
+    {#if session.view?.hasEarlier || session.view?.loadingEarlier || earlierLoadFailed}
+      <!-- 固定高度槽位：空闲 / 加载中 / 失败重试共用同一高度，前插时占位行不会
+           出现又消失造成二次跳动。正常态不渲染按钮，滚到顶自动加载上一页。 -->
+      <div
+        class="mx-auto flex h-8 shrink-0 items-center justify-center"
+        data-testid="earlier-load-slot"
       >
-        {session.view?.loadingEarlier ? '…' : t('chats.loadEarlier')}
-      </button>
+        {#if earlierLoadFailed}
+          <button
+            type="button"
+            class="rounded-md border px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent"
+            onclick={retryLoadEarlier}
+            data-testid="load-earlier"
+          >
+            {t('chats.loadEarlier')}
+          </button>
+        {:else if session.view?.loadingEarlier}
+          <span
+            class="text-xs text-muted-foreground"
+            role="status"
+            aria-label={t('chats.loadingEarlier')}>…</span
+          >
+        {/if}
+      </div>
     {/if}
     <!-- 内容区限宽居中：与底部输入组件同宽（原 3xl + 200px）；消息 / 卡片等
          仍按 chat-flow-width 保持原来的最大宽度，多出来的宽度只成为横向留白 -->
-    <div class="chat-column-width mx-auto flex w-full min-w-0 flex-col">
+    <div class="chat-column-width mx-auto flex w-full min-w-0 flex-col" bind:this={messageColumn}>
       {#each messages as message, index (message.id)}
         {@const isLastVisible = index === messages.length - 1}
         {@const key = chainKeys[index]}
