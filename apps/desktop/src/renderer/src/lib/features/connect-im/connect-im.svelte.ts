@@ -149,6 +149,15 @@ export class ConnectImState {
   searchMessagesAvailable = $state(false);
   /** 跳转定位命中的消息：短暂高亮的 messageId（几秒后淡出）。 */
   highlightMessageId = $state<string | null>(null);
+  /**
+   * 搜索跳转定位后的游离窗口锚点（命中消息 seq）：非 null 时同步 / 轮询触发的重载
+   * 不覆盖当前消息窗口与高亮；返回最新或切换会话时清位。
+   */
+  jumpWindowSeq = $state<number | null>(null);
+
+  get messagesDetached(): boolean {
+    return this.jumpWindowSeq !== null;
+  }
 
   attachmentBusy = $state<Record<string, 'downloading' | 'reading' | null>>({});
   attachmentPreviews = $state<Record<string, string>>({});
@@ -477,6 +486,7 @@ export class ConnectImState {
     this.messages = [];
     this.messagesHasMore = false;
     this.loadingMessages = false;
+    this.jumpWindowSeq = null;
     this.#clearHighlight();
     this.#messagesLoadSeq += 1;
     this.syncing = false;
@@ -786,6 +796,8 @@ export class ConnectImState {
       }
       this.membersByConversation = nextMembers;
       if (reloadSelectedMessages && this.selectedConversationId !== null) {
+        // 本人 joinedSeq 增大、旧缓存被裁剪：退出游离窗口并重载最新消息。
+        this.jumpWindowSeq = null;
         await this.loadCurrentMessages();
         if (generation !== this.#generation) return;
       }
@@ -818,9 +830,21 @@ export class ConnectImState {
     }
   }
 
-  async loadCurrentMessages(limit?: number): Promise<void> {
+  async loadCurrentMessages(
+    limit?: number,
+    options: { preserveJumpWindow?: boolean } = {},
+  ): Promise<void> {
     const chat = this.#chat;
     const conversationId = this.selectedConversationId;
+    // 搜索跳转后的游离窗口：同步 / 轮询触发的重载不覆盖当前消息窗口与高亮。
+    if (
+      options.preserveJumpWindow === true &&
+      conversationId !== null &&
+      this.jumpWindowSeq !== null
+    ) {
+      return;
+    }
+    this.jumpWindowSeq = null;
     this.#clearHighlight();
     if (chat === null || conversationId === null) {
       this.#messagesLoadSeq += 1;
@@ -864,6 +888,7 @@ export class ConnectImState {
   }
 
   async selectConversation(conversationId: string): Promise<void> {
+    this.jumpWindowSeq = null;
     this.#clearHighlight();
     if (this.selectedConversationId !== conversationId) {
       this.selectedConversationId = conversationId;
@@ -934,7 +959,11 @@ export class ConnectImState {
         this.selectedConversationId === conversationId &&
         (increasedJoinedSeq !== null || membersChanged)
       ) {
-        await this.loadCurrentMessages();
+        // 入群水位变大：旧历史已不可见，退出游离窗口并重载最新；仅成员变化时保留游离窗口。
+        if (increasedJoinedSeq !== null) this.jumpWindowSeq = null;
+        await this.loadCurrentMessages(undefined, {
+          preserveJumpWindow: increasedJoinedSeq === null,
+        });
       }
       return true;
     } catch {
@@ -986,10 +1015,59 @@ export class ConnectImState {
       null,
     );
     if (minSeq === null) return;
+    // 游离窗口（搜索跳转定位）：向前补一页拼到当前窗口前面，不用 loadCurrentMessages 覆盖回最新。
+    if (this.jumpWindowSeq !== null) {
+      await this.#loadOlderInJumpWindow(chat, conversationId, minSeq);
+      return;
+    }
     try {
       await chat.loadOlderMessages({ conversationId, beforeSeq: minSeq, limit: 50 });
       if (this.selectedConversationId !== conversationId) return;
       await this.loadCurrentMessages(Math.min(200, this.messages.length + 50));
+    } catch (error) {
+      this.lastSyncError = this.#errorText(error);
+    }
+  }
+
+  /** 游离窗口向前补页：把 beforeSeq 之前的一页拼到当前窗口前，保持窗口与高亮。 */
+  async #loadOlderInJumpWindow(
+    chat: PlatformChatApi,
+    conversationId: string,
+    minSeq: number,
+  ): Promise<void> {
+    const joinedSeq = selfJoinedSeq(
+      this.membersByConversation[conversationId] ?? [],
+      this.selfUserId,
+    );
+    // 已到可见历史下界（seq <= joinedSeq 或 seq=1）：没有更早可见消息。
+    if (minSeq <= (joinedSeq ?? 0) + 1) {
+      this.messagesHasMore = false;
+      return;
+    }
+    const loadSeq = this.#messagesLoadSeq;
+    try {
+      const page = await chat.loadOlderMessages({
+        conversationId,
+        beforeSeq: minSeq,
+        limit: 50,
+      });
+      if (this.selectedConversationId !== conversationId) return;
+      if (this.jumpWindowSeq === null || loadSeq !== this.#messagesLoadSeq) return;
+      const visibleOlder = visibleMessagesForMember(page.items, joinedSeq);
+      const existing = new SvelteSet(this.messages.map((message) => message.localId));
+      const older = visibleOlder.filter(
+        (message) =>
+          !existing.has(message.localId) && (message.seq === null || message.seq < minSeq),
+      );
+      const merged = [...older, ...this.messages];
+      this.messages = merged;
+      this.messagesHasMore =
+        joinedSeq === null
+          ? page.hasMore
+          : page.hasMore && hasVisibleOlderMessages(merged, joinedSeq);
+      for (const message of older) {
+        if (message.attachment) this.#rememberAttachment(message.attachment);
+      }
     } catch (error) {
       this.lastSyncError = this.#errorText(error);
     }
@@ -1021,7 +1099,7 @@ export class ConnectImState {
           await this.loadLocal();
           if (generation !== this.#generation) return;
           if (this.selectedConversationId !== null) {
-            await this.loadCurrentMessages();
+            await this.loadCurrentMessages(undefined, { preserveJumpWindow: true });
             if (generation !== this.#generation) return;
             await this.markSelectedRead();
             if (generation !== this.#generation) return;
@@ -1060,7 +1138,7 @@ export class ConnectImState {
         await this.loadLocal();
         if (generation !== this.#generation) return;
         if (this.selectedConversationId !== null) {
-          await this.loadCurrentMessages();
+          await this.loadCurrentMessages(undefined, { preserveJumpWindow: true });
           if (generation !== this.#generation) return;
           await this.markSelectedRead();
           if (generation !== this.#generation) return;
@@ -1086,7 +1164,9 @@ export class ConnectImState {
       if (result.done > 0) {
         await this.loadLocal();
         if (!this.#isActive(generation)) return;
-        if (this.selectedConversationId !== null) await this.loadCurrentMessages();
+        if (this.selectedConversationId !== null) {
+          await this.loadCurrentMessages(undefined, { preserveJumpWindow: true });
+        }
       }
     } catch {
       // 离线时保留 pending_actions 等下次重试。
@@ -1332,9 +1412,16 @@ export class ConnectImState {
     }
   }
 
+  /** 退出搜索跳转的游离窗口并回到最新消息。 */
+  async returnToLatest(): Promise<void> {
+    this.jumpWindowSeq = null;
+    await this.loadCurrentMessages();
+  }
+
   /**
    * 跳转到搜索命中的指定消息：确保会话在本地（不在就拉详情写回）、加载包含 `seq`
    * 的消息窗口（`getMessagesAround`，带 joinedSeq 下界）、短暂高亮 `messageId` 并标记已读。
+   * 跳转成功的窗口是游离态（`jumpWindowSeq`）：同步 / 轮询重载不覆盖它，直到回到最新或切会话。
    * 返回 `'not-found'`（目标已撤回 / 删除 / 不可见 / 在入群前）或 `'stale'`（已被切换会话 / 新跳转取代）。
    */
   async jumpToMessage(
@@ -1362,6 +1449,7 @@ export class ConnectImState {
         return 'not-found';
       }
     }
+    const targetSeq = Math.max(1, Math.floor(seq));
     const loadSeq = ++this.#messagesLoadSeq;
     if (this.selectedConversationId !== conversationId) {
       this.selectedConversationId = conversationId;
@@ -1369,12 +1457,14 @@ export class ConnectImState {
       this.messagesHasMore = false;
       this.loadingMessages = false;
     }
+    // 先标记游离窗口：加载期间及之后同步触发的重载都不覆盖本次跳转窗口。
+    this.jumpWindowSeq = targetSeq;
     this.#clearHighlight();
     this.loadingMessages = true;
     try {
       const page = await chat.getMessagesAround({
         conversationId,
-        seq,
+        seq: targetSeq,
         limit: MESSAGE_AROUND_LIMIT,
       });
       if (!this.#isActive(generation)) return 'stale';
@@ -1395,7 +1485,10 @@ export class ConnectImState {
         if (message.attachment) this.#rememberAttachment(message.attachment);
       }
       const target = visible.find((message) => message.messageId === messageId);
-      if (target === undefined) return 'not-found';
+      if (target === undefined) {
+        if (this.jumpWindowSeq === targetSeq) this.jumpWindowSeq = null;
+        return 'not-found';
+      }
       this.#setHighlight(messageId);
       void this.markSelectedRead();
       return 'ok';
@@ -1404,6 +1497,7 @@ export class ConnectImState {
       if (this.selectedConversationId !== conversationId || loadSeq !== this.#messagesLoadSeq) {
         return 'stale';
       }
+      if (this.jumpWindowSeq === targetSeq) this.jumpWindowSeq = null;
       throw new Error(this.#errorText(error), { cause: error });
     } finally {
       if (this.#isActive(generation) && loadSeq === this.#messagesLoadSeq) {
@@ -1521,6 +1615,7 @@ export class ConnectImState {
     }
     if (this.selectedConversationId === conversationId) {
       this.selectedConversationId = null;
+      this.jumpWindowSeq = null;
       this.#messagesLoadSeq += 1;
       this.messages = [];
       this.messagesHasMore = false;

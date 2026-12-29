@@ -6265,6 +6265,7 @@ export const enUS = {
   'connectIm.networkRetry': 'Network issue — retrying automatically',
   'connectIm.pendingBanner': '{count} message(s) pending send',
   'connectIm.loadOlder': 'Load earlier messages',
+  'connectIm.returnToLatest': 'Back to latest messages',
   'connectIm.download': 'Download',
   'connectIm.downloading': 'Downloading {percent}%',
   'connectIm.downloadingIndeterminate': 'Downloading…',

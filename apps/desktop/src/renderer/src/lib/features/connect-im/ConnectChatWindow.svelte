@@ -529,6 +529,19 @@
       {/if}
     </div>
 
+    {#if connectIm.messagesDetached}
+      <div class="flex shrink-0 justify-center px-4 pb-1">
+        <Button
+          size="xs"
+          variant="outline"
+          onclick={() => void connectIm.returnToLatest()}
+          data-testid="connect-im-return-latest"
+        >
+          {t('connectIm.returnToLatest')}
+        </Button>
+      </div>
+    {/if}
+
     <footer class="relative shrink-0 px-4 pt-2 pb-3" data-testid="connect-im-composer">
       {#if emojiOpen}
         <div

@@ -5885,6 +5885,7 @@ export const zhCN = {
   'connectIm.networkRetry': '网络异常，正在自动重试',
   'connectIm.pendingBanner': '有 {count} 条消息待发送',
   'connectIm.loadOlder': '加载更早消息',
+  'connectIm.returnToLatest': '回到最新消息',
   'connectIm.download': '下载',
   'connectIm.downloading': '下载中 {percent}%',
   'connectIm.downloadingIndeterminate': '下载中…',

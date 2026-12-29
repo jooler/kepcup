@@ -511,4 +511,115 @@ describe('入群历史隔离（joined_seq）本地读取与裁剪', () => {
       cleanup();
     }
   });
+
+  it('loadMessagesAround 合并前后页决定 hasMore；跨区二次跳转无断层、不混入旧窗口行', async () => {
+    const { store, cleanup } = await setup();
+    try {
+      const api = new FakeChatApi();
+      api.messagesByConversation.set(
+        'conv-around',
+        Array.from({ length: 500 }, (_, index) =>
+          serverMessage('conv-around', index + 1, { id: `m-${index + 1}` }),
+        ),
+      );
+      store.upsertConversation(
+        serverConversation('conv-around', {
+          type: 'group',
+          title: '大群',
+          lastSeq: 500,
+          members: [selfMember(0), { ...selfMember(0), userId: 'u-other' }],
+        }),
+      );
+      const first = await store.loadMessagesAround(api, 'conv-around', 300, { limit: 30 });
+      expect(first.items).toHaveLength(60);
+      expect(first.items[0]?.seq).toBe(271);
+      expect(first.items.at(-1)?.seq).toBe(330);
+      expect(first.hasMore).toBe(true);
+
+      const second = await store.loadMessagesAround(api, 'conv-around', 480, { limit: 30 });
+      const secondSeqs = second.items.map((item) => item.seq);
+      expect(secondSeqs).toEqual(Array.from({ length: 50 }, (_, index) => 451 + index));
+      expect(secondSeqs).not.toContain(330);
+      expect(second.hasMore).toBe(true);
+
+      // 已经到可见历史开头：before 页未满，hasMore=false。
+      const head = await store.loadMessagesAround(api, 'conv-around', 15, { limit: 30 });
+      expect(head.items.map((item) => item.seq)).toEqual(
+        Array.from({ length: 45 }, (_, index) => index + 1),
+      );
+      expect(head.hasMore).toBe(false);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('pruneMessagesUpToSeq 重算最新消息指针时纳入本地待发消息（按时间比较）', async () => {
+    const { store, cleanup } = await setup();
+    try {
+      store.upsertConversation(
+        serverConversation('conv-pending', {
+          type: 'group',
+          title: '群',
+          lastSeq: 4,
+          members: [selfMember(0), { ...selfMember(0), userId: 'u-other' }],
+        }),
+      );
+      store.applyServerMessage(
+        serverMessage('conv-pending', 3, {
+          id: 'm-3',
+          createdAt: '2026-12-28T23:59:00.000Z',
+        }),
+      );
+      store.applyServerMessage(
+        serverMessage('conv-pending', 1, {
+          id: 'm-1',
+          createdAt: '2026-12-28T23:59:01.000Z',
+        }),
+      );
+      store.applyServerMessage(
+        serverMessage('conv-pending', 2, {
+          id: 'm-2',
+          createdAt: '2026-12-28T23:59:02.000Z',
+        }),
+      );
+      // 本地待发消息（seq=null）比最新服务端消息更晚：指针应落到待发消息（尚无服务端 id）。
+      const pending = store.sendTextMessage('conv-pending', { text: '还在发送' });
+      expect(pending.seq).toBeNull();
+      expect(pending.createdAtClient).toBeGreaterThan(Date.parse('2026-12-28T23:59:02.000Z'));
+      store.upsertConversation(
+        serverConversation('conv-pending', {
+          type: 'group',
+          title: '群',
+          lastSeq: 4,
+          members: [selfMember(2), { ...selfMember(0), userId: 'u-other' }],
+        }),
+      );
+      expect(store.pruneMessagesUpToSeq('conv-pending', 2).removedMessages).toBe(2);
+      expect(store.getConversation('conv-pending')?.lastMessageId).toBeNull();
+      expect(store.getConversation('conv-pending')?.lastMessageAt).toBe(pending.createdAtClient);
+
+      // 出现更晚的服务端消息后重算：指针回到服务端消息。
+      store.applyServerMessage(
+        serverMessage('conv-pending', 4, {
+          id: 'm-4',
+          createdAt: '2026-12-29T01:00:00.000Z',
+        }),
+      );
+      store.upsertConversation(
+        serverConversation('conv-pending', {
+          type: 'group',
+          title: '群',
+          lastSeq: 4,
+          members: [selfMember(3), { ...selfMember(0), userId: 'u-other' }],
+        }),
+      );
+      expect(store.pruneMessagesUpToSeq('conv-pending', 3).removedMessages).toBe(1);
+      expect(store.getConversation('conv-pending')?.lastMessageId).toBe('m-4');
+      expect(store.getConversation('conv-pending')?.lastMessageAt).toBe(
+        Date.parse('2026-12-29T01:00:00.000Z'),
+      );
+    } finally {
+      cleanup();
+    }
+  });
 });

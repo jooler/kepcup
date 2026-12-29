@@ -1766,8 +1766,11 @@ export class ChatStore {
 
   /**
    * 加载包含指定 seq 的消息窗口（全局搜索命中本地未缓存的消息时跳转定位）：
-   * 以 `beforeSeq = seq + 1` 与 `afterSeq = seq` 各拉一页并入库，再按本地可见范围
-   * （`seq > joinedSeq` 下界）返回目标前后的窗口；目标位于入群前历史时直接返回空窗口。
+   * 以 `beforeSeq = seq + 1` 与 `afterSeq = seq` 各拉一页并入库，返回窗口直接合并本次
+   * 前后两页（按 seq 去重、遵守 `seq > joinedSeq` 下界），不反查本地——本地可能残留
+   * 其它窗口的孤立行或已缓存缺口，反查会拼出断层 / 混入旧窗口行。
+   * `hasMore` 按 before 页是否满页且仍存在可见更早消息（最小可见 seq > joinedSeq + 1）计算。
+   * 目标位于入群前历史时直接返回空窗口。
    */
   async loadMessagesAround(
     api: ChatApi,
@@ -1794,10 +1797,27 @@ export class ChatStore {
       options.signal,
     );
     this.#applyMessagePage(conversationId, after.items, { maxSeq: false });
-    return this.listMessages(conversationId, {
-      beforeSeq: targetSeq + limit + 1,
-      limit: limit * 2 + 1,
-    });
+
+    const bySeq = new Map<number, MessageRecord>();
+    for (const message of [...before.items, ...after.items]) {
+      if (typeof message.seq !== 'number' || !Number.isFinite(message.seq)) continue;
+      if (message.seq <= joinedSeq) continue;
+      const row = this.getMessageByMessageId(message.id);
+      if (row === null || row.seq === null || row.seq <= joinedSeq) continue;
+      bySeq.set(row.seq, row);
+    }
+    const items = [...bySeq.values()].sort((left, right) => (left.seq ?? 0) - (right.seq ?? 0));
+
+    const beforeVisibleSeqs = before.items
+      .map((message) => message.seq)
+      .filter((value): value is number => typeof value === 'number' && value > joinedSeq);
+    const oldestBeforeSeq =
+      beforeVisibleSeqs.length > 0 ? Math.min(...beforeVisibleSeqs) : Number.POSITIVE_INFINITY;
+    const hasMore =
+      before.items.length >= limit &&
+      beforeVisibleSeqs.length >= limit &&
+      oldestBeforeSeq > joinedSeq + 1;
+    return { items, hasMore };
   }
 
   /** 本地有缺口时按 afterSeq 补拉（以本地最大 seq 为起点循环）。 */
@@ -3731,7 +3751,12 @@ export class ChatStore {
     return { removedMessages, removedAttachments };
   }
 
-  /** 裁剪后按剩余可见消息（`seq > joinedSeq`）重算会话最新消息指针；无可见消息时置空。 */
+  /**
+   * 裁剪后按剩余可见消息（`seq > joinedSeq`）与本地待发消息（`seq` 为 null）重算会话最新
+   * 消息指针：按时间取更新者（待发消息按 `created_at_client` 与插入序），无消息时置空。
+   * 待发消息尚无服务端 messageId，指针落到待发消息时 `last_message_id` 为 null、
+   * `last_message_at` 为待发消息的客户端时间。
+   */
   #recomputeConversationLastMessage(
     db: SqliteDatabase,
     conversationId: string,
@@ -3745,9 +3770,24 @@ export class ChatStore {
       )
       .get(conversationId, joinedSeq) as
       { message_id: string | null; created_at_server: number | null } | undefined;
+    const newestPending = db
+      .prepare(
+        `select message_id, created_at_client from messages
+         where conversation_id = ? and seq is null
+         order by created_at_client desc, local_id desc limit 1`,
+      )
+      .get(conversationId) as
+      { message_id: string | null; created_at_client: number | null } | undefined;
+    const serverAt = latest?.created_at_server ?? null;
+    const pendingAt = newestPending?.created_at_client ?? null;
+    const pendingWins = pendingAt !== null && (serverAt === null || pendingAt > serverAt);
+    const messageId = pendingWins
+      ? (newestPending?.message_id ?? null)
+      : (latest?.message_id ?? null);
+    const messageAt = pendingWins ? pendingAt : serverAt;
     db.prepare(
       'update conversations set last_message_id = ?, last_message_at = ? where conversation_id = ?',
-    ).run(latest?.message_id ?? null, latest?.created_at_server ?? null, conversationId);
+    ).run(messageId, messageAt, conversationId);
   }
 
   /** 清空某会话本地记录（消息、outbox、pending_actions 与仅属于该会话的附件文件）。 */

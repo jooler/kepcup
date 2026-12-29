@@ -147,6 +147,16 @@ const mocks = vi.hoisted(() => {
         hasMore: false,
       }),
     ),
+    loadOlderMessages: vi.fn(
+      async (_input: {
+        conversationId: string;
+        beforeSeq?: number;
+        limit?: number;
+      }): Promise<{ items: MessageRecord[]; hasMore: boolean }> => ({
+        items: [],
+        hasMore: false,
+      }),
+    ),
     getOrCreateSelfConversation: vi.fn(async (): Promise<{ conversation: ConversationRecord }> => ({
       conversation: selfConversation(),
     })),
@@ -1040,6 +1050,95 @@ describe('ConnectImState 真人消息搜索与跳转定位', () => {
     } finally {
       mocks.chat.refreshConversation.mockResolvedValue({ conversation: null, members: [] });
       mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      await cleanupState(state);
+    }
+  });
+
+  it('跳转游离窗口：sync 不覆盖窗口与高亮、加载更早向前补页、回到最新与切会话恢复常规', async () => {
+    const state = await readyState();
+    try {
+      const conversation = selfConversation({
+        conversationId: 'conv-1',
+        type: 'group',
+        title: '测试群',
+        lastSeq: 500,
+        lastReadSeq: 500,
+      });
+      state.conversations = [conversation];
+      const msg = (seq: number): MessageRecord => ({
+        ...textPreview(`l-${seq}`, 'user', seq),
+        conversationId: 'conv-1',
+        messageId: `m-${seq}`,
+        seq,
+        body: `消息${seq}`,
+      });
+      vi.useFakeTimers();
+      try {
+        mocks.chat.getMessagesAround.mockResolvedValueOnce({
+          items: [msg(299), msg(300), msg(301)],
+          hasMore: true,
+        });
+        await expect(state.jumpToMessage('conv-1', 'm-300', 300)).resolves.toBe('ok');
+        expect(state.jumpWindowSeq).toBe(300);
+        expect(state.messagesDetached).toBe(true);
+        expect(state.messages.map((message) => message.seq)).toEqual([299, 300, 301]);
+        expect(state.highlightMessageId).toBe('m-300');
+
+        // 同步（轮询 / 实时提示共用 triggerSync）：不覆盖当前游离窗口与高亮。
+        mocks.chat.getMessages.mockClear();
+        await state.triggerSync();
+        expect(state.messages.map((message) => message.seq)).toEqual([299, 300, 301]);
+        expect(state.highlightMessageId).toBe('m-300');
+        expect(state.jumpWindowSeq).toBe(300);
+        expect(mocks.chat.getMessages).not.toHaveBeenCalled();
+
+        // 游离态点「加载更早消息」：向前补页拼到窗口前，不回到最新。
+        mocks.chat.loadOlderMessages.mockResolvedValueOnce({
+          items: [msg(297), msg(298)],
+          hasMore: true,
+        });
+        mocks.chat.getMessages.mockClear();
+        await state.loadOlderMessages();
+        expect(mocks.chat.loadOlderMessages).toHaveBeenCalledWith({
+          conversationId: 'conv-1',
+          beforeSeq: 299,
+          limit: 50,
+        });
+        expect(state.messages.map((message) => message.seq)).toEqual([297, 298, 299, 300, 301]);
+        expect(state.messagesHasMore).toBe(true);
+        expect(mocks.chat.getMessages).not.toHaveBeenCalled();
+        expect(state.highlightMessageId).toBe('m-300');
+
+        // 「回到最新消息」：清位并加载最新。
+        mocks.chat.getMessages.mockResolvedValueOnce({
+          items: [msg(499), msg(500)],
+          hasMore: false,
+        });
+        await state.returnToLatest();
+        expect(state.jumpWindowSeq).toBeNull();
+        expect(state.messagesDetached).toBe(false);
+        expect(state.messages.map((message) => message.seq)).toEqual([499, 500]);
+        expect(state.highlightMessageId).toBeNull();
+
+        // 再次跳转进入游离态后切换会话：清位并恢复正常最新加载。
+        const other = selfConversation({ conversationId: 'conv-2', type: 'self', lastSeq: 1 });
+        state.conversations = [conversation, other];
+        mocks.chat.getMessagesAround.mockResolvedValueOnce({
+          items: [msg(299), msg(300), msg(301)],
+          hasMore: true,
+        });
+        await expect(state.jumpToMessage('conv-1', 'm-300', 300)).resolves.toBe('ok');
+        expect(state.messagesDetached).toBe(true);
+        mocks.chat.getMessages.mockResolvedValueOnce({ items: [msg(1)], hasMore: false });
+        await state.selectConversation('conv-2');
+        expect(state.jumpWindowSeq).toBeNull();
+        expect(state.selectedConversationId).toBe('conv-2');
+        expect(state.messages.map((message) => message.seq)).toEqual([1]);
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      mocks.chat.loadOlderMessages.mockResolvedValue({ items: [], hasMore: false });
       await cleanupState(state);
     }
   });

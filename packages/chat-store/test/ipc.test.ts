@@ -1092,6 +1092,10 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
         nextCursor: 'cur-2',
       });
       expect(api.calls.searchImMessages).toEqual([{ q: '你好', limit: 10, cursor: 'c1' }]);
+      // 空串 cursor 视同缺省，不向 API 发出 `cursor=`。
+      api.calls.searchImMessages.length = 0;
+      await invoke('platform:chat:searchImMessages', { q: '你好', cursor: '' });
+      expect(api.calls.searchImMessages).toEqual([{ q: '你好' }]);
       await expectIpcCode(
         () => invoke('platform:chat:searchImMessages', { q: '' }),
         'CHAT_INVALID_INPUT',
@@ -1173,12 +1177,20 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
         seq: 7,
         limit: 2,
       })) as { items: Array<{ seq: number }>; hasMore: boolean };
-      expect(around.items.map((item) => item.seq)).toEqual([5, 6, 7, 8, 9]);
+      expect(around.items.map((item) => item.seq)).toEqual([6, 7, 8, 9]);
       expect(around.hasMore).toBe(true);
       expect(api.calls.listMessages).toEqual([
         { conversationId: 'conv-msg', query: { beforeSeq: 8, limit: 2 } },
         { conversationId: 'conv-msg', query: { afterSeq: 7, limit: 2 } },
       ]);
+      // 独立构造：靠近可见下界时 before 页不满 → hasMore=false，不依赖本地旧缓存。
+      const nearHead = (await invoke('platform:chat:getMessagesAround', {
+        conversationId: 'conv-msg',
+        seq: 3,
+        limit: 2,
+      })) as { items: Array<{ seq: number }>; hasMore: boolean };
+      expect(nearHead.items.map((item) => item.seq)).toEqual([3, 4, 5]);
+      expect(nearHead.hasMore).toBe(false);
       // 入群前目标（seq <= joinedSeq=2）不请求服务端、返回空窗口。
       api.calls.listMessages.length = 0;
       expect(
@@ -1191,6 +1203,11 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
       expect(api.calls.listMessages).toEqual([]);
       await expectIpcCode(
         () => invoke('platform:chat:getMessagesAround', { conversationId: 'conv-msg', seq: 0 }),
+        'CHAT_INVALID_INPUT',
+      );
+      // seq 必须是整数（store 会 floor，IPC 先拒绝小数）。
+      await expectIpcCode(
+        () => invoke('platform:chat:getMessagesAround', { conversationId: 'conv-msg', seq: 1.5 }),
         'CHAT_INVALID_INPUT',
       );
       await expectIpcCode(

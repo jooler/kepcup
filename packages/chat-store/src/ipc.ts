@@ -599,7 +599,9 @@ export class ChatIpcHost {
     if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 50)) {
       throw invalidInput('limit 需为 1–50 的整数');
     }
-    const cursor = expectString(obj, 'cursor', true);
+    const rawCursor = expectString(obj, 'cursor', true);
+    // 空串视同缺省，避免向 API 发出 `cursor=`（client 只跳过 undefined / null）。
+    const cursor = rawCursor === null || rawCursor === '' ? null : rawCursor;
     const api = await this.#apiForCurrent();
     if (api.searchImMessages === undefined) {
       throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持消息搜索');
@@ -924,7 +926,7 @@ export class ChatIpcHost {
     const obj = expectObject(input);
     const conversationId = requireString(obj, 'conversationId');
     const seq = requireNumber(obj, 'seq');
-    if (!Number.isFinite(seq) || seq <= 0) throw invalidInput('seq 必须是正数');
+    if (!Number.isInteger(seq) || seq <= 0) throw invalidInput('seq 必须是正整数');
     const limit = optionalNumber(obj, 'limit');
     if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 50)) {
       throw invalidInput('limit 需为 1–50 的整数');

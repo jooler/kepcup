@@ -270,6 +270,7 @@ describe('Connect IM UI（静态守卫）', () => {
       'connect-im-pending-banner',
       'connect-im-messages',
       'connect-im-load-older',
+      'connect-im-return-latest',
       'connect-im-composer',
       'connect-im-empty-chat',
       'connect-im-emoji-button',
@@ -384,6 +385,12 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(state).toContain('getOrCreateSelfConversation');
     expect(state).toContain('openSelfConversation');
     expect(state).toContain('selfConversationAvailable');
+    // 搜索跳转游离窗口：同步不覆盖窗口，提供「回到最新消息」入口与游离态向前补页。
+    expect(state).toContain('jumpWindowSeq');
+    expect(state).toContain('preserveJumpWindow');
+    expect(state).toContain('returnToLatest');
+    expect(chatWindow).toContain('connectIm.messagesDetached');
+    expect(chatWindow).toContain('connectIm.returnToLatest()');
     // 自我会话入口在通讯录 / 全局搜索，不再在聊天头栏。
     expect(view).not.toContain('connect-im-self-chat');
     expect(view).not.toContain('connect-im-direct-self');
