@@ -26,7 +26,7 @@ import type { SafeStorageLike } from './team-servers';
  * （测试用 fake），便于单测。
  */
 
-export const DEFAULT_CONNECT_API_URL = 'http://localhost:8080';
+export const DEFAULT_CONNECT_API_URL = 'https://connect.yihu.team';
 export const CONNECT_REQUEST_TIMEOUT_MS = 15_000;
 const CONNECT_STATE_VERSION = 1;
 
@@ -159,7 +159,7 @@ export function mapConnectDevicePlatform(platform: string): ConnectDevicePlatfor
 }
 
 /**
- * Connect API base URL 规范化：未设置 / 空串 → 默认 `http://localhost:8080`；
+ * Connect API base URL 规范化：未设置 / 空串 → 默认 `https://connect.yihu.team`；
  * 只允许 http / https（非法值抛可读错误）；去掉尾部斜杠。
  */
 export function normalizeConnectApiUrl(raw: string | undefined): string {

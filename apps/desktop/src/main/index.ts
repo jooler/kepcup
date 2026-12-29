@@ -693,7 +693,7 @@ function bootstrap(): void {
   // KepCup Connect 账号（设置 → 个人资料 → KepCup Connect）：手机验证码登录，令牌
   // 经 safeStorage 加密落 <userData>/connect-account.json，永不出主进程（返回值只有
   // userId / displayName / phoneMasked 等展示信息）。API base URL 默认
-  // http://localhost:8080，可用 KEPCUP_CONNECT_API_URL 覆盖（非法值在调用时报错）。
+  // https://connect.yihu.team，可用 KEPCUP_CONNECT_API_URL 覆盖（非法值在调用时报错）。
   const connectAccountHost = new ConnectAccount({
     statePath: () => join(app.getPath('userData'), 'connect-account.json'),
     readFile: async (path) => {

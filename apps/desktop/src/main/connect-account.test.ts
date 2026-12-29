@@ -262,9 +262,9 @@ describe('connect-account main process', () => {
   }
 
   describe('base URL 与纯函数', () => {
-    it('默认 http://localhost:8080，去掉尾部斜杠，仅允许 http/https', () => {
-      expect(normalizeConnectApiUrl(undefined)).toBe('http://localhost:8080');
-      expect(normalizeConnectApiUrl('   ')).toBe('http://localhost:8080');
+    it('默认 https://connect.yihu.team，去掉尾部斜杠，仅允许 http/https', () => {
+      expect(normalizeConnectApiUrl(undefined)).toBe('https://connect.yihu.team');
+      expect(normalizeConnectApiUrl('   ')).toBe('https://connect.yihu.team');
       expect(normalizeConnectApiUrl('http://127.0.0.1:8080/')).toBe('http://127.0.0.1:8080');
       expect(normalizeConnectApiUrl('https://connect.example.com/base///')).toBe(
         'https://connect.example.com/base',
@@ -314,7 +314,7 @@ describe('connect-account main process', () => {
       const result: ConnectSmsSendResult = await account.sendCode({ phone: '+8613800000000' });
       expect(result).toEqual({ requestId: 'req-1', expiresInSec: 300, resendAfterSec: 45 });
       expect(calls).toHaveLength(1);
-      expect(calls[0]?.url).toBe('http://localhost:8080/api/v1/auth/sms/send');
+      expect(calls[0]?.url).toBe('https://connect.yihu.team/api/v1/auth/sms/send');
       expect(calls[0]?.method).toBe('POST');
       expect(calls[0]?.headers['content-type']).toBe('application/json');
       expect(calls[0]?.body).toEqual({
@@ -406,7 +406,7 @@ describe('connect-account main process', () => {
         isNewUser: true,
       });
       expect(calls).toHaveLength(2);
-      expect(calls[0]?.url).toBe('http://localhost:8080/api/v1/auth/sms/verify');
+      expect(calls[0]?.url).toBe('https://connect.yihu.team/api/v1/auth/sms/verify');
       expect(calls[0]?.body).toEqual({
         phone: '+8613800000000',
         code: '123456',
@@ -512,7 +512,7 @@ describe('connect-account main process', () => {
         },
       });
       expect(calls).toHaveLength(1);
-      expect(calls[0]?.url).toBe('http://localhost:8080/api/v1/me');
+      expect(calls[0]?.url).toBe('https://connect.yihu.team/api/v1/me');
       expect(calls[0]?.method).toBe('GET');
       expect(calls[0]?.headers.authorization).toBe(`Bearer ${ACCESS_1}`);
     });
@@ -558,9 +558,9 @@ describe('connect-account main process', () => {
         },
       });
       expect(calls.map((call) => call.url)).toEqual([
-        'http://localhost:8080/api/v1/me',
-        'http://localhost:8080/api/v1/auth/refresh',
-        'http://localhost:8080/api/v1/me',
+        'https://connect.yihu.team/api/v1/me',
+        'https://connect.yihu.team/api/v1/auth/refresh',
+        'https://connect.yihu.team/api/v1/me',
       ]);
       expect(calls[0]?.headers.authorization).toBe(`Bearer ${ACCESS_1}`);
       expect(calls[1]?.method).toBe('POST');
@@ -622,7 +622,7 @@ describe('connect-account main process', () => {
       const error = await account.status().catch((e: unknown) => e);
       const payload = parseErrorPayload(error);
       expect(payload.code).toBe('NETWORK_ERROR');
-      expect(String(payload.message)).toContain('http://localhost:8080');
+      expect(String(payload.message)).toContain('https://connect.yihu.team');
       expect(existsSync(statePath)).toBe(true);
 
       const timeoutFetch = (async () => {
@@ -666,7 +666,7 @@ describe('connect-account main process', () => {
         channels: ['user:user-1'],
       });
       expect(calls).toHaveLength(1);
-      expect(calls[0]?.url).toBe('http://localhost:8080/api/v1/realtime/token');
+      expect(calls[0]?.url).toBe('https://connect.yihu.team/api/v1/realtime/token');
       expect(calls[0]?.headers.authorization).toBe(`Bearer ${ACCESS_1}`);
       expect(calls[0]?.body).toEqual({ clientType: 'desktop', deviceId: 'device-1' });
     });
@@ -735,7 +735,7 @@ describe('connect-account main process', () => {
       const account = makeAccount({ fetch, safeStorage: storage });
       expect(await account.logout()).toEqual({ ok: true });
       expect(calls).toHaveLength(1);
-      expect(calls[0]?.url).toBe('http://localhost:8080/api/v1/auth/logout');
+      expect(calls[0]?.url).toBe('https://connect.yihu.team/api/v1/auth/logout');
       expect(calls[0]?.method).toBe('POST');
       expect(calls[0]?.body).toEqual({ refreshToken: REFRESH_1 });
       expect(calls[0]?.headers.authorization).toBe(`Bearer ${ACCESS_1}`);
