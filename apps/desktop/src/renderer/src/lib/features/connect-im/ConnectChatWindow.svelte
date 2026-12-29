@@ -143,9 +143,9 @@
 
   const chainKeys = $derived(connectIm.messages.map(chainKey));
 
-  /** 连排键：相邻同发送者的文本消息合并圆角（与数字员工对话 MessageList 口径一致）。 */
+  /** 连排键：相邻同发送者的文本消息合并圆角（与数字员工对话 MessageList 口径一致，已撤回断开连排）。 */
   function chainKey(message: MessageRecord): string | null {
-    if (message.messageType !== 'text') return null;
+    if (message.messageType !== 'text' || message.recalledAt !== null) return null;
     return isOwnMessage(message, connectIm.selfUserId)
       ? 'self'
       : `peer:${message.senderUserId ?? ''}`;

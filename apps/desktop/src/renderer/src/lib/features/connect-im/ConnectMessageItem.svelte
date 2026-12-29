@@ -139,18 +139,29 @@
         style={bubbleStyle}
       >
         {#if message.recalledAt !== null}
-          <span class="text-xs text-muted-foreground italic" data-testid="connect-im-recalled">
+          <span
+            class={['text-xs italic', own ? 'text-primary-foreground/70' : 'text-muted-foreground']}
+            data-testid="connect-im-recalled"
+          >
             {t('connectIm.recalled')}
           </span>
         {:else if isUnknownType}
-          <span class="text-xs text-muted-foreground" data-testid="connect-im-unknown-message">
+          <span
+            class={['text-xs', own ? 'text-primary-foreground/70' : 'text-muted-foreground']}
+            data-testid="connect-im-unknown-message"
+          >
             {t('connectIm.unknownMessageType', { type: message.messageType })}
           </span>
         {:else if message.messageType === 'voice'}
           {#if message.attachment}
             <ConnectVoiceMessage {message} />
           {:else}
-            <span class="px-1.5 py-1 text-xs text-muted-foreground">
+            <span
+              class={[
+                'px-1.5 py-1 text-xs',
+                own ? 'text-primary-foreground/70' : 'text-muted-foreground',
+              ]}
+            >
               {t('connectIm.attachmentFailed')}
             </span>
           {/if}
@@ -166,7 +177,12 @@
                     : 'file'}
               />
             {:else}
-              <span class="px-1.5 py-1 text-xs text-muted-foreground">
+              <span
+                class={[
+                  'px-1.5 py-1 text-xs',
+                  own ? 'text-primary-foreground/70' : 'text-muted-foreground',
+                ]}
+              >
                 {t('connectIm.attachmentFailed')}
               </span>
             {/if}

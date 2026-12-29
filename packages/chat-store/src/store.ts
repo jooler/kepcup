@@ -803,6 +803,18 @@ export class ChatStore {
   }
 
   /**
+   * 当前账号在该会话的入群水位（成员 `joined_seq`）：新成员 / 重新加入成员只能看到
+   * `seq > joinedSeq` 的消息。无成员行 / 旧库为 null 时返回 0（不设下界）。
+   */
+  #selfJoinedSeq(conversationId: string): number {
+    const row = this.#requireDb()
+      .prepare('select joined_seq from members where conversation_id = ? and user_id = ?')
+      .get(conversationId, this.#paths.accountId) as { joined_seq: number | null } | undefined;
+    const value = row?.joined_seq ?? null;
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+  }
+
+  /**
    * 本地标记本人已退出 / 被移出群聊（与 `conversation.member_changed` 事件同语义）：
    * 成员状态置 `left`、会话状态置 `left`（从会话列表隐藏，避免点开后再发送报 403）。
    */
@@ -977,6 +989,12 @@ export class ChatStore {
       updatedAt,
     );
     if (snapshot.members !== undefined && snapshot.members !== null) {
+      // 快照未下发 joinedSeq（字段可选）时保留本地上次已知的入群水位，避免读取下界被重置。
+      const previousJoinedSeq = new Map<string, number | null>();
+      const previousMembers = db
+        .prepare('select user_id, joined_seq from members where conversation_id = ?')
+        .all(snapshot.id) as Array<{ user_id: string; joined_seq: number | null }>;
+      for (const row of previousMembers) previousJoinedSeq.set(row.user_id, row.joined_seq);
       db.prepare('delete from members where conversation_id = ?').run(snapshot.id);
       const insertMember = db.prepare(
         `insert into members(
@@ -1000,7 +1018,7 @@ export class ChatStore {
           rawMember.avatarUrl ?? null,
           rawMember.lastReadSeq ?? 0,
           parseTimeMs(rawMember.joinedAt) ?? now,
-          rawMember.joinedSeq ?? null,
+          rawMember.joinedSeq ?? previousJoinedSeq.get(rawMember.userId) ?? null,
         );
       }
     }
@@ -1068,14 +1086,16 @@ export class ChatStore {
   ): MessagePage {
     const db = this.#requireDb();
     const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)));
+    // 入群历史隔离读取下界：当前账号只可见 seq > joinedSeq 的消息（与桌面端过滤 / 服务端契约一致）。
+    const joinedSeq = this.#selfJoinedSeq(conversationId);
     if (options.beforeSeq !== undefined) {
       const rows = db
         .prepare(
           `select * from messages
-           where conversation_id = ? and seq is not null and seq < ?
+           where conversation_id = ? and seq is not null and seq > ? and seq < ?
            order by seq desc limit ?`,
         )
-        .all(conversationId, options.beforeSeq, limit + 1) as MessageRow[];
+        .all(conversationId, joinedSeq, options.beforeSeq, limit + 1) as MessageRow[];
       const hasMore = rows.length > limit;
       const page = rows.slice(0, limit).reverse();
       return { items: page.map((row) => rowToMessage(row, this.#attachmentOfRow(row))), hasMore };
@@ -1087,7 +1107,7 @@ export class ChatStore {
            where conversation_id = ? and seq is not null and seq > ?
            order by seq asc limit ?`,
         )
-        .all(conversationId, options.afterSeq, limit + 1) as MessageRow[];
+        .all(conversationId, Math.max(options.afterSeq, joinedSeq), limit + 1) as MessageRow[];
       const hasMore = rows.length > limit;
       const page = rows.slice(0, limit);
       return { items: page.map((row) => rowToMessage(row, this.#attachmentOfRow(row))), hasMore };
@@ -1095,10 +1115,10 @@ export class ChatStore {
     const rows = db
       .prepare(
         `select * from messages
-         where conversation_id = ? and seq is not null
+         where conversation_id = ? and seq is not null and seq > ?
          order by seq desc limit ?`,
       )
-      .all(conversationId, limit + 1) as MessageRow[];
+      .all(conversationId, joinedSeq, limit + 1) as MessageRow[];
     const hasMore = rows.length > limit;
     const serverPage = rows.slice(0, limit).reverse();
     const localRows = db
@@ -1702,9 +1722,11 @@ export class ChatStore {
     if (beforeSeq === undefined) {
       const row = this.#requireDb()
         .prepare(
-          'select min(seq) as min_seq from messages where conversation_id = ? and seq is not null',
+          `select min(seq) as min_seq from messages
+           where conversation_id = ? and seq is not null and seq > ?`,
         )
-        .get(conversationId) as { min_seq: number | null } | undefined;
+        .get(conversationId, this.#selfJoinedSeq(conversationId)) as
+        { min_seq: number | null } | undefined;
       beforeSeq = row?.min_seq ?? undefined;
     }
     const query =
@@ -3562,6 +3584,89 @@ export class ChatStore {
     return { evicted, freedBytes };
   }
 
+  /** 删除不再被 messages / outbox 引用的附件行与本机文件（含变体）；返回删除的附件数。 */
+  #removeOrphanAttachments(attachmentIds: Iterable<string>): number {
+    const db = this.#requireDb();
+    let removedAttachments = 0;
+    for (const attachmentId of attachmentIds) {
+      const messageRefs = (
+        db
+          .prepare('select count(*) as n from messages where attachment_id = ?')
+          .get(attachmentId) as {
+          n: number;
+        }
+      ).n;
+      const outboxRefs = (
+        db
+          .prepare('select count(*) as n from outbox where attachment_id = ?')
+          .get(attachmentId) as {
+          n: number;
+        }
+      ).n;
+      if (messageRefs > 0 || outboxRefs > 0) continue;
+      const row = db
+        .prepare('select local_rel_path from attachments where attachment_id = ?')
+        .get(attachmentId) as { local_rel_path: string | null } | undefined;
+      const variantPaths = db
+        .prepare(
+          'select local_rel_path from attachment_variants where attachment_id = ? and local_rel_path is not null',
+        )
+        .all(attachmentId) as Array<{ local_rel_path: string | null }>;
+      for (const relPath of [
+        row?.local_rel_path ?? null,
+        ...variantPaths.map((v) => v.local_rel_path),
+      ]) {
+        if (relPath === null) continue;
+        try {
+          rmSync(resolveAccountRelativePath(this.#paths.accountDir, relPath), { force: true });
+        } catch {
+          // 文件已不存在 / 路径异常忽略。
+        }
+      }
+      db.prepare('delete from attachment_variants where attachment_id = ?').run(attachmentId);
+      db.prepare('delete from attachments where attachment_id = ?').run(attachmentId);
+      removedAttachments += 1;
+    }
+    return removedAttachments;
+  }
+
+  /**
+   * 按会话 + seq 下界裁剪本地缓存（新成员 / 重新加入成员清理 `seq <= maxSeq` 的入群前历史）：
+   * 删除对应消息、清理仅被这些消息引用的附件（含本机文件与衍生变体）。本地待发消息
+   * （seq 为 null）保留。返回删除计数；重复调用幂等。
+   */
+  pruneMessagesUpToSeq(
+    conversationId: string,
+    maxSeq: number,
+  ): { removedMessages: number; removedAttachments: number } {
+    const db = this.#requireDb();
+    const boundary = Math.floor(maxSeq);
+    if (!Number.isFinite(boundary) || boundary <= 0) {
+      return { removedMessages: 0, removedAttachments: 0 };
+    }
+    const attachmentRows = db
+      .prepare(
+        `select distinct attachment_id from messages
+         where conversation_id = ? and attachment_id is not null
+           and seq is not null and seq <= ?`,
+      )
+      .all(conversationId, boundary) as Array<{ attachment_id: string }>;
+    let removedMessages = 0;
+    let removedAttachments = 0;
+    this.transaction(() => {
+      const changes = db
+        .prepare('delete from messages where conversation_id = ? and seq is not null and seq <= ?')
+        .run(conversationId, boundary);
+      removedMessages = Number(changes.changes ?? 0);
+      // 附件引用清理与 clearConversation 同口径：仍被其它消息 / outbox 引用的保留。
+      removedAttachments = this.#removeOrphanAttachments(
+        attachmentRows.map((row) => row.attachment_id),
+      );
+    });
+    if (removedMessages > 0 || removedAttachments > 0) this.#afterWrite();
+    return { removedMessages, removedAttachments };
+  }
+
   /** 清空某会话本地记录（消息、outbox、pending_actions 与仅属于该会话的附件文件）。 */
   clearConversation(conversationId: string): {
     removedMessages: number;
@@ -3586,41 +3691,7 @@ export class ChatStore {
       removedMessages = Number(changes.changes ?? 0);
       db.prepare('delete from outbox where conversation_id = ?').run(conversationId);
       db.prepare('delete from pending_actions where conversation_id = ?').run(conversationId);
-      for (const attachmentId of attachmentIds) {
-        const messageRefs = (
-          db
-            .prepare('select count(*) as n from messages where attachment_id = ?')
-            .get(attachmentId) as { n: number }
-        ).n;
-        const outboxRefs = (
-          db
-            .prepare('select count(*) as n from outbox where attachment_id = ?')
-            .get(attachmentId) as { n: number }
-        ).n;
-        if (messageRefs > 0 || outboxRefs > 0) continue;
-        const row = db
-          .prepare('select local_rel_path from attachments where attachment_id = ?')
-          .get(attachmentId) as { local_rel_path: string | null } | undefined;
-        const variantPaths = db
-          .prepare(
-            'select local_rel_path from attachment_variants where attachment_id = ? and local_rel_path is not null',
-          )
-          .all(attachmentId) as Array<{ local_rel_path: string | null }>;
-        for (const relPath of [
-          row?.local_rel_path ?? null,
-          ...variantPaths.map((v) => v.local_rel_path),
-        ]) {
-          if (relPath === null) continue;
-          try {
-            rmSync(resolveAccountRelativePath(this.#paths.accountDir, relPath), { force: true });
-          } catch {
-            // 文件已不存在 / 路径异常忽略。
-          }
-        }
-        db.prepare('delete from attachment_variants where attachment_id = ?').run(attachmentId);
-        db.prepare('delete from attachments where attachment_id = ?').run(attachmentId);
-        removedAttachments += 1;
-      }
+      removedAttachments = this.#removeOrphanAttachments(attachmentIds);
       db.prepare(
         'update conversations set synced_seq = 0, last_message_id = null, updated_at = ? where conversation_id = ?',
       ).run(this.#now(), conversationId);

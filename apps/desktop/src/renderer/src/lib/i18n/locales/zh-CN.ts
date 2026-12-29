@@ -5812,6 +5812,7 @@ export const zhCN = {
   'connectIm.emptyChatHint': '从左侧栏选择会话，或从通讯录发起新对话',
   'connectIm.groupTitleLabel': '群聊名称',
   'connectIm.addMembers': '添加真人',
+  'connectIm.memberPickHint': '至少再选 1 人，可多选',
   'connectIm.selectGroupMembersTitle': '选择真人创建群聊',
   'connectIm.addMembersTitle': '选择真人加入群聊',
   'connectIm.create': '创建',

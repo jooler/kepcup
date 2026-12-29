@@ -76,6 +76,15 @@ const mocks = vi.hoisted(() => {
         avatarUrl?: string | null;
       }): Promise<{ updated: number }> => ({ updated: 1 }),
     ),
+    pruneMessages: vi.fn(
+      async (_input: {
+        conversationId: string;
+        maxSeq: number;
+      }): Promise<{ removedMessages: number; removedAttachments: number }> => ({
+        removedMessages: 0,
+        removedAttachments: 0,
+      }),
+    ),
     usage: vi.fn(async () => ({
       dbBytes: 0,
       walBytes: 0,
@@ -108,13 +117,6 @@ const mocks = vi.hoisted(() => {
         nextCursor: string | null;
       }> => ({ items: [], nextCursor: null }),
     ),
-    getImUserProfile: vi.fn(async (input: { userId: string }) => ({
-      user: {
-        userId: input.userId,
-        displayName: '用户',
-        avatarUrl: null,
-      },
-    })),
     getOrCreateSelfConversation: vi.fn(async (): Promise<{ conversation: ConversationRecord }> => ({
       conversation: selfConversation(),
     })),
@@ -1385,6 +1387,190 @@ describe('ConnectImState 建群与入群历史过滤', () => {
     } finally {
       mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
       mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      await cleanupState(state);
+    }
+  });
+});
+
+describe('ConnectImState 入群隔离清理与刷新重载（I-1 / I-2）', () => {
+  function deferred<T>(): {
+    promise: Promise<T>;
+    resolve: (value: T) => void;
+  } {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  function resetChatMocks(): void {
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+    mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+    mocks.chat.refreshConversation.mockResolvedValue({ conversation: null, members: [] });
+    mocks.chat.pruneMessages.mockResolvedValue({ removedMessages: 0, removedAttachments: 0 });
+  }
+
+  it('refreshConversationDetail 成员集合与本人 joinedSeq 未变时不重载；成员变化时按已加载条数重载', async () => {
+    const conversation = groupConversation({ lastSeq: 80 });
+    const members = [
+      groupMember('u1', 'member', 'active', 0),
+      groupMember('u-owner', 'owner', 'active', 0),
+    ];
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation, members });
+    const state = await readyState();
+    try {
+      state.selectedConversationId = 'conv-g';
+      const loaded = Array.from({ length: 80 }, (_, index) =>
+        textPreview(`m-${index + 1}`, 'user', index + 1),
+      );
+      mocks.chat.getMessages.mockResolvedValueOnce({ items: loaded, hasMore: true });
+      await state.loadCurrentMessages(120);
+      expect(state.messages).toHaveLength(80);
+
+      mocks.chat.getMessages.mockClear();
+      mocks.chat.pruneMessages.mockClear();
+      mocks.chat.refreshConversation.mockResolvedValueOnce({ conversation, members });
+      expect(await state.refreshConversationDetail('conv-g')).toBe(true);
+      expect(mocks.chat.getMessages).not.toHaveBeenCalled();
+      expect(state.messages).toHaveLength(80);
+      expect(mocks.chat.pruneMessages).not.toHaveBeenCalled();
+
+      const withThird = [...members, groupMember('u3', 'member', 'active', 0)];
+      mocks.chat.getMessages.mockResolvedValueOnce({ items: loaded, hasMore: true });
+      mocks.chat.refreshConversation.mockResolvedValueOnce({ conversation, members: withThird });
+      expect(await state.refreshConversationDetail('conv-g')).toBe(true);
+      expect(mocks.chat.getMessages).toHaveBeenCalledWith({ conversationId: 'conv-g', limit: 80 });
+      expect(state.messages).toHaveLength(80);
+      expect(mocks.chat.pruneMessages).not.toHaveBeenCalled();
+    } finally {
+      resetChatMocks();
+      await cleanupState(state);
+    }
+  });
+
+  it('refreshConversationDetail 本人 joinedSeq 增大时剪裁旧缓存并重载可见消息', async () => {
+    const conversation = groupConversation({ lastSeq: 6 });
+    const owner = groupMember('u-owner', 'owner', 'active', 0);
+    const oldMembers = [groupMember('u1', 'member', 'active', 0), owner];
+    const newMembers = [groupMember('u1', 'member', 'active', 4), owner];
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation, members: oldMembers });
+    const state = await readyState();
+    try {
+      state.selectedConversationId = 'conv-g';
+      const before = [1, 2, 3, 4, 5, 6].map((seq) => textPreview(`m-${seq}`, 'user', seq));
+      mocks.chat.getMessages.mockResolvedValueOnce({ items: before, hasMore: false });
+      await state.loadCurrentMessages();
+      expect(state.messages.map((item) => item.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+
+      mocks.chat.getMessages.mockClear();
+      mocks.chat.pruneMessages.mockClear();
+      mocks.chat.pruneMessages.mockResolvedValueOnce({ removedMessages: 4, removedAttachments: 1 });
+      const after = [5, 6].map((seq) => textPreview(`m-${seq}`, 'user', seq));
+      mocks.chat.getMessages.mockResolvedValueOnce({ items: after, hasMore: false });
+      mocks.chat.refreshConversation.mockResolvedValueOnce({ conversation, members: newMembers });
+      await state.refreshConversationDetail('conv-g');
+
+      expect(mocks.chat.pruneMessages).toHaveBeenCalledWith({
+        conversationId: 'conv-g',
+        maxSeq: 4,
+      });
+      expect(mocks.chat.getMessages).toHaveBeenCalledWith({ conversationId: 'conv-g', limit: 60 });
+      expect(state.messages.map((item) => item.seq)).toEqual([5, 6]);
+    } finally {
+      resetChatMocks();
+      await cleanupState(state);
+    }
+  });
+
+  it('loadLocal 检测到本人 joinedSeq 增大时剪裁旧缓存、重取预览并重载选中会话', async () => {
+    let joinedSeqNow = 0;
+    let all = [1, 2, 3, 4, 5, 6].map((seq) => textPreview(`m-${seq}`, 'user', seq));
+    const conversationV1 = groupConversation({ lastSeq: 6 });
+    const conversationV2 = groupConversation({ lastSeq: 7 });
+    const owner = groupMember('u-owner', 'owner', 'active', 0);
+    const oldMembers = [groupMember('u1', 'member', 'active', 0), owner];
+    const newMembers = [groupMember('u1', 'member', 'active', 4), owner];
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversationV1] });
+    mocks.chat.getConversation.mockImplementation(async () => ({
+      conversation: joinedSeqNow > 0 ? conversationV2 : conversationV1,
+      members: joinedSeqNow > 0 ? newMembers : oldMembers,
+    }));
+    mocks.chat.getMessages.mockImplementation(async (raw: unknown) => {
+      const input = raw as { conversationId: string; limit?: number; afterSeq?: number };
+      const limit = input.limit ?? 50;
+      const visible = all.filter((item) => (item.seq ?? 0) > joinedSeqNow);
+      if (input.afterSeq !== undefined) {
+        const rest = visible.filter((item) => (item.seq ?? 0) > input.afterSeq!);
+        return { items: rest.slice(0, limit), hasMore: false };
+      }
+      return { items: visible.slice(-limit), hasMore: visible.length > limit };
+    });
+    const state = await readyState();
+    try {
+      state.selectedConversationId = 'conv-g';
+      await state.loadCurrentMessages();
+      expect(state.messages.map((item) => item.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+
+      mocks.chat.pruneMessages.mockClear();
+      all = [...all, textPreview('sys-7', 'system', 7)];
+      joinedSeqNow = 4;
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [conversationV2] });
+      mocks.chat.refreshConversation.mockResolvedValueOnce({
+        conversation: conversationV2,
+        members: newMembers,
+      });
+      await state.loadLocal();
+
+      expect(mocks.chat.pruneMessages).toHaveBeenCalledWith({
+        conversationId: 'conv-g',
+        maxSeq: 4,
+      });
+      expect(
+        state.membersByConversation['conv-g']?.find((item) => item.userId === 'u1')?.joinedSeq,
+      ).toBe(4);
+      expect(state.messages.map((item) => item.seq)).toEqual([5, 6, 7]);
+      expect(state.previews['conv-g']?.seq).toBe(7);
+
+      // 再次 loadLocal 时 joinedSeq 未再增大：不重复裁剪。
+      mocks.chat.pruneMessages.mockClear();
+      await state.loadLocal();
+      expect(mocks.chat.pruneMessages).not.toHaveBeenCalled();
+    } finally {
+      resetChatMocks();
+      await cleanupState(state);
+    }
+  });
+
+  it('loadCurrentMessages 并发时只写回最新一次请求的结果', async () => {
+    const conversation = groupConversation({ lastSeq: 3 });
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation, members: [] });
+    const state = await readyState();
+    try {
+      state.selectedConversationId = 'conv-g';
+      const firstGate = deferred<{ items: MessageRecord[]; hasMore: boolean }>();
+      const secondGate = deferred<{ items: MessageRecord[]; hasMore: boolean }>();
+      mocks.chat.getMessages.mockImplementationOnce(() => firstGate.promise);
+      mocks.chat.getMessages.mockImplementationOnce(() => secondGate.promise);
+      const first = state.loadCurrentMessages();
+      await tick();
+      const second = state.loadCurrentMessages();
+      await tick();
+      secondGate.resolve({ items: [textPreview('new-1', 'user', 3)], hasMore: false });
+      await second;
+      expect(state.messages.map((item) => item.localId)).toEqual(['new-1']);
+      expect(state.loadingMessages).toBe(false);
+
+      firstGate.resolve({ items: [textPreview('old-1', 'user', 2)], hasMore: true });
+      await first;
+      expect(state.messages.map((item) => item.localId)).toEqual(['new-1']);
+      expect(state.loadingMessages).toBe(false);
+    } finally {
+      resetChatMocks();
       await cleanupState(state);
     }
   });

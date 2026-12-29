@@ -1584,16 +1584,18 @@ type PresignOptions struct {
 
 **3. 右上角「+」：1:1 建群与群聊拉人（ConnectChatWindow / ConnectAddMembersDialog / connect-im-users.ts）**
 
-- 显示条件（`addMembersModeFor`）：1:1 active 且能解析到对端 → `create-group`；群聊 active、当前用户是群主 / 管理员且群管理能力可用 → `add-members`；自我会话 / 官方会话 / 已解散 / 普通群成员不显示。候选排除（`addMembersExcludeIds`）= 自己 + 当前会话全部成员（含 1:1 对端）。
-- 弹窗 `ConnectAddMembersDialog.svelte`：复用 `ConnectUserSearch`（多选、搜索能力不可用时提示重启），支持已选标签移除、取消、确认（至少选 1 人；确认在途禁用防重）。
+- 显示条件（`addMembersModeFor`）：1:1 active 且能解析到对端 → `create-group`；群聊 active、当前用户是群主 / 管理员且群管理能力可用 → `add-members`；自我会话 / 官方会话 / 已解散 / 普通群成员不显示。候选排除（`addMembersExcludeIds`）= 自己 + 当前会话 active 成员（含 1:1 对端）；被移出 / 退群成员不排除，可从「+」重新邀请（服务端重新加入时重新记录 `joined_seq` 并再次隔离入群前历史）。
+- 弹窗 `ConnectAddMembersDialog.svelte`：复用 `ConnectUserSearch`（**至少再选 1 人，可多选**，弹窗内提示 `connectIm.memberPickHint`；1:1 建群同样可多选，不限于 3 人群），支持已选标签移除、取消、确认（确认在途禁用防重）；接入统一 Esc 仲裁（`registerConnectOverlayEscape`，提交在途不关闭）与遮罩按钮关闭（`connect-im-add-members-backdrop`）。
 - 1:1 建群：`connectIm.createGroup(defaultGroupTitle([对端名, ...所选真人名]), [对端 userId, ...所选 userId])` → 服务端 `POST /api/v1/im/conversations`（`type=group`，创建者由服务端作为 owner 加入）；默认群名用「、」连接并截断 64 码点（空回落「群聊」）。**原 1:1 会话不删除、不迁移**，新群新 conversationId 无历史消息（仅有服务端 `group_created` 系统消息），创建后 `createGroup` 选中并进入新群，左栏混排自动出现新群条目。
 - 群聊拉人：`connectIm.addGroupMembers(conversationId, userIds)` → `POST /api/v1/im/conversations/{id}/members`，成功后静默刷新成员并继续同步。
 
 **4. 新成员只看入群后消息（joinedSeq）**
 
-- 服务端契约（待落地，按用户指定字段名先接）：`ImConversationMember.joinedSeq`（成员入群时的会话 seq 水位；缺省 / 未下发时按 null 不过滤）。
-- chat-store：`ServerConversationMember.joinedSeq?` / `MemberRecord.joinedSeq?`；`normalizeConversation` 透传；本地 `members` 表迁移 v3 新增 `joined_seq` 列并落库（`CHAT_SCHEMA_VERSION = 3`）。
-- 桌面端 `connect-im-format.ts`：`selfJoinedSeq(members, selfUserId)` / `visibleMessagesForMember(messages, joinedSeq)`（`seq <= joinedSeq` 丢弃、`seq === null` 本地待发保留）；`connectIm.loadCurrentMessages` 按当前用户成员 `joinedSeq` 过滤本地缓存历史，`messagesHasMore` 仅在最早可见 `seq > joinedSeq + 1` 时为 true，避免加载更早入口空转；`refreshConversationDetail` 刷新成员后重载当前消息。新成员本地不回填入群前缓存，群成员变化后的历史对未入群者不可见。
+- 服务端契约（按用户指定字段名先接）：`ImConversationMember.joinedSeq`（成员入群时的会话 seq 水位；缺省 / 未下发时按 null 不过滤）。
+- chat-store：`ServerConversationMember.joinedSeq?` / `MemberRecord.joinedSeq?`；`normalizeConversation` 透传；本地 `members` 表迁移 v3 新增 `joined_seq` 列并落库（`CHAT_SCHEMA_VERSION = 3`）；成员快照未下发 `joinedSeq` 时保留上次已知水位。读取路径按当前账号在该会话的 `joined_seq` 加下界兜底：`listMessages` 的 latest / `beforeSeq` / `afterSeq` 三种分页均只返回 `seq > joinedSeq` 的消息（`hasMore` 按可见范围）；`loadOlderMessages` 默认 `beforeSeq` 取可见最小 seq；本地待发（`seq=null`）不受影响。新增 `pruneMessagesUpToSeq(conversationId, maxSeq)`（IPC `platform:chat:pruneMessages`）删除 `seq <= maxSeq` 的旧缓存消息并清理不再被 messages / outbox 引用的附件（含本机文件与变体，与 `clearConversation` 同口径）。
+- 桌面端 `connect-im-format.ts`：`selfJoinedSeq(members, selfUserId)` / `visibleMessagesForMember(messages, joinedSeq)`（`seq <= joinedSeq` 丢弃、`seq === null` 本地待发保留）/ `increasedSelfJoinedSeq` / `memberSetChanged`；`connectIm.loadCurrentMessages` 按当前用户成员 `joinedSeq` 过滤本地缓存历史，`messagesHasMore` 仅在最早可见 `seq > joinedSeq + 1` 时为 true；默认 `limit` 取 `max(60, 当前已加载条数)`（上限 200），重载不丢弃已加载的更早页；请求序号 `#messagesLoadSeq` 只允许最新一次写回（旧响应 / 切换会话 / 重载更早页不互相覆盖）。
+- 本人 `joinedSeq` 增大清理：`loadLocal` 与 `refreshConversationDetail` 检测到本人 `joinedSeq` 较上次增大（含未知 → >0）时调用 `chat.pruneMessages({ conversationId, maxSeq })` 裁剪本地旧缓存（旧 preload 缺方法时跳过，store 读取下界仍兜底），并重载选中会话消息（保留已加载条数）；`loadLocal` 同时按加入后成员下界重取预览 / 过滤旧预览；系统消息增量扫描（`#lastScannedSeq` 路径）同样走受下界约束的 `getMessages`。`refreshConversationDetail` 仅在成员集合（userId + status）或本人 `joinedSeq` 变化时重载当前消息，否则不改动已加载历史（避免打开群管理面板 / 首次刷新晚到导致回退最新 60 条）。
+- 明细：`loadLocal` 对首次无成员记录但已有 `joinedSeq > 0` 的会话也会触发一次幂等裁剪；新成员本地不回填入群前缓存，群成员变化后的历史对未入群者不可见。
 
 **5. 复审小项（0696d816 / 65c7404d）**
 
@@ -1602,11 +1604,21 @@ type PresignOptions struct {
 - S2：`connect-search.ts` 控制器复用 `connectSearchQueryLength`（码点计数口径唯一）。
 - S4：`Composer.sendConnectFiles` 多文件批次切会话中止且 `sent > 0` 时，仅当编辑器文本仍等于发出时 caption 快照才清空，避免残留 caption 被误发到切换后的会话。
 
-**测试**：connect-im-ui.test.ts（头栏动作 / 连接状态 / 新建表单 / 清除确认已移除与上下分割线移除；消息容器 / 气泡对齐 uiConfig / chat-flow-width / chat-column-width；「+」按钮与 AddMembersDialog 接线；i18n key 存在性）、connect-im-users.test.ts（`addMembersModeFor` 1:1 / 群主管理员 / 普通成员 / 自我 / 官方 / 已解散与 `addMembersExcludeIds`）、connect-im-format.svelte.test.ts（`selfJoinedSeq` / `visibleMessagesForMember` / `defaultGroupTitle`）、connect-im.svelte.test.ts（`createGroup` 建群参数与选中断言 / 原 1:1 保留 / 新群空历史；`loadCurrentMessages` 按 `joinedSeq` 过滤与 `messagesHasMore`）、connect-im-user-search.svelte.test.ts（只保留 UserSearchController）、composer-connect.test.ts（`starting` 异步启动窗口互斥）；chat-store `crypto-db.test.ts` 迁移版本 3。i18n 新增 `connectIm.addMembers` / `selectGroupMembersTitle` / `addMembersTitle`，移除 `clearLocal*` / `newDirect` / `newGroup` / `targetUserId*` / `groupMembers*` / `manualUserIdToggle` / `userProfileLoading` / `realtimeConnected` / `realtimePolling` / `inputUserId`，更新 `emptyChatHint`。
+**6. 复审整改（f9265039 / 74ab3bff / cd1cfbf5 / a5b48adb 复审，2026-12-30）**
+
+- I-1 / I-2 见上文第 4 点：chat-store 读取下界 + `pruneMessagesUpToSeq` / IPC；桌面端 `loadLocal` / `refreshConversationDetail` 检测 `joinedSeq` 增大触发裁剪与重载；`refreshConversationDetail` 仅在成员集合或本人 `joinedSeq` 变化时重载，且默认加载条数保留已加载更早页。
+- S-1：1:1 建群对话框与本节统一为「至少再选 1 人，可多选」（仍允许多选创建 4+ 人群，非严格 3 人）。
+- S-2：`ConnectAddMembersDialog` 接入 `registerConnectOverlayEscape`（Esc 关闭，提交在途不关闭）与遮罩按钮（`connect-im-add-members-backdrop`）。
+- S-4：`ConnectChatWindow.chainKey` 对已撤回消息返回 null（与 `MessageList` 一致）；`ConnectMessageItem` 自己气泡上的已撤回 / 未知类型 / 附件失败提示改用 `text-primary-foreground/70`（亮暗主题对比度协调）。
+- S-6：`addMembersExcludeIds` 只排除 active 成员，被移出 / 退群成员可从「+」重新邀请。
+- S-5（测试卫生）：删除 `connect-im.svelte.test.ts` 中已无用的 `getImUserProfile` mock。
+- 文档：服务端 §11.26 改号为 §11.27，原 §11.27 资料刷新顺延为 §11.28。
+
+**测试**：connect-im-ui.test.ts（头栏动作 / 连接状态 / 新建表单 / 清除确认已移除与上下分割线移除；消息容器 / 气泡对齐 uiConfig / chat-flow-width / chat-column-width；已撤回不连排与气泡内对比色；「+」按钮与 AddMembersDialog 接线、Esc / 遮罩 / 提示文案；i18n key 存在性）、connect-im-users.test.ts（`addMembersModeFor` 1:1 / 群主管理员 / 普通成员 / 自我 / 官方 / 已解散与 `addMembersExcludeIds` 只排除 active 成员）、connect-im-format.svelte.test.ts（`selfJoinedSeq` / `visibleMessagesForMember` / `increasedSelfJoinedSeq` / `memberSetChanged` / `defaultGroupTitle`）、connect-im.svelte.test.ts（`createGroup` 建群参数与选中断言 / 原 1:1 保留 / 新群空历史；`loadCurrentMessages` 按 `joinedSeq` 过滤与 `messagesHasMore`；`refreshConversationDetail` 未变不重载 / 成员变化按已加载条数重载 / 本人 `joinedSeq` 增大裁剪并重载；`loadLocal` 增大裁剪 / 重取预览 / 重载选中会话且不重复裁剪；`loadCurrentMessages` 并发只写回最新；`applyAccountProfile` 等）、connect-im-user-search.svelte.test.ts（只保留 UserSearchController）、connect-im-escape.svelte.test.ts（灯箱 / 群管理面板 / 通用覆盖层 Esc）、composer-connect.test.ts（`starting` 异步启动窗口互斥）、platform-chat.test.ts（`pruneMessages` 可选方法）；chat-store `crypto-db.test.ts` 迁移版本 3、`joined-seq.test.ts`（成员水位保留 / `listMessages` 三分页下界 / `pruneMessagesUpToSeq` 删消息与孤儿附件 / `loadOlderMessages` 不返回入群前消息）、`ipc.test.ts`（`platform:chat:pruneMessages` 往返与参数校验、`getMessages` 下界）。i18n 新增 `connectIm.addMembers` / `connectIm.memberPickHint` / `selectGroupMembersTitle` / `addMembersTitle`，移除 `clearLocal*` / `newDirect` / `newGroup` / `targetUserId*` / `groupMembers*` / `manualUserIdToggle` / `userProfileLoading` / `realtimeConnected` / `realtimePolling` / `inputUserId`，更新 `emptyChatHint`。
 
 **未做 / 说明**：`joinedSeq` 依赖 Connect 服务端实现与契约同步，服务端未下发前客户端按 null 不过滤；e2e / 真机视觉未运行。
 
-### 11.26 群聊建群 / 拉人与新成员历史隔离（joined_seq，2026-12-30，服务端）
+### 11.27 群聊建群 / 拉人与新成员历史隔离（joined_seq，2026-12-30，服务端）
 
 **用户流程与能力**：真人在 1:1 对话右上角 + 选择真人确认后，建 3 人新群（原 1:1 会话保留，新群 `lastSeq` 从 `group_created` 系统消息起，左栏以群聊条目出现）；群聊详情右上角 + 继续拉人。新拉入的真人只能看到入群之后的新消息，入群前历史不可见；被移出 / 退出后重新加入再次隔离。
 
@@ -1628,7 +1640,7 @@ type PresignOptions struct {
 
 ---
 
-### 11.27 账号资料更新后桌面端即时刷新（2026-12-30，宿主仓）
+### 11.28 账号资料更新后桌面端即时刷新（2026-12-30，宿主仓）
 
 **问题**：设置 → 个人资料 → KepCup Connect 修改昵称 / 头像（`PATCH /api/v1/me`、`POST /api/v1/me/avatar`）只更新了设置面板本地状态；`connectIm.account` 仅在 `init()` 读取一次 `/me`，本地 SQLite `members` 表里的本人 `display_name` / `avatar_url` 快照、通讯录「自己」条目都不会随之刷新，导致应用左栏自我会话条目、对话标题 / 群成员列表里的自己仍显示旧昵称与旧头像（重启后旧成员快照仍会覆盖新资料）。
 

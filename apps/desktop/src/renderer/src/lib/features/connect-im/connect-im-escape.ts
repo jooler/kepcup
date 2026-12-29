@@ -26,6 +26,17 @@ export function registerConnectLightboxEscape(
   });
 }
 
+/** 通用覆盖层（如添加成员对话框）的 Esc 层：Esc 关闭覆盖层。 */
+export function registerConnectOverlayEscape(
+  close: () => void,
+  register: ConnectEscapeRegister = registerEscapeLayer,
+): () => void {
+  return register({
+    priority: ESCAPE_PRIORITY.overlay,
+    onEscape: () => close(),
+  });
+}
+
 export interface ConnectGroupPanelEscapeHandlers {
   /** 当前是否处于二次确认条（移除 / 转让 / 退群）。 */
   hasConfirm: () => boolean;

@@ -255,6 +255,10 @@ declare global {
             displayName?: string;
             avatarUrl?: string | null;
           }): Promise<{ updated: number }>;
+          pruneMessages?(input: {
+            conversationId: string;
+            maxSeq: number;
+          }): Promise<{ removedMessages: number; removedAttachments: number }>;
           createConversation(input: {
             type: 'direct' | 'group';
             targetUserId?: string;

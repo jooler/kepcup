@@ -77,6 +77,35 @@ export function visibleMessagesForMember(
 }
 
 /**
+ * 本人 joinedSeq 是否增大（从未知 / 较小值变为更大的正数）：返回新水位（> 0），否则 null。
+ * 被移出后重新加入 / 首次拿到入群水位时用于触发本地旧缓存裁剪与消息重载。
+ */
+export function increasedSelfJoinedSeq(
+  previousMembers: readonly MemberRecord[],
+  nextMembers: readonly MemberRecord[],
+  selfUserId: string | null,
+): number | null {
+  const next = selfJoinedSeq(nextMembers, selfUserId);
+  if (next === null || next <= 0) return null;
+  const previous = selfJoinedSeq(previousMembers, selfUserId);
+  if (previous !== null && next <= previous) return null;
+  return next;
+}
+
+/** 成员集合（userId + status）是否变化：用于决定刷新会话详情后是否重载消息。 */
+export function memberSetChanged(
+  previousMembers: readonly MemberRecord[],
+  nextMembers: readonly MemberRecord[],
+): boolean {
+  const signature = (members: readonly MemberRecord[]): string =>
+    members
+      .map((member) => `${member.userId}:${member.status}`)
+      .sort()
+      .join('|');
+  return signature(previousMembers) !== signature(nextMembers);
+}
+
+/**
  * 新建群聊默认群名：拉入成员（1:1 对端 + 所选真人）的显示名用「、」连接，按码点截断
  * 至 64 字（服务端 title 上限）；无可用名字时回落「群聊」。
  */

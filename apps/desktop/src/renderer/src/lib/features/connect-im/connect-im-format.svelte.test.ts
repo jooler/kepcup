@@ -5,8 +5,10 @@ import {
   conversationTitle,
   defaultGroupTitle,
   formatClock,
+  increasedSelfJoinedSeq,
   isDirectPeerRead,
   isOwnMessage,
+  memberSetChanged,
   messageSummary,
   parseSystemPayload,
   selfJoinedSeq,
@@ -258,5 +260,29 @@ describe('入群历史过滤（joinedSeq）与默认群名', () => {
     expect(defaultGroupTitle([], '群聊')).toBe('群聊');
     const long = defaultGroupTitle(['甲'.repeat(40), '乙'.repeat(40)], '群聊');
     expect(Array.from(long).length).toBe(64);
+  });
+
+  it('increasedSelfJoinedSeq 仅在本人 joinedSeq 增大（含未知→>0）时返回新值', () => {
+    const prev0 = [member('me', '我', { joinedSeq: 0 })];
+    const next5 = [member('me', '我', { joinedSeq: 5 })];
+    expect(increasedSelfJoinedSeq([], next5, 'me')).toBe(5);
+    expect(increasedSelfJoinedSeq(prev0, next5, 'me')).toBe(5);
+    expect(increasedSelfJoinedSeq(next5, next5, 'me')).toBeNull();
+    expect(increasedSelfJoinedSeq(next5, [member('me', '我', { joinedSeq: 3 })], 'me')).toBeNull();
+    expect(increasedSelfJoinedSeq(prev0, [member('me', '我', { joinedSeq: 0 })], 'me')).toBeNull();
+    expect(increasedSelfJoinedSeq(prev0, [member('me', '我')], 'me')).toBeNull();
+    expect(increasedSelfJoinedSeq(prev0, next5, null)).toBeNull();
+  });
+
+  it('memberSetChanged 只在成员 userId / status 集合变化时返回 true', () => {
+    const base = [member('me', '我'), member('peer', '对方')];
+    expect(memberSetChanged(base, [...base].reverse())).toBe(false);
+    expect(
+      memberSetChanged(base, [member('me', '我', { displayName: '新名' }), member('peer', '对方')]),
+    ).toBe(false);
+    expect(memberSetChanged(base, [...base, member('third', '丙')])).toBe(true);
+    expect(
+      memberSetChanged(base, [member('me', '我'), member('peer', '对方', { status: 'left' })]),
+    ).toBe(true);
   });
 });

@@ -6,6 +6,7 @@
   import { Button } from '$lib/components/ui/button';
   import { connectIm } from './connect-im.svelte';
   import ConnectUserSearch from './ConnectUserSearch.svelte';
+  import { registerConnectOverlayEscape } from './connect-im-escape';
 
   let {
     mode,
@@ -54,18 +55,34 @@
       submitting = false;
     }
   }
+
+  // 与群管理面板 / 灯箱同套 Esc 仲裁：Esc 关闭对话框（提交在途时不关闭）。
+  $effect(() => {
+    return registerConnectOverlayEscape(() => {
+      if (!submitting) onclose();
+    });
+  });
 </script>
 
 <div
-  class="absolute inset-0 z-40 flex items-center justify-center bg-background/60 p-4"
+  class="absolute inset-0 z-40 flex items-center justify-center p-4"
   role="dialog"
   aria-modal="true"
   aria-label={title}
   data-testid="connect-im-add-members-dialog"
   data-mode={mode}
 >
+  <button
+    type="button"
+    class="absolute inset-0 cursor-default bg-background/60"
+    aria-label={t('connectIm.close')}
+    onclick={() => {
+      if (!submitting) onclose();
+    }}
+    data-testid="connect-im-add-members-backdrop"
+  ></button>
   <div
-    class="flex max-h-full w-full max-w-sm flex-col gap-3 rounded-lg border bg-popover p-3 shadow-lg"
+    class="relative flex max-h-full w-full max-w-sm flex-col gap-3 rounded-lg border bg-popover p-3 shadow-lg"
   >
     <div class="flex items-center justify-between gap-2">
       <h3 class="min-w-0 truncate text-sm font-medium">{title}</h3>
@@ -80,6 +97,10 @@
         <X class="size-4" aria-hidden="true" />
       </Button>
     </div>
+
+    <p class="text-[11px] text-muted-foreground" data-testid="connect-im-add-members-hint">
+      {t('connectIm.memberPickHint')}
+    </p>
 
     {#if connectIm.searchUsersAvailable}
       <div class="space-y-1 text-xs">

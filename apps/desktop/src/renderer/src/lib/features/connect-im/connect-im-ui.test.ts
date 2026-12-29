@@ -172,9 +172,14 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(messageItem).toContain('max-w-[calc(100%-48px)]');
     expect(messageItem).toContain('bg-primary text-primary-foreground');
     expect(messageItem).toContain('bg-muted text-foreground');
+    expect(messageItem).toContain("own ? 'text-primary-foreground/70' : 'text-muted-foreground'");
     expect(messageItem).not.toContain('rounded-2xl');
     expect(messageItem).not.toContain('border-primary/20');
     expect(chatWindow).toContain('merge = {');
+    // 已撤回的文本消息不参与连排（与数字员工 MessageList 口径一致）。
+    expect(chatWindow).toContain(
+      "if (message.messageType !== 'text' || message.recalledAt !== null) return null;",
+    );
   });
 
   it('右上角「+」建群 / 拉人：按钮、选择真人对话框与处理接线齐全', () => {
@@ -189,8 +194,12 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(addDialog).toContain('ConnectUserSearch');
     expect(addDialog).toContain('excludeUserIds');
     expect(addDialog).toContain('role="dialog"');
+    expect(addDialog).toContain('registerConnectOverlayEscape');
+    expect(addDialog).toContain('connectIm.memberPickHint');
     for (const id of [
       'connect-im-add-members-dialog',
+      'connect-im-add-members-backdrop',
+      'connect-im-add-members-hint',
       'connect-im-add-members-close',
       'connect-im-add-members-confirm',
       'connect-im-add-members-selected',

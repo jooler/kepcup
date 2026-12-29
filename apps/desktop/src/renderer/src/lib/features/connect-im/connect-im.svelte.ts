@@ -31,7 +31,12 @@ import {
   variantKey,
   type MediaLimitError,
 } from './connect-im-media';
-import { selfJoinedSeq, visibleMessagesForMember } from './connect-im-format';
+import {
+  increasedSelfJoinedSeq,
+  memberSetChanged,
+  selfJoinedSeq,
+  visibleMessagesForMember,
+} from './connect-im-format';
 
 export type ConnectImStatus = 'idle' | 'loading' | 'ready' | 'unauthenticated' | 'error';
 export type ConnectImRealtimeStatus =
@@ -173,6 +178,8 @@ export class ConnectImState {
   #detailRevision = new SvelteMap<string, number>();
   /** 已扫描过系统消息窗口的会话 lastSeq：未变化时只取 1 条预览，不重复拉 20 条窗口。 */
   #lastScannedSeq = new SvelteMap<string, number>();
+  /** 消息加载序号：只允许最新一次 loadCurrentMessages 写回结果（避免旧响应 / 刷新详情覆盖在途更早页加载）。 */
+  #messagesLoadSeq = 0;
   #imageRequested = new SvelteSet<string>();
   #variantRequested = new SvelteSet<string>();
   #progressTimers = new SvelteMap<string, ReturnType<typeof setInterval>>();
@@ -440,6 +447,7 @@ export class ConnectImState {
     this.messages = [];
     this.messagesHasMore = false;
     this.loadingMessages = false;
+    this.#messagesLoadSeq += 1;
     this.syncing = false;
     this.lastSyncError = null;
     this.realtimeStatus = 'idle';
@@ -567,10 +575,12 @@ export class ConnectImState {
       const members: Record<string, MemberRecord[]> = {};
       const capturedRevisions: Record<string, number> = {};
       const merged: ConversationRecord[] = [];
+      let reloadSelectedMessages = false;
       for (const conversation of conversations) {
         const conversationId = conversation.conversationId;
         let current = conversation;
         let preview: MessageRecord | null = null;
+        const beforeMembers = this.membersByConversation[conversationId] ?? [];
         const capturedRevision = this.#detailRevision.get(conversationId) ?? 0;
         capturedRevisions[conversationId] = capturedRevision;
         const lastSeq = conversation.lastSeq;
@@ -629,7 +639,6 @@ export class ConnectImState {
             scannedThrough = null;
           }
         }
-        previews[conversationId] = preview;
         let list: MemberRecord[] = [];
         try {
           const detail = await chat.getConversation({ conversationId });
@@ -672,6 +681,32 @@ export class ConnectImState {
             if (generation === this.#generation) this.#detailInFlight.delete(conversationId);
           }
         }
+        // 本人 joinedSeq 增大（重新入群 / 首次拿到入群水位）：裁剪本地 seq <= joinedSeq 的
+        // 旧缓存并重取预览；store 读取路径同样按下界兜底。否则过滤可能读到入群前消息的预览。
+        const increasedJoinedSeq = increasedSelfJoinedSeq(beforeMembers, list, this.selfUserId);
+        if (increasedJoinedSeq !== null) {
+          await this.#pruneLocalMessages(conversationId, increasedJoinedSeq);
+          if (generation !== this.#generation) return;
+          try {
+            const fresh = await chat.getMessages({ conversationId, limit: 1 });
+            if (generation !== this.#generation) return;
+            preview = fresh.items[fresh.items.length - 1] ?? null;
+          } catch {
+            preview = null;
+          }
+          if (this.selectedConversationId === conversationId) reloadSelectedMessages = true;
+        }
+        // 旧 preload 缺 pruneMessages 时读取仍可能带回入群前消息：预览按下界过滤。
+        const previewJoinedSeq = selfJoinedSeq(list, this.selfUserId);
+        if (
+          preview !== null &&
+          previewJoinedSeq !== null &&
+          preview.seq !== null &&
+          preview.seq <= previewJoinedSeq
+        ) {
+          preview = null;
+        }
+        previews[conversationId] = preview;
         // 本会话详情刷新失败 / 被在途请求跳过时不提交扫描水位（下次重试）；
         // 非活跃会话出现新系统消息时也不推进水位，恢复 active 后无新消息也能补拉详情。
         const canCommitScan =
@@ -719,6 +754,10 @@ export class ConnectImState {
           currentRevision !== (capturedRevisions[id] ?? 0) ? (previousMembers[id] ?? value) : value;
       }
       this.membersByConversation = nextMembers;
+      if (reloadSelectedMessages && this.selectedConversationId !== null) {
+        await this.loadCurrentMessages();
+        if (generation !== this.#generation) return;
+      }
       await this.refreshUsage();
     } catch (error) {
       if (generation !== this.#generation) return;
@@ -737,20 +776,36 @@ export class ConnectImState {
     }
   }
 
-  async loadCurrentMessages(limit = MESSAGE_PAGE_LIMIT): Promise<void> {
+  /** 清理本地缓存中 seq <= maxSeq 的消息（含仅被它们引用的附件）；旧 preload 缺方法时跳过。 */
+  async #pruneLocalMessages(conversationId: string, maxSeq: number): Promise<void> {
+    const chat = this.#chat;
+    if (chat === null || typeof chat.pruneMessages !== 'function') return;
+    try {
+      await chat.pruneMessages({ conversationId, maxSeq });
+    } catch {
+      // 清理失败不阻断读取：本地库读取路径仍按 joined_seq 加下界兜底，下次同步再清。
+    }
+  }
+
+  async loadCurrentMessages(limit?: number): Promise<void> {
     const chat = this.#chat;
     const conversationId = this.selectedConversationId;
     if (chat === null || conversationId === null) {
+      this.#messagesLoadSeq += 1;
       this.messages = [];
       this.messagesHasMore = false;
+      this.loadingMessages = false;
       return;
     }
     const generation = this.#generation;
+    const seq = ++this.#messagesLoadSeq;
+    // 未显式指定时保留已加载条数：同步 / 刷新详情等重载不丢弃用户已加载的更早历史。
+    const pageLimit = limit ?? Math.min(200, Math.max(MESSAGE_PAGE_LIMIT, this.messages.length));
     this.loadingMessages = true;
     try {
-      const page = await chat.getMessages({ conversationId, limit });
+      const page = await chat.getMessages({ conversationId, limit: pageLimit });
       if (!this.#isActive(generation)) return;
-      if (this.selectedConversationId !== conversationId) return;
+      if (this.selectedConversationId !== conversationId || seq !== this.#messagesLoadSeq) return;
       // 新拉入的群成员只能看到入群后（seq > joinedSeq）的新消息：本地缓存里的旧历史也过滤掉。
       const joinedSeq = selfJoinedSeq(
         this.membersByConversation[conversationId] ?? [],
@@ -767,17 +822,22 @@ export class ConnectImState {
       }
     } catch (error) {
       if (!this.#isActive(generation)) return;
+      if (this.selectedConversationId !== conversationId || seq !== this.#messagesLoadSeq) return;
       this.lastSyncError = this.#errorText(error);
     } finally {
-      if (this.#isActive(generation)) this.loadingMessages = false;
+      if (this.#isActive(generation) && seq === this.#messagesLoadSeq) {
+        this.loadingMessages = false;
+      }
     }
   }
 
   async selectConversation(conversationId: string): Promise<void> {
     if (this.selectedConversationId !== conversationId) {
       this.selectedConversationId = conversationId;
+      this.#messagesLoadSeq += 1;
       this.messages = [];
       this.messagesHasMore = false;
+      this.loadingMessages = false;
     }
     const chat = this.#chat;
     if (chat === null) return;
@@ -802,6 +862,8 @@ export class ConnectImState {
   /**
    * 主动刷新单个会话详情（成员昵称 / 角色 / 群信息）：打开群管理面板或选中群聊时调用。
    * 失败保留本地缓存不弹错，后续同步仍会按缺成员 / 新系统消息补拉。
+   * 仅在成员集合或本人 joinedSeq 变化时重载消息，避免丢弃已加载的更早页；
+   * 本人 joinedSeq 增大时先裁剪本地旧缓存（含仅被旧消息引用的附件）。
    */
   async refreshConversationDetail(conversationId: string): Promise<boolean> {
     const chat = this.#chat;
@@ -809,8 +871,10 @@ export class ConnectImState {
     const generation = this.#generation;
     this.#detailInFlight.add(conversationId);
     try {
+      const beforeMembers = this.membersByConversation[conversationId] ?? [];
       const resolved = await chat.refreshConversation({ conversationId });
       if (generation !== this.#generation || this.#disposed) return false;
+      const nextMembers = resolved.members ?? [];
       this.#detailAttempted.add(conversationId);
       this.#detailRevision.set(conversationId, (this.#detailRevision.get(conversationId) ?? 0) + 1);
       const refreshed = resolved.conversation as ConversationRecord | null | undefined;
@@ -821,9 +885,24 @@ export class ConnectImState {
       }
       this.membersByConversation = {
         ...this.membersByConversation,
-        [conversationId]: resolved.members ?? [],
+        [conversationId]: nextMembers,
       };
-      if (this.selectedConversationId === conversationId) void this.loadCurrentMessages();
+      const increasedJoinedSeq = increasedSelfJoinedSeq(
+        beforeMembers,
+        nextMembers,
+        this.selfUserId,
+      );
+      if (increasedJoinedSeq !== null) {
+        await this.#pruneLocalMessages(conversationId, increasedJoinedSeq);
+        if (generation !== this.#generation || this.#disposed) return false;
+      }
+      const membersChanged = memberSetChanged(beforeMembers, nextMembers);
+      if (
+        this.selectedConversationId === conversationId &&
+        (increasedJoinedSeq !== null || membersChanged)
+      ) {
+        await this.loadCurrentMessages();
+      }
       return true;
     } catch {
       return false;
@@ -876,6 +955,7 @@ export class ConnectImState {
     if (minSeq === null) return;
     try {
       await chat.loadOlderMessages({ conversationId, beforeSeq: minSeq, limit: 50 });
+      if (this.selectedConversationId !== conversationId) return;
       await this.loadCurrentMessages(Math.min(200, this.messages.length + 50));
     } catch (error) {
       this.lastSyncError = this.#errorText(error);
@@ -1302,8 +1382,10 @@ export class ConnectImState {
     }
     if (this.selectedConversationId === conversationId) {
       this.selectedConversationId = null;
+      this.#messagesLoadSeq += 1;
       this.messages = [];
       this.messagesHasMore = false;
+      this.loadingMessages = false;
     }
     await this.loadLocal();
     void this.triggerSync();

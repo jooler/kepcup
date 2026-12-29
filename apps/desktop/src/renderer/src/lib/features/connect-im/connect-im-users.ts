@@ -83,14 +83,19 @@ export function addMembersModeFor(
   return null;
 }
 
-/** 「+」候选成员排除：自己 + 当前会话全部成员（含 1:1 对端 / 已退群成员）。 */
+/**
+ * 「+」候选成员排除：自己 + 当前会话 active 成员（含 1:1 对端）；被移出 / 退群的成员
+ * 不再排除，可从「+」重新邀请（服务端重新加入时重新记录 joined_seq 隔离之前历史）。
+ */
 export function addMembersExcludeIds(
   members: readonly MemberRecord[],
   selfUserId: string | null,
 ): string[] {
   const ids = new Set<string>();
   if (selfUserId !== null) ids.add(selfUserId);
-  for (const member of members) ids.add(member.userId);
+  for (const member of members) {
+    if (member.status === 'active') ids.add(member.userId);
+  }
   return [...ids];
 }
 

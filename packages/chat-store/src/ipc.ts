@@ -208,6 +208,10 @@ export class ChatIpcHost {
       wrap((input) => this.updateSelfProfile(input)),
     );
     register(
+      'platform:chat:pruneMessages',
+      wrap((input) => this.pruneMessages(input)),
+    );
+    register(
       'platform:chat:createConversation',
       wrap((input) => this.createConversation(input)),
     );
@@ -484,6 +488,18 @@ export class ChatIpcHost {
       ...(avatarUrl === undefined ? {} : { avatarUrl }),
     });
     return { updated };
+  }
+
+  /** 按会话 + seq 下界裁剪本地缓存（入群历史隔离清理旧缓存与附件引用）。 */
+  async pruneMessages(
+    input: unknown,
+  ): Promise<{ removedMessages: number; removedAttachments: number }> {
+    const obj = expectObject(input);
+    const conversationId = requireString(obj, 'conversationId');
+    const maxSeq = requireNumber(obj, 'maxSeq');
+    if (maxSeq < 0) throw invalidInput('maxSeq 必须是非负数字');
+    const store = await this.#store();
+    return store.pruneMessagesUpToSeq(conversationId, maxSeq);
   }
 
   async createConversation(input: unknown): Promise<{ created: boolean; conversation: unknown }> {

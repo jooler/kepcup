@@ -71,6 +71,7 @@ describe('platform.chat 访问口', () => {
         'searchImUsers',
         'getImUserProfile',
         'updateSelfProfile',
+        'pruneMessages',
         'updateConversation',
         'addConversationMembers',
         'removeConversationMember',
@@ -86,6 +87,7 @@ describe('platform.chat 访问口', () => {
       expect(full?.searchImUsers).toBeTypeOf('function');
       expect(full?.leaveConversation).toBeTypeOf('function');
       expect(full?.updateSelfProfile).toBeTypeOf('function');
+      expect(full?.pruneMessages).toBeTypeOf('function');
       expect(full?.listImFriendRequests).toBeTypeOf('function');
       expect(full?.acceptImFriendRequest).toBeTypeOf('function');
 

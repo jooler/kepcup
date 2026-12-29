@@ -163,6 +163,59 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
     }
   });
 
+  it('pruneMessages IPC：按 seq 下界清理并校验参数，getMessages 受 joinedSeq 下界约束', async () => {
+    const { host, api, invoke, setCurrentAccount, cleanup } = setupHost();
+    try {
+      setCurrentAccount('u-prune');
+      await invoke('platform:chat:open', { accountId: 'u-prune' });
+      api.syncCursor = 1;
+      api.conversations = [serverConversation('conv-p', { type: 'group', lastSeq: 3 })];
+      api.messagesByConversation.set('conv-p', [
+        serverMessage('conv-p', 1, { id: 'm-p1' }),
+        serverMessage('conv-p', 2, { id: 'm-p2' }),
+        serverMessage('conv-p', 3, { id: 'm-p3' }),
+      ]);
+      await invoke('platform:chat:sync');
+      api.getConversationImpl = async (conversationId) =>
+        serverConversation(conversationId, {
+          type: 'group',
+          lastSeq: 3,
+          members: [
+            {
+              userId: 'u-prune',
+              displayName: '我',
+              avatarUrl: null,
+              role: 'owner',
+              lastReadSeq: 0,
+              joinedAt: FIXED_ISO,
+              joinedSeq: 2,
+            },
+          ],
+        });
+      await invoke('platform:chat:refreshConversation', { conversationId: 'conv-p' });
+
+      const bounded = (await invoke('platform:chat:getMessages', {
+        conversationId: 'conv-p',
+      })) as { items: Array<{ seq: number | null }> };
+      expect(bounded.items.map((item) => item.seq)).toEqual([3]);
+
+      expect(
+        await invoke('platform:chat:pruneMessages', { conversationId: 'conv-p', maxSeq: 2 }),
+      ).toEqual({ removedMessages: 2, removedAttachments: 0 });
+      await expectIpcCode(
+        () => invoke('platform:chat:pruneMessages', { conversationId: 'conv-p' }),
+        'CHAT_INVALID_INPUT',
+      );
+      await expectIpcCode(
+        () => invoke('platform:chat:pruneMessages', { conversationId: 'conv-p', maxSeq: -1 }),
+        'CHAT_INVALID_INPUT',
+      );
+    } finally {
+      await host.close();
+      cleanup();
+    }
+  });
+
   it('logout retains local cache and key; clearLocalData deletes both', async () => {
     const { host, api, keyStore, invoke, setCurrentAccount, cleanup } = setupHost();
     try {

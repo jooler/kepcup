@@ -6189,6 +6189,7 @@ export const enUS = {
   'connectIm.emptyChatHint': 'Pick a conversation from the sidebar, or start one from Contacts',
   'connectIm.groupTitleLabel': 'Group name',
   'connectIm.addMembers': 'Add people',
+  'connectIm.memberPickHint': 'Select at least 1 person; multiple allowed',
   'connectIm.selectGroupMembersTitle': 'Select people to start a group chat',
   'connectIm.addMembersTitle': 'Select people to add to this group',
   'connectIm.create': 'Create',

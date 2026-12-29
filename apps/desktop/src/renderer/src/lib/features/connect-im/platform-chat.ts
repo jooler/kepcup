@@ -45,6 +45,11 @@ export interface PlatformChatApi {
     displayName?: string;
     avatarUrl?: string | null;
   }): Promise<{ updated: number }>;
+  /** 旧 preload / 主进程未重启时缺此方法：跳过本地缓存裁剪（读取路径仍按 joinedSeq 兜底下界）。 */
+  pruneMessages?(input: {
+    conversationId: string;
+    maxSeq: number;
+  }): Promise<{ removedMessages: number; removedAttachments: number }>;
   createConversation(input: {
     type: 'direct' | 'group';
     targetUserId?: string;

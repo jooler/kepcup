@@ -3,6 +3,7 @@ import { EscapeLayerStack, type EscapeEventLike } from '$lib/features/shell/esca
 import {
   registerConnectGroupPanelEscape,
   registerConnectLightboxEscape,
+  registerConnectOverlayEscape,
 } from './connect-im-escape';
 
 function escapeEvent(): EscapeEventLike & { prevented: boolean } {
@@ -109,6 +110,20 @@ describe('Connect 覆盖层 Esc 行为（真实 Esc 仲裁栈）', () => {
     unregisterLightbox();
     expect(stack.size).toBe(1);
     expect(stack.dispatch(escapeEvent())).toBe(true);
+    expect(closed).toBe(1);
+  });
+
+  test('通用覆盖层（添加成员对话框）Esc 关闭并消费事件', () => {
+    const stack = new EscapeLayerStack();
+    const register: Parameters<typeof registerConnectOverlayEscape>[1] = (layer) =>
+      stack.register(layer);
+    let closed = 0;
+    registerConnectOverlayEscape(() => {
+      closed += 1;
+    }, register);
+    const event = escapeEvent();
+    expect(stack.dispatch(event)).toBe(true);
+    expect(event.prevented).toBe(true);
     expect(closed).toBe(1);
   });
 });

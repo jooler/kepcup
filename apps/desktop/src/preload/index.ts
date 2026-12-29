@@ -322,6 +322,11 @@ const api = {
         avatarUrl?: string | null;
       }): Promise<{ updated: number }> =>
         ipcRenderer.invoke('platform:chat:updateSelfProfile', input),
+      pruneMessages: (input: {
+        conversationId: string;
+        maxSeq: number;
+      }): Promise<{ removedMessages: number; removedAttachments: number }> =>
+        ipcRenderer.invoke('platform:chat:pruneMessages', input),
       createConversation: (input: {
         type: 'direct' | 'group';
         targetUserId?: string;

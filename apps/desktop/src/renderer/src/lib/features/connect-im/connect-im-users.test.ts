@@ -311,12 +311,12 @@ describe('头栏「+」按钮显示条件与候选排除', () => {
     expect(addMembersModeFor(group, members, 'u-owner', false)).toBeNull();
   });
 
-  it('候选排除集合包含自己与全部会话成员（含非 active）', () => {
+  it('候选排除集合仅包含自己与 active 成员（已退群 / 被移出成员可重新邀请）', () => {
     const ids = addMembersExcludeIds(
       [member('u-me', 'member'), member('u-peer', 'member'), member('u-left', 'member', 'left')],
       'u-me',
     );
-    expect(ids.sort()).toEqual(['u-left', 'u-me', 'u-peer']);
+    expect(ids.sort()).toEqual(['u-me', 'u-peer']);
     expect(addMembersExcludeIds([member('u-peer', 'member')], null).sort()).toEqual(['u-peer']);
   });
 });
