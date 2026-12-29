@@ -29,7 +29,7 @@ KepCup Connect 阶段 2 客户端本地聊天仓储（步骤 6）：加密 SQLit
 
 - 渲染层 `apps/desktop/src/renderer/src/lib/features/connect-im/`：会话列表 / 聊天窗口 / 附件预览下载 / 系统消息 / 撤回 / 已读 / 失败重试 / 离线与重连提示；只经 preload `platform.chat.*` 调本包，不直连 SQLite。
 - 实时提示：主进程 `ConnectRealtime`（`centrifuge` 官方客户端）用 `ConnectAccount.mainProcessRealtimeToken()` 连接 Centrifugo，收到 `{"type":"sync","cursor"}` 仅经 IPC 通知渲染层调 `platform.chat.sync()`；未连上时前台 30s 轮询兜底。
-- 入口只有设置 → 个人资料下的 KepCup Connect 条目（左栏不设入口），由 `connectEntryVisible()` 按 Vite `import.meta.env.DEV` 控制：开发环境显示，生产环境隐藏。
+- 唯一入口在设置 → 个人资料下的 KepCup Connect 条目（条目最后），左栏不设 Connect 入口；`connectEntryVisible()` 只控制该个人资料条目的可见性（按 Vite `import.meta.env.DEV`：开发环境显示，生产环境隐藏）。
 
 ## 移动端接入现状（如实说明）
 
