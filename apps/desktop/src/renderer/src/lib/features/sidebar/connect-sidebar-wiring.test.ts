@@ -44,12 +44,27 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
     expect(connectState).not.toContain('dispose(): void');
   });
 
-  it('真人会话在桌面端始终进左栏（不再受开发环境开关限制）；自我会话条目显示自己的用户名、不渲染占位头像与类型图标', () => {
+  it('真人会话在桌面端始终进左栏（不再受开发环境开关限制）；自我会话条目显示自己的用户名与头像、不显示类型徽标', () => {
     expect(sidebar).not.toContain('connectEntryVisible');
     expect(sidebar).toContain("const connectImVisible = $derived(ENDPOINT_KIND === 'desktop');");
     expect(sidebar).toContain('connectIm.account?.displayName ?? null');
-    expect(sidebar).toContain("view.conversationType === 'self'");
+    expect(sidebar).toContain('connectIm.account?.avatarUrl ?? null');
     expect(sidebar).toContain('data-connect-self');
+    // 展开态：自我会话与其它条目一样走 connectAvatar（有头像显示头像，无头像 icon 占位），
+    // 仅类型徽标仍对自我会话隐藏。
+    const connectRow = sidebar.slice(
+      sidebar.indexOf('{#snippet connectRow'),
+      sidebar.indexOf('{#snippet conversationRow'),
+    );
+    const avatarIndex = connectRow.indexOf('{@render connectAvatar(view)}');
+    const badgeGuardIndex = connectRow.indexOf('{#if !selfEntry}');
+    expect(avatarIndex).toBeGreaterThan(-1);
+    // 类型徽标的 !selfEntry 门只在头像之后（头像渲染不被 selfEntry 包裹）。
+    expect(badgeGuardIndex).toBeGreaterThan(avatarIndex);
+    expect(connectRow).toContain('{@render connectKindBadge(view.itemKind)}');
+    // 折叠 / 图标态：自我会话同样走 connectAvatar，不再显示用户名首字。
+    expect(sidebar).not.toContain('Array.from(view.title.trim())[0]');
+    expect(sidebar).toContain("{#if view.conversationType !== 'self'}");
   });
 
   it('类型标记文案中英文齐全', () => {

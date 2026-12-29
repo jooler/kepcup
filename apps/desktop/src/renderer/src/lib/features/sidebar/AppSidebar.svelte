@@ -730,6 +730,7 @@
       connectIm.membersByConversation,
       connectIm.selfUserId,
       connectIm.account?.displayName ?? null,
+      connectIm.account?.avatarUrl ?? null,
     );
   });
   // 把 Connect 会话的最小元数据同步进 main.db 映射表（同签名去重；在途写入串行）。
@@ -743,6 +744,7 @@
     const members = connectIm.membersByConversation;
     const selfUserId = connectIm.selfUserId;
     const selfDisplayName = connectIm.account?.displayName ?? null;
+    const selfAvatarUrl = connectIm.account?.avatarUrl ?? null;
     untrack(() => {
       const views = buildConnectSidebarViews(
         sidebarSections.state,
@@ -751,6 +753,7 @@
         members,
         selfUserId,
         selfDisplayName,
+        selfAvatarUrl,
       );
       connectSyncScheduler.schedule(connectSidebarSyncItems(views));
     });
@@ -1602,8 +1605,8 @@
 {/snippet}
 
 <!-- Connect 会话头像：与本地会话行同规格（48px：size-12）；有头像显示头像，没有头像用
-     icon 占位（与数字员工无头像时的图标占位一致），不用首字母占位。自我会话条目不走这里
-     （左栏直接显示自己的用户名，不显示头像 / 图标）。 -->
+     icon 占位（与数字员工无头像时的图标占位一致），不用首字母占位。自我会话条目同样走这里
+     （有自己头像显示头像，无头像时由下面的 User 图标占位）。 -->
 {#snippet connectAvatar(view: ConnectSidebarView)}
   {#if view.avatarUrl !== null && view.avatarUrl.trim() !== ''}
     <span
@@ -1634,7 +1637,8 @@
      预览，右键只提供「移动到」分组（复用同一子菜单）。 -->
 {#snippet connectRow(view: ConnectSidebarView)}
   {@const active = shell.imOpen && connectIm.selectedConversationId === view.conversationId}
-  <!-- 自我会话（type=self）直接显示自己的用户名：不渲染占位首字母头像与类型图标。 -->
+  <!-- 自我会话（type=self）直接显示自己的用户名：渲染自己的头像（无头像时 icon 占位），
+       不显示类型徽标。 -->
   {@const selfEntry = view.conversationType === 'self'}
   <Sidebar.MenuItem>
     <div
@@ -1651,11 +1655,9 @@
         onclick={() => openConnectConversation(view.conversationId)}
         data-testid={`connect-item-${view.conversationId}`}
       >
-        {#if !selfEntry}
-          <span class="relative inline-flex shrink-0">
-            {@render connectAvatar(view)}
-          </span>
-        {/if}
+        <span class="relative inline-flex shrink-0">
+          {@render connectAvatar(view)}
+        </span>
         <span class="grid min-w-0 flex-1 gap-0.5 text-left leading-tight">
           <span class="flex min-w-0 items-center justify-between gap-1">
             <span class="flex min-w-0 flex-1 items-center gap-1">
@@ -2210,15 +2212,8 @@
                               ? 'true'
                               : undefined}
                           >
-                            {#if view.conversationType === 'self'}
-                              <!-- 自我会话（图标模式）：只显示用户名首字，不用占位头像 / 类型图标。 -->
-                              <span
-                                class="text-base font-medium text-sidebar-foreground"
-                                aria-hidden="true"
-                                >{Array.from(view.title.trim())[0]?.toUpperCase() ?? '?'}</span
-                              >
-                            {:else}
-                              {@render connectAvatar(view)}
+                            {@render connectAvatar(view)}
+                            {#if view.conversationType !== 'self'}
                               <span
                                 class="absolute bottom-0 left-0 z-10 inline-flex items-center justify-center rounded-full bg-sidebar p-0.5"
                                 role="img"

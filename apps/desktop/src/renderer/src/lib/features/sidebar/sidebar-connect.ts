@@ -99,6 +99,12 @@ function sectionIdFor(state: SidebarSectionsState, raw: string | undefined): str
   return state.sections.some((section) => section.id === raw) ? raw : UNASSIGNED_SECTION_ID;
 }
 
+function nonEmpty(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed;
+}
+
 function truncate(value: string, max: number): string {
   const chars = [...value];
   return chars.length <= max ? value : chars.slice(0, max).join('');
@@ -127,6 +133,7 @@ export function buildConnectSidebarViews(
   membersByConversation: Readonly<Record<string, readonly MemberRecord[] | undefined>>,
   selfUserId: string | null,
   selfDisplayName: string | null = null,
+  selfAvatarUrl: string | null = null,
 ): ConnectSidebarView[] {
   const normalized = normalizeSidebarSections(state);
   const stored = new Map(
@@ -155,10 +162,13 @@ export function buildConnectSidebarViews(
     const lastActiveAt =
       conversation.lastMessageAt ?? conversation.updatedAt ?? item?.lastActiveAt ?? null;
     // 头像：群聊 / 官方账号用会话头像；单聊取对端成员的头像（会话本身无头像）；
-    // 自我会话不用头像（左栏直接显示自己的用户名）。
+    // 自我会话取成员表里自己的头像，缺失时回退当前账号头像。
     let avatarUrl: string | null = conversation.avatarUrl ?? null;
     if (conversation.type === 'self') {
-      avatarUrl = null;
+      const selfMember =
+        memberList.find((member) => member.userId === selfUserId) ??
+        (memberList.length === 1 ? memberList[0] : undefined);
+      avatarUrl = nonEmpty(selfMember?.avatarUrl) ?? nonEmpty(selfAvatarUrl);
     } else if (conversation.type === 'direct') {
       const peer =
         memberList.find((member) => member.userId !== selfUserId && member.status === 'active') ??

@@ -176,7 +176,7 @@ describe('Connect 左栏视图', () => {
     expect(noMemberViews[0]?.title).toBe('账号名');
   });
 
-  test('头像回填：单聊取对端成员 avatarUrl，群聊取会话 avatarUrl，自我会话不带头像', () => {
+  test('头像回填：单聊取对端成员 avatarUrl，群聊取会话 avatarUrl，自我会话取自己的头像', () => {
     const state = stateWithConnect([]);
     const convos = [
       convo('c_dm', { type: 'direct' }),
@@ -193,16 +193,65 @@ describe('Connect 左栏视图', () => {
         { ...member('c_dm', 'u_peer'), avatarUrl: 'https://example.com/peer.png' },
       ],
       c_grp: [{ ...member('c_grp', 'u_me'), avatarUrl: 'https://example.com/me.png' }],
-      c_me: [{ ...member('c_me', 'u_me'), displayName: '彭飞' }],
+      c_me: [
+        {
+          ...member('c_me', 'u_me'),
+          displayName: '彭飞',
+          avatarUrl: 'https://example.com/me-member.png',
+        },
+      ],
     };
-    const views = buildConnectSidebarViews(state, convos, {}, memberMap, 'u_me', '彭飞');
+    const views = buildConnectSidebarViews(
+      state,
+      convos,
+      {},
+      memberMap,
+      'u_me',
+      '彭飞',
+      'https://example.com/me-account.png',
+    );
     expect(views.find((v) => v.conversationId === 'c_dm')?.avatarUrl).toBe(
       'https://example.com/peer.png',
     );
     expect(views.find((v) => v.conversationId === 'c_grp')?.avatarUrl).toBe(
       'https://example.com/group.png',
     );
-    expect(views.find((v) => v.conversationId === 'c_me')?.avatarUrl).toBeNull();
+    // 自我会话：成员表里自己的头像优先于账号头像。
+    expect(views.find((v) => v.conversationId === 'c_me')?.avatarUrl).toBe(
+      'https://example.com/me-member.png',
+    );
+  });
+
+  test('自我会话头像回退：成员表无头像时取账号头像，都没有时为 null（左栏用 icon 占位）', () => {
+    const state = stateWithConnect([]);
+    const selfConvo = convo('c_me', { type: 'self' });
+    const memberMap = {
+      c_me: [{ ...member('c_me', 'u_me'), displayName: '彭飞' }],
+    };
+    const withAccountAvatar = buildConnectSidebarViews(
+      state,
+      [selfConvo],
+      {},
+      memberMap,
+      'u_me',
+      '彭飞',
+      'https://example.com/me-account.png',
+    );
+    expect(withAccountAvatar[0]?.avatarUrl).toBe('https://example.com/me-account.png');
+
+    const trimmedAccountAvatar = buildConnectSidebarViews(
+      state,
+      [selfConvo],
+      {},
+      memberMap,
+      'u_me',
+      '彭飞',
+      '  ',
+    );
+    expect(trimmedAccountAvatar[0]?.avatarUrl).toBeNull();
+
+    const noAvatar = buildConnectSidebarViews(state, [selfConvo], {}, {}, 'u_me', '彭飞');
+    expect(noAvatar[0]?.avatarUrl).toBeNull();
   });
 
   test('sync 载荷按会话 id 排序、文本截断', () => {
