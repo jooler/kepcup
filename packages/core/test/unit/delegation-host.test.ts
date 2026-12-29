@@ -3235,15 +3235,31 @@ describe('委派上下文问答对（Q=初始委托+中途追加，A=最终执�
     await rig.settleTask('run_t1', 'completed', '果'.repeat(2000));
     expect((await rig.delegations.getOrThrow(row.id)).status).toBe('completed');
 
+    const done = await rig.delegations.getOrThrow(row.id);
     const line = await rig.host.renderContextLine('delegation_sent', row.id);
     expect(line).toContain('Q（初始委托）：<untrusted>任任任');
     expect(line).toContain('…（已截断，原文共 4000 字）');
     expect(line).toContain('A（执行结果）：<untrusted>果果果');
-    // 结果截断时附上原通知的回读指引（原始通知在卡可见时已去重）。
-    expect(line).toContain('…（已截断，原文共 2000 字；');
-    expect(line).toContain(`delegation_id: ${row.id} 的结果通知`);
-    expect(line).toContain('search_messages');
+    // 截断标记与回读指引是宿主文案，拼在 </untrusted> 之外。
+    expect(line).toContain(
+      `A（执行结果）：<untrusted>${'果'.repeat(400)}</untrusted>…（已截断，原文共 2000 字；`,
+    );
+    for (const match of line.matchAll(/<untrusted>([\s\S]*?)<\/untrusted>/g)) {
+      expect(match[1]).not.toContain('已截断');
+      expect(match[1]).not.toContain('get_messages_around');
+    }
+    // 结果截断时附上可用的回读入口：原结果通知 / 委托对话的 conversation_id，
+    // 不再指向搜不到 system_event 通知的 search_messages。
+    expect(line).toContain(`conversation_id: ${row.fromConversationId}`);
+    expect(line).toContain(`conversation_id: ${done.exchangeConversationId}`);
     expect(line).toContain('get_messages_around');
+    expect(line).not.toContain('search_messages');
+    expect(line).not.toContain('delegation_id:');
+    // 接收方卡片（B 私聊）：通知锚点指向 B 私聊而非 A 的私聊。
+    const receivedLine = await rig.host.renderContextLine('delegation_received', row.id);
+    expect(receivedLine).toContain(`conversation_id: ${row.toConversationId}`);
+    expect(receivedLine).toContain(`conversation_id: ${done.exchangeConversationId}`);
+    expect(receivedLine).not.toContain(`conversation_id: ${row.fromConversationId}`);
     // 多条追加：只列最近 4 条并注明更早的省略数量，每条各自限长。
     expect(line).toContain('Q（更早的 2 条中途追加已省略）');
     expect(line).not.toContain('补充1：');
@@ -3338,9 +3354,11 @@ describe('委派上下文问答对（Q=初始委托+中途追加，A=最终执�
     await rig3.endTurn('run_b1');
     await rig3.settleTask('run_t1', 'completed', `${'果'.repeat(400)}多`);
     const overLine = await rig3.host.renderContextLine('delegation_sent', row3.id);
-    expect(overLine).toContain(`Q（初始委托）：<untrusted>${exactTask}…（已截断，原文共 401 字）`);
     expect(overLine).toContain(
-      `A（执行结果）：<untrusted>${'果'.repeat(400)}…（已截断，原文共 401 字；`,
+      `Q（初始委托）：<untrusted>${exactTask}</untrusted>…（已截断，原文共 401 字）`,
+    );
+    expect(overLine).toContain(
+      `A（执行结果）：<untrusted>${'果'.repeat(400)}</untrusted>…（已截断，原文共 401 字；`,
     );
   });
 
@@ -3355,7 +3373,7 @@ describe('委派上下文问答对（Q=初始委托+中途追加，A=最终执�
     const line = await rig.host.renderContextLine('delegation_sent', row.id);
     // 400 个完整字素簇 + 标记；不会在 ZWJ 处截断产生残缺簇。
     expect(line).toContain(
-      `Q（初始委托）：<untrusted>${family.repeat(400)}…（已截断，原文共 450 字）`,
+      `Q（初始委托）：<untrusted>${family.repeat(400)}</untrusted>…（已截断，原文共 450 字）`,
     );
     expect(line).not.toContain(`${family.repeat(400)}\u200d`);
   });
@@ -3406,6 +3424,106 @@ describe('委派上下文问答对（Q=初始委托+中途追加，A=最终执�
       }
     } finally {
       db.prepare = originalPrepare;
+    }
+  });
+
+  it('补充查询超过单批 200 个配对会话时跨批拼接，批间追加不丢', async () => {
+    const rig = await makeRig();
+    const db = rig.hostDeps.db;
+    const now = Date.now();
+    const total = 201;
+    const insertedBots: string[] = [];
+    for (let i = 0; i < total; i += 1) {
+      const botId = `bot_remote_seed_${i}`;
+      insertedBots.push(botId);
+      db.prepare(
+        "insert into bots (id, name, bio, profile_json, status, created_at, updated_at) values (?, ?, '', '{}', 'active', ?, ?)",
+      ).run(botId, `远端${i}`, now, now);
+    }
+    const requests: Array<{ cardType: string; delegationId: string }> = [];
+    let lastDelegationId = '';
+    let lastConvId = '';
+    for (let i = 0; i < total; i += 1) {
+      const pair = await rig.conversations.openPair(rig.a.id, insertedBots[i]!, null);
+      const created = await rig.delegations.create({
+        fromBotId: rig.a.id,
+        toBotId: insertedBots[i]!,
+        fromConversationId: rig.aConv,
+        taskText: `批量任务 ${i}`,
+        depth: 1,
+        fromRunId: null,
+        remoteDirection: 'outbound',
+        remoteServerId: 'srv',
+        remoteServerName: '远端服务器',
+        remotePeerName: `远端${i}`,
+      });
+      await rig.delegations.patch(created.id, { exchangeConversationId: pair.id });
+      requests.push({ cardType: 'delegation_sent', delegationId: created.id });
+      lastDelegationId = created.id;
+      lastConvId = pair.id;
+    }
+    // 第 201 个会话（第二批）里的中途追加必须被查到并归属正确。
+    await rig.messages.append({
+      conversationId: lastConvId,
+      senderType: 'bot',
+      senderBotId: rig.a.id,
+      kind: 'text',
+      text: '第二批的补充',
+      delegation: { delegationId: lastDelegationId, delegatedBy: rig.a.id, update: true },
+    });
+    const sqlLog: string[] = [];
+    const originalPrepare = db.prepare.bind(db);
+    db.prepare = ((sql: string) => {
+      sqlLog.push(sql);
+      return originalPrepare(sql);
+    }) as typeof db.prepare;
+    let lines: Map<string, string>;
+    try {
+      lines = await rig.host.renderContextLines(requests);
+    } finally {
+      db.prepare = originalPrepare;
+    }
+    expect(lines.size).toBe(total);
+    const lastLine = lines.get(`delegation_sent:${lastDelegationId}`)!;
+    expect(lastLine).toContain('第二批的补充');
+    // 第一批的委派不会串到第二批的添加上。
+    for (let i = 0; i < total - 1; i += 1) {
+      const line = lines.get(`delegation_sent:${requests[i]!.delegationId}`)!;
+      expect(line).not.toContain('第二批的补充');
+    }
+    const supplementSql = sqlLog.filter((sql) => sql.includes('delegationUpdate'));
+    expect(supplementSql).toHaveLength(2);
+    for (const sql of supplementSql) expect(sql).toContain('conversation_id in (');
+  });
+
+  it('远端 Bot 名称有 remotePeerName 兜底时不查 bots.get', async () => {
+    const rig = await makeRig();
+    const remoteDelegation = await rig.delegations.create({
+      fromBotId: rig.a.id,
+      toBotId: 'bot_remote_unregistered',
+      fromConversationId: rig.aConv,
+      taskText: '远端委派任务',
+      depth: 1,
+      fromRunId: null,
+      remoteDirection: 'outbound',
+      remoteServerId: 'srv',
+      remoteServerName: '远端服务器',
+      remotePeerName: '远端员工',
+    });
+    const queried: string[] = [];
+    const originalGet = rig.bots.get.bind(rig.bots);
+    rig.bots.get = (async (id: string) => {
+      queried.push(id);
+      return await originalGet(id);
+    }) as typeof rig.bots.get;
+    try {
+      const lines = await rig.host.renderContextLines([
+        { cardType: 'delegation_sent', delegationId: remoteDelegation.id },
+      ]);
+      expect(lines.get(`delegation_sent:${remoteDelegation.id}`)).toContain('已委托给 远端员工');
+      expect(queried).not.toContain('bot_remote_unregistered');
+    } finally {
+      rig.bots.get = originalGet;
     }
   });
 });

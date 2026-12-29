@@ -172,9 +172,10 @@ const CONTEXT_PREVIEW_CHARS = 300;
 export const DELEGATION_CONTEXT_MISSING_LINE = '（委派记录已清理）';
 
 /**
- * 上下文问答对的单卡预算（Unicode 码点）。legacy 尾窗口只有 4000 token，一张卡
- * 不能无上限地占满整窗：初始委托 400 + 最多 4 条追加×120 + 结果 400 ≈ 1280 字
- * 上限（CJK 约 1 token/字，加上头部与标签也不超过 ~1400 token）。
+ * 上下文问答对的单卡预算（字素簇，不拆代理对 / ZWJ 组合 emoji / 国旗）。legacy
+ * 尾窗口只有 4000 token，一张卡不能无上限地占满整窗：初始委托 400 + 最多 4 条
+ * 追加×120 + 结果 400 = 1280 字；结果截断标记与回读指引（两个会话 id）另加
+ * 约 200 字，最坏单卡约 1500 字（CJK 约 1 token/字，含头部与标签仍 < 2000 token）。
  */
 const CONTEXT_CARD_INITIAL_MAX_CHARS = 400;
 const CONTEXT_CARD_SUPPLEMENT_MAX_CHARS = 120;
@@ -263,20 +264,39 @@ function splitContextGraphemes(text: string): string[] {
   return Array.from(graphemeSegmenter.segment(text), (part) => part.segment);
 }
 
-/**
- * 截断到 maxChars 个字素簇（不劈 surrogate pair / grapheme cluster），并附明确的
- * 截断标记；`truncatedNote` 是给模型的回读指引（原通知被去重后仍能找回全文）。
- */
-function clipContextText(text: string, maxChars: number, truncatedNote = ''): string {
+/** 截断到 maxChars 个字素簇（不劈 surrogate pair / grapheme cluster）的结果。 */
+function clipContextText(
+  text: string,
+  maxChars: number,
+): { text: string; truncated: boolean; total: number } {
   const graphemes = splitContextGraphemes(text);
-  if (graphemes.length <= maxChars) return text;
-  const note = truncatedNote.length > 0 ? `；${truncatedNote}` : '';
-  return `${graphemes.slice(0, maxChars).join('')}…（已截断，原文共 ${graphemes.length} 字${note}）`;
+  if (graphemes.length <= maxChars) {
+    return { text, truncated: false, total: graphemes.length };
+  }
+  return { text: graphemes.slice(0, maxChars).join(''), truncated: true, total: graphemes.length };
 }
 
-/** 结果被截断时的回读指引：原始结果通知仍在对话里（只是被药丸卡去重了）。 */
-function resultReadbackHint(delegation: Delegation): string {
-  return `完整原文见 delegation_id: ${delegation.id} 的结果通知（通常在发起/接收方对话内），可用 search_messages 搜索该 delegation_id，或用 get_messages_around 回读`;
+/**
+ * 结果被截断时的回读指引（宿主文案，不落在 `<untrusted>` 内）：原结果通知仍
+ * 在对话记录里（只是被药丸卡去重了，不在上下文中），指向确定可用的
+ * `get_messages_around(conversation_id: …)` 回读入口——`search_messages` 的
+ * FTS 只索引 `text` / `task_event`，搜不到 `system_event` 结果通知。
+ */
+function resultReadbackHint(
+  delegation: Delegation,
+  notificationConversationId: string | null,
+): string {
+  const anchors: string[] = [];
+  if (notificationConversationId !== null && notificationConversationId.length > 0) {
+    anchors.push(`原结果通知在 conversation_id: ${notificationConversationId}`);
+  }
+  if (delegation.exchangeConversationId !== null) {
+    const messageId =
+      delegation.resultMessageId !== null ? `、message_id: ${delegation.resultMessageId}` : '';
+    anchors.push(`委托对话在 conversation_id: ${delegation.exchangeConversationId}${messageId}`);
+  }
+  if (anchors.length === 0) return '完整原文见原结果通知';
+  return `完整原文可用 get_messages_around 回读：${anchors.join('；')}`;
 }
 
 /** 内联不可信内容块：委派任务、补充与结果都是模型 / 另一个 Bot 写的文字。 */
@@ -284,32 +304,41 @@ function untrustedInline(text: string): string {
   return `<untrusted>${neutralizeUntrusted(text)}</untrusted>`;
 }
 
+/**
+ * 截断到 maxChars 个字素簇后内联为 `<untrusted>`；截断标记与回读指引是宿主
+ * 文案，拼在 `</untrusted>` 闭合标签之外，不被当成不可信数据。
+ */
+function untrustedClipped(text: string, maxChars: number, readbackHint = ''): string {
+  const clipped = clipContextText(text, maxChars);
+  if (!clipped.truncated) return untrustedInline(clipped.text);
+  const hint = readbackHint.length > 0 ? `；${readbackHint}` : '';
+  return `${untrustedInline(clipped.text)}…（已截断，原文共 ${clipped.total} 字${hint}）`;
+}
+
 /** 委派终态 -> 上下文问答对的 A（执行结果）；未结束给出当前状态。 */
-function delegationResultAnswer(delegation: Delegation): string {
+function delegationResultAnswer(
+  delegation: Delegation,
+  notificationConversationId: string | null,
+): string {
+  const readbackHint = resultReadbackHint(delegation, notificationConversationId);
   switch (delegation.status) {
     case 'completed': {
       if (delegation.intent === 'fyi') return '（已送达，无需回复）';
       const result = (delegation.resultExcerpt ?? '').trim();
       return result.length > 0
-        ? untrustedInline(
-            clipContextText(result, CONTEXT_CARD_RESULT_MAX_CHARS, resultReadbackHint(delegation)),
-          )
+        ? untrustedClipped(result, CONTEXT_CARD_RESULT_MAX_CHARS, readbackHint)
         : '（任务结束，没有结果内容）';
     }
     case 'failed': {
       const error = (delegation.errorText ?? '').trim();
       return error.length > 0
-        ? `失败：${untrustedInline(
-            clipContextText(error, CONTEXT_CARD_RESULT_MAX_CHARS, resultReadbackHint(delegation)),
-          )}`
+        ? `失败：${untrustedClipped(error, CONTEXT_CARD_RESULT_MAX_CHARS, readbackHint)}`
         : '失败';
     }
     case 'cancelled': {
       const reason = (delegation.errorText ?? '').trim();
       return reason.length > 0
-        ? `已取消：${untrustedInline(
-            clipContextText(reason, CONTEXT_CARD_RESULT_MAX_CHARS, resultReadbackHint(delegation)),
-          )}`
+        ? `已取消：${untrustedClipped(reason, CONTEXT_CARD_RESULT_MAX_CHARS, readbackHint)}`
         : '已取消';
     }
     default:
@@ -323,7 +352,11 @@ function delegationResultAnswer(delegation: Delegation): string {
  * 追加多于上限时只列最近几条并注明省略数量。原始 `delegation_result` 事件
  * 在历史窗口里由窗口定稿后的去重剔除（见 `delegation-context.ts`）。
  */
-function delegationQaLines(delegation: Delegation, supplementTexts: readonly string[]): string[] {
+function delegationQaLines(
+  delegation: Delegation,
+  supplementTexts: readonly string[],
+  notificationConversationId: string | null,
+): string[] {
   const split = splitDelegationTaskText(delegation.taskText);
   const extras = [...split.supplements];
   for (const text of supplementTexts) {
@@ -331,7 +364,7 @@ function delegationQaLines(delegation: Delegation, supplementTexts: readonly str
     if (trimmed.length > 0 && !extras.includes(trimmed)) extras.push(trimmed);
   }
   const lines = [
-    `Q（初始委托）：${untrustedInline(clipContextText(split.initial, CONTEXT_CARD_INITIAL_MAX_CHARS))}`,
+    `Q（初始委托）：${untrustedClipped(split.initial, CONTEXT_CARD_INITIAL_MAX_CHARS)}`,
   ];
   const shown =
     extras.length > CONTEXT_CARD_SUPPLEMENTS_MAX
@@ -340,11 +373,9 @@ function delegationQaLines(delegation: Delegation, supplementTexts: readonly str
   const omitted = extras.length - shown.length;
   if (omitted > 0) lines.push(`Q（更早的 ${omitted} 条中途追加已省略）`);
   for (const text of shown) {
-    lines.push(
-      `Q（中途追加）：${untrustedInline(clipContextText(text, CONTEXT_CARD_SUPPLEMENT_MAX_CHARS))}`,
-    );
+    lines.push(`Q（中途追加）：${untrustedClipped(text, CONTEXT_CARD_SUPPLEMENT_MAX_CHARS)}`);
   }
-  lines.push(`A（执行结果）：${delegationResultAnswer(delegation)}`);
+  lines.push(`A（执行结果）：${delegationResultAnswer(delegation, notificationConversationId)}`);
   return lines;
 }
 
@@ -3367,8 +3398,17 @@ export class DelegationHost implements DelegationToolFacade {
     const botIds = new Set<string>();
     for (const delegation of delegations.values()) {
       if (delegation === null) continue;
-      botIds.add(delegation.toBotId);
-      botIds.add(delegation.fromBotId);
+      // 带 remotePeerName 的一侧直接取 fallback，跳过 bots.get（远端 Bot 不在本机名册）。
+      if (!(
+        delegation.remoteDirection === 'outbound' && (delegation.remotePeerName ?? '').length > 0
+      )) {
+        botIds.add(delegation.toBotId);
+      }
+      if (!(
+        delegation.remoteDirection === 'inbound' && (delegation.remotePeerName ?? '').length > 0
+      )) {
+        botIds.add(delegation.fromBotId);
+      }
     }
     await Promise.all(
       [...botIds].map(async (id) => {
@@ -3433,12 +3473,15 @@ export class DelegationHost implements DelegationToolFacade {
               const tail = delegation.intent === 'question' ? ' 提问' : '';
               return `[系统] ${verb} ${toName}${tail}（${delegation.id}，${STATUS_TEXT[delegation.status]}）`;
             })();
-      return [header, ...delegationQaLines(delegation, supplements)].join('\n');
+      return [
+        header,
+        ...delegationQaLines(delegation, supplements, delegation.fromConversationId),
+      ].join('\n');
     }
     if (cardType === DELEGATION_RECEIVED_CARD) {
       return [
         `[系统] 已开始处理来自 ${fromName} 的委托（${delegation.id}，${STATUS_TEXT[delegation.status]}）`,
-        ...delegationQaLines(delegation, supplements),
+        ...delegationQaLines(delegation, supplements, delegation.toConversationId),
       ].join('\n');
     }
     if (delegation.status === 'completed') {
