@@ -28,7 +28,11 @@
 
   let sectionOpen = $state(true);
   const pairs = $derived(botPairs.pairs);
-  const activeId = $derived(shell.workbenchShown ? null : botPairs.openConversationId);
+  // 左栏同一时刻只高亮一个条目：设置页 / Connect 聊天页 / 工作台占用主区时，
+  // Bot 配对行不高亮（与 sidebar-selection.ts 的互斥口径一致）。
+  const activeId = $derived(
+    shell.workbenchShown || shell.imOpen || shell.settingsOpen ? null : botPairs.openConversationId,
+  );
 
   function botOf(id: string) {
     return contacts.bots.find((bot) => bot.id === id) ?? null;

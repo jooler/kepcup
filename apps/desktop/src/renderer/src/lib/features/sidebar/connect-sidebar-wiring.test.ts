@@ -67,6 +67,32 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
     expect(sidebar).toContain("{#if view.conversationType !== 'self'}");
   });
 
+  it('左栏选中态互斥：Connect 条目与普通条目 / 工作台 / 设置共用同一份 sidebar-selection 判定', () => {
+    // 回归：真人条目高亮来自 imOpen + connectIm.selectedConversationId，普通条目高亮来自
+    // chat.activeId；各自拼条件会在点真人条目时两个同时高亮。所有选中态必须从统一判定派生。
+    expect(sidebar).toContain('resolveSidebarSelection');
+    expect(sidebar).toContain('conversationRowActiveId(sidebarSelection)');
+    expect(sidebar).toContain('isWorkbenchNavActive(sidebarSelection)');
+    expect(sidebar).toContain('isConnectRowActive(sidebarSelection, view.conversationId)');
+    expect(sidebar).not.toContain('shell.imOpen && connectIm.selectedConversationId');
+    expect(sidebar).not.toContain('shell.workbenchShown ? null : chat.activeId');
+    // 团队会话行与 Bot 配对行同样受 Connect / 设置页占用主区约束。
+    const team = readFileSync(
+      new URL('../team/TeamConversationsGroup.svelte', import.meta.url),
+      'utf8',
+    );
+    expect(team).toContain('resolveSidebarSelection');
+    expect(team).not.toContain('if (shell.workbenchShown || chat.activeId === null) return null;');
+    const botPairs = readFileSync(
+      new URL('../bot-pairs/BotPairsSection.svelte', import.meta.url),
+      'utf8',
+    );
+    expect(botPairs).toContain('shell.workbenchShown || shell.imOpen || shell.settingsOpen');
+    expect(botPairs).not.toContain(
+      'const activeId = $derived(shell.workbenchShown ? null : botPairs.openConversationId);',
+    );
+  });
+
   it('类型标记文案中英文齐全', () => {
     for (const key of [
       'sidebar.connectKindHuman',

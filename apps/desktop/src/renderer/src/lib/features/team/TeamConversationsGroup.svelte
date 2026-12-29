@@ -22,6 +22,7 @@
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import ProjectAvatarStack from '$lib/avatars/ProjectAvatarStack.svelte';
   import { SIDEBAR_ROW_ACTIVE_CLASS } from '$lib/features/sidebar/sidebar-active-class';
+  import { resolveSidebarSelection } from '$lib/features/sidebar/sidebar-selection';
   import { safeConversationPreview } from '$lib/features/search/conversation-search';
   import { stripMarkdown } from '$lib/strip-markdown';
   import { parseConversationPreview } from '$lib/conversation-preview';
@@ -88,9 +89,19 @@
     return result;
   });
 
-  // 主区被工作台 / 非会话流程占用时不高亮团队行（与本地行的 activeId 语义一致）。
+  // 主区被设置页 / Connect 聊天页 / 工作台占用时不高亮团队行（与本地行共用同一份
+  // 左栏选中态判定，见 sidebar-selection.ts）。
+  const sidebarSelection = $derived(
+    resolveSidebarSelection({
+      settingsOpen: shell.settingsOpen,
+      imOpen: shell.imOpen,
+      workbenchShown: shell.workbenchShown,
+      chatActiveId: chat.activeId,
+      connectConversationId: null,
+    }),
+  );
   const activeTeamRef = $derived.by(() => {
-    if (shell.workbenchShown || chat.activeId === null) return null;
+    if (sidebarSelection?.kind !== 'conversation') return null;
     const ref = chat.currentRef;
     return ref !== null && serverHashOf(ref.source) !== null ? ref : null;
   });

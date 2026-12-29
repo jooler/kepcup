@@ -106,6 +106,12 @@
   import { workbenchIconDarkUrl, workbenchIconLightUrl } from './sidebar-icons';
   import { SIDEBAR_ICON_ACTIVE_CLASS, SIDEBAR_ROW_ACTIVE_CLASS } from './sidebar-active-class';
   import {
+    conversationRowActiveId,
+    isConnectRowActive,
+    isWorkbenchNavActive,
+    resolveSidebarSelection,
+  } from './sidebar-selection';
+  import {
     asIconComponent,
     visibleSettingsSections,
   } from '$lib/features/settings/settings-sections-list';
@@ -196,9 +202,22 @@
    */
   const userMenuInHeader = $derived(ENDPOINT_KIND === 'remote' && !narrow);
 
-  /** 高亮的对话行：只在对话视图里有（`mainView === 'chats' && id === currentId`，组群输入时无）。 */
-  const activeConversationId = $derived(shell.workbenchShown ? null : chat.activeId);
-  const workbenchActive = $derived(shell.workbenchShown);
+  /**
+   * 左栏唯一的选中项：设置页 / Connect 聊天页 / 工作台 / 普通会话四选一（与主区
+   * 渲染同优先级）。所有条目的高亮都从它派生，Connect 条目与普通条目天然互斥。
+   */
+  const sidebarSelection = $derived(
+    resolveSidebarSelection({
+      settingsOpen: shell.settingsOpen,
+      imOpen: shell.imOpen,
+      workbenchShown: shell.workbenchShown,
+      chatActiveId: chat.activeId,
+      connectConversationId: connectIm.selectedConversationId,
+    }),
+  );
+  /** 高亮的对话行：只在普通会话视图里有（工作台 / Connect / 设置页占用主区时无）。 */
+  const activeConversationId = $derived(conversationRowActiveId(sidebarSelection));
+  const workbenchActive = $derived(isWorkbenchNavActive(sidebarSelection));
   /** 左栏混排 Connect 会话与连接初始化：仅桌面端点（真人有会话时条目直接出现在左栏，不再按开发环境开关隐藏）。 */
   const connectImVisible = $derived(ENDPOINT_KIND === 'desktop');
   /** 未看过的待处理好友请求数（头像按钮 / 通讯录条目角标共用）。 */
@@ -1639,7 +1658,7 @@
 <!-- Connect（真人即时通讯）会话行：与本地对话行同层渲染，带类型标记与未读 /
      预览，右键只提供「移动到」分组（复用同一子菜单）。 -->
 {#snippet connectRow(view: ConnectSidebarView)}
-  {@const active = shell.imOpen && connectIm.selectedConversationId === view.conversationId}
+  {@const active = isConnectRowActive(sidebarSelection, view.conversationId)}
   <!-- 自我会话（type=self）直接显示自己的用户名：渲染自己的头像（无头像时 icon 占位），
        不显示类型徽标。 -->
   {@const selfEntry = view.conversationType === 'self'}
@@ -2202,8 +2221,7 @@
                           <Tooltip.Trigger
                             class="relative flex size-[52px] cursor-pointer items-center justify-center rounded-xl
                           transition-colors hover:bg-sidebar-accent {SIDEBAR_ICON_ACTIVE_CLASS}"
-                            data-active={shell.imOpen &&
-                            connectIm.selectedConversationId === view.conversationId
+                            data-active={isConnectRowActive(sidebarSelection, view.conversationId)
                               ? 'true'
                               : undefined}
                             onclick={() => openConnectConversation(view.conversationId)}
