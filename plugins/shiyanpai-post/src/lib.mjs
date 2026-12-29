@@ -282,7 +282,7 @@ export function hasMeaningfulHtml(html, { remoteImagesOnly = true } = {}) {
 
 /** 正整数（视频宽高）。 */
 export function isPositiveInteger(value) {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
 /**
@@ -437,10 +437,217 @@ export function buildSubmitPayload(input) {
 export function normalizeDraftId(value) {
   if (value === undefined || value === null || value === '') return null;
   const id = Number(value);
-  if (!Number.isInteger(id) || id <= 0) {
+  if (!Number.isSafeInteger(id) || id <= 0) {
     throw new ToolError('DRAFT_ID_INVALID', `draft_id 必须是正整数，收到：${value}`);
   }
   return id;
+}
+
+// --- 我的发布（审核状态） -------------------------------------------------------
+
+/** 工具入参里的审核状态筛选值（`all` 不筛选）。 */
+export const STATUS_ALL = 'all';
+export const STATUS_REVIEWING = 'reviewing';
+export const STATUS_PUBLISHED = 'published';
+export const STATUS_FAILED = 'failed';
+/** statusText 与 auditResult 都没命中时的兜底。 */
+export const STATUS_UNKNOWN = 'unknown';
+
+/** 后端 `auditResult`：1 待审核 / 2 审核通过 / 3 审核拒绝（展示口径：审核中 / 已发布 / 发布失败）。 */
+export const AUDIT_PENDING = 1;
+export const AUDIT_APPROVED = 2;
+export const AUDIT_REJECTED = 3;
+
+export const SUBMISSION_PAGE_SIZE_DEFAULT = 10;
+export const SUBMISSION_PAGE_SIZE_MAX = 50;
+
+/** @param {string} message */
+function invalidArgs(message) {
+  return new ToolError('INVALID_ARGS', message);
+}
+
+/** @param {unknown} value */
+function isBlank(value) {
+  return (
+    value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
+  );
+}
+
+/**
+ * 正整数参数：接受数字或纯数字字符串（`1` / `'1'`）；布尔、小数、0、负数、杂串一律拒绝。
+ * @param {unknown} value @param {string} name @param {{ max?: number }} [options]
+ */
+function parsePositiveInt(value, name, options = {}) {
+  let raw = NaN;
+  if (typeof value === 'number') raw = value;
+  else if (typeof value === 'string' && /^\d+$/.test(value.trim())) raw = Number(value.trim());
+  if (!Number.isSafeInteger(raw) || raw <= 0) {
+    throw invalidArgs(`${name} 必须是正整数，收到：${String(value)}`);
+  }
+  if (options.max !== undefined && raw > options.max) {
+    throw invalidArgs(`${name} 最大 ${options.max}，收到：${raw}`);
+  }
+  return raw;
+}
+
+/** @param {unknown} value */
+export function normalizeSubmissionStatus(value) {
+  const raw = text(value).toLowerCase();
+  if (raw === '' || raw === STATUS_ALL) return STATUS_ALL;
+  if (raw === STATUS_REVIEWING || raw === STATUS_PUBLISHED || raw === STATUS_FAILED) return raw;
+  throw invalidArgs(`status 只能是 all / reviewing / published / failed，收到：${String(value)}`);
+}
+
+/** 工具 status → 后端查询参数 `auditResult`（all 不筛选，返回 undefined）。 */
+export function submissionStatusToAuditResult(status) {
+  if (status === STATUS_REVIEWING) return AUDIT_PENDING;
+  if (status === STATUS_PUBLISHED) return AUDIT_APPROVED;
+  if (status === STATUS_FAILED) return AUDIT_REJECTED;
+  return undefined;
+}
+
+/**
+ * `list_my_submissions` 入参归一与校验；非法值抛 `INVALID_ARGS`。
+ * @param {Record<string, unknown> | undefined | null} args
+ */
+export function normalizeSubmissionQuery(args) {
+  const input = args !== null && typeof args === 'object' && !Array.isArray(args) ? args : {};
+  const status = normalizeSubmissionStatus(input.status);
+
+  /** @type {number | undefined} */
+  let postType;
+  if (!isBlank(input.post_type)) {
+    const raw = String(input.post_type).trim().toLowerCase();
+    if (raw === POST_IMAGE || raw === '1') postType = 1;
+    else if (raw === POST_VIDEO || raw === '2') postType = 2;
+    else {
+      throw invalidArgs(
+        `post_type 只能是「${POST_IMAGE}」或「${POST_VIDEO}」，收到：${String(input.post_type)}`,
+      );
+    }
+  }
+
+  /** @type {number | undefined} */
+  let publishSite;
+  if (!isBlank(input.site)) {
+    const raw = String(input.site).trim().toLowerCase();
+    if (raw === SITE_HOME || raw === '1') publishSite = 1;
+    else if (raw === SITE_MARKET || raw === '2') publishSite = 2;
+    else {
+      throw invalidArgs(
+        `site 只能是「${SITE_HOME}」或「${SITE_MARKET}」，收到：${String(input.site)}`,
+      );
+    }
+  }
+
+  const postId = isBlank(input.post_id) ? null : parsePositiveInt(input.post_id, 'post_id');
+  // post_id 由插件跨页检索时，page / page_size 只影响首屏范围；非法值忽略并回退默认值，
+  // 不让无关的分页参数阻断按 id 查询。
+  const parsePageArg = (value, name, options) => {
+    if (isBlank(value)) return undefined;
+    if (postId === null) return parsePositiveInt(value, name, options);
+    try {
+      return parsePositiveInt(value, name, options);
+    } catch {
+      return undefined;
+    }
+  };
+  const pageNum = parsePageArg(input.page, 'page') ?? 1;
+  const pageSize =
+    parsePageArg(input.page_size, 'page_size', { max: SUBMISSION_PAGE_SIZE_MAX }) ??
+    SUBMISSION_PAGE_SIZE_DEFAULT;
+
+  return {
+    status,
+    postType,
+    publishSite,
+    auditResult: submissionStatusToAuditResult(status),
+    postId,
+    pageNum,
+    pageSize,
+  };
+}
+
+/**
+ * 审核状态推导：`statusText` 优先（已发布 / 审核中 / 发布失败，关键词见下），
+ * 否则回退 `auditResult`（2 通过 / 1 待审核 / 3 拒绝），都不命中为 `unknown`。
+ * @param {unknown} row
+ */
+export function deriveSubmissionStatus(row) {
+  const source = row !== null && typeof row === 'object' ? row : {};
+  const statusText = text(/** @type {Record<string, unknown>} */ (source).statusText);
+  if (statusText.includes('已发布') || statusText.includes('通过')) return STATUS_PUBLISHED;
+  if (statusText.includes('失败') || statusText.includes('拒绝')) return STATUS_FAILED;
+  if (statusText.includes('审核')) return STATUS_REVIEWING;
+  const audit = Number(/** @type {Record<string, unknown>} */ (source).auditResult);
+  if (audit === AUDIT_APPROVED) return STATUS_PUBLISHED;
+  if (audit === AUDIT_PENDING) return STATUS_REVIEWING;
+  if (audit === AUDIT_REJECTED) return STATUS_FAILED;
+  return STATUS_UNKNOWN;
+}
+
+/** 标签名称快照（后端是逗号分隔字符串）→ 去空后的名称数组。 */
+export function normalizeTagNames(value) {
+  if (Array.isArray(value)) return value.map((item) => text(item)).filter(Boolean);
+  return text(value)
+    .split(/[,，、]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+/** @param {unknown} value */
+function toCount(value) {
+  const num = Number(value);
+  return Number.isFinite(num) ? num : 0;
+}
+
+/**
+ * 后端 `AppPostMineDto` → 工具输出行：字段一次性归一，空 `rejectReason` 归一为 null。
+ * 非对象行返回 null（调用方过滤掉）。
+ * @param {unknown} row
+ */
+export function mapSubmissionRow(row) {
+  if (row === null || typeof row !== 'object' || Array.isArray(row)) return null;
+  const source = /** @type {Record<string, unknown>} */ (row);
+  const id = Number(source.id);
+  const postType = Number(source.postType);
+  const publishSite = Number(source.publishSite);
+  const auditResult = Number(source.auditResult);
+  return {
+    id: Number.isSafeInteger(id) && id > 0 ? id : null,
+    title: text(source.title),
+    summary: text(source.summary),
+    postType: postType === 2 ? POST_VIDEO : postType === 1 ? POST_IMAGE : null,
+    site: publishSite === 2 ? SITE_MARKET : publishSite === 1 ? SITE_HOME : null,
+    status: deriveSubmissionStatus(source),
+    statusText: text(source.statusText),
+    auditResult:
+      auditResult === AUDIT_PENDING ||
+      auditResult === AUDIT_APPROVED ||
+      auditResult === AUDIT_REJECTED
+        ? auditResult
+        : null,
+    rejectReason: text(source.rejectReason) || null,
+    rePublishable:
+      source.rePublishable === true ||
+      source.rePublishable === 1 ||
+      source.rePublishable === '1' ||
+      source.rePublishable === 'true',
+    tagNames: normalizeTagNames(source.tagNames),
+    coverImg: text(source.coverImg),
+    videoUrl: text(source.videoUrl),
+    gmtCreated: text(source.gmtCreated) || null,
+    publishTime: text(source.publishTime) || null,
+    readCount: toCount(source.readCount),
+    likeCount: toCount(source.likeCount),
+    commentCount: toCount(source.commentCount),
+    collectCount: toCount(source.collectCount),
+  };
+}
+
+/** @param {unknown} list */
+export function mapSubmissionList(list) {
+  return Array.isArray(list) ? list.map(mapSubmissionRow).filter((row) => row !== null) : [];
 }
 
 /** @param {string} value */

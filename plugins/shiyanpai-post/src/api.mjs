@@ -474,6 +474,34 @@ export class ShiyanpaiApi {
     return this.#uploadBytes(bytes, path.basename(absolute), kind, signal);
   }
 
+  // --- 我的发布（审核状态） ----------------------------------------------------
+
+  /**
+   * 我的发布（带审核状态）：`GET /post/mine?pageNum=&pageSize=&postType=&publishSite=&auditResult=`。
+   * 返回 `{ total, list }`；接口没有 id 过滤，结果按 `p.id DESC`（最新的在前）排序。
+   * @param {{ pageNum: number, pageSize: number, postType?: number, publishSite?: number, auditResult?: number }} query
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<{ total: number, list: unknown[] }>}
+   */
+  async myPosts(query, signal) {
+    const data = await this.#call('/post/mine', {
+      query: {
+        pageNum: query.pageNum,
+        pageSize: query.pageSize,
+        postType: query.postType,
+        publishSite: query.publishSite,
+        auditResult: query.auditResult,
+      },
+      signal,
+    });
+    const list = Array.isArray(data?.list) ? data.list : [];
+    const total = Number(data?.total);
+    return {
+      total: Number.isFinite(total) && total >= 0 ? total : list.length,
+      list,
+    };
+  }
+
   // --- 投稿 --------------------------------------------------------------------
 
   /**

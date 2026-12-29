@@ -56,6 +56,33 @@ function makeJwt(expSeconds) {
   return `${header}.${payload}.sig`;
 }
 
+/** 后台「我的发布」行（AppPostMineDto）的 mock 数据。 */
+function makeMineRow(id, overrides = {}) {
+  return {
+    id,
+    postType: 1,
+    publishSite: 1,
+    title: `帖子 ${id}`,
+    summary: `简介 ${id}`,
+    coverImg: 'https://cdn.example/cover.png',
+    videoUrl: null,
+    tagNames: '多组学,转录调控',
+    gmtCreated: '2026-12-29 10:00:00',
+    publishTime: null,
+    readCount: 0,
+    likeCount: 0,
+    commentCount: 0,
+    collectCount: 0,
+    auditResult: 1,
+    statusText: '审核中',
+    rePublishable: false,
+    rejectReason: '',
+    sensitiveStatus: 1,
+    auditStatus: 1,
+    ...overrides,
+  };
+}
+
 async function startMock() {
   const state = {
     baseUrl: '',
@@ -69,6 +96,9 @@ async function startMock() {
     ossUploads: [],
     requests: [],
     submitResult: null,
+    minePosts: [],
+    mineRequests: [],
+    mineHttpStatus: 0,
     delayTagMs: 0,
     delaySubmitMs: 0,
   };
@@ -157,6 +187,32 @@ async function startMock() {
             host: `${state.baseUrl}/oss`,
             cdnDomain: `${state.baseUrl}/cdn`,
           },
+        });
+      }
+      if (pathname === '/wechat/post/mine') {
+        const params = url.searchParams;
+        state.mineRequests.push(Object.fromEntries(params.entries()));
+        if (state.mineHttpStatus > 0) {
+          sendJson({ code: state.mineHttpStatus, msg: 'unauthorized' }, state.mineHttpStatus);
+          return;
+        }
+        if (!requireAuth()) return;
+        const pageNum = Number(params.get('pageNum') ?? 1);
+        const pageSize = Number(params.get('pageSize') ?? 10);
+        const auditResult = params.get('auditResult');
+        const postType = params.get('postType');
+        const publishSite = params.get('publishSite');
+        let rows = state.minePosts.slice();
+        if (auditResult !== null)
+          rows = rows.filter((row) => String(row.auditResult) === auditResult);
+        if (postType !== null) rows = rows.filter((row) => String(row.postType) === postType);
+        if (publishSite !== null)
+          rows = rows.filter((row) => String(row.publishSite) === publishSite);
+        const start = (pageNum - 1) * pageSize;
+        return sendJson({
+          code: 0,
+          msg: 'OK',
+          data: { total: rows.length, list: rows.slice(start, start + pageSize) },
         });
       }
       if (pathname === '/wechat/post/submit') {
@@ -280,13 +336,16 @@ test('实研派投稿 MCP server 端到端（手机号验证码登录）', async
   });
   t.after(() => loginClient.close());
 
-  await t.test('tools/list：普通进程只有 3 个内容工具，登录工具只在登录临时进程里', async () => {
+  await t.test('tools/list：普通进程只有 4 个内容工具，登录工具只在登录临时进程里', async () => {
     const content = await client.listTools();
     assert.deepEqual(content.tools.map((tool) => tool.name).sort(), [
       'get_submission_context',
+      'list_my_submissions',
       'list_tags',
       'submit_post',
     ]);
+    const queries = content.tools.find((tool) => tool.name === 'list_my_submissions');
+    assert.deepEqual(queries.annotations, { readOnlyHint: true, openWorldHint: true });
     const loginTools = await loginClient.listTools();
     assert.deepEqual(loginTools.tools.map((tool) => tool.name).sort(), [
       'login_with_code',
@@ -305,6 +364,7 @@ test('实研派投稿 MCP server 端到端（手机号验证码登录）', async
     const legacyTools = await legacy.listTools();
     assert.deepEqual(legacyTools.tools.map((tool) => tool.name).sort(), [
       'get_submission_context',
+      'list_my_submissions',
       'list_tags',
       'login_with_code',
       'send_login_code',
@@ -468,6 +528,8 @@ test('实研派投稿 MCP server 端到端（手机号验证码登录）', async
       assert.equal(data.ok, true);
       assert.equal(data.postType, '图文');
       assert.equal(data.site, '首页');
+      assert.match(data.message, /list_my_submissions/);
+      assert.equal(data.message.includes('没有可靠的帖子 ID'), false);
       assert.deepEqual(data.tags, ['多组学', '转录调控']);
       assert.equal(firstText(result).includes(mock.state.token), false);
 
@@ -817,4 +879,332 @@ test('验证码频率限制与过期 token 的处理', async (t) => {
   assert.equal(data.login.status, 'expired');
   assert.equal(data.login.loggedIn, false);
   assert.ok(data.login.expiresAt);
+});
+
+test('list_my_submissions：查询投稿审核状态', async (t) => {
+  const mock = await startMock();
+  t.after(() => mock.close());
+  const stateDir = await tempStateDir(t);
+  const loginClient = await connect(mock, {
+    SHIYANPAI_STATE_DIR: stateDir,
+    KEPCUP_INSTANCE_LOGIN: '1',
+  });
+  t.after(() => loginClient.close());
+  const client = await connect(mock, { SHIYANPAI_STATE_DIR: stateDir });
+  t.after(() => client.close());
+
+  const posts = [
+    makeMineRow(105, {
+      auditResult: 2,
+      statusText: '已发布',
+      publishTime: '2026-12-29 11:00:00',
+      readCount: 12,
+      likeCount: 3,
+      commentCount: 1,
+      collectCount: 2,
+    }),
+    makeMineRow(104, { auditResult: 1, statusText: '审核中' }),
+    makeMineRow(103, {
+      auditResult: 3,
+      statusText: '发布失败',
+      rePublishable: true,
+      rejectReason: '内容包含违规词，请修改后重新提交',
+    }),
+    makeMineRow(102, {
+      postType: 2,
+      publishSite: 2,
+      auditResult: 2,
+      statusText: '已发布',
+      videoUrl: 'https://cdn.example/v.mp4',
+      tagNames: '科研转化',
+    }),
+    makeMineRow(101, { auditResult: 3, statusText: '发布失败', rejectReason: '' }),
+  ];
+  mock.state.minePosts = posts;
+
+  await t.test('未登录：明确失败并提示到管理界面登录', async () => {
+    const result = await client.callTool({ name: 'list_my_submissions', arguments: {} });
+    assert.equal(result.isError, true);
+    assert.match(firstText(result), /还没有登录实研派/);
+    assert.equal(mock.state.mineRequests.length, 0);
+  });
+
+  const loggedIn = await login(loginClient);
+  assert.equal(loggedIn.isError, false, firstText(loggedIn));
+
+  await t.test('默认分页、多状态映射、空 rejectReason 归一为 null', async () => {
+    mock.state.mineRequests.length = 0;
+    const result = await client.callTool({ name: 'list_my_submissions', arguments: {} });
+    assert.equal(result.isError, false, firstText(result));
+    const data = JSON.parse(firstText(result));
+    assert.equal(data.ok, true);
+    assert.deepEqual(data.page, { pageNum: 1, pageSize: 10, total: 5 });
+    assert.deepEqual(mock.state.mineRequests, [{ pageNum: '1', pageSize: '10' }]);
+    const byId = new Map(data.submissions.map((row) => [row.id, row]));
+    assert.deepEqual(byId.get(105), {
+      id: 105,
+      title: '帖子 105',
+      summary: '简介 105',
+      postType: '图文',
+      site: '首页',
+      status: 'published',
+      statusText: '已发布',
+      auditResult: 2,
+      rejectReason: null,
+      rePublishable: false,
+      tagNames: ['多组学', '转录调控'],
+      coverImg: 'https://cdn.example/cover.png',
+      videoUrl: '',
+      gmtCreated: '2026-12-29 10:00:00',
+      publishTime: '2026-12-29 11:00:00',
+      readCount: 12,
+      likeCount: 3,
+      commentCount: 1,
+      collectCount: 2,
+    });
+    assert.equal(byId.get(104).status, 'reviewing');
+    assert.equal(byId.get(103).status, 'failed');
+    assert.equal(byId.get(103).rePublishable, true);
+    assert.equal(byId.get(103).rejectReason, '内容包含违规词，请修改后重新提交');
+    assert.equal(byId.get(101).rejectReason, null);
+    assert.equal(byId.get(102).postType, '视频');
+    assert.equal(byId.get(102).site, '市集');
+    assert.equal(byId.get(102).status, 'published');
+    assert.equal(byId.get(102).videoUrl, 'https://cdn.example/v.mp4');
+    assert.deepEqual(byId.get(102).tagNames, ['科研转化']);
+    assert.equal('submission' in data, false);
+    assert.equal(firstText(result).includes(mock.state.token), false);
+  });
+
+  await t.test(
+    '筛选参数映射：status→auditResult、post_type→postType、site→publishSite',
+    async () => {
+      mock.state.mineRequests.length = 0;
+      const failed = await client.callTool({
+        name: 'list_my_submissions',
+        arguments: { status: 'failed' },
+      });
+      assert.deepEqual(
+        JSON.parse(firstText(failed)).submissions.map((row) => row.id),
+        [103, 101],
+      );
+      assert.deepEqual(mock.state.mineRequests.at(-1), {
+        pageNum: '1',
+        pageSize: '10',
+        auditResult: '3',
+      });
+
+      const reviewing = await client.callTool({
+        name: 'list_my_submissions',
+        arguments: { status: 'reviewing' },
+      });
+      assert.deepEqual(
+        JSON.parse(firstText(reviewing)).submissions.map((row) => row.id),
+        [104],
+      );
+      assert.equal(mock.state.mineRequests.at(-1).auditResult, '1');
+
+      const published = await client.callTool({
+        name: 'list_my_submissions',
+        arguments: { status: 'published' },
+      });
+      assert.deepEqual(
+        JSON.parse(firstText(published)).submissions.map((row) => row.id),
+        [105, 102],
+      );
+      assert.equal(mock.state.mineRequests.at(-1).auditResult, '2');
+
+      const videoMarket = await client.callTool({
+        name: 'list_my_submissions',
+        arguments: { post_type: '视频', site: '市集' },
+      });
+      assert.deepEqual(
+        JSON.parse(firstText(videoMarket)).submissions.map((row) => row.id),
+        [102],
+      );
+      assert.deepEqual(mock.state.mineRequests.at(-1), {
+        pageNum: '1',
+        pageSize: '10',
+        postType: '2',
+        publishSite: '2',
+      });
+
+      const all = await client.callTool({
+        name: 'list_my_submissions',
+        arguments: { status: 'all' },
+      });
+      assert.equal(JSON.parse(firstText(all)).submissions.length, 5);
+      assert.equal('auditResult' in mock.state.mineRequests.at(-1), false);
+    },
+  );
+
+  await t.test('分页与 page_size 上限', async () => {
+    mock.state.mineRequests.length = 0;
+    const second = await client.callTool({
+      name: 'list_my_submissions',
+      arguments: { page: 2, page_size: 2 },
+    });
+    const secondData = JSON.parse(firstText(second));
+    assert.deepEqual(secondData.page, { pageNum: 2, pageSize: 2, total: 5 });
+    assert.deepEqual(
+      secondData.submissions.map((row) => row.id),
+      [103, 102],
+    );
+    assert.deepEqual(mock.state.mineRequests.at(-1), { pageNum: '2', pageSize: '2' });
+
+    const last = await client.callTool({
+      name: 'list_my_submissions',
+      arguments: { page: 3, page_size: 2 },
+    });
+    assert.deepEqual(
+      JSON.parse(firstText(last)).submissions.map((row) => row.id),
+      [101],
+    );
+
+    const requestsBefore = mock.state.mineRequests.length;
+    const over = await client.callTool({
+      name: 'list_my_submissions',
+      arguments: { page_size: 51 },
+    });
+    assert.equal(over.isError, true);
+    assert.match(firstText(over), /page_size 最大 50/);
+    assert.equal(mock.state.mineRequests.length, requestsBefore);
+  });
+
+  await t.test('非法入参在本地拒绝，不发请求', async () => {
+    const cases = [
+      [{ status: 'done' }, /status 只能是/],
+      [{ post_type: '直播' }, /post_type 只能是/],
+      [{ site: '论坛' }, /site 只能是/],
+      [{ post_id: 0 }, /post_id 必须是正整数/],
+      [{ post_id: 'abc' }, /post_id 必须是正整数/],
+      [{ page: 0 }, /page 必须是正整数/],
+      [{ page_size: -1 }, /page_size 必须是正整数/],
+    ];
+    const requestsBefore = mock.state.mineRequests.length;
+    for (const [args, pattern] of cases) {
+      const result = await client.callTool({ name: 'list_my_submissions', arguments: args });
+      assert.equal(result.isError, true, JSON.stringify(args));
+      assert.match(firstText(result), pattern, JSON.stringify(args));
+    }
+    assert.equal(mock.state.mineRequests.length, requestsBefore);
+  });
+
+  await t.test('post_id 跨页匹配、未找到、筛选生效与 1000 条上限', async () => {
+    const big = [];
+    for (let id = 300; id >= 241; id -= 1) big.push(makeMineRow(id));
+    mock.state.minePosts = big;
+    mock.state.mineRequests.length = 0;
+
+    const found = await client.callTool({
+      name: 'list_my_submissions',
+      arguments: { post_id: 245 },
+    });
+    assert.equal(found.isError, false, firstText(found));
+    const foundData = JSON.parse(firstText(found));
+    assert.equal(foundData.submission.id, 245);
+    assert.deepEqual(foundData.page, { pageNum: 1, pageSize: 10, total: 60 });
+    assert.equal(foundData.submissions.length, 10);
+    // 首页（10 条）+ 重查第 1 页（50 条）+ 第 2 页未命中前已比对的行。
+    assert.deepEqual(foundData.search, { pages: 3, scanned: 70, truncated: false });
+    assert.deepEqual(
+      mock.state.mineRequests.map((query) => [query.pageNum, query.pageSize]),
+      [
+        ['1', '10'],
+        ['1', '50'],
+        ['2', '50'],
+      ],
+    );
+
+    mock.state.mineRequests.length = 0;
+    const inline = await client.callTool({
+      name: 'list_my_submissions',
+      arguments: { page: 1, page_size: 50, post_id: 251 },
+    });
+    const inlineData = JSON.parse(firstText(inline));
+    assert.equal(inlineData.submission.id, 251);
+    // 首页命中：pages=1（含首页）、scanned=首页实际比对的条数。
+    assert.deepEqual(inlineData.search, { pages: 1, scanned: 50, truncated: false });
+    assert.equal(mock.state.mineRequests.length, 1);
+
+    mock.state.mineRequests.length = 0;
+    const missing = await client.callTool({
+      name: 'list_my_submissions',
+      arguments: { post_id: 999999 },
+    });
+    const missingData = JSON.parse(firstText(missing));
+    assert.equal(missingData.submission, null);
+    assert.deepEqual(missingData.search, { pages: 3, scanned: 70, truncated: false });
+
+    mock.state.mineRequests.length = 0;
+    const filtered = await client.callTool({
+      name: 'list_my_submissions',
+      arguments: { post_id: 245, status: 'published' },
+    });
+    const filteredData = JSON.parse(firstText(filtered));
+    assert.equal(filteredData.submission, null);
+    assert.equal(filteredData.submissions.length, 0);
+    assert.deepEqual(filteredData.search, { pages: 2, scanned: 0, truncated: false });
+    assert.equal(mock.state.mineRequests.at(-1).auditResult, '2');
+    assert.equal(mock.state.mineRequests.at(-1).pageSize, '50');
+
+    // 传 post_id 时非法 page / page_size 忽略并回退默认值，不阻断按 id 查询。
+    const badPage = await client.callTool({
+      name: 'list_my_submissions',
+      arguments: { post_id: 245, page: 0, page_size: 51 },
+    });
+    assert.equal(badPage.isError, false, firstText(badPage));
+    assert.equal(JSON.parse(firstText(badPage)).submission.id, 245);
+
+    const huge = [];
+    for (let id = 1300; id >= 201; id -= 1) huge.push(makeMineRow(id));
+    mock.state.minePosts = huge;
+    const truncated = await client.callTool({
+      name: 'list_my_submissions',
+      arguments: { post_id: 42 },
+    });
+    const truncatedData = JSON.parse(firstText(truncated));
+    assert.equal(truncatedData.submission, null);
+    assert.deepEqual(truncatedData.search, { pages: 21, scanned: 1010, truncated: true });
+    mock.state.minePosts = posts;
+  });
+
+  await t.test('401：清掉本地凭据并提示重新登录，重新登录后恢复', async () => {
+    mock.state.mineHttpStatus = 401;
+    const denied = await client.callTool({ name: 'list_my_submissions', arguments: {} });
+    assert.equal(denied.isError, true);
+    assert.match(firstText(denied), /登录已失效/);
+    assert.equal(firstText(denied).includes(mock.state.token), false);
+    await assert.rejects(readFile(sessionFile(stateDir, MOBILE), 'utf8'), /ENOENT/);
+
+    mock.state.mineHttpStatus = 0;
+    const afterClear = await client.callTool({ name: 'list_my_submissions', arguments: {} });
+    assert.equal(afterClear.isError, true);
+    assert.match(firstText(afterClear), /还没有登录实研派/);
+
+    const relogged = await login(loginClient);
+    assert.equal(relogged.isError, false, firstText(relogged));
+    const ok = await client.callTool({ name: 'list_my_submissions', arguments: {} });
+    assert.equal(ok.isError, false, firstText(ok));
+    assert.equal(JSON.parse(firstText(ok)).submissions.length, 5);
+  });
+});
+
+test('build.mjs 在仓库根与插件目录构建出相同字节的 MCPB', async () => {
+  const mcpbPath = path.join(pluginDir, 'mcp', 'shiyanpai-post.mcpb');
+  const sha256 = async () =>
+    createHash('sha256')
+      .update(await readFile(mcpbPath))
+      .digest('hex');
+  execFileSync(process.execPath, [path.join(pluginDir, 'build.mjs')], {
+    cwd: repoRoot,
+    stdio: 'pipe',
+  });
+  const fromRepoRoot = await sha256();
+  execFileSync(process.execPath, [path.join(pluginDir, 'build.mjs')], {
+    cwd: pluginDir,
+    stdio: 'pipe',
+  });
+  const fromPluginDir = await sha256();
+  assert.equal(fromRepoRoot, fromPluginDir);
 });

@@ -3,6 +3,14 @@ import test from 'node:test';
 import {
   buildSubmitPayload,
   decodeJwtPayload,
+  deriveSubmissionStatus,
+  mapSubmissionList,
+  mapSubmissionRow,
+  normalizeSubmissionQuery,
+  normalizeSubmissionStatus,
+  normalizeTagNames,
+  submissionStatusToAuditResult,
+  SUBMISSION_PAGE_SIZE_MAX,
   extractImageSources,
   firstImageSrc,
   hasMeaningfulHtml,
@@ -287,8 +295,13 @@ test('normalizeDraftId accepts positive ids only', () => {
   assert.throws(() => normalizeDraftId(0), /正整数/);
   assert.throws(() => normalizeDraftId(-1), /正整数/);
   assert.throws(() => normalizeDraftId('x'), /正整数/);
+  // 超出安全整数范围（> 2^53）的 id 会被精度截断，必须拒绝。
+  assert.throws(() => normalizeDraftId('9007199254740993'), /正整数/);
+  assert.throws(() => normalizeDraftId(9007199254740992), /正整数/);
+  assert.equal(normalizeDraftId(Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER);
   assert.equal(isPositiveInteger(3), true);
   assert.equal(isPositiveInteger(0), false);
+  assert.equal(isPositiveInteger(9007199254740992), false);
 });
 
 test('extractImageSources/resolveImagePlaceholders upload local & data images once', async () => {
@@ -345,6 +358,203 @@ test('sniffVideoExtension requires an ISO BMFF ftyp box', () => {
   );
   assert.equal(sniffVideoExtension(Buffer.from('not a video')), null);
   assert.equal(sniffVideoExtension(Buffer.from([0x00, 0x00, 0x00])), null);
+});
+
+test('normalizeSubmissionQuery 校验入参并映射为后端查询参数', () => {
+  assert.deepEqual(normalizeSubmissionQuery({}), {
+    status: 'all',
+    postType: undefined,
+    publishSite: undefined,
+    auditResult: undefined,
+    postId: null,
+    pageNum: 1,
+    pageSize: 10,
+  });
+  assert.deepEqual(normalizeSubmissionQuery(undefined), normalizeSubmissionQuery({}));
+  assert.deepEqual(
+    normalizeSubmissionQuery({
+      status: 'failed',
+      post_type: '视频',
+      site: '市集',
+      post_id: '123',
+      page: '2',
+      page_size: 50,
+    }),
+    {
+      status: 'failed',
+      postType: 2,
+      publishSite: 2,
+      auditResult: 3,
+      postId: 123,
+      pageNum: 2,
+      pageSize: 50,
+    },
+  );
+  assert.equal(normalizeSubmissionQuery({ status: 'reviewing' }).auditResult, 1);
+  assert.equal(normalizeSubmissionQuery({ status: 'published' }).auditResult, 2);
+  assert.equal(normalizeSubmissionQuery({ status: 'all' }).auditResult, undefined);
+  assert.throws(
+    () => normalizeSubmissionQuery({ status: '已发布' }),
+    (error) => error.code === 'INVALID_ARGS',
+  );
+  assert.equal(normalizeSubmissionQuery({ post_type: '1', site: '2' }).postType, 1);
+  assert.equal(normalizeSubmissionQuery({ post_type: '1', site: '2' }).publishSite, 2);
+  assert.equal(normalizeSubmissionQuery({ post_type: '图文', site: '首页' }).postType, 1);
+  assert.equal(SUBMISSION_PAGE_SIZE_MAX, 50);
+  // 传 post_id 时 page / page_size 只影响首屏范围：非法值忽略并回退默认值，不阻断按 id 查询。
+  assert.deepEqual(normalizeSubmissionQuery({ post_id: 123, page: 0, page_size: 51 }), {
+    status: 'all',
+    postType: undefined,
+    publishSite: undefined,
+    auditResult: undefined,
+    postId: 123,
+    pageNum: 1,
+    pageSize: 10,
+  });
+  assert.equal(normalizeSubmissionQuery({ post_id: 123, page: 2, page_size: 50 }).pageNum, 2);
+  assert.equal(normalizeSubmissionQuery({ post_id: 123, page: 2, page_size: 50 }).pageSize, 50);
+
+  const invalid = [
+    { status: 'done' },
+    { post_type: '直播' },
+    { site: '论坛' },
+    { post_id: 0 },
+    { post_id: -1 },
+    { post_id: 1.5 },
+    { post_id: 'abc' },
+    { post_id: true },
+    { post_id: '1e3' },
+    { post_id: '9007199254740993' },
+    { page: 0 },
+    { page: 'x' },
+    { page: '+2' },
+    { page: 1.2 },
+    { page: '9007199254740993' },
+    { page_size: 0 },
+    { page_size: 51 },
+    { page_size: 1.2 },
+    { page_size: '0x10' },
+  ];
+  for (const input of invalid) {
+    assert.throws(
+      () => normalizeSubmissionQuery(input),
+      (error) => error.code === 'INVALID_ARGS',
+      JSON.stringify(input),
+    );
+  }
+  assert.equal(normalizeSubmissionStatus(''), 'all');
+  assert.equal(submissionStatusToAuditResult('reviewing'), 1);
+  assert.equal(submissionStatusToAuditResult('all'), undefined);
+});
+
+test('deriveSubmissionStatus 优先 statusText，回退 auditResult', () => {
+  assert.equal(deriveSubmissionStatus({ statusText: '已发布', auditResult: 3 }), 'published');
+  assert.equal(deriveSubmissionStatus({ statusText: '审核通过', auditResult: 1 }), 'published');
+  assert.equal(deriveSubmissionStatus({ statusText: '审核拒绝', auditResult: 1 }), 'failed');
+  assert.equal(deriveSubmissionStatus({ statusText: '审核中', auditResult: 2 }), 'reviewing');
+  assert.equal(deriveSubmissionStatus({ statusText: '发布失败', auditResult: 2 }), 'failed');
+  assert.equal(deriveSubmissionStatus({ statusText: '', auditResult: 1 }), 'reviewing');
+  assert.equal(deriveSubmissionStatus({ statusText: '', auditResult: 2 }), 'published');
+  assert.equal(deriveSubmissionStatus({ statusText: '', auditResult: 3 }), 'failed');
+  assert.equal(deriveSubmissionStatus({ statusText: '未知文案', auditResult: 3 }), 'failed');
+  assert.equal(deriveSubmissionStatus({ statusText: '未知文案', auditResult: 9 }), 'unknown');
+  assert.equal(deriveSubmissionStatus({}), 'unknown');
+  assert.equal(deriveSubmissionStatus(null), 'unknown');
+});
+
+test('normalizeTagNames 把逗号分隔快照拆成数组', () => {
+  assert.deepEqual(normalizeTagNames('多组学, 转录调控'), ['多组学', '转录调控']);
+  assert.deepEqual(normalizeTagNames('多组学，转录调控、'), ['多组学', '转录调控']);
+  assert.deepEqual(normalizeTagNames(['a', ' ', 'b']), ['a', 'b']);
+  assert.deepEqual(normalizeTagNames(''), []);
+  assert.deepEqual(normalizeTagNames(null), []);
+});
+
+test('mapSubmissionRow 归一后端行字段，空 rejectReason 变 null', () => {
+  const row = {
+    id: 105,
+    postType: 1,
+    publishSite: 1,
+    title: ' 标题 ',
+    summary: ' 简介 ',
+    coverImg: 'https://cdn.example/cover.png',
+    videoUrl: null,
+    tagNames: '多组学,转录调控',
+    gmtCreated: '2026-12-29 10:00:00',
+    publishTime: null,
+    readCount: 12,
+    likeCount: 3,
+    commentCount: 1,
+    collectCount: 2,
+    auditResult: 2,
+    statusText: '已发布',
+    rePublishable: false,
+    rejectReason: '',
+    sensitiveStatus: 2,
+    auditStatus: 2,
+  };
+  assert.deepEqual(mapSubmissionRow(row), {
+    id: 105,
+    title: '标题',
+    summary: '简介',
+    postType: '图文',
+    site: '首页',
+    status: 'published',
+    statusText: '已发布',
+    auditResult: 2,
+    rejectReason: null,
+    rePublishable: false,
+    tagNames: ['多组学', '转录调控'],
+    coverImg: 'https://cdn.example/cover.png',
+    videoUrl: '',
+    gmtCreated: '2026-12-29 10:00:00',
+    publishTime: null,
+    readCount: 12,
+    likeCount: 3,
+    commentCount: 1,
+    collectCount: 2,
+  });
+  const failed = mapSubmissionRow({
+    ...row,
+    id: 103,
+    postType: 2,
+    publishSite: 2,
+    auditResult: 3,
+    statusText: '发布失败',
+    rePublishable: true,
+    rejectReason: ' 内容包含违规词 ',
+    videoUrl: 'https://cdn.example/v.mp4',
+  });
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.postType, '视频');
+  assert.equal(failed.site, '市集');
+  assert.equal(failed.rejectReason, '内容包含违规词');
+  assert.equal(failed.rePublishable, true);
+  assert.equal(failed.videoUrl, 'https://cdn.example/v.mp4');
+  // rePublishable 兼容 1 / '1' / 'true' 等后端可能返回的真值形态。
+  for (const truthy of [1, '1', 'true', true]) {
+    assert.equal(mapSubmissionRow({ ...row, rePublishable: truthy }).rePublishable, true);
+  }
+  for (const falsy of [0, '0', 'false', null, undefined]) {
+    assert.equal(mapSubmissionRow({ ...row, rePublishable: falsy }).rePublishable, false);
+  }
+
+  // 未知枚举 / 缺字段 / 非对象行的兜底。
+  const sparse = mapSubmissionRow({ id: 'bad', postType: 9, publishSite: null, auditResult: 'x' });
+  assert.equal(sparse.id, null);
+  assert.equal(sparse.postType, null);
+  assert.equal(sparse.site, null);
+  assert.equal(sparse.auditResult, null);
+  assert.equal(sparse.status, 'unknown');
+  assert.equal(sparse.rejectReason, null);
+  assert.equal(sparse.readCount, 0);
+  assert.equal(mapSubmissionRow(null), null);
+  assert.equal(mapSubmissionRow('x'), null);
+  assert.deepEqual(
+    mapSubmissionList([row, null, 5]).map((item) => item.id),
+    [105],
+  );
+  assert.deepEqual(mapSubmissionList('x'), []);
 });
 
 test('firstImageSrc and localPathFromSrc handle common cover inputs', () => {
