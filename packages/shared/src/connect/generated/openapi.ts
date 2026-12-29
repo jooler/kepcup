@@ -1499,6 +1499,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/im/messages/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 搜索消息内容（本人可见的 text 消息）
+         * @description 在当前用户为 active 成员且未退出 / 未被移出 / 未解散的会话（direct / group / official / self）内，
+         *     对本人可见的 `text` 消息正文做不区分大小写子串匹配（`ILIKE`，`%` `_` `\` 通配符按字面量转义），
+         *     排除已撤回、已删除（含管理端下架 / 审核拒绝）的消息；只搜本人所属会话，被移出 / 已退出的会话不再命中，
+         *     `self` 会话可命中且仅本人可见。
+         *     - `q` 必填：trim 后 1–100 字符（否则 400 `INVALID_REQUEST`）。
+         *     - `limit` 默认 20（1–50）；`cursor` 为上一页返回的 `nextCursor`（不透明字符串，非法值 400 `INVALID_REQUEST`）；
+         *       按 `createdAt DESC, messageId DESC` 键集稳定分页。
+         *     - `conversationTitle` 口径与桌面端会话标题一致：会话自带标题优先；`direct` 取对端成员 `displayName`（缺失时回退 userId 前 8 位）；
+         *       `self` 取本人 `displayName`（为空时为空串）；`group` 取群名；`official` 取官方账号名称。
+         *     - `snippet` 为命中上下文片段（≤200 字，含省略号，避免整条长消息）。
+         *     - `senderUserId` / `senderDisplayName`：用户消息取发送者 id 与 `displayName`；官方账号消息 `senderUserId` 为 null、`senderDisplayName` 取官方账号名称；
+         *       无发送者时均为 null。
+         *     - 限流：每用户每分钟 `im.quota.search_rate_per_minute`（默认 30；与 `searchImUsers` 共用配置，独立计数窗口），
+         *       超限 429 `IM_RATE_LIMITED` + 响应头 `Retry-After` 与 `details.retryAfterSec`。
+         *     - 不产生实时事件；错误：400 `INVALID_REQUEST`、401 `UNAUTHORIZED`、429 `IM_RATE_LIMITED`、503 `IM_DISABLED`。
+         */
+        get: operations["searchImMessages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/im/users/search": {
         parameters: {
             query?: never;
@@ -2393,6 +2427,31 @@ export interface components {
         ImUserSearchResponse: {
             items: components["schemas"]["ImUserSummary"][];
             /** @description 下一页不透明游标；没有更多结果时为 null */
+            nextCursor: string | null;
+        };
+        /** @description 消息内容搜索命中的单条结果（当前用户可见的 text 消息） */
+        ImMessageSearchHit: {
+            /** Format: uuid */
+            conversationId: string;
+            conversationType: components["schemas"]["ImConversationType"];
+            /** @description 会话标题（与桌面端会话标题口径一致；无可用名称时为空串） */
+            conversationTitle: string;
+            /** Format: uuid */
+            messageId: string;
+            /** Format: int64 */
+            seq: number;
+            /** @description 命中上下文片段（≤200 字，命中词居中；超长时前后用 `…` 截断） */
+            snippet: string;
+            /** Format: uuid */
+            senderUserId: string | null;
+            /** @description 发送者显示名；用户消息取用户 displayName，官方账号消息取官方账号名称，无发送者时为 null */
+            senderDisplayName: string | null;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        ImMessageSearchResponse: {
+            items: components["schemas"]["ImMessageSearchHit"][];
+            /** @description 下一页不透明游标（按 createdAt DESC, messageId DESC）；没有更多结果时为 null */
             nextCursor: string | null;
         };
         /** @description 当前用户通讯录联系人条目（用户公开字段 + 仅本人可见的备注 / 标签 / 拉黑状态） */
@@ -5318,6 +5377,37 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    searchImMessages: {
+        parameters: {
+            query: {
+                /** @description 搜索词（trim 后 1–100 字符） */
+                q: string;
+                limit?: number;
+                /** @description 上一页返回的 `nextCursor`（不透明字符串） */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 搜索结果（按 createdAt DESC, messageId DESC） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImMessageSearchResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
         };

@@ -1518,11 +1518,13 @@ type PresignOptions struct {
 
 - 新增分组「真人对话」：**成员** = 本地会话成员表匹配（含当前用户自己 `isSelf`，字段取 displayName，按 userId 去重 + 回填已有 1:1 会话 id）+ 服务端 `connectIm.searchUsers` 远程结果（`ConnectUserSearchController`：250ms 防抖，trim 后 ≥2 字符才发，代次丢弃旧响应，失败静默为空，合并后上限 6 条）；**群聊名称** = `connectIm.conversations` 里 type=group 的标题匹配（上限 6 条）。
 - 点击跳转：成员 → 自己走 `connectIm.openSelfConversation()`、已有 1:1 直接 `shell.openConnectIm(conversationId)`、否则 `connectIm.createDirect(userId)`（幂等）后 `shell.openConnectIm`；群聊 → `shell.openConnectIm(conversationId)`。查询 / 待搜索状态与原有消息搜索并行，任一 pending 时显示加载态。
-- **消息内容**：Connect 服务端尚无消息内容搜索接口（本仓不改 apps/connect），本轮未展示真人消息命中，不拿本地缓存（每会话仅最近 N 条）冒充满结果。所需服务端接口（待另行委托 Connect 服务端实现）：
-  - `GET /api/v1/im/messages/search?q=<query>&limit=<1-50>&cursor=<opaque>`（Bearer，与其它 IM 接口同一用户 token；401 `UNAUTHORIZED` / 503 `IM_DISABLED` / 400 `INVALID_REQUEST` / 可选 429 `IM_RATE_LIMITED`）。
-  - `q` trim 后 1–100 字符，对当前用户为 active 成员且未退出 / 未解散的会话内 `text` 消息正文做大小写不敏感子串匹配（ILIKE，转义 `% _ \`），排除已撤回 / 已删除消息；`limit` 默认 20（1–50），`cursor` 键集分页，按 `createdAt DESC, messageId DESC`。
-  - 响应 `200 { items: ImMessageSearchHit[], nextCursor: string | null }`，`ImMessageSearchHit = { conversationId, conversationType: direct|group|official|self, conversationTitle, messageId, seq, snippet(命中上下文 ≤200 字), senderUserId|null, senderDisplayName|null, createdAt }`。
-  - 桌面端接入点：chat-store → `platform.chat.searchImMessages` → `connectIm.searchMessages`；跳转需 ConnectChatWindow 支持按 `seq` 加载并滚动高亮到 `messageId`。
+- **消息内容**：Connect 服务端消息内容搜索接口已实现（apps/connect 提交 `f6e6855`，最终契约见 `packages/shared/src/connect/openapi.yaml` 的 `searchImMessages` / `ImMessageSearchHit` / `ImMessageSearchResponse`）。桌面端本轮仍未展示真人消息命中（不拿本地缓存每会话最近 N 条冒充满结果），客户端接入待后续：
+  - `GET /api/v1/im/messages/search?q=<query>&limit=<1-50>&cursor=<opaque>`（Bearer；401 `UNAUTHORIZED` / 503 `IM_DISABLED` / 400 `INVALID_REQUEST` / 429 `IM_RATE_LIMITED`：每用户每分钟 `im.quota.search_rate_per_minute`，与 `searchImUsers` 共用配置、独立计数窗口，带 `Retry-After` 与 `details.retryAfterSec`）。
+  - `q` trim 后 1–100 字符（否则 400）；对当前用户为 active 成员且会话 active 的 `text` 消息正文做不区分大小写子串匹配（ILIKE，转义 `% _ \`），排除已撤回 / 已删除 / 审核 blocked 与 rejected 消息；`self` 会话可命中且仅本人可见；被移出 / 已退出 / 已解散的会话不再命中。`limit` 默认 20（1–50）；`cursor` 为不透明 base64url 键集游标（非法值 400），按 `createdAt DESC, messageId DESC` 稳定排序（messageId 比较与库内 uuid 排序一致）。
+  - 响应 `200 { items: ImMessageSearchHit[], nextCursor: string | null }`，`ImMessageSearchHit = { conversationId, conversationType: direct|group|official|self, conversationTitle, messageId, seq, snippet, senderUserId|null, senderDisplayName|null, createdAt }`。
+  - 实现（apps/connect）：`internal/im/message_search.go`（`SearchMessages` + `buildMessageSearchSnippet` + `conversationDisplayTitle`）、`db/queries/im_messages.sql` 的 `SearchImMessages`、迁移 `0020_im_message_search`（部分索引 `im_messages_text_search_idx (conversation_id, created_at DESC, id DESC)` 仅覆盖可搜索 text 消息；中文 ILIKE 无法走 btree、pg_trgm 对 CJK 不友好且需扩展权限，故先按成员关系收敛会话再按会话 + 时间键集范围扫描过滤正文）；搜索不产生实时事件。
+  - `conversationTitle` 与桌面端 `connect-im-format.ts` 的 `conversationTitle()` 口径一致：会话自带标题优先（群名 / 官方账号名称）；`direct` 取对端 active 成员 `displayName`（缺失时回退 userId 前 8 位）；`self` 取本人 `displayName`（为空返回空串）。`snippet` ≤200 字（命中词前保留约 60 字上下文，超长时前后加 `…`）；`senderDisplayName` 用户消息取用户 `displayName`，官方账号消息取官方账号名称，无发送者时为 null。
+  - 桌面端接入点：chat-store → `platform.chat.searchImMessages` → `connectIm.searchMessages`；跳转需 ConnectChatWindow 支持按 `seq` 加载并滚动高亮到 `messageId`（`packages/shared/src/connect/client.ts` 客户端方法待接）。
 
 **team-server 真人联系人复用调研**
 
@@ -1533,5 +1535,5 @@ type PresignOptions struct {
 
 **测试**：connect-im-ui.test.ts（列表栏已移除的静态守卫；Composer connect 模式接线 / 默认两行 / 右侧语音输入 + 发送 / 左侧附件 + leadingTools；新 testid 清单）、connect-im-format.svelte.test.ts（自我会话标题 = 自己用户名 / 账号名回落 / 无名字才回落「我自己」）、sidebar-connect.svelte.test.ts（自我会话标题；成员表缺名回落账号名；对端 / 群头像回填）、connect-sidebar-wiring.test.ts（桌面端始终显示、无 connectEntryVisible、自我会话不渲染占位头像 / 类型图标）、connect-search.svelte.test.ts（成员 / 群聊本地匹配、自己命中、合并去重封顶、远程搜索防抖 / 短查询清空 / 乱序丢弃 / 失败空结果）、global-search-connect-wiring.test.ts（全局搜索真人检索接线）、composer-inject.test.ts（sharedDraft 隔离断言同步 `injectMode || connectMode`）；`connect-account/feature-flag.test.ts` 随 feature-flag 删除。
 
-**未做 / 待后续**：真人消息内容搜索（需上述 Connect 服务端接口）；通讯录真人联系人 tab 的「搜索 / 添加好友」、好友请求列表与角标（服务端 §11.23 已就绪，客户端 IPC 待接；可参考 team 端 friendsLane 结构）；e2e / 真机视觉未在本轮运行。
+**未做 / 待后续**：真人消息内容搜索桌面端接入（服务端 `searchImMessages` 已就绪，见上）；通讯录真人联系人 tab 的「搜索 / 添加好友」、好友请求列表与角标（服务端 §11.23 已就绪，客户端 IPC 待接；可参考 team 端 friendsLane 结构）；e2e / 真机视觉未在本轮运行。
 
