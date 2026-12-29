@@ -30,7 +30,7 @@
     MonitorSmartphone,
     Server,
     ShieldAlert,
-    Crown,
+    IdCard,
     Globe,
     FileUp,
     Moon,
@@ -1182,17 +1182,32 @@
   {/if}
 {/snippet}
 
-<!-- 分组负责人徽标（头像右上角；与待确认权限卡片同时出现时让到其左侧）。
-     只用非交互 span（不嵌 button，点它仍触发外层行按钮）。 -->
-{#snippet groupLeaderBadge(positionClass: string)}
+<!-- 分组负责人徽标 · 展开态：放在名字文字左侧、与名字同一行，只显示证件卡 icon（IdCard，无底色/圆形背景/阴影），
+     尺寸（14px）与颜色跟随名字文字（text-sm）协调。只用非交互 span（不嵌 button，点它仍触发外层行按钮）。 -->
+{#snippet groupLeaderBadgeInline()}
   <span
-    class="absolute {positionClass} z-10 inline-flex size-4 items-center justify-center rounded-full border border-amber-500 bg-amber-400 text-amber-950 shadow-sm ring-2 ring-sidebar"
+    class="inline-flex shrink-0 items-center justify-center text-amber-500 dark:text-amber-400"
     role="img"
     title={t('sidebar.groupLeaderBadgeTitle')}
     aria-label={t('sidebar.groupLeaderBadge')}
     data-testid="group-leader-badge"
   >
-    <Crown size={10} strokeWidth={2.5} aria-hidden="true" />
+    <!-- MenuButton 的 [&_svg]:size-auto 会盖过 width/height 属性，这里用 ! 固定到 14px（与 text-sm 字高匹配）。 -->
+    <IdCard size={14} strokeWidth={2.25} class="size-3.5! shrink-0" aria-hidden="true" />
+  </span>
+{/snippet}
+
+<!-- 分组负责人徽标 · 图标态：没有名字文字，保留头像右上角小角标（无底色/阴影，只显示证件卡 icon；
+     与待确认权限卡片同时出现时让到其左侧）。只用非交互 span（不嵌 button，点它仍触发外层行按钮）。 -->
+{#snippet groupLeaderBadgeCorner(positionClass: string)}
+  <span
+    class="absolute {positionClass} z-10 inline-flex items-center justify-center text-amber-500 dark:text-amber-400"
+    role="img"
+    title={t('sidebar.groupLeaderBadgeTitle')}
+    aria-label={t('sidebar.groupLeaderBadge')}
+    data-testid="group-leader-badge"
+  >
+    <IdCard size={12} strokeWidth={2.25} class="size-3! shrink-0" aria-hidden="true" />
   </span>
 {/snippet}
 
@@ -1352,22 +1367,24 @@
           {#if pendingCount > 0}
             {@render pendingPermissionCard(pendingCount, '-top-px -right-px')}
           {/if}
-          {#if leaderBadge.visible}
-            {@render groupLeaderBadge(leaderBadge.positionClass)}
-          {/if}
         </span>
         <span class="grid min-w-0 flex-1 gap-0.5 text-left leading-tight">
-          <span class="flex items-center justify-between gap-1">
-            <span class="min-w-0 flex-1 truncate text-sm" data-testid="conversation-name">
-              {#if isNamePending(conversation)}
-                <span
-                  class="inline-block h-3.5 w-24 animate-pulse rounded bg-muted align-middle"
-                  aria-hidden="true"
-                  data-testid="conversation-name-loading"
-                ></span>
-              {:else}
-                {nameOf(conversation)}
+          <span class="flex min-w-0 items-center justify-between gap-1">
+            <span class="flex min-w-0 flex-1 items-center gap-1">
+              {#if leaderBadge.visible}
+                {@render groupLeaderBadgeInline()}
               {/if}
+              <span class="min-w-0 truncate text-sm" data-testid="conversation-name">
+                {#if isNamePending(conversation)}
+                  <span
+                    class="inline-block h-3.5 w-24 animate-pulse rounded bg-muted align-middle"
+                    aria-hidden="true"
+                    data-testid="conversation-name-loading"
+                  ></span>
+                {:else}
+                  {nameOf(conversation)}
+                {/if}
+              </span>
             </span>
             <!-- mr-8：把右侧图标簇让开右上角的任务徽标 chip（绝对定位，宽度向左展开）。 -->
             <span class="flex shrink-0 items-center gap-1 pr-2 {activeTaskCount > 0 ? 'mr-8' : ''}">
@@ -1778,8 +1795,8 @@
                               {conversation.unreadCount}
                             </span>
                           {/if}
-                          {#if leaderBadge.visible}
-                            {@render groupLeaderBadge(leaderBadge.positionClass)}
+                          {#if leaderBadge.visible && leaderBadge.variant === 'corner'}
+                            {@render groupLeaderBadgeCorner(leaderBadge.positionClass)}
                           {/if}
                         </Tooltip.Trigger>
                         <!-- 套件浮层基类是 inline-flex（横排）：这里改列方向，
