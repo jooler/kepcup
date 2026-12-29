@@ -58,11 +58,12 @@ export const VIDEO_SPEED_ICON_PATHS: readonly string[] = [
 
 /**
  * 控制条两个自定义图标的渲染尺寸（px）。两者虽然共用 1024 viewBox，但路径内容占比不同：
- * 速表约 75% × 60%，窗口全屏对角箭头约 98% × 99%；按 24px / 18px 渲染后视觉宽都约 18px
- * （速表 ~18×14.4、全屏 ~17.7×17.9），在控制条上大小协调（纯 20px 会让速表过小、全屏过大）。
+ * 速表约 75% × 60%，窗口全屏对角箭头约 98% × 99%；速表按 24px 渲染视觉宽约 18px
+ * （~18×14.4）。全屏图标初版 18px 后用户目测仍偏大，要求再缩小为当前的 0.85 倍，
+ * 即 15.3px（视觉宽约 15px，~15×15.2）。
  */
 export const VIDEO_SPEED_ICON_SIZE_PX = 24;
-export const VIDEO_WINDOW_FULLSCREEN_ICON_SIZE_PX = 18;
+export const VIDEO_WINDOW_FULLSCREEN_ICON_SIZE_PX = 15.3;
 
 /** 创建 1x 档速表图标的内联 SVG（注入 document 便于在无 DOM 环境按真实节点结构单测）。 */
 export function createVideoSpeedIcon(doc: Document): SVGSVGElement {

@@ -311,8 +311,8 @@
      `.art-video-player svg { fill: var(--art-font-color) }`。 */
   :global(.art-icon .kepcup-art-fullscreen-icon-svg) {
     display: block;
-    width: 18px;
-    height: 18px;
+    width: 15.3px;
+    height: 15.3px;
     fill: currentColor;
   }
 

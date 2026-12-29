@@ -136,7 +136,7 @@ describe('控制条图标样式规则（ArtVideoPlayer <style>）', () => {
     expect(declaration(rule(rules, '.kepcup-art-speed-label'), 'white-space')).toBe('nowrap');
   });
 
-  it('图标尺寸按 viewBox 内容占比区分：速表 24px、全屏 18px，视觉宽度基本一致', () => {
+  it('图标尺寸：速表 24px、全屏 15.3px（18px 的 0.85 倍），全屏视觉宽小于速表', () => {
     const speedRule = rule(rules, '.kepcup-art-speed-icon .kepcup-art-speed-icon-svg');
     expect(declaration(speedRule, 'display')).toBe('block');
     expect(declaration(speedRule, 'width')).toBe(`${VIDEO_SPEED_ICON_SIZE_PX}px`);
@@ -149,13 +149,13 @@ describe('控制条图标样式规则（ArtVideoPlayer <style>）', () => {
     expect(declaration(fullscreenRule, 'height')).toBe(`${VIDEO_WINDOW_FULLSCREEN_ICON_SIZE_PX}px`);
     expect(declaration(fullscreenRule, 'fill')).toBe('currentColor');
 
-    // 速表路径内容约占 viewBox 75%×60%，全屏箭头约 98%×99%：按相同渲染宽算视觉宽度需接近。
+    // 速表路径内容约占 viewBox 75%×60%，全屏箭头约 98%×99%。
+    // 全屏图标在初版 18px 基础上按用户目测要求缩小为 0.85 倍（15.3px），视觉宽约 15px，
+    // 小于速表视觉宽约 18px。
+    expect(VIDEO_WINDOW_FULLSCREEN_ICON_SIZE_PX).toBeCloseTo(18 * 0.85, 5);
     const speedVisualWidth = VIDEO_SPEED_ICON_SIZE_PX * 0.751;
     const fullscreenVisualWidth = VIDEO_WINDOW_FULLSCREEN_ICON_SIZE_PX * 0.982;
-    expect(
-      Math.abs(speedVisualWidth - fullscreenVisualWidth) /
-        Math.max(speedVisualWidth, fullscreenVisualWidth),
-    ).toBeLessThan(0.1);
+    expect(fullscreenVisualWidth).toBeLessThan(speedVisualWidth);
     expect(VIDEO_WINDOW_FULLSCREEN_ICON_SIZE_PX).toBeLessThan(VIDEO_SPEED_ICON_SIZE_PX);
 
     // 两个选择器都是两个类（压过 ArtPlayer 自带的 `.art-video-player svg`）且走 currentColor。
