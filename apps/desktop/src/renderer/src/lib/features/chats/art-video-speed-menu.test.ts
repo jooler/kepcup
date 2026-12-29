@@ -36,6 +36,7 @@ class FocusTracker {
 }
 
 class FakeElement {
+  readonly nodeType = 1;
   readonly attrs = new Map<string, string>();
   readonly classes = new Set<string>();
   readonly listeners = new Map<string, Set<StoredListener>>();
@@ -172,6 +173,14 @@ function escapeEvent(): EscapeEventLike & { defaultPrevented: boolean } {
 
 function setup(initialRate = 1) {
   let rate = initialRate;
+  const pendingClose: Array<{ run: () => void; canceled: boolean }> = [];
+  const scheduleClose = (run: () => void): (() => void) => {
+    const entry = { run, canceled: false };
+    pendingClose.push(entry);
+    return () => {
+      entry.canceled = true;
+    };
+  };
   const tracker = new FocusTracker();
   const stack = new EscapeLayerStack();
   let fullscreenEscapes = 0;
@@ -208,6 +217,7 @@ function setup(initialRate = 1) {
     },
     registerEscape: (layer) => stack.register(layer),
     copy: ART_VIDEO_COPY['zh-cn'],
+    scheduleClose,
   });
   controller.attachControl(control as unknown as SpeedMenuControlLike);
   controller.sync();
@@ -232,6 +242,12 @@ function setup(initialRate = 1) {
       rate = next;
     },
     fullscreenEscapes: () => fullscreenEscapes,
+    pendingCloseCount: () => pendingClose.filter((entry) => !entry.canceled).length,
+    flushClose: () => {
+      for (const entry of pendingClose.splice(0)) {
+        if (!entry.canceled) entry.run();
+      }
+    },
   };
 }
 
@@ -282,7 +298,8 @@ describe('VideoSpeedMenuController', () => {
     expect(h.content.classes.has('is-default-rate')).toBe(false);
     expect(h.menu.getAttribute('role')).toBe('menu');
     expect(h.menu.getAttribute('aria-label')).toBe('播放速度');
-    expect(h.menu.getAttribute('aria-hidden')).toBe('true');
+    // 关闭态由 display:none（无 is-open 类）隐藏，不再设置 aria-hidden。
+    expect(h.menu.getAttribute('aria-hidden')).toBeNull();
     expect(h.menu.classes.has('is-open')).toBe(false);
     expect(h.items.map((item) => item.el.getAttribute('role'))).toEqual(
       Array(VIDEO_PLAYBACK_RATES.length).fill('menuitemradio'),
@@ -344,7 +361,7 @@ describe('VideoSpeedMenuController', () => {
     expect(enter.prevented).toBe(true);
     expect(h.controller.isOpen).toBe(true);
     expect(h.menu.classes.has('is-open')).toBe(true);
-    expect(h.menu.getAttribute('aria-hidden')).toBe('false');
+    expect(h.menu.getAttribute('aria-hidden')).toBeNull();
     expect(h.control.getAttribute('aria-expanded')).toBe('true');
     expect(h.doc.captureFlags).toEqual([true]);
     expect(h.stack.size).toBe(2);
@@ -448,16 +465,53 @@ describe('VideoSpeedMenuController', () => {
     expect(h.doc.listenerCount('pointerdown')).toBe(0);
   });
 
-  it('Tab 关闭菜单但不抢焦点', () => {
+  it('Tab 不拦截默认导航，先让焦点离开再延迟关闭菜单且不回焦按钮', () => {
     const h = setup(1);
     const outside = new FakeElement(h.tracker);
     h.control.keydown('Enter');
     h.tracker.current = outside;
     const tab = h.item(2).el.keydown('Tab');
     expect(tab.prevented).toBe(false);
+    // 浏览器完成默认 Tab 焦点移动前菜单仍保持打开。
+    expect(h.controller.isOpen).toBe(true);
+    expect(h.pendingCloseCount()).toBe(1);
+    h.tracker.current = outside;
+    h.flushClose();
     expect(h.controller.isOpen).toBe(false);
+    expect(h.menu.classes.has('is-open')).toBe(false);
     expect(h.tracker.current).toBe(outside);
     expect(h.stack.size).toBe(1);
+    expect(h.doc.listenerCount('pointerdown')).toBe(0);
+  });
+
+  it('Tab 后关闭、重开或销毁会取消延迟关闭', () => {
+    const h = setup(1);
+    h.control.keydown('Enter');
+    h.item(2).el.keydown('Tab');
+    expect(h.pendingCloseCount()).toBe(1);
+    h.controller.close(false);
+    expect(h.pendingCloseCount()).toBe(0);
+    h.controller.open();
+    expect(h.controller.isOpen).toBe(true);
+    h.flushClose();
+    expect(h.controller.isOpen).toBe(true);
+
+    h.item(2).el.keydown('Tab');
+    expect(h.pendingCloseCount()).toBe(1);
+    h.controller.destroy();
+    expect(h.pendingCloseCount()).toBe(0);
+    h.flushClose();
+    expect(h.controller.isOpen).toBe(false);
+  });
+
+  it('点击外部时对非 DOM 节点目标做守卫，不抛错并关闭菜单', () => {
+    const h = setup(1);
+    h.control.keydown('Enter');
+    expect(() => h.doc.pointerDown(null)).not.toThrow();
+    expect(h.controller.isOpen).toBe(false);
+    h.control.keydown('Enter');
+    expect(() => h.doc.pointerDown({ synthetic: true })).not.toThrow();
+    expect(h.controller.isOpen).toBe(false);
   });
 
   it('指针移出播放器关闭菜单并回焦控制条；监听挂在播放器根节点', () => {
@@ -500,7 +554,7 @@ describe('VideoSpeedMenuController', () => {
     h.controller.destroy();
     expect(h.controller.isOpen).toBe(false);
     expect(h.menu.classes.has('is-open')).toBe(false);
-    expect(h.menu.getAttribute('aria-hidden')).toBe('true');
+    expect(h.menu.getAttribute('aria-hidden')).toBeNull();
     expect(h.doc.listenerCount('pointerdown')).toBe(0);
     expect(h.player.listenerCount('mouseleave')).toBe(0);
     expect(h.control.listenerCount('keydown')).toBe(0);

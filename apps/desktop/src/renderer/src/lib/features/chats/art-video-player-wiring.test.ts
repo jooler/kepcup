@@ -5,6 +5,7 @@ import { shouldAutoLoadAttachment } from './attachment-autoload';
 import {
   ART_VIDEO_BASE_OPTIONS,
   ART_VIDEO_COPY,
+  DEFAULT_PLAYBACK_RATE,
   formatPlaybackRate,
   isDefaultPlaybackRate,
   VIDEO_FULLSCREEN_ESCAPE_PRIORITY,
@@ -48,7 +49,7 @@ describe('ArtVideoPlayer 接线', () => {
     expect(ART_VIDEO_BASE_OPTIONS.playbackRate).toBe(false);
     expect(ART_VIDEO_BASE_OPTIONS.setting).toBe(false);
     expect(ART_VIDEO_BASE_OPTIONS.autoplay).toBe(false);
-    expect(ART_VIDEO_BASE_OPTIONS.moreVideoAttr.defaultPlaybackRate).toBe(1);
+    expect(ART_VIDEO_BASE_OPTIONS.moreVideoAttr.defaultPlaybackRate).toBe(DEFAULT_PLAYBACK_RATE);
     expect([...VIDEO_PLAYBACK_RATES]).toEqual([0.5, 0.75, 1, 1.25, 1.5, 2]);
     expect(formatPlaybackRate(0.5)).toBe('0.5x');
     expect(formatPlaybackRate(0.75)).toBe('0.75x');

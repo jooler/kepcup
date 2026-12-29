@@ -17,7 +17,10 @@ import {
  *
  * 约定：
  * - 菜单打开时注册 Esc 层级（优先级高于窗口全屏），Esc 只关弹层并把焦点还给按钮；
- * - 点击外部、Tab、销毁关闭时不抢焦点；选中档位 / Esc / 指针移出播放器关闭时焦点回到按钮；
+ * - 点击外部、Tab、销毁关闭时不抢焦点；选中档位 / Esc / 指针移出播放器 / 再次点按钮关闭时焦点回到按钮；
+ * - Tab 不拦截默认焦点导航，先让浏览器把焦点移出菜单，再延迟收起弹层（避免同步隐藏焦点所在菜单）；
+ * - 菜单显隐由 `.is-open`（display:none ↔ flex）控制，不额外设置 aria-hidden：
+ *   关闭态已从无障碍树移除，避免在焦点仍位于菜单内时设置 aria-hidden 触发浏览器告警；
  * - 菜单挂在播放器容器内，`mouseleave` 监听挂在播放器根节点，菜单内交互不会触发；
  * - 销毁时注销全部事件监听与 Esc 层级（幂等）。
  */
@@ -102,6 +105,22 @@ export interface VideoSpeedMenuControllerOptions {
   copy: Pick<ArtVideoCopy, 'playSpeed'>;
   /** 默认 VIDEO_SPEED_MENU_ESCAPE_PRIORITY（高于窗口全屏）。 */
   escapePriority?: number;
+  /** 延迟执行回调并返回取消函数；默认 setTimeout 0（Tab 关闭菜单用）。 */
+  scheduleClose?: (run: () => void) => () => void;
+}
+
+function defaultScheduleClose(run: () => void): () => void {
+  const handle = setTimeout(run, 0);
+  return () => clearTimeout(handle);
+}
+
+/** 仅把具有数字 nodeType 的对象当作 DOM 节点，避免对 null / 合成事件目标调用 contains 抛 TypeError。 */
+function isDomNode(value: unknown): value is Node {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { nodeType?: unknown }).nodeType === 'number'
+  );
 }
 
 interface ItemBinding {
@@ -127,10 +146,12 @@ export class VideoSpeedMenuController {
   #registerEscape: (layer: EscapeLayer) => () => void;
   #escapePriority: number;
   #playSpeedLabel: string;
+  #scheduleClose: (run: () => void) => () => void;
   #control: SpeedMenuControlLike | null = null;
   #open = false;
   #destroyed = false;
   #removeEscape: (() => void) | null = null;
+  #cancelPendingTabClose: (() => void) | null = null;
 
   constructor(options: VideoSpeedMenuControllerOptions) {
     this.#menu = options.menu;
@@ -143,10 +164,10 @@ export class VideoSpeedMenuController {
     this.#registerEscape = options.registerEscape;
     this.#escapePriority = options.escapePriority ?? VIDEO_SPEED_MENU_ESCAPE_PRIORITY;
     this.#playSpeedLabel = options.copy.playSpeed;
+    this.#scheduleClose = options.scheduleClose ?? defaultScheduleClose;
 
     this.#menu.setAttribute('role', 'menu');
     this.#menu.setAttribute('aria-label', this.#playSpeedLabel);
-    this.#menu.setAttribute('aria-hidden', 'true');
 
     this.#items = options.items.map((handle, index) => {
       const el = handle.el;
@@ -210,10 +231,10 @@ export class VideoSpeedMenuController {
 
   open(): void {
     if (this.#destroyed || this.#open) return;
+    this.#cancelTabClose();
     this.#open = true;
     this.sync();
     this.#menu.classList.toggle('is-open', true);
-    this.#menu.setAttribute('aria-hidden', 'false');
     this.#control?.setAttribute('aria-expanded', 'true');
     this.#doc.addEventListener('pointerdown', this.#onDocPointerDown, true);
     if (this.#removeEscape === null) {
@@ -231,10 +252,10 @@ export class VideoSpeedMenuController {
 
   /** 关闭菜单；restoreFocus=true 时把焦点还给控制条按钮（点击外部 / 销毁传 false）。 */
   close(restoreFocus = true): void {
+    this.#cancelTabClose();
     if (!this.#open) return;
     this.#open = false;
     this.#menu.classList.toggle('is-open', false);
-    this.#menu.setAttribute('aria-hidden', 'true');
     this.#control?.setAttribute('aria-expanded', 'false');
     this.#doc.removeEventListener('pointerdown', this.#onDocPointerDown, true);
     if (this.#removeEscape !== null) {
@@ -247,6 +268,7 @@ export class VideoSpeedMenuController {
   /** 销毁控制器：关闭菜单、注销全部监听与 Esc 层级（可重复调用）。 */
   destroy(): void {
     if (this.#destroyed) return;
+    this.#cancelTabClose();
     this.close(false);
     this.#destroyed = true;
     this.#player.removeEventListener('mouseleave', this.#onPlayerMouseLeave);
@@ -328,8 +350,8 @@ export class VideoSpeedMenuController {
         break;
       }
       case 'Tab':
-        // 让焦点自然离开菜单，同时收起弹层（不把焦点拉回按钮）。
-        this.close(false);
+        // 不阻止默认 Tab 导航：先让浏览器把焦点移出菜单，再收起弹层（不把焦点拉回按钮）。
+        this.#queueTabClose();
         break;
       default:
         // Escape 交给全局 Esc 层级仲裁（优先级高于窗口全屏）。
@@ -337,10 +359,33 @@ export class VideoSpeedMenuController {
     }
   }
 
+  #queueTabClose(): void {
+    this.#cancelTabClose();
+    let canceled = false;
+    const cancel = this.#scheduleClose(() => {
+      if (canceled) return;
+      this.#cancelPendingTabClose = null;
+      this.close(false);
+    });
+    this.#cancelPendingTabClose = () => {
+      canceled = true;
+      cancel();
+    };
+  }
+
+  #cancelTabClose(): void {
+    if (this.#cancelPendingTabClose === null) return;
+    const cancel = this.#cancelPendingTabClose;
+    this.#cancelPendingTabClose = null;
+    cancel();
+  }
+
   #onDocPointerDown = (event: SpeedMenuPointerEventLike): void => {
     const target = event.target;
-    if (target !== null && this.#menu.contains(target)) return;
-    if (this.#control !== null && this.#control.contains(target)) return;
+    if (isDomNode(target)) {
+      if (this.#menu.contains(target)) return;
+      if (this.#control !== null && this.#control.contains(target)) return;
+    }
     this.close(false);
   };
 

@@ -75,7 +75,11 @@ export const ART_VIDEO_BASE_OPTIONS = {
   fullscreenWeb: true,
   miniProgressBar: true,
   playsInline: true,
-  moreVideoAttr: { playsInline: true, preload: 'metadata', defaultPlaybackRate: 1 },
+  moreVideoAttr: {
+    playsInline: true,
+    preload: 'metadata',
+    defaultPlaybackRate: DEFAULT_PLAYBACK_RATE,
+  },
 } satisfies Partial<Option>;
 
 export type ArtVideoLang = 'zh-cn' | 'en';
