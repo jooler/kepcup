@@ -78,6 +78,31 @@ describe('个人资料 → KepCup Connect（静态守卫）', () => {
     expect(panel).toContain('MAX_BIO_LENGTH = 500');
   });
 
+  it('头像：无头像用 User icon 占位，hover / 聚焦显示编辑 icon 按钮，移除右侧「更换头像」按钮', () => {
+    // 占位符：不再用昵称首字母，改用图标（与左栏 Connect 条目无头像 icon 占位一致）
+    expect(panel).not.toContain('avatarInitial');
+    expect(panel).toContain('<User');
+    expect(panel).toContain('data-testid="profile-connect-avatar-placeholder"');
+    // 图片加载失败回退占位（不出现破图）
+    expect(panel).toContain('onerror=');
+    expect(panel).toContain('failedAvatarUrl');
+    // hover / 键盘聚焦 / 无 hover 触屏环境都显示编辑入口
+    expect(panel).toContain('group-hover:opacity-100');
+    expect(panel).toContain('group-focus-within:opacity-100');
+    expect(panel).toContain('focus-visible:opacity-100');
+    expect(panel).toContain('[@media(hover:none)]:opacity-100');
+    expect(panel).toContain('<Pencil');
+    expect(panel).toContain('<LoaderCircle');
+    expect(panel).toContain('aria-label={avatarUploading');
+    expect(panel).toContain('title={avatarUploading');
+    // 旧右侧「更换头像」按钮已移除：pickAvatar 只挂在头像上叠加的原生 button（编辑 icon 按钮）
+    expect(panel.match(/onclick=\{pickAvatar\}/g) ?? []).toHaveLength(1);
+    expect(panel).toMatch(
+      /<button[\s\S]{0,800}?onclick=\{pickAvatar\}[\s\S]{0,400}?data-testid="profile-connect-avatar-pick"/,
+    );
+    expect(panel).toContain('disabled={avatarUploading}');
+  });
+
   it('面板用到的文案 key 在 zh-CN / en-US 都存在', () => {
     const keys = new Set<string>();
     for (const match of panel.matchAll(/\bt\('([^']+)'/g)) {

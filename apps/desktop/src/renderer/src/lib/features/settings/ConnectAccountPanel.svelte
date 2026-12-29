@@ -9,6 +9,7 @@
    */
   import { onDestroy, onMount } from 'svelte';
   import { toast } from 'svelte-sonner';
+  import { LoaderCircle, Pencil, User } from '@lucide/svelte';
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
   import AvatarCropper from '$lib/avatars/AvatarCropper.svelte';
@@ -50,16 +51,18 @@
   let cropFile = $state<File | null>(null);
   let avatarInput: HTMLInputElement | null = $state(null);
   let avatarUploading = $state(false);
+  let failedAvatarUrl = $state<string | null>(null);
 
   const account = $derived(
     status !== null && status.authenticated ? (status.user as ConnectAccountUser) : null,
   );
 
-  const avatarInitial = $derived.by(() => {
-    const name = account?.displayName.trim() ?? '';
-    const chars = Array.from(name);
-    return chars.length > 0 ? (chars[0] as string).toUpperCase() : '?';
-  });
+  const hasAvatar = $derived(
+    account !== null &&
+      account.avatarUrl !== null &&
+      account.avatarUrl !== '' &&
+      failedAvatarUrl !== account.avatarUrl,
+  );
 
   const profileDirty = $derived(
     account !== null &&
@@ -341,49 +344,63 @@
       <p class="text-xs text-muted-foreground">{t('settings.profileConnectAccountTitle')}</p>
 
       <div class="flex items-center gap-3">
-        <div
-          class="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-full border bg-muted text-lg font-semibold text-muted-foreground"
-          data-testid="profile-connect-avatar"
-        >
-          {#if account.avatarUrl !== null && account.avatarUrl !== ''}
-            <img
-              src={account.avatarUrl}
-              alt={account.displayName}
-              class="size-full object-cover"
-              draggable="false"
-              data-testid="profile-connect-avatar-image"
-            />
-          {:else}
-            <span aria-hidden="true" data-testid="profile-connect-avatar-placeholder">
-              {avatarInitial}
-            </span>
-          {/if}
-        </div>
-        <div class="min-w-0 flex-1 space-y-1">
-          <Button
+        <div class="group relative size-16 shrink-0" data-testid="profile-connect-avatar">
+          <div
+            class="flex size-full items-center justify-center overflow-hidden rounded-full border bg-muted text-muted-foreground"
+          >
+            {#if hasAvatar && account !== null && account.avatarUrl !== null}
+              <img
+                src={account.avatarUrl}
+                alt={account.displayName}
+                class="size-full object-cover"
+                draggable="false"
+                onerror={() => {
+                  if (account !== null) failedAvatarUrl = account.avatarUrl;
+                }}
+                data-testid="profile-connect-avatar-image"
+              />
+            {:else}
+              <User
+                class="size-8 shrink-0"
+                aria-hidden="true"
+                data-testid="profile-connect-avatar-placeholder"
+              />
+            {/if}
+          </div>
+          <!-- 悬停 / 键盘聚焦 / 无 hover 的触屏环境显示编辑入口；点击选择本地图片走既有裁切 + 上传。 -->
+          <button
             type="button"
-            size="sm"
-            variant="outline"
+            class="absolute inset-0 flex cursor-pointer items-center justify-center rounded-full bg-black/50 text-white transition-opacity focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-wait {avatarUploading
+              ? 'opacity-100'
+              : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100'}"
             disabled={avatarUploading}
             onclick={pickAvatar}
-            data-testid="profile-connect-avatar-pick"
-          >
-            {avatarUploading
+            aria-label={avatarUploading
               ? t('settings.profileConnectAvatarUploading')
               : t('settings.profileConnectAvatarChange')}
-          </Button>
-          <p class="text-xs text-muted-foreground">
-            {t('settings.profileConnectAvatarHint')}
-          </p>
-          <input
-            bind:this={avatarInput}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg"
-            class="hidden"
-            onchange={onPickAvatar}
-            data-testid="profile-connect-avatar-input"
-          />
+            title={avatarUploading
+              ? t('settings.profileConnectAvatarUploading')
+              : t('settings.profileConnectAvatarChange')}
+            data-testid="profile-connect-avatar-pick"
+          >
+            {#if avatarUploading}
+              <LoaderCircle class="size-5 animate-spin" aria-hidden="true" />
+            {:else}
+              <Pencil class="size-5" aria-hidden="true" />
+            {/if}
+          </button>
         </div>
+        <p class="min-w-0 text-xs text-muted-foreground">
+          {t('settings.profileConnectAvatarHint')}
+        </p>
+        <input
+          bind:this={avatarInput}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg"
+          class="hidden"
+          onchange={onPickAvatar}
+          data-testid="profile-connect-avatar-input"
+        />
       </div>
 
       <form
