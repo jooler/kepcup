@@ -8,8 +8,17 @@ describe('GlobalSearchDialog 真人对话（Connect IM）检索接线', () => {
     expect(SOURCE).toContain('ConnectUserSearchController');
     expect(SOURCE).toContain('matchConnectLocals');
     expect(SOURCE).toContain('mergeConnectUserHits');
+    expect(SOURCE).toContain('buildDirectConversationMap');
     expect(SOURCE).toContain('connectIm.searchUsers');
     expect(SOURCE).toContain("connectIm.status !== 'ready'");
+  });
+
+  it('任一检索在途时显示加载态（已有本地结果也显示）', () => {
+    expect(SOURCE).toContain('{#if isSearching && (messageSearchPending || connectSearchPending)}');
+    expect(SOURCE).toContain('{#if messageSearchPending || connectSearchPending}');
+    // 加载态不再只在 rows.length === 0 分支内。
+    const hasRowsBranch = SOURCE.slice(SOURCE.indexOf('{#if rows.length === 0}'));
+    expect(hasRowsBranch).toContain('data-testid="global-search-loading"');
   });
 
   it('结果行渲染并跳转到对应真人会话 / 成员', () => {

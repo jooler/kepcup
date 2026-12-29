@@ -7,7 +7,6 @@ import {
   base64ToUint8Array,
   classifyFileForAttachment,
   formatVoiceDuration,
-  insertTextAtCursor,
   isSupportedAttachmentFile,
   resolveConnectVideoStage,
   resolvePlaybackKind,
@@ -167,19 +166,6 @@ describe('connect-im 媒体与输入辅助', () => {
     expect(formatVoiceDuration(65_000)).toBe('1:05');
     expect(formatVoiceDuration(0)).toBe('0″');
     expect(formatVoiceDuration(null)).toBe('0″');
-  });
-
-  it('insertTextAtCursor 在光标处插入并替换选区', () => {
-    expect(insertTextAtCursor('hello world', 5, 5, '😀')).toEqual({
-      text: 'hello😀 world',
-      caret: 7,
-    });
-    expect(insertTextAtCursor('你好世界', 1, 3, '朋友')).toEqual({
-      text: '你朋友界',
-      caret: 3,
-    });
-    expect(insertTextAtCursor('abc', 99, 99, '!')).toEqual({ text: 'abc!', caret: 4 });
-    expect(insertTextAtCursor('', 0, 0, 'hi')).toEqual({ text: 'hi', caret: 2 });
   });
 
   it('variantKey 与基础 emoji 列表稳定', () => {

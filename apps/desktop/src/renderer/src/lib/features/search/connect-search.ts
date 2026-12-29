@@ -5,18 +5,26 @@
  * - 真人成员：本地会话成员表（含自己，按 displayName 匹配）+ 服务端 searchImUsers
  *   远程结果（≥2 字符才触发，失败静默丢弃）；
  * - 群聊名称：本地 Connect 群聊会话标题匹配；
- * - 消息内容：Connect 服务端暂无消息内容搜索接口（见 docs/design/71-connect.md
- *   §11.24 列出所需接口），本模块不臆造本地局部命中。
+ * - 消息内容：服务端 searchImMessages 已实现，桌面端接入待后续（见
+ *   docs/design/71-connect.md §11.24），本模块不臆造本地局部命中。
  *
  * 本模块不碰 DOM、不直接调 RPC，可在 node 环境单测。
  */
 import type { ConversationRecord, ImUserSummary, MemberRecord } from '@kepcup/chat-store';
 import { conversationTitle } from '../connect-im/connect-im-format';
+import { MAX_USER_SEARCH_LENGTH, MIN_USER_SEARCH_LENGTH } from '../connect-im/connect-im-users';
 
 /** 远程用户搜索防抖窗口（ms）。 */
 export const CONNECT_USER_SEARCH_DEBOUNCE_MS = 250;
-/** 服务端 searchImUsers 要求的最小查询长度（trim 后 2 字符）。 */
-export const CONNECT_USER_SEARCH_MIN_LENGTH = 2;
+/** 服务端 searchImUsers 要求的最小查询长度（trim 后 2 个 Unicode 码点）。 */
+export const CONNECT_USER_SEARCH_MIN_LENGTH = MIN_USER_SEARCH_LENGTH;
+/** 服务端 searchImUsers 允许的最大查询长度（trim 后 32 个 Unicode 码点）。 */
+export const CONNECT_USER_SEARCH_MAX_LENGTH = MAX_USER_SEARCH_LENGTH;
+
+/** 查询长度按 Unicode 码点计（与 Go rune 数 / 服务端校验一致；emoji 记 1 而不是 UTF-16 的 2）。 */
+export function connectSearchQueryLength(query: string): number {
+  return Array.from(query.trim()).length;
+}
 /** 真人成员结果上限（本地 + 远程合并后）。 */
 export const CONNECT_MEMBER_CAP = 6;
 /** 真人群聊结果上限。 */
@@ -52,6 +60,22 @@ export interface ConnectLocalSearchResult {
   groups: ConnectGroupHit[];
 }
 
+/** 1:1 对端用户 id → 已有单聊会话 id 的映射（用于成员命中回填 conversationId）。 */
+export function buildDirectConversationMap(
+  conversations: readonly ConversationRecord[],
+  membersByConversation: Readonly<Record<string, readonly MemberRecord[] | undefined>>,
+  selfUserId: string | null,
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const conversation of conversations) {
+    if (conversation.type !== 'direct') continue;
+    const list = membersByConversation[conversation.conversationId] ?? [];
+    const peerId = directPeerUserId(conversation, list, selfUserId);
+    if (peerId !== null) map.set(peerId, conversation.conversationId);
+  }
+  return map;
+}
+
 /** 1:1 会话的对端用户 id（优先 active 成员）。 */
 export function directPeerUserId(
   conversation: Pick<ConversationRecord, 'type'>,
@@ -73,18 +97,14 @@ export function matchConnectLocals(input: ConnectLocalSearchInput): ConnectLocal
   const q = input.query.trim().toLowerCase();
   if (q.length === 0) return { members: [], groups: [] };
 
-  const directByUser = new Map<string, string>();
-  let selfConversationId: string | null = null;
-  for (const conversation of input.conversations) {
-    const list = input.membersByConversation[conversation.conversationId] ?? [];
-    if (conversation.type === 'self') {
-      selfConversationId = conversation.conversationId;
-      continue;
-    }
-    if (conversation.type !== 'direct') continue;
-    const peerId = directPeerUserId(conversation, list, input.selfUserId);
-    if (peerId !== null) directByUser.set(peerId, conversation.conversationId);
-  }
+  const directByUser = buildDirectConversationMap(
+    input.conversations,
+    input.membersByConversation,
+    input.selfUserId,
+  );
+  const selfConversation =
+    input.conversations.find((conversation) => conversation.type === 'self') ?? null;
+  const selfConversationId = selfConversation?.conversationId ?? null;
 
   const members = new Map<string, ConnectMemberHit>();
 
@@ -152,10 +172,14 @@ export function matchConnectLocals(input: ConnectLocalSearchInput): ConnectLocal
   };
 }
 
-/** 合并服务端用户搜索结果（按 userId 去重，本地结果在前，封顶 CONNECT_MEMBER_CAP）。 */
+/**
+ * 合并服务端用户搜索结果（按 userId 去重，本地结果在前，封顶 CONNECT_MEMBER_CAP）。
+ * directByUser 提供时，远程命中若已有 1:1 会话也回填 conversationId（点开直接复用，不重复建聊）。
+ */
 export function mergeConnectUserHits(
   local: readonly ConnectMemberHit[],
   users: readonly ImUserSummary[],
+  directByUser?: ReadonlyMap<string, string> | null,
 ): ConnectMemberHit[] {
   const out = [...local];
   const seen = new Set(local.map((member) => member.userId));
@@ -166,7 +190,7 @@ export function mergeConnectUserHits(
       userId: user.userId,
       displayName: user.displayName,
       avatarUrl: user.avatarUrl ?? null,
-      conversationId: null,
+      conversationId: directByUser?.get(user.userId) ?? null,
       isSelf: false,
     });
   }
@@ -208,7 +232,8 @@ export class ConnectUserSearchController {
       clearTimeout(this.#timer);
       this.#timer = null;
     }
-    if (query.length < CONNECT_USER_SEARCH_MIN_LENGTH) {
+    const length = Array.from(query).length;
+    if (length < CONNECT_USER_SEARCH_MIN_LENGTH || length > CONNECT_USER_SEARCH_MAX_LENGTH) {
       this.#setPending(false);
       this.#deps.onResult({ query: '', users: [] });
       return;

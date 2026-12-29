@@ -50,6 +50,18 @@
   let clearing = $state(false);
   let openingSelf = $state(false);
 
+  /** 新建表单与清除确认浮层同一位置：打开一个就关闭另一个，不叠在一起。 */
+  function openNewForm(mode: 'direct' | 'group'): void {
+    confirmClear = false;
+    form.open(mode);
+  }
+
+  function toggleClearConfirm(): void {
+    const next = !confirmClear;
+    if (next) form.close();
+    confirmClear = next;
+  }
+
   // 选中会话变化（左栏切换 / 搜索跳转 / 新建成功）：收起新建表单与清除确认浮层。
   let lastSelectedId = connectIm.selectedConversationId;
   $effect(() => {
@@ -167,7 +179,7 @@
     variant="ghost"
     aria-label={t('connectIm.newDirect')}
     title={t('connectIm.newDirect')}
-    onclick={() => form.open('direct')}
+    onclick={() => openNewForm('direct')}
     data-testid="connect-im-new-direct"
   >
     <Plus class="size-4" aria-hidden="true" />
@@ -177,7 +189,7 @@
     variant="ghost"
     aria-label={t('connectIm.newGroup')}
     title={t('connectIm.newGroup')}
-    onclick={() => form.open('group')}
+    onclick={() => openNewForm('group')}
     data-testid="connect-im-new-group"
   >
     <Users class="size-4" aria-hidden="true" />
@@ -197,7 +209,7 @@
     variant="ghost"
     aria-label={t('connectIm.clearLocal')}
     title={t('connectIm.clearLocal')}
-    onclick={() => (confirmClear = !confirmClear)}
+    onclick={toggleClearConfirm}
     data-testid="connect-im-clear-local"
   >
     <Trash2 class="size-3.5" aria-hidden="true" />

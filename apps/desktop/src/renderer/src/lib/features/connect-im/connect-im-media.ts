@@ -193,26 +193,6 @@ export function formatVoiceDuration(ms: number | null): string {
   return `${minutes}:${String(rest).padStart(2, '0')}`;
 }
 
-export interface CursorInsertResult {
-  text: string;
-  caret: number;
-}
-
-/** 在光标 / 选区处插入文本（替换选中部分），返回新文本与新光标位置。 */
-export function insertTextAtCursor(
-  text: string,
-  selectionStart: number,
-  selectionEnd: number,
-  insertText: string,
-): CursorInsertResult {
-  const start = Math.max(0, Math.min(text.length, selectionStart));
-  const end = Math.max(start, Math.min(text.length, selectionEnd));
-  return {
-    text: `${text.slice(0, start)}${insertText}${text.slice(end)}`,
-    caret: start + insertText.length,
-  };
-}
-
 /** 表情面板的基础 emoji 集合（不依赖系统表情选择器）。 */
 export const BASIC_EMOJIS = [
   '😀',

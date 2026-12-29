@@ -87,6 +87,59 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(composerSource).toContain('sendConnectFiles');
   });
 
+  it('Connect 发送竞态防护（M3）：固定目标会话、失败回填不串会话、附件在途拦 Enter', () => {
+    // 适配器记录发起时会话 id 并提供 isCurrent；发送前校验仍是当前会话，事务性读 selectedConversationId。
+    expect(chatWindow).toContain(
+      'isCurrent: () => connectIm.selectedConversationId === conversationId',
+    );
+    expect(chatWindow).toContain('assertCurrent();');
+    expect(chatWindow).toContain('if (connectIm.selectedConversationId !== conversationId)');
+    // 输入坞：发送闸合并 sending / attaching；多文件走批次（切会话即中止）；失败回填校验会话。
+    expect(composerSource).toContain(
+      'isConnectSendBusy({ sending: connectSending, attaching: connectAttaching })',
+    );
+    expect(composerSource).toContain('sendConnectAttachmentBatch(files');
+    expect(composerSource).toContain('isConnectTargetCurrent(adapter)');
+    expect(composerSource).toContain(
+      'shouldRestoreConnectDraft(sendConversationId, connect?.conversationId ?? null)',
+    );
+    expect(composerSource).toContain('disabled={readOnly || !hasContent || connectSendBusy}');
+  });
+
+  it('Connect 两路录音互斥（M4）：发语音状态传给 Composer 禁 Mic，语音输入占用禁用发语音', () => {
+    expect(chatWindow).toContain('connectHostVoiceBusy={recording || recordingBusy}');
+    expect(chatWindow).toContain('onConnectVoiceInputBusyChange={setVoiceInputBusy}');
+    expect(chatWindow).toContain(
+      'canStartVoiceMessage({ recording, recordingBusy, voiceInputBusy })',
+    );
+    expect(chatWindow).toContain('connectVoiceMessageButtonDisabled({');
+    expect(composerSource).toContain('connectHostVoiceBusy');
+    expect(composerSource).toContain('onConnectVoiceInputBusyChange');
+    expect(composerSource).toContain('canStartVoiceInput({');
+    expect(composerSource).toContain('connectVoiceInputDisabled({');
+  });
+
+  it('Connect 模式不渲染协作在线条；新建表单与清除确认浮层互斥（S5 / S6）', () => {
+    expect(composerSource).toContain(
+      '{#if !connectMode && !oneOnOneDm && otherClients.length > 0}',
+    );
+    expect(view).toContain('function openNewForm(mode:');
+    const openNewFormIdx = view.indexOf('function openNewForm(mode:');
+    const openNewForm = view.slice(
+      openNewFormIdx,
+      view.indexOf('function toggleClearConfirm', openNewFormIdx),
+    );
+    expect(openNewForm).toContain('confirmClear = false;');
+    expect(openNewForm).toContain('form.open(mode);');
+    const toggleIdx = view.indexOf('function toggleClearConfirm');
+    const toggle = view.slice(toggleIdx, view.indexOf('</script>', toggleIdx));
+    expect(toggle).toContain('if (next) form.close();');
+    expect(toggle).toContain('confirmClear = next;');
+    expect(view).toContain("onclick={() => openNewForm('direct')}");
+    expect(view).toContain("onclick={() => openNewForm('group')}");
+    expect(view).toContain('onclick={toggleClearConfirm}');
+  });
+
   it('会话列表、聊天窗口、发送/重试/撤回/附件/占位渲染所需元素齐全', () => {
     for (const id of [
       'connect-im-view',

@@ -37,6 +37,7 @@
   import { contacts } from '$lib/stores/contacts.svelte';
   import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
   import {
+    buildDirectConversationMap,
     mergeConnectUserHits,
     matchConnectLocals,
     ConnectUserSearchController,
@@ -516,9 +517,15 @@
       hit,
     }));
 
+    const connectDirectByUser = buildDirectConversationMap(
+      connectIm.conversations,
+      connectIm.membersByConversation,
+      connectIm.selfUserId,
+    );
     const connectMembers = mergeConnectUserHits(
       connectLocalMatches.members,
       currentConnectUsers,
+      connectDirectByUser,
     ).slice(0, CONNECT_MEMBER_CAP);
     const connectGroups = connectLocalMatches.groups.slice(0, CONNECT_GROUP_CAP);
 
@@ -907,6 +914,12 @@
       </p>
     {/if}
   {:else if isSearching}
+    {#if messageSearchPending || connectSearchPending}
+      <!-- 已有本地结果时也显示加载态（任一检索仍在途），不让「搜索中」只出现在空结果时。 -->
+      <p class="px-2 py-1.5 text-xs text-muted-foreground" data-testid="global-search-loading">
+        {t('search.loading')}
+      </p>
+    {/if}
     {#each searchGroups as group (group.key)}
       <p class="px-2 pt-2 pb-1 text-[11px] font-medium text-muted-foreground">{group.heading}</p>
       {#each group.rows as row (row.key)}

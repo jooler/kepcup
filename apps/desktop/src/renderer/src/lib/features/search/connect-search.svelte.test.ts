@@ -3,7 +3,10 @@ import type { ConversationRecord, ImUserSummary, MemberRecord } from '@kepcup/ch
 import {
   CONNECT_MEMBER_CAP,
   CONNECT_USER_SEARCH_DEBOUNCE_MS,
+  CONNECT_USER_SEARCH_MAX_LENGTH,
   ConnectUserSearchController,
+  buildDirectConversationMap,
+  connectSearchQueryLength,
   matchConnectLocals,
   mergeConnectUserHits,
 } from './connect-search';
@@ -138,6 +141,34 @@ describe('matchConnectLocals：真人成员 + 群聊名称', () => {
 });
 
 describe('mergeConnectUserHits：本地 + 服务端结果合并', () => {
+  test('远程命中已有 1:1 时按 directByUser 回填 conversationId；本地命中仍在前', () => {
+    const conversations = [convo('c_direct'), convo('c_group', { type: 'group', title: '家庭群' })];
+    const membersByConversation = {
+      c_direct: [member('c_direct', 'u_me', '彭飞'), member('c_direct', 'u_peer', '张三')],
+    };
+    const directByUser = buildDirectConversationMap(conversations, membersByConversation, 'u_me');
+    expect(directByUser.get('u_peer')).toBe('c_direct');
+    const local = [
+      {
+        userId: 'u_peer',
+        displayName: '张三',
+        avatarUrl: null,
+        conversationId: 'c_direct',
+        isSelf: false,
+      },
+    ];
+    const merged = mergeConnectUserHits(
+      local,
+      [user('u_peer', '张三'), user('u_new', '新人'), user('u_self', '彭飞')],
+      directByUser,
+    );
+    expect(merged.map((item) => [item.userId, item.conversationId])).toEqual([
+      ['u_peer', 'c_direct'],
+      ['u_new', null],
+      ['u_self', null],
+    ]);
+  });
+
   test('按 userId 去重、本地在前、封顶 CONNECT_MEMBER_CAP', () => {
     const local = [
       {
@@ -229,6 +260,44 @@ describe('ConnectUserSearchController：远程用户搜索防抖与代次丢弃'
     controller.update('王五');
     await vi.advanceTimersByTimeAsync(CONNECT_USER_SEARCH_DEBOUNCE_MS);
     expect(results.at(-1)).toEqual({ query: '王五', users: [] });
+    controller.dispose();
+  });
+
+  test('按 Unicode 码点计长度：单个 emoji 不足 2 个码点不发请求，两个 emoji 正常发起', async () => {
+    const search = vi.fn(async () => [user('u_1', '😀😀')]);
+    const results: Array<{ query: string; users: ImUserSummary[] }> = [];
+    const controller = new ConnectUserSearchController({
+      search,
+      onResult: (result) => results.push(result),
+    });
+    expect(connectSearchQueryLength('😀')).toBe(1);
+    controller.update('😀');
+    expect(search).not.toHaveBeenCalled();
+    expect(results.at(-1)).toEqual({ query: '', users: [] });
+    controller.update('😀😀');
+    await vi.advanceTimersByTimeAsync(CONNECT_USER_SEARCH_DEBOUNCE_MS);
+    expect(search).toHaveBeenCalledWith('😀😀');
+    expect(results.at(-1)).toEqual({ query: '😀😀', users: [user('u_1', '😀😀')] });
+    controller.dispose();
+  });
+
+  test('超过 32 个码点（含 emoji 计 1）不发请求，避免服务端 400 被静默吞掉', async () => {
+    expect(CONNECT_USER_SEARCH_MAX_LENGTH).toBe(32);
+    const search = vi.fn(async () => [user('u_1', '张三')]);
+    const results: Array<{ query: string; users: ImUserSummary[] }> = [];
+    const controller = new ConnectUserSearchController({
+      search,
+      onResult: (result) => results.push(result),
+    });
+    controller.update('a'.repeat(33));
+    await vi.advanceTimersByTimeAsync(CONNECT_USER_SEARCH_DEBOUNCE_MS);
+    expect(search).not.toHaveBeenCalled();
+    expect(results.at(-1)).toEqual({ query: '', users: [] });
+    // 32 个 emoji 在 UTF-16 里是 64，但按码点是 32 个，应合法发起。
+    const emojis = '😀'.repeat(32);
+    controller.update(emojis);
+    await vi.advanceTimersByTimeAsync(CONNECT_USER_SEARCH_DEBOUNCE_MS);
+    expect(search).toHaveBeenCalledWith(emojis);
     controller.dispose();
   });
 });

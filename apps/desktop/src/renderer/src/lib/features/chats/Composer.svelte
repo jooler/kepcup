@@ -136,7 +136,15 @@
   import { remoteCaretFrom, shouldReportRemoteSelection } from './remote-caret-model';
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
   import { applyMessageSpeechVisibility } from './message-speech-visibility';
-  import type { ConnectComposerAdapter } from './composer-connect';
+  import {
+    canStartVoiceInput,
+    connectVoiceInputDisabled,
+    isConnectSendBusy,
+    isConnectTargetCurrent,
+    sendConnectAttachmentBatch,
+    shouldRestoreConnectDraft,
+    type ConnectComposerAdapter,
+  } from './composer-connect';
 
   /** D119：本输入框实例的在线状态来源标识（多输入框共存时只有当前实例生效）。 */
   const presenceSource = Symbol('composer-presence');
@@ -166,6 +174,8 @@
     onRequestAttachSetup,
     connect = null,
     leadingTools,
+    connectHostVoiceBusy = false,
+    onConnectVoiceInputBusyChange,
   }: {
     readOnly?: boolean;
     centered?: boolean;
@@ -203,6 +213,10 @@
     connect?: ConnectComposerAdapter | null;
     /** connect 模式左下额外按钮（表情面板、发语音），渲染在附件键之后。 */
     leadingTools?: Snippet;
+    /** Connect 宿主「发语音」录音 / 发送在途：禁用语音输入 Mic（两路录音互斥）。 */
+    connectHostVoiceBusy?: boolean;
+    /** Connect 语音输入（录音 / 转写）占用变化：宿主据此禁用发语音按钮。 */
+    onConnectVoiceInputBusyChange?: (busy: boolean) => void;
   } = $props();
 
   /** 任务直注模式：所有需要和对话会话隔离的分支都看它。 */
@@ -281,6 +295,17 @@
     schedule: (handler, delayMs) => setTimeout(handler, delayMs),
     cancel: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
     fire: () => void stopVoiceModeRecording(),
+  });
+
+  /** Connect 语音输入占用（录音 / 转写）变化通知宿主：发语音按钮据此互斥禁用。 */
+  $effect(() => {
+    if (!connectMode) return;
+    onConnectVoiceInputBusyChange?.(recording !== null || voiceBusy);
+  });
+  /** 卸载 / 退出 connect 模式时释放宿主侧占用，避免发语音按钮永久禁用。 */
+  $effect(() => {
+    if (!connectMode) return;
+    return () => onConnectVoiceInputBusyChange?.(false);
   });
 
   const chatSession = getChatSession();
@@ -1523,6 +1548,10 @@
   let connectSending = $state(false);
   /** Connect 附件发送在途（+ 键 / 粘贴 / 拖入）。 */
   let connectAttaching = $state(false);
+  /** Connect 发送闸：文本发送与附件发送共用（附件发送在途按 Enter 不会再发一遍 caption）。 */
+  const connectSendBusy = $derived(
+    isConnectSendBusy({ sending: connectSending, attaching: connectAttaching }),
+  );
 
   /** Connect 发送失败回填：把发送前清掉的内容放回编辑器。 */
   function restoreConnectContent(ed: Editor, doc: JSONContent): void {
@@ -1542,7 +1571,10 @@
   async function sendConnectText(): Promise<void> {
     const ed = editor;
     const adapter = connect;
-    if (ed === null || adapter === undefined || adapter === null || connectSending) return;
+    if (ed === null || adapter === undefined || adapter === null || connectSendBusy) return;
+    // 切会话后的残留调用直接丢弃，不把内容发进别的会话。
+    if (!isConnectTargetCurrent(adapter)) return;
+    const sendConversationId = adapter.conversationId;
     const text = ed.getText({ blockSeparator: '\n' });
     if (text.trim().length === 0) return;
     const docSnapshot = ed.getJSON();
@@ -1556,7 +1588,10 @@
     try {
       await adapter.sendText(text);
     } catch (error) {
-      restoreConnectContent(ed, docSnapshot);
+      // 失败回填只在仍停留在发起会话时执行：切到别的会话后丢弃，避免旧文本落进新会话输入框。
+      if (shouldRestoreConnectDraft(sendConversationId, connect?.conversationId ?? null)) {
+        restoreConnectContent(ed, docSnapshot);
+      }
       toast.error(
         error instanceof Error && error.message ? error.message : t('common.actionFailed'),
       );
@@ -1573,16 +1608,29 @@
     const adapter = connect;
     const ed = editor;
     if (adapter === undefined || adapter === null || files.length === 0) return;
-    if (connectAttaching) return;
+    if (connectSendBusy) return;
+    if (!isConnectTargetCurrent(adapter)) return;
+    const sendConversationId = adapter.conversationId;
     const caption = ed === null || ed.isDestroyed ? '' : ed.getText({ blockSeparator: '\n' });
     connectAttaching = true;
     try {
-      let sentAny = false;
-      for (const [index, file] of files.entries()) {
-        await adapter.sendAttachment(file, index === 0 ? caption : '');
-        sentAny = true;
+      const result = await sendConnectAttachmentBatch(files, {
+        target: adapter,
+        caption,
+        send: (file, fileCaption) => adapter.sendAttachment(file, fileCaption),
+      });
+      if (result.aborted) {
+        // 发送途中切了会话：剩余文件丢弃并提示，已发出的保留。
+        toast.error(t('connectIm.sendFailed'));
       }
-      if (sentAny && caption.trim() !== '' && ed !== null && !ed.isDestroyed) {
+      if (
+        result.sent > 0 &&
+        !result.aborted &&
+        caption.trim() !== '' &&
+        shouldRestoreConnectDraft(sendConversationId, connect?.conversationId ?? null) &&
+        ed !== null &&
+        !ed.isDestroyed
+      ) {
         clearingAfterSend = true;
         try {
           clearComposerContent(ed);
@@ -2001,7 +2049,15 @@
   }
 
   async function startRecording(): Promise<void> {
-    if (readOnly || recording !== null || voiceBusy) return;
+    if (
+      !canStartVoiceInput({
+        readOnly,
+        recording: recording !== null,
+        voiceBusy,
+        hostVoiceBusy: connectHostVoiceBusy,
+      })
+    )
+      return;
     if (!settingsStore.isCapabilityReady('asr')) {
       requestAsrSetup();
       return;
@@ -2807,7 +2863,7 @@
     </div>
   {:else}
     <div class="chat-column-width mx-auto w-full">
-      {#if !oneOnOneDm && otherClients.length > 0}
+      {#if !connectMode && !oneOnOneDm && otherClients.length > 0}
         <ComposerPresenceList entries={otherClients} source={chatSession.source} />
       {/if}
       <div class="relative flex flex-col">
@@ -3073,7 +3129,11 @@
                         size="icon"
                         class="size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground"
                         onclick={() => void startRecording()}
-                        disabled={readOnly || voiceBusy}
+                        disabled={connectVoiceInputDisabled({
+                          readOnly,
+                          voiceBusy,
+                          hostVoiceBusy: connectHostVoiceBusy,
+                        })}
                         aria-label={t('composer.voiceStart')}
                         title={t('composer.voiceStart')}
                         data-testid="connect-im-voice-input-button"
@@ -3085,12 +3145,12 @@
                       type="button"
                       class={cn(buttonVariants({ size: 'icon' }), 'shrink-0 rounded-full')}
                       onclick={onSendClick}
-                      disabled={readOnly || !hasContent || connectSending || connectAttaching}
+                      disabled={readOnly || !hasContent || connectSendBusy}
                       data-testid="connect-im-send"
                       aria-label={t('connectIm.send')}
                       title={t('connectIm.send')}
                     >
-                      {#if connectSending || connectAttaching}
+                      {#if connectSendBusy}
                         <Loader2 class="size-4 animate-spin" aria-hidden="true" />
                       {:else}
                         <ArrowUp class="size-4" />

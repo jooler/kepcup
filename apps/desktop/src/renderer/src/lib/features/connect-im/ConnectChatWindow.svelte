@@ -22,7 +22,11 @@
   // 下按钮行；右侧语音输入 + 发送，左侧附件键 + 本组件经 leadingTools 传入的表情 /
   // 发语音键）。不再另写一套输入框。
   import Composer from '../chats/Composer.svelte';
-  import type { ConnectComposerAdapter } from '../chats/composer-connect';
+  import {
+    canStartVoiceMessage,
+    connectVoiceMessageButtonDisabled,
+    type ConnectComposerAdapter,
+  } from '../chats/composer-connect';
 
   let { headerActions }: { headerActions?: Snippet } = $props();
 
@@ -60,15 +64,24 @@
       !connectIm.groupManagementAvailable,
   );
 
-  /** Connect 输入坞适配器：发文本 / 附件走 connectIm；ASR 未配置时按 Connect 口径 toast。 */
+  /** Connect 输入坞适配器：发文本 / 附件固定到发起时的会话 id，目标已不是当前会话就报错（切会话后不发到新会话）；ASR 未配置时按 Connect 口径 toast。 */
   const composerAdapter = $derived.by<ConnectComposerAdapter | null>(() => {
     if (conversation === null) return null;
+    const conversationId = conversation.conversationId;
+    const assertCurrent = (): void => {
+      if (connectIm.selectedConversationId !== conversationId) {
+        throw new Error(t('connectIm.sendFailed'));
+      }
+    };
     return {
-      conversationId: conversation.conversationId,
+      conversationId,
+      isCurrent: () => connectIm.selectedConversationId === conversationId,
       sendText: async (text) => {
+        assertCurrent();
         await connectIm.sendText(text);
       },
       sendAttachment: async (file, caption) => {
+        assertCurrent();
         await connectIm.sendAttachment(file, caption);
       },
       onAsrUnavailable: () => {
@@ -85,7 +98,12 @@
   let groupPanelOpen = $state(false);
 
   // 发语音（语音消息）：录音 → connectIm.sendVoice(WAV 附件 + durationMs)。
-  // 语音输入（转文字填输入框）由 Composer 的语音键承担，不在这里重复。
+  // 语音输入（转文字填输入框）由 Composer 的语音键承担，不在这里重复；
+  // 两路录音互斥：本组件录音 / 发送在途 → Composer Mic 禁用；Composer 语音输入占用 → 本组件发语音禁用。
+  let voiceInputBusy = $state(false);
+  function setVoiceInputBusy(busy: boolean): void {
+    voiceInputBusy = busy;
+  }
   let recording = $state(false);
   let recordingElapsed = $state(0);
   let recordingBusy = $state(false);
@@ -156,7 +174,7 @@
   }
 
   async function startVoiceMessage(): Promise<void> {
-    if (recording || recordingBusy) return;
+    if (!canStartVoiceMessage({ recording, recordingBusy, voiceInputBusy })) return;
     if (connectIm.selectedConversationId === null) return;
     if (!sensors.state.microphone.enabled) {
       toast.error(t('connectIm.micDisabled'));
@@ -465,6 +483,8 @@
       <Composer
         bind:this={composer}
         connect={composerAdapter}
+        connectHostVoiceBusy={recording || recordingBusy}
+        onConnectVoiceInputBusyChange={setVoiceInputBusy}
         placeholderText={t('connectIm.messagePlaceholder')}
       >
         {#snippet leadingTools()}
@@ -488,7 +508,11 @@
               'size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground',
               recording ? 'border-destructive text-destructive' : '',
             ]}
-            disabled={recordingBusy || connectIm.sendingVoice}
+            disabled={connectVoiceMessageButtonDisabled({
+              recordingBusy,
+              sendingVoice: connectIm.sendingVoice,
+              voiceInputBusy,
+            })}
             onclick={() => {
               if (recording) void finishVoiceMessage();
               else void startVoiceMessage();
