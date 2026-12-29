@@ -2185,7 +2185,8 @@ paths:
         创建 1:1 会话（`type=direct`，需 `targetUserId`；已存在返回 200 且 `created=false`，新建返回 201）或群聊
         （`type=group`，需 `title`，`memberUserIds` 为初始成员，创建者为 owner，成员总数不超过群成员上限
         `im.quota.max_group_members`，默认 200，`KEPCUP_CONNECT_IM_MAX_GROUP_MEMBERS`）。
-        群聊创建写 `group_created` 系统消息，受日建群配额与 `im.group_create_enabled` 约束（创建会话不计入消息分钟 / 小时限流）。
+        群聊初始成员（含创建者）`joinedSeq=0`，可看到建群起全部消息；可用 `memberUserIds` 一次指定多位真人直接建群（例如从 1:1 对端 + 新选成员建 3 人群，原 1:1 会话保留），新群从头开始（`lastSeq` 从 `group_created` 系统消息计起）。
+        群聊创建写 `group_created` 系统消息，受日建群配额与 `im.group_create_enabled` 约束（创建会话不计入消息分钟 / 小时限流），并向全部初始成员发布 Centrifugo 同步提示。
         错误：400 `INVALID_REQUEST`、403 `IM_MUTED` / `IM_BANNED` / `IM_GROUP_DISABLED` / `TARGET_RESTRICTED`、
         404 `USER_NOT_FOUND`、409 `CONVERSATION_FULL`、429 `IM_QUOTA_EXCEEDED`、503 `IM_DISABLED`。
       tags: [IM]
@@ -2233,7 +2234,9 @@ paths:
       summary: 当前用户的会话列表
       description: |
         键集游标分页（按 `COALESCE(last_message_at, created_at) DESC, id DESC`）；只返回调用者是 active 成员的会话。
-        `limit` 默认 20（1–100）；项含 `lastMessage` 摘要、`lastSeq` / `lastReadSeq` / `unreadCount` / `mutedUntil` / `status`。
+        `limit` 默认 20（1–100）；项含 `lastMessage` 摘要、`lastSeq` / `lastReadSeq` / `joinedSeq` / `unreadCount` / `mutedUntil` / `status`。
+        历史隔离：`joinedSeq` 为当前用户在该会话的入群起始 seq；`lastMessage` 只取 `seq > joinedSeq` 的最新可见消息（无则 null），
+        `unreadCount` 按 `lastSeq - max(lastReadSeq, joinedSeq)`（≥0）计算，不含入群前消息。
       tags: [IM]
       security:
         - BearerAuth: []
@@ -2491,7 +2494,11 @@ paths:
       description: |
         体 `{userIds[]}`（去重；已在群内的 active 成员忽略）；超成员上限 409 `CONVERSATION_FULL`
         （`im.quota.max_group_members`，默认 200）；目标不存在 / 非 active 404 `USER_NOT_FOUND`；目标被封禁 403 `TARGET_RESTRICTED`；
-        非 owner / admin 403 `NOT_GROUP_ADMIN`；成功写 `member_joined` system 消息并初始化入群者已读位。
+        调用者被禁言 / 封禁 403 `IM_MUTED` / `IM_BANNED`；非 owner / admin 403 `NOT_GROUP_ADMIN`；会话非 active 409 `CONVERSATION_DISSOLVED`。
+        成功写 `member_joined` system 消息并把新成员 / 重新加入成员的 `joined_seq` 设为加入前的会话 `lastSeq`（`member_joined` 的 seq = `joined_seq + 1`，对入群者可见）、
+        `last_read_seq` 置为入群后 `lastSeq`（不形成未读）；向 active 成员扇出 `message.created` 与 `conversation.member_changed`（`change=joined`，每个入群者一条，payload 含 `userId` 与 `conversation` 快照）事件并发 Centrifugo 同步提示。
+        历史隔离：新成员 / 重新加入成员只能看到 `seq > joinedSeq` 的消息（消息列表、搜索、同步事件流、lastMessage / unreadCount，以及按 messageId 的撤回 / 举报 / 回复 / 附件下载均按该下界过滤；入群前消息对入群者不可见，按 messageId 直接访问返回 404）。
+        移除 / 退出保留原 `joined_seq`；重新加入时重置为新的加入前 `lastSeq`，此前历史再次不可见。
       tags: [IM]
       security:
         - BearerAuth: []
@@ -2606,7 +2613,8 @@ paths:
         体 `{clientMessageId (uuid, 幂等), messageType?: text|image|video|voice|file（默认 text，不可为 system）, text?, attachmentId?, replyToId?, payload?}`。
         text 消息 `text` 1–2000 字符；image / video / voice / file 消息必带 `attachmentId`（由上传接口获得，须属于当前会话且未被其他消息绑定，
         附件 `mediaType` 须与消息类型匹配：image→image、video→video、voice→audio、file 任意），`text` 可作 caption / 语音转写文本（≤500 字符）；
-        voice 消息 `payload` 可选 `{durationMs}`（1–60000）；成功 201 返回 `Message`（含 `attachment?` 元数据；重复 `clientMessageId` 返回既有消息 200）。
+        voice 消息 `payload` 可选 `{durationMs}`（1–60000）；`replyToId` 须指向同一会话内本人可见消息（`seq > joined_seq`，否则 400 `INVALID_REQUEST`）；
+        成功 201 返回 `Message`（含 `attachment?` 元数据；重复 `clientMessageId` 返回既有消息 200）。
         错误：400 `INVALID_REQUEST` / `MESSAGE_BLOCKED`、403 `IM_MUTED` / `IM_BANNED` / `NOT_CONVERSATION_MEMBER`、
         404 `CONVERSATION_NOT_FOUND`、409 `CONVERSATION_DISSOLVED` / `ATTACHMENT_ALREADY_BOUND`、413、429 `IM_RATE_LIMITED`（带 `Retry-After` 与
         `details.retryAfterSec`）/ `IM_QUOTA_EXCEEDED`、503 `IM_DISABLED`。
@@ -2657,7 +2665,8 @@ paths:
       summary: 查询会话消息（seq 分页）
       description: |
         `beforeSeq` / `afterSeq` 二选一（都缺按最新）+ `limit`（默认 50，1–100）；按 `seq` 升序返回；
-        普通用户看不到 `audit_status='blocked'` 与已删除消息。
+        普通用户看不到 `audit_status='blocked'` 与已删除消息。历史隔离：只返回 `seq > 当前成员 joined_seq` 的消息，
+        `beforeSeq` / `afterSeq` 传更小值也不能突破该下界，`hasMore` 按可见范围计算。
       tags: [IM]
       security:
         - BearerAuth: []
@@ -2706,7 +2715,9 @@ paths:
     post:
       operationId: recallMessage
       summary: 撤回消息（发送者本人在撤回窗口内）
-      description: 保留行、清空正文、写 `recalled_at` 并向成员扇出 `message.recalled` 事件；超时 409 `RECALL_WINDOW_EXPIRED`。
+      description: |
+        保留行、清空正文、写 `recalled_at` 并向成员扇出 `message.recalled` 事件；超时 409 `RECALL_WINDOW_EXPIRED`。
+        `seq <= 当前成员 joined_seq` 的消息（入群前历史）按 404 `NOT_FOUND`（message not found）拒绝。
       tags: [IM]
       security:
         - BearerAuth: []
@@ -2735,8 +2746,8 @@ paths:
       operationId: markConversationRead
       summary: 推进会话已读位
       description: |
-        体 `{seq}`；`last_read_seq = GREATEST(last_read_seq, seq)` 且不超过会话 `lastSeq`；
-        向本人账号发 `conversation.read` 事件（多端同步）。
+        体 `{seq}`；`last_read_seq = GREATEST(last_read_seq, seq)` 且不超过会话 `lastSeq`，并以下界 `joined_seq` 对齐
+        （低于 `joined_seq` 时按 `joined_seq` 处理，未读不含入群前消息）；向本人账号发 `conversation.read` 事件（多端同步）。
       tags: [IM]
       security:
         - BearerAuth: []
@@ -2774,6 +2785,8 @@ paths:
         事件按 `seq` 升序。`cursor` 早于事件保留期下限、存在已清理造成的序号缺口或 `cursor` 大于服务端当前游标时
         `resyncRequired=true`（客户端清空服务端消息缓存后全量重建）。其中 `cursor` 大于当前游标时 `cursor` 原样返回
         （不回退为更小的当前游标），客户端应全量重建后不带 `cursor` 重新获取当前游标再继续增量同步。
+        历史隔离：`message.created` / `message.recalled` 事件按该会话当前成员的 `joined_seq` 过滤（`message.seq <= joined_seq` 的历史事件不下发），
+        新成员不会收到入群前消息事件，被移出后重新加入的成员也不会经事件流回放入群前历史消息。
       tags: [IM]
       security:
         - BearerAuth: []
@@ -2812,7 +2825,7 @@ paths:
       operationId: createReport
       summary: 举报消息
       description: |
-        体 `{messageId, category, description?}`；只能举报自己可见的消息（固化 `message_snapshot`）；
+        体 `{messageId, category, description?}`；只能举报自己可见的消息（`seq > joined_seq`，入群前消息 404 `NOT_FOUND`（message not found）；固化 `message_snapshot`）；
         重复待处理 409 `REPORT_DUPLICATE`；写 `im.report_created` 审计（不含正文）。
       tags: [IM]
       security:
@@ -2938,8 +2951,8 @@ paths:
         原图仍在：`state=full`，三个可用变体均返回；原图已由服务端 30 天后清理：`state=placeholder`、`degraded=true`、
         `originalDeletedAt` 有值、`original` 省略，仍返回保留的 thumb / preview（请求 original 时 `url` 降级为 thumb 或 preview URL，不返回 500，
         且无任何衍生对象时返回占位符元数据）。请求的变体不存在且无可降级对象返回 404 `ATTACHMENT_VARIANT_NOT_FOUND`。
-        `deleted` 与不存在统一 404 `ATTACHMENT_NOT_FOUND`；非成员 403 `NOT_CONVERSATION_MEMBER`；
-        存储不支持预签名（local）时 503 `ATTACHMENT_STORE_UNAVAILABLE`。
+        `deleted` 与不存在统一 404 `ATTACHMENT_NOT_FOUND`；附件绑定的消息 `seq <= 当前成员 joined_seq`（入群前历史附件）按 404 `ATTACHMENT_NOT_FOUND` 拒绝；
+        非成员 403 `NOT_CONVERSATION_MEMBER`；存储不支持预签名（local）时 503 `ATTACHMENT_STORE_UNAVAILABLE`。
       tags: [IM]
       security:
         - BearerAuth: []
@@ -2976,7 +2989,7 @@ paths:
         在当前用户为 active 成员且未退出 / 未被移出 / 未解散的会话（direct / group / official / self）内，
         对本人可见的 `text` 消息正文做不区分大小写子串匹配（`ILIKE`，`%` `_` `\` 通配符按字面量转义），
         排除已撤回、已删除（含管理端下架 / 审核拒绝）的消息；只搜本人所属会话，被移出 / 已退出的会话不再命中，
-        `self` 会话可命中且仅本人可见。
+        `self` 会话可命中且仅本人可见。历史隔离：只命中 `m.seq > 当前成员 joined_seq` 的消息，新成员 / 重新加入成员搜不到入群前历史消息。
         - `q` 必填：trim 后 1–100 字符（否则 400 `INVALID_REQUEST`）。
         - `limit` 默认 20（1–50）；`cursor` 为上一页返回的 `nextCursor`（不透明字符串，非法值 400 `INVALID_REQUEST`）；
           按 `createdAt DESC, messageId DESC` 键集稳定分页。
@@ -4614,6 +4627,13 @@ components:
           description: |
             成员已读位。仅 1:1（direct）会话返回对方真实 lastReadSeq（用于已读回执）；
             群聊 / 官方 / 自我会话不提供已读列表，恒为 0（设计 §11.6）。
+        joinedSeq:
+          type: integer
+          format: int64
+          description: |
+            成员入群起始序号：该成员只能看到 `seq > joinedSeq` 的消息；新建群 / 初始成员为 0，
+            新加入或重新加入时写入加入前的会话 `lastSeq`（`member_joined` 系统消息 seq = joinedSeq + 1 对入群者可见）。
+            direct / official / self 会话恒为 0。
         joinedAt:
           type: string
           format: date-time
@@ -4660,6 +4680,13 @@ components:
         lastReadSeq:
           type: integer
           format: int64
+        joinedSeq:
+          type: integer
+          format: int64
+          description: |
+            当前用户在该会话的入群起始序号（历史隔离下界）：只可见 `seq > joinedSeq` 的消息；
+            新建群 / 初始成员为 0，新加入或重新加入时为加入前的会话 `lastSeq`。
+            `lastMessage` 与 `unreadCount` 已按该下界过滤（不含入群前消息 / 未读）。
         unreadCount:
           type: integer
           format: int64
