@@ -39,6 +39,23 @@ export function effectStatusLine(status: EffectStatus | undefined): ApprovalEffe
   }
 }
 
+/** 折叠记录行里回执的最大可见字符数（超出截断并加省略号，完整回执留在 title）。 */
+export const EFFECT_RECEIPT_MAX_CHARS = 7;
+
+/**
+ * 折叠记录行里显示的回执文案：按码点计，超过 `max` 个字符时保留前 `max` 个字符加省略号；
+ * 不超过时原样返回（null 保持 null）。代理对（emoji 等）不会被切开。
+ */
+export function compactReceipt(
+  receipt: string | null,
+  max = EFFECT_RECEIPT_MAX_CHARS,
+): string | null {
+  if (receipt === null) return null;
+  const points = Array.from(receipt);
+  if (points.length <= max) return receipt;
+  return `${points.slice(0, max).join('')}…`;
+}
+
 /** The receipt's text (url / id / note), shown as plain text; null when there is none. */
 export function receiptText(receipt: EffectReceipt | undefined): string | null {
   if (receipt === undefined) return null;
