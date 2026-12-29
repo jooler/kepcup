@@ -51,6 +51,23 @@ export const VIDEO_SPEED_ICON_PATHS: readonly string[] = [
   'M457.955556 567.466667c-22.755556 22.755556-22.755556 58.311111 0 81.066666 22.755556 22.755556 58.311111 22.755556 81.066666 0L782.222222 324.266667 457.955556 567.466667z',
 ];
 
+/**
+ * 窗口全屏（fullscreenWeb）控制条按钮图标：用户提供的对角箭头内联 SVG
+ * （viewBox 0 0 1024 1024）。fill 走 currentColor 跟随控制条前景色，不要写死白色。
+ * ArtPlayer 内置控制项在进入 / 退出两态各用一个图标（fullscreenWebOn /
+ * fullscreenWebOff），这里统一替换为同一图标；点击切换全屏与 tooltip 文案不变。
+ */
+export const VIDEO_WINDOW_FULLSCREEN_ICON_VIEWBOX = '0 0 1024 1024';
+export const VIDEO_WINDOW_FULLSCREEN_ICON_PATH =
+  'M460.8 940.8h-320l262.4-262.4c12.8-12.8 12.8-38.4 0-51.2-12.8-19.2-38.4-19.2-57.6 0l-262.4 262.4v-345.6c0-19.2-19.2-38.4-38.4-38.4s-38.4 19.2-38.4 38.4v364.8c0 51.2 38.4 115.2 96 115.2h358.4c19.2 0 38.4-19.2 38.4-38.4 0-25.6-19.2-44.8-38.4-44.8zM940.8 6.4h-377.6c-19.2 0-38.4 19.2-38.4 38.4s19.2 38.4 38.4 38.4h320l-268.8 262.4c-12.8 12.8-12.8 38.4 0 57.6 19.2 12.8 44.8 12.8 57.6 0l262.4-262.4v320c0 19.2 19.2 38.4 38.4 38.4s38.4-19.2 38.4-38.4v-352c6.4-64-25.6-102.4-70.4-102.4z';
+
+export const VIDEO_WINDOW_FULLSCREEN_ICON_HTML = `<svg class="kepcup-art-fullscreen-icon-svg" xmlns="http://www.w3.org/2000/svg" viewBox="${VIDEO_WINDOW_FULLSCREEN_ICON_VIEWBOX}" aria-hidden="true" focusable="false"><path d="${VIDEO_WINDOW_FULLSCREEN_ICON_PATH}" fill="currentColor"></path></svg>`;
+
+export const VIDEO_WINDOW_FULLSCREEN_ICONS = {
+  fullscreenWebOn: VIDEO_WINDOW_FULLSCREEN_ICON_HTML,
+  fullscreenWebOff: VIDEO_WINDOW_FULLSCREEN_ICON_HTML,
+} satisfies Partial<NonNullable<Option['icons']>>;
+
 /** 窗口全屏浮层 z-index 9999，视觉上压过媒体灯箱（z-50），Esc 仲裁优先级相应更高。 */
 export const VIDEO_FULLSCREEN_ESCAPE_PRIORITY = ESCAPE_PRIORITY.lightbox + 10;
 
@@ -73,6 +90,7 @@ export const ART_VIDEO_BASE_OPTIONS = {
   backdrop: true,
   fullscreen: false,
   fullscreenWeb: true,
+  icons: VIDEO_WINDOW_FULLSCREEN_ICONS,
   miniProgressBar: true,
   playsInline: true,
   moreVideoAttr: {

@@ -324,6 +324,16 @@
     fill: currentColor;
   }
 
+  /* 窗口全屏控制条图标（ArtPlayer icons 覆盖后的内联 SVG）：与 1x 倍速图标同口径，
+     fill 走 currentColor 跟随控制条前景色；两个类选择器压过 ArtPlayer 自带的
+     `.art-video-player svg { fill: var(--art-font-color) }`。 */
+  :global(.art-icon .kepcup-art-fullscreen-icon-svg) {
+    display: block;
+    width: 20px;
+    height: 20px;
+    fill: currentColor;
+  }
+
   :global(.kepcup-art-speed-label) {
     font-size: 13px;
     font-weight: 500;
