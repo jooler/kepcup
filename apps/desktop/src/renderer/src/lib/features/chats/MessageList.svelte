@@ -20,7 +20,9 @@
   import { messageVisibility, type DisplayMessage } from '$lib/stores/message-visibility.svelte';
   import type { ChatSessionView } from '$lib/stores/chat-session.svelte';
   import {
+    beginEarlierSlotHold,
     contentTopFromViewport,
+    createEarlierSlotHoldState,
     earlierViewKey,
     firstVisibleRowIndex,
     isAtBottomForEarlierAutoLoad,
@@ -29,8 +31,8 @@
     nextEmptyEarlierPageStreak,
     runEarlierPage,
     shouldAutoLoadEarlier,
+    settleEarlierSlotHold,
     shouldContinueEarlierAutoLoad,
-    shouldHoldEarlierSlot,
     shouldRenderEarlierSlot,
     trackEarlierLoad,
     type AnchorCapture,
@@ -87,10 +89,12 @@
   /** 正在加载更早消息的会话稳定键（含锚点补偿阶段）：防止滚动事件重复触发，
    *  并在 tick 期间让 transcript $effect 识别前插（同会话视图对象重建也不丢）。 */
   const earlierLoadTracker: EarlierLoadTracker = { key: null };
-  /** 已成功加载过更早消息的会话稳定键（按会话 id 记录）：之后即使 hasEarlier
-   *  变假也保留顶部槽位高度，避免槽位卸载让可见内容突然上移 36px。有意永久
-   *  保留该会话的顶部槽位；切到其它会话不受影响，切回仍保持。 */
-  const heldEarlierSlotKeys = new SvelteSet<string>();
+  /** 保留顶部槽位的会话稳定键（按会话 id 记录）：发起加载时先按会话键计数持有
+   *  （flush 期间不卸载槽位），该页 applied 后永久保留，之后即使 hasEarlier
+   *  变假也不卸载，避免槽位卸载让可见内容突然上移 36px；非 applied 且无其它
+   *  在飞持有、此前未 applied 则撤销。有意保留 applied 过的会话顶部槽位；
+   *  切到其它会话不受影响，切回仍保持。 */
+  const earlierSlotHold = createEarlierSlotHoldState(new SvelteSet<string>());
   /** 连续「无可见新增」的隐藏页计数（有可见新增 / 失败 / 切换视图时重置）。 */
   let emptyEarlierPages = 0;
   // 消息列表首尾签名使用的稳定会话键：不随视图对象重建变化。
@@ -106,7 +110,7 @@
       hasEarlier: session.view?.hasEarlier ?? false,
       loadingEarlier: session.view?.loadingEarlier ?? false,
       failed: earlierLoadFailed,
-      held: isEarlierSlotHeld(heldEarlierSlotKeys, transcriptKey),
+      held: isEarlierSlotHeld(earlierSlotHold.held, transcriptKey),
     }),
   );
 
@@ -336,8 +340,9 @@
    * 位置，RPC 返回、Svelte 把新消息刷进 DOM 之后（同一任务内的微任务，浏览器
    * 尚未绘制）按该内容坐标的位移补偿 scrollTop。容器显式关闭 overflow-anchor，
    * 补偿基数用当前 scrollTop，加载在途期间用户的滚动量得以保留、不会拉回。
-   * 加载中 / 空闲 / 失败重试共用固定高度的顶部槽位，开始加载后该视图始终保留
-   * 槽位，末页隐藏或加载完成都不会因槽位卸载造成二次跳动。
+   * 加载中 / 空闲 / 失败重试共用固定高度的顶部槽位，发起加载时先按会话键
+   * 保留槽位（flush 期间不卸载），该页 applied 后继续保留，末页隐藏或加载
+   * 完成都不会因槽位卸载造成二次跳动。
    */
   async function loadEarlierPage(): Promise<void> {
     const view = session.view;
@@ -382,9 +387,15 @@
         clientHeight: el.clientHeight,
       }),
     };
+    // 发起加载时先保留顶部槽位：loadEarlier 返回末页时 hasEarlier / loadingEarlier
+    // 在同一批次变化并触发 flush，若等到 applied 才置位槽位会先卸载再重挂（36px 跳动）。
+    beginEarlierSlotHold(earlierSlotHold, viewKey);
     const outcome = await trackEarlierLoad(earlierLoadTracker, viewKey, () =>
       runEarlierPage(host, generationBefore),
     );
+    // applied 永久保留；stale / 失败 / anchor-lost 且无其它在飞持有、此前未
+    // applied 时撤销，不留空槽位。
+    settleEarlierSlotHold(earlierSlotHold, viewKey, outcome);
     if (outcome.status === 'stale') return;
     if (outcome.status === 'anchor-lost') {
       emptyEarlierPages = 0;
@@ -395,8 +406,6 @@
       failedEarlierView = view;
       return;
     }
-    // 只有确认 applied 才保留顶部槽位：stale / 失败不留空槽位。
-    if (shouldHoldEarlierSlot(outcome)) heldEarlierSlotKeys.add(viewKey);
     // 正常完成：仍在顶部附近（短列表 / 内容不足一屏）且还有更早消息、
     // 该页有可见新增（或连续隐藏页未达上限）时继续加载；hasEarlier 变假、
     // 贴底、连续隐藏页达到上限或失败后停下，不会无限循环。
@@ -457,10 +466,10 @@
     data-testid="message-list"
   >
     {#if earlierSlotVisible}
-      <!-- 固定高度槽位：空闲 / 加载中 / 失败重试共用同一高度；本会话加载 applied
-           后按稳定会话键永久保留该槽位高度（有意取舍：末页 hasEarlier 变假时若
-           卸载槽位，可见内容会上移约 36px 而 scrollTop=0 无法锚点补偿），前插时
-           占位行不会出现又消失造成二次跳动。正常态不渲染按钮，滚到顶自动加载上一页。 -->
+      <!-- 固定高度槽位：空闲 / 加载中 / 失败重试共用同一高度；发起加载时先按
+           稳定会话键保留槽位，该页 applied 后持续保留（有意取舍：末页 hasEarlier
+           变假时若卸载槽位，可见内容会上移约 36px 而 scrollTop=0 无法锚点补偿），
+           前插时占位行不会出现又消失造成二次跳动。正常态不渲染按钮，滚到顶自动加载上一页。 -->
       <div
         class="mx-auto flex h-8 shrink-0 items-center justify-center"
         data-testid="earlier-load-slot"

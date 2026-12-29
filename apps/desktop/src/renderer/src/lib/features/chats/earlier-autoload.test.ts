@@ -4,7 +4,9 @@ import {
   EARLIER_AUTO_LOAD_THRESHOLD_PX,
   MAX_CONSECUTIVE_EMPTY_EARLIER_PAGES,
   anchoredScrollTop,
+  beginEarlierSlotHold,
   compensatedScrollTop,
+  createEarlierSlotHoldState,
   contentTopFromViewport,
   earlierViewKey,
   firstVisibleRowIndex,
@@ -15,6 +17,7 @@ import {
   isShortEarlierScroll,
   nextEmptyEarlierPageStreak,
   runEarlierPage,
+  settleEarlierSlotHold,
   shortListPinnedScrollTop,
   shouldAutoLoadEarlier,
   shouldContinueEarlierAutoLoad,
@@ -764,6 +767,226 @@ describe('顶部槽位保留：仅 applied 置位、按稳定会话键跨视图�
   });
 });
 
+describe('顶部槽位在加载发起与 flush 期间保持：首次加载即末页不产生 36px 跳动', () => {
+  const key = earlierViewKey('local', 'conv-1');
+
+  it('发起加载即保留槽位；flush（hasEarlier / loadingEarlier 同批变假）期间仍为 true', () => {
+    const held = new Set<string>();
+    const hold = createEarlierSlotHoldState(held);
+    let view = { hasEarlier: true, loadingEarlier: false, failed: false };
+    const slotVisible = () =>
+      shouldRenderEarlierSlot({
+        hasView: true,
+        hasEarlier: view.hasEarlier,
+        loadingEarlier: view.loadingEarlier,
+        failed: view.failed,
+        held: isEarlierSlotHeld(held, key),
+      });
+    expect(slotVisible()).toBe(true);
+    beginEarlierSlotHold(hold, key);
+    view = { hasEarlier: true, loadingEarlier: true, failed: false };
+    expect(slotVisible()).toBe(true);
+    // loadEarlier 返回末页：hasEarlier / loadingEarlier 同一批次变假并触发 flush，
+    // 此时结算（settle）还没执行，槽位也不能卸载。旧实现（等到 applied 才置位）
+    // 在这一刻 held 仍为 false，槽位会被卸载——断言因此不是恒真。
+    view = { hasEarlier: false, loadingEarlier: false, failed: false };
+    expect(slotVisible()).toBe(true);
+    expect(isEarlierSlotHeld(new Set<string>(), key)).toBe(false);
+    settleEarlierSlotHold(hold, key, { status: 'applied' });
+    expect(slotVisible()).toBe(true);
+  });
+
+  it('首次加载即末页：flush 期间槽位不卸载，锚点补偿按含槽位的完整高度计算', async () => {
+    const SLOT = 36;
+    const held = new Set<string>();
+    const hold = createEarlierSlotHoldState(held);
+    let hasEarlier = true;
+    let loadingEarlier = false;
+    let loadedPage = false;
+    let generation = 0;
+    let scrollTop = 0;
+    let slotRendered = true;
+    const scrolledTo: number[] = [];
+    const anchorContentTop = contentTopFromViewport(100, 0);
+    const flush = () => {
+      slotRendered = shouldRenderEarlierSlot({
+        hasView: true,
+        hasEarlier,
+        loadingEarlier,
+        failed: false,
+        held: isEarlierSlotHeld(held, key),
+      });
+    };
+    const host: EarlierPageHost = {
+      isSameView: () => true,
+      windowGeneration: () => generation,
+      visibleSnapshot: () =>
+        loadedPage
+          ? { key, headId: 'm1', tailId: 'm9', count: 11 }
+          : { key, headId: 'm6', tailId: 'm9', count: 4 },
+      captureAnchor: () => ({ node: 'anchor', contentTop: anchorContentTop }),
+      measureAnchor: () => ({
+        connected: true,
+        // 槽位是否渲染直接体现在锚点内容坐标上（卸载则内容上偏 36px）
+        contentTop: anchorContentTop + 400 - (slotRendered ? 0 : SLOT),
+        scrollTop,
+      }),
+      loadEarlier: async () => {
+        loadingEarlier = true;
+        // 返回末页：同一微任务里 hasEarlier / loadingEarlier 变假并触发 flush
+        loadedPage = true;
+        hasEarlier = false;
+        loadingEarlier = false;
+        generation += 1;
+        flush();
+      },
+      afterDomUpdate: async () => {
+        flush();
+      },
+      scrollTo: (value) => {
+        scrollTop = value;
+        scrolledTo.push(value);
+      },
+    };
+    // 模拟 MessageList：发起加载前先保留槽位
+    beginEarlierSlotHold(hold, key);
+    const outcome = await runEarlierPage(host, 0);
+    settleEarlierSlotHold(hold, key, outcome);
+    expect(outcome).toEqual({ status: 'applied', visibleProgress: true, compensated: true });
+    // flush 期间槽位一直在，锚点位移就是整 400px（少补 36px 的旧回归不再出现）
+    expect(slotRendered).toBe(true);
+    expect(scrolledTo).toEqual([400]);
+    // 旧回归下（flush 中槽位卸载 36px）会算出 364，与 400 不同
+    expect(
+      compensatedScrollTop(anchorContentTop, {
+        connected: true,
+        contentTop: anchorContentTop + 400 - SLOT,
+        scrollTop: 0,
+      }),
+    ).toBe(364);
+  });
+
+  it('首次加载即末页的短列表：flush 期间槽位高度计入 scrollHeight，滚底位置正确', async () => {
+    const SLOT = 36;
+    const held = new Set<string>();
+    const hold = createEarlierSlotHoldState(held);
+    let hasEarlier = true;
+    let loadingEarlier = false;
+    let loadedPage = false;
+    let generation = 0;
+    let scrollTop = 0;
+    let slotRendered = true;
+    const scrolledTo: number[] = [];
+    // 消息内容 204px + 36px 槽位 = 240px（不足一屏 clientHeight=400）
+    let contentHeight = 204;
+    const scrollHeightNow = () => contentHeight + (slotRendered ? SLOT : 0);
+    const flush = () => {
+      slotRendered = shouldRenderEarlierSlot({
+        hasView: true,
+        hasEarlier,
+        loadingEarlier,
+        failed: false,
+        held: isEarlierSlotHeld(held, key),
+      });
+    };
+    const host: EarlierPageHost = {
+      isSameView: () => true,
+      windowGeneration: () => generation,
+      visibleSnapshot: () =>
+        loadedPage
+          ? { key, headId: 'm1', tailId: 'm9', count: 11 }
+          : { key, headId: 'm6', tailId: 'm9', count: 4 },
+      captureAnchor: () => ({ node: 'anchor', contentTop: 10 }),
+      measureAnchor: () => null,
+      loadEarlier: async () => {
+        loadingEarlier = true;
+        loadedPage = true;
+        hasEarlier = false;
+        loadingEarlier = false;
+        contentHeight = 424; // 前插一页后刚好可滚动（含槽位 460）
+        generation += 1;
+        flush();
+      },
+      afterDomUpdate: async () => {
+        flush();
+      },
+      scrollTo: (value) => {
+        scrollTop = Math.min(Math.max(0, value), Math.max(0, scrollHeightNow() - 400));
+        scrolledTo.push(scrollTop);
+      },
+      scrollMetrics: () => ({
+        scrollTop,
+        scrollHeight: scrollHeightNow(),
+        clientHeight: 400,
+      }),
+    };
+    beginEarlierSlotHold(hold, key);
+    const outcome = await runEarlierPage(host, 0);
+    settleEarlierSlotHold(hold, key, outcome);
+    expect(outcome.status).toBe('applied');
+    expect(slotRendered).toBe(true);
+    // 460 - 400 = 60；若 flush 中槽位卸载，scrollHeight 少 36 会少滚 36px
+    expect(scrolledTo).toEqual([60]);
+  });
+
+  it('非 applied（stale / failed / anchor-lost）且此前未保留时撤销槽位；applied 保留', () => {
+    for (const status of ['stale', 'failed', 'anchor-lost'] as const) {
+      const held = new Set<string>();
+      const hold = createEarlierSlotHoldState(held);
+      beginEarlierSlotHold(hold, key);
+      expect(isEarlierSlotHeld(held, key)).toBe(true);
+      settleEarlierSlotHold(hold, key, { status });
+      expect(isEarlierSlotHeld(held, key)).toBe(false);
+      expect(hold.inflight.has(key)).toBe(false);
+    }
+    const appliedHeld = new Set<string>();
+    const appliedHold = createEarlierSlotHoldState(appliedHeld);
+    beginEarlierSlotHold(appliedHold, key);
+    settleEarlierSlotHold(appliedHold, key, { status: 'applied' });
+    expect(isEarlierSlotHeld(appliedHeld, key)).toBe(true);
+    expect(appliedHold.applied.has(key)).toBe(true);
+  });
+
+  it('并发交错：同会话两个在飞加载，其中一个 stale 不误删另一个仍在使用的槽位', () => {
+    const held = new Set<string>();
+    const hold = createEarlierSlotHoldState(held);
+    beginEarlierSlotHold(hold, key);
+    beginEarlierSlotHold(hold, key);
+    expect(hold.inflight.get(key)).toBe(2);
+    // 第一个结算为 stale：仍有第二个在飞，槽位必须保持
+    settleEarlierSlotHold(hold, key, { status: 'stale' });
+    expect(isEarlierSlotHeld(held, key)).toBe(true);
+    expect(hold.inflight.get(key)).toBe(1);
+    // 第二个结算为 anchor-lost：已无在飞且未 applied 过，才撤销
+    settleEarlierSlotHold(hold, key, { status: 'anchor-lost' });
+    expect(isEarlierSlotHeld(held, key)).toBe(false);
+    expect(hold.inflight.has(key)).toBe(false);
+  });
+
+  it('此前已 applied 保留的键，后续失败 / stale / anchor-lost 不误删', () => {
+    const held = new Set<string>();
+    const hold = createEarlierSlotHoldState(held);
+    beginEarlierSlotHold(hold, key);
+    settleEarlierSlotHold(hold, key, { status: 'applied' });
+    expect(held.has(key)).toBe(true);
+    for (const status of ['stale', 'failed', 'anchor-lost'] as const) {
+      beginEarlierSlotHold(hold, key);
+      settleEarlierSlotHold(hold, key, { status });
+      expect(held.has(key)).toBe(true);
+    }
+  });
+
+  it('空会话键不保留也不删除任何键', () => {
+    const held = new Set<string>(['k']);
+    const hold = createEarlierSlotHoldState(held);
+    beginEarlierSlotHold(hold, '');
+    expect(held.has('')).toBe(false);
+    expect(hold.inflight.size).toBe(0);
+    settleEarlierSlotHold(hold, '', { status: 'stale' });
+    expect([...held]).toEqual(['k']);
+  });
+});
+
 describe('trackEarlierLoad：在途标记在 tick（afterDomUpdate）期间保持', () => {
   it('afterDomUpdate 期间的 transcript $effect 仍能识别 count=0 前插，结算后清除', async () => {
     const tracker: EarlierLoadTracker = { key: null };
@@ -835,12 +1058,16 @@ describe('MessageList 接线', () => {
     expect(source).toContain('earlierLoadInFlight: earlierLoadTracker.key === key');
   });
 
-  it('顶部槽位在该页 applied 后保留（按稳定会话键），并受 shouldRenderEarlierSlot 判定', () => {
+  it('顶部槽位在发起加载时保留、applied 后保持，非 applied 回滚（受 shouldRenderEarlierSlot 判定）', () => {
     expect(source).toContain('shouldRenderEarlierSlot(');
-    expect(source).toContain('shouldHoldEarlierSlot(outcome)');
-    expect(source).toContain('heldEarlierSlotKeys.add(viewKey)');
-    expect(source).toContain('isEarlierSlotHeld(heldEarlierSlotKeys, transcriptKey)');
+    expect(source).toContain('beginEarlierSlotHold(earlierSlotHold, viewKey)');
+    expect(source).toContain('settleEarlierSlotHold(earlierSlotHold, viewKey, outcome)');
+    expect(source.indexOf('beginEarlierSlotHold')).toBeLessThan(
+      source.indexOf('const outcome = await trackEarlierLoad'),
+    );
+    expect(source).toContain('isEarlierSlotHeld(earlierSlotHold.held, transcriptKey)');
     expect(source).not.toContain('holdEarlierSlotView');
+    expect(source).not.toContain('shouldHoldEarlierSlot(outcome)');
     expect(source).toContain('{#if earlierSlotVisible}');
   });
 

@@ -17,8 +17,11 @@
  * - shouldContinueEarlierAutoLoad：隐藏页（无可见新增）设连续页数上限，
  *   避免一次滚顶连续拉取大量空页。
  * - shouldRenderEarlierSlot / shouldHoldEarlierSlot / isEarlierSlotHeld：顶部
- *   槽位的渲染判定（含开始加载后按稳定会话键保留槽位，避免末页隐藏卸载槽位
- *   造成 36px 位移）。
+ *   槽位的渲染判定（含发起加载时先按稳定会话键保留槽位、applied 后保留、
+ *   非 applied 回滚，避免末页隐藏或 flush 期间卸载槽位造成 36px 位移）。
+ * - beginEarlierSlotHold / settleEarlierSlotHold：加载发起与结算时的槽位保留
+ *   生命周期（发起即按会话键计数持有，applied 永久保留；非 applied 仅在无其它
+ *   在飞持有且此前未 applied 时撤销）。
  * - trackEarlierLoad：在途加载标记的生命周期（跨越 DOM 更新 / tick 期间，
  *   供 $effect 识别「之前无可见消息」的前插）。
  */
@@ -311,15 +314,16 @@ export interface EarlierSlotInput {
   hasEarlier: boolean;
   loadingEarlier: boolean;
   failed: boolean;
-  /** 本视图已开始加载更早消息（固定槽位一直保留到切换视图）。 */
+  /** 该会话槽位是否保留：发起加载时先置位（覆盖 flush 期间），applied 后
+   *  按会话键保持；非 applied 且此前未保留则撤销。 */
   held: boolean;
 }
 
 /**
- * 顶部固定高度槽位是否渲染：开始加载更早消息且该页 applied 后 held=true，
- * 末页隐藏（hasEarlier 变 false）也不卸载。
+ * 顶部固定高度槽位是否渲染：发起加载时 held=true（flush 期间也不卸载），
+ * 该页 applied 后按会话键保留，末页隐藏（hasEarlier 变 false）也不卸载。
  *
- * 取舍：已加载过更早消息的会话顶部会一直保留这段固定高度（有意保留，避免
+ * 取舍：加载过更早消息的会话顶部会一直保留这段固定高度（有意保留，避免
  * 末页隐藏时卸载槽位让可见内容上移约 36px，而 scrollTop=0 时锚点补偿无法
  * 抵消这段位移）。按会话稳定键记录，切到别的会话不误留。
  */
@@ -334,16 +338,79 @@ export function earlierViewKey(source: string, conversationId: string): string {
 }
 
 /**
- * 加载结果是否应把该会话记为「保留顶部槽位」：只有确认 applied 才置位，
- * stale（被其它窗口操作接管）/ failed / anchor-lost 不置位，避免留下空槽位。
+ * 加载结果是否应把该会话记为「保留顶部槽位」：只有确认 applied 才保留，
+ * stale（被其它窗口操作接管）/ failed / anchor-lost 回滚，避免留下空槽位。
  */
 export function shouldHoldEarlierSlot(outcome: Pick<EarlierLoadOutcome, 'status'>): boolean {
   return outcome.status === 'applied';
 }
 
 /** 当前视图是否处于「保留顶部槽位」状态（按稳定会话键判断）。 */
-export function isEarlierSlotHeld(heldKeys: ReadonlySet<string>, viewKey: string): boolean {
+export function isEarlierSlotHeld(
+  heldKeys: { has(key: string): boolean },
+  viewKey: string,
+): boolean {
   return viewKey.length > 0 && heldKeys.has(viewKey);
+}
+
+/** 槽位保留集合的最小接口（兼容 Set 与 SvelteSet）。 */
+export interface EarlierSlotHeldKeys {
+  has(key: string): boolean;
+  add(key: string): void;
+  delete(key: string): void;
+}
+
+/** 顶部槽位保留状态：渲染集合 + 已 applied 键 + 在飞加载计数。 */
+export interface EarlierSlotHoldState {
+  /** 渲染用集合（MessageList 传 SvelteSet）。 */
+  held: EarlierSlotHeldKeys;
+  /** 已 applied 过的会话键（此后永久保留槽位）。 */
+  applied: Set<string>;
+  /** 在飞加载持有计数（同会话并发 / 重试时计数，避免误删）。 */
+  inflight: Map<string, number>;
+}
+
+export function createEarlierSlotHoldState(
+  held: EarlierSlotHeldKeys,
+  applied: Set<string> = new Set(),
+  inflight: Map<string, number> = new Map(),
+): EarlierSlotHoldState {
+  return { held, applied, inflight };
+}
+
+/**
+ * 发起更早消息加载时先保留该会话的顶部槽位（按会话键计数持有）。
+ * 必须在 loadEarlier 发起前调用：加载返回末页时 hasEarlier / loadingEarlier
+ * 在同一批次变小，若等到结算才置位，flush 期间槽位会被卸载，锚点测量少 36px。
+ */
+export function beginEarlierSlotHold(state: EarlierSlotHoldState, viewKey: string): void {
+  if (viewKey.length === 0) return;
+  state.inflight.set(viewKey, (state.inflight.get(viewKey) ?? 0) + 1);
+  state.held.add(viewKey);
+}
+
+/**
+ * 加载结算时收口槽位保留：applied 记为永久保留；stale / failed / anchor-lost
+ * 释放本次在飞持有，仅当该键没有其它在飞加载且此前未 applied 过才撤销，
+ * 避免并发交错时把别的在飞加载所依赖的槽位删掉。
+ */
+export function settleEarlierSlotHold(
+  state: EarlierSlotHoldState,
+  viewKey: string,
+  outcome: Pick<EarlierLoadOutcome, 'status'>,
+): void {
+  if (viewKey.length === 0) return;
+  const remaining = (state.inflight.get(viewKey) ?? 0) - 1;
+  if (remaining > 0) state.inflight.set(viewKey, remaining);
+  else state.inflight.delete(viewKey);
+  if (shouldHoldEarlierSlot(outcome)) {
+    state.applied.add(viewKey);
+    state.held.add(viewKey);
+    return;
+  }
+  if (remaining > 0) return;
+  if (state.applied.has(viewKey)) return;
+  state.held.delete(viewKey);
 }
 
 export interface EarlierLoadTracker {
