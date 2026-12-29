@@ -43,7 +43,7 @@
     onBack: () => void;
     onDeleted?: () => void;
     onSelfMessage?: () => void;
-    /** 「给自己发消息」在途：按钮禁用防连点。 */
+    /** 顶部卡片右侧「发送消息」图标按钮触发自我会话（自己条目），在途时禁用防连点。 */
     selfMessagePending?: boolean;
     /** 顶部卡片右侧「发送消息」图标按钮（非自己条目）；自己条目走 onSelfMessage。 */
     onSendMessage?: () => void;
@@ -52,6 +52,15 @@
 
   // isSelf 标记缺失时按登录用户 userId 兜底（不给自己的条目开备注 / 删除 / 拉黑入口）。
   const isSelf = $derived(connectContacts.isSelfContact(contact));
+  // 顶部卡片右侧「发送消息」图标按钮：非自己条目 → 建 / 开 1:1；自己条目 → 打开自我会话。
+  const showSendMessage = $derived(
+    isSelf ? onSelfMessage !== undefined : onSendMessage !== undefined,
+  );
+  const sendMessageBusy = $derived(isSelf ? selfMessagePending : sendMessagePending);
+  function triggerSendMessage(): void {
+    if (isSelf) onSelfMessage?.();
+    else onSendMessage?.();
+  }
   const shownName = $derived(contactDisplayName(contact) || contact.userId);
   const remarkShown = $derived(contact.remark.trim());
   const realName = $derived(
@@ -262,13 +271,13 @@
         </p>
       {/if}
     </div>
-    {#if !isSelf && onSendMessage !== undefined}
+    {#if showSendMessage}
       <Button
         variant="outline"
         size="icon"
         class="size-8 shrink-0"
-        disabled={sendMessagePending}
-        onclick={() => onSendMessage?.()}
+        disabled={sendMessageBusy}
+        onclick={triggerSendMessage}
         aria-label={t('contacts.sendMessage')}
         title={t('contacts.sendMessage')}
         data-testid="contact-edit-send-message"
@@ -286,18 +295,6 @@
     >
       {t('contacts.selfContactHint')}
     </p>
-    {#if onSelfMessage !== undefined}
-      <Button
-        size="sm"
-        class="w-full justify-start gap-2"
-        disabled={selfMessagePending}
-        onclick={() => onSelfMessage()}
-        data-testid="contact-edit-self-message"
-      >
-        <MessageSquareText class="size-4" aria-hidden="true" />
-        {t('connectIm.selfChatEntry')}
-      </Button>
-    {/if}
   {:else}
     <section class="space-y-3 rounded-xl border p-4" data-testid="contact-edit-meta">
       <label class="block space-y-1">

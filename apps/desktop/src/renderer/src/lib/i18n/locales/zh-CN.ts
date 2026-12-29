@@ -5896,7 +5896,6 @@ export const zhCN = {
   'connectIm.messagePlaceholder': '输入消息，Enter 发送',
   'connectIm.selfLabel': '我',
   'connectIm.selfConversation': '我自己',
-  'connectIm.selfChatEntry': '给自己发消息',
   'connectIm.selfChatNotReady': 'KepCup Connect 尚未就绪，请稍后重试',
   'connectIm.systemLabel': '系统消息',
   'connectIm.time.justNow': '刚刚',

@@ -109,9 +109,13 @@ describe('通讯录改造（静态守卫）', () => {
     expect(projectDetail).not.toContain('border-t pt-3');
     expect(projectDetail).toContain('project-contact-name');
     expect(projectDetail).toContain('ProjectAvatarStack');
-    // 真人联系人详情：非自己条目顶部卡片右侧有发送消息图标；自己那一条不渲染。
-    expect(editView).toContain('contact-edit-send-message');
-    expect(editView).toContain('{#if !isSelf && onSendMessage !== undefined}');
+    // 真人联系人详情：顶部卡片右侧有纯 icon 发送消息按钮（非自己 → 1:1；自己 → 自我会话）。
+    expect(editView).toContain('data-testid="contact-edit-send-message"');
+    expect(editView).toContain('showSendMessage');
+    expect(editView).toContain(
+      'isSelf ? onSelfMessage !== undefined : onSendMessage !== undefined',
+    );
+    expect(editView).toContain('if (isSelf) onSelfMessage?.();');
     expect(editView).toContain('onSendMessage?.()');
     expect(section).toContain('new ConnectContactChatOpener()');
     expect(section).toContain(
@@ -333,7 +337,7 @@ describe('通讯录改造（静态守卫）', () => {
     expect(actionsBlock).toContain('contact-edit-unblock');
     expect(actionsBlock).not.toContain('contact-edit-delete');
     expect(actionsBlock).not.toContain('Trash2');
-    expect(editView).toContain('contact-edit-self-message');
+    expect(editView).not.toContain('contact-edit-self-message');
     expect(editView).toContain('onSelfMessage');
     expect(editView).toContain('selfMessagePending');
     expect(section).toContain('ConnectSelfChatOpener');
@@ -527,12 +531,48 @@ describe('通讯录改造（静态守卫）', () => {
       'contacts.errRequestNotAddressee',
       'contacts.errRequestNotFound',
       'contacts.errRequestHandled',
-      'connectIm.selfChatEntry',
       'connectIm.selfChatNotReady',
     ] as const;
     for (const key of keys) {
       expect(zhCN[key], `zh-CN 缺 ${key}`).toBeTruthy();
       expect(enUS[key], `en-US 缺 ${key}`).toBeTruthy();
     }
+    // 底部全宽「给自己发消息」按钮移除后，其专属文案 key 一并清理（中英同步）。
+    expect('connectIm.selfChatEntry' in zhCN).toBe(false);
+    expect('connectIm.selfChatEntry' in enUS).toBe(false);
+  });
+
+  it('真人联系人自己条目：发送消息改为顶部卡片右侧纯 icon 按钮，底部全宽按钮已移除', () => {
+    const card = editView.indexOf('flex items-center gap-3 rounded-xl border p-4');
+    const hint = editView.indexOf('data-testid="contact-edit-self-hint"');
+    const send = editView.indexOf('data-testid="contact-edit-send-message"');
+    expect(card).toBeGreaterThan(-1);
+    expect(hint).toBeGreaterThan(card);
+    // 发送按钮位于顶部资料卡片内（提示块之前），不再是底部全宽按钮。
+    expect(send).toBeGreaterThan(card);
+    expect(send).toBeLessThan(hint);
+    const cardBlock = editView.slice(card, hint);
+    expect(cardBlock).toContain('data-testid="contact-edit-send-message"');
+    expect(cardBlock).toContain('size="icon"');
+    expect(cardBlock).toContain("aria-label={t('contacts.sendMessage')}");
+    expect(cardBlock).toContain("title={t('contacts.sendMessage')}");
+    expect(cardBlock).toContain('<MessageSquareText');
+    // 卡片内按钮只有 icon，不含可见文字（「给自己发消息」文案不再出现）。
+    expect(cardBlock).not.toContain('selfChatEntry');
+    // 自己 / 非自己共用同一按钮与 testid：自己走 onSelfMessage + selfMessagePending。
+    expect(editView).toContain(
+      'isSelf ? onSelfMessage !== undefined : onSendMessage !== undefined',
+    );
+    expect(editView).toContain('isSelf ? selfMessagePending : sendMessagePending');
+    expect(editView).toContain('if (isSelf) onSelfMessage?.();');
+    expect(editView).toContain('disabled={sendMessageBusy}');
+    // 自己分支（提示块到 {:else}）只剩提示，不再有全宽按钮。
+    const selfBranch = editView.slice(hint, editView.indexOf('{:else}', hint));
+    expect(selfBranch).not.toContain('<Button');
+    expect(selfBranch).not.toContain('contact-edit-self-message');
+    expect(selfBranch).not.toContain('selfChatEntry');
+    // 父组件仅在自己条目且能力可用时传 onSelfMessage（旧 preload 隐藏按钮），在途禁用防连点。
+    expect(section).toContain('onSelfMessage={connectIm.selfConversationAvailable');
+    expect(section).toContain('selfMessagePending={selfChatOpener.pending}');
   });
 });
