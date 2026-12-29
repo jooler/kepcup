@@ -11,6 +11,7 @@ const editView = read('ContactEditView.svelte');
 const botDetail = read('BotContactDetail.svelte');
 const projectDetail = read('ProjectContactDetail.svelte');
 const projectSettingsContent = read('../project/ProjectSettingsContent.svelte');
+const projectSettingsPlugins = read('../project/ProjectSettingsPlugins.svelte');
 const botMenu = read('../right-panel/BotMenu.svelte');
 const indexSource = read('contacts-index.ts');
 const letterNavModel = read('contacts-letter-nav.ts');
@@ -32,7 +33,7 @@ describe('通讯录改造（静态守卫）', () => {
     expect(section).toContain('openProjectDetail(project, source)');
     expect(section).toContain('<BotContactDetail');
     expect(section).toContain('<ProjectContactDetail');
-    // 点击条目不再直接 openDirect / select 进会话（进会话只属于详情页底部「发送消息」）。
+    // 点击条目不再直接 openDirect / select 进会话（进会话只属于详情页顶部卡片的「发送消息」图标）。
     expect(section).not.toContain('openBotContactEditor');
     expect(section).not.toContain('openProjectContactEditor');
     expect(section).not.toContain('openTeamBotCard');
@@ -61,7 +62,7 @@ describe('通讯录改造（静态守卫）', () => {
     // 不复制 RightPanel / 项目组设置页实现：通讯录只调用现成组件与入口。
     expect(section).not.toContain("from '$lib/features/right-panel/RightPanel.svelte'");
     expect(section).not.toContain('ProjectSettingsPage');
-    // 「发送消息」按钮 = 原点击条目的进会话行为（contacts-actions 纯函数）。
+    // 「发送消息」图标 = 原点击条目的进会话行为（contacts-actions 纯函数）。
     expect(actionsSource).toContain('export async function sendBotMessage');
     expect(actionsSource).toContain('export async function sendProjectMessage');
     expect(actionsSource).toContain('export async function jumpToBotDetailRow');
@@ -147,7 +148,31 @@ describe('通讯录改造（静态守卫）', () => {
     // 分组负责人接线抽成共享 controller，RightPanel 与 BotContactDetail 都用。
     expect(botDetail).toContain('BotGroupLeaderController');
     expect(section).not.toContain('BotGroupLoader');
-    expect(botMenu).not.toContain('contacts.delete');
+    // `contacts.delete` 死 key 已从两份词典移除（断言词典本身，不拿 BotMenu 源码充数）。
+    expect(Object.keys(zhCN)).not.toContain('contacts.delete');
+    expect(Object.keys(enUS)).not.toContain('contacts.delete');
+  });
+
+  it('项目插件分区团队只读收口：开关 / 连接禁用、全局配置隐藏、loadError 优先于只读提示', () => {
+    expect(projectSettingsPlugins).toContain('disabled={saving || readOnly}');
+    expect(projectSettingsPlugins).toContain('disabled={!enabled || busy || readOnly}');
+    // 全局插件配置可写本地配置，团队只读下不渲染。
+    expect(projectSettingsPlugins).toContain('{#if hasConfig && !readOnly}');
+    // 只读提示与 loadError 各自独立显示，不让只读分支把 loadError 吞掉。
+    const readonlyHint = projectSettingsPlugins.indexOf(
+      'data-testid="project-plugins-readonly-hint"',
+    );
+    const errorBranch = projectSettingsPlugins.indexOf('{#if plugins.loadError !== null}');
+    expect(readonlyHint).toBeGreaterThan(-1);
+    expect(errorBranch).toBeGreaterThan(readonlyHint);
+    expect(projectSettingsPlugins.slice(readonlyHint, errorBranch)).not.toContain(
+      '{:else if plugins.loadError',
+    );
+    // 只读下仍展示插件列表（只读查看授权），不再整块替换成提示。
+    const listStart = projectSettingsPlugins.indexOf('data-testid="project-plugins"');
+    expect(listStart).toBeGreaterThan(errorBranch);
+    // 去市场 / 扩展中心入口在只读下隐藏。
+    expect(projectSettingsPlugins).toContain('{#if !readOnly}');
   });
 
   it('顶级 tab 分组：一个类别一个 tab，团队服务器一个端点一个 tab', () => {

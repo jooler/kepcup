@@ -82,7 +82,7 @@
    *   （不直接进会话）——数字员工（含 team-server 端）复用右栏「配置 → 详情」
    *   内容（BotMenu view='details'），项目组复用项目组设置组件内容，真人联系人
    *   进入联系人编辑页（备注名 / 标签 / 删除 / 拉黑，数据走 Connect 通讯录 API）；
-   *   数字员工 / 项目组详情的「发送消息」按钮才是原点击条目的进会话行为；
+   *   数字员工 / 项目组详情顶部卡片的「发送消息」图标才是原点击条目的进会话行为；
    * - 列表右侧字母索引（A–Z + #，中文按拼音首字母；规则见 contacts-index.ts）。
    * 团队端点 tab 保留原有好友栏（搜索加好友 / 申请 / 已拉黑）、团队员工与团队项目组。
    */
@@ -462,7 +462,7 @@
   // --- 联系人详情（原地详情页；点击条目进入，不直接进会话） --------------------
   // 数字员工（本机 / team-server 端）：复用右栏「配置 → 详情」内容（BotContactDetail）；
   // 项目组：复用项目组设置组件（ProjectContactDetail）；真人：ContactEditView。
-  // 详情页底部「发送消息」才是原点击条目的进会话行为（contacts-actions）。
+  // 详情页顶部卡片的「发送消息」图标才是原点击条目的进会话行为（contacts-actions）。
   interface BotDetailRef {
     botId: string;
     source: SourceId;
@@ -551,7 +551,7 @@
     };
   }
 
-  /** 「数字员工详情」底部「发送消息」：进入与它的会话（原点击条目的行为）。 */
+  /** 「数字员工详情」顶部卡片「发送消息」图标：进入与它的会话（原点击条目的行为）。 */
   async function messageBot(bot: Bot): Promise<void> {
     const ref = editingBot;
     if (ref === null) return;

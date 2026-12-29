@@ -2,7 +2,7 @@
  * 通讯录条目的导航动作（纯函数 + 注入依赖，便于单测）：
  * - 点击条目只打开「联系人详情」（在通讯录页内原地切换，见 ContactsSection /
  *   BotContactDetail / ProjectContactDetail），不再直接进会话；
- * - 详情页底部的「发送消息」= 原点击条目的进会话行为：
+ * - 详情页顶部卡片的「发送消息」图标 = 原点击条目的进会话行为：
  *   Bot → openDirect / 团队 openTeamBotChat；项目组 → 恢复已归档后 select；
  * - 详情页内容复用右栏「配置 → 详情」：「详情」里的条目（人设 / 职责 / 记忆 / Skills /
  *   Wiki / 定时任务 / 触发器 / 网页监看 / 网络 / 浏览器资料 / 安全与授权）点击后
@@ -42,7 +42,7 @@ export interface BotNavDeps {
   openBotPanel(tab: string, anchor: string | undefined, targetConversationId: string | null): void;
 }
 
-/** 「数字员工详情」底部「发送消息」：进入与它的会话（原点击条目行为）。 */
+/** 「数字员工详情」顶部卡片「发送消息」图标：进入与它的会话（原点击条目行为）。 */
 export async function sendBotMessage(deps: BotNavDeps, botId: string): Promise<boolean> {
   deps.closeSettings();
   return deps.openBotChat(botId);
@@ -78,7 +78,7 @@ export interface ProjectMessageDeps {
   selectProject(conversationId: string): Promise<void>;
 }
 
-/** 「项目组详情」底部「发送消息」：进入项目组会话（已归档先恢复；原点击条目行为）。 */
+/** 「项目组详情」顶部卡片「发送消息」图标：进入项目组会话（已归档先恢复；原点击条目行为）。 */
 export async function sendProjectMessage(
   deps: ProjectMessageDeps,
   project: { id: string; archived: boolean },

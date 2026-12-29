@@ -199,7 +199,7 @@
   /** 高亮的对话行：只在对话视图里有（`mainView === 'chats' && id === currentId`，组群输入时无）。 */
   const activeConversationId = $derived(shell.workbenchShown ? null : chat.activeId);
   const workbenchActive = $derived(shell.workbenchShown);
-  /** Connect 入口与混排会话仅桌面端点且开关开启时显示（开发环境显示，生产隐藏）。 */
+  /** 左栏混排 Connect 会话与连接初始化仅桌面端点且开关开启时进行（开发环境开启，生产隐藏）；设置 → 个人资料 的 Connect 条目不受此开关控制。 */
   const connectImVisible = $derived(ENDPOINT_KIND === 'desktop' && connectEntryVisible());
   /** 设置 → 通用「显示工作台」；未加载快照前按默认关闭，避免闪一下。 */
   const workbenchNavVisible = $derived(settingsStore.settings?.workbenchEnabled === true);
