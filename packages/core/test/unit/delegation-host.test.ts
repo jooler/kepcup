@@ -2458,7 +2458,7 @@ describe('D157 回传：message_bot 回复自动回到 origin 对话唤醒发起
     expect(rig.notified).toHaveLength(1);
   });
 
-  it('自动回传受同一对会话的往返上限 / 冷却约束', async () => {
+  it('自动回传超限触发熔断：暂停阻断后续往返，但这一条回复仍送达/唤醒一次（不静默丢弃）', async () => {
     const rig = await makeRig();
     const { pair, bRun } = await seedAsk(rig);
     await rig.messages.append({
@@ -2469,19 +2469,218 @@ describe('D157 回传：message_bot 回复自动回到 origin 对话唤醒发起
       text: '超限回复',
       runId: bRun.id,
     });
-    // 往返已达上限（A 最后一跳）→ B 的回传被拦，并写入冷却。
+    // 往返已达上限（A 最后一跳）→ B 的回传记一次熔断并写入冷却，但本条仍送达。
     rig.db
       .prepare(
         'update bot_chat_state set consecutive_hops = ?, last_from_bot_id = ?, paused_until = null where pair_key = ?',
       )
       .run(BOT_CHAT_MAX_CONSECUTIVE_HOPS, rig.a.id, pair.pairKey!);
     await rig.host.onRunSettled(bRun);
-    expect(rig.notified).toHaveLength(0);
+    expect(rig.notified).toHaveLength(1);
+    expect(rig.notified[0]).toMatchObject({
+      botId: rig.a.id,
+      conversationId: rig.aConv,
+      event: BOT_REPLY_EVENT,
+    });
+    expect(rig.notified[0]!.text).toContain('超限回复');
     expect(rig.delivered).toHaveLength(1);
     expect(hopState(rig, pair.pairKey!).paused_until).not.toBeNull();
-    // 冷却期内再次结算也不投。
-    await rig.host.onRunSettled(bRun);
+    // 冷却期内对方再发 message_bot 被拒（防循环刷屏）。
+    const blockedSend = await rig.host.messageBot(rig.identity('run_a_next'), {
+      botId: rig.b.id,
+      message: '继续',
+    });
+    expect(blockedSend.ok).toBe(false);
+    expect(blockedSend.message).toContain('暂停');
+    expect(rig.delivered).toHaveLength(1);
+  });
+
+  it('任务结算唤醒轮（reason=task）在配对会话里的最终回复也回传到 origin 对话并唤醒发起方', async () => {
+    const rig = await makeRig();
+    const { userMsg, pair } = await seedAsk(rig);
+    // B 为这次追问派了任务（不是委派跟随任务）；任务完成后的结算唤醒轮只带 task_event。
+    const taskEvent = await rig.messages.append({
+      conversationId: pair.id,
+      senderType: 'bot',
+      senderBotId: rig.b.id,
+      kind: 'task_event',
+      taskEvent: { taskId: 'task_stage_c', phase: 'result', text: 'TASK-REPORT 阶段 C 完成' },
+      ownerBotId: rig.b.id,
+      taskId: 'task_stage_c',
+    });
+    const taskRun = {
+      id: 'run_b_task_wake',
+      botId: rig.b.id,
+      conversationId: pair.id,
+      loopType: 'turn',
+      status: 'completed',
+      triggerReason: 'task',
+      triggerMessageIds: [taskEvent.id],
+    } as unknown as Run;
+    rig.turnRuns.set(taskRun.id, taskRun);
+    const reply = await rig.messages.append({
+      conversationId: pair.id,
+      senderType: 'bot',
+      senderBotId: rig.b.id,
+      kind: 'text',
+      text: '阶段 C 服务端已完成并本地提交（apps/connect 693e3a8）。',
+      runId: taskRun.id,
+    });
+    await rig.host.onRunSettled(taskRun);
+    expect(rig.notified).toHaveLength(1);
+    const notice = rig.notified[0]!;
+    expect(notice).toMatchObject({
+      botId: rig.a.id,
+      conversationId: rig.aConv,
+      event: BOT_REPLY_EVENT,
+    });
+    expect(notice.text).toContain('阶段 C 服务端已完成并本地提交');
+    expect(notice.text).toContain(`配对会话 ${pair.id}`);
+    expect(notice.text).toContain(`回复消息 ${reply.id}`);
+    expect(notice.text).toContain(`会话 ${rig.aConv}`);
+    expect(notice.text).toContain(`发起消息 ${userMsg.id}`);
+    // 没有在配对会话里额外唤醒 A（delivered 仍只有最初 A→B 的那一条）。
+    expect(rig.delivered).toHaveLength(1);
+  });
+
+  it('任务已被委派跟随时，任务后续轮的最终回复不重复回传（结果由委派结算交付）', async () => {
+    const rig = await makeRig();
+    const { pair } = await seedAsk(rig);
+    const delegation = await rig.delegations.create({
+      fromBotId: rig.a.id,
+      toBotId: rig.b.id,
+      fromConversationId: rig.aConv,
+      taskText: '阶段 C 服务端',
+      depth: 1,
+      fromRunId: 'run_a_ask',
+      intent: 'request',
+    });
+    const awaiting = await rig.delegations.transition(
+      delegation.id,
+      ['submitted'],
+      'awaiting_tasks',
+      {
+        exchangeConversationId: pair.id,
+        taskIds: ['task_stage_c'],
+      },
+    );
+    expect(awaiting?.taskIds).toEqual(['task_stage_c']);
+    const taskEvent = await rig.messages.append({
+      conversationId: pair.id,
+      senderType: 'bot',
+      senderBotId: rig.b.id,
+      kind: 'task_event',
+      taskEvent: { taskId: 'task_stage_c', phase: 'result', text: 'TASK-REPORT 阶段 C 完成' },
+      ownerBotId: rig.b.id,
+      taskId: 'task_stage_c',
+    });
+    const taskRun = {
+      id: 'run_b_task_wake',
+      botId: rig.b.id,
+      conversationId: pair.id,
+      loopType: 'turn',
+      status: 'completed',
+      triggerReason: 'task',
+      triggerMessageIds: [taskEvent.id],
+    } as unknown as Run;
+    rig.turnRuns.set(taskRun.id, taskRun);
+    await rig.messages.append({
+      conversationId: pair.id,
+      senderType: 'bot',
+      senderBotId: rig.b.id,
+      kind: 'text',
+      text: '阶段 C 任务完成了。',
+      runId: taskRun.id,
+    });
+    await rig.host.onRunSettled(taskRun);
     expect(rig.notified).toHaveLength(0);
+    expect(rig.delivered).toHaveLength(1);
+  });
+
+  it('任务结算唤醒轮若没有可用的 origin，也回退到配对会话唤醒对方（不静默丢弃）', async () => {
+    const rig = await makeRig();
+    const pair = await rig.conversations.openPair(rig.a.id, rig.b.id);
+    const taskEvent = await rig.messages.append({
+      conversationId: pair.id,
+      senderType: 'bot',
+      senderBotId: rig.b.id,
+      kind: 'task_event',
+      taskEvent: { taskId: 'task_self', phase: 'result', text: 'TASK-REPORT 自派任务完成' },
+      ownerBotId: rig.b.id,
+      taskId: 'task_self',
+    });
+    const taskRun = {
+      id: 'run_b_task_wake',
+      botId: rig.b.id,
+      conversationId: pair.id,
+      loopType: 'turn',
+      status: 'completed',
+      triggerReason: 'task',
+      triggerMessageIds: [taskEvent.id],
+    } as unknown as Run;
+    rig.turnRuns.set(taskRun.id, taskRun);
+    const reply = await rig.messages.append({
+      conversationId: pair.id,
+      senderType: 'bot',
+      senderBotId: rig.b.id,
+      kind: 'text',
+      text: '自派任务完成，结果如下。',
+      runId: taskRun.id,
+    });
+    await rig.host.onRunSettled(taskRun);
+    expect(rig.notified).toHaveLength(0);
+    // 没有 A→B 的对话，回退唤醒直接投到配对会话（第一次 delivered 记录）。
+    expect(rig.delivered).toHaveLength(1);
+    expect(rig.delivered[0]).toMatchObject({ botId: rig.a.id, conversationId: pair.id });
+    expect(rig.delivered[0]!.messages[0]!.id).toBe(reply.id);
+    expect(rig.delivered[0]!.extraAttributes).toMatchObject({
+      from_bot: rig.b.name,
+      bot_chat: 'true',
+    });
+  });
+
+  it('任务结算唤醒轮里已用 message_bot 回过：收尾最终回复不重复回传', async () => {
+    const rig = await makeRig();
+    const { pair } = await seedAsk(rig);
+    const taskEvent = await rig.messages.append({
+      conversationId: pair.id,
+      senderType: 'bot',
+      senderBotId: rig.b.id,
+      kind: 'task_event',
+      taskEvent: { taskId: 'task_stage_c', phase: 'result', text: 'TASK-REPORT 阶段 C 完成' },
+      ownerBotId: rig.b.id,
+      taskId: 'task_stage_c',
+    });
+    const taskRun = {
+      id: 'run_b_task_wake',
+      botId: rig.b.id,
+      conversationId: pair.id,
+      loopType: 'turn',
+      status: 'completed',
+      triggerReason: 'task',
+      triggerMessageIds: [taskEvent.id],
+    } as unknown as Run;
+    rig.turnRuns.set(taskRun.id, taskRun);
+    await rig.messages.append({
+      conversationId: pair.id,
+      senderType: 'bot',
+      senderBotId: rig.b.id,
+      kind: 'text',
+      text: '已用 message_bot 发出完整回报。',
+      runId: taskRun.id,
+      botChat: true,
+    });
+    await rig.messages.append({
+      conversationId: pair.id,
+      senderType: 'bot',
+      senderBotId: rig.b.id,
+      kind: 'text',
+      text: '重复的收尾最终回复',
+      runId: taskRun.id,
+    });
+    const notifiedBefore = rig.notified.length;
+    await rig.host.onRunSettled(taskRun);
+    expect(rig.notified).toHaveLength(notifiedBefore);
   });
 
   it('origin 不可用（只读）时回退到配对会话唤醒并标记 bot_reply_fallback', async () => {

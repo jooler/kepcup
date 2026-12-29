@@ -6,6 +6,7 @@ import {
   DELEGATION_MAX_DEPTH,
   DELEGATION_TASK_MAX_CHARS,
   type Bot,
+  type Conversation,
   type Delegation,
   type DelegationIntent,
   type Message,
@@ -423,6 +424,15 @@ export class DelegationHost implements DelegationToolFacade {
       if (content.botChat !== true) continue;
       return parseBotChatOrigin(content.botChatOrigin);
     }
+    return null;
+  }
+
+  /** 本地配对会话（bot_direct）里与 `selfBotId` 对话的另一方 Bot；不是双方之一时返回 null。 */
+  #pairPeerBotId(conversation: Conversation, selfBotId: string): string | null {
+    const from = conversation.fromBotId ?? null;
+    const to = conversation.toBotId ?? null;
+    if (from === selfBotId && to !== null && to !== selfBotId) return to;
+    if (to === selfBotId && from !== null && from !== selfBotId) return from;
     return null;
   }
 
@@ -2495,16 +2505,27 @@ export class DelegationHost implements DelegationToolFacade {
    * pair's round-trip breaker (same cap / cooldown as an explicit message_bot).
    * When the replier already answered with `message_bot` during the run, that
    * message was delivered back already and the closing final reply is skipped.
+   *
+   * 2026-12-29 补链（用户实测丢链）：任务结算唤醒（`reason='task'`）的后续轮不
+   * 携带 botChat 触发消息，但它在 `bot_direct` 会话里的最终回复同样是发给对方
+   * 的（例如对方任务完成后的完整回报）。这类轮也按会话里的另一方 + 对方最近
+   * 一次 `message_bot` 的 origin 回传；若触发的任务本来就被某条委派跟随，结果
+   * 已由委派结算交给对方，不重复回传。熔断命中时不再静默丢弃这一条：暂停只
+   * 阻断后续往返（对方再调 `message_bot` 会被暂停态拒绝），本条回复仍送达一次。
    */
   async #forwardBotChatFinalReply(run: Run): Promise<void> {
     if (run.loopType !== 'turn' || run.botId === null || run.conversationId === null) return;
     const conversation = await this.#deps.conversations.get(run.conversationId);
     if (conversation === null || conversation.type !== 'bot_direct') return;
-    // The ask this run answers: a botChat text message from the other bot in the pair.
-    let trigger: Message | null = null;
+    const triggerMessages: Message[] = [];
     for (const id of run.triggerMessageIds ?? []) {
       const message = await this.#deps.messages.getById(id);
-      if (message === null || message.kind !== 'text') continue;
+      if (message !== null) triggerMessages.push(message);
+    }
+    // The ask this run answers: a botChat text message from the other bot in the pair.
+    let trigger: Message | null = null;
+    for (const message of triggerMessages) {
+      if (message.kind !== 'text') continue;
       const content = message.content as { botChat?: boolean };
       if (content.botChat !== true) continue;
       if (message.senderType !== 'bot' || message.senderBotId === null) continue;
@@ -2512,19 +2533,44 @@ export class DelegationHost implements DelegationToolFacade {
       trigger = message;
       break;
     }
-    if (trigger === null) return;
-    const askerBotId = trigger.senderBotId!;
+    let askerBotId: string;
+    let origin: BotChatOrigin | null;
+    if (trigger !== null) {
+      if (trigger.senderBotId === null) return;
+      askerBotId = trigger.senderBotId;
+      origin = parseBotChatOrigin((trigger.content as { botChatOrigin?: unknown }).botChatOrigin);
+    } else {
+      if (run.triggerReason !== 'task') return;
+      const peer = this.#pairPeerBotId(conversation, run.botId);
+      if (peer === null) return;
+      const taskIds = triggerMessages
+        .map((message) => message.taskId)
+        .filter((taskId): taskId is string => typeof taskId === 'string' && taskId.length > 0);
+      if (taskIds.length > 0) {
+        let allCoveredByDelegation = true;
+        for (const taskId of taskIds) {
+          if ((await this.#deps.delegations.byTaskId(taskId)) === null) {
+            allCoveredByDelegation = false;
+            break;
+          }
+        }
+        if (allCoveredByDelegation) return;
+      }
+      askerBotId = peer;
+      origin = await this.#pairChatOrigin(conversation.id, peer);
+    }
     // 跨实例发问方不在本机名册：普通最终回复不经远端协议回传（降级；对方用
     // message_bot 回复时由接收侧带回）。
     if ((await this.#deps.bots.get(askerBotId)) === null) return;
-    const origin = parseBotChatOrigin(
-      (trigger.content as { botChatOrigin?: unknown }).botChatOrigin,
-    );
+    const triggerSeq =
+      trigger !== null
+        ? trigger.seq
+        : Math.max(0, ...triggerMessages.map((message) => message.seq));
     const messages = await this.#deps.messages.listShared(conversation.id, { limit: 200 });
     // 本轮已用 message_bot 回过（那条消息已经回传并唤醒对方）：不再把收尾的最终回复当第二条回复发出。
     const repliedViaChat = messages.some(
       (message) =>
-        message.seq > trigger.seq &&
+        message.seq > triggerSeq &&
         message.senderType === 'bot' &&
         message.senderBotId === run.botId &&
         message.kind === 'text' &&
@@ -2548,8 +2594,11 @@ export class DelegationHost implements DelegationToolFacade {
         break;
       }
     }
-    if (reply === null && run.status === 'completed') return;
+    // 任务后续轮只回传「配对会话里实际落下的可见文本」；失败提示只走 bot_chat 路径。
+    if (reply === null && (run.status === 'completed' || trigger === null)) return;
     // 自动回传也是一次「来自回复方」的跳：同一对会话的往返上限 / 冷却同样生效。
+    // 熔断命中时仍把这一条回复送达/唤醒对方一次（不静默丢弃）：暂停只阻断后续
+    // 往返——对方被唤醒后若再调 message_bot 会被暂停态拒绝。
     if (conversation.pairKey !== undefined && conversation.pairKey !== null) {
       const gate = await this.#reserveBotChatHop(
         conversation.pairKey,
@@ -2560,9 +2609,8 @@ export class DelegationHost implements DelegationToolFacade {
       if (gate.blocked !== null) {
         this.#deps.logger.info(
           { pairKey: conversation.pairKey, runId: run.id, blocked: gate.blocked },
-          'bot chat reply forward blocked by circuit breaker',
+          'bot chat reply forward hit circuit breaker; paused for new hops but delivering this reply once',
         );
-        return;
       }
     }
     const fromName = await this.#botName(run.botId);
