@@ -235,7 +235,11 @@ declare global {
             memberUserIds?: string[];
           }): Promise<{ created: boolean; conversation: unknown }>;
           getAttachment(input: { attachmentId: string }): Promise<{ attachment: unknown }>;
-          readAttachment(input: { attachmentId: string; maxBytes?: number }): Promise<unknown>;
+          readAttachment(input: {
+            attachmentId: string;
+            variant?: 'thumb' | 'preview' | 'original';
+            maxBytes?: number;
+          }): Promise<unknown>;
           getMessages(input: {
             conversationId: string;
             limit?: number;
@@ -250,8 +254,9 @@ declare global {
           sendAttachment(input: {
             conversationId: string;
             fileName: string;
-            messageType: 'image' | 'file';
+            messageType: 'image' | 'video' | 'voice' | 'file';
             caption?: string;
+            durationMs?: number;
             replyToId?: string;
             bytesBase64?: string;
           }): Promise<{ message: unknown; attachment: unknown }>;
@@ -264,8 +269,18 @@ declare global {
             limit?: number;
           }): Promise<{ items: unknown[]; hasMore: boolean }>;
           syncConversation(input: { conversationId: string }): Promise<{ fetched: number }>;
-          downloadAttachment(input: { attachmentId: string }): Promise<unknown>;
-          getAttachmentLocalPath(input: { attachmentId: string }): Promise<unknown>;
+          downloadAttachment(input: {
+            attachmentId: string;
+            variant?: 'thumb' | 'preview' | 'original';
+          }): Promise<unknown>;
+          getAttachmentLocalPath(input: {
+            attachmentId: string;
+            variant?: 'thumb' | 'preview' | 'original';
+          }): Promise<unknown>;
+          getAttachmentUrl(input: {
+            attachmentId: string;
+            variant?: 'thumb' | 'preview' | 'original';
+          }): Promise<unknown>;
           markRead(input: {
             conversationId: string;
             seq: number;

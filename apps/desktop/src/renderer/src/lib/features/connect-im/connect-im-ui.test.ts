@@ -10,10 +10,12 @@ const chatWindow = read('ConnectChatWindow.svelte');
 const messageItem = read('ConnectMessageItem.svelte');
 const attachment = read('ConnectAttachment.svelte');
 const state = read('connect-im.svelte.ts');
+const voiceMessage = read('ConnectVoiceMessage.svelte');
+const media = read('connect-im-media.ts');
 
 describe('Connect IM UI（静态守卫）', () => {
   it('全部经 platform.chat.* 访问仓储，不直连 SQLite / Connect API', () => {
-    for (const source of [state, view, chatWindow, messageItem, attachment]) {
+    for (const source of [state, view, chatWindow, messageItem, attachment, voiceMessage, media]) {
       expect(source).not.toMatch(/better-sqlite3|fetch\(|new WebSocket/);
     }
     expect(state).toContain('getPlatformChatApi');
@@ -23,6 +25,23 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(state).toContain('POLL_INTERVAL_MS = 30_000');
     expect(state).toContain('flushOutbox');
     expect(state).toContain("addEventListener('online'");
+  });
+
+  it('媒体变体渲染与输入工具栏接线齐全', () => {
+    expect(state).toContain('ensureVariantPreview');
+    expect(state).toContain('resolveAttachmentUrl');
+    expect(state).toContain('getAttachmentUrl');
+    expect(state).toContain('sendVoice');
+    expect(chatWindow).toContain('media.transcribeSpeech');
+    expect(chatWindow).toContain('startVoiceRecording');
+    expect(chatWindow).toContain('connectIm.sendVoice');
+    expect(chatWindow).toContain('BASIC_EMOJIS');
+    expect(chatWindow).toContain('insertTextAtCursor');
+    expect(attachment).toContain('ensureVariantPreview');
+    expect(attachment).toContain('resolveAttachmentUrl');
+    expect(messageItem).toContain('ConnectVoiceMessage');
+    expect(messageItem).toContain("'video'");
+    expect(messageItem).toContain("'voice'");
   });
 
   it('会话列表、聊天窗口、发送/重试/撤回/附件/占位渲染所需元素齐全', () => {
@@ -54,6 +73,15 @@ describe('Connect IM UI（静态守卫）', () => {
       'connect-im-composer',
       'connect-im-send',
       'connect-im-attach-input',
+      'connect-im-attach-button',
+      'connect-im-emoji-button',
+      'connect-im-emoji-panel',
+      'connect-im-emoji-item',
+      'connect-im-voice-input-button',
+      'connect-im-voice-send-button',
+      'connect-im-recording-bar',
+      'connect-im-recording-cancel',
+      'connect-im-recording-stop',
     ]) {
       expect(chatWindow, id).toContain(`data-testid="${id}"`);
     }
@@ -79,14 +107,34 @@ describe('Connect IM UI（静态守卫）', () => {
       'connect-im-file-open',
       'connect-im-attachment-error',
       'connect-im-attachment-retry',
+      'connect-im-video-attachment',
+      'connect-im-video-play',
+      'connect-im-video-player',
+      'connect-im-video-thumb',
+      'connect-im-video-expired',
+      'connect-im-video-expired-hint',
+      'connect-im-image-expired',
+      'connect-im-image-thumb',
+      'connect-im-image-lightbox',
+      'connect-im-image-view-original',
+      'connect-im-image-expired-hint',
     ]) {
       expect(attachment, id).toContain(`data-testid="${id}"`);
+    }
+    for (const id of [
+      'connect-im-voice-message',
+      'connect-im-voice-play',
+      'connect-im-voice-duration',
+      'connect-im-voice-transcript',
+      'connect-im-voice-error',
+    ]) {
+      expect(voiceMessage, id).toContain(`data-testid="${id}"`);
     }
   });
 
   it('组件用到的文案 key 在 zh-CN / en-US 都存在', () => {
     const keys = new Set<string>();
-    for (const source of [view, chatWindow, messageItem, attachment, state]) {
+    for (const source of [view, chatWindow, messageItem, attachment, state, voiceMessage]) {
       for (const match of source.matchAll(/\bt\('([^']+)'/g)) {
         if (match[1] !== undefined) keys.add(match[1]);
       }

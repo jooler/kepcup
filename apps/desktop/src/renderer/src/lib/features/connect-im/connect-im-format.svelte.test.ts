@@ -24,6 +24,7 @@ function message(overrides: Partial<MessageRecord> = {}): MessageRecord {
     messageType: 'text',
     body: 'hello',
     payloadJson: null,
+    durationMs: null,
     replyToId: null,
     attachmentId: null,
     status: 'sent',
@@ -97,6 +98,13 @@ describe('connect-im 展示格式化', () => {
     expect(messageSummary(message({ body: '文本' }))).toBe('文本');
     expect(messageSummary(message({ messageType: 'image', body: '' }))).toBe('[图片]');
     expect(messageSummary(message({ messageType: 'image', body: '说明' }))).toBe('[图片] 说明');
+    expect(messageSummary(message({ messageType: 'video', body: '' }))).toBe('[视频]');
+    expect(messageSummary(message({ messageType: 'video', body: '片段' }))).toBe('[视频] 片段');
+    expect(
+      messageSummary(
+        message({ messageType: 'voice', durationMs: 4200, payloadJson: '{"durationMs":4200}' }),
+      ),
+    ).toBe('[语音] 4″');
     expect(
       messageSummary(
         message({
@@ -119,6 +127,36 @@ describe('connect-im 展示格式化', () => {
             lastAccessAt: null,
             localError: null,
             createdAt: 0,
+            mediaType: 'file',
+            variantStatus: 'none',
+            originalExpiresAt: null,
+            originalDeletedAt: null,
+            thumb: null,
+            preview: null,
+            variantCache: {
+              thumb: {
+                localStatus: 'none',
+                localRelPath: null,
+                downloadedBytes: 0,
+                lastAccessAt: null,
+                localError: null,
+                mime: null,
+                sizeBytes: null,
+                width: null,
+                height: null,
+              },
+              preview: {
+                localStatus: 'none',
+                localRelPath: null,
+                downloadedBytes: 0,
+                lastAccessAt: null,
+                localError: null,
+                mime: null,
+                sizeBytes: null,
+                width: null,
+                height: null,
+              },
+            },
           },
         }),
       ),

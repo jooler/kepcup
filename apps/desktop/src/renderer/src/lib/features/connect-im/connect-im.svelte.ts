@@ -1,5 +1,7 @@
 import type {
   AttachmentRecord,
+  AttachmentUrlResult,
+  AttachmentVariant,
   ConversationRecord,
   MemberRecord,
   MessageRecord,
@@ -18,6 +20,13 @@ import {
   type ChatAttachmentContent,
   type PlatformChatApi,
 } from './platform-chat';
+import {
+  MAX_VOICE_DURATION_MS,
+  classifyFileForAttachment,
+  validateMediaLimits,
+  variantKey,
+  type MediaLimitError,
+} from './connect-im-media';
 
 export type ConnectImStatus = 'idle' | 'loading' | 'ready' | 'unauthenticated' | 'error';
 export type ConnectImRealtimeStatus =
@@ -81,10 +90,16 @@ export class ConnectImState {
 
   usage = $state<ConnectImUsage>(emptyUsage());
   sendingAttachment = $state(false);
+  sendingVoice = $state(false);
 
   attachmentBusy = $state<Record<string, 'downloading' | 'reading' | null>>({});
   attachmentPreviews = $state<Record<string, string>>({});
   attachmentErrors = $state<Record<string, string | null>>({});
+
+  /** 衍生变体（thumb / preview / original）预览与状态，key = `${attachmentId}:${variant}`。 */
+  variantBusy = $state<Record<string, 'downloading' | 'reading' | null>>({});
+  variantPreviews = $state<Record<string, string>>({});
+  variantErrors = $state<Record<string, string | null>>({});
 
   #started = false;
   #disposed = false;
@@ -99,6 +114,7 @@ export class ConnectImState {
   #flushingOutbox = false;
   #detailRequested = new SvelteSet<string>();
   #imageRequested = new SvelteSet<string>();
+  #variantRequested = new SvelteSet<string>();
   #progressTimers = new SvelteMap<string, ReturnType<typeof setInterval>>();
 
   get selfUserId(): string | null {
@@ -228,6 +244,11 @@ export class ConnectImState {
     this.attachmentBusy = {};
     this.attachmentPreviews = {};
     this.attachmentErrors = {};
+    this.variantBusy = {};
+    this.variantPreviews = {};
+    this.variantErrors = {};
+    this.#variantRequested.clear();
+    this.sendingVoice = false;
     this.#disposed = false;
     await this.init();
   }
@@ -567,22 +588,27 @@ export class ConnectImState {
     void this.flushOutbox();
   }
 
+  #mediaLimitMessage(error: MediaLimitError): string {
+    if (error === 'video-too-large') return t('connectIm.videoTooLarge');
+    if (error === 'voice-too-large') return t('connectIm.voiceTooLarge');
+    return t('connectIm.voiceTooLong');
+  }
+
   async sendAttachment(file: File, caption = ''): Promise<void> {
     const chat = this.#chat;
     const conversationId = this.selectedConversationId;
     if (chat === null || conversationId === null) throw new Error('请选择会话');
     if (file.size === 0) throw new Error('文件为空');
+    const kind = classifyFileForAttachment(file);
+    const limitError = validateMediaLimits({ kind, sizeBytes: file.size });
+    if (limitError !== null) throw new Error(this.#mediaLimitMessage(limitError));
     this.sendingAttachment = true;
     try {
       const bytesBase64 = await readFileAsBase64(file);
-      const messageType: 'image' | 'file' =
-        file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/i.test(file.name)
-          ? 'image'
-          : 'file';
       await chat.sendAttachment({
         conversationId,
         fileName: file.name,
-        messageType,
+        messageType: kind,
         bytesBase64,
         ...(caption.trim() === '' ? {} : { caption: caption.trim() }),
       });
@@ -593,6 +619,42 @@ export class ConnectImState {
       throw new Error(this.#errorText(error), { cause: error });
     } finally {
       this.sendingAttachment = false;
+    }
+  }
+
+  /** 发送语音消息：WAV 附件 + durationMs（1–60000ms）+ 10MiB 上限校验。 */
+  async sendVoice(blob: Blob, durationMs: number): Promise<void> {
+    const chat = this.#chat;
+    const conversationId = this.selectedConversationId;
+    if (chat === null || conversationId === null) throw new Error('请选择会话');
+    const limitError = validateMediaLimits({
+      kind: 'voice',
+      sizeBytes: blob.size,
+      durationMs,
+    });
+    if (limitError !== null) throw new Error(this.#mediaLimitMessage(limitError));
+    if (!Number.isFinite(durationMs) || durationMs < 1 || durationMs > MAX_VOICE_DURATION_MS) {
+      throw new Error(t('connectIm.voiceTooLong'));
+    }
+    this.sendingVoice = true;
+    try {
+      const fileName = `voice-${Date.now()}.wav`;
+      const file = new File([blob], fileName, { type: 'audio/wav' });
+      const bytesBase64 = await readFileAsBase64(file);
+      await chat.sendAttachment({
+        conversationId,
+        fileName,
+        messageType: 'voice',
+        bytesBase64,
+        durationMs: Math.round(durationMs),
+      });
+      await this.loadCurrentMessages();
+      await this.loadLocal();
+      void this.flushOutbox();
+    } catch (error) {
+      throw new Error(this.#errorText(error), { cause: error });
+    } finally {
+      this.sendingVoice = false;
     }
   }
 
@@ -817,6 +879,108 @@ export class ConnectImState {
     if (typeof show === 'function') await show(local.absolutePath);
   }
 
+  /** 加载衍生变体预览（thumb / preview / original）：未缓存则下载变体再读本地 base64。 */
+  async ensureVariantPreview(
+    attachmentId: string,
+    variant: AttachmentVariant,
+    options: { force?: boolean } = {},
+  ): Promise<void> {
+    const key = variantKey(attachmentId, variant);
+    if (this.variantPreviews[key] !== undefined) return;
+    if ((this.variantBusy[key] ?? null) !== null) return;
+    if (options.force !== true && this.#variantRequested.has(key)) return;
+    this.#variantRequested.add(key);
+    const chat = this.#chat;
+    if (chat === null) {
+      this.#variantRequested.delete(key);
+      return;
+    }
+    const attachment = this.findAttachment(attachmentId);
+    if (attachment === null) {
+      this.#variantRequested.delete(key);
+      return;
+    }
+    this.variantBusy = { ...this.variantBusy, [key]: 'downloading' };
+    this.variantErrors = { ...this.variantErrors, [key]: null };
+    try {
+      const result = await chat.downloadAttachment({ attachmentId, variant });
+      const resolved: AttachmentVariant = result.resolvedVariant ?? variant;
+      const got = await chat.getAttachment({ attachmentId });
+      if (got.attachment !== null) this.#applyAttachmentRecord(got.attachment);
+      this.variantBusy = { ...this.variantBusy, [key]: 'reading' };
+      const content: ChatAttachmentContent = await chat.readAttachment({
+        attachmentId,
+        variant: resolved,
+      });
+      this.variantPreviews = {
+        ...this.variantPreviews,
+        [key]: `data:${content.mime || attachment.mime};base64,${content.dataBase64}`,
+      };
+      this.variantErrors = { ...this.variantErrors, [key]: null };
+    } catch (error) {
+      const info = parseChatError(error);
+      this.variantErrors = {
+        ...this.variantErrors,
+        [key]:
+          info.code === 'CHAT_ATTACHMENT_UNAVAILABLE'
+            ? t('connectIm.attachmentUnavailable')
+            : this.#errorText(error),
+      };
+      this.#variantRequested.delete(key);
+      try {
+        const got = await chat.getAttachment({ attachmentId });
+        if (got.attachment !== null) this.#applyAttachmentRecord(got.attachment);
+      } catch {
+        // 忽略刷新失败。
+      }
+    } finally {
+      this.variantBusy = { ...this.variantBusy, [key]: null };
+    }
+  }
+
+  async retryVariantPreview(attachmentId: string, variant: AttachmentVariant): Promise<void> {
+    const key = variantKey(attachmentId, variant);
+    this.variantErrors = { ...this.variantErrors, [key]: null };
+    this.#variantRequested.delete(key);
+    await this.ensureVariantPreview(attachmentId, variant, { force: true });
+  }
+
+  /** 读取本地已缓存附件为 data URL（本地语音即时播放 / 离线播放；不触发网络）。 */
+  async readLocalMediaDataUrl(
+    attachmentId: string,
+    variant: AttachmentVariant = 'original',
+  ): Promise<string | null> {
+    const chat = this.#chat;
+    if (chat === null) return null;
+    try {
+      const content = await chat.readAttachment({ attachmentId, variant });
+      return `data:${content.mime || 'application/octet-stream'};base64,${content.dataBase64}`;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 换取短时效预签名 URL（视频 / 语音播放用；不下载字节，不落库 URL）。 */
+  async resolveAttachmentUrl(
+    attachmentId: string,
+    variant: AttachmentVariant = 'original',
+  ): Promise<AttachmentUrlResult> {
+    const chat = this.#chat;
+    if (chat === null) throw new Error('当前未连接 KepCup Connect');
+    try {
+      const result = await chat.getAttachmentUrl({ attachmentId, variant });
+      try {
+        const got = await chat.getAttachment({ attachmentId });
+        if (got.attachment !== null) this.#applyAttachmentRecord(got.attachment);
+      } catch {
+        // 元数据刷新失败不影响播放结果。
+      }
+      return result;
+    } catch (error) {
+      throw new Error(this.#errorText(error), { cause: error });
+    }
+  }
+
   async clearLocalData(): Promise<void> {
     const chat = this.#chat;
     const accountId = this.account?.userId;
@@ -831,8 +995,12 @@ export class ConnectImState {
     this.attachmentPreviews = {};
     this.attachmentErrors = {};
     this.attachmentBusy = {};
+    this.variantBusy = {};
+    this.variantPreviews = {};
+    this.variantErrors = {};
     this.#imageRequested.clear();
     this.#detailRequested.clear();
+    this.#variantRequested.clear();
     this.usage = emptyUsage();
     await chat.open({ accountId });
     await this.loadLocal();

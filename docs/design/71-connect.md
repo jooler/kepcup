@@ -1205,3 +1205,36 @@ type PresignOptions struct {
 
 - 宿主侧：`connect-sidebar.test.ts`（迁移表结构 / FK / CHECK、sync 保留归属、assign 展开与回落、删分组回落未指定、不动 `conversations` 与 `conversation_sidebar`）、`sidebar-rpc.test.ts`（两个新 RPC 绑定与落库）、`sidebar-contracts.test.ts`（契约与缺省兼容）、`sidebar-connect.svelte.test.ts`（视图 / 混排 / 归一）、`sidebar-sections-store.svelte.test.ts`（乐观写入、串行、去重、失败重试）、`connect-sidebar-wiring.test.ts`（左栏入口 / 标记 / 右键 / 会话常驻接线）。
 - 遗留：Connect 会话的「置顶」列未建，混排排序只按本地置顶与活跃时间；Connect 会话的未读角标不联动左侧通知/全局搜索（后续阶段按需扩展）；移动端左栏混排未做（Capacitor 加密 SQLite 原生插件未补）；`connectEntryVisible()` 仍为开发环境开关，生产构建默认不显示 Connect 入口与混排会话。
+
+### 11.15 阶段 B：桌面媒体渲染与输入工具栏（2026-12-29，宿主仓）
+
+**范围**：在阶段 A 服务端媒体管线与阶段 D 左栏混排基础上，补齐客户端媒体缓存与渲染（图片缩略图 / 预览 / 原图、视频封面与播放、语音时长与播放、语音转写展示）以及输入工具栏（表情、语音输入、发语音）；截图原生小应用按阶段 E 后置，本轮不做。
+
+**本地仓储（`packages/chat-store`，schema v2）**
+
+- 迁移 `version: 2`：`messages.duration_ms`；`attachments` 新增 `media_type`、`variant_status`、`original_expires_at`、`original_deleted_at`、`thumb_*` / `preview_*` 元数据；`outbox.payload_json`；新表 `attachment_variants(attachment_id, variant ∈ thumb|preview, mime/size/width/height/sha256, local_status, local_rel_path, downloaded_bytes, last_access_at, local_error, created_at)`，`ON DELETE CASCADE`。旧 v1 库升级前沿用加密备份；旧消息 / 旧附件缺省字段按 null / `none` 读取。
+- `KNOWN_MESSAGE_TYPES` 增 `video`、`voice`；`sendAttachmentMessage` 支持 `image|video|voice|file`，voice 校验 `durationMs` 1–60000ms 并写 `payload_json` / `duration_ms` / outbox `payload_json`；flush 时 voice 以 `messageType=voice` + `payload:{durationMs}` 发送，视频带匹配 `mediaType` 附件。
+- 变体下载：`downloadAttachment(api, id, {variant})` 按 `attachmentId:variant` 单飞；缩略图 / 预览图落 `attachments/<yyyy>/<MM>/<variant>/<id>.<ext>`（原图路径不变）；服务端返回降级变体（`state=placeholder` / `degraded` / `variant` 与请求不同）时按实际返回变体落盘，不伪造原图缓存；响应中的 `originalExpiresAt` / `originalDeletedAt` / 变体元数据回写本地缓存。`readLocalAttachment` / `getLocalAttachmentPath` 支持 `variant`；新增 `getAttachmentUrl` 换取短时效播放 URL（不下载字节、URL 不落库不进日志）。
+- **不自动清理**：按用户口径 30 天原文件清理只在服务端；客户端不新增任何按时间自动删除本地缓存（原图 / 缩略图 / 预览图）的逻辑，仅保留既有 2 GiB 容量 LRU 与用户手动「清除本地聊天记录」。
+- IPC：`platform:chat:sendAttachment` 支持 `video|voice|file` 与 `durationMs`；`downloadAttachment` / `getAttachmentLocalPath` / `readAttachment` 支持 `variant`；新增 `platform:chat:getAttachmentUrl`；preload / shim / `platform-chat.ts` 同步。
+
+**桌面渲染与输入工具栏（`apps/desktop`）**
+
+- 消息类型：`ConnectMessageItem` 识别 `video` / `voice`；`ConnectAttachment` 新增视频分支与图片变体分支；新增 `ConnectVoiceMessage`（时长、播放/暂停、转写文本 `message.body`、错误提示）。
+- 图片：变体可用时先加载 `thumb` 作模糊占位，再加载 `preview` 默认展示；点击打开灯箱，可按需「查看原图」（经 `getAttachmentUrl` 签发短时效 URL）；`originalDeletedAt` 非空或 `state=placeholder` 时显示「原图已过期」提示并继续展示缩略图 / 预览图，不报错。旧服务端 / 无变体元数据时回落原有原图本地缓存流程。
+- 视频：封面取 `thumb`（或占位图标），点击播放时换取 `original` 签发 URL 交给 `<video>`；播放失败有重试；原视频已清理且降级返回非视频时提示过期。
+- 语音：显示时长（`duration_ms` / `payloadJson.durationMs`）与播放控件，点击经 `getAttachmentUrl` 换取 URL 播放；有转写正文时展示转写文本。
+- 输入工具栏：新增表情面板（基础 emoji，按光标 / 选区插入，`insertTextAtCursor` 纯函数）、语音输入（`sensors` → `voice-recorder` 录音 → `core.call('media.transcribeSpeech')` → 插入输入框光标处）、发语音（录音 → `sendVoice` 上传 WAV 附件 + `durationMs`，60 秒自动停止、10MiB 上限、过短丢弃；取消录音释放麦克风）；超限 / 缺 ASR 配置 / 权限被拒均有中文 / 英文 toast。视频上限 100MiB 在发送前校验。
+- **30 天口径**：客户端只展示服务端返回的保留期 / 已清理状态与缩略图、预览图，不实现任何客户端定时清理。
+
+**验证**
+
+- `packages/chat-store`：新增 `media.test.ts`（v1→v2 迁移与旧行兼容、video/voice 元数据与撤回、voice/video 发送与 outbox payload、变体分目录下载与缓存单飞、原图过期降级落盘、`getAttachmentUrl` 元数据回写与 URL 不落盘、404 仅标记失败变体、重新打开不清理本地缓存）；chat-store 全量 5 文件 49 例通过；`pnpm --filter @kepcup/chat-store typecheck/build` 通过。
+- 桌面：新增 `connect-im-media.test.ts`（文件分类、100MiB / 10MiB / 60s 上限、语音时长解析与格式、光标插入）；`connect-im-format` 覆盖 video/voice 摘要；`connect-im-ui` 静态守卫补新组件 / 测试点 / 文案 key；`platform-chat` 补 `getAttachmentUrl`；相关 4 文件 18 例、sidebar 相关 22 文件 162 例通过；`pnpm --filter @kepcup/desktop run typecheck`（含 svelte-check）0 错 0 警告。
+
+**遗留 / 风险**
+
+- 截图原生小应用（阶段 E）按规划后置，本轮无半成品入口；
+- 视频 / 语音播放依赖服务端预签名 URL（300s TTL），过期后重新换取（失败可重试）；
+- 本地缓存容量 LRU 只统计原图 `attachments.size_bytes`，缩略图 / 预览图本身体积很小未计入上限（不新增自动清理）；
+- 真实 OSS 图片变体（OSS 处理）与视频首帧封面的端到端联调依赖真实 OSS 桶凭据（阶段 A 遗留同项）。

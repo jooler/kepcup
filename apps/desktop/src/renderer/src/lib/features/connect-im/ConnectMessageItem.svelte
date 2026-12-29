@@ -5,6 +5,7 @@
   import { t } from '$lib/i18n';
   import { connectIm } from './connect-im.svelte';
   import ConnectAttachment from './ConnectAttachment.svelte';
+  import ConnectVoiceMessage from './ConnectVoiceMessage.svelte';
   import {
     canRecallMessage,
     formatClock,
@@ -29,7 +30,7 @@
   } = $props();
 
   const own = $derived(isOwnMessage(message, selfUserId));
-  const knownTypes = new Set(['text', 'image', 'file', 'system']);
+  const knownTypes = new Set(['text', 'image', 'video', 'voice', 'file', 'system']);
   const isUnknownType = $derived(!knownTypes.has(message.messageType));
   const system = $derived(
     message.messageType === 'system' ? systemMessageInfo(message.payloadJson) : null,
@@ -114,7 +115,12 @@
           own
             ? 'border-primary/20 bg-primary/10 text-foreground'
             : 'border-border bg-background text-foreground',
-          message.messageType === 'image' || message.messageType === 'file' ? 'p-1.5' : '',
+          message.messageType === 'image' ||
+          message.messageType === 'video' ||
+          message.messageType === 'file' ||
+          message.messageType === 'voice'
+            ? 'p-1.5'
+            : '',
         ]}
       >
         {#if message.recalledAt !== null}
@@ -125,10 +131,25 @@
           <span class="text-xs text-muted-foreground" data-testid="connect-im-unknown-message">
             {t('connectIm.unknownMessageType', { type: message.messageType })}
           </span>
-        {:else if message.messageType === 'image' || message.messageType === 'file'}
+        {:else if message.messageType === 'voice'}
+          {#if message.attachment}
+            <ConnectVoiceMessage {message} />
+          {:else}
+            <span class="px-1.5 py-1 text-xs text-muted-foreground">
+              {t('connectIm.attachmentFailed')}
+            </span>
+          {/if}
+        {:else if message.messageType === 'image' || message.messageType === 'video' || message.messageType === 'file'}
           <div class="flex flex-col gap-1.5">
             {#if message.attachment}
-              <ConnectAttachment attachment={message.attachment} />
+              <ConnectAttachment
+                attachment={message.attachment}
+                messageType={message.messageType === 'video'
+                  ? 'video'
+                  : message.messageType === 'image'
+                    ? 'image'
+                    : 'file'}
+              />
             {:else}
               <span class="px-1.5 py-1 text-xs text-muted-foreground">
                 {t('connectIm.attachmentFailed')}

@@ -44,6 +44,7 @@ describe('platform.chat 访问口', () => {
         'syncConversation',
         'downloadAttachment',
         'getAttachmentLocalPath',
+        'getAttachmentUrl',
         'getAttachment',
         'readAttachment',
         'markRead',

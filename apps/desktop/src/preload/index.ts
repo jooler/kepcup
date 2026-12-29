@@ -297,8 +297,11 @@ const api = {
         ipcRenderer.invoke('platform:chat:createConversation', input),
       getAttachment: (input: { attachmentId: string }): Promise<{ attachment: unknown }> =>
         ipcRenderer.invoke('platform:chat:getAttachment', input),
-      readAttachment: (input: { attachmentId: string; maxBytes?: number }): Promise<unknown> =>
-        ipcRenderer.invoke('platform:chat:readAttachment', input),
+      readAttachment: (input: {
+        attachmentId: string;
+        variant?: 'thumb' | 'preview' | 'original';
+        maxBytes?: number;
+      }): Promise<unknown> => ipcRenderer.invoke('platform:chat:readAttachment', input),
       getMessages: (input: {
         conversationId: string;
         limit?: number;
@@ -314,8 +317,9 @@ const api = {
       sendAttachment: (input: {
         conversationId: string;
         fileName: string;
-        messageType: 'image' | 'file';
+        messageType: 'image' | 'video' | 'voice' | 'file';
         caption?: string;
+        durationMs?: number;
         replyToId?: string;
         bytesBase64?: string;
       }): Promise<{ message: unknown; attachment: unknown }> =>
@@ -334,10 +338,18 @@ const api = {
         ipcRenderer.invoke('platform:chat:loadOlderMessages', input),
       syncConversation: (input: { conversationId: string }): Promise<{ fetched: number }> =>
         ipcRenderer.invoke('platform:chat:syncConversation', input),
-      downloadAttachment: (input: { attachmentId: string }): Promise<unknown> =>
-        ipcRenderer.invoke('platform:chat:downloadAttachment', input),
-      getAttachmentLocalPath: (input: { attachmentId: string }): Promise<unknown> =>
-        ipcRenderer.invoke('platform:chat:getAttachmentLocalPath', input),
+      downloadAttachment: (input: {
+        attachmentId: string;
+        variant?: 'thumb' | 'preview' | 'original';
+      }): Promise<unknown> => ipcRenderer.invoke('platform:chat:downloadAttachment', input),
+      getAttachmentLocalPath: (input: {
+        attachmentId: string;
+        variant?: 'thumb' | 'preview' | 'original';
+      }): Promise<unknown> => ipcRenderer.invoke('platform:chat:getAttachmentLocalPath', input),
+      getAttachmentUrl: (input: {
+        attachmentId: string;
+        variant?: 'thumb' | 'preview' | 'original';
+      }): Promise<unknown> => ipcRenderer.invoke('platform:chat:getAttachmentUrl', input),
       markRead: (input: {
         conversationId: string;
         seq: number;

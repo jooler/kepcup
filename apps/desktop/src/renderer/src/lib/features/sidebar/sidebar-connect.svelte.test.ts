@@ -69,6 +69,7 @@ function message(conversationId: string, body: string): MessageRecord {
     messageType: 'text',
     body,
     payloadJson: null,
+    durationMs: null,
     replyToId: null,
     attachmentId: null,
     status: 'sent',

@@ -1,5 +1,8 @@
 import type {
+  AttachmentMessageType,
   AttachmentRecord,
+  AttachmentUrlResult,
+  AttachmentVariant,
   ConversationRecord,
   DownloadAttachmentResult,
   MessageRecord,
@@ -13,6 +16,7 @@ import type {
  */
 export interface ChatAttachmentContent {
   attachmentId: string;
+  variant: AttachmentVariant;
   fileName: string;
   mime: string;
   sizeBytes: number;
@@ -50,8 +54,9 @@ export interface PlatformChatApi {
   sendAttachment(input: {
     conversationId: string;
     fileName: string;
-    messageType: 'image' | 'file';
+    messageType: AttachmentMessageType;
     caption?: string;
+    durationMs?: number;
     replyToId?: string;
     bytesBase64?: string;
   }): Promise<{ message: MessageRecord; attachment: AttachmentRecord }>;
@@ -64,13 +69,22 @@ export interface PlatformChatApi {
     limit?: number;
   }): Promise<{ items: MessageRecord[]; hasMore: boolean }>;
   syncConversation(input: { conversationId: string }): Promise<{ fetched: number }>;
-  downloadAttachment(input: { attachmentId: string }): Promise<DownloadAttachmentResult>;
+  downloadAttachment(input: {
+    attachmentId: string;
+    variant?: AttachmentVariant;
+  }): Promise<DownloadAttachmentResult>;
   getAttachmentLocalPath(input: {
     attachmentId: string;
+    variant?: AttachmentVariant;
   }): Promise<{ absolutePath: string; localRelPath: string } | null>;
+  getAttachmentUrl(input: {
+    attachmentId: string;
+    variant?: AttachmentVariant;
+  }): Promise<AttachmentUrlResult>;
   getAttachment(input: { attachmentId: string }): Promise<{ attachment: AttachmentRecord | null }>;
   readAttachment(input: {
     attachmentId: string;
+    variant?: AttachmentVariant;
     maxBytes?: number;
   }): Promise<ChatAttachmentContent>;
   markRead(input: { conversationId: string; seq: number }): Promise<{ lastReadSeq: number }>;
@@ -130,6 +144,7 @@ export function getPlatformChatApi(): PlatformChatApi | null {
     'syncConversation',
     'downloadAttachment',
     'getAttachmentLocalPath',
+    'getAttachmentUrl',
     'getAttachment',
     'readAttachment',
     'markRead',

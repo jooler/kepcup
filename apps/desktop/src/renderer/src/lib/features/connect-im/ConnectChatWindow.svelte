@@ -1,11 +1,33 @@
 <script lang="ts">
-  import { Paperclip, SendHorizontal, WifiOff } from '@lucide/svelte';
+  import {
+    AudioLines,
+    Loader2,
+    Mic,
+    Paperclip,
+    SendHorizontal,
+    Smile,
+    WifiOff,
+  } from '@lucide/svelte';
+  import { onDestroy, tick } from 'svelte';
   import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
+  import { core } from '$lib/rpc/client.svelte';
+  import { settingsStore } from '$lib/stores/settings.svelte';
+  import { sensors } from '$lib/sensors/sensors.svelte';
+  import { SensorDisabledError } from '$lib/sensors/types';
   import { connectIm } from './connect-im.svelte';
   import ConnectMessageItem from './ConnectMessageItem.svelte';
   import { conversationTitle } from './connect-im-format';
+  import { BASIC_EMOJIS, MAX_VOICE_BYTES, insertTextAtCursor } from './connect-im-media';
+  import {
+    MAX_RECORDING_MS,
+    MIN_RECORDING_MS,
+    formatRecordingDuration,
+    startVoiceRecording,
+    type ActiveRecording,
+    type VoiceRecording,
+  } from '../chats/voice-recorder';
 
   const conversation = $derived(connectIm.activeConversation);
   const members = $derived(
@@ -24,7 +46,21 @@
   let draft = $state('');
   let listEl = $state<HTMLElement | null>(null);
   let fileInput = $state<HTMLInputElement | null>(null);
+  let composerEl = $state<HTMLTextAreaElement | null>(null);
   let lastScrollKey = '';
+
+  let emojiOpen = $state(false);
+
+  type RecordingMode = 'input' | 'message';
+  let recordingMode = $state<RecordingMode | null>(null);
+  let recordingElapsed = $state(0);
+  let recordingBusy = $state(false);
+  let activeRecording: ActiveRecording | null = null;
+  let recordingTimer: ReturnType<typeof setInterval> | null = null;
+  let recordingAutoStop: ReturnType<typeof setTimeout> | null = null;
+  let recordingStartedAt = 0;
+  let recordingSession = 0;
+  let lastConversationId = connectIm.selectedConversationId;
 
   $effect(() => {
     const messages = connectIm.messages;
@@ -40,10 +76,117 @@
     }
   });
 
+  // 切换会话时取消进行中的录音，避免录到别的会话里。
+  $effect(() => {
+    const id = connectIm.selectedConversationId;
+    if (id !== lastConversationId) {
+      lastConversationId = id;
+      if (recordingMode !== null) cancelRecording();
+    }
+  });
+
+  function clearRecordingTimers(): void {
+    if (recordingTimer !== null) clearInterval(recordingTimer);
+    if (recordingAutoStop !== null) clearTimeout(recordingAutoStop);
+    recordingTimer = null;
+    recordingAutoStop = null;
+  }
+
+  function resetRecordingState(): void {
+    clearRecordingTimers();
+    activeRecording = null;
+    recordingMode = null;
+    recordingElapsed = 0;
+  }
+
+  function cancelRecording(): void {
+    recordingSession += 1;
+    const active = activeRecording;
+    resetRecordingState();
+    recordingBusy = false;
+    if (active !== null) active.cancel();
+  }
+
+  async function startRecording(mode: RecordingMode): Promise<void> {
+    if (recordingMode !== null || recordingBusy) return;
+    if (connectIm.selectedConversationId === null) return;
+    if (mode === 'input' && !settingsStore.isCapabilityReady('asr')) {
+      toast.error(t('connectIm.asrNotConfigured'));
+      return;
+    }
+    if (!sensors.state.microphone.enabled) {
+      toast.error(t('connectIm.micDisabled'));
+      return;
+    }
+    let access: Awaited<ReturnType<typeof sensors.ensureAccess>>;
+    try {
+      access = await sensors.ensureAccess('microphone');
+    } catch {
+      toast.error(t('connectIm.micUnavailable'));
+      return;
+    }
+    if (access !== 'granted') {
+      toast.error(access === 'denied' ? t('connectIm.micDenied') : t('connectIm.micUnavailable'));
+      return;
+    }
+    const session = ++recordingSession;
+    let opened: Awaited<ReturnType<typeof sensors.open>> | null = null;
+    let acquired: ActiveRecording;
+    try {
+      opened = await sensors.open('microphone');
+      acquired = await startVoiceRecording(opened.stream, () => undefined);
+    } catch (error) {
+      if (opened !== null) {
+        for (const track of opened.stream.getTracks()) track.stop();
+      }
+      if (error instanceof SensorDisabledError) {
+        toast.error(t('connectIm.micDisabled'));
+      } else {
+        toast.error(
+          t('connectIm.micFailed', {
+            reason: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }
+      return;
+    }
+    if (session !== recordingSession) {
+      for (const track of opened.stream.getTracks()) track.stop();
+      acquired.cancel();
+      return;
+    }
+    activeRecording = acquired;
+    recordingMode = mode;
+    recordingStartedAt = Date.now();
+    recordingElapsed = 0;
+    recordingTimer = setInterval(() => {
+      recordingElapsed = Date.now() - recordingStartedAt;
+    }, 100);
+    recordingAutoStop = setTimeout(() => {
+      if (recordingMode === 'message') void finishVoiceMessage();
+      else if (recordingMode === 'input') void finishVoiceInput();
+    }, MAX_RECORDING_MS);
+  }
+
+  function insertIntoDraft(text: string): void {
+    const el = composerEl;
+    const start = el !== null ? el.selectionStart : draft.length;
+    const end = el !== null ? el.selectionEnd : draft.length;
+    const result = insertTextAtCursor(draft, start, end, text);
+    draft = result.text;
+    void tick().then(() => {
+      if (composerEl !== null) {
+        composerEl.focus();
+        composerEl.setSelectionRange(result.caret, result.caret);
+      }
+    });
+  }
+
   async function sendText(): Promise<void> {
     const text = draft;
     if (text.trim() === '' || connectIm.selectedConversationId === null) return;
     draft = '';
+    emojiOpen = false;
     try {
       await connectIm.sendText(text);
     } catch (error) {
@@ -75,6 +218,88 @@
       toast.error(error instanceof Error ? error.message : t('connectIm.sendFailed'));
     }
   }
+
+  async function finishVoiceInput(): Promise<void> {
+    if (recordingMode !== 'input' || recordingBusy) return;
+    const active = activeRecording;
+    resetRecordingState();
+    if (active === null) return;
+    recordingBusy = true;
+    try {
+      const rec: VoiceRecording = await active.stop();
+      if (rec.durationMs < MIN_RECORDING_MS) {
+        toast.error(t('connectIm.recordingTooShort'));
+        return;
+      }
+      const result = (await core.call('media.transcribeSpeech', {
+        audioBase64: rec.base64,
+        audioMime: 'audio/wav',
+      })) as { text: string };
+      const transcript = (result.text ?? '').trim();
+      if (transcript === '') {
+        toast.error(t('connectIm.voiceNoSpeech'));
+        return;
+      }
+      insertIntoDraft(transcript);
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      if (code === 'CAPABILITY_NOT_CONFIGURED' || code === 'PROVIDER_AUTH_FAILED') {
+        toast.error(t('connectIm.asrNotConfigured'));
+      } else {
+        toast.error(
+          t('connectIm.voiceInputFailed', {
+            message: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }
+    } finally {
+      recordingBusy = false;
+    }
+  }
+
+  async function finishVoiceMessage(): Promise<void> {
+    if (recordingMode !== 'message' || recordingBusy) return;
+    const active = activeRecording;
+    resetRecordingState();
+    if (active === null) return;
+    recordingBusy = true;
+    try {
+      const rec: VoiceRecording = await active.stop();
+      if (rec.durationMs < MIN_RECORDING_MS) {
+        toast.error(t('connectIm.recordingTooShort'));
+        return;
+      }
+      if (rec.blob.size > MAX_VOICE_BYTES) {
+        toast.error(t('connectIm.voiceTooLarge'));
+        return;
+      }
+      if (rec.durationMs > MAX_RECORDING_MS + 500) {
+        toast.error(t('connectIm.voiceTooLong'));
+        return;
+      }
+      const durationMs = Math.min(Math.round(rec.durationMs), MAX_RECORDING_MS);
+      try {
+        await connectIm.sendVoice(rec.blob, durationMs);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : t('connectIm.sendFailed'));
+      }
+    } catch (error) {
+      toast.error(
+        t('connectIm.micFailed', {
+          reason: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    } finally {
+      recordingBusy = false;
+    }
+  }
+
+  onDestroy(() => {
+    recordingSession += 1;
+    const active = activeRecording;
+    resetRecordingState();
+    if (active !== null) active.cancel();
+  });
 
   const realtimeLabel = $derived(
     connectIm.realtimeStatus === 'connected'
@@ -192,7 +417,72 @@
       {/if}
     </div>
 
-    <footer class="shrink-0 border-t p-3">
+    <footer class="relative shrink-0 border-t p-3">
+      {#if emojiOpen}
+        <div
+          class="absolute bottom-full left-3 z-30 mb-2 grid w-64 grid-cols-6 gap-1 rounded-lg border bg-popover p-2 shadow-lg"
+          role="dialog"
+          aria-label={t('connectIm.emojiPanel')}
+          data-testid="connect-im-emoji-panel"
+        >
+          {#each BASIC_EMOJIS as emoji (emoji)}
+            <button
+              type="button"
+              class="flex size-8 cursor-pointer items-center justify-center rounded text-lg hover:bg-muted"
+              onclick={() => insertIntoDraft(emoji)}
+              data-testid="connect-im-emoji-item"
+            >
+              {emoji}
+            </button>
+          {/each}
+        </div>
+      {/if}
+
+      {#if recordingMode !== null}
+        <div
+          class="mb-2 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-1.5 text-xs"
+          data-testid="connect-im-recording-bar"
+          data-mode={recordingMode}
+        >
+          <span class="size-2 shrink-0 animate-pulse rounded-full bg-destructive" aria-hidden="true"
+          ></span>
+          <span class="min-w-0 flex-1 truncate">
+            {recordingMode === 'input'
+              ? t('connectIm.recordingInputLabel')
+              : t('connectIm.recordingVoiceLabel')}
+          </span>
+          <span
+            class="shrink-0 text-muted-foreground tabular-nums"
+            data-testid="connect-im-recording-elapsed"
+          >
+            {formatRecordingDuration(recordingElapsed)}
+          </span>
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={recordingBusy}
+            onclick={() => cancelRecording()}
+            data-testid="connect-im-recording-cancel"
+          >
+            {t('connectIm.recordingCancel')}
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={recordingBusy}
+            onclick={() => {
+              if (recordingMode === 'input') void finishVoiceInput();
+              else void finishVoiceMessage();
+            }}
+            data-testid="connect-im-recording-stop"
+          >
+            {recordingMode === 'input'
+              ? t('connectIm.recordingDone')
+              : t('connectIm.recordingSend')}
+          </Button>
+        </div>
+      {/if}
+
       <div class="flex items-end gap-2">
         <input
           type="file"
@@ -206,25 +496,101 @@
           size="icon"
           variant="outline"
           class="size-9 shrink-0"
-          disabled={connectIm.sendingAttachment}
+          disabled={connectIm.sendingAttachment || recordingMode !== null}
           onclick={pickAttachment}
           aria-label={t('connectIm.sendAttachment')}
           title={t('connectIm.sendAttachment')}
           data-testid="connect-im-attach-button"
         >
-          <Paperclip class="size-4" aria-hidden="true" />
+          {#if connectIm.sendingAttachment}
+            <Loader2 class="size-4 animate-spin" aria-hidden="true" />
+          {:else}
+            <Paperclip class="size-4" aria-hidden="true" />
+          {/if}
+        </Button>
+        <Button
+          size="icon"
+          variant="outline"
+          class="size-9 shrink-0"
+          disabled={recordingMode !== null}
+          onclick={() => (emojiOpen = !emojiOpen)}
+          aria-label={t('connectIm.emoji')}
+          title={t('connectIm.emoji')}
+          aria-expanded={emojiOpen}
+          data-testid="connect-im-emoji-button"
+        >
+          <Smile class="size-4" aria-hidden="true" />
+        </Button>
+        <Button
+          size="icon"
+          variant="outline"
+          class={[
+            'size-9 shrink-0',
+            recordingMode === 'input' ? 'border-destructive text-destructive' : '',
+          ]}
+          disabled={recordingBusy ||
+            connectIm.sendingVoice ||
+            (recordingMode !== null && recordingMode !== 'input')}
+          onclick={() => {
+            if (recordingMode === 'input') void finishVoiceInput();
+            else void startRecording('input');
+          }}
+          aria-label={recordingMode === 'input'
+            ? t('connectIm.voiceInputStop')
+            : t('connectIm.voiceInput')}
+          title={recordingMode === 'input'
+            ? t('connectIm.voiceInputStop')
+            : t('connectIm.voiceInput')}
+          data-testid="connect-im-voice-input-button"
+          data-active={recordingMode === 'input' ? 'true' : 'false'}
+        >
+          {#if connectIm.sendingVoice}
+            <Loader2 class="size-4 animate-spin" aria-hidden="true" />
+          {:else}
+            <Mic class="size-4" aria-hidden="true" />
+          {/if}
+        </Button>
+        <Button
+          size="icon"
+          variant="outline"
+          class={[
+            'size-9 shrink-0',
+            recordingMode === 'message' ? 'border-destructive text-destructive' : '',
+          ]}
+          disabled={recordingBusy ||
+            connectIm.sendingVoice ||
+            (recordingMode !== null && recordingMode !== 'message')}
+          onclick={() => {
+            if (recordingMode === 'message') void finishVoiceMessage();
+            else void startRecording('message');
+          }}
+          aria-label={recordingMode === 'message'
+            ? t('connectIm.sendVoiceStop')
+            : t('connectIm.sendVoice')}
+          title={recordingMode === 'message'
+            ? t('connectIm.sendVoiceStop')
+            : t('connectIm.sendVoice')}
+          data-testid="connect-im-voice-send-button"
+          data-active={recordingMode === 'message' ? 'true' : 'false'}
+        >
+          {#if connectIm.sendingVoice}
+            <Loader2 class="size-4 animate-spin" aria-hidden="true" />
+          {:else}
+            <AudioLines class="size-4" aria-hidden="true" />
+          {/if}
         </Button>
         <textarea
           class="min-h-9 flex-1 resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:border-ring"
           rows="1"
           placeholder={t('connectIm.messagePlaceholder')}
           bind:value={draft}
+          bind:this={composerEl}
           onkeydown={onComposerKeydown}
           data-testid="connect-im-composer"></textarea>
         <Button
           size="icon"
           class="size-9 shrink-0"
-          disabled={draft.trim() === ''}
+          disabled={draft.trim() === '' || connectIm.sendingVoice}
           onclick={() => void sendText()}
           aria-label={t('connectIm.send')}
           title={t('connectIm.send')}

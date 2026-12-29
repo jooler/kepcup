@@ -1,4 +1,5 @@
 import type { ConversationRecord, MemberRecord, MessageRecord } from '@kepcup/chat-store';
+import { formatVoiceDuration, voiceDurationMs } from './connect-im-media';
 // 相对导入：本模块被纯逻辑单测（desktop 项目）直接引入，那边没有 $lib 别名。
 import { t } from '../../i18n';
 
@@ -109,6 +110,14 @@ export function messageSummary(message: MessageRecord | null): string {
   if (message.messageType === 'image') {
     const caption = message.body.trim();
     return caption === '' ? t('connectIm.image') : `${t('connectIm.image')} ${caption}`;
+  }
+  if (message.messageType === 'video') {
+    const caption = message.body.trim();
+    return caption === '' ? t('connectIm.video') : `${t('connectIm.video')} ${caption}`;
+  }
+  if (message.messageType === 'voice') {
+    const duration = formatVoiceDuration(voiceDurationMs(message));
+    return `${t('connectIm.voice')} ${duration}`;
   }
   if (message.messageType === 'file') {
     const name = message.attachment?.fileName ?? message.body.trim();
