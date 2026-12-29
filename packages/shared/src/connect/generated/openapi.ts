@@ -807,8 +807,8 @@ export interface paths {
         };
         /**
          * 管理端：查看 / 下载附件（换取预签名 URL）
-         * @description 与用户侧相同，换取短时效预签名 GET URL（响应结构同 `ImAttachmentDownloadUrl`）；写审计
-         *     `admin.im_attachment_downloaded`（metadata 含 attachmentId / conversationId / messageId / urlExpiresAt）。
+         * @description 与用户侧相同，支持 `variant=thumb|preview|original`（默认 original），换取短时效预签名 GET URL（响应结构同 `ImAttachmentDownloadUrl`）；写审计
+         *     `admin.im_attachment_downloaded`（metadata 含 attachmentId / conversationId / messageId / urlExpiresAt / variant / state / degraded）。
          *     不存在或已删 404 `ATTACHMENT_NOT_FOUND`；存储不可用 503 `ATTACHMENT_STORE_UNAVAILABLE`。
          */
         get: operations["adminDownloadImAttachment"];
@@ -1075,6 +1075,7 @@ export interface paths {
         /**
          * 管理端：更新 IM 设置覆盖
          * @description 体 `{updates: {"键": 值}}`；写 `im_settings` 覆盖并审计 `admin.im_settings_updated`；返回更新后的全部生效值。
+         *     新增 `im.retention.image_original_days`（原图 / 原视频保留天数，正整数，默认 30；服务端 purges 按此清理原对象并保留缩略图 / 预览图）。
          */
         patch: operations["adminUpdateImSettings"];
         trace?: never;
@@ -1344,9 +1345,13 @@ export interface paths {
         put?: never;
         /**
          * 上传会话附件（multipart/form-data，经 connect 中转写入对象存储）
-         * @description 字段 `file`（multipart 文件）。图片按 `ATTACHMENT_ALLOWED_IMAGE_MIME` + 内容嗅探一致校验并解析宽高；
-         *     文件按扩展名白名单校验；流式读取并计算 SHA-256；受单文件大小、单用户日上传字节与未绑定附件数配额约束。
-         *     成功 201 返回附件元数据 `{id, fileName, mime, sizeBytes, width?, height?, sha256}`（不含对象存储 key）。
+         * @description 字段 `file`（multipart 文件）。按类型分类 `mediaType`：image（图片按 `ATTACHMENT_ALLOWED_IMAGE_MIME` + 内容嗅探一致校验并解析宽高）、
+         *     video（mp4 / mov / webm / m4v，上限 `KEPCUP_CONNECT_IM_MAX_VIDEO_BYTES` 默认 100MiB）、audio（mp3 / wav / m4a / ogg / aac / audio webm，
+         *     上限 `KEPCUP_CONNECT_IM_MAX_VOICE_BYTES` 默认 10MiB）、file（扩展名白名单，上限 `ATTACHMENT_MAX_FILE_BYTES`）；
+         *     流式读取并计算 SHA-256；受单文件大小、单用户日上传字节与未绑定附件数配额约束。
+         *     成功 201 返回附件元数据 `{id, fileName, mime, sizeBytes, width?, height?, sha256, mediaType, variantStatus, originalExpiresAt, thumb?, preview?}`
+         *     （不含对象存储 key）。图片上传后预生成缩略图（24px 占位）与预览图（长边 1280）两份衍生对象，视频尝试生成首帧封面；
+         *     衍生生成失败只将 `variantStatus` 标为 `failed` 并按原图直链降级，不让上传失败。
          *     错误：400 `INVALID_REQUEST`、403 `NOT_CONVERSATION_MEMBER` / `IM_MUTED` / `IM_BANNED`、404 `CONVERSATION_NOT_FOUND`、
          *     409 `CONVERSATION_DISSOLVED`、413 `ATTACHMENT_TOO_LARGE`、415 `ATTACHMENT_TYPE_NOT_ALLOWED`、
          *     429 `ATTACHMENT_QUOTA_EXCEEDED` / `IM_RATE_LIMITED`、503 `ATTACHMENT_STORE_UNAVAILABLE` / `IM_DISABLED`。
@@ -1367,8 +1372,12 @@ export interface paths {
         };
         /**
          * 换取附件短时效预签名下载 URL（不代理二进制）
-         * @description 会话 active 成员或上传者本人（可预览自己刚上传未发送的附件）可换取短时效预签名 GET URL（TTL 默认 300s，可配）；
-         *     返回 `{url, expiresAt, fileName, mime, sizeBytes, sha256}`，客户端凭 URL 直连 OSS 下载（支持 Range，过期后重新换取）。
+         * @description 会话 active 成员或上传者本人（可预览自己刚上传未发送的附件）可换取短时效预签名 GET URL（TTL 默认 300s，可配）。
+         *     可选 `variant`（默认 original）按需签发 `thumb` / `preview` / `original`；返回兼容字段 `{url, expiresAt, fileName, mime, sizeBytes, sha256}`
+         *     以及 `{variant, mediaType, state, degraded, originalExpiresAt, originalDeletedAt, variants: {thumb?, preview?, original?}}`。
+         *     原图仍在：`state=full`，三个可用变体均返回；原图已由服务端 30 天后清理：`state=placeholder`、`degraded=true`、
+         *     `originalDeletedAt` 有值、`original` 省略，仍返回保留的 thumb / preview（请求 original 时 `url` 降级为 thumb 或 preview URL，不返回 500，
+         *     且无任何衍生对象时返回占位符元数据）。请求的变体不存在且无可降级对象返回 404 `ATTACHMENT_VARIANT_NOT_FOUND`。
          *     `deleted` 与不存在统一 404 `ATTACHMENT_NOT_FOUND`；非成员 403 `NOT_CONVERSATION_MEMBER`；
          *     存储不支持预签名（local）时 503 `ATTACHMENT_STORE_UNAVAILABLE`。
          */
@@ -1820,11 +1829,24 @@ export interface components {
         /** @enum {string} */
         ImMemberRole: "owner" | "admin" | "member";
         /** @enum {string} */
-        ImMessageType: "text" | "image" | "file" | "system";
+        ImMessageType: "text" | "image" | "video" | "voice" | "file" | "system";
         /** @enum {string} */
         ImSenderType: "user" | "official" | "system";
         /** @enum {string} */
         ImEventType: "message.created" | "message.recalled" | "conversation.updated" | "conversation.member_changed" | "conversation.read";
+        /** @enum {string} */
+        ImAttachmentMediaType: "image" | "video" | "audio" | "file";
+        /** @enum {string} */
+        ImAttachmentVariantStatus: "none" | "pending" | "ready" | "failed";
+        /** @enum {string} */
+        ImAttachmentVariantName: "thumb" | "preview" | "original";
+        ImAttachmentDerivative: {
+            mime: string;
+            /** Format: int64 */
+            sizeBytes: number;
+            width?: number | null;
+            height?: number | null;
+        };
         ImAttachment: {
             /** Format: uuid */
             id: string;
@@ -1835,9 +1857,36 @@ export interface components {
             width?: number | null;
             height?: number | null;
             sha256: string;
+            mediaType?: components["schemas"]["ImAttachmentMediaType"];
+            variantStatus?: components["schemas"]["ImAttachmentVariantStatus"];
+            /**
+             * Format: date-time
+             * @description 原图预计清理时间（仅图片 / 视频，绑定后按保留天数计算；不代表客户端需要清理本地缓存）
+             */
+            originalExpiresAt?: string | null;
+            /**
+             * Format: date-time
+             * @description 服务端清理原图对象的时间（已清理后原图不可下载，缩略图 / 预览图仍可用）
+             */
+            originalDeletedAt?: string | null;
+            thumb?: components["schemas"]["ImAttachmentDerivative"];
+            preview?: components["schemas"]["ImAttachmentDerivative"];
+        };
+        ImAttachmentVariant: {
+            variant: components["schemas"]["ImAttachmentVariantName"];
+            url: string;
+            /** Format: date-time */
+            expiresAt: string;
+            fileName?: string;
+            mime: string;
+            /** Format: int64 */
+            sizeBytes: number;
+            width?: number | null;
+            height?: number | null;
+            sha256?: string;
         };
         ImAttachmentDownloadUrl: {
-            /** @description 短时效预签名 GET URL（直连对象存储，不经过 connect） */
+            /** @description 短时效预签名 GET URL（直连对象存储，不经过 connect）；兼容旧客户端 */
             url: string;
             /** Format: date-time */
             expiresAt: string;
@@ -1846,6 +1895,26 @@ export interface components {
             /** Format: int64 */
             sizeBytes: number;
             sha256: string;
+            /** @description 主 `url` 实际对应的变体（降级时可能不同于请求的 variant） */
+            variant?: components["schemas"]["ImAttachmentVariantName"];
+            mediaType?: components["schemas"]["ImAttachmentMediaType"];
+            /**
+             * @description full=原图仍在；placeholder=原图已清理（degraded=true，仍返回可用的 thumb / preview）
+             * @enum {string}
+             */
+            state?: "full" | "placeholder";
+            /** @description 请求的变体不可用而降级（原图已清理返回缩略图 / 预览图，或衍生图生成失败返回原图直链） */
+            degraded?: boolean;
+            /** Format: date-time */
+            originalExpiresAt?: string | null;
+            /** Format: date-time */
+            originalDeletedAt?: string | null;
+            /** @description 当前可用变体的短时效预签名 URL（不可用 / 已清理的变体省略） */
+            variants?: {
+                thumb?: components["schemas"]["ImAttachmentVariant"];
+                preview?: components["schemas"]["ImAttachmentVariant"];
+                original?: components["schemas"]["ImAttachmentVariant"];
+            };
         };
         ImMessage: {
             /** Format: uuid */
@@ -1860,9 +1929,9 @@ export interface components {
             /** Format: uuid */
             senderOfficialAccountId: string | null;
             messageType: components["schemas"]["ImMessageType"];
-            /** @description 文本正文；image / file 为 caption；system 为空串；撤回后清空 */
+            /** @description 文本正文；image / video / voice / file 为 caption（语音可选转写文本）；system 为空串；撤回后清空 */
             text: string;
-            /** @description 仅 system 消息：结构化系统事件字段 */
+            /** @description 仅 system 消息的结构化系统事件字段，或 voice 消息的 `{durationMs}` */
             payload?: {
                 [key: string]: unknown;
             };
@@ -1961,16 +2030,20 @@ export interface components {
              * @default text
              * @enum {string}
              */
-            messageType: "text" | "image" | "file";
-            /** @description text 消息 1–2000 字符；image / file 可作 caption（≤500 字符） */
+            messageType: "text" | "image" | "video" | "voice" | "file";
+            /** @description text 消息 1–2000 字符；image / video / voice / file 可作 caption / 转写文本（≤500 字符） */
             text?: string;
             /**
              * Format: uuid
-             * @description image / file 必填（引用上传接口返回的附件 id，须属于同一会话且未被其他消息绑定）
+             * @description image / video / voice / file 必填（须属于同一会话且未被绑定；image→media_type=image，video→video，voice→audio，file 任意）
              */
             attachmentId?: string;
             /** Format: uuid */
             replyToId?: string;
+            /** @description 仅 voice 消息：可选 `{durationMs}`（1–60000 ms） */
+            payload?: {
+                [key: string]: unknown;
+            };
         };
         ImMessageListResponse: {
             items: components["schemas"]["ImMessage"][];
@@ -3554,7 +3627,10 @@ export interface operations {
     };
     adminDownloadImAttachment: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 请求的变体（默认 original） */
+                variant?: components["schemas"]["ImAttachmentVariantName"];
+            };
             header?: never;
             path: {
                 attachmentId: components["parameters"]["AttachmentId"];
@@ -4577,7 +4653,10 @@ export interface operations {
     };
     downloadImAttachment: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 请求的变体（默认 original）；原图已清理时返回 state=placeholder / degraded=true 与保留的 thumb / preview URL */
+                variant?: components["schemas"]["ImAttachmentVariantName"];
+            };
             header?: never;
             path: {
                 attachmentId: components["parameters"]["AttachmentId"];
