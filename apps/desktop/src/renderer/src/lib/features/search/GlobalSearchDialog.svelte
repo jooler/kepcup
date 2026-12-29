@@ -44,6 +44,7 @@
     ConnectUserSearchController,
     ConnectMessageSearchController,
     connectMessageHitTitle,
+    connectMessageSearchGate,
     CONNECT_MEMBER_CAP,
     CONNECT_GROUP_CAP,
     CONNECT_MESSAGE_SEARCH_CAP,
@@ -166,7 +167,10 @@
   let connectMessageSearchPending = $state(false);
   const connectMessageSearch = new ConnectMessageSearchController({
     search: async (q, limit) => {
-      if (connectIm.status !== 'ready' || !connectIm.searchMessagesAvailable) {
+      // 未登录 / 未就绪静默为空（不误报重启）；仅旧 preload 缺 searchImMessages 时提示重启。
+      const gate = connectMessageSearchGate(connectIm.status, connectIm.searchMessagesAvailable);
+      if (gate === 'skip') return { items: [], nextCursor: null };
+      if (gate === 'unavailable') {
         throw Object.assign(new Error('unavailable'), { code: 'CHAT_NO_API' });
       }
       return connectIm.searchMessages(q, { limit });

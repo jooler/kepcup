@@ -17,6 +17,7 @@ import type {
   ImUserSummary,
   MemberRecord,
 } from '@kepcup/chat-store';
+import type { ConnectImStatus } from '../connect-im/connect-im.svelte';
 import { conversationTitle } from '../connect-im/connect-im-format';
 import { MAX_USER_SEARCH_LENGTH, MIN_USER_SEARCH_LENGTH } from '../connect-im/connect-im-users';
 
@@ -339,6 +340,25 @@ export function classifyConnectMessageSearchError(error: unknown): ConnectMessag
     return 'unavailable';
   }
   return 'failed';
+}
+
+/** 真人消息搜索可用性门控：skip = 未就绪静默为空；unavailable = 旧 preload 缺能力；search = 发起请求。 */
+export type ConnectMessageSearchGate = 'skip' | 'unavailable' | 'search';
+
+/**
+ * 真人消息搜索的可用性门控（与成员远程搜索一致，未就绪不报错）：
+ * - Connect 未就绪（idle / loading / unauthenticated / error）→ `'skip'`：静默为空，
+ *   不请求也不显示错误条（未登录不是「版本不支持」）；
+ * - 已就绪但 preload 缺少 `searchImMessages` → `'unavailable'`：提示重启应用；
+ * - 其余 → `'search'`：正常调用服务端消息搜索。
+ */
+export function connectMessageSearchGate(
+  status: ConnectImStatus,
+  searchMessagesAvailable: boolean,
+): ConnectMessageSearchGate {
+  if (status !== 'ready') return 'skip';
+  if (!searchMessagesAvailable) return 'unavailable';
+  return 'search';
 }
 
 /**

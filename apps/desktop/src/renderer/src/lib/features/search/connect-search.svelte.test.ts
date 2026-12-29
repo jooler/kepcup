@@ -18,6 +18,7 @@ import {
   classifyConnectMessageSearchError,
   connectErrorCode,
   connectMessageHitTitle,
+  connectMessageSearchGate,
   connectSearchQueryLength,
   matchConnectLocals,
   mergeConnectUserHits,
@@ -438,6 +439,110 @@ describe('ConnectMessageSearchController：服务端真人消息搜索', () => {
       hits: [],
       nextCursor: null,
       error: 'failed',
+    });
+    controller.dispose();
+  });
+});
+
+describe('connectMessageSearchGate：真人消息搜索可用性门控', () => {
+  test('未就绪状态（idle / loading / unauthenticated / error）一律 skip，无论能力是否可用', () => {
+    for (const status of ['idle', 'loading', 'unauthenticated', 'error'] as const) {
+      expect(connectMessageSearchGate(status, true)).toBe('skip');
+      expect(connectMessageSearchGate(status, false)).toBe('skip');
+    }
+  });
+
+  test('ready 且缺能力 → unavailable；ready 且有能力 → search', () => {
+    expect(connectMessageSearchGate('ready', false)).toBe('unavailable');
+    expect(connectMessageSearchGate('ready', true)).toBe('search');
+  });
+});
+
+describe('ConnectMessageSearchController + 门控：未就绪静默为空、缺能力提示重启', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function gatedSearch(
+    status: 'idle' | 'loading' | 'ready' | 'unauthenticated' | 'error',
+    available: boolean,
+    searchMessages: (query: string, limit: number) => Promise<ImMessageSearchResult>,
+  ) {
+    return async (query: string, limit: number): Promise<ImMessageSearchResult> => {
+      const gate = connectMessageSearchGate(status, available);
+      if (gate === 'skip') return { items: [], nextCursor: null };
+      if (gate === 'unavailable') {
+        throw Object.assign(new Error('unavailable'), { code: 'CHAT_NO_API' });
+      }
+      return searchMessages(query, limit);
+    };
+  }
+
+  test('unauthenticated：不调用 searchMessages，结果为空且 error=null（不弹重启提示）', async () => {
+    const searchMessages = vi.fn(async () => ({ items: [hit()], nextCursor: null }));
+    const results: ConnectMessageSearchResultState[] = [];
+    const controller = new ConnectMessageSearchController({
+      search: gatedSearch('unauthenticated', true, searchMessages),
+      onResult: (result) => results.push(result),
+    });
+    controller.update('你好');
+    await vi.advanceTimersByTimeAsync(CONNECT_MESSAGE_SEARCH_DEBOUNCE_MS);
+    expect(searchMessages).not.toHaveBeenCalled();
+    expect(results.at(-1)).toEqual({ query: '你好', hits: [], nextCursor: null, error: null });
+    controller.dispose();
+  });
+
+  test('idle / loading / error 同样 skip；ready 但无能力 → unavailable 错误', async () => {
+    for (const status of ['idle', 'loading', 'error'] as const) {
+      const searchMessages = vi.fn(async () => ({ items: [hit()], nextCursor: null }));
+      const results: ConnectMessageSearchResultState[] = [];
+      const controller = new ConnectMessageSearchController({
+        search: gatedSearch(status, true, searchMessages),
+        onResult: (result) => results.push(result),
+      });
+      controller.update('你好');
+      await vi.advanceTimersByTimeAsync(CONNECT_MESSAGE_SEARCH_DEBOUNCE_MS);
+      expect(searchMessages).not.toHaveBeenCalled();
+      expect(results.at(-1)).toEqual({ query: '你好', hits: [], nextCursor: null, error: null });
+      controller.dispose();
+    }
+
+    const unavailableSearch = vi.fn(async () => ({ items: [hit()], nextCursor: null }));
+    const unavailableResults: ConnectMessageSearchResultState[] = [];
+    const controller = new ConnectMessageSearchController({
+      search: gatedSearch('ready', false, unavailableSearch),
+      onResult: (result) => unavailableResults.push(result),
+    });
+    controller.update('你好');
+    await vi.advanceTimersByTimeAsync(CONNECT_MESSAGE_SEARCH_DEBOUNCE_MS);
+    expect(unavailableSearch).not.toHaveBeenCalled();
+    expect(unavailableResults.at(-1)).toEqual({
+      query: '你好',
+      hits: [],
+      nextCursor: null,
+      error: 'unavailable',
+    });
+    controller.dispose();
+  });
+
+  test('ready 且有能力：正常调用 searchMessages 并返回命中', async () => {
+    const searchMessages = vi.fn(async () => ({ items: [hit()], nextCursor: 'c2' }));
+    const results: ConnectMessageSearchResultState[] = [];
+    const controller = new ConnectMessageSearchController({
+      search: gatedSearch('ready', true, searchMessages),
+      onResult: (result) => results.push(result),
+    });
+    controller.update('你好');
+    await vi.advanceTimersByTimeAsync(CONNECT_MESSAGE_SEARCH_DEBOUNCE_MS);
+    expect(searchMessages).toHaveBeenCalledWith('你好', 20);
+    expect(results.at(-1)).toEqual({
+      query: '你好',
+      hits: [hit()],
+      nextCursor: 'c2',
+      error: null,
     });
     controller.dispose();
   });

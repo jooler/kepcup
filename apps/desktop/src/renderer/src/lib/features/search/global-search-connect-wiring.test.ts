@@ -32,6 +32,25 @@ describe('GlobalSearchDialog 真人对话（Connect IM）检索接线', () => {
     expect(SOURCE).toContain('search.connectMessageJumpFailed');
   });
 
+  it('消息搜索先走 connectMessageSearchGate：未就绪静默为空，仅缺能力抛 CHAT_NO_API', () => {
+    expect(SOURCE).toContain('connectMessageSearchGate(connectIm.status');
+    const start = SOURCE.indexOf('new ConnectMessageSearchController({');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const end = SOURCE.indexOf('onResult:', start);
+    expect(end).toBeGreaterThan(start);
+    const callback = SOURCE.slice(start, end);
+    expect(callback).toContain('connectMessageSearchGate(');
+    expect(callback).toContain("gate === 'skip'");
+    expect(callback).toContain('{ items: [], nextCursor: null }');
+    expect(callback).toContain("gate === 'unavailable'");
+    expect(callback).toContain('CHAT_NO_API');
+    // 门控先于 searchMessages：未就绪 / 缺能力都不得直接发请求。
+    const gateIndex = callback.indexOf('connectMessageSearchGate(');
+    const searchIndex = callback.indexOf('connectIm.searchMessages(');
+    expect(gateIndex).toBeGreaterThanOrEqual(0);
+    expect(searchIndex).toBeGreaterThan(gateIndex);
+  });
+
   it('任一检索在途时显示加载态（已有本地结果也显示）', () => {
     expect(SOURCE).toContain(
       '{#if isSearching && (messageSearchPending || connectSearchPending || connectMessageSearchPending)}',
