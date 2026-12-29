@@ -1,0 +1,249 @@
+/**
+ * 全局搜索「真人对话（Connect IM）」匹配的纯逻辑与用户搜索防抖控制器。
+ *
+ * 覆盖：
+ * - 真人成员：本地会话成员表（含自己，按 displayName 匹配）+ 服务端 searchImUsers
+ *   远程结果（≥2 字符才触发，失败静默丢弃）；
+ * - 群聊名称：本地 Connect 群聊会话标题匹配；
+ * - 消息内容：Connect 服务端暂无消息内容搜索接口（见 docs/design/71-connect.md
+ *   §11.24 列出所需接口），本模块不臆造本地局部命中。
+ *
+ * 本模块不碰 DOM、不直接调 RPC，可在 node 环境单测。
+ */
+import type { ConversationRecord, ImUserSummary, MemberRecord } from '@kepcup/chat-store';
+import { conversationTitle } from '../connect-im/connect-im-format';
+
+/** 远程用户搜索防抖窗口（ms）。 */
+export const CONNECT_USER_SEARCH_DEBOUNCE_MS = 250;
+/** 服务端 searchImUsers 要求的最小查询长度（trim 后 2 字符）。 */
+export const CONNECT_USER_SEARCH_MIN_LENGTH = 2;
+/** 真人成员结果上限（本地 + 远程合并后）。 */
+export const CONNECT_MEMBER_CAP = 6;
+/** 真人群聊结果上限。 */
+export const CONNECT_GROUP_CAP = 6;
+
+export interface ConnectMemberHit {
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+  /** 已有 1:1（或自我）会话 id；null = 点开时再 createDirect。 */
+  conversationId: string | null;
+  /** 是否当前用户自己（点击打开自我会话）。 */
+  isSelf: boolean;
+}
+
+export interface ConnectGroupHit {
+  conversationId: string;
+  title: string;
+  avatarUrl: string | null;
+}
+
+export interface ConnectLocalSearchInput {
+  conversations: readonly ConversationRecord[];
+  membersByConversation: Readonly<Record<string, readonly MemberRecord[] | undefined>>;
+  selfUserId: string | null;
+  selfDisplayName: string | null;
+  selfAvatarUrl?: string | null;
+  query: string;
+}
+
+export interface ConnectLocalSearchResult {
+  members: ConnectMemberHit[];
+  groups: ConnectGroupHit[];
+}
+
+/** 1:1 会话的对端用户 id（优先 active 成员）。 */
+export function directPeerUserId(
+  conversation: Pick<ConversationRecord, 'type'>,
+  members: readonly MemberRecord[],
+  selfUserId: string | null,
+): string | null {
+  if (conversation.type !== 'direct') return null;
+  const peer =
+    members.find((member) => member.userId !== selfUserId && member.status === 'active') ??
+    members.find((member) => member.userId !== selfUserId);
+  return peer?.userId ?? null;
+}
+
+/**
+ * 本地匹配：真人成员（所有会话成员表去重 + 当前用户自己）+ 真人群聊名称。
+ * 大小写不敏感子串匹配；query 为空返回空结果。
+ */
+export function matchConnectLocals(input: ConnectLocalSearchInput): ConnectLocalSearchResult {
+  const q = input.query.trim().toLowerCase();
+  if (q.length === 0) return { members: [], groups: [] };
+
+  const directByUser = new Map<string, string>();
+  let selfConversationId: string | null = null;
+  for (const conversation of input.conversations) {
+    const list = input.membersByConversation[conversation.conversationId] ?? [];
+    if (conversation.type === 'self') {
+      selfConversationId = conversation.conversationId;
+      continue;
+    }
+    if (conversation.type !== 'direct') continue;
+    const peerId = directPeerUserId(conversation, list, input.selfUserId);
+    if (peerId !== null) directByUser.set(peerId, conversation.conversationId);
+  }
+
+  const members = new Map<string, ConnectMemberHit>();
+
+  // 当前用户自己：成员表里的本人 displayName 优先，其次账号 displayName。
+  if (input.selfUserId !== null) {
+    const selfMemberName =
+      selfConversationId === null
+        ? ''
+        : (
+            (input.membersByConversation[selfConversationId] ?? []).find(
+              (member) => member.userId === input.selfUserId,
+            )?.displayName ?? ''
+          ).trim();
+    const ownName = selfMemberName !== '' ? selfMemberName : (input.selfDisplayName ?? '').trim();
+    if (ownName !== '' && ownName.toLowerCase().includes(q)) {
+      members.set(input.selfUserId, {
+        userId: input.selfUserId,
+        displayName: ownName,
+        avatarUrl: input.selfAvatarUrl ?? null,
+        conversationId: selfConversationId,
+        isSelf: true,
+      });
+    }
+  }
+
+  // 其余成员：来自所有会话的成员表（跳过自己，已单独处理），按 userId 去重。
+  for (const conversation of input.conversations) {
+    const list = input.membersByConversation[conversation.conversationId] ?? [];
+    for (const member of list) {
+      if (member.userId === input.selfUserId) continue;
+      const name = (member.displayName ?? '').trim();
+      if (name === '' || !name.toLowerCase().includes(q)) continue;
+      if (members.has(member.userId)) continue;
+      members.set(member.userId, {
+        userId: member.userId,
+        displayName: name,
+        avatarUrl: member.avatarUrl ?? null,
+        conversationId: directByUser.get(member.userId) ?? null,
+        isSelf: false,
+      });
+    }
+  }
+
+  const groups: ConnectGroupHit[] = [];
+  for (const conversation of input.conversations) {
+    if (conversation.type !== 'group') continue;
+    const list = input.membersByConversation[conversation.conversationId] ?? [];
+    const title = conversationTitle(
+      conversation,
+      list,
+      input.selfUserId,
+      input.selfDisplayName,
+    ).trim();
+    if (title === '' || !title.toLowerCase().includes(q)) continue;
+    groups.push({
+      conversationId: conversation.conversationId,
+      title,
+      avatarUrl: conversation.avatarUrl ?? null,
+    });
+  }
+
+  return {
+    members: [...members.values()].slice(0, CONNECT_MEMBER_CAP),
+    groups: groups.slice(0, CONNECT_GROUP_CAP),
+  };
+}
+
+/** 合并服务端用户搜索结果（按 userId 去重，本地结果在前，封顶 CONNECT_MEMBER_CAP）。 */
+export function mergeConnectUserHits(
+  local: readonly ConnectMemberHit[],
+  users: readonly ImUserSummary[],
+): ConnectMemberHit[] {
+  const out = [...local];
+  const seen = new Set(local.map((member) => member.userId));
+  for (const user of users) {
+    if (seen.has(user.userId)) continue;
+    seen.add(user.userId);
+    out.push({
+      userId: user.userId,
+      displayName: user.displayName,
+      avatarUrl: user.avatarUrl ?? null,
+      conversationId: null,
+      isSelf: false,
+    });
+  }
+  return out.slice(0, CONNECT_MEMBER_CAP);
+}
+
+export interface ConnectUserSearchResult {
+  query: string;
+  users: ImUserSummary[];
+}
+
+export interface ConnectUserSearchControllerDeps {
+  search: (query: string) => Promise<ImUserSummary[]>;
+  onResult: (result: ConnectUserSearchResult) => void;
+  onPendingChange?: (pending: boolean) => void;
+  debounceMs?: number;
+}
+
+/**
+ * 远程用户搜索控制器：防抖 + 代次丢弃（慢请求晚回来不覆盖新查询结果）；
+ * 查询短于服务端最小长度（2）直接清空、不发请求。
+ */
+export class ConnectUserSearchController {
+  readonly #deps: ConnectUserSearchControllerDeps;
+  readonly #debounceMs: number;
+  #timer: ReturnType<typeof setTimeout> | null = null;
+  #generation = 0;
+  #pending = false;
+
+  constructor(deps: ConnectUserSearchControllerDeps) {
+    this.#deps = deps;
+    this.#debounceMs = deps.debounceMs ?? CONNECT_USER_SEARCH_DEBOUNCE_MS;
+  }
+
+  update(rawQuery: string): void {
+    const query = rawQuery.trim();
+    const generation = (this.#generation += 1);
+    if (this.#timer !== null) {
+      clearTimeout(this.#timer);
+      this.#timer = null;
+    }
+    if (query.length < CONNECT_USER_SEARCH_MIN_LENGTH) {
+      this.#setPending(false);
+      this.#deps.onResult({ query: '', users: [] });
+      return;
+    }
+    this.#setPending(true);
+    this.#timer = setTimeout(() => {
+      this.#timer = null;
+      void this.#run(query, generation);
+    }, this.#debounceMs);
+  }
+
+  dispose(): void {
+    this.#generation += 1;
+    if (this.#timer !== null) {
+      clearTimeout(this.#timer);
+      this.#timer = null;
+    }
+    this.#pending = false;
+  }
+
+  async #run(query: string, generation: number): Promise<void> {
+    let users: ImUserSummary[];
+    try {
+      users = await this.#deps.search(query);
+    } catch {
+      users = [];
+    }
+    if (generation !== this.#generation) return;
+    this.#setPending(false);
+    this.#deps.onResult({ query, users: users.slice(0, CONNECT_MEMBER_CAP) });
+  }
+
+  #setPending(pending: boolean): void {
+    if (this.#pending === pending) return;
+    this.#pending = pending;
+    this.#deps.onPendingChange?.(pending);
+  }
+}

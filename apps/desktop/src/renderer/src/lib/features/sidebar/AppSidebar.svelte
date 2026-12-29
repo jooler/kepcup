@@ -45,7 +45,6 @@
   import { parseConversationPreview } from '$lib/conversation-preview';
   import { logoDarkUrl, logoLightUrl } from './sidebar-icons';
   import { ENDPOINT_KIND, IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
-  import { connectEntryVisible } from '$lib/features/connect-account/feature-flag';
   import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
   import { teamContext } from '$lib/features/team/team-context.svelte';
   import TeamConversationsGroup from '$lib/features/team/TeamConversationsGroup.svelte';
@@ -199,8 +198,8 @@
   /** 高亮的对话行：只在对话视图里有（`mainView === 'chats' && id === currentId`，组群输入时无）。 */
   const activeConversationId = $derived(shell.workbenchShown ? null : chat.activeId);
   const workbenchActive = $derived(shell.workbenchShown);
-  /** 左栏混排 Connect 会话与连接初始化仅桌面端点且开关开启时进行（开发环境开启，生产隐藏）；设置 → 个人资料 的 Connect 条目不受此开关控制。 */
-  const connectImVisible = $derived(ENDPOINT_KIND === 'desktop' && connectEntryVisible());
+  /** 左栏混排 Connect 会话与连接初始化：仅桌面端点（真人有会话时条目直接出现在左栏，不再按开发环境开关隐藏）。 */
+  const connectImVisible = $derived(ENDPOINT_KIND === 'desktop');
   /** 设置 → 通用「显示工作台」；未加载快照前按默认关闭，避免闪一下。 */
   const workbenchNavVisible = $derived(settingsStore.settings?.workbenchEnabled === true);
 
@@ -275,7 +274,7 @@
 
   // Connect 会话列表常驻初始化（左栏混排要读；聊天页离开不销毁）。
   onMount(() => {
-    if (ENDPOINT_KIND === 'desktop' && connectEntryVisible()) void connectIm.init();
+    if (ENDPOINT_KIND === 'desktop') void connectIm.init();
   });
 
   // 扩展中心「待安装」角标：待安装记录从 localStorage 读入；启动时拉一次已安装
@@ -708,7 +707,7 @@
       botPairs.setActive(false);
     }
   });
-  /** Connect 会话左栏视图：仅在开关开启且本地聊天库就绪时展示；本地映射表提供分组归属。 */
+  /** Connect 会话左栏视图：桌面端点且本地聊天库就绪时展示；本地映射表提供分组归属。 */
   const connectSidebarViews = $derived.by(() => {
     if (!connectImVisible || connectIm.status !== 'ready') return [];
     return buildConnectSidebarViews(
@@ -717,6 +716,7 @@
       connectIm.previews,
       connectIm.membersByConversation,
       connectIm.selfUserId,
+      connectIm.account?.displayName ?? null,
     );
   });
   // 把 Connect 会话的最小元数据同步进 main.db 映射表（同签名去重；在途写入串行）。
@@ -729,6 +729,7 @@
     const previews = connectIm.previews;
     const members = connectIm.membersByConversation;
     const selfUserId = connectIm.selfUserId;
+    const selfDisplayName = connectIm.account?.displayName ?? null;
     untrack(() => {
       const views = buildConnectSidebarViews(
         sidebarSections.state,
@@ -736,6 +737,7 @@
         previews,
         members,
         selfUserId,
+        selfDisplayName,
       );
       connectSyncScheduler.schedule(connectSidebarSyncItems(views));
     });
@@ -1570,19 +1572,41 @@
   </span>
 {/snippet}
 
+<!-- Connect 会话头像：与本地会话行同规格（48px：size-12）；有头像显示头像，没有头像用
+     icon 占位（与数字员工无头像时的图标占位一致），不用首字母占位。自我会话条目不走这里
+     （左栏直接显示自己的用户名，不显示头像 / 图标）。 -->
 {#snippet connectAvatar(view: ConnectSidebarView)}
-  <span
-    class="flex size-12 shrink-0 items-center justify-center rounded-full bg-muted text-base font-medium text-muted-foreground"
-    aria-hidden="true"
-  >
-    {view.title.slice(0, 1).toUpperCase()}
-  </span>
+  {#if view.avatarUrl !== null && view.avatarUrl.trim() !== ''}
+    <span
+      class="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted"
+      aria-hidden="true"
+    >
+      <img src={view.avatarUrl} alt="" class="size-full object-cover" draggable="false" />
+    </span>
+  {:else}
+    <span
+      class="flex size-12 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground"
+      aria-hidden="true"
+    >
+      {#if view.conversationType === 'group'}
+        <Users class="size-5! shrink-0" />
+      {:else if view.itemKind === 'official'}
+        <BadgeCheck class="size-5! shrink-0" />
+      {:else if view.itemKind === 'bot'}
+        <Bot class="size-5! shrink-0" />
+      {:else}
+        <User class="size-5! shrink-0" />
+      {/if}
+    </span>
+  {/if}
 {/snippet}
 
 <!-- Connect（真人即时通讯）会话行：与本地对话行同层渲染，带类型标记与未读 /
      预览，右键只提供「移动到」分组（复用同一子菜单）。 -->
 {#snippet connectRow(view: ConnectSidebarView)}
   {@const active = shell.imOpen && connectIm.selectedConversationId === view.conversationId}
+  <!-- 自我会话（type=self）直接显示自己的用户名：不渲染占位首字母头像与类型图标。 -->
+  {@const selfEntry = view.conversationType === 'self'}
   <Sidebar.MenuItem>
     <div
       class="app-no-drag group/conversation relative flex w-full items-center"
@@ -1590,6 +1614,7 @@
       oncontextmenu={(event) => openConnectContextMenu(event, view.conversationId)}
       data-testid={`connect-row-${view.conversationId}`}
       data-item-kind={view.itemKind}
+      data-connect-self={selfEntry ? 'true' : undefined}
     >
       <Sidebar.MenuButton
         class="h-auto min-w-0 flex-1 cursor-pointer gap-2 rounded-lg p-1 {SIDEBAR_ROW_ACTIVE_CLASS} [&_svg]:size-auto"
@@ -1597,13 +1622,17 @@
         onclick={() => openConnectConversation(view.conversationId)}
         data-testid={`connect-item-${view.conversationId}`}
       >
-        <span class="relative inline-flex shrink-0">
-          {@render connectAvatar(view)}
-        </span>
+        {#if !selfEntry}
+          <span class="relative inline-flex shrink-0">
+            {@render connectAvatar(view)}
+          </span>
+        {/if}
         <span class="grid min-w-0 flex-1 gap-0.5 text-left leading-tight">
           <span class="flex min-w-0 items-center justify-between gap-1">
             <span class="flex min-w-0 flex-1 items-center gap-1">
-              {@render connectKindBadge(view.itemKind)}
+              {#if !selfEntry}
+                {@render connectKindBadge(view.itemKind)}
+              {/if}
               <span class="min-w-0 truncate text-sm" data-testid="connect-name">
                 {view.title}
               </span>
@@ -2125,18 +2154,30 @@
                               openConnectContextMenu(event, view.conversationId)}
                             data-testid={`connect-item-${view.conversationId}`}
                             data-item-kind={view.itemKind}
+                            data-connect-self={view.conversationType === 'self'
+                              ? 'true'
+                              : undefined}
                           >
-                            {@render connectAvatar(view)}
-                            <span
-                              class="absolute bottom-0 left-0 z-10 inline-flex items-center justify-center rounded-full bg-sidebar p-0.5"
-                              role="img"
-                              title={t(connectKindLabelKey(view.itemKind))}
-                              aria-label={t(connectKindLabelKey(view.itemKind))}
-                              data-testid="connect-kind-badge"
-                              data-connect-kind={view.itemKind}
-                            >
-                              {@render connectKindIcon(view.itemKind)}
-                            </span>
+                            {#if view.conversationType === 'self'}
+                              <!-- 自我会话（图标模式）：只显示用户名首字，不用占位头像 / 类型图标。 -->
+                              <span
+                                class="text-base font-medium text-sidebar-foreground"
+                                aria-hidden="true"
+                                >{Array.from(view.title.trim())[0]?.toUpperCase() ?? '?'}</span
+                              >
+                            {:else}
+                              {@render connectAvatar(view)}
+                              <span
+                                class="absolute bottom-0 left-0 z-10 inline-flex items-center justify-center rounded-full bg-sidebar p-0.5"
+                                role="img"
+                                title={t(connectKindLabelKey(view.itemKind))}
+                                aria-label={t(connectKindLabelKey(view.itemKind))}
+                                data-testid="connect-kind-badge"
+                                data-connect-kind={view.itemKind}
+                              >
+                                {@render connectKindIcon(view.itemKind)}
+                              </span>
+                            {/if}
                             {#if view.unreadCount > 0}
                               <span
                                 class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground"

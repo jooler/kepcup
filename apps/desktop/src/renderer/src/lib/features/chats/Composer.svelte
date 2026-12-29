@@ -1,5 +1,15 @@
 <script lang="ts">
-  import { ArrowUp, AudioLines, Loader2, Paperclip, Plus, Reply, Speech, X } from '@lucide/svelte';
+  import {
+    ArrowUp,
+    AudioLines,
+    Loader2,
+    Mic,
+    Paperclip,
+    Plus,
+    Reply,
+    Speech,
+    X,
+  } from '@lucide/svelte';
   import { Editor } from '@tiptap/core';
   import type { JSONContent, NodeViewRendererProps } from '@tiptap/core';
   import { Markdown } from '@tiptap/markdown';
@@ -12,7 +22,7 @@
     folderMentionToken,
     parseLocalPathMentionToken,
   } from '@kepcup/shared';
-  import { mount, tick, unmount, untrack } from 'svelte';
+  import { mount, tick, unmount, untrack, type Snippet } from 'svelte';
   import { errorText, t, listSeparator } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { Button, buttonVariants } from '$lib/components/ui/button';
@@ -22,7 +32,12 @@
   import { chat } from '$lib/stores/chat.svelte';
   import { tasks } from '$lib/stores/tasks.svelte';
   import { getChatSession } from './chat-session-context';
-  import { composerRightAction, injectAttachAction, injectContentState, taskDraftKey } from './composer-inject';
+  import {
+    composerRightAction,
+    injectAttachAction,
+    injectContentState,
+    taskDraftKey,
+  } from './composer-inject';
   import { contacts } from '$lib/stores/contacts.svelte';
   import { teamContext } from '$lib/features/team/team-context.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
@@ -75,7 +90,11 @@
   import QuotedMedia from './QuotedMedia.svelte';
   import { mediaViewer, type LocalMedia } from './media-viewer.svelte';
   import { composerDrafts, MAX_UPLOAD_BYTES, type PendingUpload } from './composer-drafts.svelte';
-  import { EMPTY_COMPOSER_DOC, isComposerDocEmpty, shouldDeferDraftHydration } from './composer-draft-persist';
+  import {
+    EMPTY_COMPOSER_DOC,
+    isComposerDocEmpty,
+    shouldDeferDraftHydration,
+  } from './composer-draft-persist';
   import {
     COMPOSER_SINGLE_LINE_MAX_PX,
     nextMultiline,
@@ -117,6 +136,7 @@
   import { remoteCaretFrom, shouldReportRemoteSelection } from './remote-caret-model';
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
   import { applyMessageSpeechVisibility } from './message-speech-visibility';
+  import type { ConnectComposerAdapter } from './composer-connect';
 
   /** D119：本输入框实例的在线状态来源标识（多输入框共存时只有当前实例生效）。 */
   const presenceSource = Symbol('composer-presence');
@@ -144,6 +164,8 @@
     injectModelRef = null,
     injectSource = 'local',
     onRequestAttachSetup,
+    connect = null,
+    leadingTools,
   }: {
     readOnly?: boolean;
     centered?: boolean;
@@ -172,10 +194,21 @@
     injectModelRef?: string | null;
     /** D115 附件直注：预检未过（无视觉能力）时的承接——宿主弹能力配置卡。 */
     onRequestAttachSetup?: () => void;
+    /**
+     * Connect IM 输入坞适配器：传入即进入 connect 模式（真人 IM 复用同一输入
+     * 组件）——默认两行布局（上输入、下按钮行），右侧语音输入 + 发送，左侧
+     * 其它按钮（附件键 + 宿主经 leadingTools 传入的表情 / 发语音键）。不碰
+     * 对话会话 / 草稿 / 协作 / 语音对话，发送走 adapter 回调。
+     */
+    connect?: ConnectComposerAdapter | null;
+    /** connect 模式左下额外按钮（表情面板、发语音），渲染在附件键之后。 */
+    leadingTools?: Snippet;
   } = $props();
 
   /** 任务直注模式：所有需要和对话会话隔离的分支都看它。 */
   const injectMode = $derived(injectTaskId !== null);
+  /** Connect IM 模式：输入坞复用给真人 IM（不接对话会话，发送走 adapter）。 */
+  const connectMode = $derived(connect !== null && connect !== undefined);
 
   /**
    * 输入区是 TipTap 编辑器（contenteditable）：列表（`- `/`1. ` 输入规则自动
@@ -251,12 +284,16 @@
   });
 
   const chatSession = getChatSession();
-  const isProject = $derived(!injectMode && chatSession.view?.conversation.type === 'project');
+  const isProject = $derived(
+    !injectMode && !connectMode && chatSession.view?.conversation.type === 'project',
+  );
   // 一对一真人 DM：多端状态列表是「这台 Bot 对话有哪些终端连着」的协作提示，
   // 双人私聊里没有多端信息量——整块不渲染（2026-11）。Bot 直聊（含团队私有
   // Bot）与项目组保留：同一 Bot 可能被多个客户端同时打开。
-  const oneOnOneDm = $derived(!injectMode && chatSession.view?.conversation.type === 'dm');
-  const activeReply = $derived(injectMode ? null : chatSession.replyTo);
+  const oneOnOneDm = $derived(
+    !injectMode && !connectMode && chatSession.view?.conversation.type === 'dm',
+  );
+  const activeReply = $derived(connectMode || injectMode ? null : chatSession.replyTo);
   const replyTo = $derived.by(() => {
     const reply = activeReply;
     if (reply === null) return null;
@@ -301,7 +338,9 @@
   const pendingUploads = $derived(
     injectMode
       ? composerDrafts.uploadsOf(injectTaskId === null ? '' : taskDraftKey(injectTaskId))
-      : composerDrafts.uploadsOf(chatSession.view?.conversation.id ?? ''),
+      : connectMode
+        ? []
+        : composerDrafts.uploadsOf(chatSession.view?.conversation.id ?? ''),
   );
 
   const composerEmpty = $derived(isComposerDocEmpty(docJson));
@@ -326,7 +365,8 @@
    * 沉底两态的开关：内容换行（multiline）或有待发送图片/文件时，输入占满
    * 整行、附件键与发送键沉到底部两角（参考 Grok 的图 2/图 3 形态）。
    */
-  const stacked = $derived(multiline || pendingUploads.length > 0);
+  // Connect IM 模式默认就是两行布局（上方输入、下方按钮行），不随内容收回单行。
+  const stacked = $derived(connectMode || multiline || pendingUploads.length > 0);
 
   const placeholder = $derived(
     placeholderText ?? (isProject ? t('composer.mentionPlaceholder') : t('composer.placeholder')),
@@ -339,8 +379,8 @@
    * 非团队上下文 members 为空数组——候选与现状一致（休眠铁律）。
    */
   const mentionTargets = $derived.by(() =>
-    // 任务直注模式：@ 提及（含「选择文件」动作项）整体降级为纯文本。
-    injectMode
+    // 任务直注模式 / Connect IM：@ 提及（含「选择文件」动作项）整体降级为纯文本。
+    injectMode || connectMode
       ? []
       : buildMentionTargets(
           buildComposerMentionInput({
@@ -375,8 +415,8 @@
    * 必须经 style 下发。
    */
   const botAccent = $derived(
-    // 任务直注没有「当前 Bot」可言：强调色 / @ 文字色都不取会话的。
-    !injectMode && chatSession.view?.conversation.bot
+    // 任务直注 / Connect IM 没有「当前 Bot」可言：强调色 / @ 文字色都不取会话的。
+    !injectMode && !connectMode && chatSession.view?.conversation.bot
       ? resolveAccentColor(
           chatSession.view.conversation.bot.accentColor,
           chatSession.view.conversation.bot.avatar,
@@ -407,10 +447,7 @@
     'file' | 'folder' | 'pick-file' | 'project' | 'member',
     readonly string[]
   > = {
-    file: [
-      'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z',
-      'M14 2v4a2 2 0 0 0 2 2h4',
-    ],
+    file: ['M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z', 'M14 2v4a2 2 0 0 0 2 2h4'],
     folder: [
       'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z',
     ],
@@ -554,6 +591,8 @@
    * 从多行塌回单行后 rAF 再测一次，让软换行能在收窄后立刻重新进入，无需等下一键。
    */
   function measureMultiline(): void {
+    // Connect IM 模式恒为两行布局（stacked=true），不做单行 / 多行测量。
+    if (connectMode) return;
     const host = editorHostEl;
     const pill = composerPillEl;
     if (host === null) return;
@@ -872,6 +911,8 @@
     // mentionTargets），必须 untrack——否则 effect 隐式依赖这些响应式值，
     // 它们一变就销毁重建编辑器（in-flight 的 clearContent 直接踩空）。
     const inInjectMode = untrack(() => injectMode);
+    // Connect IM 模式不注册 @ 提及 / 指令上限：输入就是纯消息正文。
+    const skipMention = untrack(() => injectMode || connectMode);
     const ed = untrack(
       () =>
         new Editor({
@@ -882,14 +923,12 @@
             composerUndoRedo,
             Markdown.configure({ markedOptions: { breaks: true, gfm: true } }),
             Placeholder.configure({ placeholder: () => placeholder }),
-            // 任务直注模式不注册 @ 提及：弹层与「选择文件」动作项都不出现，
-            // 输入 @ 就是普通文字（任务指令里没有可提及的对象）。
-            ...(inInjectMode
+            // 任务直注模式 / Connect IM 不注册 @ 提及：弹层与「选择文件」动作项都不出现，
+            // 输入 @ 就是普通文字（任务指令 / 真人消息里没有可提及的对象）。
+            ...(skipMention
               ? []
               : [
-                  composerMention
-                    .extend({ addNodeView: () => composerMentionNodeView })
-                    .configure({
+                  composerMention.extend({ addNodeView: () => composerMentionNodeView }).configure({
                     // 退格删除提及节点时保留触发符 @（扩展内建行为）：删除后的
                     // insertText('@') 事务会让 suggestion 插件立刻重开弹层（空查询
                     // = 全部候选），可直接继续选目标。一次 Backspace 仍删掉整个
@@ -1052,6 +1091,11 @@
                 hasText: !composerEmpty,
                 hasAttachments: pendingUploads.length > 0,
               });
+              // Connect IM：Enter 发送、Shift+Enter 换行；空内容时 Enter 不产生空行。
+              if (connectMode) {
+                if (action === 'send') void sendCurrent();
+                return action !== 'newline';
+              }
               if (action === 'none' || action === 'newline') return false;
               if (action === 'send') void sendCurrent();
               return true;
@@ -1087,14 +1131,14 @@
     );
     ed.on('update', () => {
       const synced = syncFromEditor(ed);
-      // 任务直注没有协作上下文：不报「正在输入」，也不同步共享草稿。
-      if (injectMode) return;
+      // 任务直注 / Connect IM 没有协作上下文：不报「正在输入」，也不同步共享草稿。
+      if (injectMode || connectMode) return;
       // 用户输入（含粘贴 / 拖入）立即转 typing；远端快照回填 / 发送清空不算。
       if (!applyingRemote && !clearingAfterSend) presence.noteTyping();
       if (!applyingRemote) noteSharedDraftChange(ed, synced);
     });
     ed.on('selectionUpdate', () => {
-      if (injectMode || applyingRemote || !ed.isFocused) return;
+      if (injectMode || connectMode || applyingRemote || !ed.isFocused) return;
       // 光标在输入框里移动也算「正在输入」的活动信号（3 分钟窗口随之顺延）。
       presence.noteTyping();
       // TipTap 先发 selectionUpdate、后发 update：同一事务里光标位移和文档
@@ -1102,7 +1146,7 @@
       // 能否上报——IME 组合期 / 本地未推送内容时，位置属于「未来的文档」，
       // 查看者拿它对照旧版本会把光标画到文末甚至下一行。
       queueMicrotask(() => {
-        if (injectMode || applyingRemote || ed.isDestroyed || !ed.isFocused) return;
+        if (injectMode || connectMode || applyingRemote || ed.isDestroyed || !ed.isFocused) return;
         if (
           !shouldReportRemoteSelection({
             owner: sharedDraft.state === 'owner',
@@ -1117,17 +1161,16 @@
       });
     });
     ed.on('focus', () => {
-      if (injectMode) return;
+      if (injectMode || connectMode) return;
       presence.noteTyping();
       if (sharedDraft.state === 'no-owner') void sharedDraft.claimIfFree();
     });
     ed.on('blur', () => {
-      if (injectMode) return;
+      if (injectMode || connectMode) return;
       presence.clearSelection();
       // 失焦后：输入框为空，或本端只是在看别人的镜像（没有本机 pending），
       // 都立刻回到「正在查看」；有本机内容的持有者保留 typing，交给 3 分钟窗口。
-      const mirrorOnly =
-        sharedDraft.state === 'reader' && !sharedDraft.hasPendingChanges;
+      const mirrorOnly = sharedDraft.state === 'reader' && !sharedDraft.hasPendingChanges;
       const empty = isComposerDocEmpty(ed.getJSON()) && pendingUploads.length === 0;
       if (empty || mirrorOnly) presence.noteViewing();
     });
@@ -1181,18 +1224,20 @@
   let activeDraftKey: string | null = null;
   /** 本 Composer 的共享草稿会话（事件订阅 / 定时器随组件挂载生命周期）。 */
   $effect(() => {
-    // 任务直注模式完全不进协作：不订阅远端草稿事件，也不上报在线。
-    if (injectMode) return;
+    // 任务直注 / Connect IM 模式完全不进协作：不订阅远端草稿事件，也不上报在线。
+    if (injectMode || connectMode) return;
     sharedDraft.start();
     return () => sharedDraft.stop();
   });
   /** 组件卸载时清掉本输入框的在线状态 / 释放草稿租约（切换视图 / 关闭看板对话）。 */
   $effect(() => () => {
-    if (injectMode) return;
+    if (injectMode || connectMode) return;
     presence.leave(presenceSource);
     sharedDraft.leave(presenceSource);
   });
   $effect(() => {
+    // Connect IM 模式不复用对话草稿管道：不碰 composerDrafts / presence / sharedDraft。
+    if (connectMode) return;
     // 草稿键：对话按会话 id，任务直注用 `task:<id>`（同库不同键，互不串台）。
     // T7 融合视图：草稿键保持会话 id（shared-draft 的 RPC 需要真实 id；
     // composerDrafts 的协作身份 / 附件 RPC 经 setRpcSource 按来源路由）。
@@ -1280,6 +1325,7 @@
 
   /** 服务端草稿被应用时切换编辑器内容（初载 / 读端镜像 / 发送后清空）。 */
   $effect(() => {
+    if (connectMode) return;
     const revision = sharedDraft.revision;
     const ed = editor;
     // 组合结束计数只作依赖：IME 组合中被挡下的快照靠它重跑一次。
@@ -1411,6 +1457,7 @@
   $effect(() => {
     const insertion = chatSession.composerInsertion;
     const ed = editor;
+    if (connectMode) return;
     if (injectMode || insertion === null) return;
     if (ed === null) {
       if (insertion.at === 'cursor') {
@@ -1470,7 +1517,90 @@
    * 编排见 composer-send.ts：等上传落定后重新判空；附件 chip 发送成功才摘，
    * 失败则回填文本（chip 本就没动）；整个过程由 sendGuard 防重入。
    */
+  // --- Connect IM 模式（connect 适配器）：文本 / 附件发送走宿主回调 -----------
+
+  /** Connect 文本发送在途（防重入）。 */
+  let connectSending = $state(false);
+  /** Connect 附件发送在途（+ 键 / 粘贴 / 拖入）。 */
+  let connectAttaching = $state(false);
+
+  /** Connect 发送失败回填：把发送前清掉的内容放回编辑器。 */
+  function restoreConnectContent(ed: Editor, doc: JSONContent): void {
+    if (editor !== ed || ed.isDestroyed) return;
+    if (ed.isEmpty) {
+      replaceComposerContent(ed, doc);
+    } else if (doc.content !== undefined && doc.content.length > 0) {
+      insertComposerContentQuietly(ed, doc.content);
+    }
+    syncFromEditor(ed);
+  }
+
+  /**
+   * Connect IM 文本发送：取编辑器纯文本（真人聊天是纯文本，不做 markdown 转换）；
+   * 内容进 await 前捕获并同步清空，失败回填并 toast 错误信息。
+   */
+  async function sendConnectText(): Promise<void> {
+    const ed = editor;
+    const adapter = connect;
+    if (ed === null || adapter === undefined || adapter === null || connectSending) return;
+    const text = ed.getText({ blockSeparator: '\n' });
+    if (text.trim().length === 0) return;
+    const docSnapshot = ed.getJSON();
+    clearingAfterSend = true;
+    try {
+      clearComposerContent(ed);
+    } finally {
+      clearingAfterSend = false;
+    }
+    connectSending = true;
+    try {
+      await adapter.sendText(text);
+    } catch (error) {
+      restoreConnectContent(ed, docSnapshot);
+      toast.error(
+        error instanceof Error && error.message ? error.message : t('common.actionFailed'),
+      );
+    } finally {
+      connectSending = false;
+    }
+  }
+
+  /**
+   * Connect IM 附件发送（+ 键 / 粘贴 / 拖入）：输入框当前文本作为图片 / 视频说明
+   * （caption），发出成功后清空；与 Connect 原附件发送一致。
+   */
+  async function sendConnectFiles(files: File[]): Promise<void> {
+    const adapter = connect;
+    const ed = editor;
+    if (adapter === undefined || adapter === null || files.length === 0) return;
+    if (connectAttaching) return;
+    const caption = ed === null || ed.isDestroyed ? '' : ed.getText({ blockSeparator: '\n' });
+    connectAttaching = true;
+    try {
+      let sentAny = false;
+      for (const [index, file] of files.entries()) {
+        await adapter.sendAttachment(file, index === 0 ? caption : '');
+        sentAny = true;
+      }
+      if (sentAny && caption.trim() !== '' && ed !== null && !ed.isDestroyed) {
+        clearingAfterSend = true;
+        try {
+          clearComposerContent(ed);
+        } finally {
+          clearingAfterSend = false;
+        }
+      }
+    } catch (error) {
+      toast.error(
+        error instanceof Error && error.message ? error.message : t('common.actionFailed'),
+      );
+    } finally {
+      connectAttaching = false;
+    }
+  }
+
   async function sendCurrent(): Promise<void> {
+    if (connectMode) return sendConnectText();
     if (injectMode) return sendInjected();
     const ed = editor;
     const conversationId = chatSession.view?.conversation.id;
@@ -1893,6 +2023,10 @@
    * 中途失效的兜底）。
    */
   function requestAsrSetup(): void {
+    if (connectMode) {
+      connect?.onAsrUnavailable();
+      return;
+    }
     if (injectMode) {
       toast.error(t('task.run.injectVoiceUnavailable'));
       return;
@@ -1987,7 +2121,7 @@
    * 归属会话那个实例，否则隐藏实例会抢先把录音写进自己的会话。
    */
   const voiceModeOwned = $derived(
-    !injectMode && voiceMode.owns(chatSession.view?.conversation.id ?? null),
+    !injectMode && !connectMode && voiceMode.owns(chatSession.view?.conversation.id ?? null),
   );
 
   /**
@@ -2330,11 +2464,7 @@
     const view = chatSession.view;
     if (view === null) return;
     const source = chatSession.source;
-    const messages = applyMessageSpeechVisibility(
-      source,
-      view.conversation.id,
-      view.messages,
-    );
+    const messages = applyMessageSpeechVisibility(source, view.conversation.id, view.messages);
     if (!voiceMode.active || !voiceModeOwned) return;
     const { entries, lastSeq } = collectAnnounceEntries(messages, voiceAnnounceSinceSeq, {
       conversationId: view.conversation.id,
@@ -2534,6 +2664,11 @@
 
   /** 注入坞点 +：预检（纯函数在 composer-inject.ts）决定弹文件框还是配置卡。 */
   function pickFiles(): void {
+    // Connect IM：附件直接走 connectIm.sendAttachment（发出即一条消息），不走对话附件上传管道。
+    if (connectMode) {
+      if (canAttachFiles) fileInputEl?.click();
+      return;
+    }
     if (!canAttachFiles) return;
     const action = injectAttachAction({
       injectMode,
@@ -2574,6 +2709,10 @@
   }
 
   function uploadFiles(files: FileList | File[]): void {
+    if (connectMode) {
+      void sendConnectFiles(Array.from(files));
+      return;
+    }
     // D115 附件直注：粘贴 / 拖入同样上传到任务所在会话（归属会话由 composerDrafts
     // 记住）；会话上下文缺失时保持「不收附件」的兜底。
     if (injectMode) {
@@ -2593,6 +2732,8 @@
    * 体积上限时返回 false，由调用方回退到单文本节点插入，避免丢内容。
    */
   function attachPastedText(text: string): boolean {
+    // Connect IM：大段文本按普通文本节点插入（不转 .md 附件）。
+    if (connectMode) return false;
     const file = createPastedMarkdownFile(text);
     if (file === null) return false;
     if (file.size > MAX_UPLOAD_BYTES) {
@@ -2642,11 +2783,21 @@
     const index = items.findIndex((item) => item.id === upload.key);
     mediaViewer.show(items, Math.max(0, index));
   }
+
+  /** 在输入框光标处插入纯文本（Connect IM 表情面板经组件实例调用；不触发发送）。 */
+  export function insertText(text: string): void {
+    const ed = editor;
+    if (ed === null || ed.isDestroyed || text.length === 0) return;
+    ed.chain().focus().insertContent({ type: 'text', text }).run();
+  }
 </script>
 
-<div class="{centered ? 'pt-3' : ''} px-4 pb-3" data-testid="composer">
+<div
+  class="{centered ? 'pt-3' : ''} {connectMode ? 'px-0 pb-0' : 'px-4 pb-3'}"
+  data-testid="composer"
+>
   {#if readOnly}
-    <div class="mx-auto w-full chat-column-width">
+    <div class="chat-column-width mx-auto w-full">
       <div
         class="rounded-3xl border border-dashed bg-muted/40 px-3 py-3 text-center text-sm text-muted-foreground"
         data-testid="composer-readonly"
@@ -2655,7 +2806,7 @@
       </div>
     </div>
   {:else}
-    <div class="mx-auto w-full chat-column-width">
+    <div class="chat-column-width mx-auto w-full">
       {#if !oneOnOneDm && otherClients.length > 0}
         <ComposerPresenceList entries={otherClients} source={chatSession.source} />
       {/if}
@@ -2810,18 +2961,14 @@
                   : 'opacity-50'}"
                 onclick={pickFiles}
                 disabled={readOnly || (injectMode ? !canInjectAttach : false)}
-                aria-disabled={
-                  readOnly || (injectMode ? !canInjectAttach : false)
-                    ? undefined
-                    : !canAttachFiles
-                }
-                title={
-                  !canAttachFiles
-                    ? t('settings.desktopOnly')
-                    : injectMode && !canInjectAttach
-                      ? t('task.run.injectAttachUnsupported')
-                      : t('composer.attach')
-                }
+                aria-disabled={readOnly || (injectMode ? !canInjectAttach : false)
+                  ? undefined
+                  : !canAttachFiles}
+                title={!canAttachFiles
+                  ? t('settings.desktopOnly')
+                  : injectMode && !canInjectAttach
+                    ? t('task.run.injectAttachUnsupported')
+                    : t('composer.attach')}
                 aria-label={t('composer.attach')}
                 data-testid="composer-attach"
               >
@@ -2890,62 +3037,123 @@
                 {#if stacked}
                   <div class="flex items-center gap-1">
                     {@render attachButton()}
+                    {#if connectMode}{@render leadingTools?.()}{/if}
                   </div>
                 {/if}
                 <div class="flex items-center gap-1">
-                  <!-- 语音对话入口：蓝色发送键（空输入时是同色的语音键）左侧。 -->
-                  {@render voiceModeEntry()}
-                  {#if recording !== null || voiceBusy}
-                    <!-- 录音胶囊（点击式录音，参考 Grok）：点击停止并转写填入输入框；
-                       Esc 取消。识别中（voiceBusy）原位显示加载态。 -->
-                    <button
-                      type="button"
-                      class="flex h-8 shrink-0 {voiceBusy
-                        ? 'cursor-default'
-                        : 'cursor-pointer'} items-center gap-2 rounded-full bg-foreground/10 pr-3 pl-2.5"
-                      onclick={() => void finishRecording(true)}
-                      disabled={voiceBusy}
-                      aria-label={t('composer.recordingStop')}
-                      data-testid="composer-recording"
-                    >
-                      {#if voiceBusy}
-                        <Loader2 class="size-3.5 animate-spin text-foreground" aria-hidden="true" />
-                      {:else}
-                        <span class="size-2.5 rounded-[3px] bg-foreground" aria-hidden="true"
-                        ></span>
-                      {/if}
-                      <span class="text-xs text-foreground tabular-nums">
-                        {formatRecordingDuration(recordingElapsed)}
-                      </span>
-                      <span class="flex items-center gap-0.5" aria-hidden="true">
-                        {#each [0, 1, 2, 3] as dot (dot)}
-                          <span
-                            class="voice-dot size-1 rounded-full bg-foreground/70"
-                            style="animation-delay: {dot * 0.18}s"
+                  {#if connectMode}
+                    <!-- Connect IM：右侧 = 语音输入（点击式录音，录音中原位变胶囊）+ 发送。 -->
+                    {#if recording !== null || voiceBusy}
+                      <button
+                        type="button"
+                        class="flex h-8 shrink-0 {voiceBusy
+                          ? 'cursor-default'
+                          : 'cursor-pointer'} items-center gap-2 rounded-full bg-foreground/10 pr-3 pl-2.5"
+                        onclick={() => void finishRecording(true)}
+                        disabled={voiceBusy}
+                        aria-label={t('composer.recordingStop')}
+                        data-testid="connect-im-voice-recording"
+                      >
+                        {#if voiceBusy}
+                          <Loader2
+                            class="size-3.5 animate-spin text-foreground"
+                            aria-hidden="true"
+                          />
+                        {:else}
+                          <span class="size-2.5 rounded-[3px] bg-foreground" aria-hidden="true"
                           ></span>
-                        {/each}
-                      </span>
-                    </button>
-                  {:else if rightAction === 'voice'}
-                    <!-- 语音键：点击开始录音（录音中原位变胶囊）；有内容时
-                       此位让给发送键。语音对话模式的入口在右侧发送键左边（Speech 键）。 -->
+                        {/if}
+                        <span class="text-xs text-foreground tabular-nums">
+                          {formatRecordingDuration(recordingElapsed)}
+                        </span>
+                      </button>
+                    {:else}
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        class="size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground"
+                        onclick={() => void startRecording()}
+                        disabled={readOnly || voiceBusy}
+                        aria-label={t('composer.voiceStart')}
+                        title={t('composer.voiceStart')}
+                        data-testid="connect-im-voice-input-button"
+                      >
+                        <Mic class="size-4" aria-hidden="true" />
+                      </Button>
+                    {/if}
                     <button
                       type="button"
-                      class="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-opacity hover:opacity-90 {botAccentPaint
-                        ? ''
-                        : 'bg-foreground text-background'}"
-                      style:background={botAccentPaint?.background}
-                      style:color={botAccentPaint?.color}
-                      onclick={() => void startRecording()}
-                      disabled={readOnly}
-                      aria-label={t('composer.voiceStart')}
-                      data-testid="composer-voice-start"
+                      class={cn(buttonVariants({ size: 'icon' }), 'shrink-0 rounded-full')}
+                      onclick={onSendClick}
+                      disabled={readOnly || !hasContent || connectSending || connectAttaching}
+                      data-testid="connect-im-send"
+                      aria-label={t('connectIm.send')}
+                      title={t('connectIm.send')}
                     >
-                      <AudioLines class="size-4" />
+                      {#if connectSending || connectAttaching}
+                        <Loader2 class="size-4 animate-spin" aria-hidden="true" />
+                      {:else}
+                        <ArrowUp class="size-4" />
+                      {/if}
                     </button>
-                  {/if}
-                  {#if hasContent || rightAction === 'send'}
-                    {@render sendButton()}
+                  {:else}
+                    <!-- 语音对话入口：蓝色发送键（空输入时是同色的语音键）左侧。 -->
+                    {@render voiceModeEntry()}
+                    {#if recording !== null || voiceBusy}
+                      <!-- 录音胶囊（点击式录音，参考 Grok）：点击停止并转写填入输入框；
+                       Esc 取消。识别中（voiceBusy）原位显示加载态。 -->
+                      <button
+                        type="button"
+                        class="flex h-8 shrink-0 {voiceBusy
+                          ? 'cursor-default'
+                          : 'cursor-pointer'} items-center gap-2 rounded-full bg-foreground/10 pr-3 pl-2.5"
+                        onclick={() => void finishRecording(true)}
+                        disabled={voiceBusy}
+                        aria-label={t('composer.recordingStop')}
+                        data-testid="composer-recording"
+                      >
+                        {#if voiceBusy}
+                          <Loader2
+                            class="size-3.5 animate-spin text-foreground"
+                            aria-hidden="true"
+                          />
+                        {:else}
+                          <span class="size-2.5 rounded-[3px] bg-foreground" aria-hidden="true"
+                          ></span>
+                        {/if}
+                        <span class="text-xs text-foreground tabular-nums">
+                          {formatRecordingDuration(recordingElapsed)}
+                        </span>
+                        <span class="flex items-center gap-0.5" aria-hidden="true">
+                          {#each [0, 1, 2, 3] as dot (dot)}
+                            <span
+                              class="voice-dot size-1 rounded-full bg-foreground/70"
+                              style="animation-delay: {dot * 0.18}s"
+                            ></span>
+                          {/each}
+                        </span>
+                      </button>
+                    {:else if rightAction === 'voice'}
+                      <!-- 语音键：点击开始录音（录音中原位变胶囊）；有内容时
+                       此位让给发送键。语音对话模式的入口在右侧发送键左边（Speech 键）。 -->
+                      <button
+                        type="button"
+                        class="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-opacity hover:opacity-90 {botAccentPaint
+                          ? ''
+                          : 'bg-foreground text-background'}"
+                        style:background={botAccentPaint?.background}
+                        style:color={botAccentPaint?.color}
+                        onclick={() => void startRecording()}
+                        disabled={readOnly}
+                        aria-label={t('composer.voiceStart')}
+                        data-testid="composer-voice-start"
+                      >
+                        <AudioLines class="size-4" />
+                      </button>
+                    {/if}
+                    {#if hasContent || rightAction === 'send'}
+                      {@render sendButton()}
+                    {/if}
                   {/if}
                 </div>
               </div>

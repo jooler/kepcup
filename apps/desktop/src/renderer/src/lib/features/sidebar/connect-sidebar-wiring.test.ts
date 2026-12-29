@@ -44,6 +44,14 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
     expect(connectState).not.toContain('dispose(): void');
   });
 
+  it('真人会话在桌面端始终进左栏（不再受开发环境开关限制）；自我会话条目显示自己的用户名、不渲染占位头像与类型图标', () => {
+    expect(sidebar).not.toContain('connectEntryVisible');
+    expect(sidebar).toContain("const connectImVisible = $derived(ENDPOINT_KIND === 'desktop');");
+    expect(sidebar).toContain('connectIm.account?.displayName ?? null');
+    expect(sidebar).toContain("view.conversationType === 'self'");
+    expect(sidebar).toContain('data-connect-self');
+  });
+
   it('类型标记文案中英文齐全', () => {
     for (const key of [
       'sidebar.connectKindHuman',

@@ -157,6 +157,54 @@ describe('Connect 左栏视图', () => {
     expect(views.some((v) => v.conversationId === 'c_missing')).toBe(false);
   });
 
+  test('自我会话（type=self）左栏条目直接显示自己的用户名，而不是「我自己」占位标题', () => {
+    const state = stateWithConnect([]);
+    const selfConvo = convo('c_self', { type: 'self', title: '', lastMessageAt: 9_000 });
+    const selfMembers = {
+      c_self: [{ ...member('c_self', 'u_self'), displayName: '彭飞' }],
+    };
+    const views = buildConnectSidebarViews(state, [selfConvo], {}, selfMembers, 'u_self');
+    expect(views).toHaveLength(1);
+    expect(views[0]).toMatchObject({
+      conversationId: 'c_self',
+      conversationType: 'self',
+      title: '彭飞',
+      itemKind: 'human',
+    });
+    // 成员表缺显示名时回落到当前账号显示名。
+    const noMemberViews = buildConnectSidebarViews(state, [selfConvo], {}, {}, 'u_self', '账号名');
+    expect(noMemberViews[0]?.title).toBe('账号名');
+  });
+
+  test('头像回填：单聊取对端成员 avatarUrl，群聊取会话 avatarUrl，自我会话不带头像', () => {
+    const state = stateWithConnect([]);
+    const convos = [
+      convo('c_dm', { type: 'direct' }),
+      convo('c_grp', {
+        type: 'group',
+        title: '家庭群',
+        avatarUrl: 'https://example.com/group.png',
+      }),
+      convo('c_me', { type: 'self' }),
+    ];
+    const memberMap = {
+      c_dm: [
+        { ...member('c_dm', 'u_me'), avatarUrl: 'https://example.com/me.png' },
+        { ...member('c_dm', 'u_peer'), avatarUrl: 'https://example.com/peer.png' },
+      ],
+      c_grp: [{ ...member('c_grp', 'u_me'), avatarUrl: 'https://example.com/me.png' }],
+      c_me: [{ ...member('c_me', 'u_me'), displayName: '彭飞' }],
+    };
+    const views = buildConnectSidebarViews(state, convos, {}, memberMap, 'u_me', '彭飞');
+    expect(views.find((v) => v.conversationId === 'c_dm')?.avatarUrl).toBe(
+      'https://example.com/peer.png',
+    );
+    expect(views.find((v) => v.conversationId === 'c_grp')?.avatarUrl).toBe(
+      'https://example.com/group.png',
+    );
+    expect(views.find((v) => v.conversationId === 'c_me')?.avatarUrl).toBeNull();
+  });
+
   test('sync 载荷按会话 id 排序、文本截断', () => {
     const state = stateWithConnect([]);
     const longTitle = '长'.repeat(600);

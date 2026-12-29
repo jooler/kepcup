@@ -1,35 +1,30 @@
 <script lang="ts">
-  import {
-    AudioLines,
-    Loader2,
-    Mic,
-    Paperclip,
-    SendHorizontal,
-    Settings2,
-    Smile,
-    WifiOff,
-  } from '@lucide/svelte';
-  import { onDestroy, tick } from 'svelte';
+  import { AudioLines, Loader2, Settings2, Smile, WifiOff } from '@lucide/svelte';
+  import { onDestroy, type Snippet } from 'svelte';
   import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
-  import { core } from '$lib/rpc/client.svelte';
-  import { settingsStore } from '$lib/stores/settings.svelte';
   import { sensors } from '$lib/sensors/sensors.svelte';
   import { SensorDisabledError } from '$lib/sensors/types';
   import { connectIm } from './connect-im.svelte';
   import ConnectGroupPanel from './ConnectGroupPanel.svelte';
   import ConnectMessageItem from './ConnectMessageItem.svelte';
   import { conversationTitle } from './connect-im-format';
-  import { BASIC_EMOJIS, MAX_VOICE_BYTES, insertTextAtCursor } from './connect-im-media';
+  import { BASIC_EMOJIS, MAX_VOICE_BYTES } from './connect-im-media';
   import {
     MAX_RECORDING_MS,
     MIN_RECORDING_MS,
     formatRecordingDuration,
     startVoiceRecording,
     type ActiveRecording,
-    type VoiceRecording,
   } from '../chats/voice-recorder';
+  // 输入区直接复用数字员工对话的 Composer（connect 模式：默认两行布局，上输入、
+  // 下按钮行；右侧语音输入 + 发送，左侧附件键 + 本组件经 leadingTools 传入的表情 /
+  // 发语音键）。不再另写一套输入框。
+  import Composer from '../chats/Composer.svelte';
+  import type { ConnectComposerAdapter } from '../chats/composer-connect';
+
+  let { headerActions }: { headerActions?: Snippet } = $props();
 
   const conversation = $derived(connectIm.activeConversation);
   const members = $derived(
@@ -38,7 +33,14 @@
       : (connectIm.membersByConversation[conversation.conversationId] ?? []),
   );
   const title = $derived(
-    conversation === null ? '' : conversationTitle(conversation, members, connectIm.selfUserId),
+    conversation === null
+      ? ''
+      : conversationTitle(
+          conversation,
+          members,
+          connectIm.selfUserId,
+          connectIm.account?.displayName ?? null,
+        ),
   );
   const showSender = $derived(
     conversation !== null && (conversation.type === 'group' || conversation.type === 'official'),
@@ -58,17 +60,33 @@
       !connectIm.groupManagementAvailable,
   );
 
-  let draft = $state('');
+  /** Connect 输入坞适配器：发文本 / 附件走 connectIm；ASR 未配置时按 Connect 口径 toast。 */
+  const composerAdapter = $derived.by<ConnectComposerAdapter | null>(() => {
+    if (conversation === null) return null;
+    return {
+      conversationId: conversation.conversationId,
+      sendText: async (text) => {
+        await connectIm.sendText(text);
+      },
+      sendAttachment: async (file, caption) => {
+        await connectIm.sendAttachment(file, caption);
+      },
+      onAsrUnavailable: () => {
+        toast.error(t('connectIm.asrNotConfigured'));
+      },
+    };
+  });
+
   let listEl = $state<HTMLElement | null>(null);
-  let fileInput = $state<HTMLInputElement | null>(null);
-  let composerEl = $state<HTMLTextAreaElement | null>(null);
+  let composer = $state<Composer | null>(null);
   let lastScrollKey = '';
 
   let emojiOpen = $state(false);
   let groupPanelOpen = $state(false);
 
-  type RecordingMode = 'input' | 'message';
-  let recordingMode = $state<RecordingMode | null>(null);
+  // 发语音（语音消息）：录音 → connectIm.sendVoice(WAV 附件 + durationMs)。
+  // 语音输入（转文字填输入框）由 Composer 的语音键承担，不在这里重复。
+  let recording = $state(false);
   let recordingElapsed = $state(0);
   let recordingBusy = $state(false);
   let activeRecording: ActiveRecording | null = null;
@@ -92,13 +110,14 @@
     }
   });
 
-  // 切换会话时取消进行中的录音、关闭群管理面板，避免把操作带到别的会话。
+  // 切换会话时取消进行中的录音、关闭群管理面板与表情面板，避免把操作带到别的会话。
   $effect(() => {
     const id = connectIm.selectedConversationId;
     if (id !== lastConversationId) {
       lastConversationId = id;
       groupPanelOpen = false;
-      if (recordingMode !== null) cancelRecording();
+      emojiOpen = false;
+      if (recording) cancelRecording();
     }
   });
 
@@ -124,7 +143,7 @@
   function resetRecordingState(): void {
     clearRecordingTimers();
     activeRecording = null;
-    recordingMode = null;
+    recording = false;
     recordingElapsed = 0;
   }
 
@@ -136,13 +155,9 @@
     if (active !== null) active.cancel();
   }
 
-  async function startRecording(mode: RecordingMode): Promise<void> {
-    if (recordingMode !== null || recordingBusy) return;
+  async function startVoiceMessage(): Promise<void> {
+    if (recording || recordingBusy) return;
     if (connectIm.selectedConversationId === null) return;
-    if (mode === 'input' && !settingsStore.isCapabilityReady('asr')) {
-      toast.error(t('connectIm.asrNotConfigured'));
-      return;
-    }
     if (!sensors.state.microphone.enabled) {
       toast.error(t('connectIm.micDisabled'));
       return;
@@ -185,115 +200,25 @@
       return;
     }
     activeRecording = acquired;
-    recordingMode = mode;
+    recording = true;
     recordingStartedAt = Date.now();
     recordingElapsed = 0;
     recordingTimer = setInterval(() => {
       recordingElapsed = Date.now() - recordingStartedAt;
     }, 100);
     recordingAutoStop = setTimeout(() => {
-      if (recordingMode === 'message') void finishVoiceMessage();
-      else if (recordingMode === 'input') void finishVoiceInput();
+      if (recording) void finishVoiceMessage();
     }, MAX_RECORDING_MS);
   }
 
-  function insertIntoDraft(text: string): void {
-    const el = composerEl;
-    const start = el !== null ? el.selectionStart : draft.length;
-    const end = el !== null ? el.selectionEnd : draft.length;
-    const result = insertTextAtCursor(draft, start, end, text);
-    draft = result.text;
-    void tick().then(() => {
-      if (composerEl !== null) {
-        composerEl.focus();
-        composerEl.setSelectionRange(result.caret, result.caret);
-      }
-    });
-  }
-
-  async function sendText(): Promise<void> {
-    const text = draft;
-    if (text.trim() === '' || connectIm.selectedConversationId === null) return;
-    draft = '';
-    emojiOpen = false;
-    try {
-      await connectIm.sendText(text);
-    } catch (error) {
-      draft = text;
-      toast.error(error instanceof Error ? error.message : t('connectIm.sendFailed'));
-    }
-  }
-
-  function onComposerKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
-    event.preventDefault();
-    void sendText();
-  }
-
-  function pickAttachment(): void {
-    fileInput?.click();
-  }
-
-  async function onFilePicked(event: Event): Promise<void> {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    input.value = '';
-    if (file === undefined) return;
-    const caption = draft;
-    try {
-      await connectIm.sendAttachment(file, caption);
-      if (caption.trim() !== '') draft = '';
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t('connectIm.sendFailed'));
-    }
-  }
-
-  async function finishVoiceInput(): Promise<void> {
-    if (recordingMode !== 'input' || recordingBusy) return;
-    const active = activeRecording;
-    resetRecordingState();
-    if (active === null) return;
-    recordingBusy = true;
-    try {
-      const rec: VoiceRecording = await active.stop();
-      if (rec.durationMs < MIN_RECORDING_MS) {
-        toast.error(t('connectIm.recordingTooShort'));
-        return;
-      }
-      const result = (await core.call('media.transcribeSpeech', {
-        audioBase64: rec.base64,
-        audioMime: 'audio/wav',
-      })) as { text: string };
-      const transcript = (result.text ?? '').trim();
-      if (transcript === '') {
-        toast.error(t('connectIm.voiceNoSpeech'));
-        return;
-      }
-      insertIntoDraft(transcript);
-    } catch (error) {
-      const code = (error as { code?: string } | null)?.code;
-      if (code === 'CAPABILITY_NOT_CONFIGURED' || code === 'PROVIDER_AUTH_FAILED') {
-        toast.error(t('connectIm.asrNotConfigured'));
-      } else {
-        toast.error(
-          t('connectIm.voiceInputFailed', {
-            message: error instanceof Error ? error.message : String(error),
-          }),
-        );
-      }
-    } finally {
-      recordingBusy = false;
-    }
-  }
-
   async function finishVoiceMessage(): Promise<void> {
-    if (recordingMode !== 'message' || recordingBusy) return;
+    if (!recording || recordingBusy) return;
     const active = activeRecording;
     resetRecordingState();
     if (active === null) return;
     recordingBusy = true;
     try {
-      const rec: VoiceRecording = await active.stop();
+      const rec = await active.stop();
       if (rec.durationMs < MIN_RECORDING_MS) {
         toast.error(t('connectIm.recordingTooShort'));
         return;
@@ -323,6 +248,10 @@
     }
   }
 
+  function insertEmoji(emoji: string): void {
+    composer?.insertText(emoji);
+  }
+
   onDestroy(() => {
     recordingSession += 1;
     const active = activeRecording;
@@ -341,20 +270,15 @@
   class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
   data-testid="connect-im-chat"
 >
-  {#if conversation === null}
-    <div
-      class="flex flex-1 items-center justify-center text-sm text-muted-foreground"
-      data-testid="connect-im-empty-chat"
-    >
-      {t('connectIm.conversationsEmpty')}
-    </div>
-  {:else}
-    <header
-      class="flex h-12 shrink-0 items-center justify-between gap-3 border-b px-4"
-      data-testid="connect-im-chat-header"
-    >
-      <div class="flex min-w-0 items-center gap-2">
-        <h2 class="truncate text-sm font-medium" data-testid="connect-im-chat-title">{title}</h2>
+  <header
+    class="flex h-12 shrink-0 items-center justify-between gap-3 border-b px-4"
+    data-testid="connect-im-chat-header"
+  >
+    <div class="flex min-w-0 items-center gap-2">
+      <h2 class="truncate text-sm font-medium" data-testid="connect-im-chat-title">
+        {conversation === null ? t('connectIm.title') : title}
+      </h2>
+      {#if conversation !== null}
         {#if conversation.type === 'group' && activeMemberCount > 0}
           <span class="shrink-0 text-xs text-muted-foreground">
             {t('connectIm.membersCount', { count: activeMemberCount })}
@@ -365,29 +289,31 @@
             >{t('connectIm.system.conversationDissolved')}</span
           >
         {/if}
-      </div>
-      <div class="flex shrink-0 items-center gap-1.5">
-        {#if canManageGroup}
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label={t('connectIm.groupManage')}
-            title={t('connectIm.groupManage')}
-            aria-expanded={groupPanelOpen}
-            onclick={toggleGroupPanel}
-            data-testid="connect-im-group-manage-button"
-          >
-            <Settings2 class="size-4" aria-hidden="true" />
-          </Button>
-        {:else if groupManagementUnavailable}
-          <span
-            class="max-w-56 truncate text-[11px] text-muted-foreground"
-            title={t('connectIm.groupManageUnavailableRestart')}
-            data-testid="connect-im-group-manage-unavailable"
-          >
-            {t('connectIm.groupManageUnavailableRestart')}
-          </span>
-        {/if}
+      {/if}
+    </div>
+    <div class="flex shrink-0 items-center gap-1">
+      {#if canManageGroup}
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          aria-label={t('connectIm.groupManage')}
+          title={t('connectIm.groupManage')}
+          aria-expanded={groupPanelOpen}
+          onclick={toggleGroupPanel}
+          data-testid="connect-im-group-manage-button"
+        >
+          <Settings2 class="size-4" aria-hidden="true" />
+        </Button>
+      {:else if groupManagementUnavailable}
+        <span
+          class="max-w-56 truncate text-[11px] text-muted-foreground"
+          title={t('connectIm.groupManageUnavailableRestart')}
+          data-testid="connect-im-group-manage-unavailable"
+        >
+          {t('connectIm.groupManageUnavailableRestart')}
+        </span>
+      {/if}
+      {#if conversation !== null}
         <span
           class={[
             'shrink-0 rounded-full border px-2 py-0.5 text-[11px]',
@@ -400,9 +326,19 @@
         >
           {realtimeLabel}
         </span>
-      </div>
-    </header>
+      {/if}
+      {@render headerActions?.()}
+    </div>
+  </header>
 
+  {#if conversation === null}
+    <div
+      class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
+      data-testid="connect-im-empty-chat"
+    >
+      <p class="text-sm text-muted-foreground">{t('connectIm.emptyChatHint')}</p>
+    </div>
+  {:else}
     {#if !connectIm.online}
       <div
         class="flex shrink-0 items-center gap-1.5 border-b border-amber-500/20 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-700 dark:text-amber-300"
@@ -469,7 +405,7 @@
       {/if}
     </div>
 
-    <footer class="relative shrink-0 border-t p-3">
+    <footer class="relative shrink-0 border-t px-3 py-2" data-testid="connect-im-composer">
       {#if emojiOpen}
         <div
           class="absolute bottom-full left-3 z-30 mb-2 grid w-64 grid-cols-6 gap-1 rounded-lg border bg-popover p-2 shadow-lg"
@@ -481,7 +417,7 @@
             <button
               type="button"
               class="flex size-8 cursor-pointer items-center justify-center rounded text-lg hover:bg-muted"
-              onclick={() => insertIntoDraft(emoji)}
+              onclick={() => insertEmoji(emoji)}
               data-testid="connect-im-emoji-item"
             >
               {emoji}
@@ -490,19 +426,15 @@
         </div>
       {/if}
 
-      {#if recordingMode !== null}
+      {#if recording}
         <div
           class="mb-2 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-1.5 text-xs"
           data-testid="connect-im-recording-bar"
-          data-mode={recordingMode}
+          data-mode="message"
         >
           <span class="size-2 shrink-0 animate-pulse rounded-full bg-destructive" aria-hidden="true"
           ></span>
-          <span class="min-w-0 flex-1 truncate">
-            {recordingMode === 'input'
-              ? t('connectIm.recordingInputLabel')
-              : t('connectIm.recordingVoiceLabel')}
-          </span>
+          <span class="min-w-0 flex-1 truncate">{t('connectIm.recordingVoiceLabel')}</span>
           <span
             class="shrink-0 text-muted-foreground tabular-nums"
             data-testid="connect-im-recording-elapsed"
@@ -522,135 +454,58 @@
             size="xs"
             variant="outline"
             disabled={recordingBusy}
-            onclick={() => {
-              if (recordingMode === 'input') void finishVoiceInput();
-              else void finishVoiceMessage();
-            }}
+            onclick={() => void finishVoiceMessage()}
             data-testid="connect-im-recording-stop"
           >
-            {recordingMode === 'input'
-              ? t('connectIm.recordingDone')
-              : t('connectIm.recordingSend')}
+            {t('connectIm.recordingSend')}
           </Button>
         </div>
       {/if}
 
-      <div class="flex items-end gap-2">
-        <input
-          type="file"
-          class="hidden"
-          bind:this={fileInput}
-          onchange={(event) => void onFilePicked(event)}
-          data-testid="connect-im-attach-input"
-          aria-label={t('connectIm.sendAttachment')}
-        />
-        <Button
-          size="icon"
-          variant="outline"
-          class="size-9 shrink-0"
-          disabled={connectIm.sendingAttachment || recordingMode !== null}
-          onclick={pickAttachment}
-          aria-label={t('connectIm.sendAttachment')}
-          title={t('connectIm.sendAttachment')}
-          data-testid="connect-im-attach-button"
-        >
-          {#if connectIm.sendingAttachment}
-            <Loader2 class="size-4 animate-spin" aria-hidden="true" />
-          {:else}
-            <Paperclip class="size-4" aria-hidden="true" />
-          {/if}
-        </Button>
-        <Button
-          size="icon"
-          variant="outline"
-          class="size-9 shrink-0"
-          disabled={recordingMode !== null}
-          onclick={() => (emojiOpen = !emojiOpen)}
-          aria-label={t('connectIm.emoji')}
-          title={t('connectIm.emoji')}
-          aria-expanded={emojiOpen}
-          data-testid="connect-im-emoji-button"
-        >
-          <Smile class="size-4" aria-hidden="true" />
-        </Button>
-        <Button
-          size="icon"
-          variant="outline"
-          class={[
-            'size-9 shrink-0',
-            recordingMode === 'input' ? 'border-destructive text-destructive' : '',
-          ]}
-          disabled={recordingBusy ||
-            connectIm.sendingVoice ||
-            (recordingMode !== null && recordingMode !== 'input')}
-          onclick={() => {
-            if (recordingMode === 'input') void finishVoiceInput();
-            else void startRecording('input');
-          }}
-          aria-label={recordingMode === 'input'
-            ? t('connectIm.voiceInputStop')
-            : t('connectIm.voiceInput')}
-          title={recordingMode === 'input'
-            ? t('connectIm.voiceInputStop')
-            : t('connectIm.voiceInput')}
-          data-testid="connect-im-voice-input-button"
-          data-active={recordingMode === 'input' ? 'true' : 'false'}
-        >
-          {#if connectIm.sendingVoice}
-            <Loader2 class="size-4 animate-spin" aria-hidden="true" />
-          {:else}
-            <Mic class="size-4" aria-hidden="true" />
-          {/if}
-        </Button>
-        <Button
-          size="icon"
-          variant="outline"
-          class={[
-            'size-9 shrink-0',
-            recordingMode === 'message' ? 'border-destructive text-destructive' : '',
-          ]}
-          disabled={recordingBusy ||
-            connectIm.sendingVoice ||
-            (recordingMode !== null && recordingMode !== 'message')}
-          onclick={() => {
-            if (recordingMode === 'message') void finishVoiceMessage();
-            else void startRecording('message');
-          }}
-          aria-label={recordingMode === 'message'
-            ? t('connectIm.sendVoiceStop')
-            : t('connectIm.sendVoice')}
-          title={recordingMode === 'message'
-            ? t('connectIm.sendVoiceStop')
-            : t('connectIm.sendVoice')}
-          data-testid="connect-im-voice-send-button"
-          data-active={recordingMode === 'message' ? 'true' : 'false'}
-        >
-          {#if connectIm.sendingVoice}
-            <Loader2 class="size-4 animate-spin" aria-hidden="true" />
-          {:else}
-            <AudioLines class="size-4" aria-hidden="true" />
-          {/if}
-        </Button>
-        <textarea
-          class="min-h-9 flex-1 resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:border-ring"
-          rows="1"
-          placeholder={t('connectIm.messagePlaceholder')}
-          bind:value={draft}
-          bind:this={composerEl}
-          onkeydown={onComposerKeydown}
-          data-testid="connect-im-composer"></textarea>
-        <Button
-          size="icon"
-          class="size-9 shrink-0"
-          disabled={draft.trim() === '' || connectIm.sendingVoice}
-          onclick={() => void sendText()}
-          aria-label={t('connectIm.send')}
-          title={t('connectIm.send')}
-          data-testid="connect-im-send"
-        >
-          <SendHorizontal class="size-4" aria-hidden="true" />
-        </Button>
-      </div>
+      <Composer
+        bind:this={composer}
+        connect={composerAdapter}
+        placeholderText={t('connectIm.messagePlaceholder')}
+      >
+        {#snippet leadingTools()}
+          <Button
+            variant="ghost"
+            size="icon"
+            class="size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground"
+            disabled={recording}
+            onclick={() => (emojiOpen = !emojiOpen)}
+            aria-label={t('connectIm.emoji')}
+            title={t('connectIm.emoji')}
+            aria-expanded={emojiOpen}
+            data-testid="connect-im-emoji-button"
+          >
+            <Smile class="size-4" aria-hidden="true" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            class={[
+              'size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground',
+              recording ? 'border-destructive text-destructive' : '',
+            ]}
+            disabled={recordingBusy || connectIm.sendingVoice}
+            onclick={() => {
+              if (recording) void finishVoiceMessage();
+              else void startVoiceMessage();
+            }}
+            aria-label={recording ? t('connectIm.sendVoiceStop') : t('connectIm.sendVoice')}
+            title={recording ? t('connectIm.sendVoiceStop') : t('connectIm.sendVoice')}
+            data-testid="connect-im-voice-send-button"
+            data-active={recording ? 'true' : 'false'}
+          >
+            {#if connectIm.sendingVoice}
+              <Loader2 class="size-4 animate-spin" aria-hidden="true" />
+            {:else}
+              <AudioLines class="size-4" aria-hidden="true" />
+            {/if}
+          </Button>
+        {/snippet}
+      </Composer>
     </footer>
 
     {#if groupPanelOpen && canManageGroup}

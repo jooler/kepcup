@@ -1,0 +1,234 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { ConversationRecord, ImUserSummary, MemberRecord } from '@kepcup/chat-store';
+import {
+  CONNECT_MEMBER_CAP,
+  CONNECT_USER_SEARCH_DEBOUNCE_MS,
+  ConnectUserSearchController,
+  matchConnectLocals,
+  mergeConnectUserHits,
+} from './connect-search';
+
+function convo(
+  conversationId: string,
+  overrides: Partial<ConversationRecord> = {},
+): ConversationRecord {
+  return {
+    conversationId,
+    type: 'direct',
+    title: '',
+    avatarUrl: null,
+    ownerUserId: null,
+    announcement: null,
+    status: 'active',
+    lastSeq: 1,
+    lastMessageAt: 1_000,
+    lastMessageId: null,
+    lastReadSeq: 0,
+    unreadCount: 0,
+    mutedUntil: null,
+    syncedSeq: 1,
+    createdAt: 1_000,
+    updatedAt: 1_000,
+    ...overrides,
+  };
+}
+
+function member(
+  conversationId: string,
+  userId: string,
+  displayName: string | null,
+  overrides: Partial<MemberRecord> = {},
+): MemberRecord {
+  return {
+    conversationId,
+    userId,
+    role: 'member',
+    status: 'active',
+    displayName,
+    avatarUrl: null,
+    lastReadSeq: 0,
+    joinedAt: 1_000,
+    ...overrides,
+  };
+}
+
+function user(userId: string, displayName: string, avatarUrl: string | null = null): ImUserSummary {
+  return { userId, displayName, avatarUrl };
+}
+
+describe('matchConnectLocals：真人成员 + 群聊名称', () => {
+  const conversations = [
+    convo('c_direct', { type: 'direct' }),
+    convo('c_group', { type: 'group', title: '家庭群' }),
+    convo('c_self', { type: 'self' }),
+    convo('c_other', { type: 'group', title: '工作群' }),
+  ];
+  const membersByConversation = {
+    c_direct: [member('c_direct', 'u_me', '彭飞'), member('c_direct', 'u_peer', '张三')],
+    c_group: [member('c_group', 'u_me', '彭飞'), member('c_group', 'u_peer', '张三')],
+    c_self: [member('c_self', 'u_me', '彭飞')],
+    c_other: [member('c_other', 'u_me', '彭飞'), member('c_other', 'u_other', '李四')],
+  };
+  const base = {
+    conversations,
+    membersByConversation,
+    selfUserId: 'u_me',
+    selfDisplayName: '彭飞',
+  };
+
+  test('成员命中：去重并按成员所在 1:1 会话回填 conversationId', () => {
+    const result = matchConnectLocals({ ...base, query: '张' });
+    expect(result.members).toEqual([
+      {
+        userId: 'u_peer',
+        displayName: '张三',
+        avatarUrl: null,
+        conversationId: 'c_direct',
+        isSelf: false,
+      },
+    ]);
+    expect(result.groups).toEqual([]);
+    // 大小写不敏感（拉丁字母）。
+    const lower = matchConnectLocals({ ...base, query: 'zhang' });
+    expect(lower.members).toEqual([]);
+  });
+
+  test('自己命中：isSelf=true、conversationId 指向自我会话；displayName 用自己名字', () => {
+    const result = matchConnectLocals({ ...base, query: '彭飞' });
+    expect(result.members).toEqual([
+      {
+        userId: 'u_me',
+        displayName: '彭飞',
+        avatarUrl: null,
+        conversationId: 'c_self',
+        isSelf: true,
+      },
+    ]);
+    expect(result.groups).toEqual([]);
+  });
+
+  test('群聊名称命中：只匹配群聊标题，忽略单聊 / 自我会话标题', () => {
+    const result = matchConnectLocals({ ...base, query: '家庭' });
+    expect(result.groups).toEqual([
+      { conversationId: 'c_group', title: '家庭群', avatarUrl: null },
+    ]);
+    expect(result.members).toEqual([]);
+    // 空查询不给结果。
+    expect(matchConnectLocals({ ...base, query: '   ' })).toEqual({ members: [], groups: [] });
+  });
+
+  test('成员表缺自己名字时回落到账号 displayName', () => {
+    const result = matchConnectLocals({
+      conversations: [convo('c_self', { type: 'self' })],
+      membersByConversation: {},
+      selfUserId: 'u_me',
+      selfDisplayName: '账号名',
+      query: '账号',
+    });
+    expect(result.members).toEqual([
+      {
+        userId: 'u_me',
+        displayName: '账号名',
+        avatarUrl: null,
+        conversationId: 'c_self',
+        isSelf: true,
+      },
+    ]);
+  });
+});
+
+describe('mergeConnectUserHits：本地 + 服务端结果合并', () => {
+  test('按 userId 去重、本地在前、封顶 CONNECT_MEMBER_CAP', () => {
+    const local = [
+      {
+        userId: 'u_peer',
+        displayName: '张三',
+        avatarUrl: null,
+        conversationId: 'c_direct',
+        isSelf: false,
+      },
+    ];
+    const remote = [
+      user('u_peer', '张三'),
+      ...Array.from({ length: 10 }, (_, index) => user(`u_r${index}`, `远程${index}`)),
+    ];
+    const merged = mergeConnectUserHits(local, remote);
+    expect(merged).toHaveLength(CONNECT_MEMBER_CAP);
+    expect(merged[0]).toMatchObject({ userId: 'u_peer', conversationId: 'c_direct' });
+    const ids = merged.map((item) => item.userId);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(merged.some((item) => item.conversationId === null && item.userId === 'u_r0')).toBe(
+      true,
+    );
+  });
+});
+
+describe('ConnectUserSearchController：远程用户搜索防抖与代次丢弃', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test('短于 2 字符不发请求并立即清空；≥2 字符防抖后发起', async () => {
+    const search = vi.fn(async () => [user('u_1', '张三')]);
+    const results: Array<{ query: string; users: ImUserSummary[] }> = [];
+    const pending: boolean[] = [];
+    const controller = new ConnectUserSearchController({
+      search,
+      onResult: (result) => results.push(result),
+      onPendingChange: (value) => pending.push(value),
+    });
+    controller.update('张');
+    expect(search).not.toHaveBeenCalled();
+    expect(results.at(-1)).toEqual({ query: '', users: [] });
+    // 初始即未在搜索：短查询不产生 pending 变化。
+    expect(pending).toEqual([]);
+
+    controller.update('张三');
+    expect(pending.at(-1)).toBe(true);
+    await vi.advanceTimersByTimeAsync(CONNECT_USER_SEARCH_DEBOUNCE_MS - 1);
+    expect(search).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(search).toHaveBeenCalledWith('张三');
+    expect(results.at(-1)).toEqual({ query: '张三', users: [user('u_1', '张三')] });
+    expect(pending.at(-1)).toBe(false);
+    controller.dispose();
+  });
+
+  test('慢响应晚到不覆盖新查询结果；请求失败按空结果收尾', async () => {
+    let resolveFirst: (users: ImUserSummary[]) => void = () => undefined;
+    const search = vi
+      .fn<(query: string) => Promise<ImUserSummary[]>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<ImUserSummary[]>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(async () => [user('u_new', '新结果')])
+      .mockImplementationOnce(async () => {
+        throw new Error('boom');
+      });
+    const results: Array<{ query: string; users: ImUserSummary[] }> = [];
+    const controller = new ConnectUserSearchController({
+      search,
+      onResult: (result) => results.push(result),
+    });
+    controller.update('张三');
+    await vi.advanceTimersByTimeAsync(CONNECT_USER_SEARCH_DEBOUNCE_MS);
+    // 第一条查询仍在途时用户改成第二条：旧响应必须被丢弃。
+    controller.update('李四');
+    await vi.advanceTimersByTimeAsync(CONNECT_USER_SEARCH_DEBOUNCE_MS);
+    expect(results.at(-1)).toEqual({ query: '李四', users: [user('u_new', '新结果')] });
+    resolveFirst([user('u_old', '旧结果')]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(results.at(-1)).toEqual({ query: '李四', users: [user('u_new', '新结果')] });
+
+    controller.update('王五');
+    await vi.advanceTimersByTimeAsync(CONNECT_USER_SEARCH_DEBOUNCE_MS);
+    expect(results.at(-1)).toEqual({ query: '王五', users: [] });
+    controller.dispose();
+  });
+});

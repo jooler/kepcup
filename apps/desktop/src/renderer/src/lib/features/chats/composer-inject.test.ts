@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { composerRightAction, injectAttachAction, injectContentState, taskDraftKey } from './composer-inject.js';
+import {
+  composerRightAction,
+  injectAttachAction,
+  injectContentState,
+  taskDraftKey,
+} from './composer-inject.js';
 
 describe('任务直注模式（Composer 复用，D115）', () => {
   it('任务草稿用独立键，绝不落在会话草稿键上', () => {
@@ -101,7 +106,7 @@ describe('任务直注模式（Composer 复用，D115）', () => {
     expect(source).toContain("toast.error(t('task.run.injectVoiceUnavailable'));");
     // 注入模式完全不进协作：共享草稿 / presence 的进入与事件上报都 let out。
     expect(source).toContain('const draftsKey = injectMode');
-    expect(source).toContain('if (injectMode) return;\n    sharedDraft.start();');
+    expect(source).toContain('if (injectMode || connectMode) return;\n    sharedDraft.start();');
     // 右侧按钮位的落地：空输入 + 无 ASR 时仍渲染发送键，但必须 disabled；
     // 有内容时也渲染发送键（与对话里一致）。
     expect(source).toContain("{#if hasContent || rightAction === 'send'}");

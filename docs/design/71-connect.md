@@ -1120,7 +1120,7 @@ type PresignOptions struct {
 **步骤 7 实施记录（2026-12-29，宿主仓）**
 
 - **实现范围**：桌面端渲染层是 Svelte 5（非 React；React 19 只用于 `apps/connect/web` 运维控制台），聊天 UI 按现有桌面风格放在 `apps/desktop/src/renderer/src/lib/features/connect-im/`：`connect-im.svelte.ts`（状态与同步 / 发送 / 附件下载 / 刷新）、`ConnectImView.svelte`（会话列表、新建单聊 / 群聊、清除本地记录确认、鉴权 / 错误态）、`ConnectChatWindow.svelte`（消息流、加载更早、离线 / 重连 / 同步 / 待发提示、输入框与附件选择）、`ConnectMessageItem.svelte`（text / image / file / system / 未知类型占位、撤回、发送中 / 失败重试、已读）、`ConnectAttachment.svelte`（图片懒下载 + 进度 + 预览灯箱、文件下载 / 打开 / 在文件夹中显示 / 重试）、`connect-im-format.ts`（标题 / 摘要 / 系统事件文案 / 撤回窗口）。全部经 preload `platform.chat.*` 调主进程加密 SQLite，不在渲染层直连库或网络。
-- **入口与开关**：新增 `features/connect-account/feature-flag.ts`：`connectEntryVisible()` 跟随 Vite `import.meta.env.DEV`——开发环境显示，生产构建隐藏（不支持 localStorage 覆盖），仅控制左栏 Connect IM 入口；设置 → 个人资料的 KepCup Connect 条目自 §11.22 起不再受环境限制（桌面端点且 `platform.connectAccount` 可用时始终显示）。
+- **入口与开关**：左栏 Connect IM 混排与初始化自 §11.24 起在桌面端点**始终启用**（原 `feature-flag.ts` 的 `connectEntryVisible()` 开发环境开关已移除）；设置 → 个人资料的 KepCup Connect 条目自 §11.22 起同样不受环境限制（桌面端点且 `platform.connectAccount` 可用时始终显示）。
 - **主进程 / IPC 扩展**：`packages/chat-store` 新增 `createConversation`（返回归一后的 `ConversationRecord`）、`refreshConversation`（`getConversation` 拉取成员并 upsert，用于 1:1 对端显示名）、`getAttachment`、`readAttachment`（本地附件 base64，≤16 MiB，仅供预览）；`platform:chat:*` 与 preload/shim 同步补齐。`ConnectAccount` 从登录 / 刷新响应持久化 `deviceId` / `sessionId`（旧会话文件通过 `/api/v1/me/sessions` 的 `current` 补全），新增仅主进程可用的 `mainProcessRealtimeToken()`（401 刷新一次重试）。主进程新增 `ConnectRealtime`（依赖 `centrifuge@5.9.1` 官方客户端，Node 全局 WebSocket），申请 token 后连接 Centrifugo，收到 `{"type":"sync","cursor":N}` 仅通过 IPC 事件 `chat:sync-hint` 通知渲染层触发 `/im/sync`；token 与 WebSocket 均在主进程，不暴露给渲染层。**Centrifugo 实测要点**（已被步骤 8 取代）：connect token 已含 `subs` 声明，Centrifugo 会建立 server-side subscription，客户端应监听 client 级 `publication`（再次 `newSubscription().subscribe()` 会返回 105 already subscribed）；频道 `user:{userId}` 含命名空间分隔符 `:`，Centrifugo 配置必须定义名为 `user` 的 channel namespace（否则连接验签 102 unknown channel）——供步骤 8 真实 Centrifugo 配置采用。**已被步骤 8 取代**：真实 Centrifugo v6 的 subscribe proxy 不代理 token 声明的订阅，connect token 不再写 `channels` / `subs`（改为写 `meta`），客户端按响应 `channels` 显式订阅 `user:{userId}`，见步骤 8 实施记录。
 - **同步策略**：实时提示 → 渲染层 `chat.sync()` 增量；未连上 / 未配置 Centrifugo 时前台每 30s 轮询兜底；`online` / `focus` / `visibilitychange` 恢复时立即 flush outbox + pending_actions + sync；收到新消息且当前会话打开时自动推进已读；离线发送失败保留 pending / outbox 并在 2s 定时重试，`retried>0` 显示网络异常提示，恢复后自动补发并清除提示。
 - **联调实测（临时脚本，已删除）**：独立测试 PostgreSQL 库 + 本地构建 connect（端口 18080 / 18081）+ `centrifugo/centrifugo:v6.10.5` 容器（token secret 与 Connect 共享、HTTP API 发布提示）+ Electron 打包（`pnpm --filter @kepcup/desktop build`）由 Playwright 驱动真实桌面端，B 账号走真实 Connect API。验证结果：
@@ -1212,7 +1212,7 @@ type PresignOptions struct {
 **验证与遗留**
 
 - 宿主侧：`connect-sidebar.test.ts`（迁移表结构 / FK / CHECK、sync 保留归属、assign 展开与回落、删分组回落未指定、不动 `conversations` 与 `conversation_sidebar`）、`sidebar-rpc.test.ts`（两个新 RPC 绑定与落库）、`sidebar-contracts.test.ts`（契约与缺省兼容、assign/sync 限长）、`sidebar-connect.svelte.test.ts`（视图 / 混排 / 归一 / sync 截断与 500 条上限 / 防抖调度 / 本地行 itemKind）、`sidebar-menu.test.ts`（Esc 层与菜单焦点导航）、`sidebar-sections-store.svelte.test.ts`（乐观写入、串行、去重、失败重试、sync 与 assign 交错）、`connect-im.svelte.test.ts`（restart / init 并发代次）、`connect-sidebar-wiring.test.ts`（左栏混排 / 标记 / 右键 / 会话常驻接线）；`apps/team-server` 侧 `postgres-adapter/test/connect-sidebar-migration.test.ts` 在真实 PostgreSQL 应用迁移 `0012` 并验证 `sidebar_sections.unassigned` 种子行与 `connect_conversation_sidebar` 默认外键（`section_id` 缺省落 `unassigned`、未知分组被拒）。
-- 遗留：Connect 会话的「置顶」列未建，混排排序只按本地置顶与活跃时间；Connect 会话的未读角标不联动左侧通知/全局搜索（后续阶段按需扩展）；移动端左栏混排未做（Capacitor 加密 SQLite 原生插件未补）；`connectEntryVisible()` 仍为左栏 Connect IM 入口的开发环境开关，但设置 → 个人资料 的 Connect 条目已不受它限制（始终显示）。
+- 遗留：Connect 会话的「置顶」列未建，混排排序只按本地置顶与活跃时间；Connect 会话的未读角标不联动左侧通知/全局搜索（后续阶段按需扩展）；移动端左栏混排未做（Capacitor 加密 SQLite 原生插件未补）；左栏 Connect 混排的开发环境开关已在 §11.24 移除（桌面端点始终显示）。
 
 ### 11.15 阶段 B：桌面媒体渲染与输入工具栏（2026-12-29，宿主仓）
 
@@ -1400,7 +1400,7 @@ type PresignOptions struct {
 - 字母索引（contacts-index.ts）：手机通讯录规则——拉丁字母按首字母（NFKD 去变音符）、汉字按拼音首字母（GB2312 一级汉字拼音序区间，表外生僻字回退 Intl.Collator('zh-Hans-CN') 边界比较）、数字 / 符号 / emoji 归 #；分组按 A–Z 后 #，无该字母时不出现空分组。右侧 ContactsLetterNav.svelte：A–Z 固定展示（无该字母置灰不可点），有 # 分组时追加 #；按下即跳转（`pointerdown` 直接按字母或坐标选中，不依赖会被 `setPointerCapture` 重定向吞掉的 `click`；按钮 `onclick` 只处理键盘 / 辅助技术触发的 `detail===0`），按住拖动连续选中，抬起后再按同一字母仍可跳转（状态机见 contacts-letter-nav.ts）；滚动高亮当前可见分组（data-contact-letter 头标 + 最近滚动容器），切 tab / 删除末条后不残留已禁用字母。
 - 真人联系人（connect-contacts.svelte.ts）：platform.chat.listImContacts 拉取通讯录（第一项恒为自己 isSelf）；未登录 Connect → 「登录 KepCup Connect 后显示」并带重试按钮（登录后切回 tab 会重新拉取）、旧版本缺方法 → 「重启应用后再试」、失败 → 错误 + 重试；`load()` 带请求序号，过期响应（旧 GET 晚返回 / 旧失败）直接丢弃，写操作成功后使在途 load 失效（已删联系人不复活、备注 / 拉黑不回退），进 tab 的静默重拉失败保留旧列表；列表行显示备注名优先、原显示名、标签、灰色「已拉黑」徽标，自己条目带「我」徽标。
 - 真人联系人编辑页（ContactEditView.svelte）：备注名（trim 后按码点 ≤64）+ 标签（逗号 / 顿号 / 换行分隔，去重，≤20 个、单个 ≤20 字；标签草稿没改过时保留服务端原标签，含逗号的标签再保存不被拆）经 PUT .../meta 保存并原地刷新；保存 / 删除 / 拉黑在途禁用输入防重复点击，失败 toast、成功后列表原地更新（删除后回到列表）；「拉黑联系人」/「解除拉黑」（blocked 状态）与「删除联系人」均有二次确认；自己条目只展示资料与提示——不渲染备注 / 标签 / 删除 / 拉黑，控制器 canAct 对自己恒为 false（双保险，不会误删 / 误拉黑自己）。
-- 自我会话显示：connect-im-format.ts 的 conversationTitle 对 type='self' 返回「我自己」（connectIm.selfConversation）；新建自我会话入口 / 搜索与手输命中自己 / 通讯录自己条目入口由 §11.21 补齐。
+- 自我会话显示：connect-im-format.ts 的 conversationTitle 对 type='self' 自 §11.24 起返回当前用户自己的用户名（成员表里的本人 displayName 优先，其次账号 displayName，都没有时才回落「我自己」）；新建自我会话入口 / 搜索与手输命中自己 / 通讯录自己条目入口由 §11.21 补齐。
 
 **测试**：contacts-index.test.ts（拼音首字母 / 拉丁 / 数字符号 emoji→#、分组排序与无空分组、字母导航禁用态、同名按 id 兜底）、contacts-tabs.test.ts（tab 生成与失效回落）、contact-edit.test.ts（标签解析与校验、含逗号原标签保留、显示名、草稿）、contacts-actions.test.ts（Bot / 项目组编辑导航次序）、contacts-letter-nav.test.ts（按下即选中 / 拖动连续选中 / 键盘触发 / 抬起后重按）、connect-contacts.svelte.test.ts（加载 / 未登录 / 不可用 / 失败、乱序响应丢弃、写操作使在途 load 失效、保存 / 删除 / 拉黑 / 解除拉黑、自己不可操作、在途防重）、connect-self-chat.svelte.test.ts（通讯录自己条目入口：连点防重、初始化中等待不误报、超时未就绪提示、未登录 / 错误分支）、contacts-ui.test.ts（静态守卫：发消息按钮移除、tab / 字母导航 / 编辑页接线、自己分支无删除拉黑、双语文案齐备）；contacts-cards-compositing.test.ts 同步改列表行；connect-im-format.svelte.test.ts 增 self 标题；packages/chat-store/test/ipc.test.ts 增通讯录 IPC 六通道；packages/shared/test/unit/connect-contract.test.ts 增通讯录与自我会话客户端方法；e2e narrow-layout.spec.ts 通讯录用例改为点条目进 Bot 编辑界面（未在本轮跑 Electron e2e）。
 
@@ -1421,7 +1421,7 @@ type PresignOptions struct {
 - Connect 视图（ConnectImView.svelte）：左栏标题栏新增「给自己发消息」图标按钮（`data-testid=connect-im-self-chat`）；新建单聊表单顶部新增同样的「给自己发消息」入口行（`connect-im-direct-self`）；两处均只在 `connectIm.selfConversationAvailable` 为真时渲染（旧 preload 能力探测为 false 不渲染，不靠点击后报错；`openingSelf` 在途禁用）。
 - 新建单聊搜索 / 手动输入：选中或输入的用户是自己（`userId === connectIm.selfUserId`）时改走自我会话，不创建普通 1:1；旧 preload 缺能力时直接提示重启，不发请求。
 - 通讯录真人联系人：「自己」条目编辑页（ContactEditView）新增「给自己发消息」按钮（`contact-edit-self-message`），仅 `connectIm.selfConversationAvailable` 为真时显示并在在途中禁用（`selfMessagePending`）；动作由 `ConnectSelfChatOpener`（contacts/connect-self-chat.svelte.ts）承担——单次只允许一个在途（连点忽略），idle 先 `init()`、loading 等 `waitForConnectImReady()` 就绪，未登录 → 登录引导、error → 具体错误、等待超时仍未就绪 → 「Connect 尚未就绪，请稍后重试」（新增 `connectIm.selfChatNotReady`，不再误报「尚未连接」），就绪后 `openSelfConversation()` 并 `shell.openConnectIm(conversationId)` 进入会话。自己条目仍无备注 / 标签 / 删除 / 拉黑入口。
-- 自我会话在会话列表展示沿用既有逻辑：标题固定「我自己」（`connectIm.selfConversation`），头像用标题首字占位，详情窗口不显示群管理入口，消息收发沿用既有 composer。
+- 自我会话在会话列表展示：自 §11.24 起标题直接显示自己的用户名（不再用「我自己」占位），左栏条目不渲染占位头像 / 类型图标；详情窗口不显示群管理入口，消息收发复用 Composer（§11.24）。
 - 文案：新增 `connectIm.selfChatEntry`（给自己发消息）、`connectIm.errChatNotOpen`（未连接登录引导）。
 
 **测试**：packages/chat-store/test/ipc.test.ts（`platform:chat:getOrCreateSelfConversation` 幂等、写回本地库）；connect-im.svelte.test.ts（`openSelfConversation` 幂等获取并选中、旧 preload 缺方法时 `selfConversationAvailable=false` 并提示重启）；connect-im-ui.test.ts（入口 testid、能力探测 false 时两处入口不渲染的模板守卫、双语文案）；connect-self-chat.svelte.test.ts（连点只发一次、初始化中等待不误报、超时未就绪提示、未登录 / 错误分支）；contacts-ui.test.ts（自己编辑页入口、能力隐藏与在途禁用守卫）。
@@ -1488,3 +1488,50 @@ type PresignOptions struct {
 
 - 宿主 `packages/shared/src/connect/client.ts`、chat-store 与桌面端 UI（搜索 / 添加好友、请求列表、角标与实时刷新）接入不在本轮。
 - 好友请求列表仅返回 pending；历史 accepted / rejected 记录保留在表内供审计 / 后续扩展，暂无查询端点。
+
+
+### 11.24 真人对话界面调整：左栏条目、单栏聊天、复用 Composer、全局搜索（2026-12-30，宿主仓）
+
+**范围**：桌面端 Connect 真人 IM 界面调整——真人会话（1v1 / 群聊 / 自我会话）作为条目出现在应用左栏并始终可见；主体移除 Connect 自己的会话列表栏，直接显示聊天窗口；输入区直接复用数字员工对话的 Composer（connect 模式，默认两行）；应用左栏全局搜索增加真人成员 / 群聊名称检索；自我会话条目显示自己的用户名。不改 Connect 服务端与契约。
+
+**左栏真人会话条目（AppSidebar / sidebar-connect.ts）**
+
+- 桌面端点始终混排：`connectImVisible = ENDPOINT_KIND === 'desktop'`，`onMount` 始终 `connectIm.init()`；删除 `features/connect-account/feature-flag.ts`（`connectEntryVisible`）及对应测试（§11.22 的个人资料 Connect 条目仍始终显示）。
+- 条目样式与本地数字员工条目不变量一致（同一套 `Sidebar.MenuButton`：`h-auto … rounded-lg p-1` + `SIDEBAR_ROW_ACTIVE_CLASS`、48px 头像位 `size-12`、名字 `text-sm` + 预览 `text-xs text-muted-foreground`、未读徽标 / hover / 选中态同源）。
+- 头像：有头像（群 / 官方会话头像 `conversation.avatarUrl`，单聊取对端成员 `avatarUrl`）显示图片；**没有头像用 icon 占位**（`size-12` 圆形 `bg-muted` + lucide 图标：群聊 `Users` / 官方 `BadgeCheck` / 数字员工类型 `Bot` / 真人 `User`），不再用首字母占位；`buildConnectSidebarViews` 的 `avatarUrl` 按会话类型回填。
+- 自我会话（type=self）：标题为当前用户自己的用户名（`conversationTitle` 取成员表本人 `displayName`，其次 `connectIm.account.displayName`，都没有才回落 `connectIm.selfConversation`）；左栏条目**不渲染占位头像、类型图标**（展开态只剩用户名 / 预览；图标态显示用户名首字），`data-connect-self="true"` 供守卫测试。
+
+**单栏 Connect 视图（ConnectImView / ConnectChatWindow）**
+
+- ConnectImView 不再渲染 `connect-im-conversation-list` 会话列表栏与列表底部「清除本地聊天记录」；状态分支（加载 / 未登录 / 错误重试）保留，就绪后只渲染 `ConnectChatWindow` + 浮层。
+- 原列表栏头部的动作（给自己发消息 `connect-im-self-chat` / 新建单聊 `connect-im-new-direct` / 新建群聊 `connect-im-new-group` / 同步 `connect-im-refresh` / 清除本地记录 `connect-im-clear-local`）以 snippet `headerActions` 传给 ConnectChatWindow，渲染在聊天窗口头栏右侧（头栏恒渲染：无会话时标题为 `connectIm.title`）；新建表单（`connect-im-new-form`）与清除确认（`connect-im-clear-confirm-panel`）改为右上角浮层卡片，表单内容 / testid 不变。
+- 无选中会话时空态引导 `connect-im-empty-chat`（新增文案 `connectIm.emptyChatHint`）。
+
+**输入区复用 Composer（connect 模式，Composer.svelte + composer-connect.ts）**
+
+- 新增可选 prop `connect?: ConnectComposerAdapter | null`（`conversationId` / `sendText` / `sendAttachment` / `onAsrUnavailable`）与 `leadingTools?: Snippet`；传入即进入 connect 模式，不碰对话会话 / 草稿 / presence / 共享草稿 / @ 提及 / 语音对话模式（各项 effects 与事件回调以 `connectMode` 短路；提示词沿用对话 composer 的输入组件，不另写一套 textarea）。
+- 布局：`stacked` 在 connect 模式恒真（**默认两行**）——上方是 TipTap 编辑区（`composer-input` / `connect-im-composer` 外层 footer），下方按钮行：左侧附件键 `composer-attach`（connect 模式发出即消息，不走对话附件上传管道）+ `leadingTools`（ConnectChatWindow 传入表情 `connect-im-emoji-button` 与发语音 `connect-im-voice-send-button`）；右侧语音输入 `connect-im-voice-input-button`（Mic，点击录音 / 录音中原位变胶囊 `connect-im-voice-recording`，停止后经 `media.transcribeSpeech` 转写填入光标处，ASR 未配置 / 失败走 `adapter.onAsrUnavailable` → Connect toast）+ 发送 `connect-im-send`（ArrowUp）。
+- 发送：Enter 发送 / Shift+Enter 换行（空内容按 Enter 不产生空行）；取编辑器纯文本（`getText`），发出前清空、失败回填并 toast；附件（+ 键 / 粘贴 / 拖入）当前文本作 caption 调 `connectIm.sendAttachment`，成功后清空；超长粘贴不转 .md 附件（回退单文本节点）；表情面板经组件导出方法 `insertText` 插入光标处；发语音录音（60s 自动停 / 10MiB / 过短丢弃 / 取消释放麦克风）保留在 ConnectChatWindow，走 `connectIm.sendVoice`。
+- 对话 / 任务直注模式行为不变（`connect` 未传时全部走原分支）；`composer-inject.test.ts` 中 sharedDraft 隔离断言同步为 `injectMode || connectMode`。
+
+**全局搜索增加真人对话（GlobalSearchDialog + search/connect-search.ts）**
+
+- 新增分组「真人对话」：**成员** = 本地会话成员表匹配（含当前用户自己 `isSelf`，字段取 displayName，按 userId 去重 + 回填已有 1:1 会话 id）+ 服务端 `connectIm.searchUsers` 远程结果（`ConnectUserSearchController`：250ms 防抖，trim 后 ≥2 字符才发，代次丢弃旧响应，失败静默为空，合并后上限 6 条）；**群聊名称** = `connectIm.conversations` 里 type=group 的标题匹配（上限 6 条）。
+- 点击跳转：成员 → 自己走 `connectIm.openSelfConversation()`、已有 1:1 直接 `shell.openConnectIm(conversationId)`、否则 `connectIm.createDirect(userId)`（幂等）后 `shell.openConnectIm`；群聊 → `shell.openConnectIm(conversationId)`。查询 / 待搜索状态与原有消息搜索并行，任一 pending 时显示加载态。
+- **消息内容**：Connect 服务端尚无消息内容搜索接口（本仓不改 apps/connect），本轮未展示真人消息命中，不拿本地缓存（每会话仅最近 N 条）冒充满结果。所需服务端接口（待另行委托 Connect 服务端实现）：
+  - `GET /api/v1/im/messages/search?q=<query>&limit=<1-50>&cursor=<opaque>`（Bearer，与其它 IM 接口同一用户 token；401 `UNAUTHORIZED` / 503 `IM_DISABLED` / 400 `INVALID_REQUEST` / 可选 429 `IM_RATE_LIMITED`）。
+  - `q` trim 后 1–100 字符，对当前用户为 active 成员且未退出 / 未解散的会话内 `text` 消息正文做大小写不敏感子串匹配（ILIKE，转义 `% _ \`），排除已撤回 / 已删除消息；`limit` 默认 20（1–50），`cursor` 键集分页，按 `createdAt DESC, messageId DESC`。
+  - 响应 `200 { items: ImMessageSearchHit[], nextCursor: string | null }`，`ImMessageSearchHit = { conversationId, conversationType: direct|group|official|self, conversationTitle, messageId, seq, snippet(命中上下文 ≤200 字), senderUserId|null, senderDisplayName|null, createdAt }`。
+  - 桌面端接入点：chat-store → `platform.chat.searchImMessages` → `connectIm.searchMessages`；跳转需 ConnectChatWindow 支持按 `seq` 加载并滚动高亮到 `messageId`。
+
+**team-server 真人联系人复用调研**
+
+- 直接复用：**发送组件**——团队端点真人 DM 与数字员工对话走同一 `features/chats/Composer.svelte`（ChatView / CardChat 同源）；本轮 Connect 输入区也改为复用同一个 Composer（connect 模式），不再另写 textarea。
+- 无法直接复用的部分与原因：
+  - 对话组件 / 消息列表（`ChatView.svelte` + `MessageList.svelte`）：绑定 `getChatSession()` / `chat` store 与 core 的 `MessageView` 模型（RunStatusLine / 权限卡 / messageVisibility / 协作草稿 / 附件 RPC 等）；Connect IM 的消息是本地加密 SQLite（@kepcup/chat-store 的 `MessageRecord`）经 `platform.chat.*` 独立同步，附件走 Connect 媒体变体管线，数据层与生命周期都不同，直接套用需重写数据适配层，本轮保留 `ConnectMessageItem` / `ConnectChatWindow` 消息流，仅复用其输入组件。
+  - 联系人顶部「搜索好友」（ContactsSection.svelte 的 `friendsLane` snippet + `team/friends.svelte.ts`）：状态切片与动作绑定团队服务器 `team.friends.* / team.members.search / friend.*` 事件（经 `connections.get(source)`），Connect 侧对应 `/api/v1/im/friend-requests` + `searchImUsers` + 账号事件流，协议与来源模型不同，且本轮未改通讯录真人 tab；后续接入 Connect 好友请求 UI 时可复用其呈现结构（搜索框 + 结果行 + 申请行 accept/decline + 已拉黑小节）与 `slice {friends, incoming, outgoing, blocked}` 状态模型，并补 Connect 客户端 / chat-store IPC（服务端 §11.23 接口已就绪）。
+
+**测试**：connect-im-ui.test.ts（列表栏已移除的静态守卫；Composer connect 模式接线 / 默认两行 / 右侧语音输入 + 发送 / 左侧附件 + leadingTools；新 testid 清单）、connect-im-format.svelte.test.ts（自我会话标题 = 自己用户名 / 账号名回落 / 无名字才回落「我自己」）、sidebar-connect.svelte.test.ts（自我会话标题；成员表缺名回落账号名；对端 / 群头像回填）、connect-sidebar-wiring.test.ts（桌面端始终显示、无 connectEntryVisible、自我会话不渲染占位头像 / 类型图标）、connect-search.svelte.test.ts（成员 / 群聊本地匹配、自己命中、合并去重封顶、远程搜索防抖 / 短查询清空 / 乱序丢弃 / 失败空结果）、global-search-connect-wiring.test.ts（全局搜索真人检索接线）、composer-inject.test.ts（sharedDraft 隔离断言同步 `injectMode || connectMode`）；`connect-account/feature-flag.test.ts` 随 feature-flag 删除。
+
+**未做 / 待后续**：真人消息内容搜索（需上述 Connect 服务端接口）；通讯录真人联系人 tab 的「搜索 / 添加好友」、好友请求列表与角标（服务端 §11.23 已就绪，客户端 IPC 待接；可参考 team 端 friendsLane 结构）；e2e / 真机视觉未在本轮运行。
+

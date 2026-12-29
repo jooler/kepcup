@@ -126,6 +126,7 @@ export function buildConnectSidebarViews(
   previews: Readonly<Record<string, MessageRecord | null | undefined>>,
   membersByConversation: Readonly<Record<string, readonly MemberRecord[] | undefined>>,
   selfUserId: string | null,
+  selfDisplayName: string | null = null,
 ): ConnectSidebarView[] {
   const normalized = normalizeSidebarSections(state);
   const stored = new Map(
@@ -138,7 +139,12 @@ export function buildConnectSidebarViews(
     const itemKind: SidebarConnectItemKind =
       derivedKind !== 'human' ? derivedKind : (item?.itemKind ?? 'human');
     const memberList = membersByConversation[conversation.conversationId] ?? [];
-    const rawTitle = conversationTitle(conversation, memberList, selfUserId).trim();
+    const rawTitle = conversationTitle(
+      conversation,
+      memberList,
+      selfUserId,
+      selfDisplayName,
+    ).trim();
     const title =
       rawTitle !== '' ? rawTitle : (item?.title ?? conversation.conversationId.slice(0, 8));
     const previewSource = previews[conversation.conversationId];
@@ -148,6 +154,17 @@ export function buildConnectSidebarViews(
     const unreadCount = Math.max(0, Math.trunc(conversation.unreadCount ?? 0));
     const lastActiveAt =
       conversation.lastMessageAt ?? conversation.updatedAt ?? item?.lastActiveAt ?? null;
+    // 头像：群聊 / 官方账号用会话头像；单聊取对端成员的头像（会话本身无头像）；
+    // 自我会话不用头像（左栏直接显示自己的用户名）。
+    let avatarUrl: string | null = conversation.avatarUrl ?? null;
+    if (conversation.type === 'self') {
+      avatarUrl = null;
+    } else if (conversation.type === 'direct') {
+      const peer =
+        memberList.find((member) => member.userId !== selfUserId && member.status === 'active') ??
+        memberList.find((member) => member.userId !== selfUserId);
+      avatarUrl = peer?.avatarUrl ?? null;
+    }
     views.push({
       id: conversation.conversationId,
       conversationId: conversation.conversationId,
@@ -158,7 +175,7 @@ export function buildConnectSidebarViews(
       unreadCount,
       lastActiveAt,
       conversationType: conversation.type,
-      avatarUrl: conversation.avatarUrl ?? null,
+      avatarUrl,
     });
   }
   return views;

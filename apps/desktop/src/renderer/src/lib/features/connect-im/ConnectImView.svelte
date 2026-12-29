@@ -11,12 +11,6 @@
   import ConnectUserSearch from './ConnectUserSearch.svelte';
   import { NewConversationForm } from './connect-im-new-form.svelte';
   import { UserProfileLookup } from './connect-im-user-search.svelte';
-  import {
-    conversationTitle,
-    formatClock,
-    lastMessageTime,
-    messageSummary,
-  } from './connect-im-format';
 
   onMount(() => {
     void connectIm.init();
@@ -55,6 +49,16 @@
   let confirmClear = $state(false);
   let clearing = $state(false);
   let openingSelf = $state(false);
+
+  // 选中会话变化（左栏切换 / 搜索跳转 / 新建成功）：收起新建表单与清除确认浮层。
+  let lastSelectedId = connectIm.selectedConversationId;
+  $effect(() => {
+    const id = connectIm.selectedConversationId;
+    if (id === lastSelectedId) return;
+    lastSelectedId = id;
+    form.close();
+    confirmClear = false;
+  });
 
   // 手动输入 UUID 时预览公开名片（防抖；仅在手动输入展开且能力可用时查询）。
   $effect(() => {
@@ -140,27 +144,65 @@
       clearing = false;
     }
   }
-
-  async function selectConversation(id: string): Promise<void> {
-    await connectIm.selectConversation(id);
-  }
-
-  function previewText(conversationId: string): string {
-    return messageSummary(connectIm.previews[conversationId] ?? null);
-  }
-
-  function previewTime(conversationId: string): string {
-    return formatClock(lastMessageTime(connectIm.previews[conversationId] ?? null));
-  }
-
-  function titleOf(conversation: (typeof connectIm.conversations)[number]): string {
-    return conversationTitle(
-      conversation,
-      connectIm.membersByConversation[conversation.conversationId] ?? [],
-      connectIm.selfUserId,
-    );
-  }
 </script>
+
+<!-- 顶栏动作（新建单聊 / 群聊 / 给自己发消息 / 同步 / 清除本地记录）：随聊窗口头栏渲染，
+     主体不再保留独立的会话列表栏（真人会话条目统一在应用左栏）。 -->
+{#snippet headerActions()}
+  {#if connectIm.selfConversationAvailable}
+    <Button
+      size="icon-sm"
+      variant="ghost"
+      aria-label={t('connectIm.selfChatEntry')}
+      title={t('connectIm.selfChatEntry')}
+      disabled={openingSelf}
+      onclick={() => void openSelfChat()}
+      data-testid="connect-im-self-chat"
+    >
+      <MessageSquareText class="size-4" aria-hidden="true" />
+    </Button>
+  {/if}
+  <Button
+    size="icon-sm"
+    variant="ghost"
+    aria-label={t('connectIm.newDirect')}
+    title={t('connectIm.newDirect')}
+    onclick={() => form.open('direct')}
+    data-testid="connect-im-new-direct"
+  >
+    <Plus class="size-4" aria-hidden="true" />
+  </Button>
+  <Button
+    size="icon-sm"
+    variant="ghost"
+    aria-label={t('connectIm.newGroup')}
+    title={t('connectIm.newGroup')}
+    onclick={() => form.open('group')}
+    data-testid="connect-im-new-group"
+  >
+    <Users class="size-4" aria-hidden="true" />
+  </Button>
+  <Button
+    size="icon-sm"
+    variant="ghost"
+    aria-label={t('connectIm.retry')}
+    title={t('connectIm.retry')}
+    onclick={() => void connectIm.triggerSync()}
+    data-testid="connect-im-refresh"
+  >
+    <RefreshCw class="size-3.5" aria-hidden="true" />
+  </Button>
+  <Button
+    size="icon-sm"
+    variant="ghost"
+    aria-label={t('connectIm.clearLocal')}
+    title={t('connectIm.clearLocal')}
+    onclick={() => (confirmClear = !confirmClear)}
+    data-testid="connect-im-clear-local"
+  >
+    <Trash2 class="size-3.5" aria-hidden="true" />
+  </Button>
+{/snippet}
 
 <div
   class="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background"
@@ -204,379 +246,250 @@
       </Button>
     </div>
   {:else}
-    <aside
-      class="flex w-72 shrink-0 flex-col overflow-hidden border-r"
-      data-testid="connect-im-conversation-list"
-    >
-      <header class="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3">
-        <h1 class="min-w-0 truncate text-sm font-medium">{t('connectIm.title')}</h1>
-        <div class="flex shrink-0 items-center gap-1">
+    <ConnectChatWindow {headerActions} />
+
+    {#if form.mode !== null}
+      <form
+        class="absolute top-14 right-4 z-30 max-h-[calc(100%-5rem)] w-80 space-y-2 overflow-y-auto rounded-lg border bg-popover p-3 shadow-lg"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void submitNew();
+        }}
+        data-testid="connect-im-new-form"
+        data-mode={form.mode}
+      >
+        {#if form.mode === 'direct'}
           {#if connectIm.selfConversationAvailable}
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label={t('connectIm.selfChatEntry')}
-              title={t('connectIm.selfChatEntry')}
-              disabled={openingSelf}
-              onclick={() => void openSelfChat()}
-              data-testid="connect-im-self-chat"
-            >
-              <MessageSquareText class="size-4" aria-hidden="true" />
-            </Button>
-          {/if}
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label={t('connectIm.newDirect')}
-            title={t('connectIm.newDirect')}
-            onclick={() => form.open('direct')}
-            data-testid="connect-im-new-direct"
-          >
-            <Plus class="size-4" aria-hidden="true" />
-          </Button>
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label={t('connectIm.newGroup')}
-            title={t('connectIm.newGroup')}
-            onclick={() => form.open('group')}
-            data-testid="connect-im-new-group"
-          >
-            <Users class="size-4" aria-hidden="true" />
-          </Button>
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label={t('connectIm.retry')}
-            title={t('connectIm.retry')}
-            onclick={() => void connectIm.triggerSync()}
-            data-testid="connect-im-refresh"
-          >
-            <RefreshCw class="size-3.5" aria-hidden="true" />
-          </Button>
-        </div>
-      </header>
-
-      {#if form.mode !== null}
-        <form
-          class="space-y-2 border-b bg-muted/20 p-3"
-          onsubmit={(event) => {
-            event.preventDefault();
-            void submitNew();
-          }}
-          data-testid="connect-im-new-form"
-          data-mode={form.mode}
-        >
-          {#if form.mode === 'direct'}
-            {#if connectIm.selfConversationAvailable}
-              <button
-                type="button"
-                class="flex w-full items-center gap-2 rounded-md border border-dashed px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/40"
-                disabled={openingSelf}
-                onclick={() => void openSelfChat()}
-                data-testid="connect-im-direct-self"
-              >
-                <MessageSquareText class="size-3.5 shrink-0" aria-hidden="true" />
-                <span class="min-w-0 flex-1 truncate">{t('connectIm.selfChatEntry')}</span>
-              </button>
-            {/if}
-            {#if connectIm.searchUsersAvailable}
-              <div class="space-y-1 text-xs">
-                <span class="text-muted-foreground">{t('connectIm.findUserLabel')}</span>
-                <ConnectUserSearch
-                  multiple={false}
-                  selected={form.directUser === null ? [] : [form.directUser]}
-                  onselect={pickDirectUser}
-                  testidPrefix="connect-im-direct-user-search"
-                />
-              </div>
-            {:else}
-              <p
-                class="text-[11px] text-muted-foreground"
-                data-testid="connect-im-search-unavailable"
-              >
-                {t('connectIm.searchUnavailableRestart')}
-              </p>
-            {/if}
-            {#if form.directUser !== null}
-              <div
-                class="flex items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5 text-xs"
-                data-testid="connect-im-direct-selected"
-              >
-                <Check class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-                <span class="min-w-0 flex-1 truncate font-medium">
-                  {form.directUser.displayName}
-                </span>
-                {#if form.directUser.phoneMasked}
-                  <span class="shrink-0 text-[10px] text-muted-foreground">
-                    {form.directUser.phoneMasked}
-                  </span>
-                {/if}
-                <button
-                  type="button"
-                  class="shrink-0 rounded p-0.5 hover:bg-accent"
-                  aria-label={t('connectIm.removeSelectedUser', {
-                    name: form.directUser.displayName,
-                  })}
-                  onclick={() => form.clearDirectUser()}
-                >
-                  <X class="size-3.5" aria-hidden="true" />
-                </button>
-              </div>
-            {/if}
-            {#if connectIm.searchUsersAvailable}
-              <button
-                type="button"
-                class="text-[11px] text-muted-foreground underline-offset-2 hover:underline"
-                onclick={() => form.toggleDirectManual()}
-                data-testid="connect-im-direct-manual-toggle"
-              >
-                {t('connectIm.manualUserIdToggle')}
-              </button>
-            {/if}
-            {#if !connectIm.searchUsersAvailable || form.directManualOpen}
-              <label class="block space-y-1 text-xs">
-                <span class="text-muted-foreground">{t('connectIm.targetUserIdLabel')}</span>
-                <input
-                  class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring"
-                  placeholder={t('connectIm.targetUserIdPlaceholder')}
-                  value={form.directUserId}
-                  oninput={(event) => form.setDirectUserId(event.currentTarget.value)}
-                  spellcheck="false"
-                  data-testid="connect-im-direct-user-id"
-                />
-              </label>
-              {#if connectIm.userProfileAvailable && form.directManualOpen && form.directUserId.trim() !== ''}
-                {#if profileLookup.status === 'loading'}
-                  <p
-                    class="text-[11px] text-muted-foreground"
-                    data-testid="connect-im-direct-profile-loading"
-                  >
-                    {t('connectIm.userProfileLoading')}
-                  </p>
-                {:else if profileLookup.status === 'found' && profileLookup.user !== null}
-                  <div
-                    class="flex items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5 text-xs"
-                    data-testid="connect-im-direct-profile"
-                  >
-                    <span
-                      class="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] font-medium text-muted-foreground"
-                      aria-hidden="true"
-                    >
-                      {(Array.from(profileLookup.user.displayName.trim())[0] ?? '?').toUpperCase()}
-                    </span>
-                    <span class="min-w-0 flex-1 truncate font-medium">
-                      {profileLookup.user.displayName}
-                    </span>
-                    {#if profileLookup.user.phoneMasked}
-                      <span class="shrink-0 text-[10px] text-muted-foreground">
-                        {profileLookup.user.phoneMasked}
-                      </span>
-                    {/if}
-                  </div>
-                {:else if profileLookup.status === 'error'}
-                  <p
-                    class="text-[11px] text-destructive"
-                    data-testid="connect-im-direct-profile-error"
-                  >
-                    {profileLookup.error ?? t('connectIm.userSearchFailed')}
-                  </p>
-                {/if}
-              {/if}
-            {/if}
-          {:else}
-            <label class="block space-y-1 text-xs">
-              <span class="text-muted-foreground">{t('connectIm.groupTitleLabel')}</span>
-              <input
-                class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring"
-                value={form.groupTitle}
-                oninput={(event) => (form.groupTitle = event.currentTarget.value)}
-                data-testid="connect-im-group-title"
-              />
-            </label>
-            {#if connectIm.searchUsersAvailable}
-              <div class="space-y-1 text-xs">
-                <span class="text-muted-foreground">{t('connectIm.groupMembersSearchLabel')}</span>
-                <ConnectUserSearch
-                  multiple
-                  selected={form.groupSelected}
-                  onselect={toggleGroupUser}
-                  testidPrefix="connect-im-group-member-search"
-                />
-              </div>
-            {:else}
-              <p
-                class="text-[11px] text-muted-foreground"
-                data-testid="connect-im-search-unavailable"
-              >
-                {t('connectIm.searchUnavailableRestart')}
-              </p>
-            {/if}
-            {#if form.groupSelected.length > 0}
-              <div class="flex flex-wrap gap-1" data-testid="connect-im-group-selected">
-                {#each form.groupSelected as user (user.userId)}
-                  <span
-                    class="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px]"
-                    data-testid="connect-im-group-selected-item"
-                    data-user-id={user.userId}
-                  >
-                    {user.displayName}
-                    <button
-                      type="button"
-                      class="rounded-full p-0.5 hover:bg-accent"
-                      aria-label={t('connectIm.removeSelectedUser', { name: user.displayName })}
-                      onclick={() => removeGroupUser(user.userId)}
-                      data-testid="connect-im-group-selected-remove"
-                    >
-                      <X class="size-3" aria-hidden="true" />
-                    </button>
-                  </span>
-                {/each}
-              </div>
-            {/if}
-            {#if connectIm.searchUsersAvailable}
-              <button
-                type="button"
-                class="text-[11px] text-muted-foreground underline-offset-2 hover:underline"
-                onclick={() => form.toggleGroupManual()}
-                data-testid="connect-im-group-manual-toggle"
-              >
-                {t('connectIm.manualUserIdToggle')}
-              </button>
-            {/if}
-            {#if !connectIm.searchUsersAvailable || form.groupManualOpen}
-              <label class="block space-y-1 text-xs">
-                <span class="text-muted-foreground">{t('connectIm.groupMembersLabel')}</span>
-                <textarea
-                  class="min-h-14 w-full resize-none rounded-md border border-input bg-background px-2 py-1.5 text-xs outline-none focus-visible:border-ring"
-                  value={form.groupMembers}
-                  oninput={(event) => (form.groupMembers = event.currentTarget.value)}
-                  spellcheck="false"
-                  data-testid="connect-im-group-manual-members"></textarea>
-              </label>
-            {/if}
-          {/if}
-          <div class="flex items-center justify-end gap-1.5">
-            <Button size="xs" type="button" variant="ghost" onclick={() => form.close()}>
-              {t('connectIm.cancel')}
-            </Button>
-            <Button
-              size="xs"
-              type="submit"
-              disabled={!form.canSubmit}
-              data-testid="connect-im-create-submit"
-            >
-              {t('connectIm.create')}
-            </Button>
-          </div>
-        </form>
-      {/if}
-
-      <div class="min-h-0 flex-1 overflow-y-auto p-1.5" data-testid="connect-im-conversations">
-        {#if connectIm.conversations.length === 0}
-          <p
-            class="px-3 py-6 text-center text-xs text-muted-foreground"
-            data-testid="connect-im-conversations-empty"
-          >
-            {t('connectIm.conversationsEmpty')}
-          </p>
-        {:else}
-          {#each connectIm.conversations as conversation (conversation.conversationId)}
-            {@const active = connectIm.selectedConversationId === conversation.conversationId}
             <button
               type="button"
-              class={[
-                'flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors',
-                active ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/50',
-              ]}
-              onclick={() => void selectConversation(conversation.conversationId)}
-              data-testid="connect-im-conversation"
-              data-conversation-id={conversation.conversationId}
-              data-active={active ? 'true' : 'false'}
+              class="flex w-full items-center gap-2 rounded-md border border-dashed px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/40"
+              disabled={openingSelf}
+              onclick={() => void openSelfChat()}
+              data-testid="connect-im-direct-self"
             >
-              <span
-                class="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground"
-                aria-hidden="true"
-              >
-                {titleOf(conversation).slice(0, 1).toUpperCase()}
+              <MessageSquareText class="size-3.5 shrink-0" aria-hidden="true" />
+              <span class="min-w-0 flex-1 truncate">{t('connectIm.selfChatEntry')}</span>
+            </button>
+          {/if}
+          {#if connectIm.searchUsersAvailable}
+            <div class="space-y-1 text-xs">
+              <span class="text-muted-foreground">{t('connectIm.findUserLabel')}</span>
+              <ConnectUserSearch
+                multiple={false}
+                selected={form.directUser === null ? [] : [form.directUser]}
+                onselect={pickDirectUser}
+                testidPrefix="connect-im-direct-user-search"
+              />
+            </div>
+          {:else}
+            <p
+              class="text-[11px] text-muted-foreground"
+              data-testid="connect-im-search-unavailable"
+            >
+              {t('connectIm.searchUnavailableRestart')}
+            </p>
+          {/if}
+          {#if form.directUser !== null}
+            <div
+              class="flex items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5 text-xs"
+              data-testid="connect-im-direct-selected"
+            >
+              <Check class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+              <span class="min-w-0 flex-1 truncate font-medium">
+                {form.directUser.displayName}
               </span>
-              <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span class="flex items-center gap-1">
-                  <span
-                    class="min-w-0 flex-1 truncate text-sm font-medium"
-                    data-testid="connect-im-conversation-title"
-                  >
-                    {titleOf(conversation)}
-                  </span>
-                  <span class="shrink-0 text-[10px] text-muted-foreground">
-                    {previewTime(conversation.conversationId)}
-                  </span>
+              {#if form.directUser.phoneMasked}
+                <span class="shrink-0 text-[10px] text-muted-foreground">
+                  {form.directUser.phoneMasked}
                 </span>
-                <span class="flex items-center gap-1">
+              {/if}
+              <button
+                type="button"
+                class="shrink-0 rounded p-0.5 hover:bg-accent"
+                aria-label={t('connectIm.removeSelectedUser', {
+                  name: form.directUser.displayName,
+                })}
+                onclick={() => form.clearDirectUser()}
+              >
+                <X class="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          {/if}
+          {#if connectIm.searchUsersAvailable}
+            <button
+              type="button"
+              class="text-[11px] text-muted-foreground underline-offset-2 hover:underline"
+              onclick={() => form.toggleDirectManual()}
+              data-testid="connect-im-direct-manual-toggle"
+            >
+              {t('connectIm.manualUserIdToggle')}
+            </button>
+          {/if}
+          {#if !connectIm.searchUsersAvailable || form.directManualOpen}
+            <label class="block space-y-1 text-xs">
+              <span class="text-muted-foreground">{t('connectIm.targetUserIdLabel')}</span>
+              <input
+                class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring"
+                placeholder={t('connectIm.targetUserIdPlaceholder')}
+                value={form.directUserId}
+                oninput={(event) => form.setDirectUserId(event.currentTarget.value)}
+                spellcheck="false"
+                data-testid="connect-im-direct-user-id"
+              />
+            </label>
+            {#if connectIm.userProfileAvailable && form.directManualOpen && form.directUserId.trim() !== ''}
+              {#if profileLookup.status === 'loading'}
+                <p
+                  class="text-[11px] text-muted-foreground"
+                  data-testid="connect-im-direct-profile-loading"
+                >
+                  {t('connectIm.userProfileLoading')}
+                </p>
+              {:else if profileLookup.status === 'found' && profileLookup.user !== null}
+                <div
+                  class="flex items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5 text-xs"
+                  data-testid="connect-im-direct-profile"
+                >
                   <span
-                    class="min-w-0 flex-1 truncate text-xs text-muted-foreground"
-                    data-testid="connect-im-preview"
+                    class="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] font-medium text-muted-foreground"
+                    aria-hidden="true"
                   >
-                    {previewText(conversation.conversationId)}
+                    {(Array.from(profileLookup.user.displayName.trim())[0] ?? '?').toUpperCase()}
                   </span>
-                  {#if conversation.unreadCount > 0}
-                    <span
-                      class="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-none font-medium text-primary-foreground"
-                      data-testid="connect-im-unread"
-                    >
-                      {conversation.unreadCount > 99 ? '99+' : conversation.unreadCount}
+                  <span class="min-w-0 flex-1 truncate font-medium">
+                    {profileLookup.user.displayName}
+                  </span>
+                  {#if profileLookup.user.phoneMasked}
+                    <span class="shrink-0 text-[10px] text-muted-foreground">
+                      {profileLookup.user.phoneMasked}
                     </span>
                   {/if}
-                </span>
-              </span>
-            </button>
-          {/each}
-        {/if}
-      </div>
-
-      <footer class="shrink-0 border-t p-2">
-        {#if confirmClear}
-          <div
-            class="space-y-2 rounded-md border border-destructive/30 bg-destructive/5 p-2"
-            data-testid="connect-im-clear-confirm-panel"
-          >
-            <p class="text-[11px] text-muted-foreground">{t('connectIm.clearLocalWarning')}</p>
-            <div class="flex items-center justify-end gap-1.5">
-              <Button
-                size="xs"
-                variant="ghost"
-                disabled={clearing}
-                onclick={() => (confirmClear = false)}
-                data-testid="connect-im-clear-cancel"
-              >
-                {t('connectIm.cancel')}
-              </Button>
-              <Button
-                size="xs"
-                variant="destructive"
-                disabled={clearing}
-                onclick={() => void clearLocal()}
-                data-testid="connect-im-clear-confirm"
-              >
-                {t('connectIm.clearLocalConfirm')}
-              </Button>
-            </div>
-          </div>
+                </div>
+              {:else if profileLookup.status === 'error'}
+                <p
+                  class="text-[11px] text-destructive"
+                  data-testid="connect-im-direct-profile-error"
+                >
+                  {profileLookup.error ?? t('connectIm.userSearchFailed')}
+                </p>
+              {/if}
+            {/if}
+          {/if}
         {:else}
+          <label class="block space-y-1 text-xs">
+            <span class="text-muted-foreground">{t('connectIm.groupTitleLabel')}</span>
+            <input
+              class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring"
+              value={form.groupTitle}
+              oninput={(event) => (form.groupTitle = event.currentTarget.value)}
+              data-testid="connect-im-group-title"
+            />
+          </label>
+          {#if connectIm.searchUsersAvailable}
+            <div class="space-y-1 text-xs">
+              <span class="text-muted-foreground">{t('connectIm.groupMembersSearchLabel')}</span>
+              <ConnectUserSearch
+                multiple
+                selected={form.groupSelected}
+                onselect={toggleGroupUser}
+                testidPrefix="connect-im-group-member-search"
+              />
+            </div>
+          {:else}
+            <p
+              class="text-[11px] text-muted-foreground"
+              data-testid="connect-im-search-unavailable"
+            >
+              {t('connectIm.searchUnavailableRestart')}
+            </p>
+          {/if}
+          {#if form.groupSelected.length > 0}
+            <div class="flex flex-wrap gap-1" data-testid="connect-im-group-selected">
+              {#each form.groupSelected as user (user.userId)}
+                <span
+                  class="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px]"
+                  data-testid="connect-im-group-selected-item"
+                  data-user-id={user.userId}
+                >
+                  {user.displayName}
+                  <button
+                    type="button"
+                    class="rounded-full p-0.5 hover:bg-accent"
+                    aria-label={t('connectIm.removeSelectedUser', { name: user.displayName })}
+                    onclick={() => removeGroupUser(user.userId)}
+                    data-testid="connect-im-group-selected-remove"
+                  >
+                    <X class="size-3" aria-hidden="true" />
+                  </button>
+                </span>
+              {/each}
+            </div>
+          {/if}
+          {#if connectIm.searchUsersAvailable}
+            <button
+              type="button"
+              class="text-[11px] text-muted-foreground underline-offset-2 hover:underline"
+              onclick={() => form.toggleGroupManual()}
+              data-testid="connect-im-group-manual-toggle"
+            >
+              {t('connectIm.manualUserIdToggle')}
+            </button>
+          {/if}
+          {#if !connectIm.searchUsersAvailable || form.groupManualOpen}
+            <label class="block space-y-1 text-xs">
+              <span class="text-muted-foreground">{t('connectIm.groupMembersLabel')}</span>
+              <textarea
+                class="min-h-14 w-full resize-none rounded-md border border-input bg-background px-2 py-1.5 text-xs outline-none focus-visible:border-ring"
+                value={form.groupMembers}
+                oninput={(event) => (form.groupMembers = event.currentTarget.value)}
+                spellcheck="false"
+                data-testid="connect-im-group-manual-members"></textarea>
+            </label>
+          {/if}
+        {/if}
+        <div class="flex items-center justify-end gap-1.5">
+          <Button size="xs" type="button" variant="ghost" onclick={() => form.close()}>
+            {t('connectIm.cancel')}
+          </Button>
+          <Button
+            size="xs"
+            type="submit"
+            disabled={!form.canSubmit}
+            data-testid="connect-im-create-submit"
+          >
+            {t('connectIm.create')}
+          </Button>
+        </div>
+      </form>
+    {/if}
+
+    {#if confirmClear}
+      <div
+        class="absolute top-14 right-4 z-30 w-72 space-y-2 rounded-lg border border-destructive/30 bg-popover p-3 shadow-lg"
+        data-testid="connect-im-clear-confirm-panel"
+      >
+        <p class="text-[11px] text-muted-foreground">{t('connectIm.clearLocalWarning')}</p>
+        <div class="flex items-center justify-end gap-1.5">
           <Button
             size="xs"
             variant="ghost"
-            class="w-full justify-start text-muted-foreground"
-            onclick={() => (confirmClear = true)}
-            data-testid="connect-im-clear-local"
+            disabled={clearing}
+            onclick={() => (confirmClear = false)}
+            data-testid="connect-im-clear-cancel"
           >
-            <Trash2 class="size-3.5" aria-hidden="true" />
-            {t('connectIm.clearLocal')}
+            {t('connectIm.cancel')}
           </Button>
-        {/if}
-      </footer>
-    </aside>
-
-    <ConnectChatWindow />
+          <Button
+            size="xs"
+            variant="destructive"
+            disabled={clearing}
+            onclick={() => void clearLocal()}
+            data-testid="connect-im-clear-confirm"
+          >
+            {t('connectIm.clearLocalConfirm')}
+          </Button>
+        </div>
+      </div>
+    {/if}
   {/if}
 </div>

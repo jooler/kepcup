@@ -6,6 +6,7 @@
   import { ChevronLeft, MessageSquare, Search } from '@lucide/svelte';
   import { motionMs, MOTION } from '$lib/motion';
   import type { Bot, MessageSearchHit } from '@kepcup/shared';
+  import type { ImUserSummary } from '@kepcup/chat-store';
   import {
     Activity,
     BarChart3,
@@ -34,6 +35,16 @@
   import { chat, type ConversationView } from '$lib/stores/chat.svelte';
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
+  import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
+  import {
+    mergeConnectUserHits,
+    matchConnectLocals,
+    ConnectUserSearchController,
+    CONNECT_MEMBER_CAP,
+    CONNECT_GROUP_CAP,
+    type ConnectGroupHit,
+    type ConnectMemberHit,
+  } from './connect-search';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
   import { swipeAwareFlyOut } from '$lib/features/web-shell/layer-transition';
   import { ESCAPE_PRIORITY, registerEscapeLayer } from '$lib/features/shell/escape-layers';
@@ -117,6 +128,30 @@
     },
     onPendingChange: (pending) => {
       messageSearchPending = pending;
+    },
+  });
+
+  // --- 真人对话（Connect IM）检索：成员 + 群聊名称 ------------------------------
+  // 消息内容：Connect 服务端暂无消息内容搜索接口（docs/design/71-connect.md §11.24
+  // 列出所需接口），本对话框暂不展示真人消息命中，不拿本地缓存冒充满结果。
+  let connectUsers = $state<ImUserSummary[]>([]);
+  let connectUsersQuery = $state('');
+  let connectSearchPending = $state(false);
+  const connectUserSearch = new ConnectUserSearchController({
+    search: async (q) => {
+      if (connectIm.status !== 'ready' || !connectIm.searchUsersAvailable) return [];
+      try {
+        return (await connectIm.searchUsers(q)).items;
+      } catch {
+        return [];
+      }
+    },
+    onResult: ({ query: doneQuery, users }) => {
+      connectUsers = users;
+      connectUsersQuery = doneQuery;
+    },
+    onPendingChange: (pending) => {
+      connectSearchPending = pending;
     },
   });
 
@@ -334,6 +369,8 @@
     | { kind: 'bot'; key: string; bot: Bot }
     | { kind: 'conversation'; key: string; conversation: ConversationView }
     | { kind: 'message'; key: string; hit: SourcedMessageHit }
+    | { kind: 'connect-member'; key: string; member: ConnectMemberHit }
+    | { kind: 'connect-group'; key: string; group: ConnectGroupHit }
     | { kind: 'settings'; key: string; target: SettingsTarget };
 
   interface SearchGroup {
@@ -428,7 +465,24 @@
   /** 当前查询对应的消息命中（旧查询的命中在输入变化后立即隐藏，不拿旧片段配新词高亮）。 */
   const currentMessageHits = $derived(messageHitsQuery === query.trim() ? messageHits : []);
 
-  /** 有查询：按 员工 → 对话（与已匹配 Bot 的直聊去重）→ 消息 → 设置 分组，空组不展示。 */
+  /** 当前查询对应的真人用户远程命中（旧查询结果立即隐藏）。 */
+  const currentConnectUsers = $derived(connectUsersQuery === query.trim() ? connectUsers : []);
+
+  /** 真人对话（Connect IM）本地匹配：成员（含自己）+ 群聊名称。 */
+  const connectLocalMatches = $derived.by(() => {
+    const q = query.trim();
+    if (q.length === 0 || connectIm.status !== 'ready') return { members: [], groups: [] };
+    return matchConnectLocals({
+      conversations: connectIm.conversations,
+      membersByConversation: connectIm.membersByConversation,
+      selfUserId: connectIm.selfUserId,
+      selfDisplayName: connectIm.account?.displayName ?? null,
+      selfAvatarUrl: connectIm.account?.avatarUrl ?? null,
+      query: q,
+    });
+  });
+
+  /** 有查询：按 员工 → 对话（与已匹配 Bot 的直聊去重）→ 消息 → 真人对话 → 设置 分组，空组不展示。 */
   const searchGroups = $derived.by<SearchGroup[]>(() => {
     const q = query.trim().toLowerCase();
     if (q.length === 0) return [];
@@ -462,6 +516,12 @@
       hit,
     }));
 
+    const connectMembers = mergeConnectUserHits(
+      connectLocalMatches.members,
+      currentConnectUsers,
+    ).slice(0, CONNECT_MEMBER_CAP);
+    const connectGroups = connectLocalMatches.groups.slice(0, CONNECT_GROUP_CAP);
+
     const settings = settingsTargets
       .filter((target) => matches([target.label, target.keywords]))
       .slice(0, SETTINGS_CAP);
@@ -487,6 +547,24 @@
     }
     if (messages.length > 0) {
       groups.push({ key: 'messages', heading: t('search.groupMessages'), rows: messages });
+    }
+    if (connectMembers.length > 0 || connectGroups.length > 0) {
+      groups.push({
+        key: 'connect',
+        heading: t('search.groupConnect'),
+        rows: [
+          ...connectMembers.map((member): Row => ({
+            kind: 'connect-member',
+            key: `connect-member-${member.userId}`,
+            member,
+          })),
+          ...connectGroups.map((group): Row => ({
+            kind: 'connect-group',
+            key: `connect-group-${group.conversationId}`,
+            group,
+          })),
+        ],
+      });
     }
     if (settings.length > 0) {
       groups.push({
@@ -521,6 +599,10 @@
   });
   $effect(() => () => messageSearch.dispose());
   $effect(() => {
+    connectUserSearch.update(query);
+  });
+  $effect(() => () => connectUserSearch.dispose());
+  $effect(() => {
     if (!open) return;
     query = '';
     activeIndex = 0;
@@ -546,6 +628,29 @@
     });
   });
 
+  /** 打开真人成员命中：自己 → 自我会话；已有 1:1 → 直接打开；否则幂等建聊后打开。 */
+  async function activateConnectMember(member: ConnectMemberHit): Promise<void> {
+    try {
+      if (member.isSelf) {
+        if (!connectIm.selfConversationAvailable) {
+          toast.error(t('connectIm.featureUnavailableRestart'));
+          return;
+        }
+        const id = await connectIm.openSelfConversation();
+        shell.openConnectIm(id);
+        return;
+      }
+      if (member.conversationId !== null) {
+        shell.openConnectIm(member.conversationId);
+        return;
+      }
+      const id = await connectIm.createDirect(member.userId);
+      shell.openConnectIm(id);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t('common.actionFailed'));
+    }
+  }
+
   function activate(row: Row): void {
     open = false;
     query = '';
@@ -555,6 +660,14 @@
     }
     if (row.kind === 'conversation') {
       void chat.select(row.conversation.id);
+      return;
+    }
+    if (row.kind === 'connect-member') {
+      void activateConnectMember(row.member);
+      return;
+    }
+    if (row.kind === 'connect-group') {
+      shell.openConnectIm(row.group.conversationId);
       return;
     }
     if (row.kind === 'message') {
@@ -717,6 +830,50 @@
                 >{:else}{part.text}{/if}{/each}
           </span>
         </span>
+      {:else if row.kind === 'connect-member'}
+        {#if row.member.avatarUrl !== null && row.member.avatarUrl.trim() !== ''}
+          <span
+            class="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted"
+          >
+            <img
+              src={row.member.avatarUrl}
+              alt=""
+              class="size-full object-cover"
+              draggable="false"
+            />
+          </span>
+        {:else}
+          <span
+            class="flex size-10 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground"
+          >
+            <UserRound class="size-5" aria-hidden="true" />
+          </span>
+        {/if}
+        <span class="grid min-w-0 flex-1 gap-0.5">
+          <span class="truncate text-sm font-medium">{row.member.displayName}</span>
+          <span class="truncate text-xs text-muted-foreground">
+            {row.member.isSelf ? t('search.connectSelfKind') : t('search.connectMemberKind')}
+          </span>
+        </span>
+      {:else if row.kind === 'connect-group'}
+        <span
+          class="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted text-muted-foreground"
+        >
+          {#if row.group.avatarUrl !== null && row.group.avatarUrl.trim() !== ''}
+            <img
+              src={row.group.avatarUrl}
+              alt=""
+              class="size-full object-cover"
+              draggable="false"
+            />
+          {:else}
+            <Users class="size-5" aria-hidden="true" />
+          {/if}
+        </span>
+        <span class="grid min-w-0 flex-1 gap-0.5">
+          <span class="truncate text-sm font-medium">{row.group.title}</span>
+          <span class="truncate text-xs text-muted-foreground">{t('search.connectGroupKind')}</span>
+        </span>
       {:else}
         {@const Icon = row.target.icon as unknown as Component<{ class?: string }>}
         <span
@@ -740,7 +897,7 @@
   {/snippet}
 
   {#if rows.length === 0}
-    {#if isSearching && messageSearchPending}
+    {#if isSearching && (messageSearchPending || connectSearchPending)}
       <p class="p-6 text-center text-sm text-muted-foreground" data-testid="global-search-loading">
         {t('search.loading')}
       </p>

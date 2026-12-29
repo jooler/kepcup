@@ -19,6 +19,8 @@ const groupPanel = read('ConnectGroupPanel.svelte');
 const groupPanelState = read('connect-im-group-panel.svelte.ts');
 const newFormState = read('connect-im-new-form.svelte.ts');
 const escapeLayers = read('connect-im-escape.ts');
+// 输入区复用数字员工对话的 Composer（connect 模式）：相关接线在 Composer.svelte 里。
+const composerSource = readFileSync(new URL('../chats/Composer.svelte', import.meta.url), 'utf8');
 
 describe('Connect IM UI（静态守卫）', () => {
   it('全部经 platform.chat.* 访问仓储，不直连 SQLite / Connect API', () => {
@@ -53,11 +55,13 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(state).toContain('resolveAttachmentUrl');
     expect(state).toContain('getAttachmentUrl');
     expect(state).toContain('sendVoice');
-    expect(chatWindow).toContain('media.transcribeSpeech');
+    // 语音输入（转文字）与附件 / 发送由复用的 Composer（connect 模式）承担。
+    expect(chatWindow).toContain('Composer');
     expect(chatWindow).toContain('startVoiceRecording');
     expect(chatWindow).toContain('connectIm.sendVoice');
     expect(chatWindow).toContain('BASIC_EMOJIS');
-    expect(chatWindow).toContain('insertTextAtCursor');
+    expect(chatWindow).toContain('composer?.insertText(emoji)');
+    expect(composerSource).toContain('media.transcribeSpeech');
     expect(attachment).toContain('ensureVariantPreview');
     expect(attachment).toContain('resolveAttachmentUrl');
     expect(messageItem).toContain('ConnectVoiceMessage');
@@ -65,18 +69,31 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(messageItem).toContain("'voice'");
   });
 
+  it('输入区复用数字员工 Composer（connect 模式）：默认两行、右侧语音输入 + 发送、左侧其它按钮', () => {
+    // 不再另写一套 textarea 输入区；底部发送区整块由 Composer 渲染。
+    expect(chatWindow).toContain("import Composer from '../chats/Composer.svelte'");
+    expect(chatWindow).toContain('connect={composerAdapter}');
+    expect(chatWindow).toContain('{#snippet leadingTools()}');
+    expect(chatWindow).not.toContain('<textarea');
+    // Composer 的 connect 模式：默认两行布局（stacked 恒真）；右侧语音输入 + 发送；左侧附件 + 宿主附加按钮。
+    expect(composerSource).toContain('const connectMode = $derived(');
+    expect(composerSource).toContain(
+      'const stacked = $derived(connectMode || multiline || pendingUploads.length > 0);',
+    );
+    expect(composerSource).toContain('{#if connectMode}{@render leadingTools?.()}{/if}');
+    expect(composerSource).toContain('data-testid="connect-im-voice-input-button"');
+    expect(composerSource).toContain('data-testid="connect-im-send"');
+    expect(composerSource).toContain('sendConnectText');
+    expect(composerSource).toContain('sendConnectFiles');
+  });
+
   it('会话列表、聊天窗口、发送/重试/撤回/附件/占位渲染所需元素齐全', () => {
     for (const id of [
       'connect-im-view',
-      'connect-im-conversation-list',
       'connect-im-self-chat',
       'connect-im-new-direct',
       'connect-im-new-group',
       'connect-im-direct-self',
-      'connect-im-conversation',
-      'connect-im-conversation-title',
-      'connect-im-preview',
-      'connect-im-unread',
       'connect-im-clear-local',
       'connect-im-clear-confirm',
       'connect-im-go-settings',
@@ -95,6 +112,12 @@ describe('Connect IM UI（静态守卫）', () => {
     ]) {
       expect(view, id).toContain(`data-testid="${id}"`);
     }
+    // 主体不再有自己的左侧会话列表栏：真人会话条目统一在应用左栏。
+    expect(view).not.toContain('connect-im-conversation-list');
+    expect(view).not.toContain('connect-im-conversations');
+    expect(view).not.toContain('data-testid="connect-im-conversation"');
+    expect(view).not.toContain('data-testid="connect-im-preview"');
+    expect(view).not.toContain('data-testid="connect-im-unread"');
     for (const id of [
       'connect-im-chat',
       'connect-im-chat-title',
@@ -106,13 +129,10 @@ describe('Connect IM UI（静态守卫）', () => {
       'connect-im-messages',
       'connect-im-load-older',
       'connect-im-composer',
-      'connect-im-send',
-      'connect-im-attach-input',
-      'connect-im-attach-button',
+      'connect-im-empty-chat',
       'connect-im-emoji-button',
       'connect-im-emoji-panel',
       'connect-im-emoji-item',
-      'connect-im-voice-input-button',
       'connect-im-voice-send-button',
       'connect-im-recording-bar',
       'connect-im-recording-cancel',
@@ -121,6 +141,16 @@ describe('Connect IM UI（静态守卫）', () => {
     ]) {
       expect(chatWindow, id).toContain(`data-testid="${id}"`);
     }
+    // 输入框 / 附件 / 语音输入 / 发送按钮由复用的 Composer（connect 模式）渲染。
+    for (const id of [
+      'composer-attach',
+      'composer-file-input',
+      'connect-im-voice-input-button',
+      'connect-im-send',
+    ]) {
+      expect(composerSource, id).toContain(`data-testid="${id}"`);
+    }
+    expect(composerSource).toContain("'data-testid': 'composer-input'");
     for (const suffix of [
       '-input',
       '-hint',

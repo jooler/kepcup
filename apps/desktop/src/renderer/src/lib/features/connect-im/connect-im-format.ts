@@ -13,6 +13,7 @@ export function conversationTitle(
   conversation: ConversationRecord,
   members: readonly MemberRecord[],
   selfUserId: string | null,
+  selfDisplayName: string | null = null,
 ): string {
   const trimmed = conversation.title.trim();
   if (trimmed !== '') return trimmed;
@@ -26,8 +27,18 @@ export function conversationTitle(
     return t('connectIm.directFallback');
   }
   if (conversation.type === 'official') return t('connectIm.official');
-  // 自我会话（Saved Messages，服务端 type='self'，title 恒为空串）：固定标题「我自己」。
-  if (conversation.type === 'self') return t('connectIm.selfConversation');
+  // 自我会话（Saved Messages，服务端 type='self'，title 恒为空串）：直接显示当前用户
+  // 自己的用户名（成员表里的本人 displayName，其次当前账号 displayName），不再用
+  // 固定占位标题「我自己」。
+  if (conversation.type === 'self') {
+    const selfMember =
+      members.find((member) => member.userId === selfUserId) ?? members[0] ?? undefined;
+    const memberName = (selfMember?.displayName ?? '').trim();
+    if (memberName !== '') return memberName;
+    const accountName = (selfDisplayName ?? '').trim();
+    if (accountName !== '') return accountName;
+    return t('connectIm.selfConversation');
+  }
   return t('connectIm.groupFallback');
 }
 

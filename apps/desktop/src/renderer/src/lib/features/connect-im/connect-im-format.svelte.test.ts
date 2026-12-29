@@ -91,6 +91,15 @@ describe('connect-im 展示格式化', () => {
       '官方账号',
     );
     expect(conversationTitle(conversation(), [], 'me')).toBe('单聊');
+    // 自我会话：直接显示自己的用户名（成员表里的本人 displayName 优先，其次账号显示名），
+    // 不再用占位标题「我自己」；都没有时才回落固定文案。
+    const selfMembers = [member('me', '彭飞')];
+    expect(conversationTitle(conversation({ title: '', type: 'self' }), selfMembers, 'me')).toBe(
+      '彭飞',
+    );
+    expect(conversationTitle(conversation({ title: '', type: 'self' }), [], 'me', '彭飞账号')).toBe(
+      '彭飞账号',
+    );
     expect(conversationTitle(conversation({ title: '', type: 'self' }), [], 'me')).toBe('我自己');
   });
 
