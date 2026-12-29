@@ -35,7 +35,7 @@ Composer（按钮/粘贴/拖拽）
 - **渲染层字节获取**：`attachments.get` → base64 → Blob → objectURL；模块级 LRU 缓存（按附件 id，容量上限防内存膨胀），消息流复用同一缓存。
 - **按 kind 分支**（`MessageAttachments` 内）：
   - `image/*`：缩略图（max-h 约 40 视高、圆角随连排规则），`<img>` onerror 回退文件 chip（HEIC 等不可解码格式自然降级）；
-  - `video/*`：挂载即自动加载字节（`attachments.get` → 共享缓存）并默认直接展示 ArtPlayer 播放器（`ArtVideoPlayer`，默认暂停态显示首帧 / 控件，点击即播放；不再先显示「文件名 · 大小」占位卡等用户再点一次）；容器宽度 = min(原始宽度, 消息容器宽度)、高度按原始宽高比等比计算（`art-video-size.ts`）；控制条保留播放/暂停、进度、时间、音量与设置（倍速菜单 0.5 / 0.75 / 1 / 1.25 / 1.5 / 2，默认 1x），全屏只保留 ArtPlayer 自带的窗口全屏（`fullscreenWeb`，fixed 铺满窗口，Esc 退出并接入全局 Esc 层级），移除画中画与浏览器原生全屏（同时关闭双击触发原生全屏）；右上角不放放大按钮；字节解析失败回退文件 chip；
+  - `video/*`：挂载即自动加载字节（`attachments.get` → 共享缓存）并默认直接展示 ArtPlayer 播放器（`ArtVideoPlayer`，默认暂停态显示首帧 / 控件，点击即播放；不再先显示「文件名 · 大小」占位卡等用户再点一次）；容器宽度 = min(原始宽度, 消息容器宽度)、高度按原始宽高比等比计算（`art-video-size.ts`）；控制条保留播放/暂停、进度、时间、音量与直达倍速按钮（按钮显示当前倍速，点击直接弹出常用档位 0.5 / 0.75 / 1 / 1.25 / 1.5 / 2 列表并高亮当前档位，点选即生效并关闭；点外部或 Esc 关闭，Esc 只关弹层不退出窗口全屏；不启用 ArtPlayer 自带设置面板与倍速二级菜单，默认 1x），全屏只保留 ArtPlayer 自带的窗口全屏（`fullscreenWeb`，fixed 铺满窗口，Esc 退出并接入全局 Esc 层级），移除画中画与浏览器原生全屏（同时关闭双击触发原生全屏）；右上角不放放大按钮；字节解析失败回退文件 chip；
   - `audio/*`：占位卡（文件名/大小）→ 点击后加载字节内联 `AudioPlayer`，可再点放大按钮进灯箱；
   - 其余：文件 chip 不变（点击下载）。
 - **灯箱**：全局单例组件挂 `ChatView`（渲染时 portal 到 body 末尾并自带 `app-no-drag`——app-region 矩形沿 DOM 顺序收集、z-index 不参与，原地渲染会被 ChatView 顶部 h-16 drag 条与右栏头部 drag 矩形盖住，顶栏按钮点不动，见 app.css），输入为「当前消息的媒体附件列表 + 起始下标」；Dialog 容器 + 自绘缩放（滚轮以光标为中心、指针拖拽平移、双击 1x↔适配、Esc 关闭、←/→ 前后切换）、工具条（缩放比例、下载、关闭）。下载用 blob URL + `<a download>`，不需要主进程参与。

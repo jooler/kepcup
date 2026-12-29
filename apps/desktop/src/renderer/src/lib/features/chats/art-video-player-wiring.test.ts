@@ -5,8 +5,10 @@ import { shouldAutoLoadAttachment } from './attachment-autoload';
 import {
   ART_VIDEO_BASE_OPTIONS,
   ART_VIDEO_COPY,
+  formatPlaybackRate,
   VIDEO_FULLSCREEN_ESCAPE_PRIORITY,
   VIDEO_PLAYBACK_RATES,
+  VIDEO_SPEED_MENU_ESCAPE_PRIORITY,
 } from './art-video-options';
 
 /**
@@ -36,22 +38,38 @@ describe('ArtVideoPlayer 接线', () => {
     expect(player).toContain('max-width="100%"');
   });
 
-  it('控制项：去掉画中画与原生全屏，启用窗口全屏与倍速菜单，并接入 Esc 层级', () => {
+  it('控制项：去掉画中画与原生全屏，启用窗口全屏与控制条直达倍速按钮，并接入 Esc 层级', () => {
     expect(ART_VIDEO_BASE_OPTIONS.pip).toBe(false);
     expect(ART_VIDEO_BASE_OPTIONS.fullscreen).toBe(false);
     expect(ART_VIDEO_BASE_OPTIONS.fullscreenWeb).toBe(true);
-    expect(ART_VIDEO_BASE_OPTIONS.playbackRate).toBe(true);
-    expect(ART_VIDEO_BASE_OPTIONS.setting).toBe(true);
+    expect(ART_VIDEO_BASE_OPTIONS.playbackRate).toBe(false);
+    expect(ART_VIDEO_BASE_OPTIONS.setting).toBe(false);
     expect(ART_VIDEO_BASE_OPTIONS.autoplay).toBe(false);
     expect(ART_VIDEO_BASE_OPTIONS.moreVideoAttr.defaultPlaybackRate).toBe(1);
     expect([...VIDEO_PLAYBACK_RATES]).toEqual([0.5, 0.75, 1, 1.25, 1.5, 2]);
+    expect(formatPlaybackRate(0.5)).toBe('0.5x');
+    expect(formatPlaybackRate(0.75)).toBe('0.75x');
+    expect(formatPlaybackRate(1)).toBe('1x');
+    expect(formatPlaybackRate(1.25)).toBe('1.25x');
+    expect(formatPlaybackRate(2)).toBe('2x');
     expect(VIDEO_FULLSCREEN_ESCAPE_PRIORITY).toBeGreaterThan(ESCAPE_PRIORITY.lightbox);
+    expect(VIDEO_SPEED_MENU_ESCAPE_PRIORITY).toBeGreaterThan(VIDEO_FULLSCREEN_ESCAPE_PRIORITY);
     expect(player).toContain('...ART_VIDEO_BASE_OPTIONS');
     expect(player).toContain('Artplayer.PLAYBACK_RATE = [...VIDEO_PLAYBACK_RATES]');
     expect(player).toContain('Artplayer.DBCLICK_FULLSCREEN = false');
     expect(player).not.toContain('pip: true');
     expect(player).not.toContain('fullscreen: true');
     expect(player).not.toContain('fullscreenWeb: false');
+    expect(player).toContain('art.controls.add(');
+    expect(player).toContain("name: 'playbackRate'");
+    expect(player).toContain('formatPlaybackRate(art.playbackRate)');
+    expect(player).toContain('art.playbackRate = rate');
+    expect(player).toContain('kepcup-art-speed-menu');
+    expect(player).toContain("speedMenu.classList.toggle('is-open', open)");
+    expect(player).toContain("art.on('video:ratechange', syncSpeedState)");
+    expect(player).toContain("document.addEventListener('pointerdown', onDocPointerDown, true)");
+    expect(player).toContain('VIDEO_SPEED_MENU_ESCAPE_PRIORITY');
+    expect(player).not.toContain('setting.toggle');
     expect(player).toContain("art.on('fullscreenWeb'");
     expect(player).toContain('registerEscapeLayer');
     expect(player).toContain('art.fullscreenWeb = false');
@@ -61,13 +79,13 @@ describe('ArtVideoPlayer 接线', () => {
     expect(player).toContain("i18n.locale === 'en-US'");
     expect(ART_VIDEO_COPY['zh-cn']).toEqual({
       playSpeed: '播放速度',
-      speedNormal: '正常',
+      rate: '倍速',
       windowFullscreen: '窗口全屏',
       exitWindowFullscreen: '退出窗口全屏',
     });
     expect(ART_VIDEO_COPY.en).toEqual({
       playSpeed: 'Play speed',
-      speedNormal: 'Normal',
+      rate: 'Speed',
       windowFullscreen: 'Window fullscreen',
       exitWindowFullscreen: 'Exit window fullscreen',
     });

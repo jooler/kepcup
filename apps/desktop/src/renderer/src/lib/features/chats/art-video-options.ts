@@ -6,13 +6,22 @@ import { ESCAPE_PRIORITY } from '../shell/escape-layers';
  * - 默认暂停态（autoplay: false）、点击即播放；
  * - 去掉画中画（pip）与浏览器原生全屏（fullscreen），改由 ArtPlayer 自带的
  *   窗口全屏（fullscreenWeb：fixed inset 0 铺满窗口）承担放大查看；
- * - 打开 ArtPlayer 自带倍速选择菜单（playbackRate + setting 齿轮入口，
- *   档位读取静态 PLAYBACK_RATE）。
+ * - 不启用 ArtPlayer 自带的倍速菜单（playbackRate / setting 均关闭）：倍速改为
+ *   控制条直达按钮，点击直接弹出 VIDEO_PLAYBACK_RATES 常用档位列表。
  */
 export const VIDEO_PLAYBACK_RATES: readonly number[] = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
+/** 倍速按钮展示文案：整数不带小数（1x），小数保留原始精度（1.25x）。 */
+export function formatPlaybackRate(rate: number): string {
+  if (!Number.isFinite(rate) || rate <= 0) return '1x';
+  return `${Number(rate.toFixed(2))}x`;
+}
+
 /** 窗口全屏浮层 z-index 9999，视觉上压过媒体灯箱（z-50），Esc 仲裁优先级相应更高。 */
 export const VIDEO_FULLSCREEN_ESCAPE_PRIORITY = ESCAPE_PRIORITY.lightbox + 10;
+
+/** 倍速弹层压在同播放器的窗口全屏之上：一次 Esc 只关弹层，不连带退出全屏。 */
+export const VIDEO_SPEED_MENU_ESCAPE_PRIORITY = VIDEO_FULLSCREEN_ESCAPE_PRIORITY + 10;
 
 export const ART_VIDEO_BASE_OPTIONS = {
   autoplay: false,
@@ -20,10 +29,10 @@ export const ART_VIDEO_BASE_OPTIONS = {
   autoMini: false,
   loop: false,
   flip: false,
-  playbackRate: true,
+  playbackRate: false,
   aspectRatio: false,
   screenshot: false,
-  setting: true,
+  setting: false,
   hotkey: false,
   pip: false,
   mutex: false,
@@ -39,7 +48,7 @@ export type ArtVideoLang = 'zh-cn' | 'en';
 
 export interface ArtVideoCopy {
   playSpeed: string;
-  speedNormal: string;
+  rate: string;
   windowFullscreen: string;
   exitWindowFullscreen: string;
 }
@@ -48,13 +57,13 @@ export interface ArtVideoCopy {
 export const ART_VIDEO_COPY: Record<ArtVideoLang, ArtVideoCopy> = {
   'zh-cn': {
     playSpeed: '播放速度',
-    speedNormal: '正常',
+    rate: '倍速',
     windowFullscreen: '窗口全屏',
     exitWindowFullscreen: '退出窗口全屏',
   },
   en: {
     playSpeed: 'Play speed',
-    speedNormal: 'Normal',
+    rate: 'Speed',
     windowFullscreen: 'Window fullscreen',
     exitWindowFullscreen: 'Exit window fullscreen',
   },
