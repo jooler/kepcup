@@ -21,12 +21,15 @@ function setupHost(): {
   api: FakeChatApi;
   keyStore: MemoryChatKeyStore;
   invoke: (channel: string, input?: unknown) => unknown;
+  setCurrentAccount: (id: string | null) => void;
+  dir: string;
   cleanup: () => void;
 } {
   const temp = makeTempDir();
   const clock = makeClock();
   const api = new FakeChatApi();
   const keyStore = new MemoryChatKeyStore();
+  let currentAccountId: string | null = null;
   const handlers = new Map<string, (event: unknown, input: unknown) => unknown>();
   const register: IpcRegistrar = (channel, handler) => {
     handlers.set(channel, handler);
@@ -34,6 +37,7 @@ function setupHost(): {
   const host = new ChatIpcHost({
     baseDir: () => temp.dir,
     keyStore,
+    currentAccountId: () => currentAccountId,
     createApi: () => api,
     now: clock.now,
     randomBytes: makeRandomBytes(9),
@@ -44,7 +48,17 @@ function setupHost(): {
     if (handler === undefined) throw new Error(`missing channel ${channel}`);
     return handler(undefined, input);
   };
-  return { host, api, keyStore, invoke, cleanup: temp.cleanup };
+  return {
+    host,
+    api,
+    keyStore,
+    invoke,
+    setCurrentAccount: (id) => {
+      currentAccountId = id;
+    },
+    dir: temp.dir,
+    cleanup: temp.cleanup,
+  };
 }
 
 function parseIpcError(error: unknown): { code: string; message: string } {
@@ -67,8 +81,9 @@ async function expectIpcCode(fn: () => unknown, code: string): Promise<void> {
 
 describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
   it('opens account, syncs, sends, flushes, and returns serialized error codes', async () => {
-    const { host, api, invoke, cleanup } = setupHost();
+    const { host, api, invoke, setCurrentAccount, cleanup } = setupHost();
     try {
+      setCurrentAccount('u-ipc');
       await expectIpcCode(() => invoke('platform:chat:flushOutbox'), 'CHAT_NOT_OPEN');
       await expectIpcCode(() => invoke('platform:chat:open', {}), 'CHAT_INVALID_INPUT');
 
@@ -141,8 +156,9 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
   });
 
   it('logout retains local cache and key; clearLocalData deletes both', async () => {
-    const { host, api, keyStore, invoke, cleanup } = setupHost();
+    const { host, api, keyStore, invoke, setCurrentAccount, cleanup } = setupHost();
     try {
+      setCurrentAccount('u-retain');
       await invoke('platform:chat:open', { accountId: 'u-retain' });
       api.syncCursor = 1;
       api.conversations = [serverConversation('conv-r', { lastSeq: 1 })];
@@ -179,8 +195,9 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
   });
 
   it('createConversation / refreshConversation / attachment read via IPC', async () => {
-    const { host, api, invoke, cleanup } = setupHost();
+    const { host, api, invoke, setCurrentAccount, cleanup } = setupHost();
     try {
+      setCurrentAccount('u-ipc-new');
       await invoke('platform:chat:open', { accountId: 'u-ipc-new' });
       api.createConversationImpl = async (body) => ({
         created: true,
@@ -257,12 +274,51 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
     }
   });
 
+  it('binds open / clearLocalData to the current Connect account and rejects sourcePath', async () => {
+    const { host, invoke, setCurrentAccount, dir, cleanup } = setupHost();
+    try {
+      // 未登录：拒绝打开任何本地库。
+      await expectIpcCode(() => invoke('platform:chat:open', { accountId: 'u-a' }), 'CHAT_NO_API');
+      setCurrentAccount('u-b');
+      // 跨账号：拒绝打开其它账号的本地聊天库（不创建 / 不触碰）。
+      await expectIpcCode(
+        () => invoke('platform:chat:open', { accountId: 'u-a' }),
+        'CHAT_ACCOUNT_MISMATCH',
+      );
+      expect(existsSync(chatAccountPaths(dir, 'u-a').dbFile)).toBe(false);
+      await invoke('platform:chat:open', { accountId: 'u-b' });
+      // 跨账号清理：拒绝删除其它账号缓存与密钥。
+      await expectIpcCode(
+        () => invoke('platform:chat:clearLocalData', { accountId: 'u-a' }),
+        'CHAT_ACCOUNT_MISMATCH',
+      );
+      // 只接受 bytesBase64，不再接受任意本机路径 sourcePath。
+      await expectIpcCode(
+        () =>
+          invoke('platform:chat:sendAttachment', {
+            conversationId: 'conv-x',
+            fileName: 'a.txt',
+            messageType: 'file',
+            sourcePath: '/etc/hosts',
+          }),
+        'CHAT_INVALID_INPUT',
+      );
+      // 登录账号切换后，旧 store 的 API 调用被拒绝（需重新 open）。
+      setCurrentAccount('u-c');
+      await expectIpcCode(() => invoke('platform:chat:flushOutbox'), 'CHAT_ACCOUNT_MISMATCH');
+    } finally {
+      await host.close();
+      cleanup();
+    }
+  });
+
   it('reports missing Connect API as CHAT_NO_API without touching local cache', async () => {
     const temp = makeTempDir();
     const handlers = new Map<string, (event: unknown, input: unknown) => unknown>();
     const host = new ChatIpcHost({
       baseDir: () => temp.dir,
       keyStore: new MemoryChatKeyStore(),
+      currentAccountId: () => 'u-offline',
       createApi: () => null,
       now: makeClock().now,
     });

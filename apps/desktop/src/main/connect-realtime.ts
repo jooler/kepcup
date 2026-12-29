@@ -137,20 +137,36 @@ export class ConnectRealtime {
       maxReconnectDelay: 30000,
     });
     this.#client = client;
+    // 待订阅频道：只有订阅成功（Centrifugo subscribe proxy 校验通过后触发 subscribed）才上报
+    // connected；订阅被拒（device_revoked / channel_not_allowed 等）上报 disconnected 降级，
+    // 渲染层退回 30s 轮询，不再假装已连接。
+    const pendingSubscriptions: CentrifugeSubscriptionLike[] = [];
+    const subscribed = new Set<CentrifugeSubscriptionLike>();
+    const extractDetail = (ctx: unknown): string | undefined => {
+      const error = recordOf(ctx)?.error;
+      if (error instanceof Error) return error.message;
+      if (error === undefined || error === null) return undefined;
+      return String(error);
+    };
+    const emitConnectedIfSubscribed = (): void => {
+      if (startToken !== this.#startToken) return;
+      if (pendingSubscriptions.length === 0) return;
+      if (subscribed.size === pendingSubscriptions.length) this.#emitStatus('connected');
+    };
     client.on('connected', () => {
       if (startToken !== this.#startToken) return;
-      this.#emitStatus('connected');
+      // 有订阅时保持 connecting，等所有频道 subscribed 才置 connected；无订阅能力的旧客户端直接连接成功。
+      if (pendingSubscriptions.length === 0) this.#emitStatus('connected');
     });
     client.on('disconnected', (ctx: unknown) => {
       if (startToken !== this.#startToken) return;
+      subscribed.clear();
       const reason = recordOf(ctx)?.reason;
       this.#emitStatus('disconnected', typeof reason === 'string' ? reason : 'disconnected');
     });
     client.on('error', (ctx: unknown) => {
       if (startToken !== this.#startToken) return;
-      const error = recordOf(ctx)?.error;
-      const detail =
-        error instanceof Error ? error.message : error === undefined ? undefined : String(error);
+      const detail = extractDetail(ctx);
       this.#deps.log?.('实时连接错误', detail);
     });
     const handlePublication = (ctx: unknown): void => {
@@ -164,13 +180,28 @@ export class ConnectRealtime {
     for (const channel of channels) {
       if (typeof client.newSubscription !== 'function') break;
       const sub = client.newSubscription(channel);
+      pendingSubscriptions.push(sub);
       sub.on('publication', handlePublication);
+      sub.on('subscribed', () => {
+        if (startToken !== this.#startToken) return;
+        subscribed.add(sub);
+        emitConnectedIfSubscribed();
+      });
+      sub.on('unsubscribed', (ctx: unknown) => {
+        if (startToken !== this.#startToken) return;
+        subscribed.delete(sub);
+        const reason = recordOf(ctx)?.reason;
+        const detail = typeof reason === 'string' ? reason : 'unsubscribed';
+        this.#deps.log?.('实时频道退订', detail);
+        this.#emitStatus('disconnected', detail);
+      });
       sub.on('error', (ctx: unknown) => {
         if (startToken !== this.#startToken) return;
-        const error = recordOf(ctx)?.error;
-        const detail =
-          error instanceof Error ? error.message : error === undefined ? undefined : String(error);
+        subscribed.delete(sub);
+        const detail = extractDetail(ctx);
         this.#deps.log?.('实时频道订阅错误', detail);
+        // 订阅被 proxy 拒绝（如 device_revoked / channel_not_allowed）：上报降级，渲染层改走轮询。
+        this.#emitStatus('disconnected', detail ?? 'subscription_error');
       });
       this.#subscriptions.push(sub);
       sub.subscribe();

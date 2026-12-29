@@ -99,7 +99,11 @@ interface ConnectSession {
   refreshToken: string;
   deviceId?: string;
   sessionId?: string;
+  /** 当前登录 Connect 账号 userId（落盘以便冷启动后 IPC 账号绑定校验）；旧文件可能没有。 */
+  userId?: string;
 }
+
+type RefreshResult = { kind: 'ok' } | { kind: 'invalid' } | { kind: 'error'; error: Error };
 
 interface ConnectTokenPair {
   accessToken: string;
@@ -340,6 +344,9 @@ export class ConnectAccount {
   readonly #deps: ConnectAccountDeps;
   #session: ConnectSession | null = null;
   #loaded = false;
+  #loadPromise: Promise<void> | null = null;
+  #refreshInFlight: Promise<RefreshResult> | null = null;
+  #persistChain: Promise<void> = Promise.resolve();
 
   constructor(deps: ConnectAccountDeps) {
     this.#deps = deps;
@@ -369,50 +376,75 @@ export class ConnectAccount {
 
   async #ensureLoaded(): Promise<void> {
     if (this.#loaded) return;
-    this.#loaded = true;
-    let raw: string | null;
-    try {
-      raw = await this.#deps.readFile(this.#deps.statePath());
-    } catch (error) {
-      this.#deps.log?.('读取 Connect 会话文件失败，按未登录处理', error);
-      return;
+    // 冷启动单飞：并发的首次调用（status / mainProcessAccessToken / mainProcessRealtimeToken）
+    // 共用同一次读盘 Promise，避免先置 loaded 再 await 时其它调用看到 #session === null。
+    if (this.#loadPromise === null) {
+      this.#loadPromise = this.#loadSession().finally(() => {
+        this.#loadPromise = null;
+      });
     }
-    if (raw === null || raw.trim() === '') return;
-    let parsed: Record<string, unknown> | null;
+    await this.#loadPromise;
+  }
+
+  async #loadSession(): Promise<void> {
     try {
-      parsed = asRecord(JSON.parse(raw));
-    } catch (error) {
-      this.#deps.log?.('Connect 会话文件内容无效，按未登录处理', error);
-      return;
-    }
-    const accessVault = parsed?.accessTokenVault;
-    const refreshVault = parsed?.refreshTokenVault;
-    if (typeof accessVault !== 'string' || typeof refreshVault !== 'string') return;
-    if (!this.#deps.safeStorage.isEncryptionAvailable()) {
-      this.#deps.log?.('safeStorage 不可用，忽略已落盘的 Connect 会话');
-      return;
-    }
-    try {
-      const accessToken = this.#deps.safeStorage.decryptString(Buffer.from(accessVault, 'base64'));
-      const refreshToken = this.#deps.safeStorage.decryptString(
-        Buffer.from(refreshVault, 'base64'),
-      );
-      if (accessToken !== '' && refreshToken !== '') {
-        const deviceId = typeof parsed?.deviceId === 'string' ? parsed.deviceId : undefined;
-        const sessionId = typeof parsed?.sessionId === 'string' ? parsed.sessionId : undefined;
-        this.#session = {
-          accessToken,
-          refreshToken,
-          ...(deviceId === undefined || deviceId === '' ? {} : { deviceId }),
-          ...(sessionId === undefined || sessionId === '' ? {} : { sessionId }),
-        };
+      let raw: string | null;
+      try {
+        raw = await this.#deps.readFile(this.#deps.statePath());
+      } catch (error) {
+        this.#deps.log?.('读取 Connect 会话文件失败，按未登录处理', error);
+        return;
       }
-    } catch (error) {
-      this.#deps.log?.('解密 Connect 会话失败，按未登录处理', error);
+      if (raw === null || raw.trim() === '') return;
+      let parsed: Record<string, unknown> | null;
+      try {
+        parsed = asRecord(JSON.parse(raw));
+      } catch (error) {
+        this.#deps.log?.('Connect 会话文件内容无效，按未登录处理', error);
+        return;
+      }
+      const accessVault = parsed?.accessTokenVault;
+      const refreshVault = parsed?.refreshTokenVault;
+      if (typeof accessVault !== 'string' || typeof refreshVault !== 'string') return;
+      if (!this.#deps.safeStorage.isEncryptionAvailable()) {
+        this.#deps.log?.('safeStorage 不可用，忽略已落盘的 Connect 会话');
+        return;
+      }
+      try {
+        const accessToken = this.#deps.safeStorage.decryptString(
+          Buffer.from(accessVault, 'base64'),
+        );
+        const refreshToken = this.#deps.safeStorage.decryptString(
+          Buffer.from(refreshVault, 'base64'),
+        );
+        if (accessToken !== '' && refreshToken !== '') {
+          const deviceId = typeof parsed?.deviceId === 'string' ? parsed.deviceId : undefined;
+          const sessionId = typeof parsed?.sessionId === 'string' ? parsed.sessionId : undefined;
+          const userId = typeof parsed?.userId === 'string' ? parsed.userId : undefined;
+          this.#session = {
+            accessToken,
+            refreshToken,
+            ...(deviceId === undefined || deviceId === '' ? {} : { deviceId }),
+            ...(sessionId === undefined || sessionId === '' ? {} : { sessionId }),
+            ...(userId === undefined || userId === '' ? {} : { userId }),
+          };
+        }
+      } catch (error) {
+        this.#deps.log?.('解密 Connect 会话失败，按未登录处理', error);
+      }
+    } finally {
+      this.#loaded = true;
     }
   }
 
+  /** 持久化串行化：并发刷新 / 登录 / 补全设备信息按顺序写盘，后写覆盖先写。 */
   async #persistSession(): Promise<void> {
+    const run = this.#persistChain.then(() => this.#writeSessionFile());
+    this.#persistChain = run.catch(() => undefined);
+    return run;
+  }
+
+  async #writeSessionFile(): Promise<void> {
     const session = this.#session;
     if (session === null) return;
     if (!this.#deps.safeStorage.isEncryptionAvailable()) {
@@ -431,6 +463,7 @@ export class ConnectAccount {
           .toString('base64'),
         ...(session.deviceId === undefined ? {} : { deviceId: session.deviceId }),
         ...(session.sessionId === undefined ? {} : { sessionId: session.sessionId }),
+        ...(session.userId === undefined ? {} : { userId: session.userId }),
       });
       await this.#deps.writeFile(this.#deps.statePath(), contents);
     } catch (error) {
@@ -520,13 +553,21 @@ export class ConnectAccount {
    */
   async status(): Promise<ConnectAccountStatus> {
     await this.#ensureLoaded();
-    if (this.#session === null) return { authenticated: false, user: null };
+    const initial = this.#session;
+    if (initial === null) return { authenticated: false, user: null };
     const base = this.#baseUrl();
-    const me = await this.#fetchMe(base, this.#session.accessToken);
-    if (me.ok) return { authenticated: true, user: me.user };
+    const me = await this.#fetchMe(base, initial.accessToken);
+    if (me.ok) {
+      await this.#rememberUserId(me.user.userId);
+      return { authenticated: true, user: me.user };
+    }
     // #fetchMe 只把 401 作为结果返回，其余非 2xx 直接抛出。
-    const refreshed = await this.#refreshSession(base);
-    if (!refreshed) {
+    const refreshed = await this.#refreshSession(base, initial.accessToken);
+    if (refreshed.kind === 'error') {
+      // 429 / 5xx：暂时无法刷新，保留本地会话与令牌供下次重试（不把用户登出）。
+      throw refreshed.error;
+    }
+    if (refreshed.kind === 'invalid') {
       await this.#clearSession();
       return { authenticated: false, user: null };
     }
@@ -536,9 +577,19 @@ export class ConnectAccount {
       return { authenticated: false, user: null };
     }
     const meAfterRefresh = await this.#fetchMe(base, session.accessToken);
-    if (meAfterRefresh.ok) return { authenticated: true, user: meAfterRefresh.user };
+    if (meAfterRefresh.ok) {
+      await this.#rememberUserId(meAfterRefresh.user.userId);
+      return { authenticated: true, user: meAfterRefresh.user };
+    }
     await this.#clearSession();
     return { authenticated: false, user: null };
+  }
+
+  async #rememberUserId(userId: string): Promise<void> {
+    const session = this.#session;
+    if (session === null || session.userId === userId) return;
+    session.userId = userId;
+    await this.#persistSession();
   }
 
   async #fetchMe(
@@ -557,33 +608,61 @@ export class ConnectAccount {
 
   /**
    * 用 refresh token 换新令牌对（Connect 每次轮换，旧 refresh token 重放会吊销
-   * 会话）。任何非 200 响应都视为刷新失败返回 false（由调用方清会话）；fetch
-   * 层的网络 / 超时错误向上抛（可读错误，避免短暂断网就把本地会话清掉）。
+   * 整个会话家族）。单飞：并发调用共用同一个刷新 Promise，绝不并发提交同一个
+   * refresh token；刷新已完成且 access token 已换代时直接用新令牌（staleAccessToken
+   * 与当前不同即跳过）。
+   * 结果三态：ok / invalid（400/401/403 及其它 4xx 终态，调用方清会话）/ error（429/5xx
+   * 可重试，保留会话）；fetch 层网络 / 超时错误以异常向上抛（保留本地会话）。
    */
-  async #refreshSession(baseUrl: string): Promise<boolean> {
+  async #refreshSession(baseUrl: string, staleAccessToken?: string): Promise<RefreshResult> {
+    await this.#ensureLoaded();
+    const inFlight = this.#refreshInFlight;
+    if (inFlight !== null) return await inFlight;
+    if (
+      staleAccessToken !== undefined &&
+      this.#session !== null &&
+      this.#session.accessToken !== staleAccessToken
+    ) {
+      return { kind: 'ok' };
+    }
+    const run = this.#doRefresh(baseUrl);
+    this.#refreshInFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (this.#refreshInFlight === run) this.#refreshInFlight = null;
+    }
+  }
+
+  async #doRefresh(baseUrl: string): Promise<RefreshResult> {
     const session = this.#session;
-    if (session === null) return false;
+    if (session === null) return { kind: 'invalid' };
     const res = await this.#rawFetch(baseUrl, '/api/v1/auth/refresh', {
       method: 'POST',
       headers: this.#jsonHeaders(),
       body: JSON.stringify({ refreshToken: session.refreshToken }),
     });
-    if (res.status !== 200) return false;
+    if (res.status === 429 || res.status >= 500) {
+      // 服务端过载 / 发布窗口：按可重试处理，必须保留本地会话与 refresh token。
+      return { kind: 'error', error: await this.#errorFromResponse(res) };
+    }
+    if (res.status !== 200) return { kind: 'invalid' };
     let pair: ConnectTokenPair;
     try {
       pair = parseTokenPair(await this.#readJson(res));
     } catch (error) {
       this.#deps.log?.('刷新 Connect 会话响应无效', error instanceof Error ? error.message : error);
-      return false;
+      return { kind: 'invalid' };
     }
     this.#session = {
       accessToken: pair.accessToken,
       refreshToken: pair.refreshToken,
+      userId: pair.user.id,
       ...(pair.deviceId === null ? {} : { deviceId: pair.deviceId }),
       ...(pair.sessionId === null ? {} : { sessionId: pair.sessionId }),
     };
     await this.#persistSession();
-    return true;
+    return { kind: 'ok' };
   }
 
   /** 发送登录验证码（`POST /api/v1/auth/sms/send`，clientType=desktop，purpose=login）。 */
@@ -636,10 +715,12 @@ export class ConnectAccount {
     this.#session = {
       accessToken: pair.accessToken,
       refreshToken: pair.refreshToken,
+      userId: pair.user.id,
       ...(pair.deviceId === null ? {} : { deviceId: pair.deviceId }),
       ...(pair.sessionId === null ? {} : { sessionId: pair.sessionId }),
     };
     await this.#persistSession();
+    await this.#persistChain;
 
     let user: ConnectPublicUser = {
       userId: pair.user.id,
@@ -675,6 +756,15 @@ export class ConnectAccount {
   }
 
   /**
+   * 主进程内部模块：当前登录的 Connect 账号 userId（未登录 / 旧会话尚未补全返回 null）。
+   * 用于把 `platform:chat:*` IPC 的账号绑定到当前登录账号，防止跨账号读写本地聊天库。
+   */
+  async mainProcessCurrentUserId(): Promise<string | null> {
+    await this.#ensureLoaded();
+    return this.#session?.userId ?? null;
+  }
+
+  /**
    * 主进程内部模块（聊天实时提示）：签发 Centrifugo 连接令牌。
    * 未登录返回 null；401 时刷新一次令牌后重试；缺少 deviceId / sessionId 的旧会话
    * 文件会先查询当前登录会话补全（订阅校验 fail-closed 要求 token 带 device_id）。
@@ -683,12 +773,14 @@ export class ConnectAccount {
   async mainProcessRealtimeToken(): Promise<ConnectRealtimeToken | null> {
     await this.#ensureLoaded();
     const base = this.#baseUrl();
-    if (this.#session === null) return null;
+    const initial = this.#session;
+    if (initial === null) return null;
     await this.#ensureDeviceContext(base);
-    let result = await this.#issueRealtimeToken(base, this.#session);
+    let result = await this.#issueRealtimeToken(base, initial);
     if (result === 'unauthorized') {
-      const refreshed = await this.#refreshSession(base);
-      if (!refreshed || this.#session === null) return null;
+      const refreshed = await this.#refreshSession(base, initial.accessToken);
+      if (refreshed.kind === 'error') throw refreshed.error;
+      if (refreshed.kind !== 'ok' || this.#session === null) return null;
       await this.#ensureDeviceContext(base);
       const session = this.#session;
       if (session === null) return null;
@@ -760,12 +852,14 @@ export class ConnectAccount {
     return { token, wsUrl, expiresAt, channels };
   }
 
-  /** 主进程内部模块：401 时轮换令牌对并持久化；失败返回 false。 */
+  /** 主进程内部模块：401 时轮换令牌对并持久化（与其它路径共用单飞）；失败返回 false。 */
   async mainProcessRefreshAccessToken(): Promise<boolean> {
     await this.#ensureLoaded();
-    if (this.#session === null) return false;
+    const session = this.#session;
+    if (session === null) return false;
     try {
-      return await this.#refreshSession(this.#baseUrl());
+      const result = await this.#refreshSession(this.#baseUrl(), session.accessToken);
+      return result.kind === 'ok';
     } catch (error) {
       this.#deps.log?.('刷新 Connect 会话失败', error instanceof Error ? error.message : error);
       return false;

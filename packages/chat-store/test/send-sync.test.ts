@@ -610,3 +610,172 @@ describe('incremental sync / resync', () => {
     }
   });
 });
+
+describe('review round 1 fixes (rebuild cursor / recalled snapshot / member_changed)', () => {
+  it('keeps cursor unset and pending_rebuild when initial rebuild fails, then rebuilds next sync', async () => {
+    const { store, api, cleanup } = await setup();
+    try {
+      api.syncCursor = 40;
+      api.conversations = [serverConversation('conv-rb', { lastSeq: 1 })];
+      api.messagesByConversation.set('conv-rb', [
+        serverMessage('conv-rb', 1, { id: 'm-rb1', text: '重建消息' }),
+      ]);
+      api.listConversationsImpl = async () => {
+        throw new Error('network down');
+      };
+      await expect(store.syncOnce(api)).rejects.toThrow();
+      // 重建失败：游标不得提前推进（否则下次不再全量重建）。
+      expect(store.getAccountCursor()).toBeNull();
+      expect(store.getConversation('conv-rb')).toBeNull();
+      delete api.listConversationsImpl;
+      const res = await store.syncOnce(api);
+      expect(res.resynced).toBe(true);
+      expect(store.getAccountCursor()).toBe(40);
+      expect(store.getConversation('conv-rb')).not.toBeNull();
+      expect(store.listMessages('conv-rb').items).toHaveLength(1);
+    } finally {
+      store.close();
+      cleanup();
+    }
+  });
+
+  it('resyncRequired rebuild failure keeps old cursor and forces rebuild on next sync', async () => {
+    const { store, api, cleanup } = await setup();
+    try {
+      store.upsertConversation(serverConversation('conv-rf', { lastSeq: 10 }));
+      store.setAccountCursor(5);
+      store.applyServerMessage(serverMessage('conv-rf', 10, { id: 'old-msg', text: '旧缓存' }));
+      let calls = 0;
+      api.syncImpl = async (query) => {
+        if (query?.cursor === undefined) {
+          return { events: [], cursor: 50, hasMore: false, resyncRequired: false };
+        }
+        calls += 1;
+        if (calls === 1) return { events: [], cursor: 50, hasMore: false, resyncRequired: true };
+        return { events: [], cursor: 50, hasMore: false, resyncRequired: false };
+      };
+      api.conversations = [serverConversation('conv-rf', { lastSeq: 50 })];
+      api.messagesByConversation.set('conv-rf', [
+        serverMessage('conv-rf', 50, { id: 'new-msg', text: '新缓存' }),
+      ]);
+      api.listConversationsImpl = async () => {
+        throw new Error('network down');
+      };
+      await expect(store.syncOnce(api)).rejects.toThrow();
+      // 缓存已清但游标保持旧值（不能提前写到 50），pending_rebuild 保留待下次强制重建。
+      expect(store.getAccountCursor()).toBe(5);
+      expect(store.getMessageByMessageId('new-msg')).toBeNull();
+      delete api.listConversationsImpl;
+      const res = await store.syncOnce(api);
+      expect(res.resynced).toBe(true);
+      expect(store.getAccountCursor()).toBe(50);
+      expect(store.getMessageByMessageId('new-msg')).not.toBeNull();
+    } finally {
+      store.close();
+      cleanup();
+    }
+  });
+
+  it('message.recalled without recalledAt falls back to event time and clears attachment', async () => {
+    const { store, api, clock, cleanup } = await setup();
+    try {
+      store.upsertConversation(serverConversation('conv-rc', { lastSeq: 1 }));
+      store.applyServerMessage(
+        serverMessage('conv-rc', 1, {
+          id: 'm-rc-1',
+          senderUserId: 'user-me',
+          text: '图注',
+          messageType: 'image',
+          attachment: serverAttachment('att-rc-1', new Uint8Array([1, 2, 3]), 'a.png', 'image/png'),
+          createdAt: new Date(clock.now()).toISOString(),
+        }),
+      );
+      expect(store.getMessageByMessageId('m-rc-1')?.attachmentId).toBe('att-rc-1');
+      store.setAccountCursor(0);
+      api.syncCursor = 1;
+      api.events = [
+        serverEvent(1, 'message.recalled', {
+          conversationId: 'conv-rc',
+          messageId: 'm-rc-1',
+          createdAt: '2026-12-29T00:05:00.000Z',
+          payload: {
+            conversationId: 'conv-rc',
+            messageId: 'm-rc-1',
+            reason: 'admin',
+            message: serverMessage('conv-rc', 1, {
+              id: 'm-rc-1',
+              senderUserId: 'user-me',
+              text: '',
+              recalledAt: null,
+              messageType: 'image',
+              attachment: serverAttachment(
+                'att-rc-1',
+                new Uint8Array([1, 2, 3]),
+                'a.png',
+                'image/png',
+              ),
+            }),
+          },
+        }),
+      ];
+      await store.syncOnce(api);
+      const recalled = store.getMessageByMessageId('m-rc-1')!;
+      expect(recalled.body).toBe('');
+      expect(recalled.recalledAt).toBe(Date.parse('2026-12-29T00:05:00.000Z'));
+      expect(recalled.attachmentId).toBeNull();
+      expect(recalled.attachment).toBeNull();
+    } finally {
+      store.close();
+      cleanup();
+    }
+  });
+
+  it('hides conversation locally when current account is removed from group', async () => {
+    const { store, api, cleanup } = await setup();
+    try {
+      store.upsertConversation(
+        serverConversation('conv-g', {
+          type: 'group',
+          title: '测试群',
+          lastSeq: 1,
+          members: [
+            {
+              userId: 'user-me',
+              displayName: '我',
+              avatarUrl: null,
+              role: 'owner',
+              lastReadSeq: 0,
+              joinedAt: FIXED_ISO,
+            },
+            {
+              userId: 'user-other',
+              displayName: '群主',
+              avatarUrl: null,
+              role: 'member',
+              lastReadSeq: 0,
+              joinedAt: FIXED_ISO,
+            },
+          ],
+        }),
+      );
+      expect(store.getConversations().map((c) => c.conversationId)).toContain('conv-g');
+      store.setAccountCursor(0);
+      api.syncCursor = 1;
+      api.events = [
+        serverEvent(1, 'conversation.member_changed', {
+          conversationId: 'conv-g',
+          payload: { conversationId: 'conv-g', userId: 'user-me', change: 'removed' },
+        }),
+      ];
+      await store.syncOnce(api);
+      expect(store.getConversations().map((c) => c.conversationId)).not.toContain('conv-g');
+      expect(store.getConversation('conv-g')?.status).toBe('removed');
+      expect(store.getMembers('conv-g').find((m) => m.userId === 'user-me')?.status).toBe(
+        'removed',
+      );
+    } finally {
+      store.close();
+      cleanup();
+    }
+  });
+});

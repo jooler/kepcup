@@ -605,9 +605,11 @@ export class ChatStore {
   // --- 会话 / 成员 ----------------------------------------------------------
 
   getConversations(): ConversationRecord[] {
+    // 本人已退出 / 被移出的群聊本地标记为 left / removed，不再出现在会话列表（不可再点开发送）。
     const rows = this.#requireDb()
       .prepare(
         `select * from conversations
+         where status not in ('left', 'removed')
          order by coalesce(last_message_at, updated_at) desc, conversation_id desc`,
       )
       .all() as ConversationRow[];
@@ -893,7 +895,8 @@ export class ChatStore {
       !isRecalled && message.payload !== undefined && message.payload !== null
         ? JSON.stringify(message.payload)
         : null;
-    const attachment = message.attachment ?? null;
+    // 已撤回 / 已下架消息（服务端快照带 recalledAt）不再保留附件引用与元数据，隐藏附件操作。
+    const attachment = isRecalled ? null : (message.attachment ?? null);
 
     if (!this.getConversation(message.conversationId)) {
       this.#ensureConversationPlaceholder(message.conversationId, Math.min(createdAtServer, now));
@@ -968,7 +971,7 @@ export class ChatStore {
         body,
         payloadJson,
         message.replyToId,
-        attachment?.id ?? canonical.attachment_id,
+        isRecalled ? null : (attachment?.id ?? canonical.attachment_id),
         createdAtServer,
         recalledAt,
         now,
@@ -1113,8 +1116,16 @@ export class ChatStore {
         break;
       }
       case 'message.recalled': {
-        const msg = normalizeServerMessage(payload.message, event.conversationId, event.messageId);
+        let msg = normalizeServerMessage(payload.message, event.conversationId, event.messageId);
         if (msg !== null) {
+          if (msg.recalledAt === null) {
+            // 服务端下架 / 审核拒绝 / 旧版本快照可能缺 recalledAt：用事件时间置位，客户端仍按已撤回渲染。
+            msg = {
+              ...msg,
+              recalledAt:
+                event.createdAt !== '' ? event.createdAt : new Date(this.#now()).toISOString(),
+            };
+          }
           this.#applyServerMessageInternal(msg);
         } else if (event.messageId !== null) {
           this.#applyRecalledByIdInternal(
@@ -1148,6 +1159,14 @@ export class ChatStore {
             this.#requireDb()
               .prepare('update members set status = ? where conversation_id = ? and user_id = ?')
               .run(status, conversationId, userId);
+            if (userId === this.#paths.accountId) {
+              // 本人被移出 / 退出群聊：本地会话标记为非活跃（从列表隐藏，避免点开后再发送报 403）。
+              this.#requireDb()
+                .prepare(
+                  'update conversations set status = ?, updated_at = ? where conversation_id = ?',
+                )
+                .run(status, this.#now(), conversationId);
+            }
           }
         }
         break;
@@ -1227,20 +1246,25 @@ export class ChatStore {
     let cursor = this.getAccountCursor();
     let appliedEvents = 0;
     let resynced = false;
-    if (cursor === null) {
+    const pendingRebuild = this.#getMetaInternal('pending_rebuild') === '1';
+    if (cursor === null || pendingRebuild) {
       const init = await api.syncImEvents({}, options.signal);
+      // 先持久化 pending_rebuild：重建中途失败 / 进程退出后，下次启动仍会强制重建；
+      // 游标只在 rebuildCache 成功之后才写入（避免缓存被清空但游标已推进、不再重建）。
+      this.transaction(() => this.#setMetaInternal('pending_rebuild', '1'));
+      await this.rebuildCache(api, { ...options, clearServerCache: true });
       cursor = init.cursor;
-      this.setAccountCursor(cursor);
-      await this.rebuildCache(api, options);
+      this.#commitSyncCursor(cursor);
       resynced = true;
     }
     const maxPages = options.maxPages ?? MAX_SYNC_PAGES;
     for (let page = 0; page < maxPages; page += 1) {
       const res = await api.syncImEvents({ cursor, limit: options.limit ?? 100 }, options.signal);
       if (res.resyncRequired) {
-        this.setAccountCursor(res.cursor);
+        this.transaction(() => this.#setMetaInternal('pending_rebuild', '1'));
         await this.rebuildCache(api, { ...options, clearServerCache: true });
         cursor = res.cursor;
+        this.#commitSyncCursor(cursor);
         resynced = true;
         continue;
       }
@@ -1262,6 +1286,15 @@ export class ChatStore {
     }
     this.#afterWrite();
     return { appliedEvents, resynced, cursor };
+  }
+
+  /** 重建成功后提交同步游标并清除 pending_rebuild 标志（同一事务）。 */
+  #commitSyncCursor(cursor: number): void {
+    this.transaction(() => {
+      this.#setMetaInternal('account_cursor', String(cursor));
+      this.#requireDb().prepare("delete from local_meta where key = 'pending_rebuild'").run();
+    });
+    this.#afterWrite();
   }
 
   /**
@@ -1484,8 +1517,7 @@ export class ChatStore {
     input: {
       fileName: string;
       messageType: 'image' | 'file';
-      bytes?: Uint8Array;
-      sourcePath?: string;
+      bytes: Uint8Array;
       caption?: string;
       replyToId?: string;
       clientMessageId?: string;
@@ -1502,14 +1534,10 @@ export class ChatStore {
     if (displayName === '') {
       throw new ChatStoreError('CHAT_INVALID_INPUT', '文件名不能为空');
     }
-    let data: Uint8Array;
-    if (input.bytes !== undefined) {
-      data = new Uint8Array(input.bytes);
-    } else if (input.sourcePath !== undefined) {
-      data = new Uint8Array(readFileSync(input.sourcePath));
-    } else {
+    if (!(input.bytes instanceof Uint8Array)) {
       throw new ChatStoreError('CHAT_INVALID_INPUT', '缺少附件内容');
     }
+    const data = new Uint8Array(input.bytes);
     const clientMessageId = input.clientMessageId ?? randomUuidV4(this.#randomBytes);
     const existing = this.getMessageByClientId(conversationId, clientMessageId);
     if (existing !== null) {

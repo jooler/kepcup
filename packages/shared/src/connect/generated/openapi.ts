@@ -1097,9 +1097,9 @@ export interface paths {
          * 创建会话（1:1 幂等 / 群聊）
          * @description 创建 1:1 会话（`type=direct`，需 `targetUserId`；已存在返回 200 且 `created=false`，新建返回 201）或群聊
          *     （`type=group`，需 `title`，`memberUserIds` 为初始成员，创建者为 owner，成员总数不超过群成员上限）。
-         *     群聊创建写 `group_created` 系统消息，受日建群配额与 `im.group_create_enabled` 约束。
+         *     群聊创建写 `group_created` 系统消息，受日建群配额与 `im.group_create_enabled` 约束（创建会话不计入消息分钟 / 小时限流）。
          *     错误：400 `INVALID_REQUEST`、403 `IM_MUTED` / `IM_BANNED` / `IM_GROUP_DISABLED` / `TARGET_RESTRICTED`、
-         *     404 `USER_NOT_FOUND`、409 `CONVERSATION_FULL`、429 `IM_RATE_LIMITED` / `IM_QUOTA_EXCEEDED`、503 `IM_DISABLED`。
+         *     404 `USER_NOT_FOUND`、409 `CONVERSATION_FULL`、429 `IM_QUOTA_EXCEEDED`、503 `IM_DISABLED`。
          */
         post: operations["createConversation"];
         delete?: never;
@@ -1279,7 +1279,8 @@ export interface paths {
         /**
          * 账号级增量同步
          * @description `cursor` 缺省只返回当前游标与空事件；`limit` 默认 100（1–200）；返回 `{events[], cursor, hasMore, resyncRequired}`，
-         *     事件按 `seq` 升序。`cursor` 早于事件保留期下限或存在已清理造成的序号缺口时 `resyncRequired=true`。
+         *     事件按 `seq` 升序。`cursor` 早于事件保留期下限、存在已清理造成的序号缺口或 `cursor` 大于服务端当前游标时
+         *     `resyncRequired=true`（客户端清空服务端消息缓存后全量重建，不返回更小游标让客户端回退）。
          */
         get: operations["syncImEvents"];
         put?: never;
@@ -1880,7 +1881,11 @@ export interface components {
             displayName: string;
             avatarUrl: string | null;
             role: components["schemas"]["ImMemberRole"];
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description 成员已读位。仅 1:1（direct）会话返回对方真实 lastReadSeq（用于已读回执）；
+             *     群聊 / 官方会话不提供群聊已读列表，恒为 0（设计 §11.6）。
+             */
             lastReadSeq: number;
             /** Format: date-time */
             joinedAt: string;

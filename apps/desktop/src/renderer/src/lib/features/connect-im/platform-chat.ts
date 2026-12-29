@@ -54,7 +54,6 @@ export interface PlatformChatApi {
     caption?: string;
     replyToId?: string;
     bytesBase64?: string;
-    sourcePath?: string;
   }): Promise<{ message: MessageRecord; attachment: AttachmentRecord }>;
   retryMessage(input: { localId: string }): Promise<{ ok: boolean }>;
   flushOutbox(): Promise<{ sent: number; failed: number; retried: number }>;

@@ -318,7 +318,6 @@ const api = {
         caption?: string;
         replyToId?: string;
         bytesBase64?: string;
-        sourcePath?: string;
       }): Promise<{ message: unknown; attachment: unknown }> =>
         ipcRenderer.invoke('platform:chat:sendAttachment', input),
       retryMessage: (input: { localId: string }): Promise<{ ok: boolean }> =>

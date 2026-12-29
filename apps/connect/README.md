@@ -22,8 +22,8 @@ KepCup **C 端公共平台**（Go + PostgreSQL + Centrifugo）：面向 C 端用
 | 1 · 步骤 C      | 第三方登录（微信扫码、GitHub、Microsoft、Google、Apple：start / callback / exchange、PKCE、Apple id_token 验签与通知吊销）+ 身份绑定（link / 短信绑定手机号 / 解绑） | 已完成 |
 | 1 · 步骤 D      | 管理员独立账号体系（迁移 0006、CLI 令牌、`admin/*` 4 端点、独立限流）+ Centrifugo connect token + `jobs purges`                                                      | 已完成 |
 | 1 · Web Console | `web/`：React 19 + Astryx + Vite 控制台（Cloudflare Dash 风格，明暗双主题），覆盖登录 / 身份绑定 / 设备会话 / 实时令牌 / 管理端 / 设置                               | 已完成 |
-| 2               | 真人 IM（Centrifugo + PG 消息表、多端同步、APNs、审核举报）                                                                                                          | 未开始 |
-| 3               | 生态协作（公开数字员工目录 + 多真人 + 多端 Bot 协作）                                                                                                                | 未开始 |
+| 2               | 真人 IM（Centrifugo 实时提示、多端同步、APNs 推送、审核举报、客户端加密 SQLite 缓存与桌面聊天 UI；已按 Round 1 独立审查报告完成修复）                | 已完成 |
+| 3               | 生态协作（公开数字员工目录 + 多真人 + 多端 Bot 协作）                                                                                                                | 已取消 |
 
 ## 目录结构
 
@@ -50,6 +50,15 @@ apps/connect/
                        0004_auth_hardening（captcha attempts/max_attempts、otp send_status、devices 活跃唯一索引）
                        0005_oauth_bind（auth_flows PKCE verifier/nonce、auth_codes is_new_user、otp bind_user_id、auth_rate_limits）
                        0006_admin（admin_users / admin_sessions：管理员独立账号体系）
+                       0007_drop_captcha（移除图形验证码：删除 captcha_challenges）
+                       0008_im_core（IM 核心：im_conversations / im_conversation_members / im_messages /
+                                    im_user_cursors / im_user_events / im_user_restrictions / im_user_usage_daily / im_reports）
+                       0009_im_attachments（IM 附件元数据 im_attachments + im_messages.attachment_id 外键）
+                       0010_im_moderation（im_moderation_records + im_reports 幂等增量补齐）
+                       0011_im_official_settings（im_official_accounts / im_settings）
+                       0012_im_push（im_push_jobs 推送 outbox）
+                       0013_ops_hardening（audit_log(created_at) 索引）
+                       0014_im_blocked_seq（im_messages.seq 约束改为 seq <> 0：blocked 消息用负数独立序号，不消耗会话 seq）
   db/queries/          sqlc 查询（users/identities/devices/sessions/refresh_tokens/otp/captcha/audit/auth_flows/auth_codes/auth_rate_limits/admin/admin_users/purge）
   api/openapi.yaml     契约副本（权威源在宿主仓 packages/shared/src/connect/openapi.yaml）
   api/oapi-codegen.yaml  Go 代码生成配置
@@ -164,6 +173,20 @@ COALESCE(device_model, '')) WHERE revoked_at IS NULL`），登录设备改为原
   非 `log` 短信通道、非 `dev` 图形验证码通道、`https` 公网地址（`KEPCUP_CONNECT_PUBLIC_BASE_URL`）、
   第三方登录端点全部 `https`（仅 loopback 例外）、`KEPCUP_CONNECT_CENTRIFUGO_TOKEN_SECRET` 非空与 `wss://` 的
   `KEPCUP_CONNECT_CENTRIFUGO_WS_URL`（步骤 D）；`KEPCUP_CONNECT_ENV` 缺省 `production`。
+
+## 审查 Round 1 修复（阶段 2 硬化，2026-12-29）
+
+- **迁移 `0014_im_blocked_seq`**：`im_messages.seq` 约束改为 `seq <> 0`；审核 block 消息使用负整数独立序号，不再消耗会话 `seq` / 推进 `conversations.last_seq` / 计入未读数。
+- **blocked 路径限流与配额**：发送限流（分钟 / 小时）移到审核之前，blocked 消息同样受日发送配额（`im_user_usage_daily.sent_count`）约束。
+- **消息快照语义**：`messageSnapshot` 对已下架 / 审核 rejected / blocked / 已撤回消息清空正文、不携带附件并统一写 `recalledAt`（下架 / 拒绝取 `deleted_at`）；客户端据此显示「已撤回」并隐藏撤回 / 附件操作。
+- **同步游标**：`GET /api/v1/im/sync` 的 `cursor` 大于服务端当前游标时返回 `resyncRequired=true`（不返回更小游标）。
+- **设置跨字段校验**：`im.quota.sync_limit_default <= im.quota.sync_limit_max <= 200`（服务端与 Web 设置页同规则）。
+- **附件上传超时**：`POST /api/v1/im/conversations/{id}/attachments` 使用独立超时（按 `ATTACHMENT_MAX_FILE_BYTES` 以 256 KiB/s 换算 + 60s，下限 5 分钟、上限 30 分钟；`http.Server.WriteTimeout` 同步抬高），上传读取每轮检查 ctx。
+- **生产配置 fail-closed 补强**：生产要求 `ATTACHMENT_STORE=oss`、`CENTRIFUGO_PROXY_SECRET` 必填、`CENTRIFUGO_ALLOW_UNSIGNED_CLAIMS` 不得开启；OSS / APNs / SMS 端点生产仅允许 https。
+- **订阅校验硬化**：`POST /internal/centrifugo/subscribe-check` 仅允许本机回环 / 内网来源（公网来源 403），反向代理不得转发 `/internal/*`；无签名 claims 对象 token 默认拒绝（仅显式 `KEPCUP_CONNECT_CENTRIFUGO_ALLOW_UNSIGNED_CLAIMS=true` 兼容测试 / 旧版代理，生产禁止）。
+- **清理与截断加固**：`jobs purges` 附件清理按 `(created_at, id)` 键集游标继续遍历，对象删除持续失败的旧行不阻塞后续行；推送 worker 错误文本按 rune 截断并清洗控制字符（≤500 字节合法 UTF-8）。
+- **契约口径**：`createConversation` 429 仅 `IM_QUOTA_EXCEEDED`（创建会话不计消息限流）；`ImConversationMember.lastReadSeq` 仅 1:1 返回真实值，群聊 / 官方会话恒为 0。
+
 
 ## 约定与红线
 

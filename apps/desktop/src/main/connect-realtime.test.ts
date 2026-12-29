@@ -101,10 +101,13 @@ describe('ConnectRealtime', () => {
     expect(client).not.toBeNull();
     expect(client?.connected).toBe(true);
     client!.emit('connected');
-    expect(realtime.status).toBe('connected');
+    // 审查 C-15：连接建立但订阅尚未确认前保持 connecting（不假装已连接）。
+    expect(realtime.status).toBe('connecting');
     // token 不再声明 channels/subs：客户端显式订阅个人频道（走 Centrifugo subscribe proxy 校验）。
     expect(client?.subscriptions.map((sub) => sub.channel)).toEqual(['user:u-1']);
     expect(client?.subscriptions[0]?.subscribed).toBe(true);
+    client!.subscriptions[0]!.emit('subscribed');
+    expect(realtime.status).toBe('connected');
     // 订阅上的 publication 到达（真实 Centrifugo 路径）与旧 client 级 publication 都能处理。
     client!.subscriptions[0]!.emit('publication', {
       channel: 'user:u-1',
@@ -122,6 +125,34 @@ describe('ConnectRealtime', () => {
     expect(statuses).toContain('connecting');
     expect(statuses).toContain('connected');
     expect(statuses).toContain('disconnected');
+  });
+
+  it('订阅被 proxy 拒绝（error / unsubscribed）时降级 disconnected', async () => {
+    const statuses: Array<[string, string | undefined]> = [];
+    let client: FakeClient | null = null;
+    const realtime = new ConnectRealtime({
+      getToken: async () => TOKEN,
+      onStatus: (status, detail) => statuses.push([status, detail]),
+      createClient: () => {
+        client = fakeClient();
+        return client;
+      },
+    });
+    await realtime.start();
+    client!.emit('connected');
+    expect(realtime.status).toBe('connecting');
+    // 订阅校验拒绝（如 device_revoked / channel_not_allowed）：不应显示 connected。
+    client!.subscriptions[0]!.emit('error', { error: 'device_revoked' });
+    expect(realtime.status).toBe('disconnected');
+    expect(statuses.at(-1)).toEqual(['disconnected', 'device_revoked']);
+    // 重新订阅成功后才回到 connected。
+    client!.subscriptions[0]!.emit('subscribed');
+    expect(realtime.status).toBe('connected');
+    // 订阅被服务端退订（如吊销 disconnect）：降级 disconnected。
+    client!.subscriptions[0]!.emit('unsubscribed', { reason: 'device_revoked' });
+    expect(realtime.status).toBe('disconnected');
+    expect(statuses.at(-1)).toEqual(['disconnected', 'device_revoked']);
+    realtime.stop();
   });
 
   it('未登录 / Centrifugo 未配置 / 无频道时降级 unavailable', async () => {

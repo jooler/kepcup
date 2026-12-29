@@ -734,4 +734,131 @@ describe('connect-account main process', () => {
       }
     });
   });
+
+  describe('审查修复：refresh 单飞 / 可重试保留会话 / 冷启动单飞', () => {
+    it('并发 401 只提交一次 refresh token（避免服务端重放检测吊销整个会话家族）', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+
+      let refreshCalls = 0;
+      const { fetch } = createFetch(async (call) => {
+        if (call.url.endsWith('/api/v1/me')) {
+          return call.headers.authorization === `Bearer ${ACCESS_2}`
+            ? jsonResponse(meResponse())
+            : errorResponse(401, 'UNAUTHORIZED', 'expired');
+        }
+        if (call.url.endsWith('/api/v1/auth/refresh')) {
+          refreshCalls += 1;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return jsonResponse(tokenPair({ accessToken: ACCESS_2, refreshToken: REFRESH_2 }));
+        }
+        if (call.url.endsWith('/api/v1/realtime/token')) {
+          return call.headers.authorization === `Bearer ${ACCESS_2}`
+            ? jsonResponse({
+                token: 'rt-new',
+                wsUrl: 'ws://localhost:8000/connection/websocket',
+                expiresAt: '2026-12-29T01:00:00.000Z',
+                channels: ['user:user-1'],
+              })
+            : errorResponse(401, 'UNAUTHORIZED', 'expired');
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const [status, realtime, refreshed] = await Promise.all([
+        account.status(),
+        account.mainProcessRealtimeToken(),
+        account.mainProcessRefreshAccessToken(),
+      ]);
+      expect(status.authenticated).toBe(true);
+      expect(realtime?.token).toBe('rt-new');
+      expect(refreshed).toBe(true);
+      expect(refreshCalls).toBe(1);
+    });
+
+    it('refresh 返回 429 / 5xx 时保留本地会话与落盘文件（不清登），下次重试成功', async () => {
+      for (const [httpStatus, errorCode] of [
+        [500, 'INTERNAL'],
+        [503, 'SERVICE_UNAVAILABLE'],
+        [429, 'RATE_LIMITED'],
+      ] as const) {
+        const storage = createSafeStorage();
+        const seed = createFetch((call) => {
+          if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+          if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+          return new Response(null, { status: 404 });
+        });
+        await seedSession(seed.fetch, storage);
+        let failRefresh = true;
+        const { fetch } = createFetch((call) => {
+          if (call.url.endsWith('/api/v1/me')) {
+            return !failRefresh && call.headers.authorization === `Bearer ${ACCESS_2}`
+              ? jsonResponse(meResponse())
+              : errorResponse(401, 'UNAUTHORIZED', 'expired');
+          }
+          if (call.url.endsWith('/api/v1/auth/refresh')) {
+            if (failRefresh) {
+              return errorResponse(
+                httpStatus,
+                errorCode,
+                'temporarily unavailable',
+                httpStatus === 429 ? { headers: { 'retry-after': '5' } } : {},
+              );
+            }
+            return jsonResponse(tokenPair({ accessToken: ACCESS_2, refreshToken: REFRESH_2 }));
+          }
+          return new Response(null, { status: 404 });
+        });
+        const account = makeAccount({ fetch, safeStorage: storage });
+        const error = await account.status().catch((e: unknown) => e);
+        expect(parseErrorPayload(error).code).toBe(errorCode);
+        expect(existsSync(statePath)).toBe(true);
+        failRefresh = false;
+        expect((await account.status()).authenticated).toBe(true);
+      }
+    });
+
+    it('冷启动并发调用共用一次读盘（不因竞态误报未登录）', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+      let reads = 0;
+      const { fetch } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      const account = new ConnectAccount({
+        statePath: () => statePath,
+        readFile: async (target) => {
+          reads += 1;
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          return readFile(target, 'utf8');
+        },
+        writeFile: writeConnectAccountState,
+        removeFile: removeConnectAccountState,
+        safeStorage: storage,
+        fetch,
+        deviceInfo: () => defaultDevice,
+        env: DEFAULT_ENV,
+      });
+      const [token, userId, status] = await Promise.all([
+        account.mainProcessAccessToken(),
+        account.mainProcessCurrentUserId(),
+        account.status(),
+      ]);
+      expect(token).toBe(ACCESS_1);
+      expect(userId).toBe('user-1');
+      expect(status.authenticated).toBe(true);
+      expect(reads).toBe(1);
+    });
+  });
 });

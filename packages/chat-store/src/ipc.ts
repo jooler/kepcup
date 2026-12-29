@@ -15,6 +15,12 @@ export interface ChatIpcHostDeps {
   baseDir(): string;
   keyStore: ChatKeyStore;
   /**
+   * 当前登录 Connect 账号 userId（主进程 ConnectAccount 持有）；未登录返回 null。
+   * `open` / `clearLocalData` 用它把 renderer 传入的 accountId 绑定到当前登录账号，
+   * 拒绝跨账号读写本地聊天库与密钥。
+   */
+  currentAccountId(): string | null | Promise<string | null>;
+  /**
    * 当前登录账号的 IM API（主进程持有令牌构造 ConnectClient）；未登录 / 无网络适配器时返回 null。
    * 调用时才会用到（聊天页面打开后才会触发同步 / 发送）。
    */
@@ -251,14 +257,31 @@ export class ChatIpcHost {
   async #apiForCurrent(): Promise<ChatApi> {
     const accountId = this.#accountId ?? this.#manager.currentAccountId;
     if (accountId === null) throw new ChatStoreError('CHAT_NOT_OPEN', '尚未打开聊天账号');
+    const current = await this.#deps.currentAccountId();
+    if (current === null || current !== accountId) {
+      throw new ChatStoreError('CHAT_ACCOUNT_MISMATCH', '当前登录账号已变化，请重新打开聊天');
+    }
     const api = await this.#deps.createApi(accountId);
     if (api === null) throw new ChatStoreError('CHAT_NO_API', '当前未连接 Connect 账号');
     return api;
   }
 
+  async #requireCurrentAccount(): Promise<string> {
+    const current = await this.#deps.currentAccountId();
+    if (current === null || current === '') {
+      throw new ChatStoreError('CHAT_NO_API', '当前未登录 Connect 账号');
+    }
+    return current;
+  }
+
   async open(input: unknown): Promise<{ accountId: string }> {
     const obj = expectObject(input);
     const accountId = requireString(obj, 'accountId');
+    // 账号绑定：只允许打开当前登录 Connect 账号自己的本地聊天库（防止跨账号读取 / 越权）。
+    const current = await this.#requireCurrentAccount();
+    if (accountId !== current) {
+      throw new ChatStoreError('CHAT_ACCOUNT_MISMATCH', '只能访问当前登录账号的本地聊天库');
+    }
     const store = await this.#manager.openAccount(accountId);
     this.#accountId = store.accountId;
     return { accountId: store.accountId };
@@ -272,10 +295,15 @@ export class ChatIpcHost {
 
   async clearLocalData(input: unknown): Promise<{ ok: true }> {
     const obj = input === undefined ? {} : expectObject(input);
-    const accountId = expectString(obj, 'accountId', true) ?? this.#accountId;
-    if (accountId === null || accountId === '') throw invalidInput('缺少 accountId');
-    await this.#manager.clearAccount(accountId);
-    if (this.#accountId === accountId) this.#accountId = null;
+    const requested = expectString(obj, 'accountId', true) ?? this.#accountId;
+    if (requested === null || requested === '') throw invalidInput('缺少 accountId');
+    // 只允许清理当前登录账号的本地缓存（绝不删其它账号的库与密钥）。
+    const current = await this.#requireCurrentAccount();
+    if (requested !== current) {
+      throw new ChatStoreError('CHAT_ACCOUNT_MISMATCH', '只能清理当前登录账号的本地聊天数据');
+    }
+    await this.#manager.clearAccount(requested);
+    if (this.#accountId === requested) this.#accountId = null;
     return { ok: true };
   }
 
@@ -397,17 +425,14 @@ export class ChatIpcHost {
     const replyToId = expectString(obj, 'replyToId', true);
     const clientMessageId = expectString(obj, 'clientMessageId', true);
     const bytesBase64 = expectString(obj, 'bytesBase64', true);
-    const sourcePath = expectString(obj, 'sourcePath', true);
-    if (bytesBase64 === null && sourcePath === null) {
+    if (bytesBase64 === null) {
+      // 只接受 renderer 传来的字节内容；不接受任意本机路径（sourcePath 会突破「渲染层不直连文件系统」边界）。
       throw invalidInput('缺少附件内容');
     }
     const result = this.#store().sendAttachmentMessage(conversationId, {
       fileName,
       messageType,
-      ...(bytesBase64 === null
-        ? {}
-        : { bytes: new Uint8Array(Buffer.from(bytesBase64, 'base64')) }),
-      ...(sourcePath === null ? {} : { sourcePath }),
+      bytes: new Uint8Array(Buffer.from(bytesBase64, 'base64')),
       ...(caption === null ? {} : { caption }),
       ...(replyToId === null ? {} : { replyToId }),
       ...(clientMessageId === null ? {} : { clientMessageId }),

@@ -750,6 +750,7 @@ function bootstrap(): void {
   chatIpcHost = new ChatIpcHost({
     baseDir: () => join(app.getPath('userData'), 'kepcup-chat'),
     keyStore: chatKeyStore,
+    currentAccountId: () => connectAccountHost.mainProcessCurrentUserId(),
     createApi: async (): Promise<ChatApi | null> => {
       const token = await connectAccountHost.mainProcessAccessToken();
       if (token === null) return null;

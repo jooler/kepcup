@@ -254,7 +254,6 @@ declare global {
             caption?: string;
             replyToId?: string;
             bytesBase64?: string;
-            sourcePath?: string;
           }): Promise<{ message: unknown; attachment: unknown }>;
           retryMessage(input: { localId: string }): Promise<{ ok: boolean }>;
           flushOutbox(): Promise<{ sent: number; failed: number; retried: number }>;

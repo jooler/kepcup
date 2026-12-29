@@ -17,7 +17,8 @@ export type ChatStoreErrorCode =
   | 'CHAT_ATTACHMENT_SIZE_MISMATCH'
   | 'CHAT_ATTACHMENT_HASH_MISMATCH'
   | 'CHAT_ATTACHMENT_WRITE_FAILED'
-  | 'CHAT_NO_API';
+  | 'CHAT_NO_API'
+  | 'CHAT_ACCOUNT_MISMATCH';
 
 export class ChatStoreError extends Error {
   readonly code: ChatStoreErrorCode;
