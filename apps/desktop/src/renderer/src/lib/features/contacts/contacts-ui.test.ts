@@ -8,6 +8,10 @@ const read = (name: string): string => readFileSync(new URL(`./${name}`, import.
 const section = read('ContactsSection.svelte');
 const letterNav = read('ContactsLetterNav.svelte');
 const editView = read('ContactEditView.svelte');
+const botDetail = read('BotContactDetail.svelte');
+const projectDetail = read('ProjectContactDetail.svelte');
+const projectSettingsContent = read('../project/ProjectSettingsContent.svelte');
+const botMenu = read('../right-panel/BotMenu.svelte');
 const indexSource = read('contacts-index.ts');
 const letterNavModel = read('contacts-letter-nav.ts');
 const controller = read('connect-contacts.svelte.ts');
@@ -16,19 +20,69 @@ const tabsSource = read('contacts-tabs.ts');
 const actionsSource = read('contacts-actions.ts');
 
 describe('通讯录改造（静态守卫）', () => {
-  it('卡片「发消息」按钮已移除：无 chatAction / MessagesSquare / openChat / openProject 直接打开对话', () => {
+  it('条目点击只打开「联系人详情」（不直接进会话）：Bot / 项目组 / 真人各有对应详情页', () => {
     expect(section).not.toContain('chatAction');
     expect(section).not.toContain('MessagesSquare');
     expect(section).not.toContain('contacts.openChat');
     expect(section).not.toContain("t('contacts.openChat')");
-    // 点击条目进入编辑界面：Bot → 右栏详情；项目组 → 项目组设置页。
-    expect(section).toContain('openBotContactEditor');
-    expect(section).toContain('openProjectContactEditor');
-    expect(actionsSource).toContain("openBotPanel('detail'");
-    expect(actionsSource).toContain('openProjectSettings()');
-    // 不复制 RightPanel / 项目组设置页实现：通讯录只调用现成入口。
+    // 点击条目 → 原地详情：Bot 详情（含 team-server 端）/ 项目组详情（含 team-server 端）。
+    expect(section).toContain("openBotDetail(bot, 'local', teamActive)");
+    expect(section).toContain("openProjectDetail(project, 'local')");
+    expect(section).toContain('openBotDetail(bot, source, true)');
+    expect(section).toContain('openProjectDetail(project, source)');
+    expect(section).toContain('<BotContactDetail');
+    expect(section).toContain('<ProjectContactDetail');
+    // 点击条目不再直接 openDirect / select 进会话（进会话只属于详情页底部「发送消息」）。
+    expect(section).not.toContain('openBotContactEditor');
+    expect(section).not.toContain('openProjectContactEditor');
+    expect(section).not.toContain('openTeamBotCard');
+    expect(section).not.toContain('openTeamProjectCard');
+    // 数字员工详情复用右栏「配置 → 详情」同一份内容：BotMenu view='details'（同一组件，不自造副本）。
+    expect(botDetail).toContain("import BotMenu from '$lib/features/right-panel/BotMenu.svelte'");
+    expect(botDetail).toContain('view="details"');
+    expect(botDetail).toContain('hideDetailsHeader');
+    expect(botDetail).toContain('<BotMenu');
+    expect(botDetail).toContain('bot-detail-send-message');
+    expect(botDetail).toContain('onOpenSection');
+    expect(botDetail).toContain('onOpenDetail');
+    expect(botDetail).toContain('onRemove');
+    expect(botMenu).toContain('hideDetailsHeader = false');
+    expect(botMenu).toContain('{#if !hideDetailsHeader}');
+    // BotMenu 详情页的「移除员工」行就是详情页里的删除功能（条目上的删除按钮已移除）。
+    expect(botMenu).toContain('onRemoveBot');
+    // 项目组详情复用项目组设置组件内容（ProjectSettingsContent 与 ProjectSettingsPage 共用）。
+    expect(projectDetail).toContain(
+      "import ProjectSettingsContent from '$lib/features/project/ProjectSettingsContent.svelte'",
+    );
+    expect(projectDetail).toContain('<ProjectSettingsContent');
+    expect(projectDetail).toContain('project-detail-send-message');
+    expect(projectSettingsContent).toContain('project-settings-section-overview');
+    expect(projectSettingsContent).toContain('project-settings-section-danger');
+    // 不复制 RightPanel / 项目组设置页实现：通讯录只调用现成组件与入口。
     expect(section).not.toContain("from '$lib/features/right-panel/RightPanel.svelte'");
     expect(section).not.toContain('ProjectSettingsPage');
+    // 「发送消息」按钮 = 原点击条目的进会话行为（contacts-actions 纯函数）。
+    expect(actionsSource).toContain('export async function sendBotMessage');
+    expect(actionsSource).toContain('export async function sendProjectMessage');
+    expect(actionsSource).toContain('export async function jumpToBotDetailRow');
+    expect(section).toContain('sendBotMessage(');
+    expect(section).toContain('sendProjectMessage(');
+    expect(section).toContain('jumpToBotDetailRow(');
+  });
+
+  it('数字员工与项目组列表条目上的删除按钮已移除（保留恢复 / 团队编辑等其它既有操作）', () => {
+    // Bot 行不再有 Trash2 删除按钮 / bot-delete- testid；恢复与团队编辑 pencil 保留。
+    expect(section).not.toContain('`bot-delete-${bot.id}`');
+    expect(section).not.toContain('Trash2');
+    expect(section).toContain('bot-restore-');
+    expect(section).toContain('bot-team-edit-');
+    // 项目组行的归档 / 恢复按钮保持不动（删除项目在详情「危险区」里）。
+    expect(section).toContain('project-remove-');
+    expect(section).toContain('project-restore-');
+    // 详情里的移除入口：本机走既有 bot-delete-dialog 确认；团队走 bot-team-delete-dialog。
+    expect(section).toContain('bot-delete-dialog');
+    expect(section).toContain('bot-team-delete-dialog');
+    expect(section).toContain('teamBots.deleteBot');
   });
 
   it('顶级 tab 分组：一个类别一个 tab，团队服务器一个端点一个 tab', () => {
@@ -85,9 +139,24 @@ describe('通讯录改造（静态守卫）', () => {
     expect(editView).toContain('contact-edit-remark-input');
     expect(editView).toContain('contact-edit-tags-input');
     expect(editView).toContain('contact-edit-save-meta');
-    expect(editView).toContain('contact-edit-delete');
     expect(editView).toContain('contact-edit-block');
     expect(editView).toContain('contact-edit-unblock');
+    // 删除联系人收进右上角「更多」下拉菜单（bits-ui DropdownMenu：键盘可操作，Esc / 外点关闭）。
+    expect(editView).toContain("import * as DropdownMenu from '$lib/components/ui/dropdown-menu'");
+    expect(editView).toContain('contact-edit-more');
+    expect(editView).toContain('<DropdownMenu.Root>');
+    expect(editView).toContain('<DropdownMenu.Trigger');
+    expect(editView).toContain('<DropdownMenu.Content');
+    expect(editView).toContain('<DropdownMenu.Item');
+    expect(editView).toContain('contact-edit-delete');
+    expect(editView).toContain("onSelect={() => (confirmAction = 'delete')}");
+    // 原页面上的删除按钮已移除：动作区（contact-edit-actions）只剩拉黑 / 解除拉黑。
+    const actionsStart = editView.indexOf('data-testid="contact-edit-actions"');
+    const actionsBlock = editView.slice(actionsStart, editView.indexOf('</section>', actionsStart));
+    expect(actionsBlock).toContain('contact-edit-block');
+    expect(actionsBlock).toContain('contact-edit-unblock');
+    expect(actionsBlock).not.toContain('contact-edit-delete');
+    expect(actionsBlock).not.toContain('Trash2');
     expect(editView).toContain('contact-edit-self-message');
     expect(editView).toContain('onSelfMessage');
     expect(editView).toContain('selfMessagePending');
@@ -125,8 +194,9 @@ describe('通讯录改造（静态守卫）', () => {
     expect(controller).toContain('if (seq !== this.#loadSeq) return');
     expect(controller).toContain('#invalidateInflightLoad');
     expect(controller).toContain('selfUserId');
-    // 团队 Bot 条目点进编辑界面：打开会话后展开右栏详情（复用 RightPanel）。
-    expect(section).toContain("shell.openBotPanel('detail', undefined, chat.currentId)");
+    // 团队 Bot / 项目组条目点击走同样的「联系人详情」（打开详情，不直接进会话）。
+    expect(section).toContain('openBotDetail(bot, source, true)');
+    expect(section).toContain('openProjectDetail(project, source)');
   });
 
   it('自己的联系人条目：没有备注 / 标签 / 删除 / 拉黑入口（isSelf 分支只展示资料与提示）', () => {
@@ -135,15 +205,24 @@ describe('通讯录改造（静态守卫）', () => {
     const elseBranch = editView.indexOf('{:else}', selfBranch);
     const meta = editView.indexOf('data-testid="contact-edit-meta"');
     const actions = editView.indexOf('data-testid="contact-edit-actions"');
-    const del = editView.indexOf('data-testid="contact-edit-delete"');
     const block = editView.indexOf('data-testid="contact-edit-block"');
     expect(selfBranch).toBeGreaterThan(-1);
     expect(hint).toBeGreaterThan(selfBranch);
     expect(elseBranch).toBeGreaterThan(hint);
-    // 备注 / 删除 / 拉黑只在非自己的 {:else} 分支里出现。
-    for (const position of [meta, actions, del, block]) {
+    // 备注 / 拉黑只在非自己的 {:else} 分支里出现。
+    for (const position of [meta, actions, block]) {
       expect(position).toBeGreaterThan(elseBranch);
     }
+    // 右上角「更多」菜单（含删除联系人）整块被 `{#if !isSelf}` 守着自己条目不渲染。
+    const moreGuard = editView.indexOf('{#if !isSelf}');
+    const more = editView.indexOf('data-testid="contact-edit-more"');
+    const del = editView.indexOf('data-testid="contact-edit-delete"');
+    expect(moreGuard).toBeGreaterThan(-1);
+    expect(more).toBeGreaterThan(moreGuard);
+    expect(del).toBeGreaterThan(more);
+    expect(editView.slice(moreGuard, editView.indexOf('{/if}', moreGuard))).toContain(
+      'contact-edit-delete',
+    );
     // 控制器层再加一道闸：自己的条目 canAct 为 false（不会误删 / 误拉黑自己）。
     expect(controller).toContain('contact.isSelf');
     expect(controller).toContain('canAct');
@@ -162,6 +241,10 @@ describe('通讯录改造（静态守卫）', () => {
       'contacts.blockedBadge',
       'contacts.letterNav',
       'contacts.editContactTitle',
+      'contacts.botDetailTitle',
+      'contacts.projectDetailTitle',
+      'contacts.moreActions',
+      'contacts.sendMessage',
       'contacts.back',
       'contacts.remarkLabel',
       'contacts.tagsLabel',

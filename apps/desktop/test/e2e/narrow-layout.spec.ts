@@ -309,13 +309,15 @@ test('narrow layout: single column, bottom tabs, detail layers, fullscreen overl
     expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(375);
     await settle(page);
     await page.screenshot({ path: path.join(SHOT_DIR, '04-contacts.png') });
-    // 点击条目进入 Bot 编辑界面（复用右栏详情的全屏覆盖层），不再是卡片上的「发消息」按钮。
+    // 点击条目进入「数字员工详情」（原地详情，复用右栏「配置 → 详情」内容），
+    // 不再直接进会话：聊天区不出现。
     await page.locator('[data-testid^="bot-edit-"]').first().click();
-    const botDetail = page.locator('[data-testid="narrow-bot-detail"]');
+    const botDetail = page.locator('[data-testid="bot-contact-detail"]');
     await expect(botDetail).toBeVisible();
-    await expect(botDetail.locator('[data-testid="right-panel"]')).toBeVisible();
-    await botDetail.locator('[data-testid="right-panel-hide"]').click();
-    await expect(botDetail).toBeHidden();
+    await expect(botDetail.locator('[data-testid="bot-menu-details"]')).toBeVisible();
+    await expect(page.locator('[data-testid="chat-view"]')).toHaveCount(0);
+    // 详情页底部「发送消息」= 原点击条目的行为：进入与该 Bot 的会话。
+    await botDetail.locator('[data-testid="bot-detail-send-message"]').click();
     await expect(page.locator('[data-testid="chat-view"]')).toBeVisible();
     await expect(page.locator('[data-testid="narrow-list-layer"]')).toHaveJSProperty('inert', true);
     await page.locator('[data-testid="narrow-back-button"]').click();

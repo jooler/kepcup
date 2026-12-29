@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { ArrowLeft, Ban, MessageSquareText, Trash2, UserCheck } from '@lucide/svelte';
+  import { ArrowLeft, Ban, Ellipsis, MessageSquareText, Trash2, UserCheck } from '@lucide/svelte';
   import { toast } from 'svelte-sonner';
   import type { ImContact } from '@kepcup/chat-store';
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
+  import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
   import {
     Dialog,
     DialogContent,
@@ -24,8 +25,8 @@
    * 真人联系人编辑页（通讯录「真人联系人」tab 点条目进入，原地替换列表，带返回）：
    * - 自己条目：只展示自己的资料与提示；不能加备注 / 标签、不能删除 / 拉黑（按钮不渲染）；
    * - 其他联系人：可编辑备注名（只改当前用户视角的别称，不改对方资料）与标签，
-   *   可拉黑 / 解除拉黑（已拉黑显示状态并支持解除）与删除联系人（删除后从通讯录移除，
-   *   由父组件回到列表）。
+   *   可拉黑 / 解除拉黑（已拉黑显示状态并支持解除）；删除联系人收进右上角「更多」
+   *   下拉菜单（菜单项 → 二次确认 → 删除后从通讯录移除，由父组件回到列表）。
    * 所有写操作走 Connect 通讯录 API（connectContacts → platform.chat IPC）：在途时禁用
    * 按钮防重复点击；失败弹错误 toast；成功后列表原地刷新（由状态驱动）。
    */
@@ -196,6 +197,32 @@
     <h3 class="min-w-0 flex-1 truncate text-sm font-medium">
       {t('contacts.editContactTitle')}
     </h3>
+    {#if !isSelf}
+      <!-- 右上角「更多」下拉菜单（bits-ui：键盘可操作，Esc / 外点关闭）。
+           自己条目没有可做的操作，不渲染菜单。 -->
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger
+          class="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          aria-label={t('contacts.moreActions')}
+          title={t('contacts.moreActions')}
+          data-testid="contact-edit-more"
+        >
+          <Ellipsis class="size-4" aria-hidden="true" />
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Content align="end" class="w-44" aria-label={t('contacts.moreActions')}>
+          <DropdownMenu.Item
+            variant="destructive"
+            class="gap-2 px-2 py-1.5"
+            disabled={busy}
+            onSelect={() => (confirmAction = 'delete')}
+            data-testid="contact-edit-delete"
+          >
+            <Trash2 class="size-4" aria-hidden="true" />
+            {t('contacts.deleteContact')}
+          </DropdownMenu.Item>
+        </DropdownMenu.Content>
+      </DropdownMenu.Root>
+    {/if}
   </div>
 
   <div class="flex items-center gap-3 rounded-xl border p-4">
@@ -313,16 +340,6 @@
           {blocking ? t('contacts.working') : t('contacts.blockContact')}
         </Button>
       {/if}
-      <Button
-        variant="destructive"
-        class="w-full justify-start gap-2"
-        disabled={busy}
-        onclick={() => (confirmAction = 'delete')}
-        data-testid="contact-edit-delete"
-      >
-        <Trash2 class="size-4" aria-hidden="true" />
-        {deleting ? t('contacts.working') : t('contacts.deleteContact')}
-      </Button>
     </section>
   {/if}
 

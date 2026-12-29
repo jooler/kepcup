@@ -106,6 +106,8 @@
     onRetryGroupLeader,
     /** 当前页面：home = 配置首页（高频三项 + 详情入口）；details = 详情二级页面。 */
     view = 'home',
+    /** 详情二级页面是否自绘顶部返回头（通讯录「数字员工详情」外置自己的返回头时传 false）。 */
+    hideDetailsHeader = false,
     onOpenDetails,
     onBackHome,
     onOpenSection,
@@ -142,6 +144,7 @@
     onSetGroupLeader?: (enabled: boolean) => void | Promise<void>;
     onRetryGroupLeader?: () => void;
     view?: 'home' | 'details';
+    hideDetailsHeader?: boolean;
     onOpenDetails?: () => void;
     onBackHome?: () => void;
     onOpenSection: (section: BotConfigSection) => void;
@@ -335,7 +338,9 @@
   {#if view === 'details'}
     <!-- 「详情」二级页面：顶部返回 + 标题，下方按原分组列出其余低频配置项。 -->
     <div class="space-y-3" data-testid="bot-menu-details">
-      <DetailHeader title={t('rightPanel.configDetails')} onBack={() => onBackHome?.()} />
+      {#if !hideDetailsHeader}
+        <DetailHeader title={t('rightPanel.configDetails')} onBack={() => onBackHome?.()} />
+      {/if}
       <div class="space-y-4">
         {#each BOT_CONFIG_DETAIL_GROUPS as group (group.id)}
           {@const rows = visibleBotConfigDetailRows(group, {

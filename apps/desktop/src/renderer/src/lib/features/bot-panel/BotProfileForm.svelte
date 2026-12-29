@@ -673,7 +673,7 @@
   {/if}
   <!-- 职责与边界 -->
   {#if show('role')}
-    <div class="grid gap-1.5">
+    <div class="grid gap-1.5" data-settings-anchor="bot-role">
       <Label for="bot-expertise">{t('contacts.expertise')}</Label>
       <Textarea id="bot-expertise" bind:value={profile.role.expertise} rows={2} />
     </div>

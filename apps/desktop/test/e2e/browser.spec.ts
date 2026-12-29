@@ -786,8 +786,11 @@ test('删除 Bot 后其浏览器分区数据不存在', async () => {
       .poll(() => partitionEntries(home, partition).length, { timeout: 15_000 })
       .toBeGreaterThan(0);
 
-    // 删除 Bot（两步确认）→ 分区目录被清理。
-    await card.locator('[data-testid^="bot-delete-"]').click();
+    // 删除 Bot（点条目进详情 → 详情里「移除员工」→ 两步确认）→ 分区目录被清理。
+    await card.locator('[data-testid^="bot-edit-"]').click();
+    const botDetail = page.locator('[data-testid="bot-contact-detail"]');
+    await expect(botDetail).toBeVisible();
+    await botDetail.locator('[data-testid="bot-remove"]').click();
     await expect(page.locator('[data-testid="bot-delete-dialog"]')).toBeVisible();
     await page.locator('[data-testid="bot-delete-confirm"]').click();
     // 删除 RPC 串了一整条级联（runs/jobs/wiki/browser wipe……），windows 上

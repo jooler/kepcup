@@ -1393,7 +1393,7 @@ type PresignOptions struct {
 **通讯录 UI（apps/desktop/src/renderer/src/lib/features/contacts/）**
 
 - 顶级 tab（contacts-tabs.ts 的 buildContactTabs）：员工（Bot）/ 真人联系人（Connect 通讯录）/ 项目组三个类别各一个 tab；每个团队服务器端点一个 tab（web 团队端点 team:local + 桌面融合切片 team:<serverHash>，保留原有好友栏 / 团队 Bot / 团队项目组内容）。
-- 列表化：卡片改列表行，移除所有「发消息」按钮（chatAction / MessagesSquare 删除）；点击条目进入编辑界面：
+- 列表化：卡片改列表行，移除所有「发消息」按钮（chatAction / MessagesSquare 删除）；点击条目进入编辑界面（**2026-12-30 起点击改为原地「联系人详情」、不再直接进会话，见 §11.22**）：
   - Bot → chat.openDirect 选中该 Bot 直聊后 shell.openBotPanel('detail') 展开右栏详情（RightPanel 配置页签；窄屏为 BotDetailOverlay 全屏覆盖层）——复用现成组件，不复制实现；
   - 项目组 → chat.select 后 shell.openProjectSettings('overview')（复用项目组设置页，已归档先恢复）；
   - 真人联系人 → 通讯录内原地切换联系人编辑页（ContactEditView.svelte，带返回）。
@@ -1425,3 +1425,25 @@ type PresignOptions struct {
 - 文案：新增 `connectIm.selfChatEntry`（给自己发消息）、`connectIm.errChatNotOpen`（未连接登录引导）。
 
 **测试**：packages/chat-store/test/ipc.test.ts（`platform:chat:getOrCreateSelfConversation` 幂等、写回本地库）；connect-im.svelte.test.ts（`openSelfConversation` 幂等获取并选中、旧 preload 缺方法时 `selfConversationAvailable=false` 并提示重启）；connect-im-ui.test.ts（入口 testid、能力探测 false 时两处入口不渲染的模板守卫、双语文案）；connect-self-chat.svelte.test.ts（连点只发一次、初始化中等待不误报、超时未就绪提示、未登录 / 错误分支）；contacts-ui.test.ts（自己编辑页入口、能力隐藏与在途禁用守卫）。
+
+### 11.22 通讯录详情页与「发送消息」/ 删除入口调整（2026-12-30，宿主仓）
+
+**范围**：通讯录条目点击从「进入编辑界面 / 进会话」改为原地打开「联系人详情」；数字员工详情复用右栏「配置 → 详情」内容，项目组详情复用项目组设置组件内容，真人详情右上角加「更多」菜单承载删除联系人；数字员工 / 项目组详情底部加「发送消息」按钮（= 原点击条目的进会话行为）；数字员工列表条目的删除按钮移除（详情里的「移除员工」承担删除）。不改 Connect 服务端契约。
+
+**联系人详情（features/contacts/）**
+
+- 条目点击（三者共用原地详情，不直接进会话；点 tab 回到列表）：
+  - 数字员工（含 team-server 端团队 Bot）→ BotContactDetail.svelte：顶部返回 + 名称 / 简介卡，内容直接复用右栏「配置 → 详情」同一组件 BotMenu（`view="details"`，新增 `hideDetailsHeader` 由详情页自绘返回头）——分组、行摘要、移除员工入口与右栏一致；团队来源传 `source = team:<hash>`、`teamConversation = true`（web 团队端点 tab 下为 `local` + teamContext.active）。分组负责人开关与右栏同套（BotGroupLoader + sidebarSections.setBotLeader）。
+  - 项目组（含 team-server 端）→ ProjectContactDetail.svelte：复用 ProjectSettingsContent.svelte（从 ProjectSettingsPage 抽出的导航 + 分区内容本体，ProjectSettingsPage 改为同一内容的聊天区包装）——概览 / 成员 / 插件 / 授权 / 定时任务·触发器·网页监看 / 危险区；成员名册按 conversationId 经会话来源拉取（`conversations.members`），成员变更后重拉；「授权」分区按会话加载（`permissions.loadForConversation(id, { foreground: false })`，ProjectSettingsGrants 支持显式 conversationId 用 `permissions.grantsOf`）；ProjectMembersEditor 支持显式 members / leadBotId / onChanged（缺省仍取 chat.current，聊天区设置页行为不变）。
+  - 真人联系人 → ContactEditView.svelte（不变）：删除联系人从页面动作区收进右上角「更多」下拉菜单（bits-ui DropdownMenu，键盘可操作、Esc / 外点关闭；菜单项 → 既有二次确认 → 删除），页面动作区只留拉黑 / 解除拉黑；自己条目无「更多」菜单（不提供删除）。
+- 「发送消息」（BotContactDetail / ProjectContactDetail 底部，`bot-detail-send-message` / `project-detail-send-message`）= 原点击条目的进会话行为（contacts-actions.ts）：
+  - Bot：`sendBotMessage` —— closeSettings + 会话来源入口（本机 `chat.openDirect`；团队 `openTeamBotChat`）；
+  - 项目组：`sendProjectMessage` —— closeSettings + 已归档先 `restoreConversation` + 选中会话（团队走 `chat.select({ source, id })`）。
+- 详情里的配置行点击 → 复用右栏下钻（`jumpToBotDetailRow`）：先进入该 Bot 会话（同「发送消息」），再 `shell.openBotPanel` —— 配置条目（人设 / 职责 / InkCop / 网络 / 浏览器资料）走锚点（新增 `bot-role` 锚点 → role；BotProfileForm 职责区块补 `data-settings-anchor="bot-role"`），其余条目（记忆 / Skills / Wiki / 安全与授权 / 定时任务 / 触发器 / 网页监看）走右栏页签请求下钻（panel-tab-request.ts 的详情下钻目标扩到 memory / wiki / access / watches）。
+- 列表条目：数字员工行的删除按钮（Trash2 / `bot-delete-<id>`）移除——删除在详情的「移除员工」行：本机走既有 `bot-delete-dialog` 预览确认（contacts.remove），团队（canDelete）新增确认框（`bot-team-delete-dialog`，`teamBots.deleteBot`）；团队 hasEdit 铅笔、已归档恢复按钮保留。项目组行的归档（从对话列表移除）/ 恢复按钮保留（删除项目在详情危险区里）。
+
+**文案**：新增 `contacts.botDetailTitle` / `contacts.projectDetailTitle` / `contacts.moreActions` / `contacts.sendMessage`（中英齐备）。
+
+**测试**：contacts-actions.test.ts（发送消息进会话、已归档项目先恢复、配置行 → 右栏下钻目标）；panel-tab-request.test.ts（memory / wiki / access / watches 下钻，其余归位首页）；contacts-ui.test.ts（条目点击只开详情、发送消息 / 更多菜单 / 移除员工接线、条目删除按钮移除、自己条目无更多菜单、双语文案）；bot-config-sections.test.ts（锚点契约）；e2e narrow-layout / direct-chat / browser 用例改为「点条目进详情 → 详情里发送消息 / 移除员工」（未在本轮跑 Electron e2e）。
+
+**边界**：team-server 项目组的设置组件沿用既有聊天区项目设置页同一套本机写入口（团队项目的重命名 / 成员等写入仍受现有团队能力限制，未在本轮扩展）；数字员工详情里「安全与授权」行摘要沿用右栏 `permissions.grants` 口径（当前会话镜像，可能未加载）。

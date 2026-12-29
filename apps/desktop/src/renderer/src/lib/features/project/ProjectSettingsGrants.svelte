@@ -9,9 +9,14 @@
    * Grants card of the project details page (D92 §11.3): grouped per bot,
    * revoking stays one step away (a security control).
    */
-  let { members }: { members: ProjectMemberView[] } = $props();
+  let { members, conversationId }: { members: ProjectMemberView[]; conversationId?: string } =
+    $props();
 
-  const grants = $derived(permissions.grants);
+  // 显式会话（通讯录「项目组详情」页）：按该会话缓存的授权，不读右栏的当前会话镜像；
+  // 缺省（聊天区项目组设置页 = 当前会话）沿用 permissions.grants。
+  const grants = $derived(
+    conversationId === undefined ? permissions.grants : permissions.grantsOf(conversationId),
+  );
   const grantGroups = $derived.by(() => {
     const groups: Array<{ botId: string; list: Grant[] }> = [];
     for (const grant of grants) {

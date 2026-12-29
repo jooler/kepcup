@@ -65,15 +65,23 @@ describe('右栏页签请求解析（panel-tab-request）', () => {
     ).toEqual({ kind: 'apply', tab: 'tasks', detail: undefined });
   });
 
-  it('设置卡深链：skills / schedules / triggers 下钻详情，其余归位首页', () => {
-    for (const requested of ['skills', 'schedules', 'triggers'] as const) {
+  it('设置卡深链 / 通讯录详情：详情子页下钻（memory / skills / wiki / access / schedules / triggers / watches），其余归位首页', () => {
+    for (const requested of [
+      'memory',
+      'skills',
+      'wiki',
+      'access',
+      'schedules',
+      'triggers',
+      'watches',
+    ] as const) {
       expect(resolvePanelTabRequest({ ...base, requested })).toEqual({
         kind: 'apply',
         tab: 'detail',
         detail: requested,
       });
     }
-    for (const requested of ['profile', 'memory', 'widgets', 'unknown']) {
+    for (const requested of ['profile', 'widgets', 'unknown']) {
       expect(resolvePanelTabRequest({ ...base, requested })).toEqual({
         kind: 'apply',
         tab: 'detail',

@@ -7,7 +7,6 @@
     Pencil,
     RotateCcw,
     Search,
-    Trash2,
     UserMinus,
     UserPlus,
     X,
@@ -33,7 +32,7 @@
   import { memberProfiles } from '$lib/features/team/member-profiles.svelte';
   import { canRequestFriend, friends as friendsStore } from '$lib/features/team/friends.svelte';
   // 成员面 Bot（B4 子域 B）：store 与编辑框是子域 A 的契约交付物。
-  import { loadTeamBots, teamBotsOf } from '$lib/features/team/team-bots.svelte';
+  import { loadTeamBots, teamBots, teamBotsOf } from '$lib/features/team/team-bots.svelte';
   import { openTeamBotChat } from '$lib/features/team/team-open';
   import TeamBotEditDialog from '$lib/features/team/TeamBotEditDialog.svelte';
   import { connections, type SourceId } from '$lib/rpc/connections.svelte';
@@ -49,12 +48,20 @@
     presentContactLetters,
   } from './contacts-index';
   import { buildContactTabs, resolveActiveContactTab } from './contacts-tabs';
-  import { openBotContactEditor, openProjectContactEditor } from './contacts-actions';
+  import {
+    jumpToBotDetailRow,
+    sendBotMessage,
+    sendProjectMessage,
+    type BotDetailRowTarget,
+    type BotNavDeps,
+  } from './contacts-actions';
   import { connectContacts } from './connect-contacts.svelte';
   import { ConnectSelfChatOpener } from './connect-self-chat.svelte';
   import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
   import ContactsLetterNav from './ContactsLetterNav.svelte';
   import ContactEditView from './ContactEditView.svelte';
+  import BotContactDetail from './BotContactDetail.svelte';
+  import ProjectContactDetail from './ProjectContactDetail.svelte';
 
   /** 行内动作按钮里的图标组件（只用到 class 与 aria-hidden）。 */
   type CardIcon = Component<{ class?: string; 'aria-hidden'?: 'true' | 'false' }>;
@@ -70,10 +77,11 @@
    * 设置「通讯录」分区（宽屏设置页 / 窄屏底部通讯录 tab 共用）：
    * - 顶级 tab 分组：员工（Bot）/ 真人联系人（Connect 通讯录）/ 项目组，以及每个
    *   团队服务器端点一个 tab（web 团队端点 + 桌面融合切片）；
-   * - 列表化：卡片改成列表行，去掉「发消息」按钮；点击条目进入对应编辑界面——
-   *   Bot 复用右栏详情（RightPanel 配置页签），项目组复用项目组设置页，
-   *   真人联系人进入联系人编辑页（备注名 / 标签 / 删除 / 拉黑，数据走 Connect
-   *   通讯录 API）；
+   * - 列表化：卡片改成列表行，去掉「发消息」按钮；点击条目原地打开「联系人详情」
+   *   （不直接进会话）——数字员工（含 team-server 端）复用右栏「配置 → 详情」
+   *   内容（BotMenu view='details'），项目组复用项目组设置组件内容，真人联系人
+   *   进入联系人编辑页（备注名 / 标签 / 删除 / 拉黑，数据走 Connect 通讯录 API）；
+   *   数字员工 / 项目组详情的「发送消息」按钮才是原点击条目的进会话行为；
    * - 列表右侧字母索引（A–Z + #，中文按拼音首字母；规则见 contacts-index.ts）。
    * 团队端点 tab 保留原有好友栏（搜索加好友 / 申请 / 已拉黑）、团队员工与团队项目组。
    */
@@ -176,6 +184,8 @@
     if (activeTabId === id) return;
     activeTabId = id;
     editingContactId = null;
+    editingBot = null;
+    editingProject = null;
     // 进入真人联系人 tab：已就绪时静默重拉（列表不闪、失败保留旧列表）；未登录 /
     // 失败 / 空闲时重新拉取（登录 Connect 后切回本 tab 即可恢复，不必重启应用）。
     if (tabs.find((item) => item.id === id)?.kind === 'people') {
@@ -444,30 +454,153 @@
     if (conversationId !== null) await chat.select(conversationId);
   }
 
-  /** 通讯录条目编辑导航的依赖注入（Bot 复用右栏详情 / 项目组复用设置页）。 */
-  const contactNavDeps = {
-    closeSettings: () => shell.closeSettings(),
-    openBotDirect: async (botId: string) => {
-      await chat.openDirect(botId);
-    },
-    currentConversationId: () => chat.currentId,
-    openBotPanel: (tab: string, anchor: string | undefined, targetConversationId: string | null) =>
-      shell.openBotPanel(tab, anchor, targetConversationId),
-    selectConversation: async (conversationId: string) => {
-      await chat.select(conversationId);
-    },
-    restoreConversation: async (conversationId: string) => {
-      await chat.restoreConversation(conversationId);
-    },
-    openProjectSettings: () => shell.openProjectSettings('overview'),
-  };
+  // --- 联系人详情（原地详情页；点击条目进入，不直接进会话） --------------------
+  // 数字员工（本机 / team-server 端）：复用右栏「配置 → 详情」内容（BotContactDetail）；
+  // 项目组：复用项目组设置组件（ProjectContactDetail）；真人：ContactEditView。
+  // 详情页底部「发送消息」才是原点击条目的进会话行为（contacts-actions）。
+  interface BotDetailRef {
+    botId: string;
+    source: SourceId;
+    teamConversation: boolean;
+  }
+  interface ProjectDetailRef {
+    projectId: string;
+    source: SourceId;
+  }
+  let editingBot = $state<BotDetailRef | null>(null);
+  let editingProject = $state<ProjectDetailRef | null>(null);
 
-  /**
-   * 点击 Bot 条目 → Bot 的编辑界面：选中该 Bot 的直聊后展开右栏详情（RightPanel
-   * 配置页签），不另造一套 Bot 编辑 UI。窄屏由 shell.openBotPanel 打开全屏详情覆盖层。
-   */
-  async function openBotEditor(bot: Bot): Promise<void> {
-    await openBotContactEditor(contactNavDeps, bot.id);
+  const editingBotData = $derived.by(() => {
+    const ref = editingBot;
+    if (ref === null) return null;
+    return contacts.botAt(ref.source, ref.botId);
+  });
+  // 详情打开期间 Bot 被删 / 从名册消失：退回列表。
+  $effect(() => {
+    if (editingBot !== null && editingBotData === null) editingBot = null;
+  });
+  // 团队来源的 Bot 详情：按来源加载成员面清单（canDelete 决定「移除员工」行是否出现）。
+  $effect(() => {
+    const ref = editingBot;
+    if (ref === null || !ref.teamConversation) return;
+    void loadTeamBots(ref.source);
+  });
+
+  const editingProjectData = $derived.by(() => {
+    const ref = editingProject;
+    if (ref === null) return null;
+    if (ref.source === 'local') {
+      return contacts.projects.find((project) => project.id === ref.projectId) ?? null;
+    }
+    return (
+      contacts.teamSliceOf(ref.source)?.conversations.find((c) => c.id === ref.projectId) ?? null
+    );
+  });
+  // 详情打开期间项目组被删除：退回列表（ProjectSettingsDanger 删除后会话从名册消失）。
+  $effect(() => {
+    if (editingProject !== null && editingProjectData === null) editingProject = null;
+  });
+
+  /** 详情里「移除员工」是否可用：本机非管家；团队来源看成员面 canDelete。 */
+  const editingBotDeletable = $derived.by(() => {
+    const ref = editingBot;
+    const bot = editingBotData;
+    if (ref === null || bot === null) return false;
+    if (!ref.teamConversation) return bot.systemRole !== 'butler';
+    const view = teamBotsOf(ref.source).bots.find((entry) => entry.id === bot.id);
+    return view?.canDelete === true;
+  });
+
+  function openBotDetail(bot: Bot, source: SourceId = 'local', teamConversation = false): void {
+    editingProject = null;
+    editingContactId = null;
+    editingBot = { botId: bot.id, source, teamConversation };
+  }
+
+  function openProjectDetail(project: Conversation, source: SourceId = 'local'): void {
+    editingBot = null;
+    editingContactId = null;
+    editingProject = { projectId: project.id, source };
+  }
+
+  function closeDetails(): void {
+    editingBot = null;
+    editingProject = null;
+  }
+
+  /** 进入 Bot 会话的导航依赖（本机 chat.openDirect；团队来源 openTeamBotChat）。 */
+  function botNavDeps(source: SourceId): BotNavDeps {
+    return {
+      closeSettings: () => shell.closeSettings(),
+      openBotChat: async (botId: string) => {
+        if (source === 'local') {
+          await chat.openDirect(botId);
+          return true;
+        }
+        return openTeamBotChat(source, botId);
+      },
+      currentConversationId: () => chat.currentId,
+      openBotPanel: (tab, anchor, targetConversationId) =>
+        shell.openBotPanel(tab, anchor, targetConversationId),
+    };
+  }
+
+  /** 「数字员工详情」底部「发送消息」：进入与它的会话（原点击条目的行为）。 */
+  async function messageBot(bot: Bot): Promise<void> {
+    const ref = editingBot;
+    if (ref === null) return;
+    if (!(await sendBotMessage(botNavDeps(ref.source), bot.id))) {
+      toast.error(t('team.rosterOpenFailed'));
+    }
+  }
+
+  function messageEditingBot(): void {
+    const bot = editingBotData;
+    if (bot !== null) void messageBot(bot);
+  }
+
+  /** 「数字员工详情」里的配置行 → 进入会话并把右栏落到对应子页（复用右栏下钻）。 */
+  async function openBotDetailRow(bot: Bot, target: BotDetailRowTarget): Promise<void> {
+    const ref = editingBot;
+    if (ref === null) return;
+    if (!(await jumpToBotDetailRow(botNavDeps(ref.source), bot.id, target))) {
+      toast.error(t('team.rosterOpenFailed'));
+    }
+  }
+
+  function openEditingBotRow(target: BotDetailRowTarget): void {
+    const bot = editingBotData;
+    if (bot !== null) void openBotDetailRow(bot, target);
+  }
+
+  function removeEditingBot(): void {
+    const bot = editingBotData;
+    if (bot !== null) void removeBotFromDetail(bot);
+  }
+
+  /** 「项目组详情」底部「发送消息」：进入项目组会话（已归档先恢复；原点击条目的行为）。 */
+  async function messageProject(project: Conversation): Promise<void> {
+    const ref = editingProject;
+    if (ref === null) return;
+    const source = ref.source;
+    await sendProjectMessage(
+      {
+        closeSettings: () => shell.closeSettings(),
+        restoreConversation: async (conversationId: string) => {
+          await chat.restoreConversation(conversationId);
+        },
+        selectProject: async (conversationId: string) => {
+          if (source === 'local') await chat.select(conversationId);
+          else await chat.select({ source, id: conversationId });
+        },
+      },
+      { id: project.id, archived: isArchivedConversation(project) },
+    );
+  }
+
+  function messageEditingProject(): void {
+    const project = editingProjectData;
+    if (project !== null) void messageProject(project);
   }
 
   /** 恢复 Bot 的直聊（它被从对话列表移除过）：只回列表，不打开。 */
@@ -478,34 +611,49 @@
     toast.success(t('contacts.restored'));
   }
 
-  /** 点击项目组条目 → 项目组的编辑界面（复用项目组设置页；已归档的先恢复）。 */
-  async function openProjectEditor(project: Conversation): Promise<void> {
-    await openProjectContactEditor(contactNavDeps, {
-      id: project.id,
-      archived: isArchivedConversation(project),
-    });
-  }
-
   // --- 桌面融合来源的 Bot / 项目组 / 我（62.01 S04、62.04 §1） -------------------
   // 通讯录的团队 tab 不只有好友：可见服务端 Bot 与团队项目组也要与成员并列。
   // 团队会话必须经该来源连接打开（conversations.openDirect / chat.select ref）。
 
-  /**
-   * 团队 Bot 条目 → 打开与它的会话并展开右栏 Bot 详情（复用 RightPanel，团队来源
-   * 下它按当前会话 source 只读 / 所有者可编辑，不回落本机写入链路）。
-   */
-  async function openTeamBotCard(source: SourceId, bot: Bot): Promise<void> {
-    shell.closeSettings();
-    if (!(await openTeamBotChat(source, bot.id))) {
-      toast.error(t('team.rosterOpenFailed'));
+  /** 「数字员工详情」里的「移除员工」：本机走既有删除确认；团队走团队删除确认。 */
+  async function removeBotFromDetail(bot: Bot): Promise<void> {
+    const ref = editingBot;
+    if (ref === null) return;
+    if (!ref.teamConversation) {
+      await askDelete(bot);
       return;
     }
-    shell.openBotPanel('detail', undefined, chat.currentId);
+    const view = teamBotsOf(ref.source).bots.find((entry) => entry.id === bot.id);
+    teamDeleteTarget = { source: ref.source, bot, mode: view?.mode ?? 'private' };
   }
 
-  async function openTeamProjectCard(source: SourceId, project: Conversation): Promise<void> {
-    shell.closeSettings();
-    await chat.select({ source, id: project.id });
+  // --- 团队 Bot 删除确认（成员面 team.bots.delete；仅 canDelete 的 Bot 有入口） ---
+  let teamDeleteTarget = $state<{
+    source: SourceId;
+    bot: Bot;
+    mode: 'private' | 'public' | 'restricted';
+  } | null>(null);
+  let teamDeleting = $state(false);
+
+  async function confirmTeamDelete(): Promise<void> {
+    const target = teamDeleteTarget;
+    if (target === null) return;
+    teamDeleting = true;
+    try {
+      await teamBots.deleteBot(target.source, target.bot.id);
+      await contacts.refreshTeamSlice(target.source);
+      toast.success(t('contacts.deleteTitle', { name: target.bot.name }));
+      if (editingBot?.botId === target.bot.id && editingBot.source === target.source) {
+        editingBot = null;
+      }
+      teamDeleteTarget = null;
+    } catch (error) {
+      toast.error(
+        errorText((error as { code?: string } | undefined)?.code, t('teamBot.deleteFailed')),
+      );
+    } finally {
+      teamDeleting = false;
+    }
   }
 
   /** 团队来源的自我会话（S07）：点开自己的备忘 / 文件中转。 */
@@ -552,6 +700,7 @@
     try {
       await contacts.remove(deleteTarget.id);
       toast.success(t('contacts.deleteTitle', { name: deleteTarget.name }));
+      if (editingBot?.botId === deleteTarget.id) editingBot = null;
       deleteTarget = null;
     } finally {
       deleting = false;
@@ -930,7 +1079,7 @@
         <button
           type="button"
           class="flex min-w-0 flex-1 items-center gap-3 text-left"
-          onclick={() => void openBotEditor(bot)}
+          onclick={() => openBotDetail(bot, 'local', teamActive)}
           data-testid={`bot-edit-${bot.id}`}
         >
           <BotAvatar
@@ -975,17 +1124,9 @@
               `bot-team-edit-${bot.id}`,
             )}
           {/if}
-        {:else if !teamActive && bot.systemRole !== 'butler'}
-          <!-- 团队端点（web）名单外 / 未决的 Bot 也不给本机删除入口：
-               core bots.delete 对成员恒拒（B2），出了必失败；本机名册
-               （teamActive false）行为零变化。管家（D70）不可删除：不给入口。 -->
-          {@render iconAction(
-            Trash2,
-            t('contacts.delete'),
-            () => void askDelete(bot),
-            `bot-delete-${bot.id}`,
-          )}
         {/if}
+        <!-- 条目上的删除按钮已移除：点条目进「数字员工详情」，详情内容（复用右栏
+             配置 → 详情）里的「移除员工」承担删除。 -->
       </li>
     {:else if entry.kind === 'contact'}
       {@const contact = entry.contact}
@@ -1048,7 +1189,7 @@
         <button
           type="button"
           class="flex min-w-0 flex-1 items-center gap-3 text-left"
-          onclick={() => void openProjectEditor(project)}
+          onclick={() => openProjectDetail(project, 'local')}
           data-testid={`project-edit-${project.id}`}
         >
           <ProjectAvatarStack
@@ -1088,7 +1229,30 @@
     {/if}
   {/snippet}
 
-  {#if activeTab?.kind === 'people' && editingContact !== null && editingContact !== undefined}
+  {#if editingBot !== null && editingBotData !== null}
+    {#key `${editingBot.source}:${editingBot.botId}`}
+      <BotContactDetail
+        bot={editingBotData}
+        source={editingBot.source}
+        teamConversation={editingBot.teamConversation}
+        deletable={editingBotDeletable}
+        onBack={closeDetails}
+        onSendMessage={messageEditingBot}
+        onOpenSection={(section) => openEditingBotRow({ kind: 'section', section })}
+        onOpenDetail={(detail) => openEditingBotRow({ kind: 'detail', detail })}
+        onRemove={removeEditingBot}
+      />
+    {/key}
+  {:else if editingProject !== null && editingProjectData !== null}
+    {#key `${editingProject.source}:${editingProject.projectId}`}
+      <ProjectContactDetail
+        project={editingProjectData}
+        source={editingProject.source}
+        onBack={closeDetails}
+        onSendMessage={messageEditingProject}
+      />
+    {/key}
+  {:else if activeTab?.kind === 'people' && editingContact !== null && editingContact !== undefined}
     <ContactEditView
       contact={editingContact}
       onBack={() => (editingContactId = null)}
@@ -1203,7 +1367,7 @@
                   <button
                     type="button"
                     class="flex min-w-0 flex-1 items-center gap-3 text-left"
-                    onclick={() => void openTeamBotCard(source, bot)}
+                    onclick={() => openBotDetail(bot, source, true)}
                     data-testid={`team-bot-open-${slice.serverHash}-${bot.id}`}
                   >
                     <BotAvatar
@@ -1248,7 +1412,7 @@
                   <button
                     type="button"
                     class="flex min-w-0 flex-1 items-center gap-3 text-left"
-                    onclick={() => void openTeamProjectCard(source, project)}
+                    onclick={() => openProjectDetail(project, source)}
                     data-testid={`team-project-open-${slice.serverHash}-${project.id}`}
                   >
                     <ProjectAvatarStack
@@ -1386,6 +1550,43 @@
             {t('contacts.deleteConfirm')}
           </Button>
         {/if}
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+
+  <!-- 团队 Bot 删除确认（成员面 team.bots.delete；通讯录「数字员工详情」的
+       「移除员工」行触发，仅 canDelete 的 Bot 有入口）。 -->
+  <Dialog
+    open={teamDeleteTarget !== null}
+    onOpenChange={(open) => (teamDeleteTarget = open ? teamDeleteTarget : null)}
+  >
+    <DialogContent class="max-w-md" data-testid="bot-team-delete-dialog">
+      <DialogHeader>
+        <DialogTitle>
+          {t('contacts.deleteTitle', { name: teamDeleteTarget?.bot.name ?? '' })}
+        </DialogTitle>
+      </DialogHeader>
+      <p class="text-sm text-muted-foreground" data-testid="bot-team-delete-body">
+        {teamDeleteTarget?.mode === 'public'
+          ? t('contacts.deleteBodyTeamPublic')
+          : t('contacts.deleteBodyTeam')}
+      </p>
+      <DialogFooter>
+        <Button
+          variant="outline"
+          onclick={() => (teamDeleteTarget = null)}
+          data-testid="bot-team-delete-cancel"
+        >
+          {t('contacts.cancel')}
+        </Button>
+        <Button
+          variant="destructive"
+          disabled={teamDeleting}
+          onclick={() => void confirmTeamDelete()}
+          data-testid="bot-team-delete-confirm"
+        >
+          {t('contacts.deleteConfirm')}
+        </Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>

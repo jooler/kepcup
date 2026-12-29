@@ -11,7 +11,19 @@
 import { defaultPanelTab, type PanelTab } from './panel-tab-persist';
 
 /** 详情 tab 的下钻目标（与 RightPanel 的 PanelDetail 子集一致）。 */
-export type PanelTabRequestDetail = 'skills' | 'schedules' | 'triggers';
+export type PanelTabRequestDetail =
+  'memory' | 'skills' | 'wiki' | 'access' | 'schedules' | 'triggers' | 'watches';
+
+/** 请求值里可以直接落到详情 tab 子页的那些（其余 non-tab 值由前面分支处理）。 */
+const DETAIL_REQUEST_KINDS: readonly string[] = [
+  'memory',
+  'skills',
+  'wiki',
+  'access',
+  'schedules',
+  'triggers',
+  'watches',
+] satisfies readonly PanelTabRequestDetail[];
 
 export type PanelTabRequestOutcome =
   /** 目标对话还没切过来：先不消费（保留 store 里的请求）。 */
@@ -51,9 +63,8 @@ export function resolvePanelTabRequest(input: PanelTabRequestInput): PanelTabReq
     };
   }
   if (requested === 'tasks') return { kind: 'apply', tab: 'tasks', detail: null };
-  const detail: PanelTabRequestDetail | null =
-    requested === 'skills' || requested === 'schedules' || requested === 'triggers'
-      ? requested
-      : null;
+  const detail: PanelTabRequestDetail | null = DETAIL_REQUEST_KINDS.includes(requested)
+    ? (requested as PanelTabRequestDetail)
+    : null;
   return { kind: 'apply', tab: 'detail', detail };
 }

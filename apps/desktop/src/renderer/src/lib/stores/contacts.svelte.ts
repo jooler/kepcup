@@ -702,6 +702,16 @@ class ContactsState {
     }
   }
 
+  /**
+   * 团队来源的 Bot / 会话名单即时刷新（成员面 Bot 删除后让通讯录团队栏同步收敛；
+   * 断开 / 非团队来源为 no-op）。
+   */
+  async refreshTeamSlice(source: SourceId): Promise<void> {
+    const hash = serverHashOf(source);
+    if (hash === null || this.teamSources[hash]?.connected !== true) return;
+    await this.#refreshTeamBots(hash);
+  }
+
   async #refreshTeamBots(serverHash: string): Promise<void> {
     if (this.teamSources[serverHash]?.connected !== true) return;
     const conn = connections.get(teamSourceId(serverHash));
