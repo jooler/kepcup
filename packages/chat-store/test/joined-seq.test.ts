@@ -512,6 +512,43 @@ describe('入群历史隔离（joined_seq）本地读取与裁剪', () => {
     }
   });
 
+  it('loadOlderMessages 显式 beforeSeq 返回更早一页而非本地最新页', async () => {
+    const { store, cleanup } = await setup();
+    try {
+      const api = new FakeChatApi();
+      api.messagesByConversation.set(
+        'conv-older',
+        Array.from({ length: 500 }, (_, index) =>
+          serverMessage('conv-older', index + 1, { id: `m-${index + 1}` }),
+        ),
+      );
+      store.upsertConversation(
+        serverConversation('conv-older', {
+          type: 'group',
+          title: '大群',
+          lastSeq: 500,
+          members: [selfMember(0), { ...selfMember(0), userId: 'u-other' }],
+        }),
+      );
+      // 仅缓存跳转窗口 271..330（游离态）。
+      const around = await store.loadMessagesAround(api, 'conv-older', 300, { limit: 30 });
+      expect(around.items.map((item) => item.seq)).toEqual(
+        Array.from({ length: 60 }, (_, index) => 271 + index),
+      );
+      // 显式传 beforeSeq 必须返回刚拉入的前页 221..270，而不是本地最新 281..330。
+      const older = await store.loadOlderMessages(api, 'conv-older', {
+        beforeSeq: 271,
+        limit: 50,
+      });
+      expect(older.items.map((item) => item.seq)).toEqual(
+        Array.from({ length: 50 }, (_, index) => 221 + index),
+      );
+      expect(api.calls.listMessages.at(-1)?.query).toEqual({ beforeSeq: 271, limit: 50 });
+    } finally {
+      cleanup();
+    }
+  });
+
   it('loadMessagesAround 合并前后页决定 hasMore；跨区二次跳转无断层、不混入旧窗口行', async () => {
     const { store, cleanup } = await setup();
     try {

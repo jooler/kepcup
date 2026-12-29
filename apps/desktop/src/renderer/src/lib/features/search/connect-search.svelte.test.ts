@@ -19,6 +19,7 @@ import {
   connectErrorCode,
   connectMessageHitTitle,
   connectMessageSearchGate,
+  connectMessageSearchRequest,
   connectSearchQueryLength,
   matchConnectLocals,
   mergeConnectUserHits,
@@ -466,19 +467,17 @@ describe('ConnectMessageSearchController + 门控：未就绪静默为空、缺�
     vi.useRealTimers();
   });
 
+  // 与 GlobalSearchDialog 共用同一个门控回调（connectMessageSearchRequest），不在测试里复刻门控分支。
   function gatedSearch(
     status: 'idle' | 'loading' | 'ready' | 'unauthenticated' | 'error',
     available: boolean,
     searchMessages: (query: string, limit: number) => Promise<ImMessageSearchResult>,
   ) {
-    return async (query: string, limit: number): Promise<ImMessageSearchResult> => {
-      const gate = connectMessageSearchGate(status, available);
-      if (gate === 'skip') return { items: [], nextCursor: null };
-      if (gate === 'unavailable') {
-        throw Object.assign(new Error('unavailable'), { code: 'CHAT_NO_API' });
-      }
-      return searchMessages(query, limit);
-    };
+    return connectMessageSearchRequest(() => ({
+      status,
+      searchMessagesAvailable: available,
+      searchMessages,
+    }));
   }
 
   test('unauthenticated：不调用 searchMessages，结果为空且 error=null（不弹重启提示）', async () => {
@@ -526,6 +525,22 @@ describe('ConnectMessageSearchController + 门控：未就绪静默为空、缺�
       error: 'unavailable',
     });
     controller.dispose();
+  });
+
+  test('每次调用读取当前状态：先未就绪 skip，状态变 ready 后再调用会正常搜索', async () => {
+    const searchMessages = vi.fn(async () => ({ items: [hit()], nextCursor: null }));
+    let status: 'idle' | 'loading' | 'ready' | 'unauthenticated' | 'error' = 'idle';
+    const available = true;
+    const search = connectMessageSearchRequest(() => ({
+      status,
+      searchMessagesAvailable: available,
+      searchMessages,
+    }));
+    await expect(search('你好', 20)).resolves.toEqual({ items: [], nextCursor: null });
+    expect(searchMessages).not.toHaveBeenCalled();
+    status = 'ready';
+    await expect(search('你好', 20)).resolves.toEqual({ items: [hit()], nextCursor: null });
+    expect(searchMessages).toHaveBeenCalledWith('你好', 20);
   });
 
   test('ready 且有能力：正常调用 searchMessages 并返回命中', async () => {

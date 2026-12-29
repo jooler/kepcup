@@ -32,23 +32,41 @@ describe('GlobalSearchDialog 真人对话（Connect IM）检索接线', () => {
     expect(SOURCE).toContain('search.connectMessageJumpFailed');
   });
 
-  it('消息搜索先走 connectMessageSearchGate：未就绪静默为空，仅缺能力抛 CHAT_NO_API', () => {
-    expect(SOURCE).toContain('connectMessageSearchGate(connectIm.status');
+  it('消息搜索先走门控回调：未就绪静默为空，仅缺能力抛 CHAT_NO_API', () => {
+    expect(SOURCE).toContain('connectMessageSearchRequest(');
     const start = SOURCE.indexOf('new ConnectMessageSearchController({');
     expect(start).toBeGreaterThanOrEqual(0);
     const end = SOURCE.indexOf('onResult:', start);
     expect(end).toBeGreaterThan(start);
     const callback = SOURCE.slice(start, end);
-    expect(callback).toContain('connectMessageSearchGate(');
-    expect(callback).toContain("gate === 'skip'");
-    expect(callback).toContain('{ items: [], nextCursor: null }');
-    expect(callback).toContain("gate === 'unavailable'");
-    expect(callback).toContain('CHAT_NO_API');
+    expect(callback).toContain('connectMessageSearchRequest(');
+    expect(callback).toContain('connectIm.status');
+    expect(callback).toContain('connectIm.searchMessagesAvailable');
+    expect(callback).toContain('connectIm.searchMessages(');
+    // 门控分支在公共 helper 里（单测直接调同一函数）：未就绪 skip 空结果，缺能力 CHAT_NO_API。
+    const helper = readFileSync(new URL('./connect-search.ts', import.meta.url), 'utf8');
+    const helperStart = helper.indexOf('export function connectMessageSearchRequest(');
+    expect(helperStart).toBeGreaterThanOrEqual(0);
+    const helperBlock = helper.slice(helperStart);
+    expect(helperBlock).toContain('connectMessageSearchGate(status, searchMessagesAvailable)');
+    expect(helperBlock).toContain("if (gate === 'skip') return { items: [], nextCursor: null };");
+    expect(helperBlock).toContain("if (gate === 'unavailable')");
+    expect(helperBlock).toContain('CHAT_NO_API');
     // 门控先于 searchMessages：未就绪 / 缺能力都不得直接发请求。
-    const gateIndex = callback.indexOf('connectMessageSearchGate(');
-    const searchIndex = callback.indexOf('connectIm.searchMessages(');
+    const gateIndex = helperBlock.indexOf('connectMessageSearchGate(');
+    const searchIndex = helperBlock.indexOf('searchMessages(query, limit)');
     expect(gateIndex).toBeGreaterThanOrEqual(0);
     expect(searchIndex).toBeGreaterThan(gateIndex);
+  });
+
+  it('消息搜索 effect 依赖 Connect 状态：弹框已开时状态变 ready 会自动重跑当前查询', () => {
+    const updateIndex = SOURCE.indexOf('connectMessageSearch.update(query)');
+    expect(updateIndex).toBeGreaterThanOrEqual(0);
+    const effectStart = SOURCE.lastIndexOf('$effect(() => {', updateIndex);
+    expect(effectStart).toBeGreaterThanOrEqual(0);
+    const effectBlock = SOURCE.slice(effectStart, updateIndex + 40);
+    expect(effectBlock).toContain('connectIm.status');
+    expect(effectBlock).toContain('connectMessageSearch.update(query)');
   });
 
   it('任一检索在途时显示加载态（已有本地结果也显示）', () => {

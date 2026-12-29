@@ -1758,9 +1758,8 @@ export class ChatStore {
     this.#applyMessagePage(conversationId, res.items, { maxSeq: beforeSeq === undefined });
     return this.listMessages(conversationId, {
       limit,
-      ...(options.beforeSeq === undefined && beforeSeq !== undefined && beforeSeq > 1
-        ? { beforeSeq }
-        : {}),
+      // 显式传 beforeSeq（游离态向前补页）时也返回刚拉入的前页；去掉条件会让调用方拿到最新页。
+      ...(beforeSeq !== undefined && beforeSeq > 1 ? { beforeSeq } : {}),
     });
   }
 

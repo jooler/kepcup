@@ -44,7 +44,7 @@
     ConnectUserSearchController,
     ConnectMessageSearchController,
     connectMessageHitTitle,
-    connectMessageSearchGate,
+    connectMessageSearchRequest,
     CONNECT_MEMBER_CAP,
     CONNECT_GROUP_CAP,
     CONNECT_MESSAGE_SEARCH_CAP,
@@ -166,15 +166,13 @@
   let connectMessageError = $state<ConnectMessageSearchError | null>(null);
   let connectMessageSearchPending = $state(false);
   const connectMessageSearch = new ConnectMessageSearchController({
-    search: async (q, limit) => {
-      // 未登录 / 未就绪静默为空（不误报重启）；仅旧 preload 缺 searchImMessages 时提示重启。
-      const gate = connectMessageSearchGate(connectIm.status, connectIm.searchMessagesAvailable);
-      if (gate === 'skip') return { items: [], nextCursor: null };
-      if (gate === 'unavailable') {
-        throw Object.assign(new Error('unavailable'), { code: 'CHAT_NO_API' });
-      }
-      return connectIm.searchMessages(q, { limit });
-    },
+    // 未登录 / 未就绪静默为空（不误报重启）；仅旧 preload 缺 searchImMessages 时提示重启。
+    // 门控在每次请求时读取当前 Connect 状态（见 connectMessageSearchRequest）。
+    search: connectMessageSearchRequest(() => ({
+      status: connectIm.status,
+      searchMessagesAvailable: connectIm.searchMessagesAvailable,
+      searchMessages: (q, limit) => connectIm.searchMessages(q, { limit }),
+    })),
     onResult: (result) => {
       connectMessageHits = result.hits;
       connectMessageQuery = result.query;
@@ -725,6 +723,9 @@
   });
   $effect(() => () => connectUserSearch.dispose());
   $effect(() => {
+    // Connect 状态变化（如 idle / loading / 未登录 → ready）时重跑当前查询：弹框已开且
+    // 已有 query 时无需再改输入即可出真人消息命中；update 自带防抖与代次丢弃旧响应。
+    void connectIm.status;
     connectMessageSearch.update(query);
   });
   $effect(() => () => connectMessageSearch.dispose());

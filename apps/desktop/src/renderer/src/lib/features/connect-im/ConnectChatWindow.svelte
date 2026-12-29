@@ -12,6 +12,7 @@
   import ConnectGroupPanel from './ConnectGroupPanel.svelte';
   import ConnectMessageItem from './ConnectMessageItem.svelte';
   import { conversationTitle, defaultGroupTitle, isOwnMessage } from './connect-im-format';
+  import { connectChatBottomKey } from './connect-im-scroll';
   import { addMembersExcludeIds, addMembersModeFor } from './connect-im-users';
   import { BASIC_EMOJIS, MAX_VOICE_BYTES } from './connect-im-media';
   import {
@@ -154,7 +155,13 @@
   $effect(() => {
     const messages = connectIm.messages;
     const lastId = messages.length > 0 ? messages[messages.length - 1]!.localId : '';
-    const key = `${connectIm.selectedConversationId ?? ''}:${lastId}`;
+    // 键含游离态：跳转窗口末条就是最新消息时，点「回到最新」后末条 localId 不变，
+    // 也要换键重新滚到底部。
+    const key = connectChatBottomKey(
+      connectIm.selectedConversationId,
+      lastId,
+      connectIm.messagesDetached,
+    );
     const highlightId = connectIm.highlightMessageId;
     const hasHighlighted =
       highlightId !== null && messages.some((message) => message.messageId === highlightId);

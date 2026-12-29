@@ -361,6 +361,32 @@ export function connectMessageSearchGate(
   return 'search';
 }
 
+export interface ConnectMessageSearchRequestDeps {
+  status: ConnectImStatus;
+  searchMessagesAvailable: boolean;
+  searchMessages: (query: string, limit: number) => Promise<ImMessageSearchResult>;
+}
+
+/**
+ * 真人消息搜索回调（`ConnectMessageSearchController` 的 `search`）：
+ * 每次调用读取当前 Connect 状态过门控——未就绪静默返回空结果、不调用 `searchMessages`；
+ * ready 但旧 preload 缺 `searchImMessages` 抛 `CHAT_NO_API` 提示重启；否则调用服务端搜索。
+ * 组件与单测共用本函数，测试不再复刻门控分支。
+ */
+export function connectMessageSearchRequest(
+  deps: () => ConnectMessageSearchRequestDeps,
+): (query: string, limit: number) => Promise<ImMessageSearchResult> {
+  return async (query, limit) => {
+    const { status, searchMessagesAvailable, searchMessages } = deps();
+    const gate = connectMessageSearchGate(status, searchMessagesAvailable);
+    if (gate === 'skip') return { items: [], nextCursor: null };
+    if (gate === 'unavailable') {
+      throw Object.assign(new Error('unavailable'), { code: 'CHAT_NO_API' });
+    }
+    return searchMessages(query, limit);
+  };
+}
+
 /**
  * 服务端真人消息搜索控制器：250ms 防抖 + 代次丢弃；trim 后按 Unicode 码点校验长度，
  * 空查询立即清空，超长（>100 码点）直接给 `too-long` 错误不发请求（`+` 前缀原样保留）。
