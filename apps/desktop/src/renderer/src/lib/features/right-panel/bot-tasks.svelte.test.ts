@@ -19,26 +19,35 @@ const { calls, pages, handlers, teamCalls, teamHandlers, teamPages } = vi.hoiste
   teamPages: [] as Array<unknown>,
 }));
 
-vi.mock('$lib/rpc/connections.svelte', () => ({
-  connections: {
-    get: (source: string) => ({
-      call: async (method: string, payload: Record<string, unknown> = {}) => {
-        teamCalls.push({ source, method, payload });
-        if (method !== 'tasks.listByBot') return {};
-        const next = teamPages.shift();
-        if (next === undefined) throw new Error(`unexpected ${method}`);
-        if (next instanceof Error) throw next;
-        return typeof next === 'function' ? (next as () => unknown)() : next;
+vi.mock('$lib/rpc/connections.svelte', () => {
+  // 与真实连接一致：get() 读取 servers（$state）并在必要时写 #teamsRevision。
+  const servers = $state<Array<{ serverHash: string }>>([]);
+  return {
+    __servers: servers,
+    connections: {
+      get: (source: string) => {
+        // 读取 servers，令调用方 effect 若未隔离该读取就会订阅到 servers 变化。
+        void servers.length;
+        return {
+          call: async (method: string, payload: Record<string, unknown> = {}) => {
+            teamCalls.push({ source, method, payload });
+            if (method !== 'tasks.listByBot') return {};
+            const next = teamPages.shift();
+            if (next === undefined) throw new Error(`unexpected ${method}`);
+            if (next instanceof Error) throw next;
+            return typeof next === 'function' ? (next as () => unknown)() : next;
+          },
+          callTeam: async () => ({}),
+          onEvent: (event: string, handler: (payload: unknown) => void) => {
+            teamHandlers[`${source}:${event}`] = handler;
+            return () => undefined;
+          },
+          onConnected: () => () => undefined,
+        };
       },
-      callTeam: async () => ({}),
-      onEvent: (event: string, handler: (payload: unknown) => void) => {
-        teamHandlers[`${source}:${event}`] = handler;
-        return () => undefined;
-      },
-      onConnected: () => () => undefined,
-    }),
-  },
-}));
+    },
+  };
+});
 
 vi.mock('$lib/rpc/client.svelte', () => ({
   core: {
@@ -59,6 +68,10 @@ vi.mock('$lib/rpc/client.svelte', () => ({
 }));
 
 const { botTasks } = await import('./bot-tasks.svelte');
+const { __servers: connectionServers } =
+  (await import('$lib/rpc/connections.svelte')) as unknown as {
+    __servers: Array<{ serverHash: string }>;
+  };
 
 const CURSOR_2 = { createdAt: 2, taskId: 'task_2' };
 
@@ -460,5 +473,36 @@ describe('botTasks 在 $effect 内直接调用：store 级 untrack 防止读写 
     expect(calls).toHaveLength(2);
     expect(runs).toBe(1);
     expect(ids()).toEqual(['task_2', 'task_1']);
+  });
+
+  it('load：团队来源首次加载不把 connections.servers 注册为 effect 依赖', async () => {
+    // 用全新来源（start() 还未订阅过），确保 start → onSourceEvent → connections.get 真的执行。
+    teamPages.push(page([taskView('task_t', { botId: 'bot_1', createdAt: 1 })], false, null));
+    const before = connectionServers.length;
+    let runs = 0;
+    let stop: (() => void) | undefined;
+    try {
+      stop = $effect.root(() => {
+        $effect(() => {
+          runs += 1;
+          void botTasks.load('bot_1', 'team:h2');
+        });
+      });
+      await settle();
+      expect(runs).toBe(1);
+      expect(teamCalls).toHaveLength(1);
+      expect(botTasks.sliceOf('team:h2').items.map((entry) => entry.taskId)).toEqual(['task_t']);
+
+      // 服务器清单变化不应让调用方 effect 重跑（P3-1 回归：start 必须在 untrack 内）。
+      connectionServers.push({ serverHash: 'h2' });
+      flushSync();
+      await settle();
+      expect(runs).toBe(1);
+      expect(teamCalls).toHaveLength(1);
+    } finally {
+      connectionServers.splice(before);
+      stop?.();
+      botTasks.reset('team:h2');
+    }
   });
 });

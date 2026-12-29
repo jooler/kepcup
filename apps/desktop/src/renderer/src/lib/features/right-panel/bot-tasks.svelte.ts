@@ -104,11 +104,13 @@ class BotTasksState {
 
   /** 第一页（换 Bot / 手动刷新 / 打开任务 tab 都走这里）。 */
   async load(botId: string, source: SourceId = 'local'): Promise<void> {
-    this.start(source);
     const seq = this.#nextSeq(source);
     // 自身簿记状态（slices / 游标）不进入调用方 effect 依赖：load 常在 `$effect`
     // 里直接调用，同步读 `slices` 又整体写回会让该 effect 重跑甚至成环。
+    // start() 同样在 untrack 内：团队来源的 onSourceEvent → connections.get
+    // 会读 connections.servers / 写 #teamsRevision，不能登记进调用方 effect 依赖。
     const { switched, previousCursor, previousHasMore } = untrack(() => {
+      this.start(source);
       const current = this.sliceOf(source);
       // 换 Bot 先清空：items 永远只属于当前 botId（失败也保持空，不错配徽标）。
       const switched = current.botId !== botId;
@@ -135,10 +137,14 @@ class BotTasksState {
     });
     const requestStartedAt = Date.now();
     try {
-      const result = await callSource<TaskPage>(source, 'tasks.listByBot', {
-        botId,
-        limit: TASKS_LIST_BY_BOT_PAGE_SIZE,
-      });
+      // callSource → connections.get 会读 connections.servers（$state）：同样隔离在
+      // untrack 内，否则 effect 仍会捕获服务器清单依赖（首次同步段就发起请求）。
+      const result = await untrack(() =>
+        callSource<TaskPage>(source, 'tasks.listByBot', {
+          botId,
+          limit: TASKS_LIST_BY_BOT_PAGE_SIZE,
+        }),
+      );
       if (seq !== this.#seqs.get(source) || this.#read(source).botId !== botId) return;
       const latest = this.#read(source);
       this.#cursors.set(source, result.nextCursor);
@@ -180,11 +186,13 @@ class BotTasksState {
     if (prep === null) return;
     const { botId, cursor, seq } = prep;
     try {
-      const result = await callSource<TaskPage>(source, 'tasks.listByBot', {
-        botId,
-        limit: TASKS_LIST_BY_BOT_PAGE_SIZE,
-        cursor,
-      });
+      const result = await untrack(() =>
+        callSource<TaskPage>(source, 'tasks.listByBot', {
+          botId,
+          limit: TASKS_LIST_BY_BOT_PAGE_SIZE,
+          cursor,
+        }),
+      );
       // 期间换过 Bot / 刷新过：丢弃这页（不能把旧游标续到新列表上）。
       if (seq !== this.#seqs.get(source) || this.#read(source).botId !== botId) return;
       const latest = this.#read(source);
