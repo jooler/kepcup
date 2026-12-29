@@ -17,6 +17,7 @@
   import { connectIm } from './connect-im.svelte';
   import { resolvePlaybackKind, variantKey } from './connect-im-media';
   import { formatBytes } from './platform-chat';
+  import ArtVideoPlayer from '$lib/features/chats/ArtVideoPlayer.svelte';
 
   let {
     attachment,
@@ -64,7 +65,7 @@
   let originalLoading = $state(false);
   let originalError = $state<string | null>(null);
 
-  // 视频播放（签发短时效 URL 后交给 <video> 直接播放）。
+  // 视频播放（签发短时效 URL 后交给 ArtVideoPlayer / ArtPlayer 播放）。
   let playbackUrl = $state<string | null>(null);
   let playbackLoading = $state(false);
   let playbackError = $state<string | null>(null);
@@ -195,22 +196,19 @@
 </script>
 
 {#if isVideo}
-  <div class="flex max-w-72 flex-col gap-1.5" data-testid="connect-im-video-attachment">
+  <div class="flex min-w-0 flex-col gap-1.5" data-testid="connect-im-video-attachment">
     {#if playbackUrl !== null}
-      <div class="overflow-hidden rounded-xl border border-border/60 bg-black">
-        <!-- svelte-ignore a11y_media_has_caption --><!-- 用户上传的视频没有字幕轨道 -->
-        <video
-          class="block max-h-72 max-w-72 object-contain"
-          controls
-          autoplay
-          playsinline
+      <!-- 对话内联视频：ArtPlayer 播放（kepcup-chat: 地址原样交给原生 video），
+           容器宽度 = min(原始宽度, 消息容器宽度)，高度按原始宽高比等比计算。 -->
+      <div class="max-w-full min-w-0" data-testid="connect-im-video-player">
+        <ArtVideoPlayer
           src={playbackUrl}
-          data-testid="connect-im-video-player"
-          onerror={() => {
+          autoplay
+          onError={() => {
             playbackUrl = null;
             playbackError = t('connectIm.videoPlayFailed');
           }}
-        ></video>
+        />
       </div>
     {:else}
       <button

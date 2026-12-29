@@ -17,6 +17,7 @@
   import { mediaViewer } from './media-viewer.svelte';
   import { fileViewer } from '$lib/features/files/file-viewer.svelte';
   import AudioPlayer from './AudioPlayer.svelte';
+  import ArtVideoPlayer from './ArtVideoPlayer.svelte';
 
   /**
    * 消息附件行（docs/design/20-conversation-media.md）：按 mime 大类内联
@@ -156,15 +157,13 @@
       </button>
     {:else if kind === 'video'}
       {#if state.url !== null}
-        <!-- svelte-ignore a11y_media_has_caption --><!-- 生成的视频无字幕轨道可挂 -->
-        <div
-          class="relative overflow-hidden rounded-xl border border-border/50"
-          data-testid="attachment-video"
-        >
-          <video src={state.url} controls class="max-h-64 max-w-80"></video>
+        <!-- 对话内联视频：ArtPlayer 播放，容器宽度 = min(原始宽度, 消息容器宽度)，
+             高度按原始宽高比等比计算（ArtVideoPlayer / art-video-size.ts）。 -->
+        <div class="relative max-w-full min-w-0" data-testid="attachment-video">
+          <ArtVideoPlayer src={state.url} />
           <button
             type="button"
-            class="absolute top-1.5 right-1.5 flex size-6 items-center justify-center rounded-full bg-black/50 text-white transition-colors hover:bg-black/70"
+            class="absolute top-1.5 right-1.5 z-10 flex size-6 items-center justify-center rounded-full bg-black/50 text-white transition-colors hover:bg-black/70"
             onclick={() => openLightbox(attachment)}
             aria-label={t('attachments.openPreview', { name: attachment.fileName })}
             title={t('attachments.openPreview', { name: attachment.fileName })}
