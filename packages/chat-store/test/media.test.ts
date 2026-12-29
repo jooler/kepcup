@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   CHAT_MIGRATIONS,
@@ -9,6 +10,7 @@ import {
   attachmentRelPathFor,
   attachmentVariantRelPathFor,
   chatAccountPaths,
+  resolveAccountRelativePath,
   closeEncryptedDatabase,
   migrateDatabase,
   openEncryptedDatabase,
@@ -1334,6 +1336,183 @@ describe('阶段 B 二轮复审修复（变体落盘触发 LRU / 签名失败标
       expect(thumbResult.absolutePath).not.toBe(previewResult.absolutePath);
       expect(existsSync(thumbResult.absolutePath)).toBe(true);
       expect(store.getAttachment('att-thumb-alive')!.localStatus).toBe('ready');
+    } finally {
+      store.close();
+      temp.cleanup();
+    }
+  });
+
+  it('预签名失败不覆盖并发已写好的同一实际变体（迟到失败保留 ready 与缓存统计）', async () => {
+    const { store, api, clock, temp } = await setup();
+    try {
+      const preview = new Uint8Array(5).fill(9);
+      seedImage(store, {
+        id: 'att-late-variant-fail',
+        fileName: 'photo.jpg',
+        mime: 'image/jpeg',
+        sizeBytes: 100,
+        sha256: 'sha-late-variant',
+        mediaType: 'image',
+        variantStatus: 'ready',
+        originalDeletedAt: '2027-01-29T00:00:00.000Z',
+        preview: { mime: 'image/webp', sizeBytes: preview.byteLength, width: 1280, height: 1280 },
+      });
+      let releasePreviewFailure!: () => void;
+      const previewFailureGate = new Promise<void>((resolve) => {
+        releasePreviewFailure = resolve;
+      });
+      api.downloadImpl = async (id, query) => {
+        if (query?.variant === 'preview') {
+          await previewFailureGate;
+          throw new Error('network down');
+        }
+        return {
+          ...derivativeUrl(id, 'preview', preview, clock, 'image/webp', `https://oss.test/${id}`),
+          variant: 'preview',
+          state: 'placeholder',
+          degraded: true,
+          originalDeletedAt: '2027-01-29T00:00:00.000Z',
+        } as ImAttachmentDownloadUrl;
+      };
+      const fetchImpl = fakeFetch(async () => new Response(Buffer.from(preview), { status: 200 }));
+      // 先挂失败分支，再让另一请求把同一实际变体 preview 写好，最后释放迟到的预签名失败。
+      const lateFailure = store
+        .downloadAttachment(api, 'att-late-variant-fail', { variant: 'preview', fetch: fetchImpl })
+        .catch((error: unknown) => error);
+      const ok = await store.downloadAttachment(api, 'att-late-variant-fail', {
+        variant: 'original',
+        fetch: fetchImpl,
+      });
+      expect(ok.resolvedVariant).toBe('preview');
+      expect(store.getAttachment('att-late-variant-fail')!.variantCache.preview.localStatus).toBe(
+        'ready',
+      );
+
+      releasePreviewFailure();
+      expect(await lateFailure).toBeInstanceOf(Error);
+
+      const att = store.getAttachment('att-late-variant-fail')!;
+      expect(att.variantCache.preview.localStatus).toBe('ready');
+      expect(att.variantCache.preview.localRelPath).not.toBeNull();
+      expect(att.variantCache.preview.localError).toBeNull();
+      expect(existsSync(ok.absolutePath)).toBe(true);
+      expect(store.getUsage().attachmentBytes).toBe(preview.byteLength);
+    } finally {
+      store.close();
+      temp.cleanup();
+    }
+  });
+
+  it('预签名失败不把并发已 ready 的原图改回 failed', async () => {
+    const { store, api, clock, temp } = await setup();
+    try {
+      const original = new Uint8Array(7).fill(4);
+      seedImage(store, {
+        id: 'att-late-original-fail',
+        fileName: 'photo.jpg',
+        mime: 'image/jpeg',
+        sizeBytes: original.byteLength,
+        sha256: sha256(original),
+        mediaType: 'image',
+        variantStatus: 'ready',
+        thumb: null,
+      });
+      let releaseOriginalFailure!: () => void;
+      const originalFailureGate = new Promise<void>((resolve) => {
+        releaseOriginalFailure = resolve;
+      });
+      api.downloadImpl = async (id, query) => {
+        if (query?.variant === 'original') {
+          await originalFailureGate;
+          throw new Error('network down');
+        }
+        const iso = new Date(clock.now() + 300_000).toISOString();
+        return {
+          url: `https://oss.test/${id}/original`,
+          expiresAt: iso,
+          fileName: 'photo.jpg',
+          mime: 'image/jpeg',
+          sizeBytes: original.byteLength,
+          sha256: sha256(original),
+          variant: 'original',
+          mediaType: 'image',
+          state: 'full',
+        } as ImAttachmentDownloadUrl;
+      };
+      const fetchImpl = fakeFetch(async () => new Response(Buffer.from(original), { status: 200 }));
+      const lateFailure = store
+        .downloadAttachment(api, 'att-late-original-fail', {
+          variant: 'original',
+          fetch: fetchImpl,
+        })
+        .catch((error: unknown) => error);
+      // thumb 元数据缺失且原图未删：服务端回退原图，由 thumb 请求把原图写好。
+      const ok = await store.downloadAttachment(api, 'att-late-original-fail', {
+        variant: 'thumb',
+        fetch: fetchImpl,
+      });
+      expect(ok.resolvedVariant).toBe('original');
+      expect(store.getAttachment('att-late-original-fail')!.localStatus).toBe('ready');
+
+      releaseOriginalFailure();
+      expect(await lateFailure).toBeInstanceOf(Error);
+
+      const att = store.getAttachment('att-late-original-fail')!;
+      expect(att.localStatus).toBe('ready');
+      expect(att.localRelPath).not.toBeNull();
+      expect(existsSync(ok.absolutePath)).toBe(true);
+      expect(store.getUsage().attachmentBytes).toBe(original.byteLength);
+    } finally {
+      store.close();
+      temp.cleanup();
+    }
+  });
+
+  it('换取签名失败时保留上次中断遗留 .part 的实际字节数（原图与衍生变体都不清零）', async () => {
+    const { store, api, clock, temp } = await setup();
+    try {
+      seedImage(store, {
+        id: 'att-part-preserve',
+        fileName: 'photo.jpg',
+        mime: 'image/jpeg',
+        sizeBytes: 20,
+        sha256: 'sha-part',
+        mediaType: 'image',
+        variantStatus: 'ready',
+        thumb: { mime: 'image/webp', sizeBytes: 12, width: 24, height: 24 },
+        preview: { mime: 'image/webp', sizeBytes: 16, width: 1280, height: 1280 },
+      });
+      const paths = chatAccountPaths(temp.dir, 'user-media');
+      const thumbPart = `${resolveAccountRelativePath(
+        paths.accountDir,
+        attachmentVariantRelPathFor(clock.now(), 'att-part-preserve', 'thumb', '', 'image/webp'),
+      )}.part`;
+      mkdirSync(dirname(thumbPart), { recursive: true });
+      writeFileSync(thumbPart, Buffer.alloc(7, 1));
+      const originalPart = `${resolveAccountRelativePath(
+        paths.accountDir,
+        attachmentRelPathFor(clock.now(), 'att-part-preserve', 'photo.jpg'),
+      )}.part`;
+      mkdirSync(dirname(originalPart), { recursive: true });
+      writeFileSync(originalPart, Buffer.alloc(3, 2));
+
+      api.downloadImpl = async () => {
+        throw new Error('network down');
+      };
+      await expect(
+        store.downloadAttachment(api, 'att-part-preserve', { variant: 'thumb' }),
+      ).rejects.toThrow('network down');
+      await expect(
+        store.downloadAttachment(api, 'att-part-preserve', { variant: 'original' }),
+      ).rejects.toThrow('network down');
+
+      const att = store.getAttachment('att-part-preserve')!;
+      expect(att.variantCache.thumb.localStatus).toBe('failed');
+      expect(att.variantCache.thumb.downloadedBytes).toBe(7);
+      expect(att.localStatus).toBe('failed');
+      expect(att.downloadedBytes).toBe(3);
+      expect(existsSync(thumbPart)).toBe(true);
+      expect(existsSync(originalPart)).toBe(true);
     } finally {
       store.close();
       temp.cleanup();

@@ -266,7 +266,7 @@ describe('formatPlaybackRate', () => {
     }
   });
 
-  it('默认 1x 判定与可访问名：1x 与兜底非法值走图标态，标签仍带当前倍速', () => {
+  it('默认 1x 判定按实际速率值比较：1x 与兜底非法值走图标态，四舍五入成 1x 的非默认速率不是默认态', () => {
     expect(isDefaultPlaybackRate(1)).toBe(true);
     expect(isDefaultPlaybackRate(Number.NaN)).toBe(true);
     expect(isDefaultPlaybackRate(0)).toBe(true);
@@ -274,6 +274,10 @@ describe('formatPlaybackRate', () => {
     expect(isDefaultPlaybackRate(0.75)).toBe(false);
     expect(isDefaultPlaybackRate(1.25)).toBe(false);
     expect(isDefaultPlaybackRate(2)).toBe(false);
+    // 按展示文案判定会误把 1.004 当成默认；按速率值判定它是非默认文字态（显示 1x 文字）。
+    expect(formatPlaybackRate(1.004)).toBe('1x');
+    expect(isDefaultPlaybackRate(1.004)).toBe(false);
+    expect(isDefaultPlaybackRate(0.999)).toBe(false);
     expect(formatPlaybackRateLabel(ART_VIDEO_COPY['zh-cn'], 1)).toBe('播放速度 1x');
     expect(formatPlaybackRateLabel(ART_VIDEO_COPY.en, 1.25)).toBe('Play speed 1.25x');
   });
@@ -353,6 +357,27 @@ describe('VideoSpeedMenuController', () => {
       '1.5x',
       '2x',
     ]);
+  });
+
+  it('1.004 这类四舍五入后显示 1x 的速率走文字态，与真实 1x 图标态往返切换', () => {
+    const h = setup(1.004);
+    expect(h.content.classes.has('is-default-rate')).toBe(false);
+    expect(h.label.textContent).toBe('1x');
+    expect(h.control.getAttribute('aria-label')).toBe('播放速度 1x');
+    expect(h.control.getAttribute('title')).toBe('播放速度 1x');
+
+    h.setRate(1);
+    h.controller.sync();
+    expect(h.content.classes.has('is-default-rate')).toBe(true);
+    expect(h.label.textContent).toBe('');
+    expect(h.control.getAttribute('aria-label')).toBe('播放速度 1x');
+
+    h.setRate(1.004);
+    h.controller.sync();
+    expect(h.content.classes.has('is-default-rate')).toBe(false);
+    expect(h.label.textContent).toBe('1x');
+    expect(h.control.getAttribute('aria-label')).toBe('播放速度 1x');
+    expect(h.item(2).el.classes.has('is-active')).toBe(false);
   });
 
   it('键盘 Enter / Space 开合菜单：打开聚焦当前档位，Esc 只关弹层不退出窗口全屏', () => {

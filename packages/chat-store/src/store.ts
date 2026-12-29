@@ -2656,9 +2656,10 @@ export class ChatStore {
   }
 
   /**
-   * 本地缓存命中：按服务端降级规则查找（原图已删时 original 可回退 thumb/preview；
-   * 请求 thumb/preview 时原图未删且本地 ready 可代用；否则回退另一衍生变体）。
-   * 命中非请求变体时 resolvedVariant=实际命中的变体、degraded=true。
+   * 本地缓存命中：按服务端降级规则查找（原图已删：original 可回退 thumb/preview，
+   * 缺少请求衍生变体时回退另一衍生变体；原图未删：thumb/preview 缺失时只回退
+   * original，不回退另一衍生变体）。命中非请求变体时 resolvedVariant=实际命中的变体、
+   * degraded=true。
    */
   #cachedDownloadResult(
     attachment: AttachmentRecord,
@@ -2840,6 +2841,23 @@ export class ChatStore {
     const getTarget = (): Target | null => target;
     let have = 0;
 
+    // 预签名失败时尚未解析服务端实际变体：按请求变体的本地路径读取上次中断遗留的
+    // .part 字节数，让 failed 元数据与磁盘上可续传的字节保持一致（不把重试的续传起点
+    // 重置为 0）。
+    const partSizeFor = (targetVariant: AttachmentVariant, mime: string): number => {
+      const relPath =
+        targetVariant === 'original'
+          ? attachmentRelPathFor(now, attachmentId, currentAttachment.fileName)
+          : attachmentVariantRelPathFor(now, attachmentId, targetVariant, '', mime);
+      return fileSize(`${resolveAccountRelativePath(this.#paths.accountDir, relPath)}.part`) ?? 0;
+    };
+    const recordedMimeFor = (targetVariant: AttachmentVariant): string => {
+      if (targetVariant === 'original') return currentAttachment.mime;
+      const derivative =
+        targetVariant === 'thumb' ? currentAttachment.thumb : currentAttachment.preview;
+      return derivative?.mime ?? currentAttachment.variantCache[targetVariant].mime ?? '';
+    };
+
     const markFailed = (
       targetVariant: AttachmentVariant,
       code: string,
@@ -2935,7 +2953,11 @@ export class ChatStore {
       if (!(error instanceof ChatStoreError && error.code === 'CHAT_ATTACHMENT_UNAVAILABLE')) {
         const code =
           error instanceof ChatStoreError ? error.code : 'CHAT_ATTACHMENT_DOWNLOAD_FAILED';
-        markFailed(requestedVariant, code, 0);
+        markFailed(
+          requestedVariant,
+          code,
+          partSizeFor(requestedVariant, recordedMimeFor(requestedVariant)),
+        );
       }
       throw error;
     }
@@ -3274,11 +3296,13 @@ export class ChatStore {
     });
   }
 
+  // 标记失败不覆盖并发请求刚写好的 ready 状态：不同请求变体可能被服务端解析到同一
+  // 实际变体，迟到的失败（例如预签名失败）不能把已落盘、已计入缓存的条目改成 failed。
   #markAttachmentUnavailable(attachmentId: string, code: string): void {
     this.transaction(() => {
       this.#requireDb()
         .prepare(
-          "update attachments set local_status = 'failed', local_error = ?, local_rel_path = null, downloaded_bytes = 0 where attachment_id = ?",
+          "update attachments set local_status = 'failed', local_error = ?, local_rel_path = null, downloaded_bytes = 0 where attachment_id = ? and local_status <> 'ready'",
         )
         .run(code, attachmentId);
     });
@@ -3289,7 +3313,7 @@ export class ChatStore {
     this.transaction(() => {
       this.#requireDb()
         .prepare(
-          "update attachments set local_status = 'failed', local_error = ?, downloaded_bytes = ? where attachment_id = ?",
+          "update attachments set local_status = 'failed', local_error = ?, downloaded_bytes = ? where attachment_id = ? and local_status <> 'ready'",
         )
         .run(code, downloadedBytes, attachmentId);
     });
@@ -3314,7 +3338,8 @@ export class ChatStore {
            ) values (?, ?, 'failed', ?, ?, ?)
            on conflict(attachment_id, variant) do update set
              local_status = 'failed', local_error = excluded.local_error,
-             downloaded_bytes = excluded.downloaded_bytes`,
+             downloaded_bytes = excluded.downloaded_bytes, local_rel_path = null
+           where attachment_variants.local_status <> 'ready'`,
         )
         .run(attachmentId, variant, downloadedBytes, code, this.#now());
     });

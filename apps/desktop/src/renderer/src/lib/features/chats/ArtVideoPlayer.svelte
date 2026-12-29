@@ -7,11 +7,10 @@
     ART_VIDEO_BASE_OPTIONS,
     ART_VIDEO_COPY,
     type ArtVideoLang,
+    createVideoSpeedIcon,
     formatPlaybackRate,
     VIDEO_FULLSCREEN_ESCAPE_PRIORITY,
     VIDEO_PLAYBACK_RATES,
-    VIDEO_SPEED_ICON_PATHS,
-    VIDEO_SPEED_ICON_VIEWBOX,
   } from './art-video-options';
   import { VideoSpeedMenuController, type SpeedMenuItemHandle } from './art-video-speed-menu';
   import {
@@ -61,23 +60,6 @@
   // 本项目只提供窗口全屏（fullscreenWeb），不保留原生全屏能力。
   Artplayer.PLAYBACK_RATE = [...VIDEO_PLAYBACK_RATES];
   Artplayer.DBCLICK_FULLSCREEN = false;
-
-  const SVG_NS = 'http://www.w3.org/2000/svg';
-  // 1x 档速表图标：内联 SVG，fill 走 currentColor 跟随控制条前景色。
-  const createSpeedIcon = (): SVGSVGElement => {
-    const svg = document.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('viewBox', VIDEO_SPEED_ICON_VIEWBOX);
-    svg.setAttribute('class', 'kepcup-art-speed-icon-svg');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.setAttribute('focusable', 'false');
-    for (const d of VIDEO_SPEED_ICON_PATHS) {
-      const path = document.createElementNS(SVG_NS, 'path');
-      path.setAttribute('d', d);
-      path.setAttribute('fill', 'currentColor');
-      svg.append(path);
-    }
-    return svg;
-  };
 
   const dimensions = $derived.by(() => {
     if (natural !== null) return natural;
@@ -166,7 +148,7 @@
     const speedIconHost = document.createElement('span');
     speedIconHost.className = 'kepcup-art-speed-icon';
     speedIconHost.setAttribute('aria-hidden', 'true');
-    speedIconHost.append(createSpeedIcon());
+    speedIconHost.append(createVideoSpeedIcon(document));
     const speedLabel = document.createElement('span');
     speedLabel.className = 'kepcup-art-speed-label';
     speedContent.append(speedIconHost, speedLabel);
@@ -296,8 +278,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    /* 固定内容宽度，1x 图标态与非 1x 文字态切换时按钮宽度不抖。 */
-    min-width: 34px;
+    /* 固定内容宽度：1x 图标态与非 1x 文字态（最长如 1.25x）切换时按钮宽度不抖。 */
+    width: 34px;
     height: 100%;
   }
 
@@ -319,8 +301,8 @@
      让图标跟随控制条当前前景色（currentColor）。 */
   :global(.kepcup-art-speed-icon .kepcup-art-speed-icon-svg) {
     display: block;
-    width: 20px;
-    height: 20px;
+    width: 24px;
+    height: 24px;
     fill: currentColor;
   }
 
@@ -329,8 +311,8 @@
      `.art-video-player svg { fill: var(--art-font-color) }`。 */
   :global(.art-icon .kepcup-art-fullscreen-icon-svg) {
     display: block;
-    width: 20px;
-    height: 20px;
+    width: 18px;
+    height: 18px;
     fill: currentColor;
   }
 
@@ -338,6 +320,7 @@
     font-size: 13px;
     font-weight: 500;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
   :global(.kepcup-art-speed-menu) {

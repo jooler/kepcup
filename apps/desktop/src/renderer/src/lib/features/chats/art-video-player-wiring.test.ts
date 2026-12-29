@@ -82,20 +82,17 @@ describe('ArtVideoPlayer 接线', () => {
     // 而不显示 1x 文字；菜单条目仍为文字倍速（text.textContent = formatPlaybackRate(rate)）。
     expect(isDefaultPlaybackRate(1)).toBe(true);
     expect(isDefaultPlaybackRate(1.25)).toBe(false);
+    expect(isDefaultPlaybackRate(1.004)).toBe(false);
     expect(VIDEO_SPEED_ICON_VIEWBOX).toBe('0 0 1024 1024');
     expect(VIDEO_SPEED_ICON_PATHS).toHaveLength(2);
     expect(VIDEO_SPEED_ICON_PATHS.every((d) => d.startsWith('M'))).toBe(true);
-    expect(player).toContain('VIDEO_SPEED_ICON_VIEWBOX');
-    expect(player).toContain('VIDEO_SPEED_ICON_PATHS');
-    expect(player).toContain("document.createElementNS(SVG_NS, 'svg')");
-    expect(player).toContain("path.setAttribute('fill', 'currentColor')");
-    expect(player).toContain('createSpeedIcon()');
+    expect(player).toContain('createVideoSpeedIcon');
+    expect(player).toContain('createVideoSpeedIcon(document)');
     expect(player).toContain('html: speedContent');
     expect(player).toContain('kepcup-art-speed-content');
     expect(player).toContain('is-default-rate');
-    expect(player).toContain('min-width: 34px');
+    expect(player).toContain('width: 34px');
     expect(player).toContain('fill: currentColor');
-    expect(player).toContain('width: 20px');
     expect(player).not.toContain('@lucide/svelte');
     expect(player).not.toContain('#ffffff');
     expect(player).toContain('text.textContent = formatPlaybackRate(rate)');

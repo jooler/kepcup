@@ -25,9 +25,14 @@ export function formatPlaybackRate(rate: number): string {
   return `${Number(rate.toFixed(2))}x`;
 }
 
-/** 是否为默认 1x 档（按展示文案判定：1x 与兜底非法值都走图标态）。 */
+/**
+ * 是否为默认 1x 档：按实际速率值判定（与 DEFAULT_PLAYBACK_RATE 比较），不按展示文案
+ * 判定——像 1.004 这种四舍五入后也显示成 1x 的速率仍走非默认文字态。非有限数或 <= 0
+ * 是防御分支（HTMLMediaElement.playbackRate 不接受这些值），按默认 1x 展示、走图标态。
+ */
 export function isDefaultPlaybackRate(rate: number): boolean {
-  return formatPlaybackRate(rate) === `${DEFAULT_PLAYBACK_RATE}x`;
+  if (!Number.isFinite(rate) || rate <= 0) return true;
+  return rate === DEFAULT_PLAYBACK_RATE;
 }
 
 /**
@@ -50,6 +55,30 @@ export const VIDEO_SPEED_ICON_PATHS: readonly string[] = [
   'M823.466667 364.088889L786.488889 412.444444c32.711111 51.2 52.622222 112.355556 52.622222 176.355556s-18.488889 122.311111-49.777778 173.511111h-554.666666c-31.288889-49.777778-49.777778-109.511111-49.777778-173.511111 0-177.777778 139.377778-321.422222 318.577778-327.111111 71.111111-1.422222 137.955556 18.488889 192 56.888889l48.355555-35.555556c-69.688889-52.622222-159.288889-82.488889-254.577778-76.8-192 11.377778-348.444444 166.4-359.822222 358.4-5.688889 83.911111 17.066667 163.555556 58.311111 228.977778 9.955556 15.644444 28.444444 25.6 48.355556 25.6h554.666667c19.911111 0 36.977778-9.955556 48.355555-25.6 36.977778-59.733333 58.311111-129.422222 58.311111-204.8-1.422222-83.911111-28.444444-162.133333-73.955555-224.711111z',
   'M457.955556 567.466667c-22.755556 22.755556-22.755556 58.311111 0 81.066666 22.755556 22.755556 58.311111 22.755556 81.066666 0L782.222222 324.266667 457.955556 567.466667z',
 ];
+
+/**
+ * 控制条两个自定义图标的渲染尺寸（px）。两者虽然共用 1024 viewBox，但路径内容占比不同：
+ * 速表约 75% × 60%，窗口全屏对角箭头约 98% × 99%；按 24px / 18px 渲染后视觉宽都约 18px
+ * （速表 ~18×14.4、全屏 ~17.7×17.9），在控制条上大小协调（纯 20px 会让速表过小、全屏过大）。
+ */
+export const VIDEO_SPEED_ICON_SIZE_PX = 24;
+export const VIDEO_WINDOW_FULLSCREEN_ICON_SIZE_PX = 18;
+
+/** 创建 1x 档速表图标的内联 SVG（注入 document 便于在无 DOM 环境按真实节点结构单测）。 */
+export function createVideoSpeedIcon(doc: Document): SVGSVGElement {
+  const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', VIDEO_SPEED_ICON_VIEWBOX);
+  svg.setAttribute('class', 'kepcup-art-speed-icon-svg');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  for (const d of VIDEO_SPEED_ICON_PATHS) {
+    const path = doc.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', d);
+    path.setAttribute('fill', 'currentColor');
+    svg.append(path);
+  }
+  return svg;
+}
 
 /**
  * 窗口全屏（fullscreenWeb）控制条按钮图标：用户提供的对角箭头内联 SVG
