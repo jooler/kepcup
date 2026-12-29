@@ -1,7 +1,5 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { SvelteSet } from 'svelte/reactivity';
-  import type { ImFriendRequest, ImUserSummary } from '@kepcup/chat-store';
   import { Check, Loader2, Search, UserPlus, X } from '@lucide/svelte';
   import { t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
@@ -13,27 +11,32 @@
     DialogHeader,
     DialogTitle,
   } from '$lib/components/ui/dialog';
-  import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
-  import { UserSearchController } from '$lib/features/connect-im/connect-im-user-search.svelte';
   import {
     MAX_USER_SEARCH_LENGTH,
     MIN_USER_SEARCH_LENGTH,
     preventSearchSubmitOnEnter,
   } from '$lib/features/connect-im/connect-im-users';
-  import { connectContacts } from './connect-contacts.svelte';
   import { connectFriendRequests } from './connect-friend-requests.svelte';
+  import { ConnectFriendsController, defaultConnectFriendsDeps } from './connect-friends.svelte';
 
   /**
    * 通讯录「真人联系人」tab 顶部的搜索 / 添加好友与好友请求条目：
    * - 呈现结构复用 team-server 好友栏（搜索框 + 结果行「加好友」+ 待处理请求行
    *   同意 / 拒绝），协议换成 Connect `/api/v1/im/friend-requests` + `searchImUsers`；
-   * - 搜索结果排除自己与已是联系人者（防抖、代次丢弃旧响应由 UserSearchController 负责）；
+   * - 交互逻辑（排除自己 / 已有联系人、发送 / 同意 / 拒绝流程与 toast）在
+   *   `ConnectFriendsController`（connect-friends.svelte.ts）里，方便行为单测；
    * - 好友请求条目（收到的待处理 + 已发出的等待同意）放在真人联系人列表顶部；
    * - 发送时可附一句验证消息（≤200 字）；`createImFriendRequest` 返回 accepted
    *   表示双方互发自动同意，按已同意刷新联系人列表。
    */
 
-  const search = new UserSearchController((q, cursor) => connectIm.searchUsers(q, cursor));
+  const controller = new ConnectFriendsController(
+    defaultConnectFriendsDeps({
+      success: (message) => toast.success(message),
+      error: (message) => toast.error(message),
+    }),
+  );
+  const search = controller.search;
   onDestroy(() => search.dispose());
 
   $effect(() => {
@@ -41,25 +44,8 @@
   });
 
   const searchStatus = $derived(search.status);
-  const excludedIds = $derived.by(() => {
-    const ids = new SvelteSet<string>();
-    for (const contact of connectContacts.contacts) ids.add(contact.userId);
-    const selfId = connectIm.selfUserId ?? connectContacts.selfUserId;
-    if (selfId !== null) ids.add(selfId);
-    return ids;
-  });
-  const visibleUsers = $derived(search.items.filter((user) => !excludedIds.has(user.userId)));
-  const sentTargetIds = $derived(
-    new SvelteSet(connectFriendRequests.sent.map((request) => request.addressee.userId)),
-  );
-
-  let addTarget = $state<ImUserSummary | null>(null);
-  let addMessage = $state('');
-  const addMessageLength = $derived(Array.from(addMessage.trim()).length);
-  const addMessageTooLong = $derived(addMessageLength > 200);
-  const sendPending = $derived(
-    addTarget !== null && connectFriendRequests.isPending(addTarget.userId, 'send'),
-  );
+  const visibleUsers = $derived(controller.visibleUsers);
+  const sentTargetIds = $derived(controller.sentTargetIds);
 
   function handleInput(event: Event): void {
     search.setQuery((event.currentTarget as HTMLInputElement).value);
@@ -69,52 +55,6 @@
     if (!preventSearchSubmitOnEnter(event)) return;
     if (searchStatus === 'too-short' || searchStatus === 'too-long') return;
     search.retry();
-  }
-
-  function openAddDialog(user: ImUserSummary): void {
-    if (sentTargetIds.has(user.userId)) return;
-    addTarget = user;
-    addMessage = '';
-  }
-
-  async function confirmAddFriend(): Promise<void> {
-    const target = addTarget;
-    if (target === null || addMessageTooLong || connectFriendRequests.isPending(target.userId)) {
-      return;
-    }
-    const created = await connectFriendRequests.sendRequest(target.userId, addMessage);
-    if (created === null) {
-      toast.error(connectFriendRequests.lastError ?? t('contacts.errFriendRequestFailed'));
-      return;
-    }
-    addTarget = null;
-    addMessage = '';
-    search.setQuery('');
-    if (created.status === 'accepted') {
-      toast.success(t('contacts.friendRequestAccepted', { name: target.displayName }));
-      void connectContacts.load({ silent: true });
-    } else {
-      toast.success(t('contacts.friendRequestSentTo', { name: target.displayName }));
-    }
-  }
-
-  async function acceptRequest(request: ImFriendRequest): Promise<void> {
-    const ok = await connectFriendRequests.acceptRequest(request.id);
-    if (!ok) {
-      toast.error(connectFriendRequests.lastError ?? t('contacts.errFriendRequestFailed'));
-      return;
-    }
-    toast.success(t('contacts.friendRequestAccepted', { name: request.requester.displayName }));
-    void connectContacts.load({ silent: true });
-  }
-
-  async function rejectRequest(request: ImFriendRequest): Promise<void> {
-    const ok = await connectFriendRequests.rejectRequest(request.id);
-    if (!ok) {
-      toast.error(connectFriendRequests.lastError ?? t('contacts.errFriendRequestFailed'));
-      return;
-    }
-    toast.success(t('contacts.friendRequestRejected', { name: request.requester.displayName }));
   }
 
   function initialOf(name: string): string {
@@ -209,7 +149,7 @@
                 variant="outline"
                 size="sm"
                 disabled={alreadySent || connectFriendRequests.isPending(user.userId)}
-                onclick={() => openAddDialog(user)}
+                onclick={() => controller.openAddDialog(user)}
                 data-testid={`connect-friend-add-${user.userId}`}
               >
                 <UserPlus class="size-4" aria-hidden="true" />
@@ -227,6 +167,16 @@
         </p>
       {/if}
     </div>
+
+    {#if connectFriendRequests.status === 'loading'}
+      <div
+        class="flex items-center gap-1.5 px-1 text-[11px] text-muted-foreground"
+        data-testid="connect-friends-loading"
+      >
+        <Loader2 class="size-3 animate-spin" aria-hidden="true" />
+        {t('contacts.friendRequestsLoading')}
+      </div>
+    {/if}
 
     {#if connectFriendRequests.status === 'error'}
       <div
@@ -282,7 +232,7 @@
             <Button
               size="sm"
               disabled={connectFriendRequests.isPending(request.id)}
-              onclick={() => void acceptRequest(request)}
+              onclick={() => void controller.acceptRequest(request)}
               data-testid={`connect-friend-request-accept-${request.id}`}
             >
               <Check class="size-4" aria-hidden="true" />
@@ -292,7 +242,7 @@
               variant="outline"
               size="sm"
               disabled={connectFriendRequests.isPending(request.id)}
-              onclick={() => void rejectRequest(request)}
+              onclick={() => void controller.rejectRequest(request)}
               data-testid={`connect-friend-request-reject-${request.id}`}
             >
               <X class="size-4" aria-hidden="true" />
@@ -328,47 +278,49 @@
 
   <!-- 添加好友确认：可选验证消息（≤200 字）。 -->
   <Dialog
-    open={addTarget !== null}
+    open={controller.addTarget !== null}
     onOpenChange={(open) => {
-      if (!open && !sendPending) addTarget = null;
+      if (!open && !controller.sendPending) controller.addTarget = null;
     }}
   >
     <DialogContent class="max-w-sm" data-testid="connect-friend-request-dialog">
       <DialogHeader>
         <DialogTitle>
-          {t('contacts.friendRequestDialogTitle', { name: addTarget?.displayName ?? '' })}
+          {t('contacts.friendRequestDialogTitle', {
+            name: controller.addTarget?.displayName ?? '',
+          })}
         </DialogTitle>
       </DialogHeader>
       <textarea
         class="min-h-20 w-full rounded-md border border-input bg-background px-2 py-1.5 text-sm outline-none focus-visible:border-ring"
         placeholder={t('friends.requestMessagePlaceholder')}
-        value={addMessage}
-        oninput={(event) => (addMessage = event.currentTarget.value)}
-        disabled={sendPending}
+        value={controller.addMessage}
+        oninput={(event) => (controller.addMessage = event.currentTarget.value)}
+        disabled={controller.sendPending}
         data-testid="connect-friend-request-message"></textarea>
       <p
-        class="text-right text-[11px] {addMessageTooLong
+        class="text-right text-[11px] {controller.addMessageTooLong
           ? 'text-destructive'
           : 'text-muted-foreground'}"
         data-testid="connect-friend-request-count"
       >
-        {addMessageLength}/200
+        {controller.addMessageLength}/200
       </p>
       <DialogFooter>
         <Button
           variant="outline"
-          disabled={sendPending}
-          onclick={() => (addTarget = null)}
+          disabled={controller.sendPending}
+          onclick={() => (controller.addTarget = null)}
           data-testid="connect-friend-request-cancel"
         >
           {t('contacts.cancel')}
         </Button>
         <Button
-          disabled={sendPending || addMessageTooLong}
-          onclick={() => void confirmAddFriend()}
+          disabled={controller.sendPending || controller.addMessageTooLong}
+          onclick={() => void controller.confirmAddFriend()}
           data-testid="connect-friend-request-send"
         >
-          {#if sendPending}
+          {#if controller.sendPending}
             <Loader2 class="size-4 animate-spin" aria-hidden="true" />
           {/if}
           {t('friends.sendRequest')}

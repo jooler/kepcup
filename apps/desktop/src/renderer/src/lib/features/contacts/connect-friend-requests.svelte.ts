@@ -89,13 +89,21 @@ function normalizeRequests(raw: unknown): ImFriendRequest[] {
   return out;
 }
 
-export function friendRequestErrorText(error: unknown, fallbackKey: MessageKey): string {
+/**
+ * 错误码 → 可读文案。`CONTACT_BLOCKED` 在发送 / 同意两种场景语义不同：发送被拒是
+ * 「无法发送好友请求」，同意被拒是「无法同意好友请求」。
+ */
+export function friendRequestErrorText(
+  error: unknown,
+  fallbackKey: MessageKey,
+  action: ConnectFriendAction = 'send',
+): string {
   const info = parseChatError(error);
   switch (info.code) {
     case 'ALREADY_CONTACTS':
       return t('contacts.errAlreadyContacts');
     case 'CONTACT_BLOCKED':
-      return t('contacts.errRequestBlocked');
+      return action === 'accept' ? t('contacts.errAcceptBlocked') : t('contacts.errRequestBlocked');
     case 'TARGET_RESTRICTED':
       return t('contacts.errTargetRestricted');
     case 'USER_NOT_FOUND':
@@ -125,6 +133,27 @@ export function friendRequestErrorText(error: unknown, fallbackKey: MessageKey):
   }
 }
 
+/**
+ * 把新看过的请求 id 合并进已看集合：已有 id 顺序保留，新 id 依次追加到末尾（最新在尾），
+ * 超过 `MAX_SEEN_STORED` 丢弃最旧的、保留最新的一批。
+ */
+export function mergeSeenRequestIds(
+  current: Record<string, true>,
+  requestIds: readonly string[],
+): Record<string, true> {
+  const merged: Record<string, true> = { ...current };
+  for (const id of requestIds) {
+    if (typeof id !== 'string' || id === '') continue;
+    delete merged[id];
+    merged[id] = true;
+  }
+  const keys = Object.keys(merged);
+  if (keys.length <= MAX_SEEN_STORED) return merged;
+  const trimmed: Record<string, true> = {};
+  for (const id of keys.slice(-MAX_SEEN_STORED)) trimmed[id] = true;
+  return trimmed;
+}
+
 export class ConnectFriendRequestsState {
   status = $state<ConnectFriendRequestsStatus>('idle');
   received = $state<ImFriendRequest[]>([]);
@@ -137,10 +166,17 @@ export class ConnectFriendRequestsState {
   pending = $state<Record<string, ConnectFriendAction | null>>({});
   /** 已被用户看过的请求 id（本地持久化）。 */
   seen = $state<Record<string, true>>({});
+  /**
+   * 待处理列表（收到的 + 已发出的 id 集合）相对上一次应用发生变化时自增。
+   * 对方同意 / 拒绝后「已发出」里对应请求消失，调用方据此静默刷新通讯录。
+   */
+  listsRevision = 0;
 
   readonly #deps: ConnectFriendRequestsDeps;
   #loadSeq = 0;
   #markSeenOnLoad = false;
+  #refreshInflight: Promise<void> | null = null;
+  #lastListsSignature: string | null = null;
 
   constructor(deps?: ConnectFriendRequestsDeps) {
     this.#deps = deps ?? defaultConnectFriendRequestsDeps();
@@ -165,6 +201,8 @@ export class ConnectFriendRequestsState {
 
   #invalidateInflightLoad(): void {
     this.#loadSeq += 1;
+    // 在途的静默 refresh 已作废：后续 refresh 必须重新发请求（不复用旧 promise）。
+    this.#refreshInflight = null;
     if (this.status === 'loading') {
       this.status = 'ready';
       this.error = null;
@@ -202,8 +240,17 @@ export class ConnectFriendRequestsState {
 
   #applyList(result: ImFriendRequestListResult | null | undefined): void {
     const received = normalizeRequests(result?.received);
+    const sent = normalizeRequests(result?.sent);
+    const signature = `${received.map((item) => item.id).join(',')}|${sent
+      .map((item) => item.id)
+      .join(',')}`;
+    // 首次应用只记基线（初始加载不算「列表变化」），之后 id 集合变了才自增。
+    if (this.#lastListsSignature !== null && signature !== this.#lastListsSignature) {
+      this.listsRevision += 1;
+    }
+    this.#lastListsSignature = signature;
     this.received = received;
-    this.sent = normalizeRequests(result?.sent);
+    this.sent = sent;
     this.pendingCount =
       typeof result?.pendingCount === 'number' && Number.isFinite(result.pendingCount)
         ? result.pendingCount
@@ -279,9 +326,18 @@ export class ConnectFriendRequestsState {
     }
   }
 
-  /** 刷新：已就绪时静默重拉，保留旧列表与状态。 */
-  async refresh(): Promise<void> {
-    await this.load({ silent: this.status === 'ready' });
+  /**
+   * 刷新：已就绪时静默重拉，保留旧列表与状态。
+   * 同一时刻只保留一个在途刷新（AppSidebar / NarrowTabBar / ContactsSection 会在同一次
+   * 同步事件里同时触发），并发调用复用同一个 promise，不重复发 `listImFriendRequests`。
+   */
+  refresh(): Promise<void> {
+    if (this.#refreshInflight !== null) return this.#refreshInflight;
+    const task = this.load({ silent: this.status === 'ready' }).finally(() => {
+      if (this.#refreshInflight === task) this.#refreshInflight = null;
+    });
+    this.#refreshInflight = task;
+    return task;
   }
 
   /**
@@ -294,8 +350,11 @@ export class ConnectFriendRequestsState {
       return;
     }
     this.#markSeenOnLoad = false;
-    const next: Record<string, true> = {};
-    for (const request of this.received) next[request.id] = true;
+    // 与既有已看记录合并（列表瞬间为空不清空历史已看），新看过的排到末尾（最新）。
+    const next = mergeSeenRequestIds(
+      this.seen,
+      this.received.map((request) => request.id),
+    );
     this.seen = next;
     this.#writeSeen(next);
   }
@@ -343,7 +402,7 @@ export class ConnectFriendRequestsState {
       await this.refresh();
       return true;
     } catch (error) {
-      this.lastError = friendRequestErrorText(error, 'contacts.errFriendRequestFailed');
+      this.lastError = friendRequestErrorText(error, 'contacts.errFriendRequestFailed', 'accept');
       return false;
     } finally {
       this.#setPending(requestId, null);
@@ -365,12 +424,34 @@ export class ConnectFriendRequestsState {
       await this.refresh();
       return true;
     } catch (error) {
-      this.lastError = friendRequestErrorText(error, 'contacts.errFriendRequestFailed');
+      this.lastError = friendRequestErrorText(error, 'contacts.errFriendRequestFailed', 'reject');
       return false;
     } finally {
       this.#setPending(requestId, null);
     }
   }
+}
+
+/**
+ * Connect 同步成功后调用：刷新待处理好友请求，若收到的 / 已发出的请求列表发生变化
+ * （例如对方同意了我的请求 → 已发出条目消失，或我在其它终端同意了 → 收到条目消失），
+ * 已就绪的通讯录列表静默重拉一次，让新联系人立即出现，不用切走 tab 再切回。
+ * 联系人列表自身的请求序号 / 写操作失效机制仍照旧生效，不会用过期响应覆盖。
+ */
+export interface ContactsRefreshTarget {
+  readonly status: string;
+  load(options?: { silent?: boolean }): Promise<void>;
+}
+
+export async function refreshFriendRequestsAndContacts(
+  requests: ConnectFriendRequestsState,
+  contacts: ContactsRefreshTarget,
+): Promise<void> {
+  const before = requests.listsRevision;
+  await requests.refresh();
+  if (contacts.status !== 'ready') return;
+  if (requests.listsRevision === before) return;
+  await contacts.load({ silent: true });
 }
 
 /** 默认依赖：平台 preload 的 platform.chat + Connect 状态初始化（connectIm.init 幂等）。 */

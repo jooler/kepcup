@@ -57,7 +57,10 @@
     type BotNavDeps,
   } from './contacts-actions';
   import { connectContacts } from './connect-contacts.svelte';
-  import { connectFriendRequests } from './connect-friend-requests.svelte';
+  import {
+    connectFriendRequests,
+    refreshFriendRequestsAndContacts,
+  } from './connect-friend-requests.svelte';
   import ConnectFriendsSection from './ConnectFriendsSection.svelte';
   import { ConnectContactChatOpener, ConnectSelfChatOpener } from './connect-self-chat.svelte';
   import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
@@ -224,7 +227,7 @@
     if (connectIm.status !== 'ready') return;
     const revision = connectIm.syncRevision;
     void revision;
-    void untrack(() => connectFriendRequests.refresh());
+    void untrack(() => refreshFriendRequestsAndContacts(connectFriendRequests, connectContacts));
   });
   // 点击「通讯录」进入本页即视为看过待处理好友请求（角标隐藏）。
   onMount(() => {
@@ -1273,47 +1276,55 @@
       sendMessagePending={contactChatOpener.pending}
     />
   {:else if activeTab?.kind === 'people' && connectContacts.status !== 'ready'}
-    {#if connectContacts.status === 'loading' || connectContacts.status === 'idle'}
-      <div
-        class="flex h-24 items-center justify-center text-sm text-muted-foreground"
-        data-testid="contacts-people-loading"
-      >
-        {t('contacts.peopleLoading')}
-      </div>
-    {:else if connectContacts.status === 'unauthenticated'}
-      <div
-        class="flex h-24 flex-col items-center justify-center gap-2 px-4 text-center text-sm text-muted-foreground"
-        data-testid="contacts-people-unauthenticated"
-      >
-        <p>{t('contacts.peopleUnauthenticated')}</p>
-        <Button
-          variant="outline"
-          size="sm"
-          onclick={() => void connectContacts.load()}
-          data-testid="contacts-people-retry">{t('contacts.peopleRetry')}</Button
+    <!--
+      通讯录未就绪（加载中 / 未登录 / 失败）时仍渲染好友请求区：通讯录接口单独失败时
+      好友请求列表与搜索入口不跟着消失（搜索结果只能排除自己，已是联系人者由服务端
+      ALREADY_CONTACTS 兜底提示）。
+    -->
+    <div class="space-y-3">
+      <ConnectFriendsSection />
+      {#if connectContacts.status === 'loading' || connectContacts.status === 'idle'}
+        <div
+          class="flex h-24 items-center justify-center text-sm text-muted-foreground"
+          data-testid="contacts-people-loading"
         >
-      </div>
-    {:else if connectContacts.status === 'unavailable'}
-      <div
-        class="flex h-24 items-center justify-center px-4 text-center text-sm text-muted-foreground"
-        data-testid="contacts-people-unavailable"
-      >
-        {t('contacts.peopleUnavailable')}
-      </div>
-    {:else}
-      <div
-        class="flex h-24 flex-col items-center justify-center gap-2 px-4 text-center text-sm text-muted-foreground"
-        data-testid="contacts-people-error"
-      >
-        <p>{connectContacts.error ?? t('contacts.peopleLoadFailed')}</p>
-        <Button
-          variant="outline"
-          size="sm"
-          onclick={() => void connectContacts.load()}
-          data-testid="contacts-people-retry">{t('contacts.peopleRetry')}</Button
+          {t('contacts.peopleLoading')}
+        </div>
+      {:else if connectContacts.status === 'unauthenticated'}
+        <div
+          class="flex h-24 flex-col items-center justify-center gap-2 px-4 text-center text-sm text-muted-foreground"
+          data-testid="contacts-people-unauthenticated"
         >
-      </div>
-    {/if}
+          <p>{t('contacts.peopleUnauthenticated')}</p>
+          <Button
+            variant="outline"
+            size="sm"
+            onclick={() => void connectContacts.load()}
+            data-testid="contacts-people-retry">{t('contacts.peopleRetry')}</Button
+          >
+        </div>
+      {:else if connectContacts.status === 'unavailable'}
+        <div
+          class="flex h-24 items-center justify-center px-4 text-center text-sm text-muted-foreground"
+          data-testid="contacts-people-unavailable"
+        >
+          {t('contacts.peopleUnavailable')}
+        </div>
+      {:else}
+        <div
+          class="flex h-24 flex-col items-center justify-center gap-2 px-4 text-center text-sm text-muted-foreground"
+          data-testid="contacts-people-error"
+        >
+          <p>{connectContacts.error ?? t('contacts.peopleLoadFailed')}</p>
+          <Button
+            variant="outline"
+            size="sm"
+            onclick={() => void connectContacts.load()}
+            data-testid="contacts-people-retry">{t('contacts.peopleRetry')}</Button
+          >
+        </div>
+      {/if}
+    </div>
   {:else if activeTab?.kind === 'team'}
     <!-- 团队服务器端点 tab：每个端点一个 tab（web 团队端点 / 桌面融合切片）。 -->
     {#if activeTab.serverHash === 'local'}

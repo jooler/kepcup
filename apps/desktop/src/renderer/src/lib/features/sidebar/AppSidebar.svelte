@@ -260,6 +260,9 @@
   function selectSettingsSection(id: SettingsPageSection): void {
     shell.settingsAnchor = null;
     shell.settingsSection = id;
+    // 点左栏「通讯录」条目即视为看过待处理好友请求（角标隐藏）——已停留在通讯录
+    // 分区时收到新请求再点此条目也要隐藏，不能只靠 ContactsSection 首次挂载。
+    if (id === 'contacts') connectFriendRequests.markSeen();
   }
 
   /**

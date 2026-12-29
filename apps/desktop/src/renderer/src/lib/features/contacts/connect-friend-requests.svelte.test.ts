@@ -6,6 +6,7 @@ import {
   ConnectFriendRequestsState,
   FRIEND_REQUEST_SEEN_STORAGE_KEY,
   friendRequestErrorText,
+  refreshFriendRequestsAndContacts,
   type ConnectFriendRequestsDeps,
   type StorageLike,
 } from './connect-friend-requests.svelte';
@@ -241,7 +242,14 @@ describe('ConnectFriendRequestsState（好友请求 / 角标）', () => {
     );
     await blockedState.load();
     expect(await blockedState.acceptRequest('fr-1')).toBe(false);
-    expect(blockedState.lastError).toBe('存在拉黑关系，无法发送好友请求');
+    // 同意被拉黑拦截用「无法同意」文案，不再复用发送场景的「无法发送好友请求」。
+    expect(blockedState.lastError).toBe('存在拉黑关系，无法同意好友请求');
+    expect(
+      friendRequestErrorText(
+        new Error(JSON.stringify({ code: 'CONTACT_BLOCKED' })),
+        'contacts.errFriendRequestFailed',
+      ),
+    ).toBe('存在拉黑关系，无法发送好友请求');
 
     const handled = new ConnectFriendRequestsState(
       makeDeps(
@@ -377,5 +385,159 @@ describe('ConnectFriendRequestsState（好友请求 / 角标）', () => {
     expect(api.createImFriendRequest).toHaveBeenCalledTimes(1);
     pending.resolve(request({ id: 'fr-x', requester: ME, addressee: PEER }));
     expect((await first)?.id).toBe('fr-x');
+  });
+
+  it('已看集合：与历史合并、新看过的排尾、列表为空不清空、超过 200 条保留最新一批', async () => {
+    const storage = memoryStorage();
+    const oldRequest = request({ id: 'fr-old' });
+    const api = makeApi({
+      listImFriendRequests: vi.fn(async () => ({
+        received: [oldRequest],
+        sent: [],
+        pendingCount: 1,
+      })),
+    });
+    const state = new ConnectFriendRequestsState(makeDeps(api, undefined, storage));
+    await state.load();
+    state.markSeen();
+    expect(Object.keys(state.seen)).toEqual(['fr-old']);
+
+    // 列表瞬间为空：markSeen 不清空历史已看记录。
+    state.received = [];
+    state.markSeen();
+    expect(Object.keys(state.seen)).toEqual(['fr-old']);
+    expect(JSON.parse(storage.getItem(FRIEND_REQUEST_SEEN_STORAGE_KEY) ?? '[]')).toEqual([
+      'fr-old',
+    ]);
+
+    // 新看过的请求与既有记录合并；旧记录保留（本次最后处理的排最尾）。
+    state.received = [request({ id: 'fr-b' }), oldRequest];
+    state.markSeen();
+    expect(Object.keys(state.seen).sort()).toEqual(['fr-b', 'fr-old']);
+    expect(Object.keys(state.seen).at(-1)).toBe('fr-old');
+    expect(
+      (JSON.parse(storage.getItem(FRIEND_REQUEST_SEEN_STORAGE_KEY) ?? '[]') as string[]).sort(),
+    ).toEqual(['fr-b', 'fr-old']);
+
+    // 超过 200 条：丢弃最旧、保留最新（最后一条在持久化里）。
+    state.received = Array.from({ length: 205 }, (_, index) => request({ id: `fr-${index}` }));
+    state.markSeen();
+    const persisted = JSON.parse(
+      storage.getItem(FRIEND_REQUEST_SEEN_STORAGE_KEY) ?? '[]',
+    ) as string[];
+    expect(persisted).toHaveLength(200);
+    expect(persisted).toContain('fr-204');
+    expect(persisted[persisted.length - 1]).toBe('fr-204');
+    expect(persisted).not.toContain('fr-4');
+    expect(Object.keys(state.seen)).toHaveLength(200);
+  });
+
+  it('localStorage 损坏 / 不可用回退为空集合；写入失败不抛错、不影响本次会话角标', async () => {
+    const api = makeApi({
+      listImFriendRequests: vi.fn(async () => ({
+        received: [request()],
+        sent: [],
+        pendingCount: 1,
+      })),
+    });
+    const corrupt = memoryStorage({ [FRIEND_REQUEST_SEEN_STORAGE_KEY]: '{not-json' });
+    const state = new ConnectFriendRequestsState(makeDeps(api, undefined, corrupt));
+    expect(state.seen).toEqual({});
+    await state.load();
+    expect(state.unseenCount).toBe(1);
+    state.markSeen();
+    expect(state.unseenCount).toBe(0);
+
+    // 合法 JSON 但不是数组（对象）同样回退为空集合。
+    const notArray = memoryStorage({ [FRIEND_REQUEST_SEEN_STORAGE_KEY]: '{"fr-1":true}' });
+    expect(new ConnectFriendRequestsState(makeDeps(api, undefined, notArray)).seen).toEqual({});
+
+    const throwingRead: StorageLike = {
+      getItem: () => {
+        throw new Error('denied');
+      },
+      setItem: () => {
+        throw new Error('quota');
+      },
+    };
+    const throwing = new ConnectFriendRequestsState(makeDeps(api, undefined, throwingRead));
+    expect(throwing.seen).toEqual({});
+    await throwing.load();
+    expect(() => throwing.markSeen()).not.toThrow();
+    expect(throwing.unseenCount).toBe(0);
+  });
+
+  it('并发 refresh 合并为一次请求；写操作使在途 refresh 作废后重新拉取', async () => {
+    const first = deferred<ImFriendRequestListResult>();
+    const second = deferred<ImFriendRequestListResult>();
+    const third = deferred<ImFriendRequestListResult>();
+    const fourth = deferred<ImFriendRequestListResult>();
+    const list = vi
+      .fn<() => Promise<ImFriendRequestListResult>>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(third.promise)
+      .mockReturnValueOnce(fourth.promise);
+    const api = makeApi({ listImFriendRequests: list });
+    const state = new ConnectFriendRequestsState(makeDeps(api));
+    const initial = state.load();
+    first.resolve({ received: [], sent: [], pendingCount: 0 });
+    await initial;
+    expect(list).toHaveBeenCalledTimes(1);
+
+    // 三处（AppSidebar / NarrowTabBar / ContactsSection）同时触发 refresh：只发一次请求。
+    const r1 = state.refresh();
+    const r2 = state.refresh();
+    const r3 = state.refresh();
+    await flush();
+    expect(list).toHaveBeenCalledTimes(2);
+    second.resolve({ received: [], sent: [], pendingCount: 0 });
+    await Promise.all([r1, r2, r3]);
+    expect(state.status).toBe('ready');
+
+    // 写操作（同意）使在途 refresh 作废：随后 refresh 必须重新发请求，不复用旧 promise。
+    const staleRefresh = state.refresh();
+    await flush();
+    expect(list).toHaveBeenCalledTimes(3);
+    const accepted = state.acceptRequest('fr-1');
+    await flush();
+    expect(list).toHaveBeenCalledTimes(4);
+    fourth.resolve({ received: [], sent: [], pendingCount: 0 });
+    expect(await accepted).toBe(true);
+    third.resolve({ received: [request({ id: 'stale' })], sent: [], pendingCount: 1 });
+    await staleRefresh;
+    await flush();
+    // 过期的在途响应被丢弃，不覆盖同意后的新列表。
+    expect(state.received).toEqual([]);
+  });
+
+  it('同步刷新后列表变化才静默刷新通讯录（对方同意 / 拒绝后新联系人立即出现）', async () => {
+    let sentItems: ImFriendRequest[] = [request({ id: 'fr-sent', requester: ME, addressee: PEER })];
+    const api = makeApi({
+      listImFriendRequests: vi.fn(async () => ({
+        received: [],
+        sent: sentItems,
+        pendingCount: 0,
+      })),
+    });
+    const state = new ConnectFriendRequestsState(makeDeps(api));
+    await state.load();
+    const contacts = { status: 'ready', load: vi.fn(async () => {}) };
+
+    // 列表无变化：不额外拉通讯录。
+    await refreshFriendRequestsAndContacts(state, contacts);
+    expect(contacts.load).not.toHaveBeenCalled();
+
+    // 对方同意 → 已发出条目消失：通讯录已就绪时静默重拉一次。
+    sentItems = [];
+    await refreshFriendRequestsAndContacts(state, contacts);
+    expect(contacts.load).toHaveBeenCalledTimes(1);
+    expect(contacts.load).toHaveBeenCalledWith({ silent: true });
+
+    // 通讯录未就绪（加载 / 失败）：不在此处调用 load，交给通讯录自身状态机。
+    const loadingContacts = { status: 'loading', load: vi.fn(async () => {}) };
+    sentItems = [request({ id: 'fr-sent-2', requester: ME, addressee: PEER })];
+    await refreshFriendRequestsAndContacts(state, loadingContacts);
+    expect(loadingContacts.load).not.toHaveBeenCalled();
   });
 });
