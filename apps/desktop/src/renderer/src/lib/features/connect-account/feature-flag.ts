@@ -1,19 +1,10 @@
 /**
- * KepCup Connect 入口开关（用户决定：阶段 2 本地开发测试通过、部署生产后再开启）。
+ * KepCup Connect 入口开关：开发环境显示，生产环境隐藏。
  *
- * 生产默认关闭（`ENABLE_KEPCUP_CONNECT_ENTRY = false`），设置 → 个人资料与左栏
- * 聊天入口都不显示。本地联调可在渲染层 localStorage 写 `kepcup.connectEntry = "1"`
- * 临时打开（仅界面入口，无其它权限含义）。
+ * 直接跟随 Vite 的 `import.meta.env.DEV`：本地 `dev` 运行时为 true，打包构建
+ * （`electron-vite build` / `vite build`）为 false。生产构建不能通过 localStorage
+ * 等方式打开。仅控制界面入口，无其它权限含义。
  */
-export const ENABLE_KEPCUP_CONNECT_ENTRY = false;
-
-const DEV_OVERRIDE_KEY = 'kepcup.connectEntry';
-
 export function connectEntryVisible(): boolean {
-  if (ENABLE_KEPCUP_CONNECT_ENTRY) return true;
-  try {
-    return globalThis.localStorage?.getItem(DEV_OVERRIDE_KEY) === '1';
-  } catch {
-    return false;
-  }
+  return import.meta.env.DEV;
 }

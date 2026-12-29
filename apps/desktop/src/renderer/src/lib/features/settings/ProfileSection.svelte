@@ -28,10 +28,7 @@
   import AvatarCropper from '$lib/avatars/AvatarCropper.svelte';
   import ConnectAccountPanel from '$lib/features/settings/ConnectAccountPanel.svelte';
   import { getConnectAccountApi } from '$lib/features/connect-account/platform-connect-account';
-  import {
-    connectEntryVisible,
-    ENABLE_KEPCUP_CONNECT_ENTRY,
-  } from '$lib/features/connect-account/feature-flag';
+  import { connectEntryVisible } from '$lib/features/connect-account/feature-flag';
   import { ENDPOINT_KIND } from '$lib/features/web-shell/endpoint';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
@@ -45,12 +42,6 @@
     DialogHeader,
     DialogTitle,
   } from '$lib/components/ui/dialog';
-
-  /**
-   * KepCup Connect 入口临时开关（见 feature-flag.ts）：阶段 2 本地开发测试通过、部署生产后
-   * 再改为 true 开启；默认隐藏设置 → 个人资料条目，本地联调可由 localStorage 临时打开。
-   */
-  void ENABLE_KEPCUP_CONNECT_ENTRY;
 
   const CATEGORY_ORDER: ProfileCategory[] = [
     'basic',
@@ -148,7 +139,7 @@
         count: profileStore.items.filter((item) => item.category === category).length,
       });
     }
-    // KepCup Connect 登录只在桌面端点（preload 提供 platform.connectAccount）可见。
+    // KepCup Connect 登录只在桌面端点（preload 提供 platform.connectAccount）且开发环境可见。
     if (connectEntryVisible() && ENDPOINT_KIND === 'desktop' && getConnectAccountApi() !== null) {
       entries.push({ view: 'connect', label: t('settings.profileMenuConnect'), count: null });
     }

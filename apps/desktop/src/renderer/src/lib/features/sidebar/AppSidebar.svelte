@@ -185,7 +185,7 @@
   /** 高亮的对话行：只在对话视图里有（`mainView === 'chats' && id === currentId`，组群输入时无）。 */
   const activeConversationId = $derived(shell.workbenchShown ? null : chat.activeId);
   const workbenchActive = $derived(shell.workbenchShown);
-  /** 阶段 2 步骤 7：KepCup Connect 聊天入口（默认受 feature flag 隐藏，仅桌面端点）。 */
+  /** 阶段 2 步骤 7：KepCup Connect 聊天入口（开发环境显示、生产环境隐藏，仅桌面端点）。 */
   const connectImVisible = $derived(ENDPOINT_KIND === 'desktop' && connectEntryVisible());
   /** 设置 → 通用「显示工作台」；未加载快照前按默认关闭，避免闪一下。 */
   const workbenchNavVisible = $derived(settingsStore.settings?.workbenchEnabled === true);
