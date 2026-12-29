@@ -1,12 +1,13 @@
 /**
  * 实研派投稿 CLI（标准 Agent Skill 随附的单文件 Node CLI）。
  *
- * 五个能力与 KepCup 插件版一致：
+ * 能力：
  * - login / logout / status(whoami)：手机号 + 短信验证码登录，凭证只由 CLI 保存在本机；
  * - context：登录状态、投稿参数说明与两个站点的可用标签；
  * - tags：拉取首页 / 市集可用标签；
  * - submit：完整投稿（图文 / 视频、首页 / 市集、Markdown / HTML 正文、封面与图片上传、
- *   视频、市集需求）；**必须带 --confirm**，否则本地直接拒绝、不发任何请求。
+ *   视频、市集需求）；**必须带 --confirm**，否则本地直接拒绝、不发任何请求；
+ * - submissions：只读查询「我的投稿」的审核状态、驳回原因与是否可重投（可按 --post-id 定位）。
  *
  * 凭证只从 `~/.config/shiyanpai-post/credentials.json`（0600）读取，不接受命令行参数 /
  * 环境变量里的 token；任何输出与错误信息都会对已知 token 与类 JWT 字符串做脱敏。
@@ -26,14 +27,18 @@ import {
   POST_VIDEO,
   SITE_HOME,
   SITE_MARKET,
+  SUBMISSIONS_DEFAULT_PAGE_SIZE,
+  SUBMISSIONS_MAX_PAGE_SIZE,
   SUMMARY_MAX,
   TITLE_MAX,
   ToolError,
   VIDEO_MAX_BYTES,
   jwtExpiryMs,
+  mapSubmissionList,
   maskMobile,
   normalizeMobile,
   normalizeSite,
+  normalizeSubmissionQuery,
   normalizeVerificationCode,
   parseTagTokens,
   redactSecrets,
@@ -179,7 +184,17 @@ const HELP_TEXT = `实研派投稿 CLI ${CLI_VERSION}（标准 Agent Skill 随�
   logout                            删除本机保存的凭据
   context                           查看登录状态、投稿参数说明与首页 / 市集可用标签
   tags [--site 首页|市集]            拉取可用投稿标签（不传 --site 返回两组）
+  submissions [选项]                查看我的投稿审核状态、驳回原因与能否重投（只读）
   submit <选项> --confirm           提交投稿；必须带 --confirm，否则拒绝且不发任何请求
+
+submissions 选项（默认输出文本，加 --json 输出 JSON）：
+  --status <reviewing|published|failed>  按审核状态筛选（不传或 all 为全部）
+  --type <图文|视频>                按帖子类型筛选
+  --site <首页|市集>                按发布站点筛选
+  --post-id <正整数>                按帖子 ID 本地跨页查找（每页 50 条，忽略 --page / --page-size）
+  --page <正整数>                   页码，默认 1
+  --page-size <1-${SUBMISSIONS_MAX_PAGE_SIZE}>               每页条数，默认 ${SUBMISSIONS_DEFAULT_PAGE_SIZE}
+  --json                            输出 JSON（供程序解析）
 
 submit 选项：
   --post-type <图文|视频>            默认 图文
@@ -210,6 +225,8 @@ submit 选项：
   node scripts/${CLI_NAME}.mjs login --verify 123456
   node scripts/${CLI_NAME}.mjs submit --confirm --title "标题" --summary "简介" \\
     --content-file ./post.md --cover ./cover.png --tags 多组学,基因编辑 --site 首页
+  node scripts/${CLI_NAME}.mjs submissions --post-id 4321
+  node scripts/${CLI_NAME}.mjs submissions --status failed --json
 `;
 
 function errorText(error) {
@@ -889,8 +906,151 @@ async function submitCommand(ctx, argv) {
     account: { mobile: credentials.mobileMasked },
     message:
       '已提交投稿，平台会先做敏感词与人工审核；审核通过前不会在 App 展示。' +
-      '投稿接口的响应没有可靠的帖子 ID，审核状态请到实研派 App「我的发布」查看。',
+      (result.postId === null
+        ? '可用 submissions 命令查询审核状态。'
+        : `可用 submissions --post-id ${result.postId} 查询审核状态。`),
   });
+  return 0;
+}
+
+/** 审核状态展示标签：statusText 优先，否则按派生状态翻译。 */
+function submissionStatusLabel(row) {
+  if (row.statusText !== '') return row.statusText;
+  if (row.status === 'published') return '已发布';
+  if (row.status === 'reviewing') return '审核中';
+  if (row.status === 'failed') return '发布失败';
+  return '未知';
+}
+
+/** 单条投稿的文本版（留给默认输出，不用于 --json）。 */
+function formatSubmissionRow(row, index) {
+  const lines = [];
+  const prefix = index === undefined ? '- ' : `${index}. `;
+  lines.push(
+    `${prefix}[${submissionStatusLabel(row)}] #${row.id === null ? '?' : row.id} ${row.title || '（无标题）'}`,
+  );
+  const meta = [row.postType, row.site, `status=${row.status}`].filter(Boolean);
+  lines.push(`   类型 / 站点：${meta.join(' / ')}`);
+  const times = [];
+  if (row.gmtCreated !== '') times.push(`提交 ${row.gmtCreated}`);
+  if (row.publishTime !== '') times.push(`发布 ${row.publishTime}`);
+  lines.push(`   时间：${times.length > 0 ? times.join(' ｜ ') : '（无）'}`);
+  lines.push(`   驳回原因：${row.rejectReason === null ? '无' : row.rejectReason}`);
+  lines.push(`   可修改后重新提交：${row.rePublishable ? '是' : '否'}`);
+  if (row.summary !== '') lines.push(`   简介：${row.summary}`);
+  return lines.join('\n');
+}
+
+/** `--post-id` 本地跨页查找（接口没有 id 过滤参数，只能向后翻页）。 */
+async function findSubmission(ctx, postId, query) {
+  const pageSize = SUBMISSIONS_MAX_PAGE_SIZE;
+  const maxPages = 20;
+  let scanned = 0;
+  let total = 0;
+  for (let pageNum = 1; pageNum <= maxPages; pageNum += 1) {
+    const data = await ctx.api.myPosts({ ...query, pageNum, pageSize });
+    const mapped = mapSubmissionList(data);
+    if (mapped.total > total) total = mapped.total;
+    if (mapped.items.length === 0) break;
+    scanned += mapped.items.length;
+    const hit = mapped.items.find((item) => item.id === postId);
+    if (hit !== undefined) {
+      return { found: true, postId, item: hit, scanned, truncated: false };
+    }
+    if (total > 0 && scanned >= total) break;
+  }
+  const truncated = scanned < total;
+  const suffix = `${total > 0 ? `，共 ${total} 条` : ''}${truncated ? '；已截断，仅扫描最近 1000 条' : ''}`;
+  return {
+    found: false,
+    postId,
+    scanned,
+    total,
+    truncated,
+    message: `未找到 ID 为 ${postId} 的投稿（已检查最近 ${scanned} 条${suffix}）。`,
+  };
+}
+
+/** 解析可选的 --page / --page-size：非法值返回 undefined（post-id 存在时忽略非法分页参数）。 */
+function optionalPositiveIntFlag(raw, max) {
+  if (typeof raw !== 'string') return undefined;
+  const value = raw.trim();
+  if (!/^\d+$/.test(value)) return undefined;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return undefined;
+  if (max !== undefined && parsed > max) return undefined;
+  return value;
+}
+
+async function submissionsCommand(ctx, argv) {
+  const flags = parseFlags(argv, {
+    booleans: ['json'],
+    values: ['status', 'type', 'site', 'post-id', 'page', 'page-size'],
+  });
+  const rawPostId = flags.get('post-id');
+  let postId = null;
+  if (rawPostId !== undefined) {
+    const value = typeof rawPostId === 'string' ? rawPostId.trim() : '';
+    if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) <= 0) {
+      throw new ToolError('INVALID_ARGS', `--post-id 必须是正整数，收到：${rawPostId}`);
+    }
+    postId = Number(value);
+  }
+  const page = flags.get('page');
+  const pageSize = flags.get('page-size');
+  const query = normalizeSubmissionQuery({
+    status: flags.get('status'),
+    post_type: flags.get('type'),
+    site: flags.get('site'),
+    page: postId !== null ? optionalPositiveIntFlag(page) : page,
+    page_size:
+      postId !== null ? optionalPositiveIntFlag(pageSize, SUBMISSIONS_MAX_PAGE_SIZE) : pageSize,
+  });
+  const wantJson = flags.get('json') === true;
+
+  await requireLiveCredentials(ctx);
+
+  if (postId !== null) {
+    const result = await callAuthed(ctx, () => findSubmission(ctx, postId, query));
+    if (wantJson) {
+      writeJson(ctx, { ok: true, ...result });
+    } else if (result.found) {
+      writeText(
+        ctx,
+        `已找到投稿（共检查 ${result.scanned} 条）：\n${formatSubmissionRow(result.item)}`,
+      );
+    } else {
+      writeText(ctx, result.message);
+    }
+    return 0;
+  }
+
+  const data = await callAuthed(ctx, () => ctx.api.myPosts(query));
+  const mapped = mapSubmissionList(data);
+  const pageCount = Math.ceil(mapped.total / query.pageSize);
+  const hasMore = query.pageNum * query.pageSize < mapped.total;
+  if (wantJson) {
+    writeJson(ctx, {
+      ok: true,
+      page: query.pageNum,
+      pageSize: query.pageSize,
+      total: mapped.total,
+      hasMore,
+      items: mapped.items,
+    });
+    return 0;
+  }
+  if (mapped.items.length === 0) {
+    writeText(ctx, `没有符合条件的投稿（当前筛选下共 ${mapped.total} 条）。`);
+    return 0;
+  }
+  const header =
+    `我的投稿：第 ${query.pageNum} 页（每页 ${query.pageSize} 条，共 ${mapped.total} 条` +
+    `${pageCount > 0 ? `，${pageCount} 页` : ''}${hasMore ? '，还有下一页' : ''}）：`;
+  writeText(
+    ctx,
+    `${header}\n${mapped.items.map((item, index) => formatSubmissionRow(item, index + 1)).join('\n')}`,
+  );
   return 0;
 }
 
@@ -920,12 +1080,14 @@ async function run(argv, ctx) {
       return contextCommand(ctx, rest);
     case 'tags':
       return tagsCommand(ctx, rest);
+    case 'submissions':
+      return submissionsCommand(ctx, rest);
     case 'submit':
       return submitCommand(ctx, rest);
     default:
       throw new ToolError(
         'UNKNOWN_COMMAND',
-        `未知命令：${command}。可用命令：login、logout、status、whoami、context、tags、submit。运行 --help 查看用法。`,
+        `未知命令：${command}。可用命令：login、logout、status、whoami、context、tags、submissions、submit。运行 --help 查看用法。`,
       );
   }
 }

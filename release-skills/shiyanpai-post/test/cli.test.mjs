@@ -14,6 +14,9 @@ const skillDir = path.resolve(here, '..');
 const cliPath = path.join(skillDir, 'scripts', 'shiyanpai-post.mjs');
 const pkg = JSON.parse(await readFile(path.join(skillDir, 'package.json'), 'utf8'));
 const { main } = await import(pathToFileURL(cliPath).href);
+const { mapSubmissionRow, normalizeSubmissionQuery } = await import(
+  pathToFileURL(path.join(skillDir, 'src', 'lib.mjs')).href
+);
 
 const MOBILE = '13800000000';
 const CODE = '246810';
@@ -60,6 +63,69 @@ async function startMock() {
     smsRequests: [],
     loginRequests: [],
     submitted: [],
+    myPostQueries: [],
+    myPosts: [
+      {
+        id: 9003,
+        title: '被驳回的抗体帖',
+        summary: '简介 C',
+        postType: 1,
+        publishSite: 2,
+        statusText: '发布失败',
+        auditResult: 3,
+        rejectReason: '内容包含未授权联系方式',
+        rePublishable: true,
+        tagNames: ['科研转化'],
+        coverImg: 'https://cdn.example/c.png',
+        videoUrl: '',
+        gmtCreated: '2026-12-28 10:00:00',
+        publishTime: '',
+        readCount: 0,
+        likeCount: 0,
+        commentCount: 0,
+        collectCount: 0,
+      },
+      {
+        id: 9002,
+        title: '已发布的视频',
+        summary: '简介 B',
+        postType: 2,
+        publishSite: 1,
+        statusText: '已发布',
+        auditResult: 2,
+        rejectReason: '',
+        rePublishable: false,
+        tagNames: '多组学,转录调控',
+        coverImg: 'https://cdn.example/v.png',
+        videoUrl: 'https://cdn.example/v.mp4',
+        gmtCreated: '2026-12-27 09:00:00',
+        publishTime: '2026-12-27 10:30:00',
+        readCount: 12,
+        likeCount: 3,
+        commentCount: 1,
+        collectCount: 2,
+      },
+      {
+        id: 9001,
+        title: '审核中的图文',
+        summary: '简介 A',
+        postType: 1,
+        publishSite: 1,
+        statusText: '审核中',
+        auditResult: 1,
+        rejectReason: '',
+        rePublishable: false,
+        tagNames: ['多组学'],
+        coverImg: 'https://cdn.example/a.png',
+        videoUrl: '',
+        gmtCreated: '2026-12-26 08:00:00',
+        publishTime: '',
+        readCount: 0,
+        likeCount: 0,
+        commentCount: 0,
+        collectCount: 0,
+      },
+    ],
     ossUploads: [],
     requests: [],
     authHeaders: [],
@@ -158,6 +224,45 @@ async function startMock() {
             host: `${state.baseUrl}/oss`,
             cdnDomain: `${state.baseUrl}/cdn`,
           },
+        });
+      }
+      if (pathname === '/wechat/post/mine') {
+        if (!requireAuth()) return;
+        const query = {
+          pageNum: url.searchParams.get('pageNum'),
+          pageSize: url.searchParams.get('pageSize'),
+          postType: url.searchParams.get('postType'),
+          publishSite: url.searchParams.get('publishSite'),
+          auditResult: url.searchParams.get('auditResult'),
+        };
+        state.myPostQueries.push(query);
+        const pageNum = Number(query.pageNum ?? 1);
+        const pageSize = Number(query.pageSize ?? 10);
+        const rows = state.myPosts
+          .filter((row) => {
+            if (query.postType !== null && Number(row.postType) !== Number(query.postType)) {
+              return false;
+            }
+            if (
+              query.publishSite !== null &&
+              Number(row.publishSite) !== Number(query.publishSite)
+            ) {
+              return false;
+            }
+            if (
+              query.auditResult !== null &&
+              Number(row.auditResult) !== Number(query.auditResult)
+            ) {
+              return false;
+            }
+            return true;
+          })
+          .toSorted((a, b) => b.id - a.id);
+        const start = (pageNum - 1) * pageSize;
+        return sendJson({
+          code: 0,
+          msg: 'OK',
+          data: { total: rows.length, list: rows.slice(start, start + pageSize) },
         });
       }
       if (pathname === '/wechat/post/submit') {
@@ -1085,4 +1190,324 @@ test('submit 未登录：先报 AUTH_MISSING，不读取正文文件', async (t)
   assert.match(result.stderr, /AUTH_MISSING/);
   assert.doesNotMatch(result.stderr, /FILE_READ/);
   assert.equal(mock.state.requests.length, 0);
+});
+
+test('submissions：未登录、非法参数与 401', async (t) => {
+  const { mock, credentialsPath, run, login } = await setup(t);
+
+  const before = await run(['submissions']);
+  assert.equal(before.code, 1);
+  assert.match(before.stderr, /AUTH_MISSING/);
+  assert.equal(mock.state.requests.length, 0);
+
+  await login();
+  for (const argv of [
+    ['submissions', '--status', 'bogus'],
+    ['submissions', '--type', '音频'],
+    ['submissions', '--site', '论坛'],
+    ['submissions', '--page', '0'],
+    ['submissions', '--page', '9007199254740993'],
+    ['submissions', '--page-size', '51'],
+    ['submissions', '--post-id', 'abc'],
+    ['submissions', '--post-id', '9007199254740993'],
+    ['submissions', '--nope', 'x'],
+  ]) {
+    const result = await run(argv);
+    assert.equal(result.code, 1, argv.join(' '));
+    assert.match(result.stderr, /INVALID_ARGS/, argv.join(' '));
+  }
+  assert.equal(mock.state.myPostQueries.length, 0);
+
+  mock.state.authReject = true;
+  const rejected = await run(['submissions']);
+  assert.equal(rejected.code, 1);
+  assert.match(rejected.stderr, /AUTH/);
+  assert.equal(existsSync(credentialsPath), false);
+});
+
+test('submissions：默认文本输出、状态 / 类型 / 站点筛选与分页参数', async (t) => {
+  const { mock, run, login } = await setup(t);
+  await login();
+
+  const text = await run(['submissions']);
+  assert.equal(text.code, 0, text.stderr);
+  assert.equal(parseJson(text.stdout), null);
+  assert.match(text.stdout, /我的投稿：第 1 页/);
+  assert.match(text.stdout, /\[审核中\] #9001 审核中的图文/);
+  assert.match(text.stdout, /\[已发布\] #9002 已发布的视频/);
+  assert.match(text.stdout, /\[发布失败\] #9003 被驳回的抗体帖/);
+  assert.match(text.stdout, /驳回原因：内容包含未授权联系方式/);
+  assert.match(text.stdout, /可修改后重新提交：是/);
+  assert.match(text.stdout, /提交 2026-12-28 10:00:00/);
+  assert.deepEqual(mock.state.myPostQueries.at(-1), {
+    pageNum: '1',
+    pageSize: '10',
+    postType: null,
+    publishSite: null,
+    auditResult: null,
+  });
+
+  const failed = await run(['submissions', '--status', 'failed', '--json']);
+  assert.equal(failed.code, 0, failed.stderr);
+  assert.equal(failed.json.ok, true);
+  assert.equal(failed.json.total, 1);
+  assert.equal(failed.json.items.length, 1);
+  assert.deepEqual(failed.json.items[0], {
+    id: 9003,
+    title: '被驳回的抗体帖',
+    summary: '简介 C',
+    postType: '图文',
+    site: '市集',
+    status: 'failed',
+    statusText: '发布失败',
+    auditResult: 3,
+    rejectReason: '内容包含未授权联系方式',
+    rePublishable: true,
+    tagNames: ['科研转化'],
+    coverImg: 'https://cdn.example/c.png',
+    videoUrl: '',
+    gmtCreated: '2026-12-28 10:00:00',
+    publishTime: '',
+    readCount: 0,
+    likeCount: 0,
+    commentCount: 0,
+    collectCount: 0,
+  });
+  assert.equal(mock.state.myPostQueries.at(-1).auditResult, '3');
+
+  const video = await run(['submissions', '--type', '视频', '--site', '首页', '--json']);
+  assert.equal(video.code, 0, video.stderr);
+  assert.equal(video.json.items.length, 1);
+  assert.equal(video.json.items[0].id, 9002);
+  assert.deepEqual(video.json.items[0].tagNames, ['多组学', '转录调控']);
+  assert.equal(video.json.items[0].rejectReason, null);
+  assert.equal(video.json.items[0].status, 'published');
+  assert.equal(mock.state.myPostQueries.at(-1).postType, '2');
+  assert.equal(mock.state.myPostQueries.at(-1).publishSite, '1');
+
+  const all = await run(['submissions', '--status', 'all', '--json']);
+  assert.equal(all.code, 0, all.stderr);
+  assert.equal(all.json.total, 3);
+  assert.equal(mock.state.myPostQueries.at(-1).auditResult, null);
+
+  const page2 = await run(['submissions', '--page', '2', '--page-size', '1', '--json']);
+  assert.equal(page2.code, 0, page2.stderr);
+  assert.equal(page2.json.page, 2);
+  assert.equal(page2.json.pageSize, 1);
+  assert.equal(page2.json.total, 3);
+  assert.equal(page2.json.hasMore, true);
+  assert.equal(page2.json.items[0].id, 9002);
+
+  const last = await run(['submissions', '--page', '3', '--page-size', '1', '--json']);
+  assert.equal(last.json.hasMore, false);
+  assert.equal(last.json.items[0].id, 9001);
+
+  const empty = await run(['submissions', '--page', '9', '--page-size', '1']);
+  assert.equal(empty.code, 0, empty.stderr);
+  assert.match(empty.stdout, /没有符合条件的投稿/);
+});
+
+test('submissions：statusText 缺失时回退 auditResult，空 rejectReason 归一 null', async (t) => {
+  const { mock, run, login } = await setup(t);
+  await login();
+  mock.state.myPosts = [
+    {
+      id: 101,
+      title: 'A',
+      postType: 1,
+      publishSite: 1,
+      statusText: '',
+      auditResult: 3,
+      rejectReason: '',
+      rePublishable: 1,
+      tagNames: [],
+    },
+    {
+      id: 102,
+      title: 'B',
+      postType: 2,
+      publishSite: 2,
+      statusText: '',
+      auditResult: 2,
+      rejectReason: null,
+      rePublishable: false,
+      tagNames: null,
+    },
+    {
+      id: 103,
+      title: 'C',
+      postType: 1,
+      publishSite: 1,
+      statusText: '',
+      auditResult: 1,
+      rejectReason: '  ',
+      rePublishable: true,
+      tagNames: [],
+    },
+    {
+      id: 104,
+      title: 'D',
+      postType: 1,
+      publishSite: 1,
+      statusText: '未知态',
+      auditResult: 9,
+      rejectReason: '',
+      rePublishable: false,
+      tagNames: [],
+    },
+    {
+      id: 105,
+      title: 'E',
+      postType: 1,
+      publishSite: 1,
+      statusText: '审核通过',
+      auditResult: 1,
+      rejectReason: '',
+      rePublishable: false,
+      tagNames: [],
+    },
+    {
+      id: 106,
+      title: 'F',
+      postType: 1,
+      publishSite: 1,
+      statusText: '审核拒绝',
+      auditResult: 1,
+      rejectReason: '未通过',
+      rePublishable: true,
+      tagNames: [],
+    },
+  ];
+  const result = await run(['submissions', '--json']);
+  assert.equal(result.code, 0, result.stderr);
+  const byId = new Map(result.json.items.map((item) => [item.id, item]));
+  assert.equal(byId.get(105).status, 'published');
+  assert.equal(byId.get(106).status, 'failed');
+  assert.equal(byId.get(101).status, 'failed');
+  assert.equal(byId.get(101).rejectReason, null);
+  assert.equal(byId.get(101).rePublishable, true);
+  assert.equal(byId.get(102).status, 'published');
+  assert.equal(byId.get(102).postType, '视频');
+  assert.equal(byId.get(102).site, '市集');
+  assert.deepEqual(byId.get(102).tagNames, []);
+  assert.equal(byId.get(103).status, 'reviewing');
+  assert.equal(byId.get(103).rejectReason, null);
+  assert.equal(byId.get(104).status, 'unknown');
+  assert.equal(byId.get(104).auditResult, null);
+});
+
+test('submissions --post-id：本地跨页匹配、命中返回该条、未找到明确说明', async (t) => {
+  const { mock, run, login } = await setup(t);
+  await login();
+  mock.state.myPosts = Array.from({ length: 120 }, (_, index) => {
+    const id = 2000 - index;
+    return {
+      id,
+      title: `投稿 ${id}`,
+      summary: '',
+      postType: id % 2 === 0 ? 2 : 1,
+      publishSite: id % 3 === 0 ? 2 : 1,
+      statusText: '审核中',
+      auditResult: 1,
+      rejectReason: '',
+      rePublishable: false,
+      tagNames: [],
+      gmtCreated: `2026-12-${String((index % 28) + 1).padStart(2, '0')} 00:00:00`,
+      publishTime: '',
+    };
+  });
+  mock.state.myPosts.at(-1).statusText = '发布失败';
+  mock.state.myPosts.at(-1).auditResult = 3;
+  mock.state.myPosts.at(-1).rejectReason = '截图不清晰';
+
+  const target = 2000 - 70;
+  const found = await run(['submissions', '--post-id', String(target), '--status', 'reviewing']);
+  assert.equal(found.code, 0, found.stderr);
+  assert.match(found.stdout, new RegExp(`已找到投稿.*\\n- \\[审核中\\] #${target} 投稿 ${target}`));
+  assert.equal(mock.state.myPostQueries.length, 2);
+  assert.deepEqual(
+    mock.state.myPostQueries.map((query) => [query.pageNum, query.pageSize, query.auditResult]),
+    [
+      ['1', '50', '1'],
+      ['2', '50', '1'],
+    ],
+  );
+
+  const hitJson = await run(['submissions', '--post-id', String(target), '--json']);
+  assert.equal(hitJson.code, 0, hitJson.stderr);
+  assert.equal(hitJson.json.found, true);
+  assert.equal(hitJson.json.scanned, 100);
+  assert.equal(hitJson.json.truncated, false);
+  assert.equal(hitJson.json.item.id, target);
+
+  const before = mock.state.myPostQueries.length;
+  const missing = await run(['submissions', '--post-id', '999999']);
+  assert.equal(missing.code, 0, missing.stderr);
+  assert.match(missing.stdout, /未找到 ID 为 999999 的投稿/);
+  assert.match(missing.stdout, /已检查最近 120 条/);
+  assert.equal(mock.state.myPostQueries.length - before, 3);
+
+  const missingJson = await run(['submissions', '--post-id', '999999', '--json']);
+  assert.equal(missingJson.code, 0, missingJson.stderr);
+  assert.equal(missingJson.json.found, false);
+  assert.equal(missingJson.json.scanned, 120);
+  assert.equal(missingJson.json.truncated, false);
+  assert.match(missingJson.json.message, /未找到/);
+
+  // 传 --post-id 时非法 --page / --page-size 被忽略（回退默认值），不阻断按 id 查找。
+  const badPage = await run(['submissions', '--post-id', String(target), '--page', '0', '--json']);
+  assert.equal(badPage.code, 0, badPage.stderr);
+  assert.equal(badPage.json.item.id, target);
+
+  // 超过 20 页（1000 条）仍未命中：截断并明确提示。
+  mock.state.myPosts = Array.from({ length: 1100 }, (_, index) => ({
+    id: 5000 - index,
+    title: `帖子 ${5000 - index}`,
+    postType: 1,
+    publishSite: 1,
+    statusText: '审核中',
+    auditResult: 1,
+    rejectReason: '',
+    rePublishable: false,
+    tagNames: [],
+  }));
+  const truncated = await run(['submissions', '--post-id', '999999', '--json']);
+  assert.equal(truncated.code, 0, truncated.stderr);
+  assert.equal(truncated.json.found, false);
+  assert.equal(truncated.json.scanned, 1000);
+  assert.equal(truncated.json.truncated, true);
+  assert.match(truncated.json.message, /已截断，仅扫描最近 1000 条/);
+});
+
+test('submit 成功 message 指向 submissions --post-id；lib 接受 audit_result 直接传', async (t) => {
+  const { run, login } = await setup(t);
+  await login();
+  const result = await run([
+    'submit',
+    '--confirm',
+    '--title',
+    '审核查询入口',
+    '--content',
+    '正文',
+    '--cover',
+    'https://example.com/cover.png',
+  ]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.json.message, /submissions --post-id 4321/);
+
+  assert.equal(normalizeSubmissionQuery({ audit_result: '2' }).auditResult, 2);
+  assert.equal(normalizeSubmissionQuery({ audit_result: 3 }).auditResult, 3);
+  assert.equal(normalizeSubmissionQuery({ status: 'all' }).auditResult, undefined);
+  assert.throws(
+    () => normalizeSubmissionQuery({ audit_result: '4' }),
+    (error) => error.code === 'INVALID_ARGS',
+  );
+  assert.throws(
+    () => normalizeSubmissionQuery({ status: 'published', audit_result: 3 }),
+    (error) => error.code === 'INVALID_ARGS' && /冲突/.test(error.message),
+  );
+  assert.equal(
+    mapSubmissionRow({ id: 5, statusText: '已发布', auditResult: 2 }).status,
+    'published',
+  );
 });

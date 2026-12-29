@@ -92,15 +92,17 @@
 
 ## 7. 输出与退出码
 
-- 成功：标准输出一份 JSON；可解析使用。`submit` 成功输出包含 `ok`、`postId`（可能为 `null`）、`postType`、`site`、`title`、`summary`、`tags`、`coverUrl`、`videoUrl`、`account.mobile`、`message`。
+- 成功：`submit` / `context` / `tags` / `status` / `login` 输出一份 JSON；`submissions` 默认输出可读文本，加 `--json` 输出 JSON。`submit` 成功输出包含 `ok`、`postId`、`postType`、`site`、`title`、`summary`、`tags`、`coverUrl`、`videoUrl`、`account.mobile`、`message`。
 - 失败：标准错误输出 `错误（CODE）：可读说明`，退出码 1；不会产生投稿（但已上传到 OSS 的封面 / 图片可能已存在，重试时用同一份文件即可）。
 - `CONFIRM_REQUIRED`：未带 `--confirm` 时在本地直接拒绝，不会读取正文文件、访问网络或上传任何内容。
-- `postId` 通常为 `null`：平台 App 不消费投稿接口的 `data`；帖子进入「敏感词 + 人工审核」，审核状态在实研派 App「我的发布」查看。
+- 投稿提交后进入「敏感词 + 人工审核」，可用 `submissions --post-id <postId>` 查询审核结果（接口 `GET /post/mine`）：字段有 `status`（`reviewing` / `published` / `failed` / `unknown`）、`statusText`、`auditResult`（1 待审核 / 2 通过 / 3 拒绝）、`rejectReason`（无驳回为 `null`）、`rePublishable`、时间与计数。
+- 审核时序：提交后会先同步跑 AI 审核，人工审核可能改判；没有推送，只能按需查询；只有三档状态与驳回原因，没有人审意见 / 审核人 / 审核时间 / AI 审核明细。
+- `GET /post/mine` 不支持按 id 过滤，`submissions --post-id` 是本地跨页（每页 50 条）匹配。
 
 ## 8. 已知限制
 
 - 接口是实研派 App 私有接口（无公开文档、无版本承诺），平台改字段 / 路径 / 校验时 CLI 需要更新后重新构建。
-- 不支持编辑 / 删除已发布帖子。
+- 不支持编辑 / 删除已发布帖子；审核结果只能查三档状态与驳回原因（无人工审核明细、无推送）。
 - 不支持多账号 / 多目标切换；只有一份本机凭据。
 - 视频仅 MP4，且受 20MB 上限约束；视频宽度 / 高度需要用户或上游提供。
 - 封面必填；不会自动截帧或从正文取首图。

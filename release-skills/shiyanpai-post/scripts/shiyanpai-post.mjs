@@ -11711,7 +11711,7 @@ function hasMeaningfulHtml(html, { remoteImagesOnly = true } = {}) {
   return remoteImagesOnly ? /<img\b[^>]*\bsrc\s*=\s*["']https?:\/\//i.test(source) : /<img\b[^>]*\bsrc\s*=\s*["'][^"']+/i.test(source);
 }
 function isPositiveInteger(value) {
-  return typeof value === "number" && Number.isInteger(value) && value > 0;
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 function validatePostInput(input) {
   const postType = normalizePostType(input.postType);
@@ -11825,7 +11825,7 @@ function buildSubmitPayload(input) {
 function normalizeDraftId(value) {
   if (value === void 0 || value === null || value === "") return null;
   const id = Number(value);
-  if (!Number.isInteger(id) || id <= 0) {
+  if (!Number.isSafeInteger(id) || id <= 0) {
     throw new ToolError("DRAFT_ID_INVALID", `--draft-id \u5FC5\u987B\u662F\u6B63\u6574\u6570\uFF0C\u6536\u5230\uFF1A${value}`);
   }
   return id;
@@ -11919,6 +11919,173 @@ async function resolveImagePlaceholders(html, sources, resolve) {
     last = match.index + match[0].length;
   }
   return out + html.slice(last);
+}
+var SUBMISSIONS_DEFAULT_PAGE_SIZE = 10;
+var SUBMISSIONS_MAX_PAGE_SIZE = 50;
+function parseSubmissionPositiveInt(value, label, options) {
+  if (value === void 0 || value === null || value === "") return options.defaultValue;
+  const raw = typeof value === "number" ? String(value) : text(String(value));
+  if (!/^\d+$/.test(raw)) {
+    throw new ToolError("INVALID_ARGS", `${label} \u5FC5\u987B\u662F\u6B63\u6574\u6570\uFF0C\u6536\u5230\uFF1A${value}`);
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new ToolError("INVALID_ARGS", `${label} \u5FC5\u987B\u662F\u6B63\u6574\u6570\uFF0C\u6536\u5230\uFF1A${value}`);
+  }
+  if (options.max !== void 0 && parsed > options.max) {
+    throw new ToolError("INVALID_ARGS", `${label} \u4E0D\u80FD\u8D85\u8FC7 ${options.max}\uFF0C\u6536\u5230\uFF1A${value}`);
+  }
+  return parsed;
+}
+function normalizeSubmissionStatus(value) {
+  if (value === void 0 || value === null) return void 0;
+  const raw = text(String(value)).toLowerCase();
+  if (raw === "" || raw === "all") return void 0;
+  if (raw === "reviewing" || raw === "\u5BA1\u6838\u4E2D" || raw === "\u5F85\u5BA1\u6838") return 1;
+  if (raw === "published" || raw === "\u5DF2\u53D1\u5E03" || raw === "\u901A\u8FC7") return 2;
+  if (raw === "failed" || raw === "\u53D1\u5E03\u5931\u8D25" || raw === "\u62D2\u7EDD") return 3;
+  throw new ToolError(
+    "INVALID_ARGS",
+    `--status \u53EA\u80FD\u662F reviewing / published / failed\uFF08\u6216 all\uFF09\uFF0C\u6536\u5230\uFF1A${value}`
+  );
+}
+function normalizeSubmissionAuditResult(value) {
+  if (value === void 0 || value === null) return void 0;
+  const raw = text(String(value));
+  if (raw === "") return void 0;
+  if (raw === "1") return 1;
+  if (raw === "2") return 2;
+  if (raw === "3") return 3;
+  throw new ToolError(
+    "INVALID_ARGS",
+    `audit_result \u53EA\u80FD\u662F 1\uFF08\u5F85\u5BA1\u6838\uFF09/ 2\uFF08\u901A\u8FC7\uFF09/ 3\uFF08\u62D2\u7EDD\uFF09\uFF0C\u6536\u5230\uFF1A${value}`
+  );
+}
+function normalizeSubmissionPostType(value) {
+  if (value === void 0 || value === null) return void 0;
+  const raw = text(String(value)).toLowerCase();
+  if (raw === "") return void 0;
+  if (raw === "\u56FE\u6587" || raw === "1" || raw === "image") return 1;
+  if (raw === "\u89C6\u9891" || raw === "2" || raw === "video") return 2;
+  throw new ToolError(
+    "INVALID_ARGS",
+    `--type \u53EA\u80FD\u662F\u300C${POST_IMAGE}\u300D\u6216\u300C${POST_VIDEO}\u300D\uFF0C\u6536\u5230\uFF1A${value}`
+  );
+}
+function normalizeSubmissionSite(value) {
+  if (value === void 0 || value === null) return void 0;
+  const raw = text(String(value)).toLowerCase();
+  if (raw === "") return void 0;
+  if (raw === SITE_HOME || raw === "1" || raw === "home") return 1;
+  if (raw === SITE_MARKET || raw === "2" || raw === "market") return 2;
+  throw new ToolError(
+    "INVALID_ARGS",
+    `--site \u53EA\u80FD\u662F\u300C${SITE_HOME}\u300D\u6216\u300C${SITE_MARKET}\u300D\uFF0C\u6536\u5230\uFF1A${value}`
+  );
+}
+function normalizeSubmissionQuery(input = {}) {
+  const pageNum = parseSubmissionPositiveInt(input.page, "--page", { defaultValue: 1 });
+  const pageSize = parseSubmissionPositiveInt(input.page_size ?? input.pageSize, "--page-size", {
+    defaultValue: SUBMISSIONS_DEFAULT_PAGE_SIZE,
+    max: SUBMISSIONS_MAX_PAGE_SIZE
+  });
+  const fromStatus = normalizeSubmissionStatus(input.status);
+  const fromAudit = normalizeSubmissionAuditResult(input.audit_result ?? input.auditResult);
+  if (fromStatus !== void 0 && fromAudit !== void 0 && fromStatus !== fromAudit) {
+    throw new ToolError(
+      "INVALID_ARGS",
+      `--status\uFF08auditResult=${fromStatus}\uFF09\u4E0E audit_result\uFF08${fromAudit}\uFF09\u51B2\u7A81\uFF0C\u53EA\u80FD\u4F20\u5176\u4E2D\u4E00\u4E2A\u503C\u3002`
+    );
+  }
+  const postType = normalizeSubmissionPostType(input.post_type ?? input.postType);
+  const publishSite = normalizeSubmissionSite(input.site ?? input.publishSite);
+  return {
+    pageNum,
+    pageSize,
+    postType,
+    publishSite,
+    auditResult: fromStatus ?? fromAudit
+  };
+}
+function submissionPostTypeLabel(value) {
+  const raw = text(String(value ?? ""));
+  if (raw === "1" || raw === POST_IMAGE) return POST_IMAGE;
+  if (raw === "2" || raw === POST_VIDEO) return POST_VIDEO;
+  return null;
+}
+function submissionSiteLabel(value) {
+  const raw = text(String(value ?? ""));
+  if (raw === "1" || raw === SITE_HOME) return SITE_HOME;
+  if (raw === "2" || raw === SITE_MARKET) return SITE_MARKET;
+  return null;
+}
+function deriveSubmissionStatus(statusText, auditResult) {
+  const label = text(statusText);
+  if (label !== "") {
+    if (label.includes("\u5DF2\u53D1\u5E03") || label.includes("\u901A\u8FC7")) return "published";
+    if (label.includes("\u5931\u8D25") || label.includes("\u62D2\u7EDD")) return "failed";
+    if (label.includes("\u5BA1\u6838")) return "reviewing";
+  }
+  if (auditResult === 2) return "published";
+  if (auditResult === 1) return "reviewing";
+  if (auditResult === 3) return "failed";
+  return "unknown";
+}
+function normalizeSubmissionTagNames(value) {
+  if (Array.isArray(value)) {
+    return value.map((entry) => {
+      if (typeof entry === "string") return entry.trim();
+      if (entry !== null && typeof entry === "object") {
+        return text(entry.tagName ?? entry.name);
+      }
+      return text(String(entry ?? ""));
+    }).filter(Boolean);
+  }
+  const raw = text(value);
+  if (raw === "") return [];
+  return raw.split(/[,，、]/).map((part) => part.trim()).filter(Boolean);
+}
+function submissionCount(value) {
+  const num = Number(value);
+  return Number.isFinite(num) ? num : 0;
+}
+function mapSubmissionRow(raw) {
+  const row = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const idNum = Number(row.id);
+  const auditNum = Number(row.auditResult);
+  const auditResult = auditNum === 1 || auditNum === 2 || auditNum === 3 ? auditNum : null;
+  const statusText = text(row.statusText);
+  const rejectReason = text(row.rejectReason);
+  return {
+    id: Number.isSafeInteger(idNum) && idNum > 0 ? idNum : null,
+    title: text(row.title),
+    summary: text(row.summary),
+    postType: submissionPostTypeLabel(row.postType),
+    site: submissionSiteLabel(row.publishSite),
+    status: deriveSubmissionStatus(statusText, auditResult),
+    statusText,
+    auditResult,
+    rejectReason: rejectReason === "" ? null : rejectReason,
+    rePublishable: row.rePublishable === true || row.rePublishable === 1 || row.rePublishable === "1" || row.rePublishable === "true",
+    tagNames: normalizeSubmissionTagNames(row.tagNames),
+    coverImg: text(row.coverImg),
+    videoUrl: text(row.videoUrl),
+    gmtCreated: text(row.gmtCreated),
+    publishTime: text(row.publishTime),
+    readCount: submissionCount(row.readCount),
+    likeCount: submissionCount(row.likeCount),
+    commentCount: submissionCount(row.commentCount),
+    collectCount: submissionCount(row.collectCount)
+  };
+}
+function mapSubmissionList(data) {
+  const source = data !== null && typeof data === "object" ? data : {};
+  const rawList = Array.isArray(source.list) ? source.list : [];
+  const totalNum = Number(source.total);
+  return {
+    total: Number.isFinite(totalNum) && totalNum >= 0 ? totalNum : rawList.length,
+    items: rawList.map(mapSubmissionRow)
+  };
 }
 
 // <build>/node_modules/marked/lib/marked.esm.js
@@ -13509,6 +13676,31 @@ var ShiyanpaiApi = class {
     const data = await this.#call("/tag/list", { query: { tagType }, signal });
     return Array.isArray(data) ? data : [];
   }
+  /**
+   * 我的投稿列表（含审核状态与驳回原因）：`GET /post/mine`。
+   * 接口没有按 id 过滤的参数，只按提交时间倒序分页；字段见 `mapSubmissionRow`。
+   * @param {{ pageNum?: number, pageSize?: number, postType?: number, publishSite?: number, auditResult?: number }} [query]
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<{ total: number, list: unknown[] }>}
+   */
+  async myPosts(query = {}, signal) {
+    const data = await this.#call("/post/mine", {
+      query: {
+        pageNum: query.pageNum,
+        pageSize: query.pageSize,
+        postType: query.postType,
+        publishSite: query.publishSite,
+        auditResult: query.auditResult
+      },
+      signal
+    });
+    const list = Array.isArray(data?.list) ? data.list : [];
+    const total = Number(data?.total);
+    return {
+      total: Number.isFinite(total) && total >= 0 ? total : list.length,
+      list
+    };
+  }
   // --- OSS 上传 ----------------------------------------------------------------
   /** 取 OSS 直传签名；缓存 10 分钟，避免每张图都请求一次。 */
   async ossInfo(signal) {
@@ -14071,7 +14263,17 @@ var HELP_TEXT = `\u5B9E\u7814\u6D3E\u6295\u7A3F CLI ${CLI_VERSION}\uFF08\u6807\u
   logout                            \u5220\u9664\u672C\u673A\u4FDD\u5B58\u7684\u51ED\u636E
   context                           \u67E5\u770B\u767B\u5F55\u72B6\u6001\u3001\u6295\u7A3F\u53C2\u6570\u8BF4\u660E\u4E0E\u9996\u9875 / \u5E02\u96C6\u53EF\u7528\u6807\u7B7E
   tags [--site \u9996\u9875|\u5E02\u96C6]            \u62C9\u53D6\u53EF\u7528\u6295\u7A3F\u6807\u7B7E\uFF08\u4E0D\u4F20 --site \u8FD4\u56DE\u4E24\u7EC4\uFF09
+  submissions [\u9009\u9879]                \u67E5\u770B\u6211\u7684\u6295\u7A3F\u5BA1\u6838\u72B6\u6001\u3001\u9A73\u56DE\u539F\u56E0\u4E0E\u80FD\u5426\u91CD\u6295\uFF08\u53EA\u8BFB\uFF09
   submit <\u9009\u9879> --confirm           \u63D0\u4EA4\u6295\u7A3F\uFF1B\u5FC5\u987B\u5E26 --confirm\uFF0C\u5426\u5219\u62D2\u7EDD\u4E14\u4E0D\u53D1\u4EFB\u4F55\u8BF7\u6C42
+
+submissions \u9009\u9879\uFF08\u9ED8\u8BA4\u8F93\u51FA\u6587\u672C\uFF0C\u52A0 --json \u8F93\u51FA JSON\uFF09\uFF1A
+  --status <reviewing|published|failed>  \u6309\u5BA1\u6838\u72B6\u6001\u7B5B\u9009\uFF08\u4E0D\u4F20\u6216 all \u4E3A\u5168\u90E8\uFF09
+  --type <\u56FE\u6587|\u89C6\u9891>                \u6309\u5E16\u5B50\u7C7B\u578B\u7B5B\u9009
+  --site <\u9996\u9875|\u5E02\u96C6>                \u6309\u53D1\u5E03\u7AD9\u70B9\u7B5B\u9009
+  --post-id <\u6B63\u6574\u6570>                \u6309\u5E16\u5B50 ID \u672C\u5730\u8DE8\u9875\u67E5\u627E\uFF08\u6BCF\u9875 50 \u6761\uFF0C\u5FFD\u7565 --page / --page-size\uFF09
+  --page <\u6B63\u6574\u6570>                   \u9875\u7801\uFF0C\u9ED8\u8BA4 1
+  --page-size <1-${SUBMISSIONS_MAX_PAGE_SIZE}>               \u6BCF\u9875\u6761\u6570\uFF0C\u9ED8\u8BA4 ${SUBMISSIONS_DEFAULT_PAGE_SIZE}
+  --json                            \u8F93\u51FA JSON\uFF08\u4F9B\u7A0B\u5E8F\u89E3\u6790\uFF09
 
 submit \u9009\u9879\uFF1A
   --post-type <\u56FE\u6587|\u89C6\u9891>            \u9ED8\u8BA4 \u56FE\u6587
@@ -14102,6 +14304,8 @@ submit \u9009\u9879\uFF1A
   node scripts/${CLI_NAME}.mjs login --verify 123456
   node scripts/${CLI_NAME}.mjs submit --confirm --title "\u6807\u9898" --summary "\u7B80\u4ECB" \\
     --content-file ./post.md --cover ./cover.png --tags \u591A\u7EC4\u5B66,\u57FA\u56E0\u7F16\u8F91 --site \u9996\u9875
+  node scripts/${CLI_NAME}.mjs submissions --post-id 4321
+  node scripts/${CLI_NAME}.mjs submissions --status failed --json
 `;
 function errorText(error) {
   if (error instanceof ToolError) return error.message;
@@ -14725,8 +14929,136 @@ async function submitCommand(ctx, argv) {
     coverUrl: result.coverUrl,
     videoUrl: result.videoUrl,
     account: { mobile: credentials.mobileMasked },
-    message: "\u5DF2\u63D0\u4EA4\u6295\u7A3F\uFF0C\u5E73\u53F0\u4F1A\u5148\u505A\u654F\u611F\u8BCD\u4E0E\u4EBA\u5DE5\u5BA1\u6838\uFF1B\u5BA1\u6838\u901A\u8FC7\u524D\u4E0D\u4F1A\u5728 App \u5C55\u793A\u3002\u6295\u7A3F\u63A5\u53E3\u7684\u54CD\u5E94\u6CA1\u6709\u53EF\u9760\u7684\u5E16\u5B50 ID\uFF0C\u5BA1\u6838\u72B6\u6001\u8BF7\u5230\u5B9E\u7814\u6D3E App\u300C\u6211\u7684\u53D1\u5E03\u300D\u67E5\u770B\u3002"
+    message: "\u5DF2\u63D0\u4EA4\u6295\u7A3F\uFF0C\u5E73\u53F0\u4F1A\u5148\u505A\u654F\u611F\u8BCD\u4E0E\u4EBA\u5DE5\u5BA1\u6838\uFF1B\u5BA1\u6838\u901A\u8FC7\u524D\u4E0D\u4F1A\u5728 App \u5C55\u793A\u3002" + (result.postId === null ? "\u53EF\u7528 submissions \u547D\u4EE4\u67E5\u8BE2\u5BA1\u6838\u72B6\u6001\u3002" : `\u53EF\u7528 submissions --post-id ${result.postId} \u67E5\u8BE2\u5BA1\u6838\u72B6\u6001\u3002`)
   });
+  return 0;
+}
+function submissionStatusLabel(row) {
+  if (row.statusText !== "") return row.statusText;
+  if (row.status === "published") return "\u5DF2\u53D1\u5E03";
+  if (row.status === "reviewing") return "\u5BA1\u6838\u4E2D";
+  if (row.status === "failed") return "\u53D1\u5E03\u5931\u8D25";
+  return "\u672A\u77E5";
+}
+function formatSubmissionRow(row, index) {
+  const lines = [];
+  const prefix = index === void 0 ? "- " : `${index}. `;
+  lines.push(
+    `${prefix}[${submissionStatusLabel(row)}] #${row.id === null ? "?" : row.id} ${row.title || "\uFF08\u65E0\u6807\u9898\uFF09"}`
+  );
+  const meta = [row.postType, row.site, `status=${row.status}`].filter(Boolean);
+  lines.push(`   \u7C7B\u578B / \u7AD9\u70B9\uFF1A${meta.join(" / ")}`);
+  const times = [];
+  if (row.gmtCreated !== "") times.push(`\u63D0\u4EA4 ${row.gmtCreated}`);
+  if (row.publishTime !== "") times.push(`\u53D1\u5E03 ${row.publishTime}`);
+  lines.push(`   \u65F6\u95F4\uFF1A${times.length > 0 ? times.join(" \uFF5C ") : "\uFF08\u65E0\uFF09"}`);
+  lines.push(`   \u9A73\u56DE\u539F\u56E0\uFF1A${row.rejectReason === null ? "\u65E0" : row.rejectReason}`);
+  lines.push(`   \u53EF\u4FEE\u6539\u540E\u91CD\u65B0\u63D0\u4EA4\uFF1A${row.rePublishable ? "\u662F" : "\u5426"}`);
+  if (row.summary !== "") lines.push(`   \u7B80\u4ECB\uFF1A${row.summary}`);
+  return lines.join("\n");
+}
+async function findSubmission(ctx, postId, query) {
+  const pageSize = SUBMISSIONS_MAX_PAGE_SIZE;
+  const maxPages = 20;
+  let scanned = 0;
+  let total = 0;
+  for (let pageNum = 1; pageNum <= maxPages; pageNum += 1) {
+    const data = await ctx.api.myPosts({ ...query, pageNum, pageSize });
+    const mapped = mapSubmissionList(data);
+    if (mapped.total > total) total = mapped.total;
+    if (mapped.items.length === 0) break;
+    scanned += mapped.items.length;
+    const hit = mapped.items.find((item) => item.id === postId);
+    if (hit !== void 0) {
+      return { found: true, postId, item: hit, scanned, truncated: false };
+    }
+    if (total > 0 && scanned >= total) break;
+  }
+  const truncated = scanned < total;
+  const suffix = `${total > 0 ? `\uFF0C\u5171 ${total} \u6761` : ""}${truncated ? "\uFF1B\u5DF2\u622A\u65AD\uFF0C\u4EC5\u626B\u63CF\u6700\u8FD1 1000 \u6761" : ""}`;
+  return {
+    found: false,
+    postId,
+    scanned,
+    total,
+    truncated,
+    message: `\u672A\u627E\u5230 ID \u4E3A ${postId} \u7684\u6295\u7A3F\uFF08\u5DF2\u68C0\u67E5\u6700\u8FD1 ${scanned} \u6761${suffix}\uFF09\u3002`
+  };
+}
+function optionalPositiveIntFlag(raw, max) {
+  if (typeof raw !== "string") return void 0;
+  const value = raw.trim();
+  if (!/^\d+$/.test(value)) return void 0;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return void 0;
+  if (max !== void 0 && parsed > max) return void 0;
+  return value;
+}
+async function submissionsCommand(ctx, argv) {
+  const flags = parseFlags(argv, {
+    booleans: ["json"],
+    values: ["status", "type", "site", "post-id", "page", "page-size"]
+  });
+  const rawPostId = flags.get("post-id");
+  let postId = null;
+  if (rawPostId !== void 0) {
+    const value = typeof rawPostId === "string" ? rawPostId.trim() : "";
+    if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) <= 0) {
+      throw new ToolError("INVALID_ARGS", `--post-id \u5FC5\u987B\u662F\u6B63\u6574\u6570\uFF0C\u6536\u5230\uFF1A${rawPostId}`);
+    }
+    postId = Number(value);
+  }
+  const page = flags.get("page");
+  const pageSize = flags.get("page-size");
+  const query = normalizeSubmissionQuery({
+    status: flags.get("status"),
+    post_type: flags.get("type"),
+    site: flags.get("site"),
+    page: postId !== null ? optionalPositiveIntFlag(page) : page,
+    page_size: postId !== null ? optionalPositiveIntFlag(pageSize, SUBMISSIONS_MAX_PAGE_SIZE) : pageSize
+  });
+  const wantJson = flags.get("json") === true;
+  await requireLiveCredentials(ctx);
+  if (postId !== null) {
+    const result = await callAuthed(ctx, () => findSubmission(ctx, postId, query));
+    if (wantJson) {
+      writeJson(ctx, { ok: true, ...result });
+    } else if (result.found) {
+      writeText(
+        ctx,
+        `\u5DF2\u627E\u5230\u6295\u7A3F\uFF08\u5171\u68C0\u67E5 ${result.scanned} \u6761\uFF09\uFF1A
+${formatSubmissionRow(result.item)}`
+      );
+    } else {
+      writeText(ctx, result.message);
+    }
+    return 0;
+  }
+  const data = await callAuthed(ctx, () => ctx.api.myPosts(query));
+  const mapped = mapSubmissionList(data);
+  const pageCount = Math.ceil(mapped.total / query.pageSize);
+  const hasMore = query.pageNum * query.pageSize < mapped.total;
+  if (wantJson) {
+    writeJson(ctx, {
+      ok: true,
+      page: query.pageNum,
+      pageSize: query.pageSize,
+      total: mapped.total,
+      hasMore,
+      items: mapped.items
+    });
+    return 0;
+  }
+  if (mapped.items.length === 0) {
+    writeText(ctx, `\u6CA1\u6709\u7B26\u5408\u6761\u4EF6\u7684\u6295\u7A3F\uFF08\u5F53\u524D\u7B5B\u9009\u4E0B\u5171 ${mapped.total} \u6761\uFF09\u3002`);
+    return 0;
+  }
+  const header = `\u6211\u7684\u6295\u7A3F\uFF1A\u7B2C ${query.pageNum} \u9875\uFF08\u6BCF\u9875 ${query.pageSize} \u6761\uFF0C\u5171 ${mapped.total} \u6761${pageCount > 0 ? `\uFF0C${pageCount} \u9875` : ""}${hasMore ? "\uFF0C\u8FD8\u6709\u4E0B\u4E00\u9875" : ""}\uFF09\uFF1A`;
+  writeText(
+    ctx,
+    `${header}
+${mapped.items.map((item, index) => formatSubmissionRow(item, index + 1)).join("\n")}`
+  );
   return 0;
 }
 async function run(argv, ctx) {
@@ -14755,12 +15087,14 @@ async function run(argv, ctx) {
       return contextCommand(ctx, rest);
     case "tags":
       return tagsCommand(ctx, rest);
+    case "submissions":
+      return submissionsCommand(ctx, rest);
     case "submit":
       return submitCommand(ctx, rest);
     default:
       throw new ToolError(
         "UNKNOWN_COMMAND",
-        `\u672A\u77E5\u547D\u4EE4\uFF1A${command}\u3002\u53EF\u7528\u547D\u4EE4\uFF1Alogin\u3001logout\u3001status\u3001whoami\u3001context\u3001tags\u3001submit\u3002\u8FD0\u884C --help \u67E5\u770B\u7528\u6CD5\u3002`
+        `\u672A\u77E5\u547D\u4EE4\uFF1A${command}\u3002\u53EF\u7528\u547D\u4EE4\uFF1Alogin\u3001logout\u3001status\u3001whoami\u3001context\u3001tags\u3001submissions\u3001submit\u3002\u8FD0\u884C --help \u67E5\u770B\u7528\u6CD5\u3002`
       );
   }
 }

@@ -303,7 +303,7 @@ export function hasMeaningfulHtml(html, { remoteImagesOnly = true } = {}) {
 
 /** 正整数（视频宽高）。 */
 export function isPositiveInteger(value) {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
 /**
@@ -458,7 +458,7 @@ export function buildSubmitPayload(input) {
 export function normalizeDraftId(value) {
   if (value === undefined || value === null || value === '') return null;
   const id = Number(value);
-  if (!Number.isInteger(id) || id <= 0) {
+  if (!Number.isSafeInteger(id) || id <= 0) {
     throw new ToolError('DRAFT_ID_INVALID', `--draft-id 必须是正整数，收到：${value}`);
   }
   return id;
@@ -604,4 +604,258 @@ export async function resolveImagePlaceholders(html, sources, resolve) {
 export function firstImageSrc(html) {
   const match = /<img\b[^>]*?\bsrc\s*=\s*(["'])(.*?)\1/i.exec(String(html ?? ''));
   return match?.[2] ?? null;
+}
+
+// --- 投稿审核结果（我的投稿） -------------------------------------------------
+
+/** 审核状态筛选：CLI 状态名 → 接口 auditResult（1 待审核 / 2 通过 / 3 拒绝）。 */
+export const SUBMISSION_STATUS_TO_AUDIT = {
+  reviewing: 1,
+  published: 2,
+  failed: 3,
+};
+
+export const SUBMISSIONS_DEFAULT_PAGE_SIZE = 10;
+export const SUBMISSIONS_MAX_PAGE_SIZE = 50;
+
+/**
+ * 解析正整数（page / page_size）。空值用默认值；非正整数或超上限报 INVALID_ARGS。
+ * @param {unknown} value
+ * @param {string} label
+ * @param {{ defaultValue: number, max?: number }} options
+ */
+function parseSubmissionPositiveInt(value, label, options) {
+  if (value === undefined || value === null || value === '') return options.defaultValue;
+  const raw = typeof value === 'number' ? String(value) : text(String(value));
+  if (!/^\d+$/.test(raw)) {
+    throw new ToolError('INVALID_ARGS', `${label} 必须是正整数，收到：${value}`);
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new ToolError('INVALID_ARGS', `${label} 必须是正整数，收到：${value}`);
+  }
+  if (options.max !== undefined && parsed > options.max) {
+    throw new ToolError('INVALID_ARGS', `${label} 不能超过 ${options.max}，收到：${value}`);
+  }
+  return parsed;
+}
+
+/**
+ * 审核状态筛选：`reviewing` / `published` / `failed`；`all` 或空表示不筛选。
+ * @param {unknown} value
+ * @returns {1 | 2 | 3 | undefined}
+ */
+export function normalizeSubmissionStatus(value) {
+  if (value === undefined || value === null) return undefined;
+  const raw = text(String(value)).toLowerCase();
+  if (raw === '' || raw === 'all') return undefined;
+  if (raw === 'reviewing' || raw === '审核中' || raw === '待审核') return 1;
+  if (raw === 'published' || raw === '已发布' || raw === '通过') return 2;
+  if (raw === 'failed' || raw === '发布失败' || raw === '拒绝') return 3;
+  throw new ToolError(
+    'INVALID_ARGS',
+    `--status 只能是 reviewing / published / failed（或 all），收到：${value}`,
+  );
+}
+
+/**
+ * `audit_result` 直接传 1 / 2 / 3；空值不筛选。
+ * @param {unknown} value
+ * @returns {1 | 2 | 3 | undefined}
+ */
+export function normalizeSubmissionAuditResult(value) {
+  if (value === undefined || value === null) return undefined;
+  const raw = text(String(value));
+  if (raw === '') return undefined;
+  if (raw === '1') return 1;
+  if (raw === '2') return 2;
+  if (raw === '3') return 3;
+  throw new ToolError(
+    'INVALID_ARGS',
+    `audit_result 只能是 1（待审核）/ 2（通过）/ 3（拒绝），收到：${value}`,
+  );
+}
+
+/**
+ * 投稿类型筛选：图文 → 1，视频 → 2；空值不筛选。
+ * @param {unknown} value
+ * @returns {1 | 2 | undefined}
+ */
+export function normalizeSubmissionPostType(value) {
+  if (value === undefined || value === null) return undefined;
+  const raw = text(String(value)).toLowerCase();
+  if (raw === '') return undefined;
+  if (raw === '图文' || raw === '1' || raw === 'image') return 1;
+  if (raw === '视频' || raw === '2' || raw === 'video') return 2;
+  throw new ToolError(
+    'INVALID_ARGS',
+    `--type 只能是「${POST_IMAGE}」或「${POST_VIDEO}」，收到：${value}`,
+  );
+}
+
+/**
+ * 站点筛选：首页 → 1，市集 → 2；空值不筛选。
+ * @param {unknown} value
+ * @returns {1 | 2 | undefined}
+ */
+export function normalizeSubmissionSite(value) {
+  if (value === undefined || value === null) return undefined;
+  const raw = text(String(value)).toLowerCase();
+  if (raw === '') return undefined;
+  if (raw === SITE_HOME || raw === '1' || raw === 'home') return 1;
+  if (raw === SITE_MARKET || raw === '2' || raw === 'market') return 2;
+  throw new ToolError(
+    'INVALID_ARGS',
+    `--site 只能是「${SITE_HOME}」或「${SITE_MARKET}」，收到：${value}`,
+  );
+}
+
+/**
+ * 我的投稿查询参数归一化（CLI / API 入参统一走这里）。
+ * 返回接口字段：pageNum / pageSize / postType / publishSite / auditResult（未筛选为 undefined）。
+ * @param {{
+ *   status?: unknown,
+ *   audit_result?: unknown,
+ *   auditResult?: unknown,
+ *   post_type?: unknown,
+ *   postType?: unknown,
+ *   site?: unknown,
+ *   publishSite?: unknown,
+ *   page?: unknown,
+ *   page_size?: unknown,
+ *   pageSize?: unknown,
+ * }} input
+ */
+export function normalizeSubmissionQuery(input = {}) {
+  const pageNum = parseSubmissionPositiveInt(input.page, '--page', { defaultValue: 1 });
+  const pageSize = parseSubmissionPositiveInt(input.page_size ?? input.pageSize, '--page-size', {
+    defaultValue: SUBMISSIONS_DEFAULT_PAGE_SIZE,
+    max: SUBMISSIONS_MAX_PAGE_SIZE,
+  });
+  const fromStatus = normalizeSubmissionStatus(input.status);
+  const fromAudit = normalizeSubmissionAuditResult(input.audit_result ?? input.auditResult);
+  if (fromStatus !== undefined && fromAudit !== undefined && fromStatus !== fromAudit) {
+    throw new ToolError(
+      'INVALID_ARGS',
+      `--status（auditResult=${fromStatus}）与 audit_result（${fromAudit}）冲突，只能传其中一个值。`,
+    );
+  }
+  const postType = normalizeSubmissionPostType(input.post_type ?? input.postType);
+  const publishSite = normalizeSubmissionSite(input.site ?? input.publishSite);
+  return {
+    pageNum,
+    pageSize,
+    postType,
+    publishSite,
+    auditResult: fromStatus ?? fromAudit,
+  };
+}
+
+/** 行里的列表类型 → 展示词；无法识别返回 null。 */
+function submissionPostTypeLabel(value) {
+  const raw = text(String(value ?? ''));
+  if (raw === '1' || raw === POST_IMAGE) return POST_IMAGE;
+  if (raw === '2' || raw === POST_VIDEO) return POST_VIDEO;
+  return null;
+}
+
+/** 行里的站点 → 展示词；无法识别返回 null。 */
+function submissionSiteLabel(value) {
+  const raw = text(String(value ?? ''));
+  if (raw === '1' || raw === SITE_HOME) return SITE_HOME;
+  if (raw === '2' || raw === SITE_MARKET) return SITE_MARKET;
+  return null;
+}
+
+/** statusText 优先，回退 auditResult；都没有返回 unknown。 */
+export function deriveSubmissionStatus(statusText, auditResult) {
+  const label = text(statusText);
+  if (label !== '') {
+    if (label.includes('已发布') || label.includes('通过')) return 'published';
+    if (label.includes('失败') || label.includes('拒绝')) return 'failed';
+    if (label.includes('审核')) return 'reviewing';
+  }
+  if (auditResult === 2) return 'published';
+  if (auditResult === 1) return 'reviewing';
+  if (auditResult === 3) return 'failed';
+  return 'unknown';
+}
+
+/** 标签名归一：数组或逗号分隔字符串 → 去空的字符串数组。 */
+function normalizeSubmissionTagNames(value) {
+  if (Array.isArray(value)) {
+    return value
+      .map((entry) => {
+        if (typeof entry === 'string') return entry.trim();
+        if (entry !== null && typeof entry === 'object') {
+          return text(entry.tagName ?? entry.name);
+        }
+        return text(String(entry ?? ''));
+      })
+      .filter(Boolean);
+  }
+  const raw = text(value);
+  if (raw === '') return [];
+  return raw
+    .split(/[,，、]/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function submissionCount(value) {
+  const num = Number(value);
+  return Number.isFinite(num) ? num : 0;
+}
+
+/**
+ * 后端 `AppPostMineDto` 行 → CLI 输出结构。
+ * `status` 是派生字段：`statusText` 优先，回退 `auditResult`，否则 `unknown`。
+ * @param {unknown} raw
+ */
+export function mapSubmissionRow(raw) {
+  const row = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const idNum = Number(row.id);
+  const auditNum = Number(row.auditResult);
+  const auditResult = auditNum === 1 || auditNum === 2 || auditNum === 3 ? auditNum : null;
+  const statusText = text(row.statusText);
+  const rejectReason = text(row.rejectReason);
+  return {
+    id: Number.isSafeInteger(idNum) && idNum > 0 ? idNum : null,
+    title: text(row.title),
+    summary: text(row.summary),
+    postType: submissionPostTypeLabel(row.postType),
+    site: submissionSiteLabel(row.publishSite),
+    status: deriveSubmissionStatus(statusText, auditResult),
+    statusText,
+    auditResult,
+    rejectReason: rejectReason === '' ? null : rejectReason,
+    rePublishable:
+      row.rePublishable === true ||
+      row.rePublishable === 1 ||
+      row.rePublishable === '1' ||
+      row.rePublishable === 'true',
+    tagNames: normalizeSubmissionTagNames(row.tagNames),
+    coverImg: text(row.coverImg),
+    videoUrl: text(row.videoUrl),
+    gmtCreated: text(row.gmtCreated),
+    publishTime: text(row.publishTime),
+    readCount: submissionCount(row.readCount),
+    likeCount: submissionCount(row.likeCount),
+    commentCount: submissionCount(row.commentCount),
+    collectCount: submissionCount(row.collectCount),
+  };
+}
+
+/**
+ * `GET /post/mine` 的 `{ total, list }` → `{ total, items }`。
+ * @param {unknown} data
+ */
+export function mapSubmissionList(data) {
+  const source = data !== null && typeof data === 'object' ? data : {};
+  const rawList = Array.isArray(source.list) ? source.list : [];
+  const totalNum = Number(source.total);
+  return {
+    total: Number.isFinite(totalNum) && totalNum >= 0 ? totalNum : rawList.length,
+    items: rawList.map(mapSubmissionRow),
+  };
 }
