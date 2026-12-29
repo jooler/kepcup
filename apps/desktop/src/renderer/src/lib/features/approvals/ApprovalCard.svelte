@@ -762,17 +762,17 @@
         >{t(access === 'write' ? 'approvals.accessWrite' : 'approvals.accessRead')}</Badge
       >
       {#if accessPaths.length <= 1 && path.length > 0}
-        <code class="min-w-0 flex-1 truncate"
+        <code class="min-w-0 shrink grow basis-24 truncate"
           ><FilePathButton path={accessPaths.length === 1 ? accessPaths[0]!.path : path} /></code
         >
       {:else}
-        <code class="min-w-0 flex-1 truncate">{path}</code>
+        <code class="min-w-0 shrink grow basis-24 truncate">{path}</code>
       {/if}
     {:else}
       {#if mcpTool?.risk !== undefined}
         <McpRiskBadge risk={mcpTool.risk} />
       {/if}
-      <code class="min-w-0 flex-1 truncate">
+      <code class="min-w-0 shrink grow basis-24 truncate">
         {approval.kind === 'egress'
           ? `${egress !== null ? t(`approvals.egress.channel.${egress.channel}` as MessageKey) : ''} · ${egress?.target ?? ''}`
           : approval.kind === 'git_remote'

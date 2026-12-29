@@ -50,7 +50,7 @@ describe('ApprovalCard folded record layout', () => {
 
   it('title spans stay on one line, truncate instead of wrapping, and can shrink', () => {
     const titleMarks = [...FOLDED.matchAll(/\{title\} ·/g)];
-    expect(titleMarks.length).toBeGreaterThanOrEqual(9);
+    expect(titleMarks.length).toBe(10);
     for (const mark of titleMarks) {
       const tag = openingTagBefore(FOLDED, '<span', mark.index!);
       expect(tag).toContain('whitespace-nowrap');
@@ -104,8 +104,18 @@ describe('ApprovalCard folded record layout', () => {
     expect(bannerSpan).toContain('break-all');
   });
 
-  it('the code segment keeps the flexible shrink role', () => {
-    expect(FOLDED).toContain('class="min-w-0 flex-1 truncate"');
+  it('the code segment keeps a weighted shrink share so it is not squeezed to zero first', () => {
+    const codeTags = [...FOLDED.matchAll(/<code\b[^>]*>/g)].map((m) => m[0]);
+    expect(codeTags.length).toBeGreaterThanOrEqual(3);
+    for (const tag of codeTags) {
+      expect(tag).toContain('min-w-0');
+      expect(tag).toContain('truncate');
+      // flex-basis 非 0 才能参与加权收缩；常见宽度下 grow 仍占满剩余空间。
+      expect(tag).toContain('grow');
+      expect(tag).toContain('shrink');
+      expect(tag).toMatch(/\bbasis-(?:\d+|\[[^\]]+\])/);
+      expect(tag).not.toContain('flex-1');
+    }
   });
 });
 
