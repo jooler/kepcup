@@ -5,7 +5,6 @@ import type {
   ConversationRecord,
   ImGroupMemberRole,
   ImUserSearchResult,
-  ImUserSummary,
   MemberRecord,
   MessageRecord,
 } from '@kepcup/chat-store';
@@ -32,6 +31,7 @@ import {
   variantKey,
   type MediaLimitError,
 } from './connect-im-media';
+import { selfJoinedSeq, visibleMessagesForMember } from './connect-im-format';
 
 export type ConnectImStatus = 'idle' | 'loading' | 'ready' | 'unauthenticated' | 'error';
 export type ConnectImRealtimeStatus =
@@ -70,6 +70,17 @@ function latestSystemMessageId(items: MessageRecord[]): string | null {
     if (isSystemMessage(message)) return message.localId;
   }
   return null;
+}
+
+/** 过滤入群前历史后，是否还存在更早的可见消息（最早可见 seq 仍大于 joinedSeq+1）。 */
+function hasVisibleOlderMessages(visible: readonly MessageRecord[], joinedSeq: number): boolean {
+  let minSeq: number | null = null;
+  for (const message of visible) {
+    if (message.seq === null) continue;
+    if (minSeq === null || message.seq < minSeq) minSeq = message.seq;
+  }
+  if (minSeq === null) return false;
+  return minSeq > joinedSeq + 1;
 }
 
 function emptyUsage(): ConnectImUsage {
@@ -119,7 +130,6 @@ export class ConnectImState {
 
   /** 旧 preload / 主进程未重启时缺阶段 C 新增方法：探测后只隐藏 / 禁用相关入口。 */
   searchUsersAvailable = $state(false);
-  userProfileAvailable = $state(false);
   groupManagementAvailable = $state(false);
   /** 自我会话（Saved Messages）：旧 preload 缺方法时隐藏 / 提示重启。 */
   selfConversationAvailable = $state(false);
@@ -204,7 +214,6 @@ export class ConnectImState {
 
   #applyCapabilities(chat: PlatformChatApi | null): void {
     this.searchUsersAvailable = typeof chat?.searchImUsers === 'function';
-    this.userProfileAvailable = typeof chat?.getImUserProfile === 'function';
     this.selfConversationAvailable = typeof chat?.getOrCreateSelfConversation === 'function';
     this.groupManagementAvailable =
       chat !== null &&
@@ -673,9 +682,18 @@ export class ConnectImState {
       const page = await chat.getMessages({ conversationId, limit });
       if (!this.#isActive(generation)) return;
       if (this.selectedConversationId !== conversationId) return;
-      this.messages = page.items;
-      this.messagesHasMore = page.hasMore;
-      for (const message of page.items) {
+      // 新拉入的群成员只能看到入群后（seq > joinedSeq）的新消息：本地缓存里的旧历史也过滤掉。
+      const joinedSeq = selfJoinedSeq(
+        this.membersByConversation[conversationId] ?? [],
+        this.selfUserId,
+      );
+      const visible = visibleMessagesForMember(page.items, joinedSeq);
+      this.messages = visible;
+      this.messagesHasMore =
+        joinedSeq === null
+          ? page.hasMore
+          : page.hasMore && hasVisibleOlderMessages(visible, joinedSeq);
+      for (const message of visible) {
         if (message.attachment) this.#rememberAttachment(message.attachment);
       }
     } catch (error) {
@@ -736,6 +754,7 @@ export class ConnectImState {
         ...this.membersByConversation,
         [conversationId]: resolved.members ?? [],
       };
+      if (this.selectedConversationId === conversationId) void this.loadCurrentMessages();
       return true;
     } catch {
       return false;
@@ -1100,23 +1119,6 @@ export class ConnectImState {
         limit: 20,
         ...(cursor === undefined ? {} : { cursor }),
       });
-    } catch (error) {
-      throw new Error(this.#errorText(error), { cause: error });
-    }
-  }
-
-  /** 按精确 userId 查询用户公开名片。 */
-  async getUserProfile(userId: string): Promise<ImUserSummary> {
-    const chat = this.#chat;
-    if (chat === null) throw new Error(t('connectIm.notConnected'));
-    if (typeof chat.getImUserProfile !== 'function') {
-      throw new Error(t('connectIm.featureUnavailableRestart'));
-    }
-    const trimmed = userId.trim();
-    if (trimmed === '') throw new Error(t('connectIm.inputUserId'));
-    try {
-      const result = await chat.getImUserProfile({ userId: trimmed });
-      return result.user;
     } catch (error) {
       throw new Error(this.#errorText(error), { cause: error });
     }
@@ -1489,37 +1491,6 @@ export class ConnectImState {
     } catch (error) {
       throw new Error(this.#errorText(error), { cause: error });
     }
-  }
-
-  async clearLocalData(): Promise<void> {
-    const chat = this.#chat;
-    const accountId = this.account?.userId;
-    if (chat === null || accountId === undefined) return;
-    await chat.clearLocalData({ accountId });
-    this.conversations = [];
-    this.membersByConversation = {};
-    this.previews = {};
-    this.selectedConversationId = null;
-    this.messages = [];
-    this.messagesHasMore = false;
-    this.attachmentPreviews = {};
-    this.attachmentErrors = {};
-    this.attachmentBusy = {};
-    this.variantBusy = {};
-    this.variantPreviews = {};
-    this.variantErrors = {};
-    this.#imageRequested.clear();
-    this.#detailInFlight.clear();
-    this.#detailAttempted.clear();
-    this.#lastSystemPreview.clear();
-    this.#detailRevision.clear();
-    this.#lastScannedSeq.clear();
-    this.#variantRequested.clear();
-    this.usage = emptyUsage();
-    await chat.open({ accountId });
-    await this.loadLocal();
-    await this.triggerSync();
-    void chat.realtimeStart().catch(() => undefined);
   }
 }
 

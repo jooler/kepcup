@@ -1,15 +1,18 @@
 <script lang="ts">
-  import { AudioLines, Loader2, Settings2, Smile, WifiOff } from '@lucide/svelte';
-  import { onDestroy, type Snippet } from 'svelte';
+  import type { ImUserSummary, MessageRecord } from '@kepcup/chat-store';
+  import { AudioLines, Loader2, Plus, Settings2, Smile, WifiOff } from '@lucide/svelte';
+  import { onDestroy } from 'svelte';
   import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
   import { sensors } from '$lib/sensors/sensors.svelte';
   import { SensorDisabledError } from '$lib/sensors/types';
   import { connectIm } from './connect-im.svelte';
+  import ConnectAddMembersDialog from './ConnectAddMembersDialog.svelte';
   import ConnectGroupPanel from './ConnectGroupPanel.svelte';
   import ConnectMessageItem from './ConnectMessageItem.svelte';
-  import { conversationTitle } from './connect-im-format';
+  import { conversationTitle, defaultGroupTitle, isOwnMessage } from './connect-im-format';
+  import { addMembersExcludeIds, addMembersModeFor } from './connect-im-users';
   import { BASIC_EMOJIS, MAX_VOICE_BYTES } from './connect-im-media';
   import {
     MAX_RECORDING_MS,
@@ -27,8 +30,6 @@
     connectVoiceMessageButtonDisabled,
     type ConnectComposerAdapter,
   } from '../chats/composer-connect';
-
-  let { headerActions }: { headerActions?: Snippet } = $props();
 
   const conversation = $derived(connectIm.activeConversation);
   const members = $derived(
@@ -63,6 +64,30 @@
       conversation.status === 'active' &&
       !connectIm.groupManagementAvailable,
   );
+  /** 1:1 对端（建 3 人群时一并拉入，成为新群初始成员）。 */
+  const directPeer = $derived.by(() => {
+    if (conversation === null || conversation.type !== 'direct') return null;
+    return (
+      members.find(
+        (member) => member.status === 'active' && member.userId !== connectIm.selfUserId,
+      ) ?? null
+    );
+  });
+  /**
+   * 右上角「+」：1:1 会话点开选择真人建新群（原 1:1 保留）；群聊仅群主 / 管理员可拉人；
+   * 自我会话 / 官方会话 / 已解散会话不显示。
+   */
+  const addMembersMode = $derived(
+    addMembersModeFor(
+      conversation,
+      members,
+      connectIm.selfUserId,
+      connectIm.groupManagementAvailable,
+    ),
+  );
+  const canAddMembers = $derived(addMembersMode !== null);
+  /** 候选排除：自己 + 当前会话全部成员（含 1:1 对端，避免重复选择）。 */
+  const excludeMemberIds = $derived(addMembersExcludeIds(members, connectIm.selfUserId));
 
   /** Connect 输入坞适配器：发文本 / 附件固定到发起时的会话 id，目标已不是当前会话就报错（切会话后不发到新会话）；ASR 未配置时按 Connect 口径 toast。 */
   const composerAdapter = $derived.by<ConnectComposerAdapter | null>(() => {
@@ -96,15 +121,17 @@
 
   let emojiOpen = $state(false);
   let groupPanelOpen = $state(false);
+  let addMembersOpen = $state(false);
 
   // 发语音（语音消息）：录音 → connectIm.sendVoice(WAV 附件 + durationMs)。
   // 语音输入（转文字填输入框）由 Composer 的语音键承担，不在这里重复；
-  // 两路录音互斥：本组件录音 / 发送在途 → Composer Mic 禁用；Composer 语音输入占用 → 本组件发语音禁用。
+  // 两路录音互斥：本组件录音 / 启动中 / 发送在途 → Composer Mic 禁用；Composer 语音输入占用（含启动中）→ 本组件发语音禁用。
   let voiceInputBusy = $state(false);
   function setVoiceInputBusy(busy: boolean): void {
     voiceInputBusy = busy;
   }
   let recording = $state(false);
+  let voiceStarting = $state(false);
   let recordingElapsed = $state(0);
   let recordingBusy = $state(false);
   let activeRecording: ActiveRecording | null = null;
@@ -113,6 +140,16 @@
   let recordingStartedAt = 0;
   let recordingSession = 0;
   let lastConversationId = connectIm.selectedConversationId;
+
+  const chainKeys = $derived(connectIm.messages.map(chainKey));
+
+  /** 连排键：相邻同发送者的文本消息合并圆角（与数字员工对话 MessageList 口径一致）。 */
+  function chainKey(message: MessageRecord): string | null {
+    if (message.messageType !== 'text') return null;
+    return isOwnMessage(message, connectIm.selfUserId)
+      ? 'self'
+      : `peer:${message.senderUserId ?? ''}`;
+  }
 
   $effect(() => {
     const messages = connectIm.messages;
@@ -128,13 +165,14 @@
     }
   });
 
-  // 切换会话时取消进行中的录音、关闭群管理面板与表情面板，避免把操作带到别的会话。
+  // 切换会话时取消进行中的录音、关闭弹层 / 群管理面板与表情面板，避免把操作带到别的会话。
   $effect(() => {
     const id = connectIm.selectedConversationId;
     if (id !== lastConversationId) {
       lastConversationId = id;
       groupPanelOpen = false;
       emojiOpen = false;
+      addMembersOpen = false;
       if (recording) cancelRecording();
     }
   });
@@ -144,11 +182,43 @@
     if (groupPanelOpen && !canManageGroup) groupPanelOpen = false;
   });
 
+  // 会话不再允许加人（失去管理员权限 / 群解散 / 会话切换）时关闭加人对话框。
+  $effect(() => {
+    if (addMembersOpen && (addMembersMode === null || !canAddMembers)) addMembersOpen = false;
+  });
+
   function toggleGroupPanel(): void {
     if (!canManageGroup || conversation === null) return;
     const next = !groupPanelOpen;
     groupPanelOpen = next;
     if (next) void connectIm.refreshConversationDetail(conversation.conversationId);
+  }
+
+  /**
+   * 「+」确认：1:1 → 以「对端 + 所选真人（+ 自己由服务端补）」创建新群聊（原 1:1 保留不变，
+   * 新群无历史消息）；群聊 → 把所选真人拉入当前群（新成员仅见入群后新消息）。
+   */
+  async function confirmAddMembers(users: ImUserSummary[]): Promise<void> {
+    if (conversation === null || addMembersMode === null) return;
+    if (addMembersMode === 'create-group') {
+      if (directPeer === null) throw new Error(t('connectIm.actionFailed'));
+      const peer = directPeer;
+      const memberIds = [
+        peer.userId,
+        ...users.map((user) => user.userId).filter((id) => id !== peer.userId),
+      ];
+      const names = [
+        peer.displayName?.trim() || peer.userId.slice(0, 8),
+        ...users.map((user) => user.displayName),
+      ];
+      await connectIm.createGroup(defaultGroupTitle(names), memberIds);
+    } else {
+      await connectIm.addGroupMembers(
+        conversation.conversationId,
+        users.map((user) => user.userId),
+      );
+    }
+    addMembersOpen = false;
   }
 
   function clearRecordingTimers(): void {
@@ -174,59 +244,74 @@
   }
 
   async function startVoiceMessage(): Promise<void> {
-    if (!canStartVoiceMessage({ recording, recordingBusy, voiceInputBusy })) return;
-    if (connectIm.selectedConversationId === null) return;
+    if (
+      !canStartVoiceMessage({
+        recording,
+        recordingBusy,
+        voiceInputBusy,
+        starting: voiceStarting,
+      })
+    )
+      return;
+    const conversationId = connectIm.selectedConversationId;
+    if (conversationId === null) return;
     if (!sensors.state.microphone.enabled) {
       toast.error(t('connectIm.micDisabled'));
       return;
     }
-    let access: Awaited<ReturnType<typeof sensors.ensureAccess>>;
-    try {
-      access = await sensors.ensureAccess('microphone');
-    } catch {
-      toast.error(t('connectIm.micUnavailable'));
-      return;
-    }
-    if (access !== 'granted') {
-      toast.error(access === 'denied' ? t('connectIm.micDenied') : t('connectIm.micUnavailable'));
-      return;
-    }
     const session = ++recordingSession;
+    // 进入 await（权限弹窗 + 开流）前先占「启动中」互斥位：Composer 语音输入据此禁用 / 拒绝。
+    voiceStarting = true;
     let opened: Awaited<ReturnType<typeof sensors.open>> | null = null;
     let acquired: ActiveRecording;
     try {
-      opened = await sensors.open('microphone');
-      acquired = await startVoiceRecording(opened.stream, () => undefined);
-    } catch (error) {
-      if (opened !== null) {
+      let access: Awaited<ReturnType<typeof sensors.ensureAccess>>;
+      try {
+        access = await sensors.ensureAccess('microphone');
+      } catch {
+        toast.error(t('connectIm.micUnavailable'));
+        return;
+      }
+      if (access !== 'granted') {
+        toast.error(access === 'denied' ? t('connectIm.micDenied') : t('connectIm.micUnavailable'));
+        return;
+      }
+      try {
+        opened = await sensors.open('microphone');
+        acquired = await startVoiceRecording(opened.stream, () => undefined);
+      } catch (error) {
+        if (opened !== null) {
+          for (const track of opened.stream.getTracks()) track.stop();
+        }
+        if (error instanceof SensorDisabledError) {
+          toast.error(t('connectIm.micDisabled'));
+        } else {
+          toast.error(
+            t('connectIm.micFailed', {
+              reason: error instanceof Error ? error.message : String(error),
+            }),
+          );
+        }
+        return;
+      }
+      if (session !== recordingSession || connectIm.selectedConversationId !== conversationId) {
         for (const track of opened.stream.getTracks()) track.stop();
+        acquired.cancel();
+        return;
       }
-      if (error instanceof SensorDisabledError) {
-        toast.error(t('connectIm.micDisabled'));
-      } else {
-        toast.error(
-          t('connectIm.micFailed', {
-            reason: error instanceof Error ? error.message : String(error),
-          }),
-        );
-      }
-      return;
+      activeRecording = acquired;
+      recording = true;
+      recordingStartedAt = Date.now();
+      recordingElapsed = 0;
+      recordingTimer = setInterval(() => {
+        recordingElapsed = Date.now() - recordingStartedAt;
+      }, 100);
+      recordingAutoStop = setTimeout(() => {
+        if (recording) void finishVoiceMessage();
+      }, MAX_RECORDING_MS);
+    } finally {
+      voiceStarting = false;
     }
-    if (session !== recordingSession) {
-      for (const track of opened.stream.getTracks()) track.stop();
-      acquired.cancel();
-      return;
-    }
-    activeRecording = acquired;
-    recording = true;
-    recordingStartedAt = Date.now();
-    recordingElapsed = 0;
-    recordingTimer = setInterval(() => {
-      recordingElapsed = Date.now() - recordingStartedAt;
-    }, 100);
-    recordingAutoStop = setTimeout(() => {
-      if (recording) void finishVoiceMessage();
-    }, MAX_RECORDING_MS);
   }
 
   async function finishVoiceMessage(): Promise<void> {
@@ -276,12 +361,6 @@
     resetRecordingState();
     if (active !== null) active.cancel();
   });
-
-  const realtimeLabel = $derived(
-    connectIm.realtimeStatus === 'connected'
-      ? t('connectIm.realtimeConnected')
-      : t('connectIm.realtimePolling'),
-  );
 </script>
 
 <section
@@ -331,21 +410,20 @@
           {t('connectIm.groupManageUnavailableRestart')}
         </span>
       {/if}
-      {#if conversation !== null}
-        <span
-          class={[
-            'shrink-0 rounded-full border px-2 py-0.5 text-[11px]',
-            connectIm.realtimeStatus === 'connected'
-              ? 'border-primary/30 text-primary'
-              : 'text-muted-foreground',
-          ]}
-          data-testid="connect-im-realtime-status"
-          data-status={connectIm.realtimeStatus}
+      {#if canAddMembers}
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          aria-label={t('connectIm.addMembers')}
+          title={t('connectIm.addMembers')}
+          aria-haspopup="dialog"
+          aria-expanded={addMembersOpen}
+          onclick={() => (addMembersOpen = true)}
+          data-testid="connect-im-add-members-button"
         >
-          {realtimeLabel}
-        </span>
+          <Plus class="size-4" aria-hidden="true" />
+        </Button>
       {/if}
-      {@render headerActions?.()}
     </div>
   </header>
 
@@ -390,13 +468,16 @@
       </div>
     {/if}
 
+    <!-- 消息列表与数字员工对话（MessageList）同构：滚动容器同内缩 / 滚动条槽，
+         内容列 chat-column-width 居中限宽，气泡列 chat-flow-width（手机形态 100%-48px）。 -->
     <div
-      class="min-h-0 flex-1 overflow-y-auto px-4 py-3"
+      class="flex min-h-0 flex-1 flex-col gap-1 overflow-x-hidden overflow-y-auto px-4 py-3"
+      style="scrollbar-gutter: stable; overflow-anchor: none; padding-inline-end: calc(1rem - var(--chat-scrollbar-width));"
       bind:this={listEl}
       data-testid="connect-im-messages"
     >
       {#if connectIm.messagesHasMore}
-        <div class="mb-3 flex justify-center">
+        <div class="mx-auto flex h-8 shrink-0 items-center justify-center">
           <Button
             size="xs"
             variant="ghost"
@@ -407,14 +488,20 @@
           </Button>
         </div>
       {/if}
-      <div class="flex flex-col gap-2.5">
-        {#each connectIm.messages as message (message.localId)}
+      <div class="chat-column-width mx-auto flex w-full min-w-0 flex-col">
+        {#each connectIm.messages as message, index (message.localId)}
+          {@const key = chainKeys[index]}
+          {@const merge = {
+            above: key !== null && chainKeys[index - 1] === key,
+            below: key !== null && chainKeys[index + 1] === key,
+          }}
           <ConnectMessageItem
             {message}
             selfUserId={connectIm.selfUserId}
             {members}
             {conversation}
             {showSender}
+            {merge}
           />
         {/each}
       </div>
@@ -423,10 +510,10 @@
       {/if}
     </div>
 
-    <footer class="relative shrink-0 border-t px-3 py-2" data-testid="connect-im-composer">
+    <footer class="relative shrink-0 px-4 pt-2 pb-3" data-testid="connect-im-composer">
       {#if emojiOpen}
         <div
-          class="absolute bottom-full left-3 z-30 mb-2 grid w-64 grid-cols-6 gap-1 rounded-lg border bg-popover p-2 shadow-lg"
+          class="absolute bottom-full left-4 z-30 mb-2 grid w-64 grid-cols-6 gap-1 rounded-lg border bg-popover p-2 shadow-lg"
           role="dialog"
           aria-label={t('connectIm.emojiPanel')}
           data-testid="connect-im-emoji-panel"
@@ -483,7 +570,7 @@
       <Composer
         bind:this={composer}
         connect={composerAdapter}
-        connectHostVoiceBusy={recording || recordingBusy}
+        connectHostVoiceBusy={recording || voiceStarting || recordingBusy}
         onConnectVoiceInputBusyChange={setVoiceInputBusy}
         placeholderText={t('connectIm.messagePlaceholder')}
       >
@@ -492,7 +579,7 @@
             variant="ghost"
             size="icon"
             class="size-8 shrink-0 rounded-full border-border text-muted-foreground hover:text-foreground"
-            disabled={recording}
+            disabled={recording || voiceStarting}
             onclick={() => (emojiOpen = !emojiOpen)}
             aria-label={t('connectIm.emoji')}
             title={t('connectIm.emoji')}
@@ -512,6 +599,7 @@
               recordingBusy,
               sendingVoice: connectIm.sendingVoice,
               voiceInputBusy,
+              starting: voiceStarting,
             })}
             onclick={() => {
               if (recording) void finishVoiceMessage();
@@ -531,6 +619,15 @@
         {/snippet}
       </Composer>
     </footer>
+
+    {#if addMembersOpen && canAddMembers && addMembersMode !== null}
+      <ConnectAddMembersDialog
+        mode={addMembersMode}
+        excludeUserIds={excludeMemberIds}
+        onclose={() => (addMembersOpen = false)}
+        onconfirm={confirmAddMembers}
+      />
+    {/if}
 
     {#if groupPanelOpen && canManageGroup}
       <ConnectGroupPanel

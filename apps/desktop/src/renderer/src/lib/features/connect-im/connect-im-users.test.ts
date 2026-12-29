@@ -3,11 +3,11 @@ import type { ConversationRecord, ImUserSummary, MemberRecord } from '@kepcup/ch
 import {
   MAX_USER_SEARCH_LENGTH,
   MIN_USER_SEARCH_LENGTH,
+  addMembersExcludeIds,
+  addMembersModeFor,
   groupPermissions,
   memberActionsFor,
-  mergeSelectedUserIds,
   normalizeSearchQuery,
-  parseUserIdsInput,
   preventSearchSubmitOnEnter,
   removeSelectedUser,
   searchQueryLength,
@@ -67,17 +67,6 @@ describe('connect-im 用户搜索辅助', () => {
     expect(searchQueryState('a'.repeat(MAX_USER_SEARCH_LENGTH))).toBe('valid');
     expect(searchQueryState('a'.repeat(MAX_USER_SEARCH_LENGTH + 1))).toBe('too-long');
     expect(MIN_USER_SEARCH_LENGTH).toBe(2);
-  });
-
-  it('解析手动输入的 UUID 列表（空格 / 逗号 / 分号 / 换行分隔）并去重保序', () => {
-    expect(parseUserIdsInput('u-1, u-2; u-1\n u-3，u-2')).toEqual(['u-1', 'u-2', 'u-3']);
-    expect(parseUserIdsInput('   ')).toEqual([]);
-  });
-
-  it('合并已选用户与手动输入的 UUID（去重保序）', () => {
-    const selected = [user('u-2'), user('u-1')];
-    expect(mergeSelectedUserIds(selected, 'u-1 u-3')).toEqual(['u-2', 'u-1', 'u-3']);
-    expect(mergeSelectedUserIds(selected, '  ')).toEqual(['u-2', 'u-1']);
   });
 
   it('多选切换 / 移除用户', () => {
@@ -273,5 +262,61 @@ describe('搜索框 Enter 不提交外层新建会话表单', () => {
     const letter = fakeEvent('a');
     expect(preventSearchSubmitOnEnter(letter)).toBe(false);
     expect(letter.prevented).toBe(false);
+  });
+});
+
+describe('头栏「+」按钮显示条件与候选排除', () => {
+  const direct = conversation({
+    conversationId: 'd1',
+    type: 'direct',
+    title: '',
+    ownerUserId: null,
+  });
+  const group = conversation({ conversationId: 'g1', type: 'group' });
+  const self = conversation({ conversationId: 's1', type: 'self', title: '', ownerUserId: 'u-me' });
+  const official = conversation({ conversationId: 'o1', type: 'official', title: '官方' });
+
+  it('1:1 有对端时可建群；无对端 / 自我 / 官方 / 已解散不显示', () => {
+    expect(
+      addMembersModeFor(direct, [member('u-me', 'member'), member('u-peer', 'member')], 'u-me'),
+    ).toBe('create-group');
+    expect(addMembersModeFor(direct, [member('u-me', 'member')], 'u-me')).toBeNull();
+    expect(
+      addMembersModeFor(
+        direct,
+        [member('u-me', 'member'), member('u-peer', 'member', 'left')],
+        'u-me',
+      ),
+    ).toBeNull();
+    expect(addMembersModeFor(self, [member('u-me', 'owner')], 'u-me')).toBeNull();
+    expect(addMembersModeFor(official, [], 'u-me')).toBeNull();
+    expect(
+      addMembersModeFor(
+        conversation({ status: 'dissolved' }),
+        [member('u-me', 'owner'), member('u-peer', 'member')],
+        'u-me',
+      ),
+    ).toBeNull();
+  });
+
+  it('群聊仅群主 / 管理员且群管理能力可用时可拉人', () => {
+    const members = [
+      member('u-owner', 'owner'),
+      member('u-admin', 'admin'),
+      member('u-member', 'member'),
+    ];
+    expect(addMembersModeFor(group, members, 'u-owner')).toBe('add-members');
+    expect(addMembersModeFor(group, members, 'u-admin')).toBe('add-members');
+    expect(addMembersModeFor(group, members, 'u-member')).toBeNull();
+    expect(addMembersModeFor(group, members, 'u-owner', false)).toBeNull();
+  });
+
+  it('候选排除集合包含自己与全部会话成员（含非 active）', () => {
+    const ids = addMembersExcludeIds(
+      [member('u-me', 'member'), member('u-peer', 'member'), member('u-left', 'member', 'left')],
+      'u-me',
+    );
+    expect(ids.sort()).toEqual(['u-left', 'u-me', 'u-peer']);
+    expect(addMembersExcludeIds([member('u-peer', 'member')], null).sort()).toEqual(['u-peer']);
   });
 });

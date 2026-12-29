@@ -232,7 +232,7 @@ export class ConnectUserSearchController {
       clearTimeout(this.#timer);
       this.#timer = null;
     }
-    const length = Array.from(query).length;
+    const length = connectSearchQueryLength(query);
     if (length < CONNECT_USER_SEARCH_MIN_LENGTH || length > CONNECT_USER_SEARCH_MAX_LENGTH) {
       this.#setPending(false);
       this.#deps.onResult({ query: '', users: [] });

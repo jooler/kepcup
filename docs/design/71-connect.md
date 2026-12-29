@@ -1504,7 +1504,7 @@ type PresignOptions struct {
 **单栏 Connect 视图（ConnectImView / ConnectChatWindow）**
 
 - ConnectImView 不再渲染 `connect-im-conversation-list` 会话列表栏与列表底部「清除本地聊天记录」；状态分支（加载 / 未登录 / 错误重试）保留，就绪后只渲染 `ConnectChatWindow` + 浮层。
-- 原列表栏头部的动作（给自己发消息 `connect-im-self-chat` / 新建单聊 `connect-im-new-direct` / 新建群聊 `connect-im-new-group` / 同步 `connect-im-refresh` / 清除本地记录 `connect-im-clear-local`）以 snippet `headerActions` 传给 ConnectChatWindow，渲染在聊天窗口头栏右侧（头栏恒渲染：无会话时标题为 `connectIm.title`）；新建表单（`connect-im-new-form`）与清除确认（`connect-im-clear-confirm-panel`）改为右上角浮层卡片且**互斥打开**（打开一个即关闭另一个），表单内容 / testid 不变。
+- 原列表栏头部的动作（给自己发消息 `connect-im-self-chat` / 新建单聊 `connect-im-new-direct` / 新建群聊 `connect-im-new-group` / 同步 `connect-im-refresh` / 清除本地记录 `connect-im-clear-local`）以 snippet `headerActions` 传给 ConnectChatWindow，渲染在聊天窗口头栏右侧（头栏恒渲染：无会话时标题为 `connectIm.title`）；新建表单（`connect-im-new-form`）与清除确认（`connect-im-clear-confirm-panel`）改为右上角浮层卡片且**互斥打开**（打开一个即关闭另一个），表单内容 / testid 不变。**以上头栏动作、连接状态、新建表单与清除确认已在 §11.26 全部移除**，头栏右上角只保留群管理按钮与「+」（建群 / 拉人）。
 - 无选中会话时空态引导 `connect-im-empty-chat`（新增文案 `connectIm.emptyChatHint`）。
 
 **输入区复用 Composer（connect 模式，Composer.svelte + composer-connect.ts）**
@@ -1563,3 +1563,65 @@ type PresignOptions struct {
 
 **未做 / 说明**：好友请求的「已发出」条目仅展示（服务端无取消端点）；未看角标为本机本地状态（服务端无已读端点，不跨终端同步已读）；e2e / 真机视觉未运行。
 
+---
+
+### 11.26 真人对话组件调整、建群 / 拉人入口与入群历史过滤（2026-12-30，宿主仓）
+
+**范围**：桌面端 Connect 真人 IM 界面收口——移除聊天头栏右上角的旧动作与连接状态、移除输入区上方分割线、消息容器 / 气泡与数字员工对话对齐；1:1 与群聊右上角新增「+」：1:1 选择真人就地创建新群（原 1:1 保留、新群从头开始），群聊选择真人拉入当前群；新成员仅能看到入群之后的新消息（按成员 `joinedSeq` 过滤本地缓存历史）；顺带修复录音互斥的异步启动窗口与 0696d816 复审的 3 条小项。不改 Connect 服务端实现（`joinedSeq` 为服务端后续契约字段，客户端已按可选字段对接）。
+
+**1. 头栏动作与分割线移除（ConnectImView / ConnectChatWindow）**
+
+- 移除头栏右侧的「连接状态」（`connect-im-realtime-status`）、「给自己发消息」（`connect-im-self-chat`）、「新建单聊 / 新建群聊」（`connect-im-new-direct` / `connect-im-new-group`）、「同步 / 重试」（`connect-im-refresh`）、「清除本地记录」（`connect-im-clear-local`）按钮；`headerActions` snippet、新建表单（`connect-im-new-form` 及 `NewConversationForm` / `connect-im-new-form.svelte.ts`）、清除确认浮层（`connect-im-clear-confirm-panel`）、手动 UUID 名片预览（`UserProfileLookup`）、`connectIm.getUserProfile` / `userProfileAvailable` / `connectIm.clearLocalData` 等仅服务这些入口的状态与 i18n 文案一并删除（`connectIm.createGroup` / `createDirect` 等仓储能力保留，供本页「+」/ 通讯录 / 全局搜索调用）。
+- ConnectImView 仅保留状态分支（加载 / 未登录 / 错误重试）与 `ConnectChatWindow`；头栏保留会话标题、群成员数、解散提示、群管理按钮（`connect-im-group-manage-button`）与「+」（`connect-im-add-members-button`）。
+- 输入区（`footer`）移除顶部 `border-t` 分割线，横向内缩改 `px-4` 与消息列对齐（`pt-2 pb-3`）。
+
+**2. 消息容器与气泡对齐数字员工对话（ConnectChatWindow / ConnectMessageItem）**
+
+- 消息列表滚动容器与 `MessageList.svelte` 同构：`scrollbar-gutter: stable; overflow-anchor: none; padding-inline-end: calc(1rem - var(--chat-scrollbar-width))`，内层内容列 `chat-column-width mx-auto flex w-full min-w-0 flex-col`（最大宽度 `--chat-column-max-width` = 48rem + 200px）。
+- 消息气泡列：`chat-flow-width`（`min(78%, 37.44rem)`），手机形态（`narrowLayout.narrow || NATIVE_SHELL`）改 `max-w-[calc(100%-48px)]`；气泡容器复用 `$lib/uiConfig` 的 `uiConfig.messageBubble` + `messageBubbleStyle(metrics, merge, align)`（常规圆角由行高与内边距推导、连排收 6px 角；padding 8×12、字号 14px、行高 21px；媒体消息沿用 6px 内边距）。
+- 配色与数字员工一致：自己的气泡 `bg-primary text-primary-foreground`（右对齐），对方气泡 `bg-muted text-foreground`（左对齐），移除旧 `rounded-2xl border ...`；自己/对方文本消息相邻且同发送者时按 `chainKeys` 连排（仅 text）。群聊 / 官方会话保留对方 28px 首字母头像（单聊不显示头像），发送者名 `mb-0.5 text-[11px]`；系统消息改为 `chat-flow-width rounded-full bg-muted` 与数字员工系统提示一致。
+- 系统消息、时间 / 重试 / 撤回 / 已读等原有特性保持不变。
+
+**3. 右上角「+」：1:1 建群与群聊拉人（ConnectChatWindow / ConnectAddMembersDialog / connect-im-users.ts）**
+
+- 显示条件（`addMembersModeFor`）：1:1 active 且能解析到对端 → `create-group`；群聊 active、当前用户是群主 / 管理员且群管理能力可用 → `add-members`；自我会话 / 官方会话 / 已解散 / 普通群成员不显示。候选排除（`addMembersExcludeIds`）= 自己 + 当前会话全部成员（含 1:1 对端）。
+- 弹窗 `ConnectAddMembersDialog.svelte`：复用 `ConnectUserSearch`（多选、搜索能力不可用时提示重启），支持已选标签移除、取消、确认（至少选 1 人；确认在途禁用防重）。
+- 1:1 建群：`connectIm.createGroup(defaultGroupTitle([对端名, ...所选真人名]), [对端 userId, ...所选 userId])` → 服务端 `POST /api/v1/im/conversations`（`type=group`，创建者由服务端作为 owner 加入）；默认群名用「、」连接并截断 64 码点（空回落「群聊」）。**原 1:1 会话不删除、不迁移**，新群新 conversationId 无历史消息（仅有服务端 `group_created` 系统消息），创建后 `createGroup` 选中并进入新群，左栏混排自动出现新群条目。
+- 群聊拉人：`connectIm.addGroupMembers(conversationId, userIds)` → `POST /api/v1/im/conversations/{id}/members`，成功后静默刷新成员并继续同步。
+
+**4. 新成员只看入群后消息（joinedSeq）**
+
+- 服务端契约（待落地，按用户指定字段名先接）：`ImConversationMember.joinedSeq`（成员入群时的会话 seq 水位；缺省 / 未下发时按 null 不过滤）。
+- chat-store：`ServerConversationMember.joinedSeq?` / `MemberRecord.joinedSeq?`；`normalizeConversation` 透传；本地 `members` 表迁移 v3 新增 `joined_seq` 列并落库（`CHAT_SCHEMA_VERSION = 3`）。
+- 桌面端 `connect-im-format.ts`：`selfJoinedSeq(members, selfUserId)` / `visibleMessagesForMember(messages, joinedSeq)`（`seq <= joinedSeq` 丢弃、`seq === null` 本地待发保留）；`connectIm.loadCurrentMessages` 按当前用户成员 `joinedSeq` 过滤本地缓存历史，`messagesHasMore` 仅在最早可见 `seq > joinedSeq + 1` 时为 true，避免加载更早入口空转；`refreshConversationDetail` 刷新成员后重载当前消息。新成员本地不回填入群前缓存，群成员变化后的历史对未入群者不可见。
+
+**5. 复审小项（0696d816 / 65c7404d）**
+
+- I1 录音互斥异步启动窗口：Composer 新增 `voiceStarting`（`startRecording` 在 `await acquireRecording` 前置位、finally 复位，`onConnectVoiceInputBusyChange` 上报含 `voiceStarting`，Mic 禁用 / `canStartVoiceInput` 计入 `starting`）；ConnectChatWindow 新增 `voiceStarting`（`startVoiceMessage` 在 `await ensureAccess / open / startVoiceRecording` 前置位、finally 复位，并检查会话切换，`connectHostVoiceBusy` 含 `voiceStarting`、发语音禁用 / `canStartVoiceMessage` 计入 `starting`）。`composer-connect.ts` 的 `canStartVoiceInput` / `connectVoiceInputDisabled` / `canStartVoiceMessage` / `connectVoiceMessageButtonDisabled` 支持 `starting`。
+- S1：`GlobalSearchDialog.svelte` 注释改为 `searchImMessages` 已实现、桌面端待接入。
+- S2：`connect-search.ts` 控制器复用 `connectSearchQueryLength`（码点计数口径唯一）。
+- S4：`Composer.sendConnectFiles` 多文件批次切会话中止且 `sent > 0` 时，仅当编辑器文本仍等于发出时 caption 快照才清空，避免残留 caption 被误发到切换后的会话。
+
+**测试**：connect-im-ui.test.ts（头栏动作 / 连接状态 / 新建表单 / 清除确认已移除与上下分割线移除；消息容器 / 气泡对齐 uiConfig / chat-flow-width / chat-column-width；「+」按钮与 AddMembersDialog 接线；i18n key 存在性）、connect-im-users.test.ts（`addMembersModeFor` 1:1 / 群主管理员 / 普通成员 / 自我 / 官方 / 已解散与 `addMembersExcludeIds`）、connect-im-format.svelte.test.ts（`selfJoinedSeq` / `visibleMessagesForMember` / `defaultGroupTitle`）、connect-im.svelte.test.ts（`createGroup` 建群参数与选中断言 / 原 1:1 保留 / 新群空历史；`loadCurrentMessages` 按 `joinedSeq` 过滤与 `messagesHasMore`）、connect-im-user-search.svelte.test.ts（只保留 UserSearchController）、composer-connect.test.ts（`starting` 异步启动窗口互斥）；chat-store `crypto-db.test.ts` 迁移版本 3。i18n 新增 `connectIm.addMembers` / `selectGroupMembersTitle` / `addMembersTitle`，移除 `clearLocal*` / `newDirect` / `newGroup` / `targetUserId*` / `groupMembers*` / `manualUserIdToggle` / `userProfileLoading` / `realtimeConnected` / `realtimePolling` / `inputUserId`，更新 `emptyChatHint`。
+
+**未做 / 说明**：`joinedSeq` 依赖 Connect 服务端实现与契约同步，服务端未下发前客户端按 null 不过滤；e2e / 真机视觉未运行。
+
+### 11.26 群聊建群 / 拉人与新成员历史隔离（joined_seq，2026-12-30，服务端）
+
+**用户流程与能力**：真人在 1:1 对话右上角 + 选择真人确认后，建 3 人新群（原 1:1 会话保留，新群 `lastSeq` 从 `group_created` 系统消息起，左栏以群聊条目出现）；群聊详情右上角 + 继续拉人。新拉入的真人只能看到入群之后的新消息，入群前历史不可见；被移出 / 退出后重新加入再次隔离。
+
+**接口契约**（权威源 `packages/shared/src/connect/openapi.yaml`；Connect 仓 `api/openapi.yaml` / `internal/httpapi/openapi.gen.go`、Web `schema.d.ts`、本仓 `packages/shared/src/connect/generated/openapi.ts` 已同步）
+- `POST /api/v1/im/conversations`：`type=group` 时必填 `title`，`memberUserIds[]` 可一次指定多位初始成员（例如原 1:1 对端 + 新选真人；创建者自动为 owner，成员上限 `im.quota.max_group_members` 默认 200）。初始成员（含创建者）`joinedSeq=0`，可见建群起全部消息；写 `group_created` 系统消息并向全部初始成员发布 Centrifugo 同步提示。
+- `POST /api/v1/im/conversations/{conversationId}/members`：体 `{userIds[]}`（去重；已 active 成员忽略）。仅群 owner / admin（否则 403 `NOT_GROUP_ADMIN`），调用者禁言 / 封禁 403 `IM_MUTED` / `IM_BANNED`；会话非 active 409 `CONVERSATION_DISSOLVED`；超成员上限 409 `CONVERSATION_FULL`；目标不存在 / 非 active 404 `USER_NOT_FOUND`，目标被封禁 403 `TARGET_RESTRICTED`。成功写 `member_joined` 系统消息（payload `userIds` / `byUserId`），把新成员 / 重新加入成员的 `joined_seq` 设为加入前会话 `lastSeq`（`member_joined` 的 seq = `joined_seq + 1`，对入群者可见）、`last_read_seq` 置为入群后 `lastSeq`（不形成未读）；向 active 成员扇出 `message.created` 与 `conversation.member_changed`（`change=joined`，每个入群者一条，payload `{conversationId, userId, change, conversation}`）事件，并在事务提交后向全部 active 成员发布 Centrifugo 同步提示。拉黑校验仍仅作用于 1:1 建会话 / 发消息 / 传附件（群拉人不因拉黑拒绝，沿用既有语义）。
+- 响应字段：`ImConversation.joinedSeq`（当前用户在该会话的入群起始 seq；可选字段，服务端始终返回）与 `ImConversationMember.joinedSeq`（每名成员）。新成员 / 重新加入成员在 `conversation.member_changed`（`change=joined`）与同步提示后应重拉会话详情或 `/im/sync`；本人重新加入时客户端应按返回的 `joinedSeq` 清理本地该会话 `seq <= joinedSeq` 的旧缓存消息。
+
+**数据模型与迁移**：迁移 `0021_im_group_joined_seq` 给 `im_conversation_members` 增加 `joined_seq bigint NOT NULL DEFAULT 0 CHECK (joined_seq >= 0)`；既有成员回填 0（不截断历史）。新建群初始成员 / direct / official / self 均为 0；移除 / 退出保留原值，重新加入时覆盖为新的加入前 `lastSeq`。
+
+**过滤语义（全部读取路径仅可见 `seq > joined_seq`，老成员 joined_seq=0 行为不变）**：
+- `GET /api/v1/im/conversations/{conversationId}/messages`：latest / `beforeSeq` / `afterSeq` 三种分页均加 `seq > joined_seq` 下界；`beforeSeq` / `afterSeq` 传更小值不能突破下界，`hasMore` 按可见范围计算。
+- `GET /api/v1/im/messages/search`：`SearchImMessages` 增加 `m.seq > cm.joined_seq`，入群前历史不命中。
+- `GET /api/v1/im/sync`：`listImUserEventsAfter` 对 `message.created` / `message.recalled` 事件按当前成员 `joined_seq` 过滤（`msg.seq <= joined_seq` 不下发）；新成员不会收到入群前消息事件，被移出后重新加入的成员也不会经事件流回放过往历史消息事件。
+- `GET /api/v1/im/conversations` / `GET /api/v1/im/conversations/{conversationId}`：`lastMessage` 只取 `seq > joined_seq` 的最新可见消息（无则 `null`）；`unreadCount = max(0, lastSeq - max(lastReadSeq, joinedSeq))`；`joinedSeq` 随会话返回。入群时 `last_read_seq` 已置为入群后 `lastSeq`，新成员初始未读为 0。
+- 按 messageId 直接访问：`recallMessage`（seq <= joined_seq → 404 `NOT_FOUND` message not found）、`createReport`（同上 404 `NOT_FOUND`）、`sendMessage` 的 `replyToId`（不可见 → 400 `INVALID_REQUEST`）、`downloadImAttachment`（绑定消息 seq <= joined_seq → 404 `ATTACHMENT_NOT_FOUND`；上传者本人重新加入后同样拒绝）。`markConversationRead` 的 `seq` 以 `joined_seq` 为下界对齐，未读不含入群前消息。管理端 `/api/v1/admin/im/*` 不受 joined_seq 过滤（运维可见全量）。
+
+**测试与验证**：`internal/migrations/migrate_test.go`（21 个迁移、0021 列 / 默认值 / CHECK / down / 往返）；`internal/httpapi/im_group_joined_seq_integration_test.go`（真实 PostgreSQL：3 人建群初始 joinedSeq=0；拉人后新成员三种分页 / 搜索 / sync / lastMessage / unread / 撤回 / 举报 / 回复 / 附件 / 已读全部隔离且老成员不受影响；移除后重新加入重新记录 joined_seq 再次隔离，含上传者旧附件拒绝与事件流不回放）。桌面端需按上文对接：`conversation.member_changed(change=joined)` 时本人重拉会话并清除 `seq <= joinedSeq` 本地缓存。

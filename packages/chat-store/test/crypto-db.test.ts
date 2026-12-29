@@ -242,7 +242,7 @@ describe('encrypted chat.db', () => {
       const key = keyStore.peek('user-mig')!;
       const raw = openEncryptedDatabase(chatAccountPaths(temp.dir, 'user-mig').dbFile, key);
       try {
-        expect(raw.pragma('user_version', { simple: true })).toBe(2);
+        expect(raw.pragma('user_version', { simple: true })).toBe(3);
         for (const table of [
           'local_meta',
           'conversations',

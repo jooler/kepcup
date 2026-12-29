@@ -173,4 +173,42 @@ describe('Connect 语音输入与发语音互斥（M4）', () => {
       }),
     ).toBe(false);
   });
+
+  it('异步启动窗口（等权限 / 开流）也互斥：starting 计入占用', () => {
+    // 语音输入启动中：Mic 禁用、不能再次开始，且通知宿主发语音按钮禁用。
+    expect(
+      connectVoiceInputDisabled({
+        readOnly: false,
+        voiceBusy: false,
+        hostVoiceBusy: false,
+        starting: true,
+      }),
+    ).toBe(true);
+    expect(
+      canStartVoiceInput({
+        readOnly: false,
+        recording: false,
+        voiceBusy: false,
+        hostVoiceBusy: false,
+        starting: true,
+      }),
+    ).toBe(false);
+    // 发语音启动中：宿主 busy 等价，发语音按钮禁用、不能再开始发语音。
+    expect(
+      canStartVoiceMessage({
+        recording: false,
+        recordingBusy: false,
+        voiceInputBusy: false,
+        starting: true,
+      }),
+    ).toBe(false);
+    expect(
+      connectVoiceMessageButtonDisabled({
+        recordingBusy: false,
+        sendingVoice: false,
+        voiceInputBusy: false,
+        starting: true,
+      }),
+    ).toBe(true);
+  });
 });

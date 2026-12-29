@@ -4,7 +4,6 @@ import type { ConversationRecord, ImUserSummary, MemberRecord } from '@kepcup/ch
 export const MIN_USER_SEARCH_LENGTH = 2;
 export const MAX_USER_SEARCH_LENGTH = 32;
 export const USER_SEARCH_DEBOUNCE_MS = 300;
-export const USER_PROFILE_LOOKUP_DEBOUNCE_MS = 400;
 
 /** 搜索框里按 Enter 不应提交外层新建会话表单（取消防表单默认提交）。 */
 export function preventSearchSubmitOnEnter(event: {
@@ -37,39 +36,6 @@ export function searchQueryState(raw: string): SearchQueryState {
   return 'valid';
 }
 
-/** 解析手动输入的 UUID 列表（空格 / 逗号 / 分号 / 换行分隔），去重保序。 */
-export function parseUserIdsInput(raw: string): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const part of raw.split(/[\s,，;；]+/)) {
-    const id = part.trim();
-    if (id === '' || seen.has(id)) continue;
-    seen.add(id);
-    out.push(id);
-  }
-  return out;
-}
-
-/** 合并已选用户与手动输入的 UUID（去重保序）。 */
-export function mergeSelectedUserIds(
-  selected: readonly ImUserSummary[],
-  manualInput: string,
-): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const user of selected) {
-    if (seen.has(user.userId)) continue;
-    seen.add(user.userId);
-    out.push(user.userId);
-  }
-  for (const id of parseUserIdsInput(manualInput)) {
-    if (seen.has(id)) continue;
-    seen.add(id);
-    out.push(id);
-  }
-  return out;
-}
-
 /** 多选模式下切换一个用户（已选则移除，未选则追加）。 */
 export function toggleSelectedUser(
   selected: readonly ImUserSummary[],
@@ -86,6 +52,46 @@ export function removeSelectedUser(
   userId: string,
 ): ImUserSummary[] {
   return selected.filter((item) => item.userId !== userId);
+}
+
+export type AddMembersMode = 'create-group' | 'add-members';
+
+/**
+ * 头栏右上角「+」的状态：
+ * - 1:1（active，能解析到对端）→ create-group：选真人 + 对端建新群（原 1:1 保留）；
+ * - 群聊（active，当前用户是群主 / 管理员且群管理能力可用）→ add-members：拉人进群；
+ * - 自我会话 / 官方会话 / 已解散 / 普通群成员 → null（不显示「+」）。
+ */
+export function addMembersModeFor(
+  conversation: ConversationRecord | null,
+  members: readonly MemberRecord[],
+  selfUserId: string | null,
+  groupManagementAvailable = true,
+): AddMembersMode | null {
+  if (conversation === null || conversation.status !== 'active') return null;
+  if (conversation.type === 'direct') {
+    if (selfUserId === null) return null;
+    const hasPeer = members.some(
+      (member) => member.status === 'active' && member.userId !== selfUserId,
+    );
+    return hasPeer ? 'create-group' : null;
+  }
+  if (conversation.type === 'group') {
+    if (!groupManagementAvailable) return null;
+    return groupPermissions(conversation, members, selfUserId).canInvite ? 'add-members' : null;
+  }
+  return null;
+}
+
+/** 「+」候选成员排除：自己 + 当前会话全部成员（含 1:1 对端 / 已退群成员）。 */
+export function addMembersExcludeIds(
+  members: readonly MemberRecord[],
+  selfUserId: string | null,
+): string[] {
+  const ids = new Set<string>();
+  if (selfUserId !== null) ids.add(selfUserId);
+  for (const member of members) ids.add(member.userId);
+  return [...ids];
 }
 
 export interface GroupPermissions {

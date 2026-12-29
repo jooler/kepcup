@@ -133,8 +133,8 @@
   });
 
   // --- 真人对话（Connect IM）检索：成员 + 群聊名称 ------------------------------
-  // 消息内容：Connect 服务端暂无消息内容搜索接口（docs/design/71-connect.md §11.24
-  // 列出所需接口），本对话框暂不展示真人消息命中，不拿本地缓存冒充满结果。
+  // 消息内容：服务端消息搜索接口 `searchImMessages` 已实现（docs/design/71-connect.md §11.24），
+  // 桌面端接入待后续；本对话框暂不展示真人消息命中，不拿本地缓存冒充满结果。
   let connectUsers = $state<ImUserSummary[]>([]);
   let connectUsersQuery = $state('');
   let connectSearchPending = $state(false);

@@ -77,39 +77,59 @@ export async function sendConnectAttachmentBatch(
   return { sent, aborted: false };
 }
 
-/** 语音输入 Mic 禁用态：只读 / 转写中 / 宿主发语音占用（两路录音互斥）。 */
+/**
+ * 语音输入 Mic 禁用态：只读 / 转写中 / 录音启动中（等权限 / 开流）/ 宿主发语音占用
+ *（两路录音互斥，含异步启动窗口）。
+ */
 export function connectVoiceInputDisabled(state: {
   readOnly: boolean;
   voiceBusy: boolean;
   hostVoiceBusy: boolean;
+  starting?: boolean;
 }): boolean {
-  return state.readOnly || state.voiceBusy || state.hostVoiceBusy;
+  return state.readOnly || state.voiceBusy || state.hostVoiceBusy || state.starting === true;
 }
 
-/** 语音输入是否可开始：只读 / 正在录 / 转写中 / 宿主发语音占用都拒绝（两路录音互斥）。 */
+/**
+ * 语音输入是否可开始：只读 / 正在录 / 启动中 / 转写中 / 宿主发语音占用都拒绝
+ *（两路录音互斥，含异步启动窗口）。
+ */
 export function canStartVoiceInput(state: {
   readOnly: boolean;
   recording: boolean;
   voiceBusy: boolean;
   hostVoiceBusy: boolean;
+  starting?: boolean;
 }): boolean {
-  return !state.readOnly && !state.recording && !state.voiceBusy && !state.hostVoiceBusy;
+  return (
+    !state.readOnly &&
+    !state.recording &&
+    !state.voiceBusy &&
+    !state.hostVoiceBusy &&
+    state.starting !== true
+  );
 }
 
-/** 发语音（语音消息）是否可开始：正在录 / 录音收尾 / 语音输入占用都拒绝。 */
+/** 发语音（语音消息）是否可开始：正在录 / 启动中 / 录音收尾 / 语音输入占用都拒绝。 */
 export function canStartVoiceMessage(state: {
   recording: boolean;
   recordingBusy: boolean;
   voiceInputBusy: boolean;
+  starting?: boolean;
 }): boolean {
-  return !state.recording && !state.recordingBusy && !state.voiceInputBusy;
+  return (
+    !state.recording && !state.recordingBusy && !state.voiceInputBusy && state.starting !== true
+  );
 }
 
-/** 发语音按钮禁用态：收尾中 / 发送中 / 语音输入占用（录音中按钮保持可点用于停止）。 */
+/** 发语音按钮禁用态：启动中 / 收尾中 / 发送中 / 语音输入占用（录音中按钮保持可点用于停止）。 */
 export function connectVoiceMessageButtonDisabled(state: {
   recordingBusy: boolean;
   sendingVoice: boolean;
   voiceInputBusy: boolean;
+  starting?: boolean;
 }): boolean {
-  return state.recordingBusy || state.sendingVoice || state.voiceInputBusy;
+  return (
+    state.recordingBusy || state.sendingVoice || state.voiceInputBusy || state.starting === true
+  );
 }

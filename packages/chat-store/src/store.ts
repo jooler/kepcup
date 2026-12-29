@@ -114,6 +114,7 @@ interface MemberRow {
   avatar_url: string | null;
   last_read_seq: number;
   joined_at: number | null;
+  joined_seq: number | null;
 }
 
 interface MessageRow {
@@ -374,6 +375,7 @@ function rowToMember(row: MemberRow): MemberRecord {
     avatarUrl: row.avatar_url,
     lastReadSeq: row.last_read_seq,
     joinedAt: row.joined_at,
+    joinedSeq: row.joined_seq ?? null,
   };
 }
 
@@ -607,6 +609,7 @@ function normalizeConversationSnapshot(
         role: asString(member.role) ?? 'member',
         lastReadSeq: asNumber(member.lastReadSeq) ?? 0,
         joinedAt: asString(member.joinedAt) ?? new Date(0).toISOString(),
+        joinedSeq: asNumber(member.joinedSeq),
       });
     }
     result.members = members;
@@ -944,15 +947,16 @@ export class ChatStore {
       db.prepare('delete from members where conversation_id = ?').run(snapshot.id);
       const insertMember = db.prepare(
         `insert into members(
-           conversation_id, user_id, role, status, display_name, avatar_url, last_read_seq, joined_at
-         ) values (?, ?, ?, 'active', ?, ?, ?, ?)
+           conversation_id, user_id, role, status, display_name, avatar_url, last_read_seq, joined_at, joined_seq
+         ) values (?, ?, ?, 'active', ?, ?, ?, ?, ?)
          on conflict(conversation_id, user_id) do update set
            role = excluded.role,
            status = 'active',
            display_name = excluded.display_name,
            avatar_url = excluded.avatar_url,
            last_read_seq = excluded.last_read_seq,
-           joined_at = excluded.joined_at`,
+           joined_at = excluded.joined_at,
+           joined_seq = coalesce(excluded.joined_seq, members.joined_seq)`,
       );
       for (const rawMember of snapshot.members) {
         insertMember.run(
@@ -963,6 +967,7 @@ export class ChatStore {
           rawMember.avatarUrl ?? null,
           rawMember.lastReadSeq ?? 0,
           parseTimeMs(rawMember.joinedAt) ?? now,
+          rawMember.joinedSeq ?? null,
         );
       }
     }

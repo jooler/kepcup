@@ -203,6 +203,13 @@ export const CHAT_MIGRATIONS: readonly ChatMigration[] = [
       `);
     },
   },
+  {
+    version: 3,
+    up(db) {
+      // 成员入群时的会话 seq 水位（新成员只看到入群后的新消息）。
+      db.exec(`alter table members add column joined_seq integer`);
+    },
+  },
 ];
 
 export interface MigrateOptions {

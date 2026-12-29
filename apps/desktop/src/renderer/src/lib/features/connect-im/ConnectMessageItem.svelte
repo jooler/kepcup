@@ -3,6 +3,9 @@
   import { RotateCw } from '@lucide/svelte';
   import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
+  import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
+  import { NATIVE_SHELL } from '$lib/features/web-shell/shell';
+  import { messageBubbleStyle, uiConfig } from '$lib/uiConfig';
   import { connectIm } from './connect-im.svelte';
   import ConnectAttachment from './ConnectAttachment.svelte';
   import ConnectVoiceMessage from './ConnectVoiceMessage.svelte';
@@ -21,15 +24,25 @@
     members,
     conversation,
     showSender = false,
+    merge = { above: false, below: false },
   }: {
     message: MessageRecord;
     selfUserId: string | null;
     members: readonly MemberRecord[];
     conversation: ConversationRecord | null;
     showSender?: boolean;
+    /** 连排信息：相邻同发送者文本消息在对齐侧收圆角（与数字员工对话气泡一致）。 */
+    merge?: { above: boolean; below: boolean };
   } = $props();
 
   const own = $derived(isOwnMessage(message, selfUserId));
+  const compact = $derived(narrowLayout.narrow || NATIVE_SHELL);
+  const isMedia = $derived(
+    message.messageType === 'image' ||
+      message.messageType === 'video' ||
+      message.messageType === 'voice' ||
+      message.messageType === 'file',
+  );
   const knownTypes = new Set(['text', 'image', 'video', 'voice', 'file', 'system']);
   const isUnknownType = $derived(!knownTypes.has(message.messageType));
   const system = $derived(
@@ -46,6 +59,16 @@
     own ? t('connectIm.selfLabel') : memberDisplayName(members, message.senderUserId, selfUserId),
   );
   const avatarInitial = $derived((senderName.trim()[0] ?? '?').toUpperCase());
+  /**
+   * 气泡外观与数字员工对话同源：uiConfig.messageBubble 的 padding / 字号 / 行高 +
+   * messageBubbleStyle 推导出的圆角（单行药丸、连排收角）。媒体消息沿用旧内边距 6px。
+   */
+  const bubbleStyle = $derived.by(() => {
+    if (message.messageType === 'system') return '';
+    const base = uiConfig.messageBubble[own ? 'user' : 'bot'];
+    const metrics = isMedia ? { ...base, paddingX: 6, paddingY: 6 } : base;
+    return messageBubbleStyle(metrics, merge, own ? 'right' : 'left');
+  });
 
   let recalling = $state(false);
 
@@ -77,27 +100,24 @@
 
 {#if message.messageType === 'system'}
   <div
-    class="flex justify-center py-1"
+    class="flex w-full items-start gap-2 py-1"
     data-testid="connect-im-system-message"
     data-known={system?.known === true ? 'true' : 'false'}
   >
-    <span
-      class="max-w-[80%] rounded-full bg-muted/70 px-3 py-0.5 text-center text-xs text-muted-foreground"
-    >
+    <span class="chat-flow-width rounded-full bg-muted px-3 py-0.5 text-xs text-muted-foreground">
       {system?.text ?? t('connectIm.systemLabel')}
     </span>
   </div>
 {:else}
   <div
-    class="flex w-full gap-2"
-    class:justify-end={own}
+    class="flex w-full gap-2 py-0.5 {own ? 'flex-row-reverse' : 'flex-row'}"
     data-testid="connect-im-message"
     data-own={own ? 'true' : 'false'}
     data-type={message.messageType}
     data-status={message.status}
     data-message-id={message.messageId ?? ''}
   >
-    {#if !own}
+    {#if showSender && !own}
       <span
         class="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-medium text-muted-foreground"
         aria-hidden="true"
@@ -105,23 +125,18 @@
         {avatarInitial}
       </span>
     {/if}
-    <div class="flex max-w-[76%] min-w-0 flex-col gap-1" class:items-end={own}>
+    <!-- 与数字员工对话一致：气泡列宽 chat-flow-width（手机形态 100% - 48px）。 -->
+    <div
+      class="flex min-w-0 flex-col {compact ? 'max-w-[calc(100%-48px)]' : 'chat-flow-width'} {own
+        ? 'items-end'
+        : 'items-start'}"
+    >
       {#if showSender && !own}
-        <span class="px-1 text-[11px] text-muted-foreground">{senderName}</span>
+        <span class="mb-0.5 text-[11px] text-muted-foreground">{senderName}</span>
       {/if}
       <div
-        class={[
-          'min-w-0 rounded-2xl border px-3 py-2 text-sm',
-          own
-            ? 'border-primary/20 bg-primary/10 text-foreground'
-            : 'border-border bg-background text-foreground',
-          message.messageType === 'image' ||
-          message.messageType === 'video' ||
-          message.messageType === 'file' ||
-          message.messageType === 'voice'
-            ? 'p-1.5'
-            : '',
-        ]}
+        class={['min-w-0', own ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground']}
+        style={bubbleStyle}
       >
         {#if message.recalledAt !== null}
           <span class="text-xs text-muted-foreground italic" data-testid="connect-im-recalled">
@@ -157,7 +172,7 @@
             {/if}
             {#if message.body.trim() !== ''}
               <p
-                class="px-1.5 pb-0.5 text-sm break-words whitespace-pre-wrap"
+                class="px-1.5 pb-0.5 break-words whitespace-pre-wrap"
                 data-testid="connect-im-message-text"
               >
                 {message.body}

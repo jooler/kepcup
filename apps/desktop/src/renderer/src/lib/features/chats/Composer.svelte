@@ -281,6 +281,8 @@
   let recordingElapsed = $state(0);
   /** 识别进行中（停止后的异步尾巴，期间禁用再次开始）。 */
   let voiceBusy = $state(false);
+  /** 录音启动中（等 TCC 授权 / 开流）：互斥标志，防另一路录音入口同窗口进入。 */
+  let voiceStarting = $state(false);
   // 录音会话号：finish 使 in-flight 的 start（getUserMedia 授权等待期）失效。
   let recordingSession = 0;
   // 普通变量（刻意非响应式）：录音句柄，没有界面从它派生。
@@ -297,10 +299,10 @@
     fire: () => void stopVoiceModeRecording(),
   });
 
-  /** Connect 语音输入占用（录音 / 转写）变化通知宿主：发语音按钮据此互斥禁用。 */
+  /** Connect 语音输入占用（录音 / 启动中 / 转写）变化通知宿主：发语音按钮据此互斥禁用。 */
   $effect(() => {
     if (!connectMode) return;
-    onConnectVoiceInputBusyChange?.(recording !== null || voiceBusy);
+    onConnectVoiceInputBusyChange?.(recording !== null || voiceBusy || voiceStarting);
   });
   /** 卸载 / 退出 connect 模式时释放宿主侧占用，避免发语音按钮永久禁用。 */
   $effect(() => {
@@ -1623,17 +1625,22 @@
         // 发送途中切了会话：剩余文件丢弃并提示，已发出的保留。
         toast.error(t('connectIm.sendFailed'));
       }
-      if (
+      const liveEditor = ed !== null && !ed.isDestroyed ? ed : null;
+      // 多文件批次途中切会话中止时（caption 已随首条发出）：仅当编辑器内容仍等于
+      // 发出时的快照才清空，避免把残留文本误发到切换后的新会话。
+      const editorMatchesCaption =
+        liveEditor !== null && liveEditor.getText({ blockSeparator: '\n' }) === caption;
+      const shouldClearCaption =
         result.sent > 0 &&
-        !result.aborted &&
         caption.trim() !== '' &&
-        shouldRestoreConnectDraft(sendConversationId, connect?.conversationId ?? null) &&
-        ed !== null &&
-        !ed.isDestroyed
-      ) {
+        liveEditor !== null &&
+        (result.aborted
+          ? editorMatchesCaption
+          : shouldRestoreConnectDraft(sendConversationId, connect?.conversationId ?? null));
+      if (shouldClearCaption && liveEditor !== null) {
         clearingAfterSend = true;
         try {
-          clearComposerContent(ed);
+          clearComposerContent(liveEditor);
         } finally {
           clearingAfterSend = false;
         }
@@ -2055,6 +2062,7 @@
         recording: recording !== null,
         voiceBusy,
         hostVoiceBusy: connectHostVoiceBusy,
+        starting: voiceStarting,
       })
     )
       return;
@@ -2063,14 +2071,20 @@
       return;
     }
     const session = ++recordingSession;
-    const started = await acquireRecording(session, (level) => {
-      if (recording !== null) recording.level = level;
-    });
-    if (!started) return;
-    recording = { level: 0, startedAt: Date.now() };
-    recordingElapsed = 0;
-    // 60s 上限从真正开始采集起算（授权弹框期间不占时长）。
-    maxRecordingTimer = setTimeout(() => void finishRecording(true), MAX_RECORDING_MS);
+    // 进入 await（权限弹窗 + 开流）前先占「启动中」互斥位，宿主发语音据此禁用 / 拒绝。
+    voiceStarting = true;
+    try {
+      const started = await acquireRecording(session, (level) => {
+        if (recording !== null) recording.level = level;
+      });
+      if (!started) return;
+      recording = { level: 0, startedAt: Date.now() };
+      recordingElapsed = 0;
+      // 60s 上限从真正开始采集起算（授权弹框期间不占时长）。
+      maxRecordingTimer = setTimeout(() => void finishRecording(true), MAX_RECORDING_MS);
+    } finally {
+      voiceStarting = false;
+    }
   }
 
   /**
@@ -3133,6 +3147,7 @@
                           readOnly,
                           voiceBusy,
                           hostVoiceBusy: connectHostVoiceBusy,
+                          starting: voiceStarting,
                         })}
                         aria-label={t('composer.voiceStart')}
                         title={t('composer.voiceStart')}

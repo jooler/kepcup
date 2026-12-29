@@ -17,7 +17,7 @@ const userSearchState = read('connect-im-user-search.svelte.ts');
 const users = read('connect-im-users.ts');
 const groupPanel = read('ConnectGroupPanel.svelte');
 const groupPanelState = read('connect-im-group-panel.svelte.ts');
-const newFormState = read('connect-im-new-form.svelte.ts');
+const addDialog = read('ConnectAddMembersDialog.svelte');
 const escapeLayers = read('connect-im-escape.ts');
 // 输入区复用数字员工对话的 Composer（connect 模式）：相关接线在 Composer.svelte 里。
 const composerSource = readFileSync(new URL('../chats/Composer.svelte', import.meta.url), 'utf8');
@@ -37,7 +37,7 @@ describe('Connect IM UI（静态守卫）', () => {
       users,
       groupPanel,
       groupPanelState,
-      newFormState,
+      addDialog,
     ]) {
       expect(source).not.toMatch(/better-sqlite3|fetch\(|new WebSocket/);
     }
@@ -106,62 +106,112 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(composerSource).toContain('disabled={readOnly || !hasContent || connectSendBusy}');
   });
 
-  it('Connect 两路录音互斥（M4）：发语音状态传给 Composer 禁 Mic，语音输入占用禁用发语音', () => {
-    expect(chatWindow).toContain('connectHostVoiceBusy={recording || recordingBusy}');
-    expect(chatWindow).toContain('onConnectVoiceInputBusyChange={setVoiceInputBusy}');
+  it('Connect 两路录音互斥（M4 + 异步启动窗口）：发语音状态传给 Composer 禁 Mic，语音输入占用禁用发语音', () => {
     expect(chatWindow).toContain(
-      'canStartVoiceMessage({ recording, recordingBusy, voiceInputBusy })',
+      'connectHostVoiceBusy={recording || voiceStarting || recordingBusy}',
     );
+    expect(chatWindow).toContain('onConnectVoiceInputBusyChange={setVoiceInputBusy}');
+    expect(chatWindow).toContain('starting: voiceStarting');
     expect(chatWindow).toContain('connectVoiceMessageButtonDisabled({');
+    expect(chatWindow).toContain('const conversationId = connectIm.selectedConversationId;');
     expect(composerSource).toContain('connectHostVoiceBusy');
     expect(composerSource).toContain('onConnectVoiceInputBusyChange');
+    expect(composerSource).toContain('let voiceStarting = $state(false);');
+    expect(composerSource).toContain('starting: voiceStarting');
     expect(composerSource).toContain('canStartVoiceInput({');
     expect(composerSource).toContain('connectVoiceInputDisabled({');
+    expect(composerSource).toContain(
+      'onConnectVoiceInputBusyChange?.(recording !== null || voiceBusy || voiceStarting);',
+    );
   });
 
-  it('Connect 模式不渲染协作在线条；新建表单与清除确认浮层互斥（S5 / S6）', () => {
+  it('顶部动作与连接状态已移除；不渲染协作在线条', () => {
     expect(composerSource).toContain(
       '{#if !connectMode && !oneOnOneDm && otherClients.length > 0}',
     );
-    expect(view).toContain('function openNewForm(mode:');
-    const openNewFormIdx = view.indexOf('function openNewForm(mode:');
-    const openNewForm = view.slice(
-      openNewFormIdx,
-      view.indexOf('function toggleClearConfirm', openNewFormIdx),
+    for (const removed of [
+      'connect-im-self-chat',
+      'connect-im-new-direct',
+      'connect-im-new-group',
+      'connect-im-refresh',
+      'connect-im-clear-local',
+      'connect-im-clear-confirm-panel',
+      'connect-im-new-form',
+      'connect-im-direct-self',
+    ]) {
+      expect(view, removed).not.toContain(removed);
+    }
+    expect(view).not.toContain('headerActions');
+    expect(view).not.toContain('NewConversationForm');
+    expect(view).not.toContain('clearLocal');
+    expect(view).not.toContain('openSelfChat');
+    expect(view).not.toContain('UserProfileLookup');
+    expect(view).not.toContain('confirmClear');
+    expect(chatWindow).not.toContain('headerActions');
+    expect(chatWindow).not.toContain('connect-im-realtime-status');
+    expect(chatWindow).not.toContain('realtimeLabel');
+    expect(chatWindow).not.toContain('realtimeConnected');
+    expect(chatWindow).not.toContain('realtimePolling');
+  });
+
+  it('消息容器与数字员工对话对齐、输入区上方无分割线、气泡复用 uiConfig', () => {
+    // 消息列表容器：滚动条槽 / 滚动锚定 / 内缩与数字员工 MessageList 同款。
+    expect(chatWindow).toContain('chat-column-width mx-auto flex w-full min-w-0 flex-col');
+    expect(chatWindow).toContain(
+      'scrollbar-gutter: stable; overflow-anchor: none; padding-inline-end: calc(1rem - var(--chat-scrollbar-width));',
     );
-    expect(openNewForm).toContain('confirmClear = false;');
-    expect(openNewForm).toContain('form.open(mode);');
-    const toggleIdx = view.indexOf('function toggleClearConfirm');
-    const toggle = view.slice(toggleIdx, view.indexOf('</script>', toggleIdx));
-    expect(toggle).toContain('if (next) form.close();');
-    expect(toggle).toContain('confirmClear = next;');
-    expect(view).toContain("onclick={() => openNewForm('direct')}");
-    expect(view).toContain("onclick={() => openNewForm('group')}");
-    expect(view).toContain('onclick={toggleClearConfirm}');
+    // 输入区上方不再有分割线（footer 无 border-t）。
+    const composerIdx = chatWindow.indexOf('data-testid="connect-im-composer"');
+    expect(composerIdx).toBeGreaterThan(-1);
+    const footerTag = chatWindow.slice(chatWindow.lastIndexOf('<footer', composerIdx), composerIdx);
+    expect(footerTag).not.toContain('border-t');
+    // 消息气泡：与数字员工对话同源（uiConfig.messageBubble + messageBubbleStyle），列宽 chat-flow-width。
+    expect(messageItem).toContain("import { messageBubbleStyle, uiConfig } from '$lib/uiConfig';");
+    expect(messageItem).toContain('messageBubbleStyle(metrics, merge, own ?');
+    expect(messageItem).toContain("'chat-flow-width'");
+    expect(messageItem).toContain('max-w-[calc(100%-48px)]');
+    expect(messageItem).toContain('bg-primary text-primary-foreground');
+    expect(messageItem).toContain('bg-muted text-foreground');
+    expect(messageItem).not.toContain('rounded-2xl');
+    expect(messageItem).not.toContain('border-primary/20');
+    expect(chatWindow).toContain('merge = {');
+  });
+
+  it('右上角「+」建群 / 拉人：按钮、选择真人对话框与处理接线齐全', () => {
+    expect(chatWindow).toContain('ConnectAddMembersDialog');
+    expect(chatWindow).toContain('addMembersModeFor(');
+    expect(chatWindow).toContain('addMembersExcludeIds(');
+    expect(chatWindow).toContain('data-testid="connect-im-add-members-button"');
+    expect(chatWindow).toContain('connectIm.createGroup(defaultGroupTitle(names), memberIds)');
+    expect(chatWindow).toContain('connectIm.addGroupMembers(');
+    expect(chatWindow).toContain('peer.userId,');
+    expect(chatWindow).toContain('defaultGroupTitle');
+    expect(addDialog).toContain('ConnectUserSearch');
+    expect(addDialog).toContain('excludeUserIds');
+    expect(addDialog).toContain('role="dialog"');
+    for (const id of [
+      'connect-im-add-members-dialog',
+      'connect-im-add-members-close',
+      'connect-im-add-members-confirm',
+      'connect-im-add-members-selected',
+      'connect-im-add-members-selected-item',
+      'connect-im-add-members-selected-remove',
+      'connect-im-add-members-unavailable',
+    ]) {
+      expect(addDialog, id).toContain(`data-testid="${id}"`);
+    }
+    expect(addDialog).toContain('testidPrefix="connect-im-add-members-search"');
+    expect(addDialog).toContain("mode === 'create-group'");
   });
 
   it('会话列表、聊天窗口、发送/重试/撤回/附件/占位渲染所需元素齐全', () => {
     for (const id of [
       'connect-im-view',
-      'connect-im-self-chat',
-      'connect-im-new-direct',
-      'connect-im-new-group',
-      'connect-im-direct-self',
-      'connect-im-clear-local',
-      'connect-im-clear-confirm',
+      'connect-im-loading',
+      'connect-im-unauthenticated',
+      'connect-im-error',
       'connect-im-go-settings',
-      'connect-im-new-form',
-      'connect-im-direct-manual-toggle',
-      'connect-im-direct-user-id',
-      'connect-im-group-title',
-      'connect-im-group-selected',
-      'connect-im-group-manual-toggle',
-      'connect-im-group-manual-members',
-      'connect-im-create-submit',
-      'connect-im-direct-profile',
-      'connect-im-direct-profile-loading',
-      'connect-im-direct-profile-error',
-      'connect-im-search-unavailable',
+      'connect-im-retry-init',
     ]) {
       expect(view, id).toContain(`data-testid="${id}"`);
     }
@@ -173,8 +223,9 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(view).not.toContain('data-testid="connect-im-unread"');
     for (const id of [
       'connect-im-chat',
+      'connect-im-chat-header',
       'connect-im-chat-title',
-      'connect-im-realtime-status',
+      'connect-im-add-members-button',
       'connect-im-offline-banner',
       'connect-im-reconnecting-banner',
       'connect-im-sync-error',
@@ -287,7 +338,6 @@ describe('Connect IM UI（静态守卫）', () => {
 
   it('阶段 C：用户搜索开聊与群管理 UI 接线齐全', () => {
     expect(state).toContain('searchImUsers');
-    expect(state).toContain('getImUserProfile');
     expect(state).toContain('updateConversation');
     expect(state).toContain('addConversationMembers');
     expect(state).toContain('removeConversationMember');
@@ -296,36 +346,24 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(state).toContain('getOrCreateSelfConversation');
     expect(state).toContain('openSelfConversation');
     expect(state).toContain('selfConversationAvailable');
-    expect(view).toContain('openSelfChat');
-    expect(view).toContain('connectIm.openSelfConversation');
-    expect(view).toContain('connect-im-self-chat');
-    expect(view).toContain('connect-im-direct-self');
-    expect(view).toContain('connectIm.selfUserId');
-    // 能力探测为 false（旧 preload）时两处入口都不渲染；点选自己的兜底也先断言能力。
-    const gates = view.match(/\{#if connectIm\.selfConversationAvailable\}/g) ?? [];
-    expect(gates).toHaveLength(2);
-    const firstGate = view.indexOf('{#if connectIm.selfConversationAvailable}');
-    const secondGate = view.indexOf('{#if connectIm.selfConversationAvailable}', firstGate + 1);
-    const selfButton = view.indexOf('data-testid="connect-im-self-chat"');
-    const directSelf = view.indexOf('data-testid="connect-im-direct-self"');
-    expect(firstGate).toBeGreaterThan(-1);
-    expect(selfButton).toBeGreaterThan(firstGate);
-    expect(secondGate).toBeGreaterThan(selfButton);
-    expect(directSelf).toBeGreaterThan(secondGate);
-    expect(view).toContain('if (!connectIm.selfConversationAvailable)');
-    expect(view).toContain("t('connectIm.featureUnavailableRestart')");
-    expect(view).toContain('ConnectUserSearch');
-    expect(view).toContain('NewConversationForm');
-    expect(view).toContain('UserProfileLookup');
-    expect(view).toContain('connect-im-direct-user-search');
-    expect(view).toContain('connect-im-group-member-search');
+    // 自我会话入口在通讯录 / 全局搜索，不再在聊天头栏。
+    expect(view).not.toContain('connect-im-self-chat');
+    expect(view).not.toContain('connect-im-direct-self');
+    expect(state).not.toContain('getUserProfile');
+    expect(state).not.toContain('userProfileAvailable');
+    expect(state).not.toContain('clearLocalData');
+    expect(groupPanel).toContain('ConnectUserSearch');
+    expect(view).not.toContain('ConnectUserSearch');
+    expect(view).not.toContain('NewConversationForm');
+    expect(view).not.toContain('connect-im-direct-user-search');
+    expect(view).not.toContain('connect-im-group-member-search');
     expect(userSearch).toContain('UserSearchController');
     expect(userSearch).toContain('connectIm.searchUsers');
     expect(userSearch).toContain('controller.loadMore');
     expect(userSearch).toContain('controller.retry');
     expect(userSearch).toContain('preventSearchSubmitOnEnter');
     expect(userSearchState).toContain('USER_SEARCH_DEBOUNCE_MS');
-    expect(userSearchState).toContain('UserProfileLookup');
+    expect(userSearchState).not.toContain('UserProfileLookup');
     expect(chatWindow).toContain('ConnectGroupPanel');
     expect(chatWindow).toContain('connect-im-group-manage-button');
     expect(chatWindow).toContain('groupManagementAvailable');
@@ -374,11 +412,11 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(closeTag).toContain("t('connectIm.closePreview')");
   });
 
-  it('群成员列表与手动输入 textarea 的 data-testid 不重复', () => {
+  it('群成员列表 testid 不重复，新建表单手动输入已移除', () => {
     expect(groupPanel).toContain('data-testid="connect-im-group-members"');
     expect(groupPanel).not.toContain('data-testid="connect-im-group-manual-members"');
-    expect(view).toContain('data-testid="connect-im-group-manual-members"');
-    expect(view).not.toContain('data-testid="connect-im-group-members"');
+    expect(view).not.toContain('connect-im-group-manual-members');
+    expect(view).not.toContain('connect-im-group-members');
   });
 
   it('阶段 B 复审修复：媒体代理协议 URL、blob 语音与本轮 UI 修正的接线守卫', () => {
@@ -417,7 +455,7 @@ describe('Connect IM UI（静态守卫）', () => {
       userSearchState,
       groupPanel,
       groupPanelState,
-      newFormState,
+      addDialog,
     ]) {
       for (const match of source.matchAll(/\bt\('([^']+)'/g)) {
         if (match[1] !== undefined) keys.add(match[1]);

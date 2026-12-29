@@ -1,4 +1,4 @@
-export const CHAT_SCHEMA_VERSION = 2;
+export const CHAT_SCHEMA_VERSION = 3;
 export const DEFAULT_ATTACHMENT_LIMIT_BYTES = 2 * 1024 * 1024 * 1024;
 export const TOKEN_DOWNLOAD_URL_SKEW_MS = 5_000;
 
@@ -56,6 +56,8 @@ export interface ServerConversationMember {
   role: string;
   lastReadSeq: number;
   joinedAt: string;
+  /** 入群时的会话 seq 水位：新成员只能看到 seq > joinedSeq 的新消息（缺省 = 不过滤）。 */
+  joinedSeq?: number | null;
 }
 
 export interface ServerConversation {
@@ -373,6 +375,8 @@ export interface MemberRecord {
   avatarUrl: string | null;
   lastReadSeq: number;
   joinedAt: number | null;
+  /** 入群时的会话 seq 水位（旧库 / 服务端未下发时缺省）。 */
+  joinedSeq?: number | null;
 }
 
 export type MessageStatus = 'pending' | 'sending' | 'sent' | 'failed';

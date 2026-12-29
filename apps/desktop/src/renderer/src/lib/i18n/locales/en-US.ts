@@ -6186,20 +6186,11 @@ export const enUS = {
   'connectIm.notLoggedInHint': 'Sign in from Settings → Profile → KepCup Connect first.',
   'connectIm.goSettings': 'Open settings to sign in',
   'connectIm.retry': 'Retry',
-  'connectIm.clearLocal': 'Clear local chat data',
-  'connectIm.clearLocalConfirm': 'Confirm clear',
-  'connectIm.clearLocalWarning':
-    "Deletes this account's local chat cache and attachments on this device, then re-syncs from the server.",
-  'connectIm.clearLocalDone': 'Local chat data cleared and re-synced',
-  'connectIm.clearLocalFailed': 'Failed to clear local chat data: {message}',
-  'connectIm.emptyChatHint':
-    'Pick a conversation from the sidebar, or use the buttons at the top right to start a direct or group chat',
-  'connectIm.newDirect': 'New direct chat',
-  'connectIm.newGroup': 'New group chat',
-  'connectIm.targetUserIdLabel': 'Peer user ID',
-  'connectIm.targetUserIdPlaceholder': 'Enter peer user ID (UUID)',
+  'connectIm.emptyChatHint': 'Pick a conversation from the sidebar, or start one from Contacts',
   'connectIm.groupTitleLabel': 'Group name',
-  'connectIm.groupMembersLabel': 'Member user IDs (comma or newline separated)',
+  'connectIm.addMembers': 'Add people',
+  'connectIm.selectGroupMembersTitle': 'Select people to start a group chat',
+  'connectIm.addMembersTitle': 'Select people to add to this group',
   'connectIm.create': 'Create',
   'connectIm.cancel': 'Cancel',
   'connectIm.send': 'Send',
@@ -6267,8 +6258,6 @@ export const enUS = {
   'connectIm.syncErrorBanner': 'Sync failed: {message}',
   'connectIm.networkRetry': 'Network issue — retrying automatically',
   'connectIm.pendingBanner': '{count} message(s) pending send',
-  'connectIm.realtimeConnected': 'Realtime connected',
-  'connectIm.realtimePolling': 'Periodic sync',
   'connectIm.loadOlder': 'Load earlier messages',
   'connectIm.download': 'Download',
   'connectIm.downloading': 'Downloading {percent}%',
@@ -6305,8 +6294,6 @@ export const enUS = {
   'connectIm.userAlreadyInGroup': 'Already in group',
   'connectIm.userSearchLoadMore': 'Load more',
   'connectIm.removeSelectedUser': 'Remove {name}',
-  'connectIm.manualUserIdToggle': 'Or enter user ID (UUID) directly',
-  'connectIm.groupMembersSearchLabel': 'Search and select group members',
   'connectIm.groupManage': 'Group management',
   'connectIm.groupInfoSection': 'Group info',
   'connectIm.groupAnnouncementLabel': 'Group announcement',
@@ -6365,7 +6352,6 @@ export const enUS = {
   'connectIm.notConnected': 'Not connected to KepCup Connect',
   'connectIm.inputTargetUserId': 'Enter the recipient user ID',
   'connectIm.inputGroupTitle': 'Enter a group name',
-  'connectIm.inputUserId': 'Enter a user ID',
   'connectIm.groupTitleInvalid': 'Group name must be 1–64 characters',
   'connectIm.groupAnnouncementTooLong': 'Announcement cannot exceed 500 characters',
   'connectIm.groupAvatarTooLong': 'Avatar URL cannot exceed 1024 characters',
@@ -6376,7 +6362,6 @@ export const enUS = {
     'User search is not available in the running app version. Quit and reopen the app, then try again.',
   'connectIm.groupManageUnavailableRestart':
     'Group management is not available in the running app version. Quit and reopen the app, then try again.',
-  'connectIm.userProfileLoading': 'Looking up user…',
 } as const;
 
 export type MessageKey = keyof typeof enUS;

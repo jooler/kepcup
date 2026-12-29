@@ -3,12 +3,15 @@ import type { ConversationRecord, MemberRecord, MessageRecord } from '@kepcup/ch
 import {
   canRecallMessage,
   conversationTitle,
+  defaultGroupTitle,
   formatClock,
   isDirectPeerRead,
   isOwnMessage,
   messageSummary,
   parseSystemPayload,
+  selfJoinedSeq,
   systemMessageInfo,
+  visibleMessagesForMember,
 } from './connect-im-format';
 
 function message(overrides: Partial<MessageRecord> = {}): MessageRecord {
@@ -222,5 +225,38 @@ describe('connect-im 展示格式化', () => {
     expect(formatClock(new Date(2026, 11, 29, 9, 5, 0).getTime(), now)).toBe('09:05');
     expect(formatClock(new Date(2026, 11, 28, 9, 5, 0).getTime(), now)).toContain('9:05');
     expect(formatClock(null, now)).toBe('');
+  });
+});
+
+describe('入群历史过滤（joinedSeq）与默认群名', () => {
+  it('selfJoinedSeq 取当前用户成员的 joinedSeq，缺失为 null', () => {
+    expect(selfJoinedSeq([member('me', '我', { joinedSeq: 5 })], 'me')).toBe(5);
+    expect(selfJoinedSeq([member('me', '我')], 'me')).toBeNull();
+    expect(selfJoinedSeq([member('peer', '对方', { joinedSeq: 5 })], 'me')).toBeNull();
+    expect(selfJoinedSeq([member('me', '我', { joinedSeq: 5 })], null)).toBeNull();
+  });
+
+  it('visibleMessagesForMember 丢弃 seq <= joinedSeq 的历史，保留待发（seq=null）与新消息', () => {
+    const list = [
+      message({ localId: 'm1', seq: 1 }),
+      message({ localId: 'm2', seq: 2 }),
+      message({ localId: 'm3', seq: 3 }),
+      message({ localId: 'm4', seq: null, status: 'pending' }),
+    ];
+    expect(visibleMessagesForMember(list, 2).map((m) => m.localId)).toEqual(['m3', 'm4']);
+    expect(visibleMessagesForMember(list, null).map((m) => m.localId)).toEqual([
+      'm1',
+      'm2',
+      'm3',
+      'm4',
+    ]);
+    expect(visibleMessagesForMember(list, 5).map((m) => m.localId)).toEqual(['m4']);
+  });
+
+  it('defaultGroupTitle 用「、」连接名字并截断 64 码点，空则回落群聊', () => {
+    expect(defaultGroupTitle([' 甲 ', '乙', ''])).toBe('甲、乙');
+    expect(defaultGroupTitle([], '群聊')).toBe('群聊');
+    const long = defaultGroupTitle(['甲'.repeat(40), '乙'.repeat(40)], '群聊');
+    expect(Array.from(long).length).toBe(64);
   });
 });

@@ -33,6 +33,34 @@ const mocks = vi.hoisted(() => {
         members: [],
       }),
     ),
+    createConversation: vi.fn(
+      async (_input: {
+        type: string;
+        targetUserId?: string;
+        title?: string;
+        memberUserIds?: string[];
+      }): Promise<{ created: boolean; conversation: ConversationRecord }> => ({
+        created: true,
+        conversation: {
+          conversationId: 'conv-created',
+          type: 'group',
+          title: '测试群',
+          avatarUrl: null,
+          ownerUserId: null,
+          announcement: null,
+          status: 'active',
+          lastSeq: 0,
+          lastMessageAt: null,
+          lastMessageId: null,
+          lastReadSeq: 0,
+          unreadCount: 0,
+          mutedUntil: null,
+          syncedSeq: 0,
+          createdAt: 0,
+          updatedAt: 0,
+        },
+      }),
+    ),
     refreshConversation: vi.fn(
       async (_input: {
         conversationId: string;
@@ -182,7 +210,7 @@ async function cleanupState(state: InstanceType<typeof ConnectImState>): Promise
 }
 
 describe('ConnectImState 用户搜索与群管理', () => {
-  it('searchUsers 去空白后调用 IPC，空查询不请求；getUserProfile 校验 userId', async () => {
+  it('searchUsers 去空白后调用 IPC，空查询不请求', async () => {
     const state = await readyState();
     try {
       expect(await state.searchUsers('   ')).toEqual({ items: [], nextCursor: null });
@@ -202,12 +230,6 @@ describe('ConnectImState 用户搜索与群管理', () => {
       });
       mocks.chat.searchImUsers.mockRejectedValueOnce({ code: 'IM_RATE_LIMITED', message: 'slow' });
       await expect(state.searchUsers('乙')).rejects.toThrow('操作过于频繁，请稍后再试');
-
-      await expect(state.getUserProfile('  ')).rejects.toThrow('请输入用户 ID');
-      expect(mocks.chat.getImUserProfile).not.toHaveBeenCalled();
-      const card = await state.getUserProfile(' u2 ');
-      expect(card.userId).toBe('u2');
-      expect(mocks.chat.getImUserProfile).toHaveBeenCalledWith({ userId: 'u2' });
     } finally {
       await cleanupState(state);
     }
@@ -386,7 +408,12 @@ function groupConversation(overrides: Partial<ConversationRecord> = {}): Convers
   };
 }
 
-function groupMember(userId: string, role = 'member', status = 'active'): MemberRecord {
+function groupMember(
+  userId: string,
+  role = 'member',
+  status = 'active',
+  joinedSeq: number | null = null,
+): MemberRecord {
   return {
     conversationId: 'conv-g',
     userId,
@@ -396,6 +423,7 @@ function groupMember(userId: string, role = 'member', status = 'active'): Member
     avatarUrl: null,
     lastReadSeq: 0,
     joinedAt: null,
+    joinedSeq,
   };
 }
 
@@ -789,7 +817,6 @@ describe('ConnectImState 可选能力探测（P3-8）', () => {
     const state = new ConnectImState();
     const original = {
       searchImUsers: mocks.chat.searchImUsers,
-      getImUserProfile: mocks.chat.getImUserProfile,
       updateConversation: mocks.chat.updateConversation,
       addConversationMembers: mocks.chat.addConversationMembers,
       removeConversationMember: mocks.chat.removeConversationMember,
@@ -803,7 +830,6 @@ describe('ConnectImState 可选能力探测（P3-8）', () => {
       await state.init();
       expect(state.status).toBe('ready');
       expect(state.searchUsersAvailable).toBe(false);
-      expect(state.userProfileAvailable).toBe(false);
       expect(state.groupManagementAvailable).toBe(false);
       expect(state.selfConversationAvailable).toBe(false);
       await expect(state.searchUsers('张三')).rejects.toThrow(
@@ -1268,6 +1294,84 @@ describe('ConnectImState 自我会话', () => {
       await expect(state.openSelfConversation()).rejects.toThrow('重新打开应用');
     } finally {
       (mocks.chat as unknown as Record<string, unknown>).getOrCreateSelfConversation = original;
+      await cleanupState(state);
+    }
+  });
+});
+
+describe('ConnectImState 建群与入群历史过滤', () => {
+  it('createGroup 以对端 + 所选真人建新群并选中，原 1:1 会话保留、新群无历史', async () => {
+    const direct = {
+      ...groupConversation({ lastSeq: 5 }),
+      conversationId: 'conv-d',
+      type: 'direct',
+      title: '',
+      ownerUserId: null,
+    };
+    const created = groupConversation({ conversationId: 'conv-new', title: '乙、丙', lastSeq: 0 });
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [direct, created] });
+    mocks.chat.getConversation.mockImplementation(async (input) =>
+      (input as { conversationId: string }).conversationId === 'conv-new'
+        ? { conversation: created, members: [] }
+        : { conversation: direct, members: [] },
+    );
+    mocks.chat.createConversation.mockResolvedValue({ created: true, conversation: created });
+    mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+    const state = await readyState();
+    try {
+      const newId = await state.createGroup('乙、丙', ['u2', 'u3']);
+      expect(newId).toBe('conv-new');
+      expect(mocks.chat.createConversation).toHaveBeenCalledWith({
+        type: 'group',
+        title: '乙、丙',
+        memberUserIds: ['u2', 'u3'],
+      });
+      expect(state.selectedConversationId).toBe('conv-new');
+      expect(state.conversations.map((item) => item.conversationId).sort()).toEqual([
+        'conv-d',
+        'conv-new',
+      ]);
+      expect(state.messages).toEqual([]);
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      await cleanupState(state);
+    }
+  });
+
+  it('loadCurrentMessages 按当前成员 joinedSeq 过滤入群前历史', async () => {
+    const conv = groupConversation({ lastSeq: 5 });
+    const members = [groupMember('u1', 'member', 'active', 3), groupMember('u-owner', 'owner')];
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conv] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation: conv, members });
+    mocks.chat.getMessages.mockResolvedValue({
+      items: [
+        textPreview('m1', 'user', 1),
+        textPreview('m2', 'user', 3),
+        textPreview('m3', 'user', 4),
+        textPreview('m4', 'user', 5),
+      ],
+      hasMore: true,
+    });
+    const state = await readyState();
+    try {
+      state.selectedConversationId = 'conv-g';
+      await state.loadCurrentMessages();
+      expect(state.messages.map((item) => item.localId)).toEqual(['m3', 'm4']);
+      // 最早可见 seq=4 = joinedSeq+1：已无更早可见消息，不再显示加载更早入口。
+      expect(state.messagesHasMore).toBe(false);
+
+      // 更早的可见消息仍存在时（minSeq > joinedSeq+1）允许继续加载。
+      mocks.chat.getMessages.mockResolvedValueOnce({
+        items: [textPreview('m5', 'user', 5), textPreview('m6', 'user', 6)],
+        hasMore: true,
+      });
+      await state.loadCurrentMessages();
+      expect(state.messages.map((item) => item.localId)).toEqual(['m5', 'm6']);
+      expect(state.messagesHasMore).toBe(true);
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
       await cleanupState(state);
     }
   });

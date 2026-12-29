@@ -53,6 +53,42 @@ export function memberDisplayName(
   return member?.displayName?.trim() || userId.slice(0, 8);
 }
 
+/**
+ * 当前用户在该会话的 joinedSeq（成员入群时的会话 seq 水位）：新拉入的群成员只能看到
+ * 入群之后的新消息（seq > joinedSeq）。服务端契约 / 本地下发缺省时为 null（不过滤）。
+ */
+export function selfJoinedSeq(
+  members: readonly MemberRecord[],
+  selfUserId: string | null,
+): number | null {
+  if (selfUserId === null) return null;
+  const self = members.find((member) => member.userId === selfUserId);
+  const value = self?.joinedSeq;
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/** 过滤入群前的历史消息（seq <= joinedSeq 丢弃；本地待发消息 seq 为 null 保留）。 */
+export function visibleMessagesForMember(
+  messages: readonly MessageRecord[],
+  joinedSeq: number | null,
+): MessageRecord[] {
+  if (joinedSeq === null) return [...messages];
+  return messages.filter((message) => message.seq === null || message.seq > joinedSeq);
+}
+
+/**
+ * 新建群聊默认群名：拉入成员（1:1 对端 + 所选真人）的显示名用「、」连接，按码点截断
+ * 至 64 字（服务端 title 上限）；无可用名字时回落「群聊」。
+ */
+export function defaultGroupTitle(names: readonly string[], fallback?: string): string {
+  const joined = names
+    .map((name) => name.trim())
+    .filter((name) => name.length > 0)
+    .join('、');
+  const capped = Array.from(joined).slice(0, 64).join('').trim();
+  return capped.length > 0 ? capped : (fallback ?? t('connectIm.groupFallback'));
+}
+
 export interface SystemMessageInfo {
   event: string | null;
   text: string;
