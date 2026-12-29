@@ -6,18 +6,26 @@ import {
   anchoredScrollTop,
   compensatedScrollTop,
   contentTopFromViewport,
+  earlierViewKey,
   firstVisibleRowIndex,
   hasVisibleEarlierProgress,
   isAtBottomForEarlierAutoLoad,
   isEarlierPrepend,
+  isEarlierSlotHeld,
+  isShortEarlierScroll,
   nextEmptyEarlierPageStreak,
   runEarlierPage,
+  shortListPinnedScrollTop,
   shouldAutoLoadEarlier,
   shouldContinueEarlierAutoLoad,
+  shouldHoldEarlierSlot,
   shouldRenderEarlierSlot,
+  trackEarlierLoad,
   type AnchorCapture,
   type AnchorMeasurement,
+  type EarlierLoadTracker,
   type EarlierPageHost,
+  type ScrollMetrics,
   type TranscriptSnapshot,
 } from './earlier-autoload';
 
@@ -369,7 +377,12 @@ interface FakeHostOptions {
   measured?: AnchorMeasurement | null;
 }
 
-function createFakeHost(options: FakeHostOptions = {}) {
+function createFakeHost(
+  options: FakeHostOptions & {
+    metricsBefore?: ScrollMetrics;
+    metricsAfter?: ScrollMetrics;
+  } = {},
+) {
   const before = options.before ?? snapshot();
   const after = options.after ?? snapshot({ headId: 'm5', count: 16 });
   let loaded = false;
@@ -426,6 +439,10 @@ function createFakeHost(options: FakeHostOptions = {}) {
       scrollTop = value;
       scrolledTo.push(value);
     },
+    ...((options.metricsBefore !== undefined || options.metricsAfter !== undefined) && {
+      scrollMetrics: () =>
+        loaded ? (options.metricsAfter ?? options.metricsBefore) : options.metricsBefore,
+    }),
   };
   return {
     host,
@@ -553,6 +570,246 @@ describe('runEarlierPage', () => {
   });
 });
 
+describe('短列表前插：跳过锚点补偿、保持贴底续拉', () => {
+  it('识别不足一屏（不可滚动且 scrollTop=0）的滚动容器', () => {
+    expect(isShortEarlierScroll({ scrollTop: 0, scrollHeight: 300, clientHeight: 400 })).toBe(true);
+    expect(isShortEarlierScroll({ scrollTop: 0, scrollHeight: 400, clientHeight: 400 })).toBe(true);
+    expect(isShortEarlierScroll({ scrollTop: 10, scrollHeight: 300, clientHeight: 400 })).toBe(
+      false,
+    );
+    expect(isShortEarlierScroll({ scrollTop: 0, scrollHeight: 600, clientHeight: 400 })).toBe(
+      false,
+    );
+    expect(isShortEarlierScroll(null)).toBe(false);
+    expect(isShortEarlierScroll(undefined)).toBe(false);
+    expect(
+      isShortEarlierScroll({ scrollTop: Number.NaN, scrollHeight: 300, clientHeight: 400 }),
+    ).toBe(false);
+  });
+
+  it('前插后的贴底位置：仍不足一屏返回 null，可滚动则返回 maxScroll', () => {
+    expect(
+      shortListPinnedScrollTop({ scrollTop: 0, scrollHeight: 350, clientHeight: 400 }),
+    ).toBeNull();
+    expect(
+      shortListPinnedScrollTop({ scrollTop: 0, scrollHeight: 400, clientHeight: 400 }),
+    ).toBeNull();
+    expect(shortListPinnedScrollTop({ scrollTop: 0, scrollHeight: 500, clientHeight: 400 })).toBe(
+      100,
+    );
+    expect(shortListPinnedScrollTop(null)).toBeNull();
+  });
+
+  it('仍不足一屏时跳过补偿、不滚动（scrollTop 保持 0，可继续续拉）', async () => {
+    const { host, scrolledTo } = createFakeHost({
+      metricsBefore: { scrollTop: 0, scrollHeight: 200, clientHeight: 400 },
+      metricsAfter: { scrollTop: 0, scrollHeight: 350, clientHeight: 400 },
+    });
+    const outcome = await runEarlierPage(host, 0);
+    expect(outcome).toEqual({ status: 'applied', visibleProgress: true, compensated: false });
+    expect(scrolledTo).toEqual([]);
+  });
+
+  it('前插后刚好可滚动：不按 H 补偿，直接滚到底部（clamp 到 maxScroll）', async () => {
+    const { host, scrolledTo } = createFakeHost({
+      metricsBefore: { scrollTop: 0, scrollHeight: 350, clientHeight: 400 },
+      metricsAfter: { scrollTop: 0, scrollHeight: 500, clientHeight: 400 },
+    });
+    const outcome = await runEarlierPage(host, 0);
+    expect(outcome).toEqual({ status: 'applied', visibleProgress: true, compensated: false });
+    expect(scrolledTo).toEqual([100]);
+  });
+
+  it('长列表（前插前可滚动）仍走锚点补偿', async () => {
+    const { host, scrolledTo } = createFakeHost({
+      metricsBefore: { scrollTop: 0, scrollHeight: 5000, clientHeight: 600 },
+      metricsAfter: { scrollTop: 0, scrollHeight: 6200, clientHeight: 600 },
+    });
+    const outcome = await runEarlierPage(host, 0);
+    expect(outcome).toEqual({ status: 'applied', visibleProgress: true, compensated: true });
+    expect(scrolledTo).toEqual([300]);
+  });
+});
+
+/** 模拟 MessageList 的续拉循环：真实 ScrollMetrics + clamp 的滚动容器。 */
+function drainShortListAutoLoad(config: {
+  clientHeight: number;
+  initialScrollHeight: number;
+  pageHeights: number[];
+}) {
+  let scrollHeight = config.initialScrollHeight;
+  let scrollTop = 0;
+  let hasEarlier = true;
+  let remaining = config.pageHeights.length;
+  let pageIndex = 0;
+  let generation = 0;
+  let count = 1;
+  let head = 'm1';
+  const scrolledTo: number[] = [];
+  const tracker: EarlierLoadTracker = { key: null };
+  const host: EarlierPageHost = {
+    isSameView: () => true,
+    windowGeneration: () => generation,
+    visibleSnapshot: () => ({ key: 'conv-1', headId: head, tailId: 'm9', count }),
+    captureAnchor: () => ({ node: 'anchor', contentTop: 0 }),
+    measureAnchor: () => null,
+    loadEarlier: async () => {
+      const height = config.pageHeights[pageIndex] ?? 0;
+      pageIndex += 1;
+      remaining -= 1;
+      scrollHeight += height;
+      count += 1;
+      head = `m${count}`;
+      generation += 1;
+      hasEarlier = remaining > 0;
+    },
+    afterDomUpdate: async () => {},
+    scrollTo: (value) => {
+      const max = Math.max(0, scrollHeight - config.clientHeight);
+      scrollTop = Math.min(Math.max(0, value), max);
+      scrolledTo.push(scrollTop);
+    },
+    scrollMetrics: () => ({ scrollTop, scrollHeight, clientHeight: config.clientHeight }),
+  };
+  const input = () => ({
+    scrollTop,
+    hasEarlier,
+    loadingEarlier: false,
+    failed: false,
+    loadingThisView: tracker.key === 'conv-1',
+    atBottom: isAtBottomForEarlierAutoLoad({
+      scrollTop,
+      scrollHeight,
+      clientHeight: config.clientHeight,
+    }),
+  });
+  let pages = 0;
+  const run = async () => {
+    while (shouldAutoLoadEarlier(input())) {
+      const generationBefore = generation;
+      const outcome = await trackEarlierLoad(tracker, 'conv-1', () =>
+        runEarlierPage(host, generationBefore),
+      );
+      pages += 1;
+      if (!shouldContinueEarlierAutoLoad(outcome, input(), 0)) break;
+      if (pages > 50) throw new Error('自动加载未收敛');
+    }
+    return { pages, scrollTop, scrollHeight, scrolledTo, tracker };
+  };
+  return run();
+}
+
+describe('短列表续拉直到填满或 hasEarlier=false', () => {
+  it('老内容不足一屏：继续补页，填满后滚到底部停止', async () => {
+    const result = await drainShortListAutoLoad({
+      clientHeight: 400,
+      initialScrollHeight: 200,
+      pageHeights: [120, 120, 120, 120],
+    });
+    // 第 1 页仍不足一屏（320）→ 不滚动继续；第 2 页填满（440）→ 滚到底部 40 后停止。
+    expect(result.pages).toBe(2);
+    expect(result.scrollHeight).toBe(440);
+    expect(result.scrollTop).toBe(40);
+    expect(result.scrolledTo).toEqual([40]);
+    expect(result.tracker.key).toBeNull();
+  });
+
+  it('hasEarlier 先变假：停在中途，不虚报滚动', async () => {
+    const result = await drainShortListAutoLoad({
+      clientHeight: 400,
+      initialScrollHeight: 200,
+      pageHeights: [120],
+    });
+    expect(result.pages).toBe(1);
+    expect(result.scrollHeight).toBe(320);
+    expect(result.scrollTop).toBe(0);
+    expect(result.scrolledTo).toEqual([]);
+  });
+
+  it('一直填不满：用完所有页（hasEarlier=false）才停，scrollTop 保持 0', async () => {
+    const result = await drainShortListAutoLoad({
+      clientHeight: 400,
+      initialScrollHeight: 200,
+      pageHeights: [50, 50, 50],
+    });
+    expect(result.pages).toBe(3);
+    expect(result.scrollHeight).toBe(350);
+    expect(result.scrollTop).toBe(0);
+    expect(result.scrolledTo).toEqual([]);
+  });
+});
+
+describe('顶部槽位保留：仅 applied 置位、按稳定会话键跨视图保持', () => {
+  it('只有 applied 才置位（stale / failed / anchor-lost 不留空槽位）', () => {
+    expect(shouldHoldEarlierSlot({ status: 'applied' })).toBe(true);
+    expect(shouldHoldEarlierSlot({ status: 'failed' })).toBe(false);
+    expect(shouldHoldEarlierSlot({ status: 'stale' })).toBe(false);
+    expect(shouldHoldEarlierSlot({ status: 'anchor-lost' })).toBe(false);
+  });
+
+  it('按会话键记录：切到别的会话不误留，切回 / 视图重建后仍保持', () => {
+    const held = new Set<string>();
+    const conv1 = earlierViewKey('local', 'conv-1');
+    const conv2 = earlierViewKey('local', 'conv-2');
+    if (shouldHoldEarlierSlot({ status: 'applied' })) held.add(conv1);
+    expect(isEarlierSlotHeld(held, conv1)).toBe(true);
+    expect(isEarlierSlotHeld(held, conv2)).toBe(false);
+    expect(isEarlierSlotHeld(held, earlierViewKey('team', 'conv-1'))).toBe(false);
+    expect(isEarlierSlotHeld(held, '')).toBe(false);
+    // 切回同一会话（视图对象重建后键不变）仍保留槽位
+    expect(isEarlierSlotHeld(held, earlierViewKey('local', 'conv-1'))).toBe(true);
+    // stale 加载不置位
+    if (shouldHoldEarlierSlot({ status: 'stale' })) held.add(conv2);
+    expect(isEarlierSlotHeld(held, conv2)).toBe(false);
+  });
+});
+
+describe('trackEarlierLoad：在途标记在 tick（afterDomUpdate）期间保持', () => {
+  it('afterDomUpdate 期间的 transcript $effect 仍能识别 count=0 前插，结算后清除', async () => {
+    const tracker: EarlierLoadTracker = { key: null };
+    const empty = snapshot({ key: 'conv-1', headId: null, tailId: null, count: 0 });
+    const first = snapshot({ key: 'conv-1', headId: 'm1', tailId: 'm1', count: 1 });
+    const seenInFlight: (string | null)[] = [];
+    const prependDetected: boolean[] = [];
+    const { host } = createFakeHost({
+      before: empty,
+      after: first,
+      anchor: null,
+    });
+    const afterDomUpdate = host.afterDomUpdate;
+    host.afterDomUpdate = async () => {
+      // 此时 Svelte 的 transcript $effect 会在 tick 中运行
+      seenInFlight.push(tracker.key);
+      prependDetected.push(
+        isEarlierPrepend(empty, first, { earlierLoadInFlight: tracker.key === 'conv-1' }),
+      );
+      await afterDomUpdate();
+    };
+    const outcome = await trackEarlierLoad(tracker, 'conv-1', () => runEarlierPage(host, 0));
+    expect(seenInFlight).toEqual(['conv-1']);
+    expect(prependDetected).toEqual([true]);
+    expect(tracker.key).toBeNull();
+    expect(outcome.status).toBe('applied');
+  });
+
+  it('任务抛错也清除在途标记；被其它键接管时不误清', async () => {
+    const tracker: EarlierLoadTracker = { key: null };
+    await expect(
+      trackEarlierLoad(tracker, 'conv-1', async () => {
+        expect(tracker.key).toBe('conv-1');
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+    expect(tracker.key).toBeNull();
+
+    const other = { key: 'conv-2' };
+    await trackEarlierLoad(other, 'conv-1', async () => {
+      other.key = 'conv-9';
+    });
+    expect(other.key).toBe('conv-9');
+  });
+});
+
 describe('MessageList 接线', () => {
   const source = readFileSync(new URL('./MessageList.svelte', import.meta.url), 'utf8');
 
@@ -575,13 +832,29 @@ describe('MessageList 接线', () => {
 
   it('前插判定识别「之前无可见消息」的加载在途场景', () => {
     expect(source).toContain('isEarlierPrepend(previous, current');
-    expect(source).toContain('earlierLoadInFlight: loadingEarlierView === session.view');
+    expect(source).toContain('earlierLoadInFlight: earlierLoadTracker.key === key');
   });
 
-  it('顶部槽位在开始加载后保留，并受 shouldRenderEarlierSlot 判定', () => {
+  it('顶部槽位在该页 applied 后保留（按稳定会话键），并受 shouldRenderEarlierSlot 判定', () => {
     expect(source).toContain('shouldRenderEarlierSlot(');
-    expect(source).toContain('holdEarlierSlotView = view');
+    expect(source).toContain('shouldHoldEarlierSlot(outcome)');
+    expect(source).toContain('heldEarlierSlotKeys.add(viewKey)');
+    expect(source).toContain('isEarlierSlotHeld(heldEarlierSlotKeys, transcriptKey)');
+    expect(source).not.toContain('holdEarlierSlotView');
     expect(source).toContain('{#if earlierSlotVisible}');
+  });
+
+  it('在途加载标记经由 trackEarlierLoad 跨越 tick，并在 tick 前不提前清除', () => {
+    expect(source).toContain('trackEarlierLoad(earlierLoadTracker, viewKey');
+    expect(source).toContain('earlierLoadInFlight: earlierLoadTracker.key === key');
+    expect(source).toContain('loadingThisView:');
+    expect(source).not.toContain('loadingEarlierView');
+  });
+
+  it('关闭原生 overflow-anchor 的取舍与补偿路径在注释中写明', () => {
+    expect(source).toContain('overflow-anchor: none 的取舍');
+    expect(source).toContain('scrollToBottom()');
+    expect(source).toContain('短列表跳过补偿、保持贴底');
   });
 
   it('加载中文案在两个语言包均有定义', () => {

@@ -12,10 +12,15 @@
  *   在途期间用户的滚动量因此被保留（不会拉回加载开始时的位置）。
  * - isEarlierPrepend / hasVisibleEarlierProgress：区分前插与尾部新消息，
  *   并判断一页是否带来了新的可见消息。
+ * - isShortEarlierScroll / shortListPinnedScrollTop：内容不足一屏时前插不走
+ *   锚点补偿（会被 clamp 到底部并误判贴底停止续拉），改为保持贴底语义。
  * - shouldContinueEarlierAutoLoad：隐藏页（无可见新增）设连续页数上限，
  *   避免一次滚顶连续拉取大量空页。
- * - shouldRenderEarlierSlot：顶部槽位的渲染判定（含开始加载后保留槽位，
- *   避免末页隐藏卸载槽位造成 36px 位移）。
+ * - shouldRenderEarlierSlot / shouldHoldEarlierSlot / isEarlierSlotHeld：顶部
+ *   槽位的渲染判定（含开始加载后按稳定会话键保留槽位，避免末页隐藏卸载槽位
+ *   造成 36px 位移）。
+ * - trackEarlierLoad：在途加载标记的生命周期（跨越 DOM 更新 / tick 期间，
+ *   供 $effect 识别「之前无可见消息」的前插）。
  */
 export const EARLIER_AUTO_LOAD_THRESHOLD_PX = 200;
 /** 与 MessageList 的贴底阈值（distance < 40）保持一致。 */
@@ -127,6 +132,43 @@ export function compensatedScrollTop(
   return anchoredScrollTop(measurement.scrollTop, shift);
 }
 
+export interface ScrollMetrics {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+}
+
+/**
+ * 前插前内容不足一屏（不可滚动且 scrollTop 为 0）：此时按内容坐标补偿会让
+ * scrollTop 变成新增内容高度 H，超过 maxScroll 被浏览器 clamp 到底部——
+ * 原消息被顶到底部附近，并因「贴底」停止继续补页。
+ */
+export function isShortEarlierScroll(metrics: ScrollMetrics | null | undefined): boolean {
+  if (metrics === null || metrics === undefined) return false;
+  if (
+    !Number.isFinite(metrics.scrollTop) ||
+    !Number.isFinite(metrics.scrollHeight) ||
+    !Number.isFinite(metrics.clientHeight)
+  ) {
+    return false;
+  }
+  return metrics.scrollTop === 0 && metrics.scrollHeight <= metrics.clientHeight;
+}
+
+/**
+ * 短列表前插后的贴底位置：仍不足一屏返回 null（不滚动，scrollTop 保持 0 继续
+ * 补页直到填满或 hasEarlier 变假）；已经可滚动则返回 maxScroll（滚到底部，
+ * 由贴底判定停止续拉）。
+ */
+export function shortListPinnedScrollTop(metrics: ScrollMetrics | null | undefined): number | null {
+  if (metrics === null || metrics === undefined) return null;
+  if (!Number.isFinite(metrics.scrollHeight) || !Number.isFinite(metrics.clientHeight)) {
+    return null;
+  }
+  const maxScroll = metrics.scrollHeight - metrics.clientHeight;
+  return maxScroll > 0 ? maxScroll : null;
+}
+
 export interface TranscriptSnapshot {
   key: string;
   headId: string | null;
@@ -183,6 +225,8 @@ export interface EarlierPageHost {
   loadEarlier(): Promise<void>;
   afterDomUpdate(): Promise<void>;
   scrollTo(scrollTop: number): void;
+  /** 可选：滚动容器几何；用于识别不足一屏的短列表并跳过锚点补偿。 */
+  scrollMetrics?(): ScrollMetrics | undefined;
 }
 
 /**
@@ -194,6 +238,7 @@ export async function runEarlierPage(
   host: EarlierPageHost,
   generationBefore: number,
 ): Promise<EarlierLoadOutcome> {
+  const metricsBefore = host.scrollMetrics?.();
   const before = host.visibleSnapshot();
   const anchor = host.captureAnchor();
   let failed = false;
@@ -212,6 +257,13 @@ export async function runEarlierPage(
   const visibleProgress = hasVisibleEarlierProgress(before, after);
   if (failed) {
     return { status: 'failed', visibleProgress, compensated: false };
+  }
+  // 短列表（不足一屏）：锚点补偿会被 clamp 到底部并误判贴底停止续拉，跳过补偿、
+  // 保持贴底语义——仍不足一屏不滚动（继续补页），已可滚动则滚到底部。
+  if (isShortEarlierScroll(metricsBefore)) {
+    const pinned = shortListPinnedScrollTop(host.scrollMetrics?.());
+    if (pinned !== null) host.scrollTo(pinned);
+    return { status: 'applied', visibleProgress, compensated: false };
   }
   let compensated = false;
   if (anchor !== null) {
@@ -263,8 +315,56 @@ export interface EarlierSlotInput {
   held: boolean;
 }
 
-/** 顶部固定高度槽位是否渲染：开始加载更早消息后 held=true，末页隐藏也不卸载。 */
+/**
+ * 顶部固定高度槽位是否渲染：开始加载更早消息且该页 applied 后 held=true，
+ * 末页隐藏（hasEarlier 变 false）也不卸载。
+ *
+ * 取舍：已加载过更早消息的会话顶部会一直保留这段固定高度（有意保留，避免
+ * 末页隐藏时卸载槽位让可见内容上移约 36px，而 scrollTop=0 时锚点补偿无法
+ * 抵消这段位移）。按会话稳定键记录，切到别的会话不误留。
+ */
 export function shouldRenderEarlierSlot(input: EarlierSlotInput): boolean {
   if (!input.hasView) return false;
   return input.hasEarlier || input.loadingEarlier || input.failed || input.held;
+}
+
+/** 顶部槽位保留的稳定会话键：视图对象重建 / 切走再切回都不丢失。 */
+export function earlierViewKey(source: string, conversationId: string): string {
+  return `${source}:${conversationId}`;
+}
+
+/**
+ * 加载结果是否应把该会话记为「保留顶部槽位」：只有确认 applied 才置位，
+ * stale（被其它窗口操作接管）/ failed / anchor-lost 不置位，避免留下空槽位。
+ */
+export function shouldHoldEarlierSlot(outcome: Pick<EarlierLoadOutcome, 'status'>): boolean {
+  return outcome.status === 'applied';
+}
+
+/** 当前视图是否处于「保留顶部槽位」状态（按稳定会话键判断）。 */
+export function isEarlierSlotHeld(heldKeys: ReadonlySet<string>, viewKey: string): boolean {
+  return viewKey.length > 0 && heldKeys.has(viewKey);
+}
+
+export interface EarlierLoadTracker {
+  /** 正在加载更早消息的会话键；null = 无在途加载。 */
+  key: string | null;
+}
+
+/**
+ * 加载在途标记的生命周期：从发起加载到 runEarlierPage 结束（含 tick 期间的
+ * DOM 更新）一直保持，finally 才清除。MessageList 的 transcript $effect
+ * 在 tick 里运行，据此识别「之前无可见消息（count=0）」时前插出的首批可见消息。
+ */
+export async function trackEarlierLoad<T>(
+  tracker: EarlierLoadTracker,
+  key: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  tracker.key = key;
+  try {
+    return await task();
+  } finally {
+    if (tracker.key === key) tracker.key = null;
+  }
 }

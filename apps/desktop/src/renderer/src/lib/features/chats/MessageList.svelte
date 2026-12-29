@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
   import { ChevronDown } from '@lucide/svelte';
   import { t } from '$lib/i18n';
   import { getChatSession } from './chat-session-context';
@@ -20,16 +21,20 @@
   import type { ChatSessionView } from '$lib/stores/chat-session.svelte';
   import {
     contentTopFromViewport,
+    earlierViewKey,
     firstVisibleRowIndex,
     isAtBottomForEarlierAutoLoad,
     isEarlierPrepend,
+    isEarlierSlotHeld,
     nextEmptyEarlierPageStreak,
     runEarlierPage,
     shouldAutoLoadEarlier,
     shouldContinueEarlierAutoLoad,
+    shouldHoldEarlierSlot,
     shouldRenderEarlierSlot,
+    trackEarlierLoad,
     type AnchorCapture,
-    type EarlierLoadOutcome,
+    type EarlierLoadTracker,
     type EarlierPageHost,
   } from './earlier-autoload';
 
@@ -79,13 +84,19 @@
   let suppressScrollHandler = false;
   /** 最近一次加载更早消息失败的视图：只在该视图显示重试入口，切走会话自动失效。 */
   let failedEarlierView: ChatSessionView | null = $state(null);
-  /** 正在为哪个视图加载更早消息（含锚点补偿阶段）：防止滚动事件重复触发。 */
-  let loadingEarlierView: ChatSessionView | null = null;
-  /** 本视图已开始加载更早消息：之后即使 hasEarlier 变假也保留顶部槽位高度，
-   *  避免槽位卸载让可见内容突然上移 36px（scrollTop=0 时无法用锚点补偿）。 */
-  let holdEarlierSlotView: ChatSessionView | null = $state(null);
+  /** 正在加载更早消息的会话稳定键（含锚点补偿阶段）：防止滚动事件重复触发，
+   *  并在 tick 期间让 transcript $effect 识别前插（同会话视图对象重建也不丢）。 */
+  const earlierLoadTracker: EarlierLoadTracker = { key: null };
+  /** 已成功加载过更早消息的会话稳定键（按会话 id 记录）：之后即使 hasEarlier
+   *  变假也保留顶部槽位高度，避免槽位卸载让可见内容突然上移 36px。有意永久
+   *  保留该会话的顶部槽位；切到其它会话不受影响，切回仍保持。 */
+  const heldEarlierSlotKeys = new SvelteSet<string>();
   /** 连续「无可见新增」的隐藏页计数（有可见新增 / 失败 / 切换视图时重置）。 */
   let emptyEarlierPages = 0;
+  // 消息列表首尾签名使用的稳定会话键：不随视图对象重建变化。
+  const transcriptKey = $derived(
+    session.view ? earlierViewKey(session.source, session.view.conversation.id) : '',
+  );
   const earlierLoadFailed = $derived(
     failedEarlierView !== null && failedEarlierView === session.view,
   );
@@ -95,7 +106,7 @@
       hasEarlier: session.view?.hasEarlier ?? false,
       loadingEarlier: session.view?.loadingEarlier ?? false,
       failed: earlierLoadFailed,
-      held: session.view !== null && holdEarlierSlotView === session.view,
+      held: isEarlierSlotHeld(heldEarlierSlotKeys, transcriptKey),
     }),
   );
 
@@ -194,9 +205,6 @@
   );
 
   // 消息列表首尾签名：基本类型派生，只在首尾/数量变化时驱动下方 effect。
-  const transcriptKey = $derived(
-    session.view ? `${session.source}:${session.view.conversation.id}` : '',
-  );
   const transcriptCount = $derived(messages.length);
   const transcriptHeadId = $derived(messages.at(0)?.id ?? null);
   const transcriptTailId = $derived(messages.at(-1)?.id ?? null);
@@ -217,7 +225,6 @@
     const current = { key, headId, tailId, count };
     previousTranscript = current;
     if (previous.key !== key) {
-      holdEarlierSlotView = null;
       emptyEarlierPages = 0;
     }
     if (suppressScrollHandler) {
@@ -229,7 +236,7 @@
     // 可见消息（tailId 为 null）时，前插出第一条可见消息也按加载在途标记识别。
     if (
       isEarlierPrepend(previous, current, {
-        earlierLoadInFlight: loadingEarlierView === session.view,
+        earlierLoadInFlight: earlierLoadTracker.key === key,
       })
     ) {
       return;
@@ -306,7 +313,8 @@
       hasEarlier: view.hasEarlier,
       loadingEarlier: view.loadingEarlier,
       failed: failedEarlierView === view,
-      loadingThisView: loadingEarlierView === view,
+      loadingThisView:
+        earlierLoadTracker.key === earlierViewKey(session.source, view.conversation.id),
       atBottom: isAtBottomForEarlierAutoLoad({
         scrollTop: el.scrollTop,
         scrollHeight: el.scrollHeight,
@@ -335,10 +343,9 @@
     const view = session.view;
     const el = scrollContainer;
     if (view === null || el === undefined || view.messages.length === 0) return;
-    if (!view.hasEarlier || view.loadingEarlier || loadingEarlierView === view) return;
-    loadingEarlierView = view;
+    const viewKey = earlierViewKey(session.source, view.conversation.id);
+    if (!view.hasEarlier || view.loadingEarlier || earlierLoadTracker.key === viewKey) return;
     failedEarlierView = null;
-    holdEarlierSlotView = view;
     const generationBefore = view.windowGeneration;
     const host: EarlierPageHost = {
       isSameView: () => session.view === view && scrollContainer === el,
@@ -369,13 +376,15 @@
       scrollTo: (next) => {
         el.scrollTop = next;
       },
+      scrollMetrics: () => ({
+        scrollTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      }),
     };
-    let outcome: EarlierLoadOutcome;
-    try {
-      outcome = await runEarlierPage(host, generationBefore);
-    } finally {
-      if (loadingEarlierView === view) loadingEarlierView = null;
-    }
+    const outcome = await trackEarlierLoad(earlierLoadTracker, viewKey, () =>
+      runEarlierPage(host, generationBefore),
+    );
     if (outcome.status === 'stale') return;
     if (outcome.status === 'anchor-lost') {
       emptyEarlierPages = 0;
@@ -386,6 +395,8 @@
       failedEarlierView = view;
       return;
     }
+    // 只有确认 applied 才保留顶部槽位：stale / 失败不留空槽位。
+    if (shouldHoldEarlierSlot(outcome)) heldEarlierSlotKeys.add(viewKey);
     // 正常完成：仍在顶部附近（短列表 / 内容不足一屏）且还有更早消息、
     // 该页有可见新增（或连续隐藏页未达上限）时继续加载；hasEarlier 变假、
     // 贴底、连续隐藏页达到上限或失败后停下，不会无限循环。
@@ -422,7 +433,14 @@
   });
 </script>
 
-<!-- 全高滚动：顶部浮层（单聊药丸 / 项目组顶栏）与底部输入坞都浮在本层之上，padding 让出其空间 -->
+<!--
+  全高滚动：顶部浮层（单聊药丸 / 项目组顶栏）与底部输入坞都浮在本层之上，padding 让出其空间。
+
+  overflow-anchor: none 的取舍：关闭浏览器原生滚动锚定作用于整个消息列表容器，
+  列表内其它高度变化（状态行出现/让位、输入坞高度变化等）不再有原生锚定兜底；
+  滚动位置改由两条显式路径维持——贴底时 scrollToBottom()，前插更早消息时由
+  runEarlierPage 的锚点补偿（短列表跳过补偿、保持贴底）处理，不依赖浏览器锚定。
+-->
 <div class="absolute inset-0 z-10" data-message-layer>
   <!--
     scrollbar-gutter: stable 始终在右侧预留滚动条槽位（槽位在 padding 之外），
@@ -439,9 +457,10 @@
     data-testid="message-list"
   >
     {#if earlierSlotVisible}
-      <!-- 固定高度槽位：空闲 / 加载中 / 失败重试共用同一高度，开始加载更早消息后
-           本视图始终保留该槽位（holdEarlierSlotView），前插时占位行不会出现又
-           消失造成二次跳动。正常态不渲染按钮，滚到顶自动加载上一页。 -->
+      <!-- 固定高度槽位：空闲 / 加载中 / 失败重试共用同一高度；本会话加载 applied
+           后按稳定会话键永久保留该槽位高度（有意取舍：末页 hasEarlier 变假时若
+           卸载槽位，可见内容会上移约 36px 而 scrollTop=0 无法锚点补偿），前插时
+           占位行不会出现又消失造成二次跳动。正常态不渲染按钮，滚到顶自动加载上一页。 -->
       <div
         class="mx-auto flex h-8 shrink-0 items-center justify-center"
         data-testid="earlier-load-slot"
