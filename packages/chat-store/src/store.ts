@@ -2647,6 +2647,8 @@ export class ChatStore {
     const originalDeleted = attachment.originalDeletedAt !== null;
     // 服务端对请求变体的解析：请求变体在服务端存在时只接受该变体（本地没缓存就去网络下载，
     // 不拿其它变体顶替）；仅当服务端元数据表明该变体不可用时按服务端降级顺序回退。
+    // 服务端回退顺序：原图已删时回退到另一衍生变体；原图未删时 thumb/preview 只回退原图
+    // （不再回退另一衍生变体），这里与之一致。
     // 旧缓存里仍保留的原图优先命中（客户端本地缓存永不自动删除）。
     const order: AttachmentVariant[] =
       variant === 'original'
@@ -2658,12 +2660,12 @@ export class ChatStore {
             ? ['thumb']
             : originalDeleted
               ? ['preview']
-              : ['original', 'preview']
+              : ['original']
           : attachment.preview !== null
             ? ['preview']
             : originalDeleted
               ? ['thumb']
-              : ['original', 'thumb'];
+              : ['original'];
     for (const candidate of order) {
       if (candidate === 'original') {
         if (attachment.localStatus !== 'ready' || attachment.localRelPath === null) continue;
@@ -2904,7 +2906,18 @@ export class ChatStore {
       return fetched;
     };
 
-    await fetchPresigned();
+    try {
+      await fetchPresigned();
+    } catch (error) {
+      // 换取签名阶段的 404/403 已在 fetchPresigned 内标记不可用并转为 CHAT_ATTACHMENT_UNAVAILABLE；
+      // 其余失败（网络 / 5xx 等）与下载阶段一致，按请求变体标记 failed。
+      if (!(error instanceof ChatStoreError && error.code === 'CHAT_ATTACHMENT_UNAVAILABLE')) {
+        const code =
+          error instanceof ChatStoreError ? error.code : 'CHAT_ATTACHMENT_DOWNLOAD_FAILED';
+        markFailed(requestedVariant, code, 0);
+      }
+      throw error;
+    }
     // 不同请求变体可能被服务端解析到同一实际变体（如 original → preview）；在写入落盘前按
     // 实际变体加锁串行，避免并发写同一个 .part / 目标文件。
     return this.#withTargetLock(`${attachmentId}:${resolvedVariant}`, async () => {
@@ -3165,7 +3178,8 @@ export class ChatStore {
             );
           });
         }
-        if (activeTarget.resolvedVariant === 'original') this.enforceAttachmentLimit();
+        // 原图与缩略图 / 预览图变体都计入缓存上限，任一类别落盘后都执行淘汰。
+        this.enforceAttachmentLimit();
         this.#afterWrite();
         return {
           attachmentId,

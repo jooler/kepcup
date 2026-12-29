@@ -1217,8 +1217,8 @@ type PresignOptions struct {
 - 迁移 `version: 2`：`messages.duration_ms`；`attachments` 新增 `media_type`、`variant_status`、`original_expires_at`、`original_deleted_at`、`thumb_*` / `preview_*` 元数据；`outbox.payload_json`；新表 `attachment_variants(attachment_id, variant ∈ thumb|preview, mime/size/width/height/sha256, local_status, local_rel_path, downloaded_bytes, last_access_at, local_error, created_at)`，`ON DELETE CASCADE`。旧 v1 库升级前沿用加密备份；旧消息 / 旧附件缺省字段按 null / `none` 读取。
 - `KNOWN_MESSAGE_TYPES` 增 `video`、`voice`；`sendAttachmentMessage` 支持 `image|video|voice|file`，voice 校验 `durationMs` 1–60000ms 并写 `payload_json` / `duration_ms` / outbox `payload_json`；flush 时 voice 以 `messageType=voice` + `payload:{durationMs}` 发送，视频带匹配 `mediaType` 附件。
 - 变体下载：`downloadAttachment(api, id, {variant})` 按 `attachmentId:variant` 单飞，并在换取签名确定实际变体后按 `attachmentId:resolvedVariant` 加锁串行落盘（不同请求变体降级到同一变体时不并发写同一 `.part`）；缩略图 / 预览图落 `attachments/<yyyy>/<MM>/<variant>/<id>.<ext>`（原图路径不变）；服务端返回降级变体（`state=placeholder` / `degraded` / `variant` 与请求不同）时按实际返回变体落盘，不伪造原图缓存；响应中的 `originalExpiresAt` / `originalDeletedAt` / 变体元数据回写本地缓存。`readLocalAttachment` / `getLocalAttachmentPath` 支持 `variant`；新增 `getAttachmentUrl` 换取短时效播放 URL（不下载字节、URL 不落库不进日志）；`getAttachmentUrl` 的 IPC 出口只下发 `kepcup-chat://attachment/<id>?variant=<resolvedVariant>` 协议 URL（含 `variants` 内层 URL 也替换为协议 URL），预签名远程 URL 仅在主进程内部使用。
-- **不自动清理**：按用户口径 30 天原文件清理只在服务端；客户端不新增任何按时间自动删除本地缓存（原图 / 缩略图 / 预览图）的逻辑，仅保留既有 2 GiB 容量 LRU（原图 + 缩略图 / 预览图变体合并统计与淘汰）与用户手动「清除本地聊天记录」。`rebuildCache({clearServerCache:true})` 删除待清理附件时同步删除原图与变体磁盘文件，不留孤儿 `.webp`。
-- **本地缓存命中**：`downloadAttachment` 命中缓存时按服务端降级规则判断（`original`：原图 → 原图已删时 `thumb→preview`；`thumb` / `preview`：服务端元数据存在该变体时只认该变体，缺失时按 `original（未删）→ 另一变体`），命中非请求变体返回 `resolvedVariant=实际变体`、`degraded=true`、`state` 按 `originalDeletedAt`。
+- **不自动清理**：按用户口径 30 天原文件清理只在服务端；客户端不新增任何按时间自动删除本地缓存（原图 / 缩略图 / 预览图）的逻辑，仅保留既有 2 GiB 容量 LRU（原图 + 缩略图 / 预览图变体合并统计与淘汰，原图或任一衍生变体落盘后都立即按上限淘汰）与用户手动「清除本地聊天记录」。`rebuildCache({clearServerCache:true})` 删除待清理附件时同步删除原图与变体磁盘文件，不留孤儿 `.webp`。
+- **本地缓存命中**：`downloadAttachment` 命中缓存时按服务端降级规则判断（`original`：原图 → 原图已删时 `thumb→preview`；`thumb` / `preview`：服务端元数据存在该变体时只认该变体，缺失时原图未删只回退 `original`、原图已删回退另一衍生变体），命中非请求变体返回 `resolvedVariant=实际变体`、`degraded=true`、`state` 按 `originalDeletedAt`。换取签名阶段除 404 / 403（按不可用处理、不改本地已有缓存）外的失败与下载阶段一致按请求变体标记 `failed`。
 - **签名换取失败不动本地状态**：`getAttachmentUrl` 遇上游 403/404 只抛 `CHAT_ATTACHMENT_UNAVAILABLE`，不把 `local_status` / 变体状态改成 `failed`，本地已缓存文件仍可离线读取并计入容量。
 - IPC：`platform:chat:sendAttachment` 支持 `video|voice|file` 与 `durationMs`；`downloadAttachment` / `getAttachmentLocalPath` / `readAttachment` 支持 `variant`；新增 `platform:chat:getAttachmentUrl`；preload / shim / `platform-chat.ts` 同步。
 
@@ -1229,7 +1229,7 @@ type PresignOptions struct {
 - 视频：封面取 `thumb`（或占位图标），点击播放时换取 `original` 并经 `resolvePlaybackKind` 判定——`state=placeholder` / 非原图 / 空 URL 一律提示「原视频已过期」（不再误判成可播放后一直失败），视频取协议 URL 交给 `<video>`；播放失败有重试。
 - 语音：显示时长（`duration_ms` / `payloadJson.durationMs`）与播放控件；本地已有原文件时读成 `blob:` URL 播放（不使用 `data:`），否则经协议 URL 播放并经 `resolvePlaybackKind` 判定过期 / 不可用；停止 / 切换 / 销毁时 `revokeObjectURL`；有转写正文时展示转写文本。
 - 输入工具栏：新增表情面板（基础 emoji，按光标 / 选区插入，`insertTextAtCursor` 纯函数）、语音输入（`sensors` → `voice-recorder` 录音 → `core.call('media.transcribeSpeech')` → 插入输入框光标处）、发语音（录音 → `sendVoice` 上传 WAV 附件 + `durationMs`，60 秒自动停止、10MiB 上限、过短丢弃；取消录音释放麦克风）；超限 / 缺 ASR 配置 / 权限被拒均有中文 / 英文 toast。视频上限 100MiB 在发送前校验；文件类型与服务端默认白名单对齐（图片 `png/jpg/jpeg/webp/gif`、视频 `mp4/m4v/mov/webm` 及服务端允许的文件扩展名），不在范围提前提示「不支持的文件类型」。
-- **主进程媒体代理（`kepcup-chat:`）**：`registerAppsUiScheme` 注册特权协议 `kepcup-chat`（`standard + secure + stream + supportFetchAPI`，`corsEnabled: false`）；默认 session 的协议处理器（`apps/desktop/src/main/chat-media*.ts`）只接受 GET，解析 `kepcup-chat://attachment/<id>?variant=...` 后经 `ChatIpcHost.resolveAttachmentMedia` 做与其它入口一致的账号 / 库校验并换取预签名地址，再用 `net.fetch` 转发并原样回传 `200/206/416`、`content-range`、`content-length`、`content-type`、`accept-ranges`；上游 403（签名过期）重新换取一次并保留 `Range` 重试；响应体流式返回，不落盘、不写日志、不保存 URL；错误映射（404 文件不可用、403 账号不匹配、400 参数非法、502 上游失败）。渲染层 CSP 只在 `img-src` / `media-src` 增加 `kepcup-chat:`，不向 `media-src` 放开远程来源。
+- **主进程媒体代理（`kepcup-chat:`）**：`registerAppsUiScheme` 注册特权协议 `kepcup-chat`（`standard + secure + stream + supportFetchAPI`，`corsEnabled: false`）；默认 session 的协议处理器（`apps/desktop/src/main/chat-media*.ts`）只接受 GET，解析 `kepcup-chat://attachment/<id>?variant=...`（附件 id 只接受 `[A-Za-z0-9_-]{1,128}`）后经 `ChatIpcHost.resolveAttachmentMedia` 做与其它入口一致的账号 / 库校验并换取预签名地址，再用 `net.fetch` 转发并原样回传 `200/206/416`、`content-range`、`content-length`、`content-type`、`accept-ranges`（416 无响应体：取消上游流并去掉 `content-length`）；上游 403（签名过期）重新换取一次并保留 `Range` 重试；响应体流式返回，不落盘、不写日志、不保存 URL；错误映射（404 文件不可用、403 账号不匹配、400 参数非法、502 上游失败）。渲染层 CSP 只在 `img-src` / `media-src` 增加 `kepcup-chat:`，不向 `media-src` 放开远程来源。
 - **30 天口径**：客户端只展示服务端返回的保留期 / 已清理状态与缩略图、预览图，不实现任何客户端定时清理。
 
 **验证**
@@ -1241,5 +1241,6 @@ type PresignOptions struct {
 
 - 截图原生小应用（阶段 E）按规划后置，本轮无半成品入口；
 - 视频 / 语音播放与灯箱原图经主进程 `kepcup-chat:` 代理取流（服务端预签名 TTL 仍为 300s，由主进程在 403 时重换一次；仍失败时 UI 显示过期 / 失败并可重试）；渲染层不再直连预签名 URL；
-- 本地缓存容量 LRU 已把原图与缩略图 / 预览图变体合并统计与淘汰（不新增按时间自动清理）；
+- 本地缓存容量 LRU 已把原图与缩略图 / 预览图变体合并统计与淘汰（任一类别落盘后触发，不新增按时间自动清理）；
+- `kepcup-chat:` 协议处理器挂在默认 session，未按请求方 frame 区分：当前靠 `corsEnabled: false` + 渲染层 CSP（`connect-src` 不放行 `kepcup-chat:`）兜底，后续若有其它预览 origin 放开 CSP 需重新评估；
 - 真实 OSS 图片变体（OSS 处理）与视频首帧封面的端到端联调依赖真实 OSS 桶凭据（阶段 A 遗留同项）。

@@ -147,7 +147,13 @@ export async function handleChatMediaRequest(
   }
 
   const headers = chatMediaResponseHeaders(upstream.headers, resolved.mime);
-  return new Response(status === 416 ? null : upstream.body, { status, headers });
+  if (status === 416) {
+    // 416 响应不带响应体：释放上游流并去掉与空体不符的 content-length。
+    await upstream.body?.cancel().catch(() => undefined);
+    headers.delete('content-length');
+    return new Response(null, { status, headers });
+  }
+  return new Response(upstream.body, { status, headers });
 }
 
 export { CHAT_MEDIA_SCHEME };

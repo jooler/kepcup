@@ -43,7 +43,9 @@ export function parseChatMediaUrl(raw: string): ChatMediaUrlParts | null {
   } catch {
     return null;
   }
-  if (attachmentId === '' || attachmentId.includes('/') || attachmentId.includes('\\')) return null;
+  // 附件 id 只允许稳妥的字符集与有限长度（服务端为 UUID；测试与旧数据可能带字母 / 连字符），
+  // 防止任意串进入本地库键或换取签名调用。
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(attachmentId)) return null;
   let variant: AttachmentVariant | null = null;
   for (const key of url.searchParams.keys()) {
     if (key !== 'variant') return null;

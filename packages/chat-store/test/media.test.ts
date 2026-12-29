@@ -1167,3 +1167,176 @@ describe('阶段 B 复审修复：本地降级命中矩阵', () => {
     }
   });
 });
+
+describe('阶段 B 二轮复审修复（变体落盘触发 LRU / 签名失败标记 / 降级一致）', () => {
+  it('只下载衍生变体也触发 LRU：超过上限自动淘汰最旧变体', async () => {
+    const { store, api, clock, temp } = await setup();
+    try {
+      const bytesById = new Map<string, Uint8Array>([
+        ['att-auto-old', new Uint8Array(4).fill(1)],
+        ['att-auto-new', new Uint8Array(4).fill(2)],
+      ]);
+      for (const id of bytesById.keys()) {
+        seedImage(store, {
+          id,
+          fileName: `${id}.jpg`,
+          mime: 'image/jpeg',
+          sizeBytes: 100,
+          sha256: `sha-${id}`,
+          mediaType: 'image',
+          variantStatus: 'ready',
+          preview: { mime: 'image/webp', sizeBytes: 4, width: 1280, height: 1280 },
+        });
+      }
+      api.downloadImpl = async (id, query) => {
+        const variant = query?.variant ?? 'original';
+        const bytes = bytesById.get(id)!;
+        const iso = new Date(clock.now() + 300_000).toISOString();
+        return {
+          url: `https://oss.test/${id}/${variant}`,
+          expiresAt: iso,
+          fileName: `${id}.jpg`,
+          mime: 'image/webp',
+          sizeBytes: bytes.byteLength,
+          sha256: sha256(bytes),
+          variant: 'preview',
+          mediaType: 'image',
+          state: 'full',
+        } as ImAttachmentDownloadUrl;
+      };
+      const fetchImpl = fakeFetch(async (url) => {
+        const id = url.split('/').at(-2)!;
+        return new Response(Buffer.from(bytesById.get(id)!), { status: 200 });
+      });
+      store.setAttachmentLimit(4);
+      const oldResult = await store.downloadAttachment(api, 'att-auto-old', {
+        variant: 'preview',
+        fetch: fetchImpl,
+      });
+      expect(existsSync(oldResult.absolutePath)).toBe(true);
+      expect(store.getUsage().attachmentBytes).toBe(4);
+
+      clock.advance(10);
+      const newResult = await store.downloadAttachment(api, 'att-auto-new', {
+        variant: 'preview',
+        fetch: fetchImpl,
+      });
+      // 无需手动 setAttachmentLimit：变体落盘后自动按上限淘汰最旧变体。
+      expect(existsSync(oldResult.absolutePath)).toBe(false);
+      expect(existsSync(newResult.absolutePath)).toBe(true);
+      expect(store.getAttachment('att-auto-old')!.variantCache.preview.localStatus).toBe('none');
+      expect(store.getAttachment('att-auto-new')!.variantCache.preview.localStatus).toBe('ready');
+      expect(store.getUsage().attachmentBytes).toBe(4);
+    } finally {
+      store.close();
+      temp.cleanup();
+    }
+  });
+
+  it('换取签名阶段的非 404/403 失败仍按请求变体标记 failed', async () => {
+    const { store, api, temp } = await setup();
+    try {
+      seedImage(store, {
+        id: 'att-presign-fail',
+        fileName: 'photo.jpg',
+        mime: 'image/jpeg',
+        sizeBytes: 10,
+        sha256: 'sha-presign',
+        mediaType: 'image',
+        variantStatus: 'ready',
+        thumb: { mime: 'image/webp', sizeBytes: 3, width: 24, height: 24 },
+      });
+      api.downloadImpl = async () => {
+        throw new Error('network down');
+      };
+      await expect(
+        store.downloadAttachment(api, 'att-presign-fail', { variant: 'thumb' }),
+      ).rejects.toThrow('network down');
+      let att = store.getAttachment('att-presign-fail')!;
+      expect(att.variantCache.thumb.localStatus).toBe('failed');
+      expect(att.variantCache.thumb.localError).toBe('CHAT_ATTACHMENT_DOWNLOAD_FAILED');
+      expect(att.localStatus).toBe('none');
+
+      await expect(
+        store.downloadAttachment(api, 'att-presign-fail', { variant: 'original' }),
+      ).rejects.toThrow('network down');
+      att = store.getAttachment('att-presign-fail')!;
+      expect(att.localStatus).toBe('failed');
+      expect(att.localError).toBe('CHAT_ATTACHMENT_DOWNLOAD_FAILED');
+    } finally {
+      store.close();
+      temp.cleanup();
+    }
+  });
+
+  it('原图未删且 thumb 元数据缺失时只回退原图，不拿已缓存的 preview 顶替', async () => {
+    const { store, api, clock, temp } = await setup();
+    try {
+      const original = new Uint8Array(100).fill(6);
+      const preview = new Uint8Array(4).fill(3);
+      seedImage(store, {
+        id: 'att-thumb-alive',
+        fileName: 'photo.jpg',
+        mime: 'image/jpeg',
+        sizeBytes: original.byteLength,
+        sha256: sha256(original),
+        mediaType: 'image',
+        variantStatus: 'ready',
+        thumb: null,
+        preview: { mime: 'image/webp', sizeBytes: preview.byteLength, width: 1280, height: 1280 },
+      });
+      api.downloadImpl = async (id, query) => {
+        const variant = query?.variant ?? 'original';
+        const iso = new Date(clock.now() + 300_000).toISOString();
+        if (variant === 'preview') {
+          return {
+            url: `https://oss.test/${id}/preview`,
+            expiresAt: iso,
+            fileName: 'photo.jpg',
+            mime: 'image/webp',
+            sizeBytes: preview.byteLength,
+            sha256: sha256(preview),
+            variant: 'preview',
+            mediaType: 'image',
+            state: 'full',
+          } as ImAttachmentDownloadUrl;
+        }
+        return {
+          url: `https://oss.test/${id}/original`,
+          expiresAt: iso,
+          fileName: 'photo.jpg',
+          mime: 'image/jpeg',
+          sizeBytes: original.byteLength,
+          sha256: sha256(original),
+          variant: 'original',
+          mediaType: 'image',
+          state: 'full',
+        } as ImAttachmentDownloadUrl;
+      };
+      const fetchImpl = fakeFetch(async (url) => {
+        return new Response(Buffer.from(url.endsWith('/preview') ? preview : original), {
+          status: 200,
+        });
+      });
+      const previewResult = await store.downloadAttachment(api, 'att-thumb-alive', {
+        variant: 'preview',
+        fetch: fetchImpl,
+      });
+      const callsBefore = api.calls.download.length;
+      const thumbResult = await store.downloadAttachment(api, 'att-thumb-alive', {
+        variant: 'thumb',
+        fetch: fetchImpl,
+      });
+      // 不命中本地已缓存的 preview：走网络并按服务端规则回退原图。
+      expect(api.calls.download.length).toBe(callsBefore + 1);
+      expect(thumbResult.resolvedVariant).toBe('original');
+      expect(thumbResult.degraded).toBe(true);
+      expect(thumbResult.absolutePath).not.toBe(previewResult.absolutePath);
+      expect(existsSync(thumbResult.absolutePath)).toBe(true);
+      expect(store.getAttachment('att-thumb-alive')!.localStatus).toBe('ready');
+    } finally {
+      store.close();
+      temp.cleanup();
+    }
+  });
+});

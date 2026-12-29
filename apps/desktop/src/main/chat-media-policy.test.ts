@@ -44,6 +44,16 @@ describe('kepcup-chat 媒体协议请求处理', () => {
     );
     expect(bad.status).toBe(400);
     expect(deps.resolve).not.toHaveBeenCalled();
+
+    for (const malformedId of [
+      'kepcup-chat://attachment/att%2F1?variant=original',
+      'kepcup-chat://attachment/att%20x?variant=original',
+      `kepcup-chat://attachment/${'a'.repeat(129)}?variant=original`,
+    ]) {
+      const malformed = await handleChatMediaRequest(getRequest(malformedId), deps);
+      expect(malformed.status, malformedId).toBe(400);
+      expect(deps.resolve).not.toHaveBeenCalled();
+    }
   });
 
   it('透传 Range，回传 200 与媒体头，并过滤上游其它响应头', async () => {
@@ -97,10 +107,23 @@ describe('kepcup-chat 媒体协议请求处理', () => {
     expect(partial.headers.get('content-range')).toBe('bytes 3-5/10');
     expect(await partial.text()).toBe('345');
 
+    let cancelled = false;
+    const upstreamBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
     deps.fetchUpstream.mockResolvedValueOnce(
-      new Response(null, {
+      new Response(upstreamBody, {
         status: 416,
-        headers: { 'content-range': 'bytes */10' },
+        headers: {
+          'content-range': 'bytes */10',
+          'content-length': '3',
+          'content-type': 'video/mp4',
+        },
       }),
     );
     const unsatisfied = await handleChatMediaRequest(
@@ -109,7 +132,11 @@ describe('kepcup-chat 媒体协议请求处理', () => {
     );
     expect(unsatisfied.status).toBe(416);
     expect(unsatisfied.headers.get('content-range')).toBe('bytes */10');
+    expect(unsatisfied.headers.get('content-type')).toBe('video/mp4');
+    // 416 无响应体：不再透传上游 content-length，并取消上游流。
+    expect(unsatisfied.headers.get('content-length')).toBeNull();
     expect(unsatisfied.body).toBeNull();
+    expect(cancelled).toBe(true);
   });
 
   it('上游 403（签名过期）重新换取一次并重试，保留 Range 头', async () => {
