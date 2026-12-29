@@ -817,6 +817,8 @@ export class ConnectAccount {
       ...(pair.deviceId === null ? {} : { deviceId: pair.deviceId }),
       ...(pair.sessionId === null ? {} : { sessionId: pair.sessionId }),
     });
+    // 本次登录建立的会话引用：await 后若会话已被登出 / 另一账号登录替换，不得拿旧账号数据当结果。
+    const loginSession = this.#session;
     await this.#persistSession();
     await this.#persistChain;
 
@@ -826,15 +828,28 @@ export class ConnectAccount {
       avatarUrl: pair.user.avatarUrl,
       phoneMasked: maskConnectPhone(phone),
     };
-    try {
-      const me = await this.#fetchMe(base, pair.accessToken);
-      if (me.ok) user = me.user;
-    } catch (error) {
-      // 登录已成功（令牌已保存），/me 只用于补全脱敏手机号等展示信息。
-      this.#deps.log?.(
-        '登录后获取 Connect 账号信息失败，使用登录响应兜底',
-        error instanceof Error ? error.message : error,
-      );
+    if (this.#session === loginSession) {
+      try {
+        const me = await this.#fetchMe(base, pair.accessToken);
+        if (this.#session === loginSession && me.ok) user = me.user;
+      } catch (error) {
+        // 登录已成功（令牌已保存），/me 只用于补全脱敏手机号等展示信息。
+        this.#deps.log?.(
+          '登录后获取 Connect 账号信息失败，使用登录响应兜底',
+          error instanceof Error ? error.message : error,
+        );
+      }
+    }
+    // 登录在途期间会话被登出 / 其它登录替换：丢弃本次登录的展示数据，按当前会话重新求值。
+    if (this.#session !== loginSession) {
+      const current = await this.status();
+      if (!current.authenticated) {
+        throw connectRpcError(
+          'LOGIN_SESSION_CHANGED',
+          '登录期间 Connect 会话已登出或变更，请重新登录',
+        );
+      }
+      return { authenticated: true, user: current.user, isNewUser: pair.isNewUser };
     }
     return { authenticated: true, user, isNewUser: pair.isNewUser };
   }
@@ -889,11 +904,12 @@ export class ConnectAccount {
         }
         if (this.#session === null) return null;
         if (refreshed.kind === 'superseded') continue;
+        // 记录刷新后的会话引用：await 期间切号 / 登出则丢弃结果并按当前会话重试。
+        const refreshedSession = this.#session;
         await this.#ensureDeviceContext(base);
-        const session = this.#session;
-        if (session === null) return null;
-        result = await this.#issueRealtimeToken(base, session);
-        if (this.#session !== session) continue;
+        if (this.#session !== refreshedSession) continue;
+        result = await this.#issueRealtimeToken(base, refreshedSession);
+        if (this.#session !== refreshedSession) continue;
         if (result === 'unauthorized') return null;
       }
       return result;
