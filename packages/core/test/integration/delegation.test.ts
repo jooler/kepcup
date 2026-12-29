@@ -1188,6 +1188,75 @@ describe('委派的追加与检索（D114）', () => {
   }, 90_000);
 });
 
+describe('委派上下文去重与最终渲染窗口一致', () => {
+  it('药丸卡被挤出 legacy 30 条窗口时，结果通知原文仍保留在上下文里（结果不丢）', async () => {
+    const stack = await start();
+    const { core, llm } = stack;
+    const { a, b, aConv } = await pair(stack);
+    const bTurn = step()
+      .inTurn()
+      .expect(isDelegatedTrigger)
+      .hold()
+      .replyText('查完了：RESULT-KEEPME');
+    llm.script('mock-main', [
+      step()
+        .inTurn()
+        .expect((req) => req.lastUserText().includes('让小乙慢慢查'))
+        .replyToolCall('delegate_to_bot', { bot_id: b.id, task: '慢慢查' }),
+      step().inTurn().expect(isAfterDelegateCall).replyText('已经转交给小乙了。'),
+      bTurn,
+      step().inTurn().expect(isFollowUp).replyText('小乙查好了，结果是 RESULT-KEEPME。'),
+      step()
+        .inTurn()
+        .expect((req) => req.lastUserText().includes('刚才的结果是什么'))
+        .replyText('结果是 RESULT-KEEPME。'),
+    ]);
+    await sendBatch(core, aConv, ['让小乙慢慢查']);
+    await waitDelegation(stack, (d) => d.status === 'working');
+    await waitFor(() => (bTurn.consumed ? true : null), {
+      label: 'B delegated turn reached LLM',
+    });
+
+    // 委托在跑期间，A 的对话又聊了 35 条：药丸卡被挤出 legacy 最近 30 条窗口。
+    const domain = core.services.domain!;
+    for (let i = 0; i < 35; i += 1) {
+      await domain.messages.append({
+        conversationId: aConv,
+        senderType: 'user',
+        kind: 'text',
+        text: `闲聊填充 ${i}`,
+      });
+    }
+    bTurn.release();
+    const done = await waitDelegation(stack, (d) => d.status === 'completed');
+    expect(done.resultExcerpt).toContain('RESULT-KEEPME');
+    await waitFor(async () =>
+      (await listMessages(core, aConv)).find(
+        (m) =>
+          m.senderBotId === a.id &&
+          (m.content as { text?: string }).text === '小乙查好了，结果是 RESULT-KEEPME。',
+      ),
+    );
+    await sendBatch(core, aConv, ['刚才的结果是什么？']);
+    await waitFor(async () =>
+      (await listMessages(core, aConv)).find(
+        (m) =>
+          m.senderBotId === a.id &&
+          (m.content as { text?: string }).text === '结果是 RESULT-KEEPME。',
+      ),
+    );
+    const asked = llm
+      .requestsFor('mock-main')
+      .find((req) => req.lastUserText().includes('刚才的结果是什么'));
+    expect(asked).toBeDefined();
+    const context = asked!.lastUserText();
+    // 药丸卡不在最终窗口：不渲染 Q/A；结果通知原文必须保留（旧实现会把它删掉 → 结果丢失）。
+    expect(context).not.toContain('Q（初始委托）');
+    expect(context).toContain('委派结果通知');
+    expect(context).toContain('RESULT-KEEPME');
+  }, 90_000);
+});
+
 describe('D157 收尾：Bot 间对话不携带历史，B 可主动回读', () => {
   it('第二次委派发给 B 的内容不再拼接上一轮往来；B 用 get_messages_around(conversation_id) 读回上一轮', async () => {
     const stack = await start();

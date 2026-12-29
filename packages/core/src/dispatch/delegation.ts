@@ -168,6 +168,19 @@ export const DELEGATION_RESULT_CARD = 'delegation_result';
 /** Characters of the task / result shown on a context line (cards stay short in context). */
 const CONTEXT_PREVIEW_CHARS = 300;
 
+/** 委派记录已清理时的上下文占位行（占位行不能拿来去掉结果通知）。 */
+export const DELEGATION_CONTEXT_MISSING_LINE = '（委派记录已清理）';
+
+/**
+ * 上下文问答对的单卡预算（Unicode 码点）。legacy 尾窗口只有 4000 token，一张卡
+ * 不能无上限地占满整窗：初始委托 400 + 最多 4 条追加×120 + 结果 400 ≈ 1280 字
+ * 上限（CJK 约 1 token/字，加上头部与标签也不超过 ~1400 token）。
+ */
+const CONTEXT_CARD_INITIAL_MAX_CHARS = 400;
+const CONTEXT_CARD_SUPPLEMENT_MAX_CHARS = 120;
+const CONTEXT_CARD_SUPPLEMENTS_MAX = 4;
+const CONTEXT_CARD_RESULT_MAX_CHARS = 400;
+
 /** W6: fyi messages one run of A may send to the same bot. */
 export const DELEGATION_FYI_MAX_PER_RUN = 3;
 
@@ -229,6 +242,13 @@ function splitDelegationTaskText(taskText: string): { initial: string; supplemen
   };
 }
 
+/** 截断到 maxChars 个码点（不劈 surrogate pair），并附明确的截断标记。 */
+function clipContextText(text: string, maxChars: number): string {
+  const chars = Array.from(text);
+  if (chars.length <= maxChars) return text;
+  return `${chars.slice(0, maxChars).join('')}…（已截断，原文共 ${chars.length} 字）`;
+}
+
 /** 内联不可信内容块：委派任务、补充与结果都是模型 / 另一个 Bot 写的文字。 */
 function untrustedInline(text: string): string {
   return `<untrusted>${neutralizeUntrusted(text)}</untrusted>`;
@@ -240,15 +260,21 @@ function delegationResultAnswer(delegation: Delegation): string {
     case 'completed': {
       if (delegation.intent === 'fyi') return '（已送达，无需回复）';
       const result = (delegation.resultExcerpt ?? '').trim();
-      return result.length > 0 ? untrustedInline(result) : '（任务结束，没有结果内容）';
+      return result.length > 0
+        ? untrustedInline(clipContextText(result, CONTEXT_CARD_RESULT_MAX_CHARS))
+        : '（任务结束，没有结果内容）';
     }
     case 'failed': {
       const error = (delegation.errorText ?? '').trim();
-      return error.length > 0 ? `失败：${untrustedInline(error)}` : '失败';
+      return error.length > 0
+        ? `失败：${untrustedInline(clipContextText(error, CONTEXT_CARD_RESULT_MAX_CHARS))}`
+        : '失败';
     }
     case 'cancelled': {
       const reason = (delegation.errorText ?? '').trim();
-      return reason.length > 0 ? `已取消：${untrustedInline(reason)}` : '已取消';
+      return reason.length > 0
+        ? `已取消：${untrustedInline(clipContextText(reason, CONTEXT_CARD_RESULT_MAX_CHARS))}`
+        : '已取消';
     }
     default:
       return `（尚未结束：${STATUS_TEXT[delegation.status]}）`;
@@ -256,10 +282,10 @@ function delegationResultAnswer(delegation: Delegation): string {
 }
 
 /**
- * 一组问答对：Q = 初始委托消息 + 中途追加消息，A = 最终执行结果。初始文本与
- * 补充都取全文（task / update 参数本身有 `DELEGATION_TASK_MAX_CHARS` 上限），
- * 结果用完整回传内容（与 follow-up 同一份 resultExcerpt / errorText）；原始
- * `delegation_result` 事件在历史窗口由 orchestrator 去重，避免重复出现。
+ * 一组问答对：Q = 初始委托消息 + 中途追加消息，A = 最终执行结果。各段按
+ * 单卡字符预算截断（带截断标记），单张卡不会击穿 legacy 4000 token 窗口；
+ * 追加多于上限时只列最近几条并注明省略数量。原始 `delegation_result` 事件
+ * 在历史窗口里由窗口定稿后的去重剔除（见 `delegation-context.ts`）。
  */
 function delegationQaLines(delegation: Delegation, supplementTexts: readonly string[]): string[] {
   const split = splitDelegationTaskText(delegation.taskText);
@@ -268,8 +294,20 @@ function delegationQaLines(delegation: Delegation, supplementTexts: readonly str
     const trimmed = text.trim();
     if (trimmed.length > 0 && !extras.includes(trimmed)) extras.push(trimmed);
   }
-  const lines = [`Q（初始委托）：${untrustedInline(split.initial)}`];
-  for (const text of extras) lines.push(`Q（中途追加）：${untrustedInline(text)}`);
+  const lines = [
+    `Q（初始委托）：${untrustedInline(clipContextText(split.initial, CONTEXT_CARD_INITIAL_MAX_CHARS))}`,
+  ];
+  const shown =
+    extras.length > CONTEXT_CARD_SUPPLEMENTS_MAX
+      ? extras.slice(-CONTEXT_CARD_SUPPLEMENTS_MAX)
+      : extras;
+  const omitted = extras.length - shown.length;
+  if (omitted > 0) lines.push(`Q（更早的 ${omitted} 条中途追加已省略）`);
+  for (const text of shown) {
+    lines.push(
+      `Q（中途追加）：${untrustedInline(clipContextText(text, CONTEXT_CARD_SUPPLEMENT_MAX_CHARS))}`,
+    );
+  }
   lines.push(`A（执行结果）：${delegationResultAnswer(delegation)}`);
   return lines;
 }
@@ -3261,7 +3299,47 @@ export class DelegationHost implements DelegationToolFacade {
    */
   async renderContextLine(cardType: string, delegationId: string): Promise<string> {
     const delegation = await this.#deps.delegations.get(delegationId);
-    if (delegation === null) return '（委派记录已清理）';
+    if (delegation === null) return DELEGATION_CONTEXT_MISSING_LINE;
+    const supplements = await this.#supplementTextsFor(new Map([[delegation.id, delegation]]));
+    return await this.#renderLine(cardType, delegation, supplements.get(delegation.id) ?? []);
+  }
+
+  /**
+   * 一次预取多张委派卡的上下文行（orchestrator 每轮渲染用）：补充消息按
+   * delegationId 集合一次查出，替代每张卡一次 SQL + 逐条 getById。
+   */
+  async renderContextLines(
+    requests: ReadonlyArray<{ cardType: string; delegationId: string }>,
+  ): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    if (requests.length === 0) return out;
+    const ids = [...new Set(requests.map((request) => request.delegationId))];
+    const delegations = new Map<string, Delegation | null>();
+    await Promise.all(
+      ids.map(async (id) => {
+        delegations.set(id, await this.#deps.delegations.get(id));
+      }),
+    );
+    const supplements = await this.#supplementTextsFor(delegations);
+    for (const { cardType, delegationId } of requests) {
+      const key = `${cardType}:${delegationId}`;
+      if (out.has(key)) continue;
+      const delegation = delegations.get(delegationId) ?? null;
+      out.set(
+        key,
+        delegation === null
+          ? DELEGATION_CONTEXT_MISSING_LINE
+          : await this.#renderLine(cardType, delegation, supplements.get(delegationId) ?? []),
+      );
+    }
+    return out;
+  }
+
+  async #renderLine(
+    cardType: string,
+    delegation: Delegation,
+    supplements: readonly string[],
+  ): Promise<string> {
     const toName = await this.#botName(
       delegation.toBotId,
       delegation.remoteDirection === 'outbound' ? delegation.remotePeerName : null,
@@ -3271,7 +3349,6 @@ export class DelegationHost implements DelegationToolFacade {
       delegation.remoteDirection === 'inbound' ? delegation.remotePeerName : null,
     );
     if (cardType === DELEGATION_SENT_CARD) {
-      const supplements = await this.#supplementTexts(delegation);
       const header =
         delegation.intent === 'fyi'
           ? (() => {
@@ -3289,7 +3366,6 @@ export class DelegationHost implements DelegationToolFacade {
       return [header, ...delegationQaLines(delegation, supplements)].join('\n');
     }
     if (cardType === DELEGATION_RECEIVED_CARD) {
-      const supplements = await this.#supplementTexts(delegation);
       return [
         `[系统] 已开始处理来自 ${fromName} 的委托（${delegation.id}，${STATUS_TEXT[delegation.status]}）`,
         ...delegationQaLines(delegation, supplements),
@@ -3310,24 +3386,45 @@ export class DelegationHost implements DelegationToolFacade {
     return await this.#deps.delegations.get(delegationId);
   }
 
-  /** 委派在途的中途追加（D114）：配对会话里带 delegationUpdate 标记的存档，按 seq 顺序。 */
-  async #supplementTexts(delegation: Delegation): Promise<string[]> {
-    const exchangeId = delegation.exchangeConversationId;
-    if (exchangeId === null) return [];
+  /**
+   * 一批委派在途的中途追加（D114）：配对会话里带 delegationUpdate 标记的存档，
+   * 按 delegationId 分组、组内按消息 seq 排序。一次查询取回，不再逐条 getById。
+   */
+  async #supplementTextsFor(
+    delegations: ReadonlyMap<string, Delegation | null>,
+  ): Promise<Map<string, string[]>> {
+    const out = new Map<string, string[]>();
+    const exchangeByDelegation = new Map<string, string>();
+    for (const [id, delegation] of delegations) {
+      if (delegation !== null && delegation.exchangeConversationId !== null) {
+        exchangeByDelegation.set(id, delegation.exchangeConversationId);
+      }
+    }
+    const ids = [...exchangeByDelegation.keys()];
+    if (ids.length === 0) return out;
     const dialect = this.#deps.db.dialect;
+    const placeholders = ids.map(() => '?').join(', ');
     const rows = (await this.#deps.db
       .prepare(
-        `select id from messages where conversation_id = ? and kind = 'text' and ${sqlJsonText(dialect, 'content_json', '$.delegationId')} = ? and ${sqlJsonFlag(dialect, 'content_json', '$.delegationUpdate')} = 1 order by seq`,
+        `select conversation_id, content_json from messages where kind = 'text' and status != 'recalled' and ${sqlJsonFlag(dialect, 'content_json', '$.delegationUpdate')} = 1 and ${sqlJsonText(dialect, 'content_json', '$.delegationId')} in (${placeholders}) order by seq`,
       )
-      .all(exchangeId, delegation.id)) as Array<{ id: string }>;
-    const texts: string[] = [];
+      .all(...ids)) as Array<{ conversation_id: string; content_json: string }>;
     for (const row of rows) {
-      const message = await this.#deps.messages.getById(row.id);
-      if (message === null || message.status === 'recalled') continue;
-      const text = textOf(message);
-      if (text.length > 0) texts.push(text);
+      let content: { delegationId?: unknown; text?: unknown };
+      try {
+        content = JSON.parse(row.content_json) as { delegationId?: unknown; text?: unknown };
+      } catch {
+        continue;
+      }
+      const id = typeof content.delegationId === 'string' ? content.delegationId : null;
+      if (id === null || exchangeByDelegation.get(id) !== row.conversation_id) continue;
+      const text = typeof content.text === 'string' ? content.text : '';
+      if (text.length === 0) continue;
+      const list = out.get(id);
+      if (list === undefined) out.set(id, [text]);
+      else list.push(text);
     }
-    return texts;
+    return out;
   }
 
   // --- internals ---------------------------------------------------------------

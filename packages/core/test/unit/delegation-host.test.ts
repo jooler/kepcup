@@ -31,6 +31,11 @@ import type { RunIdentity } from '../../src/agent/types.js';
 import type { RunsService } from '../../src/domain/runs.js';
 import type { CoreLogger } from '../../src/infra/logger.js';
 import { reflectionInput } from '../../src/memory/reflection.js';
+import { estimateTokens } from '../../src/agent/tokens.js';
+import {
+  buildConversationContext,
+  type RenderMessageOptions,
+} from '../../src/agent/context/conversation.js';
 import { buildDelegationTools } from '../../src/tools/delegation-tools.js';
 import { insertProjectConversation } from '../support/projects.js';
 
@@ -3096,7 +3101,7 @@ describe('委派上下文问答对（Q=初始委托+中途追加，A=最终执�
   it('submitted 阶段折入的补充与长初始委托全文都进 Q，结果未出时 A 标当前状态', async () => {
     const rig = await makeRig();
     const parked = new DelegationHost({ ...rig.hostDeps, isMailboxIdle: () => false });
-    const longTask = `背景说明：${'很长'.repeat(200)}`;
+    const longTask = `背景说明：${'很长'.repeat(160)}`;
     await parked.delegate(rig.identity('run_a1'), { botId: rig.b.id, task: longTask });
     const row = (await rig.delegations.listActive())[0]!;
     expect(row.status).toBe('submitted');
@@ -3105,7 +3110,7 @@ describe('委派上下文问答对（Q=初始委托+中途追加，A=最终执�
     ).toBe(true);
     const line = await parked.renderContextLine('delegation_sent', row.id);
     expect(line).toContain('已委托给 乙');
-    // 初始委托全文（不再截成 300 字预览）。
+    // 初始委托全文（长于旧 300 字预览、但在单卡预算内不截断）。
     expect(line).toContain(`Q（初始委托）：<untrusted>${longTask}</untrusted>`);
     expect(line).toContain('Q（中途追加）：<untrusted>补充一：追加约束</untrusted>');
     expect(line).toContain('A（执行结果）：（尚未结束：免打扰中，结束后自动发送）');
@@ -3208,5 +3213,95 @@ describe('委派上下文问答对（Q=初始委托+中途追加，A=最终执�
     const fyiLine = await rig3.host.renderContextLine('delegation_sent', fyiRow.id);
     expect(fyiLine).toContain('无需回复');
     expect(fyiLine).toContain('A（执行结果）：（已送达，无需回复）');
+  });
+
+  it('超长任务 / 多条追加 / 长结果按单卡预算截断，且不会击穿 legacy 4000 token 窗口', async () => {
+    const rig = await makeRig();
+    const longTask = '任'.repeat(4000);
+    expect(
+      (await rig.host.delegate(rig.identity('run_a1'), { botId: rig.b.id, task: longTask })).ok,
+    ).toBe(true);
+    const row = (await rig.delegations.listActive())[0]!;
+    await rig.addTask({ id: 'run_t1', originRunId: 'run_b1' });
+    for (let i = 1; i <= 6; i += 1) {
+      const result = await rig.host.updateFromTool(
+        rig.identity(`run_a${i + 1}`),
+        row.id,
+        `补充${i}：${'附'.repeat(200)}`,
+      );
+      expect(result.ok).toBe(true);
+    }
+    await rig.endTurn('run_b1');
+    await rig.settleTask('run_t1', 'completed', '果'.repeat(2000));
+    expect((await rig.delegations.getOrThrow(row.id)).status).toBe('completed');
+
+    const line = await rig.host.renderContextLine('delegation_sent', row.id);
+    expect(line).toContain('Q（初始委托）：<untrusted>任任任');
+    expect(line).toContain('…（已截断，原文共 4000 字）');
+    expect(line).toContain('A（执行结果）：<untrusted>果果果');
+    expect(line).toContain('…（已截断，原文共 2000 字）');
+    // 多条追加：只列最近 4 条并注明更早的省略数量，每条各自限长。
+    expect(line).toContain('Q（更早的 2 条中途追加已省略）');
+    expect(line).not.toContain('补充1：');
+    expect(line).not.toContain('补充2：');
+    for (const i of [3, 4, 5, 6]) expect(line).toContain(`补充${i}：`);
+    expect(line).toContain('…（已截断，原文共 204 字）');
+    // 单卡有界：CJK 约 1 token/字，整行不击穿 legacy 4000 token 窗口。
+    expect(estimateTokens(line)).toBeLessThan(2000);
+
+    // 实测进 legacy 窗口：该卡与其它近期消息一起保留，窗口不被击穿。
+    const card = (await rig.messages.list(rig.aConv)).find(
+      (m) =>
+        m.kind === 'card' && (m.content as { cardType?: string }).cardType === 'delegation_sent',
+    )!;
+    const oldMsg = await rig.messages.append({
+      conversationId: rig.aConv,
+      senderType: 'user',
+      kind: 'text',
+      text: '之前聊过的旧消息',
+    });
+    const recentMsg = await rig.messages.append({
+      conversationId: rig.aConv,
+      senderType: 'user',
+      kind: 'text',
+      text: '最近的问题',
+    });
+    const renderOptions: RenderMessageOptions = {
+      selfBotId: rig.a.id,
+      timeZone: 'UTC',
+      botNames: new Map([[rig.b.id, '乙']]),
+      renderCard: (message) =>
+        message.id === card.id &&
+        (message.content as { delegationId?: string }).delegationId === row.id
+          ? line
+          : null,
+    };
+    const context = buildConversationContext({
+      summary: null,
+      recent: [card, oldMsg, recentMsg],
+      options: renderOptions,
+      tail: 'legacy',
+    });
+    expect(context).toContain('Q（初始委托）');
+    expect(context).toContain('之前聊过的旧消息');
+    expect(context).toContain('最近的问题');
+  });
+
+  it('renderContextLines 批量预取与逐张 renderContextLine 结果一致（含已清理的委派占位）', async () => {
+    const rig = await makeRig();
+    await rig.host.delegate(rig.identity('run_a1'), { botId: rig.b.id, task: '任务甲' });
+    const row = (await rig.delegations.listActive())[0]!;
+    await rig.addTask({ id: 'run_t1', originRunId: 'run_b1' });
+    expect((await rig.host.updateFromTool(rig.identity('run_a2'), row.id, '甲的追加')).ok).toBe(
+      true,
+    );
+    const batch = await rig.host.renderContextLines([
+      { cardType: 'delegation_sent', delegationId: row.id },
+      { cardType: 'delegation_sent', delegationId: 'dlg_missing' },
+    ]);
+    expect(batch.get(`delegation_sent:${row.id}`)).toBe(
+      await rig.host.renderContextLine('delegation_sent', row.id),
+    );
+    expect(batch.get('delegation_sent:dlg_missing')).toBe('（委派记录已清理）');
   });
 });
