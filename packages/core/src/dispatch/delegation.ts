@@ -181,6 +181,9 @@ const CONTEXT_CARD_SUPPLEMENT_MAX_CHARS = 120;
 const CONTEXT_CARD_SUPPLEMENTS_MAX = 4;
 const CONTEXT_CARD_RESULT_MAX_CHARS = 400;
 
+/** 补充消息批量查询每次最多带的会话 id 数（远低于 SQLite 变量上限）。 */
+const SUPPLEMENT_QUERY_BATCH_SIZE = 200;
+
 /** W6: fyi messages one run of A may send to the same bot. */
 export const DELEGATION_FYI_MAX_PER_RUN = 3;
 
@@ -242,11 +245,38 @@ function splitDelegationTaskText(taskText: string): { initial: string; supplemen
   };
 }
 
-/** 截断到 maxChars 个码点（不劈 surrogate pair），并附明确的截断标记。 */
-function clipContextText(text: string, maxChars: number): string {
-  const chars = Array.from(text);
-  if (chars.length <= maxChars) return text;
-  return `${chars.slice(0, maxChars).join('')}…（已截断，原文共 ${chars.length} 字）`;
+let graphemeSegmenter: Intl.Segmenter | null | undefined;
+
+/** 按字素簇切分（不拆代理对、ZWJ 组合 emoji、国旗等）；无 Intl.Segmenter 时退回码点。 */
+function splitContextGraphemes(text: string): string[] {
+  if (graphemeSegmenter === undefined) {
+    try {
+      graphemeSegmenter =
+        typeof Intl.Segmenter === 'function'
+          ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+          : null;
+    } catch {
+      graphemeSegmenter = null;
+    }
+  }
+  if (graphemeSegmenter === null) return Array.from(text);
+  return Array.from(graphemeSegmenter.segment(text), (part) => part.segment);
+}
+
+/**
+ * 截断到 maxChars 个字素簇（不劈 surrogate pair / grapheme cluster），并附明确的
+ * 截断标记；`truncatedNote` 是给模型的回读指引（原通知被去重后仍能找回全文）。
+ */
+function clipContextText(text: string, maxChars: number, truncatedNote = ''): string {
+  const graphemes = splitContextGraphemes(text);
+  if (graphemes.length <= maxChars) return text;
+  const note = truncatedNote.length > 0 ? `；${truncatedNote}` : '';
+  return `${graphemes.slice(0, maxChars).join('')}…（已截断，原文共 ${graphemes.length} 字${note}）`;
+}
+
+/** 结果被截断时的回读指引：原始结果通知仍在对话里（只是被药丸卡去重了）。 */
+function resultReadbackHint(delegation: Delegation): string {
+  return `完整原文见 delegation_id: ${delegation.id} 的结果通知（通常在发起/接收方对话内），可用 search_messages 搜索该 delegation_id，或用 get_messages_around 回读`;
 }
 
 /** 内联不可信内容块：委派任务、补充与结果都是模型 / 另一个 Bot 写的文字。 */
@@ -261,19 +291,25 @@ function delegationResultAnswer(delegation: Delegation): string {
       if (delegation.intent === 'fyi') return '（已送达，无需回复）';
       const result = (delegation.resultExcerpt ?? '').trim();
       return result.length > 0
-        ? untrustedInline(clipContextText(result, CONTEXT_CARD_RESULT_MAX_CHARS))
+        ? untrustedInline(
+            clipContextText(result, CONTEXT_CARD_RESULT_MAX_CHARS, resultReadbackHint(delegation)),
+          )
         : '（任务结束，没有结果内容）';
     }
     case 'failed': {
       const error = (delegation.errorText ?? '').trim();
       return error.length > 0
-        ? `失败：${untrustedInline(clipContextText(error, CONTEXT_CARD_RESULT_MAX_CHARS))}`
+        ? `失败：${untrustedInline(
+            clipContextText(error, CONTEXT_CARD_RESULT_MAX_CHARS, resultReadbackHint(delegation)),
+          )}`
         : '失败';
     }
     case 'cancelled': {
       const reason = (delegation.errorText ?? '').trim();
       return reason.length > 0
-        ? `已取消：${untrustedInline(clipContextText(reason, CONTEXT_CARD_RESULT_MAX_CHARS))}`
+        ? `已取消：${untrustedInline(
+            clipContextText(reason, CONTEXT_CARD_RESULT_MAX_CHARS, resultReadbackHint(delegation)),
+          )}`
         : '已取消';
     }
     default:
@@ -3301,7 +3337,12 @@ export class DelegationHost implements DelegationToolFacade {
     const delegation = await this.#deps.delegations.get(delegationId);
     if (delegation === null) return DELEGATION_CONTEXT_MISSING_LINE;
     const supplements = await this.#supplementTextsFor(new Map([[delegation.id, delegation]]));
-    return await this.#renderLine(cardType, delegation, supplements.get(delegation.id) ?? []);
+    return await this.#renderLine(
+      cardType,
+      delegation,
+      supplements.get(delegation.id) ?? [],
+      new Map(),
+    );
   }
 
   /**
@@ -3321,6 +3362,20 @@ export class DelegationHost implements DelegationToolFacade {
       }),
     );
     const supplements = await this.#supplementTextsFor(delegations);
+    // 一次预取本批涉及 Bot 的名称（跨多张卡复用，避免逐卡重复 bots.get）。
+    const nameCache = new Map<string, string>();
+    const botIds = new Set<string>();
+    for (const delegation of delegations.values()) {
+      if (delegation === null) continue;
+      botIds.add(delegation.toBotId);
+      botIds.add(delegation.fromBotId);
+    }
+    await Promise.all(
+      [...botIds].map(async (id) => {
+        const bot = await this.#deps.bots.get(id);
+        nameCache.set(id, bot?.name || id);
+      }),
+    );
     for (const { cardType, delegationId } of requests) {
       const key = `${cardType}:${delegationId}`;
       if (out.has(key)) continue;
@@ -3329,7 +3384,12 @@ export class DelegationHost implements DelegationToolFacade {
         key,
         delegation === null
           ? DELEGATION_CONTEXT_MISSING_LINE
-          : await this.#renderLine(cardType, delegation, supplements.get(delegationId) ?? []),
+          : await this.#renderLine(
+              cardType,
+              delegation,
+              supplements.get(delegationId) ?? [],
+              nameCache,
+            ),
       );
     }
     return out;
@@ -3339,12 +3399,22 @@ export class DelegationHost implements DelegationToolFacade {
     cardType: string,
     delegation: Delegation,
     supplements: readonly string[],
+    nameCache: Map<string, string>,
   ): Promise<string> {
-    const toName = await this.#botName(
+    const resolveName = async (botId: string, fallback?: string | null): Promise<string> => {
+      if (fallback !== undefined && fallback !== null && fallback.length > 0) return fallback;
+      const cached = nameCache.get(botId);
+      if (cached !== undefined) return cached;
+      const bot = await this.#deps.bots.get(botId);
+      const name = bot?.name || botId;
+      nameCache.set(botId, name);
+      return name;
+    };
+    const toName = await resolveName(
       delegation.toBotId,
       delegation.remoteDirection === 'outbound' ? delegation.remotePeerName : null,
     );
-    const fromName = await this.#botName(
+    const fromName = await resolveName(
       delegation.fromBotId,
       delegation.remoteDirection === 'inbound' ? delegation.remotePeerName : null,
     );
@@ -3388,7 +3458,12 @@ export class DelegationHost implements DelegationToolFacade {
 
   /**
    * 一批委派在途的中途追加（D114）：配对会话里带 delegationUpdate 标记的存档，
-   * 按 delegationId 分组、组内按消息 seq 排序。一次查询取回，不再逐条 getById。
+   * 按 delegationId 分组、组内按消息 seq 排序。
+   *
+   * 查询下推 `conversation_id in (...)`（去重后的配对会话集合）走
+   * `(conversation_id, seq)` 索引，不再全表扫 `kind='text'`；会话按批切分，
+   * 避免 IN 占位符随卡片数无上限增长。delegationId 归属仍在 JS 侧按
+   * `exchangeConversationId` 校验（不把 delegationId 放进 SQL IN 列表）。
    */
   async #supplementTextsFor(
     delegations: ReadonlyMap<string, Delegation | null>,
@@ -3400,15 +3475,20 @@ export class DelegationHost implements DelegationToolFacade {
         exchangeByDelegation.set(id, delegation.exchangeConversationId);
       }
     }
-    const ids = [...exchangeByDelegation.keys()];
-    if (ids.length === 0) return out;
+    if (exchangeByDelegation.size === 0) return out;
+    const exchangeIds = [...new Set(exchangeByDelegation.values())];
     const dialect = this.#deps.db.dialect;
-    const placeholders = ids.map(() => '?').join(', ');
-    const rows = (await this.#deps.db
-      .prepare(
-        `select conversation_id, content_json from messages where kind = 'text' and status != 'recalled' and ${sqlJsonFlag(dialect, 'content_json', '$.delegationUpdate')} = 1 and ${sqlJsonText(dialect, 'content_json', '$.delegationId')} in (${placeholders}) order by seq`,
-      )
-      .all(...ids)) as Array<{ conversation_id: string; content_json: string }>;
+    const rows: Array<{ conversation_id: string; content_json: string }> = [];
+    for (let offset = 0; offset < exchangeIds.length; offset += SUPPLEMENT_QUERY_BATCH_SIZE) {
+      const batch = exchangeIds.slice(offset, offset + SUPPLEMENT_QUERY_BATCH_SIZE);
+      const placeholders = batch.map(() => '?').join(', ');
+      const batchRows = (await this.#deps.db
+        .prepare(
+          `select conversation_id, content_json from messages where conversation_id in (${placeholders}) and kind = 'text' and status != 'recalled' and ${sqlJsonFlag(dialect, 'content_json', '$.delegationUpdate')} = 1 order by seq`,
+        )
+        .all(...batch)) as Array<{ conversation_id: string; content_json: string }>;
+      for (const row of batchRows) rows.push(row);
+    }
     for (const row of rows) {
       let content: { delegationId?: unknown; text?: unknown };
       try {

@@ -3239,7 +3239,11 @@ describe('委派上下文问答对（Q=初始委托+中途追加，A=最终执�
     expect(line).toContain('Q（初始委托）：<untrusted>任任任');
     expect(line).toContain('…（已截断，原文共 4000 字）');
     expect(line).toContain('A（执行结果）：<untrusted>果果果');
-    expect(line).toContain('…（已截断，原文共 2000 字）');
+    // 结果截断时附上原通知的回读指引（原始通知在卡可见时已去重）。
+    expect(line).toContain('…（已截断，原文共 2000 字；');
+    expect(line).toContain(`delegation_id: ${row.id} 的结果通知`);
+    expect(line).toContain('search_messages');
+    expect(line).toContain('get_messages_around');
     // 多条追加：只列最近 4 条并注明更早的省略数量，每条各自限长。
     expect(line).toContain('Q（更早的 2 条中途追加已省略）');
     expect(line).not.toContain('补充1：');
@@ -3303,5 +3307,105 @@ describe('委派上下文问答对（Q=初始委托+中途追加，A=最终执�
       await rig.host.renderContextLine('delegation_sent', row.id),
     );
     expect(batch.get('delegation_sent:dlg_missing')).toBe('（委派记录已清理）');
+  });
+
+  it('单卡长度预算的边界：恰好 400 字不截断，401 字才截断并带截断标记', async () => {
+    const exactTask = '任'.repeat(400);
+    const rig2 = await makeRig();
+    expect(
+      (await rig2.host.delegate(rig2.identity('run_a1'), { botId: rig2.b.id, task: exactTask })).ok,
+    ).toBe(true);
+    const row2 = (await rig2.delegations.listActive())[0]!;
+    await rig2.addTask({ id: 'run_t1', originRunId: 'run_b1' });
+    await rig2.endTurn('run_b1');
+    await rig2.settleTask('run_t1', 'completed', '果'.repeat(400));
+    const exactLine = await rig2.host.renderContextLine('delegation_sent', row2.id);
+    expect(exactLine).toContain(`Q（初始委托）：<untrusted>${exactTask}</untrusted>`);
+    expect(exactLine).toContain(`A（执行结果）：<untrusted>${'果'.repeat(400)}</untrusted>`);
+    expect(exactLine).not.toContain('已截断');
+
+    const rig3 = await makeRig();
+    expect(
+      (
+        await rig3.host.delegate(rig3.identity('run_a1'), {
+          botId: rig3.b.id,
+          task: `${exactTask}多`,
+        })
+      ).ok,
+    ).toBe(true);
+    const row3 = (await rig3.delegations.listActive())[0]!;
+    await rig3.addTask({ id: 'run_t1', originRunId: 'run_b1' });
+    await rig3.endTurn('run_b1');
+    await rig3.settleTask('run_t1', 'completed', `${'果'.repeat(400)}多`);
+    const overLine = await rig3.host.renderContextLine('delegation_sent', row3.id);
+    expect(overLine).toContain(`Q（初始委托）：<untrusted>${exactTask}…（已截断，原文共 401 字）`);
+    expect(overLine).toContain(
+      `A（执行结果）：<untrusted>${'果'.repeat(400)}…（已截断，原文共 401 字；`,
+    );
+  });
+
+  it('按字素簇截断：ZWJ 组合 emoji 不会被从中间劈开', async () => {
+    const rig = await makeRig();
+    const family = '👨\u200d👩\u200d👧';
+    const task = family.repeat(450);
+    expect((await rig.host.delegate(rig.identity('run_a1'), { botId: rig.b.id, task })).ok).toBe(
+      true,
+    );
+    const row = (await rig.delegations.listActive())[0]!;
+    const line = await rig.host.renderContextLine('delegation_sent', row.id);
+    // 400 个完整字素簇 + 标记；不会在 ZWJ 处截断产生残缺簇。
+    expect(line).toContain(
+      `Q（初始委托）：<untrusted>${family.repeat(400)}…（已截断，原文共 450 字）`,
+    );
+    expect(line).not.toContain(`${family.repeat(400)}\u200d`);
+  });
+
+  it('补充查询下推 conversation_id（分批）并正确按 delegationId 归属，同配对会话多条委派互不串台', async () => {
+    const rig = await makeRig();
+    const db = rig.hostDeps.db;
+    const sqlLog: string[] = [];
+    const originalPrepare = db.prepare.bind(db);
+    db.prepare = ((sql: string) => {
+      sqlLog.push(sql);
+      return originalPrepare(sql);
+    }) as typeof db.prepare;
+    try {
+      await rig.host.delegate(rig.identity('run_a1'), { botId: rig.b.id, task: '任务一' });
+      const first = (await rig.delegations.listActive())[0]!;
+      await rig.addTask({ id: 'run_t1', originRunId: 'run_b1' });
+      expect(
+        (await rig.host.updateFromTool(rig.identity('run_a2'), first.id, '给一的补充')).ok,
+      ).toBe(true);
+      await rig.endTurn('run_b1');
+      await rig.settleTask('run_t1', 'completed', '任务一的结果');
+      expect((await rig.delegations.getOrThrow(first.id)).status).toBe('completed');
+
+      await rig.host.delegate(rig.identity('run_a10'), { botId: rig.b.id, task: '任务二' });
+      const second = (await rig.delegations.listActive())[0]!;
+      expect(second.exchangeConversationId).toBe(first.exchangeConversationId);
+      await rig.addTask({ id: 'run_t2', originRunId: 'run_b2' });
+      expect(
+        (await rig.host.updateFromTool(rig.identity('run_a11'), second.id, '给二的补充')).ok,
+      ).toBe(true);
+      await rig.endTurn('run_b2');
+      await rig.settleTask('run_t2', 'completed', '任务二的结果');
+
+      sqlLog.length = 0;
+      const line1 = await rig.host.renderContextLine('delegation_sent', first.id);
+      const line2 = await rig.host.renderContextLine('delegation_sent', second.id);
+      expect(line1).toContain('给一的补充');
+      expect(line1).not.toContain('给二的补充');
+      expect(line2).toContain('给二的补充');
+      expect(line2).not.toContain('给一的补充');
+      const supplementSql = sqlLog.filter((sql) => sql.includes('delegationUpdate'));
+      expect(supplementSql.length).toBeGreaterThan(0);
+      for (const sql of supplementSql) {
+        // 必须下推 conversation_id in (...) 走会话索引，且不再把 delegationId 放进 SQL IN 列表。
+        expect(sql).toContain('conversation_id in (');
+        expect(sql).not.toContain('$.delegationId');
+      }
+    } finally {
+      db.prepare = originalPrepare;
+    }
   });
 });
