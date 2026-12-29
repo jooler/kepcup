@@ -1,14 +1,27 @@
 /**
  * 对话消息列表「滚到顶自动加载更早消息」的纯逻辑（MessageList 用）。
  *
- * 触发判定与滚动锚定分开，便于在没有 DOM 的 vitest 环境里直接覆盖：
- * - shouldAutoLoadEarlier：只在有更早消息、未在途、未失败、且滚动位置距顶部
- *   不超过阈值时触发；失败后需显式重试，不自动循环。
+ * 触发判定、锚点补偿、前插判定与续拉决策都与 DOM 分开，便于在 node 环境下
+ * 直接覆盖（含加载在途期间用户滚动的时序）：
+ * - shouldAutoLoadEarlier：只在有更早消息、未在途、未失败、未贴底（可滚动且
+ *   已滚到底）、且滚动位置距顶部不超过阈值时触发；失败后需显式重试，
+ *   不自动循环。
  * - firstVisibleRowIndex：取列内第一条与滚动视口相交的行作为锚点。
- * - anchoredScrollTop：前插完成后按锚点元素的位移补偿 scrollTop，让它停在
- *   原来位置（不跳动、不闪烁）；位移为 0（浏览器滚动锚定已补偿）时不动。
+ * - contentTopFromViewport / compensatedScrollTop：锚点位置用「视口偏移 +
+ *   scrollTop」换算成滚动内容坐标；前插后按内容坐标的位移补偿 scrollTop，
+ *   在途期间用户的滚动量因此被保留（不会拉回加载开始时的位置）。
+ * - isEarlierPrepend / hasVisibleEarlierProgress：区分前插与尾部新消息，
+ *   并判断一页是否带来了新的可见消息。
+ * - shouldContinueEarlierAutoLoad：隐藏页（无可见新增）设连续页数上限，
+ *   避免一次滚顶连续拉取大量空页。
+ * - shouldRenderEarlierSlot：顶部槽位的渲染判定（含开始加载后保留槽位，
+ *   避免末页隐藏卸载槽位造成 36px 位移）。
  */
 export const EARLIER_AUTO_LOAD_THRESHOLD_PX = 200;
+/** 与 MessageList 的贴底阈值（distance < 40）保持一致。 */
+export const EARLIER_BOTTOM_EPSILON_PX = 40;
+/** 连续「无可见新增」的隐藏页上限：防止一次滚顶连续拉取大量空页。 */
+export const MAX_CONSECUTIVE_EMPTY_EARLIER_PAGES = 5;
 
 export interface EarlierAutoLoadInput {
   scrollTop: number;
@@ -16,6 +29,8 @@ export interface EarlierAutoLoadInput {
   loadingEarlier: boolean;
   failed: boolean;
   loadingThisView: boolean;
+  /** 可滚动且已经贴底（停在最新消息处）时不自动拉更早页。 */
+  atBottom?: boolean;
   threshold?: number;
 }
 
@@ -23,9 +38,32 @@ export function shouldAutoLoadEarlier(input: EarlierAutoLoadInput): boolean {
   if (!input.hasEarlier || input.loadingEarlier || input.failed || input.loadingThisView) {
     return false;
   }
+  if (input.atBottom === true) return false;
   const threshold = input.threshold ?? EARLIER_AUTO_LOAD_THRESHOLD_PX;
   if (!Number.isFinite(input.scrollTop) || !Number.isFinite(threshold)) return false;
   return input.scrollTop <= threshold;
+}
+
+/**
+ * 「贴底」只指可滚动（scrollTop > 0）且已经滚到底；内容不足一屏时停在顶部
+ * （scrollTop === 0）不算贴底，仍需自动拉更早一页把列表填满。
+ */
+export function isAtBottomForEarlierAutoLoad(input: {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  epsilon?: number;
+}): boolean {
+  if (
+    !Number.isFinite(input.scrollTop) ||
+    !Number.isFinite(input.scrollHeight) ||
+    !Number.isFinite(input.clientHeight)
+  ) {
+    return false;
+  }
+  if (input.scrollTop <= 0) return false;
+  const epsilon = input.epsilon ?? EARLIER_BOTTOM_EPSILON_PX;
+  return input.scrollHeight - input.scrollTop - input.clientHeight < epsilon;
 }
 
 export interface RowRect {
@@ -42,12 +80,191 @@ export function firstVisibleRowIndex(rows: readonly RowRect[], viewportTop: numb
   return null;
 }
 
+/** 视口坐标 top 换算为滚动内容坐标：scrollTop + viewportTop。 */
+export function contentTopFromViewport(viewportTop: number, scrollTop: number): number {
+  return viewportTop + scrollTop;
+}
+
+export interface AnchorCapture {
+  /** 锚点 DOM 节点（交给宿主重新测量，纯逻辑测试里可以是任意句柄）。 */
+  node: unknown;
+  /** 捕获时锚点在滚动内容坐标系中的位置。 */
+  contentTop: number;
+}
+
+export interface AnchorMeasurement {
+  connected: boolean;
+  /** DOM 更新后锚点在滚动内容坐标系中的位置。 */
+  contentTop: number;
+  /** 测量时的当前 scrollTop（已包含加载在途期间用户的滚动量）。 */
+  scrollTop: number;
+}
+
 /**
  * 按锚点位移补偿后的 scrollTop：使用更新后的当前 scrollTop 作为基数，兼容
- * 浏览器原生滚动锚定已经预先补偿一部分的情况。
+ * 浏览器原生滚动锚定已经预先补偿一部分的情况（调用方须显式关闭
+ * overflow-anchor，避免与本补偿叠加）。
  */
 export function anchoredScrollTop(currentScrollTop: number, shift: number): number {
   if (!Number.isFinite(currentScrollTop)) return 0;
   if (!Number.isFinite(shift) || shift === 0) return Math.max(0, currentScrollTop);
   return Math.max(0, currentScrollTop + shift);
+}
+
+/**
+ * 前插完成后的 scrollTop：锚点内容坐标的差值就是上方新增内容的高度；
+ * 基数用测量时的当前 scrollTop（S0 + 在途滚动 u），结果即 S0 + u + H，
+ * 不会把用户加载在途期间的滚动抵消掉。
+ */
+export function compensatedScrollTop(
+  anchorContentTop: number,
+  measurement: AnchorMeasurement,
+): number {
+  if (!Number.isFinite(anchorContentTop)) {
+    return anchoredScrollTop(measurement.scrollTop, 0);
+  }
+  const shift = measurement.contentTop - anchorContentTop;
+  return anchoredScrollTop(measurement.scrollTop, shift);
+}
+
+export interface TranscriptSnapshot {
+  key: string;
+  headId: string | null;
+  tailId: string | null;
+  count: number;
+}
+
+/**
+ * 是否是「前插更早消息」导致的变化（不是尾部新消息）：
+ * 一般情况尾部不变、头部变化；特别地，之前没有任何可见消息（tailId 为 null）
+ * 时，前插出第一条可见消息会改变 tailId，需要靠加载在途标记识别。
+ */
+export function isEarlierPrepend(
+  previous: TranscriptSnapshot,
+  next: TranscriptSnapshot,
+  options: { earlierLoadInFlight?: boolean } = {},
+): boolean {
+  if (previous.key !== next.key) return false;
+  if (next.count <= previous.count) return false;
+  if (previous.headId !== next.headId && previous.tailId === next.tailId) return true;
+  return (
+    previous.count === 0 &&
+    previous.headId === null &&
+    options.earlierLoadInFlight === true &&
+    (next.headId !== null || next.tailId !== null)
+  );
+}
+
+/** 这次加载是否带来了新的可见消息（隐藏页过滤后数量与头部都没变则没有）。 */
+export function hasVisibleEarlierProgress(
+  before: TranscriptSnapshot,
+  after: TranscriptSnapshot,
+): boolean {
+  if (before.key !== after.key) return false;
+  if (after.count <= before.count) return false;
+  return after.headId !== before.headId || before.count === 0;
+}
+
+export type EarlierLoadStatus = 'applied' | 'failed' | 'stale' | 'anchor-lost';
+
+export interface EarlierLoadOutcome {
+  status: EarlierLoadStatus;
+  visibleProgress: boolean;
+  compensated: boolean;
+}
+
+export interface EarlierPageHost {
+  /** 视图与滚动容器是否仍是发起加载时的那一个。 */
+  isSameView(): boolean;
+  windowGeneration(): number;
+  visibleSnapshot(): TranscriptSnapshot;
+  captureAnchor(): AnchorCapture | null;
+  measureAnchor(node: unknown): AnchorMeasurement | null;
+  loadEarlier(): Promise<void>;
+  afterDomUpdate(): Promise<void>;
+  scrollTo(scrollTop: number): void;
+}
+
+/**
+ * 执行一次「加载更早消息」并做锚点补偿的完整时序：捕获前快照/锚点 → 拉取 →
+ * 等 DOM 更新 → 校验视图与窗口代际 → 按内容坐标补偿 scrollTop。纯逻辑宿主
+ * 注入，可在无 DOM 测试里验证在途滚动、失败、代次竞态与隐藏页。
+ */
+export async function runEarlierPage(
+  host: EarlierPageHost,
+  generationBefore: number,
+): Promise<EarlierLoadOutcome> {
+  const before = host.visibleSnapshot();
+  const anchor = host.captureAnchor();
+  let failed = false;
+  try {
+    await host.loadEarlier();
+  } catch {
+    failed = true;
+  }
+  await host.afterDomUpdate();
+  // loadEarlier 自己会使代际号 +1；被 revealMessage / 回最新页等窗口操作
+  // 接管时代际号会继续变化，此时不补偿、不续拉，避免干扰新的窗口定位。
+  if (!host.isSameView() || host.windowGeneration() !== generationBefore + 1) {
+    return { status: 'stale', visibleProgress: false, compensated: false };
+  }
+  const after = host.visibleSnapshot();
+  const visibleProgress = hasVisibleEarlierProgress(before, after);
+  if (failed) {
+    return { status: 'failed', visibleProgress, compensated: false };
+  }
+  let compensated = false;
+  if (anchor !== null) {
+    const measured = host.measureAnchor(anchor.node);
+    if (measured === null || !measured.connected) {
+      return { status: 'anchor-lost', visibleProgress, compensated: false };
+    }
+    const nextScrollTop = compensatedScrollTop(anchor.contentTop, measured);
+    if (nextScrollTop !== measured.scrollTop) {
+      host.scrollTo(nextScrollTop);
+      compensated = true;
+    }
+  }
+  return { status: 'applied', visibleProgress, compensated };
+}
+
+/** 应用一次加载结果后，连续「无可见新增」的隐藏页计数。 */
+export function nextEmptyEarlierPageStreak(
+  previous: number,
+  outcome: Pick<EarlierLoadOutcome, 'status' | 'visibleProgress'>,
+): number {
+  if (outcome.status !== 'applied') return 0;
+  if (outcome.visibleProgress) return 0;
+  return Math.max(0, previous) + 1;
+}
+
+/**
+ * 一次加载完成后是否继续自动拉下一页：失败 / 代次过期 / 隐藏页达到上限 /
+ * 已贴底 / hasEarlier 变假时都停止；短列表（仍在顶部附近）且有可见新增时续拉。
+ */
+export function shouldContinueEarlierAutoLoad(
+  outcome: Pick<EarlierLoadOutcome, 'status' | 'visibleProgress'>,
+  input: EarlierAutoLoadInput,
+  emptyStreak = 0,
+): boolean {
+  if (outcome.status !== 'applied') return false;
+  if (!outcome.visibleProgress && emptyStreak >= MAX_CONSECUTIVE_EMPTY_EARLIER_PAGES) {
+    return false;
+  }
+  return shouldAutoLoadEarlier(input);
+}
+
+export interface EarlierSlotInput {
+  hasView: boolean;
+  hasEarlier: boolean;
+  loadingEarlier: boolean;
+  failed: boolean;
+  /** 本视图已开始加载更早消息（固定槽位一直保留到切换视图）。 */
+  held: boolean;
+}
+
+/** 顶部固定高度槽位是否渲染：开始加载更早消息后 held=true，末页隐藏也不卸载。 */
+export function shouldRenderEarlierSlot(input: EarlierSlotInput): boolean {
+  if (!input.hasView) return false;
+  return input.hasEarlier || input.loadingEarlier || input.failed || input.held;
 }

@@ -19,9 +19,18 @@
   import { messageVisibility, type DisplayMessage } from '$lib/stores/message-visibility.svelte';
   import type { ChatSessionView } from '$lib/stores/chat-session.svelte';
   import {
-    anchoredScrollTop,
+    contentTopFromViewport,
     firstVisibleRowIndex,
+    isAtBottomForEarlierAutoLoad,
+    isEarlierPrepend,
+    nextEmptyEarlierPageStreak,
+    runEarlierPage,
     shouldAutoLoadEarlier,
+    shouldContinueEarlierAutoLoad,
+    shouldRenderEarlierSlot,
+    type AnchorCapture,
+    type EarlierLoadOutcome,
+    type EarlierPageHost,
   } from './earlier-autoload';
 
   /**
@@ -72,8 +81,22 @@
   let failedEarlierView: ChatSessionView | null = $state(null);
   /** 正在为哪个视图加载更早消息（含锚点补偿阶段）：防止滚动事件重复触发。 */
   let loadingEarlierView: ChatSessionView | null = null;
+  /** 本视图已开始加载更早消息：之后即使 hasEarlier 变假也保留顶部槽位高度，
+   *  避免槽位卸载让可见内容突然上移 36px（scrollTop=0 时无法用锚点补偿）。 */
+  let holdEarlierSlotView: ChatSessionView | null = $state(null);
+  /** 连续「无可见新增」的隐藏页计数（有可见新增 / 失败 / 切换视图时重置）。 */
+  let emptyEarlierPages = 0;
   const earlierLoadFailed = $derived(
     failedEarlierView !== null && failedEarlierView === session.view,
+  );
+  const earlierSlotVisible = $derived(
+    shouldRenderEarlierSlot({
+      hasView: session.view !== null,
+      hasEarlier: session.view?.hasEarlier ?? false,
+      loadingEarlier: session.view?.loadingEarlier ?? false,
+      failed: earlierLoadFailed,
+      held: session.view !== null && holdEarlierSlotView === session.view,
+    }),
   );
 
   // 会话记录可见性：与沟通 tab 徽标共用 isVisibleInTranscript（WP6 步骤 2）。
@@ -191,18 +214,23 @@
     const tailId = transcriptTailId;
     const count = transcriptCount;
     const previous = previousTranscript;
-    previousTranscript = { key, headId, tailId, count };
+    const current = { key, headId, tailId, count };
+    previousTranscript = current;
+    if (previous.key !== key) {
+      holdEarlierSlotView = null;
+      emptyEarlierPages = 0;
+    }
     if (suppressScrollHandler) {
       suppressScrollHandler = false;
       return;
     }
     // 前插更早消息（loadEarlier）只改头部：不是新消息，不贴底、不弹新消息提示、
-    // 不重复 markRead；滚动位置由 loadEarlierPage 的锚点补偿保持。
+    // 不重复 markRead；滚动位置由 loadEarlierPage 的锚点补偿保持。之前没有
+    // 可见消息（tailId 为 null）时，前插出第一条可见消息也按加载在途标记识别。
     if (
-      previous.key === key &&
-      count > previous.count &&
-      previous.headId !== headId &&
-      previous.tailId === tailId
+      isEarlierPrepend(previous, current, {
+        earlierLoadInFlight: loadingEarlierView === session.view,
+      })
     ) {
       return;
     }
@@ -252,13 +280,10 @@
     maybeAutoLoadEarlier();
   }
 
-  interface ScrollAnchor {
-    node: Element;
-    top: number;
-  }
-
-  /** 前插前取列内第一条与视口相交的消息行作为锚点（keyed each 复用同一 DOM 节点）。 */
-  function captureScrollAnchor(el: HTMLElement): ScrollAnchor | null {
+  /** 前插前取列内第一条与视口相交的消息行作为锚点（keyed each 复用同一 DOM 节点）。
+   *  位置记滚动内容坐标（视口 top + scrollTop），加载在途期间用户滚动不会
+   *  被误算成锚点位移。 */
+  function captureScrollAnchor(el: HTMLElement): AnchorCapture | null {
     const column = messageColumn;
     if (!column) return null;
     const children = Array.from(column.children);
@@ -272,33 +297,39 @@
     const node = children[index];
     const row = rows[index];
     if (node === undefined || row === undefined) return null;
-    return { node, top: row.top };
+    return { node, contentTop: contentTopFromViewport(row.top, el.scrollTop) };
+  }
+
+  function earlierAutoLoadInput(el: HTMLElement, view: ChatSessionView) {
+    return {
+      scrollTop: el.scrollTop,
+      hasEarlier: view.hasEarlier,
+      loadingEarlier: view.loadingEarlier,
+      failed: failedEarlierView === view,
+      loadingThisView: loadingEarlierView === view,
+      atBottom: isAtBottomForEarlierAutoLoad({
+        scrollTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      }),
+    };
   }
 
   function maybeAutoLoadEarlier(): void {
     const view = session.view;
     const el = scrollContainer;
     if (view === null || el === undefined || view.messages.length === 0) return;
-    if (
-      !shouldAutoLoadEarlier({
-        scrollTop: el.scrollTop,
-        hasEarlier: view.hasEarlier,
-        loadingEarlier: view.loadingEarlier,
-        failed: failedEarlierView === view,
-        loadingThisView: loadingEarlierView === view,
-      })
-    ) {
-      return;
-    }
+    if (!shouldAutoLoadEarlier(earlierAutoLoadInput(el, view))) return;
     void loadEarlierPage();
   }
 
   /**
-   * 加载更早消息并保持视口锚点不动：前插前记录列内第一条可见消息及其屏幕位置，
-   * RPC 返回、Svelte 把新消息刷进 DOM 之后（同一任务内的微任务，浏览器尚未绘制）
-   * 按该元素的下移量补偿 scrollTop。这样原来可见的消息停在原位，不会因前插
-   * 内容跳动或闪烁；加载中 / 空闲 / 失败重试共用固定高度的顶部槽位，也不会因
-   * 占位行出现消失造成二次跳动。
+   * 加载更早消息并保持视口锚点不动：前插前记录列内第一条可见消息及其滚动内容
+   * 位置，RPC 返回、Svelte 把新消息刷进 DOM 之后（同一任务内的微任务，浏览器
+   * 尚未绘制）按该内容坐标的位移补偿 scrollTop。容器显式关闭 overflow-anchor，
+   * 补偿基数用当前 scrollTop，加载在途期间用户的滚动量得以保留、不会拉回。
+   * 加载中 / 空闲 / 失败重试共用固定高度的顶部槽位，开始加载后该视图始终保留
+   * 槽位，末页隐藏或加载完成都不会因槽位卸载造成二次跳动。
    */
   async function loadEarlierPage(): Promise<void> {
     const view = session.view;
@@ -307,34 +338,60 @@
     if (!view.hasEarlier || view.loadingEarlier || loadingEarlierView === view) return;
     loadingEarlierView = view;
     failedEarlierView = null;
+    holdEarlierSlotView = view;
     const generationBefore = view.windowGeneration;
-    const anchor = captureScrollAnchor(el);
+    const host: EarlierPageHost = {
+      isSameView: () => session.view === view && scrollContainer === el,
+      windowGeneration: () => view.windowGeneration,
+      visibleSnapshot: () => ({
+        key: transcriptKey,
+        headId: transcriptHeadId,
+        tailId: transcriptTailId,
+        count: transcriptCount,
+      }),
+      captureAnchor: () => captureScrollAnchor(el),
+      measureAnchor: (node) => {
+        const anchorNode = node as Element | null;
+        if (anchorNode === null || typeof anchorNode.getBoundingClientRect !== 'function') {
+          return null;
+        }
+        if (anchorNode.isConnected === false) {
+          return { connected: false, contentTop: 0, scrollTop: el.scrollTop };
+        }
+        return {
+          connected: true,
+          contentTop: contentTopFromViewport(anchorNode.getBoundingClientRect().top, el.scrollTop),
+          scrollTop: el.scrollTop,
+        };
+      },
+      loadEarlier: () => session.loadEarlier(),
+      afterDomUpdate: () => tick(),
+      scrollTo: (next) => {
+        el.scrollTop = next;
+      },
+    };
+    let outcome: EarlierLoadOutcome;
     try {
-      let failed = false;
-      try {
-        await session.loadEarlier();
-      } catch {
-        failed = true;
-      }
-      await tick();
-      // loadEarlier 自己会使代际号 +1；被 revealMessage / 回最新页等窗口操作
-      // 接管时代际号会继续变化，此时不补偿、不续拉，避免干扰新的窗口定位。
-      if (session.view !== view || view.windowGeneration !== generationBefore + 1) return;
-      if (failed) failedEarlierView = view;
-      if (scrollContainer === el && anchor !== null) {
-        // 锚点节点被移除（窗口被替换）时不补偿、不续拉。
-        if (!anchor.node.isConnected) return;
-        const shift = anchor.node.getBoundingClientRect().top - anchor.top;
-        const nextScrollTop = anchoredScrollTop(el.scrollTop, shift);
-        if (nextScrollTop !== el.scrollTop) el.scrollTop = nextScrollTop;
-      }
+      outcome = await runEarlierPage(host, generationBefore);
     } finally {
       if (loadingEarlierView === view) loadingEarlierView = null;
     }
-    // 正常完成（未因窗口代际变化 / 锚点失效提前 return）后：仍在顶部附近
-    // （内容不足一屏、滚动位置无法再上移）且还有更早消息时继续加载；
-    // hasEarlier 变 false 或失败后会被 shouldAutoLoadEarlier 拦住，不会无限循环。
-    if (session.view === view && scrollContainer === el) maybeAutoLoadEarlier();
+    if (outcome.status === 'stale') return;
+    if (outcome.status === 'anchor-lost') {
+      emptyEarlierPages = 0;
+      return;
+    }
+    emptyEarlierPages = nextEmptyEarlierPageStreak(emptyEarlierPages, outcome);
+    if (outcome.status === 'failed') {
+      failedEarlierView = view;
+      return;
+    }
+    // 正常完成：仍在顶部附近（短列表 / 内容不足一屏）且还有更早消息、
+    // 该页有可见新增（或连续隐藏页未达上限）时继续加载；hasEarlier 变假、
+    // 贴底、连续隐藏页达到上限或失败后停下，不会无限循环。
+    if (shouldContinueEarlierAutoLoad(outcome, earlierAutoLoadInput(el, view), emptyEarlierPages)) {
+      void loadEarlierPage();
+    }
   }
 
   function retryLoadEarlier(): void {
@@ -377,13 +434,14 @@
     bind:this={scrollContainer}
     onscroll={onScroll}
     class="flex h-full flex-col gap-1 overflow-x-hidden overflow-y-auto px-4"
-    style="scrollbar-gutter: stable; padding-inline-end: calc(1rem - var(--chat-scrollbar-width)); padding-top: {topInset}px; padding-bottom: {bottomInset +
+    style="scrollbar-gutter: stable; overflow-anchor: none; padding-inline-end: calc(1rem - var(--chat-scrollbar-width)); padding-top: {topInset}px; padding-bottom: {bottomInset +
       12}px;"
     data-testid="message-list"
   >
-    {#if session.view?.hasEarlier || session.view?.loadingEarlier || earlierLoadFailed}
-      <!-- 固定高度槽位：空闲 / 加载中 / 失败重试共用同一高度，前插时占位行不会
-           出现又消失造成二次跳动。正常态不渲染按钮，滚到顶自动加载上一页。 -->
+    {#if earlierSlotVisible}
+      <!-- 固定高度槽位：空闲 / 加载中 / 失败重试共用同一高度，开始加载更早消息后
+           本视图始终保留该槽位（holdEarlierSlotView），前插时占位行不会出现又
+           消失造成二次跳动。正常态不渲染按钮，滚到顶自动加载上一页。 -->
       <div
         class="mx-auto flex h-8 shrink-0 items-center justify-center"
         data-testid="earlier-load-slot"
