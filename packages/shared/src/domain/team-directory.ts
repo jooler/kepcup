@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { DELEGATION_RESULT_MAX_CHARS, DELEGATION_TASK_MAX_CHARS } from '../constants.js';
+import { DELEGATION_TASK_MAX_CHARS } from '../constants.js';
 import { SIDEBAR_SECTION_NAME_MAX_CHARS } from './sidebar.js';
 import {
   delegationIntentSchema,
@@ -138,7 +138,8 @@ export const teamRemoteDelegationStatusItemSchema = z.strictObject({
   delegationId: z.string().min(1),
   status: remoteDelegationStatusSchema,
   botName: z.string().optional(),
-  resultExcerpt: z.string().max(DELEGATION_RESULT_MAX_CHARS).optional(),
+  /** 完整结果原文（不截断；跨实例帧上限 MEMBER_RPC_MAX_FRAME_BYTES 兜底）。 */
+  resultExcerpt: z.string().optional(),
   errorText: z.string().max(500).optional(),
 });
 export type TeamRemoteDelegationStatusItem = z.infer<typeof teamRemoteDelegationStatusItemSchema>;
@@ -163,7 +164,8 @@ export const teamDelegationUpdateInputSchema = z.strictObject({
   requestId: z.string().min(1),
   status: remoteDelegationStatusSchema,
   remoteRecordId: z.string().min(1).optional(),
-  resultExcerpt: z.string().max(DELEGATION_RESULT_MAX_CHARS).optional(),
+  /** 完整结果原文（不截断；跨实例帧上限 MEMBER_RPC_MAX_FRAME_BYTES 兜底）。 */
+  resultExcerpt: z.string().optional(),
   errorText: z.string().max(500).optional(),
 });
 export type TeamDelegationUpdateInput = z.infer<typeof teamDelegationUpdateInputSchema>;
@@ -290,7 +292,8 @@ export type TeamLocalDelegationsPendingOutput = z.infer<
 export const teamLocalDelegationReportInputSchema = z.strictObject({
   requestId: z.string().min(1),
   status: remoteDelegationStatusSchema,
-  resultExcerpt: z.string().max(DELEGATION_RESULT_MAX_CHARS).optional(),
+  /** 完整结果原文（不截断；跨实例帧上限 MEMBER_RPC_MAX_FRAME_BYTES 兜底）。 */
+  resultExcerpt: z.string().optional(),
   errorText: z.string().max(500).optional(),
   localDelegationId: z.string().min(1).optional(),
 });

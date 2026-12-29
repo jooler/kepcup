@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   DELEGATION_DELEGATEE_FOLLOWUP_EVENT,
   DELEGATION_FOLLOWUP_EVENT,
-  DELEGATION_RESULT_MAX_CHARS,
   type Bot,
   type Delegation,
   type Message,
@@ -133,8 +132,8 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     expect(done.toBotId).toBe(b.id);
     expect(done.fromConversationId).toBe(aConv);
     expect(done.runId).not.toBeNull();
-    expect(done.resultExcerpt!.length).toBeLessThanOrEqual(DELEGATION_RESULT_MAX_CHARS + 1);
-    expect(done.resultExcerpt!.endsWith('…')).toBe(true);
+    // 完整回复原样落库、不截断（超过 2000 字也一样）。
+    expect(done.resultExcerpt).toBe(longReply);
     expect(done.resultCardId).toBeNull();
 
     // 交换会话：bot_direct 类型；A 的任务消息是 bot 消息（origin=delegation），
@@ -172,8 +171,7 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
     const bAll = await listAllMessages(core, bConv);
     expect(
       bAll.some(
-        (m) =>
-          'event' in m.content && m.content.event === DELEGATION_DELEGATEE_FOLLOWUP_EVENT,
+        (m) => 'event' in m.content && m.content.event === DELEGATION_DELEGATEE_FOLLOWUP_EVENT,
       ),
     ).toBe(false);
 
@@ -189,6 +187,14 @@ describe('cross-bot delegation A→B (D71 v2)', () => {
       (m) => 'event' in m.content && m.content.event === DELEGATION_FOLLOWUP_EVENT,
     )!;
     expect(followUp.content).toMatchObject({ internal: true });
+    // 注入给 A 的通知里是完整回复（不截断），并带可回读的 conversation_id / message_id。
+    expect((followUp.content as { text?: string }).text).toContain(longReply);
+    expect((followUp.content as { text?: string }).text).toContain(
+      `conversation_id: ${done.exchangeConversationId}`,
+    );
+    expect((followUp.content as { text?: string }).text).toContain(
+      `message_id: ${done.resultMessageId}`,
+    );
     await waitFor(async () =>
       (await listMessages(core, aConv)).find(
         (m) =>
@@ -671,7 +677,10 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
     const { core, llm } = stack;
     const { b, aConv } = await pair(stack);
     const bConv = (await openDirect(core, b.id)).id;
-    const taskStep = step().inTask().hold().replyText('TASK-RESULT：下载页已改好，提交 43e4d68，尚未 push');
+    const taskStep = step()
+      .inTask()
+      .hold()
+      .replyText('TASK-RESULT：下载页已改好，提交 43e4d68，尚未 push');
     llm.script('mock-main', [
       step()
         .inTurn()
@@ -689,7 +698,9 @@ describe('W6: delegation intent + 跟随任务（DEV-012 方案二）', () => {
       step()
         .inTurn()
         .expect((req) => req.lastUserText().includes('委托的任务确认正确完成后'))
-        .replyText('好的。等委托任务完成后，我会先核对改动和构建结果，确认无误就直接 commit 并 push。'),
+        .replyText(
+          '好的。等委托任务完成后，我会先核对改动和构建结果，确认无误就直接 commit 并 push。',
+        ),
       step().inTurn().expect(isTaskWake).replyText('任务完成，提交 43e4d68，未 push。'),
       step().inTurn().expect(isFollowUp).replyText('小乙已改好下载页并本地提交，尚未 push。'),
       step()
@@ -1255,15 +1266,13 @@ describe('D157 收尾：Bot 间对话不携带历史，B 可主动回读', () =>
     expect(
       pairMessages.some(
         (m) =>
-          m.senderBotId === b.id &&
-          (m.content as { text?: string }).text?.includes('BETA-2-REPLY'),
+          m.senderBotId === b.id && (m.content as { text?: string }).text?.includes('BETA-2-REPLY'),
       ),
     ).toBe(true);
     // 第一轮的任务消息仍在配对会话历史里，没有被删除。
     expect(
       pairMessages.some(
-        (m) =>
-          m.senderBotId === a.id && (m.content as { text?: string }).text === firstTask,
+        (m) => m.senderBotId === a.id && (m.content as { text?: string }).text === firstTask,
       ),
     ).toBe(true);
   }, 90_000);

@@ -17,7 +17,9 @@ import {
   teamDirectoryStatusInputSchema,
   teamDirectoryStatusOutputSchema,
   teamEventSchemas,
+  teamDelegationUpdateInputSchema,
   teamLocalBotsReportInputSchema,
+  teamLocalDelegationReportInputSchema,
   teamMessageInboundInputSchema,
   teamRemoteMessageInputSchema,
   teamRpcMethodSchemas,
@@ -117,6 +119,31 @@ describe('teamDirectory contracts（跨实例 Bot 发现）', () => {
     expect(
       teamDirectoryStatusOutputSchema.safeParse({
         delegations: [{ delegationId: 'd_1', status: 'completed', resultExcerpt: 'ok' }],
+      }).success,
+    ).toBe(true);
+  });
+
+  it('resultExcerpt 不再限制 2000 字：长结果原样通过跨实例委派契约', () => {
+    const long = '结'.repeat(3000);
+    expect(
+      teamDirectoryStatusOutputSchema.safeParse({
+        delegations: [{ delegationId: 'd_1', status: 'completed', resultExcerpt: long }],
+      }).success,
+    ).toBe(true);
+    expect(
+      teamDelegationUpdateInputSchema.safeParse({
+        serverHash: 'srv_a',
+        requestId: 'req_1',
+        status: 'completed',
+        resultExcerpt: long,
+      }).success,
+    ).toBe(true);
+    expect(
+      teamLocalDelegationReportInputSchema.safeParse({
+        requestId: 'req_1',
+        status: 'completed',
+        resultExcerpt: long,
+        localDelegationId: 'dlg_1',
       }).success,
     ).toBe(true);
   });

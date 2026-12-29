@@ -7,7 +7,6 @@ import {
   BOT_REPLY_EVENT,
   DELEGATION_DELEGATEE_FOLLOWUP_EVENT,
   DELEGATION_FOLLOWUP_EVENT,
-  DELEGATION_RESULT_MAX_CHARS,
   type Message,
   type Run,
   type RunStatus,
@@ -27,7 +26,6 @@ import {
   BOT_CHAT_MAX_CONSECUTIVE_HOPS,
   composeDelegatedTaskResults,
   DelegationHost,
-  truncateDelegationResult,
 } from '../../src/dispatch/delegation.js';
 import type { RunIdentity } from '../../src/agent/types.js';
 import type { RunsService } from '../../src/domain/runs.js';
@@ -654,7 +652,7 @@ describe('DelegationHost (D71 v2)', () => {
     expect(rig.delivered).toHaveLength(0);
   });
 
-  it('结算：completed → 截断 excerpt + follow-up 交给 A 转述；A 侧只有发出药丸（无结果卡）；重复结算幂等', async () => {
+  it('结算：completed → 完整 excerpt + follow-up 交给 A 转述；A 侧只有发出药丸（无结果卡）；重复结算幂等', async () => {
     const rig = await makeRig();
     await rig.host.delegate(rig.identity('run_a1'), { botId: rig.b.id, task: '任务' });
     const [row] = await rig.delegations.listActive();
@@ -690,12 +688,35 @@ describe('DelegationHost (D71 v2)', () => {
     expect(await rig.aCards('delegation_sent')).toHaveLength(1);
   });
 
-  it('截断：超过上限按字符截断并加省略号', () => {
-    expect(truncateDelegationResult('短')).toBe('短');
-    const long = '字'.repeat(DELEGATION_RESULT_MAX_CHARS + 50);
-    const cut = truncateDelegationResult(long);
-    expect(cut).toHaveLength(DELEGATION_RESULT_MAX_CHARS + 1);
-    expect(cut.endsWith('…')).toBe(true);
+  it('结果不截断：长回复完整写入 resultExcerpt 与通知，并附 conversation_id / message_id 可回读', async () => {
+    const rig = await makeRig();
+    await rig.host.delegate(rig.identity('run_a1'), { botId: rig.b.id, task: '任务' });
+    const [row] = await rig.delegations.listActive();
+    const exchange = row!.exchangeConversationId!;
+    const long = `结论：${'很长的内容。'.repeat(800)}`;
+    expect(long.length).toBeGreaterThan(2000);
+    const reply = await rig.messages.append({
+      conversationId: exchange,
+      senderType: 'bot',
+      senderBotId: rig.b.id,
+      kind: 'text',
+      text: long,
+      runId: 'run_b1',
+    });
+    await rig.host.onRunSettled({
+      id: 'run_b1',
+      loopType: 'turn',
+      status: 'completed',
+      error: null,
+    } as Run);
+    const done = await rig.delegations.getOrThrow(row!.id);
+    expect(done.status).toBe('completed');
+    expect(done.resultExcerpt).toBe(long);
+    expect(rig.notified).toHaveLength(1);
+    expect(rig.notified[0]!.text).toContain(long);
+    expect(rig.notified[0]!.text).toContain(`conversation_id: ${exchange}`);
+    expect(rig.notified[0]!.text).toContain(`message_id: ${reply.id}`);
+    expect(rig.notified[0]!.text).toContain('get_messages_around');
   });
 
   it('记忆反思：v1 存量代发消息不渲染为「用户」', () => {
@@ -796,7 +817,7 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
     expect(await rig.host.renderContextLine('delegation_result', row.id)).toContain('的任务结果');
   });
 
-  it('request：起 2 个任务 → 按派出顺序拼接、各自截断、总长 ≤ 上限；后完成的那个才触发结算', async () => {
+  it('request：起 2 个任务 → 按派出顺序完整拼接、不截断；后完成的那个才触发结算', async () => {
     const rig = await makeRig();
     const row = await delegateTo(rig);
     await rig.addTask({ id: 'run_t1', originRunId: 'run_b1', title: '查资料' });
@@ -812,11 +833,11 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
     const done = await rig.delegations.getOrThrow(row.id);
     expect(done.status).toBe('completed');
     const excerpt = done.resultExcerpt!;
-    expect(excerpt.length).toBeLessThanOrEqual(DELEGATION_RESULT_MAX_CHARS + 1);
     expect(excerpt.indexOf('【查资料】')).toBeLessThan(excerpt.indexOf('【写总结】'));
     expect(excerpt).toContain('资料：A、B、C');
-    expect(excerpt).toContain('总结：长');
+    expect(excerpt).toContain(`总结：${'长'.repeat(3000)}`);
     expect(excerpt).not.toContain('无关');
+    expect(rig.notified[0]!.text).toContain(`总结：${'长'.repeat(3000)}`);
   });
 
   it('request：失败的任务标注状态；要等 B 消费过失败结果才结算（B 可能接续）', async () => {
@@ -1234,16 +1255,19 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
     expect((await rig2.delegations.getOrThrow(row2.id)).status).toBe('cancelled');
   });
 
-  it('复查：标题过长 / 任务很多时，标题被截短，最终截断不会切进后面的标题与状态标注', () => {
+  it('复查：标题过长 / 任务很多时，标题与结果全文保留，不截断也不切进后面的标题与状态标注', () => {
     const results = Array.from({ length: 30 }, (_, index) => ({
       title: `${'超长标题'.repeat(50)}${index}`,
       status: 'failed' as const,
       text: '错'.repeat(500),
     }));
     const combined = composeDelegatedTaskResults(results);
-    expect(combined.length).toBeLessThanOrEqual(DELEGATION_RESULT_MAX_CHARS);
     expect(combined.match(/（失败）/g)).toHaveLength(30);
     expect(combined.match(/【/g)).toHaveLength(30);
+    expect(combined).toContain(`${'超长标题'.repeat(50)}0`);
+    expect(combined).toContain(`${'超长标题'.repeat(50)}29`);
+    expect(combined).toContain('错'.repeat(500));
+    expect(combined.length).toBeGreaterThan(30 * 500);
   });
 
   it('委派终态：被委托方私聊在接收药丸后收到用户发言 → 结果回到 B 私聊（internal）；未发言则不额外唤醒', async () => {
@@ -1392,7 +1416,7 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
     expect(rig3.notified.filter((entry) => entry.botId === rig3.a.id)).toHaveLength(1);
   });
 
-  it('composeDelegatedTaskResults：单个完成 = 原文；多个带标题；空结果有占位；总长受限', () => {
+  it('composeDelegatedTaskResults：单个完成 = 原文；多个带标题；空结果有占位；全文保留不截断', () => {
     expect(composeDelegatedTaskResults([{ title: 't', status: 'completed', text: ' 结果 ' }])).toBe(
       '结果',
     );
@@ -1411,8 +1435,9 @@ describe('DelegationHost W6: intent + 跟随任务', () => {
         text: 'x'.repeat(5000),
       })),
     );
-    expect(many.length).toBeLessThanOrEqual(DELEGATION_RESULT_MAX_CHARS + 1);
     for (let index = 0; index < 5; index += 1) expect(many).toContain(`【任务${index}】`);
+    expect(many.match(/x{5000}/g)).toHaveLength(5);
+    expect(many.length).toBeGreaterThanOrEqual(25_000);
   });
 });
 

@@ -8,7 +8,6 @@ import {
 } from 'node:fs/promises';
 import type { ZodType } from 'zod';
 import {
-  DELEGATION_RESULT_MAX_CHARS,
   LOCAL_BOTS_FIELD_MAX_CHARS,
   LOCAL_BOTS_REPORT_MAX_BOTS,
   botsListOutputSchema,
@@ -602,9 +601,7 @@ export class TeamServers {
         ...(payload.localDelegationId !== undefined
           ? { localDelegationId: payload.localDelegationId }
           : {}),
-        ...(payload.resultExcerpt !== undefined
-          ? { resultExcerpt: payload.resultExcerpt.slice(0, DELEGATION_RESULT_MAX_CHARS) }
-          : {}),
+        ...(payload.resultExcerpt !== undefined ? { resultExcerpt: payload.resultExcerpt } : {}),
         ...(payload.errorText !== undefined
           ? { errorText: payload.errorText.slice(0, REPORT_ERROR_MAX_CHARS) }
           : {}),
@@ -1417,9 +1414,7 @@ export class TeamServers {
             await this.#applyRemoteUpdate(serverHash, {
               requestId: item.id,
               status: hit.status,
-              ...(hit.resultExcerpt !== undefined
-                ? { resultExcerpt: hit.resultExcerpt.slice(0, DELEGATION_RESULT_MAX_CHARS) }
-                : {}),
+              ...(hit.resultExcerpt !== undefined ? { resultExcerpt: hit.resultExcerpt } : {}),
               ...(hit.errorText !== undefined
                 ? { errorText: hit.errorText.slice(0, REPORT_ERROR_MAX_CHARS) }
                 : {}),
@@ -1495,9 +1490,7 @@ export class TeamServers {
       requestId: event.requestId,
       status: event.status,
       ...(event.remoteRecordId !== undefined ? { remoteRecordId: event.remoteRecordId } : {}),
-      ...(event.resultExcerpt !== undefined
-        ? { resultExcerpt: event.resultExcerpt.slice(0, DELEGATION_RESULT_MAX_CHARS) }
-        : {}),
+      ...(event.resultExcerpt !== undefined ? { resultExcerpt: event.resultExcerpt } : {}),
       ...(event.errorText !== undefined
         ? { errorText: event.errorText.slice(0, REPORT_ERROR_MAX_CHARS) }
         : {}),
@@ -1693,9 +1686,7 @@ export class TeamServers {
         requestId: request.requestId,
         status,
         localDelegationId: delegationId,
-        ...(status === 'completed' && resultExcerpt !== undefined
-          ? { resultExcerpt: resultExcerpt.slice(0, DELEGATION_RESULT_MAX_CHARS) }
-          : {}),
+        ...(status === 'completed' && resultExcerpt !== undefined ? { resultExcerpt } : {}),
         ...(errorText !== undefined
           ? { errorText: errorText.slice(0, REPORT_ERROR_MAX_CHARS) }
           : {}),

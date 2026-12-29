@@ -4,7 +4,6 @@ import {
   DELEGATION_DELEGATEE_FOLLOWUP_EVENT,
   DELEGATION_FOLLOWUP_EVENT,
   DELEGATION_MAX_DEPTH,
-  DELEGATION_RESULT_MAX_CHARS,
   DELEGATION_TASK_MAX_CHARS,
   type Bot,
   type Delegation,
@@ -58,8 +57,8 @@ import type { DelegationToolFacade } from '../tools/delegation-tools.js';
  *   复用既有消息重投），不会把任务消息重发一遍。v1 存量行（无交换会话）沿用
  *   旧路径：submitted 照常补建交换会话，stalled 复用旧 B 私聊里的代发消息。
  * - **结算**：B 的 run 进入终态时（`#settleRun` 钩子）按 `run_id` 匹配
- *   `working` 委派：结果截断后经 internal follow-up 交给 A（无结果卡），由 A
- *   向用户发出结果反馈消息。
+ *   `working` 委派：完整结果（不截断）经 internal follow-up 交给 A（无结果卡），
+ *   由 A 向用户发出结果反馈消息。
  * - **单跳**：被委派 run 内再调 `delegate_to_bot` 一律拒绝（执行时按 run_id
  *   反查，不依赖工具注册）。
  * - **intent**（W6，todo/borrowings-from-personal-agents.md）：`request`（默认）
@@ -68,8 +67,8 @@ import type { DelegationToolFacade } from '../tools/delegation-tools.js';
  * - **跟随任务**（W6，DEV-012 方案二；2026-10-09 用户决定结果取任务结果拼接）：
  *   `request` 的委派轮结束时若派出了任务（`origin_run_id` = 委派轮），委派转
  *   `awaiting_tasks` 并记下任务 id；各任务（顺着续接链跟到最后一环）全部终态
- *   后，结果 = 各任务结果摘要拼接（总长 ≤ DELEGATION_RESULT_MAX_CHARS，失败 /
- *   取消 / 中断的标注状态），再走同一条 follow-up。失败 / 中断的任务要等 B
+ *   后，结果 = 各任务结果完整拼接（不截断，失败 / 取消 / 中断的标注状态），
+ *   再走同一条 follow-up。失败 / 中断的任务要等 B
  *   消费过它的结果（B 那一轮可能接续或重试）才算定局。取消委派时一并取消
  *   这些任务（任务宿主既有的取消路径）。
  * - **追加与检索**（D114，2026-11-04，docs/design/27 §3.8）：`update_delegation`
@@ -221,14 +220,6 @@ export function remoteChatScope(server: string, principalId: string | null): str
   return server === 'local' ? `local:${principalId ?? ''}` : `server:${server}`;
 }
 
-/** Truncates B's reply for the result card (character budget, not tokens). */
-export function truncateDelegationResult(text: string): string {
-  const trimmed = text.trim();
-  return trimmed.length > DELEGATION_RESULT_MAX_CHARS
-    ? `${trimmed.slice(0, DELEGATION_RESULT_MAX_CHARS)}…`
-    : trimmed;
-}
-
 /** One followed task's outcome, as it goes into the combined result (W6). */
 export interface DelegatedTaskResult {
   title: string;
@@ -245,42 +236,27 @@ const TASK_STATUS_LABEL: Partial<Record<RunStatus, string>> = {
 
 /**
  * The delegation result of a `request` whose turn started tasks (W6, user
- * decision 2026-10-09): the tasks' results concatenated in start order, each
- * truncated to its share of DELEGATION_RESULT_MAX_CHARS; tasks that did not
- * complete are labelled with their status. A single completed task is its
- * result as is.
+ * decision 2026-10-09): the tasks' results concatenated in start order in
+ * full (no truncation — the delegatee's output is already bounded by its own
+ * context); tasks that did not complete are labelled with their status. A
+ * single completed task is its result as is.
  */
 export function composeDelegatedTaskResults(results: DelegatedTaskResult[]): string {
   if (results.length === 0) return '';
   const only = results[0]!;
   if (results.length === 1 && only.status === 'completed') {
-    return truncateDelegationResult(only.text.trim() || '（任务没有给出文字结果）');
+    return only.text.trim() || '（任务没有给出文字结果）';
   }
   const separator = '\n\n';
-  // Headers (titles + labels) take at most half the budget, so the bodies'
-  // shares always fit and the final cap never cuts into a later header.
-  const titleCap = Math.max(
-    4,
-    Math.min(40, Math.floor(DELEGATION_RESULT_MAX_CHARS / (2 * results.length)) - 10),
-  );
-  const headers = results.map((result) => {
+  const parts = results.map((result) => {
     const label = TASK_STATUS_LABEL[result.status];
-    const title =
-      result.title.length > titleCap ? `${result.title.slice(0, titleCap)}…` : result.title;
-    return `【${title}】${label !== undefined ? `（${label}）` : ''}`;
-  });
-  const fixed =
-    headers.reduce((sum, header) => sum + header.length + 1, 0) +
-    separator.length * (results.length - 1);
-  const share = Math.max(1, Math.floor((DELEGATION_RESULT_MAX_CHARS - fixed) / results.length) - 1);
-  const parts = results.map((result, index) => {
+    const header = `【${result.title}】${label !== undefined ? `（${label}）` : ''}`;
     const body =
       result.text.trim() ||
       (result.status === 'completed' ? '（任务没有给出文字结果）' : '（没有更多说明）');
-    const cut = body.trim().length > share ? `${body.trim().slice(0, share)}…` : body.trim();
-    return `${headers[index]!}\n${cut}`;
+    return `${header}\n${body}`;
   });
-  return truncateDelegationResult(parts.join(separator));
+  return parts.join(separator);
 }
 
 type DeliveryOutcome = 'delivered' | 'parked' | 'queued' | 'failed';
@@ -1066,7 +1042,7 @@ export class DelegationHost implements DelegationToolFacade {
     );
     if (status === 'completed') {
       const raw = input.resultExcerpt?.trim() ?? '';
-      const excerpt = raw.length > 0 ? truncateDelegationResult(raw) : '（B 没有给出文字回复）';
+      const excerpt = raw.length > 0 ? raw : '（B 没有给出文字回复）';
       if (delegation.intent === 'fyi') {
         const completed = await this.#deps.delegations.transition(
           delegation.id,
@@ -1079,7 +1055,7 @@ export class DelegationHost implements DelegationToolFacade {
       }
       const serverLabel = delegation.remoteServerName ?? delegation.remoteServerId ?? '团队服务器';
       const notice = [
-        `${peerName}（${serverLabel}）已${delegation.intent === 'question' ? '答复你转交的问题' : '完成你转交的任务'}。原文如下（摘要截断）：`,
+        `${peerName}（${serverLabel}）已${delegation.intent === 'question' ? '答复你转交的问题' : '完成你转交的任务'}。完整回复如下（未截断）：`,
         untrustedBlock(excerpt),
         `请用一两句把实质内容（结论、关键数据或下一步）转述给用户，不要只说「${peerName} 已完成」，也不要把上面的内容整段复述。转述时只给最终结论与关键信息，不要叙述委派往来、中间轮次、对方派了什么任务，也不要出现 delegation_id / run id 这类内部编号。`,
       ];
@@ -2704,15 +2680,14 @@ export class DelegationHost implements DelegationToolFacade {
     if ((await this.#pendingUpdates(delegation)).length > 0) return;
     if (run.status === 'completed') {
       const reply = await this.#finalReply(delegation, run.id);
-      const excerpt =
-        reply !== null ? truncateDelegationResult(textOf(reply)) : '（B 没有给出文字回复）';
+      const excerpt = reply !== null ? textOf(reply).trim() : '（B 没有给出文字回复）';
       await this.#complete(delegation, ['working'], {
         excerpt,
         resultMessageId: reply?.id ?? null,
         notice: [
-          `${toName} 已${delegation.intent === 'question' ? '答复你转交的问题' : '完成你转交的任务'}。它的完整回复在你们的委托对话里（conversation_id: ${delegation.exchangeConversationId ?? '-'}${reply !== null ? `，message_id: ${reply.id}` : ''}；可用 get_messages_around 传 conversation_id（和 message_id；省略 message_id 读最近消息）读取全文；用户也可以点你对话里的「已委托」药丸查看）。原文如下（摘要截断）：`,
+          `${toName} 已${delegation.intent === 'question' ? '答复你转交的问题' : '完成你转交的任务'}。完整回复如下（原文未截断；也保存在你们的委托对话里：conversation_id: ${delegation.exchangeConversationId ?? '-'}${reply !== null ? `，message_id: ${reply.id}` : ''}，需要更早的往来或引用原文时可用 get_messages_around 传 conversation_id（和 message_id；省略 message_id 读最近消息）读取；用户也可以点你对话里的「已委托」药丸查看）：`,
           untrustedBlock(excerpt),
-          `请用一两句把实质内容（结论、关键数据或下一步）转述给用户，不要只说「${toName} 已完成」，也不要把上面的内容整段复述。转述时只给最终结论与关键信息，不要叙述委派往来、中间轮次、对方派了什么任务，也不要出现 delegation_id / run id 这类内部编号。需要引用完整细节时可以先用 get_messages_around 读原文。`,
+          `请用一两句把实质内容（结论、关键数据或下一步）转述给用户，不要只说「${toName} 已完成」，也不要把上面的内容整段复述。转述时只给最终结论与关键信息，不要叙述委派往来、中间轮次、对方派了什么任务，也不要出现 delegation_id / run id 这类内部编号。若上面的完整回复仍不足以回答用户，可先用 get_messages_around 回读你们的委托对话，不要凭空猜测，也不要让对方把内容另写到文件里中转。`,
         ],
       });
       return;
@@ -2784,9 +2759,9 @@ export class DelegationHost implements DelegationToolFacade {
         excerpt: combined,
         resultMessageId: null,
         notice: [
-          `${toName} 为你转交的事派出的任务已经结束${partial ? '（部分任务没有完成，已标注）' : ''}（conversation_id: ${current.exchangeConversationId ?? '-'}；可用 get_messages_around 传 conversation_id 读最近消息）。任务结果如下：`,
+          `${toName} 为你转交的事派出的任务已经结束${partial ? '（部分任务没有完成，已标注）' : ''}。完整任务结果如下（未截断；对应对话 conversation_id: ${current.exchangeConversationId ?? '-'}，需要更早的往来可用 get_messages_around 传 conversation_id 读取）：`,
           untrustedBlock(combined),
-          `请把实质结果（结论、关键数据或下一步）转述给用户，不要只说「${toName} 已完成」；也不要逐字复述整段原文。转述时只给最终结论与关键信息，不要叙述委派往来、中间轮次、对方派了什么任务，也不要出现 delegation_id / run id 这类内部编号。`,
+          `请把实质结果（结论、关键数据或下一步）转述给用户，不要只说「${toName} 已完成」；也不要逐字复述整段原文。转述时只给最终结论与关键信息，不要叙述委派往来、中间轮次、对方派了什么任务，也不要出现 delegation_id / run id 这类内部编号。若上面的完整结果仍不足以回答用户，可先用 get_messages_around 回读你们的委托对话，不要凭空猜测，也不要让对方把内容另写到文件里中转。`,
         ],
       });
       return;

@@ -612,6 +612,7 @@ function notesRules(isTurn: boolean): string {
 export const TASK_LOOP_GLOBAL_PROMPT = [
   '优先使用 codemode：本轮工具面提供 codemode 工具时，需要调用工具的工作优先用 codemode 脚本批量 / 链式完成（一次脚本能做完的不要拆成多次单独的工具调用）；没有 codemode 工具时忽略本条，按常规方式调用工具。',
   '用工具（含 codemode）完成后，最终回复必须用文字写出结论与产出（做了什么、结果如何、产出在哪里、还有什么未完成）；不要在调用工具后以空正文结束，有内容要交回时也不要调用 skip_reply——空正文通常只会被记一条兜底说明（后台任务或本轮已交付可见内容时不写兜底）、派单方拿不到你的实际结论，skip_reply 会让任务结果为空、派单方收不到任何报告。',
+  '若你的最终回复 / 任务结果会贴回给委派方或其他 Bot：把结论、关键数据与产出直接写完整——结果会原样、完整地交给对方（不做截断），不需要为了传递正文另写文件中转，也不要只写文件路径让对方自己去读。',
 ].join('\n');
 
 /**
@@ -851,8 +852,15 @@ const TURN_RULE_ROUTING =
 const TURN_RULE_SEND_MESSAGE =
   'send_message 只用于必须留下的持久消息、发附件或 @ 其他成员，不要用它汇报进度。回合的最终回复直接写成文字，不要用本工具。';
 const TURN_RULE_DELEGATE =
-  '事情明显属于通讯录里另一个员工的专长、且用户希望留在当前对话看结果时，可以用 delegate_to_bot 转交给它（先用 list_bots 查 bot_id，名片带分组 / 擅长，可按分组选人）；intent 填 request（请它办事、要结果，默认）、question（向它提问）或 fyi（只是告知，不需要回复）。这是异步的：在调用前的状态句里简短说明要转给谁、大概要多久、有结果会告诉用户（这句只临时显示、不留在对话里），调用成功后本轮会自动结束、不再重复（还要继续做别的事时把 continue_turn 填 true；同一条回复里还有不结束本轮的工具时，本轮不会结束）；request / question 的结果会通知你（用户对话里没有结果卡，只有委托药丸），届时把实质结果转述给用户，不要只说「它已完成」，也不要整段复述原文。在回复里写「我已经告诉 B 了」不会发给 B；要发给 B 必须调用 delegate_to_bot。项目组里让成员参与用 @；你自己能做的事用 start_task。' +
+  '事情明显属于通讯录里另一个员工的专长、且用户希望留在当前对话看结果时，可以用 delegate_to_bot 转交给它（先用 list_bots 查 bot_id，名片带分组 / 擅长，可按分组选人）；intent 填 request（请它办事、要结果，默认）、question（向它提问）或 fyi（只是告知，不需要回复）。这是异步的：在调用前的状态句里简短说明要转给谁、大概要多久、有结果会告诉用户（这句只临时显示、不留在对话里），调用成功后本轮会自动结束、不再重复（还要继续做别的事时把 continue_turn 填 true；同一条回复里还有不结束本轮的工具时，本轮不会结束）；request / question 的结果会通知你（用户对话里没有结果卡，只有委托药丸），通知里是对方的完整回复 / 任务结果（原样、不截断），届时把实质结果转述给用户，不要只说「它已完成」，也不要整段复述原文；信息不足时按可用的消息查询工具回读你们的配对对话，不要凭空猜测，也不要让对方把内容另写到文件里中转。在回复里写「我已经告诉 B 了」不会发给 B；要发给 B 必须调用 delegate_to_bot。项目组里让成员参与用 @；你自己能做的事用 start_task。' +
   '要区分转交（delegate_to_bot）与代发（relay_to_bot）：结果要回到当前对话、成为后续对话的依据 → 委托；只是让 B 去办、用户自己到 B 的对话里看结果 → 代发（消息落在 B 的私聊里，外观与用户自己发的一致，底部标「由你代发」——用户看到的是你的名字，结果不回传）。代发前提：用户明确要求你转告 / 让 B 去办，或内容明确属于对方职责；不要自作主张替用户给别人派活。代发后用一句话告诉用户「已代您转发给 B，请您在 B 的对话中继续处理」，不要等待、不要轮询、不要复述内容。';
+
+/**
+ * 委派结果回读指引：仅在消息查询工具可用（hasMessageLookupTools）时注入——工具被策略拒掉 /
+ * 未注册时不点名不存在的工具（同 COMPACTED_HISTORY_RULE 的 62.11 C8 门控）。
+ */
+const DELEGATION_RESULT_READBACK_RULE =
+  '收到委派结果通知时，通知里是对方的完整回复 / 任务结果（原样、不截断）；若仍需要更早的往来或原文，用 get_messages_around（传通知里的 conversation_id；也可先用 list_my_conversations 找到你们的配对对话）回读，不要凭空猜测，也不要让对方把内容另写到文件里中转。';
 
 function buildTurnPlatformRules(trusted = false): readonly string[] {
   return [
@@ -1434,6 +1442,9 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     if (isTurn && input.hasInspectTaskProcessTool === true) {
       rules = [...rules, `${rules.length + 1}. ${TURN_INSPECT_TASK_PROCESS_RULE}`];
     }
+    if (isTurn && input.hasMessageLookupTools === true) {
+      rules = [...rules, `${rules.length + 1}. ${DELEGATION_RESULT_READBACK_RULE}`];
+    }
     if (input.hasCodemodeTool === true) {
       rules = [...rules, `${rules.length + 1}. ${CODEMODE_RULE}`];
     }
@@ -1847,7 +1858,7 @@ const HOST_POLICY_LINES: ReadonlyArray<{
   {
     tools: ['list_bots', 'delegate_to_bot', 'cancel_delegation'],
     text: (names) =>
-      `找其他员工、把任务交给其他员工用 ${names}，不要用你自带的子代理冒充其他员工。`,
+      `找其他员工、把任务交给其他员工用 ${names}，不要用你自带的子代理冒充其他员工；委派结果会完整回传（不截断），如需更早的上下文可用 get_messages_around 回读你们的配对对话。`,
   },
   {
     tools: ['request_environment'],
