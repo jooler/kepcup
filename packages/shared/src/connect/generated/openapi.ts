@@ -1155,6 +1155,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/im/conversations/self": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 获取或创建自我会话（Saved Messages）
+         * @description 幂等获取 / 创建当前用户的自我会话（`type=self`，`directKey=self:{userId}`，成员仅本人 `role=owner`、`memberCount=1`）：
+         *     首次创建返回 201，已存在返回 200，响应均为 `ImConversation`。自我会话支持文字 / 图片 / 附件消息、撤回、已读同步、
+         *     Centrifugo 实时同步提示与会话列表排序 / 未读，与 direct / group / official 互不影响；不产生离线推送。
+         *     错误：401 `UNAUTHORIZED`、503 `IM_DISABLED`。
+         */
+        post: operations["getOrCreateSelfConversation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/im/conversations/{conversationId}": {
         parameters: {
             query?: never;
@@ -1524,6 +1547,119 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/contacts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 通讯录（联系人列表，含自己、备注、标签与拉黑状态）
+         * @description 返回当前用户通讯录，同时作为联系人备注 / 标签的批量同步接口：
+         *     - 第一项恒为当前用户自己（`isSelf=true`，`remark=""`、`tags=[]`、`blocked=false`，`updatedAt=null`），客户端可据此直接进入自我会话；
+         *     - 其后为 `deletedAt IS NULL` 的联系人（活跃 1:1 会话对端自动成为联系人，也可通过设置备注 / 标签、拉黑加入），
+         *       按 `lower(displayName) ASC, userId ASC` 排序；
+         *     - `remark` / `tags` / `blocked` 仅当前用户可见，不影响对方公开资料；`tags` 恒为数组（无标签时为 `[]`）。
+         *     错误：401 `UNAUTHORIZED`、503 `IM_DISABLED`。
+         */
+        get: operations["listImContacts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/contacts/{userId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * 删除联系人（软删，清空备注 / 标签 / 拉黑）
+         * @description 从当前用户通讯录删除目标用户：软删联系人关系并清空 remark / tags / blocked 状态；目标为当前用户自己时
+         *     返回 400 `INVALID_REQUEST`（不能删除自己）。幂等：目标不存在有效联系人关系也返回 204。
+         *     目标用户不存在（UUID 不存在或已删除）返回 404 `USER_NOT_FOUND`；已有 1:1 会话与历史消息保留不受影响，
+         *     重新发起 1:1 会话或再次设置备注 / 拉黑可恢复联系人。
+         *     错误：400 `INVALID_REQUEST`、401 `UNAUTHORIZED`、404 `USER_NOT_FOUND`、503 `IM_DISABLED`。
+         */
+        delete: operations["deleteImContact"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/contacts/{userId}/meta": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * 设置 / 更新联系人备注与标签（PUT 全量替换）
+         * @description 设置当前用户视角下对目标联系人的备注 `remark` 与标签 `tags`（仅本人可见，不改对方公开资料）：
+         *     - `remark` 去首尾空白，最长 64 字符；空串（或省略）视为清除；
+         *     - `tags` 字符串数组，逐项 trim、去重，最多 20 个、单个 1–20 字符（空项 / 超限返回 400 `INVALID_REQUEST` 带 `details.field=tags`）；
+         *     - 全量替换语义：省略的字段视为清空；`remark` 与 `tags` 均为空时只清除备注 / 标签，不新建联系人关系；
+         *     - 目标为当前用户自己（`userId` = 当前登录用户）返回 400 `INVALID_REQUEST`；目标用户不存在 / 已删除返回 404 `USER_NOT_FOUND`。
+         *     成功 200 返回最新的联系人条目（含 `displayName` / `avatarUrl` / `remark` / `tags` / `blocked`）。
+         *     错误：400 `INVALID_REQUEST`、401 `UNAUTHORIZED`、404 `USER_NOT_FOUND`、503 `IM_DISABLED`。
+         */
+        put: operations["updateImContactMeta"];
+        post?: never;
+        /**
+         * 清空联系人备注与标签
+         * @description 清空当前用户对目标联系人的 remark 与 tags（保留联系人关系与拉黑状态）；幂等（无联系人关系也返回 204）。
+         *     目标为当前用户自己返回 400 `INVALID_REQUEST`；目标用户不存在返回 404 `USER_NOT_FOUND`。
+         *     错误：400 `INVALID_REQUEST`、401 `UNAUTHORIZED`、404 `USER_NOT_FOUND`、503 `IM_DISABLED`。
+         */
+        delete: operations["clearImContactMeta"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/contacts/{userId}/block": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 拉黑联系人
+         * @description 拉黑目标联系人（幂等；会把已软删的联系人恢复到通讯录并置 `blocked=true`）。
+         *     拉黑后对方无法向当前用户发起 1:1 会话或在该 1:1 会话发送消息 / 上传附件（均返回 403 `CONTACT_BLOCKED`）；
+         *     当前用户仍可在通讯录看到该联系人并解除拉黑。
+         *     目标为当前用户自己返回 400 `INVALID_REQUEST`；目标用户不存在返回 404 `USER_NOT_FOUND`。
+         *     成功 200 返回联系人条目（`blocked=true`）。
+         *     错误：400 `INVALID_REQUEST`、401 `UNAUTHORIZED`、404 `USER_NOT_FOUND`、503 `IM_DISABLED`。
+         */
+        post: operations["blockImContact"];
+        /**
+         * 解除拉黑联系人
+         * @description 解除对目标联系人的拉黑（幂等：未拉黑但联系人存在时同样返回 200 且 `blocked=false`）。
+         *     联系人不存在或已从通讯录删除返回 404 `CONTACT_NOT_FOUND`；目标为当前用户自己返回 400 `INVALID_REQUEST`；
+         *     目标用户不存在返回 404 `USER_NOT_FOUND`。
+         *     错误：400 `INVALID_REQUEST`、401 `UNAUTHORIZED`、404 `USER_NOT_FOUND` / `CONTACT_NOT_FOUND`、503 `IM_DISABLED`。
+         */
+        delete: operations["unblockImContact"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1965,7 +2101,7 @@ export interface components {
             nextCursor: string | null;
         };
         /** @enum {string} */
-        ImConversationType: "direct" | "group" | "official";
+        ImConversationType: "direct" | "group" | "official" | "self";
         /** @enum {string} */
         ImConversationStatus: "active" | "dissolved";
         /** @enum {string} */
@@ -2096,7 +2232,7 @@ export interface components {
             /**
              * Format: int64
              * @description 成员已读位。仅 1:1（direct）会话返回对方真实 lastReadSeq（用于已读回执）；
-             *     群聊 / 官方会话不提供群聊已读列表，恒为 0（设计 §11.6）。
+             *     群聊 / 官方 / 自我会话不提供已读列表，恒为 0（设计 §11.6）。
              */
             lastReadSeq: number;
             /** Format: date-time */
@@ -2164,6 +2300,36 @@ export interface components {
             items: components["schemas"]["ImUserSummary"][];
             /** @description 下一页不透明游标；没有更多结果时为 null */
             nextCursor: string | null;
+        };
+        /** @description 当前用户通讯录联系人条目（用户公开字段 + 仅本人可见的备注 / 标签 / 拉黑状态） */
+        ImContact: {
+            /** Format: uuid */
+            userId: string;
+            displayName: string;
+            avatarUrl: string | null;
+            /** @description 当前用户设置的备注名（trim 后 ≤64 字符；未设置为空串） */
+            remark: string;
+            /** @description 当前用户设置的标签（去重；未设置为空数组） */
+            tags: string[];
+            /** @description 当前用户是否拉黑该联系人 */
+            blocked: boolean;
+            /** @description 是否为当前用户自己（通讯录第一项恒为自己，可直接进入自我会话） */
+            isSelf: boolean;
+            /**
+             * Format: date-time
+             * @description 联系人关系最后更新时间（自己条目为 null）
+             */
+            updatedAt: string | null;
+        };
+        ImContactListResponse: {
+            items: components["schemas"]["ImContact"][];
+        };
+        /** @description PUT 全量替换：remark 去首尾空白后不得超过 64 字符（空串 / 省略视为清除）；tags 去重后最多 20 个、单个 1–20 字符（省略视为清空）。 */
+        UpdateImContactMetaRequest: {
+            /** @description 备注名（服务端 trim；空串视为清除；最长 64 字符） */
+            remark?: string;
+            /** @description 标签（服务端逐项 trim 并去重；最多 20 个、单个 1–20 字符） */
+            tags?: string[];
         };
         /** @description 至少提供一个字段；`announcement` / `avatarUrl` 传空串表示置空；群头像图片上传请使用 `POST /api/v1/im/conversations/{conversationId}/avatar`。 */
         UpdateConversationRequest: {
@@ -4443,6 +4609,38 @@ export interface operations {
             504: components["responses"]["GatewayTimeout"];
         };
     };
+    getOrCreateSelfConversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已存在的自我会话 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImConversation"];
+                };
+            };
+            /** @description 新建自我会话 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImConversation"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
     getConversation: {
         parameters: {
             query?: never;
@@ -5032,6 +5230,164 @@ export interface operations {
                     "application/json": components["schemas"]["ImUserSummary"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    listImContacts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前用户通讯录 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImContactListResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    deleteImContact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已删除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    updateImContactMeta: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateImContactMetaRequest"];
+            };
+        };
+        responses: {
+            /** @description 更新后的联系人条目 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImContact"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    clearImContactMeta: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已清空 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    blockImContact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 拉黑后的联系人条目 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImContact"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    unblockImContact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 解除拉黑后的联系人条目 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImContact"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             503: components["responses"]["ServiceUnavailable"];

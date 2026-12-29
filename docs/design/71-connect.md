@@ -1341,3 +1341,42 @@ type PresignOptions struct {
 - 契约与生成物：宿主 `packages/shared/src/connect/openapi.yaml` / `client.ts`（`uploadConversationAvatar`）/ `generated/openapi.ts`，`apps/connect/api/openapi.yaml` + `internal/httpapi/openapi.gen.go`，Web `web/src/api/schema.d.ts`。
 - **未做**：Web Console 群头像上传入口（当前仅官方账号表单有 `avatarUrl` 输入）；桌面端 / 移动端群头像上传 UI 未接入本端点。
 
+### 11.19 自我会话与联系人备注 / 标签 / 拉黑 / 删除（2026-12-29，apps/connect + 宿主契约）
+
+**范围**：新增 Saved Messages 类自我会话与用户私有通讯录关系（备注、标签、拉黑、删除联系人）；不改既有 direct / group / official 会话语义与附件存储。
+
+**迁移**
+
+- `0017_im_self_conversations`：`im_conversations.type` 增加 `self`（CHECK `direct|group|official|self`）；`direct_key` 允许 `self` 且唯一索引覆盖 `('direct','official','self')`；`self` 会话 `direct_key=self:{userId}`，成员仅本人且 `role=owner`，`member_count=1`。down 删除所有 self 会话并恢复旧 CHECK / 索引。
+- `0018_im_contact_meta`：`im_contact_meta(user_id, contact_user_id, remark text NOT NULL DEFAULT '', tags text[] NOT NULL DEFAULT '{}', blocked_at, deleted_at, created_at, updated_at)`，PK `(user_id, contact_user_id)`，CHECK `user_id <> contact_user_id`，部分索引 `(user_id) WHERE deleted_at IS NULL`，`set_updated_at()` 触发器；回填既有 active direct 会话双方互为联系人。down 删除表。
+
+**自我会话（Saved Messages）**
+
+- `POST /api/v1/im/conversations/self`（`getOrCreateSelfConversation`，Bearer）：幂等获取 / 创建自我会话，返回 `ImConversation`；首次 201，已存在 200；`type=self`、`title=""`、`memberCount=1`、`ownerUserId=当前用户`、`members=[{userId: 当前用户, role: owner, lastReadSeq: 0}]`。
+- 既有链路对自我会话生效：发送文本 / 图片 / 视频 / 语音 / 文件消息与附件上传下载、撤回、已读位推进、账号级事件流与 Centrifugo 同步提示、会话列表（按 `COALESCE(last_message_at, created_at) DESC, id DESC` 排序，未读 = `lastSeq - lastReadSeq`）与 `jobs purges`；不产生离线推送 job（`self` 消息只推实时同步提示）。群管理类端点（PATCH / DELETE / members / avatar）对 self 返回 400 `INVALID_REQUEST`，`LEAVE` 不可用；管理员会话查询 `type` 过滤支持 `self`。
+- `ImConversationType` 枚举：`[direct, group, official, self]`。
+
+**联系人 / 备注标签 / 拉黑 / 删除**
+
+- 联系人关系语义：每个 `(user_id, contact_user_id)` 一行；1:1 会话创建（含幂等重入）自动为双方 upsert 联系人（恢复已软删联系人）；设置备注 / 标签或拉黑也会创建 / 恢复联系人；`deleted_at` 非空表示已从当前用户通讯录删除（软删，清空 remark / tags / blocked）。
+- `GET /api/v1/im/contacts`（`listImContacts`，Bearer）：返回 `{items: ImContact[]}`；第一项恒为当前用户自己（`isSelf=true`、`remark=""`、`tags=[]`、`blocked=false`、`updatedAt=null`），其后为 `deleted_at IS NULL` 的联系人（按 `lower(displayName) ASC, userId ASC`）；条目字段 `{userId, displayName, avatarUrl, remark, tags, blocked, isSelf, updatedAt}`，同时作为批量 meta 同步接口。`remark` / `tags` / `blocked` 仅当前用户可见，不改对方公开资料。
+- `PUT /api/v1/im/contacts/{userId}/meta`（`updateImContactMeta`，Bearer）：PUT 全量替换，body `{remark?: string, tags?: string[]}`；`remark` trim 后 ≤64 字符（空串 / 省略视为清除）；`tags` 逐项 trim、去重，最多 20 个、单个 1–20 字符（空项 / 超限 400 `INVALID_REQUEST`，details.field）；`remark` 与 `tags` 均为空时仅清除已有 meta、不新建联系人；目标为自己 400 `INVALID_REQUEST`；目标不存在 / 已删除 404 `USER_NOT_FOUND`；成功 200 返回 `ImContact`。
+- `DELETE /api/v1/im/contacts/{userId}/meta`（`clearImContactMeta`，Bearer）：清空 remark 与 tags（保留联系人与拉黑状态），204；幂等；自己 400；目标不存在 404 `USER_NOT_FOUND`。
+- `DELETE /api/v1/im/contacts/{userId}`（`deleteImContact`，Bearer）：软删联系人并清空备注 / 标签 / 拉黑，204 幂等；删除自己 400 `INVALID_REQUEST`；目标不存在 404 `USER_NOT_FOUND`。**已有 1:1 会话与历史消息保留**（不删除会话、不隐藏历史），重新发起 1:1 会话 / 设置 meta / 拉黑可恢复联系人。
+- `POST /api/v1/im/contacts/{userId}/block`（`blockImContact`，Bearer）：拉黑（幂等；恢复已软删联系人；`blocked=true`），200 返回 `ImContact`；自己 400 `INVALID_REQUEST`；目标不存在 404 `USER_NOT_FOUND`。
+- `DELETE /api/v1/im/contacts/{userId}/block`（`unblockImContact`，Bearer）：解除拉黑（幂等：联系人存在但未拉黑也返回 200 `blocked=false`）；联系人不存在 / 已删除 404 `CONTACT_NOT_FOUND`；自己 400；目标不存在 404 `USER_NOT_FOUND`。
+- 拉黑后 IM 层拦截（仅 direct）：被拉黑方向拉黑方发送消息 / 上传附件返回 403 `CONTACT_BLOCKED`；被拉黑方 `POST /api/v1/im/conversations {type:direct, targetUserId: 拉黑方}` 返回 403 `CONTACT_BLOCKED`（会话已存在或不存在均拦截）；拉黑方仍可查看通讯录、解除拉黑与正常发消息；self / group / official 不受影响。
+- `ImConversationMember.lastReadSeq` 说明更新：仅 direct 返回真实值，self / group / official 恒为 0。
+
+**测试与验证**
+
+- `internal/httpapi/im_contacts_integration_test.go`：自我会话首个 201 / 重复 200 幂等、只含本人成员、与非本人隔离（详情 / 发送 403）、群管理操作 400、文本 / 图片附件 / 列表排序与未读 / 事件流 / 撤回、既有 direct 不受影响、IM 关闭 503 / 未登录 401；联系人初始仅自己（`isSelf=true`）、1:1 自动互为联系人、meta trim / 去重 / 全量替换 / 清除 / 私有性（对方与其他用户不可见、公开名片不泄露）、非法输入与不存在 404、拉黑 / 解除拉黑 / 删除（含删除自己 400、幂等、历史会话保留、重新建聊或设 meta 恢复、拉黑拦截发送 / 上传 / 创建 1:1 返回 403 `CONTACT_BLOCKED`）。
+- `internal/im/contacts_test.go`：备注 / 标签归一化与长度 / 数量边界单测。
+- `internal/migrations/migrate_test.go`：迁移计数 / 表覆盖 / up-down-up 往返与 0017 self 清除、0018 表删除检查。
+- 契约与生成物：宿主 `packages/shared/src/connect/openapi.yaml` + `generated/openapi.ts`，`apps/connect/api/openapi.yaml` + `internal/httpapi/openapi.gen.go`；`check:openapi` / `check:generated` / `scripts/sync-openapi.sh --check` 通过。
+- 验证命令：`gofmt -l`、`go build ./...`、`go vet ./...`、带 `KEPCUP_CONNECT_TEST_PG_DSN` 的 `go test ./internal/im ./internal/migrations ./internal/purge ./internal/httpapi` 全绿。
+
+**未做 / 待桌面端接入**
+
+- 宿主 `packages/shared/src/connect/client.ts` 与 `packages/chat-store` / 桌面端 UI 未在本轮添加自我会话、通讯录备注标签、删除与拉黑调用封装，待桌面端按上述契约为接入；Web Console 未增加联系人运维页。
+
