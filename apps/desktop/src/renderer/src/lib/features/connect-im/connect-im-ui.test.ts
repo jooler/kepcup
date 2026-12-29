@@ -212,16 +212,32 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(addDialog).toContain('testidPrefix="connect-im-add-members-search"');
     expect(addDialog).toContain("mode === 'create-group'");
     // 遮罩不可 Tab 聚焦 / 对读屏隐藏；头部关闭按钮在提交在途时禁用。
-    const backdropTestId = addDialog.indexOf('data-testid="connect-im-add-members-backdrop"');
-    const backdropBlock = addDialog.slice(
-      addDialog.lastIndexOf('<button', backdropTestId),
-      backdropTestId,
+    // 按标签名边界定位所属开标签（避免 `<button-foo` / 同名子串误匹配）。
+    const openingTagBefore = (source: string, testId: string, tag: string): string => {
+      const markerIndex = source.indexOf(testId);
+      expect(markerIndex).toBeGreaterThanOrEqual(0);
+      const pattern = new RegExp(`<${tag}(?=[\\s>])`, 'g');
+      let start = -1;
+      for (let match = pattern.exec(source); match !== null; match = pattern.exec(source)) {
+        if (match.index > markerIndex) break;
+        start = match.index;
+      }
+      expect(start).toBeGreaterThanOrEqual(0);
+      return source.slice(start, markerIndex);
+    };
+    const backdropBlock = openingTagBefore(
+      addDialog,
+      'data-testid="connect-im-add-members-backdrop"',
+      'button',
     );
     expect(backdropBlock).toContain('tabindex="-1"');
     expect(backdropBlock).toContain('aria-hidden="true"');
     expect(backdropBlock).toContain('if (!submitting) onclose()');
-    const closeTestId = addDialog.indexOf('data-testid="connect-im-add-members-close"');
-    const closeBlock = addDialog.slice(addDialog.lastIndexOf('<Button', closeTestId), closeTestId);
+    const closeBlock = openingTagBefore(
+      addDialog,
+      'data-testid="connect-im-add-members-close"',
+      'Button',
+    );
     expect(closeBlock).toContain('disabled={submitting}');
     expect(closeBlock).toContain('if (!submitting) onclose()');
   });

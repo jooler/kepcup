@@ -9,6 +9,7 @@ import type {
   ImContactListResult,
   ImFriendRequest,
   ImFriendRequestListResult,
+  ImMessageSearchResult,
   ImUserSearchResult,
   ImUserSummary,
   MessageRecord,
@@ -66,6 +67,18 @@ export interface PlatformChatApi {
     cursor?: string;
   }): Promise<ImUserSearchResult>;
   getImUserProfile?(input: { userId: string }): Promise<{ user: ImUserSummary }>;
+  /** 真人消息内容搜索（1–100 码点）；旧 preload 缺方法时隐藏消息命中。 */
+  searchImMessages?(input: {
+    q: string;
+    limit?: number;
+    cursor?: string;
+  }): Promise<ImMessageSearchResult>;
+  /** 按 seq 取目标消息前后窗口（搜索结果跳转定位）；旧 preload 缺方法时提示重启。 */
+  getMessagesAround?(input: {
+    conversationId: string;
+    seq: number;
+    limit?: number;
+  }): Promise<{ items: MessageRecord[]; hasMore: boolean }>;
   // 通讯录（联系人 / 备注标签 / 拉黑 / 删除）：旧 preload / 主进程未重启时缺这些方法，
   // 同样按可选能力探测（缺方法时通讯录真人联系人 tab 显示不可用提示）。
   listImContacts?(): Promise<ImContactListResult>;

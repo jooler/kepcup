@@ -12,6 +12,7 @@ import type {
   ImFriendRequestListResult,
   ImGroupMemberRole,
   ImMessageListResult,
+  ImMessageSearchResult,
   ImSyncResult,
   ImUserSearchResult,
   ImUserSummary,
@@ -77,6 +78,10 @@ export interface ConnectImClientLike {
     signal?: AbortSignal,
   ): Promise<ImUserSearchResult>;
   getImUserProfile(userId: string, signal?: AbortSignal): Promise<ImUserSummary>;
+  searchImMessages(
+    query: { q: string; limit?: number; cursor?: string },
+    signal?: AbortSignal,
+  ): Promise<ImMessageSearchResult>;
   listImContacts(signal?: AbortSignal): Promise<ImContactListResult>;
   updateImContactMeta(
     userId: string,
@@ -152,6 +157,7 @@ export function createChatApiFromConnectClient(client: ConnectImClientLike): Cha
     createReport: (body, signal) => client.createReport(body, signal),
     searchImUsers: (query, signal) => client.searchImUsers(query, signal),
     getImUserProfile: (userId, signal) => client.getImUserProfile(userId, signal),
+    searchImMessages: (query, signal) => client.searchImMessages(query, signal),
     listImContacts: (signal) => client.listImContacts(signal),
     updateImContactMeta: (userId, body, signal) => client.updateImContactMeta(userId, body, signal),
     clearImContactMeta: (userId, signal) => client.clearImContactMeta(userId, signal),
@@ -247,6 +253,14 @@ export function withRetryOnUnauthorized(
       : {
           getImUserProfile: (userId: string, signal?: AbortSignal) =>
             retry(() => api.getImUserProfile!(userId, signal)),
+        }),
+    ...(api.searchImMessages === undefined
+      ? {}
+      : {
+          searchImMessages: (
+            query: { q: string; limit?: number; cursor?: string },
+            signal?: AbortSignal,
+          ) => retry(() => api.searchImMessages!(query, signal)),
         }),
     ...(api.listImContacts === undefined
       ? {}

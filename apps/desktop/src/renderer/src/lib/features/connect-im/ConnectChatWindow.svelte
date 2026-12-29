@@ -155,14 +155,33 @@
     const messages = connectIm.messages;
     const lastId = messages.length > 0 ? messages[messages.length - 1]!.localId : '';
     const key = `${connectIm.selectedConversationId ?? ''}:${lastId}`;
+    const highlightId = connectIm.highlightMessageId;
+    const hasHighlighted =
+      highlightId !== null && messages.some((message) => message.messageId === highlightId);
     if (key === lastScrollKey) return;
     lastScrollKey = key;
+    // 搜索命中跳转后的窗口不滚到底：由下方高亮 effect 居中滚动到目标消息。
+    if (hasHighlighted) return;
     const el = listEl;
     if (el !== null) {
       queueMicrotask(() => {
         el.scrollTop = el.scrollHeight;
       });
     }
+  });
+
+  // 搜索命中跳转：目标消息渲染后滚动到居中，短暂高亮由状态层定时淡出。
+  $effect(() => {
+    const id = connectIm.highlightMessageId;
+    if (id === null) return;
+    if (!connectIm.messages.some((message) => message.messageId === id)) return;
+    const el = listEl;
+    if (el === null) return;
+    queueMicrotask(() => {
+      el.querySelector(`[data-message-id="${CSS.escape(id)}"]`)?.scrollIntoView({
+        block: 'center',
+      });
+    });
   });
 
   // 切换会话时取消进行中的录音、关闭弹层 / 群管理面板与表情面板，避免把操作带到别的会话。

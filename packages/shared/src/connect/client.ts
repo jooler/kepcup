@@ -616,6 +616,18 @@ export class ConnectClient {
     });
   }
 
+  /** 搜索本人可见真人消息内容（`q` trim 后 1–100 字符；键集游标分页；超限 429）。 */
+  searchImMessages(
+    query: { q: string; limit?: number; cursor?: string },
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'ImMessageSearchResponse'>> {
+    return this.request('GET', `${CONNECT_API_PREFIX}/im/messages/search`, {
+      auth: 'bearer',
+      query,
+      signal,
+    });
+  }
+
   /** 查看用户公开名片（精确 userId）。 */
   getImUserProfile(userId: string, signal?: AbortSignal): Promise<ConnectSchema<'ImUserSummary'>> {
     return this.request('GET', `${CONNECT_API_PREFIX}/im/users/${encodeSegment(userId)}`, {

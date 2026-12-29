@@ -342,6 +342,12 @@ const api = {
         cursor?: string;
       }): Promise<{ items: unknown[]; nextCursor: string | null }> =>
         ipcRenderer.invoke('platform:chat:searchImUsers', input),
+      searchImMessages: (input: {
+        q: string;
+        limit?: number;
+        cursor?: string;
+      }): Promise<{ items: unknown[]; nextCursor: string | null }> =>
+        ipcRenderer.invoke('platform:chat:searchImMessages', input),
       getImUserProfile: (input: { userId: string }): Promise<{ user: unknown }> =>
         ipcRenderer.invoke('platform:chat:getImUserProfile', input),
       listImContacts: (): Promise<{ items: unknown[]; pendingRequestCount: number }> =>
@@ -411,6 +417,12 @@ const api = {
         afterSeq?: number;
       }): Promise<{ items: unknown[]; hasMore: boolean }> =>
         ipcRenderer.invoke('platform:chat:getMessages', input),
+      getMessagesAround: (input: {
+        conversationId: string;
+        seq: number;
+        limit?: number;
+      }): Promise<{ items: unknown[]; hasMore: boolean }> =>
+        ipcRenderer.invoke('platform:chat:getMessagesAround', input),
       sendText: (input: {
         conversationId: string;
         text: string;

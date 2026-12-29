@@ -443,6 +443,39 @@ describe('ConnectClient', () => {
     expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer user-token');
   });
 
+  it('searches IM message content via GET /im/messages/search with encoded query and bearer auth', async () => {
+    const payload = {
+      items: [
+        {
+          conversationId: '00000000-0000-0000-0000-000000000010',
+          conversationType: 'group',
+          conversationTitle: '测试群',
+          messageId: '00000000-0000-0000-0000-000000000099',
+          seq: 42,
+          snippet: '…你好，世界…',
+          senderUserId: '00000000-0000-0000-0000-000000000002',
+          senderDisplayName: '张三',
+          createdAt: '2026-12-29T00:00:00.000Z',
+        },
+      ],
+      nextCursor: 'next/1',
+    };
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(payload));
+    const client = createConnectClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: () => 'user-token',
+    });
+    const res = await client.searchImMessages({ q: '+86 你好', limit: 10, cursor: 'cur/1' });
+    expect(res).toEqual(payload);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe(
+      'https://api.example.test/api/v1/im/messages/search?q=%2B86+%E4%BD%A0%E5%A5%BD&limit=10&cursor=cur%2F1',
+    );
+    expect(init?.method).toBe('GET');
+    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer user-token');
+  });
+
   it('gets an IM user profile with encoded path segment and bearer auth', async () => {
     const card = {
       userId: '00000000-0000-0000-0000-000000000003',

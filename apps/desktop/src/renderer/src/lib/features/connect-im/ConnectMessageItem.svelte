@@ -71,6 +71,10 @@
   });
 
   let recalling = $state(false);
+  /** 搜索命中跳转后的短暂高亮（亮暗主题共用主题 token）。 */
+  const highlighted = $derived(
+    message.messageId !== null && connectIm.highlightMessageId === message.messageId,
+  );
 
   async function retry(): Promise<void> {
     try {
@@ -110,12 +114,17 @@
   </div>
 {:else}
   <div
-    class="flex w-full gap-2 py-0.5 {own ? 'flex-row-reverse' : 'flex-row'}"
+    class={[
+      'flex w-full gap-2 rounded-md py-0.5',
+      own ? 'flex-row-reverse' : 'flex-row',
+      highlighted ? 'bg-accent/60 ring-1 ring-accent transition-colors' : '',
+    ]}
     data-testid="connect-im-message"
     data-own={own ? 'true' : 'false'}
     data-type={message.messageType}
     data-status={message.status}
     data-message-id={message.messageId ?? ''}
+    data-highlighted={highlighted ? 'true' : 'false'}
   >
     {#if showSender && !own}
       <span

@@ -271,6 +271,11 @@ declare global {
             limit?: number;
             cursor?: string;
           }): Promise<{ items: unknown[]; nextCursor: string | null }>;
+          searchImMessages?(input: {
+            q: string;
+            limit?: number;
+            cursor?: string;
+          }): Promise<{ items: unknown[]; nextCursor: string | null }>;
           getImUserProfile(input: { userId: string }): Promise<{ user: unknown }>;
           listImContacts?(): Promise<{ items: unknown[]; pendingRequestCount?: number }>;
           updateImContactMeta?(input: {
@@ -324,6 +329,11 @@ declare global {
             limit?: number;
             beforeSeq?: number;
             afterSeq?: number;
+          }): Promise<{ items: unknown[]; hasMore: boolean }>;
+          getMessagesAround?(input: {
+            conversationId: string;
+            seq: number;
+            limit?: number;
           }): Promise<{ items: unknown[]; hasMore: boolean }>;
           sendText(input: {
             conversationId: string;

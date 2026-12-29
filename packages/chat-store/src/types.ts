@@ -162,6 +162,30 @@ export interface ImUserSearchResult {
   nextCursor: string | null;
 }
 
+/** 真人消息内容搜索命中的会话类型（OpenAPI `ImConversationType`）。 */
+export type ImMessageSearchConversationType = 'direct' | 'group' | 'official' | 'self';
+
+/** 真人消息内容搜索命中（OpenAPI `ImMessageSearchHit`）。 */
+export interface ImMessageSearchHit {
+  conversationId: string;
+  conversationType: ImMessageSearchConversationType;
+  /** 会话显示名（与桌面端会话标题口径一致；无可用名称时为空串）。 */
+  conversationTitle: string;
+  messageId: string;
+  seq: number;
+  /** 命中上下文片段（≤200 字，含省略号）。 */
+  snippet: string;
+  senderUserId: string | null;
+  senderDisplayName: string | null;
+  createdAt: string;
+}
+
+/** 真人消息内容搜索结果（OpenAPI `ImMessageSearchResponse`）。 */
+export interface ImMessageSearchResult {
+  items: ImMessageSearchHit[];
+  nextCursor: string | null;
+}
+
 /** 更新本地成员快照中当前账号自己的显示名 / 头像（`updateSelfProfile`）。 */
 export interface UpdateSelfProfileInput {
   displayName?: string;
@@ -311,6 +335,10 @@ export interface ChatApi {
     signal?: AbortSignal,
   ): Promise<ImUserSearchResult>;
   getImUserProfile?(userId: string, signal?: AbortSignal): Promise<ImUserSummary>;
+  searchImMessages?(
+    query: { q: string; limit?: number; cursor?: string },
+    signal?: AbortSignal,
+  ): Promise<ImMessageSearchResult>;
   listImContacts?(signal?: AbortSignal): Promise<ImContactListResult>;
   updateImContactMeta?(
     userId: string,

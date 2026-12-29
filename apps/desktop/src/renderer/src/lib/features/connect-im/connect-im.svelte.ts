@@ -4,6 +4,7 @@ import type {
   AttachmentVariant,
   ConversationRecord,
   ImGroupMemberRole,
+  ImMessageSearchResult,
   ImUserSearchResult,
   MemberRecord,
   MessageRecord,
@@ -58,6 +59,10 @@ const POLL_INTERVAL_MS = 30_000;
 const OUTBOX_RETRY_INTERVAL_MS = 2_000;
 const ATTACHMENT_PROGRESS_INTERVAL_MS = 250;
 const MESSAGE_PAGE_LIMIT = 60;
+/** 跳转定位时按 seq 前后各拉取的消息条数（窗口共 2×limit+1 条）。 */
+const MESSAGE_AROUND_LIMIT = 30;
+/** 搜索命中跳转后的短暂高亮时长（ms）。 */
+const HIGHLIGHT_DURATION_MS = 4_000;
 /** 会话详情补拉时扫描的最近消息窗口：系统消息之后可能紧跟普通消息，不能只看最后一条。 */
 const SYSTEM_PREVIEW_WINDOW = 20;
 /** 水位之后的增量扫描：每页条数（getMessages 上限 200）与单次 loadLocal 最多扫描页数。 */
@@ -140,6 +145,10 @@ export class ConnectImState {
   groupManagementAvailable = $state(false);
   /** 自我会话（Saved Messages）：旧 preload 缺方法时隐藏 / 提示重启。 */
   selfConversationAvailable = $state(false);
+  /** 真人消息内容搜索（服务端 searchImMessages）：旧 preload 缺方法时隐藏消息命中。 */
+  searchMessagesAvailable = $state(false);
+  /** 跳转定位命中的消息：短暂高亮的 messageId（几秒后淡出）。 */
+  highlightMessageId = $state<string | null>(null);
 
   attachmentBusy = $state<Record<string, 'downloading' | 'reading' | null>>({});
   attachmentPreviews = $state<Record<string, string>>({});
@@ -180,6 +189,7 @@ export class ConnectImState {
   #lastScannedSeq = new SvelteMap<string, number>();
   /** 消息加载序号：只允许最新一次 loadCurrentMessages 写回结果（避免旧响应 / 刷新详情覆盖在途更早页加载）。 */
   #messagesLoadSeq = 0;
+  #highlightTimer: ReturnType<typeof setTimeout> | null = null;
   #imageRequested = new SvelteSet<string>();
   #variantRequested = new SvelteSet<string>();
   #progressTimers = new SvelteMap<string, ReturnType<typeof setInterval>>();
@@ -282,6 +292,7 @@ export class ConnectImState {
 
   #applyCapabilities(chat: PlatformChatApi | null): void {
     this.searchUsersAvailable = typeof chat?.searchImUsers === 'function';
+    this.searchMessagesAvailable = typeof chat?.searchImMessages === 'function';
     this.selfConversationAvailable = typeof chat?.getOrCreateSelfConversation === 'function';
     this.groupManagementAvailable =
       chat !== null &&
@@ -309,6 +320,25 @@ export class ConnectImState {
 
   #isActive(generation: number): boolean {
     return generation === this.#generation && !this.#disposed;
+  }
+
+  /** 清除跳转高亮并取消淡出定时器。 */
+  #clearHighlight(): void {
+    if (this.#highlightTimer !== null) {
+      clearTimeout(this.#highlightTimer);
+      this.#highlightTimer = null;
+    }
+    if (this.highlightMessageId !== null) this.highlightMessageId = null;
+  }
+
+  /** 短暂高亮目标消息（约 4s 后自动淡出，与数字员工对话的高亮时长一致）。 */
+  #setHighlight(messageId: string): void {
+    if (this.#highlightTimer !== null) clearTimeout(this.#highlightTimer);
+    this.highlightMessageId = messageId;
+    this.#highlightTimer = setTimeout(() => {
+      this.#highlightTimer = null;
+      if (this.highlightMessageId === messageId) this.highlightMessageId = null;
+    }, HIGHLIGHT_DURATION_MS);
   }
 
   async init(): Promise<void> {
@@ -447,6 +477,7 @@ export class ConnectImState {
     this.messages = [];
     this.messagesHasMore = false;
     this.loadingMessages = false;
+    this.#clearHighlight();
     this.#messagesLoadSeq += 1;
     this.syncing = false;
     this.lastSyncError = null;
@@ -790,6 +821,7 @@ export class ConnectImState {
   async loadCurrentMessages(limit?: number): Promise<void> {
     const chat = this.#chat;
     const conversationId = this.selectedConversationId;
+    this.#clearHighlight();
     if (chat === null || conversationId === null) {
       this.#messagesLoadSeq += 1;
       this.messages = [];
@@ -832,6 +864,7 @@ export class ConnectImState {
   }
 
   async selectConversation(conversationId: string): Promise<void> {
+    this.#clearHighlight();
     if (this.selectedConversationId !== conversationId) {
       this.selectedConversationId = conversationId;
       this.#messagesLoadSeq += 1;
@@ -1270,6 +1303,112 @@ export class ConnectImState {
       });
     } catch (error) {
       throw new Error(this.#errorText(error), { cause: error });
+    }
+  }
+
+  /**
+   * 搜索本人可见真人消息内容（服务端 `searchImMessages`）：`q` trim 后 1–100 码点，
+   * 返回命中片段与会话信息；超限 / 限流等错误按 `#errorText` 抛出（不静默吞掉）。
+   */
+  async searchMessages(
+    query: string,
+    options: { limit?: number; cursor?: string } = {},
+  ): Promise<ImMessageSearchResult> {
+    const chat = this.#chat;
+    if (chat === null) throw new Error(t('connectIm.notConnected'));
+    if (typeof chat.searchImMessages !== 'function') {
+      throw new Error(t('connectIm.featureUnavailableRestart'));
+    }
+    const q = query.trim();
+    if (q === '') return { items: [], nextCursor: null };
+    try {
+      return await chat.searchImMessages({
+        q,
+        limit: options.limit ?? 20,
+        ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
+      });
+    } catch (error) {
+      throw new Error(this.#errorText(error), { cause: error });
+    }
+  }
+
+  /**
+   * 跳转到搜索命中的指定消息：确保会话在本地（不在就拉详情写回）、加载包含 `seq`
+   * 的消息窗口（`getMessagesAround`，带 joinedSeq 下界）、短暂高亮 `messageId` 并标记已读。
+   * 返回 `'not-found'`（目标已撤回 / 删除 / 不可见 / 在入群前）或 `'stale'`（已被切换会话 / 新跳转取代）。
+   */
+  async jumpToMessage(
+    conversationId: string,
+    messageId: string,
+    seq: number,
+  ): Promise<'ok' | 'not-found' | 'stale'> {
+    const chat = this.#chat;
+    if (chat === null) throw new Error(t('connectIm.notConnected'));
+    if (typeof chat.getMessagesAround !== 'function') {
+      throw new Error(t('connectIm.featureUnavailableRestart'));
+    }
+    const generation = this.#generation;
+    // 会话可能不在本地（如其它终端刚创建的新群）：先拉详情写回本地，再继续定位。
+    if (!this.conversations.some((item) => item.conversationId === conversationId)) {
+      try {
+        await chat.refreshConversation({ conversationId });
+      } catch {
+        return 'not-found';
+      }
+      if (!this.#isActive(generation)) return 'stale';
+      await this.loadLocal();
+      if (!this.#isActive(generation)) return 'stale';
+      if (!this.conversations.some((item) => item.conversationId === conversationId)) {
+        return 'not-found';
+      }
+    }
+    const loadSeq = ++this.#messagesLoadSeq;
+    if (this.selectedConversationId !== conversationId) {
+      this.selectedConversationId = conversationId;
+      this.messages = [];
+      this.messagesHasMore = false;
+      this.loadingMessages = false;
+    }
+    this.#clearHighlight();
+    this.loadingMessages = true;
+    try {
+      const page = await chat.getMessagesAround({
+        conversationId,
+        seq,
+        limit: MESSAGE_AROUND_LIMIT,
+      });
+      if (!this.#isActive(generation)) return 'stale';
+      if (this.selectedConversationId !== conversationId || loadSeq !== this.#messagesLoadSeq) {
+        return 'stale';
+      }
+      const joinedSeq = selfJoinedSeq(
+        this.membersByConversation[conversationId] ?? [],
+        this.selfUserId,
+      );
+      const visible = visibleMessagesForMember(page.items, joinedSeq);
+      this.messages = visible;
+      this.messagesHasMore =
+        joinedSeq === null
+          ? page.hasMore
+          : page.hasMore && hasVisibleOlderMessages(visible, joinedSeq);
+      for (const message of visible) {
+        if (message.attachment) this.#rememberAttachment(message.attachment);
+      }
+      const target = visible.find((message) => message.messageId === messageId);
+      if (target === undefined) return 'not-found';
+      this.#setHighlight(messageId);
+      void this.markSelectedRead();
+      return 'ok';
+    } catch (error) {
+      if (!this.#isActive(generation)) return 'stale';
+      if (this.selectedConversationId !== conversationId || loadSeq !== this.#messagesLoadSeq) {
+        return 'stale';
+      }
+      throw new Error(this.#errorText(error), { cause: error });
+    } finally {
+      if (this.#isActive(generation) && loadSeq === this.#messagesLoadSeq) {
+        this.loadingMessages = false;
+      }
     }
   }
 

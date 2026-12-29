@@ -4175,6 +4175,12 @@ export const enUS = {
   'search.connectMemberKind': 'Connect member',
   'search.connectSelfKind': 'Me (message yourself)',
   'search.connectGroupKind': 'Group chat',
+  'search.connectTypeOfficial': 'Official account',
+  'search.connectTypeSelf': 'Saved messages',
+  'search.connectMessageTooLong': 'Search query is too long (up to 100 characters)',
+  'search.connectMessageFailed': 'Could not search Connect messages — try again later',
+  'search.connectMessageJumpFailed':
+    'Could not locate that message — it may have been recalled or deleted',
   'search.quickSettings': 'Frequent settings',
   'search.settingsEntry': 'Settings',
   'search.noResults': 'No matching results',

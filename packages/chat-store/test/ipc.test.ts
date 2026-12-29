@@ -1048,6 +1048,166 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
     }
   });
 
+  it('searches IM messages and loads a message window around seq via IPC', async () => {
+    const { host, api, invoke, setCurrentAccount, cleanup } = setupHost();
+    try {
+      setCurrentAccount('u-msg');
+      await invoke('platform:chat:open', { accountId: 'u-msg' });
+
+      api.searchImMessagesImpl = async (query) => ({
+        items: [
+          {
+            conversationId: 'conv-msg',
+            conversationType: 'group',
+            conversationTitle: `标题:${query.q}`,
+            messageId: 'm-9',
+            seq: 9,
+            snippet: '…命中片段…',
+            senderUserId: 'u-1',
+            senderDisplayName: '张三',
+            createdAt: '2026-12-29T00:00:00.000Z',
+          },
+        ],
+        nextCursor: 'cur-2',
+      });
+      const search = await invoke('platform:chat:searchImMessages', {
+        q: ' 你好 ',
+        limit: 10,
+        cursor: 'c1',
+      });
+      expect(search).toEqual({
+        items: [
+          {
+            conversationId: 'conv-msg',
+            conversationType: 'group',
+            conversationTitle: '标题:你好',
+            messageId: 'm-9',
+            seq: 9,
+            snippet: '…命中片段…',
+            senderUserId: 'u-1',
+            senderDisplayName: '张三',
+            createdAt: '2026-12-29T00:00:00.000Z',
+          },
+        ],
+        nextCursor: 'cur-2',
+      });
+      expect(api.calls.searchImMessages).toEqual([{ q: '你好', limit: 10, cursor: 'c1' }]);
+      await expectIpcCode(
+        () => invoke('platform:chat:searchImMessages', { q: '' }),
+        'CHAT_INVALID_INPUT',
+      );
+      await expectIpcCode(
+        () => invoke('platform:chat:searchImMessages', { q: '   ' }),
+        'CHAT_INVALID_INPUT',
+      );
+      await expectIpcCode(
+        () => invoke('platform:chat:searchImMessages', { q: 'a'.repeat(101) }),
+        'CHAT_INVALID_INPUT',
+      );
+      await expectIpcCode(
+        () => invoke('platform:chat:searchImMessages', { q: '你好', limit: 0 }),
+        'CHAT_INVALID_INPUT',
+      );
+      await expectIpcCode(
+        () => invoke('platform:chat:searchImMessages', { q: '你好', limit: 51 }),
+        'CHAT_INVALID_INPUT',
+      );
+      // 100 个 emoji 按码点是 100，合法；101 个超限。
+      api.searchImMessagesImpl = async () => ({ items: [], nextCursor: null });
+      expect(await invoke('platform:chat:searchImMessages', { q: '😀'.repeat(100) })).toEqual({
+        items: [],
+        nextCursor: null,
+      });
+      await expectIpcCode(
+        () => invoke('platform:chat:searchImMessages', { q: '😀'.repeat(101) }),
+        'CHAT_INVALID_INPUT',
+      );
+      // 旧 API（没有 searchImMessages）明确报 CHAT_NO_API。
+      const originalSearch = api.searchImMessages;
+      (api as unknown as { searchImMessages?: unknown }).searchImMessages = undefined;
+      await expectIpcCode(
+        () => invoke('platform:chat:searchImMessages', { q: '你好' }),
+        'CHAT_NO_API',
+      );
+      api.searchImMessages = originalSearch;
+
+      // 消息窗口：会话 + 1..12 条消息入库（本人 joinedSeq=2）后按 seq 定位窗口。
+      api.conversations = [
+        serverConversation('conv-msg', {
+          type: 'group',
+          title: '群',
+          lastSeq: 12,
+          members: [
+            {
+              userId: 'u-msg',
+              displayName: '我',
+              avatarUrl: null,
+              role: 'owner',
+              lastReadSeq: 0,
+              joinedAt: FIXED_ISO,
+              joinedSeq: 2,
+            },
+            {
+              userId: 'u-other',
+              displayName: '对方',
+              avatarUrl: null,
+              role: 'member',
+              lastReadSeq: 0,
+              joinedAt: FIXED_ISO,
+              joinedSeq: 0,
+            },
+          ],
+        }),
+      ];
+      api.messagesByConversation.set(
+        'conv-msg',
+        Array.from({ length: 12 }, (_, index) =>
+          serverMessage('conv-msg', index + 1, { id: `m-${index + 1}` }),
+        ),
+      );
+      await invoke('platform:chat:sync');
+      api.calls.listMessages.length = 0;
+
+      const around = (await invoke('platform:chat:getMessagesAround', {
+        conversationId: 'conv-msg',
+        seq: 7,
+        limit: 2,
+      })) as { items: Array<{ seq: number }>; hasMore: boolean };
+      expect(around.items.map((item) => item.seq)).toEqual([5, 6, 7, 8, 9]);
+      expect(around.hasMore).toBe(true);
+      expect(api.calls.listMessages).toEqual([
+        { conversationId: 'conv-msg', query: { beforeSeq: 8, limit: 2 } },
+        { conversationId: 'conv-msg', query: { afterSeq: 7, limit: 2 } },
+      ]);
+      // 入群前目标（seq <= joinedSeq=2）不请求服务端、返回空窗口。
+      api.calls.listMessages.length = 0;
+      expect(
+        await invoke('platform:chat:getMessagesAround', {
+          conversationId: 'conv-msg',
+          seq: 2,
+          limit: 2,
+        }),
+      ).toEqual({ items: [], hasMore: false });
+      expect(api.calls.listMessages).toEqual([]);
+      await expectIpcCode(
+        () => invoke('platform:chat:getMessagesAround', { conversationId: 'conv-msg', seq: 0 }),
+        'CHAT_INVALID_INPUT',
+      );
+      await expectIpcCode(
+        () =>
+          invoke('platform:chat:getMessagesAround', {
+            conversationId: 'conv-msg',
+            seq: 5,
+            limit: 51,
+          }),
+        'CHAT_INVALID_INPUT',
+      );
+    } finally {
+      await host.close();
+      cleanup();
+    }
+  });
+
   it('resolveAttachmentMedia 不注册为 IPC 通道，账号不一致时 fail-closed', async () => {
     const { host, invoke, setCurrentAccount, cleanup } = setupHost();
     try {

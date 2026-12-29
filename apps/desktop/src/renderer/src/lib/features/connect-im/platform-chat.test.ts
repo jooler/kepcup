@@ -69,6 +69,8 @@ describe('platform.chat 访问口', () => {
 
       const optional = [
         'searchImUsers',
+        'searchImMessages',
+        'getMessagesAround',
         'getImUserProfile',
         'updateSelfProfile',
         'pruneMessages',
@@ -90,6 +92,8 @@ describe('platform.chat 访问口', () => {
       expect(full?.pruneMessages).toBeTypeOf('function');
       expect(full?.listImFriendRequests).toBeTypeOf('function');
       expect(full?.acceptImFriendRequest).toBeTypeOf('function');
+      expect(full?.searchImMessages).toBeTypeOf('function');
+      expect(full?.getMessagesAround).toBeTypeOf('function');
 
       delete chat.readAttachment;
       expect(getPlatformChatApi()).toBeNull();

@@ -117,6 +117,36 @@ const mocks = vi.hoisted(() => {
         nextCursor: string | null;
       }> => ({ items: [], nextCursor: null }),
     ),
+    searchImMessages: vi.fn(
+      async (_input: {
+        q: string;
+        limit?: number;
+        cursor?: string;
+      }): Promise<{
+        items: Array<{
+          conversationId: string;
+          conversationType: 'direct' | 'group' | 'official' | 'self';
+          conversationTitle: string;
+          messageId: string;
+          seq: number;
+          snippet: string;
+          senderUserId: string | null;
+          senderDisplayName: string | null;
+          createdAt: string;
+        }>;
+        nextCursor: string | null;
+      }> => ({ items: [], nextCursor: null }),
+    ),
+    getMessagesAround: vi.fn(
+      async (_input: {
+        conversationId: string;
+        seq: number;
+        limit?: number;
+      }): Promise<{ items: MessageRecord[]; hasMore: boolean }> => ({
+        items: [],
+        hasMore: false,
+      }),
+    ),
     getOrCreateSelfConversation: vi.fn(async (): Promise<{ conversation: ConversationRecord }> => ({
       conversation: selfConversation(),
     })),
@@ -832,6 +862,8 @@ describe('ConnectImState 可选能力探测（P3-8）', () => {
     const state = new ConnectImState();
     const original = {
       searchImUsers: mocks.chat.searchImUsers,
+      searchImMessages: mocks.chat.searchImMessages,
+      getMessagesAround: mocks.chat.getMessagesAround,
       updateConversation: mocks.chat.updateConversation,
       addConversationMembers: mocks.chat.addConversationMembers,
       removeConversationMember: mocks.chat.removeConversationMember,
@@ -845,9 +877,16 @@ describe('ConnectImState 可选能力探测（P3-8）', () => {
       await state.init();
       expect(state.status).toBe('ready');
       expect(state.searchUsersAvailable).toBe(false);
+      expect(state.searchMessagesAvailable).toBe(false);
       expect(state.groupManagementAvailable).toBe(false);
       expect(state.selfConversationAvailable).toBe(false);
       await expect(state.searchUsers('张三')).rejects.toThrow(
+        '当前应用版本不支持该操作，请完全退出并重新打开应用后重试',
+      );
+      await expect(state.searchMessages('你好')).rejects.toThrow(
+        '当前应用版本不支持该操作，请完全退出并重新打开应用后重试',
+      );
+      await expect(state.jumpToMessage('conv-g', 'm-1', 1)).rejects.toThrow(
         '当前应用版本不支持该操作，请完全退出并重新打开应用后重试',
       );
       await expect(state.updateGroupInfo('conv-g', { title: '群名' })).rejects.toThrow(
@@ -858,6 +897,149 @@ describe('ConnectImState 可选能力探测（P3-8）', () => {
       );
     } finally {
       Object.assign(chat, original);
+      await cleanupState(state);
+    }
+  });
+});
+
+describe('ConnectImState 真人消息搜索与跳转定位', () => {
+  const searchHit = {
+    conversationId: 'conv-1',
+    conversationType: 'group' as const,
+    conversationTitle: '测试群',
+    messageId: 'm-2',
+    seq: 2,
+    snippet: '…你好…',
+    senderUserId: 'u2',
+    senderDisplayName: '乙',
+    createdAt: '2026-12-29T00:00:00.000Z',
+  };
+
+  it('searchMessages 空查询不请求；trim 后调用 IPC；限流错误映射为可读文案', async () => {
+    const state = await readyState();
+    try {
+      expect(state.searchMessagesAvailable).toBe(true);
+      expect(await state.searchMessages('   ')).toEqual({ items: [], nextCursor: null });
+      expect(mocks.chat.searchImMessages).not.toHaveBeenCalled();
+      mocks.chat.searchImMessages.mockResolvedValueOnce({
+        items: [searchHit],
+        nextCursor: 'c2',
+      });
+      expect(await state.searchMessages(' 你好 ', { limit: 5, cursor: 'c1' })).toEqual({
+        items: [searchHit],
+        nextCursor: 'c2',
+      });
+      expect(mocks.chat.searchImMessages).toHaveBeenCalledWith({
+        q: '你好',
+        limit: 5,
+        cursor: 'c1',
+      });
+      mocks.chat.searchImMessages.mockRejectedValueOnce({
+        code: 'IM_RATE_LIMITED',
+        message: 'slow',
+      });
+      await expect(state.searchMessages('你好')).rejects.toThrow('操作过于频繁，请稍后再试');
+    } finally {
+      await cleanupState(state);
+    }
+  });
+
+  it('jumpToMessage 加载包含 seq 的窗口、选中会话并短暂高亮；目标不存在返回 not-found', async () => {
+    const state = await readyState();
+    try {
+      const conversation = selfConversation({
+        conversationId: 'conv-1',
+        type: 'group',
+        title: '测试群',
+        lastSeq: 5,
+        lastReadSeq: 5,
+      });
+      state.conversations = [conversation];
+      const messages = [
+        { ...textPreview('l-1'), conversationId: 'conv-1', messageId: 'm-1', seq: 1, body: '一' },
+        { ...textPreview('l-2'), conversationId: 'conv-1', messageId: 'm-2', seq: 2, body: '二' },
+        { ...textPreview('l-3'), conversationId: 'conv-1', messageId: 'm-3', seq: 3, body: '三' },
+      ];
+      vi.useFakeTimers();
+      try {
+        mocks.chat.getMessagesAround.mockResolvedValueOnce({ items: messages, hasMore: true });
+        await expect(state.jumpToMessage('conv-1', 'm-2', 2)).resolves.toBe('ok');
+        expect(mocks.chat.getMessagesAround).toHaveBeenCalledWith({
+          conversationId: 'conv-1',
+          seq: 2,
+          limit: 30,
+        });
+        expect(state.selectedConversationId).toBe('conv-1');
+        expect(state.messages.map((message) => message.messageId)).toEqual(['m-1', 'm-2', 'm-3']);
+        expect(state.highlightMessageId).toBe('m-2');
+        expect(state.messagesHasMore).toBe(true);
+
+        // 高亮 4s 后自动淡出。
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(state.highlightMessageId).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+
+      // 目标不在窗口内（已撤回 / 删除 / 入群前）：not-found 且不高亮。
+      mocks.chat.getMessagesAround.mockResolvedValueOnce({
+        items: messages.filter((message) => message.messageId !== 'm-2'),
+        hasMore: false,
+      });
+      await expect(state.jumpToMessage('conv-1', 'm-2', 2)).resolves.toBe('not-found');
+      expect(state.highlightMessageId).toBeNull();
+    } finally {
+      await cleanupState(state);
+    }
+  });
+
+  it('jumpToMessage 会话不在本地时先拉详情并重整列表；被更新的跳转取代返回 stale', async () => {
+    const state = await readyState();
+    try {
+      const conversation = selfConversation({
+        conversationId: 'conv-new',
+        type: 'group',
+        title: '新群',
+        lastSeq: 4,
+        lastReadSeq: 4,
+      });
+      state.conversations = [];
+      mocks.chat.refreshConversation.mockResolvedValueOnce({ conversation, members: [] });
+      mocks.chat.getConversations.mockResolvedValueOnce({ conversations: [conversation] });
+      const message = {
+        ...textPreview('l-4'),
+        conversationId: 'conv-new',
+        messageId: 'm-4',
+        seq: 4,
+      };
+      mocks.chat.getMessagesAround.mockResolvedValueOnce({ items: [message], hasMore: false });
+      await expect(state.jumpToMessage('conv-new', 'm-4', 4)).resolves.toBe('ok');
+      expect(mocks.chat.refreshConversation).toHaveBeenCalledWith({ conversationId: 'conv-new' });
+      expect(state.conversations.map((item) => item.conversationId)).toContain('conv-new');
+      expect(state.selectedConversationId).toBe('conv-new');
+
+      // 并发跳转：先发的请求晚回来返回 stale，不覆盖新窗口。
+      let resolveFirst!: (value: { items: MessageRecord[]; hasMore: boolean }) => void;
+      mocks.chat.getMessagesAround
+        .mockImplementationOnce(
+          () =>
+            new Promise<{ items: MessageRecord[]; hasMore: boolean }>((resolve) => {
+              resolveFirst = resolve;
+            }),
+        )
+        .mockResolvedValueOnce({
+          items: [{ ...message, localId: 'l-4b' }],
+          hasMore: false,
+        });
+      const first = state.jumpToMessage('conv-new', 'm-2', 2);
+      await tick();
+      await expect(state.jumpToMessage('conv-new', 'm-4', 4)).resolves.toBe('ok');
+      resolveFirst({ items: [message], hasMore: false });
+      await expect(first).resolves.toBe('stale');
+      expect(state.messages.map((item) => item.messageId)).toEqual(['m-4']);
+    } finally {
+      mocks.chat.refreshConversation.mockResolvedValue({ conversation: null, members: [] });
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
       await cleanupState(state);
     }
   });

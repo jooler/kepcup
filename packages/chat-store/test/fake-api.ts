@@ -12,6 +12,7 @@ import type {
   ImFriendRequestListResult,
   ImGroupMemberRole,
   ImMessageListResult,
+  ImMessageSearchResult,
   ImSyncResult,
   ImUserSearchResult,
   ImUserSummary,
@@ -71,6 +72,11 @@ export class FakeChatApi implements ChatApi {
     cursor?: string;
   }) => MaybePromise<ImUserSearchResult>;
   getImUserProfileImpl?: (userId: string) => MaybePromise<ImUserSummary>;
+  searchImMessagesImpl?: (query: {
+    q: string;
+    limit?: number;
+    cursor?: string;
+  }) => MaybePromise<ImMessageSearchResult>;
   listImContactsImpl?: () => MaybePromise<ImContactListResult>;
   updateImContactMetaImpl?: (
     userId: string,
@@ -118,6 +124,7 @@ export class FakeChatApi implements ChatApi {
     report: [] as Array<{ messageId: string; category: string; description?: string }>,
     searchImUsers: [] as Array<{ q: string; limit?: number; cursor?: string }>,
     getImUserProfile: [] as string[],
+    searchImMessages: [] as Array<{ q: string; limit?: number; cursor?: string }>,
     listImContacts: 0,
     updateImContactMeta: [] as Array<{ userId: string; body: UpdateImContactMetaInput }>,
     clearImContactMeta: [] as string[],
@@ -299,6 +306,15 @@ export class FakeChatApi implements ChatApi {
     this.calls.getImUserProfile.push(userId);
     if (this.getImUserProfileImpl !== undefined) return this.getImUserProfileImpl(userId);
     throw new Error(`user ${userId} not found`);
+  }
+
+  async searchImMessages(
+    query: { q: string; limit?: number; cursor?: string },
+    _signal?: AbortSignal,
+  ): Promise<ImMessageSearchResult> {
+    this.calls.searchImMessages.push(query);
+    if (this.searchImMessagesImpl !== undefined) return this.searchImMessagesImpl(query);
+    return { items: [], nextCursor: null };
   }
 
   async listImContacts(_signal?: AbortSignal): Promise<ImContactListResult> {

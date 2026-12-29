@@ -1,14 +1,27 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import type { ConversationRecord, ImUserSummary, MemberRecord } from '@kepcup/chat-store';
+import type {
+  ConversationRecord,
+  ImMessageSearchHit,
+  ImMessageSearchResult,
+  ImUserSummary,
+  MemberRecord,
+} from '@kepcup/chat-store';
 import {
   CONNECT_MEMBER_CAP,
+  CONNECT_MESSAGE_SEARCH_DEBOUNCE_MS,
+  CONNECT_MESSAGE_SEARCH_MAX_LENGTH,
   CONNECT_USER_SEARCH_DEBOUNCE_MS,
   CONNECT_USER_SEARCH_MAX_LENGTH,
+  ConnectMessageSearchController,
   ConnectUserSearchController,
   buildDirectConversationMap,
+  classifyConnectMessageSearchError,
+  connectErrorCode,
+  connectMessageHitTitle,
   connectSearchQueryLength,
   matchConnectLocals,
   mergeConnectUserHits,
+  type ConnectMessageSearchResultState,
 } from './connect-search';
 
 function convo(
@@ -299,5 +312,173 @@ describe('ConnectUserSearchController：远程用户搜索防抖与代次丢弃'
     await vi.advanceTimersByTimeAsync(CONNECT_USER_SEARCH_DEBOUNCE_MS);
     expect(search).toHaveBeenCalledWith(emojis);
     controller.dispose();
+  });
+});
+
+function hit(overrides: Partial<ImMessageSearchHit> = {}): ImMessageSearchHit {
+  return {
+    conversationId: 'conv-1',
+    conversationType: 'direct',
+    conversationTitle: '张三',
+    messageId: 'm-1',
+    seq: 7,
+    snippet: '…你好…',
+    senderUserId: 'u-peer',
+    senderDisplayName: '张三',
+    createdAt: '2026-12-29T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+describe('ConnectMessageSearchController：服务端真人消息搜索', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test('空查询立即清空不发请求；1 个码点即可发；trim 后保留 + 前缀', async () => {
+    const search = vi.fn(async (_q: string, _limit: number) => ({
+      items: [hit()],
+      nextCursor: null,
+    }));
+    const results: ConnectMessageSearchResultState[] = [];
+    const pending: boolean[] = [];
+    const controller = new ConnectMessageSearchController({
+      search,
+      onResult: (result) => results.push(result),
+      onPendingChange: (value) => pending.push(value),
+    });
+    controller.update('   ');
+    expect(search).not.toHaveBeenCalled();
+    expect(results.at(-1)).toEqual({ query: '', hits: [], nextCursor: null, error: null });
+    expect(pending).toEqual([]);
+
+    controller.update('好');
+    expect(pending.at(-1)).toBe(true);
+    await vi.advanceTimersByTimeAsync(CONNECT_MESSAGE_SEARCH_DEBOUNCE_MS - 1);
+    expect(search).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(search).toHaveBeenCalledWith('好', 20);
+    expect(results.at(-1)?.hits).toEqual([hit()]);
+    expect(pending.at(-1)).toBe(false);
+
+    // 手机号样式的 `+` 前缀原样保留。
+    controller.update('  +8613800000000  ');
+    await vi.advanceTimersByTimeAsync(CONNECT_MESSAGE_SEARCH_DEBOUNCE_MS);
+    expect(search).toHaveBeenLastCalledWith('+8613800000000', 20);
+    controller.dispose();
+  });
+
+  test('超过 100 个码点直接给 too-long 错误不发请求；100 个 emoji 合法', async () => {
+    expect(CONNECT_MESSAGE_SEARCH_MAX_LENGTH).toBe(100);
+    const search = vi.fn(async () => ({ items: [hit()], nextCursor: null }));
+    const results: ConnectMessageSearchResultState[] = [];
+    const controller = new ConnectMessageSearchController({
+      search,
+      onResult: (result) => results.push(result),
+    });
+    controller.update('a'.repeat(101));
+    await vi.advanceTimersByTimeAsync(CONNECT_MESSAGE_SEARCH_DEBOUNCE_MS);
+    expect(search).not.toHaveBeenCalled();
+    expect(results.at(-1)).toEqual({
+      query: 'a'.repeat(101),
+      hits: [],
+      nextCursor: null,
+      error: 'too-long',
+    });
+
+    const emojis = '😀'.repeat(100);
+    controller.update(emojis);
+    await vi.advanceTimersByTimeAsync(CONNECT_MESSAGE_SEARCH_DEBOUNCE_MS);
+    expect(search).toHaveBeenCalledWith(emojis, 20);
+    controller.dispose();
+  });
+
+  test('慢响应晚到不覆盖新查询；错误按 429 / 能力缺失 / 通用失败归类', async () => {
+    let resolveFirst: (result: ImMessageSearchResult) => void = () => undefined;
+    const search = vi
+      .fn<(query: string, limit: number) => Promise<ImMessageSearchResult>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<ImMessageSearchResult>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(async () => {
+        throw Object.assign(new Error('slow'), { code: 'IM_RATE_LIMITED' });
+      })
+      .mockImplementationOnce(async () => {
+        throw new Error('boom');
+      });
+    const results: ConnectMessageSearchResultState[] = [];
+    const controller = new ConnectMessageSearchController({
+      search,
+      onResult: (result) => results.push(result),
+    });
+    controller.update('旧');
+    await vi.advanceTimersByTimeAsync(CONNECT_MESSAGE_SEARCH_DEBOUNCE_MS);
+    controller.update('新');
+    await vi.advanceTimersByTimeAsync(CONNECT_MESSAGE_SEARCH_DEBOUNCE_MS);
+    expect(results.at(-1)).toEqual({
+      query: '新',
+      hits: [],
+      nextCursor: null,
+      error: 'rate-limited',
+    });
+    resolveFirst({ items: [hit({ messageId: 'm-old' })], nextCursor: 'c9' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(results.at(-1)?.error).toBe('rate-limited');
+
+    controller.update('坏');
+    await vi.advanceTimersByTimeAsync(CONNECT_MESSAGE_SEARCH_DEBOUNCE_MS);
+    expect(results.at(-1)).toEqual({
+      query: '坏',
+      hits: [],
+      nextCursor: null,
+      error: 'failed',
+    });
+    controller.dispose();
+  });
+});
+
+describe('connectErrorCode / classifyConnectMessageSearchError / connectMessageHitTitle', () => {
+  test('从 code、IPC JSON 错误载荷与 cause 链提取错误码并归类', () => {
+    expect(connectErrorCode(Object.assign(new Error('x'), { code: 'IM_RATE_LIMITED' }))).toBe(
+      'IM_RATE_LIMITED',
+    );
+    expect(connectErrorCode(new Error(JSON.stringify({ code: 'CHAT_NO_API', message: 'x' })))).toBe(
+      'CHAT_NO_API',
+    );
+    expect(
+      connectErrorCode(
+        new Error('包装文本', {
+          cause: Object.assign(new Error('inner'), { code: 'IM_DISABLED' }),
+        }),
+      ),
+    ).toBe('IM_DISABLED');
+    expect(connectErrorCode(new Error('plain'))).toBeNull();
+
+    expect(
+      classifyConnectMessageSearchError(Object.assign(new Error('x'), { code: 'IM_RATE_LIMITED' })),
+    ).toBe('rate-limited');
+    expect(
+      classifyConnectMessageSearchError(Object.assign(new Error('x'), { code: 'CHAT_NO_API' })),
+    ).toBe('unavailable');
+    expect(
+      classifyConnectMessageSearchError(Object.assign(new Error('x'), { code: 'IM_DISABLED' })),
+    ).toBe('unavailable');
+    expect(classifyConnectMessageSearchError(new Error('boom'))).toBe('failed');
+  });
+
+  test('命中标题：服务端 title 优先，空串时回退本地标题', () => {
+    expect(connectMessageHitTitle(hit({ conversationTitle: ' 测试群 ' }), '本地标题')).toBe(
+      '测试群',
+    );
+    expect(connectMessageHitTitle(hit({ conversationTitle: '   ' }), ' 本地标题 ')).toBe(
+      '本地标题',
+    );
+    expect(connectMessageHitTitle(hit({ conversationTitle: '' }), null)).toBe('');
   });
 });

@@ -405,4 +405,110 @@ describe('入群历史隔离（joined_seq）本地读取与裁剪', () => {
       cleanup();
     }
   });
+
+  it('写路径对 seq 做运行时类型守卫：非有限数字不参与下界比较、不被静默丢弃', async () => {
+    const { store, cleanup } = await setup();
+    try {
+      store.upsertConversation(
+        serverConversation('conv-n', {
+          type: 'group',
+          title: '群',
+          lastSeq: 5,
+          members: [selfMember(3)],
+        }),
+      );
+      const malformed = {
+        ...serverMessage('conv-n', 4, { id: 'm-null-seq' }),
+        seq: null as unknown as number,
+      };
+      store.applyServerMessage(malformed);
+      // null <= 3 在 JS 里为 true：没有类型守卫时会被当成入群前消息静默丢弃。
+      const stored = store.getMessageByMessageId('m-null-seq');
+      expect(stored).not.toBeNull();
+      expect(stored?.seq).toBeNull();
+      // 合法的入群前消息仍按 joinedSeq 丢弃。
+      store.applyServerMessage(serverMessage('conv-n', 2, { id: 'm-old' }));
+      expect(store.getMessageByMessageId('m-old')).toBeNull();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('upsertConversation 快照 lastMessage 被 joinedSeq 丢弃时不写悬空指针，按可见消息重算', async () => {
+    const { store, cleanup } = await setup();
+    try {
+      const preJoinPreview = serverMessage('conv-pre', 2, {
+        id: 'm-pre',
+        createdAt: '2026-12-29T00:00:02.000Z',
+      });
+      const snapshot = (): ReturnType<typeof serverConversation> =>
+        serverConversation('conv-pre', {
+          type: 'group',
+          title: '群',
+          lastSeq: 5,
+          members: [selfMember(3)],
+          lastMessage: preJoinPreview,
+          lastMessageAt: '2026-12-29T00:00:02.000Z',
+        });
+      // 本地无可见消息：入群前预览被丢弃，指针置空而不是指向未入库的消息。
+      store.upsertConversation(snapshot());
+      expect(store.getConversation('conv-pre')?.lastMessageId).toBeNull();
+      expect(store.getConversation('conv-pre')?.lastMessageAt).toBeNull();
+      expect(store.getMessageByMessageId('m-pre')).toBeNull();
+
+      // 本地已有可见消息：丢弃入群前预览后指针回落到可见消息。
+      store.applyServerMessage(
+        serverMessage('conv-pre', 4, { id: 'm-4', createdAt: '2026-12-29T00:00:04.000Z' }),
+      );
+      store.upsertConversation(snapshot());
+      expect(store.getConversation('conv-pre')?.lastMessageId).toBe('m-4');
+      expect(store.getConversation('conv-pre')?.lastMessageAt).toBe(
+        Date.parse('2026-12-29T00:00:04.000Z'),
+      );
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('loadMessagesAround 按 seq 拉取前后窗口并遵守 joinedSeq 下界', async () => {
+    const { store, cleanup } = await setup();
+    try {
+      const api = new FakeChatApi();
+      api.messagesByConversation.set(
+        'conv-a',
+        Array.from({ length: 10 }, (_, index) =>
+          serverMessage('conv-a', index + 1, { id: `m-${index + 1}` }),
+        ),
+      );
+      store.upsertConversation(
+        serverConversation('conv-a', {
+          type: 'group',
+          title: '群',
+          lastSeq: 10,
+          members: [selfMember(2)],
+        }),
+      );
+      const page = await store.loadMessagesAround(api, 'conv-a', 6, { limit: 2 });
+      expect(page.items.map((m) => m.seq)).toEqual([5, 6, 7, 8]);
+      expect(api.calls.listMessages).toEqual([
+        { conversationId: 'conv-a', query: { beforeSeq: 7, limit: 2 } },
+        { conversationId: 'conv-a', query: { afterSeq: 6, limit: 2 } },
+      ]);
+      // 入群前目标：不请求服务端，直接返回空窗口。
+      api.calls.listMessages.length = 0;
+      expect(await store.loadMessagesAround(api, 'conv-a', 2, { limit: 2 })).toEqual({
+        items: [],
+        hasMore: false,
+      });
+      expect(api.calls.listMessages).toEqual([]);
+      // 跨入群边界的拉取：seq <= joinedSeq 的响应消息不落库。
+      await store.loadMessagesAround(api, 'conv-a', 3, { limit: 4 });
+      expect(store.getMessageByMessageId('m-1')).toBeNull();
+      expect(store.getMessageByMessageId('m-2')).toBeNull();
+      expect(store.getMessageByMessageId('m-3')).not.toBeNull();
+      await expect(store.loadMessagesAround(api, 'conv-a', 0)).rejects.toThrow('seq 必须是正数');
+    } finally {
+      cleanup();
+    }
+  });
 });

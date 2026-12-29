@@ -11,6 +11,7 @@ import type {
   ImContactListResult,
   ImFriendRequest,
   ImFriendRequestListResult,
+  ImMessageSearchResult,
   ImUserSearchResult,
   ImUserSummary,
   ServerConversation,
@@ -224,6 +225,10 @@ export class ChatIpcHost {
       wrap((input) => this.searchImUsers(input)),
     );
     register(
+      'platform:chat:searchImMessages',
+      wrap((input) => this.searchImMessages(input)),
+    );
+    register(
       'platform:chat:getImUserProfile',
       wrap((input) => this.getImUserProfile(input)),
     );
@@ -298,6 +303,10 @@ export class ChatIpcHost {
     register(
       'platform:chat:getMessages',
       wrap((input) => this.getMessages(input)),
+    );
+    register(
+      'platform:chat:getMessagesAround',
+      wrap((input) => this.getMessagesAround(input)),
     );
     register(
       'platform:chat:sendText',
@@ -576,6 +585,34 @@ export class ChatIpcHost {
       ...(cursor === null ? {} : { cursor }),
     });
     return { items: result.items, nextCursor: result.nextCursor };
+  }
+
+  /** 搜索本人可见真人消息内容（q trim 后 1–100 码点；limit 1–50；cursor 分页）。 */
+  async searchImMessages(input: unknown): Promise<ImMessageSearchResult> {
+    const obj = expectObject(input);
+    const q = requireString(obj, 'q').trim();
+    const qLength = Array.from(q).length;
+    if (qLength < 1 || qLength > 100) {
+      throw invalidInput('q 长度需为 1–100 个字符');
+    }
+    const limit = optionalNumber(obj, 'limit');
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 50)) {
+      throw invalidInput('limit 需为 1–50 的整数');
+    }
+    const cursor = expectString(obj, 'cursor', true);
+    const api = await this.#apiForCurrent();
+    if (api.searchImMessages === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持消息搜索');
+    }
+    const result = await api.searchImMessages({
+      q,
+      ...(limit === undefined ? {} : { limit }),
+      ...(cursor === null ? {} : { cursor }),
+    });
+    return {
+      items: Array.isArray(result.items) ? result.items : [],
+      nextCursor: result.nextCursor ?? null,
+    };
   }
 
   async getImUserProfile(input: unknown): Promise<{ user: ImUserSummary }> {
@@ -880,6 +917,22 @@ export class ChatIpcHost {
       ...(afterSeq === undefined ? {} : { afterSeq }),
     });
     return { items: result.items, hasMore: result.hasMore };
+  }
+
+  /** 加载包含指定 seq 的消息窗口（搜索结果跳转到本地未缓存消息）。 */
+  async getMessagesAround(input: unknown): Promise<{ items: unknown[]; hasMore: boolean }> {
+    const obj = expectObject(input);
+    const conversationId = requireString(obj, 'conversationId');
+    const seq = requireNumber(obj, 'seq');
+    if (!Number.isFinite(seq) || seq <= 0) throw invalidInput('seq 必须是正数');
+    const limit = optionalNumber(obj, 'limit');
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 50)) {
+      throw invalidInput('limit 需为 1–50 的整数');
+    }
+    const api = await this.#apiForCurrent();
+    return (await this.#store()).loadMessagesAround(api, conversationId, seq, {
+      ...(limit === undefined ? {} : { limit }),
+    });
   }
 
   async sendText(input: unknown): Promise<{ message: unknown }> {

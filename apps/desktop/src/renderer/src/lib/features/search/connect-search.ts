@@ -1,16 +1,22 @@
 /**
- * 全局搜索「真人对话（Connect IM）」匹配的纯逻辑与用户搜索防抖控制器。
+ * 全局搜索「真人对话（Connect IM）」匹配的纯逻辑与服务端搜索控制器。
  *
  * 覆盖：
  * - 真人成员：本地会话成员表（含自己，按 displayName 匹配）+ 服务端 searchImUsers
  *   远程结果（≥2 字符才触发，失败静默丢弃）；
  * - 群聊名称：本地 Connect 群聊会话标题匹配；
- * - 消息内容：服务端 searchImMessages 已实现，桌面端接入待后续（见
- *   docs/design/71-connect.md §11.24），本模块不臆造本地局部命中。
+ * - 消息内容：服务端 `searchImMessages`（1–100 码点，防抖 + 代次丢弃，错误按可读提示暴露，
+ *   不静默吞掉；见 docs/design/71-connect.md §11.24）。
  *
  * 本模块不碰 DOM、不直接调 RPC，可在 node 环境单测。
  */
-import type { ConversationRecord, ImUserSummary, MemberRecord } from '@kepcup/chat-store';
+import type {
+  ConversationRecord,
+  ImMessageSearchHit,
+  ImMessageSearchResult,
+  ImUserSummary,
+  MemberRecord,
+} from '@kepcup/chat-store';
 import { conversationTitle } from '../connect-im/connect-im-format';
 import { MAX_USER_SEARCH_LENGTH, MIN_USER_SEARCH_LENGTH } from '../connect-im/connect-im-users';
 
@@ -29,6 +35,17 @@ export function connectSearchQueryLength(query: string): number {
 export const CONNECT_MEMBER_CAP = 6;
 /** 真人群聊结果上限。 */
 export const CONNECT_GROUP_CAP = 6;
+
+/** 真人消息内容搜索防抖窗口（ms）。 */
+export const CONNECT_MESSAGE_SEARCH_DEBOUNCE_MS = 250;
+/** 服务端 searchImMessages 要求的最小长度（trim 后 1 个 Unicode 码点）。 */
+export const CONNECT_MESSAGE_SEARCH_MIN_LENGTH = 1;
+/** 服务端 searchImMessages 允许的最大长度（trim 后 100 个 Unicode 码点）。 */
+export const CONNECT_MESSAGE_SEARCH_MAX_LENGTH = 100;
+/** 单次请求的命中条数上限（服务端 limit 1–50，与本地消息搜索一致取 20）。 */
+export const CONNECT_MESSAGE_SEARCH_LIMIT = 20;
+/** 搜索结果行渲染上限。 */
+export const CONNECT_MESSAGE_SEARCH_CAP = 20;
 
 export interface ConnectMemberHit {
   userId: string;
@@ -271,4 +288,147 @@ export class ConnectUserSearchController {
     this.#pending = pending;
     this.#deps.onPendingChange?.(pending);
   }
+}
+
+/** 真人消息搜索的可读错误类型（由组件映射到 i18n 文案）。 */
+export type ConnectMessageSearchError = 'too-long' | 'rate-limited' | 'unavailable' | 'failed';
+
+export interface ConnectMessageSearchResultState {
+  query: string;
+  hits: ImMessageSearchHit[];
+  nextCursor: string | null;
+  error: ConnectMessageSearchError | null;
+}
+
+export interface ConnectMessageSearchControllerDeps {
+  search: (query: string, limit: number) => Promise<ImMessageSearchResult>;
+  onResult: (result: ConnectMessageSearchResultState) => void;
+  onPendingChange?: (pending: boolean) => void;
+  debounceMs?: number;
+  limit?: number;
+}
+
+/** 从错误（含 cause 链 / IPC JSON 错误载荷）提取 Connect / ChatStore 错误码。 */
+export function connectErrorCode(error: unknown): string | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current !== null && current !== undefined; depth += 1) {
+    if (typeof current !== 'object') break;
+    const candidate = current as { code?: unknown; message?: unknown; cause?: unknown };
+    if (typeof candidate.code === 'string' && candidate.code !== '') return candidate.code;
+    if (typeof candidate.message === 'string') {
+      try {
+        const parsed: unknown = JSON.parse(candidate.message);
+        if (parsed !== null && typeof parsed === 'object') {
+          const code = (parsed as { code?: unknown }).code;
+          if (typeof code === 'string' && code !== '') return code;
+        }
+      } catch {
+        // 非 JSON 错误消息：继续沿 cause 查找。
+      }
+    }
+    current = candidate.cause;
+  }
+  return null;
+}
+
+/** 按错误码归类真人消息搜索错误（429 → rate-limited；能力缺失 / 未登录 → unavailable）。 */
+export function classifyConnectMessageSearchError(error: unknown): ConnectMessageSearchError {
+  const code = connectErrorCode(error);
+  if (code === 'IM_RATE_LIMITED') return 'rate-limited';
+  if (code === 'IM_DISABLED' || code === 'CHAT_NO_API' || code === 'CHAT_NOT_OPEN') {
+    return 'unavailable';
+  }
+  return 'failed';
+}
+
+/**
+ * 服务端真人消息搜索控制器：250ms 防抖 + 代次丢弃；trim 后按 Unicode 码点校验长度，
+ * 空查询立即清空，超长（>100 码点）直接给 `too-long` 错误不发请求（`+` 前缀原样保留）。
+ */
+export class ConnectMessageSearchController {
+  readonly #deps: ConnectMessageSearchControllerDeps;
+  readonly #debounceMs: number;
+  readonly #limit: number;
+  #timer: ReturnType<typeof setTimeout> | null = null;
+  #generation = 0;
+  #pending = false;
+
+  constructor(deps: ConnectMessageSearchControllerDeps) {
+    this.#deps = deps;
+    this.#debounceMs = deps.debounceMs ?? CONNECT_MESSAGE_SEARCH_DEBOUNCE_MS;
+    this.#limit = deps.limit ?? CONNECT_MESSAGE_SEARCH_LIMIT;
+  }
+
+  update(rawQuery: string): void {
+    const query = rawQuery.trim();
+    const generation = (this.#generation += 1);
+    if (this.#timer !== null) {
+      clearTimeout(this.#timer);
+      this.#timer = null;
+    }
+    const length = connectSearchQueryLength(query);
+    if (length === 0) {
+      this.#setPending(false);
+      this.#deps.onResult({ query: '', hits: [], nextCursor: null, error: null });
+      return;
+    }
+    if (length > CONNECT_MESSAGE_SEARCH_MAX_LENGTH) {
+      this.#setPending(false);
+      this.#deps.onResult({ query, hits: [], nextCursor: null, error: 'too-long' });
+      return;
+    }
+    this.#setPending(true);
+    this.#timer = setTimeout(() => {
+      this.#timer = null;
+      void this.#run(query, generation);
+    }, this.#debounceMs);
+  }
+
+  dispose(): void {
+    this.#generation += 1;
+    if (this.#timer !== null) {
+      clearTimeout(this.#timer);
+      this.#timer = null;
+    }
+    this.#pending = false;
+  }
+
+  async #run(query: string, generation: number): Promise<void> {
+    let state: ConnectMessageSearchResultState;
+    try {
+      const result = await this.#deps.search(query, this.#limit);
+      state = {
+        query,
+        hits: result.items.slice(0, CONNECT_MESSAGE_SEARCH_CAP),
+        nextCursor: result.nextCursor ?? null,
+        error: null,
+      };
+    } catch (error) {
+      state = {
+        query,
+        hits: [],
+        nextCursor: null,
+        error: classifyConnectMessageSearchError(error),
+      };
+    }
+    if (generation !== this.#generation) return;
+    this.#setPending(false);
+    this.#deps.onResult(state);
+  }
+
+  #setPending(pending: boolean): void {
+    if (this.#pending === pending) return;
+    this.#pending = pending;
+    this.#deps.onPendingChange?.(pending);
+  }
+}
+
+/** 命中行的会话标题：优先服务端解析的 conversationTitle，空串时回退本地会话标题。 */
+export function connectMessageHitTitle(
+  hit: Pick<ImMessageSearchHit, 'conversationTitle'>,
+  fallbackTitle: string | null | undefined,
+): string {
+  const remote = hit.conversationTitle.trim();
+  if (remote !== '') return remote;
+  return (fallbackTitle ?? '').trim();
 }

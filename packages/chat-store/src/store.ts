@@ -1028,7 +1028,14 @@ export class ChatStore {
       }
     }
     if (lastMessage !== null) {
-      this.#applyServerMessageInternal(lastMessage, { skipConversationUpdate: true });
+      const applied = this.#applyServerMessageInternal(lastMessage, {
+        skipConversationUpdate: true,
+      });
+      if (!applied) {
+        // 预览消息属于入群前历史（被 joinedSeq 下界丢弃）：会话指针不能指向未入库的消息，
+        // 按当前可见消息重算（无可见消息时置空）。
+        this.#recomputeConversationLastMessage(db, snapshot.id, this.#selfJoinedSeq(snapshot.id));
+      }
     }
   }
 
@@ -1150,11 +1157,18 @@ export class ChatStore {
   #applyServerMessageInternal(
     message: ServerMessage,
     options: { skipConversationUpdate?: boolean; senderDeviceId?: string } = {},
-  ): void {
+  ): boolean {
     const db = this.#requireDb();
-    // 入群历史隔离写入兜底：`seq <= joinedSeq` 的服务端消息不落库（与 listMessages 读取下界一致）。
-    // 本地待发消息（seq 为 null）不走本路径。
-    if (message.seq <= this.#selfJoinedSeq(message.conversationId)) return;
+    // 入群历史隔离写入兜底：`seq` 为有限数字且 `seq <= joinedSeq` 的服务端消息不落库
+    // （与 listMessages 读取下界一致）。对 `seq` 做运行时类型守卫：JS 侧绕过类型传
+    // `null / undefined` 时不做下界比较，避免被静默丢弃。本地待发消息（seq 为 null）不走本路径。
+    if (
+      typeof message.seq === 'number' &&
+      Number.isFinite(message.seq) &&
+      message.seq <= this.#selfJoinedSeq(message.conversationId)
+    ) {
+      return false;
+    }
     const now = this.#now();
     const createdAtServer = parseTimeMs(message.createdAt) ?? now;
     const recalledAt = parseTimeMs(message.recalledAt);
@@ -1378,6 +1392,7 @@ export class ChatStore {
         );
       }
     }
+    return true;
   }
 
   #applyRecalledByIdInternal(messageId: string, when: number): void {
@@ -1746,6 +1761,42 @@ export class ChatStore {
       ...(options.beforeSeq === undefined && beforeSeq !== undefined && beforeSeq > 1
         ? { beforeSeq }
         : {}),
+    });
+  }
+
+  /**
+   * 加载包含指定 seq 的消息窗口（全局搜索命中本地未缓存的消息时跳转定位）：
+   * 以 `beforeSeq = seq + 1` 与 `afterSeq = seq` 各拉一页并入库，再按本地可见范围
+   * （`seq > joinedSeq` 下界）返回目标前后的窗口；目标位于入群前历史时直接返回空窗口。
+   */
+  async loadMessagesAround(
+    api: ChatApi,
+    conversationId: string,
+    seq: number,
+    options: { limit?: number; signal?: AbortSignal } = {},
+  ): Promise<MessagePage> {
+    if (!Number.isFinite(seq) || seq <= 0) {
+      throw new ChatStoreError('CHAT_INVALID_INPUT', 'seq 必须是正数');
+    }
+    const limit = Math.max(1, Math.min(50, Math.floor(options.limit ?? 30)));
+    const targetSeq = Math.floor(seq);
+    const joinedSeq = this.#selfJoinedSeq(conversationId);
+    if (targetSeq <= joinedSeq) return { items: [], hasMore: false };
+    const before = await api.listMessages(
+      conversationId,
+      { beforeSeq: targetSeq + 1, limit },
+      options.signal,
+    );
+    this.#applyMessagePage(conversationId, before.items, { maxSeq: false });
+    const after = await api.listMessages(
+      conversationId,
+      { afterSeq: targetSeq, limit },
+      options.signal,
+    );
+    this.#applyMessagePage(conversationId, after.items, { maxSeq: false });
+    return this.listMessages(conversationId, {
+      beforeSeq: targetSeq + limit + 1,
+      limit: limit * 2 + 1,
     });
   }
 
