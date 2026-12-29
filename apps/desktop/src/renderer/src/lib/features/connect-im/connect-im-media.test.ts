@@ -4,9 +4,12 @@ import {
   BASIC_EMOJIS,
   MAX_VIDEO_BYTES,
   MAX_VOICE_BYTES,
+  base64ToUint8Array,
   classifyFileForAttachment,
   formatVoiceDuration,
   insertTextAtCursor,
+  isSupportedAttachmentFile,
+  resolvePlaybackKind,
   validateMediaLimits,
   variantKey,
   voiceDurationMs,
@@ -48,6 +51,91 @@ describe('connect-im 媒体与输入辅助', () => {
     expect(classifyFileForAttachment({ name: 'clip.mov', type: 'video/quicktime' })).toBe('video');
     expect(classifyFileForAttachment({ name: 'voice.wav', type: 'audio/wav' })).toBe('file');
     expect(classifyFileForAttachment({ name: 'doc.pdf', type: 'application/pdf' })).toBe('file');
+  });
+
+  it('白名单与服务端默认对齐：bmp/heic/mkv/avi/3gp 不再归图片或视频', () => {
+    for (const name of ['a.bmp', 'a.heic', 'a.heif', 'a.mkv', 'a.avi', 'a.3gp']) {
+      expect(classifyFileForAttachment({ name, type: '' }), name).toBe('file');
+      expect(isSupportedAttachmentFile({ name, type: '' }), name).toBe(false);
+    }
+    expect(classifyFileForAttachment({ name: 'a.webp', type: '' })).toBe('image');
+    expect(classifyFileForAttachment({ name: 'a.m4v', type: '' })).toBe('video');
+    for (const name of [
+      'a.png',
+      'a.jpg',
+      'a.jpeg',
+      'a.webp',
+      'a.gif',
+      'a.mp4',
+      'a.m4v',
+      'a.mov',
+      'a.webm',
+      'a.pdf',
+      'a.wav',
+      'a.mp3',
+      'a.zip',
+    ]) {
+      expect(isSupportedAttachmentFile({ name, type: '' }), name).toBe(true);
+    }
+    expect(isSupportedAttachmentFile({ name: 'blob', type: 'image/jpeg' })).toBe(true);
+    expect(isSupportedAttachmentFile({ name: 'a.exe', type: '' })).toBe(false);
+  });
+
+  it('resolvePlaybackKind：占位符 / 降级 / 空 URL 一律判过期，再按 mime 判视频与语音', () => {
+    expect(
+      resolvePlaybackKind({
+        state: 'placeholder',
+        resolvedVariant: 'original',
+        url: 'kepcup-chat://attachment/a?variant=original',
+        mime: 'video/mp4',
+      }),
+    ).toBe('expired');
+    expect(
+      resolvePlaybackKind({
+        state: 'full',
+        resolvedVariant: 'preview',
+        url: 'kepcup-chat://attachment/a?variant=preview',
+        mime: 'image/webp',
+      }),
+    ).toBe('expired');
+    expect(
+      resolvePlaybackKind({
+        state: 'placeholder',
+        resolvedVariant: 'original',
+        url: '',
+        mime: 'video/mp4',
+      }),
+    ).toBe('expired');
+    expect(
+      resolvePlaybackKind({
+        state: 'full',
+        resolvedVariant: 'original',
+        url: 'kepcup-chat://attachment/a?variant=original',
+        mime: 'video/mp4',
+      }),
+    ).toBe('video');
+    expect(
+      resolvePlaybackKind({
+        state: 'full',
+        resolvedVariant: 'original',
+        url: 'kepcup-chat://attachment/a?variant=original',
+        mime: 'audio/wav',
+      }),
+    ).toBe('audio');
+    expect(
+      resolvePlaybackKind({
+        state: 'full',
+        resolvedVariant: 'original',
+        url: 'kepcup-chat://attachment/a?variant=original',
+        mime: 'image/jpeg',
+      }),
+    ).toBe('unsupported');
+  });
+
+  it('base64ToUint8Array 解码二进制字节', () => {
+    expect(Array.from(base64ToUint8Array(Buffer.from([0, 1, 255]).toString('base64')))).toEqual([
+      0, 1, 255,
+    ]);
   });
 
   it('validateMediaLimits 校验视频 100MiB、语音 10MiB 与 1–60 秒时长', () => {

@@ -22,7 +22,9 @@ import {
 } from './platform-chat';
 import {
   MAX_VOICE_DURATION_MS,
+  base64ToUint8Array,
   classifyFileForAttachment,
+  isSupportedAttachmentFile,
   validateMediaLimits,
   variantKey,
   type MediaLimitError,
@@ -599,6 +601,9 @@ export class ConnectImState {
     const conversationId = this.selectedConversationId;
     if (chat === null || conversationId === null) throw new Error('请选择会话');
     if (file.size === 0) throw new Error('文件为空');
+    if (!isSupportedAttachmentFile(file)) {
+      throw new Error(t('connectIm.unsupportedFileType'));
+    }
     const kind = classifyFileForAttachment(file);
     const limitError = validateMediaLimits({ kind, sizeBytes: file.size });
     if (limitError !== null) throw new Error(this.#mediaLimitMessage(limitError));
@@ -945,16 +950,19 @@ export class ConnectImState {
     await this.ensureVariantPreview(attachmentId, variant, { force: true });
   }
 
-  /** 读取本地已缓存附件为 data URL（本地语音即时播放 / 离线播放；不触发网络）。 */
-  async readLocalMediaDataUrl(
+  /** 读取本地已缓存附件为 Blob URL（本地语音离线播放；不触发网络，由调用方 revoke）。 */
+  async readLocalMediaBlobUrl(
     attachmentId: string,
     variant: AttachmentVariant = 'original',
-  ): Promise<string | null> {
+  ): Promise<{ url: string; mime: string } | null> {
     const chat = this.#chat;
     if (chat === null) return null;
     try {
       const content = await chat.readAttachment({ attachmentId, variant });
-      return `data:${content.mime || 'application/octet-stream'};base64,${content.dataBase64}`;
+      const mime = content.mime || 'application/octet-stream';
+      const bytes = base64ToUint8Array(content.dataBase64);
+      const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      return { url, mime };
     } catch {
       return null;
     }

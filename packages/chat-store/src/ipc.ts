@@ -1,6 +1,7 @@
 import { ChatAccountManager, ChatStoreOpenRequiredError } from './account-manager.js';
 import { asApiError, ChatStoreError, isChatStoreError } from './errors.js';
 import type { ChatStore, ChatStoreOptions } from './store.js';
+import { buildChatMediaUrl } from './media-url.js';
 import type { AttachmentVariant, ChatApi, CreateConversationInput } from './types.js';
 import type { ChatKeyStore } from './key-store.js';
 
@@ -523,9 +524,60 @@ export class ChatIpcHost {
     const obj = expectObject(input);
     const attachmentId = requireString(obj, 'attachmentId');
     const variant = optionalVariant(obj);
-    return (await this.#store()).getAttachmentUrl(await this.#apiForCurrent(), attachmentId, {
+    const result = await (
+      await this.#store()
+    ).getAttachmentUrl(await this.#apiForCurrent(), attachmentId, {
       ...(variant === undefined ? {} : { variant }),
     });
+    // 渲染层只拿主进程媒体代理协议 URL，不下发预签名远程 URL（也不带入 variants 里的签名 URL）。
+    const variants: typeof result.variants = {};
+    for (const key of ['thumb', 'preview', 'original'] as const) {
+      const item = result.variants[key];
+      if (item === undefined) continue;
+      const itemVariant = item.variant ?? key;
+      variants[itemVariant] = {
+        ...item,
+        variant: itemVariant,
+        url: buildChatMediaUrl(attachmentId, itemVariant),
+      };
+    }
+    return {
+      ...result,
+      url: buildChatMediaUrl(attachmentId, result.resolvedVariant),
+      variants,
+    };
+  }
+
+  /**
+   * 主进程媒体代理专用（不注册到 IPC）：换取上游预签名地址与元数据给 `kepcup-chat:`
+   * 协议处理器转发取流。与其它入口一样校验当前登录账号与当前打开库一致。
+   */
+  async resolveAttachmentMedia(input: unknown): Promise<{
+    url: string;
+    expiresAt: string;
+    fileName: string;
+    mime: string;
+    sizeBytes: number;
+    sha256: string;
+    resolvedVariant: AttachmentVariant;
+    state: 'full' | 'placeholder';
+  }> {
+    const obj = expectObject(input);
+    const attachmentId = requireString(obj, 'attachmentId');
+    const variant = optionalVariant(obj) ?? 'original';
+    const resolved = await (
+      await this.#store()
+    ).getAttachmentUrl(await this.#apiForCurrent(), attachmentId, { variant });
+    return {
+      url: resolved.url,
+      expiresAt: resolved.expiresAt,
+      fileName: resolved.fileName,
+      mime: resolved.mime,
+      sizeBytes: resolved.sizeBytes,
+      sha256: resolved.sha256,
+      resolvedVariant: resolved.resolvedVariant,
+      state: resolved.state,
+    };
   }
 
   async markRead(input: unknown): Promise<{ lastReadSeq: number }> {

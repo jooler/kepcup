@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { AttachmentRecord } from '@kepcup/chat-store';
+  import { tick } from 'svelte';
   import {
     Download,
     FileText,
@@ -14,7 +15,7 @@
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
   import { connectIm } from './connect-im.svelte';
-  import { variantKey } from './connect-im-media';
+  import { resolvePlaybackKind, variantKey } from './connect-im-media';
   import { formatBytes } from './platform-chat';
 
   let {
@@ -58,6 +59,7 @@
   });
 
   let previewOpen = $state(false);
+  let lightboxEl: HTMLDivElement | null = $state<HTMLDivElement | null>(null);
   let originalUrl = $state<string | null>(null);
   let originalLoading = $state(false);
   let originalError = $state<string | null>(null);
@@ -130,10 +132,12 @@
     await connectIm.revealAttachment(attachment.attachmentId);
   }
 
-  function openLightbox(): void {
+  async function openLightbox(): Promise<void> {
     originalUrl = null;
     originalError = null;
     previewOpen = true;
+    await tick();
+    lightboxEl?.focus();
   }
 
   async function loadOriginal(): Promise<void> {
@@ -164,9 +168,10 @@
     videoExpiredHint = null;
     try {
       const resolved = await connectIm.resolveAttachmentUrl(attachment.attachmentId, 'original');
-      if (resolved.mime.startsWith('video/')) {
+      const kind = resolvePlaybackKind(resolved);
+      if (kind === 'video') {
         playbackUrl = resolved.url;
-      } else if (resolved.state === 'placeholder' || resolved.resolvedVariant !== 'original') {
+      } else if (kind === 'expired') {
         videoExpiredHint = t('connectIm.videoExpired');
       } else {
         playbackError = t('connectIm.videoPlayFailed');
@@ -277,7 +282,7 @@
         <button
           type="button"
           class="group relative block max-w-64 overflow-hidden rounded-xl border border-border/60 bg-muted/30 p-0"
-          onclick={openLightbox}
+          onclick={() => void openLightbox()}
           aria-label={t('connectIm.imagePreview')}
           data-testid="connect-im-image-preview"
         >
@@ -314,6 +319,23 @@
             </span>
           {/if}
         </button>
+        {#if variantPreviewSrc === null && previewError !== null}
+          <div
+            class="mt-1 flex max-w-64 items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-2 py-1 text-xs"
+            data-testid="connect-im-image-preview-error"
+          >
+            <span class="min-w-0 flex-1 truncate text-destructive">{previewError}</span>
+            <Button
+              size="xs"
+              variant="outline"
+              onclick={() => void retryPreview()}
+              data-testid="connect-im-image-preview-retry"
+            >
+              <RotateCw class="size-3" aria-hidden="true" />
+              {t('connectIm.retryDownload')}
+            </Button>
+          </div>
+        {/if}
       {:else if previewError !== null}
         <div
           class="flex w-56 flex-col gap-1 rounded-xl border border-destructive/30 bg-destructive/5 p-2.5 text-xs"
@@ -426,6 +448,7 @@
     {#if previewOpen && (variantPreviewSrc !== null || variantThumbSrc !== null || legacyPreview !== null)}
       <!-- 图片预览浮层：Esc / 点击背板关闭；可再按需查看原图（签发短时效 URL）。 -->
       <div
+        bind:this={lightboxEl}
         class="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-black/80 p-6"
         role="dialog"
         tabindex="-1"

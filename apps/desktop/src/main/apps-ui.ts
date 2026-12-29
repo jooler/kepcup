@@ -1,4 +1,5 @@
 import { app, protocol, shell, type Session, type WebContents } from 'electron';
+import { CHAT_MEDIA_SCHEME } from '@kepcup/chat-store';
 import { FILE_APP_SCHEME, MCP_APP_SCHEME, appsUiResourceOutputSchema } from '@kepcup/shared';
 import {
   appUiResponseHeaders,
@@ -40,6 +41,19 @@ export function registerAppsUiScheme(): void {
       // fetch / XHR 允许打到自己源上的相对资源；corsEnabled 关——跨源读响应仍被 CORS 拦。
       scheme: FILE_APP_SCHEME,
       privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: false },
+    },
+    {
+      // kepcup-chat：Connect IM 媒体主进程代理协议（docs/design/71-connect.md §11.15）。
+      // stream 开——视频 / 音频按 Range 流式播放；supportFetchAPI 开——渲染层可 fetch blob；
+      // 渲染层只拿协议 URL，不接触服务端预签名 URL，CSP 不需放开远程媒体源。
+      scheme: CHAT_MEDIA_SCHEME,
+      privileges: {
+        standard: true,
+        secure: true,
+        stream: true,
+        supportFetchAPI: true,
+        corsEnabled: false,
+      },
     },
   ]);
 }

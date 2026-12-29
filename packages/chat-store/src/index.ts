@@ -9,3 +9,4 @@ export * from './store.js';
 export * from './account-manager.js';
 export * from './connect-api.js';
 export * from './ipc.js';
+export * from './media-url.js';

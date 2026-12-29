@@ -132,6 +132,25 @@ describe('Connect IM UI（静态守卫）', () => {
     }
   });
 
+  it('阶段 B 复审修复：媒体代理协议 URL、blob 语音与本轮 UI 修正的接线守卫', () => {
+    expect(state).toContain('isSupportedAttachmentFile');
+    expect(state).toContain('readLocalMediaBlobUrl');
+    expect(state).not.toContain('readLocalMediaDataUrl');
+    expect(voiceMessage).toContain('resolvePlaybackKind');
+    expect(voiceMessage).toContain('URL.revokeObjectURL');
+    expect(voiceMessage).not.toContain('data:${');
+    expect(attachment).toContain('resolvePlaybackKind');
+    expect(attachment).toContain('lightboxEl');
+    expect(attachment).toContain('bind:this={lightboxEl}');
+    expect(attachment).toContain('connect-im-image-preview-error');
+    expect(attachment).toContain('connect-im-image-preview-retry');
+    const indexHtml = readFileSync(new URL('../../../../index.html', import.meta.url), 'utf8');
+    expect(indexHtml).toContain("media-src 'self' blob: kepcup-chat:");
+    expect(indexHtml).toContain("img-src 'self' data: blob:");
+    expect(indexHtml).toContain('kepcup-chat:');
+    expect(indexHtml).not.toMatch(/media-src[^;]*https:/);
+  });
+
   it('组件用到的文案 key 在 zh-CN / en-US 都存在', () => {
     const keys = new Set<string>();
     for (const source of [view, chatWindow, messageItem, attachment, state, voiceMessage]) {

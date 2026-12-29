@@ -624,6 +624,8 @@ export class ChatStore {
   #db: SqliteDatabase | null = null;
   #attachmentLimitBytes: number;
   readonly #downloads = new Map<string, Promise<DownloadAttachmentResult>>();
+  /** 落盘目标互斥锁（key = `${attachmentId}:${resolvedVariant}`）：不同请求变体降级到同一变体时串行落盘。 */
+  readonly #targetLocks = new Map<string, Promise<void>>();
   #flushing: Promise<SendOutboxResult> | null = null;
   #syncing: Promise<SyncOnceResult> | null = null;
 
@@ -1529,20 +1531,44 @@ export class ChatStore {
     } = {},
   ): Promise<void> {
     if (options.clearServerCache === true) {
+      const orphanRelPaths: string[] = [];
       this.transaction(() => {
         const db = this.#requireDb();
         db.prepare("delete from messages where status = 'sent'").run();
         db.prepare("update messages set status = 'pending' where status = 'sending'").run();
         db.prepare('update conversations set synced_seq = 0, last_message_id = null').run();
-        db.prepare(
-          `delete from attachments
-           where local_status <> 'ready'
+        const doomedWhere = `local_status <> 'ready'
              and attachment_id not in (
                select attachment_id from messages where attachment_id is not null
                union select attachment_id from outbox where attachment_id is not null
-             )`,
-        ).run();
+             )`;
+        const doomedAttachments = db
+          .prepare(`select attachment_id, local_rel_path from attachments where ${doomedWhere}`)
+          .all() as Array<{ attachment_id: string; local_rel_path: string | null }>;
+        const doomedIds = new Set(doomedAttachments.map((row) => row.attachment_id));
+        for (const row of doomedAttachments) {
+          if (row.local_rel_path !== null) orphanRelPaths.push(row.local_rel_path);
+        }
+        // 变体行随 attachments 外键级联删除，但磁盘文件不会被级联带走，先收集路径。
+        const variantRows = db
+          .prepare(
+            'select attachment_id, local_rel_path from attachment_variants where local_rel_path is not null',
+          )
+          .all() as Array<{ attachment_id: string; local_rel_path: string | null }>;
+        for (const row of variantRows) {
+          if (doomedIds.has(row.attachment_id) && row.local_rel_path !== null) {
+            orphanRelPaths.push(row.local_rel_path);
+          }
+        }
+        db.prepare(`delete from attachments where ${doomedWhere}`).run();
       });
+      for (const relPath of orphanRelPaths) {
+        try {
+          rmSync(resolveAccountRelativePath(this.#paths.accountDir, relPath), { force: true });
+        } catch {
+          // 路径异常 / 文件已删：忽略。
+        }
+      }
       this.#afterWrite();
     }
     let cursor: string | undefined;
@@ -2582,84 +2608,136 @@ export class ChatStore {
     return run;
   }
 
+  #withTargetLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const acquire = async (): Promise<() => void> => {
+      for (;;) {
+        const current = this.#targetLocks.get(key);
+        if (current === undefined) break;
+        await current.catch(() => undefined);
+      }
+      let release!: () => void;
+      const lock = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      this.#targetLocks.set(key, lock);
+      return () => {
+        if (this.#targetLocks.get(key) === lock) this.#targetLocks.delete(key);
+        release();
+      };
+    };
+    return acquire().then(async (release) => {
+      try {
+        return await fn();
+      } finally {
+        release();
+      }
+    });
+  }
+
+  /**
+   * 本地缓存命中：按服务端降级规则查找（原图已删时 original 可回退 thumb/preview；
+   * 请求 thumb/preview 时原图未删且本地 ready 可代用；否则回退另一衍生变体）。
+   * 命中非请求变体时 resolvedVariant=实际命中的变体、degraded=true。
+   */
   #cachedDownloadResult(
     attachment: AttachmentRecord,
     attachmentId: string,
     variant: AttachmentVariant,
   ): DownloadAttachmentResult | null {
-    if (variant === 'original') {
-      if (attachment.localStatus === 'ready' && attachment.localRelPath !== null) {
+    const originalDeleted = attachment.originalDeletedAt !== null;
+    // 服务端对请求变体的解析：请求变体在服务端存在时只接受该变体（本地没缓存就去网络下载，
+    // 不拿其它变体顶替）；仅当服务端元数据表明该变体不可用时按服务端降级顺序回退。
+    // 旧缓存里仍保留的原图优先命中（客户端本地缓存永不自动删除）。
+    const order: AttachmentVariant[] =
+      variant === 'original'
+        ? originalDeleted
+          ? ['original', 'thumb', 'preview']
+          : ['original']
+        : variant === 'thumb'
+          ? attachment.thumb !== null
+            ? ['thumb']
+            : originalDeleted
+              ? ['preview']
+              : ['original', 'preview']
+          : attachment.preview !== null
+            ? ['preview']
+            : originalDeleted
+              ? ['thumb']
+              : ['original', 'thumb'];
+    for (const candidate of order) {
+      if (candidate === 'original') {
+        if (attachment.localStatus !== 'ready' || attachment.localRelPath === null) continue;
         const absolute = resolveAccountRelativePath(
           this.#paths.accountDir,
           attachment.localRelPath,
         );
-        if (fileExists(absolute)) {
+        if (!fileExists(absolute)) {
           this.transaction(() => {
             this.#requireDb()
-              .prepare('update attachments set last_access_at = ? where attachment_id = ?')
-              .run(this.#now(), attachmentId);
+              .prepare(
+                "update attachments set local_status = 'none', local_rel_path = null, downloaded_bytes = 0, local_error = null where attachment_id = ?",
+              )
+              .run(attachmentId);
           });
-          return {
-            attachmentId,
-            localRelPath: attachment.localRelPath,
-            absolutePath: absolute,
-            sizeBytes: attachment.sizeBytes,
-            sha256: attachment.sha256,
-            resumed: false,
-            variant,
-            resolvedVariant: 'original',
-            degraded: false,
-            state: attachment.originalDeletedAt === null ? 'full' : 'placeholder',
-          };
+          continue;
         }
         this.transaction(() => {
           this.#requireDb()
-            .prepare(
-              "update attachments set local_status = 'none', local_rel_path = null, downloaded_bytes = 0, local_error = null where attachment_id = ?",
-            )
-            .run(attachmentId);
+            .prepare('update attachments set last_access_at = ? where attachment_id = ?')
+            .run(this.#now(), attachmentId);
         });
-        return null;
+        return {
+          attachmentId,
+          localRelPath: attachment.localRelPath,
+          absolutePath: absolute,
+          sizeBytes: attachment.sizeBytes,
+          sha256: attachment.sha256,
+          resumed: false,
+          variant,
+          resolvedVariant: 'original',
+          degraded: variant !== 'original',
+          state: originalDeleted ? 'placeholder' : 'full',
+        };
       }
-      return null;
-    }
-    const row = this.#requireDb()
-      .prepare('select * from attachment_variants where attachment_id = ? and variant = ?')
-      .get(attachmentId, variant) as AttachmentVariantRow | undefined;
-    if (row === undefined || row.local_status !== 'ready' || row.local_rel_path === null) {
-      return null;
-    }
-    const absolute = resolveAccountRelativePath(this.#paths.accountDir, row.local_rel_path);
-    if (!fileExists(absolute)) {
+      const row = this.#requireDb()
+        .prepare('select * from attachment_variants where attachment_id = ? and variant = ?')
+        .get(attachmentId, candidate) as AttachmentVariantRow | undefined;
+      if (row === undefined || row.local_status !== 'ready' || row.local_rel_path === null) {
+        continue;
+      }
+      const absolute = resolveAccountRelativePath(this.#paths.accountDir, row.local_rel_path);
+      if (!fileExists(absolute)) {
+        this.transaction(() => {
+          this.#requireDb()
+            .prepare(
+              `update attachment_variants set local_status = 'none', local_rel_path = null,
+                 downloaded_bytes = 0, local_error = null where attachment_id = ? and variant = ?`,
+            )
+            .run(attachmentId, candidate);
+        });
+        continue;
+      }
       this.transaction(() => {
         this.#requireDb()
           .prepare(
-            `update attachment_variants set local_status = 'none', local_rel_path = null,
-               downloaded_bytes = 0, local_error = null where attachment_id = ? and variant = ?`,
+            'update attachment_variants set last_access_at = ? where attachment_id = ? and variant = ?',
           )
-          .run(attachmentId, variant);
+          .run(this.#now(), attachmentId, candidate);
       });
-      return null;
+      return {
+        attachmentId,
+        localRelPath: row.local_rel_path,
+        absolutePath: absolute,
+        sizeBytes: row.size_bytes ?? fileSize(absolute) ?? 0,
+        sha256: row.sha256 ?? '',
+        resumed: false,
+        variant,
+        resolvedVariant: candidate,
+        degraded: candidate !== variant,
+        state: originalDeleted ? 'placeholder' : 'full',
+      };
     }
-    this.transaction(() => {
-      this.#requireDb()
-        .prepare(
-          'update attachment_variants set last_access_at = ? where attachment_id = ? and variant = ?',
-        )
-        .run(this.#now(), attachmentId, variant);
-    });
-    return {
-      attachmentId,
-      localRelPath: row.local_rel_path,
-      absolutePath: absolute,
-      sizeBytes: row.size_bytes ?? fileSize(absolute) ?? 0,
-      sha256: row.sha256 ?? '',
-      resumed: false,
-      variant,
-      resolvedVariant: variant,
-      degraded: false,
-      state: attachment.originalDeletedAt === null ? 'full' : 'placeholder',
-    };
+    return null;
   }
 
   /** 把预签名换取响应里的元数据（原图保留期 / 变体状态 / 衍生尺寸）回写本地缓存。 */
@@ -2721,10 +2799,7 @@ export class ChatStore {
     }
     const cached = this.#cachedDownloadResult(attachment, attachmentId, requestedVariant);
     if (cached !== null) return cached;
-    const currentAttachment = this.getAttachment(attachmentId);
-    if (currentAttachment === null) {
-      throw new ChatStoreError('CHAT_ATTACHMENT_NOT_FOUND', '附件元数据不存在');
-    }
+    let currentAttachment = this.getAttachment(attachmentId) ?? attachment;
     const now = this.#now();
 
     interface Target {
@@ -2742,18 +2817,22 @@ export class ChatStore {
     const getTarget = (): Target | null => target;
     let have = 0;
 
-    const markFailed = (code: string, downloadedBytes: number): void => {
-      if (requestedVariant === 'original') {
+    const markFailed = (
+      targetVariant: AttachmentVariant,
+      code: string,
+      downloadedBytes: number,
+    ): void => {
+      if (targetVariant === 'original') {
         this.#markDownloadFailed(attachmentId, code, downloadedBytes);
       } else {
-        this.#markVariantFailed(attachmentId, requestedVariant, code, downloadedBytes);
+        this.#markVariantFailed(attachmentId, targetVariant, code, downloadedBytes);
       }
     };
-    const markUnavailable = (code: string): void => {
-      if (requestedVariant === 'original') {
+    const markUnavailable = (targetVariant: AttachmentVariant, code: string): void => {
+      if (targetVariant === 'original') {
         this.#markAttachmentUnavailable(attachmentId, code);
       } else {
-        this.#markVariantFailed(attachmentId, requestedVariant, code, 0);
+        this.#markVariantFailed(attachmentId, targetVariant, code, 0);
       }
     };
 
@@ -2775,7 +2854,7 @@ export class ChatStore {
       } catch (error) {
         const apiError = asApiError(error);
         if (apiError?.status === 404 || apiError?.status === 403) {
-          markUnavailable(apiError.code ?? 'ATTACHMENT_NOT_FOUND');
+          markUnavailable(requestedVariant, apiError.code ?? 'ATTACHMENT_NOT_FOUND');
           throw new ChatStoreError('CHAT_ATTACHMENT_UNAVAILABLE', '文件已失效', {
             status: apiError.status,
           });
@@ -2787,34 +2866,10 @@ export class ChatStore {
       state = fetched.state ?? (fetched.originalDeletedAt ? 'placeholder' : state);
       degraded = fetched.degraded ?? resolvedVariant !== requestedVariant;
       this.#applyPresignMetadata(attachmentId, fetched);
-      if (target === null) {
-        const relPath =
-          resolvedVariant === 'original'
-            ? attachmentRelPathFor(now, attachmentId, currentAttachment.fileName)
-            : attachmentVariantRelPathFor(now, attachmentId, resolvedVariant, '', fetched.mime);
-        const absolutePath = resolveAccountRelativePath(this.#paths.accountDir, relPath);
-        const partPath = `${absolutePath}.part`;
-        ensureDir0700(path.dirname(absolutePath));
-        have = fileSize(partPath) ?? 0;
-        if (have > fetched.sizeBytes) {
-          rmSync(partPath, { force: true });
-          have = 0;
-        }
-        target = {
-          resolvedVariant,
-          relPath,
-          absolutePath,
-          partPath,
-          expectedSize: fetched.sizeBytes,
-          expectedSha: fetched.sha256 ?? '',
-          mime: fetched.mime,
-          width: fetched.variants?.[resolvedVariant]?.width ?? null,
-          height: fetched.variants?.[resolvedVariant]?.height ?? null,
-        };
-        if (resolvedVariant !== 'original') {
-          this.#ensureVariantRow(attachmentId, resolvedVariant, fetched);
-        }
-      } else {
+      if (resolvedVariant !== 'original') {
+        this.#ensureVariantRow(attachmentId, resolvedVariant, fetched);
+      }
+      if (target !== null) {
         target.expectedSize = fetched.sizeBytes;
         target.expectedSha = fetched.sha256 ?? target.expectedSha;
         target.mime = fetched.mime;
@@ -2849,267 +2904,307 @@ export class ChatStore {
       return fetched;
     };
 
-    try {
-      await fetchPresigned();
-      const activeTarget = getTarget();
-      if (activeTarget === null) {
-        throw new ChatStoreError('CHAT_ATTACHMENT_DOWNLOAD_FAILED', '附件下载目标未确定');
+    await fetchPresigned();
+    // 不同请求变体可能被服务端解析到同一实际变体（如 original → preview）；在写入落盘前按
+    // 实际变体加锁串行，避免并发写同一个 .part / 目标文件。
+    return this.#withTargetLock(`${attachmentId}:${resolvedVariant}`, async () => {
+      currentAttachment = this.getAttachment(attachmentId) ?? currentAttachment;
+      const afterWait = this.#cachedDownloadResult(
+        currentAttachment,
+        attachmentId,
+        requestedVariant,
+      );
+      if (afterWait !== null) return afterWait;
+      const initial = getPresigned();
+      if (initial === null) {
+        throw new ChatStoreError('CHAT_ATTACHMENT_DOWNLOAD_FAILED', '缺少附件下载地址');
       }
-      if (activeTarget.resolvedVariant === 'original') {
-        this.transaction(() => {
-          this.#requireDb()
-            .prepare(
-              "update attachments set local_status = 'downloading', downloaded_bytes = ?, local_error = null where attachment_id = ?",
-            )
-            .run(have, attachmentId);
-        });
-      } else {
-        this.transaction(() => {
-          this.#requireDb()
-            .prepare(
-              `insert into attachment_variants(attachment_id, variant, local_status, downloaded_bytes, created_at)
-               values (?, ?, 'downloading', ?, ?)
-               on conflict(attachment_id, variant) do update set
-                 local_status = 'downloading', downloaded_bytes = excluded.downloaded_bytes, local_error = null`,
-            )
-            .run(attachmentId, activeTarget.resolvedVariant, have, now);
-        });
+      const activeVariant = resolvedVariant;
+      const relPath =
+        activeVariant === 'original'
+          ? attachmentRelPathFor(now, attachmentId, currentAttachment.fileName)
+          : attachmentVariantRelPathFor(now, attachmentId, activeVariant, '', initial.mime);
+      const absolutePath = resolveAccountRelativePath(this.#paths.accountDir, relPath);
+      const partPath = `${absolutePath}.part`;
+      ensureDir0700(path.dirname(absolutePath));
+      have = fileSize(partPath) ?? 0;
+      if (have > initial.sizeBytes) {
+        rmSync(partPath, { force: true });
+        have = 0;
       }
-      const resumed = have > 0;
-
-      for (let attempt = 0; attempt < 5; attempt += 1) {
-        const before = getPresigned();
-        if (
-          before === null ||
-          (parseTimeMs(before.expiresAt) ?? 0) - TOKEN_DOWNLOAD_URL_SKEW_MS <= this.#now()
-        ) {
-          await fetchPresigned();
-        }
-        const current = getPresigned();
-        if (current === null) {
-          throw new ChatStoreError('CHAT_ATTACHMENT_DOWNLOAD_FAILED', '缺少附件下载地址');
-        }
-        const headers: Record<string, string> = {};
-        if (have > 0) headers.Range = `bytes=${have}-`;
-        let response: Response;
-        try {
-          response = await fetchImpl(current.url, {
-            method: 'GET',
-            headers,
-            ...(options.signal === undefined ? {} : { signal: options.signal }),
-          });
-        } catch (error) {
-          throw new ChatStoreError('CHAT_ATTACHMENT_DOWNLOAD_FAILED', '附件下载请求失败', {
-            cause: error,
-          });
-        }
-        if (response.status === 403) {
-          await response.body?.cancel().catch(() => undefined);
-          presigned = null;
-          continue;
-        }
-        if (response.status === 416 && have > 0) {
-          rmSync(activeTarget.partPath, { force: true });
-          have = 0;
-          continue;
-        }
-        if (response.status === 206) {
-          const contentRange = response.headers.get('content-range') ?? '';
-          if (!contentRange.startsWith(`bytes ${have}-`)) {
-            await response.body?.cancel().catch(() => undefined);
-            rmSync(activeTarget.partPath, { force: true });
-            have = 0;
-            continue;
-          }
-        } else if (response.status === 200) {
-          if (have > 0) {
-            await response.body?.cancel().catch(() => undefined);
-            rmSync(activeTarget.partPath, { force: true });
-            have = 0;
-            const retryWithRange = await fetchImpl(current.url, {
-              method: 'GET',
-              headers,
-              ...(options.signal === undefined ? {} : { signal: options.signal }),
-            });
-            if (retryWithRange.status === 403) {
-              presigned = null;
-              continue;
-            }
-            if (retryWithRange.status !== 200) {
-              await retryWithRange.body?.cancel().catch(() => undefined);
-              throw new ChatStoreError(
-                'CHAT_ATTACHMENT_DOWNLOAD_FAILED',
-                `附件下载失败（HTTP ${retryWithRange.status}）`,
-                { status: retryWithRange.status },
-              );
-            }
-            have = 0;
-            response = retryWithRange;
-          }
-        } else {
-          await response.body?.cancel().catch(() => undefined);
-          throw new ChatStoreError(
-            'CHAT_ATTACHMENT_DOWNLOAD_FAILED',
-            `附件下载失败（HTTP ${response.status}）`,
-            { status: response.status },
-          );
-        }
-        const append = response.status === 206 && have > 0;
-        if (!append) have = 0;
-        const fd = openSync(activeTarget.partPath, append ? 'a' : 'w', 0o600);
-        try {
-          ensureFile0600(activeTarget.partPath);
-          const reader = response.body?.getReader();
-          if (reader === undefined) {
-            const buffer = Buffer.from(await response.arrayBuffer());
-            writeSync(fd, buffer);
-            have += buffer.length;
-          } else {
-            for (;;) {
-              const chunk = await reader.read();
-              if (chunk.done) break;
-              const value = chunk.value;
-              const buffer = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
-              writeSync(fd, buffer);
-              have += buffer.length;
-            }
-          }
-        } finally {
-          closeSync(fd);
-        }
+      target = {
+        resolvedVariant: activeVariant,
+        relPath,
+        absolutePath,
+        partPath,
+        expectedSize: initial.sizeBytes,
+        expectedSha: initial.sha256 ?? '',
+        mime: initial.mime,
+        width: initial.variants?.[activeVariant]?.width ?? null,
+        height: initial.variants?.[activeVariant]?.height ?? null,
+      };
+      const activeTarget = target;
+      try {
         if (activeTarget.resolvedVariant === 'original') {
           this.transaction(() => {
             this.#requireDb()
-              .prepare('update attachments set downloaded_bytes = ? where attachment_id = ?')
+              .prepare(
+                "update attachments set local_status = 'downloading', downloaded_bytes = ?, local_error = null where attachment_id = ?",
+              )
               .run(have, attachmentId);
           });
         } else {
           this.transaction(() => {
             this.#requireDb()
               .prepare(
-                'update attachment_variants set downloaded_bytes = ? where attachment_id = ? and variant = ?',
+                `insert into attachment_variants(attachment_id, variant, local_status, downloaded_bytes, created_at)
+                 values (?, ?, 'downloading', ?, ?)
+                 on conflict(attachment_id, variant) do update set
+                   local_status = 'downloading', downloaded_bytes = excluded.downloaded_bytes, local_error = null`,
               )
-              .run(have, attachmentId, activeTarget.resolvedVariant);
+              .run(attachmentId, activeTarget.resolvedVariant, have, now);
           });
         }
-        if (have > activeTarget.expectedSize) {
-          rmSync(activeTarget.partPath, { force: true });
-          markFailed('CHAT_ATTACHMENT_SIZE_MISMATCH', 0);
+        const resumed = have > 0;
+
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+          const before = getPresigned();
+          if (
+            before === null ||
+            (parseTimeMs(before.expiresAt) ?? 0) - TOKEN_DOWNLOAD_URL_SKEW_MS <= this.#now()
+          ) {
+            await fetchPresigned();
+          }
+          const current = getPresigned();
+          if (current === null) {
+            throw new ChatStoreError('CHAT_ATTACHMENT_DOWNLOAD_FAILED', '缺少附件下载地址');
+          }
+          const headers: Record<string, string> = {};
+          if (have > 0) headers.Range = `bytes=${have}-`;
+          let response: Response;
+          try {
+            response = await fetchImpl(current.url, {
+              method: 'GET',
+              headers,
+              ...(options.signal === undefined ? {} : { signal: options.signal }),
+            });
+          } catch (error) {
+            throw new ChatStoreError('CHAT_ATTACHMENT_DOWNLOAD_FAILED', '附件下载请求失败', {
+              cause: error,
+            });
+          }
+          if (response.status === 403) {
+            await response.body?.cancel().catch(() => undefined);
+            presigned = null;
+            continue;
+          }
+          if (response.status === 416 && have > 0) {
+            rmSync(activeTarget.partPath, { force: true });
+            have = 0;
+            continue;
+          }
+          if (response.status === 206) {
+            const contentRange = response.headers.get('content-range') ?? '';
+            if (!contentRange.startsWith(`bytes ${have}-`)) {
+              await response.body?.cancel().catch(() => undefined);
+              rmSync(activeTarget.partPath, { force: true });
+              have = 0;
+              continue;
+            }
+          } else if (response.status === 200) {
+            if (have > 0) {
+              await response.body?.cancel().catch(() => undefined);
+              rmSync(activeTarget.partPath, { force: true });
+              have = 0;
+              const retryWithRange = await fetchImpl(current.url, {
+                method: 'GET',
+                headers,
+                ...(options.signal === undefined ? {} : { signal: options.signal }),
+              });
+              if (retryWithRange.status === 403) {
+                presigned = null;
+                continue;
+              }
+              if (retryWithRange.status !== 200) {
+                await retryWithRange.body?.cancel().catch(() => undefined);
+                throw new ChatStoreError(
+                  'CHAT_ATTACHMENT_DOWNLOAD_FAILED',
+                  `附件下载失败（HTTP ${retryWithRange.status}）`,
+                  { status: retryWithRange.status },
+                );
+              }
+              have = 0;
+              response = retryWithRange;
+            }
+          } else {
+            await response.body?.cancel().catch(() => undefined);
+            throw new ChatStoreError(
+              'CHAT_ATTACHMENT_DOWNLOAD_FAILED',
+              `附件下载失败（HTTP ${response.status}）`,
+              { status: response.status },
+            );
+          }
+          const append = response.status === 206 && have > 0;
+          if (!append) have = 0;
+          const fd = openSync(activeTarget.partPath, append ? 'a' : 'w', 0o600);
+          try {
+            ensureFile0600(activeTarget.partPath);
+            const reader = response.body?.getReader();
+            if (reader === undefined) {
+              const buffer = Buffer.from(await response.arrayBuffer());
+              writeSync(fd, buffer);
+              have += buffer.length;
+            } else {
+              for (;;) {
+                const chunk = await reader.read();
+                if (chunk.done) break;
+                const value = chunk.value;
+                const buffer = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+                writeSync(fd, buffer);
+                have += buffer.length;
+              }
+            }
+          } finally {
+            closeSync(fd);
+          }
+          if (activeTarget.resolvedVariant === 'original') {
+            this.transaction(() => {
+              this.#requireDb()
+                .prepare('update attachments set downloaded_bytes = ? where attachment_id = ?')
+                .run(have, attachmentId);
+            });
+          } else {
+            this.transaction(() => {
+              this.#requireDb()
+                .prepare(
+                  'update attachment_variants set downloaded_bytes = ? where attachment_id = ? and variant = ?',
+                )
+                .run(have, attachmentId, activeTarget.resolvedVariant);
+            });
+          }
+          if (have > activeTarget.expectedSize) {
+            rmSync(activeTarget.partPath, { force: true });
+            markFailed(activeTarget.resolvedVariant, 'CHAT_ATTACHMENT_SIZE_MISMATCH', 0);
+            throw new ChatStoreError('CHAT_ATTACHMENT_SIZE_MISMATCH', '附件大小与元数据不一致');
+          }
+          if (have < activeTarget.expectedSize) {
+            continue;
+          }
+          break;
+        }
+
+        if (have !== activeTarget.expectedSize) {
+          markFailed(activeTarget.resolvedVariant, 'CHAT_ATTACHMENT_SIZE_MISMATCH', have);
           throw new ChatStoreError('CHAT_ATTACHMENT_SIZE_MISMATCH', '附件大小与元数据不一致');
         }
-        if (have < activeTarget.expectedSize) {
-          continue;
+        if (activeTarget.expectedSha !== '') {
+          const actualSha = sha256FileHex(activeTarget.partPath);
+          if (actualSha.toLowerCase() !== activeTarget.expectedSha.toLowerCase()) {
+            rmSync(activeTarget.partPath, { force: true });
+            markFailed(activeTarget.resolvedVariant, 'CHAT_ATTACHMENT_HASH_MISMATCH', 0);
+            throw new ChatStoreError('CHAT_ATTACHMENT_HASH_MISMATCH', '附件 sha256 校验失败');
+          }
         }
-        break;
-      }
-
-      if (have !== activeTarget.expectedSize) {
-        markFailed('CHAT_ATTACHMENT_SIZE_MISMATCH', have);
-        throw new ChatStoreError('CHAT_ATTACHMENT_SIZE_MISMATCH', '附件大小与元数据不一致');
-      }
-      if (activeTarget.expectedSha !== '') {
-        const actualSha = sha256FileHex(activeTarget.partPath);
-        if (actualSha.toLowerCase() !== activeTarget.expectedSha.toLowerCase()) {
-          rmSync(activeTarget.partPath, { force: true });
-          markFailed('CHAT_ATTACHMENT_HASH_MISMATCH', 0);
-          throw new ChatStoreError('CHAT_ATTACHMENT_HASH_MISMATCH', '附件 sha256 校验失败');
-        }
-      }
-      renameSync(activeTarget.partPath, activeTarget.absolutePath);
-      ensureFile0600(activeTarget.absolutePath);
-      if (activeTarget.resolvedVariant === 'original') {
-        this.transaction(() => {
-          this.#requireDb()
-            .prepare(
-              `update attachments set
+        renameSync(activeTarget.partPath, activeTarget.absolutePath);
+        ensureFile0600(activeTarget.absolutePath);
+        if (activeTarget.resolvedVariant === 'original') {
+          this.transaction(() => {
+            this.#requireDb()
+              .prepare(
+                `update attachments set
+                   local_status = 'ready',
+                   local_rel_path = ?,
+                   downloaded_bytes = ?,
+                   size_bytes = ?,
+                   sha256 = case when ? <> '' then ? else sha256 end,
+                   last_access_at = ?,
+                   local_error = null
+                 where attachment_id = ?`,
+              )
+              .run(
+                activeTarget.relPath,
+                activeTarget.expectedSize,
+                activeTarget.expectedSize,
+                activeTarget.expectedSha,
+                activeTarget.expectedSha,
+                this.#now(),
+                attachmentId,
+              );
+          });
+        } else {
+          this.transaction(() => {
+            const db = this.#requireDb();
+            db.prepare(
+              `insert into attachment_variants(
+                 attachment_id, variant, mime, size_bytes, width, height, sha256,
+                 local_status, local_rel_path, downloaded_bytes, last_access_at, local_error, created_at
+               ) values (?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?, ?, null, ?)
+               on conflict(attachment_id, variant) do update set
+                 mime = excluded.mime,
+                 size_bytes = excluded.size_bytes,
+                 width = coalesce(excluded.width, attachment_variants.width),
+                 height = coalesce(excluded.height, attachment_variants.height),
+                 sha256 = coalesce(excluded.sha256, attachment_variants.sha256),
                  local_status = 'ready',
-                 local_rel_path = ?,
-                 downloaded_bytes = ?,
-                 size_bytes = ?,
-                 sha256 = case when ? <> '' then ? else sha256 end,
-                 last_access_at = ?,
-                 local_error = null
-               where attachment_id = ?`,
-            )
-            .run(
+                 local_rel_path = excluded.local_rel_path,
+                 downloaded_bytes = excluded.downloaded_bytes,
+                 last_access_at = excluded.last_access_at,
+                 local_error = null`,
+            ).run(
+              attachmentId,
+              activeTarget.resolvedVariant,
+              activeTarget.mime,
+              activeTarget.expectedSize,
+              activeTarget.width,
+              activeTarget.height,
+              activeTarget.expectedSha === '' ? null : activeTarget.expectedSha,
               activeTarget.relPath,
               activeTarget.expectedSize,
-              activeTarget.expectedSize,
-              activeTarget.expectedSha,
-              activeTarget.expectedSha,
               this.#now(),
-              attachmentId,
+              now,
             );
-        });
-      } else {
-        this.transaction(() => {
-          const db = this.#requireDb();
-          db.prepare(
-            `insert into attachment_variants(
-               attachment_id, variant, mime, size_bytes, width, height, sha256,
-               local_status, local_rel_path, downloaded_bytes, last_access_at, local_error, created_at
-             ) values (?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?, ?, null, ?)
-             on conflict(attachment_id, variant) do update set
-               mime = excluded.mime,
-               size_bytes = excluded.size_bytes,
-               width = coalesce(excluded.width, attachment_variants.width),
-               height = coalesce(excluded.height, attachment_variants.height),
-               sha256 = coalesce(excluded.sha256, attachment_variants.sha256),
-               local_status = 'ready',
-               local_rel_path = excluded.local_rel_path,
-               downloaded_bytes = excluded.downloaded_bytes,
-               last_access_at = excluded.last_access_at,
-               local_error = null`,
-          ).run(
-            attachmentId,
-            activeTarget.resolvedVariant,
-            activeTarget.mime,
-            activeTarget.expectedSize,
-            activeTarget.width,
-            activeTarget.height,
-            activeTarget.expectedSha === '' ? null : activeTarget.expectedSha,
-            activeTarget.relPath,
-            activeTarget.expectedSize,
-            this.#now(),
-            now,
+          });
+        }
+        if (activeTarget.resolvedVariant === 'original') this.enforceAttachmentLimit();
+        this.#afterWrite();
+        return {
+          attachmentId,
+          localRelPath: activeTarget.relPath,
+          absolutePath: activeTarget.absolutePath,
+          sizeBytes: activeTarget.expectedSize,
+          sha256: activeTarget.expectedSha,
+          resumed,
+          variant: requestedVariant,
+          resolvedVariant: activeTarget.resolvedVariant,
+          degraded,
+          state,
+        };
+      } catch (error) {
+        const failedTarget = getTarget();
+        if (error instanceof ChatStoreError && error.code === 'CHAT_ATTACHMENT_UNAVAILABLE') {
+          if (failedTarget !== null) rmSync(failedTarget.partPath, { force: true });
+          throw error;
+        }
+        const apiError = asApiError(error);
+        if (apiError?.status === 404 || apiError?.status === 403) {
+          if (failedTarget !== null) rmSync(failedTarget.partPath, { force: true });
+          markUnavailable(
+            failedTarget?.resolvedVariant ?? resolvedVariant,
+            apiError.code ?? 'ATTACHMENT_NOT_FOUND',
           );
-        });
-      }
-      if (activeTarget.resolvedVariant === 'original') this.enforceAttachmentLimit();
-      this.#afterWrite();
-      return {
-        attachmentId,
-        localRelPath: activeTarget.relPath,
-        absolutePath: activeTarget.absolutePath,
-        sizeBytes: activeTarget.expectedSize,
-        sha256: activeTarget.expectedSha,
-        resumed,
-        variant: requestedVariant,
-        resolvedVariant: activeTarget.resolvedVariant,
-        degraded,
-        state,
-      };
-    } catch (error) {
-      const failedTarget = getTarget();
-      if (error instanceof ChatStoreError && error.code === 'CHAT_ATTACHMENT_UNAVAILABLE') {
-        if (failedTarget !== null) rmSync(failedTarget.partPath, { force: true });
+          throw new ChatStoreError('CHAT_ATTACHMENT_UNAVAILABLE', '文件已失效', {
+            status: apiError.status,
+          });
+        }
+        const currentSize = failedTarget === null ? 0 : (fileSize(failedTarget.partPath) ?? 0);
+        const code =
+          error instanceof ChatStoreError ? error.code : 'CHAT_ATTACHMENT_DOWNLOAD_FAILED';
+        if (code !== 'CHAT_ATTACHMENT_SIZE_MISMATCH' && code !== 'CHAT_ATTACHMENT_HASH_MISMATCH') {
+          markFailed(failedTarget?.resolvedVariant ?? resolvedVariant, code, currentSize);
+        }
         throw error;
       }
-      const apiError = asApiError(error);
-      if (apiError?.status === 404 || apiError?.status === 403) {
-        if (failedTarget !== null) rmSync(failedTarget.partPath, { force: true });
-        markUnavailable(apiError.code ?? 'ATTACHMENT_NOT_FOUND');
-        throw new ChatStoreError('CHAT_ATTACHMENT_UNAVAILABLE', '文件已失效', {
-          status: apiError.status,
-        });
-      }
-      const currentSize = failedTarget === null ? 0 : (fileSize(failedTarget.partPath) ?? 0);
-      const code = error instanceof ChatStoreError ? error.code : 'CHAT_ATTACHMENT_DOWNLOAD_FAILED';
-      if (code !== 'CHAT_ATTACHMENT_SIZE_MISMATCH' && code !== 'CHAT_ATTACHMENT_HASH_MISMATCH') {
-        markFailed(code, currentSize);
-      }
-      throw error;
-    }
+    });
   }
 
   #ensureVariantRow(
@@ -3215,12 +3310,8 @@ export class ChatStore {
     } catch (error) {
       const apiError = asApiError(error);
       if (apiError?.status === 404 || apiError?.status === 403) {
-        this.#markVariantFailed(
-          attachmentId,
-          requestedVariant,
-          apiError.code ?? 'ATTACHMENT_NOT_FOUND',
-          0,
-        );
+        // 换取签名失败只报告不可用，不改动本地任何缓存状态：客户端本地缓存不因服务端
+        // 临时 403/404（例如签名服务抖动 / 刚过保留期）被标记失效，已有文件仍可离线查看。
         throw new ChatStoreError('CHAT_ATTACHMENT_UNAVAILABLE', '文件已失效', {
           status: apiError.status,
         });
@@ -3260,17 +3351,26 @@ export class ChatStore {
   }
 
   /**
-   * LRU 淘汰：本地附件总量超过上限时按 last_access_at 升序删文件（保留元数据，
-   * 重置为 local_status='none'）；被 outbox 或 pending/sending/failed 消息引用的附件不淘汰。
+   * LRU 淘汰：本地附件（原图 + 缩略图 / 预览图变体）总量超过上限时按 last_access_at 升序删文件
+   * （保留元数据行，重置为 local_status='none'）；被 outbox 或 pending/sending/failed 消息
+   * 引用的附件及其变体不淘汰。`evicted`：原图记 `attachmentId`，变体记 `attachmentId:variant`。
    */
   enforceAttachmentLimit(limitBytes = this.#attachmentLimitBytes): EvictResult {
     const db = this.#requireDb();
-    const rows = db
+    type EvictEntry = {
+      key: string;
+      kind: 'original' | 'variant';
+      attachmentId: string;
+      variant: 'thumb' | 'preview' | null;
+      sizeBytes: number;
+      localRelPath: string | null;
+      lastAccessAt: number | null;
+    };
+    const originalRows = db
       .prepare(
         `select attachment_id, size_bytes, local_rel_path, last_access_at
          from attachments
-         where local_status = 'ready'
-         order by coalesce(last_access_at, 0) asc, attachment_id asc`,
+         where local_status = 'ready'`,
       )
       .all() as Array<{
       attachment_id: string;
@@ -3278,6 +3378,44 @@ export class ChatStore {
       local_rel_path: string | null;
       last_access_at: number | null;
     }>;
+    const variantRows = db
+      .prepare(
+        `select attachment_id, variant, coalesce(size_bytes, 0) as size_bytes, local_rel_path, last_access_at
+         from attachment_variants
+         where local_status = 'ready'`,
+      )
+      .all() as Array<{
+      attachment_id: string;
+      variant: 'thumb' | 'preview';
+      size_bytes: number;
+      local_rel_path: string | null;
+      last_access_at: number | null;
+    }>;
+    const entries: EvictEntry[] = [
+      ...originalRows.map((row) => ({
+        key: `${row.attachment_id}\u0000original`,
+        kind: 'original' as const,
+        attachmentId: row.attachment_id,
+        variant: null,
+        sizeBytes: row.size_bytes,
+        localRelPath: row.local_rel_path,
+        lastAccessAt: row.last_access_at,
+      })),
+      ...variantRows.map((row) => ({
+        key: `${row.attachment_id}\u0000${row.variant}`,
+        kind: 'variant' as const,
+        attachmentId: row.attachment_id,
+        variant: row.variant,
+        sizeBytes: row.size_bytes,
+        localRelPath: row.local_rel_path,
+        lastAccessAt: row.last_access_at,
+      })),
+    ].sort((a, b) => {
+      const da = a.lastAccessAt ?? 0;
+      const dbTime = b.lastAccessAt ?? 0;
+      if (da !== dbTime) return da - dbTime;
+      return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+    });
     const protectedIds = new Set<string>(
       (
         db
@@ -3290,28 +3428,37 @@ export class ChatStore {
           .all() as Array<{ attachment_id: string }>
       ).map((row) => row.attachment_id),
     );
-    let total = rows.reduce((sum, row) => sum + row.size_bytes, 0);
+    let total = entries.reduce((sum, entry) => sum + entry.sizeBytes, 0);
     const evicted: string[] = [];
     let freedBytes = 0;
-    for (const row of rows) {
+    for (const entry of entries) {
       if (total <= limitBytes) break;
-      if (protectedIds.has(row.attachment_id)) continue;
-      if (row.local_rel_path !== null) {
+      if (protectedIds.has(entry.attachmentId)) continue;
+      if (entry.localRelPath !== null) {
         try {
-          const absolute = resolveAccountRelativePath(this.#paths.accountDir, row.local_rel_path);
+          const absolute = resolveAccountRelativePath(this.#paths.accountDir, entry.localRelPath);
           rmSync(absolute, { force: true });
         } catch {
           // 路径异常 / 文件已删：继续清理元数据。
         }
       }
-      db.prepare(
-        `update attachments set local_status = 'none', local_rel_path = null,
-           downloaded_bytes = 0, last_access_at = null, local_error = null
-         where attachment_id = ?`,
-      ).run(row.attachment_id);
-      total -= row.size_bytes;
-      freedBytes += row.size_bytes;
-      evicted.push(row.attachment_id);
+      if (entry.kind === 'original') {
+        db.prepare(
+          `update attachments set local_status = 'none', local_rel_path = null,
+             downloaded_bytes = 0, last_access_at = null, local_error = null
+           where attachment_id = ?`,
+        ).run(entry.attachmentId);
+        evicted.push(entry.attachmentId);
+      } else {
+        db.prepare(
+          `update attachment_variants set local_status = 'none', local_rel_path = null,
+             downloaded_bytes = 0, last_access_at = null, local_error = null
+           where attachment_id = ? and variant = ?`,
+        ).run(entry.attachmentId, entry.variant);
+        evicted.push(`${entry.attachmentId}:${entry.variant}`);
+      }
+      total -= entry.sizeBytes;
+      freedBytes += entry.sizeBytes;
     }
     if (evicted.length > 0) this.#afterWrite();
     return { evicted, freedBytes };
@@ -3409,16 +3556,19 @@ export class ChatStore {
       const row = db.prepare(sql).get() as { n: number } | undefined;
       return row?.n ?? 0;
     };
+    const readyAttachmentBytes = count(
+      `select coalesce(sum(size_bytes), 0) as n from (
+         select size_bytes from attachments where local_status = 'ready'
+         union all
+         select coalesce(size_bytes, 0) as size_bytes from attachment_variants where local_status = 'ready'
+       )`,
+    );
     return {
       dbBytes: sizeOf(this.#paths.dbFile),
       walBytes: sizeOf(this.#paths.dbWalFile),
       shmBytes: sizeOf(this.#paths.dbShmFile),
-      attachmentBytes: count(
-        "select coalesce(sum(size_bytes), 0) as n from attachments where local_status = 'ready'",
-      ),
-      readyAttachmentBytes: count(
-        "select coalesce(sum(size_bytes), 0) as n from attachments where local_status = 'ready'",
-      ),
+      attachmentBytes: readyAttachmentBytes,
+      readyAttachmentBytes,
       conversationCount: count('select count(*) as n from conversations'),
       messageCount: count('select count(*) as n from messages'),
       attachmentCount: count('select count(*) as n from attachments'),

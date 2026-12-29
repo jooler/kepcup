@@ -8,18 +8,76 @@ export const MIN_VOICE_DURATION_MS = 1;
 
 export type ComposerAttachmentKind = 'image' | 'video' | 'file';
 
+/** 服务端阶段 A 默认白名单（与 apps/connect/internal/im/attachments.go 对齐）。 */
+export const ALLOWED_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'] as const;
+export const ALLOWED_IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif'] as const;
+export const ALLOWED_VIDEO_MIMES = [
+  'video/mp4',
+  'video/quicktime',
+  'video/webm',
+  'video/x-m4v',
+] as const;
+export const ALLOWED_VIDEO_EXTENSIONS = ['mp4', 'm4v', 'mov', 'webm'] as const;
+export const ALLOWED_FILE_EXTENSIONS = [
+  'pdf',
+  'doc',
+  'docx',
+  'xls',
+  'xlsx',
+  'ppt',
+  'pptx',
+  'txt',
+  'md',
+  'csv',
+  'zip',
+  'rar',
+  '7z',
+  'mp3',
+  'mp4',
+  'mov',
+  'webm',
+  'm4v',
+  'wav',
+  'm4a',
+  'ogg',
+  'aac',
+] as const;
+
+function fileExtension(name: string): string {
+  const index = name.lastIndexOf('.');
+  return index <= 0 ? '' : name.slice(index + 1).toLowerCase();
+}
+
+function includesValue(list: readonly string[], value: string): boolean {
+  return list.includes(value);
+}
+
 export function classifyFileForAttachment(file: {
   name: string;
   type: string;
 }): ComposerAttachmentKind {
   const mime = file.type.toLowerCase();
-  if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|heic|heif)$/i.test(file.name)) {
+  const ext = fileExtension(file.name);
+  if (includesValue(ALLOWED_IMAGE_MIMES, mime) || includesValue(ALLOWED_IMAGE_EXTENSIONS, ext)) {
     return 'image';
   }
-  if (mime.startsWith('video/') || /\.(mp4|m4v|mov|webm|mkv|avi|3gp)$/i.test(file.name)) {
+  if (includesValue(ALLOWED_VIDEO_MIMES, mime) || includesValue(ALLOWED_VIDEO_EXTENSIONS, ext)) {
     return 'video';
   }
   return 'file';
+}
+
+/** 发送前按服务端默认白名单校验：不在白名单的文件提前报「不支持的文件类型」。 */
+export function isSupportedAttachmentFile(file: { name: string; type: string }): boolean {
+  const mime = file.type.toLowerCase();
+  const ext = fileExtension(file.name);
+  return (
+    includesValue(ALLOWED_IMAGE_MIMES, mime) ||
+    includesValue(ALLOWED_IMAGE_EXTENSIONS, ext) ||
+    includesValue(ALLOWED_VIDEO_MIMES, mime) ||
+    includesValue(ALLOWED_VIDEO_EXTENSIONS, ext) ||
+    includesValue(ALLOWED_FILE_EXTENSIONS, ext)
+  );
 }
 
 export type MediaLimitError = 'video-too-large' | 'voice-too-large' | 'voice-too-long';
@@ -45,6 +103,42 @@ export function validateMediaLimits(input: {
 
 export function variantKey(attachmentId: string, variant: AttachmentVariant): string {
   return `${attachmentId}:${variant}`;
+}
+
+export type PlaybackKind = 'video' | 'audio' | 'expired' | 'unsupported';
+
+/**
+ * 播放类型 / 过期判定：原文件已清理（state=placeholder 或无 URL）或被服务端降级到
+ * 非原图变体时一律视为已过期，避免把仅剩的占位元数据错判成可播放（一直播失败）。
+ */
+export function resolvePlaybackKind(resolved: {
+  state?: 'full' | 'placeholder' | null;
+  resolvedVariant?: AttachmentVariant | null;
+  url?: string | null;
+  mime?: string | null;
+}): PlaybackKind {
+  if (
+    resolved.state === 'placeholder' ||
+    resolved.resolvedVariant !== 'original' ||
+    typeof resolved.url !== 'string' ||
+    resolved.url === ''
+  ) {
+    return 'expired';
+  }
+  const mime = (resolved.mime ?? '').toLowerCase();
+  if (mime.startsWith('video/')) return 'video';
+  if (mime.startsWith('audio/')) return 'audio';
+  return 'unsupported';
+}
+
+/** base64 → 字节数组（用于把本地附件读成 Blob URL 播放，不走 data URL）。 */
+export function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
 }
 
 /** 语音时长：优先用库里归一化的 durationMs，其次解析 payloadJson.durationMs。 */

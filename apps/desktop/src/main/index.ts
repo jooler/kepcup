@@ -55,6 +55,7 @@ import {
   registerAppsUiScheme,
 } from './apps-ui';
 import { installFileAppProtocol, watchFileAppFrameScripts } from './file-apps';
+import { installChatMediaProtocol } from './chat-media';
 import { isOpenablePreviewLinkUrl } from './apps-ui-policy';
 import {
   isAbsoluteFilePath,
@@ -1135,6 +1136,15 @@ function bootstrap(): void {
     log: (message, error) => {
       const detail = error instanceof Error ? ` — ${error.message}` : '';
       console.warn(`[file-app] ${message}${detail}`);
+    },
+  });
+
+  // kepcup-chat（docs/design/71-connect.md §11.15）：Connect IM 媒体主进程代理——渲染层只拿
+  // kepcup-chat:// 协议 URL，主进程换取预签名并转发取流（Range 透传），不落盘、不写日志。
+  installChatMediaProtocol(session.defaultSession, {
+    resolve: async (input) => {
+      if (chatIpcHost === null) throw new Error('chat host not ready');
+      return chatIpcHost.resolveAttachmentMedia(input);
     },
   });
 

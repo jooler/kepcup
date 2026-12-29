@@ -6133,6 +6133,7 @@ export const enUS = {
   'connectIm.video': '[Video]',
   'connectIm.voice': '[Voice]',
   'connectIm.videoTooLarge': 'Video exceeds the 100 MB limit',
+  'connectIm.unsupportedFileType': 'Unsupported file type',
   'connectIm.voiceTooLarge': 'Voice message exceeds the 10 MB limit',
   'connectIm.voiceTooLong': 'Voice message cannot exceed 60 seconds',
   'connectIm.voicePlay': 'Play voice message',

@@ -384,15 +384,41 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
         mediaType: 'audio',
         state: 'full',
         degraded: false,
+        variants: {
+          thumb: {
+            variant: 'thumb',
+            url: `https://oss.test/${id}/thumb?sig=leak`,
+            expiresAt: new Date(FIXED_ISO).toISOString(),
+            mime: 'image/webp',
+            sizeBytes: 1,
+          },
+        },
       });
       const resolved = (await invoke('platform:chat:getAttachmentUrl', {
         attachmentId,
         variant: 'original',
-      })) as { url: string; variant: string; resolvedVariant: string };
+      })) as {
+        url: string;
+        variant: string;
+        resolvedVariant: string;
+        variants: Record<string, { url: string }>;
+      };
       expect(resolved.variant).toBe('original');
       expect(resolved.resolvedVariant).toBe('original');
-      expect(resolved.url).toContain('variant=original');
+      expect(resolved.url).toBe(`kepcup-chat://attachment/${attachmentId}?variant=original`);
+      expect(resolved.url).not.toMatch(/^https?:/);
+      expect(resolved.variants.thumb?.url).toBe(
+        `kepcup-chat://attachment/${attachmentId}?variant=thumb`,
+      );
+      expect(JSON.stringify(resolved)).not.toContain('oss.test');
+      expect(JSON.stringify(resolved)).not.toContain('sig=leak');
       expect(api.calls.download.at(-1)).toEqual({ attachmentId, variant: 'original' });
+
+      // 仅主进程协议处理器可用的解析口仍返回上游预签名 URL，但不注册到 IPC。
+      const media = await host.resolveAttachmentMedia({ attachmentId, variant: 'original' });
+      expect(media.url).toBe(`https://oss.test/${attachmentId}?variant=original`);
+      expect(media.mime).toBe('audio/wav');
+      expect(media.resolvedVariant).toBe('original');
     } finally {
       await host.close();
       cleanup();
@@ -419,6 +445,24 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
     } finally {
       await host.close();
       temp.cleanup();
+    }
+  });
+
+  it('resolveAttachmentMedia 不注册为 IPC 通道，账号不一致时 fail-closed', async () => {
+    const { host, invoke, setCurrentAccount, cleanup } = setupHost();
+    try {
+      setCurrentAccount('u-media-a');
+      await invoke('platform:chat:open', { accountId: 'u-media-a' });
+      setCurrentAccount('u-media-b');
+      await expect(
+        host.resolveAttachmentMedia({ attachmentId: 'att-x', variant: 'original' }),
+      ).rejects.toMatchObject({ code: 'CHAT_ACCOUNT_MISMATCH' });
+      expect(() =>
+        invoke('platform:chat:resolveAttachmentMedia', { attachmentId: 'att-x' }),
+      ).toThrow(/missing channel/);
+    } finally {
+      await host.close();
+      cleanup();
     }
   });
 });

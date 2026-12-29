@@ -717,3 +717,453 @@ describe('attachment variants (thumb / preview / original)', () => {
     }
   });
 });
+
+describe('阶段 B 复审修复（缓存状态 / 变体 LRU / 本地降级命中 / 并发落盘）', () => {
+  it('getAttachmentUrl 403/404 不改本地缓存状态，原图与变体都能继续离线读取与计入容量', async () => {
+    const { store, api, clock, temp } = await setup();
+    try {
+      const original = new TextEncoder().encode('original-bytes');
+      const thumb = new Uint8Array([1, 2, 3]);
+      seedImage(store, {
+        id: 'att-keep',
+        fileName: 'photo.jpg',
+        mime: 'image/jpeg',
+        sizeBytes: original.byteLength,
+        sha256: sha256(original),
+        mediaType: 'image',
+        variantStatus: 'ready',
+        thumb: { mime: 'image/webp', sizeBytes: thumb.byteLength, width: 24, height: 24 },
+      });
+      api.downloadImpl = async (id, query) => {
+        const variant = query?.variant ?? 'original';
+        const bytes = variant === 'thumb' ? thumb : original;
+        return {
+          ...derivativeUrl(
+            id,
+            variant,
+            bytes,
+            clock,
+            variant === 'thumb' ? 'image/webp' : 'image/jpeg',
+            `https://oss.test/${id}`,
+          ),
+          ...(variant === 'original'
+            ? {
+                fileName: 'photo.jpg',
+                mime: 'image/jpeg',
+                sizeBytes: original.byteLength,
+                sha256: sha256(original),
+              }
+            : {}),
+        } as ImAttachmentDownloadUrl;
+      };
+      const fetchImpl = fakeFetch(async (url) => {
+        const bytes = url.endsWith('/thumb') ? thumb : original;
+        return new Response(Buffer.from(bytes), { status: 200 });
+      });
+      const originalResult = await store.downloadAttachment(api, 'att-keep', { fetch: fetchImpl });
+      const thumbResult = await store.downloadAttachment(api, 'att-keep', {
+        variant: 'thumb',
+        fetch: fetchImpl,
+      });
+      const usageBefore = store.getUsage();
+      expect(usageBefore.attachmentBytes).toBe(original.byteLength + thumb.byteLength);
+
+      api.downloadImpl = async () => {
+        throw Object.assign(new Error('forbidden'), { status: 403, code: 'FORBIDDEN' });
+      };
+      await expect(
+        store.getAttachmentUrl(api, 'att-keep', { variant: 'original' }),
+      ).rejects.toMatchObject({ code: 'CHAT_ATTACHMENT_UNAVAILABLE' });
+      await expect(
+        store.getAttachmentUrl(api, 'att-keep', { variant: 'thumb' }),
+      ).rejects.toMatchObject({ code: 'CHAT_ATTACHMENT_UNAVAILABLE' });
+
+      const att = store.getAttachment('att-keep')!;
+      expect(att.localStatus).toBe('ready');
+      expect(att.variantCache.thumb.localStatus).toBe('ready');
+      expect(store.getLocalAttachmentPath('att-keep')?.absolutePath).toBe(
+        originalResult.absolutePath,
+      );
+      expect(store.getLocalAttachmentPath('att-keep', { variant: 'thumb' })?.absolutePath).toBe(
+        thumbResult.absolutePath,
+      );
+      expect(existsSync(originalResult.absolutePath)).toBe(true);
+      expect(existsSync(thumbResult.absolutePath)).toBe(true);
+      expect(store.getUsage().attachmentBytes).toBe(original.byteLength + thumb.byteLength);
+    } finally {
+      store.close();
+      temp.cleanup();
+    }
+  });
+
+  it('enforceAttachmentLimit 把缩略图 / 预览图一并纳入 LRU，并保护 pending 引用的附件', async () => {
+    const { store, api, clock, temp } = await setup();
+    try {
+      const original = new Uint8Array(100).fill(7);
+      const thumb = new Uint8Array(3).fill(1);
+      const preview = new Uint8Array(4).fill(2);
+      const bytesByVariant = new Map<string, Uint8Array>([
+        ['original', original],
+        ['thumb', thumb],
+        ['preview', preview],
+      ]);
+      seedImage(store, {
+        id: 'att-lru',
+        fileName: 'photo.jpg',
+        mime: 'image/jpeg',
+        sizeBytes: original.byteLength,
+        sha256: sha256(original),
+        mediaType: 'image',
+        variantStatus: 'ready',
+        thumb: { mime: 'image/webp', sizeBytes: thumb.byteLength, width: 24, height: 24 },
+        preview: { mime: 'image/webp', sizeBytes: preview.byteLength, width: 1280, height: 1280 },
+      });
+      api.downloadImpl = async (id, query) => {
+        const variant = query?.variant ?? 'original';
+        const bytes = bytesByVariant.get(variant)!;
+        return {
+          ...derivativeUrl(
+            id,
+            variant as AttachmentVariant,
+            bytes,
+            clock,
+            variant === 'original' ? 'image/jpeg' : 'image/webp',
+            `https://oss.test/${id}`,
+          ),
+          ...(variant === 'original'
+            ? {
+                fileName: 'photo.jpg',
+                mime: 'image/jpeg',
+                sizeBytes: original.byteLength,
+                sha256: sha256(original),
+              }
+            : {}),
+        } as ImAttachmentDownloadUrl;
+      };
+      const fetchImpl = fakeFetch(async (url) => {
+        const variant = url.slice(url.lastIndexOf('/') + 1);
+        return new Response(Buffer.from(bytesByVariant.get(variant)!), { status: 200 });
+      });
+      const thumbResult = await store.downloadAttachment(api, 'att-lru', {
+        variant: 'thumb',
+        fetch: fetchImpl,
+      });
+      clock.advance(10);
+      await store.downloadAttachment(api, 'att-lru', { variant: 'preview', fetch: fetchImpl });
+      clock.advance(10);
+      await store.downloadAttachment(api, 'att-lru', { fetch: fetchImpl });
+      expect(store.getUsage().attachmentBytes).toBe(107);
+
+      const evicted = store.setAttachmentLimit(104);
+      expect(evicted).toEqual({ evicted: ['att-lru:thumb'], freedBytes: 3 });
+      expect(existsSync(thumbResult.absolutePath)).toBe(false);
+      const afterEvict = store.getAttachment('att-lru')!;
+      expect(afterEvict.variantCache.thumb.localStatus).toBe('none');
+      expect(afterEvict.variantCache.thumb.localRelPath).toBeNull();
+      expect(afterEvict.variantCache.preview.localStatus).toBe('ready');
+      expect(afterEvict.localStatus).toBe('ready');
+      expect(store.getUsage().attachmentBytes).toBe(104);
+
+      // pending 消息 / outbox 引用的附件受保护，即使上限为 0 也不淘汰。
+      store.upsertConversation(serverConversation('conv-protected'));
+      const sentLocal = store.sendAttachmentMessage('conv-protected', {
+        fileName: 'pending.png',
+        messageType: 'image',
+        bytes: new Uint8Array(50).fill(9),
+      });
+      const localPath = store.getLocalAttachmentPath(
+        sentLocal.attachment.attachmentId,
+      )?.absolutePath;
+      expect(localPath).toBeDefined();
+      const protectedEvict = store.setAttachmentLimit(0);
+      expect(protectedEvict.evicted).not.toContain(sentLocal.attachment.attachmentId);
+      expect(existsSync(localPath!)).toBe(true);
+    } finally {
+      store.close();
+      temp.cleanup();
+    }
+  });
+
+  it('rebuildCache({clearServerCache:true}) 删除待清理附件时同时删除其变体磁盘文件', async () => {
+    const { store, api, clock, temp } = await setup();
+    try {
+      const thumb = new Uint8Array([5, 6, 7]);
+      seedImage(store, {
+        id: 'att-rebuild',
+        fileName: 'photo.jpg',
+        mime: 'image/jpeg',
+        sizeBytes: 100,
+        sha256: 'sha-rebuild',
+        mediaType: 'image',
+        variantStatus: 'ready',
+        thumb: { mime: 'image/webp', sizeBytes: thumb.byteLength, width: 24, height: 24 },
+      });
+      api.downloadImpl = async (id) => ({
+        ...derivativeUrl(id, 'thumb', thumb, clock, 'image/webp', `https://oss.test/${id}`),
+      });
+      const fetchImpl = fakeFetch(async () => new Response(Buffer.from(thumb), { status: 200 }));
+      const thumbResult = await store.downloadAttachment(api, 'att-rebuild', {
+        variant: 'thumb',
+        fetch: fetchImpl,
+      });
+      expect(existsSync(thumbResult.absolutePath)).toBe(true);
+      api.conversations = [serverConversation('conv-media', { lastSeq: 0 })];
+      await store.rebuildCache(api, { clearServerCache: true });
+      expect(store.getAttachment('att-rebuild')).toBeNull();
+      expect(existsSync(thumbResult.absolutePath)).toBe(false);
+    } finally {
+      store.close();
+      temp.cleanup();
+    }
+  });
+
+  it('本地缓存按服务端降级规则命中：原图已删时 original 命中已缓存的 preview', async () => {
+    const { store, api, clock, temp } = await setup();
+    try {
+      const preview = new Uint8Array([9, 8, 7, 6]);
+      seedImage(store, {
+        id: 'att-local-fallback',
+        fileName: 'photo.jpg',
+        mime: 'image/jpeg',
+        sizeBytes: 100,
+        sha256: 'sha-fallback',
+        mediaType: 'image',
+        variantStatus: 'ready',
+        originalExpiresAt: '2027-01-28T00:00:00.000Z',
+        originalDeletedAt: '2027-01-29T00:00:00.000Z',
+        thumb: { mime: 'image/webp', sizeBytes: 3, width: 24, height: 24 },
+        preview: { mime: 'image/webp', sizeBytes: preview.byteLength, width: 1280, height: 1280 },
+      });
+      api.downloadImpl = async (id) => ({
+        ...derivativeUrl(id, 'preview', preview, clock, 'image/webp', `https://oss.test/${id}`),
+        variant: 'preview',
+        state: 'placeholder',
+        degraded: true,
+        originalDeletedAt: '2027-01-29T00:00:00.000Z',
+      });
+      const fetchImpl = fakeFetch(async () => new Response(Buffer.from(preview), { status: 200 }));
+      const previewResult = await store.downloadAttachment(api, 'att-local-fallback', {
+        variant: 'preview',
+        fetch: fetchImpl,
+      });
+      const callsBefore = api.calls.download.length;
+      const originalHit = await store.downloadAttachment(api, 'att-local-fallback', {
+        variant: 'original',
+        fetch: fetchImpl,
+      });
+      expect(api.calls.download.length).toBe(callsBefore);
+      expect(originalHit.resolvedVariant).toBe('preview');
+      expect(originalHit.degraded).toBe(true);
+      expect(originalHit.state).toBe('placeholder');
+      expect(originalHit.variant).toBe('original');
+      expect(originalHit.absolutePath).toBe(previewResult.absolutePath);
+    } finally {
+      store.close();
+      temp.cleanup();
+    }
+  });
+
+  it('并发请求不同变体但服务端解析到同一变体时串行落盘且只下载一次', async () => {
+    const { store, api, clock, temp } = await setup();
+    try {
+      const thumb = new Uint8Array([3, 1, 4, 1, 5]);
+      seedImage(store, {
+        id: 'att-race',
+        fileName: 'photo.jpg',
+        mime: 'image/jpeg',
+        sizeBytes: 100,
+        sha256: 'sha-race',
+        mediaType: 'image',
+        variantStatus: 'ready',
+        thumb: { mime: 'image/webp', sizeBytes: thumb.byteLength, width: 24, height: 24 },
+      });
+      api.downloadImpl = async (id, query) => {
+        const requested = query?.variant ?? 'original';
+        const result = derivativeUrl(
+          id,
+          'thumb',
+          thumb,
+          clock,
+          'image/webp',
+          `https://oss.test/${id}`,
+        );
+        return {
+          ...result,
+          variant: 'thumb',
+          ...(requested === 'original'
+            ? {
+                state: 'placeholder',
+                degraded: true,
+                originalDeletedAt: '2027-01-29T00:00:00.000Z',
+              }
+            : {}),
+        } as ImAttachmentDownloadUrl;
+      };
+      let fetchCalls = 0;
+      const fetchImpl = fakeFetch(async () => {
+        fetchCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return new Response(Buffer.from(thumb), { status: 200 });
+      });
+      const [a, b] = await Promise.all([
+        store.downloadAttachment(api, 'att-race', { variant: 'original', fetch: fetchImpl }),
+        store.downloadAttachment(api, 'att-race', { variant: 'thumb', fetch: fetchImpl }),
+      ]);
+      expect(fetchCalls).toBe(1);
+      expect(a.resolvedVariant).toBe('thumb');
+      expect(a.degraded).toBe(true);
+      expect(b.resolvedVariant).toBe('thumb');
+      expect(b.degraded).toBe(false);
+      expect(a.absolutePath).toBe(b.absolutePath);
+      expect(readFileSync(a.absolutePath).equals(Buffer.from(thumb))).toBe(true);
+    } finally {
+      store.close();
+      temp.cleanup();
+    }
+  });
+});
+
+describe('阶段 B 复审修复：本地降级命中矩阵', () => {
+  it('服务端 thumb 元数据缺失时 thumb 请求命中已缓存的 preview；原图已删时 original 命中已缓存 thumb', async () => {
+    const { store, api, clock, temp } = await setup();
+    try {
+      const preview = new Uint8Array([2, 4, 6, 8]);
+      const thumb = new Uint8Array([1, 3, 5]);
+      seedImage(store, {
+        id: 'att-no-thumb',
+        fileName: 'photo-a.jpg',
+        mime: 'image/jpeg',
+        sizeBytes: 100,
+        sha256: 'sha-a',
+        mediaType: 'image',
+        variantStatus: 'ready',
+        thumb: null,
+        preview: { mime: 'image/webp', sizeBytes: preview.byteLength, width: 1280, height: 1280 },
+      });
+      api.downloadImpl = async (id) => {
+        const iso = new Date(clock.now() + 300_000).toISOString();
+        return {
+          url: `https://oss.test/${id}/preview`,
+          expiresAt: iso,
+          fileName: 'photo-a.jpg',
+          mime: 'image/webp',
+          sizeBytes: preview.byteLength,
+          sha256: sha256(preview),
+          variant: 'preview',
+          mediaType: 'image',
+          state: 'placeholder',
+          degraded: true,
+          originalDeletedAt: '2027-01-29T00:00:00.000Z',
+          variants: {
+            preview: {
+              variant: 'preview',
+              url: `https://oss.test/${id}/preview`,
+              expiresAt: iso,
+              mime: 'image/webp',
+              sizeBytes: preview.byteLength,
+              sha256: sha256(preview),
+            },
+          },
+        } as ImAttachmentDownloadUrl;
+      };
+      const fetchImpl = fakeFetch(async () => new Response(Buffer.from(preview), { status: 200 }));
+      await store.downloadAttachment(api, 'att-no-thumb', {
+        variant: 'preview',
+        fetch: fetchImpl,
+      });
+      const callsBefore = api.calls.download.length;
+      const thumbHit = await store.downloadAttachment(api, 'att-no-thumb', {
+        variant: 'thumb',
+        fetch: fetchImpl,
+      });
+      expect(api.calls.download.length).toBe(callsBefore);
+      expect(thumbHit.resolvedVariant).toBe('preview');
+      expect(thumbHit.degraded).toBe(true);
+      expect(thumbHit.state).toBe('placeholder');
+
+      seedImage(store, {
+        id: 'att-only-thumb',
+        fileName: 'photo-b.jpg',
+        mime: 'image/jpeg',
+        sizeBytes: 100,
+        sha256: 'sha-b',
+        mediaType: 'image',
+        variantStatus: 'ready',
+        originalDeletedAt: '2027-01-29T00:00:00.000Z',
+        thumb: { mime: 'image/webp', sizeBytes: thumb.byteLength, width: 24, height: 24 },
+        preview: { mime: 'image/webp', sizeBytes: 4, width: 1280, height: 1280 },
+      });
+      api.downloadImpl = async (id) => ({
+        ...derivativeUrl(id, 'thumb', thumb, clock, 'image/webp', `https://oss.test/${id}`),
+        variant: 'thumb',
+        state: 'placeholder',
+        degraded: true,
+        originalDeletedAt: '2027-01-29T00:00:00.000Z',
+      });
+      const thumbFetch = fakeFetch(async () => new Response(Buffer.from(thumb), { status: 200 }));
+      await store.downloadAttachment(api, 'att-only-thumb', {
+        variant: 'thumb',
+        fetch: thumbFetch,
+      });
+      const callsBeforeOriginal = api.calls.download.length;
+      const originalHit = await store.downloadAttachment(api, 'att-only-thumb', {
+        variant: 'original',
+        fetch: thumbFetch,
+      });
+      expect(api.calls.download.length).toBe(callsBeforeOriginal);
+      expect(originalHit.resolvedVariant).toBe('thumb');
+      expect(originalHit.degraded).toBe(true);
+      expect(originalHit.state).toBe('placeholder');
+    } finally {
+      store.close();
+      temp.cleanup();
+    }
+  });
+
+  it('preview 元数据存在但本地未缓存 preview 时仍走网络，不拿已缓存的 thumb 顶替', async () => {
+    const { store, api, clock, temp } = await setup();
+    try {
+      const thumb = new Uint8Array([1, 2, 3]);
+      const preview = new Uint8Array([4, 5, 6, 7]);
+      seedImage(store, {
+        id: 'att-meta',
+        fileName: 'photo.jpg',
+        mime: 'image/jpeg',
+        sizeBytes: 100,
+        sha256: 'sha-meta',
+        mediaType: 'image',
+        variantStatus: 'ready',
+        thumb: { mime: 'image/webp', sizeBytes: thumb.byteLength, width: 24, height: 24 },
+        preview: { mime: 'image/webp', sizeBytes: preview.byteLength, width: 1280, height: 1280 },
+      });
+      api.downloadImpl = async (id, query) => {
+        const variant = query?.variant ?? 'original';
+        const bytes = variant === 'thumb' ? thumb : preview;
+        return derivativeUrl(
+          id,
+          variant as AttachmentVariant,
+          bytes,
+          clock,
+          'image/webp',
+          `https://oss.test/${id}`,
+        );
+      };
+      const fetchImpl = fakeFetch(async (url) => {
+        const variant = url.slice(url.lastIndexOf('/') + 1);
+        return new Response(Buffer.from(variant === 'thumb' ? thumb : preview), { status: 200 });
+      });
+      await store.downloadAttachment(api, 'att-meta', { variant: 'thumb', fetch: fetchImpl });
+      const callsBefore = api.calls.download.length;
+      const previewResult = await store.downloadAttachment(api, 'att-meta', {
+        variant: 'preview',
+        fetch: fetchImpl,
+      });
+      expect(api.calls.download.length).toBe(callsBefore + 1);
+      expect(previewResult.resolvedVariant).toBe('preview');
+      expect(previewResult.degraded).toBe(false);
+    } finally {
+      store.close();
+      temp.cleanup();
+    }
+  });
+});

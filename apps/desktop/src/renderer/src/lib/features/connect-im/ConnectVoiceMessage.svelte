@@ -4,7 +4,7 @@
   import { AudioLines, Loader2, Pause, Play } from '@lucide/svelte';
   import { t } from '$lib/i18n';
   import { connectIm } from './connect-im.svelte';
-  import { formatVoiceDuration, voiceDurationMs } from './connect-im-media';
+  import { formatVoiceDuration, resolvePlaybackKind, voiceDurationMs } from './connect-im-media';
 
   let { message }: { message: MessageRecord } = $props();
 
@@ -16,6 +16,14 @@
   let loading = $state(false);
   let error = $state<string | null>(null);
   let audio: HTMLAudioElement | null = null;
+  let localBlobUrl: string | null = null;
+
+  function revokeLocalBlobUrl(): void {
+    if (localBlobUrl !== null) {
+      URL.revokeObjectURL(localBlobUrl);
+      localBlobUrl = null;
+    }
+  }
 
   function stopAudio(): void {
     if (audio !== null) {
@@ -25,6 +33,7 @@
       audio = null;
     }
     playing = false;
+    revokeLocalBlobUrl();
   }
 
   async function toggle(): Promise<void> {
@@ -40,39 +49,59 @@
     loading = true;
     error = null;
     try {
-      // 本地已有原文件（自己刚发 / 已缓存）：直接离线播放；否则用签发的短时效 URL。
-      let url =
-        message.attachment?.localStatus === 'ready'
-          ? await connectIm.readLocalMediaDataUrl(attachmentId, 'original')
-          : null;
+      // 本地已有原文件（自己刚发 / 已缓存）：读成 Blob URL 离线播放；否则用主进程
+      // 媒体代理协议 URL（kepcup-chat:）播放，不直接接触预签名远程 URL。
+      let local: { url: string; mime: string } | null = null;
+      if (message.attachment?.localStatus === 'ready') {
+        local = await connectIm.readLocalMediaBlobUrl(attachmentId, 'original');
+      }
+      let url: string;
       let mime = message.attachment?.mime ?? '';
-      if (url === null) {
+      if (local !== null) {
+        url = local.url;
+        mime = local.mime || mime;
+      } else {
         const resolved = await connectIm.resolveAttachmentUrl(attachmentId, 'original');
+        const kind = resolvePlaybackKind(resolved);
+        if (kind === 'expired') {
+          error = t('connectIm.voiceExpired');
+          return;
+        }
+        if (kind !== 'audio') {
+          error = t('connectIm.voiceUnavailable');
+          return;
+        }
         url = resolved.url;
         mime = resolved.mime;
       }
-      if (!mime.startsWith('audio/')) {
-        error = t('connectIm.voiceExpired');
+      if (!mime.toLowerCase().startsWith('audio/')) {
+        if (local !== null) URL.revokeObjectURL(local.url);
+        error = t('connectIm.voiceUnavailable');
         return;
       }
       stopAudio();
+      if (local !== null) localBlobUrl = local.url;
       const el = new Audio(url);
       audio = el;
       el.onended = () => {
         playing = false;
         if (audio === el) audio = null;
+        revokeLocalBlobUrl();
       };
       el.onerror = () => {
         playing = false;
         error = t('connectIm.voiceUnavailable');
         if (audio === el) audio = null;
+        revokeLocalBlobUrl();
       };
       playing = true;
       await el.play().catch(() => {
         playing = false;
         error = t('connectIm.voiceUnavailable');
+        revokeLocalBlobUrl();
       });
     } catch (errorCaught) {
+      revokeLocalBlobUrl();
       error =
         errorCaught instanceof Error && errorCaught.message !== ''
           ? errorCaught.message

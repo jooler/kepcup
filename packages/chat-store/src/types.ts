@@ -395,6 +395,10 @@ export interface AttachmentUrlResult {
 }
 
 export interface EvictResult {
+  /**
+   * 被淘汰的本地缓存条目：原图记 `attachmentId`，衍生变体记 `attachmentId:variant`
+   * （thumb / preview 与总容量共同参与 LRU；删文件但保留元数据行）。
+   */
   evicted: string[];
   freedBytes: number;
 }

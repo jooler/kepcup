@@ -5758,6 +5758,7 @@ export const zhCN = {
   'connectIm.video': '[视频]',
   'connectIm.voice': '[语音]',
   'connectIm.videoTooLarge': '视频超过 100 MB 上限',
+  'connectIm.unsupportedFileType': '不支持的文件类型',
   'connectIm.voiceTooLarge': '语音超过 10 MB 上限',
   'connectIm.voiceTooLong': '语音不能超过 60 秒',
   'connectIm.voicePlay': '播放语音',
