@@ -485,6 +485,25 @@ export class ConnectClient {
     );
   }
 
+  /** 上传 / 更换群会话头像（multipart/form-data 字段 `file`，PNG / JPEG，仅群聊 owner / admin）。 */
+  uploadConversationAvatar(
+    conversationId: string,
+    file: Blob,
+    options: { fileName?: string; signal?: AbortSignal } = {},
+  ): Promise<ConnectSchema<'ImConversation'>> {
+    const form = new FormData();
+    if (options.fileName !== undefined) {
+      form.append('file', file, options.fileName);
+    } else {
+      form.append('file', file);
+    }
+    return this.request(
+      'POST',
+      `${CONNECT_API_PREFIX}/im/conversations/${encodeSegment(conversationId)}/avatar`,
+      { auth: 'bearer', formData: form, signal: options.signal },
+    );
+  }
+
   leaveConversation(conversationId: string, signal?: AbortSignal): Promise<void> {
     return this.request(
       'DELETE',

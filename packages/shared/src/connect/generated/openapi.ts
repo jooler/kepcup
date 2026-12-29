@@ -1183,6 +1183,43 @@ export interface paths {
         patch: operations["updateConversation"];
         trace?: never;
     };
+    "/api/v1/im/conversations/{conversationId}/avatar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 获取群会话头像图片（公开）
+         * @description 公开读取群会话头像二进制（经 connect 从对象存储读取并回填 `Content-Type`），不需要 Bearer 令牌，
+         *     供客户端 `<img>` 直接加载（`avatarUrl` 为带 `?v=<版本>` 的稳定地址）；未上传头像返回 404 `NOT_FOUND`；
+         *     `im.enabled=false` 时返回 503 `IM_DISABLED`。
+         */
+        get: operations["getConversationAvatar"];
+        put?: never;
+        /**
+         * 上传 / 更换群会话头像（multipart/form-data）
+         * @description 仅群聊（type=group）owner / admin 可操作；单聊 / official 返回 400 `INVALID_REQUEST`，
+         *     非群主 / 管理员 403 `NOT_GROUP_ADMIN`，非成员 403 `NOT_CONVERSATION_MEMBER`，会话不存在 404 `CONVERSATION_NOT_FOUND`，
+         *     已解散 409 `CONVERSATION_DISSOLVED`，禁言 / 封禁 403 `IM_MUTED` / `IM_BANNED`。
+         *     字段 `file`（multipart 文件），按内容嗅探仅接受 PNG / JPEG（与用户头像一致），宽高 ≤ 2048，
+         *     单文件上限 `KEPCUP_CONNECT_ATTACHMENT_MAX_IMAGE_BYTES`（默认 10 MiB，与 IM 附件图片上限一致）。
+         *     头像存入独立前缀 `im/avatars/{conversationId}/avatar`（确定性 key 覆盖旧对象），更新 `im_conversations.avatar_url` 为
+         *     公开可访问地址 `GET /api/v1/im/conversations/{conversationId}/avatar?v=<版本>`，写 `group_avatar_updated` system 消息并扇出
+         *     `conversation.updated` 事件（与 `PATCH` 的 `avatarUrl` 更新同一链路；`PATCH` 字符串字段保持兼容）。
+         *     会话解散后头像对象由 `jobs purges` 回收。
+         *     错误：400 `INVALID_REQUEST`、401 `UNAUTHORIZED`、403 `NOT_CONVERSATION_MEMBER` / `NOT_GROUP_ADMIN` / `IM_MUTED` / `IM_BANNED`、
+         *     404 `CONVERSATION_NOT_FOUND`、409 `CONVERSATION_DISSOLVED`、413 `ATTACHMENT_TOO_LARGE`、415 `ATTACHMENT_TYPE_NOT_ALLOWED`、
+         *     503 `ATTACHMENT_STORE_UNAVAILABLE` / `IM_DISABLED` / `SERVICE_UNAVAILABLE`。
+         */
+        post: operations["uploadConversationAvatar"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/im/conversations/{conversationId}/members": {
         parameters: {
             query?: never;
@@ -2070,6 +2107,7 @@ export interface components {
             id: string;
             type: components["schemas"]["ImConversationType"];
             title: string;
+            /** @description 群头像 URL；经上传端点写入时为公开地址 `/api/v1/im/conversations/{id}/avatar?v=<版本>`，亦可由 PATCH 写入任意 ≤1024 字符串 */
             avatarUrl: string | null;
             announcement: string | null;
             /** Format: uuid */
@@ -2127,7 +2165,7 @@ export interface components {
             /** @description 下一页不透明游标；没有更多结果时为 null */
             nextCursor: string | null;
         };
-        /** @description 至少提供一个字段；`announcement` / `avatarUrl` 传空串表示置空。 */
+        /** @description 至少提供一个字段；`announcement` / `avatarUrl` 传空串表示置空；群头像图片上传请使用 `POST /api/v1/im/conversations/{conversationId}/avatar`。 */
         UpdateConversationRequest: {
             title?: string;
             avatarUrl?: string;
@@ -4489,6 +4527,71 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    getConversationAvatar: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 群头像图片（PNG / JPEG） */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": string;
+                    "image/jpeg": string;
+                };
+            };
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    uploadConversationAvatar: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 更新后的会话（含最新 avatarUrl） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImConversation"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["AttachmentTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
         };

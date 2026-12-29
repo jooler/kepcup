@@ -753,7 +753,7 @@ Connect 是**管理 KepCup 注册用户与官方服务的运维控制台 + 服�
 
 **服务端交付（`apps/connect`）**
 
-- 用户侧 IM API `/api/v1/im/*`（Bearer 用户令牌，纳入 `authMiddleware` 强制鉴权路径）：单聊（direct）、群聊（group，含建群 / 邀请与移除成员 / 退群 / 群主与管理员角色 / 群主转让 / 改群名头像公告 / 系统消息）、文本 / 图片 / 文件消息、附件上传与鉴权换取预签名下载 URL、撤回、已读位、多端同步、举报、设备推送令牌。
+- 用户侧 IM API `/api/v1/im/*`（Bearer 用户令牌，纳入 `authMiddleware` 强制鉴权路径；群头像公开读取端点 `GET .../avatar` 除外）：单聊（direct）、群聊（group，含建群 / 邀请与移除成员 / 退群 / 群主与管理员角色 / 群主转让 / 改群名头像公告 / 群头像上传与公开读取 / 系统消息）、文本 / 图片 / 文件消息、附件上传与鉴权换取预签名下载 URL、撤回、已读位、多端同步、举报、设备推送令牌。
 - 管理侧 IM API `/api/v1/admin/im/*`（管理端令牌，纳入 `adminMiddleware` 的鉴权 / 限流 / 审计 IP·UA）：会话与消息查询 / 下架、附件元数据查看与鉴权换取预签名下载 URL、举报审核、审核记录、禁言 / 封禁、官方账号、服务开关与配额。
 - 实时：复用 `internal/realtime`（HS256 connect token）与 Centrifugo 作为**同步提示**投递通道；权威状态（消息正文、会话、成员、游标）永远在 PostgreSQL，附件二进制在阿里云 OSS（`local` 仅本地 dev / 测试），**绝不入 PostgreSQL**。
 - 复用阶段 1：`users` / `devices`（已有 `push_token` / `push_token_updated_at` 列与活跃设备唯一索引 `devices_push_token_key`）/ `audit_log` / `admin_users` / `admin_sessions`、access token 的 `did` claim（发送设备）、可信代理解析后的 IP 与审计 actor 体系。
@@ -794,7 +794,7 @@ Connect 是**管理 KepCup 注册用户与官方服务的运维控制台 + 服�
 - 建群：`POST /im/conversations {type:group, title, memberUserIds}`，创建者为 `owner`，初始成员（含创建者）≤ 成员上限（默认 200）；写入一条 `system` 消息（`payload.event=group_created`）；受日建群配额与 `im.group_create_enabled` 约束。
 - 成员：`POST .../members` 邀请（owner / admin；受成员上限与目标账号状态 / 封禁校验，成功写 `member_joined` system 消息并初始化入群者 `last_read_seq = 当前 last_seq`）；`DELETE .../members/{userId}` 移除（owner / admin，不能移除 owner；成功写 `member_removed` system 消息并给被移除者扇出 `conversation.member_changed`）；`DELETE /conversations/{id}` 退群（owner 退群时自动把 owner 转给最早加入的 active 成员并写 `owner_transferred` + `member_left` system 消息；无其它成员则会话 `dissolved` 并写 `conversation_dissolved`）。
 - 角色：`owner` / `admin` / `member`；群主可任命 / 撤销管理员、转让群主（`PUT .../members/{userId}/role {role}`，转让 owner 同事务将原 owner 降为 member）；owner / admin 才能改群名 / 头像 / 公告、拉人、移除成员；管理员不能撤消群主、不能操作其它管理员（仅 owner 可）。角色变更写 `role_changed` system 消息。
-- 群信息：`PATCH /conversations/{id}` 可改 `title`（1–64）/ `avatarUrl` / `announcement`（≤500，可置空），每次修改写对应 system 消息（`group_renamed` / `group_avatar_updated` / `group_announcement_updated`）。
+- 群信息：`PATCH /conversations/{id}` 可改 `title`（1–64）/ `avatarUrl` / `announcement`（≤500，可置空），每次修改写对应 system 消息（`group_renamed` / `group_avatar_updated` / `group_announcement_updated`）。群头像上传：`POST /api/v1/im/conversations/{conversationId}/avatar`（multipart 字段 `file`，按内容嗅探仅 PNG / JPEG，宽高 ≤2048，单文件上限沿用附件图片 `KEPCUP_CONNECT_ATTACHMENT_MAX_IMAGE_BYTES` 默认 10MiB），仅 group owner / admin；对象存独立前缀 `im/avatars/{conversationId}/avatar`（确定性 key 覆盖旧对象），`avatar_url` 写公开地址 `GET /api/v1/im/conversations/{conversationId}/avatar?v=<版本>`，写 `group_avatar_updated` system 消息并扇出 `conversation.updated`；公开 `GET` 无需 Bearer；会话解散后由 `jobs purges` 删除头像对象并置空 `avatar_url`。
 - 系统消息：`message_type=system`、`sender_type=system`，`body` 为空，`payload` 存结构化字段（事件类型与必要参数），与业务变更同事务分配会话 `seq`、写入 `im_messages`、扇出 `im_user_events`（事件 type `message.created`）；默认不写离线推送 job（避免入口 / 退群类噪声，客户端前台拉取即可）；不可撤回、不参与文本审核。
 
 **迁移 `0009_im_attachments`**（步骤 2）
@@ -895,6 +895,8 @@ type PresignOptions struct {
 | `GET /api/v1/im/conversations` | `listConversations` | 键集分页（`last_message_at DESC, id DESC`），`cursor` / `limit`（默认 20，1–100）；项含 `type` / `title` / `lastMessage` 摘要 / `lastSeq` / `lastReadSeq` / `unreadCount` / `mutedUntil` / `status` |
 | `GET /api/v1/im/conversations/{conversationId}` | `getConversation` | 会话详情 + active 成员（`role` / `lastReadSeq`；不返回手机号等敏感字段）；非成员 403 `NOT_CONVERSATION_MEMBER`，不存在 404 `CONVERSATION_NOT_FOUND` |
 | `PATCH /api/v1/im/conversations/{conversationId}` | `updateConversation` | 群聊改 `title`（1–64）/ `avatarUrl` / `announcement`（≤500，可置空）（owner / admin），写对应 system 消息；1:1 与 official 不允许（400 `INVALID_REQUEST` / 403 `NOT_GROUP_ADMIN`） |
+| `POST /api/v1/im/conversations/{conversationId}/avatar` | `uploadConversationAvatar` | `multipart/form-data` 字段 `file`；仅群聊 owner / admin；PNG / JPEG（宽高 ≤2048，≤ `KEPCUP_CONNECT_ATTACHMENT_MAX_IMAGE_BYTES` 默认 10MiB）；存 `im/avatars/{conversationId}/avatar`（覆盖旧对象）并更新 `avatarUrl` 为公开地址、写 `group_avatar_updated` system 消息与 `conversation.updated` 事件；错误 400 `INVALID_REQUEST`、401、403 `NOT_CONVERSATION_MEMBER` / `NOT_GROUP_ADMIN` / `IM_MUTED` / `IM_BANNED`、404 `CONVERSATION_NOT_FOUND`、409 `CONVERSATION_DISSOLVED`、413 `ATTACHMENT_TOO_LARGE`、415 `ATTACHMENT_TYPE_NOT_ALLOWED`、503 `ATTACHMENT_STORE_UNAVAILABLE` / `IM_DISABLED` |
+| `GET /api/v1/im/conversations/{conversationId}/avatar` | `getConversationAvatar` | 公开读取群头像二进制（无需 Bearer，供客户端 `<img>` 直接加载）；未上传 404 `NOT_FOUND`；im 关闭 503 `IM_DISABLED` |
 | `DELETE /api/v1/im/conversations/{conversationId}` | `leaveConversation` | 退出群聊（1:1 不可退，400）；owner 退出自动转给最早加入的 active 成员（写 `owner_transferred` + `member_left` system 消息），无其他成员则会话 `dissolved` |
 | `POST /api/v1/im/conversations/{conversationId}/members` | `addConversationMembers` | 体 `{userIds[]}`；owner / admin；超上限 409 `CONVERSATION_FULL`；拉入被封禁用户 403 `TARGET_RESTRICTED`；成功写 `member_joined` system 消息 |
 | `DELETE /api/v1/im/conversations/{conversationId}/members/{userId}` | `removeConversationMember` | owner / admin 移除成员（不能移除 owner；成员可移除自己，owner 需先转让）；写 `member_removed` system 消息与 `conversation.member_changed` 事件 |
@@ -1267,7 +1269,7 @@ type PresignOptions struct {
 
 - 建群 / 成员 / 角色 / 退群端点保持不变：`POST/PATCH/DELETE /im/conversations/{id}`、`POST /members`、`DELETE /members/{userId}`、`PUT /members/{userId}/role`；成员列表随会话详情 `members[]` 返回（含 `displayName` / `avatarUrl` / `role`），无独立成员列表端点。
 - 权限语义：owner / admin 可改群名 / 头像 / 公告、邀请、移除成员（owner 不能移除自己需先转让，admin 只能移除普通成员）；仅 owner 可任命 / 撤销管理员、转让群主（原 owner 同事务降为 member）；owner 退群自动转给最早加入的 active 成员，无其他成员则会话 `dissolved`；1v1 不可退群。
-- 群头像本期仅 `PATCH` 的 `avatarUrl` 字符串（≤1024），无独立群头像上传端点（如后续需要另行新增）。
+- 群头像本期仅 `PATCH` 的 `avatarUrl` 字符串（≤1024）；独立群头像上传端点后续在 §11.18 补充（`POST /api/v1/im/conversations/{conversationId}/avatar`）。
 
 **验证**：`apps/connect` 随提交新增 `im_users_integration_test.go`（搜索匹配 / 掩码 / 排除本人 / 游标分页 / 限流 / 名片 404 等）；宿主 `packages/shared` 的 `check:openapi` / `check:generated` 通过。
 
@@ -1319,4 +1321,23 @@ type PresignOptions struct {
 - 群头像暂只能经 `updateGroupInfo` 的 `avatarUrl` 写入 URL，面板未提供头像上传；
 - 用户搜索结果未渲染远端 `avatarUrl`（渲染层 CSP `img-src` 未放开远端域名，当前统一用昵称首字占位）；
 - 真实多账号端到端联调与截图原生小应用（阶段 E）仍待后续轮次。
+
+### 11.18 群头像上传端点（2026-12-29，apps/connect + 宿主契约）
+
+**范围**：为群会话提供头像图片上传 / 更换与公开读取端点，并接入既有 `im_conversations.avatar_url`、群信息更新事件与 `jobs purges` 清理；不改用户头像与 IM 附件协议。
+
+**端点**
+
+- `POST /api/v1/im/conversations/{conversationId}/avatar`（`uploadConversationAvatar`，Bearer）：`multipart/form-data` 字段 `file`；仅群聊（direct / official 返回 400 `INVALID_REQUEST`）且 owner / admin（普通成员 403 `NOT_GROUP_ADMIN`，非成员 403 `NOT_CONVERSATION_MEMBER`，不存在 404 `CONVERSATION_NOT_FOUND`，已解散 409 `CONVERSATION_DISSOLVED`，禁言 / 封禁 403 `IM_MUTED` / `IM_BANNED`）；按内容嗅探仅接受 PNG / JPEG（与用户头像一致），声明为图片时须与嗅探一致，宽高 ≤2048，单文件上限复用 `KEPCUP_CONNECT_ATTACHMENT_MAX_IMAGE_BYTES`（默认 10MiB）；成功 200 返回更新后的 `ImConversation`。
+- `GET /api/v1/im/conversations/{conversationId}/avatar`（`getConversationAvatar`，公开无需 Bearer，`authMiddleware` 单独放行该 GET 路径）：返回头像二进制（`image/png` / `image/jpeg`，`Cache-Control: public, max-age=3600`）；未上传 404 `NOT_FOUND`；存储不可用 503 `ATTACHMENT_STORE_UNAVAILABLE`；`im.enabled=false` 时 503 `IM_DISABLED`。
+- 存储与字段：对象 key 为确定性 `im/avatars/{conversationId}/avatar`（覆盖旧对象，无逐次变更孤儿）；成功后 `avatar_url` 写 `{PUBLIC_BASE_URL}/api/v1/im/conversations/{conversationId}/avatar?v=<毫秒时间戳>`，同事务写 `group_avatar_updated` system 消息并扇出 `conversation.updated`（与 `PATCH` 的 `avatarUrl` 同一链路；`PATCH` 任意 ≤1024 字符串字段保持兼容）。
+- 清理：`jobs purges` 新增 `im_conversation_avatars` 步骤——对 `type=group AND status='dissolved' AND avatar_url IS NOT NULL AND updated_at < now - retention` 的会话先删确定性头像对象，成功后置空 `avatar_url`（不再重复扫描）；对象删除失败计入 `Failed` 留待下轮重试。
+- 错误码沿用 IM 附件约定：413 `ATTACHMENT_TOO_LARGE`（details.maxBytes）、415 `ATTACHMENT_TYPE_NOT_ALLOWED`、503 `ATTACHMENT_STORE_UNAVAILABLE`；`PATCH` 校验 / 行为不变。
+
+**测试与验证**
+
+- `internal/httpapi/im_conversation_avatar_integration_test.go`：owner / admin 上传与覆盖更新、公开读取与缓存头、会话 `avatarUrl` / 系统消息 / `conversation.updated` 事件落库、普通成员 / 非成员 / 不存在 / 单聊 / 已解散错误码、缺字段 / 伪装图片 / 类型不一致 / 超限、IM 关闭 503、存储不可用 503。
+- `internal/purge/purge_test.go`：`TestRunPurgesDissolvedConversationAvatars` 覆盖已解散过期会话头像对象删除与 `avatar_url` 置空、active / 未到期会话保留、无 blob 报错、删除失败下轮重试。
+- 契约与生成物：宿主 `packages/shared/src/connect/openapi.yaml` / `client.ts`（`uploadConversationAvatar`）/ `generated/openapi.ts`，`apps/connect/api/openapi.yaml` + `internal/httpapi/openapi.gen.go`，Web `web/src/api/schema.d.ts`。
+- **未做**：Web Console 群头像上传入口（当前仅官方账号表单有 `avatarUrl` 输入）；桌面端 / 移动端群头像上传 UI 未接入本端点。
 
