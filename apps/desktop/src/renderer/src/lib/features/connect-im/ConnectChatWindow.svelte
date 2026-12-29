@@ -50,6 +50,13 @@
       conversation.status === 'active' &&
       connectIm.groupManagementAvailable,
   );
+  // 旧 preload / 主进程未重启时缺阶段 C 方法：隐藏入口但给出重启提示（与新建表单一致）。
+  const groupManagementUnavailable = $derived(
+    conversation !== null &&
+      conversation.type === 'group' &&
+      conversation.status === 'active' &&
+      !connectIm.groupManagementAvailable,
+  );
 
   let draft = $state('');
   let listEl = $state<HTMLElement | null>(null);
@@ -372,6 +379,14 @@
           >
             <Settings2 class="size-4" aria-hidden="true" />
           </Button>
+        {:else if groupManagementUnavailable}
+          <span
+            class="max-w-56 truncate text-[11px] text-muted-foreground"
+            title={t('connectIm.groupManageUnavailableRestart')}
+            data-testid="connect-im-group-manage-unavailable"
+          >
+            {t('connectIm.groupManageUnavailableRestart')}
+          </span>
         {/if}
         <span
           class={[

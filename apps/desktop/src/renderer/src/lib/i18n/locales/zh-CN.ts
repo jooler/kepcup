@@ -5900,6 +5900,8 @@ export const zhCN = {
   'connectIm.featureUnavailableRestart': '当前应用版本不支持该操作，请完全退出并重新打开应用后重试',
   'connectIm.searchUnavailableRestart':
     '当前应用版本不支持用户搜索，请完全退出并重新打开应用后重试',
+  'connectIm.groupManageUnavailableRestart':
+    '当前应用版本不支持群聊管理，请完全退出并重新打开应用后重试',
   'connectIm.userProfileLoading': '正在查询用户…',
 } as const;
 

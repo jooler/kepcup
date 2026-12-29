@@ -201,8 +201,13 @@ export class UserProfileLookup {
   }
 
   reset(): void {
+    if (this.#disposed) return;
     this.#lastId = '';
-    this.setUserId('');
+    this.#clearTimer();
+    this.#generation += 1;
+    this.user = null;
+    this.error = null;
+    this.status = 'idle';
   }
 
   dispose(): void {

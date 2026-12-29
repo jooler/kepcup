@@ -481,6 +481,9 @@ describe('ConnectImState 群成员水合（P1）', () => {
     try {
       expect(mocks.chat.refreshConversation).not.toHaveBeenCalled();
 
+      const withSys1 = { ...conversation, lastSeq: 4 };
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [withSys1] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: withSys1, members });
       mocks.chat.getMessages.mockResolvedValue({
         items: [textPreview('sys-1', 'system')],
         hasMore: false,
@@ -490,6 +493,9 @@ describe('ConnectImState 群成员水合（P1）', () => {
       await state.loadLocal();
       expect(mocks.chat.refreshConversation).toHaveBeenCalledTimes(1);
 
+      const withSys2 = { ...conversation, lastSeq: 5 };
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [withSys2] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: withSys2, members });
       mocks.chat.getMessages.mockResolvedValue({
         items: [textPreview('sys-2', 'system')],
         hasMore: false,
@@ -533,6 +539,217 @@ describe('ConnectImState 群成员水合（P1）', () => {
       delete (mocks.chat as Record<string, unknown>).syncConversation;
       mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
       mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      await cleanupState(state);
+    }
+  });
+});
+
+describe('ConnectImState 成员水合 P3 复审修复', () => {
+  function deferred<T>(): {
+    promise: Promise<T>;
+    resolve: (value: T) => void;
+    reject: (error: unknown) => void;
+  } {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  it('系统消息触发的刷新失败时不提交水位，下次 loadLocal 继续重试', async () => {
+    const conversation = groupConversation();
+    const members = [groupMember('u1'), groupMember('u-owner', 'owner')];
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation, members });
+    const state = await readyState();
+    try {
+      mocks.chat.refreshConversation.mockClear();
+      const withSys1 = { ...conversation, lastSeq: 4 };
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [withSys1] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: withSys1, members });
+      mocks.chat.getMessages.mockResolvedValue({
+        items: [textPreview('sys-1', 'system')],
+        hasMore: false,
+      });
+      mocks.chat.refreshConversation.mockRejectedValue(new Error('network'));
+      await state.loadLocal();
+      expect(mocks.chat.refreshConversation).toHaveBeenCalledTimes(1);
+
+      mocks.chat.refreshConversation.mockResolvedValue({ conversation: withSys1, members });
+      await state.loadLocal();
+      expect(mocks.chat.refreshConversation).toHaveBeenCalledTimes(2);
+
+      // 成功后才提交水位：同一系统消息不再重复触发。
+      await state.loadLocal();
+      expect(mocks.chat.refreshConversation).toHaveBeenCalledTimes(2);
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      mocks.chat.refreshConversation.mockResolvedValue({ conversation: null, members: [] });
+      await cleanupState(state);
+    }
+  });
+
+  it('系统消息之后紧跟普通消息时仍能识别成员变更并重拉', async () => {
+    const conversation = groupConversation();
+    const members = [groupMember('u1'), groupMember('u-owner', 'owner')];
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation, members });
+    const state = await readyState();
+    try {
+      mocks.chat.refreshConversation.mockClear();
+      const withSys = { ...conversation, lastSeq: 5 };
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [withSys] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: withSys, members });
+      mocks.chat.refreshConversation.mockResolvedValue({ conversation: withSys, members });
+      mocks.chat.getMessages.mockResolvedValue({
+        items: [textPreview('sys-1', 'system'), textPreview('msg-2')],
+        hasMore: false,
+      });
+      await state.loadLocal();
+      expect(mocks.chat.refreshConversation).toHaveBeenCalledTimes(1);
+      expect(mocks.chat.getMessages).toHaveBeenLastCalledWith({
+        conversationId: 'conv-g',
+        limit: 20,
+      });
+      // lastSeq 未变时只取 1 条预览，不再重复拉窗口。
+      await state.loadLocal();
+      expect(mocks.chat.refreshConversation).toHaveBeenCalledTimes(1);
+      expect(mocks.chat.getMessages).toHaveBeenLastCalledWith({
+        conversationId: 'conv-g',
+        limit: 1,
+      });
+
+      const withSys3 = { ...conversation, lastSeq: 6 };
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [withSys3] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: withSys3, members });
+      mocks.chat.refreshConversation.mockResolvedValue({ conversation: withSys3, members });
+      mocks.chat.getMessages.mockResolvedValue({
+        items: [
+          textPreview('sys-1', 'system'),
+          textPreview('msg-2'),
+          textPreview('sys-3', 'system'),
+        ],
+        hasMore: false,
+      });
+      await state.loadLocal();
+      expect(mocks.chat.refreshConversation).toHaveBeenCalledTimes(2);
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      mocks.chat.refreshConversation.mockResolvedValue({ conversation: null, members: [] });
+      await cleanupState(state);
+    }
+  });
+
+  it('loadLocal 旧快照不覆盖期间 refreshConversationDetail 拉到的新成员与新群信息', async () => {
+    const conversation = groupConversation();
+    const oldMembers = [groupMember('u1'), groupMember('u-owner', 'owner')];
+    const freshMembers = [groupMember('u1'), groupMember('u-owner', 'owner'), groupMember('u2')];
+    const freshConversation = { ...conversation, title: '远端新名' };
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation, members: oldMembers });
+    const state = await readyState();
+    try {
+      const gate = deferred<{ items: MessageRecord[]; hasMore: boolean }>();
+      mocks.chat.getMessages.mockImplementationOnce(() => gate.promise);
+      const loading = state.loadLocal();
+      await tick();
+      mocks.chat.refreshConversation.mockResolvedValueOnce({
+        conversation: freshConversation,
+        members: freshMembers,
+      });
+      expect(await state.refreshConversationDetail('conv-g')).toBe(true);
+      gate.resolve({ items: [], hasMore: false });
+      await loading;
+
+      expect(state.membersByConversation['conv-g']?.map((m) => m.userId)).toEqual([
+        'u1',
+        'u-owner',
+        'u2',
+      ]);
+      expect(state.conversations[0]?.title).toBe('远端新名');
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      mocks.chat.refreshConversation.mockResolvedValue({ conversation: null, members: [] });
+      await cleanupState(state);
+    }
+  });
+
+  it('已删除会话的补拉 / 系统消息水位簿记会被清理', async () => {
+    const conversation = groupConversation();
+    const members = [groupMember('u1'), groupMember('u-owner', 'owner')];
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation, members });
+    mocks.chat.refreshConversation.mockResolvedValue({ conversation, members });
+    const state = await readyState();
+    try {
+      mocks.chat.refreshConversation.mockClear();
+      const withSys1 = { ...conversation, lastSeq: 4 };
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [withSys1] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: withSys1, members });
+      mocks.chat.refreshConversation.mockResolvedValue({
+        conversation: withSys1,
+        members,
+      });
+      mocks.chat.getMessages.mockResolvedValue({
+        items: [textPreview('sys-1', 'system')],
+        hasMore: false,
+      });
+      await state.loadLocal();
+      expect(mocks.chat.refreshConversation).toHaveBeenCalledTimes(1);
+
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      await state.loadLocal();
+      expect(state.membersByConversation['conv-g']).toBeUndefined();
+
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [withSys1] });
+      await state.loadLocal();
+      // 水位与扫描簿记已被清理，同一系统消息重新触发补拉。
+      expect(mocks.chat.refreshConversation).toHaveBeenCalledTimes(2);
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      mocks.chat.refreshConversation.mockResolvedValue({ conversation: null, members: [] });
+      await cleanupState(state);
+    }
+  });
+
+  it('未发生过详情刷新的会话被删除后也会清理扫描水位', async () => {
+    const conversation = groupConversation();
+    const members = [groupMember('u1'), groupMember('u-owner', 'owner')];
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation, members });
+    const state = await readyState();
+    try {
+      mocks.chat.refreshConversation.mockClear();
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      await state.loadLocal();
+
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+      mocks.chat.getMessages.mockResolvedValue({
+        items: [textPreview('sys-1', 'system')],
+        hasMore: false,
+      });
+      await state.loadLocal();
+      expect(mocks.chat.getMessages).toHaveBeenLastCalledWith({
+        conversationId: 'conv-g',
+        limit: 20,
+      });
+      expect(mocks.chat.refreshConversation).toHaveBeenCalledTimes(1);
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      mocks.chat.refreshConversation.mockResolvedValue({ conversation: null, members: [] });
       await cleanupState(state);
     }
   });

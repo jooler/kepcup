@@ -222,11 +222,17 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(chatWindow).toContain('ConnectGroupPanel');
     expect(chatWindow).toContain('connect-im-group-manage-button');
     expect(chatWindow).toContain('groupManagementAvailable');
+    expect(chatWindow).toContain('connect-im-group-manage-unavailable');
+    expect(chatWindow).toContain('groupManageUnavailableRestart');
     expect(chatWindow).toContain('refreshConversationDetail');
     expect(groupPanel).toContain('groupPermissions');
     expect(groupPanel).toContain('GroupPanelController');
     expect(groupPanel).toContain('role="dialog"');
-    expect(groupPanel).toContain('svelte:window');
+    expect(groupPanel).toContain('registerEscapeLayer');
+    expect(groupPanel).toContain('ESCAPE_PRIORITY.overlay');
+    expect(groupPanel).toContain('connect-im-group-invite-unavailable');
+    expect(attachment).toContain('registerEscapeLayer');
+    expect(attachment).toContain('ESCAPE_PRIORITY.lightbox');
     expect(groupPanel).toContain('connectIm.updateGroupInfo');
     expect(groupPanel).toContain('connectIm.addGroupMembers');
     expect(groupPanel).toContain('connectIm.removeGroupMember');

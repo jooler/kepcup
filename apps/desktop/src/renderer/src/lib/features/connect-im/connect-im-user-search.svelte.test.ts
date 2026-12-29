@@ -284,4 +284,47 @@ describe('UserProfileLookup（手动 UUID 名片预览）', () => {
     expect(controller.user).toBeNull();
     expect(controller.status).toBe('loading');
   });
+
+  it('reset 清空状态、取消待发查询并丢弃在途响应，之后同一 id 可重新查询', async () => {
+    vi.useFakeTimers();
+    const pending = deferred<ImUserSummary>();
+    const lookup = vi
+      .fn<UserProfileLookupFn>()
+      .mockResolvedValueOnce(profile('u-1'))
+      .mockImplementationOnce(() => pending.promise)
+      .mockResolvedValueOnce(profile('u-1'));
+    const controller = new UserProfileLookup(lookup);
+    controller.setUserId('u-1');
+    vi.advanceTimersByTime(USER_PROFILE_LOOKUP_DEBOUNCE_MS);
+    await flush();
+    expect(controller.status).toBe('found');
+
+    controller.reset();
+    expect(controller.status).toBe('idle');
+    expect(controller.user).toBeNull();
+    expect(controller.error).toBeNull();
+
+    // 待发防抖被取消；reset 后在途响应也不再写回。
+    controller.setUserId('u-2');
+    controller.reset();
+    vi.advanceTimersByTime(USER_PROFILE_LOOKUP_DEBOUNCE_MS);
+    await flush();
+    expect(lookup).toHaveBeenCalledTimes(1);
+
+    controller.setUserId('u-2');
+    vi.advanceTimersByTime(USER_PROFILE_LOOKUP_DEBOUNCE_MS);
+    controller.reset();
+    pending.resolve(profile('u-2'));
+    await flush();
+    expect(controller.status).toBe('idle');
+    expect(controller.user).toBeNull();
+
+    controller.setUserId('u-1');
+    vi.advanceTimersByTime(USER_PROFILE_LOOKUP_DEBOUNCE_MS);
+    await flush();
+    expect(lookup).toHaveBeenCalledTimes(3);
+    expect(lookup).toHaveBeenLastCalledWith('u-1');
+    expect(controller.status).toBe('found');
+    controller.dispose();
+  });
 });

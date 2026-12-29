@@ -6282,6 +6282,8 @@ export const enUS = {
     'This feature is not available in the running app version. Quit and reopen the app, then try again.',
   'connectIm.searchUnavailableRestart':
     'User search is not available in the running app version. Quit and reopen the app, then try again.',
+  'connectIm.groupManageUnavailableRestart':
+    'Group management is not available in the running app version. Quit and reopen the app, then try again.',
   'connectIm.userProfileLoading': 'Looking up user…',
 } as const;
 

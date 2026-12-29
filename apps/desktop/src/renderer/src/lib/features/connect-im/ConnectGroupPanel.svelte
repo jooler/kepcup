@@ -9,6 +9,7 @@
   import ConnectUserSearch from './ConnectUserSearch.svelte';
   import { GroupPanelController } from './connect-im-group-panel.svelte';
   import { groupPermissions, memberActionsFor } from './connect-im-users';
+  import { ESCAPE_PRIORITY, registerEscapeLayer } from '$lib/features/shell/escape-layers';
 
   let {
     conversation,
@@ -70,15 +71,21 @@
     }
   });
 
-  function handleWindowKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
-    event.preventDefault();
+  function handleEscape(): void {
     if (controller.confirmAction !== null) {
       controller.cancelConfirm();
     } else {
       onclose();
     }
   }
+
+  // 群管理面板在 z-40 层：Esc 走全局仲裁，只关最上层（如更上层的图片灯箱）。
+  $effect(() => {
+    return registerEscapeLayer({
+      priority: ESCAPE_PRIORITY.overlay,
+      onEscape: () => handleEscape(),
+    });
+  });
 
   function memberName(member: MemberRecord): string {
     if (member.displayName !== null && member.displayName.trim() !== '') return member.displayName;
@@ -118,8 +125,6 @@
     controller.toggleInvite(user);
   }
 </script>
-
-<svelte:window onkeydown={handleWindowKeydown} />
 
 <div
   bind:this={panelEl}
@@ -306,6 +311,18 @@
             {controller.busy === 'invite' ? t('connectIm.saving') : t('connectIm.inviteMembers')}
           </Button>
         </div>
+      </section>
+    {:else if perms.canInvite}
+      <section class="space-y-2">
+        <h3 class="text-xs font-medium text-muted-foreground">
+          {t('connectIm.groupInviteSection')}
+        </h3>
+        <p
+          class="text-[11px] text-muted-foreground"
+          data-testid="connect-im-group-invite-unavailable"
+        >
+          {t('connectIm.searchUnavailableRestart')}
+        </p>
       </section>
     {/if}
 

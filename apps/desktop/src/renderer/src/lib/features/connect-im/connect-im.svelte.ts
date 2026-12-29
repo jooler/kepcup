@@ -53,6 +53,21 @@ const POLL_INTERVAL_MS = 30_000;
 const OUTBOX_RETRY_INTERVAL_MS = 2_000;
 const ATTACHMENT_PROGRESS_INTERVAL_MS = 250;
 const MESSAGE_PAGE_LIMIT = 60;
+/** 会话详情补拉时扫描的最近消息窗口：系统消息之后可能紧跟普通消息，不能只看最后一条。 */
+const SYSTEM_PREVIEW_WINDOW = 20;
+
+function isSystemMessage(message: MessageRecord): boolean {
+  return message.senderType === 'system' || message.messageType === 'system';
+}
+
+/** 最近消息窗口内最新一条系统消息的 localId（窗口内没有则 null）。 */
+function latestSystemMessageId(items: MessageRecord[]): string | null {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const message = items[index]!;
+    if (isSystemMessage(message)) return message.localId;
+  }
+  return null;
+}
 
 function emptyUsage(): ConnectImUsage {
   return {
@@ -129,8 +144,12 @@ export class ConnectImState {
   /** 会话详情（成员 / 名片）补拉状态：在途去重 + 本代次已成功补拉（失败可重试）。 */
   #detailInFlight = new SvelteSet<string>();
   #detailAttempted = new SvelteSet<string>();
-  /** 每个会话最近一条作为最后消息的系统消息 localId：变化时失效并重拉详情。 */
+  /** 每个会话已处理的最新系统消息 localId：变化时失效并重拉详情（刷新失败不提交水位）。 */
   #lastSystemPreview = new SvelteMap<string, string>();
+  /** 会话详情成功刷新的单调代次：loadLocal 提交旧快照时据此避免覆盖刚拉到的新数据。 */
+  #detailRevision = new SvelteMap<string, number>();
+  /** 已扫描过系统消息窗口的会话 lastSeq：未变化时只取 1 条预览，不重复拉 20 条窗口。 */
+  #lastScannedSeq = new SvelteMap<string, number>();
   #imageRequested = new SvelteSet<string>();
   #variantRequested = new SvelteSet<string>();
   #progressTimers = new SvelteMap<string, ReturnType<typeof setInterval>>();
@@ -287,6 +306,8 @@ export class ConnectImState {
     this.#detailInFlight.clear();
     this.#detailAttempted.clear();
     this.#lastSystemPreview.clear();
+    this.#detailRevision.clear();
+    this.#lastScannedSeq.clear();
     this.#imageRequested.clear();
     for (const timer of this.#progressTimers.values()) clearInterval(timer);
     this.#progressTimers.clear();
@@ -425,14 +446,27 @@ export class ConnectImState {
       if (generation !== this.#generation) return;
       const previews: Record<string, MessageRecord | null> = {};
       const members: Record<string, MemberRecord[]> = {};
+      const capturedRevisions: Record<string, number> = {};
       const merged: ConversationRecord[] = [];
       for (const conversation of conversations) {
         const conversationId = conversation.conversationId;
         let current = conversation;
         let preview: MessageRecord | null = null;
+        let latestSystemId: string | null = null;
+        const capturedRevision = this.#detailRevision.get(conversationId) ?? 0;
+        capturedRevisions[conversationId] = capturedRevision;
+        const lastSeq = conversation.lastSeq;
+        // 只在会话有新消息（lastSeq 变化）或首次加载时扫最近窗口，否则只取 1 条预览。
+        const needsSystemScan = this.#lastScannedSeq.get(conversationId) !== lastSeq;
+        let scanOk = false;
         try {
-          const page = await chat.getMessages({ conversationId, limit: 1 });
+          const page = await chat.getMessages({
+            conversationId,
+            limit: needsSystemScan ? SYSTEM_PREVIEW_WINDOW : 1,
+          });
           preview = page.items[page.items.length - 1] ?? null;
+          if (needsSystemScan) latestSystemId = latestSystemMessageId(page.items);
+          scanOk = true;
         } catch {
           preview = null;
         }
@@ -446,22 +480,14 @@ export class ConnectImState {
           list = this.membersByConversation[conversationId] ?? [];
         }
         // 群成员 / 单聊对端名片只在 getConversation 里返回（会话列表与增量事件不含 members）：
-        // 本地缺成员时补拉一次；最后一条是系统消息（成员 / 角色 / 群名变更）时也失效重拉。
-        const systemPreviewId =
-          preview !== null && (preview.senderType === 'system' || preview.messageType === 'system')
-            ? preview.localId
-            : null;
-        const hasNewSystemPreview =
-          systemPreviewId !== null &&
-          this.#lastSystemPreview.get(conversationId) !== systemPreviewId;
-        if (hasNewSystemPreview) {
-          this.#lastSystemPreview.set(conversationId, systemPreviewId);
-          this.#detailAttempted.delete(conversationId);
-        }
+        // 本地缺成员时补拉一次；最近窗口出现未处理过的系统消息（成员 / 角色 / 群名变更）时失效重拉。
+        const hasNewSystemMessage =
+          latestSystemId !== null && this.#lastSystemPreview.get(conversationId) !== latestSystemId;
         const active = current.status === 'active';
         const needsDetailRefresh =
           active &&
-          (list.length === 0 ? !this.#detailAttempted.has(conversationId) : hasNewSystemPreview);
+          (list.length === 0 ? !this.#detailAttempted.has(conversationId) : hasNewSystemMessage);
+        let detailRefreshOk = false;
         if (needsDetailRefresh && !this.#detailInFlight.has(conversationId)) {
           this.#detailInFlight.add(conversationId);
           try {
@@ -472,20 +498,60 @@ export class ConnectImState {
               current = refreshed.conversation;
             }
             this.#detailAttempted.add(conversationId);
+            // 刷新成功后才提交系统消息水位：失败时下次 loadLocal 继续重试。
+            if (latestSystemId !== null) {
+              this.#lastSystemPreview.set(conversationId, latestSystemId);
+            }
+            const ownRevision = (this.#detailRevision.get(conversationId) ?? 0) + 1;
+            this.#detailRevision.set(conversationId, ownRevision);
+            capturedRevisions[conversationId] = ownRevision;
+            detailRefreshOk = true;
           } catch {
-            // 拉取失败不标记已尝试：后续同步 / 轮询继续重试。
+            // 拉取失败不标记已尝试、也不提交系统消息水位：后续同步 / 轮询继续重试。
           } finally {
             if (generation === this.#generation) this.#detailInFlight.delete(conversationId);
           }
+        }
+        // 本会话详情刷新失败 / 被在途请求跳过时，不提交扫描水位，下次重新扫窗口并重试。
+        if (needsSystemScan && scanOk && (!needsDetailRefresh || detailRefreshOk)) {
+          this.#lastScannedSeq.set(conversationId, lastSeq);
         }
         members[conversationId] = list;
         merged.push(current);
       }
       if (generation !== this.#generation) return;
+      // 已删除的会话不再保留补拉 / 系统消息水位等簿记。
+      const liveIds = conversations.map((item) => item.conversationId);
+      for (const id of [...this.#detailAttempted]) {
+        if (!liveIds.includes(id)) this.#detailAttempted.delete(id);
+      }
+      for (const id of [...this.#lastSystemPreview.keys()]) {
+        if (!liveIds.includes(id)) this.#lastSystemPreview.delete(id);
+      }
+      for (const id of [...this.#detailRevision.keys()]) {
+        if (!liveIds.includes(id)) this.#detailRevision.delete(id);
+      }
+      for (const id of [...this.#lastScannedSeq.keys()]) {
+        if (!liveIds.includes(id)) this.#lastScannedSeq.delete(id);
+      }
       merged.sort((a, b) => (b.lastMessageAt ?? b.updatedAt) - (a.lastMessageAt ?? a.updatedAt));
-      this.conversations = merged;
+      // 本次加载期间 refreshConversationDetail 拉到过新详情（代次变化）时，不用旧快照覆盖它。
+      const previousMembers = this.membersByConversation;
+      this.conversations = merged.map((item) => {
+        const id = item.conversationId;
+        if ((this.#detailRevision.get(id) ?? 0) !== (capturedRevisions[id] ?? 0)) {
+          return this.conversations.find((existing) => existing.conversationId === id) ?? item;
+        }
+        return item;
+      });
       this.previews = previews;
-      this.membersByConversation = members;
+      const nextMembers: Record<string, MemberRecord[]> = {};
+      for (const [id, value] of Object.entries(members)) {
+        const currentRevision = this.#detailRevision.get(id) ?? 0;
+        nextMembers[id] =
+          currentRevision !== (capturedRevisions[id] ?? 0) ? (previousMembers[id] ?? value) : value;
+      }
+      this.membersByConversation = nextMembers;
       await this.refreshUsage();
     } catch (error) {
       if (generation !== this.#generation) return;
@@ -567,6 +633,7 @@ export class ConnectImState {
       const resolved = await chat.refreshConversation({ conversationId });
       if (generation !== this.#generation || this.#disposed) return false;
       this.#detailAttempted.add(conversationId);
+      this.#detailRevision.set(conversationId, (this.#detailRevision.get(conversationId) ?? 0) + 1);
       const refreshed = resolved.conversation as ConversationRecord | null | undefined;
       if (refreshed !== null && refreshed !== undefined) {
         this.conversations = this.conversations.map((item) =>
@@ -650,6 +717,7 @@ export class ConnectImState {
             // 全量重建后本地成员缓存可能残缺，允许重新补拉会话详情。
             this.#detailAttempted.clear();
             this.#lastSystemPreview.clear();
+            this.#lastScannedSeq.clear();
           }
           this.lastSyncError = null;
           await this.loadLocal();
@@ -1318,6 +1386,8 @@ export class ConnectImState {
     this.#detailInFlight.clear();
     this.#detailAttempted.clear();
     this.#lastSystemPreview.clear();
+    this.#detailRevision.clear();
+    this.#lastScannedSeq.clear();
     this.#variantRequested.clear();
     this.usage = emptyUsage();
     await chat.open({ accountId });

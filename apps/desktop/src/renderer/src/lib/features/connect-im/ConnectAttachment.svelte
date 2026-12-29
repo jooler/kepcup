@@ -17,6 +17,7 @@
   import { resolveConnectVideoStage, resolvePlaybackKind, variantKey } from './connect-im-media';
   import { formatBytes } from './platform-chat';
   import ArtVideoPlayer from '$lib/features/chats/ArtVideoPlayer.svelte';
+  import { ESCAPE_PRIORITY, registerEscapeLayer } from '$lib/features/shell/escape-layers';
 
   let {
     attachment,
@@ -82,6 +83,17 @@
   let disposed = false;
   onDestroy(() => {
     disposed = true;
+  });
+
+  // 灯箱是最上层（z-50，压过群管理面板等）：Esc 只关灯箱，交给全局 Esc 仲裁。
+  $effect(() => {
+    if (!previewOpen) return;
+    return registerEscapeLayer({
+      priority: ESCAPE_PRIORITY.lightbox,
+      onEscape: () => {
+        previewOpen = false;
+      },
+    });
   });
 
   // 视频默认展示 ArtPlayer：挂载即换取短时效签名 URL（默认暂停态，点击播放，
@@ -490,19 +502,20 @@
         tabindex="-1"
         aria-label={t('connectIm.imagePreview')}
         data-testid="connect-im-image-lightbox"
-        onclick={() => (previewOpen = false)}
-        onkeydown={(event) => {
-          if (event.key === 'Escape') previewOpen = false;
-        }}
       >
         <button
           type="button"
-          class="absolute top-4 right-4 flex size-8 items-center justify-center rounded-full bg-black/50 text-white hover:bg-black/70"
+          class="absolute inset-0 cursor-default"
+          tabindex="-1"
           aria-label={t('connectIm.closePreview')}
-          onclick={(event) => {
-            event.stopPropagation();
-            previewOpen = false;
-          }}
+          onclick={() => (previewOpen = false)}
+          data-testid="connect-im-image-lightbox-backdrop"
+        ></button>
+        <button
+          type="button"
+          class="absolute top-4 right-4 z-10 flex size-8 items-center justify-center rounded-full bg-black/50 text-white hover:bg-black/70"
+          aria-label={t('connectIm.closePreview')}
+          onclick={() => (previewOpen = false)}
           data-testid="connect-im-image-lightbox-close"
         >
           <X class="size-4" aria-hidden="true" />
@@ -510,16 +523,10 @@
         <img
           src={originalUrl ?? variantPreviewSrc ?? variantThumbSrc ?? legacyPreview ?? ''}
           alt={attachment.fileName}
-          class="max-h-[80vh] max-w-full rounded-lg bg-black object-contain"
-          onclick={(event) => event.stopPropagation()}
-          role="presentation"
+          class="relative z-10 max-h-[80vh] max-w-full rounded-lg bg-black object-contain"
           data-testid="connect-im-lightbox-image"
         />
-        <div
-          class="flex flex-col items-center gap-1.5 text-xs text-white/90"
-          onclick={(event) => event.stopPropagation()}
-          role="presentation"
-        >
+        <div class="relative z-10 flex flex-col items-center gap-1.5 text-xs text-white/90">
           {#if originalDeleted}
             <span data-testid="connect-im-image-expired-hint">{t('connectIm.imageExpired')}</span>
           {:else if originalUrl === null}

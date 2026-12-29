@@ -1230,7 +1230,7 @@ type PresignOptions struct {
 
 - 消息类型：`ConnectMessageItem` 识别 `video` / `voice`；`ConnectAttachment` 新增视频分支与图片变体分支；新增 `ConnectVoiceMessage`（时长、播放/暂停、转写文本 `message.body`、错误提示）。
 - 图片：变体可用时先加载 `thumb` 作模糊占位，再加载 `preview` 默认展示；点击打开灯箱（打开后焦点移到对话框，Esc / 背板关闭），可按需「查看原图」（经 `getAttachmentUrl` 得到 `kepcup-chat:` 协议 URL，主进程代理取流）；`originalDeletedAt` 非空或 `state=placeholder` 时显示「原图已过期」提示并继续展示缩略图 / 预览图，不报错；仅缩略图成功而预览图失败时在缩略图下方显示错误条与重试。旧服务端 / 无变体元数据时回落原有原图本地缓存流程。
-- 视频：挂载即自动换取 `original` 短时效签名 URL（不要求先点击占位按钮），拿到后直接展示 ArtPlayer 播放器（`ArtVideoPlayer`，默认暂停态、点击即播放，不自动起播）；解析结果经 `resolvePlaybackKind` 判定——`state=placeholder` / 非原图 / 空 URL 一律显示「原视频已过期」态（保留缩略图 + 过期提示，不再误判成可播放后一直失败）；解析失败或播放失败显示错误卡与重试；播放器控制项保留播放/暂停、进度、时间、音量与直达倍速按钮（按钮显示当前倍速，支持键盘聚焦并用 Enter / Space 开合，点击直接弹出常用档位 0.5 / 0.75 / 1 / 1.25 / 1.5 / 2 列表并高亮当前档位，打开时聚焦当前档位、方向键 / Home / End 移动、Enter / Space 选中，点选即生效并关闭；点外部、Tab、指针移出播放器或 Esc 关闭，关闭后焦点回到按钮，Esc 只关弹层不退出窗口全屏，菜单文案随应用语言（中 / 英）切换；不启用 ArtPlayer 自带设置面板与倍速二级菜单，默认 1x），全屏只保留 ArtPlayer 窗口全屏（`fullscreenWeb`，fixed 铺满窗口，接入全局 Esc 层级且优先级高于媒体灯箱），移除画中画与浏览器原生全屏（并关闭双击触发原生全屏），右上角不再叠加放大 / 全屏悬浮按钮。
+- 视频：挂载即自动换取 `original` 短时效签名 URL（不要求先点击占位按钮），拿到后直接展示 ArtPlayer 播放器（`ArtVideoPlayer`，默认暂停态、点击即播放，不自动起播）；解析结果经 `resolvePlaybackKind` 判定——`state=placeholder` / 非原图 / 空 URL 一律显示「原视频已过期」态（保留缩略图 + 过期提示，不再误判成可播放后一直失败）；解析失败或播放失败显示错误卡与重试；播放器控制项保留播放/暂停、进度、时间、音量与直达倍速按钮（默认 1x 档按钮只显示速度图标、不显示 1x 文字，非 1x 显示当前倍速文字，按钮宽度固定避免切换抖动，aria-label / title 始终包含当前倍速；菜单条目始终是文字倍速，1x 仍显示为 1x；支持键盘聚焦并用 Enter / Space 开合，点击直接弹出常用档位 0.5 / 0.75 / 1 / 1.25 / 1.5 / 2 列表并高亮当前档位，打开时聚焦当前档位、方向键 / Home / End 移动、Enter / Space 选中，点选即生效并关闭；点外部、Tab、指针移出播放器或 Esc 关闭，关闭后焦点回到按钮，Esc 只关弹层不退出窗口全屏，菜单文案随应用语言（中 / 英）切换；不启用 ArtPlayer 自带设置面板与倍速二级菜单，默认 1x），全屏只保留 ArtPlayer 窗口全屏（`fullscreenWeb`，fixed 铺满窗口，接入全局 Esc 层级且优先级高于媒体灯箱），移除画中画与浏览器原生全屏（并关闭双击触发原生全屏），右上角不再叠加放大 / 全屏悬浮按钮。
 - 语音：显示时长（`duration_ms` / `payloadJson.durationMs`）与播放控件；本地已有原文件时读成 `blob:` URL 播放（不使用 `data:`），否则经协议 URL 播放并经 `resolvePlaybackKind` 判定过期 / 不可用；停止 / 切换 / 销毁时 `revokeObjectURL`；有转写正文时展示转写文本。
 - 输入工具栏：新增表情面板（基础 emoji，按光标 / 选区插入，`insertTextAtCursor` 纯函数）、语音输入（`sensors` → `voice-recorder` 录音 → `core.call('media.transcribeSpeech')` → 插入输入框光标处）、发语音（录音 → `sendVoice` 上传 WAV 附件 + `durationMs`，60 秒自动停止、10MiB 上限、过短丢弃；取消录音释放麦克风）；超限 / 缺 ASR 配置 / 权限被拒均有中文 / 英文 toast。视频上限 100MiB 在发送前校验；文件类型与服务端默认白名单对齐（图片 `png/jpg/jpeg/webp/gif`、视频 `mp4/m4v/mov/webm` 及服务端允许的文件扩展名），不在范围提前提示「不支持的文件类型」。
 - **主进程媒体代理（`kepcup-chat:`）**：`registerAppsUiScheme` 注册特权协议 `kepcup-chat`（`standard + secure + stream + supportFetchAPI`，`corsEnabled: false`）；默认 session 的协议处理器（`apps/desktop/src/main/chat-media*.ts`）只接受 GET，解析 `kepcup-chat://attachment/<id>?variant=...`（附件 id 只接受 `[A-Za-z0-9_-]{1,128}`）后经 `ChatIpcHost.resolveAttachmentMedia` 做与其它入口一致的账号 / 库校验并换取预签名地址，再用 `net.fetch` 转发并原样回传 `200/206/416`、`content-range`、`content-length`、`content-type`、`accept-ranges`（416 无响应体：取消上游流并去掉 `content-length`）；上游 403（签名过期）重新换取一次并保留 `Range` 重试；响应体流式返回，不落盘、不写日志、不保存 URL；错误映射（404 文件不可用、403 账号不匹配、400 参数非法、502 上游失败）。渲染层 CSP 只在 `img-src` / `media-src` 增加 `kepcup-chat:`，不向 `media-src` 放开远程来源。
@@ -1290,7 +1290,7 @@ type PresignOptions struct {
 - `connect-im-new-form.svelte.ts` + `ConnectImView.svelte`：`NewConversationForm` 控制器承载新建单聊 / 建群表单——单聊搜索选人与手动 UUID 互斥清空（输入 / 展开手动输入清已选，选人清手动输入），手动 UUID 防抖预览公开名片；群聊多选 + 已选标签 + 手动 UUID 兜底（`memberUserIds` 去重合并）；搜索能力不可用时隐藏搜索、直接展示手动输入并提示重启。
 - `connect-im-group-panel.svelte.ts` + `ConnectGroupPanel.svelte` + `ConnectChatWindow.svelte`：群聊头部「群聊管理」按钮（仅 active 群聊且 `groupManagementAvailable`），打开时主动 `refreshConversationDetail` 一次；`GroupPanelController` 承载草稿、邀请选人、确认条与串行动作——同一会话的远端更新只回填未修改（非 dirty）草稿，保存发 patch；切换会话 / 面板销毁使在途动作失效不再弹 toast；面板为 `role="dialog"`，挂载聚焦、关闭后焦点回归、Esc 先取消确认条再关闭；群聊解散 / 能力缺失自动关闭面板。编辑群名（1–64 码点）/ 群公告（≤500 码点，owner / admin）、成员列表与角色徽标、设为 / 取消管理员、转让群主、移除成员、搜索邀请成员（排除已在群内）、确认条、退出群聊。
 - `connect-im.svelte.ts`：`searchUsers` / `getUserProfile` / `updateGroupInfo` / `addGroupMembers`（去重校验）/ `removeGroupMember`（移除自己走退群）/ `setMemberRole` / `transferGroupOwner` / `leaveGroup`，错误码映射本地化提示（限流 / 额度用尽 `IM_QUOTA_EXCEEDED` / 附件额度 `ATTACHMENT_QUOTA_EXCEEDED` / 群聊禁用 `IM_GROUP_DISABLED` / 未找到 / 非管理员 / 非群主 / 群满等）；变更后重载本地会话与当前消息并触发同步。
-- 成员水合：群成员 / 单聊对端名片只在 `getConversation` 返回（会话列表与增量事件不含 `members`）——`loadLocal` 对 active 会话缺成员时补拉一次（失败不标记、后续重试），最后一条变为新的系统消息时失效重拉；`selectConversation`（群聊且能力可用）与打开群管理面板时主动 `refreshConversationDetail`；`resynced` 后清空已尝试记录。
+- 成员水合：群成员 / 单聊对端名片只在 `getConversation` 返回（会话列表与增量事件不含 `members`）——`loadLocal` 对 active 会话缺成员时补拉一次（失败不标记、后续重试）；扫描最近 20 条消息窗口（仅在会话 `lastSeq` 变化或首次加载时扫描，否则只取 1 条预览），出现未处理过的系统消息（不再只看最后一条）时失效重拉，刷新成功后才提交系统消息水位（失败下次继续重试）；`selectConversation`（群聊且能力可用）与打开群管理面板时主动 `refreshConversationDetail`；`loadLocal` 用详情代次防止旧快照覆盖期间 `refreshConversationDetail` 拉到的新成员 / 新群信息，已删除会话的簿记随之清理；`resynced` 后清空已尝试记录。
 - 文案：`zh-CN.ts` / `en-US.ts` 补齐用户搜索、选择器状态、名片预览、群管理、角色、确认提示与错误码文案等 key（`connect-im.svelte.ts` 不再硬编码中文错误）。
 
 **验证**
@@ -1305,6 +1305,14 @@ type PresignOptions struct {
 - P1：群成员数据自动水合——见上文「成员水合」；本地无 members 的群会话在加载 / 选中 / 打开群管理面板后能拿到成员列表，普通成员可退出群聊。
 - P2：搜索框 Enter 拦截默认提交（`preventSearchSubmitOnEnter`），不再误提交建群 / 建单聊。
 - P3：搜索中清空旧结果；单聊手动 UUID 与搜索选人互斥；群面板可访问性（`role="dialog"` / 焦点管理 / Esc / 关闭提醒）与生命周期（解散自动关闭、在途动作不弹过期 toast）；草稿非 dirty 时随远端同步；全部错误文案走 i18n 并补 `IM_QUOTA_EXCEEDED` 等额度 / 禁用错误码；手动 UUID 接入 `getUserProfile` 名片预览；IPC 边界校验搜索参数、移除自己返回 active 成员并补测试；`platform-chat` 阶段 C 方法改为可选能力探测；`connect-im-group-members` 与 `connect-im-group-manual-members` testid 去重；补齐上述行为测试。
+
+**二轮复审 P3 清理（同日）**
+
+- 系统消息水位：`#lastSystemPreview` 只在 `refreshConversation` 成功后提交，失败时下次 `loadLocal` 继续重试；判断窗口扩到最近 20 条并回溯找最新系统消息，系统消息之后紧跟普通消息也能识别；仅在会话 `lastSeq` 变化（`#lastScannedSeq`）时扫窗口，未变化时只取 1 条预览，避免每次 `loadLocal` 对全部会话放大 IPC。
+- 并发保护：`#detailRevision` 按会话递增，`loadLocal` 提交前比对代次，不用加载初期的旧快照覆盖 `refreshConversationDetail` 刚拉到的新成员 / 新群信息；已不在会话列表中的会话清理 `#detailAttempted` / `#lastSystemPreview` / `#detailRevision` / `#lastScannedSeq`。
+- `UserProfileLookup.reset()` 真正清空状态（取消防抖、递增代次丢弃在途响应、回到 idle 并清空名片 / 错误）。
+- 旧 preload 降级提示：`groupManagementAvailable === false` 时群聊头部显示重启应用提示；群管理面板邀请区在 `searchUsersAvailable === false`（有邀请权限时）显示同样提示。
+- Esc 仲裁：图片灯箱接入 `registerEscapeLayer`（`ESCAPE_PRIORITY.lightbox`），群管理面板改走 `registerEscapeLayer`（原先的 `svelte:window` 监听会与灯箱叠加，一次 Esc 关两层）；背板改为独立按钮（去掉可点击 `<div>` 的可访问性告警）。
 
 **遗留 / 风险**
 
