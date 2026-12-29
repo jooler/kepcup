@@ -1,6 +1,6 @@
 # 71 KepCup Connect（注册用户与官方服务的运维控制台 + 服务后台）
 
-> 状态：**阶段 1 · 步骤 A–D 已实施（2026-12-27/28，分支 v0.6.32）**；阶段 1 收尾按 2026-12-28 定位纠偏调整（见 §10）——控制台去 C 端化、只给运维使用；阶段 2 官方 IM 服务 + 客户端聊天与本地缓存 + 运营管理面待实施（详细方案见 §11）。
+> 状态：**阶段 1 · 步骤 A–D 已实施（2026-12-27/28，分支 v0.6.32）**；阶段 1 收尾按 2026-12-28 定位纠偏调整（见 §10）——控制台去 C 端化、只给运维使用；阶段 2 官方 IM 服务 + 客户端聊天与本地缓存 + 运营管理面已实施（阶段 2 步骤 1–8 全部完成，2026-12-29；详细方案与实施记录见 §11）；原规划的阶段 3（多真人 + 多端 Bot 协作）已于 2026-12-29 取消，不再实施。
 >
 > 命名决定（2026-12-27）：服务正式名为 **connect（连接服务）**——连接真人、连接其它实例、连接官方服务；
 > 2026-12-28 已整体改名（目录 `apps/connect`、Go module `github.com/jooler/kepcup-connect`、公开契约
@@ -36,7 +36,7 @@
 | **1 · 账号中心与运维控制台** | 用户侧后端 API：6 种登录（短信验证码、微信扫码、GitHub、Microsoft、Google、Apple）、设备 / 会话、refresh 轮换、管理员与风控；运维侧 Web Console：管理员账号密码登录、注册用户管理（列表 / 详情 / 状态 / 备注 / 吊销会话）、审计日志查看、管理员账号管理。步骤 A 仓骨架与契约 / 步骤 B 短信登录主链路 / 步骤 C 第三方登录 / 步骤 D 管理员与风控 + Centrifugo connect token / 收尾：控制台去 C 端化 + 管理端登录 / 管理员 / 审计 API（见 §10） |
 | **2 · 官方 IM 服务 + 客户端聊天 + 运营管理面** | 服务端即时通讯能力供 KepCup 客户端使用：单聊、群聊（成员 / 角色 / 公告 / 系统消息）、文本 / 图片 / 文件消息、附件上传与预签名 URL 直连 OSS 下载、PG 持久化 + 每账号单调游标、Centrifugo 实时提示、多端同步、离线推送（APNs）、审核与举报；KepCup 客户端（宿主仓）实现聊天界面与本地缓存（SQLite 存消息文本与元数据，图片 / 文件落盘保存路径、不进数据库）；控制台做 IM 运营页（会话 / 消息查询、附件查看、禁言 / 封禁、举报与内容审核、官方账号、服务开关与配额），不做 C 端聊天界面（详细方案见 §11） |
 
-后续阶段不再预设：遇到具体需求时再单独出方案立项。
+后续阶段不再预设：遇到具体需求时再单独出方案立项。原规划的阶段 3（多真人 + 多端 Bot 协作）已于 2026-12-29 取消，不再实施。
 
 ## 3. 阶段 1 技术方案
 
@@ -565,6 +565,7 @@
 
 阶段 2 待办（累计记入 §8.8）：① 管理端独立签名密钥或独立 `kid`；② connect token 订阅声明字段（`channels` / 新版 `subs`）与真实
 Centrifugo 版本联调确认；③ 把 `device_id` 用于设备级吊销与订阅校验；④ `admin_sessions` / `audit_log` 清理策略按需补。
+（以上 4 项均已由阶段 2 步骤 8 落地，见 §11.12 步骤 8 实施记录。）
 
 ## 9. 阶段 1 · Web Console（运维控制台，2026-12-28）
 
@@ -668,6 +669,7 @@ Connect 是**管理 KepCup 注册用户与官方服务的运维控制台 + 服�
   投递 / 多端同步 / 离线推送 / 审核举报；KepCup 客户端（宿主仓）实现聊天界面与本地缓存（SQLite 存消息文本与元数据、
   附件落盘）；控制台只做 IM 运营页（会话 / 消息查询、附件查看、禁言 / 封禁、举报与内容审核、官方账号、服务开关与配额），
   不做 C 端聊天界面；详细方案见 §11。
+- **阶段 3 已取消**：原规划的阶段 3（多真人 + 多端 Bot 协作）已于 2026-12-29 取消，不再实施（与 §2 一致）。
 - **后续阶段按具体需求再立项**：本轮起不再预设其它阶段；遇到具体需求时再单独出方案（数据模型、契约与实施拆分）。
 
 ---
@@ -739,9 +741,9 @@ Connect 是**管理 KepCup 注册用户与官方服务的运维控制台 + 服�
 
 ---
 
-## 11. 阶段 2 设计：官方 IM 服务 + 客户端聊天与本地缓存 + 运营管理面（待实施）
+## 11. 阶段 2 设计：官方 IM 服务 + 客户端聊天与本地缓存 + 运营管理面（已实施）
 
-> 实施状态（2026-12-29）：步骤 1（服务端 IM 核心 + 用户侧 IM API）、步骤 2（附件存储与上传下载）、步骤 3（审核 / 举报 / 官方账号 / 运营 admin API）、步骤 4（实时投递 + 多端同步 + 离线推送）、步骤 5（Web Console 运营页）、步骤 6（客户端加密 SQLite 缓存与同步层）、步骤 7（客户端聊天 UI 与本地联调）已完成；步骤 8 待实施。
+> 实施状态（2026-12-29）：步骤 1（服务端 IM 核心 + 用户侧 IM API）、步骤 2（附件存储与上传下载）、步骤 3（审核 / 举报 / 官方账号 / 运营 admin API）、步骤 4（实时投递 + 多端同步 + 离线推送）、步骤 5（Web Console 运营页）、步骤 6（客户端加密 SQLite 缓存与同步层）、步骤 7（客户端聊天 UI 与本地联调）、步骤 8（阶段 1 遗留硬化 + 真实 Centrifugo 联调 + 迁移 `0013_ops_hardening`）均已完成——阶段 2 步骤 1–8 全部完成（步骤 8 见下方实施记录）。
 
 > 目标：在阶段 1 用户账号管理的基础上，提供类似微信的即时通讯能力——单聊 + 群聊、文本 / 图片 / 文件消息；聊天数据权威保存在服务端，KepCup 客户端本地缓存消息并保存文件（SQLite 管理消息文本与元数据，图片 / 文件存本地路径、不进数据库）；Web Console 提供只给运维人员使用的 IM 运营管理面。
 > 交付范围：① 服务端（`apps/connect`）IM 全套 API 与存储（含附件、实时提示、推送、审核举报、运营 API）；② KepCup 客户端（宿主仓 `apps/desktop` / `apps/mobile` + 共享包）聊天界面与本地存储 / 同步层——本文档只定服务端契约与客户端本地存储 / 同步约定，聊天 UI 交互细则另出设计；③ Web Console 运营页。
@@ -1094,8 +1096,8 @@ type PresignOptions struct {
 
 | 步骤 | 内容 | 验证标准 |
 | --- | --- | --- |
-| **1 · 服务端核心数据 + 用户侧 IM 核心 API** | 迁移 `0008_im_core`（含群公告字段、`message_type` ∈ text/image/file/system、`payload`、usage 表附件列）+ `db/queries/im_*.sql` + `sqlc generate`；`internal/im`（会话、群聊完整能力：建群 / 邀请 / 移除 / 退群 / 角色与群主转让 / 改群名头像公告 / 系统消息；消息、撤回、已读、sync、限流 / 日配额）；契约用户侧端点（会话 / 群成员与角色 / 消息 / 撤回 / 已读 / sync / 举报 / push-token；附件消息在步骤 2 接入前返回 400，审核先默认放行、举报落表）；`authMiddleware` 纳入 `/api/v1/im` | `gofmt -l .` 空；`go vet ./...`、`go build ./...`、`go test ./...`（真实 PG 集成：1:1 幂等、群权限与群主转让 / 成员上限 / 系统消息、并发同会话 `seq` 不重复、`clientMessageId` 幂等、游标增量与多端、已读位单调、日配额）；`sqlc generate` 后 `git diff --exit-code internal/store`；`scripts/sync-openapi.sh --check`；宿主 `pnpm --filter @kepcup/shared check:openapi && pnpm --filter @kepcup/shared check:generated`；Web `npm run check:api && npm run typecheck` |
-| **2 · 服务端附件存储与上传下载** | 迁移 `0009_im_attachments`；`internal/blob`（`oss` 正式实现，SDK `github.com/aliyun/aliyun-oss-go-sdk/oss`；`local` 仅本地 dev / 测试）与 `KEPCUP_CONNECT_ATTACHMENT_*` 配置（OSS endpoint / bucket / region / prefix / 凭据、下载 URL TTL 默认 300s；`store=oss` 缺项构造期 fail-closed）；上传端点经 connect 中转（multipart 流式校验 → OSS `PutObject` → 落库 `im_attachments`；大小 / 类型 / 嗅探 / 宽高 / SHA-256 / 配额）；鉴权换预签名 URL 端点（成员校验 → 短时效预签名 GET URL，带 `response-content-disposition` / `response-content-type`，返回 `{url, expiresAt, fileName, mime, sizeBytes, sha256}`）；发送消息引用 `attachmentId` 绑定、撤回 / 下架联动、`jobs purges` 孤儿清理；错误码 | 集成测试（`local` 存储 + mock presigner）：上传 → 发送绑定 → 成员换取 URL 200（校验 URL / TTL / disposition）/ 非成员 403 / 上传者本人可预览 / 超限 413 / 类型 415 / 配额 429 / 重复绑定 409 / 撤回或下架后换取 404；`oss` 适配器单测（mock OSS：Put / Delete / Check / PresignGet 参数与签名字段、缺配置 fail-closed）；`jobs purges` 孤儿超期清理且 OSS 对象被删；断言 PostgreSQL 不含二进制（对象在 blob 存储，非数据库）；`go vet ./... && go build ./... && go test ./...`；`scripts/sync-openapi.sh --check`；Web `check:api && typecheck` |
+| **1 · 服务端核心数据 + 用户侧 IM 核心 API（已完成 2026-12-29）** | 迁移 `0008_im_core`（含群公告字段、`message_type` ∈ text/image/file/system、`payload`、usage 表附件列）+ `db/queries/im_*.sql` + `sqlc generate`；`internal/im`（会话、群聊完整能力：建群 / 邀请 / 移除 / 退群 / 角色与群主转让 / 改群名头像公告 / 系统消息；消息、撤回、已读、sync、限流 / 日配额）；契约用户侧端点（会话 / 群成员与角色 / 消息 / 撤回 / 已读 / sync / 举报 / push-token；附件消息在步骤 2 接入前返回 400，审核先默认放行、举报落表）；`authMiddleware` 纳入 `/api/v1/im` | `gofmt -l .` 空；`go vet ./...`、`go build ./...`、`go test ./...`（真实 PG 集成：1:1 幂等、群权限与群主转让 / 成员上限 / 系统消息、并发同会话 `seq` 不重复、`clientMessageId` 幂等、游标增量与多端、已读位单调、日配额）；`sqlc generate` 后 `git diff --exit-code internal/store`；`scripts/sync-openapi.sh --check`；宿主 `pnpm --filter @kepcup/shared check:openapi && pnpm --filter @kepcup/shared check:generated`；Web `npm run check:api && npm run typecheck` |
+| **2 · 服务端附件存储与上传下载（已完成 2026-12-29）** | 迁移 `0009_im_attachments`；`internal/blob`（`oss` 正式实现，SDK `github.com/aliyun/aliyun-oss-go-sdk/oss`；`local` 仅本地 dev / 测试）与 `KEPCUP_CONNECT_ATTACHMENT_*` 配置（OSS endpoint / bucket / region / prefix / 凭据、下载 URL TTL 默认 300s；`store=oss` 缺项构造期 fail-closed）；上传端点经 connect 中转（multipart 流式校验 → OSS `PutObject` → 落库 `im_attachments`；大小 / 类型 / 嗅探 / 宽高 / SHA-256 / 配额）；鉴权换预签名 URL 端点（成员校验 → 短时效预签名 GET URL，带 `response-content-disposition` / `response-content-type`，返回 `{url, expiresAt, fileName, mime, sizeBytes, sha256}`）；发送消息引用 `attachmentId` 绑定、撤回 / 下架联动、`jobs purges` 孤儿清理；错误码 | 集成测试（`local` 存储 + mock presigner）：上传 → 发送绑定 → 成员换取 URL 200（校验 URL / TTL / disposition）/ 非成员 403 / 上传者本人可预览 / 超限 413 / 类型 415 / 配额 429 / 重复绑定 409 / 撤回或下架后换取 404；`oss` 适配器单测（mock OSS：Put / Delete / Check / PresignGet 参数与签名字段、缺配置 fail-closed）；`jobs purges` 孤儿超期清理且 OSS 对象被删；断言 PostgreSQL 不含二进制（对象在 blob 存储，非数据库）；`go vet ./... && go build ./... && go test ./...`；`scripts/sync-openapi.sh --check`；Web `check:api && typecheck` |
 | **3 · 审核 / 举报 / 官方账号 / 运营 admin API（已完成 2026-12-29）** | 迁移 `0010_im_moderation`、`0011_im_official_settings`；`internal/moderation`（仅 `local` 关键词规则，不做 `aliyun` 内容安全适配器）；发送前 / 后审核（含 caption）；举报状态机与处置；禁言 / 封禁；官方账号与发送；`/api/v1/admin/im/*` 全部端点（含附件查看：换取预签名 URL 并审计）；开关 / 配额生效值与缓存 | 集成测试：审核 block / review / post 复核（含附件消息 caption）、举报状态机与重复举报、禁言封禁到期与 403 错误码、官方账号懒建会话与发送、settings 开关与审计、管理端附件下载换取预签名 URL 与审计（metadata 含 urlExpiresAt）、用户令牌与管理端令牌互不通用；`go vet ./... && go build ./... && go test ./...`；`scripts/sync-openapi.sh --check`；宿主契约检查；Web `check:api && typecheck && npm test && npm run build` |
 | **4 · 实时投递 + 多端同步 + 离线推送（已完成 2026-12-29）** | 迁移 `0012_im_push`；Centrifugo HTTP API 客户端（publish 提示 / disconnect，未配置降级）、订阅校验端点 `POST /internal/centrifugo/subscribe-check` 与 token `sv` / `sid` claim、订阅声明字段兼容（`subs` / `channels`）；推送 provider 接口 + `noop` / `apns` + worker（附件消息文案）；设备吊销触发断开；`updatePushToken` 落地 | `go test -race ./internal/im ./internal/push ./internal/httpapi ./internal/realtime`；httptest 假 Centrifugo / 假 APNs（发布失败不阻断、提示 payload 不含正文与附件 URL、推送指数退避、410 清 token、无凭据 noop、system 消息不推送）；`go vet ./... && go build ./... && go test ./...`；`scripts/sync-openapi.sh --check`；Web `check:api && typecheck` |
 | **5 · Web Console 运营页（已完成 2026-12-29）** | §11.10 路由 / 页面 / API 封装 / 单测 / 导航（含消息附件元数据查看下载）；`npm run check:api` 同步 schema | Web `npm run check:api`、`typecheck`、`npm test`、`npm run format:check`、`npx astryx doctor`、`npm run build` 全绿；本地 dev（15173 / 后端 8080）实测会话查询、消息与附件查看下载、下架、举报处置、禁言封禁、官方账号发送、开关保存 |
@@ -1160,4 +1162,4 @@ type PresignOptions struct {
 | 12 | 客户端本地缓存与退出登录策略 | **已确认（2026-12-29）**：账号目录按 `userId` 隔离；退出登录不清理本地聊天数据（重新登录同账号复用本地缓存），仅清内存态与令牌；设置提供手动「清除本地聊天记录」入口 | 已确认，无需再提供 |
 | 13 | OSS 桶与凭据 | OSS 桶名、endpoint、region、前缀（可选）与具备该桶读写权限的 RAM AccessKey 需由用户提供；只经部署环境注入（可写入 `home/connect-web-dev/connect.env` 或部署环境），不写入仓库与聊天 | 步骤 2 开始前提供 |
 
-已确认项（#1、#3、#7、#8、#11、#12）已写入 §11.3 / §11.5 / §11.8 / §11.11；未确认项（#2、#4、#5、#6、#9、#10）按推荐默认继续，不阻塞实施；需用户提供的 OSS 桶名 / endpoint / RAM 凭据（#13）在步骤 2 开始前补齐，不阻塞步骤 1 实施。
+已确认 / 已落地项（#1、#2、#3、#7、#8、#11、#12）已写入 §11.3 / §11.5 / §11.8 / §11.11 或由阶段 2 步骤 8 落地（#2 管理端独立签名密钥）；未确认项（#4、#5、#6、#9、#10）按推荐默认继续，不阻塞实施；OSS 桶名 / endpoint / RAM 凭据（#13）仍需用户提供后做真实 OSS 联调（只经部署环境注入，不入仓库与聊天）。
