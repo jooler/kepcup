@@ -54,7 +54,8 @@ describe('start_task write domains (D123)', () => {
     const { tool } = setup();
     // 试产中发现模型高频把写任务按只读派出（未传 writes）：描述与参数说明必须强调显式设置。
     expect(tool.description).toContain('writes 必须显式设置');
-    expect(tool.description).toContain('省略等同 writes=false（只读）');
+    expect(tool.description).toContain('普通任务省略等同 writes=false（只读）');
+    expect(tool.description).toContain('接续任务（continues_task_id）省略继承来源任务声明');
     expect(tool.description).toContain('RUN_READ_ONLY');
     expect(tool.description).toContain('拿不准按写任务');
     expect(tool.description).toContain('只有纯只读调研才传 writes=false');
