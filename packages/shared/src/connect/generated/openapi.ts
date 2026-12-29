@@ -1097,7 +1097,8 @@ export interface paths {
         /**
          * 创建会话（1:1 幂等 / 群聊）
          * @description 创建 1:1 会话（`type=direct`，需 `targetUserId`；已存在返回 200 且 `created=false`，新建返回 201）或群聊
-         *     （`type=group`，需 `title`，`memberUserIds` 为初始成员，创建者为 owner，成员总数不超过群成员上限）。
+         *     （`type=group`，需 `title`，`memberUserIds` 为初始成员，创建者为 owner，成员总数不超过群成员上限
+         *     `im.quota.max_group_members`，默认 200，`KEPCUP_CONNECT_IM_MAX_GROUP_MEMBERS`）。
          *     群聊创建写 `group_created` 系统消息，受日建群配额与 `im.group_create_enabled` 约束（创建会话不计入消息分钟 / 小时限流）。
          *     错误：400 `INVALID_REQUEST`、403 `IM_MUTED` / `IM_BANNED` / `IM_GROUP_DISABLED` / `TARGET_RESTRICTED`、
          *     404 `USER_NOT_FOUND`、409 `CONVERSATION_FULL`、429 `IM_QUOTA_EXCEEDED`、503 `IM_DISABLED`。
@@ -1131,7 +1132,8 @@ export interface paths {
         /**
          * 修改群聊信息（标题 / 头像 / 公告）
          * @description 仅群聊 owner / admin；每次实际修改写对应 system 消息（`group_renamed` / `group_avatar_updated` /
-         *     `group_announcement_updated`）并扇出 `conversation.updated` 事件。1:1 与 official 不允许（400 `INVALID_REQUEST`）。
+         *     `group_announcement_updated`）并扇出 `conversation.updated` 事件。1:1 与 official 不允许（400 `INVALID_REQUEST`）；
+         *     非群主 / 管理员 403 `NOT_GROUP_ADMIN`；操作者被禁言 / 封禁 403 `IM_MUTED` / `IM_BANNED`。
          */
         patch: operations["updateConversation"];
         trace?: never;
@@ -1147,8 +1149,9 @@ export interface paths {
         put?: never;
         /**
          * 邀请成员入群（owner / admin）
-         * @description 体 `{userIds[]}`；超成员上限 409 `CONVERSATION_FULL`；目标被封禁 403 `TARGET_RESTRICTED`；
-         *     成功写 `member_joined` system 消息并初始化入群者已读位。
+         * @description 体 `{userIds[]}`（去重；已在群内的 active 成员忽略）；超成员上限 409 `CONVERSATION_FULL`
+         *     （`im.quota.max_group_members`，默认 200）；目标不存在 / 非 active 404 `USER_NOT_FOUND`；目标被封禁 403 `TARGET_RESTRICTED`；
+         *     非 owner / admin 403 `NOT_GROUP_ADMIN`；成功写 `member_joined` system 消息并初始化入群者已读位。
          */
         post: operations["addConversationMembers"];
         delete?: never;
@@ -1169,8 +1172,8 @@ export interface paths {
         post?: never;
         /**
          * 移除成员（owner / admin；成员可移除自己）
-         * @description owner / admin 移除成员（不能移除 owner；成员可移除自己，owner 需先转让）；写 `member_removed` system 消息
-         *     并向被移除者扇出 `conversation.member_changed` 事件。
+         * @description owner / admin 移除成员（不能移除 owner；admin 不能移除 admin）；成员可移除自己，owner 自退需先转让（400 `INVALID_REQUEST`）；
+         *     写 `member_removed`（自退写 `member_left`）system 消息并向被移除者扇出 `conversation.member_changed` 事件。
          */
         delete: operations["removeConversationMember"];
         options?: never;
@@ -1215,9 +1218,10 @@ export interface paths {
         put?: never;
         /**
          * 发送消息（clientMessageId 幂等）
-         * @description 体 `{clientMessageId (uuid, 幂等), messageType?: text|image|file（默认 text，不可为 system）, text?, attachmentId?, replyToId?}`。
-         *     text 消息 `text` 1–2000 字符；image / file 消息必带 `attachmentId`（由上传接口获得，须属于当前会话且未被其他消息绑定），
-         *     `text` 可作 caption（≤500 字符）；成功 201 返回 `Message`（含 `attachment?` 元数据；重复 `clientMessageId` 返回既有消息 200）。
+         * @description 体 `{clientMessageId (uuid, 幂等), messageType?: text|image|video|voice|file（默认 text，不可为 system）, text?, attachmentId?, replyToId?, payload?}`。
+         *     text 消息 `text` 1–2000 字符；image / video / voice / file 消息必带 `attachmentId`（由上传接口获得，须属于当前会话且未被其他消息绑定，
+         *     附件 `mediaType` 须与消息类型匹配：image→image、video→video、voice→audio、file 任意），`text` 可作 caption / 语音转写文本（≤500 字符）；
+         *     voice 消息 `payload` 可选 `{durationMs}`（1–60000）；成功 201 返回 `Message`（含 `attachment?` 元数据；重复 `clientMessageId` 返回既有消息 200）。
          *     错误：400 `INVALID_REQUEST` / `MESSAGE_BLOCKED`、403 `IM_MUTED` / `IM_BANNED` / `NOT_CONVERSATION_MEMBER`、
          *     404 `CONVERSATION_NOT_FOUND`、409 `CONVERSATION_DISSOLVED` / `ATTACHMENT_ALREADY_BOUND`、413、429 `IM_RATE_LIMITED`（带 `Retry-After` 与
          *     `details.retryAfterSec`）/ `IM_QUOTA_EXCEEDED`、503 `IM_DISABLED`。
@@ -1382,6 +1386,59 @@ export interface paths {
          *     存储不支持预签名（local）时 503 `ATTACHMENT_STORE_UNAVAILABLE`。
          */
         get: operations["downloadImAttachment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/users/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 搜索用户（昵称 / 手机号）
+         * @description 按昵称或手机号搜索可开聊用户（公开资料；搜索到后直接 `createConversation type=direct` 发起 1:1 会话，无需好友关系）。
+         *     - `q` 必填：trim 后 2–32 字符（否则 400 `INVALID_REQUEST`）；昵称按 `displayName` 不区分大小写子串匹配
+         *       （`ILIKE`，`%` `_` `\` 通配符按字面量转义）。
+         *     - 手机号匹配：`q` 只含数字（允许前导 `+` 与空格 / 连字符 / 括号 / 点分隔）且数字不少于 4 位时生效——以 `+` 开头按
+         *       E.164 精确匹配；纯数字按手机号后缀匹配（如输入后 4 位 `1234`）；同一 `q` 仍同时参与昵称匹配。
+         *     - 只返回 `status=active` 且未删除的用户，并排除当前请求者本人。
+         *     - 响应仅暴露公开字段 `{userId, displayName, avatarUrl, phoneMasked?}`；不返回手机号原文、邮箱、bio 等；无手机号时省略 `phoneMasked`。
+         *     - 稳定排序（`lower(displayName) ASC, userId ASC`）+ 不透明 `cursor` 键集分页；`limit` 默认 20（1–50）；非法 cursor 400 `INVALID_REQUEST`。
+         *     - 限流：每用户每分钟 `im.quota.search_rate_per_minute`（默认 30，`KEPCUP_CONNECT_IM_SEARCH_RATE_PER_MINUTE`，进程内固定窗口），
+         *       超限 429 `IM_RATE_LIMITED` + 响应头 `Retry-After` 与 `details.retryAfterSec`。
+         *     - 错误：400 `INVALID_REQUEST`、401 `UNAUTHORIZED`、429 `IM_RATE_LIMITED`、503 `IM_DISABLED`。
+         */
+        get: operations["searchImUsers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/users/{userId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 查看用户公开名片（精确 userId）
+         * @description 按精确 `userId`（UUID）返回与用户搜索一致的用户公开名片 `{userId, displayName, avatarUrl, phoneMasked?}`，
+         *     供桌面端新建单聊前展示对方资料；不返回手机号原文、邮箱、bio 等。
+         *     用户不存在 / 非 active / 已删除返回 404 `USER_NOT_FOUND`。
+         *     错误：401 `UNAUTHORIZED`、404 `USER_NOT_FOUND`、503 `IM_DISABLED`。
+         */
+        get: operations["getImUserProfile"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2006,6 +2063,20 @@ export interface components {
         };
         ImConversationListResponse: {
             items: components["schemas"]["ImConversation"][];
+            nextCursor: string | null;
+        };
+        /** @description 用户公开资料（用户搜索 / 名片）；不含手机号原文、邮箱、bio 等敏感字段 */
+        ImUserSummary: {
+            /** Format: uuid */
+            userId: string;
+            displayName: string;
+            avatarUrl: string | null;
+            /** @description 脱敏手机号（沿用 `Identity.phoneMasked` 格式，如 `+86 138****1234`）；用户无手机号时省略该字段 */
+            phoneMasked?: string;
+        };
+        ImUserSearchResponse: {
+            items: components["schemas"]["ImUserSummary"][];
+            /** @description 下一页不透明游标；没有更多结果时为 null */
             nextCursor: string | null;
         };
         /** @description 至少提供一个字段；`announcement` / `avatarUrl` 传空串表示置空。 */
@@ -4676,6 +4747,63 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    searchImUsers: {
+        parameters: {
+            query: {
+                /** @description 搜索词（trim 后 2–32 字符）：昵称子串或手机号（+E.164 精确 / 至少 4 位数字后缀） */
+                q: string;
+                limit?: number;
+                /** @description 上一页返回的 `nextCursor`（不透明字符串） */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 搜索结果（公开资料） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImUserSearchResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    getImUserProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 用户公开名片 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImUserSummary"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
