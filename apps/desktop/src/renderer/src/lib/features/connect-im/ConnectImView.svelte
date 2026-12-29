@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { ImUserSummary } from '@kepcup/chat-store';
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { Check, Plus, RefreshCw, Trash2, Users, X } from '@lucide/svelte';
   import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
@@ -9,7 +9,8 @@
   import { connectIm } from './connect-im.svelte';
   import ConnectChatWindow from './ConnectChatWindow.svelte';
   import ConnectUserSearch from './ConnectUserSearch.svelte';
-  import { mergeSelectedUserIds, removeSelectedUser, toggleSelectedUser } from './connect-im-users';
+  import { NewConversationForm } from './connect-im-new-form.svelte';
+  import { UserProfileLookup } from './connect-im-user-search.svelte';
   import {
     conversationTitle,
     formatClock,
@@ -24,10 +25,13 @@
   // Connect 状态是应用级常驻的（左栏混排也读它），离开聊天页不销毁。
   // 左栏点击某条 Connect 会话时经 shell.connectImConversationId 传一次性目标，
   // 状态就绪后消费并选中该会话。
+  const form = new NewConversationForm();
+  const profileLookup = new UserProfileLookup((userId) => connectIm.getUserProfile(userId));
   let openingTarget = $state(false);
   let unmounted = false;
   onDestroy(() => {
     unmounted = true;
+    profileLookup.dispose();
   });
   $effect(() => {
     const status = connectIm.status;
@@ -48,69 +52,45 @@
       });
   });
 
-  type NewMode = 'direct' | 'group' | null;
-  let newMode = $state<NewMode>(null);
-  let directUser = $state<ImUserSummary | null>(null);
-  let directUserId = $state('');
-  let directManualOpen = $state(false);
-  let groupTitle = $state('');
-  let groupSelected = $state<ImUserSummary[]>([]);
-  let groupMembers = $state('');
-  let groupManualOpen = $state(false);
-  let creating = $state(false);
   let confirmClear = $state(false);
   let clearing = $state(false);
 
-  function resetNewForm(): void {
-    directUser = null;
-    directUserId = '';
-    directManualOpen = false;
-    groupTitle = '';
-    groupSelected = [];
-    groupMembers = '';
-    groupManualOpen = false;
-  }
-
-  function openNew(mode: Exclude<NewMode, null>): void {
-    newMode = newMode === mode ? null : mode;
-    resetNewForm();
-  }
-
-  function closeNew(): void {
-    newMode = null;
-    resetNewForm();
-  }
+  // 手动输入 UUID 时预览公开名片（防抖；仅在手动输入展开且能力可用时查询）。
+  $effect(() => {
+    const id =
+      form.directManualOpen && connectIm.userProfileAvailable && form.mode === 'direct'
+        ? form.directUserId
+        : '';
+    untrack(() => profileLookup.setUserId(id));
+  });
 
   function pickDirectUser(user: ImUserSummary): void {
-    directUser = user;
-    directUserId = '';
+    form.pickDirectUser(user);
   }
 
   function toggleGroupUser(user: ImUserSummary): void {
-    groupSelected = toggleSelectedUser(groupSelected, user);
+    form.toggleGroupUser(user);
   }
 
   function removeGroupUser(userId: string): void {
-    groupSelected = removeSelectedUser(groupSelected, userId);
+    form.removeGroupUser(userId);
   }
 
-  const directTargetId = $derived(directUser?.userId ?? directUserId.trim());
-  const groupMemberIds = $derived(mergeSelectedUserIds(groupSelected, groupMembers));
-
   async function submitNew(): Promise<void> {
-    if (creating || newMode === null) return;
-    creating = true;
+    if (!form.canSubmit || form.mode === null) return;
+    const mode = form.mode;
+    form.creating = true;
     try {
-      if (newMode === 'direct') {
-        await connectIm.createDirect(directTargetId);
+      if (mode === 'direct') {
+        await connectIm.createDirect(form.directTargetId);
       } else {
-        await connectIm.createGroup(groupTitle, groupMemberIds);
+        await connectIm.createGroup(form.groupTitle, form.groupMemberIds);
       }
-      closeNew();
+      form.close();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('common.actionFailed'));
     } finally {
-      creating = false;
+      form.creating = false;
     }
   }
 
@@ -207,7 +187,7 @@
             variant="ghost"
             aria-label={t('connectIm.newDirect')}
             title={t('connectIm.newDirect')}
-            onclick={() => openNew('direct')}
+            onclick={() => form.open('direct')}
             data-testid="connect-im-new-direct"
           >
             <Plus class="size-4" aria-hidden="true" />
@@ -217,7 +197,7 @@
             variant="ghost"
             aria-label={t('connectIm.newGroup')}
             title={t('connectIm.newGroup')}
-            onclick={() => openNew('group')}
+            onclick={() => form.open('group')}
             data-testid="connect-im-new-group"
           >
             <Users class="size-4" aria-hidden="true" />
@@ -235,7 +215,7 @@
         </div>
       </header>
 
-      {#if newMode !== null}
+      {#if form.mode !== null}
         <form
           class="space-y-2 border-b bg-muted/20 p-3"
           onsubmit={(event) => {
@@ -243,81 +223,144 @@
             void submitNew();
           }}
           data-testid="connect-im-new-form"
-          data-mode={newMode}
+          data-mode={form.mode}
         >
-          {#if newMode === 'direct'}
-            <div class="space-y-1 text-xs">
-              <span class="text-muted-foreground">{t('connectIm.findUserLabel')}</span>
-              <ConnectUserSearch
-                multiple={false}
-                selected={directUser === null ? [] : [directUser]}
-                onselect={pickDirectUser}
-                testidPrefix="connect-im-direct-user-search"
-              />
-            </div>
-            {#if directUser !== null}
+          {#if form.mode === 'direct'}
+            {#if connectIm.searchUsersAvailable}
+              <div class="space-y-1 text-xs">
+                <span class="text-muted-foreground">{t('connectIm.findUserLabel')}</span>
+                <ConnectUserSearch
+                  multiple={false}
+                  selected={form.directUser === null ? [] : [form.directUser]}
+                  onselect={pickDirectUser}
+                  testidPrefix="connect-im-direct-user-search"
+                />
+              </div>
+            {:else}
+              <p
+                class="text-[11px] text-muted-foreground"
+                data-testid="connect-im-search-unavailable"
+              >
+                {t('connectIm.searchUnavailableRestart')}
+              </p>
+            {/if}
+            {#if form.directUser !== null}
               <div
                 class="flex items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5 text-xs"
                 data-testid="connect-im-direct-selected"
               >
                 <Check class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-                <span class="min-w-0 flex-1 truncate font-medium">{directUser.displayName}</span>
-                {#if directUser.phoneMasked}
+                <span class="min-w-0 flex-1 truncate font-medium">
+                  {form.directUser.displayName}
+                </span>
+                {#if form.directUser.phoneMasked}
                   <span class="shrink-0 text-[10px] text-muted-foreground">
-                    {directUser.phoneMasked}
+                    {form.directUser.phoneMasked}
                   </span>
                 {/if}
                 <button
                   type="button"
                   class="shrink-0 rounded p-0.5 hover:bg-accent"
-                  aria-label={t('connectIm.removeSelectedUser', { name: directUser.displayName })}
-                  onclick={() => (directUser = null)}
+                  aria-label={t('connectIm.removeSelectedUser', {
+                    name: form.directUser.displayName,
+                  })}
+                  onclick={() => form.clearDirectUser()}
                 >
                   <X class="size-3.5" aria-hidden="true" />
                 </button>
               </div>
             {/if}
-            <button
-              type="button"
-              class="text-[11px] text-muted-foreground underline-offset-2 hover:underline"
-              onclick={() => (directManualOpen = !directManualOpen)}
-              data-testid="connect-im-direct-manual-toggle"
-            >
-              {t('connectIm.manualUserIdToggle')}
-            </button>
-            {#if directManualOpen}
+            {#if connectIm.searchUsersAvailable}
+              <button
+                type="button"
+                class="text-[11px] text-muted-foreground underline-offset-2 hover:underline"
+                onclick={() => form.toggleDirectManual()}
+                data-testid="connect-im-direct-manual-toggle"
+              >
+                {t('connectIm.manualUserIdToggle')}
+              </button>
+            {/if}
+            {#if !connectIm.searchUsersAvailable || form.directManualOpen}
               <label class="block space-y-1 text-xs">
                 <span class="text-muted-foreground">{t('connectIm.targetUserIdLabel')}</span>
                 <input
                   class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring"
                   placeholder={t('connectIm.targetUserIdPlaceholder')}
-                  bind:value={directUserId}
+                  value={form.directUserId}
+                  oninput={(event) => form.setDirectUserId(event.currentTarget.value)}
                   spellcheck="false"
                   data-testid="connect-im-direct-user-id"
                 />
               </label>
+              {#if connectIm.userProfileAvailable && form.directManualOpen && form.directUserId.trim() !== ''}
+                {#if profileLookup.status === 'loading'}
+                  <p
+                    class="text-[11px] text-muted-foreground"
+                    data-testid="connect-im-direct-profile-loading"
+                  >
+                    {t('connectIm.userProfileLoading')}
+                  </p>
+                {:else if profileLookup.status === 'found' && profileLookup.user !== null}
+                  <div
+                    class="flex items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5 text-xs"
+                    data-testid="connect-im-direct-profile"
+                  >
+                    <span
+                      class="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] font-medium text-muted-foreground"
+                      aria-hidden="true"
+                    >
+                      {(Array.from(profileLookup.user.displayName.trim())[0] ?? '?').toUpperCase()}
+                    </span>
+                    <span class="min-w-0 flex-1 truncate font-medium">
+                      {profileLookup.user.displayName}
+                    </span>
+                    {#if profileLookup.user.phoneMasked}
+                      <span class="shrink-0 text-[10px] text-muted-foreground">
+                        {profileLookup.user.phoneMasked}
+                      </span>
+                    {/if}
+                  </div>
+                {:else if profileLookup.status === 'error'}
+                  <p
+                    class="text-[11px] text-destructive"
+                    data-testid="connect-im-direct-profile-error"
+                  >
+                    {profileLookup.error ?? t('connectIm.userSearchFailed')}
+                  </p>
+                {/if}
+              {/if}
             {/if}
           {:else}
             <label class="block space-y-1 text-xs">
               <span class="text-muted-foreground">{t('connectIm.groupTitleLabel')}</span>
               <input
                 class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:border-ring"
-                bind:value={groupTitle}
+                value={form.groupTitle}
+                oninput={(event) => (form.groupTitle = event.currentTarget.value)}
                 data-testid="connect-im-group-title"
               />
             </label>
-            <div class="space-y-1 text-xs">
-              <span class="text-muted-foreground">{t('connectIm.groupMembersSearchLabel')}</span>
-              <ConnectUserSearch
-                multiple
-                selected={groupSelected}
-                onselect={toggleGroupUser}
-                testidPrefix="connect-im-group-member-search"
-              />
-            </div>
-            {#if groupSelected.length > 0}
+            {#if connectIm.searchUsersAvailable}
+              <div class="space-y-1 text-xs">
+                <span class="text-muted-foreground">{t('connectIm.groupMembersSearchLabel')}</span>
+                <ConnectUserSearch
+                  multiple
+                  selected={form.groupSelected}
+                  onselect={toggleGroupUser}
+                  testidPrefix="connect-im-group-member-search"
+                />
+              </div>
+            {:else}
+              <p
+                class="text-[11px] text-muted-foreground"
+                data-testid="connect-im-search-unavailable"
+              >
+                {t('connectIm.searchUnavailableRestart')}
+              </p>
+            {/if}
+            {#if form.groupSelected.length > 0}
               <div class="flex flex-wrap gap-1" data-testid="connect-im-group-selected">
-                {#each groupSelected as user (user.userId)}
+                {#each form.groupSelected as user (user.userId)}
                   <span
                     class="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px]"
                     data-testid="connect-im-group-selected-item"
@@ -337,34 +380,36 @@
                 {/each}
               </div>
             {/if}
-            <button
-              type="button"
-              class="text-[11px] text-muted-foreground underline-offset-2 hover:underline"
-              onclick={() => (groupManualOpen = !groupManualOpen)}
-              data-testid="connect-im-group-manual-toggle"
-            >
-              {t('connectIm.manualUserIdToggle')}
-            </button>
-            {#if groupManualOpen}
+            {#if connectIm.searchUsersAvailable}
+              <button
+                type="button"
+                class="text-[11px] text-muted-foreground underline-offset-2 hover:underline"
+                onclick={() => form.toggleGroupManual()}
+                data-testid="connect-im-group-manual-toggle"
+              >
+                {t('connectIm.manualUserIdToggle')}
+              </button>
+            {/if}
+            {#if !connectIm.searchUsersAvailable || form.groupManualOpen}
               <label class="block space-y-1 text-xs">
                 <span class="text-muted-foreground">{t('connectIm.groupMembersLabel')}</span>
                 <textarea
                   class="min-h-14 w-full resize-none rounded-md border border-input bg-background px-2 py-1.5 text-xs outline-none focus-visible:border-ring"
-                  bind:value={groupMembers}
+                  value={form.groupMembers}
+                  oninput={(event) => (form.groupMembers = event.currentTarget.value)}
                   spellcheck="false"
-                  data-testid="connect-im-group-members"></textarea>
+                  data-testid="connect-im-group-manual-members"></textarea>
               </label>
             {/if}
           {/if}
           <div class="flex items-center justify-end gap-1.5">
-            <Button size="xs" type="button" variant="ghost" onclick={closeNew}>
+            <Button size="xs" type="button" variant="ghost" onclick={() => form.close()}>
               {t('connectIm.cancel')}
             </Button>
             <Button
               size="xs"
               type="submit"
-              disabled={creating ||
-                (newMode === 'direct' ? directTargetId === '' : groupTitle.trim() === '')}
+              disabled={!form.canSubmit}
               data-testid="connect-im-create-submit"
             >
               {t('connectIm.create')}

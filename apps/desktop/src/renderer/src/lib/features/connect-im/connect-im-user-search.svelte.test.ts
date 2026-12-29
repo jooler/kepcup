@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ImUserSearchResult, ImUserSummary } from '@kepcup/chat-store';
-import { UserSearchController, type UserSearchFn } from './connect-im-user-search.svelte';
-import { USER_SEARCH_DEBOUNCE_MS } from './connect-im-users';
+import {
+  UserProfileLookup,
+  UserSearchController,
+  type UserProfileLookupFn,
+  type UserSearchFn,
+} from './connect-im-user-search.svelte';
+import { USER_PROFILE_LOOKUP_DEBOUNCE_MS, USER_SEARCH_DEBOUNCE_MS } from './connect-im-users';
 
 function user(userId: string): ImUserSummary {
   return { userId, displayName: `用户-${userId}`, avatarUrl: null };
@@ -148,6 +153,31 @@ describe('UserSearchController', () => {
     controller.dispose();
   });
 
+  it('新查询防抖 / 搜索中清空上一轮结果，不展示过期可点击条目', async () => {
+    vi.useFakeTimers();
+    const search = vi.fn<UserSearchFn>();
+    search.mockResolvedValueOnce(page([user('u1')]));
+    const controller = new UserSearchController(search);
+    controller.setQuery('张三');
+    vi.advanceTimersByTime(USER_SEARCH_DEBOUNCE_MS);
+    await flush();
+    expect(controller.items.map((item) => item.userId)).toEqual(['u1']);
+
+    const pending = deferred<ImUserSearchResult>();
+    search.mockImplementationOnce(() => pending.promise);
+    controller.setQuery('李四五');
+    expect(controller.status).toBe('searching');
+    expect(controller.items).toEqual([]);
+    expect(controller.nextCursor).toBeNull();
+    vi.advanceTimersByTime(USER_SEARCH_DEBOUNCE_MS);
+    expect(controller.status).toBe('searching');
+    expect(controller.items).toEqual([]);
+    pending.resolve(page([user('u2')]));
+    await flush();
+    expect(controller.items.map((item) => item.userId)).toEqual(['u2']);
+    controller.dispose();
+  });
+
   it('dispose 后取消未触发的防抖计时器，也不再写入迟到结果', async () => {
     vi.useFakeTimers();
     const pending = deferred<ImUserSearchResult>();
@@ -166,5 +196,92 @@ describe('UserSearchController', () => {
     pending.resolve(page([user('late')]));
     await flush();
     expect(controller2.items).toEqual([]);
+  });
+});
+
+describe('UserProfileLookup（手动 UUID 名片预览）', () => {
+  const profile = (userId: string): ImUserSummary => ({
+    userId,
+    displayName: `名片-${userId}`,
+    avatarUrl: null,
+    phoneMasked: '+86 138****0000',
+  });
+
+  it('防抖后查询并进入 found；空输入回到 idle', async () => {
+    vi.useFakeTimers();
+    const lookup = vi.fn<UserProfileLookupFn>(async (userId) => profile(userId));
+    const controller = new UserProfileLookup(lookup);
+    expect(controller.status).toBe('idle');
+    controller.setUserId('  u-1  ');
+    expect(controller.status).toBe('loading');
+    vi.advanceTimersByTime(USER_PROFILE_LOOKUP_DEBOUNCE_MS - 1);
+    expect(lookup).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    await flush();
+    expect(lookup).toHaveBeenCalledWith('u-1');
+    expect(controller.status).toBe('found');
+    expect(controller.user).toEqual(profile('u-1'));
+
+    controller.setUserId('   ');
+    expect(controller.status).toBe('idle');
+    expect(controller.user).toBeNull();
+    controller.dispose();
+  });
+
+  it('查询失败进入 error 并保留错误文案；重新输入可恢复', async () => {
+    vi.useFakeTimers();
+    const lookup = vi
+      .fn<UserProfileLookupFn>()
+      .mockRejectedValueOnce(new Error('未找到该用户'))
+      .mockResolvedValueOnce(profile('u-2'));
+    const controller = new UserProfileLookup(lookup);
+    controller.setUserId('u-1');
+    vi.advanceTimersByTime(USER_PROFILE_LOOKUP_DEBOUNCE_MS);
+    await flush();
+    expect(controller.status).toBe('error');
+    expect(controller.error).toBe('未找到该用户');
+    expect(controller.user).toBeNull();
+
+    controller.setUserId('u-2');
+    expect(controller.status).toBe('loading');
+    vi.advanceTimersByTime(USER_PROFILE_LOOKUP_DEBOUNCE_MS);
+    await flush();
+    expect(controller.status).toBe('found');
+    expect(controller.error).toBeNull();
+    expect(controller.user?.userId).toBe('u-2');
+    controller.dispose();
+  });
+
+  it('过期响应被丢弃，dispose 后不再写入结果', async () => {
+    vi.useFakeTimers();
+    const oldLookup = deferred<ImUserSummary>();
+    const newLookup = deferred<ImUserSummary>();
+    const lookup = vi
+      .fn<UserProfileLookupFn>()
+      .mockImplementationOnce(() => oldLookup.promise)
+      .mockImplementationOnce(() => newLookup.promise);
+    const controller = new UserProfileLookup(lookup);
+    controller.setUserId('u-old');
+    vi.advanceTimersByTime(USER_PROFILE_LOOKUP_DEBOUNCE_MS);
+    controller.setUserId('u-new');
+    vi.advanceTimersByTime(USER_PROFILE_LOOKUP_DEBOUNCE_MS);
+    newLookup.resolve(profile('u-new'));
+    await flush();
+    oldLookup.resolve(profile('u-old'));
+    await flush();
+    expect(controller.user?.userId).toBe('u-new');
+    expect(controller.status).toBe('found');
+
+    const late = deferred<ImUserSummary>();
+    lookup.mockImplementationOnce(() => late.promise);
+    controller.setUserId('u-late');
+    vi.advanceTimersByTime(USER_PROFILE_LOOKUP_DEBOUNCE_MS);
+    expect(controller.user).toBeNull();
+    expect(controller.status).toBe('loading');
+    controller.dispose();
+    late.resolve(profile('u-late'));
+    await flush();
+    expect(controller.user).toBeNull();
+    expect(controller.status).toBe('loading');
   });
 });

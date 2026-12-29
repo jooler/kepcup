@@ -1277,26 +1277,34 @@ type PresignOptions struct {
 
 **数据通道**
 
-- `packages/shared/src/connect/client.ts`：`ConnectClient` 新增 `searchImUsers(query)`、`getImUserProfile(userId)`（沿用箭头函数包装，避免浏览器 `Illegal invocation`）。
+- `packages/shared/src/connect/client.ts`：`ConnectClient` 新增 `searchImUsers(query)`、`getImUserProfile(userId)`，为普通类方法，统一走 `request()`；`request()` 内把 `fetchImpl` 取出以普通函数调用（`3653df85` 修复浏览器 `Illegal invocation`）。
 - `packages/chat-store`：`ConnectImClientLike` / `ChatApi` 新增 `searchImUsers`、`getImUserProfile`、`updateConversation`、`leaveConversation`、`addConversationMembers`、`removeConversationMember`、`updateConversationMemberRole`（均带 401 重试包装）；`ChatStore.markConversationLeft` 在本人退群 / 被移出时本地标记成员与会话为 `left` 并从列表隐藏。
-- `ChatIpcHost` 新增 IPC：`platform:chat:searchImUsers`、`getImUserProfile`、`updateConversation`、`addConversationMembers`、`removeConversationMember`、`updateConversationMemberRole`、`leaveConversation`；变更成功后刷新会话详情（失败时回落本地快照），本人被移出 / 退群直接标记本地 `left` 不再拉详情；preload / `shim.d.ts` / `platform-chat.ts` 同步。
+- `ChatIpcHost` 新增 IPC：`platform:chat:searchImUsers`、`getImUserProfile`、`updateConversation`、`addConversationMembers`、`removeConversationMember`、`updateConversationMemberRole`、`leaveConversation`；变更成功后刷新会话详情（失败时回落本地快照），本人被移出 / 退群直接标记本地 `left` 不再拉详情、返回的 `members` 只保留 `active` 成员；`searchImUsers` 在 IPC 边界校验 `q` trim 后 2–32 个 Unicode 码点、`limit` 1–50；preload / `shim.d.ts` / `platform-chat.ts` 同步。
+- `platform-chat.ts`：阶段 2 已有方法为必需能力；阶段 C 新增 7 个方法按可选能力探测（旧 preload / 主进程未重启时缺方法只隐藏 / 禁用相关入口，不再把整个 Connect IM 判不可用），`ConnectImState` 暴露 `searchUsersAvailable` / `userProfileAvailable` / `groupManagementAvailable`。
 
 **渲染层（`apps/desktop/src/renderer/src/lib/features/connect-im/`）**
 
-- `connect-im-users.ts`：搜索词 trim / 码点长度校验（2–32）、手动 UUID 解析与合并去重、多选切换 / 移除，以及 `groupPermissions` 群管理权限矩阵（owner / admin / member / 非群聊 / 非 active 成员）。
-- `connect-im-user-search.svelte.ts`：`UserSearchController` 状态机（idle / too-short / too-long / searching / results / empty / error），输入 300ms 防抖、代次号丢弃过期响应、`retry`、`loadMore` 去重追加、`dispose` 释放定时器与迟到结果。
-- `ConnectUserSearch.svelte`：可复用用户搜索选择器（单选 / 多选），展示昵称、头像占位、脱敏手机号与已选标记，支持错误重试、加载更多、排除已在群成员。
-- `ConnectImView.svelte`：新建单聊 / 建群改为搜索选人（单聊单选或手动 UUID 兜底；群聊多选 + 已选标签 + 手动 UUID 兜底，`memberUserIds` 去重合并）；保留原手动输入入口并折叠为「或直接输入用户 ID」。
-- `ConnectGroupPanel.svelte` + `ConnectChatWindow.svelte` 群聊头部「群聊管理」按钮（仅 active 群聊）：编辑群名（1–64 码点）/ 群公告（≤500 码点，owner / admin）、成员列表与角色徽标、设为 / 取消管理员、转让群主、移除成员、搜索邀请成员（排除已在群内）、确认条、退出群聊；切换会话自动关闭面板。
-- `connect-im.svelte.ts`：`searchUsers` / `getUserProfile` / `updateGroupInfo` / `addGroupMembers`（去重校验）/ `removeGroupMember`（移除自己走退群）/ `setMemberRole` / `transferGroupOwner` / `leaveGroup`，错误码映射中文提示（限流 / 未找到 / 非管理员 / 非群主 / 群满等）；变更后重载本地会话与当前消息并触发同步。
-- 文案：`zh-CN.ts` / `en-US.ts` 补齐用户搜索、选择器状态、群管理、角色与确认提示等 key。
+- `connect-im-users.ts`：搜索词 trim / 码点长度校验（2–32）、手动 UUID 解析与合并去重、多选切换 / 移除、`preventSearchSubmitOnEnter`（搜索框 Enter 不提交外层表单），以及 `groupPermissions` 群管理权限矩阵（owner / admin / member / 非群聊 / 非 active 成员）与 `memberActionsFor`（成员行按钮可见性）。
+- `connect-im-user-search.svelte.ts`：`UserSearchController` 状态机（idle / too-short / too-long / searching / results / empty / error），输入 300ms 防抖、新查询立即清空上一轮结果、代次号丢弃过期响应、`retry`、`loadMore` 去重追加、`dispose` 释放定时器与迟到结果；`UserProfileLookup`（手动 UUID 的公开名片预览，400ms 防抖、代次丢弃过期响应）。
+- `ConnectUserSearch.svelte`：可复用用户搜索选择器（单选 / 多选），展示昵称、头像占位、脱敏手机号与已选标记，支持错误重试、加载更多、排除已在群成员；输入框 Enter 拦截默认提交。
+- `connect-im-new-form.svelte.ts` + `ConnectImView.svelte`：`NewConversationForm` 控制器承载新建单聊 / 建群表单——单聊搜索选人与手动 UUID 互斥清空（输入 / 展开手动输入清已选，选人清手动输入），手动 UUID 防抖预览公开名片；群聊多选 + 已选标签 + 手动 UUID 兜底（`memberUserIds` 去重合并）；搜索能力不可用时隐藏搜索、直接展示手动输入并提示重启。
+- `connect-im-group-panel.svelte.ts` + `ConnectGroupPanel.svelte` + `ConnectChatWindow.svelte`：群聊头部「群聊管理」按钮（仅 active 群聊且 `groupManagementAvailable`），打开时主动 `refreshConversationDetail` 一次；`GroupPanelController` 承载草稿、邀请选人、确认条与串行动作——同一会话的远端更新只回填未修改（非 dirty）草稿，保存发 patch；切换会话 / 面板销毁使在途动作失效不再弹 toast；面板为 `role="dialog"`，挂载聚焦、关闭后焦点回归、Esc 先取消确认条再关闭；群聊解散 / 能力缺失自动关闭面板。编辑群名（1–64 码点）/ 群公告（≤500 码点，owner / admin）、成员列表与角色徽标、设为 / 取消管理员、转让群主、移除成员、搜索邀请成员（排除已在群内）、确认条、退出群聊。
+- `connect-im.svelte.ts`：`searchUsers` / `getUserProfile` / `updateGroupInfo` / `addGroupMembers`（去重校验）/ `removeGroupMember`（移除自己走退群）/ `setMemberRole` / `transferGroupOwner` / `leaveGroup`，错误码映射本地化提示（限流 / 额度用尽 `IM_QUOTA_EXCEEDED` / 附件额度 `ATTACHMENT_QUOTA_EXCEEDED` / 群聊禁用 `IM_GROUP_DISABLED` / 未找到 / 非管理员 / 非群主 / 群满等）；变更后重载本地会话与当前消息并触发同步。
+- 成员水合：群成员 / 单聊对端名片只在 `getConversation` 返回（会话列表与增量事件不含 `members`）——`loadLocal` 对 active 会话缺成员时补拉一次（失败不标记、后续重试），最后一条变为新的系统消息时失效重拉；`selectConversation`（群聊且能力可用）与打开群管理面板时主动 `refreshConversationDetail`；`resynced` 后清空已尝试记录。
+- 文案：`zh-CN.ts` / `en-US.ts` 补齐用户搜索、选择器状态、名片预览、群管理、角色、确认提示与错误码文案等 key（`connect-im.svelte.ts` 不再硬编码中文错误）。
 
 **验证**
 
 - `packages/shared/test/unit/connect-contract.test.ts`：用户搜索查询参数 / 加密路径段与 Bearer 鉴权。
-- `packages/chat-store/test/ipc.test.ts` + `fake-api.ts`：搜索 / 名片、修改群信息、邀请（空数组拒绝）、角色调整（非法角色拒绝）、移除成员、退群后本地隐藏。
-- 桌面：`connect-im-users.test.ts`（词长 / UUID 合并 / 多选 / 权限矩阵）、`connect-im-user-search.svelte.test.ts`（防抖 / 过期响应 / 错误重试 / 分页去重 / dispose）、`connect-im.svelte.test.ts`（搜索与名片、群信息校验与错误码映射、邀请去重、移除自己走退群、角色 / 转让 / 退群）、`platform-chat.test.ts`（新通道）、`connect-im-ui.test.ts`（静态接线与双语文案 key 守卫）。
+- `packages/chat-store/test/ipc.test.ts` + `fake-api.ts`：搜索 / 名片及 `q` 2–32 / `limit` 1–50 边界、修改群信息、邀请（空数组拒绝）、角色调整（非法角色拒绝）、移除成员、移除自己（`markConversationLeft` 后会话 / 成员置 `left`、返回成员只含 active）、退群后本地隐藏。
+- 桌面：`connect-im-users.test.ts`（词长 / UUID 合并 / 多选 / 权限矩阵 / 按钮可见性 / 搜索框 Enter 拦截）、`connect-im-user-search.svelte.test.ts`（防抖 / 新查询清空旧结果 / 过期响应 / 错误重试 / 分页去重 / dispose + `UserProfileLookup`）、`connect-im-new-form.svelte.test.ts`（模式切换重置 / 选人与手动 UUID 互斥 / 成员合并）、`connect-im-group-panel.svelte.test.ts`（草稿随远端同步与 dirty 保留 / 保存群信息 / 邀请 / 角色 / 移除·转让·退群确认 / busy 串行 / 切换与销毁后在途动作失效）、`connect-im.svelte.test.ts`（搜索与名片、群信息校验与错误码映射、邀请去重、移除自己走退群、角色 / 转让 / 退群、群成员水合与系统消息失效重拉 / 重试、可选能力探测）、`platform-chat.test.ts`（基础必需 + 阶段 C 可选能力）、`connect-im-ui.test.ts`（静态接线、testid 不重复与双语文案 key 守卫）。
 - `pnpm --filter @kepcup/shared typecheck`、`@kepcup/chat-store typecheck/build`、`@kepcup/desktop typecheck`（含 svelte-check 0 错 0 警告）、eslint、prettier 通过。
+
+**复审修复（同日）**
+
+- P1：群成员数据自动水合——见上文「成员水合」；本地无 members 的群会话在加载 / 选中 / 打开群管理面板后能拿到成员列表，普通成员可退出群聊。
+- P2：搜索框 Enter 拦截默认提交（`preventSearchSubmitOnEnter`），不再误提交建群 / 建单聊。
+- P3：搜索中清空旧结果；单聊手动 UUID 与搜索选人互斥；群面板可访问性（`role="dialog"` / 焦点管理 / Esc / 关闭提醒）与生命周期（解散自动关闭、在途动作不弹过期 toast）；草稿非 dirty 时随远端同步；全部错误文案走 i18n 并补 `IM_QUOTA_EXCEEDED` 等额度 / 禁用错误码；手动 UUID 接入 `getUserProfile` 名片预览；IPC 边界校验搜索参数、移除自己返回 active 成员并补测试；`platform-chat` 阶段 C 方法改为可选能力探测；`connect-im-group-members` 与 `connect-im-group-manual-members` testid 去重；补齐上述行为测试。
 
 **遗留 / 风险**
 

@@ -438,8 +438,16 @@ export class ChatIpcHost {
 
   async searchImUsers(input: unknown): Promise<ImUserSearchResult> {
     const obj = expectObject(input);
-    const q = requireString(obj, 'q');
+    const q = requireString(obj, 'q').trim();
+    // 与服务端契约一致：q 为 2–32 个 Unicode 码点，limit 为 1–50。
+    const qLength = Array.from(q).length;
+    if (qLength < 2 || qLength > 32) {
+      throw invalidInput('q 长度需为 2–32 个字符');
+    }
     const limit = optionalNumber(obj, 'limit');
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 50)) {
+      throw invalidInput('limit 需为 1–50 的整数');
+    }
     const cursor = expectString(obj, 'cursor', true);
     const api = await this.#apiForCurrent();
     if (api.searchImUsers === undefined) {
@@ -530,8 +538,12 @@ export class ChatIpcHost {
     await api.removeConversationMember(conversationId, userId);
     if (userId === store.accountId) {
       // 自己被移出 / 自行移除：本地标记 left，不再拉取详情（已非成员会被拒绝）。
+      // 返回的成员列表只保留 active 成员：本人已置 left，不再属于该群。
       store.markConversationLeft(conversationId, userId);
-      return { conversation: null, members: store.getMembers(conversationId) };
+      return {
+        conversation: null,
+        members: store.getMembers(conversationId).filter((member) => member.status === 'active'),
+      };
     }
     return this.#syncConversationAfterMutation(api, conversationId);
   }

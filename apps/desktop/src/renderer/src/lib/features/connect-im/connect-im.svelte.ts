@@ -97,6 +97,11 @@ export class ConnectImState {
   sendingAttachment = $state(false);
   sendingVoice = $state(false);
 
+  /** 旧 preload / 主进程未重启时缺阶段 C 新增方法：探测后只隐藏 / 禁用相关入口。 */
+  searchUsersAvailable = $state(false);
+  userProfileAvailable = $state(false);
+  groupManagementAvailable = $state(false);
+
   attachmentBusy = $state<Record<string, 'downloading' | 'reading' | null>>({});
   attachmentPreviews = $state<Record<string, string>>({});
   attachmentErrors = $state<Record<string, string | null>>({});
@@ -121,7 +126,11 @@ export class ConnectImState {
   #flushingOutbox = false;
   /** 上一轮 restart 的旧会话清理（停实时 / 退出本地库）：并发 restart 串行等待，避免新开库撞旧退出。 */
   #cleanup: Promise<void> = Promise.resolve();
-  #detailRequested = new SvelteSet<string>();
+  /** 会话详情（成员 / 名片）补拉状态：在途去重 + 本代次已成功补拉（失败可重试）。 */
+  #detailInFlight = new SvelteSet<string>();
+  #detailAttempted = new SvelteSet<string>();
+  /** 每个会话最近一条作为最后消息的系统消息 localId：变化时失效并重拉详情。 */
+  #lastSystemPreview = new SvelteMap<string, string>();
   #imageRequested = new SvelteSet<string>();
   #variantRequested = new SvelteSet<string>();
   #progressTimers = new SvelteMap<string, ReturnType<typeof setInterval>>();
@@ -139,25 +148,54 @@ export class ConnectImState {
 
   #errorText(error: unknown): string {
     const parsed = parseChatError(error);
-    if (parsed.code === 'CHAT_KEY_MISSING')
-      return '本地聊天库存在但找不到密钥，请清除本地聊天记录后重试';
-    if (parsed.code === 'CHAT_KEYSTORE_UNAVAILABLE')
-      return '系统安全存储不可用，无法打开本地聊天库';
-    if (parsed.code === 'CHAT_DB_UNREADABLE') return '本地聊天库无法解密或已损坏';
-    if (parsed.code === 'CHAT_NO_API') return '当前未连接 KepCup Connect 账号';
-    if (parsed.code === 'IM_DISABLED') return 'IM 服务未开启';
-    if (parsed.code === 'IM_BANNED') return '当前账号已被禁止使用 IM 发送';
-    if (parsed.code === 'IM_MUTED') return '当前账号已被禁言';
-    if (parsed.code === 'IM_RATE_LIMITED') return '操作过于频繁，请稍后再试';
-    if (parsed.code === 'USER_NOT_FOUND') return '未找到该用户';
-    if (parsed.code === 'CONVERSATION_NOT_FOUND') return '会话不存在';
-    if (parsed.code === 'CONVERSATION_DISSOLVED') return '群聊已解散';
-    if (parsed.code === 'NOT_CONVERSATION_MEMBER') return '你不是该会话成员';
-    if (parsed.code === 'NOT_GROUP_ADMIN') return '需要群主或管理员权限';
-    if (parsed.code === 'NOT_GROUP_OWNER') return '仅群主可以执行此操作';
-    if (parsed.code === 'CONVERSATION_FULL') return '群成员已达上限';
-    if (parsed.code === 'TARGET_RESTRICTED') return '目标用户已被限制，无法加入群聊';
+    if (parsed.code === 'CHAT_KEY_MISSING') return t('connectIm.errKeyMissing');
+    if (parsed.code === 'CHAT_KEYSTORE_UNAVAILABLE') return t('connectIm.errKeystoreUnavailable');
+    if (parsed.code === 'CHAT_DB_UNREADABLE') return t('connectIm.errDbUnreadable');
+    if (parsed.code === 'CHAT_NO_API') return t('connectIm.errNoApi');
+    if (parsed.code === 'IM_DISABLED') return t('connectIm.errImDisabled');
+    if (parsed.code === 'IM_BANNED') return t('connectIm.errImBanned');
+    if (parsed.code === 'IM_MUTED') return t('connectIm.errImMuted');
+    if (parsed.code === 'IM_RATE_LIMITED') return t('connectIm.errRateLimited');
+    if (parsed.code === 'IM_QUOTA_EXCEEDED') return t('connectIm.errImQuotaExceeded');
+    if (parsed.code === 'ATTACHMENT_QUOTA_EXCEEDED')
+      return t('connectIm.errAttachmentQuotaExceeded');
+    if (parsed.code === 'IM_GROUP_DISABLED') return t('connectIm.errImGroupDisabled');
+    if (parsed.code === 'USER_NOT_FOUND') return t('connectIm.errUserNotFound');
+    if (parsed.code === 'CONVERSATION_NOT_FOUND') return t('connectIm.errConversationNotFound');
+    if (parsed.code === 'CONVERSATION_DISSOLVED') return t('connectIm.errConversationDissolved');
+    if (parsed.code === 'NOT_CONVERSATION_MEMBER') return t('connectIm.errNotMember');
+    if (parsed.code === 'NOT_GROUP_ADMIN') return t('connectIm.errNotGroupAdmin');
+    if (parsed.code === 'NOT_GROUP_OWNER') return t('connectIm.errNotGroupOwner');
+    if (parsed.code === 'CONVERSATION_FULL') return t('connectIm.errConversationFull');
+    if (parsed.code === 'TARGET_RESTRICTED') return t('connectIm.errTargetRestricted');
     return parsed.message;
+  }
+
+  #applyCapabilities(chat: PlatformChatApi | null): void {
+    this.searchUsersAvailable = typeof chat?.searchImUsers === 'function';
+    this.userProfileAvailable = typeof chat?.getImUserProfile === 'function';
+    this.groupManagementAvailable =
+      chat !== null &&
+      typeof chat.updateConversation === 'function' &&
+      typeof chat.addConversationMembers === 'function' &&
+      typeof chat.removeConversationMember === 'function' &&
+      typeof chat.updateConversationMemberRole === 'function' &&
+      typeof chat.leaveConversation === 'function';
+  }
+
+  #requireGroupCapability(
+    method:
+      | 'updateConversation'
+      | 'addConversationMembers'
+      | 'removeConversationMember'
+      | 'updateConversationMemberRole'
+      | 'leaveConversation',
+  ): void {
+    const chat = this.#chat;
+    if (chat === null) throw new Error(t('connectIm.notConnected'));
+    if (typeof chat[method] !== 'function') {
+      throw new Error(t('connectIm.featureUnavailableRestart'));
+    }
   }
 
   #isActive(generation: number): boolean {
@@ -173,11 +211,12 @@ export class ConnectImState {
     const chat = getPlatformChatApi();
     if (accountApi === null || chat === null) {
       this.status = 'error';
-      this.error = '当前环境不支持 KepCup Connect 聊天';
+      this.error = t('connectIm.environmentUnsupported');
       this.#started = false;
       return;
     }
     this.#chat = chat;
+    this.#applyCapabilities(chat);
     this.status = 'loading';
     this.error = null;
     try {
@@ -225,6 +264,7 @@ export class ConnectImState {
     this.#unregisterListeners();
     const chat = this.#chat;
     this.#chat = null;
+    this.#applyCapabilities(null);
     const previousCleanup = this.#cleanup;
     const cleanup = (async (): Promise<void> => {
       await previousCleanup;
@@ -244,7 +284,9 @@ export class ConnectImState {
     await cleanup;
     // 期间有更新的 restart：本次已过期，不再重置状态或重新 init。
     if (generation !== this.#generation) return;
-    this.#detailRequested.clear();
+    this.#detailInFlight.clear();
+    this.#detailAttempted.clear();
+    this.#lastSystemPreview.clear();
     this.#imageRequested.clear();
     for (const timer of this.#progressTimers.values()) clearInterval(timer);
     this.#progressTimers.clear();
@@ -385,36 +427,58 @@ export class ConnectImState {
       const members: Record<string, MemberRecord[]> = {};
       const merged: ConversationRecord[] = [];
       for (const conversation of conversations) {
+        const conversationId = conversation.conversationId;
         let current = conversation;
+        let preview: MessageRecord | null = null;
         try {
-          const page = await chat.getMessages({
-            conversationId: conversation.conversationId,
-            limit: 1,
-          });
-          previews[conversation.conversationId] = page.items[page.items.length - 1] ?? null;
+          const page = await chat.getMessages({ conversationId, limit: 1 });
+          preview = page.items[page.items.length - 1] ?? null;
         } catch {
-          previews[conversation.conversationId] = null;
+          preview = null;
         }
+        previews[conversationId] = preview;
+        let list: MemberRecord[] = [];
         try {
-          const detail = await chat.getConversation({
-            conversationId: conversation.conversationId,
-          });
-          let list = detail.members;
+          const detail = await chat.getConversation({ conversationId });
           if (detail.conversation !== null) current = detail.conversation;
-          if (list.length === 0 && conversation.type === 'direct') {
-            if (!this.#detailRequested.has(conversation.conversationId)) {
-              const refreshed = await chat.refreshConversation({
-                conversationId: conversation.conversationId,
-              });
-              list = refreshed.members;
-              current = refreshed.conversation;
-              this.#detailRequested.add(conversation.conversationId);
-            }
-          }
-          members[conversation.conversationId] = list;
+          list = detail.members ?? [];
         } catch {
-          members[conversation.conversationId] = members[conversation.conversationId] ?? [];
+          list = this.membersByConversation[conversationId] ?? [];
         }
+        // 群成员 / 单聊对端名片只在 getConversation 里返回（会话列表与增量事件不含 members）：
+        // 本地缺成员时补拉一次；最后一条是系统消息（成员 / 角色 / 群名变更）时也失效重拉。
+        const systemPreviewId =
+          preview !== null && (preview.senderType === 'system' || preview.messageType === 'system')
+            ? preview.localId
+            : null;
+        const hasNewSystemPreview =
+          systemPreviewId !== null &&
+          this.#lastSystemPreview.get(conversationId) !== systemPreviewId;
+        if (hasNewSystemPreview) {
+          this.#lastSystemPreview.set(conversationId, systemPreviewId);
+          this.#detailAttempted.delete(conversationId);
+        }
+        const active = current.status === 'active';
+        const needsDetailRefresh =
+          active &&
+          (list.length === 0 ? !this.#detailAttempted.has(conversationId) : hasNewSystemPreview);
+        if (needsDetailRefresh && !this.#detailInFlight.has(conversationId)) {
+          this.#detailInFlight.add(conversationId);
+          try {
+            const refreshed = await chat.refreshConversation({ conversationId });
+            if (generation !== this.#generation) return;
+            list = refreshed.members ?? list;
+            if (refreshed.conversation !== null && refreshed.conversation !== undefined) {
+              current = refreshed.conversation;
+            }
+            this.#detailAttempted.add(conversationId);
+          } catch {
+            // 拉取失败不标记已尝试：后续同步 / 轮询继续重试。
+          } finally {
+            if (generation === this.#generation) this.#detailInFlight.delete(conversationId);
+          }
+        }
+        members[conversationId] = list;
         merged.push(current);
       }
       if (generation !== this.#generation) return;
@@ -479,6 +543,46 @@ export class ConnectImState {
     }
     await this.loadCurrentMessages();
     await this.markSelectedRead();
+    const conversation = this.activeConversation;
+    if (
+      conversation !== null &&
+      conversation.type === 'group' &&
+      conversation.status === 'active' &&
+      this.groupManagementAvailable
+    ) {
+      void this.refreshConversationDetail(conversationId);
+    }
+  }
+
+  /**
+   * 主动刷新单个会话详情（成员昵称 / 角色 / 群信息）：打开群管理面板或选中群聊时调用。
+   * 失败保留本地缓存不弹错，后续同步仍会按缺成员 / 新系统消息补拉。
+   */
+  async refreshConversationDetail(conversationId: string): Promise<boolean> {
+    const chat = this.#chat;
+    if (chat === null || this.#detailInFlight.has(conversationId)) return false;
+    const generation = this.#generation;
+    this.#detailInFlight.add(conversationId);
+    try {
+      const resolved = await chat.refreshConversation({ conversationId });
+      if (generation !== this.#generation || this.#disposed) return false;
+      this.#detailAttempted.add(conversationId);
+      const refreshed = resolved.conversation as ConversationRecord | null | undefined;
+      if (refreshed !== null && refreshed !== undefined) {
+        this.conversations = this.conversations.map((item) =>
+          item.conversationId === conversationId ? refreshed : item,
+        );
+      }
+      this.membersByConversation = {
+        ...this.membersByConversation,
+        [conversationId]: resolved.members ?? [],
+      };
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (generation === this.#generation) this.#detailInFlight.delete(conversationId);
+    }
   }
 
   async markSelectedRead(): Promise<void> {
@@ -540,8 +644,13 @@ export class ConnectImState {
         this.#syncQueued = false;
         this.syncing = true;
         try {
-          await chat.sync();
+          const syncResult = await chat.sync();
           if (generation !== this.#generation) return;
+          if (syncResult?.resynced === true) {
+            // 全量重建后本地成员缓存可能残缺，允许重新补拉会话详情。
+            this.#detailAttempted.clear();
+            this.#lastSystemPreview.clear();
+          }
           this.lastSyncError = null;
           await this.loadLocal();
           if (generation !== this.#generation) return;
@@ -618,7 +727,8 @@ export class ConnectImState {
   async sendText(text: string): Promise<void> {
     const chat = this.#chat;
     const conversationId = this.selectedConversationId;
-    if (chat === null || conversationId === null) throw new Error('请选择会话');
+    if (chat === null || conversationId === null)
+      throw new Error(t('connectIm.selectConversationFirst'));
     const trimmed = text.trim();
     if (trimmed === '') return;
     try {
@@ -640,8 +750,9 @@ export class ConnectImState {
   async sendAttachment(file: File, caption = ''): Promise<void> {
     const chat = this.#chat;
     const conversationId = this.selectedConversationId;
-    if (chat === null || conversationId === null) throw new Error('请选择会话');
-    if (file.size === 0) throw new Error('文件为空');
+    if (chat === null || conversationId === null)
+      throw new Error(t('connectIm.selectConversationFirst'));
+    if (file.size === 0) throw new Error(t('connectIm.emptyFile'));
     if (!isSupportedAttachmentFile(file)) {
       throw new Error(t('connectIm.unsupportedFileType'));
     }
@@ -672,7 +783,8 @@ export class ConnectImState {
   async sendVoice(blob: Blob, durationMs: number): Promise<void> {
     const chat = this.#chat;
     const conversationId = this.selectedConversationId;
-    if (chat === null || conversationId === null) throw new Error('请选择会话');
+    if (chat === null || conversationId === null)
+      throw new Error(t('connectIm.selectConversationFirst'));
     const limitError = validateMediaLimits({
       kind: 'voice',
       sizeBytes: blob.size,
@@ -719,7 +831,7 @@ export class ConnectImState {
 
   async recallMessage(message: MessageRecord): Promise<{ dropped: number; retried: number }> {
     const chat = this.#chat;
-    if (chat === null || message.messageId === null) throw new Error('无法撤回该消息');
+    if (chat === null || message.messageId === null) throw new Error(t('connectIm.cannotRecall'));
     try {
       await chat.queuePendingAction({
         actionType: 'recall',
@@ -737,9 +849,9 @@ export class ConnectImState {
 
   async createDirect(targetUserId: string): Promise<string> {
     const chat = this.#chat;
-    if (chat === null) throw new Error('当前未连接 KepCup Connect');
+    if (chat === null) throw new Error(t('connectIm.notConnected'));
     const trimmed = targetUserId.trim();
-    if (trimmed === '') throw new Error('请输入对方用户 ID');
+    if (trimmed === '') throw new Error(t('connectIm.inputTargetUserId'));
     try {
       const created = await chat.createConversation({ type: 'direct', targetUserId: trimmed });
       try {
@@ -757,9 +869,9 @@ export class ConnectImState {
 
   async createGroup(title: string, memberUserIds: string[]): Promise<string> {
     const chat = this.#chat;
-    if (chat === null) throw new Error('当前未连接 KepCup Connect');
+    if (chat === null) throw new Error(t('connectIm.notConnected'));
     const trimmedTitle = title.trim();
-    if (trimmedTitle === '') throw new Error('请输入群聊名称');
+    if (trimmedTitle === '') throw new Error(t('connectIm.inputGroupTitle'));
     try {
       const created = await chat.createConversation({
         type: 'group',
@@ -782,7 +894,10 @@ export class ConnectImState {
   /** 搜索可开聊用户（昵称 / 手机号；由服务端校验 2–32 字符与限流）。 */
   async searchUsers(query: string, cursor?: string): Promise<ImUserSearchResult> {
     const chat = this.#chat;
-    if (chat === null) throw new Error('当前未连接 KepCup Connect');
+    if (chat === null) throw new Error(t('connectIm.notConnected'));
+    if (typeof chat.searchImUsers !== 'function') {
+      throw new Error(t('connectIm.featureUnavailableRestart'));
+    }
     const q = query.trim();
     if (q === '') return { items: [], nextCursor: null };
     try {
@@ -799,9 +914,12 @@ export class ConnectImState {
   /** 按精确 userId 查询用户公开名片。 */
   async getUserProfile(userId: string): Promise<ImUserSummary> {
     const chat = this.#chat;
-    if (chat === null) throw new Error('当前未连接 KepCup Connect');
+    if (chat === null) throw new Error(t('connectIm.notConnected'));
+    if (typeof chat.getImUserProfile !== 'function') {
+      throw new Error(t('connectIm.featureUnavailableRestart'));
+    }
     const trimmed = userId.trim();
-    if (trimmed === '') throw new Error('请输入用户 ID');
+    if (trimmed === '') throw new Error(t('connectIm.inputUserId'));
     try {
       const result = await chat.getImUserProfile({ userId: trimmed });
       return result.user;
@@ -824,28 +942,34 @@ export class ConnectImState {
     conversationId: string,
     patch: { title?: string; announcement?: string; avatarUrl?: string },
   ): Promise<void> {
-    const chat = this.#chat;
-    if (chat === null) throw new Error('当前未连接 KepCup Connect');
+    this.#requireGroupCapability('updateConversation');
+    const chat = this.#chat!;
     const body: { title?: string; announcement?: string; avatarUrl?: string } = {};
     if (patch.title !== undefined) {
       const title = patch.title.trim();
       const titleLength = Array.from(title).length;
-      if (titleLength === 0 || titleLength > 64) throw new Error('群聊名称需为 1–64 个字符');
+      if (titleLength === 0 || titleLength > 64) {
+        throw new Error(t('connectIm.groupTitleInvalid'));
+      }
       body.title = title;
     }
     if (patch.announcement !== undefined) {
       const announcement = patch.announcement.trim();
-      if (Array.from(announcement).length > 500) throw new Error('群公告不能超过 500 个字符');
+      if (Array.from(announcement).length > 500) {
+        throw new Error(t('connectIm.groupAnnouncementTooLong'));
+      }
       body.announcement = announcement;
     }
     if (patch.avatarUrl !== undefined) {
       const avatarUrl = patch.avatarUrl.trim();
-      if (Array.from(avatarUrl).length > 1024) throw new Error('群头像地址不能超过 1024 个字符');
+      if (Array.from(avatarUrl).length > 1024) {
+        throw new Error(t('connectIm.groupAvatarTooLong'));
+      }
       body.avatarUrl = avatarUrl;
     }
     if (Object.keys(body).length === 0) return;
     try {
-      await chat.updateConversation({ conversationId, ...body });
+      await chat.updateConversation!({ conversationId, ...body });
     } catch (error) {
       throw new Error(this.#errorText(error), { cause: error });
     }
@@ -853,16 +977,16 @@ export class ConnectImState {
   }
 
   async addGroupMembers(conversationId: string, userIds: readonly string[]): Promise<void> {
-    const chat = this.#chat;
-    if (chat === null) throw new Error('当前未连接 KepCup Connect');
+    this.#requireGroupCapability('addConversationMembers');
+    const chat = this.#chat!;
     const unique: string[] = [];
     for (const raw of userIds) {
       const id = raw.trim();
       if (id !== '' && !unique.includes(id)) unique.push(id);
     }
-    if (unique.length === 0) throw new Error('请选择要邀请的成员');
+    if (unique.length === 0) throw new Error(t('connectIm.selectMembersToInvite'));
     try {
-      await chat.addConversationMembers({ conversationId, userIds: unique });
+      await chat.addConversationMembers!({ conversationId, userIds: unique });
     } catch (error) {
       throw new Error(this.#errorText(error), { cause: error });
     }
@@ -874,10 +998,10 @@ export class ConnectImState {
       await this.leaveGroup(conversationId);
       return;
     }
-    const chat = this.#chat;
-    if (chat === null) throw new Error('当前未连接 KepCup Connect');
+    this.#requireGroupCapability('removeConversationMember');
+    const chat = this.#chat!;
     try {
-      await chat.removeConversationMember({ conversationId, userId });
+      await chat.removeConversationMember!({ conversationId, userId });
     } catch (error) {
       throw new Error(this.#errorText(error), { cause: error });
     }
@@ -889,10 +1013,10 @@ export class ConnectImState {
     userId: string,
     role: ImGroupMemberRole,
   ): Promise<void> {
-    const chat = this.#chat;
-    if (chat === null) throw new Error('当前未连接 KepCup Connect');
+    this.#requireGroupCapability('updateConversationMemberRole');
+    const chat = this.#chat!;
     try {
-      await chat.updateConversationMemberRole({ conversationId, userId, role });
+      await chat.updateConversationMemberRole!({ conversationId, userId, role });
     } catch (error) {
       throw new Error(this.#errorText(error), { cause: error });
     }
@@ -904,10 +1028,10 @@ export class ConnectImState {
   }
 
   async leaveGroup(conversationId: string): Promise<void> {
-    const chat = this.#chat;
-    if (chat === null) throw new Error('当前未连接 KepCup Connect');
+    this.#requireGroupCapability('leaveConversation');
+    const chat = this.#chat!;
     try {
-      await chat.leaveConversation({ conversationId });
+      await chat.leaveConversation!({ conversationId });
     } catch (error) {
       throw new Error(this.#errorText(error), { cause: error });
     }
@@ -1024,7 +1148,9 @@ export class ConnectImState {
       this.attachmentErrors = {
         ...this.attachmentErrors,
         [attachmentId]:
-          info.code === 'CHAT_ATTACHMENT_UNAVAILABLE' ? '文件已失效' : this.#errorText(error),
+          info.code === 'CHAT_ATTACHMENT_UNAVAILABLE'
+            ? t('connectIm.attachmentUnavailable')
+            : this.#errorText(error),
       };
       try {
         const { attachment } = await chat.getAttachment({ attachmentId });
@@ -1156,7 +1282,7 @@ export class ConnectImState {
     variant: AttachmentVariant = 'original',
   ): Promise<AttachmentUrlResult> {
     const chat = this.#chat;
-    if (chat === null) throw new Error('当前未连接 KepCup Connect');
+    if (chat === null) throw new Error(t('connectIm.notConnected'));
     try {
       const result = await chat.getAttachmentUrl({ attachmentId, variant });
       try {
@@ -1189,7 +1315,9 @@ export class ConnectImState {
     this.variantPreviews = {};
     this.variantErrors = {};
     this.#imageRequested.clear();
-    this.#detailRequested.clear();
+    this.#detailInFlight.clear();
+    this.#detailAttempted.clear();
+    this.#lastSystemPreview.clear();
     this.#variantRequested.clear();
     this.usage = emptyUsage();
     await chat.open({ accountId });

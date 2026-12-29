@@ -42,28 +42,34 @@ export interface PlatformChatApi {
     title?: string;
     memberUserIds?: string[];
   }): Promise<{ created: boolean; conversation: ConversationRecord }>;
-  searchImUsers(input: { q: string; limit?: number; cursor?: string }): Promise<ImUserSearchResult>;
-  getImUserProfile(input: { userId: string }): Promise<{ user: ImUserSummary }>;
-  updateConversation(input: {
+  // 阶段 C 新增能力：旧 preload / 主进程未重启时缺这些方法，按可选能力探测，
+  // 缺失只隐藏/禁用相关入口，不把整个 Connect IM 判为不可用。
+  searchImUsers?(input: {
+    q: string;
+    limit?: number;
+    cursor?: string;
+  }): Promise<ImUserSearchResult>;
+  getImUserProfile?(input: { userId: string }): Promise<{ user: ImUserSummary }>;
+  updateConversation?(input: {
     conversationId: string;
     title?: string;
     avatarUrl?: string;
     announcement?: string;
   }): Promise<{ conversation: ConversationRecord; members: MemberRecord[] }>;
-  addConversationMembers(input: {
+  addConversationMembers?(input: {
     conversationId: string;
     userIds: string[];
   }): Promise<{ conversation: ConversationRecord; members: MemberRecord[] }>;
-  removeConversationMember(input: {
+  removeConversationMember?(input: {
     conversationId: string;
     userId: string;
   }): Promise<{ conversation: ConversationRecord | null; members: MemberRecord[] }>;
-  updateConversationMemberRole(input: {
+  updateConversationMemberRole?(input: {
     conversationId: string;
     userId: string;
     role: 'owner' | 'admin' | 'member';
   }): Promise<{ conversation: ConversationRecord; members: MemberRecord[] }>;
-  leaveConversation(input: { conversationId: string }): Promise<{ ok: true }>;
+  leaveConversation?(input: { conversationId: string }): Promise<{ ok: true }>;
   getMessages(input: {
     conversationId: string;
     limit?: number;
@@ -150,6 +156,7 @@ export function getPlatformChatApi(): PlatformChatApi | null {
     ?.platform?.chat;
   if (chat === null || chat === undefined || typeof chat !== 'object') return null;
   const candidate = chat as Record<string, unknown>;
+  // 基础能力（阶段 2 及之前已发布）：缺失才判不可用。阶段 C 新增方法走可选能力探测。
   const required = [
     'open',
     'logout',
@@ -158,13 +165,6 @@ export function getPlatformChatApi(): PlatformChatApi | null {
     'getConversation',
     'refreshConversation',
     'createConversation',
-    'searchImUsers',
-    'getImUserProfile',
-    'updateConversation',
-    'addConversationMembers',
-    'removeConversationMember',
-    'updateConversationMemberRole',
-    'leaveConversation',
     'getMessages',
     'sendText',
     'sendAttachment',

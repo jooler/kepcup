@@ -4,6 +4,20 @@ import type { ConversationRecord, ImUserSummary, MemberRecord } from '@kepcup/ch
 export const MIN_USER_SEARCH_LENGTH = 2;
 export const MAX_USER_SEARCH_LENGTH = 32;
 export const USER_SEARCH_DEBOUNCE_MS = 300;
+export const USER_PROFILE_LOOKUP_DEBOUNCE_MS = 400;
+
+/** 搜索框里按 Enter 不应提交外层新建会话表单（取消防表单默认提交）。 */
+export function preventSearchSubmitOnEnter(event: {
+  key: string;
+  isComposing?: boolean;
+  preventDefault: () => void;
+  stopPropagation?: () => void;
+}): boolean {
+  if (event.key !== 'Enter' || event.isComposing === true) return false;
+  event.preventDefault();
+  event.stopPropagation?.();
+  return true;
+}
 
 export function normalizeSearchQuery(raw: string): string {
   return raw.trim();
@@ -85,6 +99,31 @@ export interface GroupPermissions {
   canChangeRole(target: MemberRecord): boolean;
   canTransferOwner(target: MemberRecord): boolean;
   canRemove(target: MemberRecord): boolean;
+}
+
+export interface GroupMemberActions {
+  canChangeRole: boolean;
+  canTransferOwner: boolean;
+  canRemove: boolean;
+  showSelfLabel: boolean;
+}
+
+/** 单个成员行展示哪些操作按钮（与 GroupPermissions 同口径，便于单独测试按钮可见性）。 */
+export function memberActionsFor(
+  perms: GroupPermissions,
+  member: MemberRecord,
+  selfUserId: string | null,
+): GroupMemberActions {
+  const isSelf = selfUserId !== null && member.userId === selfUserId;
+  const canChangeRole = perms.canChangeRole(member);
+  const canTransferOwner = perms.canTransferOwner(member);
+  const canRemove = perms.canRemove(member);
+  return {
+    canChangeRole,
+    canTransferOwner,
+    canRemove,
+    showSelfLabel: isSelf && !canChangeRole && !canRemove,
+  };
 }
 
 /**

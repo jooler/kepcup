@@ -44,6 +44,12 @@
     conversation !== null && (conversation.type === 'group' || conversation.type === 'official'),
   );
   const activeMemberCount = $derived(members.filter((member) => member.status === 'active').length);
+  const canManageGroup = $derived(
+    conversation !== null &&
+      conversation.type === 'group' &&
+      conversation.status === 'active' &&
+      connectIm.groupManagementAvailable,
+  );
 
   let draft = $state('');
   let listEl = $state<HTMLElement | null>(null);
@@ -88,6 +94,18 @@
       if (recordingMode !== null) cancelRecording();
     }
   });
+
+  // 群聊解散 / 失去能力后自动关闭面板，不再停留在失效的群管理界面。
+  $effect(() => {
+    if (groupPanelOpen && !canManageGroup) groupPanelOpen = false;
+  });
+
+  function toggleGroupPanel(): void {
+    if (!canManageGroup || conversation === null) return;
+    const next = !groupPanelOpen;
+    groupPanelOpen = next;
+    if (next) void connectIm.refreshConversationDetail(conversation.conversationId);
+  }
 
   function clearRecordingTimers(): void {
     if (recordingTimer !== null) clearInterval(recordingTimer);
@@ -342,14 +360,14 @@
         {/if}
       </div>
       <div class="flex shrink-0 items-center gap-1.5">
-        {#if conversation.type === 'group' && conversation.status === 'active'}
+        {#if canManageGroup}
           <Button
             size="icon-sm"
             variant="ghost"
             aria-label={t('connectIm.groupManage')}
             title={t('connectIm.groupManage')}
             aria-expanded={groupPanelOpen}
-            onclick={() => (groupPanelOpen = !groupPanelOpen)}
+            onclick={toggleGroupPanel}
             data-testid="connect-im-group-manage-button"
           >
             <Settings2 class="size-4" aria-hidden="true" />
@@ -620,7 +638,7 @@
       </div>
     </footer>
 
-    {#if groupPanelOpen && conversation.type === 'group'}
+    {#if groupPanelOpen && canManageGroup}
       <ConnectGroupPanel
         {conversation}
         {members}

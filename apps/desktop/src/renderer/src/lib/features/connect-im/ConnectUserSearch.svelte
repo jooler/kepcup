@@ -6,7 +6,11 @@
   import { Button } from '$lib/components/ui/button';
   import { connectIm } from './connect-im.svelte';
   import { UserSearchController } from './connect-im-user-search.svelte';
-  import { MAX_USER_SEARCH_LENGTH, MIN_USER_SEARCH_LENGTH } from './connect-im-users';
+  import {
+    MAX_USER_SEARCH_LENGTH,
+    MIN_USER_SEARCH_LENGTH,
+    preventSearchSubmitOnEnter,
+  } from './connect-im-users';
 
   let {
     multiple = false,
@@ -34,6 +38,11 @@
     controller.setQuery((event.currentTarget as HTMLInputElement).value);
   }
 
+  function handleKeydown(event: KeyboardEvent): void {
+    // 搜索框可能位于新建会话 <form> 内：Enter 不应触发表单提交（误建群 / 误开聊）。
+    preventSearchSubmitOnEnter(event);
+  }
+
   function userInitial(user: ImUserSummary): string {
     const name = user.displayName.trim();
     return name === '' ? '?' : name.slice(0, 1).toUpperCase();
@@ -53,6 +62,7 @@
       spellcheck="false"
       value={controller.query}
       oninput={handleInput}
+      onkeydown={handleKeydown}
       placeholder={t('connectIm.userSearchPlaceholder')}
       aria-label={t('connectIm.userSearchLabel')}
       data-testid={`${testidPrefix}-input`}

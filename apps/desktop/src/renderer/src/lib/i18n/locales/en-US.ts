@@ -6245,6 +6245,44 @@ export const enUS = {
   'connectIm.groupConfirmLeave': 'Leave this group?',
   'connectIm.groupConfirmLeaveOwner':
     'Leave this group? Ownership will automatically transfer to the earliest joiner.',
+  'connectIm.errKeyMissing':
+    'The local chat database exists but its key is missing. Clear local chat history and try again.',
+  'connectIm.errKeystoreUnavailable':
+    'System secure storage is unavailable — cannot open the local chat database.',
+  'connectIm.errDbUnreadable': 'The local chat database cannot be decrypted or is corrupted',
+  'connectIm.errNoApi': 'Not connected to a KepCup Connect account',
+  'connectIm.errImDisabled': 'IM service is disabled',
+  'connectIm.errImBanned': 'This account is banned from sending IM messages',
+  'connectIm.errImMuted': 'This account is muted',
+  'connectIm.errRateLimited': 'Too many requests — try again later',
+  'connectIm.errImQuotaExceeded': 'Daily quota exceeded — try again later',
+  'connectIm.errAttachmentQuotaExceeded': 'Attachment quota exceeded — try again later',
+  'connectIm.errImGroupDisabled': 'Group creation is disabled',
+  'connectIm.errUserNotFound': 'User not found',
+  'connectIm.errConversationNotFound': 'Conversation not found',
+  'connectIm.errConversationDissolved': 'This group has been dissolved',
+  'connectIm.errNotMember': 'You are not a member of this conversation',
+  'connectIm.errNotGroupAdmin': 'Group owner or admin permission required',
+  'connectIm.errNotGroupOwner': 'Only the group owner can do this',
+  'connectIm.errConversationFull': 'The group has reached its member limit',
+  'connectIm.errTargetRestricted': 'The target user is restricted and cannot join the group',
+  'connectIm.environmentUnsupported': 'KepCup Connect chat is not supported in this environment',
+  'connectIm.selectConversationFirst': 'Select a conversation first',
+  'connectIm.emptyFile': 'The file is empty',
+  'connectIm.cannotRecall': 'Cannot recall this message',
+  'connectIm.notConnected': 'Not connected to KepCup Connect',
+  'connectIm.inputTargetUserId': 'Enter the recipient user ID',
+  'connectIm.inputGroupTitle': 'Enter a group name',
+  'connectIm.inputUserId': 'Enter a user ID',
+  'connectIm.groupTitleInvalid': 'Group name must be 1–64 characters',
+  'connectIm.groupAnnouncementTooLong': 'Announcement cannot exceed 500 characters',
+  'connectIm.groupAvatarTooLong': 'Avatar URL cannot exceed 1024 characters',
+  'connectIm.selectMembersToInvite': 'Select members to invite',
+  'connectIm.featureUnavailableRestart':
+    'This feature is not available in the running app version. Quit and reopen the app, then try again.',
+  'connectIm.searchUnavailableRestart':
+    'User search is not available in the running app version. Quit and reopen the app, then try again.',
+  'connectIm.userProfileLoading': 'Looking up user…',
 } as const;
 
 export type MessageKey = keyof typeof enUS;

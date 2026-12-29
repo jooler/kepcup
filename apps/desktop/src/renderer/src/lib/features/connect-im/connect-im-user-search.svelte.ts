@@ -1,5 +1,6 @@
 import type { ImUserSearchResult, ImUserSummary } from '@kepcup/chat-store';
 import {
+  USER_PROFILE_LOOKUP_DEBOUNCE_MS,
   USER_SEARCH_DEBOUNCE_MS,
   normalizeSearchQuery,
   searchQueryState,
@@ -115,6 +116,11 @@ export class UserSearchController {
     const q = normalizeSearchQuery(this.query);
     this.error = null;
     this.searching = false;
+    // 新查询在防抖 / 请求期间清掉上一轮结果，避免展示过期且仍可点击的条目。
+    if (this.searchedQuery !== q) {
+      this.items = [];
+      this.nextCursor = null;
+    }
     this.#timer = setTimeout(() => {
       this.#timer = null;
       void this.#run(q);
@@ -128,6 +134,7 @@ export class UserSearchController {
     this.error = null;
     this.searchedQuery = null;
     this.nextCursor = null;
+    this.items = [];
     try {
       const page = await this.#search(q);
       if (generation !== this.#generation || this.#disposed) return;
@@ -142,6 +149,85 @@ export class UserSearchController {
       this.error = error instanceof Error ? error.message : String(error);
     } finally {
       if (generation === this.#generation && !this.#disposed) this.searching = false;
+    }
+  }
+}
+
+export type UserProfileLookupStatus = 'idle' | 'loading' | 'found' | 'error';
+
+export type UserProfileLookupFn = (userId: string) => Promise<ImUserSummary>;
+
+/**
+ * 手动输入 userId 后的公开名片预览（单聊新建表单）：防抖查询、代次丢弃过期响应。
+ * 空输入回到 idle；查询失败（含 USER_NOT_FOUND）进入 error 并展示错误文案。
+ */
+export class UserProfileLookup {
+  status = $state<UserProfileLookupStatus>('idle');
+  user = $state<ImUserSummary | null>(null);
+  error = $state<string | null>(null);
+
+  #lookup: UserProfileLookupFn;
+  #debounceMs: number;
+  #timer: ReturnType<typeof setTimeout> | null = null;
+  #generation = 0;
+  #disposed = false;
+  #lastId = '';
+
+  constructor(lookup: UserProfileLookupFn, options: { debounceMs?: number } = {}) {
+    this.#lookup = lookup;
+    this.#debounceMs = options.debounceMs ?? USER_PROFILE_LOOKUP_DEBOUNCE_MS;
+  }
+
+  setUserId(raw: string): void {
+    if (this.#disposed) return;
+    const id = raw.trim();
+    if (id === this.#lastId) return;
+    this.#lastId = id;
+    this.#clearTimer();
+    this.#generation += 1;
+    this.error = null;
+    if (id === '') {
+      this.user = null;
+      this.status = 'idle';
+      return;
+    }
+    this.user = null;
+    this.status = 'loading';
+    const generation = this.#generation;
+    this.#timer = setTimeout(() => {
+      this.#timer = null;
+      void this.#run(id, generation);
+    }, this.#debounceMs);
+  }
+
+  reset(): void {
+    this.#lastId = '';
+    this.setUserId('');
+  }
+
+  dispose(): void {
+    this.#disposed = true;
+    this.#generation += 1;
+    this.#clearTimer();
+  }
+
+  #clearTimer(): void {
+    if (this.#timer !== null) clearTimeout(this.#timer);
+    this.#timer = null;
+  }
+
+  async #run(id: string, generation: number): Promise<void> {
+    try {
+      const user = await this.#lookup(id);
+      if (generation !== this.#generation || this.#disposed) return;
+      this.user = user;
+      this.error = null;
+      this.status = 'found';
+    } catch (error) {
+      if (generation !== this.#generation || this.#disposed) return;
+      this.user = null;
+      this.error = error instanceof Error ? error.message : String(error);
+      this.status = 'error';
     }
   }
 }

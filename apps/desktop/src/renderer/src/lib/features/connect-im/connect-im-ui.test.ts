@@ -16,6 +16,8 @@ const userSearch = read('ConnectUserSearch.svelte');
 const userSearchState = read('connect-im-user-search.svelte.ts');
 const users = read('connect-im-users.ts');
 const groupPanel = read('ConnectGroupPanel.svelte');
+const groupPanelState = read('connect-im-group-panel.svelte.ts');
+const newFormState = read('connect-im-new-form.svelte.ts');
 
 describe('Connect IM UI（静态守卫）', () => {
   it('全部经 platform.chat.* 访问仓储，不直连 SQLite / Connect API', () => {
@@ -31,6 +33,8 @@ describe('Connect IM UI（静态守卫）', () => {
       userSearchState,
       users,
       groupPanel,
+      groupPanelState,
+      newFormState,
     ]) {
       expect(source).not.toMatch(/better-sqlite3|fetch\(|new WebSocket/);
     }
@@ -79,8 +83,12 @@ describe('Connect IM UI（静态守卫）', () => {
       'connect-im-group-title',
       'connect-im-group-selected',
       'connect-im-group-manual-toggle',
-      'connect-im-group-members',
+      'connect-im-group-manual-members',
       'connect-im-create-submit',
+      'connect-im-direct-profile',
+      'connect-im-direct-profile-loading',
+      'connect-im-direct-profile-error',
+      'connect-im-search-unavailable',
     ]) {
       expect(view, id).toContain(`data-testid="${id}"`);
     }
@@ -200,24 +208,44 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(state).toContain('updateConversationMemberRole');
     expect(state).toContain('leaveConversation');
     expect(view).toContain('ConnectUserSearch');
-    expect(view).toContain('mergeSelectedUserIds');
-    expect(view).toContain('toggleSelectedUser');
+    expect(view).toContain('NewConversationForm');
+    expect(view).toContain('UserProfileLookup');
     expect(view).toContain('connect-im-direct-user-search');
     expect(view).toContain('connect-im-group-member-search');
     expect(userSearch).toContain('UserSearchController');
     expect(userSearch).toContain('connectIm.searchUsers');
     expect(userSearch).toContain('controller.loadMore');
     expect(userSearch).toContain('controller.retry');
+    expect(userSearch).toContain('preventSearchSubmitOnEnter');
     expect(userSearchState).toContain('USER_SEARCH_DEBOUNCE_MS');
+    expect(userSearchState).toContain('UserProfileLookup');
     expect(chatWindow).toContain('ConnectGroupPanel');
     expect(chatWindow).toContain('connect-im-group-manage-button');
+    expect(chatWindow).toContain('groupManagementAvailable');
+    expect(chatWindow).toContain('refreshConversationDetail');
     expect(groupPanel).toContain('groupPermissions');
+    expect(groupPanel).toContain('GroupPanelController');
+    expect(groupPanel).toContain('role="dialog"');
+    expect(groupPanel).toContain('svelte:window');
     expect(groupPanel).toContain('connectIm.updateGroupInfo');
     expect(groupPanel).toContain('connectIm.addGroupMembers');
     expect(groupPanel).toContain('connectIm.removeGroupMember');
     expect(groupPanel).toContain('connectIm.setMemberRole');
     expect(groupPanel).toContain('connectIm.transferGroupOwner');
     expect(groupPanel).toContain('connectIm.leaveGroup');
+    expect(groupPanelState).toContain('actions.updateGroupInfo');
+    expect(groupPanelState).toContain('actions.addGroupMembers');
+    expect(groupPanelState).toContain('actions.removeGroupMember');
+    expect(groupPanelState).toContain('actions.setMemberRole');
+    expect(groupPanelState).toContain('actions.transferGroupOwner');
+    expect(groupPanelState).toContain('actions.leaveGroup');
+  });
+
+  it('群成员列表与手动输入 textarea 的 data-testid 不重复', () => {
+    expect(groupPanel).toContain('data-testid="connect-im-group-members"');
+    expect(groupPanel).not.toContain('data-testid="connect-im-group-manual-members"');
+    expect(view).toContain('data-testid="connect-im-group-manual-members"');
+    expect(view).not.toContain('data-testid="connect-im-group-members"');
   });
 
   it('阶段 B 复审修复：媒体代理协议 URL、blob 语音与本轮 UI 修正的接线守卫', () => {
@@ -253,7 +281,10 @@ describe('Connect IM UI（静态守卫）', () => {
       state,
       voiceMessage,
       userSearch,
+      userSearchState,
       groupPanel,
+      groupPanelState,
+      newFormState,
     ]) {
       for (const match of source.matchAll(/\bt\('([^']+)'/g)) {
         if (match[1] !== undefined) keys.add(match[1]);

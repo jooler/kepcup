@@ -4,9 +4,11 @@ import {
   MAX_USER_SEARCH_LENGTH,
   MIN_USER_SEARCH_LENGTH,
   groupPermissions,
+  memberActionsFor,
   mergeSelectedUserIds,
   normalizeSearchQuery,
   parseUserIdsInput,
+  preventSearchSubmitOnEnter,
   removeSelectedUser,
   searchQueryLength,
   searchQueryState,
@@ -179,5 +181,97 @@ describe('connect-im 群管理权限', () => {
     );
     expect(leftSelf.canEditInfo).toBe(true);
     expect(leftSelf.canLeave).toBe(true);
+  });
+
+  it('普通成员在成员水合后能看到退出群聊入口（canLeave）', () => {
+    const hydrated = [member('u-owner', 'owner'), member('u-member', 'member')];
+    const perms = groupPermissions(conversation(), hydrated, 'u-member');
+    expect(perms.isGroup).toBe(true);
+    expect(perms.isOwner).toBe(false);
+    expect(perms.isAdmin).toBe(false);
+    expect(perms.canLeave).toBe(true);
+    expect(perms.canEditInfo).toBe(false);
+  });
+
+  it('成员行操作按钮可见性：群主可调角色 / 转让 / 移除，管理员仅可移除普通成员，本人只显示自身标签', () => {
+    const permsOwner = groupPermissions(conversation(), members, 'u-owner');
+    expect(memberActionsFor(permsOwner, members[3]!, 'u-owner')).toEqual({
+      canChangeRole: true,
+      canTransferOwner: true,
+      canRemove: true,
+      showSelfLabel: false,
+    });
+    expect(memberActionsFor(permsOwner, members[0]!, 'u-owner')).toEqual({
+      canChangeRole: false,
+      canTransferOwner: false,
+      canRemove: false,
+      showSelfLabel: true,
+    });
+
+    const permsAdmin = groupPermissions(conversation(), members, 'u-admin');
+    expect(memberActionsFor(permsAdmin, members[3]!, 'u-admin')).toEqual({
+      canChangeRole: false,
+      canTransferOwner: false,
+      canRemove: true,
+      showSelfLabel: false,
+    });
+    expect(memberActionsFor(permsAdmin, members[0]!, 'u-admin')).toEqual({
+      canChangeRole: false,
+      canTransferOwner: false,
+      canRemove: false,
+      showSelfLabel: false,
+    });
+    expect(memberActionsFor(permsAdmin, members[1]!, 'u-admin').showSelfLabel).toBe(true);
+
+    const permsMember = groupPermissions(conversation(), members, 'u-member');
+    expect(memberActionsFor(permsMember, members[1]!, 'u-member')).toEqual({
+      canChangeRole: false,
+      canTransferOwner: false,
+      canRemove: false,
+      showSelfLabel: false,
+    });
+  });
+});
+
+describe('搜索框 Enter 不提交外层新建会话表单', () => {
+  function fakeEvent(
+    key: string,
+    isComposing = false,
+  ): {
+    key: string;
+    isComposing: boolean;
+    prevented: boolean;
+    stopped: boolean;
+    preventDefault: () => void;
+    stopPropagation: () => void;
+  } {
+    const event = {
+      key,
+      isComposing,
+      prevented: false,
+      stopped: false,
+      preventDefault: () => {
+        event.prevented = true;
+      },
+      stopPropagation: () => {
+        event.stopped = true;
+      },
+    };
+    return event;
+  }
+
+  it('Enter 阻止默认提交与冒泡；输入法组合中 / 其他按键不拦截', () => {
+    const enter = fakeEvent('Enter');
+    expect(preventSearchSubmitOnEnter(enter)).toBe(true);
+    expect(enter.prevented).toBe(true);
+    expect(enter.stopped).toBe(true);
+
+    const composing = fakeEvent('Enter', true);
+    expect(preventSearchSubmitOnEnter(composing)).toBe(false);
+    expect(composing.prevented).toBe(false);
+
+    const letter = fakeEvent('a');
+    expect(preventSearchSubmitOnEnter(letter)).toBe(false);
+    expect(letter.prevented).toBe(false);
   });
 });

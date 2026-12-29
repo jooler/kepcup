@@ -19,7 +19,7 @@ describe('platform.chat 访问口', () => {
     expect(parseChatError(new Error('{"code":"CHAT_NOT_OPEN"}')).message).toBe('CHAT_NOT_OPEN');
   });
 
-  it('方法齐全才返回 API，缺失必要方法返回 null', () => {
+  it('基础方法齐全即返回 API；阶段 C 新增方法缺失不判整体不可用', () => {
     const scope = globalThis as { window?: unknown };
     const previous = scope.window;
     try {
@@ -34,13 +34,6 @@ describe('platform.chat 访问口', () => {
         'getConversation',
         'refreshConversation',
         'createConversation',
-        'searchImUsers',
-        'getImUserProfile',
-        'updateConversation',
-        'addConversationMembers',
-        'removeConversationMember',
-        'updateConversationMemberRole',
-        'leaveConversation',
         'getMessages',
         'sendText',
         'sendAttachment',
@@ -68,7 +61,25 @@ describe('platform.chat 访问口', () => {
       const chat: Record<string, unknown> = {};
       for (const name of required) chat[name] = () => undefined;
       scope.window = { kepcup: { platform: { chat } } };
-      expect(getPlatformChatApi()).not.toBeNull();
+      // 旧 preload / 主进程未重启：阶段 C 新增方法全缺，仍应拿到基础 API，由调用方探测能力。
+      const baseOnly = getPlatformChatApi();
+      expect(baseOnly).not.toBeNull();
+      expect(baseOnly?.searchImUsers).toBeUndefined();
+      expect(baseOnly?.updateConversation).toBeUndefined();
+
+      const optional = [
+        'searchImUsers',
+        'getImUserProfile',
+        'updateConversation',
+        'addConversationMembers',
+        'removeConversationMember',
+        'updateConversationMemberRole',
+        'leaveConversation',
+      ];
+      for (const name of optional) chat[name] = () => undefined;
+      const full = getPlatformChatApi();
+      expect(full?.searchImUsers).toBeTypeOf('function');
+      expect(full?.leaveConversation).toBeTypeOf('function');
 
       delete chat.readAttachment;
       expect(getPlatformChatApi()).toBeNull();

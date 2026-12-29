@@ -305,7 +305,7 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
         nextCursor: 'cursor-2',
       });
       const search = await invoke('platform:chat:searchImUsers', {
-        q: '张',
+        q: '张三',
         limit: 10,
         cursor: 'c1',
       });
@@ -313,18 +313,54 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
         items: [
           {
             userId: 'u-peer',
-            displayName: '命中:张',
+            displayName: '命中:张三',
             avatarUrl: null,
             phoneMasked: '+86 138****1234',
           },
         ],
         nextCursor: 'cursor-2',
       });
-      expect(api.calls.searchImUsers).toEqual([{ q: '张', limit: 10, cursor: 'c1' }]);
+      expect(api.calls.searchImUsers).toEqual([{ q: '张三', limit: 10, cursor: 'c1' }]);
       await expectIpcCode(
         () => invoke('platform:chat:searchImUsers', { q: '' }),
         'CHAT_INVALID_INPUT',
       );
+      // 服务端契约：q 2–32 个 Unicode 码点，limit 1–50；IPC 边界同步校验。
+      await expectIpcCode(
+        () => invoke('platform:chat:searchImUsers', { q: '张' }),
+        'CHAT_INVALID_INPUT',
+      );
+      await expectIpcCode(
+        () => invoke('platform:chat:searchImUsers', { q: 'a'.repeat(33) }),
+        'CHAT_INVALID_INPUT',
+      );
+      await expectIpcCode(
+        () => invoke('platform:chat:searchImUsers', { q: '张三', limit: 0 }),
+        'CHAT_INVALID_INPUT',
+      );
+      await expectIpcCode(
+        () => invoke('platform:chat:searchImUsers', { q: '张三', limit: 51 }),
+        'CHAT_INVALID_INPUT',
+      );
+      await expectIpcCode(
+        () => invoke('platform:chat:searchImUsers', { q: '张三', limit: 2.5 }),
+        'CHAT_INVALID_INPUT',
+      );
+      await expectIpcCode(
+        () => invoke('platform:chat:searchImUsers', { q: '   ' }),
+        'CHAT_INVALID_INPUT',
+      );
+      expect(api.calls.searchImUsers).toHaveLength(1);
+      // 码点计数：两个 emoji 是 2 个码点，合法。
+      api.searchImUsersImpl = async (_query) => ({
+        items: [],
+        nextCursor: null,
+      });
+      expect(await invoke('platform:chat:searchImUsers', { q: '😀😀' })).toEqual({
+        items: [],
+        nextCursor: null,
+      });
+      expect(api.calls.searchImUsers.at(-1)).toEqual({ q: '😀😀' });
       api.getImUserProfileImpl = async (userId) => ({
         userId,
         displayName: '李四',
@@ -492,6 +528,73 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
         conversations: Array<{ conversationId: string }>;
       };
       expect(list.conversations.find((c) => c.conversationId === 'conv-group')).toBeUndefined();
+    } finally {
+      await host.close();
+      cleanup();
+    }
+  });
+
+  it('self removal marks conversation and member left and excludes left self from returned members', async () => {
+    const { host, api, invoke, setCurrentAccount, cleanup } = setupHost();
+    try {
+      setCurrentAccount('u-self');
+      await invoke('platform:chat:open', { accountId: 'u-self' });
+      const members: ServerConversationMember[] = [
+        {
+          userId: 'u-self',
+          displayName: '我',
+          avatarUrl: null,
+          role: 'member',
+          lastReadSeq: 0,
+          joinedAt: FIXED_ISO,
+        },
+        {
+          userId: 'u-other',
+          displayName: '乙',
+          avatarUrl: null,
+          role: 'owner',
+          lastReadSeq: 0,
+          joinedAt: FIXED_ISO,
+        },
+      ];
+      api.getConversationImpl = async () =>
+        serverConversation('conv-self', {
+          type: 'group',
+          title: '自退群',
+          ownerUserId: 'u-other',
+          memberCount: members.length,
+          members,
+        });
+      await invoke('platform:chat:refreshConversation', { conversationId: 'conv-self' });
+
+      let serverMembers = [...members];
+      api.removeConversationMemberImpl = async (_id, userId) => {
+        serverMembers = serverMembers.filter((member) => member.userId !== userId);
+      };
+      const result = (await invoke('platform:chat:removeConversationMember', {
+        conversationId: 'conv-self',
+        userId: 'u-self',
+      })) as { conversation: unknown; members: Array<{ userId: string; status: string }> };
+      expect(result.conversation).toBeNull();
+      // 本人已标记 left，不应再出现在返回的成员列表中。
+      expect(result.members.map((m) => m.userId)).toEqual(['u-other']);
+      expect(result.members.every((m) => m.status === 'active')).toBe(true);
+
+      const detail = (await invoke('platform:chat:getConversation', {
+        conversationId: 'conv-self',
+      })) as {
+        conversation: { status: string };
+        members: Array<{ userId: string; status: string }>;
+      };
+      expect(detail.conversation.status).toBe('left');
+      expect(detail.members.find((m) => m.userId === 'u-self')?.status).toBe('left');
+      const list = (await invoke('platform:chat:getConversations')) as {
+        conversations: Array<{ conversationId: string }>;
+      };
+      expect(list.conversations.find((c) => c.conversationId === 'conv-self')).toBeUndefined();
+      expect(api.calls.removeConversationMember).toEqual([
+        { conversationId: 'conv-self', userId: 'u-self' },
+      ]);
     } finally {
       await host.close();
       cleanup();

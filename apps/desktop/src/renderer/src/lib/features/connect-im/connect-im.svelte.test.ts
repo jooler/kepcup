@@ -1,4 +1,7 @@
+import type { ConversationRecord, MemberRecord, MessageRecord } from '@kepcup/chat-store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { i18n } from '$lib/i18n';
+import { groupPermissions } from './connect-im-users';
 
 /**
  * ConnectImState 生命周期并发边界（阶段 D 复审 P3）：
@@ -13,10 +16,31 @@ const mocks = vi.hoisted(() => {
     realtimeStart: vi.fn(async () => {}),
     onSyncHint: vi.fn(() => () => {}),
     onRealtimeStatus: vi.fn(() => () => {}),
-    getConversations: vi.fn(async () => ({ conversations: [] })),
-    getMessages: vi.fn(async () => ({ items: [], hasMore: false })),
-    getConversation: vi.fn(async () => ({ conversation: null, members: [] })),
-    refreshConversation: vi.fn(async () => ({ conversation: null, members: [] })),
+    getConversations: vi.fn(async (): Promise<{ conversations: ConversationRecord[] }> => ({
+      conversations: [],
+    })),
+    getMessages: vi.fn(
+      async (_input: unknown): Promise<{ items: MessageRecord[]; hasMore: boolean }> => ({
+        items: [],
+        hasMore: false,
+      }),
+    ),
+    getConversation: vi.fn(
+      async (
+        _input: unknown,
+      ): Promise<{ conversation: ConversationRecord | null; members: MemberRecord[] }> => ({
+        conversation: null,
+        members: [],
+      }),
+    ),
+    refreshConversation: vi.fn(
+      async (_input: {
+        conversationId: string;
+      }): Promise<{
+        conversation: ConversationRecord | null;
+        members: MemberRecord[];
+      }> => ({ conversation: null, members: [] }),
+    ),
     usage: vi.fn(async () => ({
       dbBytes: 0,
       walBytes: 0,
@@ -101,6 +125,7 @@ const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0
 
 beforeEach(() => {
   vi.clearAllMocks();
+  i18n.setLocale('zh-CN');
   mocks.accountApi.status.mockResolvedValue({
     authenticated: true,
     user: { userId: 'u1', displayName: '甲' },
@@ -249,6 +274,35 @@ describe('ConnectImState 用户搜索与群管理', () => {
     }
   });
 
+  it('quota / 群聊禁用错误码映射为本地化文案', async () => {
+    const state = await readyState();
+    try {
+      mocks.chat.updateConversation.mockRejectedValueOnce({
+        code: 'IM_QUOTA_EXCEEDED',
+        message: 'daily quota exceeded',
+      });
+      await expect(state.updateGroupInfo('conv-1', { title: '新群名' })).rejects.toThrow(
+        '今日额度已用完，请稍后再试',
+      );
+      mocks.chat.updateConversation.mockRejectedValueOnce({
+        code: 'ATTACHMENT_QUOTA_EXCEEDED',
+        message: 'attachment quota exceeded',
+      });
+      await expect(state.updateGroupInfo('conv-1', { title: '新群名' })).rejects.toThrow(
+        '附件额度已用完，请稍后再试',
+      );
+      mocks.chat.updateConversation.mockRejectedValueOnce({
+        code: 'IM_GROUP_DISABLED',
+        message: 'group disabled',
+      });
+      await expect(state.updateGroupInfo('conv-1', { title: '新群名' })).rejects.toThrow(
+        '创建群聊功能已关闭',
+      );
+    } finally {
+      await cleanupState(state);
+    }
+  });
+
   it('角色调整 / 转让群主 / 退群分别调用对应 IPC', async () => {
     const state = await readyState();
     try {
@@ -277,6 +331,244 @@ describe('ConnectImState 用户搜索与群管理', () => {
       expect(mocks.chat.leaveConversation).toHaveBeenCalledWith({ conversationId: 'conv-1' });
       expect(state.selectedConversationId).toBeNull();
     } finally {
+      await cleanupState(state);
+    }
+  });
+});
+
+function groupConversation(overrides: Partial<ConversationRecord> = {}): ConversationRecord {
+  return {
+    conversationId: 'conv-g',
+    type: 'group',
+    title: '测试群',
+    avatarUrl: null,
+    ownerUserId: 'u-owner',
+    announcement: null,
+    status: 'active',
+    lastSeq: 3,
+    lastMessageAt: null,
+    lastMessageId: null,
+    lastReadSeq: 0,
+    unreadCount: 0,
+    mutedUntil: null,
+    syncedSeq: 3,
+    createdAt: 0,
+    updatedAt: 0,
+    ...overrides,
+  };
+}
+
+function groupMember(userId: string, role = 'member', status = 'active'): MemberRecord {
+  return {
+    conversationId: 'conv-g',
+    userId,
+    role,
+    status,
+    displayName: `成员-${userId}`,
+    avatarUrl: null,
+    lastReadSeq: 0,
+    joinedAt: null,
+  };
+}
+
+function textPreview(localId: string, senderType = 'user'): MessageRecord {
+  return {
+    localId,
+    messageId: null,
+    clientMessageId: null,
+    conversationId: 'conv-g',
+    seq: 3,
+    senderType,
+    senderUserId: 'u-owner',
+    senderOfficialAccountId: null,
+    messageType: senderType === 'system' ? 'system' : 'text',
+    body: '消息',
+    payloadJson: null,
+    durationMs: null,
+    replyToId: null,
+    attachmentId: null,
+    status: 'sent',
+    errorCode: null,
+    createdAtClient: 0,
+    createdAtServer: 0,
+    recalledAt: null,
+    deletedAt: null,
+    updatedAt: 0,
+    attachment: null,
+  };
+}
+
+describe('ConnectImState 群成员水合（P1）', () => {
+  it('本地无成员时 init 自动 refreshConversation 补齐群成员，普通成员可退出群聊', async () => {
+    const conversation = groupConversation();
+    const members = [groupMember('u1'), groupMember('u-owner', 'owner')];
+    let storedMembers: MemberRecord[] = [];
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+    mocks.chat.getConversation.mockImplementation(async () => ({
+      conversation,
+      members: storedMembers,
+    }));
+    mocks.chat.refreshConversation.mockImplementation(async () => {
+      storedMembers = members;
+      return { conversation, members: storedMembers };
+    });
+    const state = await readyState();
+    try {
+      expect(mocks.chat.refreshConversation).toHaveBeenCalledWith({ conversationId: 'conv-g' });
+      expect(mocks.chat.refreshConversation).toHaveBeenCalledTimes(1);
+      expect(state.membersByConversation['conv-g']?.map((m) => m.userId)).toEqual([
+        'u1',
+        'u-owner',
+      ]);
+      const perms = groupPermissions(
+        conversation,
+        state.membersByConversation['conv-g'] ?? [],
+        state.selfUserId,
+      );
+      expect(perms.canLeave).toBe(true);
+      expect(perms.isOwner).toBe(false);
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      mocks.chat.refreshConversation.mockResolvedValue({ conversation: null, members: [] });
+      await cleanupState(state);
+    }
+  });
+
+  it('refreshConversation 失败后不标记已尝试，下次 loadLocal 重试补齐', async () => {
+    const conversation = groupConversation();
+    const members = [groupMember('u1'), groupMember('u-owner', 'owner')];
+    let storedMembers: MemberRecord[] = [];
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+    mocks.chat.getConversation.mockImplementation(async () => ({
+      conversation,
+      members: storedMembers,
+    }));
+    mocks.chat.refreshConversation.mockRejectedValue(new Error('network'));
+    const state = await readyState();
+    try {
+      // init 里的 loadLocal 与触发同步后的 loadLocal 各重试一次，均失败但都不标记已尝试。
+      const attempts = mocks.chat.refreshConversation.mock.calls.length;
+      expect(attempts).toBeGreaterThanOrEqual(1);
+      expect(state.membersByConversation['conv-g']).toEqual([]);
+
+      mocks.chat.refreshConversation.mockClear();
+      mocks.chat.refreshConversation.mockImplementation(async () => {
+        storedMembers = members;
+        return { conversation, members: storedMembers };
+      });
+      await state.loadLocal();
+      expect(mocks.chat.refreshConversation).toHaveBeenCalledTimes(1);
+      expect(state.membersByConversation['conv-g']?.map((m) => m.userId)).toEqual([
+        'u1',
+        'u-owner',
+      ]);
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      mocks.chat.refreshConversation.mockResolvedValue({ conversation: null, members: [] });
+      await cleanupState(state);
+    }
+  });
+
+  it('已有成员时：最后一条变为新的系统消息才失效重拉，同一系统消息不重复拉', async () => {
+    const conversation = groupConversation();
+    const members = [groupMember('u1'), groupMember('u-owner', 'owner')];
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation, members });
+    mocks.chat.getMessages.mockResolvedValueOnce({ items: [textPreview('msg-1')], hasMore: false });
+    const state = await readyState();
+    try {
+      expect(mocks.chat.refreshConversation).not.toHaveBeenCalled();
+
+      mocks.chat.getMessages.mockResolvedValue({
+        items: [textPreview('sys-1', 'system')],
+        hasMore: false,
+      });
+      await state.loadLocal();
+      expect(mocks.chat.refreshConversation).toHaveBeenCalledTimes(1);
+      await state.loadLocal();
+      expect(mocks.chat.refreshConversation).toHaveBeenCalledTimes(1);
+
+      mocks.chat.getMessages.mockResolvedValue({
+        items: [textPreview('sys-2', 'system')],
+        hasMore: false,
+      });
+      await state.loadLocal();
+      expect(mocks.chat.refreshConversation).toHaveBeenCalledTimes(2);
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      mocks.chat.getMessages.mockResolvedValue({ items: [], hasMore: false });
+      await cleanupState(state);
+    }
+  });
+
+  it('selectConversation / refreshConversationDetail 对群聊主动刷新成员', async () => {
+    const conversation = groupConversation();
+    const members = [groupMember('u1'), groupMember('u-owner', 'owner')];
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conversation] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation, members });
+    const state = await readyState();
+    try {
+      mocks.chat.refreshConversation.mockClear();
+      mocks.chat.refreshConversation.mockResolvedValueOnce({
+        conversation,
+        members: [groupMember('u1', 'admin'), groupMember('u-owner', 'owner'), groupMember('u2')],
+      });
+      const syncConversation = vi.fn(async () => ({ fetched: 0 }));
+      (mocks.chat as Record<string, unknown>).syncConversation = syncConversation;
+      await state.selectConversation('conv-g');
+      await tick();
+      expect(mocks.chat.refreshConversation).toHaveBeenCalledWith({ conversationId: 'conv-g' });
+      expect(state.membersByConversation['conv-g']?.map((m) => m.userId)).toEqual([
+        'u1',
+        'u-owner',
+        'u2',
+      ]);
+      expect(state.membersByConversation['conv-g']?.find((m) => m.userId === 'u1')?.role).toBe(
+        'admin',
+      );
+    } finally {
+      delete (mocks.chat as Record<string, unknown>).syncConversation;
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      await cleanupState(state);
+    }
+  });
+});
+
+describe('ConnectImState 可选能力探测（P3-8）', () => {
+  it('旧 preload 缺阶段 C 方法时只禁用相关能力，整体仍可用；调用给出重启提示', async () => {
+    const state = new ConnectImState();
+    const original = {
+      searchImUsers: mocks.chat.searchImUsers,
+      getImUserProfile: mocks.chat.getImUserProfile,
+      updateConversation: mocks.chat.updateConversation,
+      addConversationMembers: mocks.chat.addConversationMembers,
+      removeConversationMember: mocks.chat.removeConversationMember,
+      updateConversationMemberRole: mocks.chat.updateConversationMemberRole,
+      leaveConversation: mocks.chat.leaveConversation,
+    };
+    const chat = mocks.chat as Record<string, unknown>;
+    try {
+      for (const name of Object.keys(original)) delete chat[name];
+      await state.init();
+      expect(state.status).toBe('ready');
+      expect(state.searchUsersAvailable).toBe(false);
+      expect(state.userProfileAvailable).toBe(false);
+      expect(state.groupManagementAvailable).toBe(false);
+      await expect(state.searchUsers('张三')).rejects.toThrow(
+        '当前应用版本不支持该操作，请完全退出并重新打开应用后重试',
+      );
+      await expect(state.updateGroupInfo('conv-g', { title: '群名' })).rejects.toThrow(
+        '当前应用版本不支持该操作，请完全退出并重新打开应用后重试',
+      );
+      await expect(state.leaveGroup('conv-g')).rejects.toThrow(
+        '当前应用版本不支持该操作，请完全退出并重新打开应用后重试',
+      );
+    } finally {
+      Object.assign(chat, original);
       await cleanupState(state);
     }
   });
