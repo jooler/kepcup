@@ -844,13 +844,13 @@ type PresignOptions struct {
 
 > `PresignOptions` 映射到 OSS `GetObject` 的 `response-content-disposition` / `response-content-type` 覆写参数（图片 `inline`，其它文件强制 `attachment`，并带 `filename*=UTF-8''...`）。
 
-- `oss`（正式 / 生产实现）：阿里云 OSS，Go 官方 SDK `github.com/aliyun/aliyun-oss-go-sdk/oss`；配置 `KEPCUP_CONNECT_ATTACHMENT_OSS_ENDPOINT` / `_BUCKET` / `_REGION` / `_ACCESS_KEY_ID` / `_ACCESS_KEY_SECRET` / `_PREFIX`（凭据只经部署环境注入，不入库不入仓）；`store=oss` 时缺项构造期 fail-closed；Bucket 必须私有读写（不开放公共读、不配置公开访问），`Check` 校验桶可访问；对象 key 为 `im/<yyyy>/<MM>/<attachmentId>`（不含扩展名，配置 `_PREFIX` 时加前缀，展示名仅存元数据）。
+- `oss`（正式 / 生产实现）：阿里云 OSS，Go 官方 SDK `github.com/aliyun/aliyun-oss-go-sdk/oss`；配置 `KEPCUP_CONNECT_ATTACHMENT_OSS_ENDPOINT` / `_BUCKET` / `_REGION` / `_ACCESS_KEY_ID` / `_ACCESS_KEY_SECRET` / `_PREFIX` / `_PUBLIC_DOMAIN`（凭据只经部署环境注入，不入库不入仓；`_PUBLIC_DOMAIN` 可空，为预签名下载 URL 使用的 OSS 自定义公网域名，规范化为 `scheme://host`，仅 `store=oss` 生效，生产仅允许 `https://`，未配置沿用桶默认域名）；`store=oss` 时缺项构造期 fail-closed；Bucket 必须私有读写（不开放公共读、不配置公开访问），`Check` 校验桶可访问；对象 key 为 `im/<yyyy>/<MM>/<attachmentId>`（不含扩展名，配置 `_PREFIX` 时加前缀，展示名仅存元数据）。
 - `local`（仅本地 dev 与自动化测试）：根目录 `KEPCUP_CONNECT_ATTACHMENT_LOCAL_DIR`（默认 `./data/attachments`）；对象 key 同上；写入先落同目录临时文件 `.tmp-<uuid>` → fsync → rename 原子落地，文件 0600、目录 0700；启动校验根目录可写（`Check` 失败则 fail-closed）；`local` 不提供预签名 URL（`PresignGet` 返回 `ErrPresignUnsupported`，下载端点据此返回 503 `ATTACHMENT_STORE_UNAVAILABLE`），下载链路的自动化测试用 `local` 存储验证上传 / 清理 + mock presigner / OSS 适配器单测覆盖签名参数。
 
 **配置项**（`KEPCUP_CONNECT_ATTACHMENT_*`，`internal/config` 校验为正数 / 合法时长）：
 
 - `ATTACHMENT_STORE=oss|local`（默认 `oss`；生产与本地 dev 均用 `oss`，`local` 仅自动化测试 / 无桶调试）；`ATTACHMENT_LOCAL_DIR`（默认 `./data/attachments`，仅 `local`）。
-- OSS：`KEPCUP_CONNECT_ATTACHMENT_OSS_ENDPOINT` / `_BUCKET` / `_REGION` / `_ACCESS_KEY_ID` / `_ACCESS_KEY_SECRET` / `_PREFIX`（可空）；`ATTACHMENT_STORE=oss` 时缺任一必填项构造期 fail-closed；Bucket 必须私有读写。
+- OSS：`KEPCUP_CONNECT_ATTACHMENT_OSS_ENDPOINT` / `_BUCKET` / `_REGION` / `_ACCESS_KEY_ID` / `_ACCESS_KEY_SECRET` / `_PREFIX`（可空）/ `_PUBLIC_DOMAIN`（可空，预签名下载 URL 使用的 OSS 自定义公网域名，接受裸域名或 `http(s)://` 域名并规范化为 `scheme://host`，拒绝 path/query/userinfo，生产仅允许 https）；`ATTACHMENT_STORE=oss` 时缺任一必填项构造期 fail-closed；Bucket 必须私有读写。
 - `KEPCUP_CONNECT_ATTACHMENT_DOWNLOAD_URL_TTL`（默认 300s，校验 30s–3600s）。
 - `ATTACHMENT_MAX_IMAGE_BYTES`（默认 10 MiB = 10485760）、`ATTACHMENT_MAX_FILE_BYTES`（默认 50 MiB = 52428800）。
 - `ATTACHMENT_ALLOWED_IMAGE_MIME`（默认 `image/jpeg,image/png,image/webp,image/gif`）；`ATTACHMENT_ALLOWED_FILE_EXTENSIONS`（默认 `pdf,doc,docx,xls,xlsx,ppt,pptx,txt,md,csv,zip,rar,7z,mp3,mp4,mov`，不区分大小写；可执行 / 脚本 / 网页类不在白名单内）。
