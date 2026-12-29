@@ -1,13 +1,12 @@
 <script lang="ts">
   import type { AttachmentRecord } from '@kepcup/chat-store';
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import {
     Download,
     FileText,
     FolderOpen,
     Image as ImageIcon,
     Loader2,
-    Play,
     RotateCw,
     Video,
     X,
@@ -15,7 +14,7 @@
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
   import { connectIm } from './connect-im.svelte';
-  import { resolvePlaybackKind, variantKey } from './connect-im-media';
+  import { resolveConnectVideoStage, resolvePlaybackKind, variantKey } from './connect-im-media';
   import { formatBytes } from './platform-chat';
   import ArtVideoPlayer from '$lib/features/chats/ArtVideoPlayer.svelte';
 
@@ -70,6 +69,40 @@
   let playbackLoading = $state(false);
   let playbackError = $state<string | null>(null);
   let videoExpiredHint = $state<string | null>(null);
+  const videoStage = $derived(
+    resolveConnectVideoStage({
+      hasPlaybackUrl: playbackUrl !== null,
+      playbackError,
+      expiredHint: videoExpiredHint,
+      originalDeleted,
+    }),
+  );
+  const videoSrc = $derived(videoStage === 'player' ? (playbackUrl ?? '') : '');
+
+  let disposed = false;
+  onDestroy(() => {
+    disposed = true;
+  });
+
+  // 视频默认展示 ArtPlayer：挂载即换取短时效签名 URL（默认暂停态，点击播放，
+  // 不自动起播），不再先显示占位按钮要求用户再点一次。每个附件只自动发起一次，
+  // 失败由错误区的重试按钮再次触发；原文件已清理直接进入过期态。
+  let autoStartedId: string | null = null;
+  $effect(() => {
+    if (!isVideo) return;
+    const id = attachment.attachmentId;
+    if (autoStartedId === id) return;
+    autoStartedId = id;
+    playbackLoading = false;
+    playbackUrl = null;
+    playbackError = null;
+    videoExpiredHint = null;
+    if (attachment.originalDeletedAt !== null) {
+      videoExpiredHint = t('connectIm.videoExpired');
+      return;
+    }
+    void startPlayback();
+  });
 
   // 图片（阶段 A 变体链路）：先下载极小缩略图作占位，再加载预览图。
   $effect(() => {
@@ -164,11 +197,13 @@
 
   async function startPlayback(): Promise<void> {
     if (playbackLoading) return;
+    const id = attachment.attachmentId;
     playbackLoading = true;
     playbackError = null;
     videoExpiredHint = null;
     try {
-      const resolved = await connectIm.resolveAttachmentUrl(attachment.attachmentId, 'original');
+      const resolved = await connectIm.resolveAttachmentUrl(id, 'original');
+      if (disposed || attachment.attachmentId !== id) return;
       const kind = resolvePlaybackKind(resolved);
       if (kind === 'video') {
         playbackUrl = resolved.url;
@@ -178,12 +213,13 @@
         playbackError = t('connectIm.videoPlayFailed');
       }
     } catch (error) {
+      if (disposed || attachment.attachmentId !== id) return;
       playbackError =
         error instanceof Error && error.message !== ''
           ? error.message
           : t('connectIm.videoPlayFailed');
     } finally {
-      playbackLoading = false;
+      if (!disposed && attachment.attachmentId === id) playbackLoading = false;
     }
   }
 
@@ -197,64 +233,19 @@
 
 {#if isVideo}
   <div class="flex min-w-0 flex-col gap-1.5" data-testid="connect-im-video-attachment">
-    {#if playbackUrl !== null}
-      <!-- 对话内联视频：ArtPlayer 播放（kepcup-chat: 地址原样交给原生 video），
-           容器宽度 = min(原始宽度, 消息容器宽度)，高度按原始宽高比等比计算。 -->
+    {#if videoStage === 'player'}
+      <!-- 对话内联视频：默认即 ArtPlayer 播放器（暂停态，点击播放），容器宽度取
+           min(原始宽度, 消息容器宽度) 并保持原始宽高比；不使用自动起播。 -->
       <div class="max-w-full min-w-0" data-testid="connect-im-video-player">
         <ArtVideoPlayer
-          src={playbackUrl}
-          autoplay
+          src={videoSrc}
           onError={() => {
             playbackUrl = null;
             playbackError = t('connectIm.videoPlayFailed');
           }}
         />
       </div>
-    {:else}
-      <button
-        type="button"
-        class="group relative flex h-40 w-60 max-w-full items-center justify-center overflow-hidden rounded-xl border border-border/60 bg-muted/40 p-0"
-        onclick={() => void startPlayback()}
-        disabled={playbackLoading}
-        aria-label={t('connectIm.videoPlay')}
-        data-testid="connect-im-video-play"
-      >
-        {#if variantThumbSrc !== null}
-          <img
-            src={variantThumbSrc}
-            alt={attachment.fileName}
-            class="absolute inset-0 size-full object-cover"
-            draggable="false"
-            data-testid="connect-im-video-thumb"
-          />
-        {:else}
-          <Video class="size-7 text-muted-foreground" aria-hidden="true" />
-        {/if}
-        <span
-          class="relative z-10 flex size-11 items-center justify-center rounded-full bg-black/55 text-white"
-        >
-          {#if playbackLoading}
-            <Loader2 class="size-5 animate-spin" aria-hidden="true" />
-          {:else}
-            <Play class="size-5" aria-hidden="true" />
-          {/if}
-        </span>
-        {#if originalDeleted}
-          <span
-            class="absolute right-1.5 bottom-1.5 z-10 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white"
-            data-testid="connect-im-video-expired"
-          >
-            {t('connectIm.imageExpiredShort')}
-          </span>
-        {/if}
-      </button>
-    {/if}
-    {#if videoExpiredHint !== null}
-      <p class="text-xs text-muted-foreground" data-testid="connect-im-video-expired-hint">
-        {videoExpiredHint}
-      </p>
-    {/if}
-    {#if playbackError !== null}
+    {:else if videoStage === 'error'}
       <div
         class="flex flex-col gap-1 rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-xs"
         data-testid="connect-im-attachment-error"
@@ -271,6 +262,53 @@
           {t('connectIm.videoRetry')}
         </Button>
       </div>
+    {:else if videoStage === 'expired'}
+      <div
+        class="relative flex h-40 w-60 max-w-full items-center justify-center overflow-hidden rounded-xl border border-border/60 bg-muted/40"
+      >
+        {#if variantThumbSrc !== null}
+          <img
+            src={variantThumbSrc}
+            alt={attachment.fileName}
+            class="absolute inset-0 size-full object-cover"
+            draggable="false"
+            data-testid="connect-im-video-thumb"
+          />
+        {:else}
+          <Video class="size-7 text-muted-foreground" aria-hidden="true" />
+        {/if}
+        <span
+          class="absolute right-1.5 bottom-1.5 z-10 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-white"
+          data-testid="connect-im-video-expired"
+        >
+          {t('connectIm.imageExpiredShort')}
+        </span>
+      </div>
+    {:else}
+      <div
+        class="relative flex h-40 w-60 max-w-full items-center justify-center overflow-hidden rounded-xl border border-border/60 bg-muted/40"
+        data-testid="connect-im-video-loading"
+      >
+        {#if variantThumbSrc !== null}
+          <img
+            src={variantThumbSrc}
+            alt={attachment.fileName}
+            class="absolute inset-0 size-full object-cover"
+            draggable="false"
+            data-testid="connect-im-video-thumb"
+          />
+        {/if}
+        <span
+          class="relative z-10 flex size-11 items-center justify-center rounded-full bg-black/55 text-white"
+        >
+          <Loader2 class="size-5 animate-spin" aria-hidden="true" />
+        </span>
+      </div>
+    {/if}
+    {#if videoExpiredHint !== null}
+      <p class="text-xs text-muted-foreground" data-testid="connect-im-video-expired-hint">
+        {videoExpiredHint}
+      </p>
     {/if}
   </div>
 {:else if isImage}

@@ -131,6 +131,26 @@ export function resolvePlaybackKind(resolved: {
   return 'unsupported';
 }
 
+export type ConnectVideoStage = 'player' | 'error' | 'expired' | 'loading';
+
+/**
+ * Connect 视频附件的渲染阶段（默认直接展示 ArtPlayer，不再先显示占位按钮）：
+ * 拿到签名 URL → 播放器；解析 / 播放失败 → 错误卡（带重试）；原文件已清理或
+ * 解析判定过期 → 过期态（保留缩略图 + 过期提示，不误判成可播放）；其余为挂载后
+ * 自动解析中的加载态。
+ */
+export function resolveConnectVideoStage(input: {
+  hasPlaybackUrl: boolean;
+  playbackError: string | null;
+  expiredHint: string | null;
+  originalDeleted: boolean;
+}): ConnectVideoStage {
+  if (input.hasPlaybackUrl) return 'player';
+  if (input.playbackError !== null) return 'error';
+  if (input.originalDeleted || input.expiredHint !== null) return 'expired';
+  return 'loading';
+}
+
 /** base64 → 字节数组（用于把本地附件读成 Blob URL 播放，不走 data URL）。 */
 export function base64ToUint8Array(base64: string): Uint8Array {
   const binary = atob(base64);

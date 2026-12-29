@@ -1,10 +1,18 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { ESCAPE_PRIORITY } from '../shell/escape-layers';
+import { shouldAutoLoadAttachment } from './attachment-autoload';
+import {
+  ART_VIDEO_BASE_OPTIONS,
+  ART_VIDEO_COPY,
+  VIDEO_FULLSCREEN_ESCAPE_PRIORITY,
+  VIDEO_PLAYBACK_RATES,
+} from './art-video-options';
 
 /**
  * 对话内联视频接线：MessageAttachments 与 ConnectAttachment 的视频分支都改走
- * ArtVideoPlayer（ArtPlayer 封装），不再保留裸 <video> 与固定裁剪尺寸；原有
- * data-testid 与错误/过期/重试链路保留。
+ * ArtVideoPlayer（ArtPlayer 封装），默认即展示播放器（挂载自动解析地址、暂停态
+ * 点击播放），不再先显示占位按钮；右上角放大按钮已移除；原有错误/过期/重试链路保留。
  */
 describe('ArtVideoPlayer 接线', () => {
   const player = readFileSync(new URL('./ArtVideoPlayer.svelte', import.meta.url), 'utf8');
@@ -28,22 +36,79 @@ describe('ArtVideoPlayer 接线', () => {
     expect(player).toContain('max-width="100%"');
   });
 
-  it('MessageAttachments 视频分支改用 ArtVideoPlayer，去掉固定裁剪尺寸', () => {
+  it('控制项：去掉画中画与原生全屏，启用窗口全屏与倍速菜单，并接入 Esc 层级', () => {
+    expect(ART_VIDEO_BASE_OPTIONS.pip).toBe(false);
+    expect(ART_VIDEO_BASE_OPTIONS.fullscreen).toBe(false);
+    expect(ART_VIDEO_BASE_OPTIONS.fullscreenWeb).toBe(true);
+    expect(ART_VIDEO_BASE_OPTIONS.playbackRate).toBe(true);
+    expect(ART_VIDEO_BASE_OPTIONS.setting).toBe(true);
+    expect(ART_VIDEO_BASE_OPTIONS.autoplay).toBe(false);
+    expect(ART_VIDEO_BASE_OPTIONS.moreVideoAttr.defaultPlaybackRate).toBe(1);
+    expect([...VIDEO_PLAYBACK_RATES]).toEqual([0.5, 0.75, 1, 1.25, 1.5, 2]);
+    expect(VIDEO_FULLSCREEN_ESCAPE_PRIORITY).toBeGreaterThan(ESCAPE_PRIORITY.lightbox);
+    expect(player).toContain('...ART_VIDEO_BASE_OPTIONS');
+    expect(player).toContain('Artplayer.PLAYBACK_RATE = [...VIDEO_PLAYBACK_RATES]');
+    expect(player).toContain('Artplayer.DBCLICK_FULLSCREEN = false');
+    expect(player).not.toContain('pip: true');
+    expect(player).not.toContain('fullscreen: true');
+    expect(player).not.toContain('fullscreenWeb: false');
+    expect(player).toContain("art.on('fullscreenWeb'");
+    expect(player).toContain('registerEscapeLayer');
+    expect(player).toContain('art.fullscreenWeb = false');
+    expect(player).toContain('app-no-drag');
+    expect(player).toContain('data-window-overlay');
+    expect(player).toContain('ART_VIDEO_COPY[lang]');
+    expect(player).toContain("i18n.locale === 'en-US'");
+    expect(ART_VIDEO_COPY['zh-cn']).toEqual({
+      playSpeed: '播放速度',
+      speedNormal: '正常',
+      windowFullscreen: '窗口全屏',
+      exitWindowFullscreen: '退出窗口全屏',
+    });
+    expect(ART_VIDEO_COPY.en).toEqual({
+      playSpeed: 'Play speed',
+      speedNormal: 'Normal',
+      windowFullscreen: 'Window fullscreen',
+      exitWindowFullscreen: 'Exit window fullscreen',
+    });
+  });
+
+  it('MessageAttachments 视频默认自动进入 ArtVideoPlayer，移除占位卡与右上角放大按钮', () => {
     expect(messageAttachments).toContain("import ArtVideoPlayer from './ArtVideoPlayer.svelte'");
     expect(messageAttachments).toContain('<ArtVideoPlayer src={state.url} />');
     expect(messageAttachments).not.toContain('<video');
     expect(messageAttachments).not.toContain('max-h-64 max-w-80');
     expect(messageAttachments).toContain('data-testid="attachment-video"');
-    expect(messageAttachments).toContain('data-testid="attachment-video-expand"');
+    expect(messageAttachments).toContain('shouldAutoLoadAttachment(');
+    expect(messageAttachments).not.toContain('attachment-video-expand');
+    expect(messageAttachments).not.toContain('attachment-video-placeholder');
+    expect(messageAttachments).toContain('data-testid="attachment-video-loading"');
   });
 
-  it('ConnectAttachment 视频分支改用 ArtVideoPlayer 并保留播放/错误/过期链路', () => {
+  it('附件自动加载规则：图片与视频挂载即加载，音频 / 文件保持手动', () => {
+    expect(shouldAutoLoadAttachment('image')).toBe(true);
+    expect(shouldAutoLoadAttachment('video')).toBe(true);
+    expect(shouldAutoLoadAttachment('audio')).toBe(false);
+    expect(shouldAutoLoadAttachment('file')).toBe(false);
+  });
+
+  it('ConnectAttachment 视频默认自动解析并展示播放器（不自动起播），保留错误/过期/重试链路', () => {
     expect(connectAttachment).toContain('ArtVideoPlayer');
-    expect(connectAttachment).toContain('src={playbackUrl}');
+    expect(connectAttachment).toContain('resolveConnectVideoStage');
+    expect(connectAttachment).toContain('src={videoSrc}');
     expect(connectAttachment).not.toContain('<video');
     expect(connectAttachment).not.toContain('max-h-72 max-w-72');
+    expect(connectAttachment).not.toContain('data-testid="connect-im-video-play"');
+    expect(connectAttachment).not.toMatch(/\bautoplay\b/);
+    expect(connectAttachment).toContain('void startPlayback();');
+    expect(connectAttachment).toContain('onDestroy');
     expect(connectAttachment).toContain('data-testid="connect-im-video-player"');
     expect(connectAttachment).toContain('data-testid="connect-im-video-attachment"');
+    expect(connectAttachment).toContain('data-testid="connect-im-video-loading"');
+    expect(connectAttachment).toContain('data-testid="connect-im-video-expired"');
+    expect(connectAttachment).toContain('data-testid="connect-im-video-expired-hint"');
+    expect(connectAttachment).toContain('data-testid="connect-im-attachment-error"');
+    expect(connectAttachment).toContain('data-testid="connect-im-attachment-retry"');
     expect(connectAttachment).toContain('connectIm.videoExpired');
     expect(connectAttachment).toContain('connectIm.videoPlayFailed');
   });

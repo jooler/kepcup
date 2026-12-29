@@ -9,6 +9,7 @@ import {
   formatVoiceDuration,
   insertTextAtCursor,
   isSupportedAttachmentFile,
+  resolveConnectVideoStage,
   resolvePlaybackKind,
   validateMediaLimits,
   variantKey,
@@ -185,5 +186,27 @@ describe('connect-im 媒体与输入辅助', () => {
     expect(variantKey('att-1', 'thumb')).toBe('att-1:thumb');
     expect(BASIC_EMOJIS.length).toBeGreaterThan(10);
     expect(new Set(BASIC_EMOJIS).size).toBe(BASIC_EMOJIS.length);
+  });
+
+  it('resolveConnectVideoStage：拿到 URL 即播放器，过期 / 错误 / 加载分阶段', () => {
+    const base = {
+      hasPlaybackUrl: false,
+      playbackError: null,
+      expiredHint: null,
+      originalDeleted: false,
+    };
+    expect(resolveConnectVideoStage({ ...base, hasPlaybackUrl: true })).toBe('player');
+    expect(resolveConnectVideoStage({ ...base, playbackError: 'failed' })).toBe('error');
+    expect(resolveConnectVideoStage({ ...base, expiredHint: 'expired' })).toBe('expired');
+    expect(resolveConnectVideoStage({ ...base, originalDeleted: true })).toBe('expired');
+    expect(resolveConnectVideoStage(base)).toBe('loading');
+    expect(
+      resolveConnectVideoStage({
+        ...base,
+        hasPlaybackUrl: true,
+        playbackError: 'stale',
+        originalDeleted: true,
+      }),
+    ).toBe('player');
   });
 });

@@ -2,6 +2,14 @@
   import Artplayer from 'artplayer';
   import { untrack } from 'svelte';
   import { i18n } from '$lib/i18n';
+  import { registerEscapeLayer } from '$lib/features/shell/escape-layers';
+  import {
+    ART_VIDEO_BASE_OPTIONS,
+    ART_VIDEO_COPY,
+    type ArtVideoLang,
+    VIDEO_FULLSCREEN_ESCAPE_PRIORITY,
+    VIDEO_PLAYBACK_RATES,
+  } from './art-video-options';
   import {
     FALLBACK_VIDEO_ASPECT_RATIO,
     FALLBACK_VIDEO_WIDTH,
@@ -44,6 +52,11 @@
   let hostEl = $state<HTMLDivElement | null>(null);
   let rootWidth = $state(0);
   let natural = $state<{ width: number; height: number } | null>(null);
+
+  // 倍速档位与「双击不触发浏览器原生全屏」是 ArtPlayer 的全局静态配置：
+  // 本项目只提供窗口全屏（fullscreenWeb），不保留原生全屏能力。
+  Artplayer.PLAYBACK_RATE = [...VIDEO_PLAYBACK_RATES];
+  Artplayer.DBCLICK_FULLSCREEN = false;
 
   const dimensions = $derived.by(() => {
     if (natural !== null) return natural;
@@ -94,7 +107,7 @@
     const host = hostEl;
     const source = src;
     if (host === null || source === '') return;
-    const lang = i18n.locale === 'en-US' ? 'en' : 'zh-cn';
+    const lang: ArtVideoLang = i18n.locale === 'en-US' ? 'en' : 'zh-cn';
     const autoPlay = untrack(() => autoplay);
     const posterUrl = untrack(() => poster);
     const errorCallback = untrack(() => onError);
@@ -102,34 +115,52 @@
     natural = null;
     let disposed = false;
     let failed = false;
+    const copy = ART_VIDEO_COPY[lang];
+    const translations = {
+      'Play Speed': copy.playSpeed,
+      Normal: copy.speedNormal,
+      'Web Fullscreen': copy.windowFullscreen,
+      'Exit Web Fullscreen': copy.exitWindowFullscreen,
+    };
     const art = new Artplayer({
       container: host,
       url: source,
       poster: posterUrl ?? '',
       lang,
+      i18n: { 'zh-cn': translations, en: translations },
+      ...ART_VIDEO_BASE_OPTIONS,
       autoplay: autoPlay,
-      playsInline: true,
       volume: 0.8,
-      autoSize: false,
-      autoMini: false,
-      loop: false,
-      flip: false,
-      playbackRate: false,
-      aspectRatio: false,
-      screenshot: false,
-      setting: false,
-      hotkey: false,
-      pip: true,
-      fullscreen: true,
-      fullscreenWeb: false,
-      miniProgressBar: true,
-      mutex: false,
-      backdrop: true,
       theme: '#3b82f6',
-      moreVideoAttr: { playsInline: true, preload: 'metadata' },
     });
 
+    // 窗口全屏（fullscreenWeb）铺满窗口时接入全局 Esc 层级：优先级高于媒体灯箱，
+    // 一次 Esc 只退出窗口全屏，不连带关闭下层浮层；退出时自动注销。
+    // 同步 app-no-drag / data-window-overlay，与媒体灯箱同口径处理窗口拖拽带。
+    let removeFullscreenEscape: (() => void) | null = null;
+    const syncFullscreenLayer = (active: boolean) => {
+      const playerEl = art.template.$player;
+      playerEl.classList.toggle('app-no-drag', active);
+      if (active) playerEl.setAttribute('data-window-overlay', '');
+      else playerEl.removeAttribute('data-window-overlay');
+      if (active && removeFullscreenEscape === null) {
+        removeFullscreenEscape = registerEscapeLayer({
+          priority: VIDEO_FULLSCREEN_ESCAPE_PRIORITY,
+          onEscape: () => {
+            if (disposed || !art.fullscreenWeb) return false;
+            art.fullscreenWeb = false;
+            return true;
+          },
+        });
+      } else if (!active && removeFullscreenEscape !== null) {
+        removeFullscreenEscape();
+        removeFullscreenEscape = null;
+      }
+    };
+    art.on('fullscreenWeb', syncFullscreenLayer);
+
     const readNaturalSize = () => {
+      if (disposed) return;
       const { videoWidth, videoHeight } = art.video;
       if (isPositiveVideoSize(videoWidth, videoHeight)) {
         natural = { width: videoWidth, height: videoHeight };
@@ -149,6 +180,7 @@
 
     return () => {
       disposed = true;
+      syncFullscreenLayer(false);
       try {
         art.destroy();
       } catch {

@@ -167,7 +167,7 @@ describe('Connect IM UI（静态守卫）', () => {
       'connect-im-attachment-error',
       'connect-im-attachment-retry',
       'connect-im-video-attachment',
-      'connect-im-video-play',
+      'connect-im-video-loading',
       'connect-im-video-player',
       'connect-im-video-thumb',
       'connect-im-video-expired',
@@ -228,6 +228,10 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(voiceMessage).toContain('URL.revokeObjectURL');
     expect(voiceMessage).not.toContain('data:${');
     expect(attachment).toContain('resolvePlaybackKind');
+    expect(attachment).toContain('resolveConnectVideoStage');
+    expect(attachment).not.toContain('data-testid="connect-im-video-play"');
+    expect(attachment).not.toMatch(/\bautoplay\b/);
+    expect(attachment).toContain('void startPlayback();');
     expect(attachment).toContain('lightboxEl');
     expect(attachment).toContain('bind:this={lightboxEl}');
     expect(attachment).toContain('connect-im-image-preview-error');
