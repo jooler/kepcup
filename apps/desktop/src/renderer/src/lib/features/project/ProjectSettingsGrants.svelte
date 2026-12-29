@@ -3,19 +3,26 @@
   import { t } from '$lib/i18n';
   import { chat, type ProjectMemberView } from '$lib/stores/chat.svelte';
   import { permissions } from '$lib/stores/permissions.svelte';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import { Button } from '$lib/components/ui/button';
 
   /**
    * Grants card of the project details page (D92 §11.3): grouped per bot,
    * revoking stays one step away (a security control).
    */
-  let { members, conversationId }: { members: ProjectMemberView[]; conversationId?: string } =
-    $props();
+  let {
+    members,
+    conversationId,
+    source,
+  }: { members: ProjectMemberView[]; conversationId?: string; source?: SourceId } = $props();
 
-  // 显式会话（通讯录「项目组详情」页）：按该会话缓存的授权，不读右栏的当前会话镜像；
+  // 显式会话（通讯录「项目组详情」页）：按 (source, conversationId) 缓存的授权，不读右栏
+  // 当前会话镜像；传 source 避免同 id 跨来源时靠 `::id` 后缀猜回来源而退回 local 空授权。
   // 缺省（聊天区项目组设置页 = 当前会话）沿用 permissions.grants。
   const grants = $derived(
-    conversationId === undefined ? permissions.grants : permissions.grantsOf(conversationId),
+    conversationId === undefined
+      ? permissions.grants
+      : permissions.grantsOf(conversationId, source),
   );
   const grantGroups = $derived.by(() => {
     const groups: Array<{ botId: string; list: Grant[] }> = [];
@@ -57,7 +64,7 @@
                 variant="ghost"
                 size="sm"
                 class="h-5 px-1.5 text-xs text-destructive"
-                onclick={() => void permissions.revokeGrant(grant.id)}
+                onclick={() => void permissions.revokeGrant(grant.id, source)}
                 data-testid={`project-grant-revoke-${grant.id}`}
               >
                 {t('projectSettings.revoke')}

@@ -36,6 +36,8 @@
     onDeleted,
     onSelfMessage,
     selfMessagePending = false,
+    onSendMessage,
+    sendMessagePending = false,
   }: {
     contact: ImContact;
     onBack: () => void;
@@ -43,6 +45,9 @@
     onSelfMessage?: () => void;
     /** 「给自己发消息」在途：按钮禁用防连点。 */
     selfMessagePending?: boolean;
+    /** 顶部卡片右侧「发送消息」图标按钮（非自己条目）；自己条目走 onSelfMessage。 */
+    onSendMessage?: () => void;
+    sendMessagePending?: boolean;
   } = $props();
 
   // isSelf 标记缺失时按登录用户 userId 兜底（不给自己的条目开备注 / 删除 / 拉黑入口）。
@@ -257,6 +262,20 @@
         </p>
       {/if}
     </div>
+    {#if !isSelf && onSendMessage !== undefined}
+      <Button
+        variant="outline"
+        size="icon"
+        class="size-8 shrink-0"
+        disabled={sendMessagePending}
+        onclick={() => onSendMessage?.()}
+        aria-label={t('contacts.sendMessage')}
+        title={t('contacts.sendMessage')}
+        data-testid="contact-edit-send-message"
+      >
+        <MessageSquareText class="size-4" aria-hidden="true" />
+      </Button>
+    {/if}
   </div>
 
   {#if isSelf}

@@ -7,8 +7,9 @@ const panel = readFileSync(new URL('./ConnectAccountPanel.svelte', import.meta.u
 const profile = readFileSync(new URL('./ProfileSection.svelte', import.meta.url), 'utf8');
 
 describe('个人资料 → KepCup Connect（静态守卫）', () => {
-  it('入口只在桌面端点且 platform.connectAccount 可用时出现，点进二级视图有返回', () => {
+  it('入口在桌面端点且 platform.connectAccount 可用时始终出现（不限开发环境），点进二级视图有返回', () => {
     expect(profile).toContain("ENDPOINT_KIND === 'desktop' && getConnectAccountApi() !== null");
+    expect(profile).not.toContain('connectEntryVisible');
     expect(profile).toContain("t('settings.profileMenuConnect')");
     expect(profile).toContain("view: 'connect'");
     expect(profile).toContain('<ConnectAccountPanel />');

@@ -56,7 +56,13 @@
     bind:this={scrollEl}
   >
     <div class="mx-auto w-full max-w-4xl px-6 pt-8 pb-12">
-      <ProjectSettingsContent {conversation} {members} {section} onSection={goToSection} />
+      <ProjectSettingsContent
+        {conversation}
+        {members}
+        {section}
+        source={chat.currentSource}
+        onSection={goToSection}
+      />
     </div>
   </div>
 {/if}

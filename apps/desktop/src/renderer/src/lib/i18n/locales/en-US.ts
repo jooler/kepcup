@@ -694,7 +694,6 @@ export const enUS = {
   'contacts.title': 'Contacts',
   'contacts.empty': 'No digital employees yet. Click "New employee" above to get started.',
   'contacts.openChat': 'Send message',
-  'contacts.delete': 'Delete employee',
   'contacts.botsTitle': 'Employees',
   'contacts.botsTitleTeam': 'Employees · {server}',
   'contacts.projectsTitle': 'Project groups',
@@ -709,6 +708,7 @@ export const enUS = {
     'This version does not support contacts yet — restart the app and try again',
   'contacts.peopleLoadFailed': 'Could not load contacts',
   'contacts.peopleRetry': 'Retry',
+  'contacts.membersLoadFailed': 'Failed to load members',
   'contacts.selfBadge': 'Me',
   'contacts.blockedBadge': 'Blocked',
   'contacts.letterNav': 'Letter index',
@@ -1821,6 +1821,8 @@ export const enUS = {
   'projectSettings.deleteBoardCount':
     'Board: {cards} cards ({assigned} assigned) will be deleted too',
   'projectSettings.cancel': 'Cancel',
+  'projectSettings.teamReadOnlyHint':
+    'This project comes from a team server: read-only here; make changes on the team side.',
   'projectCompose.to': 'To:',
   'projectCompose.leadLabel': 'Lead',
   'projectCompose.membersLabel': 'Members',
@@ -5168,6 +5170,10 @@ export const enUS = {
   'settingsItem.bot.identity.field.personality': 'Personality',
   'settingsItem.bot.identity.field.responsibilities': 'Duties',
   'settingsItem.bot.identity.field.boundaries': 'Boundaries',
+  'settingsItem.bot.role.title': 'Duties and expertise for this employee',
+  'settingsItem.bot.role.summary':
+    'Expertise, duties, and boundaries (Config → Details → Duties form)',
+  'settingsItem.bot.role.field.expertise': 'Expertise',
   'settingsItem.bot.file-access.title': 'Directory access',
   'settingsItem.bot.file-access.summary':
     'Allow this digital employee to read and write a local directory during tasks',

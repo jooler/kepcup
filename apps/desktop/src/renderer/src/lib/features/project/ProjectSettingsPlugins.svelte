@@ -44,9 +44,12 @@
   let {
     conversationId,
     conversation,
+    readOnly = false,
   }: {
     conversationId: string;
     conversation: Conversation;
+    /** 团队来源：项目插件授权写入走本机 core，disable 不让点击报错。 */
+    readOnly?: boolean;
   } = $props();
 
   $effect(() => {
@@ -70,6 +73,7 @@
   let saving = $state(false);
 
   async function togglePlugin(pluginId: string, on: boolean): Promise<void> {
+    if (readOnly) return;
     const next = togglePluginId(selected, pluginId, on);
     selected = next;
     saving = true;
@@ -255,6 +259,7 @@
     refId: string,
     on: boolean,
   ): Promise<void> {
+    if (readOnly) return;
     const current = selectedRefIdsOf(pluginId, kind);
     const next = on ? [...new Set([...current, refId])] : current.filter((id) => id !== refId);
     const before = connections;
@@ -288,7 +293,11 @@
   <p class="text-xs text-muted-foreground" data-testid="project-plugins-hint">
     {t('projectSettings.plugins.hint')}
   </p>
-  {#if plugins.loadError !== null}
+  {#if readOnly}
+    <p class="text-xs text-muted-foreground" data-testid="project-plugins-readonly-hint">
+      {t('projectSettings.teamReadOnlyHint')}
+    </p>
+  {:else if plugins.loadError !== null}
     <p class="text-xs text-destructive" data-testid="project-plugins-error">
       {t('plugins.loadFailed', { reason: plugins.loadError })}
     </p>

@@ -20,7 +20,6 @@
   import { shell } from '$lib/stores/shell.svelte';
   import { narrowLayout } from '$lib/features/shell/narrow-layout.svelte';
   import { sidebarLayout } from '$lib/features/sidebar/sidebar-layout.svelte';
-  import { sidebarSections } from '$lib/features/sidebar/sidebar-sections.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
   import { chat } from '$lib/stores/chat.svelte';
   import { permissions } from '$lib/stores/permissions.svelte';
@@ -100,12 +99,7 @@
   } from './panel-tab-persist';
   import { resolvePanelTabRequest } from './panel-tab-request';
   import { deletePreviewHomeLabel } from '../contacts/delete-preview-home';
-  import { BotGroupLoader } from './bot-group.svelte';
-  import {
-    botGroupAfterLeaderToggle,
-    groupLeaderToggleToast,
-    shouldRetryBotGroupAfterFailure,
-  } from './group-leader-config';
+  import { BotGroupLeaderController } from './bot-group-leader.svelte';
 
   const conversation = $derived(chat.current?.conversation ?? null);
   const bot = $derived(chat.current?.conversation.bot ?? null);
@@ -483,97 +477,20 @@
   const teamReadOnly = $derived(teamReadOnlyOf(teamConversation, editAction));
   /**
    * 该 Bot 所在左栏分组与负责人（`sidebar.botGroup`）：负责人挂在 Bot 单聊所在的
-   * 左栏命名分组上（不是 `bot.kind` 领域分类）。`sidebarSections.state` 随
-   * `sidebar.changed` 刷新，效果依赖它，在分组归属 / 负责人变化后重拉。
+   * 左栏命名分组上（不是 `bot.kind` 领域分类）。共享接线见 BotGroupLeaderController
+   * （通讯录 BotContactDetail 同用一份，避免漂移）。
    */
-  const botGroupLoader = new BotGroupLoader();
+  const botGroupLeader = new BotGroupLeaderController({
+    botId: () => bot?.id ?? null,
+    botName: () => bot?.name ?? null,
+    teamConversation: () => teamConversation,
+  });
   $effect(() => {
-    botGroupLoader.sync(bot?.id ?? null, teamConversation, sidebarSections.state);
+    botGroupLeader.sync();
   });
-  const botGroupLoaded = $derived(
-    bot !== null &&
-      !teamConversation &&
-      botGroupLoader.ownerBotId === bot.id &&
-      !botGroupLoader.failed,
-  );
-  const botGroupReadFailed = $derived(
-    bot !== null &&
-      !teamConversation &&
-      botGroupLoader.ownerBotId === bot.id &&
-      botGroupLoader.failed,
-  );
-  const botGroupStaleCore = $derived(botGroupReadFailed && botGroupLoader.staleCore);
-  /** 仅当已读成功且属于当前 Bot 时才采用，切换 Bot / 失败时不会沿用上一个 Bot 的分组名。 */
-  const currentBotGroup = $derived(
-    bot !== null &&
-      !teamConversation &&
-      botGroupLoader.ownerBotId === bot.id &&
-      !botGroupLoader.failed
-      ? botGroupLoader.group
-      : null,
-  );
-  const groupLeader = $derived(
-    currentBotGroup !== null && bot !== null && currentBotGroup.leaderBotId === bot.id,
-  );
-  /**
-   * 同一左栏分组里另一个正在生效的负责人名字：非空时右栏开关旁提示「开启将替换它」。
-   * 负责人 id 来自 `sidebar.botGroup.leaderBotId`，名字从通讯录（`bot.updated` 维护）查。
-   */
-  const otherGroupLeaderName = $derived.by(() => {
-    const leaderId = currentBotGroup?.leaderBotId ?? null;
-    if (bot === null || leaderId === null || leaderId === bot.id) return null;
-    return contacts.bots.find((entry) => entry.id === leaderId)?.name ?? leaderId;
-  });
-
-  function retryBotGroup(): void {
-    botGroupLoader.retry();
-  }
-
-  async function setGroupLeader(enabled: boolean): Promise<void> {
-    const currentBot = bot;
-    if (currentBot === null) return;
-    const layoutBeforeCall = sidebarSections.state;
-    try {
-      const result = await sidebarSections.setBotLeader(currentBot.id, enabled);
-      // 用返回的新 layout 立即回填开关状态，不等 sidebar.changed 触发重拉。
-      if (botGroupLoader.ownerBotId === currentBot.id) {
-        const next = botGroupAfterLeaderToggle(
-          botGroupLoader.group,
-          currentBot.id,
-          enabled,
-          result.layout,
-        );
-        if (next !== null) botGroupLoader.group = next;
-      }
-      const notice = groupLeaderToggleToast({
-        enabled,
-        botName: currentBot.name,
-        ...(result.replacedBotId !== undefined ? { replacedBotId: result.replacedBotId } : {}),
-        lookupBotName: (id) => contacts.bots.find((entry) => entry.id === id)?.name,
-      });
-      toast.success(t(notice.key, notice.params));
-    } catch (error) {
-      toast.error(
-        errorText(
-          (error as { code?: string } | undefined)?.code,
-          t('rightPanel.groupLeader.toastFailed'),
-        ),
-      );
-      // 可能因分组漂移失败：重拉左栏分组归属，不让界面停在旧状态。store 失败时
-      // 已 reload() 替换 layout（effect 会随 layout 变化重拉一次），只有引用未变
-      // 时才在这里显式重试，避免同一失败路径发两次 `sidebar.botGroup`。
-      if (
-        shouldRetryBotGroupAfterFailure({
-          currentBotId: currentBot.id,
-          activeBotId: bot?.id ?? null,
-          layoutBefore: layoutBeforeCall,
-          layoutAfter: sidebarSections.state,
-        })
-      ) {
-        retryBotGroup();
-      }
-    }
-  }
+  const currentBotGroup = $derived(botGroupLeader.group);
+  const groupLeader = $derived(botGroupLeader.groupLeader);
+  const otherGroupLeaderName = $derived(botGroupLeader.otherGroupLeaderName);
   // 成员面 Bot 清单自足加载：键只取对话身份与团队态（不依赖切片内容，避免
   // 「加载 → 切片更新 → 重触发」回环）。
   $effect(() => {
@@ -1271,16 +1188,16 @@
                 onOpenTeamWorkdir={openTeamWorkdir}
                 deletable={removeAction.kind !== 'hidden'}
                 groupName={currentBotGroup?.sectionName ?? null}
-                groupLoaded={botGroupLoaded}
-                groupFailed={botGroupReadFailed}
-                groupStaleCore={botGroupStaleCore}
+                groupLoaded={botGroupLeader.loaded}
+                groupFailed={botGroupLeader.readFailed}
+                groupStaleCore={botGroupLeader.staleCore}
                 {groupLeader}
-                onRetryGroupLeader={retryBotGroup}
+                onRetryGroupLeader={() => botGroupLeader.retry()}
                 isButler={bot?.systemRole === 'butler'}
                 interviewing={bot?.setupState === 'interviewing'}
                 botActive={bot?.status === 'active'}
                 {otherGroupLeaderName}
-                onSetGroupLeader={setGroupLeader}
+                onSetGroupLeader={(enabled) => botGroupLeader.setLeader(enabled)}
                 view={detail === null ? 'home' : 'details'}
                 onOpenDetails={() => {
                   detailReturnToDetails = false;

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Conversation, ProjectSettingsSection } from '@kepcup/shared';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import { t } from '$lib/i18n';
   import type { ProjectMemberView } from '$lib/stores/chat.svelte';
   import ProjectSettingsDanger from './ProjectSettingsDanger.svelte';
@@ -24,15 +25,23 @@
     section,
     onSection,
     onMembersChanged,
+    source = 'local',
   }: {
     conversation: Conversation;
     members: ProjectMemberView[];
     section: ProjectSettingsSection;
     onSection: (section: ProjectSettingsSection) => void;
     onMembersChanged?: () => void | Promise<void>;
+    /**
+     * 会话来源：'local' 或团队来源 `team:<hash>`。团队来源下依赖本机 core 的写入
+     * （改名 / 改目标、成员增删 / 设负责人、插件授权、危险区删除）禁用并提示，
+     * 不让点击直接报错；定时任务 / 监看 / 触发器与授权读走该来源连接。
+     */
+    source?: SourceId;
   } = $props();
 
   const conversationId = $derived(conversation.id);
+  const readOnlyWrites = $derived(source !== 'local');
 </script>
 
 <div class="flex flex-col gap-4 md:flex-row md:items-start md:gap-8">
@@ -60,12 +69,21 @@
   </nav>
 
   <div class="min-w-0 flex-1 text-sm">
+    {#if readOnlyWrites}
+      <p
+        class="mb-3 rounded-md border border-dashed p-2 text-xs text-muted-foreground"
+        data-testid="project-settings-readonly-hint"
+      >
+        {t('projectSettings.teamReadOnlyHint')}
+      </p>
+    {/if}
     {#if section === 'overview'}
       <section data-testid="project-settings-section-overview">
         <ProjectSettingsOverview
           {conversationId}
           {conversation}
           {members}
+          readOnly={readOnlyWrites}
           onManageMembers={() => onSection('members')}
         />
       </section>
@@ -74,6 +92,8 @@
         <ProjectSettingsMembers
           {conversationId}
           {members}
+          {source}
+          readOnly={readOnlyWrites}
           leadBotId={conversation.leadBotId ?? null}
           {onMembersChanged}
         />
@@ -81,19 +101,19 @@
     {:else if section === 'plugins'}
       <!-- P2 注入模型：项目会话内的叠加授权（锚点 project-plugins，静态写）。 -->
       <section data-testid="project-settings-section-plugins">
-        <ProjectSettingsPlugins {conversationId} {conversation} />
+        <ProjectSettingsPlugins {conversationId} {conversation} readOnly={readOnlyWrites} />
       </section>
     {:else if section === 'grants'}
       <section data-testid="project-settings-section-grants">
-        <ProjectSettingsGrants {members} {conversationId} />
+        <ProjectSettingsGrants {members} {conversationId} {source} />
       </section>
     {:else if section === 'schedules'}
       <section data-testid="project-settings-section-schedules">
-        <ProjectSettingsSchedules {conversationId} />
+        <ProjectSettingsSchedules {conversationId} {source} />
       </section>
     {:else if section === 'danger'}
       <section data-testid="project-settings-section-danger">
-        <ProjectSettingsDanger {conversationId} />
+        <ProjectSettingsDanger {conversationId} readOnly={readOnlyWrites} />
       </section>
     {/if}
   </div>

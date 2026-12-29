@@ -17,16 +17,34 @@
    * （服务器 NOT_PROJECT_LEAD 拒绝后收敛）。挂在项目详情页的成员分区
    * （ProjectSettingsMembers，Bot 名册之下）；团队来源的项目会话才渲染。
    */
-  let { conversationId }: { conversationId: string } = $props();
+  let {
+    conversationId,
+    source,
+  }: {
+    conversationId: string;
+    /**
+     * 显式会话来源（通讯录「项目组详情」/ 项目设置内容页传入）：团队来源
+     * （`team:<hash>`）即使当前聊天会话不是该项目组，也能经该连接渲染人类成员面板；
+     * 缺省沿用当前聊天会话（聊天区项目设置页原有路径）。
+     */
+    source?: SourceId;
+  } = $props();
 
   const session = getChatSession();
-  const isTeamProject = $derived(
-    session.conversationId === conversationId &&
+  const isTeamProject = $derived.by(() => {
+    if (source !== undefined) return source !== 'local';
+    return (
+      session.conversationId === conversationId &&
       session.conversation?.type === 'project' &&
-      session.source !== 'local',
-  );
+      session.source !== 'local'
+    );
+  });
+  const projectSource = $derived.by((): SourceId | null => {
+    if (!isTeamProject) return null;
+    return source ?? session.source;
+  });
   const selfMemberId = $derived(
-    isTeamProject ? connections.get(session.source).memberId : null,
+    projectSource !== null ? connections.get(projectSource).memberId : null,
   );
 
   /**
@@ -45,9 +63,7 @@
     }
     return panel;
   }
-  const panel = $derived(
-    isTeamProject ? panelOf(session.source, conversationId) : null,
-  );
+  const panel = $derived(projectSource !== null ? panelOf(projectSource, conversationId) : null);
 
   /**
    * 名册（T7 名册增量）：在线优先读 `team.projects.roster` 实时读口（面板
@@ -57,9 +73,12 @@
     if (!isTeamProject || selfMemberId === null) return [];
     const live = panel?.roster;
     if (live !== null && live !== undefined) return live.members;
-    const derived = deriveHumanRoster(session.messages ?? [], selfMemberId);
+    const messages = session.conversationId === conversationId ? (session.messages ?? []) : [];
+    const derived = deriveHumanRoster(messages, selfMemberId);
+    const teamSource = projectSource;
+    if (teamSource === null) return [];
     return derived.map((entry) => {
-      const member = contacts.teamMemberById(session.source, entry.memberId);
+      const member = contacts.teamMemberById(teamSource, entry.memberId);
       return {
         memberId: entry.memberId,
         name: entry.name || member?.displayName || entry.memberId,
@@ -73,17 +92,19 @@
 
   // 实时名册接线：面板出现 / 来源切换时拉一次；团队连接重连后补拉。
   $effect(() => {
-    if (panel === null) return;
+    if (panel === null || projectSource === null) return;
+    const targetSource = projectSource;
     void panel.loadRoster();
-    return connections.get(session.source).onConnected(() => void panel.loadRoster());
+    return connections.get(targetSource).onConnected(() => void panel.loadRoster());
   });
 
   /** 加人候选：名册里还不在这个项目组的成员。 */
   const candidates = $derived.by(() => {
     if (!isTeamProject || selfMemberId === null) return [];
     const inProject = new Set(roster.map((entry) => entry.memberId));
+    if (projectSource === null) return [];
     return contacts
-      .teamMembersOf(session.source)
+      .teamMembersOf(projectSource)
       .filter((member) => !inProject.has(member.id) && member.id !== selfMemberId)
       .map((member) => ({ id: member.id, name: member.displayName }));
   });
@@ -138,14 +159,20 @@
             class="flex items-center gap-2 rounded-md border p-1.5"
             data-testid={`project-human-row-${entry.memberId}`}
           >
-            <MemberAvatar name={entry.name} avatar={entry.avatar} state={entry.state} class="size-7" />
+            <MemberAvatar
+              name={entry.name}
+              avatar={entry.avatar}
+              state={entry.state}
+              class="size-7"
+            />
             <span class="min-w-0 flex-1 truncate text-sm">
               {entry.name}
               {#if entry.role === 'lead'}
                 <span
                   class="ml-1 rounded bg-accent px-1 py-0.5 text-[10px] font-medium"
                   data-testid={`project-human-lead-badge-${entry.memberId}`}
-                >{t('team.projectLeadBadge')}</span>
+                  >{t('team.projectLeadBadge')}</span
+                >
               {/if}
               {#if entry.isSelf}
                 <span class="text-xs text-muted-foreground">（{t('contacts.selfEntry')}）</span>

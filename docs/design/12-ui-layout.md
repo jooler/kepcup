@@ -17,7 +17,7 @@
 ### 左栏
 
 - 对话列表：单聊与项目组，可按用户自建的分组归类（见下文「对话分组」）。单聊行显示 Bot 头像，项目组行显示成员头像堆叠（见下文「项目头像堆叠」）。
-- **Connect 会话混排与标记**（桌面端点，`connectEntryVisible()` 开关控制）：KepCup Connect 真人会话与本地对话 / Bot 混排在左栏同一套分组里，按「置顶优先、其次最后活跃时间倒序」排序；每条带类型标记（`human` 真人 / `bot` 数字员工 / `official` 官方）：展开态是名字左侧的小图标，图标态是头像左下角的小角标，数据来自 `sidebar_layout.connectItems[].itemKind`。左栏不设 Connect 入口项（唯一入口是 设置 → 个人资料 的 KepCup Connect 条目）；单击会话条目打开聊天页并选中该会话；右键复用「移动到」分组子菜单（含新建分组），写入 `connect_conversation_sidebar`（`sidebar.connect.assign`）。Connect 会话列表仅在桌面端点且 `connectEntryVisible()` 为真时展示。
+- **Connect 会话混排与标记**（桌面端点，`connectEntryVisible()` 开关控制）：KepCup Connect 真人会话与本地对话 / Bot 混排在左栏同一套分组里，按「置顶优先、其次最后活跃时间倒序」排序；每条带类型标记（`human` 真人 / `bot` 数字员工 / `official` 官方）：展开态是名字左侧的小图标，图标态是头像左下角的小角标，数据来自 `sidebar_layout.connectItems[].itemKind`。左栏不设 Connect 入口项（唯一入口是 设置 → 个人资料 的 KepCup Connect 条目，桌面端点且能力可用时始终显示，不再限开发环境）；单击会话条目打开聊天页并选中该会话；右键复用「移动到」分组子菜单（含新建分组），写入 `connect_conversation_sidebar`（`sidebar.connect.assign`）。Connect 会话列表仅在桌面端点且 `connectEntryVisible()` 为真时展示。
 - **分组负责人徽标**：Bot 是其单聊所在左栏命名分组的负责人时（`sidebar_layout.leaders[sectionId] === bot.id`，即 `sidebar_sections.leader_bot_id`），该单聊行在头像右上角显示皇冠徽标（`group-leader-badge`，`group-leader-badge.ts` 纯函数定位）；与待确认权限卡片（头像右上角）同时出现时权限卡片优先，徽标让到其左侧（展开 / 图标态各自偏移）。
 - 顶部「+」：搜索 Bot 开始对话、新建 Bot、新建项目组（见下文「新建项目组」）。
 - 底部是用户头像；点击后弹出二级菜单，跳转到设置、通讯录等页面。

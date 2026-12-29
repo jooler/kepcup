@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n, t } from '$lib/i18n';
 import type { ConnectImStatus } from '$lib/features/connect-im/connect-im.svelte';
-import { ConnectSelfChatOpener, type ConnectSelfChatDeps } from './connect-self-chat.svelte';
+import {
+  ConnectContactChatOpener,
+  ConnectSelfChatOpener,
+  type ConnectContactChatDeps,
+  type ConnectSelfChatDeps,
+} from './connect-self-chat.svelte';
 
 interface FakeDeps {
   deps: ConnectSelfChatDeps;
@@ -160,5 +165,72 @@ describe('ConnectSelfChatOpener（通讯录自己条目的「给自己发消息�
     expect(fake.notifyError).toHaveBeenCalledWith('当前应用版本不支持该操作');
     expect(fake.openConversation).not.toHaveBeenCalled();
     expect(opener.pending).toBe(false);
+  });
+});
+
+describe('ConnectContactChatOpener（真人联系人详情顶部「发送消息」）', () => {
+  function makeContactDeps(initial: ConnectImStatus): {
+    deps: ConnectContactChatDeps;
+    setStatus: (s: ConnectImStatus) => void;
+    openDirect: ReturnType<typeof vi.fn>;
+  } {
+    let status = initial;
+    const openDirect = vi.fn(async () => 'conv-direct');
+    const deps: ConnectContactChatDeps = {
+      status: () => status,
+      init: vi.fn(async () => {
+        status = 'ready';
+      }),
+      waitReady: vi.fn(async () => {}),
+      error: () => null,
+      openDirect,
+      openConversation: vi.fn(),
+      notifyError: vi.fn(),
+    };
+    return { deps, setStatus: (s) => (status = s), openDirect };
+  }
+
+  it('ready：创建 / 打开与联系人的 1:1 会话并进入 Connect 视图；连点只发一次', async () => {
+    const fake = makeContactDeps('ready');
+    const gate = deferred<string>();
+    fake.openDirect.mockReturnValueOnce(gate.promise);
+    const opener = new ConnectContactChatOpener(fake.deps);
+
+    const first = opener.open('user-1');
+    const second = opener.open('user-1');
+    expect(opener.pending).toBe(true);
+    expect(fake.openDirect).toHaveBeenCalledTimes(1);
+    gate.resolve('conv-direct');
+    await Promise.all([first, second]);
+    expect(fake.openDirect).toHaveBeenCalledWith('user-1');
+    expect(fake.deps.openConversation).toHaveBeenCalledWith('conv-direct');
+    expect(fake.deps.notifyError).not.toHaveBeenCalled();
+    expect(opener.pending).toBe(false);
+  });
+
+  it('未登录 / 错误态给提示，不创建会话', async () => {
+    const unauth = makeContactDeps('unauthenticated');
+    await new ConnectContactChatOpener(unauth.deps).open('user-1');
+    expect(unauth.deps.notifyError).toHaveBeenCalledWith(t('connectIm.notLoggedInHint'));
+    expect(unauth.openDirect).not.toHaveBeenCalled();
+
+    const errored: ConnectContactChatDeps = {
+      ...makeContactDeps('error').deps,
+      error: () => '连接配置错误',
+    };
+    await new ConnectContactChatOpener(errored).open('user-1');
+    expect(errored.notifyError).toHaveBeenCalledWith('连接配置错误');
+    expect(errored.openDirect).not.toHaveBeenCalled();
+  });
+
+  it('loading 时等待就绪再打开，不误报「尚未连接」', async () => {
+    const fake = makeContactDeps('loading');
+    (fake.deps.waitReady as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+      fake.setStatus('ready');
+    });
+    await new ConnectContactChatOpener(fake.deps).open('user-2');
+    expect(fake.deps.waitReady).toHaveBeenCalledTimes(1);
+    expect(fake.openDirect).toHaveBeenCalledWith('user-2');
+    expect(fake.deps.notifyError).not.toHaveBeenCalled();
   });
 });

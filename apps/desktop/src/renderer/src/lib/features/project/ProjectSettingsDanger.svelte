@@ -9,7 +9,8 @@
    * Danger zone card of the project details page (D92 §11.3): two-step delete
    * with the wiki inventory preview (D92 T1b WP10).
    */
-  let { conversationId }: { conversationId: string } = $props();
+  let { conversationId, readOnly = false }: { conversationId: string; readOnly?: boolean } =
+    $props();
 
   let confirmDelete = $state(false);
   let deleting = $state(false);
@@ -21,7 +22,7 @@
   // Expanding the confirmation loads the counts in parallel; collapsing resets
   // them so reopening refetches (sources may have changed meanwhile).
   $effect(() => {
-    if (!confirmDelete) {
+    if (!confirmDelete || readOnly) {
       wikiCounts = null;
       boardCounts = null;
       return;
@@ -51,7 +52,7 @@
   });
 
   async function deleteProject(): Promise<void> {
-    if (deleting) return;
+    if (deleting || readOnly) return;
     deleting = true;
     try {
       // The store's close() clears current; the view invariant folds the
@@ -69,6 +70,7 @@
     <Button
       variant="ghost"
       class="text-destructive hover:bg-destructive/10"
+      disabled={readOnly}
       onclick={() => (confirmDelete = true)}
       data-testid="project-delete-begin"
     >

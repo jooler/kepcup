@@ -1120,7 +1120,7 @@ type PresignOptions struct {
 **步骤 7 实施记录（2026-12-29，宿主仓）**
 
 - **实现范围**：桌面端渲染层是 Svelte 5（非 React；React 19 只用于 `apps/connect/web` 运维控制台），聊天 UI 按现有桌面风格放在 `apps/desktop/src/renderer/src/lib/features/connect-im/`：`connect-im.svelte.ts`（状态与同步 / 发送 / 附件下载 / 刷新）、`ConnectImView.svelte`（会话列表、新建单聊 / 群聊、清除本地记录确认、鉴权 / 错误态）、`ConnectChatWindow.svelte`（消息流、加载更早、离线 / 重连 / 同步 / 待发提示、输入框与附件选择）、`ConnectMessageItem.svelte`（text / image / file / system / 未知类型占位、撤回、发送中 / 失败重试、已读）、`ConnectAttachment.svelte`（图片懒下载 + 进度 + 预览灯箱、文件下载 / 打开 / 在文件夹中显示 / 重试）、`connect-im-format.ts`（标题 / 摘要 / 系统事件文案 / 撤回窗口）。全部经 preload `platform.chat.*` 调主进程加密 SQLite，不在渲染层直连库或网络。
-- **入口与开关**：新增 `features/connect-account/feature-flag.ts`：`connectEntryVisible()` 跟随 Vite `import.meta.env.DEV`——开发环境显示，生产构建隐藏（不支持 localStorage 覆盖），只控制设置 → 个人资料条目（唯一入口；左栏不设 Connect 入口项，阶段 D 起左栏仅混排 Connect 会话，见 §11.14）。
+- **入口与开关**：新增 `features/connect-account/feature-flag.ts`：`connectEntryVisible()` 跟随 Vite `import.meta.env.DEV`——开发环境显示，生产构建隐藏（不支持 localStorage 覆盖），仅控制左栏 Connect IM 入口；设置 → 个人资料的 KepCup Connect 条目自 §11.22 起不再受环境限制（桌面端点且 `platform.connectAccount` 可用时始终显示）。
 - **主进程 / IPC 扩展**：`packages/chat-store` 新增 `createConversation`（返回归一后的 `ConversationRecord`）、`refreshConversation`（`getConversation` 拉取成员并 upsert，用于 1:1 对端显示名）、`getAttachment`、`readAttachment`（本地附件 base64，≤16 MiB，仅供预览）；`platform:chat:*` 与 preload/shim 同步补齐。`ConnectAccount` 从登录 / 刷新响应持久化 `deviceId` / `sessionId`（旧会话文件通过 `/api/v1/me/sessions` 的 `current` 补全），新增仅主进程可用的 `mainProcessRealtimeToken()`（401 刷新一次重试）。主进程新增 `ConnectRealtime`（依赖 `centrifuge@5.9.1` 官方客户端，Node 全局 WebSocket），申请 token 后连接 Centrifugo，收到 `{"type":"sync","cursor":N}` 仅通过 IPC 事件 `chat:sync-hint` 通知渲染层触发 `/im/sync`；token 与 WebSocket 均在主进程，不暴露给渲染层。**Centrifugo 实测要点**（已被步骤 8 取代）：connect token 已含 `subs` 声明，Centrifugo 会建立 server-side subscription，客户端应监听 client 级 `publication`（再次 `newSubscription().subscribe()` 会返回 105 already subscribed）；频道 `user:{userId}` 含命名空间分隔符 `:`，Centrifugo 配置必须定义名为 `user` 的 channel namespace（否则连接验签 102 unknown channel）——供步骤 8 真实 Centrifugo 配置采用。**已被步骤 8 取代**：真实 Centrifugo v6 的 subscribe proxy 不代理 token 声明的订阅，connect token 不再写 `channels` / `subs`（改为写 `meta`），客户端按响应 `channels` 显式订阅 `user:{userId}`，见步骤 8 实施记录。
 - **同步策略**：实时提示 → 渲染层 `chat.sync()` 增量；未连上 / 未配置 Centrifugo 时前台每 30s 轮询兜底；`online` / `focus` / `visibilitychange` 恢复时立即 flush outbox + pending_actions + sync；收到新消息且当前会话打开时自动推进已读；离线发送失败保留 pending / outbox 并在 2s 定时重试，`retried>0` 显示网络异常提示，恢复后自动补发并清除提示。
 - **联调实测（临时脚本，已删除）**：独立测试 PostgreSQL 库 + 本地构建 connect（端口 18080 / 18081）+ `centrifugo/centrifugo:v6.10.5` 容器（token secret 与 Connect 共享、HTTP API 发布提示）+ Electron 打包（`pnpm --filter @kepcup/desktop build`）由 Playwright 驱动真实桌面端，B 账号走真实 Connect API。验证结果：
@@ -1195,7 +1195,7 @@ type PresignOptions struct {
 
 **桌面左栏**
 
-- 入口位置：**唯一入口仍是 设置 → 个人资料 的 KepCup Connect 条目**（桌面端点 + `connectEntryVisible()`：开发环境显示、生产隐藏），左栏不设 Connect 入口项（`connect-im-nav` 已移除）；左栏只混排 Connect 会话条目。
+- 入口位置：**唯一入口仍是 设置 → 个人资料 的 KepCup Connect 条目**（桌面端点 + `platform.connectAccount` 可用即显示，不再限开发环境），左栏不设 Connect 入口项（`connect-im-nav` 已移除）；左栏只混排 Connect 会话条目。
 - `features/sidebar/sidebar-connect.ts`（纯逻辑）：`buildConnectSidebarViews` 从 `chat-store` 会话 + 映射表构造视图；`layoutMixedSidebarSections` 将 Connect 会话按映射表 `sectionId` 归入同一批分组，与本地对话按「置顶优先、其次最后活跃时间倒序」混排（同时刻本地在前）；`connectSidebarSyncItems` 生成同步载荷。
 - 类型标记：`itemKind` 在展开态渲染为名字左侧的小图标（真人 `User` / 数字员工 `Bot` / 官方 `BadgeCheck`，无底色 / 阴影），图标模式为头像左下角角标；`data-testid="connect-kind-badge"`、`data-connect-kind` 供测试。
 - 类型标记范围：只有 Connect 条目带显式 `itemKind`（`human` / `bot` / `official`；`bot` 目前为前向预留，取决于服务端是否提供 Bot 会话）；本地对话行不落库标记，只按会话类型在渲染层归类，并在条目根节点加低成本的 `data-item-kind` 属性（`bot`：Bot 对话，含 `direct` / `bot_direct` / `card` / `remote_delegation`；`user`：团队成员 `dm`；`group`：项目组 `project`），供后续按类型处理与测试定位。
@@ -1212,7 +1212,7 @@ type PresignOptions struct {
 **验证与遗留**
 
 - 宿主侧：`connect-sidebar.test.ts`（迁移表结构 / FK / CHECK、sync 保留归属、assign 展开与回落、删分组回落未指定、不动 `conversations` 与 `conversation_sidebar`）、`sidebar-rpc.test.ts`（两个新 RPC 绑定与落库）、`sidebar-contracts.test.ts`（契约与缺省兼容、assign/sync 限长）、`sidebar-connect.svelte.test.ts`（视图 / 混排 / 归一 / sync 截断与 500 条上限 / 防抖调度 / 本地行 itemKind）、`sidebar-menu.test.ts`（Esc 层与菜单焦点导航）、`sidebar-sections-store.svelte.test.ts`（乐观写入、串行、去重、失败重试、sync 与 assign 交错）、`connect-im.svelte.test.ts`（restart / init 并发代次）、`connect-sidebar-wiring.test.ts`（左栏混排 / 标记 / 右键 / 会话常驻接线）；`apps/team-server` 侧 `postgres-adapter/test/connect-sidebar-migration.test.ts` 在真实 PostgreSQL 应用迁移 `0012` 并验证 `sidebar_sections.unassigned` 种子行与 `connect_conversation_sidebar` 默认外键（`section_id` 缺省落 `unassigned`、未知分组被拒）。
-- 遗留：Connect 会话的「置顶」列未建，混排排序只按本地置顶与活跃时间；Connect 会话的未读角标不联动左侧通知/全局搜索（后续阶段按需扩展）；移动端左栏混排未做（Capacitor 加密 SQLite 原生插件未补）；`connectEntryVisible()` 仍为开发环境开关，生产构建默认不显示 设置 → 个人资料 的 Connect 条目与左栏混排会话（左栏始终不设 Connect 入口项）。
+- 遗留：Connect 会话的「置顶」列未建，混排排序只按本地置顶与活跃时间；Connect 会话的未读角标不联动左侧通知/全局搜索（后续阶段按需扩展）；移动端左栏混排未做（Capacitor 加密 SQLite 原生插件未补）；`connectEntryVisible()` 仍为左栏 Connect IM 入口的开发环境开关，但设置 → 个人资料 的 Connect 条目已不受它限制（始终显示）。
 
 ### 11.15 阶段 B：桌面媒体渲染与输入工具栏（2026-12-29，宿主仓）
 
@@ -1263,7 +1263,7 @@ type PresignOptions struct {
 - 匹配规则：昵称不区分大小写子串；手机号支持 `+` 开头 E.164 精确匹配，或纯数字（允许空格 / 连字符 / 括号 / 点分隔）且数字 ≥ 4 位时按后缀匹配；只返回 active 用户、排除请求者本人；结果仅含公开字段 `{userId, displayName, avatarUrl, phoneMasked?}`（手机号脱敏）。
 - 限流：每用户每分钟 `KEPCUP_CONNECT_IM_SEARCH_RATE_PER_MINUTE`（默认 30）次，超限 429 `IM_RATE_LIMITED`。
 - `GET /api/v1/im/users/{userId}`（`getImUserProfile`）：精确 userId 公开名片，不存在 / 非 active / 已删除返回 404 `USER_NOT_FOUND`。
-- 联系人口径：**搜索即可开聊，不建好友关系模型**；1v1 仍用 `POST /api/v1/im/conversations {type:direct, targetUserId}` 的 `direct_key` 幂等创建。
+- 联系人口径：**搜索即可开聊，不建好友关系模型**（2026-12-30 起新增好友请求模型，见 §11.23）；1v1 仍用 `POST /api/v1/im/conversations {type:direct, targetUserId}` 的 `direct_key` 幂等创建。
 
 **群管理契约对齐（服务端已具备能力）**
 
@@ -1436,14 +1436,55 @@ type PresignOptions struct {
   - 数字员工（含 team-server 端团队 Bot）→ BotContactDetail.svelte：顶部返回 + 名称 / 简介卡，内容直接复用右栏「配置 → 详情」同一组件 BotMenu（`view="details"`，新增 `hideDetailsHeader` 由详情页自绘返回头）——分组、行摘要、移除员工入口与右栏一致；团队来源传 `source = team:<hash>`、`teamConversation = true`（web 团队端点 tab 下为 `local` + teamContext.active）。分组负责人开关与右栏同套（BotGroupLoader + sidebarSections.setBotLeader）。
   - 项目组（含 team-server 端）→ ProjectContactDetail.svelte：复用 ProjectSettingsContent.svelte（从 ProjectSettingsPage 抽出的导航 + 分区内容本体，ProjectSettingsPage 改为同一内容的聊天区包装）——概览 / 成员 / 插件 / 授权 / 定时任务·触发器·网页监看 / 危险区；成员名册按 conversationId 经会话来源拉取（`conversations.members`），成员变更后重拉；「授权」分区按会话加载（`permissions.loadForConversation(id, { foreground: false })`，ProjectSettingsGrants 支持显式 conversationId 用 `permissions.grantsOf`）；ProjectMembersEditor 支持显式 members / leadBotId / onChanged（缺省仍取 chat.current，聊天区设置页行为不变）。
   - 真人联系人 → ContactEditView.svelte（不变）：删除联系人从页面动作区收进右上角「更多」下拉菜单（bits-ui DropdownMenu，键盘可操作、Esc / 外点关闭；菜单项 → 既有二次确认 → 删除），页面动作区只留拉黑 / 解除拉黑；自己条目无「更多」菜单（不提供删除）。
-- 「发送消息」（BotContactDetail / ProjectContactDetail 底部，`bot-detail-send-message` / `project-detail-send-message`）= 原点击条目的进会话行为（contacts-actions.ts）：
-  - Bot：`sendBotMessage` —— closeSettings + 会话来源入口（本机 `chat.openDirect`；团队 `openTeamBotChat`）；
-  - 项目组：`sendProjectMessage` —— closeSettings + 已归档先 `restoreConversation` + 选中会话（团队走 `chat.select({ source, id })`）。
+- 「发送消息」= 原点击条目的进会话行为（contacts-actions.ts），按钮统一放在详情顶部卡片右侧：只显示 `MessageSquareText` 图标（`aria-label` / `title` 为「发送消息」），底部旧按钮已移除；真人联系人非自己条目的顶部卡片右侧同样有该图标（自己条目除外，仍留给下方「给自己发消息」）：
+  - Bot：`sendBotMessage` —— closeSettings + 会话来源入口（本机 `chat.openDirect`；团队 `openTeamBotChat`），testid `bot-detail-send-message`；
+  - 项目组：`sendProjectMessage` —— closeSettings + 已归档先 `restoreConversation`（团队走 `callSource(source,'conversations.unarchive')`）+ 选中会话（团队走 `chat.select({ source, id })`），顶部卡片含项目头像堆叠 / 名称 / 目标，testid `project-detail-send-message`；
+  - 真人联系人：`ConnectContactChatOpener`（与 `ConnectSelfChatOpener` 同套就绪判定 / 防重入）调 `connectIm.createDirect(userId)` 后 `shell.openConnectIm(conversationId)`，testid `contact-edit-send-message`。
+- 顶部卡片布局：三种详情页顶部都是 `rounded-xl border p-4` 卡片（头像 / 名称 / 简介或目标 + 右侧发消息图标）；Bot 详情卡片与右栏一致复用 `BotMenu view="details"`。
 - 详情里的配置行点击 → 复用右栏下钻（`jumpToBotDetailRow`）：先进入该 Bot 会话（同「发送消息」），再 `shell.openBotPanel` —— 配置条目（人设 / 职责 / InkCop / 网络 / 浏览器资料）走锚点（新增 `bot-role` 锚点 → role；BotProfileForm 职责区块补 `data-settings-anchor="bot-role"`），其余条目（记忆 / Skills / Wiki / 安全与授权 / 定时任务 / 触发器 / 网页监看）走右栏页签请求下钻（panel-tab-request.ts 的详情下钻目标扩到 memory / wiki / access / watches）。
-- 列表条目：数字员工行的删除按钮（Trash2 / `bot-delete-<id>`）移除——删除在详情的「移除员工」行：本机走既有 `bot-delete-dialog` 预览确认（contacts.remove），团队（canDelete）新增确认框（`bot-team-delete-dialog`，`teamBots.deleteBot`）；团队 hasEdit 铅笔、已归档恢复按钮保留。项目组行的归档（从对话列表移除）/ 恢复按钮保留（删除项目在详情危险区里）。
+- 列表条目：数字员工行的删除按钮（Trash2 / `bot-delete-<id>`）移除——删除在详情的「移除员工」行：本机走既有 `bot-delete-dialog` 预览确认（contacts.remove），团队（canDelete 且非管家）新增确认框（`bot-team-delete-dialog`，`teamBots.deleteBot`）；团队 hasEdit 铅笔、已归档恢复按钮保留。项目组行的归档（从对话列表移除）/ 恢复按钮全部移除，只保留「发送消息」图标（本机 `project-send-<id>`、团队 `team-project-send-<hash>-<id>`，行为=进会话，已归档先恢复；删除项目在详情危险区里）。点赞当前高亮 tab 也会清空详情回到列表（`selectTab` 先清详情状态再早退）。
+- 团队来源（`source !== 'local'`）写边界：ProjectSettingsContent 按 `readOnlyWrites = source !== 'local'` 展示一句只读提示（`project-settings-readonly-hint`），禁用依赖本机 core 的写控件——概览改名 / 改目标 / 工作目录选择、Bot 成员增删 / 设负责人、插件授权开关（显示只读提示）、危险区删除；授权读 / 撤销传 `source` 给 `permissions.grantsOf(id, source)` / `revokeGrant(id, source)`；定时任务 / 网页监看 / 触发器面板透传 `source` 走来源连接；人类成员面板 `ProjectHumanMembers` 接受显式 `source`，团队来源下即使当前聊天会话不是该项目组也经团队连接渲染实时名册与加人 / 移出 / 转交负责人。
+- 复审修复：`BotMenu` 的「安全与授权」摘要支持 `accessCount`（undefined=右栏当前会话镜像；null=通讯录详情无当前会话上下文显示「—」；数字=显式计数），不把别的 Bot / 会话的授权数张冠李戴；`ProjectContactDetail` 成员拉取加错误态 + 重试（`project-contact-members-error` / `project-contact-members-retry`）与请求序号（旧响应丢弃）；`contacts.delete` 无引用 i18n key 删除；分组负责人接线抽成 `BotGroupLeaderController`（`features/right-panel/bot-group-leader.svelte.ts`，RightPanel 与 BotContactDetail 共用）；新增 `bot-role` 锚点在设置目录登记 `bot.role` 条目（via `propose_profile_change`，深链 bot-panel/profile/bot-role）；设置 → 个人资料 KepCup Connect 条目移除开发环境判断，始终可见。
 
 **文案**：新增 `contacts.botDetailTitle` / `contacts.projectDetailTitle` / `contacts.moreActions` / `contacts.sendMessage`（中英齐备）。
 
 **测试**：contacts-actions.test.ts（发送消息进会话、已归档项目先恢复、配置行 → 右栏下钻目标）；panel-tab-request.test.ts（memory / wiki / access / watches 下钻，其余归位首页）；contacts-ui.test.ts（条目点击只开详情、发送消息 / 更多菜单 / 移除员工接线、条目删除按钮移除、自己条目无更多菜单、双语文案）；bot-config-sections.test.ts（锚点契约）；e2e narrow-layout / direct-chat / browser 用例改为「点条目进详情 → 详情里发送消息 / 移除员工」（未在本轮跑 Electron e2e）。
 
-**边界**：team-server 项目组的设置组件沿用既有聊天区项目设置页同一套本机写入口（团队项目的重命名 / 成员等写入仍受现有团队能力限制，未在本轮扩展）；数字员工详情里「安全与授权」行摘要沿用右栏 `permissions.grants` 口径（当前会话镜像，可能未加载）。
+**边界**：team-server 项目组的设置组件里依赖本机 core 的写入在团队来源下禁用并提示（见上）；插件 / 具名分组面板、定时与监看走来源连接（支持就保留）；改名 / 改目标、Bot 成员增删、插件授权、危险区删除受现有团队能力限制。数字员工详情里「安全与授权」行摘要显示「—」（无当前会话上下文），不沿用右栏 `permissions.grants` 镜像。
+
+### 11.23 好友请求（添加好友）（2026-12-30，apps/connect + 宿主契约）
+
+**范围**：新增好友请求能力（发送 → 对方待处理 → 同意建立联系人关系 / 拒绝关闭），复用 `im_contact_meta` 联系人关系（不改变拉黑 / 备注 / 标签 / 删除语义），并补充待处理计数与实时事件；不改既有会话 / 消息链路。
+
+**迁移**
+
+- `0019_im_friend_requests`：新增 `im_friend_requests(id uuid PK, requester_user_id, addressee_user_id, message text NOT NULL DEFAULT '', status pending|accepted|rejected, created_at, updated_at, responded_at)`；约束 `requester_user_id <> addressee_user_id`、`char_length(message) <= 200`、pending 时 `responded_at IS NULL` / 已处理时非空；唯一部分索引 `(requester_user_id, addressee_user_id) WHERE status='pending'`（同向最多一条待处理，拒绝后可重新发送），收件箱 / 已发部分索引按 `(..., created_at DESC, id DESC)`；`set_updated_at()` 触发器。`im_user_events.event_type` CHECK 扩展 `friend_request.created` / `friend_request.accepted` / `friend_request.rejected`。down 删表、删除新增事件并恢复原事件类型约束。
+
+**接口契约**（Bearer；IM 关闭 503 `IM_DISABLED`；未登录 401 `UNAUTHORIZED`）
+
+- `GET /api/v1/im/friend-requests`（`listImFriendRequests`）：`ImFriendRequestListResponse {received: ImFriendRequest[], sent: ImFriendRequest[], pendingCount}`；仅 `status=pending`，按 `createdAt DESC, id DESC`；`received` 为我收到的，`sent` 为我发出的，`pendingCount = received.length`（客户端轮询计数）。
+- `ImFriendRequest`：`{id, requester, addressee, message, status: pending|accepted|rejected, createdAt, updatedAt, respondedAt}`；`requester` / `addressee` 为 `ImFriendRequestUser {userId, displayName, avatarUrl}`；`message` trim 后 ≤200 字符、未填为空串。
+- `POST /api/v1/im/friend-requests`（`createImFriendRequest`，body `CreateImFriendRequestRequest {targetUserId, message?}`）：
+  - 201 新建待处理请求（写 `friend_request.created` 事件 + Centrifugo 同步提示）；200 同向待处理请求已存在时幂等返回既有请求（不写事件）；200 对方已向我发过待处理请求时自动互相同意（两条 pending 均 accepted、建立双方联系人、写 `friend_request.accepted` 事件，返回对方那条已 accepted 请求）。
+  - 边界：向自己 / 缺 `targetUserId` / `message` 超长 400 `INVALID_REQUEST`；双方任一方向存在生效拉黑 403 `CONTACT_BLOCKED`；发送者 403 `IM_BANNED` / `IM_MUTED`、目标受限 403 `TARGET_RESTRICTED`；目标不存在 / 非 active 404 `USER_NOT_FOUND`；请求方通讯录已存在目标（`deleted_at IS NULL`）409 `ALREADY_CONTACTS`。
+- `POST /api/v1/im/friend-requests/{requestId}/accept`（`acceptImFriendRequest`）：仅接收方可操作；200 返回已 accepted 的 `ImFriendRequest`；同意用 `EnsureImContact` 双向写入 / 恢复联系人（保留既有备注 / 标签 / 拉黑语义，不覆盖对方私有 meta）；幂等（已 accepted 再同意返回 200 不重复事件）；403 `NOT_FRIEND_REQUEST_ADDRESSEE`（发起方）/ `CONTACT_BLOCKED`（生效拉黑，请求保持 pending）；404 `FRIEND_REQUEST_NOT_FOUND`（不存在或无关用户）；409 `FRIEND_REQUEST_ALREADY_HANDLED`（已拒绝）。
+- `POST /api/v1/im/friend-requests/{requestId}/reject`（`rejectImFriendRequest`）：仅接收方；200 返回已 rejected 的 `ImFriendRequest`；不建立联系人、拒绝后可重新发送（新行）；幂等（已 rejected 再拒绝返回 200）；403 `NOT_FRIEND_REQUEST_ADDRESSEE`；404 `FRIEND_REQUEST_NOT_FOUND`；409 `FRIEND_REQUEST_ALREADY_HANDLED`（已同意）。
+- `GET /api/v1/im/contacts` 响应 `ImContactListResponse` 增加必填 `pendingRequestCount`（收到待处理数，低成本轮询角标）。
+- 账号事件流（`GET /api/v1/im/sync`）：`ImEventType` 新增 `friend_request.created` / `friend_request.accepted` / `friend_request.rejected`；payload `{requestId, request: ImFriendRequest 快照}`（含 requester / addressee / message / status / 时间），事件写入双方账号流（多端同步；发起方其它设备也能刷新「已发送」/ 已同意状态），事务提交后 best-effort 向双方发布 Centrifugo `{"type":"sync","cursor":N}`。
+
+**实现 / 并发**
+
+- 发送、同意、拒绝均在事务内对用户对 `hashtextextended('im_friend:' + 排序 pair key, 0)` 加 `pg_advisory_xact_lock`，串行化双向同时发送 / 与同意并发，避免互相等待与重复 pending；`im_friend_requests` 部分唯一索引兜底。
+- 新增 `internal/im/friend_requests.go`、`internal/httpapi/im_friend_requests_handlers.go`、`db/queries/im_friend_requests.sql`（sqlc 生成 `internal/store/im_friend_requests.sql.go`）；`ListImContacts` 返回 `pendingRequestCount`。
+
+**测试与验证**
+
+- `internal/im/friend_requests_test.go`：验证消息 trim / 长度 / UTF-8 校验、事件快照字段单测。
+- `internal/httpapi/im_friend_requests_integration_test.go`（真实 PostgreSQL）：发送 / 列表 / 计数 / 幂等重发 / 同意 / 拒绝 / 重新发送、互发自动同意、保留既有备注标签、拉黑双向拦截与同意拦截、自己 / 不存在 / 非接收方 / 无关用户 / 超长 / 已处理错误码、事件流与 Centrifugo 同步提示、IM 关闭 503 / 未登录 401。
+- `internal/migrations/migrate_test.go`：迁移计数 / 表覆盖 / up-down-up 往返（0019 新增表、事件约束扩展与回退）。
+- 验证命令：`gofmt -l`、`go vet ./...`、`go build ./...`、带 `KEPCUP_CONNECT_TEST_PG_DSN` 的 `go test ./...` 全绿；宿主 `pnpm --filter @kepcup/shared run generate:openapi` 更新 `generated/openapi.ts`。
+
+**未做 / 待后续**
+
+- 宿主 `packages/shared/src/connect/client.ts`、chat-store 与桌面端 UI（搜索 / 添加好友、请求列表、角标与实时刷新）接入不在本轮。
+- 好友请求列表仅返回 pending；历史 accepted / rejected 记录保留在表内供审计 / 后续扩展，暂无查询端点。

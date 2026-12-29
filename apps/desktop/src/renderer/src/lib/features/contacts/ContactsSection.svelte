@@ -1,8 +1,8 @@
 <script lang="ts">
   import {
-    Archive,
     Ban,
     Check,
+    MessageSquareText,
     Moon,
     Pencil,
     RotateCcw,
@@ -36,6 +36,7 @@
   import { openTeamBotChat } from '$lib/features/team/team-open';
   import TeamBotEditDialog from '$lib/features/team/TeamBotEditDialog.svelte';
   import { connections, type SourceId } from '$lib/rpc/connections.svelte';
+  import { callSource } from '$lib/rpc/source-call';
   import MemberAvatar from '$lib/features/team/MemberAvatar.svelte';
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import ProjectAvatarStack from '$lib/avatars/ProjectAvatarStack.svelte';
@@ -56,7 +57,7 @@
     type BotNavDeps,
   } from './contacts-actions';
   import { connectContacts } from './connect-contacts.svelte';
-  import { ConnectSelfChatOpener } from './connect-self-chat.svelte';
+  import { ConnectContactChatOpener, ConnectSelfChatOpener } from './connect-self-chat.svelte';
   import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
   import ContactsLetterNav from './ContactsLetterNav.svelte';
   import ContactEditView from './ContactEditView.svelte';
@@ -181,11 +182,13 @@
   });
 
   function selectTab(id: string): void {
-    if (activeTabId === id) return;
+    const sameTab = activeTabId === id;
     activeTabId = id;
+    // 详情页点击当前高亮 tab 也回到列表（先清详情状态再早退）。
     editingContactId = null;
     editingBot = null;
     editingProject = null;
+    if (sameTab) return;
     // 进入真人联系人 tab：已就绪时静默重拉（列表不闪、失败保留旧列表）；未登录 /
     // 失败 / 空闲时重新拉取（登录 Connect 后切回本 tab 即可恢复，不必重启应用）。
     if (tabs.find((item) => item.id === id)?.kind === 'people') {
@@ -446,6 +449,8 @@
 
   /** 真人联系人自己的「给自己发消息」：等待 Connect 就绪后打开自我会话（带在途防重）。 */
   const selfChatOpener = new ConnectSelfChatOpener();
+  /** 真人联系人详情顶部卡片「发送消息」：创建 / 打开与对方的 1:1 会话。 */
+  const contactChatOpener = new ConnectContactChatOpener();
 
   /** 点「我」= 打开自我会话（team.dm.open 无目标）。 */
   async function openSelfConversation(): Promise<void> {
@@ -507,6 +512,7 @@
     const bot = editingBotData;
     if (ref === null || bot === null) return false;
     if (!ref.teamConversation) return bot.systemRole !== 'butler';
+    if (bot.systemRole === 'butler') return false;
     const view = teamBotsOf(ref.source).bots.find((entry) => entry.id === bot.id);
     return view?.canDelete === true;
   });
@@ -578,16 +584,14 @@
     if (bot !== null) void removeBotFromDetail(bot);
   }
 
-  /** 「项目组详情」底部「发送消息」：进入项目组会话（已归档先恢复；原点击条目的行为）。 */
-  async function messageProject(project: Conversation): Promise<void> {
-    const ref = editingProject;
-    if (ref === null) return;
-    const source = ref.source;
+  /** 项目组「发送消息」（详情顶部图标 / 列表行图标）：已归档先恢复，再进入会话。 */
+  async function messageProject(project: Conversation, source: SourceId = 'local'): Promise<void> {
     await sendProjectMessage(
       {
         closeSettings: () => shell.closeSettings(),
         restoreConversation: async (conversationId: string) => {
-          await chat.restoreConversation(conversationId);
+          if (source === 'local') await chat.restoreConversation(conversationId);
+          else await callSource(source, 'conversations.unarchive', { id: conversationId });
         },
         selectProject: async (conversationId: string) => {
           if (source === 'local') await chat.select(conversationId);
@@ -600,7 +604,8 @@
 
   function messageEditingProject(): void {
     const project = editingProjectData;
-    if (project !== null) void messageProject(project);
+    const ref = editingProject;
+    if (project !== null && ref !== null) void messageProject(project, ref.source);
   }
 
   /** 恢复 Bot 的直聊（它被从对话列表移除过）：只回列表，不打开。 */
@@ -667,16 +672,6 @@
     await chat.select(ref);
   }
 
-  async function removeProject(project: Conversation): Promise<void> {
-    await chat.archiveConversation(project.id);
-    toast.success(t('sidebar.removedFromList'), { description: t('sidebar.removedFromListHint') });
-  }
-
-  async function restoreProject(project: Conversation): Promise<void> {
-    await chat.restoreConversation(project.id);
-    toast.success(t('contacts.restored'));
-  }
-
   async function askDelete(bot: Bot): Promise<void> {
     deletePreview = await contacts.deletionPreview(bot.id);
     deleteTarget = bot;
@@ -738,7 +733,7 @@
 
   <!--
     行内动作按钮（行右侧图标钮，文字靠悬停提示 title 与 aria-label 给出）。
-    「发消息」按钮已移除：点击条目进入编辑界面。
+    点击条目进入联系人详情；项目组行的归档 / 恢复按钮已移除，只保留「发送消息」图标。
   -->
   {#snippet iconAction(icon: LucideIcon, label: string, onclick: () => void, testid: string)}
     {@const Icon = icon as unknown as CardIcon}
@@ -1210,21 +1205,12 @@
             {/if}
           </span>
         </button>
-        {#if archived}
-          {@render iconAction(
-            RotateCcw,
-            t('contacts.restore'),
-            () => void restoreProject(project),
-            `project-restore-${project.id}`,
-          )}
-        {:else}
-          {@render iconAction(
-            Archive,
-            t('contacts.removeFromList'),
-            () => void removeProject(project),
-            `project-remove-${project.id}`,
-          )}
-        {/if}
+        {@render iconAction(
+          MessageSquareText,
+          t('contacts.sendMessage'),
+          () => void messageProject(project, 'local'),
+          `project-send-${project.id}`,
+        )}
       </li>
     {/if}
   {/snippet}
@@ -1261,6 +1247,8 @@
         ? () => void selfChatOpener.open()
         : undefined}
       selfMessagePending={selfChatOpener.pending}
+      onSendMessage={() => void contactChatOpener.open(editingContact.userId)}
+      sendMessagePending={contactChatOpener.pending}
     />
   {:else if activeTab?.kind === 'people' && connectContacts.status !== 'ready'}
     {#if connectContacts.status === 'loading' || connectContacts.status === 'idle'}
@@ -1435,6 +1423,12 @@
                       {/if}
                     </span>
                   </button>
+                  {@render iconAction(
+                    MessageSquareText,
+                    t('contacts.sendMessage'),
+                    () => void messageProject(project, source),
+                    `team-project-send-${slice.serverHash}-${project.id}`,
+                  )}
                 </li>
               {/each}
             </ul>

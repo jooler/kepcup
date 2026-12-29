@@ -35,6 +35,69 @@ function defaultDeps(): ConnectSelfChatDeps {
   };
 }
 
+export interface ConnectContactChatDeps {
+  status(): ConnectImStatus;
+  init(): Promise<void>;
+  waitReady(): Promise<void>;
+  error(): string | null;
+  openDirect(userId: string): Promise<string>;
+  openConversation(conversationId: string): void;
+  notifyError(message: string): void;
+}
+
+function defaultContactDeps(): ConnectContactChatDeps {
+  return {
+    status: () => connectIm.status,
+    init: () => connectIm.init(),
+    waitReady: () => waitForConnectImReady(),
+    error: () => connectIm.error,
+    openDirect: (userId) => connectIm.createDirect(userId),
+    openConversation: (conversationId) => shell.openConnectIm(conversationId),
+    notifyError: (message) => toast.error(message),
+  };
+}
+
+/**
+ * 通讯录「真人联系人详情」顶部卡片「发送消息」动作（打开 / 创建与该联系人的 1:1
+ * 会话并进入 Connect 视图）：前置状态判定与防重同 ConnectSelfChatOpener。
+ */
+export class ConnectContactChatOpener {
+  pending = $state(false);
+  readonly #deps: ConnectContactChatDeps;
+
+  constructor(deps: ConnectContactChatDeps = defaultContactDeps()) {
+    this.#deps = deps;
+  }
+
+  async open(userId: string): Promise<void> {
+    if (this.pending) return;
+    this.pending = true;
+    try {
+      if (this.#deps.status() === 'idle') await this.#deps.init();
+      if (this.#deps.status() === 'loading') await this.#deps.waitReady();
+      const status = this.#deps.status();
+      if (status === 'unauthenticated') {
+        this.#deps.notifyError(t('connectIm.notLoggedInHint'));
+        return;
+      }
+      if (status === 'error') {
+        this.#deps.notifyError(this.#deps.error() ?? t('connectIm.notConnected'));
+        return;
+      }
+      if (status !== 'ready') {
+        this.#deps.notifyError(t('connectIm.selfChatNotReady'));
+        return;
+      }
+      const conversationId = await this.#deps.openDirect(userId);
+      this.#deps.openConversation(conversationId);
+    } catch (error) {
+      this.#deps.notifyError(error instanceof Error ? error.message : t('common.actionFailed'));
+    } finally {
+      this.pending = false;
+    }
+  }
+}
+
 export class ConnectSelfChatOpener {
   /** 在途标志：按钮禁用 + 忽略重复触发。 */
   pending = $state(false);

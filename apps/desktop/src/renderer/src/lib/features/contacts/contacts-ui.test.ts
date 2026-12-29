@@ -70,19 +70,84 @@ describe('通讯录改造（静态守卫）', () => {
     expect(section).toContain('jumpToBotDetailRow(');
   });
 
-  it('数字员工与项目组列表条目上的删除按钮已移除（保留恢复 / 团队编辑等其它既有操作）', () => {
+  it('数字员工与项目组列表条目的删除 / 归档按钮已移除；项目组行只保留发送消息图标', () => {
     // Bot 行不再有 Trash2 删除按钮 / bot-delete- testid；恢复与团队编辑 pencil 保留。
     expect(section).not.toContain('`bot-delete-${bot.id}`');
     expect(section).not.toContain('Trash2');
     expect(section).toContain('bot-restore-');
     expect(section).toContain('bot-team-edit-');
-    // 项目组行的归档 / 恢复按钮保持不动（删除项目在详情「危险区」里）。
-    expect(section).toContain('project-remove-');
-    expect(section).toContain('project-restore-');
+    // 项目组行的「从对话列表移除」/ 恢复按钮移除，只保留发消息图标（已归档先恢复）。
+    expect(section).not.toContain('project-remove-');
+    expect(section).not.toContain('project-restore-');
+    expect(section).toContain('project-send-');
+    expect(section).toContain('team-project-send-');
+    expect(section).not.toContain('contacts.removeFromList');
     // 详情里的移除入口：本机走既有 bot-delete-dialog 确认；团队走 bot-team-delete-dialog。
     expect(section).toContain('bot-delete-dialog');
     expect(section).toContain('bot-team-delete-dialog');
     expect(section).toContain('teamBots.deleteBot');
+  });
+
+  it('详情顶部卡片右侧发送消息图标（无文字），旧底部按钮已移除；真人非自己条目同样有', () => {
+    // Bot / 项目组卡片右侧图标按钮：图标 + aria-label / title，不含可见文字。
+    const botButton = botDetail.slice(
+      botDetail.indexOf('data-testid="bot-detail-send-message"') - 320,
+      botDetail.indexOf('data-testid="bot-detail-send-message"') + 40,
+    );
+    expect(botButton).toContain('onclick={onSendMessage}');
+    expect(botButton).toContain("aria-label={t('contacts.sendMessage')}");
+    expect(botButton).toContain("title={t('contacts.sendMessage')}");
+    // 底部发送消息区块已移除（只剩卡片里那一个按钮）。
+    expect(botDetail).not.toContain('border-t pt-3');
+    expect(projectDetail).not.toContain('border-t pt-3');
+    expect(projectDetail).toContain('project-contact-name');
+    expect(projectDetail).toContain('ProjectAvatarStack');
+    // 真人联系人详情：非自己条目顶部卡片右侧有发送消息图标；自己那一条不渲染。
+    expect(editView).toContain('contact-edit-send-message');
+    expect(editView).toContain('{#if !isSelf && onSendMessage !== undefined}');
+    expect(editView).toContain('onSendMessage?.()');
+    expect(section).toContain('new ConnectContactChatOpener()');
+    expect(section).toContain(
+      'onSendMessage={() => void contactChatOpener.open(editingContact.userId)}',
+    );
+    expect(selfChat).toContain('export class ConnectContactChatOpener');
+    expect(selfChat).toContain('openDirect: (userId) => connectIm.createDirect(userId)');
+  });
+
+  it('复审修复：团队来源写控件禁用 + 提示、授权传 source、点 tab 回列表、团队管家不可删、Bot 详情授权数不串用', () => {
+    expect(projectSettingsContent).toContain("source = 'local'");
+    expect(projectSettingsContent).toContain("const readOnlyWrites = $derived(source !== 'local')");
+    expect(projectSettingsContent).toContain('data-testid="project-settings-readonly-hint"');
+    expect(projectSettingsContent).toContain('readOnly={readOnlyWrites}');
+    expect(projectSettingsContent).toContain(
+      '<ProjectSettingsGrants {members} {conversationId} {source} />',
+    );
+    expect(projectSettingsContent).toContain(
+      '<ProjectSettingsSchedules {conversationId} {source} />',
+    );
+    // 成员人面板在团队来源下仍渲染（传 source 走团队连接）。
+    expect(projectSettingsContent).toContain('{source}\n          readOnly={readOnlyWrites}');
+    // 点当前 tab 也回列表：清详情状态在 if (sameTab) return 之前。
+    const clearAt = section.indexOf('editingBot = null;');
+    const sameTabReturn = section.indexOf('if (sameTab) return;');
+    expect(clearAt).toBeGreaterThan(-1);
+    expect(sameTabReturn).toBeGreaterThan(clearAt);
+    // 团队 Bot 可删判定补管家拦截。
+    expect(section).toContain("if (bot.systemRole === 'butler') return false;");
+    // Bot 详情「安全与授权」传 accessCount={null} 显示「—」，不读别的会话镜像。
+    expect(botDetail).toContain('accessCount={null}');
+    expect(botMenu).toContain('accessCount?: number | null;');
+    expect(botMenu).toContain('accessSummary');
+    // 项目组详情成员加载错误态 + 重试 + 请求序号保护。
+    expect(projectDetail).toContain('membersSeq');
+    expect(projectDetail).toContain('if (seq !== membersSeq) return;');
+    expect(projectDetail).toContain('project-contact-members-error');
+    expect(projectDetail).toContain('project-contact-members-retry');
+    expect(projectDetail).toContain('contacts.membersLoadFailed');
+    // 分组负责人接线抽成共享 controller，RightPanel 与 BotContactDetail 都用。
+    expect(botDetail).toContain('BotGroupLeaderController');
+    expect(section).not.toContain('BotGroupLoader');
+    expect(botMenu).not.toContain('contacts.delete');
   });
 
   it('顶级 tab 分组：一个类别一个 tab，团队服务器一个端点一个 tab', () => {
@@ -144,6 +209,7 @@ describe('通讯录改造（静态守卫）', () => {
     // 删除联系人收进右上角「更多」下拉菜单（bits-ui DropdownMenu：键盘可操作，Esc / 外点关闭）。
     expect(editView).toContain("import * as DropdownMenu from '$lib/components/ui/dropdown-menu'");
     expect(editView).toContain('contact-edit-more');
+    expect(editView).toContain('contact-edit-send-message');
     expect(editView).toContain('<DropdownMenu.Root>');
     expect(editView).toContain('<DropdownMenu.Trigger');
     expect(editView).toContain('<DropdownMenu.Content');

@@ -28,7 +28,6 @@
   import AvatarCropper from '$lib/avatars/AvatarCropper.svelte';
   import ConnectAccountPanel from '$lib/features/settings/ConnectAccountPanel.svelte';
   import { getConnectAccountApi } from '$lib/features/connect-account/platform-connect-account';
-  import { connectEntryVisible } from '$lib/features/connect-account/feature-flag';
   import { ENDPOINT_KIND } from '$lib/features/web-shell/endpoint';
   import { Button } from '$lib/components/ui/button';
   import { Badge } from '$lib/components/ui/badge';
@@ -139,8 +138,9 @@
         count: profileStore.items.filter((item) => item.category === category).length,
       });
     }
-    // KepCup Connect 登录只在桌面端点（preload 提供 platform.connectAccount）且开发环境可见。
-    if (connectEntryVisible() && ENDPOINT_KIND === 'desktop' && getConnectAccountApi() !== null) {
+    // KepCup Connect 登录：桌面端点（preload 提供 platform.connectAccount 时）始终可见，
+    // 不再限开发环境。
+    if (ENDPOINT_KIND === 'desktop' && getConnectAccountApi() !== null) {
       entries.push({ view: 'connect', label: t('settings.profileMenuConnect'), count: null });
     }
     return entries;

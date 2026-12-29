@@ -28,10 +28,10 @@ describe('connectEntryVisible', () => {
     expect(connectEntryVisible()).toBe(false);
   });
 
-  it('唯一入口在设置 → 个人资料；左栏无 Connect 入口项，仅有混排会话', () => {
+  it('设置 → 个人资料的 Connect 条目不再受开发环境开关限制；开发环境开关只控制左栏 Connect IM 入口', () => {
     expect(sidebarSource).not.toContain('connect-im-nav');
     expect(sidebarSource).toContain('connectEntryVisible');
     expect(sidebarSource).toContain('connectRow');
-    expect(profileSource).toContain('connectEntryVisible');
+    expect(profileSource).not.toContain('connectEntryVisible');
   });
 });

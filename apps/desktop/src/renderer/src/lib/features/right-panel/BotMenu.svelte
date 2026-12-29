@@ -104,6 +104,11 @@
     onSetGroupLeader,
     /** 读取左栏分组归属失败后的重试入口。 */
     onRetryGroupLeader,
+    /**
+     * 「安全与授权」行摘要的授权数：undefined = 当前会话镜像（右栏）；null = 无当前会话
+     * 上下文（通讯录详情）显示「—」；数字 = 显式计数。
+     */
+    accessCount,
     /** 当前页面：home = 配置首页（高频三项 + 详情入口）；details = 详情二级页面。 */
     view = 'home',
     /** 详情二级页面是否自绘顶部返回头（通讯录「数字员工详情」外置自己的返回头时传 false）。 */
@@ -143,6 +148,7 @@
     otherGroupLeaderName?: string | null;
     onSetGroupLeader?: (enabled: boolean) => void | Promise<void>;
     onRetryGroupLeader?: () => void;
+    accessCount?: number | null;
     view?: 'home' | 'details';
     hideDetailsHeader?: boolean;
     onOpenDetails?: () => void;
@@ -245,6 +251,16 @@
         ?.trim() ?? '';
     return line.length > 24 ? `${line.slice(0, 24)}…` : line;
   };
+
+  // 「安全与授权」摘要：右栏读当前会话镜像；通讯录详情无当前会话上下文时显「—」，
+  // 不把别的 Bot / 会话的授权数张冠李戴。
+  const accessSummary = $derived(
+    accessCount === undefined
+      ? t('rightPanel.accessCountSummary', { count: permissions.grants.length })
+      : accessCount === null
+        ? '—'
+        : t('rightPanel.accessCountSummary', { count: accessCount }),
+  );
 
   const personaSummary = $derived(
     firstLine(profile.persona.personality) ||
@@ -443,9 +459,7 @@
                   <MenuRow
                     icon={ShieldCheck}
                     title={t('rightPanel.menuAccessRow')}
-                    summary={t('rightPanel.accessCountSummary', {
-                      count: permissions.grants.length,
-                    })}
+                    summary={accessSummary}
                     testid="bot-menu-row-access"
                     onclick={onOpenAccess}
                   />
