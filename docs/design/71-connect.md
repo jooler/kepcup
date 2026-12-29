@@ -1380,3 +1380,28 @@ type PresignOptions struct {
 
 - 宿主 `packages/shared/src/connect/client.ts` 与 `packages/chat-store` / 桌面端 UI 未在本轮添加自我会话、通讯录备注标签、删除与拉黑调用封装，待桌面端按上述契约为接入；Web Console 未增加联系人运维页。
 
+
+### 11.20 通讯录改造：tab 分组、列表化、字母索引与真人联系人编辑（2026-12-29，宿主仓）
+
+**范围**：设置「通讯录」分区（features/contacts/ContactsSection.svelte，宽屏设置页与窄屏底部通讯录 tab 共用）改为列表 + 顶级 tab 分组 + 字母索引；接入 Connect 通讯录（真人联系人）的备注 / 标签 / 删除 / 拉黑与自我会话显示。不改 Connect 服务端契约，不改项目组设置页与右栏详情组件本体。
+
+**客户端接入（宿主仓）**
+
+- packages/shared/src/connect/client.ts：新增 listImContacts / updateImContactMeta / clearImContactMeta / deleteImContact / blockImContact / unblockImContact / getOrCreateSelfConversation（Bearer，路径按 §11.19）。
+- packages/chat-store：types.ts 增 ImContact / ImContactListResult / UpdateImContactMetaInput 与 ChatApi 可选方法；connect-api.ts（ConnectImClientLike / createChatApiFromConnectClient / withRetryOnUnauthorized）与 ipc.ts（platform:chat:listImContacts / updateImContactMeta / clearImContactMeta / deleteImContact / blockImContact / unblockImContact）补齐；preload / shim.d.ts / platform-chat.ts 同步（可选能力探测，旧 preload 缺方法时真人 tab 显示不可用提示）。
+
+**通讯录 UI（apps/desktop/src/renderer/src/lib/features/contacts/）**
+
+- 顶级 tab（contacts-tabs.ts 的 buildContactTabs）：员工（Bot）/ 真人联系人（Connect 通讯录）/ 项目组三个类别各一个 tab；每个团队服务器端点一个 tab（web 团队端点 team:local + 桌面融合切片 team:<serverHash>，保留原有好友栏 / 团队 Bot / 团队项目组内容）。
+- 列表化：卡片改列表行，移除所有「发消息」按钮（chatAction / MessagesSquare 删除）；点击条目进入编辑界面：
+  - Bot → chat.openDirect 选中该 Bot 直聊后 shell.openBotPanel('detail') 展开右栏详情（RightPanel 配置页签；窄屏为 BotDetailOverlay 全屏覆盖层）——复用现成组件，不复制实现；
+  - 项目组 → chat.select 后 shell.openProjectSettings('overview')（复用项目组设置页，已归档先恢复）；
+  - 真人联系人 → 通讯录内原地切换联系人编辑页（ContactEditView.svelte，带返回）。
+- 字母索引（contacts-index.ts）：手机通讯录规则——拉丁字母按首字母（NFKD 去变音符）、汉字按拼音首字母（GB2312 一级汉字拼音序区间，表外生僻字回退 Intl.Collator('zh-Hans-CN') 边界比较）、数字 / 符号 / emoji 归 #；分组按 A–Z 后 #，无该字母时不出现空分组。右侧 ContactsLetterNav.svelte：A–Z 固定展示（无该字母置灰不可点），有 # 分组时追加 #；点击与按住拖动（pointer capture）跳转到对应分组，滚动高亮当前可见分组（data-contact-letter 头标 + 最近滚动容器）。
+- 真人联系人（connect-contacts.svelte.ts）：platform.chat.listImContacts 拉取通讯录（第一项恒为自己 isSelf）；未登录 Connect → 「登录 KepCup Connect 后显示」、旧版本缺方法 → 「重启应用后再试」、失败 → 错误 + 重试；列表行显示备注名优先、原显示名、标签、灰色「已拉黑」徽标，自己条目带「我」徽标。
+- 真人联系人编辑页（ContactEditView.svelte）：备注名（≤64）+ 标签（逗号 / 顿号分隔，去重，≤20 个、单个 ≤20 字）经 PUT .../meta 保存并原地刷新；「拉黑联系人」/「解除拉黑」（blocked 状态）与「删除联系人」均有二次确认、在途禁用防重复点击、失败 toast、成功后列表原地更新（删除后回到列表）；自己条目只展示资料与提示——不渲染备注 / 标签 / 删除 / 拉黑，控制器 canAct 对自己恒为 false（双保险，不会误删 / 误拉黑自己）。
+- 自我会话显示：connect-im-format.ts 的 conversationTitle 对 type='self' 返回「我自己」（connectIm.selfConversation）；新建自我会话入口 / 搜索处入口仍待下一阶段。
+
+**测试**：contacts-index.test.ts（拼音首字母 / 拉丁 / 数字符号 emoji→#、分组排序与无空分组、字母导航禁用态）、contacts-tabs.test.ts（tab 生成与失效回落）、contact-edit.test.ts（标签解析与校验、显示名、草稿）、contacts-actions.test.ts（Bot / 项目组编辑导航次序）、connect-contacts.svelte.test.ts（加载 / 未登录 / 不可用 / 失败、保存 / 删除 / 拉黑 / 解除拉黑、自己不可操作、在途防重）、contacts-ui.test.ts（静态守卫：发消息按钮移除、tab / 字母导航 / 编辑页接线、自己分支无删除拉黑、双语文案齐备）；contacts-cards-compositing.test.ts 同步改列表行；connect-im-format.svelte.test.ts 增 self 标题；packages/chat-store/test/ipc.test.ts 增通讯录 IPC 六通道；packages/shared/test/unit/connect-contract.test.ts 增通讯录与自我会话客户端方法；e2e narrow-layout.spec.ts 通讯录用例改为点条目进 Bot 编辑界面（未在本轮跑 Electron e2e）。
+
+**未做**：新建自我会话入口（Connect 视图「新建单聊 / 自我备忘」按钮）、搜索 / 新建会话处的自我会话入口；团队端点 tab 暂未加字母索引（保留原有好友栏 / 团队名册结构）；移动端同步未改；Web Console 联系人运维页未做。

@@ -3,7 +3,6 @@
     Archive,
     Ban,
     Check,
-    MessagesSquare,
     Moon,
     Pencil,
     RotateCcw,
@@ -15,8 +14,10 @@
     type LucideIcon,
   } from '@lucide/svelte';
   import type { Component } from 'svelte';
+  import { tick } from 'svelte';
   import { errorText, t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
+  import type { ImContact } from '@kepcup/chat-store';
   import type {
     Bot,
     Conversation,
@@ -41,8 +42,19 @@
   import ProjectAvatarStack from '$lib/avatars/ProjectAvatarStack.svelte';
   import { Button } from '$lib/components/ui/button';
   import { deletePreviewHomeLabel } from './delete-preview-home';
+  import { contactDisplayName } from './contact-edit';
+  import {
+    contactLetterRail,
+    groupContactsByLetter,
+    presentContactLetters,
+  } from './contacts-index';
+  import { buildContactTabs, resolveActiveContactTab } from './contacts-tabs';
+  import { openBotContactEditor, openProjectContactEditor } from './contacts-actions';
+  import { connectContacts } from './connect-contacts.svelte';
+  import ContactsLetterNav from './ContactsLetterNav.svelte';
+  import ContactEditView from './ContactEditView.svelte';
 
-  /** 卡片按钮里的图标组件（只用到 class 与 aria-hidden）。 */
+  /** 行内动作按钮里的图标组件（只用到 class 与 aria-hidden）。 */
   type CardIcon = Component<{ class?: string; 'aria-hidden'?: 'true' | 'false' }>;
   import {
     Dialog,
@@ -53,12 +65,18 @@
   } from '$lib/components/ui/dialog';
 
   /**
-   * 设置弹框「通讯录」分组：Bot 名册 + 好友栏（团队上下文）+ 项目组名册。
-   * 好友栏是 D129v2 的微信式通讯录：好友卡 / 搜索用户名加好友 / 好友申请
-   * （同意 / 拒绝 / 撤回；拒绝后可就地拉黑）+ 已拉黑小节；顶部固定「我」
-   * （自我会话）。非团队上下文不渲染。项目组也在这里留条目：从对话列表
-   * 移除（归档）后内容全留，可随时恢复。
+   * 设置「通讯录」分区（宽屏设置页 / 窄屏底部通讯录 tab 共用）：
+   * - 顶级 tab 分组：员工（Bot）/ 真人联系人（Connect 通讯录）/ 项目组，以及每个
+   *   团队服务器端点一个 tab（web 团队端点 + 桌面融合切片）；
+   * - 列表化：卡片改成列表行，去掉「发消息」按钮；点击条目进入对应编辑界面——
+   *   Bot 复用右栏详情（RightPanel 配置页签），项目组复用项目组设置页，
+   *   真人联系人进入联系人编辑页（备注名 / 标签 / 删除 / 拉黑，数据走 Connect
+   *   通讯录 API）；
+   * - 列表右侧字母索引（A–Z + #，中文按拼音首字母；规则见 contacts-index.ts）。
+   * 团队端点 tab 保留原有好友栏（搜索加好友 / 申请 / 已拉黑）、团队员工与团队项目组。
    */
+
+  // --- 删除 Bot 预览 / 确认 ----------------------------------------------------
   let deleteTarget = $state<Bot | null>(null);
   let deletePreview = $state({
     conversations: 0,
@@ -70,6 +88,7 @@
   });
   let deleting = $state(false);
 
+  // --- 项目组 / Bot 名册 -------------------------------------------------------
   const projects = $derived(contacts.projects);
   const activeProjects = $derived(projects.filter((p) => !isArchivedConversation(p)));
   const archivedProjects = $derived(projects.filter((p) => isArchivedConversation(p)));
@@ -99,8 +118,8 @@
 
   /**
    * 桌面融合视图的团队名册切片（T7，62.04 §1 双源名册）：每个已融合服务器
-   * 一栏（与 web 端点的好友栏同一呈现，标题带服务器名）。
-   * 断开时切片 connected=false——栏显示「未连接」占位，不伪造数据。
+   * 「一个端点一个 tab」（与 web 端点的好友栏同一呈现，标题带服务器名）。
+   * 断开时切片 connected=false——显示「未连接」占位，不伪造数据。
    */
   const teamSlices = $derived(
     Object.values(contacts.teamSources).sort((a, b) => a.serverHash.localeCompare(b.serverHash)),
@@ -113,6 +132,157 @@
   function teamServerTitleOf(slice: TeamSourceSlice): string {
     return connections.serverOf(slice.serverHash)?.name || slice.serverName || slice.serverHash;
   }
+
+  // --- 顶级 tab 分组 -----------------------------------------------------------
+  const tabs = $derived(
+    buildContactTabs({
+      botsLabel: t('contacts.botsTitle'),
+      peopleLabel: t('contacts.peopleTitle'),
+      projectsLabel: t('contacts.projectsTitle'),
+      teamActiveLabel: teamActive ? teamContext.serverName || 'local' : null,
+      teamSlices: teamSlices.map((slice) => ({
+        serverHash: slice.serverHash,
+        label: teamServerTitleOf(slice),
+      })),
+      counts: {
+        bots: contacts.bots.length,
+        // 真人联系人计数含自己（服务端通讯录第一项是 isSelf）。
+        people: connectContacts.contacts.length,
+        projects: projects.length,
+      },
+    }),
+  );
+  let activeTabId = $state<string | null>(null);
+  const activeTab = $derived(resolveActiveContactTab(tabs, activeTabId));
+  /** 真人联系人编辑页当前打开的联系人 userId（null = 列表）。 */
+  let editingContactId = $state<string | null>(null);
+  const editingContact = $derived(
+    editingContactId === null ? null : connectContacts.contactOf(editingContactId),
+  );
+
+  function selectTab(id: string): void {
+    if (activeTabId === id) return;
+    activeTabId = id;
+    editingContactId = null;
+    // 进入真人联系人 tab：首次拉取；已就绪时静默重拉（列表不闪、失败保留旧列表）。
+    if (tabs.find((item) => item.id === id)?.kind === 'people') {
+      if (connectContacts.status === 'idle') void connectContacts.load();
+      else if (connectContacts.status === 'ready') void connectContacts.load({ silent: true });
+    }
+    // 切 tab 后回到列表顶部（滚动容器可能是设置页 / 窄屏页的内容区）。
+    void tick().then(() => {
+      const scroller = listRoot === undefined ? null : scrollParentOf(listRoot);
+      scroller?.scrollTo({ top: 0 });
+    });
+  }
+
+  // 进入「真人联系人」tab 时拉取通讯录（idle 才拉；重试 / 刷新由用户或动作触发）。
+  $effect(() => {
+    if (activeTab?.kind === 'people' && connectContacts.status === 'idle') {
+      void connectContacts.load();
+    }
+  });
+
+  // --- 联系人列表（员工 / 真人联系人 / 项目组）与字母索引 ----------------------
+
+  type ListEntry =
+    | { kind: 'bot'; key: string; name: string; bot: Bot; teamBot: TeamBotView | null }
+    | { kind: 'contact'; key: string; name: string; contact: ImContact }
+    | { kind: 'project'; key: string; name: string; project: Conversation };
+
+  /** 首字符（码点）占位头像字。 */
+  function initialOf(name: string): string {
+    const first = Array.from(name.trim())[0];
+    return first === undefined ? '?' : first.toUpperCase();
+  }
+
+  const listEntries = $derived.by<ListEntry[]>(() => {
+    const tab = activeTab;
+    if (tab === null) return [];
+    if (tab.kind === 'bots') {
+      return contacts.bots.map((bot) => ({
+        kind: 'bot' as const,
+        key: `bot:${bot.id}`,
+        name: bot.name || bot.id,
+        bot,
+        teamBot: teamActive ? memberBotOf(bot) : null,
+      }));
+    }
+    if (tab.kind === 'people') {
+      return connectContacts.contacts.map((contact) => ({
+        kind: 'contact' as const,
+        key: `contact:${contact.userId}`,
+        name: contactDisplayName(contact) || contact.userId,
+        contact,
+      }));
+    }
+    if (tab.kind === 'projects') {
+      return [...activeProjects, ...archivedProjects].map((project) => ({
+        kind: 'project' as const,
+        key: `project:${project.id}`,
+        name: project.title ?? t('project.untitled'),
+        project,
+      }));
+    }
+    return [];
+  });
+  const listGroups = $derived(groupContactsByLetter(listEntries, (entry) => entry.name));
+  const railEntries = $derived(contactLetterRail(presentContactLetters(listGroups)));
+  let activeLetter = $state<string | null>(null);
+  let listRoot = $state<HTMLUListElement | undefined>();
+
+  /** 找到最近的纵向滚动容器（设置页 / 窄屏页 / 独立分区），没有就退回 window。 */
+  function scrollParentOf(element: HTMLElement): HTMLElement | null {
+    let node = element.parentElement;
+    while (node !== null) {
+      const overflowY = getComputedStyle(node).overflowY;
+      if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') return node;
+      node = node.parentElement;
+    }
+    return null;
+  }
+
+  function jumpToLetter(letter: string): void {
+    if (listRoot === undefined) return;
+    const header = listRoot.querySelector<HTMLElement>(`[data-contact-letter="${letter}"]`);
+    if (header === null) return;
+    activeLetter = letter;
+    const scroller = scrollParentOf(listRoot);
+    if (scroller === null) {
+      header.scrollIntoView({ block: 'start' });
+      return;
+    }
+    const delta = header.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 4;
+    scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + delta) });
+  }
+
+  // 滚动时高亮当前可见分组：最后一个已经滚到可视区顶部（含一点余量）的分组。
+  $effect(() => {
+    const root = listRoot;
+    if (root === undefined) return;
+    const scroller = scrollParentOf(root);
+    const update = (): void => {
+      const headers = root.querySelectorAll<HTMLElement>('[data-contact-letter]');
+      if (headers.length === 0) {
+        activeLetter = null;
+        return;
+      }
+      const top = scroller === null ? 0 : scroller.getBoundingClientRect().top;
+      let current: string | null = null;
+      for (const header of headers) {
+        const relative = header.getBoundingClientRect().top - top;
+        if (relative <= 28) current = header.dataset.contactLetter ?? null;
+      }
+      activeLetter = current ?? headers[0]?.dataset.contactLetter ?? null;
+    };
+    update();
+    if (scroller === null) {
+      window.addEventListener('scroll', update, { passive: true });
+      return () => window.removeEventListener('scroll', update);
+    }
+    scroller.addEventListener('scroll', update, { passive: true });
+    return () => scroller.removeEventListener('scroll', update);
+  });
 
   // --- 好友搜索与申请（web 本地与融合来源互斥出现，共用一份搜索状态） ---------
 
@@ -223,7 +393,7 @@
     }
   }
 
-  /** 点好友卡 → 打开与该成员的 dm（web 本地与团队来源统一入口）。 */
+  /** 点好友条目 → 打开与该成员的 dm（web 本地与团队来源统一入口）。 */
   async function openFriendDm(source: SourceId, memberId: string): Promise<void> {
     shell.closeSettings();
     if (source === 'local') {
@@ -235,7 +405,7 @@
     if (ref !== null) await chat.select(ref);
   }
 
-  /** 最近在线的单行文本（离线成员卡副行；从未在线不渲染）。 */
+  /** 最近在线的单行文本（离线成员行副行；从未在线不渲染）。 */
   function lastSeenLabel(member: { lastSeenAt?: number }): string | null {
     if (member.lastSeenAt === undefined) return null;
     return t('team.lastSeen', { time: new Date(member.lastSeenAt).toLocaleString() });
@@ -248,9 +418,30 @@
     if (conversationId !== null) await chat.select(conversationId);
   }
 
-  async function openChat(bot: Bot): Promise<void> {
-    shell.closeSettings();
-    await chat.openDirect(bot.id);
+  /** 通讯录条目编辑导航的依赖注入（Bot 复用右栏详情 / 项目组复用设置页）。 */
+  const contactNavDeps = {
+    closeSettings: () => shell.closeSettings(),
+    openBotDirect: async (botId: string) => {
+      await chat.openDirect(botId);
+    },
+    currentConversationId: () => chat.currentId,
+    openBotPanel: (tab: string, anchor: string | undefined, targetConversationId: string | null) =>
+      shell.openBotPanel(tab, anchor, targetConversationId),
+    selectConversation: async (conversationId: string) => {
+      await chat.select(conversationId);
+    },
+    restoreConversation: async (conversationId: string) => {
+      await chat.restoreConversation(conversationId);
+    },
+    openProjectSettings: () => shell.openProjectSettings('overview'),
+  };
+
+  /**
+   * 点击 Bot 条目 → Bot 的编辑界面：选中该 Bot 的直聊后展开右栏详情（RightPanel
+   * 配置页签），不另造一套 Bot 编辑 UI。窄屏由 shell.openBotPanel 打开全屏详情覆盖层。
+   */
+  async function openBotEditor(bot: Bot): Promise<void> {
+    await openBotContactEditor(contactNavDeps, bot.id);
   }
 
   /** 恢复 Bot 的直聊（它被从对话列表移除过）：只回列表，不打开。 */
@@ -261,15 +452,16 @@
     toast.success(t('contacts.restored'));
   }
 
-  /** 打开项目组（已归档的先恢复）。 */
-  async function openProject(project: Conversation): Promise<void> {
-    shell.closeSettings();
-    if (isArchivedConversation(project)) await chat.restoreConversation(project.id);
-    await chat.select(project.id);
+  /** 点击项目组条目 → 项目组的编辑界面（复用项目组设置页；已归档的先恢复）。 */
+  async function openProjectEditor(project: Conversation): Promise<void> {
+    await openProjectContactEditor(contactNavDeps, {
+      id: project.id,
+      archived: isArchivedConversation(project),
+    });
   }
 
   // --- 桌面融合来源的 Bot / 项目组 / 我（62.01 S04、62.04 §1） -------------------
-  // 通讯录的团队栏不只有好友：可见服务端 Bot 与团队项目组也要与成员并列。
+  // 通讯录的团队 tab 不只有好友：可见服务端 Bot 与团队项目组也要与成员并列。
   // 团队会话必须经该来源连接打开（conversations.openDirect / chat.select ref）。
 
   async function openTeamBotCard(source: SourceId, bot: Bot): Promise<void> {
@@ -335,24 +527,44 @@
   }
 </script>
 
-<div class="space-y-6" data-testid="contacts-page-content">
-  <!--
-    卡片动作按钮：主按钮（对话）带文字并占满本行剩余宽度；删除 / 归档 / 恢复
-    只留图标（描边方按钮），文字靠悬停提示（title）与 aria-label 给出。
-  -->
-  {#snippet chatAction(icon: LucideIcon, label: string, onclick: () => void, testid: string)}
-    {@const Icon = icon as unknown as CardIcon}
-    <Button class="min-w-0 flex-1 gap-1.5" {onclick} title={label} data-testid={testid}>
-      <Icon class="size-4 shrink-0" aria-hidden="true" />
-      <span class="truncate">{label}</span>
-    </Button>
-  {/snippet}
+<div class="space-y-4" data-testid="contacts-page-content">
+  <!-- 顶级 tab 分组：一个联系人类别一个 tab，团队服务器一个端点一个 tab。 -->
+  <div
+    class="flex gap-1 overflow-x-auto border-b pb-1"
+    role="tablist"
+    aria-label={t('contacts.title')}
+    data-testid="contacts-tabs"
+  >
+    {#each tabs as tab (tab.id)}
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab?.id === tab.id}
+        class="shrink-0 cursor-pointer rounded-md px-2.5 py-1.5 text-sm whitespace-nowrap transition-colors {activeTab?.id ===
+        tab.id
+          ? 'bg-accent font-medium text-foreground'
+          : 'text-muted-foreground hover:bg-accent/60'}"
+        onclick={() => selectTab(tab.id)}
+        data-testid={`contacts-tab-${tab.id}`}
+      >
+        {tab.label}{#if tab.count !== undefined}<span
+            class="ml-1 text-xs font-normal text-muted-foreground"
+            data-testid={`contacts-tab-count-${tab.id}`}>{tab.count}</span
+          >{/if}
+      </button>
+    {/each}
+  </div>
 
+  <!--
+    行内动作按钮（行右侧图标钮，文字靠悬停提示 title 与 aria-label 给出）。
+    「发消息」按钮已移除：点击条目进入编辑界面。
+  -->
   {#snippet iconAction(icon: LucideIcon, label: string, onclick: () => void, testid: string)}
     {@const Icon = icon as unknown as CardIcon}
     <Button
       variant="outline"
       size="icon"
+      class="size-7 shrink-0"
       {onclick}
       aria-label={label}
       title={label}
@@ -362,7 +574,7 @@
     </Button>
   {/snippet}
 
-  <!-- 成员三态副行（好友卡与搜索结果共用；与旧成员卡同一呈现）。 -->
+  <!-- 成员三态副行（好友行与搜索结果共用；与旧成员卡同一呈现）。 -->
   {#snippet memberPresence(member: TeamMember)}
     {#if member.state === 'offline' && lastSeenLabel(member) !== null}
       <p class="truncate text-xs text-muted-foreground">{lastSeenLabel(member)}</p>
@@ -375,22 +587,23 @@
           {member.state === 'online' ? t('team.memberOnline') : t('team.memberAway')}
         </span>
         {#if member.state === 'away' && member.avatarBotName !== undefined}
-          <span class="truncate">{t('team.awayAvatarHandling', { bot: member.avatarBotName })}</span>
+          <span class="truncate">{t('team.awayAvatarHandling', { bot: member.avatarBotName })}</span
+          >
         {/if}
       </p>
     {/if}
   {/snippet}
 
-  <!-- 好友栏主体（web 本地与融合切片共用）：「我」自聊入口（仅本地）、搜索
-       加好友、待处理申请、好友卡。数据来自 friends store 的同名切片。 -->
+  <!-- 好友栏主体（web 团队端点与融合切片共用）：搜索加好友、待处理申请、
+       好友行（点击打开 dm，右侧删除好友）、已拉黑小节。 -->
   {#snippet friendsLane(source: SourceId)}
     {@const slice = friendsStore.sliceOf(source)}
     {#if selfMember !== null && source === 'local'}
-      <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <ul class="space-y-1">
         <li>
           <button
             type="button"
-            class="flex w-full items-center gap-3 rounded-xl border p-4 text-left transition-colors hover:bg-accent/40"
+            class="flex w-full items-center gap-3 rounded-lg border px-3 py-2 text-left transition-colors hover:bg-accent/40"
             onclick={() => void openSelfConversation()}
             data-testid="contacts-self-row"
           >
@@ -583,7 +796,7 @@
         </div>
       {/if}
     {/if}
-    <!-- 好友卡（点开 dm；右上角悬浮删除好友）。 -->
+    <!-- 好友行（点击打开 dm；右侧删除好友）。 -->
     {#if slice === null || slice.connected === false}
       <div
         class="flex h-16 items-center justify-center text-sm text-muted-foreground"
@@ -599,12 +812,15 @@
         {t('friends.empty')}
       </div>
     {:else}
-      <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <ul class="space-y-1">
         {#each slice.friends as member (member.id)}
-          <li class="contacts-card group relative" data-testid={`friend-card-${member.id}`}>
+          <li
+            class="contacts-card flex items-center gap-1 rounded-lg border px-3 py-2 transition-colors hover:bg-accent/40"
+            data-testid={`friend-card-${member.id}`}
+          >
             <button
               type="button"
-              class="flex w-full items-center gap-3 rounded-xl border p-4 text-left transition-colors hover:bg-accent/40"
+              class="flex min-w-0 flex-1 items-center gap-3 text-left"
               onclick={() => void openFriendDm(source, member.id)}
               data-testid={`friend-card-open-${member.id}`}
             >
@@ -623,7 +839,7 @@
             </button>
             <button
               type="button"
-              class="absolute right-2 top-2 flex size-7 items-center justify-center rounded-md text-muted-foreground opacity-50 transition-opacity hover:bg-accent hover:text-foreground hover:opacity-100"
+              class="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-50 transition-opacity hover:bg-accent hover:text-foreground hover:opacity-100"
               onclick={() => (removeFriendTarget = { source, member })}
               aria-label={t('friends.remove')}
               title={t('friends.remove')}
@@ -670,335 +886,393 @@
     {/if}
   {/snippet}
 
-  <!-- Bot 名册 -->
-  <section class="space-y-3" data-testid="contacts-bots-section">
-    <h3 class="text-sm font-medium" data-testid="contacts-bots-title">{t('contacts.botsTitle')}</h3>
-    {#if contacts.bots.length === 0}
+  <!-- 列表行（员工 / 真人联系人 / 项目组统一走这里；行本身是 li，保留移动端
+       WebView 合成层类名）。 -->
+  {#snippet listRow(entry: ListEntry)}
+    {#if entry.kind === 'bot'}
+      {@const bot = entry.bot}
+      <li
+        class="contacts-card flex items-center gap-1 rounded-lg border px-3 py-2 transition-colors hover:bg-accent/40"
+        data-testid={`bot-card-${bot.id}`}
+      >
+        <button
+          type="button"
+          class="flex min-w-0 flex-1 items-center gap-3 text-left"
+          onclick={() => void openBotEditor(bot)}
+          data-testid={`bot-edit-${bot.id}`}
+        >
+          <BotAvatar
+            botId={bot.id}
+            name={bot.name}
+            avatar={bot.avatar}
+            accentColor={bot.accentColor ?? null}
+            mask={bot.avatarMask}
+            padding={bot.avatarPadding}
+            class="size-10"
+          />
+          <span class="min-w-0 flex-1">
+            <span class="block truncate text-sm font-medium" data-testid="bot-card-name"
+              >{bot.name}</span
+            >
+            <span class="block truncate text-xs text-muted-foreground">{bot.bio}</span>
+            {#if contacts.isChatArchived(bot.id)}
+              <span
+                class="block text-xs text-muted-foreground"
+                data-testid={`bot-archived-${bot.id}`}>{t('contacts.archivedBadge')}</span
+              >
+            {/if}
+          </span>
+        </button>
+        {#if contacts.isChatArchived(bot.id)}
+          {@render iconAction(
+            RotateCcw,
+            t('contacts.restore'),
+            () => void restoreBotChat(bot),
+            `bot-restore-${bot.id}`,
+          )}
+        {/if}
+        {#if entry.teamBot !== null}
+          <!-- 成员面 Bot（B4 子域 B）：canEdit 才出编辑入口；本机删除流
+               （deletionPreview + bots.delete）对成员会被服务端拒绝，
+               转交 / 删除收进 TeamBotEditDialog。 -->
+          {#if entry.teamBot.canEdit}
+            {@render iconAction(
+              Pencil,
+              t('teamBot.editAction'),
+              () => (teamBotEditTarget = bot.id),
+              `bot-team-edit-${bot.id}`,
+            )}
+          {/if}
+        {:else if !teamActive && bot.systemRole !== 'butler'}
+          <!-- 团队端点（web）名单外 / 未决的 Bot 也不给本机删除入口：
+               core bots.delete 对成员恒拒（B2），出了必失败；本机名册
+               （teamActive false）行为零变化。管家（D70）不可删除：不给入口。 -->
+          {@render iconAction(
+            Trash2,
+            t('contacts.delete'),
+            () => void askDelete(bot),
+            `bot-delete-${bot.id}`,
+          )}
+        {/if}
+      </li>
+    {:else if entry.kind === 'contact'}
+      {@const contact = entry.contact}
+      <li
+        class="contacts-card flex items-center gap-1 rounded-lg border px-3 py-2 transition-colors hover:bg-accent/40"
+        data-testid={`contact-card-${contact.userId}`}
+        data-is-self={contact.isSelf ? 'true' : 'false'}
+      >
+        <button
+          type="button"
+          class="flex min-w-0 flex-1 items-center gap-3 text-left"
+          onclick={() => (editingContactId = contact.userId)}
+          data-testid={`contact-open-${contact.userId}`}
+        >
+          <span
+            class="flex size-10 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-muted-foreground"
+            aria-hidden="true">{initialOf(contact.displayName)}</span
+          >
+          <span class="min-w-0 flex-1">
+            <span class="flex min-w-0 items-center gap-1.5">
+              <span class="truncate text-sm font-medium" data-testid="contact-card-name"
+                >{entry.name}</span
+              >
+              {#if contact.isSelf}
+                <span
+                  class="shrink-0 rounded-full bg-primary/10 px-1.5 text-[10px] text-primary"
+                  data-testid="contact-self-badge">{t('contacts.selfBadge')}</span
+                >
+              {/if}
+              {#if contact.blocked}
+                <span
+                  class="shrink-0 rounded-full bg-muted px-1.5 text-[10px] text-muted-foreground"
+                  data-testid="contact-blocked-badge">{t('contacts.blockedBadge')}</span
+                >
+              {/if}
+            </span>
+            {#if contact.remark.trim().length > 0 && contact.displayName.trim().length > 0}
+              <span class="block truncate text-xs text-muted-foreground">{contact.displayName}</span
+              >
+            {/if}
+            {#if contact.tags.length > 0}
+              <span class="mt-0.5 flex flex-wrap gap-1">
+                {#each contact.tags as tag (tag)}
+                  <span class="rounded bg-muted px-1 text-[10px] text-muted-foreground">{tag}</span>
+                {/each}
+              </span>
+            {/if}
+          </span>
+        </button>
+      </li>
+    {:else}
+      {@const project = entry.project}
+      {@const archived = isArchivedConversation(project)}
+      <li
+        class="contacts-card flex items-center gap-1 rounded-lg border px-3 py-2 transition-colors hover:bg-accent/40 {archived
+          ? 'border-dashed opacity-80'
+          : ''}"
+        data-testid={`project-card-${project.id}`}
+      >
+        <button
+          type="button"
+          class="flex min-w-0 flex-1 items-center gap-3 text-left"
+          onclick={() => void openProjectEditor(project)}
+          data-testid={`project-edit-${project.id}`}
+        >
+          <ProjectAvatarStack
+            members={project.memberPreviews ?? []}
+            leadBotId={project.leadBotId ?? null}
+            class="size-10"
+          />
+          <span class="min-w-0 flex-1">
+            <span class="block truncate text-sm font-medium" data-testid="project-card-name"
+              >{project.title ?? t('project.untitled')}</span
+            >
+            {#if archived}
+              <span class="block text-xs text-muted-foreground" data-testid="project-archived"
+                >{t('contacts.archivedBadge')}</span
+              >
+            {:else if project.goal}
+              <span class="block truncate text-xs text-muted-foreground">{project.goal}</span>
+            {/if}
+          </span>
+        </button>
+        {#if archived}
+          {@render iconAction(
+            RotateCcw,
+            t('contacts.restore'),
+            () => void restoreProject(project),
+            `project-restore-${project.id}`,
+          )}
+        {:else}
+          {@render iconAction(
+            Archive,
+            t('contacts.removeFromList'),
+            () => void removeProject(project),
+            `project-remove-${project.id}`,
+          )}
+        {/if}
+      </li>
+    {/if}
+  {/snippet}
+
+  {#if activeTab?.kind === 'people' && editingContact !== null && editingContact !== undefined}
+    <ContactEditView
+      contact={editingContact}
+      onBack={() => (editingContactId = null)}
+      onDeleted={() => (editingContactId = null)}
+    />
+  {:else if activeTab?.kind === 'people' && connectContacts.status !== 'ready'}
+    {#if connectContacts.status === 'loading' || connectContacts.status === 'idle'}
       <div
         class="flex h-24 items-center justify-center text-sm text-muted-foreground"
-        data-testid="contacts-empty"
+        data-testid="contacts-people-loading"
       >
-        {t('contacts.empty')}
+        {t('contacts.peopleLoading')}
+      </div>
+    {:else if connectContacts.status === 'unauthenticated'}
+      <div
+        class="flex h-24 items-center justify-center px-4 text-center text-sm text-muted-foreground"
+        data-testid="contacts-people-unauthenticated"
+      >
+        {t('contacts.peopleUnauthenticated')}
+      </div>
+    {:else if connectContacts.status === 'unavailable'}
+      <div
+        class="flex h-24 items-center justify-center px-4 text-center text-sm text-muted-foreground"
+        data-testid="contacts-people-unavailable"
+      >
+        {t('contacts.peopleUnavailable')}
       </div>
     {:else}
-      <!-- 显式 grid-cols-1（minmax(0,1fr)，轨道可收缩）：裸 grid 的 auto 轨道按
-           内容 min-content 取宽，简介 truncate 的不换行文本会把轨道撑到超出
-           窄屏视口、出现横向滚动条（33-narrow-layout）。 -->
-      <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {#each contacts.bots as bot (bot.id)}
-          {@const teamBot = memberBotOf(bot)}
-          <li
-            class="contacts-card flex flex-col gap-3 rounded-xl border p-4 transition-colors hover:bg-accent/40"
-            data-testid={`bot-card-${bot.id}`}
-          >
-            <div class="flex items-center gap-3">
-              <BotAvatar
-                botId={bot.id}
-                name={bot.name}
-                avatar={bot.avatar}
-                accentColor={bot.accentColor ?? null}
-                mask={bot.avatarMask}
-                padding={bot.avatarPadding}
-                class="size-10"
-              />
-              <div class="min-w-0">
-                <p class="truncate text-sm font-medium" data-testid="bot-card-name">{bot.name}</p>
-                <p class="truncate text-xs text-muted-foreground">{bot.bio}</p>
-                {#if contacts.isChatArchived(bot.id)}
-                  <p class="text-xs text-muted-foreground" data-testid={`bot-archived-${bot.id}`}>
-                    {t('contacts.archivedBadge')}
-                  </p>
-                {/if}
-              </div>
-            </div>
-            <div class="flex items-center gap-1">
-              {@render chatAction(
-                MessagesSquare,
-                t('contacts.openChat'),
-                () => void openChat(bot),
-                `bot-open-${bot.id}`,
-              )}
-              {#if contacts.isChatArchived(bot.id)}
-                {@render iconAction(
-                  RotateCcw,
-                  t('contacts.restore'),
-                  () => void restoreBotChat(bot),
-                  `bot-restore-${bot.id}`,
-                )}
-              {/if}
-              {#if teamBot !== null}
-                <!-- 成员面 Bot（B4 子域 B）：canEdit 才出编辑入口；本机删除流
-                     （deletionPreview + bots.delete）对成员会被服务端拒绝，
-                     转交 / 删除收进 TeamBotEditDialog。 -->
-                {#if teamBot.canEdit}
-                  {@render iconAction(
-                    Pencil,
-                    t('teamBot.editAction'),
-                    () => (teamBotEditTarget = bot.id),
-                    `bot-team-edit-${bot.id}`,
-                  )}
-                {/if}
-              {:else if !teamActive && bot.systemRole !== 'butler'}
-                <!-- 团队端点（web）名单外 / 未决的 Bot 也不给本机删除入口：
-                     core bots.delete 对成员恒拒（B2），出了必失败；本机名册
-                     （teamActive false）行为零变化。 -->
-                <!-- 管家（D70）不可删除：不给删除入口。 -->
-                {@render iconAction(
-                  Trash2,
-                  t('contacts.delete'),
-                  () => void askDelete(bot),
-                  `bot-delete-${bot.id}`,
-                )}
-              {/if}
-            </div>
-          </li>
-        {/each}
-      </ul>
+      <div
+        class="flex h-24 flex-col items-center justify-center gap-2 px-4 text-center text-sm text-muted-foreground"
+        data-testid="contacts-people-error"
+      >
+        <p>{connectContacts.error ?? t('contacts.peopleLoadFailed')}</p>
+        <Button
+          variant="outline"
+          size="sm"
+          onclick={() => void connectContacts.load()}
+          data-testid="contacts-people-retry">{t('contacts.peopleRetry')}</Button
+        >
+      </div>
     {/if}
-  </section>
+  {:else if activeTab?.kind === 'team'}
+    <!-- 团队服务器端点 tab：每个端点一个 tab（web 团队端点 / 桌面融合切片）。 -->
+    {#if activeTab.serverHash === 'local'}
+      <section class="space-y-3" data-testid="contacts-friends-section">
+        {@render friendsLane('local')}
+      </section>
+    {:else}
+      {@const slice = teamSlices.find((item) => item.serverHash === activeTab.serverHash)}
+      {#if slice !== undefined}
+        {@const source = `team:${slice.serverHash}` as SourceId}
+        {@const teamBots = slice.connected ? slice.bots : []}
+        {@const teamProjects = slice.connected
+          ? slice.conversations.filter((conversation) => conversation.type === 'project')
+          : []}
+        <section
+          class="space-y-3"
+          data-testid={`contacts-team-${slice.serverHash}`}
+          data-connected={slice.connected ? 'true' : 'false'}
+        >
+          <!-- 「我」：团队成员栏顶部固定，点开自我会话（S07）。 -->
+          {#if slice.connected && slice.self !== null}
+            <ul class="space-y-1">
+              <li>
+                <button
+                  type="button"
+                  class="flex w-full items-center gap-3 rounded-lg border px-3 py-2 text-left transition-colors hover:bg-accent/40"
+                  onclick={() => void openTeamSelf(source)}
+                  data-testid={`contacts-team-self-${slice.serverHash}`}
+                >
+                  <MemberAvatar
+                    name={slice.self.displayName}
+                    avatar={slice.self.avatar ?? null}
+                    state={slice.self.state}
+                    class="size-10"
+                  />
+                  <div class="min-w-0">
+                    <p class="truncate text-sm font-medium">{slice.self.displayName}</p>
+                    <p class="truncate text-xs text-muted-foreground">{t('contacts.selfEntry')}</p>
+                  </div>
+                </button>
+              </li>
+            </ul>
+          {/if}
 
-  <!-- 好友栏（D129v2，62.04）：只有团队上下文渲染本栏；非团队端点行为与现状
-       一致（通讯录只有 Bot 与项目组两栏）。好友卡 / 搜索加好友 / 好友申请。 -->
-  {#if teamActive}
-    <section class="space-y-3" data-testid="contacts-friends-section">
-      <h3 class="text-sm font-medium" data-testid="contacts-friends-title">
-        {t('contacts.friendsTitle', { server: teamContext.serverName })}
-      </h3>
-      {@render friendsLane('local')}
-    </section>
-  {/if}
+          {@render friendsLane(source)}
 
-  <!-- 桌面融合视图的团队名册（T7，62.04 §1 双源名册）：每个已融合服务器一
-       栏，与 web 成员栏同构；断开时「未连接」占位、不伪造数据。 -->
-  {#each teamSlices as slice (slice.serverHash)}
-    {@const source = `team:${slice.serverHash}` as SourceId}
-    {@const teamBots = slice.connected ? slice.bots : []}
-    {@const teamProjects = slice.connected
-      ? slice.conversations.filter((conversation) => conversation.type === 'project')
-      : []}
-    <section
-      class="space-y-3"
-      data-testid={`contacts-team-${slice.serverHash}`}
-      data-connected={slice.connected ? 'true' : 'false'}
+          <!-- 可见服务端 Bot（62.01 S04）：与好友并列，带「团队」徽标。 -->
+          {#if teamBots.length > 0}
+            <h4
+              class="pt-1 text-xs font-medium text-muted-foreground"
+              data-testid={`contacts-team-bots-title-${slice.serverHash}`}
+            >
+              {t('contacts.botsTitleTeam', { server: teamServerTitleOf(slice) })}
+            </h4>
+            <ul class="space-y-1">
+              {#each teamBots as bot (bot.id)}
+                <li
+                  class="contacts-card flex items-center gap-1 rounded-lg border px-3 py-2 transition-colors hover:bg-accent/40"
+                  data-testid={`team-bot-card-${slice.serverHash}-${bot.id}`}
+                >
+                  <button
+                    type="button"
+                    class="flex min-w-0 flex-1 items-center gap-3 text-left"
+                    onclick={() => void openTeamBotCard(source, bot)}
+                    data-testid={`team-bot-open-${slice.serverHash}-${bot.id}`}
+                  >
+                    <BotAvatar
+                      botId={bot.id}
+                      name={bot.name}
+                      avatar={bot.avatar}
+                      accentColor={bot.accentColor ?? null}
+                      mask={bot.avatarMask}
+                      padding={bot.avatarPadding}
+                      class="size-10"
+                    />
+                    <span class="min-w-0 flex-1">
+                      <span class="flex min-w-0 items-center gap-1 text-sm font-medium">
+                        <span class="truncate" data-testid="team-bot-card-name">{bot.name}</span>
+                        <span
+                          class="shrink-0 rounded-full bg-primary/10 px-1.5 text-[10px] text-primary"
+                          data-testid="team-badge">{t('team.teamBadge')}</span
+                        >
+                      </span>
+                      <span class="block truncate text-xs text-muted-foreground">{bot.bio}</span>
+                    </span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+
+          <!-- 团队项目组：与好友 / Bot 并列，带「团队」徽标。 -->
+          {#if teamProjects.length > 0}
+            <h4
+              class="pt-1 text-xs font-medium text-muted-foreground"
+              data-testid={`contacts-team-projects-title-${slice.serverHash}`}
+            >
+              {t('contacts.projectsTitleTeam', { server: teamServerTitleOf(slice) })}
+            </h4>
+            <ul class="space-y-1">
+              {#each teamProjects as project (project.id)}
+                <li
+                  class="contacts-card flex items-center gap-1 rounded-lg border px-3 py-2 transition-colors hover:bg-accent/40"
+                  data-testid={`team-project-card-${slice.serverHash}-${project.id}`}
+                >
+                  <button
+                    type="button"
+                    class="flex min-w-0 flex-1 items-center gap-3 text-left"
+                    onclick={() => void openTeamProjectCard(source, project)}
+                    data-testid={`team-project-open-${slice.serverHash}-${project.id}`}
+                  >
+                    <ProjectAvatarStack
+                      members={project.memberPreviews ?? []}
+                      leadBotId={project.leadBotId ?? null}
+                      class="size-10"
+                    />
+                    <span class="min-w-0 flex-1">
+                      <span class="flex min-w-0 items-center gap-1 text-sm font-medium">
+                        <span class="truncate">{project.title ?? t('project.untitled')}</span>
+                        <span
+                          class="shrink-0 rounded-full bg-primary/10 px-1.5 text-[10px] text-primary"
+                          data-testid="team-badge">{t('team.teamBadge')}</span
+                        >
+                      </span>
+                      {#if project.goal}
+                        <span class="block truncate text-xs text-muted-foreground"
+                          >{project.goal}</span
+                        >
+                      {/if}
+                    </span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </section>
+      {/if}
+    {/if}
+  {:else if listEntries.length === 0}
+    <div
+      class="flex h-24 items-center justify-center text-sm text-muted-foreground"
+      data-testid={activeTab?.kind === 'projects'
+        ? 'contacts-projects-empty'
+        : activeTab?.kind === 'people'
+          ? 'contacts-people-empty'
+          : 'contacts-empty'}
     >
-      <h3 class="text-sm font-medium">
-        {t('contacts.friendsTitle', { server: teamServerTitleOf(slice) })}
-      </h3>
-
-      <!-- 「我」：团队成员栏顶部固定，点开自我会话（S07）。 -->
-      {#if slice.connected && slice.self !== null}
-        <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          <li>
-            <button
-              type="button"
-              class="flex w-full items-center gap-3 rounded-xl border p-4 text-left transition-colors hover:bg-accent/40"
-              onclick={() => void openTeamSelf(source)}
-              data-testid={`contacts-team-self-${slice.serverHash}`}
-            >
-              <MemberAvatar
-                name={slice.self.displayName}
-                avatar={slice.self.avatar ?? null}
-                state={slice.self.state}
-                class="size-10"
-              />
-              <div class="min-w-0">
-                <p class="truncate text-sm font-medium">{slice.self.displayName}</p>
-                <p class="truncate text-xs text-muted-foreground">{t('contacts.selfEntry')}</p>
-              </div>
-            </button>
-          </li>
-        </ul>
-      {/if}
-
-      {@render friendsLane(source)}
-
-      <!-- 可见服务端 Bot（62.01 S04）：与好友卡并列，带「团队」徽标。 -->
-      {#if teamBots.length > 0}
-        <h4
-          class="pt-1 text-xs font-medium text-muted-foreground"
-          data-testid={`contacts-team-bots-title-${slice.serverHash}`}
-        >
-          {t('contacts.botsTitleTeam', { server: teamServerTitleOf(slice) })}
-        </h4>
-        <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {#each teamBots as bot (bot.id)}
-            <li
-              class="contacts-card flex flex-col gap-3 rounded-xl border p-4 transition-colors hover:bg-accent/40"
-              data-testid={`team-bot-card-${slice.serverHash}-${bot.id}`}
-            >
-              <div class="flex items-center gap-3">
-                <BotAvatar
-                  botId={bot.id}
-                  name={bot.name}
-                  avatar={bot.avatar}
-                  accentColor={bot.accentColor ?? null}
-                  mask={bot.avatarMask}
-                  padding={bot.avatarPadding}
-                  class="size-10"
-                />
-                <div class="min-w-0">
-                  <p class="flex min-w-0 items-center gap-1 text-sm font-medium">
-                    <span class="truncate" data-testid="team-bot-card-name">{bot.name}</span>
-                    <span
-                      class="shrink-0 rounded-full bg-primary/10 px-1.5 text-[10px] text-primary"
-                      data-testid="team-badge"
-                      >{t('team.teamBadge')}</span
-                    >
-                  </p>
-                  <p class="truncate text-xs text-muted-foreground">{bot.bio}</p>
-                </div>
-              </div>
-              <div class="flex items-center gap-1">
-                {@render chatAction(
-                  MessagesSquare,
-                  t('contacts.openChat'),
-                  () => void openTeamBotCard(source, bot),
-                  `team-bot-open-${slice.serverHash}-${bot.id}`,
-                )}
-              </div>
-            </li>
+      {activeTab?.kind === 'projects'
+        ? t('contacts.projectsEmpty')
+        : activeTab?.kind === 'people'
+          ? t('contacts.peopleEmpty')
+          : t('contacts.empty')}
+    </div>
+  {:else}
+    <!-- 列表 + 右侧字母索引：按首字母分组（A–Z 后 #，无空分组），滚动高亮当前分组。 -->
+    <div class="flex items-start gap-1" data-testid="contacts-list-frame">
+      <ul class="min-w-0 flex-1 space-y-0.5" bind:this={listRoot} data-testid="contacts-list">
+        {#each listGroups as group (group.letter)}
+          {#each group.items as entry, index (entry.key)}
+            {#if index === 0}
+              <li
+                class="list-none px-1 pt-1 text-[11px] font-semibold text-muted-foreground"
+                data-contact-letter={group.letter}
+                data-testid={`contacts-letter-header-${group.letter}`}
+              >
+                {group.letter}
+              </li>
+            {/if}
+            {@render listRow(entry)}
           {/each}
-        </ul>
-      {/if}
-
-      <!-- 团队项目组：与好友 / Bot 并列，带「团队」徽标。 -->
-      {#if teamProjects.length > 0}
-        <h4
-          class="pt-1 text-xs font-medium text-muted-foreground"
-          data-testid={`contacts-team-projects-title-${slice.serverHash}`}
-        >
-          {t('contacts.projectsTitleTeam', { server: teamServerTitleOf(slice) })}
-        </h4>
-        <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {#each teamProjects as project (project.id)}
-            <li
-              class="contacts-card flex flex-col gap-3 rounded-xl border p-4 transition-colors hover:bg-accent/40"
-              data-testid={`team-project-card-${slice.serverHash}-${project.id}`}
-            >
-              <div class="flex items-center gap-3">
-                <ProjectAvatarStack
-                  members={project.memberPreviews ?? []}
-                  leadBotId={project.leadBotId ?? null}
-                  class="size-10"
-                />
-                <div class="min-w-0">
-                  <p class="flex min-w-0 items-center gap-1 text-sm font-medium">
-                    <span class="truncate">{project.title ?? t('project.untitled')}</span>
-                    <span
-                      class="shrink-0 rounded-full bg-primary/10 px-1.5 text-[10px] text-primary"
-                      data-testid="team-badge"
-                      >{t('team.teamBadge')}</span
-                    >
-                  </p>
-                  {#if project.goal}
-                    <p class="truncate text-xs text-muted-foreground">{project.goal}</p>
-                  {/if}
-                </div>
-              </div>
-              <div class="flex items-center gap-1">
-                {@render chatAction(
-                  MessagesSquare,
-                  t('contacts.openProject'),
-                  () => void openTeamProjectCard(source, project),
-                  `team-project-open-${slice.serverHash}-${project.id}`,
-                )}
-              </div>
-            </li>
-          {/each}
-        </ul>
-      {/if}
-    </section>
-  {/each}
-
-  <!-- 项目组名册（含已从对话列表移除的） -->
-  <section class="space-y-3" data-testid="contacts-projects-section">
-    <h3 class="text-sm font-medium" data-testid="contacts-projects-title">
-      {t('contacts.projectsTitle')}
-    </h3>
-    {#if projects.length === 0}
-      <div
-        class="flex h-24 items-center justify-center text-sm text-muted-foreground"
-        data-testid="contacts-projects-empty"
-      >
-        {t('contacts.projectsEmpty')}
-      </div>
-    {:else}
-      <ul class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {#each activeProjects as project (project.id)}
-          <li
-            class="contacts-card flex flex-col gap-3 rounded-xl border p-4 transition-colors hover:bg-accent/40"
-            data-testid={`project-card-${project.id}`}
-          >
-            <div class="flex items-center gap-3">
-              <ProjectAvatarStack
-                members={project.memberPreviews ?? []}
-                leadBotId={project.leadBotId ?? null}
-                class="size-10"
-              />
-              <div class="min-w-0">
-                <p class="truncate text-sm font-medium" data-testid="project-card-name">
-                  {project.title ?? t('project.untitled')}
-                </p>
-                {#if project.goal}
-                  <p class="truncate text-xs text-muted-foreground">{project.goal}</p>
-                {/if}
-              </div>
-            </div>
-            <div class="flex items-center gap-1">
-              {@render chatAction(
-                MessagesSquare,
-                t('contacts.openProject'),
-                () => void openProject(project),
-                `project-open-${project.id}`,
-              )}
-              {@render iconAction(
-                Archive,
-                t('contacts.removeFromList'),
-                () => void removeProject(project),
-                `project-remove-${project.id}`,
-              )}
-            </div>
-          </li>
-        {/each}
-        {#each archivedProjects as project (project.id)}
-          <li
-            class="contacts-card flex flex-col gap-3 rounded-xl border border-dashed p-4 opacity-80"
-            data-testid={`project-card-${project.id}`}
-          >
-            <div class="flex items-center gap-3">
-              <ProjectAvatarStack
-                members={project.memberPreviews ?? []}
-                leadBotId={project.leadBotId ?? null}
-                class="size-10"
-              />
-              <div class="min-w-0">
-                <p class="truncate text-sm font-medium" data-testid="project-card-name">
-                  {project.title ?? t('project.untitled')}
-                </p>
-                <p class="truncate text-xs text-muted-foreground" data-testid="project-archived">
-                  {t('contacts.archivedBadge')}
-                </p>
-              </div>
-            </div>
-            <div class="flex items-center gap-1">
-              {@render chatAction(
-                MessagesSquare,
-                t('contacts.openProject'),
-                () => void openProject(project),
-                `project-open-${project.id}`,
-              )}
-              {@render iconAction(
-                RotateCcw,
-                t('contacts.restore'),
-                () => void restoreProject(project),
-                `project-restore-${project.id}`,
-              )}
-            </div>
-          </li>
         {/each}
       </ul>
-    {/if}
-  </section>
+      <ContactsLetterNav {railEntries} {activeLetter} onpick={jumpToLetter} />
+    </div>
+  {/if}
 
   <Dialog
     open={deleteTarget !== null}

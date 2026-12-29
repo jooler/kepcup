@@ -624,6 +624,69 @@ export class ConnectClient {
     });
   }
 
+  // ---- IM 通讯录（联系人 / 备注标签 / 拉黑 / 删除） -------------------------
+
+  /** 通讯录：第一项恒为自己（isSelf），其后为联系人（含仅本人可见的 remark / tags / blocked）。 */
+  listImContacts(signal?: AbortSignal): Promise<ConnectSchema<'ImContactListResponse'>> {
+    return this.request('GET', `${CONNECT_API_PREFIX}/im/contacts`, { auth: 'bearer', signal });
+  }
+
+  /** 设置 / 更新联系人备注与标签（PUT 全量替换；省略的字段视为清空）。 */
+  updateImContactMeta(
+    userId: string,
+    body: ConnectSchema<'UpdateImContactMetaRequest'>,
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'ImContact'>> {
+    return this.request('PUT', `${CONNECT_API_PREFIX}/im/contacts/${encodeSegment(userId)}/meta`, {
+      auth: 'bearer',
+      body,
+      signal,
+    });
+  }
+
+  /** 清空联系人备注与标签（保留联系人与拉黑状态）。 */
+  clearImContactMeta(userId: string, signal?: AbortSignal): Promise<void> {
+    return this.request(
+      'DELETE',
+      `${CONNECT_API_PREFIX}/im/contacts/${encodeSegment(userId)}/meta`,
+      { auth: 'bearer', signal },
+    );
+  }
+
+  /** 删除联系人（软删；1:1 会话与历史消息保留；不能删除自己）。 */
+  deleteImContact(userId: string, signal?: AbortSignal): Promise<void> {
+    return this.request('DELETE', `${CONNECT_API_PREFIX}/im/contacts/${encodeSegment(userId)}`, {
+      auth: 'bearer',
+      signal,
+    });
+  }
+
+  /** 拉黑联系人（幂等；返回 blocked=true 的联系人条目）。 */
+  blockImContact(userId: string, signal?: AbortSignal): Promise<ConnectSchema<'ImContact'>> {
+    return this.request(
+      'POST',
+      `${CONNECT_API_PREFIX}/im/contacts/${encodeSegment(userId)}/block`,
+      { auth: 'bearer', signal },
+    );
+  }
+
+  /** 解除拉黑联系人（幂等；联系人不存在 / 已删除返回 404 CONTACT_NOT_FOUND）。 */
+  unblockImContact(userId: string, signal?: AbortSignal): Promise<ConnectSchema<'ImContact'>> {
+    return this.request(
+      'DELETE',
+      `${CONNECT_API_PREFIX}/im/contacts/${encodeSegment(userId)}/block`,
+      { auth: 'bearer', signal },
+    );
+  }
+
+  /** 获取或创建自己的自我会话（幂等；首次 201，已存在 200）。 */
+  getOrCreateSelfConversation(signal?: AbortSignal): Promise<ConnectSchema<'ImConversation'>> {
+    return this.request('POST', `${CONNECT_API_PREFIX}/im/conversations/self`, {
+      auth: 'bearer',
+      signal,
+    });
+  }
+
   createReport(
     body: ConnectSchema<'CreateReportRequest'>,
     signal?: AbortSignal,

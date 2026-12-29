@@ -4,6 +4,8 @@ import type {
   CreateConversationInput,
   CreateConversationResult,
   ImAttachmentDownloadUrl,
+  ImContact,
+  ImContactListResult,
   ImConversationListResult,
   ImGroupMemberRole,
   ImMessageListResult,
@@ -16,6 +18,7 @@ import type {
   ServerEvent,
   ServerMessage,
   UpdateConversationInput,
+  UpdateImContactMetaInput,
   UploadAttachmentInput,
 } from '../src/index.js';
 
@@ -64,6 +67,15 @@ export class FakeChatApi implements ChatApi {
     cursor?: string;
   }) => MaybePromise<ImUserSearchResult>;
   getImUserProfileImpl?: (userId: string) => MaybePromise<ImUserSummary>;
+  listImContactsImpl?: () => MaybePromise<ImContactListResult>;
+  updateImContactMetaImpl?: (
+    userId: string,
+    body: UpdateImContactMetaInput,
+  ) => MaybePromise<ImContact>;
+  clearImContactMetaImpl?: (userId: string) => MaybePromise<void>;
+  deleteImContactImpl?: (userId: string) => MaybePromise<void>;
+  blockImContactImpl?: (userId: string) => MaybePromise<ImContact>;
+  unblockImContactImpl?: (userId: string) => MaybePromise<ImContact>;
   updateConversationImpl?: (
     conversationId: string,
     body: UpdateConversationInput,
@@ -97,6 +109,12 @@ export class FakeChatApi implements ChatApi {
     report: [] as Array<{ messageId: string; category: string; description?: string }>,
     searchImUsers: [] as Array<{ q: string; limit?: number; cursor?: string }>,
     getImUserProfile: [] as string[],
+    listImContacts: 0,
+    updateImContactMeta: [] as Array<{ userId: string; body: UpdateImContactMetaInput }>,
+    clearImContactMeta: [] as string[],
+    deleteImContact: [] as string[],
+    blockImContact: [] as string[],
+    unblockImContact: [] as string[],
     updateConversation: [] as Array<{ conversationId: string; body: UpdateConversationInput }>,
     leaveConversation: [] as string[],
     addConversationMembers: [] as Array<{ conversationId: string; userIds: string[] }>,
@@ -260,6 +278,45 @@ export class FakeChatApi implements ChatApi {
     this.calls.getImUserProfile.push(userId);
     if (this.getImUserProfileImpl !== undefined) return this.getImUserProfileImpl(userId);
     throw new Error(`user ${userId} not found`);
+  }
+
+  async listImContacts(_signal?: AbortSignal): Promise<ImContactListResult> {
+    this.calls.listImContacts += 1;
+    if (this.listImContactsImpl !== undefined) return this.listImContactsImpl();
+    return { items: [] };
+  }
+
+  async updateImContactMeta(
+    userId: string,
+    body: UpdateImContactMetaInput,
+    _signal?: AbortSignal,
+  ): Promise<ImContact> {
+    this.calls.updateImContactMeta.push({ userId, body });
+    if (this.updateImContactMetaImpl !== undefined)
+      return this.updateImContactMetaImpl(userId, body);
+    throw new Error('updateImContactMetaImpl not configured');
+  }
+
+  async clearImContactMeta(userId: string, _signal?: AbortSignal): Promise<void> {
+    this.calls.clearImContactMeta.push(userId);
+    if (this.clearImContactMetaImpl !== undefined) await this.clearImContactMetaImpl(userId);
+  }
+
+  async deleteImContact(userId: string, _signal?: AbortSignal): Promise<void> {
+    this.calls.deleteImContact.push(userId);
+    if (this.deleteImContactImpl !== undefined) await this.deleteImContactImpl(userId);
+  }
+
+  async blockImContact(userId: string, _signal?: AbortSignal): Promise<ImContact> {
+    this.calls.blockImContact.push(userId);
+    if (this.blockImContactImpl !== undefined) return this.blockImContactImpl(userId);
+    throw new Error('blockImContactImpl not configured');
+  }
+
+  async unblockImContact(userId: string, _signal?: AbortSignal): Promise<ImContact> {
+    this.calls.unblockImContact.push(userId);
+    if (this.unblockImContactImpl !== undefined) return this.unblockImContactImpl(userId);
+    throw new Error('unblockImContactImpl not configured');
   }
 
   #findConversation(conversationId: string): ServerConversation {

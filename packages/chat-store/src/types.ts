@@ -160,6 +160,31 @@ export interface ImUserSearchResult {
   nextCursor: string | null;
 }
 
+/**
+ * 当前用户通讯录联系人条目（OpenAPI `ImContact`）：公开资料 + 仅本人可见的
+ * 备注 / 标签 / 拉黑状态。`isSelf=true` 是通讯录第一项（当前用户自己）。
+ */
+export interface ImContact {
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+  remark: string;
+  tags: string[];
+  blocked: boolean;
+  isSelf: boolean;
+  updatedAt: string | null;
+}
+
+export interface ImContactListResult {
+  items: ImContact[];
+}
+
+/** PUT 全量替换：省略的字段视为清空（不清空时显式传原值）。 */
+export interface UpdateImContactMetaInput {
+  remark?: string;
+  tags?: string[];
+}
+
 export type ImGroupMemberRole = 'owner' | 'admin' | 'member';
 
 export interface UpdateConversationInput {
@@ -239,6 +264,16 @@ export interface ChatApi {
     signal?: AbortSignal,
   ): Promise<ImUserSearchResult>;
   getImUserProfile?(userId: string, signal?: AbortSignal): Promise<ImUserSummary>;
+  listImContacts?(signal?: AbortSignal): Promise<ImContactListResult>;
+  updateImContactMeta?(
+    userId: string,
+    body: UpdateImContactMetaInput,
+    signal?: AbortSignal,
+  ): Promise<ImContact>;
+  clearImContactMeta?(userId: string, signal?: AbortSignal): Promise<void>;
+  deleteImContact?(userId: string, signal?: AbortSignal): Promise<void>;
+  blockImContact?(userId: string, signal?: AbortSignal): Promise<ImContact>;
+  unblockImContact?(userId: string, signal?: AbortSignal): Promise<ImContact>;
   updateConversation?(
     conversationId: string,
     body: UpdateConversationInput,

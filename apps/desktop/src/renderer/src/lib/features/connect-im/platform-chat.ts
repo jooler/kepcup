@@ -5,6 +5,8 @@ import type {
   AttachmentVariant,
   ConversationRecord,
   DownloadAttachmentResult,
+  ImContact,
+  ImContactListResult,
   ImUserSearchResult,
   ImUserSummary,
   MessageRecord,
@@ -50,6 +52,18 @@ export interface PlatformChatApi {
     cursor?: string;
   }): Promise<ImUserSearchResult>;
   getImUserProfile?(input: { userId: string }): Promise<{ user: ImUserSummary }>;
+  // 通讯录（联系人 / 备注标签 / 拉黑 / 删除）：旧 preload / 主进程未重启时缺这些方法，
+  // 同样按可选能力探测（缺方法时通讯录真人联系人 tab 显示不可用提示）。
+  listImContacts?(): Promise<ImContactListResult>;
+  updateImContactMeta?(input: {
+    userId: string;
+    remark?: string;
+    tags?: string[];
+  }): Promise<ImContact>;
+  clearImContactMeta?(input: { userId: string }): Promise<{ ok: true }>;
+  deleteImContact?(input: { userId: string }): Promise<{ ok: true }>;
+  blockImContact?(input: { userId: string }): Promise<ImContact>;
+  unblockImContact?(input: { userId: string }): Promise<ImContact>;
   updateConversation?(input: {
     conversationId: string;
     title?: string;

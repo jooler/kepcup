@@ -263,6 +263,16 @@ declare global {
             cursor?: string;
           }): Promise<{ items: unknown[]; nextCursor: string | null }>;
           getImUserProfile(input: { userId: string }): Promise<{ user: unknown }>;
+          listImContacts?(): Promise<{ items: unknown[] }>;
+          updateImContactMeta?(input: {
+            userId: string;
+            remark?: string;
+            tags?: string[];
+          }): Promise<unknown>;
+          clearImContactMeta?(input: { userId: string }): Promise<{ ok: true }>;
+          deleteImContact?(input: { userId: string }): Promise<{ ok: true }>;
+          blockImContact?(input: { userId: string }): Promise<unknown>;
+          unblockImContact?(input: { userId: string }): Promise<unknown>;
           updateConversation(input: {
             conversationId: string;
             title?: string;

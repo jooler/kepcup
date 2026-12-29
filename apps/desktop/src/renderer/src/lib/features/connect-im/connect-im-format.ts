@@ -26,6 +26,8 @@ export function conversationTitle(
     return t('connectIm.directFallback');
   }
   if (conversation.type === 'official') return t('connectIm.official');
+  // 自我会话（Saved Messages，服务端 type='self'，title 恒为空串）：固定标题「我自己」。
+  if (conversation.type === 'self') return t('connectIm.selfConversation');
   return t('connectIm.groupFallback');
 }
 

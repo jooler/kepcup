@@ -463,6 +463,109 @@ describe('ConnectClient', () => {
     expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer user-token');
   });
 
+  it('lists IM contacts with bearer auth', async () => {
+    const payload = {
+      items: [
+        {
+          userId: '00000000-0000-0000-0000-000000000001',
+          displayName: '我自己',
+          avatarUrl: null,
+          remark: '',
+          tags: [],
+          blocked: false,
+          isSelf: true,
+          updatedAt: null,
+        },
+      ],
+    };
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(payload));
+    const client = createConnectClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: () => 'user-token',
+    });
+    const res = await client.listImContacts();
+    expect(res).toEqual(payload);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('https://api.example.test/api/v1/im/contacts');
+    expect(init?.method).toBe('GET');
+    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer user-token');
+  });
+
+  it('updates / clears contact meta, deletes and blocks contacts with encoded userId', async () => {
+    const contact = {
+      userId: 'a/b',
+      displayName: '张三',
+      avatarUrl: null,
+      remark: '老张',
+      tags: ['同事'],
+      blocked: true,
+      isSelf: false,
+      updatedAt: '2026-12-29T00:00:00Z',
+    };
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      if (init?.method === 'DELETE') {
+        // 解除拉黑（DELETE .../block）返回 200 联系人条目；其余 DELETE 返回 204。
+        if (String(input).endsWith('/block')) return jsonResponse({ ...contact, blocked: false });
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse(contact);
+    });
+    const client = createConnectClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: () => 'user-token',
+    });
+    await client.updateImContactMeta('a/b', { remark: '老张', tags: ['同事'] });
+    expect(fetchMock.mock.calls[0]![0]).toBe(
+      'https://api.example.test/api/v1/im/contacts/a%2Fb/meta',
+    );
+    expect(fetchMock.mock.calls[0]![1]?.method).toBe('PUT');
+    expect(JSON.parse(fetchMock.mock.calls[0]![1]?.body as string)).toEqual({
+      remark: '老张',
+      tags: ['同事'],
+    });
+
+    await client.clearImContactMeta('a/b');
+    expect(fetchMock.mock.calls[1]![0]).toBe(
+      'https://api.example.test/api/v1/im/contacts/a%2Fb/meta',
+    );
+    expect(fetchMock.mock.calls[1]![1]?.method).toBe('DELETE');
+
+    await client.deleteImContact('a/b');
+    expect(fetchMock.mock.calls[2]![0]).toBe('https://api.example.test/api/v1/im/contacts/a%2Fb');
+    expect(fetchMock.mock.calls[2]![1]?.method).toBe('DELETE');
+
+    const blocked = await client.blockImContact('a/b');
+    expect(blocked.blocked).toBe(true);
+    expect(fetchMock.mock.calls[3]![0]).toBe(
+      'https://api.example.test/api/v1/im/contacts/a%2Fb/block',
+    );
+    expect(fetchMock.mock.calls[3]![1]?.method).toBe('POST');
+
+    const unblocked = await client.unblockImContact('a/b');
+    expect(unblocked.blocked).toBe(false);
+    expect(fetchMock.mock.calls[4]![0]).toBe(
+      'https://api.example.test/api/v1/im/contacts/a%2Fb/block',
+    );
+    expect(fetchMock.mock.calls[4]![1]?.method).toBe('DELETE');
+  });
+
+  it('gets or creates the self conversation via POST /im/conversations/self', async () => {
+    const conversation = { id: 'c-self', type: 'self' };
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(conversation, 201));
+    const client = createConnectClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: () => 'user-token',
+    });
+    await client.getOrCreateSelfConversation();
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('https://api.example.test/api/v1/im/conversations/self');
+    expect(init?.method).toBe('POST');
+    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer user-token');
+  });
+
   it('logs in via /admin/session without auth', async () => {
     const session = {
       token: 'admin-token',

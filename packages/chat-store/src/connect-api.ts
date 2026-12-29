@@ -4,6 +4,8 @@ import type {
   CreateConversationInput,
   CreateConversationResult,
   ImAttachmentDownloadUrl,
+  ImContact,
+  ImContactListResult,
   ImConversationListResult,
   ImGroupMemberRole,
   ImMessageListResult,
@@ -15,6 +17,7 @@ import type {
   ServerConversation,
   ServerMessage,
   UpdateConversationInput,
+  UpdateImContactMetaInput,
   UploadAttachmentInput,
 } from './types.js';
 
@@ -70,6 +73,16 @@ export interface ConnectImClientLike {
     signal?: AbortSignal,
   ): Promise<ImUserSearchResult>;
   getImUserProfile(userId: string, signal?: AbortSignal): Promise<ImUserSummary>;
+  listImContacts(signal?: AbortSignal): Promise<ImContactListResult>;
+  updateImContactMeta(
+    userId: string,
+    body: UpdateImContactMetaInput,
+    signal?: AbortSignal,
+  ): Promise<ImContact>;
+  clearImContactMeta(userId: string, signal?: AbortSignal): Promise<void>;
+  deleteImContact(userId: string, signal?: AbortSignal): Promise<void>;
+  blockImContact(userId: string, signal?: AbortSignal): Promise<ImContact>;
+  unblockImContact(userId: string, signal?: AbortSignal): Promise<ImContact>;
   updateConversation(
     conversationId: string,
     body: UpdateConversationInput,
@@ -127,6 +140,12 @@ export function createChatApiFromConnectClient(client: ConnectImClientLike): Cha
     createReport: (body, signal) => client.createReport(body, signal),
     searchImUsers: (query, signal) => client.searchImUsers(query, signal),
     getImUserProfile: (userId, signal) => client.getImUserProfile(userId, signal),
+    listImContacts: (signal) => client.listImContacts(signal),
+    updateImContactMeta: (userId, body, signal) => client.updateImContactMeta(userId, body, signal),
+    clearImContactMeta: (userId, signal) => client.clearImContactMeta(userId, signal),
+    deleteImContact: (userId, signal) => client.deleteImContact(userId, signal),
+    blockImContact: (userId, signal) => client.blockImContact(userId, signal),
+    unblockImContact: (userId, signal) => client.unblockImContact(userId, signal),
     updateConversation: (conversationId, body, signal) =>
       client.updateConversation(conversationId, body, signal),
     leaveConversation: (conversationId, signal) => client.leaveConversation(conversationId, signal),
@@ -206,6 +225,44 @@ export function withRetryOnUnauthorized(
       : {
           getImUserProfile: (userId: string, signal?: AbortSignal) =>
             retry(() => api.getImUserProfile!(userId, signal)),
+        }),
+    ...(api.listImContacts === undefined
+      ? {}
+      : {
+          listImContacts: (signal?: AbortSignal) => retry(() => api.listImContacts!(signal)),
+        }),
+    ...(api.updateImContactMeta === undefined
+      ? {}
+      : {
+          updateImContactMeta: (
+            userId: string,
+            body: UpdateImContactMetaInput,
+            signal?: AbortSignal,
+          ) => retry(() => api.updateImContactMeta!(userId, body, signal)),
+        }),
+    ...(api.clearImContactMeta === undefined
+      ? {}
+      : {
+          clearImContactMeta: (userId: string, signal?: AbortSignal) =>
+            retry(() => api.clearImContactMeta!(userId, signal)),
+        }),
+    ...(api.deleteImContact === undefined
+      ? {}
+      : {
+          deleteImContact: (userId: string, signal?: AbortSignal) =>
+            retry(() => api.deleteImContact!(userId, signal)),
+        }),
+    ...(api.blockImContact === undefined
+      ? {}
+      : {
+          blockImContact: (userId: string, signal?: AbortSignal) =>
+            retry(() => api.blockImContact!(userId, signal)),
+        }),
+    ...(api.unblockImContact === undefined
+      ? {}
+      : {
+          unblockImContact: (userId: string, signal?: AbortSignal) =>
+            retry(() => api.unblockImContact!(userId, signal)),
         }),
     ...(api.updateConversation === undefined
       ? {}

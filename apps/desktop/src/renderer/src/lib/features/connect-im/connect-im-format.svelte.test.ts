@@ -91,6 +91,7 @@ describe('connect-im 展示格式化', () => {
       '官方账号',
     );
     expect(conversationTitle(conversation(), [], 'me')).toBe('单聊');
+    expect(conversationTitle(conversation({ title: '', type: 'self' }), [], 'me')).toBe('我自己');
   });
 
   it('消息摘要覆盖 text / image / file / system / 已撤回 / 未知类型', () => {

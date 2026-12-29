@@ -6,9 +6,12 @@ import type {
   AttachmentVariant,
   ChatApi,
   CreateConversationInput,
+  ImContact,
+  ImContactListResult,
   ImUserSearchResult,
   ImUserSummary,
   ServerConversation,
+  UpdateImContactMetaInput,
 } from './types.js';
 import type { ChatKeyStore } from './key-store.js';
 
@@ -208,6 +211,30 @@ export class ChatIpcHost {
     register(
       'platform:chat:getImUserProfile',
       wrap((input) => this.getImUserProfile(input)),
+    );
+    register(
+      'platform:chat:listImContacts',
+      wrap(() => this.listImContacts()),
+    );
+    register(
+      'platform:chat:updateImContactMeta',
+      wrap((input) => this.updateImContactMeta(input)),
+    );
+    register(
+      'platform:chat:clearImContactMeta',
+      wrap((input) => this.clearImContactMeta(input)),
+    );
+    register(
+      'platform:chat:deleteImContact',
+      wrap((input) => this.deleteImContact(input)),
+    );
+    register(
+      'platform:chat:blockImContact',
+      wrap((input) => this.blockImContact(input)),
+    );
+    register(
+      'platform:chat:unblockImContact',
+      wrap((input) => this.unblockImContact(input)),
     );
     register(
       'platform:chat:updateConversation',
@@ -469,6 +496,89 @@ export class ChatIpcHost {
       throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持用户名片查询');
     }
     return { user: await api.getImUserProfile(userId) };
+  }
+
+  /** 通讯录：第一项恒为自己（isSelf），其后为联系人（含备注 / 标签 / 拉黑状态）。 */
+  async listImContacts(): Promise<ImContactListResult> {
+    const api = await this.#apiForCurrent();
+    if (api.listImContacts === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持通讯录');
+    }
+    const result = await api.listImContacts();
+    return { items: Array.isArray(result.items) ? result.items : [] };
+  }
+
+  /** 设置 / 更新联系人备注与标签（PUT 全量替换；省略的字段视为清空）。 */
+  async updateImContactMeta(input: unknown): Promise<ImContact> {
+    const obj = expectObject(input);
+    const userId = requireString(obj, 'userId');
+    let remark: string | undefined;
+    if (obj.remark !== undefined && obj.remark !== null) {
+      const rawRemark = expectString(obj, 'remark');
+      if (rawRemark !== null) remark = rawRemark;
+    }
+    let tags: string[] | undefined;
+    if (obj.tags !== undefined && obj.tags !== null) {
+      if (!Array.isArray(obj.tags) || !obj.tags.every((item) => typeof item === 'string')) {
+        throw invalidInput('tags 必须是字符串数组');
+      }
+      tags = obj.tags as string[];
+    }
+    const api = await this.#apiForCurrent();
+    if (api.updateImContactMeta === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持联系人备注');
+    }
+    const body: UpdateImContactMetaInput = {
+      ...(remark === undefined ? {} : { remark }),
+      ...(tags === undefined ? {} : { tags }),
+    };
+    return api.updateImContactMeta(userId, body);
+  }
+
+  /** 清空联系人备注与标签（保留联系人与拉黑状态）。 */
+  async clearImContactMeta(input: unknown): Promise<{ ok: true }> {
+    const obj = expectObject(input);
+    const userId = requireString(obj, 'userId');
+    const api = await this.#apiForCurrent();
+    if (api.clearImContactMeta === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持清空联系人备注');
+    }
+    await api.clearImContactMeta(userId);
+    return { ok: true };
+  }
+
+  /** 删除联系人（服务端软删；已有 1:1 会话与历史消息保留；不能删除自己）。 */
+  async deleteImContact(input: unknown): Promise<{ ok: true }> {
+    const obj = expectObject(input);
+    const userId = requireString(obj, 'userId');
+    const api = await this.#apiForCurrent();
+    if (api.deleteImContact === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持删除联系人');
+    }
+    await api.deleteImContact(userId);
+    return { ok: true };
+  }
+
+  /** 拉黑联系人（返回 blocked=true 的联系人条目）。 */
+  async blockImContact(input: unknown): Promise<ImContact> {
+    const obj = expectObject(input);
+    const userId = requireString(obj, 'userId');
+    const api = await this.#apiForCurrent();
+    if (api.blockImContact === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持拉黑联系人');
+    }
+    return api.blockImContact(userId);
+  }
+
+  /** 解除拉黑联系人。 */
+  async unblockImContact(input: unknown): Promise<ImContact> {
+    const obj = expectObject(input);
+    const userId = requireString(obj, 'userId');
+    const api = await this.#apiForCurrent();
+    if (api.unblockImContact === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持解除拉黑联系人');
+    }
+    return api.unblockImContact(userId);
   }
 
   async #syncConversationAfterMutation(

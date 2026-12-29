@@ -1,0 +1,327 @@
+<script lang="ts">
+  import { ArrowLeft, Ban, Trash2, UserCheck } from '@lucide/svelte';
+  import { toast } from 'svelte-sonner';
+  import type { ImContact } from '@kepcup/chat-store';
+  import { t } from '$lib/i18n';
+  import { Button } from '$lib/components/ui/button';
+  import {
+    Dialog,
+    DialogContent,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+  } from '$lib/components/ui/dialog';
+  import { connectContacts } from './connect-contacts.svelte';
+  import {
+    CONTACT_REMARK_MAX_LENGTH,
+    contactDisplayName,
+    contactMetaDraftOf,
+    formatContactTagsInput,
+    normalizeContactRemarkInput,
+    parseContactTagsInput,
+  } from './contact-edit';
+
+  /**
+   * 真人联系人编辑页（通讯录「真人联系人」tab 点条目进入，原地替换列表，带返回）：
+   * - 自己条目：只展示自己的资料与提示；不能加备注 / 标签、不能删除 / 拉黑（按钮不渲染）；
+   * - 其他联系人：可编辑备注名（只改当前用户视角的别称，不改对方资料）与标签，
+   *   可拉黑 / 解除拉黑（已拉黑显示状态并支持解除）与删除联系人（删除后从通讯录移除，
+   *   由父组件回到列表）。
+   * 所有写操作走 Connect 通讯录 API（connectContacts → platform.chat IPC）：在途时禁用
+   * 按钮防重复点击；失败弹错误 toast；成功后列表原地刷新（由状态驱动）。
+   */
+  let {
+    contact,
+    onBack,
+    onDeleted,
+  }: {
+    contact: ImContact;
+    onBack: () => void;
+    onDeleted?: () => void;
+  } = $props();
+
+  const isSelf = $derived(contact.isSelf === true);
+  const shownName = $derived(contactDisplayName(contact) || contact.userId);
+  const remarkShown = $derived(contact.remark.trim());
+  const realName = $derived(
+    remarkShown.length > 0 && contact.displayName.trim().length > 0 ? contact.displayName : null,
+  );
+
+  let remarkDraft = $state('');
+  let tagsDraft = $state('');
+  let draftContactId: string | null = null;
+
+  // 切换联系人时（或首次）重置草稿；同一联系人的远端更新不覆盖正在编辑的草稿。
+  $effect(() => {
+    const id = contact.userId;
+    if (id === draftContactId) return;
+    draftContactId = id;
+    const draft = contactMetaDraftOf(contact);
+    remarkDraft = draft.remark;
+    tagsDraft = draft.tags;
+  });
+
+  type ConfirmAction = 'delete' | 'block' | 'unblock';
+  let confirmAction = $state<ConfirmAction | null>(null);
+
+  const savingMeta = $derived(connectContacts.isPending(contact.userId, 'meta'));
+  const deleting = $derived(connectContacts.isPending(contact.userId, 'delete'));
+  const blocking = $derived(connectContacts.isPending(contact.userId, 'block'));
+  const unblocking = $derived(connectContacts.isPending(contact.userId, 'unblock'));
+  const busy = $derived(savingMeta || deleting || blocking || unblocking);
+
+  /** 头像占位字：显示名首字符。 */
+  function initialOfContact(name: string): string {
+    const first = Array.from(name.trim())[0];
+    return first === undefined ? '?' : first.toUpperCase();
+  }
+
+  async function saveMeta(): Promise<void> {
+    if (isSelf || busy) return;
+    const parsed = parseContactTagsInput(tagsDraft);
+    if (parsed.error === 'tooLong') {
+      toast.error(t('contacts.tagsTooLong'));
+      return;
+    }
+    if (parsed.error === 'tooMany') {
+      toast.error(t('contacts.tagsTooMany'));
+      return;
+    }
+    const ok = await connectContacts.saveMeta(contact.userId, {
+      remark: normalizeContactRemarkInput(remarkDraft),
+      tags: parsed.tags,
+    });
+    if (!ok) {
+      toast.error(connectContacts.lastError ?? t('contacts.errSaveMetaFailed'));
+      return;
+    }
+    const updated = connectContacts.contactOf(contact.userId);
+    if (updated !== null) {
+      remarkDraft = updated.remark;
+      tagsDraft = formatContactTagsInput(updated.tags);
+    }
+    toast.success(t('contacts.saved'));
+  }
+
+  async function runConfirm(): Promise<void> {
+    const action = confirmAction;
+    const userId = contact.userId;
+    if (action === null || isSelf || busy) return;
+    const name = shownName;
+    if (action === 'delete') {
+      const ok = await connectContacts.deleteContact(userId);
+      confirmAction = null;
+      if (!ok) {
+        toast.error(connectContacts.lastError ?? t('contacts.errDeleteFailed'));
+        return;
+      }
+      toast.success(t('contacts.deleted', { name }));
+      onDeleted?.();
+      return;
+    }
+    if (action === 'block') {
+      const ok = await connectContacts.blockContact(userId);
+      confirmAction = null;
+      if (!ok) {
+        toast.error(connectContacts.lastError ?? t('contacts.errBlockFailed'));
+        return;
+      }
+      toast.success(t('contacts.blocked', { name }));
+      return;
+    }
+    const ok = await connectContacts.unblockContact(userId);
+    confirmAction = null;
+    if (!ok) {
+      toast.error(connectContacts.lastError ?? t('contacts.errUnblockFailed'));
+      return;
+    }
+    toast.success(t('contacts.unblocked', { name }));
+  }
+
+  const confirmTitle = $derived(
+    confirmAction === 'delete'
+      ? t('contacts.deleteContactTitle', { name: shownName })
+      : confirmAction === 'block'
+        ? t('contacts.blockContactTitle', { name: shownName })
+        : t('contacts.unblockContactTitle', { name: shownName }),
+  );
+  const confirmBody = $derived(
+    confirmAction === 'delete'
+      ? t('contacts.deleteContactBody')
+      : confirmAction === 'block'
+        ? t('contacts.blockContactBody')
+        : t('contacts.unblockContactBody'),
+  );
+  const confirmLabel = $derived(
+    confirmAction === 'delete'
+      ? t('contacts.deleteContactConfirm')
+      : confirmAction === 'block'
+        ? t('contacts.blockContactConfirm')
+        : t('contacts.unblockContactConfirm'),
+  );
+</script>
+
+<div class="space-y-4" data-testid="contact-edit-view" data-contact-id={contact.userId}>
+  <div class="flex items-center gap-2">
+    <Button
+      variant="ghost"
+      size="icon"
+      class="size-8 shrink-0"
+      onclick={onBack}
+      aria-label={t('contacts.back')}
+      title={t('contacts.back')}
+      data-testid="contact-edit-back"
+    >
+      <ArrowLeft class="size-4" aria-hidden="true" />
+    </Button>
+    <h3 class="min-w-0 flex-1 truncate text-sm font-medium">
+      {t('contacts.editContactTitle')}
+    </h3>
+  </div>
+
+  <div class="flex items-center gap-3 rounded-xl border p-4">
+    <div
+      class="flex size-12 shrink-0 items-center justify-center rounded-full bg-muted text-base font-medium text-muted-foreground"
+      aria-hidden="true"
+      data-testid="contact-edit-avatar"
+    >
+      {initialOfContact(contact.displayName)}
+    </div>
+    <div class="min-w-0 flex-1">
+      <p class="flex min-w-0 items-center gap-1.5">
+        <span class="truncate text-base font-semibold" data-testid="contact-edit-name"
+          >{shownName}</span
+        >
+        {#if isSelf}
+          <span
+            class="shrink-0 rounded-full bg-primary/10 px-1.5 text-[10px] text-primary"
+            data-testid="contact-edit-self-badge">{t('contacts.selfBadge')}</span
+          >
+        {/if}
+        {#if contact.blocked}
+          <span
+            class="shrink-0 rounded-full bg-muted px-1.5 text-[10px] text-muted-foreground"
+            data-testid="contact-edit-blocked-badge">{t('contacts.blockedBadge')}</span
+          >
+        {/if}
+      </p>
+      {#if realName !== null}
+        <p class="truncate text-xs text-muted-foreground" data-testid="contact-edit-real-name">
+          {realName}
+        </p>
+      {/if}
+    </div>
+  </div>
+
+  {#if isSelf}
+    <!-- 自己：不适用「给联系人加备注 / 标签」，也不提供删除 / 拉黑自己。 -->
+    <p
+      class="rounded-lg border border-dashed p-3 text-xs text-muted-foreground"
+      data-testid="contact-edit-self-hint"
+    >
+      {t('contacts.selfContactHint')}
+    </p>
+  {:else}
+    <section class="space-y-3 rounded-xl border p-4" data-testid="contact-edit-meta">
+      <label class="block space-y-1">
+        <span class="text-xs text-muted-foreground">{t('contacts.remarkLabel')}</span>
+        <input
+          class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          type="text"
+          maxlength={CONTACT_REMARK_MAX_LENGTH}
+          placeholder={t('contacts.remarkPlaceholder')}
+          bind:value={remarkDraft}
+          data-testid="contact-edit-remark-input"
+        />
+      </label>
+      <label class="block space-y-1">
+        <span class="text-xs text-muted-foreground">{t('contacts.tagsLabel')}</span>
+        <input
+          class="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          type="text"
+          placeholder={t('contacts.tagsPlaceholder')}
+          bind:value={tagsDraft}
+          data-testid="contact-edit-tags-input"
+        />
+        <span class="block text-[11px] text-muted-foreground">{t('contacts.tagsHint')}</span>
+      </label>
+      <div class="flex justify-end">
+        <Button
+          size="sm"
+          disabled={busy}
+          onclick={() => void saveMeta()}
+          data-testid="contact-edit-save-meta"
+        >
+          {savingMeta ? t('contacts.working') : t('contacts.save')}
+        </Button>
+      </div>
+    </section>
+
+    <section class="space-y-2 rounded-xl border p-4" data-testid="contact-edit-actions">
+      {#if contact.blocked}
+        <Button
+          variant="outline"
+          class="w-full justify-start gap-2"
+          disabled={busy}
+          onclick={() => (confirmAction = 'unblock')}
+          data-testid="contact-edit-unblock"
+        >
+          <UserCheck class="size-4" aria-hidden="true" />
+          {unblocking ? t('contacts.working') : t('contacts.unblockContact')}
+        </Button>
+      {:else}
+        <Button
+          variant="outline"
+          class="w-full justify-start gap-2"
+          disabled={busy}
+          onclick={() => (confirmAction = 'block')}
+          data-testid="contact-edit-block"
+        >
+          <Ban class="size-4" aria-hidden="true" />
+          {blocking ? t('contacts.working') : t('contacts.blockContact')}
+        </Button>
+      {/if}
+      <Button
+        variant="destructive"
+        class="w-full justify-start gap-2"
+        disabled={busy}
+        onclick={() => (confirmAction = 'delete')}
+        data-testid="contact-edit-delete"
+      >
+        <Trash2 class="size-4" aria-hidden="true" />
+        {deleting ? t('contacts.working') : t('contacts.deleteContact')}
+      </Button>
+    </section>
+  {/if}
+
+  <!-- 二次确认（删除 / 拉黑 / 解除拉黑）：确认后调用服务端，期间按钮 loading 禁用。 -->
+  <Dialog
+    open={confirmAction !== null}
+    onOpenChange={(open) => (confirmAction = open ? confirmAction : null)}
+  >
+    <DialogContent class="max-w-md" data-testid="contact-confirm-dialog">
+      <DialogHeader>
+        <DialogTitle>{confirmTitle}</DialogTitle>
+      </DialogHeader>
+      <p class="text-sm text-muted-foreground" data-testid="contact-confirm-body">{confirmBody}</p>
+      <DialogFooter>
+        <Button
+          variant="outline"
+          disabled={busy}
+          onclick={() => (confirmAction = null)}
+          data-testid="contact-confirm-cancel"
+        >
+          {t('contacts.cancel')}
+        </Button>
+        <Button
+          variant={confirmAction === 'delete' ? 'destructive' : 'default'}
+          disabled={busy}
+          onclick={() => void runConfirm()}
+          data-testid="contact-confirm-submit"
+        >
+          {busy ? t('contacts.working') : confirmLabel}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+</div>

@@ -332,6 +332,21 @@ const api = {
         ipcRenderer.invoke('platform:chat:searchImUsers', input),
       getImUserProfile: (input: { userId: string }): Promise<{ user: unknown }> =>
         ipcRenderer.invoke('platform:chat:getImUserProfile', input),
+      listImContacts: (): Promise<{ items: unknown[] }> =>
+        ipcRenderer.invoke('platform:chat:listImContacts'),
+      updateImContactMeta: (input: {
+        userId: string;
+        remark?: string;
+        tags?: string[];
+      }): Promise<unknown> => ipcRenderer.invoke('platform:chat:updateImContactMeta', input),
+      clearImContactMeta: (input: { userId: string }): Promise<{ ok: true }> =>
+        ipcRenderer.invoke('platform:chat:clearImContactMeta', input),
+      deleteImContact: (input: { userId: string }): Promise<{ ok: true }> =>
+        ipcRenderer.invoke('platform:chat:deleteImContact', input),
+      blockImContact: (input: { userId: string }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:chat:blockImContact', input),
+      unblockImContact: (input: { userId: string }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:chat:unblockImContact', input),
       updateConversation: (input: {
         conversationId: string;
         title?: string;

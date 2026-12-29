@@ -764,6 +764,87 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
     }
   });
 
+  it('lists contacts and edits meta / deletes / blocks via IPC', async () => {
+    const { host, api, invoke, setCurrentAccount, cleanup } = setupHost();
+    try {
+      setCurrentAccount('u-self');
+      await invoke('platform:chat:open', { accountId: 'u-self' });
+
+      const self = {
+        userId: 'u-self',
+        displayName: '我自己',
+        avatarUrl: null,
+        remark: '',
+        tags: [],
+        blocked: false,
+        isSelf: true,
+        updatedAt: null,
+      };
+      const peer = {
+        userId: 'u-peer',
+        displayName: '张三',
+        avatarUrl: null,
+        remark: '老张',
+        tags: ['同事'],
+        blocked: false,
+        isSelf: false,
+        updatedAt: '2026-12-29T00:00:00Z',
+      };
+      api.listImContactsImpl = async () => ({ items: [self, peer] });
+      expect(await invoke('platform:chat:listImContacts')).toEqual({ items: [self, peer] });
+
+      api.updateImContactMetaImpl = async (userId, body) => ({ ...peer, userId, ...body });
+      expect(
+        await invoke('platform:chat:updateImContactMeta', {
+          userId: 'u-peer',
+          remark: '老张',
+          tags: ['同事'],
+        }),
+      ).toEqual({ ...peer, remark: '老张', tags: ['同事'] });
+      expect(api.calls.updateImContactMeta).toEqual([
+        { userId: 'u-peer', body: { remark: '老张', tags: ['同事'] } },
+      ]);
+      // 省略字段即清空：body 里不带 remark / tags。
+      await invoke('platform:chat:updateImContactMeta', { userId: 'u-peer' });
+      expect(api.calls.updateImContactMeta.at(-1)).toEqual({ userId: 'u-peer', body: {} });
+      await expectIpcCode(
+        () => invoke('platform:chat:updateImContactMeta', { userId: 'u-peer', tags: 'x' }),
+        'CHAT_INVALID_INPUT',
+      );
+      await expectIpcCode(
+        () => invoke('platform:chat:updateImContactMeta', { userId: 'u-peer', tags: [1] }),
+        'CHAT_INVALID_INPUT',
+      );
+      await expectIpcCode(
+        () => invoke('platform:chat:updateImContactMeta', {}),
+        'CHAT_INVALID_INPUT',
+      );
+
+      await invoke('platform:chat:clearImContactMeta', { userId: 'u-peer' });
+      expect(api.calls.clearImContactMeta).toEqual(['u-peer']);
+
+      await invoke('platform:chat:deleteImContact', { userId: 'u-peer' });
+      expect(api.calls.deleteImContact).toEqual(['u-peer']);
+      await expectIpcCode(() => invoke('platform:chat:deleteImContact', {}), 'CHAT_INVALID_INPUT');
+
+      api.blockImContactImpl = async (userId) => ({ ...peer, userId, blocked: true });
+      expect(await invoke('platform:chat:blockImContact', { userId: 'u-peer' })).toEqual({
+        ...peer,
+        blocked: true,
+      });
+      api.unblockImContactImpl = async (userId) => ({ ...peer, userId, blocked: false });
+      expect(await invoke('platform:chat:unblockImContact', { userId: 'u-peer' })).toEqual({
+        ...peer,
+        blocked: false,
+      });
+      expect(api.calls.blockImContact).toEqual(['u-peer']);
+      expect(api.calls.unblockImContact).toEqual(['u-peer']);
+    } finally {
+      await host.close();
+      cleanup();
+    }
+  });
+
   it('resolveAttachmentMedia 不注册为 IPC 通道，账号不一致时 fail-closed', async () => {
     const { host, invoke, setCurrentAccount, cleanup } = setupHost();
     try {
