@@ -404,6 +404,53 @@ describe('通讯录改造（静态守卫）', () => {
     expect(controller).toContain('canAct');
   });
 
+  it('列表卸载后 listRoot 为 null 不再抛错：Svelte 5 把 bind:this 置 null，判空必须按 null', () => {
+    // 回归：切 tab / 进详情让 <ul bind:this={listRoot}> 卸载后，Svelte 5 把 listRoot 写成 null（不是 undefined）。
+    // 旧代码只判 `=== undefined`，$effect 与 selectTab 的 tick 回调会在 scrollParentOf 里读 null.parentElement 抛错。
+    expect(section).toContain('let listRoot = $state<HTMLUListElement | null>(null);');
+    expect(section).not.toContain('HTMLUListElement | undefined');
+    expect(section).not.toContain('listRoot === undefined');
+    expect(section).not.toContain('listRoot !== undefined');
+    expect(section).toContain('bind:this={listRoot}');
+
+    // scrollParentOf 接受 null，并在 null 时直接返回 null（不读 parentElement）。
+    const scrollStart = section.indexOf('function scrollParentOf(');
+    const jumpStart = section.indexOf('function jumpToLetter(');
+    expect(scrollStart).toBeGreaterThan(-1);
+    expect(jumpStart).toBeGreaterThan(scrollStart);
+    const scrollFn = section.slice(scrollStart, jumpStart);
+    expect(scrollFn).toContain(
+      'function scrollParentOf(element: HTMLElement | null): HTMLElement | null',
+    );
+    expect(scrollFn).toContain('element === null ? null : element.parentElement');
+
+    // jumpToLetter：null 时早退，不读 querySelector / parentElement。
+    const jumpFn = section.slice(jumpStart, section.indexOf('$effect(', jumpStart));
+    expect(jumpFn).toContain('const root = listRoot;');
+    expect(jumpFn).toContain('if (root === null) return;');
+    expect(jumpFn.indexOf('if (root === null) return;')).toBeLessThan(
+      jumpFn.indexOf('scrollParentOf(root)'),
+    );
+
+    // $effect：null 时直接 return，不调用 scrollParentOf、不添加滚动监听。
+    const effectStart = section.indexOf(
+      'const root = listRoot;\n    const letters = presentLetters;',
+    );
+    expect(effectStart).toBeGreaterThan(-1);
+    const effectSlice = section.slice(effectStart, effectStart + 400);
+    expect(effectSlice).toContain('if (root === null) return;');
+    expect(effectSlice.indexOf('if (root === null) return;')).toBeLessThan(
+      effectSlice.indexOf('scrollParentOf(root)'),
+    );
+
+    // selectTab 的 tick 回调直接调用 scrollParentOf(listRoot)（内部兜底 null）。
+    const tickStart = section.indexOf('void tick().then(() => {');
+    expect(tickStart).toBeGreaterThan(-1);
+    const tickSlice = section.slice(tickStart, tickStart + 200);
+    expect(tickSlice).toContain('const scroller = scrollParentOf(listRoot);');
+    expect(tickSlice).toContain('scroller?.scrollTo({ top: 0 });');
+  });
+
   it('文案 key 中英齐备', () => {
     const keys = [
       'contacts.peopleTitle',

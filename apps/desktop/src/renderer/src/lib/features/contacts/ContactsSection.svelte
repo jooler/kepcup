@@ -201,8 +201,9 @@
       else if (connectContacts.status !== 'loading') void connectContacts.load();
     }
     // 切 tab 后回到列表顶部（滚动容器可能是设置页 / 窄屏页的内容区）。
+    // tick 后列表可能已卸载（listRoot 为 null），scrollParentOf 对 null 安全早退。
     void tick().then(() => {
-      const scroller = listRoot === undefined ? null : scrollParentOf(listRoot);
+      const scroller = scrollParentOf(listRoot);
       scroller?.scrollTo({ top: 0 });
     });
   }
@@ -287,11 +288,13 @@
   const presentLetters = $derived(presentContactLetters(listGroups));
   const railEntries = $derived(contactLetterRail(presentLetters));
   let activeLetter = $state<string | null>(null);
-  let listRoot = $state<HTMLUListElement | undefined>();
+  // 注意：Svelte 5 在 <ul> 卸载（切 tab / 进详情 / 列表变空）时把 bind:this 变量写成 null，
+  // 不是 undefined；因此声明为 `| null`，所有判空都用 `=== null`。
+  let listRoot = $state<HTMLUListElement | null>(null);
 
-  /** 找到最近的纵向滚动容器（设置页 / 窄屏页 / 独立分区），没有就退回 window。 */
-  function scrollParentOf(element: HTMLElement): HTMLElement | null {
-    let node = element.parentElement;
+  /** 找到最近的纵向滚动容器（设置页 / 窄屏页 / 独立分区）；无元素或无容器返回 null。 */
+  function scrollParentOf(element: HTMLElement | null): HTMLElement | null {
+    let node = element === null ? null : element.parentElement;
     while (node !== null) {
       const overflowY = getComputedStyle(node).overflowY;
       if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') return node;
@@ -301,11 +304,12 @@
   }
 
   function jumpToLetter(letter: string): void {
-    if (listRoot === undefined) return;
-    const header = listRoot.querySelector<HTMLElement>(`[data-contact-letter="${letter}"]`);
+    const root = listRoot;
+    if (root === null) return;
+    const header = root.querySelector<HTMLElement>(`[data-contact-letter="${letter}"]`);
     if (header === null) return;
     activeLetter = letter;
-    const scroller = scrollParentOf(listRoot);
+    const scroller = scrollParentOf(root);
     if (scroller === null) {
       header.scrollIntoView({ block: 'start' });
       return;
@@ -319,7 +323,7 @@
   $effect(() => {
     const root = listRoot;
     const letters = presentLetters;
-    if (root === undefined) return;
+    if (root === null) return;
     const scroller = scrollParentOf(root);
     const update = (): void => {
       const headers = root.querySelectorAll<HTMLElement>('[data-contact-letter]');
