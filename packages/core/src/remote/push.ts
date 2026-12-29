@@ -184,14 +184,28 @@ export class RemotePushService {
   }
 
   /**
-   * `approval.created` 处理：每个待决授权请求向全部已登记 token 的已配对设备推一次
-   * 通用通知。同一 approval 去重；无 token / 无在线中转只记日志。
+   * `approval.created` 处理：只在真正弹卡等待用户决定时（`status === 'pending'` 且
+   * 非自动裁决）向全部已登记 token 的已配对设备推一次通用通知。
+   *
+   * 自动授权 / 自动拒绝（unattended / auto / bypass 静态放行、决策模型 `safe`、
+   * `submitNonBlocking` 自动档等 `#autoDecideSync` 路径）同样会发布
+   * `approval.created`（供 UI 记一条已自动决定的折叠记录），但那不是等用户的卡，
+   * 不能触发推送；事件异步投递，发送前再按库内当前状态复核一次（已 resolved /
+   * 自动决定的不推）。同一 approval 去重；无 token / 无在线中转只记日志。
    */
   async handleApprovalCreated(payload: {
     conversationId: string | null;
     approval: Approval;
   }): Promise<void> {
     const approval = payload.approval;
+    if (!isCardAwaitingUser(approval)) {
+      this.#logger.debug(
+        { approvalId: approval.id, status: approval.status, autoApproved: approval.autoApproved },
+        'remote push: skipped non-card approval',
+      );
+      return;
+    }
+    if (!(await this.#stillAwaitingUser(approval.id))) return;
     if (!this.#markApprovalOnce(approval.id)) return;
     let targets: Awaited<ReturnType<RemotePushService['listTargets']>>;
     try {
@@ -206,6 +220,26 @@ export class RemotePushService {
     if (targets.length === 0) return;
     for (const target of targets) {
       await this.pushToDevice(target.deviceId, target.token, target.environment, approval.id);
+    }
+  }
+
+  /**
+   * 库内当前状态复核：仅 `pending` 且非自动决定的审批还在等用户。行不存在（事件
+   * 不带库行的测试夹具 / 审批已被清理）时沿用事件本身已做的判定，不阻断真弹卡推送。
+   */
+  async #stillAwaitingUser(approvalId: string): Promise<boolean> {
+    try {
+      const row = (await this.#db
+        .prepare('select status, auto_approved from approvals where id = ?')
+        .get(approvalId)) as { status: string; auto_approved: number } | undefined;
+      if (row === undefined) return true;
+      return row.status === 'pending' && row.auto_approved === 0;
+    } catch (error) {
+      this.#logger.warn(
+        { approvalId, error: error instanceof Error ? error.message : String(error) },
+        'remote push: approval state recheck failed',
+      );
+      return true;
     }
   }
 
@@ -334,6 +368,14 @@ export class RemotePushService {
     }
     return true;
   }
+}
+
+/**
+ * 真正弹卡：审批处于待用户决定的 `pending`，且不是自动裁决（自动授权 / 自动拒绝
+ * 的行带 `autoApproved: true` 且已 resolved）。
+ */
+export function isCardAwaitingUser(approval: Pick<Approval, 'status' | 'autoApproved'>): boolean {
+  return approval.status === 'pending' && approval.autoApproved !== true;
 }
 
 /** 测试辅助：解析 `push.result` 帧 `data`（hub 与测试共用同一 schema）。 */
