@@ -62,14 +62,19 @@ describe('ArtVideoPlayer 接线', () => {
     expect(player).not.toContain('fullscreenWeb: false');
     expect(player).toContain('art.controls.add(');
     expect(player).toContain("name: 'playbackRate'");
-    expect(player).toContain('formatPlaybackRate(art.playbackRate)');
+    expect(player).toContain("from './art-video-speed-menu'");
+    expect(player).toContain('new VideoSpeedMenuController(');
+    expect(player).toContain('speedController.attachControl(element)');
+    expect(player).toContain('click: () => speedController.toggle()');
+    expect(player).toContain('getRate: () => art.playbackRate');
     expect(player).toContain('art.playbackRate = rate');
     expect(player).toContain('kepcup-art-speed-menu');
-    expect(player).toContain("speedMenu.classList.toggle('is-open', open)");
-    expect(player).toContain("art.on('video:ratechange', syncSpeedState)");
-    expect(player).toContain("document.addEventListener('pointerdown', onDocPointerDown, true)");
-    expect(player).toContain('VIDEO_SPEED_MENU_ESCAPE_PRIORITY');
+    expect(player).toContain("art.on('video:ratechange', () => speedController.sync())");
+    expect(player).toContain('registerEscape: registerEscapeLayer');
+    expect(player).toContain('speedController.destroy()');
     expect(player).not.toContain('setting.toggle');
+    // 行为（开合 / 键盘焦点 / 外部点击 / 指针移出 / Esc 优先级 / 销毁清理）见
+    // art-video-speed-menu.test.ts，直接驱动 VideoSpeedMenuController。
     expect(player).toContain("art.on('fullscreenWeb'");
     expect(player).toContain('registerEscapeLayer');
     expect(player).toContain('art.fullscreenWeb = false');

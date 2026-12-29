@@ -10,8 +10,8 @@
     formatPlaybackRate,
     VIDEO_FULLSCREEN_ESCAPE_PRIORITY,
     VIDEO_PLAYBACK_RATES,
-    VIDEO_SPEED_MENU_ESCAPE_PRIORITY,
   } from './art-video-options';
+  import { VideoSpeedMenuController, type SpeedMenuItemHandle } from './art-video-speed-menu';
   import {
     FALLBACK_VIDEO_ASPECT_RATIO,
     FALLBACK_VIDEO_WIDTH,
@@ -136,72 +136,19 @@
     });
 
     // 控制条直达倍速按钮：点击弹出常用档位列表（不再走设置二级菜单）。
-    // 弹层挂在播放器容器内（同 ArtPlayer 自带设置面板的定位口径，避免被外层圆角裁掉），
-    // 打开时注册 Esc 层级，优先级高于窗口全屏，Esc 只关弹层不退出全屏。
+    // 弹层挂在播放器容器内（同 ArtPlayer 自带设置面板的定位口径，避免被外层圆角
+    // 裁掉）；开合、键盘操作（tabindex + Enter/Space、方向键/Home/End）、点击外部 /
+    // 指针移出播放器关闭、Esc 只关弹层不退出全屏与销毁清理统一由
+    // VideoSpeedMenuController 负责。
     const speedLabel = document.createElement('span');
     speedLabel.className = 'kepcup-art-speed-label';
-    speedLabel.textContent = formatPlaybackRate(art.playbackRate);
     const speedMenu = document.createElement('div');
     speedMenu.className = 'kepcup-art-speed-menu';
-    speedMenu.setAttribute('role', 'menu');
-    speedMenu.setAttribute('aria-label', copy.playSpeed);
-    speedMenu.setAttribute('aria-hidden', 'true');
-
-    let speedOpen = false;
-    let removeSpeedEscape: (() => void) | null = null;
-    const speedItems: { rate: number; el: HTMLButtonElement }[] = [];
-
-    const syncSpeedState = () => {
-      const current = art.playbackRate;
-      speedLabel.textContent = formatPlaybackRate(current);
-      for (const { rate, el } of speedItems) {
-        const active = Math.abs(rate - current) < 0.001;
-        el.classList.toggle('is-active', active);
-        el.setAttribute('aria-checked', active ? 'true' : 'false');
-      }
-    };
-
-    let speedControl: HTMLElement | undefined;
-    const onDocPointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      if (!(target instanceof Node)) return;
-      if (speedMenu.contains(target) || speedControl?.contains(target)) return;
-      setSpeedOpen(false);
-    };
-
-    const setSpeedOpen = (open: boolean) => {
-      if (speedOpen === open) return;
-      speedOpen = open;
-      speedMenu.classList.toggle('is-open', open);
-      speedMenu.setAttribute('aria-hidden', open ? 'false' : 'true');
-      speedControl?.setAttribute('aria-expanded', open ? 'true' : 'false');
-      if (open) {
-        syncSpeedState();
-        document.addEventListener('pointerdown', onDocPointerDown, true);
-        if (removeSpeedEscape === null) {
-          removeSpeedEscape = registerEscapeLayer({
-            priority: VIDEO_SPEED_MENU_ESCAPE_PRIORITY,
-            onEscape: () => {
-              if (!speedOpen) return false;
-              setSpeedOpen(false);
-              return true;
-            },
-          });
-        }
-      } else {
-        document.removeEventListener('pointerdown', onDocPointerDown, true);
-        if (removeSpeedEscape !== null) {
-          removeSpeedEscape();
-          removeSpeedEscape = null;
-        }
-      }
-    };
-
+    const speedItems: SpeedMenuItemHandle[] = [];
     for (const rate of VIDEO_PLAYBACK_RATES) {
       const item = document.createElement('button');
       item.type = 'button';
       item.className = 'kepcup-art-speed-item';
-      item.setAttribute('role', 'menuitemradio');
       item.dataset.rate = String(rate);
       const text = document.createElement('span');
       text.textContent = formatPlaybackRate(rate);
@@ -210,32 +157,37 @@
       check.setAttribute('aria-hidden', 'true');
       check.textContent = '✓';
       item.append(text, check);
-      item.addEventListener('click', () => {
-        art.playbackRate = rate;
-        syncSpeedState();
-        setSpeedOpen(false);
-      });
-      speedItems.push({ rate, el: item });
       speedMenu.append(item);
+      speedItems.push({ rate, el: item });
     }
     art.template.$player.append(speedMenu);
-    speedControl = art.controls.add({
+    const speedController = new VideoSpeedMenuController({
+      menu: speedMenu,
+      label: speedLabel,
+      items: speedItems,
+      player: art.template.$player,
+      doc: document,
+      getRate: () => art.playbackRate,
+      setRate: (rate) => {
+        art.playbackRate = rate;
+      },
+      registerEscape: registerEscapeLayer,
+      copy,
+    });
+    speedController.sync();
+    art.controls.add({
       name: 'playbackRate',
       position: 'right',
       index: 55,
       tooltip: copy.playSpeed,
       style: { minWidth: 'auto', padding: '0 8px' },
       html: speedLabel,
-      click: () => setSpeedOpen(!speedOpen),
+      click: () => speedController.toggle(),
       mounted: (element) => {
-        element.setAttribute('role', 'button');
-        element.setAttribute('aria-haspopup', 'menu');
-        element.setAttribute('aria-expanded', 'false');
-        element.setAttribute('aria-label', copy.playSpeed);
+        speedController.attachControl(element);
       },
     });
-    syncSpeedState();
-    art.on('video:ratechange', syncSpeedState);
+    art.on('video:ratechange', () => speedController.sync());
 
     // 窗口全屏（fullscreenWeb）铺满窗口时接入全局 Esc 层级：优先级高于媒体灯箱，
     // 一次 Esc 只退出窗口全屏，不连带关闭下层浮层；退出时自动注销。
@@ -283,11 +235,7 @@
 
     return () => {
       disposed = true;
-      document.removeEventListener('pointerdown', onDocPointerDown, true);
-      if (removeSpeedEscape !== null) {
-        removeSpeedEscape();
-        removeSpeedEscape = null;
-      }
+      speedController.destroy();
       speedMenu.remove();
       syncFullscreenLayer(false);
       try {

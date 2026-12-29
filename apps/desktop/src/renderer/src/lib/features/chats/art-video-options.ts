@@ -11,9 +11,17 @@ import { ESCAPE_PRIORITY } from '../shell/escape-layers';
  */
 export const VIDEO_PLAYBACK_RATES: readonly number[] = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
-/** 倍速按钮展示文案：整数不带小数（1x），小数保留原始精度（1.25x）。 */
+/** 默认倍速（video / ArtPlayer 默认 1x；非法输入兜底也按 1x 展示）。 */
+export const DEFAULT_PLAYBACK_RATE = 1;
+
+/**
+ * 倍速按钮展示文案：整数不带小数（1x），小数按两位小数四舍五入后去掉尾随 0
+ * （六档常用值最多两位小数，显示不变，如 0.75x / 1.25x）。
+ * 非有限数或 <= 0 是防御分支（HTMLMediaElement.playbackRate 不接受这些值），
+ * 按默认 1x 展示。
+ */
 export function formatPlaybackRate(rate: number): string {
-  if (!Number.isFinite(rate) || rate <= 0) return '1x';
+  if (!Number.isFinite(rate) || rate <= 0) return `${DEFAULT_PLAYBACK_RATE}x`;
   return `${Number(rate.toFixed(2))}x`;
 }
 
