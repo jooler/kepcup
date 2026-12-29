@@ -257,6 +257,7 @@ declare global {
             title?: string;
             memberUserIds?: string[];
           }): Promise<{ created: boolean; conversation: unknown }>;
+          getOrCreateSelfConversation?(): Promise<{ conversation: unknown }>;
           searchImUsers(input: {
             q: string;
             limit?: number;

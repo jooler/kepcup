@@ -119,6 +119,8 @@ export class ConnectImState {
   searchUsersAvailable = $state(false);
   userProfileAvailable = $state(false);
   groupManagementAvailable = $state(false);
+  /** 自我会话（Saved Messages）：旧 preload 缺方法时隐藏 / 提示重启。 */
+  selfConversationAvailable = $state(false);
 
   attachmentBusy = $state<Record<string, 'downloading' | 'reading' | null>>({});
   attachmentPreviews = $state<Record<string, string>>({});
@@ -178,6 +180,7 @@ export class ConnectImState {
     if (parsed.code === 'CHAT_KEYSTORE_UNAVAILABLE') return t('connectIm.errKeystoreUnavailable');
     if (parsed.code === 'CHAT_DB_UNREADABLE') return t('connectIm.errDbUnreadable');
     if (parsed.code === 'CHAT_NO_API') return t('connectIm.errNoApi');
+    if (parsed.code === 'CHAT_NOT_OPEN') return t('connectIm.errChatNotOpen');
     if (parsed.code === 'IM_DISABLED') return t('connectIm.errImDisabled');
     if (parsed.code === 'IM_BANNED') return t('connectIm.errImBanned');
     if (parsed.code === 'IM_MUTED') return t('connectIm.errImMuted');
@@ -200,6 +203,7 @@ export class ConnectImState {
   #applyCapabilities(chat: PlatformChatApi | null): void {
     this.searchUsersAvailable = typeof chat?.searchImUsers === 'function';
     this.userProfileAvailable = typeof chat?.getImUserProfile === 'function';
+    this.selfConversationAvailable = typeof chat?.getOrCreateSelfConversation === 'function';
     this.groupManagementAvailable =
       chat !== null &&
       typeof chat.updateConversation === 'function' &&
@@ -1023,6 +1027,32 @@ export class ConnectImState {
       await this.loadLocal();
       await this.selectConversation(created.conversation.conversationId);
       return created.conversation.conversationId;
+    } catch (error) {
+      throw new Error(this.#errorText(error), { cause: error });
+    }
+  }
+
+  /**
+   * 打开 / 创建自我会话（Saved Messages）：幂等获取或创建 type=self 会话，
+   * 写回本地库并选中。已存在时复用同一个会话，不重复创建。
+   */
+  async openSelfConversation(): Promise<string> {
+    const chat = this.#chat;
+    if (chat === null) throw new Error(t('connectIm.notConnected'));
+    if (typeof chat.getOrCreateSelfConversation !== 'function') {
+      throw new Error(t('connectIm.featureUnavailableRestart'));
+    }
+    try {
+      const result = await chat.getOrCreateSelfConversation();
+      const conversationId = result.conversation.conversationId;
+      try {
+        await chat.refreshConversation({ conversationId });
+      } catch {
+        // 成员信息稍后同步补全。
+      }
+      await this.loadLocal();
+      await this.selectConversation(conversationId);
+      return conversationId;
     } catch (error) {
       throw new Error(this.#errorText(error), { cause: error });
     }

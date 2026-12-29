@@ -845,6 +845,40 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
     }
   });
 
+  it('getOrCreateSelfConversation 幂等返回自我会话并写回本地库', async () => {
+    const { host, api, invoke, setCurrentAccount, cleanup } = setupHost();
+    try {
+      setCurrentAccount('u-self-chat');
+      await invoke('platform:chat:open', { accountId: 'u-self-chat' });
+      api.getOrCreateSelfConversationImpl = async () =>
+        serverConversation('conv-self', {
+          type: 'self',
+          title: '',
+          ownerUserId: 'u-self-chat',
+          memberCount: 1,
+          lastSeq: 0,
+        });
+      const first = (await invoke('platform:chat:getOrCreateSelfConversation')) as {
+        conversation: { conversationId: string; type: string; title: string };
+      };
+      expect(first.conversation.conversationId).toBe('conv-self');
+      expect(first.conversation.type).toBe('self');
+      expect(first.conversation.title).toBe('');
+      const second = (await invoke('platform:chat:getOrCreateSelfConversation')) as {
+        conversation: { conversationId: string };
+      };
+      expect(second.conversation.conversationId).toBe('conv-self');
+      expect(api.calls.getOrCreateSelfConversation).toBe(2);
+      const listed = (await invoke('platform:chat:getConversations')) as {
+        conversations: Array<{ conversationId: string; type: string }>;
+      };
+      expect(listed.conversations.map((c) => c.conversationId)).toContain('conv-self');
+    } finally {
+      await host.close();
+      cleanup();
+    }
+  });
+
   it('resolveAttachmentMedia 不注册为 IPC 通道，账号不一致时 fail-closed', async () => {
     const { host, invoke, setCurrentAccount, cleanup } = setupHost();
     try {

@@ -63,6 +63,7 @@ export interface ConnectImClientLike {
     body: CreateConversationInput,
     signal?: AbortSignal,
   ): Promise<CreateConversationResult>;
+  getOrCreateSelfConversation(signal?: AbortSignal): Promise<ServerConversation>;
   recallMessage(conversationId: string, messageId: string, signal?: AbortSignal): Promise<void>;
   createReport(
     body: { messageId: string; category: string; description?: string },
@@ -135,6 +136,7 @@ export function createChatApiFromConnectClient(client: ConnectImClientLike): Cha
     markConversationRead: (conversationId, body, signal) =>
       client.markConversationRead(conversationId, body, signal),
     createConversation: (body, signal) => client.createConversation(body, signal),
+    getOrCreateSelfConversation: (signal) => client.getOrCreateSelfConversation(signal),
     recallMessage: (conversationId, messageId, signal) =>
       client.recallMessage(conversationId, messageId, signal),
     createReport: (body, signal) => client.createReport(body, signal),
@@ -197,6 +199,12 @@ export function withRetryOnUnauthorized(
       : {
           createConversation: (body: CreateConversationInput, signal?: AbortSignal) =>
             retry(() => api.createConversation!(body, signal)),
+        }),
+    ...(api.getOrCreateSelfConversation === undefined
+      ? {}
+      : {
+          getOrCreateSelfConversation: (signal?: AbortSignal) =>
+            retry(() => api.getOrCreateSelfConversation!(signal)),
         }),
     ...(api.recallMessage === undefined
       ? {}

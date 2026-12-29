@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowLeft, Ban, Trash2, UserCheck } from '@lucide/svelte';
+  import { ArrowLeft, Ban, MessageSquareText, Trash2, UserCheck } from '@lucide/svelte';
   import { toast } from 'svelte-sonner';
   import type { ImContact } from '@kepcup/chat-store';
   import { t } from '$lib/i18n';
@@ -34,10 +34,12 @@
     contact,
     onBack,
     onDeleted,
+    onSelfMessage,
   }: {
     contact: ImContact;
     onBack: () => void;
     onDeleted?: () => void;
+    onSelfMessage?: () => void;
   } = $props();
 
   const isSelf = $derived(contact.isSelf === true);
@@ -221,6 +223,17 @@
     >
       {t('contacts.selfContactHint')}
     </p>
+    {#if onSelfMessage !== undefined}
+      <Button
+        size="sm"
+        class="w-full justify-start gap-2"
+        onclick={() => onSelfMessage()}
+        data-testid="contact-edit-self-message"
+      >
+        <MessageSquareText class="size-4" aria-hidden="true" />
+        {t('connectIm.selfChatEntry')}
+      </Button>
+    {/if}
   {:else}
     <section class="space-y-3 rounded-xl border p-4" data-testid="contact-edit-meta">
       <label class="block space-y-1">

@@ -1405,3 +1405,23 @@ type PresignOptions struct {
 **测试**：contacts-index.test.ts（拼音首字母 / 拉丁 / 数字符号 emoji→#、分组排序与无空分组、字母导航禁用态）、contacts-tabs.test.ts（tab 生成与失效回落）、contact-edit.test.ts（标签解析与校验、显示名、草稿）、contacts-actions.test.ts（Bot / 项目组编辑导航次序）、connect-contacts.svelte.test.ts（加载 / 未登录 / 不可用 / 失败、保存 / 删除 / 拉黑 / 解除拉黑、自己不可操作、在途防重）、contacts-ui.test.ts（静态守卫：发消息按钮移除、tab / 字母导航 / 编辑页接线、自己分支无删除拉黑、双语文案齐备）；contacts-cards-compositing.test.ts 同步改列表行；connect-im-format.svelte.test.ts 增 self 标题；packages/chat-store/test/ipc.test.ts 增通讯录 IPC 六通道；packages/shared/test/unit/connect-contract.test.ts 增通讯录与自我会话客户端方法；e2e narrow-layout.spec.ts 通讯录用例改为点条目进 Bot 编辑界面（未在本轮跑 Electron e2e）。
 
 **未做**：新建自我会话入口（Connect 视图「新建单聊 / 自我备忘」按钮）、搜索 / 新建会话处的自我会话入口；团队端点 tab 暂未加字母索引（保留原有好友栏 / 团队名册结构）；移动端同步未改；Web Console 联系人运维页未做。
+
+### 11.21 桌面端自我会话入口 UI（2026-12-30，宿主仓）
+
+**范围**：把 Connect 自我会话（Saved Messages）接进桌面端，包括 chat-store / preload / platform-chat 链路、Connect 视图入口与通讯录自己条目的入口；不改 Connect 服务端契约。
+
+**链路接入**
+
+- packages/chat-store：types.ts 的 ChatApi 增可选 `getOrCreateSelfConversation(signal?) → ServerConversation`；connect-api.ts（ConnectImClientLike / createChatApiFromConnectClient / withRetryOnUnauthorized）与 ipc.ts 新增 `platform:chat:getOrCreateSelfConversation`（调用服务端幂等端点，写回本地会话库并返回 `{ conversation }`，返回记录为本地 `ConversationRecord`）。
+- apps/desktop：preload / shim.d.ts / platform-chat.ts 同步可选方法 `getOrCreateSelfConversation`；旧 preload 缺方法时 `selfConversationAvailable=false`，调用提示重启。
+- connect-im.svelte.ts：`#applyCapabilities` 探测 `selfConversationAvailable`；新增 `openSelfConversation()`（`#chat` 未连接 / 缺方法 / 服务异常分别映射本地化提示；成功后 `loadLocal` + `selectConversation` 选中该会话，已存在时复用同一会话不重复创建）；`#errorText` 增 `CHAT_NOT_OPEN` 登录引导提示。
+
+**UI 入口**
+
+- Connect 视图（ConnectImView.svelte）：左栏标题栏新增「给自己发消息」图标按钮（`data-testid=connect-im-self-chat`）；新建单聊表单顶部新增同样的「给自己发消息」入口行（`connect-im-direct-self`）。
+- 新建单聊搜索 / 手动输入：选中或输入的用户是自己（`userId === connectIm.selfUserId`）时改走自我会话，不创建普通 1:1。
+- 通讯录真人联系人：「自己」条目编辑页（ContactEditView）新增「给自己发消息」按钮（`contact-edit-self-message`），点击确保 Connect 就绪后 `openSelfConversation()` 并 `shell.openConnectIm(conversationId)` 进入会话；未登录 / 未连接时 toast 提示。自己条目仍无备注 / 标签 / 删除 / 拉黑入口。
+- 自我会话在会话列表展示沿用既有逻辑：标题固定「我自己」（`connectIm.selfConversation`），头像用标题首字占位，详情窗口不显示群管理入口，消息收发沿用既有 composer。
+- 文案：新增 `connectIm.selfChatEntry`（给自己发消息）、`connectIm.errChatNotOpen`（未连接登录引导）。
+
+**测试**：packages/chat-store/test/ipc.test.ts（`platform:chat:getOrCreateSelfConversation` 幂等、写回本地库）；connect-im.svelte.test.ts（`openSelfConversation` 幂等获取并选中、旧 preload 缺方法提示重启）；connect-im-ui.test.ts（入口 testid 与链路守卫、双语文案）；contacts-ui.test.ts（自己编辑页入口与接线守卫）。

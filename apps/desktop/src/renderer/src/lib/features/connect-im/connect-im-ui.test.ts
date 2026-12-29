@@ -69,8 +69,10 @@ describe('Connect IM UI（静态守卫）', () => {
     for (const id of [
       'connect-im-view',
       'connect-im-conversation-list',
+      'connect-im-self-chat',
       'connect-im-new-direct',
       'connect-im-new-group',
+      'connect-im-direct-self',
       'connect-im-conversation',
       'connect-im-conversation-title',
       'connect-im-preview',
@@ -208,6 +210,14 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(state).toContain('removeConversationMember');
     expect(state).toContain('updateConversationMemberRole');
     expect(state).toContain('leaveConversation');
+    expect(state).toContain('getOrCreateSelfConversation');
+    expect(state).toContain('openSelfConversation');
+    expect(state).toContain('selfConversationAvailable');
+    expect(view).toContain('openSelfChat');
+    expect(view).toContain('connectIm.openSelfConversation');
+    expect(view).toContain('connect-im-self-chat');
+    expect(view).toContain('connect-im-direct-self');
+    expect(view).toContain('connectIm.selfUserId');
     expect(view).toContain('ConnectUserSearch');
     expect(view).toContain('NewConversationForm');
     expect(view).toContain('UserProfileLookup');

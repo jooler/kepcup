@@ -205,6 +205,10 @@ export class ChatIpcHost {
       wrap((input) => this.createConversation(input)),
     );
     register(
+      'platform:chat:getOrCreateSelfConversation',
+      wrap(() => this.getOrCreateSelfConversation()),
+    );
+    register(
       'platform:chat:searchImUsers',
       wrap((input) => this.searchImUsers(input)),
     );
@@ -461,6 +465,19 @@ export class ChatIpcHost {
     store.upsertConversation(result.conversation);
     const stored = store.getConversation(result.conversation.id);
     return { created: result.created, conversation: stored ?? result.conversation };
+  }
+
+  /** 幂等获取 / 创建自我会话（type=self），写回本地库并返回最新会话记录。 */
+  async getOrCreateSelfConversation(): Promise<{ conversation: unknown }> {
+    const api = await this.#apiForCurrent();
+    if (api.getOrCreateSelfConversation === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持自我会话');
+    }
+    const result = await api.getOrCreateSelfConversation();
+    const store = await this.#store();
+    store.upsertConversation(result);
+    const stored = store.getConversation(result.id);
+    return { conversation: stored ?? result };
   }
 
   async searchImUsers(input: unknown): Promise<ImUserSearchResult> {

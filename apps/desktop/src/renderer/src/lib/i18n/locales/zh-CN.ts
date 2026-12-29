@@ -5874,6 +5874,7 @@ export const zhCN = {
   'connectIm.messagePlaceholder': '输入消息，Enter 发送',
   'connectIm.selfLabel': '我',
   'connectIm.selfConversation': '我自己',
+  'connectIm.selfChatEntry': '给自己发消息',
   'connectIm.systemLabel': '系统消息',
   'connectIm.time.justNow': '刚刚',
   'connectIm.close': '关闭',
@@ -5923,6 +5924,8 @@ export const zhCN = {
   'connectIm.errKeystoreUnavailable': '系统安全存储不可用，无法打开本地聊天库',
   'connectIm.errDbUnreadable': '本地聊天库无法解密或已损坏',
   'connectIm.errNoApi': '当前未连接 KepCup Connect 账号',
+  'connectIm.errChatNotOpen':
+    '尚未连接 KepCup Connect，请先在 设置 → 个人资料 → KepCup Connect 登录后重试',
   'connectIm.errImDisabled': 'IM 服务未开启',
   'connectIm.errImBanned': '当前账号已被禁止使用 IM 发送',
   'connectIm.errImMuted': '当前账号已被禁言',

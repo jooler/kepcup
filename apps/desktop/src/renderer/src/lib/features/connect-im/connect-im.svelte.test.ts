@@ -80,6 +80,9 @@ const mocks = vi.hoisted(() => {
         avatarUrl: null,
       },
     })),
+    getOrCreateSelfConversation: vi.fn(async (): Promise<{ conversation: ConversationRecord }> => ({
+      conversation: selfConversation(),
+    })),
     updateConversation: vi.fn(async () => ({ conversation: null, members: [] })),
     addConversationMembers: vi.fn(async () => ({ conversation: null, members: [] })),
     removeConversationMember: vi.fn(async () => ({ conversation: null, members: [] })),
@@ -139,6 +142,28 @@ afterEach(async () => {
   // 停止本用例实例遗留的轮询定时器：未登录态 init 不会再注册定时器。
   mocks.accountApi.status.mockResolvedValue({ authenticated: false, user: null });
 });
+
+function selfConversation(overrides: Partial<ConversationRecord> = {}): ConversationRecord {
+  return {
+    conversationId: 'conv-self',
+    type: 'self',
+    title: '',
+    avatarUrl: null,
+    ownerUserId: 'u1',
+    announcement: null,
+    status: 'active',
+    lastSeq: 0,
+    lastMessageAt: null,
+    lastMessageId: null,
+    lastReadSeq: 0,
+    unreadCount: 0,
+    mutedUntil: null,
+    syncedSeq: 0,
+    createdAt: 0,
+    updatedAt: 0,
+    ...overrides,
+  };
+}
 
 async function readyState(): Promise<InstanceType<typeof ConnectImState>> {
   mocks.accountApi.status.mockResolvedValue({
@@ -1196,6 +1221,51 @@ describe('ConnectImState 代次校验与 restart / init 串行（阶段 D 复审
       await flushing;
       expect(mocks.chat.getConversations).not.toHaveBeenCalled();
     } finally {
+      await cleanupState(state);
+    }
+  });
+});
+
+describe('ConnectImState 自我会话', () => {
+  it('openSelfConversation 幂等获取自我会话并写回列表、选中会话', async () => {
+    const self = selfConversation();
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [self] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation: self, members: [] });
+    const state = await readyState();
+    try {
+      expect(state.selfConversationAvailable).toBe(true);
+      const id = await state.openSelfConversation();
+      expect(id).toBe('conv-self');
+      expect(mocks.chat.getOrCreateSelfConversation).toHaveBeenCalledTimes(1);
+      expect(mocks.chat.refreshConversation).toHaveBeenCalledWith({ conversationId: 'conv-self' });
+      expect(state.selectedConversationId).toBe('conv-self');
+      expect(state.conversations.map((item) => item.conversationId)).toContain('conv-self');
+      // 已存在时再次打开复用同一会话，不重复创建。
+      await state.openSelfConversation();
+      expect(mocks.chat.getOrCreateSelfConversation).toHaveBeenCalledTimes(2);
+      expect(state.selectedConversationId).toBe('conv-self');
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      await cleanupState(state);
+    }
+  });
+
+  it('旧 preload 缺自我会话方法时提示重启', async () => {
+    const original = mocks.chat.getOrCreateSelfConversation;
+    (mocks.chat as unknown as Record<string, unknown>).getOrCreateSelfConversation = undefined;
+    const state = new ConnectImState();
+    try {
+      mocks.accountApi.status.mockResolvedValue({
+        authenticated: true,
+        user: { userId: 'u1', displayName: '甲' },
+      });
+      await state.init();
+      expect(state.status).toBe('ready');
+      expect(state.selfConversationAvailable).toBe(false);
+      await expect(state.openSelfConversation()).rejects.toThrow('重新打开应用');
+    } finally {
+      (mocks.chat as unknown as Record<string, unknown>).getOrCreateSelfConversation = original;
       await cleanupState(state);
     }
   });

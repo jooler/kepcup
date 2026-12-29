@@ -36,6 +36,7 @@ export class FakeChatApi implements ChatApi {
   createConversationImpl?: (
     body: CreateConversationInput,
   ) => MaybePromise<CreateConversationResult>;
+  getOrCreateSelfConversationImpl?: () => MaybePromise<ServerConversation>;
   listConversationsImpl?: (query?: {
     cursor?: string;
     limit?: number;
@@ -95,6 +96,7 @@ export class FakeChatApi implements ChatApi {
   readonly calls = {
     getConversation: [] as string[],
     createConversation: [] as CreateConversationInput[],
+    getOrCreateSelfConversation: 0,
     listConversations: [] as Array<{ cursor?: string; limit?: number } | undefined>,
     listMessages: [] as Array<{
       conversationId: string;
@@ -144,6 +146,14 @@ export class FakeChatApi implements ChatApi {
     this.calls.createConversation.push(body);
     if (this.createConversationImpl !== undefined) return this.createConversationImpl(body);
     throw new Error('createConversationImpl not configured');
+  }
+
+  async getOrCreateSelfConversation(_signal?: AbortSignal): Promise<ServerConversation> {
+    this.calls.getOrCreateSelfConversation += 1;
+    if (this.getOrCreateSelfConversationImpl !== undefined) {
+      return this.getOrCreateSelfConversationImpl();
+    }
+    throw new Error('getOrCreateSelfConversationImpl not configured');
   }
 
   async listConversations(

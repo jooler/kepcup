@@ -254,6 +254,8 @@ export interface ChatApi {
     body: CreateConversationInput,
     signal?: AbortSignal,
   ): Promise<CreateConversationResult>;
+  /** 幂等获取 / 创建自我会话（Saved Messages，type=self）。 */
+  getOrCreateSelfConversation?(signal?: AbortSignal): Promise<ServerConversation>;
   recallMessage?(conversationId: string, messageId: string, signal?: AbortSignal): Promise<void>;
   createReport?(
     body: { messageId: string; category: string; description?: string },

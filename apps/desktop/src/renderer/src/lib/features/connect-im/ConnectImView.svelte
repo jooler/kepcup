@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ImUserSummary } from '@kepcup/chat-store';
   import { onDestroy, onMount, untrack } from 'svelte';
-  import { Check, Plus, RefreshCw, Trash2, Users, X } from '@lucide/svelte';
+  import { Check, MessageSquareText, Plus, RefreshCw, Trash2, Users, X } from '@lucide/svelte';
   import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
   import { Button } from '$lib/components/ui/button';
@@ -54,6 +54,7 @@
 
   let confirmClear = $state(false);
   let clearing = $state(false);
+  let openingSelf = $state(false);
 
   // 手动输入 UUID 时预览公开名片（防抖；仅在手动输入展开且能力可用时查询）。
   $effect(() => {
@@ -64,7 +65,26 @@
     untrack(() => profileLookup.setUserId(id));
   });
 
+  /** 打开「给自己发消息」（自我会话，Saved Messages）：已存在则复用，失败弹提示。 */
+  async function openSelfChat(): Promise<void> {
+    if (openingSelf) return;
+    openingSelf = true;
+    try {
+      await connectIm.openSelfConversation();
+      form.close();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t('connectIm.actionFailed'));
+    } finally {
+      openingSelf = false;
+    }
+  }
+
   function pickDirectUser(user: ImUserSummary): void {
+    // 选中自己（isSelf / 同名用户）：走自我会话，不创建普通 1:1。
+    if (connectIm.selfUserId !== null && user.userId === connectIm.selfUserId) {
+      void openSelfChat();
+      return;
+    }
     form.pickDirectUser(user);
   }
 
@@ -82,7 +102,11 @@
     form.creating = true;
     try {
       if (mode === 'direct') {
-        await connectIm.createDirect(form.directTargetId);
+        if (connectIm.selfUserId !== null && form.directTargetId === connectIm.selfUserId) {
+          await connectIm.openSelfConversation();
+        } else {
+          await connectIm.createDirect(form.directTargetId);
+        }
       } else {
         await connectIm.createGroup(form.groupTitle, form.groupMemberIds);
       }
@@ -185,6 +209,17 @@
           <Button
             size="icon-sm"
             variant="ghost"
+            aria-label={t('connectIm.selfChatEntry')}
+            title={t('connectIm.selfChatEntry')}
+            disabled={openingSelf}
+            onclick={() => void openSelfChat()}
+            data-testid="connect-im-self-chat"
+          >
+            <MessageSquareText class="size-4" aria-hidden="true" />
+          </Button>
+          <Button
+            size="icon-sm"
+            variant="ghost"
             aria-label={t('connectIm.newDirect')}
             title={t('connectIm.newDirect')}
             onclick={() => form.open('direct')}
@@ -226,6 +261,16 @@
           data-mode={form.mode}
         >
           {#if form.mode === 'direct'}
+            <button
+              type="button"
+              class="flex w-full items-center gap-2 rounded-md border border-dashed px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/40"
+              disabled={openingSelf}
+              onclick={() => void openSelfChat()}
+              data-testid="connect-im-direct-self"
+            >
+              <MessageSquareText class="size-3.5 shrink-0" aria-hidden="true" />
+              <span class="min-w-0 flex-1 truncate">{t('connectIm.selfChatEntry')}</span>
+            </button>
             {#if connectIm.searchUsersAvailable}
               <div class="space-y-1 text-xs">
                 <span class="text-muted-foreground">{t('connectIm.findUserLabel')}</span>

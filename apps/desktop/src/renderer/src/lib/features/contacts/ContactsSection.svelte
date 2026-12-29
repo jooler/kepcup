@@ -51,6 +51,7 @@
   import { buildContactTabs, resolveActiveContactTab } from './contacts-tabs';
   import { openBotContactEditor, openProjectContactEditor } from './contacts-actions';
   import { connectContacts } from './connect-contacts.svelte';
+  import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
   import ContactsLetterNav from './ContactsLetterNav.svelte';
   import ContactEditView from './ContactEditView.svelte';
 
@@ -409,6 +410,25 @@
   function lastSeenLabel(member: { lastSeenAt?: number }): string | null {
     if (member.lastSeenAt === undefined) return null;
     return t('team.lastSeen', { time: new Date(member.lastSeenAt).toLocaleString() });
+  }
+
+  /** 真人联系人自己的「给自己发消息」：确保 Connect 就绪后打开自我会话（Saved Messages）。 */
+  async function openConnectSelfChat(): Promise<void> {
+    try {
+      if (connectIm.status === 'idle') await connectIm.init();
+      if (connectIm.status === 'unauthenticated') {
+        toast.error(t('connectIm.notLoggedInHint'));
+        return;
+      }
+      if (connectIm.status !== 'ready') {
+        toast.error(connectIm.error ?? t('connectIm.notConnected'));
+        return;
+      }
+      const conversationId = await connectIm.openSelfConversation();
+      shell.openConnectIm(conversationId);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : t('common.actionFailed'));
+    }
   }
 
   /** 点「我」= 打开自我会话（team.dm.open 无目标）。 */
@@ -1061,6 +1081,7 @@
       contact={editingContact}
       onBack={() => (editingContactId = null)}
       onDeleted={() => (editingContactId = null)}
+      onSelfMessage={() => void openConnectSelfChat()}
     />
   {:else if activeTab?.kind === 'people' && connectContacts.status !== 'ready'}
     {#if connectContacts.status === 'loading' || connectContacts.status === 'idle'}

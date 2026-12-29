@@ -72,6 +72,10 @@ describe('通讯录改造（静态守卫）', () => {
     expect(editView).toContain('contact-edit-delete');
     expect(editView).toContain('contact-edit-block');
     expect(editView).toContain('contact-edit-unblock');
+    expect(editView).toContain('contact-edit-self-message');
+    expect(editView).toContain('onSelfMessage');
+    expect(section).toContain('openConnectSelfChat');
+    expect(section).toContain('connectIm.openSelfConversation');
     expect(editView).toContain('connectContacts.saveMeta');
     expect(editView).toContain('connectContacts.deleteContact');
     expect(editView).toContain('connectContacts.blockContact');
@@ -149,6 +153,7 @@ describe('通讯录改造（静态守卫）', () => {
       'contacts.errImDisabled',
       'contacts.errNotConnected',
       'contacts.errInvalidInput',
+      'connectIm.selfChatEntry',
     ] as const;
     for (const key of keys) {
       expect(zhCN[key], `zh-CN 缺 ${key}`).toBeTruthy();

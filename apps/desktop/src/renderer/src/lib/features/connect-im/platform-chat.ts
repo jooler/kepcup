@@ -44,6 +44,8 @@ export interface PlatformChatApi {
     title?: string;
     memberUserIds?: string[];
   }): Promise<{ created: boolean; conversation: ConversationRecord }>;
+  /** 幂等获取 / 创建自我会话（type=self）；旧 preload 缺此方法时不提供入口。 */
+  getOrCreateSelfConversation?(): Promise<{ conversation: ConversationRecord }>;
   // 阶段 C 新增能力：旧 preload / 主进程未重启时缺这些方法，按可选能力探测，
   // 缺失只隐藏/禁用相关入口，不把整个 Connect IM 判为不可用。
   searchImUsers?(input: {

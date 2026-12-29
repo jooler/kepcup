@@ -324,6 +324,8 @@ const api = {
         memberUserIds?: string[];
       }): Promise<{ created: boolean; conversation: unknown }> =>
         ipcRenderer.invoke('platform:chat:createConversation', input),
+      getOrCreateSelfConversation: (): Promise<{ conversation: unknown }> =>
+        ipcRenderer.invoke('platform:chat:getOrCreateSelfConversation'),
       searchImUsers: (input: {
         q: string;
         limit?: number;

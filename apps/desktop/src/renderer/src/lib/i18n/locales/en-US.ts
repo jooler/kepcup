@@ -6251,6 +6251,7 @@ export const enUS = {
   'connectIm.messagePlaceholder': 'Type a message, Enter to send',
   'connectIm.selfLabel': 'Me',
   'connectIm.selfConversation': 'My self chat',
+  'connectIm.selfChatEntry': 'Message yourself',
   'connectIm.systemLabel': 'System message',
   'connectIm.time.justNow': 'Just now',
   'connectIm.close': 'Close',
@@ -6305,6 +6306,8 @@ export const enUS = {
     'System secure storage is unavailable — cannot open the local chat database.',
   'connectIm.errDbUnreadable': 'The local chat database cannot be decrypted or is corrupted',
   'connectIm.errNoApi': 'Not connected to a KepCup Connect account',
+  'connectIm.errChatNotOpen':
+    'Not connected to KepCup Connect. Sign in from Settings → Profile → KepCup Connect and retry.',
   'connectIm.errImDisabled': 'IM service is disabled',
   'connectIm.errImBanned': 'This account is banned from sending IM messages',
   'connectIm.errImMuted': 'This account is muted',
