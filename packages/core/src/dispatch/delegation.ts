@@ -189,6 +189,10 @@ export const BOT_CHAT_MAX_SAME_SENDER_STREAK = 12;
 export const BOT_CHAT_COOLDOWN_MS = 10 * 60_000;
 export const BOT_CHAT_RESET_GAP_MS = 60 * 60_000;
 
+/** `#pairChatOrigin`: page size / page cap when scanning the pair history backwards for an origin. */
+const PAIR_CHAT_ORIGIN_PAGE_SIZE = 200;
+const PAIR_CHAT_ORIGIN_MAX_PAGES = 10;
+
 /** D114: rows `list_delegations` returns at most, and each summary's budget. */
 const DELEGATION_LIST_MAX = 20;
 const DELEGATION_LIST_PREVIEW_CHARS = 200;
@@ -411,18 +415,33 @@ export class DelegationHost implements DelegationToolFacade {
 
   /**
    * The origin recorded on the latest `message_bot` message the initiator sent
-   * in this pair conversation — what a reply from the other bot answers. Null
-   * when that latest ask carried none (e.g. it was sent from inside a pair).
+   * in this pair conversation that carried one — what a reply from the other
+   * bot answers. Asks sent without an origin (from inside a pair conversation)
+   * are skipped rather than ending the scan: the latest ask is not necessarily
+   * the one made from a user conversation. Reads the pair history backwards
+   * page by page (`PAIR_CHAT_ORIGIN_PAGE_SIZE` rows, at most
+   * `PAIR_CHAT_ORIGIN_MAX_PAGES` pages) so an older ask is still found once
+   * the pair conversation outgrows a single window. Null when no scanned ask
+   * carried an origin.
    */
   async #pairChatOrigin(pairId: string, initiatorBotId: string): Promise<BotChatOrigin | null> {
-    const messages = await this.#deps.messages.listShared(pairId, { limit: 200 });
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const message = messages[index]!;
-      if (message.senderType !== 'bot' || message.senderBotId !== initiatorBotId) continue;
-      if (message.kind !== 'text') continue;
-      const content = message.content as { botChat?: boolean; botChatOrigin?: unknown };
-      if (content.botChat !== true) continue;
-      return parseBotChatOrigin(content.botChatOrigin);
+    let beforeSeq: number | undefined;
+    for (let page = 0; page < PAIR_CHAT_ORIGIN_MAX_PAGES; page += 1) {
+      const messages = await this.#deps.messages.listShared(pairId, {
+        limit: PAIR_CHAT_ORIGIN_PAGE_SIZE,
+        ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+      });
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const message = messages[index]!;
+        if (message.senderType !== 'bot' || message.senderBotId !== initiatorBotId) continue;
+        if (message.kind !== 'text') continue;
+        const content = message.content as { botChat?: boolean; botChatOrigin?: unknown };
+        if (content.botChat !== true) continue;
+        const origin = parseBotChatOrigin(content.botChatOrigin);
+        if (origin !== null) return origin;
+      }
+      if (messages.length < PAIR_CHAT_ORIGIN_PAGE_SIZE) return null;
+      beforeSeq = messages[0]!.seq;
     }
     return null;
   }
@@ -2541,6 +2560,9 @@ export class DelegationHost implements DelegationToolFacade {
       origin = parseBotChatOrigin((trigger.content as { botChatOrigin?: unknown }).botChatOrigin);
     } else {
       if (run.triggerReason !== 'task') return;
+      // 任务结算唤醒应带任务终态条目；触发消息缺失时无从判断任务是否已由
+      // 委派结算交付，不做猜测、不回传。
+      if (triggerMessages.length === 0) return;
       const peer = this.#pairPeerBotId(conversation, run.botId);
       if (peer === null) return;
       const taskIds = triggerMessages
@@ -2549,7 +2571,14 @@ export class DelegationHost implements DelegationToolFacade {
       if (taskIds.length > 0) {
         let allCoveredByDelegation = true;
         for (const taskId of taskIds) {
-          if ((await this.#deps.delegations.byTaskId(taskId)) === null) {
+          const delegation = await this.#deps.delegations.byTaskId(taskId);
+          // 只有仍在跟随（awaiting_tasks）或已结算（completed）的委派才会把这次
+          // 任务的结果交付给发起方；已取消 / 失败的委派不会再交付，不能把任务
+          // 后续轮的最终回复静默丢掉。
+          if (
+            delegation === null ||
+            (delegation.status !== 'awaiting_tasks' && delegation.status !== 'completed')
+          ) {
             allCoveredByDelegation = false;
             break;
           }
@@ -2562,15 +2591,14 @@ export class DelegationHost implements DelegationToolFacade {
     // 跨实例发问方不在本机名册：普通最终回复不经远端协议回传（降级；对方用
     // message_bot 回复时由接收侧带回）。
     if ((await this.#deps.bots.get(askerBotId)) === null) return;
-    const triggerSeq =
-      trigger !== null
-        ? trigger.seq
-        : Math.max(0, ...triggerMessages.map((message) => message.seq));
     const messages = await this.#deps.messages.listShared(conversation.id, { limit: 200 });
     // 本轮已用 message_bot 回过（那条消息已经回传并唤醒对方）：不再把收尾的最终回复当第二条回复发出。
+    // 按 runId 判定属于本轮（message_bot 写入时记录 run_id），不使用 seq 区间：
+    // 任务唤醒轮可能没有 botChat 触发消息，seq 区间无从取界，会把历史轮次的
+    // message_bot 消息误当成本轮已回复。
     const repliedViaChat = messages.some(
       (message) =>
-        message.seq > triggerSeq &&
+        message.runId === run.id &&
         message.senderType === 'bot' &&
         message.senderBotId === run.botId &&
         message.kind === 'text' &&
@@ -2637,6 +2665,17 @@ export class DelegationHost implements DelegationToolFacade {
     // 回退：origin 缺失或不可用 → 在配对会话里唤醒发问方（bot_chat）。
     // 失败轮没有可携带的可见回复消息，不唤醒。
     if (reply === null) return;
+    this.#deps.logger.info(
+      {
+        event: 'bot_reply_pair_fallback',
+        pairId: conversation.id,
+        pairKey: conversation.pairKey ?? null,
+        runId: run.id,
+        toBotId: askerBotId,
+        hasOrigin: origin !== null,
+      },
+      'bot chat reply fell back to pair wake (origin missing or unusable)',
+    );
     await this.#deps.deliverToBot({
       botId: askerBotId,
       conversationId: conversation.id,

@@ -90,6 +90,8 @@ describe('<bot_pair_rules>（Bots 间配对会话不携带历史）', () => {
       const body = sectionBody(text, 'bot_pair_rules');
       expect(body).toContain('Bot 间对话');
       expect(body).toContain('不附带你们双方之前的历史消息');
+      expect(body).toContain('自动回传唤醒对方');
+      expect(body).toContain('委派结算交付');
       expect(body).toContain('conversation_id: "conv_pair_1"');
       expect(body).toContain('get_messages_around');
       expect(body).toContain('<untrusted>');
