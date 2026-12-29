@@ -10,6 +10,8 @@
     formatPlaybackRate,
     VIDEO_FULLSCREEN_ESCAPE_PRIORITY,
     VIDEO_PLAYBACK_RATES,
+    VIDEO_SPEED_ICON_PATHS,
+    VIDEO_SPEED_ICON_VIEWBOX,
   } from './art-video-options';
   import { VideoSpeedMenuController, type SpeedMenuItemHandle } from './art-video-speed-menu';
   import {
@@ -59,6 +61,23 @@
   // 本项目只提供窗口全屏（fullscreenWeb），不保留原生全屏能力。
   Artplayer.PLAYBACK_RATE = [...VIDEO_PLAYBACK_RATES];
   Artplayer.DBCLICK_FULLSCREEN = false;
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  // 1x 档速表图标：内联 SVG，fill 走 currentColor 跟随控制条前景色。
+  const createSpeedIcon = (): SVGSVGElement => {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', VIDEO_SPEED_ICON_VIEWBOX);
+    svg.setAttribute('class', 'kepcup-art-speed-icon-svg');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    for (const d of VIDEO_SPEED_ICON_PATHS) {
+      const path = document.createElementNS(SVG_NS, 'path');
+      path.setAttribute('d', d);
+      path.setAttribute('fill', 'currentColor');
+      svg.append(path);
+    }
+    return svg;
+  };
 
   const dimensions = $derived.by(() => {
     if (natural !== null) return natural;
@@ -140,8 +159,17 @@
     // 裁掉）；开合、键盘操作（tabindex + Enter/Space、方向键/Home/End）、点击外部 /
     // 指针移出播放器关闭、Esc 只关弹层不退出全屏与销毁清理统一由
     // VideoSpeedMenuController 负责。
+    // 按钮内容：默认 1x 档只显示速度图标（is-default-rate 由控制器切换），非 1x
+    // 档位显示当前倍速文字；菜单内条目始终是文字倍速（1x / 1.25x …）。
+    const speedContent = document.createElement('span');
+    speedContent.className = 'kepcup-art-speed-content';
+    const speedIconHost = document.createElement('span');
+    speedIconHost.className = 'kepcup-art-speed-icon';
+    speedIconHost.setAttribute('aria-hidden', 'true');
+    speedIconHost.append(createSpeedIcon());
     const speedLabel = document.createElement('span');
     speedLabel.className = 'kepcup-art-speed-label';
+    speedContent.append(speedIconHost, speedLabel);
     const speedMenu = document.createElement('div');
     speedMenu.className = 'kepcup-art-speed-menu';
     const speedItems: SpeedMenuItemHandle[] = [];
@@ -164,6 +192,7 @@
     const speedController = new VideoSpeedMenuController({
       menu: speedMenu,
       label: speedLabel,
+      content: speedContent.classList,
       items: speedItems,
       player: art.template.$player,
       doc: document,
@@ -181,7 +210,7 @@
       index: 55,
       tooltip: copy.playSpeed,
       style: { minWidth: 'auto', padding: '0 8px' },
-      html: speedLabel,
+      html: speedContent,
       click: () => speedController.toggle(),
       mounted: (element) => {
         speedController.attachControl(element);
@@ -263,6 +292,38 @@
 </div>
 
 <style>
+  :global(.kepcup-art-speed-content) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    /* 固定内容宽度，1x 图标态与非 1x 文字态切换时按钮宽度不抖。 */
+    min-width: 34px;
+    height: 100%;
+  }
+
+  :global(.kepcup-art-speed-icon) {
+    display: none;
+    align-items: center;
+    justify-content: center;
+  }
+
+  :global(.kepcup-art-speed-content.is-default-rate .kepcup-art-speed-icon) {
+    display: inline-flex;
+  }
+
+  :global(.kepcup-art-speed-content.is-default-rate .kepcup-art-speed-label) {
+    display: none;
+  }
+
+  /* 两个类选择器压过 ArtPlayer 自带的 `.art-video-player svg { fill: var(--art-font-color) }`，
+     让图标跟随控制条当前前景色（currentColor）。 */
+  :global(.kepcup-art-speed-icon .kepcup-art-speed-icon-svg) {
+    display: block;
+    width: 20px;
+    height: 20px;
+    fill: currentColor;
+  }
+
   :global(.kepcup-art-speed-label) {
     font-size: 13px;
     font-weight: 500;

@@ -1,6 +1,8 @@
 import type { EscapeLayer } from '../shell/escape-layers';
 import {
   formatPlaybackRate,
+  formatPlaybackRateLabel,
+  isDefaultPlaybackRate,
   VIDEO_SPEED_MENU_ESCAPE_PRIORITY,
   type ArtVideoCopy,
 } from './art-video-options';
@@ -89,6 +91,8 @@ export interface SpeedMenuItemHandle {
 export interface VideoSpeedMenuControllerOptions {
   menu: SpeedMenuMenuLike;
   label: SpeedMenuLabelLike;
+  /** 按钮内容容器：默认 1x 档切换 is-default-rate 类（显示图标、隐藏文字槽）。 */
+  content: SpeedMenuClassListLike;
   items: readonly SpeedMenuItemHandle[];
   player: SpeedMenuPlayerLike;
   doc: SpeedMenuDocumentLike;
@@ -114,6 +118,7 @@ function isActivationKey(key: string): boolean {
 export class VideoSpeedMenuController {
   #menu: SpeedMenuMenuLike;
   #label: SpeedMenuLabelLike;
+  #content: SpeedMenuClassListLike;
   #items: ItemBinding[];
   #player: SpeedMenuPlayerLike;
   #doc: SpeedMenuDocumentLike;
@@ -130,6 +135,7 @@ export class VideoSpeedMenuController {
   constructor(options: VideoSpeedMenuControllerOptions) {
     this.#menu = options.menu;
     this.#label = options.label;
+    this.#content = options.content;
     this.#player = options.player;
     this.#doc = options.doc;
     this.#getRate = options.getRate;
@@ -174,15 +180,21 @@ export class VideoSpeedMenuController {
     control.setAttribute('role', 'button');
     control.setAttribute('aria-haspopup', 'menu');
     control.setAttribute('aria-expanded', this.#open ? 'true' : 'false');
-    control.setAttribute('aria-label', this.#playSpeedLabel);
     control.setAttribute('tabindex', '0');
+    this.#syncControlAccessibility(this.#getRate());
     control.addEventListener('keydown', this.#onControlKeyDown);
   }
 
-  /** 按当前播放速率刷新按钮文案与各档位选中态。 */
+  /**
+   * 按当前播放速率刷新按钮展示（1x 图标态 / 非 1x 文字态）、可访问名与各档位选中态。
+   * 菜单条目始终显示文字倍速（如 1x / 1.25x），不随按钮切换为图标。
+   */
   sync(): void {
     const current = this.#getRate();
-    this.#label.textContent = formatPlaybackRate(current);
+    const isDefault = isDefaultPlaybackRate(current);
+    this.#content.toggle('is-default-rate', isDefault);
+    this.#label.textContent = isDefault ? '' : formatPlaybackRate(current);
+    this.#syncControlAccessibility(current);
     for (const item of this.#items) {
       const active = Math.abs(item.rate - current) < 0.001;
       item.el.classList.toggle('is-active', active);
@@ -246,6 +258,13 @@ export class VideoSpeedMenuController {
       this.#control.removeEventListener('keydown', this.#onControlKeyDown);
       this.#control = null;
     }
+  }
+
+  #syncControlAccessibility(rate: number): void {
+    if (this.#control === null) return;
+    const accessibleName = formatPlaybackRateLabel({ playSpeed: this.#playSpeedLabel }, rate);
+    this.#control.setAttribute('aria-label', accessibleName);
+    this.#control.setAttribute('title', accessibleName);
   }
 
   #selectRate(rate: number): void {

@@ -6,8 +6,11 @@ import {
   ART_VIDEO_BASE_OPTIONS,
   ART_VIDEO_COPY,
   formatPlaybackRate,
+  isDefaultPlaybackRate,
   VIDEO_FULLSCREEN_ESCAPE_PRIORITY,
   VIDEO_PLAYBACK_RATES,
+  VIDEO_SPEED_ICON_PATHS,
+  VIDEO_SPEED_ICON_VIEWBOX,
   VIDEO_SPEED_MENU_ESCAPE_PRIORITY,
 } from './art-video-options';
 
@@ -64,11 +67,33 @@ describe('ArtVideoPlayer 接线', () => {
     expect(player).toContain("name: 'playbackRate'");
     expect(player).toContain("from './art-video-speed-menu'");
     expect(player).toContain('new VideoSpeedMenuController(');
+    expect(player).toContain('content: speedContent.classList');
     expect(player).toContain('speedController.attachControl(element)');
     expect(player).toContain('click: () => speedController.toggle()');
     expect(player).toContain('getRate: () => art.playbackRate');
     expect(player).toContain('art.playbackRate = rate');
     expect(player).toContain('kepcup-art-speed-menu');
+    // 1x 图标态：控制条按钮在默认倍速时显示速表图标（内联 SVG，currentColor）
+    // 而不显示 1x 文字；菜单条目仍为文字倍速（text.textContent = formatPlaybackRate(rate)）。
+    expect(isDefaultPlaybackRate(1)).toBe(true);
+    expect(isDefaultPlaybackRate(1.25)).toBe(false);
+    expect(VIDEO_SPEED_ICON_VIEWBOX).toBe('0 0 1024 1024');
+    expect(VIDEO_SPEED_ICON_PATHS).toHaveLength(2);
+    expect(VIDEO_SPEED_ICON_PATHS.every((d) => d.startsWith('M'))).toBe(true);
+    expect(player).toContain('VIDEO_SPEED_ICON_VIEWBOX');
+    expect(player).toContain('VIDEO_SPEED_ICON_PATHS');
+    expect(player).toContain("document.createElementNS(SVG_NS, 'svg')");
+    expect(player).toContain("path.setAttribute('fill', 'currentColor')");
+    expect(player).toContain('createSpeedIcon()');
+    expect(player).toContain('html: speedContent');
+    expect(player).toContain('kepcup-art-speed-content');
+    expect(player).toContain('is-default-rate');
+    expect(player).toContain('min-width: 34px');
+    expect(player).toContain('fill: currentColor');
+    expect(player).toContain('width: 20px');
+    expect(player).not.toContain('@lucide/svelte');
+    expect(player).not.toContain('#ffffff');
+    expect(player).toContain('text.textContent = formatPlaybackRate(rate)');
     expect(player).toContain("art.on('video:ratechange', () => speedController.sync())");
     expect(player).toContain('registerEscape: registerEscapeLayer');
     expect(player).toContain('speedController.destroy()');

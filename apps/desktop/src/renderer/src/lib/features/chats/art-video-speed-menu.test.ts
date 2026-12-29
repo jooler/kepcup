@@ -3,12 +3,17 @@ import { EscapeLayerStack, type EscapeEventLike } from '../shell/escape-layers';
 import {
   ART_VIDEO_COPY,
   formatPlaybackRate,
+  formatPlaybackRateLabel,
+  isDefaultPlaybackRate,
   VIDEO_FULLSCREEN_ESCAPE_PRIORITY,
   VIDEO_PLAYBACK_RATES,
+  VIDEO_SPEED_ICON_PATHS,
+  VIDEO_SPEED_ICON_VIEWBOX,
   VIDEO_SPEED_MENU_ESCAPE_PRIORITY,
 } from './art-video-options';
 import {
   VideoSpeedMenuController,
+  type SpeedMenuClassListLike,
   type SpeedMenuControlLike,
   type SpeedMenuDocumentLike,
   type SpeedMenuKeyEventLike,
@@ -182,14 +187,18 @@ function setup(initialRate = 1) {
   const menu = new FakeElement(tracker);
   const items = VIDEO_PLAYBACK_RATES.map((itemRate) => {
     const el = new FakeElement(tracker);
+    // 菜单条目始终是文字倍速，与 ArtVideoPlayer 的实际构造一致。
+    el.textContent = formatPlaybackRate(itemRate);
     menu.children.push(el);
     return { rate: itemRate, el };
   });
   const label = new FakeElement(tracker);
+  const content = new FakeElement(tracker);
   const control = new FakeElement(tracker);
   const controller = new VideoSpeedMenuController({
     menu: menu as unknown as SpeedMenuMenuLike,
     label: label as unknown as SpeedMenuLabelLike,
+    content: content.classList as unknown as SpeedMenuClassListLike,
     items,
     player: player as unknown as SpeedMenuPlayerLike,
     doc: doc as unknown as SpeedMenuDocumentLike,
@@ -215,6 +224,7 @@ function setup(initialRate = 1) {
       return found;
     },
     label,
+    content,
     control,
     tracker,
     getRate: () => rate,
@@ -239,6 +249,24 @@ describe('formatPlaybackRate', () => {
       expect(formatPlaybackRate(invalid)).toBe('1x');
     }
   });
+
+  it('默认 1x 判定与可访问名：1x 与兜底非法值走图标态，标签仍带当前倍速', () => {
+    expect(isDefaultPlaybackRate(1)).toBe(true);
+    expect(isDefaultPlaybackRate(Number.NaN)).toBe(true);
+    expect(isDefaultPlaybackRate(0)).toBe(true);
+    expect(isDefaultPlaybackRate(0.5)).toBe(false);
+    expect(isDefaultPlaybackRate(0.75)).toBe(false);
+    expect(isDefaultPlaybackRate(1.25)).toBe(false);
+    expect(isDefaultPlaybackRate(2)).toBe(false);
+    expect(formatPlaybackRateLabel(ART_VIDEO_COPY['zh-cn'], 1)).toBe('播放速度 1x');
+    expect(formatPlaybackRateLabel(ART_VIDEO_COPY.en, 1.25)).toBe('Play speed 1.25x');
+  });
+
+  it('1x 速表图标使用内联 SVG 路径数据（viewBox 1024，供 currentColor 着色）', () => {
+    expect(VIDEO_SPEED_ICON_VIEWBOX).toBe('0 0 1024 1024');
+    expect(VIDEO_SPEED_ICON_PATHS).toHaveLength(2);
+    expect(VIDEO_SPEED_ICON_PATHS.every((d) => d.startsWith('M') && d.length > 50)).toBe(true);
+  });
 });
 
 describe('VideoSpeedMenuController', () => {
@@ -249,7 +277,9 @@ describe('VideoSpeedMenuController', () => {
     expect(h.control.getAttribute('tabindex')).toBe('0');
     expect(h.control.getAttribute('aria-haspopup')).toBe('menu');
     expect(h.control.getAttribute('aria-expanded')).toBe('false');
-    expect(h.control.getAttribute('aria-label')).toBe('播放速度');
+    expect(h.control.getAttribute('aria-label')).toBe('播放速度 1.25x');
+    expect(h.control.getAttribute('title')).toBe('播放速度 1.25x');
+    expect(h.content.classes.has('is-default-rate')).toBe(false);
     expect(h.menu.getAttribute('role')).toBe('menu');
     expect(h.menu.getAttribute('aria-label')).toBe('播放速度');
     expect(h.menu.getAttribute('aria-hidden')).toBe('true');
@@ -264,6 +294,48 @@ describe('VideoSpeedMenuController', () => {
     expect(h.items.filter((item) => item.el.getAttribute('aria-checked') === 'false')).toHaveLength(
       5,
     );
+  });
+
+  it('默认 1x 档按钮为图标态（不含 1x 文字），菜单条目仍为文字；切换档位来回切换', () => {
+    const h = setup(1);
+    expect(h.content.classes.has('is-default-rate')).toBe(true);
+    expect(h.label.textContent).toBe('');
+    expect(h.control.getAttribute('aria-label')).toBe('播放速度 1x');
+    expect(h.control.getAttribute('title')).toBe('播放速度 1x');
+    expect(h.items.map((item) => item.el.textContent)).toEqual([
+      '0.5x',
+      '0.75x',
+      '1x',
+      '1.25x',
+      '1.5x',
+      '2x',
+    ]);
+
+    h.controller.open();
+    h.item(1).el.emit('click', {});
+    expect(h.getRate()).toBe(0.75);
+    expect(h.content.classes.has('is-default-rate')).toBe(false);
+    expect(h.label.textContent).toBe('0.75x');
+    expect(h.control.getAttribute('aria-label')).toBe('播放速度 0.75x');
+    expect(h.control.getAttribute('title')).toBe('播放速度 0.75x');
+
+    h.controller.open();
+    h.item(2).el.emit('click', {});
+    expect(h.getRate()).toBe(1);
+    expect(h.content.classes.has('is-default-rate')).toBe(true);
+    expect(h.label.textContent).toBe('');
+    expect(h.control.getAttribute('aria-label')).toBe('播放速度 1x');
+    expect(h.control.getAttribute('title')).toBe('播放速度 1x');
+    expect(h.item(2).el.classes.has('is-active')).toBe(true);
+    // 菜单条目始终是文字倍速，不随按钮切换为图标。
+    expect(h.items.map((item) => item.el.textContent)).toEqual([
+      '0.5x',
+      '0.75x',
+      '1x',
+      '1.25x',
+      '1.5x',
+      '2x',
+    ]);
   });
 
   it('键盘 Enter / Space 开合菜单：打开聚焦当前档位，Esc 只关弹层不退出窗口全屏', () => {
