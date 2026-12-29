@@ -1,7 +1,8 @@
 <script lang="ts">
   import { errorText, t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
-  import { core } from '$lib/rpc/client.svelte';
+  import { callSource, onSourceEvent } from '$lib/rpc/source-call';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import { triggers } from '$lib/stores/triggers.svelte';
   import { Button } from '$lib/components/ui/button';
   import {
@@ -22,12 +23,15 @@
     conversationId = undefined,
     active = true,
     testid = 'triggers-panel',
+    source = 'local',
   }: {
     /** Omitted = every trigger (settings overview). */
     conversationId?: string | undefined;
     /** bits-ui keeps inactive tab content mounted (hidden): fetch only when visible. */
     active?: boolean;
     testid?: string;
+    /** 数据来源（'local' 或 team:<hash>）：调用与事件订阅都走该来源连接。 */
+    source?: SourceId;
   } = $props();
 
   let entries = $state<TriggerEntry[]>([]);
@@ -40,7 +44,8 @@
   });
   $effect(() => {
     if (!active) return;
-    return core.onEvent('triggers.changed', (payload) => {
+    const target = source;
+    return onSourceEvent(target, 'triggers.changed', (payload) => {
       const { conversationId: changed } = payload as { conversationId?: unknown };
       // 别的对话的触发器变了不必刷新本列表；推送没带会话（启动评估批量改状态）
       // 时一律刷新。
@@ -60,7 +65,7 @@
     try {
       // Plain object literal — $state Proxy values never cross postMessage.
       const input = conversationId === undefined ? {} : { conversationId };
-      const result = (await core.call('triggers.list', input)) as { triggers: TriggerEntry[] };
+      const result = await callSource<{ triggers: TriggerEntry[] }>(source, 'triggers.list', input);
       if (seq === refreshSeq) entries = result.triggers;
     } catch (error) {
       if (seq === refreshSeq) {
@@ -76,7 +81,7 @@
   async function act(id: string, action: 'pause' | 'resume' | 'cancel'): Promise<void> {
     busy = true;
     try {
-      await triggers.act(id, action);
+      await triggers.act(id, action, source);
       toast.success(
         t(
           action === 'cancel'

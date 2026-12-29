@@ -3,7 +3,8 @@ import {
   type TaskView,
   type TasksListByBotCursor,
 } from '@kepcup/shared';
-import { core } from '$lib/rpc/client.svelte';
+import { callSource, onSourceEvent } from '$lib/rpc/source-call';
+import type { SourceId } from '$lib/rpc/connections.svelte';
 import { appendPage, mergeFirstPage, newestFirst } from './bot-tasks-pagination';
 
 /** `tasks.listByBot` 的一页响应（keyset 分页）。 */
@@ -13,11 +14,36 @@ interface TaskPage {
   nextCursor: TasksListByBotCursor | null;
 }
 
+export interface BotTasksSlice {
+  /** 当前列表归属的 Bot；null = 尚未加载。 */
+  botId: string | null;
+  items: TaskView[];
+  loading: boolean;
+  loadingMore: boolean;
+  hasMore: boolean;
+  /** 追加失败：面板停止自动重试，等用户滚动离开底部后再试（避免断网时死循环）。 */
+  loadMoreFailed: boolean;
+}
+
+function emptySlice(): BotTasksSlice {
+  return {
+    botId: null,
+    items: [],
+    loading: false,
+    loadingMore: false,
+    hasMore: false,
+    loadMoreFailed: false,
+  };
+}
+
 /**
  * D116 每 Bot 任务列表（docs/design/56 §2）：Bot 详情「任务」tab 的数据源，
  * `tasks.listByBot`（跨对话全集，created_at 倒序，keyset 分页）+ `task.updated`
- * 按 botId 过滤续期。面板滚动到底部追加下一页；RightPanel 的任务 tab 徽标不再
- * 依赖已加载页，改用 `botActiveTasks`（`tasks.activeByBot` + 增量）。
+ * 按 botId 过滤续期。面板滚动到底部追加下一页；RightPanel 的任务 tab 徽标
+ * 改为读同一份 slice 的进行中条目（团队来源 `tasks.activeByBot` 被服务端 deny）。
+ *
+ * 多来源（62.08 桌面融合）：按来源分区（每个来源一份当前 Bot 的列表与游标），
+ * 调用与事件订阅走 `callSource` / `onSourceEvent`；`source` 缺省恒为 `'local'`。
  *
  * 一致性约定：`items` 只可能为空或属于当前 `botId`——换 Bot 的 load 一开始就
  * 清空列表与游标（拉取失败也不把上一个 Bot 的任务算到新 Bot 头上）；每页落地
@@ -28,113 +54,153 @@ interface TaskPage {
  * 回来，同 taskId 去重不会重复）。
  */
 class BotTasksState {
-  /** 当前列表归属的 Bot；null = 尚未加载。 */
-  botId = $state<string | null>(null);
-  items = $state<TaskView[]>([]);
-  loading = $state(false);
-  loadingMore = $state(false);
-  hasMore = $state(false);
-  /** 追加失败：面板停止自动重试，等用户滚动离开底部后再试（避免断网时死循环）。 */
-  loadMoreFailed = $state(false);
-  /** 下一页的 keyset 游标；hasMore 为 false 时为 null。 */
-  #cursor: TasksListByBotCursor | null = null;
-  #started = false;
+  slices = $state<Record<string, BotTasksSlice>>({});
+  readonly #cursors = new Map<SourceId, TasksListByBotCursor | null>();
+  readonly #started = new Set<SourceId>();
   /** Latest-wins：慢响应不得覆盖新一次 load（仿 tasks store 的 seq 规则）。 */
-  #seq = 0;
+  readonly #seqs = new Map<SourceId, number>();
 
-  start(): void {
-    if (this.#started) return;
-    this.#started = true;
-    core.onEvent('task.updated', (payload) => {
+  sliceOf(source: SourceId = 'local'): BotTasksSlice {
+    return this.slices[source] ?? emptySlice();
+  }
+
+  #write(source: SourceId, slice: BotTasksSlice): void {
+    this.slices = { ...this.slices, [source]: slice };
+  }
+
+  #nextSeq(source: SourceId): number {
+    const seq = (this.#seqs.get(source) ?? 0) + 1;
+    this.#seqs.set(source, seq);
+    return seq;
+  }
+
+  start(source: SourceId = 'local'): void {
+    if (this.#started.has(source)) return;
+    this.#started.add(source);
+    onSourceEvent(source, 'task.updated', (payload) => {
       const view = (payload as { task?: TaskView }).task;
-      if (view === undefined || view.botId !== this.botId) return;
-      const index = this.items.findIndex((entry) => entry.taskId === view.taskId);
+      const slice = this.slices[source];
+      if (view === undefined || slice === undefined || view.botId !== slice.botId) return;
+      const index = slice.items.findIndex((entry) => entry.taskId === view.taskId);
       if (index >= 0) {
         // 已有行原位替换：终态更新不打破顺序。
-        const next = [...this.items];
+        const next = [...slice.items];
         next[index] = view;
-        this.items = next;
+        this.#write(source, { ...slice, items: next });
       } else {
         // 新派的任务按创建时间归位（排队中较老的任务开跑时不会伪装成最新）。
-        this.items = [...this.items, view].sort(newestFirst);
+        this.#write(source, { ...slice, items: [...slice.items, view].sort(newestFirst) });
       }
     });
   }
 
   /** 第一页（换 Bot / 手动刷新 / 打开任务 tab 都走这里）。 */
-  async load(botId: string): Promise<void> {
-    this.start();
-    const seq = (this.#seq += 1);
+  async load(botId: string, source: SourceId = 'local'): Promise<void> {
+    this.start(source);
+    const seq = this.#nextSeq(source);
+    const current = this.sliceOf(source);
     // 换 Bot 先清空：items 永远只属于当前 botId（失败也保持空，不错配徽标）。
-    const switched = this.botId !== botId;
+    const switched = current.botId !== botId;
+    const previousCursor = this.#cursors.get(source) ?? null;
+    const previousHasMore = current.hasMore;
     if (switched) {
-      this.items = [];
-      this.hasMore = false;
-      this.#cursor = null;
+      this.#write(source, {
+        ...emptySlice(),
+        botId,
+        loading: true,
+      });
+    } else {
+      // 同 Bot 刷新：保留旧的 hasMore / 游标，刷新失败时能继续往下翻。
+      this.#write(source, {
+        ...current,
+        botId,
+        loading: true,
+        loadingMore: false,
+        loadMoreFailed: false,
+      });
     }
-    // 同 Bot 刷新：保留旧的 hasMore / 游标，刷新失败时能继续往下翻。
-    const previousCursor = this.#cursor;
-    const previousHasMore = this.hasMore;
-    this.botId = botId;
-    this.loading = true;
-    // 在途 loadMore 被本次刷新作废：立即复位（它的 finally 因 seq 不一致不再改状态）。
-    this.loadingMore = false;
-    this.loadMoreFailed = false;
-    this.#cursor = null;
+    this.#cursors.set(source, null);
     const requestStartedAt = Date.now();
     try {
-      const result = (await core.call('tasks.listByBot', {
+      const result = await callSource<TaskPage>(source, 'tasks.listByBot', {
         botId,
         limit: TASKS_LIST_BY_BOT_PAGE_SIZE,
-      })) as TaskPage;
-      if (seq !== this.#seq || this.botId !== botId) return;
-      this.#cursor = result.nextCursor;
-      this.hasMore = result.hasMore;
-      this.items = mergeFirstPage(this.items, result.tasks, requestStartedAt);
+      });
+      if (seq !== this.#seqs.get(source) || this.sliceOf(source).botId !== botId) return;
+      const latest = this.sliceOf(source);
+      this.#cursors.set(source, result.nextCursor);
+      this.#write(source, {
+        ...latest,
+        hasMore: result.hasMore,
+        items: mergeFirstPage(latest.items, result.tasks, requestStartedAt),
+      });
     } catch {
       // 拉不到就保留当前列表（换 Bot 场景已是空列表）；游标与 hasMore 复原，
       // 失败后可继续滚动翻页（tab 里也有手动刷新）。
-      if (seq === this.#seq) {
-        this.#cursor = previousCursor;
-        this.hasMore = previousHasMore;
+      if (seq === this.#seqs.get(source)) {
+        const latest = this.sliceOf(source);
+        if (latest.botId === botId && switched) this.#cursors.set(source, previousCursor);
+        if (!switched) this.#cursors.set(source, previousCursor);
+        this.#write(source, { ...latest, hasMore: switched ? latest.hasMore : previousHasMore });
       }
     } finally {
-      if (seq === this.#seq) this.loading = false;
+      if (seq === this.#seqs.get(source)) {
+        this.#write(source, { ...this.sliceOf(source), loading: false });
+      }
     }
   }
 
   /** 追加下一页；游标 / hasMore / 在途请求任一不满足就忽略（滚动会重复触发）。 */
-  async loadMore(): Promise<void> {
-    const botId = this.botId;
-    const cursor = this.#cursor;
+  async loadMore(source: SourceId = 'local'): Promise<void> {
+    const slice = this.sliceOf(source);
+    const botId = slice.botId;
+    const cursor = this.#cursors.get(source) ?? null;
     if (botId === null || cursor === null) return;
-    if (!this.hasMore || this.loading || this.loadingMore) return;
-    const seq = this.#seq;
-    this.start();
-    this.loadingMore = true;
+    if (!slice.hasMore || slice.loading || slice.loadingMore) return;
+    const seq = this.#seqs.get(source) ?? 0;
+    this.start(source);
+    this.#write(source, { ...slice, loadingMore: true });
     try {
-      const result = (await core.call('tasks.listByBot', {
+      const result = await callSource<TaskPage>(source, 'tasks.listByBot', {
         botId,
         limit: TASKS_LIST_BY_BOT_PAGE_SIZE,
         cursor,
-      })) as TaskPage;
+      });
       // 期间换过 Bot / 刷新过：丢弃这页（不能把旧游标续到新列表上）。
-      if (seq !== this.#seq || this.botId !== botId) return;
-      this.#cursor = result.nextCursor;
-      this.hasMore = result.hasMore;
-      this.loadMoreFailed = false;
-      this.items = appendPage(this.items, result.tasks);
+      if (seq !== this.#seqs.get(source) || this.sliceOf(source).botId !== botId) return;
+      const latest = this.sliceOf(source);
+      this.#cursors.set(source, result.nextCursor);
+      this.#write(source, {
+        ...latest,
+        hasMore: result.hasMore,
+        loadMoreFailed: false,
+        items: appendPage(latest.items, result.tasks),
+      });
     } catch {
       // 失败保留当前页与游标，但暂停自动重试（否则 effect 会立刻重发同一页）。
-      if (seq === this.#seq) this.loadMoreFailed = true;
+      if (seq === this.#seqs.get(source)) {
+        this.#write(source, { ...this.sliceOf(source), loadMoreFailed: true });
+      }
     } finally {
-      if (seq === this.#seq) this.loadingMore = false;
+      if (seq === this.#seqs.get(source)) {
+        this.#write(source, { ...this.sliceOf(source), loadingMore: false });
+      }
     }
   }
 
   /** 用户把哨兵滚出视野（或刷新）后清掉失败标记，下次触底重试同一页。 */
-  clearLoadMoreFailure(): void {
-    if (this.loadMoreFailed) this.loadMoreFailed = false;
+  clearLoadMoreFailure(source: SourceId = 'local'): void {
+    const slice = this.slices[source];
+    if (slice?.loadMoreFailed === true) this.#write(source, { ...slice, loadMoreFailed: false });
+  }
+
+  /** 丢弃某来源的缓存列表与游标（测试 / 登出清理用）。 */
+  reset(source: SourceId = 'local'): void {
+    const next = { ...this.slices };
+    delete next[source];
+    this.slices = next;
+    this.#cursors.delete(source);
+    this.#seqs.delete(source);
   }
 }
 

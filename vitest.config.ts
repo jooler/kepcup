@@ -35,6 +35,9 @@ export default defineConfig({
         new URL('./packages/package-guard/src/index.ts', import.meta.url),
       ),
       '@kepcup/core': fileURLToPath(new URL('./packages/core/src/index.ts', import.meta.url)),
+      '@kepcup/chat-store': fileURLToPath(
+        new URL('./packages/chat-store/src/index.ts', import.meta.url),
+      ),
       // Plan A S1: the core schema model and its parity test consume the
       // schema package sources (not its build output).
       '@kepcup/schema': fileURLToPath(new URL('./packages/schema/src/index.ts', import.meta.url)),
@@ -54,6 +57,14 @@ export default defineConfig({
     pool: 'forks',
     projects: [
       { test: { name: 'shared', include: ['packages/shared/test/**/*.test.ts'] } },
+      {
+        test: {
+          name: 'chat-store',
+          include: ['packages/chat-store/test/**/*.test.ts'],
+          // Same as core: Windows runners are several times slower to hit the disk.
+          ...(process.platform === 'win32' ? { testTimeout: 30_000, hookTimeout: 60_000 } : {}),
+        },
+      },
       // D125 P1: @kepcup/plugin-sdk 插件侧运行时客户端（帧 dispatch / cancel / 限速）。
       { test: { name: 'plugin-sdk', include: ['packages/plugin-sdk/test/**/*.test.ts'] } },
       // Plan A S0a: @kepcup/schema 双方言 schema 模型与 DDL emitter（纯 TS）。

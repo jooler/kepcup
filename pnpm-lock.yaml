@@ -92,6 +92,9 @@ importers:
       '@humanspeak/svelte-virtual-list':
         specifier: 0.5.14
         version: 0.5.14(svelte@5.57.1(@typescript-eslint/types@8.76.0))
+      '@kepcup/chat-store':
+        specifier: workspace:*
+        version: link:../../packages/chat-store
       '@kepcup/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -143,6 +146,9 @@ importers:
       bits-ui:
         specifier: 2.19.3
         version: 2.19.3(@internationalized/date@3.12.0)(svelte@5.57.1(@typescript-eslint/types@8.76.0))
+      centrifuge:
+        specifier: 5.9.1
+        version: 5.9.1
       clsx:
         specifier: 2.1.1
         version: 2.1.1
@@ -431,6 +437,12 @@ importers:
       '@kepcup/shared':
         specifier: workspace:*
         version: link:../shared
+
+  packages/chat-store:
+    dependencies:
+      better-sqlite3-multiple-ciphers:
+        specifier: 13.2.0
+        version: 13.2.0
 
   packages/core:
     dependencies:
@@ -3428,6 +3440,9 @@ packages:
   ccount@2.0.1:
     resolution: {integrity: sha512-eyrF0jiFpY+3drT6383f1qhkbGsLSifNAjA61IUjZjmLCWjItY6LB9ft9YhoDgwfmclB2zhu51Lc7+95b8NRAg==}
 
+  centrifuge@5.9.1:
+    resolution: {integrity: sha512-jl8wogLBUoCefy4HxkzJsvpRSxVvsJHxMa/9y9FGdypOAQpE15bOzfhdzcjfviL/7orQRnkIW8AhDG0s+pMOmA==}
+
   chai@6.3.0:
     resolution: {integrity: sha512-XWAtwJ6OHO+tj0EKCs0Y2UamnyOxseZWltU4x2U2wh8g4AigdjwvtUjvLP2tqkA/avxHEtzxNaqGq/YGNwckKg==}
     engines: {node: '>=18'}
@@ -4268,6 +4283,10 @@ packages:
 
   eventemitter3@5.0.4:
     resolution: {integrity: sha512-mlsTRyGaPBjPedk6Bvw+aqbsXDtoAyAzm5MO7JgU+yVRyMQ5O8bD4Kcci7BS85f93veegeCPkL8R4GLClnjLFw==}
+
+  events@3.3.0:
+    resolution: {integrity: sha512-mQw+2fkQbALzQ7V0MY0IqdnXNOeTtP4r0lN9z7AAawCXgqea7bDii20AYrIBrFd/Hx0M2Ocz6S111CaFkUcb0Q==}
+    engines: {node: '>=0.8.x'}
 
   eventsource-parser@3.1.1:
     resolution: {integrity: sha512-EKN1vKAMcZ8MlYMpaNuxN6R9yakzH6uajHcHVTqWJzvu5pWw9DyhbP35HH8MVBQ+dZjAfDxk+A8NiR9KWaXiyQ==}
@@ -10729,6 +10748,11 @@ snapshots:
 
   ccount@2.0.1: {}
 
+  centrifuge@5.9.1:
+    dependencies:
+      events: 3.3.0
+      protobufjs: 7.6.6
+
   chai@6.3.0: {}
 
   chalk@4.1.2:
@@ -11656,6 +11680,8 @@ snapshots:
   etag@1.8.1: {}
 
   eventemitter3@5.0.4: {}
+
+  events@3.3.0: {}
 
   eventsource-parser@3.1.1: {}
 

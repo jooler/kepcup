@@ -603,6 +603,89 @@ describe('connect-account main process', () => {
     });
   });
 
+  describe('mainProcessRealtimeToken', () => {
+    it('携带 deviceId 申请 realtime token，返回 token / wsUrl / channels', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+      const { fetch, calls } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/realtime/token')) {
+          return jsonResponse({
+            token: 'rt-token-secret',
+            wsUrl: 'ws://localhost:8000/connection/websocket',
+            expiresAt: '2026-12-29T01:00:00.000Z',
+            channels: ['user:user-1'],
+          });
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const result = await account.mainProcessRealtimeToken();
+      expect(result).toEqual({
+        token: 'rt-token-secret',
+        wsUrl: 'ws://localhost:8000/connection/websocket',
+        expiresAt: '2026-12-29T01:00:00.000Z',
+        channels: ['user:user-1'],
+      });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.url).toBe('http://localhost:8080/api/v1/realtime/token');
+      expect(calls[0]?.headers.authorization).toBe(`Bearer ${ACCESS_1}`);
+      expect(calls[0]?.body).toEqual({ clientType: 'desktop', deviceId: 'device-1' });
+    });
+
+    it('401 时刷新一次令牌并重试；未登录返回 null', async () => {
+      const storage = createSafeStorage();
+      const seed = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/auth/sms/verify')) return jsonResponse(tokenPair());
+        if (call.url.endsWith('/api/v1/me')) return jsonResponse(meResponse());
+        return new Response(null, { status: 404 });
+      });
+      await seedSession(seed.fetch, storage);
+      let attempts = 0;
+      const { fetch } = createFetch((call) => {
+        if (call.url.endsWith('/api/v1/realtime/token')) {
+          attempts += 1;
+          if (attempts === 1) return errorResponse(401, 'UNAUTHORIZED', 'expired');
+          return jsonResponse({
+            token: 'rt-new',
+            wsUrl: 'ws://localhost:8000/connection/websocket',
+            expiresAt: '2026-12-29T01:00:00.000Z',
+            channels: ['user:user-1'],
+          });
+        }
+        if (call.url.endsWith('/api/v1/auth/refresh')) {
+          return jsonResponse(tokenPair({ accessToken: ACCESS_2, refreshToken: REFRESH_2 }));
+        }
+        return new Response(null, { status: 404 });
+      });
+      const account = makeAccount({ fetch, safeStorage: storage });
+      const result = await account.mainProcessRealtimeToken();
+      expect(result?.token).toBe('rt-new');
+      expect(attempts).toBe(2);
+
+      const tempDir = mkdtempSync(path.join(tmpdir(), 'kepcup-connect-rt-empty-'));
+      try {
+        const anon = new ConnectAccount({
+          statePath: () => path.join(tempDir, 'state.json'),
+          readFile: async () => null,
+          writeFile: writeConnectAccountState,
+          removeFile: removeConnectAccountState,
+          safeStorage: storage,
+          fetch,
+          deviceInfo: () => DEVICE,
+          env: DEFAULT_ENV,
+        });
+        expect(await anon.mainProcessRealtimeToken()).toBeNull();
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+  });
+
   describe('logout', () => {
     it('带 refreshToken 调服务端登出，并清除本地会话与落盘文件', async () => {
       const storage = createSafeStorage();

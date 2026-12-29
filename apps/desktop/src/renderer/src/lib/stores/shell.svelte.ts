@@ -36,14 +36,7 @@ export type {
 export type MainView = 'chats' | 'workbench';
 
 /** 项目组会话内容区的模块视图（D92 41 §11.2）；'settings' 是项目详情页。 */
-export type ProjectView =
-  | 'chat'
-  | 'wiki'
-  | 'board'
-  | 'tasks'
-  | 'okr'
-  | 'calendar'
-  | 'settings';
+export type ProjectView = 'chat' | 'wiki' | 'board' | 'tasks' | 'okr' | 'calendar' | 'settings';
 
 class ShellState {
   /**
@@ -70,14 +63,32 @@ class ShellState {
 
   openWorkbench(): void {
     this.workbenchIntent += 1;
+    this.imOpen = false;
+    this.settingsOpen = false;
     this.mainView = 'workbench';
     saveLastMainView(globalThis.localStorage ?? null, 'workbench');
   }
 
   /** 收口回对话视图并记住落点（`chat.select()` / 新建项目组）；启动时据此恢复。 */
   showChats(): void {
+    this.imOpen = false;
     this.mainView = 'chats';
     saveLastMainView(globalThis.localStorage ?? null, 'chats');
+  }
+
+  /**
+   * 阶段 2 步骤 7：桌面端 KepCup Connect 聊天页是否占用主区（与工作台 / 设置页互斥）。
+   * 入口受 `connectEntryVisible()` 开关控制，默认隐藏，生产部署后再开启。
+   */
+  imOpen = $state(false);
+
+  openConnectIm(): void {
+    this.closeSettings();
+    this.imOpen = true;
+  }
+
+  closeConnectIm(): void {
+    this.imOpen = false;
   }
 
   /**

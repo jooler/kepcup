@@ -1,7 +1,9 @@
 <script lang="ts">
   import type { BotProfile } from '@kepcup/shared';
+  import { untrack } from 'svelte';
   import { t } from '$lib/i18n';
-  import { plugins } from '$lib/features/plugins/plugins.svelte';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
+  import { sourcePlugins } from '$lib/features/plugins/source-plugins.svelte';
   import PluginIcon from '$lib/features/plugins/PluginIcon.svelte';
   import { Badge } from '$lib/components/ui/badge';
   import { Label } from '$lib/components/ui/label';
@@ -13,23 +15,26 @@
   } from './bot-plugins';
 
   /**
-   * 成员面（团队端点）Bot 详情「插件」区块：只读展示管理员在管理台绑定到该
+   * 成员面（团队来源）Bot 详情「插件」区块：只读展示管理员在管理台绑定到该
    * Bot 的插件。成员面没有 `plugins.*` 管理权限（method-policy admin plane），
    * 交互式的 BotPluginsSection 会调用 `plugins.instances.list` /
-   * `plugins.setBotPlugins` 等被拒方法——团队视图只读 `plugins.list`（服务器
-   * 目录，host 路径经 projection 剥掉），不渲染添加 / 移除 / 账号勾选。
+   * `plugins.setBotPlugins` 等被拒方法——团队视图只读该来源的 `plugins.list`
+   * （服务器目录，host 路径经 projection 剥掉），按 `source` 缓存，不渲染添加 /
+   * 移除 / 账号勾选，也**不**复用全局本机 `plugins` store（那是本机目录）。
    */
-  let { profile }: { profile: BotProfile } = $props();
+  let { profile, source }: { profile: BotProfile; source: SourceId } = $props();
 
   $effect(() => {
-    plugins.start();
-    void plugins.load().catch(() => undefined);
+    const target = source;
+    untrack(() => {
+      sourcePlugins.start(target);
+      void sourcePlugins.load(target);
+    });
   });
 
-  const added = $derived(addedPlugins(plugins.plugins, profile.runtime.plugin_ids));
-  const enabledSummary = $derived(
-    enabledPluginCount(profile.runtime.plugin_ids, plugins.plugins),
-  );
+  const slice = $derived(sourcePlugins.sliceOf(source));
+  const added = $derived(addedPlugins(slice.plugins, profile.runtime.plugin_ids));
+  const enabledSummary = $derived(enabledPluginCount(profile.runtime.plugin_ids, slice.plugins));
 </script>
 
 <div class="space-y-2" data-testid="bot-plugins-team" data-settings-anchor="bot-plugins">
@@ -47,14 +52,16 @@
   </div>
   <p class="text-xs text-muted-foreground">{t('botPanel.plugins.teamManagedHint')}</p>
 
-  {#if plugins.loadError !== null}
+  {#if slice.error !== null}
     <p class="text-xs text-destructive" data-testid="bot-plugins-error">
-      {t('plugins.loadFailed', { reason: plugins.loadError })}
+      {t('plugins.loadFailed', { reason: slice.error })}
     </p>
-  {:else if plugins.plugins.length === 0 && !plugins.loading}
+  {:else if slice.plugins.length === 0 && !slice.loading}
     <p class="text-xs text-muted-foreground" data-testid="bot-plugins-team-empty">
       {t('botPanel.plugins.empty')}
     </p>
+  {:else if slice.loading && slice.plugins.length === 0}
+    <p class="text-xs text-muted-foreground" data-testid="bot-plugins-team-loading">…</p>
   {:else if added.length === 0}
     <p class="text-xs text-muted-foreground" data-testid="bot-plugins-team-none-added">
       {t('botPanel.plugins.teamManagedEmpty')}

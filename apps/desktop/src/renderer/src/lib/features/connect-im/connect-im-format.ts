@@ -1,0 +1,162 @@
+import type { ConversationRecord, MemberRecord, MessageRecord } from '@kepcup/chat-store';
+// 相对导入：本模块被纯逻辑单测（desktop 项目）直接引入，那边没有 $lib 别名。
+import { t } from '../../i18n';
+
+export function isOwnMessage(message: MessageRecord, selfUserId: string | null): boolean {
+  return (
+    selfUserId !== null && message.senderType === 'user' && message.senderUserId === selfUserId
+  );
+}
+
+export function conversationTitle(
+  conversation: ConversationRecord,
+  members: readonly MemberRecord[],
+  selfUserId: string | null,
+): string {
+  const trimmed = conversation.title.trim();
+  if (trimmed !== '') return trimmed;
+  if (conversation.type === 'direct') {
+    const peer =
+      members.find((member) => member.userId !== selfUserId && member.status === 'active') ??
+      members.find((member) => member.userId !== selfUserId);
+    if (peer !== undefined) {
+      return peer.displayName?.trim() || peer.userId.slice(0, 8);
+    }
+    return t('connectIm.directFallback');
+  }
+  if (conversation.type === 'official') return t('connectIm.official');
+  return t('connectIm.groupFallback');
+}
+
+export function memberDisplayName(
+  members: readonly MemberRecord[],
+  userId: string | null,
+  selfUserId: string | null,
+): string {
+  if (userId === null) return t('connectIm.systemLabel');
+  if (userId === selfUserId) return t('connectIm.selfLabel');
+  const member = members.find((item) => item.userId === userId);
+  return member?.displayName?.trim() || userId.slice(0, 8);
+}
+
+export interface SystemMessageInfo {
+  event: string | null;
+  text: string;
+  known: boolean;
+}
+
+export function parseSystemPayload(payloadJson: string | null): Record<string, unknown> {
+  if (payloadJson === null || payloadJson.trim() === '') return {};
+  try {
+    const parsed: unknown = JSON.parse(payloadJson);
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // 非法 JSON：按未知系统消息渲染。
+  }
+  return {};
+}
+
+export function systemMessageInfo(payloadJson: string | null): SystemMessageInfo {
+  const payload = parseSystemPayload(payloadJson);
+  const event = typeof payload.event === 'string' ? payload.event : null;
+  switch (event) {
+    case 'group_created':
+      return { event, text: t('connectIm.system.groupCreated'), known: true };
+    case 'group_renamed': {
+      const title = typeof payload.title === 'string' ? payload.title : '';
+      return {
+        event,
+        text: t('connectIm.system.groupRenamed', { title }),
+        known: true,
+      };
+    }
+    case 'group_avatar_updated':
+      return { event, text: t('connectIm.system.groupAvatarUpdated'), known: true };
+    case 'group_announcement_updated':
+      return { event, text: t('connectIm.system.groupAnnouncementUpdated'), known: true };
+    case 'member_joined':
+      return { event, text: t('connectIm.system.memberJoined'), known: true };
+    case 'member_left':
+      return { event, text: t('connectIm.system.memberLeft'), known: true };
+    case 'member_removed':
+      return { event, text: t('connectIm.system.memberRemoved'), known: true };
+    case 'role_changed':
+      return { event, text: t('connectIm.system.roleChanged'), known: true };
+    case 'owner_transferred':
+      return { event, text: t('connectIm.system.ownerTransferred'), known: true };
+    case 'conversation_dissolved':
+      return { event, text: t('connectIm.system.conversationDissolved'), known: true };
+    default:
+      return {
+        event,
+        text:
+          event === null
+            ? t('connectIm.system.unknown')
+            : `${t('connectIm.system.unknown')} (${event})`,
+        known: false,
+      };
+  }
+}
+
+/** 会话列表最后一条消息摘要。 */
+export function messageSummary(message: MessageRecord | null): string {
+  if (message === null) return '';
+  if (message.recalledAt !== null) return t('connectIm.recalled');
+  if (message.messageType === 'system') return systemMessageInfo(message.payloadJson).text;
+  if (message.messageType === 'text') return message.body;
+  if (message.messageType === 'image') {
+    const caption = message.body.trim();
+    return caption === '' ? t('connectIm.image') : `${t('connectIm.image')} ${caption}`;
+  }
+  if (message.messageType === 'file') {
+    const name = message.attachment?.fileName ?? message.body.trim();
+    return name === '' ? t('connectIm.file') : `${t('connectIm.file')} ${name}`;
+  }
+  return t('connectIm.unknownMessageType', { type: message.messageType });
+}
+
+export function formatClock(ms: number | null, now = Date.now()): string {
+  if (ms === null || !Number.isFinite(ms)) return '';
+  const date = new Date(ms);
+  const current = new Date(now);
+  const sameDay =
+    date.getFullYear() === current.getFullYear() &&
+    date.getMonth() === current.getMonth() &&
+    date.getDate() === current.getDate();
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  if (sameDay) return `${hh}:${mm}`;
+  return `${date.getMonth() + 1}/${date.getDate()} ${hh}:${mm}`;
+}
+
+export function lastMessageTime(message: MessageRecord | null): number | null {
+  if (message === null) return null;
+  return message.createdAtServer ?? message.createdAtClient;
+}
+
+export function canRecallMessage(
+  message: MessageRecord,
+  selfUserId: string | null,
+  now = Date.now(),
+): boolean {
+  if (message.messageId === null || message.recalledAt !== null) return false;
+  if (!isOwnMessage(message, selfUserId)) return false;
+  if (message.status !== 'sent') return false;
+  const created = message.createdAtServer ?? message.createdAtClient;
+  return now - created <= 2 * 60 * 1000;
+}
+
+export function isDirectPeerRead(
+  message: MessageRecord,
+  conversation: ConversationRecord | null,
+  members: readonly MemberRecord[],
+  selfUserId: string | null,
+): boolean {
+  if (conversation === null || conversation.type !== 'direct') return false;
+  if (message.seq === null || message.status !== 'sent') return false;
+  const peer = members.find((member) => member.userId !== selfUserId && member.status === 'active');
+  if (peer === undefined) return false;
+  return peer.lastReadSeq >= message.seq;
+}

@@ -8,6 +8,7 @@
   import { lazyMarkdown, MARKDOWN_CONTROLS, type TableSnippetProps } from './markdown-lazy.svelte';
   import { setMentionSurface } from './mention-surface-context';
   import type { MentionChipSurface } from './mention-chip-pill';
+  import { resolveMarkdownShikiTheme } from './code-block-theme';
   import MentionLink from './MentionLink.svelte';
   import PlainLink from './PlainLink.svelte';
   import ExternalLinkModal from './ExternalLinkModal.svelte';
@@ -29,7 +30,9 @@
    * `surface`：气泡底色对应的强调色（仅用户气泡传），沿上下文下发给 Markdown
    * 深处的 MentionLink → MentionChip，用来决定胶囊的补底 / 前景（见
    * mention-chip-pill.ts：同色固定补白底、双自动取反色前景、当前非自动而目标
-   * 自动用白色）。不传时胶囊保持无底色无边框。
+   * 自动用白色）。不传时胶囊保持无底色无边框。同一表面还决定代码块的 shiki
+   * 主题对（气泡底色与页面明暗相反时反转，固定强调色气泡恒用深色主题），
+   * 见 code-block-theme.ts。
    *
    * `invertTheme`：提问卡明暗取反（卡片底色与页面主题相反），shiki 代码 token
    * 的主题必须跟着卡片而不是页面。传 true 时反转主题对：页面亮（卡片暗）用
@@ -113,8 +116,12 @@
     components: { a: PlainLink } satisfies StreamdownComponents,
   };
 
-  /** [亮, 暗]：反转后页面亮色主题（卡片深底）用 github-dark token。 */
-  const INVERTED_THEME: [string, string] = ['github-dark', 'github-light'];
+  /**
+   * 代码块 shiki 主题对：提问卡 `invertTheme`、用户气泡（黑白 / 项目组气泡
+   * 与页面明暗相反，固定强调色气泡恒为深底白字）交给 helper 选择；其余页面
+   * 表面宿主（Bot 气泡、Wiki、文件预览、消息全屏等）返回 undefined 走默认对。
+   */
+  const shikiTheme = $derived(resolveMarkdownShikiTheme({ invertTheme, surface }));
 </script>
 
 {#snippet externalLinkModal(props: LinkSafetyModalProps)}
@@ -142,7 +149,7 @@
     {content}
     {controls}
     plugins={lazyMarkdown.plugins}
-    shikiTheme={invertTheme ? INVERTED_THEME : undefined}
+    {shikiTheme}
     linkSafety={plainLinks
       ? PLAIN_LINK_OPTIONS.linkSafety
       : { enabled: true, renderModal: externalLinkModal }}

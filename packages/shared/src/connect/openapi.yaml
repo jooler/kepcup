@@ -28,6 +28,17 @@ info:
       `DELETE /api/v1/admin/session`（登出当前管理端会话）、`GET /api/v1/admin/audit-logs`（审计日志查询）、
       `/api/v1/admin/admins`（管理员账号列表 / 创建 / 启停 / 重置密码 / 吊销会话）。
       普通用户侧 `/api/v1/auth/*`、`/api/v1/me/*`、`/api/v1/realtime/token` 保持不变，供 KepCup 客户端注册登录使用。
+    - 阶段 2 步骤 1（IM 核心）：新增用户侧 `/api/v1/im/*`（会话 / 群聊与成员角色 / 消息发送与撤回 / 已读位 / 账号级增量同步 / 举报）
+      与 `PUT /api/v1/me/devices/{deviceId}/push-token`（设备推送令牌）；`/api/v1/im` 前缀纳入强制 Bearer 鉴权。
+      文本审核默认放行（步骤 3 接入本地规则）。
+    - 阶段 2 步骤 2（附件）：新增 `POST /api/v1/im/conversations/{conversationId}/attachments`（multipart/form-data 上传，经 connect 中转写入对象存储）
+      与 `GET /api/v1/im/attachments/{attachmentId}`（鉴权换取短时效预签名下载 URL，直连 OSS，不代理二进制）；
+      `sendMessage` 支持 `image` / `file` 附件消息（引用 `attachmentId` 绑定，一条附件只被一条消息引用）。
+    - 阶段 2 步骤 3（审核 / 举报 / 官方账号 / 运营 admin API）：新增 `/api/v1/admin/im/*` 全部运维端点（会话与消息查询、
+      下架消息、附件查看换取预签名 URL、举报认领与处置、审核记录、禁言封禁、官方账号与发送、运行期设置读写）；
+      `im.moderation.pre_check_enabled` / `im.moderation.official_strict` / `im.enabled` 等运行期覆盖（`im_settings`）。
+      发送前审核命中 block 返回 400 `MESSAGE_BLOCKED`（details 只含 labels / reason）；禁言 / 封禁返回 403 `IM_MUTED` / `IM_BANNED` / `TARGET_RESTRICTED`；
+      服务关闭返回 503 `IM_DISABLED`；举报已终结 409 `REPORT_ALREADY_RESOLVED`；官方账号停用 403 `OFFICIAL_ACCOUNT_DISABLED`。
 servers:
   - url: /
     description: 当前服务器（同源部署）
@@ -40,6 +51,8 @@ tags:
     description: 当前用户资料、身份、设备与会话
   - name: Realtime
     description: Centrifugo 实时连接令牌
+  - name: IM
+    description: 即时通讯（会话、群聊、消息、已读、增量同步、举报）
   - name: Admin
     description: 管理接口（运维 / 管理台使用）
 paths:
@@ -1170,6 +1183,1583 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/im/conversations:
+    get:
+      operationId: adminListImConversations
+      summary: 管理端：IM 会话查询列表
+      description: |
+        过滤 `query`（会话 id / title 模糊搜索，`%` `_` `\` 按字面量，最多 100 字符）、`type`、`status`；
+        按 `COALESCE(last_message_at, created_at) DESC, id DESC` 键集游标分页（`limit` 默认 20，1–100）。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: query
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 100
+        - name: type
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ImConversationType'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ImConversationStatus'
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: 会话分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminImConversationListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/im/conversations/{conversationId}:
+    get:
+      operationId: adminGetImConversation
+      summary: 管理端：IM 会话详情
+      description: 返回会话状态、全部成员（含已离开 / 被移除）与最近 N 条消息（含 blocked / 已删除；`limit` 默认 20，1–100）。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: 会话详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminImConversationDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/im/messages:
+    get:
+      operationId: adminListImMessages
+      summary: 管理端：IM 消息查询列表
+      description: |
+        过滤 `conversationId` / `senderUserId` / `auditStatus` / `messageType` / `query`（正文 ILIKE，转义同用户查询）/
+        `from` / `to`；按 `created_at DESC, id DESC` 键集游标分页（`limit` 默认 20，1–100）。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: conversationId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: senderUserId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: auditStatus
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ImAuditStatus'
+        - name: messageType
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ImMessageType'
+        - name: query
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 100
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: 消息分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminImMessageListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/im/messages/{messageId}:
+    get:
+      operationId: adminGetImMessage
+      summary: 管理端：IM 消息详情
+      description: 消息详情（含附件元数据、审核记录、关联举报数）。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MessageId'
+      responses:
+        '200':
+          description: 消息详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminImMessageDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    delete:
+      operationId: adminDeleteImMessage
+      summary: 管理端：下架消息
+      description: |
+        体 `{reason}`（1–500 字符）；软删（置 `deleted_at` / `deleted_by_admin_id`）+ 关联附件置 `deleted` +
+        向成员发 `message.recalled` 事件（reason=admin）+ 审计 `admin.im_message_deleted`（metadata 不含正文）。已删除幂等 204。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/MessageId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminDeleteImMessageRequest'
+      responses:
+        '204':
+          description: 已下架
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/im/attachments/{attachmentId}:
+    get:
+      operationId: adminDownloadImAttachment
+      summary: 管理端：查看 / 下载附件（换取预签名 URL）
+      description: |
+        与用户侧相同，换取短时效预签名 GET URL（响应结构同 `ImAttachmentDownloadUrl`）；写审计
+        `admin.im_attachment_downloaded`（metadata 含 attachmentId / conversationId / messageId / urlExpiresAt）。
+        不存在或已删 404 `ATTACHMENT_NOT_FOUND`；存储不可用 503 `ATTACHMENT_STORE_UNAVAILABLE`。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AttachmentId'
+      responses:
+        '200':
+          description: 预签名下载 URL
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImAttachmentDownloadUrl'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/im/reports:
+    get:
+      operationId: adminListImReports
+      summary: 管理端：举报列表
+      description: 过滤 `status` / `category` / `targetUserId` / `from` / `to`；按 `created_at DESC, id DESC` 键集游标分页（`limit` 默认 20，1–100）。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ImReportStatus'
+        - name: category
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ImReportCategory'
+        - name: targetUserId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: 举报分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminImReportListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/im/reports/{reportId}:
+    get:
+      operationId: adminGetImReport
+      summary: 管理端：举报详情
+      description: 含固化 `messageSnapshot`、举报人 / 被举报人摘要（手机号脱敏）与该消息的审核记录。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ReportId'
+      responses:
+        '200':
+          description: 举报详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminImReportDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/im/reports/{reportId}/claim:
+    post:
+      operationId: adminClaimImReport
+      summary: 管理端：认领举报（pending → reviewing）
+      description: 状态机 `pending → reviewing`（reviewing 幂等返回）；终态 409 `REPORT_ALREADY_RESOLVED`；写审计 `admin.im_report_claimed`。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ReportId'
+      responses:
+        '200':
+          description: 举报详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminImReportDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/im/reports/{reportId}/resolve:
+    post:
+      operationId: adminResolveImReport
+      summary: 管理端：处置举报
+      description: |
+        体 `{result: action_taken|dismissed, note?, deleteMessage?, restriction?: {muteMinutes?, ban?: {until?}}}`；
+        单事务更新举报状态（`pending` / `reviewing` → 终态）、可选下架消息（软删 + 事件 + 附件 deleted）、可选禁言 / 封禁目标用户，
+        并写审计 `admin.im_report_resolved`（metadata 不含正文）；已终结 409 `REPORT_ALREADY_RESOLVED`。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ReportId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminResolveImReportRequest'
+      responses:
+        '200':
+          description: 处置后的举报详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminImReportDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/im/moderation-records:
+    get:
+      operationId: adminListImModerationRecords
+      summary: 管理端：审核记录列表
+      description: 过滤 `decision` / `provider` / `messageId` / `conversationId` / `from` / `to`；按 `created_at DESC, id DESC` 键集游标分页。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: decision
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ImModerationDecision'
+        - name: provider
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 64
+        - name: messageId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: conversationId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: 审核记录分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminImModerationRecordListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/im/restrictions:
+    get:
+      operationId: adminListImRestrictions
+      summary: 管理端：禁言 / 封禁列表
+      description: 当前与历史限制（含用户显示名、脱敏手机号）；过滤 `active`（当前生效）/ `userId`；按 `updated_at DESC, user_id DESC` 键集游标分页。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: active
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: userId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: 限制列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminImRestrictionListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/im/users/{userId}/mute:
+    post:
+      operationId: adminMuteImUser
+      summary: 管理端：禁言用户
+      description: 体 `{durationMinutes (1–43200), reason (1–500)}`；写 `mute_until` 并审计 `admin.im_user_muted`。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminMuteImUserRequest'
+      responses:
+        '200':
+          description: 当前限制状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminImRestriction'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    delete:
+      operationId: adminUnmuteImUser
+      summary: 管理端：解除禁言
+      description: 幂等 204；写审计 `admin.im_user_unmuted`。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '204':
+          description: 已解除
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/im/users/{userId}/ban:
+    post:
+      operationId: adminBanImUser
+      summary: 管理端：封禁用户
+      description: 体 `{reason (1–500), until?}`（`until` 缺省永久）；不改 `users.status`；写审计 `admin.im_user_banned`。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminBanImUserRequest'
+      responses:
+        '200':
+          description: 当前限制状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminImRestriction'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    delete:
+      operationId: adminUnbanImUser
+      summary: 管理端：解除封禁
+      description: 幂等 204；写审计 `admin.im_user_unbanned`。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '204':
+          description: 已解除
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/im/official-accounts:
+    get:
+      operationId: adminListImOfficialAccounts
+      summary: 管理端：官方账号列表
+      description: 按 `created_at DESC, id DESC` 键集游标分页（`limit` 默认 20，1–100）。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: 官方账号分页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminImOfficialAccountListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    post:
+      operationId: adminCreateImOfficialAccount
+      summary: 管理端：创建官方账号
+      description: 体 `{name, avatarUrl?, description?}`（name 唯一，重复 409 `OFFICIAL_ACCOUNT_NAME_TAKEN`）；写审计 `admin.im_official_account_created`。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminCreateImOfficialAccountRequest'
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminImOfficialAccount'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/im/official-accounts/{officialAccountId}:
+    patch:
+      operationId: adminUpdateImOfficialAccount
+      summary: 管理端：更新官方账号
+      description: 更新名称 / 头像（空串置空）/ 描述 / 启停（`active|disabled`）；写审计 `admin.im_official_account_updated`。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OfficialAccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminUpdateImOfficialAccountRequest'
+      responses:
+        '200':
+          description: 更新后的官方账号
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminImOfficialAccount'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/im/official-accounts/{officialAccountId}/messages:
+    post:
+      operationId: adminSendImOfficialMessage
+      summary: 管理端：按用户列表发送官方消息
+      description: |
+        体 `{targetUserIds (1–500，去重保序), text (1–2000)}`；为每个目标懒创建 `type=official` 会话
+        （`direct_key = official:{accountId}:{userId}`）并写入官方消息、扇出事件与预留实时钩子；返回逐目标结果。
+        受 `im.official_messaging_enabled` 约束（关闭 403 `OFFICIAL_MESSAGING_DISABLED`）；账号停用 403 `OFFICIAL_ACCOUNT_DISABLED`；
+        官方消息默认记审核记录但不拦截（`im.moderation.official_strict=true` 时命中 block 同样拦截，结果 status=blocked）。
+        写审计 `admin.im_official_message_sent`（metadata 只含计数）。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OfficialAccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminSendImOfficialMessageRequest'
+      responses:
+        '200':
+          description: 逐目标结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminImOfficialSendResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/admin/im/settings:
+    get:
+      operationId: adminGetImSettings
+      summary: 管理端：读取 IM 设置（生效值 + env / db 来源）
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      responses:
+        '200':
+          description: 设置列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminImSettingsResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    patch:
+      operationId: adminUpdateImSettings
+      summary: 管理端：更新 IM 设置覆盖
+      description: |
+        体 `{updates: {"键": 值}}`；写 `im_settings` 覆盖并审计 `admin.im_settings_updated`；返回更新后的全部生效值。
+      tags: [Admin]
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminUpdateImSettingsRequest'
+      responses:
+        '200':
+          description: 更新后的设置列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminImSettingsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/im/conversations:
+    post:
+      operationId: createConversation
+      summary: 创建会话（1:1 幂等 / 群聊）
+      description: |
+        创建 1:1 会话（`type=direct`，需 `targetUserId`；已存在返回 200 且 `created=false`，新建返回 201）或群聊
+        （`type=group`，需 `title`，`memberUserIds` 为初始成员，创建者为 owner，成员总数不超过群成员上限）。
+        群聊创建写 `group_created` 系统消息，受日建群配额与 `im.group_create_enabled` 约束。
+        错误：400 `INVALID_REQUEST`、403 `IM_MUTED` / `IM_BANNED` / `IM_GROUP_DISABLED` / `TARGET_RESTRICTED`、
+        404 `USER_NOT_FOUND`、409 `CONVERSATION_FULL`、429 `IM_RATE_LIMITED` / `IM_QUOTA_EXCEEDED`、503 `IM_DISABLED`。
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateConversationRequest'
+      responses:
+        '200':
+          description: 已存在的 1:1 会话（created=false）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateConversationResponse'
+        '201':
+          description: 新建会话（created=true）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateConversationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    get:
+      operationId: listConversations
+      summary: 当前用户的会话列表
+      description: |
+        键集游标分页（按 `COALESCE(last_message_at, created_at) DESC, id DESC`）；只返回调用者是 active 成员的会话。
+        `limit` 默认 20（1–100）；项含 `lastMessage` 摘要、`lastSeq` / `lastReadSeq` / `unreadCount` / `mutedUntil` / `status`。
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: 会话列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImConversationListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/im/conversations/{conversationId}:
+    get:
+      operationId: getConversation
+      summary: 会话详情（含 active 成员）
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+      responses:
+        '200':
+          description: 会话详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImConversation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    patch:
+      operationId: updateConversation
+      summary: 修改群聊信息（标题 / 头像 / 公告）
+      description: |
+        仅群聊 owner / admin；每次实际修改写对应 system 消息（`group_renamed` / `group_avatar_updated` /
+        `group_announcement_updated`）并扇出 `conversation.updated` 事件。1:1 与 official 不允许（400 `INVALID_REQUEST`）。
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateConversationRequest'
+      responses:
+        '200':
+          description: 更新后的会话
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImConversation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    delete:
+      operationId: leaveConversation
+      summary: 退出群聊
+      description: |
+        1:1 / official 不可退（400 `INVALID_REQUEST`）；owner 退出自动把 owner 转给最早加入的 active 成员
+        （写 `owner_transferred` + `member_left` system 消息），无其它成员则会话 `dissolved` 并写 `conversation_dissolved`。
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+      responses:
+        '204':
+          description: 已退出
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/im/conversations/{conversationId}/members:
+    post:
+      operationId: addConversationMembers
+      summary: 邀请成员入群（owner / admin）
+      description: |
+        体 `{userIds[]}`；超成员上限 409 `CONVERSATION_FULL`；目标被封禁 403 `TARGET_RESTRICTED`；
+        成功写 `member_joined` system 消息并初始化入群者已读位。
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddConversationMembersRequest'
+      responses:
+        '200':
+          description: 更新后的会话
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImConversation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/im/conversations/{conversationId}/members/{userId}:
+    delete:
+      operationId: removeConversationMember
+      summary: 移除成员（owner / admin；成员可移除自己）
+      description: |
+        owner / admin 移除成员（不能移除 owner；成员可移除自己，owner 需先转让）；写 `member_removed` system 消息
+        并向被移除者扇出 `conversation.member_changed` 事件。
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '204':
+          description: 已移除
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/im/conversations/{conversationId}/members/{userId}/role:
+    put:
+      operationId: updateConversationMemberRole
+      summary: 调整成员角色 / 转让群主（仅群主）
+      description: |
+        体 `{role: owner|admin|member}`；owner 可任命 / 撤销 admin、转让 owner（原 owner 同事务降为 member）；
+        非群主 403 `NOT_GROUP_OWNER`；写 `role_changed` / `owner_transferred` system 消息。
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateConversationMemberRoleRequest'
+      responses:
+        '200':
+          description: 更新后的会话
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImConversation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/im/conversations/{conversationId}/messages:
+    post:
+      operationId: sendMessage
+      summary: 发送消息（clientMessageId 幂等）
+      description: |
+        体 `{clientMessageId (uuid, 幂等), messageType?: text|image|file（默认 text，不可为 system）, text?, attachmentId?, replyToId?}`。
+        text 消息 `text` 1–2000 字符；image / file 消息必带 `attachmentId`（由上传接口获得，须属于当前会话且未被其他消息绑定），
+        `text` 可作 caption（≤500 字符）；成功 201 返回 `Message`（含 `attachment?` 元数据；重复 `clientMessageId` 返回既有消息 200）。
+        错误：400 `INVALID_REQUEST` / `MESSAGE_BLOCKED`、403 `IM_MUTED` / `IM_BANNED` / `NOT_CONVERSATION_MEMBER`、
+        404 `CONVERSATION_NOT_FOUND`、409 `CONVERSATION_DISSOLVED` / `ATTACHMENT_ALREADY_BOUND`、413、429 `IM_RATE_LIMITED`（带 `Retry-After` 与
+        `details.retryAfterSec`）/ `IM_QUOTA_EXCEEDED`、503 `IM_DISABLED`。
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendMessageRequest'
+      responses:
+        '200':
+          description: 幂等命中既有消息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImMessage'
+        '201':
+          description: 已发送
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImMessage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+    get:
+      operationId: listMessages
+      summary: 查询会话消息（seq 分页）
+      description: |
+        `beforeSeq` / `afterSeq` 二选一（都缺按最新）+ `limit`（默认 50，1–100）；按 `seq` 升序返回；
+        普通用户看不到 `audit_status='blocked'` 与已删除消息。
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+        - name: beforeSeq
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+        - name: afterSeq
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        '200':
+          description: 消息列表（按 seq 升序）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImMessageListResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/im/conversations/{conversationId}/messages/{messageId}/recall:
+    post:
+      operationId: recallMessage
+      summary: 撤回消息（发送者本人在撤回窗口内）
+      description: 保留行、清空正文、写 `recalled_at` 并向成员扇出 `message.recalled` 事件；超时 409 `RECALL_WINDOW_EXPIRED`。
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+        - $ref: '#/components/parameters/MessageId'
+      responses:
+        '204':
+          description: 已撤回
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/im/conversations/{conversationId}/read:
+    post:
+      operationId: markConversationRead
+      summary: 推进会话已读位
+      description: |
+        体 `{seq}`；`last_read_seq = GREATEST(last_read_seq, seq)` 且不超过会话 `lastSeq`；
+        向本人账号发 `conversation.read` 事件（多端同步）。
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MarkConversationReadRequest'
+      responses:
+        '204':
+          description: 已更新
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/im/sync:
+    get:
+      operationId: syncImEvents
+      summary: 账号级增量同步
+      description: |
+        `cursor` 缺省只返回当前游标与空事件；`limit` 默认 100（1–200）；返回 `{events[], cursor, hasMore, resyncRequired}`，
+        事件按 `seq` 升序。`cursor` 早于事件保留期下限或存在已清理造成的序号缺口时 `resyncRequired=true`。
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 100
+      responses:
+        '200':
+          description: 增量事件
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImSyncResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/im/reports:
+    post:
+      operationId: createReport
+      summary: 举报消息
+      description: |
+        体 `{messageId, category, description?}`；只能举报自己可见的消息（固化 `message_snapshot`）；
+        重复待处理 409 `REPORT_DUPLICATE`；写 `im.report_created` 审计（不含正文）。
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateReportRequest'
+      responses:
+        '201':
+          description: 已提交
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImReport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/im/reports/{reportId}:
+    get:
+      operationId: getMyReport
+      summary: 查询自己的举报
+      description: 仅举报人本人可查（否则 404 `REPORT_NOT_FOUND`）；返回状态与结论（不含内部备注）。
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ReportId'
+      responses:
+        '200':
+          description: 举报详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImReport'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/im/conversations/{conversationId}/attachments:
+    post:
+      operationId: uploadImAttachment
+      summary: 上传会话附件（multipart/form-data，经 connect 中转写入对象存储）
+      description: |
+        字段 `file`（multipart 文件）。图片按 `ATTACHMENT_ALLOWED_IMAGE_MIME` + 内容嗅探一致校验并解析宽高；
+        文件按扩展名白名单校验；流式读取并计算 SHA-256；受单文件大小、单用户日上传字节与未绑定附件数配额约束。
+        成功 201 返回附件元数据 `{id, fileName, mime, sizeBytes, width?, height?, sha256}`（不含对象存储 key）。
+        错误：400 `INVALID_REQUEST`、403 `NOT_CONVERSATION_MEMBER` / `IM_MUTED` / `IM_BANNED`、404 `CONVERSATION_NOT_FOUND`、
+        409 `CONVERSATION_DISSOLVED`、413 `ATTACHMENT_TOO_LARGE`、415 `ATTACHMENT_TYPE_NOT_ALLOWED`、
+        429 `ATTACHMENT_QUOTA_EXCEEDED` / `IM_RATE_LIMITED`、503 `ATTACHMENT_STORE_UNAVAILABLE` / `IM_DISABLED`。
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: 上传成功（附件元数据）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImAttachment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/AttachmentTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/im/attachments/{attachmentId}:
+    get:
+      operationId: downloadImAttachment
+      summary: 换取附件短时效预签名下载 URL（不代理二进制）
+      description: |
+        会话 active 成员或上传者本人（可预览自己刚上传未发送的附件）可换取短时效预签名 GET URL（TTL 默认 300s，可配）；
+        返回 `{url, expiresAt, fileName, mime, sizeBytes, sha256}`，客户端凭 URL 直连 OSS 下载（支持 Range，过期后重新换取）。
+        `deleted` 与不存在统一 404 `ATTACHMENT_NOT_FOUND`；非成员 403 `NOT_CONVERSATION_MEMBER`；
+        存储不支持预签名（local）时 503 `ATTACHMENT_STORE_UNAVAILABLE`。
+      tags: [IM]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/AttachmentId'
+      responses:
+        '200':
+          description: 预签名下载 URL
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImAttachmentDownloadUrl'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/me/devices/{deviceId}/push-token:
+    put:
+      operationId: updatePushToken
+      summary: 更新设备推送令牌
+      description: |
+        设备须属于当前用户且未吊销（否则 404 `NOT_FOUND`）；一个 token 只绑一台活跃设备（同事务清旧绑定）。
+      tags: [Account]
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePushTokenRequest'
+      responses:
+        '204':
+          description: 已更新
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 components:
   securitySchemes:
     BearerAuth:
@@ -1206,6 +2796,41 @@ components:
       schema:
         type: string
         maxLength: 64
+    ConversationId:
+      name: conversationId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    MessageId:
+      name: messageId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ReportId:
+      name: reportId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    AttachmentId:
+      name: attachmentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    OfficialAccountId:
+      name: officialAccountId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
   responses:
     BadRequest:
       description: 请求参数 / 业务校验失败
@@ -1215,6 +2840,12 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     Unauthorized:
       description: 未认证 / 令牌无效或已吊销
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: 无权访问（如非会话成员 / 群权限不足 / IM 禁言或封禁）
       content:
         application/json:
           schema:
@@ -1243,6 +2874,18 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     PayloadTooLarge:
       description: 请求体超过 1 MiB 上限（错误码 `PAYLOAD_TOO_LARGE`）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    AttachmentTooLarge:
+      description: 上传附件超过大小限制或请求体过大（错误码 `ATTACHMENT_TOO_LARGE` / `PAYLOAD_TOO_LARGE`）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    UnsupportedMediaType:
+      description: 附件类型 / MIME 不在白名单或内容嗅探不一致（错误码 `ATTACHMENT_TYPE_NOT_ALLOWED`）
       content:
         application/json:
           schema:
@@ -1995,3 +3638,999 @@ components:
             $ref: '#/components/schemas/AdminAuditLog'
         nextCursor:
           type: [string, 'null']
+    ImConversationType:
+      type: string
+      enum: [direct, group, official]
+    ImConversationStatus:
+      type: string
+      enum: [active, dissolved]
+    ImMemberRole:
+      type: string
+      enum: [owner, admin, member]
+    ImMessageType:
+      type: string
+      enum: [text, image, file, system]
+    ImSenderType:
+      type: string
+      enum: [user, official, system]
+    ImEventType:
+      type: string
+      enum: [message.created, message.recalled, conversation.updated, conversation.member_changed, conversation.read]
+    ImAttachment:
+      type: object
+      required: [id, fileName, mime, sizeBytes, sha256]
+      properties:
+        id:
+          type: string
+          format: uuid
+        fileName:
+          type: string
+        mime:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        width:
+          type: [integer, 'null']
+        height:
+          type: [integer, 'null']
+        sha256:
+          type: string
+    ImAttachmentDownloadUrl:
+      type: object
+      required: [url, expiresAt, fileName, mime, sizeBytes, sha256]
+      properties:
+        url:
+          type: string
+          description: 短时效预签名 GET URL（直连对象存储，不经过 connect）
+        expiresAt:
+          type: string
+          format: date-time
+        fileName:
+          type: string
+        mime:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        sha256:
+          type: string
+    ImMessage:
+      type: object
+      required:
+        [
+          id,
+          conversationId,
+          seq,
+          senderType,
+          senderUserId,
+          senderOfficialAccountId,
+          messageType,
+          text,
+          replyToId,
+          clientMessageId,
+          recalledAt,
+          createdAt,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        conversationId:
+          type: string
+          format: uuid
+        seq:
+          type: integer
+          format: int64
+        senderType:
+          $ref: '#/components/schemas/ImSenderType'
+        senderUserId:
+          type: [string, 'null']
+          format: uuid
+        senderOfficialAccountId:
+          type: [string, 'null']
+          format: uuid
+        messageType:
+          $ref: '#/components/schemas/ImMessageType'
+        text:
+          type: string
+          description: 文本正文；image / file 为 caption；system 为空串；撤回后清空
+        payload:
+          type: object
+          additionalProperties: true
+          description: 仅 system 消息：结构化系统事件字段
+        attachment:
+          $ref: '#/components/schemas/ImAttachment'
+        replyToId:
+          type: [string, 'null']
+          format: uuid
+        clientMessageId:
+          type: [string, 'null']
+          format: uuid
+        recalledAt:
+          type: [string, 'null']
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+    ImConversationMember:
+      type: object
+      required: [userId, displayName, avatarUrl, role, lastReadSeq, joinedAt]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+        avatarUrl:
+          type: [string, 'null']
+        role:
+          $ref: '#/components/schemas/ImMemberRole'
+        lastReadSeq:
+          type: integer
+          format: int64
+        joinedAt:
+          type: string
+          format: date-time
+    ImConversation:
+      type: object
+      required:
+        [
+          id,
+          type,
+          title,
+          avatarUrl,
+          announcement,
+          ownerUserId,
+          status,
+          lastSeq,
+          lastReadSeq,
+          unreadCount,
+          mutedUntil,
+          memberCount,
+          createdAt,
+          updatedAt,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          $ref: '#/components/schemas/ImConversationType'
+        title:
+          type: string
+        avatarUrl:
+          type: [string, 'null']
+        announcement:
+          type: [string, 'null']
+        ownerUserId:
+          type: [string, 'null']
+          format: uuid
+        status:
+          $ref: '#/components/schemas/ImConversationStatus'
+        lastSeq:
+          type: integer
+          format: int64
+        lastReadSeq:
+          type: integer
+          format: int64
+        unreadCount:
+          type: integer
+          format: int64
+        mutedUntil:
+          type: [string, 'null']
+          format: date-time
+        memberCount:
+          type: integer
+        lastMessage:
+          $ref: '#/components/schemas/ImMessage'
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImConversationMember'
+          description: 仅会话详情（getConversation）返回 active 成员
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    CreateConversationRequest:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [direct, group]
+        targetUserId:
+          type: string
+          format: uuid
+          description: direct 必填：对方用户 id
+        title:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: group 必填：群名（1–64 字符）
+        memberUserIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: group 初始成员（创建者自动加入并成为 owner）
+    CreateConversationResponse:
+      type: object
+      required: [created, conversation]
+      properties:
+        created:
+          type: boolean
+        conversation:
+          $ref: '#/components/schemas/ImConversation'
+    ImConversationListResponse:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImConversation'
+        nextCursor:
+          type: [string, 'null']
+    UpdateConversationRequest:
+      type: object
+      description: 至少提供一个字段；`announcement` / `avatarUrl` 传空串表示置空。
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 64
+        avatarUrl:
+          type: string
+          maxLength: 1024
+        announcement:
+          type: string
+          maxLength: 500
+    AddConversationMembersRequest:
+      type: object
+      required: [userIds]
+      properties:
+        userIds:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: uuid
+    UpdateConversationMemberRoleRequest:
+      type: object
+      required: [role]
+      properties:
+        role:
+          $ref: '#/components/schemas/ImMemberRole'
+    SendMessageRequest:
+      type: object
+      required: [clientMessageId]
+      properties:
+        clientMessageId:
+          type: string
+          format: uuid
+          description: 客户端生成的幂等 id（UUID v4）
+        messageType:
+          type: string
+          enum: [text, image, file]
+          default: text
+        text:
+          type: string
+          maxLength: 2000
+          description: text 消息 1–2000 字符；image / file 可作 caption（≤500 字符）
+        attachmentId:
+          type: string
+          format: uuid
+          description: image / file 必填（引用上传接口返回的附件 id，须属于同一会话且未被其他消息绑定）
+        replyToId:
+          type: string
+          format: uuid
+    ImMessageListResponse:
+      type: object
+      required: [items, hasMore]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImMessage'
+        hasMore:
+          type: boolean
+    MarkConversationReadRequest:
+      type: object
+      required: [seq]
+      properties:
+        seq:
+          type: integer
+          format: int64
+          minimum: 0
+    ImEvent:
+      type: object
+      required: [seq, eventType, conversationId, messageId, payload, createdAt]
+      properties:
+        seq:
+          type: integer
+          format: int64
+        eventType:
+          $ref: '#/components/schemas/ImEventType'
+        conversationId:
+          type: [string, 'null']
+          format: uuid
+        messageId:
+          type: [string, 'null']
+          format: uuid
+        payload:
+          type: object
+          additionalProperties: true
+        createdAt:
+          type: string
+          format: date-time
+    ImSyncResponse:
+      type: object
+      required: [events, cursor, hasMore, resyncRequired]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImEvent'
+        cursor:
+          type: integer
+          format: int64
+        hasMore:
+          type: boolean
+        resyncRequired:
+          type: boolean
+    ImReportCategory:
+      type: string
+      enum: [spam, porn, violence, fraud, harassment, other]
+    ImReportStatus:
+      type: string
+      enum: [pending, reviewing, action_taken, dismissed]
+    CreateReportRequest:
+      type: object
+      required: [messageId, category]
+      properties:
+        messageId:
+          type: string
+          format: uuid
+        category:
+          $ref: '#/components/schemas/ImReportCategory'
+        description:
+          type: string
+          maxLength: 500
+    ImReport:
+      type: object
+      required: [id, messageId, category, description, status, createdAt, updatedAt, resolvedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        messageId:
+          type: string
+          format: uuid
+        category:
+          $ref: '#/components/schemas/ImReportCategory'
+        description:
+          type: [string, 'null']
+        status:
+          $ref: '#/components/schemas/ImReportStatus'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        resolvedAt:
+          type: [string, 'null']
+          format: date-time
+    UpdatePushTokenRequest:
+      type: object
+      required: [token]
+      properties:
+        token:
+          type: string
+          minLength: 1
+          maxLength: 256
+    ImAuditStatus:
+      type: string
+      enum: [pending, passed, blocked, rejected]
+    ImModerationDecision:
+      type: string
+      enum: [pass, review, block]
+    ImModerationPhase:
+      type: string
+      enum: [pre, post]
+    AdminImConversation:
+      type: object
+      required:
+        [
+          id,
+          type,
+          title,
+          avatarUrl,
+          announcement,
+          ownerUserId,
+          status,
+          lastSeq,
+          lastMessageAt,
+          lastMessageId,
+          memberCount,
+          createdAt,
+          updatedAt,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          $ref: '#/components/schemas/ImConversationType'
+        directKey:
+          type: [string, 'null']
+        title:
+          type: string
+        avatarUrl:
+          type: [string, 'null']
+        announcement:
+          type: [string, 'null']
+        ownerUserId:
+          type: [string, 'null']
+          format: uuid
+        status:
+          $ref: '#/components/schemas/ImConversationStatus'
+        lastSeq:
+          type: integer
+          format: int64
+        lastMessageAt:
+          type: [string, 'null']
+          format: date-time
+        lastMessageId:
+          type: [string, 'null']
+          format: uuid
+        memberCount:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    AdminImConversationListResponse:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminImConversation'
+        nextCursor:
+          type: [string, 'null']
+    AdminImConversationMember:
+      type: object
+      required: [userId, displayName, avatarUrl, role, status, lastReadSeq, joinedAt, leftAt]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+        avatarUrl:
+          type: [string, 'null']
+        role:
+          $ref: '#/components/schemas/ImMemberRole'
+        status:
+          type: string
+          enum: [active, left, removed]
+        lastReadSeq:
+          type: integer
+          format: int64
+        joinedAt:
+          type: string
+          format: date-time
+        leftAt:
+          type: [string, 'null']
+          format: date-time
+    AdminImMessage:
+      type: object
+      required:
+        [
+          id,
+          conversationId,
+          seq,
+          senderType,
+          senderUserId,
+          senderOfficialAccountId,
+          messageType,
+          text,
+          replyToId,
+          clientMessageId,
+          recalledAt,
+          auditStatus,
+          deletedAt,
+          deletedByAdminId,
+          createdAt,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        conversationId:
+          type: string
+          format: uuid
+        seq:
+          type: integer
+          format: int64
+        senderType:
+          $ref: '#/components/schemas/ImSenderType'
+        senderUserId:
+          type: [string, 'null']
+          format: uuid
+        senderOfficialAccountId:
+          type: [string, 'null']
+          format: uuid
+        messageType:
+          $ref: '#/components/schemas/ImMessageType'
+        text:
+          type: string
+        payload:
+          type: object
+          additionalProperties: true
+        attachment:
+          $ref: '#/components/schemas/ImAttachment'
+        replyToId:
+          type: [string, 'null']
+          format: uuid
+        clientMessageId:
+          type: [string, 'null']
+          format: uuid
+        recalledAt:
+          type: [string, 'null']
+          format: date-time
+        auditStatus:
+          $ref: '#/components/schemas/ImAuditStatus'
+        deletedAt:
+          type: [string, 'null']
+          format: date-time
+        deletedByAdminId:
+          type: [string, 'null']
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+    AdminImConversationDetail:
+      type: object
+      required: [conversation, members, messages]
+      properties:
+        conversation:
+          $ref: '#/components/schemas/AdminImConversation'
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminImConversationMember'
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminImMessage'
+    AdminImMessageListResponse:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminImMessage'
+        nextCursor:
+          type: [string, 'null']
+    AdminImModerationRecord:
+      type: object
+      required: [id, messageId, conversationId, provider, phase, decision, labels, reason, latencyMs, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        messageId:
+          type: string
+          format: uuid
+        conversationId:
+          type: string
+          format: uuid
+        provider:
+          type: string
+        phase:
+          $ref: '#/components/schemas/ImModerationPhase'
+        decision:
+          $ref: '#/components/schemas/ImModerationDecision'
+        labels:
+          type: array
+          items:
+            type: string
+        reason:
+          type: string
+        latencyMs:
+          type: integer
+        raw:
+          type: object
+          additionalProperties: true
+        createdAt:
+          type: string
+          format: date-time
+    AdminImModerationRecordListResponse:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminImModerationRecord'
+        nextCursor:
+          type: [string, 'null']
+    AdminImMessageDetail:
+      type: object
+      required: [message, moderationRecords, reportCount]
+      properties:
+        message:
+          $ref: '#/components/schemas/AdminImMessage'
+        moderationRecords:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminImModerationRecord'
+        reportCount:
+          type: integer
+    AdminDeleteImMessageRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+    AdminImUserBrief:
+      type: object
+      required: [userId, displayName, avatarUrl, phoneMasked, status]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+        avatarUrl:
+          type: [string, 'null']
+        phoneMasked:
+          type: [string, 'null']
+        status:
+          $ref: '#/components/schemas/UserStatus'
+    AdminImReport:
+      type: object
+      required:
+        [
+          id,
+          reporterUserId,
+          conversationId,
+          messageId,
+          targetUserId,
+          category,
+          description,
+          messageSnapshot,
+          status,
+          resolutionNote,
+          resolvedByAdminId,
+          resolvedAt,
+          createdAt,
+          updatedAt,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        reporterUserId:
+          type: string
+          format: uuid
+        conversationId:
+          type: string
+          format: uuid
+        messageId:
+          type: string
+          format: uuid
+        targetUserId:
+          type: [string, 'null']
+          format: uuid
+        category:
+          $ref: '#/components/schemas/ImReportCategory'
+        description:
+          type: string
+        messageSnapshot:
+          type: object
+          additionalProperties: true
+        status:
+          $ref: '#/components/schemas/ImReportStatus'
+        resolutionNote:
+          type: [string, 'null']
+        resolvedByAdminId:
+          type: [string, 'null']
+          format: uuid
+        resolvedAt:
+          type: [string, 'null']
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    AdminImReportListResponse:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminImReport'
+        nextCursor:
+          type: [string, 'null']
+    AdminImReportDetail:
+      type: object
+      required: [report, reporter, target, moderationRecords]
+      properties:
+        report:
+          $ref: '#/components/schemas/AdminImReport'
+        reporter:
+          $ref: '#/components/schemas/AdminImUserBrief'
+        target:
+          $ref: '#/components/schemas/AdminImUserBrief'
+        moderationRecords:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminImModerationRecord'
+    AdminResolveImReportRequest:
+      type: object
+      required: [result]
+      properties:
+        result:
+          type: string
+          enum: [action_taken, dismissed]
+        note:
+          type: string
+          maxLength: 500
+        deleteMessage:
+          type: boolean
+          default: false
+        restriction:
+          type: object
+          properties:
+            muteMinutes:
+              type: integer
+              minimum: 1
+              maximum: 43200
+            ban:
+              type: object
+              properties:
+                until:
+                  type: [string, 'null']
+                  format: date-time
+    AdminImRestriction:
+      type: object
+      required:
+        [
+          userId,
+          displayName,
+          phoneMasked,
+          muteUntil,
+          muteReason,
+          bannedAt,
+          bannedUntil,
+          banReason,
+          active,
+          updatedAt,
+        ]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+        phoneMasked:
+          type: [string, 'null']
+        muteUntil:
+          type: [string, 'null']
+          format: date-time
+        muteReason:
+          type: [string, 'null']
+        bannedAt:
+          type: [string, 'null']
+          format: date-time
+        bannedUntil:
+          type: [string, 'null']
+          format: date-time
+        banReason:
+          type: [string, 'null']
+        active:
+          type: boolean
+        updatedAt:
+          type: string
+          format: date-time
+    AdminImRestrictionListResponse:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminImRestriction'
+        nextCursor:
+          type: [string, 'null']
+    AdminMuteImUserRequest:
+      type: object
+      required: [durationMinutes, reason]
+      properties:
+        durationMinutes:
+          type: integer
+          minimum: 1
+          maximum: 43200
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+    AdminBanImUserRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+        until:
+          type: [string, 'null']
+          format: date-time
+    AdminImOfficialAccount:
+      type: object
+      required: [id, name, avatarUrl, description, status, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        avatarUrl:
+          type: [string, 'null']
+        description:
+          type: string
+        status:
+          type: string
+          enum: [active, disabled]
+        createdByAdminId:
+          type: [string, 'null']
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    AdminImOfficialAccountListResponse:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminImOfficialAccount'
+        nextCursor:
+          type: [string, 'null']
+    AdminCreateImOfficialAccountRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        avatarUrl:
+          type: string
+          maxLength: 1024
+        description:
+          type: string
+          maxLength: 500
+    AdminUpdateImOfficialAccountRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        avatarUrl:
+          type: string
+          maxLength: 1024
+        description:
+          type: string
+          maxLength: 500
+        status:
+          type: string
+          enum: [active, disabled]
+    AdminSendImOfficialMessageRequest:
+      type: object
+      required: [targetUserIds, text]
+      properties:
+        targetUserIds:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            type: string
+            format: uuid
+        text:
+          type: string
+          minLength: 1
+          maxLength: 2000
+    AdminImOfficialSendResult:
+      type: object
+      required: [userId, status]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [sent, blocked, failed]
+        conversationId:
+          type: [string, 'null']
+          format: uuid
+        messageId:
+          type: [string, 'null']
+          format: uuid
+        errorCode:
+          type: [string, 'null']
+        labels:
+          type: array
+          items:
+            type: string
+    AdminImOfficialSendResponse:
+      type: object
+      required: [results, sentCount, blockedCount, failedCount]
+      properties:
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminImOfficialSendResult'
+        sentCount:
+          type: integer
+        blockedCount:
+          type: integer
+        failedCount:
+          type: integer
+    AdminImSettingItem:
+      type: object
+      required: [key, value, source, envValue, dbValue]
+      properties:
+        key:
+          type: string
+        value:
+          description: 生效值（布尔或整数）
+        source:
+          type: string
+          enum: [env, db]
+        envValue:
+          description: 环境变量默认值
+        dbValue:
+          description: DB 覆盖值（source=env 时为 null）
+        updatedAt:
+          type: [string, 'null']
+          format: date-time
+        updatedByAdminId:
+          type: [string, 'null']
+          format: uuid
+    AdminImSettingsResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminImSettingItem'
+    AdminUpdateImSettingsRequest:
+      type: object
+      required: [updates]
+      properties:
+        updates:
+          type: object
+          additionalProperties: true

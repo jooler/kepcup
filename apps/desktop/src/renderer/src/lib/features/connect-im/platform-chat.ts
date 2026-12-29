@@ -1,0 +1,210 @@
+import type {
+  AttachmentRecord,
+  ConversationRecord,
+  DownloadAttachmentResult,
+  MessageRecord,
+  MemberRecord,
+} from '@kepcup/chat-store';
+
+/**
+ * `window.kepcup.platform.chat.*` 的渲染层访问口（主进程 @kepcup/chat-store 实现）。
+ * 渲染层不直接碰 SQLite / 附件目录，所有读写 / 同步 / 下载都经 IPC；
+ * 错误约定同 connectAccount / teamServers：reject Error.message 是 JSON 载荷。
+ */
+export interface ChatAttachmentContent {
+  attachmentId: string;
+  fileName: string;
+  mime: string;
+  sizeBytes: number;
+  dataBase64: string;
+}
+
+export interface PlatformChatApi {
+  open(input: { accountId: string }): Promise<{ accountId: string }>;
+  logout(): Promise<{ ok: true }>;
+  clearLocalData(input?: { accountId?: string }): Promise<{ ok: true }>;
+  getConversations(): Promise<{ conversations: ConversationRecord[] }>;
+  getConversation(input: {
+    conversationId: string;
+  }): Promise<{ conversation: ConversationRecord | null; members: MemberRecord[] }>;
+  refreshConversation(input: {
+    conversationId: string;
+  }): Promise<{ conversation: ConversationRecord; members: MemberRecord[] }>;
+  createConversation(input: {
+    type: 'direct' | 'group';
+    targetUserId?: string;
+    title?: string;
+    memberUserIds?: string[];
+  }): Promise<{ created: boolean; conversation: ConversationRecord }>;
+  getMessages(input: {
+    conversationId: string;
+    limit?: number;
+    beforeSeq?: number;
+    afterSeq?: number;
+  }): Promise<{ items: MessageRecord[]; hasMore: boolean }>;
+  sendText(input: {
+    conversationId: string;
+    text: string;
+    replyToId?: string;
+  }): Promise<{ message: MessageRecord }>;
+  sendAttachment(input: {
+    conversationId: string;
+    fileName: string;
+    messageType: 'image' | 'file';
+    caption?: string;
+    replyToId?: string;
+    bytesBase64?: string;
+    sourcePath?: string;
+  }): Promise<{ message: MessageRecord; attachment: AttachmentRecord }>;
+  retryMessage(input: { localId: string }): Promise<{ ok: boolean }>;
+  flushOutbox(): Promise<{ sent: number; failed: number; retried: number }>;
+  sync(): Promise<{ appliedEvents: number; resynced: boolean; cursor: number }>;
+  loadOlderMessages(input: {
+    conversationId: string;
+    beforeSeq?: number;
+    limit?: number;
+  }): Promise<{ items: MessageRecord[]; hasMore: boolean }>;
+  syncConversation(input: { conversationId: string }): Promise<{ fetched: number }>;
+  downloadAttachment(input: { attachmentId: string }): Promise<DownloadAttachmentResult>;
+  getAttachmentLocalPath(input: {
+    attachmentId: string;
+  }): Promise<{ absolutePath: string; localRelPath: string } | null>;
+  getAttachment(input: { attachmentId: string }): Promise<{ attachment: AttachmentRecord | null }>;
+  readAttachment(input: {
+    attachmentId: string;
+    maxBytes?: number;
+  }): Promise<ChatAttachmentContent>;
+  markRead(input: { conversationId: string; seq: number }): Promise<{ lastReadSeq: number }>;
+  queuePendingAction(input: {
+    actionType: 'read' | 'recall' | 'report';
+    conversationId?: string;
+    payload?: Record<string, unknown>;
+  }): Promise<{ id: string }>;
+  flushPendingActions(): Promise<{ done: number; retried: number; dropped: number }>;
+  clearConversation(input: {
+    conversationId: string;
+  }): Promise<{ removedMessages: number; removedAttachments: number }>;
+  setAttachmentLimit(input: { limitBytes: number }): Promise<{
+    evicted: string[];
+    freedBytes: number;
+  }>;
+  usage(): Promise<{
+    dbBytes: number;
+    walBytes: number;
+    shmBytes: number;
+    attachmentBytes: number;
+    readyAttachmentBytes: number;
+    conversationCount: number;
+    messageCount: number;
+    attachmentCount: number;
+    pendingOutboxCount: number;
+  }>;
+  realtimeStart(): Promise<{ ok: true }>;
+  realtimeStop(): Promise<{ ok: true }>;
+  onSyncHint(callback: (hint: { cursor: number | null }) => void): () => void;
+  onRealtimeStatus(
+    callback: (payload: { status: string; detail: string | null }) => void,
+  ): () => void;
+}
+
+export function getPlatformChatApi(): PlatformChatApi | null {
+  if (typeof window === 'undefined') return null;
+  const chat = (window as unknown as { kepcup?: { platform?: { chat?: unknown } } }).kepcup
+    ?.platform?.chat;
+  if (chat === null || chat === undefined || typeof chat !== 'object') return null;
+  const candidate = chat as Record<string, unknown>;
+  const required = [
+    'open',
+    'logout',
+    'clearLocalData',
+    'getConversations',
+    'getConversation',
+    'refreshConversation',
+    'createConversation',
+    'getMessages',
+    'sendText',
+    'sendAttachment',
+    'retryMessage',
+    'flushOutbox',
+    'sync',
+    'loadOlderMessages',
+    'syncConversation',
+    'downloadAttachment',
+    'getAttachmentLocalPath',
+    'getAttachment',
+    'readAttachment',
+    'markRead',
+    'queuePendingAction',
+    'flushPendingActions',
+    'clearConversation',
+    'setAttachmentLimit',
+    'usage',
+    'realtimeStart',
+    'realtimeStop',
+    'onSyncHint',
+    'onRealtimeStatus',
+  ];
+  return required.every((name) => typeof candidate[name] === 'function')
+    ? (candidate as unknown as PlatformChatApi)
+    : null;
+}
+
+export interface ChatErrorInfo {
+  code: string | null;
+  message: string;
+  status: number | null;
+}
+
+export function parseChatError(error: unknown): ChatErrorInfo {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed !== null && typeof parsed === 'object') {
+      const data = parsed as { code?: unknown; message?: unknown; status?: unknown };
+      return {
+        code: typeof data.code === 'string' ? data.code : null,
+        message:
+          typeof data.message === 'string' && data.message !== ''
+            ? data.message
+            : typeof data.code === 'string'
+              ? data.code
+              : raw,
+        status: typeof data.status === 'number' ? data.status : null,
+      };
+    }
+  } catch {
+    // 非 JSON 包装：原样透出文本。
+  }
+  return { code: null, message: raw === '' ? '操作失败' : raw, status: null };
+}
+
+export interface ChatErrorLike {
+  code: string | null;
+  message: string;
+  status: number | null;
+}
+
+export function chatErrorCode(error: unknown): string | null {
+  return parseChatError(error).code;
+}
+
+/** 读取文件为 base64（分块 btoa，避免大文件 spread 栈溢出）。 */
+export async function readFileAsBase64(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    const chunk = bytes.subarray(offset, Math.min(bytes.length, offset + chunkSize));
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}

@@ -4,7 +4,8 @@
   import { newId, type ConversationNote } from '@kepcup/shared';
   import { errorText, t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
-  import { core } from '$lib/rpc/client.svelte';
+  import { callSource } from '$lib/rpc/source-call';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import NoteCard from './NoteCard.svelte';
   import type { NoteItem } from './note-model';
   import { onConversationNoteAppended } from './note-append';
@@ -18,7 +19,8 @@
    * 对话。切对话时旧实例被销毁、在途写入照常落原对话，不需要在实例内处理
    * 换对话的列表替换。
    */
-  let { conversationId }: { conversationId: string } = $props();
+  let { conversationId, source = 'local' }: { conversationId: string; source?: SourceId } =
+    $props();
 
   let notes = $state<NoteItem[]>([]);
   /** 数组按时间正序（与服务端一致），列表倒序渲染：新便签始终出现在最上方。 */
@@ -43,9 +45,9 @@
     loading = true;
     void (async () => {
       try {
-        const result = (await core.call('notes.list', { conversationId: id })) as {
-          notes: ConversationNote[];
-        };
+        const result = await callSource<{ notes: ConversationNote[] }>(source, 'notes.list', {
+          conversationId: id,
+        });
         if (seq !== loadSeq) return;
         const loaded = result.notes.map(toItem);
         // 列表请求在途时从消息侧追加的便签：RPC 已落库，但本次快照可能还没
@@ -168,9 +170,9 @@
     let ok = false;
     try {
       if (item.persisted) {
-        await core.call('notes.update', { id, text });
+        await callSource(source, 'notes.update', { id, text });
       } else {
-        await core.call('notes.create', {
+        await callSource(source, 'notes.create', {
           id,
           conversationId: item.conversationId,
           text,
@@ -180,7 +182,7 @@
       // 新建请求在途时卡片被删掉了：把刚建出来的行也清掉。
       if (tombstones.has(id)) {
         tombstones.delete(id);
-        await core.call('notes.delete', { id }).catch((error: unknown) => {
+        await callSource(source, 'notes.delete', { id }).catch((error: unknown) => {
           toast.error(errorText(codeOf(error), t('rightPanel.notesDeleteFailed')));
         });
         return;
@@ -215,7 +217,7 @@
     notes = notes.filter((entry) => entry.id !== id);
     if (item === undefined) return;
     if (item.persisted) {
-      void core.call('notes.delete', { id }).catch((error: unknown) => {
+      void callSource(source, 'notes.delete', { id }).catch((error: unknown) => {
         toast.error(errorText(codeOf(error), t('rightPanel.notesDeleteFailed')));
       });
     } else if (saving.has(id)) {

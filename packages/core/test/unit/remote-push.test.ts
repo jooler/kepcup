@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -18,6 +18,13 @@ import { runMigrations } from '../../src/infra/migrate.js';
 import { createEventBus } from '../../src/infra/events.js';
 import { RemotePushService } from '../../src/remote/push.js';
 import type { CoreEventsMap } from '../../src/start-types.js';
+import { ApprovalsService } from '../../src/permissions/approvals.js';
+import { BotsService } from '../../src/domain/bots.js';
+import { ConversationsService } from '../../src/domain/conversations.js';
+import { MessagesService } from '../../src/domain/messages.js';
+import { resolvePaths } from '../../src/infra/paths.js';
+import type { RunIdentity } from '../../src/agent/types.js';
+import type { PermissionMode, PermissionModeSource } from '@kepcup/shared';
 
 /**
  * 远程推送（APNs，官方中转；阶段 2 的 anchor 侧）：token 登记 / 授权请求触发 /
@@ -56,6 +63,20 @@ function approval(id: string, payload: Record<string, unknown> = {}): Approval {
     createdAt: 1,
     decidedAt: null,
   };
+}
+
+async function insertApprovalRow(
+  db: Rig['db'],
+  id: string,
+  status: Approval['status'],
+  autoApproved: boolean,
+): Promise<void> {
+  await db
+    .prepare(
+      `insert into approvals (id, kind, bot_id, conversation_id, run_id, payload_json, status, decision_json, auto_approved, message_id, created_at, decided_at)
+       values (?, 'command', 'bot_1', 'conv_1', 'run_1', '{}', ?, null, ?, null, 1, null)`,
+    )
+    .run(id, status, autoApproved ? 1 : 0);
 }
 
 interface Rig {
@@ -292,6 +313,162 @@ describe('RemotePushService: 授权请求触发推送', () => {
     await flush();
     expect(rig.sent).toHaveLength(2);
     rig.stop();
+  });
+});
+
+describe('RemotePushService: 仅真弹卡才推送（自动授权不推）', () => {
+  it('自动裁决定的 approval.created（approved/denied + autoApproved）不推送', async () => {
+    const rig = makeRig();
+    await addDevice(rig.db, 'dev_a');
+    await rig.push.registerToken('dev_a', {
+      platform: 'ios',
+      token: TOKEN_A,
+      environment: 'production',
+    });
+    rig.events.emit('approval.created', {
+      conversationId: 'conv_1',
+      approval: { ...approval('ap_auto_ok'), status: 'approved', autoApproved: true },
+    });
+    rig.events.emit('approval.created', {
+      conversationId: 'conv_1',
+      approval: { ...approval('ap_auto_no'), status: 'denied', autoApproved: true },
+    });
+    await flush();
+    expect(rig.sent).toEqual([]);
+    // 之后的真弹卡仍照常推。
+    rig.events.emit('approval.created', {
+      conversationId: 'conv_1',
+      approval: approval('ap_user'),
+    });
+    await flush();
+    expect(rig.sent).toHaveLength(1);
+    rig.stop();
+  });
+
+  it('库内已 resolved / 自动决定的审批不推送（事件投递期间已被处理）', async () => {
+    const rig = makeRig();
+    await addDevice(rig.db, 'dev_a');
+    await rig.push.registerToken('dev_a', {
+      platform: 'ios',
+      token: TOKEN_A,
+      environment: 'production',
+    });
+    await insertApprovalRow(rig.db, 'ap_done', 'approved', true);
+    await insertApprovalRow(rig.db, 'ap_cancelled', 'cancelled', false);
+    await rig.push.handleApprovalCreated({
+      conversationId: 'conv_1',
+      approval: approval('ap_done'),
+    });
+    await rig.push.handleApprovalCreated({
+      conversationId: 'conv_1',
+      approval: approval('ap_cancelled'),
+    });
+    expect(rig.sent).toEqual([]);
+    await insertApprovalRow(rig.db, 'ap_waiting', 'pending', false);
+    await rig.push.handleApprovalCreated({
+      conversationId: 'conv_1',
+      approval: approval('ap_waiting'),
+    });
+    expect(rig.sent).toHaveLength(1);
+    rig.stop();
+  });
+
+  it('真实审批链路：自动授权不推，manual 弹卡才推', async () => {
+    const root = realpathSync(mkdtempSync(path.join(dir, 'approvals-')));
+    const raw = openDatabase({
+      path: path.join(root, 'main.db'),
+      key: deriveKey(Buffer.alloc(32, 7), KEY_INFO.mainDb),
+    });
+    runMigrations(raw, migrationsUrl('main'));
+    const db = createSqliteDatabase(raw);
+    const events = createEventBus<CoreEventsMap>();
+    const sent: Array<{ deviceId: string; request: RelayPushRequest }> = [];
+    const push = new RemotePushService({
+      db,
+      clock: { now: () => 1_800_000_000_000 },
+      logger: fakeLogger,
+      events,
+      send: async (deviceId, request) => {
+        sent.push({ deviceId, request });
+        return true;
+      },
+    });
+    const stopPush = push.start();
+    await addDevice(db, 'dev_a');
+    await push.registerToken('dev_a', {
+      platform: 'ios',
+      token: TOKEN_A,
+      environment: 'production',
+    });
+
+    let mode: PermissionMode = 'auto';
+    let source: PermissionModeSource = 'conversation';
+    const clock = { now: () => 1_800_000_000_000 };
+    const bots = new BotsService(db, clock);
+    const conversations = new ConversationsService(db, clock);
+    const messages = new MessagesService(db, clock);
+    const bot = await bots.create({ identity: { name: 'Pusher' } });
+    const conversationId = (await conversations.openDirect(bot.id)).conversation.id;
+    const identity: RunIdentity = {
+      runId: 'run_push',
+      botId: bot.id,
+      conversationId,
+      loopType: 'task',
+    };
+    const approvals = new ApprovalsService({
+      db,
+      clock,
+      logger: fakeLogger,
+      paths: resolvePaths(root),
+      homeDir: root,
+      messages,
+      conversations,
+      bots,
+      runs: { get: () => null, update: () => null } as never,
+      secrets: { redact: (input: string) => input } as never,
+      permissionMode: { effective: async () => ({ mode, source }) },
+      botHomeTrusted: async () => false,
+      workdirPath: async () => null,
+      publish: (event, payload) => events.emit(event as never, payload as never),
+      notify: () => {},
+      audit: () => {},
+    });
+
+    // 自动档：非敏感 access 静态自动批准（#autoDecideSync 同样发 approval.created）→ 不推。
+    const autoOutcome = await approvals.request(identity, 'access', {
+      path: '/tmp/somewhere-auto',
+      access: 'write',
+      reason: 'build',
+      sensitive: false,
+    });
+    expect(autoOutcome.decision).toBe('approved');
+    expect(autoOutcome.approval.autoApproved).toBe(true);
+    await flush();
+    expect(sent).toEqual([]);
+
+    // 非自动档：真弹卡等用户决定 → 推一次。
+    mode = 'manual';
+    source = 'conversation';
+    const running = approvals.request(identity, 'access', {
+      path: '/tmp/somewhere-manual',
+      access: 'write',
+      reason: 'build',
+      sensitive: false,
+    });
+    const pending = await vi.waitFor(async () => {
+      const items = await approvals.list(conversationId);
+      const found = items.find((item) => item.status === 'pending');
+      if (found === undefined) throw new Error('no pending approval yet');
+      return found;
+    });
+    await flush();
+    expect(sent).toHaveLength(1);
+    await approvals.decide(pending.id, true, 'once');
+    await expect(running).resolves.toMatchObject({ decision: 'approved' });
+    await flush();
+    expect(sent).toHaveLength(1);
+    stopPush();
+    push.dispose();
   });
 });
 

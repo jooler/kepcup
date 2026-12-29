@@ -5287,6 +5287,8 @@ export const APP_METHODS = [
   'wiki.page',
   'wiki.search',
   'wiki.history',
+  'wiki.commitTree',
+  'wiki.commitPage',
   'wiki.rollback',
   'wiki.deletePage',
   'wiki.sources',

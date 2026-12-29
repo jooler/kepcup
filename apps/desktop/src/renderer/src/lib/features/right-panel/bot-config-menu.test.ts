@@ -68,6 +68,17 @@ describe('配置 tab 菜单结构（bot-config-menu）', () => {
     );
   });
 
+  it('团队来源：隐藏「浏览器资料」行（本机能力，服务端无对应数据）', () => {
+    const security = BOT_CONFIG_DETAIL_GROUPS.find((group) => group.id === 'security')!;
+    expect(
+      visibleBotConfigDetailRows(security, {
+        inkcopEnabled: false,
+        deletable: true,
+        teamMode: true,
+      }),
+    ).toEqual(['network', 'access', 'groupLeader']);
+  });
+
   it('安全与授权分组只保留分组负责人开关，不再有分类编辑行', () => {
     const security = BOT_CONFIG_DETAIL_GROUPS.find((group) => group.id === 'security')!;
     expect(visibleBotConfigDetailRows(security, { inkcopEnabled: false, deletable: true })).toEqual(

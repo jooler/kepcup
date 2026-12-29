@@ -10,6 +10,7 @@
   import { Input } from '$lib/components/ui/input';
   import { Textarea } from '$lib/components/ui/textarea';
   import { wikiStore } from '$lib/stores/wiki.svelte';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import {
     formatSourceBytes,
     isValidSourceText,
@@ -28,7 +29,7 @@
    * Deletions are async: the row shows 「删除中…」 until the wiki_changed
    * reload drops it, or restores with a failure toast after 30 seconds.
    */
-  let { owner }: { owner: WikiOwner } = $props();
+  let { owner, source = 'local' }: { owner: WikiOwner; source?: SourceId } = $props();
 
   let rows = $state<WikiSourceRow[]>([]);
   let loading = $state(false);
@@ -43,12 +44,12 @@
     loading = true;
     try {
       const fresh = sortSourceRows(
-        (await wikiStore.sources(owner)).map((source) => ({
-          id: source.id,
-          fileName: source.fileName,
-          bytes: source.bytes,
-          createdAt: source.createdAt,
-          creator: source.createdBy,
+        (await wikiStore.sources(owner, source)).map((entry) => ({
+          id: entry.id,
+          fileName: entry.fileName,
+          bytes: entry.bytes,
+          createdAt: entry.createdAt,
+          creator: entry.createdBy,
         })),
       );
       rows = fresh;
@@ -59,13 +60,18 @@
       });
       applyStep(step);
     } catch (error) {
-      toast.error(errorText((error as { code?: string } | undefined)?.code, t('wiki.actionFailed')));
+      toast.error(
+        errorText((error as { code?: string } | undefined)?.code, t('wiki.actionFailed')),
+      );
     } finally {
       loading = false;
     }
   }
 
-  function applyStep(step: { pending: PendingWikiSourceDelete | null; outcome: 'confirmed' | 'timeout' | null }): void {
+  function applyStep(step: {
+    pending: PendingWikiSourceDelete | null;
+    outcome: 'confirmed' | 'timeout' | null;
+  }): void {
     pendingDelete = step.pending;
     if (step.outcome === 'confirmed') {
       clearTimeout(deleteTimer);
@@ -102,11 +108,13 @@
     if (addingUrl || !isValidSourceUrl(urlDraft)) return;
     addingUrl = true;
     try {
-      await wikiStore.addSource(owner, { sourceType: 'url', ref: urlDraft.trim() });
+      await wikiStore.addSource(owner, { sourceType: 'url', ref: urlDraft.trim() }, source);
       urlDraft = '';
       toast.success(t('wiki.sources.queued'));
     } catch (error) {
-      toast.error(errorText((error as { code?: string } | undefined)?.code, t('wiki.actionFailed')));
+      toast.error(
+        errorText((error as { code?: string } | undefined)?.code, t('wiki.actionFailed')),
+      );
     } finally {
       addingUrl = false;
     }
@@ -116,11 +124,13 @@
     if (addingText || !isValidSourceText(textDraft)) return;
     addingText = true;
     try {
-      await wikiStore.addSource(owner, { sourceType: 'text', ref: textDraft.trim() });
+      await wikiStore.addSource(owner, { sourceType: 'text', ref: textDraft.trim() }, source);
       textDraft = '';
       toast.success(t('wiki.sources.queued'));
     } catch (error) {
-      toast.error(errorText((error as { code?: string } | undefined)?.code, t('wiki.actionFailed')));
+      toast.error(
+        errorText((error as { code?: string } | undefined)?.code, t('wiki.actionFailed')),
+      );
     } finally {
       addingText = false;
     }
@@ -131,12 +141,14 @@
     if (step.pending === pendingDelete) return; // one deletion at a time
     applyStep(step);
     try {
-      await wikiStore.deleteSource(owner, row.id);
+      await wikiStore.deleteSource(owner, row.id, source);
       armTimeout();
     } catch (error) {
       // The registration itself failed (unknown source, ...) — restore now.
       pendingDelete = null;
-      toast.error(errorText((error as { code?: string } | undefined)?.code, t('wiki.actionFailed')));
+      toast.error(
+        errorText((error as { code?: string } | undefined)?.code, t('wiki.actionFailed')),
+      );
     }
   }
 
@@ -214,10 +226,15 @@
     <ul class="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1" data-testid="wiki-sources-list">
       {#each rows as row (row.id)}
         <li class="rounded-md border p-2 text-sm" data-testid="wiki-source-row-{row.id}">
-          <p class="break-words font-medium">{row.fileName}</p>
+          <p class="font-medium break-words">{row.fileName}</p>
           <div class="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
             {#if row.creator.kind === 'bot'}
-              <BotAvatar botId={row.creator.id} name={row.creator.name ?? row.creator.id} avatar={null} class="size-4" />
+              <BotAvatar
+                botId={row.creator.id}
+                name={row.creator.name ?? row.creator.id}
+                avatar={null}
+                class="size-4"
+              />
             {/if}
             <span data-testid="wiki-source-creator-{row.id}">{creatorLabel(row)}</span>
             <span>{formatSourceBytes(row.bytes)}</span>

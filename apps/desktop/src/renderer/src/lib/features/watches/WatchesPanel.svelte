@@ -2,7 +2,8 @@
   import type { WatchEntry } from '@kepcup/shared';
   import { errorText, t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
-  import { core } from '$lib/rpc/client.svelte';
+  import { callSource, onSourceEvent } from '$lib/rpc/source-call';
+  import type { SourceId } from '$lib/rpc/connections.svelte';
   import { watches } from '$lib/stores/watches.svelte';
   import { Button } from '$lib/components/ui/button';
   import { conditionLabel, intervalMinutes, watchActions } from './watch-view';
@@ -15,12 +16,15 @@
     conversationId = undefined,
     active = true,
     testid = 'watches-panel',
+    source = 'local',
   }: {
     /** Omitted = every watch (settings overview). */
     conversationId?: string | undefined;
     /** bits-ui keeps inactive tab content mounted (hidden): fetch only when visible. */
     active?: boolean;
     testid?: string;
+    /** 数据来源（'local' 或 team:<hash>）：调用与事件订阅都走该来源连接。 */
+    source?: SourceId;
   } = $props();
 
   let entries = $state<WatchEntry[]>([]);
@@ -33,7 +37,8 @@
   });
   $effect(() => {
     if (!active) return;
-    return core.onEvent('watch.updated', (payload) => {
+    const target = source;
+    return onSourceEvent(target, 'watch.updated', (payload) => {
       const { watch } = payload as { watch: WatchEntry };
       if (conversationId === undefined || watch.conversationId === conversationId) void refresh();
     });
@@ -52,7 +57,7 @@
     try {
       // Plain object literal — $state Proxy values never cross postMessage.
       const input = conversationId === undefined ? {} : { conversationId };
-      const result = (await core.call('watches.list', input)) as { watches: WatchEntry[] };
+      const result = await callSource<{ watches: WatchEntry[] }>(source, 'watches.list', input);
       if (seq === refreshSeq) entries = result.watches;
     } catch (error) {
       if (seq === refreshSeq) {
@@ -68,7 +73,7 @@
   async function act(id: string, action: 'pause' | 'resume' | 'stop'): Promise<void> {
     busy = true;
     try {
-      await watches.act(id, action);
+      await watches.act(id, action, source);
       toast.success(
         t(
           action === 'stop'

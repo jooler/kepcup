@@ -266,6 +266,128 @@ const api = {
       setAttachmentLimit: (input: { limitBytes: number }): Promise<{ ok: true }> =>
         ipcRenderer.invoke('platform:teamCache:setAttachmentLimit', input),
     },
+    /**
+     * 阶段 2 步骤 6：IM 本地聊天仓储（platform:chat.*，主进程 @kepcup/chat-store 实现）：
+     * 每账号加密 SQLite + 附件目录（<userData>/kepcup-chat/<userId>/）。错误约定同上
+     * （reject Error.message 是 JSON 载荷）；退出登录不清本地缓存，clearLocalData 才清
+     * 数据与密钥。聊天页面 UI 在步骤 7 接入，本层只提供数据/同步/附件 IPC 面。
+     */
+    chat: {
+      open: (input: { accountId: string }): Promise<{ accountId: string }> =>
+        ipcRenderer.invoke('platform:chat:open', input),
+      logout: (): Promise<{ ok: true }> => ipcRenderer.invoke('platform:chat:logout'),
+      clearLocalData: (input?: { accountId?: string }): Promise<{ ok: true }> =>
+        ipcRenderer.invoke('platform:chat:clearLocalData', input ?? {}),
+      getConversations: (): Promise<{ conversations: unknown[] }> =>
+        ipcRenderer.invoke('platform:chat:getConversations'),
+      getConversation: (input: {
+        conversationId: string;
+      }): Promise<{ conversation: unknown; members: unknown[] }> =>
+        ipcRenderer.invoke('platform:chat:getConversation', input),
+      refreshConversation: (input: {
+        conversationId: string;
+      }): Promise<{ conversation: unknown; members: unknown[] }> =>
+        ipcRenderer.invoke('platform:chat:refreshConversation', input),
+      createConversation: (input: {
+        type: 'direct' | 'group';
+        targetUserId?: string;
+        title?: string;
+        memberUserIds?: string[];
+      }): Promise<{ created: boolean; conversation: unknown }> =>
+        ipcRenderer.invoke('platform:chat:createConversation', input),
+      getAttachment: (input: { attachmentId: string }): Promise<{ attachment: unknown }> =>
+        ipcRenderer.invoke('platform:chat:getAttachment', input),
+      readAttachment: (input: { attachmentId: string; maxBytes?: number }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:chat:readAttachment', input),
+      getMessages: (input: {
+        conversationId: string;
+        limit?: number;
+        beforeSeq?: number;
+        afterSeq?: number;
+      }): Promise<{ items: unknown[]; hasMore: boolean }> =>
+        ipcRenderer.invoke('platform:chat:getMessages', input),
+      sendText: (input: {
+        conversationId: string;
+        text: string;
+        replyToId?: string;
+      }): Promise<{ message: unknown }> => ipcRenderer.invoke('platform:chat:sendText', input),
+      sendAttachment: (input: {
+        conversationId: string;
+        fileName: string;
+        messageType: 'image' | 'file';
+        caption?: string;
+        replyToId?: string;
+        bytesBase64?: string;
+        sourcePath?: string;
+      }): Promise<{ message: unknown; attachment: unknown }> =>
+        ipcRenderer.invoke('platform:chat:sendAttachment', input),
+      retryMessage: (input: { localId: string }): Promise<{ ok: boolean }> =>
+        ipcRenderer.invoke('platform:chat:retryMessage', input),
+      flushOutbox: (): Promise<{ sent: number; failed: number; retried: number }> =>
+        ipcRenderer.invoke('platform:chat:flushOutbox'),
+      sync: (): Promise<{ appliedEvents: number; resynced: boolean; cursor: number }> =>
+        ipcRenderer.invoke('platform:chat:sync'),
+      loadOlderMessages: (input: {
+        conversationId: string;
+        beforeSeq?: number;
+        limit?: number;
+      }): Promise<{ items: unknown[]; hasMore: boolean }> =>
+        ipcRenderer.invoke('platform:chat:loadOlderMessages', input),
+      syncConversation: (input: { conversationId: string }): Promise<{ fetched: number }> =>
+        ipcRenderer.invoke('platform:chat:syncConversation', input),
+      downloadAttachment: (input: { attachmentId: string }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:chat:downloadAttachment', input),
+      getAttachmentLocalPath: (input: { attachmentId: string }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:chat:getAttachmentLocalPath', input),
+      markRead: (input: {
+        conversationId: string;
+        seq: number;
+      }): Promise<{ lastReadSeq: number }> => ipcRenderer.invoke('platform:chat:markRead', input),
+      queuePendingAction: (input: {
+        actionType: 'read' | 'recall' | 'report';
+        conversationId?: string;
+        payload?: Record<string, unknown>;
+      }): Promise<{ id: string }> => ipcRenderer.invoke('platform:chat:queuePendingAction', input),
+      flushPendingActions: (): Promise<{ done: number; retried: number; dropped: number }> =>
+        ipcRenderer.invoke('platform:chat:flushPendingActions'),
+      clearConversation: (input: {
+        conversationId: string;
+      }): Promise<{ removedMessages: number; removedAttachments: number }> =>
+        ipcRenderer.invoke('platform:chat:clearConversation', input),
+      setAttachmentLimit: (input: {
+        limitBytes: number;
+      }): Promise<{ evicted: string[]; freedBytes: number }> =>
+        ipcRenderer.invoke('platform:chat:setAttachmentLimit', input),
+      usage: (): Promise<unknown> => ipcRenderer.invoke('platform:chat:usage'),
+      realtimeStart: (): Promise<{ ok: true }> => ipcRenderer.invoke('platform:chat:realtimeStart'),
+      realtimeStop: (): Promise<{ ok: true }> => ipcRenderer.invoke('platform:chat:realtimeStop'),
+      onSyncHint: (callback: (hint: { cursor: number | null }) => void): (() => void) => {
+        const listener = (_event: unknown, hint: { cursor?: unknown }) => {
+          callback({ cursor: typeof hint?.cursor === 'number' ? hint.cursor : null });
+        };
+        ipcRenderer.on('chat:sync-hint', listener);
+        return () => {
+          ipcRenderer.removeListener('chat:sync-hint', listener);
+        };
+      },
+      onRealtimeStatus: (
+        callback: (payload: { status: string; detail: string | null }) => void,
+      ): (() => void) => {
+        const listener = (
+          _event: unknown,
+          payload: { status?: unknown; detail?: unknown } | undefined,
+        ) => {
+          callback({
+            status: typeof payload?.status === 'string' ? payload.status : 'idle',
+            detail: typeof payload?.detail === 'string' ? payload.detail : null,
+          });
+        };
+        ipcRenderer.on('chat:realtime-status', listener);
+        return () => {
+          ipcRenderer.removeListener('chat:realtime-status', listener);
+        };
+      },
+    },
   },
   /**
    * Syncs nativeTheme.themeSource so the macOS vibrancy material follows the

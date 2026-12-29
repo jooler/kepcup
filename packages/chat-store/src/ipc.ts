@@ -1,0 +1,508 @@
+import { ChatAccountManager, ChatStoreOpenRequiredError } from './account-manager.js';
+import { asApiError, ChatStoreError, isChatStoreError } from './errors.js';
+import type { ChatStore, ChatStoreOptions } from './store.js';
+import type { ChatApi, CreateConversationInput } from './types.js';
+import type { ChatKeyStore } from './key-store.js';
+
+/** ipcMain.handle 的最小结构面（桌面主进程注入）。 */
+export type IpcRegistrar = (
+  channel: string,
+  handler: (event: unknown, input: unknown) => unknown,
+) => void;
+
+export interface ChatIpcHostDeps {
+  /** `<appData>/kepcup-chat`。 */
+  baseDir(): string;
+  keyStore: ChatKeyStore;
+  /**
+   * 当前登录账号的 IM API（主进程持有令牌构造 ConnectClient）；未登录 / 无网络适配器时返回 null。
+   * 调用时才会用到（聊天页面打开后才会触发同步 / 发送）。
+   */
+  createApi(accountId: string): ChatApi | null | Promise<ChatApi | null>;
+  fetch?: typeof fetch;
+  now?: () => number;
+  randomBytes?: ChatStoreOptions['randomBytes'];
+  attachmentLimitBytes?: number;
+  log?(message: string, error?: unknown): void;
+}
+
+function invalidInput(message = '参数不合法'): ChatStoreError {
+  return new ChatStoreError('CHAT_INVALID_INPUT', message);
+}
+
+function expectObject(input: unknown): Record<string, unknown> {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    throw invalidInput();
+  }
+  return input as Record<string, unknown>;
+}
+
+function expectString(obj: Record<string, unknown>, key: string, optional = false): string | null {
+  const value = obj[key];
+  if (value === undefined || value === null) {
+    if (optional) return null;
+    throw invalidInput(`${key} 不能为空`);
+  }
+  if (typeof value !== 'string') throw invalidInput(`${key} 必须是字符串`);
+  return value;
+}
+
+function requireString(obj: Record<string, unknown>, key: string): string {
+  const value = expectString(obj, key);
+  if (value === null || value === '') throw invalidInput(`${key} 不能为空`);
+  return value;
+}
+
+function optionalNumber(obj: Record<string, unknown>, key: string): number | undefined {
+  const value = obj[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw invalidInput(`${key} 必须是数字`);
+  }
+  return value;
+}
+
+function requireNumber(obj: Record<string, unknown>, key: string): number {
+  const value = optionalNumber(obj, key);
+  if (value === undefined) throw invalidInput(`${key} 不能为空`);
+  return value;
+}
+
+/** IPC reject 错误约定：Error.message 是 JSON 载荷（同 connectAccount / teamCache）。 */
+export function chatIpcError(error: unknown): Error {
+  if (isChatStoreError(error)) {
+    return new Error(
+      JSON.stringify({
+        code: error.code,
+        message: error.message,
+        ...(error.status === undefined ? {} : { status: error.status }),
+        ...(error.details === undefined ? {} : { details: error.details }),
+      }),
+    );
+  }
+  if (error instanceof ChatStoreOpenRequiredError) {
+    return new Error(JSON.stringify({ code: error.code, message: error.message }));
+  }
+  const apiError = asApiError(error);
+  if (apiError !== null) {
+    return new Error(
+      JSON.stringify({
+        code: apiError.code ?? 'CONNECT_API_ERROR',
+        message: apiError.message ?? 'Connect 请求失败',
+        ...(apiError.status === undefined ? {} : { status: apiError.status }),
+        ...(apiError.details === undefined ? {} : { details: apiError.details }),
+      }),
+    );
+  }
+  const message = error instanceof Error ? error.message : String(error ?? 'unknown error');
+  return new Error(JSON.stringify({ code: 'CHAT_INTERNAL_ERROR', message }));
+}
+
+/**
+ * 桌面主进程 `platform:chat:*` IPC 入口：独占加密 SQLite 与附件读写，renderer 只能经此调用。
+ */
+export class ChatIpcHost {
+  readonly #deps: ChatIpcHostDeps;
+  readonly #manager: ChatAccountManager;
+  #accountId: string | null = null;
+
+  constructor(deps: ChatIpcHostDeps) {
+    this.#deps = deps;
+    this.#manager = new ChatAccountManager({
+      baseDir: deps.baseDir(),
+      keyStore: deps.keyStore,
+      ...(deps.now === undefined ? {} : { now: deps.now }),
+      ...(deps.randomBytes === undefined ? {} : { randomBytes: deps.randomBytes }),
+      ...(deps.attachmentLimitBytes === undefined
+        ? {}
+        : { attachmentLimitBytes: deps.attachmentLimitBytes }),
+      log: (message, error) => this.#deps.log?.(message, error),
+    });
+  }
+
+  /** 注册 ipcMain handlers（channel：`platform:chat:<verb>`）。 */
+  registerIpc(register: IpcRegistrar): void {
+    const wrap =
+      (handler: (input: unknown) => unknown) =>
+      (_event: unknown, input: unknown): unknown => {
+        try {
+          const result = handler(input);
+          if (result instanceof Promise) {
+            return result.catch((error: unknown) => {
+              throw chatIpcError(error);
+            });
+          }
+          return result;
+        } catch (error) {
+          throw chatIpcError(error);
+        }
+      };
+    register(
+      'platform:chat:open',
+      wrap((input) => this.open(input)),
+    );
+    register(
+      'platform:chat:logout',
+      wrap(() => this.logout()),
+    );
+    register(
+      'platform:chat:clearLocalData',
+      wrap((input) => this.clearLocalData(input)),
+    );
+    register(
+      'platform:chat:getConversations',
+      wrap(() => this.getConversations()),
+    );
+    register(
+      'platform:chat:getConversation',
+      wrap((input) => this.getConversation(input)),
+    );
+    register(
+      'platform:chat:refreshConversation',
+      wrap((input) => this.refreshConversation(input)),
+    );
+    register(
+      'platform:chat:createConversation',
+      wrap((input) => this.createConversation(input)),
+    );
+    register(
+      'platform:chat:getAttachment',
+      wrap((input) => this.getAttachment(input)),
+    );
+    register(
+      'platform:chat:readAttachment',
+      wrap((input) => this.readAttachment(input)),
+    );
+    register(
+      'platform:chat:getMessages',
+      wrap((input) => this.getMessages(input)),
+    );
+    register(
+      'platform:chat:sendText',
+      wrap((input) => this.sendText(input)),
+    );
+    register(
+      'platform:chat:sendAttachment',
+      wrap((input) => this.sendAttachment(input)),
+    );
+    register(
+      'platform:chat:retryMessage',
+      wrap((input) => this.retryMessage(input)),
+    );
+    register(
+      'platform:chat:flushOutbox',
+      wrap(() => this.flushOutbox()),
+    );
+    register(
+      'platform:chat:sync',
+      wrap(() => this.sync()),
+    );
+    register(
+      'platform:chat:loadOlderMessages',
+      wrap((input) => this.loadOlderMessages(input)),
+    );
+    register(
+      'platform:chat:syncConversation',
+      wrap((input) => this.syncConversation(input)),
+    );
+    register(
+      'platform:chat:downloadAttachment',
+      wrap((input) => this.downloadAttachment(input)),
+    );
+    register(
+      'platform:chat:getAttachmentLocalPath',
+      wrap((input) => this.getAttachmentLocalPath(input)),
+    );
+    register(
+      'platform:chat:markRead',
+      wrap((input) => this.markRead(input)),
+    );
+    register(
+      'platform:chat:queuePendingAction',
+      wrap((input) => this.queuePendingAction(input)),
+    );
+    register(
+      'platform:chat:flushPendingActions',
+      wrap(() => this.flushPendingActions()),
+    );
+    register(
+      'platform:chat:clearConversation',
+      wrap((input) => this.clearConversation(input)),
+    );
+    register(
+      'platform:chat:setAttachmentLimit',
+      wrap((input) => this.setAttachmentLimit(input)),
+    );
+    register(
+      'platform:chat:usage',
+      wrap(() => this.usage()),
+    );
+  }
+
+  async close(): Promise<void> {
+    this.#manager.close();
+    this.#accountId = null;
+  }
+
+  #store(): ChatStore {
+    return this.#manager.requireCurrent();
+  }
+
+  async #apiForCurrent(): Promise<ChatApi> {
+    const accountId = this.#accountId ?? this.#manager.currentAccountId;
+    if (accountId === null) throw new ChatStoreError('CHAT_NOT_OPEN', '尚未打开聊天账号');
+    const api = await this.#deps.createApi(accountId);
+    if (api === null) throw new ChatStoreError('CHAT_NO_API', '当前未连接 Connect 账号');
+    return api;
+  }
+
+  async open(input: unknown): Promise<{ accountId: string }> {
+    const obj = expectObject(input);
+    const accountId = requireString(obj, 'accountId');
+    const store = await this.#manager.openAccount(accountId);
+    this.#accountId = store.accountId;
+    return { accountId: store.accountId };
+  }
+
+  async logout(): Promise<{ ok: true }> {
+    this.#manager.logout();
+    this.#accountId = null;
+    return { ok: true };
+  }
+
+  async clearLocalData(input: unknown): Promise<{ ok: true }> {
+    const obj = input === undefined ? {} : expectObject(input);
+    const accountId = expectString(obj, 'accountId', true) ?? this.#accountId;
+    if (accountId === null || accountId === '') throw invalidInput('缺少 accountId');
+    await this.#manager.clearAccount(accountId);
+    if (this.#accountId === accountId) this.#accountId = null;
+    return { ok: true };
+  }
+
+  getConversations(): { conversations: unknown[] } {
+    return { conversations: this.#store().getConversations() };
+  }
+
+  getConversation(input: unknown): { conversation: unknown; members: unknown[] } {
+    const obj = expectObject(input);
+    const conversationId = requireString(obj, 'conversationId');
+    return {
+      conversation: this.#store().getConversation(conversationId),
+      members: this.#store().getMembers(conversationId),
+    };
+  }
+
+  async refreshConversation(
+    input: unknown,
+  ): Promise<{ conversation: unknown; members: unknown[] }> {
+    const obj = expectObject(input);
+    const conversationId = requireString(obj, 'conversationId');
+    const result = await this.#store().refreshConversation(
+      await this.#apiForCurrent(),
+      conversationId,
+    );
+    return { conversation: result.conversation, members: result.members };
+  }
+
+  async createConversation(input: unknown): Promise<{ created: boolean; conversation: unknown }> {
+    const obj = expectObject(input);
+    const type = requireString(obj, 'type');
+    if (type !== 'direct' && type !== 'group') {
+      throw invalidInput('type 必须是 direct 或 group');
+    }
+    const targetUserId = expectString(obj, 'targetUserId', true);
+    const title = expectString(obj, 'title', true);
+    const rawMemberIds = obj.memberUserIds;
+    let memberUserIds: string[] | undefined;
+    if (rawMemberIds !== undefined && rawMemberIds !== null) {
+      if (
+        !Array.isArray(rawMemberIds) ||
+        !rawMemberIds.every((value): value is string => typeof value === 'string' && value !== '')
+      ) {
+        throw invalidInput('memberUserIds 必须是字符串数组');
+      }
+      memberUserIds = rawMemberIds;
+    }
+    const api = await this.#apiForCurrent();
+    if (api.createConversation === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持创建会话');
+    }
+    const body: CreateConversationInput = {
+      type,
+      ...(targetUserId === null ? {} : { targetUserId }),
+      ...(title === null ? {} : { title }),
+      ...(memberUserIds === undefined ? {} : { memberUserIds }),
+    };
+    const result = await api.createConversation(body);
+    const store = this.#store();
+    store.upsertConversation(result.conversation);
+    const stored = store.getConversation(result.conversation.id);
+    return { created: result.created, conversation: stored ?? result.conversation };
+  }
+
+  getAttachment(input: unknown): { attachment: unknown } {
+    const obj = expectObject(input);
+    const attachmentId = requireString(obj, 'attachmentId');
+    return { attachment: this.#store().getAttachment(attachmentId) };
+  }
+
+  readAttachment(input: unknown): unknown {
+    const obj = expectObject(input);
+    const attachmentId = requireString(obj, 'attachmentId');
+    const maxBytes = optionalNumber(obj, 'maxBytes');
+    return this.#store().readLocalAttachment(attachmentId, {
+      ...(maxBytes === undefined ? {} : { maxBytes }),
+    });
+  }
+
+  getMessages(input: unknown): { items: unknown[]; hasMore: boolean } {
+    const obj = expectObject(input);
+    const conversationId = requireString(obj, 'conversationId');
+    const limit = optionalNumber(obj, 'limit');
+    const beforeSeq = optionalNumber(obj, 'beforeSeq');
+    const afterSeq = optionalNumber(obj, 'afterSeq');
+    const result = this.#store().listMessages(conversationId, {
+      ...(limit === undefined ? {} : { limit }),
+      ...(beforeSeq === undefined ? {} : { beforeSeq }),
+      ...(afterSeq === undefined ? {} : { afterSeq }),
+    });
+    return { items: result.items, hasMore: result.hasMore };
+  }
+
+  sendText(input: unknown): { message: unknown } {
+    const obj = expectObject(input);
+    const conversationId = requireString(obj, 'conversationId');
+    const text = expectString(obj, 'text');
+    if (text === null) throw invalidInput('text 不能为空');
+    const replyToId = expectString(obj, 'replyToId', true);
+    const clientMessageId = expectString(obj, 'clientMessageId', true);
+    return {
+      message: this.#store().sendTextMessage(conversationId, {
+        text,
+        ...(replyToId === null ? {} : { replyToId }),
+        ...(clientMessageId === null ? {} : { clientMessageId }),
+      }),
+    };
+  }
+
+  sendAttachment(input: unknown): { message: unknown; attachment: unknown } {
+    const obj = expectObject(input);
+    const conversationId = requireString(obj, 'conversationId');
+    const fileName = requireString(obj, 'fileName');
+    const messageType = requireString(obj, 'messageType');
+    if (messageType !== 'image' && messageType !== 'file') {
+      throw invalidInput('messageType 必须是 image 或 file');
+    }
+    const caption = expectString(obj, 'caption', true);
+    const replyToId = expectString(obj, 'replyToId', true);
+    const clientMessageId = expectString(obj, 'clientMessageId', true);
+    const bytesBase64 = expectString(obj, 'bytesBase64', true);
+    const sourcePath = expectString(obj, 'sourcePath', true);
+    if (bytesBase64 === null && sourcePath === null) {
+      throw invalidInput('缺少附件内容');
+    }
+    const result = this.#store().sendAttachmentMessage(conversationId, {
+      fileName,
+      messageType,
+      ...(bytesBase64 === null
+        ? {}
+        : { bytes: new Uint8Array(Buffer.from(bytesBase64, 'base64')) }),
+      ...(sourcePath === null ? {} : { sourcePath }),
+      ...(caption === null ? {} : { caption }),
+      ...(replyToId === null ? {} : { replyToId }),
+      ...(clientMessageId === null ? {} : { clientMessageId }),
+    });
+    return { message: result.message, attachment: result.attachment };
+  }
+
+  retryMessage(input: unknown): { ok: boolean } {
+    const obj = expectObject(input);
+    const localId = requireString(obj, 'localId');
+    return { ok: this.#store().retryFailedMessage(localId) };
+  }
+
+  async flushOutbox(): Promise<{ sent: number; failed: number; retried: number }> {
+    return this.#store().flushOutbox(await this.#apiForCurrent());
+  }
+
+  async sync(): Promise<{ appliedEvents: number; resynced: boolean; cursor: number }> {
+    return this.#store().syncOnce(await this.#apiForCurrent());
+  }
+
+  async loadOlderMessages(input: unknown): Promise<{ items: unknown[]; hasMore: boolean }> {
+    const obj = expectObject(input);
+    const conversationId = requireString(obj, 'conversationId');
+    const limit = optionalNumber(obj, 'limit');
+    const beforeSeq = optionalNumber(obj, 'beforeSeq');
+    return this.#store().loadOlderMessages(await this.#apiForCurrent(), conversationId, {
+      ...(limit === undefined ? {} : { limit }),
+      ...(beforeSeq === undefined ? {} : { beforeSeq }),
+    });
+  }
+
+  async syncConversation(input: unknown): Promise<{ fetched: number }> {
+    const obj = expectObject(input);
+    const conversationId = requireString(obj, 'conversationId');
+    return this.#store().fillConversationGap(await this.#apiForCurrent(), conversationId);
+  }
+
+  async downloadAttachment(input: unknown): Promise<unknown> {
+    const obj = expectObject(input);
+    const attachmentId = requireString(obj, 'attachmentId');
+    return this.#store().downloadAttachment(await this.#apiForCurrent(), attachmentId, {
+      ...(this.#deps.fetch === undefined ? {} : { fetch: this.#deps.fetch }),
+    });
+  }
+
+  getAttachmentLocalPath(input: unknown): unknown {
+    const obj = expectObject(input);
+    const attachmentId = requireString(obj, 'attachmentId');
+    return this.#store().getLocalAttachmentPath(attachmentId);
+  }
+
+  markRead(input: unknown): { lastReadSeq: number } {
+    const obj = expectObject(input);
+    const conversationId = requireString(obj, 'conversationId');
+    const seq = requireNumber(obj, 'seq');
+    return { lastReadSeq: this.#store().markReadLocal(conversationId, seq) };
+  }
+
+  queuePendingAction(input: unknown): { id: string } {
+    const obj = expectObject(input);
+    const actionType = requireString(obj, 'actionType');
+    if (actionType !== 'read' && actionType !== 'recall' && actionType !== 'report') {
+      throw invalidInput('actionType 不合法');
+    }
+    const conversationId = expectString(obj, 'conversationId', true);
+    const payload = asRecordOrThrow(obj.payload);
+    return {
+      id: this.#store().queuePendingAction(actionType, conversationId, payload),
+    };
+  }
+
+  async flushPendingActions(): Promise<{ done: number; retried: number; dropped: number }> {
+    return this.#store().processPendingActions(await this.#apiForCurrent());
+  }
+
+  clearConversation(input: unknown): { removedMessages: number; removedAttachments: number } {
+    const obj = expectObject(input);
+    const conversationId = requireString(obj, 'conversationId');
+    return this.#store().clearConversation(conversationId);
+  }
+
+  setAttachmentLimit(input: unknown): { evicted: string[]; freedBytes: number } {
+    const obj = expectObject(input);
+    const limitBytes = requireNumber(obj, 'limitBytes');
+    return this.#store().setAttachmentLimit(limitBytes);
+  }
+
+  usage(): unknown {
+    return this.#store().getUsage();
+  }
+}
+
+function asRecordOrThrow(value: unknown): Record<string, unknown> {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== 'object' || Array.isArray(value)) throw invalidInput('payload 不合法');
+  return value as Record<string, unknown>;
+}

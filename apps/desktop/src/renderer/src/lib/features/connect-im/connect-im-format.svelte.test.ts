@@ -1,0 +1,178 @@
+import { describe, expect, it } from 'vitest';
+import type { ConversationRecord, MemberRecord, MessageRecord } from '@kepcup/chat-store';
+import {
+  canRecallMessage,
+  conversationTitle,
+  formatClock,
+  isDirectPeerRead,
+  isOwnMessage,
+  messageSummary,
+  parseSystemPayload,
+  systemMessageInfo,
+} from './connect-im-format';
+
+function message(overrides: Partial<MessageRecord> = {}): MessageRecord {
+  return {
+    localId: 'local-1',
+    messageId: 'msg-1',
+    clientMessageId: 'client-1',
+    conversationId: 'conv-1',
+    seq: 1,
+    senderType: 'user',
+    senderUserId: 'me',
+    senderOfficialAccountId: null,
+    messageType: 'text',
+    body: 'hello',
+    payloadJson: null,
+    replyToId: null,
+    attachmentId: null,
+    status: 'sent',
+    errorCode: null,
+    createdAtClient: Date.parse('2026-12-29T00:00:00Z'),
+    createdAtServer: Date.parse('2026-12-29T00:00:00Z'),
+    recalledAt: null,
+    deletedAt: null,
+    updatedAt: Date.parse('2026-12-29T00:00:00Z'),
+    attachment: null,
+    ...overrides,
+  };
+}
+
+function conversation(overrides: Partial<ConversationRecord> = {}): ConversationRecord {
+  return {
+    conversationId: 'conv-1',
+    type: 'direct',
+    title: '',
+    avatarUrl: null,
+    ownerUserId: null,
+    announcement: null,
+    status: 'active',
+    lastSeq: 1,
+    lastMessageAt: null,
+    lastMessageId: null,
+    lastReadSeq: 0,
+    unreadCount: 1,
+    mutedUntil: null,
+    syncedSeq: 1,
+    createdAt: 0,
+    updatedAt: 0,
+    ...overrides,
+  };
+}
+
+function member(
+  userId: string,
+  displayName: string | null,
+  q: Partial<MemberRecord> = {},
+): MemberRecord {
+  return {
+    conversationId: 'conv-1',
+    userId,
+    role: 'member',
+    status: 'active',
+    displayName,
+    avatarUrl: null,
+    lastReadSeq: 0,
+    joinedAt: null,
+    ...q,
+  };
+}
+
+describe('connect-im 展示格式化', () => {
+  it('直接会话用对端成员名，群聊用标题，官方账号有兜底', () => {
+    const members = [member('me', '我'), member('peer', '对方')];
+    expect(conversationTitle(conversation(), members, 'me')).toBe('对方');
+    expect(
+      conversationTitle(conversation({ title: '自定义群', type: 'group' }), members, 'me'),
+    ).toBe('自定义群');
+    expect(conversationTitle(conversation({ title: '', type: 'group' }), [], 'me')).toBe('群聊');
+    expect(conversationTitle(conversation({ title: '', type: 'official' }), [], 'me')).toBe(
+      '官方账号',
+    );
+    expect(conversationTitle(conversation(), [], 'me')).toBe('单聊');
+  });
+
+  it('消息摘要覆盖 text / image / file / system / 已撤回 / 未知类型', () => {
+    expect(messageSummary(null)).toBe('');
+    expect(messageSummary(message({ body: '文本' }))).toBe('文本');
+    expect(messageSummary(message({ messageType: 'image', body: '' }))).toBe('[图片]');
+    expect(messageSummary(message({ messageType: 'image', body: '说明' }))).toBe('[图片] 说明');
+    expect(
+      messageSummary(
+        message({
+          messageType: 'file',
+          body: '',
+          attachment: {
+            attachmentId: 'att-1',
+            conversationId: 'conv-1',
+            messageId: 'msg-1',
+            fileName: 'a.txt',
+            mime: 'text/plain',
+            sizeBytes: 3,
+            width: null,
+            height: null,
+            sha256: 'x',
+            remoteStatus: 'uploaded',
+            localStatus: 'ready',
+            localRelPath: 'attachments/2026/12/att-1.txt',
+            downloadedBytes: 3,
+            lastAccessAt: null,
+            localError: null,
+            createdAt: 0,
+          },
+        }),
+      ),
+    ).toBe('[文件] a.txt');
+    expect(messageSummary(message({ recalledAt: 1, body: '' }))).toBe('消息已撤回');
+    expect(messageSummary(message({ messageType: 'poll', body: '' }))).toContain('poll');
+  });
+
+  it('系统事件中英文文案可解析，未知事件保留占位', () => {
+    expect(parseSystemPayload('{bad json')).toEqual({});
+    expect(parseSystemPayload(null)).toEqual({});
+    const renamed = systemMessageInfo(JSON.stringify({ event: 'group_renamed', title: '新群名' }));
+    expect(renamed.known).toBe(true);
+    expect(renamed.text).toContain('新群名');
+    expect(systemMessageInfo(JSON.stringify({ event: 'group_created' })).known).toBe(true);
+    const unknown = systemMessageInfo(JSON.stringify({ event: 'future_event' }));
+    expect(unknown.known).toBe(false);
+    expect(unknown.event).toBe('future_event');
+    expect(unknown.text).toContain('future_event');
+    expect(systemMessageInfo(null).known).toBe(false);
+  });
+
+  it('撤回窗口按服务端时间 2 分钟内且仅自己已发送消息可撤回', () => {
+    const now = Date.parse('2026-12-29T00:01:00Z');
+    expect(canRecallMessage(message(), 'me', now)).toBe(true);
+    expect(canRecallMessage(message(), 'other', now)).toBe(false);
+    expect(canRecallMessage(message({ messageId: null }), 'me', now)).toBe(false);
+    expect(canRecallMessage(message({ recalledAt: 1 }), 'me', now)).toBe(false);
+    expect(canRecallMessage(message({ status: 'failed' }), 'me', now)).toBe(false);
+    expect(canRecallMessage(message(), 'me', Date.parse('2026-12-29T00:02:01Z'))).toBe(false);
+  });
+
+  it('1:1 对端已读与自身消息判定', () => {
+    const conv = conversation();
+    const members = [member('me', '我'), member('peer', '对方', { lastReadSeq: 2 })];
+    expect(isOwnMessage(message(), 'me')).toBe(true);
+    expect(isOwnMessage(message({ senderUserId: 'peer' }), 'me')).toBe(false);
+    expect(isDirectPeerRead(message({ seq: 2 }), conv, members, 'me')).toBe(true);
+    expect(isDirectPeerRead(message({ seq: 1 }), conv, members, 'me')).toBe(true);
+    expect(
+      isDirectPeerRead(
+        message({ seq: 2 }),
+        conv,
+        [member('peer', '对方', { lastReadSeq: 1 })],
+        'me',
+      ),
+    ).toBe(false);
+    expect(isDirectPeerRead(message(), conversation({ type: 'group' }), members, 'me')).toBe(false);
+  });
+
+  it('时间格式化：当天 HH:mm，跨天含日期', () => {
+    const now = new Date(2026, 11, 29, 12, 0, 0).getTime();
+    expect(formatClock(new Date(2026, 11, 29, 9, 5, 0).getTime(), now)).toBe('09:05');
+    expect(formatClock(new Date(2026, 11, 28, 9, 5, 0).getTime(), now)).toContain('9:05');
+    expect(formatClock(null, now)).toBe('');
+  });
+});

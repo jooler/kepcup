@@ -39,11 +39,14 @@
   let busy = $state(false);
 
   $effect(() => {
-    skillsStore.start();
-    void skillsStore.load(botId, true).catch(() => undefined);
+    const id = botId;
+    untrack(() => {
+      skillsStore.start();
+      void skillsStore.load(id, true).catch(() => undefined);
+    });
   });
 
-  const skills = $derived(skillsStore.botId === botId ? skillsStore.skills : []);
+  const skills = $derived(skillsStore.skillsOf('local', botId));
   /** 选中的是公共技能（所有 Bot 共用，启停是全局的）。 */
   const selectedPublic = $derived(skills.find((entry) => entry.name === skill)?.scope === 'public');
 

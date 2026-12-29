@@ -711,6 +711,694 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/im/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：IM 会话查询列表
+         * @description 过滤 `query`（会话 id / title 模糊搜索，`%` `_` `\` 按字面量，最多 100 字符）、`type`、`status`；
+         *     按 `COALESCE(last_message_at, created_at) DESC, id DESC` 键集游标分页（`limit` 默认 20，1–100）。
+         */
+        get: operations["adminListImConversations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/im/conversations/{conversationId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：IM 会话详情
+         * @description 返回会话状态、全部成员（含已离开 / 被移除）与最近 N 条消息（含 blocked / 已删除；`limit` 默认 20，1–100）。
+         */
+        get: operations["adminGetImConversation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/im/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：IM 消息查询列表
+         * @description 过滤 `conversationId` / `senderUserId` / `auditStatus` / `messageType` / `query`（正文 ILIKE，转义同用户查询）/
+         *     `from` / `to`；按 `created_at DESC, id DESC` 键集游标分页（`limit` 默认 20，1–100）。
+         */
+        get: operations["adminListImMessages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/im/messages/{messageId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：IM 消息详情
+         * @description 消息详情（含附件元数据、审核记录、关联举报数）。
+         */
+        get: operations["adminGetImMessage"];
+        put?: never;
+        post?: never;
+        /**
+         * 管理端：下架消息
+         * @description 体 `{reason}`（1–500 字符）；软删（置 `deleted_at` / `deleted_by_admin_id`）+ 关联附件置 `deleted` +
+         *     向成员发 `message.recalled` 事件（reason=admin）+ 审计 `admin.im_message_deleted`（metadata 不含正文）。已删除幂等 204。
+         */
+        delete: operations["adminDeleteImMessage"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/im/attachments/{attachmentId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：查看 / 下载附件（换取预签名 URL）
+         * @description 与用户侧相同，换取短时效预签名 GET URL（响应结构同 `ImAttachmentDownloadUrl`）；写审计
+         *     `admin.im_attachment_downloaded`（metadata 含 attachmentId / conversationId / messageId / urlExpiresAt）。
+         *     不存在或已删 404 `ATTACHMENT_NOT_FOUND`；存储不可用 503 `ATTACHMENT_STORE_UNAVAILABLE`。
+         */
+        get: operations["adminDownloadImAttachment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/im/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：举报列表
+         * @description 过滤 `status` / `category` / `targetUserId` / `from` / `to`；按 `created_at DESC, id DESC` 键集游标分页（`limit` 默认 20，1–100）。
+         */
+        get: operations["adminListImReports"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/im/reports/{reportId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：举报详情
+         * @description 含固化 `messageSnapshot`、举报人 / 被举报人摘要（手机号脱敏）与该消息的审核记录。
+         */
+        get: operations["adminGetImReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/im/reports/{reportId}/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 管理端：认领举报（pending → reviewing）
+         * @description 状态机 `pending → reviewing`（reviewing 幂等返回）；终态 409 `REPORT_ALREADY_RESOLVED`；写审计 `admin.im_report_claimed`。
+         */
+        post: operations["adminClaimImReport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/im/reports/{reportId}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 管理端：处置举报
+         * @description 体 `{result: action_taken|dismissed, note?, deleteMessage?, restriction?: {muteMinutes?, ban?: {until?}}}`；
+         *     单事务更新举报状态（`pending` / `reviewing` → 终态）、可选下架消息（软删 + 事件 + 附件 deleted）、可选禁言 / 封禁目标用户，
+         *     并写审计 `admin.im_report_resolved`（metadata 不含正文）；已终结 409 `REPORT_ALREADY_RESOLVED`。
+         */
+        post: operations["adminResolveImReport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/im/moderation-records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：审核记录列表
+         * @description 过滤 `decision` / `provider` / `messageId` / `conversationId` / `from` / `to`；按 `created_at DESC, id DESC` 键集游标分页。
+         */
+        get: operations["adminListImModerationRecords"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/im/restrictions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：禁言 / 封禁列表
+         * @description 当前与历史限制（含用户显示名、脱敏手机号）；过滤 `active`（当前生效）/ `userId`；按 `updated_at DESC, user_id DESC` 键集游标分页。
+         */
+        get: operations["adminListImRestrictions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/im/users/{userId}/mute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 管理端：禁言用户
+         * @description 体 `{durationMinutes (1–43200), reason (1–500)}`；写 `mute_until` 并审计 `admin.im_user_muted`。
+         */
+        post: operations["adminMuteImUser"];
+        /**
+         * 管理端：解除禁言
+         * @description 幂等 204；写审计 `admin.im_user_unmuted`。
+         */
+        delete: operations["adminUnmuteImUser"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/im/users/{userId}/ban": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 管理端：封禁用户
+         * @description 体 `{reason (1–500), until?}`（`until` 缺省永久）；不改 `users.status`；写审计 `admin.im_user_banned`。
+         */
+        post: operations["adminBanImUser"];
+        /**
+         * 管理端：解除封禁
+         * @description 幂等 204；写审计 `admin.im_user_unbanned`。
+         */
+        delete: operations["adminUnbanImUser"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/im/official-accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 管理端：官方账号列表
+         * @description 按 `created_at DESC, id DESC` 键集游标分页（`limit` 默认 20，1–100）。
+         */
+        get: operations["adminListImOfficialAccounts"];
+        put?: never;
+        /**
+         * 管理端：创建官方账号
+         * @description 体 `{name, avatarUrl?, description?}`（name 唯一，重复 409 `OFFICIAL_ACCOUNT_NAME_TAKEN`）；写审计 `admin.im_official_account_created`。
+         */
+        post: operations["adminCreateImOfficialAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/im/official-accounts/{officialAccountId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * 管理端：更新官方账号
+         * @description 更新名称 / 头像（空串置空）/ 描述 / 启停（`active|disabled`）；写审计 `admin.im_official_account_updated`。
+         */
+        patch: operations["adminUpdateImOfficialAccount"];
+        trace?: never;
+    };
+    "/api/v1/admin/im/official-accounts/{officialAccountId}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 管理端：按用户列表发送官方消息
+         * @description 体 `{targetUserIds (1–500，去重保序), text (1–2000)}`；为每个目标懒创建 `type=official` 会话
+         *     （`direct_key = official:{accountId}:{userId}`）并写入官方消息、扇出事件与预留实时钩子；返回逐目标结果。
+         *     受 `im.official_messaging_enabled` 约束（关闭 403 `OFFICIAL_MESSAGING_DISABLED`）；账号停用 403 `OFFICIAL_ACCOUNT_DISABLED`；
+         *     官方消息默认记审核记录但不拦截（`im.moderation.official_strict=true` 时命中 block 同样拦截，结果 status=blocked）。
+         *     写审计 `admin.im_official_message_sent`（metadata 只含计数）。
+         */
+        post: operations["adminSendImOfficialMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/im/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 管理端：读取 IM 设置（生效值 + env / db 来源） */
+        get: operations["adminGetImSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * 管理端：更新 IM 设置覆盖
+         * @description 体 `{updates: {"键": 值}}`；写 `im_settings` 覆盖并审计 `admin.im_settings_updated`；返回更新后的全部生效值。
+         */
+        patch: operations["adminUpdateImSettings"];
+        trace?: never;
+    };
+    "/api/v1/im/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 当前用户的会话列表
+         * @description 键集游标分页（按 `COALESCE(last_message_at, created_at) DESC, id DESC`）；只返回调用者是 active 成员的会话。
+         *     `limit` 默认 20（1–100）；项含 `lastMessage` 摘要、`lastSeq` / `lastReadSeq` / `unreadCount` / `mutedUntil` / `status`。
+         */
+        get: operations["listConversations"];
+        put?: never;
+        /**
+         * 创建会话（1:1 幂等 / 群聊）
+         * @description 创建 1:1 会话（`type=direct`，需 `targetUserId`；已存在返回 200 且 `created=false`，新建返回 201）或群聊
+         *     （`type=group`，需 `title`，`memberUserIds` 为初始成员，创建者为 owner，成员总数不超过群成员上限）。
+         *     群聊创建写 `group_created` 系统消息，受日建群配额与 `im.group_create_enabled` 约束。
+         *     错误：400 `INVALID_REQUEST`、403 `IM_MUTED` / `IM_BANNED` / `IM_GROUP_DISABLED` / `TARGET_RESTRICTED`、
+         *     404 `USER_NOT_FOUND`、409 `CONVERSATION_FULL`、429 `IM_RATE_LIMITED` / `IM_QUOTA_EXCEEDED`、503 `IM_DISABLED`。
+         */
+        post: operations["createConversation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/conversations/{conversationId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 会话详情（含 active 成员） */
+        get: operations["getConversation"];
+        put?: never;
+        post?: never;
+        /**
+         * 退出群聊
+         * @description 1:1 / official 不可退（400 `INVALID_REQUEST`）；owner 退出自动把 owner 转给最早加入的 active 成员
+         *     （写 `owner_transferred` + `member_left` system 消息），无其它成员则会话 `dissolved` 并写 `conversation_dissolved`。
+         */
+        delete: operations["leaveConversation"];
+        options?: never;
+        head?: never;
+        /**
+         * 修改群聊信息（标题 / 头像 / 公告）
+         * @description 仅群聊 owner / admin；每次实际修改写对应 system 消息（`group_renamed` / `group_avatar_updated` /
+         *     `group_announcement_updated`）并扇出 `conversation.updated` 事件。1:1 与 official 不允许（400 `INVALID_REQUEST`）。
+         */
+        patch: operations["updateConversation"];
+        trace?: never;
+    };
+    "/api/v1/im/conversations/{conversationId}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 邀请成员入群（owner / admin）
+         * @description 体 `{userIds[]}`；超成员上限 409 `CONVERSATION_FULL`；目标被封禁 403 `TARGET_RESTRICTED`；
+         *     成功写 `member_joined` system 消息并初始化入群者已读位。
+         */
+        post: operations["addConversationMembers"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/conversations/{conversationId}/members/{userId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * 移除成员（owner / admin；成员可移除自己）
+         * @description owner / admin 移除成员（不能移除 owner；成员可移除自己，owner 需先转让）；写 `member_removed` system 消息
+         *     并向被移除者扇出 `conversation.member_changed` 事件。
+         */
+        delete: operations["removeConversationMember"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/conversations/{conversationId}/members/{userId}/role": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * 调整成员角色 / 转让群主（仅群主）
+         * @description 体 `{role: owner|admin|member}`；owner 可任命 / 撤销 admin、转让 owner（原 owner 同事务降为 member）；
+         *     非群主 403 `NOT_GROUP_OWNER`；写 `role_changed` / `owner_transferred` system 消息。
+         */
+        put: operations["updateConversationMemberRole"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/conversations/{conversationId}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 查询会话消息（seq 分页）
+         * @description `beforeSeq` / `afterSeq` 二选一（都缺按最新）+ `limit`（默认 50，1–100）；按 `seq` 升序返回；
+         *     普通用户看不到 `audit_status='blocked'` 与已删除消息。
+         */
+        get: operations["listMessages"];
+        put?: never;
+        /**
+         * 发送消息（clientMessageId 幂等）
+         * @description 体 `{clientMessageId (uuid, 幂等), messageType?: text|image|file（默认 text，不可为 system）, text?, attachmentId?, replyToId?}`。
+         *     text 消息 `text` 1–2000 字符；image / file 消息必带 `attachmentId`（由上传接口获得，须属于当前会话且未被其他消息绑定），
+         *     `text` 可作 caption（≤500 字符）；成功 201 返回 `Message`（含 `attachment?` 元数据；重复 `clientMessageId` 返回既有消息 200）。
+         *     错误：400 `INVALID_REQUEST` / `MESSAGE_BLOCKED`、403 `IM_MUTED` / `IM_BANNED` / `NOT_CONVERSATION_MEMBER`、
+         *     404 `CONVERSATION_NOT_FOUND`、409 `CONVERSATION_DISSOLVED` / `ATTACHMENT_ALREADY_BOUND`、413、429 `IM_RATE_LIMITED`（带 `Retry-After` 与
+         *     `details.retryAfterSec`）/ `IM_QUOTA_EXCEEDED`、503 `IM_DISABLED`。
+         */
+        post: operations["sendMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/conversations/{conversationId}/messages/{messageId}/recall": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 撤回消息（发送者本人在撤回窗口内）
+         * @description 保留行、清空正文、写 `recalled_at` 并向成员扇出 `message.recalled` 事件；超时 409 `RECALL_WINDOW_EXPIRED`。
+         */
+        post: operations["recallMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/conversations/{conversationId}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 推进会话已读位
+         * @description 体 `{seq}`；`last_read_seq = GREATEST(last_read_seq, seq)` 且不超过会话 `lastSeq`；
+         *     向本人账号发 `conversation.read` 事件（多端同步）。
+         */
+        post: operations["markConversationRead"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 账号级增量同步
+         * @description `cursor` 缺省只返回当前游标与空事件；`limit` 默认 100（1–200）；返回 `{events[], cursor, hasMore, resyncRequired}`，
+         *     事件按 `seq` 升序。`cursor` 早于事件保留期下限或存在已清理造成的序号缺口时 `resyncRequired=true`。
+         */
+        get: operations["syncImEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 举报消息
+         * @description 体 `{messageId, category, description?}`；只能举报自己可见的消息（固化 `message_snapshot`）；
+         *     重复待处理 409 `REPORT_DUPLICATE`；写 `im.report_created` 审计（不含正文）。
+         */
+        post: operations["createReport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/reports/{reportId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 查询自己的举报
+         * @description 仅举报人本人可查（否则 404 `REPORT_NOT_FOUND`）；返回状态与结论（不含内部备注）。
+         */
+        get: operations["getMyReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/conversations/{conversationId}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 上传会话附件（multipart/form-data，经 connect 中转写入对象存储）
+         * @description 字段 `file`（multipart 文件）。图片按 `ATTACHMENT_ALLOWED_IMAGE_MIME` + 内容嗅探一致校验并解析宽高；
+         *     文件按扩展名白名单校验；流式读取并计算 SHA-256；受单文件大小、单用户日上传字节与未绑定附件数配额约束。
+         *     成功 201 返回附件元数据 `{id, fileName, mime, sizeBytes, width?, height?, sha256}`（不含对象存储 key）。
+         *     错误：400 `INVALID_REQUEST`、403 `NOT_CONVERSATION_MEMBER` / `IM_MUTED` / `IM_BANNED`、404 `CONVERSATION_NOT_FOUND`、
+         *     409 `CONVERSATION_DISSOLVED`、413 `ATTACHMENT_TOO_LARGE`、415 `ATTACHMENT_TYPE_NOT_ALLOWED`、
+         *     429 `ATTACHMENT_QUOTA_EXCEEDED` / `IM_RATE_LIMITED`、503 `ATTACHMENT_STORE_UNAVAILABLE` / `IM_DISABLED`。
+         */
+        post: operations["uploadImAttachment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/attachments/{attachmentId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 换取附件短时效预签名下载 URL（不代理二进制）
+         * @description 会话 active 成员或上传者本人（可预览自己刚上传未发送的附件）可换取短时效预签名 GET URL（TTL 默认 300s，可配）；
+         *     返回 `{url, expiresAt, fileName, mime, sizeBytes, sha256}`，客户端凭 URL 直连 OSS 下载（支持 Range，过期后重新换取）。
+         *     `deleted` 与不存在统一 404 `ATTACHMENT_NOT_FOUND`；非成员 403 `NOT_CONVERSATION_MEMBER`；
+         *     存储不支持预签名（local）时 503 `ATTACHMENT_STORE_UNAVAILABLE`。
+         */
+        get: operations["downloadImAttachment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/devices/{deviceId}/push-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * 更新设备推送令牌
+         * @description 设备须属于当前用户且未吊销（否则 404 `NOT_FOUND`）；一个 token 只绑一台活跃设备（同事务清旧绑定）。
+         */
+        put: operations["updatePushToken"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1123,6 +1811,503 @@ export interface components {
             items: components["schemas"]["AdminAuditLog"][];
             nextCursor: string | null;
         };
+        /** @enum {string} */
+        ImConversationType: "direct" | "group" | "official";
+        /** @enum {string} */
+        ImConversationStatus: "active" | "dissolved";
+        /** @enum {string} */
+        ImMemberRole: "owner" | "admin" | "member";
+        /** @enum {string} */
+        ImMessageType: "text" | "image" | "file" | "system";
+        /** @enum {string} */
+        ImSenderType: "user" | "official" | "system";
+        /** @enum {string} */
+        ImEventType: "message.created" | "message.recalled" | "conversation.updated" | "conversation.member_changed" | "conversation.read";
+        ImAttachment: {
+            /** Format: uuid */
+            id: string;
+            fileName: string;
+            mime: string;
+            /** Format: int64 */
+            sizeBytes: number;
+            width?: number | null;
+            height?: number | null;
+            sha256: string;
+        };
+        ImAttachmentDownloadUrl: {
+            /** @description 短时效预签名 GET URL（直连对象存储，不经过 connect） */
+            url: string;
+            /** Format: date-time */
+            expiresAt: string;
+            fileName: string;
+            mime: string;
+            /** Format: int64 */
+            sizeBytes: number;
+            sha256: string;
+        };
+        ImMessage: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            conversationId: string;
+            /** Format: int64 */
+            seq: number;
+            senderType: components["schemas"]["ImSenderType"];
+            /** Format: uuid */
+            senderUserId: string | null;
+            /** Format: uuid */
+            senderOfficialAccountId: string | null;
+            messageType: components["schemas"]["ImMessageType"];
+            /** @description 文本正文；image / file 为 caption；system 为空串；撤回后清空 */
+            text: string;
+            /** @description 仅 system 消息：结构化系统事件字段 */
+            payload?: {
+                [key: string]: unknown;
+            };
+            attachment?: components["schemas"]["ImAttachment"];
+            /** Format: uuid */
+            replyToId: string | null;
+            /** Format: uuid */
+            clientMessageId: string | null;
+            /** Format: date-time */
+            recalledAt: string | null;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        ImConversationMember: {
+            /** Format: uuid */
+            userId: string;
+            displayName: string;
+            avatarUrl: string | null;
+            role: components["schemas"]["ImMemberRole"];
+            /** Format: int64 */
+            lastReadSeq: number;
+            /** Format: date-time */
+            joinedAt: string;
+        };
+        ImConversation: {
+            /** Format: uuid */
+            id: string;
+            type: components["schemas"]["ImConversationType"];
+            title: string;
+            avatarUrl: string | null;
+            announcement: string | null;
+            /** Format: uuid */
+            ownerUserId: string | null;
+            status: components["schemas"]["ImConversationStatus"];
+            /** Format: int64 */
+            lastSeq: number;
+            /** Format: int64 */
+            lastReadSeq: number;
+            /** Format: int64 */
+            unreadCount: number;
+            /** Format: date-time */
+            mutedUntil: string | null;
+            memberCount: number;
+            lastMessage?: components["schemas"]["ImMessage"];
+            /** @description 仅会话详情（getConversation）返回 active 成员 */
+            members?: components["schemas"]["ImConversationMember"][];
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        CreateConversationRequest: {
+            /** @enum {string} */
+            type: "direct" | "group";
+            /**
+             * Format: uuid
+             * @description direct 必填：对方用户 id
+             */
+            targetUserId?: string;
+            /** @description group 必填：群名（1–64 字符） */
+            title?: string;
+            /** @description group 初始成员（创建者自动加入并成为 owner） */
+            memberUserIds?: string[];
+        };
+        CreateConversationResponse: {
+            created: boolean;
+            conversation: components["schemas"]["ImConversation"];
+        };
+        ImConversationListResponse: {
+            items: components["schemas"]["ImConversation"][];
+            nextCursor: string | null;
+        };
+        /** @description 至少提供一个字段；`announcement` / `avatarUrl` 传空串表示置空。 */
+        UpdateConversationRequest: {
+            title?: string;
+            avatarUrl?: string;
+            announcement?: string;
+        };
+        AddConversationMembersRequest: {
+            userIds: string[];
+        };
+        UpdateConversationMemberRoleRequest: {
+            role: components["schemas"]["ImMemberRole"];
+        };
+        SendMessageRequest: {
+            /**
+             * Format: uuid
+             * @description 客户端生成的幂等 id（UUID v4）
+             */
+            clientMessageId: string;
+            /**
+             * @default text
+             * @enum {string}
+             */
+            messageType: "text" | "image" | "file";
+            /** @description text 消息 1–2000 字符；image / file 可作 caption（≤500 字符） */
+            text?: string;
+            /**
+             * Format: uuid
+             * @description image / file 必填（引用上传接口返回的附件 id，须属于同一会话且未被其他消息绑定）
+             */
+            attachmentId?: string;
+            /** Format: uuid */
+            replyToId?: string;
+        };
+        ImMessageListResponse: {
+            items: components["schemas"]["ImMessage"][];
+            hasMore: boolean;
+        };
+        MarkConversationReadRequest: {
+            /** Format: int64 */
+            seq: number;
+        };
+        ImEvent: {
+            /** Format: int64 */
+            seq: number;
+            eventType: components["schemas"]["ImEventType"];
+            /** Format: uuid */
+            conversationId: string | null;
+            /** Format: uuid */
+            messageId: string | null;
+            payload: {
+                [key: string]: unknown;
+            };
+            /** Format: date-time */
+            createdAt: string;
+        };
+        ImSyncResponse: {
+            events: components["schemas"]["ImEvent"][];
+            /** Format: int64 */
+            cursor: number;
+            hasMore: boolean;
+            resyncRequired: boolean;
+        };
+        /** @enum {string} */
+        ImReportCategory: "spam" | "porn" | "violence" | "fraud" | "harassment" | "other";
+        /** @enum {string} */
+        ImReportStatus: "pending" | "reviewing" | "action_taken" | "dismissed";
+        CreateReportRequest: {
+            /** Format: uuid */
+            messageId: string;
+            category: components["schemas"]["ImReportCategory"];
+            description?: string;
+        };
+        ImReport: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            messageId: string;
+            category: components["schemas"]["ImReportCategory"];
+            description: string | null;
+            status: components["schemas"]["ImReportStatus"];
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /** Format: date-time */
+            resolvedAt: string | null;
+        };
+        UpdatePushTokenRequest: {
+            token: string;
+        };
+        /** @enum {string} */
+        ImAuditStatus: "pending" | "passed" | "blocked" | "rejected";
+        /** @enum {string} */
+        ImModerationDecision: "pass" | "review" | "block";
+        /** @enum {string} */
+        ImModerationPhase: "pre" | "post";
+        AdminImConversation: {
+            /** Format: uuid */
+            id: string;
+            type: components["schemas"]["ImConversationType"];
+            directKey?: string | null;
+            title: string;
+            avatarUrl: string | null;
+            announcement: string | null;
+            /** Format: uuid */
+            ownerUserId: string | null;
+            status: components["schemas"]["ImConversationStatus"];
+            /** Format: int64 */
+            lastSeq: number;
+            /** Format: date-time */
+            lastMessageAt: string | null;
+            /** Format: uuid */
+            lastMessageId: string | null;
+            memberCount: number;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        AdminImConversationListResponse: {
+            items: components["schemas"]["AdminImConversation"][];
+            nextCursor: string | null;
+        };
+        AdminImConversationMember: {
+            /** Format: uuid */
+            userId: string;
+            displayName: string;
+            avatarUrl: string | null;
+            role: components["schemas"]["ImMemberRole"];
+            /** @enum {string} */
+            status: "active" | "left" | "removed";
+            /** Format: int64 */
+            lastReadSeq: number;
+            /** Format: date-time */
+            joinedAt: string;
+            /** Format: date-time */
+            leftAt: string | null;
+        };
+        AdminImMessage: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            conversationId: string;
+            /** Format: int64 */
+            seq: number;
+            senderType: components["schemas"]["ImSenderType"];
+            /** Format: uuid */
+            senderUserId: string | null;
+            /** Format: uuid */
+            senderOfficialAccountId: string | null;
+            messageType: components["schemas"]["ImMessageType"];
+            text: string;
+            payload?: {
+                [key: string]: unknown;
+            };
+            attachment?: components["schemas"]["ImAttachment"];
+            /** Format: uuid */
+            replyToId: string | null;
+            /** Format: uuid */
+            clientMessageId: string | null;
+            /** Format: date-time */
+            recalledAt: string | null;
+            auditStatus: components["schemas"]["ImAuditStatus"];
+            /** Format: date-time */
+            deletedAt: string | null;
+            /** Format: uuid */
+            deletedByAdminId: string | null;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        AdminImConversationDetail: {
+            conversation: components["schemas"]["AdminImConversation"];
+            members: components["schemas"]["AdminImConversationMember"][];
+            messages: components["schemas"]["AdminImMessage"][];
+        };
+        AdminImMessageListResponse: {
+            items: components["schemas"]["AdminImMessage"][];
+            nextCursor: string | null;
+        };
+        AdminImModerationRecord: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            messageId: string;
+            /** Format: uuid */
+            conversationId: string;
+            provider: string;
+            phase: components["schemas"]["ImModerationPhase"];
+            decision: components["schemas"]["ImModerationDecision"];
+            labels: string[];
+            reason: string;
+            latencyMs: number;
+            raw?: {
+                [key: string]: unknown;
+            };
+            /** Format: date-time */
+            createdAt: string;
+        };
+        AdminImModerationRecordListResponse: {
+            items: components["schemas"]["AdminImModerationRecord"][];
+            nextCursor: string | null;
+        };
+        AdminImMessageDetail: {
+            message: components["schemas"]["AdminImMessage"];
+            moderationRecords: components["schemas"]["AdminImModerationRecord"][];
+            reportCount: number;
+        };
+        AdminDeleteImMessageRequest: {
+            reason: string;
+        };
+        AdminImUserBrief: {
+            /** Format: uuid */
+            userId: string;
+            displayName: string;
+            avatarUrl: string | null;
+            phoneMasked: string | null;
+            status: components["schemas"]["UserStatus"];
+        };
+        AdminImReport: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            reporterUserId: string;
+            /** Format: uuid */
+            conversationId: string;
+            /** Format: uuid */
+            messageId: string;
+            /** Format: uuid */
+            targetUserId: string | null;
+            category: components["schemas"]["ImReportCategory"];
+            description: string;
+            messageSnapshot: {
+                [key: string]: unknown;
+            };
+            status: components["schemas"]["ImReportStatus"];
+            resolutionNote: string | null;
+            /** Format: uuid */
+            resolvedByAdminId: string | null;
+            /** Format: date-time */
+            resolvedAt: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        AdminImReportListResponse: {
+            items: components["schemas"]["AdminImReport"][];
+            nextCursor: string | null;
+        };
+        AdminImReportDetail: {
+            report: components["schemas"]["AdminImReport"];
+            reporter: components["schemas"]["AdminImUserBrief"];
+            target: components["schemas"]["AdminImUserBrief"];
+            moderationRecords: components["schemas"]["AdminImModerationRecord"][];
+        };
+        AdminResolveImReportRequest: {
+            /** @enum {string} */
+            result: "action_taken" | "dismissed";
+            note?: string;
+            /** @default false */
+            deleteMessage: boolean;
+            restriction?: {
+                muteMinutes?: number;
+                ban?: {
+                    /** Format: date-time */
+                    until?: string | null;
+                };
+            };
+        };
+        AdminImRestriction: {
+            /** Format: uuid */
+            userId: string;
+            displayName: string;
+            phoneMasked: string | null;
+            /** Format: date-time */
+            muteUntil: string | null;
+            muteReason: string | null;
+            /** Format: date-time */
+            bannedAt: string | null;
+            /** Format: date-time */
+            bannedUntil: string | null;
+            banReason: string | null;
+            active: boolean;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        AdminImRestrictionListResponse: {
+            items: components["schemas"]["AdminImRestriction"][];
+            nextCursor: string | null;
+        };
+        AdminMuteImUserRequest: {
+            durationMinutes: number;
+            reason: string;
+        };
+        AdminBanImUserRequest: {
+            reason: string;
+            /** Format: date-time */
+            until?: string | null;
+        };
+        AdminImOfficialAccount: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            avatarUrl: string | null;
+            description: string;
+            /** @enum {string} */
+            status: "active" | "disabled";
+            /** Format: uuid */
+            createdByAdminId?: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        AdminImOfficialAccountListResponse: {
+            items: components["schemas"]["AdminImOfficialAccount"][];
+            nextCursor: string | null;
+        };
+        AdminCreateImOfficialAccountRequest: {
+            name: string;
+            avatarUrl?: string;
+            description?: string;
+        };
+        AdminUpdateImOfficialAccountRequest: {
+            name?: string;
+            avatarUrl?: string;
+            description?: string;
+            /** @enum {string} */
+            status?: "active" | "disabled";
+        };
+        AdminSendImOfficialMessageRequest: {
+            targetUserIds: string[];
+            text: string;
+        };
+        AdminImOfficialSendResult: {
+            /** Format: uuid */
+            userId: string;
+            /** @enum {string} */
+            status: "sent" | "blocked" | "failed";
+            /** Format: uuid */
+            conversationId?: string | null;
+            /** Format: uuid */
+            messageId?: string | null;
+            errorCode?: string | null;
+            labels?: string[];
+        };
+        AdminImOfficialSendResponse: {
+            results: components["schemas"]["AdminImOfficialSendResult"][];
+            sentCount: number;
+            blockedCount: number;
+            failedCount: number;
+        };
+        AdminImSettingItem: {
+            key: string;
+            /** @description 生效值（布尔或整数） */
+            value: unknown;
+            /** @enum {string} */
+            source: "env" | "db";
+            /** @description 环境变量默认值 */
+            envValue: unknown;
+            /** @description DB 覆盖值（source=env 时为 null） */
+            dbValue: unknown;
+            /** Format: date-time */
+            updatedAt?: string | null;
+            /** Format: uuid */
+            updatedByAdminId?: string | null;
+        };
+        AdminImSettingsResponse: {
+            items: components["schemas"]["AdminImSettingItem"][];
+        };
+        AdminUpdateImSettingsRequest: {
+            updates: {
+                [key: string]: unknown;
+            };
+        };
     };
     responses: {
         /** @description 请求参数 / 业务校验失败 */
@@ -1136,6 +2321,15 @@ export interface components {
         };
         /** @description 未认证 / 令牌无效或已吊销 */
         Unauthorized: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description 无权访问（如非会话成员 / 群权限不足 / IM 禁言或封禁） */
+        Forbidden: {
             headers: {
                 [name: string]: unknown;
             };
@@ -1180,6 +2374,24 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
+        /** @description 上传附件超过大小限制或请求体过大（错误码 `ATTACHMENT_TOO_LARGE` / `PAYLOAD_TOO_LARGE`） */
+        AttachmentTooLarge: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description 附件类型 / MIME 不在白名单或内容嗅探不一致（错误码 `ATTACHMENT_TYPE_NOT_ALLOWED`） */
+        UnsupportedMediaType: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
         /** @description 上游依赖失败（如短信通道发送失败，错误码 `SMS_SEND_FAILED`） */
         BadGateway: {
             headers: {
@@ -1213,6 +2425,11 @@ export interface components {
         UserId: string;
         /** @description 管理员用户名（小写归一；3-64 字符） */
         AdminUsername: string;
+        ConversationId: string;
+        MessageId: string;
+        ReportId: string;
+        AttachmentId: string;
+        OfficialAccountId: string;
     };
     requestBodies: never;
     headers: never;
@@ -2171,6 +3388,1240 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminListImConversations: {
+        parameters: {
+            query?: {
+                query?: string;
+                type?: components["schemas"]["ImConversationType"];
+                status?: components["schemas"]["ImConversationStatus"];
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 会话分页 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImConversationListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminGetImConversation: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 会话详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImConversationDetail"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminListImMessages: {
+        parameters: {
+            query?: {
+                conversationId?: string;
+                senderUserId?: string;
+                auditStatus?: components["schemas"]["ImAuditStatus"];
+                messageType?: components["schemas"]["ImMessageType"];
+                query?: string;
+                from?: string;
+                to?: string;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 消息分页 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImMessageListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminGetImMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                messageId: components["parameters"]["MessageId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 消息详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImMessageDetail"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminDeleteImMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                messageId: components["parameters"]["MessageId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminDeleteImMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description 已下架 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminDownloadImAttachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attachmentId: components["parameters"]["AttachmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 预签名下载 URL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImAttachmentDownloadUrl"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminListImReports: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["ImReportStatus"];
+                category?: components["schemas"]["ImReportCategory"];
+                targetUserId?: string;
+                from?: string;
+                to?: string;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 举报分页 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImReportListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminGetImReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reportId: components["parameters"]["ReportId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 举报详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImReportDetail"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminClaimImReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reportId: components["parameters"]["ReportId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 举报详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImReportDetail"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminResolveImReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reportId: components["parameters"]["ReportId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminResolveImReportRequest"];
+            };
+        };
+        responses: {
+            /** @description 处置后的举报详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImReportDetail"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminListImModerationRecords: {
+        parameters: {
+            query?: {
+                decision?: components["schemas"]["ImModerationDecision"];
+                provider?: string;
+                messageId?: string;
+                conversationId?: string;
+                from?: string;
+                to?: string;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 审核记录分页 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImModerationRecordListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminListImRestrictions: {
+        parameters: {
+            query?: {
+                active?: boolean;
+                userId?: string;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 限制列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImRestrictionListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminMuteImUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminMuteImUserRequest"];
+            };
+        };
+        responses: {
+            /** @description 当前限制状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImRestriction"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminUnmuteImUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已解除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminBanImUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminBanImUserRequest"];
+            };
+        };
+        responses: {
+            /** @description 当前限制状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImRestriction"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminUnbanImUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userId: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已解除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminListImOfficialAccounts: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 官方账号分页 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImOfficialAccountListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminCreateImOfficialAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminCreateImOfficialAccountRequest"];
+            };
+        };
+        responses: {
+            /** @description 已创建 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImOfficialAccount"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminUpdateImOfficialAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                officialAccountId: components["parameters"]["OfficialAccountId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminUpdateImOfficialAccountRequest"];
+            };
+        };
+        responses: {
+            /** @description 更新后的官方账号 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImOfficialAccount"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminSendImOfficialMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                officialAccountId: components["parameters"]["OfficialAccountId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminSendImOfficialMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description 逐目标结果 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImOfficialSendResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminGetImSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 设置列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImSettingsResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    adminUpdateImSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminUpdateImSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description 更新后的设置列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminImSettingsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    listConversations: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 会话列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImConversationListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    createConversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateConversationRequest"];
+            };
+        };
+        responses: {
+            /** @description 已存在的 1:1 会话（created=false） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateConversationResponse"];
+                };
+            };
+            /** @description 新建会话（created=true） */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateConversationResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    getConversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 会话详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImConversation"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    leaveConversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已退出 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    updateConversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateConversationRequest"];
+            };
+        };
+        responses: {
+            /** @description 更新后的会话 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImConversation"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    addConversationMembers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddConversationMembersRequest"];
+            };
+        };
+        responses: {
+            /** @description 更新后的会话 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImConversation"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    removeConversationMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversationId: components["parameters"]["ConversationId"];
+                userId: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已移除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    updateConversationMemberRole: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversationId: components["parameters"]["ConversationId"];
+                userId: components["parameters"]["UserId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateConversationMemberRoleRequest"];
+            };
+        };
+        responses: {
+            /** @description 更新后的会话 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImConversation"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    listMessages: {
+        parameters: {
+            query?: {
+                beforeSeq?: number;
+                afterSeq?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 消息列表（按 seq 升序） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImMessageListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    sendMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description 幂等命中既有消息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImMessage"];
+                };
+            };
+            /** @description 已发送 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImMessage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    recallMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversationId: components["parameters"]["ConversationId"];
+                messageId: components["parameters"]["MessageId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已撤回 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    markConversationRead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MarkConversationReadRequest"];
+            };
+        };
+        responses: {
+            /** @description 已更新 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    syncImEvents: {
+        parameters: {
+            query?: {
+                cursor?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 增量事件 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImSyncResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    createReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateReportRequest"];
+            };
+        };
+        responses: {
+            /** @description 已提交 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImReport"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    getMyReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                reportId: components["parameters"]["ReportId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 举报详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImReport"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    uploadImAttachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 上传成功（附件元数据） */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImAttachment"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["AttachmentTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    downloadImAttachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attachmentId: components["parameters"]["AttachmentId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 预签名下载 URL */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImAttachmentDownloadUrl"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    updatePushToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                deviceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdatePushTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description 已更新 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
         };

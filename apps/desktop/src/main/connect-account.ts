@@ -97,17 +97,29 @@ export interface ConnectLoginResult {
 interface ConnectSession {
   accessToken: string;
   refreshToken: string;
+  deviceId?: string;
+  sessionId?: string;
 }
 
 interface ConnectTokenPair {
   accessToken: string;
   refreshToken: string;
   isNewUser: boolean;
+  deviceId: string | null;
+  sessionId: string | null;
   user: {
     id: string;
     displayName: string;
     avatarUrl: string | null;
   };
+}
+
+/** 主进程内部模块（聊天实时提示）用于连接 Centrifugo 的连接令牌响应。 */
+export interface ConnectRealtimeToken {
+  token: string;
+  wsUrl: string;
+  expiresAt: string;
+  channels: string[];
 }
 
 /** 错误约定（见文件头）：message 就是 JSON 载荷，渲染层直接 JSON.parse。 */
@@ -285,6 +297,8 @@ function parseTokenPair(body: unknown): ConnectTokenPair {
     accessToken,
     refreshToken,
     isNewUser: obj?.isNewUser === true,
+    deviceId: typeof obj?.deviceId === 'string' && obj.deviceId !== '' ? obj.deviceId : null,
+    sessionId: typeof obj?.sessionId === 'string' && obj.sessionId !== '' ? obj.sessionId : null,
     user: { id, displayName, avatarUrl },
   };
 }
@@ -384,7 +398,14 @@ export class ConnectAccount {
         Buffer.from(refreshVault, 'base64'),
       );
       if (accessToken !== '' && refreshToken !== '') {
-        this.#session = { accessToken, refreshToken };
+        const deviceId = typeof parsed?.deviceId === 'string' ? parsed.deviceId : undefined;
+        const sessionId = typeof parsed?.sessionId === 'string' ? parsed.sessionId : undefined;
+        this.#session = {
+          accessToken,
+          refreshToken,
+          ...(deviceId === undefined || deviceId === '' ? {} : { deviceId }),
+          ...(sessionId === undefined || sessionId === '' ? {} : { sessionId }),
+        };
       }
     } catch (error) {
       this.#deps.log?.('解密 Connect 会话失败，按未登录处理', error);
@@ -408,6 +429,8 @@ export class ConnectAccount {
         refreshTokenVault: this.#deps.safeStorage
           .encryptString(session.refreshToken)
           .toString('base64'),
+        ...(session.deviceId === undefined ? {} : { deviceId: session.deviceId }),
+        ...(session.sessionId === undefined ? {} : { sessionId: session.sessionId }),
       });
       await this.#deps.writeFile(this.#deps.statePath(), contents);
     } catch (error) {
@@ -462,7 +485,7 @@ export class ConnectAccount {
     try {
       body = await res.json();
     } catch {
-      // 响应体不是 JSON 时保持为 null
+      // 响应体不是 JSON：按空对象处理（body 保持 null）。
     }
     const errorBody = asRecord(asRecord(body)?.error);
     const code = errorBody?.code;
@@ -553,7 +576,12 @@ export class ConnectAccount {
       this.#deps.log?.('刷新 Connect 会话响应无效', error instanceof Error ? error.message : error);
       return false;
     }
-    this.#session = { accessToken: pair.accessToken, refreshToken: pair.refreshToken };
+    this.#session = {
+      accessToken: pair.accessToken,
+      refreshToken: pair.refreshToken,
+      ...(pair.deviceId === null ? {} : { deviceId: pair.deviceId }),
+      ...(pair.sessionId === null ? {} : { sessionId: pair.sessionId }),
+    };
     await this.#persistSession();
     return true;
   }
@@ -605,7 +633,12 @@ export class ConnectAccount {
     });
     if (res.status !== 200) throw await this.#errorFromResponse(res);
     const pair = parseTokenPair(await this.#readJson(res));
-    this.#session = { accessToken: pair.accessToken, refreshToken: pair.refreshToken };
+    this.#session = {
+      accessToken: pair.accessToken,
+      refreshToken: pair.refreshToken,
+      ...(pair.deviceId === null ? {} : { deviceId: pair.deviceId }),
+      ...(pair.sessionId === null ? {} : { sessionId: pair.sessionId }),
+    };
     await this.#persistSession();
 
     let user: ConnectPublicUser = {
@@ -628,7 +661,119 @@ export class ConnectAccount {
   }
 
   /**
-   * 退出登录：通知服务端吊销会话（`POST /api/v1/auth/logout`，带 refreshToken /
+   * 主进程内部模块（聊天仓储 IPC / ConnectClient 适配）专用：当前账号 access token。
+   * 未登录返回 null；绝不暴露给渲染层 IPC 返回值。
+   */
+  async mainProcessAccessToken(): Promise<string | null> {
+    await this.#ensureLoaded();
+    return this.#session?.accessToken ?? null;
+  }
+
+  /** 主进程内部模块：Connect API base URL（配置非法时抛可读错误）。 */
+  mainProcessApiBaseUrl(): string {
+    return this.#baseUrl();
+  }
+
+  /**
+   * 主进程内部模块（聊天实时提示）：签发 Centrifugo 连接令牌。
+   * 未登录返回 null；401 时刷新一次令牌后重试；缺少 deviceId / sessionId 的旧会话
+   * 文件会先查询当前登录会话补全（订阅校验 fail-closed 要求 token 带 device_id）。
+   * 令牌只留在主进程用于建立 WebSocket，不返回给渲染层。
+   */
+  async mainProcessRealtimeToken(): Promise<ConnectRealtimeToken | null> {
+    await this.#ensureLoaded();
+    const base = this.#baseUrl();
+    if (this.#session === null) return null;
+    await this.#ensureDeviceContext(base);
+    let result = await this.#issueRealtimeToken(base, this.#session);
+    if (result === 'unauthorized') {
+      const refreshed = await this.#refreshSession(base);
+      if (!refreshed || this.#session === null) return null;
+      await this.#ensureDeviceContext(base);
+      const session = this.#session;
+      if (session === null) return null;
+      result = await this.#issueRealtimeToken(base, session);
+      if (result === 'unauthorized') return null;
+    }
+    return result;
+  }
+
+  async #ensureDeviceContext(base: string): Promise<void> {
+    const session = this.#session;
+    if (session === null) return;
+    if (session.deviceId !== undefined && session.sessionId !== undefined) return;
+    try {
+      const res = await this.#rawFetch(base, '/api/v1/me/sessions', {
+        method: 'GET',
+        headers: this.#jsonHeaders(session.accessToken),
+      });
+      if (res.status !== 200) return;
+      const body = asRecord(await this.#readJson(res));
+      const sessions = body?.sessions;
+      if (!Array.isArray(sessions)) return;
+      for (const entry of sessions) {
+        const row = asRecord(entry);
+        if (row?.current !== true) continue;
+        if (typeof row.id === 'string' && row.id !== '') session.sessionId = row.id;
+        if (typeof row.deviceId === 'string' && row.deviceId !== '')
+          session.deviceId = row.deviceId;
+        break;
+      }
+      await this.#persistSession();
+    } catch (error) {
+      this.#deps.log?.(
+        '补全 Connect 设备会话信息失败',
+        error instanceof Error ? error.message : error,
+      );
+    }
+  }
+
+  async #issueRealtimeToken(
+    base: string,
+    session: ConnectSession,
+  ): Promise<ConnectRealtimeToken | 'unauthorized'> {
+    const payload: Record<string, unknown> = { clientType: 'desktop' };
+    if (session.deviceId !== undefined) payload.deviceId = session.deviceId;
+    const res = await this.#rawFetch(base, '/api/v1/realtime/token', {
+      method: 'POST',
+      headers: this.#jsonHeaders(session.accessToken),
+      body: JSON.stringify(payload),
+    });
+    if (res.status === 401) return 'unauthorized';
+    if (res.status !== 200) throw await this.#errorFromResponse(res);
+    const body = asRecord(await this.#readJson(res));
+    const token = body?.token;
+    const wsUrl = body?.wsUrl;
+    const expiresAt = body?.expiresAt;
+    const channels = body?.channels;
+    if (
+      typeof token !== 'string' ||
+      token === '' ||
+      typeof wsUrl !== 'string' ||
+      wsUrl === '' ||
+      typeof expiresAt !== 'string' ||
+      !Array.isArray(channels) ||
+      !channels.every((value): value is string => typeof value === 'string')
+    ) {
+      throw connectRpcError('INVALID_RESPONSE', 'KepCup Connect 返回了不完整的实时令牌响应');
+    }
+    return { token, wsUrl, expiresAt, channels };
+  }
+
+  /** 主进程内部模块：401 时轮换令牌对并持久化；失败返回 false。 */
+  async mainProcessRefreshAccessToken(): Promise<boolean> {
+    await this.#ensureLoaded();
+    if (this.#session === null) return false;
+    try {
+      return await this.#refreshSession(this.#baseUrl());
+    } catch (error) {
+      this.#deps.log?.('刷新 Connect 会话失败', error instanceof Error ? error.message : error);
+      return false;
+    }
+  }
+
+  /**
+   * 退出登录：通知服务端吊销令牌（`POST /api/v1/auth/logout`，带 refreshToken /
    * Bearer），无论服务端结果如何都清本地会话与落盘文件。
    */
   async logout(): Promise<{ ok: true }> {

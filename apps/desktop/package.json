@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "@humanspeak/svelte-virtual-list": "0.5.14",
+    "@kepcup/chat-store": "workspace:*",
     "@kepcup/core": "workspace:*",
     "@kepcup/shared": "workspace:*",
     "@lucide/svelte": "1.48.0",
@@ -41,6 +42,7 @@
     "@tiptap/suggestion": "^3.31.4",
     "better-sqlite3-multiple-ciphers": "13.2.0",
     "bits-ui": "2.19.3",
+    "centrifuge": "5.9.1",
     "clsx": "2.1.1",
     "docx-preview": "0.4.1",
     "dompurify": "3.4.16",

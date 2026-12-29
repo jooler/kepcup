@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SIDEBAR_SECTION_NAME_MAX_CHARS } from '../domain/sidebar.js';
 import {
   botBehaviorSchema,
   botIdentitySchema,
@@ -418,6 +419,72 @@ export const teamModelOptionSchema = z.strictObject({
   label: z.string(),
 });
 export type TeamModelOption = z.infer<typeof teamModelOptionSchema>;
+
+/**
+ * One selectable task engine (`team.bots.modelOptions.taskEngines`, additive):
+ * the server's enabled external agents (same selectable semantics as the
+ * desktop agents store — enabled and ready / needs_auth / update_available).
+ * Carries catalog display data only — never credentials or host paths.
+ */
+export const teamTaskEngineOptionSchema = z.strictObject({
+  /** Agent id as used in `runtime.agent.id` (catalog agent id). */
+  id: z.string().min(1),
+  /** Display name. */
+  name: z.string(),
+  /** Agent status (`ready` / `needs_auth` / `update_available`). */
+  status: z.string(),
+  /** Configured default model of the agent (`''` = agent default). */
+  defaultModel: z.string().optional(),
+});
+export type TeamTaskEngineOption = z.infer<typeof teamTaskEngineOptionSchema>;
+
+// --- Bot groups（成员侧私有 Bot 分组 + 分组负责人；2026-12） -------------------
+
+/**
+ * One Bot group row (`team.bots.groups.*`). Groups are a shared team-level
+ * directory (`bgr_*`); only PRIVATE bots may join a group or lead it — public /
+ * restricted bots have no group (the client renders them under a virtual
+ * "公共员工" group in the UI only).
+ *
+ * `leaderBotId` is filtered per caller: omitted when the leader bot is not
+ * visible to the caller (never leak another member's private bot id).
+ */
+export const teamBotGroupViewSchema = z.strictObject({
+  id: z.string().min(1),
+  name: z.string().min(1).max(SIDEBAR_SECTION_NAME_MAX_CHARS),
+  position: z.number(),
+  leaderBotId: z.string().min(1).optional(),
+});
+export type TeamBotGroupView = z.infer<typeof teamBotGroupViewSchema>;
+
+/**
+ * The caller-visible Bot group layout (`team.bots.groups.list` and every
+ * mutation response): groups directory plus assignments / leaders filtered to
+ * bots the caller can see (own private bots + visible public / restricted
+ * bots). Stale bot ids (deleted bots) are omitted on read.
+ */
+export const teamBotGroupsLayoutSchema = z.strictObject({
+  groups: z.array(teamBotGroupViewSchema),
+  /** botId → groupId (only visible bots). */
+  assignments: z.record(z.string(), z.string().min(1)),
+  /** groupId → leaderBotId (only groups led by a visible bot). */
+  leaders: z.record(z.string(), z.string().min(1)),
+});
+export type TeamBotGroupsLayout = z.infer<typeof teamBotGroupsLayoutSchema>;
+
+/**
+ * One bot's group placement (`team.bots.groupOf`); null = ungrouped / not
+ * visible to the caller. `leaderBotId` is omitted when the leader is not
+ * visible to the caller.
+ */
+export const teamBotGroupPlacementSchema = z
+  .strictObject({
+    groupId: z.string().min(1),
+    groupName: z.string(),
+    leaderBotId: z.string().min(1).optional(),
+  })
+  .nullable();
+export type TeamBotGroupPlacement = z.infer<typeof teamBotGroupPlacementSchema>;
 
 // --- Bootstrap ----------------------------------------------------------------
 

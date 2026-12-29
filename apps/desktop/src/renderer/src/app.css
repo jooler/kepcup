@@ -823,6 +823,11 @@ html.wco [data-streamdown='table-fullscreen'] {
  *    column + gap 统一补上（原 whitespace-pre-wrap 下空行是有视觉间隙的）。首块
  *    自然不留上边距，气泡不会被莫名撑高。
  * 3. 行内代码 / 表格边框用 currentColor 混色，任一强调色下都可见。
+ * 4. 代码块（code-block）：包默认底色 / 边框 / 按钮 / 行号用页面主题语义
+ *    token，无语言（plaintext）代码 token 无内联色、会继承气泡前景；气泡与
+ *    页面明暗相反时就是「浅底浅字」。这里把代码块 chrome 统一按当前前景色
+ *    混色（下方专门规则），token 主题对由 Markdown 侧 resolveMarkdownShikiTheme
+ *    选择（code-block-theme.ts），与 currentColor 的明暗保持一致。
  */
 [data-user-markdown] {
   overflow-wrap: anywhere;
@@ -890,6 +895,79 @@ html.wco [data-streamdown='table-fullscreen'] {
 [data-user-markdown] blockquote {
   border-inline-start: 2px solid color-mix(in oklab, currentColor 40%, transparent);
   padding-inline-start: 0.6rem;
+}
+
+/*
+ * 用户气泡内的代码块（streamdown code-block）：包默认底色 / 边框 / 动作按钮用
+ * 页面主题语义 token（bg-sidebar / bg-background / border-border），代码 token
+ * 的 shiki 主题也随页面明暗切换。气泡底色与页面相反时（亮色主题的黑白气泡是
+ * 深底浅字；暗色主题的黑白气泡是浅底深字）就会撞色——尤其无语言 / 不支持语言
+ * 的 plaintext token 没有内联 color，直接继承气泡前景，浅字压在页面浅卡片上
+ * 几乎看不清。这里把代码块 chrome 统一按容器前景色（currentColor）混色：深底
+ * 浅字时得深灰卡片 + 浅色 token，浅底深字时得浅灰卡片 + 深色 token；不写死
+ * 品牌色、不用 !important。token 主题对由 Markdown 侧按气泡表面选择
+ * （code-block-theme.ts），与这里的明暗保持一致。
+ */
+[data-user-markdown] [data-streamdown='code-block'] {
+  background: color-mix(in oklab, currentColor 8%, transparent);
+  border-color: color-mix(in oklab, currentColor 20%, transparent);
+}
+[data-user-markdown] [data-streamdown='code-block'] [data-streamdown='code-block-body'],
+[data-user-markdown] [data-streamdown='code-block'] pre {
+  background: transparent;
+}
+[data-user-markdown]
+  [data-streamdown='code-block']
+  [data-streamdown='code-block-body']::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, currentColor 35%, transparent);
+}
+[data-user-markdown]
+  [data-streamdown='code-block']
+  [data-streamdown='code-block-body']::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklab, currentColor 55%, transparent);
+}
+@supports not selector(::-webkit-scrollbar) {
+  [data-user-markdown] [data-streamdown='code-block'] [data-streamdown='code-block-body'] {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklab, currentColor 35%, transparent) transparent;
+  }
+}
+[data-user-markdown] [data-streamdown='code-block'] .sd-line-numbers > .sd-code-line::before {
+  color: color-mix(in oklab, currentColor 55%, transparent);
+}
+/*
+ * 高亮器加载前的骨架行（包用 text-transparent 文字 + 页面 --border 的底色条）：
+ * text-transparent 会让 currentColor 也变成透明，这里先把 color 收回继承的前景
+ * （currentColor 才有颜色），文字本身仍由 text-fill-color 透明隐藏，只画跟随
+ * 气泡表面的占位条。
+ */
+[data-user-markdown] [data-streamdown='code-block'] .sd-code-line.text-transparent {
+  color: inherit;
+  -webkit-text-fill-color: transparent;
+  background: color-mix(in oklab, currentColor 14%, transparent);
+}
+[data-user-markdown] [data-streamdown='code-block'] [data-streamdown='code-block-actions'] {
+  border-color: color-mix(in oklab, currentColor 20%, transparent);
+  background: color-mix(in oklab, currentColor 12%, transparent);
+  backdrop-filter: blur(8px);
+}
+[data-user-markdown] [data-streamdown='code-block'] [data-streamdown='code-block-actions'] button {
+  color: inherit;
+  opacity: 0.75;
+}
+[data-user-markdown]
+  [data-streamdown='code-block']
+  [data-streamdown='code-block-actions']
+  button:hover {
+  color: inherit;
+  opacity: 1;
+  background: color-mix(in oklab, currentColor 16%, transparent);
+}
+[data-user-markdown]
+  [data-streamdown='code-block']
+  [data-streamdown='code-block-actions']
+  button:disabled {
+  opacity: 0.4;
 }
 
 /*
