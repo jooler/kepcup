@@ -709,32 +709,38 @@
     {#if approval.status === 'approved'}
       <ShieldCheck class="size-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
       {#if approval.autoApproved}
-        <span class="shrink-0 whitespace-nowrap">{title} · {t('approvals.foldedAutoApproved')}</span
+        <span class="min-w-0 truncate whitespace-nowrap"
+          >{title} · {t('approvals.foldedAutoApproved')}</span
         >
       {:else if approval.kind === 'mcp_tool' && approval.decision?.duration !== undefined && approval.decision.duration !== 'once'}
-        <span class="shrink-0 whitespace-nowrap"
+        <span class="min-w-0 truncate whitespace-nowrap"
           >{title} · {t(foldedApprovedKey(approval.decision.duration))}</span
         >
       {:else if choosesDuration && approval.decision?.duration === 'conversation'}
-        <span class="shrink-0 whitespace-nowrap"
+        <span class="min-w-0 truncate whitespace-nowrap"
           >{title} · {t('approvals.foldedApprovedConversation')}</span
         >
       {:else if choosesDuration && approval.decision?.duration === 'task'}
-        <span class="shrink-0 whitespace-nowrap">{title} · {t('approvals.foldedApprovedTask')}</span
+        <span class="min-w-0 truncate whitespace-nowrap"
+          >{title} · {t('approvals.foldedApprovedTask')}</span
         >
       {:else if choosesDuration && approval.decision?.duration === 'bot'}
-        <span class="shrink-0 whitespace-nowrap">{title} · {t('approvals.foldedApprovedBot')}</span>
+        <span class="min-w-0 truncate whitespace-nowrap"
+          >{title} · {t('approvals.foldedApprovedBot')}</span
+        >
       {:else if choosesDuration && approval.decision?.duration === 'command'}
-        <span class="shrink-0 whitespace-nowrap"
+        <span class="min-w-0 truncate whitespace-nowrap"
           >{title} · {t('approvals.foldedApprovedCommand')}</span
         >
       {:else}
-        <span class="shrink-0 whitespace-nowrap">{title} · {t('approvals.foldedApprovedOnce')}</span
+        <span class="min-w-0 truncate whitespace-nowrap"
+          >{title} · {t('approvals.foldedApprovedOnce')}</span
         >
       {/if}
     {:else if approval.status === 'denied'}
       <ShieldX class="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
-      <span class="shrink-0 whitespace-nowrap">{title} · {t('approvals.foldedDenied')}</span>
+      <span class="min-w-0 truncate whitespace-nowrap">{title} · {t('approvals.foldedDenied')}</span
+      >
     {:else if approval.status === 'failed'}
       <!-- BR-P08-004: 批准后的落位动作失败，卡片终态如实呈现 -->
       <AlertTriangle class="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
@@ -747,7 +753,9 @@
       </span>
     {:else}
       <Clock class="size-3.5 shrink-0" aria-hidden="true" />
-      <span class="shrink-0 whitespace-nowrap">{title} · {t('approvals.foldedCancelled')}</span>
+      <span class="min-w-0 truncate whitespace-nowrap"
+        >{title} · {t('approvals.foldedCancelled')}</span
+      >
     {/if}
     {#if access !== null}
       <Badge variant="outline" class="shrink-0 text-[10px]"
@@ -818,7 +826,7 @@
     {/if}
     {#if effectLine !== null}
       <span
-        class={`shrink-0 ${
+        class={`shrink-0 whitespace-nowrap ${
           effectLine === 'completed'
             ? 'text-emerald-700 dark:text-emerald-400'
             : effectLine === 'uncertain'
@@ -833,12 +841,13 @@
         >{t(`approvals.effect.${effectLine}`)}{#if effectReceiptShort !== null}<span
             class="ml-1 text-muted-foreground"
             data-testid="approval-effect-receipt"
-            aria-label={effectReceipt ?? undefined}>{effectReceiptShort}</span
+            aria-hidden="true">{effectReceiptShort}</span
+          ><span class="sr-only" data-testid="approval-effect-receipt-full">{effectReceipt}</span
           >{/if}</span
       >
     {/if}
     {#if decidedBy !== null}
-      <span class="ml-auto shrink-0" data-testid="approval-decided-by"
+      <span class="ml-auto min-w-0 truncate whitespace-nowrap" data-testid="approval-decided-by"
         >{t('collab.approvalDecidedBy', { name: decidedBy.name })}</span
       >
     {/if}
@@ -900,7 +909,7 @@
           : 'approval-prior-completed'}
       >
         <AlertTriangle class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-        <span
+        <span class="min-w-0 break-all"
           >{priorFlag === 'uncertain'
             ? t('approvals.priorUncertain')
             : t('approvals.priorCompleted', {

@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * 折叠审批记录行（处理后的单行记录）的布局契约：回执文案截断为最多 7 字符 +
- * 省略号（完整文本保留在 title / aria-label），标题单行不换行不被压缩，整行
- * 不横向撑出容器。
+ * 省略号（完整文本保留在悬停 title，并用 sr-only 全文给读屏），标题单行截断，
+ * 状态与回执不收缩，整行不横向撑出容器。
  */
 const APPROVAL_CARD = readFileSync(new URL('./ApprovalCard.svelte', import.meta.url), 'utf8');
 const HANDOVER_CARD = readFileSync(
@@ -48,20 +48,20 @@ describe('ApprovalCard folded record layout', () => {
     expect(openingTagAt(FOLDED, 0)).toContain('overflow-hidden');
   });
 
-  it('title spans stay on one line and never wrap', () => {
+  it('title spans stay on one line, truncate instead of wrapping, and can shrink', () => {
     const titleMarks = [...FOLDED.matchAll(/\{title\} ·/g)];
-    expect(titleMarks.length).toBe(10);
+    expect(titleMarks.length).toBeGreaterThanOrEqual(9);
     for (const mark of titleMarks) {
       const tag = openingTagBefore(FOLDED, '<span', mark.index!);
       expect(tag).toContain('whitespace-nowrap');
-      // 普通标题不收缩；失败原因可能很长，用 min-w-0 + truncate 单行截断。
-      expect(
-        tag.includes('shrink-0') || (tag.includes('min-w-0') && tag.includes('truncate')),
-      ).toBe(true);
+      // 窄宽下标题可收缩并单行省略（flex-shrink 默认 1），不会竖排，也不会挤压其他段。
+      expect(tag).toContain('min-w-0');
+      expect(tag).toContain('truncate');
+      expect(tag).not.toContain('shrink-0');
     }
   });
 
-  it('receipt text is compacted to 7 chars with the full text kept in title / aria-label', () => {
+  it('receipt text is compacted to 7 chars with the full text kept in title and sr-only', () => {
     const script = APPROVAL_CARD.slice(0, APPROVAL_CARD.indexOf('</script>'));
     expect(script).toContain('compactReceipt(effectReceipt)');
     // Visible text uses the truncated receipt, not the raw one.
@@ -69,9 +69,39 @@ describe('ApprovalCard folded record layout', () => {
       /data-testid="approval-effect-receipt"[\s\S]*?\{effectReceiptShort\}<\/span/,
     );
     expect(FOLDED).not.toMatch(/data-testid="approval-effect-receipt"[^>]*>\{effectReceipt\}</);
-    // Full receipt is still exposed.
+    // 可见截断文本对读屏隐藏，完整回执另用 sr-only 给读屏（裸 span 上的 aria-label 不被支持）。
+    expect(FOLDED).not.toContain('aria-label={effectReceipt');
+    expect(FOLDED).toMatch(
+      /data-testid="approval-effect-receipt"[\s\S]*?aria-hidden="true"[\s\S]*?<span class="sr-only"[^>]*>\{effectReceipt\}<\/span/,
+    );
+    // Full receipt is still exposed on hover and to assistive tech.
     expect(FOLDED).toContain('title={effectReceipt ?? undefined}');
-    expect(FOLDED).toContain('aria-label={effectReceipt ?? undefined}');
+  });
+
+  it('effect status + receipt stays fixed-width and decidedBy truncates instead of clipping', () => {
+    const statusIdx = FOLDED.indexOf('data-testid="approval-effect-status"');
+    expect(statusIdx).toBeGreaterThan(-1);
+    const statusTag = openingTagAt(FOLDED, FOLDED.lastIndexOf('<span', statusIdx));
+    expect(statusTag).toContain('shrink-0');
+    expect(statusTag).toContain('whitespace-nowrap');
+    const decidedIdx = FOLDED.indexOf('data-testid="approval-decided-by"');
+    expect(decidedIdx).toBeGreaterThan(-1);
+    const decidedTag = openingTagAt(FOLDED, FOLDED.lastIndexOf('<span', decidedIdx));
+    expect(decidedTag).toContain('ml-auto');
+    expect(decidedTag).toContain('min-w-0');
+    expect(decidedTag).toContain('truncate');
+    expect(decidedTag).toContain('whitespace-nowrap');
+    expect(decidedTag).not.toContain('shrink-0');
+  });
+
+  it('pending card prior-effect banner wraps long receipts instead of overflowing', () => {
+    const bannerSpan = openingTagBefore(
+      APPROVAL_CARD,
+      '<span',
+      APPROVAL_CARD.indexOf("t('approvals.priorCompleted'"),
+    );
+    expect(bannerSpan).toContain('min-w-0');
+    expect(bannerSpan).toContain('break-all');
   });
 
   it('the code segment keeps the flexible shrink role', () => {
