@@ -512,7 +512,7 @@ describe('入群历史隔离（joined_seq）本地读取与裁剪', () => {
     }
   });
 
-  it('loadOlderMessages 显式 beforeSeq 返回更早一页而非本地最新页', async () => {
+  it('loadOlderMessages 显式 beforeSeq 返回更早一页并沿用服务端 hasMore，直到可见历史开头', async () => {
     const { store, cleanup } = await setup();
     try {
       const api = new FakeChatApi();
@@ -543,7 +543,60 @@ describe('入群历史隔离（joined_seq）本地读取与裁剪', () => {
       expect(older.items.map((item) => item.seq)).toEqual(
         Array.from({ length: 50 }, (_, index) => 221 + index),
       );
+      expect(older.hasMore).toBe(true);
       expect(api.calls.listMessages.at(-1)?.query).toEqual({ beforeSeq: 271, limit: 50 });
+
+      // 第二页起不回落：本地缓存仍只有刚拉入的一页，hasMore 不能只看本地行数。
+      const olderAgain = await store.loadOlderMessages(api, 'conv-older', {
+        beforeSeq: 221,
+        limit: 50,
+      });
+      expect(olderAgain.items.map((item) => item.seq)).toEqual(
+        Array.from({ length: 50 }, (_, index) => 171 + index),
+      );
+      expect(olderAgain.hasMore).toBe(true);
+
+      // 到可见历史开头（seq=1）：服务端没有更早页，hasMore=false。
+      const oldest = await store.loadOlderMessages(api, 'conv-older', {
+        beforeSeq: 51,
+        limit: 50,
+      });
+      expect(oldest.items.map((item) => item.seq)).toEqual(
+        Array.from({ length: 50 }, (_, index) => 1 + index),
+      );
+      expect(oldest.hasMore).toBe(false);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('loadOlderMessages 合并服务端 hasMore 时按 joinedSeq 下界收口', async () => {
+    const { store, cleanup } = await setup();
+    try {
+      const api = new FakeChatApi();
+      api.messagesByConversation.set(
+        'conv-join-older',
+        Array.from({ length: 200 }, (_, index) =>
+          serverMessage('conv-join-older', index + 1, { id: `m-${index + 1}` }),
+        ),
+      );
+      store.upsertConversation(
+        serverConversation('conv-join-older', {
+          type: 'group',
+          title: '大群',
+          lastSeq: 200,
+          members: [selfMember(100), { ...selfMember(100), userId: 'u-other' }],
+        }),
+      );
+      // 服务端仍有更早的历史（seq <= joinedSeq），但可见下界 100 之后只剩 101 是最早可见消息。
+      const older = await store.loadOlderMessages(api, 'conv-join-older', {
+        beforeSeq: 121,
+        limit: 20,
+      });
+      expect(older.items.map((item) => item.seq)).toEqual(
+        Array.from({ length: 20 }, (_, index) => 101 + index),
+      );
+      expect(older.hasMore).toBe(false);
     } finally {
       cleanup();
     }

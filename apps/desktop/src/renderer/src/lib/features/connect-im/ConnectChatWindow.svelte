@@ -153,6 +153,9 @@
   }
 
   $effect(() => {
+    // 加载中（搜索跳转 / 回到最新 / 切换会话）不滚底：等新窗口到达后再按最终键与高亮决定，
+    // 避免进入或退出游离态时在目标消息到达前多滚一次底。
+    if (connectIm.loadingMessages) return;
     const messages = connectIm.messages;
     const lastId = messages.length > 0 ? messages[messages.length - 1]!.localId : '';
     // 键含游离态：跳转窗口末条就是最新消息时，点「回到最新」后末条 localId 不变，

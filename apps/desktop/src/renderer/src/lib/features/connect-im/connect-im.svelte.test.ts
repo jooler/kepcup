@@ -1003,7 +1003,7 @@ describe('ConnectImState 真人消息搜索与跳转定位', () => {
     }
   });
 
-  it('jumpToMessage 非有限 seq 直接返回 not-found，不置游离位也不请求窗口', async () => {
+  it('jumpToMessage 非有限或非正 seq 直接返回 not-found，不置游离位也不请求窗口', async () => {
     const state = await readyState();
     try {
       const conversation = selfConversation({
@@ -1019,6 +1019,8 @@ describe('ConnectImState 真人消息搜索与跳转定位', () => {
       await expect(state.jumpToMessage('conv-1', 'm-1', Number.POSITIVE_INFINITY)).resolves.toBe(
         'not-found',
       );
+      await expect(state.jumpToMessage('conv-1', 'm-1', 0)).resolves.toBe('not-found');
+      await expect(state.jumpToMessage('conv-1', 'm-1', -5)).resolves.toBe('not-found');
       expect(mocks.chat.getMessagesAround).not.toHaveBeenCalled();
       expect(state.jumpWindowSeq).toBeNull();
       expect(state.messagesDetached).toBe(false);
@@ -1118,7 +1120,8 @@ describe('ConnectImState 真人消息搜索与跳转定位', () => {
 
         // 游离态点「加载更早消息」：向前补页拼到窗口前，不回到最新。
         // mock 与真实 IPC 契约对齐：返回 seq < beforeSeq 的前一页（最多 limit 条），
-        // 不是任意伪造的条目。
+        // hasMore 与 store 修复后的口径一致（该页之外仍有更早的可见消息，按页边界与
+        // joinedSeq 下界判断，而不是简单拿全量历史比较）。
         const allMessages = Array.from({ length: 500 }, (_, index) => msg(index + 1));
         const loadOlderContract = (input: {
           conversationId: string;
@@ -1131,7 +1134,11 @@ describe('ConnectImState 真人消息搜索与跳转定位', () => {
             .filter((message) => message.seq !== null && message.seq < beforeSeq)
             .sort((left, right) => (left.seq ?? 0) - (right.seq ?? 0));
           const page = older.slice(Math.max(0, older.length - limit));
-          return { items: page, hasMore: older.length > page.length };
+          const oldestSeq = page[0]?.seq ?? null;
+          return {
+            items: page,
+            hasMore: page.length === limit && oldestSeq !== null && oldestSeq > 1,
+          };
         };
         mocks.chat.loadOlderMessages.mockImplementationOnce(async (input) =>
           loadOlderContract(input),
@@ -1152,6 +1159,21 @@ describe('ConnectImState 真人消息搜索与跳转定位', () => {
         expect(state.messagesHasMore).toBe(true);
         expect(mocks.chat.getMessages).not.toHaveBeenCalled();
         expect(state.highlightMessageId).toBe('m-300');
+
+        // 连续补第二页：hasMore 仍为 true（按钮不能被本地缓存口径误判隐藏）。
+        mocks.chat.loadOlderMessages.mockImplementationOnce(async (input) =>
+          loadOlderContract(input),
+        );
+        await state.loadOlderMessages();
+        expect(mocks.chat.loadOlderMessages).toHaveBeenLastCalledWith({
+          conversationId: 'conv-1',
+          beforeSeq: 249,
+          limit: 50,
+        });
+        expect(state.messages.map((message) => message.seq)).toEqual(
+          Array.from({ length: 103 }, (_, index) => 199 + index),
+        );
+        expect(state.messagesHasMore).toBe(true);
 
         // 「回到最新消息」：清位并加载最新。
         mocks.chat.getMessages.mockResolvedValueOnce({

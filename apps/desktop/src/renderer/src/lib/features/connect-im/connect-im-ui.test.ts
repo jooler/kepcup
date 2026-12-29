@@ -391,9 +391,11 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(state).toContain('returnToLatest');
     expect(chatWindow).toContain('connectIm.messagesDetached');
     expect(chatWindow).toContain('connectIm.returnToLatest()');
-    // 滚底键纳入游离态（末条不变也能在「回到最新」后滚到底）；非有限 seq 入口即拦截。
+    // 滚底键纳入游离态（末条不变也能在「回到最新」后滚到底）；加载中不滚底；非有限 / 非正 seq 入口即拦截。
     expect(chatWindow).toContain('connectChatBottomKey(');
+    expect(chatWindow).toContain('if (connectIm.loadingMessages) return;');
     expect(state).toContain('!Number.isFinite(seq)');
+    expect(state).toContain('seq < 1');
     // 自我会话入口在通讯录 / 全局搜索，不再在聊天头栏。
     expect(view).not.toContain('connect-im-self-chat');
     expect(view).not.toContain('connect-im-direct-self');

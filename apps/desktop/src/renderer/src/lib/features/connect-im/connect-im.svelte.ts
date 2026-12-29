@@ -1434,9 +1434,9 @@ export class ConnectImState {
     if (typeof chat.getMessagesAround !== 'function') {
       throw new Error(t('connectIm.featureUnavailableRestart'));
     }
-    // 非有限 seq 直接按未找到返回（不写 jumpWindowSeq）：否则进入游离态后清理比较
-    // `jumpWindowSeq === targetSeq` 对 NaN 恒为 false，游离态会卡死。
-    if (!Number.isFinite(seq)) return 'not-found';
+    // 非有限或非正 seq 直接按未找到返回（不写 jumpWindowSeq）：否则进入游离态后清理比较
+    // `jumpWindowSeq === targetSeq` 对 NaN 恒为 false，游离态会卡死；0 / 负数也不能被夹到 seq=1。
+    if (!Number.isFinite(seq) || seq < 1) return 'not-found';
     const generation = this.#generation;
     // 会话可能不在本地（如其它终端刚创建的新群）：先拉详情写回本地，再继续定位。
     if (!this.conversations.some((item) => item.conversationId === conversationId)) {

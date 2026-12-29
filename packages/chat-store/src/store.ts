@@ -1756,11 +1756,28 @@ export class ChatStore {
       beforeSeq === undefined ? { limit } : beforeSeq <= 1 ? { limit } : { beforeSeq, limit };
     const res = await api.listMessages(conversationId, query, options.signal);
     this.#applyMessagePage(conversationId, res.items, { maxSeq: beforeSeq === undefined });
-    return this.listMessages(conversationId, {
+    const page = this.listMessages(conversationId, {
       limit,
       // 显式传 beforeSeq（游离态向前补页）时也返回刚拉入的前页；去掉条件会让调用方拿到最新页。
       ...(beforeSeq !== undefined && beforeSeq > 1 ? { beforeSeq } : {}),
     });
+    // 本地分页的 hasMore 只看缓存里是否还有更早消息：刚拉入整整一页时缓存内恰好只有这一页，
+    // 会误判为已到顶。并入服务端分页信息，并按可见下界复核是否仍有更早的可见消息
+    // （与 loadMessagesAround 同口径）；显式 beforeSeq <= 1 时没有更早页。
+    if (!res.hasMore || page.hasMore || (beforeSeq !== undefined && beforeSeq <= 1)) {
+      return page;
+    }
+    const joinedSeq = this.#selfJoinedSeq(conversationId);
+    let oldestVisibleSeq: number | null = null;
+    for (const message of page.items) {
+      if (message.seq === null) continue;
+      if (oldestVisibleSeq === null || message.seq < oldestVisibleSeq) {
+        oldestVisibleSeq = message.seq;
+      }
+    }
+    return oldestVisibleSeq !== null && oldestVisibleSeq > joinedSeq + 1
+      ? { ...page, hasMore: true }
+      : page;
   }
 
   /**
