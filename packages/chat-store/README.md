@@ -12,16 +12,18 @@ KepCup Connect 阶段 2 客户端本地聊天仓储（步骤 6）：加密 SQLit
   - 桌面：`SafeStorageChatKeyStore`（Electron `safeStorage.encryptString` 密文落 `<userData>/kepcup-chat-keys/<userId>.key`，0600；`safeStorage` 不可用 fail-closed，不做明文兜底）。
   - 移动端：`SecureBridgeChatKeyStore`（`SecureStorageBridge` 需接到 iOS Keychain / Android Keystore 原生插件；禁止 localStorage / Preferences）。
   - 测试：`MemoryChatKeyStore`（仅进程内存）。
-- **目录**：`<appData>/kepcup-chat/<userId>/`（目录 0700、文件 0600）；`chat.db`（SQLite 加密库，只存文本 / 元数据 / 附件相对路径，无 BLOB）与 `attachments/<yyyy>/<MM>/<attachmentId>.<ext>`。
+- **目录**：`<appData>/kepcup-chat/<userId>/`（目录 0700、文件 0600）；`chat.db`（SQLite 加密库，只存文本 / 元数据 / 附件相对路径，无 BLOB）与 `attachments/<yyyy>/<MM>/<attachmentId>.<ext>`（原图）；衍生变体单独分目录：`attachments/<yyyy>/<MM>/thumb/<attachmentId>.<ext>`、`attachments/<yyyy>/<MM>/preview/<attachmentId>.<ext>`。
+- **本地缓存清理口径**：30 天原文件清理只在服务端执行；客户端不按时间自动清理本地缓存（既不删原图也不删缩略图 / 预览图），仅保留既有容量上限 LRU 与用户手动「清除本地聊天记录」入口。
 - **退出登录 / 清除**：退出登录只 `close()`（保留本地数据与密钥）；`clearLocalData()` 删账号目录并删除 KeyStore 中的库密钥；有库无密钥时打开直接抛 `CHAT_KEY_MISSING`。
 
 ## 主要接口
 
-- `ChatStore`：打开 / 迁移 / 会话与成员 / 消息分页与 upsert / 发送（outbox）/ `syncOnce` 增量与 `resyncRequired` 全量重建 / 附件下载（预签名 URL + Range 续传 + sha256 校验）/ LRU 淘汰 / 清空。
+- `ChatStore`：打开 / 迁移（v2 起支持 video / voice 消息、`duration_ms`、附件 `media_type` / `variant_status` / `original_expires_at` / `original_deleted_at`、`attachments.thumb_*` / `preview_*` 元数据与 `attachment_variants` 本地变体缓存表）/ 会话与成员 / 消息分页与 upsert / 发送（outbox，voice 携带 `payload_json: {durationMs}`）/ `syncOnce` 增量与 `resyncRequired` 全量重建 / 附件下载（预签名 URL + Range 续传 + sha256 校验，`variant=thumb|preview|original`；原图已清理时按服务端返回的降级变体落盘并记录 `original_deleted_at`）/ `getAttachmentUrl`（换取短时效播放 URL）/ LRU 淘汰 / 清空。
 - `ChatAccountManager`：账号切换（只打开当前 userId 目录，物理隔离）、`logout()` 保留缓存、`clearAccount()`。
 - `createChatApiFromConnectClient(client)`：复用 `@kepcup/shared` ConnectClient 的用户侧 IM 方法。
 - `ChatIpcHost`：桌面主进程 `platform:chat:*` IPC handlers（renderer 不直接碰 SQLite / 文件）。
-  - 步骤 7 增补：`refreshConversation`（拉会话详情含成员并 upsert，1:1 用于对端显示名）、`createConversation`（返回归一后的本地 `ConversationRecord`）、`getAttachment`、`readAttachment`（本地附件 base64，≤16 MiB，仅供图片预览）。
+  - 步骤 7 增补：`refreshConversation`（拉会话详情含成员并 upsert，1:1 用于对端显示名）、`createConversation`（返回归一后的本地 `ConversationRecord`）、`getAttachment`、`readAttachment`（本地附件 base64，≤16 MiB，支持 `variant`，仅供图片预览）。
+  - 阶段 B 增补：`sendAttachment` 支持 `image|video|voice|file` 与 voice `durationMs`；`downloadAttachment` / `getAttachmentLocalPath` / `readAttachment` 支持 `variant`；新增 `getAttachmentUrl`（渲染层视频 / 语音播放的短时效预签名 URL）。
 
 ## 桌面端聊天 UI 接入（步骤 7）
 

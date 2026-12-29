@@ -156,6 +156,53 @@ export const CHAT_MIGRATIONS: readonly ChatMigration[] = [
       `);
     },
   },
+  {
+    version: 2,
+    up(db) {
+      // 阶段 B（Connect 真人 IM）：video / voice 消息、附件变体（thumb / preview）与
+      // 服务端原图保留期元数据；本地缓存只增不删（不在客户端自动清理）。
+      db.exec(`
+        alter table messages add column duration_ms integer;
+
+        alter table attachments add column media_type text
+          check (media_type is null or media_type in ('image','video','audio','file'));
+        alter table attachments add column variant_status text not null default 'none'
+          check (variant_status in ('none','pending','ready','failed'));
+        alter table attachments add column original_expires_at integer;
+        alter table attachments add column original_deleted_at integer;
+        alter table attachments add column thumb_mime text;
+        alter table attachments add column thumb_size_bytes integer;
+        alter table attachments add column thumb_width integer;
+        alter table attachments add column thumb_height integer;
+        alter table attachments add column preview_mime text;
+        alter table attachments add column preview_size_bytes integer;
+        alter table attachments add column preview_width integer;
+        alter table attachments add column preview_height integer;
+
+        alter table outbox add column payload_json text;
+
+        create table attachment_variants (
+          attachment_id text not null references attachments(attachment_id) on delete cascade,
+          variant text not null check (variant in ('thumb','preview')),
+          mime text,
+          size_bytes integer,
+          width integer,
+          height integer,
+          sha256 text,
+          local_status text not null default 'none'
+            check (local_status in ('none','downloading','ready','failed')),
+          local_rel_path text,
+          downloaded_bytes integer not null default 0,
+          last_access_at integer,
+          local_error text,
+          created_at integer not null,
+          primary key (attachment_id, variant)
+        );
+        create index idx_attachment_variants_lru
+          on attachment_variants(local_status, last_access_at);
+      `);
+    },
+  },
 ];
 
 export interface MigrateOptions {

@@ -403,15 +403,22 @@ export class ConnectClient {
     );
   }
 
-  /** 换取附件短时效预签名下载 URL（客户端凭 URL 直连对象存储）。 */
+  /** 换取附件短时效预签名下载 URL（客户端凭 URL 直连对象存储；可指定变体 thumb / preview / original）。 */
   downloadImAttachment(
     attachmentId: string,
-    signal?: AbortSignal,
+    options: {
+      variant?: ConnectSchema<'ImAttachmentVariantName'>;
+      signal?: AbortSignal;
+    } = {},
   ): Promise<ConnectSchema<'ImAttachmentDownloadUrl'>> {
     return this.request(
       'GET',
       `${CONNECT_API_PREFIX}/im/attachments/${encodeSegment(attachmentId)}`,
-      { auth: 'bearer', signal },
+      {
+        auth: 'bearer',
+        ...(options.variant === undefined ? {} : { query: { variant: options.variant } }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      },
     );
   }
 

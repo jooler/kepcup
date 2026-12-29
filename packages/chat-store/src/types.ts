@@ -1,6 +1,19 @@
-export const CHAT_SCHEMA_VERSION = 1;
+export const CHAT_SCHEMA_VERSION = 2;
 export const DEFAULT_ATTACHMENT_LIMIT_BYTES = 2 * 1024 * 1024 * 1024;
 export const TOKEN_DOWNLOAD_URL_SKEW_MS = 5_000;
+
+/** 附件变体：原图 / 预览图 / 缩略图（与 OpenAPI `ImAttachmentVariantName` 一致）。 */
+export type AttachmentVariant = 'thumb' | 'preview' | 'original';
+export type AttachmentMediaType = 'image' | 'video' | 'audio' | 'file';
+export type AttachmentVariantStatus = 'none' | 'pending' | 'ready' | 'failed';
+
+/** 服务端衍生变体元数据（OpenAPI `ImAttachmentDerivative`）。 */
+export interface AttachmentDerivativeInfo {
+  mime: string;
+  sizeBytes: number;
+  width?: number | null;
+  height?: number | null;
+}
 
 /** 服务端契约的最小结构面（字段名与 OpenAPI Im* schema 一致）。 */
 export interface ServerAttachment {
@@ -11,6 +24,12 @@ export interface ServerAttachment {
   width?: number | null;
   height?: number | null;
   sha256: string;
+  mediaType?: AttachmentMediaType | null;
+  variantStatus?: AttachmentVariantStatus | null;
+  originalExpiresAt?: string | null;
+  originalDeletedAt?: string | null;
+  thumb?: AttachmentDerivativeInfo | null;
+  preview?: AttachmentDerivativeInfo | null;
 }
 
 export interface ServerMessage {
@@ -84,6 +103,19 @@ export interface ImSyncResult {
   resyncRequired: boolean;
 }
 
+/** 下载换取响应里按变体携带的短时效预签名 URL 条目。 */
+export interface ImAttachmentVariantUrl {
+  variant: AttachmentVariant;
+  url: string;
+  expiresAt: string;
+  fileName?: string;
+  mime: string;
+  sizeBytes: number;
+  width?: number | null;
+  height?: number | null;
+  sha256?: string;
+}
+
 export interface ImAttachmentDownloadUrl {
   url: string;
   expiresAt: string;
@@ -91,6 +123,16 @@ export interface ImAttachmentDownloadUrl {
   mime: string;
   sizeBytes: number;
   sha256: string;
+  /** 主 url 实际对应的变体（降级时可能不同于请求的 variant）。 */
+  variant?: AttachmentVariant;
+  mediaType?: AttachmentMediaType;
+  /** full=原图仍在；placeholder=原图已清理（degraded=true，仍返回可用的 thumb / preview）。 */
+  state?: 'full' | 'placeholder';
+  /** 请求的变体不可用而降级。 */
+  degraded?: boolean;
+  originalExpiresAt?: string | null;
+  originalDeletedAt?: string | null;
+  variants?: Partial<Record<AttachmentVariant, ImAttachmentVariantUrl>>;
 }
 
 export interface CreateConversationInput {
@@ -105,12 +147,17 @@ export interface CreateConversationResult {
   conversation: ServerConversation;
 }
 
+export type SendableMessageType = 'text' | 'image' | 'video' | 'voice' | 'file';
+export type AttachmentMessageType = Exclude<SendableMessageType, 'text'>;
+
 export interface SendMessageBody {
   clientMessageId: string;
-  messageType?: 'text' | 'image' | 'file';
+  messageType: SendableMessageType;
   text?: string;
   attachmentId?: string;
   replyToId?: string;
+  /** 仅 voice 消息：{ durationMs }（1–60000 ms）。 */
+  payload?: Record<string, unknown>;
 }
 
 export interface UploadAttachmentInput {
@@ -145,6 +192,7 @@ export interface ChatApi {
   ): Promise<ServerAttachment>;
   downloadImAttachment(
     attachmentId: string,
+    query?: { variant?: AttachmentVariant },
     signal?: AbortSignal,
   ): Promise<ImAttachmentDownloadUrl>;
   syncImEvents(
@@ -201,6 +249,21 @@ export interface MemberRecord {
 
 export type MessageStatus = 'pending' | 'sending' | 'sent' | 'failed';
 
+export type AttachmentLocalStatus = 'none' | 'downloading' | 'ready' | 'failed';
+
+/** 单个衍生变体（thumb / preview）的本地缓存状态。 */
+export interface AttachmentVariantLocal {
+  localStatus: AttachmentLocalStatus;
+  localRelPath: string | null;
+  downloadedBytes: number;
+  lastAccessAt: number | null;
+  localError: string | null;
+  mime: string | null;
+  sizeBytes: number | null;
+  width: number | null;
+  height: number | null;
+}
+
 export interface AttachmentRecord {
   attachmentId: string;
   conversationId: string;
@@ -212,12 +275,20 @@ export interface AttachmentRecord {
   height: number | null;
   sha256: string;
   remoteStatus: 'none' | 'uploading' | 'uploaded' | 'failed';
-  localStatus: 'none' | 'downloading' | 'ready' | 'failed';
+  localStatus: AttachmentLocalStatus;
   localRelPath: string | null;
   downloadedBytes: number;
   lastAccessAt: number | null;
   localError: string | null;
   createdAt: number;
+  mediaType: AttachmentMediaType | null;
+  variantStatus: AttachmentVariantStatus;
+  originalExpiresAt: number | null;
+  originalDeletedAt: number | null;
+  thumb: AttachmentDerivativeInfo | null;
+  preview: AttachmentDerivativeInfo | null;
+  /** 衍生变体本地缓存状态（未请求过时 localStatus='none'）。 */
+  variantCache: { thumb: AttachmentVariantLocal; preview: AttachmentVariantLocal };
 }
 
 export interface MessageRecord {
@@ -232,6 +303,8 @@ export interface MessageRecord {
   messageType: string;
   body: string;
   payloadJson: string | null;
+  /** 语音消息时长（毫秒），由 payload.durationMs 归一；无则 null。 */
+  durationMs: number | null;
   replyToId: string | null;
   attachmentId: string | null;
   status: MessageStatus;
@@ -249,6 +322,7 @@ export interface OutboxRecord {
   conversationId: string;
   messageType: string;
   body: string;
+  payloadJson: string | null;
   replyToId: string | null;
   attachmentId: string | null;
   attemptCount: number;
@@ -293,6 +367,31 @@ export interface DownloadAttachmentResult {
   sizeBytes: number;
   sha256: string;
   resumed: boolean;
+  /** 请求的变体（默认 original）。 */
+  variant: AttachmentVariant;
+  /** 服务端实际返回 / 落盘的变体（降级时可能不同）。 */
+  resolvedVariant: AttachmentVariant;
+  degraded: boolean;
+  state: 'full' | 'placeholder';
+}
+
+/** 换取附件短时效预签名 URL 的结果（渲染层用于视频 / 语音播放或按需加载）。 */
+export interface AttachmentUrlResult {
+  attachmentId: string;
+  url: string;
+  expiresAt: string;
+  fileName: string;
+  mime: string;
+  sizeBytes: number;
+  sha256: string;
+  variant: AttachmentVariant;
+  resolvedVariant: AttachmentVariant;
+  mediaType: AttachmentMediaType | null;
+  state: 'full' | 'placeholder';
+  degraded: boolean;
+  originalExpiresAt: number | null;
+  originalDeletedAt: number | null;
+  variants: Partial<Record<AttachmentVariant, ImAttachmentVariantUrl>>;
 }
 
 export interface EvictResult {
@@ -301,7 +400,7 @@ export interface EvictResult {
 }
 
 /** 已知消息类型；未知类型不丢弃，按占位渲染。 */
-export const KNOWN_MESSAGE_TYPES = ['text', 'image', 'file', 'system'] as const;
+export const KNOWN_MESSAGE_TYPES = ['text', 'image', 'video', 'voice', 'file', 'system'] as const;
 
 export function isKnownMessageType(messageType: string): boolean {
   return (KNOWN_MESSAGE_TYPES as readonly string[]).includes(messageType);

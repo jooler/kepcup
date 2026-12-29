@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { assertAccountId, sanitizeSegment } from './ids.js';
 import { ChatStoreError } from './errors.js';
+import type { AttachmentVariant } from './types.js';
 
 export interface ChatAccountPaths {
   baseDir: string;
@@ -99,6 +100,64 @@ export function attachmentRelPathFor(
   const ext = sanitizeFileExtension(fileName);
   const base = sanitizeSegment(attachmentId);
   return `${attachmentRelDirFor(timestampMs)}/${base}${ext === '' ? '' : `.${ext}`}`;
+}
+
+/** MIME → 常见扩展名（衍生变体文件名缺失 / 无扩展名时兜底）。 */
+export function extensionForMime(mime: string): string {
+  const lower = mime.toLowerCase().split(';')[0]?.trim() ?? '';
+  switch (lower) {
+    case 'image/webp':
+      return 'webp';
+    case 'image/jpeg':
+    case 'image/jpg':
+      return 'jpg';
+    case 'image/png':
+      return 'png';
+    case 'image/gif':
+      return 'gif';
+    case 'video/mp4':
+      return 'mp4';
+    case 'video/webm':
+      return 'webm';
+    case 'video/quicktime':
+      return 'mov';
+    case 'audio/wav':
+    case 'audio/x-wav':
+      return 'wav';
+    case 'audio/mpeg':
+      return 'mp3';
+    case 'audio/mp4':
+    case 'audio/m4a':
+    case 'audio/x-m4a':
+      return 'm4a';
+    case 'audio/ogg':
+      return 'ogg';
+    case 'audio/aac':
+      return 'aac';
+    case 'audio/webm':
+      return 'webm';
+    default:
+      return '';
+  }
+}
+
+/**
+ * 附件本地缓存相对路径：原图沿用 `attachments/<yyyy>/<MM>/<id>.<ext>`；
+ * 缩略图 / 预览图按变体分目录 `attachments/<yyyy>/<MM>/<variant>/<id>.<ext>`。
+ */
+export function attachmentVariantRelPathFor(
+  timestampMs: number,
+  attachmentId: string,
+  variant: AttachmentVariant,
+  fileName: string,
+  mime?: string,
+): string {
+  if (variant === 'original') {
+    return attachmentRelPathFor(timestampMs, attachmentId, fileName);
+  }
+  const ext = sanitizeFileExtension(fileName) || (mime === undefined ? '' : extensionForMime(mime));
+  const base = sanitizeSegment(attachmentId);
+  return `${attachmentRelDirFor(timestampMs)}/${variant}/${base}${ext === '' ? '' : `.${ext}`}`;
 }
 
 export function fileExists(file: string): boolean {

@@ -1,4 +1,5 @@
 import type {
+  AttachmentVariant,
   ChatApi,
   CreateConversationInput,
   CreateConversationResult,
@@ -41,7 +42,10 @@ export class FakeChatApi implements ChatApi {
     conversationId: string,
     file: UploadAttachmentInput,
   ) => MaybePromise<ServerAttachment>;
-  downloadImpl?: (attachmentId: string) => MaybePromise<ImAttachmentDownloadUrl>;
+  downloadImpl?: (
+    attachmentId: string,
+    query?: { variant?: AttachmentVariant },
+  ) => MaybePromise<ImAttachmentDownloadUrl>;
   syncImpl?: (query?: { cursor?: number; limit?: number }) => MaybePromise<ImSyncResult>;
   markReadImpl?: (conversationId: string, body: { seq: number }) => MaybePromise<void>;
   recallImpl?: (conversationId: string, messageId: string) => MaybePromise<void>;
@@ -61,7 +65,7 @@ export class FakeChatApi implements ChatApi {
     }>,
     sendMessage: [] as Array<{ conversationId: string; body: SendMessageBody }>,
     upload: [] as Array<{ conversationId: string; file: UploadAttachmentInput }>,
-    download: [] as string[],
+    download: [] as Array<{ attachmentId: string; variant?: AttachmentVariant }>,
     sync: [] as Array<{ cursor?: number; limit?: number } | undefined>,
     markRead: [] as Array<{ conversationId: string; seq: number }>,
     recall: [] as Array<{ conversationId: string; messageId: string }>,
@@ -147,10 +151,14 @@ export class FakeChatApi implements ChatApi {
 
   async downloadImAttachment(
     attachmentId: string,
+    query?: { variant?: AttachmentVariant },
     _signal?: AbortSignal,
   ): Promise<ImAttachmentDownloadUrl> {
-    this.calls.download.push(attachmentId);
-    if (this.downloadImpl !== undefined) return this.downloadImpl(attachmentId);
+    this.calls.download.push({
+      attachmentId,
+      ...(query?.variant === undefined ? {} : { variant: query.variant }),
+    });
+    if (this.downloadImpl !== undefined) return this.downloadImpl(attachmentId, query);
     throw new Error('downloadImpl not configured');
   }
 

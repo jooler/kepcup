@@ -1,7 +1,7 @@
 import { ChatAccountManager, ChatStoreOpenRequiredError } from './account-manager.js';
 import { asApiError, ChatStoreError, isChatStoreError } from './errors.js';
 import type { ChatStore, ChatStoreOptions } from './store.js';
-import type { ChatApi, CreateConversationInput } from './types.js';
+import type { AttachmentVariant, ChatApi, CreateConversationInput } from './types.js';
 import type { ChatKeyStore } from './key-store.js';
 
 /** ipcMain.handle 的最小结构面（桌面主进程注入）。 */
@@ -72,6 +72,16 @@ function requireNumber(obj: Record<string, unknown>, key: string): number {
   const value = optionalNumber(obj, key);
   if (value === undefined) throw invalidInput(`${key} 不能为空`);
   return value;
+}
+
+function optionalVariant(
+  obj: Record<string, unknown>,
+  key = 'variant',
+): AttachmentVariant | undefined {
+  const value = obj[key];
+  if (value === undefined || value === null) return undefined;
+  if (value === 'thumb' || value === 'preview' || value === 'original') return value;
+  throw invalidInput('variant 必须是 thumb / preview / original');
 }
 
 /** IPC reject 错误约定：Error.message 是 JSON 载荷（同 connectAccount / teamCache）。 */
@@ -220,6 +230,10 @@ export class ChatIpcHost {
       wrap((input) => this.getAttachmentLocalPath(input)),
     );
     register(
+      'platform:chat:getAttachmentUrl',
+      wrap((input) => this.getAttachmentUrl(input)),
+    );
+    register(
       'platform:chat:markRead',
       wrap((input) => this.markRead(input)),
     );
@@ -332,10 +346,9 @@ export class ChatIpcHost {
   ): Promise<{ conversation: unknown; members: unknown[] }> {
     const obj = expectObject(input);
     const conversationId = requireString(obj, 'conversationId');
-    const result = await (await this.#store()).refreshConversation(
-      await this.#apiForCurrent(),
-      conversationId,
-    );
+    const result = await (
+      await this.#store()
+    ).refreshConversation(await this.#apiForCurrent(), conversationId);
     return { conversation: result.conversation, members: result.members };
   }
 
@@ -385,8 +398,10 @@ export class ChatIpcHost {
     const obj = expectObject(input);
     const attachmentId = requireString(obj, 'attachmentId');
     const maxBytes = optionalNumber(obj, 'maxBytes');
+    const variant = optionalVariant(obj);
     return (await this.#store()).readLocalAttachment(attachmentId, {
       ...(maxBytes === undefined ? {} : { maxBytes }),
+      ...(variant === undefined ? {} : { variant }),
     });
   }
 
@@ -425,12 +440,18 @@ export class ChatIpcHost {
     const conversationId = requireString(obj, 'conversationId');
     const fileName = requireString(obj, 'fileName');
     const messageType = requireString(obj, 'messageType');
-    if (messageType !== 'image' && messageType !== 'file') {
-      throw invalidInput('messageType 必须是 image 或 file');
+    if (
+      messageType !== 'image' &&
+      messageType !== 'video' &&
+      messageType !== 'voice' &&
+      messageType !== 'file'
+    ) {
+      throw invalidInput('messageType 必须是 image / video / voice / file');
     }
     const caption = expectString(obj, 'caption', true);
     const replyToId = expectString(obj, 'replyToId', true);
     const clientMessageId = expectString(obj, 'clientMessageId', true);
+    const durationMs = optionalNumber(obj, 'durationMs');
     const bytesBase64 = expectString(obj, 'bytesBase64', true);
     if (bytesBase64 === null) {
       // 只接受 renderer 传来的字节内容；不接受任意本机路径（sourcePath 会突破「渲染层不直连文件系统」边界）。
@@ -441,6 +462,7 @@ export class ChatIpcHost {
       messageType,
       bytes: new Uint8Array(Buffer.from(bytesBase64, 'base64')),
       ...(caption === null ? {} : { caption }),
+      ...(durationMs === undefined ? {} : { durationMs }),
       ...(replyToId === null ? {} : { replyToId }),
       ...(clientMessageId === null ? {} : { clientMessageId }),
     });
@@ -475,24 +497,35 @@ export class ChatIpcHost {
   async syncConversation(input: unknown): Promise<{ fetched: number }> {
     const obj = expectObject(input);
     const conversationId = requireString(obj, 'conversationId');
-    return (await this.#store()).fillConversationGap(
-      await this.#apiForCurrent(),
-      conversationId,
-    );
+    return (await this.#store()).fillConversationGap(await this.#apiForCurrent(), conversationId);
   }
 
   async downloadAttachment(input: unknown): Promise<unknown> {
     const obj = expectObject(input);
     const attachmentId = requireString(obj, 'attachmentId');
+    const variant = optionalVariant(obj);
     return (await this.#store()).downloadAttachment(await this.#apiForCurrent(), attachmentId, {
       ...(this.#deps.fetch === undefined ? {} : { fetch: this.#deps.fetch }),
+      ...(variant === undefined ? {} : { variant }),
     });
   }
 
   async getAttachmentLocalPath(input: unknown): Promise<unknown> {
     const obj = expectObject(input);
     const attachmentId = requireString(obj, 'attachmentId');
-    return (await this.#store()).getLocalAttachmentPath(attachmentId);
+    const variant = optionalVariant(obj);
+    return (await this.#store()).getLocalAttachmentPath(attachmentId, {
+      ...(variant === undefined ? {} : { variant }),
+    });
+  }
+
+  async getAttachmentUrl(input: unknown): Promise<unknown> {
+    const obj = expectObject(input);
+    const attachmentId = requireString(obj, 'attachmentId');
+    const variant = optionalVariant(obj);
+    return (await this.#store()).getAttachmentUrl(await this.#apiForCurrent(), attachmentId, {
+      ...(variant === undefined ? {} : { variant }),
+    });
   }
 
   async markRead(input: unknown): Promise<{ lastReadSeq: number }> {

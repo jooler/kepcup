@@ -318,8 +318,81 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
       setCurrentAccount('u-c');
       await expectIpcCode(() => invoke('platform:chat:flushOutbox'), 'CHAT_ACCOUNT_MISMATCH');
       await expectIpcCode(() => invoke('platform:chat:getConversations'), 'CHAT_ACCOUNT_MISMATCH');
-      await expectIpcCode(() => invoke('platform:chat:getMessages', { conversationId: 'conv-x' }), 'CHAT_ACCOUNT_MISMATCH');
+      await expectIpcCode(
+        () => invoke('platform:chat:getMessages', { conversationId: 'conv-x' }),
+        'CHAT_ACCOUNT_MISMATCH',
+      );
       await expectIpcCode(() => invoke('platform:chat:usage'), 'CHAT_ACCOUNT_MISMATCH');
+    } finally {
+      await host.close();
+      cleanup();
+    }
+  });
+
+  it('accepts voice durationMs, variant query params, and rejects invalid variants', async () => {
+    const { host, api, invoke, setCurrentAccount, cleanup } = setupHost();
+    try {
+      setCurrentAccount('u-media');
+      await invoke('platform:chat:open', { accountId: 'u-media' });
+      api.syncCursor = 1;
+      api.conversations = [serverConversation('conv-media', { lastSeq: 0 })];
+      await invoke('platform:chat:sync');
+
+      const sent = (await invoke('platform:chat:sendAttachment', {
+        conversationId: 'conv-media',
+        fileName: 'voice.wav',
+        messageType: 'voice',
+        durationMs: 1500,
+        bytesBase64: Buffer.from('RIFF').toString('base64'),
+      })) as {
+        message: { messageType: string; durationMs: number };
+        attachment: { attachmentId: string; mediaType: string };
+      };
+      expect(sent.message.messageType).toBe('voice');
+      expect(sent.message.durationMs).toBe(1500);
+      expect(sent.attachment.mediaType).toBe('audio');
+      const attachmentId = sent.attachment.attachmentId;
+
+      await expectIpcCode(
+        () =>
+          invoke('platform:chat:sendAttachment', {
+            conversationId: 'conv-media',
+            fileName: 'voice.wav',
+            messageType: 'voice',
+            durationMs: 99_999,
+            bytesBase64: Buffer.from('RIFF').toString('base64'),
+          }),
+        'CHAT_INVALID_INPUT',
+      );
+      await expectIpcCode(
+        () => invoke('platform:chat:getAttachmentUrl', { attachmentId, variant: 'huge' }),
+        'CHAT_INVALID_INPUT',
+      );
+      await expectIpcCode(
+        () => invoke('platform:chat:readAttachment', { attachmentId, variant: 'huge' }),
+        'CHAT_INVALID_INPUT',
+      );
+
+      api.downloadImpl = async (id, query) => ({
+        url: `https://oss.test/${id}?variant=${query?.variant ?? 'original'}`,
+        expiresAt: new Date(FIXED_ISO).toISOString(),
+        fileName: 'voice.wav',
+        mime: 'audio/wav',
+        sizeBytes: 4,
+        sha256: '',
+        variant: query?.variant ?? 'original',
+        mediaType: 'audio',
+        state: 'full',
+        degraded: false,
+      });
+      const resolved = (await invoke('platform:chat:getAttachmentUrl', {
+        attachmentId,
+        variant: 'original',
+      })) as { url: string; variant: string; resolvedVariant: string };
+      expect(resolved.variant).toBe('original');
+      expect(resolved.resolvedVariant).toBe('original');
+      expect(resolved.url).toContain('variant=original');
+      expect(api.calls.download.at(-1)).toEqual({ attachmentId, variant: 'original' });
     } finally {
       await host.close();
       cleanup();

@@ -41,7 +41,7 @@ export interface ConnectImClientLike {
   ): Promise<ServerAttachment>;
   downloadImAttachment(
     attachmentId: string,
-    signal?: AbortSignal,
+    options?: { variant?: 'thumb' | 'preview' | 'original'; signal?: AbortSignal },
   ): Promise<ImAttachmentDownloadUrl>;
   syncImEvents(
     query?: { cursor?: number; limit?: number },
@@ -82,8 +82,11 @@ export function createChatApiFromConnectClient(client: ConnectImClientLike): Cha
         ...(signal === undefined ? {} : { signal }),
       });
     },
-    downloadImAttachment: (attachmentId, signal) =>
-      client.downloadImAttachment(attachmentId, signal),
+    downloadImAttachment: (attachmentId, query, signal) =>
+      client.downloadImAttachment(attachmentId, {
+        ...(query?.variant === undefined ? {} : { variant: query.variant }),
+        ...(signal === undefined ? {} : { signal }),
+      }),
     syncImEvents: (query, signal) => client.syncImEvents(query, signal),
     markConversationRead: (conversationId, body, signal) =>
       client.markConversationRead(conversationId, body, signal),
@@ -123,8 +126,8 @@ export function withRetryOnUnauthorized(
       retry(() => api.sendMessage(conversationId, body, signal)),
     uploadImAttachment: (conversationId, file, signal) =>
       retry(() => api.uploadImAttachment(conversationId, file, signal)),
-    downloadImAttachment: (attachmentId, signal) =>
-      retry(() => api.downloadImAttachment(attachmentId, signal)),
+    downloadImAttachment: (attachmentId, query, signal) =>
+      retry(() => api.downloadImAttachment(attachmentId, query, signal)),
     syncImEvents: (query, signal) => retry(() => api.syncImEvents(query, signal)),
     markConversationRead: (conversationId, body, signal) =>
       retry(() => api.markConversationRead(conversationId, body, signal)),

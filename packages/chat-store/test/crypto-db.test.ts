@@ -223,6 +223,7 @@ describe('encrypted chat.db', () => {
           'attachments',
           'outbox',
           'pending_actions',
+          'attachment_variants',
         ]),
       );
       first.upsertConversation(serverConversation('conv-mig'));
@@ -241,7 +242,7 @@ describe('encrypted chat.db', () => {
       const key = keyStore.peek('user-mig')!;
       const raw = openEncryptedDatabase(chatAccountPaths(temp.dir, 'user-mig').dbFile, key);
       try {
-        expect(raw.pragma('user_version', { simple: true })).toBe(1);
+        expect(raw.pragma('user_version', { simple: true })).toBe(2);
         for (const table of [
           'local_meta',
           'conversations',
