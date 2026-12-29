@@ -50,6 +50,20 @@ describe('start_task write domains (D123)', () => {
     expect(props['writes']).toBeDefined();
   });
 
+  it('description and writes schema state that omission means read-only and write tasks must be explicit', () => {
+    const { tool } = setup();
+    // 试产中发现模型高频把写任务按只读派出（未传 writes）：描述与参数说明必须强调显式设置。
+    expect(tool.description).toContain('writes 必须显式设置');
+    expect(tool.description).toContain('省略等同 writes=false（只读）');
+    expect(tool.description).toContain('RUN_READ_ONLY');
+    expect(tool.description).toContain('拿不准按写任务');
+    expect(tool.description).toContain('只有纯只读调研才传 writes=false');
+    const schema = JSON.stringify(tool.parameters);
+    expect(schema).toContain('显式设置，不要依赖省略的默认值');
+    expect(schema).toContain('省略等同 false');
+    expect(schema).toContain('拿不准按 true');
+  });
+
   it('passes booleans, glob arrays and omission through unchanged', async () => {
     const { tool, starts } = setup();
     await call(tool, { writes: true });
