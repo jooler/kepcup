@@ -62,6 +62,8 @@ describe('个人资料 → KepCup Connect（静态守卫）', () => {
     expect(panel).toContain('api.logout');
     expect(panel).toContain('api.updateProfile');
     expect(panel).toContain('api.uploadAvatar');
+    // 资料更新成功后同步到常驻 Connect 状态（左栏 / 对话 / 本地成员快照立即刷新）。
+    expect(panel).toContain('connectIm.applyAccountProfile');
   });
 
   it('登录后复用 AvatarCropper 裁切头像再上传，展示头像 / 昵称 / 简介编辑', () => {

@@ -230,6 +230,17 @@
     void revision;
     void untrack(() => refreshFriendRequestsAndContacts(connectFriendRequests, connectContacts));
   });
+  // 账号资料（昵称 / 头像）更新后，已加载的通讯录里「自己」条目静默重拉。
+  let seenProfileRevision = 0;
+  $effect(() => {
+    if (connectIm.status !== 'ready') return;
+    const revision = connectIm.profileRevision;
+    if (revision === seenProfileRevision) return;
+    seenProfileRevision = revision;
+    void untrack(() => {
+      if (connectContacts.status === 'ready') void connectContacts.load({ silent: true });
+    });
+  });
   // 点击「通讯录」进入本页即视为看过待处理好友请求（角标隐藏）。
   onMount(() => {
     void connectFriendRequests.markSeen();

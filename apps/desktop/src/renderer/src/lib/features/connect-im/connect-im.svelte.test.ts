@@ -2,6 +2,7 @@ import type { ConversationRecord, MemberRecord, MessageRecord } from '@kepcup/ch
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '$lib/i18n';
 import { groupPermissions } from './connect-im-users';
+import { buildConnectSidebarViews } from '../sidebar/sidebar-connect';
 
 /**
  * ConnectImState 生命周期并发边界（阶段 D 复审 P3）：
@@ -69,6 +70,12 @@ const mocks = vi.hoisted(() => {
         members: MemberRecord[];
       }> => ({ conversation: null, members: [] }),
     ),
+    updateSelfProfile: vi.fn(
+      async (_input: {
+        displayName?: string;
+        avatarUrl?: string | null;
+      }): Promise<{ updated: number }> => ({ updated: 1 }),
+    ),
     usage: vi.fn(async () => ({
       dbBytes: 0,
       walBytes: 0,
@@ -119,7 +126,13 @@ const mocks = vi.hoisted(() => {
   };
   type StatusResult = {
     authenticated: boolean;
-    user: { userId: string; displayName: string } | null;
+    user: {
+      userId: string;
+      displayName: string;
+      avatarUrl?: string | null;
+      bio?: string | null;
+      phoneMasked?: string | null;
+    } | null;
   };
   const accountApi = {
     status: vi.fn(async (): Promise<StatusResult> => ({
@@ -1372,6 +1385,177 @@ describe('ConnectImState 建群与入群历史过滤', () => {
     } finally {
       mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
       mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      await cleanupState(state);
+    }
+  });
+});
+
+describe('ConnectImState 账号资料更新同步', () => {
+  function selfMember(
+    conversationId: string,
+    displayName: string,
+    avatarUrl: string | null,
+  ): MemberRecord {
+    return {
+      conversationId,
+      userId: 'u1',
+      role: 'owner',
+      status: 'active',
+      displayName,
+      avatarUrl,
+      lastReadSeq: 0,
+      joinedAt: null,
+      joinedSeq: 0,
+    };
+  }
+
+  it('applyAccountProfile 立即更新账号、成员快照、左栏自我条目并回写本地库', async () => {
+    const selfConversationRecord = selfConversation();
+    const group = groupConversation();
+    const oldSelf = selfMember('conv-self', '旧名字', 'https://cdn/old.png');
+    const oldGroupSelf = selfMember('conv-g', '旧名字', 'https://cdn/old.png');
+    const other = groupMember('u2');
+    mocks.chat.getConversations.mockResolvedValue({
+      conversations: [selfConversationRecord, group],
+    });
+    mocks.chat.getConversation.mockImplementation(async (input: unknown) => {
+      const conversationId = (input as { conversationId?: unknown }).conversationId;
+      return conversationId === 'conv-self'
+        ? { conversation: selfConversationRecord, members: [oldSelf] }
+        : { conversation: group, members: [oldGroupSelf, other] };
+    });
+    const state = await readyState();
+    try {
+      mocks.chat.updateSelfProfile.mockClear();
+      const revisionBefore = state.profileRevision;
+      const updated = {
+        userId: 'u1',
+        displayName: '改后名字',
+        avatarUrl: 'https://cdn/new.png',
+        bio: '新简介',
+        phoneMasked: null,
+      };
+      state.applyAccountProfile(updated);
+
+      expect(state.account?.displayName).toBe('改后名字');
+      expect(state.account?.avatarUrl).toBe('https://cdn/new.png');
+      expect(state.profileRevision).toBe(revisionBefore + 1);
+      expect(mocks.chat.updateSelfProfile).toHaveBeenCalledWith({
+        displayName: '改后名字',
+        avatarUrl: 'https://cdn/new.png',
+      });
+      expect(state.membersByConversation['conv-self']?.[0]).toMatchObject({
+        userId: 'u1',
+        displayName: '改后名字',
+        avatarUrl: 'https://cdn/new.png',
+      });
+      const groupSelf = state.membersByConversation['conv-g']?.find((m) => m.userId === 'u1');
+      expect(groupSelf).toMatchObject({
+        displayName: '改后名字',
+        avatarUrl: 'https://cdn/new.png',
+      });
+      // 其他成员不受影响。
+      expect(state.membersByConversation['conv-g']?.find((m) => m.userId === 'u2')).toEqual(other);
+
+      // 左栏自我会话条目（标题与头像）随新资料刷新。
+      const views = buildConnectSidebarViews(
+        { sections: [], connectItems: [] } as unknown as Parameters<
+          typeof buildConnectSidebarViews
+        >[0],
+        state.conversations,
+        state.previews,
+        state.membersByConversation,
+        state.selfUserId,
+        state.account?.displayName ?? null,
+        state.account?.avatarUrl ?? null,
+      );
+      const selfView = views.find((view) => view.conversationId === 'conv-self');
+      expect(selfView?.title).toBe('改后名字');
+      expect(selfView?.avatarUrl).toBe('https://cdn/new.png');
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockReset();
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      await cleanupState(state);
+    }
+  });
+
+  it('init 用 /me 资料校准旧本地成员快照（重启 / 换终端后丢弃旧昵称头像）', async () => {
+    const stale = selfMember('conv-self', '旧名字', 'https://cdn/old.png');
+    const conv = selfConversation();
+    mocks.accountApi.status.mockResolvedValue({
+      authenticated: true,
+      user: {
+        userId: 'u1',
+        displayName: '新名字',
+        avatarUrl: 'https://cdn/new.png',
+        bio: null,
+        phoneMasked: null,
+      },
+    });
+    mocks.chat.getConversations.mockResolvedValue({ conversations: [conv] });
+    mocks.chat.getConversation.mockResolvedValue({ conversation: conv, members: [stale] });
+    const state = new ConnectImState();
+    try {
+      await state.init();
+      expect(state.status).toBe('ready');
+      expect(mocks.chat.updateSelfProfile).toHaveBeenCalledWith({
+        displayName: '新名字',
+        avatarUrl: 'https://cdn/new.png',
+      });
+      expect(state.membersByConversation['conv-self']?.[0]).toMatchObject({
+        displayName: '新名字',
+        avatarUrl: 'https://cdn/new.png',
+      });
+    } finally {
+      mocks.chat.getConversations.mockResolvedValue({ conversations: [] });
+      mocks.chat.getConversation.mockReset();
+      mocks.chat.getConversation.mockResolvedValue({ conversation: null, members: [] });
+      await cleanupState(state);
+    }
+  });
+
+  it('applyAccountProfile 忽略不同账号的资料；昵称头像未变时不重复刷新', async () => {
+    mocks.accountApi.status.mockResolvedValue({
+      authenticated: true,
+      user: {
+        userId: 'u1',
+        displayName: '甲',
+        avatarUrl: 'https://cdn/a.png',
+        bio: null,
+        phoneMasked: null,
+      },
+    });
+    const state = new ConnectImState();
+    try {
+      await state.init();
+      mocks.chat.updateSelfProfile.mockClear();
+      const revision = state.profileRevision;
+      // 不同账号的过期响应不覆盖当前账号。
+      state.applyAccountProfile({
+        userId: 'u-other',
+        displayName: '别人',
+        avatarUrl: null,
+        bio: null,
+        phoneMasked: null,
+      });
+      expect(state.account?.userId).toBe('u1');
+      expect(state.account?.displayName).toBe('甲');
+      expect(state.profileRevision).toBe(revision);
+      expect(mocks.chat.updateSelfProfile).not.toHaveBeenCalled();
+
+      // 只改简介（昵称 / 头像未变）不触发成员快照刷新与本地回写。
+      state.applyAccountProfile({
+        userId: 'u1',
+        displayName: '甲',
+        avatarUrl: 'https://cdn/a.png',
+        bio: '只改简介',
+        phoneMasked: null,
+      });
+      expect(state.account?.bio).toBe('只改简介');
+      expect(state.profileRevision).toBe(revision);
+      expect(mocks.chat.updateSelfProfile).not.toHaveBeenCalled();
+    } finally {
       await cleanupState(state);
     }
   });

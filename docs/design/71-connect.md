@@ -1625,3 +1625,20 @@ type PresignOptions struct {
 - 按 messageId 直接访问：`recallMessage`（seq <= joined_seq → 404 `NOT_FOUND` message not found）、`createReport`（同上 404 `NOT_FOUND`）、`sendMessage` 的 `replyToId`（不可见 → 400 `INVALID_REQUEST`）、`downloadImAttachment`（绑定消息 seq <= joined_seq → 404 `ATTACHMENT_NOT_FOUND`；上传者本人重新加入后同样拒绝）。`markConversationRead` 的 `seq` 以 `joined_seq` 为下界对齐，未读不含入群前消息。管理端 `/api/v1/admin/im/*` 不受 joined_seq 过滤（运维可见全量）。
 
 **测试与验证**：`internal/migrations/migrate_test.go`（21 个迁移、0021 列 / 默认值 / CHECK / down / 往返）；`internal/httpapi/im_group_joined_seq_integration_test.go`（真实 PostgreSQL：3 人建群初始 joinedSeq=0；拉人后新成员三种分页 / 搜索 / sync / lastMessage / unread / 撤回 / 举报 / 回复 / 附件 / 已读全部隔离且老成员不受影响；移除后重新加入重新记录 joined_seq 再次隔离，含上传者旧附件拒绝与事件流不回放）。桌面端需按上文对接：`conversation.member_changed(change=joined)` 时本人重拉会话并清除 `seq <= joinedSeq` 本地缓存。
+
+---
+
+### 11.27 账号资料更新后桌面端即时刷新（2026-12-30，宿主仓）
+
+**问题**：设置 → 个人资料 → KepCup Connect 修改昵称 / 头像（`PATCH /api/v1/me`、`POST /api/v1/me/avatar`）只更新了设置面板本地状态；`connectIm.account` 仅在 `init()` 读取一次 `/me`，本地 SQLite `members` 表里的本人 `display_name` / `avatar_url` 快照、通讯录「自己」条目都不会随之刷新，导致应用左栏自我会话条目、对话标题 / 群成员列表里的自己仍显示旧昵称与旧头像（重启后旧成员快照仍会覆盖新资料）。
+
+**修复链路（桌面端，不改服务端）**
+
+- `packages/chat-store`：新增 `ChatStore.updateSelfProfile({ displayName?, avatarUrl? })`（仅 `update members set display_name/avatar_url where user_id = 当前账号`，不动角色 / 状态 / 入群水位 / 已读等字段；空 displayName 拒绝、avatarUrl 支持 null 清空）；IPC 通道 `platform:chat:updateSelfProfile`（参数校验 + 返回 `{ updated }`）；`platform-chat.ts` / `preload/index.ts` / `shim.d.ts` 暴露为可选方法（旧 preload 缺失时跳过本地回写，内存态仍刷新）。
+- `connect-im.svelte.ts`：新增 `profileRevision` 与 `applyAccountProfile(user)` —— 更新 `account`（左栏自我会话条目标题 / 头像、对话标题、全局搜索立即刷新）；昵称 / 头像变化时自增 `profileRevision`，同步改写 `membersByConversation` 中本人成员快照（群成员列表 / 标题同步刷新），并异步回写本地 SQLite；不同账号的过期结果忽略，仅改 bio 不触发重刷。`init()` 在 `open` 之后、`loadLocal` 之前用 `/me` 最新资料调用 `updateSelfProfile` 校准本地成员表，`loadLocal` 从本地库读成员时本人字段以 `account` 覆盖（服务端详情刷新成功则信任服务端），保证重启 / 换终端后不再被旧快照覆盖。
+- `ConnectAccountPanel.svelte`：`updateProfile` / `uploadAvatar` 成功后调用 `connectIm.applyAccountProfile(user)`；打开面板 `status()` 成功后也应用最新资料（另一终端改过资料时打开设置即可同步）。
+- `ContactsSection.svelte`：监听 `connectIm.profileRevision`，通讯录已就绪时静默 `connectContacts.load({ silent: true })`，真人联系人列表 / 详情里的「自己」条目的昵称与头像即时更新。
+
+**测试**：`apps/desktop/src/main/chat-self-profile.test.ts`（IPC + 本地库：只更新当前账号成员、跨会话、清空头像、参数校验、未开库 CHAT_NOT_OPEN）；`connect-im.svelte.test.ts`（`applyAccountProfile` 更新账号 / 成员快照 / 左栏自我条目并通过 IPC 回写；`init` 用 `/me` 校准旧成员快照；不同账号忽略、只改 bio 不重刷）；`platform-chat.test.ts` 可选方法列表；`connect-account-panel.test.ts` / `contacts-ui.test.ts` 静态守卫。
+
+**未验证 / 说明**：Connect 服务端未新增资料变更实时事件，其它终端在线时不会主动收到推送，需重启或打开设置面板 / 重新加载会话详情后刷新；e2e 与真机视觉未运行。

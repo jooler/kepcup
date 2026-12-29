@@ -120,6 +120,8 @@ export class ConnectImState {
   lastSyncError = $state<string | null>(null);
   /** 每次同步成功自增：供依赖同步结果的外部状态（好友请求 / 角标）刷新。 */
   syncRevision = $state(0);
+  /** 账号资料（昵称 / 头像）更新后自增：供通讯录等缓存静默重拉。 */
+  profileRevision = $state(0);
   online = $state(typeof navigator === 'undefined' ? true : navigator.onLine);
   realtimeStatus = $state<ConnectImRealtimeStatus>('idle');
   realtimeDetail = $state<string | null>(null);
@@ -212,6 +214,65 @@ export class ConnectImState {
     return parsed.message;
   }
 
+  /**
+   * 应用最新账号资料（设置 → 个人资料更新昵称 / 头像后调用，以及面板打开时重读 /me）：
+   * 更新 `account`，并同步改写内存与本地库中的「本人」成员快照，左栏自我会话条目、
+   * 对话标题 / 群成员列表、全局搜索与通讯录随 `profileRevision` 立即刷新。
+   * 账号不一致（已切号）时忽略；身份切换仍走 `restart()`。
+   */
+  applyAccountProfile(user: ConnectAccountUser): void {
+    const previous = this.account;
+    if (previous === null) {
+      this.account = user;
+      return;
+    }
+    if (previous.userId !== user.userId) return;
+    this.account = { ...previous, ...user };
+    if (previous.displayName === user.displayName && previous.avatarUrl === user.avatarUrl) return;
+    this.profileRevision += 1;
+    this.#applySelfProfileToMembers(user);
+    void this.#persistSelfProfile(this.account);
+  }
+
+  #applySelfProfileToMembers(user: ConnectAccountUser): void {
+    const entries = Object.entries(this.membersByConversation);
+    if (entries.length === 0) return;
+    let changed = false;
+    const next: Record<string, MemberRecord[]> = {};
+    for (const [conversationId, list] of entries) {
+      next[conversationId] = list.map((member) => {
+        if (member.userId !== user.userId) return member;
+        if (member.displayName === user.displayName && member.avatarUrl === user.avatarUrl) {
+          return member;
+        }
+        changed = true;
+        return { ...member, displayName: user.displayName, avatarUrl: user.avatarUrl };
+      });
+    }
+    if (changed) this.membersByConversation = next;
+  }
+
+  /** 本地缓存里「本人」成员快照可能过期：通过账号资料覆盖（服务端详情刷新成功时不走这里）。 */
+  #withSelfProfile(list: readonly MemberRecord[]): MemberRecord[] {
+    const account = this.account;
+    if (account === null) return [...list];
+    return list.map((member) =>
+      member.userId === account.userId
+        ? { ...member, displayName: account.displayName, avatarUrl: account.avatarUrl }
+        : member,
+    );
+  }
+
+  async #persistSelfProfile(user: ConnectAccountUser): Promise<void> {
+    const chat = this.#chat ?? getPlatformChatApi();
+    if (chat === null || typeof chat.updateSelfProfile !== 'function') return;
+    try {
+      await chat.updateSelfProfile({ displayName: user.displayName, avatarUrl: user.avatarUrl });
+    } catch {
+      // 旧 preload 缺方法 / 本地库尚未打开：内存态与账号资料已更新，下次 init 再校准。
+    }
+  }
+
   #applyCapabilities(chat: PlatformChatApi | null): void {
     this.searchUsersAvailable = typeof chat?.searchImUsers === 'function';
     this.selfConversationAvailable = typeof chat?.getOrCreateSelfConversation === 'function';
@@ -276,8 +337,13 @@ export class ConnectImState {
         this.#started = false;
         return;
       }
-      this.account = accountStatus.user;
-      const openPromise = chat.open({ accountId: accountStatus.user.userId });
+      // 初始化期间设置面板可能已用更新的 /me 结果调用 applyAccountProfile：同账号时以它为准。
+      const resolvedAccount =
+        this.account !== null && this.account.userId === accountStatus.user.userId
+          ? this.account
+          : accountStatus.user;
+      this.account = resolvedAccount;
+      const openPromise = chat.open({ accountId: resolvedAccount.userId });
       const trackedOpen = openPromise.then(
         () => undefined,
         () => undefined,
@@ -288,6 +354,9 @@ export class ConnectImState {
       } finally {
         if (this.#openInFlight === trackedOpen) this.#openInFlight = null;
       }
+      if (!this.#isActive(generation)) return;
+      // 用 /me 的最新资料校准本地成员快照（换终端 / 重启后也能丢掉旧昵称与头像）。
+      await this.#persistSelfProfile(resolvedAccount);
       if (!this.#isActive(generation)) return;
       this.#registerListeners(chat);
       this.#startTimers();
@@ -614,7 +683,7 @@ export class ConnectImState {
         if (canCommitScan && scannedThrough !== null) {
           this.#lastScannedSeq.set(conversationId, scannedThrough);
         }
-        members[conversationId] = list;
+        members[conversationId] = detailRefreshOk ? list : this.#withSelfProfile(list);
         merged.push(current);
       }
       if (generation !== this.#generation) return;

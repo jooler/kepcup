@@ -70,6 +70,7 @@ describe('platform.chat 访问口', () => {
       const optional = [
         'searchImUsers',
         'getImUserProfile',
+        'updateSelfProfile',
         'updateConversation',
         'addConversationMembers',
         'removeConversationMember',
@@ -84,6 +85,7 @@ describe('platform.chat 访问口', () => {
       const full = getPlatformChatApi();
       expect(full?.searchImUsers).toBeTypeOf('function');
       expect(full?.leaveConversation).toBeTypeOf('function');
+      expect(full?.updateSelfProfile).toBeTypeOf('function');
       expect(full?.listImFriendRequests).toBeTypeOf('function');
       expect(full?.acceptImFriendRequest).toBeTypeOf('function');
 

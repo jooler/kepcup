@@ -317,6 +317,11 @@ const api = {
         conversationId: string;
       }): Promise<{ conversation: unknown; members: unknown[] }> =>
         ipcRenderer.invoke('platform:chat:refreshConversation', input),
+      updateSelfProfile: (input: {
+        displayName?: string;
+        avatarUrl?: string | null;
+      }): Promise<{ updated: number }> =>
+        ipcRenderer.invoke('platform:chat:updateSelfProfile', input),
       createConversation: (input: {
         type: 'direct' | 'group';
         targetUserId?: string;

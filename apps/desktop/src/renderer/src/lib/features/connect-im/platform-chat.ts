@@ -40,6 +40,11 @@ export interface PlatformChatApi {
   refreshConversation(input: {
     conversationId: string;
   }): Promise<{ conversation: ConversationRecord; members: MemberRecord[] }>;
+  /** 旧 preload / 主进程未重启时缺此方法：只影响本地成员快照回写（内存态仍会刷新）。 */
+  updateSelfProfile?(input: {
+    displayName?: string;
+    avatarUrl?: string | null;
+  }): Promise<{ updated: number }>;
   createConversation(input: {
     type: 'direct' | 'group';
     targetUserId?: string;

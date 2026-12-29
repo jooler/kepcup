@@ -162,6 +162,13 @@ export interface ImUserSearchResult {
   nextCursor: string | null;
 }
 
+/** 更新本地成员快照中当前账号自己的显示名 / 头像（`updateSelfProfile`）。 */
+export interface UpdateSelfProfileInput {
+  displayName?: string;
+  /** 传 null 表示清空头像。 */
+  avatarUrl?: string | null;
+}
+
 /**
  * 当前用户通讯录联系人条目（OpenAPI `ImContact`）：公开资料 + 仅本人可见的
  * 备注 / 标签 / 拉黑状态。`isSelf=true` 是通讯录第一项（当前用户自己）。

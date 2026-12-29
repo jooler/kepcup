@@ -823,6 +823,39 @@ export class ChatStore {
     this.#afterWrite();
   }
 
+  /**
+   * 更新本地 `members` 表里「本人」的显示名 / 头像（当前账号在设置里改资料后，
+   * 以及每次 init 用 `/me` 校准旧缓存）：只改 `user_id = 当前账号` 的行，不动
+   * 角色 / 状态 / 入群水位 / 已读等其他字段。返回受影响行数。
+   */
+  updateSelfProfile(input: { displayName?: string; avatarUrl?: string | null }): number {
+    const displayName = input.displayName?.trim();
+    if (displayName !== undefined && displayName === '') {
+      throw new ChatStoreError('CHAT_INVALID_INPUT', 'displayName 不能为空');
+    }
+    if (displayName === undefined && input.avatarUrl === undefined) return 0;
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    if (displayName !== undefined) {
+      sets.push('display_name = ?');
+      params.push(displayName);
+    }
+    if (input.avatarUrl !== undefined) {
+      sets.push('avatar_url = ?');
+      params.push(input.avatarUrl);
+    }
+    const db = this.#requireDb();
+    let updated = 0;
+    this.transaction(() => {
+      const result = db
+        .prepare(`update members set ${sets.join(', ')} where user_id = ?`)
+        .run(...params, this.#paths.accountId) as { changes?: number } | undefined;
+      updated = Number(result?.changes ?? 0);
+    });
+    if (updated > 0) this.#afterWrite();
+    return updated;
+  }
+
   #ensureConversationPlaceholder(conversationId: string, timestamp = this.#now()): void {
     const db = this.#requireDb();
     db.prepare(

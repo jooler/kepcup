@@ -204,6 +204,10 @@ export class ChatIpcHost {
       wrap((input) => this.refreshConversation(input)),
     );
     register(
+      'platform:chat:updateSelfProfile',
+      wrap((input) => this.updateSelfProfile(input)),
+    );
+    register(
       'platform:chat:createConversation',
       wrap((input) => this.createConversation(input)),
     );
@@ -448,6 +452,38 @@ export class ChatIpcHost {
       await this.#store()
     ).refreshConversation(await this.#apiForCurrent(), conversationId);
     return { conversation: result.conversation, members: result.members };
+  }
+
+  /** 更新本地成员快照中本人显示名 / 头像（资料修改后与 init 校准用）。 */
+  async updateSelfProfile(input: unknown): Promise<{ updated: number }> {
+    const obj = expectObject(input);
+    const rawDisplayName = obj.displayName;
+    let displayName: string | undefined;
+    if (rawDisplayName !== undefined && rawDisplayName !== null) {
+      if (typeof rawDisplayName !== 'string' || rawDisplayName.trim() === '') {
+        throw invalidInput('displayName 不能为空');
+      }
+      displayName = rawDisplayName.trim();
+    }
+    const rawAvatarUrl = obj.avatarUrl;
+    if (rawAvatarUrl !== undefined && rawAvatarUrl !== null && typeof rawAvatarUrl !== 'string') {
+      throw invalidInput('avatarUrl 必须是字符串或 null');
+    }
+    if (displayName === undefined && rawAvatarUrl === undefined) {
+      throw invalidInput('缺少需要更新的资料');
+    }
+    const avatarUrl =
+      rawAvatarUrl === undefined
+        ? undefined
+        : rawAvatarUrl === null || rawAvatarUrl.trim() === ''
+          ? null
+          : rawAvatarUrl;
+    const store = await this.#store();
+    const updated = store.updateSelfProfile({
+      ...(displayName === undefined ? {} : { displayName }),
+      ...(avatarUrl === undefined ? {} : { avatarUrl }),
+    });
+    return { updated };
   }
 
   async createConversation(input: unknown): Promise<{ created: boolean; conversation: unknown }> {

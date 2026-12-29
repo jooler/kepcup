@@ -251,6 +251,10 @@ declare global {
           refreshConversation(input: {
             conversationId: string;
           }): Promise<{ conversation: unknown; members: unknown[] }>;
+          updateSelfProfile?(input: {
+            displayName?: string;
+            avatarUrl?: string | null;
+          }): Promise<{ updated: number }>;
           createConversation(input: {
             type: 'direct' | 'group';
             targetUserId?: string;

@@ -575,4 +575,12 @@ describe('通讯录改造（静态守卫）', () => {
     expect(section).toContain('onSelfMessage={connectIm.selfConversationAvailable');
     expect(section).toContain('selfMessagePending={selfChatOpener.pending}');
   });
+
+  it('账号资料更新（profileRevision）后通讯录静默重拉；connectIm 提供 applyAccountProfile 回写本地成员快照', () => {
+    expect(connectImState).toContain('profileRevision = $state(0)');
+    expect(connectImState).toContain('applyAccountProfile(user: ConnectAccountUser)');
+    expect(connectImState).toContain('updateSelfProfile');
+    expect(section).toContain('connectIm.profileRevision');
+    expect(section).toContain('connectContacts.load({ silent: true })');
+  });
 });

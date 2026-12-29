@@ -155,6 +155,7 @@
     }
     try {
       status = await api.status();
+      if (status.authenticated) connectIm.applyAccountProfile(status.user);
     } catch (error) {
       loadError = errorMessage(error);
       status = null;
@@ -275,6 +276,7 @@
     try {
       const user = await api.updateProfile(values);
       status = { authenticated: true, user };
+      connectIm.applyAccountProfile(user);
       toast.success(t('settings.profileConnectProfileSaved'));
     } catch (error) {
       toast.error(errorMessage(error));
@@ -306,6 +308,7 @@
     try {
       const user = await api.uploadAvatar(payload);
       status = { authenticated: true, user };
+      connectIm.applyAccountProfile(user);
       cropFile = null;
       toast.success(t('settings.profileConnectAvatarUpdated'));
     } catch (error) {
