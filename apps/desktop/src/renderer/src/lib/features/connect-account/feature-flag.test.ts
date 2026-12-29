@@ -1,5 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { connectEntryVisible } from './feature-flag';
+
+const sidebarSource = readFileSync(new URL('../sidebar/AppSidebar.svelte', import.meta.url), 'utf8');
+const profileSource = readFileSync(new URL('../settings/ProfileSection.svelte', import.meta.url), 'utf8');
 
 describe('connectEntryVisible', () => {
   afterEach(() => {
@@ -16,5 +20,11 @@ describe('connectEntryVisible', () => {
     vi.stubEnv('DEV', false);
     vi.stubGlobal('localStorage', { getItem: () => '1' });
     expect(connectEntryVisible()).toBe(false);
+  });
+
+  it('入口只在设置 → 个人资料：左栏不再有 KepCup Connect 入口', () => {
+    expect(sidebarSource).not.toContain('connect-im-nav');
+    expect(sidebarSource).not.toContain('connectEntryVisible');
+    expect(profileSource).toContain('connectEntryVisible');
   });
 });
