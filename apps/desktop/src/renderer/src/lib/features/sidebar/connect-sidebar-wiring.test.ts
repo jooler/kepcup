@@ -10,8 +10,8 @@ const accountPanel = read('../settings/ConnectAccountPanel.svelte');
 const connectState = read('../connect-im/connect-im.svelte.ts');
 
 describe('左栏 Connect 混排与标记（静态守卫）', () => {
-  it('左栏有 Connect 入口、Connect 会话行、类型标记与右键移动到分组', () => {
-    expect(sidebar).toContain('data-testid="connect-im-nav"');
+  it('左栏无 Connect 入口项，有 Connect 混排会话行、类型标记与右键移动到分组', () => {
+    expect(sidebar).not.toContain('connect-im-nav');
     expect(sidebar).toContain('connectRow');
     expect(sidebar).toContain('data-testid={`connect-row-${view.conversationId}`}');
     expect(sidebar).toContain('data-testid="connect-kind-badge"');

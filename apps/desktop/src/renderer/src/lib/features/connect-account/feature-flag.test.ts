@@ -28,8 +28,8 @@ describe('connectEntryVisible', () => {
     expect(connectEntryVisible()).toBe(false);
   });
 
-  it('入口在设置 → 个人资料与左栏（Connect 入口 + 混排会话），均受开关控制', () => {
-    expect(sidebarSource).toContain('connect-im-nav');
+  it('唯一入口在设置 → 个人资料；左栏无 Connect 入口项，仅有混排会话', () => {
+    expect(sidebarSource).not.toContain('connect-im-nav');
     expect(sidebarSource).toContain('connectEntryVisible');
     expect(sidebarSource).toContain('connectRow');
     expect(profileSource).toContain('connectEntryVisible');

@@ -1116,7 +1116,7 @@ type PresignOptions struct {
 **步骤 7 实施记录（2026-12-29，宿主仓）**
 
 - **实现范围**：桌面端渲染层是 Svelte 5（非 React；React 19 只用于 `apps/connect/web` 运维控制台），聊天 UI 按现有桌面风格放在 `apps/desktop/src/renderer/src/lib/features/connect-im/`：`connect-im.svelte.ts`（状态与同步 / 发送 / 附件下载 / 刷新）、`ConnectImView.svelte`（会话列表、新建单聊 / 群聊、清除本地记录确认、鉴权 / 错误态）、`ConnectChatWindow.svelte`（消息流、加载更早、离线 / 重连 / 同步 / 待发提示、输入框与附件选择）、`ConnectMessageItem.svelte`（text / image / file / system / 未知类型占位、撤回、发送中 / 失败重试、已读）、`ConnectAttachment.svelte`（图片懒下载 + 进度 + 预览灯箱、文件下载 / 打开 / 在文件夹中显示 / 重试）、`connect-im-format.ts`（标题 / 摘要 / 系统事件文案 / 撤回窗口）。全部经 preload `platform.chat.*` 调主进程加密 SQLite，不在渲染层直连库或网络。
-- **入口与开关**：新增 `features/connect-account/feature-flag.ts`：`connectEntryVisible()` 跟随 Vite `import.meta.env.DEV`——开发环境显示，生产构建隐藏（不支持 localStorage 覆盖），控制设置 → 个人资料条目与左栏 Connect 入口（阶段 D 起左栏入口与会话混排恢复，见 §11.14）。
+- **入口与开关**：新增 `features/connect-account/feature-flag.ts`：`connectEntryVisible()` 跟随 Vite `import.meta.env.DEV`——开发环境显示，生产构建隐藏（不支持 localStorage 覆盖），只控制设置 → 个人资料条目（唯一入口；左栏不设 Connect 入口项，阶段 D 起左栏仅混排 Connect 会话，见 §11.14）。
 - **主进程 / IPC 扩展**：`packages/chat-store` 新增 `createConversation`（返回归一后的 `ConversationRecord`）、`refreshConversation`（`getConversation` 拉取成员并 upsert，用于 1:1 对端显示名）、`getAttachment`、`readAttachment`（本地附件 base64，≤16 MiB，仅供预览）；`platform:chat:*` 与 preload/shim 同步补齐。`ConnectAccount` 从登录 / 刷新响应持久化 `deviceId` / `sessionId`（旧会话文件通过 `/api/v1/me/sessions` 的 `current` 补全），新增仅主进程可用的 `mainProcessRealtimeToken()`（401 刷新一次重试）。主进程新增 `ConnectRealtime`（依赖 `centrifuge@5.9.1` 官方客户端，Node 全局 WebSocket），申请 token 后连接 Centrifugo，收到 `{"type":"sync","cursor":N}` 仅通过 IPC 事件 `chat:sync-hint` 通知渲染层触发 `/im/sync`；token 与 WebSocket 均在主进程，不暴露给渲染层。**Centrifugo 实测要点**（已被步骤 8 取代）：connect token 已含 `subs` 声明，Centrifugo 会建立 server-side subscription，客户端应监听 client 级 `publication`（再次 `newSubscription().subscribe()` 会返回 105 already subscribed）；频道 `user:{userId}` 含命名空间分隔符 `:`，Centrifugo 配置必须定义名为 `user` 的 channel namespace（否则连接验签 102 unknown channel）——供步骤 8 真实 Centrifugo 配置采用。**已被步骤 8 取代**：真实 Centrifugo v6 的 subscribe proxy 不代理 token 声明的订阅，connect token 不再写 `channels` / `subs`（改为写 `meta`），客户端按响应 `channels` 显式订阅 `user:{userId}`，见步骤 8 实施记录。
 - **同步策略**：实时提示 → 渲染层 `chat.sync()` 增量；未连上 / 未配置 Centrifugo 时前台每 30s 轮询兜底；`online` / `focus` / `visibilitychange` 恢复时立即 flush outbox + pending_actions + sync；收到新消息且当前会话打开时自动推进已读；离线发送失败保留 pending / outbox 并在 2s 定时重试，`retried>0` 显示网络异常提示，恢复后自动补发并清除提示。
 - **联调实测（临时脚本，已删除）**：独立测试 PostgreSQL 库 + 本地构建 connect（端口 18080 / 18081）+ `centrifugo/centrifugo:v6.10.5` 容器（token secret 与 Connect 共享、HTTP API 发布提示）+ Electron 打包（`pnpm --filter @kepcup/desktop build`）由 Playwright 驱动真实桌面端，B 账号走真实 Connect API。验证结果：
@@ -1190,7 +1190,7 @@ type PresignOptions struct {
 
 **桌面左栏**
 
-- 恢复左栏 Connect 入口（`connect-im-nav`，桌面端点 + `connectEntryVisible()`：开发环境显示、生产隐藏；设置 → 个人资料条目保留）。
+- 入口位置：**唯一入口仍是 设置 → 个人资料 的 KepCup Connect 条目**（桌面端点 + `connectEntryVisible()`：开发环境显示、生产隐藏），左栏不设 Connect 入口项（`connect-im-nav` 已移除）；左栏只混排 Connect 会话条目。
 - `features/sidebar/sidebar-connect.ts`（纯逻辑）：`buildConnectSidebarViews` 从 `chat-store` 会话 + 映射表构造视图；`layoutMixedSidebarSections` 将 Connect 会话按映射表 `sectionId` 归入同一批分组，与本地对话按「置顶优先、其次最后活跃时间倒序」混排（同时刻本地在前）；`connectSidebarSyncItems` 生成同步载荷。
 - 类型标记：`itemKind` 在展开态渲染为名字左侧的小图标（真人 `User` / 数字员工 `Bot` / 官方 `BadgeCheck`，无底色 / 阴影），图标模式为头像左下角角标；`data-testid="connect-kind-badge"`、`data-connect-kind` 供测试。
 - 右键 Connect 会话：「移动到」复用本地会话的同一子菜单（列出全部分组、当前组打勾、就地新建分组），写 `sidebar.connect.assign`；点击条目经 `shell.openConnectIm(conversationId)` 打开聊天页并一次性消费目标选中会话。
@@ -1203,8 +1203,8 @@ type PresignOptions struct {
 
 **验证与遗留**
 
-- 宿主侧：`connect-sidebar.test.ts`（迁移表结构 / FK / CHECK、sync 保留归属、assign 展开与回落、删分组回落未指定、不动 `conversations` 与 `conversation_sidebar`）、`sidebar-rpc.test.ts`（两个新 RPC 绑定与落库）、`sidebar-contracts.test.ts`（契约与缺省兼容）、`sidebar-connect.svelte.test.ts`（视图 / 混排 / 归一）、`sidebar-sections-store.svelte.test.ts`（乐观写入、串行、去重、失败重试）、`connect-sidebar-wiring.test.ts`（左栏入口 / 标记 / 右键 / 会话常驻接线）。
-- 遗留：Connect 会话的「置顶」列未建，混排排序只按本地置顶与活跃时间；Connect 会话的未读角标不联动左侧通知/全局搜索（后续阶段按需扩展）；移动端左栏混排未做（Capacitor 加密 SQLite 原生插件未补）；`connectEntryVisible()` 仍为开发环境开关，生产构建默认不显示 Connect 入口与混排会话。
+- 宿主侧：`connect-sidebar.test.ts`（迁移表结构 / FK / CHECK、sync 保留归属、assign 展开与回落、删分组回落未指定、不动 `conversations` 与 `conversation_sidebar`）、`sidebar-rpc.test.ts`（两个新 RPC 绑定与落库）、`sidebar-contracts.test.ts`（契约与缺省兼容）、`sidebar-connect.svelte.test.ts`（视图 / 混排 / 归一）、`sidebar-sections-store.svelte.test.ts`（乐观写入、串行、去重、失败重试）、`connect-sidebar-wiring.test.ts`（左栏混排 / 标记 / 右键 / 会话常驻接线）。
+- 遗留：Connect 会话的「置顶」列未建，混排排序只按本地置顶与活跃时间；Connect 会话的未读角标不联动左侧通知/全局搜索（后续阶段按需扩展）；移动端左栏混排未做（Capacitor 加密 SQLite 原生插件未补）；`connectEntryVisible()` 仍为开发环境开关，生产构建默认不显示 设置 → 个人资料 的 Connect 条目与左栏混排会话（左栏始终不设 Connect 入口项）。
 
 ### 11.15 阶段 B：桌面媒体渲染与输入工具栏（2026-12-29，宿主仓）
 
