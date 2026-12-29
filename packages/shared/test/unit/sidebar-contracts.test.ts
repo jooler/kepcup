@@ -187,6 +187,18 @@ describe('sidebar RPC inputs', () => {
         sectionId: null,
       }),
     ).toEqual({ conversationId: 'c_im_1', sectionId: null });
+    // assign 与 sync 的 conversationId 同口径限长 128（超长直接拒绝，不静默重试）
+    expect(
+      rpcMethodSchemas['sidebar.connect.assign'].input.safeParse({
+        conversationId: 'c'.repeat(129),
+        sectionId: null,
+      }).success,
+    ).toBe(false);
+    expect(
+      rpcMethodSchemas['sidebar.connect.sync'].input.safeParse({
+        items: [{ conversationId: 'c_im_1', itemKind: 'human', title: 't'.repeat(501) }],
+      }).success,
+    ).toBe(false);
     expect(APP_METHODS).not.toContain('sidebar.connect.sync');
     expect(APP_METHODS).not.toContain('sidebar.connect.assign');
   });

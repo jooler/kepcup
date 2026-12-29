@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { Plus, RefreshCw, Trash2, Users } from '@lucide/svelte';
   import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
@@ -22,6 +22,10 @@
   // 左栏点击某条 Connect 会话时经 shell.connectImConversationId 传一次性目标，
   // 状态就绪后消费并选中该会话。
   let openingTarget = $state(false);
+  let unmounted = false;
+  onDestroy(() => {
+    unmounted = true;
+  });
   $effect(() => {
     const status = connectIm.status;
     const target = shell.connectImConversationId;
@@ -36,7 +40,8 @@
       .selectConversation(id)
       .catch(() => undefined)
       .finally(() => {
-        openingTarget = false;
+        // 组件已卸载后不再写响应式状态（重新挂载会是新实例，openingTarget 重新初始化为 false）。
+        if (!unmounted) openingTarget = false;
       });
   });
 

@@ -72,6 +72,8 @@ class ShellState {
   /** 收口回对话视图并记住落点（`chat.select()` / 新建项目组）；启动时据此恢复。 */
   showChats(): void {
     this.imOpen = false;
+    // 离开 Connect 聊天页时清掉一次性待打开目标，避免下次进入错误选中旧会话。
+    this.connectImConversationId = null;
     this.mainView = 'chats';
     saveLastMainView(globalThis.localStorage ?? null, 'chats');
   }

@@ -61,5 +61,13 @@ export const spec: MigrationSpec = {
         ],
       },
     },
+    // PostgreSQL 的基线 0001_init.sql 由 schema 模型生成，不带 SQLite 0065 里的
+    // `unassigned` 内置分组种子行；这里在 PG 侧补一次（幂等），否则新表默认值
+    // `section_id='unassigned'` 与 assignConnect(null) 会撞外键。
+    {
+      kind: 'raw',
+      dialect: 'postgres',
+      sql: 'INSERT INTO "sidebar_sections" ("id", "name", "position", "collapsed", "created_at", "updated_at") VALUES (\'unassigned\', NULL, 1024, 0, 0, 0) ON CONFLICT ("id") DO NOTHING;',
+    },
   ],
 };

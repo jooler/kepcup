@@ -125,10 +125,13 @@
     buildConnectSidebarViews,
     connectKindLabelKey,
     connectSidebarSyncItems,
+    createConnectSidebarSyncScheduler,
     layoutMixedSidebarSections,
+    localConversationItemKind,
     type ConnectSidebarView,
     type MixedSidebarRow,
   } from './sidebar-connect';
+  import { hasOpenSidebarMenu, menuFocusTarget } from './sidebar-menu';
   import {
     anchorFromFinalize,
     boardFlipDurationMs,
@@ -317,6 +320,12 @@
   let contextMenu = $state<{ x: number; y: number; conversationId: string } | null>(null);
   /** Connect 会话条目的右键菜单（只含「移动到」分组等少量操作）。 */
   let connectContextMenu = $state<{ x: number; y: number; conversationId: string } | null>(null);
+  let connectMenuEl = $state<HTMLElement | null>(null);
+  /** Connect 侧栏同步防抖：活跃会话频繁变化时只上报窗口内最新一份载荷。 */
+  const connectSyncScheduler = createConnectSidebarSyncScheduler((items) => {
+    sidebarSections.syncConnect(items);
+  });
+  onDestroy(() => connectSyncScheduler.dispose());
   /** 「移动到」子菜单。creatingSection 为真时子菜单里是名称输入，不因指针移出而收起。 */
   let moveMenu = $state<{ x: number; y: number } | null>(null);
   let creatingSection = $state(false);
@@ -431,7 +440,12 @@
 
   // 右键菜单 / 「+」面板的 Esc：窄屏的「开始对话」是 z-50 全屏页，宽屏的面板是局部弹出层。
   $effect(() => {
-    if (contextMenu === null && sectionMenu === null) return;
+    const open = hasOpenSidebarMenu({
+      contextMenu: contextMenu !== null,
+      sectionMenu: sectionMenu !== null,
+      connectContextMenu: connectContextMenu !== null,
+    });
+    if (!open) return;
     return registerEscapeLayer({
       priority: ESCAPE_PRIORITY.popover,
       onEscape: () => {
@@ -440,10 +454,15 @@
       },
     });
   });
-  // 分组菜单打开（右键或 Shift+F10 / 菜单键）：焦点进第一项，键盘可直接操作。
+  // 分组菜单 / Connect 会话菜单打开：焦点进第一项，键盘可直接操作。
   $effect(() => {
     const menu = sectionMenuEl;
     if (sectionMenu === null || menu === null) return;
+    menu.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus();
+  });
+  $effect(() => {
+    const menu = connectMenuEl;
+    if (connectContextMenu === null || menu === null) return;
     menu.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus();
   });
   $effect(() => {
@@ -702,7 +721,10 @@
   });
   // 把 Connect 会话的最小元数据同步进 main.db 映射表（同签名去重；在途写入串行）。
   $effect(() => {
-    if (!connectImVisible || connectIm.status !== 'ready') return;
+    if (!connectImVisible || connectIm.status !== 'ready') {
+      untrack(() => connectSyncScheduler.dispose());
+      return;
+    }
     const conversations = connectIm.conversations;
     const previews = connectIm.previews;
     const members = connectIm.membersByConversation;
@@ -715,7 +737,7 @@
         members,
         selfUserId,
       );
-      sidebarSections.syncConnect(connectSidebarSyncItems(views));
+      connectSyncScheduler.schedule(connectSidebarSyncItems(views));
     });
   });
 
@@ -1022,22 +1044,15 @@
     if (restoreFocus) focusSectionHeader(sectionId);
   }
 
-  function onSectionMenuKeydown(event: KeyboardEvent): void {
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  /** 分组菜单 / Connect 会话菜单共用的方向键焦点移动（Home / End / 上下）。 */
+  function onMenuKeydown(event: KeyboardEvent): void {
     const menu = event.currentTarget;
     if (!(menu instanceof HTMLElement)) return;
-    event.preventDefault();
     const items = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])')];
-    if (items.length === 0) return;
     const index = items.indexOf(document.activeElement as HTMLElement);
-    const next =
-      event.key === 'Home'
-        ? 0
-        : event.key === 'End'
-          ? items.length - 1
-          : event.key === 'ArrowDown'
-            ? (index + 1) % items.length
-            : (index - 1 + items.length) % items.length;
+    const next = menuFocusTarget(event.key, index, items.length);
+    if (next === null) return;
+    event.preventDefault();
     items[next]?.focus();
   }
 
@@ -1653,6 +1668,7 @@
         void openBotInWindow(conversation);
       }}
       data-testid={`conversation-row-${conversation.id}`}
+      data-item-kind={localConversationItemKind(conversation)}
     >
       <!-- [&_svg]:size-auto 解开 MenuButton 基础样式 [&_svg]:size-4 的钉死：
            否则预置头像 svg 被压成 16px，盖过自身的 size-full。
@@ -2035,6 +2051,7 @@
                             }}
                             oncontextmenu={(event) => openContextMenu(event, conversation.id)}
                             data-testid={`conversation-item-${conversation.id}`}
+                            data-item-kind={localConversationItemKind(conversation)}
                           >
                             {@render conversationAvatar(conversation)}
                             {#if (conversation.runningBotIds?.length ?? 0) > 0}
@@ -2768,9 +2785,13 @@
     data-testid="connect-context-backdrop"
   ></button>
   <div
+    bind:this={connectMenuEl}
     class="app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
     style="left: {connectContextMenu.x}px; top: {connectContextMenu.y}px;"
     role="menu"
+    tabindex="-1"
+    aria-label={t('sidebar.moveTo')}
+    onkeydown={onMenuKeydown}
     use:mountAboveDragRegion
     data-testid={`connect-context-${connectContextMenu.conversationId}`}
   >
@@ -2819,7 +2840,7 @@
     role="menu"
     tabindex="-1"
     aria-label={sectionLabel(sectionMenu.sectionId)}
-    onkeydown={onSectionMenuKeydown}
+    onkeydown={onMenuKeydown}
     use:mountAboveDragRegion
     data-testid={`section-context-${sectionMenu.sectionId}`}
   >

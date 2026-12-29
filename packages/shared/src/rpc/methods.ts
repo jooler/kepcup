@@ -3264,7 +3264,7 @@ export const sidebarConnectSyncInputSchema = z.object({
 });
 /** 用户把 Connect 会话移进分组（`sectionId: null` = 移回「未指定」）。 */
 export const sidebarConnectAssignInputSchema = z.object({
-  conversationId: z.string().min(1),
+  conversationId: z.string().min(1).max(128),
   sectionId: z.string().min(1).nullable(),
 });
 

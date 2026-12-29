@@ -105,6 +105,8 @@ export class ConnectImState {
 
   #started = false;
   #disposed = false;
+  /** 生命周期代号：每次 restart 递增；旧代次在 await 之后看到不一致即退出。 */
+  #generation = 0;
   #chat: PlatformChatApi | null = null;
   #pollTimer: ReturnType<typeof setInterval> | null = null;
   #retryTimer: ReturnType<typeof setInterval> | null = null;
@@ -114,6 +116,8 @@ export class ConnectImState {
   #syncingPromise: Promise<void> | null = null;
   #syncQueued = false;
   #flushingOutbox = false;
+  /** 上一轮 restart 的旧会话清理（停实时 / 退出本地库）：并发 restart 串行等待，避免新开库撞旧退出。 */
+  #cleanup: Promise<void> = Promise.resolve();
   #detailRequested = new SvelteSet<string>();
   #imageRequested = new SvelteSet<string>();
   #variantRequested = new SvelteSet<string>();
@@ -144,10 +148,15 @@ export class ConnectImState {
     return parsed.message;
   }
 
+  #isActive(generation: number): boolean {
+    return generation === this.#generation && !this.#disposed;
+  }
+
   async init(): Promise<void> {
     if (this.#started) return;
     this.#started = true;
     this.#disposed = false;
+    const generation = this.#generation;
     const accountApi = getConnectAccountApi();
     const chat = getPlatformChatApi();
     if (accountApi === null || chat === null) {
@@ -161,7 +170,7 @@ export class ConnectImState {
     this.error = null;
     try {
       const accountStatus = await accountApi.status();
-      if (this.#disposed) return;
+      if (!this.#isActive(generation)) return;
       if (!accountStatus.authenticated) {
         this.account = null;
         this.status = 'unauthenticated';
@@ -171,15 +180,16 @@ export class ConnectImState {
       }
       this.account = accountStatus.user;
       await chat.open({ accountId: accountStatus.user.userId });
-      if (this.#disposed) return;
+      if (!this.#isActive(generation)) return;
       this.#registerListeners(chat);
       this.#startTimers();
       await this.loadLocal();
+      if (!this.#isActive(generation)) return;
       this.status = 'ready';
       void chat.realtimeStart().catch(() => undefined);
       await this.triggerSync();
     } catch (error) {
-      if (this.#disposed) return;
+      if (!this.#isActive(generation)) return;
       const info = parseConnectAccountError(error);
       this.error = info.code === null ? this.#errorText(error) : info.message;
       this.status = 'error';
@@ -187,31 +197,26 @@ export class ConnectImState {
     }
   }
 
-  dispose(): void {
-    this.#disposed = true;
-    this.#started = false;
-    this.#stopTimers();
-    this.#unregisterListeners();
-    if (this.#chat !== null) {
-      void this.#chat.realtimeStop().catch(() => undefined);
-      void this.#chat.logout().catch(() => undefined);
-    }
-    for (const timer of this.#progressTimers.values()) clearInterval(timer);
-    this.#progressTimers.clear();
-  }
-
   /**
    * 账号登录 / 退出后重建 Connect 状态：先释放旧会话（停实时、退出本地库），
    * 清空内存状态再按当前账号状态重新 init。
    */
   async restart(): Promise<void> {
+    const generation = ++this.#generation;
     this.#disposed = true;
     this.#started = false;
+    // 重置跨轮并发状态：旧代次在途的 sync / flush 不得阻塞或污染新账号的流程。
+    this.#syncingPromise = null;
+    this.#syncQueued = false;
+    this.#flushingOutbox = false;
     this.#stopTimers();
     this.#unregisterListeners();
     const chat = this.#chat;
     this.#chat = null;
-    if (chat !== null) {
+    const previousCleanup = this.#cleanup;
+    const cleanup = (async (): Promise<void> => {
+      await previousCleanup;
+      if (chat === null) return;
       try {
         await chat.realtimeStop();
       } catch {
@@ -222,7 +227,11 @@ export class ConnectImState {
       } catch {
         // 同上。
       }
-    }
+    })();
+    this.#cleanup = cleanup.catch(() => undefined);
+    await cleanup;
+    // 期间有更新的 restart：本次已过期，不再重置状态或重新 init。
+    if (generation !== this.#generation) return;
     this.#detailRequested.clear();
     this.#imageRequested.clear();
     for (const timer of this.#progressTimers.values()) clearInterval(timer);
@@ -251,6 +260,9 @@ export class ConnectImState {
     this.variantErrors = {};
     this.#variantRequested.clear();
     this.sendingVoice = false;
+    this.#syncingPromise = null;
+    this.#syncQueued = false;
+    this.#flushingOutbox = false;
     this.#disposed = false;
     await this.init();
   }
@@ -353,8 +365,10 @@ export class ConnectImState {
   async loadLocal(): Promise<void> {
     const chat = this.#chat;
     if (chat === null || this.status === 'unauthenticated') return;
+    const generation = this.#generation;
     try {
       const { conversations } = await chat.getConversations();
+      if (generation !== this.#generation) return;
       const previews: Record<string, MessageRecord | null> = {};
       const members: Record<string, MemberRecord[]> = {};
       const merged: ConversationRecord[] = [];
@@ -391,12 +405,14 @@ export class ConnectImState {
         }
         merged.push(current);
       }
+      if (generation !== this.#generation) return;
       merged.sort((a, b) => (b.lastMessageAt ?? b.updatedAt) - (a.lastMessageAt ?? a.updatedAt));
       this.conversations = merged;
       this.previews = previews;
       this.membersByConversation = members;
       await this.refreshUsage();
     } catch (error) {
+      if (generation !== this.#generation) return;
       this.lastSyncError = this.#errorText(error);
     }
   }
@@ -506,25 +522,32 @@ export class ConnectImState {
       this.#syncQueued = true;
       return this.#syncingPromise;
     }
+    const generation = this.#generation;
     const run = (async (): Promise<void> => {
       do {
         this.#syncQueued = false;
         this.syncing = true;
         try {
           await chat.sync();
+          if (generation !== this.#generation) return;
           this.lastSyncError = null;
           await this.loadLocal();
+          if (generation !== this.#generation) return;
           if (this.selectedConversationId !== null) {
             await this.loadCurrentMessages();
+            if (generation !== this.#generation) return;
             await this.markSelectedRead();
+            if (generation !== this.#generation) return;
           }
           await this.flushPendingActions();
+          if (generation !== this.#generation) return;
         } catch (error) {
+          if (generation !== this.#generation) return;
           this.lastSyncError = this.#errorText(error);
         } finally {
-          this.syncing = false;
+          if (generation === this.#generation) this.syncing = false;
         }
-      } while (this.#syncQueued && !this.#disposed);
+      } while (this.#syncQueued && !this.#disposed && generation === this.#generation);
     })();
     this.#syncingPromise = run;
     try {
@@ -538,25 +561,31 @@ export class ConnectImState {
     const chat = this.#chat;
     if (chat === null || this.status !== 'ready' || this.#flushingOutbox) return;
     this.#flushingOutbox = true;
+    const generation = this.#generation;
     try {
       const result = await chat.flushOutbox();
+      if (generation !== this.#generation) return;
       if (result.retried > 0) this.lastSyncError = t('connectIm.networkRetry');
       else if (result.sent > 0 || result.failed > 0) {
         if (this.lastSyncError === t('connectIm.networkRetry')) this.lastSyncError = null;
       }
       if (result.sent > 0 || result.failed > 0 || result.retried > 0) {
         await this.loadLocal();
+        if (generation !== this.#generation) return;
         if (this.selectedConversationId !== null) {
           await this.loadCurrentMessages();
+          if (generation !== this.#generation) return;
           await this.markSelectedRead();
+          if (generation !== this.#generation) return;
         }
       }
       await this.refreshUsage();
     } catch (error) {
+      if (generation !== this.#generation) return;
       this.lastSyncError = this.#errorText(error);
       await this.refreshUsage();
     } finally {
-      this.#flushingOutbox = false;
+      if (generation === this.#generation) this.#flushingOutbox = false;
     }
   }
 

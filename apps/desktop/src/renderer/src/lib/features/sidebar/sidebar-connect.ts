@@ -65,6 +65,10 @@ export interface MixedSidebarLayout<TConversation> {
 
 const PREVIEW_MAX = 200;
 const SYNC_TEXT_MAX = 500;
+/** `sidebar.connect.sync` 载荷最多上报的会话数（schema 上限 2000，取更保守的 500）。 */
+export const MAX_CONNECT_SIDEBAR_SYNC_ITEMS = 500;
+/** 同步上报防抖窗口（ms）：活跃会话频繁变化时合并为最新一份载荷。 */
+export const CONNECT_SIDEBAR_SYNC_DEBOUNCE_MS = 300;
 
 /** 会话类型 → 左栏条目类型标记（官方账号会话 / 未来的 Bot 会话 / 默认真人）。 */
 export function connectItemKindOf(
@@ -98,6 +102,17 @@ function sectionIdFor(state: SidebarSectionsState, raw: string | undefined): str
 function truncate(value: string, max: number): string {
   const chars = [...value];
   return chars.length <= max ? value : chars.slice(0, max).join('');
+}
+
+/** 按 UTF-16 码元截断（与 zod `.max()` 的 `.length` 口径一致，避免 emoji 超限整批被拒）。 */
+function truncateUtf16(value: string, max: number): string {
+  if (value.length <= max) return value;
+  let out = '';
+  for (const ch of value) {
+    if (out.length + ch.length > max) break;
+    out += ch;
+  }
+  return out;
 }
 
 /**
@@ -162,16 +177,88 @@ export interface ConnectSidebarSyncItem {
 export function connectSidebarSyncItems(
   views: readonly ConnectSidebarView[],
 ): ConnectSidebarSyncItem[] {
-  return [...views]
-    .sort((a, b) => a.conversationId.localeCompare(b.conversationId))
-    .map((view) => ({
-      conversationId: view.conversationId,
-      itemKind: view.itemKind,
-      title: truncate(view.title, SYNC_TEXT_MAX),
-      lastPreview: truncate(view.preview, SYNC_TEXT_MAX),
-      unreadCount: view.unreadCount,
-      lastActiveAt: view.lastActiveAt,
-    }));
+  const sorted = [...views].sort((a, b) => a.conversationId.localeCompare(b.conversationId));
+  // 超过上限时保留最近活跃的会话，再按 id 排序（签名稳定）。
+  const limited =
+    sorted.length <= MAX_CONNECT_SIDEBAR_SYNC_ITEMS
+      ? sorted
+      : [...sorted]
+          .sort(
+            (a, b) =>
+              (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0) ||
+              a.conversationId.localeCompare(b.conversationId),
+          )
+          .slice(0, MAX_CONNECT_SIDEBAR_SYNC_ITEMS)
+          .sort((a, b) => a.conversationId.localeCompare(b.conversationId));
+  return limited.map((view) => ({
+    conversationId: view.conversationId,
+    itemKind: view.itemKind,
+    title: truncateUtf16(view.title, SYNC_TEXT_MAX),
+    lastPreview: truncateUtf16(view.preview, SYNC_TEXT_MAX),
+    unreadCount: view.unreadCount,
+    lastActiveAt: view.lastActiveAt,
+  }));
+}
+
+export interface ConnectSidebarSyncScheduler {
+  /** 安排一次同步：窗口内多次调用只保留最新一份载荷（相同载荷不重置计时）。 */
+  schedule(items: readonly ConnectSidebarSyncItem[]): void;
+  /** 立即发出待发载荷（测试 / 卸载前收口用）。 */
+  flushNow(): void;
+  /** 取消待发载荷（离开就绪状态 / 组件销毁时调用）。 */
+  dispose(): void;
+}
+
+/**
+ * `sidebar.connect.sync` 的防抖调度器：活跃群聊每条新消息都会改预览 / 未读数，
+ * 直接整表上报会频繁触发布局查询与广播。这里合并成窗口内最新一份载荷。
+ */
+export function createConnectSidebarSyncScheduler(
+  flush: (items: ConnectSidebarSyncItem[]) => void,
+  delayMs: number = CONNECT_SIDEBAR_SYNC_DEBOUNCE_MS,
+): ConnectSidebarSyncScheduler {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let pending: ConnectSidebarSyncItem[] | null = null;
+  let pendingSignature = '';
+  const cancel = (): void => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+  };
+  const emit = (): void => {
+    cancel();
+    const next = pending;
+    pending = null;
+    pendingSignature = '';
+    if (next !== null) flush(next);
+  };
+  return {
+    schedule(items) {
+      const signature = JSON.stringify(items);
+      if (pending !== null && signature === pendingSignature) return;
+      pending = [...items];
+      pendingSignature = signature;
+      cancel();
+      timer = setTimeout(emit, delayMs);
+    },
+    flushNow() {
+      if (pending === null) return;
+      emit();
+    },
+    dispose() {
+      cancel();
+      pending = null;
+      pendingSignature = '';
+    },
+  };
+}
+
+/** 本地对话行的类型标记：用户（dm）/ 项目组群聊（project）/ 其余 Bot 对话。 */
+export type SidebarLocalItemKind = 'bot' | 'user' | 'group';
+
+export function localConversationItemKind(conversation: { type: string }): SidebarLocalItemKind {
+  if (conversation.type === 'dm') return 'user';
+  if (conversation.type === 'project') return 'group';
+  return 'bot';
 }
 
 /**

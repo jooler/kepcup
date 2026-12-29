@@ -1,12 +1,17 @@
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { SidebarConnectItem } from '@kepcup/shared';
 import type { ConversationRecord, MemberRecord, MessageRecord } from '@kepcup/chat-store';
 import {
+  CONNECT_SIDEBAR_SYNC_DEBOUNCE_MS,
+  MAX_CONNECT_SIDEBAR_SYNC_ITEMS,
   buildConnectSidebarViews,
   connectItemKindOf,
   connectKindLabelKey,
   connectSidebarSyncItems,
+  createConnectSidebarSyncScheduler,
   layoutMixedSidebarSections,
+  localConversationItemKind,
+  type ConnectSidebarView,
 } from './sidebar-connect';
 import {
   UNASSIGNED_SECTION_ID as UNASSIGNED,
@@ -298,5 +303,95 @@ describe('connectItems 归一与乐观归类', () => {
     expect(moved.collapsed.ssc_a).toBeUndefined();
     const fallback = assignConnectConversation(state, 'c2', 'missing');
     expect(fallback.connectItems[0]?.sectionId).toBe(UNASSIGNED);
+  });
+});
+
+function syncView(
+  conversationId: string,
+  overrides: Partial<ConnectSidebarView> = {},
+): ConnectSidebarView {
+  return {
+    id: conversationId,
+    conversationId,
+    sectionId: UNASSIGNED,
+    itemKind: 'human',
+    title: conversationId,
+    preview: '',
+    unreadCount: 0,
+    lastActiveAt: null,
+    conversationType: 'direct',
+    avatarUrl: null,
+    ...overrides,
+  };
+}
+
+describe('sidebar.connect.sync 载荷与调度', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test('标题 / 摘要按 UTF-16 长度截断（emoji 不会超过 zod 500 上限）', () => {
+    const views = [syncView('c_emoji', { title: '😀'.repeat(300), preview: 'x'.repeat(600) })];
+    const [item] = connectSidebarSyncItems(views);
+    expect(item?.title?.length).toBeLessThanOrEqual(500);
+    expect([...(item?.title ?? '')].length).toBe(250);
+    expect(item?.lastPreview?.length).toBe(500);
+  });
+
+  test('超过上限时只保留最近活跃的会话（再按 id 稳定排序）', () => {
+    const views = Array.from({ length: MAX_CONNECT_SIDEBAR_SYNC_ITEMS + 5 }, (_, index) =>
+      syncView(`c_${String(index).padStart(3, '0')}`, { lastActiveAt: index }),
+    );
+    const items = connectSidebarSyncItems(views);
+    expect(items).toHaveLength(MAX_CONNECT_SIDEBAR_SYNC_ITEMS);
+    expect(items[0]?.conversationId).toBe('c_005');
+    expect(items.at(-1)?.conversationId).toBe(
+      `c_${String(MAX_CONNECT_SIDEBAR_SYNC_ITEMS + 4).padStart(3, '0')}`,
+    );
+  });
+
+  test('调度器防抖：窗口内多次变化只发最新一份载荷；相同载荷不重置计时', () => {
+    vi.useFakeTimers();
+    const flushed: unknown[][] = [];
+    const scheduler = createConnectSidebarSyncScheduler((items) => flushed.push(items));
+    const a = connectSidebarSyncItems([syncView('c_a', { title: '甲' })]);
+    const b = connectSidebarSyncItems([syncView('c_b', { title: '乙' })]);
+
+    scheduler.schedule(a);
+    vi.advanceTimersByTime(CONNECT_SIDEBAR_SYNC_DEBOUNCE_MS / 2);
+    scheduler.schedule(b);
+    vi.advanceTimersByTime(CONNECT_SIDEBAR_SYNC_DEBOUNCE_MS - 1);
+    expect(flushed).toHaveLength(0);
+    vi.advanceTimersByTime(1);
+    expect(flushed).toEqual([b]);
+
+    // 同一份载荷重复调度不再重置计时。
+    scheduler.schedule(b);
+    vi.advanceTimersByTime(CONNECT_SIDEBAR_SYNC_DEBOUNCE_MS / 2);
+    scheduler.schedule(b);
+    vi.advanceTimersByTime(CONNECT_SIDEBAR_SYNC_DEBOUNCE_MS / 2);
+    expect(flushed).toEqual([b, b]);
+
+    scheduler.flushNow();
+    expect(flushed).toEqual([b, b]);
+    scheduler.schedule(a);
+    scheduler.flushNow();
+    expect(flushed).toEqual([b, b, a]);
+
+    scheduler.schedule(a);
+    scheduler.dispose();
+    vi.advanceTimersByTime(CONNECT_SIDEBAR_SYNC_DEBOUNCE_MS * 2);
+    expect(flushed).toEqual([b, b, a]);
+  });
+});
+
+describe('本地对话行类型标记', () => {
+  test('按会话类型归类为 bot / user / group', () => {
+    expect(localConversationItemKind({ type: 'direct' })).toBe('bot');
+    expect(localConversationItemKind({ type: 'bot_direct' })).toBe('bot');
+    expect(localConversationItemKind({ type: 'card' })).toBe('bot');
+    expect(localConversationItemKind({ type: 'remote_delegation' })).toBe('bot');
+    expect(localConversationItemKind({ type: 'dm' })).toBe('user');
+    expect(localConversationItemKind({ type: 'project' })).toBe('group');
   });
 });

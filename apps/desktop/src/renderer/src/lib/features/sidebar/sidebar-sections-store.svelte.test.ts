@@ -382,4 +382,46 @@ describe('SidebarSectionsStore', () => {
     await flush();
     expect(mocks.calls.at(-1)?.[0]).toBe('sidebar.connect.sync');
   });
+
+  it('syncConnect 与 assignConnect 交错：写入串行，迟到的 sync 响应不回退乐观分组', async () => {
+    mocks.responses.push({ layout: layout() });
+    const store = new SidebarSectionsStore();
+    await store.start();
+
+    const connectItem = (sectionId: string) => ({
+      conversationId: 'c_im',
+      sectionId,
+      itemKind: 'human' as const,
+      title: '张三',
+      lastPreview: null,
+      unreadCount: 0,
+      lastActiveAt: null,
+    });
+    const items = [{ conversationId: 'c_im', itemKind: 'human', title: '张三' }];
+    let resolveSync!: (value: unknown) => void;
+    mocks.responses.push(
+      new Promise((resolve) => {
+        resolveSync = resolve;
+      }),
+    );
+    store.syncConnect(items);
+    // sync 在途时移动 Connect 会话到分组：立即乐观更新，写入排在 sync 之后。
+    mocks.responses.push({ layout: layout({ connectItems: [connectItem('sec_a')] }) });
+    store.assignConnect('c_im', 'sec_a');
+    expect(store.state.connectItems[0]?.sectionId).toBe('sec_a');
+    await flush();
+    // sync 在途时 assign 排队等待，不被并发穿插。
+    expect(mocks.calls.map((call) => call[0])).toEqual(['sidebar.get', 'sidebar.connect.sync']);
+
+    // sync 的旧响应（仍在未指定）不得把乐观归属回退；随后才轮到 assign。
+    resolveSync({ layout: layout({ connectItems: [connectItem('unassigned')] }) });
+    await flush();
+    await flush();
+    expect(mocks.calls.map((call) => call[0])).toEqual([
+      'sidebar.get',
+      'sidebar.connect.sync',
+      'sidebar.connect.assign',
+    ]);
+    expect(store.state.connectItems[0]?.sectionId).toBe('sec_a');
+  });
 });

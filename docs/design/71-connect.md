@@ -1167,7 +1167,7 @@ type PresignOptions struct {
 | 7 | 服务端附件存储 | **已确认（2026-12-29）**：使用阿里云 OSS 为正式实现（`ATTACHMENT_STORE=oss`，Go SDK `github.com/aliyun/aliyun-oss-go-sdk/oss`），`local` 仅本地 dev / 自动化测试；Bucket 私有读写；对象 key `im/<yyyy>/<MM>/<attachmentId>`；上传仍经 connect 中转校验；附件二进制不入 PostgreSQL | 步骤 2 开始前提供 OSS 桶名、endpoint、region、前缀（可选）与具备该桶读写权限的 RAM AccessKey（部署环境注入，不发聊天） |
 | 8 | 附件下载鉴权方式 | **已确认（2026-12-29）**：下载直连 OSS——`GET /api/v1/im/attachments/{id}` 鉴权后返回短时效预签名 GET URL（TTL 默认 300s，可配），带 `response-content-disposition` / `response-content-type`；客户端直连 OSS 下载（支持 Range、校验 sha256），URL 过期重新换取；connect 不代理二进制流量 | 已确认，无需再提供 |
 | 9 | 每条消息附件数与单条限制 | **尚未确认**，按推荐默认继续：一期每条消息 1 个附件（图片或文件），多图连发多条；image/file 支持 caption ≤500 字符 | 是否需要单条多附件（如最多 9 张图片）；需要则改为 `attachmentIds[]` |
-| 10 | 客户端本地附件缓存与清理 | **尚未确认**，按推荐默认继续：默认 2 GiB / 设备，按最近访问 LRU 淘汰已下载附件（淘汰后可重新下载）；消息默认不自动删除，用户可手动清空会话本地记录；附件文件落 `<appData>/kepcup-chat/<userId>/attachments/<yyyy>/<MM>/`，SQLite 只存相对路径与元数据。**更正（2026-12-29 用户确认）**：30 天删原文件只在服务端执行（阶段 A 保留期口径），客户端不自行清理本地缓存，由用户自行决定是否清除 | 缓存上限是否调整；是否需要消息本地保留期 / 自动清理 |
+| 10 | 客户端本地附件缓存与清理 | **已确认（2026-12-29 用户修正）**：默认 2 GiB / 设备容量上限，按最近访问 LRU 淘汰已下载附件（**容量上限淘汰，不是按时间清理**；淘汰后可重新下载）；消息默认不自动删除，用户可手动清空会话本地记录；附件文件落 `<appData>/kepcup-chat/<userId>/attachments/<yyyy>/<MM>/`，SQLite 只存相对路径与元数据。**30 天删原文件只在服务端执行**（阶段 A 保留期口径）；客户端不做任何按时间的自动清理，本地缓存由用户自行决定是否清除 | 缓存上限是否调整 |
 | 11 | 客户端本地库是否加密 | **已确认（2026-12-29）**：本地 SQLite 必须加密——采用 SQLCipher 4 / SQLite3 Multiple Ciphers 兼容实现（步骤 6 选定依赖）；每账号 32 字节随机库密钥由系统安全存储（桌面 `safeStorage` / iOS Keychain / Android Keystore）保管，不以明文落盘、不进日志；打开必带 `PRAGMA key`、WAL 加密、明文库不落盘；清除本地聊天记录时连密钥一起删除 | 已确认，无需再提供 |
 | 12 | 客户端本地缓存与退出登录策略 | **已确认（2026-12-29）**：账号目录按 `userId` 隔离；退出登录不清理本地聊天数据（重新登录同账号复用本地缓存），仅清内存态与令牌；设置提供手动「清除本地聊天记录」入口 | 已确认，无需再提供 |
 | 13 | OSS 桶与凭据 | OSS 桶名、endpoint、region、前缀（可选）与具备该桶读写权限的 RAM AccessKey 需由用户提供；只经部署环境注入（可写入 `home/connect-web-dev/connect.env` 或部署环境），不写入仓库与聊天 | 步骤 2 开始前提供 |
@@ -1183,6 +1183,7 @@ type PresignOptions struct {
 - 新表 `connect_conversation_sidebar`：`connect_conversation_id` 主键（对应 `chat-store` 的 `conversation_id`）、`section_id` FK→`sidebar_sections(id)` `ON DELETE SET DEFAULT`（删分组回落「未指定」）、`item_kind`（`human` / `bot` / `official`）、`title` / `last_preview` / `unread_count` / `last_active_at` 最小展示元数据、`created_at` / `updated_at`；索引 `(section_id)`。
 - **不触碰** `conversation_sidebar.conversation_id -> conversations(id)` 外键，也不把 Connect 会话投影进 `conversations`；Connect 聊天数据仍只存在 `chat-store` 加密 SQLite。
 - 迁移 spec `migrations-src/core/main/0100_connect_conversation_sidebar.ts` 生成 SQLite 与团队端 PG 迁移（`0012_connect_conversation_sidebar.sql`）；同步 `packages/core/schema/model.ts` 与 `docs/dev/03-data-model.md`。
+- PG 侧补 `sidebar_sections` 的 `unassigned` 内置种子行（PG 基线 `0001_init.sql` 由模型生成不带 INSERT，0100 spec 里加一条 postgres-only 幂等 `INSERT ... ON CONFLICT DO NOTHING` 进 `0012`），否则 PG 模式下新表默认值与 `assignConnect(null)` 会撞外键。
 
 **RPC 与投影**
 
@@ -1195,17 +1196,20 @@ type PresignOptions struct {
 - 入口位置：**唯一入口仍是 设置 → 个人资料 的 KepCup Connect 条目**（桌面端点 + `connectEntryVisible()`：开发环境显示、生产隐藏），左栏不设 Connect 入口项（`connect-im-nav` 已移除）；左栏只混排 Connect 会话条目。
 - `features/sidebar/sidebar-connect.ts`（纯逻辑）：`buildConnectSidebarViews` 从 `chat-store` 会话 + 映射表构造视图；`layoutMixedSidebarSections` 将 Connect 会话按映射表 `sectionId` 归入同一批分组，与本地对话按「置顶优先、其次最后活跃时间倒序」混排（同时刻本地在前）；`connectSidebarSyncItems` 生成同步载荷。
 - 类型标记：`itemKind` 在展开态渲染为名字左侧的小图标（真人 `User` / 数字员工 `Bot` / 官方 `BadgeCheck`，无底色 / 阴影），图标模式为头像左下角角标；`data-testid="connect-kind-badge"`、`data-connect-kind` 供测试。
-- 右键 Connect 会话：「移动到」复用本地会话的同一子菜单（列出全部分组、当前组打勾、就地新建分组），写 `sidebar.connect.assign`；点击条目经 `shell.openConnectIm(conversationId)` 打开聊天页并一次性消费目标选中会话。
+- 类型标记范围：只有 Connect 条目带显式 `itemKind`（`human` / `bot` / `official`；`bot` 目前为前向预留，取决于服务端是否提供 Bot 会话）；本地对话行不落库标记，只按会话类型在渲染层归类，并在条目根节点加低成本的 `data-item-kind` 属性（`bot`：Bot 对话，含 `direct` / `bot_direct` / `card` / `remote_delegation`；`user`：团队成员 `dm`；`group`：项目组 `project`），供后续按类型处理与测试定位。
+- 右键 Connect 会话：「移动到」复用本地会话的同一子菜单（列出全部分组、当前组打勾、就地新建分组），写 `sidebar.connect.assign`；点击条目经 `shell.openConnectIm(conversationId)` 打开聊天页并一次性消费目标选中会话。菜单登记 Esc 层（与本地会话 / 分组菜单同一套关闭逻辑）、打开时焦点进首项，方向键 / Home / End 与分组菜单共用 `sidebar-menu.ts` 的焦点逻辑。
+- `sidebar.connect.sync` 载荷在渲染层做 300ms 防抖合并（只发窗口内最新一份，相同载荷不重置计时；离开就绪态 / 卸载时取消待发），超过 500 条会话时只上报最近活跃的 500 条；标题 / 摘要在 UTF-16 长度口径内截断（≤500），避免单条超限被 zod 整批拒绝。`sidebar.connect.assign` 的 `conversationId` 与 sync 同口径限长 128。
+- Connect 状态 `restart()` 用代次代号（generation token）串行化：并发 restart / 晚到的旧 init / 旧 sync / 旧 flushOutbox 在 await 之后发现代次过期即退出；离开 Connect 页（`shell.showChats()`）清掉一次性待打开目标。
 - Connect 状态改为应用级常驻（离开聊天页不再 `dispose`），登录 / 退出后 `restart()` 重建；左栏通过 `sidebar.connect.sync` 同步展示元数据（同签名去重、写入串行）。
 
-**保留期口径（用户修正，必须遵守）**
+**保留期与本地缓存口径（用户修正，必须遵守）**
 
 - **30 天删除原始图片 / 视频文件只在服务端执行**（阶段 A 的清理任务），服务端保留文字消息与占位缩略图，用户查看已过期图片仍能看到大致轮廓。
-- 客户端**不设计任何自动清理本地缓存机制**，本地缓存与附件由用户自行决定是否清除（「清除本地聊天记录」等手动入口保留）。阶段 A 的服务端实现只需保证「删原图后仍能返回占位符 / 预览并带已过期标记」，不需要客户端配合清理。
+- 客户端**不做任何按时间的自动清理**（不按保留期删除本地消息或附件），本地缓存与附件由用户自行决定是否清除（「清除本地聊天记录」等手动入口保留）。客户端仅保留既有 **2 GiB 容量 LRU**：这是容量上限淘汰（把原图与缩略图 / 预览图变体合并统计，超出上限时按最近访问淘汰可重新下载的 ready 文件），**不是按时间清理**。阶段 A 的服务端实现只需保证「删原图后仍能返回占位符 / 预览并带已过期标记」，不需要客户端配合清理。
 
 **验证与遗留**
 
-- 宿主侧：`connect-sidebar.test.ts`（迁移表结构 / FK / CHECK、sync 保留归属、assign 展开与回落、删分组回落未指定、不动 `conversations` 与 `conversation_sidebar`）、`sidebar-rpc.test.ts`（两个新 RPC 绑定与落库）、`sidebar-contracts.test.ts`（契约与缺省兼容）、`sidebar-connect.svelte.test.ts`（视图 / 混排 / 归一）、`sidebar-sections-store.svelte.test.ts`（乐观写入、串行、去重、失败重试）、`connect-sidebar-wiring.test.ts`（左栏混排 / 标记 / 右键 / 会话常驻接线）。
+- 宿主侧：`connect-sidebar.test.ts`（迁移表结构 / FK / CHECK、sync 保留归属、assign 展开与回落、删分组回落未指定、不动 `conversations` 与 `conversation_sidebar`）、`sidebar-rpc.test.ts`（两个新 RPC 绑定与落库）、`sidebar-contracts.test.ts`（契约与缺省兼容、assign/sync 限长）、`sidebar-connect.svelte.test.ts`（视图 / 混排 / 归一 / sync 截断与 500 条上限 / 防抖调度 / 本地行 itemKind）、`sidebar-menu.test.ts`（Esc 层与菜单焦点导航）、`sidebar-sections-store.svelte.test.ts`（乐观写入、串行、去重、失败重试、sync 与 assign 交错）、`connect-im.svelte.test.ts`（restart / init 并发代次）、`connect-sidebar-wiring.test.ts`（左栏混排 / 标记 / 右键 / 会话常驻接线）。
 - 遗留：Connect 会话的「置顶」列未建，混排排序只按本地置顶与活跃时间；Connect 会话的未读角标不联动左侧通知/全局搜索（后续阶段按需扩展）；移动端左栏混排未做（Capacitor 加密 SQLite 原生插件未补）；`connectEntryVisible()` 仍为开发环境开关，生产构建默认不显示 设置 → 个人资料 的 Connect 条目与左栏混排会话（左栏始终不设 Connect 入口项）。
 
 ### 11.15 阶段 B：桌面媒体渲染与输入工具栏（2026-12-29，宿主仓）
@@ -1217,7 +1221,7 @@ type PresignOptions struct {
 - 迁移 `version: 2`：`messages.duration_ms`；`attachments` 新增 `media_type`、`variant_status`、`original_expires_at`、`original_deleted_at`、`thumb_*` / `preview_*` 元数据；`outbox.payload_json`；新表 `attachment_variants(attachment_id, variant ∈ thumb|preview, mime/size/width/height/sha256, local_status, local_rel_path, downloaded_bytes, last_access_at, local_error, created_at)`，`ON DELETE CASCADE`。旧 v1 库升级前沿用加密备份；旧消息 / 旧附件缺省字段按 null / `none` 读取。
 - `KNOWN_MESSAGE_TYPES` 增 `video`、`voice`；`sendAttachmentMessage` 支持 `image|video|voice|file`，voice 校验 `durationMs` 1–60000ms 并写 `payload_json` / `duration_ms` / outbox `payload_json`；flush 时 voice 以 `messageType=voice` + `payload:{durationMs}` 发送，视频带匹配 `mediaType` 附件。
 - 变体下载：`downloadAttachment(api, id, {variant})` 按 `attachmentId:variant` 单飞，并在换取签名确定实际变体后按 `attachmentId:resolvedVariant` 加锁串行落盘（不同请求变体降级到同一变体时不并发写同一 `.part`）；缩略图 / 预览图落 `attachments/<yyyy>/<MM>/<variant>/<id>.<ext>`（原图路径不变）；服务端返回降级变体（`state=placeholder` / `degraded` / `variant` 与请求不同）时按实际返回变体落盘，不伪造原图缓存；响应中的 `originalExpiresAt` / `originalDeletedAt` / 变体元数据回写本地缓存。`readLocalAttachment` / `getLocalAttachmentPath` 支持 `variant`；新增 `getAttachmentUrl` 换取短时效播放 URL（不下载字节、URL 不落库不进日志）；`getAttachmentUrl` 的 IPC 出口只下发 `kepcup-chat://attachment/<id>?variant=<resolvedVariant>` 协议 URL（含 `variants` 内层 URL 也替换为协议 URL），预签名远程 URL 仅在主进程内部使用。
-- **不自动清理**：按用户口径 30 天原文件清理只在服务端；客户端不新增任何按时间自动删除本地缓存（原图 / 缩略图 / 预览图）的逻辑，仅保留既有 2 GiB 容量 LRU（原图 + 缩略图 / 预览图变体合并统计与淘汰，原图或任一衍生变体落盘后都立即按上限淘汰）与用户手动「清除本地聊天记录」。`rebuildCache({clearServerCache:true})` 删除待清理附件时同步删除原图与变体磁盘文件，不留孤儿 `.webp`。
+- **不按时间清理，只有容量上限 LRU**：按用户口径 30 天原文件清理只在服务端；客户端不新增任何按时间自动删除本地缓存（原图 / 缩略图 / 预览图）的逻辑，仅保留既有 2 GiB 容量 LRU（原图 + 缩略图 / 预览图变体合并统计与淘汰，原图或任一衍生变体落盘后都立即按上限淘汰；容量上限淘汰不是时间清理）与用户手动「清除本地聊天记录」。`rebuildCache({clearServerCache:true})` 删除待清理附件时同步删除原图与变体磁盘文件，不留孤儿 `.webp`。
 - **本地缓存命中**：`downloadAttachment` 命中缓存时按服务端降级规则判断（`original`：原图 → 原图已删时 `thumb→preview`；`thumb` / `preview`：服务端元数据存在该变体时只认该变体，缺失时原图未删只回退 `original`、原图已删回退另一衍生变体），命中非请求变体返回 `resolvedVariant=实际变体`、`degraded=true`、`state` 按 `originalDeletedAt`。换取签名阶段除 404 / 403（按不可用处理、不改本地已有缓存）外的失败与下载阶段一致按请求变体标记 `failed`。
 - **签名换取失败不动本地状态**：`getAttachmentUrl` 遇上游 403/404 只抛 `CHAT_ATTACHMENT_UNAVAILABLE`，不把 `local_status` / 变体状态改成 `failed`，本地已缓存文件仍可离线读取并计入容量。
 - IPC：`platform:chat:sendAttachment` 支持 `video|voice|file` 与 `durationMs`；`downloadAttachment` / `getAttachmentLocalPath` / `readAttachment` 支持 `variant`；新增 `platform:chat:getAttachmentUrl`；preload / shim / `platform-chat.ts` 同步。
@@ -1230,7 +1234,7 @@ type PresignOptions struct {
 - 语音：显示时长（`duration_ms` / `payloadJson.durationMs`）与播放控件；本地已有原文件时读成 `blob:` URL 播放（不使用 `data:`），否则经协议 URL 播放并经 `resolvePlaybackKind` 判定过期 / 不可用；停止 / 切换 / 销毁时 `revokeObjectURL`；有转写正文时展示转写文本。
 - 输入工具栏：新增表情面板（基础 emoji，按光标 / 选区插入，`insertTextAtCursor` 纯函数）、语音输入（`sensors` → `voice-recorder` 录音 → `core.call('media.transcribeSpeech')` → 插入输入框光标处）、发语音（录音 → `sendVoice` 上传 WAV 附件 + `durationMs`，60 秒自动停止、10MiB 上限、过短丢弃；取消录音释放麦克风）；超限 / 缺 ASR 配置 / 权限被拒均有中文 / 英文 toast。视频上限 100MiB 在发送前校验；文件类型与服务端默认白名单对齐（图片 `png/jpg/jpeg/webp/gif`、视频 `mp4/m4v/mov/webm` 及服务端允许的文件扩展名），不在范围提前提示「不支持的文件类型」。
 - **主进程媒体代理（`kepcup-chat:`）**：`registerAppsUiScheme` 注册特权协议 `kepcup-chat`（`standard + secure + stream + supportFetchAPI`，`corsEnabled: false`）；默认 session 的协议处理器（`apps/desktop/src/main/chat-media*.ts`）只接受 GET，解析 `kepcup-chat://attachment/<id>?variant=...`（附件 id 只接受 `[A-Za-z0-9_-]{1,128}`）后经 `ChatIpcHost.resolveAttachmentMedia` 做与其它入口一致的账号 / 库校验并换取预签名地址，再用 `net.fetch` 转发并原样回传 `200/206/416`、`content-range`、`content-length`、`content-type`、`accept-ranges`（416 无响应体：取消上游流并去掉 `content-length`）；上游 403（签名过期）重新换取一次并保留 `Range` 重试；响应体流式返回，不落盘、不写日志、不保存 URL；错误映射（404 文件不可用、403 账号不匹配、400 参数非法、502 上游失败）。渲染层 CSP 只在 `img-src` / `media-src` 增加 `kepcup-chat:`，不向 `media-src` 放开远程来源。
-- **30 天口径**：客户端只展示服务端返回的保留期 / 已清理状态与缩略图、预览图，不实现任何客户端定时清理。
+- **30 天口径**：客户端只展示服务端返回的保留期 / 已清理状态与缩略图、预览图，不实现任何客户端按时间的清理；本地缓存只受 2 GiB 容量 LRU（容量上限，非时间清理）与用户手动清除约束。
 
 **验证**
 

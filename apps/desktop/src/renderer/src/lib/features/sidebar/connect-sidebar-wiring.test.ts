@@ -23,6 +23,14 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
     expect(sidebar).toContain('layoutMixedSidebarSections');
     expect(sidebar).toContain('sidebarSections.syncConnect');
     expect(sidebar).toContain('shell.openConnectIm(conversationId)');
+    // Connect 右键菜单：Esc 层登记、首项聚焦与方向键、与本地行一致的 data-item-kind。
+    expect(sidebar).toContain('hasOpenSidebarMenu');
+    expect(sidebar).toContain('bind:this={connectMenuEl}');
+    expect(sidebar).toContain('onkeydown={onMenuKeydown}');
+    expect(sidebar).toContain('data-item-kind={localConversationItemKind(conversation)}');
+    // 同步上报走防抖调度（活跃会话频繁变化合并为最新一份载荷）。
+    expect(sidebar).toContain('createConnectSidebarSyncScheduler');
+    expect(sidebar).toContain('connectSyncScheduler.schedule');
     // 不再使用旧的本地会话分组函数（Connect 会话也走混排）
     expect(sidebar).not.toContain('conversationsInGroup');
   });
@@ -32,6 +40,8 @@ describe('左栏 Connect 混排与标记（静态守卫）', () => {
     expect(connectView).toContain('takeConnectImConversation');
     expect(accountPanel).toContain('connectIm.restart()');
     expect(connectState).toContain('async restart(): Promise<void>');
+    expect(connectState).toContain('#generation');
+    expect(connectState).not.toContain('dispose(): void');
   });
 
   it('类型标记文案中英文齐全', () => {
