@@ -1665,6 +1665,100 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/im/friend-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 待处理好友请求（收到 / 发出与待处理计数）
+         * @description 返回当前用户的好友请求待处理列表（仅 `status=pending`，按 `createdAt DESC, id DESC` 排序）：
+         *     - `received`：我收到的待处理请求（请求者资料 + 验证消息 + 时间），供「真人联系人」列表顶部展示；
+         *     - `sent`：我发出的待处理请求，供 UI 提示「已发送」；双方同时互发时会在发送动作内自动互相同意，不再留在列表中；
+         *     - `pendingCount`：我收到的待处理数量（= `received` 长度）；客户端可轮询该接口或 `GET /api/v1/im/contacts` 的 `pendingRequestCount` 刷新角标。
+         *     错误：401 `UNAUTHORIZED`、503 `IM_DISABLED`。
+         */
+        get: operations["listImFriendRequests"];
+        put?: never;
+        /**
+         * 发送好友请求
+         * @description 向目标用户发送好友请求（可带可选验证消息，服务端 trim 后最长 200 字符）。
+         *     - 201：新建待处理请求，写 `friend_request.created` 事件并发布 Centrifugo 同步提示（通知双方账号流）；
+         *     - 200（幂等）：同向待处理请求已存在时返回既有请求，不重复写事件；
+         *     - 200（自动互相同意）：对方已向当前用户发出待处理请求时自动互相同意，双方互为联系人并写 `friend_request.accepted` 事件，
+         *       返回对方那条已 `accepted` 的请求（body 的 `requester` 为对方、`addressee` 为当前用户）；
+         *     - 400 `INVALID_REQUEST`：`targetUserId` 缺失 / 非法、向自己发送（`details.field=targetUserId`）或 `message` 超长；
+         *     - 403 `CONTACT_BLOCKED`：双方任一方向存在生效拉黑（自己拉黑对方或被对方拉黑均拒绝）；
+         *     - 403 `IM_BANNED` / `IM_MUTED` / `TARGET_RESTRICTED`：发送者被封禁 / 禁言，或目标用户被封禁；
+         *     - 404 `USER_NOT_FOUND`：目标用户不存在 / 非 active / 已删除；
+         *     - 409 `ALREADY_CONTACTS`：请求发起方通讯录中已存在目标用户（`deleted_at IS NULL`）。
+         *     错误：400 `INVALID_REQUEST`、401 `UNAUTHORIZED`、403 `CONTACT_BLOCKED` / `IM_BANNED` / `IM_MUTED` / `TARGET_RESTRICTED`、
+         *     404 `USER_NOT_FOUND`、409 `ALREADY_CONTACTS`、503 `IM_DISABLED`。
+         */
+        post: operations["createImFriendRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/friend-requests/{requestId}/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 同意好友请求
+         * @description 仅请求接收方（`addressee`）可操作：同意后双方写入联系人关系（复用 `im_contact_meta`，保留既有 remark / tags / blocked 语义），
+         *     双方通讯录可见并可正常 1:1 聊天；写 `friend_request.accepted` 事件并发布 Centrifugo 同步提示。
+         *     - 200：已同意；幂等（已 accepted 再次同意返回当前请求，不重复写事件）；
+         *     - 403 `NOT_FRIEND_REQUEST_ADDRESSEE`：请求发起方自己调用；
+         *     - 403 `CONTACT_BLOCKED`：双方任一方向存在生效拉黑时不能同意（请求保持待处理）；
+         *     - 404 `FRIEND_REQUEST_NOT_FOUND`：请求不存在，或调用方与该请求无关（不泄露存在性）；
+         *     - 409 `FRIEND_REQUEST_ALREADY_HANDLED`：请求已被拒绝。
+         *     错误：401 `UNAUTHORIZED`、403 `NOT_FRIEND_REQUEST_ADDRESSEE` / `CONTACT_BLOCKED`、404 `FRIEND_REQUEST_NOT_FOUND`、
+         *     409 `FRIEND_REQUEST_ALREADY_HANDLED`、503 `IM_DISABLED`。
+         */
+        post: operations["acceptImFriendRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/im/friend-requests/{requestId}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 拒绝好友请求
+         * @description 仅请求接收方（`addressee`）可操作：拒绝后请求关闭（`status=rejected`），不建立联系人关系；请求发起方可重新发送新请求。
+         *     写 `friend_request.rejected` 事件并发布 Centrifugo 同步提示。
+         *     - 200：已拒绝；幂等（已 rejected 再次拒绝返回当前请求，不重复写事件）；
+         *     - 403 `NOT_FRIEND_REQUEST_ADDRESSEE`：请求发起方自己调用；
+         *     - 404 `FRIEND_REQUEST_NOT_FOUND`：请求不存在，或调用方与该请求无关（不泄露存在性）；
+         *     - 409 `FRIEND_REQUEST_ALREADY_HANDLED`：请求已被同意。
+         *     错误：401 `UNAUTHORIZED`、403 `NOT_FRIEND_REQUEST_ADDRESSEE`、404 `FRIEND_REQUEST_NOT_FOUND`、
+         *     409 `FRIEND_REQUEST_ALREADY_HANDLED`、503 `IM_DISABLED`。
+         */
+        post: operations["rejectImFriendRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me/devices/{deviceId}/push-token": {
         parameters: {
             query?: never;
@@ -2111,7 +2205,7 @@ export interface components {
         /** @enum {string} */
         ImSenderType: "user" | "official" | "system";
         /** @enum {string} */
-        ImEventType: "message.created" | "message.recalled" | "conversation.updated" | "conversation.member_changed" | "conversation.read";
+        ImEventType: "message.created" | "message.recalled" | "conversation.updated" | "conversation.member_changed" | "conversation.read" | "friend_request.created" | "friend_request.accepted" | "friend_request.rejected";
         /** @enum {string} */
         ImAttachmentMediaType: "image" | "video" | "audio" | "file";
         /** @enum {string} */
@@ -2323,6 +2417,54 @@ export interface components {
         };
         ImContactListResponse: {
             items: components["schemas"]["ImContact"][];
+            /** @description 当前用户收到的待处理好友请求数（供左栏头像按钮 / 通讯录条目角标轮询） */
+            pendingRequestCount: number;
+        };
+        /** @enum {string} */
+        ImFriendRequestStatus: "pending" | "accepted" | "rejected";
+        /** @description 好友请求携带的用户公开资料（不含手机号 / 邮箱等敏感字段） */
+        ImFriendRequestUser: {
+            /** Format: uuid */
+            userId: string;
+            displayName: string;
+            avatarUrl: string | null;
+        };
+        /** @description 好友请求（请求方 / 接收方公开资料 + 验证消息 + 状态与时间） */
+        ImFriendRequest: {
+            /** Format: uuid */
+            id: string;
+            requester: components["schemas"]["ImFriendRequestUser"];
+            addressee: components["schemas"]["ImFriendRequestUser"];
+            /** @description 验证消息（服务端 trim 后 ≤200 字符；未填写为空串） */
+            message: string;
+            status: components["schemas"]["ImFriendRequestStatus"];
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /**
+             * Format: date-time
+             * @description 处理时间（pending 时为 null）
+             */
+            respondedAt: string | null;
+        };
+        /** @description 当前用户待处理好友请求（received / sent 均按 createdAt DESC, id DESC 排序） */
+        ImFriendRequestListResponse: {
+            /** @description 我收到的待处理好友请求 */
+            received: components["schemas"]["ImFriendRequest"][];
+            /** @description 我发出的待处理好友请求 */
+            sent: components["schemas"]["ImFriendRequest"][];
+            /** @description 我收到的待处理好友请求数（等于 received 长度，供角标 / 轮询） */
+            pendingCount: number;
+        };
+        CreateImFriendRequestRequest: {
+            /**
+             * Format: uuid
+             * @description 好友请求目标用户
+             */
+            targetUserId: string;
+            /** @description 可选验证消息（服务端 trim；最长 200 字符） */
+            message?: string;
         };
         /** @description PUT 全量替换：remark 去首尾空白后不得超过 64 字符（空串 / 省略视为清除）；tags 去重后最多 20 个、单个 1–20 字符（省略视为清空）。 */
         UpdateImContactMetaRequest: {
@@ -2850,6 +2992,7 @@ export interface components {
         ReportId: string;
         AttachmentId: string;
         OfficialAccountId: string;
+        FriendRequestId: string;
     };
     requestBodies: never;
     headers: never;
@@ -5390,6 +5533,125 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    listImFriendRequests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 待处理好友请求 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImFriendRequestListResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    createImFriendRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateImFriendRequestRequest"];
+            };
+        };
+        responses: {
+            /** @description 既有待处理请求（幂等）或自动互相同意后的请求 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImFriendRequest"];
+                };
+            };
+            /** @description 已创建的好友请求 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImFriendRequest"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    acceptImFriendRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                requestId: components["parameters"]["FriendRequestId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已同意的好友请求 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImFriendRequest"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    rejectImFriendRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                requestId: components["parameters"]["FriendRequestId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已拒绝的好友请求 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImFriendRequest"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
         };
