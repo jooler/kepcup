@@ -939,3 +939,41 @@ cd infra/cloudflare/directory && npx wrangler deploy
   （dashscope / volcengine-ark / mcp-feishu / reference-media）未纳入。
 - 升级提示：已有账号要看新的「服务地址（可选）」字段说明，在「扩展中心 → 已安装 → 阿里云运维 →
   管理」重新打开编辑页即可；空 Core 报错翻译随 0.2.2 包在该账号下次启动 / 重建 MCP 服务时生效。
+
+### HappyWan 视频生成上架（1 个，2026-12-29 发布）
+
+- 新增 `dashscope-video`（**HappyWan 视频生成**）1.0.0、`io.kepcup` 命名空间、tier `verified`：
+  D125 执行型插件（`runtime` + `contributions.capabilityModels`，`instances: ['capability-model']`），
+  按同仓 `dashscope-t2i` 逻辑实现。通过宿主 `generate_video` 调用阿里云百炼 HappyWan 异步视频
+  生成（标准版 `happywan` + 优速版 Prime `happywan-prime` 两个模型条目）：提交任务后由插件轮询
+  状态、进度上报，完成后下载并保存到本机；支持文生视频 / 首帧 / 首尾帧 / 参考素材。实例字段
+  `apiKey`（`sensitive`，宿主密钥库注入，不进日志与上行帧）、`workspaceId`、`region`（默认
+  `cn-beijing`）；只能走业务空间专属域名，`network.allow` 仅 `*.maas.aliyuncs.com`，URL 由校验后
+  的 workspaceId（DNS 单标签）+ region（白名单）https 拼接；三协议超时 90s。
+- 独立审查 2 轮（审查专员）：首轮无阻断、重要 3 项均在提交前修复——① 错误归类过宽（`exceed`
+  把 400 `InvalidParameter` 误报为账户额度不足）→ 收窄词表并按状态码分派（401 鉴权、402/403/429
+  按词、其余 4xx 不可用）；② `videoStatus` / `cancelVideo` 不读 `ctx.signal`、取消不彻底 → 全链路
+  `raceAbort` 竞速、取消时尽力 cancel 上游任务；③ `test:plugins` 未纳入本插件测试 → 根
+  `package.json` 追加测试路径进 CI。同批修正 plugin.json / README 文案（去掉「按 instance 指定
+  条目」等与实际不符的说明）。第二轮复审无阻断、修复到位、按现状收口。测试 16 个全过，
+  `app-validator validate` 0 error / 0 warning，两次 `pack` sha256 一致
+  （`a6798c66…`，353,756 B），与 `dist/main.js` 既有构建 sha256 一致（`ff399e3d…`，1,660,717 B）。
+- 真机实测：用户授权账号后经宿主 `generate_video` 生成 5 秒视频，一次提交成功（提交 + 轮询 +
+  下载约 153 秒），产物 3.65 MB，H.264 1280×720 / 24fps + AAC，5.04 秒。
+- **engines**：`>=0.5.14`（`runtime` + `contributions.capabilityModels` 需 ≥0.5.14，与
+  `dashscope` / `dashscope-t2i` 一致；清单未用更新字段）。
+- 上架前对拍：线上 39 个既有包直接从线上 R2 按索引 sha256 拉回并逐字节校验通过
+  （sha256 / 大小 39/39 一致，R2 零重传），不重打包；发布集 = 线上 39 + 新包 1 = 40。新对象仅
+  `dashscope-video`（`a6798c663fda497b31acf3d4c025fc873aa21911dc7aba1e03158431fb472aec`，353,756 B）。
+  其余 39 条仅 `updatedAt` 随签名集合文件 mtime 变化（sha256 / size / version 均未变）。
+- 签名索引 `generatedAt=2026-12-29T14:41:01.715Z`（严格递增、40 条），生产密钥
+  `kepcup-plugins-2026-1`；`sign-plugin-index --verify` 本地通过。R2 上传 1 包后
+  `wrangler deploy`（`infra/cloudflare/directory`）上线：`Uploaded kepcup-directory`、
+  `dl.kepcup.com (custom domain)`、`Uploaded 2 of 2 assets`，Worker version
+  `da2a51ea-89e9-4c27-840d-925bfdcb27ad`。线上索引与 `.sig` 拉回与签名产物逐字节一致、
+  `--verify` 通过；**40 个包逐一 sha256 / 大小复核通过**（40 ok / 0 fail），线上
+  `io.kepcup/dashscope-video` 版本 1.0.0。
+- 可见性：`engines.kepcup >=0.5.14`，0.5.14 及以上客户端可在市场看到并安装 1.0.0；待发布批次
+  （dashscope / volcengine-ark / mcp-feishu / reference-media）未纳入。
+- 使用限制：`generate_video` 只传 `prompt`（+`model`），分辨率 / 画幅 / 时长 / 参考素材等参数在
+  清单 `params` 里配置；修改业务空间 / 地域需重启应用（或停用再启用插件）生效。
