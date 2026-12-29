@@ -717,7 +717,7 @@ export const zhCN = {
   'contacts.errUnauthorized': 'Connect 登录已失效，请重新登录',
   // 真人联系人好友请求（Connect 通讯录）。
   'contacts.friendSearchLabel': '搜索用户添加好友',
-  'contacts.friendSearchPlaceholder': '搜索昵称或手机号，添加好友',
+  'contacts.friendSearchPlaceholder': '输入用户名或手机号搜索注册用户',
   'contacts.friendSearchEmpty': '没有找到可添加的用户',
   'contacts.friendRequestOutgoing': '已向 {name} 发送好友请求',
   'contacts.friendRequestPending': '等待同意',

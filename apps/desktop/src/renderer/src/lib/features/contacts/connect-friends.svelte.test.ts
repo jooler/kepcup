@@ -205,6 +205,8 @@ describe('ConnectFriendsController（真人联系人搜索 / 添加好友 / 请�
     expect(controller.addTarget).toBeNull();
     expect(controller.addMessage).toBe('');
     expect(search.query).toBe('');
+    expect(controller.searchOpen).toBe(false);
+    expect(controller.searchDialogOpen).toBe(false);
     expect(contacts.load).not.toHaveBeenCalled();
 
     // 互发自动同意（服务端返回 accepted）：toast 已添加并静默刷新通讯录。
@@ -275,5 +277,39 @@ describe('ConnectFriendsController（真人联系人搜索 / 添加好友 / 请�
     const failing = await setup({ received: [incoming], api: failingApi });
     await failing.controller.rejectRequest(incoming);
     expect(failing.toast.error).toHaveBeenCalledWith('好友请求操作失败');
+  });
+
+  it('顶部「+」打开搜索对话框；搜索对话框与好友申请对话框互斥切换，取消回到结果', async () => {
+    const { controller, search } = await setup();
+    expect(controller.searchOpen).toBe(false);
+    expect(controller.searchDialogOpen).toBe(false);
+
+    controller.openSearch();
+    expect(controller.searchOpen).toBe(true);
+    expect(controller.searchDialogOpen).toBe(true);
+
+    // 搜索后点结果行「加好友」：申请对话框接管，搜索对话框让位（不嵌套两个 modal）。
+    search.setQuery('新');
+    search.items = [NEWBIE];
+    controller.openAddDialog(NEWBIE);
+    expect(controller.addTarget).toEqual(NEWBIE);
+    expect(controller.searchOpen).toBe(true);
+    expect(controller.searchDialogOpen).toBe(false);
+
+    // 取消申请（关闭弹框）：搜索对话框重新出现，原查询与结果保留。
+    controller.addTarget = null;
+    expect(controller.searchDialogOpen).toBe(true);
+    expect(search.query).toBe('新');
+    expect(controller.visibleUsers.map((item) => item.userId)).toEqual(['u-new']);
+
+    // 关闭搜索对话框：清空查询与待发送状态。
+    controller.openAddDialog(NEWBIE);
+    controller.addMessage = '你好';
+    controller.closeSearch();
+    expect(controller.searchOpen).toBe(false);
+    expect(controller.searchDialogOpen).toBe(false);
+    expect(controller.addTarget).toBeNull();
+    expect(controller.addMessage).toBe('');
+    expect(search.query).toBe('');
   });
 });

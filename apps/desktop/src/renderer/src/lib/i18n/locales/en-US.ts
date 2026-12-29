@@ -761,7 +761,8 @@ export const enUS = {
   'contacts.errUnauthorized': 'Your Connect session has expired. Please sign in again.',
   // Human contact friend requests (Connect contacts).
   'contacts.friendSearchLabel': 'Search users to add as friends',
-  'contacts.friendSearchPlaceholder': 'Search by nickname or phone to add a friend',
+  'contacts.friendSearchPlaceholder':
+    'Enter a username or phone number to search for registered users',
   'contacts.friendSearchEmpty': 'No users available to add',
   'contacts.friendRequestOutgoing': 'Friend request sent to {name}',
   'contacts.friendRequestPending': 'Waiting',

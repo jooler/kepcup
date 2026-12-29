@@ -195,8 +195,25 @@ describe('通讯录改造（静态守卫）', () => {
     expect(openStore).toContain('if (readOnly) return;');
   });
 
-  it('真人联系人 tab：顶部搜索添加好友、好友请求条目、连接事件刷新与角标', () => {
-    // 搜索 / 添加好友：复用 team-server 好友栏呈现结构，协议走 Connect 好友请求 + searchImUsers。
+  it('真人联系人 tab：顶部右侧圆形「+」打开搜索注册用户对话框、结果行加好友、好友请求条目、连接事件刷新与角标', () => {
+    // 列表顶部右侧圆形「+」按钮：打开搜索注册用户对话框（用户名 / 手机号）。
+    expect(friendsSection).toContain('connect-friends-toolbar');
+    expect(friendsSection).toContain('connect-friends-search-open');
+    expect(friendsSection).toContain('rounded-full');
+    expect(friendsSection).toContain('controller.openSearch()');
+    expect(friendsSection).toContain("t('friends.addFriend')");
+    // 搜索界面在对话框里（不再是常驻内联搜索框），打开状态由控制器管理。
+    expect(friendsController).toContain('searchOpen = $state(false)');
+    expect(friendsController).toContain('get searchDialogOpen()');
+    expect(friendsController).toContain('openSearch()');
+    expect(friendsController).toContain('closeSearch()');
+    expect(friendsSection).toContain('open={controller.searchDialogOpen}');
+    expect(friendsSection).toContain('connect-friends-search-dialog');
+    expect(friendsSection).toContain('controller.closeSearch()');
+    // 搜索输入 / 结果都在搜索对话框之后。
+    const searchDialogAt = friendsSection.indexOf('connect-friends-search-dialog');
+    expect(searchDialogAt).toBeGreaterThan(-1);
+    expect(searchDialogAt).toBeLessThan(friendsSection.indexOf('connect-friends-search-input'));
     expect(friendsSection).toContain('connect-friends-search');
     expect(friendsSection).toContain('ConnectFriendsController');
     expect(friendsController).toContain('UserSearchController');
@@ -208,6 +225,9 @@ describe('通讯录改造（静态守卫）', () => {
     expect(friendsSection).toContain('connect-friend-request-dialog');
     expect(friendsSection).toContain('connect-friend-request-message');
     expect(friendsSection).toContain('connect-friend-request-send');
+    // 搜索框提示按用户要求为「输入用户名或手机号搜索注册用户」（中英同步）。
+    expect(zhCN['contacts.friendSearchPlaceholder']).toContain('用户名或手机号');
+    expect(enUS['contacts.friendSearchPlaceholder']).toContain('username or phone number');
     // 好友请求条目放在列表顶部：收到的（同意 / 拒绝）与已发出的（无取消端点，只展示）。
     expect(friendsSection).toContain('connect-friend-requests');
     expect(friendsSection).toContain('connect-friend-request-accept-');

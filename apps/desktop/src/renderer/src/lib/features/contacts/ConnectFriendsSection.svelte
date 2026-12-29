@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { Check, Loader2, Search, UserPlus, X } from '@lucide/svelte';
+  import { Check, Loader2, Plus, Search, UserPlus, X } from '@lucide/svelte';
   import { t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import { Button } from '$lib/components/ui/button';
@@ -20,14 +20,16 @@
   import { ConnectFriendsController, defaultConnectFriendsDeps } from './connect-friends.svelte';
 
   /**
-   * 通讯录「真人联系人」tab 顶部的搜索 / 添加好友与好友请求条目：
-   * - 呈现结构复用 team-server 好友栏（搜索框 + 结果行「加好友」+ 待处理请求行
-   *   同意 / 拒绝），协议换成 Connect `/api/v1/im/friend-requests` + `searchImUsers`；
+   * 通讯录「真人联系人」tab 的添加好友入口与好友请求条目：
+   * - 列表顶部右侧圆形「+」按钮打开搜索注册用户对话框（输入用户名或手机号 →
+   *   `searchImUsers`）；结果行右侧「加好友」按钮弹出好友申请对话框（可选验证消息
+   *   ≤200 字）→ `createImFriendRequest`；
+   * - 搜索对话框与好友申请对话框同一时刻只开一个（申请对话框打开时搜索让位，取消 /
+   *   Esc 后回到搜索结果），避免嵌套 modal 的焦点 / Esc 冲突；
    * - 交互逻辑（排除自己 / 已有联系人、发送 / 同意 / 拒绝流程与 toast）在
    *   `ConnectFriendsController`（connect-friends.svelte.ts）里，方便行为单测；
    * - 好友请求条目（收到的待处理 + 已发出的等待同意）放在真人联系人列表顶部；
-   * - 发送时可附一句验证消息（≤200 字）；`createImFriendRequest` 返回 accepted
-   *   表示双方互发自动同意，按已同意刷新联系人列表。
+   * - 发送返回 accepted 表示双方互发自动同意，按已同意刷新联系人列表。
    */
 
   const controller = new ConnectFriendsController(
@@ -75,97 +77,19 @@
       {t('contacts.peopleUnavailable')}
     </p>
   {:else}
-    <!-- 搜索 / 添加好友（复用 team-server 好友栏呈现结构：搜索框 + 结果行 + 加好友按钮）。 -->
-    <div class="space-y-1.5" data-testid="connect-friends-search">
-      <div class="relative">
-        <Search
-          class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
-          aria-hidden="true"
-        />
-        <input
-          class="h-8 w-full rounded-md border border-input bg-background pr-2 pl-7 text-xs outline-none focus-visible:border-ring"
-          type="search"
-          autocomplete="off"
-          spellcheck="false"
-          value={search.query}
-          oninput={handleInput}
-          onkeydown={handleKeydown}
-          placeholder={t('contacts.friendSearchPlaceholder')}
-          aria-label={t('contacts.friendSearchLabel')}
-          data-testid="connect-friends-search-input"
-          data-status={searchStatus}
-        />
-      </div>
-
-      {#if searchStatus === 'too-short'}
-        <p class="px-1 text-[11px] text-muted-foreground" data-testid="connect-friends-search-hint">
-          {t('connectIm.userSearchTooShort', { min: MIN_USER_SEARCH_LENGTH })}
-        </p>
-      {:else if searchStatus === 'too-long'}
-        <p class="px-1 text-[11px] text-destructive" data-testid="connect-friends-search-hint">
-          {t('connectIm.userSearchTooLong', { max: MAX_USER_SEARCH_LENGTH })}
-        </p>
-      {:else if searchStatus === 'searching'}
-        <div
-          class="flex items-center gap-1.5 px-1 text-[11px] text-muted-foreground"
-          data-testid="connect-friends-search-searching"
-        >
-          <Loader2 class="size-3 animate-spin" aria-hidden="true" />
-          {t('connectIm.userSearching')}
-        </div>
-      {:else if searchStatus === 'error'}
-        <div
-          class="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-2 py-1.5 text-[11px] text-destructive"
-          data-testid="connect-friends-search-error"
-        >
-          <span class="min-w-0 truncate">{search.error ?? t('connectIm.userSearchFailed')}</span>
-          <Button
-            size="xs"
-            variant="outline"
-            onclick={() => search.retry()}
-            data-testid="connect-friends-search-retry"
-          >
-            {t('connectIm.retry')}
-          </Button>
-        </div>
-      {/if}
-
-      {#if visibleUsers.length > 0}
-        <ul class="space-y-1" data-testid="connect-friends-search-results">
-          {#each visibleUsers as user (user.userId)}
-            {@const alreadySent = sentTargetIds.has(user.userId)}
-            <li class="flex items-center gap-3 rounded-lg border p-2">
-              <span
-                class="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground"
-                aria-hidden="true">{initialOf(user.displayName)}</span
-              >
-              <div class="min-w-0 flex-1">
-                <p class="truncate text-sm">{user.displayName}</p>
-                {#if user.phoneMasked}
-                  <p class="truncate text-xs text-muted-foreground">{user.phoneMasked}</p>
-                {/if}
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={alreadySent || connectFriendRequests.isPending(user.userId)}
-                onclick={() => controller.openAddDialog(user)}
-                data-testid={`connect-friend-add-${user.userId}`}
-              >
-                <UserPlus class="size-4" aria-hidden="true" />
-                {alreadySent ? t('contacts.friendRequestAlreadySent') : t('friends.requestAction')}
-              </Button>
-            </li>
-          {/each}
-        </ul>
-      {:else if (searchStatus === 'empty' || (searchStatus === 'results' && visibleUsers.length === 0)) && search.query.trim().length > 0}
-        <p
-          class="px-1 text-[11px] text-muted-foreground"
-          data-testid="connect-friends-search-empty"
-        >
-          {t('contacts.friendSearchEmpty')}
-        </p>
-      {/if}
+    <!-- 列表顶部右侧圆形「+」：打开搜索注册用户对话框（用户名 / 手机号）。 -->
+    <div class="flex items-center justify-end" data-testid="connect-friends-toolbar">
+      <Button
+        variant="outline"
+        size="icon-sm"
+        class="rounded-full"
+        aria-label={t('friends.addFriend')}
+        title={t('friends.addFriend')}
+        onclick={() => controller.openSearch()}
+        data-testid="connect-friends-search-open"
+      >
+        <Plus class="size-4" aria-hidden="true" />
+      </Button>
     </div>
 
     {#if connectFriendRequests.status === 'loading'}
@@ -275,6 +199,119 @@
       </div>
     {/if}
   {/if}
+
+  <!-- 搜索注册用户（点击「+」打开）：输入用户名或手机号，结果行右侧「加好友」。 -->
+  <Dialog
+    open={controller.searchDialogOpen}
+    onOpenChange={(open) => {
+      if (!open) controller.closeSearch();
+    }}
+  >
+    <DialogContent class="max-w-sm" data-testid="connect-friends-search-dialog">
+      <DialogHeader>
+        <DialogTitle>{t('friends.addFriend')}</DialogTitle>
+      </DialogHeader>
+      <div class="space-y-1.5" data-testid="connect-friends-search">
+        <div class="relative">
+          <Search
+            class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <input
+            class="h-8 w-full rounded-md border border-input bg-background pr-2 pl-7 text-xs outline-none focus-visible:border-ring"
+            type="search"
+            autocomplete="off"
+            spellcheck="false"
+            value={search.query}
+            oninput={handleInput}
+            onkeydown={handleKeydown}
+            placeholder={t('contacts.friendSearchPlaceholder')}
+            aria-label={t('contacts.friendSearchLabel')}
+            data-testid="connect-friends-search-input"
+            data-status={searchStatus}
+          />
+        </div>
+
+        {#if searchStatus === 'too-short'}
+          <p
+            class="px-1 text-[11px] text-muted-foreground"
+            data-testid="connect-friends-search-hint"
+          >
+            {t('connectIm.userSearchTooShort', { min: MIN_USER_SEARCH_LENGTH })}
+          </p>
+        {:else if searchStatus === 'too-long'}
+          <p class="px-1 text-[11px] text-destructive" data-testid="connect-friends-search-hint">
+            {t('connectIm.userSearchTooLong', { max: MAX_USER_SEARCH_LENGTH })}
+          </p>
+        {:else if searchStatus === 'searching'}
+          <div
+            class="flex items-center gap-1.5 px-1 text-[11px] text-muted-foreground"
+            data-testid="connect-friends-search-searching"
+          >
+            <Loader2 class="size-3 animate-spin" aria-hidden="true" />
+            {t('connectIm.userSearching')}
+          </div>
+        {:else if searchStatus === 'error'}
+          <div
+            class="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-2 py-1.5 text-[11px] text-destructive"
+            data-testid="connect-friends-search-error"
+          >
+            <span class="min-w-0 truncate">{search.error ?? t('connectIm.userSearchFailed')}</span>
+            <Button
+              size="xs"
+              variant="outline"
+              onclick={() => search.retry()}
+              data-testid="connect-friends-search-retry"
+            >
+              {t('connectIm.retry')}
+            </Button>
+          </div>
+        {/if}
+
+        {#if visibleUsers.length > 0}
+          <ul
+            class="max-h-64 space-y-1 overflow-y-auto"
+            data-testid="connect-friends-search-results"
+          >
+            {#each visibleUsers as user (user.userId)}
+              {@const alreadySent = sentTargetIds.has(user.userId)}
+              <li class="flex items-center gap-3 rounded-lg border p-2">
+                <span
+                  class="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground"
+                  aria-hidden="true">{initialOf(user.displayName)}</span
+                >
+                <div class="min-w-0 flex-1">
+                  <p class="truncate text-sm">{user.displayName}</p>
+                  {#if user.phoneMasked}
+                    <p class="truncate text-xs text-muted-foreground">{user.phoneMasked}</p>
+                  {/if}
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={alreadySent || connectFriendRequests.isPending(user.userId)}
+                  onclick={() => controller.openAddDialog(user)}
+                  data-testid={`connect-friend-add-${user.userId}`}
+                >
+                  <UserPlus class="size-4" aria-hidden="true" />
+                  {alreadySent
+                    ? t('contacts.friendRequestAlreadySent')
+                    : t('friends.requestAction')}
+                </Button>
+              </li>
+            {/each}
+          </ul>
+        {:else if (searchStatus === 'empty' || (searchStatus === 'results' && visibleUsers.length === 0)) && search.query.trim().length > 0}
+          <p
+            class="px-1 text-[11px] text-muted-foreground"
+            data-testid="connect-friends-search-empty"
+          >
+            {t('contacts.friendSearchEmpty')}
+          </p>
+        {/if}
+      </div>
+    </DialogContent>
+  </Dialog>
 
   <!-- 添加好友确认：可选验证消息（≤200 字）。 -->
   <Dialog
