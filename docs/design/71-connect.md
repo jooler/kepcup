@@ -1486,7 +1486,7 @@ type PresignOptions struct {
 
 **未做 / 待后续**
 
-- 宿主 `packages/shared/src/connect/client.ts`、chat-store 与桌面端 UI（搜索 / 添加好友、请求列表、角标与实时刷新）接入不在本轮。
+- 宿主 `packages/shared/src/connect/client.ts`、chat-store 与桌面端 UI（搜索 / 添加好友、请求列表、角标与实时刷新）接入已由 §11.25 完成。
 - 好友请求列表仅返回 pending；历史 accepted / rejected 记录保留在表内供审计 / 后续扩展，暂无查询端点。
 
 
@@ -1535,5 +1535,29 @@ type PresignOptions struct {
 
 **测试**：connect-im-ui.test.ts（列表栏已移除的静态守卫；Composer connect 模式接线 / 默认两行 / 右侧语音输入 + 发送 / 左侧附件 + leadingTools；新 testid 清单）、connect-im-format.svelte.test.ts（自我会话标题 = 自己用户名 / 账号名回落 / 无名字才回落「我自己」）、sidebar-connect.svelte.test.ts（自我会话标题；成员表缺名回落账号名；对端 / 群头像回填）、connect-sidebar-wiring.test.ts（桌面端始终显示、无 connectEntryVisible、自我会话不渲染占位头像 / 类型图标）、connect-search.svelte.test.ts（成员 / 群聊本地匹配、自己命中、合并去重封顶、远程搜索防抖 / 短查询清空 / 乱序丢弃 / 失败空结果）、global-search-connect-wiring.test.ts（全局搜索真人检索接线）、composer-inject.test.ts（sharedDraft 隔离断言同步 `injectMode || connectMode`）；`connect-account/feature-flag.test.ts` 随 feature-flag 删除。
 
-**未做 / 待后续**：真人消息内容搜索桌面端接入（服务端 `searchImMessages` 已就绪，见上）；通讯录真人联系人 tab 的「搜索 / 添加好友」、好友请求列表与角标（服务端 §11.23 已就绪，客户端 IPC 待接；可参考 team 端 friendsLane 结构）；e2e / 真机视觉未在本轮运行。
+**未做 / 待后续**：真人消息内容搜索桌面端接入（服务端 `searchImMessages` 已就绪，见上）；通讯录真人联系人 tab 的「搜索 / 添加好友」、好友请求列表与角标已由 §11.25 接入；e2e / 真机视觉未在本轮运行。
+
+### 11.25 桌面端好友请求接入与未看角标（2026-12-30，宿主仓）
+
+**范围**：桌面端接入 §11.23 好友请求能力——通讯录「真人联系人」tab 顶部搜索 / 添加好友与好友请求条目（收到的同意 / 拒绝、已发出的等待同意），左栏左下角头像按钮与「通讯录」条目的未看数量角标；不改 Connect 服务端。
+
+**客户端链路**
+
+- packages/shared/src/connect/client.ts：新增 `listImFriendRequests` / `createImFriendRequest` / `acceptImFriendRequest` / `rejectImFriendRequest`（Bearer；create 同时覆盖 201 新建 / 200 幂等 / 200 互发自动同意，调用方以返回 `request.status === 'accepted'` 判定自动同意）。
+- packages/chat-store：types.ts 新增 `ImFriendRequestUser` / `ImFriendRequest` / `ImFriendRequestListResult` / `CreateImFriendRequestInput`，`ImContactListResult` 同步必填 `pendingRequestCount`，ChatApi 增可选四个好友请求方法；connect-api.ts（ConnectImClientLike / createChatApiFromConnectClient / withRetryOnUnauthorized）与 ipc.ts 新增 `platform:chat:listImFriendRequests` / `createImFriendRequest`（message 按码点校验 ≤200）/ `acceptImFriendRequest` / `rejectImFriendRequest`，`listImContacts` 透传 `pendingRequestCount`；preload / shim.d.ts / platform-chat.ts 同步（可选能力探测，旧 preload 不影响既有链路）。
+- connect-im.svelte.ts：同步成功后自增 `syncRevision`（供好友请求状态在 Centrifugo 同步提示 → `triggerSync` 后刷新）。
+
+**状态与 UI**
+
+- connect-friend-requests.svelte.ts（ConnectFriendRequestsState）：拉取 / 静默刷新（请求序号丢弃过期响应）、`sendRequest` / `acceptRequest` / `rejectRequest`（按请求 id / 目标 userId 防重复在途）、错误码中文映射（ALREADY_CONTACTS / CONTACT_BLOCKED / TARGET_RESTRICTED / IM_BANNED / IM_MUTED / NOT_FRIEND_REQUEST_ADDRESSEE / FRIEND_REQUEST_NOT_FOUND / FRIEND_REQUEST_ALREADY_HANDLED 等）；未看角标 = `received` 中 id 不在本地已看集合（localStorage `kepcup.connect.friendRequests.seen.v1`；服务端暂无已读端点）；`markSeen()` 记录当前收到请求并隐藏角标，列表未加载时挂起、加载后补记；重启后已看过的不再亮起，新请求 id 重新亮起并只计未看数量。
+- ConnectFriendsSection.svelte（真人联系人 tab 顶部，复用 team-server 好友栏呈现结构）：搜索框防抖（UserSearchController，≥2 字符）并排除自己与已是联系人者，结果行「加好友」按钮（已发送置灰）；点击打开添加好友对话框，可选验证消息（≤200 字按码点校验）；发送返回 accepted 时按互发自动同意处理并刷新通讯录；好友请求条目位于真人联系人列表顶部——收到的显示昵称 / 验证消息 / 时间 + 同意 / 拒绝（在途禁用），已发出的显示「已向 {name} 发送好友请求」+ 等待同意（服务端无取消端点，不提供撤回）；同意 / 拒绝成功后原地移除并静默重拉，同意后刷新通讯录。
+- 角标：左栏左下角头像按钮右上角（`user-menu-friend-request-badge`）、设置页左栏「通讯录」导航条目（`settings-nav-contacts-friend-badge`，展开 / 图标模式）、用户菜单「通讯录」项（`menu-contacts-friend-badge`）与窄屏底部「通讯录」tab（`narrow-tab-friend-request-badge`）显示同一份未看数量（>99 收敛为 `99+`）；点击头像按钮或进入通讯录 / 点击通讯录 tab 时 `markSeen()` 隐藏；AppSidebar / NarrowTabBar / ContactsSection 在 Connect 就绪与每次 `syncRevision` 变化后刷新。
+
+**顺带清理（0ef02c0e 复审 5 条建议）**
+
+- e2e narrow-layout 注释改为「顶部卡片发送消息图标」；ProjectSettingsPlugins `openStore()` 加 `if (readOnly) return;` 防御，注释改为只读提示与读取错误并存显示；contacts-ui 断言 `{#if !readOnly}` 出现 2 处；bot-group-leader 运行时用例补 `botId: null` 分支。
+
+**测试**：packages/shared/test/unit/connect-contract.test.ts（4 个好友请求端点路径 / 编码 / Bearer / body）；packages/chat-store/test/ipc.test.ts（4 个 IPC 通道、超长 message 校验、`listImContacts` 的 `pendingRequestCount`）；apps/desktop connect-friend-requests.svelte.test.ts（加载规范化 / 状态机 / 乱序丢弃 / 发送 trim 与自动同意 / 错误映射 / 同意拒绝在途防重 / 角标持久化与 `markSeen` 挂起 / 发送防重）；contacts-ui.test.ts（搜索 / 请求条目 / 角标 / 双语文案静态守卫）；bot-group-leader.svelte.test.ts（`botId: null` 用例）。
+
+**未做 / 说明**：好友请求的「已发出」条目仅展示（服务端无取消端点）；未看角标为本机本地状态（服务端无已读端点，不跨终端同步已读）；e2e / 真机视觉未运行。
 

@@ -177,6 +177,42 @@ export interface ImContact {
 
 export interface ImContactListResult {
   items: ImContact[];
+  /** 我收到的待处理好友请求数（服务端 `GET /api/v1/im/contacts` 必返回，用于角标）。 */
+  pendingRequestCount: number;
+}
+
+export type ImFriendRequestStatus = 'pending' | 'accepted' | 'rejected';
+
+/** 好友请求里携带的用户公开资料（OpenAPI `ImFriendRequestUser`）。 */
+export interface ImFriendRequestUser {
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+}
+
+/** 好友请求（OpenAPI `ImFriendRequest`）：请求方 / 接收方 + 验证消息 + 状态与时间。 */
+export interface ImFriendRequest {
+  id: string;
+  requester: ImFriendRequestUser;
+  addressee: ImFriendRequestUser;
+  message: string;
+  status: ImFriendRequestStatus;
+  createdAt: string;
+  updatedAt: string;
+  respondedAt: string | null;
+}
+
+/** 待处理好友请求列表（OpenAPI `ImFriendRequestListResponse`，仅 pending）。 */
+export interface ImFriendRequestListResult {
+  received: ImFriendRequest[];
+  sent: ImFriendRequest[];
+  pendingCount: number;
+}
+
+export interface CreateImFriendRequestInput {
+  targetUserId: string;
+  /** 可选验证消息（服务端 trim 后 ≤200 字符）。 */
+  message?: string;
 }
 
 /** PUT 全量替换：省略的字段视为清空（不清空时显式传原值）。 */
@@ -276,6 +312,13 @@ export interface ChatApi {
   deleteImContact?(userId: string, signal?: AbortSignal): Promise<void>;
   blockImContact?(userId: string, signal?: AbortSignal): Promise<ImContact>;
   unblockImContact?(userId: string, signal?: AbortSignal): Promise<ImContact>;
+  listImFriendRequests?(signal?: AbortSignal): Promise<ImFriendRequestListResult>;
+  createImFriendRequest?(
+    body: CreateImFriendRequestInput,
+    signal?: AbortSignal,
+  ): Promise<ImFriendRequest>;
+  acceptImFriendRequest?(requestId: string, signal?: AbortSignal): Promise<ImFriendRequest>;
+  rejectImFriendRequest?(requestId: string, signal?: AbortSignal): Promise<ImFriendRequest>;
   updateConversation?(
     conversationId: string,
     body: UpdateConversationInput,

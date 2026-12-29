@@ -75,11 +75,17 @@ describe('platform.chat 访问口', () => {
         'removeConversationMember',
         'updateConversationMemberRole',
         'leaveConversation',
+        'listImFriendRequests',
+        'createImFriendRequest',
+        'acceptImFriendRequest',
+        'rejectImFriendRequest',
       ];
       for (const name of optional) chat[name] = () => undefined;
       const full = getPlatformChatApi();
       expect(full?.searchImUsers).toBeTypeOf('function');
       expect(full?.leaveConversation).toBeTypeOf('function');
+      expect(full?.listImFriendRequests).toBeTypeOf('function');
+      expect(full?.acceptImFriendRequest).toBeTypeOf('function');
 
       delete chat.readAttachment;
       expect(getPlatformChatApi()).toBeNull();

@@ -7,6 +7,8 @@ import type {
   DownloadAttachmentResult,
   ImContact,
   ImContactListResult,
+  ImFriendRequest,
+  ImFriendRequestListResult,
   ImUserSearchResult,
   ImUserSummary,
   MessageRecord,
@@ -66,6 +68,14 @@ export interface PlatformChatApi {
   deleteImContact?(input: { userId: string }): Promise<{ ok: true }>;
   blockImContact?(input: { userId: string }): Promise<ImContact>;
   unblockImContact?(input: { userId: string }): Promise<ImContact>;
+  // 好友请求（添加好友）：旧 preload / 主进程未重启时缺这些方法，按可选能力探测。
+  listImFriendRequests?(): Promise<ImFriendRequestListResult>;
+  createImFriendRequest?(input: {
+    targetUserId: string;
+    message?: string;
+  }): Promise<ImFriendRequest>;
+  acceptImFriendRequest?(input: { requestId: string }): Promise<ImFriendRequest>;
+  rejectImFriendRequest?(input: { requestId: string }): Promise<ImFriendRequest>;
   updateConversation?(input: {
     conversationId: string;
     title?: string;

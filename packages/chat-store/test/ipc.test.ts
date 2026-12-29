@@ -790,8 +790,14 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
         isSelf: false,
         updatedAt: '2026-12-29T00:00:00Z',
       };
-      api.listImContactsImpl = async () => ({ items: [self, peer] });
-      expect(await invoke('platform:chat:listImContacts')).toEqual({ items: [self, peer] });
+      api.listImContactsImpl = async () => ({
+        items: [self, peer],
+        pendingRequestCount: 2,
+      });
+      expect(await invoke('platform:chat:listImContacts')).toEqual({
+        items: [self, peer],
+        pendingRequestCount: 2,
+      });
 
       api.updateImContactMetaImpl = async (userId, body) => ({ ...peer, userId, ...body });
       expect(
@@ -839,6 +845,108 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
       });
       expect(api.calls.blockImContact).toEqual(['u-peer']);
       expect(api.calls.unblockImContact).toEqual(['u-peer']);
+    } finally {
+      await host.close();
+      cleanup();
+    }
+  });
+
+  it('lists / creates / accepts / rejects friend requests via IPC', async () => {
+    const { host, api, invoke, setCurrentAccount, cleanup } = setupHost();
+    try {
+      setCurrentAccount('u-self');
+      await invoke('platform:chat:open', { accountId: 'u-self' });
+
+      const request = {
+        id: 'fr-1',
+        requester: {
+          userId: 'u-peer',
+          displayName: '张三',
+          avatarUrl: null,
+        },
+        addressee: {
+          userId: 'u-self',
+          displayName: '我自己',
+          avatarUrl: null,
+        },
+        message: '你好',
+        status: 'pending' as const,
+        createdAt: '2026-12-29T00:00:00Z',
+        updatedAt: '2026-12-29T00:00:00Z',
+        respondedAt: null,
+      };
+
+      api.listImFriendRequestsImpl = async () => ({
+        received: [request],
+        sent: [],
+        pendingCount: 1,
+      });
+      expect(await invoke('platform:chat:listImFriendRequests')).toEqual({
+        received: [request],
+        sent: [],
+        pendingCount: 1,
+      });
+
+      api.createImFriendRequestImpl = async (body) => ({
+        ...request,
+        id: 'fr-sent',
+        requester: request.addressee,
+        addressee: request.requester,
+        message: body.message ?? '',
+      });
+      expect(
+        await invoke('platform:chat:createImFriendRequest', {
+          targetUserId: 'u-peer',
+          message: ' 你好 ',
+        }),
+      ).toMatchObject({ id: 'fr-sent' });
+      expect(api.calls.createImFriendRequest).toEqual([
+        { targetUserId: 'u-peer', message: ' 你好 ' },
+      ]);
+      await invoke('platform:chat:createImFriendRequest', { targetUserId: 'u-peer' });
+      expect(api.calls.createImFriendRequest.at(-1)).toEqual({ targetUserId: 'u-peer' });
+      await expectIpcCode(
+        () => invoke('platform:chat:createImFriendRequest', {}),
+        'CHAT_INVALID_INPUT',
+      );
+      await expectIpcCode(
+        () =>
+          invoke('platform:chat:createImFriendRequest', {
+            targetUserId: 'u-peer',
+            message: 'a'.repeat(201),
+          }),
+        'CHAT_INVALID_INPUT',
+      );
+
+      api.acceptImFriendRequestImpl = async (requestId) => ({
+        ...request,
+        id: requestId,
+        status: 'accepted',
+        respondedAt: '2026-12-29T00:01:00Z',
+      });
+      expect(
+        await invoke('platform:chat:acceptImFriendRequest', { requestId: 'fr-1' }),
+      ).toMatchObject({ id: 'fr-1', status: 'accepted' });
+      expect(api.calls.acceptImFriendRequest).toEqual(['fr-1']);
+      await expectIpcCode(
+        () => invoke('platform:chat:acceptImFriendRequest', {}),
+        'CHAT_INVALID_INPUT',
+      );
+
+      api.rejectImFriendRequestImpl = async (requestId) => ({
+        ...request,
+        id: requestId,
+        status: 'rejected',
+        respondedAt: '2026-12-29T00:02:00Z',
+      });
+      expect(
+        await invoke('platform:chat:rejectImFriendRequest', { requestId: 'fr-1' }),
+      ).toMatchObject({ id: 'fr-1', status: 'rejected' });
+      expect(api.calls.rejectImFriendRequest).toEqual(['fr-1']);
+      await expectIpcCode(
+        () => invoke('platform:chat:rejectImFriendRequest', {}),
+        'CHAT_INVALID_INPUT',
+      );
     } finally {
       await host.close();
       cleanup();

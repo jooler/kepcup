@@ -477,6 +477,7 @@ describe('ConnectClient', () => {
           updatedAt: null,
         },
       ],
+      pendingRequestCount: 0,
     };
     const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(payload));
     const client = createConnectClient({
@@ -564,6 +565,72 @@ describe('ConnectClient', () => {
     expect(url).toBe('https://api.example.test/api/v1/im/conversations/self');
     expect(init?.method).toBe('POST');
     expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer user-token');
+  });
+
+  it('lists / creates / accepts / rejects IM friend requests with bearer auth and encoded requestId', async () => {
+    const request = {
+      id: 'fr/1',
+      requester: {
+        userId: '00000000-0000-0000-0000-000000000002',
+        displayName: '张三',
+        avatarUrl: null,
+      },
+      addressee: {
+        userId: '00000000-0000-0000-0000-000000000001',
+        displayName: '我自己',
+        avatarUrl: null,
+      },
+      message: '你好',
+      status: 'pending' as const,
+      createdAt: '2026-12-29T00:00:00Z',
+      updatedAt: '2026-12-29T00:00:00Z',
+      respondedAt: null,
+    };
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/friend-requests') && init?.method === 'GET') {
+        return jsonResponse({ received: [request], sent: [], pendingCount: 1 });
+      }
+      if (url.endsWith('/accept')) return jsonResponse({ ...request, status: 'accepted' });
+      if (url.endsWith('/reject')) return jsonResponse({ ...request, status: 'rejected' });
+      return jsonResponse(request, 201);
+    });
+    const client = createConnectClient({
+      baseUrl: 'https://api.example.test',
+      fetch: fetchMock,
+      getAccessToken: () => 'user-token',
+    });
+
+    const list = await client.listImFriendRequests();
+    expect(list.pendingCount).toBe(1);
+    expect(fetchMock.mock.calls[0]![0]).toBe('https://api.example.test/api/v1/im/friend-requests');
+    expect(fetchMock.mock.calls[0]![1]?.method).toBe('GET');
+    expect((fetchMock.mock.calls[0]![1]?.headers as Record<string, string>).Authorization).toBe(
+      'Bearer user-token',
+    );
+
+    const created = await client.createImFriendRequest({ targetUserId: 'u-peer', message: '你好' });
+    expect(created).toEqual(request);
+    expect(fetchMock.mock.calls[1]![0]).toBe('https://api.example.test/api/v1/im/friend-requests');
+    expect(fetchMock.mock.calls[1]![1]?.method).toBe('POST');
+    expect(JSON.parse(fetchMock.mock.calls[1]![1]?.body as string)).toEqual({
+      targetUserId: 'u-peer',
+      message: '你好',
+    });
+
+    const accepted = await client.acceptImFriendRequest('fr/1');
+    expect(accepted.status).toBe('accepted');
+    expect(fetchMock.mock.calls[2]![0]).toBe(
+      'https://api.example.test/api/v1/im/friend-requests/fr%2F1/accept',
+    );
+    expect(fetchMock.mock.calls[2]![1]?.method).toBe('POST');
+
+    const rejected = await client.rejectImFriendRequest('fr/1');
+    expect(rejected.status).toBe('rejected');
+    expect(fetchMock.mock.calls[3]![0]).toBe(
+      'https://api.example.test/api/v1/im/friend-requests/fr%2F1/reject',
+    );
+    expect(fetchMock.mock.calls[3]![1]?.method).toBe('POST');
   });
 
   it('logs in via /admin/session without auth', async () => {

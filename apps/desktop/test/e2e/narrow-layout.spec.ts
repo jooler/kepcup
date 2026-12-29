@@ -316,7 +316,7 @@ test('narrow layout: single column, bottom tabs, detail layers, fullscreen overl
     await expect(botDetail).toBeVisible();
     await expect(botDetail.locator('[data-testid="bot-menu-details"]')).toBeVisible();
     await expect(page.locator('[data-testid="chat-view"]')).toHaveCount(0);
-    // 详情页底部「发送消息」= 原点击条目的行为：进入与该 Bot 的会话。
+    // 详情页顶部卡片「发送消息」图标 = 原点击条目的行为：进入与该 Bot 的会话。
     await botDetail.locator('[data-testid="bot-detail-send-message"]').click();
     await expect(page.locator('[data-testid="chat-view"]')).toBeVisible();
     await expect(page.locator('[data-testid="narrow-list-layer"]')).toHaveJSProperty('inert', true);

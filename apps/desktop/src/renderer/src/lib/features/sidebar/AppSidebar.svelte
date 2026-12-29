@@ -79,6 +79,7 @@
   import { detachedBotWindowRequest } from '$lib/features/chats/detached-bot-window';
   import { messageVisibility } from '$lib/stores/message-visibility.svelte';
   import { contacts } from '$lib/stores/contacts.svelte';
+  import { connectFriendRequests } from '$lib/features/contacts/connect-friend-requests.svelte';
   import { permissions } from '$lib/stores/permissions.svelte';
   import { onboarding } from '$lib/stores/onboarding.svelte';
   import { createBotConversational, createTeamBotConversational } from '$lib/features/bot-setup';
@@ -200,6 +201,18 @@
   const workbenchActive = $derived(shell.workbenchShown);
   /** 左栏混排 Connect 会话与连接初始化：仅桌面端点（真人有会话时条目直接出现在左栏，不再按开发环境开关隐藏）。 */
   const connectImVisible = $derived(ENDPOINT_KIND === 'desktop');
+  /** 未看过的待处理好友请求数（头像按钮 / 通讯录条目角标共用）。 */
+  const friendRequestBadge = $derived(pendingCardCountLabel(connectFriendRequests.unseenCount));
+  const friendRequestBadgeLabel = $derived(
+    t('contacts.friendRequestsBadge', { count: connectFriendRequests.unseenCount }),
+  );
+  // 好友请求在 Connect 就绪与每次同步成功后刷新（Centrifugo 同步提示 → triggerSync → syncRevision）。
+  $effect(() => {
+    if (connectIm.status !== 'ready') return;
+    const revision = connectIm.syncRevision;
+    void revision;
+    void untrack(() => connectFriendRequests.refresh());
+  });
   /** 设置 → 通用「显示工作台」；未加载快照前按默认关闭，避免闪一下。 */
   const workbenchNavVisible = $derived(settingsStore.settings?.workbenchEnabled === true);
 
@@ -1398,6 +1411,14 @@
         data-testid={`settings-nav-${entry.id}`}
       >
         <Icon class="size-5" />
+        {#if entry.id === 'contacts' && friendRequestBadge !== ''}
+          <span
+            class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-none font-medium text-primary-foreground"
+            aria-label={friendRequestBadgeLabel}
+            title={friendRequestBadgeLabel}
+            data-testid="settings-nav-contacts-friend-badge">{friendRequestBadge}</span
+          >
+        {/if}
       </Tooltip.Trigger>
       <Tooltip.Content side="right">{entry.label}</Tooltip.Content>
     </Tooltip.Root>
@@ -1413,6 +1434,14 @@
     >
       <Icon class="size-4" />
       <span class="min-w-0 flex-1 truncate">{entry.label}</span>
+      {#if entry.id === 'contacts' && friendRequestBadge !== ''}
+        <span
+          class="ml-auto flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-none font-medium text-primary-foreground"
+          aria-label={friendRequestBadgeLabel}
+          title={friendRequestBadgeLabel}
+          data-testid="settings-nav-contacts-friend-badge">{friendRequestBadge}</span
+        >
+      {/if}
     </button>
   {/if}
 {/snippet}
@@ -1831,12 +1860,21 @@
            加 app-no-drag（web 端点无窗口拖拽，class 无副作用）。 -->
       <button
         type="button"
-        class="app-no-drag z-10 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-accent/50"
+        class="app-no-drag relative z-10 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-accent/50"
         aria-label={t('menu.settings')}
         title={settingsStore.userDisplayName}
+        onclick={() => connectFriendRequests.markSeen()}
         data-testid="user-menu-trigger"
       >
         <UserAvatar class="size-8" testId="user-menu-avatar" />
+        {#if friendRequestBadge !== ''}
+          <span
+            class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-none font-medium text-primary-foreground"
+            aria-label={friendRequestBadgeLabel}
+            title={friendRequestBadgeLabel}
+            data-testid="user-menu-friend-request-badge">{friendRequestBadge}</span
+          >
+        {/if}
       </button>
     </DropdownMenu.Trigger>
     <DropdownMenu.Content {side} {align} class="min-w-40">
@@ -1881,9 +1919,23 @@
         <Settings2 aria-hidden="true" />
         {t('menu.settings')}
       </DropdownMenu.Item>
-      <DropdownMenu.Item onclick={() => shell.openSettings('contacts')} data-testid="menu-contacts">
+      <DropdownMenu.Item
+        onclick={() => {
+          connectFriendRequests.markSeen();
+          shell.openSettings('contacts');
+        }}
+        data-testid="menu-contacts"
+      >
         <BookUser aria-hidden="true" />
         {t('menu.contacts')}
+        {#if friendRequestBadge !== ''}
+          <span
+            class="ml-auto flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-none font-medium text-primary-foreground"
+            aria-label={friendRequestBadgeLabel}
+            title={friendRequestBadgeLabel}
+            data-testid="menu-contacts-friend-badge">{friendRequestBadge}</span
+          >
+        {/if}
       </DropdownMenu.Item>
     </DropdownMenu.Content>
   </DropdownMenu.Root>

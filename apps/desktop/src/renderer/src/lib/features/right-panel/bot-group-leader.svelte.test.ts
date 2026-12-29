@@ -153,6 +153,21 @@ describe('BotGroupLeaderController', () => {
     expect(controller.otherGroupLeaderName).toBeNull();
   });
 
+  it('botId 为 null 时不请求且派生为未加载；setLeader 不发写入', async () => {
+    const { controller } = mount({ botId: null });
+    await settle();
+    expect(mocks.calls).toHaveLength(0);
+    expect(controller.loaded).toBe(false);
+    expect(controller.readFailed).toBe(false);
+    expect(controller.staleCore).toBe(false);
+    expect(controller.group).toBeNull();
+    expect(controller.groupLeader).toBe(false);
+    expect(controller.otherGroupLeaderName).toBeNull();
+
+    await controller.setLeader(true);
+    expect(mocks.setBotLeader).not.toHaveBeenCalled();
+  });
+
   it('切换 Bot 立即清空旧分组，旧 Bot 的慢响应不会落到新 Bot', async () => {
     const first = deferred<SidebarBotGroup>();
     mocks.responses.push(first.promise);

@@ -13,7 +13,7 @@
     type LucideIcon,
   } from '@lucide/svelte';
   import type { Component } from 'svelte';
-  import { tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { errorText, t } from '$lib/i18n';
   import { toast } from 'svelte-sonner';
   import type { ImContact } from '@kepcup/chat-store';
@@ -57,6 +57,8 @@
     type BotNavDeps,
   } from './contacts-actions';
   import { connectContacts } from './connect-contacts.svelte';
+  import { connectFriendRequests } from './connect-friend-requests.svelte';
+  import ConnectFriendsSection from './ConnectFriendsSection.svelte';
   import { ConnectContactChatOpener, ConnectSelfChatOpener } from './connect-self-chat.svelte';
   import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
   import ContactsLetterNav from './ContactsLetterNav.svelte';
@@ -207,6 +209,26 @@
     if (activeTab?.kind === 'people' && connectContacts.status === 'idle') {
       void connectContacts.load();
     }
+  });
+
+  // 好友请求：进入真人联系人 tab / 同步成功后刷新（待处理列表与角标共用同一份状态）。
+  $effect(() => {
+    if (activeTab?.kind !== 'people') return;
+    void untrack(() =>
+      connectFriendRequests.status === 'idle'
+        ? connectFriendRequests.load()
+        : connectFriendRequests.refresh(),
+    );
+  });
+  $effect(() => {
+    if (connectIm.status !== 'ready') return;
+    const revision = connectIm.syncRevision;
+    void revision;
+    void untrack(() => connectFriendRequests.refresh());
+  });
+  // 点击「通讯录」进入本页即视为看过待处理好友请求（角标隐藏）。
+  onMount(() => {
+    void connectFriendRequests.markSeen();
   });
 
   // --- 联系人列表（员工 / 真人联系人 / 项目组）与字母索引 ----------------------
@@ -1436,42 +1458,47 @@
         </section>
       {/if}
     {/if}
-  {:else if listEntries.length === 0}
-    <div
-      class="flex h-24 items-center justify-center text-sm text-muted-foreground"
-      data-testid={activeTab?.kind === 'projects'
-        ? 'contacts-projects-empty'
-        : activeTab?.kind === 'people'
-          ? 'contacts-people-empty'
-          : 'contacts-empty'}
-    >
-      {activeTab?.kind === 'projects'
-        ? t('contacts.projectsEmpty')
-        : activeTab?.kind === 'people'
-          ? t('contacts.peopleEmpty')
-          : t('contacts.empty')}
-    </div>
   {:else}
-    <!-- 列表 + 右侧字母索引：按首字母分组（A–Z 后 #，无空分组），滚动高亮当前分组。 -->
-    <div class="flex items-start gap-1" data-testid="contacts-list-frame">
-      <ul class="min-w-0 flex-1 space-y-0.5" bind:this={listRoot} data-testid="contacts-list">
-        {#each listGroups as group (group.letter)}
-          {#each group.items as entry, index (entry.key)}
-            {#if index === 0}
-              <li
-                class="list-none px-1 pt-1 text-[11px] font-semibold text-muted-foreground"
-                data-contact-letter={group.letter}
-                data-testid={`contacts-letter-header-${group.letter}`}
-              >
-                {group.letter}
-              </li>
-            {/if}
-            {@render listRow(entry)}
+    {#if activeTab?.kind === 'people'}
+      <ConnectFriendsSection />
+    {/if}
+    {#if listEntries.length === 0}
+      <div
+        class="flex h-24 items-center justify-center text-sm text-muted-foreground"
+        data-testid={activeTab?.kind === 'projects'
+          ? 'contacts-projects-empty'
+          : activeTab?.kind === 'people'
+            ? 'contacts-people-empty'
+            : 'contacts-empty'}
+      >
+        {activeTab?.kind === 'projects'
+          ? t('contacts.projectsEmpty')
+          : activeTab?.kind === 'people'
+            ? t('contacts.peopleEmpty')
+            : t('contacts.empty')}
+      </div>
+    {:else}
+      <!-- 列表 + 右侧字母索引：按首字母分组（A–Z 后 #，无空分组），滚动高亮当前分组。 -->
+      <div class="flex items-start gap-1" data-testid="contacts-list-frame">
+        <ul class="min-w-0 flex-1 space-y-0.5" bind:this={listRoot} data-testid="contacts-list">
+          {#each listGroups as group (group.letter)}
+            {#each group.items as entry, index (entry.key)}
+              {#if index === 0}
+                <li
+                  class="list-none px-1 pt-1 text-[11px] font-semibold text-muted-foreground"
+                  data-contact-letter={group.letter}
+                  data-testid={`contacts-letter-header-${group.letter}`}
+                >
+                  {group.letter}
+                </li>
+              {/if}
+              {@render listRow(entry)}
+            {/each}
           {/each}
-        {/each}
-      </ul>
-      <ContactsLetterNav {railEntries} {activeLetter} onpick={jumpToLetter} />
-    </div>
+        </ul>
+        <ContactsLetterNav {railEntries} {activeLetter} onpick={jumpToLetter} />
+      </div>
+    {/if}
   {/if}
 
   <Dialog

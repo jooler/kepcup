@@ -334,7 +334,7 @@ const api = {
         ipcRenderer.invoke('platform:chat:searchImUsers', input),
       getImUserProfile: (input: { userId: string }): Promise<{ user: unknown }> =>
         ipcRenderer.invoke('platform:chat:getImUserProfile', input),
-      listImContacts: (): Promise<{ items: unknown[] }> =>
+      listImContacts: (): Promise<{ items: unknown[]; pendingRequestCount: number }> =>
         ipcRenderer.invoke('platform:chat:listImContacts'),
       updateImContactMeta: (input: {
         userId: string;
@@ -349,6 +349,19 @@ const api = {
         ipcRenderer.invoke('platform:chat:blockImContact', input),
       unblockImContact: (input: { userId: string }): Promise<unknown> =>
         ipcRenderer.invoke('platform:chat:unblockImContact', input),
+      listImFriendRequests: (): Promise<{
+        received: unknown[];
+        sent: unknown[];
+        pendingCount: number;
+      }> => ipcRenderer.invoke('platform:chat:listImFriendRequests'),
+      createImFriendRequest: (input: {
+        targetUserId: string;
+        message?: string;
+      }): Promise<unknown> => ipcRenderer.invoke('platform:chat:createImFriendRequest', input),
+      acceptImFriendRequest: (input: { requestId: string }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:chat:acceptImFriendRequest', input),
+      rejectImFriendRequest: (input: { requestId: string }): Promise<unknown> =>
+        ipcRenderer.invoke('platform:chat:rejectImFriendRequest', input),
       updateConversation: (input: {
         conversationId: string;
         title?: string;

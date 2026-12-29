@@ -43,7 +43,7 @@
    *
    * 团队来源（`readOnly`）：仍展示已启用的插件与连接授权供查看，但开关 / 连接勾选
    * 全部禁用，全局插件配置（`ExtensionPluginConfig`）不渲染、去市场的入口隐藏；
-   * 读取错误（`plugins.loadError`）优先提示，不被只读提示盖掉。
+   * 读取错误（`plugins.loadError`）与只读提示并存显示，不被覆盖。
    */
   let {
     conversationId,
@@ -98,6 +98,7 @@
   }
 
   function openStore(): void {
+    if (readOnly) return;
     shell.openExtensionCenter('market');
   }
 

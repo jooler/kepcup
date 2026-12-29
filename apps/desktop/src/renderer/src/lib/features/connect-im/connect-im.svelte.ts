@@ -107,6 +107,8 @@ export class ConnectImState {
 
   syncing = $state(false);
   lastSyncError = $state<string | null>(null);
+  /** 每次同步成功自增：供依赖同步结果的外部状态（好友请求 / 角标）刷新。 */
+  syncRevision = $state(0);
   online = $state(typeof navigator === 'undefined' ? true : navigator.onLine);
   realtimeStatus = $state<ConnectImRealtimeStatus>('idle');
   realtimeDetail = $state<string | null>(null);
@@ -814,6 +816,7 @@ export class ConnectImState {
             this.#lastScannedSeq.clear();
           }
           this.lastSyncError = null;
+          this.syncRevision += 1;
           await this.loadLocal();
           if (generation !== this.#generation) return;
           if (this.selectedConversationId !== null) {

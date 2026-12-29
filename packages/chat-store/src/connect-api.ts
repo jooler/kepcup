@@ -3,10 +3,13 @@ import type {
   ChatApi,
   CreateConversationInput,
   CreateConversationResult,
+  CreateImFriendRequestInput,
   ImAttachmentDownloadUrl,
   ImContact,
   ImContactListResult,
   ImConversationListResult,
+  ImFriendRequest,
+  ImFriendRequestListResult,
   ImGroupMemberRole,
   ImMessageListResult,
   ImSyncResult,
@@ -84,6 +87,13 @@ export interface ConnectImClientLike {
   deleteImContact(userId: string, signal?: AbortSignal): Promise<void>;
   blockImContact(userId: string, signal?: AbortSignal): Promise<ImContact>;
   unblockImContact(userId: string, signal?: AbortSignal): Promise<ImContact>;
+  listImFriendRequests(signal?: AbortSignal): Promise<ImFriendRequestListResult>;
+  createImFriendRequest(
+    body: CreateImFriendRequestInput,
+    signal?: AbortSignal,
+  ): Promise<ImFriendRequest>;
+  acceptImFriendRequest(requestId: string, signal?: AbortSignal): Promise<ImFriendRequest>;
+  rejectImFriendRequest(requestId: string, signal?: AbortSignal): Promise<ImFriendRequest>;
   updateConversation(
     conversationId: string,
     body: UpdateConversationInput,
@@ -148,6 +158,10 @@ export function createChatApiFromConnectClient(client: ConnectImClientLike): Cha
     deleteImContact: (userId, signal) => client.deleteImContact(userId, signal),
     blockImContact: (userId, signal) => client.blockImContact(userId, signal),
     unblockImContact: (userId, signal) => client.unblockImContact(userId, signal),
+    listImFriendRequests: (signal) => client.listImFriendRequests(signal),
+    createImFriendRequest: (body, signal) => client.createImFriendRequest(body, signal),
+    acceptImFriendRequest: (requestId, signal) => client.acceptImFriendRequest(requestId, signal),
+    rejectImFriendRequest: (requestId, signal) => client.rejectImFriendRequest(requestId, signal),
     updateConversation: (conversationId, body, signal) =>
       client.updateConversation(conversationId, body, signal),
     leaveConversation: (conversationId, signal) => client.leaveConversation(conversationId, signal),
@@ -271,6 +285,30 @@ export function withRetryOnUnauthorized(
       : {
           unblockImContact: (userId: string, signal?: AbortSignal) =>
             retry(() => api.unblockImContact!(userId, signal)),
+        }),
+    ...(api.listImFriendRequests === undefined
+      ? {}
+      : {
+          listImFriendRequests: (signal?: AbortSignal) =>
+            retry(() => api.listImFriendRequests!(signal)),
+        }),
+    ...(api.createImFriendRequest === undefined
+      ? {}
+      : {
+          createImFriendRequest: (body: CreateImFriendRequestInput, signal?: AbortSignal) =>
+            retry(() => api.createImFriendRequest!(body, signal)),
+        }),
+    ...(api.acceptImFriendRequest === undefined
+      ? {}
+      : {
+          acceptImFriendRequest: (requestId: string, signal?: AbortSignal) =>
+            retry(() => api.acceptImFriendRequest!(requestId, signal)),
+        }),
+    ...(api.rejectImFriendRequest === undefined
+      ? {}
+      : {
+          rejectImFriendRequest: (requestId: string, signal?: AbortSignal) =>
+            retry(() => api.rejectImFriendRequest!(requestId, signal)),
         }),
     ...(api.updateConversation === undefined
       ? {}

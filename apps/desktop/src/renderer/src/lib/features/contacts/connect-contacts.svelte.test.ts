@@ -41,7 +41,7 @@ function deferred<T>(): {
 
 function makeApi(overrides: Partial<Record<string, unknown>> = {}): PlatformChatApi {
   return {
-    listImContacts: vi.fn(async () => ({ items: [SELF, contact()] })),
+    listImContacts: vi.fn(async () => ({ items: [SELF, contact()], pendingRequestCount: 0 })),
     updateImContactMeta: vi.fn(
       async (input: { userId: string; remark?: string; tags?: string[] }) =>
         contact({ userId: input.userId, remark: input.remark ?? '', tags: input.tags ?? [] }),
@@ -212,7 +212,7 @@ describe('ConnectContactsState（真人联系人 tab 数据）', () => {
     const api = makeApi({
       listImContacts: vi.fn(async () => {
         if (fail) throw new Error(JSON.stringify({ code: 'SERVER_DOWN', message: 'boom' }));
-        return { items: [SELF, contact()] };
+        return { items: [SELF, contact()], pendingRequestCount: 0 };
       }),
     });
     const state = new ConnectContactsState(makeDeps(api));
@@ -242,13 +242,16 @@ describe('ConnectContactsState（真人联系人 tab 数据）', () => {
     await flush();
     const load2 = state.load();
     await flush();
-    second.resolve({ items: [SELF, contact({ remark: '新' })] });
+    second.resolve({ items: [SELF, contact({ remark: '新' })], pendingRequestCount: 0 });
     await load2;
     expect(state.status).toBe('ready');
     expect(state.contactOf('u-peer')?.remark).toBe('新');
 
     // 旧请求后返回（旧数据）：不能覆盖新列表。
-    first.resolve({ items: [SELF, contact({ remark: '旧' }), contact({ userId: 'u-old' })] });
+    first.resolve({
+      items: [SELF, contact({ remark: '旧' }), contact({ userId: 'u-old' })],
+      pendingRequestCount: 0,
+    });
     await load1;
     expect(state.contacts.map((item) => item.userId)).toEqual(['u-me', 'u-peer']);
     expect(state.contactOf('u-peer')?.remark).toBe('新');
@@ -258,9 +261,12 @@ describe('ConnectContactsState（真人联系人 tab 数据）', () => {
     const silent1 = deferred<ImContactListResult>();
     const list = vi
       .fn<() => Promise<ImContactListResult>>()
-      .mockResolvedValueOnce({ items: [SELF, contact()] })
+      .mockResolvedValueOnce({ items: [SELF, contact()], pendingRequestCount: 0 })
       .mockReturnValueOnce(silent1.promise)
-      .mockResolvedValueOnce({ items: [SELF, contact({ remark: '刷新' })] });
+      .mockResolvedValueOnce({
+        items: [SELF, contact({ remark: '刷新' })],
+        pendingRequestCount: 0,
+      });
     const state = new ConnectContactsState(makeDeps(makeApi({ listImContacts: list })));
     await state.load();
     expect(state.status).toBe('ready');
@@ -284,7 +290,7 @@ describe('ConnectContactsState（真人联系人 tab 数据）', () => {
     const list = vi
       .fn<() => Promise<ImContactListResult>>()
       .mockReturnValueOnce(stale.promise)
-      .mockResolvedValueOnce({ items: [SELF, contact()] });
+      .mockResolvedValueOnce({ items: [SELF, contact()], pendingRequestCount: 0 });
     const state = new ConnectContactsState(makeDeps(makeApi({ listImContacts: list })));
     const load1 = state.load();
     await flush();
@@ -303,7 +309,7 @@ describe('ConnectContactsState（真人联系人 tab 数据）', () => {
     const stale = deferred<ImContactListResult>();
     const list = vi
       .fn<() => Promise<ImContactListResult>>()
-      .mockResolvedValueOnce({ items: [SELF, contact()] })
+      .mockResolvedValueOnce({ items: [SELF, contact()], pendingRequestCount: 0 })
       .mockReturnValueOnce(stale.promise);
     const api = makeApi({ listImContacts: list });
     const state = new ConnectContactsState(makeDeps(api));
@@ -315,7 +321,7 @@ describe('ConnectContactsState（真人联系人 tab 数据）', () => {
     expect(state.contactOf('u-peer')).toBeNull();
 
     // 删除之前发出的 GET 晚回来，带着已删联系人：必须被丢弃。
-    stale.resolve({ items: [SELF, contact()] });
+    stale.resolve({ items: [SELF, contact()], pendingRequestCount: 0 });
     await inflight;
     expect(state.contactOf('u-peer')).toBeNull();
     expect(state.contacts.map((item) => item.userId)).toEqual(['u-me']);
@@ -326,7 +332,7 @@ describe('ConnectContactsState（真人联系人 tab 数据）', () => {
     const stale = deferred<ImContactListResult>();
     const list = vi
       .fn<() => Promise<ImContactListResult>>()
-      .mockResolvedValueOnce({ items: [SELF, contact()] })
+      .mockResolvedValueOnce({ items: [SELF, contact()], pendingRequestCount: 0 })
       .mockReturnValueOnce(stale.promise);
     const api = makeApi({
       listImContacts: list,
@@ -341,7 +347,7 @@ describe('ConnectContactsState（真人联系人 tab 数据）', () => {
     await flush();
     expect(await state.saveMeta('u-peer', { remark: '老张', tags: ['同事'] })).toBe(true);
     expect(await state.blockContact('u-peer')).toBe(true);
-    stale.resolve({ items: [SELF, contact()] });
+    stale.resolve({ items: [SELF, contact()], pendingRequestCount: 0 });
     await inflight;
     expect(state.contactOf('u-peer')?.remark).toBe('老张');
     expect(state.contactOf('u-peer')?.blocked).toBe(true);

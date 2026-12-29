@@ -679,6 +679,57 @@ export class ConnectClient {
     );
   }
 
+  // ---- IM 好友请求（添加好友） -----------------------------------------------
+
+  /** 待处理好友请求列表（仅 pending：我收到的 / 我发出的 / 收到待处理数）。 */
+  listImFriendRequests(
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'ImFriendRequestListResponse'>> {
+    return this.request('GET', `${CONNECT_API_PREFIX}/im/friend-requests`, {
+      auth: 'bearer',
+      signal,
+    });
+  }
+
+  /**
+   * 发送好友请求：201 新建待处理；200 同向已存在（幂等返回 pending）；
+   * 200 对方已向我发过时自动互相同意（返回 status=accepted 的对方那条请求）。
+   */
+  createImFriendRequest(
+    body: ConnectSchema<'CreateImFriendRequestRequest'>,
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'ImFriendRequest'>> {
+    return this.request('POST', `${CONNECT_API_PREFIX}/im/friend-requests`, {
+      auth: 'bearer',
+      body,
+      signal,
+    });
+  }
+
+  /** 同意收到的好友请求（仅接收方；幂等返回已 accepted 的请求）。 */
+  acceptImFriendRequest(
+    requestId: string,
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'ImFriendRequest'>> {
+    return this.request(
+      'POST',
+      `${CONNECT_API_PREFIX}/im/friend-requests/${encodeSegment(requestId)}/accept`,
+      { auth: 'bearer', signal },
+    );
+  }
+
+  /** 拒绝收到的好友请求（仅接收方；拒绝后可重新发送）。 */
+  rejectImFriendRequest(
+    requestId: string,
+    signal?: AbortSignal,
+  ): Promise<ConnectSchema<'ImFriendRequest'>> {
+    return this.request(
+      'POST',
+      `${CONNECT_API_PREFIX}/im/friend-requests/${encodeSegment(requestId)}/reject`,
+      { auth: 'bearer', signal },
+    );
+  }
+
   /** 获取或创建自己的自我会话（幂等；首次 201，已存在 200）。 */
   getOrCreateSelfConversation(signal?: AbortSignal): Promise<ConnectSchema<'ImConversation'>> {
     return this.request('POST', `${CONNECT_API_PREFIX}/im/conversations/self`, {

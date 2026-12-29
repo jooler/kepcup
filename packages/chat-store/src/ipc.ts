@@ -6,8 +6,11 @@ import type {
   AttachmentVariant,
   ChatApi,
   CreateConversationInput,
+  CreateImFriendRequestInput,
   ImContact,
   ImContactListResult,
+  ImFriendRequest,
+  ImFriendRequestListResult,
   ImUserSearchResult,
   ImUserSummary,
   ServerConversation,
@@ -239,6 +242,22 @@ export class ChatIpcHost {
     register(
       'platform:chat:unblockImContact',
       wrap((input) => this.unblockImContact(input)),
+    );
+    register(
+      'platform:chat:listImFriendRequests',
+      wrap(() => this.listImFriendRequests()),
+    );
+    register(
+      'platform:chat:createImFriendRequest',
+      wrap((input) => this.createImFriendRequest(input)),
+    );
+    register(
+      'platform:chat:acceptImFriendRequest',
+      wrap((input) => this.acceptImFriendRequest(input)),
+    );
+    register(
+      'platform:chat:rejectImFriendRequest',
+      wrap((input) => this.rejectImFriendRequest(input)),
     );
     register(
       'platform:chat:updateConversation',
@@ -522,7 +541,15 @@ export class ChatIpcHost {
       throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持通讯录');
     }
     const result = await api.listImContacts();
-    return { items: Array.isArray(result.items) ? result.items : [] };
+    const items = Array.isArray(result.items) ? result.items : [];
+    return {
+      items,
+      pendingRequestCount:
+        typeof result.pendingRequestCount === 'number' &&
+        Number.isFinite(result.pendingRequestCount)
+          ? result.pendingRequestCount
+          : 0,
+    };
   }
 
   /** 设置 / 更新联系人备注与标签（PUT 全量替换；省略的字段视为清空）。 */
@@ -596,6 +623,70 @@ export class ChatIpcHost {
       throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持解除拉黑联系人');
     }
     return api.unblockImContact(userId);
+  }
+
+  /** 待处理好友请求列表（仅 pending；我收到的 / 我发出的 / 收到待处理数）。 */
+  async listImFriendRequests(): Promise<ImFriendRequestListResult> {
+    const api = await this.#apiForCurrent();
+    if (api.listImFriendRequests === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持好友请求');
+    }
+    const result = await api.listImFriendRequests();
+    const received = Array.isArray(result.received) ? result.received : [];
+    const sent = Array.isArray(result.sent) ? result.sent : [];
+    return {
+      received,
+      sent,
+      pendingCount:
+        typeof result.pendingCount === 'number' && Number.isFinite(result.pendingCount)
+          ? result.pendingCount
+          : received.length,
+    };
+  }
+
+  /** 发送好友请求（targetUserId + 可选 ≤200 字验证消息）。 */
+  async createImFriendRequest(input: unknown): Promise<ImFriendRequest> {
+    const obj = expectObject(input);
+    const targetUserId = requireString(obj, 'targetUserId');
+    let message: string | undefined;
+    if (obj.message !== undefined && obj.message !== null) {
+      const rawMessage = expectString(obj, 'message');
+      if (rawMessage !== null) message = rawMessage;
+    }
+    if (message !== undefined && Array.from(message.trim()).length > 200) {
+      throw invalidInput('message 不能超过 200 个字符');
+    }
+    const api = await this.#apiForCurrent();
+    if (api.createImFriendRequest === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持好友请求');
+    }
+    const body: CreateImFriendRequestInput = {
+      targetUserId,
+      ...(message === undefined ? {} : { message }),
+    };
+    return api.createImFriendRequest(body);
+  }
+
+  /** 同意收到的好友请求（仅接收方）。 */
+  async acceptImFriendRequest(input: unknown): Promise<ImFriendRequest> {
+    const obj = expectObject(input);
+    const requestId = requireString(obj, 'requestId');
+    const api = await this.#apiForCurrent();
+    if (api.acceptImFriendRequest === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持好友请求');
+    }
+    return api.acceptImFriendRequest(requestId);
+  }
+
+  /** 拒绝收到的好友请求（仅接收方）。 */
+  async rejectImFriendRequest(input: unknown): Promise<ImFriendRequest> {
+    const obj = expectObject(input);
+    const requestId = requireString(obj, 'requestId');
+    const api = await this.#apiForCurrent();
+    if (api.rejectImFriendRequest === undefined) {
+      throw new ChatStoreError('CHAT_NO_API', '当前 API 不支持好友请求');
+    }
+    return api.rejectImFriendRequest(requestId);
   }
 
   async #syncConversationAfterMutation(

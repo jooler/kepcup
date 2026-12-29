@@ -16,6 +16,11 @@ const botMenu = read('../right-panel/BotMenu.svelte');
 const indexSource = read('contacts-index.ts');
 const letterNavModel = read('contacts-letter-nav.ts');
 const controller = read('connect-contacts.svelte.ts');
+const friendRequestsController = read('connect-friend-requests.svelte.ts');
+const friendsSection = read('ConnectFriendsSection.svelte');
+const appSidebar = read('../sidebar/AppSidebar.svelte');
+const narrowTabBar = read('../shell/NarrowTabBar.svelte');
+const connectImState = read('../connect-im/connect-im.svelte.ts');
 const selfChat = read('connect-self-chat.svelte.ts');
 const tabsSource = read('contacts-tabs.ts');
 const actionsSource = read('contacts-actions.ts');
@@ -171,8 +176,66 @@ describe('通讯录改造（静态守卫）', () => {
     // 只读下仍展示插件列表（只读查看授权），不再整块替换成提示。
     const listStart = projectSettingsPlugins.indexOf('data-testid="project-plugins"');
     expect(listStart).toBeGreaterThan(errorBranch);
-    // 去市场 / 扩展中心入口在只读下隐藏。
-    expect(projectSettingsPlugins).toContain('{#if !readOnly}');
+    // 去市场 / 扩展中心入口在只读下隐藏（两处入口都包在 `{#if !readOnly}` 里）。
+    const readonlyGuards = projectSettingsPlugins.match(/\{#if !readOnly\}/g) ?? [];
+    expect(readonlyGuards).toHaveLength(2);
+    // openStore 入口也做只读防御（不只靠隐藏按钮）。
+    const openStore = projectSettingsPlugins.slice(
+      projectSettingsPlugins.indexOf('function openStore(): void {'),
+      projectSettingsPlugins.indexOf(
+        'shell.openExtensionCenter(',
+        projectSettingsPlugins.indexOf('function openStore(): void {'),
+      ),
+    );
+    expect(openStore).toContain('if (readOnly) return;');
+  });
+
+  it('真人联系人 tab：顶部搜索添加好友、好友请求条目、连接事件刷新与角标', () => {
+    // 搜索 / 添加好友：复用 team-server 好友栏呈现结构，协议走 Connect 好友请求 + searchImUsers。
+    expect(friendsSection).toContain('connect-friends-search');
+    expect(friendsSection).toContain('UserSearchController');
+    expect(friendsSection).toContain('connectIm.searchUsers');
+    expect(friendsSection).toContain('excludedIds');
+    expect(friendsSection).toContain('connect-friends-search-input');
+    expect(friendsSection).toContain('connect-friends-search-results');
+    expect(friendsSection).toContain('connect-friend-add-');
+    expect(friendsSection).toContain('connect-friend-request-dialog');
+    expect(friendsSection).toContain('connect-friend-request-message');
+    expect(friendsSection).toContain('connect-friend-request-send');
+    // 好友请求条目放在列表顶部：收到的（同意 / 拒绝）与已发出的（无取消端点，只展示）。
+    expect(friendsSection).toContain('connect-friend-requests');
+    expect(friendsSection).toContain('connect-friend-request-accept-');
+    expect(friendsSection).toContain('connect-friend-request-reject-');
+    expect(friendsSection).toContain('connect-friend-request-sent-');
+    expect(friendsSection).not.toContain('connect-friend-request-cancel-request');
+    // 互发自动同意（返回 accepted）按已同意处理并刷新联系人列表。
+    expect(friendsSection).toContain("created.status === 'accepted'");
+    expect(friendsSection).toContain('connectContacts.load({ silent: true })');
+    // 默认两栏输入区：验证消息 ≤200 字。
+    expect(friendsSection).toContain('addMessageTooLong');
+    // 状态层：请求序号、未看过角标持久化、活动类型动作防重。
+    expect(friendRequestsController).toContain('#loadSeq');
+    expect(friendRequestsController).toContain('FRIEND_REQUEST_SEEN_STORAGE_KEY');
+    expect(friendRequestsController).toContain('markSeen');
+    expect(friendRequestsController).toContain('unseenCount');
+    expect(friendRequestsController).toContain('listImFriendRequests');
+    expect(friendRequestsController).toContain('createImFriendRequest');
+    expect(friendRequestsController).toContain('acceptImFriendRequest');
+    expect(friendRequestsController).toContain('rejectImFriendRequest');
+    expect(friendRequestsController).toContain('ALREADY_CONTACTS');
+    expect(friendRequestsController).toContain('FRIEND_REQUEST_ALREADY_HANDLED');
+    // 联系人 tab 顶部渲染搜索 / 请求区，进入页面即标记已看（角标隐藏）。
+    expect(section).toContain('<ConnectFriendsSection />');
+    expect(section).toContain('connectFriendRequests.markSeen()');
+    expect(section).toContain("activeTab?.kind === 'people'");
+    // 左栏头像按钮 / 通讯录条目（设置导航 + 菜单 + 窄屏 tab）显示同一份未看计数，点击隐藏。
+    expect(appSidebar).toContain('user-menu-friend-request-badge');
+    expect(appSidebar).toContain('settings-nav-contacts-friend-badge');
+    expect(appSidebar).toContain('menu-contacts-friend-badge');
+    expect(appSidebar).toContain('connectFriendRequests.markSeen()');
+    expect(appSidebar).toContain('connectFriendRequests.refresh()');
+    expect(narrowTabBar).toContain('narrow-tab-friend-request-badge');
+    expect(connectImState).toContain('syncRevision');
   });
 
   it('顶级 tab 分组：一个类别一个 tab，团队服务器一个端点一个 tab', () => {
@@ -372,6 +435,27 @@ describe('通讯录改造（静态守卫）', () => {
       'contacts.errImDisabled',
       'contacts.errNotConnected',
       'contacts.errInvalidInput',
+      'contacts.friendSearchLabel',
+      'contacts.friendSearchPlaceholder',
+      'contacts.friendSearchEmpty',
+      'contacts.friendRequestOutgoing',
+      'contacts.friendRequestPending',
+      'contacts.friendRequestSentTo',
+      'contacts.friendRequestAccepted',
+      'contacts.friendRequestRejected',
+      'contacts.friendRequestDialogTitle',
+      'contacts.friendRequestAlreadySent',
+      'contacts.friendRequestLoadFailed',
+      'contacts.friendRequestsBadge',
+      'contacts.errFriendRequestFailed',
+      'contacts.errAlreadyContacts',
+      'contacts.errRequestBlocked',
+      'contacts.errTargetRestricted',
+      'contacts.errImBanned',
+      'contacts.errImMuted',
+      'contacts.errRequestNotAddressee',
+      'contacts.errRequestNotFound',
+      'contacts.errRequestHandled',
       'connectIm.selfChatEntry',
       'connectIm.selfChatNotReady',
     ] as const;

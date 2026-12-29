@@ -264,7 +264,7 @@ declare global {
             cursor?: string;
           }): Promise<{ items: unknown[]; nextCursor: string | null }>;
           getImUserProfile(input: { userId: string }): Promise<{ user: unknown }>;
-          listImContacts?(): Promise<{ items: unknown[] }>;
+          listImContacts?(): Promise<{ items: unknown[]; pendingRequestCount?: number }>;
           updateImContactMeta?(input: {
             userId: string;
             remark?: string;
@@ -274,6 +274,17 @@ declare global {
           deleteImContact?(input: { userId: string }): Promise<{ ok: true }>;
           blockImContact?(input: { userId: string }): Promise<unknown>;
           unblockImContact?(input: { userId: string }): Promise<unknown>;
+          listImFriendRequests?(): Promise<{
+            received: unknown[];
+            sent: unknown[];
+            pendingCount: number;
+          }>;
+          createImFriendRequest?(input: {
+            targetUserId: string;
+            message?: string;
+          }): Promise<unknown>;
+          acceptImFriendRequest?(input: { requestId: string }): Promise<unknown>;
+          rejectImFriendRequest?(input: { requestId: string }): Promise<unknown>;
           updateConversation(input: {
             conversationId: string;
             title?: string;

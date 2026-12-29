@@ -3,10 +3,13 @@ import type {
   ChatApi,
   CreateConversationInput,
   CreateConversationResult,
+  CreateImFriendRequestInput,
   ImAttachmentDownloadUrl,
   ImContact,
   ImContactListResult,
   ImConversationListResult,
+  ImFriendRequest,
+  ImFriendRequestListResult,
   ImGroupMemberRole,
   ImMessageListResult,
   ImSyncResult,
@@ -77,6 +80,10 @@ export class FakeChatApi implements ChatApi {
   deleteImContactImpl?: (userId: string) => MaybePromise<void>;
   blockImContactImpl?: (userId: string) => MaybePromise<ImContact>;
   unblockImContactImpl?: (userId: string) => MaybePromise<ImContact>;
+  listImFriendRequestsImpl?: () => MaybePromise<ImFriendRequestListResult>;
+  createImFriendRequestImpl?: (body: CreateImFriendRequestInput) => MaybePromise<ImFriendRequest>;
+  acceptImFriendRequestImpl?: (requestId: string) => MaybePromise<ImFriendRequest>;
+  rejectImFriendRequestImpl?: (requestId: string) => MaybePromise<ImFriendRequest>;
   updateConversationImpl?: (
     conversationId: string,
     body: UpdateConversationInput,
@@ -117,6 +124,10 @@ export class FakeChatApi implements ChatApi {
     deleteImContact: [] as string[],
     blockImContact: [] as string[],
     unblockImContact: [] as string[],
+    listImFriendRequests: 0,
+    createImFriendRequest: [] as CreateImFriendRequestInput[],
+    acceptImFriendRequest: [] as string[],
+    rejectImFriendRequest: [] as string[],
     updateConversation: [] as Array<{ conversationId: string; body: UpdateConversationInput }>,
     leaveConversation: [] as string[],
     addConversationMembers: [] as Array<{ conversationId: string; userIds: string[] }>,
@@ -293,7 +304,7 @@ export class FakeChatApi implements ChatApi {
   async listImContacts(_signal?: AbortSignal): Promise<ImContactListResult> {
     this.calls.listImContacts += 1;
     if (this.listImContactsImpl !== undefined) return this.listImContactsImpl();
-    return { items: [] };
+    return { items: [], pendingRequestCount: 0 };
   }
 
   async updateImContactMeta(
@@ -327,6 +338,35 @@ export class FakeChatApi implements ChatApi {
     this.calls.unblockImContact.push(userId);
     if (this.unblockImContactImpl !== undefined) return this.unblockImContactImpl(userId);
     throw new Error('unblockImContactImpl not configured');
+  }
+
+  async listImFriendRequests(_signal?: AbortSignal): Promise<ImFriendRequestListResult> {
+    this.calls.listImFriendRequests += 1;
+    if (this.listImFriendRequestsImpl !== undefined) return this.listImFriendRequestsImpl();
+    return { received: [], sent: [], pendingCount: 0 };
+  }
+
+  async createImFriendRequest(
+    body: CreateImFriendRequestInput,
+    _signal?: AbortSignal,
+  ): Promise<ImFriendRequest> {
+    this.calls.createImFriendRequest.push(body);
+    if (this.createImFriendRequestImpl !== undefined) return this.createImFriendRequestImpl(body);
+    throw new Error('createImFriendRequestImpl not configured');
+  }
+
+  async acceptImFriendRequest(requestId: string, _signal?: AbortSignal): Promise<ImFriendRequest> {
+    this.calls.acceptImFriendRequest.push(requestId);
+    if (this.acceptImFriendRequestImpl !== undefined)
+      return this.acceptImFriendRequestImpl(requestId);
+    throw new Error('acceptImFriendRequestImpl not configured');
+  }
+
+  async rejectImFriendRequest(requestId: string, _signal?: AbortSignal): Promise<ImFriendRequest> {
+    this.calls.rejectImFriendRequest.push(requestId);
+    if (this.rejectImFriendRequestImpl !== undefined)
+      return this.rejectImFriendRequestImpl(requestId);
+    throw new Error('rejectImFriendRequestImpl not configured');
   }
 
   #findConversation(conversationId: string): ServerConversation {
