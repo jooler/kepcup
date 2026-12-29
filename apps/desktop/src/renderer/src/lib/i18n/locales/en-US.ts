@@ -6254,6 +6254,7 @@ export const enUS = {
   'connectIm.selfLabel': 'Me',
   'connectIm.selfConversation': 'My self chat',
   'connectIm.selfChatEntry': 'Message yourself',
+  'connectIm.selfChatNotReady': 'KepCup Connect is not ready yet. Please try again shortly.',
   'connectIm.systemLabel': 'System message',
   'connectIm.time.justNow': 'Just now',
   'connectIm.close': 'Close',

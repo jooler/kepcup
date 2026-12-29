@@ -218,6 +218,19 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(view).toContain('connect-im-self-chat');
     expect(view).toContain('connect-im-direct-self');
     expect(view).toContain('connectIm.selfUserId');
+    // 能力探测为 false（旧 preload）时两处入口都不渲染；点选自己的兜底也先断言能力。
+    const gates = view.match(/\{#if connectIm\.selfConversationAvailable\}/g) ?? [];
+    expect(gates).toHaveLength(2);
+    const firstGate = view.indexOf('{#if connectIm.selfConversationAvailable}');
+    const secondGate = view.indexOf('{#if connectIm.selfConversationAvailable}', firstGate + 1);
+    const selfButton = view.indexOf('data-testid="connect-im-self-chat"');
+    const directSelf = view.indexOf('data-testid="connect-im-direct-self"');
+    expect(firstGate).toBeGreaterThan(-1);
+    expect(selfButton).toBeGreaterThan(firstGate);
+    expect(secondGate).toBeGreaterThan(selfButton);
+    expect(directSelf).toBeGreaterThan(secondGate);
+    expect(view).toContain('if (!connectIm.selfConversationAvailable)');
+    expect(view).toContain("t('connectIm.featureUnavailableRestart')");
     expect(view).toContain('ConnectUserSearch');
     expect(view).toContain('NewConversationForm');
     expect(view).toContain('UserProfileLookup');

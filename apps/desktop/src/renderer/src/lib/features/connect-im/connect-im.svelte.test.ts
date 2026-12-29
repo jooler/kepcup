@@ -795,6 +795,7 @@ describe('ConnectImState 可选能力探测（P3-8）', () => {
       removeConversationMember: mocks.chat.removeConversationMember,
       updateConversationMemberRole: mocks.chat.updateConversationMemberRole,
       leaveConversation: mocks.chat.leaveConversation,
+      getOrCreateSelfConversation: mocks.chat.getOrCreateSelfConversation,
     };
     const chat = mocks.chat as Record<string, unknown>;
     try {
@@ -804,6 +805,7 @@ describe('ConnectImState 可选能力探测（P3-8）', () => {
       expect(state.searchUsersAvailable).toBe(false);
       expect(state.userProfileAvailable).toBe(false);
       expect(state.groupManagementAvailable).toBe(false);
+      expect(state.selfConversationAvailable).toBe(false);
       await expect(state.searchUsers('张三')).rejects.toThrow(
         '当前应用版本不支持该操作，请完全退出并重新打开应用后重试',
       );

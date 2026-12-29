@@ -313,7 +313,7 @@ export class ConnectContactsState {
   }
 }
 
-function waitForConnectImReady(timeoutMs = 5000): Promise<void> {
+export function waitForConnectImReady(timeoutMs = 5000): Promise<void> {
   if (connectIm.status !== 'loading') return Promise.resolve();
   return new Promise((resolve) => {
     const startedAt = Date.now();

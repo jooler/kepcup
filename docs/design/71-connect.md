@@ -1378,7 +1378,7 @@ type PresignOptions struct {
 
 **未做 / 待桌面端接入**
 
-- 宿主 `packages/shared/src/connect/client.ts` 与 `packages/chat-store` / 桌面端 UI 未在本轮添加自我会话、通讯录备注标签、删除与拉黑调用封装，待桌面端按上述契约为接入；Web Console 未增加联系人运维页。
+- 宿主 `packages/shared/src/connect/client.ts` 与 `packages/chat-store` / 桌面端 UI 的接入不在本轮（已由 §11.20 通讯录改造与 §11.21 自我会话入口补齐）；Web Console 未增加联系人运维页。
 
 
 ### 11.20 通讯录改造：tab 分组、列表化、字母索引与真人联系人编辑（2026-12-29，宿主仓）
@@ -1397,14 +1397,14 @@ type PresignOptions struct {
   - Bot → chat.openDirect 选中该 Bot 直聊后 shell.openBotPanel('detail') 展开右栏详情（RightPanel 配置页签；窄屏为 BotDetailOverlay 全屏覆盖层）——复用现成组件，不复制实现；
   - 项目组 → chat.select 后 shell.openProjectSettings('overview')（复用项目组设置页，已归档先恢复）；
   - 真人联系人 → 通讯录内原地切换联系人编辑页（ContactEditView.svelte，带返回）。
-- 字母索引（contacts-index.ts）：手机通讯录规则——拉丁字母按首字母（NFKD 去变音符）、汉字按拼音首字母（GB2312 一级汉字拼音序区间，表外生僻字回退 Intl.Collator('zh-Hans-CN') 边界比较）、数字 / 符号 / emoji 归 #；分组按 A–Z 后 #，无该字母时不出现空分组。右侧 ContactsLetterNav.svelte：A–Z 固定展示（无该字母置灰不可点），有 # 分组时追加 #；点击与按住拖动（pointer capture）跳转到对应分组，滚动高亮当前可见分组（data-contact-letter 头标 + 最近滚动容器）。
-- 真人联系人（connect-contacts.svelte.ts）：platform.chat.listImContacts 拉取通讯录（第一项恒为自己 isSelf）；未登录 Connect → 「登录 KepCup Connect 后显示」、旧版本缺方法 → 「重启应用后再试」、失败 → 错误 + 重试；列表行显示备注名优先、原显示名、标签、灰色「已拉黑」徽标，自己条目带「我」徽标。
-- 真人联系人编辑页（ContactEditView.svelte）：备注名（≤64）+ 标签（逗号 / 顿号分隔，去重，≤20 个、单个 ≤20 字）经 PUT .../meta 保存并原地刷新；「拉黑联系人」/「解除拉黑」（blocked 状态）与「删除联系人」均有二次确认、在途禁用防重复点击、失败 toast、成功后列表原地更新（删除后回到列表）；自己条目只展示资料与提示——不渲染备注 / 标签 / 删除 / 拉黑，控制器 canAct 对自己恒为 false（双保险，不会误删 / 误拉黑自己）。
-- 自我会话显示：connect-im-format.ts 的 conversationTitle 对 type='self' 返回「我自己」（connectIm.selfConversation）；新建自我会话入口 / 搜索处入口仍待下一阶段。
+- 字母索引（contacts-index.ts）：手机通讯录规则——拉丁字母按首字母（NFKD 去变音符）、汉字按拼音首字母（GB2312 一级汉字拼音序区间，表外生僻字回退 Intl.Collator('zh-Hans-CN') 边界比较）、数字 / 符号 / emoji 归 #；分组按 A–Z 后 #，无该字母时不出现空分组。右侧 ContactsLetterNav.svelte：A–Z 固定展示（无该字母置灰不可点），有 # 分组时追加 #；按下即跳转（`pointerdown` 直接按字母或坐标选中，不依赖会被 `setPointerCapture` 重定向吞掉的 `click`；按钮 `onclick` 只处理键盘 / 辅助技术触发的 `detail===0`），按住拖动连续选中，抬起后再按同一字母仍可跳转（状态机见 contacts-letter-nav.ts）；滚动高亮当前可见分组（data-contact-letter 头标 + 最近滚动容器），切 tab / 删除末条后不残留已禁用字母。
+- 真人联系人（connect-contacts.svelte.ts）：platform.chat.listImContacts 拉取通讯录（第一项恒为自己 isSelf）；未登录 Connect → 「登录 KepCup Connect 后显示」并带重试按钮（登录后切回 tab 会重新拉取）、旧版本缺方法 → 「重启应用后再试」、失败 → 错误 + 重试；`load()` 带请求序号，过期响应（旧 GET 晚返回 / 旧失败）直接丢弃，写操作成功后使在途 load 失效（已删联系人不复活、备注 / 拉黑不回退），进 tab 的静默重拉失败保留旧列表；列表行显示备注名优先、原显示名、标签、灰色「已拉黑」徽标，自己条目带「我」徽标。
+- 真人联系人编辑页（ContactEditView.svelte）：备注名（trim 后按码点 ≤64）+ 标签（逗号 / 顿号 / 换行分隔，去重，≤20 个、单个 ≤20 字；标签草稿没改过时保留服务端原标签，含逗号的标签再保存不被拆）经 PUT .../meta 保存并原地刷新；保存 / 删除 / 拉黑在途禁用输入防重复点击，失败 toast、成功后列表原地更新（删除后回到列表）；「拉黑联系人」/「解除拉黑」（blocked 状态）与「删除联系人」均有二次确认；自己条目只展示资料与提示——不渲染备注 / 标签 / 删除 / 拉黑，控制器 canAct 对自己恒为 false（双保险，不会误删 / 误拉黑自己）。
+- 自我会话显示：connect-im-format.ts 的 conversationTitle 对 type='self' 返回「我自己」（connectIm.selfConversation）；新建自我会话入口 / 搜索与手输命中自己 / 通讯录自己条目入口由 §11.21 补齐。
 
-**测试**：contacts-index.test.ts（拼音首字母 / 拉丁 / 数字符号 emoji→#、分组排序与无空分组、字母导航禁用态）、contacts-tabs.test.ts（tab 生成与失效回落）、contact-edit.test.ts（标签解析与校验、显示名、草稿）、contacts-actions.test.ts（Bot / 项目组编辑导航次序）、connect-contacts.svelte.test.ts（加载 / 未登录 / 不可用 / 失败、保存 / 删除 / 拉黑 / 解除拉黑、自己不可操作、在途防重）、contacts-ui.test.ts（静态守卫：发消息按钮移除、tab / 字母导航 / 编辑页接线、自己分支无删除拉黑、双语文案齐备）；contacts-cards-compositing.test.ts 同步改列表行；connect-im-format.svelte.test.ts 增 self 标题；packages/chat-store/test/ipc.test.ts 增通讯录 IPC 六通道；packages/shared/test/unit/connect-contract.test.ts 增通讯录与自我会话客户端方法；e2e narrow-layout.spec.ts 通讯录用例改为点条目进 Bot 编辑界面（未在本轮跑 Electron e2e）。
+**测试**：contacts-index.test.ts（拼音首字母 / 拉丁 / 数字符号 emoji→#、分组排序与无空分组、字母导航禁用态、同名按 id 兜底）、contacts-tabs.test.ts（tab 生成与失效回落）、contact-edit.test.ts（标签解析与校验、含逗号原标签保留、显示名、草稿）、contacts-actions.test.ts（Bot / 项目组编辑导航次序）、contacts-letter-nav.test.ts（按下即选中 / 拖动连续选中 / 键盘触发 / 抬起后重按）、connect-contacts.svelte.test.ts（加载 / 未登录 / 不可用 / 失败、乱序响应丢弃、写操作使在途 load 失效、保存 / 删除 / 拉黑 / 解除拉黑、自己不可操作、在途防重）、connect-self-chat.svelte.test.ts（通讯录自己条目入口：连点防重、初始化中等待不误报、超时未就绪提示、未登录 / 错误分支）、contacts-ui.test.ts（静态守卫：发消息按钮移除、tab / 字母导航 / 编辑页接线、自己分支无删除拉黑、双语文案齐备）；contacts-cards-compositing.test.ts 同步改列表行；connect-im-format.svelte.test.ts 增 self 标题；packages/chat-store/test/ipc.test.ts 增通讯录 IPC 六通道；packages/shared/test/unit/connect-contract.test.ts 增通讯录与自我会话客户端方法；e2e narrow-layout.spec.ts 通讯录用例改为点条目进 Bot 编辑界面（未在本轮跑 Electron e2e）。
 
-**未做**：新建自我会话入口（Connect 视图「新建单聊 / 自我备忘」按钮）、搜索 / 新建会话处的自我会话入口；团队端点 tab 暂未加字母索引（保留原有好友栏 / 团队名册结构）；移动端同步未改；Web Console 联系人运维页未做。
+**未做**：团队端点 tab 暂未加字母索引（保留原有好友栏 / 团队名册结构，团队项目组条目仍为点进会话而非设置页）；多音字姓氏按 GB2312 默认音（与部分手机规则不同）；移动端同步未改；Web Console 联系人运维页未做。
 
 ### 11.21 桌面端自我会话入口 UI（2026-12-30，宿主仓）
 
@@ -1413,15 +1413,15 @@ type PresignOptions struct {
 **链路接入**
 
 - packages/chat-store：types.ts 的 ChatApi 增可选 `getOrCreateSelfConversation(signal?) → ServerConversation`；connect-api.ts（ConnectImClientLike / createChatApiFromConnectClient / withRetryOnUnauthorized）与 ipc.ts 新增 `platform:chat:getOrCreateSelfConversation`（调用服务端幂等端点，写回本地会话库并返回 `{ conversation }`，返回记录为本地 `ConversationRecord`）。
-- apps/desktop：preload / shim.d.ts / platform-chat.ts 同步可选方法 `getOrCreateSelfConversation`；旧 preload 缺方法时 `selfConversationAvailable=false`，调用提示重启。
+- apps/desktop：preload / shim.d.ts / platform-chat.ts 同步可选方法 `getOrCreateSelfConversation`；旧 preload 缺方法时 `selfConversationAvailable=false`，运行期调用仍断言并提示重启。
 - connect-im.svelte.ts：`#applyCapabilities` 探测 `selfConversationAvailable`；新增 `openSelfConversation()`（`#chat` 未连接 / 缺方法 / 服务异常分别映射本地化提示；成功后 `loadLocal` + `selectConversation` 选中该会话，已存在时复用同一会话不重复创建）；`#errorText` 增 `CHAT_NOT_OPEN` 登录引导提示。
 
 **UI 入口**
 
-- Connect 视图（ConnectImView.svelte）：左栏标题栏新增「给自己发消息」图标按钮（`data-testid=connect-im-self-chat`）；新建单聊表单顶部新增同样的「给自己发消息」入口行（`connect-im-direct-self`）。
-- 新建单聊搜索 / 手动输入：选中或输入的用户是自己（`userId === connectIm.selfUserId`）时改走自我会话，不创建普通 1:1。
-- 通讯录真人联系人：「自己」条目编辑页（ContactEditView）新增「给自己发消息」按钮（`contact-edit-self-message`），点击确保 Connect 就绪后 `openSelfConversation()` 并 `shell.openConnectIm(conversationId)` 进入会话；未登录 / 未连接时 toast 提示。自己条目仍无备注 / 标签 / 删除 / 拉黑入口。
+- Connect 视图（ConnectImView.svelte）：左栏标题栏新增「给自己发消息」图标按钮（`data-testid=connect-im-self-chat`）；新建单聊表单顶部新增同样的「给自己发消息」入口行（`connect-im-direct-self`）；两处均只在 `connectIm.selfConversationAvailable` 为真时渲染（旧 preload 能力探测为 false 不渲染，不靠点击后报错；`openingSelf` 在途禁用）。
+- 新建单聊搜索 / 手动输入：选中或输入的用户是自己（`userId === connectIm.selfUserId`）时改走自我会话，不创建普通 1:1；旧 preload 缺能力时直接提示重启，不发请求。
+- 通讯录真人联系人：「自己」条目编辑页（ContactEditView）新增「给自己发消息」按钮（`contact-edit-self-message`），仅 `connectIm.selfConversationAvailable` 为真时显示并在在途中禁用（`selfMessagePending`）；动作由 `ConnectSelfChatOpener`（contacts/connect-self-chat.svelte.ts）承担——单次只允许一个在途（连点忽略），idle 先 `init()`、loading 等 `waitForConnectImReady()` 就绪，未登录 → 登录引导、error → 具体错误、等待超时仍未就绪 → 「Connect 尚未就绪，请稍后重试」（新增 `connectIm.selfChatNotReady`，不再误报「尚未连接」），就绪后 `openSelfConversation()` 并 `shell.openConnectIm(conversationId)` 进入会话。自己条目仍无备注 / 标签 / 删除 / 拉黑入口。
 - 自我会话在会话列表展示沿用既有逻辑：标题固定「我自己」（`connectIm.selfConversation`），头像用标题首字占位，详情窗口不显示群管理入口，消息收发沿用既有 composer。
 - 文案：新增 `connectIm.selfChatEntry`（给自己发消息）、`connectIm.errChatNotOpen`（未连接登录引导）。
 
-**测试**：packages/chat-store/test/ipc.test.ts（`platform:chat:getOrCreateSelfConversation` 幂等、写回本地库）；connect-im.svelte.test.ts（`openSelfConversation` 幂等获取并选中、旧 preload 缺方法提示重启）；connect-im-ui.test.ts（入口 testid 与链路守卫、双语文案）；contacts-ui.test.ts（自己编辑页入口与接线守卫）。
+**测试**：packages/chat-store/test/ipc.test.ts（`platform:chat:getOrCreateSelfConversation` 幂等、写回本地库）；connect-im.svelte.test.ts（`openSelfConversation` 幂等获取并选中、旧 preload 缺方法时 `selfConversationAvailable=false` 并提示重启）；connect-im-ui.test.ts（入口 testid、能力探测 false 时两处入口不渲染的模板守卫、双语文案）；connect-self-chat.svelte.test.ts（连点只发一次、初始化中等待不误报、超时未就绪提示、未登录 / 错误分支）；contacts-ui.test.ts（自己编辑页入口、能力隐藏与在途禁用守卫）。

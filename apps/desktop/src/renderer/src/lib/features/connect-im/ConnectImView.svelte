@@ -68,6 +68,11 @@
   /** 打开「给自己发消息」（自我会话，Saved Messages）：已存在则复用，失败弹提示。 */
   async function openSelfChat(): Promise<void> {
     if (openingSelf) return;
+    // 旧 preload 不支持自我会话：入口已隐藏，兜底（搜索 / 手动输入命中自己）也直接提示。
+    if (!connectIm.selfConversationAvailable) {
+      toast.error(t('connectIm.featureUnavailableRestart'));
+      return;
+    }
     openingSelf = true;
     try {
       await connectIm.openSelfConversation();
@@ -206,17 +211,19 @@
       <header class="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3">
         <h1 class="min-w-0 truncate text-sm font-medium">{t('connectIm.title')}</h1>
         <div class="flex shrink-0 items-center gap-1">
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label={t('connectIm.selfChatEntry')}
-            title={t('connectIm.selfChatEntry')}
-            disabled={openingSelf}
-            onclick={() => void openSelfChat()}
-            data-testid="connect-im-self-chat"
-          >
-            <MessageSquareText class="size-4" aria-hidden="true" />
-          </Button>
+          {#if connectIm.selfConversationAvailable}
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={t('connectIm.selfChatEntry')}
+              title={t('connectIm.selfChatEntry')}
+              disabled={openingSelf}
+              onclick={() => void openSelfChat()}
+              data-testid="connect-im-self-chat"
+            >
+              <MessageSquareText class="size-4" aria-hidden="true" />
+            </Button>
+          {/if}
           <Button
             size="icon-sm"
             variant="ghost"
@@ -261,16 +268,18 @@
           data-mode={form.mode}
         >
           {#if form.mode === 'direct'}
-            <button
-              type="button"
-              class="flex w-full items-center gap-2 rounded-md border border-dashed px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/40"
-              disabled={openingSelf}
-              onclick={() => void openSelfChat()}
-              data-testid="connect-im-direct-self"
-            >
-              <MessageSquareText class="size-3.5 shrink-0" aria-hidden="true" />
-              <span class="min-w-0 flex-1 truncate">{t('connectIm.selfChatEntry')}</span>
-            </button>
+            {#if connectIm.selfConversationAvailable}
+              <button
+                type="button"
+                class="flex w-full items-center gap-2 rounded-md border border-dashed px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/40"
+                disabled={openingSelf}
+                onclick={() => void openSelfChat()}
+                data-testid="connect-im-direct-self"
+              >
+                <MessageSquareText class="size-3.5 shrink-0" aria-hidden="true" />
+                <span class="min-w-0 flex-1 truncate">{t('connectIm.selfChatEntry')}</span>
+              </button>
+            {/if}
             {#if connectIm.searchUsersAvailable}
               <div class="space-y-1 text-xs">
                 <span class="text-muted-foreground">{t('connectIm.findUserLabel')}</span>

@@ -11,6 +11,7 @@ const editView = read('ContactEditView.svelte');
 const indexSource = read('contacts-index.ts');
 const letterNavModel = read('contacts-letter-nav.ts');
 const controller = read('connect-contacts.svelte.ts');
+const selfChat = read('connect-self-chat.svelte.ts');
 const tabsSource = read('contacts-tabs.ts');
 const actionsSource = read('contacts-actions.ts');
 
@@ -89,8 +90,17 @@ describe('通讯录改造（静态守卫）', () => {
     expect(editView).toContain('contact-edit-unblock');
     expect(editView).toContain('contact-edit-self-message');
     expect(editView).toContain('onSelfMessage');
-    expect(section).toContain('openConnectSelfChat');
-    expect(section).toContain('connectIm.openSelfConversation');
+    expect(editView).toContain('selfMessagePending');
+    expect(section).toContain('ConnectSelfChatOpener');
+    expect(section).toContain('selfChatOpener.pending');
+    // 旧 preload 缺自我会话方法时隐藏入口（能力探测 false 不渲染按钮）。
+    expect(section).toContain('connectIm.selfConversationAvailable');
+    expect(section).toContain('? () => void selfChatOpener.open()');
+    expect(section).toContain(': undefined}');
+    expect(section).not.toContain('openConnectSelfChat');
+    expect(selfChat).toContain('connectIm.openSelfConversation');
+    expect(selfChat).toContain('waitForConnectImReady');
+    expect(selfChat).toContain('if (this.pending) return');
     expect(editView).toContain('connectContacts.saveMeta');
     expect(editView).toContain('connectContacts.deleteContact');
     expect(editView).toContain('connectContacts.blockContact');
@@ -189,6 +199,7 @@ describe('通讯录改造（静态守卫）', () => {
       'contacts.errNotConnected',
       'contacts.errInvalidInput',
       'connectIm.selfChatEntry',
+      'connectIm.selfChatNotReady',
     ] as const;
     for (const key of keys) {
       expect(zhCN[key], `zh-CN 缺 ${key}`).toBeTruthy();

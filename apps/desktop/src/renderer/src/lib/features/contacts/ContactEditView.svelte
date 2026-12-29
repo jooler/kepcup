@@ -34,11 +34,14 @@
     onBack,
     onDeleted,
     onSelfMessage,
+    selfMessagePending = false,
   }: {
     contact: ImContact;
     onBack: () => void;
     onDeleted?: () => void;
     onSelfMessage?: () => void;
+    /** 「给自己发消息」在途：按钮禁用防连点。 */
+    selfMessagePending?: boolean;
   } = $props();
 
   // isSelf 标记缺失时按登录用户 userId 兜底（不给自己的条目开备注 / 删除 / 拉黑入口）。
@@ -241,6 +244,7 @@
       <Button
         size="sm"
         class="w-full justify-start gap-2"
+        disabled={selfMessagePending}
         onclick={() => onSelfMessage()}
         data-testid="contact-edit-self-message"
       >
