@@ -8,6 +8,7 @@ import { toast } from 'svelte-sonner';
 import { errorText, t } from '$lib/i18n';
 import { core } from '$lib/rpc/client.svelte';
 import {
+  assignConnectConversation,
   assignConversation,
   clearLegacySidebarSections,
   createSection,
@@ -55,6 +56,8 @@ export class SidebarSectionsStore {
   #version = 0;
   /** 在途写入数：有本地乐观写入时忽略服务端广播，避免被旧事件回退一步。 */
   #pending = 0;
+  /** 上一次成功发出的 Connect 侧栏同步载荷签名（相同则跳过重复写入）。 */
+  #lastConnectSync = '';
   /** 写入串行化：保证服务端按用户操作顺序落库。 */
   #writes: Promise<void> = Promise.resolve();
 
@@ -217,6 +220,66 @@ export class SidebarSectionsStore {
     return await run;
   }
 
+  /** 把 Connect 会话移进分组（`null` = 移回未指定）；与本地会话共用分组 / 折叠语义。 */
+  assignConnect(conversationId: string, sectionId: string | null): void {
+    if (conversationId.length === 0) return;
+    const target = sectionId ?? UNASSIGNED_SECTION_ID;
+    this.#commit(assignConnectConversation(this.state, conversationId, target), {
+      method: 'sidebar.connect.assign',
+      input: { conversationId, sectionId: sectionId ?? null },
+    });
+  }
+
+  /** 新建分组并把 Connect 会话立刻放进去（右键「新建分组」就地归类）。 */
+  createAndAssignConnect(name: string, conversationId: string): string | null {
+    if (conversationId.length === 0) return null;
+    const created = createSection(this.state, name);
+    if (created === null) return null;
+    const section = created.state.sections.find((entry) => entry.id === created.id);
+    const next = assignConnectConversation(created.state, conversationId, created.id);
+    this.#commitSequence(next, [
+      {
+        method: 'sidebar.sections.create',
+        input: { id: created.id, name: section?.name ?? name },
+      },
+      {
+        method: 'sidebar.connect.assign',
+        input: { conversationId, sectionId: created.id },
+      },
+    ]);
+    return created.id;
+  }
+
+  /**
+   * 同步 Connect 会话的最小展示元数据（`sidebar.connect.sync`）到 main.db 映射表。
+   * 与其它写入共用串行队列；相同签名不重复发；失败静默（下次数据变化再试），
+   * 不弹 toast——Connect 未登录 / 旧 core 不认识该方法都不应打扰用户。
+   */
+  syncConnect(items: readonly object[]): void {
+    if (items.length === 0) return;
+    const signature = JSON.stringify(items);
+    if (signature === this.#lastConnectSync) return;
+    this.#lastConnectSync = signature;
+    this.#pending += 1;
+    const version = this.#version;
+    this.#writes = this.#writes
+      .then(async () => {
+        try {
+          const layout = layoutOf(await core.call('sidebar.connect.sync', { items }));
+          if (layout !== null && version === this.#version) {
+            this.#version += 1;
+            this.state = layout;
+          }
+        } catch {
+          // 允许下次数据变化重试同一份载荷。
+          this.#lastConnectSync = '';
+        } finally {
+          this.#pending -= 1;
+        }
+      })
+      .catch(() => undefined);
+  }
+
   /** 写入失败后从服务端重读（期间没有更新的本地写入才应用）。 */
   async reload(): Promise<void> {
     const version = this.#version;
@@ -229,13 +292,21 @@ export class SidebarSectionsStore {
   }
 
   #commit(next: SidebarSectionsState, mutation: SidebarMutation): void {
+    this.#commitSequence(next, [mutation]);
+  }
+
+  #commitSequence(next: SidebarSectionsState, mutations: readonly SidebarMutation[]): void {
     this.state = next;
     const version = ++this.#version;
     this.#pending += 1;
     this.#writes = this.#writes
       .then(async () => {
         try {
-          const layout = layoutOf(await core.call(mutation.method, mutation.input));
+          let layout: SidebarLayout | null = null;
+          for (const mutation of mutations) {
+            const result = layoutOf(await core.call(mutation.method, mutation.input));
+            if (result !== null) layout = result;
+          }
           if (layout !== null && version === this.#version) this.state = layout;
         } catch (error) {
           const code = (error as { code?: string } | null)?.code;

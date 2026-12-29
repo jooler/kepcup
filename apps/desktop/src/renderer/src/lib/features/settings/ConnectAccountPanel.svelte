@@ -18,6 +18,7 @@
     type ConnectAccountUser,
   } from '$lib/features/connect-account/platform-connect-account';
   import { isValidE164Phone, normalizePhoneInput } from '$lib/features/connect-account/phone';
+  import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
 
   const api = getConnectAccountApi();
 
@@ -158,6 +159,8 @@
       code = '';
       stopCountdown();
       resendRemaining = 0;
+      // 登录后让常驻的 Connect 状态（左栏混排 / 聊天页）切到新账号。
+      void connectIm.restart();
       toast.success(
         result.isNewUser
           ? t('settings.profileConnectNewUser')
@@ -176,6 +179,7 @@
     try {
       await api.logout();
       status = { authenticated: false, user: null };
+      void connectIm.restart();
       phone = '';
       code = '';
       requestId = null;

@@ -77,19 +77,34 @@ class ShellState {
   }
 
   /**
-   * 阶段 2 步骤 7：桌面端 KepCup Connect 聊天页是否占用主区（与工作台 / 设置页互斥）。
-   * 入口只有设置 → 个人资料下的 KepCup Connect 条目（受 `connectEntryVisible()`
-   * 开关控制：开发环境显示，生产环境隐藏）；左栏不设入口。
+   * 桌面端 KepCup Connect 聊天页是否占用主区（与工作台 / 设置页互斥）。
+   * 入口：左栏顶部 Connect 入口 + 左栏混排的 Connect 会话条目 + 设置 → 个人资料；
+   * 均受 `connectEntryVisible()` 开关控制（开发环境显示，生产环境隐藏）。
    */
   imOpen = $state(false);
 
-  openConnectIm(): void {
+  /**
+   * 左栏点击某条 Connect 会话时带给聊天页的待打开会话 id（一次性目标）：
+   * ConnectImView 在状态就绪后消费并调用 selectConversation，然后清空。
+   */
+  connectImConversationId = $state<string | null>(null);
+
+  openConnectIm(conversationId?: string | null): void {
     this.closeSettings();
+    this.connectImConversationId = conversationId ?? null;
     this.imOpen = true;
   }
 
   closeConnectIm(): void {
     this.imOpen = false;
+    this.connectImConversationId = null;
+  }
+
+  /** 消费待打开的 Connect 会话目标（读一次后清空；状态未就绪时不调用）。 */
+  takeConnectImConversation(): string | null {
+    const target = this.connectImConversationId;
+    this.connectImConversationId = null;
+    return target;
   }
 
   /**

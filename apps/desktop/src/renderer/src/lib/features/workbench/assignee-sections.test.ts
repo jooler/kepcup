@@ -69,6 +69,7 @@ describe('buildAssigneeSections', () => {
       collapsed: {},
       pinned: {},
       leaders: {},
+      connectItems: [],
     };
     const conversations: AssigneeConversation[] = [
       conv({

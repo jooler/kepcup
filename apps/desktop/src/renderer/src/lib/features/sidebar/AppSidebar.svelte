@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick, untrack, type Component } from 'svelte';
+  import { onDestroy, onMount, tick, untrack, type Component } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { dragHandle, dragHandleZone, type DndEvent } from 'svelte-dnd-action';
   import {
@@ -9,6 +9,10 @@
     Search,
     Plus,
     Users,
+    MessageCircle,
+    User,
+    Bot,
+    BadgeCheck,
     MessagesSquare,
     Settings2,
     BookUser,
@@ -42,6 +46,8 @@
   import { parseConversationPreview } from '$lib/conversation-preview';
   import { logoDarkUrl, logoLightUrl } from './sidebar-icons';
   import { ENDPOINT_KIND, IS_MAC_DESKTOP } from '$lib/features/web-shell/endpoint';
+  import { connectEntryVisible } from '$lib/features/connect-account/feature-flag';
+  import { connectIm } from '$lib/features/connect-im/connect-im.svelte';
   import { teamContext } from '$lib/features/team/team-context.svelte';
   import TeamConversationsGroup from '$lib/features/team/TeamConversationsGroup.svelte';
   import BotPairsSection from '$lib/features/bot-pairs/BotPairsSection.svelte';
@@ -108,14 +114,22 @@
   import {
     UNASSIGNED_SECTION_ID,
     SECTION_NAME_MAX,
+    connectSectionIdOf,
     conversationActivityOf,
     isConversationPinned,
     layoutSidebarSections,
     sectionIdOf,
     sectionStepTarget,
-    visibleSectionGroups,
     type SectionGroup,
   } from './sidebar-sections';
+  import {
+    buildConnectSidebarViews,
+    connectKindLabelKey,
+    connectSidebarSyncItems,
+    layoutMixedSidebarSections,
+    type ConnectSidebarView,
+    type MixedSidebarRow,
+  } from './sidebar-connect';
   import {
     anchorFromFinalize,
     boardFlipDurationMs,
@@ -183,6 +197,8 @@
   /** 高亮的对话行：只在对话视图里有（`mainView === 'chats' && id === currentId`，组群输入时无）。 */
   const activeConversationId = $derived(shell.workbenchShown ? null : chat.activeId);
   const workbenchActive = $derived(shell.workbenchShown);
+  /** Connect 入口与混排会话仅桌面端点且开关开启时显示（开发环境显示，生产隐藏）。 */
+  const connectImVisible = $derived(ENDPOINT_KIND === 'desktop' && connectEntryVisible());
   /** 设置 → 通用「显示工作台」；未加载快照前按默认关闭，避免闪一下。 */
   const workbenchNavVisible = $derived(settingsStore.settings?.workbenchEnabled === true);
 
@@ -196,6 +212,7 @@
 
   /** 设置页是否接管左栏：窄屏没有整页设置（NarrowSettings 全屏页），恒为 false。 */
   const settingsPage = $derived(!narrow && shell.settingsOpen);
+  const connectImActive = $derived(!settingsPage && shell.imOpen);
 
   interface SettingsNavEntry {
     id: SettingsPageSection;
@@ -255,6 +272,11 @@
     botActiveTasks.start();
   });
 
+  // Connect 会话列表常驻初始化（左栏混排要读；聊天页离开不销毁）。
+  onMount(() => {
+    if (ENDPOINT_KIND === 'desktop' && connectEntryVisible()) void connectIm.init();
+  });
+
   // 扩展中心「待安装」角标：待安装记录从 localStorage 读入；启动时拉一次已安装
   // 清单对账（已装 / 已更新的记录自动消失），并订阅后台下载完成事件。
   // 侧栏在 core 就绪前就会挂载，必须等 core ready 再调 RPC，否则启动阶段会报
@@ -295,6 +317,8 @@
 
   /** 右键上下文菜单（视口坐标 + 目标会话）。 */
   let contextMenu = $state<{ x: number; y: number; conversationId: string } | null>(null);
+  /** Connect 会话条目的右键菜单（只含「移动到」分组等少量操作）。 */
+  let connectContextMenu = $state<{ x: number; y: number; conversationId: string } | null>(null);
   /** 「移动到」子菜单。creatingSection 为真时子菜单里是名称输入，不因指针移出而收起。 */
   let moveMenu = $state<{ x: number; y: number } | null>(null);
   let creatingSection = $state(false);
@@ -667,15 +691,45 @@
       botPairs.setActive(false);
     }
   });
+  /** Connect 会话左栏视图：仅在开关开启且本地聊天库就绪时展示；本地映射表提供分组归属。 */
+  const connectSidebarViews = $derived.by(() => {
+    if (!connectImVisible || connectIm.status !== 'ready') return [];
+    return buildConnectSidebarViews(
+      sidebarSections.state,
+      connectIm.conversations,
+      connectIm.previews,
+      connectIm.membersByConversation,
+      connectIm.selfUserId,
+    );
+  });
+  // 把 Connect 会话的最小元数据同步进 main.db 映射表（同签名去重；在途写入串行）。
+  $effect(() => {
+    if (!connectImVisible || connectIm.status !== 'ready') return;
+    const conversations = connectIm.conversations;
+    const previews = connectIm.previews;
+    const members = connectIm.membersByConversation;
+    const selfUserId = connectIm.selfUserId;
+    untrack(() => {
+      const views = buildConnectSidebarViews(
+        sidebarSections.state,
+        conversations,
+        previews,
+        members,
+        selfUserId,
+      );
+      sidebarSections.syncConnect(connectSidebarSyncItems(views));
+    });
+  });
+
   /** 左栏是否还有可见对话：只有管家且关闭显示时按空列表处理（不残留空组 / 分隔线）；
-   *  配对会话仅在开关打开时计入。 */
+   *  配对会话仅在开关打开时计入；Connect 会话混排计入。 */
   const hasVisibleConversations = $derived(
     sidebarHasVisibleConversations({
       butlerCount: butlerConversations.length,
       otherCount: sidebarPartition.others.length,
       showBotPairs,
       pairCount: botPairs.pairs.length,
-    }),
+    }) || connectSidebarViews.length > 0,
   );
   const sectionLayout = $derived(
     layoutSidebarSections(
@@ -684,30 +738,74 @@
       (conversation) => activitySnapshot[conversation.id] ?? conversationActivityOf(conversation),
     ),
   );
+  /** 本地对话与 Connect 会话按同一套分组顺序 / 置顶 / 活跃时间混排。 */
+  const mixedSectionLayout = $derived(
+    layoutMixedSidebarSections(
+      sidebarPartition.others,
+      connectSidebarViews,
+      sidebarSections.state,
+      (conversation) => activitySnapshot[conversation.id] ?? conversationActivityOf(conversation),
+    ),
+  );
+  const mixedGroupsById = $derived(
+    new Map(mixedSectionLayout.groups.map((group) => [group.id, group] as const)),
+  );
+  /** 某分组内的混排行；没有分组标题时管家并进「未指定」组最前面。 */
+  function mixedRowsForGroup(groupId: string): MixedSidebarRow<ConversationView>[] {
+    const mixed = mixedGroupsById.get(groupId)?.rows ?? [];
+    if (mixedSectionLayout.showHeaders || groupId !== UNASSIGNED_SECTION_ID) return mixed;
+    return [
+      ...butlerConversations.map((conversation): MixedSidebarRow<ConversationView> => ({
+        kind: 'conversation',
+        id: conversation.id,
+        conversation,
+        pinned: true,
+        activity: 0,
+      })),
+      ...mixed,
+    ];
+  }
   /**
    * 图标模式没有组名可点，折叠会把对话藏起来且无法展开，所以这里忽略折叠，
    * 只沿用分组顺序。管家仍在最前。组名隐藏后分组之间用分隔线区分（样式同
    * 工作台下方的分隔线）；只有「未指定」时不显示线。
    */
   const iconGroups = $derived.by(() => {
-    if (!sectionLayout.showHeaders) {
+    if (!mixedSectionLayout.showHeaders) {
       return [
         {
           id: UNASSIGNED_SECTION_ID,
-          conversations: [
-            ...butlerConversations,
-            ...sectionLayout.groups.flatMap((group) => group.conversations),
+          rows: [
+            ...butlerConversations.map((conversation): MixedSidebarRow<ConversationView> => ({
+              kind: 'conversation',
+              id: conversation.id,
+              conversation,
+              pinned: true,
+              activity: 0,
+            })),
+            ...(mixedGroupsById.get(UNASSIGNED_SECTION_ID)?.rows ?? []),
           ],
         },
       ];
     }
     return [
       ...(butlerConversations.length > 0
-        ? [{ id: 'butler', conversations: butlerConversations }]
+        ? [
+            {
+              id: 'butler',
+              rows: butlerConversations.map((conversation): MixedSidebarRow<ConversationView> => ({
+                kind: 'conversation',
+                id: conversation.id,
+                conversation,
+                pinned: true,
+                activity: 0,
+              })),
+            },
+          ]
         : []),
-      ...sectionLayout.groups
-        .filter((group) => group.conversations.length > 0)
-        .map((group) => ({ id: group.id, conversations: group.conversations })),
+      ...mixedSectionLayout.groups
+        .filter((group) => group.rows.length > 0)
+        .map((group) => ({ id: group.id, rows: group.rows })),
     ];
   });
   const contextIsButler = $derived(isButlerConversation(contextConversation ?? undefined));
@@ -733,18 +831,23 @@
     }
   });
 
-  /** 只有「未指定」时管家并进同一条列表；有分组标题时管家留在标题之外。 */
-  function conversationsInGroup(
-    groupId: string,
-    conversations: ConversationView[],
-  ): ConversationView[] {
-    if (sectionLayout.showHeaders || groupId !== UNASSIGNED_SECTION_ID) return conversations;
-    return [...butlerConversations, ...conversations];
-  }
   const contextSectionId = $derived(
     contextMenu === null
       ? UNASSIGNED_SECTION_ID
       : sectionIdOf(sidebarSections.state, contextMenu.conversationId),
+  );
+  const connectContextSectionId = $derived(
+    connectContextMenu === null
+      ? UNASSIGNED_SECTION_ID
+      : connectSectionIdOf(sidebarSections.state, connectContextMenu.conversationId),
+  );
+  /** 「移动到」菜单当前高亮的分组：本地会话菜单与 Connect 会话菜单共用同一子菜单。 */
+  const moveMenuSectionId = $derived(
+    contextMenu !== null
+      ? contextSectionId
+      : connectContextMenu !== null
+        ? connectContextSectionId
+        : UNASSIGNED_SECTION_ID,
   );
 
   function sectionLabel(sectionId: string): string {
@@ -758,6 +861,7 @@
   function openContextMenu(event: MouseEvent, conversationId: string): void {
     event.preventDefault();
     sectionMenu = null;
+    connectContextMenu = null;
     renameCancelled = true;
     renamingSectionId = null;
     contextMenu = {
@@ -772,6 +876,7 @@
 
   function closeContextMenu(): void {
     contextMenu = null;
+    connectContextMenu = null;
     moveMenu = null;
     creatingSection = false;
     sectionDraft = '';
@@ -779,6 +884,20 @@
       clearTimeout(moveCloseTimer);
       moveCloseTimer = null;
     }
+  }
+
+  /** Connect 会话条目的右键菜单（只提供「移动到」分组 / 新建分组）。 */
+  function openConnectContextMenu(event: MouseEvent, conversationId: string): void {
+    event.preventDefault();
+    sectionMenu = null;
+    closeContextMenu();
+    renameCancelled = true;
+    renamingSectionId = null;
+    connectContextMenu = {
+      x: Math.min(event.clientX, window.innerWidth - 220),
+      y: Math.min(event.clientY, window.innerHeight - 220),
+      conversationId,
+    };
   }
 
   function openMoveMenu(anchor: HTMLElement): void {
@@ -806,7 +925,7 @@
       moveCloseTimer = null;
       if (creatingSection) return;
       const hovered = document.querySelector(
-        '[data-testid="conversation-move-menu"]:hover, [data-testid="context-move-to"]:hover',
+        '[data-testid="conversation-move-menu"]:hover, [data-testid="context-move-to"]:hover, [data-testid="connect-context-move-to"]:hover',
       );
       if (hovered) return;
       moveMenu = null;
@@ -821,9 +940,22 @@
   }
 
   function moveConversationTo(sectionId: string): void {
+    if (connectContextMenu !== null) {
+      sidebarSections.assignConnect(
+        connectContextMenu.conversationId,
+        sectionId === UNASSIGNED_SECTION_ID ? null : sectionId,
+      );
+      closeContextMenu();
+      return;
+    }
     if (!contextMenu || contextIsButler) return;
     sidebarSections.assign(contextMenu.conversationId, sectionId);
     closeContextMenu();
+  }
+
+  /** 点击 Connect 会话条目：打开（或切到）Connect 聊天页并选中该会话。 */
+  function openConnectConversation(conversationId: string): void {
+    shell.openConnectIm(conversationId);
   }
 
   /** 右键置顶 / 取消置顶：只影响所在分组内的先后，立即生效。 */
@@ -841,6 +973,15 @@
 
   function confirmCreateSection(event?: Event): void {
     event?.preventDefault();
+    if (connectContextMenu !== null) {
+      const id = sidebarSections.createAndAssignConnect(
+        sectionDraft,
+        connectContextMenu.conversationId,
+      );
+      if (id === null) return;
+      closeContextMenu();
+      return;
+    }
     if (!contextMenu || contextIsButler) return;
     const id = sidebarSections.createAndAssign(sectionDraft, contextMenu.conversationId);
     if (id === null) return;
@@ -959,7 +1100,9 @@
    */
   const sectionDisplayGroups = $derived(
     sectionLayout.showHeaders || butlerConversations.length === 0
-      ? visibleSectionGroups(sectionLayout.groups)
+      ? sectionLayout.groups.filter(
+          (group) => (mixedGroupsById.get(group.id)?.count ?? group.conversations.length) > 0,
+        )
       : sectionLayout.groups,
   );
 
@@ -1307,6 +1450,173 @@
   </div>
 {/snippet}
 
+{#snippet moveSubmenu()}
+  {#if moveMenu && (connectContextMenu !== null || (contextMenu !== null && !contextIsButler))}
+    <div
+      class="app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
+      style="left: {moveMenu.x}px; top: {moveMenu.y}px;"
+      role="group"
+      aria-label={t('sidebar.moveTo')}
+      use:mountAboveDragRegion
+      onpointerenter={cancelCloseMoveMenu}
+      onpointerleave={scheduleCloseMoveMenu}
+      data-testid="conversation-move-menu"
+    >
+      <div class="max-h-80 overflow-y-auto">
+        {#each sectionLayout.groups as group (group.id)}
+          {@const current = moveMenuSectionId === group.id}
+          <button
+            type="button"
+            class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-accent"
+            onclick={() => moveConversationTo(group.id)}
+            data-current={current ? 'true' : undefined}
+            data-testid={group.id === UNASSIGNED_SECTION_ID
+              ? 'context-move-unassigned'
+              : `context-move-section-${group.id}`}
+          >
+            {#if current}
+              <Check class="size-3.5 shrink-0" />
+            {:else}
+              <Folder class="size-3.5 shrink-0" />
+            {/if}
+            <span class="min-w-0 flex-1 truncate">{sectionLabel(group.id)}</span>
+          </button>
+        {/each}
+      </div>
+      <div class="my-1 h-px bg-border"></div>
+      {#if creatingSection}
+        <form class="flex items-center gap-1 px-1 py-1" onsubmit={confirmCreateSection}>
+          <Input
+            bind:value={sectionDraft}
+            bind:ref={sectionNameInput}
+            maxlength={SECTION_NAME_MAX}
+            placeholder={t('sidebar.sectionNamePlaceholder')}
+            class="h-8 min-w-0 flex-1 text-sm"
+            data-testid="section-name-input"
+          />
+          <button
+            type="submit"
+            class="shrink-0 rounded-lg px-2 py-1.5 text-sm hover:bg-accent"
+            data-testid="section-create-confirm"
+          >
+            {t('sidebar.createSectionConfirm')}
+          </button>
+        </form>
+      {:else}
+        <button
+          type="button"
+          class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-accent"
+          onclick={beginCreateSection}
+          data-testid="context-create-section"
+        >
+          <FolderPlus class="size-3.5" />
+          {t('sidebar.createSection')}
+        </button>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet connectKindIcon(kind: ConnectSidebarView['itemKind'])}
+  {#if kind === 'official'}
+    <BadgeCheck
+      size={14}
+      strokeWidth={2.25}
+      class="size-3.5! shrink-0 text-emerald-600 dark:text-emerald-400"
+      aria-hidden="true"
+    />
+  {:else if kind === 'bot'}
+    <Bot
+      size={14}
+      strokeWidth={2.25}
+      class="size-3.5! shrink-0 text-amber-500 dark:text-amber-400"
+      aria-hidden="true"
+    />
+  {:else}
+    <User
+      size={14}
+      strokeWidth={2.25}
+      class="size-3.5! shrink-0 text-sky-600 dark:text-sky-400"
+      aria-hidden="true"
+    />
+  {/if}
+{/snippet}
+
+<!-- Connect 会话条目类型标记（真人 / 数字员工 / 官方来源）：与名字同一行的小图标，
+     无底色 / 阴影；title 与 aria-label 给出类型名。 -->
+{#snippet connectKindBadge(kind: ConnectSidebarView['itemKind'])}
+  <span
+    class="inline-flex shrink-0 items-center"
+    role="img"
+    title={t(connectKindLabelKey(kind))}
+    aria-label={t(connectKindLabelKey(kind))}
+    data-testid="connect-kind-badge"
+    data-connect-kind={kind}
+  >
+    {@render connectKindIcon(kind)}
+  </span>
+{/snippet}
+
+{#snippet connectAvatar(view: ConnectSidebarView)}
+  <span
+    class="flex size-12 shrink-0 items-center justify-center rounded-full bg-muted text-base font-medium text-muted-foreground"
+    aria-hidden="true"
+  >
+    {view.title.slice(0, 1).toUpperCase()}
+  </span>
+{/snippet}
+
+<!-- Connect（真人即时通讯）会话行：与本地对话行同层渲染，带类型标记与未读 /
+     预览，右键只提供「移动到」分组（复用同一子菜单）。 -->
+{#snippet connectRow(view: ConnectSidebarView)}
+  {@const active = shell.imOpen && connectIm.selectedConversationId === view.conversationId}
+  <Sidebar.MenuItem>
+    <div
+      class="app-no-drag group/conversation relative flex w-full items-center"
+      role="presentation"
+      oncontextmenu={(event) => openConnectContextMenu(event, view.conversationId)}
+      data-testid={`connect-row-${view.conversationId}`}
+      data-item-kind={view.itemKind}
+    >
+      <Sidebar.MenuButton
+        class="h-auto min-w-0 flex-1 cursor-pointer gap-2 rounded-lg p-1 {SIDEBAR_ROW_ACTIVE_CLASS} [&_svg]:size-auto"
+        isActive={active}
+        onclick={() => openConnectConversation(view.conversationId)}
+        data-testid={`connect-item-${view.conversationId}`}
+      >
+        <span class="relative inline-flex shrink-0">
+          {@render connectAvatar(view)}
+        </span>
+        <span class="grid min-w-0 flex-1 gap-0.5 text-left leading-tight">
+          <span class="flex min-w-0 items-center justify-between gap-1">
+            <span class="flex min-w-0 flex-1 items-center gap-1">
+              {@render connectKindBadge(view.itemKind)}
+              <span class="min-w-0 truncate text-sm" data-testid="connect-name">
+                {view.title}
+              </span>
+            </span>
+          </span>
+          {#if view.preview.length > 0 || view.unreadCount > 0}
+            <span class="flex min-h-4 min-w-0 items-center gap-1 text-xs text-muted-foreground">
+              {#if view.unreadCount > 0}
+                <span
+                  class="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground"
+                  data-testid="connect-unread"
+                >
+                  {view.unreadCount > 99 ? '99+' : view.unreadCount}
+                </span>
+              {/if}
+              {#if view.preview.length > 0}
+                <span class="truncate" data-testid="connect-preview">{view.preview}</span>
+              {/if}
+            </span>
+          {/if}
+        </span>
+      </Sidebar.MenuButton>
+    </div>
+  </Sidebar.MenuItem>
+{/snippet}
+
 {#snippet conversationRow(conversation: ConversationView)}
   <!-- 预览行只在有内容（预览文本或未读/执行中信号）时渲染：
        什么都没有的条目只剩名称一行，与头像垂直居中。待确认权限不再占第二行，
@@ -1638,6 +1948,44 @@
             <!-- 设置页接管左栏：分类列表替换对话列表（工作台入口一并隐藏）。 -->
             {@render settingsNav(collapsed)}
           {:else}
+            {#if !narrow && connectImVisible}
+              <!-- Connect 聊天入口：桌面端点 + connectEntryVisible()（开发环境显示）。 -->
+              {#if collapsed}
+                <Sidebar.Menu class="items-center">
+                  <Sidebar.MenuItem class="w-auto">
+                    <Tooltip.Root>
+                      <Tooltip.Trigger
+                        class="relative flex size-[52px] cursor-pointer items-center justify-center rounded-xl
+                      transition-colors hover:bg-sidebar-accent {SIDEBAR_ICON_ACTIVE_CLASS}"
+                        data-active={connectImActive ? 'true' : undefined}
+                        aria-label={t('connectIm.title')}
+                        onclick={() => shell.openConnectIm()}
+                        data-testid="connect-im-nav"
+                      >
+                        <MessageCircle class="size-5" aria-hidden="true" />
+                      </Tooltip.Trigger>
+                      <Tooltip.Content side="right">{t('connectIm.title')}</Tooltip.Content>
+                    </Tooltip.Root>
+                  </Sidebar.MenuItem>
+                </Sidebar.Menu>
+              {:else}
+                <Sidebar.Menu>
+                  <Sidebar.MenuItem>
+                    <Sidebar.MenuButton
+                      class="h-auto min-w-0 flex-1 cursor-pointer gap-2 rounded-lg px-2 py-1 {SIDEBAR_ROW_ACTIVE_CLASS}"
+                      isActive={connectImActive}
+                      onclick={() => shell.openConnectIm()}
+                      data-testid="connect-im-nav"
+                    >
+                      <MessageCircle class="size-4" aria-hidden="true" />
+                      <span class="min-w-0 flex-1 truncate text-left text-sm">
+                        {t('connectIm.title')}
+                      </span>
+                    </Sidebar.MenuButton>
+                  </Sidebar.MenuItem>
+                </Sidebar.Menu>
+              {/if}
+            {/if}
             {#if !narrow && workbenchNavVisible}
               <!-- 工作台入口（D90）：管家之上，不参与分组；图标模式只剩图标。关闭时入口与分隔线一并隐藏。 -->
               {#if collapsed}
@@ -1701,85 +2049,138 @@
                   ></div>
                 {/if}
                 <Sidebar.Menu class="items-center">
-                  {#each group.conversations as conversation (conversation.id)}
-                    {@const pendingCount = permissions.pendingCountOf(conversation.id)}
-                    {@const leaderBadge = groupLeaderBadgePlacement({
-                      expanded: false,
-                      hasPendingCard: pendingCount > 0,
-                      groupLeader: isConversationGroupLeader(sidebarSections.state, conversation),
-                    })}
-                    <Sidebar.MenuItem class="w-auto">
-                      <Tooltip.Root>
-                        <Tooltip.Trigger
-                          class="relative flex size-[52px] cursor-pointer items-center justify-center rounded-xl
+                  {#each group.rows as row (`${row.kind}:${row.id}`)}
+                    {#if row.kind === 'conversation'}
+                      {@const conversation = row.conversation}
+                      {@const pendingCount = permissions.pendingCountOf(conversation.id)}
+                      {@const leaderBadge = groupLeaderBadgePlacement({
+                        expanded: false,
+                        hasPendingCard: pendingCount > 0,
+                        groupLeader: isConversationGroupLeader(sidebarSections.state, conversation),
+                      })}
+                      <Sidebar.MenuItem class="w-auto">
+                        <Tooltip.Root>
+                          <Tooltip.Trigger
+                            class="relative flex size-[52px] cursor-pointer items-center justify-center rounded-xl
                         transition-colors hover:bg-sidebar-accent {SIDEBAR_ICON_ACTIVE_CLASS}"
-                          data-active={activeConversationId === conversation.id
-                            ? 'true'
-                            : undefined}
-                          onclick={() => void selectConversation(conversation.id)}
-                          ondblclick={(event) => {
-                            if (detachedBotWindowRequest(conversation, ENDPOINT_KIND) === null)
-                              return;
-                            event.preventDefault();
-                            void openBotInWindow(conversation);
-                          }}
-                          oncontextmenu={(event) => openContextMenu(event, conversation.id)}
-                          data-testid={`conversation-item-${conversation.id}`}
-                        >
-                          {@render conversationAvatar(conversation)}
-                          {#if (conversation.runningBotIds?.length ?? 0) > 0}
-                            <span
-                              class="absolute right-0.5 bottom-0.5 size-2.5 animate-pulse rounded-full bg-emerald-500 ring-2 ring-sidebar"
-                              title={t('sidebar.runningSuffix')}
-                              data-testid="running-dot"
-                            ></span>
-                          {/if}
-                          {#if pendingCount > 0}
-                            {@render pendingPermissionCard(pendingCount, '-top-0.5 -right-0.5')}
-                            <!-- @ 提及角标（DEV-146）：优先于未读数，与团队切片窄行同款。 -->
-                          {:else if (chat.mentionCounts[conversation.id] ?? 0) > 0 && !chat.isViewing(conversation.id)}
-                            <span
-                              class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground"
-                              title={t('team.mentionBadge')}
-                              data-testid="mention-badge"
-                            >
-                              @{chat.mentionCounts[conversation.id]}
+                            data-active={activeConversationId === conversation.id
+                              ? 'true'
+                              : undefined}
+                            onclick={() => void selectConversation(conversation.id)}
+                            ondblclick={(event) => {
+                              if (detachedBotWindowRequest(conversation, ENDPOINT_KIND) === null)
+                                return;
+                              event.preventDefault();
+                              void openBotInWindow(conversation);
+                            }}
+                            oncontextmenu={(event) => openContextMenu(event, conversation.id)}
+                            data-testid={`conversation-item-${conversation.id}`}
+                          >
+                            {@render conversationAvatar(conversation)}
+                            {#if (conversation.runningBotIds?.length ?? 0) > 0}
+                              <span
+                                class="absolute right-0.5 bottom-0.5 size-2.5 animate-pulse rounded-full bg-emerald-500 ring-2 ring-sidebar"
+                                title={t('sidebar.runningSuffix')}
+                                data-testid="running-dot"
+                              ></span>
+                            {/if}
+                            {#if pendingCount > 0}
+                              {@render pendingPermissionCard(pendingCount, '-top-0.5 -right-0.5')}
+                              <!-- @ 提及角标（DEV-146）：优先于未读数，与团队切片窄行同款。 -->
+                            {:else if (chat.mentionCounts[conversation.id] ?? 0) > 0 && !chat.isViewing(conversation.id)}
+                              <span
+                                class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground"
+                                title={t('team.mentionBadge')}
+                                data-testid="mention-badge"
+                              >
+                                @{chat.mentionCounts[conversation.id]}
+                              </span>
+                            {:else if (conversation.unreadCount ?? 0) > 0 && !chat.isViewing(conversation.id)}
+                              <span
+                                class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground"
+                                data-testid="unread-badge"
+                              >
+                                {conversation.unreadCount}
+                              </span>
+                            {/if}
+                            {#if leaderBadge.visible && leaderBadge.variant === 'corner'}
+                              {@render groupLeaderBadgeCorner(leaderBadge.positionClass)}
+                            {/if}
+                          </Tooltip.Trigger>
+                          <!-- 套件浮层基类是 inline-flex（横排）：这里改列方向，
+                           名称一行、单行预览一行，超宽各自截断（上限 16rem）。 -->
+                          <Tooltip.Content
+                            side="right"
+                            class="flex max-w-64 flex-col items-stretch gap-0.5"
+                          >
+                            <span class="truncate text-sm">
+                              {isNamePending(conversation) ? '' : nameOf(conversation)}
                             </span>
-                          {:else if (conversation.unreadCount ?? 0) > 0 && !chat.isViewing(conversation.id)}
+                            {#if previewOf(conversation).length > 0}
+                              {@const tipPreview = parseConversationPreview(
+                                previewOf(conversation),
+                              )}
+                              <span
+                                class="flex max-w-full min-w-0 items-center gap-1 text-xs opacity-80"
+                              >
+                                {#if tipPreview.kind === 'task'}
+                                  <ListTodo size={12} class="shrink-0" aria-hidden="true" />
+                                {/if}
+                                <span class="truncate">{tipPreview.text}</span>
+                              </span>
+                            {/if}
+                          </Tooltip.Content>
+                        </Tooltip.Root>
+                      </Sidebar.MenuItem>
+                    {:else}
+                      {@const view = row.view}
+                      <Sidebar.MenuItem class="w-auto">
+                        <Tooltip.Root>
+                          <Tooltip.Trigger
+                            class="relative flex size-[52px] cursor-pointer items-center justify-center rounded-xl
+                          transition-colors hover:bg-sidebar-accent {SIDEBAR_ICON_ACTIVE_CLASS}"
+                            data-active={shell.imOpen &&
+                            connectIm.selectedConversationId === view.conversationId
+                              ? 'true'
+                              : undefined}
+                            onclick={() => openConnectConversation(view.conversationId)}
+                            oncontextmenu={(event) =>
+                              openConnectContextMenu(event, view.conversationId)}
+                            data-testid={`connect-item-${view.conversationId}`}
+                            data-item-kind={view.itemKind}
+                          >
+                            {@render connectAvatar(view)}
                             <span
-                              class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground"
-                              data-testid="unread-badge"
+                              class="absolute bottom-0 left-0 z-10 inline-flex items-center justify-center rounded-full bg-sidebar p-0.5"
+                              role="img"
+                              title={t(connectKindLabelKey(view.itemKind))}
+                              aria-label={t(connectKindLabelKey(view.itemKind))}
+                              data-testid="connect-kind-badge"
+                              data-connect-kind={view.itemKind}
                             >
-                              {conversation.unreadCount}
+                              {@render connectKindIcon(view.itemKind)}
                             </span>
-                          {/if}
-                          {#if leaderBadge.visible && leaderBadge.variant === 'corner'}
-                            {@render groupLeaderBadgeCorner(leaderBadge.positionClass)}
-                          {/if}
-                        </Tooltip.Trigger>
-                        <!-- 套件浮层基类是 inline-flex（横排）：这里改列方向，
-                         名称一行、单行预览一行，超宽各自截断（上限 16rem）。 -->
-                        <Tooltip.Content
-                          side="right"
-                          class="flex max-w-64 flex-col items-stretch gap-0.5"
-                        >
-                          <span class="truncate text-sm">
-                            {isNamePending(conversation) ? '' : nameOf(conversation)}
-                          </span>
-                          {#if previewOf(conversation).length > 0}
-                            {@const tipPreview = parseConversationPreview(previewOf(conversation))}
-                            <span
-                              class="flex max-w-full min-w-0 items-center gap-1 text-xs opacity-80"
-                            >
-                              {#if tipPreview.kind === 'task'}
-                                <ListTodo size={12} class="shrink-0" aria-hidden="true" />
-                              {/if}
-                              <span class="truncate">{tipPreview.text}</span>
-                            </span>
-                          {/if}
-                        </Tooltip.Content>
-                      </Tooltip.Root>
-                    </Sidebar.MenuItem>
+                            {#if view.unreadCount > 0}
+                              <span
+                                class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] text-primary-foreground"
+                                data-testid="connect-unread"
+                              >
+                                {view.unreadCount > 99 ? '99+' : view.unreadCount}
+                              </span>
+                            {/if}
+                          </Tooltip.Trigger>
+                          <Tooltip.Content
+                            side="right"
+                            class="flex max-w-64 flex-col items-stretch gap-0.5"
+                          >
+                            <span class="truncate text-sm">{view.title}</span>
+                            {#if view.preview.length > 0}
+                              <span class="truncate text-xs opacity-80">{view.preview}</span>
+                            {/if}
+                          </Tooltip.Content>
+                        </Tooltip.Root>
+                      </Sidebar.MenuItem>
+                    {/if}
                   {/each}
                 </Sidebar.Menu>
               {/each}
@@ -1821,7 +2222,7 @@
                       aria-hidden="true"
                     ></div>
                   {:else}
-                    {@const rows = conversationsInGroup(group.id, group.conversations)}
+                    {@const rows = mixedRowsForGroup(group.id)}
                     <!-- data-sidebar-section 随克隆带到 body 上的浮动副本，用于克隆样式定界。 -->
                     <div data-sidebar-section class="relative mt-2 rounded-md">
                       {#if sectionLayout.showHeaders}
@@ -1862,7 +2263,7 @@
                                 class="shrink-0 tabular-nums"
                                 data-testid={`section-count-${group.id}`}
                               >
-                                {group.count}
+                                {mixedGroupsById.get(group.id)?.count ?? group.count}
                               </span>
                             {/if}
                           </button>
@@ -1870,8 +2271,12 @@
                       {/if}
                       {#if !group.collapsed && rows.length > 0}
                         <Sidebar.Menu class={sectionLayout.showHeaders ? 'mt-1' : ''}>
-                          {#each rows as conversation (conversation.id)}
-                            {@render conversationRow(conversation)}
+                          {#each rows as row (`${row.kind}:${row.id}`)}
+                            {#if row.kind === 'conversation'}
+                              {@render conversationRow(row.conversation)}
+                            {:else}
+                              {@render connectRow(row.view)}
+                            {/if}
                           {/each}
                         </Sidebar.Menu>
                       {/if}
@@ -2386,70 +2791,51 @@
       )}
     {/if}
   </div>
-  {#if moveMenu && !contextIsButler}
-    <div
-      class="app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
-      style="left: {moveMenu.x}px; top: {moveMenu.y}px;"
-      role="group"
-      aria-label={t('sidebar.moveTo')}
-      use:mountAboveDragRegion
-      onpointerenter={cancelCloseMoveMenu}
+  {@render moveSubmenu()}
+{/if}
+
+{#if connectContextMenu}
+  <button
+    type="button"
+    class="app-no-drag fixed inset-0 z-40 cursor-default"
+    aria-label={t('common.close')}
+    onclick={closeContextMenu}
+    use:mountAboveDragRegion
+    oncontextmenu={(event) => {
+      event.preventDefault();
+      closeContextMenu();
+    }}
+    data-testid="connect-context-backdrop"
+  ></button>
+  <div
+    class="app-no-drag fixed z-50 w-52 rounded-xl border bg-popover p-1 shadow-xl"
+    style="left: {connectContextMenu.x}px; top: {connectContextMenu.y}px;"
+    role="menu"
+    use:mountAboveDragRegion
+    data-testid={`connect-context-${connectContextMenu.conversationId}`}
+  >
+    <button
+      type="button"
+      role="menuitem"
+      aria-haspopup="menu"
+      aria-expanded={moveMenu !== null}
+      class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-accent
+        {moveMenu !== null ? 'bg-accent' : ''}"
+      onpointerenter={(event) => {
+        if (event.currentTarget instanceof HTMLElement) openMoveMenu(event.currentTarget);
+      }}
       onpointerleave={scheduleCloseMoveMenu}
-      data-testid="conversation-move-menu"
+      onclick={(event) => {
+        if (event.currentTarget instanceof HTMLElement) openMoveMenu(event.currentTarget);
+      }}
+      data-testid="connect-context-move-to"
     >
-      <div class="max-h-80 overflow-y-auto">
-        {#each sectionLayout.groups as group (group.id)}
-          {@const current = contextSectionId === group.id}
-          <button
-            type="button"
-            class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-accent"
-            onclick={() => moveConversationTo(group.id)}
-            data-current={current ? 'true' : undefined}
-            data-testid={group.id === UNASSIGNED_SECTION_ID
-              ? 'context-move-unassigned'
-              : `context-move-section-${group.id}`}
-          >
-            {#if current}
-              <Check class="size-3.5 shrink-0" />
-            {:else}
-              <Folder class="size-3.5 shrink-0" />
-            {/if}
-            <span class="min-w-0 flex-1 truncate">{sectionLabel(group.id)}</span>
-          </button>
-        {/each}
-      </div>
-      <div class="my-1 h-px bg-border"></div>
-      {#if creatingSection}
-        <form class="flex items-center gap-1 px-1 py-1" onsubmit={confirmCreateSection}>
-          <Input
-            bind:value={sectionDraft}
-            bind:ref={sectionNameInput}
-            maxlength={SECTION_NAME_MAX}
-            placeholder={t('sidebar.sectionNamePlaceholder')}
-            class="h-8 min-w-0 flex-1 text-sm"
-            data-testid="section-name-input"
-          />
-          <button
-            type="submit"
-            class="shrink-0 rounded-lg px-2 py-1.5 text-sm hover:bg-accent"
-            data-testid="section-create-confirm"
-          >
-            {t('sidebar.createSectionConfirm')}
-          </button>
-        </form>
-      {:else}
-        <button
-          type="button"
-          class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-accent"
-          onclick={beginCreateSection}
-          data-testid="context-create-section"
-        >
-          <FolderPlus class="size-3.5" />
-          {t('sidebar.createSection')}
-        </button>
-      {/if}
-    </div>
-  {/if}
+      <Folder class="size-3.5" />
+      <span class="min-w-0 flex-1 truncate">{t('sidebar.moveTo')}</span>
+      <ChevronRight class="size-3.5 text-muted-foreground" />
+    </button>
+  </div>
+  {@render moveSubmenu()}
 {/if}
 
 {#if sectionMenu}

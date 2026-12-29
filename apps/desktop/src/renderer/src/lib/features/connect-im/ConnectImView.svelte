@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onMount } from 'svelte';
   import { Plus, RefreshCw, Trash2, Users } from '@lucide/svelte';
   import { toast } from 'svelte-sonner';
   import { t } from '$lib/i18n';
@@ -18,8 +18,26 @@
     void connectIm.init();
   });
 
-  onDestroy(() => {
-    connectIm.dispose();
+  // Connect 状态是应用级常驻的（左栏混排也读它），离开聊天页不销毁。
+  // 左栏点击某条 Connect 会话时经 shell.connectImConversationId 传一次性目标，
+  // 状态就绪后消费并选中该会话。
+  let openingTarget = $state(false);
+  $effect(() => {
+    const status = connectIm.status;
+    const target = shell.connectImConversationId;
+    if (status !== 'ready' || target === null || openingTarget) return;
+    openingTarget = true;
+    const id = shell.takeConnectImConversation();
+    if (id === null) {
+      openingTarget = false;
+      return;
+    }
+    void connectIm
+      .selectConversation(id)
+      .catch(() => undefined)
+      .finally(() => {
+        openingTarget = false;
+      });
   });
 
   type NewMode = 'direct' | 'group' | null;

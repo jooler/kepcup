@@ -464,6 +464,8 @@ import {
   sidebarSetBotLeaderOutputSchema,
   sidebarBotGroupInputSchema,
   sidebarBotGroupOutputSchema,
+  sidebarConnectAssignInputSchema,
+  sidebarConnectSyncInputSchema,
   mediaSynthesizeSpeechInputSchema,
   mediaSynthesizeSpeechOutputSchema,
   mediaTranscribeSpeechInputSchema,
@@ -3509,6 +3511,25 @@ export function bindAppMethods(services: CoreServices): Record<string, RpcMethod
       async (input) => {
         await domain.bots.getOrThrow(input.botId);
         return await domain.sidebar.botGroup(input.botId);
+      },
+    ),
+    // Connect 会话左栏映射：同步最小元数据 / 移动到分组（混排在本地对话同一套分组里）。
+    'sidebar.connect.sync': method(
+      sidebarConnectSyncInputSchema,
+      sidebarLayoutOutputSchema,
+      async (input) => {
+        const layout = await domain.sidebar.syncConnectItems(input.items);
+        publish('sidebar.changed', { layout });
+        return { layout };
+      },
+    ),
+    'sidebar.connect.assign': method(
+      sidebarConnectAssignInputSchema,
+      sidebarLayoutOutputSchema,
+      async (input) => {
+        const layout = await domain.sidebar.assignConnect(input.conversationId, input.sectionId);
+        publish('sidebar.changed', { layout });
+        return { layout };
       },
     ),
 

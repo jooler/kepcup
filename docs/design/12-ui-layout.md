@@ -17,6 +17,7 @@
 ### 左栏
 
 - 对话列表：单聊与项目组，可按用户自建的分组归类（见下文「对话分组」）。单聊行显示 Bot 头像，项目组行显示成员头像堆叠（见下文「项目头像堆叠」）。
+- **Connect 会话混排与标记**（桌面端点，`connectEntryVisible()` 开关控制）：KepCup Connect 真人会话与本地对话 / Bot 混排在左栏同一套分组里，按「置顶优先、其次最后活跃时间倒序」排序；每条带类型标记（`human` 真人 / `bot` 数字员工 / `official` 官方）：展开态是名字左侧的小图标，图标态是头像左下角的小角标，数据来自 `sidebar_layout.connectItems[].itemKind`。左栏顶部保留 Connect 入口（`connect-im-nav`），点击打开 Connect 聊天页；单击会话条目打开聊天页并选中该会话；右键复用「移动到」分组子菜单（含新建分组），写入 `connect_conversation_sidebar`（`sidebar.connect.assign`）。Connect 入口与会话列表仅在桌面端点且 `connectEntryVisible()` 为真时展示。
 - **分组负责人徽标**：Bot 是其单聊所在左栏命名分组的负责人时（`sidebar_layout.leaders[sectionId] === bot.id`，即 `sidebar_sections.leader_bot_id`），该单聊行在头像右上角显示皇冠徽标（`group-leader-badge`，`group-leader-badge.ts` 纯函数定位）；与待确认权限卡片（头像右上角）同时出现时权限卡片优先，徽标让到其左侧（展开 / 图标态各自偏移）。
 - 顶部「+」：搜索 Bot 开始对话、新建 Bot、新建项目组（见下文「新建项目组」）。
 - 底部是用户头像；点击后弹出二级菜单，跳转到设置、通讯录等页面。
@@ -41,6 +42,7 @@
 - **重命名 / 删除**：右键自定义组名 →「重命名分组」（行内输入，回车或失焦保存，Esc 取消）/「删除分组」（不二次确认，toast 提示）。删除只删分组，组内对话回到「未指定」；删掉最后一个自定义分组后组名不再显示。「未指定」不能重命名或删除。
 - **图标模式**（侧栏收窄成头像列）只沿用分组顺序、忽略折叠：没有组名可点，折叠会让对话找不回来。
 - **存储**：分组存在 core 的 main.db（`sidebar_sections` / `conversation_sidebar` 两张表，见 [dev/03-data-model](../dev/03-data-model.md)），经 `sidebar.*` RPC 读写；渲染层 `features/sidebar/sidebar-sections.ts` 只保留布局与乐观更新的纯逻辑。数据随数据目录（`~/.kepcup`）一份，开发版与发行版共享，不再按 localStorage 的 origin 隔离。旧版存在 renderer 的 localStorage 键 `kepcup.sidebar.sections.v1`；升级后首次启动把它一次性 `sidebar.import` 进库（只在库里还没有任何分组状态时生效），成功后删键，指向已不存在会话或分组的条目在导入时丢弃。每次写入先本地乐观更新、再串行落库，失败时从库里重读并 toast 提示。
+- **Connect 会话混排**：Connect 会话的归属与类型标记存 main.db `connect_conversation_sidebar`（0100），`sidebar_layout.connectItems` 随每次 `sidebar.*` 写入返回。渲染层 `features/sidebar/sidebar-connect.ts`（纯逻辑：构造视图 / 混排 / 同步载荷）+ `sidebar-sections.svelte.ts`（`assignConnect` / `createAndAssignConnect` / `syncConnect`）。本地聊天库就绪后按签名去重调用 `sidebar.connect.sync` 同步最小元数据（标题、摘要、未读、活跃时间、类型标记）；成员数据缺失时字段留空 / 回落映射表快照。Connect 会话与本地对话在同一分组内混排，右键「移动到」复用同一子菜单与 `sidebar.connect.assign`；删分组时映射行回落「未指定」。
 
 #### 项目头像堆叠
 

@@ -147,6 +147,8 @@ export class ConnectImState {
       if (!accountStatus.authenticated) {
         this.account = null;
         this.status = 'unauthenticated';
+        // 未登录不占住 started：用户在设置里登录后再次 init 可立即接管。
+        this.#started = false;
         return;
       }
       this.account = accountStatus.user;
@@ -178,6 +180,56 @@ export class ConnectImState {
     }
     for (const timer of this.#progressTimers.values()) clearInterval(timer);
     this.#progressTimers.clear();
+  }
+
+  /**
+   * 账号登录 / 退出后重建 Connect 状态：先释放旧会话（停实时、退出本地库），
+   * 清空内存状态再按当前账号状态重新 init。
+   */
+  async restart(): Promise<void> {
+    this.#disposed = true;
+    this.#started = false;
+    this.#stopTimers();
+    this.#unregisterListeners();
+    const chat = this.#chat;
+    this.#chat = null;
+    if (chat !== null) {
+      try {
+        await chat.realtimeStop();
+      } catch {
+        // 旧会话已失效也不影响重建。
+      }
+      try {
+        await chat.logout();
+      } catch {
+        // 同上。
+      }
+    }
+    this.#detailRequested.clear();
+    this.#imageRequested.clear();
+    for (const timer of this.#progressTimers.values()) clearInterval(timer);
+    this.#progressTimers.clear();
+    this.account = null;
+    this.status = 'idle';
+    this.error = null;
+    this.conversations = [];
+    this.membersByConversation = {};
+    this.previews = {};
+    this.selectedConversationId = null;
+    this.messages = [];
+    this.messagesHasMore = false;
+    this.loadingMessages = false;
+    this.syncing = false;
+    this.lastSyncError = null;
+    this.realtimeStatus = 'idle';
+    this.realtimeDetail = null;
+    this.usage = emptyUsage();
+    this.sendingAttachment = false;
+    this.attachmentBusy = {};
+    this.attachmentPreviews = {};
+    this.attachmentErrors = {};
+    this.#disposed = false;
+    await this.init();
   }
 
   #registerListeners(chat: PlatformChatApi): void {

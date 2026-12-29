@@ -1,0 +1,301 @@
+import { describe, expect, test } from 'vitest';
+import type { SidebarConnectItem } from '@kepcup/shared';
+import type { ConversationRecord, MemberRecord, MessageRecord } from '@kepcup/chat-store';
+import {
+  buildConnectSidebarViews,
+  connectItemKindOf,
+  connectKindLabelKey,
+  connectSidebarSyncItems,
+  layoutMixedSidebarSections,
+} from './sidebar-connect';
+import {
+  UNASSIGNED_SECTION_ID as UNASSIGNED,
+  assignConnectConversation,
+  createSection,
+  emptySidebarSections,
+  normalizeSidebarSections,
+  toggleSectionCollapsed,
+} from './sidebar-sections';
+import type { SidebarSectionsState } from './sidebar-sections';
+
+function convo(
+  conversationId: string,
+  overrides: Partial<ConversationRecord> = {},
+): ConversationRecord {
+  return {
+    conversationId,
+    type: 'direct',
+    title: '',
+    avatarUrl: null,
+    ownerUserId: null,
+    announcement: null,
+    status: 'active',
+    lastSeq: 4,
+    lastMessageAt: 5_000,
+    lastMessageId: null,
+    lastReadSeq: 0,
+    unreadCount: 0,
+    mutedUntil: null,
+    syncedSeq: 4,
+    createdAt: 1_000,
+    updatedAt: 4_000,
+    ...overrides,
+  };
+}
+
+function member(conversationId: string, userId: string): MemberRecord {
+  return {
+    conversationId,
+    userId,
+    role: 'member',
+    status: 'active',
+    displayName: `成员-${userId}`,
+    avatarUrl: null,
+    lastReadSeq: 0,
+    joinedAt: 1_000,
+  };
+}
+
+function message(conversationId: string, body: string): MessageRecord {
+  return {
+    localId: `m_${conversationId}`,
+    messageId: `srv_${conversationId}`,
+    clientMessageId: null,
+    conversationId,
+    seq: 1,
+    senderType: 'user',
+    senderUserId: 'u_peer',
+    senderOfficialAccountId: null,
+    messageType: 'text',
+    body,
+    payloadJson: null,
+    replyToId: null,
+    attachmentId: null,
+    status: 'sent',
+    errorCode: null,
+    createdAtClient: 5_000,
+    createdAtServer: 5_000,
+    recalledAt: null,
+    deletedAt: null,
+    updatedAt: 5_000,
+  };
+}
+
+function stateWithConnect(items: SidebarConnectItem[]): SidebarSectionsState {
+  return normalizeSidebarSections({
+    ...emptySidebarSections(),
+    sections: [{ id: 'ssc_friends', name: '朋友' }],
+    order: ['ssc_friends', UNASSIGNED],
+    connectItems: items,
+  });
+}
+
+describe('Connect 左栏视图', () => {
+  const conversations = [
+    convo('c_human', { type: 'direct', lastMessageAt: 6_000, unreadCount: 2 }),
+    convo('c_official', {
+      type: 'official',
+      title: '官方通知',
+      lastMessageAt: 7_000,
+    }),
+    convo('c_group', { type: 'group', title: '家庭群', lastMessageAt: 4_000 }),
+  ];
+  const members = { c_human: [member('c_human', 'u_peer'), member('c_human', 'u_self')] };
+  const previews = {
+    c_human: message('c_human', '你好呀'),
+    c_official: null,
+    c_group: null,
+  };
+
+  test('类型判定：official 会话 → official，普通会话 → human', () => {
+    expect(connectItemKindOf({ type: 'official' })).toBe('official');
+    expect(connectItemKindOf({ type: 'group' })).toBe('human');
+    expect(connectItemKindOf({ type: 'bot' })).toBe('bot');
+    expect(connectKindLabelKey('official')).toBe('sidebar.connectKindOfficial');
+    expect(connectKindLabelKey('bot')).toBe('sidebar.connectKindBot');
+    expect(connectKindLabelKey('human')).toBe('sidebar.connectKindHuman');
+  });
+
+  test('构造视图：标题 / 摘要 / 未读 / 活跃时间与分组归属来自本地数据与映射表', () => {
+    const state = stateWithConnect([
+      {
+        conversationId: 'c_human',
+        sectionId: 'ssc_friends',
+        itemKind: 'human',
+        title: '旧标题',
+        lastPreview: '旧摘要',
+        unreadCount: 0,
+        lastActiveAt: 1,
+      },
+    ]);
+    const views = buildConnectSidebarViews(state, conversations, previews, members, 'u_self');
+    expect(views).toHaveLength(3);
+    const human = views.find((v) => v.conversationId === 'c_human')!;
+    expect(human).toMatchObject({
+      id: 'c_human',
+      sectionId: 'ssc_friends',
+      itemKind: 'human',
+      title: '成员-u_peer',
+      preview: '你好呀',
+      unreadCount: 2,
+      lastActiveAt: 6_000,
+    });
+    const official = views.find((v) => v.conversationId === 'c_official')!;
+    expect(official).toMatchObject({
+      sectionId: UNASSIGNED,
+      itemKind: 'official',
+      title: '官方通知',
+      lastActiveAt: 7_000,
+    });
+    // 映射表里有、本地不存在的会话不展示（旧账号 / 已清理的残留映射保留在库里）
+    expect(views.some((v) => v.conversationId === 'c_missing')).toBe(false);
+  });
+
+  test('sync 载荷按会话 id 排序、文本截断', () => {
+    const state = stateWithConnect([]);
+    const longTitle = '长'.repeat(600);
+    const views = buildConnectSidebarViews(
+      state,
+      [convo('c_b', { title: longTitle }), convo('c_a', { title: 'A' })],
+      {},
+      {},
+      'u_self',
+    );
+    const items = connectSidebarSyncItems(views);
+    expect(items.map((item) => item.conversationId)).toEqual(['c_a', 'c_b']);
+    expect([...(items[1]?.title ?? '')].length).toBe(500);
+    expect(items[1]).toMatchObject({ unreadCount: 0, itemKind: 'human' });
+  });
+
+  test('混排：按分组归属 + 置顶 + 活跃时间排序，本地对话与 Connect 交错', () => {
+    const state = assignConnectConversation(
+      stateWithConnect([
+        {
+          conversationId: 'c_human',
+          sectionId: UNASSIGNED,
+          itemKind: 'human',
+          title: '张三',
+          lastPreview: '你好',
+          unreadCount: 0,
+          lastActiveAt: 5_500,
+        },
+      ]),
+      'c_human',
+      'ssc_friends',
+    );
+    const local = [
+      { id: 'conv_early', lastMessageAt: 1_000 },
+      { id: 'conv_late', lastMessageAt: 8_000 },
+    ];
+    const views = buildConnectSidebarViews(state, conversations, previews, members, 'u_self');
+    const layout = layoutMixedSidebarSections(local, views, state, (c) => c.lastMessageAt ?? 0);
+    expect(layout.showHeaders).toBe(true);
+    const friends = layout.groups.find((g) => g.id === 'ssc_friends')!;
+    // 同组内既可能有本地对话（若也归入）也可能只有 connect；这里 c_human 在 friends
+    expect(friends.rows.map((row) => row.id)).toEqual(['c_human']);
+    const unassigned = layout.groups.find((g) => g.id === UNASSIGNED)!;
+    // 未指定组：本地按活跃时间排，Connect 会话按 lastActiveAt 混排
+    const order = unassigned.rows.map((row) => `${row.kind}:${row.id}`);
+    expect(order[0]).toContain('conv_late');
+    expect(order).toContain('connect:c_official');
+    expect(order).toContain('connect:c_group');
+    expect(unassigned.count).toBe(4);
+  });
+
+  test('置顶本地对话始终排在同组 Connect 会话之前；折叠状态透传', () => {
+    let state = stateWithConnect([]);
+    state = createSection(state, '工作', 'ssc_work')!.state;
+    state = assignConnectConversation(state, 'c_human', 'ssc_work');
+    state = toggleSectionCollapsed(state, 'ssc_work');
+    const views = buildConnectSidebarViews(state, conversations, previews, members, 'u_self');
+    const layout = layoutMixedSidebarSections(
+      [{ id: 'conv_work', lastMessageAt: 100 }],
+      views,
+      {
+        ...state,
+        assignments: { conv_work: 'ssc_work' },
+        pinned: { conv_work: true },
+      },
+      (c) => c.lastMessageAt ?? 0,
+    );
+    const work = layout.groups.find((g) => g.id === 'ssc_work')!;
+    expect(work.collapsed).toBe(true);
+    expect(work.rows.map((row) => row.kind)).toEqual(['conversation', 'connect']);
+    expect(work.count).toBe(2);
+  });
+});
+
+describe('connectItems 归一与乐观归类', () => {
+  test('丢弃非法条目、未知分组回落未指定、重复取第一条', () => {
+    const state = normalizeSidebarSections({
+      ...emptySidebarSections(),
+      sections: [{ id: 'ssc_a', name: '甲' }],
+      order: ['ssc_a', UNASSIGNED],
+      connectItems: [
+        {
+          conversationId: 'c1',
+          sectionId: 'ssc_a',
+          itemKind: 'official',
+          title: 't',
+          lastPreview: null,
+          unreadCount: 3,
+          lastActiveAt: 10,
+        },
+        {
+          conversationId: 'c1',
+          sectionId: UNASSIGNED,
+          itemKind: 'human',
+          title: 'dup',
+          lastPreview: null,
+          unreadCount: 0,
+          lastActiveAt: null,
+        },
+        { conversationId: '', sectionId: 'ssc_a', itemKind: 'human' },
+        { conversationId: 'c2', sectionId: 'ssc_a', itemKind: 'alien' },
+        {
+          conversationId: 'c3',
+          sectionId: 'ssc_gone',
+          itemKind: 'human',
+          title: null,
+          lastPreview: null,
+          unreadCount: -5,
+          lastActiveAt: 'bad',
+        },
+      ],
+    });
+    expect(state.connectItems).toEqual([
+      {
+        conversationId: 'c1',
+        sectionId: 'ssc_a',
+        itemKind: 'official',
+        title: 't',
+        lastPreview: null,
+        unreadCount: 3,
+        lastActiveAt: 10,
+      },
+      {
+        conversationId: 'c3',
+        sectionId: UNASSIGNED,
+        itemKind: 'human',
+        title: null,
+        lastPreview: null,
+        unreadCount: 0,
+        lastActiveAt: null,
+      },
+    ]);
+  });
+
+  test('assignConnectConversation：目标不存在回落未指定；折叠组展开；缺条目补默认人类标记', () => {
+    let state = createSection(emptySidebarSections(), '甲', 'ssc_a')!.state;
+    state = toggleSectionCollapsed(state, 'ssc_a');
+    const moved = assignConnectConversation(state, 'c1', 'ssc_a');
+    expect(moved.connectItems[0]).toMatchObject({
+      conversationId: 'c1',
+      sectionId: 'ssc_a',
+      itemKind: 'human',
+    });
+    expect(moved.collapsed.ssc_a).toBeUndefined();
+    const fallback = assignConnectConversation(state, 'c2', 'missing');
+    expect(fallback.connectItems[0]?.sectionId).toBe(UNASSIGNED);
+  });
+});

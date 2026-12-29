@@ -1116,7 +1116,7 @@ type PresignOptions struct {
 **步骤 7 实施记录（2026-12-29，宿主仓）**
 
 - **实现范围**：桌面端渲染层是 Svelte 5（非 React；React 19 只用于 `apps/connect/web` 运维控制台），聊天 UI 按现有桌面风格放在 `apps/desktop/src/renderer/src/lib/features/connect-im/`：`connect-im.svelte.ts`（状态与同步 / 发送 / 附件下载 / 刷新）、`ConnectImView.svelte`（会话列表、新建单聊 / 群聊、清除本地记录确认、鉴权 / 错误态）、`ConnectChatWindow.svelte`（消息流、加载更早、离线 / 重连 / 同步 / 待发提示、输入框与附件选择）、`ConnectMessageItem.svelte`（text / image / file / system / 未知类型占位、撤回、发送中 / 失败重试、已读）、`ConnectAttachment.svelte`（图片懒下载 + 进度 + 预览灯箱、文件下载 / 打开 / 在文件夹中显示 / 重试）、`connect-im-format.ts`（标题 / 摘要 / 系统事件文案 / 撤回窗口）。全部经 preload `platform.chat.*` 调主进程加密 SQLite，不在渲染层直连库或网络。
-- **入口与开关**：新增 `features/connect-account/feature-flag.ts`：`connectEntryVisible()` 跟随 Vite `import.meta.env.DEV`——开发环境显示，生产构建隐藏（不支持 localStorage 覆盖），只控制设置 → 个人资料条目（左栏不再有 Connect 入口）。
+- **入口与开关**：新增 `features/connect-account/feature-flag.ts`：`connectEntryVisible()` 跟随 Vite `import.meta.env.DEV`——开发环境显示，生产构建隐藏（不支持 localStorage 覆盖），控制设置 → 个人资料条目与左栏 Connect 入口（阶段 D 起左栏入口与会话混排恢复，见 §11.14）。
 - **主进程 / IPC 扩展**：`packages/chat-store` 新增 `createConversation`（返回归一后的 `ConversationRecord`）、`refreshConversation`（`getConversation` 拉取成员并 upsert，用于 1:1 对端显示名）、`getAttachment`、`readAttachment`（本地附件 base64，≤16 MiB，仅供预览）；`platform:chat:*` 与 preload/shim 同步补齐。`ConnectAccount` 从登录 / 刷新响应持久化 `deviceId` / `sessionId`（旧会话文件通过 `/api/v1/me/sessions` 的 `current` 补全），新增仅主进程可用的 `mainProcessRealtimeToken()`（401 刷新一次重试）。主进程新增 `ConnectRealtime`（依赖 `centrifuge@5.9.1` 官方客户端，Node 全局 WebSocket），申请 token 后连接 Centrifugo，收到 `{"type":"sync","cursor":N}` 仅通过 IPC 事件 `chat:sync-hint` 通知渲染层触发 `/im/sync`；token 与 WebSocket 均在主进程，不暴露给渲染层。**Centrifugo 实测要点**（已被步骤 8 取代）：connect token 已含 `subs` 声明，Centrifugo 会建立 server-side subscription，客户端应监听 client 级 `publication`（再次 `newSubscription().subscribe()` 会返回 105 already subscribed）；频道 `user:{userId}` 含命名空间分隔符 `:`，Centrifugo 配置必须定义名为 `user` 的 channel namespace（否则连接验签 102 unknown channel）——供步骤 8 真实 Centrifugo 配置采用。**已被步骤 8 取代**：真实 Centrifugo v6 的 subscribe proxy 不代理 token 声明的订阅，connect token 不再写 `channels` / `subs`（改为写 `meta`），客户端按响应 `channels` 显式订阅 `user:{userId}`，见步骤 8 实施记录。
 - **同步策略**：实时提示 → 渲染层 `chat.sync()` 增量；未连上 / 未配置 Centrifugo 时前台每 30s 轮询兜底；`online` / `focus` / `visibilitychange` 恢复时立即 flush outbox + pending_actions + sync；收到新消息且当前会话打开时自动推进已读；离线发送失败保留 pending / outbox 并在 2s 定时重试，`retried>0` 显示网络异常提示，恢复后自动补发并清除提示。
 - **联调实测（临时脚本，已删除）**：独立测试 PostgreSQL 库 + 本地构建 connect（端口 18080 / 18081）+ `centrifugo/centrifugo:v6.10.5` 容器（token secret 与 Connect 共享、HTTP API 发布提示）+ Electron 打包（`pnpm --filter @kepcup/desktop build`）由 Playwright 驱动真实桌面端，B 账号走真实 Connect API。验证结果：
@@ -1165,9 +1165,43 @@ type PresignOptions struct {
 | 7 | 服务端附件存储 | **已确认（2026-12-29）**：使用阿里云 OSS 为正式实现（`ATTACHMENT_STORE=oss`，Go SDK `github.com/aliyun/aliyun-oss-go-sdk/oss`），`local` 仅本地 dev / 自动化测试；Bucket 私有读写；对象 key `im/<yyyy>/<MM>/<attachmentId>`；上传仍经 connect 中转校验；附件二进制不入 PostgreSQL | 步骤 2 开始前提供 OSS 桶名、endpoint、region、前缀（可选）与具备该桶读写权限的 RAM AccessKey（部署环境注入，不发聊天） |
 | 8 | 附件下载鉴权方式 | **已确认（2026-12-29）**：下载直连 OSS——`GET /api/v1/im/attachments/{id}` 鉴权后返回短时效预签名 GET URL（TTL 默认 300s，可配），带 `response-content-disposition` / `response-content-type`；客户端直连 OSS 下载（支持 Range、校验 sha256），URL 过期重新换取；connect 不代理二进制流量 | 已确认，无需再提供 |
 | 9 | 每条消息附件数与单条限制 | **尚未确认**，按推荐默认继续：一期每条消息 1 个附件（图片或文件），多图连发多条；image/file 支持 caption ≤500 字符 | 是否需要单条多附件（如最多 9 张图片）；需要则改为 `attachmentIds[]` |
-| 10 | 客户端本地附件缓存与清理 | **尚未确认**，按推荐默认继续：默认 2 GiB / 设备，按最近访问 LRU 淘汰已下载附件（淘汰后可重新下载）；消息默认不自动删除，用户可手动清空会话本地记录；附件文件落 `<appData>/kepcup-chat/<userId>/attachments/<yyyy>/<MM>/`，SQLite 只存相对路径与元数据 | 缓存上限是否调整；是否需要消息本地保留期 / 自动清理 |
+| 10 | 客户端本地附件缓存与清理 | **尚未确认**，按推荐默认继续：默认 2 GiB / 设备，按最近访问 LRU 淘汰已下载附件（淘汰后可重新下载）；消息默认不自动删除，用户可手动清空会话本地记录；附件文件落 `<appData>/kepcup-chat/<userId>/attachments/<yyyy>/<MM>/`，SQLite 只存相对路径与元数据。**更正（2026-12-29 用户确认）**：30 天删原文件只在服务端执行（阶段 A 保留期口径），客户端不自行清理本地缓存，由用户自行决定是否清除 | 缓存上限是否调整；是否需要消息本地保留期 / 自动清理 |
 | 11 | 客户端本地库是否加密 | **已确认（2026-12-29）**：本地 SQLite 必须加密——采用 SQLCipher 4 / SQLite3 Multiple Ciphers 兼容实现（步骤 6 选定依赖）；每账号 32 字节随机库密钥由系统安全存储（桌面 `safeStorage` / iOS Keychain / Android Keystore）保管，不以明文落盘、不进日志；打开必带 `PRAGMA key`、WAL 加密、明文库不落盘；清除本地聊天记录时连密钥一起删除 | 已确认，无需再提供 |
 | 12 | 客户端本地缓存与退出登录策略 | **已确认（2026-12-29）**：账号目录按 `userId` 隔离；退出登录不清理本地聊天数据（重新登录同账号复用本地缓存），仅清内存态与令牌；设置提供手动「清除本地聊天记录」入口 | 已确认，无需再提供 |
 | 13 | OSS 桶与凭据 | OSS 桶名、endpoint、region、前缀（可选）与具备该桶读写权限的 RAM AccessKey 需由用户提供；只经部署环境注入（可写入 `home/connect-web-dev/connect.env` 或部署环境），不写入仓库与聊天 | 步骤 2 开始前提供 |
 
 已确认 / 已落地项（#1、#2、#3、#7、#8、#11、#12）已写入 §11.3 / §11.5 / §11.8 / §11.11 或由阶段 2 步骤 8 落地（#2 管理端独立签名密钥）；未确认项（#4、#5、#6、#9、#10）按推荐默认继续，不阻塞实施；OSS 桶名 / endpoint / RAM 凭据（#13）仍需用户提供后做真实 OSS 联调（只经部署环境注入，不入仓库与聊天）。
+
+### 11.14 阶段 D：左栏混排与分组标记（2026-12-29，宿主仓）
+
+**范围**：把 Connect 真人会话（1v1 / 群聊 / 官方）与本地 Bot 对话按左栏分组混排，加类型标记与右键移动到分组，并写入「30 天清理仅服务端」口径；不涉及服务端媒体管线（阶段 A）与桌面媒体渲染（阶段 B）。
+
+**数据模型（main 0100，SQLite 100 / PG 12）**
+
+- 新表 `connect_conversation_sidebar`：`connect_conversation_id` 主键（对应 `chat-store` 的 `conversation_id`）、`section_id` FK→`sidebar_sections(id)` `ON DELETE SET DEFAULT`（删分组回落「未指定」）、`item_kind`（`human` / `bot` / `official`）、`title` / `last_preview` / `unread_count` / `last_active_at` 最小展示元数据、`created_at` / `updated_at`；索引 `(section_id)`。
+- **不触碰** `conversation_sidebar.conversation_id -> conversations(id)` 外键，也不把 Connect 会话投影进 `conversations`；Connect 聊天数据仍只存在 `chat-store` 加密 SQLite。
+- 迁移 spec `migrations-src/core/main/0100_connect_conversation_sidebar.ts` 生成 SQLite 与团队端 PG 迁移（`0012_connect_conversation_sidebar.sql`）；同步 `packages/core/schema/model.ts` 与 `docs/dev/03-data-model.md`。
+
+**RPC 与投影**
+
+- `sidebar.get` / 每次 `sidebar.*` 写入返回的 `SidebarLayout` 增加 `connectItems: SidebarConnectItem[]`（`conversationId` / `sectionId` / `itemKind` / `title` / `lastPreview` / `unreadCount` / `lastActiveAt`；缺省 `[]` 兼容旧载荷）。
+- `sidebar.connect.sync { items }`：渲染层从本地聊天库读出会话后上报类型标记与最小元数据；upsert 已有行时**保留 `section_id`**，新会话默认「未指定」。任务里的读取接口若取不到标题 / 摘要则字段为 `null` / `0`（界面回落本地实时数据或会话 id 前 8 位）。
+- `sidebar.connect.assign { conversationId, sectionId | null }`：移动 Connect 会话到分组（`null` = 未指定），目标分组折叠时自动展开，目标不存在拒绝；与本地会话 `sidebar.assign` 同语义。
+
+**桌面左栏**
+
+- 恢复左栏 Connect 入口（`connect-im-nav`，桌面端点 + `connectEntryVisible()`：开发环境显示、生产隐藏；设置 → 个人资料条目保留）。
+- `features/sidebar/sidebar-connect.ts`（纯逻辑）：`buildConnectSidebarViews` 从 `chat-store` 会话 + 映射表构造视图；`layoutMixedSidebarSections` 将 Connect 会话按映射表 `sectionId` 归入同一批分组，与本地对话按「置顶优先、其次最后活跃时间倒序」混排（同时刻本地在前）；`connectSidebarSyncItems` 生成同步载荷。
+- 类型标记：`itemKind` 在展开态渲染为名字左侧的小图标（真人 `User` / 数字员工 `Bot` / 官方 `BadgeCheck`，无底色 / 阴影），图标模式为头像左下角角标；`data-testid="connect-kind-badge"`、`data-connect-kind` 供测试。
+- 右键 Connect 会话：「移动到」复用本地会话的同一子菜单（列出全部分组、当前组打勾、就地新建分组），写 `sidebar.connect.assign`；点击条目经 `shell.openConnectIm(conversationId)` 打开聊天页并一次性消费目标选中会话。
+- Connect 状态改为应用级常驻（离开聊天页不再 `dispose`），登录 / 退出后 `restart()` 重建；左栏通过 `sidebar.connect.sync` 同步展示元数据（同签名去重、写入串行）。
+
+**保留期口径（用户修正，必须遵守）**
+
+- **30 天删除原始图片 / 视频文件只在服务端执行**（阶段 A 的清理任务），服务端保留文字消息与占位缩略图，用户查看已过期图片仍能看到大致轮廓。
+- 客户端**不设计任何自动清理本地缓存机制**，本地缓存与附件由用户自行决定是否清除（「清除本地聊天记录」等手动入口保留）。阶段 A 的服务端实现只需保证「删原图后仍能返回占位符 / 预览并带已过期标记」，不需要客户端配合清理。
+
+**验证与遗留**
+
+- 宿主侧：`connect-sidebar.test.ts`（迁移表结构 / FK / CHECK、sync 保留归属、assign 展开与回落、删分组回落未指定、不动 `conversations` 与 `conversation_sidebar`）、`sidebar-rpc.test.ts`（两个新 RPC 绑定与落库）、`sidebar-contracts.test.ts`（契约与缺省兼容）、`sidebar-connect.svelte.test.ts`（视图 / 混排 / 归一）、`sidebar-sections-store.svelte.test.ts`（乐观写入、串行、去重、失败重试）、`connect-sidebar-wiring.test.ts`（左栏入口 / 标记 / 右键 / 会话常驻接线）。
+- 遗留：Connect 会话的「置顶」列未建，混排排序只按本地置顶与活跃时间；Connect 会话的未读角标不联动左侧通知/全局搜索（后续阶段按需扩展）；移动端左栏混排未做（Capacitor 加密 SQLite 原生插件未补）；`connectEntryVisible()` 仍为开发环境开关，生产构建默认不显示 Connect 入口与混排会话。

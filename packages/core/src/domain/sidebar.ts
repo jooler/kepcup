@@ -6,6 +6,8 @@ import {
   SIDEBAR_UNASSIGNED_ID,
   newId,
   type SidebarBotGroup,
+  type SidebarConnectItem,
+  type SidebarConnectItemKind,
   type SidebarLayout,
   type SidebarSection,
   unassignedBotGroup,
@@ -107,6 +109,25 @@ interface ConversationSidebarRow {
   updated_at: number;
 }
 
+interface ConnectSidebarRow {
+  connect_conversation_id: string;
+  section_id: string;
+  item_kind: SidebarConnectItemKind;
+  title: string | null;
+  last_preview: string | null;
+  unread_count: number;
+  last_active_at: number | null;
+}
+
+export interface SyncConnectSidebarItem {
+  conversationId: string;
+  itemKind: SidebarConnectItemKind;
+  title?: string | null | undefined;
+  lastPreview?: string | null | undefined;
+  unreadCount?: number | undefined;
+  lastActiveAt?: number | null | undefined;
+}
+
 function cleanName(name: string): string {
   return [...name.trim()].slice(0, SIDEBAR_SECTION_NAME_MAX_CHARS).join('');
 }
@@ -163,6 +184,18 @@ export class SidebarService {
         leaders[row.id] = row.leader_bot_id;
       }
     }
+    const connectRows = (await this.db
+      .prepare('select * from connect_conversation_sidebar order by connect_conversation_id asc')
+      .all()) as ConnectSidebarRow[];
+    const connectItems: SidebarConnectItem[] = connectRows.map((row) => ({
+      conversationId: row.connect_conversation_id,
+      sectionId: row.section_id,
+      itemKind: row.item_kind,
+      title: row.title,
+      lastPreview: row.last_preview,
+      unreadCount: row.unread_count,
+      lastActiveAt: row.last_active_at,
+    }));
     return {
       sections: sections
         .filter((row) => row.id !== SIDEBAR_UNASSIGNED_ID)
@@ -172,7 +205,74 @@ export class SidebarService {
       collapsed,
       pinned,
       leaders,
+      connectItems,
     };
+  }
+
+  /**
+   * 同步 Connect 会话（真人 / 数字员工 / 官方来源）在左栏的最小元数据：
+   * 新会话以「未指定」插入，已有会话只刷新类型标记与展示摘要，**不动**已保存的
+   * 分组归属与置顶（`connect_conversation_sidebar` 的 `section_id` 保留）。
+   */
+  async syncConnectItems(items: readonly SyncConnectSidebarItem[]): Promise<SidebarLayout> {
+    if (items.length === 0) return await this.layout();
+    const now = this.clock.now();
+    await this.db.transaction(async (tx) => {
+      const upsert = tx.prepare(
+        `insert into connect_conversation_sidebar
+           (connect_conversation_id, section_id, item_kind, title, last_preview, unread_count, last_active_at, created_at, updated_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         on conflict(connect_conversation_id) do update set
+           item_kind = excluded.item_kind,
+           title = excluded.title,
+           last_preview = excluded.last_preview,
+           unread_count = excluded.unread_count,
+           last_active_at = excluded.last_active_at,
+           updated_at = excluded.updated_at`,
+      );
+      for (const item of items) {
+        await upsert.run(
+          item.conversationId,
+          SIDEBAR_UNASSIGNED_ID,
+          item.itemKind,
+          item.title ?? null,
+          item.lastPreview ?? null,
+          Math.max(0, Math.trunc(item.unreadCount ?? 0)),
+          item.lastActiveAt ?? null,
+          now,
+          now,
+        );
+      }
+    });
+    return await this.layout();
+  }
+
+  /**
+   * 把 Connect 会话移进分组（`null` = 未指定）。与 `assign` 同语义：目标折叠时
+   * 展开；目标不存在拒绝。行不存在时以默认「真人」标记插入。
+   */
+  async assignConnect(conversationId: string, sectionId: string | null): Promise<SidebarLayout> {
+    const target = sectionId ?? SIDEBAR_UNASSIGNED_ID;
+    if ((await this.#sectionRow(target)) === null) {
+      throw new AppError('INVALID_INPUT', '目标分组不存在');
+    }
+    const now = this.clock.now();
+    await this.db.transaction(async (tx) => {
+      await tx
+        .prepare(
+          `insert into connect_conversation_sidebar
+             (connect_conversation_id, section_id, item_kind, title, last_preview, unread_count, last_active_at, created_at, updated_at)
+           values (?, ?, 'human', null, null, 0, null, ?, ?)
+           on conflict(connect_conversation_id) do update set
+             section_id = excluded.section_id,
+             updated_at = excluded.updated_at`,
+        )
+        .run(conversationId, target, now, now);
+      await tx
+        .prepare('update sidebar_sections set collapsed = 0 where id = ? and collapsed = 1')
+        .run(target);
+    });
+    return await this.layout();
   }
 
   /** 某个 Bot 的左栏分组归属与负责人（无直聊 / 未指定 → 「未指定」）。 */

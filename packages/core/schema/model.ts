@@ -409,6 +409,39 @@ const main: SchemaDef = {
       indexes: [{ name: 'conversation_sidebar_section', columns: ['section_id'] }],
     },
     {
+      name: 'connect_conversation_sidebar',
+      columns: [
+        { name: 'connect_conversation_id', type: 'text', primaryKey: true },
+        {
+          name: 'section_id',
+          type: 'text',
+          notNull: true,
+          default: { kind: 'literal', value: 'unassigned' },
+          references: { table: 'sidebar_sections', columns: ['id'], onDelete: 'set default' },
+        },
+        {
+          name: 'item_kind',
+          type: 'text',
+          notNull: true,
+          default: { kind: 'literal', value: 'human' },
+          check: "item_kind IN ('human', 'bot', 'official')",
+        },
+        { name: 'title', type: 'text' },
+        { name: 'last_preview', type: 'text' },
+        {
+          name: 'unread_count',
+          type: 'int',
+          notNull: true,
+          default: { kind: 'literal', value: 0 },
+          check: 'unread_count >= 0',
+        },
+        { name: 'last_active_at', type: 'timestampMs' },
+        { name: 'created_at', type: 'timestampMs', notNull: true },
+        { name: 'updated_at', type: 'timestampMs', notNull: true },
+      ],
+      indexes: [{ name: 'connect_conversation_sidebar_section', columns: ['section_id'] }],
+    },
+    {
       name: 'messages',
       columns: [
         { name: 'id', type: 'text', primaryKey: true },

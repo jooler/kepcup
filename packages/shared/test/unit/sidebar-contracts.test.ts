@@ -18,6 +18,7 @@ const layout = {
   collapsed: { ssc_work: true },
   pinned: { conv_1: true },
   leaders: { ssc_work: 'bot_leader' },
+  connectItems: [],
 };
 
 describe('sidebarLayoutSchema', () => {
@@ -28,6 +29,43 @@ describe('sidebarLayoutSchema', () => {
   it('leaders 缺省补空对象（旧调用方兼容），输出恒带', () => {
     const { leaders: _leaders, ...withoutLeaders } = layout;
     expect(sidebarLayoutSchema.parse(withoutLeaders).leaders).toEqual({});
+  });
+
+  it('connectItems 缺省补空数组（旧载荷兼容），并校验条目字段', () => {
+    const { connectItems: _connectItems, ...withoutConnectItems } = layout;
+    expect(sidebarLayoutSchema.parse(withoutConnectItems).connectItems).toEqual([]);
+    expect(
+      sidebarLayoutSchema.parse({
+        ...layout,
+        connectItems: [
+          {
+            conversationId: 'c_im_1',
+            sectionId: 'ssc_work',
+            itemKind: 'human',
+            title: '张三',
+            lastPreview: '你好',
+            unreadCount: 2,
+            lastActiveAt: 123,
+          },
+        ],
+      }).connectItems,
+    ).toHaveLength(1);
+    expect(
+      sidebarLayoutSchema.safeParse({
+        ...layout,
+        connectItems: [
+          {
+            conversationId: 'c_im_1',
+            sectionId: 'ssc_work',
+            itemKind: 'alien',
+            title: null,
+            lastPreview: null,
+            unreadCount: 0,
+            lastActiveAt: null,
+          },
+        ],
+      }).success,
+    ).toBe(false);
   });
 
   it('拒绝空名、超长名与空键', () => {
@@ -110,5 +148,46 @@ describe('sidebar RPC inputs', () => {
     expect(rpcMethodSchemas['sidebar.botGroup']).toBeDefined();
     expect(APP_METHODS).not.toContain('sidebar.setBotLeader');
     expect(APP_METHODS).not.toContain('sidebar.botGroup');
+  });
+
+  it('Connect 侧栏映射 RPC：sync 入参校验与 assign 允许 null（移回未指定）', () => {
+    expect(
+      rpcMethodSchemas['sidebar.connect.sync'].input.parse({
+        items: [
+          {
+            conversationId: 'c_im_1',
+            itemKind: 'official',
+            title: '官方',
+            lastPreview: '最新消息',
+            unreadCount: 1,
+            lastActiveAt: 100,
+          },
+        ],
+      }),
+    ).toEqual({
+      items: [
+        {
+          conversationId: 'c_im_1',
+          itemKind: 'official',
+          title: '官方',
+          lastPreview: '最新消息',
+          unreadCount: 1,
+          lastActiveAt: 100,
+        },
+      ],
+    });
+    expect(
+      rpcMethodSchemas['sidebar.connect.sync'].input.safeParse({
+        items: [{ conversationId: 'c_im_1', itemKind: 'unknown' }],
+      }).success,
+    ).toBe(false);
+    expect(
+      rpcMethodSchemas['sidebar.connect.assign'].input.parse({
+        conversationId: 'c_im_1',
+        sectionId: null,
+      }),
+    ).toEqual({ conversationId: 'c_im_1', sectionId: null });
+    expect(APP_METHODS).not.toContain('sidebar.connect.sync');
+    expect(APP_METHODS).not.toContain('sidebar.connect.assign');
   });
 });

@@ -11,6 +11,7 @@ function layout(overrides: Partial<SidebarLayout> = {}): SidebarLayout {
     collapsed: {},
     pinned: {},
     leaders: { sec_a: 'bot_a' },
+    connectItems: [],
     ...overrides,
   };
 }

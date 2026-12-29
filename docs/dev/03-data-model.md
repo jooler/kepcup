@@ -74,6 +74,7 @@
 | main | `0085_bot_triggers.sql` | D146：新表 `triggers`、`host_boots`（Bot 条件触发器 + 进程启动记录） |
 | main | `0096_bot_direct_pairs.ts`（SQLite 96 / PG 8） | D157：`conversations` 增 `pair_key` + 唯一部分索引 `conversations_one_pair_per_bots`（`type='bot_direct' AND pair_key IS NOT NULL`）；`delegations` 增普通索引 `delegations_exchange`；新表 `bot_chat_state`（自由对话往返熔断 / 冷却，按配对键一行）。存量独立交换会话的合并由启动时一次性 JS 迁移 `domain/bot-direct-migration.ts` 完成（marker `__data_migration:bot_direct_pairs_v1`） |
 | main | `0099_sidebar_group_leader.ts`（SQLite 99 / PG 11） | 分组负责人（分组大管家）挂在左栏命名分组上：`sidebar_sections` 增可空 `leader_bot_id` + 部分唯一索引 `sidebar_sections_leader`（`leader_bot_id IS NOT NULL`，一个 Bot 至多负责一组）；重建 `approvals`：kind CHECK 追加 `group_leader_action`（跨成员写操作确认卡）。应用未分发，不写旧数据迁移；此前误按 `bot.kind` 做的 `bots.group_leader` / `bots_one_active_group_leader` 已从迁移与模型中移除 |
+| main | `0100_connect_conversation_sidebar.ts`（SQLite 100 / PG 12） | Connect 真人会话左栏映射：新表 `connect_conversation_sidebar`（`connect_conversation_id` 主键、`section_id` FK→`sidebar_sections(id)` `ON DELETE SET DEFAULT`、`item_kind` human/bot/official、`title` / `last_preview` / `unread_count` / `last_active_at` 最小展示元数据）；不碰 `conversation_sidebar` 外键，不把 Connect 会话投影进 `conversations` |
 | runs | `0017_run_principal.sql` | T1（C7）：`runs` 增 `principal_id` + 索引 `(principal_id, created_at)` |
 | runs | `0018_task_worktree.sql` | D140-4：`runs` 增 `task_isolation`（NULL \| 'worktree'）、`task_worktree_path`、`task_worktree_base`（创建起点 oid，应用回工作目录时作三方合并 base） |
 | memory | `0005_source_principal.sql` | T2（C12）：`memory_items` 增可空 `source_principal_id` |
@@ -248,6 +249,31 @@ CREATE INDEX conversation_sidebar_section ON conversation_sidebar(section_id);
 - **删会话**：物理删除会话时偏好行随 `ON DELETE CASCADE` 清掉；归档（`archived_at` 非空）的会话保留偏好，恢复后回到原分组。
 - **旧数据**：渲染层 localStorage 键 `kepcup.sidebar.sections.v1` 只在库为空时经 `sidebar.import` 迁入一次（未知会话 / 分组丢弃），成功后渲染层删键。
 - **分组负责人**（0099）：`sidebar_sections.leader_bot_id` 指向负责该命名分组的 Bot（`sidebar_sections_leader` partial unique 保证一个 Bot 至多负责一组）；`sidebar_layout.leaders` 恒输出 `{sectionId: botId}` 映射。移出负责人单聊 / 删除 Bot / 删除其单聊 / 删除分组会清掉标记；归档保留。写入与清理见下文 `bots` 的说明。
+
+#### connect_conversation_sidebar（0100）
+
+```sql
+CREATE TABLE connect_conversation_sidebar (
+  connect_conversation_id TEXT PRIMARY KEY,        -- chat-store 的 conversation_id
+  section_id       TEXT NOT NULL DEFAULT 'unassigned'
+                     REFERENCES sidebar_sections(id) ON DELETE SET DEFAULT,
+  item_kind        TEXT NOT NULL DEFAULT 'human'
+                     CHECK (item_kind IN ('human', 'bot', 'official')),
+  title            TEXT,
+  last_preview     TEXT,
+  unread_count     INTEGER NOT NULL DEFAULT 0 CHECK (unread_count >= 0),
+  last_active_at   INTEGER,
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL
+);
+CREATE INDEX connect_conversation_sidebar_section
+  ON connect_conversation_sidebar(section_id);
+```
+
+- Connect 真人会话在本地聊天库（`packages/chat-store` 加密 SQLite），不在本机 `conversations` 表里，因此单建映射表保存左栏分组归属与类型标记；**不改动** `conversation_sidebar.conversation_id -> conversations(id)` 外键，也不把 Connect 会话投影进 `conversations`。
+- **归属**：`section_id` 与本地会话同语义，删分组 `ON DELETE SET DEFAULT` 回落「未指定」；`sidebar.connect.assign` 写入并展开折叠目标；`sidebar.connect.sync` 只刷新 `item_kind` 与最小展示元数据（`title` / `last_preview` / `unread_count` / `last_active_at`），不动已保存的分组归属。
+- **类型标记**：`item_kind` 区分真人 / 数字员工（Bot）/ 官方来源，随 `sidebar_layout.connectItems` 返回（缺省 `[]` 兼容旧载荷），供左栏混排时展示区分标记与后续处理。
+- **生命周期**：映射行独立于本地聊天账号在线状态；本地聊天库中不存在的会话不会显示在左栏，但映射保留（账号重新登录后恢复分组）；不改动 `conversation_sidebar`。
 
 ### messages（P01；D75 迁移 0018 重建：增 task_event、owner_bot_id、task_id）
 
