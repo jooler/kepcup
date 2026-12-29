@@ -50,8 +50,11 @@ class SourcePluginsState {
     this.start(source);
     // 同 memoryStore.load：自身簿记状态不进调用方 effect 的依赖追踪（在 $effect 里
     // 直接 load 不会因同步写回 slices 而无限重跑）。
-    const current = untrack(() => this.slices[source]);
-    if (!force && current?.loaded === true) return;
+    const { current, loaded } = untrack(() => {
+      const slice = this.slices[source];
+      return { current: slice, loaded: slice?.loaded === true };
+    });
+    if (!force && loaded) return;
     const inflight = this.#inflight.get(source);
     if (inflight !== undefined && !force) return inflight;
     const request = (async () => {

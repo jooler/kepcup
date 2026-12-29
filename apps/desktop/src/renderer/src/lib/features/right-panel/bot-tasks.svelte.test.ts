@@ -1,3 +1,4 @@
+import { flushSync } from 'svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TASKS_LIST_BY_BOT_PAGE_SIZE, type TaskView } from '@kepcup/shared';
 
@@ -396,5 +397,68 @@ describe('botTasks 分页（D116 每 Bot 任务列表）', () => {
 
     handlers['task.updated']?.({ task: taskView('task_other', { botId: 'bot_9', createdAt: 9 }) });
     expect(ids()).toEqual(['task_3', 'task_2', 'task_1']);
+  });
+});
+
+describe('botTasks 在 $effect 内直接调用：store 级 untrack 防止读写 slices 成环', () => {
+  async function settle(ms = 80): Promise<void> {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      flushSync();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+
+  beforeEach(() => {
+    calls.length = 0;
+    pages.length = 0;
+    teamCalls.length = 0;
+    teamPages.length = 0;
+    botTasks.reset('local');
+    botTasks.reset('team:h1');
+  });
+
+  it('load：effect 内直接调用只发一次请求，effect 不因 slices 读写重跑', async () => {
+    pages.push(page([taskView('task_2', { createdAt: 2 })], false, null));
+    let runs = 0;
+    let stop: (() => void) | undefined;
+    try {
+      stop = $effect.root(() => {
+        $effect(() => {
+          runs += 1;
+          void botTasks.load('bot_1', 'local');
+        });
+      });
+      await settle();
+    } finally {
+      stop?.();
+    }
+    expect(calls).toHaveLength(1);
+    expect(runs).toBe(1);
+    expect(ids()).toEqual(['task_2']);
+    expect(slice().loading).toBe(false);
+  });
+
+  it('loadMore：effect 内直接调用追加一页，effect 不因 slices 读写重跑', async () => {
+    pages.push(page([taskView('task_2', { createdAt: 2 })], true, CURSOR_2));
+    await botTasks.load('bot_1');
+
+    pages.push(page([taskView('task_1', { createdAt: 1 })], false, null));
+    let runs = 0;
+    let stop: (() => void) | undefined;
+    try {
+      stop = $effect.root(() => {
+        $effect(() => {
+          runs += 1;
+          void botTasks.loadMore('local');
+        });
+      });
+      await settle();
+    } finally {
+      stop?.();
+    }
+    expect(calls).toHaveLength(2);
+    expect(runs).toBe(1);
+    expect(ids()).toEqual(['task_2', 'task_1']);
   });
 });

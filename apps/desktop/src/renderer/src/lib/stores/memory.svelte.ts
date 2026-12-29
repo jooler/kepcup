@@ -49,8 +49,11 @@ class MemoryState {
     // 自身簿记状态（slices / loading）不能成为调用方 effect 的依赖：load 常在
     // `$effect` 里直接调用，同步段读 `slices[key]` 又整体写回 `slices` 会让该 effect
     // 读写同一份 state（effect_update_depth_exceeded）。入参 botId / source 仍由调用方追踪。
-    const current = untrack(() => this.slices[key]);
-    if (!force && current?.loaded === true) return;
+    const { current, loaded } = untrack(() => {
+      const slice = this.slices[key];
+      return { current: slice, loaded: slice?.loaded === true };
+    });
+    if (!force && loaded) return;
     untrack(() => {
       this.slices = {
         ...this.slices,

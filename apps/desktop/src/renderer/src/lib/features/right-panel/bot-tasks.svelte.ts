@@ -3,6 +3,7 @@ import {
   type TaskView,
   type TasksListByBotCursor,
 } from '@kepcup/shared';
+import { untrack } from 'svelte';
 import { callSource, onSourceEvent } from '$lib/rpc/source-call';
 import type { SourceId } from '$lib/rpc/connections.svelte';
 import { appendPage, mergeFirstPage, newestFirst } from './bot-tasks-pagination';
@@ -65,7 +66,14 @@ class BotTasksState {
   }
 
   #write(source: SourceId, slice: BotTasksSlice): void {
-    this.slices = { ...this.slices, [source]: slice };
+    untrack(() => {
+      this.slices = { ...this.slices, [source]: slice };
+    });
+  }
+
+  /** load / loadMore 内部读取切片：不向调用方 effect 注册 `slices` 依赖。 */
+  #read(source: SourceId): BotTasksSlice {
+    return untrack(() => this.sliceOf(source));
   }
 
   #nextSeq(source: SourceId): number {
@@ -98,36 +106,41 @@ class BotTasksState {
   async load(botId: string, source: SourceId = 'local'): Promise<void> {
     this.start(source);
     const seq = this.#nextSeq(source);
-    const current = this.sliceOf(source);
-    // 换 Bot 先清空：items 永远只属于当前 botId（失败也保持空，不错配徽标）。
-    const switched = current.botId !== botId;
-    const previousCursor = this.#cursors.get(source) ?? null;
-    const previousHasMore = current.hasMore;
-    if (switched) {
-      this.#write(source, {
-        ...emptySlice(),
-        botId,
-        loading: true,
-      });
-    } else {
-      // 同 Bot 刷新：保留旧的 hasMore / 游标，刷新失败时能继续往下翻。
-      this.#write(source, {
-        ...current,
-        botId,
-        loading: true,
-        loadingMore: false,
-        loadMoreFailed: false,
-      });
-    }
-    this.#cursors.set(source, null);
+    // 自身簿记状态（slices / 游标）不进入调用方 effect 依赖：load 常在 `$effect`
+    // 里直接调用，同步读 `slices` 又整体写回会让该 effect 重跑甚至成环。
+    const { switched, previousCursor, previousHasMore } = untrack(() => {
+      const current = this.sliceOf(source);
+      // 换 Bot 先清空：items 永远只属于当前 botId（失败也保持空，不错配徽标）。
+      const switched = current.botId !== botId;
+      const previousCursor = this.#cursors.get(source) ?? null;
+      const previousHasMore = current.hasMore;
+      if (switched) {
+        this.#write(source, {
+          ...emptySlice(),
+          botId,
+          loading: true,
+        });
+      } else {
+        // 同 Bot 刷新：保留旧的 hasMore / 游标，刷新失败时能继续往下翻。
+        this.#write(source, {
+          ...current,
+          botId,
+          loading: true,
+          loadingMore: false,
+          loadMoreFailed: false,
+        });
+      }
+      this.#cursors.set(source, null);
+      return { switched, previousCursor, previousHasMore };
+    });
     const requestStartedAt = Date.now();
     try {
       const result = await callSource<TaskPage>(source, 'tasks.listByBot', {
         botId,
         limit: TASKS_LIST_BY_BOT_PAGE_SIZE,
       });
-      if (seq !== this.#seqs.get(source) || this.sliceOf(source).botId !== botId) return;
-      const latest = this.sliceOf(source);
+      if (seq !== this.#seqs.get(source) || this.#read(source).botId !== botId) return;
+      const latest = this.#read(source);
       this.#cursors.set(source, result.nextCursor);
       this.#write(source, {
         ...latest,
@@ -138,28 +151,34 @@ class BotTasksState {
       // 拉不到就保留当前列表（换 Bot 场景已是空列表）；游标与 hasMore 复原，
       // 失败后可继续滚动翻页（tab 里也有手动刷新）。
       if (seq === this.#seqs.get(source)) {
-        const latest = this.sliceOf(source);
+        const latest = this.#read(source);
         if (latest.botId === botId && switched) this.#cursors.set(source, previousCursor);
         if (!switched) this.#cursors.set(source, previousCursor);
         this.#write(source, { ...latest, hasMore: switched ? latest.hasMore : previousHasMore });
       }
     } finally {
       if (seq === this.#seqs.get(source)) {
-        this.#write(source, { ...this.sliceOf(source), loading: false });
+        this.#write(source, { ...this.#read(source), loading: false });
       }
     }
   }
 
   /** 追加下一页；游标 / hasMore / 在途请求任一不满足就忽略（滚动会重复触发）。 */
   async loadMore(source: SourceId = 'local'): Promise<void> {
-    const slice = this.sliceOf(source);
-    const botId = slice.botId;
-    const cursor = this.#cursors.get(source) ?? null;
-    if (botId === null || cursor === null) return;
-    if (!slice.hasMore || slice.loading || slice.loadingMore) return;
-    const seq = this.#seqs.get(source) ?? 0;
-    this.start(source);
-    this.#write(source, { ...slice, loadingMore: true });
+    // 同 load：同步段读写 slices / 游标不进入调用方 effect 的依赖追踪。
+    const prep = untrack(() => {
+      const slice = this.sliceOf(source);
+      const botId = slice.botId;
+      const cursor = this.#cursors.get(source) ?? null;
+      if (botId === null || cursor === null) return null;
+      if (!slice.hasMore || slice.loading || slice.loadingMore) return null;
+      const seq = this.#seqs.get(source) ?? 0;
+      this.start(source);
+      this.#write(source, { ...slice, loadingMore: true });
+      return { botId, cursor, seq };
+    });
+    if (prep === null) return;
+    const { botId, cursor, seq } = prep;
     try {
       const result = await callSource<TaskPage>(source, 'tasks.listByBot', {
         botId,
@@ -167,8 +186,8 @@ class BotTasksState {
         cursor,
       });
       // 期间换过 Bot / 刷新过：丢弃这页（不能把旧游标续到新列表上）。
-      if (seq !== this.#seqs.get(source) || this.sliceOf(source).botId !== botId) return;
-      const latest = this.sliceOf(source);
+      if (seq !== this.#seqs.get(source) || this.#read(source).botId !== botId) return;
+      const latest = this.#read(source);
       this.#cursors.set(source, result.nextCursor);
       this.#write(source, {
         ...latest,
@@ -179,26 +198,30 @@ class BotTasksState {
     } catch {
       // 失败保留当前页与游标，但暂停自动重试（否则 effect 会立刻重发同一页）。
       if (seq === this.#seqs.get(source)) {
-        this.#write(source, { ...this.sliceOf(source), loadMoreFailed: true });
+        this.#write(source, { ...this.#read(source), loadMoreFailed: true });
       }
     } finally {
       if (seq === this.#seqs.get(source)) {
-        this.#write(source, { ...this.sliceOf(source), loadingMore: false });
+        this.#write(source, { ...this.#read(source), loadingMore: false });
       }
     }
   }
 
   /** 用户把哨兵滚出视野（或刷新）后清掉失败标记，下次触底重试同一页。 */
   clearLoadMoreFailure(source: SourceId = 'local'): void {
-    const slice = this.slices[source];
-    if (slice?.loadMoreFailed === true) this.#write(source, { ...slice, loadMoreFailed: false });
+    untrack(() => {
+      const slice = this.slices[source];
+      if (slice?.loadMoreFailed === true) this.#write(source, { ...slice, loadMoreFailed: false });
+    });
   }
 
   /** 丢弃某来源的缓存列表与游标（测试 / 登出清理用）。 */
   reset(source: SourceId = 'local'): void {
-    const next = { ...this.slices };
-    delete next[source];
-    this.slices = next;
+    untrack(() => {
+      const next = { ...this.slices };
+      delete next[source];
+      this.slices = next;
+    });
     this.#cursors.delete(source);
     this.#seqs.delete(source);
   }

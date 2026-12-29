@@ -86,8 +86,11 @@ class SkillsState {
     const key = skillsKey(source, botId);
     // 同 memoryStore.load：`slices` 的读写不进入调用方 effect 的依赖追踪，否则在
     // `$effect` 里直接 load 会读写同一份 state 无限重跑（effect_update_depth_exceeded）。
-    const current = untrack(() => this.slices[key]);
-    if (!force && current?.loaded === true) return;
+    const { current, loaded } = untrack(() => {
+      const slice = this.slices[key];
+      return { current: slice, loaded: slice?.loaded === true };
+    });
+    if (!force && loaded) return;
     untrack(() => {
       this.slices = {
         ...this.slices,
