@@ -75,7 +75,8 @@
   <button
     type="button"
     class="absolute inset-0 cursor-default bg-background/60"
-    aria-label={t('connectIm.close')}
+    tabindex="-1"
+    aria-hidden="true"
     onclick={() => {
       if (!submitting) onclose();
     }}
@@ -91,7 +92,10 @@
         variant="ghost"
         aria-label={t('connectIm.close')}
         title={t('connectIm.close')}
-        onclick={onclose}
+        disabled={submitting}
+        onclick={() => {
+          if (!submitting) onclose();
+        }}
         data-testid="connect-im-add-members-close"
       >
         <X class="size-4" aria-hidden="true" />

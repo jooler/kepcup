@@ -199,9 +199,17 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
       })) as { items: Array<{ seq: number | null }> };
       expect(bounded.items.map((item) => item.seq)).toEqual([3]);
 
+      // maxSeq 超过本人 joinedSeq 时夹到 joinedSeq：只删 seq <= 2，可见的 seq 3 保留。
+      expect(
+        await invoke('platform:chat:pruneMessages', { conversationId: 'conv-p', maxSeq: 99 }),
+      ).toEqual({ removedMessages: 2, removedAttachments: 0 });
+      const afterPrune = (await invoke('platform:chat:getMessages', {
+        conversationId: 'conv-p',
+      })) as { items: Array<{ seq: number | null }> };
+      expect(afterPrune.items.map((item) => item.seq)).toEqual([3]);
       expect(
         await invoke('platform:chat:pruneMessages', { conversationId: 'conv-p', maxSeq: 2 }),
-      ).toEqual({ removedMessages: 2, removedAttachments: 0 });
+      ).toEqual({ removedMessages: 0, removedAttachments: 0 });
       await expectIpcCode(
         () => invoke('platform:chat:pruneMessages', { conversationId: 'conv-p' }),
         'CHAT_INVALID_INPUT',

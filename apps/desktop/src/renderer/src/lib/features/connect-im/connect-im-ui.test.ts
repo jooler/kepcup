@@ -211,6 +211,19 @@ describe('Connect IM UI（静态守卫）', () => {
     }
     expect(addDialog).toContain('testidPrefix="connect-im-add-members-search"');
     expect(addDialog).toContain("mode === 'create-group'");
+    // 遮罩不可 Tab 聚焦 / 对读屏隐藏；头部关闭按钮在提交在途时禁用。
+    const backdropTestId = addDialog.indexOf('data-testid="connect-im-add-members-backdrop"');
+    const backdropBlock = addDialog.slice(
+      addDialog.lastIndexOf('<button', backdropTestId),
+      backdropTestId,
+    );
+    expect(backdropBlock).toContain('tabindex="-1"');
+    expect(backdropBlock).toContain('aria-hidden="true"');
+    expect(backdropBlock).toContain('if (!submitting) onclose()');
+    const closeTestId = addDialog.indexOf('data-testid="connect-im-add-members-close"');
+    const closeBlock = addDialog.slice(addDialog.lastIndexOf('<Button', closeTestId), closeTestId);
+    expect(closeBlock).toContain('disabled={submitting}');
+    expect(closeBlock).toContain('if (!submitting) onclose()');
   });
 
   it('会话列表、聊天窗口、发送/重试/撤回/附件/占位渲染所需元素齐全', () => {

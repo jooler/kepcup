@@ -814,6 +814,11 @@ export class ChatStore {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
   }
 
+  /** 当前账号在该会话的入群水位（`joinedSeq`，无成员行 / 未知时为 0）。 */
+  selfJoinedSeq(conversationId: string): number {
+    return this.#selfJoinedSeq(conversationId);
+  }
+
   /**
    * 本地标记本人已退出 / 被移出群聊（与 `conversation.member_changed` 事件同语义）：
    * 成员状态置 `left`、会话状态置 `left`（从会话列表隐藏，避免点开后再发送报 403）。
@@ -1147,6 +1152,9 @@ export class ChatStore {
     options: { skipConversationUpdate?: boolean; senderDeviceId?: string } = {},
   ): void {
     const db = this.#requireDb();
+    // 入群历史隔离写入兜底：`seq <= joinedSeq` 的服务端消息不落库（与 listMessages 读取下界一致）。
+    // 本地待发消息（seq 为 null）不走本路径。
+    if (message.seq <= this.#selfJoinedSeq(message.conversationId)) return;
     const now = this.#now();
     const createdAtServer = parseTimeMs(message.createdAt) ?? now;
     const recalledAt = parseTimeMs(message.recalledAt);
@@ -3640,7 +3648,9 @@ export class ChatStore {
     maxSeq: number,
   ): { removedMessages: number; removedAttachments: number } {
     const db = this.#requireDb();
-    const boundary = Math.floor(maxSeq);
+    const joinedSeq = this.#selfJoinedSeq(conversationId);
+    // 只能裁剪入群前历史：下界夹到当前账号的 joinedSeq，避免误删可见消息。
+    const boundary = Math.min(Math.floor(maxSeq), joinedSeq);
     if (!Number.isFinite(boundary) || boundary <= 0) {
       return { removedMessages: 0, removedAttachments: 0 };
     }
@@ -3662,9 +3672,31 @@ export class ChatStore {
       removedAttachments = this.#removeOrphanAttachments(
         attachmentRows.map((row) => row.attachment_id),
       );
+      if (removedMessages > 0) {
+        this.#recomputeConversationLastMessage(db, conversationId, joinedSeq);
+      }
     });
     if (removedMessages > 0 || removedAttachments > 0) this.#afterWrite();
     return { removedMessages, removedAttachments };
+  }
+
+  /** 裁剪后按剩余可见消息（`seq > joinedSeq`）重算会话最新消息指针；无可见消息时置空。 */
+  #recomputeConversationLastMessage(
+    db: SqliteDatabase,
+    conversationId: string,
+    joinedSeq: number,
+  ): void {
+    const latest = db
+      .prepare(
+        `select message_id, created_at_server from messages
+         where conversation_id = ? and seq is not null and seq > ?
+         order by seq desc limit 1`,
+      )
+      .get(conversationId, joinedSeq) as
+      { message_id: string | null; created_at_server: number | null } | undefined;
+    db.prepare(
+      'update conversations set last_message_id = ?, last_message_at = ? where conversation_id = ?',
+    ).run(latest?.message_id ?? null, latest?.created_at_server ?? null, conversationId);
   }
 
   /** 清空某会话本地记录（消息、outbox、pending_actions 与仅属于该会话的附件文件）。 */

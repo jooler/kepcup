@@ -499,7 +499,9 @@ export class ChatIpcHost {
     const maxSeq = requireNumber(obj, 'maxSeq');
     if (maxSeq < 0) throw invalidInput('maxSeq 必须是非负数字');
     const store = await this.#store();
-    return store.pruneMessagesUpToSeq(conversationId, maxSeq);
+    // 下界夹到当前账号在该会话的入群水位：只允许清理入群前历史（seq <= joinedSeq）。
+    const clamped = Math.min(maxSeq, store.selfJoinedSeq(conversationId));
+    return store.pruneMessagesUpToSeq(conversationId, clamped);
   }
 
   async createConversation(input: unknown): Promise<{ created: boolean; conversation: unknown }> {
