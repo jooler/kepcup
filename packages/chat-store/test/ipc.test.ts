@@ -104,17 +104,22 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
       expect(syncResult.resynced).toBe(true);
       expect(syncResult.cursor).toBe(4);
 
-      const convList = invoke('platform:chat:getConversations') as {
+      const convList = (await invoke('platform:chat:getConversations')) as {
         conversations: Array<{ conversationId: string }>;
       };
       expect(convList.conversations.map((c) => c.conversationId)).toEqual(['conv-ipc']);
-      const detail = invoke('platform:chat:getConversation', { conversationId: 'conv-ipc' }) as {
+      const detail = (await invoke('platform:chat:getConversation', {
+        conversationId: 'conv-ipc',
+      })) as {
         conversation: { conversationId: string };
         members: unknown[];
       };
       expect(detail.conversation.conversationId).toBe('conv-ipc');
 
-      const read = invoke('platform:chat:markRead', { conversationId: 'conv-ipc', seq: 2 }) as {
+      const read = (await invoke('platform:chat:markRead', {
+        conversationId: 'conv-ipc',
+        seq: 2,
+      })) as {
         lastReadSeq: number;
       };
       expect(read.lastReadSeq).toBe(2);
@@ -124,10 +129,10 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
         dropped: 0,
       });
 
-      const sent = invoke('platform:chat:sendText', {
+      const sent = (await invoke('platform:chat:sendText', {
         conversationId: 'conv-ipc',
         text: 'IPC 发送',
-      }) as { message: { localId: string; status: string } };
+      })) as { message: { localId: string; status: string } };
       expect(sent.message.status).toBe('pending');
       api.sendMessageImpl = async (_convId, body) =>
         serverMessage('conv-ipc', 3, {
@@ -142,12 +147,14 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
         failed: 0,
         retried: 0,
       });
-      const page = invoke('platform:chat:getMessages', { conversationId: 'conv-ipc' }) as {
+      const page = (await invoke('platform:chat:getMessages', {
+        conversationId: 'conv-ipc',
+      })) as {
         items: Array<{ messageId: string | null; body: string }>;
       };
       expect(page.items.map((m) => m.messageId)).toEqual(['m-i1', 'm-i2', 'm-i3']);
 
-      const usage = invoke('platform:chat:usage') as { messageCount: number };
+      const usage = (await invoke('platform:chat:usage')) as { messageCount: number };
       expect(usage.messageCount).toBe(3);
     } finally {
       await host.close();
@@ -171,11 +178,13 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
       expect(keyStore.hasKey('u-retain')).toBe(true);
 
       await invoke('platform:chat:open', { accountId: 'u-retain' });
-      const before = invoke('platform:chat:getConversations') as {
+      const before = (await invoke('platform:chat:getConversations')) as {
         conversations: Array<{ conversationId: string }>;
       };
       expect(before.conversations.map((c) => c.conversationId)).toEqual(['conv-r']);
-      const page = invoke('platform:chat:getMessages', { conversationId: 'conv-r' }) as {
+      const page = (await invoke('platform:chat:getMessages', {
+        conversationId: 'conv-r',
+      })) as {
         items: Array<{ body: string }>;
       };
       expect(page.items[0]?.body).toBe('保留');
@@ -186,7 +195,9 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
       expect(keyStore.hasKey('u-retain')).toBe(false);
       // 再打开会新建空库。
       await invoke('platform:chat:open', { accountId: 'u-retain' });
-      const after = invoke('platform:chat:getConversations') as { conversations: unknown[] };
+      const after = (await invoke('platform:chat:getConversations')) as {
+        conversations: unknown[];
+      };
       expect(after.conversations).toHaveLength(0);
     } finally {
       await host.close();
@@ -247,19 +258,19 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
       })) as { members: Array<{ displayName: string }> };
       expect(refreshed.members.map((member) => member.displayName)).toEqual(['甲', '乙']);
 
-      const sent = invoke('platform:chat:sendAttachment', {
+      const sent = (await invoke('platform:chat:sendAttachment', {
         conversationId: 'conv-new',
         fileName: 'note.txt',
         messageType: 'file',
         bytesBase64: Buffer.from('hello attachment').toString('base64'),
-      }) as { attachment: { attachmentId: string } };
+      })) as { attachment: { attachmentId: string } };
       const attachmentId = sent.attachment.attachmentId;
-      const got = invoke('platform:chat:getAttachment', { attachmentId }) as {
+      const got = (await invoke('platform:chat:getAttachment', { attachmentId })) as {
         attachment: { fileName: string; localStatus: string };
       };
       expect(got.attachment.fileName).toBe('note.txt');
       expect(got.attachment.localStatus).toBe('ready');
-      const content = invoke('platform:chat:readAttachment', { attachmentId }) as {
+      const content = (await invoke('platform:chat:readAttachment', { attachmentId })) as {
         fileName: string;
         dataBase64: string;
       };
@@ -303,9 +314,12 @@ describe('ChatIpcHost (platform:chat:* IPC surface)', () => {
           }),
         'CHAT_INVALID_INPUT',
       );
-      // 登录账号切换后，旧 store 的 API 调用被拒绝（需重新 open）。
+      // 登录账号切换后，旧 store 的 API 调用与同步本地读路径都被拒绝（需重新 open）。
       setCurrentAccount('u-c');
       await expectIpcCode(() => invoke('platform:chat:flushOutbox'), 'CHAT_ACCOUNT_MISMATCH');
+      await expectIpcCode(() => invoke('platform:chat:getConversations'), 'CHAT_ACCOUNT_MISMATCH');
+      await expectIpcCode(() => invoke('platform:chat:getMessages', { conversationId: 'conv-x' }), 'CHAT_ACCOUNT_MISMATCH');
+      await expectIpcCode(() => invoke('platform:chat:usage'), 'CHAT_ACCOUNT_MISMATCH');
     } finally {
       await host.close();
       cleanup();

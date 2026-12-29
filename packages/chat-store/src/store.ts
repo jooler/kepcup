@@ -1080,7 +1080,8 @@ export class ChatStore {
   #applyRecalledByIdInternal(messageId: string, when: number): void {
     this.#requireDb()
       .prepare(
-        `update messages set body = '', payload_json = null, recalled_at = ?, updated_at = ?
+        `update messages set body = '', payload_json = null, attachment_id = null,
+           recalled_at = ?, updated_at = ?
          where message_id = ?`,
       )
       .run(when, this.#now(), messageId);
@@ -1263,7 +1264,10 @@ export class ChatStore {
       if (res.resyncRequired) {
         this.transaction(() => this.#setMetaInternal('pending_rebuild', '1'));
         await this.rebuildCache(api, { ...options, clearServerCache: true });
-        cursor = res.cursor;
+        // 服务端对 cursor > current 不回退游标（cursor 原样返回）：重建后不带 cursor
+        // 重新获取服务端当前游标，再提交本地游标继续增量同步。
+        const latest = await api.syncImEvents({}, options.signal);
+        cursor = latest.cursor;
         this.#commitSyncCursor(cursor);
         resynced = true;
         continue;

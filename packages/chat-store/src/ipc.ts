@@ -250,8 +250,14 @@ export class ChatIpcHost {
     this.#accountId = null;
   }
 
-  #store(): ChatStore {
-    return this.#manager.requireCurrent();
+  /** 取当前打开的 store，并校验它与当前登录 Connect 账号一致（所有本地读取路径统一走这里）。 */
+  async #store(): Promise<ChatStore> {
+    const store = this.#manager.requireCurrent();
+    const current = await this.#deps.currentAccountId();
+    if (current === null || current !== store.accountId) {
+      throw new ChatStoreError('CHAT_ACCOUNT_MISMATCH', '当前登录账号已变化，请重新打开聊天');
+    }
+    return store;
   }
 
   async #apiForCurrent(): Promise<ChatApi> {
@@ -307,16 +313,17 @@ export class ChatIpcHost {
     return { ok: true };
   }
 
-  getConversations(): { conversations: unknown[] } {
-    return { conversations: this.#store().getConversations() };
+  async getConversations(): Promise<{ conversations: unknown[] }> {
+    return { conversations: (await this.#store()).getConversations() };
   }
 
-  getConversation(input: unknown): { conversation: unknown; members: unknown[] } {
+  async getConversation(input: unknown): Promise<{ conversation: unknown; members: unknown[] }> {
     const obj = expectObject(input);
     const conversationId = requireString(obj, 'conversationId');
+    const store = await this.#store();
     return {
-      conversation: this.#store().getConversation(conversationId),
-      members: this.#store().getMembers(conversationId),
+      conversation: store.getConversation(conversationId),
+      members: store.getMembers(conversationId),
     };
   }
 
@@ -325,7 +332,7 @@ export class ChatIpcHost {
   ): Promise<{ conversation: unknown; members: unknown[] }> {
     const obj = expectObject(input);
     const conversationId = requireString(obj, 'conversationId');
-    const result = await this.#store().refreshConversation(
+    const result = await (await this.#store()).refreshConversation(
       await this.#apiForCurrent(),
       conversationId,
     );
@@ -362,34 +369,34 @@ export class ChatIpcHost {
       ...(memberUserIds === undefined ? {} : { memberUserIds }),
     };
     const result = await api.createConversation(body);
-    const store = this.#store();
+    const store = await this.#store();
     store.upsertConversation(result.conversation);
     const stored = store.getConversation(result.conversation.id);
     return { created: result.created, conversation: stored ?? result.conversation };
   }
 
-  getAttachment(input: unknown): { attachment: unknown } {
+  async getAttachment(input: unknown): Promise<{ attachment: unknown }> {
     const obj = expectObject(input);
     const attachmentId = requireString(obj, 'attachmentId');
-    return { attachment: this.#store().getAttachment(attachmentId) };
+    return { attachment: (await this.#store()).getAttachment(attachmentId) };
   }
 
-  readAttachment(input: unknown): unknown {
+  async readAttachment(input: unknown): Promise<unknown> {
     const obj = expectObject(input);
     const attachmentId = requireString(obj, 'attachmentId');
     const maxBytes = optionalNumber(obj, 'maxBytes');
-    return this.#store().readLocalAttachment(attachmentId, {
+    return (await this.#store()).readLocalAttachment(attachmentId, {
       ...(maxBytes === undefined ? {} : { maxBytes }),
     });
   }
 
-  getMessages(input: unknown): { items: unknown[]; hasMore: boolean } {
+  async getMessages(input: unknown): Promise<{ items: unknown[]; hasMore: boolean }> {
     const obj = expectObject(input);
     const conversationId = requireString(obj, 'conversationId');
     const limit = optionalNumber(obj, 'limit');
     const beforeSeq = optionalNumber(obj, 'beforeSeq');
     const afterSeq = optionalNumber(obj, 'afterSeq');
-    const result = this.#store().listMessages(conversationId, {
+    const result = (await this.#store()).listMessages(conversationId, {
       ...(limit === undefined ? {} : { limit }),
       ...(beforeSeq === undefined ? {} : { beforeSeq }),
       ...(afterSeq === undefined ? {} : { afterSeq }),
@@ -397,7 +404,7 @@ export class ChatIpcHost {
     return { items: result.items, hasMore: result.hasMore };
   }
 
-  sendText(input: unknown): { message: unknown } {
+  async sendText(input: unknown): Promise<{ message: unknown }> {
     const obj = expectObject(input);
     const conversationId = requireString(obj, 'conversationId');
     const text = expectString(obj, 'text');
@@ -405,7 +412,7 @@ export class ChatIpcHost {
     const replyToId = expectString(obj, 'replyToId', true);
     const clientMessageId = expectString(obj, 'clientMessageId', true);
     return {
-      message: this.#store().sendTextMessage(conversationId, {
+      message: (await this.#store()).sendTextMessage(conversationId, {
         text,
         ...(replyToId === null ? {} : { replyToId }),
         ...(clientMessageId === null ? {} : { clientMessageId }),
@@ -413,7 +420,7 @@ export class ChatIpcHost {
     };
   }
 
-  sendAttachment(input: unknown): { message: unknown; attachment: unknown } {
+  async sendAttachment(input: unknown): Promise<{ message: unknown; attachment: unknown }> {
     const obj = expectObject(input);
     const conversationId = requireString(obj, 'conversationId');
     const fileName = requireString(obj, 'fileName');
@@ -429,7 +436,7 @@ export class ChatIpcHost {
       // 只接受 renderer 传来的字节内容；不接受任意本机路径（sourcePath 会突破「渲染层不直连文件系统」边界）。
       throw invalidInput('缺少附件内容');
     }
-    const result = this.#store().sendAttachmentMessage(conversationId, {
+    const result = (await this.#store()).sendAttachmentMessage(conversationId, {
       fileName,
       messageType,
       bytes: new Uint8Array(Buffer.from(bytesBase64, 'base64')),
@@ -440,18 +447,18 @@ export class ChatIpcHost {
     return { message: result.message, attachment: result.attachment };
   }
 
-  retryMessage(input: unknown): { ok: boolean } {
+  async retryMessage(input: unknown): Promise<{ ok: boolean }> {
     const obj = expectObject(input);
     const localId = requireString(obj, 'localId');
-    return { ok: this.#store().retryFailedMessage(localId) };
+    return { ok: (await this.#store()).retryFailedMessage(localId) };
   }
 
   async flushOutbox(): Promise<{ sent: number; failed: number; retried: number }> {
-    return this.#store().flushOutbox(await this.#apiForCurrent());
+    return (await this.#store()).flushOutbox(await this.#apiForCurrent());
   }
 
   async sync(): Promise<{ appliedEvents: number; resynced: boolean; cursor: number }> {
-    return this.#store().syncOnce(await this.#apiForCurrent());
+    return (await this.#store()).syncOnce(await this.#apiForCurrent());
   }
 
   async loadOlderMessages(input: unknown): Promise<{ items: unknown[]; hasMore: boolean }> {
@@ -459,7 +466,7 @@ export class ChatIpcHost {
     const conversationId = requireString(obj, 'conversationId');
     const limit = optionalNumber(obj, 'limit');
     const beforeSeq = optionalNumber(obj, 'beforeSeq');
-    return this.#store().loadOlderMessages(await this.#apiForCurrent(), conversationId, {
+    return (await this.#store()).loadOlderMessages(await this.#apiForCurrent(), conversationId, {
       ...(limit === undefined ? {} : { limit }),
       ...(beforeSeq === undefined ? {} : { beforeSeq }),
     });
@@ -468,31 +475,34 @@ export class ChatIpcHost {
   async syncConversation(input: unknown): Promise<{ fetched: number }> {
     const obj = expectObject(input);
     const conversationId = requireString(obj, 'conversationId');
-    return this.#store().fillConversationGap(await this.#apiForCurrent(), conversationId);
+    return (await this.#store()).fillConversationGap(
+      await this.#apiForCurrent(),
+      conversationId,
+    );
   }
 
   async downloadAttachment(input: unknown): Promise<unknown> {
     const obj = expectObject(input);
     const attachmentId = requireString(obj, 'attachmentId');
-    return this.#store().downloadAttachment(await this.#apiForCurrent(), attachmentId, {
+    return (await this.#store()).downloadAttachment(await this.#apiForCurrent(), attachmentId, {
       ...(this.#deps.fetch === undefined ? {} : { fetch: this.#deps.fetch }),
     });
   }
 
-  getAttachmentLocalPath(input: unknown): unknown {
+  async getAttachmentLocalPath(input: unknown): Promise<unknown> {
     const obj = expectObject(input);
     const attachmentId = requireString(obj, 'attachmentId');
-    return this.#store().getLocalAttachmentPath(attachmentId);
+    return (await this.#store()).getLocalAttachmentPath(attachmentId);
   }
 
-  markRead(input: unknown): { lastReadSeq: number } {
+  async markRead(input: unknown): Promise<{ lastReadSeq: number }> {
     const obj = expectObject(input);
     const conversationId = requireString(obj, 'conversationId');
     const seq = requireNumber(obj, 'seq');
-    return { lastReadSeq: this.#store().markReadLocal(conversationId, seq) };
+    return { lastReadSeq: (await this.#store()).markReadLocal(conversationId, seq) };
   }
 
-  queuePendingAction(input: unknown): { id: string } {
+  async queuePendingAction(input: unknown): Promise<{ id: string }> {
     const obj = expectObject(input);
     const actionType = requireString(obj, 'actionType');
     if (actionType !== 'read' && actionType !== 'recall' && actionType !== 'report') {
@@ -501,28 +511,30 @@ export class ChatIpcHost {
     const conversationId = expectString(obj, 'conversationId', true);
     const payload = asRecordOrThrow(obj.payload);
     return {
-      id: this.#store().queuePendingAction(actionType, conversationId, payload),
+      id: (await this.#store()).queuePendingAction(actionType, conversationId, payload),
     };
   }
 
   async flushPendingActions(): Promise<{ done: number; retried: number; dropped: number }> {
-    return this.#store().processPendingActions(await this.#apiForCurrent());
+    return (await this.#store()).processPendingActions(await this.#apiForCurrent());
   }
 
-  clearConversation(input: unknown): { removedMessages: number; removedAttachments: number } {
+  async clearConversation(
+    input: unknown,
+  ): Promise<{ removedMessages: number; removedAttachments: number }> {
     const obj = expectObject(input);
     const conversationId = requireString(obj, 'conversationId');
-    return this.#store().clearConversation(conversationId);
+    return (await this.#store()).clearConversation(conversationId);
   }
 
-  setAttachmentLimit(input: unknown): { evicted: string[]; freedBytes: number } {
+  async setAttachmentLimit(input: unknown): Promise<{ evicted: string[]; freedBytes: number }> {
     const obj = expectObject(input);
     const limitBytes = requireNumber(obj, 'limitBytes');
-    return this.#store().setAttachmentLimit(limitBytes);
+    return (await this.#store()).setAttachmentLimit(limitBytes);
   }
 
-  usage(): unknown {
-    return this.#store().getUsage();
+  async usage(): Promise<unknown> {
+    return (await this.#store()).getUsage();
   }
 }
 

@@ -639,6 +639,33 @@ describe('review round 1 fixes (rebuild cursor / recalled snapshot / member_chan
     }
   });
 
+  it('resyncRequired refetches current server cursor after rebuild (does not reuse preserved cursor)', async () => {
+    const { store, api, cleanup } = await setup();
+    try {
+      store.upsertConversation(serverConversation('conv-cur', { lastSeq: 999 }));
+      store.setAccountCursor(999);
+      api.syncImpl = async (query) => {
+        if (query?.cursor === undefined) {
+          return { events: [], cursor: 10, hasMore: false, resyncRequired: false };
+        }
+        if (query.cursor === 999) {
+          // 服务端对 cursor > current 原样返回客户端游标 999 并要求 resync。
+          return { events: [], cursor: 999, hasMore: false, resyncRequired: true };
+        }
+        return { events: [], cursor: 10, hasMore: false, resyncRequired: false };
+      };
+      api.conversations = [serverConversation('conv-cur', { lastSeq: 10, title: '重建' })];
+      const result = await store.syncOnce(api);
+      expect(result.resynced).toBe(true);
+      expect(store.getAccountCursor()).toBe(10);
+      expect(store.getConversation('conv-cur')?.title).toBe('重建');
+      expect(api.calls.sync.map((call) => call?.cursor)).toEqual([999, undefined, 10]);
+    } finally {
+      store.close();
+      cleanup();
+    }
+  });
+
   it('resyncRequired rebuild failure keeps old cursor and forces rebuild on next sync', async () => {
     const { store, api, cleanup } = await setup();
     try {
@@ -722,6 +749,43 @@ describe('review round 1 fixes (rebuild cursor / recalled snapshot / member_chan
       const recalled = store.getMessageByMessageId('m-rc-1')!;
       expect(recalled.body).toBe('');
       expect(recalled.recalledAt).toBe(Date.parse('2026-12-29T00:05:00.000Z'));
+      expect(recalled.attachmentId).toBeNull();
+      expect(recalled.attachment).toBeNull();
+    } finally {
+      store.close();
+      cleanup();
+    }
+  });
+
+  it('message.recalled fallback without message snapshot clears attachment_id', async () => {
+    const { store, api, clock, cleanup } = await setup();
+    try {
+      store.upsertConversation(serverConversation('conv-rc2', { lastSeq: 1 }));
+      store.applyServerMessage(
+        serverMessage('conv-rc2', 1, {
+          id: 'm-rc2',
+          senderUserId: 'user-me',
+          text: '图注',
+          messageType: 'image',
+          attachment: serverAttachment('att-rc2', new Uint8Array([1, 2, 3]), 'b.png', 'image/png'),
+          createdAt: new Date(clock.now()).toISOString(),
+        }),
+      );
+      expect(store.getMessageByMessageId('m-rc2')?.attachmentId).toBe('att-rc2');
+      store.setAccountCursor(0);
+      api.syncCursor = 1;
+      api.events = [
+        serverEvent(1, 'message.recalled', {
+          conversationId: 'conv-rc2',
+          messageId: 'm-rc2',
+          createdAt: '2026-12-29T00:06:00.000Z',
+          payload: { conversationId: 'conv-rc2', messageId: 'm-rc2', reason: 'admin' },
+        }),
+      ];
+      await store.syncOnce(api);
+      const recalled = store.getMessageByMessageId('m-rc2')!;
+      expect(recalled.body).toBe('');
+      expect(recalled.recalledAt).toBe(Date.parse('2026-12-29T00:06:00.000Z'));
       expect(recalled.attachmentId).toBeNull();
       expect(recalled.attachment).toBeNull();
     } finally {

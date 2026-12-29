@@ -1280,7 +1280,8 @@ export interface paths {
          * 账号级增量同步
          * @description `cursor` 缺省只返回当前游标与空事件；`limit` 默认 100（1–200）；返回 `{events[], cursor, hasMore, resyncRequired}`，
          *     事件按 `seq` 升序。`cursor` 早于事件保留期下限、存在已清理造成的序号缺口或 `cursor` 大于服务端当前游标时
-         *     `resyncRequired=true`（客户端清空服务端消息缓存后全量重建，不返回更小游标让客户端回退）。
+         *     `resyncRequired=true`（客户端清空服务端消息缓存后全量重建）。其中 `cursor` 大于当前游标时 `cursor` 原样返回
+         *     （不回退为更小的当前游标），客户端应全量重建后不带 `cursor` 重新获取当前游标再继续增量同步。
          */
         get: operations["syncImEvents"];
         put?: never;
