@@ -1175,6 +1175,16 @@ describe('委派的追加与检索（D114）', () => {
     expect(listed).toBeDefined();
     expect(JSON.stringify(listed!.body)).toContain(`发给 小乙`);
     expect(JSON.stringify(listed!.body)).toContain('TASK-RESULT');
+    // 历史上下文：委派消息按问答对进入（Q=初始委托+中途追加，A=最终执行结果），
+    // 原始委派结果通知（内部事件）不再在历史窗口里重复出现。
+    const listedContext = listed!.lastUserText();
+    expect(listedContext).toContain('Q（初始委托）');
+    expect(listedContext).toContain('查 X 并整理');
+    expect(listedContext).toContain('Q（中途追加）');
+    expect(listedContext).toContain('补充：加上 Y 的对比');
+    expect(listedContext).toContain('A（执行结果）');
+    expect(listedContext).toContain('TASK-RESULT');
+    expect(listedContext).not.toContain('委派结果通知');
   }, 90_000);
 });
 

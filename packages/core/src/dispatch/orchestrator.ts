@@ -5,6 +5,8 @@ import {
   AppError,
   BOT_SETUP_PATH_QUESTION_EVENT,
   CONVERSATION_QUESTION_EVENT,
+  DELEGATION_DELEGATEE_FOLLOWUP_EVENT,
+  DELEGATION_FOLLOWUP_EVENT,
   COMPACTION_SAFETY_RATIO,
   NARRATION_MAX_CHARS,
   MUST_REPLY_REASONS,
@@ -393,6 +395,43 @@ function maxMessageSeq(groups: readonly (readonly Message[])[]): number {
     }
   }
   return max;
+}
+
+/**
+ * 委派问答对去重：对话上下文里的委派药丸卡已按 Q/A 渲染（Q=初始委托+中途
+ * 追加，A=最终执行结果，见 `DelegationHost.renderContextLine`），原始
+ * `delegation_result` / `delegation_delegatee_result` 内部事件在后续轮的
+ * 历史窗口里不再重复出现；触发轮（<trigger>）与消息查询工具仍按原文可读。
+ * 药丸卡不在窗口内（已被压缩或裁剪）时保留事件原文，结果不丢。
+ */
+function filterDuplicateDelegationFollowUps(messages: readonly Message[]): Message[] {
+  const cardDelegationIds = new Set<string>();
+  for (const message of messages) {
+    if (message.senderType !== 'system' || message.kind !== 'card') continue;
+    const content = message.content as { cardType?: unknown; delegationId?: unknown };
+    if (
+      (content.cardType === DELEGATION_SENT_CARD ||
+        content.cardType === DELEGATION_RECEIVED_CARD) &&
+      typeof content.delegationId === 'string' &&
+      content.delegationId.length > 0
+    ) {
+      cardDelegationIds.add(content.delegationId);
+    }
+  }
+  if (cardDelegationIds.size === 0) return [...messages];
+  return messages.filter((message) => {
+    if (message.senderType !== 'system' || message.kind !== 'system_event') return true;
+    const content = message.content as { event?: unknown; text?: unknown };
+    if (
+      content.event !== DELEGATION_FOLLOWUP_EVENT &&
+      content.event !== DELEGATION_DELEGATEE_FOLLOWUP_EVENT
+    ) {
+      return true;
+    }
+    const text = typeof content.text === 'string' ? content.text : '';
+    const match = /delegation_id:\s*([^\s；;，,）)]+)/.exec(text);
+    return match === null || !cardDelegationIds.has(match[1]!);
+  });
 }
 
 /**
@@ -5923,6 +5962,9 @@ export class Orchestrator {
               conv.lastSeq,
             );
       const recentFiltered = recent.filter((m) => !batch.messages.some((b) => b.id === m.id));
+      // 委派问答对在药丸卡行内渲染；原始委派结果通知（内部事件）在同一历史
+      // 窗口里不重复出现（触发轮仍原样，见 filterDuplicateDelegationFollowUps）。
+      const recentForContext = filterDuplicateDelegationFollowUps(recentFiltered);
       // 任务简报的正文也会被渲染（buildTaskBriefSegment）：把它的来源消息一并预取。
       const briefMessages =
         exec.kind === 'task'
@@ -5932,7 +5974,11 @@ export class Orchestrator {
             ]
           : [];
       const renderOptions: RenderMessageOptions = {
-        ...(await this.#renderOptionsFor([...recentFiltered, ...batch.messages, ...briefMessages])),
+        ...(await this.#renderOptionsFor([
+          ...recentForContext,
+          ...batch.messages,
+          ...briefMessages,
+        ])),
         selfBotId: batch.botId,
       };
       // D147 P1 (§3.4): pre-send mailbox check for turn replies (`turn_end` and `send_message`).
@@ -6020,7 +6066,7 @@ export class Orchestrator {
             summary,
             summaryRange,
             messageLookupTools,
-            recent: recentFiltered,
+            recent: recentForContext,
             options: renderOptions,
             microAppSummaries: stableBuiltinPrompt ? [] : microAppSummaries,
             tail,

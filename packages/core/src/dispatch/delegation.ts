@@ -216,6 +216,65 @@ function preview(text: string, max: number): string {
 }
 
 /**
+ * 委派问答对（上下文渲染）：任务文本可能在 `submitted` 阶段用 `\n\n【补充】`
+ * 折入过补充消息（update_delegation 在未投递前直接并入 task_text）——拆回
+ * 初始委托与逐条追加，渲染层按 Q/A 分组展示。
+ */
+function splitDelegationTaskText(taskText: string): { initial: string; supplements: string[] } {
+  const marker = '\n\n【补充】';
+  const parts = taskText.split(marker);
+  return {
+    initial: parts[0] ?? '',
+    supplements: parts.slice(1).map((part) => part.trim()),
+  };
+}
+
+/** 内联不可信内容块：委派任务、补充与结果都是模型 / 另一个 Bot 写的文字。 */
+function untrustedInline(text: string): string {
+  return `<untrusted>${neutralizeUntrusted(text)}</untrusted>`;
+}
+
+/** 委派终态 -> 上下文问答对的 A（执行结果）；未结束给出当前状态。 */
+function delegationResultAnswer(delegation: Delegation): string {
+  switch (delegation.status) {
+    case 'completed': {
+      if (delegation.intent === 'fyi') return '（已送达，无需回复）';
+      const result = (delegation.resultExcerpt ?? '').trim();
+      return result.length > 0 ? untrustedInline(result) : '（任务结束，没有结果内容）';
+    }
+    case 'failed': {
+      const error = (delegation.errorText ?? '').trim();
+      return error.length > 0 ? `失败：${untrustedInline(error)}` : '失败';
+    }
+    case 'cancelled': {
+      const reason = (delegation.errorText ?? '').trim();
+      return reason.length > 0 ? `已取消：${untrustedInline(reason)}` : '已取消';
+    }
+    default:
+      return `（尚未结束：${STATUS_TEXT[delegation.status]}）`;
+  }
+}
+
+/**
+ * 一组问答对：Q = 初始委托消息 + 中途追加消息，A = 最终执行结果。初始文本与
+ * 补充都取全文（task / update 参数本身有 `DELEGATION_TASK_MAX_CHARS` 上限），
+ * 结果用完整回传内容（与 follow-up 同一份 resultExcerpt / errorText）；原始
+ * `delegation_result` 事件在历史窗口由 orchestrator 去重，避免重复出现。
+ */
+function delegationQaLines(delegation: Delegation, supplementTexts: readonly string[]): string[] {
+  const split = splitDelegationTaskText(delegation.taskText);
+  const extras = [...split.supplements];
+  for (const text of supplementTexts) {
+    const trimmed = text.trim();
+    if (trimmed.length > 0 && !extras.includes(trimmed)) extras.push(trimmed);
+  }
+  const lines = [`Q（初始委托）：${untrustedInline(split.initial)}`];
+  for (const text of extras) lines.push(`Q（中途追加）：${untrustedInline(text)}`);
+  lines.push(`A（执行结果）：${delegationResultAnswer(delegation)}`);
+  return lines;
+}
+
+/**
  * 跨实例自由对话的隐藏配对会话作用域：与 `pairConversationKey(..., remoteScope)`
  * 组合成 `...|remote:<scope>`（不进 listPairs / 渲染层可见列表）。
  * - 桌面端（团队服务器 serverHash）：`server:<serverHash>`；
@@ -3195,7 +3254,11 @@ export class DelegationHost implements DelegationToolFacade {
 
   // --- rendering ---------------------------------------------------------------
 
-  /** One context line for a delegation pill card (status + short preview, never B's full text). */
+  /**
+   * 委派药丸卡的上下文渲染：药丸卡本身是一组问答对——Q（初始委托 + 中途追加），
+   * A（最终执行结果）；状态实时取委派行（终态后同一张卡即带结果，不再另贴原始
+   * 结果通知）。历史存量 `delegation_result` 结果卡分支保留。
+   */
   async renderContextLine(cardType: string, delegationId: string): Promise<string> {
     const delegation = await this.#deps.delegations.get(delegationId);
     if (delegation === null) return '（委派记录已清理）';
@@ -3208,17 +3271,29 @@ export class DelegationHost implements DelegationToolFacade {
       delegation.remoteDirection === 'inbound' ? delegation.remotePeerName : null,
     );
     if (cardType === DELEGATION_SENT_CARD) {
-      if (delegation.intent === 'fyi') {
-        const state =
-          delegation.status === 'completed' ? '已送达，无需回复' : STATUS_TEXT[delegation.status];
-        return `[系统] 已告知 ${toName}（${delegation.id}，${state}）：${preview(delegation.taskText, CONTEXT_PREVIEW_CHARS)}`;
-      }
-      const verb = delegation.intent === 'question' ? '已向' : '已委托给';
-      const tail = delegation.intent === 'question' ? ' 提问' : '';
-      return `[系统] ${verb} ${toName}${tail}（${delegation.id}，${STATUS_TEXT[delegation.status]}）：${preview(delegation.taskText, CONTEXT_PREVIEW_CHARS)}`;
+      const supplements = await this.#supplementTexts(delegation);
+      const header =
+        delegation.intent === 'fyi'
+          ? (() => {
+              const state =
+                delegation.status === 'completed'
+                  ? '已送达，无需回复'
+                  : STATUS_TEXT[delegation.status];
+              return `[系统] 已告知 ${toName}（${delegation.id}，${state}）`;
+            })()
+          : (() => {
+              const verb = delegation.intent === 'question' ? '已向' : '已委托给';
+              const tail = delegation.intent === 'question' ? ' 提问' : '';
+              return `[系统] ${verb} ${toName}${tail}（${delegation.id}，${STATUS_TEXT[delegation.status]}）`;
+            })();
+      return [header, ...delegationQaLines(delegation, supplements)].join('\n');
     }
     if (cardType === DELEGATION_RECEIVED_CARD) {
-      return `[系统] 已开始处理来自 ${fromName} 的委托（${delegation.id}，${STATUS_TEXT[delegation.status]}）：${preview(delegation.taskText, CONTEXT_PREVIEW_CHARS)}`;
+      const supplements = await this.#supplementTexts(delegation);
+      return [
+        `[系统] 已开始处理来自 ${fromName} 的委托（${delegation.id}，${STATUS_TEXT[delegation.status]}）`,
+        ...delegationQaLines(delegation, supplements),
+      ].join('\n');
     }
     if (delegation.status === 'completed') {
       const what =
@@ -3233,6 +3308,26 @@ export class DelegationHost implements DelegationToolFacade {
 
   async get(delegationId: string): Promise<Delegation | null> {
     return await this.#deps.delegations.get(delegationId);
+  }
+
+  /** 委派在途的中途追加（D114）：配对会话里带 delegationUpdate 标记的存档，按 seq 顺序。 */
+  async #supplementTexts(delegation: Delegation): Promise<string[]> {
+    const exchangeId = delegation.exchangeConversationId;
+    if (exchangeId === null) return [];
+    const dialect = this.#deps.db.dialect;
+    const rows = (await this.#deps.db
+      .prepare(
+        `select id from messages where conversation_id = ? and kind = 'text' and ${sqlJsonText(dialect, 'content_json', '$.delegationId')} = ? and ${sqlJsonFlag(dialect, 'content_json', '$.delegationUpdate')} = 1 order by seq`,
+      )
+      .all(exchangeId, delegation.id)) as Array<{ id: string }>;
+    const texts: string[] = [];
+    for (const row of rows) {
+      const message = await this.#deps.messages.getById(row.id);
+      if (message === null || message.status === 'recalled') continue;
+      const text = textOf(message);
+      if (text.length > 0) texts.push(text);
+    }
+    return texts;
   }
 
   // --- internals ---------------------------------------------------------------
