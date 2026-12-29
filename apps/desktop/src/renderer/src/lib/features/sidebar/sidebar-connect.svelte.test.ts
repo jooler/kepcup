@@ -383,6 +383,42 @@ describe('sidebar.connect.sync 载荷与调度', () => {
     vi.advanceTimersByTime(CONNECT_SIDEBAR_SYNC_DEBOUNCE_MS * 2);
     expect(flushed).toEqual([b, b, a]);
   });
+
+  test('离开就绪态丢弃待发载荷；回到就绪后重新调度会发送最新载荷', () => {
+    vi.useFakeTimers();
+    const flushed: unknown[][] = [];
+    const scheduler = createConnectSidebarSyncScheduler((items) => flushed.push(items));
+    const a = connectSidebarSyncItems([syncView('c_a', { title: '甲' })]);
+    const b = connectSidebarSyncItems([syncView('c_b', { title: '乙' })]);
+
+    scheduler.schedule(a);
+    vi.advanceTimersByTime(CONNECT_SIDEBAR_SYNC_DEBOUNCE_MS / 2);
+    scheduler.dispose();
+    vi.advanceTimersByTime(CONNECT_SIDEBAR_SYNC_DEBOUNCE_MS * 2);
+    expect(flushed).toEqual([]);
+
+    scheduler.schedule(b);
+    vi.advanceTimersByTime(CONNECT_SIDEBAR_SYNC_DEBOUNCE_MS);
+    expect(flushed).toEqual([b]);
+  });
+
+  test('超过 500 条时较旧会话不上报（不新建映射行），界面仍落在未指定分组', () => {
+    const total = MAX_CONNECT_SIDEBAR_SYNC_ITEMS + 5;
+    const conversations = Array.from({ length: total }, (_, index) =>
+      convo(`c_${String(index).padStart(3, '0')}`, {
+        lastMessageAt: index,
+        updatedAt: index,
+      }),
+    );
+    const views = buildConnectSidebarViews(emptySidebarSections(), conversations, {}, {}, 'u_self');
+    const items = connectSidebarSyncItems(views);
+    expect(items).toHaveLength(MAX_CONNECT_SIDEBAR_SYNC_ITEMS);
+    const synced = new Set(items.map((item) => item.conversationId));
+    for (let index = 0; index < 5; index += 1) {
+      expect(synced.has(`c_${String(index).padStart(3, '0')}`)).toBe(false);
+    }
+    expect(views.find((view) => view.conversationId === 'c_000')?.sectionId).toBe(UNASSIGNED);
+  });
 });
 
 describe('本地对话行类型标记', () => {

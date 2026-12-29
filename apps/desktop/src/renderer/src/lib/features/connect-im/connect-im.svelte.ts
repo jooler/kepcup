@@ -55,6 +55,9 @@ const ATTACHMENT_PROGRESS_INTERVAL_MS = 250;
 const MESSAGE_PAGE_LIMIT = 60;
 /** 会话详情补拉时扫描的最近消息窗口：系统消息之后可能紧跟普通消息，不能只看最后一条。 */
 const SYSTEM_PREVIEW_WINDOW = 20;
+/** 水位之后的增量扫描：每页条数（getMessages 上限 200）与单次 loadLocal 最多扫描页数。 */
+const SYSTEM_SCAN_PAGE_LIMIT = 100;
+const SYSTEM_SCAN_MAX_PAGES = 10;
 
 function isSystemMessage(message: MessageRecord): boolean {
   return message.senderType === 'system' || message.messageType === 'system';
@@ -141,6 +144,10 @@ export class ConnectImState {
   #flushingOutbox = false;
   /** 上一轮 restart 的旧会话清理（停实时 / 退出本地库）：并发 restart 串行等待，避免新开库撞旧退出。 */
   #cleanup: Promise<void> = Promise.resolve();
+  /** 正在清理中的 restart：期间并发调用的 init 等它完成由该 restart 统一重新 init，不抢先开库。 */
+  #restartPending: Promise<void> | null = null;
+  /** 旧代次 init 发起的 chat.open 尚未落地：restart 清理先等它完成再 logout，避免 open 晚到重新开库。 */
+  #openInFlight: Promise<void> | null = null;
   /** 会话详情（成员 / 名片）补拉状态：在途去重 + 本代次已成功补拉（失败可重试）。 */
   #detailInFlight = new SvelteSet<string>();
   #detailAttempted = new SvelteSet<string>();
@@ -223,6 +230,12 @@ export class ConnectImState {
 
   async init(): Promise<void> {
     if (this.#started) return;
+    if (this.#restartPending !== null) {
+      // 旧会话清理（restart）仍在进行：等它完成后由该 restart 负责重置并重新 init，
+      // 这里不抢先 open（避免与旧 logout 交错，也避免被 restart 重置回 idle 后卡死）。
+      await this.#restartPending;
+      return;
+    }
     this.#started = true;
     this.#disposed = false;
     const generation = this.#generation;
@@ -249,7 +262,17 @@ export class ConnectImState {
         return;
       }
       this.account = accountStatus.user;
-      await chat.open({ accountId: accountStatus.user.userId });
+      const openPromise = chat.open({ accountId: accountStatus.user.userId });
+      const trackedOpen = openPromise.then(
+        () => undefined,
+        () => undefined,
+      );
+      this.#openInFlight = trackedOpen;
+      try {
+        await openPromise;
+      } finally {
+        if (this.#openInFlight === trackedOpen) this.#openInFlight = null;
+      }
       if (!this.#isActive(generation)) return;
       this.#registerListeners(chat);
       this.#startTimers();
@@ -288,6 +311,15 @@ export class ConnectImState {
     const cleanup = (async (): Promise<void> => {
       await previousCleanup;
       if (chat === null) return;
+      // 旧代次 init 的 chat.open 若尚未落地：等它完成再 logout，否则 open 晚到会把刚退出的库重新打开。
+      const openInFlight = this.#openInFlight;
+      if (openInFlight !== null) {
+        try {
+          await openInFlight;
+        } catch {
+          // open 失败由旧 init 的 catch 收尾，这里继续清理。
+        }
+      }
       try {
         await chat.realtimeStop();
       } catch {
@@ -300,7 +332,10 @@ export class ConnectImState {
       }
     })();
     this.#cleanup = cleanup.catch(() => undefined);
+    const pending = this.#cleanup;
+    this.#restartPending = pending;
     await cleanup;
+    if (this.#restartPending === pending) this.#restartPending = null;
     // 期间有更新的 restart：本次已过期，不再重置状态或重新 init。
     if (generation !== this.#generation) return;
     this.#detailInFlight.clear();
@@ -452,28 +487,69 @@ export class ConnectImState {
         const conversationId = conversation.conversationId;
         let current = conversation;
         let preview: MessageRecord | null = null;
-        let latestSystemId: string | null = null;
         const capturedRevision = this.#detailRevision.get(conversationId) ?? 0;
         capturedRevisions[conversationId] = capturedRevision;
         const lastSeq = conversation.lastSeq;
-        // 只在会话有新消息（lastSeq 变化）或首次加载时扫最近窗口，否则只取 1 条预览。
-        const needsSystemScan = this.#lastScannedSeq.get(conversationId) !== lastSeq;
-        let scanOk = false;
+        const previousScannedSeq = this.#lastScannedSeq.get(conversationId);
+        const needsSystemScan = previousScannedSeq !== lastSeq;
+        // 预览每次只取 1 条（含本地 pending 消息）；系统消息增量另按水位扫描。
         try {
-          const page = await chat.getMessages({
-            conversationId,
-            limit: needsSystemScan ? SYSTEM_PREVIEW_WINDOW : 1,
-          });
+          const page = await chat.getMessages({ conversationId, limit: 1 });
+          if (generation !== this.#generation) return;
           preview = page.items[page.items.length - 1] ?? null;
-          if (needsSystemScan) latestSystemId = latestSystemMessageId(page.items);
-          scanOk = true;
         } catch {
           preview = null;
+        }
+        let latestSystemId: string | null = null;
+        let scanOk = false;
+        let scannedThrough: number | null = null;
+        if (needsSystemScan) {
+          try {
+            if (previousScannedSeq === undefined || lastSeq < previousScannedSeq) {
+              // 首次加载（或水位回退 / resync 后）：只看最近窗口，保持既有口径。
+              const scan = await chat.getMessages({
+                conversationId,
+                limit: SYSTEM_PREVIEW_WINDOW,
+              });
+              if (generation !== this.#generation) return;
+              latestSystemId = latestSystemMessageId(scan.items);
+              scannedThrough = lastSeq;
+              scanOk = true;
+            } else if (lastSeq > previousScannedSeq) {
+              // 水位之后的全部增量：分页扫完，新增超过窗口也不会漏掉系统消息。
+              let cursor = previousScannedSeq;
+              for (let pageIndex = 0; pageIndex < SYSTEM_SCAN_MAX_PAGES; pageIndex += 1) {
+                const scan = await chat.getMessages({
+                  conversationId,
+                  afterSeq: cursor,
+                  limit: SYSTEM_SCAN_PAGE_LIMIT,
+                });
+                if (generation !== this.#generation) return;
+                scanOk = true;
+                let maxSeq = cursor;
+                for (const item of scan.items) {
+                  if (item.seq === null || item.seq <= cursor) continue;
+                  if (isSystemMessage(item)) latestSystemId = item.localId;
+                  if (item.seq > maxSeq) maxSeq = item.seq;
+                }
+                // 本地还没有更新的消息（同步缺口）：保留原水位，下次再续扫。
+                if (maxSeq <= cursor) break;
+                cursor = maxSeq;
+                scannedThrough = cursor;
+                if (!scan.hasMore || cursor >= lastSeq) break;
+              }
+            }
+          } catch {
+            scanOk = false;
+            latestSystemId = null;
+            scannedThrough = null;
+          }
         }
         previews[conversationId] = preview;
         let list: MemberRecord[] = [];
         try {
           const detail = await chat.getConversation({ conversationId });
+          if (generation !== this.#generation) return;
           if (detail.conversation !== null) current = detail.conversation;
           list = detail.members ?? [];
         } catch {
@@ -512,9 +588,16 @@ export class ConnectImState {
             if (generation === this.#generation) this.#detailInFlight.delete(conversationId);
           }
         }
-        // 本会话详情刷新失败 / 被在途请求跳过时，不提交扫描水位，下次重新扫窗口并重试。
-        if (needsSystemScan && scanOk && (!needsDetailRefresh || detailRefreshOk)) {
-          this.#lastScannedSeq.set(conversationId, lastSeq);
+        // 本会话详情刷新失败 / 被在途请求跳过时不提交扫描水位（下次重试）；
+        // 非活跃会话出现新系统消息时也不推进水位，恢复 active 后无新消息也能补拉详情。
+        const canCommitScan =
+          needsSystemScan &&
+          scanOk &&
+          scannedThrough !== null &&
+          (!needsDetailRefresh || detailRefreshOk) &&
+          !(hasNewSystemMessage && !active);
+        if (canCommitScan && scannedThrough !== null) {
+          this.#lastScannedSeq.set(conversationId, scannedThrough);
         }
         members[conversationId] = list;
         merged.push(current);
@@ -578,9 +661,11 @@ export class ConnectImState {
       this.messagesHasMore = false;
       return;
     }
+    const generation = this.#generation;
     this.loadingMessages = true;
     try {
       const page = await chat.getMessages({ conversationId, limit });
+      if (!this.#isActive(generation)) return;
       if (this.selectedConversationId !== conversationId) return;
       this.messages = page.items;
       this.messagesHasMore = page.hasMore;
@@ -588,9 +673,10 @@ export class ConnectImState {
         if (message.attachment) this.#rememberAttachment(message.attachment);
       }
     } catch (error) {
+      if (!this.#isActive(generation)) return;
       this.lastSyncError = this.#errorText(error);
     } finally {
-      this.loadingMessages = false;
+      if (this.#isActive(generation)) this.loadingMessages = false;
     }
   }
 
@@ -657,13 +743,17 @@ export class ConnectImState {
     const conversation = this.activeConversation;
     if (chat === null || conversation === null) return;
     if (conversation.lastReadSeq >= conversation.lastSeq) return;
+    const generation = this.#generation;
+    const conversationId = conversation.conversationId;
     try {
       const result = await chat.markRead({
-        conversationId: conversation.conversationId,
+        conversationId,
         seq: conversation.lastSeq,
       });
+      if (!this.#isActive(generation)) return;
+      if (!this.conversations.some((item) => item.conversationId === conversationId)) return;
       this.conversations = this.conversations.map((item) =>
-        item.conversationId === conversation.conversationId
+        item.conversationId === conversationId
           ? {
               ...item,
               lastReadSeq: Math.max(item.lastReadSeq, result.lastReadSeq),
@@ -781,10 +871,13 @@ export class ConnectImState {
   async flushPendingActions(): Promise<void> {
     const chat = this.#chat;
     if (chat === null || this.status !== 'ready') return;
+    const generation = this.#generation;
     try {
       const result = await chat.flushPendingActions();
+      if (!this.#isActive(generation)) return;
       if (result.done > 0) {
         await this.loadLocal();
+        if (!this.#isActive(generation)) return;
         if (this.selectedConversationId !== null) await this.loadCurrentMessages();
       }
     } catch {

@@ -17,7 +17,7 @@
   import { resolveConnectVideoStage, resolvePlaybackKind, variantKey } from './connect-im-media';
   import { formatBytes } from './platform-chat';
   import ArtVideoPlayer from '$lib/features/chats/ArtVideoPlayer.svelte';
-  import { ESCAPE_PRIORITY, registerEscapeLayer } from '$lib/features/shell/escape-layers';
+  import { registerConnectLightboxEscape } from './connect-im-escape';
 
   let {
     attachment,
@@ -88,11 +88,8 @@
   // 灯箱是最上层（z-50，压过群管理面板等）：Esc 只关灯箱，交给全局 Esc 仲裁。
   $effect(() => {
     if (!previewOpen) return;
-    return registerEscapeLayer({
-      priority: ESCAPE_PRIORITY.lightbox,
-      onEscape: () => {
-        previewOpen = false;
-      },
+    return registerConnectLightboxEscape(() => {
+      previewOpen = false;
     });
   });
 
@@ -507,7 +504,7 @@
           type="button"
           class="absolute inset-0 cursor-default"
           tabindex="-1"
-          aria-label={t('connectIm.closePreview')}
+          aria-hidden="true"
           onclick={() => (previewOpen = false)}
           data-testid="connect-im-image-lightbox-backdrop"
         ></button>

@@ -1198,8 +1198,8 @@ type PresignOptions struct {
 - 类型标记：`itemKind` 在展开态渲染为名字左侧的小图标（真人 `User` / 数字员工 `Bot` / 官方 `BadgeCheck`，无底色 / 阴影），图标模式为头像左下角角标；`data-testid="connect-kind-badge"`、`data-connect-kind` 供测试。
 - 类型标记范围：只有 Connect 条目带显式 `itemKind`（`human` / `bot` / `official`；`bot` 目前为前向预留，取决于服务端是否提供 Bot 会话）；本地对话行不落库标记，只按会话类型在渲染层归类，并在条目根节点加低成本的 `data-item-kind` 属性（`bot`：Bot 对话，含 `direct` / `bot_direct` / `card` / `remote_delegation`；`user`：团队成员 `dm`；`group`：项目组 `project`），供后续按类型处理与测试定位。
 - 右键 Connect 会话：「移动到」复用本地会话的同一子菜单（列出全部分组、当前组打勾、就地新建分组），写 `sidebar.connect.assign`；点击条目经 `shell.openConnectIm(conversationId)` 打开聊天页并一次性消费目标选中会话。菜单登记 Esc 层（与本地会话 / 分组菜单同一套关闭逻辑）、打开时焦点进首项，方向键 / Home / End 与分组菜单共用 `sidebar-menu.ts` 的焦点逻辑。
-- `sidebar.connect.sync` 载荷在渲染层做 300ms 防抖合并（只发窗口内最新一份，相同载荷不重置计时；离开就绪态 / 卸载时取消待发），超过 500 条会话时只上报最近活跃的 500 条；标题 / 摘要在 UTF-16 长度口径内截断（≤500），避免单条超限被 zod 整批拒绝。`sidebar.connect.assign` 的 `conversationId` 与 sync 同口径限长 128。
-- Connect 状态 `restart()` 用代次代号（generation token）串行化：并发 restart / 晚到的旧 init / 旧 sync / 旧 flushOutbox 在 await 之后发现代次过期即退出；离开 Connect 页（`shell.showChats()`）清掉一次性待打开目标。
+- `sidebar.connect.sync` 载荷在渲染层做 300ms 防抖合并（只发窗口内最新一份，相同载荷不重置计时；离开就绪态 / 卸载时取消待发，回到就绪态后由同一 `$effect` 按最新状态重新调度）。超过 500 条会话时只上报最近活跃的 500 条：较早会话暂不新建映射行（界面仍按「未指定」分组展示，进入前 500 或手动 `sidebar.connect.assign` 后落库）；标题 / 摘要在 UTF-16 长度口径内截断（≤500），避免单条超限被 zod 整批拒绝。`sidebar.connect.assign` 的 `conversationId` 与 sync 同口径限长 128。
+- Connect 状态 `restart()` 用代次代号（generation token）串行化：并发 restart / 晚到的旧 init / 旧 sync / 旧 flushOutbox / 旧 loadCurrentMessages / 旧 markSelectedRead / 旧 flushPendingActions 在 await 之后发现代次过期即退出；restart 清理期间并发调用的 `init()` 等待清理完成、由该 restart 统一重新 `init`（不抢先 open，也不会被重置回 idle）；旧代次 `chat.open` 尚未落地时 restart 先等它完成再 `logout`，避免 open 晚到重新打开旧库；离开 Connect 页（`shell.showChats()`）清掉一次性待打开目标。
 - Connect 状态改为应用级常驻（离开聊天页不再 `dispose`），登录 / 退出后 `restart()` 重建；左栏通过 `sidebar.connect.sync` 同步展示元数据（同签名去重、写入串行）。
 
 **保留期与本地缓存口径（用户修正，必须遵守）**
@@ -1209,7 +1209,7 @@ type PresignOptions struct {
 
 **验证与遗留**
 
-- 宿主侧：`connect-sidebar.test.ts`（迁移表结构 / FK / CHECK、sync 保留归属、assign 展开与回落、删分组回落未指定、不动 `conversations` 与 `conversation_sidebar`）、`sidebar-rpc.test.ts`（两个新 RPC 绑定与落库）、`sidebar-contracts.test.ts`（契约与缺省兼容、assign/sync 限长）、`sidebar-connect.svelte.test.ts`（视图 / 混排 / 归一 / sync 截断与 500 条上限 / 防抖调度 / 本地行 itemKind）、`sidebar-menu.test.ts`（Esc 层与菜单焦点导航）、`sidebar-sections-store.svelte.test.ts`（乐观写入、串行、去重、失败重试、sync 与 assign 交错）、`connect-im.svelte.test.ts`（restart / init 并发代次）、`connect-sidebar-wiring.test.ts`（左栏混排 / 标记 / 右键 / 会话常驻接线）。
+- 宿主侧：`connect-sidebar.test.ts`（迁移表结构 / FK / CHECK、sync 保留归属、assign 展开与回落、删分组回落未指定、不动 `conversations` 与 `conversation_sidebar`）、`sidebar-rpc.test.ts`（两个新 RPC 绑定与落库）、`sidebar-contracts.test.ts`（契约与缺省兼容、assign/sync 限长）、`sidebar-connect.svelte.test.ts`（视图 / 混排 / 归一 / sync 截断与 500 条上限 / 防抖调度 / 本地行 itemKind）、`sidebar-menu.test.ts`（Esc 层与菜单焦点导航）、`sidebar-sections-store.svelte.test.ts`（乐观写入、串行、去重、失败重试、sync 与 assign 交错）、`connect-im.svelte.test.ts`（restart / init 并发代次）、`connect-sidebar-wiring.test.ts`（左栏混排 / 标记 / 右键 / 会话常驻接线）；`apps/team-server` 侧 `postgres-adapter/test/connect-sidebar-migration.test.ts` 在真实 PostgreSQL 应用迁移 `0012` 并验证 `sidebar_sections.unassigned` 种子行与 `connect_conversation_sidebar` 默认外键（`section_id` 缺省落 `unassigned`、未知分组被拒）。
 - 遗留：Connect 会话的「置顶」列未建，混排排序只按本地置顶与活跃时间；Connect 会话的未读角标不联动左侧通知/全局搜索（后续阶段按需扩展）；移动端左栏混排未做（Capacitor 加密 SQLite 原生插件未补）；`connectEntryVisible()` 仍为开发环境开关，生产构建默认不显示 设置 → 个人资料 的 Connect 条目与左栏混排会话（左栏始终不设 Connect 入口项）。
 
 ### 11.15 阶段 B：桌面媒体渲染与输入工具栏（2026-12-29，宿主仓）
@@ -1290,14 +1290,14 @@ type PresignOptions struct {
 - `connect-im-new-form.svelte.ts` + `ConnectImView.svelte`：`NewConversationForm` 控制器承载新建单聊 / 建群表单——单聊搜索选人与手动 UUID 互斥清空（输入 / 展开手动输入清已选，选人清手动输入），手动 UUID 防抖预览公开名片；群聊多选 + 已选标签 + 手动 UUID 兜底（`memberUserIds` 去重合并）；搜索能力不可用时隐藏搜索、直接展示手动输入并提示重启。
 - `connect-im-group-panel.svelte.ts` + `ConnectGroupPanel.svelte` + `ConnectChatWindow.svelte`：群聊头部「群聊管理」按钮（仅 active 群聊且 `groupManagementAvailable`），打开时主动 `refreshConversationDetail` 一次；`GroupPanelController` 承载草稿、邀请选人、确认条与串行动作——同一会话的远端更新只回填未修改（非 dirty）草稿，保存发 patch；切换会话 / 面板销毁使在途动作失效不再弹 toast；面板为 `role="dialog"`，挂载聚焦、关闭后焦点回归、Esc 先取消确认条再关闭；群聊解散 / 能力缺失自动关闭面板。编辑群名（1–64 码点）/ 群公告（≤500 码点，owner / admin）、成员列表与角色徽标、设为 / 取消管理员、转让群主、移除成员、搜索邀请成员（排除已在群内）、确认条、退出群聊。
 - `connect-im.svelte.ts`：`searchUsers` / `getUserProfile` / `updateGroupInfo` / `addGroupMembers`（去重校验）/ `removeGroupMember`（移除自己走退群）/ `setMemberRole` / `transferGroupOwner` / `leaveGroup`，错误码映射本地化提示（限流 / 额度用尽 `IM_QUOTA_EXCEEDED` / 附件额度 `ATTACHMENT_QUOTA_EXCEEDED` / 群聊禁用 `IM_GROUP_DISABLED` / 未找到 / 非管理员 / 非群主 / 群满等）；变更后重载本地会话与当前消息并触发同步。
-- 成员水合：群成员 / 单聊对端名片只在 `getConversation` 返回（会话列表与增量事件不含 `members`）——`loadLocal` 对 active 会话缺成员时补拉一次（失败不标记、后续重试）；扫描最近 20 条消息窗口（仅在会话 `lastSeq` 变化或首次加载时扫描，否则只取 1 条预览），出现未处理过的系统消息（不再只看最后一条）时失效重拉，刷新成功后才提交系统消息水位（失败下次继续重试）；`selectConversation`（群聊且能力可用）与打开群管理面板时主动 `refreshConversationDetail`；`loadLocal` 用详情代次防止旧快照覆盖期间 `refreshConversationDetail` 拉到的新成员 / 新群信息，已删除会话的簿记随之清理；`resynced` 后清空已尝试记录。
+- 成员水合：群成员 / 单聊对端名片只在 `getConversation` 返回（会话列表与增量事件不含 `members`）——`loadLocal` 对 active 会话缺成员时补拉一次（失败不标记、后续重试）；预览每次只取 1 条；系统消息按会话水位扫描：首次加载（或 `resynced` 后）看最近 20 条窗口，之后 `lastSeq` 变化时用 `afterSeq` 从 `#lastScannedSeq` 分页扫完水位之后的全部增量（单页 100 条、单次最多 10 页；超过上限时提交已扫到的部分水位，下次 `loadLocal` 从该水位续扫，不跳过未扫段），新增超过 20 条也不会漏掉系统消息；扫描到未处理过的系统消息（不再只看最后一条）时失效重拉，刷新成功后才提交系统消息水位（失败下次继续重试）；非活跃会话出现新系统消息时不推进扫描水位，恢复 active 后即使没有新消息也会补拉详情；`selectConversation`（群聊且能力可用）与打开群管理面板时主动 `refreshConversationDetail`；`loadLocal` 用详情代次防止旧快照覆盖期间 `refreshConversationDetail` 拉到的新成员 / 新群信息，已删除会话的簿记随之清理；`resynced` 后清空已尝试记录。`loadCurrentMessages` / `markSelectedRead` / `flushPendingActions` 同样做代次校验，旧账号响应不写回新代次状态。
 - 文案：`zh-CN.ts` / `en-US.ts` 补齐用户搜索、选择器状态、名片预览、群管理、角色、确认提示与错误码文案等 key（`connect-im.svelte.ts` 不再硬编码中文错误）。
 
 **验证**
 
 - `packages/shared/test/unit/connect-contract.test.ts`：用户搜索查询参数 / 加密路径段与 Bearer 鉴权。
 - `packages/chat-store/test/ipc.test.ts` + `fake-api.ts`：搜索 / 名片及 `q` 2–32 / `limit` 1–50 边界、修改群信息、邀请（空数组拒绝）、角色调整（非法角色拒绝）、移除成员、移除自己（`markConversationLeft` 后会话 / 成员置 `left`、返回成员只含 active）、退群后本地隐藏。
-- 桌面：`connect-im-users.test.ts`（词长 / UUID 合并 / 多选 / 权限矩阵 / 按钮可见性 / 搜索框 Enter 拦截）、`connect-im-user-search.svelte.test.ts`（防抖 / 新查询清空旧结果 / 过期响应 / 错误重试 / 分页去重 / dispose + `UserProfileLookup`）、`connect-im-new-form.svelte.test.ts`（模式切换重置 / 选人与手动 UUID 互斥 / 成员合并）、`connect-im-group-panel.svelte.test.ts`（草稿随远端同步与 dirty 保留 / 保存群信息 / 邀请 / 角色 / 移除·转让·退群确认 / busy 串行 / 切换与销毁后在途动作失效）、`connect-im.svelte.test.ts`（搜索与名片、群信息校验与错误码映射、邀请去重、移除自己走退群、角色 / 转让 / 退群、群成员水合与系统消息失效重拉 / 重试、可选能力探测）、`platform-chat.test.ts`（基础必需 + 阶段 C 可选能力）、`connect-im-ui.test.ts`（静态接线、testid 不重复与双语文案 key 守卫）。
+- 桌面：`connect-im-users.test.ts`（词长 / UUID 合并 / 多选 / 权限矩阵 / 按钮可见性 / 搜索框 Enter 拦截）、`connect-im-user-search.svelte.test.ts`（防抖 / 新查询清空旧结果 / 过期响应 / 错误重试 / 分页去重 / dispose + `UserProfileLookup`）、`connect-im-new-form.svelte.test.ts`（模式切换重置 / 选人与手动 UUID 互斥 / 成员合并）、`connect-im-group-panel.svelte.test.ts`（草稿随远端同步与 dirty 保留 / 保存群信息 / 邀请 / 角色 / 移除·转让·退群确认 / busy 串行 / 切换与销毁后在途动作失效）、`connect-im.svelte.test.ts`（搜索与名片、群信息校验与错误码映射、邀请去重、移除自己走退群、角色 / 转让 / 退群、群成员水合与系统消息失效重拉 / 重试 / 超过 20 条增量与分页扫描 / 非活跃会话恢复 active 补拉、可选能力探测、restart / init 串行与旧 open 等待、跨代次响应丢弃）、`connect-im-escape.svelte.test.ts`（灯箱与群管理面板 Esc 行为）、`platform-chat.test.ts`（基础必需 + 阶段 C 可选能力）、`connect-im-ui.test.ts`（静态接线、testid 不重复与双语文案 key 守卫）。
 - `pnpm --filter @kepcup/shared typecheck`、`@kepcup/chat-store typecheck/build`、`@kepcup/desktop typecheck`（含 svelte-check 0 错 0 警告）、eslint、prettier 通过。
 
 **复审修复（同日）**
@@ -1312,7 +1312,7 @@ type PresignOptions struct {
 - 并发保护：`#detailRevision` 按会话递增，`loadLocal` 提交前比对代次，不用加载初期的旧快照覆盖 `refreshConversationDetail` 刚拉到的新成员 / 新群信息；已不在会话列表中的会话清理 `#detailAttempted` / `#lastSystemPreview` / `#detailRevision` / `#lastScannedSeq`。
 - `UserProfileLookup.reset()` 真正清空状态（取消防抖、递增代次丢弃在途响应、回到 idle 并清空名片 / 错误）。
 - 旧 preload 降级提示：`groupManagementAvailable === false` 时群聊头部显示重启应用提示；群管理面板邀请区在 `searchUsersAvailable === false`（有邀请权限时）显示同样提示。
-- Esc 仲裁：图片灯箱接入 `registerEscapeLayer`（`ESCAPE_PRIORITY.lightbox`），群管理面板改走 `registerEscapeLayer`（原先的 `svelte:window` 监听会与灯箱叠加，一次 Esc 关两层）；背板改为独立按钮（去掉可点击 `<div>` 的可访问性告警）。
+- Esc 仲裁：图片灯箱与群管理面板的 Esc 层收口到 `connect-im-escape.ts`（`registerConnectLightboxEscape` / `registerConnectGroupPanelEscape`，优先级分别为 `ESCAPE_PRIORITY.lightbox` / `overlay`，群管理面板有确认条时先取消确认条）；灯箱背板设 `aria-hidden="true"`（不与关闭按钮共用「关闭预览」可访问名）。行为由 `connect-im-escape.svelte.test.ts` 用真实 `EscapeLayerStack` 覆盖：两层同开时一次 Esc 只关灯箱、确认条优先、关闭后注销层级。
 
 **遗留 / 风险**
 

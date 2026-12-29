@@ -9,7 +9,7 @@
   import ConnectUserSearch from './ConnectUserSearch.svelte';
   import { GroupPanelController } from './connect-im-group-panel.svelte';
   import { groupPermissions, memberActionsFor } from './connect-im-users';
-  import { ESCAPE_PRIORITY, registerEscapeLayer } from '$lib/features/shell/escape-layers';
+  import { registerConnectGroupPanelEscape } from './connect-im-escape';
 
   let {
     conversation,
@@ -71,19 +71,12 @@
     }
   });
 
-  function handleEscape(): void {
-    if (controller.confirmAction !== null) {
-      controller.cancelConfirm();
-    } else {
-      onclose();
-    }
-  }
-
-  // 群管理面板在 z-40 层：Esc 走全局仲裁，只关最上层（如更上层的图片灯箱）。
+  // 群管理面板在 z-40 层：Esc 走全局仲裁，只关最上层（如更上层的图片灯箱）；有确认条先取消确认条。
   $effect(() => {
-    return registerEscapeLayer({
-      priority: ESCAPE_PRIORITY.overlay,
-      onEscape: () => handleEscape(),
+    return registerConnectGroupPanelEscape({
+      hasConfirm: () => controller.confirmAction !== null,
+      cancelConfirm: () => controller.cancelConfirm(),
+      close: () => onclose(),
     });
   });
 

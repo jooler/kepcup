@@ -18,6 +18,7 @@ const users = read('connect-im-users.ts');
 const groupPanel = read('ConnectGroupPanel.svelte');
 const groupPanelState = read('connect-im-group-panel.svelte.ts');
 const newFormState = read('connect-im-new-form.svelte.ts');
+const escapeLayers = read('connect-im-escape.ts');
 
 describe('Connect IM UI（静态守卫）', () => {
   it('全部经 platform.chat.* 访问仓储，不直连 SQLite / Connect API', () => {
@@ -228,11 +229,14 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(groupPanel).toContain('groupPermissions');
     expect(groupPanel).toContain('GroupPanelController');
     expect(groupPanel).toContain('role="dialog"');
-    expect(groupPanel).toContain('registerEscapeLayer');
-    expect(groupPanel).toContain('ESCAPE_PRIORITY.overlay');
+    expect(groupPanel).toContain('registerConnectGroupPanelEscape');
+    expect(groupPanel).not.toContain('registerEscapeLayer');
     expect(groupPanel).toContain('connect-im-group-invite-unavailable');
-    expect(attachment).toContain('registerEscapeLayer');
-    expect(attachment).toContain('ESCAPE_PRIORITY.lightbox');
+    expect(attachment).toContain('registerConnectLightboxEscape');
+    expect(attachment).not.toContain('registerEscapeLayer');
+    expect(escapeLayers).toContain('registerEscapeLayer');
+    expect(escapeLayers).toContain('ESCAPE_PRIORITY.overlay');
+    expect(escapeLayers).toContain('ESCAPE_PRIORITY.lightbox');
     expect(groupPanel).toContain('connectIm.updateGroupInfo');
     expect(groupPanel).toContain('connectIm.addGroupMembers');
     expect(groupPanel).toContain('connectIm.removeGroupMember');
@@ -245,6 +249,23 @@ describe('Connect IM UI（静态守卫）', () => {
     expect(groupPanelState).toContain('actions.setMemberRole');
     expect(groupPanelState).toContain('actions.transferGroupOwner');
     expect(groupPanelState).toContain('actions.leaveGroup');
+  });
+
+  it('图片灯箱背板对读屏隐藏，不与关闭按钮重名；关闭按钮保留可访问名', () => {
+    const backdropIndex = attachment.indexOf('data-testid="connect-im-image-lightbox-backdrop"');
+    expect(backdropIndex).toBeGreaterThan(-1);
+    const backdropTag = attachment.slice(
+      attachment.lastIndexOf('<button', backdropIndex),
+      attachment.indexOf('>', backdropIndex),
+    );
+    expect(backdropTag).toContain('aria-hidden="true"');
+    expect(backdropTag).not.toContain('aria-label');
+    const closeIndex = attachment.indexOf('data-testid="connect-im-image-lightbox-close"');
+    const closeTag = attachment.slice(
+      attachment.lastIndexOf('<button', closeIndex),
+      attachment.indexOf('>', closeIndex),
+    );
+    expect(closeTag).toContain("t('connectIm.closePreview')");
   });
 
   it('群成员列表与手动输入 textarea 的 data-testid 不重复', () => {
