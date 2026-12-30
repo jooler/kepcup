@@ -1444,6 +1444,13 @@ export async function buildResponseTools(input: {
           content: `用户已批准外部网络访问${scope}；${hold}。请重新执行需要联网的命令。`,
         };
       } catch (error) {
+        if (error instanceof AppError && error.code === 'APPROVAL_CANCELLED') {
+          return {
+            ok: false,
+            content: '网络授权审批被新消息或取消中断，未生效；可直接重试。',
+            errorCode: 'APPROVAL_CANCELLED',
+          };
+        }
         if (error instanceof AppError && error.code === 'APPROVAL_DENIED') {
           return {
             ok: false,
@@ -1470,7 +1477,7 @@ export async function buildResponseTools(input: {
   }> = {
     name: 'request_unsandboxed',
     description:
-      '申请在沙箱外执行一条命令（例如需要调用 Docker、系统钥匙串等沙箱内不可用的能力）。每次执行都需要用户逐条确认，没有“一直允许”；沙箱外的改动不保证可以回退。',
+      '申请在沙箱外执行一条命令（例如需要调用 Docker、系统钥匙串等沙箱内不可用的能力）。默认每次执行需要用户确认，卡片上可选「仅这一次 / 本任务内 / 本对话内」；选后两者仅在本任务 / 本对话内复用同命令与 gh 只读查询（离线 CI 查询、发版常用），任务或对话结束即失效，每次自动放行都会写入审计。审批被新消息或取消中断时返回 APPROVAL_CANCELLED，命令未执行，可直接重试。沙箱外的改动不保证可以回退。',
     parameters: Type.Object({
       command: Type.String({ description: '要在沙箱外执行的完整命令' }),
       cwd: Type.Optional(
@@ -1534,6 +1541,14 @@ export async function buildResponseTools(input: {
           ...(result.exitCode === 0 ? {} : { errorCode: 'COMMAND_FAILED' }),
         };
       } catch (error) {
+        if (error instanceof AppError && error.code === 'APPROVAL_CANCELLED') {
+          return {
+            ok: false,
+            content:
+              '沙箱外执行审批被新消息或取消中断，命令未执行；可直接重试。',
+            errorCode: 'APPROVAL_CANCELLED',
+          };
+        }
         if (error instanceof AppError && error.code === 'APPROVAL_DENIED') {
           return {
             ok: false,
@@ -1627,7 +1642,7 @@ export async function buildResponseTools(input: {
   }> = {
     name: 'git_remote',
     description:
-      '申请执行 git 远程操作（push / pull / fetch / clone / remote_add / init）。这类操作无法在沙箱内完成：每次都需要用户确认，由应用在沙箱外调用系统 git（使用你本机已配置的凭据）。args 逐条给出命令行参数，不要包含 shell 引号或命令替换。',
+      '申请执行 git 远程操作（push / pull / fetch / clone / remote_add / init）。这类操作无法在沙箱内完成：每次都需要用户确认，由应用在沙箱外调用系统 git（使用你本机已配置的凭据）。args 逐条给出命令行参数，不要包含 shell 引号或命令替换。审批被新消息或取消中断时返回 APPROVAL_CANCELLED（未执行，可直接重试）。',
     parameters: Type.Object({
       operation: Type.Union(
         ['push', 'pull', 'fetch', 'clone', 'remote_add', 'init'].map((op) => Type.Literal(op)),
@@ -1657,6 +1672,7 @@ export async function buildResponseTools(input: {
       } catch (error) {
         if (error instanceof AppError) {
           const hints: Record<string, string> = {
+            APPROVAL_CANCELLED: 'git 远程操作审批被新消息或取消中断，未执行；可直接重试。',
             APPROVAL_DENIED: '用户拒绝或取消了该 git 远程操作。不要重试，改为询问用户。',
             GIT_CLI_MISSING: '本机未安装 git 命令行。请告知用户安装 git 后重试。',
             WORKDIR_MISSING: '工作目录不存在，无法执行 git 操作。',

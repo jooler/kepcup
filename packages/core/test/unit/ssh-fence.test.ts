@@ -12,6 +12,7 @@ import { ToolGateway, type GatewayDeps } from '../../src/gateway/index.js';
 import { buildCodingTools } from '../../src/tools/coding-tools.js';
 import { runGitRemote } from '../../src/workdir/git-remote.js';
 import {
+  gitSshTransportVerdict,
   isSshFenceActive,
   SSH_OPS_PLUGIN_ID,
   sshCommandFence,
@@ -574,6 +575,72 @@ describe('gateway SSH fence', () => {
         sshFenceActive: true,
       },
     ]);
+  });
+
+  it('allows explicit github.com SSH transports for git_remote push / pull / fetch only', async () => {
+    for (const { operation, args } of [
+      { operation: 'push', args: ['git@github.com:jooler/kepcup.git', 'main'] },
+      { operation: 'pull', args: ['ssh://git@github.com/jooler/kepcup.git', 'main'] },
+      { operation: 'fetch', args: ['ssh://git@github.com:22/jooler/kepcup.git'] },
+    ] as const) {
+      const { gateway, gitRemoteCalls, requests, audits } = await harness({ fenced: true });
+      const result = await gateway.gitRemote(identity, {
+        operation,
+        args: [...args],
+        reason: 'release',
+      });
+      expect(result.exitCode).toBe(0);
+      expect(gitRemoteCalls).toHaveLength(1);
+      // github SSH must keep SSH enabled (no block-ssh transport flag).
+      expect(gitRemoteCalls[0]!.sshFenceActive).toBeUndefined();
+      expect(requests).toHaveLength(1);
+      expect(audits.some((entry) => entry.action === 'ssh_fence_denied')).toBe(false);
+    }
+    for (const { operation, args } of [
+      { operation: 'push', args: ['git@gitlab.com:jooler/kepcup.git', 'main'] },
+      { operation: 'push', args: ['ssh://git@example.com/jooler/kepcup.git', 'main'] },
+      { operation: 'clone', args: ['git@github.com:jooler/kepcup.git'] },
+      {
+        operation: 'push',
+        args: ['-c', 'core.sshCommand=ssh', 'git@github.com:jooler/kepcup.git', 'main'],
+      },
+    ] as const) {
+      const { gateway, gitRemoteCalls } = await harness({ fenced: true, bypass: true });
+      await expect(
+        gateway.gitRemote(identity, { operation, args: [...args], reason: 'release' }),
+      ).rejects.toMatchObject({ code: 'SSH_FENCE' });
+      expect(gitRemoteCalls).toEqual([]);
+    }
+    // The bash command fence stays strict: an explicit github SSH push in bash is still denied.
+    const { gateway: bashGateway } = await harness({ fenced: true, bypass: true });
+    await expect(
+      bashGateway.exec(identity, {
+        command: 'git push git@github.com:jooler/kepcup.git main',
+        network: { mode: 'none', allowDomains: [] },
+      }),
+    ).rejects.toMatchObject({ code: 'SSH_FENCE' });
+  });
+
+  it('gitSshTransportVerdict allows github.com only with allowGithub', () => {
+    expect(gitSshTransportVerdict(['git@github.com:a/b.git'])).toMatchObject({ blocked: true });
+    expect(gitSshTransportVerdict(['git@github.com:a/b.git'], { allowGithub: true })).toEqual({
+      blocked: false,
+      githubSsh: true,
+    });
+    expect(
+      gitSshTransportVerdict(['ssh://git@github.com/a/b.git'], { allowGithub: true }),
+    ).toEqual({ blocked: false, githubSsh: true });
+    for (const args of [
+      ['git@gitlab.com:a/b.git'],
+      ['ssh://git@github.com.evil.example/a/b.git'],
+      ['git@github.com.evil.example:a/b.git'],
+      ['ext::sh -c ssh'],
+      ['-c', 'core.sshCommand=ssh', 'git@github.com:a/b.git'],
+    ]) {
+      expect(gitSshTransportVerdict(args, { allowGithub: true }), args.join(' ')).toMatchObject({
+        blocked: true,
+      });
+    }
   });
 
   it('runGitRemote with blockSshTransport rejects a configured SSH remote before any SSH spawn', async () => {

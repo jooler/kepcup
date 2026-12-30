@@ -38,6 +38,11 @@ import type { GrantsService } from '../permissions/grants.js';
 import type { AllowlistService } from '../permissions/allowlist.js';
 import type { UnattendedService } from '../permissions/unattended.js';
 import { gitRemoteGrantTarget, type GitRemoteGrants } from '../permissions/git-remote-grants.js';
+import {
+  UnsandboxedGrants,
+  unsandboxedScopeFor,
+  type UnsandboxedGrantDuration,
+} from '../permissions/unsandboxed-grants.js';
 import { matchProtectRule, type WorkdirRuntime } from '../workdir/service.js';
 import { worktreeDirFor } from '../workdir/worktree.js';
 import type { TaskClaimRegistry } from '../workdir/claims.js';
@@ -378,6 +383,29 @@ function normalizeForCompare(p: string, platform: string): string {
   return lowered ? p.toLowerCase() : p;
 }
 
+/**
+ * Maps a non-approved approval outcome: an explicit user refusal stays
+ * APPROVAL_DENIED, while an approval cancelled/interrupted (steer, run abort,
+ * TTL) is a retryable APPROVAL_CANCELLED instead of being reported as a user
+ * denial.
+ */
+function approvalNotApprovedError(outcome: ApprovalOutcome, deniedMessage: string): AppError {
+  if (outcome.decision === 'cancelled') {
+    const expired = outcome.expired === true;
+    return new AppError(
+      'APPROVAL_CANCELLED',
+      expired
+        ? `${deniedMessage}（等待审批超时，审批已取消，可重试）`
+        : `${deniedMessage}（审批被新消息或取消中断，可重试）`,
+      { retryable: true, expired, approvalId: outcome.approval.id },
+    );
+  }
+  return new AppError('APPROVAL_DENIED', deniedMessage, {
+    ...(outcome.expired === true ? { expired: true } : {}),
+    approvalId: outcome.approval.id,
+  });
+}
+
 /** D152: the audit copy of a fenced command is redacted first, then capped. */
 const SSH_FENCE_AUDIT_COMMAND_MAX_CHARS = 2_000;
 function truncateFencedCommand(text: string): string {
@@ -439,6 +467,8 @@ export class ToolGateway {
   readonly #platform: string;
   readonly #readOnlyRoots: string[];
   readonly #sensitive: string[];
+  /** 用户显式授予的 request_unsandboxed 授权（本任务内 / 本对话内）。 */
+  readonly #unsandboxedGrants = new UnsandboxedGrants();
 
   constructor(deps: GatewayDeps) {
     this.#deps = deps;
@@ -1692,7 +1722,7 @@ export class ToolGateway {
       { ...(options.signal !== undefined ? { signal: options.signal } : {}) },
     );
     if (outcome.decision !== 'approved') {
-      throw new AppError('APPROVAL_DENIED', '用户拒绝或取消了网络授权请求');
+      throw approvalNotApprovedError(outcome, '用户拒绝或取消了网络授权请求');
     }
     // decide() 把不在卡片时长里的选择降级为 once；无人值守自动批准没有用户时长
     // （decision 为 null），同样按 once 写——只放开一条命令。
@@ -2070,7 +2100,7 @@ export class ToolGateway {
       { signal: req.signal },
     );
     if (outcome.decision !== 'approved') {
-      throw new AppError('APPROVAL_DENIED', '用户未确认该命令');
+      throw approvalNotApprovedError(outcome, '用户未确认该命令');
     }
     return this.#executeUnsandboxedApproved(
       identity,
@@ -2195,9 +2225,12 @@ export class ToolGateway {
 
   /**
    * `request_unsandboxed`: runs one command outside the sandbox after an
-   * explicit per-command approval (never "always allow"). `cwd` must already
-   * be validated inside the run's working directory (workdir / home /
-   * workspace) by the caller.
+   * explicit per-command approval. The card offers「仅这一次 / 本任务内 / 本对话内」;
+   * a user-selected task/conversation duration becomes a scoped grant (same
+   * command, or any gh read-only query) that skips later cards within that
+   * scope with an `approval_auto` audit entry. Never defaults to auto-approve.
+   * `cwd` must already be validated inside the run's working directory
+   * (workdir / home / workspace) by the caller.
    */
   async requestUnsandboxed(
     identity: RunIdentity,
@@ -2212,20 +2245,71 @@ export class ToolGateway {
       throw new AppError('RUN_READ_ONLY', `${readOnlyReason}（不能申请沙箱外执行）`);
     }
     const workspace = options.cwd ?? this.ensureWorkspace(identity);
-    const outcome = await this.#deps.approvals.request(
-      identity,
-      'unsandboxed',
-      {
+    const standingGrant = this.#unsandboxedGrants.find(identity, command);
+    if (standingGrant !== null) {
+      await this.audit(identity, 'approval_auto', {
+        kind: 'unsandboxed',
+        via: 'grant',
+        approved: true,
+        grantId: standingGrant.id,
+        grantDuration: standingGrant.duration,
+        grantScope: standingGrant.scope.kind,
         command,
-        cwd: workspace,
-        reason,
-        confirmModeReason: '',
-        ...(await this.#taintedFlag(identity)),
-      },
-      options,
-    );
-    if (outcome.decision !== 'approved') {
-      throw new AppError('APPROVAL_DENIED', '用户未批准沙箱外执行');
+      });
+      this.#deps.logger.info(
+        {
+          grantId: standingGrant.id,
+          grantDuration: standingGrant.duration,
+          scope: standingGrant.scope.kind,
+        },
+        'unsandboxed grant matched; skipping approval card',
+      );
+    } else {
+      const outcome = await this.#deps.approvals.request(
+        identity,
+        'unsandboxed',
+        {
+          command,
+          cwd: workspace,
+          reason,
+          confirmModeReason: '',
+          ...(identity.conversationId !== null
+            ? { durations: ['once', 'task', 'conversation'] as ApprovalDuration[] }
+            : {}),
+          ...(await this.#taintedFlag(identity)),
+        },
+        options,
+      );
+      if (outcome.decision !== 'approved') {
+        throw approvalNotApprovedError(outcome, '用户未批准沙箱外执行');
+      }
+      // Only a user's explicit duration choice creates a grant; auto-approved
+      // outcomes (unattended / bypass / decision model) never mint one.
+      const chosen = outcome.approval.decision?.duration;
+      if (
+        outcome.approval.autoApproved !== true &&
+        (chosen === 'task' || chosen === 'conversation') &&
+        identity.botId !== null &&
+        identity.conversationId !== null
+      ) {
+        const created = this.#unsandboxedGrants.record({
+          botId: identity.botId,
+          conversationId: identity.conversationId,
+          runId: identity.runId,
+          duration: chosen as UnsandboxedGrantDuration,
+          scope: unsandboxedScopeFor(command),
+          approvalId: outcome.approval.id,
+        });
+        this.#deps.logger.info(
+          {
+            grantId: created.id,
+            grantDuration: created.duration,
+            scope: created.scope.kind,
+            approvalId: outcome.approval.id,
+          },
+          'unsandboxed grant created',
+        );
+      }
     }
     const prefix = (await this.#deps.environment?.toolchainPathPrefix(this.#platform)) ?? null;
     // 插件命令环境与沙箱 / exempt 路径同源（commandEnvFor 已做保留名过滤 + redact 登记）：
@@ -2258,7 +2342,7 @@ export class ToolGateway {
         onOutput: undefined,
       },
       workspace,
-      'request_unsandboxed',
+      standingGrant !== null ? 'request_unsandboxed_grant' : 'request_unsandboxed',
       envOverlay,
     );
   }
@@ -2290,8 +2374,18 @@ export class ToolGateway {
     // that as a direct SSH channel — reject explicit SSH transports / config overrides
     // here and tell workdirs to disable SSH/ext transport for configured remotes too.
     const sshFenced = (await this.#sshFenceActive(identity)) === true;
+    // Explicit github.com transports are allowed for push / pull / fetch (the
+    // operation runs on the host with the user's own git credentials behind an
+    // approval anyway); any other SSH transport or a git config override stays
+    // fenced. The bash command fence keeps denying every SSH transport.
+    const githubSshAllowed =
+      input.operation === 'push' || input.operation === 'pull' || input.operation === 'fetch';
+    let githubSsh = false;
     if (sshFenced) {
-      const verdict = gitSshTransportVerdict(input.args);
+      const verdict = gitSshTransportVerdict(
+        input.args,
+        githubSshAllowed ? { allowGithub: true } : undefined,
+      );
       if (verdict.blocked) {
         await this.audit(identity, 'ssh_fence_denied', {
           program: 'git_remote',
@@ -2305,6 +2399,7 @@ export class ToolGateway {
           `SSH 运维围栏：git 远程操作不能使用 SSH 传输或覆盖 git 配置（${verdict.reason}）。远程执行请使用 ssh_exec 工具（经宿主连接已授权主机）。`,
         );
       }
+      githubSsh = githubSshAllowed && verdict.githubSsh === true;
     }
     const target = gitRemoteGrantTarget(input.operation, input.args);
     const standingGrant =
@@ -2320,7 +2415,9 @@ export class ToolGateway {
     const decided: ApprovalOutcome[] = [];
     const result = await this.#deps.workdirs.gitRemote(identity, input, {
       signal: options.signal,
-      ...(sshFenced ? { sshFenceActive: true } : {}),
+      // An explicitly allowed github.com SSH transport must keep SSH enabled;
+      // every other fenced case passes the block-ssh transport flag through.
+      ...(sshFenced && !githubSsh ? { sshFenceActive: true } : {}),
       requestApproval: async (payload) => {
         if (standingGrant !== null) return 'approved';
         // D73 P2: git_remote asks every time unless a standing grant covers it —
@@ -2339,6 +2436,9 @@ export class ToolGateway {
           { signal: options.signal },
         );
         decided.push(decision);
+        if (decision.decision === 'cancelled') {
+          throw approvalNotApprovedError(decision, '用户未批准该 git 远程操作');
+        }
         return decision.decision;
       },
     });

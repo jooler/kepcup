@@ -36,7 +36,11 @@ export function isSshFenceActive(effectiveIds: ReadonlySet<string>): boolean {
 }
 
 export type SshCommandFenceVerdict =
-  | { blocked: false }
+  | {
+      blocked: false;
+      /** git_remote only: an explicit github.com SSH transport was allowed. */
+      githubSsh?: true;
+    }
   | {
       blocked: true;
       /** 拒绝来源：`ssh` / `scp` / `sftp` / `rsync` / `path`（审计用）。 */
@@ -800,8 +804,46 @@ function looksLikeRemoteRsyncTarget(word: string): boolean {
   return /^[A-Za-z0-9._~@-]+$/.test(host);
 }
 
+/**
+ * A remote argument explicitly targeting github.com over SSH: scp-like
+ * `[user@]github.com:owner/repo` or `ssh://[user@]github.com[:port]/owner/repo`
+ * (also `git+ssh://` / `ssh+git://`). Any other host (including lookalikes such
+ * as `github.com.evil.example`) is not allowed.
+ */
+function isGithubSshRemote(raw: string): boolean {
+  const lower = raw.toLowerCase();
+  if (
+    lower.startsWith('ssh://') ||
+    lower.startsWith('git+ssh://') ||
+    lower.startsWith('ssh+git://')
+  ) {
+    const rest = raw.slice(raw.indexOf('://') + 3);
+    try {
+      const url = new URL(`ssh://${rest}`);
+      return url.hostname.toLowerCase() === 'github.com' && url.pathname.length > 1;
+    } catch {
+      return false;
+    }
+  }
+  if (raw.includes('://') || raw.startsWith('-')) return false;
+  const colon = raw.indexOf(':');
+  if (colon <= 0) return false;
+  const host = raw.slice(0, colon).replace(/^.*@/, '').toLowerCase();
+  return host === 'github.com' && raw.length > colon + 1;
+}
+
+interface GitSshTransportScan {
+  reason: string | null;
+  githubSsh: boolean;
+}
+
 /** One argument that names an SSH / scp-like / ext transport or overrides git config. */
-function gitSshTransportReason(args: readonly string[], includeScp = true): string | null {
+function scanGitSshTransport(
+  args: readonly string[],
+  includeScp = true,
+  allowGithub = false,
+): GitSshTransportScan {
+  let githubSsh = false;
   for (const raw of args) {
     const lower = raw.toLowerCase();
     if (
@@ -809,9 +851,13 @@ function gitSshTransportReason(args: readonly string[], includeScp = true): stri
       lower.startsWith('git+ssh://') ||
       lower.startsWith('ssh+git://')
     ) {
-      return 'ssh remote';
+      if (allowGithub && isGithubSshRemote(raw)) {
+        githubSsh = true;
+        continue;
+      }
+      return { reason: 'ssh remote', githubSsh };
     }
-    if (lower.startsWith('ext::')) return 'ext remote helper';
+    if (lower.startsWith('ext::')) return { reason: 'ext remote helper', githubSsh };
     if (
       raw === '-c' ||
       (raw.startsWith('-c') && !raw.startsWith('--')) ||
@@ -819,11 +865,21 @@ function gitSshTransportReason(args: readonly string[], includeScp = true): stri
       raw.startsWith('--config=') ||
       raw.startsWith('--config-env')
     ) {
-      return 'git config override';
+      return { reason: 'git config override', githubSsh };
     }
-    if (includeScp && looksLikeScpRemoteTarget(raw)) return 'scp-style ssh remote';
+    if (includeScp && looksLikeScpRemoteTarget(raw)) {
+      if (allowGithub && isGithubSshRemote(raw)) {
+        githubSsh = true;
+        continue;
+      }
+      return { reason: 'scp-style ssh remote', githubSsh };
+    }
   }
-  return null;
+  return { reason: null, githubSsh };
+}
+
+function gitSshTransportReason(args: readonly string[], includeScp = true): string | null {
+  return scanGitSshTransport(args, includeScp, false).reason;
 }
 
 /** `[user@]host:path` / `host:/path` (not a local path / Windows drive / URL scheme). */
@@ -932,9 +988,13 @@ function isExplicitSafeGitRemote(value: string): boolean {
  * Explicit SSH-like git transport / config override (shared by the bash fence and the
  * gateway's `git_remote` host tool). Pure; no filesystem / git config access.
  */
-export function gitSshTransportVerdict(args: readonly string[]): SshCommandFenceVerdict {
-  const reason = gitSshTransportReason(args);
-  return reason === null ? { blocked: false } : blocked('git', reason);
+export function gitSshTransportVerdict(
+  args: readonly string[],
+  options?: { allowGithub?: boolean },
+): SshCommandFenceVerdict {
+  const scan = scanGitSshTransport(args, true, options?.allowGithub === true);
+  if (scan.reason !== null) return blocked('git', scan.reason);
+  return scan.githubSsh ? { blocked: false, githubSsh: true } : { blocked: false };
 }
 
 /**

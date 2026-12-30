@@ -2921,6 +2921,9 @@ function offeredDurations(payload: Record<string, unknown>): ApprovalDuration[] 
 const DURATION_ALLOWED_FOR: Partial<Record<ApprovalKind, ApprovalDuration[]>> = {
   access: ['once', 'task', 'conversation'],
   agent_tool: ['once', 'task', 'conversation'],
+  // 2026-12-30 发版提效：request_unsandboxed 卡可选本任务内 / 本对话内，由网关落
+  // 作用域 grant（同命令或 gh 只读白名单）；必须由用户显式选择，不改变自动决策档。
+  unsandboxed: ['once', 'task', 'conversation'],
   egress: ['once', 'task', 'conversation', 'command'],
   mcp_tool: ['once', 'conversation', 'bot'],
   git_remote: ['once', 'conversation', 'bot'],
