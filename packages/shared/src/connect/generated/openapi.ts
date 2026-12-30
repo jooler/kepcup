@@ -1861,7 +1861,10 @@ export interface paths {
          * @description 只返回已上架（`published`）插件；不存在 / 未上架返回 404 `PLUGIN_NOT_FOUND`。
          *     加密插件在 `latestVersion` 与对应 version 项标注 `encrypted=true`；`versions[].downloadUrl`
          *     指向 package 端点（非加密包 302 到 OSS 预签名；加密包需要 unlockToken）。
-         *     `media[].url` 已带媒体临时令牌，可直接供客户端 `<img>` / 富文本展示。
+         *     `readmeMarkdown` 中的 `kepcup-media://{mediaKey}` 引用由服务端重写为带媒体临时令牌的
+         *     `/api/v1/plugins/{pluginId}/media/{mediaKey}?token=…` URL（仅重写已绑定到该插件的图片；
+         *     未绑定 / 非本人上传 / 已被其他插件占用的引用直接剔除，不留坏链；围栏代码块内的引用原样保留）。
+         *     `media[].url` 与 `readmeMarkdown` 内的媒体 URL 均带媒体临时令牌（默认有效期 1 小时），可直接供客户端 `<img>` / 富文本展示。
          */
         get: operations["getPluginDetail"];
         put?: never;
@@ -1881,7 +1884,8 @@ export interface paths {
         };
         /**
          * 插件媒体（截图 / 图标）临时令牌访问
-         * @description 校验 `token`（详情接口下发的短时效 HMAC 临时令牌）后 302 到 OSS 预签名 GET URL。
+         * @description 校验 `token`（详情接口下发的短时效 HMAC 临时令牌，默认有效期 1 小时）后 302 到 OSS 预签名 GET URL；
+         *     同时支持插件媒体（screenshot / icon）与 README 转存图片（`kepcup-media://{mediaKey}` 重写所得）。
          *     令牌缺失 / 无效 / 过期返回 403 `PLUGIN_MEDIA_TOKEN_INVALID`；媒体不存在 404 `PLUGIN_MEDIA_NOT_FOUND`。
          */
         get: operations["getPluginMedia"];
@@ -1940,6 +1944,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me/plugins/media": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 上传 README 图片（multipart，服务端转存 OSS，返回 mediaKey）
+         * @description multipart/form-data 字段 `file`；仅接受 PNG / JPEG / WebP / GIF（按内容嗅探校验，且与声明的
+         *     Content-Type 一致；拒绝 SVG），单文件 ≤10MiB，按用户限流（每小时 60 次）。
+         *     对象存 OSS（`plugins/readme-media/{userId}/{mediaKey}`），不落库二进制。
+         *     同用户同 sha256 内容幂等：首次上传 201，重复上传 200，响应体相同
+         *     `{mediaKey, mime, sizeBytes, sha256, width?, height?}`；`mediaKey` 匹配 `^[a-z0-9][a-z0-9._-]{0,63}$`。
+         *     返回的 mediaKey 以 `kepcup-media://{mediaKey}` 写入 README（投稿 / 编辑时由服务端校验归属并绑定到插件，
+         *     每个插件最多 20 张）。错误：400 `INVALID_REQUEST`（声明类型与内容不一致 / 非法图片）、
+         *     401 `UNAUTHORIZED`、413 `PAYLOAD_TOO_LARGE`、415 `PLUGIN_MEDIA_TYPE_NOT_ALLOWED`、
+         *     429 `PLUGIN_RATE_LIMITED`、503 `PLUGIN_SERVICE_UNAVAILABLE`。
+         */
+        post: operations["uploadPluginMedia"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me/plugins": {
         parameters: {
             query?: never;
@@ -1958,7 +1990,9 @@ export interface paths {
          * @description 使用 `POST /api/v1/me/plugins/uploads` 得到的 `uploadId` 提交投稿，进入 `pending_review`。
          *     服务端校验暂存对象 sha256 / size、合法 `.kepcup` ZIP、manifest 与「单文件 ≤500 行」；
          *     `encrypted=true` 时必须带 `password`（8-128 字节），服务端流式加密后写入最终对象并只保存
-         *     `password_verifier`。错误：400 `PLUGIN_PACKAGE_INVALID` / `PLUGIN_PACKAGE_LINE_LIMIT`、
+         *     `password_verifier`。`readmeMarkdown` 中的 `kepcup-media://{mediaKey}` 引用会校验归属（必须是当前用户上传的
+         *     README 图片）并绑定到该插件（每插件最多 20 张）；非本人 / 不存在 / 已被其他插件占用的引用不绑定，
+         *     超出上限 / 无效引用在响应 `readmeMediaWarnings` 中提示。错误：400 `PLUGIN_PACKAGE_INVALID` / `PLUGIN_PACKAGE_LINE_LIMIT`、
          *     404 `PLUGIN_UPLOAD_NOT_FOUND`、409 `PLUGIN_VERSION_EXISTS`、413 `PLUGIN_PACKAGE_TOO_LARGE`、
          *     429 `PLUGIN_RATE_LIMITED`。
          */
@@ -2007,7 +2041,9 @@ export interface paths {
         head?: never;
         /**
          * 修改我的插件信息（名称 / 简介 / README）
-         * @description 仅投稿人本人可改；待审核或已上架状态均可修改，修改后需重新审核的字段语义由实现定（骨架占位）。
+         * @description 仅投稿人本人可改；待审核或已上架状态均可修改。传 `readmeMarkdown` 时按 `kepcup-media://{mediaKey}` 引用
+         *     重新同步 README 图片绑定：仍被引用的旧图片保持绑定，不再被引用的旧图片解绑（释放后不可再被其他插件绑定），
+         *     无效 / 超出 20 张的引用不绑定并在响应 `readmeMediaWarnings` 中提示。
          *     非本人 403 `PLUGIN_FORBIDDEN`，不存在 404 `PLUGIN_NOT_FOUND`。
          */
         patch: operations["updateMyPlugin"];
@@ -3537,6 +3573,18 @@ export interface components {
             /** Format: date-time */
             updatedAt: string;
         };
+        /** @description README 图片上传结果（同用户同 sha256 内容幂等返回同一 mediaKey） */
+        PluginReadmeMedia: {
+            /** @description 引用 key（客户端以 `kepcup-media://{mediaKey}` 写入 README） */
+            mediaKey: string;
+            /** @description 按内容嗅探判定的 MIME（image/png / image/jpeg / image/webp / image/gif） */
+            mime: string;
+            /** Format: int64 */
+            sizeBytes: number;
+            sha256: string;
+            width?: number;
+            height?: number;
+        };
         MyPlugin: {
             id: string;
             /** Format: uuid */
@@ -3550,6 +3598,8 @@ export interface components {
             categories: components["schemas"]["PluginContributionKind"][];
             capabilitySummary?: string | null;
             readmeMarkdown?: string | null;
+            /** @description 提交 / 编辑 README 时转存媒体处理的提示（仅提交 / 编辑响应返回；无提示时省略） */
+            readmeMediaWarnings?: string[];
             latestVersion: string | null;
             encrypted: boolean;
             pendingVersion?: string | null;
@@ -3655,11 +3705,12 @@ export interface components {
             items: components["schemas"]["AdminPluginReview"][];
             nextCursor: string | null;
         };
-        /** @description 服务端预审结果（包元数据 / manifest 事实 / 单文件行数规则） */
+        /** @description 服务端预审结果（包元数据 / manifest 事实 / 单文件行数规则 / README 媒体提示） */
         AdminPluginReviewPrecheck: {
             package: components["schemas"]["AdminPluginReviewPrecheckPackage"];
             manifest?: components["schemas"]["AdminPluginReviewPrecheckManifest"];
             lineLimit: components["schemas"]["AdminPluginReviewPrecheckLineLimit"];
+            readmeMedia?: components["schemas"]["AdminPluginReviewPrecheckReadmeMedia"];
         };
         AdminPluginReviewPrecheckPackage: {
             encrypted: boolean;
@@ -3686,6 +3737,17 @@ export interface components {
         AdminPluginReviewPrecheckLineLimit: {
             maxLinesPerFile: number;
             passed: boolean;
+        };
+        /** @description README 媒体预审提示（仅审核单详情返回；列表接口不返回该字段） */
+        AdminPluginReviewPrecheckReadmeMedia: {
+            /** @description 已绑定到该插件的 README 转存图片数量 */
+            boundImages: number;
+            /** @description 检测到的视频引用数量（`<video>` 标签或 .mp4/.webm/.mov 等外链） */
+            videoCount: number;
+            /** @description 视频引用是否原样保留（不转存；客户端不渲染） */
+            videoRetained: boolean;
+            /** @description 面向审核后台 / 投稿人的提示文案 */
+            notices: string[];
         };
         AdminApprovePluginReviewRequest: {
             note?: string;
@@ -3894,6 +3956,15 @@ export interface components {
         };
         /** @description 头像类型不支持或图片内容无效（错误码 `AVATAR_TYPE_NOT_ALLOWED`） */
         AvatarTypeNotAllowed: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description 插件媒体类型不支持（仅 image/png、image/jpeg、image/webp、image/gif；拒绝 SVG；错误码 `PLUGIN_MEDIA_TYPE_NOT_ALLOWED`） */
+        PluginMediaTypeNotAllowed: {
             headers: {
                 [name: string]: unknown;
             };
@@ -6832,6 +6903,49 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             413: components["responses"]["PayloadTooLarge"];
+            429: components["responses"]["TooManyRequests"];
+            503: components["responses"]["ServiceUnavailable"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    uploadPluginMedia: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 同用户同内容已上传过（幂等命中，返回同一 mediaKey） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginReadmeMedia"];
+                };
+            };
+            /** @description 上传成功（首次上传，返回新 mediaKey） */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginReadmeMedia"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["PluginMediaTypeNotAllowed"];
             429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
