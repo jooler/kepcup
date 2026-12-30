@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import type { ConversationRecord, MemberRecord, MessageRecord } from '@kepcup/chat-store';
+import { i18n } from '../../i18n';
 import {
   canRecallMessage,
   conversationTitle,
@@ -83,6 +84,11 @@ function member(
     ...q,
   };
 }
+
+beforeEach(() => {
+  // 文案断言基于中文词典；CI（UTC）默认语言是 en-US，需要显式固定。
+  i18n.setLocale('zh-CN');
+});
 
 describe('connect-im 展示格式化', () => {
   it('直接会话用对端成员名，群聊用标题，官方账号有兜底', () => {

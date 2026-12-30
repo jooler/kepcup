@@ -25,7 +25,14 @@ async function setup(): Promise<{
     randomBytes: makeRandomBytes(1),
   });
   await store.open();
-  return { store, cleanup: temp.cleanup };
+  return {
+    store,
+    // Windows 上仍打开的 SQLite 文件会阻止删除临时目录（EPERM）：先关库再清理。
+    cleanup: () => {
+      store.close();
+      temp.cleanup();
+    },
+  };
 }
 
 function selfMember(joinedSeq: number | null) {
