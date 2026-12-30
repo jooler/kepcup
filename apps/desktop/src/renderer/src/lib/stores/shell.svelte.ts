@@ -24,6 +24,10 @@ import {
 } from '$lib/features/settings/sections';
 import { NARROW_HIDDEN_SETTINGS_SECTIONS } from '$lib/features/shell/narrow-layout';
 import { loadLastMainView, saveLastMainView } from '$lib/features/shell/last-main-view-persist';
+import {
+  loadRightPanelCollapsed,
+  saveRightPanelCollapsed,
+} from '$lib/features/right-panel/panel-collapsed-persist';
 import { isTeamHidden } from '$lib/features/team/surface-gate';
 
 export type { SettingsSectionId } from '$lib/features/settings/sections';
@@ -121,8 +125,22 @@ class ShellState {
    * SettingsPage（宽屏设置页）/ NarrowSettings 渲染完目标分区后消费并复位。
    */
   settingsAnchor = $state<string | null>(null);
-  /** 右栏（Bot 详情）默认收起，保持界面简单；只在用户点击顶部药丸时展开。 */
-  rightPanelCollapsed = $state(true);
+  /**
+   * 右栏（Bot 详情）开合状态：默认收起，保持界面简单；只在用户点击顶部药丸 /
+   * 深链时展开。落 localStorage（单键 `kepcup.rightPanel.collapsed.v1`），前端
+   * reload / 应用重启后按上次状态还原，不再一律重置为收起；读取不到 / 值失效
+   * 时回到默认收起。任何直接赋值（含关闭按钮 / Esc / 空态修正）都经 setter 落盘。
+   */
+  #rightPanelCollapsed = $state(loadRightPanelCollapsed(globalThis.localStorage ?? null) ?? true);
+
+  get rightPanelCollapsed(): boolean {
+    return this.#rightPanelCollapsed;
+  }
+
+  set rightPanelCollapsed(value: boolean) {
+    this.#rightPanelCollapsed = value;
+    saveRightPanelCollapsed(globalThis.localStorage ?? null, value);
+  }
 
   /**
    * 项目组会话内容区的当前视图（内存，不持久化）：'chat' 是沟通 tab，'settings'
