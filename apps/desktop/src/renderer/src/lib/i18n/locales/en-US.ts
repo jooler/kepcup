@@ -2497,6 +2497,9 @@ export const enUS = {
   'task.state.cancelled': 'Canceled',
   'task.state.interrupted': 'Interrupted',
   'task.queued': 'Queued: {reason}',
+  'task.quotaQueueNotice.title': 'Model quota exhausted: task queued',
+  'task.quotaQueueNotice.description':
+    '“{title}” failed because the model quota or balance is exhausted and is waiting to retry automatically. Check your model quota / balance.',
   'task.waitingStart': 'Queued, starting soon',
   'task.awaitingInput': 'Waiting for you to answer its question',
   'task.waitingApproval': 'This task will continue after you approve',

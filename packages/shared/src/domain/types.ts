@@ -4876,6 +4876,13 @@ export const taskViewSchema = z.object({
   applyState: taskApplyStateSchema.optional(),
   /** Why a submitted task waits (等写入租约 / 等并发额度 / 等智能体并发额度 …). */
   queueReason: z.string().nullable(),
+  /**
+   * 排队原因的结构化分类（与 `queueReason` 同一判定，只在有分类时给出）：
+   * `quota_exhausted` = 上一次执行因模型额度 / 余额耗尽失败，正处于失败自动
+   * 重试的退避等待。渲染层据此弹不自动关闭的红色通知；其余排队原因 / 非排队
+   * 为 null 或缺省。
+   */
+  queueCode: z.enum(['quota_exhausted']).nullable().optional(),
   awaitingInput: z.boolean(),
   /** The visible question card the task waits on (§2.4.6), if any. */
   questionMessageId: z.string().nullable(),

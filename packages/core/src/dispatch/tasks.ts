@@ -51,6 +51,7 @@ import type { WorktreeService } from '../workdir/worktree.js';
 import { formatWriteDomain, inspectDeclaredDomains, type AbsDomain } from '../workdir/domains.js';
 import { buildRunDigest, type DigestEffect } from '../agent/context/continuation.js';
 import { shownAttachmentsNote } from '../agent/context/conversation.js';
+import { isQuotaExhaustedMessage } from '../agent/model-retry.js';
 import { artifactNameKey } from './final-reply.js';
 import type { ToolEffectsStore } from '../agent/effects/store.js';
 import { neutralizeUntrusted } from '../infra/data-boundary.js';
@@ -230,9 +231,36 @@ interface PendingWake {
  * 「上次同样的操作结果未知」(never auto-approved, not even unattended) —
  * `errorReason: 'uncertain_repeat_timeout'`.
  */
-/** Machine-readable task error reasons (`Run.errorReason`, D93 adds the last three). */
+/**
+ * Machine-readable task error reasons (`Run.errorReason`, D93 adds the last three;
+ * `quota_exhausted` = 模型额度 / 余额耗尽导致的失败).
+ */
 export type TaskErrorReason =
-  TaskInterruptReason | 'uncertain_repeat_timeout' | 'wall_timeout' | 'stalled' | 'user_cancelled';
+  | TaskInterruptReason
+  | 'uncertain_repeat_timeout'
+  | 'wall_timeout'
+  | 'stalled'
+  | 'user_cancelled'
+  | 'quota_exhausted';
+
+/**
+ * 失败结算的机器可读归因：调用方没给 `errorReason` 时，仅从失败文案识别模型
+ * 额度 / 余额耗尽（`quota_exhausted`）。失败自动重试把它写进 run 行，退避排队
+ * 期间 `TaskView.queueCode` 据此给出，渲染层弹不自动关闭的红色通知。
+ */
+function withTaskErrorReason(outcome: TaskOutcome): TaskOutcome {
+  if (outcome.errorReason !== undefined) return outcome;
+  if (
+    outcome.status !== 'failed' ||
+    typeof outcome.error !== 'string' ||
+    outcome.error.length === 0
+  ) {
+    return outcome;
+  }
+  return isQuotaExhaustedMessage(outcome.error)
+    ? { ...outcome, errorReason: 'quota_exhausted' }
+    : outcome;
+}
 
 export const TASK_UNCERTAIN_REPEAT_TIMEOUT_MESSAGE =
   '等待确认「上次结果未知」的重复操作超时，任务已结束。请检查该操作是否已生效后再决定是否重试';
@@ -2711,6 +2739,7 @@ export class TaskHost implements TaskToolFacade {
           ? (this.#deps.worktrees?.applyStateFor(task, terminal) ?? 'none')
           : 'none',
       queueReason: terminal ? null : summary.queueReason,
+      queueCode: terminal ? null : this.#queueCode(task),
       awaitingInput: task.awaitingInput,
       questionMessageId: task.awaitingInput ? questionMessageId : null,
       createdAt: task.createdAt,
@@ -2895,7 +2924,7 @@ export class TaskHost implements TaskToolFacade {
     // A settlement whose entry write failed earlier keeps its outcome (the
     // host's decision — cancel, forced failure — wins over the unwinding
     // executor's report).
-    const outcome = this.#unsettled.get(taskId) ?? reported;
+    const outcome = withTaskErrorReason(this.#unsettled.get(taskId) ?? reported);
     // 任务失败自动重试的两道「旧报告」闸：上一档执行已按失败入账
     // （#retryPending）、或已写回 queued 退避（行 queued + task_retry_at）之后，
     // 被 abort 的旧执行体 unwind 还会补一次 settle（通常 'cancelled'）——宿主的
@@ -3011,9 +3040,17 @@ export class TaskHost implements TaskToolFacade {
       // 行上残留 awaiting_input=1 会让终态视图 / 任务列表 / 看板徽标继续
       // 报「等待用户回答」（取消时提问正开着的常见路径）。
       awaitingInput: false,
-      ...(status !== 'completed' && error !== null ? { error } : {}),
       ...(outcome.setup !== undefined ? { setup: outcome.setup } : {}),
-      ...(status !== 'completed' && errorReason !== undefined ? { errorReason } : {}),
+      // 每次失败结算都重写归因（无则清空）：不能沿上一轮失败的旧 reason（如
+      // 重试后换成非额度类失败，排队分类必须跟着最新失败走）。completed 时
+      // 一并清掉上一轮失败写入的 error 文案与 reason——否则重试成功后的任务
+      // 仍带着 quota_exhausted / 旧错误（view / inspect_task_process 会继续报）。
+      ...(status !== 'completed'
+        ? {
+            ...(error !== null ? { error } : {}),
+            errorReason: errorReason ?? null,
+          }
+        : { error: null, errorReason: null }),
       ...(keepProgress !== undefined ? { lastProgress: keepProgress } : {}),
       // 终态落定：退避计时作废（重试用尽 / 退避期取消等），不留过期时刻。
       taskRetryAt: null,
@@ -3115,7 +3152,8 @@ export class TaskHost implements TaskToolFacade {
     await this.#deps.runs.update(taskId, {
       status: 'queued',
       ...(outcome.error !== undefined && outcome.error !== null ? { error: outcome.error } : {}),
-      ...(outcome.errorReason !== undefined ? { errorReason: outcome.errorReason } : {}),
+      // 归因跟着本轮失败走（无则清空，不沿上一轮失败的旧 reason）。
+      errorReason: outcome.errorReason ?? null,
       taskRetryAttempts: attempts + 1,
       taskRetryAt: this.#deps.clock.now() + delayMs,
       // 强制失败可能打断等待输入的任务：退避期不再显示「等待用户输入」。
@@ -4148,16 +4186,36 @@ export class TaskHost implements TaskToolFacade {
       return task.status === 'queued' ? (launched.waitReason ?? '启动中') : null;
     }
     // 任务失败自动重试：退避等待期在任务卡状态行展示失败次数与下一次重试
-    // 时间（卡片走「排队中：{reason}」，不弹任何横幅、不唤醒 Bot）。
-    if (task.status === 'queued' && task.taskRetryAt != null) {
-      const remaining = task.taskRetryAt - this.#deps.clock.now();
-      if (remaining > 0) {
-        const wait =
-          remaining < 60_000 ? '不到 1 分钟' : `约 ${Math.round(remaining / 60_000)} 分钟`;
-        return `第 ${task.taskRetryAttempts ?? 0} 次执行失败，${wait}后自动重试`;
-      }
-    }
+    // 时间（卡片走「排队中：{reason}」，不唤醒 Bot）。
+    const retry = this.#retryWait(task);
+    if (retry !== null) return retry.text;
     return (await this.#blockedBy(task)) ?? '等待启动';
+  }
+
+  /**
+   * 任务失败自动重试的退避等待（`queued` 且未到 `task_retry_at`）：状态行文案
+   * 「第 N 次执行失败，约 X 分钟后自动重试」+ 结构化分类（上一轮失败原因是
+   * 模型额度 / 余额耗尽 → `quota_exhausted`）。不在等待期返回 null。
+   */
+  #retryWait(task: Run): { text: string; code: 'quota_exhausted' | null } | null {
+    if (task.status !== 'queued' || task.taskRetryAt == null) return null;
+    const remaining = task.taskRetryAt - this.#deps.clock.now();
+    if (remaining <= 0) return null;
+    const wait = remaining < 60_000 ? '不到 1 分钟' : `约 ${Math.round(remaining / 60_000)} 分钟`;
+    return {
+      text: `第 ${task.taskRetryAttempts ?? 0} 次执行失败，${wait}后自动重试`,
+      code: task.errorReason === 'quota_exhausted' ? 'quota_exhausted' : null,
+    };
+  }
+
+  /**
+   * 排队原因的结构化分类（与 `#queueReason` 同一判定）：只在失败自动重试的
+   * 退避等待且上一轮失败为模型额度 / 余额耗尽时给出 `quota_exhausted`；启动
+   * 中 / 等租约 / 等并发 / 其它失败原因一律 null。
+   */
+  #queueCode(task: Run): 'quota_exhausted' | null {
+    if (this.#launched.has(task.id)) return null;
+    return this.#retryWait(task)?.code ?? null;
   }
 
   async #launch(task: Run): Promise<void> {

@@ -2404,6 +2404,9 @@ export const zhCN = {
   'task.state.cancelled': '已取消',
   'task.state.interrupted': '已中断',
   'task.queued': '排队中：{reason}',
+  'task.quotaQueueNotice.title': '模型额度已用尽，任务排队中',
+  'task.quotaQueueNotice.description':
+    '「{title}」因模型额度或余额耗尽执行失败，正在等待自动重试；请检查模型额度 / 余额。',
   'task.waitingStart': '排队中，即将开始',
   'task.awaitingInput': '等待你回答它的问题',
   'task.waitingApproval': '需要你确认后，这个任务才能继续',

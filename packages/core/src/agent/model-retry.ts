@@ -108,6 +108,26 @@ export function isQuotaExhaustedBody(bodyText: string): boolean {
 }
 
 /**
+ * 模型请求错误文案是否表示「额度 / 余额用尽」（任务归因用：`TaskView.queueCode`
+ * → 右下角红色通知）。在 `isQuotaExhaustedBody`（重试 fail-fast 的硬标记）之外
+ * 多认几类常见余额 / 用量上限文案：OpenCode Go 的 `GoUsageLimitError` /
+ * `usage limit reached`、`credit balance is too low`、`Insufficient Balance` /
+ * `Insufficient credits`、`You exceeded your current quota`。
+ *
+ * 不改变重试策略（fail-fast 仍只看 `isQuotaExhaustedBody`）。
+ */
+export function isQuotaExhaustedMessage(text: string): boolean {
+  return (
+    isQuotaExhaustedBody(text) ||
+    /GoUsageLimitError/i.test(text) ||
+    /usage limit (reached|exceeded)/i.test(text) ||
+    /credit balance is too low/i.test(text) ||
+    /insufficient[ _](balance|credits?|quota)/i.test(text) ||
+    /exceeded your current quota/i.test(text)
+  );
+}
+
+/**
  * Server-requested delay (retry-after-ms, then Retry-After seconds or HTTP
  * date), or undefined when absent/unparseable/non-positive.
  */

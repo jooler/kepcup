@@ -4,6 +4,7 @@ import {
   createRetryingFetch,
   DEFAULT_MODEL_RETRY_POLICY,
   isQuotaExhaustedBody,
+  isQuotaExhaustedMessage,
   isRetryableStatus,
   MODEL_RETRY_MAX_RETRIES,
   modelRetryPolicyFromEnv,
@@ -191,6 +192,20 @@ describe('createRetryingFetch', () => {
     expect(isQuotaExhaustedBody('{"error":{"code":"insufficient_quota"}}')).toBe(true);
     expect(isQuotaExhaustedBody('{"code":"1302","message":"您的账户已达到速率限制"}')).toBe(false);
     expect(isQuotaExhaustedBody('{"error":{"message":"status 429"}}')).toBe(false);
+  });
+
+  it('isQuotaExhaustedMessage 额外认 OpenCode Go 等余额 / 用量上限文案，不误判限流', () => {
+    expect(
+      isQuotaExhaustedMessage(
+        '429: {"type":"GoUsageLimitError","message":"OpenCode Go usage limit reached (weekly, resets in 2d 11h)."}',
+      ),
+    ).toBe(true);
+    expect(isQuotaExhaustedMessage('{"error":{"code":"insufficient_quota"}}')).toBe(true);
+    expect(isQuotaExhaustedMessage('400 {"message":"Insufficient Balance"}')).toBe(true);
+    expect(isQuotaExhaustedMessage('429 {"error":{"message":"You exceeded your current quota"}}')).toBe(true);
+    expect(isQuotaExhaustedMessage('400 {"error":{"message":"credit balance is too low"}}')).toBe(true);
+    expect(isQuotaExhaustedMessage('429 Too Many Requests: rate limit reached')).toBe(false);
+    expect(isQuotaExhaustedMessage('模型输出达到上限被截断，任务没有完成；请缩小范围或重试')).toBe(false);
   });
 
   it('a quota-length Retry-After (> 5 min) is surfaced at once', async () => {
