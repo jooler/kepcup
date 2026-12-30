@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   connectOAuthProviderLabel,
+  connectOAuthSupported,
   getConnectAccountApi,
   parseConnectAccountError,
   type ConnectAccountApi,
@@ -98,6 +99,28 @@ describe('platform.connectAccount 访问口', () => {
         },
       };
       expect(getConnectAccountApi()).toBeNull();
+
+      // 旧 preload（未带 OAuth 三方法）仍视为可用：入口不能因 OAuth 能力缺失而消失。
+      scope.window = {
+        kepcup: {
+          platform: {
+            connectAccount: {
+              status: api.status,
+              sendCode: api.sendCode,
+              login: api.login,
+              logout: api.logout,
+              getProfile: api.getProfile,
+              updateProfile: api.updateProfile,
+              uploadAvatar: api.uploadAvatar,
+            },
+          },
+        },
+      };
+      const legacy = getConnectAccountApi();
+      expect(legacy).not.toBeNull();
+      expect(connectOAuthSupported(legacy)).toBe(false);
+      expect(connectOAuthSupported(api)).toBe(true);
+      expect(connectOAuthSupported(null)).toBe(false);
     } finally {
       if (previous === undefined) {
         delete scope.window;

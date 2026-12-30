@@ -66,7 +66,9 @@
   /** 仅服务端 enabled=true 的第三方登录方式渲染登录按钮；region_restricted 用服务端字段给出提示。 */
   const oauthEnabledProviders = $derived(oauthProviders.filter((provider) => provider.enabled));
   const oauthRegionRestricted = $derived(
-    oauthProviders.filter((provider) => !provider.enabled && provider.reason === 'region_restricted'),
+    oauthProviders.filter(
+      (provider) => !provider.enabled && provider.reason === 'region_restricted',
+    ),
   );
   const oauthRegionRestrictedLabels = $derived(
     oauthRegionRestricted.map((provider) => connectOAuthProviderLabel(provider)).join('、'),
@@ -217,7 +219,8 @@
 
   /** 拉取可用的第三方登录方式；失败时静默降级为空列表，不影响手机验证码登录。 */
   async function loadOAuthProviders(): Promise<void> {
-    if (api === null) {
+    // preload 未热更（旧窗口）时没有 listOAuthProviders：直接跳过，不渲染 OAuth 按钮。
+    if (api === null || typeof api.listOAuthProviders !== 'function') {
       oauthProviders = [];
       return;
     }
@@ -318,7 +321,7 @@
   }
 
   async function oauthLogin(provider: ConnectOAuthProviderInfo): Promise<void> {
-    if (api === null || oauthLoggingIn || loggingIn) return;
+    if (api === null || typeof api.oauthLogin !== 'function' || oauthLoggingIn || loggingIn) return;
     oauthLoggingIn = true;
     oauthPendingProvider = provider.provider;
     try {
@@ -344,7 +347,7 @@
   }
 
   async function cancelOAuth(): Promise<void> {
-    if (api === null || !oauthLoggingIn) return;
+    if (api === null || typeof api.cancelOAuth !== 'function' || !oauthLoggingIn) return;
     try {
       await api.cancelOAuth();
     } catch (error) {

@@ -139,13 +139,18 @@
         count: profileStore.items.filter((item) => item.category === category).length,
       });
     }
-    // KepCup Connect 登录：桌面端点（preload 提供 platform.connectAccount 时）始终可见，
-    // 不再限开发环境。
-    if (ENDPOINT_KIND === 'desktop' && getConnectAccountApi() !== null) {
-      entries.push({ view: 'connect', label: t('settings.profileMenuConnect'), count: null });
-    }
     return entries;
   });
+
+  /**
+   * KepCup Connect 登录：桌面端点（preload 提供 platform.connectAccount 时）始终可见，
+   * 不再限开发环境。单独成一组渲染在画像菜单下方（与现有条目之间留一个小 gap）。
+   */
+  const connectEntry = $derived(
+    ENDPOINT_KIND === 'desktop' && getConnectAccountApi() !== null
+      ? { view: 'connect' as const, label: t('settings.profileMenuConnect'), count: null }
+      : null,
+  );
 
   const detailTitle = $derived(
     personaView === null
@@ -446,39 +451,64 @@
       />
     </div>
 
-    <div class="space-y-2" data-settings-anchor="profile-persona" data-testid="profile-persona">
-      <div class="flex items-center gap-2">
-        <h3 class="text-sm font-medium">{t('settings.profilePersonaTitle')}</h3>
-        <Button
-          size="sm"
-          variant="ghost"
-          class="ml-auto h-7 px-2 text-xs"
-          disabled={refreshing}
-          onclick={() => void refresh()}
-          data-testid="profile-refresh"
-        >
-          {t('common.refresh')}
-        </Button>
+    <!-- 画像菜单与 KepCup Connect 分组之间留小 gap（space-y-3），与上方身份块的 space-y-4 区分 -->
+    <div class="space-y-3">
+      <div class="space-y-2" data-settings-anchor="profile-persona" data-testid="profile-persona">
+        <div class="flex items-center gap-2">
+          <h3 class="text-sm font-medium">{t('settings.profilePersonaTitle')}</h3>
+          <Button
+            size="sm"
+            variant="ghost"
+            class="ml-auto h-7 px-2 text-xs"
+            disabled={refreshing}
+            onclick={() => void refresh()}
+            data-testid="profile-refresh"
+          >
+            {t('common.refresh')}
+          </Button>
+        </div>
+        <p class="text-xs text-muted-foreground">{t('settings.profileNote')}</p>
+        <ul class="overflow-hidden rounded-md border" data-testid="profile-menu">
+          {#each menuEntries as entry (entry.view)}
+            <li class="border-b last:border-b-0">
+              <button
+                type="button"
+                class="flex w-full cursor-pointer items-center gap-2 px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent/50"
+                onclick={() => (personaView = entry.view)}
+                data-testid={`profile-menu-${entry.view}`}
+              >
+                <span class="flex-1">{entry.label}</span>
+                {#if entry.count !== null}
+                  <span class="text-xs text-muted-foreground tabular-nums">{entry.count}</span>
+                {/if}
+                <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </button>
+            </li>
+          {/each}
+        </ul>
       </div>
-      <p class="text-xs text-muted-foreground">{t('settings.profileNote')}</p>
-      <ul class="overflow-hidden rounded-md border" data-testid="profile-menu">
-        {#each menuEntries as entry (entry.view)}
-          <li class="border-b last:border-b-0">
-            <button
-              type="button"
-              class="flex w-full cursor-pointer items-center gap-2 px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent/50"
-              onclick={() => (personaView = entry.view)}
-              data-testid={`profile-menu-${entry.view}`}
-            >
-              <span class="flex-1">{entry.label}</span>
-              {#if entry.count !== null}
-                <span class="text-xs text-muted-foreground tabular-nums">{entry.count}</span>
-              {/if}
-              <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-            </button>
-          </li>
-        {/each}
-      </ul>
+      {#if connectEntry !== null}
+        <!-- KepCup Connect 单独成组：放在现有条目下方，独立卡片列表 -->
+        <div
+          class="space-y-2"
+          data-settings-anchor="profile-connect"
+          data-testid="profile-connect-group"
+        >
+          <ul class="overflow-hidden rounded-md border" data-testid="profile-connect-menu">
+            <li>
+              <button
+                type="button"
+                class="flex w-full cursor-pointer items-center gap-2 px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent/50"
+                onclick={() => (personaView = connectEntry.view)}
+                data-testid={`profile-menu-${connectEntry.view}`}
+              >
+                <span class="flex-1">{connectEntry.label}</span>
+                <ChevronRight class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </button>
+            </li>
+          </ul>
+        </div>
+      {/if}
     </div>
   {:else}
     <!-- 下层：画像卡片预览 / 分类详情 -->

@@ -74,9 +74,24 @@ export interface ConnectAccountApi {
   getProfile(): Promise<ConnectAccountUser | null>;
   updateProfile(input: { displayName?: string; bio?: string }): Promise<ConnectAccountUser>;
   uploadAvatar(input: { mime: string; bytesBase64: string }): Promise<ConnectAccountUser>;
-  listOAuthProviders(): Promise<ConnectOAuthProvidersResult>;
-  oauthLogin(input: { provider: string }): Promise<ConnectLoginResult>;
-  cancelOAuth(): Promise<{ cancelled: boolean }>;
+  /**
+   * 第三方 OAuth 登录（后加能力）：preload 未重启 / 旧版本时可能没有这三个方法。
+   * 不列入 `getConnectAccountApi` 的必备清单——否则入口会被误判为「平台不可用」
+   * 而整块消失（手机验证码登录原本可用）。调用前用 `connectOAuthSupported()` 判断。
+   */
+  listOAuthProviders?(): Promise<ConnectOAuthProvidersResult>;
+  oauthLogin?(input: { provider: string }): Promise<ConnectLoginResult>;
+  cancelOAuth?(): Promise<{ cancelled: boolean }>;
+}
+
+/** 第三方 OAuth 登录能力是否可用（preload 的 connectAccount 提供完整三方法）。 */
+export function connectOAuthSupported(api: ConnectAccountApi | null): boolean {
+  return (
+    api !== null &&
+    typeof api.listOAuthProviders === 'function' &&
+    typeof api.oauthLogin === 'function' &&
+    typeof api.cancelOAuth === 'function'
+  );
 }
 
 export interface ConnectAccountErrorInfo {
@@ -102,9 +117,6 @@ export function getConnectAccountApi(): ConnectAccountApi | null {
     'getProfile',
     'updateProfile',
     'uploadAvatar',
-    'listOAuthProviders',
-    'oauthLogin',
-    'cancelOAuth',
   ];
   return required.every((name) => typeof candidate[name] === 'function')
     ? (candidate as unknown as ConnectAccountApi)

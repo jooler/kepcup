@@ -16,6 +16,21 @@ describe('个人资料 → KepCup Connect（静态守卫）', () => {
     expect(profile).toContain('data-testid="profile-back"');
   });
 
+  it('KepCup Connect 单独成一组：列在画像菜单（profile-menu）下方，与现有条目留小 gap', () => {
+    // 入口不再混进画像菜单列表，而是独立的卡片列表分组。
+    expect(profile).toContain('data-testid="profile-connect-group"');
+    expect(profile).toContain('data-testid="profile-connect-menu"');
+    expect(profile).not.toContain("entries.push({ view: 'connect'");
+    const menuIdx = profile.indexOf('data-testid="profile-menu"');
+    const groupIdx = profile.indexOf('data-testid="profile-connect-group"');
+    expect(menuIdx).toBeGreaterThan(-1);
+    expect(groupIdx).toBeGreaterThan(menuIdx);
+    // 分组容器用 space-y-3 留间距（上方身份块与画像菜单是 space-y-4）
+    expect(profile).toMatch(
+      /<div class="space-y-3">\s*<div class="space-y-2" data-settings-anchor="profile-persona"/,
+    );
+  });
+
   it('面板提供手机号 / 验证码 / 倒计时 / 登录 / 退出交互', () => {
     for (const testId of [
       'profile-connect-loading',
