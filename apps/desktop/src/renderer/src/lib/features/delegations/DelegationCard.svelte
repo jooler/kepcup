@@ -12,6 +12,7 @@
     delegationPartyName,
     delegationServerLabel,
   } from './delegation-party';
+  import { delegationReceivedTitleKey } from './delegation-received-title';
   import BotAvatar from '$lib/avatars/BotAvatar.svelte';
   import { resolveAccentColor } from '$lib/avatars/presets';
   import { lazyMarkdown } from '../chats/markdown-lazy.svelte';
@@ -20,8 +21,9 @@
   /**
    * 跨 Bot 委派卡（D71 v2 / D113，docs/design/27-butler-and-delegation.md §3.2）：
    * 用户对话里只有**药丸**——A 侧发出药丸（delegation_sent：已委托 {B} 处理 ·
-   * 状态 · 查看详情，活动期可取消），B 侧接收药丸（delegation_received：已开始
-   * 处理来自 {A} 的委托 · 查看详情）。点击「查看详情」打开 A ⇄ B 的交换会话
+   * 状态 · 查看详情，活动期可取消），B 侧接收药丸（delegation_received：进行中
+   * 「已开始处理来自 {A} 的委托」、终态按状态显示已完成 / 未能完成 / 已取消 ·
+   * 查看详情）。点击「查看详情」打开 A ⇄ B 的交换会话
    * 详情视图（ChatsArea 整区替换，无输入框）；任务与授权卡按执行归属映射落在
    * B 的私聊。用户留在自己的对话，**不**自动切换。
    * 存量（v1）：delegation_result 结果卡分支原样保留，只服务升级前的历史行。
@@ -82,7 +84,7 @@
           ? t('delegation.sentTitleFyi')
           : t('delegation.sentTitle'),
   );
-  const receivedTitle = $derived(t('delegation.receivedTitle'));
+  const receivedTitle = $derived(t(delegationReceivedTitleKey(delegation?.status ?? null)));
   const sentTitleParts = $derived(splitNameSlot(sentTitle));
   const receivedTitleParts = $derived(splitNameSlot(receivedTitle));
   const statusText = $derived(
@@ -205,8 +207,9 @@
     </div>
   </div>
 {:else if cardType === 'delegation_received'}
-  <!-- B 侧接收药丸：已开始处理 [A 头像+名称] 的委托 · 查看详情。药丸整体
-       （hover 有背景）点击打开委托对话；外层已是 button，名称区只做展示。 -->
+  <!-- B 侧接收药丸：进行中「已开始处理」/ 终态「已完成 / 未能完成 / 已取消」
+       [A 头像+名称] 的委托 · 查看详情。药丸整体（hover 有背景）点击打开委托
+       对话；外层已是 button，名称区只做展示。 -->
   <button
     type="button"
     class="chat-flow-width flex cursor-pointer items-center gap-1.5 rounded-full border border-border/40 bg-background/80 px-3 py-1 text-xs shadow-sm transition-colors hover:bg-accent/40"
