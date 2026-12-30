@@ -76,6 +76,18 @@ function ctxFor(identity: RunIdentity): ToolContext {
   };
 }
 
+function conversationsFor(
+  members: Record<string, string[]>,
+  access: Record<string, string[]> = {},
+) {
+  return {
+    get: async (id: string) => (id in members ? ({ id, type: 'bot_direct' } as never) : null),
+    memberBotIds: async (id: string) => members[id] ?? [],
+    accessibleByForBotRead: async (id: string, principalId: string) =>
+      (access[id] ?? []).includes(principalId),
+  };
+}
+
 function toolFor(
   identity: RunIdentity,
   runs: Run[],
@@ -85,6 +97,7 @@ function toolFor(
     principalScoped?: boolean;
     principalOf?: (runId: string) => Promise<string | null>;
     redact?: (text: string) => string;
+    conversations?: ReturnType<typeof conversationsFor>;
   } = {},
 ) {
   return buildInspectTaskProcessTool({
@@ -93,6 +106,7 @@ function toolFor(
     ...(options.principalId !== undefined ? { principalId: options.principalId } : {}),
     ...(options.principalScoped === true ? { principalScoped: true } : {}),
     ...(options.redact !== undefined ? { redact: options.redact } : {}),
+    ...(options.conversations !== undefined ? { conversations: options.conversations } : {}),
     runs: {
       get: async (id: string) => runs.find((run) => run.id === id) ?? null,
       principalOf: options.principalOf ?? (async () => null),
@@ -347,6 +361,63 @@ describe('inspect_task_process 读取', () => {
       const result = await tool.execute(params, ctxFor(turn));
       expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_INPUT' });
     }
+  });
+
+  it('参与会话内对方的任务可读；非参与会话与非任务拒绝', async () => {
+    const runs = [
+      runOf('run_peer_task', { botId: 'bot_y', conversationId: 'conv_pair' }),
+      runOf('run_peer_other', { botId: 'bot_y', conversationId: 'conv_other' }),
+      runOf('run_peer_turn', {
+        botId: 'bot_y',
+        conversationId: 'conv_pair',
+        loopType: 'turn',
+      }),
+    ];
+    const conversations = conversationsFor({
+      conv_pair: [BOT, 'bot_y'],
+      conv_other: ['bot_y'],
+    });
+    const tool = toolFor(turn, runs, [steps[1]!], { conversations });
+    const allowed = await tool.execute({ task_id: 'run_peer_task' }, ctxFor(turn));
+    expect(allowed.ok).toBe(true);
+    expect(allowed.content).toContain('任务 run_peer_task');
+    for (const runId of ['run_peer_other', 'run_peer_turn']) {
+      expect(await tool.execute({ task_id: runId }, ctxFor(turn))).toMatchObject({
+        ok: false,
+        errorCode: 'RUN_NOT_FOUND',
+      });
+    }
+  });
+
+  it('团队 principalScoped：无主体 fail-closed；有主体时按会话可访问性过滤', async () => {
+    const run = runOf('run_peer_task', { botId: 'bot_y', conversationId: 'conv_pair' });
+    const conversations = conversationsFor({ conv_pair: [BOT, 'bot_y'] }, { conv_pair: ['m1'] });
+    const noPrincipal = toolFor(turn, [run], [steps[1]!], {
+      conversations,
+      principalId: null,
+      principalScoped: true,
+    });
+    expect(await noPrincipal.execute({ task_id: 'run_peer_task' }, ctxFor(turn))).toMatchObject({
+      ok: false,
+      errorCode: 'RUN_NOT_FOUND',
+    });
+
+    const asM1 = toolFor(turn, [run], [steps[1]!], {
+      conversations,
+      principalId: 'm1',
+      principalScoped: true,
+    });
+    expect((await asM1.execute({ task_id: 'run_peer_task' }, ctxFor(turn))).ok).toBe(true);
+
+    const asM2 = toolFor(turn, [run], [steps[1]!], {
+      conversations,
+      principalId: 'm2',
+      principalScoped: true,
+    });
+    expect(await asM2.execute({ task_id: 'run_peer_task' }, ctxFor(turn))).toMatchObject({
+      ok: false,
+      errorCode: 'RUN_NOT_FOUND',
+    });
   });
 
   it('大量步骤受总输出预算限制，并提示用 from_seq 续读', async () => {

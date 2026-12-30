@@ -6760,6 +6760,7 @@ export class Orchestrator {
                     : {}),
                   deps: {
                     runs,
+                    conversations: this.#deps.conversations,
                     gateway: this.#deps.gateway,
                     workspacePath,
                     // D140-4: a worktree task's research sub run resolves its

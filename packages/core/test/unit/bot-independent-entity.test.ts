@@ -367,17 +367,17 @@ describe('Bot 独立主体：list_my_runs / get_run 跨对话', () => {
     );
     const list = tools.get('list_my_runs')!;
     const all = (await list.execute({ all: true }, {})) as { ok: boolean; content: string };
-    // rig.pair 是 owner=null 的单用户配对会话，m1 在团队部署下不可访问；
-    // 当前对话（rig.aConv）照旧可见。
+    // owner=null 本地配对会话对参与 Bot 保留主体 fail-closed 放行（如项目组发起的
+    // 纯 message_bot）；当前对话（rig.aConv）照旧可见。
     expect(all.content).toContain('run_a_acc');
-    expect(all.content).not.toContain('run_pair_task');
+    expect(all.content).toContain('run_pair_task');
 
     const cross = (await list.execute({ conversation_id: rig.pair.id }, {})) as {
       ok: boolean;
-      errorCode?: string;
+      content: string;
     };
-    expect(cross.ok).toBe(false);
-    expect(cross.errorCode).toBe('NOT_FOUND');
+    expect(cross.ok).toBe(true);
+    expect(cross.content).toContain('run_pair_task');
   });
 
   it('get_run 允许读自己的跨对话执行记录', async () => {
@@ -394,6 +394,221 @@ describe('Bot 独立主体：list_my_runs / get_run 跨对话', () => {
     };
     expect(denied.ok).toBe(false);
     expect(denied.errorCode).toBe('RUN_NOT_FOUND');
+  });
+});
+
+describe('Bot 间只读：参与会话内的对方任务执行详情', () => {
+  const crossBotRuns = (rig: Awaited<ReturnType<typeof setup>>, m1PairId: string | null = null) => {
+    const runs: FakeRun[] = [
+      {
+        id: 'run_b_pair_task',
+        botId: rig.b.id,
+        conversationId: rig.pair.id,
+        loopType: 'task',
+        taskTitle: '乙的配对任务',
+        status: 'completed',
+        createdAt: 40,
+        summary: '乙完成',
+      },
+      {
+        id: 'run_b_project_task',
+        botId: rig.b.id,
+        conversationId: rig.projectId,
+        loopType: 'task',
+        taskTitle: '乙的项目组任务',
+        status: 'running',
+        createdAt: 41,
+      },
+      {
+        id: 'run_b_private_task',
+        botId: rig.b.id,
+        conversationId: rig.bConv,
+        loopType: 'task',
+        taskTitle: '乙的私聊任务',
+        status: 'completed',
+        createdAt: 42,
+      },
+      {
+        id: 'run_b_pair_turn',
+        botId: rig.b.id,
+        conversationId: rig.pair.id,
+        loopType: 'turn',
+        status: 'completed',
+        createdAt: 43,
+      },
+      ...(m1PairId === null
+        ? []
+        : [
+            {
+              id: 'run_b_m1_pair_task',
+              botId: rig.b.id,
+              conversationId: m1PairId,
+              loopType: 'task',
+              taskTitle: '乙的 m1 配对任务',
+              status: 'completed',
+              createdAt: 44,
+            },
+          ]),
+    ];
+    const steps = [
+      {
+        id: 'stp_1',
+        runId: 'run_b_pair_task',
+        seq: 1,
+        type: 'progress',
+        payload: { text: '乙的配对任务在跑' },
+        createdAt: 45,
+      },
+    ];
+    return {
+      get: async (id: string) => runs.find((run) => run.id === id) ?? null,
+      stepsFor: async (id: string) => (id === 'run_b_pair_task' ? steps : []),
+      listByBotInConversation: async () => [],
+      listByBot: async () => [],
+      principalOf: async () => null,
+    };
+  };
+
+  it('参与会话内的对方 task run 可读；非参与会话 / 对方的 turn run 仍拒绝', async () => {
+    const rig = await setup();
+    const runs = crossBotRuns(rig);
+    const tools = await toolsByIdentity(identityOf(rig.a.id, rig.aConv), depsFor(rig, { runs }));
+    const getRun = tools.get('get_run')!;
+    const pairTask = (await getRun.execute({ run_id: 'run_b_pair_task' }, {})) as {
+      ok: boolean;
+      content: string;
+    };
+    expect(pairTask.ok).toBe(true);
+    expect(pairTask.content).toContain('乙的配对任务在跑');
+
+    const projectTask = (await getRun.execute({ run_id: 'run_b_project_task' }, {})) as {
+      ok: boolean;
+    };
+    expect(projectTask.ok).toBe(true);
+
+    for (const deniedId of ['run_b_private_task', 'run_b_pair_turn']) {
+      const denied = (await getRun.execute({ run_id: deniedId }, {})) as {
+        ok: boolean;
+        errorCode?: string;
+      };
+      expect(denied.ok).toBe(false);
+      expect(denied.errorCode).toBe('RUN_NOT_FOUND');
+    }
+  });
+
+  it('团队 principalScoped：无主体 fail-closed；有主体时仅放行该主体可访问的会话', async () => {
+    const rig = await setup();
+    const m1Pair = await rig.conversations.openPair(rig.a.id, rig.b.id, 'm1');
+    const runs = crossBotRuns(rig, m1Pair.id);
+    const runId = 'run_b_m1_pair_task';
+
+    const noPrincipal = await toolsByIdentity(
+      identityOf(rig.a.id, rig.aConv),
+      depsFor(rig, { runs, principalId: null, principalScoped: true }),
+    );
+    expect(await noPrincipal.get('get_run')!.execute({ run_id: runId }, {})).toMatchObject({
+      ok: false,
+      errorCode: 'RUN_NOT_FOUND',
+    });
+
+    const asM1 = await toolsByIdentity(
+      identityOf(rig.a.id, rig.aConv),
+      depsFor(rig, { runs, principalId: 'm1', principalScoped: true }),
+    );
+    expect(
+      (await asM1.get('get_run')!.execute({ run_id: runId }, {})) as { ok: boolean },
+    ).toMatchObject({ ok: true });
+
+    const asM2 = await toolsByIdentity(
+      identityOf(rig.a.id, rig.aConv),
+      depsFor(rig, { runs, principalId: 'm2', principalScoped: true }),
+    );
+    expect(await asM2.get('get_run')!.execute({ run_id: runId }, {})).toMatchObject({
+      ok: false,
+      errorCode: 'RUN_NOT_FOUND',
+    });
+  });
+
+  it('get_messages_around 统一可见性：含自己的私有任务行、不含他人私有行', async () => {
+    const rig = await setup();
+    const own = await rig.messages.appendTaskEvent({
+      conversationId: rig.pair.id,
+      ownerBotId: rig.a.id,
+      taskId: 'task_a',
+      phase: 'brief',
+      text: '甲的任务私有说明 OWN_A',
+    });
+    const peer = await rig.messages.appendTaskEvent({
+      conversationId: rig.pair.id,
+      ownerBotId: rig.b.id,
+      taskId: 'task_b',
+      phase: 'result',
+      text: '乙的任务私有结果 PEER_B',
+      status: 'completed',
+    });
+
+    // 跨对话 recent-N（A 在私聊里读配对会话）
+    const crossTools = await toolsByIdentity(identityOf(rig.a.id, rig.aConv), depsFor(rig));
+    const getAround = crossTools.get('get_messages_around')!;
+    const cross = (await getAround.execute({ conversation_id: rig.pair.id, n: 20 }, {})) as {
+      ok: boolean;
+      content: string;
+    };
+    expect(cross.ok).toBe(true);
+    expect(cross.content).toContain('ALPHA');
+    expect(cross.content).toContain('OWN_A');
+    expect(cross.content).not.toContain('PEER_B');
+
+    // 当前对话 recent-N（A 就在配对会话里）
+    const inPair = await toolsByIdentity(identityOf(rig.a.id, rig.pair.id), depsFor(rig));
+    const recent = (await inPair.get('get_messages_around')!.execute({ n: 20 }, {})) as {
+      ok: boolean;
+      content: string;
+    };
+    expect(recent.ok).toBe(true);
+    expect(recent.content).toContain('OWN_A');
+    expect(recent.content).not.toContain('PEER_B');
+
+    // 任务轮同样包含自己的私有任务行
+    const asTask = await toolsByIdentity(identityOf(rig.a.id, rig.pair.id, 'task'), depsFor(rig));
+    const taskRecent = (await asTask.get('get_messages_around')!.execute({ n: 20 }, {})) as {
+      ok: boolean;
+      content: string;
+    };
+    expect(taskRecent.ok).toBe(true);
+    expect(taskRecent.content).toContain('OWN_A');
+    expect(taskRecent.content).not.toContain('PEER_B');
+
+    // message_id 分支：自己的私有行可作锚点，他人私有行按不存在拒绝
+    const byOwn = (await getAround.execute(
+      { conversation_id: rig.pair.id, message_id: own.message.id, n: 20 },
+      {},
+    )) as { ok: boolean; content: string };
+    expect(byOwn.ok).toBe(true);
+    expect(byOwn.content).toContain('OWN_A');
+    expect(byOwn.content).not.toContain('PEER_B');
+
+    const byPeer = (await getAround.execute(
+      { conversation_id: rig.pair.id, message_id: peer.message.id, n: 20 },
+      {},
+    )) as { ok: boolean; errorCode?: string };
+    expect(byPeer.ok).toBe(false);
+    expect(byPeer.errorCode).toBe('NOT_FOUND');
+
+    // 共享消息作锚点时，周边包含自己的私有行、排除他人的私有行
+    const shared = (await rig.messages.listShared(rig.pair.id, { limit: 10 })).find(
+      (message) =>
+        message.kind === 'text' &&
+        'text' in message.content &&
+        message.content.text.includes('ALPHA'),
+    )!;
+    const aroundShared = (await getAround.execute(
+      { conversation_id: rig.pair.id, message_id: shared.id, n: 20 },
+      {},
+    )) as { ok: boolean; content: string };
+    expect(aroundShared.ok).toBe(true);
+    expect(aroundShared.content).toContain('OWN_A');
+    expect(aroundShared.content).not.toContain('PEER_B');
   });
 });
 

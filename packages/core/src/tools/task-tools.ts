@@ -215,6 +215,8 @@ export interface OwnTaskSummary extends TaskSummary {
 /**
  * `list_tasks({ include_other_bots: true })` 里其它 Bot 正在执行的任务行：只带
  * 纯工作状态（不加写域 / cwd / 认领路径 / 错误详情 / 进度），恒不可注入。
+ * `taskId` 就是 run id：双方在同一个会话里时，对方可用 `inspect_task_process` /
+ * `get_run` / `get_run_steps` 只读查看该任务的执行详情（2026-12-30）。
  */
 export interface OtherBotTaskSummary {
   taskId: string;
@@ -932,7 +934,8 @@ export function buildListTasksTool(input: {
       '你是一个独立主体，在别的对话里（与其它 Bot 或用户）执行的任务也会列出，并标注「来源对话」。' +
       '其它对话里的任务只读（可注入：否（其它对话）），不能用 inject_task / cancel_task 操作——它们只作用于本对话里的任务。' +
       'include_other_bots=true 时还列出其它 Bot 正在执行（进行中 / 排队中）的任务，每条带所属 Bot 的名称与 bot_id，用来了解其它 Bot 的工作状态；' +
-      '其它 Bot 的任务只返回当前工作状态，不能由你注入或取消。',
+      '其它 Bot 的任务只返回当前工作状态，不能由你注入或取消。' +
+      '若对方任务位于你参与的会话（如配对会话、共同项目组），可用 inspect_task_process（对话轮）或 get_run / get_run_steps（任务轮）以 task_id（即 run id）只读查看它的执行详情。',
     parameters: Type.Object(
       {
         include_other_bots: Type.Optional(
