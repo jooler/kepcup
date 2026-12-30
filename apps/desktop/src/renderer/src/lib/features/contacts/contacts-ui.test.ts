@@ -22,6 +22,7 @@ const friendsSection = read('ConnectFriendsSection.svelte');
 const appSidebar = read('../sidebar/AppSidebar.svelte');
 const narrowTabBar = read('../shell/NarrowTabBar.svelte');
 const connectImState = read('../connect-im/connect-im.svelte.ts');
+const accountResetRegistry = read('../connect-im/connect-account-reset.ts');
 const selfChat = read('connect-self-chat.svelte.ts');
 const tabsSource = read('contacts-tabs.ts');
 const actionsSource = read('contacts-actions.ts');
@@ -326,6 +327,15 @@ describe('通讯录改造（静态守卫）', () => {
     expect(contactsStore).toContain('botsLoaded = $state(false)');
     expect(contactsStore).toContain('this.botsLoaded = true');
     expect(contactsStore).toContain('rosterLoaded = $state(false)');
+    // 切号 / 登出：restart() 统一复位通讯录与好友请求（避免旧账号 ready 缓存被当新账号数据）。
+    expect(connectImState).toContain('resetConnectAccountScopedState()');
+    expect(accountResetRegistry).toContain('export function resetConnectAccountScopedState');
+    expect(controller).toContain('reset(): void');
+    expect(controller).toContain('registerConnectAccountReset(() => connectContacts.reset())');
+    expect(friendRequestsController).toContain('reset(): void');
+    expect(friendRequestsController).toContain(
+      'registerConnectAccountReset(() => connectFriendRequests.reset())',
+    );
   });
 
   it('列表右侧字母导航：A–Z + #、按下即选中（pointerdown）、拖动与键盘触发、当前分组高亮', () => {

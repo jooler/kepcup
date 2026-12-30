@@ -457,4 +457,39 @@ describe('ConnectContactsState（真人联系人 tab 数据）', () => {
     expect(await first).toBe(true);
     expect(state.isPending('u-peer')).toBe(false);
   });
+  it('reset()：Connect 切号 / 登出后回到可预载的 idle，清空列表并作废在途加载', async () => {
+    const gate = deferred<ImContactListResult>();
+    const api = makeApi({ listImContacts: vi.fn(() => gate.promise) });
+    const state = new ConnectContactsState(makeDeps(api));
+    const loading = state.load();
+    expect(state.status).toBe('loading');
+    state.reset();
+    expect(state.status).toBe('idle');
+    expect(state.contacts).toEqual([]);
+    // 旧账号在途响应晚到：被请求序号作废，不写入复位后的状态。
+    gate.resolve({ items: [SELF, contact()], pendingRequestCount: 0 });
+    await loading;
+    expect(state.status).toBe('idle');
+    expect(state.contacts).toEqual([]);
+  });
+
+  it('reset()：清空已就绪的旧账号数据；旧账号在途写操作晚到不算成功、不污染新账号', async () => {
+    const pending = deferred<ImContact>();
+    const api = makeApi({ updateImContactMeta: vi.fn(() => pending.promise) });
+    const state = new ConnectContactsState(makeDeps(api));
+    await state.load();
+    expect(state.status).toBe('ready');
+    expect(state.contacts.length).toBe(2);
+
+    const saving = state.saveMeta('u-peer', { remark: '老张', tags: [] });
+    expect(state.isPending('u-peer')).toBe(true);
+    state.reset();
+    expect(state.status).toBe('idle');
+    expect(state.contacts).toEqual([]);
+    expect(state.pending).toEqual({});
+    pending.resolve(contact({ userId: 'u-peer', remark: '老张' }));
+    expect(await saving).toBe(false);
+    expect(state.contacts).toEqual([]);
+    expect(state.status).toBe('idle');
+  });
 });

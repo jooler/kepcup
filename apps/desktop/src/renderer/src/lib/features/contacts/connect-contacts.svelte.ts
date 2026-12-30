@@ -6,6 +6,7 @@ import {
   parseChatError,
   type PlatformChatApi,
 } from '$lib/features/connect-im/platform-chat';
+import { registerConnectAccountReset } from '$lib/features/connect-im/connect-account-reset';
 
 /**
  * 通讯录「真人联系人」tab 的状态与动作（Connect 真人 IM 通讯录，服务端
@@ -97,6 +98,8 @@ export class ConnectContactsState {
   readonly #deps: ConnectContactsDeps;
   /** 加载时序序号：每次 load 自增；只有仍是当前序号的响应才允许写状态。 */
   #loadSeq = 0;
+  /** 账号代次：reset() 自增；旧代次在途的写操作完成后不得再写回新的账号状态。 */
+  #epoch = 0;
 
   constructor(deps?: ConnectContactsDeps) {
     this.#deps = deps ?? defaultConnectContactsDeps();
@@ -228,6 +231,7 @@ export class ConnectContactsState {
     const api = this.#deps.api();
     if (api === null || typeof api.updateImContactMeta !== 'function') return false;
     if (!this.canAct(userId)) return false;
+    const epoch = this.#epoch;
     this.#setPending(userId, 'meta');
     this.lastError = null;
     try {
@@ -236,14 +240,16 @@ export class ConnectContactsState {
         remark: patch.remark,
         tags: patch.tags,
       });
+      if (epoch !== this.#epoch) return false;
       this.#invalidateInflightLoad();
       this.#replaceContact(updated);
       return true;
     } catch (error) {
+      if (epoch !== this.#epoch) return false;
       this.lastError = contactMetaErrorText(error, 'contacts.errSaveMetaFailed');
       return false;
     } finally {
-      this.#setPending(userId, null);
+      if (epoch === this.#epoch) this.#setPending(userId, null);
     }
   }
 
@@ -252,18 +258,21 @@ export class ConnectContactsState {
     const api = this.#deps.api();
     if (api === null || typeof api.deleteImContact !== 'function') return false;
     if (!this.canAct(userId)) return false;
+    const epoch = this.#epoch;
     this.#setPending(userId, 'delete');
     this.lastError = null;
     try {
       await api.deleteImContact({ userId });
+      if (epoch !== this.#epoch) return false;
       this.#invalidateInflightLoad();
       this.contacts = this.contacts.filter((contact) => contact.userId !== userId);
       return true;
     } catch (error) {
+      if (epoch !== this.#epoch) return false;
       this.lastError = contactMetaErrorText(error, 'contacts.errDeleteFailed');
       return false;
     } finally {
-      this.#setPending(userId, null);
+      if (epoch === this.#epoch) this.#setPending(userId, null);
     }
   }
 
@@ -272,18 +281,21 @@ export class ConnectContactsState {
     const api = this.#deps.api();
     if (api === null || typeof api.blockImContact !== 'function') return false;
     if (!this.canAct(userId)) return false;
+    const epoch = this.#epoch;
     this.#setPending(userId, 'block');
     this.lastError = null;
     try {
       const updated = await api.blockImContact({ userId });
+      if (epoch !== this.#epoch) return false;
       this.#invalidateInflightLoad();
       this.#replaceContact({ ...(this.contactOf(userId) ?? updated), ...updated, blocked: true });
       return true;
     } catch (error) {
+      if (epoch !== this.#epoch) return false;
       this.lastError = contactMetaErrorText(error, 'contacts.errBlockFailed');
       return false;
     } finally {
-      this.#setPending(userId, null);
+      if (epoch === this.#epoch) this.#setPending(userId, null);
     }
   }
 
@@ -292,19 +304,36 @@ export class ConnectContactsState {
     const api = this.#deps.api();
     if (api === null || typeof api.unblockImContact !== 'function') return false;
     if (!this.canAct(userId)) return false;
+    const epoch = this.#epoch;
     this.#setPending(userId, 'unblock');
     this.lastError = null;
     try {
       const updated = await api.unblockImContact({ userId });
+      if (epoch !== this.#epoch) return false;
       this.#invalidateInflightLoad();
       this.#replaceContact({ ...(this.contactOf(userId) ?? updated), ...updated, blocked: false });
       return true;
     } catch (error) {
+      if (epoch !== this.#epoch) return false;
       this.lastError = contactMetaErrorText(error, 'contacts.errUnblockFailed');
       return false;
     } finally {
-      this.#setPending(userId, null);
+      if (epoch === this.#epoch) this.#setPending(userId, null);
     }
+  }
+
+  /**
+   * 复位账号级状态（Connect 登出 / 切账号时由 `connectIm.restart()` 统一触发）：
+   * 清空联系人并回到可预载的 `idle`，同时作废在途加载（旧响应 / 旧写操作不得回写）。
+   */
+  reset(): void {
+    this.#epoch += 1;
+    this.#loadSeq += 1;
+    this.status = 'idle';
+    this.contacts = [];
+    this.error = null;
+    this.lastError = null;
+    this.pending = {};
   }
 
   /** 重新加载列表（无连接 / 未登录时就是普通 load）。 */
@@ -347,3 +376,6 @@ export function defaultConnectContactsDeps(): ConnectContactsDeps {
 }
 
 export const connectContacts = new ConnectContactsState();
+
+// Connect 登出 / 切账号（connectIm.restart）时复位，避免旧账号数据残留。
+registerConnectAccountReset(() => connectContacts.reset());

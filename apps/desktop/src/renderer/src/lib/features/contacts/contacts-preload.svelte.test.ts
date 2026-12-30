@@ -47,14 +47,22 @@ describe('contacts-preload：通讯录各分组启动预载', () => {
     people.refresh.mockImplementation(() => peopleGate.promise);
     requests.refresh.mockImplementation(() => requestsGate.promise);
 
-    const run = preloadContactGroups({ people, requests });
+    let settled = false;
+    const run = preloadContactGroups({ people, requests }).then(() => {
+      settled = true;
+    });
     // 并行：不 await 第一组就触发第二组。
     expect(people.refresh).toHaveBeenCalledTimes(1);
     expect(requests.refresh).toHaveBeenCalledTimes(1);
 
+    // 两组都没完成前 run 不得 settle（并行等待而非逐个串行）。
     peopleGate.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+
     requestsGate.resolve();
     await run;
+    expect(settled).toBe(true);
   });
 
   it('已就绪 / 加载中 / 失败的分组跳过，只预载仍需拉取的分组', async () => {

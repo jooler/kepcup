@@ -61,7 +61,7 @@ class ContactsState {
    * Bot 一栏用它标出「这个 Bot 的对话已从列表移除」。
    */
   conversations = $state<Conversation[]>([]);
-  /** 名册是否已加载过（首屏之后才有归档会话的名单）。 */
+  /** 名册是否已结算过（成功，或失败按空名册处理；结算后项目组 tab 显示计数）。 */
   rosterLoaded = $state(false);
   #started = false;
 
@@ -380,7 +380,8 @@ class ContactsState {
       this.conversations = roster.conversations;
       this.rosterLoaded = true;
     } catch {
-      // 名册拿不到也不该拖垮通讯录：Bot 一栏照常显示（项目组一栏暂时为空）。
+      // 名册拿不到也不该拖垮通讯录：Bot 一栏照常显示，项目组名册按「暂无项目组」
+      // 结算（rosterLoaded 置真 → 项目组 tab 显示 0，不无限隐藏计数）。
       this.rosterLoaded = true;
     }
   }

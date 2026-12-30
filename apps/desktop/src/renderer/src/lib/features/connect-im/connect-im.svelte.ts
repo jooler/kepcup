@@ -32,6 +32,7 @@ import {
   variantKey,
   type MediaLimitError,
 } from './connect-im-media';
+import { resetConnectAccountScopedState } from './connect-account-reset';
 import {
   increasedSelfJoinedSeq,
   memberSetChanged,
@@ -425,6 +426,9 @@ export class ConnectImState {
    * 清空内存状态再按当前账号状态重新 init。
    */
   async restart(): Promise<void> {
+    // 登录 / 登出 / 切账号：先把账号级的外部状态（通讯录、好友请求）复位回可预载态，
+    // 避免旧账号的 ready 缓存被当成新账号数据（切号后预载被跳过、登出后计数仍显示）。
+    resetConnectAccountScopedState();
     const generation = ++this.#generation;
     this.#disposed = true;
     this.#started = false;

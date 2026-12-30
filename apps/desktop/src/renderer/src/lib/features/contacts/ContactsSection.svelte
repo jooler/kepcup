@@ -161,14 +161,16 @@
         label: teamServerTitleOf(slice),
       })),
       counts: {
-        // 未就绪（加载中 / 失败）不显示计数，避免把 0 当成真实条目数。
+        // 未就绪不显示计数，避免把「还没拉到」显示成 0（加载中 / 失败隐藏；员工名册
+        // 失败保持未就绪）。
         bots: contactTabCount(contacts.botsLoaded, contacts.bots.length),
         // 真人联系人计数含自己（服务端通讯录第一项是 isSelf）；未就绪（加载中 /
-        // 未登录 / 失败）不显示计数。
+        // 未登录 / 失败 / 账号切换后复位）不显示计数。
         people: contactTabCount(
           connectContacts.status === 'ready',
           connectContacts.contacts.length,
         ),
+        // 项目组名册拉取失败按「暂无项目组」处理（rosterLoaded 置真，显示 0）。
         projects: contactTabCount(contacts.rosterLoaded, projects.length),
       },
     }),

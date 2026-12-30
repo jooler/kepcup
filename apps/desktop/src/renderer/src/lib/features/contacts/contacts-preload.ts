@@ -23,9 +23,11 @@ export interface ContactPreloadTargets {
 }
 
 /**
- * 需要预载的分组状态：`idle`（从未拉取）或 `unauthenticated`（启动时未登录，
- * 用户之后登录 Connect 应自动补齐）。加载中 / 已就绪 / 失败 / 不可用不重复打扰
- * （失败由界面重试按钮或切 tab 重拉，避免每次同步事件都重试）。
+ * 需要预载的分组状态：`idle`（从未拉取，或 Connect 登出 / 切账号后复位）或
+ * `unauthenticated`（启动时未登录，用户之后登录 Connect 应自动补齐）。加载中 /
+ * 已就绪 / 不可用不重复打扰；`error` 不在每次同步事件时自动重试（由界面重试按钮
+ * 或切 tab 重拉；Connect 登录 / 登出 / 切账号时 `connectIm.restart()` 会复位回
+ * `idle`，届时重新预载）。
  */
 const PRELOADABLE_STATUSES: ReadonlySet<string> = new Set(['idle', 'unauthenticated']);
 

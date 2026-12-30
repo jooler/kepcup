@@ -15,6 +15,10 @@ const { handlers, state } = vi.hoisted(() => ({
     calls: [] as string[],
     /** team.* 方法的响应桩（T5 dm 用例）。 */
     teamResponder: null as null | ((method: string, input: unknown) => unknown),
+    /** bots.list 模拟失败（botsLoaded 行为用例）。 */
+    failBots: false,
+    /** conversations.all 模拟失败（rosterLoaded 兜底用例）。 */
+    failRoster: false,
   },
 }));
 
@@ -27,8 +31,14 @@ vi.mock('$lib/rpc/client.svelte', () => ({
     },
     call: async (method: string) => {
       state.calls.push(method);
-      if (method === 'bots.list') return { bots: state.bots };
-      if (method === 'conversations.all') return { conversations: state.conversations };
+      if (method === 'bots.list') {
+        if (state.failBots) throw new Error('bots.list failed');
+        return { bots: state.bots };
+      }
+      if (method === 'conversations.all') {
+        if (state.failRoster) throw new Error('conversations.all failed');
+        return { conversations: state.conversations };
+      }
       if (method === 'conversations.list') return { conversations: state.conversations };
       return { ok: true };
     },
@@ -88,7 +98,11 @@ beforeEach(() => {
   state.conversations = [];
   state.calls = [];
   state.teamResponder = null;
+  state.failBots = false;
+  state.failRoster = false;
   contacts.bots = [];
+  contacts.botsLoaded = false;
+  contacts.rosterLoaded = false;
   contacts.conversations = [];
   chat.conversations = [];
   // 团队上下文回休眠（其余用例不依赖它）。
@@ -241,6 +255,30 @@ describe('左栏的归档与恢复', () => {
       },
     });
     expect(chat.conversations.map((conversation) => conversation.id)).not.toContain('conv_card');
+  });
+
+  it('名册加载标志：botsLoaded 成功后才置真，bots.list 失败保持 false（tab 计数不显示 0）', async () => {
+    contacts.botsLoaded = false;
+    state.bots = [{ id: 'bot_a', name: '甲', status: 'active' }];
+    await contacts.refresh();
+    expect(contacts.botsLoaded).toBe(true);
+    expect(contacts.rosterLoaded).toBe(true);
+
+    contacts.botsLoaded = false;
+    state.failBots = true;
+    await expect(contacts.refresh()).rejects.toThrow('bots.list failed');
+    expect(contacts.botsLoaded).toBe(false);
+  });
+
+  it('名册加载标志：conversations.all 失败时 rosterLoaded 仍置真（项目组按空名册显示 0）', async () => {
+    contacts.botsLoaded = false;
+    contacts.rosterLoaded = false;
+    state.bots = [{ id: 'bot_a', name: '甲', status: 'active' }];
+    state.failRoster = true;
+    await contacts.refresh();
+    expect(contacts.botsLoaded).toBe(true);
+    expect(contacts.rosterLoaded).toBe(true);
+    expect(contacts.projects).toEqual([]);
   });
 
   it('恢复事件把会话放回左栏', () => {

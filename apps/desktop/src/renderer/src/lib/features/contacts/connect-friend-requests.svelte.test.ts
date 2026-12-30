@@ -540,4 +540,45 @@ describe('ConnectFriendRequestsState（好友请求 / 角标）', () => {
     await refreshFriendRequestsAndContacts(state, loadingContacts);
     expect(loadingContacts.load).not.toHaveBeenCalled();
   });
+  it('reset()：切号 / 登出清空列表与未看角标、回到 idle，并作废在途加载 / 刷新', async () => {
+    const gate = deferred<ImFriendRequestListResult>();
+    const list = vi.fn(() => gate.promise);
+    const state = new ConnectFriendRequestsState(makeDeps(makeApi({ listImFriendRequests: list })));
+    const loading = state.refresh();
+    expect(state.status).toBe('loading');
+    state.reset();
+    expect(state.status).toBe('idle');
+    expect(state.received).toEqual([]);
+    expect(state.sent).toEqual([]);
+    expect(state.pendingCount).toBe(0);
+    expect(state.unseenCount).toBe(0);
+    gate.resolve({ received: [request()], sent: [], pendingCount: 1 });
+    await loading;
+    expect(state.status).toBe('idle');
+    expect(state.received).toEqual([]);
+    expect(state.unseenCount).toBe(0);
+  });
+
+  it('reset()：旧账号在途写操作晚到不算成功、不写回新账号状态', async () => {
+    const acceptGate = deferred<ImFriendRequest>();
+    const api = makeApi({
+      listImFriendRequests: vi.fn(async () => ({
+        received: [request()],
+        sent: [],
+        pendingCount: 1,
+      })),
+      acceptImFriendRequest: vi.fn(() => acceptGate.promise),
+    });
+    const state = new ConnectFriendRequestsState(makeDeps(api));
+    await state.load();
+    expect(state.status).toBe('ready');
+    const accepting = state.acceptRequest('fr-1');
+    state.reset();
+    expect(state.status).toBe('idle');
+    expect(state.received).toEqual([]);
+    acceptGate.resolve(request({ status: 'accepted' }));
+    expect(await accepting).toBe(false);
+    expect(state.status).toBe('idle');
+    expect(state.received).toEqual([]);
+  });
 });
