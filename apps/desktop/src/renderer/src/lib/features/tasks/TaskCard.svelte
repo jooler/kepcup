@@ -37,9 +37,9 @@
    * 点击卡面（按钮以外）或卡底入口打开任务详情页（docs/design/42-task-run-view.md）：
    * 已完成的任务入口写「任务已完成，点击查看执行报告」——执行报告只在详情页看，
    * 对话里不再转发原文（design 30 §6.1 2026-11 修订）。键盘入口是同一个按钮。
-   * 进度行在卡片上仍是两行截断（model.progress）；完整文本比卡面长时
-   * （model.progressTooltip 非空），悬停或键盘聚焦时用 tooltip 展示（限宽、
-   * 允许换行并可纵向滚动）；短文本与卡面一致时不挂 tooltip，避免悬停闪现同文。
+   * 进度行在卡片上仍是两行截断（model.progress）；悬停或键盘聚焦时始终用
+   * tooltip 展示完整进度文本（model.progressFull，限宽、允许换行并可纵向
+   * 滚动），不判断原文是否被截断。
    */
   let { taskId }: { taskId: string } = $props();
   const session = getChatSession();
@@ -114,9 +114,9 @@
   }
 </script>
 
-<!-- 任务卡进度行：卡面是 120 字两行截断。有 tooltip 时经 Tooltip.Trigger 的
+<!-- 任务卡进度行：卡面是 120 字两行截断。始终套 Tooltip，经 Tooltip.Trigger 的
      child snippet 透传触发属性（仍渲染成 p 而不是 button，点击走卡面打开详情，
-     拖选文字也不受影响）；没有 tooltip 时直接渲染同一个 p。 -->
+     拖选文字也不受影响）。 -->
 {#snippet progressLine(triggerProps: Record<string, unknown>)}
   <p
     {...triggerProps}
@@ -223,29 +223,26 @@
     {#if model.progress !== null}
       <!-- D148 对齐：正文就是对话轮那条状态（已去 Markdown / 脱敏 / 截断），不再加
            「最近：」前缀；仍在跑时套同一套流光，取消 / 失败后保留的行静止。
-           卡片上是 120 字截断的两行（line-clamp-2）；只有完整文本（core 保留至
-           INTERIM_TEXT_MAX_CHARS）比卡面长时才挂 tooltip，悬停 / 聚焦展示全文。
+           卡片上是 120 字截断的两行（line-clamp-2）；悬停 / 聚焦时始终用
+           tooltip 展示完整文本（core 保留至 INTERIM_TEXT_MAX_CHARS，旧 core
+           缺失时回退卡面文本），不判断是否被截断。
            Content 追加 block 顶掉基类 Tooltip.Content 的 inline-flex（twMerge 的
            display 组），否则 items-center 会把超长正文垂直居中、顶部溢出区滚不到；
            wrap-anywhere（overflow-wrap:anywhere）让长 URL / token 参与 min-content
            计算并断行，不横向撑出；max-h-64 + overflow-y-auto 保证长文可滚到顶。 -->
-      {#if model.progressTooltip !== null}
-        <Tooltip.Root>
-          <Tooltip.Trigger>
-            {#snippet child({ props })}
-              {@render progressLine(props)}
-            {/snippet}
-          </Tooltip.Trigger>
-          <Tooltip.Content
-            side="bottom"
-            class="block max-h-64 max-w-md overflow-y-auto text-left leading-relaxed wrap-anywhere whitespace-normal"
-          >
-            {model.progressTooltip}
-          </Tooltip.Content>
-        </Tooltip.Root>
-      {:else}
-        {@render progressLine({})}
-      {/if}
+      <Tooltip.Root>
+        <Tooltip.Trigger>
+          {#snippet child({ props })}
+            {@render progressLine(props)}
+          {/snippet}
+        </Tooltip.Trigger>
+        <Tooltip.Content
+          side="bottom"
+          class="block max-h-64 max-w-md overflow-y-auto text-left leading-relaxed wrap-anywhere whitespace-normal"
+        >
+          {model.progressFull ?? model.progress}
+        </Tooltip.Content>
+      </Tooltip.Root>
     {/if}
 
     {#each task.injects as inject (inject.messageId)}

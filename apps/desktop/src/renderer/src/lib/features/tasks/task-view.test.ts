@@ -124,33 +124,26 @@ describe('taskCardModel', () => {
     const withFull = taskCardModel(view({ lastProgress: clipped, lastProgressFull: full }));
     expect(withFull.progress).toBe(clipped);
     expect(withFull.progressFull).toBe(full);
-    // 只有完整文本比卡面长时才挂 tooltip（短文本悬停不弹同文）。
-    expect(withFull.progressTooltip).toBe(full);
-    // 旧 core / 旧行 / 空字符串：回退到卡片正文同文本，且不挂 tooltip。
+    // 旧 core / 旧行 / 空字符串：回退到卡片正文同文本（tooltip 仍照常展示）。
     const short = taskCardModel(view({ lastProgress: '正在跑测试' }));
     expect(short.progressFull).toBe('正在跑测试');
-    expect(short.progressTooltip).toBeNull();
     const blankFull = taskCardModel(view({ lastProgress: clipped, lastProgressFull: '   ' }));
     expect(blankFull.progressFull).toBe(clipped);
-    expect(blankFull.progressTooltip).toBeNull();
-    // 完整文本与截断行恰好相同：不挂 tooltip。
+    // 完整文本与截断行恰好相同：同样保留完整文本供 tooltip 展示。
     const sameFull = taskCardModel(
       view({ lastProgress: '正在跑测试', lastProgressFull: '正在跑测试' }),
     );
-    expect(sameFull.progressTooltip).toBeNull();
-    // 只有 live 工具自报时，tooltip 与正文一致 → 不挂 tooltip。
+    expect(sameFull.progressFull).toBe('正在跑测试');
+    // 只有 live 工具自报时，tooltip 文本取正文。
     const live = taskCardModel(view({ lastProgress: null }), { progress: '正在执行命令 echo x' });
     expect(live.progressFull).toBe('正在执行命令 echo x');
-    expect(live.progressTooltip).toBeNull();
     // 没有进度行（完成 / 排队）时没有 tooltip 文本。
     const completed = taskCardModel(
       view({ state: 'completed', status: 'completed', lastProgress: '不应再显示' }),
     );
     expect(completed.progressFull).toBeNull();
-    expect(completed.progressTooltip).toBeNull();
     const queued = taskCardModel(view({ state: 'submitted', status: 'queued' }));
     expect(queued.progressFull).toBeNull();
-    expect(queued.progressTooltip).toBeNull();
   });
 
   it('only a running task shimmers its progress line', () => {

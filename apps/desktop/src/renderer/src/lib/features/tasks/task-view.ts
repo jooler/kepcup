@@ -24,18 +24,12 @@ export interface TaskCardModel {
   /** Latest progress line while the task runs (card body, clipped to 120 by core). */
   progress: string | null;
   /**
-   * Full progress text (core keeps up to INTERIM_TEXT_MAX_CHARS in
-   * `lastProgressFull`; falls back to `progress` for older cores / legacy
-   * rows / live tool progress).
+   * Full progress text shown by the hover / focus tooltip (core keeps up to
+   * INTERIM_TEXT_MAX_CHARS in `lastProgressFull`; falls back to `progress`
+   * for older cores / legacy rows / live tool progress). Always shown while
+   * the card has a progress line, regardless of whether it is clipped.
    */
   progressFull: string | null;
-  /**
-   * Text for the hover / focus tooltip: only set when `progressFull` differs
-   * from the clipped card line (`progress`). Short lines and older cores
-   * where both are equal get no tooltip — hovering would otherwise pop up a
-   * copy of the card text and just flicker.
-   */
-  progressTooltip: string | null;
   /**
    * D148 对齐：只有任务**真的在跑**（running）时进度行才流光——与对话轮状态行
    * 同一套「文字仍在变化」的暗示。取消 / 失败 / 中断保留的最后一行是静止说明，
@@ -137,14 +131,11 @@ export function taskCardModel(task: TaskView, live: { progress?: string } = {}):
       : persisted !== null && fullPersisted.length > 0
         ? fullPersisted
         : progress;
-  const progressTooltip =
-    progressFull !== null && progress !== null && progressFull !== progress ? progressFull : null;
   return {
     tone: task.state === 'failed' || task.state === 'interrupted' ? 'error' : 'normal',
     queueReason: task.state === 'submitted' ? (task.queueReason ?? '') : null,
     progress,
     progressFull,
-    progressTooltip,
     progressShimmer: task.state === 'running' && progress !== null,
     cancelReason,
     errorLine,

@@ -4,12 +4,12 @@ import { twMerge } from 'tailwind-merge';
 
 /**
  * 任务卡进度行的悬停 tooltip 接线（docs/design/30-supervisor-and-tasks.md §6.3）：
- * 卡面仍是 120 字截断的两行（line-clamp-2），完整文本比卡面长时（有
- * model.progressTooltip）悬停 / 聚焦用 bits-ui Tooltip 展示全文；短文本与卡面
- * 一致时不挂 tooltip。trigger 不渲染成 button，点击进度行仍按卡面点击打开任务
- * 详情。tooltip 内容区要能容纳长文：block 顶掉 Tooltip.Content 基类的 inline-flex
- * （否则 items-center 让超出 max-h 的正文顶部滚不到），wrap-anywhere 让长 URL /
- * token 折行而不横向撑出。
+ * 卡面仍是 120 字截断的两行（line-clamp-2），只要有进度行就始终挂 tooltip，悬停 /
+ * 聚焦用 bits-ui Tooltip 展示完整文本（model.progressFull），不判断原文是否被
+ * 截断。trigger 不渲染成 button，点击进度行仍按卡面点击打开任务详情。tooltip
+ * 内容区要能容纳长文：block 顶掉 Tooltip.Content 基类的 inline-flex（否则
+ * items-center 让超出 max-h 的正文顶部滚不到），wrap-anywhere 让长 URL / token
+ * 折行而不横向撑出。
  */
 const TASK_CARD = readFileSync(new URL('./TaskCard.svelte', import.meta.url), 'utf8');
 const TOOLTIP_CONTENT = readFileSync(
@@ -74,20 +74,21 @@ describe('TaskCard progress tooltip', () => {
     );
   });
 
-  it('only mounts the Tooltip when the full progress text differs from the card line', () => {
+  it('always mounts the Tooltip whenever a progress line exists', () => {
     const block = progressBlock();
-    // 门控：有 progressTooltip 才套 Tooltip.Root，否则直接渲染同一个进度行 p。
-    expect(block).toContain('{#if model.progressTooltip !== null}');
+    // 不再按是否截断门控：有进度行就套 Tooltip.Root，没有 `{:else}` 裸行分支。
+    expect(block).not.toContain('progressTooltip');
+    expect(block).not.toContain('{:else}');
     expect(block).toContain('<Tooltip.Root>');
     expect(block).toContain('</Tooltip.Root>');
     expect(block).toMatch(/\{#snippet child\(\{ props \}\)\}/);
     expect(block).toContain('<Tooltip.Content');
     expect(block).toContain('{@render progressLine(props)}');
-    expect(block).toContain('{@render progressLine({})}');
+    expect(block).not.toContain('{@render progressLine({})}');
     // trigger 用 p（child snippet）而不是 button：保住卡面点击打开详情与拖选文字。
     expect(block).not.toContain('<button');
-    // 不再拿 progressFull 兜底渲染（门控字段为 null 时无 tooltip 文本）。
-    expect(block).not.toContain('progressFull');
+    // tooltip 文本取完整文本，旧 core 缺失时回退卡面进度行。
+    expect(block).toContain('{model.progressFull ?? model.progress}');
   });
 
   it('keeps the card line clamped to two lines and exposes the full text on the trigger', () => {
@@ -116,7 +117,7 @@ describe('TaskCard progress tooltip', () => {
     expect(contentClass).not.toContain('break-words');
     expect(contentClass).not.toContain('inline-flex');
     expect(contentClass).not.toContain('items-center');
-    expect(block).toContain('{model.progressTooltip}');
+    expect(block).toContain('{model.progressFull ?? model.progress}');
   });
 
   it('lets the content class override the primitive inline-flex / items-center via twMerge', () => {
