@@ -44,8 +44,8 @@ info:
       与 `GET /api/v1/im/attachments/{attachmentId}`（鉴权换取短时效预签名下载 URL，直连 OSS，不代理二进制）；
       `sendMessage` 支持 `image` / `file` 附件消息（引用 `attachmentId` 绑定，一条附件只被一条消息引用）。
     - 真人 IM 联系人 / 自我会话：`POST /api/v1/im/conversations/self`（幂等获取 / 创建自我会话，`type=self`）；
-      `GET /api/v1/im/contacts`（通讯录，首项为自己 `isSelf=true`，含 remark / tags / blocked）、
-      `PUT/DELETE /api/v1/im/contacts/{userId}/meta`（备注与标签，仅本人可见）、`DELETE /api/v1/im/contacts/{userId}`（删除联系人，
+      `GET /api/v1/im/contacts`（通讯录，首项为自己 `isSelf=true`，含 remark / remarkAvatar / tags / blocked）、
+      `PUT/DELETE /api/v1/im/contacts/{userId}/meta`（备注 / 备注头像 / 标签，仅本人可见）、`DELETE /api/v1/im/contacts/{userId}`（删除联系人，
       软删保留会话）、`POST/DELETE /api/v1/im/contacts/{userId}/block`（拉黑 / 解除拉黑，拉黑后对方 1:1 发消息 / 建会话返回 403 `CONTACT_BLOCKED`）。
     - 真人 IM 好友请求：`GET /api/v1/im/friend-requests`（待处理好友请求列表：received / sent / pendingCount）、
       `POST /api/v1/im/friend-requests`（发送好友请求，同向重复幂等、双方互发自动互相同意）、
@@ -220,6 +220,11 @@ paths:
         Google 等支持 PKCE 的服务商发送 `code_challenge` / `code_verifier`，Apple 与微信不发送），
         并在 Apple 流程附加 nonce。
 
+        `provider=apple` 时，服务端 ↔ Apple 之间固定使用配置的 https 中转地址
+        （`KEPCUP_CONNECT_OAUTH_APPLE_REDIRECT_URI`，默认 `https://connect.yihu.team/api/v1/auth/oauth/apple/relay`）
+        作为 `redirect_uri`（Apple 不接受 http loopback 回调）；客户端传入的 `redirectUri` 只作为中转 302 回的地址
+        （落库 `auth_flows.redirect_uri`）。
+
         `intent=link`（需带有效 Bearer access token）用于登录态下把第三方身份绑定到当前账号：流程在
         callback 完成绑定，不签发 `exchangeCode`（`exchangeAuthCode` 不适用）。`intent=login`（默认）时
         即使携带无效 / 过期的 Bearer 也按匿名处理。
@@ -272,7 +277,8 @@ paths:
       description: |
         客户端把第三方跳转回来的 `code` + `state` 提交给服务端；服务端换取第三方主体、校验 state
         与 PKCE 绑定后，返回一次性 `exchangeCode`，再由 `/api/v1/auth/exchange` 换取令牌。
-        `state` 一次性消费（成功 / 失败后即不可重放）。
+        `state` 一次性消费（成功 / 失败后即不可重放）。`provider=apple` 时向 Apple 换取令牌使用的
+        `redirect_uri` 是 start 时落库的中转地址（与授权时一致），不是客户端回调地址。
 
         错误约定：
         - 400 `INVALID_STATE`：state 不存在 / 已过期 / 已使用 / 与提供方不匹配。
@@ -355,6 +361,116 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+  /api/v1/auth/oauth/apple/relay:
+    get:
+      operationId: appleOAuthRelayGet
+      summary: Apple 登录回调中转（GET，浏览器直接跳转）
+      description: |
+        Apple 授权完成后以 `form_post`（POST）回调到本端点（配置项 `KEPCUP_CONNECT_OAUTH_APPLE_REDIRECT_URI`，
+        默认 `https://connect.yihu.team/api/v1/auth/oauth/apple/relay`，须与 Apple 控制台 Services ID 的 Return URL 一致）。
+        Apple 不接受 http loopback 回调，所以 `startOAuth`（provider=apple）的授权与换取令牌都使用该地址，
+        客户端在 start 时仍登记自己的 loopback / 自定义 scheme 回调（落库 `redirect_uri`）；本端点校验 `state`
+        属于 provider=apple 的 pending 未过期流程后，302 回该客户端回调地址并附 `code` + `state`（Apple 返回
+        `error` 时附 `error` + `error_description`，并把流程置 failed），之后客户端照常把 `{state, code}` 提交给
+        `POST /api/v1/auth/oauth/apple/callback`。
+
+        非 JSON 契约端点（响应是 302 重定向或 400 HTML 错误页），由服务端原始 handler 处理；GET 与 POST 等价
+        （参数可来自 query 或 form）。只跳回流程里落库并通过白名单校验的地址（不接受请求参数里的地址，防开放重定向），
+        不消费 state（一次性消费由 callback 完成）；按 IP 小时限流与 callback 共用同一计数（`OAUTH_RATE_LIMITED`）。
+
+        错误约定（HTML 错误页）：400 `INVALID_STATE`（state 不存在 / 已使用 / 已过期 / 非 Apple 流程）、
+        400 `INVALID_REQUEST`（缺 code）、404 `PROVIDER_NOT_AVAILABLE`（Apple 未配置）、
+        429 `OAUTH_RATE_LIMITED`（带 `Retry-After`）、503 `SERVICE_UNAVAILABLE`。
+      tags: [Auth]
+      parameters:
+        - name: code
+          in: query
+          schema:
+            type: string
+        - name: state
+          in: query
+          schema:
+            type: string
+        - name: error
+          in: query
+          schema:
+            type: string
+        - name: error_description
+          in: query
+          schema:
+            type: string
+      responses:
+        '302':
+          description: 校验通过，重定向回客户端登记的 loopback / 自定义 scheme 回调（附 code + state，或 error + error_description）
+          content:
+            text/html:
+              schema:
+                type: string
+        '400':
+          description: state 无效 / 过期 / 非 Apple 流程，或缺少 code（HTML 错误页）
+          content:
+            text/html:
+              schema:
+                type: string
+        '404':
+          description: Apple 登录未配置（HTML 错误页）
+          content:
+            text/html:
+              schema:
+                type: string
+        '429':
+          description: 该 IP 的回调频次超限（HTML 错误页，带 Retry-After）
+          content:
+            text/html:
+              schema:
+                type: string
+        '503':
+          description: 认证服务未就绪（HTML 错误页）
+          content:
+            text/html:
+              schema:
+                type: string
+    post:
+      operationId: appleOAuthRelay
+      summary: Apple 登录回调中转（POST form_post）
+      description: |
+        与 `GET /api/v1/auth/oauth/apple/relay` 等价：Apple 以 `application/x-www-form-urlencoded`（`response_mode=form_post`）
+        POST 回调 `code` / `state`（及 `id_token` / `user`，服务端忽略）；校验 `state` 后 302 回客户端登记的
+        loopback / 自定义 scheme 回调（附 `code` + `state`，或 `error` + `error_description`）。
+        请求体 ≤64KiB；错误约定同 GET（HTML 错误页）。请求体是 form 表单（非 JSON，故契约不声明 requestBody，
+        由服务端 raw handler 直接解析）。
+      tags: [Auth]
+      responses:
+        '302':
+          description: 校验通过，重定向回客户端登记的 loopback / 自定义 scheme 回调
+          content:
+            text/html:
+              schema:
+                type: string
+        '400':
+          description: state 无效 / 过期 / 非 Apple 流程，或缺少 code（HTML 错误页）
+          content:
+            text/html:
+              schema:
+                type: string
+        '404':
+          description: Apple 登录未配置（HTML 错误页）
+          content:
+            text/html:
+              schema:
+                type: string
+        '429':
+          description: 该 IP 的回调频次超限（HTML 错误页，带 Retry-After）
+          content:
+            text/html:
+              schema:
+                type: string
+        '503':
+          description: 认证服务未就绪（HTML 错误页）
+          content:
+            text/html:
+              schema:
+                type: string
   /api/v1/auth/oauth/apple/revoke:
     post:
       operationId: appleRevokeNotification
@@ -3143,7 +3259,8 @@ paths:
         - 第一项恒为当前用户自己（`isSelf=true`，`remark=""`、`tags=[]`、`blocked=false`，`updatedAt=null`），客户端可据此直接进入自我会话；
         - 其后为 `deletedAt IS NULL` 的联系人（活跃 1:1 会话对端自动成为联系人，也可通过设置备注 / 标签、拉黑加入），
           按 `lower(displayName) ASC, userId ASC` 排序；
-        - `remark` / `tags` / `blocked` 仅当前用户可见，不影响对方公开资料；`tags` 恒为数组（无标签时为 `[]`）。
+        - `remark` / `remarkAvatar` / `tags` / `blocked` 仅当前用户可见，不影响对方公开资料；`tags` 恒为数组（无标签时为 `[]`）；
+        - `remarkAvatar` 为联系人私有备注头像 data URL（`data:image/(png|jpeg|webp);base64,...`），未设置 / 自己条目为 `null`。
         错误：401 `UNAUTHORIZED`、503 `IM_DISABLED`。
       tags: [IM]
       security:
@@ -3164,9 +3281,9 @@ paths:
   /api/v1/im/contacts/{userId}:
     delete:
       operationId: deleteImContact
-      summary: 删除联系人（软删，清空备注 / 标签 / 拉黑）
+      summary: 删除联系人（软删，清空备注 / 备注头像 / 标签 / 拉黑）
       description: |
-        从当前用户通讯录删除目标用户：软删联系人关系并清空 remark / tags / blocked 状态；目标为当前用户自己时
+        从当前用户通讯录删除目标用户：软删联系人关系并清空 remark / remarkAvatar / tags / blocked 状态；目标为当前用户自己时
         返回 400 `INVALID_REQUEST`（不能删除自己）。幂等：目标不存在有效联系人关系也返回 204。
         目标用户不存在（UUID 不存在或已删除）返回 404 `USER_NOT_FOUND`；已有 1:1 会话与历史消息保留不受影响，
         重新发起 1:1 会话或再次设置备注 / 拉黑可恢复联系人。
@@ -3192,14 +3309,16 @@ paths:
   /api/v1/im/contacts/{userId}/meta:
     put:
       operationId: updateImContactMeta
-      summary: 设置 / 更新联系人备注与标签（PUT 全量替换）
+      summary: 设置 / 更新联系人备注、备注头像与标签（PUT 全量替换）
       description: |
-        设置当前用户视角下对目标联系人的备注 `remark` 与标签 `tags`（仅本人可见，不改对方公开资料）：
+        设置当前用户视角下对目标联系人的备注 `remark`、备注头像 `remarkAvatar` 与标签 `tags`（仅本人可见，不改对方公开资料）：
         - `remark` 去首尾空白，最长 64 字符；空串（或省略）视为清除；
+        - `remarkAvatar` 为便于自己识别的联系人私有头像 data URL（`data:image/png|jpeg|webp;base64,<data>`）；省略 / 空串 / `null` 视为清除；
+          格式不合法或 base64 解码后超过 128 KiB 返回 400 `INVALID_REQUEST` 带 `details.field=remarkAvatar`；
         - `tags` 字符串数组，逐项 trim、去重，最多 20 个、单个 1–20 字符（空项 / 超限返回 400 `INVALID_REQUEST` 带 `details.field=tags`）；
-        - 全量替换语义：省略的字段视为清空；`remark` 与 `tags` 均为空时只清除备注 / 标签，不新建联系人关系；
+        - 全量替换语义：省略的字段视为清空；`remark` / `remarkAvatar` / `tags` 均为空时只清除已有备注，不新建联系人关系；
         - 目标为当前用户自己（`userId` = 当前登录用户）返回 400 `INVALID_REQUEST`；目标用户不存在 / 已删除返回 404 `USER_NOT_FOUND`。
-        成功 200 返回最新的联系人条目（含 `displayName` / `avatarUrl` / `remark` / `tags` / `blocked`）。
+        成功 200 返回最新的联系人条目（含 `displayName` / `avatarUrl` / `remark` / `remarkAvatar` / `tags` / `blocked`）。
         错误：400 `INVALID_REQUEST`、401 `UNAUTHORIZED`、404 `USER_NOT_FOUND`、503 `IM_DISABLED`。
       tags: [IM]
       security:
@@ -3231,9 +3350,9 @@ paths:
           $ref: '#/components/responses/GatewayTimeout'
     delete:
       operationId: clearImContactMeta
-      summary: 清空联系人备注与标签
+      summary: 清空联系人备注、备注头像与标签
       description: |
-        清空当前用户对目标联系人的 remark 与 tags（保留联系人关系与拉黑状态）；幂等（无联系人关系也返回 204）。
+        清空当前用户对目标联系人的 remark / remarkAvatar 与 tags（保留联系人关系与拉黑状态）；幂等（无联系人关系也返回 204）。
         目标为当前用户自己返回 400 `INVALID_REQUEST`；目标用户不存在返回 404 `USER_NOT_FOUND`。
         错误：400 `INVALID_REQUEST`、401 `UNAUTHORIZED`、404 `USER_NOT_FOUND`、503 `IM_DISABLED`。
       tags: [IM]
@@ -5789,8 +5908,8 @@ components:
           description: 下一页不透明游标（按 createdAt DESC, messageId DESC）；没有更多结果时为 null
     ImContact:
       type: object
-      description: 当前用户通讯录联系人条目（用户公开字段 + 仅本人可见的备注 / 标签 / 拉黑状态）
-      required: [userId, displayName, avatarUrl, remark, tags, blocked, isSelf, updatedAt]
+      description: 当前用户通讯录联系人条目（用户公开字段 + 仅本人可见的备注 / 备注头像 / 标签 / 拉黑状态）
+      required: [userId, displayName, avatarUrl, remark, remarkAvatar, tags, blocked, isSelf, updatedAt]
       properties:
         userId:
           type: string
@@ -5802,6 +5921,11 @@ components:
         remark:
           type: string
           description: 当前用户设置的备注名（trim 后 ≤64 字符；未设置为空串）
+        remarkAvatar:
+          type: [string, 'null']
+          description: |
+            当前用户设置的私有备注头像（仅本人可见、方便自己识别的 data URL：`data:image/(png|jpeg|webp);base64,...`，
+            base64 解码后 ≤128 KiB）；未设置 / 自己条目（`isSelf=true`）为 `null`。
         tags:
           type: array
           items:
@@ -5902,11 +6026,16 @@ components:
           description: 可选验证消息（服务端 trim；最长 200 字符）
     UpdateImContactMetaRequest:
       type: object
-      description: PUT 全量替换：remark 去首尾空白后不得超过 64 字符（空串 / 省略视为清除）；tags 去重后最多 20 个、单个 1–20 字符（省略视为清空）。
+      description: PUT 全量替换：remark 去首尾空白后不得超过 64 字符（空串 / 省略视为清除）；remarkAvatar 仅接受 data:image/(png|jpeg|webp);base64,<data> 且 base64 解码后 ≤128 KiB（空串 / null / 省略视为清除）；tags 去重后最多 20 个、单个 1–20 字符（省略视为清空）。
       properties:
         remark:
           type: string
           description: 备注名（服务端 trim；空串视为清除；最长 64 字符）
+        remarkAvatar:
+          type: [string, 'null']
+          description: |
+            仅本人可见的备注头像 data URL：`data:image/(png|jpeg|webp);base64,<data>`，base64 解码后 ≤128 KiB；
+            省略 / 空串 / `null` 视为清除。
         tags:
           type: array
           items:

@@ -136,6 +136,11 @@ export interface paths {
          *     Google 等支持 PKCE 的服务商发送 `code_challenge` / `code_verifier`，Apple 与微信不发送），
          *     并在 Apple 流程附加 nonce。
          *
+         *     `provider=apple` 时，服务端 ↔ Apple 之间固定使用配置的 https 中转地址
+         *     （`KEPCUP_CONNECT_OAUTH_APPLE_REDIRECT_URI`，默认 `https://connect.yihu.team/api/v1/auth/oauth/apple/relay`）
+         *     作为 `redirect_uri`（Apple 不接受 http loopback 回调）；客户端传入的 `redirectUri` 只作为中转 302 回的地址
+         *     （落库 `auth_flows.redirect_uri`）。
+         *
          *     `intent=link`（需带有效 Bearer access token）用于登录态下把第三方身份绑定到当前账号：流程在
          *     callback 完成绑定，不签发 `exchangeCode`（`exchangeAuthCode` 不适用）。`intent=login`（默认）时
          *     即使携带无效 / 过期的 Bearer 也按匿名处理。
@@ -169,7 +174,8 @@ export interface paths {
          * 提交第三方授权回调（桌面 loopback / Web SPA 共用）
          * @description 客户端把第三方跳转回来的 `code` + `state` 提交给服务端；服务端换取第三方主体、校验 state
          *     与 PKCE 绑定后，返回一次性 `exchangeCode`，再由 `/api/v1/auth/exchange` 换取令牌。
-         *     `state` 一次性消费（成功 / 失败后即不可重放）。
+         *     `state` 一次性消费（成功 / 失败后即不可重放）。`provider=apple` 时向 Apple 换取令牌使用的
+         *     `redirect_uri` 是 start 时落库的中转地址（与授权时一致），不是客户端回调地址。
          *
          *     错误约定：
          *     - 400 `INVALID_STATE`：state 不存在 / 已过期 / 已使用 / 与提供方不匹配。
@@ -210,6 +216,48 @@ export interface paths {
          *     - 429 `OAUTH_RATE_LIMITED`：该 IP 的 exchange 频次超限（带 `Retry-After`）。
          */
         post: operations["exchangeAuthCode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/oauth/apple/relay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Apple 登录回调中转（GET，浏览器直接跳转）
+         * @description Apple 授权完成后以 `form_post`（POST）回调到本端点（配置项 `KEPCUP_CONNECT_OAUTH_APPLE_REDIRECT_URI`，
+         *     默认 `https://connect.yihu.team/api/v1/auth/oauth/apple/relay`，须与 Apple 控制台 Services ID 的 Return URL 一致）。
+         *     Apple 不接受 http loopback 回调，所以 `startOAuth`（provider=apple）的授权与换取令牌都使用该地址，
+         *     客户端在 start 时仍登记自己的 loopback / 自定义 scheme 回调（落库 `redirect_uri`）；本端点校验 `state`
+         *     属于 provider=apple 的 pending 未过期流程后，302 回该客户端回调地址并附 `code` + `state`（Apple 返回
+         *     `error` 时附 `error` + `error_description`，并把流程置 failed），之后客户端照常把 `{state, code}` 提交给
+         *     `POST /api/v1/auth/oauth/apple/callback`。
+         *
+         *     非 JSON 契约端点（响应是 302 重定向或 400 HTML 错误页），由服务端原始 handler 处理；GET 与 POST 等价
+         *     （参数可来自 query 或 form）。只跳回流程里落库并通过白名单校验的地址（不接受请求参数里的地址，防开放重定向），
+         *     不消费 state（一次性消费由 callback 完成）；按 IP 小时限流与 callback 共用同一计数（`OAUTH_RATE_LIMITED`）。
+         *
+         *     错误约定（HTML 错误页）：400 `INVALID_STATE`（state 不存在 / 已使用 / 已过期 / 非 Apple 流程）、
+         *     400 `INVALID_REQUEST`（缺 code）、404 `PROVIDER_NOT_AVAILABLE`（Apple 未配置）、
+         *     429 `OAUTH_RATE_LIMITED`（带 `Retry-After`）、503 `SERVICE_UNAVAILABLE`。
+         */
+        get: operations["appleOAuthRelayGet"];
+        put?: never;
+        /**
+         * Apple 登录回调中转（POST form_post）
+         * @description 与 `GET /api/v1/auth/oauth/apple/relay` 等价：Apple 以 `application/x-www-form-urlencoded`（`response_mode=form_post`）
+         *     POST 回调 `code` / `state`（及 `id_token` / `user`，服务端忽略）；校验 `state` 后 302 回客户端登记的
+         *     loopback / 自定义 scheme 回调（附 `code` + `state`，或 `error` + `error_description`）。
+         *     请求体 ≤64KiB；错误约定同 GET（HTML 错误页）。请求体是 form 表单（非 JSON，故契约不声明 requestBody，
+         *     由服务端 raw handler 直接解析）。
+         */
+        post: operations["appleOAuthRelay"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1611,7 +1659,8 @@ export interface paths {
          *     - 第一项恒为当前用户自己（`isSelf=true`，`remark=""`、`tags=[]`、`blocked=false`，`updatedAt=null`），客户端可据此直接进入自我会话；
          *     - 其后为 `deletedAt IS NULL` 的联系人（活跃 1:1 会话对端自动成为联系人，也可通过设置备注 / 标签、拉黑加入），
          *       按 `lower(displayName) ASC, userId ASC` 排序；
-         *     - `remark` / `tags` / `blocked` 仅当前用户可见，不影响对方公开资料；`tags` 恒为数组（无标签时为 `[]`）。
+         *     - `remark` / `remarkAvatar` / `tags` / `blocked` 仅当前用户可见，不影响对方公开资料；`tags` 恒为数组（无标签时为 `[]`）；
+         *     - `remarkAvatar` 为联系人私有备注头像 data URL（`data:image/(png|jpeg|webp);base64,...`），未设置 / 自己条目为 `null`。
          *     错误：401 `UNAUTHORIZED`、503 `IM_DISABLED`。
          */
         get: operations["listImContacts"];
@@ -1634,8 +1683,8 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * 删除联系人（软删，清空备注 / 标签 / 拉黑）
-         * @description 从当前用户通讯录删除目标用户：软删联系人关系并清空 remark / tags / blocked 状态；目标为当前用户自己时
+         * 删除联系人（软删，清空备注 / 备注头像 / 标签 / 拉黑）
+         * @description 从当前用户通讯录删除目标用户：软删联系人关系并清空 remark / remarkAvatar / tags / blocked 状态；目标为当前用户自己时
          *     返回 400 `INVALID_REQUEST`（不能删除自己）。幂等：目标不存在有效联系人关系也返回 204。
          *     目标用户不存在（UUID 不存在或已删除）返回 404 `USER_NOT_FOUND`；已有 1:1 会话与历史消息保留不受影响，
          *     重新发起 1:1 会话或再次设置备注 / 拉黑可恢复联系人。
@@ -1656,20 +1705,22 @@ export interface paths {
         };
         get?: never;
         /**
-         * 设置 / 更新联系人备注与标签（PUT 全量替换）
-         * @description 设置当前用户视角下对目标联系人的备注 `remark` 与标签 `tags`（仅本人可见，不改对方公开资料）：
+         * 设置 / 更新联系人备注、备注头像与标签（PUT 全量替换）
+         * @description 设置当前用户视角下对目标联系人的备注 `remark`、备注头像 `remarkAvatar` 与标签 `tags`（仅本人可见，不改对方公开资料）：
          *     - `remark` 去首尾空白，最长 64 字符；空串（或省略）视为清除；
+         *     - `remarkAvatar` 为便于自己识别的联系人私有头像 data URL（`data:image/png|jpeg|webp;base64,<data>`）；省略 / 空串 / `null` 视为清除；
+         *       格式不合法或 base64 解码后超过 128 KiB 返回 400 `INVALID_REQUEST` 带 `details.field=remarkAvatar`；
          *     - `tags` 字符串数组，逐项 trim、去重，最多 20 个、单个 1–20 字符（空项 / 超限返回 400 `INVALID_REQUEST` 带 `details.field=tags`）；
-         *     - 全量替换语义：省略的字段视为清空；`remark` 与 `tags` 均为空时只清除备注 / 标签，不新建联系人关系；
+         *     - 全量替换语义：省略的字段视为清空；`remark` / `remarkAvatar` / `tags` 均为空时只清除已有备注，不新建联系人关系；
          *     - 目标为当前用户自己（`userId` = 当前登录用户）返回 400 `INVALID_REQUEST`；目标用户不存在 / 已删除返回 404 `USER_NOT_FOUND`。
-         *     成功 200 返回最新的联系人条目（含 `displayName` / `avatarUrl` / `remark` / `tags` / `blocked`）。
+         *     成功 200 返回最新的联系人条目（含 `displayName` / `avatarUrl` / `remark` / `remarkAvatar` / `tags` / `blocked`）。
          *     错误：400 `INVALID_REQUEST`、401 `UNAUTHORIZED`、404 `USER_NOT_FOUND`、503 `IM_DISABLED`。
          */
         put: operations["updateImContactMeta"];
         post?: never;
         /**
-         * 清空联系人备注与标签
-         * @description 清空当前用户对目标联系人的 remark 与 tags（保留联系人关系与拉黑状态）；幂等（无联系人关系也返回 204）。
+         * 清空联系人备注、备注头像与标签
+         * @description 清空当前用户对目标联系人的 remark / remarkAvatar 与 tags（保留联系人关系与拉黑状态）；幂等（无联系人关系也返回 204）。
          *     目标为当前用户自己返回 400 `INVALID_REQUEST`；目标用户不存在返回 404 `USER_NOT_FOUND`。
          *     错误：400 `INVALID_REQUEST`、401 `UNAUTHORIZED`、404 `USER_NOT_FOUND`、503 `IM_DISABLED`。
          */
@@ -2996,7 +3047,7 @@ export interface components {
             /** @description 下一页不透明游标（按 createdAt DESC, messageId DESC）；没有更多结果时为 null */
             nextCursor: string | null;
         };
-        /** @description 当前用户通讯录联系人条目（用户公开字段 + 仅本人可见的备注 / 标签 / 拉黑状态） */
+        /** @description 当前用户通讯录联系人条目（用户公开字段 + 仅本人可见的备注 / 备注头像 / 标签 / 拉黑状态） */
         ImContact: {
             /** Format: uuid */
             userId: string;
@@ -3004,6 +3055,11 @@ export interface components {
             avatarUrl: string | null;
             /** @description 当前用户设置的备注名（trim 后 ≤64 字符；未设置为空串） */
             remark: string;
+            /**
+             * @description 当前用户设置的私有备注头像（仅本人可见、方便自己识别的 data URL：`data:image/(png|jpeg|webp);base64,...`，
+             *     base64 解码后 ≤128 KiB）；未设置 / 自己条目（`isSelf=true`）为 `null`。
+             */
+            remarkAvatar: string | null;
             /** @description 当前用户设置的标签（去重；未设置为空数组） */
             tags: string[];
             /** @description 当前用户是否拉黑该联系人 */
@@ -3067,10 +3123,15 @@ export interface components {
             /** @description 可选验证消息（服务端 trim；最长 200 字符） */
             message?: string;
         };
-        /** @description PUT 全量替换：remark 去首尾空白后不得超过 64 字符（空串 / 省略视为清除）；tags 去重后最多 20 个、单个 1–20 字符（省略视为清空）。 */
+        /** @description PUT 全量替换：remark 去首尾空白后不得超过 64 字符（空串 / 省略视为清除）；remarkAvatar 仅接受 data:image/(png|jpeg|webp);base64,<data> 且 base64 解码后 ≤128 KiB（空串 / null / 省略视为清除）；tags 去重后最多 20 个、单个 1–20 字符（省略视为清空）。 */
         UpdateImContactMetaRequest: {
             /** @description 备注名（服务端 trim；空串视为清除；最长 64 字符） */
             remark?: string;
+            /**
+             * @description 仅本人可见的备注头像 data URL：`data:image/(png|jpeg|webp);base64,<data>`，base64 解码后 ≤128 KiB；
+             *     省略 / 空串 / `null` 视为清除。
+             */
+            remarkAvatar?: string | null;
             /** @description 标签（服务端逐项 trim 并去重；最多 20 个、单个 1–20 字符） */
             tags?: string[];
         };
@@ -4247,6 +4308,123 @@ export interface operations {
             429: components["responses"]["TooManyRequests"];
             503: components["responses"]["ServiceUnavailable"];
             504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    appleOAuthRelayGet: {
+        parameters: {
+            query?: {
+                code?: string;
+                state?: string;
+                error?: string;
+                error_description?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 校验通过，重定向回客户端登记的 loopback / 自定义 scheme 回调（附 code + state，或 error + error_description） */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description state 无效 / 过期 / 非 Apple 流程，或缺少 code（HTML 错误页） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description Apple 登录未配置（HTML 错误页） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description 该 IP 的回调频次超限（HTML 错误页，带 Retry-After） */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description 认证服务未就绪（HTML 错误页） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+        };
+    };
+    appleOAuthRelay: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 校验通过，重定向回客户端登记的 loopback / 自定义 scheme 回调 */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description state 无效 / 过期 / 非 Apple 流程，或缺少 code（HTML 错误页） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description Apple 登录未配置（HTML 错误页） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description 该 IP 的回调频次超限（HTML 错误页，带 Retry-After） */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description 认证服务未就绪（HTML 错误页） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
         };
     };
     appleRevokeNotification: {
