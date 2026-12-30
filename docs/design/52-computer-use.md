@@ -6,7 +6,7 @@ Bot 通过**无障碍树优先、截屏与键鼠兜底**读取并操作本机原
 
 > ## 实现修订（2026-11-10）：只保留 CuaDriver
 >
-> 用户确认：计算机操控**只使用 CuaDriver**（trycua/cua，pin 0.76.2），不再自行实现；
+> 用户确认：计算机操控**只使用 CuaDriver**（trycua/cua，pin 0.90.0），不再自行实现；
 > 后续跟随上游版本更新适配。自研 macOS Swift helper、vendored orca 原生层、
 > native / desktop-script provider 及其构建/打包链路已删除。CuaDriver 不能满足的
 > 原设计要求按下表妥协（本表与 [docs/dev/DEVIATIONS.md](../dev/DEVIATIONS.md)
@@ -194,7 +194,7 @@ sidecar 方法面（`computer-sidecar.ts` dispatch，树 diff 基线在 sidecar 
 
 用户确认启用 CuaDriver 的全平台能力，驱动产物随发行版安装包分发。上游同一 tag
 （`cua-driver-rs-v0.46.1`，2026-12-04 起为 `cua-driver-rs-v0.73.0`，2026-12-06 起为
-`cua-driver-rs-v0.73.1`，2026-12-16 起为 `cua-driver-rs-v0.76.2`）分发三端资产；
+`cua-driver-rs-v0.73.1`，2026-12-16 起为 `cua-driver-rs-v0.76.2`，2026-12-31 起为 `cua-driver-rs-v0.90.0`）分发三端资产；
 KepCup 侧改动集中在 provider 门控、分发链路与权限面板状态源，core / preload /
 host-capabilities 本就平台盲，零改动。
 
@@ -202,10 +202,10 @@ host-capabilities 本就平台盲，零改动。
 
 | | darwin | win32 | linux |
 |---|---|---|---|
-| 上游资产 | `*.tar.gz`（CuaDriver.app bundle，AMFI 要求） | `*.zip`（运行时目录：`cua-driver.exe` + `cua-driver-uia.exe` + `cua_driver_sdk.dll` 等） | `*.tar.gz`（运行时目录：`cua-driver` + `cua-cursor-theme` + `libcua_driver_sdk.so` + `wayland-helper/`） |
+| 上游资产 | `*.tar.gz`（CuaDriver.app bundle，AMFI 要求） | `*.zip`（运行时目录：`cua-driver.exe` + `cua-driver-uia.exe` + `cua_driver_sdk.dll` 等） | `*.tar.gz`（运行时目录：`cua-driver` + `libcua_driver_sdk.so` 等 + `wayland-helper/`；0.90.0 起不再带 `cua-cursor-theme`） |
 | daemon 端点 | Unix socket（104 字节路径上限） | named pipe `\\.\pipe\kepcup-cua-<sha256(socket目录)前12位>`（Node `net` 与 unix socket 同 API；名字跨重启稳定供孤儿清理） | Unix socket |
 | 系统授权 | TCC（AX / 屏幕录制 / 26+ 直采同意） | 无 OS 授权概念（UIA 开箱可用） | 依赖桌面环境：GNOME AT-SPI；Wayland 会话需随包 wayland-helper；部分桌面只在前台可用 |
-| lock pin | 主二进制（bundle 内） | 主二进制 + uia helper + sdk dll | 主二进制 + cursor-theme |
+| lock pin | 主二进制（bundle 内） | 主二进制 + uia helper + sdk dll | 主二进制 + 运行时根 pin 文件 |
 
 ### 9.2 改动面
 
@@ -215,7 +215,7 @@ host-capabilities 本就平台盲，零改动。
   字节语义）；能力合成传真实 `process.platform`；`pasteText` 弦按平台（darwin
   `cmd+v`，其余 `ctrl+v`）。
 - **分发**：lock 新增 `win-x64|arm64` / `linux-x64|arm64` 四条目（同版本 0.46.1；
-  2026-12-04 升版 0.73.0、2026-12-06 升版 0.73.1、2026-12-16 升版 0.76.2，六个资产同批更新，资产名与目录形态未变）；
+  2026-12-04 升版 0.73.0、2026-12-06 升版 0.73.1、2026-12-16 升版 0.76.2、2026-12-31 升版 0.90.0，六个资产同批更新，资产名与目录形态未变）；
   `fetch-cua-driver.mjs` 支持 `--os` + zip 解包（win 用 PowerShell
   Expand-Archive；MSYS tar 需 `--force-local`、用 cwd 替代 `-C`）；`dist.mjs` 按
   `--win/--linux` 目标 fetch；`electron-builder.yml` win/linux 平台块加
@@ -360,3 +360,56 @@ host-capabilities 本就平台盲，零改动。
   `typeText` → `setValue` → `click`（按索引）→ 再观测；desktop typecheck 0 error。
 - **未做**：win / linux 真机（无环境）；打包产物签名 / 公证链复核（未本地跑 dist）；
   0.76.3（npm 未发布）与 0.76.4（tag 无 release）未纳入。
+
+### 9.7 升版 0.90.0（2026-12-31）
+
+0.76.2 → 0.90.0（跨 14 个 minor，中间有 0.79 传输层、0.88 CLI 精简、0.89 ExcludedAppsPolicy 等）。
+结论：**破坏性升级——上游移除 3 个在用工具（`double_click` / `right_click` / `hotkey`），需适配层改造 + 单测更新**。
+
+- **上游版本**：npm `@trycua/cua-driver` dist-tag `latest` = 0.90.0；GitHub release
+  `cua-driver-rs-v0.90.0`（2026-12-30T16:37Z，仍标 `prerelease: true` 是上游 monorepo 惯例）。
+  release notes：新增 OS 默认/首选应用发现（#11439），修复 macOS Open/Save 面板探测、WinUI
+  菜单首次点击、锁屏下输入准入性能与缓存（#11411 / #11432 / #11446 / #11448 / #11468）。三个
+  移除工具是 0.76.2 → 0.90.0 区间累积的契约变化（0.90.0 `describe` 报 `Unknown tool`）。
+- **资产与 lock**：六个平台资产名与 sha256 与 GitHub release digest 一致（darwin-arm64
+  `7a0dd7…`、darwin-x64 `6d9f04…`、win-x64 `b0b3d7…`、win-arm64 `89ace4…`、linux-x64
+  `da9faa…`、linux-arm64 `4bd694…`）；darwin 仍是 universal `CuaDriver.app`（两架构主二进制
+  同哈希 `d7673c…`、TeamIdentifier `YCK386LBJ7`、CFBundleShortVersionString 0.90.0，
+  `codesign --verify --strict` 通过）。**运行时根文件集合变化**：win / linux 不再带
+  `cua-cursor-theme(.exe)`（win 8→7 个 pin、linux 7→6 个 pin）；`THIRD_PARTY_NOTICES.md`
+  哈希变化，`LICENSE` / `licenseSha256` 未变（`c07792…`）；linux 仍带 `wayland-helper/`。
+  `cua-driver-lock.test.ts` 的 linux 必备文件清单同步去掉 `cua-cursor-theme`。
+- **契约（0.90.0 `describe` + 临时 daemon 实测）**：
+  - 移除 `double_click` / `right_click` / `hotkey`（`call` 报 `Unknown tool: …`）。
+  - `click` 新增 `button`（`left|right|middle`）与 `count`（左键 1–3 次，默认 1），像素与
+    元素寻址都生效（token 右键走 `AXShowMenu`；双击在元素支持时走 `AXOpen`，否则元素
+    中心）；带修饰键的点击字段叫 `modifier`（数组）且需 `foreground`（KepCup 仍拒绝，不
+    静默丢修饰键）。`action` 可选值扩到 `show_alternate_ui` / `show_default_ui`（未使用）。
+  - `press_key` 支持 `key` + `modifiers`（数组：cmd / shift / option(alt) / ctrl / fn）或
+    单串 `"cmd+c"`。
+  - `drag` 新增 `path`、`from_*` / `to_*` 不再必填（KepCup 仍传四点）；`get_window_state`
+    去掉 `capture_mode` / `max_dimension`（改用 `max_image_dimension`，KepCup 本就传它）、
+    `click` 去掉 `from_zoom`（均未使用）；`scroll` / `type_text` / `set_value` /
+    `clipboard_write` / `list_windows` / `list_apps` / `check_permissions` 在用参数不变。
+- **适配层（`cua-driver-actions.ts`，对外方法名与参数不变）**：
+  - `click`：`mouseButton` right / middle → `click{button}`；`clickCount > 1` → `click{count}`
+    （上游上限 3，更大的 clickCount 按 3 次下发）；单击保持裸 `click`；`actionName` 沿用
+    `right_click` / `double_click`。中键多击不再落进双击分支（旧分支顺序行为）。
+  - `hotkey`：`parseHotkeyKeys` 换成 `parsePressKeyChord`——和弦拆成 `key`（小写）+
+    `modifiers` 数组；修饰键别名归一（`cmd` / `command` / `meta` / `super` / `win` → `cmd`，
+    `cmdorctrl` / `commandorcontrol` 按平台 cmd 或 ctrl，`ctrl` / `control` → `ctrl`，
+    `alt` / `option` / `shift` 原样）、去重；`repeat` 仍循环调用。
+  - `pasteText`：`clipboard_write` + `press_key{key:'v', modifiers:[cmd|ctrl]}`，验证语义
+    不变（恒 `unverified/clipboard_paste`）。
+- **验证**：`cua-driver-lock.test.ts` + `cua-driver-provider.test.ts` 65 passed；computer 定向
+  165 passed / 1 skipped（live 测试需 `KEPCUP_CUA_DRIVER_BIN`）；pack-hooks +
+  computer-contracts 59 passed；desktop typecheck 0 error。live 探针（0.90.0 darwin-arm64
+  临时 daemon、独立 socket，不连用户 daemon）：`list_apps` / `list_windows` /
+  `check_permissions` / `get_window_state`（`tree_format:'both'`，返回 `snapshot_id` 与
+  `elements`）正常；`double_click` / `right_click` / `hotkey` 报 `Unknown tool`；
+  `click{count:2}` / `click{button:'right'|'middle'}` / `press_key{key,modifiers}` 被 0.90.0
+  接受（不存在的目标得到运行时拒绝而非参数错误）。
+- **未做 / 风险**：运行中的 daemon 仍是旧二进制，**需重启应用才切到 0.90.0**；未跑 live 全闭环
+  （`cua-driver-provider.live.test.ts` 会起 TextEdit 并实点/实键，未在用户桌面执行）与打包 /
+  公证复核；win / linux 无真机（0.79 传输层、0.88 CLI 精简、0.89 ExcludedAppsPolicy 只能真机
+  复核）；真实 Electron 内容区的多击 / 右键 / 组合键行为未在真机验证。

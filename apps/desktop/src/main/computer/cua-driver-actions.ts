@@ -24,11 +24,15 @@ import type { ComputerActionMethod } from './computer-action-method'
 //   （0.34+ 契约只收 token，findings Q3）；
 // - 坐标寻址：KepCup 窗口点 → 截图像素（px = pt × ratio，WP3 coordinates），
 //   几何以最近一次带截图的观察为准；
-// - click 分派：clickCount>1 → double_click；mouse_button right → right_click
-//   （cua 的 count 仅像素路径有效）；modifiers 需要前台投递——本期无前台升级
-//   入口（P-B2），显式拒绝而不是静默丢失修饰键；
-// - pasteText 是唯一非 1:1：clipboard_write + hotkey(cmd+v)，验证恒为
+// - click 分派：0.90.0 起 click 工具自带 button（left/right/middle）与 count
+//   （左键 1–3 次），不再有 double_click / right_click 工具——clickCount>1 →
+//   count（超过 3 按 3 次），mouseButton right/middle → button（元素寻址走
+//   AXShowMenu / 元素中心）；modifiers 需要前台投递——本期无前台升级入口
+//   （P-B2），显式拒绝而不是静默丢失修饰键；
+// - pasteText 是唯一非 1:1：clipboard_write + press_key(cmd/ctrl + v)，验证恒为
 //   unverified/clipboard_paste（防重放硬要求，不得报 verified）；
+// - hotkey 弦（cmd+a 等）→ press_key 的 key + modifiers 数组（0.90.0 移除
+//   hotkey 工具；修饰键别名按 computer-use-key-spec 归一，CmdOrCtrl 按平台）；
 // - delivery_mode 默认 background；仅 drag 支持显式 foreground（后台合成拖拽在
 //   Finder 内容区实测完全无效），其余方法仍恒后台；
 // - 动作后补一次全树观察（与原生 provider 行为一致：动作结果携带新索引，
@@ -257,10 +261,11 @@ export class CuaDriverActions {
         break
       }
       case 'hotkey': {
-        const keys = parseHotkeyKeys(stringParam(params, 'key'))
+        const chord = parsePressKeyChord(stringParam(params, 'key'))
         const repeat = typeof params.repeat === 'number' && params.repeat > 0 ? Math.floor(params.repeat) : 1
-        structured = await this.callRepeated('hotkey', {
-          keys,
+        structured = await this.callRepeated('press_key', {
+          key: chord.key,
+          modifiers: chord.modifiers,
           target: windowTarget(resolvedApp.pid, windowId),
           delivery_mode: 'background'
         }, repeat)
@@ -276,8 +281,9 @@ export class CuaDriverActions {
         }
         const text = stringParam(params, 'text')
         await this.callActionTool('clipboard_write', { text })
-        structured = await this.callActionTool('hotkey', {
-          keys: pasteChord(),
+        structured = await this.callActionTool('press_key', {
+          key: 'v',
+          modifiers: [pasteModifier()],
           target: windowTarget(resolvedApp.pid, windowId),
           delivery_mode: 'background'
         })
@@ -336,23 +342,24 @@ export class CuaDriverActions {
       return args
     }
     if (mouseButton === 'right') {
-      return {
-        structured: await this.callActionTool('right_click', baseArgs()),
-        actionName: 'right_click'
-      }
+      // 0.90.0 移除 right_click 工具：click 自带 button；元素寻址时上游走 AXShowMenu。
+      const args = baseArgs()
+      args.button = 'right'
+      return { structured: await this.callActionTool('click', args), actionName: 'right_click' }
+    }
+    if (mouseButton === 'middle') {
+      const args = baseArgs()
+      args.button = 'middle'
+      return { structured: await this.callActionTool('click', args), actionName: null }
     }
     if (clickCount > 1) {
-      // cua 的 count 仅像素路径有效：多击统一走 double_click 工具（像素或元素均可）。
-      return {
-        structured: await this.callActionTool('double_click', baseArgs()),
-        actionName: 'double_click'
-      }
+      // 0.90.0 移除 double_click 工具：click 的 count 同时覆盖像素与元素寻址；上游上限
+      // 3 次，更大的 clickCount 按上限 3 次下发（保留多击语义，不静默降为单击）。
+      const args = baseArgs()
+      args.count = Math.min(clickCount, CUA_DRIVER_CLICK_COUNT_MAX)
+      return { structured: await this.callActionTool('click', args), actionName: 'double_click' }
     }
-    const args = baseArgs()
-    if (mouseButton === 'middle') {
-      args.button = 'middle'
-    }
-    return { structured: await this.callActionTool('click', args), actionName: null }
+    return { structured: await this.callActionTool('click', baseArgs()), actionName: null }
   }
 
   private async callActionTool(
@@ -556,17 +563,66 @@ export function normalizeCuaClickAction(action: string): string | null {
   }
 }
 
-/** KepCup 的 "cmd+a" 弦 → cua keys 数组（修饰键在前、非修饰键一个）。 */
-export function parseHotkeyKeys(chord: string): string[] {
-  return chord
-    .split('+')
-    .map((key) => key.trim())
-    .filter((key) => key.length > 0)
+/** 0.90.0 click 工具的 count 上限（上游：左键 1–3 次）。 */
+const CUA_DRIVER_CLICK_COUNT_MAX = 3
+
+/**
+ * KepCup 的 "cmd+a" 弦 → cua press_key 的 key + modifiers（0.90.0 移除 hotkey 工具）。
+ * 修饰键别名取 Electron 加速器写法（computer-use-key-spec 的 HOTKEY_MODIFIERS），
+ * 归一到 cua 认的 cmd / ctrl / option(alt) / shift；CmdOrCtrl 按平台落 cmd 或 ctrl。
+ * key 小写（上游 press_key 的键名是小写：return / arrowdown / 字母数字）。
+ */
+export function parsePressKeyChord(
+  chord: string,
+  platform: NodeJS.Platform = process.platform
+): { key: string; modifiers: string[] } {
+  const modifiers: string[] = []
+  let key = ''
+  for (const part of chord.split('+')) {
+    const token = part.trim()
+    if (token.length === 0) {
+      continue
+    }
+    const modifier = normalizeChordModifier(token, platform)
+    if (modifier) {
+      if (!modifiers.includes(modifier)) {
+        modifiers.push(modifier)
+      }
+    } else {
+      key = token.toLowerCase()
+    }
+  }
+  return { key, modifiers }
 }
 
-/** 剪贴板粘贴弦：darwin 是 cmd+v，win/linux 是 ctrl+v（上游 driver 按 OS 翻译键义）。 */
-function pasteChord(): string[] {
-  return process.platform === 'darwin' ? ['cmd', 'v'] : ['ctrl', 'v']
+function normalizeChordModifier(token: string, platform: NodeJS.Platform): string | null {
+  switch (token.toLowerCase().replace(/[\s_-]/g, '')) {
+    case 'cmd':
+    case 'command':
+    case 'meta':
+    case 'super':
+    case 'win':
+      return 'cmd'
+    case 'cmdorctrl':
+    case 'commandorcontrol':
+      return platform === 'darwin' ? 'cmd' : 'ctrl'
+    case 'ctrl':
+    case 'control':
+      return 'ctrl'
+    case 'alt':
+      return 'alt'
+    case 'option':
+      return 'option'
+    case 'shift':
+      return 'shift'
+    default:
+      return null
+  }
+}
+
+/** 剪贴板粘贴修饰键：darwin 是 cmd+v，win/linux 是 ctrl+v（上游 driver 按 OS 翻译键义）。 */
+function pasteModifier(): string {
+  return process.platform === 'darwin' ? 'cmd' : 'ctrl'
 }
 
 function windowTarget(pid: number, windowId: number): Record<string, unknown> {

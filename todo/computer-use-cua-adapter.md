@@ -32,6 +32,7 @@
 - [x] 升版 0.46.1（2026-11-10）：`--record` 回填 lock（两个 darwin 架构同一 universal 可执行文件哈希）；契约复核结果——输入 schema 只有 `type_text.delay_ms` 默认 30→0，其余工具不变；`get_window_state` / `list_windows` / `check_permissions` 输出字段保持，新增 `capture_id`、`direct_capture_error` 为加法；`drag` 仍不返回 verification。定向 + pack-hooks 全绿。
 - [x] 升版 0.73.0（2026-12-04）：六个资产 assetSha256 与上游 digest 一致后 `--record` 回填（darwin 1 个 pin 文件；win 8 / linux 7 个顶层普通文件——比 0.46.1 多 `cua-cursor-theme.exe`、`cua_driver_node_runtime.node`、`cua_driver_abi.h`、`LICENSE`、`THIRD_PARTY_NOTICES.md`）；LICENSE 未变。契约复核：唯一 affecting breaking 是 0.48.0 删除 `escalate_session` / `get_session_state`（未使用）；14 个在用工具输入 schema 纯加法（`ui_tree_revision` / `locked_input` / `literal` / `delivery_mode`）；输出顶层字段一致，新增 `observations` / `ui_tree_revision` / `parent_pid` / `responsible_*` 为加法；动作 `summary` 文案变化不影响 verification 判定。适配层零改动。详见 [52 §9.4](../docs/design/52-computer-use.md) 与 PROGRESS 同名小节。
 - [x] 升版 0.73.1（2026-12-06）：补丁版本，唯一变更是 macOS `launch_app` 显式构造用户环境（PR #9196，KepCup 未调用）。六个资产 sha256 与官方 `SHA256SUMS` 一致后 `--record` 回填；14 个在用工具 `describe` 与 `list-tools` 与 0.73.0 逐字节一致；LICENSE 未变；适配层零改动。live 闭环通过。详见 [52 §9.5](../docs/design/52-computer-use.md) 与 PROGRESS 同名小节。
+- [x] 升版 0.90.0（2026-12-31）：npm latest 与 GitHub release 交叉确认 0.90.0。六个资产 sha256 与 release digest 一致后 `--record` 回填；**破坏性**：上游移除在用工具 `double_click` / `right_click` / `hotkey` → 适配层改造（click 的 `button` / `count`（上限 3）、`press_key{key,modifiers}`、pasteText 改 `clipboard_write` + `press_key`）+ 单测更新；win/linux 运行时根不再带 `cua-cursor-theme`；LICENSE 未变。详见 [52 §9.7](../docs/design/52-computer-use.md) 与 PROGRESS 同名小节。
 - [x] 升版 0.76.2（2026-12-16）：npm latest 与 GitHub release 交叉确认 0.76.2（0.76.3 GitHub release 已出但 npm 未发布；0.76.4 只有 tag）。六个资产 sha256 与官方 `SHA256SUMS` 一致后 `--record` 回填；在用 14 个工具 input_schema 一致，仅描述 / 后台弹窗安全行为变化（`background_unavailable` 已映射、新增 `user_busy` 走未知码兜底）；LICENSE 未变；适配层零改动；live 闭环通过。详见 [52 §9.6](../docs/design/52-computer-use.md) 与 PROGRESS 同名小节。
 
 ## 0 一页结论
@@ -168,8 +169,8 @@ WP0 是**止损点**：它回答不了的问题，后面全是猜的。WP3 与 W
 
 文件（新）：`apps/desktop/src/main/computer/cua-driver-actions.ts` + 单测。映射表见附录 A。
 
-- [x] 9 个 `NativeActionMethod` → cua 工具。**只有 `pasteText` 不是 1:1**：拆成 `clipboard_write` + `hotkey(["cmd","v"])`，且必须保留 `unverified / clipboard_paste` 的验证语义（不得报 verified）。
-- [x] `click` 分派：`click_count > 1` 走 `double_click`（cua 的 `count` 仅像素路径有效）；`mouse_button: 'right'` → `right_click` 或 `click{button:'right'}`；带 `element_index` 时优先 AX 路径，坐标路径仅在显式给 `x,y` 时使用。
+- [x] 9 个 `NativeActionMethod` → cua 工具。**只有 `pasteText` 不是 1:1**：拆成 `clipboard_write` + 粘贴键（0.90.0 前 `hotkey(["cmd","v"])`，0.90.0 起 `press_key{key:'v', modifiers}`），且必须保留 `unverified / clipboard_paste` 的验证语义（不得报 verified）。
+- [x] `click` 分派：0.90.0 起 `click_count > 1` 走 `click{count}`（上限 3）、`mouse_button` right/middle 走 `click{button}`（移除 `double_click` / `right_click` 工具；更早版本走那两个工具，因 cua 的 `count` 当时仅像素路径有效）；带 `element_index` 时优先 AX 路径，坐标路径仅在显式给 `x,y` 时使用。
 - [x] `performSecondaryAction` → `click{ action }`，把 AX 动作名（`AXShowMenu` / `AXConfirm` / `AXOpen`…）归一化到 `show_menu` / `confirm` / `open` / `press` / `pick` / `cancel`；无法归一化返回 `ACTION_UNAVAILABLE`，不要猜。
 - [x] `delivery_mode`：默认 background；参数里没有前台升级入口（P-B2 再加），保持与现役行为一致。带 modifiers 的点击显式拒绝（0.40 要求前台投递修饰键，不静默丢失）。
 - [x] 动作后的观测：cua 的动作工具自带结果/截图则直接归一化；不带则按需补一次 `get_window_state{ include_accessibility_tree:false }`（便宜路径），避免模型多跑一轮。
@@ -263,14 +264,14 @@ pnpm --filter @kepcup/desktop dev
 | `listApps` | `listApps()` | `list_apps` | cua 含已安装未运行 |
 | `listWindows` | `listWindows()` | `list_windows` | 需 `on_screen_only` 语义确认 |
 | `getAppState` | `snapshot()` | `get_window_state` | 树 + 截图一起返回 |
-| `click` | `action('click')` | `click` / `double_click` / `right_click` | 按 button + count 分派 |
+| `click` | `action('click')` | `click`（`button` / `count`） | 0.90.0 起按 button + count 分派（旧版曾用 `double_click` / `right_click` 工具） |
 | `performSecondaryAction` | `action('performSecondaryAction')` | `click{action}` | AX 动作名归一化，失败即 `ACTION_UNAVAILABLE` |
 | `scroll` | `action('scroll')` | `scroll` | |
 | `drag` | `action('drag')` | `drag` | 坐标为截图像素，需换算 |
 | `typeText` | `action('typeText')` | `type_text` | AX `kAXSelectedText` |
 | `pressKey` | `action('pressKey')` | `press_key` | |
-| `hotkey` | `action('hotkey')` | `hotkey` | |
-| `pasteText` | `action('pasteText')` | `clipboard_write` + `hotkey` | **非 1:1**，保留 `unverified/clipboard_paste` |
+| `hotkey` | `action('hotkey')` | `press_key{key,modifiers}` | 0.90.0 移除 `hotkey` 工具；和弦经 `parsePressKeyChord` 拆 key + modifiers |
+| `pasteText` | `action('pasteText')` | `clipboard_write` + `press_key` | **非 1:1**，保留 `unverified/clipboard_paste` |
 | `setValue` | `action('setValue')` | `set_value` | |
 
 ## 附录 B：daemon 协议要点

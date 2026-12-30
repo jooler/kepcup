@@ -47,7 +47,7 @@ const PLATFORM_ASSETS = {
 const REQUIRED_FILES: Record<'darwin' | 'win' | 'linux', string[]> = {
   darwin: ['CuaDriver.app/Contents/MacOS/cua-driver'],
   win: ['cua-driver.exe', 'cua-driver-uia.exe', 'cua_driver_sdk.dll'],
-  linux: ['cua-driver', 'cua-cursor-theme', 'libcua_driver_sdk.so']
+  linux: ['cua-driver', 'libcua_driver_sdk.so']
 }
 
 describe('cua-driver lock', () => {
