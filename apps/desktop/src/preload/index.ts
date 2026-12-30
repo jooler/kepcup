@@ -6,6 +6,11 @@ import type {
   SensorKind,
 } from '@kepcup/shared';
 import { hasE2eArgv } from '../e2e-argv';
+import type {
+  ScreenshotCaptureResult,
+  ScreenshotOverlayConfig,
+  ScreenshotOverlayDone,
+} from '../main/screenshot-capture';
 
 // The renderer asks for the core MessagePort through this bridge; the port
 // itself is forwarded via window.postMessage because contextBridge cannot
@@ -625,6 +630,19 @@ const api = {
   /** P13 任务 4 引导步骤 3: posts a test notification (macOS permission prompt). */
   sendTestNotification: (title: string, body: string): Promise<void> =>
     ipcRenderer.invoke('notify:test', title, body),
+  /**
+   * 输入组件「+ → 截图」：主进程抓每块屏幕并弹全屏框选 overlay，选完返回裁剪后的
+   * PNG data URL；取消返回 `{ ok: false, canceled: true }`，失败带 errorCode。
+   */
+  captureScreenshot: (): Promise<ScreenshotCaptureResult> =>
+    ipcRenderer.invoke('screenshot:capture'),
+  /** 截图框选 overlay 窗口：取本窗口的屏幕截图配置（非 overlay 窗口返回 null）。 */
+  screenshotOverlayInit: (): Promise<ScreenshotOverlayConfig | null> =>
+    ipcRenderer.invoke('screenshot-overlay:init'),
+  /** 截图框选 overlay 窗口：提交选区裁剪结果或取消。 */
+  screenshotOverlayDone: (result: ScreenshotOverlayDone): void => {
+    ipcRenderer.send('screenshot-overlay:done', result);
+  },
   /**
    * 传感器系统权限（docs/design/31-sensors.md，D76；由 26 号的 mic* 泛化）：
    * 状态查询、主动拉起系统授权弹框（仅 macOS not-determined 时有系统反馈）、

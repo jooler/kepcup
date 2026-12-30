@@ -7,6 +7,7 @@
     Paperclip,
     Plus,
     Reply,
+    Scissors,
     Smile,
     Speech,
     X,
@@ -166,11 +167,18 @@
     CLOSED_PLUS_MENU,
     closePlusMenu,
     escapePlusMenu,
+    pickEmojiFromPlusMenu,
     pickFileFromPlusMenu,
+    pickScreenshotFromPlusMenu,
+    shouldKeepPlusMenuOpen,
     toggleEmojiPicker,
     togglePlusMenu,
     type PlusMenuState,
   } from './composer-plus-menu';
+  import {
+    screenshotDataUrlToFile,
+    screenshotErrorNotice,
+  } from '$lib/features/screenshot/screenshot-attach';
 
   /** D119：本输入框实例的在线状态来源标识（多输入框共存时只有当前实例生效）。 */
   const presenceSource = Symbol('composer-presence');
@@ -2917,6 +2925,10 @@
   let plusTriggerEl = $state<HTMLButtonElement | null>(null);
   let pickFileBtnEl = $state<HTMLButtonElement | null>(null);
   let emojiMoreBtnEl = $state<HTMLButtonElement | null>(null);
+  /** 「+ → 截图」截屏 / 框选在途（防重复触发；框选期间菜单已关闭）。 */
+  let screenshotBusy = $state(false);
+  /** emoji 下级面板实际展开：菜单标记 + 当前场景允许 emoji（与隐藏文件项的判定共用）。 */
+  const emojiPanelOpen = $derived(plusMenu.emojiPickerOpen && composerButtons.emoji.visible);
 
   /** 点「+」：开 / 关下拉菜单；打开后把焦点放到第一项可用入口（键盘可达）。 */
   function togglePlusMenuOpen(): void {
@@ -2938,8 +2950,87 @@
     pickFiles();
   }
 
-  /** 「+」菜单 / 完整选择器点击 emoji：插入到输入框光标位置（不关闭菜单）。 */
-  function insertEmoji(emoji: string): void {
+  /**
+   * 「+ → 截图」：关闭菜单 → 主进程截屏并弹全屏框选 overlay → 取消静默返回，
+   * 失败按错误码 toast（macOS 屏幕录制权限缺失给「打开系统设置」动作）。
+   * 裁剪出的 PNG 走与「选择本地文件」/ 粘贴相同的 `uploadFiles` 附件路径：
+   * 对话 / 任务直注进待发送附件，Connect 走其附件直发链路；不改动已有草稿与光标。
+   */
+  async function selectScreenshot(): Promise<void> {
+    plusMenu = pickScreenshotFromPlusMenu();
+    if (screenshotBusy || readOnly) return;
+    if (!canAttachFiles) return;
+    if (!connectMode) {
+      const action = injectAttachAction({
+        injectMode,
+        conversationId: injectConversationId,
+        executorKnownBuiltin,
+        executorAcceptsImages,
+        multimodalReady: settingsStore.isCapabilityReady('multimodal'),
+      });
+      if (action === 'setup') {
+        onRequestAttachSetup?.();
+        return;
+      }
+      if (action === 'blocked') return;
+    }
+    const capture = window.kepcup?.captureScreenshot;
+    if (typeof capture !== 'function') {
+      toast.error(t('composer.screenshotUnavailable'));
+      return;
+    }
+    screenshotBusy = true;
+    try {
+      const result = await capture();
+      if (!result.ok) {
+        if (result.canceled) return;
+        const notice = screenshotErrorNotice(result.errorCode, result.message);
+        if (notice.kind === 'permission-denied') {
+          toast.error(t(notice.messageKey), {
+            action: {
+              label: t(notice.actionKey),
+              onClick: () => {
+                void window.kepcup?.computerPermissionOpen?.('screen-recording')?.catch(() => {});
+              },
+            },
+          });
+        } else if (notice.kind === 'failed') {
+          toast.error(
+            t(notice.messageKey, {
+              reason: notice.reason.length > 0 ? notice.reason : t('common.actionFailed'),
+            }),
+          );
+        } else {
+          toast.error(t(notice.messageKey));
+        }
+        return;
+      }
+      const file = screenshotDataUrlToFile(result.dataUrl);
+      if (file === null) {
+        toast.error(t('composer.screenshotFailed', { reason: t('common.actionFailed') }));
+        return;
+      }
+      uploadFiles([file]);
+    } catch (error) {
+      toast.error(
+        t('composer.screenshotFailed', {
+          reason:
+            error instanceof Error && error.message ? error.message : t('common.actionFailed'),
+        }),
+      );
+    } finally {
+      screenshotBusy = false;
+    }
+  }
+
+  /**
+   * 「+」菜单 / 内嵌 emoji 面板点击 emoji：插入光标位置并收起菜单；
+   * 按住 Cmd/Ctrl 点击时保留菜单（含内嵌面板）打开，可连续插入多个 emoji。
+   */
+  function insertEmoji(emoji: string, event?: MouseEvent): void {
+    const keepOpen = shouldKeepPlusMenuOpen(event);
+    if (keepOpen) event?.preventDefault();
+    plusMenu = pickEmojiFromPlusMenu(plusMenu, { keepOpen });
     insertText(emoji);
   }
 
@@ -3289,7 +3380,7 @@
               </div>
             {/if}
             {#snippet attachButton()}
-              <!-- 「+」入口：点击打开下拉菜单（选择本地文件 / emoji），不再直接弹
+              <!-- 「+」入口：点击打开下拉菜单（选择本地文件 / 截图 / emoji），不再直接弹
                  文件框。任务直注的文件预检、Connect 的附件直发仍走原 pickFiles；
                  按钮可见 / 禁用 / 提示由场景配置合成（composer-config.ts）。 -->
               {#if showPlusButton}
@@ -3462,73 +3553,91 @@
             </div>
             {#if plusMenu.menuOpen}
               <div
-                class="absolute bottom-full left-1 z-40 mb-2 flex max-w-[calc(100vw-1rem)] flex-wrap-reverse items-end gap-2"
+                class="absolute bottom-full left-1 z-40 mb-2 max-w-[calc(100vw-1rem)]"
                 bind:this={plusPopoverEl}
                 data-testid="composer-plus-popover"
               >
                 <div
-                  class="w-72 max-w-[calc(100vw-2rem)] rounded-xl border bg-popover p-1 shadow-lg"
-                  role="menu"
-                  aria-label={t('composer.plusMenu')}
+                  class="flex max-h-[calc(100vh-8rem)] w-72 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto rounded-xl border bg-popover p-1 shadow-lg"
                   data-testid="composer-plus-menu"
                 >
-                  {#if composerButtons.attach.visible}
-                    <button
-                      bind:this={pickFileBtnEl}
-                      type="button"
-                      role="menuitem"
-                      class="flex w-full cursor-pointer items-center gap-2 rounded-md py-1.5 pr-2 pl-2.5 text-left text-sm hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
-                      onclick={selectLocalFile}
-                      disabled={readOnly || composerButtons.attach.disabled}
-                      title={composerButtons.attach.hint ?? undefined}
-                      data-testid="composer-pick-file"
-                    >
-                      <Paperclip class="size-4 shrink-0" aria-hidden="true" />
-                      <span class="truncate">{t('composer.pickLocalFile')}</span>
-                    </button>
-                  {/if}
-                  {#if composerButtons.emoji.visible}
-                    <div
-                      class="flex items-center gap-1 rounded-md px-1.5 py-1"
-                      role="group"
-                      aria-label={t('composer.emojiInsert')}
-                      data-testid="composer-emoji-row"
-                    >
-                      <Smile class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                      <div class="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden">
-                        {#each QUICK_EMOJIS as quick (quick)}
-                          <button
-                            type="button"
-                            class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded text-base hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
-                            onpointerdown={(event) => event.preventDefault()}
-                            onclick={() => insertEmoji(quick)}
-                            disabled={composerButtons.emoji.disabled}
-                            data-testid="composer-emoji-quick-item"
-                          >
-                            {quick}
-                          </button>
-                        {/each}
-                      </div>
+                  <div class="flex flex-col" role="menu" aria-label={t('composer.plusMenu')}>
+                    {#if composerButtons.attach.visible && !emojiPanelOpen}
                       <button
-                        bind:this={emojiMoreBtnEl}
+                        bind:this={pickFileBtnEl}
                         type="button"
-                        class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
-                        onclick={() => (plusMenu = toggleEmojiPicker(plusMenu))}
-                        disabled={composerButtons.emoji.disabled}
-                        aria-label={t('composer.moreEmojis')}
-                        title={composerButtons.emoji.hint ?? t('composer.moreEmojis')}
-                        aria-haspopup="dialog"
-                        aria-expanded={plusMenu.emojiPickerOpen}
-                        data-testid="composer-emoji-more"
+                        role="menuitem"
+                        class="flex w-full cursor-pointer items-center gap-2 rounded-md py-1.5 pr-2 pl-2.5 text-left text-sm hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                        onclick={selectLocalFile}
+                        disabled={readOnly || composerButtons.attach.disabled}
+                        title={composerButtons.attach.hint ?? undefined}
+                        data-testid="composer-pick-file"
                       >
-                        <ChevronRight class="size-4" aria-hidden="true" />
+                        <Paperclip class="size-4 shrink-0" aria-hidden="true" />
+                        <span class="truncate">{t('composer.pickLocalFile')}</span>
                       </button>
-                    </div>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="flex w-full cursor-pointer items-center gap-2 rounded-md py-1.5 pr-2 pl-2.5 text-left text-sm hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                        onclick={() => void selectScreenshot()}
+                        disabled={readOnly || composerButtons.attach.disabled || screenshotBusy}
+                        title={composerButtons.attach.hint ?? undefined}
+                        data-testid="composer-pick-screenshot"
+                      >
+                        {#if screenshotBusy}
+                          <Loader2 class="size-4 shrink-0 animate-spin" aria-hidden="true" />
+                        {:else}
+                          <Scissors class="size-4 shrink-0" aria-hidden="true" />
+                        {/if}
+                        <span class="truncate">{t('composer.pickScreenshot')}</span>
+                      </button>
+                    {/if}
+                    {#if composerButtons.emoji.visible}
+                      <div
+                        class="flex items-center gap-1 rounded-md px-1.5 py-1"
+                        role="group"
+                        aria-label={t('composer.emojiInsert')}
+                        data-testid="composer-emoji-row"
+                      >
+                        <Smile class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <div class="flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden">
+                          {#each QUICK_EMOJIS as quick (quick)}
+                            <button
+                              type="button"
+                              class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded text-base hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                              role="menuitem"
+                              onpointerdown={(event) => event.preventDefault()}
+                              onclick={(event) => insertEmoji(quick, event)}
+                              disabled={composerButtons.emoji.disabled}
+                              data-testid="composer-emoji-quick-item"
+                            >
+                              {quick}
+                            </button>
+                          {/each}
+                        </div>
+                        <button
+                          bind:this={emojiMoreBtnEl}
+                          type="button"
+                          role="menuitem"
+                          class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                          onclick={() => (plusMenu = toggleEmojiPicker(plusMenu))}
+                          disabled={composerButtons.emoji.disabled}
+                          aria-label={t('composer.moreEmojis')}
+                          title={composerButtons.emoji.hint ?? t('composer.moreEmojis')}
+                          aria-haspopup="dialog"
+                          aria-expanded={plusMenu.emojiPickerOpen}
+                          data-testid="composer-emoji-more"
+                        >
+                          <ChevronRight class="size-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    {/if}
+                  </div>
+                  {#if emojiPanelOpen}
+                    <ComposerEmojiPicker onpick={insertEmoji} embedded />
                   {/if}
                 </div>
-                {#if plusMenu.emojiPickerOpen && composerButtons.emoji.visible}
-                  <ComposerEmojiPicker onpick={insertEmoji} />
-                {/if}
               </div>
             {/if}
           </div>

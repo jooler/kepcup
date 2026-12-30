@@ -13,7 +13,14 @@
     type EmojiEntry,
   } from './emoji-data';
 
-  let { onpick }: { onpick: (emoji: string) => void } = $props();
+  let {
+    onpick,
+    embedded = false,
+  }: {
+    /** 第二个参数是点击事件，调用方可据此识别 Cmd/Ctrl 连续插入。 */
+    onpick: (emoji: string, event?: MouseEvent) => void;
+    embedded?: boolean;
+  } = $props();
 
   const FALLBACK_CATEGORY: EmojiCategory = {
     id: 'smileys',
@@ -42,7 +49,9 @@
 </script>
 
 <div
-  class="flex w-72 max-w-[calc(100vw-2rem)] flex-col gap-1.5 rounded-xl border bg-popover p-2 shadow-lg"
+  class={embedded
+    ? 'flex w-full flex-col gap-1.5 border-t border-border pt-2'
+    : 'flex w-72 max-w-[calc(100vw-2rem)] flex-col gap-1.5 rounded-xl border bg-popover p-2 shadow-lg'}
   role="dialog"
   aria-label={t('composer.emojiPicker')}
   data-testid="composer-emoji-picker"
@@ -105,7 +114,7 @@
           title={entry.keywords}
           aria-label={entry.keywords}
           onpointerdown={keepEditorFocus}
-          onclick={() => onpick(entry.char)}
+          onclick={(event) => onpick(entry.char, event)}
           data-testid="composer-emoji-item"
         >
           {entry.char}

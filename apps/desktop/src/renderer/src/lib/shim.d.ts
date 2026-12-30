@@ -1,4 +1,9 @@
 import type {
+  CaptureScreenshotResult,
+  ScreenshotOverlayConfig,
+  ScreenshotOverlayDone,
+} from './features/screenshot/screenshot-types';
+import type {
   CoreStatusPayload,
   ExternalUpdateChannel,
   PowerHostActionResult,
@@ -497,6 +502,12 @@ declare global {
       openExternal(url: string): Promise<void>;
       /** P13 任务 4 引导: posts a test notification (macOS permission prompt). */
       sendTestNotification(title: string, body: string): Promise<void>;
+      /** Composer「+ → 截图」：截屏 + 框选，返回裁剪后的 PNG data URL（取消 / 失败见结果）。 */
+      captureScreenshot(): Promise<CaptureScreenshotResult>;
+      /** 截图框选 overlay 窗口初始化：取本窗口的屏幕截图与图像尺寸。 */
+      screenshotOverlayInit(): Promise<ScreenshotOverlayConfig | null>;
+      /** 截图框选 overlay 窗口提交选区裁剪结果或取消。 */
+      screenshotOverlayDone(result: ScreenshotOverlayDone): void;
       /** 传感器（31 号设计）的系统权限三件套（macOS TCC；其他平台恒 granted）。 */
       sensorPermissionStatus(
         kind: SensorKind,

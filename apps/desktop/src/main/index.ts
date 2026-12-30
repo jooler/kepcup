@@ -85,6 +85,7 @@ import { TeamCacheService } from './team-cache/service';
 import { openTeamSocket } from './team-bridge';
 import { installProductionAppMenu } from './devtools';
 import { WidgetWindowHost } from './widget-window';
+import { ScreenshotHost } from './screenshot-host';
 import { createWidgetWindow } from './widget-window-electron';
 import {
   BotChatWindowHost,
@@ -136,6 +137,8 @@ let renderBridge: RenderBridge | null = null;
 let widgetPreviewHost: WidgetPreviewHost | null = null;
 /** 组件「在新窗口打开」（widget-window.md）：独立 Electron 窗口注册表。 */
 let widgetWindows: WidgetWindowHost | null = null;
+/** Composer「+ → 截图」：截屏 + 全屏框选 overlay 的宿主。 */
+let screenshotHost: ScreenshotHost | null = null;
 /** 左栏 Bot 双击摘出的独立对话窗口（按 botId 去重）。 */
 let botChatWindows: BotChatWindowHost | null = null;
 /** D105 / P-B2: computer-use orchestration host (CuaDriver daemon / sidecar lifecycle). */
@@ -240,6 +243,8 @@ function beginQuit(): void {
   void renderBridge?.close().catch(() => {});
   renderBridge = null;
   widgetPreviewHost?.dispose();
+  // 截图框选 overlay：退出即关闭（在途 capture 以取消收口）。
+  screenshotHost?.dispose();
   // 组件窗口（widget-window.md §4.2）：退出即全部关闭（Runtime 卸载即停，无后台遗留）。
   widgetWindows?.closeAll();
   // Bot 对话独立窗口：退出即全部关闭（普通查看面，无后台遗留）。
@@ -1202,6 +1207,16 @@ function bootstrap(): void {
   widgetPreviewHost = new WidgetPreviewHost();
   // 组件「在新窗口打开」（widget-window.md §4.2）：与主窗口同款装配（preload /
   // sandbox），渲染入口带 `?kcWindow=widget`。入参校验与同 messageId 去重在 host 内。
+  // Composer「+ → 截图」（2026-12-31）：desktopCapturer 按物理像素抓每块屏幕，
+  // 每屏起全屏框选 overlay（`?kcWindow=screenshot`），裁剪结果经 IPC 回传。
+  screenshotHost = new ScreenshotHost({
+    preloadPath: join(__dirname, '../preload/index.cjs'),
+    rendererIndexPath: join(__dirname, '../renderer/index.html'),
+    devRendererUrl: !app.isPackaged ? process.env['ELECTRON_RENDERER_URL'] : undefined,
+    isPackaged: app.isPackaged,
+    getParentWindow: () => (window !== null && !window.isDestroyed() ? window : null),
+  });
+  screenshotHost.registerIpc();
   widgetWindows = new WidgetWindowHost({
     isPackaged: app.isPackaged,
     preloadPath: join(__dirname, '../preload/index.cjs'),
