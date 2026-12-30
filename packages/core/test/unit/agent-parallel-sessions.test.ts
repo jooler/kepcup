@@ -94,7 +94,7 @@ describe('agentConcurrency (scheduler / router / settings view)', () => {
     expect(agentConcurrency(config, catalogEntry('codex-acp'))).toBe(3);
     expect(agentConcurrency(config, catalogEntry('antigravity-acp'))).toBe(1);
     expect(agentConcurrency({ default: 4, 'agent:codex-acp': 99 }, catalogEntry('codex-acp'))).toBe(
-      16,
+      99,
     );
     // An unregistered provider is treated as not verified.
     const orphan = fakeAgentEntry('orphan', { provider: 'nope', releaseGate: 'nope' });
@@ -113,10 +113,10 @@ describe('agentConcurrency (scheduler / router / settings view)', () => {
     expect(scheduler.concurrencyFor('agent:antigravity-acp')).toBe(1);
     expect(scheduler.concurrencyFor('agent:not-in-catalog')).toBe(1);
     expect(scheduler.concurrencyFor('openai')).toBe(4);
-    scheduler.setConcurrency({ default: 6, 'agent:codex-acp': 3, 'agent:antigravity-acp': 3 });
-    expect(scheduler.concurrencyFor('agent:codex-acp')).toBe(3);
+    scheduler.setConcurrency({ default: 32, 'agent:codex-acp': 40, 'agent:antigravity-acp': 3 });
+    expect(scheduler.concurrencyFor('agent:codex-acp')).toBe(40);
     expect(scheduler.concurrencyFor('agent:antigravity-acp')).toBe(1);
-    expect(scheduler.concurrencyFor('openai')).toBe(6);
+    expect(scheduler.concurrencyFor('openai')).toBe(32);
     expect(new Scheduler(logger).concurrencyFor('agent:claude-acp')).toBe(1);
   });
 });

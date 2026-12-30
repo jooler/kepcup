@@ -309,7 +309,10 @@ export const SETTING_ITEMS: readonly SettingItem[] = [
     scope: 'global',
     fields: [
       field('provider', '厂商', 'select', { options: 'providers' }),
-      field('limit', '并发上限', 'number'),
+      field('limit', '并发上限', 'number', {
+        min: 1,
+        hint: '任意 ≥1 的整数（不设上限）；触发厂商限流时会弹出错误通知',
+      }),
     ],
     write: write('confirm'),
     card: 'field-editor',

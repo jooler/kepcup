@@ -638,8 +638,8 @@ export function chatModelOptions(providers: readonly ProviderInfo[]): ChatModelO
 
 /** Concurrency limits without a container default (reused by the update patch). */
 export const providerConcurrencySchema = z
-  .object({ default: z.number().int().min(1).max(16).default(4) })
-  .catchall(z.number().int().min(1).max(16));
+  .object({ default: z.number().int().min(1).default(4) })
+  .catchall(z.number().int().min(1));
 
 /**
  * Embedding source configuration (P07, docs/design/14-models-and-browser.md

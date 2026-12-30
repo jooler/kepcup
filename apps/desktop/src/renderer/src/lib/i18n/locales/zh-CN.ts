@@ -531,7 +531,7 @@ export const zhCN = {
   'settings.templateBuiltinCatalog': 'pi 内置模型目录',
   'settings.templateCustomFormHint':
     '任意 OpenAI 兼容端点：支持对话模型与向量（/embeddings）；重排 / 文生图等专有端点请用内置厂商。',
-  'settings.concurrencyHint': '单个供应商同时进行的模型调用数上限',
+  'settings.concurrencyHint': '单个供应商同时进行的模型调用数上限（任意 ≥1 的整数）',
   // --- MCP（docs/design/23-mcp-and-subagent.md D65）-------------------------
   // D73 §5.9 / 扩展中心：自定义 MCP 服务器的新建与管理都在「扩展中心 → MCP」。
   'settings.mcpTitle': 'MCP 服务器',
@@ -5037,6 +5037,8 @@ export const zhCN = {
   'settingsItem.models.concurrency.summary': '每家厂商同时进行的模型调用数上限',
   'settingsItem.models.concurrency.field.provider': '厂商',
   'settingsItem.models.concurrency.field.limit': '并发上限',
+  'settingsItem.models.concurrency.field.limit.hint':
+    '任意 ≥1 的整数（不设上限）；触发厂商限流时会弹出错误通知',
   'settingsItem.search.provider.title': '联网检索供应商',
   'settingsItem.search.provider.summary': '数字员工上网搜索用哪家检索服务（需要该服务的 Key）',
   'settingsItem.search.provider.field.provider': '检索供应商',

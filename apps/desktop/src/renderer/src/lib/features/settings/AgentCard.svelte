@@ -626,11 +626,12 @@
             class="h-7 w-16"
             type="number"
             min="1"
-            max="16"
+            step="1"
             disabled={busy}
             value={agent.concurrency}
             onchange={(event) => {
-              const value = Math.min(16, Math.max(1, Number(event.currentTarget.value) || 1));
+              const parsed = Number(event.currentTarget.value);
+              const value = Number.isFinite(parsed) ? Math.max(1, Math.floor(parsed)) : 1;
               void run(() => agentsStore.configure(agent.id, { concurrency: value }));
             }}
           />

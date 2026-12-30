@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { settingsSchema, type ProviderInstance, type Settings } from '@kepcup/shared';
 import { PiEngine } from '../../src/agent/pi-engine.js';
+import type { ModelRateLimitEvent } from '../../src/agent/model-rate-limit-notice.js';
 import type { EngineEvent, RunSpec, ToolDefinition } from '../../src/agent/types.js';
 import type { SecretsService } from '../../src/domain/secrets.js';
 import type { SettingsService } from '../../src/domain/settings.js';
@@ -152,16 +153,20 @@ function stubFetch(log: FetchLog, answer: (url: string, call: number) => Respons
   });
 }
 
-function engine(modelRetry?: {
-  maxRetries: number;
-  baseDelayMs: number;
-  maxDelayMs: number;
-}): PiEngine {
+function engine(
+  modelRetry?: {
+    maxRetries: number;
+    baseDelayMs: number;
+    maxDelayMs: number;
+  },
+  notifyRateLimit?: (event: ModelRateLimitEvent) => void,
+): PiEngine {
   return new PiEngine({
     settings: { get: () => settings() } as unknown as SettingsService,
     secrets: secrets(),
     logger: LOGGER,
     ...(modelRetry !== undefined ? { modelRetry: { ...modelRetry, maxRetryAfterMs: 5_000 } } : {}),
+    ...(notifyRateLimit !== undefined ? { notifyRateLimit } : {}),
   });
 }
 
@@ -265,6 +270,41 @@ describe('PiEngine SDK session (D145 A1)', () => {
 
     expect(log.urls).toHaveLength(1);
     expect(outcome.status).toBe('failed');
+  }, 30_000);
+
+  it('notifies notifyRateLimit when a throttled 429 settles the run as failed', async () => {
+    const log: FetchLog = { urls: [], bodies: [] };
+    stubFetch(log, () => throttleError());
+    const notices: ModelRateLimitEvent[] = [];
+
+    const handle = engine({ maxRetries: 0, baseDelayMs: 10, maxDelayMs: 20 }, (event) =>
+      notices.push(event),
+    ).startRun(spec());
+    const outcome = await handle.done;
+
+    expect(outcome.status).toBe('failed');
+    expect(outcome.status === 'failed' ? outcome.error.code : '').toBe('PROVIDER_RATE_LIMITED');
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({
+      provider: 'one',
+      model: 'alpha',
+      code: 'PROVIDER_RATE_LIMITED',
+    });
+    expect(notices[0]!.message).toMatch(/429|rate limit/i);
+  }, 30_000);
+
+  it('does not notify notifyRateLimit for quota-exhausted fail-fast', async () => {
+    const log: FetchLog = { urls: [], bodies: [] };
+    stubFetch(log, () => quotaError(1310));
+    const notices: ModelRateLimitEvent[] = [];
+
+    const handle = engine({ maxRetries: 3, baseDelayMs: 10, maxDelayMs: 20 }, (event) =>
+      notices.push(event),
+    ).startRun(spec());
+    const outcome = await handle.done;
+
+    expect(outcome.status).toBe('failed');
+    expect(notices).toEqual([]);
   }, 30_000);
 
   it('retries a plain throttled 429 at the agent level with progress, then recovers', async () => {

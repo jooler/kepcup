@@ -119,6 +119,8 @@
     const current = settingsStore.settings;
     if (!current) return;
     const value = concurrency;
+    // 任意 ≥1 的整数；输入框清空 / 非整数 / <1 的瞬时值不写设置（不算错误）。
+    if (!Number.isSafeInteger(value) || value < 1) return;
     try {
       await settingsStore.update({
         providerConcurrency: { ...current.providerConcurrency, default: value },
@@ -480,7 +482,7 @@
           id="concurrency"
           type="number"
           min="1"
-          max="16"
+          step="1"
           class="w-24"
           bind:value={concurrency}
           data-testid="provider-concurrency"

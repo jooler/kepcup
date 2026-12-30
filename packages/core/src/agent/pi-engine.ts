@@ -42,6 +42,7 @@ import {
   type ModelRetryNotice,
   type ModelRetryPolicy,
 } from './model-retry.js';
+import { isModelRateLimitFailure, type ModelRateLimitEvent } from './model-rate-limit-notice.js';
 import { kepcupMcpExtension, kepcupToolsExtension } from './extensions/kepcup-tools.js';
 import { preSendCheckExtension } from './extensions/pre-send-check.js';
 import { runContextExtension } from './extensions/run-context.js';
@@ -80,6 +81,12 @@ interface Deps {
   modelRetry?: ModelRetryPolicy;
   /** W2 外部副作用台账（runs.db tool_effects）；缺省不记账。 */
   effects?: EffectRecorder;
+  /**
+   * 厂商限流 / 并发上限导致模型请求**最终**失败（重试耗尽或 fail-fast 终止）时
+   * 调用：start.ts 接 app.notice 错误通知（按厂商时间窗去重）。只做提示，
+   * 不改变重试策略与业务失败语义。
+   */
+  notifyRateLimit?: (event: ModelRateLimitEvent) => void;
 }
 
 function retryContext(
@@ -284,7 +291,16 @@ export class PiEngine implements AgentEngine {
       // Route change is a signal for the route's owner (completeStructured),
       // not a provider failure: let it through typed.
       if (isModelRouteChangedError(error)) throw new ModelRouteChangedError();
-      throw mapProviderError(error);
+      const mapped = mapProviderError(error);
+      if (this.#deps.notifyRateLimit !== undefined && isModelRateLimitFailure(mapped)) {
+        this.#deps.notifyRateLimit({
+          provider: model.provider,
+          model: model.id,
+          message: mapped.message,
+          code: mapped.code,
+        });
+      }
+      throw mapped;
     }
   }
 }
@@ -1154,6 +1170,23 @@ class RunHandleImpl implements RunHandle {
 
   // ---- settle ---------------------------------------------------------------
 
+  /**
+   * 模型请求以厂商限流 / 并发上限最终失败时通知外部（app.notice 错误通知）；
+   * 额度耗尽等非限流错误不在此列。
+   */
+  #notifyModelRateLimit(code: string | undefined, message: string | undefined): void {
+    const notify = this.#deps.notifyRateLimit;
+    const model = this.#wiring.currentModel.current;
+    if (notify === undefined || model === null) return;
+    if (!isModelRateLimitFailure({ code, message })) return;
+    notify({
+      provider: model.provider,
+      model: model.id,
+      message: message ?? '',
+      ...(code !== undefined ? { code } : {}),
+    });
+  }
+
   #settle(): void {
     if (this.#settled) return;
     this.#settled = true;
@@ -1175,6 +1208,7 @@ class RunHandleImpl implements RunHandle {
     };
 
     if (this.#failure !== null) {
+      this.#notifyModelRateLimit(this.#failure.code, this.#failure.message);
       this.#resolveDone({
         status: 'failed',
         finalText: '',
@@ -1251,6 +1285,7 @@ class RunHandleImpl implements RunHandle {
       const mapped = mapProviderError(
         new Error(last?.errorMessage ?? session?.agent.state.errorMessage ?? 'unknown model error'),
       );
+      this.#notifyModelRateLimit(mapped.code, mapped.message);
       this.#resolveDone({
         status: 'failed',
         finalText: '',

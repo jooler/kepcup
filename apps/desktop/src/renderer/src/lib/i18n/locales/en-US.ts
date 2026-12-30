@@ -571,7 +571,7 @@ export const enUS = {
   'settings.templateBuiltinCatalog': 'pi built-in catalog',
   'settings.templateCustomFormHint':
     'Any OpenAI-compatible endpoint: chat models and embeddings; use built-in vendors for rerank / image endpoints.',
-  'settings.concurrencyHint': 'Max concurrent model calls per provider',
+  'settings.concurrencyHint': 'Max concurrent model calls per provider (any integer ≥ 1)',
   'settings.mcpTitle': 'MCP servers',
   'settings.mcpAdd': 'Add server',
   'settings.mcpEdit': 'Edit',
@@ -5308,6 +5308,8 @@ export const enUS = {
   'settingsItem.models.concurrency.summary': 'Maximum concurrent model calls per provider',
   'settingsItem.models.concurrency.field.provider': 'Provider',
   'settingsItem.models.concurrency.field.limit': 'Concurrency limit',
+  'settingsItem.models.concurrency.field.limit.hint':
+    'Any integer ≥ 1 (no upper limit); an error notice appears when the provider rate-limits requests',
   'settingsItem.search.provider.title': 'Web search provider',
   'settingsItem.search.provider.summary':
     "Search service digital employees use for web search (requires that service's key)",

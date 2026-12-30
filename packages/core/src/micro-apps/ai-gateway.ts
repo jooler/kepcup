@@ -9,8 +9,12 @@ import {
   type MicroAppAiMessage,
   type MicroAppStreamEvent,
 } from '@kepcup/shared';
-import { buildModelRegistry, resolveModel } from '../agent/models.js';
+import { buildModelRegistry, mapProviderError, resolveModel } from '../agent/models.js';
 import { createRetryingFetch, modelRetryPolicyFromEnv } from '../agent/model-retry.js';
+import {
+  isModelRateLimitFailure,
+  type ModelRateLimitEvent,
+} from '../agent/model-rate-limit-notice.js';
 import { routeFor } from '../agent/llm-router.js';
 import type { AgentEngine } from '../agent/types.js';
 import type { UsageService } from '../domain/usage.js';
@@ -89,6 +93,8 @@ export interface MicroAppAiGatewayDeps {
   logger: CoreLogger;
   /** 测试注入的 fetch（mock 服务器 / 断言用）；生产走重试 fetch。 */
   retryFetch?: typeof globalThis.fetch;
+  /** 厂商限流 / 并发上限最终失败时的错误通知（start.ts 接 app.notice）。 */
+  notifyRateLimit?: (event: ModelRateLimitEvent) => void;
 }
 
 interface InFlight {
@@ -551,11 +557,15 @@ export class MicroAppAiGateway {
             }
           }
         } else if (event.type === 'error') {
-          throw new AppError(
-            'MICRO_APP_AI_UNAVAILABLE',
-            `模型调用失败：${String((event as { error?: { message?: string } }).error?.message ?? '未知错误')}`,
-            { hint: microAppErrorHintOf('MICRO_APP_AI_UNAVAILABLE') },
-          );
+          const eventError = (
+            event as {
+              error?: { errorMessage?: string; message?: string };
+            }
+          ).error;
+          const detail = eventError?.errorMessage ?? eventError?.message ?? '未知错误';
+          throw new AppError('MICRO_APP_AI_UNAVAILABLE', `模型调用失败：${String(detail)}`, {
+            hint: microAppErrorHintOf('MICRO_APP_AI_UNAVAILABLE'),
+          });
         }
       }
     } catch (error) {
@@ -571,6 +581,18 @@ export class MicroAppAiGateway {
           });
         }
         throw new AppError('MICRO_APP_BRIDGE_CLOSED', '调用已取消');
+      }
+      const mapped = mapProviderError(error);
+      if (
+        this.#deps.notifyRateLimit !== undefined &&
+        isModelRateLimitFailure({ code: mapped.code, message: mapped.message })
+      ) {
+        this.#deps.notifyRateLimit({
+          provider: route.provider,
+          model: model.id,
+          message: mapped.message,
+          code: mapped.code,
+        });
       }
       if (streamId !== null) {
         this.#deps.emitStream({ instanceId, streamId, kind: 'error', code: errorCodeOf(error) });

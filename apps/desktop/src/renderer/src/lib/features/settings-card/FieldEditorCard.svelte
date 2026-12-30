@@ -11,6 +11,7 @@
   import ModelSelectField from '$lib/features/settings/ModelSelectField.svelte';
   import { applySettingItem } from './apply';
   import {
+    concurrencyLimitSubmission,
     controlDefault,
     fieldControl,
     seedValues,
@@ -231,7 +232,13 @@
           break;
       }
     }
-    return valuesFromState(item, state);
+    const submitted = valuesFromState(item, state);
+    if (special && item.id === 'models.concurrency' && 'limit' in submitted) {
+      // 并发上限：空值 / 非法输入不回落到字段默认（min: 1 会被静默保存成 1），
+      // 交给共享校验与适配器拒绝并提示。
+      submitted.limit = concurrencyLimitSubmission(limit) as never;
+    }
+    return submitted;
   }
 
   /** 勾选即存条目的连续拨动排队串行执行：每次 apply 取当时的状态快照，
@@ -427,11 +434,16 @@
         id={`${testid}-limit`}
         type="number"
         min="1"
-        max="16"
+        step="1"
         class="flex h-9 w-24 rounded-md border border-input bg-background px-3 py-1 text-sm"
         bind:value={limit}
         data-testid={`${testid}-limit`}
       />
+      {#if field.hint !== undefined}
+        <p class="text-xs text-muted-foreground">
+          {settingFieldHint(item.id, field.name, field.hint)}
+        </p>
+      {/if}
     {:else if special && field.name === 'agent'}
       <Label for={`${testid}-agent`}>{t('settings.taskEngine')}</Label>
       <select

@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { BACKGROUND_LOOP_CONCURRENCY } from '@kepcup/shared';
+import { BACKGROUND_LOOP_CONCURRENCY, PROVIDER_CONCURRENCY_DEFAULT } from '@kepcup/shared';
 import type { CoreLogger } from '../infra/logger.js';
 import { outsideToolCall } from '../permissions/tool-call-scope.js';
 
@@ -72,6 +72,16 @@ const isTaskJob = (job: SchedulerJob): boolean => job.key.startsWith('task:');
 const isAgentProvider = (provider: string): boolean => provider.startsWith('agent:');
 
 /**
+ * A concurrency limit is any integer ≥ 1 (settings allow arbitrary values, no
+ * 16 cap). Non-finite / missing values fall back instead of poisoning the
+ * scheduler with NaN or 0 (which would never admit a job).
+ */
+function normalizeConcurrencyLimit(value: unknown, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(1, Math.floor(value));
+}
+
+/**
  * Priority scheduler with per-provider model-call concurrency limits
  * (default 4) and a global limit of 2 concurrent background loops.
  * Same priority runs FIFO; a running job is never preempted. Background
@@ -103,7 +113,10 @@ export class Scheduler {
     this.#agentConcurrency = options.agentConcurrency;
   }
 
-  /** Applies the provider-concurrency settings ({ default, [providerId]: n }). */
+  /**
+   * Applies the provider-concurrency settings ({ default, [providerId]: n }).
+   * Any integer ≥ 1 is honoured as-is (no upper cap).
+   */
   setConcurrency(config: { default: number } & Record<string, number>): void {
     this.#concurrency = config;
     this.#drain();
@@ -115,9 +128,16 @@ export class Scheduler {
     // follows the agent's `features.parallelSessions` (resolver above).
     if (provider.startsWith('agent:')) {
       const limit = this.#agentConcurrency?.(provider.slice('agent:'.length), this.#concurrency);
-      return Math.max(1, Math.min(16, limit ?? 1));
+      return normalizeConcurrencyLimit(limit, 1);
     }
-    return Math.max(1, Math.min(16, this.#concurrency[provider] ?? this.#concurrency.default));
+    const fallback = normalizeConcurrencyLimit(
+      this.#concurrency.default,
+      PROVIDER_CONCURRENCY_DEFAULT,
+    );
+    return normalizeConcurrencyLimit(
+      this.#concurrency[provider] ?? this.#concurrency.default,
+      fallback,
+    );
   }
 
   submit(job: SchedulerJob): void {
