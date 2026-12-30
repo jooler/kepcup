@@ -35,6 +35,7 @@ import {
   type WithdrawnPending,
 } from '../features/chats/pending-sends.svelte';
 import type { PendingSendRestore } from '../features/chats/pending-sends';
+import type { AttachmentIssue } from '../features/chats/composer-send';
 import { toast } from 'svelte-sonner';
 import {
   isVisibilityScopePending,
@@ -783,6 +784,8 @@ export class ChatSession {
     uploads: TakenUpload[];
     restore: PendingSendRestore;
     draftSend?: PendingDraftTransport | null;
+    inspectAttachments?: ((attachmentIds: string[]) => Promise<AttachmentIssue>) | null;
+    onDirectFallback?: (() => void | Promise<void>) | null;
     voiceMode?: boolean;
   }): string {
     return pendingSends.enqueue({
@@ -795,6 +798,8 @@ export class ChatSession {
       uploads: input.uploads,
       restore: input.restore,
       draftSend: input.draftSend ?? null,
+      inspectAttachments: input.inspectAttachments ?? null,
+      onDirectFallback: input.onDirectFallback ?? null,
       voiceMode: input.voiceMode === true,
       onCommitted: (message) =>
         this.#onPendingCommitted(input.source, input.conversationId, message),

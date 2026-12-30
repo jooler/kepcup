@@ -126,3 +126,15 @@ export function pendingToDisplayMessage(pending: PendingSend): DisplayMessage {
 
 /** 待发失败的错误码：附件上传失败（重试时尝试重传，失败则留在失败态）。 */
 export const ATTACHMENT_UPLOAD_FAILED_CODE = 'ATTACHMENT_UPLOAD_FAILED';
+
+/** 投递被 INVALID_INPUT 拒绝后判因：附件已不存在（多为超过 7 天被回收）。 */
+export const ATTACHMENT_MISSING_CODE = 'ATTACHMENT_MISSING';
+
+/** 投递被 INVALID_INPUT 拒绝后判因：附件已被占用（多半是先前那次发送已受理、响应丢了）。 */
+export const ATTACHMENT_ALREADY_SENT_CODE = 'ATTACHMENT_ALREADY_SENT';
+
+/** 同会话更早的失败待发消息随新消息携带的上限（与 shared schema 的 .max(20) 对齐）。 */
+export const MAX_PRECEDING_PENDING_MESSAGES = 20;
+
+/** 更早的失败待发消息超过携带上限：留待用户先撤回或重试。 */
+export const PENDING_PRECEDING_LIMIT_CODE = 'PENDING_PRECEDING_LIMIT';

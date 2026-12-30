@@ -14,6 +14,7 @@ import { createMemoryIdbKvFactory } from '$lib/persist/idb-kv';
 const calls: Array<{ method: string; payload: Record<string, unknown> }> = [];
 let statusHandler: (payload: { ids: string[] }) => Array<{ id: string; state: string }> = () => [];
 let statusFails = false;
+let uploadFails = false;
 const toasts: Array<{ kind: string; message: string }> = [];
 const previewRequests: string[] = [];
 let previewFails = new Set<string>();
@@ -28,6 +29,7 @@ vi.mock('$lib/rpc/client.svelte', () => ({
         return { statuses: statusHandler(payload as { ids: string[] }) };
       }
       if (method === 'attachments.upload') {
+        if (uploadFails) throw new Error('upload failed');
         return { attachment: { id: `att_uploaded_${String(payload['fileName'])}` } };
       }
       return {};
@@ -128,6 +130,7 @@ beforeEach(async () => {
   previewRequests.length = 0;
   previewFails = new Set();
   statusFails = false;
+  uploadFails = false;
   // Hidden overlay is process-global; clear ids this file uses.
   messageVisibility.forget('local', 'conv_hidden_reply');
 });
@@ -437,6 +440,41 @@ describe('乐观发送：附件 chip 接管与撤回回填', () => {
     expect(composerDrafts.uploadsOf('conv_take')).toHaveLength(1);
     expect(revoked).toEqual(['blob:dup']);
     composerDrafts.discardAttachments('conv_take', { missing: [], sent: [] });
+    vi.unstubAllGlobals();
+  });
+
+  it('上传失败但 chip 已移交待发消息：不再弹重复 toast；未移交仍提示', async () => {
+    vi.stubGlobal(
+      'FileReader',
+      class {
+        result: string | null = 'data:application/pdf;base64,ew==';
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        readAsDataURL(): void {
+          this.onload?.();
+        }
+      },
+    );
+    uploadFails = true;
+    composerDrafts.uploadFiles('conv_handed_off', [
+      new File(['x'], 'handed.pdf', { type: 'application/pdf' }),
+    ]);
+    const taken = composerDrafts.takeUploadsForSend('conv_handed_off');
+    expect(taken).toHaveLength(1);
+    expect(await taken[0]?.wait).toBeNull();
+    await flush();
+    expect(toasts.filter((toast) => toast.message.includes('handed.pdf'))).toHaveLength(0);
+
+    composerDrafts.uploadFiles('conv_still_here', [
+      new File(['x'], 'kept.pdf', { type: 'application/pdf' }),
+    ]);
+    await flush();
+    expect(toasts.some((toast) => toast.message.includes('kept.pdf'))).toBe(true);
+    composerDrafts.discardAttachments('conv_still_here', {
+      missing: ['att_uploaded_kept.pdf'],
+      sent: [],
+    });
+    uploadFails = false;
     vi.unstubAllGlobals();
   });
 });

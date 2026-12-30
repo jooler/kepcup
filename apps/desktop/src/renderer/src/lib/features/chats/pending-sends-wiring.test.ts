@@ -17,6 +17,10 @@ describe('乐观发送渲染层接线', () => {
     expect(source).toContain('draftSend');
     expect(source).toContain('chatSession.pendingWithdrawRequest');
     expect(source).toContain('performWithdrawPending');
+    expect(source).toContain('composerDrafts.inspectAttachments(conversationId, attachmentIds');
+    expect(source).toContain('sharedDraft.clearAfterDirectSend(conversationId, source)');
+    expect(source).toContain('if (pendingWithdrawConfirm !== null) pendingWithdrawConfirm = null;');
+    expect(source).toContain('const pending = pendingSends.get(confirm.localId);');
     expect(source).toContain('data-testid="pending-withdraw-confirm-dialog"');
     expect(source).toContain('data-testid="pending-withdraw-cancel"');
     expect(source).toContain('data-testid="pending-withdraw-confirm-submit"');
@@ -39,6 +43,7 @@ describe('乐观发送渲染层接线', () => {
     expect(source).toContain('data-testid="pending-send-failed-icon"');
     expect(source).toContain('data-testid="pending-send-retry"');
     expect(source).toContain('data-testid="pending-send-withdraw"');
+    expect(source).toContain('pendingRetryable');
     expect(source).toContain('session.retryPending(pending.localId)');
     expect(source).toContain('session.requestPendingWithdraw(pending.localId)');
     expect(source).toContain(

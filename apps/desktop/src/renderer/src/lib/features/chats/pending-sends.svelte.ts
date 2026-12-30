@@ -1,12 +1,17 @@
 import { newId, type Message } from '@kepcup/shared';
 import { connections, type SourceId } from '$lib/rpc/connections.svelte';
 import {
+  ATTACHMENT_ALREADY_SENT_CODE,
+  ATTACHMENT_MISSING_CODE,
   ATTACHMENT_UPLOAD_FAILED_CODE,
+  MAX_PRECEDING_PENDING_MESSAGES,
+  PENDING_PRECEDING_LIMIT_CODE,
   pendingToDisplayMessage,
   type PendingSend,
   type PendingSendAttachment,
   type PendingSendRestore,
 } from './pending-sends';
+import type { AttachmentIssue } from './composer-send';
 import type { DisplayMessage } from '$lib/stores/message-visibility.svelte';
 
 /**
@@ -20,7 +25,9 @@ import type { DisplayMessage } from '$lib/stores/message-visibility.svelte';
  *    原子清草稿）；通道不可用（切了会话 / 草稿被接管 / 过期）时退回
  *    `messages.send` 直发；
  * 4. 成功：清掉已持久化的待发条目并通知调用方（补上返回的真实消息）；
- *    失败：条目留在列表里显示失败提示（重试只重发它自己，撤回直接移除）。
+ *    失败：条目留在列表里显示失败提示（重试只重发它自己，撤回直接移除）；
+ *    若因 INVALID_INPUT 且带附件被拒，经注入的 `inspectAttachments` 判因：
+ *    失效 / 已被占用的附件从待发条目摘掉并换成明确的失败原因（避免无限重试）。
  *
  * 待发条目只存在于渲染层内存（切会话保留、应用重启不恢复）：失败消息的正文
  * 与恢复信息不落库，落库只发生在真正发送成功（含随新消息 flush）时。
@@ -76,6 +83,10 @@ export interface EnqueuePendingInput {
   draftSend?: PendingDraftTransport | null;
   /** 投递成功后的回调（ChatSession 用它把返回的真实消息立即并入视图）。 */
   onCommitted?: ((message: Message | null) => void) | null;
+  /** INVALID_INPUT 且带附件时的判因回调（复用 Composer 的 attachments.status 判因）。 */
+  inspectAttachments?: ((attachmentIds: string[]) => Promise<AttachmentIssue>) | null;
+  /** 共享草稿通道不可用退回 messages.send 直发成功后的草稿清理回调（尽力而为）。 */
+  onDirectFallback?: (() => void | Promise<void>) | null;
   voiceMode?: boolean;
 }
 
@@ -92,6 +103,8 @@ interface PendingRuntime {
   ownedPreviewUrls: string[];
   draftSend: PendingDraftTransport | null;
   onCommitted: ((message: Message | null) => void) | null;
+  inspectAttachments: ((attachmentIds: string[]) => Promise<AttachmentIssue>) | null;
+  onDirectFallback: (() => void | Promise<void>) | null;
 }
 
 function pendingLocalId(): string {
@@ -179,6 +192,8 @@ export class PendingSendsStore {
       ownedPreviewUrls,
       draftSend: input.draftSend ?? null,
       onCommitted: input.onCommitted ?? null,
+      inspectAttachments: input.inspectAttachments ?? null,
+      onDirectFallback: input.onDirectFallback ?? null,
     });
     const earlierFailed = this.#items.filter(
       (item) =>
@@ -186,22 +201,39 @@ export class PendingSendsStore {
         item.conversationId === input.conversationId &&
         item.state === 'failed',
     );
+    const flushableFailed = earlierFailed.slice(-MAX_PRECEDING_PENDING_MESSAGES);
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- 行内临时集合。
+    const flushableIds = new Set(flushableFailed.map((failed) => failed.localId));
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- 行内临时集合。
+    const overflowIds = new Set(
+      earlierFailed
+        .slice(0, Math.max(0, earlierFailed.length - MAX_PRECEDING_PENDING_MESSAGES))
+        .map((failed) => failed.localId),
+    );
     if (earlierFailed.length > 0) {
-      this.#items = this.#items.map((item) =>
-        earlierFailed.some((failed) => failed.localId === item.localId)
-          ? { ...item, state: 'sending' as const, errorCode: null }
-          : item,
-      );
+      this.#items = this.#items.map((item) => {
+        if (flushableIds.has(item.localId)) {
+          return { ...item, state: 'sending' as const, errorCode: null };
+        }
+        if (overflowIds.has(item.localId)) {
+          return { ...item, errorCode: PENDING_PRECEDING_LIMIT_CODE };
+        }
+        return item;
+      });
     }
     this.#items = [...this.#items, entry];
     this.#enqueueTask(localId, { flushPreceding: true, allowReupload: false });
     return localId;
   }
 
-  /** 重试一条失败待发消息（只重发它自己，不带上更早的失败消息）。 */
+  /**
+   * 重试一条失败待发消息（只重发它自己，不带上更早的失败消息）。失效附件被
+   * 摘掉且没有正文的条目已无可发送内容：直接拒绝，避免不可恢复的无限重试。
+   */
   retry(localId: string): boolean {
     const entry = this.get(localId);
     if (entry === null || entry.state !== 'failed') return false;
+    if (entry.text.trim().length === 0 && entry.attachments.length === 0) return false;
     this.#items = this.#items.map((item) =>
       item.localId === localId ? { ...item, state: 'sending' as const, errorCode: null } : item,
     );
@@ -238,6 +270,7 @@ export class PendingSendsStore {
     );
     if (match === undefined) return false;
     this.#items = this.#items.filter((item) => item.localId !== match.localId);
+    this.#dropRuntime(match.localId);
     return true;
   }
 
@@ -263,6 +296,87 @@ export class PendingSendsStore {
         ? { ...item, state: 'failed' as const, errorCode: code ?? null }
         : item,
     );
+  }
+
+  /**
+   * 整批投递失败收尾：INVALID_INPUT 且带附件时先判因，把失效 / 已被占用的附件
+   * 从待发条目上摘掉并换成对应的具体失败原因（missing / sent）；否则按原错误码
+   * 标记整批失败。判因失败或没有命中失效附件时按通用错误处理。
+   */
+  async #failBatch(
+    batchIds: string[],
+    code: string | undefined,
+    inspect: ((attachmentIds: string[]) => Promise<AttachmentIssue>) | null,
+  ): Promise<void> {
+    if (code === 'INVALID_INPUT' && inspect !== null) {
+      // 待发条目在并发撤回 / 对账后可能已消失：统一按当时的快照取附件 id。
+      const attachmentIds: string[] = [];
+      for (const id of batchIds) {
+        const item = this.get(id);
+        if (item === null) continue;
+        for (const attachment of item.attachments) {
+          if (attachment.attachmentId !== null) attachmentIds.push(attachment.attachmentId);
+        }
+      }
+      if (attachmentIds.length > 0) {
+        let issue: AttachmentIssue | null = null;
+        try {
+          issue = await inspect(attachmentIds);
+        } catch {
+          // 判不出就按通用错误处理。
+        }
+        if (issue !== null && (issue.missing.length > 0 || issue.sent.length > 0)) {
+          // eslint-disable-next-line svelte/prefer-svelte-reactivity -- 行内临时集合。
+          const missing = new Set(issue.missing);
+          // eslint-disable-next-line svelte/prefer-svelte-reactivity -- 行内临时集合。
+          const sent = new Set(issue.sent);
+          for (const id of batchIds) {
+            const current = this.get(id);
+            if (current === null) continue;
+            const removed: PendingSendAttachment[] = [];
+            const kept = current.attachments.filter((attachment) => {
+              const bad =
+                attachment.attachmentId !== null &&
+                (missing.has(attachment.attachmentId) || sent.has(attachment.attachmentId));
+              if (bad) removed.push(attachment);
+              return !bad;
+            });
+            if (removed.length === 0) {
+              this.#markFailed(current.localId, code);
+              continue;
+            }
+            const runtime = this.#runtime.get(current.localId);
+            if (runtime !== undefined) {
+              for (const attachment of removed) {
+                runtime.files.delete(attachment.key);
+                runtime.waits.delete(attachment.key);
+                if (
+                  attachment.previewUrl !== null &&
+                  runtime.ownedPreviewUrls.includes(attachment.previewUrl)
+                ) {
+                  if (attachment.ownsPreviewUrl) URL.revokeObjectURL(attachment.previewUrl);
+                  runtime.ownedPreviewUrls = runtime.ownedPreviewUrls.filter(
+                    (url) => url !== attachment.previewUrl,
+                  );
+                }
+              }
+            }
+            this.#items = this.#items.map((item) =>
+              item.localId === current.localId ? { ...item, attachments: kept } : item,
+            );
+            const hasSent = removed.some(
+              (attachment) => attachment.attachmentId !== null && sent.has(attachment.attachmentId),
+            );
+            this.#markFailed(
+              current.localId,
+              hasSent ? ATTACHMENT_ALREADY_SENT_CODE : ATTACHMENT_MISSING_CODE,
+            );
+          }
+          return;
+        }
+      }
+    }
+    for (const id of batchIds) this.#markFailed(id, code);
   }
 
   #enqueueTask(
@@ -315,7 +429,25 @@ export class PendingSendsStore {
         (item) => item.source === source && item.conversationId === conversationId,
       );
       const mainIndex = all.findIndex((item) => item.localId === localId);
-      const earlier = mainIndex > 0 ? all.slice(0, mainIndex) : [];
+      const earlierAll = mainIndex > 0 ? all.slice(0, mainIndex) : [];
+      const earlier = earlierAll.slice(-MAX_PRECEDING_PENDING_MESSAGES);
+      // eslint-disable-next-line svelte/prefer-svelte-reactivity -- 行内临时集合。
+      const overflowIds = new Set(
+        earlierAll
+          .slice(0, Math.max(0, earlierAll.length - MAX_PRECEDING_PENDING_MESSAGES))
+          .map((item) => item.localId),
+      );
+      if (overflowIds.size > 0) {
+        this.#items = this.#items.map((item) =>
+          overflowIds.has(item.localId)
+            ? {
+                ...item,
+                state: 'failed' as const,
+                errorCode: PENDING_PRECEDING_LIMIT_CODE,
+              }
+            : item,
+        );
+      }
       for (const prior of earlier) {
         const priorIds = await this.#ensureUploads(prior.localId, { allowReupload: true });
         if (this.get(localId) === null) return;
@@ -366,12 +498,14 @@ export class PendingSendsStore {
     //    时退回 messages.send 直发。
     let outcome: { ok: true; message?: Message } | { ok: false; code: string | undefined } | null =
       null;
+    let fellBackToDirect = false;
     if (runtime.draftSend !== null) {
       try {
         const draftResult = await runtime.draftSend(payload);
         if (draftResult.ok) outcome = { ok: true };
         else if (draftResult.code === 'DRAFT_NOT_OWNER' || draftResult.code === 'DRAFT_STALE') {
           outcome = null;
+          fellBackToDirect = true;
         } else outcome = { ok: false, code: draftResult.code };
       } catch (error) {
         outcome = { ok: false, code: errorCodeOf(error) };
@@ -387,15 +521,20 @@ export class PendingSendsStore {
       for (const id of batchIds) {
         this.#removeResolved(id);
       }
+      if (fellBackToDirect && runtime.onDirectFallback !== null) {
+        try {
+          void Promise.resolve(runtime.onDirectFallback()).catch(() => undefined);
+        } catch {
+          // 草稿清理是尽力而为，失败不打扰发送结果。
+        }
+      }
       runtime.onCommitted?.(outcome.message ?? null);
       return;
     }
 
-    // 6. 失败：本条与随本次一起提交的旧失败消息都回到失败态（已撤回的不在）。
-    this.#markFailed(localId, outcome.code);
-    for (const prior of preceding) {
-      this.#markFailed(prior.localId, outcome.code);
-    }
+    // 6. 失败：本条与随本次一起提交的旧失败消息都回到失败态（已撤回的不在）；
+    //    INVALID_INPUT 且带附件时先判因，摘掉失效附件并给出可区分的失败原因。
+    await this.#failBatch(batchIds, outcome.code, runtime.inspectAttachments);
   }
 
   /** 入队时把旧失败消息切成了 sending，但本条在附件阶段就失败了：把它们退回失败态。 */
@@ -517,6 +656,11 @@ export class PendingSendsStore {
   /** 成功落库后的待发条目移除 + 运行时清理（撤销本地预览 URL）。 */
   #removeResolved(localId: string): void {
     this.#items = this.#items.filter((item) => item.localId !== localId);
+    this.#dropRuntime(localId);
+  }
+
+  /** 回收一条待发条目的运行时上下文并撤销其持有的本地预览 URL。 */
+  #dropRuntime(localId: string): void {
     const runtime = this.#runtime.get(localId);
     if (runtime === undefined) return;
     this.#runtime.delete(localId);

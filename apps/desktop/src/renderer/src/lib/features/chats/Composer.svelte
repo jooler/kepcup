@@ -1789,6 +1789,13 @@
         uploads,
         restore: { doc: docSnapshot, mentions: tokens, reply: replyRef },
         draftSend,
+        // INVALID_INPUT 且带附件时复用草稿的 attachments.status 判因（按发送时的来源）。
+        inspectAttachments: (attachmentIds) =>
+          composerDrafts.inspectAttachments(conversationId, attachmentIds, conversationId, source),
+        // 共享草稿通道不可用退回直发成功后，尽力清掉服务端残留草稿行。
+        onDirectFallback: viaCollab
+          ? () => sharedDraft.clearAfterDirectSend(conversationId, source)
+          : null,
       });
     });
   }
@@ -2969,7 +2976,8 @@
     if ((readOnly || voiceModeOwned) && plusMenu.menuOpen) plusMenu = CLOSED_PLUS_MENU;
   });
 
-  // 切换会话（Bot / Connect / 任务直注）时收起菜单，避免浮层挂在别的会话上。
+  // 切换会话（Bot / Connect / 任务直注）时收起菜单，避免浮层挂在别的会话上；
+  // 撤回覆盖确认框同理（不关的话会冒到新会话上，确认也静默无效）。
   let plusMenuConversationKey = '';
   $effect(() => {
     const key = connectMode
@@ -2977,10 +2985,19 @@
       : injectMode
         ? `inject:${injectTaskId ?? ''}`
         : `chat:${chatSession.source}:${chatSession.view?.conversation.id ?? ''}`;
-    if (plusMenuConversationKey !== '' && plusMenuConversationKey !== key && plusMenu.menuOpen) {
-      plusMenu = CLOSED_PLUS_MENU;
+    if (plusMenuConversationKey !== '' && plusMenuConversationKey !== key) {
+      if (plusMenu.menuOpen) plusMenu = CLOSED_PLUS_MENU;
+      if (pendingWithdrawConfirm !== null) pendingWithdrawConfirm = null;
     }
     plusMenuConversationKey = key;
+  });
+
+  // 覆盖确认框只在对应的失败待发消息仍存在时有效（对账 / 撤回 / 重试后自动收起）。
+  $effect(() => {
+    const confirm = pendingWithdrawConfirm;
+    if (confirm === null) return;
+    const pending = pendingSends.get(confirm.localId);
+    if (pending === null || pending.state !== 'failed') pendingWithdrawConfirm = null;
   });
 
   /** 注入坞点 +：预检（纯函数在 composer-inject.ts）决定弹文件框还是配置卡。 */

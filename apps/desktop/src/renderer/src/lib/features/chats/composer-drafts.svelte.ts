@@ -187,6 +187,9 @@ export class ComposerDraftsState {
   // 上传任务管道：key → 完成后的 attachmentId（失败为 null）；没有界面从它派生。
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
   #uploadTasks = new Map<string, Promise<string | null>>();
+  // 已移交待发消息的上传 key：上传失败时由失败消息承载提示，不再重复弹 toast。
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  #handedOffUploads = new Set<string>();
   #persistTimer: ReturnType<typeof setTimeout> | null = null;
   /** 在途落盘（防抖触发的 put/delete）；flush() 等它结束，避免关进程砍掉未提交的 IDB 写。 */
   #persistChain: Promise<void> = Promise.resolve();
@@ -526,9 +529,11 @@ export class ComposerDraftsState {
     key: string,
     attachmentIds: readonly string[],
     conversationId?: string,
+    source?: SourceId,
   ): Promise<AttachmentIssue> {
     if (attachmentIds.length === 0) return { missing: [], sent: [] };
-    const result = (await this.#rpc().call('attachments.status', {
+    const rpc = source !== undefined ? connections.get(source) : this.#rpc();
+    const result = (await rpc.call('attachments.status', {
       conversationId: conversationId ?? this.#ownerOf(key),
       ids: [...attachmentIds],
     })) as { statuses: AttachmentStatusLike[] };
@@ -627,13 +632,17 @@ export class ComposerDraftsState {
           return result.attachment.id;
         } catch {
           this.patchUpload(key, entry.key, { state: 'error' });
-          toast.error(t('composer.attachmentUploadFailed', { name: entry.fileName }));
+          // chip 已移交待发消息：失败由消息上的失败态承载，不再弹重复 toast。
+          if (!this.#handedOffUploads.has(entry.key)) {
+            toast.error(t('composer.attachmentUploadFailed', { name: entry.fileName }));
+          }
           return null;
         }
       })();
       this.#uploadTasks.set(entry.key, task);
       void task.finally(() => {
         if (this.#uploadTasks.get(entry.key) === task) this.#uploadTasks.delete(entry.key);
+        this.#handedOffUploads.delete(entry.key);
       });
     }
   }
@@ -697,6 +706,7 @@ export class ComposerDraftsState {
     const entry = this.#runtime[conversationId];
     if (entry === undefined || entry.uploads.length === 0) return [];
     const taken = entry.uploads.map((upload) => ({ ...upload }));
+    for (const upload of taken) this.#handedOffUploads.add(upload.key);
     entry.uploads = [];
     this.#schedulePersist();
     return taken.map((upload) => {

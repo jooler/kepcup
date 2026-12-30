@@ -607,6 +607,84 @@ export class SharedDraftStore {
     }
   }
 
+  /**
+   * 共享草稿通道退回 `messages.send` 直发并成功后，尽力清掉服务端残留草稿行
+   * （避免其它端 / 重载后仍看到已发出的旧正文）。尽力而为、失败静默：
+   * - 仅当草稿非空、且租约空闲 / 属于本端时才动手（不抢别人的租约）；
+   * - 走现有 get / claim / update（空草稿）/ release 接口；
+   * - 本 store 正在该会话持有租约时只更新版本、不释放租约（避免幽灵断租）。
+   */
+  async clearAfterDirectSend(conversationId: string, source?: SourceId): Promise<void> {
+    const origin = source ?? this.#origin;
+    const storeOwnerHere = () =>
+      origin === this.#origin && this.#conversationId === conversationId && this.state === 'owner';
+    let conn: ReturnType<typeof connections.get> | null = null;
+    let identity: { id: string; name: string; connectionId: string } | null = null;
+    let ownsLease = false;
+    const releaseIfNeeded = (): void => {
+      if (!ownsLease || storeOwnerHere() || conn === null || identity === null) return;
+      const c = conn;
+      const id = identity;
+      ownsLease = false;
+      void c
+        .call('collab.draft.release', {
+          conversationId,
+          clientId: id.id,
+          connectionId: id.connectionId,
+        })
+        .catch(() => undefined);
+    };
+    try {
+      conn = connections.get(origin);
+      identity = origin === 'local' ? clientIdentity : conn.clientIdentity;
+      const got = (await conn.call('collab.draft.get', { conversationId })) as DraftGetResult;
+      const leaseMine = got.lease !== null && this.#leaseIsMine(got.lease, identity);
+      if (isCollabDraftEmpty(got.draft)) {
+        ownsLease = leaseMine;
+        releaseIfNeeded();
+        return;
+      }
+      if (got.lease !== null && !leaseMine) return;
+      let version = got.draft.version;
+      ownsLease = leaseMine;
+      if (!ownsLease) {
+        const claimed = (await conn.call('collab.draft.claim', {
+          conversationId,
+          clientId: identity.id,
+          clientName: identity.name,
+          connectionId: identity.connectionId,
+        })) as DraftClaimResult;
+        if (!this.#leaseIsMine(claimed.lease, identity)) return;
+        ownsLease = true;
+        version = claimed.draft.version;
+      }
+      const result = (await conn.call('collab.draft.update', {
+        conversationId,
+        clientId: identity.id,
+        connectionId: identity.connectionId,
+        baseVersion: version,
+        doc: EMPTY_DOC,
+        mentions: [],
+        replyTo: null,
+        attachments: [],
+      })) as { version?: number; updatedAt?: number };
+      if (storeOwnerHere()) {
+        if (typeof result.version === 'number' && result.version >= this.version) {
+          this.version = result.version;
+          composerDrafts.setSyncState(conversationId, {
+            version: result.version,
+            dirty: false,
+          });
+        }
+        if (this.#pending !== null && isLocalPayloadEmpty(this.#pending)) this.#pending = null;
+      }
+      releaseIfNeeded();
+    } catch {
+      // 力求干净但不打扰发送：失败不报错；已拿到的临时租约尽量还回去。
+      releaseIfNeeded();
+    }
+  }
+
   #beginSending(conversationId: string): void {
     this.#sendingCounts.set(conversationId, (this.#sendingCounts.get(conversationId) ?? 0) + 1);
   }

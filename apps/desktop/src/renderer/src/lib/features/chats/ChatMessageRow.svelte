@@ -91,6 +91,12 @@
   /** 乐观发送的待发条目（仅列表末尾占位条目有；已落库消息 undefined）。 */
   const pending = $derived(message.pending ?? null);
   const pendingFailed = $derived(pending?.state === 'failed');
+  // 失效附件被摘掉且无正文时已无可发送内容，不再提供重试（避免无限同因失败）。
+  const pendingRetryable = $derived(
+    pendingFailed &&
+      (('text' in message.content && message.content.text.trim().length > 0) ||
+        message.attachments.length > 0),
+  );
   const pendingErrorTitle = $derived(
     !pendingFailed
       ? ''
@@ -967,17 +973,19 @@
               ? ''
               : 'invisible group-focus-within:visible group-hover:visible'}"
           >
-            <Tooltip.Root>
-              <Tooltip.Trigger
-                class="flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                onclick={retryPending}
-                aria-label={t('chats.pending.retry')}
-                data-testid="pending-send-retry"
-              >
-                <RotateCw class="size-3.5" aria-hidden="true" />
-              </Tooltip.Trigger>
-              <Tooltip.Content>{t('chats.pending.retry')}</Tooltip.Content>
-            </Tooltip.Root>
+            {#if pendingRetryable}
+              <Tooltip.Root>
+                <Tooltip.Trigger
+                  class="flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  onclick={retryPending}
+                  aria-label={t('chats.pending.retry')}
+                  data-testid="pending-send-retry"
+                >
+                  <RotateCw class="size-3.5" aria-hidden="true" />
+                </Tooltip.Trigger>
+                <Tooltip.Content>{t('chats.pending.retry')}</Tooltip.Content>
+              </Tooltip.Root>
+            {/if}
             <Tooltip.Root>
               <Tooltip.Trigger
                 class="flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"

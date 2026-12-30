@@ -111,6 +111,12 @@ export const zhCN = {
   'chats.errorCode.PROJECT_LEAD_REQUIRED': '请先更换项目负责人',
   'chats.errorCode.INTERNAL': '内部错误',
   'chats.errorCode.ATTACHMENT_UPLOAD_FAILED': '附件上传失败',
+  'chats.errorCode.ATTACHMENT_MISSING':
+    '附件已失效（未发送的附件超过 7 天会被清理），已从待发消息移除；请撤回后重新添加',
+  'chats.errorCode.ATTACHMENT_ALREADY_SENT':
+    '附件可能已随先前的消息发出（可能上次发送已成功、只是没收到确认），已从待发消息移除；请先查看会话或撤回本条',
+  'chats.errorCode.PENDING_PRECEDING_LIMIT':
+    '更早的失败消息过多（一次最多随新消息携带 20 条），请先撤回或重试这些消息',
   // D75（design 30 §2.1 / §5.1）：对话只读、写操作在任务里做。
   'chats.errorCode.RUN_READ_ONLY':
     '这次执行是只读的：写文件、运行会写入的命令、生成媒体、安装技能或环境都要在写任务里进行',

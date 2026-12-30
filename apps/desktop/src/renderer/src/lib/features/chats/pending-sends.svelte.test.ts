@@ -1,7 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '@kepcup/shared';
 import { EMPTY_COMPOSER_DOC } from './composer-draft-persist';
-import { ATTACHMENT_UPLOAD_FAILED_CODE, pendingToDisplayMessage } from './pending-sends';
+import {
+  ATTACHMENT_ALREADY_SENT_CODE,
+  ATTACHMENT_MISSING_CODE,
+  ATTACHMENT_UPLOAD_FAILED_CODE,
+  MAX_PRECEDING_PENDING_MESSAGES,
+  PENDING_PRECEDING_LIMIT_CODE,
+  pendingToDisplayMessage,
+} from './pending-sends';
 
 /**
  * 乐观发送待发队列（pending-sends.svelte.ts）：
@@ -494,5 +501,299 @@ describe('pendingSends 乐观发送队列', () => {
     expect(pendingSends.get(localId)).toBeNull();
     release();
     await flushAsync();
+  });
+
+  it('message.created 对账命中时回收 runtime 与预览 URL，onCommitted 回调不丢', async () => {
+    const conversationId = nextConversationId();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    rpc.handlers.set('messages.send', async (input) => {
+      await gate;
+      return {
+        message: messageOf({ id: (input as { messageId: string }).messageId, conversationId }),
+      };
+    });
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const committed: Array<Message | null> = [];
+    const localId = pendingSends.enqueue({
+      source: 'local',
+      conversationId,
+      text: '对账',
+      mentions: [],
+      replyTo: null,
+      client: null,
+      uploads: [
+        {
+          upload: {
+            key: 'up_resolve',
+            fileName: 'a.png',
+            mime: 'image/png',
+            size: 3,
+            attachmentId: 'att_resolve',
+            uploadState: 'ready',
+            previewUrl: 'blob:resolve-preview',
+            ownsPreviewUrl: true,
+          },
+          wait: Promise.resolve('att_resolve'),
+          file: new File(['abc'], 'a.png', { type: 'image/png' }),
+        },
+      ],
+      restore: restoreStub(),
+      onCommitted: (message) => committed.push(message),
+    });
+    const pending = pendingSends.get(localId)!;
+    // 让后台投递进入 send 等待门；期间事件先到并按 messageId 对账。
+    await flushAsync();
+    expect(pendingSends.resolveByMessageId('local', conversationId, pending.messageId)).toBe(true);
+    expect(revoke).toHaveBeenCalledWith('blob:resolve-preview');
+    expect(pendingSends.get(localId)).toBeNull();
+    release();
+    await vi.waitFor(() => expect(committed).toHaveLength(1));
+    expect(committed[0]?.id).toBe(pending.messageId);
+    expect(revoke.mock.calls.filter(([url]) => url === 'blob:resolve-preview')).toHaveLength(1);
+    revoke.mockRestore();
+  });
+
+  it('INVALID_INPUT 且附件失效（missing）：判因为 ATTACHMENT_MISSING、摘掉失效附件，重试只发剩余正文', async () => {
+    const conversationId = nextConversationId();
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    rpc.handlers.set('messages.send', (input) => {
+      const payload = input as { messageId: string; attachmentIds?: string[] };
+      if (payload.attachmentIds !== undefined && payload.attachmentIds.length > 0) {
+        throw Object.assign(new Error('invalid'), { code: 'INVALID_INPUT' });
+      }
+      return {
+        message: messageOf({ id: payload.messageId, conversationId, content: { text: '正文' } }),
+      };
+    });
+    const inspected: string[][] = [];
+    const localId = pendingSends.enqueue({
+      source: 'local',
+      conversationId,
+      text: '正文',
+      mentions: [],
+      replyTo: null,
+      client: null,
+      uploads: [
+        {
+          upload: {
+            key: 'up_old',
+            fileName: 'old.pdf',
+            mime: 'application/pdf',
+            size: 1,
+            attachmentId: 'att_old',
+            uploadState: 'ready',
+            previewUrl: 'blob:old-preview',
+            ownsPreviewUrl: true,
+          },
+          wait: Promise.resolve('att_old'),
+          file: new File(['x'], 'old.pdf', { type: 'application/pdf' }),
+        },
+      ],
+      restore: restoreStub(),
+      inspectAttachments: async (ids) => {
+        inspected.push([...ids]);
+        return { missing: [...ids], sent: [] };
+      },
+    });
+    await vi.waitFor(() => expect(pendingSends.get(localId)?.state).toBe('failed'));
+    expect(inspected).toEqual([['att_old']]);
+    const failed = pendingSends.get(localId)!;
+    expect(failed.errorCode).toBe(ATTACHMENT_MISSING_CODE);
+    expect(failed.attachments).toEqual([]);
+    expect(revoke).toHaveBeenCalledWith('blob:old-preview');
+
+    expect(pendingSends.retry(localId)).toBe(true);
+    await vi.waitFor(() => expect(pendingSends.get(localId)).toBeNull());
+    const sends = rpc.calls.filter((call) => call.method === 'messages.send');
+    expect(sends).toHaveLength(2);
+    expect(sends[1]?.input).toMatchObject({ text: '正文' });
+    expect((sends[1]?.input as { attachmentIds?: string[] }).attachmentIds).toBeUndefined();
+    revoke.mockRestore();
+  });
+
+  it('INVALID_INPUT 且附件已被占用（sent）：判因为 ATTACHMENT_ALREADY_SENT，无可发送内容时不可重试但可撤回', async () => {
+    const conversationId = nextConversationId();
+    rpc.handlers.set('messages.send', () => {
+      throw Object.assign(new Error('invalid'), { code: 'INVALID_INPUT' });
+    });
+    const localId = pendingSends.enqueue({
+      source: 'local',
+      conversationId,
+      text: '',
+      mentions: [],
+      replyTo: null,
+      client: null,
+      uploads: [
+        {
+          upload: {
+            key: 'up_sent',
+            fileName: 'sent.docx',
+            mime: 'application/msword',
+            size: 1,
+            attachmentId: 'att_sent',
+            uploadState: 'ready',
+            previewUrl: null,
+            ownsPreviewUrl: false,
+          },
+          wait: Promise.resolve('att_sent'),
+          file: new File(['x'], 'sent.docx', { type: 'application/msword' }),
+        },
+      ],
+      restore: restoreStub(),
+      inspectAttachments: async (ids) => ({ missing: [], sent: [...ids] }),
+    });
+    await vi.waitFor(() => expect(pendingSends.get(localId)?.state).toBe('failed'));
+    expect(pendingSends.get(localId)?.errorCode).toBe(ATTACHMENT_ALREADY_SENT_CODE);
+    expect(pendingSends.get(localId)?.attachments).toEqual([]);
+    expect(pendingSends.retry(localId)).toBe(false);
+    expect(pendingSends.withdraw(localId)?.pending.localId).toBe(localId);
+    expect(pendingSends.get(localId)).toBeNull();
+  });
+
+  it('INVALID_INPUT 但附件都有效或判因失败：保持通用 INVALID_INPUT、附件保留', async () => {
+    const conversationId = nextConversationId();
+    rpc.handlers.set('messages.send', () => {
+      throw Object.assign(new Error('invalid'), { code: 'INVALID_INPUT' });
+    });
+    const localId = pendingSends.enqueue({
+      source: 'local',
+      conversationId,
+      text: '正文',
+      mentions: [],
+      replyTo: null,
+      client: null,
+      uploads: [
+        {
+          upload: {
+            key: 'up_ok',
+            fileName: 'ok.pdf',
+            mime: 'application/pdf',
+            size: 1,
+            attachmentId: 'att_ok',
+            uploadState: 'ready',
+            previewUrl: null,
+            ownsPreviewUrl: false,
+          },
+          wait: Promise.resolve('att_ok'),
+          file: new File(['x'], 'ok.pdf', { type: 'application/pdf' }),
+        },
+      ],
+      restore: restoreStub(),
+      inspectAttachments: async () => {
+        throw new Error('core unavailable');
+      },
+    });
+    await vi.waitFor(() => expect(pendingSends.get(localId)?.state).toBe('failed'));
+    expect(pendingSends.get(localId)?.errorCode).toBe('INVALID_INPUT');
+    expect(pendingSends.get(localId)?.attachments).toHaveLength(1);
+    pendingSends.withdraw(localId);
+  });
+
+  it('更早的失败待发消息超过 20 条：只随新消息携带最近 20 条，其余留在 failed 并提示上限', async () => {
+    const conversationId = nextConversationId();
+    let mode: 'fail' | 'ok' = 'fail';
+    rpc.handlers.set('messages.send', (input) => {
+      if (mode === 'fail') throw Object.assign(new Error('down'), { code: 'INTERNAL' });
+      return {
+        message: messageOf({ id: (input as { messageId: string }).messageId, conversationId }),
+      };
+    });
+    const failedIds: string[] = [];
+    for (let index = 0; index <= MAX_PRECEDING_PENDING_MESSAGES; index += 1) {
+      const id = pendingSends.enqueue({
+        source: 'local',
+        conversationId,
+        text: `旧 ${index}`,
+        mentions: [],
+        replyTo: null,
+        client: null,
+        uploads: [],
+        restore: restoreStub(),
+      });
+      await vi.waitFor(() => expect(pendingSends.get(id)?.state).toBe('failed'));
+      failedIds.push(id);
+    }
+    expect(failedIds).toHaveLength(21);
+
+    mode = 'ok';
+    const last = pendingSends.enqueue({
+      source: 'local',
+      conversationId,
+      text: '新消息',
+      mentions: [],
+      replyTo: null,
+      client: null,
+      uploads: [],
+      restore: restoreStub(),
+    });
+    // 入队即把超出上限的最旧一条留在 failed 并标注上限提示。
+    expect(pendingSends.get(failedIds[0]!)?.state).toBe('failed');
+    expect(pendingSends.get(failedIds[0]!)?.errorCode).toBe(PENDING_PRECEDING_LIMIT_CODE);
+    expect(pendingSends.get(failedIds[1]!)?.state).toBe('sending');
+    await vi.waitFor(() => expect(pendingSends.get(last)).toBeNull());
+    await flushAsync();
+
+    const sends = rpc.calls.filter((call) => call.method === 'messages.send');
+    const lastPayload = sends.at(-1)?.input as {
+      precedingMessages?: Array<{ text: string }>;
+    };
+    expect(lastPayload.precedingMessages).toHaveLength(MAX_PRECEDING_PENDING_MESSAGES);
+    expect(lastPayload.precedingMessages?.[0]?.text).toBe('旧 1');
+    expect(lastPayload.precedingMessages?.[19]?.text).toBe(`旧 ${MAX_PRECEDING_PENDING_MESSAGES}`);
+    expect(pendingSends.list('local', conversationId).map((item) => item.localId)).toEqual([
+      failedIds[0],
+    ]);
+    expect(pendingSends.get(failedIds[0]!)?.state).toBe('failed');
+    expect(pendingSends.get(failedIds[0]!)?.errorCode).toBe(PENDING_PRECEDING_LIMIT_CODE);
+  });
+
+  it('共享草稿通道不可用退回直发成功后触发草稿清理回调，直发失败不触发', async () => {
+    const conversationId = nextConversationId();
+    rpc.handlers.set('messages.send', (input) => ({
+      message: messageOf({ id: (input as { messageId: string }).messageId, conversationId }),
+    }));
+    let fallbackCalls = 0;
+    const localId = pendingSends.enqueue({
+      source: 'local',
+      conversationId,
+      text: '退回直发',
+      mentions: [],
+      replyTo: null,
+      client: null,
+      uploads: [],
+      restore: restoreStub(),
+      draftSend: async () => ({ ok: false, code: 'DRAFT_STALE' }),
+      onDirectFallback: () => {
+        fallbackCalls += 1;
+      },
+    });
+    await vi.waitFor(() => expect(pendingSends.get(localId)).toBeNull());
+    expect(fallbackCalls).toBe(1);
+
+    const conversationId2 = nextConversationId();
+    rpc.handlers.set('messages.send', () => {
+      throw Object.assign(new Error('down'), { code: 'INTERNAL' });
+    });
+    let failedFallback = 0;
+    const localId2 = pendingSends.enqueue({
+      source: 'local',
+      conversationId: conversationId2,
+      text: '退回直发失败',
+      mentions: [],
+      replyTo: null,
+      client: null,
+      uploads: [],
+      restore: restoreStub(),
+      draftSend: async () => ({ ok: false, code: 'DRAFT_NOT_OWNER' }),
+      onDirectFallback: () => {
+        failedFallback += 1;
+      },
+    });
+    await vi.waitFor(() => expect(pendingSends.get(localId2)?.state).toBe('failed'));
+    expect(failedFallback).toBe(0);
+    pendingSends.withdraw(localId2);
   });
 });

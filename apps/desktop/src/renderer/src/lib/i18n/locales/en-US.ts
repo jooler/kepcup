@@ -124,6 +124,12 @@ export const enUS = {
   'chats.errorCode.PROJECT_LEAD_REQUIRED': 'Change the project lead first',
   'chats.errorCode.INTERNAL': 'Internal error',
   'chats.errorCode.ATTACHMENT_UPLOAD_FAILED': 'Attachment upload failed',
+  'chats.errorCode.ATTACHMENT_MISSING':
+    'The attachment is no longer available (unsent attachments expire after 7 days) and was removed from this message; withdraw and add it again',
+  'chats.errorCode.ATTACHMENT_ALREADY_SENT':
+    'The attachment may have been sent with an earlier message (the previous send may have succeeded without confirmation) and was removed from this message; check the conversation or withdraw it first',
+  'chats.errorCode.PENDING_PRECEDING_LIMIT':
+    'Too many earlier failed messages (at most 20 can be carried with a new message); withdraw or retry them first',
   'chats.errorCode.RUN_READ_ONLY':
     'This run is read-only: writing files, running commands that write, generating media, and installing skills or environments must happen in a write task',
   // D123: write domains / claims / peer coordination
