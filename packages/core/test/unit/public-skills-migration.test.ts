@@ -275,6 +275,8 @@ describe('0013 public_skills 迁移', () => {
     // 0097（跨实例委派）的新表同位置摘除，否则回放 0097 会因表已存在失败；
     // delegations 随 0016 整表回退，0097/0098 的增量列与索引随之消失，无需另摘。
     db.exec('drop table if exists remote_delegations;');
+    // 0100（Connect 真人会话左栏映射）的新表同位置摘除，否则回放 0100 会因表已存在失败。
+    db.exec('drop table if exists connect_conversation_sidebar;');
     db.pragma('user_version = 12');
 
     // 2) 升级：应用 0013 与其后新增的迁移
