@@ -3,7 +3,6 @@ import {
   PLUGIN_INDEX_BASE_URL,
   PLUGIN_INDEX_MAX_BYTES,
   PLUGIN_PACKAGE_MAX_BYTES,
-  PLUGIN_CONTAINER_MAX_OVERHEAD_BYTES,
   isPluginIconDataUri,
   pluginContributionKindSchema,
   pluginMarketDetailSchema,
@@ -11,6 +10,7 @@ import {
   type PluginMarketDetail,
   type PluginMarketStatus,
 } from '@kepcup/shared';
+import { PLUGIN_CONTAINER_MAX_OVERHEAD_BYTES } from '@kepcup/shared/plugin-container';
 import type { SettingsService } from '../domain/settings.js';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';

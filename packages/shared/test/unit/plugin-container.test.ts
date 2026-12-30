@@ -6,7 +6,7 @@ import {
   parsePluginContainerHeader,
   PluginContainerError,
   validatePluginContainerPassword,
-} from '../../src/index.js';
+} from '../../src/domain/plugin-container.js';
 
 /**
  * 加密容器测试向量（设计 72 §5.4，与 Go `TestCryptoVector` 逐字节对齐）。

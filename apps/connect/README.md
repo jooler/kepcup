@@ -91,6 +91,7 @@ apps/connect/
                        0019_im_friend_requests（im_friend_requests：好友请求 pending/accepted/rejected + im_user_events 事件类型扩展）
                        0020_im_message_search（消息内容搜索部分索引 im_messages_text_search_idx）
                        0021_im_group_joined_seq（im_conversation_members.joined_seq：群聊新成员历史隔离，既有成员回填 0）
+                       0022_plugin_market（插件市场表）
                        0023_im_contact_remark_avatar（im_contact_meta.remark_avatar：联系人私有备注头像）
   db/queries/          sqlc 查询（users/identities/devices/sessions/refresh_tokens/otp/audit/auth_flows/auth_codes/auth_rate_limits/admin/admin_users/purge/im_*）
   api/openapi.yaml     契约副本（权威源在宿主仓 packages/shared/src/connect/openapi.yaml）

@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { encryptPluginContainer, type PluginIndexEntry } from '@kepcup/shared';
+import type { PluginIndexEntry } from '@kepcup/shared';
+import { encryptPluginContainer } from '@kepcup/shared/plugin-container';
 import { MarketplaceSync, type MarketplaceSyncDeps } from '../../src/plugins/marketplace-sync.js';
 import { normalizePluginDetail } from '../../src/plugins/marketplace-service.js';
 import {

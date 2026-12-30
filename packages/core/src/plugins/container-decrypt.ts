@@ -2,7 +2,8 @@ import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { AppError, decryptPluginContainer, PluginContainerError } from '@kepcup/shared';
+import { AppError } from '@kepcup/shared';
+import { decryptPluginContainer, PluginContainerError } from '@kepcup/shared/plugin-container';
 
 /**
  * 把加密容器文件解密成明文临时文件（设计 72 §5.5）。

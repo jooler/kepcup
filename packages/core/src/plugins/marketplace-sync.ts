@@ -13,10 +13,6 @@ import {
   PLUGIN_INDEX_STALE_AFTER_MS,
   PLUGIN_INDEX_SYNC_INTERVAL_MS,
   PLUGIN_INDEX_SYNC_JITTER_RATIO,
-  PLUGIN_CONTAINER_MAX_OVERHEAD_BYTES,
-  PLUGIN_CONTAINER_HEADER_SIZE,
-  PLUGIN_CONTAINER_TAG_SIZE,
-  PLUGIN_CONTAINER_DEFAULT_CHUNK_SIZE,
   pluginIndexEntrySchema,
   pluginIndexSchema,
   type PluginIndexEntry,
@@ -26,6 +22,12 @@ import {
   type IndexPublicKey,
   type PluginsPackageProgressPayload,
 } from '@kepcup/shared';
+import {
+  PLUGIN_CONTAINER_MAX_OVERHEAD_BYTES,
+  PLUGIN_CONTAINER_HEADER_SIZE,
+  PLUGIN_CONTAINER_TAG_SIZE,
+  PLUGIN_CONTAINER_DEFAULT_CHUNK_SIZE,
+} from '@kepcup/shared/plugin-container';
 import type { Clock } from '../infra/clock.js';
 import type { CoreLogger } from '../infra/logger.js';
 import { SignedIndexSync } from '../infra/signed-index.js';

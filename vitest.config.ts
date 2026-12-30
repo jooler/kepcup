@@ -30,6 +30,10 @@ const hasPostgresAdapter = existsSync(postgresAdapterIndex);
 export default defineConfig({
   resolve: {
     alias: {
+      // Node-only 加密容器不参与浏览器桶导出，单独走子路径（避免 Vite 渲染端拉起 node:crypto）。
+      '@kepcup/shared/plugin-container': fileURLToPath(
+        new URL('./packages/shared/src/domain/plugin-container.ts', import.meta.url),
+      ),
       '@kepcup/shared': fileURLToPath(new URL('./packages/shared/src/index.ts', import.meta.url)),
       '@kepcup/package-guard': fileURLToPath(
         new URL('./packages/package-guard/src/index.ts', import.meta.url),

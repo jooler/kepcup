@@ -57,7 +57,6 @@ export * from './domain/plugins.js';
 // types.ts（`sshExecApprovalPayloadSchema`），事件在 rpc/events.ts（`ssh.host_status`）。
 export * from './domain/ssh.js';
 export * from './domain/plugin-index.js';
-export * from './domain/plugin-container.js';
 export * from './domain/plugin-submission.js';
 export * from './domain/readme-media.js';
 export * from './domain/handover.js';

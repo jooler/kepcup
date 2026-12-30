@@ -6,6 +6,10 @@
   "exports": {
     ".": "./dist/index.js",
     "./rpc": "./dist/rpc/index.js",
+    "./plugin-container": {
+      "types": "./dist/domain/plugin-container.d.ts",
+      "import": "./dist/domain/plugin-container.js"
+    },
     "./connect": {
       "types": "./dist/connect/index.d.ts",
       "import": "./dist/connect/index.js"

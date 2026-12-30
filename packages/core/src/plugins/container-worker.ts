@@ -1,6 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { parentPort, workerData } from 'node:worker_threads';
-import { decryptPluginContainer, PluginContainerError } from '@kepcup/shared';
+import { decryptPluginContainer, PluginContainerError } from '@kepcup/shared/plugin-container';
 
 /**
  * 加密插件包解密 worker（设计 72 §5.5）：在独立线程里执行 `scryptSync`（N=32768
